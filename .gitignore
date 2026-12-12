@@ -1,0 +1,25 @@
+# Binaries & build outputs
+bin/
+dist/
+*.exe
+*.test
+*.out
+
+# Local data & env
+data/
+*.db
+*.db-wal
+*.db-shm
+.env
+.env.local
+
+# Node / Web
+web/node_modules/
+web/dist/
+internal/server/webdist/*
+!internal/server/webdist/.gitkeep
+
+# OS & Editor
+.DS_Store
+.idea/
+.vscode/

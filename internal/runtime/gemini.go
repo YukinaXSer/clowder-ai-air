@@ -1,0 +1,80 @@
+package runtime
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+)
+
+// GeminiRunner invokes `gemini --output-format stream-json` with prompt on stdin.
+// System prompt is prepended because Gemini CLI has no dedicated system-prompt flag.
+type GeminiRunner struct {
+	Binary string // defaults to "gemini"
+}
+
+func (r *GeminiRunner) Run(ctx context.Context, req RunRequest) (<-chan Event, error) {
+	bin := r.Binary
+	if bin == "" {
+		bin = "gemini"
+	}
+
+	args := []string{"--output-format", "stream-json"}
+	if req.Model != "" {
+		args = append(args, "--model", req.Model)
+	}
+	if req.SessionID != "" {
+		args = append(args, "--resume", req.SessionID)
+	}
+
+	fullPrompt := req.Prompt
+	if strings.TrimSpace(req.SystemPrompt) != "" && req.SessionID == "" {
+		fullPrompt = "<system>\n" + req.SystemPrompt + "\n</system>\n\n" + req.Prompt
+	}
+
+	env := sanitizeEnv(req.Cwd, nil, nil)
+	return runStreamingCLI(ctx, bin, args, req.Cwd, env, fullPrompt, nil, parseGeminiLine)
+}
+
+func parseGeminiLine(line []byte, emit func(Event)) {
+	var env struct {
+		Type      string `json:"type"`
+		SessionID string `json:"session_id"`
+		Role      string `json:"role"`
+		Content   string `json:"content"`
+		Delta     bool   `json:"delta"`
+		ToolName  string `json:"tool_name"`
+		ToolID    string `json:"tool_id"`
+		Status    string `json:"status"`
+		Output    string `json:"output"`
+		Error     *struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(line, &env); err != nil {
+		return
+	}
+	switch env.Type {
+	case "init":
+		if env.SessionID != "" {
+			emit(Event{Kind: EventSessionInit, SessionID: env.SessionID})
+		}
+	case "message":
+		if env.Role == "assistant" && env.Content != "" {
+			emit(Event{Kind: EventTextDelta, Text: env.Content})
+		}
+	case "tool_use":
+		emit(Event{Kind: EventToolUse, ToolUseID: env.ToolID, ToolName: env.ToolName})
+	case "tool_result":
+		st := "ok"
+		if env.Status == "error" || env.Status == "failed" {
+			st = "error"
+		}
+		emit(Event{Kind: EventToolResult, ToolUseID: env.ToolID, ToolName: env.ToolName, ToolOutput: env.Output, ToolStatus: st})
+	case "error":
+		msg := "gemini execution failed"
+		if env.Error != nil && env.Error.Message != "" {
+			msg = env.Error.Message
+		}
+		emit(Event{Kind: EventError, Err: msg})
+	}
+}
