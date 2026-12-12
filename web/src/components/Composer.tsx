@@ -3,15 +3,24 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api, type Agent, type RoutingDecision } from "../lib/api";
 
 interface ComposerProps {
-  threadId: string;
+  topicId: string;
   agents: Agent[];
   activeAgents: string[];
+  draft: string;
+  onDraftChange: (v: string) => void;
   onSend: (content: string) => Promise<void>;
   onCancel: () => Promise<void>;
 }
 
-export function Composer({ threadId, agents, activeAgents, onSend, onCancel }: ComposerProps) {
-  const [text, setText] = useState("");
+export function Composer({
+  topicId,
+  agents,
+  activeAgents,
+  draft,
+  onDraftChange,
+  onSend,
+  onCancel,
+}: ComposerProps) {
   const [sending, setSending] = useState(false);
   const [routing, setRouting] = useState<RoutingDecision | null>(null);
   const [mentionIdx, setMentionIdx] = useState(0);
@@ -19,17 +28,16 @@ export function Composer({ threadId, agents, activeAgents, onSend, onCancel }: C
 
   const availAgents = useMemo(() => agents.filter((a) => a.available), [agents]);
 
-  // Detect active `@query` right before cursor for autocomplete.
   const mentionQuery = useMemo(() => {
-    const m = text.match(/(?:^|\s)@([^\s@]*)$/);
+    const m = draft.match(/(?:^|\s)@([^\s@]*)$/);
     return m ? m[1].toLowerCase() : null;
-  }, [text]);
+  }, [draft]);
 
   const mentionCandidates = useMemo(() => {
     if (mentionQuery === null) return [];
     const specials = [
-      { id: "__all__", handle: "all", label: "全体可用成员", role: "群发并发" },
-      { id: "__thread__", handle: "thread", label: "本帖参与者", role: "帖内协作" },
+      { id: "__all__", handle: "all", label: "全体可用成员", role: "并行响应", color: "var(--blue)" },
+      { id: "__topic__", handle: "topic", label: "本话题参与者", role: "帖内协作", color: "var(--blue)" },
     ];
     const items = [
       ...availAgents.map((a) => ({
@@ -39,7 +47,7 @@ export function Composer({ threadId, agents, activeAgents, onSend, onCancel }: C
         role: a.role,
         color: a.color,
       })),
-      ...specials.map((s) => ({ ...s, color: "var(--blue)" })),
+      ...specials,
     ];
     if (!mentionQuery) return items;
     return items.filter(
@@ -53,35 +61,34 @@ export function Composer({ threadId, agents, activeAgents, onSend, onCancel }: C
     setMentionIdx(0);
   }, [mentionQuery]);
 
-  // Debounced live routing preview from backend (single source of truth).
   useEffect(() => {
     const timer = window.setTimeout(() => {
       api
-        .previewRouting(threadId, text)
+        .previewRouting(topicId, draft)
         .then(setRouting)
         .catch(() => setRouting(null));
-    }, 140);
+    }, 150);
     return () => window.clearTimeout(timer);
-  }, [threadId, text]);
+  }, [topicId, draft]);
 
   const applyMention = (handle: string) => {
-    setText((prev) => prev.replace(/(^|\s)@[^\s@]*$/, `$1@${handle} `));
+    onDraftChange(draft.replace(/(^|\s)@[^\s@]*$/, `$1@${handle} `));
     textareaRef.current?.focus();
   };
 
   const handleSubmit = async () => {
-    const trimmed = text.trim();
+    const trimmed = draft.trim();
     if (!trimmed || sending) return;
     setSending(true);
     try {
-      setText("");
+      onDraftChange("");
       await onSend(trimmed);
     } finally {
       setSending(false);
     }
   };
 
-  const agentById = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
+  const agentMap = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
 
   return (
     <div className="composer-wrap">
@@ -92,14 +99,14 @@ export function Composer({ threadId, agents, activeAgents, onSend, onCancel }: C
               <button
                 key={item.id}
                 type="button"
-                className={`mention-item${idx === mentionIdx ? " selected" : ""}`}
+                className={`mention-item${idx === mentionIdx ? " is-selected" : ""}`}
                 onMouseDown={(e) => {
                   e.preventDefault();
                   applyMention(item.handle);
                 }}
               >
                 <span style={{ display: "flex", alignItems: "center", gap: 7 }}>
-                  <span className="agent-badge-dot" style={{ background: item.color }} />
+                  <span className="dot" style={{ background: item.color }} />
                   <strong>@{item.handle}</strong>
                   <span style={{ color: "var(--ink-2)" }}>{item.label}</span>
                 </span>
@@ -112,10 +119,10 @@ export function Composer({ threadId, agents, activeAgents, onSend, onCancel }: C
         <textarea
           ref={textareaRef}
           className="composer-textarea"
-          value={text}
+          value={draft}
           rows={2}
-          placeholder="输入消息，@ 呼叫成员，#ideate 并行发散，#execute 串行接力（Enter 发送，Shift+Enter 换行）"
-          onChange={(e) => setText(e.target.value)}
+          placeholder="直接说话，或用 @ 呼叫成员（Enter 发送，Shift+Enter 换行）…"
+          onChange={(e) => onDraftChange(e.target.value)}
           onKeyDown={(e) => {
             if (mentionCandidates.length > 0) {
               if (e.key === "ArrowDown") {
@@ -142,39 +149,40 @@ export function Composer({ threadId, agents, activeAgents, onSend, onCancel }: C
         />
 
         <div className="composer-bar">
-          <div className="routing-preview">
-            <span>将由</span>
-            {routing && routing.targetAgentIds.length > 0 ? (
-              <>
-                {routing.targetAgentIds.map((id) => {
-                  const a = agentById.get(id);
-                  return (
-                    <span className="routing-chip" key={id}>
-                      <span
-                        className="agent-badge-dot"
-                        style={{ background: a?.color ?? "var(--blue)", width: 7, height: 7 }}
-                      />
-                      {a?.name ?? id}
-                    </span>
-                  );
-                })}
-                <span>{routing.mode === "ideate" ? "并行" : "串行"}响应</span>
-              </>
-            ) : (
-              <span>无可用成员</span>
-            )}
+          <div className="routing-bar">
+            {availAgents.slice(0, 4).map((a) => (
+              <button
+                key={a.id}
+                type="button"
+                className="quick-at"
+                onClick={() => {
+                  onDraftChange(`${draft}${draft && !draft.endsWith(" ") ? " " : ""}@${a.name} `);
+                  textareaRef.current?.focus();
+                }}
+              >
+                @{a.name}
+              </button>
+            ))}
+            <span style={{ marginLeft: 4 }}>
+              {routing?.layer === "layer2_decision_api"
+                ? "· Decision API 自动路由"
+                : routing && routing.targetAgentIds.length > 0
+                  ? `· 将发给 ${routing.targetAgentIds.map((id) => agentMap.get(id)?.displayName ?? id).join("、")}`
+                  : ""}
+            </span>
           </div>
 
           <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
             {activeAgents.length > 0 && (
-              <button className="pill-btn danger" onClick={() => void onCancel()}>
+              <button type="button" className="btn danger" onClick={() => void onCancel()}>
                 <Square size={12} />
                 <span>停止 ({activeAgents.length})</span>
               </button>
             )}
             <button
-              className="pill-btn primary"
-              disabled={!text.trim() || sending}
+              type="button"
+              className="btn primary"
+              disabled={!draft.trim() || sending}
               onClick={() => void handleSubmit()}
             >
               <ArrowUp size={14} />

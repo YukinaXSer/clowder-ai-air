@@ -6,10 +6,9 @@ import (
 	"testing"
 )
 
-func TestStoreCoreLifecycle(t *testing.T) {
+func TestStoreTopicProjectsAndSettings(t *testing.T) {
 	ctx := context.Background()
-	dbPath := filepath.Join(t.TempDir(), "clowder.db")
-	s, err := Open(dbPath)
+	s, err := Open(filepath.Join(t.TempDir(), "clowder.db"))
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -23,24 +22,33 @@ func TestStoreCoreLifecycle(t *testing.T) {
 		t.Fatalf("expected 3 seeded agents, got %d, err=%v", len(agents), err)
 	}
 
-	// Seeding again is idempotent.
-	if err := s.SeedDefaultAgents(ctx); err != nil {
-		t.Fatalf("seed agents idempotent: %v", err)
+	p1, err := s.EnsureProject(ctx, "clowder-ai", "/tmp/clowder-ai")
+	if err != nil {
+		t.Fatalf("ensure p1: %v", err)
+	}
+	p2, err := s.EnsureProject(ctx, "heinote", "/tmp/heinote")
+	if err != nil {
+		t.Fatalf("ensure p2: %v", err)
+	}
+	// Idempotent by path.
+	p1Again, err := s.EnsureProject(ctx, "", "/tmp/clowder-ai")
+	if err != nil || p1Again.ID != p1.ID {
+		t.Fatalf("expected idempotent project, got %+v vs %+v", p1Again, p1)
 	}
 
-	th, err := s.CreateThread(ctx, Thread{
-		Title:             "API 重构",
-		ProjectPath:       "/tmp/demo",
-		PreferredAgentIDs: []string{"claude"},
-	})
-	if err != nil {
-		t.Fatalf("create thread: %v", err)
+	tp, err := s.CreateTopic(ctx, Topic{
+		Title:  "跨端离线同步",
+		Status: TopicWorking,
+	}, []string{p1.ID, p2.ID})
+	if err != nil || len(tp.Projects) != 2 {
+		t.Fatalf("expected 2 attached projects, got %+v, err=%v", tp.Projects, err)
 	}
 
 	m1, err := s.CreateMessage(ctx, Message{
-		ThreadID:   th.ID,
+		TopicID:    tp.ID,
 		SenderType: SenderUser,
-		Content:    "@claude 帮我梳理模块边界",
+		SenderName: "政东",
+		Content:    "@claude 改鉴权",
 		Status:     StatusComplete,
 	})
 	if err != nil || m1.Seq != 1 {
@@ -48,44 +56,52 @@ func TestStoreCoreLifecycle(t *testing.T) {
 	}
 
 	m2, err := s.CreateMessage(ctx, Message{
-		ThreadID:   th.ID,
+		TopicID:    tp.ID,
 		SenderType: SenderAgent,
 		AgentID:    "claude",
 		Content:    "思考中...",
 		Status:     StatusStreaming,
+		Decision: &DecisionCard{
+			Question: "刷新窗口设几天？",
+			Options:  []string{"7 天", "30 天"},
+		},
 	})
 	if err != nil || m2.Seq != 2 {
 		t.Fatalf("m2 seq expected 2, got %d, err=%v", m2.Seq, err)
 	}
 
-	// Simulate crash recovery.
+	// Simulate crash recovery: streaming message -> interrupted, working topic -> error.
 	n, err := s.MarkInterruptedStreamingMessages(ctx)
 	if err != nil || n != 1 {
 		t.Fatalf("expected 1 interrupted message, got %d, err=%v", n, err)
 	}
-	msgs, err := s.ListMessages(ctx, th.ID, 1)
-	if err != nil || len(msgs) != 1 || msgs[0].Status != StatusInterrupted {
-		t.Fatalf("unexpected incremental messages: %+v, err=%v", msgs, err)
+	tpAfter, _ := s.GetTopic(ctx, tp.ID)
+	if tpAfter.Status != TopicError {
+		t.Fatalf("expected topic status error after crash recovery, got %s", tpAfter.Status)
 	}
 
-	// Agent session watermark should only advance monotonically.
-	if err := s.UpsertAgentSession(ctx, AgentSession{ThreadID: th.ID, AgentID: "claude", CLISessionID: "sess-1", LastSeenSeq: 2}); err != nil {
-		t.Fatalf("upsert session: %v", err)
+	// Checklist CRUD.
+	ci, err := s.CreateChecklistItem(ctx, ChecklistItem{TopicID: tp.ID, Text: "补测试", OwnerID: "codex"})
+	if err != nil {
+		t.Fatalf("create checklist: %v", err)
 	}
-	if err := s.UpsertAgentSession(ctx, AgentSession{ThreadID: th.ID, AgentID: "claude", CLISessionID: "", LastSeenSeq: 1}); err != nil {
-		t.Fatalf("upsert session lower seq: %v", err)
-	}
-	sess, err := s.GetAgentSession(ctx, th.ID, "claude")
-	if err != nil || sess.CLISessionID != "sess-1" || sess.LastSeenSeq != 2 {
-		t.Fatalf("unexpected session: %+v, err=%v", sess, err)
+	done := true
+	ci, err = s.UpdateChecklistItem(ctx, tp.ID, ci.ID, nil, &done, nil)
+	if err != nil || !ci.Done {
+		t.Fatalf("update checklist failed: %+v, err=%v", ci, err)
 	}
 
-	// Memories.
-	if _, err := s.PutMemory(ctx, Memory{Scope: "global", Key: "style", Content: "极简优先"}); err != nil {
-		t.Fatalf("put memory: %v", err)
-	}
-	mems, err := s.ListMemories(ctx, "global", "thread:"+th.ID)
-	if err != nil || len(mems) != 1 || mems[0].Content != "极简优先" {
-		t.Fatalf("unexpected memories: %+v, err=%v", mems, err)
+	// Decision API config roundtrip.
+	saved, err := s.SaveDecisionConfig(ctx, DecisionAPIConfig{
+		Enabled:             true,
+		BaseURL:             "https://api.example.com/v1",
+		APIKey:              "sk-secret",
+		Model:               "gpt-4o-mini",
+		ConfidenceThreshold: 0.8,
+		MaxAutoHops:         6,
+		RouteAfterAgent:     true,
+	})
+	if err != nil || !saved.Enabled || !saved.HasAPIKey || saved.ConfidenceThreshold != 0.8 {
+		t.Fatalf("unexpected decision config: %+v, err=%v", saved, err)
 	}
 }

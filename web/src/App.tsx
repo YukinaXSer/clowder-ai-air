@@ -1,14 +1,18 @@
 import { useCallback, useEffect, useState } from "react";
 import { AgentsDrawer } from "./components/AgentsDrawer";
 import { ChatPane } from "./components/ChatPane";
-import { MemoryDrawer } from "./components/MemoryDrawer";
+import { NewTopicModal } from "./components/NewTopicModal";
+import { ScenePanel } from "./components/ScenePanel";
+import { SettingsDrawer } from "./components/SettingsDrawer";
 import { Sidebar } from "./components/Sidebar";
 import {
   api,
-  subscribeThreadEvents,
+  subscribeTopicEvents,
   type Agent,
   type Message,
-  type Thread,
+  type Project,
+  type SceneSnapshot,
+  type Topic,
 } from "./lib/api";
 
 export function App() {
@@ -16,15 +20,21 @@ export function App() {
     localStorage.getItem("clowder-theme") === "dark" ? "dark" : "light",
   );
   const [agents, setAgents] = useState<Agent[]>([]);
-  const [threads, setThreads] = useState<Thread[]>([]);
-  const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [topics, setTopics] = useState<Topic[]>([]);
+  const [activeTopicId, setActiveTopicId] = useState<string | null>(null);
+  const [onlyInbox, setOnlyInbox] = useState(false);
+
   const [messages, setMessages] = useState<Message[]>([]);
   const [activeAgents, setActiveAgents] = useState<string[]>([]);
+  const [scene, setScene] = useState<SceneSnapshot | null>(null);
+  const [sceneOpen, setSceneOpen] = useState(() =>
+    typeof window !== "undefined" ? window.innerWidth > 1060 : true,
+  );
+  const [draft, setDraft] = useState("");
 
-  const [drawer, setDrawer] = useState<"none" | "agents" | "memory">("none");
-  const [newThreadOpen, setNewThreadOpen] = useState(false);
-  const [newProjectPath, setNewProjectPath] = useState("");
-  const [newTitle, setNewTitle] = useState("");
+  const [drawer, setDrawer] = useState<"none" | "agents" | "settings">("none");
+  const [newTopicOpen, setNewTopicOpen] = useState(false);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -35,39 +45,49 @@ export function App() {
     setAgents(await api.listAgents());
   }, []);
 
-  const refreshThreads = useCallback(async () => {
-    const list = await api.listThreads();
-    setThreads(list);
-    setActiveThreadId((prev) => {
+  const refreshProjects = useCallback(async () => {
+    setProjects(await api.listProjects());
+  }, []);
+
+  const refreshTopics = useCallback(async () => {
+    const list = await api.listTopics();
+    setTopics(list);
+    setActiveTopicId((prev) => {
       if (prev && list.some((t) => t.id === prev)) return prev;
       return list[0]?.id ?? null;
     });
   }, []);
 
-  const loadMessages = useCallback(async (threadId: string) => {
-    const res = await api.listMessages(threadId);
-    setMessages(res.messages);
-    setActiveAgents(res.activeAgents);
+  const loadTopicData = useCallback(async (topicId: string) => {
+    const [msgRes, sceneRes] = await Promise.all([
+      api.listMessages(topicId),
+      api.getScene(topicId),
+    ]);
+    setMessages(msgRes.messages);
+    setActiveAgents(msgRes.activeAgents);
+    setScene(sceneRes);
   }, []);
 
   useEffect(() => {
     void refreshAgents();
-    void refreshThreads();
-  }, [refreshAgents, refreshThreads]);
+    void refreshProjects();
+    void refreshTopics();
+  }, [refreshAgents, refreshProjects, refreshTopics]);
 
   useEffect(() => {
-    if (!activeThreadId) {
+    if (!activeTopicId) {
       setMessages([]);
       setActiveAgents([]);
+      setScene(null);
       return;
     }
-    void loadMessages(activeThreadId);
+    void loadTopicData(activeTopicId);
 
-    const unsub = subscribeThreadEvents(activeThreadId, {
-      onReconnect: () => void loadMessages(activeThreadId),
+    const unsub = subscribeTopicEvents(activeTopicId, {
+      onReconnect: () => void loadTopicData(activeTopicId),
       onMessageCreated: (m) => {
         setMessages((prev) => (prev.some((x) => x.id === m.id) ? prev : [...prev, m]));
-        void refreshThreads();
+        void refreshTopics();
       },
       onDelta: (d) => {
         setMessages((prev) =>
@@ -92,6 +112,9 @@ export function App() {
       onMessageDone: (done) => {
         setMessages((prev) => prev.map((m) => (m.id === done.id ? done : m)));
       },
+      onTopicUpdated: (updated) => {
+        setTopics((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+      },
       onAgentStatus: (st) => {
         setActiveAgents((prev) => {
           const set = new Set(prev);
@@ -100,73 +123,121 @@ export function App() {
           return Array.from(set);
         });
       },
+      onSceneUpdated: () => {
+        void api.getScene(activeTopicId).then(setScene);
+      },
     });
     return unsub;
-  }, [activeThreadId, loadMessages, refreshThreads]);
+  }, [activeTopicId, loadTopicData, refreshTopics]);
 
-  const activeThread = threads.find((t) => t.id === activeThreadId) ?? null;
+  const activeTopic = topics.find((t) => t.id === activeTopicId) ?? null;
 
-  const handleCreateThread = async () => {
-    const created = await api.createThread({
-      title: newTitle.trim() || "新对话",
-      projectPath: newProjectPath.trim(),
-    });
-    setNewThreadOpen(false);
-    setNewTitle("");
-    await refreshThreads();
-    setActiveThreadId(created.id);
+  const handleToggleProject = async (projectId: string) => {
+    if (!activeTopic) return;
+    const exists = activeTopic.projects.some((p) => p.id === projectId);
+    const nextIds = exists
+      ? activeTopic.projects.filter((p) => p.id !== projectId).map((p) => p.id)
+      : [...activeTopic.projects.map((p) => p.id), projectId];
+    const updated = await api.setTopicProjects(activeTopic.id, { projectIds: nextIds });
+    setTopics((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+    setScene(await api.getScene(activeTopic.id));
+  };
+
+  const handleAddProjectPath = async (dirPath: string) => {
+    if (!activeTopic) return;
+    const p = await api.createProject({ path: dirPath });
+    await refreshProjects();
+    const nextIds = Array.from(new Set([...activeTopic.projects.map((x) => x.id), p.id]));
+    const updated = await api.setTopicProjects(activeTopic.id, { projectIds: nextIds });
+    setTopics((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+    setScene(await api.getScene(activeTopic.id));
   };
 
   return (
     <div className="app-shell">
       <Sidebar
-        threads={threads}
-        activeThreadId={activeThreadId}
+        topics={topics}
+        agents={agents}
+        activeTopicId={activeTopicId}
+        onlyInbox={onlyInbox}
         theme={theme}
-        onSelectThread={setActiveThreadId}
-        onNewThread={() => setNewThreadOpen(true)}
+        onToggleInbox={() => setOnlyInbox((v) => !v)}
+        onSelectTopic={setActiveTopicId}
+        onNewTopic={() => setNewTopicOpen(true)}
         onTogglePin={async (t) => {
-          await api.updateThread(t.id, { pinned: !t.pinned });
-          await refreshThreads();
+          await api.updateTopic(t.id, { pinned: !t.pinned });
+          await refreshTopics();
         }}
-        onDeleteThread={async (id) => {
-          await api.deleteThread(id);
-          await refreshThreads();
+        onDeleteTopic={async (id) => {
+          await api.deleteTopic(id);
+          await refreshTopics();
         }}
         onOpenAgents={() => setDrawer("agents")}
+        onOpenSettings={() => setDrawer("settings")}
         onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
       />
 
-      {activeThread ? (
-        <ChatPane
-          thread={activeThread}
-          messages={messages}
-          agents={agents}
-          activeAgents={activeAgents}
-          onRenameThread={async (title) => {
-            await api.updateThread(activeThread.id, { title });
-            await refreshThreads();
-          }}
-          onSend={async (content) => {
-            await api.postMessage(activeThread.id, content);
-          }}
-          onCancel={async () => {
-            await api.cancelThread(activeThread.id);
-          }}
-          onOpenMemory={() => setDrawer("memory")}
-          onOpenAgents={() => setDrawer("agents")}
-        />
-      ) : (
-        <main className="main-pane">
-          <div className="empty-state">
-            <h2>Clowder AI</h2>
-            <p>多 Agent 本地协作工作台 · Go + SQLite + React</p>
-            <button className="pill-btn primary" onClick={() => setNewThreadOpen(true)}>
-              新建第一条对话
-            </button>
-          </div>
-        </main>
-      )}
+      <main className="main-island">
+        {activeTopic ? (
+          <>
+            <ChatPane
+              topic={activeTopic}
+              projects={projects}
+              messages={messages}
+              agents={agents}
+              activeAgents={activeAgents}
+              sceneOpen={sceneOpen}
+              diffCount={scene?.diffs.length ?? 0}
+              draft={draft}
+              onDraftChange={setDraft}
+              onToggleScene={() => setSceneOpen((v) => !v)}
+              onRenameTopic={async (title) => {
+                await api.updateTopic(activeTopic.id, { title });
+                await refreshTopics();
+              }}
+              onToggleProject={handleToggleProject}
+              onAddProjectPath={handleAddProjectPath}
+              onSend={async (content) => {
+                await api.postMessage(activeTopic.id, content);
+              }}
+              onResolveDecision={async (msgId, option) => {
+                await api.resolveDecision(activeTopic.id, msgId, option);
+              }}
+              onCancel={async () => {
+                await api.cancelTopic(activeTopic.id);
+              }}
+            />
+
+            {sceneOpen && (
+              <ScenePanel
+                topicId={activeTopic.id}
+                scene={scene}
+                onRefreshScene={async () => {
+                  setScene(await api.getScene(activeTopic.id));
+                }}
+                onClose={() => setSceneOpen(false)}
+                onQuoteFile={(refText) =>
+                  setDraft((d) => `${d}${d && !d.endsWith(" ") ? " " : ""}${refText} `)
+                }
+              />
+            )}
+          </>
+        ) : (
+          <section className="chat-col">
+            <div className="empty-state">
+              <h2>Clowder AI</h2>
+              <p>左聊右看的多 Agent 本地协作工作台 · 支持跨项目话题与两层触发内核</p>
+              <button
+                type="button"
+                className="btn primary"
+                onClick={() => setNewTopicOpen(true)}
+              >
+                新建第一条话题
+              </button>
+            </div>
+          </section>
+        )}
+      </main>
 
       {drawer === "agents" && (
         <AgentsDrawer
@@ -176,41 +247,24 @@ export function App() {
         />
       )}
 
-      {drawer === "memory" && (
-        <MemoryDrawer threadId={activeThreadId} onClose={() => setDrawer("none")} />
-      )}
+      {drawer === "settings" && <SettingsDrawer onClose={() => setDrawer("none")} />}
 
-      {newThreadOpen && (
-        <div className="modal-backdrop" onClick={() => setNewThreadOpen(false)}>
-          <div className="modal" onClick={(e) => e.stopPropagation()}>
-            <h3>新建对话</h3>
-            <div className="field">
-              <label>标题（留空将自动从首条消息提取）</label>
-              <input
-                autoFocus
-                value={newTitle}
-                onChange={(e) => setNewTitle(e.target.value)}
-                placeholder="如：接口重构评审"
-              />
-            </div>
-            <div className="field">
-              <label>工作目录（Agent CLI 的 cwd，留空默认当前目录）</label>
-              <input
-                value={newProjectPath}
-                onChange={(e) => setNewProjectPath(e.target.value)}
-                placeholder="/Users/you/repos/my-project"
-              />
-            </div>
-            <div className="modal-actions">
-              <button className="pill-btn" onClick={() => setNewThreadOpen(false)}>
-                取消
-              </button>
-              <button className="pill-btn primary" onClick={() => void handleCreateThread()}>
-                创建
-              </button>
-            </div>
-          </div>
-        </div>
+      {newTopicOpen && (
+        <NewTopicModal
+          projects={projects}
+          onClose={() => setNewTopicOpen(false)}
+          onCreate={async (title, projectIds, extraPath) => {
+            const created = await api.createTopic({
+              title,
+              projectIds,
+              projectPaths: extraPath ? [extraPath] : [],
+            });
+            setNewTopicOpen(false);
+            await refreshProjects();
+            await refreshTopics();
+            setActiveTopicId(created.id);
+          }}
+        />
       )}
     </div>
   );

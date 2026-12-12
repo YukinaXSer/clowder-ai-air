@@ -17,13 +17,14 @@ const (
 	ModeIdeate  RoutingMode = "ideate"  // parallel
 )
 
-const MaxA2AFanout = 2
-
 type RoutingDecision struct {
 	TargetAgentIDs []string    `json:"targetAgentIds"`
 	Mode           RoutingMode `json:"mode"`
 	Critique       bool        `json:"critique"`
 	Explicit       bool        `json:"explicit"`
+	Layer          string      `json:"layer"` // layer1_explicit | layer2_decision_api | fallback
+	Reason         string      `json:"reason,omitempty"`
+	Confidence     float64     `json:"confidence,omitempty"`
 }
 
 var (
@@ -31,7 +32,6 @@ var (
 	reInlineCode = regexp.MustCompile("`[^`]+`")
 	reURL        = regexp.MustCompile(`https?://\S+`)
 	reEmail      = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)
-	reListPrefix = regexp.MustCompile(`^(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+)?`)
 )
 
 type aliasEntry struct {
@@ -47,7 +47,7 @@ func buildAliasTable(agents []store.Agent) []aliasEntry {
 		if !a.Available {
 			continue
 		}
-		candidates := append([]string{a.ID, a.Name}, a.Aliases...)
+		candidates := append([]string{a.ID, a.Name, a.DisplayName}, a.Aliases...)
 		for _, c := range candidates {
 			c = strings.TrimSpace(strings.TrimPrefix(c, "@"))
 			if c == "" {
@@ -66,7 +66,6 @@ func buildAliasTable(agents []store.Agent) []aliasEntry {
 			})
 		}
 	}
-	// Longest alias first prevents @opus matching @opus-45.
 	sort.Slice(list, func(i, j int) bool {
 		if list[i].runeLen != list[j].runeLen {
 			return list[i].runeLen > list[j].runeLen
@@ -119,7 +118,7 @@ func hasTag(text, tag string) bool {
 }
 
 // ParseUserMentions extracts ordered, deduplicated available agent IDs from user text.
-func ParseUserMentions(text string, agents []store.Agent, threadParticipants []string) []string {
+func ParseUserMentions(text string, agents []store.Agent, topicParticipants []string) []string {
 	clean := stripNonMentionText(text)
 	low := strings.ToLower(clean)
 	table := buildAliasTable(agents)
@@ -148,7 +147,6 @@ func ParseUserMentions(text string, agents []store.Agent, threadParticipants []s
 		}
 		rest := low[i+1:]
 
-		// Group aliases: @all / @全体
 		for _, grp := range []string{"all", "全体"} {
 			if strings.HasPrefix(rest, grp) && isTokenBoundary(rest, len(grp)) {
 				for _, id := range availOrder {
@@ -158,11 +156,10 @@ func ParseUserMentions(text string, agents []store.Agent, threadParticipants []s
 				goto nextChar
 			}
 		}
-		// Group aliases: @thread / @本帖
-		for _, grp := range []string{"thread", "本帖"} {
+		for _, grp := range []string{"topic", "thread", "本帖", "本话题"} {
 			if strings.HasPrefix(rest, grp) && isTokenBoundary(rest, len(grp)) {
-				if len(threadParticipants) > 0 {
-					for _, id := range threadParticipants {
+				if len(topicParticipants) > 0 {
+					for _, id := range topicParticipants {
 						add(id)
 					}
 				} else {
@@ -188,12 +185,14 @@ func ParseUserMentions(text string, agents []store.Agent, threadParticipants []s
 	return matched
 }
 
-// ResolveUserRouting implements Clowder's mention + fallback precedence and serial/parallel mode rules.
-func ResolveUserRouting(
+// ResolveExplicitOrFallback resolves Layer 1 explicit @mentions, or deterministic local fallback
+// when Decision API is disabled.
+func ResolveExplicitOrFallback(
 	content string,
-	thread store.Thread,
+	topic store.Topic,
 	agents []store.Agent,
 	history []store.Message,
+	allowFallback bool,
 ) RoutingDecision {
 	ideateTag := hasTag(content, "ideate")
 	executeTag := hasTag(content, "execute")
@@ -210,7 +209,6 @@ func ResolveUserRouting(
 		}
 	}
 
-	// Collect thread participants (preferred + anyone who has spoken).
 	partSet := map[string]bool{}
 	var participants []string
 	addPart := func(id string) {
@@ -219,7 +217,7 @@ func ResolveUserRouting(
 			participants = append(participants, id)
 		}
 	}
-	for _, id := range thread.PreferredAgentIDs {
+	for _, id := range topic.PreferredAgentIDs {
 		addPart(id)
 	}
 	for _, m := range history {
@@ -230,11 +228,12 @@ func ResolveUserRouting(
 
 	targets := ParseUserMentions(content, agents, participants)
 	explicit := len(targets) > 0
+	layer := "layer1_explicit"
 
-	if !explicit {
-		// 1. #ideate with multiple preferred agents
+	if !explicit && allowFallback {
+		layer = "fallback"
 		var validPreferred []string
-		for _, id := range thread.PreferredAgentIDs {
+		for _, id := range topic.PreferredAgentIDs {
 			if availSet[id] {
 				validPreferred = append(validPreferred, id)
 			}
@@ -242,41 +241,32 @@ func ResolveUserRouting(
 		if ideateTag && len(validPreferred) > 1 {
 			targets = validPreferred
 		}
-	}
-	if len(targets) == 0 {
-		// 2. Most recent user-mentioned available agent in history
-		for i := len(history) - 1; i >= 0; i-- {
-			if history[i].SenderType == store.SenderUser {
-				prev := ParseUserMentions(history[i].Content, agents, participants)
-				if len(prev) > 0 {
-					targets = prev
+		if len(targets) == 0 {
+			for i := len(history) - 1; i >= 0; i-- {
+				if history[i].SenderType == store.SenderUser {
+					prev := ParseUserMentions(history[i].Content, agents, participants)
+					if len(prev) > 0 {
+						targets = prev
+						break
+					}
+				}
+			}
+		}
+		if len(targets) == 0 {
+			for i := len(history) - 1; i >= 0; i-- {
+				m := history[i]
+				if m.SenderType == store.SenderAgent && m.Status == store.StatusComplete && availSet[m.AgentID] {
+					targets = []string{m.AgentID}
 					break
 				}
 			}
 		}
-	}
-	if len(targets) == 0 {
-		// 3. Most recently active available agent in thread
-		for i := len(history) - 1; i >= 0; i-- {
-			m := history[i]
-			if m.SenderType == store.SenderAgent && m.Status == store.StatusComplete && availSet[m.AgentID] {
-				targets = []string{m.AgentID}
-				break
-			}
+		if len(targets) == 0 && len(validPreferred) > 0 {
+			targets = []string{validPreferred[0]}
 		}
-	}
-	if len(targets) == 0 {
-		// 4. First valid preferred agent
-		for _, id := range thread.PreferredAgentIDs {
-			if availSet[id] {
-				targets = []string{id}
-				break
-			}
+		if len(targets) == 0 && firstAvail != "" {
+			targets = []string{firstAvail}
 		}
-	}
-	if len(targets) == 0 && firstAvail != "" {
-		// 5. Global default first available agent
-		targets = []string{firstAvail}
 	}
 
 	mode := ModeExecute
@@ -291,47 +281,14 @@ func ResolveUserRouting(
 		mode = ModeExecute
 	}
 
+	if targets == nil {
+		targets = []string{}
+	}
 	return RoutingDecision{
 		TargetAgentIDs: targets,
 		Mode:           mode,
 		Critique:       critiqueTag,
 		Explicit:       explicit,
+		Layer:          layer,
 	}
-}
-
-// ParseA2ALineStartMentions extracts strict line-start @mentions from a completed
-// agent reply. Mid-sentence mentions, code blocks, and self-mentions are ignored.
-// Fan-out is capped at MaxA2AFanout (2).
-func ParseA2ALineStartMentions(reply, speakerAgentID string, agents []store.Agent) []string {
-	stripped := reFencedCode.ReplaceAllString(reply, "")
-	table := buildAliasTable(agents)
-
-	var targets []string
-	added := map[string]bool{}
-
-	for _, rawLine := range strings.Split(stripped, "\n") {
-		line := strings.TrimSpace(rawLine)
-		if line == "" {
-			continue
-		}
-		line = reListPrefix.ReplaceAllString(line, "")
-		line = strings.TrimSpace(line)
-		if !strings.HasPrefix(line, "@") {
-			continue
-		}
-		rest := strings.ToLower(line[1:])
-		for _, entry := range table {
-			if strings.HasPrefix(rest, entry.aliasLower) && isTokenBoundary(rest, len(entry.aliasLower)) {
-				if entry.agentID != speakerAgentID && !added[entry.agentID] {
-					added[entry.agentID] = true
-					targets = append(targets, entry.agentID)
-					if len(targets) >= MaxA2AFanout {
-						return targets
-					}
-				}
-				break
-			}
-		}
-	}
-	return targets
 }

@@ -1,0 +1,210 @@
+package engine
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/liu-zhengdong/clowder-ai/internal/store"
+)
+
+type DecisionInput struct {
+	Topic       store.Topic
+	Agents      []store.Agent
+	History     []store.Message
+	Trigger     store.Message
+	TriggerKind string // "user_message" | "agent_completed"
+}
+
+type DecisionOutput struct {
+	Action     string      `json:"action"` // wake | ask_human | stop
+	Targets    []string    `json:"targets"`
+	Mode       RoutingMode `json:"mode"` // serial | parallel (maps to execute | ideate)
+	Confidence float64     `json:"confidence"`
+	Reason     string      `json:"reason"`
+	Question   string      `json:"question,omitempty"`
+	Options    []string    `json:"options,omitempty"`
+}
+
+// Decider is the pluggable Layer 2 Decision API interface (ADR 003).
+type Decider interface {
+	Decide(ctx context.Context, cfg store.DecisionAPIConfig, in DecisionInput) (DecisionOutput, error)
+}
+
+// OpenAICompatDecider calls an OpenAI-compatible Decision / Chat Completions endpoint
+// with strict JSON output and calibrated confidence scoring.
+type OpenAICompatDecider struct {
+	Client *http.Client
+}
+
+func NewOpenAICompatDecider() *OpenAICompatDecider {
+	return &OpenAICompatDecider{
+		Client: &http.Client{Timeout: 12 * time.Second},
+	}
+}
+
+func (d *OpenAICompatDecider) Decide(ctx context.Context, cfg store.DecisionAPIConfig, in DecisionInput) (DecisionOutput, error) {
+	base := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
+	if base == "" {
+		return DecisionOutput{}, errors.New("decision API baseUrl is empty")
+	}
+	endpoint := base
+	if !strings.HasSuffix(endpoint, "/chat/completions") && !strings.HasSuffix(endpoint, "/decisions") {
+		endpoint += "/chat/completions"
+	}
+
+	model := strings.TrimSpace(cfg.Model)
+	if model == "" {
+		model = "gpt-4o-mini"
+	}
+
+	var roster strings.Builder
+	availIDs := map[string]bool{}
+	for _, a := range in.Agents {
+		if !a.Available {
+			continue
+		}
+		availIDs[a.ID] = true
+		fmt.Fprintf(&roster, "- id=%q name=%q role=%q restrictions=%v\n", a.ID, a.DisplayName, a.Role, a.Restrictions)
+	}
+
+	var projNames []string
+	for _, p := range in.Topic.Projects {
+		projNames = append(projNames, p.Name)
+	}
+
+	// Include last 8 messages for fast, bounded routing context.
+	start := 0
+	if len(in.History) > 8 {
+		start = len(in.History) - 8
+	}
+	var conv strings.Builder
+	for _, m := range in.History[start:] {
+		who := "人类"
+		if m.SenderType == store.SenderAgent {
+			who = "Agent:" + m.AgentID
+		} else if m.SenderType == store.SenderSystem {
+			who = "系统"
+		}
+		fmt.Fprintf(&conv, "[%s] %s\n", who, truncateHeadTail(m.Content, 360))
+	}
+
+	sysPrompt := `你是多 Agent 协作工作台的决策路由层（Decision API）。根据聊天记录和成员画像，严格输出 JSON 对象，不得包含多余说明。
+可选 action：
+- "wake"：明确需要拉起 targets 中的 1~2 位成员继续推进；mode 为 "serial" 或 "parallel"。
+- "ask_human"：存在业务/产品取舍或信息不足，需要人类拍板，提供 question 和 2~3 个简短 options。
+- "stop"：当前对话已自然收口、或不需要再拉起任何 Agent（交给人类）。
+输出字段：{"action":"wake|ask_human|stop","targets":["agentId"],"mode":"serial|parallel","confidence":0.0-1.0,"reason":"15字以内简明理由","question":"","options":[]}`
+
+	userPrompt := fmt.Sprintf(
+		"触发类型：%s\n话题：%s\n关联项目：%s\n可用成员：\n%s\n最近聊天记录：\n%s\n最新触发消息：%s",
+		in.TriggerKind,
+		in.Topic.Title,
+		strings.Join(projNames, ", "),
+		roster.String(),
+		conv.String(),
+		truncateHeadTail(in.Trigger.Content, 600),
+	)
+
+	reqBody := map[string]any{
+		"model":       model,
+		"temperature": 0,
+		"response_format": map[string]string{
+			"type": "json_object",
+		},
+		"messages": []map[string]string{
+			{"role": "system", "content": sysPrompt},
+			{"role": "user", "content": userPrompt},
+		},
+	}
+	rawBody, err := json.Marshal(reqBody)
+	if err != nil {
+		return DecisionOutput{}, err
+	}
+
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(rawBody))
+	if err != nil {
+		return DecisionOutput{}, err
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	if strings.TrimSpace(cfg.APIKey) != "" {
+		httpReq.Header.Set("Authorization", "Bearer "+strings.TrimSpace(cfg.APIKey))
+	}
+
+	client := d.Client
+	if client == nil {
+		client = &http.Client{Timeout: 12 * time.Second}
+	}
+	resp, err := client.Do(httpReq)
+	if err != nil {
+		return DecisionOutput{}, fmt.Errorf("decision api request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return DecisionOutput{}, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return DecisionOutput{}, fmt.Errorf("decision api HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(bodyBytes)))
+	}
+
+	// Support either direct Decision JSON response or OpenAI Chat Completions envelope.
+	var direct DecisionOutput
+	if err := json.Unmarshal(bodyBytes, &direct); err == nil && direct.Action != "" {
+		return normalizeDecision(direct, in.Agents, in.Trigger.AgentID), nil
+	}
+
+	var envelope struct {
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	if err := json.Unmarshal(bodyBytes, &envelope); err != nil || len(envelope.Choices) == 0 {
+		return DecisionOutput{}, fmt.Errorf("decision api invalid response: %s", strings.TrimSpace(string(bodyBytes)))
+	}
+
+	content := strings.TrimSpace(envelope.Choices[0].Message.Content)
+	content = strings.TrimPrefix(content, "```json")
+	content = strings.TrimPrefix(content, "```")
+	content = strings.TrimSuffix(content, "```")
+	content = strings.TrimSpace(content)
+
+	var out DecisionOutput
+	if err := json.Unmarshal([]byte(content), &out); err != nil {
+		return DecisionOutput{}, fmt.Errorf("parse decision json: %w", err)
+	}
+	return normalizeDecision(out, in.Agents, in.Trigger.AgentID), nil
+}
+
+func normalizeDecision(out DecisionOutput, agents []store.Agent, speakerID string) DecisionOutput {
+	out.Action = strings.ToLower(strings.TrimSpace(out.Action))
+	if out.Action == "" {
+		out.Action = "stop"
+	}
+	rawMode := strings.ToLower(strings.TrimSpace(string(out.Mode)))
+	if rawMode == "parallel" || rawMode == string(ModeIdeate) {
+		out.Mode = ModeIdeate
+	} else {
+		out.Mode = ModeExecute
+	}
+
+	resolved := make([]string, 0, len(out.Targets))
+	seen := map[string]bool{}
+	for _, raw := range out.Targets {
+		if id := resolveSingleAgent(raw, agents); id != "" && id != speakerID && !seen[id] {
+			seen[id] = true
+			resolved = append(resolved, id)
+		}
+	}
+	out.Targets = resolved
+	return out
+}

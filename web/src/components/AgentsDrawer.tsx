@@ -73,14 +73,14 @@ export function AgentsDrawer({ agents, onClose, onChanged }: AgentsDrawerProps) 
       <div className="drawer" onClick={(e) => e.stopPropagation()}>
         <div className="drawer-head">
           <span>团队成员（Agents）</span>
-          <div style={{ display: "flex", gap: 4 }}>
+          <div style={{ display: "flex", gap: 6 }}>
             {!editing && (
-              <button className="pill-btn primary" onClick={startCreate}>
+              <button type="button" className="btn primary" onClick={startCreate}>
                 <Plus size={14} />
                 <span>新增</span>
               </button>
             )}
-            <button className="icon-btn" onClick={onClose}>
+            <button type="button" className="icon-btn" onClick={onClose}>
               <X size={16} />
             </button>
           </div>
@@ -103,7 +103,7 @@ export function AgentsDrawer({ agents, onClose, onChanged }: AgentsDrawerProps) 
                 <input
                   value={editing.displayName ?? ""}
                   onChange={(e) => setEditing({ ...editing, displayName: e.target.value })}
-                  placeholder="Claude · 架构与实现"
+                  placeholder="Claude"
                 />
               </div>
               <div className="field">
@@ -123,7 +123,7 @@ export function AgentsDrawer({ agents, onClose, onChanged }: AgentsDrawerProps) 
                 <input
                   value={editing.model ?? ""}
                   onChange={(e) => setEditing({ ...editing, model: e.target.value })}
-                  placeholder="如 claude-sonnet-4-5 / o3"
+                  placeholder="留空走本机 CLI 默认配置"
                 />
               </div>
               <div className="field">
@@ -158,10 +158,10 @@ export function AgentsDrawer({ agents, onClose, onChanged }: AgentsDrawerProps) 
                 />
               </div>
               <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
-                <button className="pill-btn" onClick={() => setEditing(null)}>
+                <button type="button" className="btn" onClick={() => setEditing(null)}>
                   取消
                 </button>
-                <button className="pill-btn primary" onClick={() => void save()}>
+                <button type="button" className="btn primary" onClick={() => void save()}>
                   保存
                 </button>
               </div>
@@ -171,13 +171,15 @@ export function AgentsDrawer({ agents, onClose, onChanged }: AgentsDrawerProps) 
               <div className="item-card" key={a.id}>
                 <div className="item-card-head">
                   <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                    <span className="agent-badge-dot" style={{ background: a.color }} />
+                    <span className="dot" style={{ background: a.color }} />
                     <strong style={{ color: "var(--ink-strong)" }}>{a.displayName}</strong>
-                    <span className="agent-meta">{a.adapter}</span>
+                    <span className="msg-meta">{a.adapter}</span>
                   </div>
                   <div style={{ display: "flex", gap: 4 }}>
                     <button
-                      className="pill-btn"
+                      type="button"
+                      className="btn"
+                      style={{ height: 26, padding: "0 8px", fontSize: 12 }}
                       onClick={async () => {
                         await api.updateAgent(a.id, { ...a, available: !a.available });
                         await onChanged();
@@ -185,18 +187,25 @@ export function AgentsDrawer({ agents, onClose, onChanged }: AgentsDrawerProps) 
                     >
                       {a.available ? "已启用" : "已停用"}
                     </button>
-                    <button className="pill-btn" onClick={() => startEdit(a)}>
+                    <button
+                      type="button"
+                      className="btn"
+                      style={{ height: 26, padding: "0 8px", fontSize: 12 }}
+                      onClick={() => startEdit(a)}
+                    >
                       编辑
                     </button>
                     <button
+                      type="button"
                       className="icon-btn"
+                      style={{ width: 26, height: 26 }}
                       title="删除"
                       onClick={async () => {
                         await api.deleteAgent(a.id);
                         await onChanged();
                       }}
                     >
-                      <Trash2 size={14} />
+                      <Trash2 size={13} />
                     </button>
                   </div>
                 </div>

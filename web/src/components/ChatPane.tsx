@@ -1,93 +1,190 @@
-import { BookOpen, Folder, Terminal, Users } from "lucide-react";
+import { ArrowRight, Check, ChevronRight, PanelRight, Plus } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { Agent, Message, Thread } from "../lib/api";
+import {
+  STATUS_META,
+  type Agent,
+  type Message,
+  type Project,
+  type Topic,
+} from "../lib/api";
 import { Composer } from "./Composer";
 
 interface ChatPaneProps {
-  thread: Thread;
+  topic: Topic;
+  projects: Project[];
   messages: Message[];
   agents: Agent[];
   activeAgents: string[];
-  onRenameThread: (title: string) => void;
+  sceneOpen: boolean;
+  diffCount: number;
+  draft: string;
+  onDraftChange: (v: string) => void;
+  onToggleScene: () => void;
+  onRenameTopic: (title: string) => void;
+  onToggleProject: (projectId: string) => Promise<void>;
+  onAddProjectPath: (dirPath: string) => Promise<void>;
   onSend: (content: string) => Promise<void>;
+  onResolveDecision: (msgId: string, option: string) => Promise<void>;
   onCancel: () => Promise<void>;
-  onOpenMemory: () => void;
-  onOpenAgents: () => void;
+}
+
+function formatTime(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
 }
 
 export function ChatPane({
-  thread,
+  topic,
+  projects,
   messages,
   agents,
   activeAgents,
-  onRenameThread,
+  sceneOpen,
+  diffCount,
+  draft,
+  onDraftChange,
+  onToggleScene,
+  onRenameTopic,
+  onToggleProject,
+  onAddProjectPath,
   onSend,
+  onResolveDecision,
   onCancel,
-  onOpenMemory,
-  onOpenAgents,
 }: ChatPaneProps) {
-  const [titleDraft, setTitleDraft] = useState(thread.title);
+  const [titleDraft, setTitleDraft] = useState(topic.title);
+  const [projPopOpen, setProjPopOpen] = useState(false);
+  const [customPath, setCustomPath] = useState("");
   const endRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    setTitleDraft(thread.title);
-  }, [thread.id, thread.title]);
+    setTitleDraft(topic.title);
+  }, [topic.id, topic.title]);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [messages.length, messages[messages.length - 1]?.content]);
 
   const agentMap = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
+  const st = STATUS_META[topic.status] ?? STATUS_META.needs_reply;
 
   return (
-    <main className="main-pane">
-      <header className="topbar">
-        <div className="topbar-left">
+    <section className="chat-col">
+      <header className="chat-topbar">
+        <div className="chat-topbar-left">
           <input
-            className="thread-title-input"
+            className="title-input"
             value={titleDraft}
             onChange={(e) => setTitleDraft(e.target.value)}
             onBlur={() => {
               const trimmed = titleDraft.trim();
-              if (trimmed && trimmed !== thread.title) onRenameThread(trimmed);
+              if (trimmed && trimmed !== topic.title) onRenameTopic(trimmed);
             }}
             onKeyDown={(e) => {
               if (e.key === "Enter") (e.target as HTMLInputElement).blur();
             }}
           />
-          {thread.projectPath && (
-            <span className="path-pill" title={thread.projectPath}>
-              <Folder size={12} />
-              {thread.projectPath}
+
+          {topic.projects.map((p) => (
+            <span className="proj-chip" key={p.id} title={p.path}>
+              {p.name}
             </span>
-          )}
+          ))}
+
+          <div className="proj-add-wrap">
+            <button
+              type="button"
+              className="proj-add-btn"
+              onClick={() => setProjPopOpen((v) => !v)}
+            >
+              <Plus size={12} />
+              <span>项目</span>
+            </button>
+            {projPopOpen && (
+              <div className="proj-popover">
+                {projects.map((p) => {
+                  const attached = topic.projects.some((tp) => tp.id === p.id);
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      className="proj-pop-item"
+                      onClick={async () => {
+                        await onToggleProject(p.id);
+                        setProjPopOpen(false);
+                      }}
+                    >
+                      <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{p.name}</span>
+                      {attached && <Check size={13} color="var(--blue)" />}
+                    </button>
+                  );
+                })}
+                <div style={{ display: "flex", gap: 4, paddingTop: 4, borderTop: "1px solid var(--hairline)" }}>
+                  <input
+                    value={customPath}
+                    onChange={(e) => setCustomPath(e.target.value)}
+                    placeholder="挂载本地目录路径..."
+                    style={{
+                      flex: 1,
+                      height: 26,
+                      padding: "0 7px",
+                      borderRadius: 5,
+                      border: "none",
+                      background: "var(--subtle)",
+                      fontSize: 11.5,
+                      outline: "none",
+                    }}
+                    onKeyDown={async (e) => {
+                      if (e.key === "Enter" && customPath.trim()) {
+                        await onAddProjectPath(customPath.trim());
+                        setCustomPath("");
+                        setProjPopOpen(false);
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="btn primary"
+                    style={{ height: 26, padding: "0 8px", fontSize: 11.5 }}
+                    disabled={!customPath.trim()}
+                    onClick={async () => {
+                      await onAddProjectPath(customPath.trim());
+                      setCustomPath("");
+                      setProjPopOpen(false);
+                    }}
+                  >
+                    加
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
         </div>
 
-        <div className="topbar-right">
-          {activeAgents.length > 0 && (
-            <span style={{ fontSize: 12, color: "var(--blue)", marginRight: 4 }}>
-              工作中：{activeAgents.map((id) => agentMap.get(id)?.name ?? id).join("、")}
-            </span>
-          )}
-          <button className="pill-btn" onClick={onOpenMemory}>
-            <BookOpen size={14} />
-            <span>记忆</span>
-          </button>
-          <button className="pill-btn" onClick={onOpenAgents}>
-            <Users size={14} />
-            <span>成员</span>
+        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <span className="status-tag" style={{ background: st.tint, color: st.ink }}>
+            <span className="dot" style={{ background: st.color }} />
+            {st.label}
+          </span>
+          <button
+            type="button"
+            className={`topbar-toggle${sceneOpen ? " is-active" : ""}`}
+            onClick={onToggleScene}
+          >
+            <PanelRight size={14} />
+            <span>现场 ({diffCount})</span>
           </button>
         </div>
       </header>
 
-      <section className="timeline">
+      <div className="timeline">
         <div className="timeline-inner">
           {messages.length === 0 && (
             <div className="empty-state">
-              <h2>开始一段协作对话</h2>
+              <h2>开始这段话题</h2>
               <p>
-                直接输入问题，或用 <code>@claude</code> / <code>@codex</code> /{" "}
-                <code>@gemini</code> 呼叫指定成员；多位成员同时响应时可自动并行。
+                直接描述需求，或用 <code>@claude</code> / <code>@codex</code> /{" "}
+                <code>@gemini</code> 点名成员。改动的文件会实时出现在右侧「现场」。
               </p>
             </div>
           )}
@@ -100,82 +197,147 @@ export function ChatPane({
                 </div>
               );
             }
+
             if (m.senderType === "system") {
               return (
                 <div className="msg-block" key={m.id}>
-                  <div className="msg-system">{m.content}</div>
+                  {m.content && <div className="msg-system">{m.content}</div>}
+                  {m.decision && (
+                    <div
+                      className={`decision-box${m.decision.resolved ? " is-done" : ""}`}
+                      style={{ marginLeft: 0 }}
+                    >
+                      <div className="decision-q">
+                        {m.decision.resolved
+                          ? `已拍板：${m.decision.resolved}`
+                          : m.decision.question}
+                      </div>
+                      {!m.decision.resolved && (
+                        <div className="decision-opts">
+                          {m.decision.options.map((opt, idx) => (
+                            <button
+                              key={opt}
+                              type="button"
+                              className={`btn${idx === 0 ? " primary" : ""}`}
+                              onClick={() => void onResolveDecision(m.id, opt)}
+                            >
+                              {opt}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               );
             }
 
             const ag = m.agentId ? agentMap.get(m.agentId) : undefined;
+            const toolCount = m.toolEvents?.length ?? 0;
+            const hasSteps = Boolean(m.thinking) || toolCount > 0;
+
             return (
-              <article className="msg-agent" key={m.id}>
+              <article className="msg-block" key={m.id}>
                 <div className="msg-agent-head">
-                  <span
-                    className="agent-badge-dot"
-                    style={{ background: ag?.color ?? "var(--blue)" }}
-                  />
-                  <span className="agent-name">{ag?.displayName ?? m.agentId ?? "Agent"}</span>
-                  {m.a2aDepth ? <span className="agent-meta">A2A #{m.a2aDepth}</span> : null}
+                  <span className="dot" style={{ background: ag?.color ?? "var(--blue)" }} />
+                  <span className="msg-sender">{ag?.displayName ?? m.senderName ?? m.agentId}</span>
+                  {ag?.role && <span className="msg-meta">{ag.role}</span>}
+                  <span className="msg-meta">{formatTime(m.createdAt)}</span>
                   {m.status === "streaming" && (
-                    <span className="agent-meta" style={{ color: "var(--blue)" }}>
-                      输出中…
+                    <span className="msg-meta" style={{ color: "var(--blue)" }}>
+                      干活中…
                     </span>
                   )}
                   {m.status === "interrupted" && (
-                    <span className="agent-meta" style={{ color: "var(--yellow)" }}>
+                    <span className="msg-meta" style={{ color: "var(--amber)" }}>
                       已中断
                     </span>
                   )}
                   {m.usage && (m.usage.inputTokens || m.usage.outputTokens) ? (
-                    <span className="agent-meta">
+                    <span className="msg-meta">
                       {m.usage.inputTokens ?? 0} in / {m.usage.outputTokens ?? 0} out
                     </span>
                   ) : null}
                 </div>
 
-                {m.thinking && (
-                  <details className="msg-fold">
-                    <summary>思考过程</summary>
-                    <pre>{m.thinking}</pre>
+                {m.routingNote && <div className="msg-route-note">{m.routingNote}</div>}
+
+                {hasSteps && (
+                  <details className="steps-fold">
+                    <summary>
+                      <ChevronRight size={13} />
+                      <span>
+                        {m.status === "streaming" ? "正在执行" : "已完成"}
+                        {toolCount > 0 ? ` ${toolCount} 条工具事件` : ""}
+                        {m.thinking ? (toolCount > 0 ? " · 含思考过程" : " 思考过程") : ""}
+                      </span>
+                    </summary>
+                    <div className="steps-detail">
+                      {m.thinking && <pre>{m.thinking}</pre>}
+                      {m.toolEvents?.map((te, idx) => (
+                        <div key={`${te.id || idx}-${te.type}`}>
+                          [{te.type === "tool_use" ? "调用" : "返回"} {te.toolName}]{" "}
+                          {te.input || te.output || ""}
+                        </div>
+                      ))}
+                    </div>
                   </details>
                 )}
 
-                {m.toolEvents && m.toolEvents.length > 0 && (
-                  <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-                    {m.toolEvents.map((te, idx) => (
-                      <div className="tool-row" key={`${te.id || idx}-${te.type}`}>
-                        <Terminal size={12} />
-                        <span>
-                          {te.type === "tool_use" ? `调用 ${te.toolName}` : `返回 ${te.toolName}`}
-                        </span>
-                        {te.input && (
-                          <span style={{ color: "var(--ink-3)" }}>
-                            {te.input.length > 90 ? `${te.input.slice(0, 90)}…` : te.input}
-                          </span>
-                        )}
+                {m.content && <div className="msg-body">{m.content}</div>}
+
+                {m.decision && (
+                  <div className={`decision-box${m.decision.resolved ? " is-done" : ""}`}>
+                    <div className="decision-q">
+                      {m.decision.resolved
+                        ? `已拍板：${m.decision.resolved}`
+                        : m.decision.question}
+                    </div>
+                    {!m.decision.resolved && (
+                      <div className="decision-opts">
+                        {m.decision.options.map((opt, idx) => (
+                          <button
+                            key={opt}
+                            type="button"
+                            className={`btn${idx === 0 ? " primary" : ""}`}
+                            onClick={() => void onResolveDecision(m.id, opt)}
+                          >
+                            {opt}
+                          </button>
+                        ))}
                       </div>
-                    ))}
+                    )}
                   </div>
                 )}
 
-                {m.content && <div className="msg-agent-body">{m.content}</div>}
+                {m.action && (m.action.action === "handoff" || m.action.action === "parallel") && m.action.targets && m.action.targets.length > 0 && (
+                  <div className="handoff-note">
+                    <ArrowRight size={12} />
+                    <span>
+                      已交给{" "}
+                      {m.action.targets.map((id) => agentMap.get(id)?.displayName ?? id).join("、")}
+                      {m.action.goal ? `：${m.action.goal}` : ""}
+                    </span>
+                  </div>
+                )}
+
                 {m.errorText && <div className="msg-error">{m.errorText}</div>}
               </article>
             );
           })}
           <div ref={endRef} />
         </div>
-      </section>
+      </div>
 
       <Composer
-        threadId={thread.id}
+        topicId={topic.id}
         agents={agents}
         activeAgents={activeAgents}
+        draft={draft}
+        onDraftChange={onDraftChange}
         onSend={onSend}
         onCancel={onCancel}
       />
-    </main>
+    </section>
   );
 }

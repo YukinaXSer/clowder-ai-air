@@ -42,8 +42,15 @@ func main() {
 		log.Fatalf("seed default agents: %v", err)
 	}
 
+	// Ensure current working directory is available as an initial project when projects list is empty.
+	if projs, err := st.ListProjects(ctx); err == nil && len(projs) == 0 {
+		if wd, err := os.Getwd(); err == nil {
+			_, _ = st.EnsureProject(ctx, "", wd)
+		}
+	}
+
 	reg := runtime.NewDefaultRegistry()
-	eng := engine.New(st, reg)
+	eng := engine.New(st, reg, engine.NewOpenAICompatDecider())
 	srv := server.New(st, eng, reg)
 
 	httpSrv := &http.Server{

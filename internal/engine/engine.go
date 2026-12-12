@@ -7,25 +7,19 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/liu-zhengdong/clowder-ai/internal/runtime"
 	"github.com/liu-zhengdong/clowder-ai/internal/store"
 )
 
-const (
-	MaxQueueDepth     = 5
-	MaxA2ADepth       = 12
-	PingPongWarnAt    = 2
-	PingPongStopAt    = 4
-	SubstantiveMinLen = 200
-)
+const MaxQueueDepth = 5
 
 var ErrQueueFull = errors.New("agent queue is full")
 
 type PostInput struct {
-	ThreadID string `json:"threadId"`
-	Content  string `json:"content"`
+	TopicID    string `json:"topicId"`
+	SenderName string `json:"senderName,omitempty"`
+	Content    string `json:"content"`
 }
 
 type PostResult struct {
@@ -34,17 +28,19 @@ type PostResult struct {
 }
 
 type slotKey struct {
-	threadID string
-	agentID  string
+	topicID string
+	agentID string
 }
 
 type queuedTask struct {
-	threadID        string
-	agentID         string
-	trigger         store.Message
-	critique        bool
-	pingPongWarning bool
-	done            chan struct{} // optional barrier for serial chains
+	topicID     string
+	agentID     string
+	trigger     store.Message
+	critique    bool
+	handoffGoal string
+	routingNote string
+	hopDepth    int
+	done        chan struct{}
 }
 
 type agentSlot struct {
@@ -53,30 +49,29 @@ type agentSlot struct {
 	busy   bool
 }
 
-type pingPongState struct {
-	pairKey string
-	streak  int
-}
-
-// Engine is the single orchestrator for routing, slot execution, A2A handoff, and SSE events.
+// Engine is the single orchestrator for ADR 003 (Layer 1 explicit actions + Layer 2 Decision API),
+// per-(topic, agent) slot scheduling, 6-hop fuse, 4-state topic transitions, and SSE broadcast.
 type Engine struct {
 	store   *store.Store
 	runners *runtime.Registry
+	decider Decider
 	broker  *Broker
 
-	mu       sync.Mutex
-	slots    map[slotKey]*agentSlot
-	pingPong map[string]*pingPongState // keyed by threadID
-	wg       sync.WaitGroup            // tracks active slot workers for graceful shutdown/tests
+	mu    sync.Mutex
+	slots map[slotKey]*agentSlot
+	wg    sync.WaitGroup
 }
 
-func New(st *store.Store, runners *runtime.Registry) *Engine {
+func New(st *store.Store, runners *runtime.Registry, decider Decider) *Engine {
+	if decider == nil {
+		decider = NewOpenAICompatDecider()
+	}
 	return &Engine{
-		store:    st,
-		runners:  runners,
-		broker:   NewBroker(),
-		slots:    map[slotKey]*agentSlot{},
-		pingPong: map[string]*pingPongState{},
+		store:   st,
+		runners: runners,
+		decider: decider,
+		broker:  NewBroker(),
+		slots:   map[slotKey]*agentSlot{},
 	}
 }
 
@@ -84,26 +79,41 @@ func (e *Engine) Broker() *Broker {
 	return e.broker
 }
 
-// Wait blocks until all currently queued/running agent tasks finish (useful for tests & shutdown).
 func (e *Engine) Wait() {
 	e.wg.Wait()
 }
 
-// ActiveAgents returns agent IDs currently busy in the given thread.
-func (e *Engine) ActiveAgents(threadID string) []string {
+func (e *Engine) ActiveAgents(topicID string) []string {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	var out []string
+	out := []string{}
 	for k, s := range e.slots {
-		if k.threadID == threadID && s.busy {
+		if k.topicID == topicID && s.busy {
 			out = append(out, k.agentID)
 		}
 	}
 	return out
 }
 
-func (e *Engine) PreviewRouting(ctx context.Context, threadID, content string) (RoutingDecision, error) {
-	th, err := e.store.GetThread(ctx, threadID)
+func (e *Engine) GetScene(ctx context.Context, topicID string) (SceneSnapshot, error) {
+	tp, err := e.store.GetTopic(ctx, topicID)
+	if err != nil {
+		return SceneSnapshot{}, err
+	}
+	checklist, err := e.store.ListChecklist(ctx, topicID)
+	if err != nil {
+		return SceneSnapshot{}, err
+	}
+	diffs := InspectProjectsDiffs(ctx, tp.Projects)
+	return SceneSnapshot{
+		TopicID:   topicID,
+		Diffs:     diffs,
+		Checklist: checklist,
+	}, nil
+}
+
+func (e *Engine) PreviewRouting(ctx context.Context, topicID, content string) (RoutingDecision, error) {
+	tp, err := e.store.GetTopic(ctx, topicID)
 	if err != nil {
 		return RoutingDecision{}, err
 	}
@@ -111,11 +121,17 @@ func (e *Engine) PreviewRouting(ctx context.Context, threadID, content string) (
 	if err != nil {
 		return RoutingDecision{}, err
 	}
-	history, err := e.store.ListMessages(ctx, threadID, 0)
+	history, err := e.store.ListMessages(ctx, topicID, 0)
 	if err != nil {
 		return RoutingDecision{}, err
 	}
-	return ResolveUserRouting(content, th, agents, history), nil
+	cfg, _ := e.store.GetDecisionConfig(ctx)
+	dec := ResolveExplicitOrFallback(content, tp, agents, history, !cfg.Enabled)
+	if !dec.Explicit && cfg.Enabled {
+		dec.Layer = "layer2_decision_api"
+		dec.Reason = "发送后由 Decision API 自动判定"
+	}
+	return dec, nil
 }
 
 func (e *Engine) PostUserMessage(ctx context.Context, in PostInput) (PostResult, error) {
@@ -124,7 +140,7 @@ func (e *Engine) PostUserMessage(ctx context.Context, in PostInput) (PostResult,
 		return PostResult{}, errors.New("message content cannot be empty")
 	}
 
-	th, err := e.store.GetThread(ctx, in.ThreadID)
+	tp, err := e.store.GetTopic(ctx, in.TopicID)
 	if err != nil {
 		return PostResult{}, err
 	}
@@ -132,16 +148,16 @@ func (e *Engine) PostUserMessage(ctx context.Context, in PostInput) (PostResult,
 	if err != nil {
 		return PostResult{}, err
 	}
-	history, err := e.store.ListMessages(ctx, in.ThreadID, 0)
+	history, err := e.store.ListMessages(ctx, in.TopicID, 0)
 	if err != nil {
 		return PostResult{}, err
 	}
-
-	routing := ResolveUserRouting(content, th, agents, history)
+	cfg, _ := e.store.GetDecisionConfig(ctx)
 
 	userMsg, err := e.store.CreateMessage(ctx, store.Message{
-		ThreadID:   in.ThreadID,
+		TopicID:    in.TopicID,
 		SenderType: store.SenderUser,
+		SenderName: strings.TrimSpace(in.SenderName),
 		Content:    content,
 		Status:     store.StatusComplete,
 	})
@@ -149,70 +165,140 @@ func (e *Engine) PostUserMessage(ctx context.Context, in PostInput) (PostResult,
 		return PostResult{}, err
 	}
 
-	// Auto-title on first user message when thread still has default title.
-	if len(history) == 0 && (th.Title == "" || th.Title == "新对话") {
-		th.Title = deriveTitle(content)
-		_, _ = e.store.UpdateThread(ctx, th)
+	// Reset auto-hop budget on every human message; auto-title on first message.
+	tp.AutoHopsUsed = 0
+	if len(history) == 0 && (tp.Title == "" || tp.Title == "新话题") {
+		tp.Title = deriveTitle(content)
 	}
+	tp, _ = e.store.UpdateTopic(ctx, tp)
 
-	// Reset ping-pong streak whenever the human speaks.
-	e.mu.Lock()
-	delete(e.pingPong, in.ThreadID)
-	e.mu.Unlock()
+	e.broker.Publish(in.TopicID, SSEEvent{Type: "message_created", Data: userMsg})
 
-	e.broker.Publish(in.ThreadID, SSEEvent{
-		Type: "message_created",
-		Data: userMsg,
-	})
+	// Layer 1: explicit @mention.
+	routing := ResolveExplicitOrFallback(content, tp, agents, history, !cfg.Enabled)
 
-	if len(routing.TargetAgentIDs) == 0 {
-		return PostResult{Message: userMsg, Routing: routing}, nil
-	}
-
-	if routing.Mode == ModeExecute && len(routing.TargetAgentIDs) > 1 {
-		// Serial chain: each agent waits for the previous agent to finish so it sees the reply.
-		e.wg.Add(1)
-		go func() {
-			defer e.wg.Done()
-			for _, agentID := range routing.TargetAgentIDs {
-				done := make(chan struct{})
-				if err := e.enqueue(queuedTask{
-					threadID: in.ThreadID,
-					agentID:  agentID,
-					trigger:  userMsg,
-					critique: routing.Critique,
-					done:     done,
-				}); err != nil {
-					e.publishSystemNotice(in.ThreadID, fmt.Sprintf("@%s 队列已满，未入队", agentID))
-					continue
-				}
-				<-done
+	// Layer 2: Decision API semantic routing when no explicit @mention and enabled.
+	if !routing.Explicit && cfg.Enabled {
+		decOut, decErr := e.decider.Decide(ctx, cfg, DecisionInput{
+			Topic:       tp,
+			Agents:      agents,
+			History:     append(history, userMsg),
+			Trigger:     userMsg,
+			TriggerKind: "user_message",
+		})
+		if decErr != nil {
+			// Fail-Closed: surface transparent note and wait for human instead of guessing.
+			e.updateTopicStatus(in.TopicID, store.TopicNeedsReply, "Decision API 暂不可用，请手动 @ 成员")
+			routing = RoutingDecision{Layer: "layer2_decision_api", Reason: decErr.Error()}
+			return PostResult{Message: userMsg, Routing: routing}, nil
+		}
+		if decOut.Action == "ask_human" && decOut.Question != "" {
+			e.emitDecisionCard(in.TopicID, "", decOut.Question, decOut.Options, fmt.Sprintf("Decision API（%.2f）：%s", decOut.Confidence, decOut.Reason))
+			routing = RoutingDecision{Layer: "layer2_decision_api", Confidence: decOut.Confidence, Reason: decOut.Reason}
+			return PostResult{Message: userMsg, Routing: routing}, nil
+		}
+		if decOut.Action != "wake" || len(decOut.Targets) == 0 || decOut.Confidence < cfg.ConfidenceThreshold {
+			note := fmt.Sprintf("置信度 %.2f 低于阈值 %.2f，未自动拉起成员", decOut.Confidence, cfg.ConfidenceThreshold)
+			if decOut.Action == "stop" {
+				note = "无需自动拉起成员"
 			}
-		}()
-	} else {
-		// Parallel or single target.
-		for _, agentID := range routing.TargetAgentIDs {
-			if err := e.enqueue(queuedTask{
-				threadID: in.ThreadID,
-				agentID:  agentID,
-				trigger:  userMsg,
-				critique: routing.Critique,
-			}); err != nil {
-				return PostResult{}, err
-			}
+			e.updateTopicStatus(in.TopicID, store.TopicNeedsReply, note)
+			routing = RoutingDecision{Layer: "layer2_decision_api", Confidence: decOut.Confidence, Reason: decOut.Reason}
+			return PostResult{Message: userMsg, Routing: routing}, nil
+		}
+		routing = RoutingDecision{
+			TargetAgentIDs: decOut.Targets,
+			Mode:           decOut.Mode,
+			Critique:       hasTag(content, "critique"),
+			Layer:          "layer2_decision_api",
+			Confidence:     decOut.Confidence,
+			Reason:         decOut.Reason,
 		}
 	}
 
+	if len(routing.TargetAgentIDs) == 0 {
+		e.updateTopicStatus(in.TopicID, store.TopicNeedsReply, "暂无可用成员")
+		return PostResult{Message: userMsg, Routing: routing}, nil
+	}
+
+	routingNote := ""
+	if routing.Layer == "layer2_decision_api" {
+		routingNote = fmt.Sprintf("Decision API 自动拉起（%.2f）：%s", routing.Confidence, routing.Reason)
+	}
+
+	if err := e.dispatchTargets(in.TopicID, routing.TargetAgentIDs, routing.Mode, userMsg, routing.Critique, "", routingNote, 0, ""); err != nil {
+		return PostResult{}, err
+	}
 	return PostResult{Message: userMsg, Routing: routing}, nil
 }
 
-// Cancel stops running agent(s) and clears their pending queues.
-// If agentID is empty, cancels all agents in the thread.
-func (e *Engine) Cancel(threadID, agentID string) {
+// ResolveDecision handles a human clicking an option on an inline DecisionCard (Layer 1).
+func (e *Engine) ResolveDecision(ctx context.Context, topicID, messageID, option, resolvedBy string) (store.Message, error) {
+	option = strings.TrimSpace(option)
+	if option == "" {
+		return store.Message{}, errors.New("option is required")
+	}
+	msg, err := e.store.GetMessage(ctx, messageID)
+	if err != nil {
+		return store.Message{}, err
+	}
+	if msg.TopicID != topicID || msg.Decision == nil {
+		return store.Message{}, store.ErrNotFound
+	}
+	if msg.Decision.Resolved != "" {
+		return msg, nil
+	}
+
+	msg.Decision.Resolved = option
+	msg.Decision.ResolvedBy = resolvedBy
+	msg.Decision.ResolvedAt = time.Now().UTC()
+	if err := e.store.UpdateMessage(ctx, msg); err != nil {
+		return store.Message{}, err
+	}
+	e.broker.Publish(topicID, SSEEvent{Type: "message_done", Data: msg})
+
+	// Reset hop budget since human made a decision.
+	if tp, err := e.store.GetTopic(ctx, topicID); err == nil {
+		tp.AutoHopsUsed = 0
+		_, _ = e.store.UpdateTopic(ctx, tp)
+	}
+
+	// Special handling for the 6-hop fuse "stop here" option.
+	if option == "先停在这里" {
+		e.updateTopicStatus(topicID, store.TopicNeedsReply, "已暂停自动接力")
+		return msg, nil
+	}
+
+	// Record a concise human decision message and wake the waiting agent.
+	resumeTarget := msg.Decision.ResumeAgentID
+	if resumeTarget == "" {
+		resumeTarget = msg.AgentID
+	}
+	confirmMsg, err := e.store.CreateMessage(ctx, store.Message{
+		TopicID:    topicID,
+		SenderType: store.SenderUser,
+		SenderName: resolvedBy,
+		Content:    fmt.Sprintf("已拍板：%s（针对「%s」）", option, msg.Decision.Question),
+		Status:     store.StatusComplete,
+	})
+	if err != nil {
+		return msg, nil
+	}
+	e.broker.Publish(topicID, SSEEvent{Type: "message_created", Data: confirmMsg})
+
+	if resumeTarget != "" {
+		_ = e.dispatchTargets(topicID, []string{resumeTarget}, ModeExecute, confirmMsg, false, "用户已拍板，请按此决定继续推进", "", 0, "")
+	} else {
+		e.updateTopicStatus(topicID, store.TopicNeedsReply, "已拍板："+option)
+	}
+	return msg, nil
+}
+
+// Cancel stops running agent(s) and clears pending queues.
+func (e *Engine) Cancel(topicID, agentID string) {
 	e.mu.Lock()
-	defer e.mu.Unlock()
 	for k, s := range e.slots {
-		if k.threadID != threadID {
+		if k.topicID != topicID {
 			continue
 		}
 		if agentID != "" && k.agentID != agentID {
@@ -228,10 +314,116 @@ func (e *Engine) Cancel(threadID, agentID string) {
 			s.active()
 		}
 	}
+	e.mu.Unlock()
+	e.updateTopicStatus(topicID, store.TopicNeedsReply, "已手动停止")
+}
+
+func (e *Engine) dispatchTargets(
+	topicID string,
+	targets []string,
+	mode RoutingMode,
+	trigger store.Message,
+	critique bool,
+	handoffGoal string,
+	routingNote string,
+	hopDepth int,
+	thenNotify string,
+) error {
+	if len(targets) == 0 {
+		return nil
+	}
+
+	e.updateTopicStatus(topicID, store.TopicWorking, fmt.Sprintf("%s 干活中", strings.Join(targets, "、")))
+
+	if mode == ModeExecute && len(targets) > 1 {
+		e.wg.Add(1)
+		go func() {
+			defer e.wg.Done()
+			for _, agentID := range targets {
+				done := make(chan struct{})
+				if err := e.enqueue(queuedTask{
+					topicID:     topicID,
+					agentID:     agentID,
+					trigger:     trigger,
+					critique:    critique,
+					handoffGoal: handoffGoal,
+					routingNote: routingNote,
+					hopDepth:    hopDepth,
+					done:        done,
+				}); err != nil {
+					e.publishSystemNotice(topicID, fmt.Sprintf("@%s 队列已满，未入队", agentID))
+					continue
+				}
+				<-done
+			}
+		}()
+		return nil
+	}
+
+	if len(targets) > 1 && thenNotify != "" {
+		// Parallel fan-out with lightweight barrier before notifying `thenNotify`.
+		barriers := make([]chan struct{}, 0, len(targets))
+		for _, agentID := range targets {
+			done := make(chan struct{})
+			if err := e.enqueue(queuedTask{
+				topicID:     topicID,
+				agentID:     agentID,
+				trigger:     trigger,
+				critique:    critique,
+				handoffGoal: handoffGoal,
+				routingNote: routingNote,
+				hopDepth:    hopDepth,
+				done:        done,
+			}); err != nil {
+				return err
+			}
+			barriers = append(barriers, done)
+		}
+		e.wg.Add(1)
+		go func() {
+			defer e.wg.Done()
+			for _, ch := range barriers {
+				<-ch
+			}
+			if thenNotify == "human" {
+				e.updateTopicStatus(topicID, store.TopicNeedsReply, "并行任务已全部完成，等你查看")
+				return
+			}
+			// Wake汇合 agent if within hop budget.
+			if ok := e.consumeAutoHop(topicID, thenNotify); !ok {
+				return
+			}
+			summaryMsg, _ := e.store.CreateMessage(context.Background(), store.Message{
+				TopicID:    topicID,
+				SenderType: store.SenderSystem,
+				Content:    fmt.Sprintf("并行成员（%s）已全部完成，交由 @%s 汇总收口。", strings.Join(targets, "、"), thenNotify),
+				Status:     store.StatusComplete,
+				HopDepth:   hopDepth + 1,
+			})
+			e.broker.Publish(topicID, SSEEvent{Type: "message_created", Data: summaryMsg})
+			_ = e.dispatchTargets(topicID, []string{thenNotify}, ModeExecute, summaryMsg, false, "汇总各方并行产出并给出结论", "", hopDepth+1, "")
+		}()
+		return nil
+	}
+
+	for _, agentID := range targets {
+		if err := e.enqueue(queuedTask{
+			topicID:     topicID,
+			agentID:     agentID,
+			trigger:     trigger,
+			critique:    critique,
+			handoffGoal: handoffGoal,
+			routingNote: routingNote,
+			hopDepth:    hopDepth,
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (e *Engine) enqueue(task queuedTask) error {
-	key := slotKey{threadID: task.threadID, agentID: task.agentID}
+	key := slotKey{topicID: task.topicID, agentID: task.agentID}
 
 	e.mu.Lock()
 	s := e.slots[key]
@@ -286,16 +478,16 @@ func (e *Engine) drainSlot(key slotKey, s *agentSlot) {
 func (e *Engine) executeTask(ctx context.Context, task queuedTask) {
 	agent, err := e.store.GetAgent(ctx, task.agentID)
 	if err != nil {
-		e.publishSystemNotice(task.threadID, fmt.Sprintf("未找到 Agent %q", task.agentID))
+		e.updateTopicStatus(task.topicID, store.TopicError, fmt.Sprintf("未找到成员 %q", task.agentID))
 		return
 	}
-	th, err := e.store.GetThread(ctx, task.threadID)
+	tp, err := e.store.GetTopic(ctx, task.topicID)
 	if err != nil {
 		return
 	}
 	runner, err := e.runners.Get(agent.Adapter)
 	if err != nil {
-		e.publishSystemNotice(task.threadID, err.Error())
+		e.updateTopicStatus(task.topicID, store.TopicError, err.Error())
 		return
 	}
 
@@ -305,50 +497,53 @@ func (e *Engine) executeTask(ctx context.Context, task queuedTask) {
 		agentNames[a.ID] = a.DisplayName
 	}
 
-	sess, _ := e.store.GetAgentSession(ctx, task.threadID, agent.ID)
+	sess, _ := e.store.GetAgentSession(ctx, task.topicID, agent.ID)
 	afterSeq := sess.LastSeenSeq
 	if sess.CLISessionID == "" {
 		afterSeq = 0
 	}
-	unseen, _ := e.store.ListMessages(ctx, task.threadID, afterSeq)
+	unseen, _ := e.store.ListMessages(ctx, task.topicID, afterSeq)
 
-	allMems, _ := e.store.ListMemories(ctx, "global", "agent:"+agent.ID, "thread:"+task.threadID)
-	var threadMems []store.Memory
+	allMems, _ := e.store.ListMemories(ctx, "global", "agent:"+agent.ID, "topic:"+task.topicID)
+	var topicMems []store.Memory
 	for _, m := range allMems {
-		if m.Scope == "thread:"+task.threadID {
-			threadMems = append(threadMems, m)
+		if m.Scope == "topic:"+task.topicID {
+			topicMems = append(topicMems, m)
 		}
 	}
 
-	sysPrompt := BuildSystemPrompt(agent, allAgents, allMems)
-	turnPrompt := BuildTurnPrompt(agent, agentNames, unseen, task.trigger, threadMems, task.critique, task.pingPongWarning)
+	sysPrompt := BuildSystemPrompt(agent, tp, allAgents, allMems)
+	turnPrompt := BuildTurnPrompt(agent, agentNames, unseen, task.trigger, topicMems, task.critique, task.handoffGoal)
 
-	// Create streaming placeholder message.
+	cwd := ""
+	if len(tp.Projects) > 0 {
+		cwd = tp.Projects[0].Path
+	}
+
 	msg, err := e.store.CreateMessage(context.Background(), store.Message{
-		ThreadID:         task.threadID,
+		TopicID:          task.topicID,
 		SenderType:       store.SenderAgent,
+		SenderName:       agent.DisplayName,
 		AgentID:          agent.ID,
+		RoutingNote:      task.routingNote,
 		Status:           store.StatusStreaming,
 		TriggerMessageID: task.trigger.ID,
-		A2ADepth:         task.trigger.A2ADepth,
+		HopDepth:         task.hopDepth,
 	})
 	if err != nil {
 		return
 	}
 
-	e.broker.Publish(task.threadID, SSEEvent{
+	e.broker.Publish(task.topicID, SSEEvent{
 		Type: "agent_status",
 		Data: map[string]any{"agentId": agent.ID, "status": "working", "messageId": msg.ID},
 	})
-	e.broker.Publish(task.threadID, SSEEvent{
-		Type: "message_created",
-		Data: msg,
-	})
+	e.broker.Publish(task.topicID, SSEEvent{Type: "message_created", Data: msg})
 
 	events, runErr := runner.Run(ctx, runtime.RunRequest{
 		AgentID:      agent.ID,
 		Model:        agent.Model,
-		Cwd:          th.ProjectPath,
+		Cwd:          cwd,
 		SessionID:    sess.CLISessionID,
 		SystemPrompt: sysPrompt,
 		Prompt:       turnPrompt,
@@ -357,11 +552,9 @@ func (e *Engine) executeTask(ctx context.Context, task queuedTask) {
 		msg.Status = store.StatusError
 		msg.ErrorText = runErr.Error()
 		_ = e.store.UpdateMessage(context.Background(), msg)
-		e.broker.Publish(task.threadID, SSEEvent{Type: "message_done", Data: msg})
-		e.broker.Publish(task.threadID, SSEEvent{
-			Type: "agent_status",
-			Data: map[string]any{"agentId": agent.ID, "status": "idle"},
-		})
+		e.broker.Publish(task.topicID, SSEEvent{Type: "message_done", Data: msg})
+		e.broker.Publish(task.topicID, SSEEvent{Type: "agent_status", Data: map[string]any{"agentId": agent.ID, "status": "idle"}})
+		e.updateTopicStatus(task.topicID, store.TopicError, fmt.Sprintf("%s 启动失败：%s", agent.DisplayName, truncateHeadTail(runErr.Error(), 60)))
 		return
 	}
 
@@ -369,7 +562,6 @@ func (e *Engine) executeTask(ctx context.Context, task queuedTask) {
 		contentBuf  strings.Builder
 		thinkingBuf strings.Builder
 		toolEvents  []store.ToolEvent
-		usedTool    bool
 		newSessID   = sess.CLISessionID
 		usage       *store.Usage
 		errText     string
@@ -383,18 +575,17 @@ func (e *Engine) executeTask(ctx context.Context, task queuedTask) {
 			}
 		case runtime.EventTextDelta:
 			contentBuf.WriteString(ev.Text)
-			e.broker.Publish(task.threadID, SSEEvent{
+			e.broker.Publish(task.topicID, SSEEvent{
 				Type: "delta",
 				Data: map[string]any{"messageId": msg.ID, "agentId": agent.ID, "kind": "text", "text": ev.Text},
 			})
 		case runtime.EventThinkingDelta:
 			thinkingBuf.WriteString(ev.Text)
-			e.broker.Publish(task.threadID, SSEEvent{
+			e.broker.Publish(task.topicID, SSEEvent{
 				Type: "delta",
 				Data: map[string]any{"messageId": msg.ID, "agentId": agent.ID, "kind": "thinking", "text": ev.Text},
 			})
 		case runtime.EventToolUse:
-			usedTool = true
 			te := store.ToolEvent{
 				ID:        ev.ToolUseID,
 				Type:      "tool_use",
@@ -404,7 +595,7 @@ func (e *Engine) executeTask(ctx context.Context, task queuedTask) {
 				Timestamp: time.Now().UTC(),
 			}
 			toolEvents = append(toolEvents, te)
-			e.broker.Publish(task.threadID, SSEEvent{
+			e.broker.Publish(task.topicID, SSEEvent{
 				Type: "tool_event",
 				Data: map[string]any{"messageId": msg.ID, "agentId": agent.ID, "event": te},
 			})
@@ -418,7 +609,7 @@ func (e *Engine) executeTask(ctx context.Context, task queuedTask) {
 				Timestamp: time.Now().UTC(),
 			}
 			toolEvents = append(toolEvents, te)
-			e.broker.Publish(task.threadID, SSEEvent{
+			e.broker.Publish(task.topicID, SSEEvent{
 				Type: "tool_event",
 				Data: map[string]any{"messageId": msg.ID, "agentId": agent.ID, "event": te},
 			})
@@ -433,11 +624,27 @@ func (e *Engine) executeTask(ctx context.Context, task queuedTask) {
 		}
 	}
 
-	msg.Content = contentBuf.String()
+	rawReply := contentBuf.String()
+	cleanReply, act := ExtractActionBlock(rawReply, agent.ID, allAgents)
+
+	msg.Content = cleanReply
 	msg.Thinking = thinkingBuf.String()
 	msg.ToolEvents = toolEvents
+	msg.Action = act
 	msg.Usage = usage
 	msg.ErrorText = errText
+
+	if act != nil && act.Action == "ask_human" && strings.TrimSpace(act.Question) != "" {
+		opts := act.Options
+		if len(opts) == 0 {
+			opts = []string{"同意继续", "暂缓调整"}
+		}
+		msg.Decision = &store.DecisionCard{
+			Question:      strings.TrimSpace(act.Question),
+			Options:       opts,
+			ResumeAgentID: agent.ID,
+		}
+	}
 
 	switch {
 	case ctx.Err() != nil:
@@ -450,103 +657,183 @@ func (e *Engine) executeTask(ctx context.Context, task queuedTask) {
 
 	_ = e.store.UpdateMessage(context.Background(), msg)
 
-	// Advance session watermark so future turns only send incremental cross-cat context.
 	watermark := msg.Seq
 	if task.trigger.Seq > watermark {
 		watermark = task.trigger.Seq
 	}
 	if msg.Status == store.StatusComplete {
 		_ = e.store.UpsertAgentSession(context.Background(), store.AgentSession{
-			ThreadID:     task.threadID,
+			TopicID:      task.topicID,
 			AgentID:      agent.ID,
 			CLISessionID: newSessID,
 			LastSeenSeq:  watermark,
 		})
 	}
 
-	e.broker.Publish(task.threadID, SSEEvent{Type: "message_done", Data: msg})
-	e.broker.Publish(task.threadID, SSEEvent{
-		Type: "agent_status",
-		Data: map[string]any{"agentId": agent.ID, "status": "idle"},
-	})
+	e.broker.Publish(task.topicID, SSEEvent{Type: "message_done", Data: msg})
+	e.broker.Publish(task.topicID, SSEEvent{Type: "agent_status", Data: map[string]any{"agentId": agent.ID, "status": "idle"}})
+	e.broker.Publish(task.topicID, SSEEvent{Type: "scene_updated", Data: map[string]string{"topicId": task.topicID}})
 
-	// Trigger A2A line-start mentions only after successful completion.
-	if msg.Status == store.StatusComplete && ctx.Err() == nil {
-		e.handleA2A(task.threadID, agent.ID, msg, allAgents, usedTool)
+	// Failure bubbles directly to human ("出错了").
+	if msg.Status == store.StatusError {
+		e.updateTopicStatus(task.topicID, store.TopicError, fmt.Sprintf("%s 执行出错：%s", agent.DisplayName, truncateHeadTail(errText, 60)))
+		return
 	}
-}
-
-func (e *Engine) handleA2A(threadID, speakerID string, reply store.Message, agents []store.Agent, usedTool bool) {
-	targets := ParseA2ALineStartMentions(reply.Content, speakerID, agents)
-	if len(targets) == 0 {
+	if msg.Status != store.StatusComplete || ctx.Err() != nil {
 		return
 	}
 
-	nextDepth := reply.A2ADepth + 1
-	if nextDepth > MaxA2ADepth {
-		e.publishSystemNotice(threadID, fmt.Sprintf("A2A 接力达到最大深度（%d），已自动停止。", MaxA2ADepth))
-		return
-	}
-
-	substantive := usedTool || utf8.RuneCountInString(strings.TrimSpace(reply.Content)) > SubstantiveMinLen
-
-	for _, targetID := range targets {
-		warn, stop := e.checkPingPong(threadID, speakerID, targetID, substantive)
-		if stop {
-			e.publishSystemNotice(threadID, fmt.Sprintf("检测到 @%s ↔ @%s 连续无实质进展往返，已自动截断 A2A 接力。", speakerID, targetID))
-			continue
-		}
-
-		e.broker.Publish(threadID, SSEEvent{
-			Type: "a2a_handoff",
-			Data: map[string]any{
-				"fromAgentId": speakerID,
-				"toAgentId":   targetID,
-				"messageId":   reply.ID,
-				"depth":       nextDepth,
-			},
-		})
-
-		a2aTrigger := reply
-		a2aTrigger.A2ADepth = nextDepth
-		if err := e.enqueue(queuedTask{
-			threadID:        threadID,
-			agentID:         targetID,
-			trigger:         a2aTrigger,
-			pingPongWarning: warn,
-		}); err != nil {
-			e.publishSystemNotice(threadID, fmt.Sprintf("A2A 交接 @%s 失败：%v", targetID, err))
-		}
-	}
+	// Post-completion trigger chain: Layer 1 explicit action -> Layer 2 Decision API (optional) -> quiet close.
+	e.handlePostCompletion(task.topicID, agent, msg, allAgents)
 }
 
-func (e *Engine) checkPingPong(threadID, a, b string, substantive bool) (warn bool, stop bool) {
-	pair := a + ":" + b
-	if b < a {
-		pair = b + ":" + a
+func (e *Engine) handlePostCompletion(topicID string, speaker store.Agent, reply store.Message, agents []store.Agent) {
+	// Layer 1 explicit actions.
+	if reply.Action != nil {
+		switch reply.Action.Action {
+		case "done":
+			e.setIdleIfNoOtherActive(topicID, speaker.ID, store.TopicNeedsReply, fmt.Sprintf("%s 已回复，等你查看", speaker.DisplayName))
+			return
+		case "ask_human":
+			note := "等你拍板"
+			if reply.Decision != nil && reply.Decision.Question != "" {
+				note = "等你拍板：" + truncateHeadTail(reply.Decision.Question, 24)
+			}
+			e.updateTopicStatus(topicID, store.TopicNeedsReply, note)
+			return
+		case "handoff":
+			if len(reply.Action.Targets) == 0 {
+				e.setIdleIfNoOtherActive(topicID, speaker.ID, store.TopicNeedsReply, fmt.Sprintf("%s 已回复", speaker.DisplayName))
+				return
+			}
+			if !e.consumeAutoHop(topicID, reply.Action.Targets[0]) {
+				return
+			}
+			_ = e.dispatchTargets(topicID, reply.Action.Targets[:1], ModeExecute, reply, false, reply.Action.Goal, "", reply.HopDepth+1, "")
+			return
+		case "parallel":
+			if len(reply.Action.Targets) == 0 {
+				e.setIdleIfNoOtherActive(topicID, speaker.ID, store.TopicNeedsReply, fmt.Sprintf("%s 已回复", speaker.DisplayName))
+				return
+			}
+			if !e.consumeAutoHop(topicID, reply.Action.Targets[0]) {
+				return
+			}
+			then := reply.Action.ThenNotify
+			if then == "" {
+				then = "human"
+			}
+			_ = e.dispatchTargets(topicID, reply.Action.Targets, ModeIdeate, reply, false, reply.Action.Goal, "", reply.HopDepth+1, then)
+			return
+		}
 	}
 
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	st := e.pingPong[threadID]
-	if st == nil || st.pairKey != pair {
-		e.pingPong[threadID] = &pingPongState{pairKey: pair, streak: 1}
-		return false, false
+	// Layer 2 optional post-agent Decision API routing (only when explicitly enabled in settings).
+	cfg, _ := e.store.GetDecisionConfig(context.Background())
+	if cfg.Enabled && cfg.RouteAfterAgent {
+		tp, err := e.store.GetTopic(context.Background(), topicID)
+		if err == nil {
+			history, _ := e.store.ListMessages(context.Background(), topicID, 0)
+			decOut, decErr := e.decider.Decide(context.Background(), cfg, DecisionInput{
+				Topic:       tp,
+				Agents:      agents,
+				History:     history,
+				Trigger:     reply,
+				TriggerKind: "agent_completed",
+			})
+			if decErr == nil && decOut.Action == "wake" && len(decOut.Targets) > 0 && decOut.Confidence >= cfg.ConfidenceThreshold {
+				if e.consumeAutoHop(topicID, decOut.Targets[0]) {
+					note := fmt.Sprintf("Decision API 自动接力（%.2f）：%s", decOut.Confidence, decOut.Reason)
+					_ = e.dispatchTargets(topicID, decOut.Targets, decOut.Mode, reply, false, "", note, reply.HopDepth+1, "")
+					return
+				}
+				return
+			}
+		}
 	}
-	if substantive {
-		st.streak = 1
-		return false, false
-	}
-	st.streak++
-	if st.streak >= PingPongStopAt {
-		return false, true
-	}
-	return st.streak >= PingPongWarnAt, false
+
+	// Default Layer 1 rule: no action emitted -> quiet close (`done`), zero ping-pong!
+	e.setIdleIfNoOtherActive(topicID, speaker.ID, store.TopicNeedsReply, fmt.Sprintf("%s 已回复，等你查看", speaker.DisplayName))
 }
 
-func (e *Engine) publishSystemNotice(threadID, text string) {
+func (e *Engine) consumeAutoHop(topicID, nextAgentID string) bool {
+	ctx := context.Background()
+	cfg, _ := e.store.GetDecisionConfig(ctx)
+	maxHops := cfg.MaxAutoHops
+	if maxHops <= 0 {
+		maxHops = 6
+	}
+	tp, err := e.store.GetTopic(ctx, topicID)
+	if err != nil {
+		return false
+	}
+	if tp.AutoHopsUsed >= maxHops {
+		e.emitDecisionCard(
+			topicID,
+			nextAgentID,
+			fmt.Sprintf("本轮已自动接力 %d 步，是否继续让 @%s 推进？", maxHops, nextAgentID),
+			[]string{"继续下一轮", "先停在这里"},
+			"自动接力步数已达保险丝上限",
+		)
+		return false
+	}
+	tp.AutoHopsUsed++
+	_, _ = e.store.UpdateTopic(ctx, tp)
+	return true
+}
+
+func (e *Engine) emitDecisionCard(topicID, resumeAgentID, question string, options []string, note string) {
 	msg, err := e.store.CreateMessage(context.Background(), store.Message{
-		ThreadID:   threadID,
+		TopicID:     topicID,
+		SenderType:  store.SenderSystem,
+		Content:     note,
+		RoutingNote: note,
+		Status:      store.StatusComplete,
+		Decision: &store.DecisionCard{
+			Question:      question,
+			Options:       options,
+			ResumeAgentID: resumeAgentID,
+		},
+	})
+	if err == nil {
+		e.broker.Publish(topicID, SSEEvent{Type: "message_created", Data: msg})
+	}
+	e.updateTopicStatus(topicID, store.TopicNeedsReply, "等你拍板："+truncateHeadTail(question, 22))
+}
+
+func (e *Engine) setIdleIfNoOtherActive(topicID, finishingAgentID string, status store.TopicStatus, note string) {
+	e.mu.Lock()
+	otherBusy := false
+	for k, s := range e.slots {
+		if k.topicID == topicID && k.agentID != finishingAgentID && s.busy {
+			otherBusy = true
+			break
+		}
+	}
+	e.mu.Unlock()
+	if !otherBusy {
+		e.updateTopicStatus(topicID, status, note)
+	}
+}
+
+func (e *Engine) updateTopicStatus(topicID string, status store.TopicStatus, note string) {
+	ctx := context.Background()
+	tp, err := e.store.GetTopic(ctx, topicID)
+	if err != nil {
+		return
+	}
+	tp.Status = status
+	tp.StatusNote = note
+	updated, err := e.store.UpdateTopic(ctx, tp)
+	if err != nil {
+		return
+	}
+	e.broker.Publish(topicID, SSEEvent{Type: "topic_updated", Data: updated})
+}
+
+func (e *Engine) publishSystemNotice(topicID, text string) {
+	msg, err := e.store.CreateMessage(context.Background(), store.Message{
+		TopicID:    topicID,
 		SenderType: store.SenderSystem,
 		Content:    text,
 		Status:     store.StatusComplete,
@@ -554,7 +841,7 @@ func (e *Engine) publishSystemNotice(threadID, text string) {
 	if err != nil {
 		return
 	}
-	e.broker.Publish(threadID, SSEEvent{Type: "message_created", Data: msg})
+	e.broker.Publish(topicID, SSEEvent{Type: "message_created", Data: msg})
 }
 
 func deriveTitle(content string) string {
@@ -564,7 +851,7 @@ func deriveTitle(content string) string {
 		return string(runes[:28]) + "…"
 	}
 	if len(runes) == 0 {
-		return "新对话"
+		return "新话题"
 	}
 	return line
 }

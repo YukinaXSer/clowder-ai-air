@@ -1,88 +1,79 @@
-/* Design tokens modeled after HeiNote's quiet Notion-scale palette. */
+/* Clowder AI v2 Design Tokens — HeiNote quiet light paper default + Notion dark. */
 :root {
   color-scheme: light dark;
 
   --font-body: "Noto Sans SC Variable", "Noto Sans SC", -apple-system, BlinkMacSystemFont,
-    "Segoe UI", Helvetica, "PingFang SC", "Hiragino Sans GB", sans-serif;
+    "Segoe UI", Helvetica, "PingFang SC", sans-serif;
   --font-code: ui-monospace, "SF Mono", "SFMono-Regular", Menlo, Consolas, monospace;
 
-  /* Ink */
-  --ink-strong: #111110;
-  --ink: #37352f;
-  --ink-2: rgba(55, 53, 47, 0.65);
-  --ink-3: rgba(55, 53, 47, 0.48);
-  --ink-4: rgba(55, 53, 47, 0.28);
-
   /* Surfaces */
+  --shell: #f4f4f1;
   --paper: #ffffff;
-  --sidebar: #f4f4f1;
+  --scene-bg: #fbfbfa;
+  --subtle: #f7f7f5;
   --elevated: #ffffff;
-  --fill: rgba(55, 53, 47, 0.04);
-  --fill-hover: rgba(55, 53, 47, 0.06);
-  --fill-active: rgba(55, 53, 47, 0.085);
-  --hairline: rgba(55, 53, 47, 0.09);
-  --hairline-strong: rgba(55, 53, 47, 0.16);
+  --hover: rgba(55, 53, 47, 0.048);
+  --selected: rgba(55, 53, 47, 0.075);
   --scrim: rgba(15, 15, 15, 0.28);
 
-  /* Semantic accents */
+  /* Ink */
+  --ink-strong: #171715;
+  --ink: #37352f;
+  --ink-2: rgba(55, 53, 47, 0.65);
+  --ink-3: rgba(55, 53, 47, 0.45);
+  --hairline: rgba(55, 53, 47, 0.085);
+  --hairline-strong: rgba(55, 53, 47, 0.14);
+
+  /* Accents */
   --blue: #2383e2;
-  --blue-press: #0b6bcb;
+  --blue-hover: #0b6bcb;
   --blue-tint: rgba(35, 131, 226, 0.1);
   --green: #0f7b6c;
-  --green-tint: rgba(15, 123, 108, 0.1);
-  --yellow: #cb912f;
-  --danger: #eb5757;
-  --danger-tint: rgba(235, 87, 87, 0.1);
-  --code-bg: rgba(135, 131, 120, 0.13);
+  --green-tint: rgba(15, 123, 108, 0.09);
+  --amber: #c47f17;
+  --amber-tint: rgba(196, 127, 23, 0.09);
+  --danger: #d94343;
+  --danger-tint: rgba(217, 67, 67, 0.1);
 
-  /* Elevation */
-  --shadow-pop:
-    rgba(15, 15, 15, 0.05) 0 0 0 1px,
-    rgba(15, 15, 15, 0.08) 0 3px 6px,
-    rgba(15, 15, 15, 0.14) 0 9px 24px;
-  --shadow-panel: rgba(15, 15, 15, 0.08) -2px 0 12px;
+  /* Shadows */
+  --shadow-island: 0 1px 2px rgba(15, 15, 15, 0.04), 0 0 0 1px rgba(15, 15, 15, 0.055);
+  --shadow-pop: 0 10px 26px rgba(15, 15, 15, 0.11), 0 2px 6px rgba(15, 15, 15, 0.06),
+    0 0 0 1px rgba(15, 15, 15, 0.06);
+  --shadow-panel: rgba(15, 15, 15, 0.09) -4px 0 20px;
 
-  /* Geometry */
-  --sidebar-w: 244px;
-  --topbar-h: 44px;
-  --column: 760px;
-  --r-xs: 3px;
-  --r-sm: 4px;
-  --r-md: 6px;
-  --r-lg: 10px;
-
-  /* Motion */
-  --e-out: cubic-bezier(0.2, 0, 0, 1);
-  --t-fast: 120ms;
-  --t-base: 200ms;
+  --r-sm: 6px;
+  --r-md: 9px;
+  --r-lg: 14px;
 }
 
 :root[data-theme="dark"] {
-  --ink-strong: #ffffff;
-  --ink: #dcdad6;
-  --ink-2: #b8b5b0;
-  --ink-3: #8f8c86;
-  --ink-4: #62605b;
-
-  --paper: #191919;
-  --sidebar: #202020;
-  --elevated: #252525;
-  --fill: rgba(255, 255, 255, 0.035);
-  --fill-hover: rgba(255, 255, 255, 0.06);
-  --fill-active: rgba(255, 255, 255, 0.09);
-  --hairline: rgba(255, 255, 255, 0.09);
-  --hairline-strong: rgba(255, 255, 255, 0.18);
+  --shell: #151514;
+  --paper: #1c1c1b;
+  --scene-bg: #181817;
+  --subtle: #242422;
+  --elevated: #242422;
+  --hover: rgba(255, 255, 255, 0.055);
+  --selected: rgba(255, 255, 255, 0.09);
   --scrim: rgba(0, 0, 0, 0.55);
 
-  --blue: #2383e2;
-  --blue-press: #4a9eea;
-  --blue-tint: rgba(35, 131, 226, 0.2);
+  --ink-strong: #f4f3ef;
+  --ink: #dcdad6;
+  --ink-2: #b4b1ab;
+  --ink-3: #83807a;
+  --hairline: rgba(255, 255, 255, 0.09);
+  --hairline-strong: rgba(255, 255, 255, 0.16);
+
+  --blue: #3b93ec;
+  --blue-hover: #5aa5f0;
+  --blue-tint: rgba(59, 147, 236, 0.18);
   --green: #4dab9a;
-  --green-tint: rgba(77, 171, 154, 0.16);
-  --yellow: #ffdc49;
+  --green-tint: rgba(77, 171, 154, 0.15);
+  --amber: #e6a944;
+  --amber-tint: rgba(230, 169, 68, 0.14);
   --danger: #ff7369;
   --danger-tint: rgba(255, 115, 105, 0.16);
-  --code-bg: rgba(135, 131, 120, 0.18);
+
+  --shadow-island: 0 1px 2px rgba(0, 0, 0, 0.35), 0 0 0 1px rgba(255, 255, 255, 0.06);
 }
 
 *,
@@ -97,11 +88,11 @@ body,
   height: 100%;
   margin: 0;
   padding: 0;
-  background: var(--paper);
+  background: var(--shell);
   color: var(--ink);
   font-family: var(--font-body);
   font-size: 14px;
-  line-height: 1.6;
+  line-height: 1.58;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
 }

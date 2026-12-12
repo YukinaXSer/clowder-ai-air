@@ -13,8 +13,9 @@ const (
 	maxPerMsgChars  = 1600
 )
 
-// BuildSystemPrompt composes the agent's L0 identity, teammate roster, A2A rules, and persistent memories.
-func BuildSystemPrompt(self store.Agent, allAgents []store.Agent, memories []store.Memory) string {
+// BuildSystemPrompt composes the agent's L0 identity, attached projects, teammate roster,
+// explicit Layer 1 action contract (ADR 003), and persistent memories.
+func BuildSystemPrompt(self store.Agent, topic store.Topic, allAgents []store.Agent, memories []store.Memory) string {
 	var b strings.Builder
 
 	fmt.Fprintf(&b, "# 你的身份\n")
@@ -32,7 +33,13 @@ func BuildSystemPrompt(self store.Agent, allAgents []store.Agent, memories []sto
 		}
 	}
 
-	// Teammate roster (excluding self).
+	if len(topic.Projects) > 0 {
+		fmt.Fprintf(&b, "\n# 本话题关联项目目录\n")
+		for _, p := range topic.Projects {
+			fmt.Fprintf(&b, "- %s：`%s`\n", p.Name, p.Path)
+		}
+	}
+
 	var teammates []store.Agent
 	for _, a := range allAgents {
 		if a.ID != self.ID && a.Available {
@@ -40,23 +47,21 @@ func BuildSystemPrompt(self store.Agent, allAgents []store.Agent, memories []sto
 		}
 	}
 	if len(teammates) > 0 {
-		fmt.Fprintf(&b, "\n# 团队同伴\n")
-		fmt.Fprintf(&b, "| 同伴 | 呼叫方式 | 职责 |\n|---|---|---|\n")
+		fmt.Fprintf(&b, "\n# 同伴成员\n")
+		fmt.Fprintf(&b, "| ID | 名称 | 职责 |\n|---|---|---|\n")
 		for _, t := range teammates {
-			handle := "@" + t.Name
-			if len(t.Aliases) > 0 {
-				handle = "@" + strings.Join(t.Aliases, " / @")
-			}
-			fmt.Fprintf(&b, "| %s | %s | %s |\n", t.DisplayName, handle, t.Role)
+			fmt.Fprintf(&b, "| `%s` | %s | %s |\n", t.ID, t.DisplayName, t.Role)
 		}
 	}
 
-	fmt.Fprintf(&b, "\n# 协作与交接规则\n")
-	fmt.Fprintf(&b, "- 只有确实需要某位同伴接力时，才在**新行行首**写 `@同伴名`（例如另起一行写 `@codex 请帮我审一下刚才的改动`）。\n")
-	fmt.Fprintf(&b, "- 仅仅在句子中间提到同伴不会触发呼叫；不要为了客套或确认而反复互相 @。\n")
-	fmt.Fprintf(&b, "- 若任务已完成或需要用户拍板，直接向用户汇报即可，不要再行首 @ 同伴。\n")
+	fmt.Fprintf(&b, "\n# 显式协作动作协议（Layer 1）\n")
+	fmt.Fprintf(&b, "- 正常用人话汇报结论；普通正文里的 `@某人` 不会自动触发其他成员。\n")
+	fmt.Fprintf(&b, "- 若本轮结束需要触发下一步，请在回复**最末尾**附单个 ```clowder-action JSON 块：\n")
+	fmt.Fprintf(&b, "  - 交接给同伴：`{\"action\":\"handoff\",\"targets\":[\"codex\"],\"goal\":\"审校改动并补测试\"}`\n")
+	fmt.Fprintf(&b, "  - 并行派发并汇合：`{\"action\":\"parallel\",\"targets\":[\"codex\",\"gemini\"],\"goal\":\"分别检查后端与前端\",\"thenNotify\":\"human\"}`\n")
+	fmt.Fprintf(&b, "  - 请人类拍板：`{\"action\":\"ask_human\",\"question\":\"刷新窗口设几天？\",\"options\":[\"7 天 + 自动续签\",\"30 天免打扰\"]}`\n")
+	fmt.Fprintf(&b, "  - 直接收口（默认，可不写块）：`{\"action\":\"done\"}`\n")
 
-	// Global & agent-scoped memories.
 	var l0Mems []store.Memory
 	agentScope := "agent:" + self.ID
 	for _, m := range memories {
@@ -74,28 +79,27 @@ func BuildSystemPrompt(self store.Agent, allAgents []store.Agent, memories []sto
 	return strings.TrimSpace(b.String())
 }
 
-// BuildTurnPrompt formats thread memories, incremental cross-agent history since lastSeenSeq,
-// optional warnings/tags, and the trigger message.
+// BuildTurnPrompt formats topic memories, incremental cross-agent history since lastSeenSeq,
+// optional critique tag, explicit handoff goal, and trigger content.
 func BuildTurnPrompt(
 	self store.Agent,
 	agentNames map[string]string,
 	unseenHistory []store.Message,
 	trigger store.Message,
-	threadMemories []store.Memory,
+	topicMemories []store.Memory,
 	critique bool,
-	pingPongWarning bool,
+	handoffGoal string,
 ) string {
 	var b strings.Builder
 
-	if len(threadMemories) > 0 {
-		fmt.Fprintf(&b, "[本帖记忆]\n")
-		for _, m := range threadMemories {
+	if len(topicMemories) > 0 {
+		fmt.Fprintf(&b, "[本话题记忆]\n")
+		for _, m := range topicMemories {
 			fmt.Fprintf(&b, "- %s: %s\n", m.Key, m.Content)
 		}
-		fmt.Fprintf(&b, "[/本帖记忆]\n\n")
+		fmt.Fprintf(&b, "[/本话题记忆]\n\n")
 	}
 
-	// Include prior unseen messages (excluding trigger itself and self's own messages).
 	var filtered []store.Message
 	for _, m := range unseenHistory {
 		if m.ID == trigger.ID {
@@ -116,7 +120,9 @@ func BuildTurnPrompt(
 		for i := len(filtered) - 1; i >= 0; i-- {
 			m := filtered[i]
 			who := "用户"
-			if m.SenderType == store.SenderAgent {
+			if m.SenderName != "" && m.SenderType == store.SenderUser {
+				who = m.SenderName
+			} else if m.SenderType == store.SenderAgent {
 				if n, ok := agentNames[m.AgentID]; ok {
 					who = n
 				} else {
@@ -132,7 +138,6 @@ func BuildTurnPrompt(
 			lines = append(lines, line)
 			total += len(line)
 		}
-		// Reverse back to chronological order.
 		for l, r := 0, len(lines)-1; l < r; l, r = l+1, r-1 {
 			lines[l], lines[r] = lines[r], lines[l]
 		}
@@ -142,16 +147,18 @@ func BuildTurnPrompt(
 	if critique {
 		fmt.Fprintf(&b, "[模式提示] 用户开启了 #critique：请直指问题、隐患与反例，不要客套。\n\n")
 	}
-	if pingPongWarning {
-		fmt.Fprintf(&b, "[防环提醒] 你和同伴已经连续短回复往返多次。若无新的实质代码/工具进展，请直接向用户总结结论，不要再行首 @ 同伴。\n\n")
+	if strings.TrimSpace(handoffGoal) != "" {
+		fmt.Fprintf(&b, "[明确交接目标] %s\n\n", strings.TrimSpace(handoffGoal))
 	}
 
 	sender := "用户"
-	if trigger.SenderType == store.SenderAgent {
+	if trigger.SenderName != "" && trigger.SenderType == store.SenderUser {
+		sender = trigger.SenderName
+	} else if trigger.SenderType == store.SenderAgent {
 		if n, ok := agentNames[trigger.AgentID]; ok {
-			sender = n + "（A2A 交接）"
+			sender = n + "（交接）"
 		} else {
-			sender = trigger.AgentID + "（A2A 交接）"
+			sender = trigger.AgentID + "（交接）"
 		}
 	}
 	fmt.Fprintf(&b, "[%s]\n%s", sender, trigger.Content)

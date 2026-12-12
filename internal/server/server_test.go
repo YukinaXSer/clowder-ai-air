@@ -17,7 +17,7 @@ import (
 	"github.com/liu-zhengdong/clowder-ai/internal/store"
 )
 
-func TestHTTPAndSSEEndToEnd(t *testing.T) {
+func TestHTTPTopicSSEAndDecisionEndToEnd(t *testing.T) {
 	st, err := store.Open(filepath.Join(t.TempDir(), "http.db"))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
@@ -33,24 +33,27 @@ func TestHTTPAndSSEEndToEnd(t *testing.T) {
 	}
 
 	reg := runtime.NewDefaultRegistry()
-	eng := engine.New(st, reg)
+	eng := engine.New(st, reg, nil)
 	srv := New(st, eng, reg)
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
-	// 1. Create thread.
-	resp, err := http.Post(ts.URL+"/api/v1/threads", "application/json", strings.NewReader(`{"title":"测试帖","projectPath":"/tmp"}`))
+	// 1. Create multi-project topic.
+	resp, err := http.Post(ts.URL+"/api/v1/topics", "application/json", strings.NewReader(`{"title":"跨仓测试","projectPaths":["/tmp/repoA","/tmp/repoB"]}`))
 	if err != nil || resp.StatusCode != http.StatusCreated {
-		t.Fatalf("create thread failed: err=%v status=%v", err, resp.StatusCode)
+		t.Fatalf("create topic failed: err=%v status=%v", err, resp.StatusCode)
 	}
-	var th store.Thread
-	_ = json.NewDecoder(resp.Body).Decode(&th)
+	var tp store.Topic
+	_ = json.NewDecoder(resp.Body).Decode(&tp)
 	_ = resp.Body.Close()
+	if len(tp.Projects) != 2 {
+		t.Fatalf("expected 2 attached projects, got %+v", tp.Projects)
+	}
 
 	// 2. Subscribe to SSE before posting message.
 	sseCtx, sseCancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer sseCancel()
-	sseReq, _ := http.NewRequestWithContext(sseCtx, http.MethodGet, ts.URL+"/api/v1/threads/"+th.ID+"/events", nil)
+	sseReq, _ := http.NewRequestWithContext(sseCtx, http.MethodGet, ts.URL+"/api/v1/topics/"+tp.ID+"/events", nil)
 	sseResp, err := http.DefaultClient.Do(sseReq)
 	if err != nil {
 		t.Fatalf("sse connect: %v", err)
@@ -69,8 +72,8 @@ func TestHTTPAndSSEEndToEnd(t *testing.T) {
 	}()
 
 	// 3. Post message.
-	postBody, _ := json.Marshal(map[string]string{"content": "@claude 你好"})
-	postResp, err := http.Post(ts.URL+"/api/v1/threads/"+th.ID+"/messages", "application/json", bytes.NewReader(postBody))
+	postBody, _ := json.Marshal(map[string]string{"content": "@claude 你好", "senderName": "政东"})
+	postResp, err := http.Post(ts.URL+"/api/v1/topics/"+tp.ID+"/messages", "application/json", bytes.NewReader(postBody))
 	if err != nil || postResp.StatusCode != http.StatusCreated {
 		t.Fatalf("post message failed: err=%v status=%v", err, postResp.StatusCode)
 	}
@@ -83,18 +86,33 @@ func TestHTTPAndSSEEndToEnd(t *testing.T) {
 	}
 	eng.Wait()
 
-	// 4. Verify persisted messages.
-	listResp, err := http.Get(ts.URL + "/api/v1/threads/" + th.ID + "/messages")
-	if err != nil || listResp.StatusCode != http.StatusOK {
-		t.Fatalf("list messages failed: %v", err)
+	// 4. Verify checklist + scene endpoint.
+	clResp, err := http.Post(ts.URL+"/api/v1/topics/"+tp.ID+"/checklist", "application/json", strings.NewReader(`{"text":"核对单测","ownerId":"claude"}`))
+	if err != nil || clResp.StatusCode != http.StatusCreated {
+		t.Fatalf("create checklist failed: err=%v status=%v", err, clResp.StatusCode)
 	}
-	var listData struct {
-		Messages []store.Message `json:"messages"`
-	}
-	_ = json.NewDecoder(listResp.Body).Decode(&listData)
-	_ = listResp.Body.Close()
+	_ = clResp.Body.Close()
 
-	if len(listData.Messages) != 2 || listData.Messages[1].Status != store.StatusComplete {
-		t.Fatalf("expected 2 completed messages, got: %+v", listData.Messages)
+	sceneResp, err := http.Get(ts.URL + "/api/v1/topics/" + tp.ID + "/scene")
+	if err != nil || sceneResp.StatusCode != http.StatusOK {
+		t.Fatalf("get scene failed: err=%v", err)
+	}
+	var scene engine.SceneSnapshot
+	_ = json.NewDecoder(sceneResp.Body).Decode(&scene)
+	_ = sceneResp.Body.Close()
+	if len(scene.Checklist) != 1 || scene.Checklist[0].Text != "核对单测" {
+		t.Fatalf("unexpected scene checklist: %+v", scene.Checklist)
+	}
+
+	// 5. Verify activeAgents serializes as JSON [] (never null) when idle.
+	msgResp, err := http.Get(ts.URL + "/api/v1/topics/" + tp.ID + "/messages")
+	if err != nil {
+		t.Fatalf("get messages: %v", err)
+	}
+	var raw map[string]any
+	_ = json.NewDecoder(msgResp.Body).Decode(&raw)
+	_ = msgResp.Body.Close()
+	if _, ok := raw["activeAgents"].([]any); !ok {
+		t.Fatalf("expected activeAgents to be JSON array, got %#v", raw["activeAgents"])
 	}
 }

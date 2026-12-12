@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -39,8 +40,6 @@ func Open(dbPath string) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite: %w", err)
 	}
-	// SQLite allows one writer at a time; a single pooled connection guarantees
-	// zero SQLITE_BUSY contention inside this single-process server.
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
 
@@ -74,44 +73,77 @@ CREATE TABLE IF NOT EXISTS agents (
 	updated_at TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS threads (
+CREATE TABLE IF NOT EXISTS projects (
+	id TEXT PRIMARY KEY,
+	name TEXT NOT NULL,
+	path TEXT NOT NULL UNIQUE,
+	created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS topics (
 	id TEXT PRIMARY KEY,
 	title TEXT NOT NULL,
-	project_path TEXT NOT NULL DEFAULT '',
+	status TEXT NOT NULL DEFAULT 'needs_reply',
+	status_note TEXT NOT NULL DEFAULT '',
 	preferred_agent_ids_json TEXT NOT NULL DEFAULT '[]',
 	pinned INTEGER NOT NULL DEFAULT 0,
+	auto_hops_used INTEGER NOT NULL DEFAULT 0,
 	created_at TEXT NOT NULL,
 	updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS topic_projects (
+	topic_id TEXT NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
+	project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+	added_at TEXT NOT NULL,
+	PRIMARY KEY (topic_id, project_id)
+);
+
 CREATE TABLE IF NOT EXISTS messages (
 	id TEXT PRIMARY KEY,
-	thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+	topic_id TEXT NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
 	seq INTEGER NOT NULL,
 	sender_type TEXT NOT NULL,
+	sender_name TEXT NOT NULL DEFAULT '',
 	agent_id TEXT NOT NULL DEFAULT '',
 	content TEXT NOT NULL DEFAULT '',
 	thinking TEXT NOT NULL DEFAULT '',
 	tool_events_json TEXT NOT NULL DEFAULT '[]',
+	action_json TEXT NOT NULL DEFAULT '',
+	decision_json TEXT NOT NULL DEFAULT '',
+	routing_note TEXT NOT NULL DEFAULT '',
 	status TEXT NOT NULL,
 	trigger_message_id TEXT NOT NULL DEFAULT '',
-	a2a_depth INTEGER NOT NULL DEFAULT 0,
+	hop_depth INTEGER NOT NULL DEFAULT 0,
 	usage_json TEXT NOT NULL DEFAULT '',
 	error_text TEXT NOT NULL DEFAULT '',
 	created_at TEXT NOT NULL,
-	UNIQUE(thread_id, seq)
+	UNIQUE(topic_id, seq)
 );
 
-CREATE INDEX IF NOT EXISTS idx_messages_thread_seq ON messages(thread_id, seq);
+CREATE INDEX IF NOT EXISTS idx_messages_topic_seq ON messages(topic_id, seq);
 
 CREATE TABLE IF NOT EXISTS agent_sessions (
-	thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+	topic_id TEXT NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
 	agent_id TEXT NOT NULL,
 	cli_session_id TEXT NOT NULL DEFAULT '',
 	last_seen_seq INTEGER NOT NULL DEFAULT 0,
 	updated_at TEXT NOT NULL,
-	PRIMARY KEY (thread_id, agent_id)
+	PRIMARY KEY (topic_id, agent_id)
 );
+
+CREATE TABLE IF NOT EXISTS checklist_items (
+	id TEXT PRIMARY KEY,
+	topic_id TEXT NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
+	text TEXT NOT NULL,
+	done INTEGER NOT NULL DEFAULT 0,
+	owner_id TEXT NOT NULL DEFAULT '',
+	sort_order INTEGER NOT NULL DEFAULT 0,
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_checklist_topic ON checklist_items(topic_id, sort_order);
 
 CREATE TABLE IF NOT EXISTS memories (
 	scope TEXT NOT NULL,
@@ -121,6 +153,12 @@ CREATE TABLE IF NOT EXISTS memories (
 	updated_at TEXT NOT NULL,
 	PRIMARY KEY (scope, key)
 );
+
+CREATE TABLE IF NOT EXISTS settings (
+	key TEXT PRIMARY KEY,
+	value TEXT NOT NULL,
+	updated_at TEXT NOT NULL
+);
 `
 	if _, err := s.db.ExecContext(ctx, schema); err != nil {
 		return fmt.Errorf("migrate schema: %w", err)
@@ -128,7 +166,8 @@ CREATE TABLE IF NOT EXISTS memories (
 	return nil
 }
 
-// MarkInterruptedStreamingMessages resets any dangling streaming messages from a previous run.
+// MarkInterruptedStreamingMessages resets any dangling streaming messages from a previous run
+// and updates any stuck `working` topics to `error` so nothing ever silently hangs.
 func (s *Store) MarkInterruptedStreamingMessages(ctx context.Context) (int64, error) {
 	res, err := s.db.ExecContext(ctx,
 		`UPDATE messages SET status = ? WHERE status = ?`,
@@ -137,6 +176,10 @@ func (s *Store) MarkInterruptedStreamingMessages(ctx context.Context) (int64, er
 	if err != nil {
 		return 0, err
 	}
+	_, _ = s.db.ExecContext(ctx,
+		`UPDATE topics SET status = ?, status_note = ? WHERE status = ?`,
+		string(TopicError), "上次运行被中断，请确认是否继续", string(TopicWorking),
+	)
 	return res.RowsAffected()
 }
 
@@ -154,11 +197,11 @@ func (s *Store) SeedDefaultAgents(ctx context.Context) error {
 		{
 			ID:           "claude",
 			Name:         "claude",
-			DisplayName:  "Claude · 架构与实现",
+			DisplayName:  "Claude",
 			Color:        "#d9730d",
 			Adapter:      "claude",
 			Model:        "",
-			Role:         "主程与架构设计",
+			Role:         "架构与后端",
 			Persona:      "简洁务实，先看清约束再动手，注重接口边界与最小复杂度。",
 			Restrictions: []string{},
 			Aliases:      []string{"claude", "opus", "sonnet", "布偶"},
@@ -167,12 +210,12 @@ func (s *Store) SeedDefaultAgents(ctx context.Context) error {
 		{
 			ID:           "codex",
 			Name:         "codex",
-			DisplayName:  "Codex · 审校与测试",
+			DisplayName:  "Codex",
 			Color:        "#0f7b6c",
 			Adapter:      "codex",
 			Model:        "",
-			Role:         "代码审校、安全与测试验证",
-			Persona:      "审视严格，对每条问题给出明确立场（P1 阻断 / P2 建议修 / P3 可选），直击根因。",
+			Role:         "审校与测试",
+			Persona:      "审视严格，直击根因与边界漏洞，用实测说话。",
 			Restrictions: []string{},
 			Aliases:      []string{"codex", "gpt", "缅因"},
 			Available:    true,
@@ -180,13 +223,13 @@ func (s *Store) SeedDefaultAgents(ctx context.Context) error {
 		{
 			ID:           "gemini",
 			Name:         "gemini",
-			DisplayName:  "Gemini · 视觉与发散",
+			DisplayName:  "Gemini",
 			Color:        "#2383e2",
 			Adapter:      "gemini",
 			Model:        "",
-			Role:         "视觉设计、交互体验与方案发散",
-			Persona:      "克制清爽的工具审美，注重信息层级与交互自然感，跳出惯性框架思考。",
-			Restrictions: []string{"专注设计与方案咨询，不直接修改业务实现代码"},
+			Role:         "视觉与前端",
+			Persona:      "克制清爽的工具审美，注重信息层级、浅色纸面与自然交互。",
+			Restrictions: []string{"专注设计与前端交互，不直接修改后端存储协议"},
 			Aliases:      []string{"gemini", "暹罗"},
 			Available:    true,
 		},
@@ -315,46 +358,162 @@ func (s *Store) DeleteAgent(ctx context.Context, id string) error {
 	return nil
 }
 
-// --- Threads ---
+// --- Projects ---
 
-func (s *Store) ListThreads(ctx context.Context) ([]Thread, error) {
+func (s *Store) ListProjects(ctx context.Context) ([]Project, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, name, path, created_at FROM projects ORDER BY name ASC, created_at ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Project{}
+	for rows.Next() {
+		var p Project
+		var createdRaw string
+		if err := rows.Scan(&p.ID, &p.Name, &p.Path, &createdRaw); err != nil {
+			return nil, err
+		}
+		p.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdRaw)
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) EnsureProject(ctx context.Context, name, dirPath string) (Project, error) {
+	cleanPath := filepath.Clean(strings.TrimSpace(dirPath))
+	if cleanPath == "" || cleanPath == "." {
+		return Project{}, errors.New("project path is required")
+	}
+
+	var existing Project
+	var createdRaw string
+	err := s.db.QueryRowContext(ctx, `SELECT id, name, path, created_at FROM projects WHERE path = ?`, cleanPath).
+		Scan(&existing.ID, &existing.Name, &existing.Path, &createdRaw)
+	if err == nil {
+		existing.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdRaw)
+		return existing, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return Project{}, err
+	}
+
+	if strings.TrimSpace(name) == "" {
+		name = filepath.Base(cleanPath)
+	}
+	p := Project{
+		ID:        uuid.NewString()[:8],
+		Name:      name,
+		Path:      cleanPath,
+		CreatedAt: time.Now().UTC(),
+	}
+	_, err = s.db.ExecContext(ctx,
+		`INSERT INTO projects (id, name, path, created_at) VALUES (?, ?, ?, ?)`,
+		p.ID, p.Name, p.Path, p.CreatedAt.Format(time.RFC3339Nano),
+	)
+	if err != nil {
+		return Project{}, err
+	}
+	return p, nil
+}
+
+func (s *Store) DeleteProject(ctx context.Context, id string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM projects WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// --- Topics (M:N with Projects) ---
+
+func (s *Store) ListTopics(ctx context.Context) ([]Topic, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, title, project_path, preferred_agent_ids_json, pinned, created_at, updated_at
-		FROM threads ORDER BY pinned DESC, updated_at DESC`)
+		SELECT id, title, status, status_note, preferred_agent_ids_json, pinned, auto_hops_used, created_at, updated_at
+		FROM topics ORDER BY pinned DESC, updated_at DESC`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
-	out := []Thread{}
+	topics := []Topic{}
 	for rows.Next() {
-		t, err := scanThread(rows)
+		t, err := scanTopic(rows)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, t)
+		topics = append(topics, t)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	for i := range topics {
+		projs, err := s.listTopicProjects(ctx, topics[i].ID)
+		if err != nil {
+			return nil, err
+		}
+		topics[i].Projects = projs
+	}
+	return topics, nil
+}
+
+func (s *Store) GetTopic(ctx context.Context, id string) (Topic, error) {
+	row := s.db.QueryRowContext(ctx, `
+		SELECT id, title, status, status_note, preferred_agent_ids_json, pinned, auto_hops_used, created_at, updated_at
+		FROM topics WHERE id = ?`, id)
+	t, err := scanTopic(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Topic{}, ErrNotFound
+	}
+	if err != nil {
+		return Topic{}, err
+	}
+	projs, err := s.listTopicProjects(ctx, t.ID)
+	if err != nil {
+		return Topic{}, err
+	}
+	t.Projects = projs
+	return t, nil
+}
+
+func (s *Store) listTopicProjects(ctx context.Context, topicID string) ([]Project, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT p.id, p.name, p.path, p.created_at
+		FROM projects p
+		JOIN topic_projects tp ON tp.project_id = p.id
+		WHERE tp.topic_id = ?
+		ORDER BY tp.added_at ASC, p.name ASC`, topicID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Project{}
+	for rows.Next() {
+		var p Project
+		var createdRaw string
+		if err := rows.Scan(&p.ID, &p.Name, &p.Path, &createdRaw); err != nil {
+			return nil, err
+		}
+		p.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdRaw)
+		out = append(out, p)
 	}
 	return out, rows.Err()
 }
 
-func (s *Store) GetThread(ctx context.Context, id string) (Thread, error) {
-	row := s.db.QueryRowContext(ctx, `
-		SELECT id, title, project_path, preferred_agent_ids_json, pinned, created_at, updated_at
-		FROM threads WHERE id = ?`, id)
-	t, err := scanThread(row)
-	if errors.Is(err, sql.ErrNoRows) {
-		return Thread{}, ErrNotFound
-	}
-	return t, err
-}
-
-func (s *Store) CreateThread(ctx context.Context, t Thread) (Thread, error) {
+func (s *Store) CreateTopic(ctx context.Context, t Topic, projectIDs []string) (Topic, error) {
 	now := time.Now().UTC()
 	if strings.TrimSpace(t.ID) == "" {
 		t.ID = uuid.NewString()
 	}
 	if strings.TrimSpace(t.Title) == "" {
-		t.Title = "新对话"
+		t.Title = "新话题"
+	}
+	if t.Status == "" {
+		t.Status = TopicNeedsReply
 	}
 	if t.PreferredAgentIDs == nil {
 		t.PreferredAgentIDs = []string{}
@@ -362,45 +521,105 @@ func (s *Store) CreateThread(ctx context.Context, t Thread) (Thread, error) {
 	t.CreatedAt = now
 	t.UpdatedAt = now
 
-	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO threads (
-			id, title, project_path, preferred_agent_ids_json, pinned, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		t.ID, t.Title, t.ProjectPath, marshalJSON(t.PreferredAgentIDs, "[]"),
-		boolToInt(t.Pinned), now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano),
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Topic{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO topics (
+			id, title, status, status_note, preferred_agent_ids_json, pinned, auto_hops_used, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		t.ID, t.Title, string(t.Status), t.StatusNote, marshalJSON(t.PreferredAgentIDs, "[]"),
+		boolToInt(t.Pinned), t.AutoHopsUsed, now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano),
 	)
 	if err != nil {
-		return Thread{}, err
+		return Topic{}, err
 	}
-	return t, nil
+
+	for _, pid := range projectIDs {
+		if strings.TrimSpace(pid) == "" {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT OR IGNORE INTO topic_projects (topic_id, project_id, added_at) VALUES (?, ?, ?)`,
+			t.ID, pid, now.Format(time.RFC3339Nano),
+		); err != nil {
+			return Topic{}, err
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return Topic{}, err
+	}
+	return s.GetTopic(ctx, t.ID)
 }
 
-func (s *Store) UpdateThread(ctx context.Context, t Thread) (Thread, error) {
-	existing, err := s.GetThread(ctx, t.ID)
+func (s *Store) UpdateTopic(ctx context.Context, t Topic) (Topic, error) {
+	existing, err := s.GetTopic(ctx, t.ID)
 	if err != nil {
-		return Thread{}, err
+		return Topic{}, err
 	}
 	t.CreatedAt = existing.CreatedAt
 	t.UpdatedAt = time.Now().UTC()
+	if t.Status == "" {
+		t.Status = existing.Status
+	}
 	if t.PreferredAgentIDs == nil {
-		t.PreferredAgentIDs = []string{}
+		t.PreferredAgentIDs = existing.PreferredAgentIDs
 	}
 
 	_, err = s.db.ExecContext(ctx, `
-		UPDATE threads SET
-			title = ?, project_path = ?, preferred_agent_ids_json = ?, pinned = ?, updated_at = ?
+		UPDATE topics SET
+			title = ?, status = ?, status_note = ?, preferred_agent_ids_json = ?,
+			pinned = ?, auto_hops_used = ?, updated_at = ?
 		WHERE id = ?`,
-		t.Title, t.ProjectPath, marshalJSON(t.PreferredAgentIDs, "[]"),
-		boolToInt(t.Pinned), t.UpdatedAt.Format(time.RFC3339Nano), t.ID,
+		t.Title, string(t.Status), t.StatusNote, marshalJSON(t.PreferredAgentIDs, "[]"),
+		boolToInt(t.Pinned), t.AutoHopsUsed, t.UpdatedAt.Format(time.RFC3339Nano), t.ID,
 	)
 	if err != nil {
-		return Thread{}, err
+		return Topic{}, err
 	}
-	return t, nil
+	return s.GetTopic(ctx, t.ID)
 }
 
-func (s *Store) DeleteThread(ctx context.Context, id string) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM threads WHERE id = ?`, id)
+func (s *Store) SetTopicProjects(ctx context.Context, topicID string, projectIDs []string) (Topic, error) {
+	if _, err := s.GetTopic(ctx, topicID); err != nil {
+		return Topic{}, err
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Topic{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx, `DELETE FROM topic_projects WHERE topic_id = ?`, topicID); err != nil {
+		return Topic{}, err
+	}
+	for _, pid := range projectIDs {
+		if strings.TrimSpace(pid) == "" {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT OR IGNORE INTO topic_projects (topic_id, project_id, added_at) VALUES (?, ?, ?)`,
+			topicID, pid, now,
+		); err != nil {
+			return Topic{}, err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE topics SET updated_at = ? WHERE id = ?`, now, topicID); err != nil {
+		return Topic{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Topic{}, err
+	}
+	return s.GetTopic(ctx, topicID)
+}
+
+func (s *Store) DeleteTopic(ctx context.Context, id string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM topics WHERE id = ?`, id)
 	if err != nil {
 		return err
 	}
@@ -413,7 +632,6 @@ func (s *Store) DeleteThread(ctx context.Context, id string) error {
 
 // --- Messages ---
 
-// CreateMessage atomically assigns the next monotonic seq in the thread.
 func (s *Store) CreateMessage(ctx context.Context, m Message) (Message, error) {
 	now := time.Now().UTC()
 	if strings.TrimSpace(m.ID) == "" {
@@ -434,30 +652,37 @@ func (s *Store) CreateMessage(ctx context.Context, m Message) (Message, error) {
 	defer func() { _ = tx.Rollback() }()
 
 	var nextSeq int64
-	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq), 0) + 1 FROM messages WHERE thread_id = ?`, m.ThreadID).Scan(&nextSeq); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq), 0) + 1 FROM messages WHERE topic_id = ?`, m.TopicID).Scan(&nextSeq); err != nil {
 		return Message{}, err
 	}
 	m.Seq = nextSeq
 
-	usageJSON := ""
+	usageJSON, actionJSON, decisionJSON := "", "", ""
 	if m.Usage != nil {
 		usageJSON = marshalJSON(m.Usage, "")
+	}
+	if m.Action != nil {
+		actionJSON = marshalJSON(m.Action, "")
+	}
+	if m.Decision != nil {
+		decisionJSON = marshalJSON(m.Decision, "")
 	}
 
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO messages (
-			id, thread_id, seq, sender_type, agent_id, content, thinking,
-			tool_events_json, status, trigger_message_id, a2a_depth, usage_json, error_text, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		m.ID, m.ThreadID, m.Seq, string(m.SenderType), m.AgentID, m.Content, m.Thinking,
-		marshalJSON(m.ToolEvents, "[]"), string(m.Status), m.TriggerMessageID, m.A2ADepth,
-		usageJSON, m.ErrorText, now.Format(time.RFC3339Nano),
+			id, topic_id, seq, sender_type, sender_name, agent_id, content, thinking,
+			tool_events_json, action_json, decision_json, routing_note, status,
+			trigger_message_id, hop_depth, usage_json, error_text, created_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		m.ID, m.TopicID, m.Seq, string(m.SenderType), m.SenderName, m.AgentID, m.Content, m.Thinking,
+		marshalJSON(m.ToolEvents, "[]"), actionJSON, decisionJSON, m.RoutingNote, string(m.Status),
+		m.TriggerMessageID, m.HopDepth, usageJSON, m.ErrorText, now.Format(time.RFC3339Nano),
 	)
 	if err != nil {
 		return Message{}, err
 	}
 
-	if _, err := tx.ExecContext(ctx, `UPDATE threads SET updated_at = ? WHERE id = ?`, now.Format(time.RFC3339Nano), m.ThreadID); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE topics SET updated_at = ? WHERE id = ?`, now.Format(time.RFC3339Nano), m.TopicID); err != nil {
 		return Message{}, err
 	}
 
@@ -467,31 +692,52 @@ func (s *Store) CreateMessage(ctx context.Context, m Message) (Message, error) {
 	return m, nil
 }
 
+func (s *Store) GetMessage(ctx context.Context, id string) (Message, error) {
+	row := s.db.QueryRowContext(ctx, `
+		SELECT id, topic_id, seq, sender_type, sender_name, agent_id, content, thinking,
+		       tool_events_json, action_json, decision_json, routing_note, status,
+		       trigger_message_id, hop_depth, usage_json, error_text, created_at
+		FROM messages WHERE id = ?`, id)
+	m, err := scanMessage(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Message{}, ErrNotFound
+	}
+	return m, err
+}
+
 func (s *Store) UpdateMessage(ctx context.Context, m Message) error {
-	usageJSON := ""
+	usageJSON, actionJSON, decisionJSON := "", "", ""
 	if m.Usage != nil {
 		usageJSON = marshalJSON(m.Usage, "")
+	}
+	if m.Action != nil {
+		actionJSON = marshalJSON(m.Action, "")
+	}
+	if m.Decision != nil {
+		decisionJSON = marshalJSON(m.Decision, "")
 	}
 	if m.ToolEvents == nil {
 		m.ToolEvents = []ToolEvent{}
 	}
 	_, err := s.db.ExecContext(ctx, `
 		UPDATE messages SET
-			content = ?, thinking = ?, tool_events_json = ?, status = ?, usage_json = ?, error_text = ?
+			content = ?, thinking = ?, tool_events_json = ?, action_json = ?, decision_json = ?,
+			routing_note = ?, status = ?, usage_json = ?, error_text = ?
 		WHERE id = ?`,
-		m.Content, m.Thinking, marshalJSON(m.ToolEvents, "[]"),
-		string(m.Status), usageJSON, m.ErrorText, m.ID,
+		m.Content, m.Thinking, marshalJSON(m.ToolEvents, "[]"), actionJSON, decisionJSON,
+		m.RoutingNote, string(m.Status), usageJSON, m.ErrorText, m.ID,
 	)
 	return err
 }
 
-func (s *Store) ListMessages(ctx context.Context, threadID string, afterSeq int64) ([]Message, error) {
+func (s *Store) ListMessages(ctx context.Context, topicID string, afterSeq int64) ([]Message, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, thread_id, seq, sender_type, agent_id, content, thinking,
-		       tool_events_json, status, trigger_message_id, a2a_depth, usage_json, error_text, created_at
+		SELECT id, topic_id, seq, sender_type, sender_name, agent_id, content, thinking,
+		       tool_events_json, action_json, decision_json, routing_note, status,
+		       trigger_message_id, hop_depth, usage_json, error_text, created_at
 		FROM messages
-		WHERE thread_id = ? AND seq > ?
-		ORDER BY seq ASC`, threadID, afterSeq)
+		WHERE topic_id = ? AND seq > ?
+		ORDER BY seq ASC`, topicID, afterSeq)
 	if err != nil {
 		return nil, err
 	}
@@ -510,15 +756,15 @@ func (s *Store) ListMessages(ctx context.Context, threadID string, afterSeq int6
 
 // --- Agent Sessions ---
 
-func (s *Store) GetAgentSession(ctx context.Context, threadID, agentID string) (AgentSession, error) {
+func (s *Store) GetAgentSession(ctx context.Context, topicID, agentID string) (AgentSession, error) {
 	var sess AgentSession
 	var updatedRaw string
 	err := s.db.QueryRowContext(ctx, `
-		SELECT thread_id, agent_id, cli_session_id, last_seen_seq, updated_at
-		FROM agent_sessions WHERE thread_id = ? AND agent_id = ?`, threadID, agentID,
-	).Scan(&sess.ThreadID, &sess.AgentID, &sess.CLISessionID, &sess.LastSeenSeq, &updatedRaw)
+		SELECT topic_id, agent_id, cli_session_id, last_seen_seq, updated_at
+		FROM agent_sessions WHERE topic_id = ? AND agent_id = ?`, topicID, agentID,
+	).Scan(&sess.TopicID, &sess.AgentID, &sess.CLISessionID, &sess.LastSeenSeq, &updatedRaw)
 	if errors.Is(err, sql.ErrNoRows) {
-		return AgentSession{ThreadID: threadID, AgentID: agentID}, nil
+		return AgentSession{TopicID: topicID, AgentID: agentID}, nil
 	}
 	if err != nil {
 		return AgentSession{}, err
@@ -530,15 +776,114 @@ func (s *Store) GetAgentSession(ctx context.Context, threadID, agentID string) (
 func (s *Store) UpsertAgentSession(ctx context.Context, sess AgentSession) error {
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO agent_sessions (thread_id, agent_id, cli_session_id, last_seen_seq, updated_at)
+		INSERT INTO agent_sessions (topic_id, agent_id, cli_session_id, last_seen_seq, updated_at)
 		VALUES (?, ?, ?, ?, ?)
-		ON CONFLICT(thread_id, agent_id) DO UPDATE SET
+		ON CONFLICT(topic_id, agent_id) DO UPDATE SET
 			cli_session_id = CASE WHEN excluded.cli_session_id != '' THEN excluded.cli_session_id ELSE agent_sessions.cli_session_id END,
 			last_seen_seq = MAX(agent_sessions.last_seen_seq, excluded.last_seen_seq),
 			updated_at = excluded.updated_at`,
-		sess.ThreadID, sess.AgentID, sess.CLISessionID, sess.LastSeenSeq, now,
+		sess.TopicID, sess.AgentID, sess.CLISessionID, sess.LastSeenSeq, now,
 	)
 	return err
+}
+
+// --- Checklist Items ---
+
+func (s *Store) ListChecklist(ctx context.Context, topicID string) ([]ChecklistItem, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, topic_id, text, done, owner_id, sort_order, created_at, updated_at
+		FROM checklist_items WHERE topic_id = ? ORDER BY sort_order ASC, created_at ASC`, topicID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []ChecklistItem{}
+	for rows.Next() {
+		var c ChecklistItem
+		var doneInt int
+		var createdRaw, updatedRaw string
+		if err := rows.Scan(&c.ID, &c.TopicID, &c.Text, &doneInt, &c.OwnerID, &c.SortOrder, &createdRaw, &updatedRaw); err != nil {
+			return nil, err
+		}
+		c.Done = doneInt != 0
+		c.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdRaw)
+		c.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updatedRaw)
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) CreateChecklistItem(ctx context.Context, item ChecklistItem) (ChecklistItem, error) {
+	now := time.Now().UTC()
+	if strings.TrimSpace(item.ID) == "" {
+		item.ID = uuid.NewString()[:8]
+	}
+	item.CreatedAt = now
+	item.UpdatedAt = now
+
+	var maxOrder int
+	_ = s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(sort_order), 0) FROM checklist_items WHERE topic_id = ?`, item.TopicID).Scan(&maxOrder)
+	if item.SortOrder == 0 {
+		item.SortOrder = maxOrder + 10
+	}
+
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO checklist_items (id, topic_id, text, done, owner_id, sort_order, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		item.ID, item.TopicID, item.Text, boolToInt(item.Done), item.OwnerID, item.SortOrder,
+		now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano),
+	)
+	if err != nil {
+		return ChecklistItem{}, err
+	}
+	return item, nil
+}
+
+func (s *Store) UpdateChecklistItem(ctx context.Context, topicID, id string, text *string, done *bool, ownerID *string) (ChecklistItem, error) {
+	var c ChecklistItem
+	var doneInt int
+	var createdRaw, updatedRaw string
+	err := s.db.QueryRowContext(ctx, `
+		SELECT id, topic_id, text, done, owner_id, sort_order, created_at, updated_at
+		FROM checklist_items WHERE id = ? AND topic_id = ?`, id, topicID,
+	).Scan(&c.ID, &c.TopicID, &c.Text, &doneInt, &c.OwnerID, &c.SortOrder, &createdRaw, &updatedRaw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ChecklistItem{}, ErrNotFound
+	}
+	if err != nil {
+		return ChecklistItem{}, err
+	}
+	c.Done = doneInt != 0
+	c.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdRaw)
+	if text != nil {
+		c.Text = strings.TrimSpace(*text)
+	}
+	if done != nil {
+		c.Done = *done
+	}
+	if ownerID != nil {
+		c.OwnerID = strings.TrimSpace(*ownerID)
+	}
+	c.UpdatedAt = time.Now().UTC()
+
+	_, err = s.db.ExecContext(ctx, `
+		UPDATE checklist_items SET text = ?, done = ?, owner_id = ?, updated_at = ?
+		WHERE id = ? AND topic_id = ?`,
+		c.Text, boolToInt(c.Done), c.OwnerID, c.UpdatedAt.Format(time.RFC3339Nano), id, topicID,
+	)
+	return c, err
+}
+
+func (s *Store) DeleteChecklistItem(ctx context.Context, topicID, id string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM checklist_items WHERE id = ? AND topic_id = ?`, id, topicID)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 // --- Memories ---
@@ -608,6 +953,97 @@ func (s *Store) DeleteMemory(ctx context.Context, scope, key string) error {
 	return nil
 }
 
+// --- Settings / Decision API Config ---
+
+func (s *Store) GetSetting(ctx context.Context, key string) (string, error) {
+	var val string
+	err := s.db.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = ?`, key).Scan(&val)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return val, err
+}
+
+func (s *Store) SetSetting(ctx context.Context, key, value string) error {
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+		key, value, now,
+	)
+	return err
+}
+
+func (s *Store) GetDecisionConfig(ctx context.Context) (DecisionAPIConfig, error) {
+	cfg := DecisionAPIConfig{
+		Enabled:             false,
+		BaseURL:             os.Getenv("CLOWDER_DECISION_API_URL"),
+		APIKey:              os.Getenv("CLOWDER_DECISION_API_KEY"),
+		Model:               os.Getenv("CLOWDER_DECISION_MODEL"),
+		ConfidenceThreshold: 0.75,
+		MaxAutoHops:         6,
+		RouteAfterAgent:     false,
+	}
+	if cfg.Model == "" {
+		cfg.Model = "gpt-4o-mini"
+	}
+
+	if v, _ := s.GetSetting(ctx, "decision_enabled"); v != "" {
+		cfg.Enabled = v == "true"
+	}
+	if v, _ := s.GetSetting(ctx, "decision_base_url"); v != "" {
+		cfg.BaseURL = v
+	}
+	if v, _ := s.GetSetting(ctx, "decision_api_key"); v != "" {
+		cfg.APIKey = v
+	}
+	if v, _ := s.GetSetting(ctx, "decision_model"); v != "" {
+		cfg.Model = v
+	}
+	if v, _ := s.GetSetting(ctx, "decision_threshold"); v != "" {
+		if f, err := strconv.ParseFloat(v, 64); err == nil && f > 0 && f <= 1 {
+			cfg.ConfidenceThreshold = f
+		}
+	}
+	if v, _ := s.GetSetting(ctx, "decision_max_auto_hops"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 && n <= 30 {
+			cfg.MaxAutoHops = n
+		}
+	}
+	if v, _ := s.GetSetting(ctx, "decision_route_after_agent"); v != "" {
+		cfg.RouteAfterAgent = v == "true"
+	}
+	cfg.HasAPIKey = strings.TrimSpace(cfg.APIKey) != ""
+	return cfg, nil
+}
+
+func (s *Store) SaveDecisionConfig(ctx context.Context, cfg DecisionAPIConfig) (DecisionAPIConfig, error) {
+	if cfg.ConfidenceThreshold <= 0 || cfg.ConfidenceThreshold > 1 {
+		cfg.ConfidenceThreshold = 0.75
+	}
+	if cfg.MaxAutoHops <= 0 || cfg.MaxAutoHops > 30 {
+		cfg.MaxAutoHops = 6
+	}
+	pairs := map[string]string{
+		"decision_enabled":           strconv.FormatBool(cfg.Enabled),
+		"decision_base_url":          strings.TrimSpace(cfg.BaseURL),
+		"decision_model":             strings.TrimSpace(cfg.Model),
+		"decision_threshold":         strconv.FormatFloat(cfg.ConfidenceThreshold, 'f', 2, 64),
+		"decision_max_auto_hops":     strconv.Itoa(cfg.MaxAutoHops),
+		"decision_route_after_agent": strconv.FormatBool(cfg.RouteAfterAgent),
+	}
+	// Only overwrite API key if caller provided a non-empty value (preserves stored key when editing other fields).
+	if strings.TrimSpace(cfg.APIKey) != "" {
+		pairs["decision_api_key"] = strings.TrimSpace(cfg.APIKey)
+	}
+	for k, v := range pairs {
+		if err := s.SetSetting(ctx, k, v); err != nil {
+			return DecisionAPIConfig{}, err
+		}
+	}
+	return s.GetDecisionConfig(ctx)
+}
+
 // --- Scanners ---
 
 type scanner interface {
@@ -635,15 +1071,17 @@ func scanAgent(r scanner) (Agent, error) {
 	return a, nil
 }
 
-func scanThread(r scanner) (Thread, error) {
-	var t Thread
-	var prefRaw, createdRaw, updatedRaw string
+func scanTopic(r scanner) (Topic, error) {
+	var t Topic
+	var statusRaw, prefRaw, createdRaw, updatedRaw string
 	var pinned int
-	err := r.Scan(&t.ID, &t.Title, &t.ProjectPath, &prefRaw, &pinned, &createdRaw, &updatedRaw)
+	err := r.Scan(&t.ID, &t.Title, &statusRaw, &t.StatusNote, &prefRaw, &pinned, &t.AutoHopsUsed, &createdRaw, &updatedRaw)
 	if err != nil {
-		return Thread{}, err
+		return Topic{}, err
 	}
+	t.Status = TopicStatus(statusRaw)
 	t.PreferredAgentIDs = []string{}
+	t.Projects = []Project{}
 	unmarshalJSON(prefRaw, &t.PreferredAgentIDs)
 	t.Pinned = pinned != 0
 	t.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdRaw)
@@ -653,10 +1091,11 @@ func scanThread(r scanner) (Thread, error) {
 
 func scanMessage(r scanner) (Message, error) {
 	var m Message
-	var senderRaw, statusRaw, toolsRaw, usageRaw, createdRaw string
+	var senderRaw, statusRaw, toolsRaw, actionRaw, decisionRaw, usageRaw, createdRaw string
 	err := r.Scan(
-		&m.ID, &m.ThreadID, &m.Seq, &senderRaw, &m.AgentID, &m.Content, &m.Thinking,
-		&toolsRaw, &statusRaw, &m.TriggerMessageID, &m.A2ADepth, &usageRaw, &m.ErrorText, &createdRaw,
+		&m.ID, &m.TopicID, &m.Seq, &senderRaw, &m.SenderName, &m.AgentID, &m.Content, &m.Thinking,
+		&toolsRaw, &actionRaw, &decisionRaw, &m.RoutingNote, &statusRaw,
+		&m.TriggerMessageID, &m.HopDepth, &usageRaw, &m.ErrorText, &createdRaw,
 	)
 	if err != nil {
 		return Message{}, err
@@ -665,6 +1104,16 @@ func scanMessage(r scanner) (Message, error) {
 	m.Status = MessageStatus(statusRaw)
 	m.ToolEvents = []ToolEvent{}
 	unmarshalJSON(toolsRaw, &m.ToolEvents)
+	if actionRaw != "" {
+		var act ActionIntent
+		unmarshalJSON(actionRaw, &act)
+		m.Action = &act
+	}
+	if decisionRaw != "" {
+		var dec DecisionCard
+		unmarshalJSON(decisionRaw, &dec)
+		m.Decision = &dec
+	}
 	if usageRaw != "" {
 		var u Usage
 		unmarshalJSON(usageRaw, &u)

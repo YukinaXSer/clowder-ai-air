@@ -45,7 +45,6 @@ func (s *Server) Handler() http.Handler {
 }
 
 func (s *Server) registerRoutes() {
-	// Health & meta
 	s.mux.HandleFunc("GET /api/v1/health", s.handleHealth)
 
 	// Agents
@@ -54,26 +53,41 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("PATCH /api/v1/agents/{id}", s.handleUpdateAgent)
 	s.mux.HandleFunc("DELETE /api/v1/agents/{id}", s.handleDeleteAgent)
 
-	// Threads
-	s.mux.HandleFunc("GET /api/v1/threads", s.handleListThreads)
-	s.mux.HandleFunc("POST /api/v1/threads", s.handleCreateThread)
-	s.mux.HandleFunc("GET /api/v1/threads/{id}", s.handleGetThread)
-	s.mux.HandleFunc("PATCH /api/v1/threads/{id}", s.handleUpdateThread)
-	s.mux.HandleFunc("DELETE /api/v1/threads/{id}", s.handleDeleteThread)
+	// Projects
+	s.mux.HandleFunc("GET /api/v1/projects", s.handleListProjects)
+	s.mux.HandleFunc("POST /api/v1/projects", s.handleCreateProject)
+	s.mux.HandleFunc("DELETE /api/v1/projects/{id}", s.handleDeleteProject)
 
-	// Messages, routing preview, cancel, and SSE stream
-	s.mux.HandleFunc("GET /api/v1/threads/{id}/messages", s.handleListMessages)
-	s.mux.HandleFunc("POST /api/v1/threads/{id}/messages", s.handlePostMessage)
-	s.mux.HandleFunc("POST /api/v1/threads/{id}/routing/preview", s.handlePreviewRouting)
-	s.mux.HandleFunc("POST /api/v1/threads/{id}/cancel", s.handleCancel)
-	s.mux.HandleFunc("GET /api/v1/threads/{id}/events", s.handleThreadEvents)
+	// Topics (M:N with Projects)
+	s.mux.HandleFunc("GET /api/v1/topics", s.handleListTopics)
+	s.mux.HandleFunc("POST /api/v1/topics", s.handleCreateTopic)
+	s.mux.HandleFunc("GET /api/v1/topics/{id}", s.handleGetTopic)
+	s.mux.HandleFunc("PATCH /api/v1/topics/{id}", s.handleUpdateTopic)
+	s.mux.HandleFunc("PUT /api/v1/topics/{id}/projects", s.handleSetTopicProjects)
+	s.mux.HandleFunc("DELETE /api/v1/topics/{id}", s.handleDeleteTopic)
 
-	// Memories
+	// Messages, decisions, routing preview, cancel, and SSE stream
+	s.mux.HandleFunc("GET /api/v1/topics/{id}/messages", s.handleListMessages)
+	s.mux.HandleFunc("POST /api/v1/topics/{id}/messages", s.handlePostMessage)
+	s.mux.HandleFunc("POST /api/v1/topics/{id}/decisions/{msgId}/resolve", s.handleResolveDecision)
+	s.mux.HandleFunc("POST /api/v1/topics/{id}/routing/preview", s.handlePreviewRouting)
+	s.mux.HandleFunc("POST /api/v1/topics/{id}/cancel", s.handleCancel)
+	s.mux.HandleFunc("GET /api/v1/topics/{id}/events", s.handleTopicEvents)
+
+	// Right Scene (live git diffs + shared checklist)
+	s.mux.HandleFunc("GET /api/v1/topics/{id}/scene", s.handleGetScene)
+	s.mux.HandleFunc("POST /api/v1/topics/{id}/checklist", s.handleCreateChecklist)
+	s.mux.HandleFunc("PATCH /api/v1/topics/{id}/checklist/{itemId}", s.handleUpdateChecklist)
+	s.mux.HandleFunc("DELETE /api/v1/topics/{id}/checklist/{itemId}", s.handleDeleteChecklist)
+
+	// Memories & Decision API Settings
 	s.mux.HandleFunc("GET /api/v1/memories", s.handleListMemories)
 	s.mux.HandleFunc("PUT /api/v1/memories", s.handlePutMemory)
 	s.mux.HandleFunc("DELETE /api/v1/memories", s.handleDeleteMemory)
+	s.mux.HandleFunc("GET /api/v1/settings/decision", s.handleGetDecisionConfig)
+	s.mux.HandleFunc("PUT /api/v1/settings/decision", s.handleSaveDecisionConfig)
 
-	// Local directory listing for workspace picker
+	// Local directory picker
 	s.mux.HandleFunc("GET /api/v1/fs/dirs", s.handleListDirs)
 
 	// Embedded Web UI fallback
@@ -178,99 +192,36 @@ func (s *Server) handleDeleteAgent(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// --- Threads ---
+// --- Projects ---
 
-func (s *Server) handleListThreads(w http.ResponseWriter, r *http.Request) {
-	threads, err := s.store.ListThreads(r.Context())
+func (s *Server) handleListProjects(w http.ResponseWriter, r *http.Request) {
+	projects, err := s.store.ListProjects(r.Context())
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"threads": threads})
+	writeJSON(w, http.StatusOK, map[string]any{"projects": projects})
 }
 
-func (s *Server) handleCreateThread(w http.ResponseWriter, r *http.Request) {
-	var in store.Thread
-	if err := decodeJSON(r, &in); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	if strings.TrimSpace(in.ProjectPath) == "" {
-		if wd, err := os.Getwd(); err == nil {
-			in.ProjectPath = wd
-		}
-	}
-	created, err := s.store.CreateThread(r.Context(), in)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
-		return
-	}
-	writeJSON(w, http.StatusCreated, created)
-}
-
-func (s *Server) handleGetThread(w http.ResponseWriter, r *http.Request) {
-	th, err := s.store.GetThread(r.Context(), r.PathValue("id"))
-	if errors.Is(err, store.ErrNotFound) {
-		writeErr(w, http.StatusNotFound, err)
-		return
-	}
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"thread":       th,
-		"activeAgents": s.engine.ActiveAgents(th.ID),
-	})
-}
-
-func (s *Server) handleUpdateThread(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	existing, err := s.store.GetThread(r.Context(), id)
-	if errors.Is(err, store.ErrNotFound) {
-		writeErr(w, http.StatusNotFound, err)
-		return
-	}
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
-		return
-	}
-
+func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Title             *string  `json:"title"`
-		ProjectPath       *string  `json:"projectPath"`
-		PreferredAgentIDs []string `json:"preferredAgentIds"`
-		Pinned            *bool    `json:"pinned"`
+		Name string `json:"name"`
+		Path string `json:"path"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	if body.Title != nil {
-		existing.Title = strings.TrimSpace(*body.Title)
-	}
-	if body.ProjectPath != nil {
-		existing.ProjectPath = strings.TrimSpace(*body.ProjectPath)
-	}
-	if body.PreferredAgentIDs != nil {
-		existing.PreferredAgentIDs = body.PreferredAgentIDs
-	}
-	if body.Pinned != nil {
-		existing.Pinned = *body.Pinned
-	}
-
-	updated, err := s.store.UpdateThread(r.Context(), existing)
+	p, err := s.store.EnsureProject(r.Context(), body.Name, body.Path)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
+		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, updated)
+	writeJSON(w, http.StatusCreated, p)
 }
 
-func (s *Server) handleDeleteThread(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	s.engine.Cancel(id, "")
-	err := s.store.DeleteThread(r.Context(), id)
+func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
+	err := s.store.DeleteProject(r.Context(), r.PathValue("id"))
 	if errors.Is(err, store.ErrNotFound) {
 		writeErr(w, http.StatusNotFound, err)
 		return
@@ -282,11 +233,175 @@ func (s *Server) handleDeleteThread(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// --- Messages & SSE ---
+// --- Topics ---
+
+func (s *Server) handleListTopics(w http.ResponseWriter, r *http.Request) {
+	topics, err := s.store.ListTopics(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"topics": topics})
+}
+
+func (s *Server) handleCreateTopic(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Title             string   `json:"title"`
+		ProjectIDs        []string `json:"projectIds"`
+		ProjectPaths      []string `json:"projectPaths"`
+		PreferredAgentIDs []string `json:"preferredAgentIds"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+
+	pids := append([]string{}, body.ProjectIDs...)
+	for _, rawPath := range body.ProjectPaths {
+		if strings.TrimSpace(rawPath) == "" {
+			continue
+		}
+		p, err := s.store.EnsureProject(r.Context(), "", rawPath)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		pids = append(pids, p.ID)
+	}
+
+	created, err := s.store.CreateTopic(r.Context(), store.Topic{
+		Title:             body.Title,
+		Status:            store.TopicNeedsReply,
+		StatusNote:        "等待第一条消息",
+		PreferredAgentIDs: body.PreferredAgentIDs,
+	}, pids)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, created)
+}
+
+func (s *Server) handleGetTopic(w http.ResponseWriter, r *http.Request) {
+	tp, err := s.store.GetTopic(r.Context(), r.PathValue("id"))
+	if errors.Is(err, store.ErrNotFound) {
+		writeErr(w, http.StatusNotFound, err)
+		return
+	}
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"topic":        tp,
+		"activeAgents": s.engine.ActiveAgents(tp.ID),
+	})
+}
+
+func (s *Server) handleUpdateTopic(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	existing, err := s.store.GetTopic(r.Context(), id)
+	if errors.Is(err, store.ErrNotFound) {
+		writeErr(w, http.StatusNotFound, err)
+		return
+	}
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+
+	var body struct {
+		Title             *string            `json:"title"`
+		Status            *store.TopicStatus `json:"status"`
+		StatusNote        *string            `json:"statusNote"`
+		PreferredAgentIDs []string           `json:"preferredAgentIds"`
+		Pinned            *bool              `json:"pinned"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if body.Title != nil {
+		existing.Title = strings.TrimSpace(*body.Title)
+	}
+	if body.Status != nil {
+		existing.Status = *body.Status
+	}
+	if body.StatusNote != nil {
+		existing.StatusNote = strings.TrimSpace(*body.StatusNote)
+	}
+	if body.PreferredAgentIDs != nil {
+		existing.PreferredAgentIDs = body.PreferredAgentIDs
+	}
+	if body.Pinned != nil {
+		existing.Pinned = *body.Pinned
+	}
+
+	updated, err := s.store.UpdateTopic(r.Context(), existing)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	s.engine.Broker().Publish(updated.ID, engine.SSEEvent{Type: "topic_updated", Data: updated})
+	writeJSON(w, http.StatusOK, updated)
+}
+
+func (s *Server) handleSetTopicProjects(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var body struct {
+		ProjectIDs   []string `json:"projectIds"`
+		ProjectPaths []string `json:"projectPaths"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	pids := append([]string{}, body.ProjectIDs...)
+	for _, rawPath := range body.ProjectPaths {
+		if strings.TrimSpace(rawPath) == "" {
+			continue
+		}
+		p, err := s.store.EnsureProject(r.Context(), "", rawPath)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		pids = append(pids, p.ID)
+	}
+	updated, err := s.store.SetTopicProjects(r.Context(), id, pids)
+	if errors.Is(err, store.ErrNotFound) {
+		writeErr(w, http.StatusNotFound, err)
+		return
+	}
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	s.engine.Broker().Publish(updated.ID, engine.SSEEvent{Type: "topic_updated", Data: updated})
+	s.engine.Broker().Publish(updated.ID, engine.SSEEvent{Type: "scene_updated", Data: map[string]string{"topicId": updated.ID}})
+	writeJSON(w, http.StatusOK, updated)
+}
+
+func (s *Server) handleDeleteTopic(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	s.engine.Cancel(id, "")
+	err := s.store.DeleteTopic(r.Context(), id)
+	if errors.Is(err, store.ErrNotFound) {
+		writeErr(w, http.StatusNotFound, err)
+		return
+	}
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// --- Messages, Decisions & SSE ---
 
 func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
-	threadID := r.PathValue("id")
-	if _, err := s.store.GetThread(r.Context(), threadID); errors.Is(err, store.ErrNotFound) {
+	topicID := r.PathValue("id")
+	if _, err := s.store.GetTopic(r.Context(), topicID); errors.Is(err, store.ErrNotFound) {
 		writeErr(w, http.StatusNotFound, err)
 		return
 	}
@@ -294,29 +409,31 @@ func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
 	if raw := r.URL.Query().Get("afterSeq"); raw != "" {
 		afterSeq, _ = strconv.ParseInt(raw, 10, 64)
 	}
-	msgs, err := s.store.ListMessages(r.Context(), threadID, afterSeq)
+	msgs, err := s.store.ListMessages(r.Context(), topicID, afterSeq)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"messages":     msgs,
-		"activeAgents": s.engine.ActiveAgents(threadID),
+		"activeAgents": s.engine.ActiveAgents(topicID),
 	})
 }
 
 func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
-	threadID := r.PathValue("id")
+	topicID := r.PathValue("id")
 	var body struct {
-		Content string `json:"content"`
+		SenderName string `json:"senderName"`
+		Content    string `json:"content"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
 	res, err := s.engine.PostUserMessage(r.Context(), engine.PostInput{
-		ThreadID: threadID,
-		Content:  body.Content,
+		TopicID:    topicID,
+		SenderName: body.SenderName,
+		Content:    body.Content,
 	})
 	if errors.Is(err, store.ErrNotFound) {
 		writeErr(w, http.StatusNotFound, err)
@@ -333,8 +450,31 @@ func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, res)
 }
 
+func (s *Server) handleResolveDecision(w http.ResponseWriter, r *http.Request) {
+	topicID := r.PathValue("id")
+	msgID := r.PathValue("msgId")
+	var body struct {
+		Option     string `json:"option"`
+		ResolvedBy string `json:"resolvedBy"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	msg, err := s.engine.ResolveDecision(r.Context(), topicID, msgID, body.Option, body.ResolvedBy)
+	if errors.Is(err, store.ErrNotFound) {
+		writeErr(w, http.StatusNotFound, err)
+		return
+	}
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, msg)
+}
+
 func (s *Server) handlePreviewRouting(w http.ResponseWriter, r *http.Request) {
-	threadID := r.PathValue("id")
+	topicID := r.PathValue("id")
 	var body struct {
 		Content string `json:"content"`
 	}
@@ -342,7 +482,7 @@ func (s *Server) handlePreviewRouting(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	dec, err := s.engine.PreviewRouting(r.Context(), threadID, body.Content)
+	dec, err := s.engine.PreviewRouting(r.Context(), topicID, body.Content)
 	if errors.Is(err, store.ErrNotFound) {
 		writeErr(w, http.StatusNotFound, err)
 		return
@@ -355,17 +495,17 @@ func (s *Server) handlePreviewRouting(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
-	threadID := r.PathValue("id")
+	topicID := r.PathValue("id")
 	var body struct {
 		AgentID string `json:"agentId"`
 	}
 	_ = decodeJSON(r, &body)
-	s.engine.Cancel(threadID, body.AgentID)
+	s.engine.Cancel(topicID, body.AgentID)
 	writeJSON(w, http.StatusOK, map[string]any{"canceled": true})
 }
 
-func (s *Server) handleThreadEvents(w http.ResponseWriter, r *http.Request) {
-	threadID := r.PathValue("id")
+func (s *Server) handleTopicEvents(w http.ResponseWriter, r *http.Request) {
+	topicID := r.PathValue("id")
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		writeErr(w, http.StatusInternalServerError, errors.New("streaming unsupported"))
@@ -377,11 +517,10 @@ func (s *Server) handleThreadEvents(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
 
-	ch, unsub := s.engine.Broker().Subscribe(threadID)
+	ch, unsub := s.engine.Broker().Subscribe(topicID)
 	defer unsub()
 
-	// Initial hello event so EventSource transitions to OPEN immediately.
-	fmt.Fprintf(w, "event: ready\ndata: {\"threadId\":%q}\n\n", threadID)
+	fmt.Fprintf(w, "event: ready\ndata: {\"topicId\":%q}\n\n", topicID)
 	flusher.Flush()
 
 	heartbeat := time.NewTicker(25 * time.Second)
@@ -405,7 +544,90 @@ func (s *Server) handleThreadEvents(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// --- Memories ---
+// --- Right Scene (Git diffs + Checklist) ---
+
+func (s *Server) handleGetScene(w http.ResponseWriter, r *http.Request) {
+	scene, err := s.engine.GetScene(r.Context(), r.PathValue("id"))
+	if errors.Is(err, store.ErrNotFound) {
+		writeErr(w, http.StatusNotFound, err)
+		return
+	}
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, scene)
+}
+
+func (s *Server) handleCreateChecklist(w http.ResponseWriter, r *http.Request) {
+	topicID := r.PathValue("id")
+	var body struct {
+		Text    string `json:"text"`
+		OwnerID string `json:"ownerId"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if strings.TrimSpace(body.Text) == "" {
+		writeErr(w, http.StatusBadRequest, errors.New("text is required"))
+		return
+	}
+	item, err := s.store.CreateChecklistItem(r.Context(), store.ChecklistItem{
+		TopicID: topicID,
+		Text:    strings.TrimSpace(body.Text),
+		OwnerID: strings.TrimSpace(body.OwnerID),
+	})
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	s.engine.Broker().Publish(topicID, engine.SSEEvent{Type: "scene_updated", Data: map[string]string{"topicId": topicID}})
+	writeJSON(w, http.StatusCreated, item)
+}
+
+func (s *Server) handleUpdateChecklist(w http.ResponseWriter, r *http.Request) {
+	topicID := r.PathValue("id")
+	itemID := r.PathValue("itemId")
+	var body struct {
+		Text    *string `json:"text"`
+		Done    *bool   `json:"done"`
+		OwnerID *string `json:"ownerId"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	item, err := s.store.UpdateChecklistItem(r.Context(), topicID, itemID, body.Text, body.Done, body.OwnerID)
+	if errors.Is(err, store.ErrNotFound) {
+		writeErr(w, http.StatusNotFound, err)
+		return
+	}
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	s.engine.Broker().Publish(topicID, engine.SSEEvent{Type: "scene_updated", Data: map[string]string{"topicId": topicID}})
+	writeJSON(w, http.StatusOK, item)
+}
+
+func (s *Server) handleDeleteChecklist(w http.ResponseWriter, r *http.Request) {
+	topicID := r.PathValue("id")
+	itemID := r.PathValue("itemId")
+	err := s.store.DeleteChecklistItem(r.Context(), topicID, itemID)
+	if errors.Is(err, store.ErrNotFound) {
+		writeErr(w, http.StatusNotFound, err)
+		return
+	}
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	s.engine.Broker().Publish(topicID, engine.SSEEvent{Type: "scene_updated", Data: map[string]string{"topicId": topicID}})
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// --- Memories & Decision API Settings ---
 
 func (s *Server) handleListMemories(w http.ResponseWriter, r *http.Request) {
 	var scopes []string
@@ -459,6 +681,31 @@ func (s *Server) handleDeleteMemory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleGetDecisionConfig(w http.ResponseWriter, r *http.Request) {
+	cfg, err := s.store.GetDecisionConfig(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	cfg.APIKey = "" // Never echo stored secret back to client.
+	writeJSON(w, http.StatusOK, cfg)
+}
+
+func (s *Server) handleSaveDecisionConfig(w http.ResponseWriter, r *http.Request) {
+	var in store.DecisionAPIConfig
+	if err := decodeJSON(r, &in); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	saved, err := s.store.SaveDecisionConfig(r.Context(), in)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	saved.APIKey = ""
+	writeJSON(w, http.StatusOK, saved)
 }
 
 // --- Filesystem directory browser ---
@@ -518,7 +765,6 @@ func (s *Server) staticUIHandler() http.Handler {
 			writeErr(w, http.StatusNotFound, errors.New("api route not found"))
 			return
 		}
-		// Check if embedded index.html exists (dev mode without `make build` shows a helpful hint).
 		if _, err := fs.Stat(sub, "index.html"); err != nil {
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 			w.WriteHeader(http.StatusOK)
@@ -530,7 +776,6 @@ func (s *Server) staticUIHandler() http.Handler {
 			reqPath = "index.html"
 		}
 		if _, err := fs.Stat(sub, reqPath); err != nil {
-			// SPA fallback
 			r.URL.Path = "/"
 		}
 		fileServer.ServeHTTP(w, r)
