@@ -247,6 +247,7 @@ func (s *Server) handleListTopics(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleCreateTopic(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Title             string   `json:"title"`
+		LeadAgentID       *string  `json:"leadAgentId"`
 		ProjectIDs        []string `json:"projectIds"`
 		ProjectPaths      []string `json:"projectPaths"`
 		PreferredAgentIDs []string `json:"preferredAgentIds"`
@@ -254,6 +255,13 @@ func (s *Server) handleCreateTopic(w http.ResponseWriter, r *http.Request) {
 	if err := decodeJSON(r, &body); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
+	}
+
+	leadID := ""
+	if body.LeadAgentID != nil {
+		leadID = strings.TrimSpace(*body.LeadAgentID)
+	} else if cfg, err := s.store.GetDecisionConfig(r.Context()); err == nil {
+		leadID = cfg.DefaultLeadAgentID
 	}
 
 	pids := append([]string{}, body.ProjectIDs...)
@@ -273,6 +281,7 @@ func (s *Server) handleCreateTopic(w http.ResponseWriter, r *http.Request) {
 		Title:             body.Title,
 		Status:            store.TopicNeedsReply,
 		StatusNote:        "等待第一条消息",
+		LeadAgentID:       leadID,
 		PreferredAgentIDs: body.PreferredAgentIDs,
 	}, pids)
 	if err != nil {
@@ -314,6 +323,7 @@ func (s *Server) handleUpdateTopic(w http.ResponseWriter, r *http.Request) {
 		Title             *string            `json:"title"`
 		Status            *store.TopicStatus `json:"status"`
 		StatusNote        *string            `json:"statusNote"`
+		LeadAgentID       *string            `json:"leadAgentId"`
 		PreferredAgentIDs []string           `json:"preferredAgentIds"`
 		Pinned            *bool              `json:"pinned"`
 	}
@@ -329,6 +339,9 @@ func (s *Server) handleUpdateTopic(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.StatusNote != nil {
 		existing.StatusNote = strings.TrimSpace(*body.StatusNote)
+	}
+	if body.LeadAgentID != nil {
+		existing.LeadAgentID = strings.TrimSpace(*body.LeadAgentID)
 	}
 	if body.PreferredAgentIDs != nil {
 		existing.PreferredAgentIDs = body.PreferredAgentIDs

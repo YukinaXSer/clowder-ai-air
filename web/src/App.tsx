@@ -35,6 +35,7 @@ export function App() {
 
   const [drawer, setDrawer] = useState<"none" | "agents" | "settings">("none");
   const [newTopicOpen, setNewTopicOpen] = useState(false);
+  const [defaultLeadAgentId, setDefaultLeadAgentId] = useState("");
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -72,6 +73,10 @@ export function App() {
     void refreshAgents();
     void refreshProjects();
     void refreshTopics();
+    void api
+      .getDecisionConfig()
+      .then((c) => setDefaultLeadAgentId(c.defaultLeadAgentId ?? ""))
+      .catch(() => {});
   }, [refreshAgents, refreshProjects, refreshTopics]);
 
   useEffect(() => {
@@ -195,6 +200,10 @@ export function App() {
                 await api.updateTopic(activeTopic.id, { title });
                 await refreshTopics();
               }}
+              onSetLeadAgent={async (leadAgentId) => {
+                const updated = await api.updateTopic(activeTopic.id, { leadAgentId });
+                setTopics((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+              }}
               onToggleProject={handleToggleProject}
               onAddProjectPath={handleAddProjectPath}
               onSend={async (content) => {
@@ -242,6 +251,12 @@ export function App() {
       {drawer === "agents" && (
         <AgentsDrawer
           agents={agents}
+          defaultLeadAgentId={defaultLeadAgentId}
+          onSetDefaultLead={async (agentId) => {
+            const current = await api.getDecisionConfig();
+            const saved = await api.saveDecisionConfig({ ...current, defaultLeadAgentId: agentId });
+            setDefaultLeadAgentId(saved.defaultLeadAgentId ?? "");
+          }}
           onClose={() => setDrawer("none")}
           onChanged={refreshAgents}
         />

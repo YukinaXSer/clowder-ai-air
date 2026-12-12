@@ -85,6 +85,7 @@ CREATE TABLE IF NOT EXISTS topics (
 	title TEXT NOT NULL,
 	status TEXT NOT NULL DEFAULT 'needs_reply',
 	status_note TEXT NOT NULL DEFAULT '',
+	lead_agent_id TEXT NOT NULL DEFAULT '',
 	preferred_agent_ids_json TEXT NOT NULL DEFAULT '[]',
 	pinned INTEGER NOT NULL DEFAULT 0,
 	auto_hops_used INTEGER NOT NULL DEFAULT 0,
@@ -163,6 +164,8 @@ CREATE TABLE IF NOT EXISTS settings (
 	if _, err := s.db.ExecContext(ctx, schema); err != nil {
 		return fmt.Errorf("migrate schema: %w", err)
 	}
+	// Idempotent column migration for existing v2 SQLite files.
+	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN lead_agent_id TEXT NOT NULL DEFAULT ''`)
 	return nil
 }
 
@@ -432,7 +435,7 @@ func (s *Store) DeleteProject(ctx context.Context, id string) error {
 
 func (s *Store) ListTopics(ctx context.Context) ([]Topic, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, title, status, status_note, preferred_agent_ids_json, pinned, auto_hops_used, created_at, updated_at
+		SELECT id, title, status, status_note, lead_agent_id, preferred_agent_ids_json, pinned, auto_hops_used, created_at, updated_at
 		FROM topics ORDER BY pinned DESC, updated_at DESC`)
 	if err != nil {
 		return nil, err
@@ -463,7 +466,7 @@ func (s *Store) ListTopics(ctx context.Context) ([]Topic, error) {
 
 func (s *Store) GetTopic(ctx context.Context, id string) (Topic, error) {
 	row := s.db.QueryRowContext(ctx, `
-		SELECT id, title, status, status_note, preferred_agent_ids_json, pinned, auto_hops_used, created_at, updated_at
+		SELECT id, title, status, status_note, lead_agent_id, preferred_agent_ids_json, pinned, auto_hops_used, created_at, updated_at
 		FROM topics WHERE id = ?`, id)
 	t, err := scanTopic(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -529,9 +532,9 @@ func (s *Store) CreateTopic(ctx context.Context, t Topic, projectIDs []string) (
 
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO topics (
-			id, title, status, status_note, preferred_agent_ids_json, pinned, auto_hops_used, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		t.ID, t.Title, string(t.Status), t.StatusNote, marshalJSON(t.PreferredAgentIDs, "[]"),
+			id, title, status, status_note, lead_agent_id, preferred_agent_ids_json, pinned, auto_hops_used, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		t.ID, t.Title, string(t.Status), t.StatusNote, t.LeadAgentID, marshalJSON(t.PreferredAgentIDs, "[]"),
 		boolToInt(t.Pinned), t.AutoHopsUsed, now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano),
 	)
 	if err != nil {
@@ -572,10 +575,10 @@ func (s *Store) UpdateTopic(ctx context.Context, t Topic) (Topic, error) {
 
 	_, err = s.db.ExecContext(ctx, `
 		UPDATE topics SET
-			title = ?, status = ?, status_note = ?, preferred_agent_ids_json = ?,
+			title = ?, status = ?, status_note = ?, lead_agent_id = ?, preferred_agent_ids_json = ?,
 			pinned = ?, auto_hops_used = ?, updated_at = ?
 		WHERE id = ?`,
-		t.Title, string(t.Status), t.StatusNote, marshalJSON(t.PreferredAgentIDs, "[]"),
+		t.Title, string(t.Status), t.StatusNote, t.LeadAgentID, marshalJSON(t.PreferredAgentIDs, "[]"),
 		boolToInt(t.Pinned), t.AutoHopsUsed, t.UpdatedAt.Format(time.RFC3339Nano), t.ID,
 	)
 	if err != nil {
@@ -1013,6 +1016,9 @@ func (s *Store) GetDecisionConfig(ctx context.Context) (DecisionAPIConfig, error
 	if v, _ := s.GetSetting(ctx, "decision_route_after_agent"); v != "" {
 		cfg.RouteAfterAgent = v == "true"
 	}
+	if v, _ := s.GetSetting(ctx, "default_lead_agent_id"); v != "" {
+		cfg.DefaultLeadAgentID = v
+	}
 	cfg.HasAPIKey = strings.TrimSpace(cfg.APIKey) != ""
 	return cfg, nil
 }
@@ -1031,6 +1037,7 @@ func (s *Store) SaveDecisionConfig(ctx context.Context, cfg DecisionAPIConfig) (
 		"decision_threshold":         strconv.FormatFloat(cfg.ConfidenceThreshold, 'f', 2, 64),
 		"decision_max_auto_hops":     strconv.Itoa(cfg.MaxAutoHops),
 		"decision_route_after_agent": strconv.FormatBool(cfg.RouteAfterAgent),
+		"default_lead_agent_id":      strings.TrimSpace(cfg.DefaultLeadAgentID),
 	}
 	// Only overwrite API key if caller provided a non-empty value (preserves stored key when editing other fields).
 	if strings.TrimSpace(cfg.APIKey) != "" {
@@ -1075,7 +1082,7 @@ func scanTopic(r scanner) (Topic, error) {
 	var t Topic
 	var statusRaw, prefRaw, createdRaw, updatedRaw string
 	var pinned int
-	err := r.Scan(&t.ID, &t.Title, &statusRaw, &t.StatusNote, &prefRaw, &pinned, &t.AutoHopsUsed, &createdRaw, &updatedRaw)
+	err := r.Scan(&t.ID, &t.Title, &statusRaw, &t.StatusNote, &t.LeadAgentID, &prefRaw, &pinned, &t.AutoHopsUsed, &createdRaw, &updatedRaw)
 	if err != nil {
 		return Topic{}, err
 	}

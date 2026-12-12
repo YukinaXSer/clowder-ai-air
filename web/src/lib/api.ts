@@ -28,6 +28,7 @@ export interface Topic {
   title: string;
   status: TopicStatus;
   statusNote: string;
+  leadAgentId: string;
   projects: Project[];
   preferredAgentIds: string[];
   pinned: boolean;
@@ -144,6 +145,7 @@ export interface DecisionAPIConfig {
   confidenceThreshold: number;
   maxAutoHops: number;
   routeAfterAgent: boolean;
+  defaultLeadAgentId: string;
 }
 
 export interface DirListing {
@@ -195,6 +197,7 @@ export const api = {
   listTopics: () => req<{ topics: Topic[] }>("/api/v1/topics").then((r) => r.topics),
   createTopic: (t: {
     title?: string;
+    leadAgentId?: string;
     projectIds?: string[];
     projectPaths?: string[];
     preferredAgentIds?: string[];

@@ -60,6 +60,7 @@ type Topic struct {
 	Title             string      `json:"title"`
 	Status            TopicStatus `json:"status"`
 	StatusNote        string      `json:"statusNote"`
+	LeadAgentID       string      `json:"leadAgentId"`
 	Projects          []Project   `json:"projects"`
 	PreferredAgentIDs []string    `json:"preferredAgentIds"`
 	Pinned            bool        `json:"pinned"`
@@ -162,6 +163,7 @@ type DecisionAPIConfig struct {
 	ConfidenceThreshold float64 `json:"confidenceThreshold"`
 	MaxAutoHops         int     `json:"maxAutoHops"`
 	RouteAfterAgent     bool    `json:"routeAfterAgent"`
+	DefaultLeadAgentID  string  `json:"defaultLeadAgentId"`
 }
 
 func marshalJSON(v any, fallback string) string {

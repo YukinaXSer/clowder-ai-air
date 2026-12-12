@@ -1,9 +1,11 @@
-import { Plus, Trash2, X } from "lucide-react";
+import { Crown, Plus, Trash2, X } from "lucide-react";
 import { useState } from "react";
 import { api, type Agent } from "../lib/api";
 
 interface AgentsDrawerProps {
   agents: Agent[];
+  defaultLeadAgentId: string;
+  onSetDefaultLead: (agentId: string) => Promise<void>;
   onClose: () => void;
   onChanged: () => Promise<void>;
 }
@@ -21,7 +23,13 @@ const emptyDraft = (): Partial<Agent> => ({
   available: true,
 });
 
-export function AgentsDrawer({ agents, onClose, onChanged }: AgentsDrawerProps) {
+export function AgentsDrawer({
+  agents,
+  defaultLeadAgentId,
+  onSetDefaultLead,
+  onClose,
+  onChanged,
+}: AgentsDrawerProps) {
   const [editing, setEditing] = useState<Partial<Agent> | null>(null);
   const [aliasesText, setAliasesText] = useState("");
   const [restrictionsText, setRestrictionsText] = useState("");
@@ -176,6 +184,18 @@ export function AgentsDrawer({ agents, onClose, onChanged }: AgentsDrawerProps) 
                     <span className="msg-meta">{a.adapter}</span>
                   </div>
                   <div style={{ display: "flex", gap: 4 }}>
+                    <button
+                      type="button"
+                      className={`btn${defaultLeadAgentId === a.id ? " primary" : ""}`}
+                      style={{ height: 26, padding: "0 8px", fontSize: 12 }}
+                      title="新建话题将默认继承该成员为主猫，并自动将主猫协作规则注入所有成员上下文"
+                      onClick={() =>
+                        void onSetDefaultLead(defaultLeadAgentId === a.id ? "" : a.id)
+                      }
+                    >
+                      <Crown size={11} />
+                      <span>{defaultLeadAgentId === a.id ? "默认主猫" : "设主猫"}</span>
+                    </button>
                     <button
                       type="button"
                       className="btn"

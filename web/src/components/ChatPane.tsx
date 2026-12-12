@@ -1,4 +1,4 @@
-import { ArrowRight, Check, ChevronRight, PanelRight, Plus } from "lucide-react";
+import { ArrowRight, Check, ChevronRight, Crown, PanelRight, Plus } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   STATUS_META,
@@ -21,6 +21,7 @@ interface ChatPaneProps {
   onDraftChange: (v: string) => void;
   onToggleScene: () => void;
   onRenameTopic: (title: string) => void;
+  onSetLeadAgent: (agentId: string) => Promise<void>;
   onToggleProject: (projectId: string) => Promise<void>;
   onAddProjectPath: (dirPath: string) => Promise<void>;
   onSend: (content: string) => Promise<void>;
@@ -46,6 +47,7 @@ export function ChatPane({
   onDraftChange,
   onToggleScene,
   onRenameTopic,
+  onSetLeadAgent,
   onToggleProject,
   onAddProjectPath,
   onSend,
@@ -54,6 +56,7 @@ export function ChatPane({
 }: ChatPaneProps) {
   const [titleDraft, setTitleDraft] = useState(topic.title);
   const [projPopOpen, setProjPopOpen] = useState(false);
+  const [leadPopOpen, setLeadPopOpen] = useState(false);
   const [customPath, setCustomPath] = useState("");
   const endRef = useRef<HTMLDivElement>(null);
 
@@ -162,6 +165,56 @@ export function ChatPane({
         </div>
 
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <div className="proj-add-wrap">
+            <button
+              type="button"
+              className="topbar-toggle"
+              title="设置本话题主猫（协作规则会自动注入各成员上下文）"
+              onClick={() => {
+                setLeadPopOpen((v) => !v);
+                setProjPopOpen(false);
+              }}
+            >
+              <Crown size={13} />
+              <span>
+                主猫：{topic.leadAgentId ? agentMap.get(topic.leadAgentId)?.displayName ?? topic.leadAgentId : "未设"}
+              </span>
+            </button>
+            {leadPopOpen && (
+              <div className="proj-popover" style={{ left: "auto", right: 0, width: 200 }}>
+                <button
+                  type="button"
+                  className="proj-pop-item"
+                  onClick={async () => {
+                    await onSetLeadAgent("");
+                    setLeadPopOpen(false);
+                  }}
+                >
+                  <span style={{ color: "var(--ink-2)" }}>不设主猫（全员自由）</span>
+                  {!topic.leadAgentId && <Check size={13} color="var(--blue)" />}
+                </button>
+                {agents
+                  .filter((a) => a.available)
+                  .map((a) => (
+                    <button
+                      key={a.id}
+                      type="button"
+                      className="proj-pop-item"
+                      onClick={async () => {
+                        await onSetLeadAgent(a.id);
+                        setLeadPopOpen(false);
+                      }}
+                    >
+                      <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                        <span className="dot" style={{ background: a.color }} />
+                        <span>{a.displayName}</span>
+                      </span>
+                      {topic.leadAgentId === a.id && <Check size={13} color="var(--blue)" />}
+                    </button>
+                  ))}
+              </div>
+            )}
+          </div>
           <span className="status-tag" style={{ background: st.tint, color: st.ink }}>
             <span className="dot" style={{ background: st.color }} />
             {st.label}
