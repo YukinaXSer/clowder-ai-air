@@ -1273,23 +1273,6 @@
   gap: 8px;
 }
 
-.routing-bar {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  flex: 1;
-  font-size: 12px;
-  color: var(--ink-3);
-}
-
-.routing-hint {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 /* Scheme B: Collapsed @-mention picker with overlapping avatar stack */
 .mention-picker-wrap {
   position: relative;
@@ -2291,6 +2274,14 @@
   height: 26px;
   padding: 0 8px;
   font-size: 12px;
+}
+
+.btn.btn-icon {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  justify-content: center;
+  border-radius: 8px;
 }
 
 .btn:disabled {

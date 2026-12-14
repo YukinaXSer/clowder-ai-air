@@ -1,11 +1,10 @@
 import { ArrowUp, Square } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api, type Agent, type RoutingDecision } from "../lib/api";
+import type { Agent } from "../lib/api";
 import { AgentAvatar, formatHarnessModel } from "./AgentAvatar";
 import { MemberMentionPicker } from "./MemberMentionPicker";
 
 interface ComposerProps {
-  topicId: string;
   agents: Agent[];
   activeAgents: string[];
   draft: string;
@@ -15,7 +14,6 @@ interface ComposerProps {
 }
 
 export function Composer({
-  topicId,
   agents,
   activeAgents,
   draft,
@@ -24,7 +22,6 @@ export function Composer({
   onCancel,
 }: ComposerProps) {
   const [sending, setSending] = useState(false);
-  const [routing, setRouting] = useState<RoutingDecision | null>(null);
   const [mentionIdx, setMentionIdx] = useState(0);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
@@ -65,18 +62,6 @@ export function Composer({
     setMentionIdx(0);
   }, [mentionQuery]);
 
-  const activeKey = activeAgents.join(",");
-
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      api
-        .previewRouting(topicId, draft)
-        .then(setRouting)
-        .catch(() => setRouting(null));
-    }, 150);
-    return () => window.clearTimeout(timer);
-  }, [topicId, draft, activeKey]);
-
   const applyMention = (handle: string) => {
     onDraftChange(draft.replace(/(^|\s)@[^\s@]*$/, `$1@${handle} `));
     textareaRef.current?.focus();
@@ -94,9 +79,7 @@ export function Composer({
     }
   };
 
-  const agentMap = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
-  const steeredIds = routing?.steeredAgentIds ?? [];
-  const willSteer = steeredIds.length > 0;
+  const sendLabel = activeAgents.length > 0 ? "实时插话" : "发送";
 
   return (
     <div className="composer-wrap">
@@ -176,27 +159,13 @@ export function Composer({
         />
 
         <div className="composer-bar">
-          <div className="routing-bar">
-            <MemberMentionPicker
-              agents={availAgents}
-              draft={draft}
-              onDraftChange={onDraftChange}
-              onFocusInput={() => textareaRef.current?.focus()}
-              placement="up"
-            />
-            <span
-              className="routing-hint"
-              style={{ color: willSteer ? "var(--blue)" : undefined }}
-            >
-              {willSteer
-                ? `· 将实时插话给 ${steeredIds.map((id) => agentMap.get(id)?.displayName ?? id).join("、")}`
-                : routing?.layer === "layer2_decision_api"
-                  ? "· Decision API 自动路由"
-                  : routing && routing.targetAgentIds.length > 0
-                    ? `· 将发给 ${routing.targetAgentIds.map((id) => agentMap.get(id)?.displayName ?? id).join("、")}`
-                    : ""}
-            </span>
-          </div>
+          <MemberMentionPicker
+            agents={availAgents}
+            draft={draft}
+            onDraftChange={onDraftChange}
+            onFocusInput={() => textareaRef.current?.focus()}
+            placement="up"
+          />
 
           <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
             {activeAgents.length > 0 && (
@@ -207,12 +176,13 @@ export function Composer({
             )}
             <button
               type="button"
-              className="btn primary"
+              className="btn primary btn-icon"
               disabled={!draft.trim() || sending}
               onClick={() => void handleSubmit()}
+              title={sendLabel}
+              aria-label={sendLabel}
             >
-              <ArrowUp size={14} />
-              <span>{willSteer ? "插话" : "发送"}</span>
+              <ArrowUp size={15} strokeWidth={2.2} />
             </button>
           </div>
         </div>

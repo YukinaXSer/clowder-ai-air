@@ -273,12 +273,13 @@ export function NewTopicDraft({
 
               <button
                 type="button"
-                className="btn primary"
+                className="btn primary btn-icon"
                 disabled={!draft.trim() || sending}
                 onClick={() => void handleSend()}
+                title={sending ? "创建中…" : "发送"}
+                aria-label={sending ? "创建中…" : "发送"}
               >
-                <ArrowUp size={14} />
-                <span>{sending ? "创建中…" : "发送"}</span>
+                <ArrowUp size={15} strokeWidth={2.2} />
               </button>
             </div>
           </div>

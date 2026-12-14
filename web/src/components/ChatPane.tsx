@@ -980,7 +980,6 @@ export function ChatPane({
       </div>
 
       <Composer
-        topicId={topic.id}
         agents={agents}
         activeAgents={activeAgents}
         draft={draft}
