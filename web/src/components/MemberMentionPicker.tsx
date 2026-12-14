@@ -1,0 +1,276 @@
+import { AtSign, Check, Users } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { Agent } from "../lib/api";
+import { AgentAvatar, formatHarnessModel } from "./AgentAvatar";
+
+interface MemberMentionPickerProps {
+  agents: Agent[];
+  draft: string;
+  onDraftChange: (next: string) => void;
+  onFocusInput?: () => void;
+  placement?: "up" | "down";
+}
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function stripNonMentionSegments(text: string): string {
+  return text
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/`[^`]+`/g, " ")
+    .replace(/https?:\/\/\S+/g, " ")
+    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, " ");
+}
+
+function mentionRegex(token: string, global = false): RegExp {
+  const escaped = escapeRegExp(token.trim().replace(/^@+/, ""));
+  // Matches the exact token boundary semantics of internal/engine/mention.go
+  return new RegExp(
+    `(?<![\\p{L}\\p{N}_.])@${escaped}(?![\\p{L}\\p{N}_-])`,
+    global ? "giu" : "iu",
+  );
+}
+
+function agentTokens(agent: Agent): string[] {
+  const raw = [agent.name, agent.displayName, ...(agent.aliases ?? [])];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    const clean = item.trim().replace(/^@+/, "");
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+  }
+  return out;
+}
+
+function hasTokenMention(draft: string, token: string): boolean {
+  if (!token.trim()) return false;
+  return mentionRegex(token).test(stripNonMentionSegments(draft));
+}
+
+function isAgentMentioned(draft: string, agent: Agent): boolean {
+  const cleaned = stripNonMentionSegments(draft);
+  return agentTokens(agent).some((tok) => mentionRegex(tok).test(cleaned));
+}
+
+function removeTokensFromDraft(draft: string, tokens: string[]): string {
+  let next = draft;
+  for (const tok of tokens) {
+    if (!tok.trim()) continue;
+    next = next.replace(mentionRegex(tok, true), "");
+  }
+  return next.replace(/[ \t]{2,}/g, " ").replace(/^[ \t]+/, "");
+}
+
+function insertHandleIntoDraft(draft: string, handle: string): string {
+  const cleanHandle = handle.trim().replace(/^@+/, "");
+  if (!cleanHandle) return draft;
+  if (!draft.trim()) {
+    return `@${cleanHandle} `;
+  }
+  const leading = draft.match(/^((?:@[^\s]+\s*)+)([\s\S]*)$/);
+  if (leading) {
+    const prefix = leading[1].trimEnd();
+    const rest = leading[2].replace(/^[ \t]+/, "");
+    return rest ? `${prefix} @${cleanHandle} ${rest}` : `${prefix} @${cleanHandle} `;
+  }
+  return `@${cleanHandle} ${draft.replace(/^[ \t]+/, "")}`;
+}
+
+export function MemberMentionPicker({
+  agents,
+  draft,
+  onDraftChange,
+  onFocusInput,
+  placement = "up",
+}: MemberMentionPickerProps) {
+  const [open, setOpen] = useState(false);
+  const wrapRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [open]);
+
+  const mentionedAll = useMemo(() => hasTokenMention(draft, "all"), [draft]);
+  const selectedAgents = useMemo(
+    () => agents.filter((a) => isAgentMentioned(draft, a)),
+    [agents, draft],
+  );
+
+  if (agents.length === 0) return null;
+
+  const hasAny = mentionedAll || selectedAgents.length > 0;
+  const maxVisibleStack = 4;
+
+  const toggleAgent = (agent: Agent) => {
+    if (isAgentMentioned(draft, agent)) {
+      onDraftChange(removeTokensFromDraft(draft, agentTokens(agent)));
+    } else {
+      const base = mentionedAll ? removeTokensFromDraft(draft, ["all"]) : draft;
+      onDraftChange(insertHandleIntoDraft(base, agent.name));
+    }
+    onFocusInput?.();
+  };
+
+  const toggleAll = () => {
+    if (mentionedAll) {
+      onDraftChange(removeTokensFromDraft(draft, ["all"]));
+    } else {
+      const allTokens = agents.flatMap((a) => agentTokens(a));
+      const base = removeTokensFromDraft(draft, allTokens);
+      onDraftChange(insertHandleIntoDraft(base, "all"));
+    }
+    onFocusInput?.();
+  };
+
+  const clearAll = () => {
+    const allTokens = ["all", ...agents.flatMap((a) => agentTokens(a))];
+    onDraftChange(removeTokensFromDraft(draft, allTokens));
+    onFocusInput?.();
+  };
+
+  const stackAgents = mentionedAll
+    ? agents.slice(0, maxVisibleStack)
+    : selectedAgents.slice(0, maxVisibleStack);
+  const overflowCount = mentionedAll
+    ? Math.max(0, agents.length - maxVisibleStack)
+    : Math.max(0, selectedAgents.length - maxVisibleStack);
+
+  const triggerTitle = mentionedAll
+    ? "已呼叫：全体成员（点击调整）"
+    : selectedAgents.length > 0
+      ? `已呼叫：${selectedAgents.map((a) => a.displayName).join("、")}（点击调整）`
+      : "选择要呼叫的成员";
+
+  return (
+    <div className="mention-picker-wrap" ref={wrapRef}>
+      <button
+        type="button"
+        className={`mention-picker-trigger${open ? " is-open" : ""}${hasAny ? " is-active" : ""}`}
+        aria-expanded={open}
+        aria-haspopup="menu"
+        title={triggerTitle}
+        onClick={() => setOpen((v) => !v)}
+      >
+        {!hasAny ? (
+          <>
+            <AtSign size={13.5} className="mention-picker-ico" />
+            <span>呼叫成员</span>
+            <span className="mention-avatar-stack" aria-hidden="true">
+              {agents.slice(0, 3).map((a) => (
+                <span key={a.id} className="mention-stack-item">
+                  <AgentAvatar agent={a} size={18} />
+                </span>
+              ))}
+            </span>
+          </>
+        ) : (
+          <>
+            {mentionedAll ? (
+              <Users size={13} className="mention-picker-ico is-accent" />
+            ) : (
+              <AtSign size={13} className="mention-picker-ico is-accent" />
+            )}
+            <span className="mention-avatar-stack is-selected-stack">
+              {stackAgents.map((a) => (
+                <span key={a.id} className="mention-stack-item">
+                  <AgentAvatar agent={a} size={20} />
+                </span>
+              ))}
+              {overflowCount > 0 && (
+                <span className="mention-stack-more">+{overflowCount}</span>
+              )}
+            </span>
+            {mentionedAll && <span className="mention-picker-all-tag">全员</span>}
+          </>
+        )}
+      </button>
+
+      {open && (
+        <div
+          className={`member-pop${placement === "down" ? " is-down" : " is-up"}`}
+          role="menu"
+          aria-label="选择要呼叫的成员"
+        >
+          <div className="member-pop-head">
+            <span>选择要呼叫的成员</span>
+            {hasAny ? (
+              <button
+                type="button"
+                className="member-pop-clear"
+                onClick={clearAll}
+              >
+                清空
+              </button>
+            ) : (
+              <span>可多选</span>
+            )}
+          </div>
+
+          <div className="member-pop-list">
+            {agents.map((a) => {
+              const sel = isAgentMentioned(draft, a);
+              const spec = formatHarnessModel(a.adapter, a.model);
+              return (
+                <button
+                  key={a.id}
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={sel}
+                  className={`member-pop-row${sel ? " is-selected" : ""}`}
+                  onClick={() => toggleAgent(a)}
+                >
+                  <span className="member-pop-left">
+                    <AgentAvatar agent={a} size={20} showHarnessCorner />
+                    <span className="member-pop-name">{a.displayName}</span>
+                    <span className="member-pop-sub">{spec}</span>
+                  </span>
+                  {sel && <Check size={13} className="member-pop-check" />}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="member-pop-sep" />
+
+          <button
+            type="button"
+            role="menuitemcheckbox"
+            aria-checked={mentionedAll}
+            className={`member-pop-row${mentionedAll ? " is-selected" : ""}`}
+            onClick={toggleAll}
+          >
+            <span className="member-pop-left">
+              <span className="member-pop-all-ico">
+                <Users size={13.5} />
+              </span>
+              <span className="member-pop-name">全体成员</span>
+              <span className="member-pop-sub">@all 并行</span>
+            </span>
+            {mentionedAll && <Check size={13} className="member-pop-check" />}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}

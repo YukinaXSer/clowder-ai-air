@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { Agent, Project } from "../lib/api";
 import { AgentAvatar, formatHarnessModel } from "./AgentAvatar";
 import { FolderPickerPopover } from "./FolderPickerPopover";
+import { MemberMentionPicker } from "./MemberMentionPicker";
 
 interface NewTopicDraftProps {
   projects: Project[];
@@ -327,19 +328,13 @@ export function NewTopicDraft({
                   )}
                 </div>
 
-                {availAgents.slice(0, 4).map((a) => (
-                  <button
-                    key={a.id}
-                    type="button"
-                    className="quick-at"
-                    onClick={() => {
-                      setDraft((prev) => `${prev}${prev && !prev.endsWith(" ") ? " " : ""}@${a.name} `);
-                      textareaRef.current?.focus();
-                    }}
-                  >
-                    @{a.name}
-                  </button>
-                ))}
+                <MemberMentionPicker
+                  agents={availAgents}
+                  draft={draft}
+                  onDraftChange={setDraft}
+                  onFocusInput={() => textareaRef.current?.focus()}
+                  placement="down"
+                />
               </div>
 
               <button

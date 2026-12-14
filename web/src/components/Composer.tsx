@@ -2,6 +2,7 @@ import { ArrowUp, Square } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, type Agent, type RoutingDecision } from "../lib/api";
 import { AgentAvatar, formatHarnessModel } from "./AgentAvatar";
+import { MemberMentionPicker } from "./MemberMentionPicker";
 
 interface ComposerProps {
   topicId: string;
@@ -176,20 +177,17 @@ export function Composer({
 
         <div className="composer-bar">
           <div className="routing-bar">
-            {availAgents.slice(0, 4).map((a) => (
-              <button
-                key={a.id}
-                type="button"
-                className="quick-at"
-                onClick={() => {
-                  onDraftChange(`${draft}${draft && !draft.endsWith(" ") ? " " : ""}@${a.name} `);
-                  textareaRef.current?.focus();
-                }}
-              >
-                @{a.name}
-              </button>
-            ))}
-            <span style={{ marginLeft: 4, color: willSteer ? "var(--blue)" : undefined }}>
+            <MemberMentionPicker
+              agents={availAgents}
+              draft={draft}
+              onDraftChange={onDraftChange}
+              onFocusInput={() => textareaRef.current?.focus()}
+              placement="up"
+            />
+            <span
+              className="routing-hint"
+              style={{ color: willSteer ? "var(--blue)" : undefined }}
+            >
               {willSteer
                 ? `· 将实时插话给 ${steeredIds.map((id) => agentMap.get(id)?.displayName ?? id).join("、")}`
                 : routing?.layer === "layer2_decision_api"

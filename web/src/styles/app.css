@@ -1206,24 +1206,242 @@
 .routing-bar {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
   font-size: 12px;
   color: var(--ink-3);
+}
+
+.routing-hint {
+  min-width: 0;
   overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.quick-at {
-  height: 22px;
-  padding: 0 7px;
-  border-radius: 5px;
-  font-size: 12px;
-  color: var(--ink-2);
+/* Scheme B: Collapsed @-mention picker with overlapping avatar stack */
+.mention-picker-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  --stack-ring: var(--subtle);
 }
 
-.quick-at:hover {
+.draft-composer:focus-within .mention-picker-wrap {
+  --stack-ring: var(--paper);
+}
+
+.mention-picker-trigger {
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--ink-2);
+  background: transparent;
+  white-space: nowrap;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.mention-picker-trigger:hover,
+.mention-picker-trigger.is-open {
   background: var(--hover);
   color: var(--ink-strong);
+}
+
+.mention-picker-trigger.is-active {
+  background: var(--paper);
+  color: var(--ink-strong);
+  box-shadow: 0 0 0 1px var(--hairline-strong);
+  padding: 0 8px 0 7px;
+  --stack-ring: var(--paper);
+}
+
+:root[data-theme="dark"] .mention-picker-trigger.is-active {
+  background: var(--elevated);
+  --stack-ring: var(--elevated);
+}
+
+.mention-picker-trigger.is-active:hover {
+  background: var(--hover);
+}
+
+.mention-picker-ico {
+  color: var(--ink-3);
+  flex-shrink: 0;
+}
+
+.mention-picker-ico.is-accent {
+  color: var(--blue);
+}
+
+.mention-avatar-stack {
+  display: inline-flex;
+  align-items: center;
+}
+
+.mention-stack-item {
+  display: inline-flex;
+  border-radius: 6px;
+  box-shadow: 0 0 0 1.5px var(--stack-ring);
+  margin-left: -4px;
+  position: relative;
+}
+
+.mention-stack-item:first-child {
+  margin-left: 0;
+}
+
+.mention-avatar-stack.is-selected-stack .mention-stack-item {
+  margin-left: -4px;
+}
+
+.mention-avatar-stack.is-selected-stack .mention-stack-item:first-child {
+  margin-left: 0;
+}
+
+.mention-stack-more {
+  height: 20px;
+  min-width: 20px;
+  padding: 0 5px;
+  margin-left: -4px;
+  border-radius: 6px;
+  background: var(--subtle);
+  box-shadow: 0 0 0 1.5px var(--stack-ring);
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--ink-2);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+}
+
+.mention-picker-all-tag {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-strong);
+  margin-left: 1px;
+}
+
+.member-pop {
+  position: absolute;
+  left: 0;
+  width: 276px;
+  background: var(--elevated);
+  border-radius: 10px;
+  box-shadow: var(--shadow-pop);
+  padding: 5px;
+  z-index: 50;
+}
+
+.member-pop.is-up {
+  bottom: calc(100% + 8px);
+}
+
+.member-pop.is-down {
+  top: calc(100% + 8px);
+}
+
+.member-pop-head {
+  padding: 4px 8px 6px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink-2);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.member-pop-clear {
+  font-size: 11px;
+  color: var(--blue);
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+
+.member-pop-clear:hover {
+  background: var(--blue-tint);
+}
+
+.member-pop-list {
+  max-height: 240px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.member-pop-row {
+  width: 100%;
+  min-height: 32px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--ink-strong);
+  text-align: left;
+}
+
+.member-pop-row:hover {
+  background: var(--hover);
+}
+
+.member-pop-row.is-selected {
+  background: var(--selected);
+}
+
+.member-pop-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.member-pop-name {
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.member-pop-sub {
+  font-size: 11px;
+  color: var(--ink-2);
+  font-family: var(--font-code);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.member-pop-all-ico {
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  background: var(--blue-tint);
+  color: var(--blue);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.member-pop-check {
+  color: var(--blue);
+  flex-shrink: 0;
+}
+
+.member-pop-sep {
+  height: 1px;
+  background: var(--hairline);
+  margin: 4px;
 }
 
 .mention-pop {
