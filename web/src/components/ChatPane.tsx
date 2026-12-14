@@ -9,6 +9,7 @@ import {
   Copy,
   CornerDownRight,
   Download,
+  ExternalLink,
   FileText,
   Folder,
   FolderPlus,
@@ -17,6 +18,7 @@ import {
   PanelRight,
   Trash2,
   Upload,
+  Webhook,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -1005,6 +1007,54 @@ export function ChatPane({
               );
             }
 
+            if (m.senderType === "event") {
+              const srcLabel =
+                m.eventMeta?.sourceName || m.eventMeta?.sourceId || m.senderName || "外部事件";
+              const evType = m.eventMeta?.eventType;
+              const evUrl = m.eventMeta?.url;
+              return (
+                <article
+                  className={`msg-event${highlightedMsgId === m.id ? " is-jump-highlight" : ""}`}
+                  id={`msg-${m.id}`}
+                  key={m.id}
+                >
+                  <div className="msg-event-head">
+                    <span className="msg-event-badge">
+                      <Webhook size={12} />
+                      <span>{srcLabel}</span>
+                    </span>
+                    {evType && <span className="msg-event-type">{evType}</span>}
+                    {m.eventMeta?.local && <span className="msg-event-tag">本机</span>}
+                    {evUrl && (
+                      <a
+                        className="msg-event-link"
+                        href={evUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        title={evUrl}
+                      >
+                        <span>来源链接</span>
+                        <ExternalLink size={11} />
+                      </a>
+                    )}
+                    <span className="msg-event-time">{formatTime(m.createdAt)}</span>
+                  </div>
+                  {m.content && (
+                    <div className="msg-event-body">
+                      <MarkdownContent
+                        content={m.content}
+                        topicId={topic.id}
+                        agents={agents}
+                        compact
+                        onOpenFile={handleOpenFile}
+                      />
+                    </div>
+                  )}
+                  {m.routingNote && <div className="msg-event-note">{m.routingNote}</div>}
+                </article>
+              );
+            }
+
             if (m.senderType === "system") {
               const wr = m.workRef;
               const publisherName =
@@ -1114,7 +1164,9 @@ export function ChatPane({
               triggerMsg &&
                 !directlyFollowsTrigger &&
                 triggerMsg.channel !== "dm" &&
-                (triggerMsg.senderType === "user" || triggerMsg.senderType === "agent") &&
+                (triggerMsg.senderType === "user" ||
+                  triggerMsg.senderType === "agent" ||
+                  triggerMsg.senderType === "event") &&
                 (triggerMsg.content.trim().length > 0 || (triggerMsg.attachments?.length ?? 0) > 0),
             );
             const replyRefPrefix =
@@ -1125,7 +1177,14 @@ export function ChatPane({
                     triggerMsg.agentId ??
                     "成员"
                   }`
-                : "回复";
+                : triggerMsg?.senderType === "event"
+                  ? `响应 ${
+                      triggerMsg.eventMeta?.sourceName ||
+                      triggerMsg.eventMeta?.sourceId ||
+                      triggerMsg.senderName ||
+                      "外部事件"
+                    }`
+                  : "回复";
             const replyRefSnippet = triggerMsg ? summarizeReplySnippet(triggerMsg) : "";
 
             return (

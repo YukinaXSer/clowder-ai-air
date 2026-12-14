@@ -138,12 +138,43 @@ export interface TopicFileSearchHit {
   isDir: boolean;
 }
 
+export type EventMode = "wake" | "record" | "notify";
+
+export interface EventMeta {
+  sourceId: string;
+  sourceName?: string;
+  eventType?: string;
+  title?: string;
+  url?: string;
+  externalId?: string;
+  topicKey?: string;
+  mode?: EventMode;
+  local?: boolean;
+}
+
+export interface IngressSource {
+  id: string;
+  name: string;
+  tokenPrefix?: string;
+  hasToken: boolean;
+  hasHmacSecret: boolean;
+  defaultProjectId?: string;
+  defaultTopicId?: string;
+  defaultTargets?: string[];
+  defaultMode: EventMode;
+  maxWakesPerHour: number;
+  enabled: boolean;
+  lastEventAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface Message {
   id: string;
   topicId: string;
   seq: number;
   channel?: "public" | "dm";
-  senderType: "user" | "agent" | "system";
+  senderType: "user" | "agent" | "system" | "event";
   senderName?: string;
   agentId?: string;
   recipientAgentId?: string;
@@ -157,6 +188,7 @@ export interface Message {
   action?: ActionIntent;
   decision?: DecisionCard;
   workRef?: WorkCardRef;
+  eventMeta?: EventMeta;
   routingNote?: string;
   pingReason?: string;
   status: "streaming" | "complete" | "error" | "interrupted";
@@ -233,7 +265,7 @@ export interface MessageSearchHit {
   messageId: string;
   seq: number;
   channel?: "public" | "dm";
-  senderType: "user" | "agent" | "system";
+  senderType: "user" | "agent" | "system" | "event";
   senderName?: string;
   agentId?: string;
   recipientAgentId?: string;
@@ -495,6 +527,50 @@ export const api = {
     req<DecisionAPIConfig>("/api/v1/settings/decision", {
       method: "PUT",
       body: JSON.stringify(cfg),
+    }),
+
+  listIngressSources: () =>
+    req<{ sources: IngressSource[] }>("/api/v1/ingress/sources").then((r) => r.sources),
+  createIngressSource: (body: {
+    id: string;
+    name: string;
+    hmacSecret?: string;
+    defaultProjectId?: string;
+    defaultTopicId?: string;
+    defaultTargets?: string[];
+    defaultMode?: EventMode;
+    maxWakesPerHour?: number;
+    enabled?: boolean;
+  }) =>
+    req<{ source: IngressSource; token: string }>("/api/v1/ingress/sources", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  updateIngressSource: (
+    id: string,
+    body: {
+      name?: string;
+      hmacSecret?: string;
+      defaultProjectId?: string;
+      defaultTopicId?: string;
+      defaultTargets?: string[];
+      defaultMode?: EventMode;
+      maxWakesPerHour?: number;
+      enabled?: boolean;
+    },
+  ) =>
+    req<{ source: IngressSource }>(`/api/v1/ingress/sources/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }).then((r) => r.source),
+  rotateIngressSourceToken: (id: string) =>
+    req<{ source: IngressSource; token: string }>(
+      `/api/v1/ingress/sources/${encodeURIComponent(id)}/rotate-token`,
+      { method: "POST" },
+    ),
+  deleteIngressSource: (id: string) =>
+    req<{ deleted: boolean }>(`/api/v1/ingress/sources/${encodeURIComponent(id)}`, {
+      method: "DELETE",
     }),
 
   listHarnesses: (refresh = false) =>

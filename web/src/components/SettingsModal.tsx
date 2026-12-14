@@ -13,6 +13,7 @@ import {
   Sun,
   Trash2,
   Users,
+  Webhook,
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -21,7 +22,9 @@ import {
   type Agent,
   type DecisionAPIConfig,
   type DetectedHarness,
+  type Project,
 } from "../lib/api";
+import { IngressSettingsTab } from "./IngressSettingsTab";
 import {
   AgentAvatar,
   HarnessGlyph,
@@ -36,10 +39,11 @@ import {
 } from "./ModelPickerPopover";
 
 export type ThemePref = "light" | "dark" | "system";
-export type SettingsTab = "general" | "members" | "decision";
+export type SettingsTab = "general" | "members" | "decision" | "events";
 
 interface SettingsModalProps {
   agents: Agent[];
+  projects?: Project[];
   themePref: ThemePref;
   initialTab?: SettingsTab;
   onChangeTheme: (pref: ThemePref) => void;
@@ -51,6 +55,7 @@ const TAB_TITLES: Record<SettingsTab, string> = {
   general: "通用",
   members: "团队成员",
   decision: "Decision API 语义路由",
+  events: "外部事件收件口",
 };
 
 function deriveMentionHandle(displayName: string): string {
@@ -59,6 +64,7 @@ function deriveMentionHandle(displayName: string): string {
 
 export function SettingsModal({
   agents,
+  projects = [],
   themePref,
   initialTab = "general",
   onChangeTheme,
@@ -349,6 +355,14 @@ export function SettingsModal({
           >
             <SlidersHorizontal size={15} />
             <span>决策路由</span>
+          </button>
+          <button
+            type="button"
+            className={`settings-nav-item${tab === "events" ? " is-active" : ""}`}
+            onClick={() => setTab("events")}
+          >
+            <Webhook size={15} />
+            <span>外部事件</span>
           </button>
         </nav>
 
@@ -814,6 +828,8 @@ export function SettingsModal({
                   </div>
                 </div>
               )}
+
+              {tab === "events" && <IngressSettingsTab agents={agents} projects={projects} />}
 
               {tab === "decision" && (
                 <>

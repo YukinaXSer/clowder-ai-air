@@ -367,9 +367,11 @@ export function SearchModal({
                 const sender =
                   m.senderType === "user"
                     ? "你"
-                    : m.agentId
-                      ? agentMap.get(m.agentId)?.displayName ?? m.senderName ?? m.agentId
-                      : m.senderName || "系统";
+                    : m.senderType === "event"
+                      ? `事件 · ${m.senderName || "外部"}`
+                      : m.agentId
+                        ? agentMap.get(m.agentId)?.displayName ?? m.senderName ?? m.agentId
+                        : m.senderName || "系统";
                 return (
                   <button
                     key={m.messageId}

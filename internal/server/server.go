@@ -138,6 +138,15 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("DELETE /api/v1/works/{id}", s.handleDeleteWork)
 	s.mux.HandleFunc("GET /api/v1/works/{id}/versions/{ver}/raw", s.handleGetWorkVersionRaw)
 
+	// External Event Ingress (isolated /api/v1/ingest/* for reverse-proxy exposure + local CLI + management)
+	s.mux.HandleFunc("POST /api/v1/ingest/{sourceId}", s.handleIngestEvent)
+	s.mux.HandleFunc("POST /api/v1/local/events", s.handleLocalEvent)
+	s.mux.HandleFunc("GET /api/v1/ingress/sources", s.handleListIngressSources)
+	s.mux.HandleFunc("POST /api/v1/ingress/sources", s.handleCreateIngressSource)
+	s.mux.HandleFunc("PATCH /api/v1/ingress/sources/{id}", s.handleUpdateIngressSource)
+	s.mux.HandleFunc("POST /api/v1/ingress/sources/{id}/rotate-token", s.handleRotateIngressSourceToken)
+	s.mux.HandleFunc("DELETE /api/v1/ingress/sources/{id}", s.handleDeleteIngressSource)
+
 	// Decision API Settings
 	s.mux.HandleFunc("GET /api/v1/settings/decision", s.handleGetDecisionConfig)
 	s.mux.HandleFunc("PUT /api/v1/settings/decision", s.handleSaveDecisionConfig)

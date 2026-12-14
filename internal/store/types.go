@@ -11,7 +11,65 @@ const (
 	SenderUser   SenderType = "user"
 	SenderAgent  SenderType = "agent"
 	SenderSystem SenderType = "system"
+	SenderEvent  SenderType = "event"
 )
+
+type EventMode string
+
+const (
+	EventModeWake   EventMode = "wake"
+	EventModeRecord EventMode = "record"
+	EventModeNotify EventMode = "notify"
+)
+
+// EventMeta captures provenance and structured metadata for an external event message.
+type EventMeta struct {
+	SourceID   string    `json:"sourceId"`
+	SourceName string    `json:"sourceName,omitempty"`
+	EventType  string    `json:"eventType,omitempty"`
+	Title      string    `json:"title,omitempty"`
+	URL        string    `json:"url,omitempty"`
+	ExternalID string    `json:"externalId,omitempty"`
+	TopicKey   string    `json:"topicKey,omitempty"`
+	Mode       EventMode `json:"mode,omitempty"`
+	Local      bool      `json:"local,omitempty"`
+}
+
+// IngressSource configures one authenticated external event source (/api/v1/ingest/{id}).
+type IngressSource struct {
+	ID               string     `json:"id"`
+	Name             string     `json:"name"`
+	TokenPrefix      string     `json:"tokenPrefix,omitempty"`
+	HasToken         bool       `json:"hasToken"`
+	HasHMACSecret    bool       `json:"hasHmacSecret"`
+	DefaultProjectID string     `json:"defaultProjectId,omitempty"`
+	DefaultTopicID   string     `json:"defaultTopicId,omitempty"`
+	DefaultTargets   []string   `json:"defaultTargets,omitempty"`
+	DefaultMode      EventMode  `json:"defaultMode"`
+	MaxWakesPerHour  int        `json:"maxWakesPerHour"`
+	Enabled          bool       `json:"enabled"`
+	LastEventAt      *time.Time `json:"lastEventAt,omitempty"`
+	CreatedAt        time.Time  `json:"createdAt"`
+	UpdatedAt        time.Time  `json:"updatedAt"`
+}
+
+// IngressSourceSecret holds server-only credentials alongside the public IngressSource view.
+type IngressSourceSecret struct {
+	IngressSource
+	TokenHash  string `json:"-"`
+	HMACSecret string `json:"-"`
+}
+
+// EventReceipt records idempotency deduplication and wake rate-limit history for ingested events.
+type EventReceipt struct {
+	SourceID       string    `json:"sourceId"`
+	IdempotencyKey string    `json:"idempotencyKey"`
+	TopicID        string    `json:"topicId"`
+	MessageID      string    `json:"messageId"`
+	Action         string    `json:"action"`
+	Woke           bool      `json:"woke"`
+	CreatedAt      time.Time `json:"createdAt"`
+}
 
 type MessageStatus string
 
@@ -71,6 +129,7 @@ type Project struct {
 type Topic struct {
 	ID                string      `json:"id"`
 	Title             string      `json:"title"`
+	ExternalKey       string      `json:"externalKey,omitempty"`
 	Status            TopicStatus `json:"status"`
 	StatusNote        string      `json:"statusNote"`
 	NeedsReplyNote    string      `json:"needsReplyNote,omitempty"`
@@ -212,6 +271,7 @@ type Message struct {
 	Action           *ActionIntent  `json:"action,omitempty"`
 	Decision         *DecisionCard  `json:"decision,omitempty"`
 	WorkRef          *WorkCardRef   `json:"workRef,omitempty"`
+	EventMeta        *EventMeta     `json:"eventMeta,omitempty"`
 	RoutingNote      string         `json:"routingNote,omitempty"`
 	PingReason       string         `json:"pingReason,omitempty"`
 	Status           MessageStatus  `json:"status"`

@@ -1,0 +1,194 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/liu-zhengdong/clowder-ai/internal/engine"
+	"github.com/liu-zhengdong/clowder-ai/internal/store"
+)
+
+func runEmitCLI(args []string, defaultDB string, stdin io.Reader, out io.Writer) error {
+	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
+		printEmitUsage(out)
+		return nil
+	}
+
+	fs := flag.NewFlagSet("emit", flag.ContinueOnError)
+	fs.SetOutput(out)
+	apiFlag := fs.String("api", "", "Clowder API base URL")
+	tokenFlag := fs.String("token", "", "Ingress Bearer token (routes via /api/v1/ingest/{source})")
+	sourceFlag := fs.String("source", "local", "Event source slug (e.g. ci, cron, monitor)")
+	sourceNameFlag := fs.String("name", "", "Optional display name for the source")
+	topicIDFlag := fs.String("topic", "", "Target existing topic ID")
+	topicKeyFlag := fs.String("key", "", "External business key to reuse or create a topic")
+	projectFlag := fs.String("project", "", "Project directory path to bind if a new topic is created")
+	titleFlag := fs.String("title", "", "Event title")
+	eventTypeFlag := fs.String("type", "", "Event type label (e.g. ci.failed, pr.comment)")
+	urlFlag := fs.String("url", "", "Optional external URL")
+	targetsFlag := fs.String("targets", "", "Comma-separated target agents (e.g. codex,claude)")
+	wakeFlag := fs.String("wake", "", "Alias for --targets")
+	modeFlag := fs.String("mode", "", "Delivery mode: wake | record | notify")
+	dedupFlag := fs.String("dedup", "", "Idempotency key for deduplication")
+	asJSON := fs.Bool("json", false, "Output raw JSON response")
+
+	reordered := reorderFlagsFirst(args, map[string]bool{
+		"-api": true, "--api": true,
+		"-token": true, "--token": true,
+		"-source": true, "--source": true,
+		"-name": true, "--name": true,
+		"-topic": true, "--topic": true,
+		"-key": true, "--key": true,
+		"-project": true, "--project": true,
+		"-title": true, "--title": true,
+		"-type": true, "--type": true,
+		"-url": true, "--url": true,
+		"-targets": true, "--targets": true,
+		"-wake": true, "--wake": true,
+		"-mode": true, "--mode": true,
+		"-dedup": true, "--dedup": true,
+	}, map[string]bool{
+		"-json": true, "--json": true,
+		"-h": true, "--help": true,
+	})
+	if err := fs.Parse(reordered); err != nil {
+		return err
+	}
+
+	rest := fs.Args()
+	var body string
+	if len(rest) == 1 && rest[0] == "-" {
+		b, err := io.ReadAll(io.LimitReader(stdin, 256*1024))
+		if err != nil {
+			return fmt.Errorf("read event body from stdin: %w", err)
+		}
+		body = strings.TrimSpace(string(b))
+	} else if len(rest) > 0 {
+		body = strings.TrimSpace(strings.Join(rest, " "))
+	}
+
+	title := strings.TrimSpace(*titleFlag)
+	if title == "" && body == "" {
+		return fmt.Errorf("event title or body is required (run `clowder emit --help` for usage)")
+	}
+
+	apiURL := resolvePeerAPIURL(*apiFlag, defaultDB)
+	if apiURL == "" {
+		return fmt.Errorf("missing CLOWDER_API_URL (and no running local clowder daemon found)")
+	}
+
+	sourceID, err := store.NormalizeIngressSourceID(*sourceFlag)
+	if err != nil {
+		return err
+	}
+
+	rawTargets := strings.TrimSpace(*targetsFlag)
+	if rawTargets == "" {
+		rawTargets = strings.TrimSpace(*wakeFlag)
+	}
+	var targets []string
+	if rawTargets != "" {
+		for _, part := range strings.Split(rawTargets, ",") {
+			if t := strings.TrimSpace(part); t != "" {
+				targets = append(targets, t)
+			}
+		}
+	}
+
+	projectPath := strings.TrimSpace(*projectFlag)
+	if projectPath != "" {
+		if abs, aErr := filepath.Abs(projectPath); aErr == nil {
+			projectPath = abs
+		}
+	}
+
+	payload := map[string]any{
+		"source":         sourceID,
+		"sourceName":     strings.TrimSpace(*sourceNameFlag),
+		"topicId":        strings.TrimSpace(*topicIDFlag),
+		"topicKey":       strings.TrimSpace(*topicKeyFlag),
+		"projectPath":    projectPath,
+		"eventType":      strings.TrimSpace(*eventTypeFlag),
+		"title":          title,
+		"body":           body,
+		"url":            strings.TrimSpace(*urlFlag),
+		"idempotencyKey": strings.TrimSpace(*dedupFlag),
+		"targets":        targets,
+		"mode":           strings.TrimSpace(*modeFlag),
+	}
+	rawJSON, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+
+	token := strings.TrimSpace(*tokenFlag)
+	endpoint := apiURL + "/api/v1/local/events"
+	if token != "" {
+		endpoint = apiURL + "/api/v1/ingest/" + url.PathEscape(sourceID)
+	}
+
+	req, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(rawJSON))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	if d := strings.TrimSpace(*dedupFlag); d != "" {
+		req.Header.Set("Idempotency-Key", d)
+	}
+
+	client := &http.Client{Timeout: 15 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("emit event: %w", err)
+	}
+	defer resp.Body.Close()
+
+	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return parsePeerHTTPError("emit", resp.StatusCode, respBody)
+	}
+
+	var result engine.EventResult
+	if err := json.Unmarshal(respBody, &result); err != nil {
+		return fmt.Errorf("decode emit response: %w", err)
+	}
+
+	if *asJSON {
+		enc := json.NewEncoder(out)
+		enc.SetIndent("", "  ")
+		return enc.Encode(result)
+	}
+
+	if result.Deduplicated {
+		fmt.Fprintf(out, "已去重（重复事件）→ 话题 %s（消息 %s）\n", result.TopicID, result.MessageID)
+		return nil
+	}
+	fmt.Fprintf(out, "已投递事件（%s）→ 话题 %s（消息 %s）", result.Action, result.TopicID, result.MessageID)
+	if len(result.Targets) > 0 {
+		fmt.Fprintf(out, " · 目标：%s", strings.Join(result.Targets, ", "))
+	}
+	if strings.TrimSpace(result.Reason) != "" {
+		fmt.Fprintf(out, " · %s", result.Reason)
+	}
+	fmt.Fprintln(out)
+	return nil
+}
+
+func printEmitUsage(w io.Writer) {
+	fmt.Fprintln(w, "用法:")
+	fmt.Fprintln(w, "  clowder emit [--source ci] [--key <topicKey> | --topic <topicId>] [--project <dir>]")
+	fmt.Fprintln(w, "               [--title <标题>] [--type <事件类型>] [--url <链接>]")
+	fmt.Fprintln(w, "               [--targets codex,claude] [--mode wake|record|notify] [--dedup <key>]")
+	fmt.Fprintln(w, "               [--token <ingressToken>] [--api <url>] [--json] <正文 | ->")
+}

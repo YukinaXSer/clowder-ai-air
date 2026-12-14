@@ -398,6 +398,14 @@ export function App() {
           setMessages((prev) =>
             prev.some((x) => x.id === m.id) ? prev : sortTimelineMessages([...prev, m]),
           );
+          if (
+            !creatingNewTopic &&
+            m.senderType === "event" &&
+            m.channel !== "dm" &&
+            m.status === "complete"
+          ) {
+            markReadIfVisible(activeTopicId, m.seq);
+          }
           void refreshTopics();
         },
         onDelta: (d) => {
@@ -736,6 +744,7 @@ export function App() {
       {settingsOpen && (
         <SettingsModal
           agents={agents}
+          projects={projects}
           themePref={themePref}
           onChangeTheme={setThemePref}
           onAgentsChanged={refreshAgents}

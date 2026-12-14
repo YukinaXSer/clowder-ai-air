@@ -19,7 +19,7 @@ type DecisionInput struct {
 	Agents      []store.Agent
 	History     []store.Message
 	Trigger     store.Message
-	TriggerKind string // "user_message" | "agent_completed"
+	TriggerKind string // "user_message" | "agent_completed" | "external_event"
 }
 
 type DecisionOutput struct {
@@ -96,6 +96,8 @@ func (d *OpenAICompatDecider) Decide(ctx context.Context, cfg store.DecisionAPIC
 			who = "Agent:" + m.AgentID
 		} else if m.SenderType == store.SenderSystem {
 			who = "系统"
+		} else if m.SenderType == store.SenderEvent {
+			who = formatExternalEventLabel(m)
 		}
 		body := truncateHeadTail(m.Content, 360)
 		if brief := formatAttachmentBrief(m.Attachments); brief != "" {

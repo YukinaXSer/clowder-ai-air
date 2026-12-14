@@ -40,7 +40,11 @@
    - 人类在成员干活中途发消息优先走 `Steer` 实时纠偏；
    - 同实例内所有话题互通实时态势感知：当同项目目录有其他话题正在干活时，系统自动在回合提示词顶部注入轻量并发提醒；成员随时可通过 `clowder peer list` / `clowder peer peek <topicId>` 查看其他话题状态、正在运行的成员及实时工具/输出进展；
    - 成员可通过 `clowder peer send <to> [--topic <targetTopicId>] "<msg>"` 在同话题或跨话题 `dm` 通道私聊对齐细节（跨话题允许同名分身互聊，忙时实时 `Steer`、闲时静默 `dm` 回合并自动双边留痕、前端主对话流原地折叠且可一键跳转对端话题），受单轮 8 条配额与跨话题 4 跳保险丝约束防烧 token。
-4. **全局统一保险丝**：
+4. **外部事件统一收件口（Ingress + `clowder emit`）**：
+   - 外部 HTTP 入口严格收口在 `POST /api/v1/ingest/{sourceId}`（反代暴露时只转发此路径），每个收件口独立签发 Bearer Token（仅存 SHA-256 哈希，支持轮换/启停）并可选 HMAC-SHA256 验签；本机脚本/cron 通过 `clowder emit`（走直连 loopback 的 `/api/v1/local/events`）免建收件口零配置投递；
+   - 通过 `topics.external_key`（按 `sourceId:` 命名空间隔离）自动复用或新建对应话题；通过 `event_receipts` 原子占坑实现幂等去重与每小时唤醒上限降级（超额转为仅留痕不丢事件）；
+   - 支持 `wake`（唤醒成员，复用 Layer 1/Steer/Layer 2）、`record`（仅留痕亮未读）与 `notify`（0 token 直接置顶进「待我回复」）三种投递模式；外部事件落库为 `sender_type = 'event'` 且绝不推进人类已读水位，进入 Agent 提示词时统一包裹 `<external_event>` 注入防线。
+5. **全局统一保险丝**：
    - 每次人类发言重置 **自动接力预算（默认 6 步）**，归零自动停下请人确认是否继续；
    - 任意 Agent 进程崩溃或超时立刻释放槽位，话题标 `出错了` 冒泡进入「待我回复」；
    - 同 `(topic_id, agent_id)` 槽位串行排队，不同 Agent 并行执行。
@@ -61,11 +65,11 @@ web/                         # React 19 + Vite + TypeScript + 原生语义 CSS T
 
 同一实例的所有可信成员共享 `<data>.commons/workspace.db`。本机 `clowder db` 直接操作该文件。引擎在系统提示词中传递实例的绝对路径、使用提示与当前 `sqlite_schema` 表结构清单（受字数上限约束），不向共享库写入聊天，也不把表内行数据自动注入其他会话。共享库初始为空，表结构由成员自行维护。
 
-业务 SQLite 核心表：`agents`、`topics`（及 `topic_projects` M:N 关联）、`messages`（单调 `seq` + `channel`（`public`/`dm`）+ `recipient_agent_id` + 跨话题关联 `peer_topic_id`/`peer_topic_title`/`peer_direction` + 折叠步骤 + 拍板卡 + 作品卡引用 `work_ref_json` + 路由追踪）、`agent_sessions`（`cli_session_id` + 跨成员增量上下文水位线 `last_seen_seq`）、`works` / `work_versions`（全局显式作品元数据与不可变版本快照，快照落盘于 `<data>.works/`）、`settings`。
+业务 SQLite 核心表：`agents`、`topics`（含可选唯一 `external_key` 及 `topic_projects` M:N 关联）、`messages`（单调 `seq` + `channel`（`public`/`dm`）+ `sender_type`（`user`/`agent`/`system`/`event`）+ `event_meta_json` + `recipient_agent_id` + 跨话题关联 `peer_topic_id`/`peer_topic_title`/`peer_direction` + 折叠步骤 + 拍板卡 + 作品卡引用 `work_ref_json` + 路由追踪）、`agent_sessions`（`cli_session_id` + 跨成员增量上下文水位线 `last_seen_seq`）、`works` / `work_versions`（全局显式作品元数据与不可变版本快照，快照落盘于 `<data>.works/`）、`ingress_sources`、`event_receipts`、`settings`。
 
 ---
 
 ## 5. 推进与协作真源
 
 - 事项推进唯一真源：小黑笔记项目 **Clowder AI（猫咖 v2）** → `工作台`（首个主线条目 `001`）。
-- 架构决策与红线：仓库 [AGENTS.md](AGENTS.md)（ADR 001–008）。
+- 架构决策与红线：仓库 [AGENTS.md](AGENTS.md)（ADR 001–009）。

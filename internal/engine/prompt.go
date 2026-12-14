@@ -331,6 +331,8 @@ func buildTurnPromptWithLimit(
 				}
 			} else if m.SenderType == store.SenderSystem {
 				who = "系统"
+			} else if m.SenderType == store.SenderEvent {
+				who = formatExternalEventLabel(m)
 			}
 			body := truncateHeadTail(m.Content, perMsgBudgetRunes)
 			if brief := formatAttachmentBrief(m.Attachments); brief != "" {
@@ -386,34 +388,38 @@ func buildTurnPromptWithLimit(
 		fmt.Fprintf(&b, "[明确交接目标] %s\n\n", strings.TrimSpace(handoffGoal))
 	}
 
-	sender := "用户"
-	if trigger.Channel == store.ChannelDM && trigger.SenderType == store.SenderAgent {
-		fromName := trigger.AgentID
-		if n, ok := agentNames[trigger.AgentID]; ok {
-			fromName = n
-		}
-		if trigger.PeerTopicID != "" {
-			peerTitle := strings.TrimSpace(trigger.PeerTopicTitle)
-			if peerTitle == "" {
-				peerTitle = trigger.PeerTopicID
-			}
-			sender = fmt.Sprintf("来自话题「%s」(%s) 的 %s（跨话题私聊）", peerTitle, trigger.PeerTopicID, fromName)
-		} else {
-			sender = fromName + "（私聊）"
-		}
-	} else if trigger.SenderName != "" && trigger.SenderType == store.SenderUser {
-		sender = trigger.SenderName
-	} else if trigger.SenderType == store.SenderAgent {
-		if n, ok := agentNames[trigger.AgentID]; ok {
-			sender = n + "（交接）"
-		} else {
-			sender = trigger.AgentID + "（交接）"
-		}
-	}
-	if strings.TrimSpace(trigger.Content) != "" {
-		fmt.Fprintf(&b, "[%s]\n%s", sender, trigger.Content)
+	if trigger.SenderType == store.SenderEvent {
+		b.WriteString(formatExternalEventPrompt(trigger))
 	} else {
-		fmt.Fprintf(&b, "[%s]", sender)
+		sender := "用户"
+		if trigger.Channel == store.ChannelDM && trigger.SenderType == store.SenderAgent {
+			fromName := trigger.AgentID
+			if n, ok := agentNames[trigger.AgentID]; ok {
+				fromName = n
+			}
+			if trigger.PeerTopicID != "" {
+				peerTitle := strings.TrimSpace(trigger.PeerTopicTitle)
+				if peerTitle == "" {
+					peerTitle = trigger.PeerTopicID
+				}
+				sender = fmt.Sprintf("来自话题「%s」(%s) 的 %s（跨话题私聊）", peerTitle, trigger.PeerTopicID, fromName)
+			} else {
+				sender = fromName + "（私聊）"
+			}
+		} else if trigger.SenderName != "" && trigger.SenderType == store.SenderUser {
+			sender = trigger.SenderName
+		} else if trigger.SenderType == store.SenderAgent {
+			if n, ok := agentNames[trigger.AgentID]; ok {
+				sender = n + "（交接）"
+			} else {
+				sender = trigger.AgentID + "（交接）"
+			}
+		}
+		if strings.TrimSpace(trigger.Content) != "" {
+			fmt.Fprintf(&b, "[%s]\n%s", sender, trigger.Content)
+		} else {
+			fmt.Fprintf(&b, "[%s]", sender)
+		}
 	}
 	if attBlock := formatAttachmentBlock(trigger.Attachments); attBlock != "" {
 		fmt.Fprintf(&b, "\n\n%s", attBlock)
