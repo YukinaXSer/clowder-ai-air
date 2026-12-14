@@ -83,9 +83,10 @@ type Engine struct {
 	decider Decider
 	broker  *Broker
 
-	peerMu      sync.RWMutex
-	peerAPIURL  string
-	peerBinPath string
+	cliMu      sync.RWMutex
+	cliAPIURL  string
+	cliBinPath string
+	dataPath   string
 
 	mu    sync.Mutex
 	slots map[slotKey]*agentSlot
@@ -109,20 +110,20 @@ func (e *Engine) Broker() *Broker {
 	return e.broker
 }
 
-// SetPeerEnv configures the local API URL and executable path injected into agent CLIs
-// so agents can call `$CLOWDER_BIN peer send <to> "<msg>"` mid-turn.
-func (e *Engine) SetPeerEnv(apiURL, binPath string) {
-	e.peerMu.Lock()
-	e.peerAPIURL = strings.TrimRight(strings.TrimSpace(apiURL), "/")
-	e.peerBinPath = strings.TrimSpace(binPath)
-	e.peerMu.Unlock()
+// SetCLIEnv configures the local CLI and its instance across project directories.
+func (e *Engine) SetCLIEnv(apiURL, binPath, dataPath string) {
+	e.cliMu.Lock()
+	e.cliAPIURL = strings.TrimRight(strings.TrimSpace(apiURL), "/")
+	e.cliBinPath = strings.TrimSpace(binPath)
+	e.dataPath = dataPath
+	e.cliMu.Unlock()
 }
 
-func (e *Engine) getPeerEnv() (apiURL, binPath string) {
-	e.peerMu.RLock()
-	apiURL, binPath = e.peerAPIURL, e.peerBinPath
-	e.peerMu.RUnlock()
-	return apiURL, binPath
+func (e *Engine) getCLIEnv() (apiURL, binPath, dataPath string) {
+	e.cliMu.RLock()
+	apiURL, binPath, dataPath = e.cliAPIURL, e.cliBinPath, e.dataPath
+	e.cliMu.RUnlock()
+	return apiURL, binPath, dataPath
 }
 
 func (e *Engine) Wait() {
@@ -754,7 +755,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 	}
 	unseen, _ := e.store.ListMessages(ctx, task.topicID, afterSeq)
 
-	apiURL, binPath := e.getPeerEnv()
+	apiURL, binPath, dataPath := e.getCLIEnv()
 	sysPrompt := BuildSystemPrompt(agent, tp, allAgents, apiURL != "")
 	turnPrompt := BuildTurnPrompt(agent, agentNames, unseen, task.trigger, task.critique, task.handoffGoal)
 
@@ -802,10 +803,11 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 			binPath = "clowder"
 		}
 		runEnv = map[string]string{
-			"CLOWDER_API_URL":  apiURL,
-			"CLOWDER_TOPIC_ID": task.topicID,
-			"CLOWDER_AGENT_ID": agent.ID,
-			"CLOWDER_BIN":      binPath,
+			"CLOWDER_API_URL":   apiURL,
+			"CLOWDER_TOPIC_ID":  task.topicID,
+			"CLOWDER_AGENT_ID":  agent.ID,
+			"CLOWDER_BIN":       binPath,
+			"CLOWDER_DATA_PATH": dataPath,
 		}
 	}
 
@@ -815,9 +817,9 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 		Cwd:            cwd,
 		AdditionalDirs: additionalDirs,
 		SessionID:      sess.CLISessionID,
-		SystemPrompt: sysPrompt,
-		Prompt:       turnPrompt,
-		Env:          runEnv,
+		SystemPrompt:   sysPrompt,
+		Prompt:         turnPrompt,
+		Env:            runEnv,
 	})
 	if runErr != nil {
 		msg.Status = store.StatusError

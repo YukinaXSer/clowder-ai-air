@@ -24,17 +24,24 @@ import (
 )
 
 func main() {
-	if len(os.Args) >= 2 && os.Args[1] == "peer" {
-		if err := runPeerCLI(os.Args[2:]); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
-		return
-	}
-
 	home, _ := os.UserHomeDir()
 	defaultDB := filepath.Join(home, ".clowder-v2", "clowder.db")
+	var err error
+	switch {
+	case len(os.Args) >= 2 && os.Args[1] == "db":
+		err = runDBCLI(os.Args[2:], defaultDB, os.Stdin, os.Stdout)
+	case len(os.Args) >= 2 && os.Args[1] == "peer":
+		err = runPeerCLI(os.Args[2:])
+	default:
+		runServer(defaultDB)
+	}
+	if err != nil && err != flag.ErrHelp {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
 
+func runServer(defaultDB string) {
 	addr := flag.String("addr", "127.0.0.1:3030", "HTTP listen address")
 	dataPath := flag.String("data", defaultDB, "SQLite database path")
 	flag.Parse()
@@ -66,7 +73,11 @@ func main() {
 	reg := runtime.NewDefaultRegistry()
 	eng := engine.New(st, reg, engine.NewOpenAICompatDecider())
 	exePath, _ := os.Executable()
-	eng.SetPeerEnv(normalizeLoopbackURL(*addr), exePath)
+	absData, err := filepath.Abs(*dataPath)
+	if err != nil {
+		log.Fatal(err)
+	}
+	eng.SetCLIEnv(normalizeLoopbackURL(*addr), exePath, absData)
 	srv := server.New(st, eng, reg)
 
 	httpSrv := &http.Server{

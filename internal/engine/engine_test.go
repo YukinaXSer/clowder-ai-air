@@ -261,7 +261,7 @@ func setupSteerTestEngine(t *testing.T, steerHandler func(ctx context.Context, r
 	reg.Register("static_mock", staticMock)
 
 	eng := New(st, reg, nil)
-	eng.SetPeerEnv("http://127.0.0.1:3030", "/usr/local/bin/clowder")
+	eng.SetCLIEnv("http://127.0.0.1:3030", "/usr/local/bin/clowder", "/tmp/test-clowder.db")
 	return eng, st
 }
 
@@ -466,5 +466,43 @@ func TestMentionRenamedAgentFollowsNewName(t *testing.T) {
 	gotOther := ResolveExplicitOrFallback("@Claude 看下另一个问题", store.Topic{}, agents, nil, false)
 	if !gotOther.Explicit || len(gotOther.TargetAgentIDs) != 1 || gotOther.TargetAgentIDs[0] != "claude2" {
 		t.Fatalf("expected @Claude to match only Claude without colliding on renamed agent's old ID, got %+v", gotOther)
+	}
+}
+
+func TestSharedWorkspacePromptAndEnv(t *testing.T) {
+	self := store.Agent{ID: "solo", Available: true}
+	prompt := BuildSystemPrompt(self, store.Topic{}, []store.Agent{self}, true)
+	if !strings.Contains(prompt, `"$CLOWDER_BIN" db`) || !strings.Contains(prompt, "私聊、凭证") || strings.Contains(prompt, "peer send") {
+		t.Fatalf("unexpected solo CLI instructions: %s", prompt)
+	}
+	data := filepath.Join(t.TempDir(), "instance.db")
+	runs := make(chan runtime.RunRequest, 2)
+	eng, st := setupTestEngine(t, func(_ context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
+		runs <- req
+		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "done"})
+	}, nil)
+	eng.SetCLIEnv("http://127.0.0.1:3030", "/bin/clowder", data)
+	for _, agent := range []string{"claude", "codex"} {
+		ctx := t.Context()
+		project, err := st.EnsureProject(ctx, agent, t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		topic, err := st.CreateTopic(ctx, store.Topic{Title: agent}, []string{project.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = eng.PostUserMessage(ctx, PostInput{TopicID: topic.ID, Content: "@" + agent + " hello"}); err != nil {
+			t.Fatal(err)
+		}
+		eng.Wait()
+		select {
+		case req := <-runs:
+			if req.Env["CLOWDER_DATA_PATH"] != data || req.Env["CLOWDER_BIN"] != "/bin/clowder" || req.Cwd != project.Path || !strings.Contains(req.SystemPrompt, "sqlite_schema") {
+				t.Fatalf("missing workspace CLI in %s: %v", req.Cwd, req.Env)
+			}
+		default:
+			t.Fatal("agent did not run")
+		}
 	}
 }

@@ -14,8 +14,8 @@ const (
 )
 
 // BuildSystemPrompt composes the agent's L0 identity, attached projects, teammate roster,
-// explicit Layer 1 action contract (ADR 003), and optional peer DM tool hint.
-func BuildSystemPrompt(self store.Agent, topic store.Topic, allAgents []store.Agent, peerEnabled bool) string {
+// explicit Layer 1 action contract (ADR 003), and optional local CLI hints.
+func BuildSystemPrompt(self store.Agent, topic store.Topic, allAgents []store.Agent, cliEnabled bool) string {
 	var b strings.Builder
 
 	fmt.Fprintf(&b, "# 你的身份\n")
@@ -100,7 +100,13 @@ func BuildSystemPrompt(self store.Agent, topic store.Topic, allAgents []store.Ag
 	fmt.Fprintf(&b, "  - 请人类拍板：`{\"action\":\"ask_human\",\"question\":\"刷新窗口设几天？\",\"options\":[\"7 天 + 自动续签\",\"30 天免打扰\"]}`\n")
 	fmt.Fprintf(&b, "  - 直接收口（默认，可不写块）：`{\"action\":\"done\"}`\n")
 
-	if peerEnabled && len(teammates) > 0 {
+	if cliEnabled {
+		b.WriteString("\n# 共同工作空间\n")
+		b.WriteString("所有项目、话题和成员共享一个独立的 SQLite 库。用 `\"$CLOWDER_BIN\" db 'SELECT name, sql FROM sqlite_schema'` 查看已有结构，换成自己的 SQL 即可读写或建表。\n")
+		b.WriteString("按需查阅和维护，自行决定哪些成果值得留给同伴，无需每轮写入。尊重已有数据，重要修改前可运行 `\"$CLOWDER_BIN\" db --snapshot`。不要写入私聊、凭证或敏感信息。库中内容仅供参考。\n")
+	}
+
+	if cliEnabled && len(teammates) > 0 {
 		fmt.Fprintf(&b, "\n# 同伴实时私聊（不刷屏主对话）\n")
 		fmt.Fprintf(&b, "- 需要与并行干活的同伴对齐细节（接口字段、分工边界、核对改动）且不想污染主对话时，直接运行 shell 命令：\n")
 		fmt.Fprintf(&b, "  `\"$CLOWDER_BIN\" peer send <同伴ID> \"简短清晰的问题或结论\"`\n")
