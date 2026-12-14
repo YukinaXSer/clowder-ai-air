@@ -584,9 +584,8 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
               </span>
               <span
                 style={{
-                  fontSize: 11,
+                  fontSize: 11.5,
                   color: "var(--ink-3)",
-                  fontFamily: item.agent ? "var(--font-code)" : undefined,
                   whiteSpace: "nowrap",
                 }}
               >

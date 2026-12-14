@@ -153,7 +153,7 @@ export function NewTopicDraft({
                   onClick={() => setPickerOpen((v) => !v)}
                 >
                   {selectedProject ? <Folder size={13} /> : <MessageSquare size={13} />}
-                  <span className={selectedProject ? "repo-trigger-mono" : ""}>
+                  <span className={selectedProject ? "repo-trigger-selected" : ""}>
                     {selectedProject ? selectedProject.name : "不关联目录"}
                   </span>
                   <ChevronDown size={13} />

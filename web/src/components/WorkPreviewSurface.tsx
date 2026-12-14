@@ -383,7 +383,7 @@ export function WorkPreviewSurface({
           {work.projectName && (
             <>
               <span style={{ color: "var(--ink-3)" }}>·</span>
-              <span className="work-meta-mono">{work.projectName}</span>
+              <span>{work.projectName}</span>
             </>
           )}
           {work.topicTitle && (

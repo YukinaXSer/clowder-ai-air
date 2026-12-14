@@ -154,7 +154,7 @@ export function LeadRoster({ agents, leadAgentId, placement, onSelect }: LeadRos
                     >
                       <span style={{ display: "flex", alignItems: "center", gap: 7, minWidth: 0 }}>
                         <AgentAvatar agent={a} size={20} showHarnessCorner />
-                        <span style={{ fontFamily: "var(--font-body)", fontWeight: 500, color: "var(--ink-strong)" }}>
+                        <span style={{ fontWeight: 500, color: "var(--ink-strong)" }}>
                           {a.displayName}
                         </span>
                         <span style={{ fontSize: 11, color: "var(--ink-3)", overflow: "hidden", textOverflow: "ellipsis" }}>

@@ -430,8 +430,8 @@
 }
 
 .crumb-repo-name {
-  font-family: var(--font-code);
-  font-size: 12.5px;
+  font-size: 13.5px;
+  font-weight: 500;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -527,8 +527,7 @@
 }
 
 .crumb-pop-name {
-  font-family: var(--font-code);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 500;
   color: var(--ink-strong);
   overflow: hidden;
@@ -615,8 +614,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  font-family: var(--font-code);
-  font-size: 12px;
+  font-size: 12.5px;
   color: var(--ink);
   text-align: left;
 }
@@ -1013,7 +1011,7 @@ button.dm-peer-topic:hover {
 }
 
 .msg-event-type {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--font-code);
   font-size: 11px;
   padding: 1px 6px;
   border-radius: 999px;
@@ -1602,7 +1600,6 @@ button.dm-peer-topic:hover {
   background: var(--danger-tint);
   color: var(--danger);
   font-size: 12.5px;
-  font-family: var(--font-code);
 }
 
 /* Composer */
@@ -1838,9 +1835,8 @@ button.dm-peer-topic:hover {
 }
 
 .member-pop-sub {
-  font-size: 11px;
+  font-size: 11.5px;
   color: var(--ink-2);
-  font-family: var(--font-code);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2974,8 +2970,7 @@ button.dm-peer-topic:hover {
   box-shadow: inset 0 0 0 1px rgba(35, 131, 226, 0.28);
 }
 
-.repo-trigger-mono {
-  font-family: var(--font-code);
+.repo-trigger-selected {
   font-weight: 500;
 }
 
@@ -3079,7 +3074,6 @@ button.dm-peer-topic:hover {
 }
 
 .fp-item-name {
-  font-family: var(--font-code);
   font-size: 13px;
   font-weight: 500;
   color: var(--ink-strong);
@@ -4851,8 +4845,7 @@ button.dm-peer-topic:hover {
 }
 
 .att-chip-name {
-  font-family: var(--font-code);
-  font-size: 11.5px;
+  font-size: 12px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -4931,8 +4924,7 @@ button.dm-peer-topic:hover {
 }
 
 .hash-file-name {
-  font-family: var(--font-code);
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 500;
   color: var(--ink-strong);
   white-space: nowrap;
@@ -5066,8 +5058,7 @@ button.dm-peer-topic:hover {
 }
 
 .msg-att-chip-name {
-  font-family: var(--font-code);
-  font-size: 11.5px;
+  font-size: 12px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
