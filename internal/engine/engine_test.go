@@ -321,12 +321,15 @@ func TestSixHopAutoFuse(t *testing.T) {
 
 func TestLeadAgentContextPromptInjection(t *testing.T) {
 	agents := []store.Agent{
-		{ID: "claude", Name: "claude", DisplayName: "林深", Adapter: "claude", Model: "claude-opus-4-6", Available: true},
+		{ID: "claude", Name: "claude", DisplayName: "林深", Adapter: "claude", Model: "claude-opus-4-6", Role: "系统架构", Persona: "冷静克制", Available: true},
 		{ID: "codex", Name: "codex", DisplayName: "老K", Adapter: "codex", Model: "gpt-5.3-codex", Available: true},
 	}
 	topic := store.Topic{Title: "方案设计", LeadAgentID: "claude"}
 
 	leadPrompt := BuildSystemPrompt(agents[0], topic, agents, true, nil)
+	if strings.Contains(leadPrompt, "专长/备注") || strings.Contains(leadPrompt, "个性与风格") {
+		t.Fatalf("did not expect self role/persona lines in system prompt, got:\n%s", leadPrompt)
+	}
 	if !strings.Contains(leadPrompt, "统筹（综合执笔人）") || !strings.Contains(leadPrompt, "唯一一份清晰方案") {
 		t.Fatalf("expected lead synthesis rules in lead prompt, got:\n%s", leadPrompt)
 	}

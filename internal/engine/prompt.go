@@ -26,12 +26,6 @@ func BuildSystemPrompt(self store.Agent, topic store.Topic, allAgents []store.Ag
 	} else if self.Adapter != "" {
 		fmt.Fprintf(&b, "- 执行环境：%s\n", self.Adapter)
 	}
-	if self.Role != "" {
-		fmt.Fprintf(&b, "- 专长/备注：%s\n", self.Role)
-	}
-	if self.Persona != "" {
-		fmt.Fprintf(&b, "- 个性与风格：%s\n", self.Persona)
-	}
 
 	if len(topic.Projects) > 0 {
 		fmt.Fprintf(&b, "\n# 本话题关联项目目录\n")
