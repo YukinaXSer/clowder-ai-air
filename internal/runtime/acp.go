@@ -72,6 +72,7 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) 
 	var (
 		activeSessionID string
 		sessionMu       sync.RWMutex
+		readyForUpdates atomic.Bool
 		sawError        atomic.Bool
 		sawPromptDone   atomic.Bool
 		connRef         atomic.Pointer[jsonrpcConn]
@@ -109,6 +110,10 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) 
 				return false
 			}
 			if method != "session/update" {
+				return false
+			}
+			if !readyForUpdates.Load() {
+				// Ignore historical replay notifications emitted during session/load before prompt starts.
 				return false
 			}
 			sessionMu.RLock()
@@ -219,6 +224,7 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) 
 
 	// Emit session_init before streaming prompt output.
 	emit(Event{Kind: EventSessionInit, SessionID: meta.SessionID, Model: resolvedModel})
+	readyForUpdates.Store(true)
 
 	fullPrompt := composePromptWithSystemAndImages(req.Prompt, req.SystemPrompt, req.SessionID == "", req.Attachments)
 
@@ -373,6 +379,7 @@ func (p *acpEventParser) HandleUpdate(params json.RawMessage, wantSessionID stri
 		SessionUpdate     string          `json:"sessionUpdate"`
 		ToolCallID        string          `json:"toolCallId"`
 		Title             string          `json:"title"`
+		Tool              string          `json:"tool"`
 		Kind              string          `json:"kind"`
 		Status            string          `json:"status"`
 		Model             string          `json:"model"`
@@ -404,6 +411,9 @@ func (p *acpEventParser) HandleUpdate(params json.RawMessage, wantSessionID stri
 		}
 	case "tool_call":
 		name := strings.TrimSpace(u.Title)
+		if name == "" {
+			name = strings.TrimSpace(u.Tool)
+		}
 		if name == "" {
 			name = strings.TrimSpace(u.Kind)
 		}
