@@ -221,12 +221,7 @@ export function Sidebar({
               const st = STATUS_META[t.status] ?? STATUS_META.idle;
               const isSelected = !newTopicActive && !worksActive && !libraryActive && !usageActive && t.id === activeTopicId;
               const unread = !isSelected && (t.unreadCount ?? 0) > 0;
-              const dotColor =
-                t.status === "working"
-                  ? st.color
-                  : unread
-                    ? "var(--blue)"
-                    : "var(--dot-idle)";
+              const isWorking = t.status === "working";
               return (
                 <div
                   key={t.id}
@@ -234,7 +229,9 @@ export function Sidebar({
                   onClick={() => onSelectTopic(t.id)}
                 >
                   <div className="topic-row-top">
-                    <span className="dot" style={{ background: dotColor }} />
+                    {isWorking && (
+                      <span className="dot is-breathing" style={{ background: st.color }} />
+                    )}
                     <span className="topic-row-title">{t.title}</span>
                     {t.pinned && <Pin size={11} className="topic-row-pin" aria-label="已置顶" />}
                     {unread && (
