@@ -79,13 +79,20 @@ func (d *OpenAICompatDecider) Decide(ctx context.Context, cfg store.DecisionAPIC
 		projNames = append(projNames, p.Name)
 	}
 
-	// Include last 8 messages for fast, bounded routing context.
+	// Include last 8 public messages for fast, bounded routing context (skip internal peer DMs).
+	var pubHistory []store.Message
+	for _, m := range in.History {
+		if m.Channel == store.ChannelDM {
+			continue
+		}
+		pubHistory = append(pubHistory, m)
+	}
 	start := 0
-	if len(in.History) > 8 {
-		start = len(in.History) - 8
+	if len(pubHistory) > 8 {
+		start = len(pubHistory) - 8
 	}
 	var conv strings.Builder
-	for _, m := range in.History[start:] {
+	for _, m := range pubHistory[start:] {
 		who := "人类"
 		if m.SenderType == store.SenderAgent {
 			who = "Agent:" + m.AgentID

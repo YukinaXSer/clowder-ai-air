@@ -62,6 +62,8 @@ export function Composer({
     setMentionIdx(0);
   }, [mentionQuery]);
 
+  const activeKey = activeAgents.join(",");
+
   useEffect(() => {
     const timer = window.setTimeout(() => {
       api
@@ -70,7 +72,7 @@ export function Composer({
         .catch(() => setRouting(null));
     }, 150);
     return () => window.clearTimeout(timer);
-  }, [topicId, draft]);
+  }, [topicId, draft, activeKey]);
 
   const applyMention = (handle: string) => {
     onDraftChange(draft.replace(/(^|\s)@[^\s@]*$/, `$1@${handle} `));
@@ -90,6 +92,8 @@ export function Composer({
   };
 
   const agentMap = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
+  const steeredIds = routing?.steeredAgentIds ?? [];
+  const willSteer = steeredIds.length > 0;
 
   return (
     <div className="composer-wrap">
@@ -135,7 +139,11 @@ export function Composer({
           className="composer-textarea"
           value={draft}
           rows={2}
-          placeholder="直接说话，或用 @ 呼叫成员（Enter 发送，Shift+Enter 换行）…"
+          placeholder={
+            activeAgents.length > 0
+              ? "成员干活中，直接输入即可实时插话纠偏（或 @某人 指定对象）…"
+              : "直接说话，或用 @ 呼叫成员（Enter 发送，Shift+Enter 换行）…"
+          }
           onChange={(e) => onDraftChange(e.target.value)}
           onKeyDown={(e) => {
             if (mentionCandidates.length > 0) {
@@ -177,12 +185,14 @@ export function Composer({
                 @{a.name}
               </button>
             ))}
-            <span style={{ marginLeft: 4 }}>
-              {routing?.layer === "layer2_decision_api"
-                ? "· Decision API 自动路由"
-                : routing && routing.targetAgentIds.length > 0
-                  ? `· 将发给 ${routing.targetAgentIds.map((id) => agentMap.get(id)?.displayName ?? id).join("、")}`
-                  : ""}
+            <span style={{ marginLeft: 4, color: willSteer ? "var(--blue)" : undefined }}>
+              {willSteer
+                ? `· 将实时插话给 ${steeredIds.map((id) => agentMap.get(id)?.displayName ?? id).join("、")}`
+                : routing?.layer === "layer2_decision_api"
+                  ? "· Decision API 自动路由"
+                  : routing && routing.targetAgentIds.length > 0
+                    ? `· 将发给 ${routing.targetAgentIds.map((id) => agentMap.get(id)?.displayName ?? id).join("、")}`
+                    : ""}
             </span>
           </div>
 
@@ -200,7 +210,7 @@ export function Composer({
               onClick={() => void handleSubmit()}
             >
               <ArrowUp size={14} />
-              <span>发送</span>
+              <span>{willSteer ? "插话" : "发送"}</span>
             </button>
           </div>
         </div>

@@ -90,6 +90,7 @@ CREATE TABLE IF NOT EXISTS topics (
 	preferred_agent_ids_json TEXT NOT NULL DEFAULT '[]',
 	pinned INTEGER NOT NULL DEFAULT 0,
 	auto_hops_used INTEGER NOT NULL DEFAULT 0,
+	dm_count_used INTEGER NOT NULL DEFAULT 0,
 	created_at TEXT NOT NULL,
 	updated_at TEXT NOT NULL
 );
@@ -105,9 +106,11 @@ CREATE TABLE IF NOT EXISTS messages (
 	id TEXT PRIMARY KEY,
 	topic_id TEXT NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
 	seq INTEGER NOT NULL,
+	channel TEXT NOT NULL DEFAULT 'public',
 	sender_type TEXT NOT NULL,
 	sender_name TEXT NOT NULL DEFAULT '',
 	agent_id TEXT NOT NULL DEFAULT '',
+	recipient_agent_id TEXT NOT NULL DEFAULT '',
 	content TEXT NOT NULL DEFAULT '',
 	thinking TEXT NOT NULL DEFAULT '',
 	tool_events_json TEXT NOT NULL DEFAULT '[]',
@@ -167,7 +170,10 @@ CREATE TABLE IF NOT EXISTS settings (
 	}
 	// Idempotent column migrations for existing v2 SQLite files.
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN lead_agent_id TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN dm_count_used INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE agents ADD COLUMN avatar TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.ExecContext(ctx, `ALTER TABLE messages ADD COLUMN channel TEXT NOT NULL DEFAULT 'public'`)
+	_, _ = s.db.ExecContext(ctx, `ALTER TABLE messages ADD COLUMN recipient_agent_id TEXT NOT NULL DEFAULT ''`)
 	return nil
 }
 
@@ -234,6 +240,34 @@ func (s *Store) SeedAgentsForAdapters(ctx context.Context, installedAdapters []s
 			Available:    true,
 		},
 		{
+			ID:           "devin",
+			Name:         "devin",
+			DisplayName:  "Devin",
+			Avatar:       "",
+			Color:        "#21C19A",
+			Adapter:      "devin",
+			Model:        "",
+			Role:         "",
+			Persona:      "",
+			Restrictions: []string{},
+			Aliases:      []string{"devin"},
+			Available:    true,
+		},
+		{
+			ID:           "agy",
+			Name:         "agy",
+			DisplayName:  "AGY",
+			Avatar:       "",
+			Color:        "#3186FF",
+			Adapter:      "agy",
+			Model:        "",
+			Role:         "",
+			Persona:      "",
+			Restrictions: []string{},
+			Aliases:      []string{"agy", "antigravity"},
+			Available:    true,
+		},
+		{
 			ID:           "gemini",
 			Name:         "gemini",
 			DisplayName:  "Gemini",
@@ -245,6 +279,20 @@ func (s *Store) SeedAgentsForAdapters(ctx context.Context, installedAdapters []s
 			Persona:      "",
 			Restrictions: []string{},
 			Aliases:      []string{"gemini"},
+			Available:    true,
+		},
+		{
+			ID:           "deepseek",
+			Name:         "deepseek",
+			DisplayName:  "DeepSeek",
+			Avatar:       "",
+			Color:        "#4D6BFE",
+			Adapter:      "deepseek",
+			Model:        "",
+			Role:         "",
+			Persona:      "",
+			Restrictions: []string{},
+			Aliases:      []string{"deepseek", "ds"},
 			Available:    true,
 		},
 	}
@@ -263,7 +311,12 @@ func (s *Store) SeedAgentsForAdapters(ctx context.Context, installedAdapters []s
 		}
 	}
 	if len(toSeed) == 0 {
-		toSeed = catalog
+		// Fallback starter set when no local CLI is detected (e.g. unit tests / CI).
+		for _, a := range catalog {
+			if a.ID == "claude" || a.ID == "codex" || a.ID == "gemini" {
+				toSeed = append(toSeed, a)
+			}
+		}
 	}
 
 	for _, a := range toSeed {
@@ -463,7 +516,7 @@ func (s *Store) DeleteProject(ctx context.Context, id string) error {
 
 func (s *Store) ListTopics(ctx context.Context) ([]Topic, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, title, status, status_note, lead_agent_id, preferred_agent_ids_json, pinned, auto_hops_used, created_at, updated_at
+		SELECT id, title, status, status_note, lead_agent_id, preferred_agent_ids_json, pinned, auto_hops_used, dm_count_used, created_at, updated_at
 		FROM topics ORDER BY pinned DESC, updated_at DESC`)
 	if err != nil {
 		return nil, err
@@ -494,7 +547,7 @@ func (s *Store) ListTopics(ctx context.Context) ([]Topic, error) {
 
 func (s *Store) GetTopic(ctx context.Context, id string) (Topic, error) {
 	row := s.db.QueryRowContext(ctx, `
-		SELECT id, title, status, status_note, lead_agent_id, preferred_agent_ids_json, pinned, auto_hops_used, created_at, updated_at
+		SELECT id, title, status, status_note, lead_agent_id, preferred_agent_ids_json, pinned, auto_hops_used, dm_count_used, created_at, updated_at
 		FROM topics WHERE id = ?`, id)
 	t, err := scanTopic(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -560,10 +613,10 @@ func (s *Store) CreateTopic(ctx context.Context, t Topic, projectIDs []string) (
 
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO topics (
-			id, title, status, status_note, lead_agent_id, preferred_agent_ids_json, pinned, auto_hops_used, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			id, title, status, status_note, lead_agent_id, preferred_agent_ids_json, pinned, auto_hops_used, dm_count_used, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		t.ID, t.Title, string(t.Status), t.StatusNote, t.LeadAgentID, marshalJSON(t.PreferredAgentIDs, "[]"),
-		boolToInt(t.Pinned), t.AutoHopsUsed, now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano),
+		boolToInt(t.Pinned), t.AutoHopsUsed, t.DMCountUsed, now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano),
 	)
 	if err != nil {
 		return Topic{}, err
@@ -604,10 +657,10 @@ func (s *Store) UpdateTopic(ctx context.Context, t Topic) (Topic, error) {
 	_, err = s.db.ExecContext(ctx, `
 		UPDATE topics SET
 			title = ?, status = ?, status_note = ?, lead_agent_id = ?, preferred_agent_ids_json = ?,
-			pinned = ?, auto_hops_used = ?, updated_at = ?
+			pinned = ?, auto_hops_used = ?, dm_count_used = ?, updated_at = ?
 		WHERE id = ?`,
 		t.Title, string(t.Status), t.StatusNote, t.LeadAgentID, marshalJSON(t.PreferredAgentIDs, "[]"),
-		boolToInt(t.Pinned), t.AutoHopsUsed, t.UpdatedAt.Format(time.RFC3339Nano), t.ID,
+		boolToInt(t.Pinned), t.AutoHopsUsed, t.DMCountUsed, t.UpdatedAt.Format(time.RFC3339Nano), t.ID,
 	)
 	if err != nil {
 		return Topic{}, err
@@ -671,6 +724,9 @@ func (s *Store) CreateMessage(ctx context.Context, m Message) (Message, error) {
 	if m.Status == "" {
 		m.Status = StatusComplete
 	}
+	if m.Channel == "" {
+		m.Channel = ChannelPublic
+	}
 	if m.ToolEvents == nil {
 		m.ToolEvents = []ToolEvent{}
 	}
@@ -701,11 +757,11 @@ func (s *Store) CreateMessage(ctx context.Context, m Message) (Message, error) {
 
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO messages (
-			id, topic_id, seq, sender_type, sender_name, agent_id, content, thinking,
+			id, topic_id, seq, channel, sender_type, sender_name, agent_id, recipient_agent_id, content, thinking,
 			tool_events_json, action_json, decision_json, routing_note, status,
 			trigger_message_id, hop_depth, usage_json, error_text, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		m.ID, m.TopicID, m.Seq, string(m.SenderType), m.SenderName, m.AgentID, m.Content, m.Thinking,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		m.ID, m.TopicID, m.Seq, string(m.Channel), string(m.SenderType), m.SenderName, m.AgentID, m.RecipientAgentID, m.Content, m.Thinking,
 		marshalJSON(m.ToolEvents, "[]"), actionJSON, decisionJSON, m.RoutingNote, string(m.Status),
 		m.TriggerMessageID, m.HopDepth, usageJSON, m.ErrorText, now.Format(time.RFC3339Nano),
 	)
@@ -725,7 +781,7 @@ func (s *Store) CreateMessage(ctx context.Context, m Message) (Message, error) {
 
 func (s *Store) GetMessage(ctx context.Context, id string) (Message, error) {
 	row := s.db.QueryRowContext(ctx, `
-		SELECT id, topic_id, seq, sender_type, sender_name, agent_id, content, thinking,
+		SELECT id, topic_id, seq, channel, sender_type, sender_name, agent_id, recipient_agent_id, content, thinking,
 		       tool_events_json, action_json, decision_json, routing_note, status,
 		       trigger_message_id, hop_depth, usage_json, error_text, created_at
 		FROM messages WHERE id = ?`, id)
@@ -763,7 +819,7 @@ func (s *Store) UpdateMessage(ctx context.Context, m Message) error {
 
 func (s *Store) ListMessages(ctx context.Context, topicID string, afterSeq int64) ([]Message, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, topic_id, seq, sender_type, sender_name, agent_id, content, thinking,
+		SELECT id, topic_id, seq, channel, sender_type, sender_name, agent_id, recipient_agent_id, content, thinking,
 		       tool_events_json, action_json, decision_json, routing_note, status,
 		       trigger_message_id, hop_depth, usage_json, error_text, created_at
 		FROM messages
@@ -1110,7 +1166,7 @@ func scanTopic(r scanner) (Topic, error) {
 	var t Topic
 	var statusRaw, prefRaw, createdRaw, updatedRaw string
 	var pinned int
-	err := r.Scan(&t.ID, &t.Title, &statusRaw, &t.StatusNote, &t.LeadAgentID, &prefRaw, &pinned, &t.AutoHopsUsed, &createdRaw, &updatedRaw)
+	err := r.Scan(&t.ID, &t.Title, &statusRaw, &t.StatusNote, &t.LeadAgentID, &prefRaw, &pinned, &t.AutoHopsUsed, &t.DMCountUsed, &createdRaw, &updatedRaw)
 	if err != nil {
 		return Topic{}, err
 	}
@@ -1126,14 +1182,19 @@ func scanTopic(r scanner) (Topic, error) {
 
 func scanMessage(r scanner) (Message, error) {
 	var m Message
-	var senderRaw, statusRaw, toolsRaw, actionRaw, decisionRaw, usageRaw, createdRaw string
+	var channelRaw, senderRaw, statusRaw, toolsRaw, actionRaw, decisionRaw, usageRaw, createdRaw string
 	err := r.Scan(
-		&m.ID, &m.TopicID, &m.Seq, &senderRaw, &m.SenderName, &m.AgentID, &m.Content, &m.Thinking,
+		&m.ID, &m.TopicID, &m.Seq, &channelRaw, &senderRaw, &m.SenderName, &m.AgentID, &m.RecipientAgentID, &m.Content, &m.Thinking,
 		&toolsRaw, &actionRaw, &decisionRaw, &m.RoutingNote, &statusRaw,
 		&m.TriggerMessageID, &m.HopDepth, &usageRaw, &m.ErrorText, &createdRaw,
 	)
 	if err != nil {
 		return Message{}, err
+	}
+	if channelRaw == "" {
+		m.Channel = ChannelPublic
+	} else {
+		m.Channel = MessageChannel(channelRaw)
 	}
 	m.SenderType = SenderType(senderRaw)
 	m.Status = MessageStatus(statusRaw)

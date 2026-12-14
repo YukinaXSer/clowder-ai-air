@@ -16,7 +16,7 @@
 ## 2. 界面布局（已定稿：布局 A · 三栏左聊右看）
 
 - **左栏（暖灰底 `#f4f4f1`）**：顶置跨项目 `待我回复` 红点筛选 + 按项目/跨项目分组的话题列表（每行显示状态点与一句人话状态）+ 底部在线成员标签。
-- **中栏（白纸主岛 `#ffffff`）**：46px 顶栏（标题 + 多项目标签与 `+ 项目` 挂载 + 可选 `主猫` 切换胶囊 + 状态胶囊 + 现场开关）+ 安静对话流（工具步骤折叠成一行、支持结构化拍板卡与透明路由说明）+ 底部输入框（快速 `@` 点名）。
+- **中栏（白纸主岛 `#ffffff`）**：46px 顶栏（标题 + 多项目标签与 `+ 项目` 挂载 + 可选 `主猫` 切换胶囊 + 状态胶囊 + 现场开关）+ 安静对话流（工具步骤与同伴私聊原地折叠成一行、支持结构化拍板卡与透明路由说明）+ 底部输入框（快速 `@` 点名、成员干活中自动切换为实时插话）。
 - **可选「主猫」上下文注入（ADR 005）**：不在界面新增硬编撮合按钮或固定阶段状态机；人类设置主猫后，系统自动将角色与协作规则注入所有成员的 L0 上下文及 Decision API 输入，使团队在方案设计、多猫协同等场景下自然收敛为唯一方案并保留同伴异议权。
 - **右栏（可折叠「当前现场」）**：`改动`（跨项目文件 diff，支持一键引用到输入框）/ `清单`（共享勾选进度）/ `预览`（界面或产物对照）。
 - **视觉基线**：浅色纸面默认、无卡片粗描边、无左侧高亮竖条、无斑马纹、Noto Sans SC Variable。
@@ -34,7 +34,11 @@
    - 未命中 Layer 1 时，调用可插拔 `Decider.Decide(ctx, input)`（兼容专用 Decision API / OpenAI-compatible 快速结构化输出端点，支持配置 `Base URL / API Key / Model`）；
    - 输入最近聊天记录、关联项目与成员职责画像，输出 `{ action: "wake"|"ask_human"|"stop", targets, mode, confidence, reason }`；
    - **Fail-Closed 置信度闸门**：仅当 `confidence >= 阈值` 时拉起目标 Agent 并在流中记录透明路由原因；低置信度或未配置时安静落为 `等你回复`。
-3. **全局统一保险丝**：
+3. **运行中实时插话（`Steer`）与同伴私聊（`dm` 通道）**：
+   - `internal/runtime` 的 `RunHandle` 暴露 `Steer(ctx, text)`：Claude 通过双向 `stream-json`、Codex 通过 `codex app-server --stdio`（`turn/steer`）原生支持运行中途注入消息，不支持的适配器自动降级为轮末排队；
+   - 人类在成员干活中途发消息优先走 `Steer` 实时纠偏；
+   - 并行成员可通过内置 `clowder peer send <to> "<msg>"` 在同表 `dm` 通道私聊对齐细节（忙时实时 `Steer`、闲时静默 `dm` 回合、前端主对话流原地折叠成一行），单轮设 8 条私聊保险丝防烧 token。
+4. **全局统一保险丝**：
    - 每次人类发言重置 **自动接力预算（默认 6 步）**，归零自动停下请人确认是否继续；
    - 任意 Agent 进程崩溃或超时立刻释放槽位，话题标 `出错了` 冒泡进入「待我回复」；
    - 同 `(topic_id, agent_id)` 槽位串行排队，不同 Agent 并行执行。
@@ -53,11 +57,11 @@ internal/
 web/                         # React 19 + Vite + TypeScript + 原生语义 CSS Token
 ```
 
-SQLite 核心表：`agents`、`topics`（及 `topic_projects` M:N 关联）、`messages`（单调 `seq` + 折叠步骤 + 拍板卡 + 路由追踪）、`agent_sessions`（`cli_session_id` + 跨猫增量上下文水位线 `last_seen_seq`）、`memories`（`global` / `agent:<id>` / `topic:<id>`）。
+SQLite 核心表：`agents`、`topics`（及 `topic_projects` M:N 关联）、`messages`（单调 `seq` + `channel`（`public`/`dm`）+ `recipient_agent_id` + 折叠步骤 + 拍板卡 + 路由追踪）、`agent_sessions`（`cli_session_id` + 跨猫增量上下文水位线 `last_seen_seq`）、`memories`（`global` / `agent:<id>` / `topic:<id>`）。
 
 ---
 
 ## 5. 推进与协作真源
 
 - 事项推进唯一真源：小黑笔记项目 **Clowder AI（猫咖 v2）** → `工作台`（首个主线条目 `001`）。
-- 架构决策与红线：仓库 [AGENTS.md](AGENTS.md)（ADR 001–004）。
+- 架构决策与红线：仓库 [AGENTS.md](AGENTS.md)（ADR 001–006）。

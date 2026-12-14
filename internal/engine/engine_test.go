@@ -239,13 +239,243 @@ func TestLeadAgentContextPromptInjection(t *testing.T) {
 	}
 	topic := store.Topic{Title: "方案设计", LeadAgentID: "claude"}
 
-	leadPrompt := BuildSystemPrompt(agents[0], topic, agents, nil)
+	leadPrompt := BuildSystemPrompt(agents[0], topic, agents, nil, true)
 	if !strings.Contains(leadPrompt, "主责（综合执笔人）") || !strings.Contains(leadPrompt, "唯一一份清晰方案") {
 		t.Fatalf("expected lead synthesis rules in lead prompt, got:\n%s", leadPrompt)
 	}
+	if !strings.Contains(leadPrompt, "peer send") {
+		t.Fatalf("expected peer DM hint when peerEnabled=true, got:\n%s", leadPrompt)
+	}
 
-	peerPrompt := BuildSystemPrompt(agents[1], topic, agents, nil)
+	peerPrompt := BuildSystemPrompt(agents[1], topic, agents, nil, false)
 	if !strings.Contains(peerPrompt, "主责**是 **林深（`claude`）") || !strings.Contains(peerPrompt, "提出明确异议") {
 		t.Fatalf("expected peer collaboration & objection rules in peer prompt, got:\n%s", peerPrompt)
+	}
+	if strings.Contains(peerPrompt, "peer send") {
+		t.Fatalf("unexpected peer DM hint when peerEnabled=false")
+	}
+}
+
+func setupSteerTestEngine(t *testing.T, steerHandler func(ctx context.Context, req runtime.RunRequest, steerCh <-chan string, emit func(runtime.Event))) (*Engine, *store.Store) {
+	t.Helper()
+	st, err := store.Open(filepath.Join(t.TempDir(), "steer.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	ctx := context.Background()
+	for _, a := range []store.Agent{
+		{ID: "claude", Name: "claude", DisplayName: "Claude", Adapter: "mock", Aliases: []string{"claude"}, Available: true},
+		{ID: "codex", Name: "codex", DisplayName: "Codex", Adapter: "mock", Aliases: []string{"codex"}, Available: true},
+		{ID: "gemini", Name: "gemini", DisplayName: "Gemini", Adapter: "static_mock", Aliases: []string{"gemini"}, Available: true},
+	} {
+		if _, err := st.CreateAgent(ctx, a); err != nil {
+			t.Fatalf("create agent: %v", err)
+		}
+	}
+
+	steerMock := runtime.NewMockRunner()
+	steerMock.SteerHandler = steerHandler
+
+	staticMock := runtime.NewMockRunner()
+	staticMock.Handler = func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
+		time.Sleep(40 * time.Millisecond)
+		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "static-reply:" + req.AgentID})
+	}
+
+	reg := runtime.NewDefaultRegistry()
+	reg.Register("mock", steerMock)
+	reg.Register("static_mock", staticMock)
+
+	eng := New(st, reg, nil)
+	eng.SetPeerEnv("http://127.0.0.1:3030", "/usr/local/bin/clowder")
+	return eng, st
+}
+
+func TestParallelPeerLiveSteerDMAndHumanMidTurnSteer(t *testing.T) {
+	claudeReady := make(chan struct{})
+	codexReady := make(chan struct{})
+	var engRef *Engine
+	var topicID string
+
+	eng, st := setupSteerTestEngine(t, func(ctx context.Context, req runtime.RunRequest, steerCh <-chan string, emit func(runtime.Event)) {
+		emit(runtime.Event{Kind: runtime.EventSessionInit, SessionID: "s-" + req.AgentID})
+		if req.AgentID == "claude" {
+			close(claudeReady)
+			<-codexReady
+			// Claude sends a live DM to Codex while both are running.
+			res, err := engRef.SendPeerDM(ctx, PeerDMInput{
+				TopicID:     topicID,
+				FromAgentID: "claude",
+				ToAgentID:   "codex",
+				Content:     "接口字段用 user_id 还是 uid？",
+			})
+			if err != nil || res.Delivered != "steered" {
+				emit(runtime.Event{Kind: runtime.EventError, Err: "dm to codex failed: " + res.Delivered})
+				return
+			}
+			// Wait for Codex's steered reply DM + human mid-turn steer.
+			var gotDM, gotHuman string
+			deadline := time.After(3 * time.Second)
+			for gotDM == "" || gotHuman == "" {
+				select {
+				case s := <-steerCh:
+					if strings.Contains(s, "同伴私聊") {
+						gotDM = s
+					}
+					if strings.Contains(s, "人类中途补充") {
+						gotHuman = s
+					}
+				case <-deadline:
+					emit(runtime.Event{Kind: runtime.EventError, Err: "claude timed out waiting for steers"})
+					return
+				}
+			}
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "对齐完成：" + gotDM + " / " + gotHuman})
+			return
+		}
+
+		if req.AgentID == "codex" {
+			close(codexReady)
+			select {
+			case s := <-steerCh:
+				if !strings.Contains(s, "user_id") {
+					emit(runtime.Event{Kind: runtime.EventError, Err: "unexpected steer: " + s})
+					return
+				}
+				res, err := engRef.SendPeerDM(ctx, PeerDMInput{
+					TopicID:     topicID,
+					FromAgentID: "codex",
+					ToAgentID:   "claude",
+					Content:     "统一用 user_id",
+				})
+				if err != nil || res.Delivered != "steered" {
+					emit(runtime.Event{Kind: runtime.EventError, Err: "dm back failed"})
+					return
+				}
+				emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "后端已按 user_id 落盘"})
+			case <-time.After(3 * time.Second):
+				emit(runtime.Event{Kind: runtime.EventError, Err: "codex timed out waiting for peer DM"})
+			}
+		}
+	})
+	engRef = eng
+
+	ctx := context.Background()
+	tp, _ := st.CreateTopic(ctx, store.Topic{Title: "前后端并行联调"}, nil)
+	topicID = tp.ID
+
+	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@claude @codex 并行开发用户模块"}); err != nil {
+		t.Fatalf("post parallel: %v", err)
+	}
+	<-claudeReady
+	<-codexReady
+
+	// Human sends mid-turn steer directly to @claude without waiting for turn end.
+	steerRes, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, SenderName: "政东", Content: "@claude 记得兼容旧字段"})
+	if err != nil {
+		t.Fatalf("human steer post: %v", err)
+	}
+	if len(steerRes.Routing.SteeredAgentIDs) != 1 || steerRes.Routing.SteeredAgentIDs[0] != "claude" {
+		t.Fatalf("expected human message to steer claude, got routing: %+v", steerRes.Routing)
+	}
+
+	eng.Wait()
+
+	msgs, _ := st.ListMessages(ctx, tp.ID, 0)
+	var dmCount, publicAgentCount int
+	var claudeReply string
+	for _, m := range msgs {
+		if m.Channel == store.ChannelDM {
+			dmCount++
+		} else if m.SenderType == store.SenderAgent {
+			publicAgentCount++
+			if m.AgentID == "claude" {
+				claudeReply = m.Content
+			}
+		}
+	}
+	if dmCount != 2 {
+		t.Fatalf("expected 2 DM messages in dm channel, got %d (msgs=%+v)", dmCount, msgs)
+	}
+	if publicAgentCount != 2 {
+		t.Fatalf("expected 2 public agent replies (zero duplicate turns), got %d", publicAgentCount)
+	}
+	if !strings.Contains(claudeReply, "统一用 user_id") || !strings.Contains(claudeReply, "兼容旧字段") {
+		t.Fatalf("expected claude reply to reflect both peer DM and human steer, got: %q", claudeReply)
+	}
+}
+
+func TestPeerDMFallbackQueueQuotaAndPrivacy(t *testing.T) {
+	eng, st := setupSteerTestEngine(t, func(ctx context.Context, req runtime.RunRequest, steerCh <-chan string, emit func(runtime.Event)) {
+		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "ok:" + req.AgentID})
+	})
+
+	ctx := context.Background()
+	tp, _ := st.CreateTopic(ctx, store.Topic{Title: "降级与配额"}, nil)
+
+	// 1. Start non-steerable agent (gemini), then send DM while busy -> should degrade to "queued".
+	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@gemini 先跑一个耗时任务"}); err != nil {
+		t.Fatalf("start gemini: %v", err)
+	}
+	// Wait briefly for gemini slot to become active.
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for len(eng.ActiveAgents(tp.ID)) == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	dmRes, err := eng.SendPeerDM(ctx, PeerDMInput{
+		TopicID:     tp.ID,
+		FromAgentID: "claude",
+		ToAgentID:   "gemini",
+		Content:     "按钮圆角多少？",
+	})
+	if err != nil {
+		t.Fatalf("dm to busy non-steerable agent failed: %v", err)
+	}
+	if dmRes.Delivered != "queued" && dmRes.Delivered != "woken" {
+		t.Fatalf("expected queued/woken fallback for non-steerable adapter, got %q", dmRes.Delivered)
+	}
+	eng.Wait()
+
+	// Verify gemini's DM reply stayed in ChannelDM, never polluting public timeline.
+	msgs, _ := st.ListMessages(ctx, tp.ID, 0)
+	var dmMsgs []store.Message
+	for _, m := range msgs {
+		if m.Channel == store.ChannelDM {
+			dmMsgs = append(dmMsgs, m)
+		}
+	}
+	if len(dmMsgs) < 2 {
+		t.Fatalf("expected DM request + quiet DM reply in dm channel, got %d", len(dmMsgs))
+	}
+
+	// 2. Verify privacy: codex (uninvolved third agent) must NOT see claude<->gemini DMs in its turn prompt.
+	unseen, _ := st.ListMessages(ctx, tp.ID, 0)
+	codexPrompt := BuildTurnPrompt(
+		store.Agent{ID: "codex", DisplayName: "Codex"},
+		map[string]string{"claude": "Claude", "gemini": "Gemini", "codex": "Codex"},
+		unseen,
+		store.Message{SenderType: store.SenderUser, Content: "查下状态"},
+		nil, false, "",
+	)
+	if strings.Contains(codexPrompt, "按钮圆角多少") {
+		t.Fatalf("third-party agent leaked peer DM content:\n%s", codexPrompt)
+	}
+
+	// 3. Verify DM quota fuse.
+	for i := 1; i < MaxDMsPerTurn; i++ {
+		if _, err := eng.SendPeerDM(ctx, PeerDMInput{
+			TopicID: tp.ID, FromAgentID: "claude", ToAgentID: "codex", Content: "ping",
+		}); err != nil {
+			t.Fatalf("unexpected error before quota at %d: %v", i, err)
+		}
+		eng.Wait()
+	}
+	if _, err := eng.SendPeerDM(ctx, PeerDMInput{
+		TopicID: tp.ID, FromAgentID: "claude", ToAgentID: "codex", Content: "overflow",
+	}); err == nil || !strings.Contains(err.Error(), "peer DM limit") {
+		t.Fatalf("expected DM quota error after %d DMs, got: %v", MaxDMsPerTurn, err)
 	}
 }

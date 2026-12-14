@@ -14,8 +14,8 @@ const (
 )
 
 // BuildSystemPrompt composes the agent's L0 identity, attached projects, teammate roster,
-// explicit Layer 1 action contract (ADR 003), and persistent memories.
-func BuildSystemPrompt(self store.Agent, topic store.Topic, allAgents []store.Agent, memories []store.Memory) string {
+// explicit Layer 1 action contract (ADR 003), optional peer DM tool hint, and persistent memories.
+func BuildSystemPrompt(self store.Agent, topic store.Topic, allAgents []store.Agent, memories []store.Memory, peerEnabled bool) string {
 	var b strings.Builder
 
 	fmt.Fprintf(&b, "# 你的身份\n")
@@ -102,6 +102,13 @@ func BuildSystemPrompt(self store.Agent, topic store.Topic, allAgents []store.Ag
 	fmt.Fprintf(&b, "  - 请人类拍板：`{\"action\":\"ask_human\",\"question\":\"刷新窗口设几天？\",\"options\":[\"7 天 + 自动续签\",\"30 天免打扰\"]}`\n")
 	fmt.Fprintf(&b, "  - 直接收口（默认，可不写块）：`{\"action\":\"done\"}`\n")
 
+	if peerEnabled && len(teammates) > 0 {
+		fmt.Fprintf(&b, "\n# 同伴实时私聊（不刷屏主对话）\n")
+		fmt.Fprintf(&b, "- 需要与并行干活的同伴对齐细节（接口字段、分工边界、核对改动）且不想污染主对话时，直接运行 shell 命令：\n")
+		fmt.Fprintf(&b, "  `\"$CLOWDER_BIN\" peer send <同伴ID> \"简短清晰的问题或结论\"`\n")
+		fmt.Fprintf(&b, "- 若对方正在运行，消息会实时注入其当前执行；干活中途若收到 `[同伴私聊]`，也可用同一命令直接回复。面向人类的最终结论仍写在正常回复里。\n")
+	}
+
 	var l0Mems []store.Memory
 	agentScope := "agent:" + self.ID
 	for _, m := range memories {
@@ -145,7 +152,10 @@ func BuildTurnPrompt(
 		if m.ID == trigger.ID {
 			continue
 		}
-		if m.SenderType == store.SenderAgent && m.AgentID == self.ID {
+		if m.Channel == store.ChannelDM && m.AgentID != self.ID && m.RecipientAgentID != self.ID {
+			continue
+		}
+		if m.Channel != store.ChannelDM && m.SenderType == store.SenderAgent && m.AgentID == self.ID {
 			continue
 		}
 		if strings.TrimSpace(m.Content) == "" {
@@ -160,7 +170,17 @@ func BuildTurnPrompt(
 		for i := len(filtered) - 1; i >= 0; i-- {
 			m := filtered[i]
 			who := "用户"
-			if m.SenderName != "" && m.SenderType == store.SenderUser {
+			if m.Channel == store.ChannelDM {
+				fromName := m.AgentID
+				if n, ok := agentNames[m.AgentID]; ok {
+					fromName = n
+				}
+				toName := m.RecipientAgentID
+				if n, ok := agentNames[m.RecipientAgentID]; ok {
+					toName = n
+				}
+				who = fmt.Sprintf("私聊 %s→%s", fromName, toName)
+			} else if m.SenderName != "" && m.SenderType == store.SenderUser {
 				who = m.SenderName
 			} else if m.SenderType == store.SenderAgent {
 				if n, ok := agentNames[m.AgentID]; ok {
@@ -192,7 +212,13 @@ func BuildTurnPrompt(
 	}
 
 	sender := "用户"
-	if trigger.SenderName != "" && trigger.SenderType == store.SenderUser {
+	if trigger.Channel == store.ChannelDM && trigger.SenderType == store.SenderAgent {
+		if n, ok := agentNames[trigger.AgentID]; ok {
+			sender = n + "（私聊）"
+		} else {
+			sender = trigger.AgentID + "（私聊）"
+		}
+	} else if trigger.SenderName != "" && trigger.SenderType == store.SenderUser {
 		sender = trigger.SenderName
 	} else if trigger.SenderType == store.SenderAgent {
 		if n, ok := agentNames[trigger.AgentID]; ok {
@@ -202,6 +228,9 @@ func BuildTurnPrompt(
 		}
 	}
 	fmt.Fprintf(&b, "[%s]\n%s", sender, trigger.Content)
+	if trigger.Channel == store.ChannelDM {
+		fmt.Fprintf(&b, "\n\n[私聊回复说明] 这是同伴发来的私聊，你的回复仅记录在私聊折叠区，不会打扰主对话；请简明直接回应。")
+	}
 	return b.String()
 }
 

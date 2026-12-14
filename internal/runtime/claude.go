@@ -1,19 +1,81 @@
 package runtime
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"strings"
+	"sync"
 )
 
-// ClaudeRunner invokes `claude -p --output-format stream-json` with stdin prompt.
+// ClaudeRunner invokes `claude -p --input-format stream-json --output-format stream-json`
+// with a bidirectional stdin pipe so mid-turn Steer() messages are injected live.
 type ClaudeRunner struct {
 	Binary string // defaults to "claude"
 }
 
-func (r *ClaudeRunner) Run(ctx context.Context, req RunRequest) (<-chan Event, error) {
+type claudeRunHandle struct {
+	events <-chan Event
+
+	mu     sync.Mutex
+	stdin  io.WriteCloser
+	closed bool
+}
+
+func (h *claudeRunHandle) Events() <-chan Event {
+	return h.events
+}
+
+func (h *claudeRunHandle) Steer(ctx context.Context, text string) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	frame, err := marshalClaudeUserFrame(text)
+	if err != nil {
+		return err
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed || h.stdin == nil {
+		return ErrSteerClosed
+	}
+	if _, err := h.stdin.Write(frame); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (h *claudeRunHandle) closeStdin() {
+	h.mu.Lock()
+	if !h.closed {
+		h.closed = true
+		if h.stdin != nil {
+			_ = h.stdin.Close()
+		}
+	}
+	h.mu.Unlock()
+}
+
+func marshalClaudeUserFrame(text string) ([]byte, error) {
+	payload := map[string]any{
+		"type": "user",
+		"message": map[string]any{
+			"role":    "user",
+			"content": text,
+		},
+	}
+	b, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	return append(b, '\n'), nil
+}
+
+func (r *ClaudeRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) {
 	bin := r.Binary
 	if bin == "" {
 		bin = "claude"
@@ -21,6 +83,7 @@ func (r *ClaudeRunner) Run(ctx context.Context, req RunRequest) (<-chan Event, e
 
 	args := []string{
 		"-p",
+		"--input-format", "stream-json",
 		"--output-format", "stream-json",
 		"--include-partial-messages",
 		"--verbose",
@@ -49,14 +112,87 @@ func (r *ClaudeRunner) Run(ctx context.Context, req RunRequest) (<-chan Event, e
 		args = append(args, "--system-prompt-file", tmpPath)
 	}
 
-	env := sanitizeEnv(req.Cwd, []string{"CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"}, nil)
-	parser := &claudeStreamParser{streamedMsgIDs: map[string]bool{}}
-
-	return runStreamingCLI(ctx, bin, args, req.Cwd, env, req.Prompt, func() {
+	env := sanitizeEnv(req.Cwd, []string{"CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"}, req.Env)
+	proc, err := startManagedProcess(ctx, bin, args, req.Cwd, env, func() {
 		if tmpPath != "" {
 			_ = os.Remove(tmpPath)
 		}
-	}, parser.HandleLine)
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	initialFrame, err := marshalClaudeUserFrame(req.Prompt)
+	if err != nil {
+		_ = proc.stdin.Close()
+		_ = proc.waitAndFinish()
+		return nil, err
+	}
+
+	ch := make(chan Event, 64)
+	handle := &claudeRunHandle{
+		events: ch,
+		stdin:  proc.stdin,
+	}
+
+	// Send initial prompt frame while keeping stdin open for mid-turn Steer().
+	if _, err := proc.stdin.Write(initialFrame); err != nil {
+		handle.closeStdin()
+		_ = proc.waitAndFinish()
+		return nil, fmt.Errorf("write claude initial prompt: %w", err)
+	}
+
+	parser := &claudeStreamParser{streamedMsgIDs: map[string]bool{}}
+
+	go func() {
+		defer close(ch)
+		defer handle.closeStdin()
+
+		emit := func(ev Event) {
+			select {
+			case ch <- ev:
+			case <-ctx.Done():
+			}
+		}
+
+		scanner := bufio.NewScanner(proc.stdout)
+		scanner.Buffer(make([]byte, 64*1024), maxLineBytes)
+		var sawError bool
+		for scanner.Scan() {
+			line := bytes.TrimSpace(scanner.Bytes())
+			if len(line) == 0 {
+				continue
+			}
+			isResult := parser.HandleLine(line, func(ev Event) {
+				if ev.Kind == EventError {
+					sawError = true
+				}
+				emit(ev)
+			})
+			if isResult {
+				// Close stdin cleanly so Claude exits once the current turn finishes.
+				handle.closeStdin()
+			}
+		}
+
+		waitErr := proc.waitAndFinish()
+
+		if ctx.Err() != nil {
+			emit(Event{Kind: EventError, Err: "已取消执行"})
+			emit(Event{Kind: EventDone})
+			return
+		}
+		if waitErr != nil && !sawError {
+			msg := waitErr.Error()
+			if tail := proc.stderrTail.String(); tail != "" {
+				msg = fmt.Sprintf("%s: %s", msg, tail)
+			}
+			emit(Event{Kind: EventError, Err: msg})
+		}
+		emit(Event{Kind: EventDone})
+	}()
+
+	return handle, nil
 }
 
 type claudeStreamParser struct {
@@ -64,7 +200,13 @@ type claudeStreamParser struct {
 	streamedMsgIDs map[string]bool
 }
 
-func (p *claudeStreamParser) HandleLine(line []byte, emit func(Event)) {
+func parseClaudeLine(line []byte, emit func(Event)) {
+	p := &claudeStreamParser{streamedMsgIDs: map[string]bool{}}
+	p.HandleLine(line, emit)
+}
+
+// HandleLine parses one Claude NDJSON line and returns true if this line is a terminal "result" event.
+func (p *claudeStreamParser) HandleLine(line []byte, emit func(Event)) bool {
 	var env struct {
 		Type      string `json:"type"`
 		Subtype   string `json:"subtype"`
@@ -72,7 +214,7 @@ func (p *claudeStreamParser) HandleLine(line []byte, emit func(Event)) {
 		IsError   bool   `json:"is_error"`
 		Result    string `json:"result"`
 		Errors    []string `json:"errors"`
-		TotalCost float64  `json:"total_cost_usd"`
+		TotalCost float64 `json:"total_cost_usd"`
 		Usage     *struct {
 			InputTokens              int `json:"input_tokens"`
 			CacheReadInputTokens     int `json:"cache_read_input_tokens"`
@@ -103,7 +245,7 @@ func (p *claudeStreamParser) HandleLine(line []byte, emit func(Event)) {
 	}
 
 	if err := json.Unmarshal(line, &env); err != nil {
-		return
+		return false
 	}
 
 	switch env.Type {
@@ -113,7 +255,7 @@ func (p *claudeStreamParser) HandleLine(line []byte, emit func(Event)) {
 		}
 	case "stream_event":
 		if env.Event == nil {
-			return
+			return false
 		}
 		switch env.Event.Type {
 		case "message_start":
@@ -122,7 +264,7 @@ func (p *claudeStreamParser) HandleLine(line []byte, emit func(Event)) {
 			}
 		case "content_block_delta":
 			if env.Event.Delta == nil {
-				return
+				return false
 			}
 			switch env.Event.Delta.Type {
 			case "text_delta":
@@ -140,7 +282,7 @@ func (p *claudeStreamParser) HandleLine(line []byte, emit func(Event)) {
 		}
 	case "assistant":
 		if env.Message == nil {
-			return
+			return false
 		}
 		alreadyStreamed := env.Message.ID != "" && p.streamedMsgIDs[env.Message.ID]
 		for _, blk := range env.Message.Content {
@@ -177,5 +319,7 @@ func (p *claudeStreamParser) HandleLine(line []byte, emit func(Event)) {
 			}
 			emit(Event{Kind: EventError, Err: msg})
 		}
+		return true
 	}
+	return false
 }

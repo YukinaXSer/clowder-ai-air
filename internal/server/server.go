@@ -71,9 +71,10 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("PUT /api/v1/topics/{id}/projects", s.handleSetTopicProjects)
 	s.mux.HandleFunc("DELETE /api/v1/topics/{id}", s.handleDeleteTopic)
 
-	// Messages, decisions, routing preview, cancel, and SSE stream
+	// Messages, peer DMs, decisions, routing preview, cancel, and SSE stream
 	s.mux.HandleFunc("GET /api/v1/topics/{id}/messages", s.handleListMessages)
 	s.mux.HandleFunc("POST /api/v1/topics/{id}/messages", s.handlePostMessage)
+	s.mux.HandleFunc("POST /api/v1/topics/{id}/dm", s.handleSendPeerDM)
 	s.mux.HandleFunc("POST /api/v1/topics/{id}/decisions/{msgId}/resolve", s.handleResolveDecision)
 	s.mux.HandleFunc("POST /api/v1/topics/{id}/routing/preview", s.handlePreviewRouting)
 	s.mux.HandleFunc("POST /api/v1/topics/{id}/cancel", s.handleCancel)
@@ -475,6 +476,38 @@ func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if errors.Is(err, engine.ErrQueueFull) {
+		writeErr(w, http.StatusTooManyRequests, err)
+		return
+	}
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, res)
+}
+
+func (s *Server) handleSendPeerDM(w http.ResponseWriter, r *http.Request) {
+	topicID := r.PathValue("id")
+	var body struct {
+		FromAgentID string `json:"fromAgentId"`
+		ToAgentID   string `json:"toAgentId"`
+		Content     string `json:"content"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	res, err := s.engine.SendPeerDM(r.Context(), engine.PeerDMInput{
+		TopicID:     topicID,
+		FromAgentID: body.FromAgentID,
+		ToAgentID:   body.ToAgentID,
+		Content:     body.Content,
+	})
+	if errors.Is(err, store.ErrNotFound) {
+		writeErr(w, http.StatusNotFound, err)
+		return
+	}
+	if errors.Is(err, engine.ErrQueueFull) || errors.Is(err, engine.ErrDMQuotaReached) {
 		writeErr(w, http.StatusTooManyRequests, err)
 		return
 	}

@@ -116,3 +116,44 @@ func TestHTTPTopicSSEAndDecisionEndToEnd(t *testing.T) {
 		t.Fatalf("expected activeAgents to be JSON array, got %#v", raw["activeAgents"])
 	}
 }
+
+func TestHTTPPeerDMEndpoint(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "dm.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	ctx := context.Background()
+	_, _ = st.CreateAgent(ctx, store.Agent{ID: "claude", Name: "claude", DisplayName: "Claude", Adapter: "mock", Available: true})
+	_, _ = st.CreateAgent(ctx, store.Agent{ID: "codex", Name: "codex", DisplayName: "Codex", Adapter: "mock", Available: true})
+
+	reg := runtime.NewDefaultRegistry()
+	eng := engine.New(st, reg, nil)
+	srv := New(st, eng, reg)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	tp, _ := st.CreateTopic(ctx, store.Topic{Title: "DM HTTP"}, nil)
+	dmResp, err := http.Post(
+		ts.URL+"/api/v1/topics/"+tp.ID+"/dm",
+		"application/json",
+		strings.NewReader(`{"fromAgentId":"claude","toAgentId":"codex","content":"字段名用 user_id"}`),
+	)
+	if err != nil || dmResp.StatusCode != http.StatusCreated {
+		t.Fatalf("post dm failed: err=%v status=%v", err, dmResp.StatusCode)
+	}
+	var out engine.PeerDMResult
+	_ = json.NewDecoder(dmResp.Body).Decode(&out)
+	_ = dmResp.Body.Close()
+
+	if out.Delivered != "woken" || out.Message.Channel != store.ChannelDM || out.Message.RecipientAgentID != "codex" {
+		t.Fatalf("unexpected dm result: %+v", out)
+	}
+	eng.Wait()
+
+	msgs, _ := st.ListMessages(ctx, tp.ID, 0)
+	if len(msgs) < 2 || msgs[0].Channel != store.ChannelDM || msgs[1].Channel != store.ChannelDM {
+		t.Fatalf("expected DM + quiet DM reply in dm channel, got %+v", msgs)
+	}
+}

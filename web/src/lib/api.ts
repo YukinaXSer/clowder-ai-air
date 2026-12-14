@@ -76,9 +76,11 @@ export interface Message {
   id: string;
   topicId: string;
   seq: number;
+  channel?: "public" | "dm";
   senderType: "user" | "agent" | "system";
   senderName?: string;
   agentId?: string;
+  recipientAgentId?: string;
   content: string;
   thinking?: string;
   toolEvents?: ToolEvent[];
@@ -129,6 +131,7 @@ export interface Memory {
 
 export interface RoutingDecision {
   targetAgentIds: string[];
+  steeredAgentIds?: string[];
   mode: "execute" | "ideate";
   critique: boolean;
   explicit: boolean;

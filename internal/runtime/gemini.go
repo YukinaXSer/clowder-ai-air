@@ -12,7 +12,7 @@ type GeminiRunner struct {
 	Binary string // defaults to "gemini"
 }
 
-func (r *GeminiRunner) Run(ctx context.Context, req RunRequest) (<-chan Event, error) {
+func (r *GeminiRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) {
 	bin := r.Binary
 	if bin == "" {
 		bin = "gemini"
@@ -31,7 +31,7 @@ func (r *GeminiRunner) Run(ctx context.Context, req RunRequest) (<-chan Event, e
 		fullPrompt = "<system>\n" + req.SystemPrompt + "\n</system>\n\n" + req.Prompt
 	}
 
-	env := sanitizeEnv(req.Cwd, nil, nil)
+	env := sanitizeEnv(req.Cwd, nil, req.Env)
 	return runStreamingCLI(ctx, bin, args, req.Cwd, env, fullPrompt, nil, parseGeminiLine)
 }
 

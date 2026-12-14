@@ -22,6 +22,13 @@ const (
 	StatusInterrupted MessageStatus = "interrupted"
 )
 
+type MessageChannel string
+
+const (
+	ChannelPublic MessageChannel = "public"
+	ChannelDM     MessageChannel = "dm"
+)
+
 // TopicStatus exposes exactly the 4 human-readable statuses from ADR 002.
 type TopicStatus string
 
@@ -66,6 +73,7 @@ type Topic struct {
 	PreferredAgentIDs []string    `json:"preferredAgentIds"`
 	Pinned            bool        `json:"pinned"`
 	AutoHopsUsed      int         `json:"autoHopsUsed"`
+	DMCountUsed       int         `json:"dmCountUsed"`
 	CreatedAt         time.Time   `json:"createdAt"`
 	UpdatedAt         time.Time   `json:"updatedAt"`
 }
@@ -107,13 +115,15 @@ type DecisionCard struct {
 }
 
 type Message struct {
-	ID               string        `json:"id"`
-	TopicID          string        `json:"topicId"`
-	Seq              int64         `json:"seq"`
-	SenderType       SenderType    `json:"senderType"`
-	SenderName       string        `json:"senderName,omitempty"`
-	AgentID          string        `json:"agentId,omitempty"`
-	Content          string        `json:"content"`
+	ID               string         `json:"id"`
+	TopicID          string         `json:"topicId"`
+	Seq              int64          `json:"seq"`
+	Channel          MessageChannel `json:"channel,omitempty"`
+	SenderType       SenderType     `json:"senderType"`
+	SenderName       string         `json:"senderName,omitempty"`
+	AgentID          string         `json:"agentId,omitempty"`
+	RecipientAgentID string         `json:"recipientAgentId,omitempty"`
+	Content          string         `json:"content"`
 	Thinking         string        `json:"thinking,omitempty"`
 	ToolEvents       []ToolEvent   `json:"toolEvents,omitempty"`
 	Action           *ActionIntent `json:"action,omitempty"`

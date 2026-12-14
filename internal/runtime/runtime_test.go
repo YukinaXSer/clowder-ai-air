@@ -1,7 +1,11 @@
 package runtime
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"testing"
+	"time"
 )
 
 func TestClaudeStreamParser(t *testing.T) {
@@ -17,10 +21,16 @@ func TestClaudeStreamParser(t *testing.T) {
 		`{"type":"assistant","message":{"id":"msg-1","content":[{"type":"text","text":"Hello "},{"type":"tool_use","id":"tu-1","name":"Bash","input":{"cmd":"ls"}}]}}`,
 		`{"type":"result","subtype":"success","is_error":false,"total_cost_usd":0.01,"usage":{"input_tokens":10,"cache_read_input_tokens":5,"output_tokens":3}}`,
 	}
+	var sawResult bool
 	for _, l := range lines {
-		p.HandleLine([]byte(l), emit)
+		if p.HandleLine([]byte(l), emit) {
+			sawResult = true
+		}
 	}
 
+	if !sawResult {
+		t.Fatalf("expected result line to return true")
+	}
 	// Expect: SessionInit, ThinkingDelta, TextDelta (only once, not duplicated by assistant), ToolUse, Usage.
 	if len(events) != 5 {
 		t.Fatalf("expected 5 events, got %d: %+v", len(events), events)
@@ -42,26 +52,41 @@ func TestClaudeStreamParser(t *testing.T) {
 	}
 }
 
-func TestCodexStreamParser(t *testing.T) {
-	p := &codexStreamParser{}
+func TestCodexAppServerParser(t *testing.T) {
+	p := &codexAppServerParser{streamedItems: map[string]bool{}}
 	var events []Event
 	emit := func(e Event) { events = append(events, e) }
 
-	lines := []string{
-		`{"type":"thread.started","thread_id":"th-99"}`,
-		`{"type":"item.started","item":{"id":"c1","type":"command_execution","command":"go test ./..."}}`,
-		`{"type":"item.completed","item":{"id":"c1","type":"command_execution","aggregated_output":"ok","exit_code":0}}`,
-		`{"type":"item.completed","item":{"id":"m1","type":"agent_message","text":"First para"}}`,
-		`{"type":"item.completed","item":{"id":"m2","type":"agent_message","text":"Second para"}}`,
-		`{"type":"error","message":"Reconnecting... 1/3"}`,
-		`{"type":"turn.completed","usage":{"input_tokens":100,"cached_input_tokens":20,"output_tokens":40}}`,
+	type notif struct {
+		method string
+		params string
 	}
-	for _, l := range lines {
-		p.HandleLine([]byte(l), emit)
+	notifs := []notif{
+		{"thread/started", `{"thread":{"id":"th-99"}}`},
+		{"item/started", `{"item":{"id":"c1","type":"commandExecution","command":"go test ./..."}}`},
+		{"item/completed", `{"item":{"id":"c1","type":"commandExecution","aggregatedOutput":"ok","exitCode":0,"status":"completed"}}`},
+		{"item/agentMessage/delta", `{"itemId":"m1","delta":"First "}`},
+		{"item/agentMessage/delta", `{"itemId":"m1","delta":"para"}`},
+		{"item/completed", `{"item":{"id":"m1","type":"agentMessage","text":"First para"}}`},
+		{"item/completed", `{"item":{"id":"m2","type":"agentMessage","text":"Second para"}}`},
+		{"error", `{"message":"Reconnecting... 1/3"}`},
+		{"thread/tokenUsage/updated", `{"tokenUsage":{"last":{"inputTokens":100,"cachedInputTokens":20,"outputTokens":40}}}`},
+		{"turn/completed", `{"turn":{"id":"turn-1","status":"completed"}}`},
 	}
 
-	if len(events) != 6 {
-		t.Fatalf("expected 6 events (transient reconnect ignored), got %d: %+v", len(events), events)
+	var done bool
+	for _, n := range notifs {
+		if p.HandleNotification(n.method, json.RawMessage(n.params), emit) {
+			done = true
+		}
+	}
+
+	if !done {
+		t.Fatalf("expected turn/completed to signal done")
+	}
+	// SessionInit, ToolUse, ToolResult, TextDelta("First "), TextDelta("para"), TextDelta("\n\nSecond para"), Usage.
+	if len(events) != 7 {
+		t.Fatalf("expected 7 events (deduped streamed m1 & ignored reconnect), got %d: %+v", len(events), events)
 	}
 	if events[0].SessionID != "th-99" {
 		t.Fatalf("unexpected session init: %+v", events[0])
@@ -69,10 +94,57 @@ func TestCodexStreamParser(t *testing.T) {
 	if events[2].Kind != EventToolResult || events[2].ToolStatus != "ok" {
 		t.Fatalf("unexpected tool result: %+v", events[2])
 	}
-	if events[4].Text != "\n\nSecond para" {
-		t.Fatalf("expected paragraph separator, got %q", events[4].Text)
+	if events[5].Text != "\n\nSecond para" {
+		t.Fatalf("expected paragraph separator, got %q", events[5].Text)
 	}
-	if events[5].InputTokens != 120 || events[5].OutputTokens != 40 {
-		t.Fatalf("unexpected usage: %+v", events[5])
+	if events[6].InputTokens != 120 || events[6].OutputTokens != 40 {
+		t.Fatalf("unexpected usage: %+v", events[6])
+	}
+}
+
+func TestMockRunnerSteerAndUnsupported(t *testing.T) {
+	// 1. Static handler returns ErrSteerUnsupported.
+	m1 := NewMockRunner()
+	m1.Handler = func(ctx context.Context, req RunRequest, emit func(Event)) {
+		emit(Event{Kind: EventTextDelta, Text: "plain"})
+	}
+	h1, err := m1.Run(context.Background(), RunRequest{AgentID: "a1"})
+	if err != nil {
+		t.Fatalf("run m1: %v", err)
+	}
+	if err := h1.Steer(context.Background(), "hello"); !errors.Is(err, ErrSteerUnsupported) {
+		t.Fatalf("expected ErrSteerUnsupported, got %v", err)
+	}
+	for range h1.Events() {
+	}
+
+	// 2. SteerHandler receives mid-turn injected message.
+	m2 := NewMockRunner()
+	ready := make(chan struct{})
+	m2.SteerHandler = func(ctx context.Context, req RunRequest, steerCh <-chan string, emit func(Event)) {
+		close(ready)
+		select {
+		case msg := <-steerCh:
+			emit(Event{Kind: EventTextDelta, Text: "got:" + msg})
+		case <-time.After(2 * time.Second):
+			emit(Event{Kind: EventError, Err: "timeout"})
+		}
+	}
+	h2, err := m2.Run(context.Background(), RunRequest{AgentID: "a2"})
+	if err != nil {
+		t.Fatalf("run m2: %v", err)
+	}
+	<-ready
+	if err := h2.Steer(context.Background(), "switch-to-omega"); err != nil {
+		t.Fatalf("steer m2: %v", err)
+	}
+	var got string
+	for ev := range h2.Events() {
+		if ev.Kind == EventTextDelta {
+			got += ev.Text
+		}
+	}
+	if got != "got:switch-to-omega" {
+		t.Fatalf("unexpected steered output: %q", got)
 	}
 }

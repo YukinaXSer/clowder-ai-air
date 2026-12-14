@@ -1,13 +1,19 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"flag"
+	"fmt"
+	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -18,6 +24,14 @@ import (
 )
 
 func main() {
+	if len(os.Args) >= 2 && os.Args[1] == "peer" {
+		if err := runPeerCLI(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+
 	home, _ := os.UserHomeDir()
 	defaultDB := filepath.Join(home, ".clowder-v2", "clowder.db")
 
@@ -38,14 +52,7 @@ func main() {
 		log.Printf("recovered %d interrupted streaming message(s) from previous run", n)
 	}
 
-	detected := runtime.DetectLocalHarnesses(ctx)
-	var installedIDs []string
-	for _, h := range detected {
-		if h.Installed {
-			installedIDs = append(installedIDs, h.ID)
-		}
-	}
-	if err := st.SeedAgentsForAdapters(ctx, installedIDs); err != nil {
+	if err := st.SeedDefaultAgents(ctx); err != nil {
 		log.Fatalf("seed default agents: %v", err)
 	}
 
@@ -58,6 +65,8 @@ func main() {
 
 	reg := runtime.NewDefaultRegistry()
 	eng := engine.New(st, reg, engine.NewOpenAICompatDecider())
+	exePath, _ := os.Executable()
+	eng.SetPeerEnv(normalizeLoopbackURL(*addr), exePath)
 	srv := server.New(st, eng, reg)
 
 	httpSrv := &http.Server{
@@ -82,4 +91,102 @@ func main() {
 	defer cancel()
 	_ = httpSrv.Shutdown(shutdownCtx)
 	eng.Wait()
+}
+
+func normalizeLoopbackURL(addr string) string {
+	addr = strings.TrimSpace(addr)
+	if strings.HasPrefix(addr, ":") {
+		return "http://127.0.0.1" + addr
+	}
+	if strings.HasPrefix(addr, "0.0.0.0:") {
+		return "http://127.0.0.1:" + strings.TrimPrefix(addr, "0.0.0.0:")
+	}
+	if strings.HasPrefix(addr, "[::]:") {
+		return "http://127.0.0.1:" + strings.TrimPrefix(addr, "[::]:")
+	}
+	if !strings.HasPrefix(addr, "http://") && !strings.HasPrefix(addr, "https://") {
+		return "http://" + addr
+	}
+	return addr
+}
+
+func runPeerCLI(args []string) error {
+	if len(args) == 0 || args[0] != "send" {
+		return fmt.Errorf("usage: clowder peer send <toAgent> <message>")
+	}
+	fs := flag.NewFlagSet("peer send", flag.ContinueOnError)
+	apiURL := fs.String("api", os.Getenv("CLOWDER_API_URL"), "Clowder API base URL")
+	topicID := fs.String("topic", os.Getenv("CLOWDER_TOPIC_ID"), "Topic ID")
+	fromAgent := fs.String("from", os.Getenv("CLOWDER_AGENT_ID"), "Sender agent ID")
+	if err := fs.Parse(args[1:]); err != nil {
+		return err
+	}
+
+	rest := fs.Args()
+	if len(rest) < 1 {
+		return fmt.Errorf("usage: clowder peer send <toAgent> <message>")
+	}
+	toAgent := strings.TrimSpace(rest[0])
+	var content string
+	if len(rest) >= 2 && rest[1] != "-" {
+		content = strings.Join(rest[1:], " ")
+	} else {
+		b, err := io.ReadAll(io.LimitReader(os.Stdin, 256*1024))
+		if err != nil {
+			return fmt.Errorf("read message from stdin: %w", err)
+		}
+		content = string(b)
+	}
+	content = strings.TrimSpace(content)
+	if content == "" {
+		return fmt.Errorf("message content cannot be empty")
+	}
+	if strings.TrimSpace(*apiURL) == "" || strings.TrimSpace(*topicID) == "" || strings.TrimSpace(*fromAgent) == "" {
+		return fmt.Errorf("missing CLOWDER_API_URL, CLOWDER_TOPIC_ID, or CLOWDER_AGENT_ID environment variables")
+	}
+
+	payload, err := json.Marshal(map[string]string{
+		"fromAgentId": strings.TrimSpace(*fromAgent),
+		"toAgentId":   toAgent,
+		"content":     content,
+	})
+	if err != nil {
+		return err
+	}
+
+	endpoint := strings.TrimRight(strings.TrimSpace(*apiURL), "/") + "/api/v1/topics/" + url.PathEscape(strings.TrimSpace(*topicID)) + "/dm"
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Post(endpoint, "application/json", bytes.NewReader(payload))
+	if err != nil {
+		return fmt.Errorf("send peer DM: %w", err)
+	}
+	defer resp.Body.Close()
+
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		var errResp struct {
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(body, &errResp) == nil && errResp.Error != "" {
+			return fmt.Errorf("peer DM rejected: %s", errResp.Error)
+		}
+		return fmt.Errorf("peer DM HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+
+	var res struct {
+		Delivered string `json:"delivered"`
+		ToAgentID string `json:"toAgentId"`
+	}
+	_ = json.Unmarshal(body, &res)
+	switch res.Delivered {
+	case "steered":
+		fmt.Printf("已实时注入 @%s 当前执行步骤（steered）\n", res.ToAgentID)
+	case "queued":
+		fmt.Printf("对方暂不支持中途注入，已排入 @%s 私聊队列（本轮结束后立即处理）\n", res.ToAgentID)
+	case "woken":
+		fmt.Printf("已唤醒空闲中的 @%s 处理私聊（仅记录在私聊折叠区）\n", res.ToAgentID)
+	default:
+		fmt.Printf("已发送私聊给 @%s\n", toAgent)
+	}
+	return nil
 }

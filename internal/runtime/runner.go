@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -12,6 +13,13 @@ import (
 	"sync"
 	"syscall"
 	"time"
+)
+
+var (
+	// ErrSteerUnsupported signals that an adapter cannot inject messages mid-turn.
+	ErrSteerUnsupported = errors.New("runtime adapter does not support mid-turn steer")
+	// ErrSteerClosed signals that the active turn has already completed or closed.
+	ErrSteerClosed = errors.New("active run can no longer accept steer")
 )
 
 type EventKind string
@@ -49,11 +57,29 @@ type RunRequest struct {
 	SessionID    string
 	SystemPrompt string
 	Prompt       string
+	Env          map[string]string
+}
+
+// RunHandle represents an active agent turn: callers consume normalized events from
+// Events() and may inject mid-turn steering messages via Steer().
+type RunHandle interface {
+	Events() <-chan Event
+	Steer(ctx context.Context, text string) error
+}
+
+// staticRunHandle wraps a read-only event channel for adapters without mid-turn steer.
+type staticRunHandle struct {
+	events <-chan Event
+}
+
+func (h staticRunHandle) Events() <-chan Event { return h.events }
+func (h staticRunHandle) Steer(_ context.Context, _ string) error {
+	return ErrSteerUnsupported
 }
 
 // Runner executes a single agent turn and streams normalized events until close.
 type Runner interface {
-	Run(ctx context.Context, req RunRequest) (<-chan Event, error)
+	Run(ctx context.Context, req RunRequest) (RunHandle, error)
 }
 
 // Registry is the single list of supported CLI adapters.
@@ -66,7 +92,10 @@ func NewDefaultRegistry() *Registry {
 	r := &Registry{runners: map[string]Runner{}}
 	r.Register("claude", &ClaudeRunner{})
 	r.Register("codex", &CodexRunner{})
+	r.Register("devin", &DevinRunner{})
+	r.Register("agy", &AgyRunner{})
 	r.Register("gemini", &GeminiRunner{})
+	r.Register("deepseek", &DeepSeekRunner{})
 	r.Register("mock", NewMockRunner())
 	return r
 }
@@ -162,18 +191,23 @@ func (t *tailBuffer) String() string {
 
 type lineHandler func(line []byte, emit func(Event))
 
-// runStreamingCLI spawns a CLI command, feeds stdinPrompt on stdin, parses stdout
-// line-by-line via handleLine, and ensures SIGTERM -> SIGKILL cleanup on ctx cancel.
-func runStreamingCLI(
+type managedProcess struct {
+	cmd        *exec.Cmd
+	stdin      io.WriteCloser
+	stdout     io.ReadCloser
+	stderrTail *tailBuffer
+	doneProc   chan struct{}
+	cleanup    func()
+}
+
+func startManagedProcess(
 	ctx context.Context,
 	binary string,
 	args []string,
 	cwd string,
 	env []string,
-	stdinPrompt string,
 	cleanup func(),
-	handleLine lineHandler,
-) (<-chan Event, error) {
+) (*managedProcess, error) {
 	if _, err := exec.LookPath(binary); err != nil {
 		if cleanup != nil {
 			cleanup()
@@ -197,6 +231,7 @@ func runStreamingCLI(
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
+		_ = stdin.Close()
 		if cleanup != nil {
 			cleanup()
 		}
@@ -206,21 +241,15 @@ func runStreamingCLI(
 	cmd.Stderr = stderrTail
 
 	if err := cmd.Start(); err != nil {
+		_ = stdin.Close()
+		_ = stdout.Close()
 		if cleanup != nil {
 			cleanup()
 		}
 		return nil, fmt.Errorf("start %s: %w", binary, err)
 	}
 
-	// Feed prompt on stdin asynchronously and close EOF.
-	go func() {
-		_, _ = io.WriteString(stdin, stdinPrompt)
-		_ = stdin.Close()
-	}()
-
-	ch := make(chan Event, 64)
 	doneProc := make(chan struct{})
-
 	// Watch context cancellation and escalate SIGTERM -> SIGKILL on process group.
 	go func() {
 		select {
@@ -238,13 +267,51 @@ func runStreamingCLI(
 		}
 	}()
 
+	return &managedProcess{
+		cmd:        cmd,
+		stdin:      stdin,
+		stdout:     stdout,
+		stderrTail: stderrTail,
+		doneProc:   doneProc,
+		cleanup:    cleanup,
+	}, nil
+}
+
+func (p *managedProcess) waitAndFinish() error {
+	err := p.cmd.Wait()
+	close(p.doneProc)
+	if p.cleanup != nil {
+		p.cleanup()
+	}
+	return err
+}
+
+// runStreamingCLI spawns a one-shot CLI command, feeds stdinPrompt on stdin and closes EOF,
+// parses stdout line-by-line via handleLine, and ensures SIGTERM -> SIGKILL cleanup on ctx cancel.
+func runStreamingCLI(
+	ctx context.Context,
+	binary string,
+	args []string,
+	cwd string,
+	env []string,
+	stdinPrompt string,
+	cleanup func(),
+	handleLine lineHandler,
+) (RunHandle, error) {
+	proc, err := startManagedProcess(ctx, binary, args, cwd, env, cleanup)
+	if err != nil {
+		return nil, err
+	}
+
+	// Feed prompt on stdin asynchronously and close EOF.
+	go func() {
+		_, _ = io.WriteString(proc.stdin, stdinPrompt)
+		_ = proc.stdin.Close()
+	}()
+
+	ch := make(chan Event, 64)
 	go func() {
 		defer close(ch)
-		defer func() {
-			if cleanup != nil {
-				cleanup()
-			}
-		}()
 
 		emit := func(ev Event) {
 			select {
@@ -253,7 +320,7 @@ func runStreamingCLI(
 			}
 		}
 
-		scanner := bufio.NewScanner(stdout)
+		scanner := bufio.NewScanner(proc.stdout)
 		scanner.Buffer(make([]byte, 64*1024), maxLineBytes)
 		var sawError bool
 		for scanner.Scan() {
@@ -269,8 +336,7 @@ func runStreamingCLI(
 			})
 		}
 
-		waitErr := cmd.Wait()
-		close(doneProc)
+		waitErr := proc.waitAndFinish()
 
 		if ctx.Err() != nil {
 			emit(Event{Kind: EventError, Err: "已取消执行"})
@@ -279,7 +345,7 @@ func runStreamingCLI(
 		}
 		if waitErr != nil && !sawError {
 			msg := waitErr.Error()
-			if tail := stderrTail.String(); tail != "" {
+			if tail := proc.stderrTail.String(); tail != "" {
 				msg = fmt.Sprintf("%s: %s", msg, tail)
 			}
 			emit(Event{Kind: EventError, Err: msg})
@@ -287,5 +353,5 @@ func runStreamingCLI(
 		emit(Event{Kind: EventDone})
 	}()
 
-	return ch, nil
+	return staticRunHandle{events: ch}, nil
 }

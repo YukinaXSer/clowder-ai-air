@@ -1,4 +1,4 @@
-import { ArrowRight, Check, ChevronRight, PanelRight, Plus, Star } from "lucide-react";
+import { ArrowRight, Check, ChevronRight, MessageSquare, PanelRight, Plus, Star } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   STATUS_META,
@@ -36,6 +36,33 @@ function formatTime(iso: string): string {
   return d.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
 }
 
+type TimelineItem =
+  | { kind: "message"; message: Message }
+  | { kind: "dm_group"; id: string; messages: Message[] };
+
+function groupTimelineItems(messages: Message[]): TimelineItem[] {
+  const items: TimelineItem[] = [];
+  for (const m of messages) {
+    if (m.channel === "dm") {
+      const prev = items[items.length - 1];
+      if (prev && prev.kind === "dm_group") {
+        prev.messages.push(m);
+      } else {
+        items.push({ kind: "dm_group", id: `dm-${m.id}`, messages: [m] });
+      }
+    } else {
+      items.push({ kind: "message", message: m });
+    }
+  }
+  return items;
+}
+
+function summarizeDMPreview(text: string): string {
+  const first = text.replace(/\s+/g, " ").trim();
+  if (first.length <= 36) return first;
+  return `${first.slice(0, 36)}…`;
+}
+
 export function ChatPane({
   topic,
   projects,
@@ -70,6 +97,7 @@ export function ChatPane({
   }, [messages.length, messages[messages.length - 1]?.content]);
 
   const agentMap = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
+  const timelineItems = useMemo(() => groupTimelineItems(messages), [messages]);
   const st = STATUS_META[topic.status] ?? STATUS_META.needs_reply;
 
   return (
@@ -261,11 +289,73 @@ export function ChatPane({
             </div>
           )}
 
-          {messages.map((m) => {
+          {timelineItems.map((item) => {
+            if (item.kind === "dm_group") {
+              const pairNames: string[] = [];
+              const seenIds = new Set<string>();
+              for (const dm of item.messages) {
+                for (const id of [dm.agentId, dm.recipientAgentId]) {
+                  if (id && !seenIds.has(id)) {
+                    seenIds.add(id);
+                    pairNames.push(agentMap.get(id)?.displayName ?? id);
+                  }
+                }
+              }
+              const streaming = item.messages.some((dm) => dm.status === "streaming");
+              const lastDM = item.messages[item.messages.length - 1];
+              const preview = lastDM?.content ? summarizeDMPreview(lastDM.content) : "";
+
+              return (
+                <details className="dm-fold" key={item.id}>
+                  <summary>
+                    <ChevronRight size={13} className="dm-chevron" />
+                    <MessageSquare size={12.5} className="dm-icon" />
+                    <span className="dm-title">
+                      {pairNames.length > 0 ? pairNames.join(" ↔ ") : "同伴"} 私聊了 {item.messages.length} 条
+                    </span>
+                    {streaming && <span className="dm-live">沟通中…</span>}
+                    {preview && <span className="dm-preview">· {preview}</span>}
+                  </summary>
+                  <div className="dm-list">
+                    {item.messages.map((dm) => {
+                      const fromName =
+                        (dm.agentId ? agentMap.get(dm.agentId)?.displayName : undefined) ??
+                        dm.senderName ??
+                        dm.agentId ??
+                        "成员";
+                      const toName = dm.recipientAgentId
+                        ? agentMap.get(dm.recipientAgentId)?.displayName ?? dm.recipientAgentId
+                        : "";
+                      return (
+                        <div className="dm-item" key={dm.id}>
+                          <div className="dm-item-head">
+                            <span className="dm-item-who">
+                              {fromName}
+                              {toName ? ` → ${toName}` : ""}
+                            </span>
+                            <span className="msg-meta">{formatTime(dm.createdAt)}</span>
+                            {dm.status === "streaming" && (
+                              <span className="msg-meta" style={{ color: "var(--blue)" }}>
+                                回复中…
+                              </span>
+                            )}
+                          </div>
+                          {dm.content && <div className="dm-item-body">{dm.content}</div>}
+                          {dm.errorText && <div className="msg-error">{dm.errorText}</div>}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </details>
+              );
+            }
+
+            const m = item.message;
             if (m.senderType === "user") {
               return (
                 <div className="msg-block" key={m.id}>
                   <div className="msg-user">{m.content}</div>
+                  {m.routingNote && <div className="msg-user-note">{m.routingNote}</div>}
                 </div>
               );
             }

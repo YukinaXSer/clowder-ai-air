@@ -9,22 +9,77 @@ import (
 
 // MockRunner is a deterministic in-process runner for tests and offline UI demos.
 type MockRunner struct {
-	mu      sync.Mutex
-	Handler func(ctx context.Context, req RunRequest, emit func(Event))
-	Calls   []RunRequest
+	mu           sync.Mutex
+	Handler      func(ctx context.Context, req RunRequest, emit func(Event))
+	SteerHandler func(ctx context.Context, req RunRequest, steerCh <-chan string, emit func(Event))
+	Calls        []RunRequest
 }
 
 func NewMockRunner() *MockRunner {
 	return &MockRunner{}
 }
 
-func (m *MockRunner) Run(ctx context.Context, req RunRequest) (<-chan Event, error) {
+type mockRunHandle struct {
+	events  <-chan Event
+	steerCh chan string
+
+	mu     sync.Mutex
+	closed bool
+}
+
+func (h *mockRunHandle) Events() <-chan Event { return h.events }
+
+func (h *mockRunHandle) Steer(ctx context.Context, text string) error {
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return ErrSteerClosed
+	}
+	ch := h.steerCh
+	h.mu.Unlock()
+
+	select {
+	case ch <- text:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (h *mockRunHandle) markClosed() {
+	h.mu.Lock()
+	h.closed = true
+	h.mu.Unlock()
+}
+
+func (m *MockRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) {
 	m.mu.Lock()
 	m.Calls = append(m.Calls, req)
 	handler := m.Handler
+	steerHandler := m.SteerHandler
 	m.mu.Unlock()
 
 	ch := make(chan Event, 32)
+	if steerHandler != nil {
+		steerCh := make(chan string, 16)
+		handle := &mockRunHandle{events: ch, steerCh: steerCh}
+		go func() {
+			defer func() {
+				handle.markClosed()
+				close(ch)
+			}()
+			emit := func(ev Event) {
+				select {
+				case ch <- ev:
+				case <-ctx.Done():
+				}
+			}
+			steerHandler(ctx, req, steerCh, emit)
+			emit(Event{Kind: EventDone})
+		}()
+		return handle, nil
+	}
+
 	go func() {
 		defer close(ch)
 		emit := func(ev Event) {
@@ -54,5 +109,5 @@ func (m *MockRunner) Run(ctx context.Context, req RunRequest) (<-chan Event, err
 		emit(Event{Kind: EventUsage, InputTokens: 120, OutputTokens: 32})
 		emit(Event{Kind: EventDone})
 	}()
-	return ch, nil
+	return staticRunHandle{events: ch}, nil
 }
