@@ -128,9 +128,20 @@ func (s *Server) handleBrowserConfig(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.browserStatusPayload())
 }
 
-// handleBrowserEnableMCP registers or updates the built-in `clowder-browser`
-// stdio MCP server in the Library and syncs it to installed MCP-capable agents.
+// handleBrowserEnableMCP installs/refreshes the Chrome extension folder, registers
+// the built-in `clowder-browser` stdio MCP in the Library, syncs it to installed
+// agents, and optionally launches Chrome + Finder when the extension isn't connected yet.
 func (s *Server) handleBrowserEnableMCP(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		OpenGuide bool `json:"openGuide"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+
+	// Step 1: ensure ~/Clowder Browser Extension is extracted and up to date
+	extDir := browser.DefaultDir()
+	_ = browser.Write(extDir, s.browserServerURL())
+
+	// Step 2: register clowder-browser in Library MCP & sync to MCP-capable agents
 	mgr := s.libMgr()
 	view, err := mgr.View()
 	if err != nil {
@@ -173,9 +184,113 @@ func (s *Server) handleBrowserEnableMCP(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	updatedView.Problems = res.Problems
+
+	// Step 3: if extension is not connected yet and caller asked for guided install, launch Chrome & Finder
+	st := s.browser.Status()
+	launchedChrome := false
+	if body.OpenGuide && !st.Connected {
+		if s.openChromeFn != nil && s.openChromeFn("") == nil {
+			launchedChrome = true
+		}
+		if s.revealDirFn != nil {
+			_ = s.revealDirFn(extDir)
+		}
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
-		"sync":   res,
-		"view":   updatedView,
-		"status": s.browserStatusPayload(),
+		"sync":           res,
+		"view":           updatedView,
+		"status":         s.browserStatusPayload(),
+		"launchedChrome": launchedChrome,
 	})
+}
+
+// handleBrowserUninstall performs end-to-end teardown: closes managed Chrome tabs,
+// withdraws `clowder-browser` from every Agent via the Library, optionally deletes
+// the extracted extension folder, and optionally opens Chrome's extension page.
+func (s *Server) handleBrowserUninstall(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		RemoveFolder bool `json:"removeFolder"`
+		OpenChrome   bool `json:"openChrome"`
+		Dir          string `json:"dir"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+
+	closedTabs := s.browser.CleanAll(r.Context())
+
+	mgr := s.libMgr()
+	var syncRes library.SyncResult
+	if view, err := mgr.View(); err == nil {
+		for _, m := range view.MCP {
+			if m.Name == "clowder-browser" {
+				if res, derr := mgr.DeleteMCP("clowder-browser"); derr == nil {
+					syncRes = res
+				}
+				break
+			}
+		}
+	}
+
+	folderRemoved := false
+	if body.RemoveFolder {
+		dir := strings.TrimSpace(body.Dir)
+		if dir == "" {
+			dir = browser.DefaultDir()
+		}
+		if err := browser.Remove(dir); err == nil {
+			folderRemoved = true
+		}
+	}
+
+	launchedChrome := false
+	if body.OpenChrome && s.openChromeFn != nil {
+		if s.openChromeFn(browser.ExtensionID) == nil {
+			launchedChrome = true
+		}
+	}
+
+	updatedView, err := mgr.View()
+	if err != nil {
+		writeLibError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	updatedView.Problems = syncRes.Problems
+	writeJSON(w, http.StatusOK, map[string]any{
+		"closedTabs":     closedTabs,
+		"folderRemoved":  folderRemoved,
+		"launchedChrome": launchedChrome,
+		"sync":           syncRes,
+		"view":           updatedView,
+		"status":         s.browserStatusPayload(),
+	})
+}
+
+func (s *Server) handleBrowserOpenChrome(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		FocusExtension bool `json:"focusExtension"`
+		RevealFolder   bool `json:"revealFolder"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+
+	extDir := browser.DefaultDir()
+	if body.RevealFolder {
+		_ = browser.Write(extDir, s.browserServerURL())
+		if s.revealDirFn != nil {
+			_ = s.revealDirFn(extDir)
+		}
+	}
+
+	extID := ""
+	if body.FocusExtension {
+		extID = browser.ExtensionID
+	}
+	var openErr error
+	if s.openChromeFn != nil {
+		openErr = s.openChromeFn(extID)
+	}
+	if openErr != nil {
+		writeErr(w, http.StatusInternalServerError, openErr)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "status": s.browserStatusPayload()})
 }

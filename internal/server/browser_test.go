@@ -33,6 +33,16 @@ func TestBrowserHTTPConfigOriginAndEnableMCP(t *testing.T) {
 	srv := New(st, nil, runtime.NewDefaultRegistry())
 	srv.SetLibraryManager(mgr)
 	srv.SetBrowserEnv("http://127.0.0.1:3030", "/usr/local/bin/clowder")
+	var openedExtIDs []string
+	var revealedDirs []string
+	srv.openChromeFn = func(extID string) error {
+		openedExtIDs = append(openedExtIDs, extID)
+		return nil
+	}
+	srv.revealDirFn = func(dir string) error {
+		revealedDirs = append(revealedDirs, dir)
+		return nil
+	}
 	defer srv.Close()
 
 	doReq := func(method, path string, body any) *httptest.ResponseRecorder {
@@ -90,8 +100,8 @@ func TestBrowserHTTPConfigOriginAndEnableMCP(t *testing.T) {
 		t.Fatalf("manifest.json not written: %v", err)
 	}
 
-	// 4. Enable MCP adds clowder-browser into Library MCP list
-	rec = doReq(http.MethodPost, "/api/v1/browser/enable-mcp", nil)
+	// 4. Enable MCP with openGuide=true adds clowder-browser & triggers Chrome + folder reveal
+	rec = doReq(http.MethodPost, "/api/v1/browser/enable-mcp", map[string]any{"openGuide": true})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST enable-mcp: %d %s", rec.Code, rec.Body.String())
 	}
@@ -109,8 +119,33 @@ func TestBrowserHTTPConfigOriginAndEnableMCP(t *testing.T) {
 	if !found {
 		t.Fatalf("clowder-browser not found in library MCP: %+v", view.MCP)
 	}
+	if len(openedExtIDs) != 1 || openedExtIDs[0] != "" || len(revealedDirs) != 1 {
+		t.Fatalf("expected Chrome + Finder launch on enable-mcp, got opened=%v revealed=%v", openedExtIDs, revealedDirs)
+	}
 
-	// 5. WebSocket rejects foreign Origin
+	// 5. Uninstall removes clowder-browser from Library, deletes target extension dir, and opens extension detail page
+	rec = doReq(http.MethodPost, "/api/v1/browser/uninstall", map[string]any{
+		"removeFolder": true,
+		"openChrome":   true,
+		"dir":          extDir,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST uninstall: %d %s", rec.Code, rec.Body.String())
+	}
+	if _, err := os.Stat(extDir); !os.IsNotExist(err) {
+		t.Fatalf("expected extDir to be removed on uninstall, err=%v", err)
+	}
+	viewAfter, _ := mgr.View()
+	for _, m := range viewAfter.MCP {
+		if m.Name == "clowder-browser" {
+			t.Fatalf("clowder-browser still present after uninstall")
+		}
+	}
+	if len(openedExtIDs) != 2 || openedExtIDs[1] != browser.ExtensionID {
+		t.Fatalf("expected uninstall to open Chrome extension details for %q, got %v", browser.ExtensionID, openedExtIDs)
+	}
+
+	// 6. WebSocket rejects foreign Origin
 	wsReq := httptest.NewRequest(http.MethodGet, "/api/v1/browser/ws", nil)
 	wsReq.RemoteAddr = "127.0.0.1:54322"
 	wsReq.Header.Set("Origin", "https://evil.example.com")

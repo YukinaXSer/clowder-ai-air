@@ -1,10 +1,13 @@
 import {
   AlertTriangle,
   BookOpen,
+  Check,
   ChevronRight,
   Download,
+  ExternalLink,
   FileText,
   FolderGit2,
+  FolderOpen,
   FolderPlus,
   Globe,
   Pencil,
@@ -125,11 +128,16 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
     takeover: boolean;
   } | null>(null);
 
-  // Built-in Clowder Browser MCP status & config
+  // Built-in Clowder Browser MCP status, config & install/uninstall modals
   const [browserStatus, setBrowserStatus] = useState<BrowserStatus | null>(null);
   const [browserOpen, setBrowserOpen] = useState(false);
   const [idleMinDraft, setIdleMinDraft] = useState("3");
   const [maxTabsDraft, setMaxTabsDraft] = useState("6");
+  const [browserGuideOpen, setBrowserGuideOpen] = useState(false);
+  const [browserUninstallModal, setBrowserUninstallModal] = useState<{
+    removeFolder: boolean;
+    openChrome: boolean;
+  } | null>(null);
 
   const applyView = useCallback(
     (v: LibraryViewData, resetDrafts = false) => {
@@ -202,11 +210,64 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
   }, []);
 
   useEffect(() => {
-    if (tab !== "mcp") return;
-    void refreshBrowserStatus(true);
-    const id = window.setInterval(() => void refreshBrowserStatus(false), 5000);
+    if (tab !== "mcp" && !browserGuideOpen) return;
+    void refreshBrowserStatus(!browserStatus);
+    const intervalMs = browserGuideOpen ? 1500 : 5000;
+    const id = window.setInterval(() => void refreshBrowserStatus(false), intervalMs);
     return () => window.clearInterval(id);
-  }, [tab, refreshBrowserStatus]);
+  }, [tab, browserGuideOpen, refreshBrowserStatus]);
+
+  const handleAddBuiltInBrowser = async () => {
+    setBusy(true);
+    setNotice(null);
+    try {
+      const res = await api.enableBrowserMCP(true);
+      applyView(res.view);
+      setBrowserStatus(res.status);
+      if (res.status.connected) {
+        setNotice({ kind: "ok", text: "已启用 Clowder Browser 并同步给所有 Agent" });
+      } else {
+        setBrowserGuideOpen(true);
+      }
+    } catch (e) {
+      setNotice({ kind: "err", text: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleOpenBrowserGuide = async () => {
+    setBrowserGuideOpen(true);
+    try {
+      const res = await api.openBrowserChrome({ revealFolder: true });
+      setBrowserStatus(res.status);
+    } catch {
+      // Guide modal still gives manual path and retry button
+    }
+  };
+
+  const handleConfirmUninstallBrowser = async () => {
+    if (!browserUninstallModal) return;
+    const opts = browserUninstallModal;
+    setBrowserUninstallModal(null);
+    setBusy(true);
+    setNotice(null);
+    try {
+      const res = await api.uninstallBrowserMCP(opts);
+      applyView(res.view);
+      setBrowserStatus(res.status);
+      setBrowserOpen(false);
+      setBrowserGuideOpen(false);
+      const parts = ["已卸载 Clowder Browser 并从各 Agent 撤回"];
+      if (res.closedTabs > 0) parts.push(`关闭了 ${res.closedTabs} 个托管标签`);
+      if (res.folderRemoved) parts.push("删除了本地扩展目录");
+      setNotice({ kind: "ok", text: parts.join("，") });
+    } catch (e) {
+      setNotice({ kind: "err", text: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const runMutation = useCallback(
     async (
@@ -1315,224 +1376,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                     添加一次，按各 Agent 原生格式安全写回（Claude JSON / Codex TOML / DSH YAML Patch 等），绝不覆盖自有配置。
                   </p>
 
-                  {/* Built-in Clowder Browser MCP Card */}
-                  {browserStatus && (() => {
-                    const hasBrowserMCP = data.mcp.some((m) => m.name === "clowder-browser");
-                    const idleMins = Math.round((browserStatus.config?.idleTimeoutSec ?? 180) / 60);
-                    const maxTabs = browserStatus.config?.maxTabsPerSession ?? 6;
-                    const connectedLabel = browserStatus.connected
-                      ? `已连接 ${browserStatus.browsers.map((b) => b.browser).join(" / ")}`
-                      : "未连接扩展";
-                    return (
-                      <div className="lib-card">
-                        <div
-                          className={`lib-row is-clickable${browserOpen ? " is-open" : ""}`}
-                          onClick={() => setBrowserOpen((v) => !v)}
-                        >
-                          <span className="lib-glyph lib-browser-glyph">
-                            <Globe size={14} />
-                            <span
-                              className={`lib-browser-dot${browserStatus.connected ? " is-on" : ""}`}
-                            />
-                          </span>
-                          <div className="lib-who">
-                            <div className="lib-name-line">
-                              <span className="lib-name">Clowder Browser</span>
-                              <span
-                                className={`lib-tag${browserStatus.connected ? " is-green" : ""}`}
-                              >
-                                {connectedLabel}
-                              </span>
-                              {browserStatus.managedCount > 0 && (
-                                <span className="lib-tag">
-                                  托管 {browserStatus.managedCount} 个标签页
-                                </span>
-                              )}
-                            </div>
-                            <div className="lib-sub">
-                              复用日常 Chrome 登录态 ·{" "}
-                              {idleMins > 0 ? `空闲 ${idleMins} 分钟自动关闭` : "已关闭空闲回收"}
-                              {maxTabs > 0 ? ` · 单会话上限 ${maxTabs} 页` : ""}
-                            </div>
-                          </div>
-
-                          <div
-                            className="lib-browser-acts"
-                            onClick={(e) => e.stopPropagation()}
-                          >
-                            {browserStatus.managedCount > 0 && (
-                              <button
-                                type="button"
-                                className="lib-btn is-ghost is-danger"
-                                disabled={busy}
-                                onClick={async () => {
-                                  setBusy(true);
-                                  try {
-                                    const res = await api.cleanBrowserTabs();
-                                    setBrowserStatus(res.status);
-                                    setNotice({
-                                      kind: "ok",
-                                      text: `已关闭 ${res.closed} 个 Agent 标签页`,
-                                    });
-                                  } catch (e) {
-                                    setNotice({
-                                      kind: "err",
-                                      text: e instanceof Error ? e.message : String(e),
-                                    });
-                                  } finally {
-                                    setBusy(false);
-                                  }
-                                }}
-                              >
-                                清空标签
-                              </button>
-                            )}
-                            {!browserStatus.connected && (
-                              <button
-                                type="button"
-                                className="lib-btn"
-                                disabled={busy}
-                                onClick={async () => {
-                                  setBusy(true);
-                                  try {
-                                    const st = await api.installBrowserExtension();
-                                    setBrowserStatus(st);
-                                    setBrowserOpen(true);
-                                    setNotice({
-                                      kind: "ok",
-                                      text: `已释放扩展到 ${tildePath(st.extensionDir)}，请在 chrome://extensions 加载`,
-                                    });
-                                  } catch (e) {
-                                    setNotice({
-                                      kind: "err",
-                                      text: e instanceof Error ? e.message : String(e),
-                                    });
-                                  } finally {
-                                    setBusy(false);
-                                  }
-                                }}
-                              >
-                                {browserStatus.extensionWritten ? "更新扩展" : "安装扩展"}
-                              </button>
-                            )}
-                            {!hasBrowserMCP && (
-                              <button
-                                type="button"
-                                className="lib-btn is-primary"
-                                disabled={busy}
-                                onClick={async () => {
-                                  const res = await runMutation(
-                                    () => api.enableBrowserMCP(),
-                                    "已将 clowder-browser 加入 MCP 库并分发",
-                                  );
-                                  if (res && "status" in res && res.status) {
-                                    setBrowserStatus(res.status as BrowserStatus);
-                                  }
-                                }}
-                              >
-                                启用并加入 MCP
-                              </button>
-                            )}
-                          </div>
-                          <span className="lib-chev">
-                            <ChevronRight size={13} />
-                          </span>
-                        </div>
-
-                        {browserOpen && (
-                          <div className="lib-detail" onClick={(e) => e.stopPropagation()}>
-                            <div className="lib-aside">
-                              扩展目录：
-                              <span className="lib-mono">{tildePath(browserStatus.extensionDir)}</span>
-                              （ID: <span className="lib-mono">{browserStatus.extensionId}</span>）
-                            </div>
-                            <div className="lib-aside">
-                              加载方式：Chrome 打开 <span className="lib-mono">chrome://extensions</span> →
-                              开启「开发者模式」→ 点击「加载已解压的扩展程序」选择上方目录即可（免上架商店）。
-                            </div>
-                            <div className="lib-browser-cfg">
-                              <label className="lib-browser-cfg-item">
-                                <span>空闲自动关闭（分钟）</span>
-                                <input
-                                  type="number"
-                                  min={0}
-                                  max={60}
-                                  className="lib-input lib-num-input"
-                                  value={idleMinDraft}
-                                  onChange={(e) => setIdleMinDraft(e.target.value)}
-                                />
-                              </label>
-                              <label className="lib-browser-cfg-item">
-                                <span>单会话上限（页）</span>
-                                <input
-                                  type="number"
-                                  min={0}
-                                  max={50}
-                                  className="lib-input lib-num-input"
-                                  value={maxTabsDraft}
-                                  onChange={(e) => setMaxTabsDraft(e.target.value)}
-                                />
-                              </label>
-                              <button
-                                type="button"
-                                className="lib-btn"
-                                disabled={busy}
-                                onClick={async () => {
-                                  setBusy(true);
-                                  try {
-                                    const mins = Math.max(0, Number(idleMinDraft) || 0);
-                                    const cap = Math.max(0, Number(maxTabsDraft) || 0);
-                                    const st = await api.updateBrowserConfig({
-                                      idleTimeoutSec: mins * 60,
-                                      maxTabsPerSession: cap,
-                                    });
-                                    setBrowserStatus(st);
-                                    setNotice({ kind: "ok", text: "已更新浏览器自动回收策略" });
-                                  } catch (e) {
-                                    setNotice({
-                                      kind: "err",
-                                      text: e instanceof Error ? e.message : String(e),
-                                    });
-                                  } finally {
-                                    setBusy(false);
-                                  }
-                                }}
-                              >
-                                保存回收策略
-                              </button>
-                              <button
-                                type="button"
-                                className="lib-btn is-ghost"
-                                disabled={busy}
-                                onClick={async () => {
-                                  setBusy(true);
-                                  try {
-                                    const st = await api.installBrowserExtension();
-                                    setBrowserStatus(st);
-                                    setNotice({
-                                      kind: "ok",
-                                      text: `已更新扩展文件到 ${tildePath(st.extensionDir)}`,
-                                    });
-                                  } catch (e) {
-                                    setNotice({
-                                      kind: "err",
-                                      text: e instanceof Error ? e.message : String(e),
-                                    });
-                                  } finally {
-                                    setBusy(false);
-                                  }
-                                }}
-                              >
-                                重新释放扩展
-                              </button>
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })()}
-
-                  <div className="lib-group-head">
+                  <div className="lib-group-head" style={{ marginTop: 0 }}>
                     <span className="lib-group-label">库内服务器</span>
                     <span className="lib-group-right">
                       <button type="button" className="lib-btn" onClick={() => openNewMCPForm()}>
@@ -1545,12 +1389,13 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                   {data.mcp.length === 0 ? (
                     <div className="lib-empty">
                       <b>还没有 MCP 服务器</b>
-                      <p>点击右上角「添加 MCP」，或从下方已发现的本机 Agent 配置中一键收入。</p>
+                      <p>点击右上角「添加 MCP」，或从下方「猫咖内置 MCP」一键启用。</p>
                     </div>
                   ) : (
                     <div className="lib-card">
                       {data.mcp.map((srv) => {
                         const isRemote = srv.transport === "http" || srv.transport === "sse";
+                        const isBuiltInBrowser = srv.name === "clowder-browser";
                         const summary = isRemote
                           ? srv.url
                           : [srv.command, ...(srv.args ?? [])].filter(Boolean).join(" ");
@@ -1559,14 +1404,26 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                             key={srv.name}
                             className={`lib-row lib-mcp-row${srv.disabled ? " is-off" : ""}`}
                           >
-                            <span className="lib-glyph">
-                              {isRemote ? <Globe size={14} /> : <Terminal size={14} />}
+                            <span className={`lib-glyph${isBuiltInBrowser ? " lib-browser-glyph" : ""}`}>
+                              {isBuiltInBrowser || isRemote ? <Globe size={14} /> : <Terminal size={14} />}
+                              {isBuiltInBrowser && (
+                                <span
+                                  className={`lib-browser-dot${browserStatus?.connected ? " is-on" : ""}`}
+                                />
+                              )}
                             </span>
                             <div className="lib-who">
                               <div className="lib-name-line">
                                 <span className="lib-name is-mono-name">{srv.name}</span>
                                 <span className="lib-tag">{srv.transport}</span>
-                                {srv.local && <span className="lib-tag">仅本机</span>}
+                                {isBuiltInBrowser && browserStatus && (
+                                  <span
+                                    className={`lib-tag${browserStatus.connected ? " is-green" : " is-warn"}`}
+                                  >
+                                    {browserStatus.connected ? "已连接 Chrome" : "等待扩展连接"}
+                                  </span>
+                                )}
+                                {srv.local && !isBuiltInBrowser && <span className="lib-tag">仅本机</span>}
                               </div>
                               <div className="lib-sub is-mono">{summary}</div>
                               {srv.note && <div className="lib-sub">{srv.note}</div>}
@@ -1585,15 +1442,22 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                               <button
                                 type="button"
                                 className="lib-icon-btn is-danger"
-                                title="删除并从已分配 Agent 撤回"
+                                title={isBuiltInBrowser ? "卸载 Clowder Browser" : "删除并从已分配 Agent 撤回"}
                                 aria-label={`删除 ${srv.name}`}
                                 disabled={busy}
-                                onClick={() =>
+                                onClick={() => {
+                                  if (isBuiltInBrowser) {
+                                    setBrowserUninstallModal({
+                                      removeFolder: true,
+                                      openChrome: Boolean(browserStatus?.connected),
+                                    });
+                                    return;
+                                  }
                                   void runMutation(
                                     () => api.deleteLibraryMCP(srv.name),
                                     `已删除 MCP「${srv.name}」`,
-                                  )
-                                }
+                                  );
+                                }}
                               >
                                 <Trash2 size={13} />
                               </button>
@@ -1665,6 +1529,215 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                       </div>
                     </>
                   )}
+
+                  {/* Built-in Clowder MCP Section (Install / Guide / Configure / Uninstall) */}
+                  <div className="lib-group-head">
+                    <span className="lib-group-label">猫咖内置 MCP</span>
+                    <span className="lib-group-right">随猫咖自带 · 一键添加、引导安装与完整卸载</span>
+                  </div>
+                  {(() => {
+                    const hasBrowserMCP = data.mcp.some((m) => m.name === "clowder-browser");
+                    const connected = Boolean(browserStatus?.connected);
+                    const managedCount = browserStatus?.managedCount ?? 0;
+                    const idleMins = Math.round((browserStatus?.config?.idleTimeoutSec ?? 180) / 60);
+                    const maxTabs = browserStatus?.config?.maxTabsPerSession ?? 6;
+                    const connectedLabel = connected
+                      ? `已连接 ${(browserStatus?.browsers ?? []).map((b) => b.browser).join(" / ")}`
+                      : "等待扩展连接";
+                    return (
+                      <div className="lib-card">
+                        <div
+                          className={`lib-row is-clickable${browserOpen ? " is-open" : ""}`}
+                          onClick={() => setBrowserOpen((v) => !v)}
+                        >
+                          <span className="lib-glyph lib-browser-glyph">
+                            <Globe size={14} />
+                            <span className={`lib-browser-dot${connected ? " is-on" : ""}`} />
+                          </span>
+                          <div className="lib-who">
+                            <div className="lib-name-line">
+                              <span className="lib-name">Clowder Browser</span>
+                              {hasBrowserMCP ? (
+                                <span className={`lib-tag${connected ? " is-green" : " is-warn"}`}>
+                                  {connectedLabel}
+                                </span>
+                              ) : connected ? (
+                                <span className="lib-tag is-green">扩展已连接</span>
+                              ) : (
+                                <span className="lib-tag">内置</span>
+                              )}
+                              {managedCount > 0 && (
+                                <span className="lib-tag">托管 {managedCount} 页</span>
+                              )}
+                            </div>
+                            <div className="lib-sub">
+                              复用日常 Chrome 登录态 ·{" "}
+                              {idleMins > 0 ? `空闲 ${idleMins} 分钟自动关闭` : "已关闭空闲回收"}
+                              {maxTabs > 0 ? ` · 单会话上限 ${maxTabs} 页` : ""}
+                            </div>
+                          </div>
+
+                          <div
+                            className="lib-browser-acts"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            {managedCount > 0 && (
+                              <button
+                                type="button"
+                                className="lib-btn is-ghost is-danger"
+                                disabled={busy}
+                                onClick={async () => {
+                                  setBusy(true);
+                                  try {
+                                    const res = await api.cleanBrowserTabs();
+                                    setBrowserStatus(res.status);
+                                    setNotice({
+                                      kind: "ok",
+                                      text: `已关闭 ${res.closed} 个 Agent 标签页`,
+                                    });
+                                  } catch (e) {
+                                    setNotice({
+                                      kind: "err",
+                                      text: e instanceof Error ? e.message : String(e),
+                                    });
+                                  } finally {
+                                    setBusy(false);
+                                  }
+                                }}
+                              >
+                                清空标签
+                              </button>
+                            )}
+                            {hasBrowserMCP ? (
+                              <>
+                                {!connected && (
+                                  <button
+                                    type="button"
+                                    className="lib-btn"
+                                    disabled={busy}
+                                    onClick={() => void handleOpenBrowserGuide()}
+                                  >
+                                    <ExternalLink size={12} />
+                                    <span>安装引导</span>
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  className="lib-btn is-ghost is-danger"
+                                  disabled={busy}
+                                  onClick={() =>
+                                    setBrowserUninstallModal({
+                                      removeFolder: true,
+                                      openChrome: connected,
+                                    })
+                                  }
+                                >
+                                  卸载
+                                </button>
+                              </>
+                            ) : (
+                              <button
+                                type="button"
+                                className="lib-btn is-primary"
+                                disabled={busy}
+                                onClick={() => void handleAddBuiltInBrowser()}
+                              >
+                                <Plus size={13} />
+                                <span>添加</span>
+                              </button>
+                            )}
+                          </div>
+                          <span className="lib-chev">
+                            <ChevronRight size={13} />
+                          </span>
+                        </div>
+
+                        {browserOpen && browserStatus && (
+                          <div className="lib-detail" onClick={(e) => e.stopPropagation()}>
+                            <div className="lib-detail-row-head">
+                              <div className="lib-aside">
+                                扩展目录：
+                                <span className="lib-mono">{tildePath(browserStatus.extensionDir)}</span>
+                                {" · "}ID: <span className="lib-mono">{browserStatus.extensionId}</span>
+                              </div>
+                              <div className="lib-detail-acts">
+                                <button
+                                  type="button"
+                                  className="lib-btn is-ghost"
+                                  disabled={busy}
+                                  onClick={() =>
+                                    void api
+                                      .openBrowserChrome({ revealFolder: true })
+                                      .then((r) => setBrowserStatus(r.status))
+                                      .catch((e) =>
+                                        setNotice({
+                                          kind: "err",
+                                          text: e instanceof Error ? e.message : String(e),
+                                        }),
+                                      )
+                                  }
+                                >
+                                  <FolderOpen size={12} />
+                                  <span>打开 Chrome 与文件夹</span>
+                                </button>
+                              </div>
+                            </div>
+                            <div className="lib-browser-cfg">
+                              <label className="lib-browser-cfg-item">
+                                <span>空闲自动关闭（分钟）</span>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={60}
+                                  className="lib-input lib-num-input"
+                                  value={idleMinDraft}
+                                  onChange={(e) => setIdleMinDraft(e.target.value)}
+                                />
+                              </label>
+                              <label className="lib-browser-cfg-item">
+                                <span>单会话上限（页）</span>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={50}
+                                  className="lib-input lib-num-input"
+                                  value={maxTabsDraft}
+                                  onChange={(e) => setMaxTabsDraft(e.target.value)}
+                                />
+                              </label>
+                              <button
+                                type="button"
+                                className="lib-btn"
+                                disabled={busy}
+                                onClick={async () => {
+                                  setBusy(true);
+                                  try {
+                                    const mins = Math.max(0, Number(idleMinDraft) || 0);
+                                    const cap = Math.max(0, Number(maxTabsDraft) || 0);
+                                    const st = await api.updateBrowserConfig({
+                                      idleTimeoutSec: mins * 60,
+                                      maxTabsPerSession: cap,
+                                    });
+                                    setBrowserStatus(st);
+                                    setNotice({ kind: "ok", text: "已更新浏览器自动回收策略" });
+                                  } catch (e) {
+                                    setNotice({
+                                      kind: "err",
+                                      text: e instanceof Error ? e.message : String(e),
+                                    });
+                                  } finally {
+                                    setBusy(false);
+                                  }
+                                }}
+                              >
+                                保存回收策略
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </>
               )}
 
@@ -1912,6 +1985,162 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
             </div>
             <div className="lib-modal-body">
               <pre className="lib-pre">{skillPreview.content}</pre>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Clowder Browser Guided Install Modal */}
+      {browserGuideOpen && (
+        <div className="lib-modal-scrim" onClick={() => setBrowserGuideOpen(false)}>
+          <div
+            className="lib-modal"
+            style={{ width: "min(490px, 100%)" }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="lib-modal-head">
+              <span className="lib-modal-title">安装 Clowder Browser 扩展</span>
+              <button type="button" className="lib-icon-btn" onClick={() => setBrowserGuideOpen(false)}>
+                <X size={15} />
+              </button>
+            </div>
+            <div className="lib-modal-body lib-guide-steps">
+              <div className="lib-guide-step is-done">
+                <span className="lib-step-badge is-done">
+                  <Check size={12} />
+                </span>
+                <div className="lib-guide-step-body">
+                  <div className="lib-guide-step-title">已释放扩展并写入各 Agent 的 MCP 配置</div>
+                  <div className="lib-aside">
+                    目录：<span className="lib-mono">{tildePath(browserStatus?.extensionDir)}</span>
+                  </div>
+                </div>
+              </div>
+
+              <div className={`lib-guide-step${browserStatus?.connected ? " is-done" : ""}`}>
+                <span className={`lib-step-badge${browserStatus?.connected ? " is-done" : ""}`}>
+                  {browserStatus?.connected ? <Check size={12} /> : "2"}
+                </span>
+                <div className="lib-guide-step-body">
+                  <div className="lib-guide-step-title">在 Chrome 扩展页拖入文件夹</div>
+                  <div className="lib-aside">
+                    已在 Chrome 打开 <span className="lib-mono">chrome://extensions</span> 并弹出访达。
+                    打开右上角「开发者模式」，将 <span className="lib-mono">Clowder Browser Extension</span>{" "}
+                    文件夹直接拖进 Chrome 窗口即可。
+                  </div>
+                  <div className="lib-detail-acts" style={{ marginTop: 6 }}>
+                    <button
+                      type="button"
+                      className="lib-btn"
+                      onClick={() =>
+                        void api.openBrowserChrome({ revealFolder: true }).catch(() => {})
+                      }
+                    >
+                      <ExternalLink size={12} />
+                      <span>再次打开 Chrome 与访达</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div className={`lib-guide-step${browserStatus?.connected ? " is-done" : ""}`}>
+                <span className={`lib-step-badge${browserStatus?.connected ? " is-done" : ""}`}>
+                  {browserStatus?.connected ? <Check size={12} /> : "3"}
+                </span>
+                <div className="lib-guide-step-body">
+                  <div className="lib-guide-step-title">
+                    {browserStatus?.connected
+                      ? `已连接 ${(browserStatus.browsers ?? []).map((b) => b.browser).join(" / ")}，可以开始使用了`
+                      : "正在自动检测 Chrome 扩展连接…"}
+                  </div>
+                  <div className="lib-aside">
+                    {browserStatus?.connected
+                      ? "Agent 打开的页面会自动归入 Clowder 标签组并在空闲或退出时自动关闭。"
+                      : "拖入完成后无需刷新，这里会自动亮绿灯。"}
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div className="lib-modal-foot">
+              <button
+                type="button"
+                className={`lib-btn${browserStatus?.connected ? " is-primary" : ""}`}
+                onClick={() => setBrowserGuideOpen(false)}
+              >
+                {browserStatus?.connected ? "完成" : "稍后再装"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Clowder Browser Uninstall Modal */}
+      {browserUninstallModal && (
+        <div className="lib-modal-scrim" onClick={() => setBrowserUninstallModal(null)}>
+          <div
+            className="lib-modal"
+            style={{ width: "min(460px, 100%)" }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="lib-modal-head">
+              <span className="lib-modal-title">卸载 Clowder Browser</span>
+              <button
+                type="button"
+                className="lib-icon-btn"
+                onClick={() => setBrowserUninstallModal(null)}
+              >
+                <X size={15} />
+              </button>
+            </div>
+            <div className="lib-modal-body" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              <div className="lib-summary-box">
+                <div>• 关闭所有由 Agent 打开的托管标签页</div>
+                <div>• 从指令库及所有本机 Agent 配置中安全撤回 clowder-browser</div>
+              </div>
+              <label className="lib-check-label">
+                <input
+                  type="checkbox"
+                  checked={browserUninstallModal.removeFolder}
+                  onChange={(e) =>
+                    setBrowserUninstallModal((prev) =>
+                      prev ? { ...prev, removeFolder: e.target.checked } : null,
+                    )
+                  }
+                />
+                <span>
+                  同时删除本地扩展目录（
+                  <span className="lib-mono">{tildePath(browserStatus?.extensionDir)}</span>）
+                </span>
+              </label>
+              <label className="lib-check-label">
+                <input
+                  type="checkbox"
+                  checked={browserUninstallModal.openChrome}
+                  onChange={(e) =>
+                    setBrowserUninstallModal((prev) =>
+                      prev ? { ...prev, openChrome: e.target.checked } : null,
+                    )
+                  }
+                />
+                <span>在 Chrome 中定位该扩展详情页，方便点「移除」彻底清理</span>
+              </label>
+            </div>
+            <div className="lib-modal-foot">
+              <button
+                type="button"
+                className="lib-btn is-ghost"
+                onClick={() => setBrowserUninstallModal(null)}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="lib-btn is-danger-fill"
+                disabled={busy}
+                onClick={() => void handleConfirmUninstallBrowser()}
+              >
+                确认卸载
+              </button>
             </div>
           </div>
         </div>

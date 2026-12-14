@@ -776,9 +776,30 @@ export const api = {
       method: "PUT",
       body: JSON.stringify(cfg),
     }),
-  enableBrowserMCP: () =>
-    req<LibraryMutationResponse & { status: BrowserStatus }>("/api/v1/browser/enable-mcp", {
+  enableBrowserMCP: (openGuide = true) =>
+    req<LibraryMutationResponse & { status: BrowserStatus; launchedChrome?: boolean }>(
+      "/api/v1/browser/enable-mcp",
+      {
+        method: "POST",
+        body: JSON.stringify({ openGuide }),
+      },
+    ),
+  uninstallBrowserMCP: (opts: { removeFolder: boolean; openChrome: boolean }) =>
+    req<
+      LibraryMutationResponse & {
+        status: BrowserStatus;
+        closedTabs: number;
+        folderRemoved: boolean;
+        launchedChrome: boolean;
+      }
+    >("/api/v1/browser/uninstall", {
       method: "POST",
+      body: JSON.stringify(opts),
+    }),
+  openBrowserChrome: (opts: { focusExtension?: boolean; revealFolder?: boolean }) =>
+    req<{ ok: boolean; status: BrowserStatus }>("/api/v1/browser/open-chrome", {
+      method: "POST",
+      body: JSON.stringify(opts),
     }),
 
   // Usage & Quotas

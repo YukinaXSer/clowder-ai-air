@@ -52,9 +52,10 @@ func runMCPCLI(args []string, defaultDB string, in io.Reader, out io.Writer) err
 func runBrowserCLI(args []string, defaultDB string, out io.Writer) error {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
 		fmt.Fprintf(out, `用法:
-  clowder browser install [--dir ~/Clowder Browser Extension] [--api ...]  释放 Chrome 扩展文件夹
-  clowder browser status  [--json]                                          查看扩展连接与托管标签数
-  clowder browser clean                                                     一键关闭全部 Agent 托管标签页
+  clowder browser install   [--dir ~/Clowder Browser Extension] [--open]  释放扩展文件夹（可自动弹出 Chrome）
+  clowder browser uninstall [--keep-folder] [--open]                      一键卸载 MCP、清空标签并删除扩展目录
+  clowder browser status    [--json]                                      查看扩展连接与托管标签数
+  clowder browser clean                                                   一键关闭全部 Agent 托管标签页
 `)
 		return nil
 	}
@@ -68,6 +69,7 @@ func runBrowserCLI(args []string, defaultDB string, out io.Writer) error {
 		dir := fs.String("dir", browser.DefaultDir(), "Target folder for the Chrome extension")
 		apiURL := fs.String("api", "", "Clowder server base URL")
 		dataPath := fs.String("data", defaultDB, "SQLite database path")
+		openUI := fs.Bool("open", false, "Open Chrome extensions page and reveal extension folder")
 		if err := fs.Parse(rest); err != nil {
 			return err
 		}
@@ -75,7 +77,48 @@ func runBrowserCLI(args []string, defaultDB string, out io.Writer) error {
 		if err := browser.Write(*dir, base); err != nil {
 			return err
 		}
-		fmt.Fprintf(out, "已释放 Clowder Browser 扩展（v%s）到：\n  %s\n\n加载步骤：\n  1. Chrome 打开 chrome://extensions\n  2. 开启右上角「开发者模式」\n  3. 点击「加载已解压的扩展程序」，选择上方文件夹\n", browser.ExtensionVersion(), *dir)
+		if *openUI {
+			_ = browser.OpenChromeExtensions("")
+			_ = browser.RevealExtensionDir(*dir)
+		}
+		fmt.Fprintf(out, "已释放 Clowder Browser 扩展（v%s）到：\n  %s\n\n加载步骤：\n  1. Chrome 打开 chrome://extensions\n  2. 开启右上角「开发者模式」\n  3. 直接将上方文件夹拖进 Chrome，或点「加载已解压的扩展程序」选择该文件夹\n", browser.ExtensionVersion(), *dir)
+		return nil
+
+	case "uninstall":
+		fs := flag.NewFlagSet("browser uninstall", flag.ContinueOnError)
+		keepFolder := fs.Bool("keep-folder", false, "Keep ~/Clowder Browser Extension folder on disk")
+		openChrome := fs.Bool("open", false, "Open Chrome extension details page to remove it from Chrome")
+		apiURL := fs.String("api", "", "Clowder server base URL")
+		dataPath := fs.String("data", defaultDB, "SQLite database path")
+		if err := fs.Parse(rest); err != nil {
+			return err
+		}
+		base := resolveBrowserAPIURL(*apiURL, *dataPath)
+		payload := fmt.Sprintf(`{"removeFolder":%v,"openChrome":%v}`, !*keepFolder, *openChrome)
+		client := &http.Client{Timeout: 10 * time.Second}
+		resp, err := client.Post(base+"/api/v1/browser/uninstall", "application/json", strings.NewReader(payload))
+		if err != nil {
+			// Server not running: still clean local folder if requested
+			if !*keepFolder {
+				if rerr := browser.Remove(browser.DefaultDir()); rerr != nil {
+					return rerr
+				}
+			}
+			fmt.Fprintln(out, "本机猫咖服务未运行；已清理本地扩展目录。")
+			return nil
+		}
+		defer resp.Body.Close()
+		var res struct {
+			ClosedTabs    int  `json:"closedTabs"`
+			FolderRemoved bool `json:"folderRemoved"`
+		}
+		_ = json.NewDecoder(resp.Body).Decode(&res)
+		fmt.Fprintf(out, "已完成卸载：关闭 %d 个托管标签页，已从各 Agent 撤回 clowder-browser%s。\n", res.ClosedTabs, func() string {
+			if res.FolderRemoved {
+				return "，并删除了扩展目录"
+			}
+			return ""
+		}())
 		return nil
 
 	case "status":

@@ -44,6 +44,9 @@ type Server struct {
 
 	pickDirFn func(ctx context.Context) (string, error)
 
+	openChromeFn func(extID string) error
+	revealDirFn  func(dir string) error
+
 	harnessesMu      sync.Mutex
 	harnessesCache   []runtime.DetectedHarness
 	harnessesInFlight chan struct{}
@@ -56,8 +59,10 @@ func New(st *store.Store, eng *engine.Engine, runners *runtime.Registry) *Server
 		runners:   runners,
 		browser:   browser.NewRelay(),
 		quotas:    usage.NewQuotaService(st),
-		mux:       http.NewServeMux(),
-		pickDirFn: pickLocalFolderOS,
+		mux:          http.NewServeMux(),
+		pickDirFn:    pickLocalFolderOS,
+		openChromeFn: browser.OpenChromeExtensions,
+		revealDirFn:  browser.RevealExtensionDir,
 	}
 	s.loadBrowserConfig()
 	if eng != nil {
@@ -185,6 +190,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/browser/clean", s.handleBrowserClean)
 	s.mux.HandleFunc("PUT /api/v1/browser/config", s.handleBrowserConfig)
 	s.mux.HandleFunc("POST /api/v1/browser/enable-mcp", s.handleBrowserEnableMCP)
+	s.mux.HandleFunc("POST /api/v1/browser/uninstall", s.handleBrowserUninstall)
+	s.mux.HandleFunc("POST /api/v1/browser/open-chrome", s.handleBrowserOpenChrome)
 
 	// External Event Ingress (isolated /api/v1/ingest/* for reverse-proxy exposure + local CLI + management)
 	s.mux.HandleFunc("POST /api/v1/ingest/{sourceId}", s.handleIngestEvent)
