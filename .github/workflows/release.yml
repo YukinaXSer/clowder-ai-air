@@ -1,0 +1,90 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v2.0.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          check-latest: true
+
+      - name: Build embedded web UI
+        run: |
+          cd web
+          pnpm install --frozen-lockfile || pnpm install
+          pnpm build
+          cd ..
+          rm -rf internal/server/webdist/*
+          cp -R web/dist/* internal/server/webdist/
+
+      - name: Run Go tests
+        run: go test -race ./...
+
+      - name: Cross-compile and package binaries
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          SHORT_SHA="${COMMIT:0:7}"
+          BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          LDFLAGS="-s -w -X main.version=${TAG} -X main.commit=${SHORT_SHA} -X main.buildDate=${BUILD_DATE}"
+          mkdir -p dist
+
+          for target in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64; do
+            GOOS="${target%/*}"
+            GOARCH="${target#*/}"
+            STAGE="dist/stage_${GOOS}_${GOARCH}"
+            mkdir -p "${STAGE}"
+            CGO_ENABLED=0 GOOS="${GOOS}" GOARCH="${GOARCH}" \
+              go build -trimpath -ldflags "${LDFLAGS}" -o "${STAGE}/clowder" ./cmd/clowder
+            chmod 0755 "${STAGE}/clowder"
+            tar -C "${STAGE}" -czf "dist/clowder_${TAG}_${GOOS}_${GOARCH}.tar.gz" clowder
+            rm -rf "${STAGE}"
+          done
+
+          (cd dist && sha256sum clowder_*.tar.gz > checksums.txt)
+          cat dist/checksums.txt
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" dist/clowder_*.tar.gz dist/checksums.txt --clobber
+          else
+            gh release create "${TAG}" dist/clowder_*.tar.gz dist/checksums.txt \
+              --title "Clowder AI ${TAG}" \
+              --generate-notes
+          fi

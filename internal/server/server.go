@@ -32,6 +32,7 @@ type Server struct {
 	runners   *runtime.Registry
 	mux       *http.ServeMux
 	fsWatcher *fsWatcher
+	version   string
 
 	pickDirFn func(ctx context.Context) (string, error)
 
@@ -56,6 +57,10 @@ func New(st *store.Store, eng *engine.Engine, runners *runtime.Registry) *Server
 	}
 	s.registerRoutes()
 	return s
+}
+
+func (s *Server) SetVersion(v string) {
+	s.version = strings.TrimSpace(v)
 }
 
 func (s *Server) Close() error {
@@ -127,10 +132,14 @@ func (s *Server) registerRoutes() {
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	adapters := s.runners.Adapters()
 	sort.Strings(adapters)
-	writeJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"status":   "ok",
 		"adapters": adapters,
-	})
+	}
+	if s.version != "" {
+		resp["version"] = s.version
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {

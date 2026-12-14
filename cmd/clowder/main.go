@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -27,17 +28,45 @@ func main() {
 	home, _ := os.UserHomeDir()
 	defaultDB := filepath.Join(home, ".clowder-v2", "clowder.db")
 	var err error
-	switch {
-	case len(os.Args) >= 2 && os.Args[1] == "db":
+	sub := ""
+	if len(os.Args) >= 2 {
+		sub = os.Args[1]
+	}
+	switch sub {
+	case "serve":
+		err = runServer(os.Args[2:], defaultDB)
+	case "start":
+		err = runStartCLI(os.Args[2:], defaultDB, os.Stdout)
+	case "stop":
+		err = runStopCLI(os.Args[2:], defaultDB, os.Stdout)
+	case "restart":
+		err = runRestartCLI(os.Args[2:], defaultDB, os.Stdout)
+	case "status":
+		err = runStatusCLI(os.Args[2:], defaultDB, os.Stdout)
+	case "logs":
+		err = runLogsCLI(os.Args[2:], defaultDB, os.Stdout)
+	case "service":
+		err = runServiceCLI(os.Args[2:], defaultDB, os.Stdout)
+	case "update":
+		err = runUpdateCLI(os.Args[2:], defaultDB, os.Stdout)
+	case "version", "-v", "--version":
+		err = runVersionCLI(os.Stdout)
+	case "help", "-h", "--help":
+		printMainHelp(os.Stdout)
+	case "db":
 		err = runDBCLI(os.Args[2:], defaultDB, os.Stdin, os.Stdout)
-	case len(os.Args) >= 2 && os.Args[1] == "session":
+	case "session":
 		err = runSessionCLI(os.Args[2:], defaultDB, os.Stdout)
-	case len(os.Args) >= 2 && os.Args[1] == "peer":
+	case "peer":
 		err = runPeerCLI(os.Args[2:])
-	case len(os.Args) >= 2 && os.Args[1] == "ping":
+	case "ping":
 		err = runPingCLI(os.Args[2:])
 	default:
-		runServer(defaultDB)
+		if sub != "" && !strings.HasPrefix(sub, "-") {
+			err = fmt.Errorf("unknown command %q (run `clowder help` for usage)", sub)
+		} else {
+			err = runServer(os.Args[1:], defaultDB)
+		}
 	}
 	if err != nil && err != flag.ErrHelp {
 		fmt.Fprintln(os.Stderr, err)
@@ -45,14 +74,41 @@ func main() {
 	}
 }
 
-func runServer(defaultDB string) {
-	addr := flag.String("addr", "127.0.0.1:3030", "HTTP listen address")
-	dataPath := flag.String("data", defaultDB, "SQLite database path")
-	flag.Parse()
+func printMainHelp(out io.Writer) {
+	fmt.Fprintf(out, `%s
 
-	st, err := store.Open(*dataPath)
+用法:
+  clowder [serve] [--addr 127.0.0.1:3030] [--data ~/.clowder-v2/clowder.db]
+  clowder start   [--addr ...] [--data ...] [--autostart]   后台启动服务
+  clowder stop    [--data ...] [--force]                    停止后台服务
+  clowder restart [--addr ...] [--data ...] [--force]       重启后台服务
+  clowder status  [--data ...]                              查看运行状态与版本
+  clowder logs    [--data ...] [-n 80] [-f]                 查看后台日志
+  clowder service <install|uninstall|status>                管理开机自启（launchd / systemd）
+  clowder update  [--check] [--version vX.Y.Z] [--from-source] [--force] [--no-restart]
+  clowder version                                           查看当前版本
+
+内部/协作子命令:
+  clowder db / session / peer / ping
+`, formatVersionString())
+}
+
+func runServer(args []string, defaultDB string) error {
+	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
+	addr := fs.String("addr", defaultListenAddr, "HTTP listen address")
+	dataPath := fs.String("data", defaultDB, "SQLite database path")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	absData, err := filepath.Abs(*dataPath)
 	if err != nil {
-		log.Fatalf("open store: %v", err)
+		return err
+	}
+
+	st, err := store.Open(absData)
+	if err != nil {
+		return fmt.Errorf("open store: %w", err)
 	}
 	defer st.Close()
 
@@ -64,7 +120,7 @@ func runServer(defaultDB string) {
 	}
 
 	if err := st.SeedDefaultAgents(ctx); err != nil {
-		log.Fatalf("seed default agents: %v", err)
+		return fmt.Errorf("seed default agents: %w", err)
 	}
 
 	// Ensure current working directory is available as an initial project when projects list is empty.
@@ -76,14 +132,28 @@ func runServer(defaultDB string) {
 
 	reg := runtime.NewDefaultRegistry()
 	eng := engine.New(st, reg, engine.NewOpenAICompatDecider())
-	exePath, _ := os.Executable()
-	absData, err := filepath.Abs(*dataPath)
-	if err != nil {
-		log.Fatal(err)
-	}
+	exePath, _ := resolveExecutablePath()
 	eng.SetCLIEnv(normalizeLoopbackURL(*addr), exePath, absData)
 	srv := server.New(st, eng, reg)
+	srv.SetVersion(version)
 	defer srv.Close()
+
+	ln, err := net.Listen("tcp", *addr)
+	if err != nil {
+		return fmt.Errorf("listen %s: %w", *addr, err)
+	}
+
+	if err := writeServerState(absData, serverState{
+		PID:       os.Getpid(),
+		Addr:      *addr,
+		DataPath:  absData,
+		Version:   version,
+		StartedAt: time.Now().UTC().Format(time.RFC3339),
+		LogPath:   serverLogPath(absData),
+	}); err != nil {
+		log.Printf("warn: write server state: %v", err)
+	}
+	defer removeServerStateIfOwner(absData, os.Getpid())
 
 	httpSrv := &http.Server{
 		Addr:              *addr,
@@ -91,22 +161,31 @@ func runServer(defaultDB string) {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
+	serveErr := make(chan error, 1)
 	go func() {
-		log.Printf("Clowder AI v2 listening on http://%s (db: %s)", *addr, *dataPath)
-		if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			log.Fatalf("http server: %v", err)
+		log.Printf("Clowder AI %s listening on %s (db: %s)", version, normalizeLoopbackURL(*addr), absData)
+		if err := httpSrv.Serve(ln); err != nil && err != http.ErrServerClosed {
+			serveErr <- err
 		}
+		close(serveErr)
 	}()
 
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
-	<-stop
+	defer signal.Stop(stop)
+
+	select {
+	case err := <-serveErr:
+		return err
+	case <-stop:
+	}
 
 	log.Println("shutting down...")
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = httpSrv.Shutdown(shutdownCtx)
 	eng.Wait()
+	return nil
 }
 
 func normalizeLoopbackURL(addr string) string {
