@@ -53,6 +53,16 @@
   color: var(--ink-strong);
 }
 
+.sb-mute-btn.is-muted {
+  color: var(--amber, #c47f17);
+  background: rgba(196, 127, 23, 0.1);
+}
+
+.sb-mute-btn.is-muted:hover {
+  color: var(--amber, #c47f17);
+  background: rgba(196, 127, 23, 0.16);
+}
+
 .sb-search-strip {
   display: flex;
   align-items: center;
@@ -3721,6 +3731,118 @@ button.dm-peer-topic:hover {
   color: var(--ink-strong);
   font-weight: 500;
   box-shadow: 0 1px 2px rgba(15, 15, 15, 0.08);
+}
+
+.settings-section-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-3);
+  margin-top: 8px;
+  padding: 0 2px;
+  letter-spacing: 0.01em;
+}
+
+.notify-muted-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: var(--r-md);
+  background: rgba(196, 127, 23, 0.09);
+  color: var(--amber, #9a6310);
+  font-size: 12.5px;
+}
+
+:root[data-theme="dark"] .notify-muted-banner {
+  background: rgba(217, 155, 56, 0.14);
+  color: #e4b565;
+}
+
+.notify-muted-banner > span {
+  flex: 1;
+}
+
+.notify-perm-tag {
+  font-size: 12px;
+  color: var(--ink-3);
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: var(--hover);
+  flex-shrink: 0;
+}
+
+.notify-events-card {
+  border-radius: var(--r-md);
+  background: var(--subtle);
+  padding: 6px 12px 8px;
+  display: flex;
+  flex-direction: column;
+}
+
+.notify-events-head {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-3);
+  padding: 5px 0 6px;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.notify-event-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.notify-event-row:last-child {
+  border-bottom: none;
+  padding-bottom: 4px;
+}
+
+.notify-event-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  cursor: pointer;
+  flex: 1;
+  min-width: 0;
+}
+
+.notify-event-check input[type="checkbox"] {
+  margin-top: 2px;
+  accent-color: var(--ink-strong);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.notify-event-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.notify-event-title {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink-strong);
+  line-height: 1.3;
+}
+
+.notify-event-desc {
+  font-size: 12px;
+  color: var(--ink-3);
+  line-height: 1.4;
+}
+
+.notify-preview-btn {
+  color: var(--ink-3);
+}
+
+.notify-preview-btn:hover {
+  color: var(--ink-strong);
 }
 
 /* Plan A: Agent Avatar + bottom-right Harness micro-badge */

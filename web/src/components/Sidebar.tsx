@@ -1,4 +1,4 @@
-import { Archive, BarChart3, BookMarked, Layers, Pin, Plus, Search, Settings, X } from "lucide-react";
+import { Archive, BarChart3, Bell, BellOff, BookMarked, Layers, Pin, Plus, Search, Settings, X } from "lucide-react";
 import { useMemo, useState } from "react";
 import { STATUS_META, type Topic } from "../lib/api";
 import { isImeComposing } from "../lib/ime";
@@ -12,6 +12,8 @@ interface SidebarProps {
   libraryActive?: boolean;
   libraryCount?: number;
   usageActive?: boolean;
+  notificationsMuted?: boolean;
+  onToggleMute?: () => void;
   onSelectTopic: (id: string) => void;
   onOpenWorks: () => void;
   onOpenLibrary: () => void;
@@ -32,6 +34,8 @@ export function Sidebar({
   libraryActive = false,
   libraryCount = 0,
   usageActive = false,
+  notificationsMuted = false,
+  onToggleMute,
   onSelectTopic,
   onOpenWorks,
   onOpenLibrary,
@@ -115,10 +119,26 @@ export function Sidebar({
         >
           <Plus size={16} />
         </button>
+        {onToggleMute && (
+          <button
+            type="button"
+            className={`icon-btn sb-mute-btn${notificationsMuted ? " is-muted" : ""}`}
+            title={
+              notificationsMuted
+                ? "提醒已静音 · 点击恢复桌面通知与提示音"
+                : "临时静音（暂停桌面通知与提示音）"
+            }
+            aria-label={notificationsMuted ? "恢复提醒" : "临时静音"}
+            aria-pressed={notificationsMuted}
+            onClick={onToggleMute}
+          >
+            {notificationsMuted ? <BellOff size={15} /> : <Bell size={15} />}
+          </button>
+        )}
         <button
           type="button"
           className="icon-btn"
-          title="设置（通用 · 成员 · 决策）"
+          title="设置（通用 · 成员 · 外部事件）"
           onClick={onOpenSettings}
         >
           <Settings size={15} />
