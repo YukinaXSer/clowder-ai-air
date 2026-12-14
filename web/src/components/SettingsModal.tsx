@@ -177,8 +177,6 @@ export function SettingsModal({
         color: getHarnessInfo(h.id).color,
         adapter: h.id,
         model: "",
-        role: "",
-        persona: "",
         aliases: [],
         available: true,
       });
@@ -272,7 +270,6 @@ export function SettingsModal({
         draft.avatar !== selectedAgent.avatar ||
         draft.adapter !== selectedAgent.adapter ||
         draft.model !== selectedAgent.model ||
-        draft.persona !== selectedAgent.persona ||
         draft.available !== selectedAgent.available ||
         aliasesText !== selectedAgent.aliases.join(", ")),
   );
@@ -686,18 +683,6 @@ export function SettingsModal({
                           </div>
                         </>
                       )}
-                    </div>
-
-                    {/* Grouped macOS Card 2: Prompt */}
-                    <div className="inset-group inset-prompt-card">
-                      <div className="inset-prompt-head">补充提示</div>
-                      <textarea
-                        className="inset-textarea"
-                        rows={4}
-                        value={draft.persona}
-                        onChange={(e) => setDraft({ ...draft, persona: e.target.value })}
-                        placeholder="留空即可；可写偏好或说话风格"
-                      />
                     </div>
 
                     {/* Quiet collapsible advanced options */}

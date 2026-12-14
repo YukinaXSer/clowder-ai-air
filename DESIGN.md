@@ -33,7 +33,7 @@
    - Agent 真正需要人类拍板、选型或补充关键信息时，调用内置命令 `"$CLOWDER_BIN" ping "<简短原因>"` 主动 `@` 人类，将话题置顶进「待我回复」（看一眼不消，回复或点已知晓才消）。
 2. **Layer 2 · Decision API 语义路由层（智能补位）**：
    - 未命中 Layer 1 时，调用可插拔 `Decider.Decide(ctx, input)`（兼容专用 Decision API / OpenAI-compatible 快速结构化输出端点，支持配置 `Base URL / API Key / Model`）；
-   - 输入最近聊天记录、关联项目与成员职责画像，输出 `{ action: "wake"|"stop", targets, mode, confidence, reason }`；
+   - 输入最近聊天记录、关联项目与可用成员列表，输出 `{ action: "wake"|"stop", targets, mode, confidence, reason }`；
    - **Fail-Closed 置信度闸门**：仅当 `confidence >= 阈值` 时拉起目标 Agent 并在流中记录透明路由原因；低置信度或未配置时安静落为 `空闲`。
 3. **运行中实时插话（`Steer`）与同伴私聊（`dm` 通道）**：
    - `internal/runtime` 的 `RunHandle` 暴露 `Steer(ctx, text)`：Claude 通过双向 `stream-json`、Codex 通过 `codex app-server --stdio`（`turn/steer`）原生支持运行中途注入消息，不支持的适配器自动降级为轮末排队；

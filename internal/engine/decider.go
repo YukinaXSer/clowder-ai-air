@@ -69,7 +69,7 @@ func (d *OpenAICompatDecider) Decide(ctx context.Context, cfg store.DecisionAPIC
 			continue
 		}
 		availIDs[a.ID] = true
-		fmt.Fprintf(&roster, "- id=%q name=%q role=%q\n", a.ID, a.DisplayName, a.Role)
+		fmt.Fprintf(&roster, "- id=%q name=%q\n", a.ID, a.DisplayName)
 	}
 
 	var projNames []string
@@ -100,7 +100,7 @@ func (d *OpenAICompatDecider) Decide(ctx context.Context, cfg store.DecisionAPIC
 		fmt.Fprintf(&conv, "[%s] %s\n", who, truncateHeadTail(m.Content, 360))
 	}
 
-	sysPrompt := `你是多 Agent 协作工作台的决策路由层（Decision API）。根据聊天记录和成员画像，严格输出 JSON 对象，不得包含多余说明。
+	sysPrompt := `你是多 Agent 协作工作台的决策路由层（Decision API）。根据聊天记录和可用成员，严格输出 JSON 对象，不得包含多余说明。
 可选 action：
 - "wake"：明确需要拉起 targets 中的 1~2 位成员继续推进；mode 为 "serial" 或 "parallel"。
 - "stop"：当前对话已自然收口、或不需要再拉起任何 Agent。

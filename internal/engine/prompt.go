@@ -56,7 +56,7 @@ func BuildSystemPrompt(self store.Agent, topic store.Topic, allAgents []store.Ag
 	}
 	if len(teammates) > 0 {
 		fmt.Fprintf(&b, "\n# 同伴成员\n")
-		fmt.Fprintf(&b, "| ID | 名称 | 执行组合 | 说明 |\n|---|---|---|---|\n")
+		fmt.Fprintf(&b, "| ID | 名称 | 执行组合 |\n|---|---|---|\n")
 		for _, t := range teammates {
 			label := t.DisplayName
 			if leadAgent != nil && t.ID == leadAgent.ID {
@@ -66,11 +66,7 @@ func BuildSystemPrompt(self store.Agent, topic store.Topic, allAgents []store.Ag
 			if t.Model != "" {
 				spec = t.Adapter + " × " + t.Model
 			}
-			note := strings.TrimSpace(t.Persona)
-			if note == "" {
-				note = strings.TrimSpace(t.Role)
-			}
-			fmt.Fprintf(&b, "| `%s` | %s | `%s` | %s |\n", t.ID, label, spec, note)
+			fmt.Fprintf(&b, "| `%s` | %s | `%s` |\n", t.ID, label, spec)
 		}
 	}
 

@@ -65,8 +65,6 @@ CREATE TABLE IF NOT EXISTS agents (
 	color TEXT NOT NULL DEFAULT '#2383e2',
 	adapter TEXT NOT NULL,
 	model TEXT NOT NULL DEFAULT '',
-	role TEXT NOT NULL DEFAULT '',
-	persona TEXT NOT NULL DEFAULT '',
 	aliases_json TEXT NOT NULL DEFAULT '[]',
 	available INTEGER NOT NULL DEFAULT 1,
 	created_at TEXT NOT NULL,
@@ -160,6 +158,8 @@ CREATE TABLE IF NOT EXISTS settings (
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE messages ADD COLUMN ping_reason TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topic_projects ADD COLUMN position INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE agents DROP COLUMN restrictions_json`)
+	_, _ = s.db.ExecContext(ctx, `ALTER TABLE agents DROP COLUMN role`)
+	_, _ = s.db.ExecContext(ctx, `ALTER TABLE agents DROP COLUMN persona`)
 	// Normalize legacy topic statuses: `done` -> `idle`, and passive legacy `needs_reply` -> `idle`.
 	_, _ = s.db.ExecContext(ctx, `UPDATE topics SET status = 'idle' WHERE status = 'done'`)
 	_, _ = s.db.ExecContext(ctx, `
@@ -272,8 +272,6 @@ func (s *Store) SeedAgentsForAdapters(ctx context.Context, installedAdapters []s
 			Color:       "#D97757",
 			Adapter:     "claude",
 			Model:       "",
-			Role:        "",
-			Persona:     "",
 			Aliases:     []string{},
 			Available:   true,
 		},
@@ -285,8 +283,6 @@ func (s *Store) SeedAgentsForAdapters(ctx context.Context, installedAdapters []s
 			Color:       "#171715",
 			Adapter:     "codex",
 			Model:       "",
-			Role:        "",
-			Persona:     "",
 			Aliases:     []string{},
 			Available:   true,
 		},
@@ -298,8 +294,6 @@ func (s *Store) SeedAgentsForAdapters(ctx context.Context, installedAdapters []s
 			Color:       "#21C19A",
 			Adapter:     "devin",
 			Model:       "",
-			Role:        "",
-			Persona:     "",
 			Aliases:     []string{},
 			Available:   true,
 		},
@@ -311,8 +305,6 @@ func (s *Store) SeedAgentsForAdapters(ctx context.Context, installedAdapters []s
 			Color:       "#3186FF",
 			Adapter:     "antigravity",
 			Model:       "",
-			Role:        "",
-			Persona:     "",
 			Aliases:     []string{},
 			Available:   true,
 		},
@@ -324,8 +316,6 @@ func (s *Store) SeedAgentsForAdapters(ctx context.Context, installedAdapters []s
 			Color:       "#3186FF",
 			Adapter:     "gemini",
 			Model:       "",
-			Role:        "",
-			Persona:     "",
 			Aliases:     []string{},
 			Available:   true,
 		},
@@ -337,8 +327,6 @@ func (s *Store) SeedAgentsForAdapters(ctx context.Context, installedAdapters []s
 			Color:       "#4D6BFE",
 			Adapter:     "deepseek",
 			Model:       "",
-			Role:        "",
-			Persona:     "",
 			Aliases:     []string{},
 			Available:   true,
 		},
@@ -378,7 +366,7 @@ func (s *Store) SeedAgentsForAdapters(ctx context.Context, installedAdapters []s
 
 func (s *Store) ListAgents(ctx context.Context) ([]Agent, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, name, display_name, avatar, color, adapter, model, role, persona,
+		SELECT id, name, display_name, avatar, color, adapter, model,
 		       aliases_json, available, created_at, updated_at
 		FROM agents ORDER BY created_at ASC, id ASC`)
 	if err != nil {
@@ -399,7 +387,7 @@ func (s *Store) ListAgents(ctx context.Context) ([]Agent, error) {
 
 func (s *Store) GetAgent(ctx context.Context, id string) (Agent, error) {
 	row := s.db.QueryRowContext(ctx, `
-		SELECT id, name, display_name, avatar, color, adapter, model, role, persona,
+		SELECT id, name, display_name, avatar, color, adapter, model,
 		       aliases_json, available, created_at, updated_at
 		FROM agents WHERE id = ?`, id)
 	a, err := scanAgent(row)
@@ -431,10 +419,10 @@ func (s *Store) CreateAgent(ctx context.Context, a Agent) (Agent, error) {
 
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO agents (
-			id, name, display_name, avatar, color, adapter, model, role, persona,
+			id, name, display_name, avatar, color, adapter, model,
 			aliases_json, available, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		a.ID, a.Name, a.DisplayName, a.Avatar, a.Color, a.Adapter, a.Model, a.Role, a.Persona,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		a.ID, a.Name, a.DisplayName, a.Avatar, a.Color, a.Adapter, a.Model,
 		marshalJSON(a.Aliases, "[]"),
 		boolToInt(a.Available), now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano),
 	)
@@ -458,11 +446,10 @@ func (s *Store) UpdateAgent(ctx context.Context, a Agent) (Agent, error) {
 	_, err = s.db.ExecContext(ctx, `
 		UPDATE agents SET
 			name = ?, display_name = ?, avatar = ?, color = ?, adapter = ?, model = ?,
-			role = ?, persona = ?, aliases_json = ?,
-			available = ?, updated_at = ?
+			aliases_json = ?, available = ?, updated_at = ?
 		WHERE id = ?`,
 		a.Name, a.DisplayName, a.Avatar, a.Color, a.Adapter, a.Model,
-		a.Role, a.Persona, marshalJSON(a.Aliases, "[]"),
+		marshalJSON(a.Aliases, "[]"),
 		boolToInt(a.Available), a.UpdatedAt.Format(time.RFC3339Nano), a.ID,
 	)
 	if err != nil {
@@ -1137,7 +1124,7 @@ func scanAgent(r scanner) (Agent, error) {
 	var avail int
 	err := r.Scan(
 		&a.ID, &a.Name, &a.DisplayName, &a.Avatar, &a.Color, &a.Adapter, &a.Model,
-		&a.Role, &a.Persona, &aliasesRaw, &avail, &createdRaw, &updatedRaw,
+		&aliasesRaw, &avail, &createdRaw, &updatedRaw,
 	)
 	if err != nil {
 		return Agent{}, err

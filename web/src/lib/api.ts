@@ -6,8 +6,6 @@ export interface Agent {
   color: string;
   adapter: "claude" | "codex" | "gemini" | "mock" | string;
   model: string;
-  role: string;
-  persona: string;
   aliases: string[];
   available: boolean;
   createdAt: string;

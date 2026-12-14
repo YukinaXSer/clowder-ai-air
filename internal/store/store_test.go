@@ -311,3 +311,52 @@ func TestTopicProjectsPreserveInsertionOrder(t *testing.T) {
 		t.Fatalf("promoted order mismatch: got %+v", promoted.Projects)
 	}
 }
+
+func TestMigrateDropAgentRoleAndPersonaColumns(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "legacy-role-persona.db")
+
+	s1, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("open initial: %v", err)
+	}
+	if _, err := s1.db.ExecContext(ctx, `ALTER TABLE agents ADD COLUMN role TEXT NOT NULL DEFAULT 'architect'`); err != nil {
+		t.Fatalf("add legacy role column: %v", err)
+	}
+	if _, err := s1.db.ExecContext(ctx, `ALTER TABLE agents ADD COLUMN persona TEXT NOT NULL DEFAULT 'calm'`); err != nil {
+		t.Fatalf("add legacy persona column: %v", err)
+	}
+	if _, err := s1.CreateAgent(ctx, Agent{ID: "claude", Name: "Claude", DisplayName: "Claude", Adapter: "claude", Available: true}); err != nil {
+		t.Fatalf("create agent before reopen: %v", err)
+	}
+	_ = s1.Close()
+
+	s2, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("reopen migrated db: %v", err)
+	}
+	defer s2.Close()
+
+	rows, err := s2.db.QueryContext(ctx, `PRAGMA table_info(agents)`)
+	if err != nil {
+		t.Fatalf("pragma table_info: %v", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var name, typ string
+		var notNull, pk int
+		var dflt any
+		if err := rows.Scan(&cid, &name, &typ, &notNull, &dflt, &pk); err != nil {
+			t.Fatalf("scan pragma: %v", err)
+		}
+		if name == "role" || name == "persona" {
+			t.Fatalf("expected legacy column %q to be dropped on migrate", name)
+		}
+	}
+
+	got, err := s2.GetAgent(ctx, "claude")
+	if err != nil || got.DisplayName != "Claude" {
+		t.Fatalf("expected agent readable after migration, got %+v, err=%v", got, err)
+	}
+}

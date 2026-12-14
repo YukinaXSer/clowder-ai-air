@@ -45,10 +45,8 @@ type Agent struct {
 	DisplayName  string    `json:"displayName"`
 	Avatar       string    `json:"avatar"`
 	Color        string    `json:"color"`
-	Adapter      string    `json:"adapter"` // claude | codex | gemini | mock
-	Model        string    `json:"model"`
-	Role        string    `json:"role"`
-	Persona     string    `json:"persona"`
+	Adapter     string    `json:"adapter"` // claude | codex | gemini | mock
+	Model       string    `json:"model"`
 	Aliases     []string  `json:"aliases"`
 	Available   bool      `json:"available"`
 	CreatedAt    time.Time `json:"createdAt"`
