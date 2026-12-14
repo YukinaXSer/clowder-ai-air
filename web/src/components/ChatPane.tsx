@@ -16,6 +16,7 @@ import {
   Folder,
   FolderPlus,
   Info,
+  LogIn,
   MessageSquare,
   PanelRight,
   Trash2,
@@ -51,6 +52,7 @@ import {
 } from "./Composer";
 import { FileTypeIcon } from "./FileTypeIcon";
 import { FolderPickerPopover, shortenHomePath } from "./FolderPickerPopover";
+import type { HarnessLoginRequest } from "./HarnessLoginModal";
 import { LeadRoster } from "./LeadRoster";
 import { ProcessSteps } from "./ProcessSteps";
 import { WORK_KIND_LABELS } from "./WorkPreviewSurface";
@@ -95,6 +97,21 @@ interface ChatPaneProps {
   onRefreshWorktrees: () => void | Promise<void>;
   onBrowseWorktree: (wt: BrowsingWorktree) => void;
   onRemoveWorktrees: (projectId: string, paths: string[]) => Promise<string | null>;
+  onRequestHarnessLogin?: (req: HarnessLoginRequest) => void;
+}
+
+function isAuthErrorText(text: string): boolean {
+  const lower = text.toLowerCase();
+  return (
+    text.includes("登录或鉴权失效") ||
+    lower.includes("not signed in") ||
+    lower.includes("not logged in") ||
+    lower.includes("not authenticated") ||
+    lower.includes("authentication required") ||
+    lower.includes("authentication failed") ||
+    lower.includes("auth token is invalid") ||
+    lower.includes("unauthorized")
+  );
 }
 
 function formatTime(iso: string): string {
@@ -257,6 +274,7 @@ export function ChatPane({
   onRefreshWorktrees,
   onBrowseWorktree,
   onRemoveWorktrees,
+  onRequestHarnessLogin,
 }: ChatPaneProps) {
   const [titleDraft, setTitleDraft] = useState(topic.title);
   const [editingTitle, setEditingTitle] = useState(false);
@@ -1729,7 +1747,31 @@ export function ChatPane({
                     </div>
                   )}
 
-                  {m.errorText && <div className="msg-error">{m.errorText}</div>}
+                  {m.errorText && (
+                    <div className="msg-error">
+                      <span className="msg-error-text">{m.errorText}</span>
+                      {onRequestHarnessLogin &&
+                        ag &&
+                        isAuthErrorText(m.errorText) && (
+                          <button
+                            type="button"
+                            className="msg-error-login-btn"
+                            onClick={() =>
+                              onRequestHarnessLogin({
+                                adapter: ag.adapter,
+                                topicId: topic.id,
+                                agentId: ag.id,
+                                agentName: ag.displayName,
+                                reason: `${ag.displayName} 未登录或登录已过期`,
+                              })
+                            }
+                          >
+                            <LogIn size={12} />
+                            <span>去登录 {getHarnessInfo(ag.adapter).label}</span>
+                          </button>
+                        )}
+                    </div>
+                  )}
                 </div>
               </article>
             );

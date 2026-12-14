@@ -557,3 +557,75 @@ func TestSyncRunErrTransientRetriesOnce(t *testing.T) {
 		t.Fatalf("expected recovery after sync transient error, got %+v", last)
 	}
 }
+
+func TestAuthErrorPublishesEventAndRetryAgent(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	var calls atomic.Int32
+	mock := runtime.NewMockRunner()
+	mock.Handler = func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
+		if calls.Add(1) == 1 {
+			emit(runtime.Event{Kind: runtime.EventError, Err: "Not signed in. Run grok login."})
+			return
+		}
+		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "登录后正常回复"})
+	}
+
+	reg := runtime.NewDefaultRegistry()
+	reg.Register("mock", mock)
+	eng := New(st, reg, nil)
+
+	ctx := context.Background()
+	if _, err := st.CreateAgent(ctx, store.Agent{ID: "grok", Name: "Grok", DisplayName: "Grok", Adapter: "mock", Available: true}); err != nil {
+		t.Fatalf("create agent: %v", err)
+	}
+	tp, _ := st.CreateTopic(ctx, store.Topic{Title: "登录引导测试"}, nil)
+
+	ch, unsub := eng.Broker().Subscribe(tp.ID)
+	defer unsub()
+
+	_, err = eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@Grok 你好"})
+	if err != nil {
+		t.Fatalf("PostUserMessage: %v", err)
+	}
+	eng.Wait()
+
+	var sawAuthEvent bool
+	drain := true
+	for drain {
+		select {
+		case ev := <-ch:
+			if ev.Type == "auth_required" {
+				sawAuthEvent = true
+			}
+		default:
+			drain = false
+		}
+	}
+	if !sawAuthEvent {
+		t.Fatalf("expected auth_required SSE event on auth error")
+	}
+
+	if err := eng.RetryAgent(ctx, tp.ID, "grok"); err != nil {
+		t.Fatalf("RetryAgent failed: %v", err)
+	}
+	eng.Wait()
+
+	msgs, _ := st.ListMessages(ctx, tp.ID, 0)
+	var humanCount int
+	for _, m := range msgs {
+		if m.SenderType == store.SenderUser {
+			humanCount++
+		}
+	}
+	if humanCount != 1 {
+		t.Fatalf("RetryAgent should not inject synthetic human messages, got %d", humanCount)
+	}
+	if last := msgs[len(msgs)-1]; last.Status != store.StatusComplete || !strings.Contains(last.Content, "登录后正常回复") {
+		t.Fatalf("expected successful reply after RetryAgent, got %+v", last)
+	}
+}

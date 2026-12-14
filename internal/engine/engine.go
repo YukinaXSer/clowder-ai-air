@@ -877,6 +877,43 @@ func (e *Engine) Cancel(topicID, agentID string) {
 	}
 }
 
+// RetryAgent re-dispatches an idle agent on the latest non-error trigger message
+// in the topic (e.g. immediately after completing an auth sign-in flow) without
+// inserting an extra synthetic human message into the chat timeline.
+func (e *Engine) RetryAgent(ctx context.Context, topicID, agentID string) error {
+	agentID = strings.TrimSpace(agentID)
+	if agentID == "" {
+		return errors.New("agentId is required")
+	}
+	if _, err := e.store.GetTopic(ctx, topicID); err != nil {
+		return err
+	}
+	agent, err := e.store.GetAgent(ctx, agentID)
+	if err != nil {
+		return err
+	}
+	if e.isAgentActive(topicID, agent.ID) {
+		return errors.New("该成员正在回复中")
+	}
+	msgs, err := e.store.ListMessages(ctx, topicID, 0)
+	if err != nil {
+		return err
+	}
+	var trigger store.Message
+	for i := len(msgs) - 1; i >= 0; i-- {
+		m := msgs[i]
+		if m.Channel != store.ChannelPublic || m.Status == store.StatusError || m.Status == store.StatusStreaming {
+			continue
+		}
+		if m.SenderType == store.SenderAgent && m.AgentID == agent.ID {
+			continue
+		}
+		trigger = m
+		break
+	}
+	return e.dispatchTargets(topicID, []string{agent.ID}, ModeExecute, trigger, false, "", "登录后重新执行", 0, "")
+}
+
 // ArchiveTopic stops any active agents in the topic, clears pending attention/pin/unread flags,
 // and marks the topic as archived while preserving all messages, attachments, sessions, and search index.
 func (e *Engine) ArchiveTopic(ctx context.Context, topicID string) (store.Topic, error) {
@@ -1770,6 +1807,19 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 	// Failure bubbles directly to human ("出错了").
 	if msg.Status == store.StatusError {
 		e.updateTopicStatus(task.topicID, store.TopicError, formatTopicErrorNote(agent.DisplayName, errPhase, finalCls, errText, transientRetries))
+		if finalCls.Kind == ErrorKindAuth {
+			e.broker.Publish(task.topicID, SSEEvent{
+				Type: "auth_required",
+				Data: map[string]any{
+					"topicId":   task.topicID,
+					"messageId": msg.ID,
+					"agentId":   agent.ID,
+					"agentName": agent.DisplayName,
+					"adapter":   agent.Adapter,
+					"error":     msg.ErrorText,
+				},
+			})
+		}
 		return
 	}
 	if msg.Status != store.StatusComplete || ctx.Err() != nil {
