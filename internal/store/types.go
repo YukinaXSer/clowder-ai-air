@@ -47,11 +47,10 @@ type Agent struct {
 	Color        string    `json:"color"`
 	Adapter      string    `json:"adapter"` // claude | codex | gemini | mock
 	Model        string    `json:"model"`
-	Role         string    `json:"role"`
-	Persona      string    `json:"persona"`
-	Restrictions []string  `json:"restrictions"`
-	Aliases      []string  `json:"aliases"`
-	Available    bool      `json:"available"`
+	Role        string    `json:"role"`
+	Persona     string    `json:"persona"`
+	Aliases     []string  `json:"aliases"`
+	Available   bool      `json:"available"`
 	CreatedAt    time.Time `json:"createdAt"`
 	UpdatedAt    time.Time `json:"updatedAt"`
 }

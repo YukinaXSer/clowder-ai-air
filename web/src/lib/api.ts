@@ -8,7 +8,6 @@ export interface Agent {
   model: string;
   role: string;
   persona: string;
-  restrictions: string[];
   aliases: string[];
   available: boolean;
   createdAt: string;

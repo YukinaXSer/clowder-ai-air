@@ -67,7 +67,6 @@ CREATE TABLE IF NOT EXISTS agents (
 	model TEXT NOT NULL DEFAULT '',
 	role TEXT NOT NULL DEFAULT '',
 	persona TEXT NOT NULL DEFAULT '',
-	restrictions_json TEXT NOT NULL DEFAULT '[]',
 	aliases_json TEXT NOT NULL DEFAULT '[]',
 	available INTEGER NOT NULL DEFAULT 1,
 	created_at TEXT NOT NULL,
@@ -174,6 +173,7 @@ CREATE TABLE IF NOT EXISTS settings (
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE agents ADD COLUMN avatar TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE messages ADD COLUMN channel TEXT NOT NULL DEFAULT 'public'`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE messages ADD COLUMN recipient_agent_id TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.ExecContext(ctx, `ALTER TABLE agents DROP COLUMN restrictions_json`)
 	// Rename legacy "agy" harness/default agent to "antigravity".
 	_, _ = s.db.ExecContext(ctx, `UPDATE agents SET adapter = 'antigravity' WHERE adapter = 'agy'`)
 	_, _ = s.db.ExecContext(ctx, `
@@ -247,7 +247,6 @@ func (s *Store) SeedAgentsForAdapters(ctx context.Context, installedAdapters []s
 			Model:        "",
 			Role:         "",
 			Persona:      "",
-			Restrictions: []string{},
 			Aliases:      []string{"claude", "opus", "sonnet"},
 			Available:    true,
 		},
@@ -261,7 +260,6 @@ func (s *Store) SeedAgentsForAdapters(ctx context.Context, installedAdapters []s
 			Model:        "",
 			Role:         "",
 			Persona:      "",
-			Restrictions: []string{},
 			Aliases:      []string{"codex", "gpt"},
 			Available:    true,
 		},
@@ -275,7 +273,6 @@ func (s *Store) SeedAgentsForAdapters(ctx context.Context, installedAdapters []s
 			Model:        "",
 			Role:         "",
 			Persona:      "",
-			Restrictions: []string{},
 			Aliases:      []string{"devin"},
 			Available:    true,
 		},
@@ -289,7 +286,6 @@ func (s *Store) SeedAgentsForAdapters(ctx context.Context, installedAdapters []s
 			Model:        "",
 			Role:         "",
 			Persona:      "",
-			Restrictions: []string{},
 			Aliases:      []string{"antigravity", "agy"},
 			Available:    true,
 		},
@@ -303,7 +299,6 @@ func (s *Store) SeedAgentsForAdapters(ctx context.Context, installedAdapters []s
 			Model:        "",
 			Role:         "",
 			Persona:      "",
-			Restrictions: []string{},
 			Aliases:      []string{"gemini"},
 			Available:    true,
 		},
@@ -317,7 +312,6 @@ func (s *Store) SeedAgentsForAdapters(ctx context.Context, installedAdapters []s
 			Model:        "",
 			Role:         "",
 			Persona:      "",
-			Restrictions: []string{},
 			Aliases:      []string{"deepseek", "ds"},
 			Available:    true,
 		},
@@ -358,7 +352,7 @@ func (s *Store) SeedAgentsForAdapters(ctx context.Context, installedAdapters []s
 func (s *Store) ListAgents(ctx context.Context) ([]Agent, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, name, display_name, avatar, color, adapter, model, role, persona,
-		       restrictions_json, aliases_json, available, created_at, updated_at
+		       aliases_json, available, created_at, updated_at
 		FROM agents ORDER BY created_at ASC, id ASC`)
 	if err != nil {
 		return nil, err
@@ -379,7 +373,7 @@ func (s *Store) ListAgents(ctx context.Context) ([]Agent, error) {
 func (s *Store) GetAgent(ctx context.Context, id string) (Agent, error) {
 	row := s.db.QueryRowContext(ctx, `
 		SELECT id, name, display_name, avatar, color, adapter, model, role, persona,
-		       restrictions_json, aliases_json, available, created_at, updated_at
+		       aliases_json, available, created_at, updated_at
 		FROM agents WHERE id = ?`, id)
 	a, err := scanAgent(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -402,9 +396,6 @@ func (s *Store) CreateAgent(ctx context.Context, a Agent) (Agent, error) {
 	if strings.TrimSpace(a.Color) == "" {
 		a.Color = "#2383e2"
 	}
-	if a.Restrictions == nil {
-		a.Restrictions = []string{}
-	}
 	if len(a.Aliases) == 0 {
 		a.Aliases = []string{a.Name}
 	}
@@ -414,10 +405,10 @@ func (s *Store) CreateAgent(ctx context.Context, a Agent) (Agent, error) {
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO agents (
 			id, name, display_name, avatar, color, adapter, model, role, persona,
-			restrictions_json, aliases_json, available, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			aliases_json, available, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		a.ID, a.Name, a.DisplayName, a.Avatar, a.Color, a.Adapter, a.Model, a.Role, a.Persona,
-		marshalJSON(a.Restrictions, "[]"), marshalJSON(a.Aliases, "[]"),
+		marshalJSON(a.Aliases, "[]"),
 		boolToInt(a.Available), now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano),
 	)
 	if err != nil {
@@ -433,9 +424,6 @@ func (s *Store) UpdateAgent(ctx context.Context, a Agent) (Agent, error) {
 	}
 	a.CreatedAt = existing.CreatedAt
 	a.UpdatedAt = time.Now().UTC()
-	if a.Restrictions == nil {
-		a.Restrictions = []string{}
-	}
 	if a.Aliases == nil {
 		a.Aliases = []string{a.Name}
 	}
@@ -443,11 +431,11 @@ func (s *Store) UpdateAgent(ctx context.Context, a Agent) (Agent, error) {
 	_, err = s.db.ExecContext(ctx, `
 		UPDATE agents SET
 			name = ?, display_name = ?, avatar = ?, color = ?, adapter = ?, model = ?,
-			role = ?, persona = ?, restrictions_json = ?, aliases_json = ?,
+			role = ?, persona = ?, aliases_json = ?,
 			available = ?, updated_at = ?
 		WHERE id = ?`,
 		a.Name, a.DisplayName, a.Avatar, a.Color, a.Adapter, a.Model,
-		a.Role, a.Persona, marshalJSON(a.Restrictions, "[]"), marshalJSON(a.Aliases, "[]"),
+		a.Role, a.Persona, marshalJSON(a.Aliases, "[]"),
 		boolToInt(a.Available), a.UpdatedAt.Format(time.RFC3339Nano), a.ID,
 	)
 	if err != nil {
@@ -1169,18 +1157,16 @@ type scanner interface {
 
 func scanAgent(r scanner) (Agent, error) {
 	var a Agent
-	var restrictionsRaw, aliasesRaw, createdRaw, updatedRaw string
+	var aliasesRaw, createdRaw, updatedRaw string
 	var avail int
 	err := r.Scan(
 		&a.ID, &a.Name, &a.DisplayName, &a.Avatar, &a.Color, &a.Adapter, &a.Model,
-		&a.Role, &a.Persona, &restrictionsRaw, &aliasesRaw, &avail, &createdRaw, &updatedRaw,
+		&a.Role, &a.Persona, &aliasesRaw, &avail, &createdRaw, &updatedRaw,
 	)
 	if err != nil {
 		return Agent{}, err
 	}
-	a.Restrictions = []string{}
 	a.Aliases = []string{}
-	unmarshalJSON(restrictionsRaw, &a.Restrictions)
 	unmarshalJSON(aliasesRaw, &a.Aliases)
 	a.Available = avail != 0
 	a.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdRaw)

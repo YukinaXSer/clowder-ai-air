@@ -72,7 +72,6 @@ export function SettingsModal({
   const [selectedId, setSelectedId] = useState<string>(() => agents[0]?.id ?? "");
   const [draft, setDraft] = useState<Agent | null>(null);
   const [aliasesText, setAliasesText] = useState("");
-  const [restrictionsText, setRestrictionsText] = useState("");
   const [customModelMode, setCustomModelMode] = useState(false);
   const [openPop, setOpenPop] = useState<"none" | "add" | "avatar" | "harness" | "model">("none");
   const [savingMember, setSavingMember] = useState(false);
@@ -151,7 +150,6 @@ export function SettingsModal({
     }
     setDraft({ ...selectedAgent });
     setAliasesText(selectedAgent.aliases.join(", "));
-    setRestrictionsText(selectedAgent.restrictions.join("\n"));
     const knownModels =
       harnesses.find((h) => h.id === selectedAgent.adapter)?.models ??
       getHarnessInfo(selectedAgent.adapter).models;
@@ -190,7 +188,6 @@ export function SettingsModal({
         role: "",
         persona: "",
         aliases: [handle],
-        restrictions: [],
         available: true,
       });
       await onAgentsChanged();
@@ -220,10 +217,6 @@ export function SettingsModal({
       name,
       displayName: displayName || name,
       aliases: parsedAliases.length > 0 ? parsedAliases : [name],
-      restrictions: restrictionsText
-        .split("\n")
-        .map((s) => s.trim())
-        .filter(Boolean),
     };
     setSavingMember(true);
     try {
@@ -303,8 +296,7 @@ export function SettingsModal({
         draft.model !== selectedAgent.model ||
         draft.persona !== selectedAgent.persona ||
         draft.available !== selectedAgent.available ||
-        aliasesText !== selectedAgent.aliases.join(", ") ||
-        restrictionsText !== selectedAgent.restrictions.join("\n")),
+        aliasesText !== selectedAgent.aliases.join(", ")),
   );
 
   return (
@@ -731,7 +723,7 @@ export function SettingsModal({
                     <details className="member-adv">
                       <summary>
                         <ChevronRight size={12} />
-                        <span>高级选项（@标识 · 别名 · 硬约束）</span>
+                        <span>高级选项（@标识 · 别名）</span>
                       </summary>
                       <div className="member-adv-body">
                         <div className="settings-grid-2">
@@ -749,14 +741,6 @@ export function SettingsModal({
                               onChange={(e) => setAliasesText(e.target.value)}
                             />
                           </div>
-                        </div>
-                        <div className="field">
-                          <label>硬约束（每行一条）</label>
-                          <textarea
-                            rows={2}
-                            value={restrictionsText}
-                            onChange={(e) => setRestrictionsText(e.target.value)}
-                          />
                         </div>
                         <label
                           style={{

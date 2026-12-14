@@ -71,7 +71,7 @@ func (d *OpenAICompatDecider) Decide(ctx context.Context, cfg store.DecisionAPIC
 			continue
 		}
 		availIDs[a.ID] = true
-		fmt.Fprintf(&roster, "- id=%q name=%q role=%q restrictions=%v\n", a.ID, a.DisplayName, a.Role, a.Restrictions)
+		fmt.Fprintf(&roster, "- id=%q name=%q role=%q\n", a.ID, a.DisplayName, a.Role)
 	}
 
 	var projNames []string

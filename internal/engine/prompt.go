@@ -31,12 +31,6 @@ func BuildSystemPrompt(self store.Agent, topic store.Topic, allAgents []store.Ag
 	if self.Persona != "" {
 		fmt.Fprintf(&b, "- 个性与风格：%s\n", self.Persona)
 	}
-	if len(self.Restrictions) > 0 {
-		fmt.Fprintf(&b, "- 硬约束：\n")
-		for _, r := range self.Restrictions {
-			fmt.Fprintf(&b, "  - %s\n", r)
-		}
-	}
 
 	if len(topic.Projects) > 0 {
 		fmt.Fprintf(&b, "\n# 本话题关联项目目录\n")
