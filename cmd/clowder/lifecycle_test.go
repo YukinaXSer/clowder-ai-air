@@ -2,6 +2,7 @@ package main
 
 import (
 	"archive/tar"
+	"archive/zip"
 	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
@@ -174,9 +175,72 @@ func TestServiceConfigRoundTripAndLogTail(t *testing.T) {
 	}
 }
 
+func buildTestZip(t *testing.T, name string, binBytes []byte) ([]byte, string) {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	fw, err := zw.Create(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fw.Write(binBytes); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	data := buf.Bytes()
+	sum := sha256.Sum256(data)
+	return data, hex.EncodeToString(sum[:])
+}
+
+func TestReleaseAssetNameAndZipExtraction(t *testing.T) {
+	if got := releaseAssetName("v2.1.0", "windows", "amd64"); got != "clowder_v2.1.0_windows_amd64.zip" {
+		t.Fatalf("unexpected windows asset name: %q", got)
+	}
+	if got := releaseAssetName("v2.1.0", "darwin", "arm64"); got != "clowder_v2.1.0_darwin_arm64.tar.gz" {
+		t.Fatalf("unexpected darwin asset name: %q", got)
+	}
+	if got := releaseAssetName("v2.1.0", "linux", "amd64"); got != "clowder_v2.1.0_linux_amd64.tar.gz" {
+		t.Fatalf("unexpected linux asset name: %q", got)
+	}
+	if binaryFilename("windows") != "clowder.exe" || binaryFilename("linux") != "clowder" {
+		t.Fatalf("unexpected binaryFilename results")
+	}
+
+	tmp := t.TempDir()
+	want := []byte("MZ-fake-windows-binary")
+	zipBytes, _ := buildTestZip(t, "clowder.exe", want)
+	zipPath := filepath.Join(tmp, "clowder_v2.1.0_windows_amd64.zip")
+	if err := os.WriteFile(zipPath, zipBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(tmp, "out.exe")
+	if err := extractBinaryFromArchive(zipPath, dst, binaryFilename("windows")); err != nil {
+		t.Fatalf("extractBinaryFromArchive zip failed: %v", err)
+	}
+	got, err := os.ReadFile(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatalf("extracted bytes mismatch: got %q want %q", got, want)
+	}
+
+	// Missing binary inside zip must return an error.
+	emptyZip, _ := buildTestZip(t, "README.txt", []byte("hello"))
+	badZipPath := filepath.Join(tmp, "empty.zip")
+	if err := os.WriteFile(badZipPath, emptyZip, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := extractBinaryFromArchive(badZipPath, filepath.Join(tmp, "missing.exe"), "clowder.exe"); err == nil {
+		t.Fatalf("expected error for zip without clowder.exe")
+	}
+}
+
 func TestDaemonStartStatusRestartStopEndToEnd(t *testing.T) {
 	tmp := t.TempDir()
-	binPath := filepath.Join(tmp, "clowder")
+	binPath := filepath.Join(tmp, binaryFilename(runtime.GOOS))
 	buildCmd := exec.Command("go", "build", "-ldflags", "-X main.version=v2.9.9-test", "-o", binPath, ".")
 	if out, err := buildCmd.CombinedOutput(); err != nil {
 		t.Fatalf("build test clowder binary: %v (%s)", err, string(out))

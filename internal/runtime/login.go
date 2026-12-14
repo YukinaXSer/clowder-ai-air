@@ -17,7 +17,6 @@ import (
 	"regexp"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -156,7 +155,7 @@ func (m *LoginManager) Start(adapterID, methodID string) (LoginFlowSnapshot, err
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
 		cmd.Dir = home
 	}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	configureProcessGroup(cmd)
 	cmd.Env = buildLoginEnv(shimDir, shimPath)
 
 	stdin, err := cmd.StdinPipe()
@@ -203,19 +202,11 @@ func (m *LoginManager) Start(adapterID, methodID string) (LoginFlowSnapshot, err
 		shimDir: shimDir,
 	}
 
-	// Ensure whole process group is torn down on cancel/timeout.
-	pgid := cmd.Process.Pid
+	// Ensure whole process tree is torn down on cancel/timeout.
 	go func() {
 		select {
 		case <-ctx.Done():
-			_ = syscall.Kill(-pgid, syscall.SIGTERM)
-			timer := time.NewTimer(2 * time.Second)
-			defer timer.Stop()
-			select {
-			case <-f.done:
-			case <-timer.C:
-				_ = syscall.Kill(-pgid, syscall.SIGKILL)
-			}
+			terminateProcessTree(cmd, 2*time.Second, f.done)
 		case <-f.done:
 		}
 	}()
@@ -473,6 +464,22 @@ func createBrowserInterceptShim() (string, string, error) {
 	if err != nil {
 		return "", "", err
 	}
+	if goruntime.GOOS == "windows" {
+		cmdScript := "@echo off\r\n" +
+			"for %%A in (%*) do (\r\n" +
+			"  echo %%~A | findstr /b /i \"http:// https://\" >nul && (\r\n" +
+			"    echo [clowder-auth-url] %%~A 1>&2\r\n" +
+			"    exit /b 0\r\n" +
+			"  )\r\n" +
+			")\r\n" +
+			"exit /b 0\r\n"
+		shimPath := filepath.Join(dir, "clowder-browser-shim.cmd")
+		if err := os.WriteFile(shimPath, []byte(cmdScript), 0o700); err != nil {
+			_ = os.RemoveAll(dir)
+			return "", "", err
+		}
+		return dir, shimPath, nil
+	}
 	shimScript := `#!/bin/sh
 for arg in "$@"; do
   case "$arg" in
@@ -505,7 +512,7 @@ func buildLoginEnv(shimDir, shimPath string) []string {
 		if !ok {
 			continue
 		}
-		switch k {
+		switch strings.ToUpper(k) {
 		case "PATH":
 			curPath = v
 			continue

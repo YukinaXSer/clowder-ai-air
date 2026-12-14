@@ -1243,28 +1243,80 @@ func (s *Server) handlePickFolder(w http.ResponseWriter, r *http.Request) {
 }
 
 func pickLocalFolderOS(ctx context.Context) (string, error) {
-	if goruntime.GOOS != "darwin" {
-		return "", errFolderPickerUnsupported
-	}
-	cmd := exec.CommandContext(
-		ctx,
-		"osascript",
-		"-e",
-		`POSIX path of (choose folder with prompt "选择本地文件夹")`,
-	)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		msg := strings.TrimSpace(string(out))
-		if strings.Contains(msg, "-128") || strings.Contains(strings.ToLower(msg), "user canceled") {
+	switch goruntime.GOOS {
+	case "darwin":
+		cmd := exec.CommandContext(
+			ctx,
+			"osascript",
+			"-e",
+			`POSIX path of (choose folder with prompt "选择本地文件夹")`,
+		)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			msg := strings.TrimSpace(string(out))
+			if strings.Contains(msg, "-128") || strings.Contains(strings.ToLower(msg), "user canceled") {
+				return "", errFolderPickerCanceled
+			}
+			return "", fmt.Errorf("open Finder folder picker: %s", msg)
+		}
+		picked := strings.TrimSpace(string(out))
+		if picked == "" {
 			return "", errFolderPickerCanceled
 		}
-		return "", fmt.Errorf("open Finder folder picker: %s", msg)
+		return filepath.Clean(picked), nil
+
+	case "windows":
+		psScript := `Add-Type -AssemblyName System.Windows.Forms; ` +
+			`$f = New-Object System.Windows.Forms.FolderBrowserDialog; ` +
+			`$f.Description = '选择本地文件夹'; ` +
+			`if ($f.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($f.SelectedPath) }`
+		cmd := exec.CommandContext(ctx, "powershell", "-NoProfile", "-STA", "-Command", psScript)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			return "", fmt.Errorf("open Windows folder picker: %s", strings.TrimSpace(string(out)))
+		}
+		picked := strings.TrimSpace(string(out))
+		if picked == "" {
+			return "", errFolderPickerCanceled
+		}
+		return filepath.Clean(picked), nil
+
+	case "linux":
+		if path, err := exec.LookPath("zenity"); err == nil {
+			out, err := exec.CommandContext(ctx, path, "--file-selection", "--directory", "--title=选择本地文件夹").Output()
+			if err != nil {
+				var exitErr *exec.ExitError
+				if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+					return "", errFolderPickerCanceled
+				}
+				return "", fmt.Errorf("open zenity folder picker: %w", err)
+			}
+			picked := strings.TrimSpace(string(out))
+			if picked == "" {
+				return "", errFolderPickerCanceled
+			}
+			return filepath.Clean(picked), nil
+		}
+		if path, err := exec.LookPath("kdialog"); err == nil {
+			out, err := exec.CommandContext(ctx, path, "--getexistingdirectory").Output()
+			if err != nil {
+				var exitErr *exec.ExitError
+				if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+					return "", errFolderPickerCanceled
+				}
+				return "", fmt.Errorf("open kdialog folder picker: %w", err)
+			}
+			picked := strings.TrimSpace(string(out))
+			if picked == "" {
+				return "", errFolderPickerCanceled
+			}
+			return filepath.Clean(picked), nil
+		}
+		return "", errFolderPickerUnsupported
+
+	default:
+		return "", errFolderPickerUnsupported
 	}
-	picked := strings.TrimSpace(string(out))
-	if picked == "" {
-		return "", errFolderPickerCanceled
-	}
-	return filepath.Clean(picked), nil
 }
 
 // --- Static UI ---

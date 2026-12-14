@@ -60,19 +60,28 @@ jobs:
           LDFLAGS="-s -w -X main.version=${TAG} -X main.commit=${SHORT_SHA} -X main.buildDate=${BUILD_DATE}"
           mkdir -p dist
 
-          for target in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64; do
+          for target in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64 windows/amd64 windows/arm64; do
             GOOS="${target%/*}"
             GOARCH="${target#*/}"
             STAGE="dist/stage_${GOOS}_${GOARCH}"
             mkdir -p "${STAGE}"
+            if [ "${GOOS}" = "windows" ]; then
+              BIN_NAME="clowder.exe"
+            else
+              BIN_NAME="clowder"
+            fi
             CGO_ENABLED=0 GOOS="${GOOS}" GOARCH="${GOARCH}" \
-              go build -trimpath -ldflags "${LDFLAGS}" -o "${STAGE}/clowder" ./cmd/clowder
-            chmod 0755 "${STAGE}/clowder"
-            tar -C "${STAGE}" -czf "dist/clowder_${TAG}_${GOOS}_${GOARCH}.tar.gz" clowder
+              go build -trimpath -ldflags "${LDFLAGS}" -o "${STAGE}/${BIN_NAME}" ./cmd/clowder
+            chmod 0755 "${STAGE}/${BIN_NAME}"
+            if [ "${GOOS}" = "windows" ]; then
+              (cd "${STAGE}" && zip -q "../clowder_${TAG}_${GOOS}_${GOARCH}.zip" "${BIN_NAME}")
+            else
+              tar -C "${STAGE}" -czf "dist/clowder_${TAG}_${GOOS}_${GOARCH}.tar.gz" "${BIN_NAME}"
+            fi
             rm -rf "${STAGE}"
           done
 
-          (cd dist && sha256sum clowder_*.tar.gz > checksums.txt)
+          (cd dist && sha256sum clowder_*.tar.gz clowder_*.zip > checksums.txt)
           cat dist/checksums.txt
 
       - name: Publish GitHub Release
@@ -82,9 +91,9 @@ jobs:
         run: |
           set -euo pipefail
           if gh release view "${TAG}" >/dev/null 2>&1; then
-            gh release upload "${TAG}" dist/clowder_*.tar.gz dist/checksums.txt --clobber
+            gh release upload "${TAG}" dist/clowder_*.tar.gz dist/clowder_*.zip dist/checksums.txt --clobber
           else
-            gh release create "${TAG}" dist/clowder_*.tar.gz dist/checksums.txt \
+            gh release create "${TAG}" dist/clowder_*.tar.gz dist/clowder_*.zip dist/checksums.txt \
               --title "Clowder AI ${TAG}" \
               --generate-notes
           fi

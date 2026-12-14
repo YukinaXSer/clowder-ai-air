@@ -9,7 +9,6 @@ import (
 	"os/exec"
 	"regexp"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -51,11 +50,9 @@ func probeEnv() []string {
 func startProbeCmd(ctx context.Context, binPath string, args ...string) (*exec.Cmd, func()) {
 	cmd := exec.CommandContext(ctx, binPath, args...)
 	cmd.Env = probeEnv()
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	configureProcessGroup(cmd)
 	cleanup := func() {
-		if cmd.Process != nil {
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		}
+		killProcessTreeNow(cmd)
 		_ = cmd.Wait()
 	}
 	return cmd, cleanup

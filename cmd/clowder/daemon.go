@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -80,14 +81,6 @@ func removeServerStateIfOwner(dataPath string, pid int) {
 	if st.PID == pid {
 		_ = os.Remove(serverStatePath(dataPath))
 	}
-}
-
-func isProcessAlive(pid int) bool {
-	if pid <= 0 {
-		return false
-	}
-	err := syscall.Kill(pid, 0)
-	return err == nil || errors.Is(err, syscall.EPERM)
 }
 
 type healthSnapshot struct {
@@ -217,7 +210,7 @@ func startDetachedServer(exePath, addr, dataPath string, out io.Writer) error {
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
 	cmd.Stdin = nil
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	configureDetachedServer(cmd)
 
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("start server process: %w", err)
@@ -247,16 +240,8 @@ func stopRunningServer(dataPath string, force bool, out io.Writer) (prevAddr str
 		return prevAddr, true, err
 	}
 
-	if err := syscall.Kill(st.PID, syscall.SIGTERM); err != nil && !errors.Is(err, syscall.ESRCH) {
-		return prevAddr, true, fmt.Errorf("send SIGTERM to pid %d: %w", st.PID, err)
-	}
-	if !waitForProcessExit(st.PID, 8*time.Second) {
-		if force {
-			_ = syscall.Kill(st.PID, syscall.SIGKILL)
-			_ = waitForProcessExit(st.PID, 2*time.Second)
-		} else {
-			return prevAddr, true, fmt.Errorf("等待进程 pid=%d 退出超时，可加 --force 强制结束", st.PID)
-		}
+	if err := stopServerProcess(st.PID, force); err != nil {
+		return prevAddr, true, err
 	}
 	_ = os.Remove(serverStatePath(dataPath))
 	if out != nil {
@@ -542,6 +527,9 @@ func sameCleanPath(a, b string) bool {
 	}
 	if err2 != nil {
 		bb = filepath.Clean(b)
+	}
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(aa, bb)
 	}
 	return aa == bb
 }

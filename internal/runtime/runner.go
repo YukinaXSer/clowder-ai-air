@@ -9,9 +9,9 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	goruntime "runtime"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -155,24 +155,40 @@ const (
 
 // sanitizeEnv copies os.Environ, strips unwanted vars, and syncs PWD/INIT_CWD when cwd is set.
 func sanitizeEnv(cwd string, stripKeys []string, extra map[string]string) []string {
+	caseInsensitive := goruntime.GOOS == "windows"
+	normKey := func(k string) string {
+		if caseInsensitive {
+			return strings.ToUpper(k)
+		}
+		return k
+	}
+
 	strip := map[string]bool{
-		"LS_COLORS": true,
-		"LSCOLORS":  true,
+		normKey("LS_COLORS"): true,
+		normKey("LSCOLORS"):  true,
 	}
 	for _, k := range stripKeys {
-		strip[k] = true
+		strip[normKey(k)] = true
+	}
+	overriddenKeys := make(map[string]bool, len(extra))
+	for k := range extra {
+		overriddenKeys[normKey(k)] = true
 	}
 
 	env := make([]string, 0, len(os.Environ())+len(extra)+2)
 	for _, kv := range os.Environ() {
 		k, _, ok := strings.Cut(kv, "=")
-		if !ok || strip[k] {
+		if !ok {
 			continue
 		}
-		if cwd != "" && (k == "PWD" || k == "INIT_CWD") {
+		nk := normKey(k)
+		if strip[nk] {
 			continue
 		}
-		if _, overridden := extra[k]; overridden {
+		if cwd != "" && (nk == normKey("PWD") || nk == normKey("INIT_CWD")) {
+			continue
+		}
+		if overriddenKeys[nk] {
 			continue
 		}
 		env = append(env, kv)
@@ -241,7 +257,7 @@ func startManagedProcess(
 		cmd.Dir = cwd
 	}
 	cmd.Env = env
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	configureProcessGroup(cmd)
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -271,19 +287,11 @@ func startManagedProcess(
 	}
 
 	doneProc := make(chan struct{})
-	// Watch context cancellation and escalate SIGTERM -> SIGKILL on process group.
+	// Watch context cancellation and tear down the child process tree cleanly.
 	go func() {
 		select {
 		case <-ctx.Done():
-			pgid := cmd.Process.Pid
-			_ = syscall.Kill(-pgid, syscall.SIGTERM)
-			timer := time.NewTimer(killGraceDelay)
-			defer timer.Stop()
-			select {
-			case <-doneProc:
-			case <-timer.C:
-				_ = syscall.Kill(-pgid, syscall.SIGKILL)
-			}
+			terminateProcessTree(cmd, killGraceDelay, doneProc)
 		case <-doneProc:
 		}
 	}()

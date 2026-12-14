@@ -2,6 +2,7 @@ package main
 
 import (
 	"archive/tar"
+	"archive/zip"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -135,7 +136,7 @@ func updateFromGitHubRelease(opts updateOptions, targetBin string, out io.Writer
 		return "", nil
 	}
 
-	assetName := fmt.Sprintf("clowder_%s_%s_%s.tar.gz", tag, opts.GOOS, opts.GOARCH)
+	assetName := releaseAssetName(tag, opts.GOOS, opts.GOARCH)
 	var archiveAsset, checksumAsset *githubAsset
 	for i := range rel.Assets {
 		a := &rel.Assets[i]
@@ -182,8 +183,8 @@ func updateFromGitHubRelease(opts updateOptions, targetBin string, out io.Writer
 		return "", err
 	}
 
-	newBinPath := filepath.Join(tmpDir, "clowder")
-	if err := extractBinaryFromTarGz(archivePath, newBinPath); err != nil {
+	newBinPath := filepath.Join(tmpDir, binaryFilename(opts.GOOS))
+	if err := extractBinaryFromArchive(archivePath, newBinPath, binaryFilename(opts.GOOS)); err != nil {
 		return "", fmt.Errorf("解压安装包失败: %w", err)
 	}
 
@@ -209,9 +210,9 @@ func updateFromSource(opts updateOptions, targetBin string, out io.Writer) (stri
 		return "", targetBin, nil
 	}
 
-	// If invoked via `go run` (temporary build dir), install to <repo>/bin/clowder instead.
+	// If invoked via `go run` (temporary build dir), install to <repo>/bin/clowder(.exe) instead.
 	if strings.Contains(targetBin, string(filepath.Separator)+"go-build") {
-		targetBin = filepath.Join(repoRoot, "bin", "clowder")
+		targetBin = filepath.Join(repoRoot, "bin", binaryFilename(opts.GOOS))
 		if err := os.MkdirAll(filepath.Dir(targetBin), 0o755); err != nil {
 			return "", targetBin, err
 		}
@@ -244,7 +245,7 @@ func updateFromSource(opts updateOptions, targetBin string, out io.Writer) (stri
 	nowUTC := time.Now().UTC().Format("2006-01-02T15:04:05Z")
 	ldflags := fmt.Sprintf("-s -w -X main.version=%s -X main.commit=%s -X main.buildDate=%s", newVer, gitCommit, nowUTC)
 
-	newBinPath := filepath.Join(tmpDir, "clowder")
+	newBinPath := filepath.Join(tmpDir, binaryFilename(opts.GOOS))
 	if err := runBuildStep(repoRoot, out, "go", "build", "-ldflags", ldflags, "-o", newBinPath, "./cmd/clowder"); err != nil {
 		return "", targetBin, fmt.Errorf("Go 二进制编译失败（运行中服务未受影响）: %w", err)
 	}
@@ -403,7 +404,64 @@ func verifyFileSHA256(filePath, expectedHex string) error {
 	return nil
 }
 
-func extractBinaryFromTarGz(archivePath, destPath string) error {
+func binaryFilename(goos string) string {
+	if goos == "windows" {
+		return "clowder.exe"
+	}
+	return "clowder"
+}
+
+func releaseAssetName(tag, goos, goarch string) string {
+	ext := ".tar.gz"
+	if goos == "windows" {
+		ext = ".zip"
+	}
+	return fmt.Sprintf("clowder_%s_%s_%s%s", tag, goos, goarch, ext)
+}
+
+func extractBinaryFromArchive(archivePath, destPath, wantName string) error {
+	if strings.HasSuffix(strings.ToLower(archivePath), ".zip") {
+		return extractBinaryFromZip(archivePath, destPath, wantName)
+	}
+	return extractBinaryFromTarGz(archivePath, destPath, wantName)
+}
+
+func extractBinaryFromZip(archivePath, destPath, wantName string) error {
+	zr, err := zip.OpenReader(archivePath)
+	if err != nil {
+		return err
+	}
+	defer zr.Close()
+
+	for _, f := range zr.File {
+		if f.FileInfo().IsDir() {
+			continue
+		}
+		base := filepath.Base(f.Name)
+		if !strings.EqualFold(base, wantName) && !strings.EqualFold(base, "clowder.exe") && base != "clowder" {
+			continue
+		}
+		rc, err := f.Open()
+		if err != nil {
+			return err
+		}
+		out, err := os.OpenFile(destPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+		if err != nil {
+			_ = rc.Close()
+			return err
+		}
+		_, copyErr := io.Copy(out, io.LimitReader(rc, 256<<20))
+		closeOutErr := out.Close()
+		_ = rc.Close()
+		if copyErr != nil {
+			return copyErr
+		}
+		return closeOutErr
+	}
+	return fmt.Errorf("压缩包中未找到 %s 可执行文件", wantName)
+}
+
+func extractBinaryFromTarGz(archivePath, destPath, wantName string) error {
 	f, err := os.Open(archivePath)
 	if err != nil {
 		return err
@@ -427,7 +485,8 @@ func extractBinaryFromTarGz(archivePath, destPath string) error {
 		if hdr.Typeflag != tar.TypeReg {
 			continue
 		}
-		if filepath.Base(hdr.Name) != "clowder" {
+		base := filepath.Base(hdr.Name)
+		if base != wantName && base != "clowder" {
 			continue
 		}
 		out, err := os.OpenFile(destPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
@@ -441,12 +500,13 @@ func extractBinaryFromTarGz(archivePath, destPath string) error {
 		}
 		return closeErr
 	}
-	return errors.New("压缩包中未找到 clowder 可执行文件")
+	return fmt.Errorf("压缩包中未找到 %s 可执行文件", wantName)
 }
 
 // replaceExecutableAtomic writes the replacement binary to a fresh file (new inode)
 // in the same directory as targetPath and renames it atomically. Using a fresh inode
-// avoids macOS Apple Silicon code-signature invalidation when replacing a running binary.
+// avoids macOS Apple Silicon code-signature invalidation when replacing a running binary;
+// on Windows, a running .exe cannot be overwritten directly but can be renamed aside first.
 func replaceExecutableAtomic(targetPath, newBinPath string) error {
 	dir := filepath.Dir(targetPath)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -484,6 +544,29 @@ func replaceExecutableAtomic(targetPath, newBinPath string) error {
 	}
 	if err := tmp.Close(); err != nil {
 		return err
+	}
+	if runtime.GOOS == "windows" {
+		oldPath := targetPath + ".old"
+		_ = os.Remove(oldPath)
+		hadOld := false
+		if _, statErr := os.Stat(targetPath); statErr == nil {
+			if err := os.Rename(targetPath, oldPath); err != nil {
+				return err
+			}
+			hadOld = true
+		}
+		if err := os.Rename(tmpPath, targetPath); err != nil {
+			if hadOld {
+				_ = os.Rename(oldPath, targetPath)
+			}
+			return err
+		}
+		cleanup = false
+		if hadOld {
+			// Best-effort cleanup; if the old .exe is still running it will be removed on next update.
+			_ = os.Remove(oldPath)
+		}
+		return nil
 	}
 	if err := os.Rename(tmpPath, targetPath); err != nil {
 		return err
