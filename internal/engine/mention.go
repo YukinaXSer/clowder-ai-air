@@ -48,7 +48,7 @@ func buildAliasTable(agents []store.Agent) []aliasEntry {
 		if !a.Available {
 			continue
 		}
-		candidates := append([]string{a.ID, a.Name, a.DisplayName}, a.Aliases...)
+		candidates := append([]string{a.Name, a.DisplayName}, a.Aliases...)
 		for _, c := range candidates {
 			c = strings.TrimSpace(strings.TrimPrefix(c, "@"))
 			if c == "" {

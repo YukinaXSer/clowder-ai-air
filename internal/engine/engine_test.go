@@ -479,3 +479,20 @@ func TestPeerDMFallbackQueueQuotaAndPrivacy(t *testing.T) {
 		t.Fatalf("expected DM quota error after %d DMs, got: %v", MaxDMsPerTurn, err)
 	}
 }
+
+func TestMentionRenamedAgentFollowsNewName(t *testing.T) {
+	agents := []store.Agent{
+		{ID: "claude", Name: "宪宪", DisplayName: "宪宪", Adapter: "claude", Available: true},
+		{ID: "claude2", Name: "Claude", DisplayName: "Claude", Adapter: "claude", Available: true},
+	}
+
+	gotRenamed := ResolveExplicitOrFallback("@宪宪 帮忙看看这段代码", store.Topic{}, agents, nil, false)
+	if !gotRenamed.Explicit || len(gotRenamed.TargetAgentIDs) != 1 || gotRenamed.TargetAgentIDs[0] != "claude" {
+		t.Fatalf("expected @宪宪 to match renamed agent, got %+v", gotRenamed)
+	}
+
+	gotOther := ResolveExplicitOrFallback("@Claude 看下另一个问题", store.Topic{}, agents, nil, false)
+	if !gotOther.Explicit || len(gotOther.TargetAgentIDs) != 1 || gotOther.TargetAgentIDs[0] != "claude2" {
+		t.Fatalf("expected @Claude to match only Claude without colliding on renamed agent's old ID, got %+v", gotOther)
+	}
+}

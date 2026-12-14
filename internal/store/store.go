@@ -200,6 +200,31 @@ CREATE TABLE IF NOT EXISTS settings (
 		SET lead_agent_id = 'antigravity'
 		WHERE lead_agent_id = 'agy'
 		  AND NOT EXISTS (SELECT 1 FROM agents WHERE id = 'agy')`)
+	// Normalize legacy starter agent handles/aliases (remove baked-in model names and match DisplayName).
+	for _, m := range []struct {
+		id         string
+		oldName    string
+		newName    string
+		oldAliases []string
+	}{
+		{"claude", "claude", "Claude", []string{`["claude","opus","sonnet"]`, `["claude"]`}},
+		{"codex", "codex", "Codex", []string{`["codex","gpt"]`, `["codex"]`}},
+		{"devin", "devin", "Devin", []string{`["devin"]`}},
+		{"antigravity", "antigravity", "Antigravity", []string{`["antigravity","agy"]`, `["agy","antigravity"]`, `["antigravity"]`}},
+		{"gemini", "gemini", "Gemini", []string{`["gemini"]`}},
+		{"deepseek", "deepseek", "DeepSeek", []string{`["deepseek","ds"]`, `["deepseek"]`}},
+	} {
+		_, _ = s.db.ExecContext(ctx,
+			`UPDATE agents SET name = ? WHERE id = ? AND name = ? AND display_name = ?`,
+			m.newName, m.id, m.oldName, m.newName,
+		)
+		for _, oldA := range m.oldAliases {
+			_, _ = s.db.ExecContext(ctx,
+				`UPDATE agents SET aliases_json = '[]' WHERE id = ? AND aliases_json = ?`,
+				m.id, oldA,
+			)
+		}
+	}
 	return nil
 }
 
@@ -238,82 +263,82 @@ func (s *Store) SeedAgentsForAdapters(ctx context.Context, installedAdapters []s
 
 	catalog := []Agent{
 		{
-			ID:           "claude",
-			Name:         "claude",
-			DisplayName:  "Claude",
-			Avatar:       "",
-			Color:        "#D97757",
-			Adapter:      "claude",
-			Model:        "",
-			Role:         "",
-			Persona:      "",
-			Aliases:      []string{"claude", "opus", "sonnet"},
-			Available:    true,
+			ID:          "claude",
+			Name:        "Claude",
+			DisplayName: "Claude",
+			Avatar:      "",
+			Color:       "#D97757",
+			Adapter:     "claude",
+			Model:       "",
+			Role:        "",
+			Persona:     "",
+			Aliases:     []string{},
+			Available:   true,
 		},
 		{
-			ID:           "codex",
-			Name:         "codex",
-			DisplayName:  "Codex",
-			Avatar:       "",
-			Color:        "#171715",
-			Adapter:      "codex",
-			Model:        "",
-			Role:         "",
-			Persona:      "",
-			Aliases:      []string{"codex", "gpt"},
-			Available:    true,
+			ID:          "codex",
+			Name:        "Codex",
+			DisplayName: "Codex",
+			Avatar:      "",
+			Color:       "#171715",
+			Adapter:     "codex",
+			Model:       "",
+			Role:        "",
+			Persona:     "",
+			Aliases:     []string{},
+			Available:   true,
 		},
 		{
-			ID:           "devin",
-			Name:         "devin",
-			DisplayName:  "Devin",
-			Avatar:       "",
-			Color:        "#21C19A",
-			Adapter:      "devin",
-			Model:        "",
-			Role:         "",
-			Persona:      "",
-			Aliases:      []string{"devin"},
-			Available:    true,
+			ID:          "devin",
+			Name:        "Devin",
+			DisplayName: "Devin",
+			Avatar:      "",
+			Color:       "#21C19A",
+			Adapter:     "devin",
+			Model:       "",
+			Role:        "",
+			Persona:     "",
+			Aliases:     []string{},
+			Available:   true,
 		},
 		{
-			ID:           "antigravity",
-			Name:         "antigravity",
-			DisplayName:  "Antigravity",
-			Avatar:       "",
-			Color:        "#3186FF",
-			Adapter:      "antigravity",
-			Model:        "",
-			Role:         "",
-			Persona:      "",
-			Aliases:      []string{"antigravity", "agy"},
-			Available:    true,
+			ID:          "antigravity",
+			Name:        "Antigravity",
+			DisplayName: "Antigravity",
+			Avatar:      "",
+			Color:       "#3186FF",
+			Adapter:     "antigravity",
+			Model:       "",
+			Role:        "",
+			Persona:     "",
+			Aliases:     []string{},
+			Available:   true,
 		},
 		{
-			ID:           "gemini",
-			Name:         "gemini",
-			DisplayName:  "Gemini",
-			Avatar:       "",
-			Color:        "#3186FF",
-			Adapter:      "gemini",
-			Model:        "",
-			Role:         "",
-			Persona:      "",
-			Aliases:      []string{"gemini"},
-			Available:    true,
+			ID:          "gemini",
+			Name:        "Gemini",
+			DisplayName: "Gemini",
+			Avatar:      "",
+			Color:       "#3186FF",
+			Adapter:     "gemini",
+			Model:       "",
+			Role:        "",
+			Persona:     "",
+			Aliases:     []string{},
+			Available:   true,
 		},
 		{
-			ID:           "deepseek",
-			Name:         "deepseek",
-			DisplayName:  "DeepSeek",
-			Avatar:       "",
-			Color:        "#4D6BFE",
-			Adapter:      "deepseek",
-			Model:        "",
-			Role:         "",
-			Persona:      "",
-			Aliases:      []string{"deepseek", "ds"},
-			Available:    true,
+			ID:          "deepseek",
+			Name:        "DeepSeek",
+			DisplayName: "DeepSeek",
+			Avatar:      "",
+			Color:       "#4D6BFE",
+			Adapter:     "deepseek",
+			Model:       "",
+			Role:        "",
+			Persona:     "",
+			Aliases:     []string{},
+			Available:   true,
 		},
 	}
 
@@ -396,8 +421,8 @@ func (s *Store) CreateAgent(ctx context.Context, a Agent) (Agent, error) {
 	if strings.TrimSpace(a.Color) == "" {
 		a.Color = "#2383e2"
 	}
-	if len(a.Aliases) == 0 {
-		a.Aliases = []string{a.Name}
+	if a.Aliases == nil {
+		a.Aliases = []string{}
 	}
 	a.CreatedAt = now
 	a.UpdatedAt = now
@@ -425,7 +450,7 @@ func (s *Store) UpdateAgent(ctx context.Context, a Agent) (Agent, error) {
 	a.CreatedAt = existing.CreatedAt
 	a.UpdatedAt = time.Now().UTC()
 	if a.Aliases == nil {
-		a.Aliases = []string{a.Name}
+		a.Aliases = []string{}
 	}
 
 	_, err = s.db.ExecContext(ctx, `

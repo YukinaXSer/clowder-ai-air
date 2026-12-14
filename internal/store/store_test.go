@@ -128,6 +128,16 @@ func TestMigrateLegacyAgyToAntigravity(t *testing.T) {
 		t.Fatalf("open: %v", err)
 	}
 	if _, err := s.CreateAgent(ctx, Agent{
+		ID:          "claude",
+		Name:        "claude",
+		DisplayName: "Claude",
+		Adapter:     "claude",
+		Aliases:     []string{"claude", "opus", "sonnet"},
+		Available:   true,
+	}); err != nil {
+		t.Fatalf("seed legacy claude: %v", err)
+	}
+	if _, err := s.CreateAgent(ctx, Agent{
 		ID:          "agy",
 		Name:        "agy",
 		DisplayName: "AGY",
@@ -161,11 +171,15 @@ func TestMigrateLegacyAgyToAntigravity(t *testing.T) {
 	}
 	defer s2.Close()
 
+	cl, err := s2.GetAgent(ctx, "claude")
+	if err != nil || cl.Name != "Claude" || len(cl.Aliases) != 0 {
+		t.Fatalf("expected legacy claude normalized without model aliases, got %+v err=%v", cl, err)
+	}
 	ag, err := s2.GetAgent(ctx, "antigravity")
 	if err != nil {
 		t.Fatalf("expected migrated antigravity agent, got err=%v", err)
 	}
-	if ag.Name != "antigravity" || ag.DisplayName != "Antigravity" || ag.Adapter != "antigravity" {
+	if ag.Name != "Antigravity" || ag.DisplayName != "Antigravity" || ag.Adapter != "antigravity" || len(ag.Aliases) != 0 {
 		t.Fatalf("unexpected migrated agent: %+v", ag)
 	}
 	tpAfter, err := s2.GetTopic(ctx, tp.ID)

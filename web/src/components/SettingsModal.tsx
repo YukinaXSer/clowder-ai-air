@@ -52,6 +52,10 @@ const TAB_TITLES: Record<SettingsTab, string> = {
   projects: "已挂载项目目录",
 };
 
+function deriveMentionHandle(displayName: string): string {
+  return displayName.trim().replace(/\s+/g, "-");
+}
+
 export function SettingsModal({
   agents,
   projects,
@@ -176,7 +180,7 @@ export function SettingsModal({
     const count = agents.filter((a) => a.adapter === h.id).length;
     const baseName = h.label.split(" ")[0];
     const displayName = count === 0 ? baseName : `${baseName} ${count + 1}`;
-    const handle = count === 0 ? h.id : `${h.id}${count + 1}`;
+    const handle = deriveMentionHandle(displayName);
     try {
       const created = await api.createAgent({
         name: handle,
@@ -187,7 +191,7 @@ export function SettingsModal({
         model: "",
         role: "",
         persona: "",
-        aliases: [handle],
+        aliases: [],
         available: true,
       });
       await onAgentsChanged();
@@ -207,7 +211,7 @@ export function SettingsModal({
       setMemberErr("请填写成员名称");
       return;
     }
-    const name = rawName || displayName.toLowerCase().replace(/\s+/g, "-");
+    const name = rawName || deriveMentionHandle(displayName);
     const parsedAliases = aliasesText
       .split(/[,，\s]+/)
       .map((s) => s.trim().replace(/^@/, ""))
@@ -216,7 +220,7 @@ export function SettingsModal({
       ...draft,
       name,
       displayName: displayName || name,
-      aliases: parsedAliases.length > 0 ? parsedAliases : [name],
+      aliases: parsedAliases,
     };
     setSavingMember(true);
     try {
@@ -540,7 +544,18 @@ export function SettingsModal({
                         <input
                           className="member-name-seamless"
                           value={draft.displayName}
-                          onChange={(e) => setDraft({ ...draft, displayName: e.target.value })}
+                          onChange={(e) => {
+                            const nextDisplayName = e.target.value;
+                            const prevAutoHandle = deriveMentionHandle(draft.displayName);
+                            const shouldSyncName =
+                              !draft.name.trim() ||
+                              draft.name.toLowerCase() === prevAutoHandle.toLowerCase();
+                            setDraft({
+                              ...draft,
+                              displayName: nextDisplayName,
+                              name: shouldSyncName ? deriveMentionHandle(nextDisplayName) : draft.name,
+                            });
+                          }}
                           placeholder="未命名成员"
                           aria-label="成员名称"
                         />
@@ -739,6 +754,7 @@ export function SettingsModal({
                             <input
                               value={aliasesText}
                               onChange={(e) => setAliasesText(e.target.value)}
+                              placeholder="留空即可；可填额外外号"
                             />
                           </div>
                         </div>

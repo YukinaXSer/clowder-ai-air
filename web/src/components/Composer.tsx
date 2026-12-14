@@ -45,16 +45,18 @@ export function Composer({
         id: a.id,
         handle: a.name,
         label: a.displayName,
+        aliases: a.aliases,
         sub: formatHarnessModel(a.adapter, a.model),
         agent: a as Agent | undefined,
       })),
-      ...specials,
+      ...specials.map((s) => ({ ...s, aliases: [] as string[] })),
     ];
     if (!mentionQuery) return items;
     return items.filter(
       (i) =>
         i.handle.toLowerCase().includes(mentionQuery) ||
-        i.label.toLowerCase().includes(mentionQuery),
+        i.label.toLowerCase().includes(mentionQuery) ||
+        i.aliases.some((al) => al.toLowerCase().includes(mentionQuery)),
     );
   }, [mentionQuery, availAgents]);
 
@@ -117,7 +119,9 @@ export function Composer({
                     <span className="dot" style={{ background: "var(--blue)" }} />
                   )}
                   <strong>@{item.handle}</strong>
-                  <span style={{ color: "var(--ink-2)" }}>{item.label}</span>
+                  {item.label !== item.handle && (
+                    <span style={{ color: "var(--ink-2)" }}>{item.label}</span>
+                  )}
                 </span>
                 <span
                   style={{
