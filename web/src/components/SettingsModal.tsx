@@ -454,34 +454,45 @@ export function SettingsModal({
                   {agents.length === 0 ? (
                     <div className="member-split-empty">点右上角「新建成员」添加</div>
                   ) : (
-                    agents.map((a) => (
-                      <button
-                        key={a.id}
-                        type="button"
-                        className={`member-list-item${selectedId === a.id ? " is-active" : ""}${!a.available ? " is-dim" : ""}`}
-                        onClick={() => setSelectedId(a.id)}
-                      >
-                        <AgentAvatar agent={a} size={30} showHarnessCorner />
-                        <div className="member-list-txt">
-                          <div className="member-list-name">{a.displayName}</div>
-                          <div className="member-list-sub">
-                            {(() => {
-                              const ah = harnesses.find((x) => x.id === a.adapter);
-                              const aOpts = resolveHarnessModelOptions(ah, a.adapter);
-                              const modelText = a.model
-                                ? getDisplayModelTitle(a.adapter, a.model, aOpts)
-                                : getHarnessInfo(a.adapter).label;
-                              return [
-                                modelText,
-                                a.reasoningEffort ? formatEffortShort(a.reasoningEffort) : "",
-                              ]
-                                .filter(Boolean)
-                                .join(" · ");
-                            })()}
+                    agents.map((a) => {
+                      const ah = harnesses.find((x) => x.id === a.adapter);
+                      const aOpts = resolveHarnessModelOptions(ah, a.adapter);
+                      const modelText = a.model
+                        ? getDisplayModelTitle(a.adapter, a.model, aOpts)
+                        : "";
+                      const effortText = a.reasoningEffort
+                        ? formatEffortShort(a.reasoningEffort)
+                        : "";
+                      const tooltipParts = [
+                        a.displayName,
+                        modelText || getHarnessInfo(a.adapter).label,
+                        effortText,
+                      ].filter(Boolean);
+                      return (
+                        <button
+                          key={a.id}
+                          type="button"
+                          className={`member-list-item${selectedId === a.id ? " is-active" : ""}${!a.available ? " is-dim" : ""}`}
+                          title={tooltipParts.join(" · ")}
+                          onClick={() => setSelectedId(a.id)}
+                        >
+                          <AgentAvatar agent={a} size={30} showHarnessCorner />
+                          <div className="member-list-txt">
+                            <span className="member-list-name">{a.displayName}</span>
+                            {(modelText || effortText) && (
+                              <span className="member-row-meta">
+                                {modelText && (
+                                  <span className="member-row-model">{modelText}</span>
+                                )}
+                                {effortText && (
+                                  <span className="member-row-effort">{effortText}</span>
+                                )}
+                              </span>
+                            )}
                           </div>
-                        </div>
-                      </button>
-                    ))
+                        </button>
+                      );
+                    })
                   )}
                 </div>
               </div>

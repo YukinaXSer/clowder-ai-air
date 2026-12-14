@@ -3620,7 +3620,8 @@ button.dm-peer-topic:hover {
 
 .member-list-item {
   width: 100%;
-  padding: 7px 8px;
+  height: 42px;
+  padding: 6px 8px;
   border-radius: 8px;
   display: flex;
   align-items: center;
@@ -3643,9 +3644,15 @@ button.dm-peer-topic:hover {
 .member-list-txt {
   flex: 1;
   min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
 }
 
 .member-list-name {
+  flex: 1 1 auto;
+  min-width: 0;
   font-size: 13px;
   font-weight: 500;
   color: var(--ink-strong);
@@ -3654,13 +3661,60 @@ button.dm-peer-topic:hover {
   white-space: nowrap;
 }
 
-.member-list-sub {
-  font-family: var(--font-code);
-  font-size: 11px;
-  color: var(--ink-3);
+.member-row-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  max-width: 82px;
+}
+
+.member-row-model {
+  font-family: var(--font-body);
+  font-size: 11.5px;
+  font-weight: 400;
+  color: rgba(55, 53, 47, 0.56);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.member-list-item.is-active .member-row-model {
+  color: rgba(55, 53, 47, 0.68);
+}
+
+:root[data-theme="dark"] .member-row-model {
+  color: #9e9b95;
+}
+
+:root[data-theme="dark"] .member-list-item.is-active .member-row-model {
+  color: #bab7b0;
+}
+
+.member-row-effort {
+  font-family: var(--font-body);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 16px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 5px;
+  color: var(--ink-2);
+  background: var(--subtle);
+  box-shadow: 0 0 0 0.5px var(--hairline-strong);
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.member-list-item.is-active .member-row-effort {
+  background: var(--paper);
+  color: var(--ink);
+}
+
+:root[data-theme="dark"] .member-list-item.is-active .member-row-effort {
+  background: var(--elevated);
 }
 
 .is-spinning {
@@ -3740,10 +3794,14 @@ button.dm-peer-topic:hover {
 }
 
 .member-hero-b-handle {
-  font-family: var(--font-code);
-  font-size: 11.5px;
-  color: var(--ink-3);
+  font-family: var(--font-body);
+  font-size: 12px;
+  color: rgba(55, 53, 47, 0.56);
   margin-top: 1px;
+}
+
+:root[data-theme="dark"] .member-hero-b-handle {
+  color: #9e9b95;
 }
 
 .inset-group {
