@@ -27,10 +27,11 @@ import (
 var embeddedWeb embed.FS
 
 type Server struct {
-	store   *store.Store
-	engine  *engine.Engine
-	runners *runtime.Registry
-	mux     *http.ServeMux
+	store     *store.Store
+	engine    *engine.Engine
+	runners   *runtime.Registry
+	mux       *http.ServeMux
+	fsWatcher *fsWatcher
 
 	pickDirFn func(ctx context.Context) (string, error)
 
@@ -46,8 +47,22 @@ func New(st *store.Store, eng *engine.Engine, runners *runtime.Registry) *Server
 		mux:       http.NewServeMux(),
 		pickDirFn: pickLocalFolderOS,
 	}
+	if eng != nil {
+		s.fsWatcher = newFSWatcher(func(topicID string, ev engine.SSEEvent) {
+			eng.Broker().Publish(topicID, ev)
+		})
+	} else {
+		s.fsWatcher = newFSWatcher(nil)
+	}
 	s.registerRoutes()
 	return s
+}
+
+func (s *Server) Close() error {
+	if s.fsWatcher != nil {
+		return s.fsWatcher.Close()
+	}
+	return nil
 }
 
 func (s *Server) Handler() http.Handler {
@@ -92,6 +107,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/topics/{id}/routing/preview", s.handlePreviewRouting)
 	s.mux.HandleFunc("POST /api/v1/topics/{id}/cancel", s.handleCancel)
 	s.mux.HandleFunc("GET /api/v1/topics/{id}/events", s.handleTopicEvents)
+	s.mux.HandleFunc("PUT /api/v1/topics/{id}/fs-watch", s.handleSetTopicFSWatch)
 
 	// Decision API Settings
 	s.mux.HandleFunc("GET /api/v1/settings/decision", s.handleGetDecisionConfig)
@@ -663,7 +679,35 @@ func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleTopicEvents(w http.ResponseWriter, r *http.Request) {
 	topicID := r.PathValue("id")
+	if clientID := strings.TrimSpace(r.URL.Query().Get("clientId")); clientID != "" && s.fsWatcher != nil {
+		release := s.fsWatcher.TrackConnection(clientID)
+		defer release()
+	}
 	s.streamSSE(w, r, topicID, fmt.Sprintf(`{"topicId":%q}`, topicID))
+}
+
+func (s *Server) handleSetTopicFSWatch(w http.ResponseWriter, r *http.Request) {
+	topicID := r.PathValue("id")
+	var body struct {
+		ClientID string   `json:"clientId"`
+		Paths    []string `json:"paths"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	clientID := strings.TrimSpace(body.ClientID)
+	if clientID == "" {
+		writeErr(w, http.StatusBadRequest, errors.New("clientId is required"))
+		return
+	}
+	var trees map[string]treeListing
+	if s.fsWatcher != nil {
+		trees = s.fsWatcher.SetClientWatches(clientID, topicID, body.Paths)
+	} else {
+		trees = map[string]treeListing{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"trees": trees})
 }
 
 func (s *Server) handleGlobalEvents(w http.ResponseWriter, r *http.Request) {
@@ -800,47 +844,12 @@ func (s *Server) handleListTree(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, errors.New("path is required"))
 		return
 	}
-	clean := filepath.Clean(target)
-	entries, err := os.ReadDir(clean)
+	listing, err := readTreeListing(target)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-
-	type treeEntry struct {
-		Name  string `json:"name"`
-		Path  string `json:"path"`
-		IsDir bool   `json:"isDir"`
-	}
-	items := make([]treeEntry, 0, len(entries))
-	for _, entry := range entries {
-		name := entry.Name()
-		if ignoredTreeEntries[name] {
-			continue
-		}
-		items = append(items, treeEntry{
-			Name:  name,
-			Path:  filepath.Join(clean, name),
-			IsDir: entry.IsDir(),
-		})
-	}
-	sort.Slice(items, func(i, j int) bool {
-		if items[i].IsDir != items[j].IsDir {
-			return items[i].IsDir
-		}
-		return strings.ToLower(items[i].Name) < strings.ToLower(items[j].Name)
-	})
-	const maxTreeEntries = 200
-	truncated := false
-	if len(items) > maxTreeEntries {
-		items = items[:maxTreeEntries]
-		truncated = true
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"path":      clean,
-		"entries":   items,
-		"truncated": truncated,
-	})
+	writeJSON(w, http.StatusOK, listing)
 }
 
 func (s *Server) handlePickFolder(w http.ResponseWriter, r *http.Request) {

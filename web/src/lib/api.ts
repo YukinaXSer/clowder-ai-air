@@ -174,6 +174,7 @@ export interface TreeListing {
   path: string;
   entries: TreeEntry[];
   truncated?: boolean;
+  error?: string;
 }
 
 export interface PickFolderResult {
@@ -301,6 +302,14 @@ export const api = {
     req<DirListing>(`/api/v1/fs/dirs${path ? `?path=${encodeURIComponent(path)}` : ""}`),
   listTree: (path: string) =>
     req<TreeListing>(`/api/v1/fs/tree?path=${encodeURIComponent(path)}`),
+  setTopicFSWatch: (topicId: string, clientId: string, paths: string[]) =>
+    req<{ trees: Record<string, TreeListing> }>(
+      `/api/v1/topics/${encodeURIComponent(topicId)}/fs-watch`,
+      {
+        method: "PUT",
+        body: JSON.stringify({ clientId, paths }),
+      },
+    ).then((r) => r.trees),
   pickFolder: () =>
     req<PickFolderResult>("/api/v1/fs/pick", { method: "POST" }),
 };
@@ -312,11 +321,17 @@ export interface TopicSSEHandlers {
   onMessageDone?: (m: Message) => void;
   onTopicUpdated?: (t: Topic) => void;
   onAgentStatus?: (d: { agentId: string; status: "working" | "idle"; messageId?: string }) => void;
+  onFSTreeUpdated?: (listing: TreeListing) => void;
   onReconnect?: () => void;
 }
 
-export function subscribeTopicEvents(topicId: string, h: TopicSSEHandlers): () => void {
-  const es = new EventSource(`/api/v1/topics/${encodeURIComponent(topicId)}/events`);
+export function subscribeTopicEvents(
+  topicId: string,
+  h: TopicSSEHandlers,
+  clientId?: string,
+): () => void {
+  const qs = clientId ? `?clientId=${encodeURIComponent(clientId)}` : "";
+  const es = new EventSource(`/api/v1/topics/${encodeURIComponent(topicId)}/events${qs}`);
   let openedOnce = false;
 
   es.addEventListener("ready", () => {
@@ -340,6 +355,9 @@ export function subscribeTopicEvents(topicId: string, h: TopicSSEHandlers): () =
   });
   es.addEventListener("agent_status", (e) => {
     h.onAgentStatus?.(JSON.parse((e as MessageEvent).data));
+  });
+  es.addEventListener("fs_tree_updated", (e) => {
+    h.onFSTreeUpdated?.(JSON.parse((e as MessageEvent).data));
   });
 
   return () => es.close();

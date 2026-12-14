@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChatPane } from "./components/ChatPane";
 import { NewTopicDraft } from "./components/NewTopicDraft";
 import { ScenePanel } from "./components/ScenePanel";
@@ -13,7 +13,15 @@ import {
   type Message,
   type Project,
   type Topic,
+  type TreeListing,
 } from "./lib/api";
+
+function makeWatchClientId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `fs-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
 
 function readInitialTheme(): ThemePref {
   const saved = localStorage.getItem("clowder-theme");
@@ -47,6 +55,20 @@ export function App() {
   const [draft, setDraft] = useState("");
 
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [fsReconnectTick, setFsReconnectTick] = useState(0);
+  const fsTreeListenerRef = useRef<((listing: TreeListing) => void) | null>(null);
+  const watchClientId = useMemo(
+    () => (activeTopicId && !creatingNewTopic ? makeWatchClientId() : ""),
+    [activeTopicId, creatingNewTopic],
+  );
+  const subscribeFSTree = useCallback((listener: (listing: TreeListing) => void) => {
+    fsTreeListenerRef.current = listener;
+    return () => {
+      if (fsTreeListenerRef.current === listener) {
+        fsTreeListenerRef.current = null;
+      }
+    };
+  }, []);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchInitialQuery, setSearchInitialQuery] = useState("");
   const [focusMessageId, setFocusMessageId] = useState<string | null>(null);
@@ -146,61 +168,71 @@ export function App() {
       if (!creatingNewTopic) markReadIfVisible(activeTopicId);
     });
 
-    const unsub = subscribeTopicEvents(activeTopicId, {
-      onReconnect: () => void loadTopicData(activeTopicId),
-      onMessageCreated: (m) => {
-        setMessages((prev) =>
-          prev.some((x) => x.id === m.id) ? prev : sortTimelineMessages([...prev, m]),
-        );
-        void refreshTopics();
+    const unsub = subscribeTopicEvents(
+      activeTopicId,
+      {
+        onReconnect: () => {
+          void loadTopicData(activeTopicId);
+          setFsReconnectTick((n) => n + 1);
+        },
+        onMessageCreated: (m) => {
+          setMessages((prev) =>
+            prev.some((x) => x.id === m.id) ? prev : sortTimelineMessages([...prev, m]),
+          );
+          void refreshTopics();
+        },
+        onDelta: (d) => {
+          setMessages((prev) =>
+            prev.map((m) => {
+              if (m.id !== d.messageId) return m;
+              if (d.kind === "thinking") {
+                return { ...m, thinking: (m.thinking ?? "") + d.text };
+              }
+              return { ...m, content: m.content + d.text };
+            }),
+          );
+        },
+        onToolEvent: (d) => {
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === d.messageId
+                ? { ...m, toolEvents: [...(m.toolEvents ?? []), d.event] }
+                : m,
+            ),
+          );
+        },
+        onMessageDone: (done) => {
+          setMessages((prev) =>
+            sortTimelineMessages(prev.map((m) => (m.id === done.id ? done : m))),
+          );
+          if (
+            !creatingNewTopic &&
+            done.senderType === "agent" &&
+            done.channel !== "dm" &&
+            done.status === "complete"
+          ) {
+            markReadIfVisible(activeTopicId, done.seq);
+          }
+        },
+        onTopicUpdated: (updated) => {
+          setTopics((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+        },
+        onAgentStatus: (st) => {
+          setActiveAgents((prev) => {
+            const set = new Set(prev);
+            if (st.status === "working") set.add(st.agentId);
+            else set.delete(st.agentId);
+            return Array.from(set);
+          });
+        },
+        onFSTreeUpdated: (listing) => {
+          fsTreeListenerRef.current?.(listing);
+        },
       },
-      onDelta: (d) => {
-        setMessages((prev) =>
-          prev.map((m) => {
-            if (m.id !== d.messageId) return m;
-            if (d.kind === "thinking") {
-              return { ...m, thinking: (m.thinking ?? "") + d.text };
-            }
-            return { ...m, content: m.content + d.text };
-          }),
-        );
-      },
-      onToolEvent: (d) => {
-        setMessages((prev) =>
-          prev.map((m) =>
-            m.id === d.messageId
-              ? { ...m, toolEvents: [...(m.toolEvents ?? []), d.event] }
-              : m,
-          ),
-        );
-      },
-      onMessageDone: (done) => {
-        setMessages((prev) =>
-          sortTimelineMessages(prev.map((m) => (m.id === done.id ? done : m))),
-        );
-        if (
-          !creatingNewTopic &&
-          done.senderType === "agent" &&
-          done.channel !== "dm" &&
-          done.status === "complete"
-        ) {
-          markReadIfVisible(activeTopicId, done.seq);
-        }
-      },
-      onTopicUpdated: (updated) => {
-        setTopics((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
-      },
-      onAgentStatus: (st) => {
-        setActiveAgents((prev) => {
-          const set = new Set(prev);
-          if (st.status === "working") set.add(st.agentId);
-          else set.delete(st.agentId);
-          return Array.from(set);
-        });
-      },
-    });
+      watchClientId,
+    );
     return unsub;
-  }, [activeTopicId, creatingNewTopic, loadTopicData, markReadIfVisible, refreshTopics]);
+  }, [activeTopicId, creatingNewTopic, watchClientId, loadTopicData, markReadIfVisible, refreshTopics]);
 
   // Clear unread when switching back to the browser tab while viewing an unread topic.
   useEffect(() => {
@@ -326,6 +358,9 @@ export function App() {
               <ScenePanel
                 topic={activeTopic}
                 projects={projects}
+                watchClientId={watchClientId}
+                fsReconnectTick={fsReconnectTick}
+                subscribeFSTree={subscribeFSTree}
                 refPickerOpen={refPickerOpen}
                 onRefPickerOpenChange={setRefPickerOpen}
                 onAttachRefProject={handleAttachRefProject}

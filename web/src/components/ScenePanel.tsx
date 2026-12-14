@@ -5,21 +5,24 @@ import {
   Folder,
   FolderPlus,
   MessageSquareQuote,
-  RefreshCw,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   api,
   type Project,
   type Topic,
   type TreeEntry,
+  type TreeListing,
 } from "../lib/api";
 import { FolderPickerPopover, shortenHomePath } from "./FolderPickerPopover";
 
 interface ScenePanelProps {
   topic: Topic;
   projects: Project[];
+  watchClientId: string;
+  fsReconnectTick: number;
+  subscribeFSTree: (listener: (listing: TreeListing) => void) => () => void;
   refPickerOpen: boolean;
   onRefPickerOpenChange: (open: boolean) => void;
   onAttachRefProject: (projectId: string) => Promise<void>;
@@ -32,6 +35,9 @@ interface ScenePanelProps {
 export function ScenePanel({
   topic,
   projects,
+  watchClientId,
+  fsReconnectTick,
+  subscribeFSTree,
   refPickerOpen,
   onRefPickerOpenChange,
   onAttachRefProject,
@@ -46,53 +52,134 @@ export function ScenePanel({
   const [loadingPaths, setLoadingPaths] = useState<Record<string, boolean>>({});
   const [treeErrors, setTreeErrors] = useState<Record<string, string>>({});
 
-  const loadDirEntries = useCallback(async (dirPath: string, force = false) => {
-    if (!force && treeCache[dirPath]) return;
-    setLoadingPaths((prev) => ({ ...prev, [dirPath]: true }));
-    setTreeErrors((prev) => {
-      if (!prev[dirPath]) return prev;
+  const treeCacheRef = useRef(treeCache);
+  treeCacheRef.current = treeCache;
+
+  const applyTreeListings = useCallback((listings: TreeListing[]) => {
+    if (listings.length === 0) return;
+    setTreeCache((prev) => {
+      let changed = false;
       const next = { ...prev };
-      delete next[dirPath];
-      return next;
-    });
-    try {
-      const res = await api.listTree(dirPath);
-      setTreeCache((prev) => ({ ...prev, [dirPath]: res.entries }));
-    } catch (e) {
-      setTreeErrors((prev) => ({
-        ...prev,
-        [dirPath]: e instanceof Error ? e.message : String(e),
-      }));
-    } finally {
-      setLoadingPaths((prev) => ({ ...prev, [dirPath]: false }));
-    }
-  }, [treeCache]);
-
-  // Auto-load root entries for attached repos.
-  useEffect(() => {
-    for (const p of topic.projects) {
-      if (expandedRepos[p.path] !== false && !treeCache[p.path] && !loadingPaths[p.path] && !treeErrors[p.path]) {
-        void loadDirEntries(p.path);
+      for (const listing of listings) {
+        if (!listing.error) {
+          next[listing.path] = listing.entries;
+          changed = true;
+        }
       }
-    }
-  }, [topic.projects, expandedRepos, treeCache, loadingPaths, treeErrors, loadDirEntries]);
+      return changed ? next : prev;
+    });
+    setTreeErrors((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const listing of listings) {
+        if (listing.error) {
+          if (next[listing.path] !== listing.error) {
+            next[listing.path] = listing.error;
+            changed = true;
+          }
+        } else if (next[listing.path]) {
+          delete next[listing.path];
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, []);
 
-  const handleRefreshFiles = () => {
-    setTreeCache({});
-    setTreeErrors({});
+  // Subscribe to real-time directory diffs pushed over the topic SSE stream.
+  useEffect(() => {
+    return subscribeFSTree((listing) => {
+      applyTreeListings([listing]);
+    });
+  }, [subscribeFSTree, applyTreeListings]);
+
+  // Compute the deterministic list of currently visible directories to watch.
+  const watchedDirs = useMemo(() => {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    const walk = (dirPath: string) => {
+      if (!dirPath || seen.has(dirPath)) return;
+      seen.add(dirPath);
+      out.push(dirPath);
+      const entries = treeCache[dirPath];
+      if (!entries) return;
+      for (const entry of entries) {
+        if (entry.isDir && expandedDirs[entry.path]) {
+          walk(entry.path);
+        }
+      }
+    };
     for (const p of topic.projects) {
       if (expandedRepos[p.path] !== false) {
-        void loadDirEntries(p.path, true);
+        walk(p.path);
       }
     }
-  };
+    out.sort();
+    return out;
+  }, [topic.projects, expandedRepos, expandedDirs, treeCache]);
+
+  const watchedDirsKey = watchedDirs.join("\0");
+
+  // Register OS-level directory watches and receive atomic initial snapshots.
+  useEffect(() => {
+    if (!watchClientId) return;
+    const paths = watchedDirsKey ? watchedDirsKey.split("\0") : [];
+    let cancelled = false;
+
+    const uncached = paths.filter((p) => !treeCacheRef.current[p]);
+    if (uncached.length > 0) {
+      setLoadingPaths((prev) => {
+        const next = { ...prev };
+        for (const p of uncached) next[p] = true;
+        return next;
+      });
+    }
+
+    void api
+      .setTopicFSWatch(topic.id, watchClientId, paths)
+      .then((trees) => {
+        if (cancelled) return;
+        applyTreeListings(Object.values(trees));
+      })
+      .catch((e) => {
+        if (cancelled) return;
+        const msg = e instanceof Error ? e.message : String(e);
+        setTreeErrors((prev) => {
+          const next = { ...prev };
+          for (const p of uncached) {
+            if (!treeCacheRef.current[p]) next[p] = msg;
+          }
+          return next;
+        });
+      })
+      .finally(() => {
+        if (uncached.length === 0) return;
+        setLoadingPaths((prev) => {
+          const next = { ...prev };
+          for (const p of uncached) delete next[p];
+          return next;
+        });
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [topic.id, watchClientId, watchedDirsKey, fsReconnectTick, applyTreeListings]);
+
+  // Release watches immediately when the file panel collapses or switches client.
+  useEffect(() => {
+    if (!watchClientId) return;
+    const tid = topic.id;
+    const cid = watchClientId;
+    return () => {
+      void api.setTopicFSWatch(tid, cid, []).catch(() => {
+        // ignore teardown errors
+      });
+    };
+  }, [topic.id, watchClientId]);
 
   const toggleDir = (dirPath: string) => {
-    const nextOpen = !expandedDirs[dirPath];
-    setExpandedDirs((prev) => ({ ...prev, [dirPath]: nextOpen }));
-    if (nextOpen && !treeCache[dirPath] && !loadingPaths[dirPath]) {
-      void loadDirEntries(dirPath);
-    }
+    setExpandedDirs((prev) => ({ ...prev, [dirPath]: !prev[dirPath] }));
   };
 
   const renderTreeNodes = (repo: Project, dirPath: string, depth: number): React.ReactNode => {
@@ -191,19 +278,9 @@ export function ScenePanel({
           <span className="scene-title-count">({topic.projects.length})</span>
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: 2 }}>
-          <button
-            type="button"
-            className="icon-btn"
-            title="刷新文件树"
-            onClick={handleRefreshFiles}
-          >
-            <RefreshCw size={13} />
-          </button>
-          <button type="button" className="icon-btn" title="收起文件面板" onClick={onClose}>
-            <X size={15} />
-          </button>
-        </div>
+        <button type="button" className="icon-btn" title="收起文件面板" onClick={onClose}>
+          <X size={15} />
+        </button>
       </div>
 
       <div className="scene-body">
@@ -221,11 +298,7 @@ export function ScenePanel({
                 <div
                   className="repo-head"
                   onClick={() => {
-                    const next = !isOpen;
-                    setExpandedRepos((prev) => ({ ...prev, [repo.path]: next }));
-                    if (next && !treeCache[repo.path] && !loadingPaths[repo.path]) {
-                      void loadDirEntries(repo.path);
-                    }
+                    setExpandedRepos((prev) => ({ ...prev, [repo.path]: !isOpen }));
                   }}
                 >
                   {isOpen ? (

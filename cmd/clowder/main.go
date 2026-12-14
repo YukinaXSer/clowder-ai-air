@@ -83,6 +83,7 @@ func runServer(defaultDB string) {
 	}
 	eng.SetCLIEnv(normalizeLoopbackURL(*addr), exePath, absData)
 	srv := server.New(st, eng, reg)
+	defer srv.Close()
 
 	httpSrv := &http.Server{
 		Addr:              *addr,
