@@ -227,8 +227,10 @@ func (r *CodexRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error
 	}
 
 	var threadResp struct {
+		Model  string `json:"model"`
 		Thread struct {
-			ID string `json:"id"`
+			ID    string `json:"id"`
+			Model string `json:"model"`
 		} `json:"thread"`
 	}
 	if err := json.Unmarshal(threadRaw, &threadResp); err != nil || threadResp.Thread.ID == "" {
@@ -242,12 +244,17 @@ func (r *CodexRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error
 		return nil, fmt.Errorf("%w: codex thread/resume returned mismatched id %s (want %s)", ErrSessionExpired, threadResp.Thread.ID, req.SessionID)
 	}
 
+	resolvedModel := strings.TrimSpace(threadResp.Model)
+	if resolvedModel == "" {
+		resolvedModel = strings.TrimSpace(threadResp.Thread.Model)
+	}
+
 	handle.stateMu.Lock()
 	handle.threadID = threadResp.Thread.ID
 	handle.stateMu.Unlock()
 
 	select {
-	case eventsCh <- Event{Kind: EventSessionInit, SessionID: threadResp.Thread.ID}:
+	case eventsCh <- Event{Kind: EventSessionInit, SessionID: threadResp.Thread.ID, Model: resolvedModel}:
 	case <-ctx.Done():
 	}
 

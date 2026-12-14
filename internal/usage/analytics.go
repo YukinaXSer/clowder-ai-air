@@ -331,13 +331,8 @@ func enrichRows(rows []store.UsageCallRow, pricer *Pricer) []enrichedRow {
 			er.ttftMS = maxInt64(0, r.Usage.TTFTMS)
 			er.toolCalls = maxInt(0, r.Usage.ToolCalls)
 		}
-		if er.model == "" {
-			if er.adapter != "" {
-				er.model = er.adapter + "-default"
-			} else {
-				er.model = "unknown"
-			}
-		}
+		// Keep model empty when neither the CLI nor the agent config recorded one,
+		// rather than fabricating a fake "<adapter>-default" model name.
 		// Total billed/processed tokens (same semantics as Magpie: uncached in + out + cache read + cache write)
 		er.total = er.in + er.out + er.cacheRead + er.cacheWrite
 		er.costUSD, er.priced, er.priceSource = pricer.Cost(er.model, r.Usage)
@@ -537,12 +532,16 @@ func BuildSummary(ctx context.Context, st *store.Store, periodRaw, fromRaw, toRa
 		mg := modelMap[mKey]
 		if mg == nil {
 			var mpPtr *ModelPrice
-			if mp, ok := pricer.Lookup(mKey); ok {
-				mpCopy := mp
-				mpPtr = &mpCopy
+			if mKey != "" {
+				if mp, ok := pricer.Lookup(mKey); ok {
+					mpCopy := mp
+					mpPtr = &mpCopy
+				}
 			}
 			display := ""
-			if mpPtr != nil && mpPtr.Display != "" {
+			if mKey == "" {
+				display = "未记录模型"
+			} else if mpPtr != nil && mpPtr.Display != "" {
 				display = mpPtr.Display
 			}
 			mg = &struct {
@@ -562,7 +561,7 @@ func BuildSummary(ctx context.Context, st *store.Store, periodRaw, fromRaw, toRa
 		}
 		mg.acc.add(r)
 		mg.outSum += r.out
-		if !r.priced && r.total > 0 {
+		if mKey != "" && !r.priced && r.total > 0 {
 			unpricedSet[mKey] = true
 		}
 
@@ -748,10 +747,16 @@ func BuildLedger(ctx context.Context, st *store.Store, periodRaw, fromRaw, toRaw
 		} else {
 			agentOpts[aID] = &FilterOption{ID: aID, Label: firstNonEmpty(r.raw.AgentName, aID), Count: 1}
 		}
-		if opt := modelOpts[r.model]; opt != nil {
+		mID := r.model
+		mLabel := r.model
+		if mID == "" {
+			mID = "__unknown__"
+			mLabel = "未记录模型"
+		}
+		if opt := modelOpts[mID]; opt != nil {
 			opt.Count++
 		} else {
-			modelOpts[r.model] = &FilterOption{ID: r.model, Label: r.model, Count: 1}
+			modelOpts[mID] = &FilterOption{ID: mID, Label: mLabel, Count: 1}
 		}
 		pID := r.raw.ProjectID
 		pLabel := r.raw.ProjectName
@@ -1026,8 +1031,14 @@ func matchesFilter(r enrichedRow, f Filter) bool {
 	if f.AgentID != "" && r.raw.AgentID != f.AgentID {
 		return false
 	}
-	if f.Model != "" && !strings.EqualFold(r.model, f.Model) {
-		return false
+	if f.Model != "" {
+		if f.Model == "__unknown__" {
+			if r.model != "" {
+				return false
+			}
+		} else if !strings.EqualFold(r.model, f.Model) {
+			return false
+		}
 	}
 	if f.ProjectID != "" {
 		if f.ProjectID == "__none__" {
@@ -1110,6 +1121,9 @@ func splitKeyOf(r enrichedRow, splitBy string) (key, label, color string) {
 		}
 		return r.raw.ProjectID, r.raw.ProjectName, ""
 	default:
+		if r.model == "" {
+			return "__unknown__", "未记录模型", ""
+		}
 		return r.model, r.model, ""
 	}
 }

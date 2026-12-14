@@ -174,6 +174,38 @@ func TestSummaryLedgerHeatmapAndCSV(t *testing.T) {
 	if !strings.Contains(buf.String(), "claude-sonnet-4-6") || !strings.Contains(buf.String(), "测试用量话题") {
 		t.Fatalf("CSV missing expected fields: %s", buf.String())
 	}
+
+	// Legacy row with no model recorded must not fabricate "<adapter>-default" or pollute unpricedModels.
+	agNoModel, err := st.CreateAgent(ctx, store.Agent{
+		Name: "legacy-codex", DisplayName: "Legacy Codex", Adapter: "codex", Model: "", Available: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = st.CreateMessage(ctx, store.Message{
+		TopicID: topic.ID, SenderType: store.SenderAgent, SenderName: agNoModel.DisplayName,
+		AgentID: agNoModel.ID, Content: "legacy", Status: store.StatusComplete,
+		Usage: &store.Usage{InputTokens: 500, OutputTokens: 50},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sumLegacy, err := BuildSummary(ctx, st, "7d", "", "", time.UTC, time.Now().Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range sumLegacy.ByModel {
+		if m.Model == "codex-default" {
+			t.Fatalf("must not fabricate codex-default model name: %+v", m)
+		}
+	}
+	if len(sumLegacy.UnpricedModels) != 0 {
+		t.Fatalf("empty legacy model must not appear in unpricedModels: %+v", sumLegacy.UnpricedModels)
+	}
+	ledUnknown, err := BuildLedger(ctx, st, "7d", "", "", Filter{Model: "__unknown__", Loc: time.UTC}, 0, 20, time.Now().Add(time.Minute))
+	if err != nil || ledUnknown.TotalRows != 1 {
+		t.Fatalf("expected 1 __unknown__ model row, got total=%d err=%v", ledUnknown.TotalRows, err)
+	}
 }
 
 func TestQuotaProbesAndHistory(t *testing.T) {

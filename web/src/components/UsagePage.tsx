@@ -941,19 +941,19 @@ function OverviewTab({
                           : "单价";
                   return (
                     <div
-                      key={m.model}
+                      key={m.model || "__unknown__"}
                       className="usage-list-row is-clickable"
-                      onClick={() => onDrillModel(m.model)}
+                      onClick={() => onDrillModel(m.model || "__unknown__")}
                       title="点击查看该模型的调用明细"
                     >
                       <div className="usage-row-who">
                         <div className="usage-row-text">
                           <span className="usage-row-name">
-                            {m.displayName || m.model}
+                            {m.displayName || m.model || "未记录模型"}
                           </span>
                           <span className="usage-row-sub">
-                            {m.displayName && m.displayName !== m.model ? `${m.model} · ` : ""}
-                            {m.adapter || "model"} · 缓存命中 {Math.round(m.totals.cacheHitRate * 100)}%
+                            {m.model && m.displayName && m.displayName !== m.model ? `${m.model} · ` : ""}
+                            {m.model ? (m.adapter || "model") : "早期历史记录未存模型名"} · 缓存命中 {Math.round(m.totals.cacheHitRate * 100)}%
                           </span>
                         </div>
                       </div>
@@ -967,24 +967,26 @@ function OverviewTab({
                         <span className="usage-row-share">{Math.round(share * 100)}%</span>
                       </div>
                       <div className="usage-row-metrics">
-                        <button
-                          type="button"
-                          className={`usage-price-btn${
-                            m.priceSource === "custom"
-                              ? " is-custom"
-                              : m.priceSource === "unpriced"
-                                ? " is-unpriced"
-                                : ""
-                          }`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onEditModelPrice(m);
-                          }}
-                          title="自定义该模型的每百万 Token 单价（USD）"
-                        >
-                          <Tag size={11} />
-                          <span>{priceLabel}</span>
-                        </button>
+                        {m.model && (
+                          <button
+                            type="button"
+                            className={`usage-price-btn${
+                              m.priceSource === "custom"
+                                ? " is-custom"
+                                : m.priceSource === "unpriced"
+                                  ? " is-unpriced"
+                                  : ""
+                            }`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onEditModelPrice(m);
+                            }}
+                            title="自定义该模型的每百万 Token 单价（USD）"
+                          >
+                            <Tag size={11} />
+                            <span>{priceLabel}</span>
+                          </button>
+                        )}
                         <div className="usage-row-metric">
                           <span className="usage-row-metric-main">{fmtNum(m.totals.totalTokens)}</span>
                           <span className="usage-row-metric-sub">{m.totals.calls} 次</span>
@@ -1717,7 +1719,7 @@ function LedgerTableRow({
           </button>
         </td>
         <td style={{ whiteSpace: "nowrap" }}>{row.agentName}</td>
-        <td style={{ whiteSpace: "nowrap", color: "var(--ink-2)" }}>{row.model}</td>
+        <td style={{ whiteSpace: "nowrap", color: "var(--ink-2)" }}>{row.model || "未记录模型"}</td>
         <td className="is-num">
           {fmtNum(row.inputTokens)}
           {row.cacheReadTokens > 0 && (
