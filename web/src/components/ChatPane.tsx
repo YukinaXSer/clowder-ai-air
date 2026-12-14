@@ -301,6 +301,42 @@ export function ChatPane({
   const st = STATUS_META[topic.status] ?? STATUS_META.idle;
   const showStatusPill = topic.status !== "idle";
   const statusDismissible = topic.status === "needs_reply" || topic.status === "error";
+  const workingAgents = useMemo(() => {
+    const ids: string[] = [];
+    const seen = new Set<string>();
+    const add = (id: string | undefined) => {
+      if (!id || seen.has(id)) return;
+      seen.add(id);
+      ids.push(id);
+    };
+    for (const id of activeAgents) add(id);
+    for (const m of orderedMessages) {
+      if (m.status === "streaming" && m.agentId) add(m.agentId);
+    }
+    return ids.map((id) => {
+      const found = agentMap.get(id);
+      if (found) return found;
+      const streamMsg = orderedMessages.find((m) => m.status === "streaming" && m.agentId === id);
+      return {
+        id,
+        displayName: streamMsg?.senderName ?? id,
+        name: id,
+        avatar: "",
+        color: "#2383e2",
+        adapter: "claude",
+      };
+    });
+  }, [activeAgents, orderedMessages, agentMap]);
+  const lastStreamingPublicMsg = useMemo(() => {
+    for (let i = orderedMessages.length - 1; i >= 0; i -= 1) {
+      const m = orderedMessages[i];
+      if (m.status === "streaming" && m.channel !== "dm") return m;
+    }
+    return null;
+  }, [orderedMessages]);
+  const visibleWorkingAgents = workingAgents.slice(0, 3);
+  const extraWorkingCount = Math.max(0, workingAgents.length - visibleWorkingAgents.length);
+  const workingNamesLabel = workingAgents.map((a) => a.displayName).join("、");
   const primaryProject = topic.projects[0] ?? null;
   const extraRepoCount = Math.max(0, topic.projects.length - 1);
   const attachedPaths = useMemo(() => topic.projects.map((p) => p.path), [topic.projects]);
@@ -511,6 +547,64 @@ export function ChatPane({
                 <span>{st.label}</span>
                 <X size={11} className="status-tag-dismiss" />
               </button>
+            ) : topic.status === "working" ? (
+              visibleWorkingAgents.length > 0 ? (
+                lastStreamingPublicMsg ? (
+                  <button
+                    type="button"
+                    className="status-tag is-working-avatars is-clickable"
+                    style={{ background: st.tint, color: st.ink }}
+                    title={`${workingNamesLabel} 正在处理（点击定位）`}
+                    aria-label={`${workingNamesLabel} 正在处理`}
+                    onClick={() => handleJumpToMessage(lastStreamingPublicMsg.id)}
+                  >
+                    <span className="dot is-breathing" style={{ background: st.color }} />
+                    <span className="working-avatar-stack">
+                      {visibleWorkingAgents.map((a) => (
+                        <span key={a.id} className="working-avatar-item">
+                          <AgentAvatar agent={a} size={19} />
+                        </span>
+                      ))}
+                    </span>
+                    {extraWorkingCount > 0 && (
+                      <span className="working-avatar-more">+{extraWorkingCount}</span>
+                    )}
+                  </button>
+                ) : (
+                  <span
+                    className="status-tag is-working-avatars"
+                    style={{ background: st.tint, color: st.ink }}
+                    title={`${workingNamesLabel} 正在处理`}
+                    aria-label={`${workingNamesLabel} 正在处理`}
+                  >
+                    <span className="dot is-breathing" style={{ background: st.color }} />
+                    <span className="working-avatar-stack">
+                      {visibleWorkingAgents.map((a) => (
+                        <span key={a.id} className="working-avatar-item">
+                          <AgentAvatar agent={a} size={19} />
+                        </span>
+                      ))}
+                    </span>
+                    {extraWorkingCount > 0 && (
+                      <span className="working-avatar-more">+{extraWorkingCount}</span>
+                    )}
+                  </span>
+                )
+              ) : (
+                <span
+                  className="status-tag is-working-routing"
+                  style={{ background: st.tint, color: st.ink }}
+                  title="正在分派成员"
+                  aria-label="正在分派成员"
+                >
+                  <span className="dot is-breathing" style={{ background: st.color }} />
+                  <span className="working-routing-dots" aria-hidden="true">
+                    <i />
+                    <i />
+                    <i />
+                  </span>
+                </span>
+              )
             ) : (
               <span className="status-tag" style={{ background: st.tint, color: st.ink }}>
                 <span className="dot" style={{ background: st.color }} />
@@ -685,12 +779,20 @@ export function ChatPane({
             const ag = m.agentId ? agentMap.get(m.agentId) : undefined;
             const allToolEvents = m.toolEvents ?? [];
             const toolUses = allToolEvents.filter((te) => te.type === "tool_use");
+            const toolResults = allToolEvents.filter((te) => te.type === "tool_result");
             const toolCallCount = toolUses.length > 0 ? toolUses.length : allToolEvents.length;
-            const primaryTool = toolUses[0] ?? allToolEvents[0];
+            const hasBodyContent = m.content.trim().length > 0;
+            const toolRunning =
+              m.status === "streaming" && (!hasBodyContent || toolUses.length > toolResults.length);
+            const primaryTool = toolRunning
+              ? (toolUses[toolUses.length - 1] ?? allToolEvents[allToolEvents.length - 1])
+              : (toolUses[0] ?? allToolEvents[0]);
             const primaryTarget = primaryTool ? summarizeToolTarget(primaryTool) : "";
             const hasThinking = Boolean(m.thinking);
             const hasSteps = hasThinking || allToolEvents.length > 0;
             const onlyThinking = hasThinking && allToolEvents.length === 0;
+            const isWaitingFirstToken =
+              m.status === "streaming" && !hasThinking && allToolEvents.length === 0 && !hasBodyContent;
             const isStepsOpen = Boolean(expandedStepsIds[m.id]);
             const isLead = Boolean(ag && topic.leadAgentId && ag.id === topic.leadAgentId);
             const explicitModel = ag?.model?.trim() ?? "";
@@ -783,12 +885,6 @@ export function ChatPane({
                           </button>
                         </>
                       )}
-                      {m.status === "streaming" && !onlyThinking && (
-                        <span className="msg-live">
-                          <span className="dot" style={{ background: "var(--blue)" }} />
-                          干活中
-                        </span>
-                      )}
                       {m.status === "interrupted" && (
                         <span className="msg-meta" style={{ color: "var(--amber)" }}>
                           已中断
@@ -851,13 +947,14 @@ export function ChatPane({
                   {allToolEvents.length > 0 && (
                     <button
                       type="button"
-                      className={`msg-tool-toggle${m.status === "streaming" ? " is-live" : ""}`}
+                      className={`msg-tool-toggle${toolRunning ? " is-live" : ""}`}
                       aria-expanded={isStepsOpen}
                       onClick={() => toggleSteps(m.id)}
                     >
                       <ChevronRight size={13} className="msg-chev" />
+                      {toolRunning && <span className="msg-tool-pulse" aria-hidden="true" />}
                       <span>
-                        {m.status === "streaming" ? (
+                        {toolRunning ? (
                           <>
                             正在执行 <span className="msg-tool-file">{primaryTarget}</span>…
                           </>
@@ -914,8 +1011,16 @@ export function ChatPane({
                     </div>
                   )}
 
+                  {isWaitingFirstToken && (
+                    <div className="msg-wait-dots" role="status" aria-label="正在生成回复">
+                      <i />
+                      <i />
+                      <i />
+                    </div>
+                  )}
+
                   {m.content && (
-                    <div className="msg-body">
+                    <div className={`msg-body${m.status === "streaming" ? " is-streaming" : ""}`}>
                       <MarkdownContent
                         content={m.content}
                         topicId={topic.id}
