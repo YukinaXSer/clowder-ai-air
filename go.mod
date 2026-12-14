@@ -3,6 +3,7 @@ module github.com/liu-zhengdong/clowder-ai
 go 1.27.1
 
 require (
+	github.com/coder/websocket v1.8.16 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/fsnotify/fsnotify v1.9.0 // indirect
 	github.com/google/uuid v1.6.0 // indirect

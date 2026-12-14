@@ -55,3 +55,8 @@ v2 彻底放弃老仓的 Node/TS 多服务、Redis 与 Socket.IO，以纯 Go（`
 在数据目录旁建立独立 `<dataDir>/library/`（`library.json` + `instructions.md` + `instruction-sets/*.md` + `skills/` + `backups/`），统一管理本机所有已检测 Agent（Claude Code / Codex / Antigravity / Gemini / Devin / DeepSeek Harness / Pi / Grok / ZCode / CodeBuddy / WorkBuddy / Cursor / OpenCode）的多套指令集、Skills、MCP 服务器与项目级覆盖；界面在左栏「作品」下方提供独立「指令库」整岛工作台，同时通过 `clowder library` CLI 与 `/api/v1/library/*` REST API 暴露全部能力（含 `import-magpie --takeover` 无损接管）。
 - **曾考虑的方案**：直接移植 Magpie 7.3 万行的完整 `internal/library`（含社区市场、MCP/Skill 代理路由器、WSL 休眠追踪、RTK/billion-context/context-mode 与 30+ 冷门端），或在猫咖仅做前端壳子直调本机 `magpie`。前者将使 v2 体积翻倍并引入重度外部耦合，后者无法脱离 Magpie 独立运行，故选择按猫咖纯 Go 零新依赖方式精简复刻核心三件套 + 项目级安全写回。
 - **影响与约束**：指令一律以 `<!-- clowder:begin ... -->` / `<!-- clowder:end -->` 标记块增量写回（接管时原地替换旧 `magpie` 块），绝不覆盖用户手写正文；MCP（JSON / 保留式 TOML / DSH YAML Patch）与 Skills 严格依据 `applied` 所有权记录仅增删改猫咖自有条目，修改前自动备份；项目级新建产物全部写入 `.git/info/exclude`（兼容 worktree `commondir`），严禁修改项目 `.gitignore`。
+
+### 011：猫咖原生浏览器 MCP（`internal/browser` + 内嵌 MV3 扩展 + 三层自动回收）
+为让所有本机 Agent 免配置复用用户日常 Chrome 登录态并彻底摆脱 Magpie 依赖，将固定 RSA 公钥/固定扩展 ID 的纯 JS MV3 扩展通过 `//go:embed` 内嵌进单二进制（一键释放到 `~/Clowder Browser Extension`，Chrome 开发者模式加载免上架）；服务端暴露 loopback + 固定 `Origin` 校验的 WebSocket Relay、Streamable HTTP MCP（`/api/v1/browser/mcp`）与增量无障碍树 Diff，CLI 提供 `clowder mcp browser` stdio 桥与 `clowder browser install/status/clean`。为根治 Agent 遗留大量僵尸标签页，实行所有权硬隔离与三层自动回收（stdio 进程退出秒收、空闲 3 分钟定时回收、单会话上限 6 页 LRU 淘汰），并配防误伤护栏（用户拖出 `Clowder` 分组、专注浏览 ≥4 秒或在 Popup 点保留即转交人类所有权，永不误关用户自有标签页）。
+- **曾考虑的方案**：上架 Chrome Web Store，或由猫咖拉起独立无头 Chromium/Playwright 进程。因前者引入审核周期与外部账号依赖、后者无法复用用户日常 Chrome 登录态而否决。
+- **影响与约束**：WebSocket 与 MCP 端点严格限定本机 loopback，绝不接受未知 `Origin` 连接；Agent 仅允许关闭自己创建的标签页，引用用户标签页时一律克隆同 URL 到独立分组内操作。

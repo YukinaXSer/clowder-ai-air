@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/liu-zhengdong/clowder-ai/internal/browser"
 	"github.com/liu-zhengdong/clowder-ai/internal/engine"
 	"github.com/liu-zhengdong/clowder-ai/internal/library"
 	"github.com/liu-zhengdong/clowder-ai/internal/runtime"
@@ -32,8 +33,11 @@ type Server struct {
 	store     *store.Store
 	engine    *engine.Engine
 	runners   *runtime.Registry
-	library   *library.Manager
-	quotas    *usage.QuotaService
+	library    *library.Manager
+	browser    *browser.Relay
+	browserURL string
+	browserBin string
+	quotas     *usage.QuotaService
 	mux       *http.ServeMux
 	fsWatcher *fsWatcher
 	version   string
@@ -50,10 +54,12 @@ func New(st *store.Store, eng *engine.Engine, runners *runtime.Registry) *Server
 		store:     st,
 		engine:    eng,
 		runners:   runners,
+		browser:   browser.NewRelay(),
 		quotas:    usage.NewQuotaService(st),
 		mux:       http.NewServeMux(),
 		pickDirFn: pickLocalFolderOS,
 	}
+	s.loadBrowserConfig()
 	if eng != nil {
 		s.fsWatcher = newFSWatcher(func(topicID string, ev engine.SSEEvent) {
 			eng.Broker().Publish(topicID, ev)
@@ -70,6 +76,9 @@ func (s *Server) SetVersion(v string) {
 }
 
 func (s *Server) Close() error {
+	if s.browser != nil {
+		s.browser.Close()
+	}
 	if s.fsWatcher != nil {
 		return s.fsWatcher.Close()
 	}
@@ -166,6 +175,16 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("PUT /api/v1/library/projects/instructions", s.handleSetLibraryProjectInstr)
 	s.mux.HandleFunc("PUT /api/v1/library/projects/skills", s.handleSetLibraryProjectSkill)
 	s.mux.HandleFunc("PUT /api/v1/library/projects/mcp", s.handleSetLibraryProjectMCP)
+
+	// Built-in Clowder Browser MCP & Chrome extension relay
+	s.mux.HandleFunc("GET /api/v1/browser/ws", s.handleBrowserWS)
+	s.mux.HandleFunc("POST /api/v1/browser/mcp", s.handleBrowserMCP)
+	s.mux.HandleFunc("DELETE /api/v1/browser/sessions/{id}", s.handleBrowserCloseSession)
+	s.mux.HandleFunc("GET /api/v1/browser/status", s.handleBrowserStatus)
+	s.mux.HandleFunc("POST /api/v1/browser/install", s.handleBrowserInstall)
+	s.mux.HandleFunc("POST /api/v1/browser/clean", s.handleBrowserClean)
+	s.mux.HandleFunc("PUT /api/v1/browser/config", s.handleBrowserConfig)
+	s.mux.HandleFunc("POST /api/v1/browser/enable-mcp", s.handleBrowserEnableMCP)
 
 	// External Event Ingress (isolated /api/v1/ingest/* for reverse-proxy exposure + local CLI + management)
 	s.mux.HandleFunc("POST /api/v1/ingest/{sourceId}", s.handleIngestEvent)

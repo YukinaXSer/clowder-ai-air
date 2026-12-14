@@ -64,6 +64,10 @@ func main() {
 		err = runWorkCLI(os.Args[2:], defaultDB, os.Stdout)
 	case "library", "lib":
 		err = runLibraryCLI(os.Args[2:], defaultDB, os.Stdin, os.Stdout)
+	case "mcp":
+		err = runMCPCLI(os.Args[2:], defaultDB, os.Stdin, os.Stdout)
+	case "browser":
+		err = runBrowserCLI(os.Args[2:], defaultDB, os.Stdout)
 	case "emit":
 		err = runEmitCLI(os.Args[2:], defaultDB, os.Stdin, os.Stdout)
 	case "ping":
@@ -96,7 +100,7 @@ func printMainHelp(out io.Writer) {
   clowder version                                           查看当前版本
 
 内部/协作子命令:
-  clowder library / db / session / peer / work / emit / ping
+  clowder library / browser / mcp / db / session / peer / work / emit / ping
 `, formatVersionString())
 }
 
@@ -143,6 +147,7 @@ func runServer(args []string, defaultDB string) error {
 	eng.SetCLIEnv(normalizeLoopbackURL(*addr), exePath, absData)
 	srv := server.New(st, eng, reg)
 	srv.SetLibraryManager(library.NewManager(library.DefaultDirForDB(absData)))
+	srv.SetBrowserEnv(normalizeLoopbackURL(*addr), exePath)
 	srv.SetVersion(version)
 	defer srv.Close()
 

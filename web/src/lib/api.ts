@@ -765,6 +765,22 @@ export const api = {
       body: JSON.stringify({ dir, server, agents }),
     }),
 
+  // Built-in Clowder Browser MCP & Chrome extension
+  getBrowserStatus: () => req<BrowserStatus>("/api/v1/browser/status"),
+  installBrowserExtension: () =>
+    req<BrowserStatus>("/api/v1/browser/install", { method: "POST", body: JSON.stringify({}) }),
+  cleanBrowserTabs: () =>
+    req<{ closed: number; status: BrowserStatus }>("/api/v1/browser/clean", { method: "POST" }),
+  updateBrowserConfig: (cfg: { idleTimeoutSec: number; maxTabsPerSession: number }) =>
+    req<BrowserStatus>("/api/v1/browser/config", {
+      method: "PUT",
+      body: JSON.stringify(cfg),
+    }),
+  enableBrowserMCP: () =>
+    req<LibraryMutationResponse & { status: BrowserStatus }>("/api/v1/browser/enable-mcp", {
+      method: "POST",
+    }),
+
   // Usage & Quotas
   getUsageSummary: (opts: { period?: string; from?: string; to?: string; tz?: string }) => {
     const qs = new URLSearchParams();
@@ -831,6 +847,29 @@ export const api = {
       body: JSON.stringify(cfg),
     }),
 };
+
+export interface BrowserStatus {
+  connected: boolean;
+  browsers: {
+    id: string;
+    browser: string;
+    version: string;
+    managedCount: number;
+    connectedAt: string;
+  }[];
+  managedCount: number;
+  activeSessions: number;
+  extensionId: string;
+  extensionVersion: string;
+  extensionDir: string;
+  extensionWritten: boolean;
+  config: {
+    idleTimeoutSec: number;
+    maxTabsPerSession: number;
+  };
+  binPath: string;
+  serverUrl: string;
+}
 
 export interface LibraryTargetInfo {
   id: string;

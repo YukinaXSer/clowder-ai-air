@@ -1,0 +1,141 @@
+package main
+
+import (
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/liu-zhengdong/clowder-ai/internal/browser"
+)
+
+func resolveBrowserAPIURL(explicit, defaultDB string) string {
+	if u := strings.TrimSpace(explicit); u != "" {
+		return normalizeLoopbackURL(u)
+	}
+	if u := strings.TrimSpace(os.Getenv("CLOWDER_API_URL")); u != "" {
+		return normalizeLoopbackURL(u)
+	}
+	absData, err := filepath.Abs(defaultDB)
+	if err == nil {
+		if st, err := readServerState(absData); err == nil && st.Addr != "" && isProcessAlive(st.PID) {
+			return normalizeLoopbackURL(st.Addr)
+		}
+	}
+	return normalizeLoopbackURL(defaultListenAddr)
+}
+
+func runMCPCLI(args []string, defaultDB string, in io.Reader, out io.Writer) error {
+	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
+		fmt.Fprintln(out, "用法: clowder mcp browser [--api http://127.0.0.1:3030]")
+		return nil
+	}
+	switch args[0] {
+	case "browser":
+		fs := flag.NewFlagSet("mcp browser", flag.ContinueOnError)
+		apiURL := fs.String("api", "", "Clowder server base URL")
+		dataPath := fs.String("data", defaultDB, "SQLite database path")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		return browser.ServeStdio(in, out, resolveBrowserAPIURL(*apiURL, *dataPath))
+	default:
+		return fmt.Errorf("unknown mcp server %q (supported: browser)", args[0])
+	}
+}
+
+func runBrowserCLI(args []string, defaultDB string, out io.Writer) error {
+	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
+		fmt.Fprintf(out, `用法:
+  clowder browser install [--dir ~/Clowder Browser Extension] [--api ...]  释放 Chrome 扩展文件夹
+  clowder browser status  [--json]                                          查看扩展连接与托管标签数
+  clowder browser clean                                                     一键关闭全部 Agent 托管标签页
+`)
+		return nil
+	}
+
+	sub := args[0]
+	rest := args[1:]
+
+	switch sub {
+	case "install":
+		fs := flag.NewFlagSet("browser install", flag.ContinueOnError)
+		dir := fs.String("dir", browser.DefaultDir(), "Target folder for the Chrome extension")
+		apiURL := fs.String("api", "", "Clowder server base URL")
+		dataPath := fs.String("data", defaultDB, "SQLite database path")
+		if err := fs.Parse(rest); err != nil {
+			return err
+		}
+		base := resolveBrowserAPIURL(*apiURL, *dataPath)
+		if err := browser.Write(*dir, base); err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "已释放 Clowder Browser 扩展（v%s）到：\n  %s\n\n加载步骤：\n  1. Chrome 打开 chrome://extensions\n  2. 开启右上角「开发者模式」\n  3. 点击「加载已解压的扩展程序」，选择上方文件夹\n", browser.ExtensionVersion(), *dir)
+		return nil
+
+	case "status":
+		fs := flag.NewFlagSet("browser status", flag.ContinueOnError)
+		asJSON := fs.Bool("json", false, "Print raw JSON")
+		apiURL := fs.String("api", "", "Clowder server base URL")
+		dataPath := fs.String("data", defaultDB, "SQLite database path")
+		if err := fs.Parse(rest); err != nil {
+			return err
+		}
+		base := resolveBrowserAPIURL(*apiURL, *dataPath)
+		client := &http.Client{Timeout: 5 * time.Second}
+		resp, err := client.Get(base + "/api/v1/browser/status")
+		if err != nil {
+			return fmt.Errorf("无法连接本机猫咖服务 (%s): %w", base, err)
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		if *asJSON {
+			fmt.Fprintf(out, "%s\n", strings.TrimSpace(string(raw)))
+			return nil
+		}
+		var st browser.StatusSnapshot
+		if err := json.Unmarshal(raw, &st); err != nil {
+			return err
+		}
+		if st.Connected {
+			fmt.Fprintf(out, "状态：已连接（%d 个浏览器，当前托管 %d 个 Agent 标签页）\n", len(st.Browsers), st.ManagedCount)
+			for _, b := range st.Browsers {
+				fmt.Fprintf(out, "  • %s %s v%s（%d 个标签页）\n", b.ID, b.Browser, b.Version, b.ManagedCount)
+			}
+		} else {
+			fmt.Fprintf(out, "状态：未连接 Chrome 扩展\n")
+		}
+		fmt.Fprintf(out, "自动回收：空闲 %d 秒自动关闭 / 单会话上限 %d 个标签页\n", st.Config.IdleTimeoutSec, st.Config.MaxTabsPerSession)
+		fmt.Fprintf(out, "扩展目录：%s（已释放：%v）\n", st.ExtensionDir, st.ExtensionWritten)
+		return nil
+
+	case "clean":
+		fs := flag.NewFlagSet("browser clean", flag.ContinueOnError)
+		apiURL := fs.String("api", "", "Clowder server base URL")
+		dataPath := fs.String("data", defaultDB, "SQLite database path")
+		if err := fs.Parse(rest); err != nil {
+			return err
+		}
+		base := resolveBrowserAPIURL(*apiURL, *dataPath)
+		client := &http.Client{Timeout: 8 * time.Second}
+		resp, err := client.Post(base+"/api/v1/browser/clean", "application/json", nil)
+		if err != nil {
+			return fmt.Errorf("无法连接本机猫咖服务 (%s): %w", base, err)
+		}
+		defer resp.Body.Close()
+		var res struct {
+			Closed int `json:"closed"`
+		}
+		_ = json.NewDecoder(resp.Body).Decode(&res)
+		fmt.Fprintf(out, "已关闭 %d 个 Agent 托管标签页。\n", res.Closed)
+		return nil
+
+	default:
+		return fmt.Errorf("unknown browser subcommand %q (supported: install, status, clean)", sub)
+	}
+}

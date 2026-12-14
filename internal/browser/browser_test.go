@@ -1,0 +1,281 @@
+package browser
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+)
+
+func TestExtensionIDMatchesManifestKey(t *testing.T) {
+	got, err := ExtensionIDFromManifest()
+	if err != nil {
+		t.Fatalf("ExtensionIDFromManifest: %v", err)
+	}
+	if got != ExtensionID {
+		t.Fatalf("ExtensionID mismatch: const=%q manifest=%q", ExtensionID, got)
+	}
+	if ExtensionVersion() == "" {
+		t.Fatal("expected non-empty ExtensionVersion")
+	}
+}
+
+func TestWriteExtensionIdempotent(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "Clowder Browser Extension")
+	if err := Write(dir, "http://127.0.0.1:4567"); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	cfgBytes, err := os.ReadFile(filepath.Join(dir, "config.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(cfgBytes), `ws://127.0.0.1:4567`) {
+		t.Fatalf("unexpected config.js: %s", cfgBytes)
+	}
+	manifestBytes, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(manifestBytes), `"Clowder Browser"`) {
+		t.Fatalf("unexpected manifest.json: %s", manifestBytes)
+	}
+
+	// Second Write with same URL should leave mtime untouched
+	st1, _ := os.Stat(filepath.Join(dir, "background.js"))
+	time.Sleep(15 * time.Millisecond)
+	if err := Write(dir, "http://127.0.0.1:4567"); err != nil {
+		t.Fatal(err)
+	}
+	st2, _ := os.Stat(filepath.Join(dir, "background.js"))
+	if !st1.ModTime().Equal(st2.ModTime()) {
+		t.Fatalf("expected unchanged file not to be rewritten")
+	}
+}
+
+func TestDiffSnapshots(t *testing.T) {
+	prev := "- heading \"Inbox\"\n- button \"Compose\" [ref=e1]\n- text \"Unread: 3\""
+	curr := "- heading \"Inbox\"\n- button \"Compose\" [ref=e1]\n- text \"Unread: 2\""
+	out, isDiff := diffSnapshots(prev, curr)
+	if !isDiff {
+		t.Fatalf("expected incremental diff, got full:\n%s", out)
+	}
+	if !strings.Contains(out, `- - text "Unread: 3"`) || !strings.Contains(out, `+ - text "Unread: 2"`) {
+		t.Fatalf("unexpected diff output:\n%s", out)
+	}
+	same, isDiff2 := diffSnapshots(curr, curr)
+	if !isDiff2 || same != "(no page changes)" {
+		t.Fatalf("expected no page changes, got %q (%v)", same, isDiff2)
+	}
+}
+
+func TestRelayMCPAndThreeLayerAutoReap(t *testing.T) {
+	relay := NewRelay()
+	relay.allowAnyOrigin = true
+	defer relay.Close()
+	relay.SetConfig(Config{IdleTimeoutSec: 2, MaxTabsPerSession: 2})
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/browser/ws", relay.ServeWS)
+	mux.HandleFunc("POST /api/v1/browser/mcp", relay.ServeMCP)
+	mux.HandleFunc("DELETE /api/v1/browser/sessions/{id}", func(w http.ResponseWriter, r *http.Request) {
+		closed := relay.CloseSession(r.Context(), r.PathValue("id"))
+		_ = json.NewEncoder(w).Encode(map[string]int{"closed": closed})
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	// Connect a mock extension WebSocket client
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/api/v1/browser/ws"
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	conn, _, err := websocket.Dial(ctx, wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial ws: %v", err)
+	}
+	defer conn.CloseNow()
+
+	var (
+		mu             sync.Mutex
+		ownedTabs      = map[int]string{} // tabId -> sessionId
+		nextTabID      = 100
+		reapedSessions []string
+		reapedTabIDs   []int
+		reapDoneCh     = make(chan string, 10)
+	)
+
+	sendMock := func(v any) {
+		b, _ := json.Marshal(v)
+		_ = conn.Write(ctx, websocket.MessageText, b)
+	}
+	sendMock(map[string]any{"type": "hello", "browser": "Chrome", "version": "0.1.0", "managedCount": 0})
+
+	// Mock extension loop
+	go func() {
+		for {
+			_, data, err := conn.Read(ctx)
+			if err != nil {
+				return
+			}
+			var msg map[string]any
+			if json.Unmarshal(data, &msg) != nil {
+				continue
+			}
+			switch msg["type"] {
+			case "call":
+				id, _ := msg["id"].(string)
+				sid, _ := msg["sessionId"].(string)
+				tool, _ := msg["tool"].(string)
+				args, _ := msg["args"].(map[string]any)
+				mu.Lock()
+				var res map[string]any
+				if tool == "browser_tabs" && args["action"] == "new" {
+					nextTabID++
+					tid := nextTabID
+					ownedTabs[tid] = sid
+					res = map[string]any{
+						"tabId":        tid,
+						"ownedTabId":   tid,
+						"url":          args["url"],
+						"title":        "Mock Page",
+						"snapshot":     "- heading \"Mock\"\n- button \"Go\" [ref=e1]",
+						"fullSnapshot": true,
+					}
+				} else if tool == "browser_click" {
+					// Return modified snapshot to verify incremental diff
+					var tid int
+					for k, s := range ownedTabs {
+						if s == sid {
+							tid = k
+						}
+					}
+					res = map[string]any{
+						"tabId":      tid,
+						"ownedTabId": tid,
+						"url":        "https://example.com",
+						"title":      "Mock Page",
+						"snapshot":   "- heading \"Mock\"\n- button \"Done\" [ref=e1]",
+					}
+				} else {
+					res = map[string]any{"text": "ok"}
+				}
+				mu.Unlock()
+				sendMock(map[string]any{"type": "result", "id": id, "result": res})
+
+			case "reap_tabs":
+				rawIDs, _ := msg["tabIds"].([]any)
+				mu.Lock()
+				var closed []int
+				for _, x := range rawIDs {
+					tid := int(x.(float64))
+					if _, ok := ownedTabs[tid]; ok {
+						delete(ownedTabs, tid)
+						closed = append(closed, tid)
+						reapedTabIDs = append(reapedTabIDs, tid)
+					}
+				}
+				mu.Unlock()
+				if id, _ := msg["id"].(string); id != "" {
+					sendMock(map[string]any{"type": "result", "id": id, "result": map[string]any{"closedTabIds": closed}})
+				}
+				reapDoneCh <- "reap_tabs"
+
+			case "reap_session":
+				sid, _ := msg["sessionId"].(string)
+				mu.Lock()
+				var closed []int
+				for tid, s := range ownedTabs {
+					if s == sid {
+						delete(ownedTabs, tid)
+						closed = append(closed, tid)
+					}
+				}
+				reapedSessions = append(reapedSessions, sid)
+				mu.Unlock()
+				if id, _ := msg["id"].(string); id != "" {
+					sendMock(map[string]any{"type": "result", "id": id, "result": map[string]any{"closedTabIds": closed}})
+				}
+				reapDoneCh <- "reap_session:" + sid
+			}
+		}
+	}()
+
+	// Wait until relay registers the extension
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if relay.Status().Connected {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !relay.Status().Connected {
+		t.Fatal("extension did not register as connected")
+	}
+
+	// 1. Test stdio bridge: initialize + tools/list + open 3 tabs (maxTabs=2 => 1st tab LRU-evicted) + exit reaps remaining tabs
+	stdioInput := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"browser_tabs","arguments":{"action":"new","url":"https://a.test"}}}`,
+		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"browser_tabs","arguments":{"action":"new","url":"https://b.test"}}}`,
+		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"browser_tabs","arguments":{"action":"new","url":"https://c.test"}}}`,
+	}, "\n") + "\n"
+
+	var stdioOut bytes.Buffer
+	if err := ServeStdio(strings.NewReader(stdioInput), &stdioOut, srv.URL); err != nil {
+		t.Fatalf("ServeStdio: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(stdioOut.String()), "\n")
+	if len(lines) != 5 {
+		t.Fatalf("expected 5 JSON-RPC responses, got %d:\n%s", len(lines), stdioOut.String())
+	}
+	if !strings.Contains(lines[1], `"browser_snapshot"`) {
+		t.Fatalf("tools/list missing browser_snapshot: %s", lines[1])
+	}
+
+	// Verify Layer 3 (LRU eviction) fired for tab 101 and Layer 1 (session close) reaped remaining tabs on stdio EOF
+	select {
+	case <-reapDoneCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for auto-reap event")
+	}
+	time.Sleep(80 * time.Millisecond)
+
+	mu.Lock()
+	remaining := len(ownedTabs)
+	evictedCount := len(reapedTabIDs)
+	reapedSessCount := len(reapedSessions)
+	mu.Unlock()
+	if evictedCount < 1 {
+		t.Fatalf("expected LRU eviction when exceeding maxTabs=2, got reapedTabIDs=%v", reapedTabIDs)
+	}
+	if reapedSessCount < 1 || remaining != 0 {
+		t.Fatalf("expected stdio exit to reap remaining session tabs; reapedSessions=%v remaining=%d", reapedSessions, remaining)
+	}
+
+	// 2. Test Layer 2 (idle timeout reaping) + incremental snapshot diff via direct HTTP MCP
+	if _, err := relay.Call(ctx, "idle-sess", "browser_tabs", map[string]any{"action": "new", "url": "https://idle.test"}); err != nil {
+		t.Fatal(err)
+	}
+	clickRaw, err := relay.Call(ctx, "idle-sess", "browser_click", map[string]any{"ref": "e1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(clickRaw), "Page changes since last snapshot") {
+		t.Fatalf("expected incremental diff after click, got: %s", clickRaw)
+	}
+
+	// Advance clock by calling reapIdleSessions with future timestamp
+	closed := relay.reapIdleSessions(time.Now().Add(5 * time.Second))
+	if closed != 1 {
+		t.Fatalf("expected idle reaper to close 1 tab, got %d", closed)
+	}
+}
