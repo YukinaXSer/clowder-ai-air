@@ -6,7 +6,7 @@ import {
   Loader2,
   Maximize2,
   Paperclip,
-  Square,
+  Pause,
   X,
 } from "lucide-react";
 import {
@@ -824,9 +824,14 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
 
         <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
           {variant === "chat" && activeAgents.length > 0 && onCancel && (
-            <button type="button" className="btn danger" onClick={() => void onCancel()}>
-              <Square size={12} />
-              <span>停止 ({activeAgents.length})</span>
+            <button
+              type="button"
+              className="btn danger btn-icon"
+              onClick={() => void onCancel()}
+              title={`停止 (${activeAgents.length})`}
+              aria-label={`停止 (${activeAgents.length})`}
+            >
+              <Pause size={14} fill="currentColor" strokeWidth={0} />
             </button>
           )}
           <button

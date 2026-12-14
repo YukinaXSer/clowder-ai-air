@@ -3378,6 +3378,10 @@ button.dm-peer-topic:hover {
   box-shadow: none;
 }
 
+.btn.danger:hover {
+  background: color-mix(in srgb, var(--danger) 10%, var(--danger-tint));
+}
+
 .btn.btn-sm {
   height: 26px;
   padding: 0 8px;
