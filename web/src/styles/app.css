@@ -142,6 +142,7 @@
 .topic-list {
   flex: 1;
   overflow-y: auto;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -468,6 +469,9 @@
   top: calc(100% + 6px);
   left: -7px;
   width: 292px;
+  max-height: min(360px, 60vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   background: var(--elevated);
   border-radius: 10px;
   box-shadow: var(--shadow-pop);
@@ -600,6 +604,9 @@
   top: calc(100% + 6px);
   left: 0;
   width: 240px;
+  max-height: min(320px, 60vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   background: var(--elevated);
   border-radius: var(--r-md);
   box-shadow: var(--shadow-pop);
@@ -763,6 +770,7 @@
 .timeline {
   flex: 1;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 20px 26px 24px;
 }
 
@@ -1631,6 +1639,7 @@ button.dm-peer-topic:hover {
 .member-pop-list {
   max-height: 240px;
   overflow-y: auto;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
   gap: 1px;
@@ -1711,6 +1720,7 @@ button.dm-peer-topic:hover {
   width: 300px;
   max-height: 230px;
   overflow-y: auto;
+  overscroll-behavior: contain;
   background: var(--elevated);
   border-radius: var(--r-md);
   box-shadow: var(--shadow-pop);
@@ -2000,6 +2010,7 @@ button.dm-peer-topic:hover {
 .scene-body {
   flex: 1;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 2px 6px 14px;
   display: flex;
   flex-direction: column;
@@ -2550,6 +2561,7 @@ button.dm-peer-topic:hover {
   align-items: center;
   padding: 11vh 24px 24px;
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .draft-hero {
@@ -2862,6 +2874,7 @@ button.dm-peer-topic:hover {
   padding: 5px;
   max-height: 224px;
   overflow-y: auto;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
   gap: 1px;
@@ -3165,6 +3178,7 @@ button.dm-peer-topic:hover {
 .settings-body {
   flex: 1;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 16px 18px;
   display: flex;
   flex-direction: column;
@@ -3280,6 +3294,7 @@ button.dm-peer-topic:hover {
 .member-split-scroll {
   flex: 1;
   overflow-y: auto;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -3364,6 +3379,7 @@ button.dm-peer-topic:hover {
 .member-detail-scroll {
   flex: 1;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 20px 22px;
   display: flex;
   flex-direction: column;
@@ -3534,6 +3550,7 @@ button.dm-peer-topic:hover {
 .model-pop-list {
   max-height: 212px;
   overflow-y: auto;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
   gap: 1px;
@@ -3876,7 +3893,12 @@ button.dm-peer-topic:hover {
   padding: 8px 14px;
   border-bottom: 1px solid var(--hairline);
   overflow-x: auto;
+  scrollbar-width: none;
   flex-shrink: 0;
+}
+
+.search-filter-bar::-webkit-scrollbar {
+  display: none;
 }
 
 .search-chip {
@@ -3905,6 +3927,7 @@ button.dm-peer-topic:hover {
   flex: 1;
   min-height: 120px;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 6px;
 }
 

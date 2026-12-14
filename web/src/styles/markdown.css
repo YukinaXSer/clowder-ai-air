@@ -335,6 +335,13 @@
   font-weight: 500;
   line-height: 1.45;
   vertical-align: baseline;
+  color: var(--mention-color, var(--blue));
+  background-color: color-mix(in srgb, var(--mention-color, var(--blue)) 11%, transparent);
+}
+
+:root[data-theme="dark"] .md-mention-chip {
+  color: color-mix(in srgb, var(--mention-color, var(--blue)) 42%, var(--ink-strong));
+  background-color: color-mix(in srgb, var(--mention-color, var(--blue)) 18%, rgba(255, 255, 255, 0.09));
 }
 
 /* Images */
@@ -478,6 +485,12 @@
   line-height: 1.56;
   color: var(--ink-strong);
   background: transparent;
+}
+
+.md-code-scroll .md-code-pre {
+  overflow-x: visible;
+  width: max-content;
+  min-width: 100%;
 }
 
 .md-code-pre code {
@@ -705,6 +718,7 @@
 .md-lightbox-stage {
   flex: 1;
   overflow: auto;
+  overscroll-behavior: contain;
   padding: 20px;
   display: flex;
   align-items: center;
@@ -775,6 +789,7 @@
 .md-file-modal-body {
   flex: 1;
   overflow: auto;
+  overscroll-behavior: contain;
   background: var(--subtle);
 }
 

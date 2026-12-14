@@ -169,10 +169,11 @@ function decorateMentions(node: ReactNode, lookup: Map<string, Agent>): ReactNod
         <span
           key={`m-${idx}-${tokenStart}`}
           className="md-mention-chip"
-          style={{
-            color: agent.color || "var(--blue)",
-            backgroundColor: `color-mix(in srgb, ${agent.color || "#2383e2"} 11%, transparent)`,
-          }}
+          style={
+            agent.color
+              ? ({ "--mention-color": agent.color } as React.CSSProperties)
+              : undefined
+          }
         >
           @{agent.displayName || agent.name}
         </span>,
