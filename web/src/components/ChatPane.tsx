@@ -32,6 +32,7 @@ import {
   type Project,
   type Topic,
 } from "../lib/api";
+import { isImeComposing } from "../lib/ime";
 import {
   flushTopicScrollSnapshots,
   getTopicScrollSnapshot,
@@ -1000,7 +1001,8 @@ export function ChatPane({
                 onChange={(e) => setTitleDraft(e.target.value)}
                 onBlur={commitTitle}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                  if (isImeComposing(e)) return;
+                  if (e.key === "Enter") {
                     e.preventDefault();
                     commitTitle();
                   } else if (e.key === "Escape") {

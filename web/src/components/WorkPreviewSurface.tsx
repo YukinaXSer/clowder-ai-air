@@ -19,6 +19,7 @@ import {
   type WorkKind,
   type WorkVersion,
 } from "../lib/api";
+import { isImeComposing } from "../lib/ime";
 import { AgentAvatar } from "./AgentAvatar";
 import { MarkdownContent } from "./markdown/MarkdownContent";
 
@@ -272,6 +273,7 @@ export function WorkPreviewSurface({
             onChange={(e) => setTitleDraft(e.target.value)}
             onBlur={() => void commitTitle()}
             onKeyDown={(e) => {
+              if (isImeComposing(e)) return;
               if (e.key === "Enter") {
                 e.preventDefault();
                 (e.target as HTMLInputElement).blur();

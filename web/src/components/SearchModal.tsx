@@ -10,6 +10,7 @@ import {
   type Topic,
   type TopicSearchHit,
 } from "../lib/api";
+import { isImeComposing } from "../lib/ime";
 
 interface SearchModalProps {
   initialQuery?: string;
@@ -180,6 +181,7 @@ export function SearchModal({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (isImeComposing(e)) return;
       if (e.key === "Escape") {
         e.preventDefault();
         onClose();

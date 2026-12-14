@@ -1,6 +1,7 @@
 import { Check, ChevronLeft, ChevronRight, Folder, FolderOpen, Search } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, type DirListing, type Project } from "../lib/api";
+import { isImeComposing } from "../lib/ime";
 
 export function shortenHomePath(p: string): string {
   return p.replace(/^\/Users\/[^/]+/, "~").replace(/^\/home\/[^/]+/, "~");
@@ -54,6 +55,7 @@ export function FolderPickerPopover({
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
+      if (isImeComposing(e)) return;
       if (e.key === "Escape") {
         e.stopPropagation();
         if (browseMode) {

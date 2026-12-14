@@ -14,12 +14,20 @@ import {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type ReactNode,
 } from "react";
 import { api, type Agent, type Attachment, type TopicFileSearchHit } from "../lib/api";
+import {
+  applyCompletionReplacement,
+  detectCompletionTrigger,
+  filterAndRankMentions,
+  type CompletionKind,
+} from "../lib/composerCompletion";
+import { isImeComposing } from "../lib/ime";
 import { AgentAvatar, formatHarnessModel } from "./AgentAvatar";
 import { ImageLightbox } from "./markdown/FilePreviewModal";
 import { MemberMentionPicker } from "./MemberMentionPicker";
@@ -163,18 +171,67 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
 ) {
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState("");
-  const [mentionIdx, setMentionIdx] = useState(0);
-  const [hashIdx, setHashIdx] = useState(0);
+  const [activeIdx, setActiveIdx] = useState(0);
+  const [selection, setSelection] = useState<{ start: number; end: number }>({ start: 0, end: 0 });
+  const [isFocused, setIsFocused] = useState(false);
+  const [dismissedKey, setDismissedKey] = useState<string | null>(null);
   const [fileHits, setFileHits] = useState<TopicFileSearchHit[]>([]);
   const [lightboxImg, setLightboxImg] = useState<{ src: string; alt?: string } | null>(null);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const pasteCounterRef = useRef(0);
   const draftRef = useRef(draft);
   draftRef.current = draft;
 
+  const composingRef = useRef(false);
+  const justEndedCompositionRef = useRef(false);
+  const justEndedTimerRef = useRef<number | null>(null);
+  const pendingCaretRef = useRef<{ expectedText: string; caret: number } | null>(null);
+  const pendingComposeCommitRef = useRef<{
+    kind: CompletionKind;
+    triggerStart: number;
+    needsLeadingSpace: boolean;
+    replacement: string;
+    matchStrings: string[];
+  } | null>(null);
+  const pendingComposeTimerRef = useRef<number | null>(null);
+
   const availAgents = useMemo(() => agents.filter((a) => a.available), [agents]);
+
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (el && document.activeElement === el) {
+      setIsFocused(true);
+      setSelection({
+        start: el.selectionStart ?? el.value.length,
+        end: el.selectionEnd ?? el.value.length,
+      });
+    }
+    return () => {
+      if (justEndedTimerRef.current !== null) {
+        window.clearTimeout(justEndedTimerRef.current);
+      }
+      if (pendingComposeTimerRef.current !== null) {
+        window.clearTimeout(pendingComposeTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Restore caret synchronously right after React commits a completion replacement.
+  useLayoutEffect(() => {
+    const pending = pendingCaretRef.current;
+    if (!pending) return;
+    pendingCaretRef.current = null;
+    const el = textareaRef.current;
+    if (!el || el.value !== pending.expectedText) return;
+    const clamped = Math.max(0, Math.min(pending.caret, el.value.length));
+    el.focus();
+    el.setSelectionRange(clamped, clamped);
+    setSelection({ start: clamped, end: clamped });
+    setIsFocused(true);
+  }, [draft.text]);
 
   // Auto-resize textarea height to fit content smoothly.
   useEffect(() => {
@@ -392,11 +449,31 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     }
   };
 
-  // --- @ Member completion ---
-  const mentionQuery = useMemo(() => {
-    const m = draft.text.match(/(?:^|\s)@([^\s@]*)$/);
-    return m ? m[1].toLowerCase() : null;
-  }, [draft.text]);
+  // --- Unified caret-aware @ / # completion ---
+  const syncSelectionFromEl = useCallback((el: HTMLTextAreaElement | null) => {
+    if (!el) return;
+    const start = el.selectionStart ?? el.value.length;
+    const end = el.selectionEnd ?? start;
+    setSelection((prev) => (prev.start === start && prev.end === end ? prev : { start, end }));
+  }, []);
+
+  const activeTrigger = useMemo(() => {
+    if (!isFocused) return null;
+    return detectCompletionTrigger(draft.text, selection.start, selection.end);
+  }, [isFocused, draft.text, selection.start, selection.end]);
+
+  const triggerKey = activeTrigger ? `${activeTrigger.kind}:${activeTrigger.start}` : null;
+  const effectiveTrigger =
+    activeTrigger && triggerKey !== dismissedKey ? activeTrigger : null;
+
+  useEffect(() => {
+    if (triggerKey === null || (dismissedKey !== null && dismissedKey !== triggerKey)) {
+      setDismissedKey(null);
+    }
+  }, [triggerKey, dismissedKey]);
+
+  const mentionQuery = effectiveTrigger?.kind === "mention" ? effectiveTrigger.query : null;
+  const hashQuery = effectiveTrigger?.kind === "hash" ? effectiveTrigger.query : null;
 
   const mentionCandidates = useMemo(() => {
     if (mentionQuery === null) return [];
@@ -420,33 +497,8 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
       })),
       ...specials.map((s) => ({ ...s, aliases: [] as string[] })),
     ];
-    if (!mentionQuery) return items;
-    return items.filter(
-      (i) =>
-        i.handle.toLowerCase().includes(mentionQuery) ||
-        i.label.toLowerCase().includes(mentionQuery) ||
-        i.aliases.some((al) => al.toLowerCase().includes(mentionQuery)),
-    );
+    return filterAndRankMentions(items, mentionQuery);
   }, [mentionQuery, availAgents, variant]);
-
-  useEffect(() => {
-    setMentionIdx(0);
-  }, [mentionQuery]);
-
-  const applyMention = (handle: string) => {
-    onDraftChange((prev) => ({
-      ...prev,
-      text: prev.text.replace(/(^|\s)@[^\s@]*$/, `$1@${handle} `),
-    }));
-    textareaRef.current?.focus();
-  };
-
-  // --- # File path & mode tag completion ---
-  const hashQuery = useMemo(() => {
-    if (mentionQuery !== null) return null;
-    const m = draft.text.match(/(?:^|\s)#([^\s#]*)$/);
-    return m ? m[1] : null;
-  }, [draft.text, mentionQuery]);
 
   useEffect(() => {
     if (hashQuery === null || !topicId || !hasProjects) {
@@ -490,21 +542,145 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     return out;
   }, [hashQuery, fileHits]);
 
-  useEffect(() => {
-    setHashIdx(0);
-  }, [hashQuery, fileHits.length]);
+  const activeKind: CompletionKind | null =
+    mentionCandidates.length > 0
+      ? "mention"
+      : hashCandidates.length > 0
+        ? "hash"
+        : null;
+  const activeCount =
+    activeKind === "mention"
+      ? mentionCandidates.length
+      : activeKind === "hash"
+        ? hashCandidates.length
+        : 0;
+  const safeActiveIdx = activeCount > 0 ? Math.min(activeIdx, activeCount - 1) : 0;
 
-  const applyHashCandidate = (cand: HashCandidate) => {
-    const replacement =
-      cand.kind === "file"
-        ? `\`${cand.hit.projectName}/${cand.hit.relPath}\` `
-        : `#${cand.tag} `;
-    onDraftChange((prev) => ({
-      ...prev,
-      text: prev.text.replace(/(^|\s)#[^\s#]*$/, `$1${replacement}`),
-    }));
-    textareaRef.current?.focus();
-  };
+  useEffect(() => {
+    setActiveIdx(0);
+  }, [effectiveTrigger?.kind, effectiveTrigger?.start, effectiveTrigger?.query]);
+
+  useEffect(() => {
+    const pop = popoverRef.current;
+    if (!pop || !activeKind) return;
+    const selected = pop.querySelector<HTMLElement>(".mention-item.is-selected");
+    selected?.scrollIntoView({ block: "nearest" });
+  }, [safeActiveIdx, activeKind]);
+
+  const applyReplacementToText = useCallback(
+    (
+      liveText: string,
+      liveStart: number,
+      liveEnd: number,
+      opts: {
+        kind: CompletionKind;
+        triggerStart: number;
+        needsLeadingSpace: boolean;
+        replacement: string;
+        matchStrings: string[];
+      },
+    ) => {
+      let trig = detectCompletionTrigger(liveText, liveStart, liveEnd);
+      if (!trig || trig.kind !== opts.kind) {
+        const triggerChar = opts.kind === "mention" ? "@" : "#";
+        if (
+          opts.triggerStart >= 0 &&
+          opts.triggerStart < liveText.length &&
+          liveText[opts.triggerStart] === triggerChar &&
+          liveStart >= opts.triggerStart + 1
+        ) {
+          trig = {
+            kind: opts.kind,
+            start: opts.triggerStart,
+            end: liveStart,
+            query: liveText.slice(opts.triggerStart + 1, liveStart),
+            tail: "",
+            needsLeadingSpace: opts.needsLeadingSpace,
+          };
+        }
+      }
+      if (!trig) return;
+
+      const { text: nextText, caret: nextCaret } = applyCompletionReplacement(
+        liveText,
+        trig,
+        opts.replacement,
+        opts.matchStrings,
+      );
+      pendingCaretRef.current = { expectedText: nextText, caret: nextCaret };
+      setSendError("");
+      onDraftChange((prev) => ({ ...prev, text: nextText }));
+    },
+    [onDraftChange],
+  );
+
+  const commitCompletion = useCallback(
+    (kind: CompletionKind, replacement: string, matchStrings: string[]) => {
+      if (!effectiveTrigger || effectiveTrigger.kind !== kind) return;
+      const opts = {
+        kind,
+        triggerStart: effectiveTrigger.start,
+        needsLeadingSpace: effectiveTrigger.needsLeadingSpace,
+        replacement,
+        matchStrings,
+      };
+      const el = textareaRef.current;
+
+      // If the user clicked a suggestion while an IME composition is still active
+      // (e.g. typing `@cla` in Chinese IME), force-end composition via blur() first
+      // so the IME cannot flush residual `cla` after we replace the text.
+      if (composingRef.current && el) {
+        pendingComposeCommitRef.current = opts;
+        el.blur();
+        if (pendingComposeTimerRef.current !== null) {
+          window.clearTimeout(pendingComposeTimerRef.current);
+        }
+        pendingComposeTimerRef.current = window.setTimeout(() => {
+          pendingComposeTimerRef.current = null;
+          const pending = pendingComposeCommitRef.current;
+          if (!pending) return;
+          pendingComposeCommitRef.current = null;
+          composingRef.current = false;
+          const target = textareaRef.current;
+          if (!target) return;
+          const liveStart = target.selectionStart ?? target.value.length;
+          const liveEnd = target.selectionEnd ?? liveStart;
+          applyReplacementToText(target.value, liveStart, liveEnd, pending);
+        }, 0);
+        return;
+      }
+
+      const liveText = el ? el.value : draftRef.current.text;
+      const liveStart = el ? (el.selectionStart ?? liveText.length) : selection.start;
+      const liveEnd = el ? (el.selectionEnd ?? liveStart) : selection.end;
+      applyReplacementToText(liveText, liveStart, liveEnd, opts);
+    },
+    [effectiveTrigger, selection.start, selection.end, applyReplacementToText],
+  );
+
+  const applyMentionCandidate = useCallback(
+    (item: (typeof mentionCandidates)[number]) => {
+      commitCompletion("mention", `@${item.handle}`, [item.handle, item.label, ...item.aliases]);
+    },
+    [commitCompletion],
+  );
+
+  const applyHashCandidate = useCallback(
+    (cand: HashCandidate) => {
+      if (cand.kind === "file") {
+        const parts = cand.hit.relPath.split("/");
+        const fileName = parts[parts.length - 1] ?? cand.hit.relPath;
+        commitCompletion(
+          "hash",
+          `\`${cand.hit.projectName}/${cand.hit.relPath}\``,
+          [cand.hit.relPath, fileName, `${cand.hit.projectName}/${cand.hit.relPath}`],
+        );
+      } else {
+        commitCompletion("hash", `#${cand.tag}`, [cand.tag, cand.label]);
+      }
+    },
+    [commitCompletion],
+  );
 
   // --- Submit ---
   const readyAttachments = useMemo(
@@ -559,16 +735,17 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
 
   const inner = (
     <div className={variant === "draft" ? "draft-composer" : "composer-box"}>
-      {mentionCandidates.length > 0 && (
-        <div className={popClass}>
+      {activeKind === "mention" && (
+        <div ref={popoverRef} className={popClass}>
           {mentionCandidates.map((item, idx) => (
             <button
               key={item.id}
               type="button"
-              className={`mention-item${idx === mentionIdx ? " is-selected" : ""}`}
+              className={`mention-item${idx === safeActiveIdx ? " is-selected" : ""}`}
+              onMouseEnter={() => setActiveIdx(idx)}
               onMouseDown={(e) => {
                 e.preventDefault();
-                applyMention(item.handle);
+                applyMentionCandidate(item);
               }}
             >
               <span style={{ display: "flex", alignItems: "center", gap: 7, minWidth: 0 }}>
@@ -596,8 +773,8 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
         </div>
       )}
 
-      {mentionCandidates.length === 0 && hashCandidates.length > 0 && (
-        <div className={`${popClass} is-wide`}>
+      {activeKind === "hash" && (
+        <div ref={popoverRef} className={`${popClass} is-wide`}>
           {hashCandidates.map((cand, idx) => {
             if (cand.kind === "file") {
               const parts = cand.hit.relPath.split("/");
@@ -607,7 +784,8 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
                 <button
                   key={cand.id}
                   type="button"
-                  className={`mention-item${idx === hashIdx ? " is-selected" : ""}`}
+                  className={`mention-item${idx === safeActiveIdx ? " is-selected" : ""}`}
+                  onMouseEnter={() => setActiveIdx(idx)}
                   onMouseDown={(e) => {
                     e.preventDefault();
                     applyHashCandidate(cand);
@@ -626,7 +804,8 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
               <button
                 key={cand.id}
                 type="button"
-                className={`mention-item${idx === hashIdx ? " is-selected" : ""}`}
+                className={`mention-item${idx === safeActiveIdx ? " is-selected" : ""}`}
+                onMouseEnter={() => setActiveIdx(idx)}
                 onMouseDown={(e) => {
                   e.preventDefault();
                   applyHashCandidate(cand);
@@ -732,56 +911,79 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
         value={draft.text}
         rows={variant === "draft" ? 3 : 2}
         placeholder={placeholder}
-        onChange={(e) => setText(e.target.value)}
+        onFocus={(e) => {
+          setIsFocused(true);
+          syncSelectionFromEl(e.currentTarget);
+        }}
+        onBlur={() => {
+          setIsFocused(false);
+        }}
+        onCompositionStart={() => {
+          setIsFocused(true);
+          composingRef.current = true;
+          justEndedCompositionRef.current = false;
+        }}
+        onCompositionEnd={(e) => {
+          setIsFocused(true);
+          composingRef.current = false;
+          justEndedCompositionRef.current = true;
+          if (justEndedTimerRef.current !== null) {
+            window.clearTimeout(justEndedTimerRef.current);
+          }
+          justEndedTimerRef.current = window.setTimeout(() => {
+            justEndedTimerRef.current = null;
+            justEndedCompositionRef.current = false;
+          }, 0);
+          syncSelectionFromEl(e.currentTarget);
+        }}
+        onChange={(e) => {
+          setIsFocused(true);
+          setText(e.target.value);
+          syncSelectionFromEl(e.currentTarget);
+        }}
+        onSelect={(e) => syncSelectionFromEl(e.currentTarget)}
+        onClick={(e) => {
+          setIsFocused(true);
+          syncSelectionFromEl(e.currentTarget);
+        }}
+        onKeyUp={(e) => {
+          setIsFocused(true);
+          syncSelectionFromEl(e.currentTarget);
+        }}
         onPaste={handlePaste}
         onKeyDown={(e) => {
-          if (mentionCandidates.length > 0) {
+          if (isImeComposing(e, composingRef.current, justEndedCompositionRef.current)) {
+            return;
+          }
+          if (activeKind && activeCount > 0) {
             if (e.key === "ArrowDown") {
               e.preventDefault();
-              setMentionIdx((i) => (i + 1) % mentionCandidates.length);
+              setActiveIdx((i) => (i + 1) % activeCount);
               return;
             }
             if (e.key === "ArrowUp") {
               e.preventDefault();
-              setMentionIdx((i) => (i - 1 + mentionCandidates.length) % mentionCandidates.length);
+              setActiveIdx((i) => (i - 1 + activeCount) % activeCount);
               return;
             }
             if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
               e.preventDefault();
-              applyMention(mentionCandidates[mentionIdx].handle);
+              if (activeKind === "mention") {
+                const picked = mentionCandidates[safeActiveIdx];
+                if (picked) applyMentionCandidate(picked);
+              } else {
+                const picked = hashCandidates[safeActiveIdx];
+                if (picked) applyHashCandidate(picked);
+              }
               return;
             }
             if (e.key === "Escape") {
               e.preventDefault();
-              onDraftChange((prev) => ({
-                ...prev,
-                text: prev.text.replace(/(^|\s)@[^\s@]*$/, "$1"),
-              }));
-              return;
-            }
-          } else if (hashCandidates.length > 0) {
-            if (e.key === "ArrowDown") {
-              e.preventDefault();
-              setHashIdx((i) => (i + 1) % hashCandidates.length);
-              return;
-            }
-            if (e.key === "ArrowUp") {
-              e.preventDefault();
-              setHashIdx((i) => (i - 1 + hashCandidates.length) % hashCandidates.length);
-              return;
-            }
-            if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
-              e.preventDefault();
-              applyHashCandidate(hashCandidates[hashIdx]);
-              return;
-            }
-            if (e.key === "Escape") {
-              e.preventDefault();
-              setFileHits([]);
+              if (triggerKey) setDismissedKey(triggerKey);
               return;
             }
           }
-          if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+          if (e.key === "Enter" && !e.shiftKey) {
             e.preventDefault();
             void handleSubmit();
           }
