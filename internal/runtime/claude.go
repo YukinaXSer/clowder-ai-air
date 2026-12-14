@@ -75,12 +75,7 @@ func marshalClaudeUserFrame(text string) ([]byte, error) {
 	return append(b, '\n'), nil
 }
 
-func (r *ClaudeRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) {
-	bin := r.Binary
-	if bin == "" {
-		bin = "claude"
-	}
-
+func buildClaudeArgs(req RunRequest, sysPromptFile string) []string {
 	args := []string{
 		"-p",
 		"--input-format", "stream-json",
@@ -94,6 +89,22 @@ func (r *ClaudeRunner) Run(ctx context.Context, req RunRequest) (RunHandle, erro
 	}
 	if req.SessionID != "" {
 		args = append(args, "--resume", req.SessionID)
+	}
+	for _, dir := range req.AdditionalDirs {
+		if d := strings.TrimSpace(dir); d != "" {
+			args = append(args, "--add-dir", d)
+		}
+	}
+	if sysPromptFile != "" {
+		args = append(args, "--system-prompt-file", sysPromptFile)
+	}
+	return args
+}
+
+func (r *ClaudeRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) {
+	bin := r.Binary
+	if bin == "" {
+		bin = "claude"
 	}
 
 	var tmpPath string
@@ -109,8 +120,8 @@ func (r *ClaudeRunner) Run(ctx context.Context, req RunRequest) (RunHandle, erro
 			return nil, err
 		}
 		_ = f.Close()
-		args = append(args, "--system-prompt-file", tmpPath)
 	}
+	args := buildClaudeArgs(req, tmpPath)
 
 	env := sanitizeEnv(req.Cwd, []string{"CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"}, req.Env)
 	proc, err := startManagedProcess(ctx, bin, args, req.Cwd, env, func() {

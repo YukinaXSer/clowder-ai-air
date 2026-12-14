@@ -1,10 +1,9 @@
-import { ArrowRight, Check, ChevronRight, MessageSquare, PanelRight, Plus, Star } from "lucide-react";
+import { ArrowRight, Check, ChevronRight, Folder, MessageSquare, PanelRight, Plus, Star } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   STATUS_META,
   type Agent,
   type Message,
-  type Project,
   type Topic,
 } from "../lib/api";
 import { AgentAvatar, formatHarnessModel, getHarnessInfo } from "./AgentAvatar";
@@ -12,7 +11,6 @@ import { Composer } from "./Composer";
 
 interface ChatPaneProps {
   topic: Topic;
-  projects: Project[];
   messages: Message[];
   agents: Agent[];
   activeAgents: string[];
@@ -21,10 +19,9 @@ interface ChatPaneProps {
   draft: string;
   onDraftChange: (v: string) => void;
   onToggleScene: () => void;
+  onOpenFilesPanel: (openAttachPicker?: boolean) => void;
   onRenameTopic: (title: string) => void;
   onSetLeadAgent: (agentId: string) => Promise<void>;
-  onToggleProject: (projectId: string) => Promise<void>;
-  onAddProjectPath: (dirPath: string) => Promise<void>;
   onSend: (content: string) => Promise<void>;
   onResolveDecision: (msgId: string, option: string) => Promise<void>;
   onCancel: () => Promise<void>;
@@ -65,7 +62,6 @@ function summarizeDMPreview(text: string): string {
 
 export function ChatPane({
   topic,
-  projects,
   messages,
   agents,
   activeAgents,
@@ -74,18 +70,15 @@ export function ChatPane({
   draft,
   onDraftChange,
   onToggleScene,
+  onOpenFilesPanel,
   onRenameTopic,
   onSetLeadAgent,
-  onToggleProject,
-  onAddProjectPath,
   onSend,
   onResolveDecision,
   onCancel,
 }: ChatPaneProps) {
   const [titleDraft, setTitleDraft] = useState(topic.title);
-  const [projPopOpen, setProjPopOpen] = useState(false);
   const [leadPopOpen, setLeadPopOpen] = useState(false);
-  const [customPath, setCustomPath] = useState("");
   const endRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -117,80 +110,32 @@ export function ChatPane({
             }}
           />
 
-          {topic.projects.map((p) => (
-            <span className="proj-chip" key={p.id} title={p.path}>
-              {p.name}
-            </span>
-          ))}
-
-          <div className="proj-add-wrap">
+          {topic.projects.map((p, idx) => (
             <button
               type="button"
-              className="proj-add-btn"
-              onClick={() => setProjPopOpen((v) => !v)}
+              className={`proj-chip${idx > 0 ? " is-ref" : ""}`}
+              key={p.id}
+              title={
+                idx === 0
+                  ? `主工作目录 (CLI cwd)：${p.path}（点击打开右侧文件面板）`
+                  : `附挂参考目录：${p.path}（点击打开右侧文件面板）`
+              }
+              onClick={() => onOpenFilesPanel(false)}
             >
-              <Plus size={12} />
-              <span>项目</span>
+              {idx === 0 && <Folder size={11} color="var(--blue)" />}
+              <span>{idx === 0 ? p.name : `+${p.name}`}</span>
             </button>
-            {projPopOpen && (
-              <div className="proj-popover">
-                {projects.map((p) => {
-                  const attached = topic.projects.some((tp) => tp.id === p.id);
-                  return (
-                    <button
-                      key={p.id}
-                      type="button"
-                      className="proj-pop-item"
-                      onClick={async () => {
-                        await onToggleProject(p.id);
-                        setProjPopOpen(false);
-                      }}
-                    >
-                      <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{p.name}</span>
-                      {attached && <Check size={13} color="var(--blue)" />}
-                    </button>
-                  );
-                })}
-                <div style={{ display: "flex", gap: 4, paddingTop: 4, borderTop: "1px solid var(--hairline)" }}>
-                  <input
-                    value={customPath}
-                    onChange={(e) => setCustomPath(e.target.value)}
-                    placeholder="挂载本地目录路径..."
-                    style={{
-                      flex: 1,
-                      height: 26,
-                      padding: "0 7px",
-                      borderRadius: 5,
-                      border: "none",
-                      background: "var(--subtle)",
-                      fontSize: 11.5,
-                      outline: "none",
-                    }}
-                    onKeyDown={async (e) => {
-                      if (e.key === "Enter" && customPath.trim()) {
-                        await onAddProjectPath(customPath.trim());
-                        setCustomPath("");
-                        setProjPopOpen(false);
-                      }
-                    }}
-                  />
-                  <button
-                    type="button"
-                    className="btn primary"
-                    style={{ height: 26, padding: "0 8px", fontSize: 11.5 }}
-                    disabled={!customPath.trim()}
-                    onClick={async () => {
-                      await onAddProjectPath(customPath.trim());
-                      setCustomPath("");
-                      setProjPopOpen(false);
-                    }}
-                  >
-                    加
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
+          ))}
+
+          <button
+            type="button"
+            className="proj-add-btn"
+            title="在右侧文件面板附挂参考目录"
+            onClick={() => onOpenFilesPanel(true)}
+          >
+            <Plus size={12} />
+            <span>{topic.projects.length === 0 ? "目录" : "参考仓"}</span>
+          </button>
         </div>
 
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
@@ -199,10 +144,7 @@ export function ChatPane({
               type="button"
               className="topbar-toggle"
               title="设置本话题主责（协作规则会自动注入各成员上下文）"
-              onClick={() => {
-                setLeadPopOpen((v) => !v);
-                setProjPopOpen(false);
-              }}
+              onClick={() => setLeadPopOpen((v) => !v)}
             >
               {topic.leadAgentId && agentMap.get(topic.leadAgentId) ? (
                 <AgentAvatar agent={agentMap.get(topic.leadAgentId)} size={18} />

@@ -34,8 +34,12 @@ func BuildSystemPrompt(self store.Agent, topic store.Topic, allAgents []store.Ag
 
 	if len(topic.Projects) > 0 {
 		fmt.Fprintf(&b, "\n# 本话题关联项目目录\n")
-		for _, p := range topic.Projects {
-			fmt.Fprintf(&b, "- %s：`%s`\n", p.Name, p.Path)
+		for i, p := range topic.Projects {
+			if i == 0 {
+				fmt.Fprintf(&b, "- %s（主工作目录 / cwd）：`%s`\n", p.Name, p.Path)
+			} else {
+				fmt.Fprintf(&b, "- %s（附挂参考目录）：`%s`\n", p.Name, p.Path)
+			}
 		}
 	}
 

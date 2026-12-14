@@ -148,3 +148,20 @@ func TestMockRunnerSteerAndUnsupported(t *testing.T) {
 		t.Fatalf("unexpected steered output: %q", got)
 	}
 }
+
+func TestBuildClaudeArgsWithAdditionalDirs(t *testing.T) {
+	args := buildClaudeArgs(RunRequest{
+		Model:          "claude-opus-4-6",
+		AdditionalDirs: []string{"/tmp/ref-a", " ", "/tmp/ref-b"},
+	}, "/tmp/sys.md")
+
+	var addDirs []string
+	for i := 0; i < len(args)-1; i++ {
+		if args[i] == "--add-dir" {
+			addDirs = append(addDirs, args[i+1])
+		}
+	}
+	if len(addDirs) != 2 || addDirs[0] != "/tmp/ref-a" || addDirs[1] != "/tmp/ref-b" {
+		t.Fatalf("expected two --add-dir flags, got %v (full args: %v)", addDirs, args)
+	}
+}

@@ -44,6 +44,11 @@
   color: var(--ink-strong);
 }
 
+.icon-btn.is-active {
+  background: var(--selected);
+  color: var(--ink-strong);
+}
+
 .sb-search-strip {
   display: flex;
   align-items: center;
@@ -308,6 +313,24 @@
   background: var(--subtle);
 }
 
+.title-input.is-draft {
+  font-weight: 500;
+  color: var(--ink-2);
+  width: 250px;
+}
+
+.title-input.is-draft:focus {
+  color: var(--ink-strong);
+  font-weight: 600;
+}
+
+.chat-topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
 .proj-chip {
   display: inline-flex;
   align-items: center;
@@ -316,10 +339,25 @@
   padding: 0 8px;
   border-radius: 5px;
   background: var(--subtle);
-  color: var(--ink-2);
+  color: var(--ink-strong);
   font-family: var(--font-code);
   font-size: 11.5px;
   white-space: nowrap;
+}
+
+.proj-chip:hover {
+  background: var(--selected);
+}
+
+.proj-chip.is-ref {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--hairline-strong);
+  color: var(--ink-2);
+}
+
+.proj-chip.is-ref:hover {
+  background: var(--hover);
+  color: var(--ink-strong);
 }
 
 .proj-add-wrap {
@@ -938,6 +976,495 @@
   outline: none;
 }
 
+/* Right Scene: Files Tab (Primary cwd + Attached Reference Repos) */
+.repo-block {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.scene-divider {
+  height: 1px;
+  background: var(--hairline);
+  margin: 6px 4px 8px;
+}
+
+.repo-head {
+  height: 30px;
+  padding: 0 6px;
+  border-radius: 7px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.repo-head:hover {
+  background: var(--hover);
+}
+
+.repo-name {
+  font-family: var(--font-code);
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-strong);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.repo-role-badge {
+  font-size: 10.5px;
+  font-weight: 500;
+  padding: 1px 5px;
+  border-radius: 4px;
+  flex-shrink: 0;
+}
+
+.repo-role-badge.is-primary {
+  background: var(--blue-tint);
+  color: var(--blue);
+}
+
+.repo-role-badge.is-ref {
+  background: var(--selected);
+  color: var(--ink-2);
+}
+
+.repo-path-sub {
+  padding: 0 6px 4px 25px;
+  font-family: var(--font-code);
+  font-size: 11px;
+  color: var(--ink-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.repo-remove-btn {
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ink-3);
+  opacity: 0;
+  flex-shrink: 0;
+}
+
+.repo-head:hover .repo-remove-btn {
+  opacity: 1;
+}
+
+.repo-remove-btn:hover {
+  background: var(--selected);
+  color: var(--danger);
+}
+
+.tree-row {
+  height: 27px;
+  padding-right: 4px;
+  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.tree-row:hover {
+  background: var(--hover);
+  color: var(--ink-strong);
+}
+
+.tree-ico {
+  color: var(--ink-3);
+  flex-shrink: 0;
+}
+
+.tree-row-name {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--font-code);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tree-quote-btn {
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ink-3);
+  opacity: 0;
+  flex-shrink: 0;
+}
+
+.tree-row:hover .tree-quote-btn {
+  opacity: 1;
+}
+
+.tree-quote-btn:hover {
+  background: var(--selected);
+  color: var(--blue);
+}
+
+.tree-meta {
+  font-size: 11.5px;
+  color: var(--ink-3);
+  padding: 3px 6px;
+}
+
+.scene-ref-dock {
+  flex-shrink: 0;
+  padding: 10px;
+  border-top: 1px solid var(--hairline);
+  background: var(--scene-bg);
+  position: relative;
+}
+
+.attach-ref-btn {
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--blue);
+  background: var(--blue-tint);
+}
+
+.attach-ref-btn:hover {
+  background: rgba(35, 131, 226, 0.16);
+}
+
+/* Paper-first New Topic Draft Canvas */
+.draft-canvas {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 11vh 24px 24px;
+  overflow-y: auto;
+}
+
+.draft-hero {
+  width: 100%;
+  max-width: 640px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.draft-heading {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--ink-strong);
+  letter-spacing: -0.015em;
+}
+
+.draft-composer {
+  position: relative;
+  border-radius: 14px;
+  background: var(--subtle);
+  box-shadow: 0 0 0 1px var(--hairline);
+  padding: 13px 14px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.draft-composer:focus-within {
+  background: var(--paper);
+  box-shadow: 0 4px 18px rgba(15, 15, 15, 0.055), 0 0 0 1px var(--hairline-strong);
+}
+
+:root[data-theme="dark"] .draft-composer:focus-within {
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.28), 0 0 0 1px var(--hairline-strong);
+}
+
+.draft-textarea {
+  width: 100%;
+  min-height: 64px;
+  max-height: 220px;
+  resize: none;
+  border: none;
+  outline: none;
+  background: transparent;
+  font-size: 14.5px;
+  line-height: 1.58;
+  color: var(--ink-strong);
+}
+
+.draft-textarea::placeholder {
+  color: var(--ink-3);
+}
+
+.draft-composer-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--hairline);
+}
+
+.draft-composer-left {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.repo-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 7px;
+  background: var(--paper);
+  box-shadow: 0 0 0 1px var(--hairline-strong);
+  font-size: 12.5px;
+  color: var(--ink-strong);
+}
+
+.repo-trigger:hover {
+  background: var(--hover);
+}
+
+.repo-trigger.is-open {
+  background: var(--blue-tint);
+  color: var(--blue);
+  box-shadow: inset 0 0 0 1px rgba(35, 131, 226, 0.28);
+}
+
+.repo-trigger-mono {
+  font-family: var(--font-code);
+  font-weight: 500;
+}
+
+/* Scheme 3 Folder Picker Popover (Searchable Recent List + Finder + Split Footer) */
+.fp-pop {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  width: 344px;
+  max-width: calc(100vw - 32px);
+  background: var(--elevated);
+  border-radius: 11px;
+  box-shadow: var(--shadow-pop);
+  z-index: 60;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.fp-pop.is-up {
+  top: auto;
+  bottom: calc(100% + 6px);
+  left: 10px;
+  right: 10px;
+  width: auto;
+}
+
+.fp-search {
+  height: 38px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--hairline);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.fp-search input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  font-size: 13px;
+  color: var(--ink-strong);
+}
+
+.fp-search input::placeholder {
+  color: var(--ink-3);
+}
+
+.fp-menu-list {
+  padding: 5px;
+  max-height: 224px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.fp-menu-item {
+  width: 100%;
+  height: 34px;
+  padding: 0 9px;
+  border-radius: 7px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-align: left;
+  color: var(--ink);
+}
+
+.fp-menu-item:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--ink-strong);
+}
+
+.fp-menu-item.is-selected {
+  background: var(--selected);
+  color: var(--ink-strong);
+}
+
+.fp-menu-item.is-disabled {
+  opacity: 0.56;
+  cursor: default;
+}
+
+.fp-ico {
+  color: var(--ink-2);
+  flex-shrink: 0;
+}
+
+.fp-ico-accent {
+  color: var(--blue);
+  flex-shrink: 0;
+}
+
+.fp-ico-muted {
+  color: var(--ink-3);
+  flex-shrink: 0;
+}
+
+.fp-item-name {
+  font-family: var(--font-code);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink-strong);
+  white-space: nowrap;
+}
+
+.fp-item-sub {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--font-code);
+  font-size: 11.5px;
+  color: var(--ink-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fp-item-state {
+  font-size: 11px;
+  color: var(--ink-3);
+  flex-shrink: 0;
+}
+
+.fp-foot {
+  padding: 5px;
+  border-top: 1px solid var(--hairline);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.fp-finder-action {
+  height: 30px;
+  padding: 0 9px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--blue);
+}
+
+.fp-finder-action:hover:not(:disabled) {
+  background: var(--blue-tint);
+}
+
+.fp-finder-action:disabled {
+  opacity: 0.5;
+  cursor: wait;
+}
+
+.fp-none-btn {
+  height: 30px;
+  padding: 0 9px;
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.fp-none-btn:hover {
+  background: var(--hover);
+  color: var(--ink-strong);
+}
+
+.fp-browse-head {
+  height: 40px;
+  padding: 0 8px 0 6px;
+  border-bottom: 1px solid var(--hairline);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.fp-browse-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 7px;
+  border-radius: 6px;
+  font-family: var(--font-code);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-strong);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fp-browse-back:hover {
+  background: var(--hover);
+}
+
+.fp-empty {
+  padding: 16px 10px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.fp-err {
+  padding: 6px 10px;
+  font-size: 11.5px;
+  color: var(--danger);
+  background: var(--danger-tint);
+}
+
 /* Shared Buttons, Drawers & Modals */
 .btn {
   height: 30px;
@@ -1093,21 +1620,6 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-}
-
-.settings-inline-input {
-  height: 30px;
-  padding: 0 10px;
-  border-radius: 7px;
-  border: none;
-  background: var(--paper);
-  font-size: 12.5px;
-  outline: none;
-  min-width: 0;
-}
-
-.settings-inline-input:focus {
-  box-shadow: 0 0 0 2px rgba(35, 131, 226, 0.22);
 }
 
 .theme-seg {

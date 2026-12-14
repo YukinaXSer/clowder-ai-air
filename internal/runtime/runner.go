@@ -51,13 +51,14 @@ type Event struct {
 }
 
 type RunRequest struct {
-	AgentID      string
-	Model        string
-	Cwd          string
-	SessionID    string
-	SystemPrompt string
-	Prompt       string
-	Env          map[string]string
+	AgentID        string
+	Model          string
+	Cwd            string
+	AdditionalDirs []string
+	SessionID      string
+	SystemPrompt   string
+	Prompt         string
+	Env            map[string]string
 }
 
 // RunHandle represents an active agent turn: callers consume normalized events from

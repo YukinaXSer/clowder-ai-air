@@ -5,6 +5,7 @@ import { STATUS_META, type Topic } from "../lib/api";
 interface SidebarProps {
   topics: Topic[];
   activeTopicId: string | null;
+  newTopicActive?: boolean;
   onSelectTopic: (id: string) => void;
   onNewTopic: () => void;
   onTogglePin: (t: Topic) => void;
@@ -21,6 +22,7 @@ function projectTag(t: Topic): string {
 export function Sidebar({
   topics,
   activeTopicId,
+  newTopicActive = false,
   onSelectTopic,
   onNewTopic,
   onTogglePin,
@@ -76,13 +78,18 @@ export function Sidebar({
             </button>
           )}
         </div>
-        <button type="button" className="icon-btn" title="新建话题" onClick={onNewTopic}>
+        <button
+          type="button"
+          className={`icon-btn${newTopicActive ? " is-active" : ""}`}
+          title="新建话题"
+          onClick={onNewTopic}
+        >
           <Plus size={16} />
         </button>
         <button
           type="button"
           className="icon-btn"
-          title="设置（通用 · 成员 · 决策 · 项目）"
+          title="设置（通用 · 成员 · 决策）"
           onClick={onOpenSettings}
         >
           <Settings size={15} />
@@ -107,7 +114,7 @@ export function Sidebar({
               return (
                 <div
                   key={t.id}
-                  className={`topic-row${t.id === activeTopicId ? " is-selected" : ""}`}
+                  className={`topic-row${!newTopicActive && t.id === activeTopicId ? " is-selected" : ""}`}
                   onClick={() => onSelectTopic(t.id)}
                 >
                   <div className="topic-row-top">
@@ -156,7 +163,7 @@ export function Sidebar({
               return (
                 <div
                   key={t.id}
-                  className={`topic-row is-compact${t.id === activeTopicId ? " is-selected" : ""}`}
+                  className={`topic-row is-compact${!newTopicActive && t.id === activeTopicId ? " is-selected" : ""}`}
                   onClick={() => onSelectTopic(t.id)}
                 >
                   <div className="topic-row-top">

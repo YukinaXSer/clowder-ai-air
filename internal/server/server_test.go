@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -155,5 +157,95 @@ func TestHTTPPeerDMEndpoint(t *testing.T) {
 	msgs, _ := st.ListMessages(ctx, tp.ID, 0)
 	if len(msgs) < 2 || msgs[0].Channel != store.ChannelDM || msgs[1].Channel != store.ChannelDM {
 		t.Fatalf("expected DM + quiet DM reply in dm channel, got %+v", msgs)
+	}
+}
+
+func TestHTTPFSTreeAndPickEndpoints(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "fs.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	reg := runtime.NewDefaultRegistry()
+	eng := engine.New(st, reg, nil)
+	srv := New(st, eng, reg)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// Build a sample repo dir with ignored entries and mixed files/dirs.
+	root := t.TempDir()
+	for _, d := range []string{".git", "node_modules", "web", "cmd"} {
+		if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, f := range []string{".DS_Store", "README.md", "AGENTS.md"} {
+		if err := os.WriteFile(filepath.Join(root, f), []byte("ok"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Missing path returns 400.
+	badResp, err := http.Get(ts.URL + "/api/v1/fs/tree")
+	if err != nil || badResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 on missing path, got err=%v status=%v", err, badResp.StatusCode)
+	}
+	_ = badResp.Body.Close()
+
+	// Valid dir returns dirs first then files, excluding ignored names.
+	treeResp, err := http.Get(ts.URL + "/api/v1/fs/tree?path=" + url.QueryEscape(root))
+	if err != nil || treeResp.StatusCode != http.StatusOK {
+		t.Fatalf("get tree failed: err=%v status=%v", err, treeResp.StatusCode)
+	}
+	var tree struct {
+		Entries []struct {
+			Name  string `json:"name"`
+			IsDir bool   `json:"isDir"`
+		} `json:"entries"`
+	}
+	_ = json.NewDecoder(treeResp.Body).Decode(&tree)
+	_ = treeResp.Body.Close()
+	if len(tree.Entries) != 4 {
+		t.Fatalf("expected 4 filtered entries, got %+v", tree.Entries)
+	}
+	if tree.Entries[0].Name != "cmd" || !tree.Entries[0].IsDir ||
+		tree.Entries[1].Name != "web" || !tree.Entries[1].IsDir ||
+		tree.Entries[2].Name != "AGENTS.md" || tree.Entries[2].IsDir ||
+		tree.Entries[3].Name != "README.md" || tree.Entries[3].IsDir {
+		t.Fatalf("unexpected tree order/entries: %+v", tree.Entries)
+	}
+
+	// Pick endpoint: picked path, canceled, unsupported.
+	srv.pickDirFn = func(_ context.Context) (string, error) {
+		return root + "/", nil
+	}
+	p1, err := http.Post(ts.URL+"/api/v1/fs/pick", "application/json", nil)
+	if err != nil || p1.StatusCode != http.StatusOK {
+		t.Fatalf("pick failed: err=%v status=%v", err, p1.StatusCode)
+	}
+	var pickOut map[string]any
+	_ = json.NewDecoder(p1.Body).Decode(&pickOut)
+	_ = p1.Body.Close()
+	if pickOut["path"] != filepath.Clean(root) {
+		t.Fatalf("expected cleaned path %q, got %#v", filepath.Clean(root), pickOut)
+	}
+
+	srv.pickDirFn = func(_ context.Context) (string, error) { return "", errFolderPickerCanceled }
+	p2, _ := http.Post(ts.URL+"/api/v1/fs/pick", "application/json", nil)
+	var cancelOut map[string]any
+	_ = json.NewDecoder(p2.Body).Decode(&cancelOut)
+	_ = p2.Body.Close()
+	if cancelOut["canceled"] != true {
+		t.Fatalf("expected canceled=true, got %#v", cancelOut)
+	}
+
+	srv.pickDirFn = func(_ context.Context) (string, error) { return "", errFolderPickerUnsupported }
+	p3, _ := http.Post(ts.URL+"/api/v1/fs/pick", "application/json", nil)
+	var unsupOut map[string]any
+	_ = json.NewDecoder(p3.Body).Decode(&unsupOut)
+	_ = p3.Body.Close()
+	if unsupOut["unsupported"] != true {
+		t.Fatalf("expected unsupported=true, got %#v", unsupOut)
 	}
 }

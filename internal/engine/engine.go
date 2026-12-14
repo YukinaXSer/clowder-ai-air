@@ -784,8 +784,14 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 	turnPrompt := BuildTurnPrompt(agent, agentNames, unseen, task.trigger, topicMems, task.critique, task.handoffGoal)
 
 	cwd := ""
+	var additionalDirs []string
 	if len(tp.Projects) > 0 {
 		cwd = tp.Projects[0].Path
+		for _, p := range tp.Projects[1:] {
+			if p.Path != "" && p.Path != cwd {
+				additionalDirs = append(additionalDirs, p.Path)
+			}
+		}
 	}
 
 	channel := task.replyChannel
@@ -829,10 +835,11 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 	}
 
 	handle, runErr := runner.Run(ctx, runtime.RunRequest{
-		AgentID:      agent.ID,
-		Model:        agent.Model,
-		Cwd:          cwd,
-		SessionID:    sess.CLISessionID,
+		AgentID:        agent.ID,
+		Model:          agent.Model,
+		Cwd:            cwd,
+		AdditionalDirs: additionalDirs,
+		SessionID:      sess.CLISessionID,
 		SystemPrompt: sysPrompt,
 		Prompt:       turnPrompt,
 		Env:          runEnv,

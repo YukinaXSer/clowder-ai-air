@@ -167,6 +167,25 @@ export interface DirListing {
   dirs: { name: string; path: string }[];
 }
 
+export interface TreeEntry {
+  name: string;
+  path: string;
+  isDir: boolean;
+}
+
+export interface TreeListing {
+  path: string;
+  entries: TreeEntry[];
+  truncated?: boolean;
+}
+
+export interface PickFolderResult {
+  path?: string;
+  name?: string;
+  canceled?: boolean;
+  unsupported?: boolean;
+}
+
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
     ...init,
@@ -296,6 +315,10 @@ export const api = {
 
   listDirs: (path?: string) =>
     req<DirListing>(`/api/v1/fs/dirs${path ? `?path=${encodeURIComponent(path)}` : ""}`),
+  listTree: (path: string) =>
+    req<TreeListing>(`/api/v1/fs/tree?path=${encodeURIComponent(path)}`),
+  pickFolder: () =>
+    req<PickFolderResult>("/api/v1/fs/pick", { method: "POST" }),
 };
 
 export interface TopicSSEHandlers {

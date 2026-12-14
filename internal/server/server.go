@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"embed"
 	"encoding/json"
 	"errors"
@@ -8,7 +9,9 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	goruntime "runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -29,16 +32,19 @@ type Server struct {
 	runners *runtime.Registry
 	mux     *http.ServeMux
 
+	pickDirFn func(ctx context.Context) (string, error)
+
 	harnessesMu    sync.Mutex
 	harnessesCache []runtime.DetectedHarness
 }
 
 func New(st *store.Store, eng *engine.Engine, runners *runtime.Registry) *Server {
 	s := &Server{
-		store:   st,
-		engine:  eng,
-		runners: runners,
-		mux:     http.NewServeMux(),
+		store:     st,
+		engine:    eng,
+		runners:   runners,
+		mux:       http.NewServeMux(),
+		pickDirFn: pickLocalFolderOS,
 	}
 	s.registerRoutes()
 	return s
@@ -93,8 +99,10 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/v1/settings/decision", s.handleGetDecisionConfig)
 	s.mux.HandleFunc("PUT /api/v1/settings/decision", s.handleSaveDecisionConfig)
 
-	// Local directory picker
+	// Local directory picker & repo file tree
 	s.mux.HandleFunc("GET /api/v1/fs/dirs", s.handleListDirs)
+	s.mux.HandleFunc("GET /api/v1/fs/tree", s.handleListTree)
+	s.mux.HandleFunc("POST /api/v1/fs/pick", s.handlePickFolder)
 
 	// Embedded Web UI fallback
 	s.mux.Handle("/", s.staticUIHandler())
@@ -817,6 +825,121 @@ func (s *Server) handleListDirs(w http.ResponseWriter, r *http.Request) {
 		"parent": parent,
 		"dirs":   dirs,
 	})
+}
+
+var (
+	errFolderPickerCanceled    = errors.New("folder picker canceled")
+	errFolderPickerUnsupported = errors.New("native folder picker unsupported")
+)
+
+var ignoredTreeEntries = map[string]bool{
+	".git":         true,
+	"node_modules": true,
+	".next":        true,
+	".DS_Store":    true,
+	"__pycache__":  true,
+	".venv":        true,
+	"dist":         true,
+}
+
+func (s *Server) handleListTree(w http.ResponseWriter, r *http.Request) {
+	target := strings.TrimSpace(r.URL.Query().Get("path"))
+	if target == "" {
+		writeErr(w, http.StatusBadRequest, errors.New("path is required"))
+		return
+	}
+	clean := filepath.Clean(target)
+	entries, err := os.ReadDir(clean)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+
+	type treeEntry struct {
+		Name  string `json:"name"`
+		Path  string `json:"path"`
+		IsDir bool   `json:"isDir"`
+	}
+	items := make([]treeEntry, 0, len(entries))
+	for _, entry := range entries {
+		name := entry.Name()
+		if ignoredTreeEntries[name] {
+			continue
+		}
+		items = append(items, treeEntry{
+			Name:  name,
+			Path:  filepath.Join(clean, name),
+			IsDir: entry.IsDir(),
+		})
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].IsDir != items[j].IsDir {
+			return items[i].IsDir
+		}
+		return strings.ToLower(items[i].Name) < strings.ToLower(items[j].Name)
+	})
+	const maxTreeEntries = 200
+	truncated := false
+	if len(items) > maxTreeEntries {
+		items = items[:maxTreeEntries]
+		truncated = true
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"path":      clean,
+		"entries":   items,
+		"truncated": truncated,
+	})
+}
+
+func (s *Server) handlePickFolder(w http.ResponseWriter, r *http.Request) {
+	picker := s.pickDirFn
+	if picker == nil {
+		picker = pickLocalFolderOS
+	}
+	picked, err := picker(r.Context())
+	if err != nil {
+		switch {
+		case errors.Is(err, errFolderPickerCanceled):
+			writeJSON(w, http.StatusOK, map[string]any{"canceled": true})
+			return
+		case errors.Is(err, errFolderPickerUnsupported):
+			writeJSON(w, http.StatusOK, map[string]any{"unsupported": true})
+			return
+		default:
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+	}
+	clean := filepath.Clean(picked)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"path": clean,
+		"name": filepath.Base(clean),
+	})
+}
+
+func pickLocalFolderOS(ctx context.Context) (string, error) {
+	if goruntime.GOOS != "darwin" {
+		return "", errFolderPickerUnsupported
+	}
+	cmd := exec.CommandContext(
+		ctx,
+		"osascript",
+		"-e",
+		`POSIX path of (choose folder with prompt "选择本地文件夹")`,
+	)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		msg := strings.TrimSpace(string(out))
+		if strings.Contains(msg, "-128") || strings.Contains(strings.ToLower(msg), "user canceled") {
+			return "", errFolderPickerCanceled
+		}
+		return "", fmt.Errorf("open Finder folder picker: %s", msg)
+	}
+	picked := strings.TrimSpace(string(out))
+	if picked == "" {
+		return "", errFolderPickerCanceled
+	}
+	return filepath.Clean(picked), nil
 }
 
 // --- Static UI ---

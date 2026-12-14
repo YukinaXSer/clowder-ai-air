@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { ChatPane } from "./components/ChatPane";
-import { NewTopicModal } from "./components/NewTopicModal";
-import { ScenePanel } from "./components/ScenePanel";
+import { NewTopicDraft } from "./components/NewTopicDraft";
+import { ScenePanel, type SceneTab } from "./components/ScenePanel";
 import { SettingsModal, type ThemePref } from "./components/SettingsModal";
 import { Sidebar } from "./components/Sidebar";
 import {
@@ -26,6 +26,7 @@ export function App() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [topics, setTopics] = useState<Topic[]>([]);
   const [activeTopicId, setActiveTopicId] = useState<string | null>(null);
+  const [creatingNewTopic, setCreatingNewTopic] = useState(false);
 
   const [messages, setMessages] = useState<Message[]>([]);
   const [activeAgents, setActiveAgents] = useState<string[]>([]);
@@ -33,10 +34,11 @@ export function App() {
   const [sceneOpen, setSceneOpen] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth > 1060 : true,
   );
+  const [sceneTab, setSceneTab] = useState<SceneTab>("files");
+  const [refPickerOpen, setRefPickerOpen] = useState(false);
   const [draft, setDraft] = useState("");
 
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [newTopicOpen, setNewTopicOpen] = useState(false);
 
   useEffect(() => {
     localStorage.setItem("clowder-theme", themePref);
@@ -146,23 +148,36 @@ export function App() {
   }, [activeTopicId, loadTopicData, refreshTopics]);
 
   const activeTopic = topics.find((t) => t.id === activeTopicId) ?? null;
+  const showDraftCanvas = creatingNewTopic || !activeTopic;
 
-  const handleToggleProject = async (projectId: string) => {
+  const handleRegisterProjectPath = async (dirPath: string): Promise<Project> => {
+    const p = await api.createProject({ path: dirPath });
+    await refreshProjects();
+    return p;
+  };
+
+  const handleAttachRefProject = async (projectId: string) => {
     if (!activeTopic) return;
-    const exists = activeTopic.projects.some((p) => p.id === projectId);
-    const nextIds = exists
-      ? activeTopic.projects.filter((p) => p.id !== projectId).map((p) => p.id)
-      : [...activeTopic.projects.map((p) => p.id), projectId];
+    if (activeTopic.projects.some((p) => p.id === projectId)) return;
+    const nextIds = [...activeTopic.projects.map((p) => p.id), projectId];
     const updated = await api.setTopicProjects(activeTopic.id, { projectIds: nextIds });
     setTopics((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
     setScene(await api.getScene(activeTopic.id));
   };
 
-  const handleAddProjectPath = async (dirPath: string) => {
+  const handleAttachRefPath = async (dirPath: string) => {
     if (!activeTopic) return;
-    const p = await api.createProject({ path: dirPath });
-    await refreshProjects();
-    const nextIds = Array.from(new Set([...activeTopic.projects.map((x) => x.id), p.id]));
+    const p = await handleRegisterProjectPath(dirPath);
+    if (activeTopic.projects.some((x) => x.id === p.id)) return;
+    const nextIds = [...activeTopic.projects.map((x) => x.id), p.id];
+    const updated = await api.setTopicProjects(activeTopic.id, { projectIds: nextIds });
+    setTopics((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+    setScene(await api.getScene(activeTopic.id));
+  };
+
+  const handleRemoveProject = async (projectId: string) => {
+    if (!activeTopic) return;
+    const nextIds = activeTopic.projects.filter((p) => p.id !== projectId).map((p) => p.id);
     const updated = await api.setTopicProjects(activeTopic.id, { projectIds: nextIds });
     setTopics((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
     setScene(await api.getScene(activeTopic.id));
@@ -173,8 +188,16 @@ export function App() {
       <Sidebar
         topics={topics}
         activeTopicId={activeTopicId}
-        onSelectTopic={setActiveTopicId}
-        onNewTopic={() => setNewTopicOpen(true)}
+        newTopicActive={showDraftCanvas}
+        onSelectTopic={(id) => {
+          setCreatingNewTopic(false);
+          setRefPickerOpen(false);
+          setActiveTopicId(id);
+        }}
+        onNewTopic={() => {
+          setCreatingNewTopic(true);
+          setRefPickerOpen(false);
+        }}
         onTogglePin={async (t) => {
           await api.updateTopic(t.id, { pinned: !t.pinned });
           await refreshTopics();
@@ -187,11 +210,10 @@ export function App() {
       />
 
       <main className="main-island">
-        {activeTopic ? (
+        {!showDraftCanvas && activeTopic ? (
           <>
             <ChatPane
               topic={activeTopic}
-              projects={projects}
               messages={messages}
               agents={agents}
               activeAgents={activeAgents}
@@ -200,6 +222,11 @@ export function App() {
               draft={draft}
               onDraftChange={setDraft}
               onToggleScene={() => setSceneOpen((v) => !v)}
+              onOpenFilesPanel={(openAttachPicker = false) => {
+                setSceneOpen(true);
+                setSceneTab("files");
+                if (openAttachPicker) setRefPickerOpen(true);
+              }}
               onRenameTopic={async (title) => {
                 await api.updateTopic(activeTopic.id, { title });
                 await refreshTopics();
@@ -208,8 +235,6 @@ export function App() {
                 const updated = await api.updateTopic(activeTopic.id, { leadAgentId });
                 setTopics((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
               }}
-              onToggleProject={handleToggleProject}
-              onAddProjectPath={handleAddProjectPath}
               onSend={async (content) => {
                 await api.postMessage(activeTopic.id, content);
               }}
@@ -223,12 +248,26 @@ export function App() {
 
             {sceneOpen && (
               <ScenePanel
-                topicId={activeTopic.id}
+                topic={activeTopic}
+                projects={projects}
                 scene={scene}
+                activeTab={sceneTab}
+                onTabChange={(t) => {
+                  setSceneTab(t);
+                  if (t !== "files") setRefPickerOpen(false);
+                }}
+                refPickerOpen={refPickerOpen}
+                onRefPickerOpenChange={setRefPickerOpen}
+                onAttachRefProject={handleAttachRefProject}
+                onAttachRefPath={handleAttachRefPath}
+                onRemoveProject={handleRemoveProject}
                 onRefreshScene={async () => {
                   setScene(await api.getScene(activeTopic.id));
                 }}
-                onClose={() => setSceneOpen(false)}
+                onClose={() => {
+                  setSceneOpen(false);
+                  setRefPickerOpen(false);
+                }}
                 onQuoteFile={(refText) =>
                   setDraft((d) => `${d}${d && !d.endsWith(" ") ? " " : ""}${refText} `)
                 }
@@ -236,52 +275,34 @@ export function App() {
             )}
           </>
         ) : (
-          <section className="chat-col">
-            <div className="empty-state">
-              <h2>Clowder AI</h2>
-              <p>左聊右看的多 Agent 本地协作工作台 · 支持跨项目话题与两层触发内核</p>
-              <button
-                type="button"
-                className="btn primary"
-                onClick={() => setNewTopicOpen(true)}
-              >
-                新建第一条话题
-              </button>
-            </div>
-          </section>
+          <NewTopicDraft
+            projects={projects}
+            agents={agents}
+            onRegisterProjectPath={handleRegisterProjectPath}
+            onCreateAndSend={async ({ title, projectId, leadAgentId, firstMessage }) => {
+              const created = await api.createTopic({
+                title: title || "",
+                leadAgentId,
+                projectIds: projectId ? [projectId] : [],
+              });
+              setCreatingNewTopic(false);
+              setActiveTopicId(created.id);
+              await refreshTopics();
+              await api.postMessage(created.id, firstMessage);
+              await loadTopicData(created.id);
+              await refreshTopics();
+            }}
+          />
         )}
       </main>
 
       {settingsOpen && (
         <SettingsModal
           agents={agents}
-          projects={projects}
           themePref={themePref}
           onChangeTheme={setThemePref}
           onAgentsChanged={refreshAgents}
-          onProjectsChanged={async () => {
-            await refreshProjects();
-            await refreshTopics();
-          }}
           onClose={() => setSettingsOpen(false)}
-        />
-      )}
-
-      {newTopicOpen && (
-        <NewTopicModal
-          projects={projects}
-          onClose={() => setNewTopicOpen(false)}
-          onCreate={async (title, projectIds, extraPath) => {
-            const created = await api.createTopic({
-              title,
-              projectIds,
-              projectPaths: extraPath ? [extraPath] : [],
-            });
-            setNewTopicOpen(false);
-            await refreshProjects();
-            await refreshTopics();
-            setActiveTopicId(created.id);
-          }}
         />
       )}
     </div>
