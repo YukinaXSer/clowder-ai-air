@@ -16,96 +16,25 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/liu-zhengdong/clowder-ai/internal/localserver"
 )
 
-const defaultListenAddr = "127.0.0.1:3030"
+const defaultListenAddr = localserver.DefaultListenAddr
 
-type serverState struct {
-	PID       int    `json:"pid"`
-	Addr      string `json:"addr"`
-	DataPath  string `json:"dataPath"`
-	Version   string `json:"version"`
-	StartedAt string `json:"startedAt"`
-	LogPath   string `json:"logPath"`
-}
+type serverState = localserver.State
+type healthSnapshot = localserver.HealthSnapshot
 
-func serverStatePath(dataPath string) string {
-	abs, err := filepath.Abs(dataPath)
-	if err != nil {
-		abs = dataPath
-	}
-	return filepath.Join(filepath.Dir(abs), "server.json")
-}
-
-func serverLogPath(dataPath string) string {
-	abs, err := filepath.Abs(dataPath)
-	if err != nil {
-		abs = dataPath
-	}
-	return filepath.Join(filepath.Dir(abs), "server.log")
-}
-
+func serverStatePath(dataPath string) string { return localserver.StatePath(dataPath) }
+func serverLogPath(dataPath string) string   { return localserver.LogPath(dataPath) }
 func readServerState(dataPath string) (*serverState, error) {
-	b, err := os.ReadFile(serverStatePath(dataPath))
-	if err != nil {
-		return nil, err
-	}
-	var st serverState
-	if err := json.Unmarshal(b, &st); err != nil {
-		return nil, err
-	}
-	return &st, nil
+	return localserver.ReadState(dataPath)
 }
-
-func writeServerState(dataPath string, st serverState) error {
-	p := serverStatePath(dataPath)
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-		return err
-	}
-	b, err := json.MarshalIndent(st, "", "  ")
-	if err != nil {
-		return err
-	}
-	tmp := p + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, p)
-}
-
-func removeServerStateIfOwner(dataPath string, pid int) {
-	st, err := readServerState(dataPath)
-	if err != nil {
-		return
-	}
-	if st.PID == pid {
-		_ = os.Remove(serverStatePath(dataPath))
-	}
-}
-
-type healthSnapshot struct {
-	Status  string `json:"status"`
-	Version string `json:"version"`
-}
-
 func queryServerHealth(addr string) (healthSnapshot, bool) {
-	if strings.TrimSpace(addr) == "" {
-		return healthSnapshot{}, false
-	}
-	client := &http.Client{Timeout: 1500 * time.Millisecond}
-	resp, err := client.Get(normalizeLoopbackURL(addr) + "/api/v1/health")
-	if err != nil {
-		return healthSnapshot{}, false
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return healthSnapshot{}, false
-	}
-	var h healthSnapshot
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 64*1024)).Decode(&h); err != nil {
-		return healthSnapshot{}, false
-	}
-	return h, h.Status == "ok"
+	return localserver.QueryHealth(addr)
+}
+func resolveExecutablePath() (string, error) {
+	return localserver.ResolveExecutablePath()
 }
 
 func queryWorkingTopics(addr string) ([]string, error) {
@@ -156,17 +85,6 @@ func checkWorkingGuard(addr string, force bool) error {
 		len(working),
 		strings.Join(working, "、"),
 	)
-}
-
-func resolveExecutablePath() (string, error) {
-	exe, err := os.Executable()
-	if err != nil {
-		return "", err
-	}
-	if resolved, err := filepath.EvalSymlinks(exe); err == nil && resolved != "" {
-		return resolved, nil
-	}
-	return exe, nil
 }
 
 func waitForHealthy(addr string, timeout time.Duration) (healthSnapshot, bool) {

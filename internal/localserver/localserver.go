@@ -1,0 +1,319 @@
+package localserver
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/liu-zhengdong/clowder-ai/internal/engine"
+	"github.com/liu-zhengdong/clowder-ai/internal/library"
+	"github.com/liu-zhengdong/clowder-ai/internal/runtime"
+	"github.com/liu-zhengdong/clowder-ai/internal/server"
+	"github.com/liu-zhengdong/clowder-ai/internal/store"
+)
+
+const DefaultListenAddr = "127.0.0.1:3030"
+
+// State records the currently running local Clowder server on disk (server.json).
+type State struct {
+	PID       int    `json:"pid"`
+	Addr      string `json:"addr"`
+	DataPath  string `json:"dataPath"`
+	Version   string `json:"version"`
+	StartedAt string `json:"startedAt"`
+	LogPath   string `json:"logPath"`
+}
+
+// HealthSnapshot represents the response from GET /api/v1/health.
+type HealthSnapshot struct {
+	Status  string `json:"status"`
+	Version string `json:"version"`
+}
+
+// Options configures a local embedded Clowder HTTP server instance.
+type Options struct {
+	Addr           string
+	DataPath       string
+	Version        string
+	CLIBinPath     string
+	SeedCwdProject bool
+}
+
+// Instance is a running local Clowder HTTP server with clean shutdown.
+type Instance struct {
+	addr     string
+	url      string
+	dataPath string
+	pid      int
+
+	st      *store.Store
+	eng     *engine.Engine
+	srv     *server.Server
+	httpSrv *http.Server
+	serveCh chan error
+
+	closeOnce sync.Once
+	closeErr  error
+}
+
+// DefaultDBPath returns ~/.clowder-v2/clowder.db.
+func DefaultDBPath() string {
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".clowder-v2", "clowder.db")
+}
+
+// NormalizeLoopbackURL normalizes a listen address such as ":3030" or "0.0.0.0:3030"
+// into a reachable loopback HTTP base URL.
+func NormalizeLoopbackURL(addr string) string {
+	addr = strings.TrimSpace(addr)
+	if strings.HasPrefix(addr, ":") {
+		return "http://127.0.0.1" + addr
+	}
+	if strings.HasPrefix(addr, "0.0.0.0:") {
+		return "http://127.0.0.1:" + strings.TrimPrefix(addr, "0.0.0.0:")
+	}
+	if strings.HasPrefix(addr, "[::]:") {
+		return "http://127.0.0.1:" + strings.TrimPrefix(addr, "[::]:")
+	}
+	if !strings.HasPrefix(addr, "http://") && !strings.HasPrefix(addr, "https://") {
+		return "http://" + addr
+	}
+	return addr
+}
+
+// StatePath returns the path to server.json next to dataPath.
+func StatePath(dataPath string) string {
+	abs, err := filepath.Abs(dataPath)
+	if err != nil {
+		abs = dataPath
+	}
+	return filepath.Join(filepath.Dir(abs), "server.json")
+}
+
+// LogPath returns the path to server.log next to dataPath.
+func LogPath(dataPath string) string {
+	abs, err := filepath.Abs(dataPath)
+	if err != nil {
+		abs = dataPath
+	}
+	return filepath.Join(filepath.Dir(abs), "server.log")
+}
+
+// ReadState reads server.json next to dataPath.
+func ReadState(dataPath string) (*State, error) {
+	b, err := os.ReadFile(StatePath(dataPath))
+	if err != nil {
+		return nil, err
+	}
+	var st State
+	if err := json.Unmarshal(b, &st); err != nil {
+		return nil, err
+	}
+	return &st, nil
+}
+
+// WriteState atomically writes server.json next to dataPath.
+func WriteState(dataPath string, st State) error {
+	p := StatePath(dataPath)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		return err
+	}
+	b, err := json.MarshalIndent(st, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := p + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, p)
+}
+
+// RemoveStateIfOwner deletes server.json if it still belongs to pid.
+func RemoveStateIfOwner(dataPath string, pid int) {
+	st, err := ReadState(dataPath)
+	if err != nil {
+		return
+	}
+	if st.PID == pid {
+		_ = os.Remove(StatePath(dataPath))
+	}
+}
+
+// QueryHealth probes /api/v1/health on addr with a short timeout.
+func QueryHealth(addr string) (HealthSnapshot, bool) {
+	if strings.TrimSpace(addr) == "" {
+		return HealthSnapshot{}, false
+	}
+	client := &http.Client{Timeout: 1500 * time.Millisecond}
+	resp, err := client.Get(NormalizeLoopbackURL(addr) + "/api/v1/health")
+	if err != nil {
+		return HealthSnapshot{}, false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return HealthSnapshot{}, false
+	}
+	var h HealthSnapshot
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 64*1024)).Decode(&h); err != nil {
+		return HealthSnapshot{}, false
+	}
+	return h, h.Status == "ok"
+}
+
+// ResolveExecutablePath resolves symlinks on os.Executable when possible.
+func ResolveExecutablePath() (string, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	if resolved, err := filepath.EvalSymlinks(exe); err == nil && resolved != "" {
+		return resolved, nil
+	}
+	return exe, nil
+}
+
+// Start opens the SQLite store, wires runtime/engine/server/library, binds TCP,
+// and begins serving HTTP in a background goroutine.
+func Start(ctx context.Context, opts Options) (*Instance, error) {
+	addr := strings.TrimSpace(opts.Addr)
+	if addr == "" {
+		addr = DefaultListenAddr
+	}
+	dataPath := strings.TrimSpace(opts.DataPath)
+	if dataPath == "" {
+		dataPath = DefaultDBPath()
+	}
+	absData, err := filepath.Abs(dataPath)
+	if err != nil {
+		return nil, err
+	}
+	ver := strings.TrimSpace(opts.Version)
+	if ver == "" {
+		ver = "dev"
+	}
+
+	st, err := store.Open(absData)
+	if err != nil {
+		return nil, fmt.Errorf("open store: %w", err)
+	}
+
+	if n, err := st.MarkInterruptedStreamingMessages(ctx); err != nil {
+		log.Printf("warn: mark interrupted messages: %v", err)
+	} else if n > 0 {
+		log.Printf("recovered %d interrupted streaming message(s) from previous run", n)
+	}
+
+	if err := st.SeedDefaultAgents(ctx); err != nil {
+		_ = st.Close()
+		return nil, fmt.Errorf("seed default agents: %w", err)
+	}
+
+	if opts.SeedCwdProject {
+		if projs, err := st.ListProjects(ctx); err == nil && len(projs) == 0 {
+			if wd, err := os.Getwd(); err == nil && wd != "" && filepath.Dir(wd) != wd {
+				_, _ = st.EnsureProject(ctx, "", wd)
+			}
+		}
+	}
+
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		_ = st.Close()
+		return nil, fmt.Errorf("listen %s: %w", addr, err)
+	}
+
+	actualAddr := addr
+	if strings.HasSuffix(addr, ":0") {
+		actualAddr = ln.Addr().String()
+	}
+	baseURL := NormalizeLoopbackURL(actualAddr)
+
+	cliBin := strings.TrimSpace(opts.CLIBinPath)
+	if cliBin == "" {
+		cliBin, _ = ResolveExecutablePath()
+	}
+
+	reg := runtime.NewDefaultRegistry()
+	eng := engine.New(st, reg, engine.NewOpenAICompatDecider())
+	eng.SetCLIEnv(baseURL, cliBin, absData)
+
+	srv := server.New(st, eng, reg)
+	srv.SetLibraryManager(library.NewManager(library.DefaultDirForDB(absData)))
+	srv.SetBrowserEnv(baseURL, cliBin)
+	srv.SetVersion(ver)
+	srv.WarmHarnesses(ctx)
+
+	pid := os.Getpid()
+	if err := WriteState(absData, State{
+		PID:       pid,
+		Addr:      actualAddr,
+		DataPath:  absData,
+		Version:   ver,
+		StartedAt: time.Now().UTC().Format(time.RFC3339),
+		LogPath:   LogPath(absData),
+	}); err != nil {
+		log.Printf("warn: write server state: %v", err)
+	}
+
+	httpSrv := &http.Server{
+		Addr:              actualAddr,
+		Handler:           srv.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	serveCh := make(chan error, 1)
+	go func() {
+		log.Printf("Clowder AI %s listening on %s (db: %s)", ver, baseURL, absData)
+		if err := httpSrv.Serve(ln); err != nil && err != http.ErrServerClosed {
+			serveCh <- err
+		}
+		close(serveCh)
+	}()
+
+	return &Instance{
+		addr:     actualAddr,
+		url:      baseURL,
+		dataPath: absData,
+		pid:      pid,
+		st:       st,
+		eng:      eng,
+		srv:      srv,
+		httpSrv:  httpSrv,
+		serveCh:  serveCh,
+	}, nil
+}
+
+// Addr returns the listening address (host:port).
+func (inst *Instance) Addr() string { return inst.addr }
+
+// URL returns the loopback HTTP base URL.
+func (inst *Instance) URL() string { return inst.url }
+
+// Err returns a channel that yields any fatal Serve error and closes on exit.
+func (inst *Instance) Err() <-chan error { return inst.serveCh }
+
+// Close gracefully stops HTTP serving, waits for active engine work, closes the server
+// and store, and removes server.json if owned by this process.
+func (inst *Instance) Close(ctx context.Context) error {
+	if inst == nil {
+		return nil
+	}
+	inst.closeOnce.Do(func() {
+		inst.closeErr = inst.httpSrv.Shutdown(ctx)
+		inst.eng.Wait()
+		inst.srv.Close()
+		_ = inst.st.Close()
+		RemoveStateIfOwner(inst.dataPath, inst.pid)
+	})
+	return inst.closeErr
+}
