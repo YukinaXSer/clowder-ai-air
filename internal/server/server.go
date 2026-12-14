@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/liu-zhengdong/clowder-ai/internal/engine"
+	"github.com/liu-zhengdong/clowder-ai/internal/library"
 	"github.com/liu-zhengdong/clowder-ai/internal/runtime"
 	"github.com/liu-zhengdong/clowder-ai/internal/store"
 )
@@ -30,6 +31,7 @@ type Server struct {
 	store     *store.Store
 	engine    *engine.Engine
 	runners   *runtime.Registry
+	library   *library.Manager
 	mux       *http.ServeMux
 	fsWatcher *fsWatcher
 	version   string
@@ -137,6 +139,30 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("PATCH /api/v1/works/{id}", s.handleUpdateWork)
 	s.mux.HandleFunc("DELETE /api/v1/works/{id}", s.handleDeleteWork)
 	s.mux.HandleFunc("GET /api/v1/works/{id}/versions/{ver}/raw", s.handleGetWorkVersionRaw)
+
+	// Library (Instructions, Skills, MCP & Project-level Overrides)
+	s.mux.HandleFunc("GET /api/v1/library", s.handleGetLibrary)
+	s.mux.HandleFunc("POST /api/v1/library/sync", s.handleSyncLibrary)
+	s.mux.HandleFunc("POST /api/v1/library/import-magpie", s.handleImportMagpieLibrary)
+	s.mux.HandleFunc("PUT /api/v1/library/instructions/agents", s.handleSetLibraryInstrAgents)
+	s.mux.HandleFunc("POST /api/v1/library/instructions/sets", s.handleCreateLibraryInstrSet)
+	s.mux.HandleFunc("PUT /api/v1/library/instructions/sets/{id}", s.handleUpdateLibraryInstrSet)
+	s.mux.HandleFunc("DELETE /api/v1/library/instructions/sets/{id}", s.handleDeleteLibraryInstrSet)
+	s.mux.HandleFunc("POST /api/v1/library/mcp", s.handleUpsertLibraryMCP)
+	s.mux.HandleFunc("PUT /api/v1/library/mcp/{name}", s.handleUpsertLibraryMCP)
+	s.mux.HandleFunc("POST /api/v1/library/mcp/{name}/agents", s.handleSetLibraryMCPAgents)
+	s.mux.HandleFunc("POST /api/v1/library/mcp/{name}/toggle", s.handleToggleLibraryMCP)
+	s.mux.HandleFunc("DELETE /api/v1/library/mcp/{name}", s.handleDeleteLibraryMCP)
+	s.mux.HandleFunc("POST /api/v1/library/skills/import", s.handleImportLibrarySkills)
+	s.mux.HandleFunc("POST /api/v1/library/skills/{name}/agents", s.handleSetLibrarySkillAgents)
+	s.mux.HandleFunc("PUT /api/v1/library/skills/mode", s.handleSetLibrarySkillMode)
+	s.mux.HandleFunc("DELETE /api/v1/library/skills/{name}", s.handleDeleteLibrarySkill)
+	s.mux.HandleFunc("GET /api/v1/library/skills/{name}/content", s.handleGetLibrarySkillContent)
+	s.mux.HandleFunc("POST /api/v1/library/projects", s.handleAddLibraryProject)
+	s.mux.HandleFunc("DELETE /api/v1/library/projects", s.handleDeleteLibraryProject)
+	s.mux.HandleFunc("PUT /api/v1/library/projects/instructions", s.handleSetLibraryProjectInstr)
+	s.mux.HandleFunc("PUT /api/v1/library/projects/skills", s.handleSetLibraryProjectSkill)
+	s.mux.HandleFunc("PUT /api/v1/library/projects/mcp", s.handleSetLibraryProjectMCP)
 
 	// External Event Ingress (isolated /api/v1/ingest/* for reverse-proxy exposure + local CLI + management)
 	s.mux.HandleFunc("POST /api/v1/ingest/{sourceId}", s.handleIngestEvent)

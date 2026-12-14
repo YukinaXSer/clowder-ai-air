@@ -1,0 +1,62 @@
+package main
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/liu-zhengdong/clowder-ai/internal/library"
+)
+
+func TestLibraryCLIWorkflow(t *testing.T) {
+	home := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(home, ".codex"), 0o755)
+	_ = os.MkdirAll(filepath.Join(home, ".claude"), 0o755)
+
+	mgr := library.NewManager(filepath.Join(home, ".clowder-v2", "library"), library.Options{
+		HomeDir:     home,
+		DisablePATH: true,
+	})
+
+	run := func(stdin string, args ...string) string {
+		t.Helper()
+		var out bytes.Buffer
+		if err := runLibraryWithManager(mgr, args, strings.NewReader(stdin), &out); err != nil {
+			t.Fatalf("clowder library %v failed: %v\nout=%s", args, err, out.String())
+		}
+		return out.String()
+	}
+
+	// 1. Instructions set via stdin + enable codex
+	run("", "instructions", "agents", "codex")
+	run("CLI Rule 1", "instructions", "set", "-")
+	gotMD, err := os.ReadFile(filepath.Join(home, ".codex", "AGENTS.md"))
+	if err != nil || !strings.Contains(string(gotMD), "CLI Rule 1") {
+		t.Fatalf("expected CLI Rule 1 in codex AGENTS.md, err=%v\n%s", err, string(gotMD))
+	}
+
+	// 2. MCP add + show + off
+	run("", "mcp", "add", "demo", "npx", "-y", "demo-mcp", "--agents", "claude,codex", "--env", "FOO=bar")
+	showOut := run("", "mcp", "show", "demo")
+	if !strings.Contains(showOut, `"command": "npx"`) || !strings.Contains(showOut, `"FOO": "bar"`) {
+		t.Fatalf("unexpected mcp show output:\n%s", showOut)
+	}
+	run("", "mcp", "off", "demo")
+
+	// 3. Skill add + mode
+	skSrc := filepath.Join(t.TempDir(), "cli-skill")
+	_ = os.MkdirAll(skSrc, 0o755)
+	_ = os.WriteFile(filepath.Join(skSrc, "SKILL.md"), []byte("---\nname: cli-skill\ndescription: CLI skill\n---\n"), 0o644)
+	addOut := run("", "skill", "add", skSrc, "--agents", "claude")
+	if !strings.Contains(addOut, "cli-skill") {
+		t.Fatalf("unexpected skill add output:\n%s", addOut)
+	}
+
+	// 4. Status JSON
+	statusJSON := run("", "status", "--json")
+	if !strings.Contains(statusJSON, `"cli-skill"`) || !strings.Contains(statusJSON, `"demo"`) {
+		t.Fatalf("unexpected status JSON:\n%s", statusJSON)
+	}
+}

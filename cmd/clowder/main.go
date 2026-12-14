@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/liu-zhengdong/clowder-ai/internal/engine"
+	"github.com/liu-zhengdong/clowder-ai/internal/library"
 	"github.com/liu-zhengdong/clowder-ai/internal/runtime"
 	"github.com/liu-zhengdong/clowder-ai/internal/server"
 	"github.com/liu-zhengdong/clowder-ai/internal/store"
@@ -61,6 +62,8 @@ func main() {
 		err = runPeerCLI(os.Args[2:], defaultDB, os.Stdin, os.Stdout)
 	case "work":
 		err = runWorkCLI(os.Args[2:], defaultDB, os.Stdout)
+	case "library", "lib":
+		err = runLibraryCLI(os.Args[2:], defaultDB, os.Stdin, os.Stdout)
 	case "emit":
 		err = runEmitCLI(os.Args[2:], defaultDB, os.Stdin, os.Stdout)
 	case "ping":
@@ -93,7 +96,7 @@ func printMainHelp(out io.Writer) {
   clowder version                                           查看当前版本
 
 内部/协作子命令:
-  clowder db / session / peer / work / emit / ping
+  clowder library / db / session / peer / work / emit / ping
 `, formatVersionString())
 }
 
@@ -139,6 +142,7 @@ func runServer(args []string, defaultDB string) error {
 	exePath, _ := resolveExecutablePath()
 	eng.SetCLIEnv(normalizeLoopbackURL(*addr), exePath, absData)
 	srv := server.New(st, eng, reg)
+	srv.SetLibraryManager(library.NewManager(library.DefaultDirForDB(absData)))
 	srv.SetVersion(version)
 	defer srv.Close()
 

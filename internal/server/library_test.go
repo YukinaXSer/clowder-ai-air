@@ -1,0 +1,104 @@
+package server
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/liu-zhengdong/clowder-ai/internal/library"
+	"github.com/liu-zhengdong/clowder-ai/internal/runtime"
+	"github.com/liu-zhengdong/clowder-ai/internal/store"
+)
+
+func TestLibraryHTTPWorkflow(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	home := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(home, ".codex"), 0o755)
+	_ = os.MkdirAll(filepath.Join(home, ".claude"), 0o755)
+
+	mgr := library.NewManager(filepath.Join(home, ".clowder-v2", "library"), library.Options{
+		HomeDir:     home,
+		DisablePATH: true,
+	})
+	srv := New(st, nil, runtime.NewDefaultRegistry())
+	srv.SetLibraryManager(mgr)
+	defer srv.Close()
+
+	doReq := func(method, path string, body any) *httptest.ResponseRecorder {
+		var buf bytes.Buffer
+		if body != nil {
+			_ = json.NewEncoder(&buf).Encode(body)
+		}
+		req := httptest.NewRequest(method, path, &buf)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. GET /api/v1/library
+	rec := doReq(http.MethodGet, "/api/v1/library", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET library: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 2. Enable codex instructions + create second set
+	rec = doReq(http.MethodPut, "/api/v1/library/instructions/agents", map[string]any{"agents": []string{"codex"}})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT instr agents: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = doReq(http.MethodPost, "/api/v1/library/instructions/sets", map[string]any{
+		"name": "测试集",
+		"text": "Hello from HTTP test",
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST instr set: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 3. Upsert MCP server
+	rec = doReq(http.MethodPost, "/api/v1/library/mcp", map[string]any{
+		"name":      "demo-mcp",
+		"transport": "stdio",
+		"command":   "echo",
+		"args":      []string{"ok"},
+		"agents":    []string{"claude", "codex"},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST mcp: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 4. Import local skill
+	skillSrc := filepath.Join(t.TempDir(), "http-skill")
+	_ = os.MkdirAll(skillSrc, 0o755)
+	_ = os.WriteFile(filepath.Join(skillSrc, "SKILL.md"), []byte("---\nname: http-skill\ndescription: hi\n---\nBody"), 0o644)
+	rec = doReq(http.MethodPost, "/api/v1/library/skills/import", map[string]any{
+		"source": skillSrc,
+		"agents": []string{"claude"},
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST skills/import: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 5. Read skill content
+	rec = doReq(http.MethodGet, "/api/v1/library/skills/http-skill/content", nil)
+	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte("Body")) {
+		t.Fatalf("GET skill content: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 6. Sync explicitly
+	rec = doReq(http.MethodPost, "/api/v1/library/sync", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST sync: %d %s", rec.Code, rec.Body.String())
+	}
+}

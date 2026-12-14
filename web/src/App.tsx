@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChatPane } from "./components/ChatPane";
 import { EMPTY_DRAFT, type DraftAttachment, type TopicDraft } from "./components/Composer";
+import { LibraryView } from "./components/LibraryView";
 import { NewTopicDraft } from "./components/NewTopicDraft";
 import { ScenePanel } from "./components/ScenePanel";
 import { SearchModal } from "./components/SearchModal";
@@ -96,6 +97,8 @@ export function App() {
   const [topics, setTopics] = useState<Topic[]>([]);
   const [works, setWorks] = useState<Work[]>([]);
   const [worksOpen, setWorksOpen] = useState(false);
+  const [libraryOpen, setLibraryOpen] = useState(false);
+  const [libraryCount, setLibraryCount] = useState(0);
   const [activeWorkId, setActiveWorkId] = useState<string | null>(null);
   const [activeWorkVersion, setActiveWorkVersion] = useState<number | null>(null);
   const [externalTopic, setExternalTopic] = useState<Topic | null>(null);
@@ -221,6 +224,7 @@ export function App() {
 
   const openTopicById = useCallback((id: string) => {
     setWorksOpen(false);
+    setLibraryOpen(false);
     setCreatingNewTopic(false);
     setRefPickerOpen(false);
     setActiveTopicId(id);
@@ -229,9 +233,17 @@ export function App() {
   const openWorkView = useCallback((workId?: string | null, version?: number | null) => {
     setCreatingNewTopic(false);
     setRefPickerOpen(false);
+    setLibraryOpen(false);
     setWorksOpen(true);
     setActiveWorkId(workId ?? null);
     setActiveWorkVersion(version ?? null);
+  }, []);
+
+  const openLibraryView = useCallback(() => {
+    setCreatingNewTopic(false);
+    setRefPickerOpen(false);
+    setWorksOpen(false);
+    setLibraryOpen(true);
   }, []);
 
   const handleQuoteWork = useCallback(
@@ -249,6 +261,7 @@ export function App() {
           text: prev.text ? `${prev.text}\n${refText}` : refText,
         }));
         setWorksOpen(false);
+        setLibraryOpen(false);
         setCreatingNewTopic(true);
       }
     },
@@ -494,7 +507,7 @@ export function App() {
   const activeTopic =
     topics.find((t) => t.id === activeTopicId) ??
     (externalTopic?.id === activeTopicId ? externalTopic : null);
-  const showDraftCanvas = !worksOpen && (creatingNewTopic || !activeTopic);
+  const showDraftCanvas = !worksOpen && !libraryOpen && (creatingNewTopic || !activeTopic);
   const activeTopicWorks = useMemo(
     () => (activeTopic ? works.filter((w) => w.topicId === activeTopic.id) : []),
     [works, activeTopic],
@@ -596,10 +609,14 @@ export function App() {
         newTopicActive={showDraftCanvas}
         worksActive={worksOpen}
         worksCount={works.length}
+        libraryActive={libraryOpen}
+        libraryCount={libraryCount}
         onSelectTopic={openTopicById}
         onOpenWorks={() => openWorkView(null, null)}
+        onOpenLibrary={openLibraryView}
         onNewTopic={() => {
           setWorksOpen(false);
+          setLibraryOpen(false);
           setCreatingNewTopic(true);
           setRefPickerOpen(false);
         }}
@@ -618,7 +635,12 @@ export function App() {
       />
 
       <main className="main-island">
-        {worksOpen ? (
+        {libraryOpen ? (
+          <LibraryView
+            workspaceProjects={projects}
+            onSummaryChange={setLibraryCount}
+          />
+        ) : worksOpen ? (
           <WorksLibrary
             works={works}
             agents={agents}

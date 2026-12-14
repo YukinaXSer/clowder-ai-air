@@ -1,0 +1,429 @@
+package server
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+
+	"github.com/liu-zhengdong/clowder-ai/internal/library"
+)
+
+func writeLibError(w http.ResponseWriter, status int, msg string) {
+	writeErr(w, status, errors.New(msg))
+}
+
+func (s *Server) SetLibraryManager(mgr *library.Manager) {
+	if mgr != nil {
+		s.library = mgr
+	}
+}
+
+func (s *Server) libMgr() *library.Manager {
+	if s.library == nil {
+		s.library = library.NewManager(library.DefaultDirForDB(""))
+	}
+	return s.library
+}
+
+func (s *Server) handleGetLibrary(w http.ResponseWriter, r *http.Request) {
+	view, err := s.libMgr().View()
+	if err != nil {
+		writeLibError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, view)
+}
+
+func (s *Server) handleSyncLibrary(w http.ResponseWriter, r *http.Request) {
+	res, err := s.libMgr().Sync()
+	if err != nil {
+		writeLibError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	view, err := s.libMgr().View()
+	if err != nil {
+		writeLibError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	view.Problems = res.Problems
+	writeJSON(w, http.StatusOK, map[string]any{
+		"sync": res,
+		"view": view,
+	})
+}
+
+func (s *Server) handleImportMagpieLibrary(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		SourceDir string `json:"sourceDir"`
+		DryRun    bool   `json:"dryRun"`
+		Takeover  bool   `json:"takeover"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	res, err := s.libMgr().ImportFromMagpie(body.SourceDir, body.DryRun, body.Takeover)
+	if err != nil {
+		writeLibError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	view, err := s.libMgr().View()
+	if err != nil {
+		writeLibError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	view.Problems = res.Sync.Problems
+	writeJSON(w, http.StatusOK, map[string]any{
+		"result": res,
+		"view":   view,
+	})
+}
+
+// ============================================================================
+// Instructions Endpoints
+// ============================================================================
+
+func (s *Server) handleSetLibraryInstrAgents(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Agents []string `json:"agents"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeLibError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	res, err := s.libMgr().SetInstructionAgents(body.Agents)
+	if err != nil {
+		writeLibError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.writeLibraryMutationResponse(w, res)
+}
+
+func (s *Server) handleCreateLibraryInstrSet(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Name   string   `json:"name"`
+		Text   string   `json:"text"`
+		Agents []string `json:"agents"`
+		On     *bool    `json:"on"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeLibError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	on := true
+	if body.On != nil {
+		on = *body.On
+	}
+	created, res, err := s.libMgr().CreateInstructionSet(body.Name, body.Text, body.Agents, on)
+	if err != nil {
+		writeLibError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	view, err := s.libMgr().View()
+	if err != nil {
+		writeLibError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	view.Problems = res.Problems
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"set":  created,
+		"sync": res,
+		"view": view,
+	})
+}
+
+func (s *Server) handleUpdateLibraryInstrSet(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var body struct {
+		Name   *string   `json:"name"`
+		Text   *string   `json:"text"`
+		On     *bool     `json:"on"`
+		Agents *[]string `json:"agents"`
+		Picked *bool     `json:"picked"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeLibError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	res, err := s.libMgr().UpdateInstructionSet(id, library.UpdateInstrSetInput{
+		Name:   body.Name,
+		Text:   body.Text,
+		On:     body.On,
+		Agents: body.Agents,
+		Picked: body.Picked,
+	})
+	if err != nil {
+		writeLibError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.writeLibraryMutationResponse(w, res)
+}
+
+func (s *Server) handleDeleteLibraryInstrSet(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	res, err := s.libMgr().DeleteInstructionSet(id)
+	if err != nil {
+		writeLibError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.writeLibraryMutationResponse(w, res)
+}
+
+// ============================================================================
+// MCP Endpoints
+// ============================================================================
+
+func (s *Server) handleUpsertLibraryMCP(w http.ResponseWriter, r *http.Request) {
+	var srv library.MCPServer
+	if err := json.NewDecoder(r.Body).Decode(&srv); err != nil {
+		writeLibError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	if pathName := r.PathValue("name"); pathName != "" && srv.Name == "" {
+		srv.Name = pathName
+	}
+	res, err := s.libMgr().UpsertMCP(srv)
+	if err != nil {
+		writeLibError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.writeLibraryMutationResponse(w, res)
+}
+
+func (s *Server) handleSetLibraryMCPAgents(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	var body struct {
+		Agents []string `json:"agents"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeLibError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	res, err := s.libMgr().SetMCPAgents(name, body.Agents)
+	if err != nil {
+		writeLibError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.writeLibraryMutationResponse(w, res)
+}
+
+func (s *Server) handleToggleLibraryMCP(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	var body struct {
+		Enabled bool `json:"enabled"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeLibError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	res, err := s.libMgr().ToggleMCP(name, body.Enabled)
+	if err != nil {
+		writeLibError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.writeLibraryMutationResponse(w, res)
+}
+
+func (s *Server) handleDeleteLibraryMCP(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	res, err := s.libMgr().DeleteMCP(name)
+	if err != nil {
+		writeLibError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.writeLibraryMutationResponse(w, res)
+}
+
+// ============================================================================
+// Skills Endpoints
+// ============================================================================
+
+func (s *Server) handleImportLibrarySkills(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Source string   `json:"source"`
+		Agents []string `json:"agents"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeLibError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	imported, res, err := s.libMgr().ImportSkills(r.Context(), body.Source, body.Agents)
+	if err != nil {
+		writeLibError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	view, err := s.libMgr().View()
+	if err != nil {
+		writeLibError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	view.Problems = res.Problems
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"imported": imported,
+		"sync":     res,
+		"view":     view,
+	})
+}
+
+func (s *Server) handleSetLibrarySkillAgents(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	var body struct {
+		Agents []string `json:"agents"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeLibError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	res, err := s.libMgr().SetSkillAgents(name, body.Agents)
+	if err != nil {
+		writeLibError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.writeLibraryMutationResponse(w, res)
+}
+
+func (s *Server) handleSetLibrarySkillMode(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Mode string `json:"mode"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeLibError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	res, err := s.libMgr().SetSkillMode(body.Mode)
+	if err != nil {
+		writeLibError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.writeLibraryMutationResponse(w, res)
+}
+
+func (s *Server) handleDeleteLibrarySkill(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	noBackup := r.URL.Query().Get("noBackup") == "1" || r.URL.Query().Get("noBackup") == "true"
+	res, err := s.libMgr().DeleteSkill(name, noBackup)
+	if err != nil {
+		writeLibError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.writeLibraryMutationResponse(w, res)
+}
+
+func (s *Server) handleGetLibrarySkillContent(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	content, err := s.libMgr().ReadSkillContent(name)
+	if err != nil {
+		writeLibError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"name":    name,
+		"content": content,
+	})
+}
+
+// ============================================================================
+// Project-Level Override Endpoints
+// ============================================================================
+
+func (s *Server) handleAddLibraryProject(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Dir string `json:"dir"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeLibError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	_, res, err := s.libMgr().AddProject(body.Dir)
+	if err != nil {
+		writeLibError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.writeLibraryMutationResponse(w, res)
+}
+
+func (s *Server) handleDeleteLibraryProject(w http.ResponseWriter, r *http.Request) {
+	dir := strings.TrimSpace(r.URL.Query().Get("dir"))
+	if dir == "" {
+		var body struct {
+			Dir string `json:"dir"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		dir = strings.TrimSpace(body.Dir)
+	}
+	if dir == "" {
+		writeLibError(w, http.StatusBadRequest, "dir is required")
+		return
+	}
+	res, err := s.libMgr().RemoveProject(dir)
+	if err != nil {
+		writeLibError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.writeLibraryMutationResponse(w, res)
+}
+
+func (s *Server) handleSetLibraryProjectInstr(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Dir    string   `json:"dir"`
+		Instr  string   `json:"instr"`
+		Agents []string `json:"agents"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeLibError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	res, err := s.libMgr().SetProjectInstructions(body.Dir, body.Instr, body.Agents)
+	if err != nil {
+		writeLibError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.writeLibraryMutationResponse(w, res)
+}
+
+func (s *Server) handleSetLibraryProjectSkill(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Dir    string   `json:"dir"`
+		Skill  string   `json:"skill"`
+		Agents []string `json:"agents"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeLibError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	res, err := s.libMgr().SetProjectSkill(body.Dir, body.Skill, body.Agents)
+	if err != nil {
+		writeLibError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.writeLibraryMutationResponse(w, res)
+}
+
+func (s *Server) handleSetLibraryProjectMCP(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Dir    string   `json:"dir"`
+		Server string   `json:"server"`
+		Agents []string `json:"agents"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeLibError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	res, err := s.libMgr().SetProjectMCP(body.Dir, body.Server, body.Agents)
+	if err != nil {
+		writeLibError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.writeLibraryMutationResponse(w, res)
+}
+
+func (s *Server) writeLibraryMutationResponse(w http.ResponseWriter, res library.SyncResult) {
+	view, err := s.libMgr().View()
+	if err != nil {
+		writeLibError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	view.Problems = res.Problems
+	writeJSON(w, http.StatusOK, map[string]any{
+		"sync": res,
+		"view": view,
+	})
+}

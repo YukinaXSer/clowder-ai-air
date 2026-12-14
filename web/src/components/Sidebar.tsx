@@ -1,4 +1,4 @@
-import { Archive, Layers, Pin, Plus, Search, Settings, X } from "lucide-react";
+import { Archive, BookMarked, Layers, Pin, Plus, Search, Settings, X } from "lucide-react";
 import { useMemo, useState } from "react";
 import { STATUS_META, type Topic } from "../lib/api";
 
@@ -8,8 +8,11 @@ interface SidebarProps {
   newTopicActive?: boolean;
   worksActive?: boolean;
   worksCount?: number;
+  libraryActive?: boolean;
+  libraryCount?: number;
   onSelectTopic: (id: string) => void;
   onOpenWorks: () => void;
+  onOpenLibrary: () => void;
   onNewTopic: () => void;
   onTogglePin: (t: Topic) => void;
   onArchiveTopic: (t: Topic) => void;
@@ -29,8 +32,11 @@ export function Sidebar({
   newTopicActive = false,
   worksActive = false,
   worksCount = 0,
+  libraryActive = false,
+  libraryCount = 0,
   onSelectTopic,
   onOpenWorks,
+  onOpenLibrary,
   onNewTopic,
   onTogglePin,
   onArchiveTopic,
@@ -130,6 +136,16 @@ export function Sidebar({
           <span>作品</span>
           {worksCount > 0 && <span className="sb-nav-count">{worksCount}</span>}
         </button>
+        <button
+          type="button"
+          className={`sb-nav-item${libraryActive ? " is-selected" : ""}`}
+          onClick={onOpenLibrary}
+          title="指令集 · Skills · MCP · 项目配置"
+        >
+          <BookMarked size={15} strokeWidth={1.8} />
+          <span>指令库</span>
+          {libraryCount > 0 && <span className="sb-nav-count">{libraryCount}</span>}
+        </button>
       </div>
 
       <div className="topic-list">
@@ -150,7 +166,7 @@ export function Sidebar({
               return (
                 <div
                   key={t.id}
-                  className={`topic-row${!newTopicActive && !worksActive && t.id === activeTopicId ? " is-selected" : ""}`}
+                  className={`topic-row${!newTopicActive && !worksActive && !libraryActive && t.id === activeTopicId ? " is-selected" : ""}`}
                   onClick={() => onSelectTopic(t.id)}
                 >
                   <div className="topic-row-top">
@@ -197,7 +213,7 @@ export function Sidebar({
             {otherList.map((t) => {
               const st = STATUS_META[t.status] ?? STATUS_META.idle;
               const tag = projectTag(t);
-              const isSelected = !newTopicActive && !worksActive && t.id === activeTopicId;
+              const isSelected = !newTopicActive && !worksActive && !libraryActive && t.id === activeTopicId;
               const unread = !isSelected && (t.unreadCount ?? 0) > 0;
               const dotColor =
                 t.status === "working"

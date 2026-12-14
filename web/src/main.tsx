@@ -6,6 +6,7 @@ import "./styles/tokens.css";
 import "./styles/app.css";
 import "./styles/markdown.css";
 import "./styles/works.css";
+import "./styles/library.css";
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

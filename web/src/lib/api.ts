@@ -665,7 +665,232 @@ export const api = {
     req<{ deleted: boolean; id: string }>(`/api/v1/works/${encodeURIComponent(id)}`, {
       method: "DELETE",
     }),
+
+  // Library (Instructions, Skills, MCP & Project-level Overrides)
+  getLibrary: () => req<LibraryViewData>("/api/v1/library"),
+  syncLibrary: () => req<LibraryMutationResponse>("/api/v1/library/sync", { method: "POST" }),
+  importMagpieLibrary: (body: { sourceDir?: string; dryRun?: boolean; takeover?: boolean }) =>
+    req<{ result: LibraryImportMagpieResult; view: LibraryViewData }>(
+      "/api/v1/library/import-magpie",
+      { method: "POST", body: JSON.stringify(body) },
+    ),
+  setLibraryInstrAgents: (agents: string[]) =>
+    req<LibraryMutationResponse>("/api/v1/library/instructions/agents", {
+      method: "PUT",
+      body: JSON.stringify({ agents }),
+    }),
+  createLibraryInstrSet: (body: { name: string; text: string; agents?: string[]; on?: boolean }) =>
+    req<LibraryMutationResponse & { set: LibraryInstrSet }>("/api/v1/library/instructions/sets", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  updateLibraryInstrSet: (
+    id: string,
+    body: { name?: string; text?: string; on?: boolean; agents?: string[]; picked?: boolean },
+  ) =>
+    req<LibraryMutationResponse>(`/api/v1/library/instructions/sets/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }),
+  deleteLibraryInstrSet: (id: string) =>
+    req<LibraryMutationResponse>(`/api/v1/library/instructions/sets/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+  upsertLibraryMCP: (srv: LibraryMCPServer) =>
+    req<LibraryMutationResponse>("/api/v1/library/mcp", {
+      method: "POST",
+      body: JSON.stringify(srv),
+    }),
+  setLibraryMCPAgents: (name: string, agents: string[]) =>
+    req<LibraryMutationResponse>(`/api/v1/library/mcp/${encodeURIComponent(name)}/agents`, {
+      method: "POST",
+      body: JSON.stringify({ agents }),
+    }),
+  toggleLibraryMCP: (name: string, enabled: boolean) =>
+    req<LibraryMutationResponse>(`/api/v1/library/mcp/${encodeURIComponent(name)}/toggle`, {
+      method: "POST",
+      body: JSON.stringify({ enabled }),
+    }),
+  deleteLibraryMCP: (name: string) =>
+    req<LibraryMutationResponse>(`/api/v1/library/mcp/${encodeURIComponent(name)}`, {
+      method: "DELETE",
+    }),
+  importLibrarySkills: (source: string, agents: string[]) =>
+    req<LibraryMutationResponse & { imported: LibrarySkill[] }>("/api/v1/library/skills/import", {
+      method: "POST",
+      body: JSON.stringify({ source, agents }),
+    }),
+  setLibrarySkillAgents: (name: string, agents: string[]) =>
+    req<LibraryMutationResponse>(`/api/v1/library/skills/${encodeURIComponent(name)}/agents`, {
+      method: "POST",
+      body: JSON.stringify({ agents }),
+    }),
+  setLibrarySkillMode: (mode: "link" | "copy") =>
+    req<LibraryMutationResponse>("/api/v1/library/skills/mode", {
+      method: "PUT",
+      body: JSON.stringify({ mode }),
+    }),
+  deleteLibrarySkill: (name: string) =>
+    req<LibraryMutationResponse>(`/api/v1/library/skills/${encodeURIComponent(name)}`, {
+      method: "DELETE",
+    }),
+  getLibrarySkillContent: (name: string) =>
+    req<{ name: string; content: string }>(
+      `/api/v1/library/skills/${encodeURIComponent(name)}/content`,
+    ),
+  addLibraryProject: (dir: string) =>
+    req<LibraryMutationResponse>("/api/v1/library/projects", {
+      method: "POST",
+      body: JSON.stringify({ dir }),
+    }),
+  deleteLibraryProject: (dir: string) =>
+    req<LibraryMutationResponse>(`/api/v1/library/projects?dir=${encodeURIComponent(dir)}`, {
+      method: "DELETE",
+    }),
+  setLibraryProjectInstr: (dir: string, instr: string, agents: string[]) =>
+    req<LibraryMutationResponse>("/api/v1/library/projects/instructions", {
+      method: "PUT",
+      body: JSON.stringify({ dir, instr, agents }),
+    }),
+  setLibraryProjectSkill: (dir: string, skill: string, agents: string[]) =>
+    req<LibraryMutationResponse>("/api/v1/library/projects/skills", {
+      method: "PUT",
+      body: JSON.stringify({ dir, skill, agents }),
+    }),
+  setLibraryProjectMCP: (dir: string, server: string, agents: string[]) =>
+    req<LibraryMutationResponse>("/api/v1/library/projects/mcp", {
+      method: "PUT",
+      body: JSON.stringify({ dir, server, agents }),
+    }),
 };
+
+export interface LibraryTargetInfo {
+  id: string;
+  name: string;
+  installed: boolean;
+  instructionsPath?: string;
+  overridePath?: string;
+  overrideExists?: boolean;
+  mcpPath?: string;
+  mcpFormat?: string;
+  skillsDir?: string;
+  sameAs?: string[];
+  projectInstr?: string;
+  projectSkills?: string;
+  projectMcp?: string;
+  canInstructions: boolean;
+  canMcp: boolean;
+  canSkills: boolean;
+  ownInstrLines?: number;
+  managedInstr?: boolean;
+}
+
+export interface LibraryInstrSet {
+  id: string;
+  name: string;
+  on: boolean;
+  agents: string[];
+  picked: boolean;
+  text: string;
+  lines: number;
+}
+
+export interface LibraryMCPServer {
+  name: string;
+  transport: "stdio" | "http" | "sse" | string;
+  command?: string;
+  args?: string[];
+  env?: Record<string, string>;
+  url?: string;
+  headers?: Record<string, string>;
+  agents: string[];
+  startupTimeout?: number;
+  callTimeout?: number;
+  local?: boolean;
+  disabled?: boolean;
+  pausedAgents?: string[];
+  note?: string;
+}
+
+export interface LibraryDiscoveredMCP {
+  name: string;
+  agentId: string;
+  agentName: string;
+  transport: string;
+  command?: string;
+  args?: string[];
+  env?: Record<string, string>;
+  url?: string;
+  headers?: Record<string, string>;
+}
+
+export interface LibrarySkill {
+  name: string;
+  description: string;
+  agents: string[];
+  source?: string;
+  path: string;
+  hasSkillMd: boolean;
+  updatedAt?: string;
+}
+
+export interface LibraryProject {
+  dir: string;
+  name: string;
+  exists: boolean;
+  inGit: boolean;
+  copy?: boolean;
+  instr: string;
+  instrAgents: string[];
+  skills: Record<string, string[]>;
+  servers: Record<string, string[]>;
+  placedCount: number;
+}
+
+export interface LibraryProblem {
+  scope: string;
+  kind: string;
+  item?: string;
+  error: string;
+}
+
+export interface LibrarySyncResult {
+  syncedAt: string;
+  changed: number;
+  problems?: LibraryProblem[];
+}
+
+export interface LibraryViewData {
+  dir: string;
+  skillMode: "link" | "copy" | string;
+  targets: LibraryTargetInfo[];
+  instrAgents: string[];
+  instrExtras?: Record<string, string>;
+  instrSets: LibraryInstrSet[];
+  mcp: LibraryMCPServer[];
+  discoveredMcp?: LibraryDiscoveredMCP[];
+  skills: LibrarySkill[];
+  projects: LibraryProject[];
+  magpieDir?: string;
+  magpieDetected: boolean;
+  problems?: LibraryProblem[];
+}
+
+export interface LibraryMutationResponse {
+  sync: LibrarySyncResult;
+  view: LibraryViewData;
+}
+
+export interface LibraryImportMagpieResult {
+  sourceDir: string;
+  dryRun: boolean;
+  setsImported: number;
+  mcpImported: number;
+  skillsImported: number;
+  projectsImported: number;
+  skipped?: string[];
+  sync?: LibrarySyncResult;
+}
 
 export function workVersionRawUrl(workId: string, version: number, download = false): string {
   const base = `/api/v1/works/${encodeURIComponent(workId)}/versions/${version}/raw`;

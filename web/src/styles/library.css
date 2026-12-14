@@ -1,0 +1,556 @@
+/* ============================================================
+ * Clowder Library — Instructions, Skills, MCP & Project Overrides
+ * Quiet light paper + Notion dark tokens; hairline dividers, zero clutter.
+ * ============================================================ */
+
+.lib-island {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--paper);
+  overflow: hidden;
+}
+
+.lib-topbar {
+  height: 46px;
+  flex-shrink: 0;
+  padding: 0 18px;
+  border-bottom: 1px solid var(--hairline);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.lib-topbar-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.lib-topbar-title {
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--ink-strong);
+  white-space: nowrap;
+}
+
+.lib-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--subtle);
+}
+
+.lib-tab {
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 5px;
+  font-size: 12.5px;
+  color: var(--ink-2);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  transition: background 100ms ease, color 100ms ease;
+}
+
+.lib-tab:hover {
+  color: var(--ink-strong);
+}
+
+.lib-tab.is-active {
+  background: var(--paper);
+  color: var(--ink-strong);
+  font-weight: 500;
+  box-shadow: 0 1px 2px rgba(15, 15, 15, 0.06);
+}
+
+.lib-tab-count {
+  font-size: 11px;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.lib-topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.lib-btn {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 7px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink);
+  background: var(--subtle);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  transition: background 100ms ease, color 100ms ease;
+}
+
+.lib-btn:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--ink-strong);
+}
+
+.lib-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.lib-btn.is-primary {
+  background: var(--ink-strong);
+  color: var(--paper);
+}
+
+.lib-btn.is-primary:hover:not(:disabled) {
+  opacity: 0.88;
+}
+
+.lib-btn.is-danger {
+  color: var(--danger);
+}
+
+.lib-btn.is-danger:hover:not(:disabled) {
+  background: var(--danger-tint);
+}
+
+.lib-btn.is-ghost {
+  background: transparent;
+  color: var(--ink-2);
+  padding: 0 7px;
+}
+
+.lib-btn.is-ghost:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--ink-strong);
+}
+
+.lib-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 18px 24px 48px;
+}
+
+.lib-inner {
+  max-width: 960px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+/* Status & problem banners */
+.lib-banner {
+  padding: 9px 12px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  background: var(--subtle);
+  color: var(--ink);
+}
+
+.lib-banner.is-ok {
+  background: var(--green-tint);
+  color: var(--green);
+}
+
+.lib-banner.is-warn {
+  background: var(--amber-tint);
+  color: var(--amber);
+}
+
+.lib-banner.is-err {
+  background: var(--danger-tint);
+  color: var(--danger);
+}
+
+.lib-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.lib-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.lib-section-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-strong);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.lib-section-sub {
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+/* Agent target chip bar (core Magpie ergonomics) */
+.lib-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.lib-chip {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--ink-3);
+  background: var(--subtle);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  transition: background 100ms ease, color 100ms ease, box-shadow 100ms ease;
+}
+
+.lib-chip:hover {
+  color: var(--ink-strong);
+  background: var(--hover);
+}
+
+.lib-chip.is-on {
+  background: var(--blue-tint);
+  color: var(--blue);
+}
+
+.lib-chip.is-all.is-on {
+  background: var(--ink-strong);
+  color: var(--paper);
+}
+
+.lib-chip-warn {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--amber);
+  display: inline-block;
+}
+
+/* Clean quiet card / row list */
+.lib-list {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--hairline);
+}
+
+.lib-row {
+  padding: 12px 2px;
+  border-bottom: 1px solid var(--hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.lib-row-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+
+.lib-row-main {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.lib-row-title-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.lib-row-title {
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--ink-strong);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lib-row-title-btn {
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--ink-strong);
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lib-row-title-btn:hover {
+  color: var(--blue);
+}
+
+.lib-row-desc {
+  font-size: 12px;
+  color: var(--ink-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lib-mono {
+  font-family: var(--font-code);
+  font-size: 11.5px;
+  color: var(--ink-2);
+}
+
+.lib-tag {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--subtle);
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+
+.lib-tag.is-green {
+  background: var(--green-tint);
+  color: var(--green);
+}
+
+.lib-tag.is-amber {
+  background: var(--amber-tint);
+  color: var(--amber);
+}
+
+.lib-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+/* Toggle switch */
+.lib-switch {
+  width: 30px;
+  height: 17px;
+  border-radius: 999px;
+  background: var(--hairline-strong);
+  position: relative;
+  transition: background 120ms ease;
+  flex-shrink: 0;
+}
+
+.lib-switch::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: var(--paper);
+  transition: transform 120ms ease;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.16);
+}
+
+.lib-switch.is-on {
+  background: var(--blue);
+}
+
+.lib-switch.is-on::after {
+  transform: translateX(13px);
+}
+
+/* Markdown / text editor inside instruction set or project */
+.lib-editor-box {
+  margin-top: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.lib-textarea {
+  width: 100%;
+  min-height: 220px;
+  padding: 12px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--hairline-strong);
+  background: var(--subtle);
+  color: var(--ink-strong);
+  font-family: var(--font-code);
+  font-size: 12.5px;
+  line-height: 1.6;
+  resize: vertical;
+  outline: none;
+}
+
+.lib-textarea:focus {
+  background: var(--paper);
+  border-color: var(--blue);
+}
+
+.lib-input {
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid var(--hairline-strong);
+  background: var(--paper);
+  color: var(--ink-strong);
+  font-size: 12.5px;
+  outline: none;
+}
+
+.lib-input:focus {
+  border-color: var(--blue);
+}
+
+.lib-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.lib-inline-form {
+  padding: 12px 14px;
+  border-radius: 9px;
+  background: var(--subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.lib-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.lib-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.lib-field.is-full {
+  grid-column: 1 / -1;
+}
+
+.lib-field label {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--ink-2);
+}
+
+.lib-empty {
+  padding: 36px 16px;
+  text-align: center;
+  color: var(--ink-3);
+  font-size: 13px;
+}
+
+/* Modal overlay for Skill SKILL.md preview or Magpie import confirmation */
+.lib-modal-scrim {
+  position: fixed;
+  inset: 0;
+  background: var(--scrim);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 60;
+  padding: 24px;
+}
+
+.lib-modal {
+  width: min(720px, 100%);
+  max-height: 82vh;
+  background: var(--elevated);
+  border-radius: 12px;
+  box-shadow: var(--shadow-pop);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.lib-modal-head {
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--hairline);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.lib-modal-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink-strong);
+}
+
+.lib-modal-body {
+  padding: 16px 18px;
+  overflow-y: auto;
+  flex: 1;
+  min-height: 0;
+}
+
+.lib-modal-foot {
+  padding: 12px 18px;
+  border-top: 1px solid var(--hairline);
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.lib-pre {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: var(--font-code);
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--ink);
+}
+
+.lib-project-body {
+  margin-top: 6px;
+  padding: 12px 14px;
+  border-radius: 9px;
+  background: var(--subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.lib-project-subhead {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-strong);
+  margin-bottom: 6px;
+}
