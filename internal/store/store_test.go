@@ -94,17 +94,6 @@ func TestStoreTopicProjectsAndSettings(t *testing.T) {
 		t.Fatalf("expected topic status error after crash recovery, got %s", tpAfter.Status)
 	}
 
-	// Checklist CRUD.
-	ci, err := s.CreateChecklistItem(ctx, ChecklistItem{TopicID: tp.ID, Text: "补测试", OwnerID: "codex"})
-	if err != nil {
-		t.Fatalf("create checklist: %v", err)
-	}
-	done := true
-	ci, err = s.UpdateChecklistItem(ctx, tp.ID, ci.ID, nil, &done, nil)
-	if err != nil || !ci.Done {
-		t.Fatalf("update checklist failed: %+v, err=%v", ci, err)
-	}
-
 	// Decision API config roundtrip.
 	saved, err := s.SaveDecisionConfig(ctx, DecisionAPIConfig{
 		Enabled:             true,

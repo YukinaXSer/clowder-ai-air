@@ -14,8 +14,8 @@ const (
 )
 
 // BuildSystemPrompt composes the agent's L0 identity, attached projects, teammate roster,
-// explicit Layer 1 action contract (ADR 003), optional peer DM tool hint, and persistent memories.
-func BuildSystemPrompt(self store.Agent, topic store.Topic, allAgents []store.Agent, memories []store.Memory, peerEnabled bool) string {
+// explicit Layer 1 action contract (ADR 003), and optional peer DM tool hint.
+func BuildSystemPrompt(self store.Agent, topic store.Topic, allAgents []store.Agent, peerEnabled bool) string {
 	var b strings.Builder
 
 	fmt.Fprintf(&b, "# 你的身份\n")
@@ -107,43 +107,20 @@ func BuildSystemPrompt(self store.Agent, topic store.Topic, allAgents []store.Ag
 		fmt.Fprintf(&b, "- 若对方正在运行，消息会实时注入其当前执行；干活中途若收到 `[同伴私聊]`，也可用同一命令直接回复。面向人类的最终结论仍写在正常回复里。\n")
 	}
 
-	var l0Mems []store.Memory
-	agentScope := "agent:" + self.ID
-	for _, m := range memories {
-		if m.Scope == "global" || m.Scope == agentScope {
-			l0Mems = append(l0Mems, m)
-		}
-	}
-	if len(l0Mems) > 0 {
-		fmt.Fprintf(&b, "\n# 长期记忆\n")
-		for _, m := range l0Mems {
-			fmt.Fprintf(&b, "- [%s/%s] %s\n", m.Scope, m.Key, m.Content)
-		}
-	}
-
 	return strings.TrimSpace(b.String())
 }
 
-// BuildTurnPrompt formats topic memories, incremental cross-agent history since lastSeenSeq,
+// BuildTurnPrompt formats incremental cross-agent history since lastSeenSeq,
 // optional critique tag, explicit handoff goal, and trigger content.
 func BuildTurnPrompt(
 	self store.Agent,
 	agentNames map[string]string,
 	unseenHistory []store.Message,
 	trigger store.Message,
-	topicMemories []store.Memory,
 	critique bool,
 	handoffGoal string,
 ) string {
 	var b strings.Builder
-
-	if len(topicMemories) > 0 {
-		fmt.Fprintf(&b, "[本话题记忆]\n")
-		for _, m := range topicMemories {
-			fmt.Fprintf(&b, "- %s: %s\n", m.Key, m.Content)
-		}
-		fmt.Fprintf(&b, "[/本话题记忆]\n\n")
-	}
 
 	var filtered []store.Message
 	for _, m := range unseenHistory {

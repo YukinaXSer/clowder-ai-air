@@ -86,16 +86,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/topics/{id}/cancel", s.handleCancel)
 	s.mux.HandleFunc("GET /api/v1/topics/{id}/events", s.handleTopicEvents)
 
-	// Right Scene (live git diffs + shared checklist)
-	s.mux.HandleFunc("GET /api/v1/topics/{id}/scene", s.handleGetScene)
-	s.mux.HandleFunc("POST /api/v1/topics/{id}/checklist", s.handleCreateChecklist)
-	s.mux.HandleFunc("PATCH /api/v1/topics/{id}/checklist/{itemId}", s.handleUpdateChecklist)
-	s.mux.HandleFunc("DELETE /api/v1/topics/{id}/checklist/{itemId}", s.handleDeleteChecklist)
-
-	// Memories & Decision API Settings
-	s.mux.HandleFunc("GET /api/v1/memories", s.handleListMemories)
-	s.mux.HandleFunc("PUT /api/v1/memories", s.handlePutMemory)
-	s.mux.HandleFunc("DELETE /api/v1/memories", s.handleDeleteMemory)
+	// Decision API Settings
 	s.mux.HandleFunc("GET /api/v1/settings/decision", s.handleGetDecisionConfig)
 	s.mux.HandleFunc("PUT /api/v1/settings/decision", s.handleSaveDecisionConfig)
 
@@ -422,7 +413,6 @@ func (s *Server) handleSetTopicProjects(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	s.engine.Broker().Publish(updated.ID, engine.SSEEvent{Type: "topic_updated", Data: updated})
-	s.engine.Broker().Publish(updated.ID, engine.SSEEvent{Type: "scene_updated", Data: map[string]string{"topicId": updated.ID}})
 	writeJSON(w, http.StatusOK, updated)
 }
 
@@ -620,144 +610,7 @@ func (s *Server) handleTopicEvents(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// --- Right Scene (Git diffs + Checklist) ---
-
-func (s *Server) handleGetScene(w http.ResponseWriter, r *http.Request) {
-	scene, err := s.engine.GetScene(r.Context(), r.PathValue("id"))
-	if errors.Is(err, store.ErrNotFound) {
-		writeErr(w, http.StatusNotFound, err)
-		return
-	}
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, scene)
-}
-
-func (s *Server) handleCreateChecklist(w http.ResponseWriter, r *http.Request) {
-	topicID := r.PathValue("id")
-	var body struct {
-		Text    string `json:"text"`
-		OwnerID string `json:"ownerId"`
-	}
-	if err := decodeJSON(r, &body); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	if strings.TrimSpace(body.Text) == "" {
-		writeErr(w, http.StatusBadRequest, errors.New("text is required"))
-		return
-	}
-	item, err := s.store.CreateChecklistItem(r.Context(), store.ChecklistItem{
-		TopicID: topicID,
-		Text:    strings.TrimSpace(body.Text),
-		OwnerID: strings.TrimSpace(body.OwnerID),
-	})
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
-		return
-	}
-	s.engine.Broker().Publish(topicID, engine.SSEEvent{Type: "scene_updated", Data: map[string]string{"topicId": topicID}})
-	writeJSON(w, http.StatusCreated, item)
-}
-
-func (s *Server) handleUpdateChecklist(w http.ResponseWriter, r *http.Request) {
-	topicID := r.PathValue("id")
-	itemID := r.PathValue("itemId")
-	var body struct {
-		Text    *string `json:"text"`
-		Done    *bool   `json:"done"`
-		OwnerID *string `json:"ownerId"`
-	}
-	if err := decodeJSON(r, &body); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	item, err := s.store.UpdateChecklistItem(r.Context(), topicID, itemID, body.Text, body.Done, body.OwnerID)
-	if errors.Is(err, store.ErrNotFound) {
-		writeErr(w, http.StatusNotFound, err)
-		return
-	}
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
-		return
-	}
-	s.engine.Broker().Publish(topicID, engine.SSEEvent{Type: "scene_updated", Data: map[string]string{"topicId": topicID}})
-	writeJSON(w, http.StatusOK, item)
-}
-
-func (s *Server) handleDeleteChecklist(w http.ResponseWriter, r *http.Request) {
-	topicID := r.PathValue("id")
-	itemID := r.PathValue("itemId")
-	err := s.store.DeleteChecklistItem(r.Context(), topicID, itemID)
-	if errors.Is(err, store.ErrNotFound) {
-		writeErr(w, http.StatusNotFound, err)
-		return
-	}
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
-		return
-	}
-	s.engine.Broker().Publish(topicID, engine.SSEEvent{Type: "scene_updated", Data: map[string]string{"topicId": topicID}})
-	w.WriteHeader(http.StatusNoContent)
-}
-
-// --- Memories & Decision API Settings ---
-
-func (s *Server) handleListMemories(w http.ResponseWriter, r *http.Request) {
-	var scopes []string
-	if raw := strings.TrimSpace(r.URL.Query().Get("scope")); raw != "" {
-		for _, part := range strings.Split(raw, ",") {
-			if p := strings.TrimSpace(part); p != "" {
-				scopes = append(scopes, p)
-			}
-		}
-	}
-	mems, err := s.store.ListMemories(r.Context(), scopes...)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"memories": mems})
-}
-
-func (s *Server) handlePutMemory(w http.ResponseWriter, r *http.Request) {
-	var in store.Memory
-	if err := decodeJSON(r, &in); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	if strings.TrimSpace(in.Scope) == "" || strings.TrimSpace(in.Key) == "" {
-		writeErr(w, http.StatusBadRequest, errors.New("scope and key are required"))
-		return
-	}
-	saved, err := s.store.PutMemory(r.Context(), in)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, saved)
-}
-
-func (s *Server) handleDeleteMemory(w http.ResponseWriter, r *http.Request) {
-	scope := strings.TrimSpace(r.URL.Query().Get("scope"))
-	key := strings.TrimSpace(r.URL.Query().Get("key"))
-	if scope == "" || key == "" {
-		writeErr(w, http.StatusBadRequest, errors.New("scope and key query params are required"))
-		return
-	}
-	err := s.store.DeleteMemory(r.Context(), scope, key)
-	if errors.Is(err, store.ErrNotFound) {
-		writeErr(w, http.StatusNotFound, err)
-		return
-	}
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
-}
+// --- Decision API Settings ---
 
 func (s *Server) handleGetDecisionConfig(w http.ResponseWriter, r *http.Request) {
 	cfg, err := s.store.GetDecisionConfig(r.Context())

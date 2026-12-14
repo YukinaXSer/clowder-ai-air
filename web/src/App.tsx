@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { ChatPane } from "./components/ChatPane";
 import { NewTopicDraft } from "./components/NewTopicDraft";
-import { ScenePanel, type SceneTab } from "./components/ScenePanel";
+import { ScenePanel } from "./components/ScenePanel";
 import { SettingsModal, type ThemePref } from "./components/SettingsModal";
 import { Sidebar } from "./components/Sidebar";
 import {
@@ -10,7 +10,6 @@ import {
   type Agent,
   type Message,
   type Project,
-  type SceneSnapshot,
   type Topic,
 } from "./lib/api";
 
@@ -30,11 +29,9 @@ export function App() {
 
   const [messages, setMessages] = useState<Message[]>([]);
   const [activeAgents, setActiveAgents] = useState<string[]>([]);
-  const [scene, setScene] = useState<SceneSnapshot | null>(null);
   const [sceneOpen, setSceneOpen] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth > 1060 : true,
   );
-  const [sceneTab, setSceneTab] = useState<SceneTab>("files");
   const [refPickerOpen, setRefPickerOpen] = useState(false);
   const [draft, setDraft] = useState("");
 
@@ -76,13 +73,9 @@ export function App() {
   }, []);
 
   const loadTopicData = useCallback(async (topicId: string) => {
-    const [msgRes, sceneRes] = await Promise.all([
-      api.listMessages(topicId),
-      api.getScene(topicId),
-    ]);
+    const msgRes = await api.listMessages(topicId);
     setMessages(msgRes.messages);
     setActiveAgents(msgRes.activeAgents);
-    setScene(sceneRes);
   }, []);
 
   useEffect(() => {
@@ -95,7 +88,6 @@ export function App() {
     if (!activeTopicId) {
       setMessages([]);
       setActiveAgents([]);
-      setScene(null);
       return;
     }
     void loadTopicData(activeTopicId);
@@ -140,9 +132,6 @@ export function App() {
           return Array.from(set);
         });
       },
-      onSceneUpdated: () => {
-        void api.getScene(activeTopicId).then(setScene);
-      },
     });
     return unsub;
   }, [activeTopicId, loadTopicData, refreshTopics]);
@@ -162,7 +151,6 @@ export function App() {
     const nextIds = [...activeTopic.projects.map((p) => p.id), projectId];
     const updated = await api.setTopicProjects(activeTopic.id, { projectIds: nextIds });
     setTopics((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
-    setScene(await api.getScene(activeTopic.id));
   };
 
   const handleAttachRefPath = async (dirPath: string) => {
@@ -172,7 +160,6 @@ export function App() {
     const nextIds = [...activeTopic.projects.map((x) => x.id), p.id];
     const updated = await api.setTopicProjects(activeTopic.id, { projectIds: nextIds });
     setTopics((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
-    setScene(await api.getScene(activeTopic.id));
   };
 
   const handleRemoveProject = async (projectId: string) => {
@@ -180,7 +167,6 @@ export function App() {
     const nextIds = activeTopic.projects.filter((p) => p.id !== projectId).map((p) => p.id);
     const updated = await api.setTopicProjects(activeTopic.id, { projectIds: nextIds });
     setTopics((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
-    setScene(await api.getScene(activeTopic.id));
   };
 
   return (
@@ -218,13 +204,11 @@ export function App() {
               agents={agents}
               activeAgents={activeAgents}
               sceneOpen={sceneOpen}
-              diffCount={scene?.diffs.length ?? 0}
               draft={draft}
               onDraftChange={setDraft}
               onToggleScene={() => setSceneOpen((v) => !v)}
               onOpenFilesPanel={(openAttachPicker = false) => {
                 setSceneOpen(true);
-                setSceneTab("files");
                 if (openAttachPicker) setRefPickerOpen(true);
               }}
               onRenameTopic={async (title) => {
@@ -250,20 +234,11 @@ export function App() {
               <ScenePanel
                 topic={activeTopic}
                 projects={projects}
-                scene={scene}
-                activeTab={sceneTab}
-                onTabChange={(t) => {
-                  setSceneTab(t);
-                  if (t !== "files") setRefPickerOpen(false);
-                }}
                 refPickerOpen={refPickerOpen}
                 onRefPickerOpenChange={setRefPickerOpen}
                 onAttachRefProject={handleAttachRefProject}
                 onAttachRefPath={handleAttachRefPath}
                 onRemoveProject={handleRemoveProject}
-                onRefreshScene={async () => {
-                  setScene(await api.getScene(activeTopic.id));
-                }}
                 onClose={() => {
                   setSceneOpen(false);
                   setRefPickerOpen(false);

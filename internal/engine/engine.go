@@ -179,23 +179,6 @@ func (e *Engine) trySteerActive(topicID, agentID, steerText string, seenSeq int6
 	return true, nil
 }
 
-func (e *Engine) GetScene(ctx context.Context, topicID string) (SceneSnapshot, error) {
-	tp, err := e.store.GetTopic(ctx, topicID)
-	if err != nil {
-		return SceneSnapshot{}, err
-	}
-	checklist, err := e.store.ListChecklist(ctx, topicID)
-	if err != nil {
-		return SceneSnapshot{}, err
-	}
-	diffs := InspectProjectsDiffs(ctx, tp.Projects)
-	return SceneSnapshot{
-		TopicID:   topicID,
-		Diffs:     diffs,
-		Checklist: checklist,
-	}, nil
-}
-
 func (e *Engine) PreviewRouting(ctx context.Context, topicID, content string) (RoutingDecision, error) {
 	tp, err := e.store.GetTopic(ctx, topicID)
 	if err != nil {
@@ -771,17 +754,9 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 	}
 	unseen, _ := e.store.ListMessages(ctx, task.topicID, afterSeq)
 
-	allMems, _ := e.store.ListMemories(ctx, "global", "agent:"+agent.ID, "topic:"+task.topicID)
-	var topicMems []store.Memory
-	for _, m := range allMems {
-		if m.Scope == "topic:"+task.topicID {
-			topicMems = append(topicMems, m)
-		}
-	}
-
 	apiURL, binPath := e.getPeerEnv()
-	sysPrompt := BuildSystemPrompt(agent, tp, allAgents, allMems, apiURL != "")
-	turnPrompt := BuildTurnPrompt(agent, agentNames, unseen, task.trigger, topicMems, task.critique, task.handoffGoal)
+	sysPrompt := BuildSystemPrompt(agent, tp, allAgents, apiURL != "")
+	turnPrompt := BuildTurnPrompt(agent, agentNames, unseen, task.trigger, task.critique, task.handoffGoal)
 
 	cwd := ""
 	var additionalDirs []string
@@ -979,7 +954,6 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 
 	e.broker.Publish(task.topicID, SSEEvent{Type: "message_done", Data: msg})
 	e.broker.Publish(task.topicID, SSEEvent{Type: "agent_status", Data: map[string]any{"agentId": agent.ID, "status": "idle"}})
-	e.broker.Publish(task.topicID, SSEEvent{Type: "scene_updated", Data: map[string]string{"topicId": task.topicID}})
 
 	// Failure bubbles directly to human ("出错了").
 	if msg.Status == store.StatusError {

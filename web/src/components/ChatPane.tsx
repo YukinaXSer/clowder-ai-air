@@ -15,7 +15,6 @@ interface ChatPaneProps {
   agents: Agent[];
   activeAgents: string[];
   sceneOpen: boolean;
-  diffCount: number;
   draft: string;
   onDraftChange: (v: string) => void;
   onToggleScene: () => void;
@@ -66,7 +65,6 @@ export function ChatPane({
   agents,
   activeAgents,
   sceneOpen,
-  diffCount,
   draft,
   onDraftChange,
   onToggleScene,
@@ -205,7 +203,7 @@ export function ChatPane({
             onClick={onToggleScene}
           >
             <PanelRight size={14} />
-            <span>现场 ({diffCount})</span>
+            <span>文件 ({topic.projects.length})</span>
           </button>
         </div>
       </header>
@@ -226,7 +224,7 @@ export function ChatPane({
                       <code>@{a.name}</code>
                     </span>
                   ))}{" "}
-                点名成员。改动的文件会实时出现在右侧「现场」。
+                点名成员，也可在右侧「文件」面板随时引用文件。
               </p>
             </div>
           )}

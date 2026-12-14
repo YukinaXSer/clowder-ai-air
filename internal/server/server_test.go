@@ -88,25 +88,7 @@ func TestHTTPTopicSSEAndDecisionEndToEnd(t *testing.T) {
 	}
 	eng.Wait()
 
-	// 4. Verify checklist + scene endpoint.
-	clResp, err := http.Post(ts.URL+"/api/v1/topics/"+tp.ID+"/checklist", "application/json", strings.NewReader(`{"text":"核对单测","ownerId":"claude"}`))
-	if err != nil || clResp.StatusCode != http.StatusCreated {
-		t.Fatalf("create checklist failed: err=%v status=%v", err, clResp.StatusCode)
-	}
-	_ = clResp.Body.Close()
-
-	sceneResp, err := http.Get(ts.URL + "/api/v1/topics/" + tp.ID + "/scene")
-	if err != nil || sceneResp.StatusCode != http.StatusOK {
-		t.Fatalf("get scene failed: err=%v", err)
-	}
-	var scene engine.SceneSnapshot
-	_ = json.NewDecoder(sceneResp.Body).Decode(&scene)
-	_ = sceneResp.Body.Close()
-	if len(scene.Checklist) != 1 || scene.Checklist[0].Text != "核对单测" {
-		t.Fatalf("unexpected scene checklist: %+v", scene.Checklist)
-	}
-
-	// 5. Verify activeAgents serializes as JSON [] (never null) when idle.
+	// 4. Verify activeAgents serializes as JSON [] (never null) when idle.
 	msgResp, err := http.Get(ts.URL + "/api/v1/topics/" + tp.ID + "/messages")
 	if err != nil {
 		t.Fatalf("get messages: %v", err)

@@ -2,8 +2,6 @@ package engine
 
 import (
 	"context"
-	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -206,32 +204,6 @@ func TestSixHopAutoFuse(t *testing.T) {
 	}
 }
 
-func TestInspectProjectsDiffsRealGitRepo(t *testing.T) {
-	dir := t.TempDir()
-	run := func(args ...string) {
-		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %v failed: %v (%s)", args, err, out)
-		}
-	}
-	run("init")
-	run("config", "user.email", "test@example.com")
-	run("config", "user.name", "Test")
-	if err := os.WriteFile(filepath.Join(dir, "hello.txt"), []byte("line1\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	run("add", "hello.txt")
-	run("commit", "-m", "init")
-	if err := os.WriteFile(filepath.Join(dir, "hello.txt"), []byte("line1\nline2\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	diffs := InspectProjectsDiffs(context.Background(), []store.Project{{ID: "p1", Name: "demo", Path: dir}})
-	if len(diffs) != 1 || diffs[0].Path != "hello.txt" || diffs[0].Added != 1 {
-		t.Fatalf("unexpected git diffs: %+v", diffs)
-	}
-}
-
 func TestLeadAgentContextPromptInjection(t *testing.T) {
 	agents := []store.Agent{
 		{ID: "claude", Name: "claude", DisplayName: "林深", Adapter: "claude", Model: "claude-opus-4-6", Available: true},
@@ -239,7 +211,7 @@ func TestLeadAgentContextPromptInjection(t *testing.T) {
 	}
 	topic := store.Topic{Title: "方案设计", LeadAgentID: "claude"}
 
-	leadPrompt := BuildSystemPrompt(agents[0], topic, agents, nil, true)
+	leadPrompt := BuildSystemPrompt(agents[0], topic, agents, true)
 	if !strings.Contains(leadPrompt, "主责（综合执笔人）") || !strings.Contains(leadPrompt, "唯一一份清晰方案") {
 		t.Fatalf("expected lead synthesis rules in lead prompt, got:\n%s", leadPrompt)
 	}
@@ -247,7 +219,7 @@ func TestLeadAgentContextPromptInjection(t *testing.T) {
 		t.Fatalf("expected peer DM hint when peerEnabled=true, got:\n%s", leadPrompt)
 	}
 
-	peerPrompt := BuildSystemPrompt(agents[1], topic, agents, nil, false)
+	peerPrompt := BuildSystemPrompt(agents[1], topic, agents, false)
 	if !strings.Contains(peerPrompt, "主责**是 **林深（`claude`）") || !strings.Contains(peerPrompt, "提出明确异议") {
 		t.Fatalf("expected peer collaboration & objection rules in peer prompt, got:\n%s", peerPrompt)
 	}
@@ -458,7 +430,7 @@ func TestPeerDMFallbackQueueQuotaAndPrivacy(t *testing.T) {
 		map[string]string{"claude": "Claude", "gemini": "Gemini", "codex": "Codex"},
 		unseen,
 		store.Message{SenderType: store.SenderUser, Content: "查下状态"},
-		nil, false, "",
+		false, "",
 	)
 	if strings.Contains(codexPrompt, "按钮圆角多少") {
 		t.Fatalf("third-party agent leaked peer DM content:\n%s", codexPrompt)

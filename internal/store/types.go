@@ -144,25 +144,6 @@ type AgentSession struct {
 	UpdatedAt    time.Time `json:"updatedAt"`
 }
 
-type Memory struct {
-	Scope     string    `json:"scope"` // global | agent:<id> | topic:<id>
-	Key       string    `json:"key"`
-	Content   string    `json:"content"`
-	UpdatedBy string    `json:"updatedBy"`
-	UpdatedAt time.Time `json:"updatedAt"`
-}
-
-type ChecklistItem struct {
-	ID        string    `json:"id"`
-	TopicID   string    `json:"topicId"`
-	Text      string    `json:"text"`
-	Done      bool      `json:"done"`
-	OwnerID   string    `json:"ownerId"`
-	SortOrder int       `json:"sortOrder"`
-	CreatedAt time.Time `json:"createdAt"`
-	UpdatedAt time.Time `json:"updatedAt"`
-}
-
 // DecisionAPIConfig configures the Layer 2 semantic routing provider.
 type DecisionAPIConfig struct {
 	Enabled             bool    `json:"enabled"`

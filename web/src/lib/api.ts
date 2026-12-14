@@ -94,40 +94,6 @@ export interface Message {
   createdAt: string;
 }
 
-export interface FileDiff {
-  project: string;
-  path: string;
-  status: string;
-  added: number;
-  removed: number;
-  snippet: string;
-}
-
-export interface ChecklistItem {
-  id: string;
-  topicId: string;
-  text: string;
-  done: boolean;
-  ownerId: string;
-  sortOrder: number;
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface SceneSnapshot {
-  topicId: string;
-  diffs: FileDiff[];
-  checklist: ChecklistItem[];
-}
-
-export interface Memory {
-  scope: string;
-  key: string;
-  content: string;
-  updatedBy: string;
-  updatedAt: string;
-}
-
 export interface RoutingDecision {
   targetAgentIds: string[];
   steeredAgentIds?: string[];
@@ -270,37 +236,7 @@ export const api = {
       body: JSON.stringify({ agentId: agentId ?? "" }),
     }),
 
-  // Right Scene & Checklist
-  getScene: (topicId: string) =>
-    req<SceneSnapshot>(`/api/v1/topics/${encodeURIComponent(topicId)}/scene`),
-  createChecklist: (topicId: string, text: string, ownerId = "") =>
-    req<ChecklistItem>(`/api/v1/topics/${encodeURIComponent(topicId)}/checklist`, {
-      method: "POST",
-      body: JSON.stringify({ text, ownerId }),
-    }),
-  updateChecklist: (topicId: string, itemId: string, patch: { text?: string; done?: boolean; ownerId?: string }) =>
-    req<ChecklistItem>(
-      `/api/v1/topics/${encodeURIComponent(topicId)}/checklist/${encodeURIComponent(itemId)}`,
-      { method: "PATCH", body: JSON.stringify(patch) },
-    ),
-  deleteChecklist: (topicId: string, itemId: string) =>
-    req<void>(
-      `/api/v1/topics/${encodeURIComponent(topicId)}/checklist/${encodeURIComponent(itemId)}`,
-      { method: "DELETE" },
-    ),
-
-  // Memories & Decision Settings
-  listMemories: (scopes?: string[]) => {
-    const q = scopes && scopes.length > 0 ? `?scope=${encodeURIComponent(scopes.join(","))}` : "";
-    return req<{ memories: Memory[] }>(`/api/v1/memories${q}`).then((r) => r.memories);
-  },
-  putMemory: (m: { scope: string; key: string; content: string }) =>
-    req<Memory>("/api/v1/memories", { method: "PUT", body: JSON.stringify(m) }),
-  deleteMemory: (scope: string, key: string) =>
-    req<void>(`/api/v1/memories?scope=${encodeURIComponent(scope)}&key=${encodeURIComponent(key)}`, {
-      method: "DELETE",
-    }),
-
+  // Decision Settings
   getDecisionConfig: () => req<DecisionAPIConfig>("/api/v1/settings/decision"),
   saveDecisionConfig: (cfg: Partial<DecisionAPIConfig>) =>
     req<DecisionAPIConfig>("/api/v1/settings/decision", {
@@ -328,7 +264,6 @@ export interface TopicSSEHandlers {
   onMessageDone?: (m: Message) => void;
   onTopicUpdated?: (t: Topic) => void;
   onAgentStatus?: (d: { agentId: string; status: "working" | "idle"; messageId?: string }) => void;
-  onSceneUpdated?: () => void;
   onReconnect?: () => void;
 }
 
@@ -357,9 +292,6 @@ export function subscribeTopicEvents(topicId: string, h: TopicSSEHandlers): () =
   });
   es.addEventListener("agent_status", (e) => {
     h.onAgentStatus?.(JSON.parse((e as MessageEvent).data));
-  });
-  es.addEventListener("scene_updated", () => {
-    h.onSceneUpdated?.();
   });
 
   return () => es.close();

@@ -857,28 +857,19 @@
   flex-shrink: 0;
 }
 
-.scene-tabs {
+.scene-title {
   display: inline-flex;
-  gap: 2px;
+  align-items: center;
+  gap: 5px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-strong);
+  padding-left: 2px;
 }
 
-.scene-tab {
-  height: 28px;
-  padding: 0 9px;
-  border-radius: var(--r-sm);
-  font-size: 12.5px;
+.scene-title-count {
   font-weight: 500;
-  color: var(--ink-2);
-}
-
-.scene-tab:hover {
-  background: var(--hover);
-  color: var(--ink-strong);
-}
-
-.scene-tab.is-active {
-  background: var(--selected);
-  color: var(--ink-strong);
+  color: var(--ink-3);
 }
 
 .scene-body {
@@ -890,93 +881,7 @@
   gap: 10px;
 }
 
-.diff-card {
-  flex-shrink: 0;
-  border-radius: 9px;
-  background: var(--paper);
-  box-shadow: 0 1px 2px rgba(15, 15, 15, 0.045);
-  overflow: hidden;
-}
-
-.diff-head {
-  padding: 8px 10px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  border-bottom: 1px solid var(--hairline);
-}
-
-.diff-path {
-  font-family: var(--font-code);
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--ink-strong);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.diff-code {
-  margin: 0;
-  padding: 8px 10px;
-  font-family: var(--font-code);
-  font-size: 11.5px;
-  line-height: 1.52;
-  color: var(--ink);
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-
-.check-row {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 7px 8px;
-  border-radius: 8px;
-}
-
-.check-row:hover {
-  background: var(--hover);
-}
-
-.check-box {
-  width: 16px;
-  height: 16px;
-  border-radius: 4px;
-  margin-top: 2px;
-  flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  background: var(--paper);
-  box-shadow: 0 0 0 1px var(--hairline-strong);
-}
-
-.check-box.is-checked {
-  background: var(--ink-strong);
-  color: var(--paper);
-  box-shadow: none;
-}
-
-.scene-input-row {
-  display: flex;
-  gap: 6px;
-}
-
-.scene-input-row input {
-  flex: 1;
-  height: 30px;
-  padding: 0 10px;
-  border-radius: 7px;
-  border: none;
-  background: var(--paper);
-  box-shadow: 0 0 0 1px var(--hairline);
-  font-size: 12.5px;
-  outline: none;
-}
-
-/* Right Scene: Files Tab (Primary cwd + Attached Reference Repos) */
+/* Right Scene: Files Panel (Primary cwd + Attached Reference Repos) */
 .repo-block {
   display: flex;
   flex-direction: column;
