@@ -101,6 +101,7 @@ export function App() {
   const [agents, setAgents] = useState<Agent[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [topics, setTopics] = useState<Topic[]>([]);
+  const [topicsLoaded, setTopicsLoaded] = useState(false);
   const [works, setWorks] = useState<Work[]>([]);
   const [worksOpen, setWorksOpen] = useState(false);
   const [libraryOpen, setLibraryOpen] = useState(false);
@@ -234,12 +235,16 @@ export function App() {
   }, [activeTopicId]);
 
   const refreshTopics = useCallback(async () => {
-    const list = await api.listTopics();
-    setTopics(list);
-    setActiveTopicId((prev) => {
-      if (prev) return prev;
-      return list[0]?.id ?? null;
-    });
+    try {
+      const list = await api.listTopics();
+      setTopics(list);
+      setActiveTopicId((prev) => {
+        if (prev) return prev;
+        return list[0]?.id ?? null;
+      });
+    } finally {
+      setTopicsLoaded(true);
+    }
   }, []);
 
   const openTopicById = useCallback((id: string) => {
@@ -595,7 +600,14 @@ export function App() {
   const activeTopic =
     topics.find((t) => t.id === activeTopicId) ??
     (externalTopic?.id === activeTopicId ? externalTopic : null);
-  const showDraftCanvas = !worksOpen && !libraryOpen && (creatingNewTopic || !activeTopic);
+  const resolvingTopic =
+    !creatingNewTopic && !activeTopic && (!topicsLoaded || Boolean(activeTopicId));
+  const showDraftCanvas =
+    !worksOpen &&
+    !libraryOpen &&
+    !usageOpen &&
+    !resolvingTopic &&
+    (creatingNewTopic || !activeTopic);
   const activeTopicWorks = useMemo(
     () => (activeTopic ? works.filter((w) => w.topicId === activeTopic.id) : []),
     [works, activeTopic],
@@ -757,7 +769,7 @@ export function App() {
             onWorkUpdated={upsertWork}
             onWorkDeleted={removeWork}
           />
-        ) : !showDraftCanvas && activeTopic ? (
+        ) : resolvingTopic ? null : !showDraftCanvas && activeTopic ? (
           <>
             <ChatPane
               topic={activeTopic}
@@ -854,6 +866,7 @@ export function App() {
                 projectIds: projectId ? [projectId] : [],
               });
               await api.postMessage(created.id, firstMessage, { attachmentIds });
+              updateKnownTopic(created);
               setCreatingNewTopic(false);
               setActiveTopicId(created.id);
               await refreshTopics();
