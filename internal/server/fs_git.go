@@ -90,6 +90,16 @@ func (s *Server) handleCreateTopicFS(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if resolvedParent == "" {
+		for _, wtRoot := range s.topicWorktreeRoots(r.Context(), tp) {
+			res, rErr := resolveWithinRoot(parentReq, wtRoot)
+			if rErr == nil {
+				matchedRoot = wtRoot
+				resolvedParent = res
+				break
+			}
+		}
+	}
+	if resolvedParent == "" {
 		writeErr(w, http.StatusForbidden, errors.New("parent path is outside attached workspace roots"))
 		return
 	}
@@ -189,7 +199,25 @@ func (s *Server) handleSearchTopicFS(w http.ResponseWriter, r *http.Request) {
 	hits := make([]fsSearchHit, 0, 32)
 	truncated := false
 
-	for _, proj := range tp.Projects {
+	searchRoots := make([]store.Project, 0, len(tp.Projects))
+	if reqRoot := strings.TrimSpace(r.URL.Query().Get("root")); reqRoot != "" {
+		reqCanon := canonicalPath(reqRoot)
+		for _, wtRoot := range s.topicWorktreeRoots(r.Context(), tp) {
+			if canonicalPath(wtRoot) == reqCanon {
+				searchRoots = append(searchRoots, store.Project{
+					ID:   "wt:" + reqCanon,
+					Name: filepath.Base(wtRoot),
+					Path: wtRoot,
+				})
+				break
+			}
+		}
+	}
+	if len(searchRoots) == 0 {
+		searchRoots = tp.Projects
+	}
+
+	for _, proj := range searchRoots {
 		root := filepath.Clean(proj.Path)
 		visited := 0
 		_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {

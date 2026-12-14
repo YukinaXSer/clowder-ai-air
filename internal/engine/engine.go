@@ -93,6 +93,7 @@ type agentSlot struct {
 	startedAt     time.Time
 	lastActivity  string
 	recentTools   []string
+	recentPaths   []string
 	liveTail      string
 	hopDepth      int
 	busy          bool
@@ -1068,6 +1069,7 @@ func (e *Engine) drainSlot(key slotKey, s *agentSlot) {
 		s.startedAt = time.Now().UTC()
 		s.lastActivity = "启动中"
 		s.recentTools = nil
+		s.recentPaths = nil
 		s.liveTail = ""
 		s.hopDepth = task.hopDepth
 		e.mu.Unlock()
@@ -1080,6 +1082,7 @@ func (e *Engine) drainSlot(key slotKey, s *agentSlot) {
 		s.pingReason = ""
 		s.lastActivity = ""
 		s.recentTools = nil
+		s.recentPaths = nil
 		s.liveTail = ""
 		s.hopDepth = 0
 		e.mu.Unlock()
@@ -1522,11 +1525,15 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 				}
 				toolEvents = append(toolEvents, te)
 				actSummary := summarizeToolActivity(ev.ToolName, ev.ToolInput)
+				toolPaths := extractPathsFromToolInput(ev.ToolName, ev.ToolInput, cwd)
 				e.mu.Lock()
 				slot.lastActivity = "调用 " + actSummary
 				slot.recentTools = append(slot.recentTools, actSummary)
 				if len(slot.recentTools) > maxRecentToolsPerSlot {
 					slot.recentTools = append([]string(nil), slot.recentTools[len(slot.recentTools)-maxRecentToolsPerSlot:]...)
+				}
+				if len(toolPaths) > 0 {
+					slot.recentPaths = appendRecentPaths(slot.recentPaths, toolPaths, maxRecentPathsPerSlot)
 				}
 				e.mu.Unlock()
 				e.broker.Publish(task.topicID, SSEEvent{
