@@ -10,7 +10,6 @@ import {
   FolderOpen,
   FolderPlus,
   Globe,
-  Hash,
   Pencil,
   Plug,
   Plus,
@@ -33,7 +32,6 @@ import {
   type Project,
   type WebSearchConfig,
   type WebSearchStatus,
-  type WebSearchTestResult,
 } from "../lib/api";
 import { isImeComposing } from "../lib/ime";
 import {
@@ -42,6 +40,10 @@ import {
   groupTwinTargets,
   type TargetGroup,
 } from "./LibraryAgentIcons";
+import {
+  resolveWebSearchSources,
+  WebSearchConfigModal,
+} from "./WebSearchConfigModal";
 
 type LibraryTab = "instructions" | "skills" | "mcp" | "projects";
 
@@ -144,7 +146,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
     openChrome: boolean;
   } | null>(null);
 
-  // Built-in Clowder Web Search MCP status, config & quick test
+  // Built-in Clowder Web Search MCP status & Master-Detail config modal
   const [webSearchStatus, setWebSearchStatus] = useState<WebSearchStatus | null>(null);
   const [webSearchOpen, setWebSearchOpen] = useState(false);
   const [webSearchDraft, setWebSearchDraft] = useState<WebSearchConfig>({
@@ -153,11 +155,8 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
     contextDevEnabled: true,
     youFreeEnabled: true,
     apis: [],
+    order: ["codex", "context", "you"],
   });
-  const [searchTestQuery, setSearchTestQuery] = useState("Go 1.24 release");
-  const [searchTestBusy, setSearchTestBusy] = useState(false);
-  const [searchTestResult, setSearchTestResult] = useState<WebSearchTestResult | null>(null);
-  const [searchTestError, setSearchTestError] = useState<string | null>(null);
   const [webSearchSaving, setWebSearchSaving] = useState(false);
 
   const applyView = useCallback(
@@ -241,6 +240,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
           contextDevEnabled: st.config.contextDevEnabled,
           youFreeEnabled: st.config.youFreeEnabled,
           apis: st.config.apis ?? [],
+          order: st.config.order,
         });
       }
     } catch {
@@ -305,6 +305,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
           contextDevEnabled: st.config.contextDevEnabled,
           youFreeEnabled: st.config.youFreeEnabled,
           apis: st.config.apis ?? [],
+          order: st.config.order,
         });
       }
     } catch (e) {
@@ -315,20 +316,6 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
       });
     } finally {
       setWebSearchSaving(false);
-    }
-  };
-
-  const handleRunWebSearchTest = async () => {
-    setSearchTestBusy(true);
-    setSearchTestError(null);
-    try {
-      const res = await api.testWebSearch(searchTestQuery.trim() || "Go 1.24 release", 3);
-      setSearchTestResult(res);
-    } catch (e) {
-      setSearchTestResult(null);
-      setSearchTestError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setSearchTestBusy(false);
     }
   };
 
@@ -1892,286 +1879,90 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                           )}
                         </div>
 
-                        {/* Built-in #2: Clowder Web Search */}
-                        <div className="lib-group-item">
-                          <div
-                            className={`lib-row is-clickable${webSearchOpen ? " is-open" : ""}`}
-                            onClick={() => setWebSearchOpen((v) => !v)}
-                          >
-                            <span className="lib-glyph lib-browser-glyph">
-                              <Search size={14} />
-                              <span className={`lib-browser-dot${wsReady ? " is-on" : ""}`} />
-                            </span>
-                            <div className="lib-who">
-                              <div className="lib-name-line">
-                                <span className="lib-name">Clowder Web Search</span>
-                                {wsReady ? (
-                                  <span className="lib-tag is-green">免 Key · {wsActive}</span>
-                                ) : (
-                                  <span className="lib-tag is-warn">未启用引擎</span>
-                                )}
-                                {hasWebSearchMCP && <span className="lib-tag">已启用</span>}
-                              </div>
-                              <div className="lib-sub">
-                                web_search + web_fetch · 优先复用本机 Codex 订阅免 Key 搜索（零额度消耗），自动降级 Context.dev / You.com
-                              </div>
-                            </div>
-
-                            <div
-                              className="lib-browser-acts"
-                              onClick={(e) => e.stopPropagation()}
-                            >
-                              {hasWebSearchMCP ? (
-                                <>
-                                  <button
-                                    type="button"
-                                    className="lib-btn"
-                                    disabled={searchTestBusy}
-                                    onClick={() => {
-                                      setWebSearchOpen(true);
-                                      void handleRunWebSearchTest();
-                                    }}
-                                  >
-                                    {searchTestBusy ? "测试中…" : "试搜"}
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className="lib-btn is-ghost is-danger"
-                                    disabled={busy}
-                                    onClick={() => void handleUninstallBuiltInWebSearch()}
-                                  >
-                                    卸载
-                                  </button>
-                                </>
-                              ) : (
-                                <button
-                                  type="button"
-                                  className="lib-btn is-primary"
-                                  disabled={busy}
-                                  onClick={() => void handleEnableBuiltInWebSearch()}
-                                >
-                                  <Plus size={13} />
-                                  <span>添加</span>
-                                </button>
-                              )}
-                            </div>
-                            <span className="lib-chev">
-                              <ChevronRight size={13} />
-                            </span>
-                          </div>
-
-                          {webSearchOpen && (
-                            <div
-                              className="lib-detail lib-ws-detail"
-                              onClick={(e) => e.stopPropagation()}
-                            >
-                              {(() => {
-                                const baseCounts = [3, 5, 8, 10];
-                                const curCount = webSearchDraft.defaultCount || 5;
-                                const countChoices = baseCounts.includes(curCount)
-                                  ? baseCounts
-                                  : [...baseCounts, curCount].sort((a, b) => a - b);
-                                return (
-                                  <div className="lib-subcard">
-                                    <div
-                                      className={`lib-row is-compact${!webSearchDraft.codexEnabled ? " is-off" : ""}`}
-                                    >
-                                      <span className="lib-glyph lib-ws-glyph">
-                                        <AgentBrandIcon id="codex" name="Codex" size={16} />
+                        {/* Built-in #2: Clowder Web Search (Clean 1-row entry -> Master-Detail modal) */}
+                        {(() => {
+                          const wsSources = resolveWebSearchSources(webSearchDraft, webSearchStatus);
+                          const wsEnabled = wsSources.filter((s) => s.enabled);
+                          const wsChainText =
+                            wsEnabled.length > 0
+                              ? `降级链：${wsEnabled.map((s) => s.name).join(" → ")}`
+                              : "暂无启用的搜索引擎，点击右侧配置搜索源";
+                          return (
+                            <div className="lib-group-item">
+                              <div
+                                className="lib-row is-clickable"
+                                onClick={() => setWebSearchOpen(true)}
+                              >
+                                <span className="lib-glyph lib-browser-glyph">
+                                  <Search size={14} />
+                                  <span
+                                    className={`lib-browser-dot${wsReady ? " is-on" : ""}`}
+                                  />
+                                </span>
+                                <div className="lib-who">
+                                  <div className="lib-name-line">
+                                    <span className="lib-name">Clowder Web Search</span>
+                                    {wsReady ? (
+                                      <span className="lib-tag is-green">
+                                        主源 · {wsActive}
                                       </span>
-                                      <div className="lib-who">
-                                        <div className="lib-name-line">
-                                          <span className="lib-name">Codex 订阅搜索</span>
-                                          <span className="lib-tag">首选</span>
-                                        </div>
-                                        <div className="lib-sub">
-                                          零 token 消耗
-                                          {webSearchStatus?.codexDetected ? (
-                                            <span className="lib-ws-detected">
-                                              {" · "}已检测到{" "}
-                                              {webSearchStatus.codexAccount || "本机 Codex 登录态"}
-                                            </span>
-                                          ) : (
-                                            " · 未检测到 ~/.codex/auth.json"
-                                          )}
-                                        </div>
-                                      </div>
-                                      <button
-                                        type="button"
-                                        role="switch"
-                                        aria-checked={webSearchDraft.codexEnabled}
-                                        aria-label="开关 Codex 订阅搜索"
-                                        className={`lib-switch${webSearchDraft.codexEnabled ? " is-on" : ""}`}
-                                        disabled={webSearchSaving}
-                                        onClick={() =>
-                                          void handleSaveWebSearchConfig({
-                                            ...webSearchDraft,
-                                            codexEnabled: !webSearchDraft.codexEnabled,
-                                          })
-                                        }
-                                      />
-                                    </div>
-
-                                    <div
-                                      className={`lib-row is-compact${!webSearchDraft.contextDevEnabled ? " is-off" : ""}`}
-                                    >
-                                      <span className="lib-glyph">
-                                        <Globe size={13} />
-                                      </span>
-                                      <div className="lib-who">
-                                        <div className="lib-name-line">
-                                          <span className="lib-name">Context.dev</span>
-                                          <span className="lib-tag">兜底</span>
-                                        </div>
-                                        <div className="lib-sub">
-                                          免 Key 公共搜索接口，主源不可用时自动降级
-                                        </div>
-                                      </div>
-                                      <button
-                                        type="button"
-                                        role="switch"
-                                        aria-checked={webSearchDraft.contextDevEnabled}
-                                        aria-label="开关 Context.dev"
-                                        className={`lib-switch${webSearchDraft.contextDevEnabled ? " is-on" : ""}`}
-                                        disabled={webSearchSaving}
-                                        onClick={() =>
-                                          void handleSaveWebSearchConfig({
-                                            ...webSearchDraft,
-                                            contextDevEnabled: !webSearchDraft.contextDevEnabled,
-                                          })
-                                        }
-                                      />
-                                    </div>
-
-                                    <div
-                                      className={`lib-row is-compact${!webSearchDraft.youFreeEnabled ? " is-off" : ""}`}
-                                    >
-                                      <span className="lib-glyph">
-                                        <Globe size={13} />
-                                      </span>
-                                      <div className="lib-who">
-                                        <div className="lib-name-line">
-                                          <span className="lib-name">You.com 免费版</span>
-                                          <span className="lib-tag">兜底</span>
-                                        </div>
-                                        <div className="lib-sub">
-                                          免 Key 网页摘要引擎，次级自动降级
-                                        </div>
-                                      </div>
-                                      <button
-                                        type="button"
-                                        role="switch"
-                                        aria-checked={webSearchDraft.youFreeEnabled}
-                                        aria-label="开关 You.com 免费版"
-                                        className={`lib-switch${webSearchDraft.youFreeEnabled ? " is-on" : ""}`}
-                                        disabled={webSearchSaving}
-                                        onClick={() =>
-                                          void handleSaveWebSearchConfig({
-                                            ...webSearchDraft,
-                                            youFreeEnabled: !webSearchDraft.youFreeEnabled,
-                                          })
-                                        }
-                                      />
-                                    </div>
-
-                                    <div className="lib-row is-compact">
-                                      <span className="lib-glyph">
-                                        <Hash size={13} />
-                                      </span>
-                                      <div className="lib-who">
-                                        <div className="lib-name-line">
-                                          <span className="lib-name">默认返回条数</span>
-                                        </div>
-                                        <div className="lib-sub">
-                                          未指定 count 时的默认结果数量
-                                        </div>
-                                      </div>
-                                      <div
-                                        className="lib-tabs lib-ws-seg"
-                                        role="radiogroup"
-                                        aria-label="默认返回条数"
-                                      >
-                                        {countChoices.map((n) => (
-                                          <button
-                                            key={n}
-                                            type="button"
-                                            role="radio"
-                                            aria-checked={curCount === n}
-                                            className={`lib-tab lib-ws-seg-btn${curCount === n ? " is-active" : ""}`}
-                                            disabled={webSearchSaving}
-                                            onClick={() => {
-                                              if (curCount === n) return;
-                                              void handleSaveWebSearchConfig({
-                                                ...webSearchDraft,
-                                                defaultCount: n,
-                                              });
-                                            }}
-                                          >
-                                            {n}
-                                          </button>
-                                        ))}
-                                      </div>
-                                    </div>
-                                  </div>
-                                );
-                              })()}
-
-                              <div className="lib-ws-testbar">
-                                <input
-                                  className="lib-input"
-                                  style={{ flex: 1 }}
-                                  value={searchTestQuery}
-                                  onChange={(e) => setSearchTestQuery(e.target.value)}
-                                  onKeyDown={(e) => {
-                                    if (e.key === "Enter" && !searchTestBusy) {
-                                      void handleRunWebSearchTest();
-                                    }
-                                  }}
-                                  placeholder="输入关键词现场试搜..."
-                                />
-                                <button
-                                  type="button"
-                                  className="lib-btn"
-                                  disabled={searchTestBusy}
-                                  onClick={() => void handleRunWebSearchTest()}
-                                >
-                                  {searchTestBusy ? "搜索中…" : "测试搜索"}
-                                </button>
-                              </div>
-
-                              {searchTestError && (
-                                <div className="lib-warn-box" style={{ color: "var(--danger)" }}>
-                                  {searchTestError}
-                                </div>
-                              )}
-                              {searchTestResult && (
-                                <div className="lib-subcard lib-ws-results">
-                                  <div className="lib-ws-res-head">
-                                    <span>
-                                      命中引擎：<b>{searchTestResult.source}</b>
-                                    </span>
-                                    <span className="lib-ws-res-meta">
-                                      {searchTestResult.elapsedMs}ms · {searchTestResult.results.length} 条
+                                    ) : (
+                                      <span className="lib-tag is-warn">未启用引擎</span>
+                                    )}
+                                    <span className="lib-tag">
+                                      {wsEnabled.length} / {wsSources.length} 启用
                                     </span>
                                   </div>
-                                  {searchTestResult.results.map((hit, idx) => (
-                                    <div key={idx} className="lib-ws-hit">
-                                      <a
-                                        href={hit.url}
-                                        target="_blank"
-                                        rel="noreferrer"
-                                        className="lib-ws-hit-title"
-                                      >
-                                        {idx + 1}. {hit.title}
-                                      </a>
-                                      <span className="lib-mono lib-ws-hit-url">{hit.url}</span>
-                                    </div>
-                                  ))}
+                                  <div className="lib-sub">{wsChainText}</div>
                                 </div>
-                              )}
+
+                                <div
+                                  className="lib-browser-acts"
+                                  onClick={(e) => e.stopPropagation()}
+                                >
+                                  {hasWebSearchMCP ? (
+                                    <>
+                                      <button
+                                        type="button"
+                                        className="lib-btn"
+                                        onClick={() => setWebSearchOpen(true)}
+                                      >
+                                        配置搜索源
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="lib-btn is-ghost is-danger"
+                                        disabled={busy}
+                                        onClick={() => void handleUninstallBuiltInWebSearch()}
+                                      >
+                                        卸载
+                                      </button>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <button
+                                        type="button"
+                                        className="lib-btn is-ghost"
+                                        onClick={() => setWebSearchOpen(true)}
+                                      >
+                                        配置
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="lib-btn is-primary"
+                                        disabled={busy}
+                                        onClick={() => void handleEnableBuiltInWebSearch()}
+                                      >
+                                        <Plus size={13} />
+                                        <span>添加</span>
+                                      </button>
+                                    </>
+                                  )}
+                                </div>
+                              </div>
                             </div>
-                          )}
-                        </div>
+                          );
+                        })()}
                       </div>
                     );
                   })()}
@@ -2582,6 +2373,16 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
           </div>
         </div>
       )}
+
+      {/* Built-in Clowder Web Search Master-Detail Config Modal */}
+      <WebSearchConfigModal
+        open={webSearchOpen}
+        status={webSearchStatus}
+        config={webSearchDraft}
+        saving={webSearchSaving}
+        onSaveConfig={handleSaveWebSearchConfig}
+        onClose={() => setWebSearchOpen(false)}
+      />
 
       {/* Magpie Import & Takeover Confirmation Modal */}
       {magpieModal && (

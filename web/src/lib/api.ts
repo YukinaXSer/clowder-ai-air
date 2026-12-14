@@ -938,10 +938,10 @@ export const api = {
       method: "PUT",
       body: JSON.stringify(cfg),
     }),
-  testWebSearch: (query: string, count = 3) =>
+  testWebSearch: (query: string, count = 3, sourceId?: string) =>
     req<WebSearchTestResult>("/api/v1/web-search/test", {
       method: "POST",
-      body: JSON.stringify({ query, count }),
+      body: JSON.stringify({ query, count, ...(sourceId ? { sourceId } : {}) }),
     }),
   enableWebSearchMCP: () =>
     req<LibraryMutationResponse & { status: WebSearchStatus }>("/api/v1/web-search/enable-mcp", {
@@ -1044,6 +1044,7 @@ export interface BrowserStatus {
 }
 
 export interface WebSearchAPIItem {
+  id?: string;
   vendor: string;
   key?: string;
   url?: string;
@@ -1056,6 +1057,7 @@ export interface WebSearchConfig {
   contextDevEnabled: boolean;
   youFreeEnabled: boolean;
   apis: WebSearchAPIItem[];
+  order?: string[];
 }
 
 export interface WebSearchStatus {

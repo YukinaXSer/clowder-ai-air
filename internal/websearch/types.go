@@ -25,6 +25,7 @@ const (
 // SearchAPI represents an optional user-configured search API backend
 // (SearXNG URL or Tavily / Brave / Exa / Jina API key).
 type SearchAPI struct {
+	ID     string `json:"id,omitempty"`
 	Vendor string `json:"vendor"` // searxng | tavily | brave | exa | jina
 	Key    string `json:"key,omitempty"`
 	URL    string `json:"url,omitempty"`
@@ -38,7 +39,14 @@ type Config struct {
 	ContextDevEnabled bool        `json:"contextDevEnabled"`
 	YouFreeEnabled    bool        `json:"youFreeEnabled"`
 	APIs              []SearchAPI `json:"apis"`
+	Order             []string    `json:"order,omitempty"`
 }
+
+const (
+	SourceIDCodex   = "codex"
+	SourceIDContext = "context"
+	SourceIDYou     = "you"
+)
 
 // DefaultConfig enables keyless backends out of the box (Codex subscription search
 // first when signed in, then Context.dev and You.com keyless fallbacks).
@@ -49,10 +57,12 @@ func DefaultConfig() Config {
 		ContextDevEnabled: true,
 		YouFreeEnabled:    true,
 		APIs:              []SearchAPI{},
+		Order:             []string{SourceIDCodex, SourceIDContext, SourceIDYou},
 	}
 }
 
-// Normalize ensures sane bounds and non-nil slices for JSON serialization.
+// Normalize ensures sane bounds, stable API IDs, canonical priority order,
+// and non-nil slices for JSON serialization.
 func (c Config) Normalize() Config {
 	if c.DefaultCount <= 0 {
 		c.DefaultCount = DefaultCount
@@ -61,12 +71,31 @@ func (c Config) Normalize() Config {
 		c.DefaultCount = MaxCount
 	}
 	apis := make([]SearchAPI, 0, len(c.APIs))
+	usedIDs := map[string]bool{
+		SourceIDCodex:   true,
+		SourceIDContext: true,
+		SourceIDYou:     true,
+	}
+	vendorSeq := map[string]int{}
 	for _, a := range c.APIs {
 		v := strings.ToLower(strings.TrimSpace(a.Vendor))
 		if v == "" {
 			continue
 		}
+		id := strings.TrimSpace(a.ID)
+		if id == "" || usedIDs[id] {
+			for {
+				vendorSeq[v]++
+				cand := "api:" + v + "-" + itoa(vendorSeq[v])
+				if !usedIDs[cand] {
+					id = cand
+					break
+				}
+			}
+		}
+		usedIDs[id] = true
 		apis = append(apis, SearchAPI{
+			ID:     id,
 			Vendor: v,
 			Key:    strings.TrimSpace(a.Key),
 			URL:    strings.TrimSpace(a.URL),
@@ -74,7 +103,55 @@ func (c Config) Normalize() Config {
 		})
 	}
 	c.APIs = apis
+
+	// Build complete, deduplicated priority order:
+	// preserve user-specified valid IDs first, then append any missing IDs
+	// in default priority (codex -> custom APIs -> context -> you).
+	valid := map[string]bool{
+		SourceIDCodex:   true,
+		SourceIDContext: true,
+		SourceIDYou:     true,
+	}
+	defaultOrder := make([]string, 0, 3+len(apis))
+	defaultOrder = append(defaultOrder, SourceIDCodex)
+	for _, a := range apis {
+		valid[a.ID] = true
+		defaultOrder = append(defaultOrder, a.ID)
+	}
+	defaultOrder = append(defaultOrder, SourceIDContext, SourceIDYou)
+
+	seen := make(map[string]bool, len(defaultOrder))
+	order := make([]string, 0, len(defaultOrder))
+	for _, rawID := range c.Order {
+		id := strings.TrimSpace(rawID)
+		if !valid[id] || seen[id] {
+			continue
+		}
+		seen[id] = true
+		order = append(order, id)
+	}
+	for _, id := range defaultOrder {
+		if !seen[id] {
+			seen[id] = true
+			order = append(order, id)
+		}
+	}
+	c.Order = order
 	return c
+}
+
+func itoa(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	var buf [20]byte
+	i := len(buf)
+	for n > 0 {
+		i--
+		buf[i] = byte('0' + n%10)
+		n /= 10
+	}
+	return string(buf[i:])
 }
 
 // SearchRequest is the normalized input to web_search.
@@ -84,6 +161,7 @@ type SearchRequest struct {
 	RecencyDays    int      `json:"recency_days,omitempty"`
 	AllowedDomains []string `json:"allowed_domains,omitempty"`
 	BlockedDomains []string `json:"blocked_domains,omitempty"`
+	SourceID       string   `json:"sourceId,omitempty"`
 }
 
 // SearchResult is a single hit returned by any search backend.
@@ -185,25 +263,37 @@ func (s *Service) Status() StatusSnapshot {
 	cfg := s.Config()
 	codexOK, codexAcct := s.probeCodexAuth()
 
-	backends := make([]string, 0, 6)
-	if cfg.CodexEnabled && codexOK {
-		backends = append(backends, "Codex 订阅搜索")
-	}
+	apiByID := make(map[string]SearchAPI, len(cfg.APIs))
 	for _, a := range cfg.APIs {
-		if a.Off {
-			continue
-		}
-		if a.Vendor == "searxng" && a.URL != "" {
-			backends = append(backends, "SearXNG")
-		} else if a.Key != "" {
-			backends = append(backends, vendorLabel(a.Vendor))
-		}
+		apiByID[a.ID] = a
 	}
-	if cfg.ContextDevEnabled {
-		backends = append(backends, "Context.dev")
-	}
-	if cfg.YouFreeEnabled {
-		backends = append(backends, "You.com")
+
+	backends := make([]string, 0, len(cfg.Order))
+	for _, id := range cfg.Order {
+		switch id {
+		case SourceIDCodex:
+			if cfg.CodexEnabled && codexOK {
+				backends = append(backends, "Codex 订阅搜索")
+			}
+		case SourceIDContext:
+			if cfg.ContextDevEnabled {
+				backends = append(backends, "Context.dev")
+			}
+		case SourceIDYou:
+			if cfg.YouFreeEnabled {
+				backends = append(backends, "You.com")
+			}
+		default:
+			a, ok := apiByID[id]
+			if !ok || a.Off {
+				continue
+			}
+			if a.Vendor == "searxng" && a.URL != "" {
+				backends = append(backends, "SearXNG")
+			} else if a.Vendor != "searxng" && a.Key != "" {
+				backends = append(backends, vendorLabel(a.Vendor))
+			}
+		}
 	}
 
 	active := ""

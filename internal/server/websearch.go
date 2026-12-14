@@ -65,8 +65,9 @@ func (s *Server) handleWebSearchConfig(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleWebSearchTest(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Query string `json:"query"`
-		Count int    `json:"count"`
+		Query    string `json:"query"`
+		Count    int    `json:"count"`
+		SourceID string `json:"sourceId"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
 	q := strings.TrimSpace(body.Query)
@@ -77,7 +78,11 @@ func (s *Server) handleWebSearchTest(w http.ResponseWriter, r *http.Request) {
 	if count <= 0 {
 		count = 3
 	}
-	res, err := s.webSearch.Search(r.Context(), websearch.SearchRequest{Query: q, Count: count})
+	res, err := s.webSearch.Search(r.Context(), websearch.SearchRequest{
+		Query:    q,
+		Count:    count,
+		SourceID: strings.TrimSpace(body.SourceID),
+	})
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, err)
 		return

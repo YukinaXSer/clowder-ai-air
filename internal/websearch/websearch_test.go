@@ -159,3 +159,85 @@ func TestMCPStdioAndHTTPEndToEnd(t *testing.T) {
 		t.Fatalf("tools/call missing search hit: %s", lines[2])
 	}
 }
+
+func TestCustomPriorityOrderAndSingleSourceTest(t *testing.T) {
+	ctxSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"results": []map[string]any{
+				{"title": "From Context", "url": "https://context.example/1", "description": "ctx"},
+			},
+		})
+	}))
+	defer ctxSrv.Close()
+
+	youSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"results": map[string]any{
+				"web": []map[string]any{
+					{"title": "From You", "url": "https://you.example/1", "description": "you"},
+				},
+			},
+		})
+	}))
+	defer youSrv.Close()
+
+	searxSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"results": []map[string]any{
+				{"title": "From SearXNG", "url": "https://searx.example/1", "content": "sx"},
+			},
+		})
+	}))
+	defer searxSrv.Close()
+
+	svc := NewService()
+	svc.codexHomeFn = func() string { return "" }
+	svc.contextURL = ctxSrv.URL
+	svc.youFreeURL = youSrv.URL
+
+	// 1. Legacy config without ID/Order normalizes deterministically (codex -> apis -> context -> you)
+	norm := svc.SetConfig(Config{
+		DefaultCount:      5,
+		CodexEnabled:      false,
+		ContextDevEnabled: true,
+		YouFreeEnabled:    true,
+		APIs: []SearchAPI{
+			{Vendor: "searxng", URL: searxSrv.URL},
+		},
+	})
+	if len(norm.APIs) != 1 || norm.APIs[0].ID != "api:searxng-1" {
+		t.Fatalf("expected auto API id api:searxng-1, got %+v", norm.APIs)
+	}
+	wantDefault := []string{SourceIDCodex, "api:searxng-1", SourceIDContext, SourceIDYou}
+	if strings.Join(norm.Order, ",") != strings.Join(wantDefault, ",") {
+		t.Fatalf("unexpected default order: got %v, want %v", norm.Order, wantDefault)
+	}
+	st := svc.Status()
+	if st.ActiveBackend != "SearXNG" {
+		t.Fatalf("expected ActiveBackend SearXNG, got %q (backends=%v)", st.ActiveBackend, st.Backends)
+	}
+
+	// 2. Reordering moves You.com ahead of SearXNG and Context.dev in both Status and Search
+	norm.Order = []string{SourceIDYou, "api:searxng-1", SourceIDContext, SourceIDCodex}
+	svc.SetConfig(norm)
+	st2 := svc.Status()
+	if st2.ActiveBackend != "You.com" {
+		t.Fatalf("expected reordered ActiveBackend You.com, got %q (backends=%v)", st2.ActiveBackend, st2.Backends)
+	}
+	res, err := svc.Search(context.Background(), SearchRequest{Query: "hello", Count: 3})
+	if err != nil {
+		t.Fatalf("Search after reorder: %v", err)
+	}
+	if res.Source != "You.com (免 Key)" || len(res.Results) != 1 || res.Results[0].Title != "From You" {
+		t.Fatalf("expected hit from You.com first, got %+v", res)
+	}
+
+	// 3. Targeted single-source test hits the requested backend directly
+	single, err := svc.Search(context.Background(), SearchRequest{Query: "hello", Count: 3, SourceID: "api:searxng-1"})
+	if err != nil {
+		t.Fatalf("single source search: %v", err)
+	}
+	if single.Source != "SearXNG" || len(single.Results) != 1 || single.Results[0].Title != "From SearXNG" {
+		t.Fatalf("unexpected single source response: %+v", single)
+	}
+}

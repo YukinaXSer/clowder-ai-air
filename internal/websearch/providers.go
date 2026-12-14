@@ -13,11 +13,9 @@ import (
 	"time"
 )
 
-// Search executes a web search across enabled backends in priority order:
-//  1. Codex subscription search (keyless, zero model tokens, uses ~/.codex/auth.json)
-//  2. User-configured optional search APIs (SearXNG / Tavily / Brave / Exa / Jina)
-//  3. Context.dev keyless search fallback
-//  4. You.com keyless search fallback
+// Search executes a web search across enabled backends in user-configured priority order
+// (defaulting to Codex subscription search -> custom APIs -> Context.dev -> You.com).
+// When req.SourceID is set, only that single source is queried directly (used for per-source testing).
 func (s *Service) Search(ctx context.Context, req SearchRequest) (SearchResponse, error) {
 	req.Query = strings.TrimSpace(req.Query)
 	if req.Query == "" {
@@ -32,12 +30,29 @@ func (s *Service) Search(ctx context.Context, req SearchRequest) (SearchResponse
 		count = MaxCount
 	}
 
-	start := time.Now()
-	var errs []string
+	scopedQuery := applyDomainQuery(req.Query, req.AllowedDomains, req.BlockedDomains)
+	apiByID := make(map[string]SearchAPI, len(cfg.APIs))
+	for _, a := range cfg.APIs {
+		apiByID[a.ID] = a
+	}
 
-	// 1. Codex subscription search
-	if cfg.CodexEnabled {
-		if ok, _ := s.probeCodexAuth(); ok {
+	start := time.Now()
+
+	// Targeted single-source connectivity test
+	if targetID := strings.TrimSpace(req.SourceID); targetID != "" {
+		return s.searchSingleSource(ctx, targetID, req, scopedQuery, count, apiByID, start)
+	}
+
+	var errs []string
+	for _, id := range cfg.Order {
+		switch id {
+		case SourceIDCodex:
+			if !cfg.CodexEnabled {
+				continue
+			}
+			if ok, _ := s.probeCodexAuth(); !ok {
+				continue
+			}
 			res, err := s.searchCodex(ctx, req, count)
 			if err == nil && len(res) > 0 {
 				return SearchResponse{
@@ -50,66 +65,64 @@ func (s *Service) Search(ctx context.Context, req SearchRequest) (SearchResponse
 			if err != nil {
 				errs = append(errs, "Codex: "+err.Error())
 			}
-		}
-	}
 
-	// Build scoped query string for backends without structured domain filters
-	scopedQuery := applyDomainQuery(req.Query, req.AllowedDomains, req.BlockedDomains)
+		case SourceIDContext:
+			if !cfg.ContextDevEnabled {
+				continue
+			}
+			res, err := s.searchContextDev(ctx, scopedQuery, count)
+			if err == nil && len(res) > 0 {
+				return SearchResponse{
+					Query:     req.Query,
+					Source:    "Context.dev (免 Key)",
+					ElapsedMs: time.Since(start).Milliseconds(),
+					Results:   res,
+				}, nil
+			}
+			if err != nil {
+				errs = append(errs, "Context.dev: "+err.Error())
+			}
 
-	// 2. User-configured APIs (SearXNG, Tavily, Brave, Exa, Jina)
-	for _, apiCfg := range cfg.APIs {
-		if apiCfg.Off {
-			continue
-		}
-		if apiCfg.Vendor != "searxng" && apiCfg.Key == "" {
-			continue
-		}
-		if apiCfg.Vendor == "searxng" && apiCfg.URL == "" {
-			continue
-		}
-		res, err := s.searchCustomAPI(ctx, apiCfg, scopedQuery, count)
-		if err == nil && len(res) > 0 {
-			return SearchResponse{
-				Query:     req.Query,
-				Source:    vendorLabel(apiCfg.Vendor),
-				ElapsedMs: time.Since(start).Milliseconds(),
-				Results:   res,
-			}, nil
-		}
-		if err != nil {
-			errs = append(errs, vendorLabel(apiCfg.Vendor)+": "+err.Error())
-		}
-	}
+		case SourceIDYou:
+			if !cfg.YouFreeEnabled {
+				continue
+			}
+			res, err := s.searchYouFree(ctx, scopedQuery, count)
+			if err == nil && len(res) > 0 {
+				return SearchResponse{
+					Query:     req.Query,
+					Source:    "You.com (免 Key)",
+					ElapsedMs: time.Since(start).Milliseconds(),
+					Results:   res,
+				}, nil
+			}
+			if err != nil {
+				errs = append(errs, "You.com: "+err.Error())
+			}
 
-	// 3. Context.dev keyless fallback
-	if cfg.ContextDevEnabled {
-		res, err := s.searchContextDev(ctx, scopedQuery, count)
-		if err == nil && len(res) > 0 {
-			return SearchResponse{
-				Query:     req.Query,
-				Source:    "Context.dev (免 Key)",
-				ElapsedMs: time.Since(start).Milliseconds(),
-				Results:   res,
-			}, nil
-		}
-		if err != nil {
-			errs = append(errs, "Context.dev: "+err.Error())
-		}
-	}
-
-	// 4. You.com keyless fallback
-	if cfg.YouFreeEnabled {
-		res, err := s.searchYouFree(ctx, scopedQuery, count)
-		if err == nil && len(res) > 0 {
-			return SearchResponse{
-				Query:     req.Query,
-				Source:    "You.com (免 Key)",
-				ElapsedMs: time.Since(start).Milliseconds(),
-				Results:   res,
-			}, nil
-		}
-		if err != nil {
-			errs = append(errs, "You.com: "+err.Error())
+		default:
+			apiCfg, ok := apiByID[id]
+			if !ok || apiCfg.Off {
+				continue
+			}
+			if apiCfg.Vendor != "searxng" && apiCfg.Key == "" {
+				continue
+			}
+			if apiCfg.Vendor == "searxng" && apiCfg.URL == "" {
+				continue
+			}
+			res, err := s.searchCustomAPI(ctx, apiCfg, scopedQuery, count)
+			if err == nil && len(res) > 0 {
+				return SearchResponse{
+					Query:     req.Query,
+					Source:    vendorLabel(apiCfg.Vendor),
+					ElapsedMs: time.Since(start).Milliseconds(),
+					Results:   res,
+				}, nil
+			}
+			if err != nil {
+				errs = append(errs, vendorLabel(apiCfg.Vendor)+": "+err.Error())
+			}
 		}
 	}
 
@@ -117,6 +130,61 @@ func (s *Service) Search(ctx context.Context, req SearchRequest) (SearchResponse
 		return SearchResponse{}, errors.New("no web search backend is enabled")
 	}
 	return SearchResponse{}, fmt.Errorf("all web search backends failed: %s", strings.Join(errs, "; "))
+}
+
+func (s *Service) searchSingleSource(
+	ctx context.Context,
+	sourceID string,
+	req SearchRequest,
+	scopedQuery string,
+	count int,
+	apiByID map[string]SearchAPI,
+	start time.Time,
+) (SearchResponse, error) {
+	var (
+		label string
+		res   []SearchResult
+		err   error
+	)
+	switch sourceID {
+	case SourceIDCodex:
+		label = "Codex 订阅搜索"
+		if ok, _ := s.probeCodexAuth(); !ok {
+			return SearchResponse{}, errors.New("未检测到 ~/.codex/auth.json 登录态")
+		}
+		res, err = s.searchCodex(ctx, req, count)
+	case SourceIDContext:
+		label = "Context.dev (免 Key)"
+		res, err = s.searchContextDev(ctx, scopedQuery, count)
+	case SourceIDYou:
+		label = "You.com (免 Key)"
+		res, err = s.searchYouFree(ctx, scopedQuery, count)
+	default:
+		apiCfg, ok := apiByID[sourceID]
+		if !ok {
+			return SearchResponse{}, fmt.Errorf("unknown search source: %s", sourceID)
+		}
+		label = vendorLabel(apiCfg.Vendor)
+		if apiCfg.Vendor == "searxng" && apiCfg.URL == "" {
+			return SearchResponse{}, errors.New("请先填写 SearXNG 实例 URL")
+		}
+		if apiCfg.Vendor != "searxng" && apiCfg.Key == "" {
+			return SearchResponse{}, fmt.Errorf("请先填写 %s API Key", label)
+		}
+		res, err = s.searchCustomAPI(ctx, apiCfg, scopedQuery, count)
+	}
+	if err != nil {
+		return SearchResponse{}, fmt.Errorf("%s: %w", label, err)
+	}
+	if len(res) == 0 {
+		return SearchResponse{}, fmt.Errorf("%s 未返回结果", label)
+	}
+	return SearchResponse{
+		Query:     req.Query,
+		Source:    label,
+		ElapsedMs: time.Since(start).Milliseconds(),
+		Results:   res,
+	}, nil
 }
 
 func applyDomainQuery(query string, allowed, blocked []string) string {
