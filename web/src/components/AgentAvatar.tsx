@@ -1,3 +1,4 @@
+import { useId } from "react";
 import type { Agent } from "../lib/api";
 
 export interface HarnessInfo {
@@ -11,30 +12,30 @@ export const HARNESS_LIST: HarnessInfo[] = [
   {
     id: "claude",
     label: "Claude Code",
-    color: "#c96442",
+    color: "#D97757",
     models: ["claude-opus-4-6", "claude-sonnet-4-6", "claude-haiku-4-5"],
   },
   {
     id: "codex",
-    label: "Codex CLI",
-    color: "#0f7b6c",
+    label: "Codex",
+    color: "#171715",
     models: ["gpt-5.3-codex", "o3-pro", "o4-mini"],
   },
   {
     id: "gemini",
     label: "Gemini CLI",
-    color: "#2383e2",
+    color: "#3186FF",
     models: ["gemini-2.5-pro", "gemini-2.5-flash"],
   },
   {
     id: "mock",
-    label: "Mock 离线",
+    label: "Mock",
     color: "#6b6962",
     models: [],
   },
 ];
 
-export const HARNESS_MAP: Record<string, HarnessInfo> = Object.fromEntries(
+const HARNESS_MAP: Record<string, HarnessInfo> = Object.fromEntries(
   HARNESS_LIST.map((h) => [h.id, h]),
 );
 
@@ -55,127 +56,70 @@ export function formatHarnessModel(adapter: string, model?: string): string {
   return m ? `${h.label} × ${m}` : `${h.label} · 默认模型`;
 }
 
-export interface AvatarPalette {
-  color: string;
-  bg: string;
-  fg: string;
-}
+/** Exact official brand SVGs (Anthropic Claude, OpenAI Codex, Google Gemini). */
+export function HarnessGlyph({ adapter, size = 14 }: { adapter: string; size?: number }) {
+  const uid = useId().replace(/:/g, "");
 
-export const AVATAR_PALETTES: AvatarPalette[] = [
-  { color: "#c96442", bg: "#f3e6de", fg: "#9a4428" },
-  { color: "#0f7b6c", bg: "#e1f0ec", fg: "#0b5c51" },
-  { color: "#2383e2", bg: "#e5effa", fg: "#155ba1" },
-  { color: "#6b5ce7", bg: "#efedf8", fg: "#5244bf" },
-  { color: "#c47f17", bg: "#f5ecd8", fg: "#8a5708" },
-  { color: "#52504a", bg: "#ecebe8", fg: "#37352f" },
-];
+  if (adapter === "claude") {
+    return (
+      <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <path
+          d="M4.709 15.955l4.72-2.647.08-.23-.08-.128H9.2l-.79-.048-2.698-.073-2.339-.097-2.266-.122-.571-.121L0 11.784l.055-.352.48-.321.686.06 1.52.103 2.278.158 1.652.097 2.449.255h.389l.055-.157-.134-.098-.103-.097-2.358-1.596-2.552-1.688-1.336-.972-.724-.491-.364-.462-.158-1.008.656-.722.881.06.225.061.893.686 1.908 1.476 2.491 1.833.365.304.145-.103.019-.073-.164-.274-1.355-2.446-1.446-2.49-.644-1.032-.17-.619a2.97 2.97 0 01-.104-.729L6.283.134 6.696 0l.996.134.42.364.62 1.414 1.002 2.229 1.555 3.03.456.898.243.832.091.255h.158V9.01l.128-1.706.237-2.095.23-2.695.08-.76.376-.91.747-.492.584.28.48.685-.067.444-.286 1.851-.559 2.903-.364 1.942h.212l.243-.242.985-1.306 1.652-2.064.73-.82.85-.904.547-.431h1.033l.76 1.129-.34 1.166-1.064 1.347-.881 1.142-1.264 1.7-.79 1.36.073.11.188-.02 2.856-.606 1.543-.28 1.841-.315.833.388.091.395-.328.807-1.969.486-2.309.462-3.439.813-.042.03.049.061 1.549.146.662.036h1.622l3.02.225.79.522.474.638-.079.485-1.215.62-1.64-.389-3.829-.91-1.312-.329h-.182v.11l1.093 1.068 2.006 1.81 2.509 2.33.127.578-.322.455-.34-.049-2.205-1.657-.851-.747-1.926-1.62h-.128v.17l.444.649 2.345 3.521.122 1.08-.17.353-.608.213-.668-.122-1.374-1.925-1.415-2.167-1.143-1.943-.14.08-.674 7.254-.316.37-.729.28-.607-.461-.322-.747.322-1.476.389-1.924.315-1.53.286-1.9.17-.632-.012-.042-.14.018-1.434 1.967-2.18 2.945-1.726 1.845-.414.164-.717-.37.067-.662.401-.589 2.388-3.036 1.44-1.882.93-1.086-.006-.158h-.055L4.132 18.56l-1.13.146-.487-.456.061-.746.231-.243 1.908-1.312-.006.006z"
+          fill="#D97757"
+        />
+      </svg>
+    );
+  }
 
-export function paletteForColor(color?: string): AvatarPalette {
-  const match = AVATAR_PALETTES.find(
-    (p) => p.color.toLowerCase() === (color ?? "").toLowerCase(),
-  );
-  if (match) return match;
-  return {
-    color: color || "#52504a",
-    bg: "rgba(55, 53, 47, 0.08)",
-    fg: color || "#37352f",
-  };
-}
+  if (adapter === "codex") {
+    return (
+      <svg width={size} height={size} viewBox="0 0 24 24" fill="var(--ink-strong)" aria-hidden="true">
+        <path
+          fillRule="evenodd"
+          d="M9.205 8.658v-2.26c0-.19.072-.333.238-.428l4.543-2.616c.619-.357 1.356-.523 2.117-.523 2.854 0 4.662 2.212 4.662 4.566 0 .167 0 .357-.024.547l-4.71-2.759a.797.797 0 00-.856 0l-5.97 3.473zm10.609 8.8V12.06c0-.333-.143-.57-.429-.737l-5.97-3.473 1.95-1.118a.433.433 0 01.476 0l4.543 2.617c1.309.76 2.189 2.378 2.189 3.948 0 1.808-1.07 3.473-2.76 4.163zM7.802 12.703l-1.95-1.142c-.167-.095-.239-.238-.239-.428V5.899c0-2.545 1.95-4.472 4.591-4.472 1 0 1.927.333 2.712.928L8.23 5.067c-.285.166-.428.404-.428.737v6.898zM12 15.128l-2.795-1.57v-3.33L12 8.658l2.795 1.57v3.33L12 15.128zm1.796 7.23c-1 0-1.927-.332-2.712-.927l4.686-2.712c.285-.166.428-.404.428-.737v-6.898l1.974 1.142c.167.095.238.238.238.428v5.233c0 2.545-1.974 4.472-4.614 4.472zm-5.637-5.303l-4.544-2.617c-1.308-.761-2.188-2.378-2.188-3.948A4.482 4.482 0 014.21 6.327v5.423c0 .333.143.571.428.738l5.947 3.449-1.95 1.118a.432.432 0 01-.476 0zm-.262 3.9c-2.688 0-4.662-2.021-4.662-4.519 0-.19.024-.38.047-.57l4.686 2.71c.286.167.571.167.856 0l5.97-3.448v2.26c0 .19-.07.333-.237.428l-4.543 2.616c-.619.357-1.356.523-2.117.523zm5.899 2.83a5.947 5.947 0 005.827-4.756C22.287 18.339 24 15.84 24 13.296c0-1.665-.713-3.282-1.998-4.448.119-.5.19-.999.19-1.498 0-3.401-2.759-5.947-5.946-5.947-.642 0-1.26.095-1.88.31A5.962 5.962 0 0010.205 0a5.947 5.947 0 00-5.827 4.757C1.713 5.447 0 7.945 0 10.49c0 1.666.713 3.283 1.998 4.448-.119.5-.19 1-.19 1.499 0 3.401 2.759 5.946 5.946 5.946.642 0 1.26-.095 1.88-.309a5.96 5.96 0 004.162 1.713z"
+        />
+      </svg>
+    );
+  }
 
-const svgData = (svg: string) => `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+  if (adapter === "gemini") {
+    return (
+      <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <path
+          d="M20.616 10.835a14.147 14.147 0 01-4.45-3.001 14.111 14.111 0 01-3.678-6.452.503.503 0 00-.975 0 14.134 14.134 0 01-3.679 6.452 14.155 14.155 0 01-4.45 3.001c-.65.28-1.318.505-2.002.678a.502.502 0 000 .975c.684.172 1.35.397 2.002.677a14.147 14.147 0 014.45 3.001 14.112 14.112 0 013.679 6.453.502.502 0 00.975 0c.172-.685.397-1.351.677-2.003a14.145 14.145 0 013.001-4.45 14.113 14.113 0 016.453-3.678.503.503 0 000-.975 13.245 13.245 0 01-2.003-.678z"
+          fill="#3186FF"
+        />
+        <path
+          d="M20.616 10.835a14.147 14.147 0 01-4.45-3.001 14.111 14.111 0 01-3.678-6.452.503.503 0 00-.975 0 14.134 14.134 0 01-3.679 6.452 14.155 14.155 0 01-4.45 3.001c-.65.28-1.318.505-2.002.678a.502.502 0 000 .975c.684.172 1.35.397 2.002.677a14.147 14.147 0 014.45 3.001 14.112 14.112 0 013.679 6.453.502.502 0 00.975 0c.172-.685.397-1.351.677-2.003a14.145 14.145 0 013.001-4.45 14.113 14.113 0 016.453-3.678.503.503 0 000-.975 13.245 13.245 0 01-2.003-.678z"
+          fill={`url(#gm0_${uid})`}
+        />
+        <path
+          d="M20.616 10.835a14.147 14.147 0 01-4.45-3.001 14.111 14.111 0 01-3.678-6.452.503.503 0 00-.975 0 14.134 14.134 0 01-3.679 6.452 14.155 14.155 0 01-4.45 3.001c-.65.28-1.318.505-2.002.678a.502.502 0 000 .975c.684.172 1.35.397 2.002.677a14.147 14.147 0 014.45 3.001 14.112 14.112 0 013.679 6.453.502.502 0 00.975 0c.172-.685.397-1.351.677-2.003a14.145 14.145 0 013.001-4.45 14.113 14.113 0 016.453-3.678.503.503 0 000-.975 13.245 13.245 0 01-2.003-.678z"
+          fill={`url(#gm1_${uid})`}
+        />
+        <defs>
+          <linearGradient id={`gm0_${uid}`} gradientUnits="userSpaceOnUse" x1="7" x2="11" y1="15.5" y2="12">
+            <stop stopColor="#08B962" />
+            <stop offset="1" stopColor="#08B962" stopOpacity="0" />
+          </linearGradient>
+          <linearGradient id={`gm1_${uid}`} gradientUnits="userSpaceOnUse" x1="8" x2="11.5" y1="5.5" y2="11">
+            <stop stopColor="#F94543" />
+            <stop offset="1" stopColor="#F94543" stopOpacity="0" />
+          </linearGradient>
+        </defs>
+      </svg>
+    );
+  }
 
-export const PRESET_AVATARS: { id: string; label: string; color: string; url: string }[] = [
-  {
-    id: "terracotta",
-    label: "暖陶肖像",
-    color: "#c96442",
-    url: svgData(
-      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" fill="#f3e6de"/><circle cx="32" cy="26" r="13" fill="#c96442"/><path d="M12 58c4-12 12-17 20-17s16 5 20 17" fill="#37352f"/></svg>`,
-    ),
-  },
-  {
-    id: "pine",
-    label: "松青极简",
-    color: "#0f7b6c",
-    url: svgData(
-      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" fill="#e1f0ec"/><rect x="18" y="16" width="28" height="28" rx="14" fill="#0f7b6c"/><circle cx="27" cy="29" r="2.6" fill="#fff"/><circle cx="37" cy="29" r="2.6" fill="#fff"/><path d="M27 36c3 2.5 7 2.5 10 0" stroke="#fff" stroke-width="2.4" fill="none" stroke-linecap="round"/></svg>`,
-    ),
-  },
-  {
-    id: "sky",
-    label: "晴蓝菱徽",
-    color: "#2383e2",
-    url: svgData(
-      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" fill="#e5effa"/><path d="M32 12l16 20-16 20-16-20z" fill="#2383e2"/><circle cx="32" cy="32" r="6" fill="#fff"/></svg>`,
-    ),
-  },
-  {
-    id: "slate",
-    label: "墨石切面",
-    color: "#52504a",
-    url: svgData(
-      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" fill="#ebeae6"/><polygon points="32,12 52,46 12,46" fill="#37352f"/><circle cx="32" cy="35" r="5" fill="#e6a944"/></svg>`,
-    ),
-  },
-  {
-    id: "amber",
-    label: "暖琥珀环",
-    color: "#c47f17",
-    url: svgData(
-      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" fill="#f5ecd8"/><circle cx="32" cy="32" r="16" fill="none" stroke="#c47f17" stroke-width="6"/><circle cx="32" cy="32" r="5" fill="#37352f"/></svg>`,
-    ),
-  },
-  {
-    id: "violet",
-    label: "靛紫双星",
-    color: "#6b5ce7",
-    url: svgData(
-      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" fill="#efedf8"/><circle cx="26" cy="34" r="11" fill="#6b5ce7"/><circle cx="40" cy="24" r="7" fill="#37352f"/></svg>`,
-    ),
-  },
-];
-
-const PRESET_URL_MAP = new Map(PRESET_AVATARS.map((p) => [p.id, p.url]));
-
-export function HarnessGlyph({ adapter, size = 12 }: { adapter: string; size?: number }) {
-  const color = getHarnessInfo(adapter).color;
   return (
-    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      {adapter === "claude" && (
-        <path
-          d="M8 2v12M2.8 5l10.4 6M13.2 5L2.8 11"
-          stroke={color}
-          strokeWidth="2"
-          strokeLinecap="round"
-        />
-      )}
-      {adapter === "codex" && (
-        <>
-          <rect x="2.2" y="2.2" width="11.6" height="11.6" rx="3" stroke={color} strokeWidth="1.7" />
-          <path
-            d="M5.6 6.2L7.8 8l-2.2 1.8M9 10h2"
-            stroke={color}
-            strokeWidth="1.6"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        </>
-      )}
-      {adapter === "gemini" && (
-        <path
-          d="M8 1.5c.7 3.6 2.9 5.8 6.5 6.5-3.6.7-5.8 2.9-6.5 6.5-.7-3.6-2.9-5.8-6.5-6.5 3.6-.7 5.8-2.9 6.5-6.5z"
-          fill={color}
-        />
-      )}
-      {adapter !== "claude" && adapter !== "codex" && adapter !== "gemini" && (
-        <path
-          d="M5.5 4.2L2.2 8l3.3 3.8M10.5 4.2L13.8 8l-3.3 3.8M9 3.5L7 12.5"
-          stroke={color}
-          strokeWidth="1.7"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-      )}
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path
+        d="M8.5 7L3.5 12l5 5M15.5 7l5 5-5 5M13.5 5.5l-3 13"
+        stroke="var(--ink-2)"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
     </svg>
   );
 }
@@ -228,29 +172,26 @@ export function AgentAvatar({
   const displayName = agent?.displayName || agent?.name || "A";
   const avatarVal = (agent?.avatar ?? "").trim();
   const adapter = agent?.adapter || "claude";
-  const pal = paletteForColor(agent?.color);
 
   let imgSrc = "";
   let text = "";
   let isEmoji = false;
 
-  if (avatarVal.startsWith("data:image/") || avatarVal.startsWith("http://") || avatarVal.startsWith("https://")) {
+  if (
+    avatarVal.startsWith("data:image/") ||
+    avatarVal.startsWith("http://") ||
+    avatarVal.startsWith("https://")
+  ) {
     imgSrc = avatarVal;
-  } else if (avatarVal.startsWith("preset:")) {
-    imgSrc = PRESET_URL_MAP.get(avatarVal.slice(7)) ?? "";
   } else if (avatarVal.startsWith("emoji:")) {
     text = avatarVal.slice(6).trim() || "✦";
     isEmoji = true;
   } else if (avatarVal.startsWith("mono:")) {
-    text = avatarVal.slice(5).trim().slice(0, 2) || displayName.slice(0, 1);
+    text = avatarVal.slice(5).trim().slice(0, 2);
   }
 
-  if (!imgSrc && !text) {
-    // Graceful default: crisp first char of displayName
-    text = Array.from(displayName.trim()).slice(0, 1).join("").toUpperCase() || "A";
-  }
-
-  const radius = Math.max(5, Math.round(size * 0.27));
+  const isCustom = Boolean(imgSrc || text);
+  const radius = Math.max(6, Math.round(size * 0.27));
   const cornerSize = Math.max(14, Math.round(size * 0.44));
 
   return (
@@ -261,21 +202,27 @@ export function AgentAvatar({
           width: size,
           height: size,
           borderRadius: radius,
-          background: imgSrc ? "var(--subtle)" : pal.bg,
-          color: pal.fg,
+          background: "var(--subtle)",
+          color: "var(--ink-strong)",
           fontSize: isEmoji ? Math.round(size * 0.54) : Math.round(size * 0.38),
         }}
       >
-        {imgSrc ? <img src={imgSrc} alt={displayName} /> : <span>{text}</span>}
+        {imgSrc ? (
+          <img src={imgSrc} alt={displayName} />
+        ) : text ? (
+          <span>{text}</span>
+        ) : (
+          <HarnessGlyph adapter={adapter} size={Math.round(size * 0.56)} />
+        )}
       </span>
 
-      {showHarnessCorner && (
+      {showHarnessCorner && isCustom && (
         <span
           className="agent-avatar-corner"
           style={{ width: cornerSize, height: cornerSize }}
           title={getHarnessInfo(adapter).label}
         >
-          <HarnessGlyph adapter={adapter} size={Math.round(cornerSize * 0.64)} />
+          <HarnessGlyph adapter={adapter} size={Math.round(cornerSize * 0.66)} />
         </span>
       )}
     </span>

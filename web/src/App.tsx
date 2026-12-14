@@ -37,7 +37,6 @@ export function App() {
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [newTopicOpen, setNewTopicOpen] = useState(false);
-  const [defaultLeadAgentId, setDefaultLeadAgentId] = useState("");
 
   useEffect(() => {
     localStorage.setItem("clowder-theme", themePref);
@@ -88,10 +87,6 @@ export function App() {
     void refreshAgents();
     void refreshProjects();
     void refreshTopics();
-    void api
-      .getDecisionConfig()
-      .then((c) => setDefaultLeadAgentId(c.defaultLeadAgentId ?? ""))
-      .catch(() => {});
   }, [refreshAgents, refreshProjects, refreshTopics]);
 
   useEffect(() => {
@@ -261,16 +256,7 @@ export function App() {
         <SettingsModal
           agents={agents}
           projects={projects}
-          defaultLeadAgentId={defaultLeadAgentId}
           themePref={themePref}
-          onSetDefaultLead={async (agentId) => {
-            const current = await api.getDecisionConfig();
-            const saved = await api.saveDecisionConfig({
-              ...current,
-              defaultLeadAgentId: agentId,
-            });
-            setDefaultLeadAgentId(saved.defaultLeadAgentId ?? "");
-          }}
           onChangeTheme={setThemePref}
           onAgentsChanged={refreshAgents}
           onProjectsChanged={async () => {

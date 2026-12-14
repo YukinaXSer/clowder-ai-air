@@ -190,6 +190,12 @@ func (s *Store) MarkInterruptedStreamingMessages(ctx context.Context) (int64, er
 
 // SeedDefaultAgents inserts starter agents when the agents table is empty.
 func (s *Store) SeedDefaultAgents(ctx context.Context) error {
+	return s.SeedAgentsForAdapters(ctx, nil)
+}
+
+// SeedAgentsForAdapters seeds starter agents only for the detected local adapters
+// (falling back to all built-in templates when installedAdapters is empty).
+func (s *Store) SeedAgentsForAdapters(ctx context.Context, installedAdapters []string) error {
 	var count int
 	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM agents`).Scan(&count); err != nil {
 		return err
@@ -198,13 +204,13 @@ func (s *Store) SeedDefaultAgents(ctx context.Context) error {
 		return nil
 	}
 
-	defaults := []Agent{
+	catalog := []Agent{
 		{
 			ID:           "claude",
 			Name:         "claude",
 			DisplayName:  "Claude",
-			Avatar:       "preset:terracotta",
-			Color:        "#c96442",
+			Avatar:       "",
+			Color:        "#D97757",
 			Adapter:      "claude",
 			Model:        "",
 			Role:         "",
@@ -217,8 +223,8 @@ func (s *Store) SeedDefaultAgents(ctx context.Context) error {
 			ID:           "codex",
 			Name:         "codex",
 			DisplayName:  "Codex",
-			Avatar:       "preset:pine",
-			Color:        "#0f7b6c",
+			Avatar:       "",
+			Color:        "#171715",
 			Adapter:      "codex",
 			Model:        "",
 			Role:         "",
@@ -231,8 +237,8 @@ func (s *Store) SeedDefaultAgents(ctx context.Context) error {
 			ID:           "gemini",
 			Name:         "gemini",
 			DisplayName:  "Gemini",
-			Avatar:       "preset:sky",
-			Color:        "#2383e2",
+			Avatar:       "",
+			Color:        "#3186FF",
 			Adapter:      "gemini",
 			Model:        "",
 			Role:         "",
@@ -243,7 +249,24 @@ func (s *Store) SeedDefaultAgents(ctx context.Context) error {
 		},
 	}
 
-	for _, a := range defaults {
+	allow := map[string]bool{}
+	for _, id := range installedAdapters {
+		allow[id] = true
+	}
+
+	var toSeed []Agent
+	if len(allow) > 0 {
+		for _, a := range catalog {
+			if allow[a.Adapter] {
+				toSeed = append(toSeed, a)
+			}
+		}
+	}
+	if len(toSeed) == 0 {
+		toSeed = catalog
+	}
+
+	for _, a := range toSeed {
 		if _, err := s.CreateAgent(ctx, a); err != nil {
 			return err
 		}

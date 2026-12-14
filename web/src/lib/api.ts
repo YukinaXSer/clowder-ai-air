@@ -149,6 +149,16 @@ export interface DecisionAPIConfig {
   defaultLeadAgentId: string;
 }
 
+export interface DetectedHarness {
+  id: string;
+  label: string;
+  binary: string;
+  installed: boolean;
+  path?: string;
+  version?: string;
+  models: string[];
+}
+
 export interface DirListing {
   path: string;
   parent: string;
@@ -276,6 +286,11 @@ export const api = {
       method: "PUT",
       body: JSON.stringify(cfg),
     }),
+
+  listHarnesses: (refresh = false) =>
+    req<{ harnesses: DetectedHarness[] }>(
+      `/api/v1/harnesses${refresh ? "?refresh=1" : ""}`,
+    ).then((r) => r.harnesses),
 
   listDirs: (path?: string) =>
     req<DirListing>(`/api/v1/fs/dirs${path ? `?path=${encodeURIComponent(path)}` : ""}`),

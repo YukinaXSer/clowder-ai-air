@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/liu-zhengdong/clowder-ai/internal/engine"
@@ -27,6 +28,9 @@ type Server struct {
 	engine  *engine.Engine
 	runners *runtime.Registry
 	mux     *http.ServeMux
+
+	harnessesMu    sync.Mutex
+	harnessesCache []runtime.DetectedHarness
 }
 
 func New(st *store.Store, eng *engine.Engine, runners *runtime.Registry) *Server {
@@ -46,6 +50,7 @@ func (s *Server) Handler() http.Handler {
 
 func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/v1/health", s.handleHealth)
+	s.mux.HandleFunc("GET /api/v1/harnesses", s.handleListHarnesses)
 
 	// Agents
 	s.mux.HandleFunc("GET /api/v1/agents", s.handleListAgents)
@@ -101,6 +106,23 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"status":   "ok",
 		"adapters": adapters,
 	})
+}
+
+func (s *Server) handleListHarnesses(w http.ResponseWriter, r *http.Request) {
+	refresh := r.URL.Query().Get("refresh") == "1" || r.URL.Query().Get("refresh") == "true"
+
+	s.harnessesMu.Lock()
+	cached := s.harnessesCache
+	s.harnessesMu.Unlock()
+
+	if refresh || len(cached) == 0 {
+		detected := runtime.DetectLocalHarnesses(r.Context())
+		s.harnessesMu.Lock()
+		s.harnessesCache = detected
+		s.harnessesMu.Unlock()
+		cached = detected
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"harnesses": cached})
 }
 
 // --- Agents ---

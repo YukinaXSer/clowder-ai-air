@@ -38,7 +38,14 @@ func main() {
 		log.Printf("recovered %d interrupted streaming message(s) from previous run", n)
 	}
 
-	if err := st.SeedDefaultAgents(ctx); err != nil {
+	detected := runtime.DetectLocalHarnesses(ctx)
+	var installedIDs []string
+	for _, h := range detected {
+		if h.Installed {
+			installedIDs = append(installedIDs, h.ID)
+		}
+	}
+	if err := st.SeedAgentsForAdapters(ctx, installedIDs); err != nil {
 		log.Fatalf("seed default agents: %v", err)
 	}
 
