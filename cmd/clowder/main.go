@@ -144,7 +144,7 @@ func runServer(args []string, defaultDB string) error {
 	}
 
 	reg := runtime.NewDefaultRegistry()
-	eng := engine.New(st, reg, engine.NewOpenAICompatDecider())
+	eng := engine.New(st, reg)
 	exePath, _ := resolveExecutablePath()
 	eng.SetCLIEnv(normalizeLoopbackURL(*addr), exePath, absData)
 	srv := server.New(st, eng, reg)

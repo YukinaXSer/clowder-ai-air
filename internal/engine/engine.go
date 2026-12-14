@@ -99,13 +99,12 @@ type agentSlot struct {
 	busy          bool
 }
 
-// Engine is the single orchestrator for ADR 003 (Layer 1 explicit actions + Layer 2 Decision API),
+// Engine is the single orchestrator for ADR 003 (explicit actions + deterministic local fallback),
 // per-(topic, agent) slot scheduling, mid-turn Steer & peer DM delivery,
 // 4-state topic transitions, and SSE broadcast.
 type Engine struct {
 	store   *store.Store
 	runners *runtime.Registry
-	decider Decider
 	broker  *Broker
 
 	cliMu      sync.RWMutex
@@ -119,14 +118,10 @@ type Engine struct {
 	wg                   sync.WaitGroup
 }
 
-func New(st *store.Store, runners *runtime.Registry, decider Decider) *Engine {
-	if decider == nil {
-		decider = NewOpenAICompatDecider()
-	}
+func New(st *store.Store, runners *runtime.Registry) *Engine {
 	return &Engine{
 		store:                st,
 		runners:              runners,
-		decider:              decider,
 		broker:               NewBroker(),
 		slots:                map[slotKey]*agentSlot{},
 		transientRetryDelays: append([]time.Duration(nil), defaultTransientRetryDelays...),
@@ -252,22 +247,18 @@ func (e *Engine) PreviewRouting(ctx context.Context, topicID, content string) (R
 	if err != nil {
 		return RoutingDecision{}, err
 	}
-	cfg, _ := e.store.GetDecisionConfig(ctx)
 	active := e.ActiveAgents(topicID)
 	activeSet := map[string]bool{}
 	for _, id := range active {
 		activeSet[id] = true
 	}
 
-	dec := ResolveExplicitOrFallback(content, tp, agents, history, !cfg.Enabled)
+	dec := ResolveExplicitOrFallback(content, tp, agents, history, true)
 	if !dec.Explicit && len(active) > 0 {
 		dec.TargetAgentIDs = active
 		dec.Mode = ModeIdeate
 		dec.Layer = "layer1_steer"
 		dec.Reason = "将实时插话给正在干活的成员"
-	} else if !dec.Explicit && cfg.Enabled {
-		dec.Layer = "layer2_decision_api"
-		dec.Reason = "发送后由 Decision API 自动判定"
 	}
 	for _, id := range dec.TargetAgentIDs {
 		if activeSet[id] {
@@ -295,7 +286,6 @@ func (e *Engine) PostUserMessage(ctx context.Context, in PostInput) (PostResult,
 	if err != nil {
 		return PostResult{}, err
 	}
-	cfg, _ := e.store.GetDecisionConfig(ctx)
 
 	userMsg, err := e.store.CreateMessage(ctx, store.Message{
 		TopicID:     in.TopicID,
@@ -335,9 +325,9 @@ func (e *Engine) PostUserMessage(ctx context.Context, in PostInput) (PostResult,
 
 	e.broker.Publish(in.TopicID, SSEEvent{Type: "message_created", Data: userMsg})
 
-	// Layer 1: explicit @mention, or implicit live steer toward currently active agent(s).
+	// Layer 1: explicit @mention, implicit live steer toward currently active agent(s), or local fallback.
 	active := e.ActiveAgents(in.TopicID)
-	routing := ResolveExplicitOrFallback(content, tp, agents, history, !cfg.Enabled)
+	routing := ResolveExplicitOrFallback(content, tp, agents, history, true)
 	if !routing.Explicit && len(active) > 0 {
 		routing = RoutingDecision{
 			TargetAgentIDs: active,
@@ -349,49 +339,12 @@ func (e *Engine) PostUserMessage(ctx context.Context, in PostInput) (PostResult,
 		}
 	}
 
-	// Layer 2: Decision API semantic routing when no explicit @mention, no active steer target, and enabled.
-	if !routing.Explicit && routing.Layer != "layer1_steer" && cfg.Enabled {
-		decOut, decErr := e.decider.Decide(ctx, cfg, DecisionInput{
-			Topic:       tp,
-			Agents:      agents,
-			History:     append(history, userMsg),
-			Trigger:     userMsg,
-			TriggerKind: "user_message",
-		})
-		if decErr != nil {
-			// Fail-Closed: surface transparent error note instead of guessing.
-			e.updateTopicStatus(in.TopicID, store.TopicError, "Decision API 暂不可用，请手动 @ 成员")
-			routing = RoutingDecision{Layer: "layer2_decision_api", Reason: decErr.Error()}
-			return PostResult{Message: userMsg, Routing: routing}, nil
-		}
-		if decOut.Action != "wake" || len(decOut.Targets) == 0 || decOut.Confidence < cfg.ConfidenceThreshold {
-			note := fmt.Sprintf("置信度 %.2f 低于阈值 %.2f，未自动拉起成员", decOut.Confidence, cfg.ConfidenceThreshold)
-			if decOut.Action == "stop" {
-				note = ""
-			}
-			e.updateTopicStatus(in.TopicID, store.TopicIdle, note)
-			routing = RoutingDecision{Layer: "layer2_decision_api", Confidence: decOut.Confidence, Reason: decOut.Reason}
-			return PostResult{Message: userMsg, Routing: routing}, nil
-		}
-		routing = RoutingDecision{
-			TargetAgentIDs: decOut.Targets,
-			Mode:           decOut.Mode,
-			Critique:       hasTag(content, "critique"),
-			Layer:          "layer2_decision_api",
-			Confidence:     decOut.Confidence,
-			Reason:         decOut.Reason,
-		}
-	}
-
 	if len(routing.TargetAgentIDs) == 0 {
 		e.updateTopicStatus(in.TopicID, store.TopicIdle, "暂无可用成员")
 		return PostResult{Message: userMsg, Routing: routing}, nil
 	}
 
 	routingNote := ""
-	if routing.Layer == "layer2_decision_api" {
-		routingNote = fmt.Sprintf("Decision API 自动拉起（%.2f）：%s", routing.Confidence, routing.Reason)
-	}
 
 	// Attempt live mid-turn Steer for any target agent that is currently running.
 	agentNames := map[string]string{}
@@ -1826,7 +1779,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 		return
 	}
 
-	// Quiet DM turn: never triggers public Decision API / handoffs; if the original peer is still
+	// Quiet DM turn: never triggers public handoffs; if the original peer is still
 	// running and we haven't already called `peer send` to them, steer our reply straight back.
 	// For cross-topic quiet DM turns, also mirror the reply into the origin topic's DM fold.
 	if channel == store.ChannelDM {
@@ -1880,12 +1833,12 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 		return
 	}
 
-	// Post-completion trigger chain: Layer 1 explicit action -> Layer 2 Decision API (optional) -> quiet idle.
+	// Post-completion trigger chain: explicit action -> quiet idle.
 	e.handlePostCompletion(task.topicID, agent, msg, allAgents)
 }
 
 func (e *Engine) handlePostCompletion(topicID string, speaker store.Agent, reply store.Message, agents []store.Agent) {
-	// Layer 1 explicit actions.
+	// Explicit actions.
 	if reply.Action != nil {
 		switch reply.Action.Action {
 		case "done":
@@ -1912,28 +1865,7 @@ func (e *Engine) handlePostCompletion(topicID string, speaker store.Agent, reply
 		}
 	}
 
-	// Layer 2 optional post-agent Decision API routing (only when explicitly enabled in settings).
-	cfg, _ := e.store.GetDecisionConfig(context.Background())
-	if cfg.Enabled && cfg.RouteAfterAgent {
-		tp, err := e.store.GetTopic(context.Background(), topicID)
-		if err == nil {
-			history, _ := e.store.ListMessages(context.Background(), topicID, 0)
-			decOut, decErr := e.decider.Decide(context.Background(), cfg, DecisionInput{
-				Topic:       tp,
-				Agents:      agents,
-				History:     history,
-				Trigger:     reply,
-				TriggerKind: "agent_completed",
-			})
-			if decErr == nil && decOut.Action == "wake" && len(decOut.Targets) > 0 && decOut.Confidence >= cfg.ConfidenceThreshold {
-				note := fmt.Sprintf("Decision API 自动接力（%.2f）：%s", decOut.Confidence, decOut.Reason)
-				_ = e.dispatchTargets(topicID, decOut.Targets, decOut.Mode, reply, false, "", note, reply.HopDepth+1, "")
-				return
-			}
-		}
-	}
-
-	// Default Layer 1 rule: no action emitted -> quiet idle (human sees unread dot, not "等你回复").
+	// Default rule: no action emitted -> quiet idle (human sees unread dot, not "等你回复").
 	e.settleTopicWhenIdle(topicID, speaker.ID, "")
 }
 

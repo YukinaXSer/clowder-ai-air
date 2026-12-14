@@ -6,7 +6,7 @@
 
 - **多 Agent CLI 运行时**：统一抽象 `claude`、`codex`、`gemini`（及离线 `mock`）CLI 的流式调用、会话续传（`--resume`）、运行中实时插话（`Steer`）与进程组中断。
 - **平等多主体话题 + 实时流**：单调消息序列 + 原生 SSE 事件流（含文件树 `fsnotify` 实时同步），无 Redis、无 Socket.IO。
-- **两层统一触发内核**：显式协作动作（`handoff`/`parallel`/`done`）、主动 `@` 人类（`clowder ping`）、同伴私聊（`clowder peer send`）与可插拔 Decision API 语义路由。
+- **统一触发内核**：显式协作动作（`handoff`/`parallel`/`done`）、主动 `@` 人类（`clowder ping`）、同伴私聊（`clowder peer send`）与本地确定性回退。
 - **共享协作空间**：同一实例的成员可跨项目、跨话题使用独立的 SQLite 库，自主建表和查阅成果。话题上下文仍按成员增量传递。
 
 ## 安装与日常运行

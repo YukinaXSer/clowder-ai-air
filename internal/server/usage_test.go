@@ -23,7 +23,7 @@ func TestUsageEndpoints(t *testing.T) {
 	}
 	defer st.Close()
 	runners := runtime.NewDefaultRegistry()
-	eng := engine.New(st, runners, nil)
+	eng := engine.New(st, runners)
 	srv := New(st, eng, runners)
 	defer srv.Close()
 

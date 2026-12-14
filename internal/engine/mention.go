@@ -23,9 +23,8 @@ type RoutingDecision struct {
 	Mode            RoutingMode `json:"mode"`
 	Critique        bool        `json:"critique"`
 	Explicit        bool        `json:"explicit"`
-	Layer           string      `json:"layer"` // layer1_explicit | layer1_steer | layer2_decision_api | fallback
+	Layer           string      `json:"layer"` // layer1_explicit | layer1_steer | fallback
 	Reason          string      `json:"reason,omitempty"`
-	Confidence      float64     `json:"confidence,omitempty"`
 }
 
 var (
@@ -187,7 +186,7 @@ func ParseUserMentions(text string, agents []store.Agent, topicParticipants []st
 }
 
 // ResolveExplicitOrFallback resolves Layer 1 explicit @mentions, or deterministic local fallback
-// when Decision API is disabled.
+// when allowFallback is true.
 func ResolveExplicitOrFallback(
 	content string,
 	topic store.Topic,

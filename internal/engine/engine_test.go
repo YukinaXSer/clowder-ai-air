@@ -16,15 +16,7 @@ import (
 	"github.com/liu-zhengdong/clowder-ai/internal/store"
 )
 
-type stubDecider struct {
-	fn func(ctx context.Context, cfg store.DecisionAPIConfig, in DecisionInput) (DecisionOutput, error)
-}
-
-func (s *stubDecider) Decide(ctx context.Context, cfg store.DecisionAPIConfig, in DecisionInput) (DecisionOutput, error) {
-	return s.fn(ctx, cfg, in)
-}
-
-func setupTestEngine(t *testing.T, handler func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)), decider Decider) (*Engine, *store.Store) {
+func setupTestEngine(t *testing.T, handler func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event))) (*Engine, *store.Store) {
 	t.Helper()
 	st, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
@@ -48,7 +40,7 @@ func setupTestEngine(t *testing.T, handler func(ctx context.Context, req runtime
 	reg := runtime.NewDefaultRegistry()
 	reg.Register("mock", mock)
 
-	return New(st, reg, decider), st
+	return New(st, reg), st
 }
 
 func TestLayer1HandoffAndPingHuman(t *testing.T) {
@@ -80,7 +72,7 @@ func TestLayer1HandoffAndPingHuman(t *testing.T) {
 		default:
 			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "已按拍板落地。"})
 		}
-	}, nil)
+	})
 	engRef = eng
 
 	ctx := context.Background()
@@ -166,7 +158,7 @@ func TestUnreadAndParallelPingPreservation(t *testing.T) {
 		// Codex takes longer and finishes normally without pinging.
 		time.Sleep(40 * time.Millisecond)
 		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "前端检查无异常。"})
-	}, nil)
+	})
 	engRef = eng
 
 	ctx := context.Background()
@@ -234,7 +226,7 @@ func TestLayer1ParallelBarrier(t *testing.T) {
 			return
 		}
 		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: req.AgentID + " 完成"})
-	}, nil)
+	})
 
 	ctx := context.Background()
 	tp, _ := st.CreateTopic(ctx, store.Topic{Title: "并行屏障"}, nil)
@@ -244,56 +236,6 @@ func TestLayer1ParallelBarrier(t *testing.T) {
 	// Expect claude first, then codex & gemini in parallel, then claude notified last!
 	if len(order) != 4 || order[0] != "claude" || order[3] != "claude" {
 		t.Fatalf("unexpected barrier order: %v", order)
-	}
-}
-
-func TestLayer2DecisionAPIFailClosedAndWake(t *testing.T) {
-	var confidence float64 = 0.5
-	dec := &stubDecider{
-		fn: func(ctx context.Context, cfg store.DecisionAPIConfig, in DecisionInput) (DecisionOutput, error) {
-			return DecisionOutput{
-				Action:     "wake",
-				Targets:    []string{"gemini"},
-				Mode:       ModeExecute,
-				Confidence: confidence,
-				Reason:     "暗色模式样式问题",
-			}, nil
-		},
-	}
-
-	eng, st := setupTestEngine(t, func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
-		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "已调整暗色对比度"})
-	}, dec)
-
-	ctx := context.Background()
-	_, _ = st.SaveDecisionConfig(ctx, store.DecisionAPIConfig{
-		Enabled:             true,
-		BaseURL:             "http://mock",
-		ConfidenceThreshold: 0.75,
-	})
-	tp, _ := st.CreateTopic(ctx, store.Topic{Title: "样式调整"}, nil)
-
-	// Case 1: confidence 0.50 < 0.75 -> Fail-Closed, zero agent woken.
-	_, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "感觉有点怪"})
-	if err != nil {
-		t.Fatalf("post low conf: %v", err)
-	}
-	eng.Wait()
-	msgs, _ := st.ListMessages(ctx, tp.ID, 0)
-	if len(msgs) != 1 {
-		t.Fatalf("expected Fail-Closed (only user msg), got %d messages", len(msgs))
-	}
-
-	// Case 2: confidence 0.92 >= 0.75 -> wakes gemini with transparent routingNote.
-	confidence = 0.92
-	_, err = eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "暗色模式文字太暗了"})
-	if err != nil {
-		t.Fatalf("post high conf: %v", err)
-	}
-	eng.Wait()
-	msgs, _ = st.ListMessages(ctx, tp.ID, 0)
-	if len(msgs) != 3 || msgs[2].AgentID != "gemini" || !strings.Contains(msgs[2].RoutingNote, "Decision API") {
-		t.Fatalf("expected gemini woken with routingNote, got %+v", msgs)
 	}
 }
 
@@ -314,7 +256,7 @@ func TestAutoHandoffNoSixHopLimit(t *testing.T) {
 			next = "claude"
 		}
 		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "接力\n```clowder-action\n{\"action\":\"handoff\",\"targets\":[\"" + next + "\"]}\n```"})
-	}, nil)
+	})
 
 	ctx := context.Background()
 	tp, _ := st.CreateTopic(ctx, store.Topic{Title: "连续自动接力测试"}, nil)
@@ -395,7 +337,7 @@ func setupSteerTestEngine(t *testing.T, steerHandler func(ctx context.Context, r
 	reg.Register("mock", steerMock)
 	reg.Register("static_mock", staticMock)
 
-	eng := New(st, reg, nil)
+	eng := New(st, reg)
 	eng.SetCLIEnv("http://127.0.0.1:3030", "/usr/local/bin/clowder", "/tmp/test-clowder.db")
 	return eng, st
 }
@@ -665,7 +607,7 @@ func TestSharedWorkspacePromptAndEnv(t *testing.T) {
 	eng, st := setupTestEngine(t, func(_ context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
 		runs <- req
 		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "done"})
-	}, nil)
+	})
 	eng.SetCLIEnv("http://127.0.0.1:3030", "/bin/clowder", data)
 	for _, agent := range []string{"claude", "codex"} {
 		ctx := t.Context()
@@ -770,7 +712,7 @@ func TestConcurrentCompletionOrderingAndWatermarks(t *testing.T) {
 				emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "Codex 第二轮收到"})
 			}
 		}
-	}, nil)
+	})
 
 	ctx := context.Background()
 	tp, err := st.CreateTopic(ctx, store.Topic{Title: "并发收口顺序"}, nil)
@@ -882,7 +824,7 @@ func TestSteerAndHistoryCarryAttachments(t *testing.T) {
 	mock := runtime.NewMockRunner()
 	reg := runtime.NewDefaultRegistry()
 	reg.Register("mock", mock)
-	eng := New(st, reg, nil)
+	eng := New(st, reg)
 
 	tp, err := st.CreateTopic(ctx, store.Topic{Title: "steer-att"}, nil)
 	if err != nil {
@@ -976,7 +918,7 @@ func TestSteerDoesNotSkipConcurrentPeerReply(t *testing.T) {
 	mock := runtime.NewMockRunner()
 	reg := runtime.NewDefaultRegistry()
 	reg.Register("mock", mock)
-	eng := New(st, reg, nil)
+	eng := New(st, reg)
 
 	tp, err := st.CreateTopic(ctx, store.Topic{Title: "steer不吞同伴发言"}, nil)
 	if err != nil {
@@ -1103,7 +1045,7 @@ func TestConcurrentStreamingPresenceHintAndLateDelivery(t *testing.T) {
 				close(codexTurn1Done)
 			}
 		}
-	}, nil)
+	})
 
 	ctx := context.Background()
 	tp, _ := st.CreateTopic(ctx, store.Topic{Title: "并发在场感知"}, nil)
@@ -1160,7 +1102,7 @@ func TestSessionExpiredRebuildsFullHistoryAndOwnReplies(t *testing.T) {
 	mock := runtime.NewMockRunner()
 	reg := runtime.NewDefaultRegistry()
 	reg.Register("mock", mock)
-	eng := New(st, reg, nil)
+	eng := New(st, reg)
 
 	tp, _ := st.CreateTopic(ctx, store.Topic{Title: "过期会话自动重灌"}, nil)
 
@@ -1270,7 +1212,7 @@ func TestAsyncResumeErrorFallbackRetriesWithFullHistory(t *testing.T) {
 			emit(runtime.Event{Kind: runtime.EventSessionInit, SessionID: "claude-new"})
 			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "Claude 重建会话后成功回答"})
 		}
-	}, nil)
+	})
 
 	ctx := context.Background()
 	tp, _ := st.CreateTopic(ctx, store.Topic{Title: "异步resume重建"}, nil)
@@ -1351,7 +1293,7 @@ func TestEnginePreservesInterleavedThinkingAndToolTrace(t *testing.T) {
 		emit(runtime.Event{Kind: runtime.EventToolResult, ToolUseID: "t1", ToolName: "Bash", ToolOutput: "err", ToolStatus: "error", ToolExitCode: &exitTwo})
 		emit(runtime.Event{Kind: runtime.EventThinkingDelta, Text: "第二段思考"})
 		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "最终回答"})
-	}, nil)
+	})
 
 	ctx := context.Background()
 	tp, err := st.CreateTopic(ctx, store.Topic{Title: "时间线测试"}, nil)
@@ -1497,7 +1439,7 @@ func TestPostUserMessageFallbackAfterMultiMention(t *testing.T) {
 		calls = append(calls, req.AgentID)
 		mu.Unlock()
 		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "ok"})
-	}, nil)
+	})
 
 	ctx := context.Background()
 

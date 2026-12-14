@@ -1,7 +1,7 @@
 import type { Agent, RoutingDecision } from "./api";
 
 export interface RoutingPreviewSummary {
-  kind: "explicit" | "steer" | "auto" | "fallback" | "empty";
+  kind: "explicit" | "steer" | "fallback" | "empty";
   targets: Agent[];
   steered: boolean;
   allSelected: boolean;
@@ -233,18 +233,6 @@ export function summarizeRoutingPreview(
       mode,
       shortTag: "",
       tooltip: `将实时插话给正在干活的 ${names} · 点击可改 @ 其他成员`,
-    };
-  }
-
-  if (preview.layer === "layer2_decision_api") {
-    return {
-      kind: "auto",
-      targets: [],
-      steered: false,
-      allSelected: false,
-      mode,
-      shortTag: "",
-      tooltip: `${preview.reason || "发送后由 Decision API 自动判定"} · 点击可手动 @ 指定成员`,
     };
   }
 

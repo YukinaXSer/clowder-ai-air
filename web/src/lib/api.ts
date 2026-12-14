@@ -208,18 +208,6 @@ export interface RoutingDecision {
   explicit: boolean;
   layer: string;
   reason?: string;
-  confidence?: number;
-}
-
-export interface DecisionAPIConfig {
-  enabled: boolean;
-  baseUrl: string;
-  apiKey?: string;
-  hasApiKey: boolean;
-  model: string;
-  confidenceThreshold: number;
-  routeAfterAgent: boolean;
-  defaultLeadAgentId: string;
 }
 
 export interface ModelOption {
@@ -599,14 +587,6 @@ export const api = {
     req<{ canceled: boolean }>(`/api/v1/topics/${encodeURIComponent(topicId)}/cancel`, {
       method: "POST",
       body: JSON.stringify({ agentId: agentId ?? "" }),
-    }),
-
-  // Decision Settings
-  getDecisionConfig: () => req<DecisionAPIConfig>("/api/v1/settings/decision"),
-  saveDecisionConfig: (cfg: Partial<DecisionAPIConfig>) =>
-    req<DecisionAPIConfig>("/api/v1/settings/decision", {
-      method: "PUT",
-      body: JSON.stringify(cfg),
     }),
 
   listIngressSources: () =>

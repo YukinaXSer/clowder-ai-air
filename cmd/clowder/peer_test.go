@@ -38,7 +38,7 @@ func TestPeerCLIListPeekSend(t *testing.T) {
 			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "收到，已处理"})
 		},
 	})
-	eng := engine.New(st, reg, nil)
+	eng := engine.New(st, reg)
 	srv := server.New(st, eng, reg)
 	defer srv.Close()
 

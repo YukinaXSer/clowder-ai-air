@@ -98,19 +98,6 @@ func TestStoreTopicProjectsAndSettings(t *testing.T) {
 	if tpAfter.Status != TopicError {
 		t.Fatalf("expected topic status error after crash recovery, got %s", tpAfter.Status)
 	}
-
-	// Decision API config roundtrip.
-	saved, err := s.SaveDecisionConfig(ctx, DecisionAPIConfig{
-		Enabled:             true,
-		BaseURL:             "https://api.example.com/v1",
-		APIKey:              "sk-secret",
-		Model:               "gpt-4o-mini",
-		ConfidenceThreshold: 0.8,
-		RouteAfterAgent:     true,
-	})
-	if err != nil || !saved.Enabled || !saved.HasAPIKey || saved.ConfidenceThreshold != 0.8 {
-		t.Fatalf("unexpected decision config: %+v, err=%v", saved, err)
-	}
 }
 
 func TestMigrateLegacyAgyToAntigravity(t *testing.T) {

@@ -154,7 +154,7 @@ func TestCrossTopicPeerDMWakesIdleAndMirrorsReplyQuietly(t *testing.T) {
 			return
 		}
 		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "done"})
-	}, nil)
+	})
 	eng.SetCLIEnv("http://127.0.0.1:3030", "/bin/clowder", "")
 
 	ctx := context.Background()
@@ -313,7 +313,7 @@ func TestSameProjectConcurrentHintAndPeerTopicOrdering(t *testing.T) {
 func TestCrossTopicHopFuseStopsPingPong(t *testing.T) {
 	eng, st := setupTestEngine(t, func(_ context.Context, _ runtime.RunRequest, emit func(runtime.Event)) {
 		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "ok"})
-	}, nil)
+	})
 
 	ctx := context.Background()
 	topicA, _ := st.CreateTopic(ctx, store.Topic{Title: "A"}, nil)

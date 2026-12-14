@@ -35,7 +35,7 @@ func TestHTTPTopicSSEAndDecisionEndToEnd(t *testing.T) {
 	}
 
 	reg := runtime.NewDefaultRegistry()
-	eng := engine.New(st, reg, nil)
+	eng := engine.New(st, reg)
 	srv := New(st, eng, reg)
 	defer srv.Close()
 	ts := httptest.NewServer(srv.Handler())
@@ -114,7 +114,7 @@ func TestHTTPPeerDMEndpoint(t *testing.T) {
 	_, _ = st.CreateAgent(ctx, store.Agent{ID: "codex", Name: "codex", DisplayName: "Codex", Adapter: "mock", Available: true})
 
 	reg := runtime.NewDefaultRegistry()
-	eng := engine.New(st, reg, nil)
+	eng := engine.New(st, reg)
 	srv := New(st, eng, reg)
 	defer srv.Close()
 	ts := httptest.NewServer(srv.Handler())
@@ -155,7 +155,7 @@ func TestHTTPPingReadDismissAndGlobalEvents(t *testing.T) {
 	_, _ = st.CreateAgent(ctx, store.Agent{ID: "claude", Name: "claude", DisplayName: "Claude", Adapter: "mock", Available: true})
 
 	reg := runtime.NewDefaultRegistry()
-	eng := engine.New(st, reg, nil)
+	eng := engine.New(st, reg)
 	srv := New(st, eng, reg)
 	defer srv.Close()
 	ts := httptest.NewServer(srv.Handler())
@@ -257,7 +257,7 @@ func TestHTTPFSTreeAndPickEndpoints(t *testing.T) {
 	defer st.Close()
 
 	reg := runtime.NewDefaultRegistry()
-	eng := engine.New(st, reg, nil)
+	eng := engine.New(st, reg)
 	srv := New(st, eng, reg)
 	defer srv.Close()
 	ts := httptest.NewServer(srv.Handler())
@@ -349,7 +349,7 @@ func TestSearchEndpoint(t *testing.T) {
 	defer st.Close()
 
 	reg := runtime.NewDefaultRegistry()
-	eng := engine.New(st, reg, nil)
+	eng := engine.New(st, reg)
 	srv := New(st, eng, reg)
 	defer srv.Close()
 	ts := httptest.NewServer(srv.Handler())
@@ -404,7 +404,7 @@ func TestUpdateAgentReasoningEffort(t *testing.T) {
 	}
 
 	reg := runtime.NewDefaultRegistry()
-	eng := engine.New(st, reg, nil)
+	eng := engine.New(st, reg)
 	srv := New(st, eng, reg)
 	defer srv.Close()
 	ts := httptest.NewServer(srv.Handler())
@@ -466,7 +466,7 @@ func TestTopicArchiveLifecycle(t *testing.T) {
 	}
 
 	reg := runtime.NewDefaultRegistry()
-	eng := engine.New(st, reg, nil)
+	eng := engine.New(st, reg)
 	srv := New(st, eng, reg)
 	defer srv.Close()
 	ts := httptest.NewServer(srv.Handler())

@@ -331,18 +331,6 @@ type AgentSession struct {
 	UpdatedAt    time.Time `json:"updatedAt"`
 }
 
-// DecisionAPIConfig configures the Layer 2 semantic routing provider.
-type DecisionAPIConfig struct {
-	Enabled             bool    `json:"enabled"`
-	BaseURL             string  `json:"baseUrl"`
-	APIKey              string  `json:"apiKey,omitempty"`
-	HasAPIKey           bool    `json:"hasApiKey"`
-	Model               string  `json:"model"`
-	ConfidenceThreshold float64 `json:"confidenceThreshold"`
-	RouteAfterAgent     bool    `json:"routeAfterAgent"`
-	DefaultLeadAgentID  string  `json:"defaultLeadAgentId"`
-}
-
 func marshalJSON(v any, fallback string) string {
 	if v == nil {
 		return fallback
