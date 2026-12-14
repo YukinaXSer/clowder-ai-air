@@ -170,6 +170,9 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) 
 		if loadErr != nil {
 			conn.Close()
 			conn.WaitReader()
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			return nil, fmt.Errorf("%w: %v", ErrSessionExpired, loadErr)
 		}
 		_ = json.Unmarshal(raw, &meta)

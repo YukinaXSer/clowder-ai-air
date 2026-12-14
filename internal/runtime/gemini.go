@@ -57,6 +57,7 @@ func parseGeminiLine(line []byte, emit func(Event)) {
 		Error *struct {
 			Message string `json:"message"`
 		} `json:"error"`
+		Message string `json:"message"`
 	}
 	if err := json.Unmarshal(line, &env); err != nil {
 		return
@@ -94,10 +95,21 @@ func parseGeminiLine(line []byte, emit func(Event)) {
 				DurationMS:      env.Stats.DurationMS,
 			})
 		}
+		if st := strings.ToLower(strings.TrimSpace(env.Status)); st == "error" || st == "failed" {
+			msg := "gemini execution failed"
+			if env.Error != nil && strings.TrimSpace(env.Error.Message) != "" {
+				msg = strings.TrimSpace(env.Error.Message)
+			} else if strings.TrimSpace(env.Message) != "" {
+				msg = strings.TrimSpace(env.Message)
+			}
+			emit(Event{Kind: EventError, Err: msg})
+		}
 	case "error":
 		msg := "gemini execution failed"
-		if env.Error != nil && env.Error.Message != "" {
-			msg = env.Error.Message
+		if env.Error != nil && strings.TrimSpace(env.Error.Message) != "" {
+			msg = strings.TrimSpace(env.Error.Message)
+		} else if strings.TrimSpace(env.Message) != "" {
+			msg = strings.TrimSpace(env.Message)
 		}
 		emit(Event{Kind: EventError, Err: msg})
 	}

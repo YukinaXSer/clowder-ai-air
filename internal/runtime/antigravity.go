@@ -445,6 +445,33 @@ func (p *agyStreamParser) HandleLine(line []byte, emit func(Event)) bool {
 		// Reset streamedText for any subsequent steered turn on the same process.
 		p.streamedText = false
 		return true
+
+	case "error":
+		var env struct {
+			Message string          `json:"message"`
+			Error   json.RawMessage `json:"error"`
+		}
+		if json.Unmarshal(line, &env) == nil {
+			msg := strings.TrimSpace(env.Message)
+			if msg == "" && len(env.Error) > 0 && string(env.Error) != "null" {
+				var s string
+				if json.Unmarshal(env.Error, &s) == nil {
+					msg = strings.TrimSpace(s)
+				} else {
+					var obj struct {
+						Message string `json:"message"`
+					}
+					if json.Unmarshal(env.Error, &obj) == nil {
+						msg = strings.TrimSpace(obj.Message)
+					}
+				}
+			}
+			if msg == "" {
+				msg = "Antigravity 执行失败"
+			}
+			emit(Event{Kind: EventError, Err: msg})
+		}
+		return false
 	}
 
 	return false
