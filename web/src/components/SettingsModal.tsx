@@ -1,4 +1,6 @@
 import {
+  Bell,
+  BellOff,
   Camera,
   Check,
   ChevronDown,
@@ -13,6 +15,7 @@ import {
   Sun,
   Trash2,
   Users,
+  Volume2,
   Webhook,
   X,
 } from "lucide-react";
@@ -23,6 +26,15 @@ import {
   type DetectedHarness,
   type Project,
 } from "../lib/api";
+import {
+  getDesktopPermissionState,
+  playAlertSound,
+  requestDesktopPermission,
+  type DesktopPermissionState,
+  type NotificationKind,
+  type NotificationPrefs,
+  type SoundVolume,
+} from "../lib/notifications";
 import { IngressSettingsTab } from "./IngressSettingsTab";
 import type { HarnessLoginRequest } from "./HarnessLoginModal";
 import {
@@ -46,9 +58,11 @@ interface SettingsModalProps {
   agents: Agent[];
   projects?: Project[];
   themePref: ThemePref;
+  notificationPrefs: NotificationPrefs;
   initialTab?: SettingsTab;
   harnessesRefreshTick?: number;
   onChangeTheme: (pref: ThemePref) => void;
+  onChangeNotificationPrefs: (next: NotificationPrefs) => void;
   onAgentsChanged: () => Promise<void>;
   onRequestHarnessLogin?: (req: HarnessLoginRequest) => void;
   onClose: () => void;
@@ -68,14 +82,20 @@ export function SettingsModal({
   agents,
   projects = [],
   themePref,
+  notificationPrefs,
   initialTab = "general",
   harnessesRefreshTick = 0,
   onChangeTheme,
+  onChangeNotificationPrefs,
   onAgentsChanged,
   onRequestHarnessLogin,
   onClose,
 }: SettingsModalProps) {
   const [tab, setTab] = useState<SettingsTab>(initialTab);
+  const [desktopPerm, setDesktopPerm] = useState<DesktopPermissionState>(() =>
+    getDesktopPermissionState(),
+  );
+  const [testNoticeMsg, setTestNoticeMsg] = useState("");
 
   // Local CLI Harness detection
   const [harnesses, setHarnesses] = useState<DetectedHarness[]>([]);
@@ -107,6 +127,123 @@ export function SettingsModal({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose, openPop]);
+
+  useEffect(() => {
+    const syncPerm = () => setDesktopPerm(getDesktopPermissionState());
+    window.addEventListener("focus", syncPerm);
+    document.addEventListener("visibilitychange", syncPerm);
+    return () => {
+      window.removeEventListener("focus", syncPerm);
+      document.removeEventListener("visibilitychange", syncPerm);
+    };
+  }, []);
+
+  const handleEnableDesktop = async () => {
+    setTestNoticeMsg("");
+    const res = await requestDesktopPermission();
+    setDesktopPerm(res);
+    if (res === "granted") {
+      onChangeNotificationPrefs({ ...notificationPrefs, desktopEnabled: true, muted: false });
+      try {
+        const n = new Notification("Clowder AI 桌面通知已开启", {
+          body: "当成员 @你、运行出错或后台任务完成时，会在这里提醒你。",
+          icon: "/favicon-32x32.png",
+          silent: true,
+        });
+        window.setTimeout(() => n.close(), 4500);
+      } catch {
+        // ignore
+      }
+    } else if (res === "denied") {
+      setTestNoticeMsg("浏览器已拦截通知权限，请点地址栏左侧图标重新允许");
+    }
+  };
+
+  const handleTestDesktop = () => {
+    setTestNoticeMsg("");
+    if (desktopPerm !== "granted" || typeof Notification === "undefined") return;
+    try {
+      const n = new Notification("测试通知 · Clowder AI", {
+        body: "Claude @了你：这是一条桌面通知预览，点击可回到猫咖窗口",
+        icon: "/favicon-32x32.png",
+        silent: true,
+      });
+      n.onclick = () => {
+        window.focus();
+        n.close();
+      };
+      if (notificationPrefs.soundEnabled) {
+        playAlertSound("ping", notificationPrefs.soundVolume);
+      }
+      setTestNoticeMsg("已发送测试通知");
+      window.setTimeout(() => setTestNoticeMsg(""), 2600);
+    } catch {
+      setTestNoticeMsg("发送失败，请检查系统通知中心是否开启了浏览器提醒");
+    }
+  };
+
+  const handleSoundSelect = (val: "off" | SoundVolume) => {
+    if (val === "off") {
+      onChangeNotificationPrefs({ ...notificationPrefs, soundEnabled: false });
+      return;
+    }
+    onChangeNotificationPrefs({
+      ...notificationPrefs,
+      soundEnabled: true,
+      soundVolume: val,
+    });
+    playAlertSound("ping", val);
+  };
+
+  const handleToggleEvent = (kind: NotificationKind, checked: boolean) => {
+    onChangeNotificationPrefs({
+      ...notificationPrefs,
+      events: {
+        ...notificationPrefs.events,
+        [kind]: checked,
+      },
+    });
+  };
+
+  const desktopSubtext = (() => {
+    switch (desktopPerm) {
+      case "granted":
+        return notificationPrefs.desktopEnabled
+          ? "已授权，后台触发提醒时弹出系统通知，点击直达对应话题"
+          : "已获浏览器授权，当前已关闭桌面弹窗";
+      case "default":
+        return "首次开启时请求浏览器权限，未授权前仅播放提示音与标题角标";
+      case "denied":
+        return "已被浏览器拦截，请在地址栏左侧站点设置中重新允许通知";
+      case "insecure":
+        return "当前为非 HTTPS / 非 localhost 访问，浏览器禁用桌面通知（提示音与标题角标仍可用）";
+      default:
+        return "当前浏览器不支持桌面通知 API";
+    }
+  })();
+
+  const eventRows: { kind: NotificationKind; title: string; desc: string }[] = [
+    {
+      kind: "ping",
+      title: "@我 / 等你回复",
+      desc: "成员调用 clowder ping 主动 @ 你，或外部事件进入「待我回复」",
+    },
+    {
+      kind: "error",
+      title: "运行出错 / 需要重登",
+      desc: "成员异常中断、自动重试耗尽或本机 CLI 登录凭证过期",
+    },
+    {
+      kind: "done",
+      title: "后台任务完成",
+      desc: "话题内整轮所有成员回复收工（手动停止不触发）",
+    },
+    {
+      kind: "work",
+      title: "新作品交稿",
+      desc: "成员发布新版本交互原型、图表或文档作品",
+    },
+  ];
 
   const loadHarnesses = async (refresh = false) => {
     setScanning(true);
@@ -836,40 +973,222 @@ export function SettingsModal({
           ) : (
             <div className="settings-body">
               {tab === "general" && (
-                <div className="settings-row">
-                  <div>
-                    <div style={{ fontWeight: 500, color: "var(--ink-strong)" }}>纸面主题</div>
-                    <div style={{ fontSize: 12, color: "var(--ink-3)" }}>
-                      默认采用浅色纸面，也可以随时切换到暗色或跟随系统
+                <>
+                  <div className="settings-row">
+                    <div>
+                      <div style={{ fontWeight: 500, color: "var(--ink-strong)" }}>纸面主题</div>
+                      <div style={{ fontSize: 12, color: "var(--ink-3)" }}>
+                        默认采用浅色纸面，也可以随时切换到暗色或跟随系统
+                      </div>
+                    </div>
+                    <div className="theme-seg">
+                      <button
+                        type="button"
+                        className={`theme-seg-btn${themePref === "light" ? " is-active" : ""}`}
+                        onClick={() => onChangeTheme("light")}
+                      >
+                        <Sun size={13} />
+                        <span>浅色</span>
+                      </button>
+                      <button
+                        type="button"
+                        className={`theme-seg-btn${themePref === "dark" ? " is-active" : ""}`}
+                        onClick={() => onChangeTheme("dark")}
+                      >
+                        <Moon size={13} />
+                        <span>暗色</span>
+                      </button>
+                      <button
+                        type="button"
+                        className={`theme-seg-btn${themePref === "system" ? " is-active" : ""}`}
+                        onClick={() => onChangeTheme("system")}
+                      >
+                        <Monitor size={13} />
+                        <span>系统</span>
+                      </button>
                     </div>
                   </div>
-                  <div className="theme-seg">
-                    <button
-                      type="button"
-                      className={`theme-seg-btn${themePref === "light" ? " is-active" : ""}`}
-                      onClick={() => onChangeTheme("light")}
-                    >
-                      <Sun size={13} />
-                      <span>浅色</span>
-                    </button>
-                    <button
-                      type="button"
-                      className={`theme-seg-btn${themePref === "dark" ? " is-active" : ""}`}
-                      onClick={() => onChangeTheme("dark")}
-                    >
-                      <Moon size={13} />
-                      <span>暗色</span>
-                    </button>
-                    <button
-                      type="button"
-                      className={`theme-seg-btn${themePref === "system" ? " is-active" : ""}`}
-                      onClick={() => onChangeTheme("system")}
-                    >
-                      <Monitor size={13} />
-                      <span>系统</span>
-                    </button>
+
+                  <div className="settings-section-label">通知与提示音（仅当前设备生效）</div>
+
+                  {notificationPrefs.muted && (
+                    <div className="notify-muted-banner">
+                      <BellOff size={14} />
+                      <span>当前处于临时静音，所有桌面通知与提示音已暂停</span>
+                      <button
+                        type="button"
+                        className="btn sm"
+                        onClick={() =>
+                          onChangeNotificationPrefs({ ...notificationPrefs, muted: false })
+                        }
+                      >
+                        恢复提醒
+                      </button>
+                    </div>
+                  )}
+
+                  <div className="settings-row">
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontWeight: 500, color: "var(--ink-strong)" }}>
+                        浏览器桌面通知
+                      </div>
+                      <div style={{ fontSize: 12, color: "var(--ink-3)" }}>{desktopSubtext}</div>
+                      {testNoticeMsg && (
+                        <div style={{ fontSize: 11.5, color: "var(--ink-2)", marginTop: 3 }}>
+                          {testNoticeMsg}
+                        </div>
+                      )}
+                    </div>
+                    <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                      {desktopPerm === "granted" ? (
+                        <>
+                          {notificationPrefs.desktopEnabled && (
+                            <button
+                              type="button"
+                              className="btn sm"
+                              onClick={handleTestDesktop}
+                            >
+                              <Bell size={12} />
+                              <span>测试</span>
+                            </button>
+                          )}
+                          <div className="theme-seg">
+                            <button
+                              type="button"
+                              className={`theme-seg-btn${notificationPrefs.desktopEnabled ? " is-active" : ""}`}
+                              onClick={() =>
+                                onChangeNotificationPrefs({
+                                  ...notificationPrefs,
+                                  desktopEnabled: true,
+                                })
+                              }
+                            >
+                              <span>开启</span>
+                            </button>
+                            <button
+                              type="button"
+                              className={`theme-seg-btn${!notificationPrefs.desktopEnabled ? " is-active" : ""}`}
+                              onClick={() =>
+                                onChangeNotificationPrefs({
+                                  ...notificationPrefs,
+                                  desktopEnabled: false,
+                                })
+                              }
+                            >
+                              <span>关闭</span>
+                            </button>
+                          </div>
+                        </>
+                      ) : desktopPerm === "default" ? (
+                        <button
+                          type="button"
+                          className="btn sm primary"
+                          onClick={() => void handleEnableDesktop()}
+                        >
+                          <Bell size={12} />
+                          <span>授权并开启</span>
+                        </button>
+                      ) : (
+                        <span className="notify-perm-tag">
+                          {desktopPerm === "denied" ? "已拦截" : "不可用"}
+                        </span>
+                      )}
+                    </div>
                   </div>
-                </div>
+
+                  <div className="settings-row">
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontWeight: 500, color: "var(--ink-strong)" }}>提示音</div>
+                      <div style={{ fontSize: 12, color: "var(--ink-3)" }}>
+                        内置轻柔合成音色，自动区分 @你、报错、完工与交稿
+                      </div>
+                    </div>
+                    <div className="theme-seg">
+                      {(
+                        [
+                          { id: "off", label: "关闭" },
+                          { id: "low", label: "轻" },
+                          { id: "medium", label: "中" },
+                          { id: "high", label: "响" },
+                        ] as const
+                      ).map((opt) => {
+                        const active =
+                          opt.id === "off"
+                            ? !notificationPrefs.soundEnabled
+                            : notificationPrefs.soundEnabled &&
+                              notificationPrefs.soundVolume === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            className={`theme-seg-btn${active ? " is-active" : ""}`}
+                            onClick={() => handleSoundSelect(opt.id)}
+                          >
+                            <span>{opt.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="settings-row">
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontWeight: 500, color: "var(--ink-strong)" }}>提醒时机</div>
+                      <div style={{ fontSize: 12, color: "var(--ink-3)" }}>
+                        默认正盯着当前话题时不打扰，切到别的话题或别的窗口时提醒
+                      </div>
+                    </div>
+                    <div className="theme-seg">
+                      <button
+                        type="button"
+                        className={`theme-seg-btn${notificationPrefs.scope === "unfocused" ? " is-active" : ""}`}
+                        onClick={() =>
+                          onChangeNotificationPrefs({ ...notificationPrefs, scope: "unfocused" })
+                        }
+                      >
+                        <span>未聚焦时</span>
+                      </button>
+                      <button
+                        type="button"
+                        className={`theme-seg-btn${notificationPrefs.scope === "always" ? " is-active" : ""}`}
+                        onClick={() =>
+                          onChangeNotificationPrefs({ ...notificationPrefs, scope: "always" })
+                        }
+                      >
+                        <span>始终响铃</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="notify-events-card">
+                    <div className="notify-events-head">提醒场景</div>
+                    {eventRows.map((row) => (
+                      <div key={row.kind} className="notify-event-row">
+                        <label className="notify-event-check">
+                          <input
+                            type="checkbox"
+                            checked={notificationPrefs.events[row.kind]}
+                            onChange={(e) => handleToggleEvent(row.kind, e.target.checked)}
+                          />
+                          <span className="notify-event-copy">
+                            <span className="notify-event-title">{row.title}</span>
+                            <span className="notify-event-desc">{row.desc}</span>
+                          </span>
+                        </label>
+                        <button
+                          type="button"
+                          className="icon-btn notify-preview-btn"
+                          title={`试听「${row.title}」提示音`}
+                          onClick={() =>
+                            playAlertSound(row.kind, notificationPrefs.soundVolume)
+                          }
+                        >
+                          <Volume2 size={14} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </>
               )}
 
               {tab === "events" && <IngressSettingsTab agents={agents} projects={projects} />}

@@ -38,6 +38,19 @@ import {
   persistActiveTopicId,
   readInitialActiveTopicId,
 } from "./lib/scrollMemory";
+import {
+  NOTIFICATION_PREFS_KEY,
+  NotificationDispatcher,
+  detectTopicAlert,
+  detectWorkAlert,
+  installAudioUnlocker,
+  loadNotificationPrefs,
+  normalizeNotificationPrefs,
+  saveNotificationPrefs,
+  updateBrowserAttentionBadge,
+  type FocusContext,
+  type NotificationPrefs,
+} from "./lib/notifications";
 
 const DRAFTS_STORAGE_KEY = "clowder-drafts-v1";
 const NEW_TOPIC_DRAFT_KEY = "__new__";
@@ -110,6 +123,9 @@ function sortTimelineMessages(list: Message[]): Message[] {
 
 export function App() {
   const [themePref, setThemePref] = useState<ThemePref>(readInitialTheme);
+  const [notificationPrefs, setNotificationPrefs] = useState<NotificationPrefs>(loadNotificationPrefs);
+  const notificationPrefsRef = useRef<NotificationPrefs>(notificationPrefs);
+  notificationPrefsRef.current = notificationPrefs;
   const [agents, setAgents] = useState<Agent[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [topics, setTopics] = useState<Topic[]>([]);
@@ -132,8 +148,19 @@ export function App() {
   activeTopicIdRef.current = activeTopicId;
   const creatingNewTopicRef = useRef<boolean>(creatingNewTopic);
   creatingNewTopicRef.current = creatingNewTopic;
+  const worksOpenRef = useRef<boolean>(worksOpen);
+  worksOpenRef.current = worksOpen;
+  const libraryOpenRef = useRef<boolean>(libraryOpen);
+  libraryOpenRef.current = libraryOpen;
+  const usageOpenRef = useRef<boolean>(usageOpen);
+  usageOpenRef.current = usageOpen;
   const topicsRef = useRef<Topic[]>(topics);
   topicsRef.current = topics;
+  const knownTopicsRef = useRef<Map<string, Topic>>(new Map());
+  const initialTopicsSeededRef = useRef(false);
+  const suppressedStopUntilRef = useRef<Map<string, number>>(new Map());
+  const lastPingNoteByTopicRef = useRef<Map<string, string>>(new Map());
+  const dispatcherRef = useRef<NotificationDispatcher | null>(null);
 
   const [topicMessages, setTopicMessages] = useState<{
     topicId: string | null;
@@ -348,9 +375,52 @@ export function App() {
     persistActiveTopicId(activeTopicId);
   }, [activeTopicId]);
 
+  useEffect(() => {
+    saveNotificationPrefs(notificationPrefs);
+  }, [notificationPrefs]);
+
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key !== NOTIFICATION_PREFS_KEY || !e.newValue) return;
+      try {
+        setNotificationPrefs(normalizeNotificationPrefs(JSON.parse(e.newValue)));
+      } catch {
+        // ignore malformed storage sync
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
+
+  useEffect(() => installAudioUnlocker(), []);
+
+  useEffect(() => {
+    let urgentCount = 0;
+    let hasError = false;
+    for (const t of topics) {
+      if (t.archived) continue;
+      if (t.status === "needs_reply" || t.status === "error") {
+        urgentCount++;
+        if (t.status === "error") hasError = true;
+      }
+    }
+    updateBrowserAttentionBadge(urgentCount, hasError);
+  }, [topics]);
+
   const refreshTopics = useCallback(async () => {
     try {
       const list = await api.listTopics();
+      const map = new Map<string, Topic>();
+      for (const t of list) {
+        map.set(t.id, t);
+        if (t.needsReplyNote) {
+          lastPingNoteByTopicRef.current.set(t.id, t.needsReplyNote.trim());
+        } else {
+          lastPingNoteByTopicRef.current.delete(t.id);
+        }
+      }
+      knownTopicsRef.current = map;
+      initialTopicsSeededRef.current = true;
       setTopics(list);
       setActiveTopicId((prev) => {
         if (prev) return prev;
@@ -460,6 +530,58 @@ export function App() {
     void refreshWorks();
   }, [refreshAgents, refreshProjects, refreshTopics, refreshWorks]);
 
+  const getCurrentFocusContext = useCallback((): FocusContext => {
+    const windowFocused =
+      typeof document !== "undefined" &&
+      document.visibilityState === "visible" &&
+      document.hasFocus();
+    const viewingChat =
+      !worksOpenRef.current &&
+      !libraryOpenRef.current &&
+      !usageOpenRef.current &&
+      !creatingNewTopicRef.current;
+    return {
+      windowFocused,
+      viewedTopicId: viewingChat ? activeTopicIdRef.current : null,
+    };
+  }, []);
+
+  useEffect(() => {
+    const dispatcher = new NotificationDispatcher((alert) => {
+      if (alert.kind === "work" && alert.workId) {
+        openWorkView(alert.workId, alert.workVersion ?? null);
+        return;
+      }
+      if (alert.topicId) {
+        openTopicById(alert.topicId);
+        selectCenterTab(alert.topicId, "chat");
+      }
+    });
+    dispatcherRef.current = dispatcher;
+    return () => {
+      dispatcher.destroy();
+      if (dispatcherRef.current === dispatcher) {
+        dispatcherRef.current = null;
+      }
+    };
+  }, [openTopicById, openWorkView, selectCenterTab]);
+
+  useEffect(() => {
+    if (!activeTopicId || worksOpen || libraryOpen || usageOpen || creatingNewTopic) return;
+    dispatcherRef.current?.clearTopicPopup(activeTopicId);
+    const onFocus = () => {
+      if (document.visibilityState === "visible") {
+        dispatcherRef.current?.clearTopicPopup(activeTopicId);
+      }
+    };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onFocus);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onFocus);
+    };
+  }, [activeTopicId, worksOpen, libraryOpen, usageOpen, creatingNewTopic]);
+
   // Keep sidebar status & unread counts fresh across all background topics.
   useEffect(() => {
     return subscribeGlobalEvents({
@@ -468,6 +590,33 @@ export function App() {
         void refreshWorks();
       },
       onTopicUpdated: (updated) => {
+        if (initialTopicsSeededRef.current) {
+          const prev = knownTopicsRef.current.get(updated.id);
+          const stopUntil = suppressedStopUntilRef.current.get(updated.id) ?? 0;
+          const suppressedStop = stopUntil > Date.now();
+          if (!suppressedStop && stopUntil > 0) {
+            suppressedStopUntilRef.current.delete(updated.id);
+          }
+          const alert = detectTopicAlert(prev, updated, {
+            suppressedStop,
+            lastPingNote: lastPingNoteByTopicRef.current.get(updated.id),
+          });
+          const trimmedPingNote = (updated.needsReplyNote ?? "").trim();
+          if (trimmedPingNote) {
+            lastPingNoteByTopicRef.current.set(updated.id, trimmedPingNote);
+          } else {
+            lastPingNoteByTopicRef.current.delete(updated.id);
+          }
+          if (alert) {
+            dispatcherRef.current?.dispatch(
+              alert,
+              notificationPrefsRef.current,
+              getCurrentFocusContext(),
+            );
+          }
+        }
+        knownTopicsRef.current.set(updated.id, updated);
+
         if (updated.archived) {
           setTopics((prev) => prev.filter((t) => t.id !== updated.id));
           setExternalTopic((prev) => (prev?.id === updated.id ? updated : prev));
@@ -484,6 +633,9 @@ export function App() {
         }
       },
       onTopicDeleted: ({ topicId }) => {
+        knownTopicsRef.current.delete(topicId);
+        lastPingNoteByTopicRef.current.delete(topicId);
+        suppressedStopUntilRef.current.delete(topicId);
         deleteTopicScrollSnapshot(topicId);
         setTopics((prev) => {
           const next = prev.filter((t) => t.id !== topicId);
@@ -494,6 +646,15 @@ export function App() {
       },
       onWorkPublished: (work) => {
         upsertWork(work);
+        if (initialTopicsSeededRef.current) {
+          const topicTitle = work.topicId ? knownTopicsRef.current.get(work.topicId)?.title : undefined;
+          const alert = detectWorkAlert(work, topicTitle);
+          dispatcherRef.current?.dispatch(
+            alert,
+            notificationPrefsRef.current,
+            getCurrentFocusContext(),
+          );
+        }
       },
       onWorkUpdated: (work) => {
         upsertWork(work);
@@ -502,7 +663,7 @@ export function App() {
         removeWork(id);
       },
     });
-  }, [refreshTopics, refreshWorks, upsertWork, removeWork, scheduleWorktreeRefresh]);
+  }, [refreshTopics, refreshWorks, upsertWork, removeWork, scheduleWorktreeRefresh, getCurrentFocusContext]);
 
   // Load topic metadata directly when viewing an archived topic (not in active sidebar list).
   useEffect(() => {
@@ -821,6 +982,10 @@ export function App() {
   );
 
   const updateKnownTopic = useCallback((updated: Topic) => {
+    knownTopicsRef.current.set(updated.id, updated);
+    if (!(updated.needsReplyNote ?? "").trim()) {
+      lastPingNoteByTopicRef.current.delete(updated.id);
+    }
     if (updated.archived) {
       setTopics((prev) => prev.filter((t) => t.id !== updated.id));
       setExternalTopic((prev) => (prev?.id === updated.id ? updated : prev));
@@ -926,6 +1091,10 @@ export function App() {
         libraryActive={libraryOpen}
         libraryCount={libraryCount}
         usageActive={usageOpen}
+        notificationsMuted={notificationPrefs.muted}
+        onToggleMute={() =>
+          setNotificationPrefs((prev) => ({ ...prev, muted: !prev.muted }))
+        }
         onSelectTopic={openTopicById}
         onOpenWorks={() => openWorkView(null, null)}
         onOpenLibrary={openLibraryView}
@@ -1027,6 +1196,7 @@ export function App() {
                 await api.resolveDecision(activeTopic.id, msgId, option);
               }}
               onCancel={async () => {
+                suppressedStopUntilRef.current.set(activeTopic.id, Date.now() + 8000);
                 await api.cancelTopic(activeTopic.id);
               }}
               onDismissStatus={async () => {
@@ -1126,8 +1296,10 @@ export function App() {
           agents={agents}
           projects={projects}
           themePref={themePref}
+          notificationPrefs={notificationPrefs}
           harnessesRefreshTick={harnessesRefreshTick}
           onChangeTheme={setThemePref}
+          onChangeNotificationPrefs={setNotificationPrefs}
           onAgentsChanged={refreshAgents}
           onRequestHarnessLogin={(req) => setLoginRequest(req)}
           onClose={() => setSettingsOpen(false)}
