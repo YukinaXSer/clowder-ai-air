@@ -255,21 +255,6 @@
   display: none;
 }
 
-.topic-row-tag {
-  max-width: 66px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 11px;
-  color: var(--ink-3);
-  font-family: var(--font-code);
-  flex-shrink: 0;
-}
-
-.topic-row:hover .topic-row-tag {
-  display: none;
-}
-
 .topic-row-actions {
   display: none;
   align-items: center;

@@ -22,12 +22,6 @@ interface SidebarProps {
   onOpenSearch: (initialQuery?: string) => void;
 }
 
-function projectTag(t: Topic): string {
-  if (t.projects.length > 1) return "跨仓";
-  if (t.projects.length === 1) return t.projects[0].name;
-  return "";
-}
-
 export function Sidebar({
   topics,
   activeTopicId,
@@ -225,7 +219,6 @@ export function Sidebar({
             </div>
             {otherList.map((t) => {
               const st = STATUS_META[t.status] ?? STATUS_META.idle;
-              const tag = projectTag(t);
               const isSelected = !newTopicActive && !worksActive && !libraryActive && !usageActive && t.id === activeTopicId;
               const unread = !isSelected && (t.unreadCount ?? 0) > 0;
               const dotColor =
@@ -244,12 +237,10 @@ export function Sidebar({
                     <span className="dot" style={{ background: dotColor }} />
                     <span className="topic-row-title">{t.title}</span>
                     {t.pinned && <Pin size={11} className="topic-row-pin" aria-label="已置顶" />}
-                    {unread ? (
+                    {unread && (
                       <span className="topic-row-unread" title={`${t.unreadCount} 条未读消息`}>
                         {t.unreadCount > 99 ? "99+" : t.unreadCount}
                       </span>
-                    ) : (
-                      tag && <span className="topic-row-tag">{tag}</span>
                     )}
                     <div className="topic-row-actions" onClick={(e) => e.stopPropagation()}>
                       <button
