@@ -29,7 +29,7 @@ func TestEmitCLILocalAndDedup(t *testing.T) {
 		Available:   true,
 	})
 	reg := runtime.NewDefaultRegistry()
-	eng := engine.New(st, reg, nil)
+	eng := engine.New(st, reg)
 	srv := server.New(st, eng, reg)
 	defer srv.Close()
 

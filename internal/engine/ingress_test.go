@@ -29,7 +29,7 @@ func setupIngressTestEngine(t *testing.T) (*store.Store, *Engine) {
 		t.Fatalf("create mock agent: %v", err)
 	}
 	reg := runtime.NewDefaultRegistry()
-	eng := New(st, reg, nil)
+	eng := New(st, reg)
 	return st, eng
 }
 

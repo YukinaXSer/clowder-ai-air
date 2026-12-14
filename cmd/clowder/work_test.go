@@ -32,7 +32,7 @@ func TestWorkCLIPublishAndList(t *testing.T) {
 	topic, _ := st.CreateTopic(ctx, store.Topic{Title: "CLI 作品测试"}, []string{proj.ID})
 
 	reg := runtime.NewDefaultRegistry()
-	eng := engine.New(st, reg, nil)
+	eng := engine.New(st, reg)
 	srv := server.New(st, eng, reg)
 	defer srv.Close()
 

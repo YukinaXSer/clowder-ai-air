@@ -457,8 +457,13 @@ func parseAntigravityModelsOutput(raw string) (probedModelsResult, bool) {
 	}, true
 }
 
-// probeDevinModels runs `devin models` and parses family headers and model variants.
+// probeDevinModels prefers querying `devin acp` session/new configOptions (which returns
+// Devin's curated active model catalog and current default without thousands of legacy variants),
+// falling back to `devin models` text parsing if ACP probing fails.
 func probeDevinModels(ctx context.Context, binPath string) (probedModelsResult, bool) {
+	if res, ok := probeACPModels(ctx, binPath, []string{"acp"}); ok {
+		return res, true
+	}
 	tctx, cancel := context.WithTimeout(ctx, modelProbeTimeout)
 	defer cancel()
 

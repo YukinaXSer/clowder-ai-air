@@ -244,7 +244,7 @@ func Start(ctx context.Context, opts Options) (*Instance, error) {
 	}
 
 	reg := runtime.NewDefaultRegistry()
-	eng := engine.New(st, reg, engine.NewOpenAICompatDecider())
+	eng := engine.New(st, reg)
 	eng.SetCLIEnv(baseURL, cliBin, absData)
 
 	srv := server.New(st, eng, reg)

@@ -18,9 +18,9 @@ v2 彻底放弃老仓的 Node/TS 多服务、Redis 与 Socket.IO，以纯 Go（`
 - **曾考虑的方案**：平行现实树、跨项目活拓扑地图、塔台多轨雷达、活约束稳态场及两栏按需滑出（B）/紧迫度平铺（C）。因前四者人类理解成本过高、B/C 综合不如 A 直观而选定布局 A。
 - **影响与约束**：话题仅暴露 4 个人话状态（`空闲` / `干活中` / `等你回复` / `出错了`）与独立的已读水位线（普通猫回复只亮未读、看一眼即消；仅主动 `ping` 或保险丝触发 `等你回复`、回复或手动标已知晓才消）；严禁引入中心化「主责包工头 Agent」替代平等多主体协作。
 
-### 003：两层统一触发链（显式动作协议 + `clowder ping` + Decision API）
-彻底将「给人看的话」与「系统控制触发」解耦，废除老仓正则猜行首 `@` 与 60 文件投影栈：Layer 1 优先执行人类显式 `@`/保险丝快捷卡、Agent 末尾协作动作（`handoff` / `parallel` / `done`，未调默认 `done` 安静落回 `空闲` + 人类未读）与主动 `@` 人类命令（`"$CLOWDER_BIN" ping "<原因>"`，将话题显式标为 `等你回复`）；未命中时走 Layer 2 Decision API 根据聊天记录与可用成员列表输出强类型路由与置信度，经 Fail-Closed 闸门拉起 Agent。
-- **曾考虑的方案**：基于 `diff_hash` 代码指纹的自动审校触发器（原路线 2）。因首版偏重且必要性待日用验证，移出首版列为后续备选。
+### 003：统一触发链（显式动作协议 + `clowder ping` + 本地确定性回退）
+彻底将「给人看的话」与「系统控制触发」解耦，废除老仓正则猜行首 `@` 与 60 文件投影栈：优先执行人类显式 `@`/拍板卡、运行中实时插话（`Steer`）、Agent 末尾协作动作（`handoff` / `parallel` / `done`，未调默认 `done` 安静落回 `空闲` + 人类未读）与主动 `@` 人类命令（`"$CLOWDER_BIN" ping "<原因>"`，将话题显式标为 `等你回复`）；人类未显式 `@` 且无成员运行中时，走本地确定性回退（话题统筹 → 上次 `@` → 最近回复 → 话题偏好 → 首个可用成员）。
+- **曾考虑的方案**：基于 `diff_hash` 代码指纹的自动审校触发器（原路线 2）与外置 Decision API 语义路由层。因现阶段日用场景下显式指令与本地确定性回退已足够，暂不引入外部语义路由依赖，留待后续需要时再按独立层接入。
 - **影响与约束**：不再设单轮自动接力硬步数上限（允许连续自主接力直至 `done` 或人类中断）；任意 Agent 异常必须立刻停止并标为 `出错了` / 冒泡到「待我回复」，严禁静默假死或无上限自动重试。
 
 ### 004：CLI 协议全封闭在 `internal/runtime`，支持双向运行中 `Steer`
@@ -28,7 +28,7 @@ v2 彻底放弃老仓的 Node/TS 多服务、Redis 与 Socket.IO，以纯 Go（`
 - **影响与约束**：CLI 参数格式、双向 stream-json 与 JSON-RPC 细节不得泄漏至 `internal/engine`、`internal/server` 或前端。
 
 ### 005：话题级可选「统筹」经上下文注入泛化，不硬编撮合按钮或固定工作流
-允许人类在具体话题随时点选或取消该话题的统筹成员（`lead_agent_id`，界面以成员头像直选与罗盘图标标示，不堆文字标签）；系统自动将该角色与协作软规则注入所有 Agent 的 L0 上下文及 Decision API 输入（同伴平时平等讨论，出综合方案时汇交统筹收口成唯一方案、可对统筹方案提异议，真分歧通过 `clowder ping` 主动 `@` 人类定夺）。
+允许人类在具体话题随时点选或取消该话题的统筹成员（`lead_agent_id`，界面以成员头像直选与罗盘图标标示，不堆文字标签）；系统自动将该角色与协作软规则注入所有 Agent 的 L0 上下文（同伴平时平等讨论，出综合方案时汇交统筹收口成唯一方案、可对统筹方案提异议，真分歧通过 `clowder ping` 主动 `@` 人类定夺）。
 - **曾考虑的方案**：在前端新增「联合方案」「主猫撮合」按钮并硬编码「盲写 → 合稿 → 异议复核」三阶段状态机，或在全局成员设置页固定全局默认统筹。因僵化、缺乏泛化能力且统筹归属应随具体话题决定而否决。
 - **影响与约束**：保持平等多主体对话底色，严禁将统筹写死为唯一消息入口或硬编码多阶段审批流程。
 
@@ -47,12 +47,12 @@ v2 彻底放弃老仓的 Node/TS 多服务、Redis 与 Socket.IO，以纯 Go（`
 - **影响与约束**：人类聊天粘贴的普通截图与代码改动不自动灌入作品库；HTML 作品快照读取一律下发严格 CSP 沙箱响应头，禁止跨路径读取；删除作品同步清理磁盘快照目录。
 
 ### 009：外部事件统一收件口（薄标准契约 + 同表统一流，协议适配外置）
-对外暴露单一标准 JSON 收件口 `POST /api/v1/ingest/{sourceId}`（独立路径前缀便于反代隔离，每源独立 Token 哈希 + 可选 HMAC-SHA256 验签）与本机直连 loopback 免配置 CLI `clowder emit`（`/api/v1/local/events`）；用 `topics.external_key` 归属话题、`event_receipts` 原子占坑同时实现幂等去重与每小时唤醒限流，消息统一写入 `messages`（`sender_type = 'event'`）并复用现有 `Steer` / Layer 1 / Layer 2 编排与 SSE 出站流。
-- **曾考虑的方案**：在猫咖宿主内嵌飞书/企微/GitHub 等多厂商协议插件与规则路由树，或引入独立 `events_inbox` 队列表与后台分诊消费循环。因前者导致宿主被第三方 SDK 拖垮且与 Decision API 职责冲突，后者违反 ADR 001/002 而否决。
+对外暴露单一标准 JSON 收件口 `POST /api/v1/ingest/{sourceId}`（独立路径前缀便于反代隔离，每源独立 Token 哈希 + 可选 HMAC-SHA256 验签）与本机直连 loopback 免配置 CLI `clowder emit`（`/api/v1/local/events`）；用 `topics.external_key` 归属话题、`event_receipts` 原子占坑同时实现幂等去重与每小时唤醒限流，消息统一写入 `messages`（`sender_type = 'event'`）并复用现有 `Steer` / 显式触发编排与 SSE 出站流。
+- **曾考虑的方案**：在猫咖宿主内嵌飞书/企微/GitHub 等多厂商协议插件与规则路由树，或引入独立 `events_inbox` 队列表与后台分诊消费循环。因前者导致宿主被第三方 SDK 与复杂路由规则拖垮，后者违反 ADR 001/002 而否决。
 - **影响与约束**：不内置第三方 IM SDK 或内建定时调度器；外部事件绝不推进人类已读水位线 `last_read_seq`，且进入 Agent 提示词必须经统一 `<external_event>` 不可信输入边界包裹。
 
-### 010：猫咖原生指令库（`internal/library` + `clowder library`），文件真源 + 安全标记块/所有权写回
-在数据目录旁建立独立 `<dataDir>/library/`（`library.json` + `instructions.md` + `instruction-sets/*.md` + `skills/` + `backups/`），统一管理本机所有已检测 Agent（Claude Code / Codex / Antigravity / Gemini / Devin / DeepSeek Harness / Pi / Grok / ZCode / CodeBuddy / WorkBuddy / Cursor / OpenCode）的多套指令集、Skills、MCP 服务器与项目级覆盖；界面在左栏「作品」下方提供独立「指令库」整岛工作台，同时通过 `clowder library` CLI 与 `/api/v1/library/*` REST API 暴露全部能力（含 `import-magpie --takeover` 无损接管）。
+### 010：猫咖原生资源库（`internal/library` + `clowder library`），文件真源 + 安全标记块/所有权写回
+在数据目录旁建立独立 `<dataDir>/library/`（`library.json` + `instructions.md` + `instruction-sets/*.md` + `skills/` + `backups/`），统一管理本机所有已检测 Agent（Claude Code / Codex / Antigravity / Gemini / Devin / DeepSeek Harness / Pi / Grok / ZCode / CodeBuddy / WorkBuddy / Cursor / OpenCode）的多套指令集、Skills、MCP 服务器与项目级覆盖；界面在左栏「作品」下方提供独立「资源库」整岛工作台，同时通过 `clowder library` CLI 与 `/api/v1/library/*` REST API 暴露全部能力（含 `import-magpie --takeover` 无损接管）。
 - **曾考虑的方案**：直接移植 Magpie 7.3 万行的完整 `internal/library`（含社区市场、MCP/Skill 代理路由器、WSL 休眠追踪、RTK/billion-context/context-mode 与 30+ 冷门端），或在猫咖仅做前端壳子直调本机 `magpie`。前者将使 v2 体积翻倍并引入重度外部耦合，后者无法脱离 Magpie 独立运行，故选择按猫咖纯 Go 零新依赖方式精简复刻核心三件套 + 项目级安全写回。
 - **影响与约束**：指令一律以 `<!-- clowder:begin ... -->` / `<!-- clowder:end -->` 标记块增量写回（接管时原地替换旧 `magpie` 块），绝不覆盖用户手写正文；MCP（JSON / 保留式 TOML / DSH YAML Patch）与 Skills 严格依据 `applied` 所有权记录仅增删改猫咖自有条目，修改前自动备份；项目级新建产物全部写入 `.git/info/exclude`（兼容 worktree `commondir`），严禁修改项目 `.gitignore`。
 
@@ -62,6 +62,6 @@ v2 彻底放弃老仓的 Node/TS 多服务、Redis 与 Socket.IO，以纯 Go（`
 - **影响与约束**：WebSocket 与 MCP 端点严格限定本机 loopback，绝不接受未知 `Origin` 连接；Agent 仅允许关闭自己创建的标签页，引用用户标签页时一律克隆同 URL 到独立分组内操作。
 
 ### 012：猫咖内置免 Key 联网搜索 MCP（`internal/websearch` + `clowder mcp web-search`）
-为让所有本机 Agent 无需配置第三方搜索 API Key 即可开箱联网检索与读正文，服务端内置 `web_search` + `web_fetch` 两个 MCP 工具（`/api/v1/web-search/mcp` + `clowder mcp web-search` stdio 桥 + `clowder search` CLI），并与 `Clowder Browser` 统一收编进「指令库 → MCP → 猫咖内置 MCP」模块支持一键添加、试搜与卸载。搜索按优先级自动调度：优先复用本机 `~/.codex/auth.json` 直调 ChatGPT 后台搜索接口（零模型 token 消耗、不扣 5 小时模型额度），失败或未登录时自动降级到可选自定义源（SearXNG / Tavily / Brave / Exa / Jina）及免 Key 兜底引擎（Context.dev / You.com）。
+为让所有本机 Agent 无需配置第三方搜索 API Key 即可开箱联网检索与读正文，服务端内置 `web_search` + `web_fetch` 两个 MCP 工具（`/api/v1/web-search/mcp` + `clowder mcp web-search` stdio 桥 + `clowder search` CLI），并与 `Clowder Browser` 统一收编进「资源库 → MCP → 猫咖内置 MCP」模块支持一键添加、试搜与卸载。搜索按优先级自动调度：优先复用本机 `~/.codex/auth.json` 直调 ChatGPT 后台搜索接口（零模型 token 消耗、不扣 5 小时模型额度），失败或未登录时自动降级到可选自定义源（SearXNG / Tavily / Brave / Exa / Jina）及免 Key 兜底引擎（Context.dev / You.com）。
 - **曾考虑的方案**：要求用户先购买配置 Tavily/Brave Key，或通过调用小模型回合间接完成搜索。因前者有上手门槛、后者耗时高且消耗模型额度而否决。
 - **影响与约束**：`web_fetch` 强制校验公开 IP（`DialContext` + 重定向每跳拦截私网/回环/链路本地地址防 SSRF）；MCP 端点限定本机 loopback 访问。

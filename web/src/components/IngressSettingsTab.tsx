@@ -301,7 +301,7 @@ export function IngressSettingsTab({ agents, projects }: IngressSettingsTabProps
 
           {availableAgents.length > 0 && (
             <div className="field">
-              <label>默认唤醒成员（不选则由请求或 Decision API 决定）</label>
+              <label>默认唤醒成员（不选则按事件指定或正文 @ 决定，未指定仅留痕）</label>
               <div className="ingress-target-pills">
                 {availableAgents.map((a) => {
                   const active = newTargets.includes(a.id);

@@ -15,6 +15,38 @@ import (
 
 const maxClaudeInlineImageBytes = 4 * 1024 * 1024 // 4 MB raw file cap for base64 image blocks
 
+// ClaudeRateLimitInfo carries passive quota telemetry emitted by Claude Code's
+// `rate_limit_event` stream frames (derived from Anthropic's unified rate-limit headers).
+type ClaudeRateLimitInfo struct {
+	RateLimitType  string
+	Utilization    float64 // 0..1 fraction (or 0..100 if > 1)
+	ResetsAt       int64   // Unix seconds
+	Status         string  // allowed | allowed_warning | rejected
+	IsUsingOverage *bool
+}
+
+var (
+	claudeRateLimitMu       sync.RWMutex
+	claudeRateLimitObserver func(ClaudeRateLimitInfo)
+)
+
+// SetClaudeRateLimitObserver registers a passive listener notified whenever Claude Code
+// emits a `rate_limit_event` during a normal turn.
+func SetClaudeRateLimitObserver(fn func(ClaudeRateLimitInfo)) {
+	claudeRateLimitMu.Lock()
+	claudeRateLimitObserver = fn
+	claudeRateLimitMu.Unlock()
+}
+
+func notifyClaudeRateLimit(info ClaudeRateLimitInfo) {
+	claudeRateLimitMu.RLock()
+	fn := claudeRateLimitObserver
+	claudeRateLimitMu.RUnlock()
+	if fn != nil {
+		fn(info)
+	}
+}
+
 // ClaudeRunner invokes `claude -p --input-format stream-json --output-format stream-json`
 // with a bidirectional stdin pipe so mid-turn Steer() messages are injected live.
 type ClaudeRunner struct {
@@ -373,6 +405,16 @@ func (p *claudeStreamParser) HandleLine(line []byte, emit func(Event)) bool {
 			} `json:"content"`
 		} `json:"message"`
 		ToolUseResult json.RawMessage `json:"tool_use_result"`
+		RateLimitInfo *struct {
+			RateLimitType      string  `json:"rateLimitType"`
+			RateLimitTypeSnake string  `json:"rate_limit_type"`
+			Utilization        float64 `json:"utilization"`
+			ResetsAt           int64   `json:"resetsAt"`
+			ResetsAtSnake      int64   `json:"resets_at"`
+			Status             string  `json:"status"`
+			IsUsingOverage     *bool   `json:"isUsingOverage"`
+			IsUsingOverageSnk  *bool   `json:"is_using_overage"`
+		} `json:"rate_limit_info"`
 	}
 
 	if err := json.Unmarshal(line, &env); err != nil {
@@ -380,6 +422,31 @@ func (p *claudeStreamParser) HandleLine(line []byte, emit func(Event)) bool {
 	}
 
 	switch env.Type {
+	case "rate_limit_event":
+		if env.RateLimitInfo != nil {
+			rl := env.RateLimitInfo
+			kind := strings.TrimSpace(rl.RateLimitType)
+			if kind == "" {
+				kind = strings.TrimSpace(rl.RateLimitTypeSnake)
+			}
+			resetsAt := rl.ResetsAt
+			if resetsAt == 0 {
+				resetsAt = rl.ResetsAtSnake
+			}
+			overage := rl.IsUsingOverage
+			if overage == nil {
+				overage = rl.IsUsingOverageSnk
+			}
+			if kind != "" || overage != nil {
+				notifyClaudeRateLimit(ClaudeRateLimitInfo{
+					RateLimitType:  kind,
+					Utilization:    rl.Utilization,
+					ResetsAt:       resetsAt,
+					Status:         strings.TrimSpace(rl.Status),
+					IsUsingOverage: overage,
+				})
+			}
+		}
 	case "system":
 		model := normalizeStreamModel(env.Model)
 		if model != "" {

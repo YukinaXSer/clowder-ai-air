@@ -64,7 +64,7 @@ func TestTopicVisualsAndFilePreviewEndpoints(t *testing.T) {
 	defer st.Close()
 
 	reg := runtime.NewDefaultRegistry()
-	eng := engine.New(st, reg, nil)
+	eng := engine.New(st, reg)
 	eng.SetCLIEnv("http://127.0.0.1:3030", "/usr/local/bin/clowder", dbPath)
 	srv := New(st, eng, reg)
 	defer srv.Close()

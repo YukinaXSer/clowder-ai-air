@@ -25,7 +25,7 @@ func setupTopicServerWithRepo(t *testing.T, repoDir string) (*httptest.Server, s
 		t.Fatalf("open store: %v", err)
 	}
 	reg := runtime.NewDefaultRegistry()
-	eng := engine.New(st, reg, nil)
+	eng := engine.New(st, reg)
 	srv := New(st, eng, reg)
 	ts := httptest.NewServer(srv.Handler())
 
