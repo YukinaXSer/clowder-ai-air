@@ -326,9 +326,8 @@ func (e *Engine) IngestEvent(ctx context.Context, in EventInput) (EventResult, e
 		finalizeReceipt("recorded", false)
 		return EventResult{}, err
 	}
-	cfg, _ := e.store.GetDecisionConfig(ctx)
 
-	targetIDs, routingMode, routingNote, reason := e.resolveEventTargets(ctx, tp, agents, history, eventMsg, cfg, in)
+	targetIDs, routingMode, routingNote, reason := e.resolveEventTargets(tp, agents, history, eventMsg, in)
 	if len(targetIDs) == 0 {
 		if reason != "" {
 			eventMsg.RoutingNote = reason
@@ -508,12 +507,10 @@ func (e *Engine) resolveEventProjectIDs(ctx context.Context, in EventInput) ([]s
 }
 
 func (e *Engine) resolveEventTargets(
-	ctx context.Context,
 	tp store.Topic,
 	agents []store.Agent,
 	history []store.Message,
 	eventMsg store.Message,
-	cfg store.DecisionAPIConfig,
 	in EventInput,
 ) (targets []string, mode RoutingMode, routingNote string, reason string) {
 	mode = ModeIdeate
@@ -531,27 +528,7 @@ func (e *Engine) resolveEventTargets(
 		return dec.TargetAgentIDs, dec.Mode, "", "按正文显式 @ 唤醒"
 	}
 
-	// If Decision API is enabled, let Layer 2 decide fail-closed.
-	if cfg.Enabled {
-		decOut, decErr := e.decider.Decide(ctx, cfg, DecisionInput{
-			Topic:       tp,
-			Agents:      agents,
-			History:     history,
-			Trigger:     eventMsg,
-			TriggerKind: "external_event",
-		})
-		if decErr != nil {
-			return nil, ModeIdeate, "", "Decision API 暂不可用，事件仅留痕未唤醒"
-		}
-		if decOut.Action == "wake" && len(decOut.Targets) > 0 && decOut.Confidence >= cfg.ConfidenceThreshold {
-			note := fmt.Sprintf("Decision API 自动拉起（%.2f）：%s", decOut.Confidence, decOut.Reason)
-			return decOut.Targets, decOut.Mode, note, decOut.Reason
-		}
-		return nil, ModeIdeate, "", "Decision API 未拉起，事件仅留痕"
-	}
-
-	// Local CLI events or topics with an active/lead agent can fall back gracefully;
-	// untrusted remote events without explicit targets or Decision API fail closed to record-only.
+	// Local CLI events can fall back gracefully; untrusted remote events without explicit targets fail closed to record-only.
 	if active := e.ActiveAgents(tp.ID); len(active) > 0 && in.Local {
 		return active, ModeIdeate, "", "注入当前干活中的成员"
 	}

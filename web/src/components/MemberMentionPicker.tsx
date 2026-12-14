@@ -1,4 +1,4 @@
-import { AtSign, Check, Sparkles, Users } from "lucide-react";
+import { AtSign, Check, Users } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Agent, RoutingDecision } from "../lib/api";
 import { summarizeRoutingPreview } from "../lib/routingPreview";
@@ -201,7 +201,7 @@ export function MemberMentionPicker({
     open ? "is-open" : "",
     isExplicit ? "is-active" : "",
     !isExplicit && summary.kind === "steer" ? "is-steer" : "",
-    !isExplicit && (summary.kind === "fallback" || summary.kind === "auto") ? "is-preview" : "",
+    !isExplicit && summary.kind === "fallback" ? "is-preview" : "",
   ]
     .filter(Boolean)
     .join(" ");
@@ -263,11 +263,6 @@ export function MemberMentionPicker({
             <span className="mention-picker-name">
               {targetNameLabel(summary.targets, false)}
             </span>
-          </>
-        ) : summary.kind === "auto" ? (
-          <>
-            <Sparkles size={13} className="mention-picker-ico" />
-            <span className="mention-picker-name">自动分配</span>
           </>
         ) : summary.kind === "fallback" ? (
           <>

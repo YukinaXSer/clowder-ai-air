@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -1322,7 +1321,7 @@ func (s *Store) MarkMessagesSeen(ctx context.Context, topicID, agentID string, m
 	return tx.Commit()
 }
 
-// --- Settings / Decision API Config ---
+// --- Settings ---
 
 func (s *Store) GetSetting(ctx context.Context, key string) (string, error) {
 	var val string
@@ -1341,70 +1340,6 @@ func (s *Store) SetSetting(ctx context.Context, key, value string) error {
 		key, value, now,
 	)
 	return err
-}
-
-func (s *Store) GetDecisionConfig(ctx context.Context) (DecisionAPIConfig, error) {
-	cfg := DecisionAPIConfig{
-		Enabled:             false,
-		BaseURL:             os.Getenv("CLOWDER_DECISION_API_URL"),
-		APIKey:              os.Getenv("CLOWDER_DECISION_API_KEY"),
-		Model:               os.Getenv("CLOWDER_DECISION_MODEL"),
-		ConfidenceThreshold: 0.75,
-		RouteAfterAgent:     false,
-	}
-	if cfg.Model == "" {
-		cfg.Model = "gpt-4o-mini"
-	}
-
-	if v, _ := s.GetSetting(ctx, "decision_enabled"); v != "" {
-		cfg.Enabled = v == "true"
-	}
-	if v, _ := s.GetSetting(ctx, "decision_base_url"); v != "" {
-		cfg.BaseURL = v
-	}
-	if v, _ := s.GetSetting(ctx, "decision_api_key"); v != "" {
-		cfg.APIKey = v
-	}
-	if v, _ := s.GetSetting(ctx, "decision_model"); v != "" {
-		cfg.Model = v
-	}
-	if v, _ := s.GetSetting(ctx, "decision_threshold"); v != "" {
-		if f, err := strconv.ParseFloat(v, 64); err == nil && f > 0 && f <= 1 {
-			cfg.ConfidenceThreshold = f
-		}
-	}
-	if v, _ := s.GetSetting(ctx, "decision_route_after_agent"); v != "" {
-		cfg.RouteAfterAgent = v == "true"
-	}
-	if v, _ := s.GetSetting(ctx, "default_lead_agent_id"); v != "" {
-		cfg.DefaultLeadAgentID = v
-	}
-	cfg.HasAPIKey = strings.TrimSpace(cfg.APIKey) != ""
-	return cfg, nil
-}
-
-func (s *Store) SaveDecisionConfig(ctx context.Context, cfg DecisionAPIConfig) (DecisionAPIConfig, error) {
-	if cfg.ConfidenceThreshold <= 0 || cfg.ConfidenceThreshold > 1 {
-		cfg.ConfidenceThreshold = 0.75
-	}
-	pairs := map[string]string{
-		"decision_enabled":           strconv.FormatBool(cfg.Enabled),
-		"decision_base_url":          strings.TrimSpace(cfg.BaseURL),
-		"decision_model":             strings.TrimSpace(cfg.Model),
-		"decision_threshold":         strconv.FormatFloat(cfg.ConfidenceThreshold, 'f', 2, 64),
-		"decision_route_after_agent": strconv.FormatBool(cfg.RouteAfterAgent),
-		"default_lead_agent_id":      strings.TrimSpace(cfg.DefaultLeadAgentID),
-	}
-	// Only overwrite API key if caller provided a non-empty value (preserves stored key when editing other fields).
-	if strings.TrimSpace(cfg.APIKey) != "" {
-		pairs["decision_api_key"] = strings.TrimSpace(cfg.APIKey)
-	}
-	for k, v := range pairs {
-		if err := s.SetSetting(ctx, k, v); err != nil {
-			return DecisionAPIConfig{}, err
-		}
-	}
-	return s.GetDecisionConfig(ctx)
 }
 
 // --- Scanners ---

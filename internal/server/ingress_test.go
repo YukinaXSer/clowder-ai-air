@@ -35,7 +35,7 @@ func setupIngressTestServer(t *testing.T) (*Server, *engine.Engine) {
 		t.Fatalf("create agent: %v", err)
 	}
 	reg := runtime.NewDefaultRegistry()
-	eng := engine.New(st, reg, nil)
+	eng := engine.New(st, reg)
 	srv := New(st, eng, reg)
 	t.Cleanup(func() { _ = srv.Close() })
 	return srv, eng

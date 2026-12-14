@@ -2,11 +2,8 @@ package engine
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -188,7 +185,7 @@ func TestTransientErrorBeforeOutputAutoRetries(t *testing.T) {
 		}
 		emit(runtime.Event{Kind: runtime.EventSessionInit, SessionID: "fresh-ok-sess"})
 		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "重试后成功返回结论"})
-	}, nil)
+	})
 	eng.SetTransientRetryDelays([]time.Duration{5 * time.Millisecond, 5 * time.Millisecond})
 
 	ctx := context.Background()
@@ -262,7 +259,7 @@ func TestTransientErrorMidTurnContinuesOnSameSessionAndAccumulatesUsage(t *testi
 		emit(runtime.Event{Kind: runtime.EventToolResult, ToolUseID: "agy-step-1", ToolName: "edit_file", ToolOutput: "updated", ToolStatus: "ok"})
 		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "后半段修改已落盘"})
 		emit(runtime.Event{Kind: runtime.EventUsage, Model: "gemini-4-neon", InputTokens: 500, OutputTokens: 150, CostUSD: 0.005})
-	}, nil)
+	})
 	eng.SetTransientRetryDelays([]time.Duration{5 * time.Millisecond, 5 * time.Millisecond})
 
 	ctx := context.Background()
@@ -317,7 +314,7 @@ func TestTransientErrorMidTurnWithoutSessionIDDoesNotDuplicate(t *testing.T) {
 		emit(runtime.Event{Kind: runtime.EventToolUse, ToolUseID: "t1", ToolName: "shell", ToolInput: "rm -rf build"})
 		emit(runtime.Event{Kind: runtime.EventToolResult, ToolUseID: "t1", ToolName: "shell", ToolOutput: "ok", ToolStatus: "ok"})
 		emit(runtime.Event{Kind: runtime.EventError, Err: "NOT_FOUND (code 404): Requested entity was not found."})
-	}, nil)
+	})
 	eng.SetTransientRetryDelays([]time.Duration{5 * time.Millisecond, 5 * time.Millisecond})
 
 	ctx := context.Background()
@@ -345,7 +342,7 @@ func TestTransientErrorBoundedExhaustionSurfacesErrorAndPreservesSession(t *test
 			emit(runtime.Event{Kind: runtime.EventToolResult, ToolUseID: "step-1", ToolName: "read_file", ToolOutput: "ok", ToolStatus: "ok"})
 		}
 		emit(runtime.Event{Kind: runtime.EventError, Err: "NOT_FOUND (code 404): Requested entity was not found."})
-	}, nil)
+	})
 	eng.SetTransientRetryDelays([]time.Duration{5 * time.Millisecond, 5 * time.Millisecond})
 
 	ctx := context.Background()
@@ -384,7 +381,7 @@ func TestFatalErrorDoesNotRetry(t *testing.T) {
 	eng, st := setupTestEngine(t, func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
 		calls.Add(1)
 		emit(runtime.Event{Kind: runtime.EventError, Err: "You are not logged into Antigravity."})
-	}, nil)
+	})
 	eng.SetTransientRetryDelays([]time.Duration{5 * time.Millisecond, 5 * time.Millisecond})
 
 	ctx := context.Background()
@@ -424,7 +421,7 @@ func TestAgyConversationIDNotFoundRebuildsFullHistory(t *testing.T) {
 			emit(runtime.Event{Kind: runtime.EventSessionInit, SessionID: "agy-new-id"})
 			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "重建会话后继续回答"})
 		}
-	}, nil)
+	})
 	eng.SetTransientRetryDelays([]time.Duration{5 * time.Millisecond})
 
 	ctx := context.Background()
@@ -464,7 +461,7 @@ func TestCancelDuringTransientBackoffStopsImmediately(t *testing.T) {
 			default:
 			}
 		}()
-	}, nil)
+	})
 	eng.SetTransientRetryDelays([]time.Duration{10 * time.Second})
 
 	ctx := context.Background()
@@ -489,51 +486,6 @@ func TestCancelDuringTransientBackoffStopsImmediately(t *testing.T) {
 	}
 }
 
-func TestDeciderRetriesOnceOnTransientHTTP503(t *testing.T) {
-	var hits atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if hits.Add(1) == 1 {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			_, _ = w.Write([]byte(`{"error":"service unavailable"}`))
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(DecisionOutput{
-			Action:     "wake",
-			Targets:    []string{"claude"},
-			Mode:       ModeExecute,
-			Confidence: 0.9,
-			Reason:     "need review",
-		})
-	}))
-	defer srv.Close()
-
-	dec := &OpenAICompatDecider{
-		Client:     srv.Client(),
-		RetryDelay: 5 * time.Millisecond,
-	}
-	out, err := dec.Decide(context.Background(), store.DecisionAPIConfig{
-		Enabled: true,
-		BaseURL: srv.URL,
-		Model:   "test-model",
-	}, DecisionInput{
-		Topic:  store.Topic{Title: "t"},
-		Agents: []store.Agent{{ID: "claude", DisplayName: "Claude", Available: true}},
-		Trigger: store.Message{
-			Content: "帮我看看代码",
-		},
-	})
-	if err != nil {
-		t.Fatalf("expected transient 503 retry to succeed, got err: %v", err)
-	}
-	if hits.Load() != 2 {
-		t.Fatalf("expected 2 HTTP attempts, got %d", hits.Load())
-	}
-	if out.Action != "wake" || len(out.Targets) != 1 || out.Targets[0] != "claude" {
-		t.Fatalf("unexpected decision output: %+v", out)
-	}
-}
-
 func TestSyncRunErrTransientRetriesOnce(t *testing.T) {
 	st, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
@@ -555,7 +507,7 @@ func TestSyncRunErrTransientRetriesOnce(t *testing.T) {
 
 	reg := runtime.NewDefaultRegistry()
 	reg.Register("mock", mock)
-	eng := New(st, reg, nil)
+	eng := New(st, reg)
 	eng.SetTransientRetryDelays([]time.Duration{5 * time.Millisecond})
 
 	ctx := context.Background()
@@ -595,7 +547,7 @@ func TestAuthErrorPublishesEventAndRetryAgent(t *testing.T) {
 
 	reg := runtime.NewDefaultRegistry()
 	reg.Register("mock", mock)
-	eng := New(st, reg, nil)
+	eng := New(st, reg)
 
 	ctx := context.Background()
 	if _, err := st.CreateAgent(ctx, store.Agent{ID: "grok", Name: "Grok", DisplayName: "Grok", Adapter: "mock", Available: true}); err != nil {

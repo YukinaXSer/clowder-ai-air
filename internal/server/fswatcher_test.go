@@ -26,7 +26,7 @@ func TestHTTPFSWatchRealtimeSSEAndCleanup(t *testing.T) {
 	defer st.Close()
 
 	reg := runtime.NewDefaultRegistry()
-	eng := engine.New(st, reg, nil)
+	eng := engine.New(st, reg)
 	srv := New(st, eng, reg)
 	defer srv.Close()
 

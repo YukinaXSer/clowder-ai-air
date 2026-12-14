@@ -235,10 +235,6 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/ingress/sources/{id}/rotate-token", s.handleRotateIngressSourceToken)
 	s.mux.HandleFunc("DELETE /api/v1/ingress/sources/{id}", s.handleDeleteIngressSource)
 
-	// Decision API Settings
-	s.mux.HandleFunc("GET /api/v1/settings/decision", s.handleGetDecisionConfig)
-	s.mux.HandleFunc("PUT /api/v1/settings/decision", s.handleSaveDecisionConfig)
-
 	// Usage & Local Subscription Quotas
 	s.mux.HandleFunc("GET /api/v1/usage/summary", s.handleUsageSummary)
 	s.mux.HandleFunc("GET /api/v1/usage/requests", s.handleUsageRequests)
@@ -590,8 +586,6 @@ func (s *Server) handleCreateTopic(w http.ResponseWriter, r *http.Request) {
 	leadID := ""
 	if body.LeadAgentID != nil {
 		leadID = strings.TrimSpace(*body.LeadAgentID)
-	} else if cfg, err := s.store.GetDecisionConfig(r.Context()); err == nil {
-		leadID = cfg.DefaultLeadAgentID
 	}
 
 	pids := append([]string{}, body.ProjectIDs...)
@@ -1115,33 +1109,6 @@ func (s *Server) streamSSE(w http.ResponseWriter, r *http.Request, subKey, ready
 			flusher.Flush()
 		}
 	}
-}
-
-// --- Decision API Settings ---
-
-func (s *Server) handleGetDecisionConfig(w http.ResponseWriter, r *http.Request) {
-	cfg, err := s.store.GetDecisionConfig(r.Context())
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
-		return
-	}
-	cfg.APIKey = "" // Never echo stored secret back to client.
-	writeJSON(w, http.StatusOK, cfg)
-}
-
-func (s *Server) handleSaveDecisionConfig(w http.ResponseWriter, r *http.Request) {
-	var in store.DecisionAPIConfig
-	if err := decodeJSON(r, &in); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	saved, err := s.store.SaveDecisionConfig(r.Context(), in)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
-		return
-	}
-	saved.APIKey = ""
-	writeJSON(w, http.StatusOK, saved)
 }
 
 // --- Filesystem directory browser ---

@@ -46,7 +46,7 @@ func newAttachmentTestServer(t *testing.T) (*Server, *store.Store, *engine.Engin
 		t.Fatalf("create agent: %v", err)
 	}
 
-	eng := engine.New(st, reg, nil)
+	eng := engine.New(st, reg)
 	eng.SetCLIEnv("http://127.0.0.1:3030", "/usr/local/bin/clowder", dbPath)
 	srv := New(st, eng, reg)
 	t.Cleanup(func() { _ = srv.Close() })

@@ -101,7 +101,7 @@ test("computeDraftRoutingPreview: explicit mentions, aliases, @全体, #execute,
   assert.deepEqual(ignored.targetAgentIds, ["claude"]);
 });
 
-test("summarizeRoutingPreview: covers fallback reasons, steer, auto, and explicit modes", () => {
+test("summarizeRoutingPreview: covers fallback reasons, steer, and explicit modes", () => {
   const leadSummary = summarizeRoutingPreview(
     {
       targetAgentIds: ["claude"],
@@ -159,19 +159,6 @@ test("summarizeRoutingPreview: covers fallback reasons, steer, auto, and explici
   assert.equal(steerSummary.kind, "steer");
   assert.equal(steerSummary.steered, true);
   assert.equal(steerSummary.targets.length, 1);
-
-  const autoSummary = summarizeRoutingPreview(
-    {
-      targetAgentIds: [],
-      mode: "execute",
-      critique: false,
-      explicit: false,
-      layer: "layer2_decision_api",
-      reason: "发送后由 Decision API 自动判定",
-    },
-    AGENTS,
-  );
-  assert.equal(autoSummary.kind, "auto");
 
   const explicitSteer: RoutingDecision = {
     targetAgentIds: ["codex"],
