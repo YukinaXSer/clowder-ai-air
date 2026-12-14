@@ -347,6 +347,56 @@ for line in sys.stdin:
 	}
 }
 
+func TestSanitizeEnvEnsuresLoopbackNoProxy(t *testing.T) {
+	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:7890")
+	t.Setenv("NO_PROXY", "corp.internal")
+	t.Setenv("no_proxy", "")
+
+	env := sanitizeEnv("", nil, nil)
+	var gotNoProxy string
+	for _, kv := range env {
+		if k, v, ok := strings.Cut(kv, "="); ok && k == "NO_PROXY" {
+			gotNoProxy = v
+		}
+	}
+	for _, want := range []string{"corp.internal", "localhost", "127.0.0.1", "::1"} {
+		if !strings.Contains(gotNoProxy, want) {
+			t.Fatalf("expected NO_PROXY to contain %q, got %q", want, gotNoProxy)
+		}
+	}
+}
+
+func TestResolveCLIBinaryPreferredDirs(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("executable bit test requires POSIX")
+	}
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "grok")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GROK_BIN_DIR", dir)
+	got, ok := ResolveCLIBinary("grok")
+	if !ok || got != bin {
+		t.Fatalf("expected GROK_BIN_DIR binary %q, got ok=%v path=%q", bin, ok, got)
+	}
+}
+
+func TestClaudeStreamParserRateLimitObserver(t *testing.T) {
+	var seen []ClaudeRateLimitInfo
+	SetClaudeRateLimitObserver(func(info ClaudeRateLimitInfo) {
+		seen = append(seen, info)
+	})
+	t.Cleanup(func() { SetClaudeRateLimitObserver(nil) })
+
+	p := newClaudeStreamParser()
+	line := []byte(`{"type":"rate_limit_event","rate_limit_info":{"rateLimitType":"five_hour","utilization":0.34,"resetsAt":1790000000,"status":"allowed","isUsingOverage":false}}`)
+	p.HandleLine(line, func(Event) {})
+	if len(seen) != 1 || seen[0].RateLimitType != "five_hour" || seen[0].Utilization != 0.34 || seen[0].ResetsAt != 1790000000 {
+		t.Fatalf("unexpected rate limit observation: %+v", seen)
+	}
+}
+
 func TestMarshalClaudeUserFrameWithImageAttachments(t *testing.T) {
 	tmp := t.TempDir()
 	pngPath := filepath.Join(tmp, "shot.png")

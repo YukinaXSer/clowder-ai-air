@@ -3,7 +3,9 @@ package usage
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,6 +24,7 @@ import (
 	"time"
 	_ "time/tzdata"
 
+	clowderruntime "github.com/liu-zhengdong/clowder-ai/internal/runtime"
 	"github.com/liu-zhengdong/clowder-ai/internal/store"
 )
 
@@ -68,9 +71,12 @@ type QuotaService struct {
 	httpClient *http.Client
 	ttl        time.Duration
 
-	mu       sync.Mutex
-	cached   map[string]QuotaCard
-	cachedAt map[string]time.Time
+	mu              sync.Mutex
+	cached          map[string]QuotaCard
+	cachedAt        map[string]time.Time
+	claudePassive   []QuotaWindow
+	claudePassiveAt time.Time
+	claudeOverage   *bool
 
 	// Overridable hooks for deterministic unit tests.
 	codexBaseURL    string
@@ -117,7 +123,138 @@ func NewQuotaService(st *store.Store) *QuotaService {
 		grokHomeFn:      defaultGrokHome,
 		envLookupFn:     os.Getenv,
 		runCmdFn:        runCommandDefault,
-		lookPathFn:      exec.LookPath,
+		lookPathFn:      defaultLookPath,
+	}
+}
+
+func defaultLookPath(file string) (string, error) {
+	if p, ok := clowderruntime.ResolveCLIBinary(file); ok {
+		return p, nil
+	}
+	return exec.LookPath(file)
+}
+
+// ObserveClaudeRateLimit ingests passive `rate_limit_event` frames emitted during
+// normal Claude Code turns so the Usage dashboard stays fresh even if `/usage`
+// is temporarily rate-limited.
+func (qs *QuotaService) ObserveClaudeRateLimit(info clowderruntime.ClaudeRateLimitInfo) {
+	now := time.Now().UTC()
+	var win *QuotaWindow
+	if kind := strings.ToLower(strings.TrimSpace(info.RateLimitType)); kind != "" {
+		name, span := claudePassiveWindowSpec(kind)
+		if name != "" {
+			pct := info.Utilization
+			if pct >= 0 && pct <= 1.0 {
+				pct *= 100
+			}
+			w := QuotaWindow{
+				Name:        name,
+				UsedPercent: math.Min(100, math.Max(0, math.Round(pct*10)/10)),
+				SpanSeconds: span,
+			}
+			if info.ResetsAt > 0 {
+				t := time.Unix(info.ResetsAt, 0).UTC()
+				w.ResetsAt = &t
+			}
+			win = &w
+		}
+	}
+	if win == nil && info.IsUsingOverage == nil {
+		return
+	}
+
+	qs.mu.Lock()
+	defer qs.mu.Unlock()
+	if info.IsUsingOverage != nil {
+		v := *info.IsUsingOverage
+		qs.claudeOverage = &v
+	}
+	if win != nil {
+		merged := mergeQuotaWindow(qs.claudePassive, *win)
+		qs.claudePassive = merged
+		qs.claudePassiveAt = now
+		// Also refresh the live cached Claude card in-place when present.
+		if card, ok := qs.cached["claude"]; ok && card.Error == "" {
+			card.Windows = mergeQuotaWindow(card.Windows, *win)
+			if info.IsUsingOverage != nil {
+				card.Windows = applyClaudeOverageWindow(card.Windows, *info.IsUsingOverage)
+			}
+			tNow := now
+			card.ReadAt = &tNow
+			qs.cached["claude"] = card
+		}
+	}
+}
+
+func claudePassiveWindowSpec(kind string) (name string, spanSecs int64) {
+	switch kind {
+	case "five_hour":
+		return "5 小时", 5 * 3600
+	case "seven_day":
+		return "7 天", 7 * 86400
+	case "seven_day_opus":
+		return "7 天 · Opus", 7 * 86400
+	case "seven_day_sonnet":
+		return "7 天 · Sonnet", 7 * 86400
+	case "seven_day_overage_included":
+		return "7 天 · Fable", 7 * 86400
+	default:
+		return "", 0
+	}
+}
+
+func mergeQuotaWindow(existing []QuotaWindow, incoming QuotaWindow) []QuotaWindow {
+	out := make([]QuotaWindow, 0, len(existing)+1)
+	replaced := false
+	for _, w := range existing {
+		if w.Name == incoming.Name && w.Group == incoming.Group {
+			out = append(out, incoming)
+			replaced = true
+		} else {
+			out = append(out, w)
+		}
+	}
+	if !replaced {
+		out = append(out, incoming)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		return claudeWindowOrder(out[i].Name) < claudeWindowOrder(out[j].Name)
+	})
+	return out
+}
+
+func applyClaudeOverageWindow(ws []QuotaWindow, active bool) []QuotaWindow {
+	out := make([]QuotaWindow, 0, len(ws)+1)
+	for _, w := range ws {
+		if w.Name == "超额用量" {
+			continue
+		}
+		out = append(out, w)
+	}
+	if active {
+		out = append(out, QuotaWindow{Name: "超额用量", Display: "使用中"})
+	}
+	return out
+}
+
+func claudeWindowOrder(name string) int {
+	switch name {
+	case "5 小时":
+		return 0
+	case "7 天":
+		return 1
+	case "7 天 · Opus":
+		return 2
+	case "7 天 · Sonnet":
+		return 3
+	case "7 天 · Fable":
+		return 4
+	case "超额额度":
+		return 5
+	case "超额用量":
+		return 6
+	default:
+		return 10
 	}
 }
 
@@ -381,13 +518,62 @@ type codexWhamWindow struct {
 	ResetAt            int64   `json:"reset_at"`
 }
 
+func (qs *QuotaService) readCodexAuthBytes(ctx context.Context, home string) ([]byte, bool) {
+	if raw, err := os.ReadFile(filepath.Join(home, "auth.json")); err == nil && len(bytes.TrimSpace(raw)) > 0 {
+		return raw, true
+	}
+	// Codex 0.162+ may store credentials in macOS Keychain ("Codex Auth") when
+	// config.toml configures `cli_auth_credentials_store = "keyring"` or `"auto"`.
+	if runtime.GOOS != "darwin" {
+		return nil, false
+	}
+	if !codexConfigUsesKeychain(home) {
+		return nil, false
+	}
+	acct := codexKeychainAccount(home)
+	if acct == "" {
+		return nil, false
+	}
+	tctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	stdout, _, err := qs.runCmdFn(tctx, "", nil, "security", "find-generic-password", "-s", "Codex Auth", "-a", acct, "-w")
+	if err != nil || len(bytes.TrimSpace(stdout)) == 0 {
+		return nil, false
+	}
+	return bytes.TrimSpace(stdout), true
+}
+
+var codexCredStoreRe = regexp.MustCompile(`(?m)^\s*cli_auth_credentials_store\s*=\s*"([^"]+)"`)
+
+func codexConfigUsesKeychain(home string) bool {
+	raw, err := os.ReadFile(filepath.Join(home, "config.toml"))
+	if err != nil {
+		return false
+	}
+	m := codexCredStoreRe.FindStringSubmatch(string(raw))
+	if len(m) != 2 {
+		return false
+	}
+	mode := strings.ToLower(strings.TrimSpace(m[1]))
+	return mode == "keyring" || mode == "auto"
+}
+
+func codexKeychainAccount(home string) string {
+	canonical, err := filepath.EvalSymlinks(home)
+	if err != nil || canonical == "" {
+		canonical = filepath.Clean(home)
+	}
+	sum := sha256.Sum256([]byte(canonical))
+	return "cli|" + hex.EncodeToString(sum[:])[:16]
+}
+
 func (qs *QuotaService) probeCodex(ctx context.Context, now time.Time) (QuotaCard, bool) {
 	home := qs.codexHomeFn()
 	if home == "" {
 		return QuotaCard{}, false
 	}
-	raw, err := os.ReadFile(filepath.Join(home, "auth.json"))
-	if err != nil {
+	raw, ok := qs.readCodexAuthBytes(ctx, home)
+	if !ok {
 		return QuotaCard{}, false
 	}
 	var auth codexAuthFile
@@ -718,7 +904,7 @@ func (qs *QuotaService) probeClaude(ctx context.Context, now time.Time) (QuotaCa
 	}
 	defer os.RemoveAll(tmpDir)
 
-	reqCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	reqCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 
 	args := []string{
@@ -733,8 +919,14 @@ func (qs *QuotaService) probeClaude(ctx context.Context, now time.Time) (QuotaCa
 	env := cleanClaudeUsageEnv(os.Environ())
 	stdout, stderr, runErr := qs.runCmdFn(reqCtx, tmpDir, env, bin, args...)
 
-	text, reportLimits, parseErr := extractClaudeUsageOutput(stdout)
+	parsed, parseErr := extractClaudeUsageOutput(stdout)
 	if parseErr != nil && runErr != nil {
+		if fallback := qs.passiveClaudeWindows(now); len(fallback) > 0 {
+			card.Windows = fallback
+			tNow := now
+			card.ReadAt = &tNow
+			return card, true
+		}
 		msg := strings.TrimSpace(string(stderr))
 		if msg == "" {
 			msg = runErr.Error()
@@ -743,10 +935,16 @@ func (qs *QuotaService) probeClaude(ctx context.Context, now time.Time) (QuotaCa
 		return card, true
 	}
 
-	ws, err := parseClaudeUsageText(text, reportLimits, now)
+	ws, err := parseClaudeUsageText(parsed.resultText, parsed.limits, parsed.extraUsage, parsed.hasEmptyLimits, now)
 	if err != nil {
 		if prof.OAuthAccount.SeatTier == "enterprise_usage_based" || prof.OAuthAccount.BillingType == "usage_based" {
 			card.Windows = []QuotaWindow{{Name: "限额", Display: "按量计费（无固定窗口）"}}
+			tNow := now
+			card.ReadAt = &tNow
+			return card, true
+		}
+		if fallback := qs.passiveClaudeWindows(now); len(fallback) > 0 {
+			card.Windows = fallback
 			tNow := now
 			card.ReadAt = &tNow
 			return card, true
@@ -758,6 +956,19 @@ func (qs *QuotaService) probeClaude(ctx context.Context, now time.Time) (QuotaCa
 	tNow := now
 	card.ReadAt = &tNow
 	return card, true
+}
+
+func (qs *QuotaService) passiveClaudeWindows(now time.Time) []QuotaWindow {
+	qs.mu.Lock()
+	defer qs.mu.Unlock()
+	if len(qs.claudePassive) == 0 || now.Sub(qs.claudePassiveAt) > time.Hour {
+		return nil
+	}
+	out := append([]QuotaWindow{}, qs.claudePassive...)
+	if qs.claudeOverage != nil && *qs.claudeOverage {
+		out = applyClaudeOverageWindow(out, true)
+	}
+	return out
 }
 
 func cleanClaudeUsageEnv(base []string) []string {
@@ -779,53 +990,96 @@ type claudeReportLimit struct {
 	ResetsAt    string  `json:"resets_at"`
 }
 
-func extractClaudeUsageOutput(raw []byte) (resultText string, limits []claudeReportLimit, err error) {
+type claudeExtraUsage struct {
+	IsEnabled    bool    `json:"is_enabled"`
+	UsedCredits  float64 `json:"used_credits"`
+	MonthlyLimit float64 `json:"monthly_limit"`
+	Currency     string  `json:"currency"`
+}
+
+type claudeUsageExtracted struct {
+	resultText     string
+	limits         []claudeReportLimit
+	extraUsage     *claudeExtraUsage
+	hasEmptyLimits bool
+}
+
+func extractClaudeUsageOutput(raw []byte) (claudeUsageExtracted, error) {
 	raw = bytes.TrimSpace(raw)
 	if len(raw) == 0 {
-		return "", nil, errors.New("empty claude /usage output")
+		return claudeUsageExtracted{}, errors.New("empty claude /usage output")
 	}
 	// --output-format json --verbose emits a JSON array of messages; fallback to single object.
 	var arr []json.RawMessage
 	if json.Unmarshal(raw, &arr) != nil {
 		arr = []json.RawMessage{raw}
 	}
+	var res claudeUsageExtracted
 	for _, item := range arr {
 		var msg struct {
 			Type        string `json:"type"`
 			IsError     bool   `json:"is_error"`
 			Result      string `json:"result"`
 			UsageReport *struct {
-				Limits []claudeReportLimit `json:"limits"`
+				Limits     []claudeReportLimit `json:"limits"`
+				ExtraUsage *claudeExtraUsage   `json:"extra_usage"`
 			} `json:"usage_report"`
 		}
 		if json.Unmarshal(item, &msg) != nil {
 			continue
 		}
-		if msg.UsageReport != nil && len(msg.UsageReport.Limits) > 0 {
-			limits = append(limits, msg.UsageReport.Limits...)
+		if msg.UsageReport != nil {
+			if len(msg.UsageReport.Limits) > 0 {
+				res.limits = append(res.limits, msg.UsageReport.Limits...)
+			} else if msg.UsageReport.Limits != nil {
+				res.hasEmptyLimits = true
+			}
+			if msg.UsageReport.ExtraUsage != nil && msg.UsageReport.ExtraUsage.IsEnabled {
+				res.extraUsage = msg.UsageReport.ExtraUsage
+			}
 		}
 		if msg.Type == "result" {
 			if msg.IsError {
-				return "", limits, errors.New(strings.TrimSpace(msg.Result))
+				return res, errors.New(strings.TrimSpace(msg.Result))
 			}
-			resultText = msg.Result
+			res.resultText = msg.Result
 		}
 	}
-	return resultText, limits, nil
+	return res, nil
 }
 
 var (
-	ansiStripRE     = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
-	claudeUsageLine = regexp.MustCompile(`(?i)^Current (session|week(?: \(([^)]+)\))?):\s*([0-9.]+)% used(?:\s*[·•-]\s*resets (.+))?$`)
+	ansiStripRE        = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
+	claudeUsageLine    = regexp.MustCompile(`(?i)^Current (session|week(?: \(([^)]+)\))?):\s*([0-9.]+)% used(?:\s*[·•-]\s*resets (.+))?$`)
+	claudeOveragesRe   = regexp.MustCompile(`(?i)using your overages`)
+	claudeNotYourLimRe = regexp.MustCompile(`(?i)\(not your usage limit\)`)
+	claudeCountsLineRe = regexp.MustCompile(`(?: · )?Last [0-9]+[a-z]+ · [0-9][0-9,]* requests? · [0-9][0-9,]* sessions?`)
+	claudeDeniedLineRe = regexp.MustCompile(`(?i)\b(401|403)\b|not (logged|signed) in|signed out|sign-in (has )?expired|unauthorized|forbidden|authentication (failed|required)|invalid (access )?token`)
 )
 
-func parseClaudeUsageText(text string, reportLimits []claudeReportLimit, now time.Time) ([]QuotaWindow, error) {
+func parseClaudeUsageText(text string, reportLimits []claudeReportLimit, extra *claudeExtraUsage, hasEmptyLimits bool, now time.Time) ([]QuotaWindow, error) {
 	cleaned := strings.TrimSpace(ansiStripRE.ReplaceAllString(text, ""))
 	var out []QuotaWindow
 	seen := map[string]bool{}
+	usingOverages := false
 
 	for _, line := range strings.Split(cleaned, "\n") {
-		m := claudeUsageLine.FindStringSubmatch(strings.TrimSpace(line))
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		if claudeOveragesRe.MatchString(trimmed) {
+			usingOverages = true
+			continue
+		}
+		// Strip local activity summary ("Last 7d · 403 requests · 388 sessions") and
+		// temporary usage-page throttle note "(not your usage limit)" before checking auth errors.
+		sanitized := strings.TrimSpace(claudeNotYourLimRe.ReplaceAllString(claudeCountsLineRe.ReplaceAllString(trimmed, ""), ""))
+		if sanitized != "" && claudeDeniedLineRe.MatchString(sanitized) {
+			return nil, errors.New(sanitized)
+		}
+
+		m := claudeUsageLine.FindStringSubmatch(trimmed)
 		if m == nil {
 			continue
 		}
@@ -879,7 +1133,25 @@ func parseClaudeUsageText(text string, reportLimits []claudeReportLimit, now tim
 		}
 	}
 
+	if extra != nil && extra.MonthlyLimit > 0 {
+		pct := math.Min(100, math.Max(0, math.Round((extra.UsedCredits/extra.MonthlyLimit)*1000)/10))
+		cur := strings.ToUpper(strings.TrimSpace(extra.Currency))
+		if cur == "" {
+			cur = "USD"
+		}
+		out = append(out, QuotaWindow{
+			Name:        fmt.Sprintf("超额额度 (%.2f/%.2f %s)", extra.UsedCredits/100, extra.MonthlyLimit/100, cur),
+			UsedPercent: pct,
+		})
+	}
+	if usingOverages {
+		out = applyClaudeOverageWindow(out, true)
+	}
+
 	if len(out) == 0 {
+		if hasEmptyLimits {
+			return []QuotaWindow{{Name: "限额", Display: "按量计费（无固定窗口）"}}, nil
+		}
 		return nil, errors.New("未读取到 Claude 订阅限额窗口")
 	}
 	return out, nil

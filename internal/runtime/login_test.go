@@ -160,6 +160,18 @@ func TestCheckGrokAuth(t *testing.T) {
 	if st := checkGrokAuth(context.Background(), ""); st.State != AuthStateLoggedIn || st.Account != "a@b.com" {
 		t.Fatalf("valid auth.json should be logged_in, got %+v", st)
 	}
+
+	// Real Grok Build CLI nested map schema (`{"https://accounts.x.ai": {...}}`).
+	_ = os.WriteFile(filepath.Join(tmp, "auth.json"), []byte(`{"https://accounts.x.ai":{"key":"grok-key","email":"nested@x.ai","expires_at":"2099-01-01T00:00:00Z"}}`), 0o600)
+	if st := checkGrokAuth(context.Background(), ""); st.State != AuthStateLoggedIn || st.Account != "nested@x.ai" {
+		t.Fatalf("nested grok auth.json should be logged_in with email, got %+v", st)
+	}
+
+	// Nested map with expired token -> logged_out.
+	_ = os.WriteFile(filepath.Join(tmp, "auth.json"), []byte(`{"https://accounts.x.ai":{"key":"grok-key","email":"nested@x.ai","expires_at":"2020-01-01T00:00:00Z"}}`), 0o600)
+	if st := checkGrokAuth(context.Background(), ""); st.State != AuthStateLoggedOut {
+		t.Fatalf("expired nested grok auth.json should be logged_out, got %+v", st)
+	}
 }
 
 func TestAllAdaptersHaveAuthCheckAndModelProbe(t *testing.T) {
@@ -197,6 +209,11 @@ func TestParseAntigravityAndDevinAuthOutputs(t *testing.T) {
 	dstOut, ok := parseDevinAuthStatusOutput("Not logged in.", false)
 	if !ok || dstOut.State != AuthStateLoggedOut {
 		t.Fatalf("expected devin logged_out, got ok=%v st=%+v", ok, dstOut)
+	}
+	// Revoked token prints "Logged in" header followed by "Invalid token".
+	dstRevoked, ok := parseDevinAuthStatusOutput("Logged in (via Devin).\nError: Invalid token, try logging out and logging in again.", true)
+	if !ok || dstRevoked.State != AuthStateLoggedOut {
+		t.Fatalf("expected revoked devin token to be logged_out, got ok=%v st=%+v", ok, dstRevoked)
 	}
 }
 

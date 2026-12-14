@@ -68,6 +68,7 @@ func New(st *store.Store, eng *engine.Engine, runners *runtime.Registry) *Server
 		openChromeFn: browser.OpenChromeExtensions,
 		revealDirFn:  browser.RevealExtensionDir,
 	}
+	runtime.SetClaudeRateLimitObserver(s.quotas.ObserveClaudeRateLimit)
 	s.loginMgr = runtime.NewLoginManager(func(_ string) {
 		// Invalidate and asynchronously refresh cached harness auth/model info after login succeeds.
 		s.harnessesMu.Lock()

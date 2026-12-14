@@ -26,10 +26,11 @@ const (
 	AuthStateLoggedOut = "logged_out"
 	AuthStateUnknown   = "unknown"
 
-	loginFlowTimeout      = 5 * time.Minute
-	loginFlowRetention    = 15 * time.Minute
-	loginOutputMaxBytes   = 8 * 1024
-	authStatusCheckTimout = 3 * time.Second
+	loginFlowTimeout       = 5 * time.Minute
+	loginFlowRetention     = 15 * time.Minute
+	loginOutputMaxBytes    = 8 * 1024
+	authStatusCheckTimout  = 3 * time.Second
+	devinAuthCheckTimeout  = 12 * time.Second
 )
 
 // AuthMethodSpec describes one supported CLI sign-in flow (e.g. browser OAuth or device code).
@@ -431,7 +432,7 @@ func (m *LoginManager) resolveAdapter(adapterID string) (AdapterSpec, string, bo
 			return sp, "", false
 		}
 		if sp.Binary != "" {
-			if p, err := exec.LookPath(sp.Binary); err == nil {
+			if p, ok := ResolveCLIBinary(sp.Binary); ok {
 				return sp, p, true
 			}
 		}
@@ -688,6 +689,46 @@ func extractLoginErrorMessage(output string) string {
 
 // --- Per-CLI fast auth status checkers ---
 
+type grokAuthEntry struct {
+	Key         string `json:"key"`
+	AccessToken string `json:"access_token"`
+	Token       string `json:"token"`
+	Email       string `json:"email"`
+	ExpiresAt   string `json:"expires_at"`
+}
+
+// parseGrokAuthJSON supports both Grok Build CLI's nested map schema
+// (`{"https://accounts.x.ai": {"key": "...", "email": "...", "expires_at": "..."}}`)
+// and flat credential objects.
+func parseGrokAuthJSON(raw []byte) (grokAuthEntry, bool, bool) {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 {
+		return grokAuthEntry{}, false, true
+	}
+	var flat grokAuthEntry
+	if err := json.Unmarshal(raw, &flat); err != nil {
+		return grokAuthEntry{}, false, false
+	}
+	if strings.TrimSpace(flat.Key) != "" || strings.TrimSpace(flat.AccessToken) != "" || strings.TrimSpace(flat.Token) != "" {
+		return flat, true, true
+	}
+	var nested map[string]grokAuthEntry
+	if err := json.Unmarshal(raw, &nested); err == nil && len(nested) > 0 {
+		keys := make([]string, 0, len(nested))
+		for k := range nested {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			c := nested[k]
+			if strings.TrimSpace(c.Key) != "" || strings.TrimSpace(c.AccessToken) != "" || strings.TrimSpace(c.Token) != "" {
+				return c, true, true
+			}
+		}
+	}
+	return grokAuthEntry{}, false, true
+}
+
 func checkGrokAuth(_ context.Context, _ string) AuthStatus {
 	if strings.TrimSpace(os.Getenv("XAI_API_KEY")) != "" {
 		return AuthStatus{State: AuthStateLoggedIn, Account: "XAI_API_KEY"}
@@ -707,17 +748,11 @@ func checkGrokAuth(_ context.Context, _ string) AuthStatus {
 		}
 		return AuthStatus{State: AuthStateUnknown}
 	}
-	var cred struct {
-		Key         string `json:"key"`
-		AccessToken string `json:"access_token"`
-		Token       string `json:"token"`
-		Email       string `json:"email"`
-		ExpiresAt   string `json:"expires_at"`
-	}
-	if err := json.Unmarshal(raw, &cred); err != nil {
+	cred, found, validJSON := parseGrokAuthJSON(raw)
+	if !validJSON {
 		return AuthStatus{State: AuthStateLoggedOut, Detail: "凭证格式无效"}
 	}
-	if strings.TrimSpace(cred.Key) == "" && strings.TrimSpace(cred.AccessToken) == "" && strings.TrimSpace(cred.Token) == "" {
+	if !found {
 		return AuthStatus{State: AuthStateLoggedOut, Detail: "未登录"}
 	}
 	if exp := strings.TrimSpace(cred.ExpiresAt); exp != "" {
@@ -794,8 +829,9 @@ func checkDevinAuth(ctx context.Context, binPath string) AuthStatus {
 		return AuthStatus{State: AuthStateLoggedOut, Detail: "未登录"}
 	}
 	// Enrich with real account email via `devin auth status` when binary is available.
+	// Devin CLI contacts Devin's servers which can take 3-11s in real networks.
 	if strings.TrimSpace(binPath) != "" {
-		tctx, cancel := context.WithTimeout(ctx, authStatusCheckTimout)
+		tctx, cancel := context.WithTimeout(ctx, devinAuthCheckTimeout)
 		out, ok := runProbeCombinedOutput(tctx, binPath, "auth", "status")
 		cancel()
 		if st, parsed := parseDevinAuthStatusOutput(string(out), ok); parsed {
@@ -806,6 +842,11 @@ func checkDevinAuth(ctx context.Context, binPath string) AuthStatus {
 }
 
 func devinCredentialsPath() string {
+	if goruntime.GOOS == "windows" {
+		if app := strings.TrimSpace(os.Getenv("APPDATA")); app != "" {
+			return filepath.Join(app, "devin", "credentials.toml")
+		}
+	}
 	if xdg := strings.TrimSpace(os.Getenv("XDG_DATA_HOME")); xdg != "" {
 		return filepath.Join(xdg, "devin", "credentials.toml")
 	}
@@ -822,8 +863,18 @@ func parseDevinAuthStatusOutput(raw string, ok bool) (AuthStatus, bool) {
 		return AuthStatus{}, false
 	}
 	lower := strings.ToLower(cleaned)
-	if strings.Contains(lower, "not logged in") || strings.Contains(lower, "not authenticated") {
-		return AuthStatus{State: AuthStateLoggedOut, Detail: "未登录"}, true
+	// Revoked/expired Devin tokens may still print "Logged in" at the top followed
+	// by "Invalid token" / "Authentication required" / "try logging out and logging in again".
+	for _, revoked := range []string{
+		"not logged in",
+		"not authenticated",
+		"authentication required",
+		"invalid token",
+		"try logging out and logging in again",
+	} {
+		if strings.Contains(lower, revoked) {
+			return AuthStatus{State: AuthStateLoggedOut, Detail: "登录已失效"}, true
+		}
 	}
 	if !ok && !strings.Contains(lower, "logged in") {
 		return AuthStatus{}, false

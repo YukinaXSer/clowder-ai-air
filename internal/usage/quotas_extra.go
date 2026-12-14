@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -51,6 +52,11 @@ func defaultDSHHome() string {
 }
 
 func defaultDevinCredPath() string {
+	if runtime.GOOS == "windows" {
+		if app := strings.TrimSpace(os.Getenv("APPDATA")); app != "" {
+			return filepath.Join(app, "devin", "credentials.toml")
+		}
+	}
 	if xdg := strings.TrimSpace(os.Getenv("XDG_DATA_HOME")); xdg != "" {
 		return filepath.Join(xdg, "devin", "credentials.toml")
 	}
@@ -722,7 +728,7 @@ func (qs *QuotaService) probeDevin(ctx context.Context, now time.Time) (QuotaCar
 		return QuotaCard{}, false
 	}
 
-	reqCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	reqCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	stdout, stderr, runErr := qs.runCmdFn(reqCtx, "", nil, bin, "auth", "status")
 	txt := strings.TrimSpace(ansiStripRE.ReplaceAllString(string(stdout)+"\n"+string(stderr), ""))
@@ -730,8 +736,16 @@ func (qs *QuotaService) probeDevin(ctx context.Context, now time.Time) (QuotaCar
 		return QuotaCard{}, false
 	}
 	lower := strings.ToLower(txt)
-	if strings.Contains(lower, "not logged in") || strings.Contains(lower, "not authenticated") {
-		return QuotaCard{}, false
+	for _, revoked := range []string{
+		"not logged in",
+		"not authenticated",
+		"authentication required",
+		"invalid token",
+		"try logging out and logging in again",
+	} {
+		if strings.Contains(lower, revoked) {
+			return QuotaCard{}, false
+		}
 	}
 	if runErr != nil && !strings.Contains(lower, "logged in") {
 		return QuotaCard{}, false
@@ -804,13 +818,8 @@ func (qs *QuotaService) probeGrok(ctx context.Context, now time.Time) (QuotaCard
 	if err != nil {
 		return QuotaCard{}, false
 	}
-	var cred struct {
-		Key         string `json:"key"`
-		AccessToken string `json:"access_token"`
-		Token       string `json:"token"`
-		Email       string `json:"email"`
-	}
-	if json.Unmarshal(raw, &cred) != nil || firstNonEmpty(cred.Key, cred.AccessToken, cred.Token) == "" {
+	email, ok := readGrokSignedInEmail(raw)
+	if !ok {
 		return QuotaCard{}, false
 	}
 	bin, err := qs.lookPathFn("grok")
@@ -834,13 +843,41 @@ func (qs *QuotaService) probeGrok(ctx context.Context, now time.Time) (QuotaCard
 	card := QuotaCard{
 		Provider: "grok",
 		Name:     "Grok",
-		Account:  strings.TrimSpace(cred.Email),
+		Account:  email,
 		Plan:     plan,
 		Windows:  ws,
 	}
 	tNow := now
 	card.ReadAt = &tNow
 	return card, true
+}
+
+func readGrokSignedInEmail(raw []byte) (string, bool) {
+	type entry struct {
+		Key         string `json:"key"`
+		AccessToken string `json:"access_token"`
+		Token       string `json:"token"`
+		Email       string `json:"email"`
+	}
+	var flat entry
+	if json.Unmarshal(raw, &flat) == nil && firstNonEmpty(flat.Key, flat.AccessToken, flat.Token) != "" {
+		return strings.TrimSpace(flat.Email), true
+	}
+	var nested map[string]entry
+	if json.Unmarshal(raw, &nested) == nil && len(nested) > 0 {
+		keys := make([]string, 0, len(nested))
+		for k := range nested {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			c := nested[k]
+			if firstNonEmpty(c.Key, c.AccessToken, c.Token) != "" {
+				return strings.TrimSpace(c.Email), true
+			}
+		}
+	}
+	return "", false
 }
 
 func parseGrokUsageJSON(raw []byte, now time.Time) (string, []QuotaWindow, bool) {

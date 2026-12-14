@@ -2,12 +2,130 @@ package runtime
 
 import (
 	"context"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
+	goruntime "runtime"
 	"strings"
 	"sync"
 	"time"
 )
+
+// ResolveCLIBinary locates a CLI executable across explicit preferred directories,
+// PATH, and common user/Homebrew install locations (so background daemons with a
+// minimal LaunchAgent/systemd/Windows PATH still find user-installed CLIs).
+func ResolveCLIBinary(name string, extraDirs ...string) (string, bool) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return "", false
+	}
+	if filepath.IsAbs(name) || strings.ContainsAny(name, `/\`) {
+		if isExecutableFile(name) {
+			return name, true
+		}
+		return "", false
+	}
+
+	home, _ := os.UserHomeDir()
+	var preferred []string
+	preferred = append(preferred, extraDirs...)
+	switch strings.ToLower(name) {
+	case "grok":
+		if d := strings.TrimSpace(os.Getenv("GROK_BIN_DIR")); d != "" {
+			preferred = append(preferred, d)
+		}
+		if ghome := strings.TrimSpace(os.Getenv("GROK_HOME")); ghome != "" {
+			preferred = append(preferred, filepath.Join(ghome, "bin"))
+		}
+		if home != "" {
+			preferred = append(preferred, filepath.Join(home, ".grok", "bin"))
+		}
+	case "claude":
+		if home != "" {
+			preferred = append(preferred, filepath.Join(home, ".claude", "local"))
+		}
+	case "opencode":
+		if home != "" {
+			preferred = append(preferred, filepath.Join(home, ".opencode", "bin"))
+		}
+	case "kimi":
+		if home != "" {
+			preferred = append(preferred, filepath.Join(home, ".kimi", "bin"))
+		}
+	}
+
+	// 1. Official / preferred installer directories first (e.g. ~/.grok/bin beats stray npm grok.cmd).
+	if p, ok := findBinaryInDirs(name, preferred); ok {
+		return p, true
+	}
+
+	// 2. Standard PATH lookup.
+	if p, err := exec.LookPath(name); err == nil && p != "" {
+		return p, true
+	}
+
+	// 3. Common user / package-manager bin directories omitted in minimal daemon PATH.
+	var fallbackDirs []string
+	if home != "" {
+		fallbackDirs = append(fallbackDirs,
+			filepath.Join(home, ".local", "bin"),
+			filepath.Join(home, ".bun", "bin"),
+			filepath.Join(home, ".npm-global", "bin"),
+			filepath.Join(home, "bin"),
+		)
+	}
+	if goruntime.GOOS != "windows" && pathIncludesSystemDirs(os.Getenv("PATH")) {
+		fallbackDirs = append(fallbackDirs, "/opt/homebrew/bin", "/usr/local/bin")
+	}
+	return findBinaryInDirs(name, fallbackDirs)
+}
+
+// pathIncludesSystemDirs guards host-wide /opt/homebrew/bin & /usr/local/bin fallbacks
+// so minimal LaunchAgent/systemd PATHs (/usr/bin:/bin) discover Homebrew binaries while
+// synthetic isolated test PATHs never leak host binaries.
+func pathIncludesSystemDirs(pathEnv string) bool {
+	for _, seg := range filepath.SplitList(pathEnv) {
+		switch filepath.Clean(strings.TrimSpace(seg)) {
+		case "/usr/bin", "/bin":
+			return true
+		}
+	}
+	return false
+}
+
+func findBinaryInDirs(name string, dirs []string) (string, bool) {
+	candidates := []string{name}
+	if goruntime.GOOS == "windows" && filepath.Ext(name) == "" {
+		candidates = []string{name + ".exe", name + ".cmd", name + ".bat", name}
+	}
+	seen := map[string]bool{}
+	for _, dir := range dirs {
+		dir = strings.TrimSpace(dir)
+		if dir == "" || seen[dir] {
+			continue
+		}
+		seen[dir] = true
+		for _, cand := range candidates {
+			p := filepath.Join(dir, cand)
+			if isExecutableFile(p) {
+				return p, true
+			}
+		}
+	}
+	return "", false
+}
+
+func isExecutableFile(p string) bool {
+	st, err := os.Stat(p)
+	if err != nil || st.IsDir() {
+		return false
+	}
+	if goruntime.GOOS == "windows" {
+		return true
+	}
+	return st.Mode().Perm()&0o111 != 0
+}
 
 // DetectedHarness describes a locally probeable CLI harness, its runtime availability,
 // and its live (or fallback) model & reasoning effort catalog.
@@ -75,9 +193,7 @@ func DetectLocalHarnesses(ctx context.Context) []DetectedHarness {
 			if sp.ResolveBinary != nil {
 				p, ok = sp.ResolveBinary()
 			} else if sp.Binary != "" {
-				if resolved, err := exec.LookPath(sp.Binary); err == nil {
-					p, ok = resolved, true
-				}
+				p, ok = ResolveCLIBinary(sp.Binary)
 			}
 			if !ok || p == "" {
 				return

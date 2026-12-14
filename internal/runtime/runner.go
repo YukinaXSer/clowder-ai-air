@@ -175,9 +175,14 @@ func sanitizeEnv(cwd string, stripKeys []string, extra map[string]string) []stri
 		overriddenKeys[normKey(k)] = true
 	}
 
-	env := make([]string, 0, len(os.Environ())+len(extra)+2)
+	var (
+		hasProxy    bool
+		noProxyVal  string
+		noProxySeen bool
+	)
+	env := make([]string, 0, len(os.Environ())+len(extra)+4)
 	for _, kv := range os.Environ() {
-		k, _, ok := strings.Cut(kv, "=")
+		k, v, ok := strings.Cut(kv, "=")
 		if !ok {
 			continue
 		}
@@ -191,15 +196,75 @@ func sanitizeEnv(cwd string, stripKeys []string, extra map[string]string) []stri
 		if overriddenKeys[nk] {
 			continue
 		}
+		switch strings.ToUpper(k) {
+		case "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY":
+			if strings.TrimSpace(v) != "" {
+				hasProxy = true
+			}
+		case "NO_PROXY":
+			noProxySeen = true
+			if noProxyVal == "" {
+				noProxyVal = v
+			} else if v != "" {
+				noProxyVal = noProxyVal + "," + v
+			}
+			continue
+		}
 		env = append(env, kv)
 	}
 	if cwd != "" {
 		env = append(env, "PWD="+cwd, "INIT_CWD="+cwd)
 	}
 	for k, v := range extra {
+		switch strings.ToUpper(k) {
+		case "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY":
+			if strings.TrimSpace(v) != "" {
+				hasProxy = true
+			}
+		case "NO_PROXY":
+			noProxySeen = true
+			if noProxyVal == "" {
+				noProxyVal = v
+			} else if v != "" {
+				noProxyVal = noProxyVal + "," + v
+			}
+			continue
+		}
 		env = append(env, k+"="+v)
 	}
+	// Ensure local Clowder API / MCP loopback traffic always bypasses corporate/local HTTP proxies.
+	if hasProxy || noProxySeen {
+		merged := ensureLoopbackNoProxy(noProxyVal)
+		env = append(env, "NO_PROXY="+merged)
+		if !caseInsensitive {
+			env = append(env, "no_proxy="+merged)
+		}
+	}
 	return env
+}
+
+func ensureLoopbackNoProxy(existing string) string {
+	var parts []string
+	seen := map[string]bool{}
+	add := func(item string) {
+		item = strings.TrimSpace(item)
+		if item == "" {
+			return
+		}
+		key := strings.ToLower(item)
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		parts = append(parts, item)
+	}
+	for _, p := range strings.Split(existing, ",") {
+		add(p)
+	}
+	add("localhost")
+	add("127.0.0.1")
+	add("::1")
+	return strings.Join(parts, ",")
 }
 
 // tailBuffer keeps only the last capBytes written to it.
@@ -245,7 +310,9 @@ func startManagedProcess(
 	env []string,
 	cleanup func(),
 ) (*managedProcess, error) {
-	if _, err := exec.LookPath(binary); err != nil {
+	if resolved, ok := ResolveCLIBinary(binary); ok {
+		binary = resolved
+	} else if _, err := exec.LookPath(binary); err != nil {
 		if cleanup != nil {
 			cleanup()
 		}
