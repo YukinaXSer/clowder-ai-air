@@ -24,6 +24,7 @@ import (
 	"github.com/liu-zhengdong/clowder-ai/internal/runtime"
 	"github.com/liu-zhengdong/clowder-ai/internal/store"
 	"github.com/liu-zhengdong/clowder-ai/internal/usage"
+	"github.com/liu-zhengdong/clowder-ai/internal/websearch"
 )
 
 //go:embed all:webdist
@@ -35,6 +36,7 @@ type Server struct {
 	runners   *runtime.Registry
 	library    *library.Manager
 	browser    *browser.Relay
+	webSearch  *websearch.Service
 	browserURL string
 	browserBin string
 	quotas     *usage.QuotaService
@@ -57,14 +59,16 @@ func New(st *store.Store, eng *engine.Engine, runners *runtime.Registry) *Server
 		store:     st,
 		engine:    eng,
 		runners:   runners,
-		browser:   browser.NewRelay(),
-		quotas:    usage.NewQuotaService(st),
+		browser:      browser.NewRelay(),
+		webSearch:    websearch.NewService(),
+		quotas:       usage.NewQuotaService(st),
 		mux:          http.NewServeMux(),
 		pickDirFn:    pickLocalFolderOS,
 		openChromeFn: browser.OpenChromeExtensions,
 		revealDirFn:  browser.RevealExtensionDir,
 	}
 	s.loadBrowserConfig()
+	s.loadWebSearchConfig()
 	if eng != nil {
 		s.fsWatcher = newFSWatcher(func(topicID string, ev engine.SSEEvent) {
 			eng.Broker().Publish(topicID, ev)
@@ -192,6 +196,15 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/browser/enable-mcp", s.handleBrowserEnableMCP)
 	s.mux.HandleFunc("POST /api/v1/browser/uninstall", s.handleBrowserUninstall)
 	s.mux.HandleFunc("POST /api/v1/browser/open-chrome", s.handleBrowserOpenChrome)
+
+	// Built-in Clowder Web Search MCP (keyless Codex + Context.dev / You.com + optional APIs)
+	s.mux.HandleFunc("POST /api/v1/web-search/mcp", s.handleWebSearchMCP)
+	s.mux.HandleFunc("GET /api/v1/web-search/status", s.handleWebSearchStatus)
+	s.mux.HandleFunc("PUT /api/v1/web-search/config", s.handleWebSearchConfig)
+	s.mux.HandleFunc("POST /api/v1/web-search/test", s.handleWebSearchTest)
+	s.mux.HandleFunc("POST /api/v1/web-search/search", s.handleWebSearchDirect)
+	s.mux.HandleFunc("POST /api/v1/web-search/enable-mcp", s.handleWebSearchEnableMCP)
+	s.mux.HandleFunc("POST /api/v1/web-search/uninstall", s.handleWebSearchUninstall)
 
 	// External Event Ingress (isolated /api/v1/ingest/* for reverse-proxy exposure + local CLI + management)
 	s.mux.HandleFunc("POST /api/v1/ingest/{sourceId}", s.handleIngestEvent)

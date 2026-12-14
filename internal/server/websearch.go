@@ -1,0 +1,191 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+
+	"github.com/liu-zhengdong/clowder-ai/internal/library"
+	"github.com/liu-zhengdong/clowder-ai/internal/websearch"
+)
+
+const webSearchConfigSettingKey = "clowder_web_search_config"
+
+func (s *Server) loadWebSearchConfig() {
+	if s.store == nil || s.webSearch == nil {
+		return
+	}
+	raw, err := s.store.GetSetting(context.Background(), webSearchConfigSettingKey)
+	if err != nil || strings.TrimSpace(raw) == "" {
+		return
+	}
+	var cfg websearch.Config
+	if json.Unmarshal([]byte(raw), &cfg) == nil {
+		s.webSearch.SetConfig(cfg)
+	}
+}
+
+func (s *Server) handleWebSearchMCP(w http.ResponseWriter, r *http.Request) {
+	s.webSearch.ServeMCP(w, r)
+}
+
+func (s *Server) handleWebSearchStatus(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.webSearchStatusPayload())
+}
+
+func (s *Server) webSearchStatusPayload() map[string]any {
+	st := s.webSearch.Status()
+	return map[string]any{
+		"ready":         st.Ready,
+		"activeBackend": st.ActiveBackend,
+		"backends":      st.Backends,
+		"codexDetected": st.CodexDetected,
+		"codexAccount":  st.CodexAccount,
+		"config":        st.Config,
+		"binPath":       s.browserBinPath(),
+	}
+}
+
+func (s *Server) handleWebSearchConfig(w http.ResponseWriter, r *http.Request) {
+	var cfg websearch.Config
+	if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	applied := s.webSearch.SetConfig(cfg)
+	if s.store != nil {
+		if b, err := json.Marshal(applied); err == nil {
+			_ = s.store.SetSetting(r.Context(), webSearchConfigSettingKey, string(b))
+		}
+	}
+	writeJSON(w, http.StatusOK, s.webSearchStatusPayload())
+}
+
+func (s *Server) handleWebSearchTest(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Query string `json:"query"`
+		Count int    `json:"count"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	q := strings.TrimSpace(body.Query)
+	if q == "" {
+		q = "Clowder AI"
+	}
+	count := body.Count
+	if count <= 0 {
+		count = 3
+	}
+	res, err := s.webSearch.Search(r.Context(), websearch.SearchRequest{Query: q, Count: count})
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleWebSearchEnableMCP(w http.ResponseWriter, r *http.Request) {
+	mgr := s.libMgr()
+	view, err := mgr.View()
+	if err != nil {
+		writeLibError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	var agents []string
+	for _, srv := range view.MCP {
+		if srv.Name == "clowder-web-search" {
+			agents = srv.Agents
+			break
+		}
+	}
+	if len(agents) == 0 {
+		for _, t := range view.Targets {
+			if t.CanMCP {
+				agents = append(agents, t.ID)
+			}
+		}
+	}
+
+	res, err := mgr.UpsertMCP(library.MCPServer{
+		Name:      "clowder-web-search",
+		Transport: "stdio",
+		Command:   s.browserBinPath(),
+		Args:      []string{"mcp", "web-search"},
+		Agents:    agents,
+		Local:     true,
+		Disabled:  false,
+		Note:      "猫咖内置联网搜索与网页正文读取（优先免 Key 复用 Codex 订阅，支持 Context.dev / You.com 兜底）",
+	})
+	if err != nil {
+		writeLibError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	updatedView, err := mgr.View()
+	if err != nil {
+		writeLibError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	updatedView.Problems = res.Problems
+	writeJSON(w, http.StatusOK, map[string]any{
+		"sync":   res,
+		"view":   updatedView,
+		"status": s.webSearchStatusPayload(),
+	})
+}
+
+func (s *Server) handleWebSearchUninstall(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ResetConfig bool `json:"resetConfig"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+
+	mgr := s.libMgr()
+	var syncRes library.SyncResult
+	if view, err := mgr.View(); err == nil {
+		for _, m := range view.MCP {
+			if m.Name == "clowder-web-search" {
+				if res, derr := mgr.DeleteMCP("clowder-web-search"); derr == nil {
+					syncRes = res
+				}
+				break
+			}
+		}
+	}
+
+	if body.ResetConfig {
+		applied := s.webSearch.SetConfig(websearch.DefaultConfig())
+		if s.store != nil {
+			if b, err := json.Marshal(applied); err == nil {
+				_ = s.store.SetSetting(r.Context(), webSearchConfigSettingKey, string(b))
+			}
+		}
+	}
+
+	updatedView, err := mgr.View()
+	if err != nil {
+		writeLibError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	updatedView.Problems = syncRes.Problems
+	writeJSON(w, http.StatusOK, map[string]any{
+		"sync":   syncRes,
+		"view":   updatedView,
+		"status": s.webSearchStatusPayload(),
+	})
+}
+
+func (s *Server) handleWebSearchDirect(w http.ResponseWriter, r *http.Request) {
+	var req websearch.SearchRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, errors.New("invalid search request"))
+		return
+	}
+	res, err := s.webSearch.Search(r.Context(), req)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}

@@ -802,6 +802,28 @@ export const api = {
       body: JSON.stringify(opts),
     }),
 
+  // Built-in Clowder Web Search MCP (keyless Codex + Context.dev / You.com)
+  getWebSearchStatus: () => req<WebSearchStatus>("/api/v1/web-search/status"),
+  updateWebSearchConfig: (cfg: WebSearchConfig) =>
+    req<WebSearchStatus>("/api/v1/web-search/config", {
+      method: "PUT",
+      body: JSON.stringify(cfg),
+    }),
+  testWebSearch: (query: string, count = 3) =>
+    req<WebSearchTestResult>("/api/v1/web-search/test", {
+      method: "POST",
+      body: JSON.stringify({ query, count }),
+    }),
+  enableWebSearchMCP: () =>
+    req<LibraryMutationResponse & { status: WebSearchStatus }>("/api/v1/web-search/enable-mcp", {
+      method: "POST",
+    }),
+  uninstallWebSearchMCP: (resetConfig = false) =>
+    req<LibraryMutationResponse & { status: WebSearchStatus }>("/api/v1/web-search/uninstall", {
+      method: "POST",
+      body: JSON.stringify({ resetConfig }),
+    }),
+
   // Usage & Quotas
   getUsageSummary: (opts: { period?: string; from?: string; to?: string; tz?: string }) => {
     const qs = new URLSearchParams();
@@ -890,6 +912,38 @@ export interface BrowserStatus {
   };
   binPath: string;
   serverUrl: string;
+}
+
+export interface WebSearchAPIItem {
+  vendor: string;
+  key?: string;
+  url?: string;
+  off?: boolean;
+}
+
+export interface WebSearchConfig {
+  defaultCount: number;
+  codexEnabled: boolean;
+  contextDevEnabled: boolean;
+  youFreeEnabled: boolean;
+  apis: WebSearchAPIItem[];
+}
+
+export interface WebSearchStatus {
+  ready: boolean;
+  activeBackend: string;
+  backends: string[];
+  codexDetected: boolean;
+  codexAccount?: string;
+  config: WebSearchConfig;
+  binPath: string;
+}
+
+export interface WebSearchTestResult {
+  query: string;
+  source: string;
+  elapsedMs: number;
+  results: { title: string; url: string; snippet: string }[];
 }
 
 export interface LibraryTargetInfo {

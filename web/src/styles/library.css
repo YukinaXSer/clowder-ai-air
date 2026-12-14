@@ -470,6 +470,55 @@
   color: var(--ink-strong);
 }
 
+/* Built-in Web Search settings & quick test */
+.lib-ws-sources {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.lib-ws-hint {
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+
+.lib-ws-hint.is-ok {
+  color: var(--green);
+}
+
+.lib-ws-testbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.lib-ws-hit {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding-top: 4px;
+}
+
+.lib-ws-hit-title {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink-strong);
+  text-decoration: none;
+}
+
+.lib-ws-hit-title:hover {
+  color: var(--blue);
+  text-decoration: underline;
+}
+
+.lib-ws-hit-url {
+  font-size: 11px;
+  color: var(--ink-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* Hairline list rows (Magpie .lib-list .row) */
 .lib-group-item + .lib-group-item,
 .lib-card > .lib-row + .lib-row,

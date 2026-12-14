@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/liu-zhengdong/clowder-ai/internal/browser"
+	"github.com/liu-zhengdong/clowder-ai/internal/websearch"
 )
 
 func resolveBrowserAPIURL(explicit, defaultDB string) string {
@@ -32,7 +33,7 @@ func resolveBrowserAPIURL(explicit, defaultDB string) string {
 
 func runMCPCLI(args []string, defaultDB string, in io.Reader, out io.Writer) error {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
-		fmt.Fprintln(out, "用法: clowder mcp browser [--api http://127.0.0.1:3030]")
+		fmt.Fprintln(out, "用法:\n  clowder mcp browser    [--api http://127.0.0.1:3030]\n  clowder mcp web-search [--api http://127.0.0.1:3030]")
 		return nil
 	}
 	switch args[0] {
@@ -44,9 +45,55 @@ func runMCPCLI(args []string, defaultDB string, in io.Reader, out io.Writer) err
 			return err
 		}
 		return browser.ServeStdio(in, out, resolveBrowserAPIURL(*apiURL, *dataPath))
+	case "web-search", "search":
+		fs := flag.NewFlagSet("mcp web-search", flag.ContinueOnError)
+		apiURL := fs.String("api", "", "Clowder server base URL")
+		dataPath := fs.String("data", defaultDB, "SQLite database path")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		return websearch.ServeStdio(in, out, resolveBrowserAPIURL(*apiURL, *dataPath))
 	default:
-		return fmt.Errorf("unknown mcp server %q (supported: browser)", args[0])
+		return fmt.Errorf("unknown mcp server %q (supported: browser, web-search)", args[0])
 	}
+}
+
+func runSearchCLI(args []string, defaultDB string, out io.Writer) error {
+	fs := flag.NewFlagSet("search", flag.ContinueOnError)
+	count := fs.Int("n", websearch.DefaultCount, "Number of results (1-20)")
+	asJSON := fs.Bool("json", false, "Print raw JSON")
+	apiURL := fs.String("api", "", "Clowder server base URL")
+	dataPath := fs.String("data", defaultDB, "SQLite database path")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	query := strings.TrimSpace(strings.Join(fs.Args(), " "))
+	if query == "" {
+		fmt.Fprintln(out, "用法: clowder search [-n 5] [--json] <查询关键词>")
+		return nil
+	}
+	base := resolveBrowserAPIURL(*apiURL, *dataPath)
+	payload, _ := json.Marshal(websearch.SearchRequest{Query: query, Count: *count})
+	client := &http.Client{Timeout: 30 * time.Second}
+	resp, err := client.Post(base+"/api/v1/web-search/search", "application/json", strings.NewReader(string(payload)))
+	if err != nil {
+		return fmt.Errorf("无法连接本机猫咖服务 (%s): %w", base, err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("搜索失败 (%d): %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	if *asJSON {
+		fmt.Fprintf(out, "%s\n", strings.TrimSpace(string(raw)))
+		return nil
+	}
+	var res websearch.SearchResponse
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return err
+	}
+	fmt.Fprintln(out, websearch.FormatSearchText(res))
+	return nil
 }
 
 func runBrowserCLI(args []string, defaultDB string, out io.Writer) error {
