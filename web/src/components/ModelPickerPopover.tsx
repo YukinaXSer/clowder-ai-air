@@ -16,6 +16,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import type { DetectedHarness, ModelOption } from "../lib/api";
+import { isImeComposing } from "../lib/ime";
 import { HarnessGlyph, getHarnessInfo } from "./AgentAvatar";
 
 const EFFORT_SHORT: Record<string, string> = {
@@ -349,6 +350,7 @@ export function ModelPickerPopover({
             value={customDraft}
             onChange={(e) => setCustomDraft(e.target.value)}
             onKeyDown={(e) => {
+              if (isImeComposing(e)) return;
               if (e.key === "Enter") {
                 e.preventDefault();
                 applyCustomModel();

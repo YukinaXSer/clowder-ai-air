@@ -1,6 +1,7 @@
 import { Archive, BarChart3, BookMarked, Layers, Pin, Plus, Search, Settings, X } from "lucide-react";
 import { useMemo, useState } from "react";
 import { STATUS_META, type Topic } from "../lib/api";
+import { isImeComposing } from "../lib/ime";
 
 interface SidebarProps {
   topics: Topic[];
@@ -77,6 +78,7 @@ export function Sidebar({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
+              if (isImeComposing(e)) return;
               if (e.key === "Enter" && query.trim()) {
                 e.preventDefault();
                 onOpenSearch(query.trim());

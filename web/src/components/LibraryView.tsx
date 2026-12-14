@@ -34,6 +34,7 @@ import {
   type WebSearchStatus,
   type WebSearchTestResult,
 } from "../lib/api";
+import { isImeComposing } from "../lib/ime";
 import {
   AgentBrandIcon,
   AgentHandChips,
@@ -1046,6 +1047,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                           value={newSetName}
                           onChange={(e) => setNewSetName(e.target.value)}
                           onKeyDown={async (e) => {
+                            if (isImeComposing(e)) return;
                             if (e.key === "Escape") {
                               setAddingSet(false);
                               setNewSetName("");

@@ -27,6 +27,7 @@ import {
   type TreeListing,
   type Work,
 } from "../lib/api";
+import { isImeComposing } from "../lib/ime";
 import { type CenterTab } from "./CenterTabViewer";
 import { CLOWDER_FILE_REF_MIME } from "./Composer";
 import { FileTypeIcon } from "./FileTypeIcon";
@@ -526,7 +527,8 @@ export function ScenePanel({
               if (createError) setCreateError("");
             }}
             onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+              if (isImeComposing(e)) return;
+              if (e.key === "Enter") {
                 e.preventDefault();
                 void submitInlineCreate();
               } else if (e.key === "Escape") {
@@ -856,6 +858,7 @@ export function ScenePanel({
             placeholder={activeTab === "files" ? "搜索文件" : "搜索本话题作品"}
             aria-label={activeTab === "files" ? "搜索文件" : "搜索本话题作品"}
             onKeyDown={(e) => {
+              if (isImeComposing(e)) return;
               if (e.key === "Escape" && searchQuery) {
                 e.preventDefault();
                 setSearchQuery("");
