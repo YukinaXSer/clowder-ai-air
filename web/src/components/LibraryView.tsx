@@ -70,20 +70,22 @@ function TargetChips({
   isAllUnpicked = false,
 }: {
   targets: LibraryTargetInfo[];
-  selected: string[];
+  selected?: string[] | null;
   onChange: (next: string[], allSelected?: boolean) => void;
   disabled?: boolean;
   allMeansUnpicked?: boolean;
   isAllUnpicked?: boolean;
 }) {
-  const allIds = targets.map((t) => t.id);
+  const safeTargets = targets ?? [];
+  const safeSelected = selected ?? [];
+  const allIds = safeTargets.map((t) => t.id);
   const allOn = allMeansUnpicked
-    ? isAllUnpicked || (allIds.length > 0 && allIds.every((id) => selected.includes(id)))
-    : allIds.length > 0 && allIds.every((id) => selected.includes(id));
+    ? isAllUnpicked || (allIds.length > 0 && allIds.every((id) => safeSelected.includes(id)))
+    : allIds.length > 0 && allIds.every((id) => safeSelected.includes(id));
 
   return (
     <div className="lib-chips">
-      {targets.length > 1 && (
+      {safeTargets.length > 1 && (
         <button
           type="button"
           disabled={disabled}
@@ -99,8 +101,8 @@ function TargetChips({
           全部
         </button>
       )}
-      {targets.map((t) => {
-        const on = (allMeansUnpicked && isAllUnpicked) || selected.includes(t.id);
+      {safeTargets.map((t) => {
+        const on = (allMeansUnpicked && isAllUnpicked) || safeSelected.includes(t.id);
         return (
           <button
             key={t.id}
@@ -116,7 +118,7 @@ function TargetChips({
               if (allMeansUnpicked && isAllUnpicked) {
                 onChange(allIds.filter((x) => x !== t.id), false);
               } else {
-                onChange(toggleInList(selected, t.id), false);
+                onChange(toggleInList(safeSelected, t.id), false);
               }
             }}
           >
@@ -177,12 +179,26 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
 
   const applyView = useCallback(
     (v: LibraryViewData) => {
-      setData(v);
-      const total = v.instrSets.length + v.skills.length + v.mcp.length;
+      const normalized: LibraryViewData = {
+        ...v,
+        targets: v.targets ?? [],
+        instrAgents: v.instrAgents ?? [],
+        instrSets: (v.instrSets ?? []).map((s) => ({ ...s, agents: s.agents ?? [] })),
+        mcp: (v.mcp ?? []).map((m) => ({ ...m, agents: m.agents ?? [] })),
+        skills: (v.skills ?? []).map((sk) => ({ ...sk, agents: sk.agents ?? [] })),
+        projects: (v.projects ?? []).map((p) => ({
+          ...p,
+          instrAgents: p.instrAgents ?? [],
+          skills: p.skills ?? {},
+          servers: p.servers ?? {},
+        })),
+      };
+      setData(normalized);
+      const total = normalized.instrSets.length + normalized.skills.length + normalized.mcp.length;
       onSummaryChange?.(total);
       setSetDrafts((prev) => {
         const next = { ...prev };
-        for (const s of v.instrSets) {
+        for (const s of normalized.instrSets) {
           if (!(s.id in next)) {
             next[s.id] = { name: s.name, text: s.text };
           }
@@ -191,7 +207,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
       });
       setProjInstrDrafts((prev) => {
         const next = { ...prev };
-        for (const p of v.projects) {
+        for (const p of normalized.projects) {
           if (!(p.dir in next)) {
             next[p.dir] = p.instr;
           }
@@ -241,17 +257,17 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
   const mcpTargets = useMemo(() => (data?.targets ?? []).filter((t) => t.canMcp), [data]);
   const skillTargets = useMemo(() => (data?.targets ?? []).filter((t) => t.canSkills), [data]);
   const enabledInstrTargets = useMemo(
-    () => instrTargets.filter((t) => data?.instrAgents.includes(t.id)),
+    () => instrTargets.filter((t) => (data?.instrAgents ?? []).includes(t.id)),
     [instrTargets, data],
   );
 
   const filteredSkills = useMemo(() => {
     if (!data) return [];
     const q = skillQuery.trim().toLowerCase();
-    return data.skills.filter((sk) => {
-      if (skillAgentFilter !== "all" && !sk.agents.includes(skillAgentFilter)) return false;
+    return (data.skills ?? []).filter((sk) => {
+      if (skillAgentFilter !== "all" && !(sk.agents ?? []).includes(skillAgentFilter)) return false;
       if (!q) return true;
-      return sk.name.toLowerCase().includes(q) || sk.description.toLowerCase().includes(q);
+      return (sk.name ?? "").toLowerCase().includes(q) || (sk.description ?? "").toLowerCase().includes(q);
     });
   }, [data, skillQuery, skillAgentFilter]);
 
@@ -759,9 +775,9 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                           {s.on && enabledInstrTargets.length > 0 && (
                             <TargetChips
                               targets={enabledInstrTargets}
-                              selected={s.agents}
+                              selected={s.agents ?? []}
                               allMeansUnpicked
-                              isAllUnpicked={!s.picked && s.agents.length === 0}
+                              isAllUnpicked={!s.picked && (s.agents ?? []).length === 0}
                               disabled={busy}
                               onChange={(next, allSelected) =>
                                 void runMutation(() =>

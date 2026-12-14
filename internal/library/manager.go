@@ -182,7 +182,7 @@ func (m *Manager) View() (View, error) {
 		return View{}, err
 	}
 	allTargets := m.targets()
-	var targetInfos []TargetInfo
+	targetInfos := make([]TargetInfo, 0, len(allTargets))
 	for _, t := range allTargets {
 		if t.Installed {
 			targetInfos = append(targetInfos, t.ToInfo())
@@ -197,15 +197,11 @@ func (m *Manager) View() (View, error) {
 		if s.ID == DefaultSetID && strings.TrimSpace(name) == "" {
 			name = "默认全局指令"
 		}
-		agents := s.Agents
-		if agents == nil {
-			agents = []string{}
-		}
 		sets = append(sets, InstrSetView{
 			ID:     s.ID,
 			Name:   name,
 			On:     s.On,
-			Agents: append([]string(nil), agents...),
+			Agents: nonNilStrings(s.Agents),
 			Picked: s.Picked,
 			Text:   text,
 			Lines:  countNonEmptyLines(text),
@@ -221,14 +217,10 @@ func (m *Manager) View() (View, error) {
 		if liveDesc != "" {
 			desc = liveDesc
 		}
-		agents := sk.Agents
-		if agents == nil {
-			agents = []string{}
-		}
 		skills = append(skills, SkillView{
 			Name:        sk.Name,
 			Description: desc,
-			Agents:      append([]string(nil), agents...),
+			Agents:      nonNilStrings(sk.Agents),
 			Source:      sk.Source,
 			Path:        p,
 			HasSkillMD:  hasMD,
@@ -241,9 +233,7 @@ func (m *Manager) View() (View, error) {
 	mcpList := make([]MCPServer, len(lib.MCP))
 	copy(mcpList, lib.MCP)
 	for i := range mcpList {
-		if mcpList[i].Agents == nil {
-			mcpList[i].Agents = []string{}
-		}
+		mcpList[i].Agents = nonNilStrings(mcpList[i].Agents)
 	}
 	sort.Slice(mcpList, func(i, j int) bool { return mcpList[i].Name < mcpList[j].Name })
 
@@ -253,18 +243,6 @@ func (m *Manager) View() (View, error) {
 		fi, serr := os.Stat(p.Dir)
 		exists := serr == nil && fi.IsDir()
 		_, inGit := gitOf(p.Dir)
-		instrAgents := p.InstrAgents
-		if instrAgents == nil {
-			instrAgents = []string{}
-		}
-		skMap := p.Skills
-		if skMap == nil {
-			skMap = map[string][]string{}
-		}
-		srvMap := p.Servers
-		if srvMap == nil {
-			srvMap = map[string][]string{}
-		}
 		projects = append(projects, ProjectView{
 			Dir:         p.Dir,
 			Name:        filepath.Base(p.Dir),
@@ -272,9 +250,9 @@ func (m *Manager) View() (View, error) {
 			InGit:       inGit,
 			Copy:        p.Copy,
 			Instr:       p.Instr,
-			InstrAgents: append([]string(nil), instrAgents...),
-			Skills:      skMap,
-			Servers:     srvMap,
+			InstrAgents: nonNilStrings(p.InstrAgents),
+			Skills:      cloneStringSliceMap(p.Skills),
+			Servers:     cloneStringSliceMap(p.Servers),
 			PlacedCount: len(p.Placed) + len(p.MadeFiles) + len(p.InstrFiles),
 		})
 	}
@@ -285,7 +263,7 @@ func (m *Manager) View() (View, error) {
 		Dir:            m.dir,
 		SkillMode:      lib.SkillMode,
 		Targets:        targetInfos,
-		InstrAgents:    append([]string(nil), lib.Instructions.Agents...),
+		InstrAgents:    nonNilStrings(lib.Instructions.Agents),
 		InstrExtras:    cloneStringMap(lib.Instructions.Extras),
 		InstrSets:      sets,
 		MCP:            mcpList,
@@ -1105,12 +1083,26 @@ func (m *Manager) backupDir(src string, sub ...string) error {
 	return copyDirContents(src, dst)
 }
 
+func nonNilStrings(in []string) []string {
+	out := make([]string, len(in))
+	copy(out, in)
+	return out
+}
+
+func cloneStringSliceMap(in map[string][]string) map[string][]string {
+	out := make(map[string][]string, len(in))
+	for k, v := range in {
+		out[k] = nonNilStrings(v)
+	}
+	return out
+}
+
 func uniqueSortedStrings(in []string) []string {
 	if len(in) == 0 {
 		return []string{}
 	}
 	seen := map[string]bool{}
-	var out []string
+	out := make([]string, 0, len(in))
 	for _, s := range in {
 		s = strings.TrimSpace(s)
 		if s == "" || seen[s] {

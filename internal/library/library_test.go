@@ -522,3 +522,84 @@ func TestImportFromMagpieAndTakeover(t *testing.T) {
 		t.Fatalf("dsh did not take over obscura:\n%s", string(dshDesk))
 	}
 }
+
+func TestViewJSONNeverEmitsNullSlices(t *testing.T) {
+	home := t.TempDir()
+	libDir := filepath.Join(home, ".clowder-v2", "library")
+	mgr := NewManager(libDir, Options{
+		HomeDir:     home,
+		MagpieDir:   filepath.Join(home, ".config", "magpie"),
+		DisablePATH: true,
+	})
+
+	// Seed a skill with empty agents, an MCP server with empty agents, and a project with empty slices/maps.
+	srcSkill := filepath.Join(t.TempDir(), "empty-agent-skill")
+	if err := os.MkdirAll(srcSkill, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(srcSkill, "SKILL.md"), []byte("# Empty\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := mgr.ImportSkills(context.Background(), srcSkill, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.UpsertMCP(MCPServer{Name: "empty-mcp", Transport: "stdio", Command: "echo"}); err != nil {
+		t.Fatal(err)
+	}
+	projDir := filepath.Join(t.TempDir(), "proj")
+	if err := os.MkdirAll(projDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := mgr.AddProject(projDir); err != nil {
+		t.Fatal(err)
+	}
+
+	view, err := mgr.View()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(view)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var decoded map[string]any
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"targets", "instrAgents", "instrSets", "mcp", "skills", "projects"} {
+		if _, ok := decoded[key].([]any); !ok {
+			t.Fatalf("expected top-level %q to be JSON array, got %T (%v)", key, decoded[key], decoded[key])
+		}
+	}
+	for i, item := range decoded["instrSets"].([]any) {
+		m := item.(map[string]any)
+		if _, ok := m["agents"].([]any); !ok {
+			t.Fatalf("instrSets[%d].agents is not JSON array: %T (%v)", i, m["agents"], m["agents"])
+		}
+	}
+	for i, item := range decoded["skills"].([]any) {
+		m := item.(map[string]any)
+		if _, ok := m["agents"].([]any); !ok {
+			t.Fatalf("skills[%d].agents is not JSON array: %T (%v)", i, m["agents"], m["agents"])
+		}
+	}
+	for i, item := range decoded["mcp"].([]any) {
+		m := item.(map[string]any)
+		if _, ok := m["agents"].([]any); !ok {
+			t.Fatalf("mcp[%d].agents is not JSON array: %T (%v)", i, m["agents"], m["agents"])
+		}
+	}
+	for i, item := range decoded["projects"].([]any) {
+		m := item.(map[string]any)
+		if _, ok := m["instrAgents"].([]any); !ok {
+			t.Fatalf("projects[%d].instrAgents is not JSON array: %T (%v)", i, m["instrAgents"], m["instrAgents"])
+		}
+		if _, ok := m["skills"].(map[string]any); !ok {
+			t.Fatalf("projects[%d].skills is not JSON object: %T (%v)", i, m["skills"], m["skills"])
+		}
+		if _, ok := m["servers"].(map[string]any); !ok {
+			t.Fatalf("projects[%d].servers is not JSON object: %T (%v)", i, m["servers"], m["servers"])
+		}
+	}
+}
