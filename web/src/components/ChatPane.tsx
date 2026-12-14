@@ -11,6 +11,7 @@ import {
   CornerDownRight,
   Download,
   ExternalLink,
+  FileDiff,
   FileText,
   Folder,
   FolderPlus,
@@ -38,6 +39,7 @@ import {
   type TopicScrollSnapshot,
 } from "../lib/scrollMemory";
 import { AgentAvatar, getHarnessInfo } from "./AgentAvatar";
+import { CenterTabViewer, type TopicCenterTabs } from "./CenterTabViewer";
 import {
   CLOWDER_FILE_REF_MIME,
   Composer,
@@ -45,11 +47,12 @@ import {
   type ComposerHandle,
   type TopicDraft,
 } from "./Composer";
+import { FileTypeIcon } from "./FileTypeIcon";
 import { FolderPickerPopover, shortenHomePath } from "./FolderPickerPopover";
 import { LeadRoster } from "./LeadRoster";
 import { ProcessSteps } from "./ProcessSteps";
 import { WORK_KIND_LABELS } from "./WorkPreviewSurface";
-import { FilePreviewModal, ImageLightbox } from "./markdown/FilePreviewModal";
+import { ImageLightbox } from "./markdown/FilePreviewModal";
 import { MarkdownContent } from "./markdown/MarkdownContent";
 
 interface ChatPaneProps {
@@ -61,6 +64,10 @@ interface ChatPaneProps {
   activeAgents: string[];
   sceneOpen: boolean;
   draft: TopicDraft;
+  centerTabs: TopicCenterTabs;
+  onSelectCenterTab: (tabId: string) => void;
+  onCloseCenterTab: (tabId: string) => void;
+  onOpenFileTab: (fileRef: string) => void;
   onDraftChange: (updater: TopicDraft | ((prev: TopicDraft) => TopicDraft)) => void;
   onToggleScene: () => void;
   onOpenFilesPanel: (openAttachPicker?: boolean) => void;
@@ -214,6 +221,10 @@ export function ChatPane({
   activeAgents,
   sceneOpen,
   draft,
+  centerTabs,
+  onSelectCenterTab,
+  onCloseCenterTab,
+  onOpenFileTab,
   onDraftChange,
   onToggleScene,
   onOpenFilesPanel,
@@ -239,8 +250,8 @@ export function ChatPane({
   const [repoMenuMode, setRepoMenuMode] = useState<"closed" | "summary" | "picker">("closed");
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
-  const [previewFileRef, setPreviewFileRef] = useState<string | null>(null);
   const [lightboxImg, setLightboxImg] = useState<{ src: string; alt?: string } | null>(null);
+  const centerTabsRef = useRef<HTMLDivElement>(null);
   const [dragMode, setDragMode] = useState<"none" | "files" | "ref">("none");
   const [dropNotice, setDropNotice] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -285,7 +296,6 @@ export function ChatPane({
   useEffect(() => {
     setEditingTitle(false);
     setRepoMenuMode("closed");
-    setPreviewFileRef(null);
     setDropNotice("");
     setDragMode("none");
     setConfirmDelete(false);
@@ -294,13 +304,46 @@ export function ChatPane({
     dragDepthRef.current = 0;
   }, [topic.id]);
 
+  const hasCenterTabs = centerTabs.tabs.length > 0;
+  const activeCenterTab = useMemo(
+    () =>
+      centerTabs.activeTabId !== "chat"
+        ? centerTabs.tabs.find((t) => t.id === centerTabs.activeTabId) ?? null
+        : null,
+    [centerTabs.activeTabId, centerTabs.tabs],
+  );
+
+  // Scroll newly activated center tab into view smoothly.
+  useEffect(() => {
+    if (!hasCenterTabs || !centerTabsRef.current) return;
+    const activeEl = centerTabsRef.current.querySelector(".center-tab.is-active") as HTMLElement | null;
+    activeEl?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [hasCenterTabs, centerTabs.activeTabId, centerTabs.tabs.length]);
+
+  // Escape returns from an open file/diff tab back to chat (unless a lightbox or input handles it).
+  useEffect(() => {
+    if (!activeCenterTab || lightboxImg) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;
+      if (document.querySelector(".modal-backdrop, .md-lightbox-backdrop")) return;
+      onSelectCenterTab("chat");
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [activeCenterTab, lightboxImg, onSelectCenterTab]);
+
   useEffect(() => {
     if (!topic.archived) setConfirmDelete(false);
   }, [topic.archived]);
 
-  const handleOpenFile = useCallback((ref: string) => {
-    setPreviewFileRef(ref);
-  }, []);
+  const handleOpenFile = useCallback(
+    (ref: string) => {
+      onOpenFileTab(ref);
+    },
+    [onOpenFileTab],
+  );
 
   const handleFillComposer = useCallback(
     (text: string) => {
@@ -320,9 +363,14 @@ export function ChatPane({
         const sep = curr && !curr.endsWith(" ") && !curr.endsWith("\n") ? " " : "";
         return { ...prev, text: `${curr}${sep}${refText} ` };
       });
-      composerRef.current?.focus();
+      if (activeCenterTab) {
+        onSelectCenterTab("chat");
+      }
+      window.requestAnimationFrame(() => {
+        composerRef.current?.focus();
+      });
     },
-    [onDraftChange],
+    [activeCenterTab, onDraftChange, onSelectCenterTab],
   );
 
   const pinToBottomInstant = useCallback(() => {
@@ -405,25 +453,30 @@ export function ChatPane({
 
   const handleJumpToMessage = useCallback(
     (targetId: string, behavior: ScrollBehavior = "smooth") => {
-      const el = document.getElementById(`msg-${targetId}`);
-      if (!el) return;
-      const parentDetails = el.closest("details");
-      if (parentDetails && !parentDetails.open) {
-        parentDetails.open = true;
+      if (activeCenterTab) {
+        onSelectCenterTab("chat");
       }
-      pendingAnchorRef.current = null;
-      isPinnedBottomRef.current = false;
-      el.scrollIntoView({ behavior, block: "center" });
-      setHighlightedMsgId(null);
       window.requestAnimationFrame(() => {
-        setHighlightedMsgId(targetId);
+        const el = document.getElementById(`msg-${targetId}`);
+        if (!el) return;
+        const parentDetails = el.closest("details");
+        if (parentDetails && !parentDetails.open) {
+          parentDetails.open = true;
+        }
+        pendingAnchorRef.current = null;
+        isPinnedBottomRef.current = false;
+        el.scrollIntoView({ behavior, block: "center" });
+        setHighlightedMsgId(null);
+        window.requestAnimationFrame(() => {
+          setHighlightedMsgId(targetId);
+        });
+        if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
+        highlightTimerRef.current = window.setTimeout(() => {
+          setHighlightedMsgId((curr) => (curr === targetId ? null : curr));
+        }, 1600);
       });
-      if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
-      highlightTimerRef.current = window.setTimeout(() => {
-        setHighlightedMsgId((curr) => (curr === targetId ? null : curr));
-      }, 1600);
     },
-    [],
+    [activeCenterTab, onSelectCenterTab],
   );
 
   const handleJumpToBottom = useCallback(() => {
@@ -725,7 +778,76 @@ export function ChatPane({
     >
       <header className={`chat-topbar${!sceneOpen ? " is-scene-closed" : ""}`}>
         <div className="chat-topbar-left">
-          <div className="crumb-wrap">
+          {hasCenterTabs ? (
+            <div className="center-tabs" ref={centerTabsRef} role="tablist" aria-label="主区视图标签">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={centerTabs.activeTabId === "chat"}
+                className={`center-tab${centerTabs.activeTabId === "chat" ? " is-active" : ""}`}
+                title={
+                  primaryProject
+                    ? `${primaryProject.name} / ${topic.title}`
+                    : topic.title
+                }
+                onClick={() => onSelectCenterTab("chat")}
+              >
+                <MessageSquare size={13.5} strokeWidth={1.85} className="center-tab-ico" />
+                <span className="center-tab-name">对话</span>
+              </button>
+
+              {centerTabs.tabs.map((tab) => {
+                const isActive = centerTabs.activeTabId === tab.id;
+                const fullTooltip =
+                  tab.kind === "diff"
+                    ? `${tab.repoName}/${tab.relPath}（Git 更改）`
+                    : tab.fileRef;
+                return (
+                  <div
+                    key={tab.id}
+                    role="tab"
+                    tabIndex={0}
+                    aria-selected={isActive}
+                    className={`center-tab${isActive ? " is-active" : ""}`}
+                    title={fullTooltip}
+                    onClick={() => onSelectCenterTab(tab.id)}
+                    onAuxClick={(e) => {
+                      if (e.button === 1) {
+                        e.preventDefault();
+                        onCloseCenterTab(tab.id);
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        onSelectCenterTab(tab.id);
+                      }
+                    }}
+                  >
+                    {tab.kind === "diff" ? (
+                      <FileDiff size={13.5} strokeWidth={1.85} className="center-tab-ico is-diff" />
+                    ) : (
+                      <FileTypeIcon name={tab.title} size={14} />
+                    )}
+                    <span className="center-tab-name">{tab.title}</span>
+                    <button
+                      type="button"
+                      className="center-tab-close"
+                      title="关闭标签"
+                      aria-label={`关闭 ${tab.title}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onCloseCenterTab(tab.id);
+                      }}
+                    >
+                      <X size={12} />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="crumb-wrap">
             <div className="crumb-repo-wrap" ref={repoMenuRef}>
               <button
                 type="button"
@@ -902,6 +1024,7 @@ export function ChatPane({
               </button>
             )}
           </div>
+          )}
         </div>
 
         <div className="chat-topbar-right">
@@ -1006,8 +1129,19 @@ export function ChatPane({
         </div>
       </header>
 
+      {activeCenterTab && (
+        <CenterTabViewer
+          key={activeCenterTab.id}
+          topicId={topic.id}
+          tab={activeCenterTab}
+          agents={agents}
+          onOpenFile={handleOpenFile}
+          onQuoteFile={handleQuoteFile}
+        />
+      )}
+
       {topic.archived && (
-        <div className="archived-banner" role="status">
+        <div className={`archived-banner${activeCenterTab ? " is-hidden-by-tab" : ""}`} role="status">
           <div className="archived-banner-text">
             <Archive size={13} className="archived-banner-icon" />
             <span>此话题已归档，仅隐藏于侧边栏；发送消息会自动恢复</span>
@@ -1055,7 +1189,7 @@ export function ChatPane({
         </div>
       )}
 
-      <div className="timeline-stage">
+      <div className={`timeline-stage${activeCenterTab ? " is-hidden-by-tab" : ""}`}>
         <div
           className="timeline"
           ref={timelineRef}
@@ -1643,20 +1777,22 @@ export function ChatPane({
       )}
       </div>
 
-      <Composer
-        ref={composerRef}
-        variant="chat"
-        topicId={topic.id}
-        hasProjects={topic.projects.length > 0}
-        agents={agents}
-        activeAgents={activeAgents}
-        draft={draft}
-        onDraftChange={onDraftChange}
-        onSend={handleSendWithScroll}
-        onCancel={onCancel}
-        notice={dropNotice}
-        onClearNotice={() => setDropNotice("")}
-      />
+      <div className={activeCenterTab ? "is-hidden-by-tab" : undefined}>
+        <Composer
+          ref={composerRef}
+          variant="chat"
+          topicId={topic.id}
+          hasProjects={topic.projects.length > 0}
+          agents={agents}
+          activeAgents={activeAgents}
+          draft={draft}
+          onDraftChange={onDraftChange}
+          onSend={handleSendWithScroll}
+          onCancel={onCancel}
+          notice={dropNotice}
+          onClearNotice={() => setDropNotice("")}
+        />
+      </div>
 
       {dragMode !== "none" && (
         <div className="drop-overlay">
@@ -1669,15 +1805,6 @@ export function ChatPane({
             </span>
           </div>
         </div>
-      )}
-
-      {previewFileRef && (
-        <FilePreviewModal
-          topicId={topic.id}
-          fileRef={previewFileRef}
-          onQuoteFile={handleQuoteFile}
-          onClose={() => setPreviewFileRef(null)}
-        />
       )}
 
       {lightboxImg && (

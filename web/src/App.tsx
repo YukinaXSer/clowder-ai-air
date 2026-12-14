@@ -1,4 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  EMPTY_TOPIC_TABS,
+  makeDiffCenterTab,
+  makeFileCenterTab,
+  type CenterTab,
+  type TopicCenterTabs,
+} from "./components/CenterTabViewer";
 import { ChatPane } from "./components/ChatPane";
 import { EMPTY_DRAFT, type DraftAttachment, type TopicDraft } from "./components/Composer";
 import { LibraryView } from "./components/LibraryView";
@@ -134,6 +141,57 @@ export function App() {
   );
   const [refPickerOpen, setRefPickerOpen] = useState(false);
   const [draftsByKey, setDraftsByKey] = useState<Record<string, TopicDraft>>(loadPersistedDrafts);
+  const [centerTabsByTopic, setCenterTabsByTopic] = useState<Record<string, TopicCenterTabs>>({});
+
+  const upsertCenterTab = useCallback((topicId: string, nextTab: CenterTab) => {
+    setCenterTabsByTopic((prev) => {
+      const curr = prev[topicId] ?? EMPTY_TOPIC_TABS;
+      const existsIdx = curr.tabs.findIndex((t) => t.id === nextTab.id);
+      const nextTabs =
+        existsIdx >= 0
+          ? curr.tabs.map((t, i) => (i === existsIdx ? nextTab : t))
+          : [...curr.tabs, nextTab];
+      return {
+        ...prev,
+        [topicId]: { tabs: nextTabs, activeTabId: nextTab.id },
+      };
+    });
+  }, []);
+
+  const selectCenterTab = useCallback((topicId: string, tabId: string) => {
+    setCenterTabsByTopic((prev) => {
+      const curr = prev[topicId];
+      if (!curr || curr.activeTabId === tabId) return prev;
+      return {
+        ...prev,
+        [topicId]: { ...curr, activeTabId: tabId },
+      };
+    });
+  }, []);
+
+  const closeCenterTab = useCallback((topicId: string, tabId: string) => {
+    setCenterTabsByTopic((prev) => {
+      const curr = prev[topicId];
+      if (!curr) return prev;
+      const idx = curr.tabs.findIndex((t) => t.id === tabId);
+      if (idx < 0) return prev;
+      const nextTabs = curr.tabs.filter((t) => t.id !== tabId);
+      if (nextTabs.length === 0) {
+        const copy = { ...prev };
+        delete copy[topicId];
+        return copy;
+      }
+      let nextActive = curr.activeTabId;
+      if (curr.activeTabId === tabId) {
+        const fallback = nextTabs[idx] ?? nextTabs[idx - 1];
+        nextActive = fallback ? fallback.id : "chat";
+      }
+      return {
+        ...prev,
+        [topicId]: { tabs: nextTabs, activeTabId: nextActive },
+      };
+    });
+  }, []);
 
   useEffect(() => {
     persistDrafts(draftsByKey);
@@ -726,6 +784,12 @@ export function App() {
       delete copy[topicId];
       return copy;
     });
+    setCenterTabsByTopic((prev) => {
+      if (!(topicId in prev)) return prev;
+      const copy = { ...prev };
+      delete copy[topicId];
+      return copy;
+    });
     setExternalTopic((prev) => (prev?.id === topicId ? null : prev));
     setActiveTopicId((curr) => (curr === topicId ? topics.find((t) => t.id !== topicId)?.id ?? null : curr));
     await refreshTopics();
@@ -772,6 +836,7 @@ export function App() {
           <UsagePage
             onJumpToTopic={(topicId, msgId) => {
               openTopicById(topicId);
+              selectCenterTab(topicId, "chat");
               if (msgId) setFocusMessageId(msgId);
             }}
           />
@@ -792,6 +857,7 @@ export function App() {
             }}
             onJumpToTopic={(topicId, msgId) => {
               openTopicById(topicId);
+              selectCenterTab(topicId, "chat");
               if (msgId) setFocusMessageId(msgId);
             }}
             onQuoteWork={handleQuoteWork}
@@ -809,6 +875,12 @@ export function App() {
               activeAgents={activeAgents}
               sceneOpen={sceneOpen}
               draft={draftsByKey[activeTopic.id] ?? EMPTY_DRAFT}
+              centerTabs={centerTabsByTopic[activeTopic.id] ?? EMPTY_TOPIC_TABS}
+              onSelectCenterTab={(tabId) => selectCenterTab(activeTopic.id, tabId)}
+              onCloseCenterTab={(tabId) => closeCenterTab(activeTopic.id, tabId)}
+              onOpenFileTab={(fileRef) =>
+                upsertCenterTab(activeTopic.id, makeFileCenterTab(fileRef, activeTopic.projects))
+              }
               onDraftChange={(updater) => updateDraftForKey(activeTopic.id, updater)}
               onToggleScene={() => setSceneOpen((v) => !v)}
               onOpenFilesPanel={(openAttachPicker = false) => {
@@ -871,12 +943,26 @@ export function App() {
                   setSceneOpen(false);
                   setRefPickerOpen(false);
                 }}
-                onQuoteFile={(refText) =>
+                activeCenterTab={
+                  (() => {
+                    const st = centerTabsByTopic[activeTopic.id];
+                    if (!st || st.activeTabId === "chat") return null;
+                    return st.tabs.find((t) => t.id === st.activeTabId) ?? null;
+                  })()
+                }
+                onOpenFile={(fileRef) =>
+                  upsertCenterTab(activeTopic.id, makeFileCenterTab(fileRef, activeTopic.projects))
+                }
+                onOpenDiff={(diff) =>
+                  upsertCenterTab(activeTopic.id, makeDiffCenterTab(diff))
+                }
+                onQuoteFile={(refText) => {
                   updateDraftForKey(activeTopic.id, (prev) => ({
                     ...prev,
                     text: `${prev.text}${prev.text && !prev.text.endsWith(" ") && !prev.text.endsWith("\n") ? " " : ""}${refText} `,
-                  }))
-                }
+                  }));
+                  selectCenterTab(activeTopic.id, "chat");
+                }}
                 onOpenWork={(workId, version) => openWorkView(workId, version)}
               />
             )}
@@ -922,6 +1008,7 @@ export function App() {
           agents={agents}
           onJump={(topicId, msgId) => {
             openTopicById(topicId);
+            selectCenterTab(topicId, "chat");
             setFocusMessageId(msgId ?? null);
           }}
           onClose={() => setSearchOpen(false)}

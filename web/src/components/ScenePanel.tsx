@@ -30,12 +30,11 @@ import {
   type TreeListing,
   type Work,
 } from "../lib/api";
+import { type CenterTab } from "./CenterTabViewer";
 import { CLOWDER_FILE_REF_MIME } from "./Composer";
 import { FileTypeIcon } from "./FileTypeIcon";
 import { FolderPickerPopover, shortenHomePath } from "./FolderPickerPopover";
-import { GitDiffModal } from "./GitDiffModal";
 import { WORK_KIND_LABELS, formatRelativeWorkTime } from "./WorkPreviewSurface";
-import { FilePreviewModal } from "./markdown/FilePreviewModal";
 
 type PanelTab = "files" | "changes" | "works";
 type SortMode = "name" | "modified" | "type";
@@ -101,6 +100,14 @@ interface ScenePanelProps {
   onRemoveProject: (projectId: string) => Promise<void>;
   onSetPrimaryProject: (projectId: string) => Promise<void>;
   onClose: () => void;
+  activeCenterTab?: CenterTab | null;
+  onOpenFile: (fileRef: string) => void;
+  onOpenDiff: (diff: {
+    repoPath: string;
+    repoName: string;
+    relPath: string;
+    status: string;
+  }) => void;
   onQuoteFile: (refText: string) => void;
   onOpenWork: (workId: string, version?: number) => void;
 }
@@ -119,6 +126,9 @@ export function ScenePanel({
   onRemoveProject,
   onSetPrimaryProject,
   onClose,
+  activeCenterTab,
+  onOpenFile,
+  onOpenDiff,
   onQuoteFile,
   onOpenWork,
 }: ScenePanelProps) {
@@ -156,15 +166,6 @@ export function ScenePanel({
   const [gitRepos, setGitRepos] = useState<GitRepoStatus[]>([]);
   const [gitLoading, setGitLoading] = useState(false);
 
-  // Preview modals
-  const [previewFilePath, setPreviewFilePath] = useState<string | null>(null);
-  const [previewDiff, setPreviewDiff] = useState<{
-    repoPath: string;
-    repoName: string;
-    relPath: string;
-    status: string;
-  } | null>(null);
-
   const sortMenuRef = useRef<HTMLDivElement>(null);
   const treeCacheRef = useRef(treeCache);
   treeCacheRef.current = treeCache;
@@ -178,8 +179,6 @@ export function ScenePanel({
     setCreating(null);
     setCreateName("");
     setCreateError("");
-    setPreviewFilePath(null);
-    setPreviewDiff(null);
   }, [topic.id]);
 
   // Persist hidden-files preference.
@@ -505,7 +504,7 @@ export function ScenePanel({
       if (res.entry.isDir) {
         setExpandedDirs((prev) => ({ ...prev, [res.entry.path]: true }));
       } else {
-        setPreviewFilePath(res.entry.path);
+        onOpenFile(res.entry.path);
       }
       scheduleGitRefresh();
     } catch (e) {
@@ -649,7 +648,11 @@ export function ScenePanel({
         {isCreatingHere && renderInlineCreateRow(depth)}
         {visibleEntries.map((entry) => {
           const rel = entry.path.startsWith(prefix) ? entry.path.slice(prefix.length) : entry.name;
-          const isSelected = selectedPath === entry.path;
+          const isOpenInCenter =
+            !entry.isDir &&
+            activeCenterTab?.kind === "file" &&
+            activeCenterTab.canonicalPath === entry.path;
+          const isSelected = isOpenInCenter || (!activeCenterTab && selectedPath === entry.path);
 
           if (entry.isDir) {
             const isOpen = Boolean(expandedDirs[entry.path]);
@@ -707,7 +710,7 @@ export function ScenePanel({
               onClick={() => {
                 setSelectedPath(entry.path);
                 setSelectedIsDir(false);
-                setPreviewFilePath(entry.path);
+                onOpenFile(entry.path);
               }}
             >
               <FileTypeIcon name={entry.name} size={15} />
@@ -799,7 +802,11 @@ export function ScenePanel({
           )}
           {repo.files.map((file: GitChangeFile) => {
             const { fileName, dirPart } = splitRelPath(file.relPath);
-            const isSelected = selectedPath === file.path;
+            const isOpenDiff =
+              activeCenterTab?.kind === "diff" &&
+              activeCenterTab.repoPath === repo.projectPath &&
+              activeCenterTab.relPath === file.relPath;
+            const isSelected = isOpenDiff || (!activeCenterTab && selectedPath === file.path);
             return (
               <div
                 key={file.path}
@@ -808,7 +815,7 @@ export function ScenePanel({
                 onClick={() => {
                   setSelectedPath(file.path);
                   setSelectedIsDir(false);
-                  setPreviewDiff({
+                  onOpenDiff({
                     repoPath: repo.projectPath,
                     repoName: repo.projectName,
                     relPath: file.relPath,
@@ -1169,7 +1176,7 @@ export function ScenePanel({
                         } else {
                           setSelectedPath(hit.path);
                           setSelectedIsDir(false);
-                          setPreviewFilePath(hit.path);
+                          onOpenFile(hit.path);
                         }
                       }}
                     >
@@ -1300,31 +1307,6 @@ export function ScenePanel({
           })
         )}
       </div>
-
-      {previewFilePath && (
-        <FilePreviewModal
-          topicId={topic.id}
-          fileRef={previewFilePath}
-          onQuoteFile={(refText) => onQuoteFile(`\`${refText}\``)}
-          onClose={() => setPreviewFilePath(null)}
-        />
-      )}
-
-      {previewDiff && (
-        <GitDiffModal
-          topicId={topic.id}
-          repoPath={previewDiff.repoPath}
-          repoName={previewDiff.repoName}
-          relPath={previewDiff.relPath}
-          status={previewDiff.status}
-          onOpenFullFile={(fullPath) => {
-            setPreviewDiff(null);
-            setPreviewFilePath(fullPath);
-          }}
-          onQuoteFile={onQuoteFile}
-          onClose={() => setPreviewDiff(null)}
-        />
-      )}
     </aside>
   );
 }

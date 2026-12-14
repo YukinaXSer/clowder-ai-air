@@ -818,15 +818,21 @@
 }
 
 .md-file-lines {
-  padding: 8px 0;
+  padding: 10px 0 28px;
   font-family: var(--font-code);
   font-size: 12.5px;
-  line-height: 1.56;
+  line-height: 1.62;
 }
 
 .md-file-line {
   display: flex;
-  padding: 0 14px 0 0;
+  align-items: flex-start;
+  padding: 0 18px 0 0;
+  min-width: fit-content;
+}
+
+.md-file-lines.is-wrap .md-file-line {
+  min-width: 0;
 }
 
 .md-file-line.is-focus {
@@ -834,7 +840,7 @@
 }
 
 .md-file-ln {
-  width: 48px;
+  width: 52px;
   padding-right: 12px;
   text-align: right;
   color: var(--ink-3);
@@ -843,9 +849,29 @@
   font-variant-numeric: tabular-nums;
 }
 
+.md-file-ln.is-selectable {
+  cursor: pointer;
+}
+
+.md-file-ln.is-selectable:hover {
+  color: var(--blue);
+}
+
+.md-file-line.is-focus .md-file-ln {
+  color: var(--blue);
+  font-weight: 600;
+}
+
 .md-file-code {
+  flex: 1;
+  min-width: 0;
   white-space: pre;
   color: var(--ink-strong);
+}
+
+.md-file-lines.is-wrap .md-file-code {
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .md-file-truncated {
