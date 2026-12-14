@@ -47,7 +47,7 @@ jobs:
           cp -R web/dist/* internal/server/webdist/
 
       - name: Run Go tests
-        run: go test -race ./...
+        run: go test -race ./cmd/clowder ./internal/...
 
       - name: Cross-compile and package binaries
         env:
@@ -97,3 +97,109 @@ jobs:
               --title "Clowder AI ${TAG}" \
               --generate-notes
           fi
+
+  desktop-release:
+    needs: release
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14
+            platform: darwin
+            arch: arm64
+          - os: macos-13
+            platform: darwin
+            arch: amd64
+          - os: windows-latest
+            platform: windows
+            arch: amd64
+          - os: ubuntu-24.04
+            platform: linux
+            arch: amd64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          check-latest: true
+
+      - name: Install Linux GTK4/WebKitGTK dependencies
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev pkg-config
+
+      - name: Build embedded web UI
+        shell: bash
+        run: |
+          cd web
+          pnpm install --frozen-lockfile || pnpm install
+          pnpm build
+          cd ..
+          rm -rf internal/server/webdist/*
+          cp -R web/dist/* internal/server/webdist/
+
+      - name: Package macOS desktop app (.dmg)
+        if: matrix.platform == 'darwin'
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          SHORT_SHA="${COMMIT:0:7}"
+          APP_VER="${TAG#v}"
+          make desktop-macos VERSION="${TAG}" APP_VERSION="${APP_VER}" COMMIT="${SHORT_SHA}"
+          mv "bin/Clowder-AI-darwin-${{ matrix.arch }}.dmg" "bin/Clowder-AI_${TAG}_darwin_${{ matrix.arch }}.dmg"
+
+      - name: Package Windows desktop installer (.exe + .zip)
+        if: matrix.platform == 'windows'
+        shell: bash
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          SHORT_SHA="${COMMIT:0:7}"
+          APP_VER="${TAG#v}"
+          go run github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0 generate webview2bootstrapper -dir build/desktop/windows/nsis
+          make desktop-windows VERSION="${TAG}" APP_VERSION="${APP_VER}" COMMIT="${SHORT_SHA}" WIN_ARCH="${{ matrix.arch }}"
+          mv "bin/Clowder-AI-windows-${{ matrix.arch }}.zip" "bin/Clowder-AI_${TAG}_windows_${{ matrix.arch }}.zip"
+          mv "bin/Clowder-AI-windows-${{ matrix.arch }}-installer.exe" "bin/Clowder-AI_${TAG}_windows_${{ matrix.arch }}-installer.exe"
+
+      - name: Package Linux desktop packages (.deb + .rpm)
+        if: matrix.platform == 'linux'
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          SHORT_SHA="${COMMIT:0:7}"
+          APP_VER="${TAG#v}"
+          make desktop-linux VERSION="${TAG}" APP_VERSION="${APP_VER}" COMMIT="${SHORT_SHA}" LINUX_ARCH="${{ matrix.arch }}"
+          mv "bin/Clowder-AI-linux-${{ matrix.arch }}.deb" "bin/Clowder-AI_${TAG}_linux_${{ matrix.arch }}.deb"
+          mv "bin/Clowder-AI-linux-${{ matrix.arch }}.rpm" "bin/Clowder-AI_${TAG}_linux_${{ matrix.arch }}.rpm"
+
+      - name: Upload desktop installers to GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=(bin/Clowder-AI_${TAG}_*)
+          gh release upload "${TAG}" "${files[@]}" --clobber

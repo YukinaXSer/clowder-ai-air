@@ -8,26 +8,19 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
 
-	"github.com/liu-zhengdong/clowder-ai/internal/engine"
-	"github.com/liu-zhengdong/clowder-ai/internal/library"
-	"github.com/liu-zhengdong/clowder-ai/internal/runtime"
-	"github.com/liu-zhengdong/clowder-ai/internal/server"
-	"github.com/liu-zhengdong/clowder-ai/internal/store"
+	"github.com/liu-zhengdong/clowder-ai/internal/localserver"
 )
 
 func main() {
-	home, _ := os.UserHomeDir()
-	defaultDB := filepath.Join(home, ".clowder-v2", "clowder.db")
+	defaultDB := localserver.DefaultDBPath()
 	var err error
 	sub := ""
 	if len(os.Args) >= 2 {
@@ -114,84 +107,23 @@ func runServer(args []string, defaultDB string) error {
 		return err
 	}
 
-	absData, err := filepath.Abs(*dataPath)
+	inst, err := localserver.Start(context.Background(), localserver.Options{
+		Addr:           *addr,
+		DataPath:       *dataPath,
+		Version:        version,
+		SeedCwdProject: true,
+	})
 	if err != nil {
 		return err
 	}
-
-	st, err := store.Open(absData)
-	if err != nil {
-		return fmt.Errorf("open store: %w", err)
-	}
-	defer st.Close()
-
-	ctx := context.Background()
-	if n, err := st.MarkInterruptedStreamingMessages(ctx); err != nil {
-		log.Printf("warn: mark interrupted messages: %v", err)
-	} else if n > 0 {
-		log.Printf("recovered %d interrupted streaming message(s) from previous run", n)
-	}
-
-	if err := st.SeedDefaultAgents(ctx); err != nil {
-		return fmt.Errorf("seed default agents: %w", err)
-	}
-
-	// Ensure current working directory is available as an initial project when projects list is empty.
-	if projs, err := st.ListProjects(ctx); err == nil && len(projs) == 0 {
-		if wd, err := os.Getwd(); err == nil {
-			_, _ = st.EnsureProject(ctx, "", wd)
-		}
-	}
-
-	reg := runtime.NewDefaultRegistry()
-	eng := engine.New(st, reg)
-	exePath, _ := resolveExecutablePath()
-	eng.SetCLIEnv(normalizeLoopbackURL(*addr), exePath, absData)
-	srv := server.New(st, eng, reg)
-	srv.SetLibraryManager(library.NewManager(library.DefaultDirForDB(absData)))
-	srv.SetBrowserEnv(normalizeLoopbackURL(*addr), exePath)
-	srv.SetVersion(version)
-	defer srv.Close()
-
-	ln, err := net.Listen("tcp", *addr)
-	if err != nil {
-		return fmt.Errorf("listen %s: %w", *addr, err)
-	}
-	srv.WarmHarnesses(ctx)
-
-	if err := writeServerState(absData, serverState{
-		PID:       os.Getpid(),
-		Addr:      *addr,
-		DataPath:  absData,
-		Version:   version,
-		StartedAt: time.Now().UTC().Format(time.RFC3339),
-		LogPath:   serverLogPath(absData),
-	}); err != nil {
-		log.Printf("warn: write server state: %v", err)
-	}
-	defer removeServerStateIfOwner(absData, os.Getpid())
-
-	httpSrv := &http.Server{
-		Addr:              *addr,
-		Handler:           srv.Handler(),
-		ReadHeaderTimeout: 10 * time.Second,
-	}
-
-	serveErr := make(chan error, 1)
-	go func() {
-		log.Printf("Clowder AI %s listening on %s (db: %s)", version, normalizeLoopbackURL(*addr), absData)
-		if err := httpSrv.Serve(ln); err != nil && err != http.ErrServerClosed {
-			serveErr <- err
-		}
-		close(serveErr)
-	}()
 
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
 	defer signal.Stop(stop)
 
 	select {
-	case err := <-serveErr:
+	case err := <-inst.Err():
+		_ = inst.Close(context.Background())
 		return err
 	case <-stop:
 	}
@@ -199,26 +131,12 @@ func runServer(args []string, defaultDB string) error {
 	log.Println("shutting down...")
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_ = httpSrv.Shutdown(shutdownCtx)
-	eng.Wait()
+	_ = inst.Close(shutdownCtx)
 	return nil
 }
 
 func normalizeLoopbackURL(addr string) string {
-	addr = strings.TrimSpace(addr)
-	if strings.HasPrefix(addr, ":") {
-		return "http://127.0.0.1" + addr
-	}
-	if strings.HasPrefix(addr, "0.0.0.0:") {
-		return "http://127.0.0.1:" + strings.TrimPrefix(addr, "0.0.0.0:")
-	}
-	if strings.HasPrefix(addr, "[::]:") {
-		return "http://127.0.0.1:" + strings.TrimPrefix(addr, "[::]:")
-	}
-	if !strings.HasPrefix(addr, "http://") && !strings.HasPrefix(addr, "https://") {
-		return "http://" + addr
-	}
-	return addr
+	return localserver.NormalizeLoopbackURL(addr)
 }
 
 func runPingCLI(args []string) error {

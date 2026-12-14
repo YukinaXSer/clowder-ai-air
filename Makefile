@@ -1,10 +1,15 @@
-.PHONY: test build build-web install run dev
+.PHONY: test build build-web install run dev desktop-macos desktop-windows desktop-linux
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+APP_VERSION ?= $(shell echo "$(VERSION)" | grep -Eo '^[vV]?[0-9]+\.[0-9]+\.[0-9]+' | sed 's/^[vV]//' | grep . || echo 2.0.0)
 COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo none)
 DATE    ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 LDFLAGS := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.buildDate=$(DATE)
 INSTALL_DIR ?= $(HOME)/.local/bin
+WAILS3  := go run github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
+HOST_ARCH := $(shell go env GOARCH)
+WIN_ARCH ?= amd64
+LINUX_ARCH ?= amd64
 
 test:
 	go test -race ./...
@@ -27,3 +32,68 @@ install: build
 
 run:
 	go run ./cmd/clowder
+
+desktop-macos: build-web
+	mkdir -p bin
+	MACOSX_DEPLOYMENT_TARGET=13.0 CGO_CFLAGS="-mmacosx-version-min=13.0" CGO_LDFLAGS="-mmacosx-version-min=13.0" \
+		go build -tags production -trimpath -ldflags "$(LDFLAGS)" -o "bin/clowder-desktop" ./cmd/clowder-desktop
+	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o "bin/clowder" ./cmd/clowder
+	rm -rf "bin/Clowder AI.app" "bin/dmg-stage" "bin/Clowder-AI-darwin-$(HOST_ARCH).dmg"
+	mkdir -p "bin/Clowder AI.app/Contents/MacOS" "bin/Clowder AI.app/Contents/Resources/bin"
+	sed 's/__VERSION__/$(APP_VERSION)/g' build/desktop/darwin/Info.plist > "bin/Clowder AI.app/Contents/Info.plist"
+	cp build/desktop/darwin/icons.icns "bin/Clowder AI.app/Contents/Resources/icons.icns"
+	cp "bin/clowder-desktop" "bin/Clowder AI.app/Contents/MacOS/clowder-desktop"
+	cp "bin/clowder" "bin/Clowder AI.app/Contents/Resources/bin/clowder"
+	chmod 0755 "bin/Clowder AI.app/Contents/MacOS/clowder-desktop" "bin/Clowder AI.app/Contents/Resources/bin/clowder"
+	xattr -cr "bin/Clowder AI.app"
+	codesign --force --deep --sign - "bin/Clowder AI.app"
+	mkdir -p "bin/dmg-stage"
+	cp -R "bin/Clowder AI.app" "bin/dmg-stage/"
+	ln -s /Applications "bin/dmg-stage/Applications"
+	hdiutil create -volname "Clowder AI" -srcfolder "bin/dmg-stage" -ov -format UDZO "bin/Clowder-AI-darwin-$(HOST_ARCH).dmg"
+	rm -rf "bin/dmg-stage"
+	@echo "Built bin/Clowder AI.app and bin/Clowder-AI-darwin-$(HOST_ARCH).dmg"
+
+desktop-windows: build-web
+	mkdir -p "bin/windows-$(WIN_ARCH)"
+	$(WAILS3) generate syso -arch $(WIN_ARCH) \
+		-icon build/desktop/windows/icon.ico \
+		-manifest build/desktop/windows/wails.exe.manifest \
+		-info build/desktop/windows/info.json \
+		-out "cmd/clowder-desktop/rsrc_windows_$(WIN_ARCH).syso"
+	CGO_ENABLED=0 GOOS=windows GOARCH=$(WIN_ARCH) \
+		go build -tags production -trimpath -ldflags "$(LDFLAGS) -H windowsgui" -o "bin/windows-$(WIN_ARCH)/clowder-desktop.exe" ./cmd/clowder-desktop; \
+		status=$$?; rm -f "cmd/clowder-desktop/rsrc_windows_$(WIN_ARCH).syso"; exit $$status
+	CGO_ENABLED=0 GOOS=windows GOARCH=$(WIN_ARCH) \
+		go build -trimpath -ldflags "$(LDFLAGS)" -o "bin/windows-$(WIN_ARCH)/clowder.exe" ./cmd/clowder
+	(cd "bin/windows-$(WIN_ARCH)" && zip -q "../Clowder-AI-windows-$(WIN_ARCH).zip" clowder-desktop.exe clowder.exe)
+	@if command -v makensis >/dev/null 2>&1; then \
+		SKIP_WV2=""; \
+		if [ ! -f build/desktop/windows/nsis/MicrosoftEdgeWebview2Setup.exe ]; then SKIP_WV2="-DWAILS_SKIP_WEBVIEW2"; fi; \
+		ARCH_UPPER=$$(echo "$(WIN_ARCH)" | tr 'a-z' 'A-Z'); \
+		makensis $$SKIP_WV2 \
+			-DINFO_PRODUCTVERSION="$(APP_VERSION)" \
+			-DARG_WAILS_$${ARCH_UPPER}_BINARY="$$(pwd)/bin/windows-$(WIN_ARCH)/clowder-desktop.exe" \
+			-DARG_CLI_BINARY="$$(pwd)/bin/windows-$(WIN_ARCH)/clowder.exe" \
+			-DARG_OUTFILE="$$(pwd)/bin/Clowder-AI-windows-$(WIN_ARCH)-installer.exe" \
+			build/desktop/windows/nsis/project.nsi; \
+		echo "Built bin/Clowder-AI-windows-$(WIN_ARCH)-installer.exe"; \
+	else \
+		echo "Built bin/Clowder-AI-windows-$(WIN_ARCH).zip (install makensis to also generate NSIS installer .exe)"; \
+	fi
+
+desktop-linux: build-web
+	rm -rf bin/linux
+	mkdir -p bin/linux
+	@if [ "$$(go env GOOS)" = "linux" ] && [ "$$(go env GOARCH)" = "$(LINUX_ARCH)" ]; then \
+		go build -tags production -trimpath -ldflags "$(LDFLAGS)" -o "bin/linux/clowder-desktop" ./cmd/clowder-desktop; \
+	else \
+		CGO_ENABLED=0 GOOS=linux GOARCH=$(LINUX_ARCH) \
+			go build -tags "production,purego" -trimpath -ldflags "$(LDFLAGS)" -o "bin/linux/clowder-desktop" ./cmd/clowder-desktop; \
+	fi
+	CGO_ENABLED=0 GOOS=linux GOARCH=$(LINUX_ARCH) \
+		go build -trimpath -ldflags "$(LDFLAGS)" -o "bin/linux/clowder" ./cmd/clowder
+	sed -e 's/__ARCH__/$(LINUX_ARCH)/g' -e 's/__VERSION__/$(APP_VERSION)/g' build/desktop/linux/nfpm/nfpm.yaml > bin/linux/nfpm.yaml
+	$(WAILS3) tool package -format deb -name "Clowder-AI-linux-$(LINUX_ARCH)" -config bin/linux/nfpm.yaml -out bin
+	$(WAILS3) tool package -format rpm -name "Clowder-AI-linux-$(LINUX_ARCH)" -config bin/linux/nfpm.yaml -out bin
+	@echo "Built bin/Clowder-AI-linux-$(LINUX_ARCH).deb and .rpm"
