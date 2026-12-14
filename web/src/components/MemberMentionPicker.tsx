@@ -1,6 +1,7 @@
-import { AtSign, Check, Users } from "lucide-react";
+import { AtSign, Check, Sparkles, Users } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { Agent } from "../lib/api";
+import type { Agent, RoutingDecision } from "../lib/api";
+import { summarizeRoutingPreview } from "../lib/routingPreview";
 import { AgentAvatar, formatHarnessModel } from "./AgentAvatar";
 
 interface MemberMentionPickerProps {
@@ -9,6 +10,7 @@ interface MemberMentionPickerProps {
   onDraftChange: (next: string) => void;
   onFocusInput?: () => void;
   placement?: "up" | "down";
+  routingPreview?: RoutingDecision | null;
 }
 
 function escapeRegExp(s: string): string {
@@ -87,6 +89,7 @@ export function MemberMentionPicker({
   onDraftChange,
   onFocusInput,
   placement = "up",
+  routingPreview = null,
 }: MemberMentionPickerProps) {
   const [open, setOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -111,22 +114,30 @@ export function MemberMentionPicker({
     };
   }, [open]);
 
-  const mentionedAll = useMemo(() => hasTokenMention(draft, "all"), [draft]);
+  const mentionedAll = useMemo(
+    () => hasTokenMention(draft, "all") || hasTokenMention(draft, "全体"),
+    [draft],
+  );
   const selectedAgents = useMemo(
     () => agents.filter((a) => isAgentMentioned(draft, a)),
     [agents, draft],
   );
+  const summary = useMemo(
+    () => summarizeRoutingPreview(routingPreview, agents),
+    [routingPreview, agents],
+  );
 
   if (agents.length === 0) return null;
 
-  const hasAny = mentionedAll || selectedAgents.length > 0;
+  const hasExplicitDraft = mentionedAll || selectedAgents.length > 0;
+  const isExplicit = summary.kind === "explicit" || (summary.kind === "empty" && hasExplicitDraft);
   const maxVisibleStack = 4;
 
   const toggleAgent = (agent: Agent) => {
     if (isAgentMentioned(draft, agent)) {
       onDraftChange(removeTokensFromDraft(draft, agentTokens(agent)));
     } else {
-      const base = mentionedAll ? removeTokensFromDraft(draft, ["all"]) : draft;
+      const base = mentionedAll ? removeTokensFromDraft(draft, ["all", "全体"]) : draft;
       onDraftChange(insertHandleIntoDraft(base, agent.name));
     }
     onFocusInput?.();
@@ -134,7 +145,7 @@ export function MemberMentionPicker({
 
   const toggleAll = () => {
     if (mentionedAll) {
-      onDraftChange(removeTokensFromDraft(draft, ["all"]));
+      onDraftChange(removeTokensFromDraft(draft, ["all", "全体"]));
     } else {
       const allTokens = agents.flatMap((a) => agentTokens(a));
       const base = removeTokensFromDraft(draft, allTokens);
@@ -144,35 +155,141 @@ export function MemberMentionPicker({
   };
 
   const clearAll = () => {
-    const allTokens = ["all", ...agents.flatMap((a) => agentTokens(a))];
+    const allTokens = [
+      "all",
+      "全体",
+      "topic",
+      "thread",
+      "本帖",
+      "本话题",
+      ...agents.flatMap((a) => agentTokens(a)),
+    ];
     onDraftChange(removeTokensFromDraft(draft, allTokens));
     onFocusInput?.();
   };
 
-  const stackAgents = mentionedAll
-    ? agents.slice(0, maxVisibleStack)
-    : selectedAgents.slice(0, maxVisibleStack);
-  const overflowCount = mentionedAll
-    ? Math.max(0, agents.length - maxVisibleStack)
-    : Math.max(0, selectedAgents.length - maxVisibleStack);
+  const explicitTargets =
+    summary.kind === "explicit"
+      ? summary.targets
+      : mentionedAll
+        ? agents
+        : selectedAgents;
+  const displayTargets =
+    summary.kind === "fallback" || summary.kind === "steer" ? summary.targets : explicitTargets;
+  const stackAgents = displayTargets.slice(0, maxVisibleStack);
+  const overflowCount = Math.max(0, displayTargets.length - maxVisibleStack);
+  const isAllExplicit =
+    isExplicit && (summary.kind === "explicit" ? summary.allSelected : mentionedAll);
 
-  const triggerTitle = mentionedAll
-    ? "已呼叫：全体成员（点击调整）"
-    : selectedAgents.length > 0
-      ? `已呼叫：${selectedAgents.map((a) => a.displayName).join("、")}（点击调整）`
-      : "选择要呼叫的成员";
+  const implicitTargetIds = new Set(
+    summary.kind === "fallback" || summary.kind === "steer"
+      ? summary.targets.map((a) => a.id)
+      : [],
+  );
+
+  const triggerTitle =
+    summary.kind !== "empty"
+      ? summary.tooltip
+      : mentionedAll
+        ? "已呼叫：全体成员（点击调整）"
+        : selectedAgents.length > 0
+          ? `已呼叫：${selectedAgents.map((a) => a.displayName).join("、")}（点击调整）`
+          : "选择要呼叫的成员";
+
+  const triggerClass = [
+    "mention-picker-trigger",
+    open ? "is-open" : "",
+    isExplicit ? "is-active" : "",
+    !isExplicit && summary.kind === "steer" ? "is-steer" : "",
+    !isExplicit && (summary.kind === "fallback" || summary.kind === "auto") ? "is-preview" : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+
+  const targetNameLabel = (targets: Agent[], isAll: boolean) => {
+    if (isAll) return "全员";
+    if (targets.length === 1) return targets[0].displayName;
+    return `${targets.length} 位`;
+  };
 
   return (
     <div className="mention-picker-wrap" ref={wrapRef}>
       <button
         type="button"
-        className={`mention-picker-trigger${open ? " is-open" : ""}${hasAny ? " is-active" : ""}`}
+        className={triggerClass}
         aria-expanded={open}
         aria-haspopup="menu"
         title={triggerTitle}
         onClick={() => setOpen((v) => !v)}
       >
-        {!hasAny ? (
+        {isExplicit ? (
+          <>
+            {isAllExplicit ? (
+              <Users size={13} className="mention-picker-ico is-accent" />
+            ) : (
+              <AtSign size={13} className="mention-picker-ico is-accent" />
+            )}
+            <span className="mention-avatar-stack is-selected-stack">
+              {stackAgents.map((a) => (
+                <span key={a.id} className="mention-stack-item">
+                  <AgentAvatar agent={a} size={18} />
+                </span>
+              ))}
+              {overflowCount > 0 && (
+                <span className="mention-stack-more">+{overflowCount}</span>
+              )}
+            </span>
+            <span className="mention-picker-name">
+              {targetNameLabel(explicitTargets, isAllExplicit)}
+            </span>
+            {summary.kind === "explicit" && summary.shortTag && (
+              <span className="mention-picker-meta">· {summary.shortTag}</span>
+            )}
+          </>
+        ) : summary.kind === "steer" ? (
+          <>
+            <span className="mention-steer-dot" aria-hidden="true" />
+            <span className="mention-picker-prefix is-steer">插话</span>
+            <span className="mention-avatar-stack">
+              {stackAgents.map((a) => (
+                <span key={a.id} className="mention-stack-item">
+                  <AgentAvatar agent={a} size={18} />
+                </span>
+              ))}
+              {overflowCount > 0 && (
+                <span className="mention-stack-more">+{overflowCount}</span>
+              )}
+            </span>
+            <span className="mention-picker-name">
+              {targetNameLabel(summary.targets, false)}
+            </span>
+          </>
+        ) : summary.kind === "auto" ? (
+          <>
+            <Sparkles size={13} className="mention-picker-ico" />
+            <span className="mention-picker-name">自动分配</span>
+          </>
+        ) : summary.kind === "fallback" ? (
+          <>
+            <span className="mention-picker-prefix">发给</span>
+            <span className="mention-avatar-stack">
+              {stackAgents.map((a) => (
+                <span key={a.id} className="mention-stack-item">
+                  <AgentAvatar agent={a} size={18} />
+                </span>
+              ))}
+              {overflowCount > 0 && (
+                <span className="mention-stack-more">+{overflowCount}</span>
+              )}
+            </span>
+            <span className="mention-picker-name">
+              {targetNameLabel(summary.targets, false)}
+            </span>
+            {summary.shortTag && (
+              <span className="mention-picker-meta">· {summary.shortTag}</span>
+            )}
+          </>
+        ) : (
           <>
             <AtSign size={13.5} className="mention-picker-ico" />
             <span>呼叫成员</span>
@@ -183,25 +300,6 @@ export function MemberMentionPicker({
                 </span>
               ))}
             </span>
-          </>
-        ) : (
-          <>
-            {mentionedAll ? (
-              <Users size={13} className="mention-picker-ico is-accent" />
-            ) : (
-              <AtSign size={13} className="mention-picker-ico is-accent" />
-            )}
-            <span className="mention-avatar-stack is-selected-stack">
-              {stackAgents.map((a) => (
-                <span key={a.id} className="mention-stack-item">
-                  <AgentAvatar agent={a} size={20} />
-                </span>
-              ))}
-              {overflowCount > 0 && (
-                <span className="mention-stack-more">+{overflowCount}</span>
-              )}
-            </span>
-            {mentionedAll && <span className="mention-picker-all-tag">全员</span>}
           </>
         )}
       </button>
@@ -214,7 +312,7 @@ export function MemberMentionPicker({
         >
           <div className="member-pop-head">
             <span>选择要呼叫的成员</span>
-            {hasAny ? (
+            {hasExplicitDraft || summary.kind === "explicit" ? (
               <button
                 type="button"
                 className="member-pop-clear"
@@ -230,6 +328,7 @@ export function MemberMentionPicker({
           <div className="member-pop-list">
             {agents.map((a) => {
               const sel = isAgentMentioned(draft, a);
+              const isImplicitHit = !isExplicit && implicitTargetIds.has(a.id);
               const spec = formatHarnessModel(a.adapter, a.model);
               return (
                 <button
@@ -245,7 +344,13 @@ export function MemberMentionPicker({
                     <span className="member-pop-name">{a.displayName}</span>
                     <span className="member-pop-sub">{spec}</span>
                   </span>
-                  {sel && <Check size={13} className="member-pop-check" />}
+                  {sel ? (
+                    <Check size={13} className="member-pop-check" />
+                  ) : isImplicitHit ? (
+                    <span className="member-pop-default">
+                      {summary.kind === "steer" ? "实时插话" : "当前默认"}
+                    </span>
+                  ) : null}
                 </button>
               );
             })}

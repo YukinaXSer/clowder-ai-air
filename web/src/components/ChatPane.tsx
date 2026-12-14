@@ -1757,6 +1757,14 @@ export function ChatPane({
           ref={composerRef}
           variant="chat"
           topicId={topic.id}
+          leadAgentId={topic.leadAgentId}
+          routingRefreshKey={`${topic.leadAgentId}|${(topic.preferredAgentIds ?? []).join(",")}|${activeAgents.join(",")}|${(() => {
+            for (let i = messages.length - 1; i >= 0; i--) {
+              const m = messages[i];
+              if (m.channel !== "dm") return `${m.id}:${m.status}:${messages.length}`;
+            }
+            return `0:${messages.length}`;
+          })()}|${agents.map((a) => `${a.id}:${a.available ? 1 : 0}:${a.name}`).join(",")}`}
           hasProjects={topic.projects.length > 0}
           agents={agents}
           activeAgents={activeAgents}

@@ -20,7 +20,14 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { api, type Agent, type Attachment, type TopicFileSearchHit } from "../lib/api";
+import {
+  api,
+  type Agent,
+  type Attachment,
+  type RoutingDecision,
+  type TopicFileSearchHit,
+} from "../lib/api";
+import { computeDraftRoutingPreview } from "../lib/routingPreview";
 import {
   applyCompletionReplacement,
   detectCompletionTrigger,
@@ -138,6 +145,8 @@ const MODE_TAGS = [
 interface ComposerProps {
   variant?: "chat" | "draft";
   topicId?: string;
+  leadAgentId?: string;
+  routingRefreshKey?: string;
   hasProjects?: boolean;
   agents: Agent[];
   activeAgents?: string[];
@@ -155,6 +164,8 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   {
     variant = "chat",
     topicId,
+    leadAgentId = "",
+    routingRefreshKey = "",
     hasProjects = false,
     agents,
     activeAgents = [],
@@ -177,6 +188,11 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   const [dismissedKey, setDismissedKey] = useState<string | null>(null);
   const [fileHits, setFileHits] = useState<TopicFileSearchHit[]>([]);
   const [lightboxImg, setLightboxImg] = useState<{ src: string; alt?: string } | null>(null);
+  const [remoteRoutingPreview, setRemoteRoutingPreview] = useState<RoutingDecision | null>(null);
+
+  const previewSeqRef = useRef(0);
+  const lastPreviewTopicRef = useRef<string | undefined>(undefined);
+  const lastPreviewRefreshKeyRef = useRef<string>("");
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
@@ -199,6 +215,50 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   const pendingComposeTimerRef = useRef<number | null>(null);
 
   const availAgents = useMemo(() => agents.filter((a) => a.available), [agents]);
+
+  useEffect(() => {
+    if (variant !== "chat" || !topicId) {
+      lastPreviewTopicRef.current = undefined;
+      setRemoteRoutingPreview(null);
+      return;
+    }
+    const topicChanged = lastPreviewTopicRef.current !== topicId;
+    const keyChanged = lastPreviewRefreshKeyRef.current !== routingRefreshKey;
+    lastPreviewTopicRef.current = topicId;
+    lastPreviewRefreshKeyRef.current = routingRefreshKey;
+    if (topicChanged) {
+      setRemoteRoutingPreview(null);
+    }
+
+    const seq = ++previewSeqRef.current;
+    const delayMs = topicChanged || keyChanged || draft.text.trim() === "" ? 0 : 80;
+    const timer = window.setTimeout(() => {
+      void api
+        .previewRouting(topicId, draft.text)
+        .then((res) => {
+          if (previewSeqRef.current === seq) {
+            setRemoteRoutingPreview(res);
+          }
+        })
+        .catch(() => {
+          // Keep last preview silently on transient error.
+        });
+    }, delayMs);
+
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [variant, topicId, draft.text, routingRefreshKey]);
+
+  const draftRoutingPreview = useMemo(
+    () =>
+      variant === "draft"
+        ? computeDraftRoutingPreview(draft.text, availAgents, leadAgentId)
+        : null,
+    [variant, draft.text, availAgents, leadAgentId],
+  );
+  const effectiveRoutingPreview =
+    variant === "draft" ? draftRoutingPreview : remoteRoutingPreview;
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -1011,6 +1071,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
             onDraftChange={setText}
             onFocusInput={() => textareaRef.current?.focus()}
             placement={variant === "draft" ? "down" : "up"}
+            routingPreview={effectiveRoutingPreview}
           />
           <button
             type="button"

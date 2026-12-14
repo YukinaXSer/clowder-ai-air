@@ -130,6 +130,7 @@ export function NewTopicDraft({
             ref={composerRef}
             variant="draft"
             autoFocus
+            leadAgentId={leadAgentId}
             agents={agents}
             draft={draft}
             onDraftChange={onDraftChange}
