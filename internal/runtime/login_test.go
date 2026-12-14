@@ -2,6 +2,8 @@ package runtime
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -157,5 +159,148 @@ func TestCheckGrokAuth(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(tmp, "auth.json"), []byte(`{"key":"tok","email":"a@b.com","expires_at":"2099-01-01T00:00:00Z"}`), 0o600)
 	if st := checkGrokAuth(context.Background(), ""); st.State != AuthStateLoggedIn || st.Account != "a@b.com" {
 		t.Fatalf("valid auth.json should be logged_in, got %+v", st)
+	}
+}
+
+func TestAllAdaptersHaveAuthCheckAndModelProbe(t *testing.T) {
+	specs := BuiltinSpecs()
+	if len(specs) < 10 {
+		t.Fatalf("expected >=10 builtin specs, got %d", len(specs))
+	}
+	for _, sp := range specs {
+		if sp.Auth == nil || sp.Auth.CheckAuth == nil {
+			t.Errorf("adapter %q missing Auth.CheckAuth", sp.ID)
+		}
+		if sp.ProbeModels == nil {
+			t.Errorf("adapter %q missing ProbeModels", sp.ID)
+		}
+	}
+}
+
+func TestParseAntigravityAndDevinAuthOutputs(t *testing.T) {
+	st := parseAntigravityAuthOutput("Signed in as alice@example.com (Google OAuth).\n", true)
+	if st.State != AuthStateLoggedIn || st.Account != "alice@example.com" {
+		t.Fatalf("unexpected agy logged-in status: %+v", st)
+	}
+	if st := parseAntigravityAuthOutput("Not signed in.\n", false); st.State != AuthStateLoggedOut {
+		t.Fatalf("expected agy logged_out, got %+v", st)
+	}
+	if st := parseAntigravityAuthOutput("unknown flag: --status", false); st.State != AuthStateUnknown {
+		t.Fatalf("expected agy unknown on unsupported flag, got %+v", st)
+	}
+
+	devinRaw := "Logged in (via Devin).\n\nUser:\n  Email: alice@devin.ai\n\nAccount:\n  Tier: Devin Pro\n"
+	dst, ok := parseDevinAuthStatusOutput(devinRaw, true)
+	if !ok || dst.State != AuthStateLoggedIn || dst.Account != "alice@devin.ai" || dst.Detail != "Devin Pro" {
+		t.Fatalf("unexpected devin status: ok=%v st=%+v", ok, dst)
+	}
+	dstOut, ok := parseDevinAuthStatusOutput("Not logged in.", false)
+	if !ok || dstOut.State != AuthStateLoggedOut {
+		t.Fatalf("expected devin logged_out, got ok=%v st=%+v", ok, dstOut)
+	}
+}
+
+func TestCheckPiKimiOpenCodeDeepSeekGeminiAuth(t *testing.T) {
+	// Clear interfering env vars across sub-checks.
+	for _, k := range []string{
+		"ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY",
+		"OPENROUTER_API_KEY", "DEEPSEEK_API_KEY", "KIMI_API_KEY", "MOONSHOT_API_KEY",
+		"GOOGLE_CLOUD_PROJECT", "GOOGLE_GENAI_USE_VERTEXAI",
+	} {
+		t.Setenv(k, "")
+	}
+
+	// 1. Pi
+	piDir := t.TempDir()
+	t.Setenv("PI_CODING_AGENT_DIR", piDir)
+	if st := checkPiAuth(context.Background(), ""); st.State != AuthStateLoggedOut {
+		t.Fatalf("empty pi dir should be logged_out, got %+v", st)
+	}
+	_ = os.WriteFile(filepath.Join(piDir, "auth.json"), []byte(`{"openai-codex":{"type":"oauth","access":"tok"},"zai-coding-cn":{"type":"api_key","key":"k"}}`), 0o600)
+	if st := checkPiAuth(context.Background(), ""); st.State != AuthStateLoggedIn || !strings.Contains(st.Account, "openai-codex") {
+		t.Fatalf("populated pi auth.json should be logged_in, got %+v", st)
+	}
+
+	// 2. Kimi
+	kimiDir := t.TempDir()
+	t.Setenv("KIMI_SHARE_DIR", kimiDir)
+	if st := checkKimiAuth(context.Background(), ""); st.State != AuthStateLoggedOut {
+		t.Fatalf("empty kimi dir should be logged_out, got %+v", st)
+	}
+	_ = os.WriteFile(filepath.Join(kimiDir, "config.toml"), []byte("api_key = \"sk-kimi-123\"\n"), 0o600)
+	if st := checkKimiAuth(context.Background(), ""); st.State != AuthStateLoggedIn {
+		t.Fatalf("kimi config.toml with api_key should be logged_in, got %+v", st)
+	}
+
+	// 3. OpenCode
+	ocData := t.TempDir()
+	ocCfg := filepath.Join(t.TempDir(), "opencode.json")
+	t.Setenv("XDG_DATA_HOME", ocData)
+	t.Setenv("OPENCODE_CONFIG", ocCfg)
+	t.Setenv("HOME", t.TempDir())
+	if st := checkOpenCodeAuth(context.Background(), ""); st.State != AuthStateLoggedOut {
+		t.Fatalf("empty opencode dir should be logged_out, got %+v", st)
+	}
+	_ = os.MkdirAll(filepath.Join(ocData, "opencode"), 0o755)
+	_ = os.WriteFile(filepath.Join(ocData, "opencode", "auth.json"), []byte(`{"anthropic":{"type":"oauth","access":"tok"}}`), 0o600)
+	if st := checkOpenCodeAuth(context.Background(), ""); st.State != AuthStateLoggedIn || st.Account != "anthropic" {
+		t.Fatalf("populated opencode auth.json should be logged_in, got %+v", st)
+	}
+
+	// 4. DeepSeek (DSH)
+	dshDir := t.TempDir()
+	t.Setenv("DSH_HOME", dshDir)
+	if st := checkDeepSeekAuth(context.Background(), ""); st.State != AuthStateLoggedOut {
+		t.Fatalf("empty dsh dir should be logged_out, got %+v", st)
+	}
+	_ = os.WriteFile(filepath.Join(dshDir, ".credentials.yaml"), []byte("version: 1\nrecords:\n  default:\n    payload:\n      token: secret-tok\n"), 0o600)
+	if st := checkDeepSeekAuth(context.Background(), ""); st.State != AuthStateLoggedIn {
+		t.Fatalf("dsh credentials.yaml with token should be logged_in, got %+v", st)
+	}
+
+	// 5. Gemini
+	gemDir := t.TempDir()
+	t.Setenv("GEMINI_CLI_HOME", gemDir)
+	if st := checkGeminiAuth(context.Background(), ""); st.State != AuthStateLoggedOut {
+		t.Fatalf("empty gemini dir should be logged_out, got %+v", st)
+	}
+	_ = os.WriteFile(filepath.Join(gemDir, "google_accounts.json"), []byte(`{"active":"g@example.com"}`), 0o600)
+	_ = os.WriteFile(filepath.Join(gemDir, "oauth_creds.json"), []byte(`{"access_token":"ya29.test"}`), 0o600)
+	if st := checkGeminiAuth(context.Background(), ""); st.State != AuthStateLoggedIn || st.Account != "g@example.com" {
+		t.Fatalf("gemini oauth creds should be logged_in with email, got %+v", st)
+	}
+}
+
+func TestProbeGeminiModels(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/models" || r.URL.Query().Get("key") != "test-key" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(`{"models":[
+			{"name":"models/gemini-2.5-pro","displayName":"Gemini 2.5 Pro","supportedGenerationMethods":["generateContent"]},
+			{"name":"models/gemini-2.5-flash","displayName":"Gemini 2.5 Flash","supportedGenerationMethods":["generateContent"]},
+			{"name":"models/text-embedding-004","displayName":"Embedding","supportedGenerationMethods":["embedContent"]},
+			{"name":"models/gemini-embedding-001","displayName":"Gemini Embedding","supportedGenerationMethods":["embedContent"]}
+		]}`))
+	}))
+	defer srv.Close()
+
+	gemDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(gemDir, "settings.json"), []byte(`{"model":{"name":"gemini-2.5-flash"}}`), 0o600)
+	t.Setenv("GEMINI_CLI_HOME", gemDir)
+	t.Setenv("GEMINI_MODEL", "")
+	t.Setenv("GEMINI_API_KEY", "test-key")
+	t.Setenv("GEMINI_API_BASE", srv.URL)
+
+	res, ok := probeGeminiModels(context.Background(), "")
+	if !ok {
+		t.Fatalf("expected probeGeminiModels to succeed")
+	}
+	if len(res.Options) != 2 {
+		t.Fatalf("expected 2 generative gemini models, got %+v", res.Options)
+	}
+	if res.DefaultModel != "gemini-2.5-flash" || !res.Options[0].IsDefault {
+		t.Fatalf("expected gemini-2.5-flash as default first option, got %+v", res)
 	}
 }

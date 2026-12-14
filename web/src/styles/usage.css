@@ -280,6 +280,51 @@
   color: var(--amber);
 }
 
+.usage-quota-badge-dot.is-zai {
+  background: rgba(99, 102, 241, 0.12);
+  color: #4f46e5;
+}
+
+.usage-quota-badge-dot.is-kimi {
+  background: rgba(107, 111, 158, 0.14);
+  color: #565a8a;
+}
+
+.usage-quota-badge-dot.is-deepseek {
+  background: rgba(77, 107, 254, 0.12);
+  color: #3b5bdb;
+}
+
+.usage-quota-badge-dot.is-devin {
+  background: rgba(33, 193, 154, 0.13);
+  color: #0e9f7e;
+}
+
+.usage-quota-badge-dot.is-grok {
+  background: rgba(23, 23, 21, 0.09);
+  color: var(--ink-strong);
+}
+
+:root[data-theme="dark"] .usage-quota-badge-dot.is-zai {
+  color: #a5b4fc;
+}
+
+:root[data-theme="dark"] .usage-quota-badge-dot.is-kimi {
+  color: #b4b8e6;
+}
+
+:root[data-theme="dark"] .usage-quota-badge-dot.is-deepseek {
+  color: #93b4ff;
+}
+
+:root[data-theme="dark"] .usage-quota-badge-dot.is-devin {
+  color: #5eead4;
+}
+
+:root[data-theme="dark"] .usage-quota-badge-dot.is-grok {
+  background: rgba(255, 255, 255, 0.1);
+}
+
 .usage-quota-meta {
   display: flex;
   flex-direction: column;

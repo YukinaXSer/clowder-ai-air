@@ -78,7 +78,11 @@ func BuiltinSpecs() []AdapterSpec {
 			DefaultEffortLevels: []string{"none", "low", "medium", "high", "xhigh", "max"},
 			ProbeModels:         probeAntigravityModels,
 			Auth: &AuthSpec{
-				ManualHint: "请在 Antigravity 客户端完成账号登录，或检查本机登录状态",
+				Methods: []AuthMethodSpec{
+					{ID: "oauth", Label: "浏览器登录", Args: []string{"login"}},
+					{ID: "manual", Label: "手动授权码", Args: []string{"login", "--no-browser"}},
+				},
+				CheckAuth: checkAntigravityAuth,
 			},
 			NewRunner: func() Runner { return &AntigravityRunner{} },
 		},
@@ -93,6 +97,7 @@ func BuiltinSpecs() []AdapterSpec {
 			ProbeModels:         probePiModels,
 			Auth: &AuthSpec{
 				ManualHint: "请在终端运行 pi auth login <provider> 登录对应模型提供商",
+				CheckAuth:  checkPiAuth,
 			},
 			NewRunner: func() Runner { return &PiRunner{} },
 		},
@@ -107,6 +112,7 @@ func BuiltinSpecs() []AdapterSpec {
 				Methods: []AuthMethodSpec{
 					{ID: "oauth", Label: "浏览器登录", Args: []string{"login"}},
 				},
+				CheckAuth: checkKimiAuth,
 			},
 			NewRunner: func() Runner { return &KimiRunner{} },
 		},
@@ -122,6 +128,7 @@ func BuiltinSpecs() []AdapterSpec {
 				Methods: []AuthMethodSpec{
 					{ID: "oauth", Label: "浏览器登录", Args: []string{"auth", "login"}},
 				},
+				CheckAuth: checkOpenCodeAuth,
 			},
 			NewRunner: func() Runner { return &OpenCodeRunner{} },
 		},
@@ -135,6 +142,7 @@ func BuiltinSpecs() []AdapterSpec {
 			ProbeModels:    probeDSHModels,
 			Auth: &AuthSpec{
 				ManualHint: "请在终端运行 dsh 完成登录，或配置 DEEPSEEK_API_KEY",
+				CheckAuth:  checkDeepSeekAuth,
 			},
 			NewRunner: func() Runner { return &DeepSeekRunner{} },
 		},
@@ -161,11 +169,13 @@ func BuiltinSpecs() []AdapterSpec {
 			Label:          "Devin",
 			Binary:         "devin",
 			Color:          "#21C19A",
+			SupportsSteer:  true,
 			FallbackModels: []string{"adaptive", "swe-2.1", "swe-2"},
 			ProbeModels:    probeDevinModels,
 			Auth: &AuthSpec{
 				Methods: []AuthMethodSpec{
 					{ID: "oauth", Label: "浏览器登录", Args: []string{"auth", "login"}},
+					{ID: "manual", Label: "手动令牌", Args: []string{"auth", "login", "--force-manual-token-flow"}},
 				},
 				CheckAuth: checkDevinAuth,
 			},
@@ -176,9 +186,11 @@ func BuiltinSpecs() []AdapterSpec {
 			Label:          "Gemini CLI",
 			Binary:         "gemini",
 			Color:          "#3186FF",
-			FallbackModels: []string{"gemini-2.5-pro", "gemini-2.5-flash"},
+			FallbackModels: []string{"gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite"},
+			ProbeModels:    probeGeminiModels,
 			Auth: &AuthSpec{
 				ManualHint: "请在终端运行 gemini 完成 Google 账号登录，或配置 GEMINI_API_KEY",
+				CheckAuth:  checkGeminiAuth,
 			},
 			NewRunner: func() Runner { return &GeminiRunner{} },
 		},

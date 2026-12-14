@@ -5,9 +5,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
+	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 )
@@ -516,6 +521,161 @@ func parseDevinModelsOutput(raw string) (probedModelsResult, bool) {
 		return probedModelsResult{}, false
 	}
 	return probedModelsResult{Options: opts}, true
+}
+
+// probeGeminiModels discovers live Gemini models from Google AI Studio when
+// GEMINI_API_KEY / GOOGLE_API_KEY is available, combined with any default model
+// configured in ~/.gemini/settings.json or GEMINI_MODEL.
+func probeGeminiModels(ctx context.Context, _ string) (probedModelsResult, bool) {
+	defaultModel := readGeminiDefaultModel()
+
+	apiKey := strings.TrimSpace(os.Getenv("GEMINI_API_KEY"))
+	if apiKey == "" {
+		apiKey = strings.TrimSpace(os.Getenv("GOOGLE_API_KEY"))
+	}
+	if apiKey != "" {
+		baseURL := strings.TrimRight(strings.TrimSpace(os.Getenv("GEMINI_API_BASE")), "/")
+		if baseURL == "" {
+			baseURL = "https://generativelanguage.googleapis.com/v1beta"
+		}
+		tctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		endpoint := baseURL + "/models?pageSize=200&key=" + url.QueryEscape(apiKey)
+		req, err := http.NewRequestWithContext(tctx, http.MethodGet, endpoint, nil)
+		if err == nil {
+			resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+			if err == nil {
+				body, _ := io.ReadAll(io.LimitReader(resp.Body, 512<<10))
+				_ = resp.Body.Close()
+				if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+					if res, ok := parseGeminiAPIModels(body, defaultModel); ok {
+						return res, true
+					}
+				}
+			}
+		}
+	}
+
+	if defaultModel == "" {
+		return probedModelsResult{}, false
+	}
+	// Surface configured local default ahead of built-in fallback models.
+	seen := map[string]bool{defaultModel: true}
+	opts := []ModelOption{{ID: defaultModel, Label: defaultModel, IsDefault: true}}
+	for _, fb := range []string{"gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite"} {
+		if seen[fb] {
+			continue
+		}
+		seen[fb] = true
+		opts = append(opts, ModelOption{ID: fb, Label: fb})
+	}
+	return probedModelsResult{
+		Options:           opts,
+		DefaultModel:      defaultModel,
+		DefaultModelLabel: defaultModel,
+	}, true
+}
+
+func readGeminiDefaultModel() string {
+	if env := strings.TrimSpace(os.Getenv("GEMINI_MODEL")); env != "" {
+		return env
+	}
+	geminiHome := strings.TrimSpace(os.Getenv("GEMINI_CLI_HOME"))
+	if geminiHome == "" {
+		home, err := os.UserHomeDir()
+		if err != nil || home == "" {
+			return ""
+		}
+		geminiHome = filepath.Join(home, ".gemini")
+	}
+	raw, err := os.ReadFile(filepath.Join(geminiHome, "settings.json"))
+	if err != nil {
+		return ""
+	}
+	var cfg struct {
+		Model json.RawMessage `json:"model"`
+	}
+	if json.Unmarshal(raw, &cfg) != nil || len(cfg.Model) == 0 {
+		return ""
+	}
+	var asStr string
+	if json.Unmarshal(cfg.Model, &asStr) == nil {
+		return strings.TrimSpace(asStr)
+	}
+	var asObj struct {
+		Name string `json:"name"`
+	}
+	if json.Unmarshal(cfg.Model, &asObj) == nil {
+		return strings.TrimSpace(asObj.Name)
+	}
+	return ""
+}
+
+func parseGeminiAPIModels(raw []byte, defaultModel string) (probedModelsResult, bool) {
+	var payload struct {
+		Models []struct {
+			Name                       string   `json:"name"`
+			DisplayName                string   `json:"displayName"`
+			Description                string   `json:"description"`
+			SupportedGenerationMethods []string `json:"supportedGenerationMethods"`
+		} `json:"models"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil || len(payload.Models) == 0 {
+		return probedModelsResult{}, false
+	}
+	var opts []ModelOption
+	seen := map[string]bool{}
+	for _, m := range payload.Models {
+		id := strings.TrimPrefix(strings.TrimSpace(m.Name), "models/")
+		lower := strings.ToLower(id)
+		if id == "" || seen[id] || !strings.HasPrefix(lower, "gemini-") {
+			continue
+		}
+		if strings.Contains(lower, "embedding") || strings.Contains(lower, "tts") || strings.Contains(lower, "image-generation") || strings.Contains(lower, "robotics") {
+			continue
+		}
+		supportsGen := len(m.SupportedGenerationMethods) == 0
+		for _, method := range m.SupportedGenerationMethods {
+			if method == "generateContent" {
+				supportsGen = true
+				break
+			}
+		}
+		if !supportsGen {
+			continue
+		}
+		seen[id] = true
+		label := strings.TrimSpace(m.DisplayName)
+		if label == "" {
+			label = id
+		}
+		opts = append(opts, ModelOption{
+			ID:          id,
+			Label:       label,
+			Description: strings.TrimSpace(m.Description),
+			IsDefault:   defaultModel != "" && id == defaultModel,
+		})
+	}
+	if len(opts) == 0 {
+		return probedModelsResult{}, false
+	}
+	sort.SliceStable(opts, func(i, j int) bool {
+		if opts[i].IsDefault != opts[j].IsDefault {
+			return opts[i].IsDefault
+		}
+		return opts[i].ID > opts[j].ID
+	})
+	res := probedModelsResult{Options: opts}
+	if defaultModel != "" && seen[defaultModel] {
+		res.DefaultModel = defaultModel
+		for _, o := range opts {
+			if o.ID == defaultModel {
+				res.DefaultModelLabel = o.Label
+				break
+			}
+		}
+	}
+	return res, true
 }
 
 func normalizeEffortLevels(levels []string) []string {

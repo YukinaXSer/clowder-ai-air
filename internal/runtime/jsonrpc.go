@@ -174,14 +174,17 @@ func (c *jsonrpcConn) Close() {
 	c.pendingMu.Unlock()
 }
 
-func (c *jsonrpcConn) Call(ctx context.Context, method string, params any) (json.RawMessage, error) {
+// StartCall registers and writes a JSON-RPC request synchronously, returning a
+// channel that delivers the response once received and a cancel function to
+// remove the pending entry if the caller gives up early.
+func (c *jsonrpcConn) StartCall(method string, params any) (<-chan rpcResponse, func(), error) {
 	id := c.nextID.Add(1)
 	ch := make(chan rpcResponse, 1)
 
 	c.pendingMu.Lock()
 	if c.closed {
 		c.pendingMu.Unlock()
-		return nil, ErrSteerClosed
+		return nil, nil, ErrSteerClosed
 	}
 	c.pending[id] = ch
 	c.pendingMu.Unlock()
@@ -198,9 +201,22 @@ func (c *jsonrpcConn) Call(ctx context.Context, method string, params any) (json
 		c.pendingMu.Lock()
 		delete(c.pending, id)
 		c.pendingMu.Unlock()
-		return nil, err
+		return nil, nil, err
 	}
 
+	cleanup := func() {
+		c.pendingMu.Lock()
+		delete(c.pending, id)
+		c.pendingMu.Unlock()
+	}
+	return ch, cleanup, nil
+}
+
+func (c *jsonrpcConn) Call(ctx context.Context, method string, params any) (json.RawMessage, error) {
+	ch, cleanup, err := c.StartCall(method, params)
+	if err != nil {
+		return nil, err
+	}
 	select {
 	case resp := <-ch:
 		if resp.Err != "" {
@@ -208,9 +224,7 @@ func (c *jsonrpcConn) Call(ctx context.Context, method string, params any) (json
 		}
 		return resp.Result, nil
 	case <-ctx.Done():
-		c.pendingMu.Lock()
-		delete(c.pending, id)
-		c.pendingMu.Unlock()
+		cleanup()
 		return nil, ctx.Err()
 	}
 }

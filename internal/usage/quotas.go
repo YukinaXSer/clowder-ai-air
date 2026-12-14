@@ -44,7 +44,7 @@ type QuotaWindow struct {
 
 // QuotaCard represents one local subscription provider's current quota status.
 type QuotaCard struct {
-	Provider string        `json:"provider"` // codex | agy | claude
+	Provider string        `json:"provider"` // codex | agy | claude | devin | zai | kimi | deepseek | grok
 	Name     string        `json:"name"`
 	Account  string        `json:"account,omitempty"`
 	Plan     string        `json:"plan,omitempty"`
@@ -73,11 +73,23 @@ type QuotaService struct {
 	cachedAt map[string]time.Time
 
 	// Overridable hooks for deterministic unit tests.
-	codexBaseURL string
-	codexHomeFn  func() string
-	claudeHomeFn func() string
-	runCmdFn     func(ctx context.Context, dir string, env []string, name string, args ...string) ([]byte, []byte, error)
-	lookPathFn   func(file string) (string, error)
+	codexBaseURL    string
+	zaiCNBaseURL    string
+	zaiGlobalURL    string
+	kimiCodeBaseURL string
+	moonshotCNURL   string
+	moonshotAIURL   string
+	deepseekBaseURL string
+	codexHomeFn     func() string
+	claudeHomeFn    func() string
+	piAgentDirFn    func() string
+	kimiHomeFn      func() string
+	dshHomeFn       func() string
+	devinCredPathFn func() string
+	grokHomeFn      func() string
+	envLookupFn     func(string) string
+	runCmdFn        func(ctx context.Context, dir string, env []string, name string, args ...string) ([]byte, []byte, error)
+	lookPathFn      func(file string) (string, error)
 }
 
 func NewQuotaService(st *store.Store) *QuotaService {
@@ -86,14 +98,26 @@ func NewQuotaService(st *store.Store) *QuotaService {
 		httpClient: &http.Client{
 			Timeout: 12 * time.Second,
 		},
-		ttl:          5 * time.Minute,
-		cached:       map[string]QuotaCard{},
-		cachedAt:     map[string]time.Time{},
-		codexBaseURL: "https://chatgpt.com/backend-api",
-		codexHomeFn:  defaultCodexHome,
-		claudeHomeFn: defaultClaudeHome,
-		runCmdFn:     runCommandDefault,
-		lookPathFn:   exec.LookPath,
+		ttl:             5 * time.Minute,
+		cached:          map[string]QuotaCard{},
+		cachedAt:        map[string]time.Time{},
+		codexBaseURL:    "https://chatgpt.com/backend-api",
+		zaiCNBaseURL:    "https://open.bigmodel.cn",
+		zaiGlobalURL:    "https://api.z.ai",
+		kimiCodeBaseURL: "https://api.kimi.com/coding/v1",
+		moonshotCNURL:   "https://api.moonshot.cn",
+		moonshotAIURL:   "https://api.moonshot.ai",
+		deepseekBaseURL: "https://api.deepseek.com",
+		codexHomeFn:     defaultCodexHome,
+		claudeHomeFn:    defaultClaudeHome,
+		piAgentDirFn:    defaultPiAgentDir,
+		kimiHomeFn:      defaultKimiHome,
+		dshHomeFn:       defaultDSHHome,
+		devinCredPathFn: defaultDevinCredPath,
+		grokHomeFn:      defaultGrokHome,
+		envLookupFn:     os.Getenv,
+		runCmdFn:        runCommandDefault,
+		lookPathFn:      exec.LookPath,
 	}
 }
 
@@ -144,7 +168,7 @@ func (qs *QuotaService) GetQuotas(ctx context.Context, forceRefresh bool, onlyPr
 	}
 	now := time.Now().UTC()
 
-	providers := []string{"codex", "agy", "claude"}
+	providers := []string{"codex", "agy", "claude", "zai", "kimi", "deepseek", "devin", "grok"}
 	var wg sync.WaitGroup
 	results := make([]*QuotaCard, len(providers))
 
@@ -203,6 +227,16 @@ func (qs *QuotaService) fetchOne(ctx context.Context, prov string, force bool, n
 		card, present = qs.probeAgy(ctx, now)
 	case "claude":
 		card, present = qs.probeClaude(ctx, now)
+	case "zai":
+		card, present = qs.probeZai(ctx, now)
+	case "kimi":
+		card, present = qs.probeKimi(ctx, now)
+	case "deepseek":
+		card, present = qs.probeDeepSeek(ctx, now)
+	case "devin":
+		card, present = qs.probeDevin(ctx, now)
+	case "grok":
+		card, present = qs.probeGrok(ctx, now)
 	}
 	if !present {
 		return QuotaCard{}, false
@@ -564,6 +598,7 @@ func (qs *QuotaService) probeAgy(ctx context.Context, now time.Time) (QuotaCard,
 	card := QuotaCard{
 		Provider: "agy",
 		Name:     "Antigravity",
+		Account:  qs.probeAgyAccount(ctx, bin),
 		Windows:  []QuotaWindow{},
 	}
 

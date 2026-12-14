@@ -13,8 +13,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	goruntime "runtime"
 	"regexp"
+	goruntime "runtime"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -541,7 +542,7 @@ var (
 	failedURLLineRe     = regexp.MustCompile(`(?i)\b(?:error|failed|unable to|cannot|refused|timed out)\b`)
 	deviceCodeLabeledRe = regexp.MustCompile(`(?i)(?:code|enter|confirm)[^A-Z0-9]{0,28}\b([A-Z0-9]{3,5}-[A-Z0-9]{3,5})\b`)
 	deviceCodeLineRe    = regexp.MustCompile(`^\s*([A-Z0-9]{3,5}-[A-Z0-9]{3,5})\s*$`)
-	acceptsInputRe      = regexp.MustCompile(`(?i)(?:paste\s+(?:the\s+)?(?:url|code|redirect|callback|token)|enter\s+(?:the\s+)?(?:code|url|token)|if it doesn't connect)`)
+	acceptsInputRe      = regexp.MustCompile(`(?i)(?:paste\s+(?:the\s+)?(?:authorization\s+)?(?:url|code|redirect|callback|token)|enter\s+(?:the\s+)?(?:authorization\s+)?(?:code|url|token)|if it doesn't connect)`)
 )
 
 func cleanTerminalChunk(s string) string {
@@ -777,12 +778,12 @@ func checkCodexAuth(ctx context.Context, binPath string) AuthStatus {
 	return AuthStatus{State: AuthStateUnknown}
 }
 
-func checkDevinAuth(_ context.Context, _ string) AuthStatus {
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
+func checkDevinAuth(ctx context.Context, binPath string) AuthStatus {
+	credPath := devinCredentialsPath()
+	if credPath == "" {
 		return AuthStatus{State: AuthStateUnknown}
 	}
-	raw, err := os.ReadFile(filepath.Join(home, ".local", "share", "devin", "credentials.toml"))
+	raw, err := os.ReadFile(credPath)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return AuthStatus{State: AuthStateLoggedOut, Detail: "未登录"}
@@ -792,5 +793,354 @@ func checkDevinAuth(_ context.Context, _ string) AuthStatus {
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return AuthStatus{State: AuthStateLoggedOut, Detail: "未登录"}
 	}
+	// Enrich with real account email via `devin auth status` when binary is available.
+	if strings.TrimSpace(binPath) != "" {
+		tctx, cancel := context.WithTimeout(ctx, authStatusCheckTimout)
+		out, ok := runProbeCombinedOutput(tctx, binPath, "auth", "status")
+		cancel()
+		if st, parsed := parseDevinAuthStatusOutput(string(out), ok); parsed {
+			return st
+		}
+	}
 	return AuthStatus{State: AuthStateLoggedIn, Account: "Devin"}
+}
+
+func devinCredentialsPath() string {
+	if xdg := strings.TrimSpace(os.Getenv("XDG_DATA_HOME")); xdg != "" {
+		return filepath.Join(xdg, "devin", "credentials.toml")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ""
+	}
+	return filepath.Join(home, ".local", "share", "devin", "credentials.toml")
+}
+
+func parseDevinAuthStatusOutput(raw string, ok bool) (AuthStatus, bool) {
+	cleaned := strings.TrimSpace(ansiEscapeRe.ReplaceAllString(raw, ""))
+	if cleaned == "" {
+		return AuthStatus{}, false
+	}
+	lower := strings.ToLower(cleaned)
+	if strings.Contains(lower, "not logged in") || strings.Contains(lower, "not authenticated") {
+		return AuthStatus{State: AuthStateLoggedOut, Detail: "未登录"}, true
+	}
+	if !ok && !strings.Contains(lower, "logged in") {
+		return AuthStatus{}, false
+	}
+	var email, name, tier string
+	for _, ln := range strings.Split(cleaned, "\n") {
+		k, v, has := strings.Cut(strings.TrimSpace(ln), ":")
+		if !has {
+			continue
+		}
+		v = strings.TrimSpace(v)
+		switch strings.ToLower(strings.TrimSpace(k)) {
+		case "email":
+			if email == "" && v != "" {
+				email = v
+			}
+		case "name":
+			if name == "" && v != "" {
+				name = v
+			}
+		case "tier":
+			if tier == "" && v != "" {
+				tier = v
+			}
+		}
+	}
+	acct := email
+	if acct == "" {
+		acct = name
+	}
+	if acct == "" {
+		acct = "Devin"
+	}
+	if strings.Contains(lower, "logged in") || email != "" {
+		return AuthStatus{State: AuthStateLoggedIn, Account: acct, Detail: tier}, true
+	}
+	return AuthStatus{}, false
+}
+
+var agySignedInRe = regexp.MustCompile(`(?i)signed in as\s+([^\s(]+)`)
+
+func checkAntigravityAuth(ctx context.Context, binPath string) AuthStatus {
+	if strings.TrimSpace(binPath) == "" {
+		return AuthStatus{State: AuthStateUnknown}
+	}
+	tctx, cancel := context.WithTimeout(ctx, authStatusCheckTimout)
+	defer cancel()
+	out, ok := runProbeCombinedOutput(tctx, binPath, "login", "--status")
+	return parseAntigravityAuthOutput(string(out), ok)
+}
+
+func parseAntigravityAuthOutput(raw string, ok bool) AuthStatus {
+	txt := strings.TrimSpace(ansiEscapeRe.ReplaceAllString(raw, ""))
+	lower := strings.ToLower(txt)
+	if strings.Contains(lower, "unknown flag") || strings.Contains(lower, "unknown command") || strings.Contains(lower, "unrecognized") {
+		return AuthStatus{State: AuthStateUnknown}
+	}
+	if m := agySignedInRe.FindStringSubmatch(txt); len(m) == 2 {
+		return AuthStatus{State: AuthStateLoggedIn, Account: strings.TrimRight(m[1], ".,;:")}
+	}
+	if ok && (strings.Contains(lower, "signed in") || strings.Contains(lower, "logged in")) {
+		return AuthStatus{State: AuthStateLoggedIn, Account: "Antigravity"}
+	}
+	if strings.Contains(lower, "not signed in") || strings.Contains(lower, "not logged in") || strings.Contains(lower, "no credentials") || (!ok && txt != "") {
+		return AuthStatus{State: AuthStateLoggedOut, Detail: "未登录"}
+	}
+	return AuthStatus{State: AuthStateUnknown}
+}
+
+func checkPiAuth(_ context.Context, _ string) AuthStatus {
+	agentDir := strings.TrimSpace(os.Getenv("PI_CODING_AGENT_DIR"))
+	if agentDir == "" {
+		home, err := os.UserHomeDir()
+		if err != nil || home == "" {
+			return AuthStatus{State: AuthStateUnknown}
+		}
+		agentDir = filepath.Join(home, ".pi", "agent")
+	}
+	var ready []string
+	seen := map[string]bool{}
+	addReady := func(name string) {
+		name = strings.TrimSpace(name)
+		if name == "" || seen[name] {
+			return
+		}
+		seen[name] = true
+		ready = append(ready, name)
+	}
+
+	if raw, err := os.ReadFile(filepath.Join(agentDir, "auth.json")); err == nil {
+		var entries map[string]map[string]any
+		if json.Unmarshal(raw, &entries) == nil {
+			for prov, val := range entries {
+				if hasNonEmptyStringField(val, "key", "apiKey", "api_key", "access", "accessToken", "access_token", "token", "refresh") {
+					addReady(prov)
+				}
+			}
+		}
+	}
+	if raw, err := os.ReadFile(filepath.Join(agentDir, "models.json")); err == nil {
+		var cfg struct {
+			Providers map[string]struct {
+				APIKey string `json:"apiKey"`
+			} `json:"providers"`
+		}
+		if json.Unmarshal(raw, &cfg) == nil {
+			for prov, p := range cfg.Providers {
+				if strings.TrimSpace(p.APIKey) != "" {
+					addReady(prov)
+				}
+			}
+		}
+	}
+	if len(ready) > 0 {
+		sort.Strings(ready)
+		label := strings.Join(ready, ", ")
+		if len(ready) > 2 {
+			label = fmt.Sprintf("%s, %s +%d", ready[0], ready[1], len(ready)-2)
+		}
+		return AuthStatus{State: AuthStateLoggedIn, Account: label}
+	}
+	for _, envKey := range []string{"ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY", "DEEPSEEK_API_KEY"} {
+		if strings.TrimSpace(os.Getenv(envKey)) != "" {
+			return AuthStatus{State: AuthStateLoggedIn, Account: envKey}
+		}
+	}
+	return AuthStatus{State: AuthStateLoggedOut, Detail: "未配置凭证"}
+}
+
+var kimiTomlAPIKeyRe = regexp.MustCompile(`(?m)^\s*api_key\s*=\s*"([^"]+)"`)
+
+func checkKimiAuth(_ context.Context, _ string) AuthStatus {
+	for _, envKey := range []string{"KIMI_API_KEY", "MOONSHOT_API_KEY"} {
+		if strings.TrimSpace(os.Getenv(envKey)) != "" {
+			return AuthStatus{State: AuthStateLoggedIn, Account: envKey}
+		}
+	}
+	shareDir := strings.TrimSpace(os.Getenv("KIMI_SHARE_DIR"))
+	if shareDir == "" {
+		home, err := os.UserHomeDir()
+		if err != nil || home == "" {
+			return AuthStatus{State: AuthStateUnknown}
+		}
+		shareDir = filepath.Join(home, ".kimi")
+	}
+	for _, credName := range []string{"credentials.json", "auth.json"} {
+		if raw, err := os.ReadFile(filepath.Join(shareDir, credName)); err == nil {
+			var m map[string]any
+			if json.Unmarshal(raw, &m) == nil && hasNonEmptyStringField(m, "access_token", "accessToken", "token", "refresh_token", "api_key", "key") {
+				acct, _ := m["email"].(string)
+				if strings.TrimSpace(acct) == "" {
+					acct = "Kimi"
+				}
+				return AuthStatus{State: AuthStateLoggedIn, Account: strings.TrimSpace(acct)}
+			}
+		}
+	}
+	if raw, err := os.ReadFile(filepath.Join(shareDir, "config.toml")); err == nil {
+		if m := kimiTomlAPIKeyRe.FindStringSubmatch(string(raw)); len(m) == 2 && strings.TrimSpace(m[1]) != "" {
+			return AuthStatus{State: AuthStateLoggedIn, Account: "config.toml"}
+		}
+	}
+	return AuthStatus{State: AuthStateLoggedOut, Detail: "未登录"}
+}
+
+func checkOpenCodeAuth(_ context.Context, _ string) AuthStatus {
+	home, _ := os.UserHomeDir()
+	var authPaths []string
+	if xdg := strings.TrimSpace(os.Getenv("XDG_DATA_HOME")); xdg != "" {
+		authPaths = append(authPaths, filepath.Join(xdg, "opencode", "auth.json"))
+	}
+	if home != "" {
+		authPaths = append(authPaths,
+			filepath.Join(home, ".local", "share", "opencode", "auth.json"),
+			filepath.Join(home, ".opencode", "auth.json"),
+		)
+	}
+	for _, p := range authPaths {
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		var entries map[string]map[string]any
+		if json.Unmarshal(raw, &entries) == nil {
+			var ready []string
+			for prov, val := range entries {
+				if hasNonEmptyStringField(val, "key", "apiKey", "access", "access_token", "token", "refresh") {
+					ready = append(ready, prov)
+				}
+			}
+			if len(ready) > 0 {
+				sort.Strings(ready)
+				label := strings.Join(ready, ", ")
+				if len(ready) > 2 {
+					label = fmt.Sprintf("%s, %s +%d", ready[0], ready[1], len(ready)-2)
+				}
+				return AuthStatus{State: AuthStateLoggedIn, Account: label}
+			}
+		}
+	}
+
+	var cfgPaths []string
+	if p := strings.TrimSpace(os.Getenv("OPENCODE_CONFIG")); p != "" {
+		cfgPaths = append(cfgPaths, p)
+	}
+	if home != "" {
+		cfgPaths = append(cfgPaths,
+			filepath.Join(home, ".config", "opencode", "opencode.json"),
+			filepath.Join(home, ".opencode", "opencode.json"),
+		)
+	}
+	for _, p := range cfgPaths {
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		var cfg struct {
+			Provider map[string]struct {
+				Options map[string]any `json:"options"`
+			} `json:"provider"`
+		}
+		if json.Unmarshal(raw, &cfg) == nil {
+			for prov, pr := range cfg.Provider {
+				if hasNonEmptyStringField(pr.Options, "apiKey", "api_key", "key", "token") {
+					return AuthStatus{State: AuthStateLoggedIn, Account: prov}
+				}
+			}
+		}
+	}
+	for _, envKey := range []string{"ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY", "GEMINI_API_KEY", "DEEPSEEK_API_KEY"} {
+		if strings.TrimSpace(os.Getenv(envKey)) != "" {
+			return AuthStatus{State: AuthStateLoggedIn, Account: envKey}
+		}
+	}
+	return AuthStatus{State: AuthStateLoggedOut, Detail: "未登录"}
+}
+
+var dshCredTokenLineRe = regexp.MustCompile(`(?m)^\s*(?:token|api_key|apiKey|access_token)\s*:\s*['"]?([^\s'"#]+)['"]?`)
+
+func checkDeepSeekAuth(_ context.Context, _ string) AuthStatus {
+	if strings.TrimSpace(os.Getenv("DEEPSEEK_API_KEY")) != "" {
+		return AuthStatus{State: AuthStateLoggedIn, Account: "DEEPSEEK_API_KEY"}
+	}
+	dshHome := strings.TrimSpace(os.Getenv("DSH_HOME"))
+	if dshHome == "" {
+		home, err := os.UserHomeDir()
+		if err != nil || home == "" {
+			return AuthStatus{State: AuthStateUnknown}
+		}
+		dshHome = filepath.Join(home, ".dsh")
+	}
+	if raw, err := os.ReadFile(filepath.Join(dshHome, ".credentials.yaml")); err == nil {
+		if m := dshCredTokenLineRe.FindStringSubmatch(string(raw)); len(m) == 2 && strings.TrimSpace(m[1]) != "" {
+			return AuthStatus{State: AuthStateLoggedIn, Account: "DeepSeek 账号"}
+		}
+	}
+	if raw, err := os.ReadFile(filepath.Join(dshHome, ".env")); err == nil {
+		for _, ln := range strings.Split(string(raw), "\n") {
+			k, v, ok := strings.Cut(strings.TrimSpace(ln), "=")
+			if ok && strings.TrimSpace(k) == "DEEPSEEK_API_KEY" && strings.Trim(strings.TrimSpace(v), `"'`) != "" {
+				return AuthStatus{State: AuthStateLoggedIn, Account: "DEEPSEEK_API_KEY"}
+			}
+		}
+	}
+	return AuthStatus{State: AuthStateLoggedOut, Detail: "未登录"}
+}
+
+func checkGeminiAuth(_ context.Context, _ string) AuthStatus {
+	for _, envKey := range []string{"GEMINI_API_KEY", "GOOGLE_API_KEY"} {
+		if strings.TrimSpace(os.Getenv(envKey)) != "" {
+			return AuthStatus{State: AuthStateLoggedIn, Account: envKey}
+		}
+	}
+	if strings.TrimSpace(os.Getenv("GOOGLE_CLOUD_PROJECT")) != "" && strings.TrimSpace(os.Getenv("GOOGLE_GENAI_USE_VERTEXAI")) != "" {
+		return AuthStatus{State: AuthStateLoggedIn, Account: "Vertex AI"}
+	}
+	geminiHome := strings.TrimSpace(os.Getenv("GEMINI_CLI_HOME"))
+	if geminiHome == "" {
+		home, err := os.UserHomeDir()
+		if err != nil || home == "" {
+			return AuthStatus{State: AuthStateUnknown}
+		}
+		geminiHome = filepath.Join(home, ".gemini")
+	}
+	var activeEmail string
+	if raw, err := os.ReadFile(filepath.Join(geminiHome, "google_accounts.json")); err == nil {
+		var acc struct {
+			Active string `json:"active"`
+		}
+		if json.Unmarshal(raw, &acc) == nil && strings.TrimSpace(acc.Active) != "" {
+			activeEmail = strings.TrimSpace(acc.Active)
+		}
+	}
+	if raw, err := os.ReadFile(filepath.Join(geminiHome, "oauth_creds.json")); err == nil {
+		var m map[string]any
+		if json.Unmarshal(raw, &m) == nil && hasNonEmptyStringField(m, "access_token", "refresh_token", "id_token") {
+			acct := activeEmail
+			if acct == "" {
+				acct = "Google OAuth"
+			}
+			return AuthStatus{State: AuthStateLoggedIn, Account: acct}
+		}
+	}
+	if activeEmail != "" {
+		return AuthStatus{State: AuthStateLoggedIn, Account: activeEmail}
+	}
+	return AuthStatus{State: AuthStateLoggedOut, Detail: "未登录"}
+}
+
+func hasNonEmptyStringField(m map[string]any, keys ...string) bool {
+	if len(m) == 0 {
+		return false
+	}
+	for _, k := range keys {
+		if v, ok := m[k].(string); ok && strings.TrimSpace(v) != "" {
+			return true
+		}
+	}
+	return false
 }

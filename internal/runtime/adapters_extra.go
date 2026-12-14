@@ -2,57 +2,34 @@ package runtime
 
 import (
 	"context"
-	"os"
 	"strings"
 )
 
-// DevinRunner invokes the Devin CLI (`devin --print --permission-mode dangerous --respect-workspace-trust false --prompt-file <tmp>`).
+// DevinRunner invokes the Devin CLI over ACP (`devin acp`), supporting session
+// resume, structured tool calls, token usage, bypass permission mode, and native
+// mid-turn Steer() via `cognition.ai/midTurnPrompts`.
 type DevinRunner struct {
-	Binary string // defaults to "devin"
-}
-
-func buildDevinArgs(req RunRequest, promptFile string) []string {
-	args := []string{
-		"--print",
-		"--permission-mode", "dangerous",
-		"--respect-workspace-trust", "false",
-		"--prompt-file", promptFile,
-	}
-	if model := strings.TrimSpace(req.Model); model != "" && model != "devin-default" {
-		args = append(args, "--model", model)
-	}
-	if req.SessionID != "" {
-		args = append(args, "--resume", req.SessionID)
-	}
-	return args
+	Binary string   // defaults to "devin"
+	Args   []string // optional override (defaults to ["acp"])
 }
 
 func (r *DevinRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) {
-	bin := r.Binary
+	bin := strings.TrimSpace(r.Binary)
 	if bin == "" {
 		bin = "devin"
 	}
-
-	fullPrompt := composePromptWithSystemAndImages(req.Prompt, req.SystemPrompt, req.SessionID == "", req.Attachments)
-
-	tmp, err := os.CreateTemp("", "clowder-devin-prompt-*.txt")
-	if err != nil {
-		return nil, err
+	args := r.Args
+	if len(args) == 0 {
+		args = []string{"acp"}
 	}
-	if _, err := tmp.WriteString(fullPrompt); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmp.Name())
-		return nil, err
+	// Strip legacy placeholder model id if an older agent record still holds it.
+	if strings.TrimSpace(req.Model) == "devin-default" {
+		req.Model = ""
 	}
-	_ = tmp.Close()
-	cleanup := func() { _ = os.Remove(tmp.Name()) }
-
-	args := buildDevinArgs(req, tmp.Name())
-
-	env := sanitizeEnv(req.Cwd, nil, req.Env)
-	return runStreamingCLI(ctx, bin, args, req.Cwd, env, "", cleanup, parsePlainTextLine)
-}
-
-func parsePlainTextLine(line []byte, emit func(Event)) {
-	emit(Event{Kind: EventTextDelta, Text: string(line) + "\n"})
+	acp := &ACPRunner{
+		Binary: bin,
+		Args:   args,
+		Mode:   "bypass",
+	}
+	return acp.Run(ctx, req)
 }

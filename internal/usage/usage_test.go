@@ -259,10 +259,22 @@ func TestQuotaProbesAndHistory(t *testing.T) {
 	qs.codexBaseURL = srv.URL
 	qs.codexHomeFn = func() string { return codexDir }
 	qs.claudeHomeFn = func() string { return claudeDir }
+	// Isolate extra providers from the host machine during this core 3-provider test.
+	emptyDir := t.TempDir()
+	qs.piAgentDirFn = func() string { return emptyDir }
+	qs.kimiHomeFn = func() string { return emptyDir }
+	qs.dshHomeFn = func() string { return emptyDir }
+	qs.devinCredPathFn = func() string { return filepath.Join(emptyDir, "missing.toml") }
+	qs.grokHomeFn = func() string { return emptyDir }
+	qs.envLookupFn = func(string) string { return "" }
 	qs.lookPathFn = func(file string) (string, error) { return "/usr/local/bin/" + file, nil }
+	agyResetISO := time.Now().Add(2 * time.Hour).UTC().Format(time.RFC3339)
 	qs.runCmdFn = func(ctx context.Context, dir string, env []string, name string, args ...string) ([]byte, []byte, error) {
 		if strings.HasSuffix(name, "agy") {
-			return []byte(`{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"5h","remaining_fraction":0.85,"reset_time":"2026-12-14T23:00:00Z"}]}]}}}`), nil, nil
+			if len(args) >= 2 && args[0] == "login" && args[1] == "--status" {
+				return []byte("Signed in as agy@example.com (Google OAuth).\n"), nil, nil
+			}
+			return []byte(`{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"5h","remaining_fraction":0.85,"reset_time":"` + agyResetISO + `"}]}]}}}`), nil, nil
 		}
 		if strings.HasSuffix(name, "claude") {
 			return []byte(`[{"type":"result","is_error":false,"result":"Current session: 14% used · resets 5:30pm (UTC)\nCurrent week (all models): 28% used"}]`), nil, nil
@@ -277,7 +289,7 @@ func TestQuotaProbesAndHistory(t *testing.T) {
 	if resp.Cards[0].Provider != "codex" || resp.Cards[0].Account != "user@example.com" || len(resp.Cards[0].Windows) != 2 {
 		t.Fatalf("unexpected codex card: %+v", resp.Cards[0])
 	}
-	if resp.Cards[1].Provider != "agy" || len(resp.Cards[1].Windows) != 1 || resp.Cards[1].Windows[0].UsedPercent != 15 {
+	if resp.Cards[1].Provider != "agy" || resp.Cards[1].Account != "agy@example.com" || len(resp.Cards[1].Windows) != 1 || resp.Cards[1].Windows[0].UsedPercent != 15 {
 		t.Fatalf("unexpected agy card: %+v", resp.Cards[1])
 	}
 	if resp.Cards[2].Provider != "claude" || len(resp.Cards[2].Windows) != 2 || resp.Cards[2].Windows[0].UsedPercent != 14 {
@@ -286,5 +298,131 @@ func TestQuotaProbesAndHistory(t *testing.T) {
 	// Snapshot history persisted in SQLite and attached back.
 	if len(resp.Cards[0].Windows[0].History) != 1 {
 		t.Fatalf("expected 1 persisted history point, got %+v", resp.Cards[0].Windows[0].History)
+	}
+}
+
+func TestExtraQuotaAndBalanceProbes(t *testing.T) {
+	st := openTestStore(t)
+	ctx := context.Background()
+
+	futureMS := time.Now().Add(4 * time.Hour).UnixMilli()
+	futureISO := time.Now().Add(2 * time.Hour).UTC().Format(time.RFC3339)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/monitor/usage/quota/limit":
+			if r.Header.Get("Authorization") != "zai-test-key" {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"success": true,
+				"data": map[string]any{
+					"level": "pro",
+					"limits": []map[string]any{
+						{"type": "TOKENS_LIMIT", "unit": 3, "number": 5, "percentage": 18.5, "nextResetTime": futureMS},
+						{"type": "TOKENS_LIMIT", "unit": 6, "number": 1, "percentage": 42.0, "nextResetTime": futureMS + 86400000},
+					},
+				},
+			})
+		case "/coding/v1/usages":
+			if r.Header.Get("Authorization") != "Bearer kimi-test-key" {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"usages": map[string]any{
+					"limit_5h": map[string]any{"used_ratio": 0.32, "reset_at": futureISO},
+					"limit_7d": map[string]any{"used_ratio": 0.61, "reset_at": futureISO},
+				},
+			})
+		case "/user/balance":
+			if r.Header.Get("Authorization") != "Bearer ds-test-key" {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"is_available": true,
+				"balance_infos": []map[string]any{
+					{"currency": "CNY", "total_balance": "58.40", "granted_balance": "10.00", "topped_up_balance": "48.40"},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	piDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(piDir, "auth.json"), []byte(`{"zai-coding-cn":{"type":"api_key","key":"zai-test-key"}}`), 0o600)
+
+	kimiDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(kimiDir, "config.toml"), []byte("api_key = \"kimi-test-key\"\n"), 0o600)
+
+	dshDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dshDir, ".env"), []byte("DEEPSEEK_API_KEY=ds-test-key\n"), 0o600)
+
+	devinCred := filepath.Join(t.TempDir(), "credentials.toml")
+	_ = os.WriteFile(devinCred, []byte("token = \"ok\"\n"), 0o600)
+
+	grokDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(grokDir, "auth.json"), []byte(`{"access_token":"grok-tok","email":"g@x.ai"}`), 0o600)
+
+	emptyDir := t.TempDir()
+	qs := NewQuotaService(st)
+	qs.zaiCNBaseURL = srv.URL
+	qs.kimiCodeBaseURL = srv.URL + "/coding/v1"
+	qs.deepseekBaseURL = srv.URL
+	qs.codexHomeFn = func() string { return emptyDir }
+	qs.claudeHomeFn = func() string { return emptyDir }
+	qs.piAgentDirFn = func() string { return piDir }
+	qs.kimiHomeFn = func() string { return kimiDir }
+	qs.dshHomeFn = func() string { return dshDir }
+	qs.devinCredPathFn = func() string { return devinCred }
+	qs.grokHomeFn = func() string { return grokDir }
+	qs.envLookupFn = func(string) string { return "" }
+	qs.lookPathFn = func(file string) (string, error) {
+		if file == "devin" || file == "grok" {
+			return "/usr/local/bin/" + file, nil
+		}
+		return "", os.ErrNotExist
+	}
+	qs.runCmdFn = func(ctx context.Context, dir string, env []string, name string, args ...string) ([]byte, []byte, error) {
+		if strings.HasSuffix(name, "devin") {
+			return []byte("Logged in (via Devin).\nUser:\n  Email: dev@example.com\nAccount:\n  Tier: Devin Pro\n  Team membership: Approved\n"), nil, nil
+		}
+		if strings.HasSuffix(name, "grok") {
+			return []byte(`{"plan":"SuperGrok","windows":[{"name":"5 小时","used_percent":27.5,"window_seconds":18000,"reset_after_seconds":3600}]}`), nil, nil
+		}
+		return nil, nil, os.ErrNotExist
+	}
+
+	resp := qs.GetQuotas(ctx, true, "", 7)
+	byProv := map[string]QuotaCard{}
+	for _, c := range resp.Cards {
+		byProv[c.Provider] = c
+	}
+	if len(byProv) != 5 {
+		t.Fatalf("expected 5 extra cards (zai, kimi, deepseek, devin, grok), got %d: %+v", len(byProv), resp.Cards)
+	}
+	if z := byProv["zai"]; z.Plan != "pro" || len(z.Windows) != 2 || z.Windows[0].UsedPercent != 18.5 {
+		t.Fatalf("unexpected zai card: %+v", z)
+	}
+	if k := byProv["kimi"]; len(k.Windows) != 2 || k.Windows[0].UsedPercent != 32 || k.Windows[1].UsedPercent != 61 {
+		t.Fatalf("unexpected kimi card: %+v", k)
+	}
+	if d := byProv["deepseek"]; d.Balance != "¥58.40" || len(d.Windows) != 2 {
+		t.Fatalf("unexpected deepseek card: %+v", d)
+	}
+	if dv := byProv["devin"]; dv.Account != "dev@example.com" || dv.Plan != "Devin Pro" || len(dv.Windows) != 1 {
+		t.Fatalf("unexpected devin card: %+v", dv)
+	}
+	if g := byProv["grok"]; g.Account != "g@x.ai" || g.Plan != "SuperGrok" || len(g.Windows) != 1 || g.Windows[0].UsedPercent != 27.5 {
+		t.Fatalf("unexpected grok card: %+v", g)
+	}
+
+	// Non-plan Z.ai / Zhipu key message should be silently ignored without an error card.
+	if _, _, ok, errMsg := parseZaiQuotaJSON([]byte(`{"success":false,"msg":"当前用户不存在coding plan"}`)); ok || errMsg != "" {
+		t.Fatalf("expected non-plan zai response to be silently skipped, got ok=%v err=%q", ok, errMsg)
 	}
 }
