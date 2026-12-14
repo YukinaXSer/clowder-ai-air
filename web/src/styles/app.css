@@ -1355,35 +1355,6 @@ button.dm-peer-topic:hover {
   transition: transform 0.14s ease;
 }
 
-.msg-think-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  font-size: 12px;
-  color: var(--ink-3);
-  padding: 1px 6px;
-  border-radius: 5px;
-  user-select: none;
-}
-
-.msg-think-toggle:hover {
-  background: var(--hover);
-  color: var(--ink-strong);
-}
-
-.msg-think-toggle[aria-expanded="true"] {
-  background: var(--subtle);
-  color: var(--ink-strong);
-}
-
-.msg-think-toggle[aria-expanded="true"] .msg-chev {
-  transform: rotate(90deg);
-}
-
-.msg-think-toggle.is-live {
-  color: var(--blue);
-}
-
 .msg-icon-btn {
   width: 24px;
   height: 24px;
@@ -1435,58 +1406,6 @@ button.dm-peer-topic:hover {
 .msg-info-wrap:focus-within .msg-info-pop {
   opacity: 1;
   transform: translateY(0);
-}
-
-.msg-tool-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  align-self: flex-start;
-  max-width: 100%;
-  font-size: 12.5px;
-  color: var(--ink-2);
-  padding: 2px 7px 2px 3px;
-  margin-left: -3px;
-  border-radius: 6px;
-  user-select: none;
-}
-
-.msg-tool-toggle:hover {
-  background: var(--hover);
-  color: var(--ink-strong);
-}
-
-.msg-tool-toggle[aria-expanded="true"] {
-  background: var(--subtle);
-  color: var(--ink-strong);
-}
-
-.msg-tool-toggle[aria-expanded="true"] .msg-chev {
-  transform: rotate(90deg);
-}
-
-.msg-tool-toggle.is-live {
-  color: var(--blue);
-}
-
-.msg-tool-file {
-  font-family: var(--font-code);
-  font-size: 11.5px;
-  color: var(--ink-strong);
-}
-
-.msg-tool-toggle.is-live .msg-tool-file {
-  color: var(--blue);
-}
-
-.msg-tool-pulse {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--blue);
-  flex-shrink: 0;
-  margin-right: 1px;
-  animation: clowderDotBreath 1.5s ease-in-out infinite;
 }
 
 .msg-reply-ref {
@@ -1638,62 +1557,6 @@ button.dm-peer-topic:hover {
   .msg-body.is-streaming > .md-root > blockquote:last-child > p:last-child::after {
     animation: none;
   }
-}
-
-.steps-panel {
-  margin-top: 2px;
-  margin-bottom: 2px;
-  padding: 11px 13px;
-  border-radius: 9px;
-  background: var(--subtle);
-  display: flex;
-  flex-direction: column;
-  gap: 9px;
-  font-size: 12.5px;
-  color: var(--ink-2);
-}
-
-.steps-think-text {
-  line-height: 1.56;
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-
-.steps-tool-list {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  font-family: var(--font-code);
-  font-size: 11.5px;
-}
-
-.steps-tool-row {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.steps-tool-name {
-  color: var(--ink-strong);
-  font-weight: 500;
-}
-
-.steps-tool-detail {
-  color: var(--ink-2);
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-
-.steps-drawer-meta {
-  padding-top: 7px;
-  border-top: 1px solid var(--hairline);
-  font-size: 11.5px;
-  color: var(--ink-3);
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  font-variant-numeric: tabular-nums;
 }
 
 .decision-box {

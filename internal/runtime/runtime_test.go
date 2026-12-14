@@ -357,3 +357,51 @@ done
 		t.Fatalf("expected ErrSessionExpired when thread/resume fails, got: %v", err)
 	}
 }
+
+func TestClaudeParserEmitsToolResultAndResolvesName(t *testing.T) {
+	p := newClaudeStreamParser()
+	var events []Event
+	emit := func(ev Event) { events = append(events, ev) }
+
+	lines := []string{
+		`{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"tu-1","name":"Bash","input":{"command":"ls -la"}}]}}`,
+		`{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu-1","content":"README.md\nMakefile","is_error":false}]}}`,
+		`{"type":"assistant","message":{"id":"m2","content":[{"type":"tool_use","id":"tu-2","name":"Read","input":{"file_path":"missing.go"}}]}}`,
+		`{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu-2","content":[{"type":"text","text":"file not found"}],"is_error":true}]}}`,
+	}
+	for _, line := range lines {
+		p.HandleLine([]byte(line), emit)
+	}
+
+	if len(events) != 4 {
+		t.Fatalf("expected 4 events, got %d: %#v", len(events), events)
+	}
+	if events[1].Kind != EventToolResult || events[1].ToolUseID != "tu-1" || events[1].ToolName != "Bash" || events[1].ToolStatus != "ok" || events[1].ToolOutput != "README.md\nMakefile" {
+		t.Fatalf("unexpected first tool_result: %#v", events[1])
+	}
+	if events[3].Kind != EventToolResult || events[3].ToolUseID != "tu-2" || events[3].ToolName != "Read" || events[3].ToolStatus != "error" || events[3].ToolOutput != "file not found" {
+		t.Fatalf("unexpected second tool_result: %#v", events[3])
+	}
+}
+
+func TestCodexParserEmitsExitCodeAndFileChangeResult(t *testing.T) {
+	p := &codexAppServerParser{streamedItems: map[string]bool{}}
+	var events []Event
+	emit := func(ev Event) { events = append(events, ev) }
+
+	p.HandleNotification("item/completed", json.RawMessage(`{"item":{"id":"cmd-1","type":"commandExecution","command":"rg foo","aggregatedOutput":"no match","exitCode":2,"status":"failed"}}`), emit)
+	p.HandleNotification("item/completed", json.RawMessage(`{"item":{"id":"fc-1","type":"fileChange","status":"completed","changes":[{"path":"main.go","kind":"update","diff":"-old\n+new"}]}}`), emit)
+
+	if len(events) != 3 {
+		t.Fatalf("expected 3 events, got %d: %#v", len(events), events)
+	}
+	if events[0].Kind != EventToolResult || events[0].ToolStatus != "error" || events[0].ToolExitCode == nil || *events[0].ToolExitCode != 2 {
+		t.Fatalf("expected exit code 2 error result, got %#v", events[0])
+	}
+	if events[1].Kind != EventToolUse || events[1].ToolName != "file_change" {
+		t.Fatalf("expected file_change tool_use, got %#v", events[1])
+	}
+	if events[2].Kind != EventToolResult || events[2].ToolName != "file_change" || events[2].ToolStatus != "ok" || !strings.Contains(events[2].ToolOutput, "+new") {
+		t.Fatalf("expected file_change tool_result with diff, got %#v", events[2])
+	}
+}

@@ -1324,3 +1324,62 @@ func TestTurnPromptRuneBudgetAndExplicitTruncationNotice(t *testing.T) {
 		t.Fatalf("expected per-message dropped rune count notice, got:\n%s", resBig.Prompt)
 	}
 }
+
+func TestEnginePreservesInterleavedThinkingAndToolTrace(t *testing.T) {
+	exitTwo := 2
+	eng, st := setupTestEngine(t, func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
+		emit(runtime.Event{Kind: runtime.EventThinkingDelta, Text: "第一段"})
+		emit(runtime.Event{Kind: runtime.EventThinkingDelta, Text: "思考"})
+		emit(runtime.Event{Kind: runtime.EventToolUse, ToolUseID: "t1", ToolName: "Bash", ToolInput: `{"command":"rg foo"}`})
+		time.Sleep(10 * time.Millisecond)
+		emit(runtime.Event{Kind: runtime.EventToolResult, ToolUseID: "t1", ToolName: "Bash", ToolOutput: "err", ToolStatus: "error", ToolExitCode: &exitTwo})
+		emit(runtime.Event{Kind: runtime.EventThinkingDelta, Text: "第二段思考"})
+		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "最终回答"})
+	}, nil)
+
+	ctx := context.Background()
+	tp, err := st.CreateTopic(ctx, store.Topic{Title: "时间线测试"}, nil)
+	if err != nil {
+		t.Fatalf("create topic: %v", err)
+	}
+	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@claude 测试"}); err != nil {
+		t.Fatalf("post user msg: %v", err)
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	var agentMsg *store.Message
+	for time.Now().Before(deadline) {
+		msgs, _ := st.ListMessages(ctx, tp.ID, 0)
+		for i := range msgs {
+			if msgs[i].SenderType == store.SenderAgent && msgs[i].Status == store.StatusComplete {
+				agentMsg = &msgs[i]
+				break
+			}
+		}
+		if agentMsg != nil {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if agentMsg == nil {
+		t.Fatalf("timed out waiting for completed agent message")
+	}
+	if agentMsg.Thinking != "第一段思考第二段思考" {
+		t.Fatalf("expected combined Thinking for backward compat, got %q", agentMsg.Thinking)
+	}
+	if len(agentMsg.ToolEvents) != 4 {
+		t.Fatalf("expected 4 interleaved trace events (think, tool_use, tool_result, think), got %d: %#v", len(agentMsg.ToolEvents), agentMsg.ToolEvents)
+	}
+	if agentMsg.ToolEvents[0].Type != "thinking" || agentMsg.ToolEvents[0].Output != "第一段思考" {
+		t.Fatalf("unexpected event[0]: %#v", agentMsg.ToolEvents[0])
+	}
+	if agentMsg.ToolEvents[1].Type != "tool_use" || agentMsg.ToolEvents[1].ID != "t1" {
+		t.Fatalf("unexpected event[1]: %#v", agentMsg.ToolEvents[1])
+	}
+	if agentMsg.ToolEvents[2].Type != "tool_result" || agentMsg.ToolEvents[2].ExitCode == nil || *agentMsg.ToolEvents[2].ExitCode != 2 || agentMsg.ToolEvents[2].DurationMS <= 0 {
+		t.Fatalf("unexpected event[2]: %#v", agentMsg.ToolEvents[2])
+	}
+	if agentMsg.ToolEvents[3].Type != "thinking" || agentMsg.ToolEvents[3].Output != "第二段思考" {
+		t.Fatalf("unexpected event[3]: %#v", agentMsg.ToolEvents[3])
+	}
+}

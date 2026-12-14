@@ -43,11 +43,13 @@ export interface Topic {
 
 export interface ToolEvent {
   id: string;
-  type: "tool_use" | "tool_result";
+  type: "thinking" | "tool_use" | "tool_result";
   toolName: string;
   input?: string;
   output?: string;
   status?: string;
+  exitCode?: number;
+  durationMs?: number;
   timestamp: string;
 }
 
@@ -1222,7 +1224,13 @@ export function workVersionRawUrl(workId: string, version: number, download = fa
 export interface TopicSSEHandlers {
   onReady?: () => void;
   onMessageCreated?: (m: Message) => void;
-  onDelta?: (d: { messageId: string; agentId: string; kind: "text" | "thinking"; text: string }) => void;
+  onDelta?: (d: {
+    messageId: string;
+    agentId: string;
+    kind: "text" | "thinking";
+    text: string;
+    stepId?: string;
+  }) => void;
   onToolEvent?: (d: { messageId: string; agentId: string; event: ToolEvent }) => void;
   onMessageDone?: (m: Message) => void;
   onTopicUpdated?: (t: Topic) => void;

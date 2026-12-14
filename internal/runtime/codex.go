@@ -369,6 +369,7 @@ func (p *codexAppServerParser) HandleNotification(method string, params json.Raw
 				Changes          []struct {
 					Path string `json:"path"`
 					Kind any    `json:"kind"`
+					Diff string `json:"diff"`
 				} `json:"changes"`
 			} `json:"item"`
 		}
@@ -382,22 +383,38 @@ func (p *codexAppServerParser) HandleNotification(method string, params json.Raw
 				status = "error"
 			}
 			emit(Event{
-				Kind:       EventToolResult,
-				ToolUseID:  v.Item.ID,
-				ToolName:   "shell",
-				ToolOutput: v.Item.AggregatedOutput,
-				ToolStatus: status,
+				Kind:         EventToolResult,
+				ToolUseID:    v.Item.ID,
+				ToolName:     "shell",
+				ToolOutput:   v.Item.AggregatedOutput,
+				ToolStatus:   status,
+				ToolExitCode: v.Item.ExitCode,
 			})
 		case "fileChange", "file_change":
 			paths := make([]string, 0, len(v.Item.Changes))
+			diffs := make([]string, 0, len(v.Item.Changes))
 			for _, ch := range v.Item.Changes {
 				paths = append(paths, fmt.Sprintf("%v %s", ch.Kind, ch.Path))
+				if strings.TrimSpace(ch.Diff) != "" {
+					diffs = append(diffs, ch.Diff)
+				}
 			}
 			emit(Event{
 				Kind:      EventToolUse,
 				ToolUseID: v.Item.ID,
 				ToolName:  "file_change",
 				ToolInput: strings.Join(paths, ", "),
+			})
+			status := "ok"
+			if v.Item.Status == "failed" || v.Item.Status == "declined" {
+				status = "error"
+			}
+			emit(Event{
+				Kind:       EventToolResult,
+				ToolUseID:  v.Item.ID,
+				ToolName:   "file_change",
+				ToolOutput: strings.Join(diffs, "\n\n"),
+				ToolStatus: status,
 			})
 		case "agentMessage", "agent_message":
 			if v.Item.Text != "" && !p.streamedItems[v.Item.ID] {

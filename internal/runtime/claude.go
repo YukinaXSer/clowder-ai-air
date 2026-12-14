@@ -200,7 +200,7 @@ func (r *ClaudeRunner) Run(ctx context.Context, req RunRequest) (RunHandle, erro
 		return nil, fmt.Errorf("write claude initial prompt: %w", err)
 	}
 
-	parser := &claudeStreamParser{streamedMsgIDs: map[string]bool{}}
+	parser := newClaudeStreamParser()
 
 	go func() {
 		defer close(ch)
@@ -254,14 +254,51 @@ func (r *ClaudeRunner) Run(ctx context.Context, req RunRequest) (RunHandle, erro
 }
 
 type claudeStreamParser struct {
-	currentMsgID   string
-	streamedMsgIDs map[string]bool
-	model          string
+	currentMsgID     string
+	streamedMsgIDs   map[string]bool
+	streamedThinkIDs map[string]bool
+	toolNames        map[string]string
+	model            string
+}
+
+func newClaudeStreamParser() *claudeStreamParser {
+	return &claudeStreamParser{
+		streamedMsgIDs:   map[string]bool{},
+		streamedThinkIDs: map[string]bool{},
+		toolNames:        map[string]string{},
+	}
 }
 
 func parseClaudeLine(line []byte, emit func(Event)) {
-	p := &claudeStreamParser{streamedMsgIDs: map[string]bool{}}
+	p := newClaudeStreamParser()
 	p.HandleLine(line, emit)
+}
+
+func extractClaudeToolResultContent(raw json.RawMessage) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return ""
+	}
+	var s string
+	if err := json.Unmarshal(trimmed, &s); err == nil {
+		return s
+	}
+	var parts []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(trimmed, &parts); err == nil && len(parts) > 0 {
+		out := make([]string, 0, len(parts))
+		for _, part := range parts {
+			if part.Text != "" {
+				out = append(out, part.Text)
+			}
+		}
+		if len(out) > 0 {
+			return strings.Join(out, "\n")
+		}
+	}
+	return string(trimmed)
 }
 
 // HandleLine parses one Claude NDJSON line and returns true if this line is a terminal "result" event.
@@ -305,13 +342,18 @@ func (p *claudeStreamParser) HandleLine(line []byte, emit func(Event)) bool {
 			ID      string `json:"id"`
 			Model   string `json:"model"`
 			Content []struct {
-				Type  string          `json:"type"`
-				ID    string          `json:"id"`
-				Name  string          `json:"name"`
-				Text  string          `json:"text"`
-				Input json.RawMessage `json:"input"`
+				Type      string          `json:"type"`
+				ID        string          `json:"id"`
+				Name      string          `json:"name"`
+				Text      string          `json:"text"`
+				Thinking  string          `json:"thinking"`
+				Input     json.RawMessage `json:"input"`
+				ToolUseID string          `json:"tool_use_id"`
+				Content   json.RawMessage `json:"content"`
+				IsError   bool            `json:"is_error"`
 			} `json:"content"`
 		} `json:"message"`
+		ToolUseResult json.RawMessage `json:"tool_use_result"`
 	}
 
 	if err := json.Unmarshal(line, &env); err != nil {
@@ -352,6 +394,9 @@ func (p *claudeStreamParser) HandleLine(line []byte, emit func(Event)) bool {
 				}
 			case "thinking_delta":
 				if env.Event.Delta.Thinking != "" {
+					if p.currentMsgID != "" && p.streamedThinkIDs != nil {
+						p.streamedThinkIDs[p.currentMsgID] = true
+					}
 					emit(Event{Kind: EventThinkingDelta, Text: env.Event.Delta.Thinking})
 				}
 			}
@@ -364,9 +409,17 @@ func (p *claudeStreamParser) HandleLine(line []byte, emit func(Event)) bool {
 			p.model = env.Message.Model
 		}
 		alreadyStreamed := env.Message.ID != "" && p.streamedMsgIDs[env.Message.ID]
+		alreadyStreamedThink := env.Message.ID != "" && p.streamedThinkIDs[env.Message.ID]
 		for _, blk := range env.Message.Content {
 			switch blk.Type {
+			case "thinking":
+				if !alreadyStreamedThink && blk.Thinking != "" {
+					emit(Event{Kind: EventThinkingDelta, Text: blk.Thinking})
+				}
 			case "tool_use":
+				if blk.ID != "" && blk.Name != "" && p.toolNames != nil {
+					p.toolNames[blk.ID] = blk.Name
+				}
 				emit(Event{
 					Kind:      EventToolUse,
 					ToolUseID: blk.ID,
@@ -378,6 +431,34 @@ func (p *claudeStreamParser) HandleLine(line []byte, emit func(Event)) bool {
 					emit(Event{Kind: EventTextDelta, Text: blk.Text})
 				}
 			}
+		}
+	case "user":
+		if env.Message == nil {
+			return false
+		}
+		for _, blk := range env.Message.Content {
+			if blk.Type != "tool_result" {
+				continue
+			}
+			out := extractClaudeToolResultContent(blk.Content)
+			if out == "" && len(bytes.TrimSpace(env.ToolUseResult)) > 0 {
+				out = extractClaudeToolResultContent(env.ToolUseResult)
+			}
+			status := "ok"
+			if blk.IsError {
+				status = "error"
+			}
+			toolName := ""
+			if p.toolNames != nil {
+				toolName = p.toolNames[blk.ToolUseID]
+			}
+			emit(Event{
+				Kind:       EventToolResult,
+				ToolUseID:  blk.ToolUseID,
+				ToolName:   toolName,
+				ToolOutput: out,
+				ToolStatus: status,
+			})
 		}
 	case "result":
 		if env.Usage != nil {

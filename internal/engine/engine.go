@@ -1243,6 +1243,20 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 		firstContentAt = time.Time{}
 		toolUseCount = 0
 		errText = ""
+		activeThinkIdx := -1
+		var thinkStart time.Time
+		thinkSeq := 0
+		toolStarts := map[string]time.Time{}
+		closeThinking := func(now time.Time) {
+			if activeThinkIdx < 0 || activeThinkIdx >= len(toolEvents) {
+				activeThinkIdx = -1
+				return
+			}
+			if dur := now.Sub(thinkStart).Milliseconds(); dur > 0 {
+				toolEvents[activeThinkIdx].DurationMS = dur
+			}
+			activeThinkIdx = -1
+		}
 
 		handle, runErr := runner.Run(ctx, runtime.RunRequest{
 			AgentID:         agent.ID,
@@ -1291,8 +1305,11 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 					observedModel = ev.Model
 				}
 			case runtime.EventTextDelta:
-				if firstContentAt.IsZero() && ev.Text != "" {
-					firstContentAt = time.Now()
+				if ev.Text != "" {
+					closeThinking(time.Now().UTC())
+					if firstContentAt.IsZero() {
+						firstContentAt = time.Now()
+					}
 				}
 				contentBuf.WriteString(ev.Text)
 				tail := tailRunes(contentBuf.String(), maxLiveTailRunes)
@@ -1305,31 +1322,64 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 					Data: map[string]any{"messageId": msg.ID, "agentId": agent.ID, "kind": "text", "text": ev.Text},
 				})
 			case runtime.EventThinkingDelta:
+				now := time.Now().UTC()
 				if firstContentAt.IsZero() && ev.Text != "" {
 					firstContentAt = time.Now()
 				}
 				thinkingBuf.WriteString(ev.Text)
+				var thinkStepID string
+				if ev.Text != "" {
+					if activeThinkIdx < 0 || activeThinkIdx >= len(toolEvents) {
+						thinkSeq++
+						thinkStepID = fmt.Sprintf("think-%d", thinkSeq)
+						thinkStart = now
+						toolEvents = append(toolEvents, store.ToolEvent{
+							ID:        thinkStepID,
+							Type:      "thinking",
+							ToolName:  "Thinking",
+							Output:    ev.Text,
+							Status:    "ok",
+							Timestamp: now,
+						})
+						activeThinkIdx = len(toolEvents) - 1
+					} else {
+						toolEvents[activeThinkIdx].Output += ev.Text
+						if dur := now.Sub(thinkStart).Milliseconds(); dur > 0 {
+							toolEvents[activeThinkIdx].DurationMS = dur
+						}
+						thinkStepID = toolEvents[activeThinkIdx].ID
+					}
+				}
 				e.mu.Lock()
 				if slot.lastActivity == "" || slot.lastActivity == "启动中" {
 					slot.lastActivity = "正在思考"
 				}
 				e.mu.Unlock()
+				deltaData := map[string]any{"messageId": msg.ID, "agentId": agent.ID, "kind": "thinking", "text": ev.Text}
+				if thinkStepID != "" {
+					deltaData["stepId"] = thinkStepID
+				}
 				e.broker.Publish(task.topicID, SSEEvent{
 					Type: "delta",
-					Data: map[string]any{"messageId": msg.ID, "agentId": agent.ID, "kind": "thinking", "text": ev.Text},
+					Data: deltaData,
 				})
 			case runtime.EventToolUse:
+				now := time.Now().UTC()
+				closeThinking(now)
 				if firstContentAt.IsZero() {
 					firstContentAt = time.Now()
 				}
 				toolUseCount++
+				if ev.ToolUseID != "" {
+					toolStarts[ev.ToolUseID] = now
+				}
 				te := store.ToolEvent{
 					ID:        ev.ToolUseID,
 					Type:      "tool_use",
 					ToolName:  ev.ToolName,
 					Input:     ev.ToolInput,
 					Status:    "pending",
-					Timestamp: time.Now().UTC(),
+					Timestamp: now,
 				}
 				toolEvents = append(toolEvents, te)
 				actSummary := summarizeToolActivity(ev.ToolName, ev.ToolInput)
@@ -1345,13 +1395,26 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 					Data: map[string]any{"messageId": msg.ID, "agentId": agent.ID, "event": te},
 				})
 			case runtime.EventToolResult:
+				now := time.Now().UTC()
+				closeThinking(now)
+				var durMS int64
+				if ev.ToolUseID != "" {
+					if startedAt, ok := toolStarts[ev.ToolUseID]; ok {
+						if d := now.Sub(startedAt).Milliseconds(); d >= 0 {
+							durMS = d
+						}
+						delete(toolStarts, ev.ToolUseID)
+					}
+				}
 				te := store.ToolEvent{
-					ID:        ev.ToolUseID,
-					Type:      "tool_result",
-					ToolName:  ev.ToolName,
-					Output:    ev.ToolOutput,
-					Status:    ev.ToolStatus,
-					Timestamp: time.Now().UTC(),
+					ID:         ev.ToolUseID,
+					Type:       "tool_result",
+					ToolName:   ev.ToolName,
+					Output:     ev.ToolOutput,
+					Status:     ev.ToolStatus,
+					ExitCode:   ev.ToolExitCode,
+					DurationMS: durMS,
+					Timestamp:  now,
 				}
 				toolEvents = append(toolEvents, te)
 				e.broker.Publish(task.topicID, SSEEvent{
@@ -1376,6 +1439,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 				errText = ev.Err
 			}
 		}
+		closeThinking(time.Now().UTC())
 
 		e.mu.Lock()
 		if slot.handle == handle {

@@ -505,7 +505,36 @@ export function App() {
               items: prev.items.map((m) => {
                 if (m.id !== d.messageId) return m;
                 if (d.kind === "thinking") {
-                  return { ...m, thinking: (m.thinking ?? "") + d.text };
+                  const nextThinking = (m.thinking ?? "") + d.text;
+                  if (!d.text) {
+                    return { ...m, thinking: nextThinking };
+                  }
+                  const existing = m.toolEvents ?? [];
+                  const targetId = d.stepId;
+                  let nextEvents = existing;
+                  if (targetId) {
+                    const idx = existing.findIndex(
+                      (ev) => ev.type === "thinking" && ev.id === targetId,
+                    );
+                    if (idx >= 0) {
+                      nextEvents = existing.map((ev, i) =>
+                        i === idx ? { ...ev, output: (ev.output ?? "") + d.text } : ev,
+                      );
+                    } else {
+                      nextEvents = [
+                        ...existing,
+                        {
+                          id: targetId,
+                          type: "thinking",
+                          toolName: "Thinking",
+                          output: d.text,
+                          status: "ok",
+                          timestamp: new Date().toISOString(),
+                        },
+                      ];
+                    }
+                  }
+                  return { ...m, thinking: nextThinking, toolEvents: nextEvents };
                 }
                 return { ...m, content: m.content + d.text };
               }),

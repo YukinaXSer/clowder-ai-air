@@ -29,7 +29,6 @@ import {
   type Attachment,
   type Message,
   type Project,
-  type ToolEvent,
   type Topic,
 } from "../lib/api";
 import {
@@ -48,6 +47,7 @@ import {
 } from "./Composer";
 import { FolderPickerPopover, shortenHomePath } from "./FolderPickerPopover";
 import { LeadRoster } from "./LeadRoster";
+import { ProcessSteps } from "./ProcessSteps";
 import { WORK_KIND_LABELS } from "./WorkPreviewSurface";
 import { FilePreviewModal, ImageLightbox } from "./markdown/FilePreviewModal";
 import { MarkdownContent } from "./markdown/MarkdownContent";
@@ -86,38 +86,6 @@ function formatTime(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "";
   return d.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
-}
-
-function basenameOf(raw: string): string {
-  const cleaned = raw.trim().replace(/[?#].*$/, "").replace(/\/+$/, "");
-  const parts = cleaned.split(/[\\/]/).filter(Boolean);
-  return parts[parts.length - 1] ?? cleaned;
-}
-
-function summarizeToolTarget(ev: ToolEvent): string {
-  const raw = (ev.input ?? "").trim();
-  if (raw.startsWith("{")) {
-    try {
-      const obj = JSON.parse(raw) as Record<string, unknown>;
-      for (const key of ["file_path", "path", "filepath", "file", "target_file"]) {
-        const v = obj[key];
-        if (typeof v === "string" && v.trim()) {
-          const base = basenameOf(v);
-          return base.length > 32 ? `${base.slice(0, 31)}…` : base;
-        }
-      }
-      for (const key of ["pattern", "query", "command", "cmd", "url"]) {
-        const v = obj[key];
-        if (typeof v === "string" && v.trim()) {
-          const line = v.replace(/\s+/g, " ").trim();
-          return line.length > 28 ? `${line.slice(0, 27)}…` : line;
-        }
-      }
-    } catch {
-      // fall through to plain text / tool name
-    }
-  }
-  return ev.toolName || "工具";
 }
 
 type TimelineItem =
@@ -269,7 +237,6 @@ export function ChatPane({
   const [titleDraft, setTitleDraft] = useState(topic.title);
   const [editingTitle, setEditingTitle] = useState(false);
   const [repoMenuMode, setRepoMenuMode] = useState<"closed" | "summary" | "picker">("closed");
-  const [expandedStepsIds, setExpandedStepsIds] = useState<Record<string, boolean>>({});
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
   const [previewFileRef, setPreviewFileRef] = useState<string | null>(null);
@@ -425,10 +392,6 @@ export function ChatPane({
       setTitleDraft(topic.title);
     }
     setEditingTitle(false);
-  };
-
-  const toggleSteps = (msgId: string) => {
-    setExpandedStepsIds((prev) => ({ ...prev, [msgId]: !prev[msgId] }));
   };
 
   const handleCopyContent = (msgId: string, text: string) => {
@@ -1432,22 +1395,11 @@ export function ChatPane({
 
             const ag = m.agentId ? agentMap.get(m.agentId) : undefined;
             const allToolEvents = m.toolEvents ?? [];
-            const toolUses = allToolEvents.filter((te) => te.type === "tool_use");
-            const toolResults = allToolEvents.filter((te) => te.type === "tool_result");
-            const toolCallCount = toolUses.length > 0 ? toolUses.length : allToolEvents.length;
             const hasBodyContent = m.content.trim().length > 0;
-            const toolRunning =
-              m.status === "streaming" && (!hasBodyContent || toolUses.length > toolResults.length);
-            const primaryTool = toolRunning
-              ? (toolUses[toolUses.length - 1] ?? allToolEvents[allToolEvents.length - 1])
-              : (toolUses[0] ?? allToolEvents[0]);
-            const primaryTarget = primaryTool ? summarizeToolTarget(primaryTool) : "";
             const hasThinking = Boolean(m.thinking);
             const hasSteps = hasThinking || allToolEvents.length > 0;
-            const onlyThinking = hasThinking && allToolEvents.length === 0;
             const isWaitingFirstToken =
-              m.status === "streaming" && !hasThinking && allToolEvents.length === 0 && !hasBodyContent;
-            const isStepsOpen = Boolean(expandedStepsIds[m.id]);
+              m.status === "streaming" && !hasSteps && !hasBodyContent;
             const isLead = Boolean(ag && topic.leadAgentId && ag.id === topic.leadAgentId);
             const explicitModel = ag?.model?.trim() ?? "";
             const inTok = m.usage?.inputTokens ?? 0;
@@ -1535,20 +1487,6 @@ export function ChatPane({
                       )}
                       {explicitModel && <span className="msg-model">{explicitModel}</span>}
                       <span className="msg-meta">{formatTime(m.createdAt)}</span>
-                      {onlyThinking && (
-                        <>
-                          <span className="msg-head-sep" aria-hidden="true">·</span>
-                          <button
-                            type="button"
-                            className={`msg-think-toggle${m.status === "streaming" ? " is-live" : ""}`}
-                            aria-expanded={isStepsOpen}
-                            onClick={() => toggleSteps(m.id)}
-                          >
-                            <span>{m.status === "streaming" ? "思考中" : "已思考"}</span>
-                            <ChevronRight size={12} className="msg-chev" />
-                          </button>
-                        </>
-                      )}
                       {m.status === "interrupted" && (
                         <span className="msg-meta" style={{ color: "var(--amber)" }}>
                           已中断
@@ -1608,71 +1546,14 @@ export function ChatPane({
 
                   {m.routingNote && <div className="msg-route-note">{m.routingNote}</div>}
 
-                  {allToolEvents.length > 0 && (
-                    <button
-                      type="button"
-                      className={`msg-tool-toggle${toolRunning ? " is-live" : ""}`}
-                      aria-expanded={isStepsOpen}
-                      onClick={() => toggleSteps(m.id)}
-                    >
-                      <ChevronRight size={13} className="msg-chev" />
-                      {toolRunning && <span className="msg-tool-pulse" aria-hidden="true" />}
-                      <span>
-                        {toolRunning ? (
-                          <>
-                            正在执行 <span className="msg-tool-file">{primaryTarget}</span>…
-                          </>
-                        ) : (
-                          <>
-                            执行了 <span className="msg-tool-file">{primaryTarget}</span>
-                            {toolCallCount > 1 ? ` 等 ${toolCallCount} 步` : ""}
-                            {hasThinking ? " · 含思考" : ""}
-                          </>
-                        )}
-                      </span>
-                    </button>
-                  )}
-
-                  {hasSteps && isStepsOpen && (
-                    <div className="steps-panel">
-                      {m.thinking && (
-                        <div className="steps-think-text">
-                          <MarkdownContent
-                            content={m.thinking}
-                            topicId={topic.id}
-                            agents={agents}
-                            streaming={m.status === "streaming"}
-                            compact
-                            onOpenFile={handleOpenFile}
-                          />
-                        </div>
-                      )}
-                      {allToolEvents.length > 0 && (
-                        <div className="steps-tool-list">
-                          {allToolEvents.map((te, idx) => (
-                            <div className="steps-tool-row" key={`${te.id || idx}-${te.type}`}>
-                              <span className="steps-tool-name">
-                                {te.type === "tool_use" ? "调用" : "返回"} {te.toolName}
-                              </span>
-                              {(te.input || te.output) && (
-                                <span className="steps-tool-detail">{te.input || te.output}</span>
-                              )}
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                      {(drawerModelLine || hasUsage) && (
-                        <div className="steps-drawer-meta">
-                          {drawerModelLine && <span>{drawerModelLine}</span>}
-                          {drawerModelLine && hasUsage && <span aria-hidden="true">·</span>}
-                          {hasUsage && (
-                            <span>
-                              输入 {inTok.toLocaleString()} / 输出 {outTok.toLocaleString()} tokens
-                            </span>
-                          )}
-                        </div>
-                      )}
-                    </div>
+                  {hasSteps && (
+                    <ProcessSteps
+                      message={m}
+                      topicId={topic.id}
+                      agents={agents}
+                      drawerModelLine={drawerModelLine}
+                      onOpenFile={handleOpenFile}
+                    />
                   )}
 
                   {isWaitingFirstToken && (

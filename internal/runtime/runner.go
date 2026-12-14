@@ -48,6 +48,7 @@ type Event struct {
 	ToolInput        string
 	ToolOutput       string
 	ToolStatus       string // ok | error
+	ToolExitCode     *int
 	InputTokens      int
 	OutputTokens     int
 	CacheReadTokens  int
