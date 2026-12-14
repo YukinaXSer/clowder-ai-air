@@ -38,12 +38,14 @@ type Decider interface {
 // OpenAICompatDecider calls an OpenAI-compatible Decision / Chat Completions endpoint
 // with strict JSON output and calibrated confidence scoring.
 type OpenAICompatDecider struct {
-	Client *http.Client
+	Client     *http.Client
+	RetryDelay time.Duration // optional backoff before 1 bounded retry on transient errors (default 1s)
 }
 
 func NewOpenAICompatDecider() *OpenAICompatDecider {
 	return &OpenAICompatDecider{
-		Client: &http.Client{Timeout: 12 * time.Second},
+		Client:     &http.Client{Timeout: 12 * time.Second},
+		RetryDelay: 1 * time.Second,
 	}
 }
 
@@ -152,31 +154,57 @@ func (d *OpenAICompatDecider) Decide(ctx context.Context, cfg store.DecisionAPIC
 		return DecisionOutput{}, err
 	}
 
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(rawBody))
-	if err != nil {
-		return DecisionOutput{}, err
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	if strings.TrimSpace(cfg.APIKey) != "" {
-		httpReq.Header.Set("Authorization", "Bearer "+strings.TrimSpace(cfg.APIKey))
-	}
-
 	client := d.Client
 	if client == nil {
 		client = &http.Client{Timeout: 12 * time.Second}
 	}
-	resp, err := client.Do(httpReq)
-	if err != nil {
-		return DecisionOutput{}, fmt.Errorf("decision api request: %w", err)
-	}
-	defer resp.Body.Close()
 
-	bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return DecisionOutput{}, err
+	retryDelay := d.RetryDelay
+	if retryDelay == 0 {
+		retryDelay = 1 * time.Second
 	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return DecisionOutput{}, fmt.Errorf("decision api HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(bodyBytes)))
+
+	var bodyBytes []byte
+	for attempt := 0; attempt < 2; attempt++ {
+		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(rawBody))
+		if err != nil {
+			return DecisionOutput{}, err
+		}
+		httpReq.Header.Set("Content-Type", "application/json")
+		if strings.TrimSpace(cfg.APIKey) != "" {
+			httpReq.Header.Set("Authorization", "Bearer "+strings.TrimSpace(cfg.APIKey))
+		}
+
+		resp, reqErr := client.Do(httpReq)
+		if reqErr == nil {
+			var readErr error
+			bodyBytes, readErr = io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+			_ = resp.Body.Close()
+			if readErr != nil {
+				reqErr = fmt.Errorf("decision api read: %w", readErr)
+			} else if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+				reqErr = fmt.Errorf("decision api HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(bodyBytes)))
+			}
+		} else {
+			reqErr = fmt.Errorf("decision api request: %w", reqErr)
+		}
+
+		if reqErr == nil {
+			break
+		}
+		if attempt == 0 && ctx.Err() == nil && ClassifyRuntimeError(reqErr, "").Retryable {
+			if retryDelay > 0 {
+				timer := time.NewTimer(retryDelay)
+				select {
+				case <-timer.C:
+				case <-ctx.Done():
+					timer.Stop()
+					return DecisionOutput{}, ctx.Err()
+				}
+			}
+			continue
+		}
+		return DecisionOutput{}, reqErr
 	}
 
 	// Support either direct Decision JSON response or OpenAI Chat Completions envelope.

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"sync/atomic"
 )
@@ -79,8 +80,9 @@ func startJSONRPCConn(
 				Params json.RawMessage `json:"params"`
 				Result json.RawMessage `json:"result"`
 				Error  *struct {
-					Code    int    `json:"code"`
-					Message string `json:"message"`
+					Code    int             `json:"code"`
+					Message string          `json:"message"`
+					Data    json.RawMessage `json:"data"`
 				} `json:"error"`
 			}
 			if err := json.Unmarshal(line, &env); err != nil {
@@ -100,10 +102,7 @@ func startJSONRPCConn(
 					if ok {
 						res := rpcResponse{Result: env.Result}
 						if env.Error != nil {
-							res.Err = env.Error.Message
-							if res.Err == "" {
-								res.Err = fmt.Sprintf("rpc error %d", env.Error.Code)
-							}
+							res.Err = formatJSONRPCError(env.Error.Code, env.Error.Message, env.Error.Data)
 						}
 						ch <- res
 					}
@@ -255,4 +254,44 @@ func (c *jsonrpcConn) StderrTail() string {
 		return ""
 	}
 	return c.proc.stderrTail.String()
+}
+
+func formatJSONRPCError(code int, message string, data json.RawMessage) string {
+	msg := strings.TrimSpace(message)
+	detail := extractJSONRPCErrorData(data)
+	switch {
+	case msg == "" && detail == "":
+		return fmt.Sprintf("rpc error %d", code)
+	case msg == "":
+		return detail
+	case detail == "" || strings.Contains(msg, detail):
+		return msg
+	default:
+		return fmt.Sprintf("%s: %s", msg, detail)
+	}
+}
+
+func extractJSONRPCErrorData(raw json.RawMessage) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) || bytes.Equal(trimmed, []byte("{}")) {
+		return ""
+	}
+	var s string
+	if json.Unmarshal(trimmed, &s) == nil {
+		return strings.TrimSpace(s)
+	}
+	var obj struct {
+		Message string `json:"message"`
+		Error   string `json:"error"`
+		Detail  string `json:"detail"`
+		Details string `json:"details"`
+	}
+	if json.Unmarshal(trimmed, &obj) == nil {
+		for _, cand := range []string{obj.Message, obj.Error, obj.Detail, obj.Details} {
+			if c := strings.TrimSpace(cand); c != "" {
+				return c
+			}
+		}
+	}
+	return string(trimmed)
 }

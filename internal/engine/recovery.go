@@ -1,0 +1,378 @@
+package engine
+
+import (
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/liu-zhengdong/clowder-ai/internal/runtime"
+)
+
+// RuntimeErrorKind categorizes CLI / upstream execution errors uniformly across
+// all adapters so the engine applies consistent bounded recovery and human hints.
+type RuntimeErrorKind string
+
+const (
+	ErrorKindUnknown        RuntimeErrorKind = "unknown"
+	ErrorKindSessionExpired RuntimeErrorKind = "session_expired"
+	ErrorKindTransient      RuntimeErrorKind = "transient"
+	ErrorKindRateLimit      RuntimeErrorKind = "rate_limit"
+	ErrorKindQuotaExhausted RuntimeErrorKind = "quota_exhausted"
+	ErrorKindAuth           RuntimeErrorKind = "auth"
+	ErrorKindInvalidModel   RuntimeErrorKind = "invalid_model"
+	ErrorKindPermission     RuntimeErrorKind = "permission"
+)
+
+type ClassifiedError struct {
+	Kind           RuntimeErrorKind
+	Retryable      bool
+	SessionExpired bool
+	Summary        string
+	Hint           string
+}
+
+var (
+	// defaultTransientRetryDelays bounds automatic recovery to 2 retries (3 total attempts)
+	// in accordance with ADR 003 (no silent hangs or unbounded retries).
+	defaultTransientRetryDelays = []time.Duration{2 * time.Second, 5 * time.Second}
+
+	sessionEntityNotFoundRe = regexp.MustCompile(
+		`(?i)\b(?:conversation|session|thread)\s+["'` + "`" + `]?[^\s"'` + "`" + `]+["'` + "`" + `]?\s+(?:not found|was not found|does not exist|expired|is invalid|invalid)\b`,
+	)
+	geminiModelNotFoundRe = regexp.MustCompile(
+		`(?i)\bmodels/[a-z0-9._-]+\s+(?:is\s+)?not\s+found\b`,
+	)
+)
+
+// ClassifyRuntimeError maps any adapter start error or async EventError text into a
+// normalized classification. Fatal categories are checked before transient ones so
+// permanent errors (auth, billing/quota, invalid model, CLI missing) never retry.
+func ClassifyRuntimeError(err error, errText string) ClassifiedError {
+	if err != nil && errors.Is(err, runtime.ErrSessionExpired) {
+		return ClassifiedError{
+			Kind:           ErrorKindSessionExpired,
+			SessionExpired: true,
+			Summary:        "会话已过期",
+			Hint:           "将自动重建完整上下文会话",
+		}
+	}
+
+	raw := strings.TrimSpace(errText)
+	if raw == "" && err != nil {
+		raw = strings.TrimSpace(err.Error())
+	}
+	lower := strings.ToLower(raw)
+	if lower == "" {
+		return ClassifiedError{Kind: ErrorKindUnknown}
+	}
+
+	if isSessionResumeError(raw) {
+		return ClassifiedError{
+			Kind:           ErrorKindSessionExpired,
+			SessionExpired: true,
+			Summary:        "历史会话不可恢复",
+			Hint:           "将自动清理旧绑定并用完整历史重建",
+		}
+	}
+
+	// Fatal: CLI missing or explicit permission rejection.
+	if containsAny(lower,
+		"not found in path",
+		"executable file not found",
+		"permission denied",
+		"权限被拒",
+		"eacces",
+	) {
+		return ClassifiedError{
+			Kind:    ErrorKindPermission,
+			Summary: "CLI 不可用或权限受限",
+			Hint:    "请检查对应 CLI 安装与权限设置",
+		}
+	}
+
+	// Fatal: invalid/unavailable model or context window overflow.
+	if geminiModelNotFoundRe.MatchString(raw) || containsAny(lower,
+		"invalid model",
+		"model not found",
+		"model_not_found",
+		"is not recognized as a known model",
+		"does not exist or you do not have access",
+		"unknown model",
+		"unsupported model",
+		"not supported for generatecontent",
+		"context_length_exceeded",
+		"context window",
+		"prompt is too long",
+		"input is too long",
+		"maximum context length",
+	) {
+		return ClassifiedError{
+			Kind:    ErrorKindInvalidModel,
+			Summary: "模型配置或上下文受限",
+			Hint:    "请检查成员模型设置或缩短上下文",
+		}
+	}
+
+	// Fatal: authentication / login expired.
+	if containsAny(lower,
+		"not logged in",
+		"you are not logged into",
+		"unauthorized",
+		"unauthenticated",
+		"invalid api key",
+		"invalid_api_key",
+		"authentication_error",
+		"authentication failed",
+		"invalid_grant",
+		"token has been expired or revoked",
+		"http 401",
+		"status 401",
+		"code 401",
+		"code: 401",
+		"403 forbidden",
+		"permission_denied",
+	) {
+		return ClassifiedError{
+			Kind:    ErrorKindAuth,
+			Summary: "登录或鉴权失效",
+			Hint:    "请重新登录对应 CLI 或检查凭证",
+		}
+	}
+
+	// Fatal: hard quota / billing / plan exhaustion (never retry).
+	if containsAny(lower,
+		"insufficient_quota",
+		"credit balance",
+		"usage limit",
+		"quota exceeded",
+		"spend limit",
+		"exceeded your current quota",
+		"out of credits",
+		"plan limit",
+		"billing hard limit",
+		"payment required",
+		"http 402",
+		"code 402",
+	) {
+		return ClassifiedError{
+			Kind:    ErrorKindQuotaExhausted,
+			Summary: "配额或额度已用尽",
+			Hint:    "请检查账号用量配额或切换成员",
+		}
+	}
+
+	// Retryable: transient rate limit or upstream overload.
+	if containsAny(lower,
+		"429",
+		"too many requests",
+		"rate limit",
+		"rate_limit",
+		"overloaded",
+		"overloaded_error",
+		"resource_exhausted",
+		"try again later",
+		"high demand",
+		"at capacity",
+		"server is busy",
+	) {
+		return ClassifiedError{
+			Kind:      ErrorKindRateLimit,
+			Retryable: true,
+			Summary:   "上游繁忙或限流",
+			Hint:      "稍后重试通常可恢复",
+		}
+	}
+
+	// Retryable: transient upstream/transport errors, including Google/AGY
+	// intermittent `NOT_FOUND (code 404): Requested entity was not found.`,
+	// HTTP 5xx, gRPC unavailable/internal, TLS/EOF/stream drops.
+	if containsAny(lower,
+		"requested entity was not found",
+		"transport error (notfound, http 404)",
+		"http 500",
+		"http 502",
+		"http 503",
+		"http 504",
+		"status 500",
+		"status 502",
+		"status 503",
+		"status 504",
+		"code 500",
+		"code 502",
+		"code 503",
+		"code 504",
+		"500 internal",
+		"502 bad gateway",
+		"503 service",
+		"504 gateway",
+		"internal server error",
+		"bad gateway",
+		"service unavailable",
+		"gateway timeout",
+		"upstream connect error",
+		"upstream request timeout",
+		"api_error",
+		"server_error",
+		"deadline_exceeded",
+		"temporarily unavailable",
+		"status: unavailable",
+		"code: unavailable",
+		"unavailable (code 503)",
+		"grpc unavailable",
+		"internal (code 500)",
+		"tls handshake timeout",
+		"connection reset",
+		"broken pipe",
+		"unexpected eof",
+		"stream disconnected",
+		"stream closed",
+		"connection refused",
+		"i/o timeout",
+		"client.timeout exceeded",
+		"econnreset",
+		"etimedout",
+		"epipe",
+		"socket hang up",
+		"fetch failed",
+		"network error",
+		"failed to fetch",
+		"remote error: tls",
+		"http2: client connection lost",
+		"http2: server sent goaway",
+		"response ended prematurely",
+		"context deadline exceeded",
+		"no such host",
+		": eof",
+	) || lower == "eof" || strings.HasSuffix(lower, " eof") {
+		return ClassifiedError{
+			Kind:      ErrorKindTransient,
+			Retryable: true,
+			Summary:   "上游临时波动",
+			Hint:      "网络或上游服务瞬时异常，重试通常可恢复",
+		}
+	}
+
+	return ClassifiedError{Kind: ErrorKindUnknown}
+}
+
+func isSessionResumeError(errText string) bool {
+	raw := strings.TrimSpace(errText)
+	if raw == "" {
+		return false
+	}
+	if sessionEntityNotFoundRe.MatchString(raw) {
+		return true
+	}
+	lower := strings.ToLower(raw)
+	return containsAny(lower,
+		"no conversation found",
+		"session not found",
+		"session_not_found",
+		"thread not found",
+		"thread_not_found",
+		"conversation not found",
+		"conversation_not_found",
+		"unknown session",
+		"no such session",
+		"invalid session",
+		"invalid conversation",
+		"could not resume",
+		"failed to resume",
+		"unable to resume",
+		"session expired",
+	)
+}
+
+func containsAny(s string, needles ...string) bool {
+	for _, n := range needles {
+		if strings.Contains(s, n) {
+			return true
+		}
+	}
+	return false
+}
+
+func singleLineErr(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	lines := strings.Split(s, "\n")
+	for _, line := range lines {
+		if trimmed := strings.TrimSpace(line); trimmed != "" {
+			return trimmed
+		}
+	}
+	return s
+}
+
+func buildTransientContinuePrompt(cls ClassifiedError, rawErr string) string {
+	summary := cls.Summary
+	if summary == "" {
+		summary = "上游临时错误"
+	}
+	brief := truncateHeadTail(singleLineErr(rawErr), 140)
+	if brief != "" {
+		return fmt.Sprintf("[系统自动恢复] 上一轮执行因%s中断（%s），请直接从中断处继续完成剩余工作，不要重复已完成的操作。", summary, brief)
+	}
+	return fmt.Sprintf("[系统自动恢复] 上一轮执行因%s中断，请直接从中断处继续完成剩余工作，不要重复已完成的操作。", summary)
+}
+
+func formatRetryStepInput(cls ClassifiedError, rawErr string, attempt, maxAttempts int, delay time.Duration, resumeMidTurn bool) string {
+	summary := cls.Summary
+	if summary == "" {
+		summary = "上游临时波动"
+	}
+	action := "重试"
+	if resumeMidTurn {
+		action = "续跑"
+	}
+	waitStr := ""
+	if delay >= time.Second {
+		waitStr = fmt.Sprintf("，%ds 后%s", int((delay+500*time.Millisecond)/time.Second), action)
+	} else if delay > 0 {
+		waitStr = fmt.Sprintf("，%dms 后%s", delay.Milliseconds(), action)
+	} else {
+		waitStr = "，立即" + action
+	}
+	brief := truncateHeadTail(singleLineErr(rawErr), 72)
+	if brief != "" {
+		return fmt.Sprintf("%s（%s）%s (%d/%d)", summary, brief, waitStr, attempt, maxAttempts)
+	}
+	return fmt.Sprintf("%s%s (%d/%d)", summary, waitStr, attempt, maxAttempts)
+}
+
+func formatErrorForUser(cls ClassifiedError, rawErr string, retryAttempts int) string {
+	raw := strings.TrimSpace(rawErr)
+	if raw == "" {
+		return ""
+	}
+	if retryAttempts > 0 {
+		summary := cls.Summary
+		if summary == "" {
+			summary = "上游临时异常"
+		}
+		return fmt.Sprintf("%s（已自动重试 %d 次仍失败）：%s", summary, retryAttempts, raw)
+	}
+	if cls.Summary != "" && cls.Hint != "" && cls.Kind != ErrorKindUnknown {
+		return fmt.Sprintf("%s（%s）：%s", cls.Summary, cls.Hint, raw)
+	}
+	return raw
+}
+
+func formatTopicErrorNote(agentName, phase string, cls ClassifiedError, rawErr string, retryAttempts int) string {
+	brief := truncateHeadTail(singleLineErr(rawErr), 60)
+	if retryAttempts > 0 {
+		summary := cls.Summary
+		if summary == "" {
+			summary = "上游临时异常"
+		}
+		return fmt.Sprintf("%s %s（%s，已重试 %d 次）：%s", agentName, phase, summary, retryAttempts, brief)
+	}
+	if cls.Summary != "" && cls.Kind != ErrorKindUnknown {
+		return fmt.Sprintf("%s %s（%s）：%s", agentName, phase, cls.Summary, brief)
+	}
+	return fmt.Sprintf("%s %s：%s", agentName, phase, brief)
+}

@@ -534,3 +534,47 @@ func TestLiveLocalHarnessesAndRunners(t *testing.T) {
 	}
 }
 
+func TestFormatJSONRPCErrorPreservesDataDetail(t *testing.T) {
+	got := formatJSONRPCError(-32603, "Internal error", json.RawMessage(`"NOT_FOUND (code 404): Requested entity was not found."`))
+	if !strings.Contains(got, "Internal error") || !strings.Contains(got, "Requested entity was not found") {
+		t.Fatalf("expected data detail preserved, got %q", got)
+	}
+
+	gotObj := formatJSONRPCError(-32000, "Server error", json.RawMessage(`{"message":"transport error (NotFound, HTTP 404): Requested entity was not found."}`))
+	if !strings.Contains(gotObj, "Requested entity was not found") {
+		t.Fatalf("expected object data.message preserved, got %q", gotObj)
+	}
+
+	gotDedup := formatJSONRPCError(-32603, "already detailed", json.RawMessage(`"already detailed"`))
+	if gotDedup != "already detailed" {
+		t.Fatalf("expected no duplication, got %q", gotDedup)
+	}
+}
+
+func TestAgyStreamParserTopLevelErrorEvent(t *testing.T) {
+	p := &agyStreamParser{}
+	var got []Event
+	emit := func(ev Event) { got = append(got, ev) }
+
+	p.HandleLine([]byte(`{"event":"error","error":{"message":"NOT_FOUND (code 404): Requested entity was not found."}}`), emit)
+	if len(got) != 1 || got[0].Kind != EventError || !strings.Contains(got[0].Err, "Requested entity was not found") {
+		t.Fatalf("expected EventError from top-level error event, got %+v", got)
+	}
+}
+
+func TestGeminiParserResultAndTopLevelErrors(t *testing.T) {
+	var got []Event
+	emit := func(ev Event) { got = append(got, ev) }
+
+	parseGeminiLine([]byte(`{"type":"error","message":"NOT_FOUND (code 404): Requested entity was not found."}`), emit)
+	parseGeminiLine([]byte(`{"type":"result","status":"error","error":{"message":"503 Service Unavailable"}}`), emit)
+
+	if len(got) != 2 || got[0].Kind != EventError || !strings.Contains(got[0].Err, "Requested entity was not found") {
+		t.Fatalf("unexpected first gemini error event: %+v", got)
+	}
+	if got[1].Kind != EventError || !strings.Contains(got[1].Err, "503 Service Unavailable") {
+		t.Fatalf("unexpected second gemini error event: %+v", got)
+	}
+}
+
+

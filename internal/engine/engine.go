@@ -112,9 +112,10 @@ type Engine struct {
 	cliBinPath string
 	dataPath   string
 
-	mu    sync.Mutex
-	slots map[slotKey]*agentSlot
-	wg    sync.WaitGroup
+	mu                   sync.Mutex
+	slots                map[slotKey]*agentSlot
+	transientRetryDelays []time.Duration
+	wg                   sync.WaitGroup
 }
 
 func New(st *store.Store, runners *runtime.Registry, decider Decider) *Engine {
@@ -122,12 +123,29 @@ func New(st *store.Store, runners *runtime.Registry, decider Decider) *Engine {
 		decider = NewOpenAICompatDecider()
 	}
 	return &Engine{
-		store:   st,
-		runners: runners,
-		decider: decider,
-		broker:  NewBroker(),
-		slots:   map[slotKey]*agentSlot{},
+		store:                st,
+		runners:              runners,
+		decider:              decider,
+		broker:               NewBroker(),
+		slots:                map[slotKey]*agentSlot{},
+		transientRetryDelays: append([]time.Duration(nil), defaultTransientRetryDelays...),
 	}
+}
+
+// SetTransientRetryDelays overrides the bounded backoff schedule for retryable
+// upstream/transport errors (primarily for deterministic tests). Passing nil or
+// an empty slice disables automatic transient retries.
+func (e *Engine) SetTransientRetryDelays(delays []time.Duration) {
+	e.mu.Lock()
+	e.transientRetryDelays = append([]time.Duration(nil), delays...)
+	e.mu.Unlock()
+}
+
+func (e *Engine) getTransientRetryDelays() []time.Duration {
+	e.mu.Lock()
+	out := append([]time.Duration(nil), e.transientRetryDelays...)
+	e.mu.Unlock()
+	return out
 }
 
 func (e *Engine) Broker() *Broker {
@@ -1212,35 +1230,124 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 		}
 	}
 
+	retryDelays := e.getTransientRetryDelays()
+
 	var (
-		contentBuf     strings.Builder
-		thinkingBuf    strings.Builder
-		toolEvents     []store.ToolEvent
-		newSessID      string
-		usage          *store.Usage
-		observedModel  string
-		turnStart      time.Time
-		firstContentAt time.Time
-		toolUseCount   int
-		errText        string
-		retriedFresh   bool
+		contentBuf             strings.Builder
+		thinkingBuf            strings.Builder
+		toolEvents             []store.ToolEvent
+		initialRequestedSessID = requestedSessID
+		newSessID              = requestedSessID
+		accUsage               store.Usage
+		hasAccUsage            bool
+		observedModel          string
+		turnStart              = time.Now()
+		firstContentAt         time.Time
+		toolUseCount           int
+		thinkSeq               int
+		attempt                int
+		hasModelProgress       bool
+		needContinueSep        bool
+		retriedFresh           bool
+		transientRetries       int
+		currentPrompt          = promptRes.Prompt
+		currentAttachments     = toRuntimeAttachments(task.trigger.Attachments)
+		errText                string
+		errPhase               = "执行出错"
+		finalCls               ClassifiedError
 	)
 
+	mergeUsage := func(src *store.Usage) {
+		if src == nil {
+			return
+		}
+		hasAccUsage = true
+		accUsage.InputTokens += src.InputTokens
+		accUsage.OutputTokens += src.OutputTokens
+		accUsage.CacheReadTokens += src.CacheReadTokens
+		accUsage.CacheWriteTokens += src.CacheWriteTokens
+		accUsage.ReasoningTokens += src.ReasoningTokens
+		accUsage.CostUSD += src.CostUSD
+		accUsage.DurationMS += src.DurationMS
+		if strings.TrimSpace(src.Model) != "" {
+			accUsage.Model = strings.TrimSpace(src.Model)
+		}
+	}
+
+	recordRecoveryStep := func(stepID, toolName, input, rawDetail string, delay time.Duration) bool {
+		startNow := time.Now().UTC()
+		useEv := store.ToolEvent{
+			ID:        stepID,
+			Type:      "tool_use",
+			ToolName:  toolName,
+			Input:     input,
+			Status:    "pending",
+			Timestamp: startNow,
+		}
+		toolEvents = append(toolEvents, useEv)
+		e.mu.Lock()
+		slot.lastActivity = input
+		e.mu.Unlock()
+		e.broker.Publish(task.topicID, SSEEvent{
+			Type: "tool_event",
+			Data: map[string]any{"messageId": msg.ID, "agentId": agent.ID, "event": useEv},
+		})
+
+		if delay > 0 {
+			timer := time.NewTimer(delay)
+			select {
+			case <-timer.C:
+			case <-ctx.Done():
+				timer.Stop()
+				doneNow := time.Now().UTC()
+				resEv := store.ToolEvent{
+					ID:         stepID,
+					Type:       "tool_result",
+					ToolName:   toolName,
+					Output:     "已取消自动重试",
+					Status:     "error",
+					DurationMS: doneNow.Sub(startNow).Milliseconds(),
+					Timestamp:  doneNow,
+				}
+				toolEvents = append(toolEvents, resEv)
+				e.broker.Publish(task.topicID, SSEEvent{
+					Type: "tool_event",
+					Data: map[string]any{"messageId": msg.ID, "agentId": agent.ID, "event": resEv},
+				})
+				return false
+			}
+		}
+
+		doneNow := time.Now().UTC()
+		durMS := doneNow.Sub(startNow).Milliseconds()
+		if durMS < 0 {
+			durMS = 0
+		}
+		resEv := store.ToolEvent{
+			ID:         stepID,
+			Type:       "tool_result",
+			ToolName:   toolName,
+			Output:     rawDetail,
+			Status:     "ok",
+			DurationMS: durMS,
+			Timestamp:  doneNow,
+		}
+		toolEvents = append(toolEvents, resEv)
+		e.broker.Publish(task.topicID, SSEEvent{
+			Type: "tool_event",
+			Data: map[string]any{"messageId": msg.ID, "agentId": agent.ID, "event": resEv},
+		})
+		return true
+	}
+
 	for {
-		contentBuf.Reset()
-		thinkingBuf.Reset()
-		toolEvents = nil
-		newSessID = requestedSessID
-		usage = nil
-		observedModel = ""
-		turnStart = time.Now()
-		firstContentAt = time.Time{}
-		toolUseCount = 0
 		errText = ""
+		var attemptUsage *store.Usage
 		activeThinkIdx := -1
 		var thinkStart time.Time
-		thinkSeq := 0
 		toolStarts := map[string]time.Time{}
+		runReqSessID := requestedSessID
+
 		closeThinking := func(now time.Time) {
 			if activeThinkIdx < 0 || activeThinkIdx >= len(toolEvents) {
 				activeThinkIdx = -1
@@ -1258,31 +1365,50 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 			ReasoningEffort: agent.ReasoningEffort,
 			Cwd:             cwd,
 			AdditionalDirs:  additionalDirs,
-			SessionID:       requestedSessID,
+			SessionID:       runReqSessID,
 			SystemPrompt:    sysPrompt,
-			Prompt:          promptRes.Prompt,
-			Attachments:     toRuntimeAttachments(task.trigger.Attachments),
+			Prompt:          currentPrompt,
+			Attachments:     currentAttachments,
 			Env:             runEnv,
 		})
 		if runErr != nil {
-			if requestedSessID != "" && !retriedFresh && errors.Is(runErr, runtime.ErrSessionExpired) {
+			if ctx.Err() != nil {
+				break
+			}
+			cls := ClassifyRuntimeError(runErr, "")
+			if runReqSessID != "" && !retriedFresh && !hasModelProgress && cls.SessionExpired {
 				_ = e.store.ClearAgentSession(context.Background(), task.topicID, agent.ID)
 				requestedSessID = ""
+				newSessID = ""
 				retriedFresh = true
 				promptRes, seenAtStart = preparePrompt("")
+				currentPrompt = promptRes.Prompt
+				currentAttachments = toRuntimeAttachments(task.trigger.Attachments)
+				recordRecoveryStep("session-rebuild-1", "会话重建", "历史会话不可恢复，已自动用完整上下文重建", runErr.Error(), 0)
+				attempt++
 				continue
 			}
-			msg.Status = store.StatusError
-			msg.ErrorText = runErr.Error()
-			if finalized, fErr := e.store.FinalizeMessage(context.Background(), msg); fErr == nil {
-				msg = finalized
-			} else {
-				_ = e.store.UpdateMessage(context.Background(), msg)
+			if cls.Retryable && transientRetries < len(retryDelays) && (!hasModelProgress || newSessID != "") {
+				transientRetries++
+				delay := retryDelays[transientRetries-1]
+				resumeMidTurn := hasModelProgress && newSessID != ""
+				stepInput := formatRetryStepInput(cls, runErr.Error(), transientRetries, len(retryDelays), delay, resumeMidTurn)
+				if !recordRecoveryStep(fmt.Sprintf("retry-%d", transientRetries), "自动重试", stepInput, runErr.Error(), delay) {
+					break
+				}
+				if resumeMidTurn {
+					requestedSessID = newSessID
+					currentPrompt = buildTransientContinuePrompt(cls, runErr.Error())
+					currentAttachments = nil
+					needContinueSep = contentBuf.Len() > 0
+				}
+				attempt++
+				continue
 			}
-			e.broker.Publish(task.topicID, SSEEvent{Type: "message_done", Data: msg})
-			e.broker.Publish(task.topicID, SSEEvent{Type: "agent_status", Data: map[string]any{"agentId": agent.ID, "status": "idle"}})
-			e.updateTopicStatus(task.topicID, store.TopicError, fmt.Sprintf("%s 启动失败：%s", agent.DisplayName, truncateHeadTail(runErr.Error(), 60)))
-			return
+			errText = runErr.Error()
+			errPhase = "启动失败"
+			finalCls = cls
+			break
 		}
 
 		e.mu.Lock()
@@ -1304,6 +1430,17 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 					if firstContentAt.IsZero() {
 						firstContentAt = time.Now()
 					}
+					if needContinueSep {
+						needContinueSep = false
+						if !strings.HasSuffix(contentBuf.String(), "\n") && !strings.HasPrefix(ev.Text, "\n") {
+							contentBuf.WriteString("\n\n")
+							e.broker.Publish(task.topicID, SSEEvent{
+								Type: "delta",
+								Data: map[string]any{"messageId": msg.ID, "agentId": agent.ID, "kind": "text", "text": "\n\n"},
+							})
+						}
+					}
+					hasModelProgress = true
 				}
 				contentBuf.WriteString(ev.Text)
 				tail := tailRunes(contentBuf.String(), maxLiveTailRunes)
@@ -1317,8 +1454,11 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 				})
 			case runtime.EventThinkingDelta:
 				now := time.Now().UTC()
-				if firstContentAt.IsZero() && ev.Text != "" {
-					firstContentAt = time.Now()
+				if ev.Text != "" {
+					if firstContentAt.IsZero() {
+						firstContentAt = time.Now()
+					}
+					hasModelProgress = true
 				}
 				thinkingBuf.WriteString(ev.Text)
 				var thinkStepID string
@@ -1363,12 +1503,17 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 				if firstContentAt.IsZero() {
 					firstContentAt = time.Now()
 				}
+				hasModelProgress = true
 				toolUseCount++
-				if ev.ToolUseID != "" {
-					toolStarts[ev.ToolUseID] = now
+				toolID := ev.ToolUseID
+				if attempt > 0 && toolID != "" {
+					toolID = fmt.Sprintf("r%d-%s", attempt, toolID)
+				}
+				if toolID != "" {
+					toolStarts[toolID] = now
 				}
 				te := store.ToolEvent{
-					ID:        ev.ToolUseID,
+					ID:        toolID,
 					Type:      "tool_use",
 					ToolName:  ev.ToolName,
 					Input:     ev.ToolInput,
@@ -1391,17 +1536,21 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 			case runtime.EventToolResult:
 				now := time.Now().UTC()
 				closeThinking(now)
+				toolID := ev.ToolUseID
+				if attempt > 0 && toolID != "" {
+					toolID = fmt.Sprintf("r%d-%s", attempt, toolID)
+				}
 				var durMS int64
-				if ev.ToolUseID != "" {
-					if startedAt, ok := toolStarts[ev.ToolUseID]; ok {
+				if toolID != "" {
+					if startedAt, ok := toolStarts[toolID]; ok {
 						if d := now.Sub(startedAt).Milliseconds(); d >= 0 {
 							durMS = d
 						}
-						delete(toolStarts, ev.ToolUseID)
+						delete(toolStarts, toolID)
 					}
 				}
 				te := store.ToolEvent{
-					ID:         ev.ToolUseID,
+					ID:         toolID,
 					Type:       "tool_result",
 					ToolName:   ev.ToolName,
 					Output:     ev.ToolOutput,
@@ -1419,7 +1568,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 				if ev.Model != "" {
 					observedModel = ev.Model
 				}
-				usage = &store.Usage{
+				attemptUsage = &store.Usage{
 					InputTokens:      ev.InputTokens,
 					OutputTokens:     ev.OutputTokens,
 					CacheReadTokens:  ev.CacheReadTokens,
@@ -1441,16 +1590,65 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 		}
 		e.mu.Unlock()
 
-		// Async resume failure fallback (e.g. `claude --resume <stale>` exits with error before emitting output):
-		// clear the stale binding and retry once with full topic history.
-		if requestedSessID != "" && !retriedFresh && ctx.Err() == nil &&
-			errText != "" && contentBuf.Len() == 0 && len(toolEvents) == 0 && isSessionResumeError(errText) {
+		mergeUsage(attemptUsage)
+
+		if ctx.Err() != nil || errText == "" {
+			break
+		}
+
+		cls := ClassifyRuntimeError(nil, errText)
+
+		// Async resume failure fallback (e.g. `claude --resume <stale>` or `agy --resume <stale>`
+		// exits with error before emitting output): clear the stale binding and retry once with full history.
+		if runReqSessID != "" && !retriedFresh && !hasModelProgress && cls.SessionExpired {
 			_ = e.store.ClearAgentSession(context.Background(), task.topicID, agent.ID)
 			requestedSessID = ""
+			newSessID = ""
 			retriedFresh = true
 			promptRes, seenAtStart = preparePrompt("")
+			currentPrompt = promptRes.Prompt
+			currentAttachments = toRuntimeAttachments(task.trigger.Attachments)
+			recordRecoveryStep("session-rebuild-1", "会话重建", "历史会话不可恢复，已自动用完整上下文重建", errText, 0)
+			attempt++
 			continue
 		}
+
+		// Bounded transient error recovery (e.g. Google/AGY intermittent NOT_FOUND 404,
+		// HTTP 5xx, rate limit/overload, TLS handshake timeout / EOF / stream drop).
+		// Pre-output failures retry the original prompt; mid-turn failures safely continue
+		// ONLY when we hold a valid CLI session ID so completed tool calls are never duplicated.
+		if cls.Retryable && transientRetries < len(retryDelays) {
+			if !hasModelProgress {
+				transientRetries++
+				delay := retryDelays[transientRetries-1]
+				stepInput := formatRetryStepInput(cls, errText, transientRetries, len(retryDelays), delay, false)
+				if !recordRecoveryStep(fmt.Sprintf("retry-%d", transientRetries), "自动重试", stepInput, errText, delay) {
+					break
+				}
+				// Don't adopt a session ID from a zero-progress failed attempt.
+				newSessID = runReqSessID
+				requestedSessID = runReqSessID
+				attempt++
+				continue
+			}
+			if newSessID != "" {
+				transientRetries++
+				delay := retryDelays[transientRetries-1]
+				stepInput := formatRetryStepInput(cls, errText, transientRetries, len(retryDelays), delay, true)
+				if !recordRecoveryStep(fmt.Sprintf("retry-%d", transientRetries), "自动重试", stepInput, errText, delay) {
+					break
+				}
+				requestedSessID = newSessID
+				currentPrompt = buildTransientContinuePrompt(cls, errText)
+				currentAttachments = nil
+				needContinueSep = contentBuf.Len() > 0
+				attempt++
+				continue
+			}
+		}
+
+		errPhase = "执行出错"
+		finalCls = cls
 		break
 	}
 
@@ -1473,7 +1671,11 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 	if resolvedModel == "" {
 		resolvedModel = strings.TrimSpace(agent.Model)
 	}
-	if usage == nil {
+	var usage *store.Usage
+	if hasAccUsage {
+		u := accUsage
+		usage = &u
+	} else {
 		usage = &store.Usage{}
 	}
 	if usage.Model == "" {
@@ -1496,15 +1698,17 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 	msg.Action = act
 	msg.PingReason = turnPingReason
 	msg.Usage = usage
-	msg.ErrorText = errText
 
 	switch {
 	case ctx.Err() != nil:
 		msg.Status = store.StatusInterrupted
+		msg.ErrorText = errText
 	case errText != "":
 		msg.Status = store.StatusError
+		msg.ErrorText = formatErrorForUser(finalCls, errText, transientRetries)
 	default:
 		msg.Status = store.StatusComplete
+		msg.ErrorText = ""
 	}
 
 	if finalized, fErr := e.store.FinalizeMessage(context.Background(), msg); fErr == nil {
@@ -1520,7 +1724,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 	if msg.Status == store.StatusComplete {
 		// If the CLI silently replaced the session ID mid-flight instead of resuming,
 		// drop stale seen markers so the new CLI session recovers prior topic history next turn.
-		if requestedSessID != "" && newSessID != "" && newSessID != requestedSessID {
+		if !retriedFresh && initialRequestedSessID != "" && newSessID != "" && newSessID != initialRequestedSessID {
 			_ = e.store.ClearAgentSession(context.Background(), task.topicID, agent.ID)
 		}
 		seenBatch := make([]string, 0, len(promptRes.DeliveredMessageIDs)+1)
@@ -1535,6 +1739,22 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 			CLISessionID: newSessID,
 			LastSeenSeq:  watermark,
 		})
+	} else if hasModelProgress && newSessID != "" && !finalCls.SessionExpired {
+		// Preserve valid CLI session binding when a turn fails or is interrupted AFTER
+		// making progress, so a human follow-up ("继续") resumes instead of starting blank.
+		if len(promptRes.DeliveredMessageIDs) > 0 {
+			_ = e.store.MarkMessagesSeen(context.Background(), task.topicID, agent.ID, promptRes.DeliveredMessageIDs)
+		}
+		preserveWatermark := sess.LastSeenSeq
+		if seenAtStart > preserveWatermark {
+			preserveWatermark = seenAtStart
+		}
+		_ = e.store.UpsertAgentSession(context.Background(), store.AgentSession{
+			TopicID:      task.topicID,
+			AgentID:      agent.ID,
+			CLISessionID: newSessID,
+			LastSeenSeq:  preserveWatermark,
+		})
 	}
 
 	e.broker.Publish(task.topicID, SSEEvent{Type: "message_done", Data: msg})
@@ -1542,7 +1762,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 
 	// Failure bubbles directly to human ("出错了").
 	if msg.Status == store.StatusError {
-		e.updateTopicStatus(task.topicID, store.TopicError, fmt.Sprintf("%s 执行出错：%s", agent.DisplayName, truncateHeadTail(errText, 60)))
+		e.updateTopicStatus(task.topicID, store.TopicError, formatTopicErrorNote(agent.DisplayName, errPhase, finalCls, errText, transientRetries))
 		return
 	}
 	if msg.Status != store.StatusComplete || ctx.Err() != nil {
@@ -1773,26 +1993,4 @@ func deriveTitle(content string, attachments []store.Attachment) string {
 		return title
 	}
 	return "新话题"
-}
-
-func isSessionResumeError(errText string) bool {
-	lower := strings.ToLower(strings.TrimSpace(errText))
-	if lower == "" {
-		return false
-	}
-	for _, needle := range []string{
-		"no conversation found",
-		"session not found",
-		"thread not found",
-		"conversation not found",
-		"invalid session",
-		"could not resume",
-		"failed to resume",
-		"session expired",
-	} {
-		if strings.Contains(lower, needle) {
-			return true
-		}
-	}
-	return false
 }
