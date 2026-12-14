@@ -1101,14 +1101,13 @@
   border-radius: 7px;
   border: none;
   background: var(--paper);
-  box-shadow: 0 0 0 1px var(--hairline-strong);
   font-size: 12.5px;
   outline: none;
   min-width: 0;
 }
 
 .settings-inline-input:focus {
-  box-shadow: 0 0 0 1.5px var(--blue);
+  box-shadow: 0 0 0 2px rgba(35, 131, 226, 0.22);
 }
 
 .theme-seg {
@@ -1291,7 +1290,7 @@
   padding: 20px 22px;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 14px;
 }
 
 .member-detail-empty {
@@ -1305,16 +1304,133 @@
   text-align: center;
 }
 
-.member-detail-top {
+/* Plan B: macOS Grouped Inset Settings */
+.member-hero-b {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   gap: 14px;
 }
 
-.member-dual-row {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 12px;
+.member-hero-b-txt {
+  flex: 1;
+  min-width: 0;
+}
+
+.member-name-seamless {
+  width: 100%;
+  border: none;
+  outline: none;
+  background: transparent;
+  font-size: 17px;
+  font-weight: 600;
+  color: var(--ink-strong);
+  padding: 3px 6px;
+  margin-left: -6px;
+  border-radius: 7px;
+}
+
+.member-name-seamless:hover,
+.member-name-seamless:focus {
+  background: var(--hover);
+}
+
+.member-hero-b-handle {
+  font-family: var(--font-code);
+  font-size: 11.5px;
+  color: var(--ink-3);
+  margin-top: 1px;
+}
+
+.inset-group {
+  border-radius: 10px;
+  background: var(--subtle);
+}
+
+:root[data-theme="dark"] .inset-group,
+:root[data-theme="dark"] .field input,
+:root[data-theme="dark"] .field textarea,
+:root[data-theme="dark"] .field select {
+  background: rgba(255, 255, 255, 0.048);
+}
+
+.inset-row {
+  height: 40px;
+  padding: 0 13px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.inset-div {
+  height: 1px;
+  background: var(--hairline);
+  margin: 0 13px;
+}
+
+.inset-label {
+  font-size: 13px;
+  color: var(--ink-2);
+  flex-shrink: 0;
+}
+
+.inset-ghost-btn {
+  height: 28px;
+  padding: 0 8px;
+  margin-right: -6px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink-strong);
+}
+
+.inset-ghost-btn:hover,
+.inset-ghost-btn.is-open {
+  background: var(--hover);
+}
+
+.inset-inline-in {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  text-align: right;
+  font-family: var(--font-code);
+  font-size: 12.5px;
+  color: var(--ink-strong);
+}
+
+.inset-prompt-card {
+  padding: 10px 13px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.inset-prompt-head {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--ink-3);
+}
+
+.inset-textarea {
+  width: 100%;
+  border: none;
+  outline: none;
+  resize: none;
+  background: transparent;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--ink-strong);
+  padding: 0;
+}
+
+.inset-textarea::placeholder {
+  color: var(--ink-3);
 }
 
 .member-avatar-box {
@@ -1400,38 +1516,6 @@
   cursor: default;
 }
 
-.custom-select-btn {
-  width: 100%;
-  height: 34px;
-  padding: 0 10px;
-  border-radius: 7px;
-  background: var(--paper);
-  box-shadow: 0 0 0 1px var(--hairline-strong);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.custom-select-btn:hover {
-  background: var(--subtle);
-}
-
-.custom-select-btn.is-open {
-  box-shadow: 0 0 0 1.5px var(--blue);
-}
-
-.custom-select-val {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  font-size: 13px;
-  color: var(--ink-strong);
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
 .custom-select-mono {
   font-family: var(--font-code);
   font-size: 12px;
@@ -1509,19 +1593,26 @@
 .field textarea,
 .field select {
   width: 100%;
-  padding: 7px 10px;
-  border-radius: 7px;
+  padding: 8px 11px;
+  border-radius: 8px;
   border: none;
-  background: var(--paper);
-  box-shadow: 0 0 0 1px var(--hairline-strong);
+  background: var(--subtle);
   font-size: 13px;
   outline: none;
+  resize: none;
+}
+
+.field input:hover,
+.field textarea:hover,
+.field select:hover {
+  background: var(--hover);
 }
 
 .field input:focus,
 .field textarea:focus,
 .field select:focus {
-  box-shadow: 0 0 0 1.5px var(--blue);
+  background: var(--paper);
+  box-shadow: 0 0 0 2px rgba(35, 131, 226, 0.22);
 }
 
 .modal-backdrop {

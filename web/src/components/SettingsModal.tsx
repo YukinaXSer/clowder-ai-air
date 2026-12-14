@@ -477,8 +477,8 @@ export function SettingsModal({
                       </div>
                     )}
 
-                    {/* Row 1: Clickable Avatar + Name */}
-                    <div className="member-detail-top">
+                    {/* Top Hero: Clickable Avatar + Seamless Editable Name */}
+                    <div className="member-hero-b">
                       <div
                         className="member-avatar-box"
                         onClick={(e) => e.stopPropagation()}
@@ -544,40 +544,40 @@ export function SettingsModal({
                         )}
                       </div>
 
-                      <div className="field" style={{ flex: 1 }}>
-                        <label>名称</label>
+                      <div className="member-hero-b-txt">
                         <input
+                          className="member-name-seamless"
                           value={draft.displayName}
                           onChange={(e) => setDraft({ ...draft, displayName: e.target.value })}
-                          placeholder="给这个成员起个名字"
+                          placeholder="未命名成员"
+                          aria-label="成员名称"
                         />
+                        <div className="member-hero-b-handle">@{draft.name || "member"}</div>
                       </div>
                     </div>
 
-                    {/* Row 2: Equal-height custom Harness × Model dropdowns */}
-                    <div className="member-dual-row">
+                    {/* Grouped macOS Card 1: Harness & Model */}
+                    <div className="inset-group">
                       <div
-                        className="field"
+                        className="inset-row"
                         style={{ position: "relative" }}
                         onClick={(e) => e.stopPropagation()}
                       >
-                        <label>Harness</label>
+                        <span className="inset-label">Harness</span>
                         <button
                           type="button"
-                          className={`custom-select-btn${openPop === "harness" ? " is-open" : ""}`}
+                          className={`inset-ghost-btn${openPop === "harness" ? " is-open" : ""}`}
                           onClick={() => setOpenPop(openPop === "harness" ? "none" : "harness")}
                         >
-                          <span className="custom-select-val">
-                            <HarnessGlyph adapter={draft.adapter} size={15} />
-                            <span>{getHarnessInfo(draft.adapter).label}</span>
-                          </span>
-                          <ChevronDown size={14} className="custom-select-caret" />
+                          <HarnessGlyph adapter={draft.adapter} size={14} />
+                          <span>{getHarnessInfo(draft.adapter).label}</span>
+                          <ChevronDown size={13} className="custom-select-caret" />
                         </button>
 
                         {openPop === "harness" && (
                           <div
                             className="custom-pop"
-                            style={{ width: "100%", minWidth: 210, top: "calc(100% + 4px)", left: 0 }}
+                            style={{ width: 224, top: "calc(100% + 2px)", right: 10 }}
                           >
                             {installedHarnesses.length > 0 && (
                               <>
@@ -621,29 +621,31 @@ export function SettingsModal({
                         )}
                       </div>
 
+                      <div className="inset-div" />
+
                       <div
-                        className="field"
+                        className="inset-row"
                         style={{ position: "relative" }}
                         onClick={(e) => e.stopPropagation()}
                       >
-                        <label>模型</label>
+                        <span className="inset-label">模型</span>
                         <button
                           type="button"
-                          className={`custom-select-btn${openPop === "model" ? " is-open" : ""}`}
+                          className={`inset-ghost-btn custom-select-mono${openPop === "model" ? " is-open" : ""}`}
                           onClick={() => setOpenPop(openPop === "model" ? "none" : "model")}
                         >
-                          <span className="custom-select-val custom-select-mono">
+                          <span>
                             {customModelMode
                               ? draft.model || "自定义模型…"
                               : draft.model || "CLI 默认"}
                           </span>
-                          <ChevronDown size={14} className="custom-select-caret" />
+                          <ChevronDown size={13} className="custom-select-caret" />
                         </button>
 
                         {openPop === "model" && (
                           <div
                             className="custom-pop"
-                            style={{ width: "100%", top: "calc(100% + 4px)", left: 0 }}
+                            style={{ width: 224, top: "calc(100% + 2px)", right: 10 }}
                           >
                             <button
                               type="button"
@@ -695,26 +697,30 @@ export function SettingsModal({
                           </div>
                         )}
                       </div>
+
+                      {customModelMode && (
+                        <>
+                          <div className="inset-div" />
+                          <div className="inset-row">
+                            <span className="inset-label">自定义 ID</span>
+                            <input
+                              className="inset-inline-in"
+                              value={draft.model}
+                              onChange={(e) => setDraft({ ...draft, model: e.target.value })}
+                              placeholder="如 claude-opus-4-6"
+                              autoFocus
+                            />
+                          </div>
+                        </>
+                      )}
                     </div>
 
-                    {customModelMode && (
-                      <div className="field">
-                        <label>自定义模型 ID</label>
-                        <input
-                          style={{ fontFamily: "var(--font-code)", fontSize: 12.5 }}
-                          value={draft.model}
-                          onChange={(e) => setDraft({ ...draft, model: e.target.value })}
-                          placeholder="输入任意模型 ID，如 claude-opus-4-6"
-                          autoFocus
-                        />
-                      </div>
-                    )}
-
-                    {/* Row 3: Optional prompt */}
-                    <div className="field">
-                      <label>补充提示（选填）</label>
+                    {/* Grouped macOS Card 2: Prompt */}
+                    <div className="inset-group inset-prompt-card">
+                      <div className="inset-prompt-head">补充提示</div>
                       <textarea
-                        rows={3}
+                        className="inset-textarea"
+                        rows={4}
                         value={draft.persona}
                         onChange={(e) => setDraft({ ...draft, persona: e.target.value })}
                         placeholder="留空即可；可写偏好或说话风格"
