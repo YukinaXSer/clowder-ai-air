@@ -12,12 +12,15 @@ import (
 )
 
 // ACPRunner is an internal shared Runner for named CLIs that speak the Agent
-// Client Protocol (JSON-RPC 2.0 over stdio), such as DeepSeek DSH (`dsh --profile acp`).
+// Client Protocol (JSON-RPC 2.0 over stdio), such as DeepSeek DSH (`dsh --profile acp`)
+// and Devin (`devin acp`).
 type ACPRunner struct {
 	Binary        string
 	Args          []string
 	ResolveLaunch func() (binary string, args []string, err error)
 	EnvStrip      []string
+	// Mode optionally selects an ACP session mode (e.g. "bypass") when advertised.
+	Mode string
 }
 
 type acpConfigOption struct {
@@ -35,7 +38,13 @@ type acpConfigOption struct {
 type acpSessionMeta struct {
 	SessionID     string            `json:"sessionId"`
 	ConfigOptions []acpConfigOption `json:"configOptions"`
-	Models        *struct {
+	Modes         *struct {
+		CurrentModeID  string `json:"currentModeId"`
+		AvailableModes []struct {
+			ID string `json:"id"`
+		} `json:"availableModes"`
+	} `json:"modes"`
+	Models *struct {
 		CurrentModelID  string `json:"currentModelId"`
 		AvailableModels []struct {
 			ModelID     string `json:"modelId"`
@@ -44,6 +53,100 @@ type acpSessionMeta struct {
 			Description string `json:"description"`
 		} `json:"availableModels"`
 	} `json:"models"`
+}
+
+type acpRunHandle struct {
+	ctx           context.Context
+	events        <-chan Event
+	conn          *jsonrpcConn
+	sessionID     string
+	resolvedModel string
+	emit          func(Event)
+
+	mu       sync.Mutex
+	closed   bool
+	inFlight int
+	firstErr error
+	allDone  chan struct{}
+}
+
+func (h *acpRunHandle) Events() <-chan Event { return h.events }
+
+func (h *acpRunHandle) Steer(ctx context.Context, text string, attachments ...Attachment) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	promptText := composePromptWithSystemAndImages(text, "", false, attachments)
+
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return ErrSteerClosed
+	}
+	ch, cleanup, err := h.conn.StartCall("session/prompt", map[string]any{
+		"sessionId": h.sessionID,
+		"prompt": []map[string]any{
+			{"type": "text", "text": promptText},
+		},
+	})
+	if err != nil {
+		h.mu.Unlock()
+		return err
+	}
+	h.inFlight++
+	h.mu.Unlock()
+
+	go h.awaitPrompt(ch, cleanup)
+	return nil
+}
+
+func (h *acpRunHandle) startInitialPrompt(fullPrompt string) {
+	h.mu.Lock()
+	ch, cleanup, err := h.conn.StartCall("session/prompt", map[string]any{
+		"sessionId": h.sessionID,
+		"prompt": []map[string]any{
+			{"type": "text", "text": fullPrompt},
+		},
+	})
+	if err != nil {
+		h.firstErr = err
+		h.closed = true
+		close(h.allDone)
+		h.mu.Unlock()
+		return
+	}
+	h.inFlight++
+	h.mu.Unlock()
+	go h.awaitPrompt(ch, cleanup)
+}
+
+func (h *acpRunHandle) awaitPrompt(ch <-chan rpcResponse, cleanup func()) {
+	var res rpcResponse
+	var callErr error
+	select {
+	case res = <-ch:
+		if res.Err != "" {
+			callErr = fmt.Errorf("%s", res.Err)
+		}
+	case <-h.ctx.Done():
+		cleanup()
+		callErr = h.ctx.Err()
+	}
+
+	if callErr == nil && len(res.Result) > 0 {
+		emitACPPromptResultUsage(res.Result, h.resolvedModel, h.emit)
+	}
+
+	h.mu.Lock()
+	if callErr != nil && h.firstErr == nil {
+		h.firstErr = callErr
+	}
+	h.inFlight--
+	if h.inFlight == 0 && !h.closed {
+		h.closed = true
+		close(h.allDone)
+	}
+	h.mu.Unlock()
 }
 
 func (r *ACPRunner) resolveCmd() (string, []string, error) {
@@ -154,9 +257,11 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) 
 			SessionCapabilities struct {
 				Resume any `json:"resume"`
 			} `json:"sessionCapabilities"`
+			Meta map[string]any `json:"_meta"`
 		} `json:"agentCapabilities"`
 	}
 	_ = json.Unmarshal(initRaw, &initResp)
+	supportsMidTurn := acpSupportsMidTurnPrompts(initResp.AgentCapabilities.Meta)
 
 	// 2. Open or resume ACP session.
 	var meta acpSessionMeta
@@ -207,9 +312,9 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) 
 	activeSessionID = meta.SessionID
 	sessionMu.Unlock()
 
-	// 3. Apply model & reasoning effort when requested, and resolve effective session model.
+	// 3. Apply mode, model & reasoning effort when requested, and resolve effective session model.
 	cfgCtx, cfgCancel := context.WithTimeout(ctx, 10*time.Second)
-	applyACPSessionOptions(cfgCtx, conn, meta, req.Model, req.ReasoningEffort)
+	applyACPSessionOptions(cfgCtx, conn, meta, r.Mode, req.Model, req.ReasoningEffort)
 	cfgCancel()
 
 	resolvedModel := strings.TrimSpace(req.Model)
@@ -221,6 +326,7 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) 
 			resolvedModel = strings.TrimSpace(opt.CurrentValue)
 		}
 	}
+	parser.defaultModel = resolvedModel
 
 	// Emit session_init before streaming prompt output.
 	emit(Event{Kind: EventSessionInit, SessionID: meta.SessionID, Model: resolvedModel})
@@ -229,6 +335,18 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) 
 	fullPrompt := composePromptWithSystemAndImages(req.Prompt, req.SystemPrompt, req.SessionID == "", req.Attachments)
 
 	// 4. Execute session/prompt in background; cancel cleanly on ctx.Done().
+	// When the server advertises mid-turn prompts (e.g. Devin ACP), expose Steer().
+	handle := &acpRunHandle{
+		ctx:           ctx,
+		events:        eventsCh,
+		conn:          conn,
+		sessionID:     meta.SessionID,
+		resolvedModel: resolvedModel,
+		emit:          emit,
+		allDone:       make(chan struct{}),
+	}
+	handle.startInitialPrompt(fullPrompt)
+
 	go func() {
 		defer close(eventsCh)
 
@@ -242,16 +360,15 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) 
 			}
 		}()
 
-		_, promptErr := conn.Call(ctx, "session/prompt", map[string]any{
-			"sessionId": meta.SessionID,
-			"prompt": []map[string]any{
-				{"type": "text", "text": fullPrompt},
-			},
-		})
+		<-handle.allDone
 		sawPromptDone.Store(true)
 		close(cancelDone)
 		conn.Close()
 		conn.WaitReader()
+
+		handle.mu.Lock()
+		promptErr := handle.firstErr
+		handle.mu.Unlock()
 
 		if ctx.Err() != nil {
 			emit(Event{Kind: EventError, Err: "已取消执行"})
@@ -268,12 +385,104 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) 
 		emit(Event{Kind: EventDone})
 	}()
 
+	if supportsMidTurn {
+		return handle, nil
+	}
 	return staticRunHandle{events: eventsCh}, nil
 }
 
-func applyACPSessionOptions(ctx context.Context, conn *jsonrpcConn, meta acpSessionMeta, model, effort string) {
+func acpSupportsMidTurnPrompts(meta map[string]any) bool {
+	if len(meta) == 0 {
+		return false
+	}
+	for _, key := range []string{"cognition.ai/midTurnPrompts", "midTurnPrompts"} {
+		if v, ok := meta[key].(bool); ok && v {
+			return true
+		}
+	}
+	return false
+}
+
+func emitACPPromptResultUsage(result json.RawMessage, fallbackModel string, emit func(Event)) {
+	var resp struct {
+		Model string `json:"model"`
+		Usage *struct {
+			InputTokens       int     `json:"inputTokens"`
+			OutputTokens      int     `json:"outputTokens"`
+			CachedReadTokens  int     `json:"cachedReadTokens"`
+			CacheReadTokens   int     `json:"cacheReadTokens"`
+			CachedInputTokens int     `json:"cachedInputTokens"`
+			CachedWriteTokens int     `json:"cachedWriteTokens"`
+			CacheWriteTokens  int     `json:"cacheWriteTokens"`
+			ReasoningTokens   int     `json:"reasoningTokens"`
+			ThoughtTokens     int     `json:"thoughtTokens"`
+			CostUSD           float64 `json:"costUsd"`
+			Cost              float64 `json:"cost"`
+		} `json:"usage"`
+	}
+	if err := json.Unmarshal(result, &resp); err != nil || resp.Usage == nil {
+		return
+	}
+	u := resp.Usage
+	cacheRead := u.CacheReadTokens
+	if cacheRead == 0 {
+		cacheRead = u.CachedReadTokens
+	}
+	if cacheRead == 0 {
+		cacheRead = u.CachedInputTokens
+	}
+	cacheWrite := u.CacheWriteTokens
+	if cacheWrite == 0 {
+		cacheWrite = u.CachedWriteTokens
+	}
+	reasoning := u.ReasoningTokens
+	if reasoning == 0 {
+		reasoning = u.ThoughtTokens
+	}
+	cost := u.CostUSD
+	if cost == 0 {
+		cost = u.Cost
+	}
+	if u.InputTokens == 0 && u.OutputTokens == 0 && cacheRead == 0 && cacheWrite == 0 && reasoning == 0 && cost == 0 {
+		return
+	}
+	model := strings.TrimSpace(resp.Model)
+	if model == "" {
+		model = fallbackModel
+	}
+	emit(Event{
+		Kind:             EventUsage,
+		Model:            model,
+		InputTokens:      u.InputTokens,
+		OutputTokens:     u.OutputTokens,
+		CacheReadTokens:  cacheRead,
+		CacheWriteTokens: cacheWrite,
+		ReasoningTokens:  reasoning,
+		CostUSD:          cost,
+	})
+}
+
+func applyACPSessionOptions(ctx context.Context, conn *jsonrpcConn, meta acpSessionMeta, mode, model, effort string) {
+	mode = strings.TrimSpace(mode)
 	model = strings.TrimSpace(model)
 	effort = strings.TrimSpace(effort)
+
+	if mode != "" {
+		if opt := findACPConfigOption(meta.ConfigOptions, "mode"); opt != nil {
+			if opt.CurrentValue != mode {
+				_, _ = conn.Call(ctx, "session/set_config_option", map[string]any{
+					"sessionId": meta.SessionID,
+					"configId":  opt.ID,
+					"value":     mode,
+				})
+			}
+		} else if meta.Modes != nil && meta.Modes.CurrentModeID != mode {
+			_, _ = conn.Call(ctx, "session/set_mode", map[string]any{
+				"sessionId": meta.SessionID,
+				"modeId":    mode,
+			})
+		}
+	}
 
 	if model != "" {
 		if opt := findACPConfigOption(meta.ConfigOptions, "model"); opt != nil {
@@ -356,6 +565,7 @@ func buildACPPermissionAutoApprove(params json.RawMessage) map[string]any {
 
 type acpEventParser struct {
 	emittedTools map[string]string // toolCallId -> toolName
+	defaultModel string
 }
 
 func (p *acpEventParser) HandleUpdate(params json.RawMessage, wantSessionID string, emit func(Event)) {
@@ -395,6 +605,7 @@ func (p *acpEventParser) HandleUpdate(params json.RawMessage, wantSessionID stri
 		ReasoningTokens   int             `json:"reasoningTokens"`
 		CostUSD           float64         `json:"costUsd"`
 		Cost              float64         `json:"cost"`
+		Meta              map[string]any  `json:"_meta"`
 	}
 	if err := json.Unmarshal(payload, &u); err != nil || u.SessionUpdate == "" {
 		return
@@ -465,31 +676,72 @@ func (p *acpEventParser) HandleUpdate(params json.RawMessage, wantSessionID stri
 			})
 		}
 	case "usage_update":
-		inTok := u.InputTokens
-		if inTok == 0 && u.Used > 0 {
-			inTok = u.Used
+		// Skip subagent-scoped duplicate usage frames when parent context is reported separately.
+		if u.Meta != nil {
+			if _, isSub := u.Meta["cognition.ai/subagent_context"]; isSub {
+				return
+			}
 		}
+		inTok := u.InputTokens
+		outTok := u.OutputTokens
 		cacheRead := u.CacheReadTokens
 		if cacheRead == 0 {
 			cacheRead = u.CachedInputTokens
+		}
+		cacheWrite := u.CacheWriteTokens
+		reasoning := u.ReasoningTokens
+		if u.Meta != nil {
+			if inTok == 0 {
+				inTok = acpMetaInt(u.Meta, "cognition.ai/inputTokens", "inputTokens")
+			}
+			if outTok == 0 {
+				outTok = acpMetaInt(u.Meta, "cognition.ai/outputTokens", "outputTokens")
+			}
+			if cacheRead == 0 {
+				cacheRead = acpMetaInt(u.Meta, "cognition.ai/cacheReadTokens", "cognition.ai/cachedReadTokens", "cacheReadTokens")
+			}
+			if cacheWrite == 0 {
+				cacheWrite = acpMetaInt(u.Meta, "cognition.ai/cacheWriteTokens", "cognition.ai/cachedWriteTokens", "cacheWriteTokens")
+			}
+			if reasoning == 0 {
+				reasoning = acpMetaInt(u.Meta, "cognition.ai/reasoningTokens", "reasoningTokens")
+			}
+		}
+		if inTok == 0 && u.Used > 0 {
+			inTok = u.Used
 		}
 		cost := u.CostUSD
 		if cost == 0 {
 			cost = u.Cost
 		}
-		if inTok > 0 || u.OutputTokens > 0 || cacheRead > 0 || u.CacheWriteTokens > 0 || u.ReasoningTokens > 0 || cost > 0 {
+		if inTok > 0 || outTok > 0 || cacheRead > 0 || cacheWrite > 0 || reasoning > 0 || cost > 0 {
+			model := strings.TrimSpace(u.Model)
+			if model == "" {
+				model = p.defaultModel
+			}
 			emit(Event{
 				Kind:             EventUsage,
-				Model:            strings.TrimSpace(u.Model),
+				Model:            model,
 				InputTokens:      inTok,
-				OutputTokens:     u.OutputTokens,
+				OutputTokens:     outTok,
 				CacheReadTokens:  cacheRead,
-				CacheWriteTokens: u.CacheWriteTokens,
-				ReasoningTokens:  u.ReasoningTokens,
+				CacheWriteTokens: cacheWrite,
+				ReasoningTokens:  reasoning,
 				CostUSD:          cost,
 			})
 		}
 	}
+}
+
+func acpMetaInt(meta map[string]any, keys ...string) int {
+	for _, k := range keys {
+		if v, ok := meta[k]; ok {
+			if f, ok := v.(float64); ok && f > 0 {
+				return int(f)
+			}
+		}
+	}
+	return 0
 }
 
 func extractACPText(raw json.RawMessage) string {

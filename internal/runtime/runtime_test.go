@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"testing"
 	"time"
@@ -219,42 +220,130 @@ func TestBuildAntigravityArgs(t *testing.T) {
 	}
 }
 
-func TestBuildDevinArgs(t *testing.T) {
-	// Default: uses dangerous permission mode (no --sandbox required) and skips workspace trust prompts.
-	args := buildDevinArgs(RunRequest{}, "/tmp/prompt.txt")
-	want := []string{
-		"--print",
-		"--permission-mode", "dangerous",
-		"--respect-workspace-trust", "false",
-		"--prompt-file", "/tmp/prompt.txt",
+func TestDevinACPRunnerWithSteerAndUsage(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("shell script fixture requires POSIX sh")
 	}
-	if len(args) != len(want) {
-		t.Fatalf("unexpected default args: got %v, want %v", args, want)
-	}
-	for i := range want {
-		if args[i] != want[i] {
-			t.Fatalf("arg[%d] = %q, want %q (full: %v)", i, args[i], want[i], args)
-		}
+	tmp := t.TempDir()
+	fakeDevin := filepath.Join(tmp, "fake-devin")
+	script := `#!/usr/bin/env python3
+import sys, json
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    mid = msg.get("id")
+    method = msg.get("method", "")
+    params = msg.get("params") or {}
+    if method == "initialize":
+        resp = {
+            "jsonrpc": "2.0", "id": mid,
+            "result": {
+                "protocolVersion": 1,
+                "agentCapabilities": {
+                    "loadSession": True,
+                    "_meta": {"cognition.ai/midTurnPrompts": True},
+                },
+            },
+        }
+        print(json.dumps(resp), flush=True)
+    elif method == "session/new":
+        resp = {
+            "jsonrpc": "2.0", "id": mid,
+            "result": {
+                "sessionId": "devin-sess-1",
+                "configOptions": [
+                    {"id": "mode", "category": "mode", "currentValue": "accept-edits"},
+                    {"id": "model", "category": "model", "currentValue": "swe-2-high"},
+                ],
+            },
+        }
+        print(json.dumps(resp), flush=True)
+    elif method == "session/set_config_option":
+        print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"ok": True}}), flush=True)
+    elif method == "session/prompt":
+        txt = params["prompt"][0]["text"]
+        if "FIRST" in txt:
+            # Emit partial text and wait for mid-turn steer prompt on stdin before finishing.
+            print(json.dumps({
+                "jsonrpc": "2.0", "method": "session/update",
+                "params": {"sessionId": "devin-sess-1", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "part1 "}}},
+            }), flush=True)
+            # Read next line which should be the mid-turn steer request.
+            steer_line = sys.stdin.readline()
+            steer_msg = json.loads(steer_line)
+            steer_txt = steer_msg["params"]["prompt"][0]["text"]
+            print(json.dumps({
+                "jsonrpc": "2.0", "method": "session/update",
+                "params": {"sessionId": "devin-sess-1", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "steered:" + steer_txt}}},
+            }), flush=True)
+            # Subagent usage should be ignored; root usage should be emitted.
+            print(json.dumps({
+                "jsonrpc": "2.0", "method": "session/update",
+                "params": {"sessionId": "devin-sess-1", "update": {"sessionUpdate": "usage_update", "used": 999, "_meta": {"cognition.ai/inputTokens": 900, "cognition.ai/outputTokens": 99, "cognition.ai/subagent_context": {"parentAgentId": "root"}}}},
+            }), flush=True)
+            print(json.dumps({
+                "jsonrpc": "2.0", "id": mid,
+                "result": {"stopReason": "end_turn", "usage": {"inputTokens": 1200, "outputTokens": 45}},
+            }), flush=True)
+            print(json.dumps({
+                "jsonrpc": "2.0", "id": steer_msg["id"],
+                "result": {"stopReason": "end_turn"},
+            }), flush=True)
+`
+	if err := os.WriteFile(fakeDevin, []byte(script), 0o755); err != nil {
+		t.Fatalf("write fake devin: %v", err)
 	}
 
-	// Legacy placeholder "devin-default" must not be forwarded as --model.
-	legacyArgs := buildDevinArgs(RunRequest{Model: "devin-default"}, "/tmp/prompt.txt")
-	for _, a := range legacyArgs {
-		if a == "--model" || a == "devin-default" {
-			t.Fatalf("expected legacy devin-default model to be omitted, got %v", legacyArgs)
-		}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	runner := &DevinRunner{Binary: fakeDevin}
+	handle, err := runner.Run(ctx, RunRequest{
+		Prompt: "FIRST prompt",
+		Model:  "devin-default", // legacy placeholder should be stripped
+		Cwd:    tmp,
+	})
+	if err != nil {
+		t.Fatalf("DevinRunner.Run: %v", err)
 	}
 
-	// Real model and session resume flags are forwarded.
-	fullArgs := buildDevinArgs(RunRequest{Model: "swe-2.1", SessionID: "sess-42"}, "/tmp/prompt.txt")
-	wantFull := append(append([]string{}, want...), "--model", "swe-2.1", "--resume", "sess-42")
-	if len(fullArgs) != len(wantFull) {
-		t.Fatalf("unexpected full args: got %v, want %v", fullArgs, wantFull)
-	}
-	for i := range wantFull {
-		if fullArgs[i] != wantFull[i] {
-			t.Fatalf("full arg[%d] = %q, want %q (full: %v)", i, fullArgs[i], wantFull[i], fullArgs)
+	var gotSession, gotModel, textOut string
+	var gotIn, gotOut int
+	steered := false
+	for ev := range handle.Events() {
+		switch ev.Kind {
+		case EventSessionInit:
+			gotSession = ev.SessionID
+			gotModel = ev.Model
+		case EventTextDelta:
+			textOut += ev.Text
+			if !steered && strings.Contains(textOut, "part1") {
+				steered = true
+				if err := handle.Steer(ctx, "pivot-now"); err != nil {
+					t.Fatalf("Steer failed: %v", err)
+				}
+			}
+		case EventUsage:
+			gotIn = ev.InputTokens
+			gotOut = ev.OutputTokens
+		case EventError:
+			t.Fatalf("unexpected error event: %s", ev.Err)
 		}
+	}
+	if gotSession != "devin-sess-1" {
+		t.Fatalf("expected session devin-sess-1, got %q", gotSession)
+	}
+	if gotModel != "swe-2-high" {
+		t.Fatalf("expected resolved model swe-2-high (with devin-default stripped), got %q", gotModel)
+	}
+	if !strings.Contains(textOut, "part1 ") || !strings.Contains(textOut, "steered:pivot-now") {
+		t.Fatalf("expected steered text output, got %q", textOut)
+	}
+	if gotIn != 1200 || gotOut != 45 {
+		t.Fatalf("expected usage 1200/45 (ignoring subagent usage), got %d/%d", gotIn, gotOut)
 	}
 }
 

@@ -133,6 +133,16 @@ function providerGlyph(prov: string): string {
       return "A";
     case "claude":
       return "C";
+    case "zai":
+      return "Z";
+    case "kimi":
+      return "K";
+    case "deepseek":
+      return "D";
+    case "devin":
+      return "V";
+    case "grok":
+      return "G";
     default:
       return prov.slice(0, 1).toUpperCase();
   }
