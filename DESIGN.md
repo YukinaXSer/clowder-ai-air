@@ -35,10 +35,11 @@
    - 未命中 Layer 1 时，调用可插拔 `Decider.Decide(ctx, input)`（兼容专用 Decision API / OpenAI-compatible 快速结构化输出端点，支持配置 `Base URL / API Key / Model`）；
    - 输入最近聊天记录、关联项目与可用成员列表，输出 `{ action: "wake"|"stop", targets, mode, confidence, reason }`；
    - **Fail-Closed 置信度闸门**：仅当 `confidence >= 阈值` 时拉起目标 Agent 并在流中记录透明路由原因；低置信度或未配置时安静落为 `空闲`。
-3. **运行中实时插话（`Steer`）与同伴私聊（`dm` 通道）**：
+3. **运行中实时插话（`Steer`）、跨话题感知与同伴私聊（`dm` 通道）**：
    - `internal/runtime` 的 `RunHandle` 暴露 `Steer(ctx, text)`：Claude 通过双向 `stream-json`、Codex 通过 `codex app-server --stdio`（`turn/steer`）原生支持运行中途注入消息，不支持的适配器自动降级为轮末排队；
    - 人类在成员干活中途发消息优先走 `Steer` 实时纠偏；
-   - 并行成员可通过内置 `clowder peer send <to> "<msg>"` 在同表 `dm` 通道私聊对齐细节（忙时实时 `Steer`、闲时静默 `dm` 回合、前端主对话流原地折叠成一行），单轮设 8 条私聊保险丝防烧 token。
+   - 同实例内所有话题互通实时态势感知：当同项目目录有其他话题正在干活时，系统自动在回合提示词顶部注入轻量并发提醒；成员随时可通过 `clowder peer list` / `clowder peer peek <topicId>` 查看其他话题状态、正在运行的成员及实时工具/输出进展；
+   - 成员可通过 `clowder peer send <to> [--topic <targetTopicId>] "<msg>"` 在同话题或跨话题 `dm` 通道私聊对齐细节（跨话题允许同名分身互聊，忙时实时 `Steer`、闲时静默 `dm` 回合并自动双边留痕、前端主对话流原地折叠且可一键跳转对端话题），受单轮 8 条配额与跨话题 4 跳保险丝约束防烧 token。
 4. **全局统一保险丝**：
    - 每次人类发言重置 **自动接力预算（默认 6 步）**，归零自动停下请人确认是否继续；
    - 任意 Agent 进程崩溃或超时立刻释放槽位，话题标 `出错了` 冒泡进入「待我回复」；
@@ -60,7 +61,7 @@ web/                         # React 19 + Vite + TypeScript + 原生语义 CSS T
 
 同一实例的所有可信成员共享 `<data>.commons/workspace.db`。本机 `clowder db` 直接操作该文件。引擎在系统提示词中传递实例的绝对路径、使用提示与当前 `sqlite_schema` 表结构清单（受字数上限约束），不向共享库写入聊天，也不把表内行数据自动注入其他会话。共享库初始为空，表结构由成员自行维护。
 
-业务 SQLite 核心表：`agents`、`topics`（及 `topic_projects` M:N 关联）、`messages`（单调 `seq` + `channel`（`public`/`dm`）+ `recipient_agent_id` + 折叠步骤 + 拍板卡 + 路由追踪）、`agent_sessions`（`cli_session_id` + 跨成员增量上下文水位线 `last_seen_seq`）、`settings`。
+业务 SQLite 核心表：`agents`、`topics`（及 `topic_projects` M:N 关联）、`messages`（单调 `seq` + `channel`（`public`/`dm`）+ `recipient_agent_id` + 跨话题关联 `peer_topic_id`/`peer_topic_title`/`peer_direction` + 折叠步骤 + 拍板卡 + 路由追踪）、`agent_sessions`（`cli_session_id` + 跨成员增量上下文水位线 `last_seen_seq`）、`settings`。
 
 ---
 

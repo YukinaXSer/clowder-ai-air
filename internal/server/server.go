@@ -105,6 +105,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/v1/topics/{id}/messages", s.handleListMessages)
 	s.mux.HandleFunc("POST /api/v1/topics/{id}/messages", s.handlePostMessage)
 	s.mux.HandleFunc("POST /api/v1/topics/{id}/dm", s.handleSendPeerDM)
+	s.mux.HandleFunc("GET /api/v1/peers/topics", s.handleListPeerTopics)
+	s.mux.HandleFunc("GET /api/v1/peers/topics/{id}", s.handlePeekPeerTopic)
 	s.mux.HandleFunc("POST /api/v1/topics/{id}/ping", s.handlePingHuman)
 	s.mux.HandleFunc("POST /api/v1/topics/{id}/read", s.handleMarkTopicRead)
 	s.mux.HandleFunc("POST /api/v1/topics/{id}/dismiss", s.handleDismissNeedsReply)
@@ -551,6 +553,7 @@ func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleSendPeerDM(w http.ResponseWriter, r *http.Request) {
 	topicID := r.PathValue("id")
 	var body struct {
+		FromTopicID string `json:"fromTopicId"`
 		FromAgentID string `json:"fromAgentId"`
 		ToAgentID   string `json:"toAgentId"`
 		Content     string `json:"content"`
@@ -561,6 +564,7 @@ func (s *Server) handleSendPeerDM(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := s.engine.SendPeerDM(r.Context(), engine.PeerDMInput{
 		TopicID:     topicID,
+		FromTopicID: body.FromTopicID,
 		FromAgentID: body.FromAgentID,
 		ToAgentID:   body.ToAgentID,
 		Content:     body.Content,
@@ -578,6 +582,59 @@ func (s *Server) handleSendPeerDM(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, res)
+}
+
+func (s *Server) handleListPeerTopics(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	parseBool := func(v string) bool {
+		v = strings.ToLower(strings.TrimSpace(v))
+		return v == "1" || v == "true" || v == "yes"
+	}
+	limit := 20
+	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			limit = n
+		}
+	}
+	topics, err := s.engine.ListPeerTopics(r.Context(), engine.ListPeerTopicsOptions{
+		CurrentTopicID:  strings.TrimSpace(q.Get("currentTopicId")),
+		OnlyActive:      parseBool(q.Get("active")),
+		OnlySameProject: parseBool(q.Get("sameProject")),
+		IncludeCurrent:  parseBool(q.Get("includeCurrent")),
+		Limit:           limit,
+	})
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"topics": topics})
+}
+
+func (s *Server) handlePeekPeerTopic(w http.ResponseWriter, r *http.Request) {
+	topicID := r.PathValue("id")
+	q := r.URL.Query()
+	limit := 8
+	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			limit = n
+		}
+	}
+	peek, err := s.engine.PeekTopic(
+		r.Context(),
+		topicID,
+		strings.TrimSpace(q.Get("viewerAgentId")),
+		strings.TrimSpace(q.Get("viewerTopicId")),
+		limit,
+	)
+	if errors.Is(err, store.ErrNotFound) {
+		writeErr(w, http.StatusNotFound, err)
+		return
+	}
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, peek)
 }
 
 func (s *Server) handlePingHuman(w http.ResponseWriter, r *http.Request) {

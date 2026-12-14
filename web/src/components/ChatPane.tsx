@@ -38,6 +38,7 @@ interface ChatPaneProps {
   onDismissStatus: () => Promise<void>;
   focusMessageId?: string | null;
   onFocusMessageHandled?: () => void;
+  onSelectTopic?: (topicId: string) => void;
 }
 
 function formatTime(iso: string): string {
@@ -143,6 +144,7 @@ export function ChatPane({
   onDismissStatus,
   focusMessageId,
   onFocusMessageHandled,
+  onSelectTopic,
 }: ChatPaneProps) {
   const [titleDraft, setTitleDraft] = useState(topic.title);
   const [editingTitle, setEditingTitle] = useState(false);
@@ -647,6 +649,8 @@ export function ChatPane({
             if (item.kind === "dm_group") {
               const pairNames: string[] = [];
               const seenIds = new Set<string>();
+              const peerTopicLabels: string[] = [];
+              const seenPeerTopics = new Set<string>();
               for (const dm of item.messages) {
                 for (const id of [dm.agentId, dm.recipientAgentId]) {
                   if (id && !seenIds.has(id)) {
@@ -654,19 +658,27 @@ export function ChatPane({
                     pairNames.push(agentMap.get(id)?.displayName ?? id);
                   }
                 }
+                if (dm.peerTopicId && !seenPeerTopics.has(dm.peerTopicId)) {
+                  seenPeerTopics.add(dm.peerTopicId);
+                  peerTopicLabels.push(dm.peerTopicTitle || dm.peerTopicId);
+                }
               }
               const streaming = item.messages.some((dm) => dm.status === "streaming");
               const lastDM = item.messages[item.messages.length - 1];
               const preview = lastDM?.content ? summarizeDMPreview(lastDM.content) : "";
+              const hasCrossTopic = peerTopicLabels.length > 0;
+              const foldTitle = hasCrossTopic
+                ? peerTopicLabels.length === 1
+                  ? `跨话题私聊 · ${peerTopicLabels[0]} · ${item.messages.length} 条`
+                  : `跨话题私聊了 ${item.messages.length} 条`
+                : `${pairNames.length > 0 ? pairNames.join(" ↔ ") : "同伴"} 私聊了 ${item.messages.length} 条`;
 
               return (
                 <details className="dm-fold" key={item.id}>
                   <summary>
                     <ChevronRight size={13} className="dm-chevron" />
                     <MessageSquare size={12.5} className="dm-icon" />
-                    <span className="dm-title">
-                      {pairNames.length > 0 ? pairNames.join(" ↔ ") : "同伴"} 私聊了 {item.messages.length} 条
-                    </span>
+                    <span className="dm-title">{foldTitle}</span>
                     {streaming && <span className="dm-live">沟通中…</span>}
                     {preview && <span className="dm-preview">· {preview}</span>}
                   </summary>
@@ -680,6 +692,22 @@ export function ChatPane({
                       const toName = dm.recipientAgentId
                         ? agentMap.get(dm.recipientAgentId)?.displayName ?? dm.recipientAgentId
                         : "";
+                      const peerLabel = dm.peerTopicTitle || dm.peerTopicId || "";
+                      const peerChip =
+                        dm.peerTopicId && peerLabel ? (
+                          onSelectTopic ? (
+                            <button
+                              type="button"
+                              className="dm-peer-topic"
+                              title={`跳转到话题「${peerLabel}」`}
+                              onClick={() => onSelectTopic(dm.peerTopicId!)}
+                            >
+                              {peerLabel}
+                            </button>
+                          ) : (
+                            <span className="dm-peer-topic">{peerLabel}</span>
+                          )
+                        ) : null;
                       return (
                         <div
                           className={`dm-item${highlightedMsgId === dm.id ? " is-jump-highlight" : ""}`}
@@ -688,8 +716,11 @@ export function ChatPane({
                         >
                           <div className="dm-item-head">
                             <span className="dm-item-who">
+                              {dm.peerDirection === "in" && peerChip}
                               {fromName}
-                              {toName ? ` → ${toName}` : ""}
+                              {toName ? " → " : ""}
+                              {dm.peerDirection === "out" && peerChip}
+                              {toName}
                             </span>
                             <span className="msg-meta">{formatTime(dm.createdAt)}</span>
                             {dm.status === "streaming" && (

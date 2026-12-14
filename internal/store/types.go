@@ -29,6 +29,13 @@ const (
 	ChannelDM     MessageChannel = "dm"
 )
 
+type PeerDirection string
+
+const (
+	PeerDirIn  PeerDirection = "in"
+	PeerDirOut PeerDirection = "out"
+)
+
 // TopicStatus exposes exactly the 4 human-readable statuses from ADR 002.
 type TopicStatus string
 
@@ -121,6 +128,9 @@ type Message struct {
 	SenderName       string         `json:"senderName,omitempty"`
 	AgentID          string         `json:"agentId,omitempty"`
 	RecipientAgentID string         `json:"recipientAgentId,omitempty"`
+	PeerTopicID      string         `json:"peerTopicId,omitempty"`
+	PeerTopicTitle   string         `json:"peerTopicTitle,omitempty"`
+	PeerDirection    PeerDirection  `json:"peerDirection,omitempty"`
 	Content          string         `json:"content"`
 	Thinking         string        `json:"thinking,omitempty"`
 	ToolEvents       []ToolEvent   `json:"toolEvents,omitempty"`

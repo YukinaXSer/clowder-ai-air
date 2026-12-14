@@ -79,6 +79,9 @@ export interface Message {
   senderName?: string;
   agentId?: string;
   recipientAgentId?: string;
+  peerTopicId?: string;
+  peerTopicTitle?: string;
+  peerDirection?: "in" | "out" | "";
   content: string;
   thinking?: string;
   toolEvents?: ToolEvent[];

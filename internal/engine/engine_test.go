@@ -633,8 +633,11 @@ func TestFormatCommonsSchema(t *testing.T) {
 func TestSharedWorkspacePromptAndEnv(t *testing.T) {
 	self := store.Agent{ID: "solo", Available: true}
 	prompt := BuildSystemPrompt(self, store.Topic{}, []store.Agent{self}, true, nil)
-	if !strings.Contains(prompt, `"$CLOWDER_BIN" db`) || !strings.Contains(prompt, "私聊、凭证") || strings.Contains(prompt, "peer send") {
+	if !strings.Contains(prompt, `"$CLOWDER_BIN" db`) || !strings.Contains(prompt, "私聊、凭证") || !strings.Contains(prompt, "peer list") || !strings.Contains(prompt, "peer send <成员ID> --topic") {
 		t.Fatalf("unexpected solo CLI instructions: %s", prompt)
+	}
+	if strings.Contains(prompt, "本话题私聊") {
+		t.Fatalf("did not expect same-topic peer hint when solo agent has no teammates: %s", prompt)
 	}
 	if strings.Contains(prompt, "当前共享库表清单") {
 		t.Fatalf("unexpected schema section when schema is empty: %s", prompt)

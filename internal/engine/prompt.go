@@ -111,11 +111,20 @@ func BuildSystemPrompt(self store.Agent, topic store.Topic, allAgents []store.Ag
 		b.WriteString("  2. 读原文：`\"$CLOWDER_BIN\" session read <ref> [--turns 10-15]`\n")
 	}
 
-	if cliEnabled && len(teammates) > 0 {
-		fmt.Fprintf(&b, "\n# 同伴实时私聊（不刷屏主对话）\n")
-		fmt.Fprintf(&b, "- 需要与并行干活的同伴对齐细节（接口字段、分工边界、核对改动）且不想污染主对话时，直接运行 shell 命令：\n")
-		fmt.Fprintf(&b, "  `\"$CLOWDER_BIN\" peer send <同伴ID> \"简短清晰的问题或结论\"`\n")
-		fmt.Fprintf(&b, "- 若对方正在运行，消息会实时注入其当前执行；干活中途若收到 `[同伴私聊]`，也可用同一命令直接回复。面向人类的最终结论仍写在正常回复里。\n")
+	if cliEnabled {
+		b.WriteString("\n# 实时态势感知与同伴私聊（支持跨话题，不刷屏主对话）\n")
+		b.WriteString("- 查看本猫咖其他话题及正在干活的成员（默认优先同项目与干活中）：\n")
+		b.WriteString("  - 列表：`\"$CLOWDER_BIN\" peer list [--active] [--same-project]`\n")
+		b.WriteString("  - 看详情与实时进展：`\"$CLOWDER_BIN\" peer peek <话题ID> [--limit 8]`\n")
+		if len(teammates) > 0 {
+			b.WriteString("- 与本话题同伴或**其他话题里的成员（含同名分身）**私聊对齐细节且不污染主对话：\n")
+			b.WriteString("  - 本话题私聊：`\"$CLOWDER_BIN\" peer send <同伴ID> \"简短清晰的问题或结论\"`\n")
+			b.WriteString("  - 跨话题私聊：`\"$CLOWDER_BIN\" peer send <成员ID> --topic <目标话题ID> \"简短清晰的问题或结论\"`\n")
+		} else {
+			b.WriteString("- 与**其他话题里的成员（含同名分身）**私聊对齐细节且不污染主对话：\n")
+			b.WriteString("  - 跨话题私聊：`\"$CLOWDER_BIN\" peer send <成员ID> --topic <目标话题ID> \"简短清晰的问题或结论\"`\n")
+		}
+		b.WriteString("- 若对方正在运行，消息会实时注入其当前执行；干活中途若收到 `[同伴私聊]` 或 `[跨话题私聊]`，直接按提示的命令简短回复。面向人类的最终结论仍写在正常回复里。\n")
 	}
 
 	b.WriteString("\n# 对话流富内容与交互式视图\n")
@@ -130,8 +139,8 @@ func BuildSystemPrompt(self store.Agent, topic store.Topic, allAgents []store.Ag
 	return strings.TrimSpace(b.String())
 }
 
-// BuildTurnPrompt formats incremental cross-agent history since lastSeenSeq,
-// optional critique tag, explicit handoff goal, and trigger content.
+// BuildTurnPrompt formats optional same-project concurrent peer hints, incremental cross-agent
+// history since lastSeenSeq, optional critique tag, explicit handoff goal, and trigger content.
 func BuildTurnPrompt(
 	self store.Agent,
 	agentNames map[string]string,
@@ -139,8 +148,33 @@ func BuildTurnPrompt(
 	trigger store.Message,
 	critique bool,
 	handoffGoal string,
+	concurrentPeers ...ConcurrentPeerHint,
 ) string {
 	var b strings.Builder
+
+	if len(concurrentPeers) > 0 {
+		b.WriteString("[同项目并发提醒] 当前另有话题正在操作相同项目目录，改动公共文件前建议先查看进展或私聊对齐：\n")
+		for _, peer := range concurrentPeers {
+			title := strings.TrimSpace(peer.Title)
+			if title == "" {
+				title = "未命名话题"
+			}
+			var parts []string
+			for _, a := range peer.ActiveAgents {
+				label := a.DisplayName
+				if label == "" {
+					label = a.AgentID
+				}
+				if a.Activity != "" {
+					parts = append(parts, fmt.Sprintf("%s（`%s`：%s）", label, a.AgentID, a.Activity))
+				} else {
+					parts = append(parts, fmt.Sprintf("%s（`%s`）", label, a.AgentID))
+				}
+			}
+			fmt.Fprintf(&b, "- 话题「%s」（ID: `%s`）：%s 正在干活\n", title, peer.TopicID, strings.Join(parts, "、"))
+		}
+		b.WriteString("（看详情：`\"$CLOWDER_BIN\" peer peek <话题ID>`；跨话题私聊：`\"$CLOWDER_BIN\" peer send <成员ID> --topic <话题ID> \"消息\"`）\n\n")
+	}
 
 	var filtered []store.Message
 	for _, m := range unseenHistory {
@@ -150,7 +184,7 @@ func BuildTurnPrompt(
 		if m.Status == store.StatusStreaming {
 			continue
 		}
-		if m.Channel == store.ChannelDM && m.AgentID != self.ID && m.RecipientAgentID != self.ID {
+		if m.Channel == store.ChannelDM && !dmVisibleToAgent(m, self.ID) {
 			continue
 		}
 		if m.Channel != store.ChannelDM && m.SenderType == store.SenderAgent && m.AgentID == self.ID {
@@ -177,7 +211,18 @@ func BuildTurnPrompt(
 				if n, ok := agentNames[m.RecipientAgentID]; ok {
 					toName = n
 				}
-				who = fmt.Sprintf("私聊 %s→%s", fromName, toName)
+				peerLabel := strings.TrimSpace(m.PeerTopicTitle)
+				if peerLabel == "" {
+					peerLabel = m.PeerTopicID
+				}
+				switch m.PeerDirection {
+				case store.PeerDirOut:
+					who = fmt.Sprintf("跨话题私聊 %s→[%s]%s", fromName, peerLabel, toName)
+				case store.PeerDirIn:
+					who = fmt.Sprintf("跨话题私聊 [%s]%s→%s", peerLabel, fromName, toName)
+				default:
+					who = fmt.Sprintf("私聊 %s→%s", fromName, toName)
+				}
 			} else if m.SenderName != "" && m.SenderType == store.SenderUser {
 				who = m.SenderName
 			} else if m.SenderType == store.SenderAgent {
@@ -211,10 +256,18 @@ func BuildTurnPrompt(
 
 	sender := "用户"
 	if trigger.Channel == store.ChannelDM && trigger.SenderType == store.SenderAgent {
+		fromName := trigger.AgentID
 		if n, ok := agentNames[trigger.AgentID]; ok {
-			sender = n + "（私聊）"
+			fromName = n
+		}
+		if trigger.PeerTopicID != "" {
+			peerTitle := strings.TrimSpace(trigger.PeerTopicTitle)
+			if peerTitle == "" {
+				peerTitle = trigger.PeerTopicID
+			}
+			sender = fmt.Sprintf("来自话题「%s」(%s) 的 %s（跨话题私聊）", peerTitle, trigger.PeerTopicID, fromName)
 		} else {
-			sender = trigger.AgentID + "（私聊）"
+			sender = fromName + "（私聊）"
 		}
 	} else if trigger.SenderName != "" && trigger.SenderType == store.SenderUser {
 		sender = trigger.SenderName
@@ -227,7 +280,11 @@ func BuildTurnPrompt(
 	}
 	fmt.Fprintf(&b, "[%s]\n%s", sender, trigger.Content)
 	if trigger.Channel == store.ChannelDM {
-		fmt.Fprintf(&b, "\n\n[私聊回复说明] 这是同伴发来的私聊，你的回复仅记录在私聊折叠区，不会打扰主对话；请简明直接回应。")
+		if trigger.PeerTopicID != "" {
+			fmt.Fprintf(&b, "\n\n[跨话题私聊回复说明] 这是来自其他话题的私聊，你的回复仅记录在两边私聊折叠区，不会打扰主对话；请简明直接回应。")
+		} else {
+			fmt.Fprintf(&b, "\n\n[私聊回复说明] 这是同伴发来的私聊，你的回复仅记录在私聊折叠区，不会打扰主对话；请简明直接回应。")
+		}
 	}
 	return b.String()
 }

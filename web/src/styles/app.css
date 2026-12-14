@@ -896,9 +896,40 @@
 }
 
 .dm-item-who {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
   font-size: 12px;
   font-weight: 600;
   color: var(--ink-strong);
+}
+
+.dm-peer-topic {
+  display: inline-flex;
+  align-items: center;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 1px 6px;
+  border-radius: 5px;
+  border: none;
+  background: var(--paper);
+  color: var(--ink-2);
+  font-size: 11px;
+  font-weight: 500;
+  font-family: inherit;
+  line-height: 1.5;
+}
+
+button.dm-peer-topic {
+  cursor: pointer;
+}
+
+button.dm-peer-topic:hover {
+  color: var(--blue);
+  background: var(--paper);
 }
 
 .dm-item-body {

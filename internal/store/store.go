@@ -111,6 +111,9 @@ CREATE TABLE IF NOT EXISTS messages (
 	sender_name TEXT NOT NULL DEFAULT '',
 	agent_id TEXT NOT NULL DEFAULT '',
 	recipient_agent_id TEXT NOT NULL DEFAULT '',
+	peer_topic_id TEXT NOT NULL DEFAULT '',
+	peer_topic_title TEXT NOT NULL DEFAULT '',
+	peer_direction TEXT NOT NULL DEFAULT '',
 	content TEXT NOT NULL DEFAULT '',
 	thinking TEXT NOT NULL DEFAULT '',
 	tool_events_json TEXT NOT NULL DEFAULT '[]',
@@ -155,6 +158,9 @@ CREATE TABLE IF NOT EXISTS settings (
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE agents ADD COLUMN avatar TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE messages ADD COLUMN channel TEXT NOT NULL DEFAULT 'public'`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE messages ADD COLUMN recipient_agent_id TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.ExecContext(ctx, `ALTER TABLE messages ADD COLUMN peer_topic_id TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.ExecContext(ctx, `ALTER TABLE messages ADD COLUMN peer_topic_title TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.ExecContext(ctx, `ALTER TABLE messages ADD COLUMN peer_direction TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE messages ADD COLUMN ping_reason TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topic_projects ADD COLUMN position INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE agents DROP COLUMN restrictions_json`)
@@ -833,11 +839,13 @@ func (s *Store) CreateMessage(ctx context.Context, m Message) (Message, error) {
 
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO messages (
-			id, topic_id, seq, channel, sender_type, sender_name, agent_id, recipient_agent_id, content, thinking,
+			id, topic_id, seq, channel, sender_type, sender_name, agent_id, recipient_agent_id,
+			peer_topic_id, peer_topic_title, peer_direction, content, thinking,
 			tool_events_json, action_json, decision_json, routing_note, ping_reason, status,
 			trigger_message_id, hop_depth, usage_json, error_text, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		m.ID, m.TopicID, m.Seq, string(m.Channel), string(m.SenderType), m.SenderName, m.AgentID, m.RecipientAgentID, m.Content, m.Thinking,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		m.ID, m.TopicID, m.Seq, string(m.Channel), string(m.SenderType), m.SenderName, m.AgentID, m.RecipientAgentID,
+		m.PeerTopicID, m.PeerTopicTitle, string(m.PeerDirection), m.Content, m.Thinking,
 		marshalJSON(m.ToolEvents, "[]"), actionJSON, decisionJSON, m.RoutingNote, m.PingReason, string(m.Status),
 		m.TriggerMessageID, m.HopDepth, usageJSON, m.ErrorText, now.Format(time.RFC3339Nano),
 	)
@@ -857,7 +865,8 @@ func (s *Store) CreateMessage(ctx context.Context, m Message) (Message, error) {
 
 func (s *Store) GetMessage(ctx context.Context, id string) (Message, error) {
 	row := s.db.QueryRowContext(ctx, `
-		SELECT id, topic_id, seq, channel, sender_type, sender_name, agent_id, recipient_agent_id, content, thinking,
+		SELECT id, topic_id, seq, channel, sender_type, sender_name, agent_id, recipient_agent_id,
+		       peer_topic_id, peer_topic_title, peer_direction, content, thinking,
 		       tool_events_json, action_json, decision_json, routing_note, ping_reason, status,
 		       trigger_message_id, hop_depth, usage_json, error_text, created_at
 		FROM messages WHERE id = ?`, id)
@@ -962,7 +971,8 @@ func (s *Store) FinalizeMessage(ctx context.Context, m Message) (Message, error)
 
 func (s *Store) ListMessages(ctx context.Context, topicID string, afterSeq int64) ([]Message, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, topic_id, seq, channel, sender_type, sender_name, agent_id, recipient_agent_id, content, thinking,
+		SELECT id, topic_id, seq, channel, sender_type, sender_name, agent_id, recipient_agent_id,
+		       peer_topic_id, peer_topic_title, peer_direction, content, thinking,
 		       tool_events_json, action_json, decision_json, routing_note, ping_reason, status,
 		       trigger_message_id, hop_depth, usage_json, error_text, created_at
 		FROM messages
@@ -980,6 +990,73 @@ func (s *Store) ListMessages(ctx context.Context, topicID string, afterSeq int64
 			return nil, err
 		}
 		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+// ListRecentMessages returns up to `limit` latest messages of a topic in ascending seq order.
+func (s *Store) ListRecentMessages(ctx context.Context, topicID string, limit int) ([]Message, error) {
+	if limit <= 0 {
+		limit = 10
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, topic_id, seq, channel, sender_type, sender_name, agent_id, recipient_agent_id,
+		       peer_topic_id, peer_topic_title, peer_direction, content, thinking,
+		       tool_events_json, action_json, decision_json, routing_note, ping_reason, status,
+		       trigger_message_id, hop_depth, usage_json, error_text, created_at
+		FROM messages
+		WHERE topic_id = ?
+		ORDER BY seq DESC
+		LIMIT ?`, topicID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := []Message{}
+	for rows.Next() {
+		m, err := scanMessage(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for l, r := 0, len(out)-1; l < r; l, r = l+1, r-1 {
+		out[l], out[r] = out[r], out[l]
+	}
+	return out, nil
+}
+
+// LatestPublicMessagesByTopic returns the latest non-empty completed public message per topic.
+func (s *Store) LatestPublicMessagesByTopic(ctx context.Context) (map[string]Message, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, topic_id, seq, channel, sender_type, sender_name, agent_id, recipient_agent_id,
+		       peer_topic_id, peer_topic_title, peer_direction, content, thinking,
+		       tool_events_json, action_json, decision_json, routing_note, ping_reason, status,
+		       trigger_message_id, hop_depth, usage_json, error_text, created_at
+		FROM (
+			SELECT *, ROW_NUMBER() OVER (PARTITION BY topic_id ORDER BY seq DESC) AS rn
+			FROM messages
+			WHERE (channel = '' OR channel = 'public')
+			  AND status != 'streaming'
+			  AND TRIM(content) != ''
+		)
+		WHERE rn = 1`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := map[string]Message{}
+	for rows.Next() {
+		m, err := scanMessage(rows)
+		if err != nil {
+			return nil, err
+		}
+		out[m.TopicID] = m
 	}
 	return out, rows.Err()
 }
@@ -1160,9 +1237,10 @@ func scanTopic(r scanner) (Topic, error) {
 
 func scanMessage(r scanner) (Message, error) {
 	var m Message
-	var channelRaw, senderRaw, statusRaw, toolsRaw, actionRaw, decisionRaw, usageRaw, createdRaw string
+	var channelRaw, peerDirRaw, senderRaw, statusRaw, toolsRaw, actionRaw, decisionRaw, usageRaw, createdRaw string
 	err := r.Scan(
-		&m.ID, &m.TopicID, &m.Seq, &channelRaw, &senderRaw, &m.SenderName, &m.AgentID, &m.RecipientAgentID, &m.Content, &m.Thinking,
+		&m.ID, &m.TopicID, &m.Seq, &channelRaw, &senderRaw, &m.SenderName, &m.AgentID, &m.RecipientAgentID,
+		&m.PeerTopicID, &m.PeerTopicTitle, &peerDirRaw, &m.Content, &m.Thinking,
 		&toolsRaw, &actionRaw, &decisionRaw, &m.RoutingNote, &m.PingReason, &statusRaw,
 		&m.TriggerMessageID, &m.HopDepth, &usageRaw, &m.ErrorText, &createdRaw,
 	)
@@ -1174,6 +1252,7 @@ func scanMessage(r scanner) (Message, error) {
 	} else {
 		m.Channel = MessageChannel(channelRaw)
 	}
+	m.PeerDirection = PeerDirection(peerDirRaw)
 	m.SenderType = SenderType(senderRaw)
 	m.Status = MessageStatus(statusRaw)
 	m.ToolEvents = []ToolEvent{}

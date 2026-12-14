@@ -363,6 +363,11 @@ export function App() {
               }}
               focusMessageId={focusMessageId}
               onFocusMessageHandled={() => setFocusMessageId(null)}
+              onSelectTopic={(id) => {
+                setCreatingNewTopic(false);
+                setRefPickerOpen(false);
+                setActiveTopicId(id);
+              }}
             />
 
             {sceneOpen && (
