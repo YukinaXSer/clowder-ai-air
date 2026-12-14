@@ -49,9 +49,10 @@ type Server struct {
 	openChromeFn func(extID string) error
 	revealDirFn  func(dir string) error
 
-	harnessesMu      sync.Mutex
-	harnessesCache   []runtime.DetectedHarness
+	harnessesMu       sync.Mutex
+	harnessesCache    []runtime.DetectedHarness
 	harnessesInFlight chan struct{}
+	loginMgr          *runtime.LoginManager
 }
 
 func New(st *store.Store, eng *engine.Engine, runners *runtime.Registry) *Server {
@@ -67,6 +68,17 @@ func New(st *store.Store, eng *engine.Engine, runners *runtime.Registry) *Server
 		openChromeFn: browser.OpenChromeExtensions,
 		revealDirFn:  browser.RevealExtensionDir,
 	}
+	s.loginMgr = runtime.NewLoginManager(func(_ string) {
+		// Invalidate and asynchronously refresh cached harness auth/model info after login succeeds.
+		s.harnessesMu.Lock()
+		s.harnessesCache = nil
+		s.harnessesMu.Unlock()
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+			defer cancel()
+			_, _ = s.getHarnesses(ctx, true)
+		}()
+	})
 	s.loadBrowserConfig()
 	s.loadWebSearchConfig()
 	if eng != nil {
@@ -101,6 +113,10 @@ func (s *Server) Handler() http.Handler {
 func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/v1/health", s.handleHealth)
 	s.mux.HandleFunc("GET /api/v1/harnesses", s.handleListHarnesses)
+	s.mux.HandleFunc("POST /api/v1/harnesses/{id}/login", s.handleStartHarnessLogin)
+	s.mux.HandleFunc("GET /api/v1/harness-logins/{flowId}", s.handleGetHarnessLogin)
+	s.mux.HandleFunc("POST /api/v1/harness-logins/{flowId}/input", s.handleHarnessLoginInput)
+	s.mux.HandleFunc("DELETE /api/v1/harness-logins/{flowId}", s.handleCancelHarnessLogin)
 
 	// Agents
 	s.mux.HandleFunc("GET /api/v1/agents", s.handleListAgents)
@@ -137,6 +153,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/topics/{id}/decisions/{msgId}/resolve", s.handleResolveDecision)
 	s.mux.HandleFunc("POST /api/v1/topics/{id}/routing/preview", s.handlePreviewRouting)
 	s.mux.HandleFunc("POST /api/v1/topics/{id}/cancel", s.handleCancel)
+	s.mux.HandleFunc("POST /api/v1/topics/{id}/retry", s.handleRetryAgent)
 	s.mux.HandleFunc("GET /api/v1/topics/{id}/events", s.handleTopicEvents)
 	s.mux.HandleFunc("PUT /api/v1/topics/{id}/fs-watch", s.handleSetTopicFSWatch)
 	s.mux.HandleFunc("POST /api/v1/topics/{id}/fs/create", s.handleCreateTopicFS)
@@ -329,6 +346,79 @@ func (s *Server) handleListHarnesses(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"harnesses": detected})
+}
+
+func (s *Server) handleStartHarnessLogin(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	var body struct {
+		Method string `json:"method"`
+	}
+	if r.Body != nil {
+		_ = json.NewDecoder(r.Body).Decode(&body)
+	}
+	snap, err := s.loginMgr.Start(id, body.Method)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"flow": snap})
+}
+
+func (s *Server) handleGetHarnessLogin(w http.ResponseWriter, r *http.Request) {
+	flowID := strings.TrimSpace(r.PathValue("flowId"))
+	snap, ok := s.loginMgr.Get(flowID)
+	if !ok {
+		writeErr(w, http.StatusNotFound, errors.New("login flow not found"))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"flow": snap})
+}
+
+func (s *Server) handleHarnessLoginInput(w http.ResponseWriter, r *http.Request) {
+	flowID := strings.TrimSpace(r.PathValue("flowId"))
+	var body struct {
+		Text string `json:"text"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if strings.TrimSpace(body.Text) == "" {
+		writeErr(w, http.StatusBadRequest, errors.New("input text is required"))
+		return
+	}
+	snap, err := s.loginMgr.SendInput(flowID, body.Text)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"flow": snap})
+}
+
+func (s *Server) handleCancelHarnessLogin(w http.ResponseWriter, r *http.Request) {
+	flowID := strings.TrimSpace(r.PathValue("flowId"))
+	snap, ok := s.loginMgr.Cancel(flowID)
+	if !ok {
+		writeErr(w, http.StatusNotFound, errors.New("login flow not found"))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"flow": snap})
+}
+
+func (s *Server) handleRetryAgent(w http.ResponseWriter, r *http.Request) {
+	topicID := strings.TrimSpace(r.PathValue("id"))
+	var body struct {
+		AgentID string `json:"agentId"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if err := s.engine.RetryAgent(r.Context(), topicID, body.AgentID); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // --- Agents ---

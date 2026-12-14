@@ -11,6 +11,10 @@ import { LibraryView } from "./components/LibraryView";
 import { NewTopicDraft } from "./components/NewTopicDraft";
 import { ScenePanel } from "./components/ScenePanel";
 import { SearchModal } from "./components/SearchModal";
+import {
+  HarnessLoginModal,
+  type HarnessLoginRequest,
+} from "./components/HarnessLoginModal";
 import { SettingsModal, type ThemePref } from "./components/SettingsModal";
 import { Sidebar } from "./components/Sidebar";
 import { UsagePage } from "./components/UsagePage";
@@ -216,6 +220,9 @@ export function App() {
   );
 
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [loginRequest, setLoginRequest] = useState<HarnessLoginRequest | null>(null);
+  const [harnessesRefreshTick, setHarnessesRefreshTick] = useState(0);
+  const promptedAuthMsgIdsRef = useRef<Set<string>>(new Set());
   const [fsReconnectTick, setFsReconnectTick] = useState(0);
   const fsTreeListenerRef = useRef<((listing: TreeListing) => void) | null>(null);
   const watchClientId = useMemo(
@@ -716,6 +723,23 @@ export function App() {
           });
           scheduleWorktreeRefresh(topicId);
         },
+        onAuthRequired: (ev) => {
+          if (cancelled || creatingNewTopicRef.current) return;
+          if (!ev.adapter || ev.topicId !== topicId) return;
+          if (ev.messageId && promptedAuthMsgIdsRef.current.has(ev.messageId)) return;
+          if (ev.messageId) promptedAuthMsgIdsRef.current.add(ev.messageId);
+          setLoginRequest((prev) =>
+            prev
+              ? prev
+              : {
+                  adapter: ev.adapter,
+                  topicId: ev.topicId,
+                  agentId: ev.agentId,
+                  agentName: ev.agentName,
+                  reason: `${ev.agentName || ev.adapter} 未登录或登录已过期`,
+                },
+          );
+        },
         onFSTreeUpdated: (listing) => {
           fsTreeListenerRef.current?.(listing);
         },
@@ -1030,6 +1054,7 @@ export function App() {
                 setSceneOpen(true);
               }}
               onRemoveWorktrees={handleRemoveWorktrees}
+              onRequestHarnessLogin={(req) => setLoginRequest(req)}
             />
 
             {sceneOpen && (
@@ -1101,9 +1126,22 @@ export function App() {
           agents={agents}
           projects={projects}
           themePref={themePref}
+          harnessesRefreshTick={harnessesRefreshTick}
           onChangeTheme={setThemePref}
           onAgentsChanged={refreshAgents}
+          onRequestHarnessLogin={(req) => setLoginRequest(req)}
           onClose={() => setSettingsOpen(false)}
+        />
+      )}
+
+      {loginRequest && (
+        <HarnessLoginModal
+          request={loginRequest}
+          onClose={() => setLoginRequest(null)}
+          onLoginSucceeded={() => setHarnessesRefreshTick((n) => n + 1)}
+          onRetryAgent={async (topicId, agentId) => {
+            await api.retryTopicAgent(topicId, agentId);
+          }}
         />
       )}
 

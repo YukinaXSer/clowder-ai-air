@@ -23,6 +23,9 @@ type AdapterSpec struct {
 	// ProbeModels optionally queries live available models and reasoning efforts.
 	ProbeModels func(ctx context.Context, binPath string) (probedModelsResult, bool)
 
+	// Auth optionally defines local sign-in status checking and interactive CLI login methods.
+	Auth *AuthSpec
+
 	// NewRunner constructs the Runner registered in NewDefaultRegistry.
 	NewRunner func() Runner
 }
@@ -39,7 +42,13 @@ func BuiltinSpecs() []AdapterSpec {
 			FallbackModels:      []string{"claude-opus-4-6", "claude-sonnet-4-6", "claude-haiku-4-5"},
 			DefaultEffortLevels: []string{"low", "medium", "high", "xhigh", "max"},
 			ProbeModels:         probeClaudeModels,
-			NewRunner:           func() Runner { return &ClaudeRunner{} },
+			Auth: &AuthSpec{
+				Methods: []AuthMethodSpec{
+					{ID: "oauth", Label: "浏览器登录", Args: []string{"auth", "login"}},
+				},
+				CheckAuth: checkClaudeAuth,
+			},
+			NewRunner: func() Runner { return &ClaudeRunner{} },
 		},
 		{
 			ID:                  "codex",
@@ -50,7 +59,14 @@ func BuiltinSpecs() []AdapterSpec {
 			FallbackModels:      []string{"gpt-5.3-codex", "o3-pro", "o4-mini"},
 			DefaultEffortLevels: []string{"low", "medium", "high", "xhigh"},
 			ProbeModels:         probeCodexModels,
-			NewRunner:           func() Runner { return &CodexRunner{} },
+			Auth: &AuthSpec{
+				Methods: []AuthMethodSpec{
+					{ID: "oauth", Label: "浏览器登录", Args: []string{"login"}},
+					{ID: "device", Label: "设备码登录", Args: []string{"login", "--device-auth"}},
+				},
+				CheckAuth: checkCodexAuth,
+			},
+			NewRunner: func() Runner { return &CodexRunner{} },
 		},
 		{
 			ID:                  "antigravity",
@@ -61,7 +77,10 @@ func BuiltinSpecs() []AdapterSpec {
 			FallbackModels:      []string{"gemini-2.5-pro", "claude-opus-4-6"},
 			DefaultEffortLevels: []string{"none", "low", "medium", "high", "xhigh", "max"},
 			ProbeModels:         probeAntigravityModels,
-			NewRunner:           func() Runner { return &AntigravityRunner{} },
+			Auth: &AuthSpec{
+				ManualHint: "请在 Antigravity 客户端完成账号登录，或检查本机登录状态",
+			},
+			NewRunner: func() Runner { return &AntigravityRunner{} },
 		},
 		{
 			ID:                  "pi",
@@ -72,7 +91,10 @@ func BuiltinSpecs() []AdapterSpec {
 			FallbackModels:      []string{},
 			DefaultEffortLevels: []string{"off", "minimal", "low", "medium", "high", "xhigh", "max"},
 			ProbeModels:         probePiModels,
-			NewRunner:           func() Runner { return &PiRunner{} },
+			Auth: &AuthSpec{
+				ManualHint: "请在终端运行 pi auth login <provider> 登录对应模型提供商",
+			},
+			NewRunner: func() Runner { return &PiRunner{} },
 		},
 		{
 			ID:             "kimi",
@@ -81,7 +103,12 @@ func BuiltinSpecs() []AdapterSpec {
 			Color:          "#6B6F9E",
 			FallbackModels: []string{"kimi-k2-thinking", "kimi-k2-0905-preview"},
 			ProbeModels:    probeKimiModels,
-			NewRunner:      func() Runner { return &KimiRunner{} },
+			Auth: &AuthSpec{
+				Methods: []AuthMethodSpec{
+					{ID: "oauth", Label: "浏览器登录", Args: []string{"login"}},
+				},
+			},
+			NewRunner: func() Runner { return &KimiRunner{} },
 		},
 		{
 			ID:               "opencode",
@@ -91,7 +118,12 @@ func BuiltinSpecs() []AdapterSpec {
 			SkipVersionProbe: true, // LL-055: some opencode builds boot full agent on --version and ignore SIGTERM
 			FallbackModels:   []string{"anthropic/claude-sonnet-4-6", "openai/gpt-5.3-codex"},
 			ProbeModels:      probeOpenCodeModels,
-			NewRunner:        func() Runner { return &OpenCodeRunner{} },
+			Auth: &AuthSpec{
+				Methods: []AuthMethodSpec{
+					{ID: "oauth", Label: "浏览器登录", Args: []string{"auth", "login"}},
+				},
+			},
+			NewRunner: func() Runner { return &OpenCodeRunner{} },
 		},
 		{
 			ID:             "deepseek",
@@ -101,7 +133,10 @@ func BuiltinSpecs() []AdapterSpec {
 			FallbackModels: []string{"deepseek-reasoner", "deepseek-chat"},
 			ResolveBinary:  resolveDSHBinaryPath,
 			ProbeModels:    probeDSHModels,
-			NewRunner:      func() Runner { return &DeepSeekRunner{} },
+			Auth: &AuthSpec{
+				ManualHint: "请在终端运行 dsh 完成登录，或配置 DEEPSEEK_API_KEY",
+			},
+			NewRunner: func() Runner { return &DeepSeekRunner{} },
 		},
 		{
 			ID:                  "grok",
@@ -112,7 +147,14 @@ func BuiltinSpecs() []AdapterSpec {
 			DefaultEffortLevels: []string{"low", "medium", "high", "xhigh"},
 			DefaultEffort:       "high",
 			ProbeModels:         probeGrokModels,
-			NewRunner:           func() Runner { return &GrokRunner{} },
+			Auth: &AuthSpec{
+				Methods: []AuthMethodSpec{
+					{ID: "oauth", Label: "浏览器登录", Args: []string{"login", "--oauth"}},
+					{ID: "device", Label: "设备码登录", Args: []string{"login", "--device-code"}},
+				},
+				CheckAuth: checkGrokAuth,
+			},
+			NewRunner: func() Runner { return &GrokRunner{} },
 		},
 		{
 			ID:             "devin",
@@ -121,7 +163,13 @@ func BuiltinSpecs() []AdapterSpec {
 			Color:          "#21C19A",
 			FallbackModels: []string{"adaptive", "swe-2.1", "swe-2"},
 			ProbeModels:    probeDevinModels,
-			NewRunner:      func() Runner { return &DevinRunner{} },
+			Auth: &AuthSpec{
+				Methods: []AuthMethodSpec{
+					{ID: "oauth", Label: "浏览器登录", Args: []string{"auth", "login"}},
+				},
+				CheckAuth: checkDevinAuth,
+			},
+			NewRunner: func() Runner { return &DevinRunner{} },
 		},
 		{
 			ID:             "gemini",
@@ -129,7 +177,10 @@ func BuiltinSpecs() []AdapterSpec {
 			Binary:         "gemini",
 			Color:          "#3186FF",
 			FallbackModels: []string{"gemini-2.5-pro", "gemini-2.5-flash"},
-			NewRunner:      func() Runner { return &GeminiRunner{} },
+			Auth: &AuthSpec{
+				ManualHint: "请在终端运行 gemini 完成 Google 账号登录，或配置 GEMINI_API_KEY",
+			},
+			NewRunner: func() Runner { return &GeminiRunner{} },
 		},
 	}
 }

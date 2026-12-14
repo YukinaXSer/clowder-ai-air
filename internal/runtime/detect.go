@@ -25,8 +25,14 @@ type DetectedHarness struct {
 	ModelsSource        string        `json:"modelsSource,omitempty"` // "live" | "fallback"
 	DefaultModel        string        `json:"defaultModel,omitempty"`
 	DefaultModelLabel   string        `json:"defaultModelLabel,omitempty"`
-	DefaultEffortLevels []string      `json:"defaultEffortLevels,omitempty"`
-	DefaultEffort       string        `json:"defaultEffort,omitempty"`
+	DefaultEffortLevels []string         `json:"defaultEffortLevels,omitempty"`
+	DefaultEffort       string           `json:"defaultEffort,omitempty"`
+	AuthStatus          string           `json:"authStatus,omitempty"` // "logged_in" | "logged_out" | "unknown"
+	AuthAccount         string           `json:"authAccount,omitempty"`
+	AuthDetail          string           `json:"authDetail,omitempty"`
+	CanLogin            bool             `json:"canLogin,omitempty"`
+	LoginMethods        []AuthMethodSpec `json:"loginMethods,omitempty"`
+	LoginManualHint     string           `json:"loginManualHint,omitempty"`
 }
 
 var semverRe = regexp.MustCompile(`v?\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.-]+)?`)
@@ -51,6 +57,11 @@ func DetectLocalHarnesses(ctx context.Context) []DetectedHarness {
 			ModelsSource:        "fallback",
 			DefaultEffortLevels: append([]string{}, spec.DefaultEffortLevels...),
 			DefaultEffort:       spec.DefaultEffort,
+		}
+		if spec.Auth != nil {
+			out[i].CanLogin = len(spec.Auth.Methods) > 0
+			out[i].LoginMethods = append([]AuthMethodSpec{}, spec.Auth.Methods...)
+			out[i].LoginManualHint = spec.Auth.ManualHint
 		}
 
 		wg.Add(1)
@@ -103,6 +114,16 @@ func DetectLocalHarnesses(ctx context.Context) []DetectedHarness {
 							out[idx].DefaultEffort = probed.DefaultEffort
 						}
 					}
+				}()
+			}
+			if sp.Auth != nil && sp.Auth.CheckAuth != nil {
+				innerWG.Add(1)
+				go func() {
+					defer innerWG.Done()
+					st := sp.Auth.CheckAuth(ctx, p)
+					out[idx].AuthStatus = st.State
+					out[idx].AuthAccount = st.Account
+					out[idx].AuthDetail = st.Detail
 				}()
 			}
 			innerWG.Wait()

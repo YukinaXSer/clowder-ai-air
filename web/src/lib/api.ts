@@ -232,6 +232,38 @@ export interface ModelOption {
   defaultEffort?: string;
 }
 
+export interface AuthMethodSpec {
+  id: string;
+  label: string;
+}
+
+export interface LoginFlowSnapshot {
+  flowId: string;
+  adapter: string;
+  label: string;
+  method: string;
+  methodLabel: string;
+  methods?: AuthMethodSpec[];
+  status: "starting" | "waiting" | "succeeded" | "failed" | "cancelled";
+  authUrl?: string;
+  userCode?: string;
+  acceptsInput?: boolean;
+  account?: string;
+  output?: string;
+  error?: string;
+  startedAt: string;
+  finishedAt?: string;
+}
+
+export interface AuthRequiredEvent {
+  topicId: string;
+  messageId: string;
+  agentId: string;
+  agentName: string;
+  adapter: string;
+  error?: string;
+}
+
 export interface DetectedHarness {
   id: string;
   label: string;
@@ -248,6 +280,12 @@ export interface DetectedHarness {
   defaultModelLabel?: string;
   defaultEffortLevels?: string[];
   defaultEffort?: string;
+  authStatus?: "logged_in" | "logged_out" | "unknown" | string;
+  authAccount?: string;
+  authDetail?: string;
+  canLogin?: boolean;
+  loginMethods?: AuthMethodSpec[];
+  loginManualHint?: string;
 }
 
 export interface TopicSearchHit {
@@ -619,6 +657,41 @@ export const api = {
     req<{ harnesses: DetectedHarness[] }>(
       `/api/v1/harnesses${refresh ? "?refresh=1" : ""}`,
     ).then((r) => r.harnesses),
+
+  startHarnessLogin: (adapterId: string, method?: string) =>
+    req<{ flow: LoginFlowSnapshot }>(
+      `/api/v1/harnesses/${encodeURIComponent(adapterId)}/login`,
+      {
+        method: "POST",
+        body: JSON.stringify(method ? { method } : {}),
+      },
+    ).then((r) => r.flow),
+
+  getHarnessLogin: (flowId: string) =>
+    req<{ flow: LoginFlowSnapshot }>(
+      `/api/v1/harness-logins/${encodeURIComponent(flowId)}`,
+    ).then((r) => r.flow),
+
+  sendHarnessLoginInput: (flowId: string, text: string) =>
+    req<{ flow: LoginFlowSnapshot }>(
+      `/api/v1/harness-logins/${encodeURIComponent(flowId)}/input`,
+      {
+        method: "POST",
+        body: JSON.stringify({ text }),
+      },
+    ).then((r) => r.flow),
+
+  cancelHarnessLogin: (flowId: string) =>
+    req<{ flow: LoginFlowSnapshot }>(
+      `/api/v1/harness-logins/${encodeURIComponent(flowId)}`,
+      { method: "DELETE" },
+    ).then((r) => r.flow),
+
+  retryTopicAgent: (topicId: string, agentId: string) =>
+    req<{ ok: boolean }>(`/api/v1/topics/${encodeURIComponent(topicId)}/retry`, {
+      method: "POST",
+      body: JSON.stringify({ agentId }),
+    }),
 
   search: (params: { q: string; projectId?: string; archived?: "only" | "exclude"; limit?: number }) => {
     const qs = new URLSearchParams();
@@ -1404,6 +1477,7 @@ export interface TopicSSEHandlers {
   onTopicUpdated?: (t: Topic) => void;
   onTopicDeleted?: (d: { topicId: string }) => void;
   onAgentStatus?: (d: { agentId: string; status: "working" | "idle"; messageId?: string }) => void;
+  onAuthRequired?: (d: AuthRequiredEvent) => void;
   onFSTreeUpdated?: (listing: TreeListing) => void;
   onReconnect?: () => void;
 }
@@ -1442,6 +1516,9 @@ export function subscribeTopicEvents(
   });
   es.addEventListener("agent_status", (e) => {
     h.onAgentStatus?.(JSON.parse((e as MessageEvent).data));
+  });
+  es.addEventListener("auth_required", (e) => {
+    h.onAuthRequired?.(JSON.parse((e as MessageEvent).data));
   });
   es.addEventListener("fs_tree_updated", (e) => {
     h.onFSTreeUpdated?.(JSON.parse((e as MessageEvent).data));

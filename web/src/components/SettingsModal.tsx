@@ -4,6 +4,7 @@ import {
   ChevronDown,
   ChevronRight,
   ImagePlus,
+  LogIn,
   Monitor,
   Moon,
   Plus,
@@ -25,6 +26,7 @@ import {
   type Project,
 } from "../lib/api";
 import { IngressSettingsTab } from "./IngressSettingsTab";
+import type { HarnessLoginRequest } from "./HarnessLoginModal";
 import {
   AgentAvatar,
   HarnessGlyph,
@@ -47,8 +49,10 @@ interface SettingsModalProps {
   projects?: Project[];
   themePref: ThemePref;
   initialTab?: SettingsTab;
+  harnessesRefreshTick?: number;
   onChangeTheme: (pref: ThemePref) => void;
   onAgentsChanged: () => Promise<void>;
+  onRequestHarnessLogin?: (req: HarnessLoginRequest) => void;
   onClose: () => void;
 }
 
@@ -68,8 +72,10 @@ export function SettingsModal({
   projects = [],
   themePref,
   initialTab = "general",
+  harnessesRefreshTick = 0,
   onChangeTheme,
   onAgentsChanged,
+  onRequestHarnessLogin,
   onClose,
 }: SettingsModalProps) {
   const [tab, setTab] = useState<SettingsTab>(initialTab);
@@ -127,6 +133,12 @@ export function SettingsModal({
   useEffect(() => {
     void loadHarnesses(false);
   }, []);
+
+  useEffect(() => {
+    if (harnessesRefreshTick > 0) {
+      void loadHarnesses(true);
+    }
+  }, [harnessesRefreshTick]);
 
   useEffect(() => {
     if (tab !== "decision" || cfg) return;
@@ -666,6 +678,65 @@ export function SettingsModal({
                       </div>
 
                       <div className="inset-div" />
+
+                      {currentHarness?.installed &&
+                        (currentHarness.authStatus === "logged_in" ||
+                          currentHarness.authStatus === "logged_out" ||
+                          currentHarness.canLogin) && (
+                          <>
+                            <div className="inset-row">
+                              <span className="inset-label">登录状态</span>
+                              <div className="harness-auth-row">
+                                {currentHarness.authStatus === "logged_in" ? (
+                                  <span
+                                    className="harness-auth-pill is-ok"
+                                    title={currentHarness.authAccount || "已登录"}
+                                  >
+                                    <span className="harness-auth-dot" />
+                                    <span>
+                                      已登录
+                                      {currentHarness.authAccount
+                                        ? ` · ${currentHarness.authAccount}`
+                                        : ""}
+                                    </span>
+                                  </span>
+                                ) : currentHarness.authStatus === "logged_out" ? (
+                                  <span className="harness-auth-pill is-warn">
+                                    <span className="harness-auth-dot" />
+                                    <span>{currentHarness.authDetail || "未登录"}</span>
+                                  </span>
+                                ) : null}
+                                {currentHarness.canLogin && onRequestHarnessLogin && (
+                                  <button
+                                    type="button"
+                                    className={`harness-login-trigger${
+                                      currentHarness.authStatus === "logged_out"
+                                        ? " is-primary"
+                                        : ""
+                                    }`}
+                                    onClick={() =>
+                                      onRequestHarnessLogin({
+                                        adapter: currentHarness.id,
+                                        reason:
+                                          currentHarness.authStatus === "logged_out"
+                                            ? `${currentHarness.label} 当前未登录，完成授权后即可使用`
+                                            : `重新授权本机 ${currentHarness.label} CLI`,
+                                      })
+                                    }
+                                  >
+                                    <LogIn size={12} />
+                                    <span>
+                                      {currentHarness.authStatus === "logged_out"
+                                        ? "去登录"
+                                        : "重新登录"}
+                                    </span>
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                            <div className="inset-div" />
+                          </>
+                        )}
 
                       <div
                         className="inset-row"
