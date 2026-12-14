@@ -47,9 +47,11 @@ func setupTestEngine(t *testing.T, handler func(ctx context.Context, req runtime
 	return New(st, reg, decider), st
 }
 
-func TestLayer1HandoffAndAskHumanResolution(t *testing.T) {
+func TestLayer1HandoffAndPingHuman(t *testing.T) {
 	var mu sync.Mutex
 	var calls []string
+	var engRef *Engine
+	var topicID string
 
 	eng, st := setupTestEngine(t, func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
 		mu.Lock()
@@ -62,14 +64,27 @@ func TestLayer1HandoffAndAskHumanResolution(t *testing.T) {
 		case req.AgentID == "claude" && callCount == 1:
 			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "实现完毕，请审校。\n```clowder-action\n{\"action\":\"handoff\",\"targets\":[\"codex\"],\"goal\":\"审校安全边界\"}\n```"})
 		case req.AgentID == "codex" && callCount == 2:
-			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "发现一处取舍需要拍板。\n```clowder-action\n{\"action\":\"ask_human\",\"question\":\"刷新窗口设几天？\",\"options\":[\"7 天\",\"30 天\"]}\n```"})
+			// Simulate `$CLOWDER_BIN ping "刷新窗口选 7 天还是 30 天？"` mid-turn.
+			if _, err := engRef.PingHuman(context.Background(), PingHumanInput{
+				TopicID:     topicID,
+				FromAgentID: "codex",
+				Reason:      "刷新窗口选 7 天还是 30 天？",
+			}); err != nil {
+				t.Errorf("ping human failed: %v", err)
+			}
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "发现一处取舍需要拍板：刷新窗口设 7 天还是 30 天？"})
 		default:
 			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "已按拍板落地。"})
 		}
 	}, nil)
+	engRef = eng
 
 	ctx := context.Background()
 	tp, _ := st.CreateTopic(ctx, store.Topic{Title: "鉴权改造"}, nil)
+	topicID = tp.ID
+	if tp.Status != store.TopicIdle {
+		t.Fatalf("new topic should start idle, got %q", tp.Status)
+	}
 
 	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@claude 改鉴权"}); err != nil {
 		t.Fatalf("post: %v", err)
@@ -84,19 +99,116 @@ func TestLayer1HandoffAndAskHumanResolution(t *testing.T) {
 	if strings.Contains(msgs[1].Content, "clowder-action") {
 		t.Fatalf("action fence leaked into visible text: %q", msgs[1].Content)
 	}
-	if msgs[2].Decision == nil || msgs[2].Decision.Question != "刷新窗口设几天？" {
-		t.Fatalf("expected ask_human decision card on codex reply, got %+v", msgs[2].Decision)
+	if msgs[2].PingReason != "刷新窗口选 7 天还是 30 天？" {
+		t.Fatalf("expected pingReason on codex reply, got %q", msgs[2].PingReason)
 	}
 
-	// Human resolves decision card -> wakes codex to finish.
-	if _, err := eng.ResolveDecision(ctx, tp.ID, msgs[2].ID, "7 天", "政东"); err != nil {
-		t.Fatalf("resolve decision: %v", err)
+	tpAfter, _ := st.GetTopic(ctx, tp.ID)
+	if tpAfter.Status != store.TopicNeedsReply {
+		t.Fatalf("expected topic to be needs_reply after ping, got %q", tpAfter.Status)
+	}
+	if !strings.Contains(tpAfter.NeedsReplyNote, "Codex @了你") {
+		t.Fatalf("expected needsReplyNote to cite Codex, got %q", tpAfter.NeedsReplyNote)
+	}
+	if tpAfter.UnreadCount != 2 {
+		t.Fatalf("expected 2 unread public agent messages (claude + codex), got %d", tpAfter.UnreadCount)
+	}
+
+	// Reading the topic clears unreadCount, but does NOT clear active needs_reply.
+	tpRead, err := eng.MarkTopicRead(ctx, tp.ID, 0)
+	if err != nil {
+		t.Fatalf("mark read: %v", err)
+	}
+	if tpRead.UnreadCount != 0 {
+		t.Fatalf("expected unreadCount=0 after mark read, got %d", tpRead.UnreadCount)
+	}
+	if tpRead.Status != store.TopicNeedsReply {
+		t.Fatalf("marking read must not dismiss needs_reply, got %q", tpRead.Status)
+	}
+
+	// Human replying clears needs_reply; subsequent normal reply without ping settles to idle!
+	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@codex 选 7 天"}); err != nil {
+		t.Fatalf("human follow-up: %v", err)
 	}
 	eng.Wait()
 
-	finalMsgs, _ := st.ListMessages(ctx, tp.ID, 0)
-	if len(finalMsgs) != 5 || !strings.Contains(finalMsgs[4].Content, "已按拍板落地") {
-		t.Fatalf("expected resumed codex reply after decision, got %+v", finalMsgs)
+	tpDone, _ := st.GetTopic(ctx, tp.ID)
+	if tpDone.Status != store.TopicIdle {
+		t.Fatalf("normal reply without ping should settle to idle, got %q (%q)", tpDone.Status, tpDone.StatusNote)
+	}
+	if tpDone.NeedsReplyNote != "" {
+		t.Fatalf("needsReplyNote should be cleared after human reply, got %q", tpDone.NeedsReplyNote)
+	}
+	if tpDone.UnreadCount != 1 {
+		t.Fatalf("expected 1 unread message from codex final reply, got %d", tpDone.UnreadCount)
+	}
+}
+
+func TestUnreadAndParallelPingPreservation(t *testing.T) {
+	var engRef *Engine
+	var topicID string
+
+	eng, st := setupTestEngine(t, func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
+		if req.AgentID == "claude" {
+			// Claude pings human early and finishes quickly.
+			_, _ = engRef.PingHuman(context.Background(), PingHumanInput{
+				TopicID:     topicID,
+				FromAgentID: "claude",
+				Reason:      "确认数据库迁移策略",
+			})
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "请确认迁移策略。"})
+			return
+		}
+		// Codex takes longer and finishes normally without pinging.
+		time.Sleep(40 * time.Millisecond)
+		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "前端检查无异常。"})
+	}, nil)
+	engRef = eng
+
+	ctx := context.Background()
+	tp, _ := st.CreateTopic(ctx, store.Topic{Title: "并行 Ping 不丢"}, nil)
+	topicID = tp.ID
+
+	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@claude @codex 分别看下"}); err != nil {
+		t.Fatalf("post: %v", err)
+	}
+	eng.Wait()
+
+	// Even though Codex finished last without calling ping, Claude's ping must survive!
+	after, _ := st.GetTopic(ctx, tp.ID)
+	if after.Status != store.TopicNeedsReply {
+		t.Fatalf("expected Claude's ping to be preserved as needs_reply, got %q", after.Status)
+	}
+
+	// Dismissing needs_reply returns the topic cleanly to idle.
+	dismissed, err := eng.DismissNeedsReply(ctx, tp.ID)
+	if err != nil {
+		t.Fatalf("dismiss: %v", err)
+	}
+	if dismissed.Status != store.TopicIdle || dismissed.NeedsReplyNote != "" {
+		t.Fatalf("expected idle with empty needsReplyNote after dismiss, got status=%q note=%q", dismissed.Status, dismissed.NeedsReplyNote)
+	}
+
+	// Peer DM must not create unread messages or needs_reply.
+	if _, err := eng.MarkTopicRead(ctx, tp.ID, 0); err != nil {
+		t.Fatalf("mark read: %v", err)
+	}
+	if _, err := eng.SendPeerDM(ctx, PeerDMInput{
+		TopicID:     tp.ID,
+		FromAgentID: "claude",
+		ToAgentID:   "codex",
+		Content:     "内部对齐下字段",
+	}); err != nil {
+		t.Fatalf("peer dm: %v", err)
+	}
+	eng.Wait()
+
+	afterDM, _ := st.GetTopic(ctx, tp.ID)
+	if afterDM.Status != store.TopicIdle {
+		t.Fatalf("quiet peer DM must stay idle, got %q", afterDM.Status)
+	}
+	if afterDM.UnreadCount != 0 {
+		t.Fatalf("peer DM must not increment human unreadCount, got %d", afterDM.UnreadCount)
 	}
 }
 

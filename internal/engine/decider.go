@@ -23,13 +23,11 @@ type DecisionInput struct {
 }
 
 type DecisionOutput struct {
-	Action     string      `json:"action"` // wake | ask_human | stop
+	Action     string      `json:"action"` // wake | stop
 	Targets    []string    `json:"targets"`
 	Mode       RoutingMode `json:"mode"` // serial | parallel (maps to execute | ideate)
 	Confidence float64     `json:"confidence"`
 	Reason     string      `json:"reason"`
-	Question   string      `json:"question,omitempty"`
-	Options    []string    `json:"options,omitempty"`
 }
 
 // Decider is the pluggable Layer 2 Decision API interface (ADR 003).
@@ -105,9 +103,8 @@ func (d *OpenAICompatDecider) Decide(ctx context.Context, cfg store.DecisionAPIC
 	sysPrompt := `你是多 Agent 协作工作台的决策路由层（Decision API）。根据聊天记录和成员画像，严格输出 JSON 对象，不得包含多余说明。
 可选 action：
 - "wake"：明确需要拉起 targets 中的 1~2 位成员继续推进；mode 为 "serial" 或 "parallel"。
-- "ask_human"：存在业务/产品取舍或信息不足，需要人类拍板，提供 question 和 2~3 个简短 options。
-- "stop"：当前对话已自然收口、或不需要再拉起任何 Agent（交给人类）。
-输出字段：{"action":"wake|ask_human|stop","targets":["agentId"],"mode":"serial|parallel","confidence":0.0-1.0,"reason":"15字以内简明理由","question":"","options":[]}`
+- "stop"：当前对话已自然收口、或不需要再拉起任何 Agent。
+输出字段：{"action":"wake|stop","targets":["agentId"],"mode":"serial|parallel","confidence":0.0-1.0,"reason":"15字以内简明理由"}`
 
 	userPrompt := fmt.Sprintf(
 		"触发类型：%s\n话题：%s\n当前主责（负责综合收口唯一方案）：%s\n关联项目：%s\n可用成员：\n%s\n最近聊天记录：\n%s\n最新触发消息：%s",

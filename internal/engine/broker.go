@@ -9,6 +9,10 @@ type SSEEvent struct {
 	Data any    `json:"data"`
 }
 
+// GlobalTopicKey is the broker subscription key for workspace-wide topic updates
+// (unread counts, status transitions across background topics).
+const GlobalTopicKey = "*"
+
 // Broker fans out thread-scoped realtime events to SSE subscribers.
 type Broker struct {
 	mu   sync.RWMutex

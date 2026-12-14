@@ -1,17 +1,20 @@
-import { ArrowRight, Check, ChevronRight, Copy, Folder, Info, MessageSquare, PanelRight, Plus, Star } from "lucide-react";
+import { ArrowRight, AtSign, Check, ChevronRight, Copy, Folder, FolderPlus, Info, MessageSquare, PanelRight, Star, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   STATUS_META,
   type Agent,
   type Message,
+  type Project,
   type ToolEvent,
   type Topic,
 } from "../lib/api";
 import { AgentAvatar, getHarnessInfo } from "./AgentAvatar";
 import { Composer } from "./Composer";
+import { FolderPickerPopover, shortenHomePath } from "./FolderPickerPopover";
 
 interface ChatPaneProps {
   topic: Topic;
+  projects: Project[];
   messages: Message[];
   agents: Agent[];
   activeAgents: string[];
@@ -20,11 +23,15 @@ interface ChatPaneProps {
   onDraftChange: (v: string) => void;
   onToggleScene: () => void;
   onOpenFilesPanel: (openAttachPicker?: boolean) => void;
+  onAttachRefProject: (projectId: string) => Promise<void>;
+  onAttachRefPath: (dirPath: string) => Promise<void>;
+  onRemoveProject: (projectId: string) => Promise<void>;
   onRenameTopic: (title: string) => void;
   onSetLeadAgent: (agentId: string) => Promise<void>;
   onSend: (content: string) => Promise<void>;
   onResolveDecision: (msgId: string, option: string) => Promise<void>;
   onCancel: () => Promise<void>;
+  onDismissStatus: () => Promise<void>;
 }
 
 function formatTime(iso: string): string {
@@ -94,6 +101,7 @@ function summarizeDMPreview(text: string): string {
 
 export function ChatPane({
   topic,
+  projects,
   messages,
   agents,
   activeAgents,
@@ -102,17 +110,26 @@ export function ChatPane({
   onDraftChange,
   onToggleScene,
   onOpenFilesPanel,
+  onAttachRefProject,
+  onAttachRefPath,
+  onRemoveProject,
   onRenameTopic,
   onSetLeadAgent,
   onSend,
   onResolveDecision,
   onCancel,
+  onDismissStatus,
 }: ChatPaneProps) {
   const [titleDraft, setTitleDraft] = useState(topic.title);
+  const [editingTitle, setEditingTitle] = useState(false);
+  const [repoMenuMode, setRepoMenuMode] = useState<"closed" | "summary" | "picker">("closed");
   const [leadPopOpen, setLeadPopOpen] = useState(false);
   const [expandedStepsIds, setExpandedStepsIds] = useState<Record<string, boolean>>({});
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const copyTimerRef = useRef<number | null>(null);
+  const titleInputRef = useRef<HTMLInputElement>(null);
+  const repoMenuRef = useRef<HTMLDivElement>(null);
+  const leadMenuRef = useRef<HTMLDivElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -120,6 +137,54 @@ export function ChatPane({
       if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
     };
   }, []);
+
+  useEffect(() => {
+    if (editingTitle) {
+      titleInputRef.current?.focus();
+      titleInputRef.current?.select();
+    }
+  }, [editingTitle]);
+
+  useEffect(() => {
+    setEditingTitle(false);
+    setRepoMenuMode("closed");
+    setLeadPopOpen(false);
+  }, [topic.id]);
+
+  useEffect(() => {
+    if (repoMenuMode !== "summary" && !leadPopOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (repoMenuMode === "summary" && repoMenuRef.current && !repoMenuRef.current.contains(target)) {
+        setRepoMenuMode("closed");
+      }
+      if (leadPopOpen && leadMenuRef.current && !leadMenuRef.current.contains(target)) {
+        setLeadPopOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        if (repoMenuMode === "summary") setRepoMenuMode("closed");
+        if (leadPopOpen) setLeadPopOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [repoMenuMode, leadPopOpen]);
+
+  const commitTitle = () => {
+    const trimmed = titleDraft.trim();
+    if (trimmed && trimmed !== topic.title) {
+      onRenameTopic(trimmed);
+    } else {
+      setTitleDraft(topic.title);
+    }
+    setEditingTitle(false);
+  };
 
   const toggleSteps = (msgId: string) => {
     setExpandedStepsIds((prev) => ({ ...prev, [msgId]: !prev[msgId] }));
@@ -144,60 +209,190 @@ export function ChatPane({
 
   const agentMap = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
   const timelineItems = useMemo(() => groupTimelineItems(messages), [messages]);
-  const st = STATUS_META[topic.status] ?? STATUS_META.needs_reply;
+  const st = STATUS_META[topic.status] ?? STATUS_META.idle;
+  const showStatusPill = topic.status !== "idle";
+  const statusDismissible = topic.status === "needs_reply" || topic.status === "error";
+  const primaryProject = topic.projects[0] ?? null;
+  const extraRepoCount = Math.max(0, topic.projects.length - 1);
+  const attachedPaths = useMemo(() => topic.projects.map((p) => p.path), [topic.projects]);
 
   return (
     <section className="chat-col">
       <header className="chat-topbar">
         <div className="chat-topbar-left">
-          <input
-            className="title-input"
-            value={titleDraft}
-            onChange={(e) => setTitleDraft(e.target.value)}
-            onBlur={() => {
-              const trimmed = titleDraft.trim();
-              if (trimmed && trimmed !== topic.title) onRenameTopic(trimmed);
-            }}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") (e.target as HTMLInputElement).blur();
-            }}
-          />
+          <div className="crumb-wrap">
+            <div className="crumb-repo-wrap" ref={repoMenuRef}>
+              <button
+                type="button"
+                className={`crumb-repo-btn${repoMenuMode !== "closed" ? " is-open" : ""}`}
+                title={
+                  primaryProject
+                    ? `主工作目录 (CLI cwd)：${primaryProject.path}（点击查看或附挂参考目录）`
+                    : "当前未关联目录（点击挂载工作目录）"
+                }
+                onClick={() => {
+                  setLeadPopOpen(false);
+                  setRepoMenuMode((m) => (m === "closed" ? "summary" : "closed"));
+                }}
+              >
+                <Folder
+                  size={13}
+                  color={primaryProject ? "var(--blue)" : "var(--ink-3)"}
+                  style={{ flexShrink: 0 }}
+                />
+                {primaryProject ? (
+                  <>
+                    <span className="crumb-repo-name">{primaryProject.name}</span>
+                    {extraRepoCount > 0 && (
+                      <span className="crumb-extra">+{extraRepoCount}</span>
+                    )}
+                  </>
+                ) : (
+                  <span className="crumb-extra">纯讨论</span>
+                )}
+              </button>
 
-          {topic.projects.map((p, idx) => (
-            <button
-              type="button"
-              className={`proj-chip${idx > 0 ? " is-ref" : ""}`}
-              key={p.id}
-              title={
-                idx === 0
-                  ? `主工作目录 (CLI cwd)：${p.path}（点击打开右侧文件面板）`
-                  : `附挂参考目录：${p.path}（点击打开右侧文件面板）`
-              }
-              onClick={() => onOpenFilesPanel(false)}
-            >
-              {idx === 0 && <Folder size={11} color="var(--blue)" />}
-              <span>{idx === 0 ? p.name : `+${p.name}`}</span>
-            </button>
-          ))}
+              {repoMenuMode === "summary" && (
+                <div className="crumb-popover">
+                  <div className="crumb-pop-head">
+                    <span>工作目录 ({topic.projects.length})</span>
+                    <button
+                      type="button"
+                      className="crumb-pop-link"
+                      onClick={() => {
+                        setRepoMenuMode("closed");
+                        onOpenFilesPanel(false);
+                      }}
+                    >
+                      打开文件树
+                    </button>
+                  </div>
 
-          <button
-            type="button"
-            className="proj-add-btn"
-            title="在右侧文件面板附挂参考目录"
-            onClick={() => onOpenFilesPanel(true)}
-          >
-            <Plus size={12} />
-            <span>{topic.projects.length === 0 ? "目录" : "参考仓"}</span>
-          </button>
+                  {topic.projects.length === 0 ? (
+                    <div className="crumb-pop-empty">
+                      当前为纯讨论话题，尚未关联本地目录
+                    </div>
+                  ) : (
+                    topic.projects.map((repo, idx) => {
+                      const isPrimary = idx === 0;
+                      return (
+                        <div
+                          key={repo.id}
+                          className="crumb-pop-row"
+                          onClick={() => {
+                            setRepoMenuMode("closed");
+                            onOpenFilesPanel(false);
+                          }}
+                        >
+                          <Folder
+                            size={14}
+                            style={{
+                              color: isPrimary ? "var(--blue)" : "var(--ink-2)",
+                              flexShrink: 0,
+                            }}
+                          />
+                          <div className="crumb-pop-main">
+                            <span className="crumb-pop-name">{repo.name}</span>
+                            <span className="crumb-pop-path" title={repo.path}>
+                              {shortenHomePath(repo.path)}
+                            </span>
+                          </div>
+                          <span className={`repo-role-badge${isPrimary ? " is-primary" : " is-ref"}`}>
+                            {isPrimary ? "主 · cwd" : "参考"}
+                          </span>
+                          {!isPrimary && (
+                            <button
+                              type="button"
+                              className="crumb-pop-rm"
+                              title="卸载此参考目录"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void onRemoveProject(repo.id);
+                              }}
+                            >
+                              <X size={12} />
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })
+                  )}
+
+                  <div className="crumb-pop-divider" />
+                  <button
+                    type="button"
+                    className="crumb-pop-action"
+                    onClick={() => setRepoMenuMode("picker")}
+                  >
+                    <FolderPlus size={14} />
+                    <span>{topic.projects.length === 0 ? "挂载工作目录…" : "附挂参考目录…"}</span>
+                  </button>
+                </div>
+              )}
+
+              {repoMenuMode === "picker" && (
+                <FolderPickerPopover
+                  projects={projects}
+                  selectedPaths={attachedPaths}
+                  disabledPaths={attachedPaths}
+                  onSelectProject={async (p) => {
+                    await onAttachRefProject(p.id);
+                  }}
+                  onSelectPath={async (dirPath) => {
+                    await onAttachRefPath(dirPath);
+                  }}
+                  onClose={() => setRepoMenuMode("closed")}
+                />
+              )}
+            </div>
+
+            <span className="crumb-sep" aria-hidden="true">/</span>
+
+            {editingTitle ? (
+              <input
+                ref={titleInputRef}
+                className="title-input is-editing"
+                value={titleDraft}
+                aria-label="话题标题"
+                onChange={(e) => setTitleDraft(e.target.value)}
+                onBlur={commitTitle}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                    e.preventDefault();
+                    commitTitle();
+                  } else if (e.key === "Escape") {
+                    e.preventDefault();
+                    setTitleDraft(topic.title);
+                    setEditingTitle(false);
+                  }
+                }}
+              />
+            ) : (
+              <button
+                type="button"
+                className="title-btn"
+                title="点击重命名话题"
+                onClick={() => {
+                  setTitleDraft(topic.title);
+                  setEditingTitle(true);
+                }}
+              >
+                {topic.title}
+              </button>
+            )}
+          </div>
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <div className="proj-add-wrap">
+        <div className="chat-topbar-right">
+          <div className="proj-add-wrap" ref={leadMenuRef}>
             <button
               type="button"
               className="topbar-toggle"
               title="设置本话题主责（协作规则会自动注入各成员上下文）"
-              onClick={() => setLeadPopOpen((v) => !v)}
+              onClick={() => {
+                setRepoMenuMode("closed");
+                setLeadPopOpen((v) => !v);
+              }}
             >
               {topic.leadAgentId && agentMap.get(topic.leadAgentId) ? (
                 <AgentAvatar agent={agentMap.get(topic.leadAgentId)} size={18} />
@@ -248,17 +443,32 @@ export function ChatPane({
               </div>
             )}
           </div>
-          <span className="status-tag" style={{ background: st.tint, color: st.ink }}>
-            <span className="dot" style={{ background: st.color }} />
-            {st.label}
-          </span>
+          {showStatusPill &&
+            (statusDismissible ? (
+              <button
+                type="button"
+                className="status-tag is-dismissible"
+                style={{ background: st.tint, color: st.ink }}
+                title={`${topic.needsReplyNote || topic.statusNote || st.label}（点击标记已知晓，移出待我回复）`}
+                onClick={() => void onDismissStatus()}
+              >
+                <span className="dot" style={{ background: st.color }} />
+                <span>{st.label}</span>
+                <X size={11} className="status-tag-dismiss" />
+              </button>
+            ) : (
+              <span className="status-tag" style={{ background: st.tint, color: st.ink }}>
+                <span className="dot" style={{ background: st.color }} />
+                {st.label}
+              </span>
+            ))}
           <button
             type="button"
             className={`topbar-toggle${sceneOpen ? " is-active" : ""}`}
             onClick={onToggleScene}
           >
             <PanelRight size={14} />
-            <span>文件 ({topic.projects.length})</span>
+            <span>文件</span>
           </button>
         </div>
       </header>
@@ -581,6 +791,13 @@ export function ChatPane({
                           ))}
                         </div>
                       )}
+                    </div>
+                  )}
+
+                  {m.pingReason && (
+                    <div className="ping-note">
+                      <AtSign size={12} />
+                      <span>@了你：{m.pingReason}</span>
                     </div>
                   )}
 

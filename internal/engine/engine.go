@@ -47,6 +47,17 @@ type PeerDMResult struct {
 	ToAgentID string        `json:"toAgentId"`
 }
 
+type PingHumanInput struct {
+	TopicID     string `json:"topicId"`
+	FromAgentID string `json:"fromAgentId,omitempty"`
+	Reason      string `json:"reason"`
+}
+
+type PingHumanResult struct {
+	Topic  store.Topic `json:"topic"`
+	Reason string      `json:"reason"`
+}
+
 type slotKey struct {
 	topicID string
 	agentID string
@@ -71,6 +82,7 @@ type agentSlot struct {
 	handle        runtime.RunHandle
 	activeChannel store.MessageChannel
 	dmSentTargets map[string]bool
+	pingReason    string
 	busy          bool
 }
 
@@ -249,13 +261,25 @@ func (e *Engine) PostUserMessage(ctx context.Context, in PostInput) (PostResult,
 		return PostResult{}, err
 	}
 
-	// Reset auto-hop & peer DM budgets on every human message; auto-title on first message.
+	// Reset auto-hop, peer DM budgets, and active human-attention flags on every human message;
+	// advance read watermark to this message and auto-title on first message.
 	tp.AutoHopsUsed = 0
 	tp.DMCountUsed = 0
+	tp.NeedsReplyNote = ""
+	if userMsg.Seq > tp.LastReadSeq {
+		tp.LastReadSeq = userMsg.Seq
+	}
+	if tp.Status == store.TopicNeedsReply || tp.Status == store.TopicError {
+		tp.Status = store.TopicIdle
+		tp.StatusNote = ""
+	}
 	if len(history) == 0 && (tp.Title == "" || tp.Title == "新话题") {
 		tp.Title = deriveTitle(content)
 	}
-	tp, _ = e.store.UpdateTopic(ctx, tp)
+	if updated, uErr := e.store.UpdateTopic(ctx, tp); uErr == nil {
+		tp = updated
+		e.publishTopicUpdated(tp)
+	}
 
 	e.broker.Publish(in.TopicID, SSEEvent{Type: "message_created", Data: userMsg})
 
@@ -283,22 +307,17 @@ func (e *Engine) PostUserMessage(ctx context.Context, in PostInput) (PostResult,
 			TriggerKind: "user_message",
 		})
 		if decErr != nil {
-			// Fail-Closed: surface transparent note and wait for human instead of guessing.
-			e.updateTopicStatus(in.TopicID, store.TopicNeedsReply, "Decision API 暂不可用，请手动 @ 成员")
+			// Fail-Closed: surface transparent error note instead of guessing.
+			e.updateTopicStatus(in.TopicID, store.TopicError, "Decision API 暂不可用，请手动 @ 成员")
 			routing = RoutingDecision{Layer: "layer2_decision_api", Reason: decErr.Error()}
-			return PostResult{Message: userMsg, Routing: routing}, nil
-		}
-		if decOut.Action == "ask_human" && decOut.Question != "" {
-			e.emitDecisionCard(in.TopicID, "", decOut.Question, decOut.Options, fmt.Sprintf("Decision API（%.2f）：%s", decOut.Confidence, decOut.Reason))
-			routing = RoutingDecision{Layer: "layer2_decision_api", Confidence: decOut.Confidence, Reason: decOut.Reason}
 			return PostResult{Message: userMsg, Routing: routing}, nil
 		}
 		if decOut.Action != "wake" || len(decOut.Targets) == 0 || decOut.Confidence < cfg.ConfidenceThreshold {
 			note := fmt.Sprintf("置信度 %.2f 低于阈值 %.2f，未自动拉起成员", decOut.Confidence, cfg.ConfidenceThreshold)
 			if decOut.Action == "stop" {
-				note = "无需自动拉起成员"
+				note = ""
 			}
-			e.updateTopicStatus(in.TopicID, store.TopicNeedsReply, note)
+			e.updateTopicStatus(in.TopicID, store.TopicIdle, note)
 			routing = RoutingDecision{Layer: "layer2_decision_api", Confidence: decOut.Confidence, Reason: decOut.Reason}
 			return PostResult{Message: userMsg, Routing: routing}, nil
 		}
@@ -313,7 +332,7 @@ func (e *Engine) PostUserMessage(ctx context.Context, in PostInput) (PostResult,
 	}
 
 	if len(routing.TargetAgentIDs) == 0 {
-		e.updateTopicStatus(in.TopicID, store.TopicNeedsReply, "暂无可用成员")
+		e.updateTopicStatus(in.TopicID, store.TopicIdle, "暂无可用成员")
 		return PostResult{Message: userMsg, Routing: routing}, nil
 	}
 
@@ -399,7 +418,7 @@ func (e *Engine) SendPeerDM(ctx context.Context, in PeerDMInput) (PeerDMResult, 
 	}
 
 	if tp.DMCountUsed >= MaxDMsPerTurn {
-		return PeerDMResult{}, fmt.Errorf("%w（单轮最多 %d 条，请回到主对话汇报或使用 ask_human 请人类拍板）", ErrDMQuotaReached, MaxDMsPerTurn)
+		return PeerDMResult{}, fmt.Errorf("%w（单轮最多 %d 条，请回到主对话汇报或使用 \"$CLOWDER_BIN\" ping 主动 @ 人类）", ErrDMQuotaReached, MaxDMsPerTurn)
 	}
 	tp.DMCountUsed++
 	if _, err := e.store.UpdateTopic(ctx, tp); err != nil {
@@ -475,6 +494,98 @@ func (e *Engine) SendPeerDM(ctx context.Context, in PeerDMInput) (PeerDMResult, 
 	return PeerDMResult{Message: dmMsg, Delivered: "woken", ToAgentID: toAgent.ID}, nil
 }
 
+// PingHuman lets an agent explicitly @ the human via `$CLOWDER_BIN ping "<reason>"`,
+// actively moving the topic into `needs_reply` ("待我回复").
+// Normal agent replies without PingHuman stay in `idle` with an unread badge.
+func (e *Engine) PingHuman(ctx context.Context, in PingHumanInput) (PingHumanResult, error) {
+	tp, err := e.store.GetTopic(ctx, in.TopicID)
+	if err != nil {
+		return PingHumanResult{}, err
+	}
+	reason := strings.TrimSpace(in.Reason)
+	if reason == "" {
+		reason = "需要你回复"
+	}
+
+	var fromID string
+	var fromLabel string
+	if strings.TrimSpace(in.FromAgentID) != "" {
+		agents, err := e.store.ListAgents(ctx)
+		if err != nil {
+			return PingHumanResult{}, err
+		}
+		fromID = resolveSingleAgent(in.FromAgentID, agents)
+		if fromID == "" {
+			return PingHumanResult{}, fmt.Errorf("unknown sender agent %q", in.FromAgentID)
+		}
+		for _, a := range agents {
+			if a.ID == fromID {
+				fromLabel = a.DisplayName
+				break
+			}
+		}
+	}
+
+	note := fmt.Sprintf("@了你：%s", truncateHeadTail(reason, 48))
+	if fromLabel != "" {
+		note = fmt.Sprintf("%s @了你：%s", fromLabel, truncateHeadTail(reason, 48))
+	}
+
+	// Attach reason to the sender's currently running turn so the finished message also carries `pingReason`.
+	if fromID != "" {
+		e.mu.Lock()
+		if s := e.slots[slotKey{topicID: in.TopicID, agentID: fromID}]; s != nil && s.busy {
+			s.pingReason = reason
+		}
+		e.mu.Unlock()
+	}
+
+	tp.NeedsReplyNote = note
+	if len(e.ActiveAgents(in.TopicID)) == 0 {
+		tp.Status = store.TopicNeedsReply
+		tp.StatusNote = note
+	}
+	updated, err := e.store.UpdateTopic(ctx, tp)
+	if err != nil {
+		return PingHumanResult{}, err
+	}
+	e.publishTopicUpdated(updated)
+	return PingHumanResult{Topic: updated, Reason: reason}, nil
+}
+
+// DismissNeedsReply clears an active `needs_reply` or `error` state back to `idle` (or `working` if busy).
+func (e *Engine) DismissNeedsReply(ctx context.Context, topicID string) (store.Topic, error) {
+	tp, err := e.store.GetTopic(ctx, topicID)
+	if err != nil {
+		return store.Topic{}, err
+	}
+	tp.NeedsReplyNote = ""
+	if tp.Status == store.TopicNeedsReply || tp.Status == store.TopicError {
+		if len(e.ActiveAgents(topicID)) > 0 {
+			tp.Status = store.TopicWorking
+		} else {
+			tp.Status = store.TopicIdle
+			tp.StatusNote = ""
+		}
+	}
+	updated, err := e.store.UpdateTopic(ctx, tp)
+	if err != nil {
+		return store.Topic{}, err
+	}
+	e.publishTopicUpdated(updated)
+	return updated, nil
+}
+
+// MarkTopicRead advances the human's read watermark without affecting `needs_reply` or sidebar sort order.
+func (e *Engine) MarkTopicRead(ctx context.Context, topicID string, upToSeq int64) (store.Topic, error) {
+	updated, err := e.store.MarkTopicRead(ctx, topicID, upToSeq)
+	if err != nil {
+		return store.Topic{}, err
+	}
+	e.publishTopicUpdated(updated)
+	return updated, nil
+}
+
 // ResolveDecision handles a human clicking an option on an inline DecisionCard (Layer 1).
 func (e *Engine) ResolveDecision(ctx context.Context, topicID, messageID, option, resolvedBy string) (store.Message, error) {
 	option = strings.TrimSpace(option)
@@ -500,16 +611,22 @@ func (e *Engine) ResolveDecision(ctx context.Context, topicID, messageID, option
 	}
 	e.broker.Publish(topicID, SSEEvent{Type: "message_done", Data: msg})
 
-	// Reset hop & DM budgets since human made a decision.
+	// Reset hop, DM budgets, and active needs_reply flag since human made a decision.
 	if tp, err := e.store.GetTopic(ctx, topicID); err == nil {
 		tp.AutoHopsUsed = 0
 		tp.DMCountUsed = 0
-		_, _ = e.store.UpdateTopic(ctx, tp)
+		tp.NeedsReplyNote = ""
+		if msg.Seq > tp.LastReadSeq {
+			tp.LastReadSeq = msg.Seq
+		}
+		if updated, uErr := e.store.UpdateTopic(ctx, tp); uErr == nil {
+			e.publishTopicUpdated(updated)
+		}
 	}
 
 	// Special handling for the 6-hop fuse "stop here" option.
 	if option == "先停在这里" {
-		e.updateTopicStatus(topicID, store.TopicNeedsReply, "已暂停自动接力")
+		e.updateTopicStatus(topicID, store.TopicIdle, "已暂停自动接力")
 		return msg, nil
 	}
 
@@ -528,12 +645,13 @@ func (e *Engine) ResolveDecision(ctx context.Context, topicID, messageID, option
 	if err != nil {
 		return msg, nil
 	}
+	_, _ = e.store.MarkTopicRead(ctx, topicID, confirmMsg.Seq)
 	e.broker.Publish(topicID, SSEEvent{Type: "message_created", Data: confirmMsg})
 
 	if resumeTarget != "" {
 		_ = e.dispatchTargets(topicID, []string{resumeTarget}, ModeExecute, confirmMsg, false, "用户已拍板，请按此决定继续推进", "", 0, "")
 	} else {
-		e.updateTopicStatus(topicID, store.TopicNeedsReply, "已拍板："+option)
+		e.updateTopicStatus(topicID, store.TopicIdle, "")
 	}
 	return msg, nil
 }
@@ -559,7 +677,14 @@ func (e *Engine) Cancel(topicID, agentID string) {
 		}
 	}
 	e.mu.Unlock()
-	e.updateTopicStatus(topicID, store.TopicNeedsReply, "已手动停止")
+	if tp, err := e.store.GetTopic(context.Background(), topicID); err == nil {
+		tp.NeedsReplyNote = ""
+		tp.Status = store.TopicIdle
+		tp.StatusNote = "已手动停止"
+		if updated, uErr := e.store.UpdateTopic(context.Background(), tp); uErr == nil {
+			e.publishTopicUpdated(updated)
+		}
+	}
 }
 
 func (e *Engine) dispatchTargets(
@@ -630,7 +755,7 @@ func (e *Engine) dispatchTargets(
 				<-ch
 			}
 			if thenNotify == "human" {
-				e.updateTopicStatus(topicID, store.TopicNeedsReply, "并行任务已全部完成，等你查看")
+				e.settleTopicWhenIdle(topicID, "", "")
 				return
 			}
 			// Wake汇合 agent if within hop budget.
@@ -712,6 +837,7 @@ func (e *Engine) drainSlot(key slotKey, s *agentSlot) {
 		s.handle = nil
 		s.activeChannel = task.replyChannel
 		s.dmSentTargets = map[string]bool{}
+		s.pingReason = ""
 		e.mu.Unlock()
 
 		e.executeTask(runCtx, s, task)
@@ -719,6 +845,7 @@ func (e *Engine) drainSlot(key slotKey, s *agentSlot) {
 		e.mu.Lock()
 		s.handle = nil
 		s.dmSentTargets = nil
+		s.pingReason = ""
 		e.mu.Unlock()
 		if task.done != nil {
 			close(task.done)
@@ -911,24 +1038,17 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 	rawReply := contentBuf.String()
 	cleanReply, act := ExtractActionBlock(rawReply, agent.ID, allAgents)
 
+	e.mu.Lock()
+	turnPingReason := slot.pingReason
+	e.mu.Unlock()
+
 	msg.Content = cleanReply
 	msg.Thinking = thinkingBuf.String()
 	msg.ToolEvents = toolEvents
 	msg.Action = act
+	msg.PingReason = turnPingReason
 	msg.Usage = usage
 	msg.ErrorText = errText
-
-	if act != nil && act.Action == "ask_human" && strings.TrimSpace(act.Question) != "" {
-		opts := act.Options
-		if len(opts) == 0 {
-			opts = []string{"同意继续", "暂缓调整"}
-		}
-		msg.Decision = &store.DecisionCard{
-			Question:      strings.TrimSpace(act.Question),
-			Options:       opts,
-			ResumeAgentID: agent.ID,
-		}
-	}
 
 	switch {
 	case ctx.Err() != nil:
@@ -981,11 +1101,11 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 				_, _ = e.trySteerActive(task.topicID, task.replyToAgentID, replySteer, msg.Seq)
 			}
 		}
-		e.setIdleIfNoOtherActive(task.topicID, agent.ID, store.TopicNeedsReply, fmt.Sprintf("%s 已回复私聊", agent.DisplayName))
+		e.settleTopicWhenIdle(task.topicID, agent.ID, "")
 		return
 	}
 
-	// Post-completion trigger chain: Layer 1 explicit action -> Layer 2 Decision API (optional) -> quiet close.
+	// Post-completion trigger chain: Layer 1 explicit action -> Layer 2 Decision API (optional) -> quiet idle.
 	e.handlePostCompletion(task.topicID, agent, msg, allAgents)
 }
 
@@ -994,18 +1114,11 @@ func (e *Engine) handlePostCompletion(topicID string, speaker store.Agent, reply
 	if reply.Action != nil {
 		switch reply.Action.Action {
 		case "done":
-			e.setIdleIfNoOtherActive(topicID, speaker.ID, store.TopicNeedsReply, fmt.Sprintf("%s 已回复，等你查看", speaker.DisplayName))
-			return
-		case "ask_human":
-			note := "等你拍板"
-			if reply.Decision != nil && reply.Decision.Question != "" {
-				note = "等你拍板：" + truncateHeadTail(reply.Decision.Question, 24)
-			}
-			e.updateTopicStatus(topicID, store.TopicNeedsReply, note)
+			e.settleTopicWhenIdle(topicID, speaker.ID, "")
 			return
 		case "handoff":
 			if len(reply.Action.Targets) == 0 {
-				e.setIdleIfNoOtherActive(topicID, speaker.ID, store.TopicNeedsReply, fmt.Sprintf("%s 已回复", speaker.DisplayName))
+				e.settleTopicWhenIdle(topicID, speaker.ID, "")
 				return
 			}
 			if !e.consumeAutoHop(topicID, reply.Action.Targets[0]) {
@@ -1015,7 +1128,7 @@ func (e *Engine) handlePostCompletion(topicID string, speaker store.Agent, reply
 			return
 		case "parallel":
 			if len(reply.Action.Targets) == 0 {
-				e.setIdleIfNoOtherActive(topicID, speaker.ID, store.TopicNeedsReply, fmt.Sprintf("%s 已回复", speaker.DisplayName))
+				e.settleTopicWhenIdle(topicID, speaker.ID, "")
 				return
 			}
 			if !e.consumeAutoHop(topicID, reply.Action.Targets[0]) {
@@ -1054,8 +1167,8 @@ func (e *Engine) handlePostCompletion(topicID string, speaker store.Agent, reply
 		}
 	}
 
-	// Default Layer 1 rule: no action emitted -> quiet close (`done`), zero ping-pong!
-	e.setIdleIfNoOtherActive(topicID, speaker.ID, store.TopicNeedsReply, fmt.Sprintf("%s 已回复，等你查看", speaker.DisplayName))
+	// Default Layer 1 rule: no action emitted -> quiet idle (human sees unread dot, not "等你回复").
+	e.settleTopicWhenIdle(topicID, speaker.ID, "")
 }
 
 func (e *Engine) consumeAutoHop(topicID, nextAgentID string) bool {
@@ -1100,22 +1213,65 @@ func (e *Engine) emitDecisionCard(topicID, resumeAgentID, question string, optio
 	if err == nil {
 		e.broker.Publish(topicID, SSEEvent{Type: "message_created", Data: msg})
 	}
-	e.updateTopicStatus(topicID, store.TopicNeedsReply, "等你拍板："+truncateHeadTail(question, 22))
+	reason := "等你确认：" + truncateHeadTail(question, 24)
+	ctx := context.Background()
+	if tp, gErr := e.store.GetTopic(ctx, topicID); gErr == nil {
+		tp.NeedsReplyNote = reason
+		tp.Status = store.TopicNeedsReply
+		tp.StatusNote = reason
+		if updated, uErr := e.store.UpdateTopic(ctx, tp); uErr == nil {
+			e.publishTopicUpdated(updated)
+		}
+	}
 }
 
-func (e *Engine) setIdleIfNoOtherActive(topicID, finishingAgentID string, status store.TopicStatus, note string) {
+// settleTopicWhenIdle transitions the topic once no other agents are running or queued.
+// If any agent explicitly called PingHuman during the round (`NeedsReplyNote != ""`),
+// it lands on `needs_reply` so parallel siblings never overwrite a peer's `@human` ping.
+// Otherwise it lands quietly on `idle` while preserving any `error` state.
+func (e *Engine) settleTopicWhenIdle(topicID, finishingAgentID, fallbackNote string) {
 	e.mu.Lock()
 	otherBusy := false
 	for k, s := range e.slots {
-		if k.topicID == topicID && k.agentID != finishingAgentID && s.busy {
+		if k.topicID != topicID {
+			continue
+		}
+		if k.agentID == finishingAgentID {
+			if len(s.queue) > 0 {
+				otherBusy = true
+				break
+			}
+			continue
+		}
+		if s.busy || len(s.queue) > 0 {
 			otherBusy = true
 			break
 		}
 	}
 	e.mu.Unlock()
-	if !otherBusy {
-		e.updateTopicStatus(topicID, status, note)
+
+	ctx := context.Background()
+	tp, err := e.store.GetTopic(ctx, topicID)
+	if err != nil {
+		return
 	}
+	if otherBusy {
+		// Broadcast refreshed unreadCount even while sibling agents are still running.
+		e.publishTopicUpdated(tp)
+		return
+	}
+	if tp.NeedsReplyNote != "" {
+		tp.Status = store.TopicNeedsReply
+		tp.StatusNote = tp.NeedsReplyNote
+	} else if tp.Status != store.TopicError {
+		tp.Status = store.TopicIdle
+		tp.StatusNote = fallbackNote
+	}
+	updated, err := e.store.UpdateTopic(ctx, tp)
+	if err != nil {
+		return
+	}
+	e.publishTopicUpdated(updated)
 }
 
 func (e *Engine) updateTopicStatus(topicID string, status store.TopicStatus, note string) {
@@ -1130,7 +1286,13 @@ func (e *Engine) updateTopicStatus(topicID string, status store.TopicStatus, not
 	if err != nil {
 		return
 	}
-	e.broker.Publish(topicID, SSEEvent{Type: "topic_updated", Data: updated})
+	e.publishTopicUpdated(updated)
+}
+
+func (e *Engine) publishTopicUpdated(tp store.Topic) {
+	ev := SSEEvent{Type: "topic_updated", Data: tp}
+	e.broker.Publish(tp.ID, ev)
+	e.broker.Publish(GlobalTopicKey, ev)
 }
 
 func (e *Engine) publishSystemNotice(topicID, text string) {

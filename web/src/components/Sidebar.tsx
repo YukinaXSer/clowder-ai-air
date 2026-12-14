@@ -143,7 +143,7 @@ export function Sidebar({
                   <div
                     className={`topic-row-sub${t.status === "error" ? " is-error" : " is-urgent"}`}
                   >
-                    {t.statusNote || st.label}
+                    {t.needsReplyNote || t.statusNote || st.label}
                   </div>
                 </div>
               );
@@ -158,19 +158,33 @@ export function Sidebar({
               <span>{otherList.length}</span>
             </div>
             {otherList.map((t) => {
-              const st = STATUS_META[t.status] ?? STATUS_META.done;
+              const st = STATUS_META[t.status] ?? STATUS_META.idle;
               const tag = projectTag(t);
+              const isSelected = !newTopicActive && t.id === activeTopicId;
+              const unread = !isSelected && (t.unreadCount ?? 0) > 0;
+              const dotColor =
+                t.status === "working"
+                  ? st.color
+                  : unread
+                    ? "var(--blue)"
+                    : "var(--dot-idle)";
               return (
                 <div
                   key={t.id}
-                  className={`topic-row is-compact${!newTopicActive && t.id === activeTopicId ? " is-selected" : ""}`}
+                  className={`topic-row is-compact${isSelected ? " is-selected" : ""}${unread ? " is-unread" : ""}`}
                   onClick={() => onSelectTopic(t.id)}
                 >
                   <div className="topic-row-top">
-                    <span className="dot" style={{ background: st.color }} />
+                    <span className="dot" style={{ background: dotColor }} />
                     <span className="topic-row-title">{t.title}</span>
                     {t.pinned && <Pin size={11} className="topic-row-pin" aria-label="已置顶" />}
-                    {tag && <span className="topic-row-tag">{tag}</span>}
+                    {unread ? (
+                      <span className="topic-row-unread" title={`${t.unreadCount} 条未读消息`}>
+                        {t.unreadCount > 99 ? "99+" : t.unreadCount}
+                      </span>
+                    ) : (
+                      tag && <span className="topic-row-tag">{tag}</span>
+                    )}
                     <div className="topic-row-actions" onClick={(e) => e.stopPropagation()}>
                       <button
                         type="button"

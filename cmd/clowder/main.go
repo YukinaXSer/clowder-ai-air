@@ -32,6 +32,8 @@ func main() {
 		err = runDBCLI(os.Args[2:], defaultDB, os.Stdin, os.Stdout)
 	case len(os.Args) >= 2 && os.Args[1] == "peer":
 		err = runPeerCLI(os.Args[2:])
+	case len(os.Args) >= 2 && os.Args[1] == "ping":
+		err = runPingCLI(os.Args[2:])
 	default:
 		runServer(defaultDB)
 	}
@@ -198,6 +200,70 @@ func runPeerCLI(args []string) error {
 		fmt.Printf("已唤醒空闲中的 @%s 处理私聊（仅记录在私聊折叠区）\n", res.ToAgentID)
 	default:
 		fmt.Printf("已发送私聊给 @%s\n", toAgent)
+	}
+	return nil
+}
+
+func runPingCLI(args []string) error {
+	fs := flag.NewFlagSet("ping", flag.ContinueOnError)
+	apiURL := fs.String("api", os.Getenv("CLOWDER_API_URL"), "Clowder API base URL")
+	topicID := fs.String("topic", os.Getenv("CLOWDER_TOPIC_ID"), "Topic ID")
+	fromAgent := fs.String("from", os.Getenv("CLOWDER_AGENT_ID"), "Sender agent ID")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	rest := fs.Args()
+	var reason string
+	if len(rest) >= 1 && rest[0] != "-" {
+		reason = strings.Join(rest, " ")
+	} else if len(rest) == 1 && rest[0] == "-" {
+		b, err := io.ReadAll(io.LimitReader(os.Stdin, 64*1024))
+		if err != nil {
+			return fmt.Errorf("read reason from stdin: %w", err)
+		}
+		reason = string(b)
+	}
+	reason = strings.TrimSpace(reason)
+	if strings.TrimSpace(*apiURL) == "" || strings.TrimSpace(*topicID) == "" {
+		return fmt.Errorf("missing CLOWDER_API_URL or CLOWDER_TOPIC_ID environment variables")
+	}
+
+	payload, err := json.Marshal(map[string]string{
+		"fromAgentId": strings.TrimSpace(*fromAgent),
+		"reason":      reason,
+	})
+	if err != nil {
+		return err
+	}
+
+	endpoint := strings.TrimRight(strings.TrimSpace(*apiURL), "/") + "/api/v1/topics/" + url.PathEscape(strings.TrimSpace(*topicID)) + "/ping"
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Post(endpoint, "application/json", bytes.NewReader(payload))
+	if err != nil {
+		return fmt.Errorf("ping human: %w", err)
+	}
+	defer resp.Body.Close()
+
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		var errResp struct {
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(body, &errResp) == nil && errResp.Error != "" {
+			return fmt.Errorf("ping human rejected: %s", errResp.Error)
+		}
+		return fmt.Errorf("ping human HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+
+	var res struct {
+		Reason string `json:"reason"`
+	}
+	_ = json.Unmarshal(body, &res)
+	if res.Reason != "" {
+		fmt.Printf("已 @ 人类并将本话题标为「等你回复」：%s\n", res.Reason)
+	} else {
+		fmt.Println("已 @ 人类并将本话题标为「等你回复」")
 	}
 	return nil
 }

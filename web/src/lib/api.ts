@@ -21,13 +21,16 @@ export interface Project {
   createdAt: string;
 }
 
-export type TopicStatus = "working" | "needs_reply" | "error" | "done";
+export type TopicStatus = "idle" | "working" | "needs_reply" | "error";
 
 export interface Topic {
   id: string;
   title: string;
   status: TopicStatus;
   statusNote: string;
+  needsReplyNote?: string;
+  lastReadSeq: number;
+  unreadCount: number;
   leadAgentId: string;
   projects: Project[];
   preferredAgentIds: string[];
@@ -54,11 +57,9 @@ export interface Usage {
 }
 
 export interface ActionIntent {
-  action: "handoff" | "ask_human" | "parallel" | "done";
+  action: "handoff" | "parallel" | "done";
   targets?: string[];
   goal?: string;
-  question?: string;
-  options?: string[];
   thenNotify?: string;
 }
 
@@ -86,6 +87,7 @@ export interface Message {
   action?: ActionIntent;
   decision?: DecisionCard;
   routingNote?: string;
+  pingReason?: string;
   status: "streaming" | "complete" | "error" | "interrupted";
   triggerMessageId?: string;
   hopDepth?: number;
@@ -209,6 +211,15 @@ export const api = {
     }),
   deleteTopic: (id: string) =>
     req<void>(`/api/v1/topics/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  markTopicRead: (id: string, upToSeq?: number) =>
+    req<Topic>(`/api/v1/topics/${encodeURIComponent(id)}/read`, {
+      method: "POST",
+      body: JSON.stringify(upToSeq ? { upToSeq } : {}),
+    }),
+  dismissNeedsReply: (id: string) =>
+    req<Topic>(`/api/v1/topics/${encodeURIComponent(id)}/dismiss`, {
+      method: "POST",
+    }),
 
   // Messages, Decisions & Routing
   listMessages: (topicId: string) =>
@@ -297,6 +308,24 @@ export function subscribeTopicEvents(topicId: string, h: TopicSSEHandlers): () =
   return () => es.close();
 }
 
+export function subscribeGlobalEvents(h: {
+  onTopicUpdated?: (t: Topic) => void;
+  onReconnect?: () => void;
+}): () => void {
+  const es = new EventSource("/api/v1/events");
+  let openedOnce = false;
+
+  es.addEventListener("ready", () => {
+    if (openedOnce) h.onReconnect?.();
+    openedOnce = true;
+  });
+  es.addEventListener("topic_updated", (e) => {
+    h.onTopicUpdated?.(JSON.parse((e as MessageEvent).data));
+  });
+
+  return () => es.close();
+}
+
 export const STATUS_META: Record<
   TopicStatus,
   { label: string; color: string; tint: string; ink: string }
@@ -319,10 +348,10 @@ export const STATUS_META: Record<
     tint: "rgba(35, 131, 226, 0.11)",
     ink: "#155ba1",
   },
-  done: {
-    label: "已完成",
-    color: "#0f7b6c",
-    tint: "rgba(15, 123, 108, 0.1)",
-    ink: "#0b5c51",
+  idle: {
+    label: "空闲",
+    color: "#c6c5be",
+    tint: "transparent",
+    ink: "#787774",
   },
 };

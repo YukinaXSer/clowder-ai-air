@@ -41,7 +41,7 @@ func ExtractActionBlock(reply, speakerAgentID string, agents []store.Agent) (str
 
 	act.Action = strings.ToLower(strings.TrimSpace(act.Action))
 	switch act.Action {
-	case "handoff", "ask_human", "parallel", "done":
+	case "handoff", "parallel", "done":
 	default:
 		return reply, nil
 	}

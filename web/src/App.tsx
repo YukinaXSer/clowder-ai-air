@@ -6,6 +6,7 @@ import { SettingsModal, type ThemePref } from "./components/SettingsModal";
 import { Sidebar } from "./components/Sidebar";
 import {
   api,
+  subscribeGlobalEvents,
   subscribeTopicEvents,
   type Agent,
   type Message,
@@ -84,13 +85,41 @@ export function App() {
     void refreshTopics();
   }, [refreshAgents, refreshProjects, refreshTopics]);
 
+  // Keep sidebar status & unread counts fresh across all background topics.
+  useEffect(() => {
+    return subscribeGlobalEvents({
+      onReconnect: () => void refreshTopics(),
+      onTopicUpdated: (updated) => {
+        setTopics((prev) => {
+          const exists = prev.some((t) => t.id === updated.id);
+          if (!exists) return [updated, ...prev];
+          return prev.map((t) => (t.id === updated.id ? updated : t));
+        });
+      },
+    });
+  }, [refreshTopics]);
+
+  const markReadIfVisible = useCallback((topicId: string, upToSeq?: number) => {
+    if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
+    void api
+      .markTopicRead(topicId, upToSeq)
+      .then((updated) => {
+        setTopics((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+      })
+      .catch(() => {
+        // ignore transient read-sync errors
+      });
+  }, []);
+
   useEffect(() => {
     if (!activeTopicId) {
       setMessages([]);
       setActiveAgents([]);
       return;
     }
-    void loadTopicData(activeTopicId);
+    void loadTopicData(activeTopicId).then(() => {
+      if (!creatingNewTopic) markReadIfVisible(activeTopicId);
+    });
 
     const unsub = subscribeTopicEvents(activeTopicId, {
       onReconnect: () => void loadTopicData(activeTopicId),
@@ -120,6 +149,14 @@ export function App() {
       },
       onMessageDone: (done) => {
         setMessages((prev) => prev.map((m) => (m.id === done.id ? done : m)));
+        if (
+          !creatingNewTopic &&
+          done.senderType === "agent" &&
+          done.channel !== "dm" &&
+          done.status === "complete"
+        ) {
+          markReadIfVisible(activeTopicId, done.seq);
+        }
       },
       onTopicUpdated: (updated) => {
         setTopics((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
@@ -134,7 +171,19 @@ export function App() {
       },
     });
     return unsub;
-  }, [activeTopicId, loadTopicData, refreshTopics]);
+  }, [activeTopicId, creatingNewTopic, loadTopicData, markReadIfVisible, refreshTopics]);
+
+  // Clear unread when switching back to the browser tab while viewing an unread topic.
+  useEffect(() => {
+    if (!activeTopicId || creatingNewTopic) return;
+    const onVisible = () => {
+      if (document.visibilityState === "visible") {
+        markReadIfVisible(activeTopicId);
+      }
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, [activeTopicId, creatingNewTopic, markReadIfVisible]);
 
   const activeTopic = topics.find((t) => t.id === activeTopicId) ?? null;
   const showDraftCanvas = creatingNewTopic || !activeTopic;
@@ -200,6 +249,7 @@ export function App() {
           <>
             <ChatPane
               topic={activeTopic}
+              projects={projects}
               messages={messages}
               agents={agents}
               activeAgents={activeAgents}
@@ -211,6 +261,9 @@ export function App() {
                 setSceneOpen(true);
                 if (openAttachPicker) setRefPickerOpen(true);
               }}
+              onAttachRefProject={handleAttachRefProject}
+              onAttachRefPath={handleAttachRefPath}
+              onRemoveProject={handleRemoveProject}
               onRenameTopic={async (title) => {
                 await api.updateTopic(activeTopic.id, { title });
                 await refreshTopics();
@@ -227,6 +280,10 @@ export function App() {
               }}
               onCancel={async () => {
                 await api.cancelTopic(activeTopic.id);
+              }}
+              onDismissStatus={async () => {
+                const updated = await api.dismissNeedsReply(activeTopic.id);
+                setTopics((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
               }}
             />
 

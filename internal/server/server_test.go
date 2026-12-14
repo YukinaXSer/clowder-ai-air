@@ -142,6 +142,110 @@ func TestHTTPPeerDMEndpoint(t *testing.T) {
 	}
 }
 
+func TestHTTPPingReadDismissAndGlobalEvents(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "ping.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	ctx := context.Background()
+	_, _ = st.CreateAgent(ctx, store.Agent{ID: "claude", Name: "claude", DisplayName: "Claude", Adapter: "mock", Available: true})
+
+	reg := runtime.NewDefaultRegistry()
+	eng := engine.New(st, reg, nil)
+	srv := New(st, eng, reg)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// Subscribe to global topic events stream.
+	sseCtx, sseCancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer sseCancel()
+	sseReq, _ := http.NewRequestWithContext(sseCtx, http.MethodGet, ts.URL+"/api/v1/events", nil)
+	sseResp, err := http.DefaultClient.Do(sseReq)
+	if err != nil {
+		t.Fatalf("global sse connect: %v", err)
+	}
+	defer sseResp.Body.Close()
+
+	gotTopicEvent := make(chan bool, 4)
+	go func() {
+		scanner := bufio.NewScanner(sseResp.Body)
+		for scanner.Scan() {
+			if strings.HasPrefix(scanner.Text(), "event: topic_updated") {
+				select {
+				case gotTopicEvent <- true:
+				default:
+				}
+			}
+		}
+	}()
+
+	tp, _ := st.CreateTopic(ctx, store.Topic{Title: "Ping HTTP"}, nil)
+	if tp.Status != store.TopicIdle {
+		t.Fatalf("expected new topic idle, got %q", tp.Status)
+	}
+
+	// Normal agent reply -> idle + unread=1.
+	postResp, err := http.Post(ts.URL+"/api/v1/topics/"+tp.ID+"/messages", "application/json", strings.NewReader(`{"content":"@claude 查一下"}`))
+	if err != nil || postResp.StatusCode != http.StatusCreated {
+		t.Fatalf("post message failed: err=%v status=%v", err, postResp.StatusCode)
+	}
+	_ = postResp.Body.Close()
+	eng.Wait()
+
+	afterReply, _ := st.GetTopic(ctx, tp.ID)
+	if afterReply.Status != store.TopicIdle || afterReply.UnreadCount != 1 {
+		t.Fatalf("expected idle + unread=1 after normal reply, got status=%q unread=%d", afterReply.Status, afterReply.UnreadCount)
+	}
+
+	// Mark read -> unread=0.
+	readResp, err := http.Post(ts.URL+"/api/v1/topics/"+tp.ID+"/read", "application/json", strings.NewReader(`{}`))
+	if err != nil || readResp.StatusCode != http.StatusOK {
+		t.Fatalf("mark read failed: err=%v status=%v", err, readResp.StatusCode)
+	}
+	var readTopic store.Topic
+	_ = json.NewDecoder(readResp.Body).Decode(&readTopic)
+	_ = readResp.Body.Close()
+	if readTopic.UnreadCount != 0 {
+		t.Fatalf("expected unread=0 after /read, got %d", readTopic.UnreadCount)
+	}
+
+	// Ping human -> needs_reply + global SSE topic_updated.
+	pingResp, err := http.Post(
+		ts.URL+"/api/v1/topics/"+tp.ID+"/ping",
+		"application/json",
+		strings.NewReader(`{"fromAgentId":"claude","reason":"请确认上线窗口"}`),
+	)
+	if err != nil || pingResp.StatusCode != http.StatusOK {
+		t.Fatalf("ping failed: err=%v status=%v", err, pingResp.StatusCode)
+	}
+	var pingRes engine.PingHumanResult
+	_ = json.NewDecoder(pingResp.Body).Decode(&pingRes)
+	_ = pingResp.Body.Close()
+	if pingRes.Topic.Status != store.TopicNeedsReply || !strings.Contains(pingRes.Topic.NeedsReplyNote, "请确认上线窗口") {
+		t.Fatalf("unexpected ping result: %+v", pingRes)
+	}
+
+	select {
+	case <-gotTopicEvent:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for global SSE topic_updated")
+	}
+
+	// Dismiss -> idle.
+	dismissResp, err := http.Post(ts.URL+"/api/v1/topics/"+tp.ID+"/dismiss", "application/json", nil)
+	if err != nil || dismissResp.StatusCode != http.StatusOK {
+		t.Fatalf("dismiss failed: err=%v status=%v", err, dismissResp.StatusCode)
+	}
+	var dismissed store.Topic
+	_ = json.NewDecoder(dismissResp.Body).Decode(&dismissed)
+	_ = dismissResp.Body.Close()
+	if dismissed.Status != store.TopicIdle || dismissed.NeedsReplyNote != "" {
+		t.Fatalf("expected idle after /dismiss, got %+v", dismissed)
+	}
+}
+
 func TestHTTPFSTreeAndPickEndpoints(t *testing.T) {
 	st, err := store.Open(filepath.Join(t.TempDir(), "fs.db"))
 	if err != nil {

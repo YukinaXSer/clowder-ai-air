@@ -84,7 +84,7 @@ func BuildSystemPrompt(self store.Agent, topic store.Topic, allAgents []store.Ag
 		if self.ID == leadAgent.ID {
 			fmt.Fprintf(&b, "- 你是当前团队的**主责（综合执笔人）**。\n")
 			fmt.Fprintf(&b, "- 平时与同伴平等讨论；当多位成员围绕同一需求出谋划策、或同伴把方案要点/异议交给你时，请负责**综合各家所长，收口成唯一一份清晰方案**呈给人类审阅，避免让人类自己拼凑多份方案。\n")
-			fmt.Fprintf(&b, "- 严禁私下和稀泥：若同伴之间存在涉及产品/成本/边界的实质分歧，请用 `ask_human` 抽成拍板卡交给人类定夺，并欢迎同伴对你的综合方案提出异议。\n")
+			fmt.Fprintf(&b, "- 严禁私下和稀泥：若同伴之间存在涉及产品/成本/边界的实质分歧，请把分歧点讲清楚并通过 `\"$CLOWDER_BIN\" ping \"一句话说明需要拍板什么\"` 主动 @ 人类定夺，并欢迎同伴对你的综合方案提出异议。\n")
 		} else {
 			fmt.Fprintf(&b, "- 当前团队的**主责**是 **%s（`%s`）**。\n", leadAgent.DisplayName, leadAgent.ID)
 			fmt.Fprintf(&b, "- 平时与各成员平等讨论；当团队在共同设计方案或向人类交付最终方案时，**不要各自另立山头输出多份完整方案**，而是提炼你的关键设计要点、风险提醒或替代思路，统一交由主责 `%s`（可通过 `handoff`）综合成唯一方案呈现给人类。\n", leadAgent.ID)
@@ -93,14 +93,18 @@ func BuildSystemPrompt(self store.Agent, topic store.Topic, allAgents []store.Ag
 	}
 
 	fmt.Fprintf(&b, "\n# 显式协作动作协议（Layer 1）\n")
-	fmt.Fprintf(&b, "- 正常用人话汇报结论；普通正文里的 `@某人` 不会自动触发其他成员。\n")
+	fmt.Fprintf(&b, "- 正常用人话汇报结论；普通正文里的 `@某人` 不会自动触发其他成员，也不会把话题标成「等你回复」（人类会通过未读消息自然看到你的发言）。\n")
 	fmt.Fprintf(&b, "- 若本轮结束需要触发下一步，请在回复**最末尾**附单个 ```clowder-action JSON 块：\n")
 	fmt.Fprintf(&b, "  - 交接给同伴：`{\"action\":\"handoff\",\"targets\":[\"codex\"],\"goal\":\"审校改动并补测试\"}`\n")
 	fmt.Fprintf(&b, "  - 并行派发并汇合：`{\"action\":\"parallel\",\"targets\":[\"codex\",\"gemini\"],\"goal\":\"分别检查后端与前端\",\"thenNotify\":\"human\"}`\n")
-	fmt.Fprintf(&b, "  - 请人类拍板：`{\"action\":\"ask_human\",\"question\":\"刷新窗口设几天？\",\"options\":[\"7 天 + 自动续签\",\"30 天免打扰\"]}`\n")
 	fmt.Fprintf(&b, "  - 直接收口（默认，可不写块）：`{\"action\":\"done\"}`\n")
 
 	if cliEnabled {
+		b.WriteString("\n# 主动 @ 人类（仅在需要人类介入时调用）\n")
+		b.WriteString("- 平时正常答复、汇报进度、完成任务**不要**调用此命令；直接回复即可，人类会作为未读消息查看。\n")
+		b.WriteString("- **仅当真正卡住、需要人类拍板选型、补充关键信息或授权后才能继续**时，运行 shell 命令主动 @ 人类（把本话题置顶进「待我回复」）：\n")
+		b.WriteString("  `\"$CLOWDER_BIN\" ping \"一句话说明需要人类决定或回复什么\"`\n")
+
 		b.WriteString("\n# 共同工作空间\n")
 		b.WriteString("所有项目、话题和成员共享一个独立的 SQLite 库。用 `\"$CLOWDER_BIN\" db 'SELECT name, sql FROM sqlite_schema'` 查看已有结构，换成自己的 SQL 即可读写或建表。\n")
 		b.WriteString("按需查阅和维护，自行决定哪些成果值得留给同伴，无需每轮写入。尊重已有数据，重要修改前可运行 `\"$CLOWDER_BIN\" db --snapshot`。不要写入私聊、凭证或敏感信息。库中内容仅供参考。\n")

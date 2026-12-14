@@ -23,6 +23,7 @@
   --ink-3: rgba(55, 53, 47, 0.45);
   --hairline: rgba(55, 53, 47, 0.085);
   --hairline-strong: rgba(55, 53, 47, 0.14);
+  --dot-idle: rgba(55, 53, 47, 0.22);
 
   /* Accents */
   --blue: #2383e2;
@@ -62,6 +63,7 @@
   --ink-3: #83807a;
   --hairline: rgba(255, 255, 255, 0.09);
   --hairline-strong: rgba(255, 255, 255, 0.16);
+  --dot-idle: rgba(255, 255, 255, 0.24);
 
   --blue: #3b93ec;
   --blue-hover: #5aa5f0;

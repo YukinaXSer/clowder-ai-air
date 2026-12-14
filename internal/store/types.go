@@ -33,10 +33,10 @@ const (
 type TopicStatus string
 
 const (
+	TopicIdle       TopicStatus = "idle"        // 空闲（默认安静无胶囊）
 	TopicWorking    TopicStatus = "working"     // 干活中
-	TopicNeedsReply TopicStatus = "needs_reply" // 等你回复
+	TopicNeedsReply TopicStatus = "needs_reply" // 等你回复（主动 @我 / 保险丝触发）
 	TopicError      TopicStatus = "error"       // 出错了
-	TopicDone       TopicStatus = "done"        // 已完成
 )
 
 type Agent struct {
@@ -67,6 +67,9 @@ type Topic struct {
 	Title             string      `json:"title"`
 	Status            TopicStatus `json:"status"`
 	StatusNote        string      `json:"statusNote"`
+	NeedsReplyNote    string      `json:"needsReplyNote,omitempty"`
+	LastReadSeq       int64       `json:"lastReadSeq"`
+	UnreadCount       int         `json:"unreadCount"`
 	LeadAgentID       string      `json:"leadAgentId"`
 	Projects          []Project   `json:"projects"`
 	PreferredAgentIDs []string    `json:"preferredAgentIds"`
@@ -95,11 +98,9 @@ type Usage struct {
 
 // ActionIntent captures Layer 1 structured control actions emitted by an agent.
 type ActionIntent struct {
-	Action     string   `json:"action"` // handoff | ask_human | parallel | done
+	Action     string   `json:"action"` // handoff | parallel | done
 	Targets    []string `json:"targets,omitempty"`
 	Goal       string   `json:"goal,omitempty"`
-	Question   string   `json:"question,omitempty"`
-	Options    []string `json:"options,omitempty"`
 	ThenNotify string   `json:"thenNotify,omitempty"` // agentId or "human"
 }
 
@@ -125,10 +126,11 @@ type Message struct {
 	Content          string         `json:"content"`
 	Thinking         string        `json:"thinking,omitempty"`
 	ToolEvents       []ToolEvent   `json:"toolEvents,omitempty"`
-	Action           *ActionIntent `json:"action,omitempty"`
-	Decision         *DecisionCard `json:"decision,omitempty"`
-	RoutingNote      string        `json:"routingNote,omitempty"`
-	Status           MessageStatus `json:"status"`
+	Action           *ActionIntent  `json:"action,omitempty"`
+	Decision         *DecisionCard  `json:"decision,omitempty"`
+	RoutingNote      string         `json:"routingNote,omitempty"`
+	PingReason       string         `json:"pingReason,omitempty"`
+	Status           MessageStatus  `json:"status"`
 	TriggerMessageID string        `json:"triggerMessageId,omitempty"`
 	HopDepth         int           `json:"hopDepth,omitempty"`
 	Usage            *Usage        `json:"usage,omitempty"`

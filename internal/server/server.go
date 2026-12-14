@@ -77,10 +77,14 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("PUT /api/v1/topics/{id}/projects", s.handleSetTopicProjects)
 	s.mux.HandleFunc("DELETE /api/v1/topics/{id}", s.handleDeleteTopic)
 
-	// Messages, peer DMs, decisions, routing preview, cancel, and SSE stream
+	// Messages, peer DMs, human ping, read/dismiss, decisions, routing preview, cancel, and SSE streams
+	s.mux.HandleFunc("GET /api/v1/events", s.handleGlobalEvents)
 	s.mux.HandleFunc("GET /api/v1/topics/{id}/messages", s.handleListMessages)
 	s.mux.HandleFunc("POST /api/v1/topics/{id}/messages", s.handlePostMessage)
 	s.mux.HandleFunc("POST /api/v1/topics/{id}/dm", s.handleSendPeerDM)
+	s.mux.HandleFunc("POST /api/v1/topics/{id}/ping", s.handlePingHuman)
+	s.mux.HandleFunc("POST /api/v1/topics/{id}/read", s.handleMarkTopicRead)
+	s.mux.HandleFunc("POST /api/v1/topics/{id}/dismiss", s.handleDismissNeedsReply)
 	s.mux.HandleFunc("POST /api/v1/topics/{id}/decisions/{msgId}/resolve", s.handleResolveDecision)
 	s.mux.HandleFunc("POST /api/v1/topics/{id}/routing/preview", s.handlePreviewRouting)
 	s.mux.HandleFunc("POST /api/v1/topics/{id}/cancel", s.handleCancel)
@@ -301,8 +305,8 @@ func (s *Server) handleCreateTopic(w http.ResponseWriter, r *http.Request) {
 
 	created, err := s.store.CreateTopic(r.Context(), store.Topic{
 		Title:             body.Title,
-		Status:            store.TopicNeedsReply,
-		StatusNote:        "等待第一条消息",
+		Status:            store.TopicIdle,
+		StatusNote:        "",
 		LeadAgentID:       leadID,
 		PreferredAgentIDs: body.PreferredAgentIDs,
 	}, pids)
@@ -377,7 +381,9 @@ func (s *Server) handleUpdateTopic(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	s.engine.Broker().Publish(updated.ID, engine.SSEEvent{Type: "topic_updated", Data: updated})
+	ev := engine.SSEEvent{Type: "topic_updated", Data: updated}
+	s.engine.Broker().Publish(updated.ID, ev)
+	s.engine.Broker().Publish(engine.GlobalTopicKey, ev)
 	writeJSON(w, http.StatusOK, updated)
 }
 
@@ -412,7 +418,9 @@ func (s *Server) handleSetTopicProjects(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	s.engine.Broker().Publish(updated.ID, engine.SSEEvent{Type: "topic_updated", Data: updated})
+	ev := engine.SSEEvent{Type: "topic_updated", Data: updated}
+	s.engine.Broker().Publish(updated.ID, ev)
+	s.engine.Broker().Publish(engine.GlobalTopicKey, ev)
 	writeJSON(w, http.StatusOK, updated)
 }
 
@@ -516,6 +524,64 @@ func (s *Server) handleSendPeerDM(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, res)
 }
 
+func (s *Server) handlePingHuman(w http.ResponseWriter, r *http.Request) {
+	topicID := r.PathValue("id")
+	var body struct {
+		FromAgentID string `json:"fromAgentId"`
+		Reason      string `json:"reason"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	res, err := s.engine.PingHuman(r.Context(), engine.PingHumanInput{
+		TopicID:     topicID,
+		FromAgentID: body.FromAgentID,
+		Reason:      body.Reason,
+	})
+	if errors.Is(err, store.ErrNotFound) {
+		writeErr(w, http.StatusNotFound, err)
+		return
+	}
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleMarkTopicRead(w http.ResponseWriter, r *http.Request) {
+	topicID := r.PathValue("id")
+	var body struct {
+		UpToSeq int64 `json:"upToSeq"`
+	}
+	_ = decodeJSON(r, &body)
+	updated, err := s.engine.MarkTopicRead(r.Context(), topicID, body.UpToSeq)
+	if errors.Is(err, store.ErrNotFound) {
+		writeErr(w, http.StatusNotFound, err)
+		return
+	}
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, updated)
+}
+
+func (s *Server) handleDismissNeedsReply(w http.ResponseWriter, r *http.Request) {
+	topicID := r.PathValue("id")
+	updated, err := s.engine.DismissNeedsReply(r.Context(), topicID)
+	if errors.Is(err, store.ErrNotFound) {
+		writeErr(w, http.StatusNotFound, err)
+		return
+	}
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, updated)
+}
+
 func (s *Server) handleResolveDecision(w http.ResponseWriter, r *http.Request) {
 	topicID := r.PathValue("id")
 	msgID := r.PathValue("msgId")
@@ -572,6 +638,14 @@ func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleTopicEvents(w http.ResponseWriter, r *http.Request) {
 	topicID := r.PathValue("id")
+	s.streamSSE(w, r, topicID, fmt.Sprintf(`{"topicId":%q}`, topicID))
+}
+
+func (s *Server) handleGlobalEvents(w http.ResponseWriter, r *http.Request) {
+	s.streamSSE(w, r, engine.GlobalTopicKey, `{"scope":"global"}`)
+}
+
+func (s *Server) streamSSE(w http.ResponseWriter, r *http.Request, subKey, readyPayload string) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		writeErr(w, http.StatusInternalServerError, errors.New("streaming unsupported"))
@@ -583,10 +657,10 @@ func (s *Server) handleTopicEvents(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
 
-	ch, unsub := s.engine.Broker().Subscribe(topicID)
+	ch, unsub := s.engine.Broker().Subscribe(subKey)
 	defer unsub()
 
-	fmt.Fprintf(w, "event: ready\ndata: {\"topicId\":%q}\n\n", topicID)
+	fmt.Fprintf(w, "event: ready\ndata: %s\n\n", readyPayload)
 	flusher.Flush()
 
 	heartbeat := time.NewTicker(25 * time.Second)
