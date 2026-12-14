@@ -471,19 +471,33 @@
 }
 
 /* Built-in Web Search settings & quick test */
-.lib-ws-sources {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
+.lib-ws-detail {
+  padding-top: 10px;
 }
 
-.lib-ws-hint {
-  font-size: 11.5px;
-  color: var(--ink-3);
+.lib-ws-detail .lib-subcard > .lib-row.is-compact {
+  padding: 9px 12px;
 }
 
-.lib-ws-hint.is-ok {
+.lib-ws-glyph {
+  background: var(--subtle);
+}
+
+.lib-ws-detected {
   color: var(--green);
+}
+
+.lib-ws-seg {
+  flex: none;
+}
+
+.lib-ws-seg-btn {
+  min-width: 30px;
+  height: 24px;
+  padding: 0 8px;
+  justify-content: center;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
 
 .lib-ws-testbar {
@@ -492,11 +506,42 @@
   gap: 8px;
 }
 
+.lib-ws-results {
+  display: flex;
+  flex-direction: column;
+}
+
+.lib-ws-res-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 12px;
+  font-size: 11.5px;
+  color: var(--ink-2);
+  background: var(--subtle);
+  border-bottom: 1px solid var(--hairline);
+}
+
+.lib-ws-res-head b {
+  font-weight: 600;
+  color: var(--ink-strong);
+}
+
+.lib-ws-res-meta {
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+
 .lib-ws-hit {
   display: flex;
   flex-direction: column;
-  gap: 1px;
-  padding-top: 4px;
+  gap: 2px;
+  padding: 8px 12px;
+}
+
+.lib-ws-hit + .lib-ws-hit {
+  border-top: 1px solid var(--hairline);
 }
 
 .lib-ws-hit-title {

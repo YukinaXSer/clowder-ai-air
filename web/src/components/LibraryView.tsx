@@ -10,6 +10,7 @@ import {
   FolderOpen,
   FolderPlus,
   Globe,
+  Hash,
   Pencil,
   Plug,
   Plus,
@@ -157,6 +158,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
   const [searchTestBusy, setSearchTestBusy] = useState(false);
   const [searchTestResult, setSearchTestResult] = useState<WebSearchTestResult | null>(null);
   const [searchTestError, setSearchTestError] = useState<string | null>(null);
+  const [webSearchSaving, setWebSearchSaving] = useState(false);
 
   const applyView = useCallback(
     (v: LibraryViewData, resetDrafts = false) => {
@@ -286,6 +288,33 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
       setNotice({ kind: "err", text: e instanceof Error ? e.message : String(e) });
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleSaveWebSearchConfig = async (next: WebSearchConfig) => {
+    const prev = webSearchDraft;
+    setWebSearchDraft(next);
+    setWebSearchSaving(true);
+    try {
+      const st = await api.updateWebSearchConfig(next);
+      setWebSearchStatus(st);
+      if (st.config) {
+        setWebSearchDraft({
+          defaultCount: st.config.defaultCount || 5,
+          codexEnabled: st.config.codexEnabled,
+          contextDevEnabled: st.config.contextDevEnabled,
+          youFreeEnabled: st.config.youFreeEnabled,
+          apis: st.config.apis ?? [],
+        });
+      }
+    } catch (e) {
+      setWebSearchDraft(prev);
+      setNotice({
+        kind: "err",
+        text: e instanceof Error ? e.message : String(e),
+      });
+    } finally {
+      setWebSearchSaving(false);
     }
   };
 
@@ -1932,96 +1961,160 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                           </div>
 
                           {webSearchOpen && (
-                            <div className="lib-detail" onClick={(e) => e.stopPropagation()}>
-                              <div className="lib-ws-sources">
-                                <label className="lib-check-label">
-                                  <input
-                                    type="checkbox"
-                                    checked={webSearchDraft.codexEnabled}
-                                    onChange={(e) =>
-                                      setWebSearchDraft((d) => ({ ...d, codexEnabled: e.target.checked }))
-                                    }
-                                  />
-                                  <span>
-                                    Codex 订阅搜索（零 token 消耗）
-                                    {webSearchStatus?.codexDetected ? (
-                                      <span className="lib-ws-hint is-ok">
-                                        {" "}
-                                        · 已检测到 {webSearchStatus.codexAccount || "本机 Codex 登录态"}
+                            <div
+                              className="lib-detail lib-ws-detail"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              {(() => {
+                                const baseCounts = [3, 5, 8, 10];
+                                const curCount = webSearchDraft.defaultCount || 5;
+                                const countChoices = baseCounts.includes(curCount)
+                                  ? baseCounts
+                                  : [...baseCounts, curCount].sort((a, b) => a - b);
+                                return (
+                                  <div className="lib-subcard">
+                                    <div
+                                      className={`lib-row is-compact${!webSearchDraft.codexEnabled ? " is-off" : ""}`}
+                                    >
+                                      <span className="lib-glyph lib-ws-glyph">
+                                        <AgentBrandIcon id="codex" name="Codex" size={16} />
                                       </span>
-                                    ) : (
-                                      <span className="lib-ws-hint"> · 未检测到 ~/.codex/auth.json</span>
-                                    )}
-                                  </span>
-                                </label>
-                                <label className="lib-check-label">
-                                  <input
-                                    type="checkbox"
-                                    checked={webSearchDraft.contextDevEnabled}
-                                    onChange={(e) =>
-                                      setWebSearchDraft((d) => ({
-                                        ...d,
-                                        contextDevEnabled: e.target.checked,
-                                      }))
-                                    }
-                                  />
-                                  <span>Context.dev（免 Key 兜底）</span>
-                                </label>
-                                <label className="lib-check-label">
-                                  <input
-                                    type="checkbox"
-                                    checked={webSearchDraft.youFreeEnabled}
-                                    onChange={(e) =>
-                                      setWebSearchDraft((d) => ({
-                                        ...d,
-                                        youFreeEnabled: e.target.checked,
-                                      }))
-                                    }
-                                  />
-                                  <span>You.com 免费版（免 Key 兜底）</span>
-                                </label>
-                              </div>
+                                      <div className="lib-who">
+                                        <div className="lib-name-line">
+                                          <span className="lib-name">Codex 订阅搜索</span>
+                                          <span className="lib-tag">首选</span>
+                                        </div>
+                                        <div className="lib-sub">
+                                          零 token 消耗
+                                          {webSearchStatus?.codexDetected ? (
+                                            <span className="lib-ws-detected">
+                                              {" · "}已检测到{" "}
+                                              {webSearchStatus.codexAccount || "本机 Codex 登录态"}
+                                            </span>
+                                          ) : (
+                                            " · 未检测到 ~/.codex/auth.json"
+                                          )}
+                                        </div>
+                                      </div>
+                                      <button
+                                        type="button"
+                                        role="switch"
+                                        aria-checked={webSearchDraft.codexEnabled}
+                                        aria-label="开关 Codex 订阅搜索"
+                                        className={`lib-switch${webSearchDraft.codexEnabled ? " is-on" : ""}`}
+                                        disabled={webSearchSaving}
+                                        onClick={() =>
+                                          void handleSaveWebSearchConfig({
+                                            ...webSearchDraft,
+                                            codexEnabled: !webSearchDraft.codexEnabled,
+                                          })
+                                        }
+                                      />
+                                    </div>
 
-                              <div className="lib-browser-cfg">
-                                <label className="lib-browser-cfg-item">
-                                  <span>默认返回条数</span>
-                                  <input
-                                    type="number"
-                                    min={1}
-                                    max={20}
-                                    className="lib-input lib-num-input"
-                                    value={webSearchDraft.defaultCount}
-                                    onChange={(e) =>
-                                      setWebSearchDraft((d) => ({
-                                        ...d,
-                                        defaultCount: Math.max(1, Math.min(20, Number(e.target.value) || 5)),
-                                      }))
-                                    }
-                                  />
-                                </label>
-                                <button
-                                  type="button"
-                                  className="lib-btn"
-                                  disabled={busy}
-                                  onClick={async () => {
-                                    setBusy(true);
-                                    try {
-                                      const st = await api.updateWebSearchConfig(webSearchDraft);
-                                      setWebSearchStatus(st);
-                                      setNotice({ kind: "ok", text: "已保存联网搜索设置" });
-                                    } catch (e) {
-                                      setNotice({
-                                        kind: "err",
-                                        text: e instanceof Error ? e.message : String(e),
-                                      });
-                                    } finally {
-                                      setBusy(false);
-                                    }
-                                  }}
-                                >
-                                  保存设置
-                                </button>
-                              </div>
+                                    <div
+                                      className={`lib-row is-compact${!webSearchDraft.contextDevEnabled ? " is-off" : ""}`}
+                                    >
+                                      <span className="lib-glyph">
+                                        <Globe size={13} />
+                                      </span>
+                                      <div className="lib-who">
+                                        <div className="lib-name-line">
+                                          <span className="lib-name">Context.dev</span>
+                                          <span className="lib-tag">兜底</span>
+                                        </div>
+                                        <div className="lib-sub">
+                                          免 Key 公共搜索接口，主源不可用时自动降级
+                                        </div>
+                                      </div>
+                                      <button
+                                        type="button"
+                                        role="switch"
+                                        aria-checked={webSearchDraft.contextDevEnabled}
+                                        aria-label="开关 Context.dev"
+                                        className={`lib-switch${webSearchDraft.contextDevEnabled ? " is-on" : ""}`}
+                                        disabled={webSearchSaving}
+                                        onClick={() =>
+                                          void handleSaveWebSearchConfig({
+                                            ...webSearchDraft,
+                                            contextDevEnabled: !webSearchDraft.contextDevEnabled,
+                                          })
+                                        }
+                                      />
+                                    </div>
+
+                                    <div
+                                      className={`lib-row is-compact${!webSearchDraft.youFreeEnabled ? " is-off" : ""}`}
+                                    >
+                                      <span className="lib-glyph">
+                                        <Globe size={13} />
+                                      </span>
+                                      <div className="lib-who">
+                                        <div className="lib-name-line">
+                                          <span className="lib-name">You.com 免费版</span>
+                                          <span className="lib-tag">兜底</span>
+                                        </div>
+                                        <div className="lib-sub">
+                                          免 Key 网页摘要引擎，次级自动降级
+                                        </div>
+                                      </div>
+                                      <button
+                                        type="button"
+                                        role="switch"
+                                        aria-checked={webSearchDraft.youFreeEnabled}
+                                        aria-label="开关 You.com 免费版"
+                                        className={`lib-switch${webSearchDraft.youFreeEnabled ? " is-on" : ""}`}
+                                        disabled={webSearchSaving}
+                                        onClick={() =>
+                                          void handleSaveWebSearchConfig({
+                                            ...webSearchDraft,
+                                            youFreeEnabled: !webSearchDraft.youFreeEnabled,
+                                          })
+                                        }
+                                      />
+                                    </div>
+
+                                    <div className="lib-row is-compact">
+                                      <span className="lib-glyph">
+                                        <Hash size={13} />
+                                      </span>
+                                      <div className="lib-who">
+                                        <div className="lib-name-line">
+                                          <span className="lib-name">默认返回条数</span>
+                                        </div>
+                                        <div className="lib-sub">
+                                          未指定 count 时的默认结果数量
+                                        </div>
+                                      </div>
+                                      <div
+                                        className="lib-tabs lib-ws-seg"
+                                        role="radiogroup"
+                                        aria-label="默认返回条数"
+                                      >
+                                        {countChoices.map((n) => (
+                                          <button
+                                            key={n}
+                                            type="button"
+                                            role="radio"
+                                            aria-checked={curCount === n}
+                                            className={`lib-tab lib-ws-seg-btn${curCount === n ? " is-active" : ""}`}
+                                            disabled={webSearchSaving}
+                                            onClick={() => {
+                                              if (curCount === n) return;
+                                              void handleSaveWebSearchConfig({
+                                                ...webSearchDraft,
+                                                defaultCount: n,
+                                              });
+                                            }}
+                                          >
+                                            {n}
+                                          </button>
+                                        ))}
+                                      </div>
+                                    </div>
+                                  </div>
+                                );
+                              })()}
 
                               <div className="lib-ws-testbar">
                                 <input
@@ -2052,10 +2145,14 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                                 </div>
                               )}
                               {searchTestResult && (
-                                <div className="lib-summary-box">
-                                  <div className="lib-aside">
-                                    命中引擎：<b>{searchTestResult.source}</b> · 耗时{" "}
-                                    {searchTestResult.elapsedMs}ms · 返回 {searchTestResult.results.length} 条
+                                <div className="lib-subcard lib-ws-results">
+                                  <div className="lib-ws-res-head">
+                                    <span>
+                                      命中引擎：<b>{searchTestResult.source}</b>
+                                    </span>
+                                    <span className="lib-ws-res-meta">
+                                      {searchTestResult.elapsedMs}ms · {searchTestResult.results.length} 条
+                                    </span>
                                   </div>
                                   {searchTestResult.results.map((hit, idx) => (
                                     <div key={idx} className="lib-ws-hit">
