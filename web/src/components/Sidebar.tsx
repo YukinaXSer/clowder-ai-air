@@ -1,132 +1,108 @@
-import { Folder, Inbox, Moon, Pin, Plus, SlidersHorizontal, Sun, Trash2, Users } from "lucide-react";
+import { Pin, Plus, Search, Settings, Trash2, X } from "lucide-react";
 import { useMemo, useState } from "react";
-import { STATUS_META, type Agent, type Topic } from "../lib/api";
+import { STATUS_META, type Topic } from "../lib/api";
 
 interface SidebarProps {
   topics: Topic[];
-  agents: Agent[];
   activeTopicId: string | null;
-  onlyInbox: boolean;
-  theme: "light" | "dark";
-  onToggleInbox: () => void;
   onSelectTopic: (id: string) => void;
   onNewTopic: () => void;
   onTogglePin: (t: Topic) => void;
   onDeleteTopic: (id: string) => void;
-  onOpenAgents: () => void;
   onOpenSettings: () => void;
-  onToggleTheme: () => void;
+}
+
+function projectTag(t: Topic): string {
+  if (t.projects.length > 1) return "跨仓";
+  if (t.projects.length === 1) return t.projects[0].name;
+  return "";
 }
 
 export function Sidebar({
   topics,
-  agents,
   activeTopicId,
-  onlyInbox,
-  theme,
-  onToggleInbox,
   onSelectTopic,
   onNewTopic,
   onTogglePin,
   onDeleteTopic,
-  onOpenAgents,
   onOpenSettings,
-  onToggleTheme,
 }: SidebarProps) {
   const [query, setQuery] = useState("");
 
-  const inboxCount = useMemo(
-    () => topics.filter((t) => t.status === "needs_reply" || t.status === "error").length,
-    [topics],
-  );
-
-  const groups = useMemo(() => {
+  const { urgentList, otherList } = useMemo(() => {
     const q = query.trim().toLowerCase();
-    let list = topics;
-    if (onlyInbox) {
-      list = list.filter((t) => t.status === "needs_reply" || t.status === "error");
-    }
-    if (q) {
-      list = list.filter(
-        (t) =>
-          t.title.toLowerCase().includes(q) ||
-          t.statusNote.toLowerCase().includes(q) ||
-          t.projects.some((p) => p.name.toLowerCase().includes(q)),
-      );
-    }
+    const list = q
+      ? topics.filter(
+          (t) =>
+            t.title.toLowerCase().includes(q) ||
+            t.statusNote.toLowerCase().includes(q) ||
+            t.projects.some((p) => p.name.toLowerCase().includes(q)),
+        )
+      : topics;
 
-    const multi: Topic[] = [];
-    const byProject = new Map<string, Topic[]>();
-    const unattached: Topic[] = [];
-
+    const urgent: Topic[] = [];
+    const other: Topic[] = [];
     for (const t of list) {
-      if (t.projects.length > 1) {
-        multi.push(t);
-      } else if (t.projects.length === 1) {
-        const key = t.projects[0].name;
-        const arr = byProject.get(key) ?? [];
-        arr.push(t);
-        byProject.set(key, arr);
+      if (t.status === "needs_reply" || t.status === "error") {
+        urgent.push(t);
       } else {
-        unattached.push(t);
+        other.push(t);
       }
     }
+    return { urgentList: urgent, otherList: other };
+  }, [topics, query]);
 
-    const out: { label: string; items: Topic[] }[] = [];
-    if (multi.length > 0) out.push({ label: "跨项目协作", items: multi });
-    for (const [name, items] of byProject.entries()) {
-      out.push({ label: name, items });
-    }
-    if (unattached.length > 0) out.push({ label: "未挂项目", items: unattached });
-    return out;
-  }, [topics, onlyInbox, query]);
+  const hasResults = urgentList.length > 0 || otherList.length > 0;
 
   return (
     <aside className="sidebar">
-      <div className="sidebar-top">
-        <div className="brand">
-          <span className="dot" style={{ background: "var(--blue)", width: 8, height: 8 }} />
-          <span>Clowder</span>
+      <div className="sb-search-strip">
+        <div className="sb-search-box">
+          <Search size={13} className="sb-search-icon" />
+          <input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="查找话题..."
+            aria-label="查找话题"
+          />
+          {query && (
+            <button
+              type="button"
+              className="sb-search-clear"
+              title="清空搜索"
+              onClick={() => setQuery("")}
+            >
+              <X size={12} />
+            </button>
+          )}
         </div>
         <button type="button" className="icon-btn" title="新建话题" onClick={onNewTopic}>
           <Plus size={16} />
         </button>
-      </div>
-
-      <button
-        type="button"
-        className={`inbox-btn${onlyInbox ? " is-active" : ""}`}
-        onClick={onToggleInbox}
-      >
-        <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <Inbox size={15} />
-          <span>待我回复</span>
-        </span>
-        {inboxCount > 0 && <span className="inbox-badge">{inboxCount}</span>}
-      </button>
-
-      <div className="sidebar-search">
-        <input
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder="搜索话题或项目..."
-        />
+        <button
+          type="button"
+          className="icon-btn"
+          title="设置（成员 · 决策 · 项目 · 外观）"
+          onClick={onOpenSettings}
+        >
+          <Settings size={15} />
+        </button>
       </div>
 
       <div className="topic-list">
-        {groups.length === 0 && (
-          <div style={{ padding: "14px 10px", fontSize: 12.5, color: "var(--ink-3)" }}>
-            {onlyInbox ? "当前没有待你回复的话题" : "还没有话题，点右上角 + 开始"}
+        {!hasResults && (
+          <div className="sb-empty">
+            {query.trim() ? "没有匹配的话题" : "暂无话题，点右上角 + 新建"}
           </div>
         )}
 
-        {groups.map((g) => (
-          <div key={g.label} style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-            <div className="group-label">
-              <Folder size={12} />
-              <span>{g.label}</span>
+        {urgentList.length > 0 && (
+          <div className="sb-section">
+            <div className="sb-section-head">
+              <span>待我回复</span>
+              <span>{urgentList.length}</span>
             </div>
-            {g.items.map((t) => {
+            {urgentList.map((t) => {
               const st = STATUS_META[t.status] ?? STATUS_META.needs_reply;
               return (
                 <div
@@ -136,15 +112,12 @@ export function Sidebar({
                 >
                   <div className="topic-row-top">
                     <span className="dot" style={{ background: st.color }} />
-                    <span className="topic-row-title">
-                      {t.pinned ? "· " : ""}
-                      {t.title}
-                    </span>
+                    <span className="topic-row-title">{t.title}</span>
+                    {t.pinned && <Pin size={11} className="topic-row-pin" aria-label="已置顶" />}
                     <div className="topic-row-actions" onClick={(e) => e.stopPropagation()}>
                       <button
                         type="button"
-                        className="icon-btn"
-                        style={{ width: 22, height: 22 }}
+                        className="icon-btn sb-row-act"
                         title={t.pinned ? "取消置顶" : "置顶"}
                         onClick={() => onTogglePin(t)}
                       >
@@ -152,8 +125,7 @@ export function Sidebar({
                       </button>
                       <button
                         type="button"
-                        className="icon-btn"
-                        style={{ width: 22, height: 22 }}
+                        className="icon-btn sb-row-act"
                         title="删除话题"
                         onClick={() => onDeleteTopic(t.id)}
                       >
@@ -162,7 +134,7 @@ export function Sidebar({
                     </div>
                   </div>
                   <div
-                    className={`topic-row-sub${t.status === "needs_reply" ? " is-urgent" : ""}${t.status === "error" ? " is-error" : ""}`}
+                    className={`topic-row-sub${t.status === "error" ? " is-error" : " is-urgent"}`}
                   >
                     {t.statusNote || st.label}
                   </div>
@@ -170,46 +142,52 @@ export function Sidebar({
               );
             })}
           </div>
-        ))}
-      </div>
+        )}
 
-      <div className="sidebar-footer">
-        <div className="roster-row">
-          {agents
-            .filter((a) => a.available)
-            .map((a) => (
-              <button
-                key={a.id}
-                type="button"
-                className="member-pill"
-                onClick={onOpenAgents}
-                title={`${a.displayName} (${a.adapter})`}
-              >
-                <span className="dot" style={{ background: a.color, width: 6, height: 6 }} />
-                <span>{a.displayName}</span>
-              </button>
-            ))}
-        </div>
-
-        <div className="footer-actions">
-          <button type="button" className="footer-btn" onClick={onOpenAgents}>
-            <Users size={14} />
-            <span>成员</span>
-          </button>
-          <button type="button" className="footer-btn" onClick={onOpenSettings}>
-            <SlidersHorizontal size={14} />
-            <span>决策</span>
-          </button>
-          <button
-            type="button"
-            className="footer-btn"
-            style={{ flex: "0 0 32px", padding: 0 }}
-            title={theme === "dark" ? "切到浅色纸面" : "切到暗色纸面"}
-            onClick={onToggleTheme}
-          >
-            {theme === "dark" ? <Sun size={14} /> : <Moon size={14} />}
-          </button>
-        </div>
+        {otherList.length > 0 && (
+          <div className="sb-section">
+            <div className="sb-section-head">
+              <span>全部话题</span>
+              <span>{otherList.length}</span>
+            </div>
+            {otherList.map((t) => {
+              const st = STATUS_META[t.status] ?? STATUS_META.done;
+              const tag = projectTag(t);
+              return (
+                <div
+                  key={t.id}
+                  className={`topic-row is-compact${t.id === activeTopicId ? " is-selected" : ""}`}
+                  onClick={() => onSelectTopic(t.id)}
+                >
+                  <div className="topic-row-top">
+                    <span className="dot" style={{ background: st.color }} />
+                    <span className="topic-row-title">{t.title}</span>
+                    {t.pinned && <Pin size={11} className="topic-row-pin" aria-label="已置顶" />}
+                    {tag && <span className="topic-row-tag">{tag}</span>}
+                    <div className="topic-row-actions" onClick={(e) => e.stopPropagation()}>
+                      <button
+                        type="button"
+                        className="icon-btn sb-row-act"
+                        title={t.pinned ? "取消置顶" : "置顶"}
+                        onClick={() => onTogglePin(t)}
+                      >
+                        <Pin size={12} />
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-btn sb-row-act"
+                        title="删除话题"
+                        onClick={() => onDeleteTopic(t.id)}
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
     </aside>
   );

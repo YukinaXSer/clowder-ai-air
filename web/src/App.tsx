@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
-import { AgentsDrawer } from "./components/AgentsDrawer";
 import { ChatPane } from "./components/ChatPane";
 import { NewTopicModal } from "./components/NewTopicModal";
 import { ScenePanel } from "./components/ScenePanel";
-import { SettingsDrawer } from "./components/SettingsDrawer";
+import { SettingsModal, type ThemePref } from "./components/SettingsModal";
 import { Sidebar } from "./components/Sidebar";
 import {
   api,
@@ -15,15 +14,18 @@ import {
   type Topic,
 } from "./lib/api";
 
+function readInitialTheme(): ThemePref {
+  const saved = localStorage.getItem("clowder-theme");
+  if (saved === "dark" || saved === "system" || saved === "light") return saved;
+  return "light";
+}
+
 export function App() {
-  const [theme, setTheme] = useState<"light" | "dark">(() =>
-    localStorage.getItem("clowder-theme") === "dark" ? "dark" : "light",
-  );
+  const [themePref, setThemePref] = useState<ThemePref>(readInitialTheme);
   const [agents, setAgents] = useState<Agent[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [topics, setTopics] = useState<Topic[]>([]);
   const [activeTopicId, setActiveTopicId] = useState<string | null>(null);
-  const [onlyInbox, setOnlyInbox] = useState(false);
 
   const [messages, setMessages] = useState<Message[]>([]);
   const [activeAgents, setActiveAgents] = useState<string[]>([]);
@@ -33,14 +35,27 @@ export function App() {
   );
   const [draft, setDraft] = useState("");
 
-  const [drawer, setDrawer] = useState<"none" | "agents" | "settings">("none");
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [newTopicOpen, setNewTopicOpen] = useState(false);
   const [defaultLeadAgentId, setDefaultLeadAgentId] = useState("");
 
   useEffect(() => {
-    document.documentElement.dataset.theme = theme;
-    localStorage.setItem("clowder-theme", theme);
-  }, [theme]);
+    localStorage.setItem("clowder-theme", themePref);
+    const apply = () => {
+      const resolved =
+        themePref === "system"
+          ? window.matchMedia("(prefers-color-scheme: dark)").matches
+            ? "dark"
+            : "light"
+          : themePref;
+      document.documentElement.dataset.theme = resolved;
+    };
+    apply();
+    if (themePref !== "system") return;
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    mq.addEventListener("change", apply);
+    return () => mq.removeEventListener("change", apply);
+  }, [themePref]);
 
   const refreshAgents = useCallback(async () => {
     setAgents(await api.listAgents());
@@ -162,11 +177,7 @@ export function App() {
     <div className="app-shell">
       <Sidebar
         topics={topics}
-        agents={agents}
         activeTopicId={activeTopicId}
-        onlyInbox={onlyInbox}
-        theme={theme}
-        onToggleInbox={() => setOnlyInbox((v) => !v)}
         onSelectTopic={setActiveTopicId}
         onNewTopic={() => setNewTopicOpen(true)}
         onTogglePin={async (t) => {
@@ -177,9 +188,7 @@ export function App() {
           await api.deleteTopic(id);
           await refreshTopics();
         }}
-        onOpenAgents={() => setDrawer("agents")}
-        onOpenSettings={() => setDrawer("settings")}
-        onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
+        onOpenSettings={() => setSettingsOpen(true)}
       />
 
       <main className="main-island">
@@ -248,21 +257,29 @@ export function App() {
         )}
       </main>
 
-      {drawer === "agents" && (
-        <AgentsDrawer
+      {settingsOpen && (
+        <SettingsModal
           agents={agents}
+          projects={projects}
           defaultLeadAgentId={defaultLeadAgentId}
+          themePref={themePref}
           onSetDefaultLead={async (agentId) => {
             const current = await api.getDecisionConfig();
-            const saved = await api.saveDecisionConfig({ ...current, defaultLeadAgentId: agentId });
+            const saved = await api.saveDecisionConfig({
+              ...current,
+              defaultLeadAgentId: agentId,
+            });
             setDefaultLeadAgentId(saved.defaultLeadAgentId ?? "");
           }}
-          onClose={() => setDrawer("none")}
-          onChanged={refreshAgents}
+          onChangeTheme={setThemePref}
+          onAgentsChanged={refreshAgents}
+          onProjectsChanged={async () => {
+            await refreshProjects();
+            await refreshTopics();
+          }}
+          onClose={() => setSettingsOpen(false)}
         />
       )}
-
-      {drawer === "settings" && <SettingsDrawer onClose={() => setDrawer("none")} />}
 
       {newTopicOpen && (
         <NewTopicModal
