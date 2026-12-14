@@ -1,0 +1,305 @@
+export type ContentSegment =
+  | { kind: "markdown"; text: string; unclosedFence?: boolean }
+  | { kind: "visual"; file: string; title?: string };
+
+export interface PreprocessResult {
+  segments: ContentSegment[];
+}
+
+const MAX_VISUALS_PER_MESSAGE = 8;
+
+const VISUAL_DIRECTIVE_RE =
+  /^\s*::(?:clowder|orca)-visual\{([^}]*)\}\s*$/;
+
+const ATTR_RE = /(\w+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+
+const SAFE_VISUAL_FILE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*\.html?$/i;
+
+const TRAILING_ACTION_FENCE_COMPLETE_RE =
+  /\n?```clowder-action\s*\{[\s\S]*?\}\s*```\s*$/;
+const TRAILING_ACTION_FENCE_PARTIAL_RE =
+  /\n?```clowder-action[\s\S]*$/;
+const TRAILING_ACTION_TAG_COMPLETE_RE =
+  /\n?<clowder-action>\s*\{[\s\S]*?\}\s*<\/clowder-action>\s*$/;
+const TRAILING_ACTION_TAG_PARTIAL_RE =
+  /\n?<clowder-action>[\s\S]*$/;
+
+/**
+ * Prepares raw agent/user markdown for safe, streaming-friendly rendering:
+ * 1. Strips trailing clowder-action protocol blocks (complete or streaming partial).
+ * 2. Splits standalone ::clowder-visual{...} / ::orca-visual{...} directives outside fences.
+ * 3. Converts \(...\) and \[...\] math delimiters outside code spans/fences to $/$$.
+ * 4. Marks segments ending with an unclosed fenced block during streaming.
+ */
+export function preprocessMarkdown(raw: string, streaming = false): PreprocessResult {
+  if (!raw) return { segments: [] };
+
+  let text = raw.replace(/\r\n/g, "\n");
+
+  // Strip internal protocol blocks so users never see raw routing JSON.
+  text = text
+    .replace(TRAILING_ACTION_FENCE_COMPLETE_RE, "")
+    .replace(TRAILING_ACTION_TAG_COMPLETE_RE, "");
+  if (streaming) {
+    text = text
+      .replace(TRAILING_ACTION_FENCE_PARTIAL_RE, "")
+      .replace(TRAILING_ACTION_TAG_PARTIAL_RE, "");
+  }
+
+  const lines = text.split("\n");
+  const segments: ContentSegment[] = [];
+  let buf: string[] = [];
+  let visualCount = 0;
+
+  let inFence = false;
+  let fenceChar = "";
+  let fenceLen = 0;
+
+  const flushMarkdown = (unclosed = false) => {
+    if (buf.length === 0) return;
+    const joined = buf.join("\n");
+    buf = [];
+    if (!joined.trim()) return;
+    segments.push({
+      kind: "markdown",
+      text: normalizeMathOutsideCode(joined),
+      unclosedFence: unclosed,
+    });
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const fenceMatch = line.match(/^\s{0,3}(`{3,}|~{3,})(.*)$/);
+
+    if (!inFence && fenceMatch) {
+      inFence = true;
+      fenceChar = fenceMatch[1][0];
+      fenceLen = fenceMatch[1].length;
+      // Preserve ```html preview / interactive flags across rehype-raw + sanitize.
+      const info = fenceMatch[2].trim();
+      if (/^(?:html|htm)\s+(?:preview|interactive|live|widget|render)\b/i.test(info)) {
+        buf.push(`${fenceMatch[1]}html-preview`);
+      } else {
+        buf.push(line);
+      }
+      continue;
+    }
+
+    if (inFence) {
+      buf.push(line);
+      const closeRe = new RegExp(`^\\s{0,3}${fenceChar}{${fenceLen},}\\s*$`);
+      if (closeRe.test(line)) {
+        inFence = false;
+        fenceChar = "";
+        fenceLen = 0;
+      }
+      continue;
+    }
+
+    if (visualCount < MAX_VISUALS_PER_MESSAGE) {
+      const m = line.match(VISUAL_DIRECTIVE_RE);
+      if (m) {
+        const parsed = parseVisualAttrs(m[1]);
+        if (parsed && SAFE_VISUAL_FILE_RE.test(parsed.file)) {
+          flushMarkdown(false);
+          segments.push({
+            kind: "visual",
+            file: parsed.file,
+            title: parsed.title,
+          });
+          visualCount++;
+          continue;
+        }
+      }
+    }
+
+    buf.push(line);
+  }
+
+  flushMarkdown(inFence && streaming);
+  return { segments };
+}
+
+function parseVisualAttrs(raw: string): { file: string; title?: string } | null {
+  let file = "";
+  let title: string | undefined;
+  ATTR_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = ATTR_RE.exec(raw)) !== null) {
+    const key = m[1].toLowerCase();
+    const val = (m[2] ?? m[3] ?? "").trim();
+    if (key === "file") file = val;
+    else if (key === "title" && val) title = val;
+  }
+  if (!file) return null;
+  return { file, title };
+}
+
+/**
+ * Converts LaTeX \(...\) and \[...\] delimiters into remark-math compatible $...$ and $$...$$
+ * while leaving fenced code blocks and inline backtick spans untouched.
+ */
+function normalizeMathOutsideCode(md: string): string {
+  const lines = md.split("\n");
+  const out: string[] = [];
+  let inFence = false;
+  let fenceChar = "";
+  let fenceLen = 0;
+
+  let nonCodeChunk: string[] = [];
+  const flushChunk = () => {
+    if (nonCodeChunk.length === 0) return;
+    out.push(convertMathInText(nonCodeChunk.join("\n")));
+    nonCodeChunk = [];
+  };
+
+  for (const line of lines) {
+    const fenceMatch = line.match(/^\s{0,3}(`{3,}|~{3,})(.*)$/);
+    if (!inFence && fenceMatch) {
+      flushChunk();
+      inFence = true;
+      fenceChar = fenceMatch[1][0];
+      fenceLen = fenceMatch[1].length;
+      out.push(line);
+      continue;
+    }
+    if (inFence) {
+      out.push(line);
+      const closeRe = new RegExp(`^\\s{0,3}${fenceChar}{${fenceLen},}\\s*$`);
+      if (closeRe.test(line)) {
+        inFence = false;
+        fenceChar = "";
+        fenceLen = 0;
+      }
+      continue;
+    }
+    nonCodeChunk.push(line);
+  }
+  flushChunk();
+  return out.join("\n");
+}
+
+function convertMathInText(text: string): string {
+  // Split around inline code spans (`...`, ``...``) so backticks are never touched.
+  const parts = text.split(/(`+[^`]*?`+)/g);
+  return parts
+    .map((part, idx) => {
+      if (idx % 2 === 1) return part; // inline code span
+      // Block math \[ ... \] -> \n$$\n...\n$$\n
+      let res = part.replace(/\\\[([\s\S]+?)\\\]/g, (_m, inner: string) => {
+        const trimmed = inner.trim();
+        return `\n$$\n${trimmed}\n$$\n`;
+      });
+      // Inline math \( ... \) -> $...$
+      res = res.replace(/\\\((.+?)\\\)/g, (_m, inner: string) => {
+        const trimmed = inner.trim();
+        if (!trimmed) return _m;
+        return `$${trimmed}$`;
+      });
+      return res;
+    })
+    .join("");
+}
+
+const KNOWN_CODE_EXTENSIONS = new Set([
+  "go", "ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts",
+  "py", "rs", "rb", "java", "kt", "kts", "swift", "c", "h", "cc", "cpp", "hpp", "cs",
+  "sh", "zsh", "bash", "fish", "sql", "json", "jsonc", "yaml", "yml", "toml", "ini", "env",
+  "xml", "html", "htm", "css", "scss", "less", "svg", "md", "mdx", "txt", "csv",
+  "diff", "patch", "proto", "graphql", "gql", "lua", "php", "r", "tex",
+  "png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "pdf",
+]);
+
+const KNOWN_BARE_FILENAMES = new Set([
+  "Makefile", "GNUmakefile", "Dockerfile", "AGENTS.md", "CLAUDE.md", "README.md",
+  "DESIGN.md", "CHANGELOG.md", "LICENSE", "go.mod", "go.sum", "package.json",
+  "tsconfig.json", "vite.config.ts", ".gitignore",
+]);
+
+export interface CodePathRef {
+  raw: string;
+  path: string;
+  startLine?: number;
+  endLine?: number;
+}
+
+/**
+ * Detects whether an inline `code` span looks like a clickable workspace file reference
+ * (e.g. `internal/engine/engine.go:142`, `web/src/App.tsx:10-42`, `DESIGN.md`, `/abs/path/a.ts`).
+ */
+export function parseCodePathRef(rawText: string): CodePathRef | null {
+  const raw = rawText.trim();
+  if (!raw || raw.length > 260) return null;
+  if (/\s/.test(raw)) return null;
+  if (raw.includes("://") && !raw.startsWith("file://")) return null;
+  if (raw.startsWith("-") || raw.startsWith("@") || raw.startsWith("$") || raw.startsWith("#")) {
+    return null;
+  }
+
+  let s = raw;
+  let startLine: number | undefined;
+  let endLine: number | undefined;
+
+  if (s.startsWith("file://")) {
+    s = s.slice("file://".length);
+  }
+
+  // Extract #L12 or #L12-L34
+  const hashIdx = s.indexOf("#");
+  if (hashIdx > 0) {
+    const frag = s.slice(hashIdx + 1);
+    const fm = frag.match(/^L?(\d+)(?:-L?(\d+))?$/i);
+    if (!fm) return null;
+    startLine = Number(fm[1]);
+    if (fm[2]) endLine = Number(fm[2]);
+    s = s.slice(0, hashIdx);
+  }
+
+  // Extract trailing :line, :start-end, or :line:col
+  const colonRange = s.match(/:(\d+)-(\d+)$/);
+  if (colonRange) {
+    startLine = Number(colonRange[1]);
+    endLine = Number(colonRange[2]);
+    s = s.slice(0, colonRange.index);
+  } else {
+    const colonLineCol = s.match(/:(\d+):(\d+)$/);
+    if (colonLineCol) {
+      startLine = Number(colonLineCol[1]);
+      s = s.slice(0, colonLineCol.index);
+    } else {
+      const colonLine = s.match(/:(\d+)$/);
+      if (colonLine) {
+        startLine = Number(colonLine[1]);
+        s = s.slice(0, colonLine.index);
+      }
+    }
+  }
+
+  if (!s || s === "/" || s.endsWith("/")) return null;
+  // Avoid matching pure numbers / version tags like v2.0.1
+  if (/^v?\d+(\.\d+)+$/i.test(s)) return null;
+
+  const base = s.split("/").pop() ?? s;
+  const hasSlash = s.includes("/");
+
+  if (KNOWN_BARE_FILENAMES.has(base)) {
+    return { raw, path: s, startLine, endLine };
+  }
+
+  const dotIdx = base.lastIndexOf(".");
+  if (dotIdx <= 0 || dotIdx === base.length - 1) {
+    return null;
+  }
+  const ext = base.slice(dotIdx + 1).toLowerCase();
+  if (!KNOWN_CODE_EXTENSIONS.has(ext)) {
+    return null;
+  }
+
+  // Bare filename without slash: avoid matching domains/hostnames or obj.prop (like foo.md is OK,
+  // but require non-trivial base and known extension; exclude common non-file patterns like node.js? Actually node.js is fine if file exists).
+  if (!hasSlash && base.split(".").length > 3) {
+    return null;
+  }
+
+  return { raw, path: s, startLine, endLine };
+}

@@ -1,0 +1,613 @@
+package server
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"github.com/liu-zhengdong/clowder-ai/internal/store"
+)
+
+const (
+	maxVisualHTMLBytes  = 512 * 1024       // 512 KB
+	maxVisualMediaBytes = 8 * 1024 * 1024  // 8 MB
+	maxRawFileBytes     = 16 * 1024 * 1024 // 16 MB
+	maxPreviewTextBytes = 256 * 1024       // 256 KB
+	maxPreviewFullLines = 800
+	previewWindowLines  = 240
+)
+
+const visualHTMLCSP = "sandbox allow-scripts; default-src 'none'; " +
+	"script-src 'unsafe-inline' https://cdn.jsdelivr.net https://unpkg.com https://cdnjs.cloudflare.com https://esm.sh; " +
+	"style-src 'unsafe-inline' https://cdn.jsdelivr.net https://unpkg.com https://cdnjs.cloudflare.com https://fonts.googleapis.com; " +
+	"font-src data: https://fonts.gstatic.com https://cdn.jsdelivr.net https://unpkg.com https://cdnjs.cloudflare.com; " +
+	"img-src 'self' data: blob: http://127.0.0.1:* http://localhost:* https:; " +
+	"connect-src 'none';"
+
+var safeMediaMIMEs = map[string]string{
+	".png":  "image/png",
+	".jpg":  "image/jpeg",
+	".jpeg": "image/jpeg",
+	".gif":  "image/gif",
+	".webp": "image/webp",
+	".avif": "image/avif",
+	".bmp":  "image/bmp",
+	".svg":  "image/svg+xml",
+}
+
+var extToLang = map[string]string{
+	".go":     "go",
+	".ts":     "typescript",
+	".tsx":    "tsx",
+	".js":     "javascript",
+	".jsx":    "jsx",
+	".mjs":    "javascript",
+	".cjs":    "javascript",
+	".py":     "python",
+	".rs":     "rust",
+	".rb":     "ruby",
+	".java":   "java",
+	".kt":     "kotlin",
+	".swift":  "swift",
+	".c":      "c",
+	".h":      "c",
+	".cc":     "cpp",
+	".cpp":    "cpp",
+	".hpp":    "cpp",
+	".cs":     "csharp",
+	".sh":     "bash",
+	".zsh":    "bash",
+	".bash":   "bash",
+	".sql":    "sql",
+	".json":   "json",
+	".yaml":   "yaml",
+	".yml":    "yaml",
+	".toml":   "toml",
+	".xml":    "xml",
+	".html":   "html",
+	".htm":    "html",
+	".css":    "css",
+	".scss":   "scss",
+	".md":     "markdown",
+	".diff":   "diff",
+	".patch":  "diff",
+	".proto":  "protobuf",
+	".lua":    "lua",
+	".php":    "php",
+	".r":      "r",
+	".tex":    "latex",
+	".docker": "dockerfile",
+}
+
+// handleGetTopicVisual serves a single-file HTML visual or image written to the topic's
+// scratch visual directory ($CLOWDER_VISUAL_DIR / $ORCA_CHAT_SCRATCH_DIR).
+func (s *Server) handleGetTopicVisual(w http.ResponseWriter, r *http.Request) {
+	topicID := strings.TrimSpace(r.PathValue("id"))
+	name := strings.TrimSpace(r.PathValue("name"))
+	if !isSafeVisualFilename(name) {
+		writeErr(w, http.StatusBadRequest, errors.New("invalid visual file name"))
+		return
+	}
+	if _, err := s.store.GetTopic(r.Context(), topicID); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeErr(w, http.StatusNotFound, err)
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+
+	dir, err := s.engine.TopicVisualDir(topicID)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, errors.New("visual directory unavailable"))
+		return
+	}
+	target := filepath.Join(dir, name)
+	resolved, err := resolveWithinRoot(target, dir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			writeErr(w, http.StatusNotFound, errors.New("visual not found"))
+			return
+		}
+		writeErr(w, http.StatusForbidden, errors.New("invalid visual path"))
+		return
+	}
+
+	info, err := os.Stat(resolved)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, errors.New("visual not found"))
+		return
+	}
+	if info.IsDir() {
+		writeErr(w, http.StatusBadRequest, errors.New("path is a directory"))
+		return
+	}
+
+	ext := strings.ToLower(filepath.Ext(name))
+	if ext == ".html" || ext == ".htm" {
+		if info.Size() > maxVisualHTMLBytes {
+			writeErr(w, http.StatusRequestEntityTooLarge, errors.New("visual HTML exceeds 512 KB limit"))
+			return
+		}
+		f, err := os.Open(resolved)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		defer f.Close()
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Content-Security-Policy", visualHTMLCSP)
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Cache-Control", "no-store")
+		http.ServeContent(w, r, name, info.ModTime(), f)
+		return
+	}
+
+	mimeType, ok := safeMediaMIMEs[ext]
+	if !ok {
+		writeErr(w, http.StatusUnsupportedMediaType, errors.New("unsupported visual file type"))
+		return
+	}
+	if info.Size() > maxVisualMediaBytes {
+		writeErr(w, http.StatusRequestEntityTooLarge, errors.New("visual media exceeds 8 MB limit"))
+		return
+	}
+	f, err := os.Open(resolved)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	defer f.Close()
+	w.Header().Set("Content-Type", mimeType)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if ext == ".svg" {
+		w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline';")
+	}
+	http.ServeContent(w, r, name, info.ModTime(), f)
+}
+
+// handleGetTopicFile previews a text/code file (JSON) or serves a raw image/media file (?raw=1)
+// restricted strictly to the topic's attached projects, registered projects, or visual scratch dir.
+func (s *Server) handleGetTopicFile(w http.ResponseWriter, r *http.Request) {
+	topicID := strings.TrimSpace(r.PathValue("id"))
+	rawPath := strings.TrimSpace(r.URL.Query().Get("path"))
+	if rawPath == "" {
+		writeErr(w, http.StatusBadRequest, errors.New("path is required"))
+		return
+	}
+
+	tp, err := s.store.GetTopic(r.Context(), topicID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeErr(w, http.StatusNotFound, err)
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+
+	cleanPath, parsedStart, parsedEnd := parseFileRefSpec(rawPath)
+	startLine := parsePositiveInt(r.URL.Query().Get("start"), parsedStart)
+	endLine := parsePositiveInt(r.URL.Query().Get("end"), parsedEnd)
+	if endLine > 0 && startLine > 0 && endLine < startLine {
+		endLine = startLine
+	}
+
+	// Collect allowed roots in priority order: topic projects -> topic visual dir -> registered projects.
+	allowedRoots := make([]string, 0, len(tp.Projects)+4)
+	seenRoot := map[string]bool{}
+	addRoot := func(p string) {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			return
+		}
+		if abs, err := filepath.Abs(p); err == nil {
+			p = abs
+		}
+		if !seenRoot[p] {
+			seenRoot[p] = true
+			allowedRoots = append(allowedRoots, p)
+		}
+	}
+	for _, p := range tp.Projects {
+		addRoot(p.Path)
+	}
+	if vdir, vErr := s.engine.TopicVisualDir(topicID); vErr == nil && vdir != "" {
+		addRoot(vdir)
+	}
+	if allProjects, pErr := s.store.ListProjects(r.Context()); pErr == nil {
+		for _, p := range allProjects {
+			addRoot(p.Path)
+		}
+	}
+
+	resolved, matchedRoot, err := resolveTopicFilePath(cleanPath, allowedRoots)
+	if err != nil {
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			writeErr(w, http.StatusNotFound, errors.New("file not found"))
+		case errors.Is(err, os.ErrPermission):
+			writeErr(w, http.StatusForbidden, errors.New("path outside allowed workspace roots"))
+		default:
+			writeErr(w, http.StatusBadRequest, err)
+		}
+		return
+	}
+
+	info, err := os.Stat(resolved)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, errors.New("file not found"))
+		return
+	}
+	if info.IsDir() {
+		writeErr(w, http.StatusBadRequest, errors.New("path is a directory"))
+		return
+	}
+
+	ext := strings.ToLower(filepath.Ext(resolved))
+	mimeType, isImage := safeMediaMIMEs[ext]
+
+	if r.URL.Query().Get("raw") == "1" || r.URL.Query().Get("raw") == "true" {
+		if !isImage {
+			writeErr(w, http.StatusUnsupportedMediaType, errors.New("raw mode only supports image files"))
+			return
+		}
+		if info.Size() > maxRawFileBytes {
+			writeErr(w, http.StatusRequestEntityTooLarge, errors.New("file too large"))
+			return
+		}
+		f, err := os.Open(resolved)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		defer f.Close()
+		w.Header().Set("Content-Type", mimeType)
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		if ext == ".svg" {
+			w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline';")
+		}
+		http.ServeContent(w, r, filepath.Base(resolved), info.ModTime(), f)
+		return
+	}
+
+	relPath := filepath.Base(resolved)
+	if matchedRoot != "" {
+		if rootEval, rErr := filepath.EvalSymlinks(matchedRoot); rErr == nil {
+			matchedRoot = rootEval
+		}
+		if rel, rErr := filepath.Rel(matchedRoot, resolved); rErr == nil && !strings.HasPrefix(rel, "..") {
+			relPath = filepath.ToSlash(rel)
+		}
+	}
+
+	rawURL := fmt.Sprintf("/api/v1/topics/%s/file?path=%s&raw=1", url.PathEscape(topicID), url.QueryEscape(resolved))
+	if isImage {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"path":     resolved,
+			"relPath":  relPath,
+			"name":     filepath.Base(resolved),
+			"size":     info.Size(),
+			"isImage":  true,
+			"mimeType": mimeType,
+			"rawUrl":   rawURL,
+		})
+		return
+	}
+
+	f, err := os.Open(resolved)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	defer f.Close()
+
+	data, err := io.ReadAll(io.LimitReader(f, maxPreviewTextBytes+1))
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	byteTruncated := len(data) > maxPreviewTextBytes
+	if byteTruncated {
+		data = data[:maxPreviewTextBytes]
+	}
+
+	sampleLen := len(data)
+	if sampleLen > 8192 {
+		sampleLen = 8192
+	}
+	if bytes.IndexByte(data[:sampleLen], 0) >= 0 {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"path":     resolved,
+			"relPath":  relPath,
+			"name":     filepath.Base(resolved),
+			"size":     info.Size(),
+			"isBinary": true,
+		})
+		return
+	}
+
+	text := strings.ReplaceAll(string(data), "\r\n", "\n")
+	lines := strings.Split(text, "\n")
+	totalLines := len(lines)
+
+	sliceStart := 1
+	sliceEnd := totalLines
+	lineTruncated := byteTruncated
+
+	if totalLines > maxPreviewFullLines || startLine > 0 {
+		if startLine <= 0 {
+			sliceStart = 1
+			sliceEnd = maxPreviewFullLines
+			if sliceEnd > totalLines {
+				sliceEnd = totalLines
+			}
+			if sliceEnd < totalLines {
+				lineTruncated = true
+			}
+		} else {
+			focusStart := startLine
+			if focusStart > totalLines {
+				focusStart = totalLines
+			}
+			focusEnd := endLine
+			if focusEnd <= 0 {
+				focusEnd = focusStart
+			}
+			if focusEnd > totalLines {
+				focusEnd = totalLines
+			}
+			if totalLines <= maxPreviewFullLines {
+				sliceStart = 1
+				sliceEnd = totalLines
+			} else {
+				pad := previewWindowLines / 2
+				sliceStart = focusStart - pad
+				if sliceStart < 1 {
+					sliceStart = 1
+				}
+				sliceEnd = focusEnd + pad
+				if sliceEnd > totalLines {
+					sliceEnd = totalLines
+				}
+				if sliceEnd-sliceStart+1 > maxPreviewFullLines {
+					sliceEnd = sliceStart + maxPreviewFullLines - 1
+				}
+				if sliceStart > 1 || sliceEnd < totalLines {
+					lineTruncated = true
+				}
+			}
+		}
+	}
+
+	content := strings.Join(lines[sliceStart-1:sliceEnd], "\n")
+	lang := detectLanguage(resolved)
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"path":       resolved,
+		"relPath":    relPath,
+		"name":       filepath.Base(resolved),
+		"size":       info.Size(),
+		"language":   lang,
+		"totalLines": totalLines,
+		"startLine":  sliceStart,
+		"endLine":    sliceEnd,
+		"focusStart": startLine,
+		"focusEnd":   endLine,
+		"content":    content,
+		"truncated":  lineTruncated,
+		"isImage":    false,
+		"isBinary":   false,
+	})
+}
+
+func isSafeVisualFilename(name string) bool {
+	if name == "" || name == "." || name == ".." || strings.HasPrefix(name, ".") {
+		return false
+	}
+	if strings.ContainsAny(name, `/\`) {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		ok := (c >= 'a' && c <= 'z') ||
+			(c >= 'A' && c <= 'Z') ||
+			(c >= '0' && c <= '9') ||
+			c == '.' || c == '_' || c == '-'
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func resolveWithinRoot(candidate, root string) (string, error) {
+	rootAbs, err := filepath.Abs(root)
+	if err != nil {
+		return "", err
+	}
+	rootEval, err := filepath.EvalSymlinks(rootAbs)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", os.ErrNotExist
+		}
+		return "", err
+	}
+	candAbs, err := filepath.Abs(candidate)
+	if err != nil {
+		return "", err
+	}
+	candEval, err := filepath.EvalSymlinks(candAbs)
+	if err != nil {
+		return "", err
+	}
+	if !isPathWithin(candEval, rootEval) {
+		return "", os.ErrPermission
+	}
+	return candEval, nil
+}
+
+func resolveTopicFilePath(cleanPath string, allowedRoots []string) (resolved, matchedRoot string, err error) {
+	if len(allowedRoots) == 0 {
+		return "", "", os.ErrPermission
+	}
+	if filepath.IsAbs(cleanPath) {
+		candEval, statErr := filepath.EvalSymlinks(cleanPath)
+		if statErr != nil {
+			if errors.Is(statErr, os.ErrNotExist) {
+				return "", "", os.ErrNotExist
+			}
+			return "", "", statErr
+		}
+		for _, root := range allowedRoots {
+			rootEval, rErr := filepath.EvalSymlinks(root)
+			if rErr != nil {
+				continue
+			}
+			if isPathWithin(candEval, rootEval) {
+				return candEval, root, nil
+			}
+		}
+		return "", "", os.ErrPermission
+	}
+
+	// Relative path: search attached roots in order.
+	trimmed := strings.TrimPrefix(cleanPath, "./")
+	var lastPermErr error
+	for _, root := range allowedRoots {
+		joined := filepath.Join(root, trimmed)
+		res, rErr := resolveWithinRoot(joined, root)
+		if rErr == nil {
+			return res, root, nil
+		}
+		if errors.Is(rErr, os.ErrPermission) {
+			lastPermErr = rErr
+		}
+	}
+	if lastPermErr != nil {
+		return "", "", lastPermErr
+	}
+	return "", "", os.ErrNotExist
+}
+
+func isPathWithin(target, root string) bool {
+	rel, err := filepath.Rel(root, target)
+	if err != nil {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+func parseFileRefSpec(raw string) (cleanPath string, startLine, endLine int) {
+	s := strings.TrimSpace(raw)
+	if strings.HasPrefix(s, "file://") {
+		if u, err := url.Parse(s); err == nil {
+			if u.Fragment != "" {
+				startLine, endLine = parseLineFragment(u.Fragment)
+			}
+			if decoded, uErr := url.PathUnescape(u.Path); uErr == nil && decoded != "" {
+				s = decoded
+			} else {
+				s = strings.TrimPrefix(s, "file://")
+			}
+		} else {
+			s = strings.TrimPrefix(s, "file://")
+		}
+	}
+
+	if idx := strings.IndexByte(s, '#'); idx >= 0 {
+		frag := s[idx+1:]
+		if fs, fe := parseLineFragment(frag); fs > 0 {
+			startLine, endLine = fs, fe
+		}
+		s = s[:idx]
+	}
+
+	// Parse trailing :line or :start-end or :line:col (without breaking Windows drive letters).
+	if idx := strings.LastIndexByte(s, ':'); idx > 1 {
+		tail := s[idx+1:]
+		if fs, fe, ok := parseColonLineSpec(tail); ok {
+			startLine, endLine = fs, fe
+			s = s[:idx]
+			// Handle path:line:col by checking if another :line remains
+			if idx2 := strings.LastIndexByte(s, ':'); idx2 > 1 {
+				if fs2, fe2, ok2 := parseColonLineSpec(s[idx2+1:]); ok2 && fe == 0 {
+					startLine, endLine = fs2, fe2
+					s = s[:idx2]
+				}
+			}
+		}
+	}
+
+	return filepath.Clean(s), startLine, endLine
+}
+
+func parseLineFragment(frag string) (int, int) {
+	frag = strings.TrimSpace(frag)
+	if frag == "" {
+		return 0, 0
+	}
+	frag = strings.TrimPrefix(strings.TrimPrefix(frag, "L"), "l")
+	parts := strings.SplitN(frag, "-", 2)
+	s, err := strconv.Atoi(strings.TrimSpace(parts[0]))
+	if err != nil || s <= 0 {
+		return 0, 0
+	}
+	if len(parts) == 2 {
+		eRaw := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(parts[1]), "L"), "l")
+		if e, eErr := strconv.Atoi(eRaw); eErr == nil && e >= s {
+			return s, e
+		}
+	}
+	return s, 0
+}
+
+func parseColonLineSpec(tail string) (int, int, bool) {
+	tail = strings.TrimSpace(tail)
+	if tail == "" {
+		return 0, 0, false
+	}
+	if strings.Contains(tail, "-") {
+		parts := strings.SplitN(tail, "-", 2)
+		s, err1 := strconv.Atoi(parts[0])
+		e, err2 := strconv.Atoi(parts[1])
+		if err1 == nil && err2 == nil && s > 0 && e >= s {
+			return s, e, true
+		}
+		return 0, 0, false
+	}
+	n, err := strconv.Atoi(tail)
+	if err == nil && n > 0 {
+		return n, 0, true
+	}
+	return 0, 0, false
+}
+
+func parsePositiveInt(raw string, fallback int) int {
+	n, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || n <= 0 {
+		return fallback
+	}
+	return n
+}
+
+func detectLanguage(path string) string {
+	base := strings.ToLower(filepath.Base(path))
+	switch base {
+	case "makefile", "gnumakefile":
+		return "makefile"
+	case "dockerfile":
+		return "dockerfile"
+	}
+	if lang, ok := extToLang[strings.ToLower(filepath.Ext(base))]; ok {
+		return lang
+	}
+	return "text"
+}

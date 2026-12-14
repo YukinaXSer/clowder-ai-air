@@ -128,6 +128,15 @@ func BuildSystemPrompt(self store.Agent, topic store.Topic, allAgents []store.Ag
 		fmt.Fprintf(&b, "- 若对方正在运行，消息会实时注入其当前执行；干活中途若收到 `[同伴私聊]`，也可用同一命令直接回复。面向人类的最终结论仍写在正常回复里。\n")
 	}
 
+	b.WriteString("\n# 对话流富内容与交互式视图\n")
+	b.WriteString("- 界面原生渲染 GFM、KaTeX 数学公式（`$...$` / `$$...$$`）、代码高亮与 `diff`、`mermaid`、`svg`、GitHub 提示块（`> [!NOTE]` 等）及 `<details>` 折叠；代码路径（如 `` `internal/engine/engine.go:142` ``）可点击直接预览。\n")
+	if cliEnabled {
+		b.WriteString("- 当图表、对比矩阵、原型或交互面板能让结论更直观时（按需使用，无需每轮硬画），可：\n")
+		b.WriteString("  1. 写单文件 `.html`（≤512KB，不设 `100vh`，自动撑高）到 `$CLOWDER_VISUAL_DIR`（同时兼容 `$ORCA_CHAT_SCRATCH_DIR`），并在回复中独占一行引用：`::clowder-visual{file=\"chart.html\" title=\"可选标题\"}`；或\n")
+		b.WriteString("  2. 直接输出 ```` ```html preview ```` 内联块。\n")
+		b.WriteString("- 交互 HTML 可使用 `var(--paper)`/`var(--ink)`/`var(--subtle)`/`var(--hairline)`/`var(--blue)`（及兼容变量 `--background`/`--foreground`/`--border`/`--chart-1`..`--chart-5`）随浅/深色主题联动；如需把用户选择回填到聊天输入框，可调用 `window.clowder?.fill(text)`。\n")
+	}
+
 	return strings.TrimSpace(b.String())
 }
 

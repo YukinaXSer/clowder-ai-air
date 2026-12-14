@@ -108,6 +108,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/topics/{id}/cancel", s.handleCancel)
 	s.mux.HandleFunc("GET /api/v1/topics/{id}/events", s.handleTopicEvents)
 	s.mux.HandleFunc("PUT /api/v1/topics/{id}/fs-watch", s.handleSetTopicFSWatch)
+	s.mux.HandleFunc("GET /api/v1/topics/{id}/visuals/{name}", s.handleGetTopicVisual)
+	s.mux.HandleFunc("GET /api/v1/topics/{id}/file", s.handleGetTopicFile)
 
 	// Decision API Settings
 	s.mux.HandleFunc("GET /api/v1/settings/decision", s.handleGetDecisionConfig)

@@ -184,6 +184,33 @@ export interface PickFolderResult {
   unsupported?: boolean;
 }
 
+export interface TopicFilePreview {
+  path: string;
+  relPath: string;
+  name: string;
+  size: number;
+  language?: string;
+  totalLines?: number;
+  startLine?: number;
+  endLine?: number;
+  focusStart?: number;
+  focusEnd?: number;
+  content?: string;
+  truncated?: boolean;
+  isImage?: boolean;
+  isBinary?: boolean;
+  mimeType?: string;
+  rawUrl?: string;
+}
+
+export function topicVisualUrl(topicId: string, fileName: string): string {
+  return `/api/v1/topics/${encodeURIComponent(topicId)}/visuals/${encodeURIComponent(fileName)}`;
+}
+
+export function topicFileRawUrl(topicId: string, filePath: string): string {
+  return `/api/v1/topics/${encodeURIComponent(topicId)}/file?path=${encodeURIComponent(filePath)}&raw=1`;
+}
+
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
     ...init,
@@ -312,6 +339,15 @@ export const api = {
     ).then((r) => r.trees),
   pickFolder: () =>
     req<PickFolderResult>("/api/v1/fs/pick", { method: "POST" }),
+  getTopicFile: (topicId: string, path: string, opts?: { start?: number; end?: number }) => {
+    const qs = new URLSearchParams();
+    qs.set("path", path);
+    if (opts?.start && opts.start > 0) qs.set("start", String(opts.start));
+    if (opts?.end && opts.end > 0) qs.set("end", String(opts.end));
+    return req<TopicFilePreview>(
+      `/api/v1/topics/${encodeURIComponent(topicId)}/file?${qs.toString()}`,
+    );
+  },
 };
 
 export interface TopicSSEHandlers {

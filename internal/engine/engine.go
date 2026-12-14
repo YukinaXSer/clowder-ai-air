@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -948,6 +949,15 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 			"CLOWDER_AGENT_ID":  agent.ID,
 			"CLOWDER_BIN":       binPath,
 			"CLOWDER_DATA_PATH": dataPath,
+		}
+	}
+	if visualDir, vErr := TopicVisualDir(dataPath, task.topicID); vErr == nil && visualDir != "" {
+		if mkErr := os.MkdirAll(visualDir, 0700); mkErr == nil {
+			if runEnv == nil {
+				runEnv = map[string]string{}
+			}
+			runEnv["CLOWDER_VISUAL_DIR"] = visualDir
+			runEnv["ORCA_CHAT_SCRATCH_DIR"] = visualDir
 		}
 	}
 

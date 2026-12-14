@@ -1,5 +1,5 @@
 import { ArrowRight, AtSign, Check, ChevronRight, Compass, Copy, CornerDownRight, Folder, FolderPlus, Info, MessageSquare, PanelRight, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   STATUS_META,
   type Agent,
@@ -12,6 +12,8 @@ import { AgentAvatar, getHarnessInfo } from "./AgentAvatar";
 import { Composer } from "./Composer";
 import { FolderPickerPopover, shortenHomePath } from "./FolderPickerPopover";
 import { LeadRoster } from "./LeadRoster";
+import { FilePreviewModal } from "./markdown/FilePreviewModal";
+import { MarkdownContent } from "./markdown/MarkdownContent";
 
 interface ChatPaneProps {
   topic: Topic;
@@ -146,6 +148,9 @@ export function ChatPane({
   const [expandedStepsIds, setExpandedStepsIds] = useState<Record<string, boolean>>({});
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
+  const [previewFileRef, setPreviewFileRef] = useState<string | null>(null);
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
   const copyTimerRef = useRef<number | null>(null);
   const highlightTimerRef = useRef<number | null>(null);
   const titleInputRef = useRef<HTMLInputElement>(null);
@@ -169,7 +174,37 @@ export function ChatPane({
   useEffect(() => {
     setEditingTitle(false);
     setRepoMenuMode("closed");
+    setPreviewFileRef(null);
   }, [topic.id]);
+
+  const handleOpenFile = useCallback((ref: string) => {
+    setPreviewFileRef(ref);
+  }, []);
+
+  const handleFillComposer = useCallback(
+    (text: string) => {
+      const curr = draftRef.current;
+      const next = curr && !curr.endsWith("\n") && !curr.endsWith(" ") ? `${curr}\n${text}` : `${curr}${text}`;
+      onDraftChange(next);
+    },
+    [onDraftChange],
+  );
+
+  const handleQuoteFile = useCallback(
+    (refText: string) => {
+      const curr = draftRef.current;
+      const sep = curr && !curr.endsWith(" ") && !curr.endsWith("\n") ? " " : "";
+      onDraftChange(`${curr}${sep}${refText} `);
+    },
+    [onDraftChange],
+  );
+
+  const handleSendFromVisual = useCallback(
+    (text: string) => {
+      void onSend(text);
+    },
+    [onSend],
+  );
 
   useEffect(() => {
     if (repoMenuMode !== "summary") return;
@@ -550,7 +585,19 @@ export function ChatPane({
                               </span>
                             )}
                           </div>
-                          {dm.content && <div className="dm-item-body">{dm.content}</div>}
+                          {dm.content && (
+                            <div className="dm-item-body">
+                              <MarkdownContent
+                                content={dm.content}
+                                topicId={topic.id}
+                                agents={agents}
+                                streaming={dm.status === "streaming"}
+                                compact
+                                onOpenFile={handleOpenFile}
+                                onFillComposer={handleFillComposer}
+                              />
+                            </div>
+                          )}
                           {dm.errorText && <div className="msg-error">{dm.errorText}</div>}
                         </div>
                       );
@@ -568,7 +615,15 @@ export function ChatPane({
                   id={`msg-${m.id}`}
                   key={m.id}
                 >
-                  <div className="msg-user">{m.content}</div>
+                  <div className="msg-user">
+                    <MarkdownContent
+                      content={m.content}
+                      topicId={topic.id}
+                      agents={agents}
+                      compact
+                      onOpenFile={handleOpenFile}
+                    />
+                  </div>
                   {m.routingNote && <div className="msg-user-note">{m.routingNote}</div>}
                 </div>
               );
@@ -800,7 +855,18 @@ export function ChatPane({
 
                   {hasSteps && isStepsOpen && (
                     <div className="steps-panel">
-                      {m.thinking && <div className="steps-think-text">{m.thinking}</div>}
+                      {m.thinking && (
+                        <div className="steps-think-text">
+                          <MarkdownContent
+                            content={m.thinking}
+                            topicId={topic.id}
+                            agents={agents}
+                            streaming={m.status === "streaming"}
+                            compact
+                            onOpenFile={handleOpenFile}
+                          />
+                        </div>
+                      )}
                       {allToolEvents.length > 0 && (
                         <div className="steps-tool-list">
                           {allToolEvents.map((te, idx) => (
@@ -829,7 +895,19 @@ export function ChatPane({
                     </div>
                   )}
 
-                  {m.content && <div className="msg-body">{m.content}</div>}
+                  {m.content && (
+                    <div className="msg-body">
+                      <MarkdownContent
+                        content={m.content}
+                        topicId={topic.id}
+                        agents={agents}
+                        streaming={m.status === "streaming"}
+                        onOpenFile={handleOpenFile}
+                        onFillComposer={handleFillComposer}
+                        onSendPrompt={handleSendFromVisual}
+                      />
+                    </div>
+                  )}
 
                   {m.decision && (
                     <div className={`decision-box${m.decision.resolved ? " is-done" : ""}`}>
@@ -891,6 +969,15 @@ export function ChatPane({
         onSend={onSend}
         onCancel={onCancel}
       />
+
+      {previewFileRef && (
+        <FilePreviewModal
+          topicId={topic.id}
+          fileRef={previewFileRef}
+          onQuoteFile={handleQuoteFile}
+          onClose={() => setPreviewFileRef(null)}
+        />
+      )}
     </section>
   );
 }

@@ -1,0 +1,385 @@
+import "katex/dist/katex.min.css";
+import { AlertCircle, AlertTriangle, FileText, Flame, Info, Lightbulb } from "lucide-react";
+import React, { Children, isValidElement, memo, useMemo, useState, type ReactNode } from "react";
+import ReactMarkdown, { type Components } from "react-markdown";
+import rehypeKatex from "rehype-katex";
+import rehypeRaw from "rehype-raw";
+import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
+import remarkGfm from "remark-gfm";
+import remarkMath from "remark-math";
+import { topicFileRawUrl, type Agent } from "../../lib/api";
+import { CodeBlock } from "./CodeBlock";
+import { ImageLightbox } from "./FilePreviewModal";
+import { HtmlVisualFrame } from "./HtmlVisualFrame";
+import { parseCodePathRef, preprocessMarkdown } from "./preprocess";
+
+export interface MarkdownContentProps {
+  content: string;
+  topicId?: string;
+  agents?: Agent[];
+  streaming?: boolean;
+  compact?: boolean;
+  onOpenFile?: (fileRef: string) => void;
+  onFillComposer?: (text: string) => void;
+  onSendPrompt?: (text: string) => void;
+}
+
+// Allow safe rich HTML elements (details/summary/kbd/mark/sub/sup/task checkbox) and math classes
+// before rehype-katex transforms math nodes into KaTeX DOM.
+const sanitizeSchema = {
+  ...defaultSchema,
+  tagNames: [
+    ...(defaultSchema.tagNames ?? []),
+    "details",
+    "summary",
+    "kbd",
+    "mark",
+    "sub",
+    "sup",
+    "ins",
+    "del",
+  ],
+  protocols: {
+    ...defaultSchema.protocols,
+    href: ["http", "https", "mailto", "file"],
+    src: ["http", "https", "file", "data"],
+  },
+  attributes: {
+    ...defaultSchema.attributes,
+    code: [
+      ...(defaultSchema.attributes?.code ?? []),
+      ["className", /^(language-.+|math-inline|math-display)$/],
+    ],
+    span: [
+      ...(defaultSchema.attributes?.span ?? []),
+      ["className", /^(math|math-inline|math-display)$/],
+    ],
+    div: [
+      ...(defaultSchema.attributes?.div ?? []),
+      ["className", /^(math|math-inline|math-display)$/],
+    ],
+    details: ["open"],
+    input: ["type", "checked", "disabled"],
+  },
+};
+
+type AlertKind = "note" | "tip" | "important" | "warning" | "caution";
+
+const ALERT_META: Record<AlertKind, { label: string; Icon: typeof Info }> = {
+  note: { label: "说明", Icon: Info },
+  tip: { label: "提示", Icon: Lightbulb },
+  important: { label: "重要", Icon: AlertCircle },
+  warning: { label: "注意", Icon: AlertTriangle },
+  caution: { label: "警告", Icon: Flame },
+};
+
+const ALERT_MARKER_RE = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*(?:\n|$)/i;
+
+function extractGitHubAlert(children: ReactNode): { kind: AlertKind; body: ReactNode } | null {
+  const arr = Children.toArray(children).filter(
+    (c) => !(typeof c === "string" && c.trim() === ""),
+  );
+  if (arr.length === 0) return null;
+  const first = arr[0];
+  if (!isValidElement<{ children?: ReactNode }>(first)) {
+    return null;
+  }
+  const pChildren = Children.toArray(first.props.children);
+  if (pChildren.length === 0 || typeof pChildren[0] !== "string") {
+    return null;
+  }
+  const match = pChildren[0].match(ALERT_MARKER_RE);
+  if (!match) return null;
+
+  const kind = match[1].toLowerCase() as AlertKind;
+  const remainderFirstText = pChildren[0].slice(match[0].length);
+  const newPChildren: ReactNode[] = [];
+  if (remainderFirstText) newPChildren.push(remainderFirstText);
+  for (let i = 1; i < pChildren.length; i++) {
+    newPChildren.push(pChildren[i]);
+  }
+  // Drop leading <br> left after "[!NOTE]\n"
+  if (newPChildren.length > 0 && isValidElement(newPChildren[0]) && newPChildren[0].type === "br") {
+    newPChildren.shift();
+  }
+
+  const nextNodes: ReactNode[] = [];
+  if (newPChildren.length > 0) {
+    nextNodes.push(React.cloneElement(first, { key: "alert-p0" }, ...newPChildren));
+  }
+  for (let i = 1; i < arr.length; i++) {
+    nextNodes.push(arr[i]);
+  }
+  return { kind, body: nextNodes };
+}
+
+function resolveImageSrc(src: string | undefined, topicId?: string): string | undefined {
+  if (!src) return undefined;
+  const s = src.trim();
+  if (!s) return undefined;
+  if (
+    s.startsWith("http://") ||
+    s.startsWith("https://") ||
+    s.startsWith("data:") ||
+    s.startsWith("blob:") ||
+    s.startsWith("/api/")
+  ) {
+    return s;
+  }
+  if (topicId) {
+    return topicFileRawUrl(topicId, s);
+  }
+  return s;
+}
+
+function buildMentionLookup(agents?: Agent[]): Map<string, Agent> {
+  const map = new Map<string, Agent>();
+  if (!agents) return map;
+  for (const a of agents) {
+    for (const key of [a.id, a.name, ...(a.aliases ?? [])]) {
+      const k = key.trim().toLowerCase();
+      if (k) map.set(k, a);
+    }
+  }
+  return map;
+}
+
+const MENTION_TOKEN_RE = /(^|[\s([（【，。；：、])(@[A-Za-z0-9_.-]+)/g;
+
+function decorateMentions(node: ReactNode, lookup: Map<string, Agent>): ReactNode {
+  if (lookup.size === 0) return node;
+  return Children.map(node, (child, idx) => {
+    if (typeof child !== "string" || !child.includes("@")) return child;
+    const parts: ReactNode[] = [];
+    let lastIndex = 0;
+    MENTION_TOKEN_RE.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = MENTION_TOKEN_RE.exec(child)) !== null) {
+      const prefix = m[1];
+      const token = m[2];
+      const name = token.slice(1).toLowerCase();
+      const agent = lookup.get(name);
+      if (!agent) continue;
+
+      const tokenStart = m.index + prefix.length;
+      if (tokenStart > lastIndex) {
+        parts.push(child.slice(lastIndex, tokenStart));
+      }
+      parts.push(
+        <span
+          key={`m-${idx}-${tokenStart}`}
+          className="md-mention-chip"
+          style={{
+            color: agent.color || "var(--blue)",
+            backgroundColor: `color-mix(in srgb, ${agent.color || "#2383e2"} 11%, transparent)`,
+          }}
+        >
+          @{agent.displayName || agent.name}
+        </span>,
+      );
+      lastIndex = tokenStart + token.length;
+    }
+    if (parts.length === 0) return child;
+    if (lastIndex < child.length) parts.push(child.slice(lastIndex));
+    return parts;
+  });
+}
+
+function MarkdownContentInner({
+  content,
+  topicId,
+  agents,
+  streaming = false,
+  compact = false,
+  onOpenFile,
+  onFillComposer,
+  onSendPrompt,
+}: MarkdownContentProps) {
+  const [lightboxImg, setLightboxImg] = useState<{ src: string; alt?: string } | null>(null);
+
+  const preprocessed = useMemo(
+    () => preprocessMarkdown(content, streaming),
+    [content, streaming],
+  );
+  const mentionLookup = useMemo(() => buildMentionLookup(agents), [agents]);
+
+  const remarkPlugins = useMemo(() => [remarkGfm, remarkMath], []);
+  const rehypePlugins = useMemo(
+    () => [
+      rehypeRaw,
+      [rehypeSanitize, sanitizeSchema] as [typeof rehypeSanitize, typeof sanitizeSchema],
+      [rehypeKatex, { throwOnError: false, strict: false }] as [typeof rehypeKatex, { throwOnError: boolean; strict: boolean }],
+    ],
+    [],
+  );
+
+  const buildComponents = (segmentUnclosedFence: boolean): Components => ({
+    // Pass fenced code blocks cleanly to CodeBlock (bypassing default <pre> wrapper).
+    pre({ children }) {
+      const child = Children.toArray(children)[0];
+      if (isValidElement<{ className?: string; children?: ReactNode }>(child)) {
+        const cls = child.props.className ?? "";
+        if (!cls.includes("math-display")) {
+          const rawCode = extractText(child.props.children);
+          return (
+            <CodeBlock
+              className={cls}
+              code={rawCode}
+              topicId={topicId}
+              streaming={streaming && segmentUnclosedFence}
+              onFillComposer={onFillComposer}
+              onSendPrompt={onSendPrompt}
+            />
+          );
+        }
+      }
+      return <pre className="md-code-pre">{children}</pre>;
+    },
+
+    code({ node: _node, className, children, ...rest }) {
+      const text = extractText(children);
+      // Inline code: detect workspace file paths & line numbers -> clickable chip!
+      if (!className && onOpenFile && topicId && !text.includes("\n")) {
+        const ref = parseCodePathRef(text);
+        if (ref) {
+          return (
+            <button
+              type="button"
+              className="md-file-ref"
+              title={`点击预览 ${ref.raw}`}
+              onClick={() => onOpenFile(ref.raw)}
+            >
+              <FileText size={11.5} className="md-file-ref-icon" />
+              <span>{text}</span>
+            </button>
+          );
+        }
+      }
+      return (
+        <code className={className ? `md-inline-code ${className}` : "md-inline-code"} {...rest}>
+          {children}
+        </code>
+      );
+    },
+
+    p({ children }) {
+      return <p>{decorateMentions(children, mentionLookup)}</p>;
+    },
+
+    li({ children, className }) {
+      return <li className={className}>{decorateMentions(children, mentionLookup)}</li>;
+    },
+
+    blockquote({ children }) {
+      const alert = extractGitHubAlert(children);
+      if (alert) {
+        const { label, Icon } = ALERT_META[alert.kind];
+        return (
+          <div className={`md-alert is-${alert.kind}`}>
+            <div className="md-alert-title">
+              <Icon size={13.5} />
+              <span>{label}</span>
+            </div>
+            <div className="md-alert-body">{alert.body}</div>
+          </div>
+        );
+      }
+      return <blockquote>{children}</blockquote>;
+    },
+
+    table({ children }) {
+      return (
+        <div className="md-table-wrap">
+          <table>{children}</table>
+        </div>
+      );
+    },
+
+    a({ href, children, title }) {
+      if (href && href.startsWith("file://") && onOpenFile && topicId) {
+        return (
+          <button
+            type="button"
+            className="md-file-ref is-link"
+            title={title || `预览 ${href}`}
+            onClick={() => onOpenFile(href)}
+          >
+            <FileText size={11.5} className="md-file-ref-icon" />
+            <span>{children}</span>
+          </button>
+        );
+      }
+      return (
+        <a href={href} title={title} target="_blank" rel="noopener noreferrer">
+          {children}
+        </a>
+      );
+    },
+
+    img({ src, alt, title }) {
+      const resolved = resolveImageSrc(src, topicId);
+      if (!resolved) return null;
+      return (
+        <img
+          src={resolved}
+          alt={alt ?? ""}
+          title={title}
+          loading="lazy"
+          className="md-img"
+          onClick={() => setLightboxImg({ src: resolved, alt: alt ?? title })}
+        />
+      );
+    },
+  });
+
+  if (preprocessed.segments.length === 0) return null;
+
+  return (
+    <div className={`md-root${compact ? " is-compact" : ""}`}>
+      {preprocessed.segments.map((seg, idx) => {
+        if (seg.kind === "visual") {
+          return (
+            <HtmlVisualFrame
+              key={`vis-${idx}-${seg.file}`}
+              file={seg.file}
+              title={seg.title}
+              topicId={topicId}
+              streaming={streaming}
+              onFillComposer={onFillComposer}
+              onSendPrompt={onSendPrompt}
+            />
+          );
+        }
+        return (
+          <ReactMarkdown
+            key={`md-${idx}`}
+            remarkPlugins={remarkPlugins}
+            rehypePlugins={rehypePlugins}
+            components={buildComponents(Boolean(seg.unclosedFence))}
+          >
+            {seg.text}
+          </ReactMarkdown>
+        );
+      })}
+
+      {lightboxImg && (
+        <ImageLightbox
+          src={lightboxImg.src}
+          alt={lightboxImg.alt}
+          onClose={() => setLightboxImg(null)}
+        />
+      )}
+    </div>
+  );
+}
+
+function extractText(node: ReactNode): string {
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(extractText).join("");
+  if (isValidElement<{ children?: ReactNode }>(node)) {
+    return extractText(node.props.children);
+  }
+  return "";
+}
+
+export const MarkdownContent = memo(MarkdownContentInner);
