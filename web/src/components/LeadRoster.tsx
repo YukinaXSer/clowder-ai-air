@@ -1,0 +1,174 @@
+import { Compass, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { Agent } from "../lib/api";
+import { AgentAvatar, getHarnessInfo } from "./AgentAvatar";
+
+interface LeadRosterProps {
+  agents: Agent[];
+  leadAgentId: string;
+  placement: "hero" | "topbar";
+  onSelect: (agentId: string) => void | Promise<void>;
+}
+
+const MAX_INLINE_OTHERS = 5;
+
+/**
+ * Scheme B direct member-avatar roster for topic coordinator ("统筹"):
+ * - Unset: quiet Compass icon + equal-weight member avatars (1-click sets coordinator).
+ * - Set: selected member expands into a subtle pill with Compass icon + clear button,
+ *   remaining members step back cleanly beside it (stacked and fanning on hover in topbar).
+ * - Zero "统筹" text badge clutter; role is communicated via the Compass icon and tooltips.
+ */
+export function LeadRoster({ agents, leadAgentId, placement, onSelect }: LeadRosterProps) {
+  const [busy, setBusy] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const moreRef = useRef<HTMLDivElement>(null);
+
+  const availAgents = useMemo(() => agents.filter((a) => a.available), [agents]);
+  const leadAgent = useMemo(
+    () => (leadAgentId ? agents.find((a) => a.id === leadAgentId) ?? null : null),
+    [agents, leadAgentId],
+  );
+
+  const others = useMemo(
+    () => (leadAgent ? availAgents.filter((a) => a.id !== leadAgent.id) : availAgents),
+    [availAgents, leadAgent],
+  );
+
+  const hasOverflow = others.length > MAX_INLINE_OTHERS;
+  const visibleOthers = hasOverflow ? others.slice(0, MAX_INLINE_OTHERS - 1) : others;
+  const overflowOthers = hasOverflow ? others.slice(MAX_INLINE_OTHERS - 1) : [];
+
+  useEffect(() => {
+    if (!moreOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (moreRef.current && !moreRef.current.contains(e.target as Node)) {
+        setMoreOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMoreOpen(false);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [moreOpen]);
+
+  if (availAgents.length === 0 && !leadAgent) return null;
+
+  const handlePick = async (nextId: string) => {
+    if (busy) return;
+    setMoreOpen(false);
+    const resolved = nextId === leadAgentId ? "" : nextId;
+    try {
+      const result = onSelect(resolved);
+      if (result && typeof (result as Promise<void>).then === "function") {
+        setBusy(true);
+        await result;
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const isTopbar = placement === "topbar";
+  const avSize = isTopbar ? 24 : 26;
+
+  return (
+    <div
+      className={`lead-roster${isTopbar ? " is-topbar" : " is-hero"}${busy ? " is-busy" : ""}`}
+      role="group"
+      aria-label="本话题统筹成员"
+    >
+      {leadAgent ? (
+        <div
+          className="lead-pill"
+          title={`${leadAgent.displayName} 为本话题统筹（平时平等讨论，方案由其统一收口）`}
+        >
+          <AgentAvatar agent={leadAgent} size={18} />
+          <span className="lead-pill-name">{leadAgent.displayName}</span>
+          <span className="lead-icon-mark" aria-label="统筹">
+            <Compass size={13} />
+          </span>
+          <button
+            type="button"
+            className="lead-pill-clear"
+            disabled={busy}
+            title="取消统筹（恢复全员平等）"
+            aria-label={`取消 ${leadAgent.displayName} 的统筹`}
+            onClick={() => void handlePick("")}
+          >
+            <X size={11} />
+          </button>
+        </div>
+      ) : (
+        <span
+          className="lead-roster-hint"
+          title="点击右侧头像指定本话题统筹（可选）"
+          aria-hidden="true"
+        >
+          <Compass size={14} />
+        </span>
+      )}
+
+      {visibleOthers.length > 0 && (
+        <div className={isTopbar ? "lead-avatar-stack" : "lead-avatar-row"}>
+          {visibleOthers.map((a) => (
+            <button
+              key={a.id}
+              type="button"
+              disabled={busy}
+              className={`lead-av-btn${leadAgent ? " is-dim" : ""}`}
+              title={`设 ${a.displayName} 为本话题统筹`}
+              aria-label={`设 ${a.displayName} 为本话题统筹`}
+              onClick={() => void handlePick(a.id)}
+            >
+              <AgentAvatar agent={a} size={avSize} />
+            </button>
+          ))}
+
+          {overflowOthers.length > 0 && (
+            <div className="proj-add-wrap" ref={moreRef}>
+              <button
+                type="button"
+                disabled={busy}
+                className={`lead-av-btn lead-av-more${leadAgent ? " is-dim" : ""}`}
+                title="更多成员"
+                aria-label="更多可选统筹成员"
+                aria-expanded={moreOpen}
+                onClick={() => setMoreOpen((v) => !v)}
+              >
+                +{overflowOthers.length}
+              </button>
+              {moreOpen && (
+                <div className="proj-popover" style={{ left: "auto", right: 0, width: 224 }}>
+                  {overflowOthers.map((a) => (
+                    <button
+                      key={a.id}
+                      type="button"
+                      className="proj-pop-item"
+                      onClick={() => void handlePick(a.id)}
+                    >
+                      <span style={{ display: "flex", alignItems: "center", gap: 7, minWidth: 0 }}>
+                        <AgentAvatar agent={a} size={20} showHarnessCorner />
+                        <span style={{ fontFamily: "var(--font-body)", fontWeight: 500, color: "var(--ink-strong)" }}>
+                          {a.displayName}
+                        </span>
+                        <span style={{ fontSize: 11, color: "var(--ink-3)", overflow: "hidden", textOverflow: "ellipsis" }}>
+                          {a.model || getHarnessInfo(a.adapter).label}
+                        </span>
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

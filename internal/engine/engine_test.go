@@ -324,7 +324,7 @@ func TestLeadAgentContextPromptInjection(t *testing.T) {
 	topic := store.Topic{Title: "方案设计", LeadAgentID: "claude"}
 
 	leadPrompt := BuildSystemPrompt(agents[0], topic, agents, true)
-	if !strings.Contains(leadPrompt, "主责（综合执笔人）") || !strings.Contains(leadPrompt, "唯一一份清晰方案") {
+	if !strings.Contains(leadPrompt, "统筹（综合执笔人）") || !strings.Contains(leadPrompt, "唯一一份清晰方案") {
 		t.Fatalf("expected lead synthesis rules in lead prompt, got:\n%s", leadPrompt)
 	}
 	if !strings.Contains(leadPrompt, "peer send") {
@@ -332,7 +332,7 @@ func TestLeadAgentContextPromptInjection(t *testing.T) {
 	}
 
 	peerPrompt := BuildSystemPrompt(agents[1], topic, agents, false)
-	if !strings.Contains(peerPrompt, "主责**是 **林深（`claude`）") || !strings.Contains(peerPrompt, "提出明确异议") {
+	if !strings.Contains(peerPrompt, "统筹**是 **林深（`claude`）") || !strings.Contains(peerPrompt, "提出明确异议") {
 		t.Fatalf("expected peer collaboration & objection rules in peer prompt, got:\n%s", peerPrompt)
 	}
 	if strings.Contains(peerPrompt, "peer send") {

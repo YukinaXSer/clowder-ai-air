@@ -1,8 +1,9 @@
-import { ArrowUp, Check, ChevronDown, Folder, MessageSquare, Star } from "lucide-react";
+import { ArrowUp, ChevronDown, Folder, MessageSquare } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Agent, Project } from "../lib/api";
 import { AgentAvatar, formatHarnessModel } from "./AgentAvatar";
 import { FolderPickerPopover } from "./FolderPickerPopover";
+import { LeadRoster } from "./LeadRoster";
 import { MemberMentionPicker } from "./MemberMentionPicker";
 
 interface NewTopicDraftProps {
@@ -36,7 +37,6 @@ export function NewTopicDraft({
   );
   const [leadAgentId, setLeadAgentId] = useState("");
   const [pickerOpen, setPickerOpen] = useState(false);
-  const [leadOpen, setLeadOpen] = useState(false);
   const [mentionIdx, setMentionIdx] = useState(0);
   const [sending, setSending] = useState(false);
   const [errMsg, setErrMsg] = useState("");
@@ -58,7 +58,6 @@ export function NewTopicDraft({
   );
 
   const availAgents = useMemo(() => agents.filter((a) => a.available), [agents]);
-  const agentMap = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
 
   const mentionQuery = useMemo(() => {
     const m = draft.match(/(?:^|\s)@([^\s@]*)$/);
@@ -123,12 +122,7 @@ export function NewTopicDraft({
   };
 
   return (
-    <section
-      className="chat-col"
-      onClick={() => {
-        if (leadOpen) setLeadOpen(false);
-      }}
-    >
+    <section className="chat-col">
       <header className="chat-topbar">
         <div className="chat-topbar-left">
           <input
@@ -140,80 +134,20 @@ export function NewTopicDraft({
           />
         </div>
 
-        <div className="chat-topbar-right">
-          <div className="proj-add-wrap" onClick={(e) => e.stopPropagation()}>
-            <button
-              type="button"
-              className="topbar-toggle"
-              title="设置本话题主责（可选）"
-              onClick={() => setLeadOpen((v) => !v)}
-            >
-              {leadAgentId && agentMap.get(leadAgentId) ? (
-                <AgentAvatar agent={agentMap.get(leadAgentId)} size={18} />
-              ) : (
-                <Star size={13} />
-              )}
-              <span>
-                主责：{leadAgentId ? agentMap.get(leadAgentId)?.displayName ?? leadAgentId : "未设"}
-              </span>
-            </button>
-            {leadOpen && (
-              <div className="proj-popover" style={{ left: "auto", right: 0, width: 248 }}>
-                <button
-                  type="button"
-                  className="proj-pop-item"
-                  onClick={() => {
-                    setLeadAgentId("");
-                    setLeadOpen(false);
-                  }}
-                >
-                  <span style={{ color: "var(--ink-2)" }}>不设主责（全员平等自由）</span>
-                  {!leadAgentId && <Check size={13} color="var(--blue)" />}
-                </button>
-                {availAgents.map((a) => (
-                  <button
-                    key={a.id}
-                    type="button"
-                    className="proj-pop-item"
-                    onClick={() => {
-                      setLeadAgentId(a.id);
-                      setLeadOpen(false);
-                    }}
-                  >
-                    <span style={{ display: "flex", alignItems: "center", gap: 7, minWidth: 0 }}>
-                      <AgentAvatar agent={a} size={20} showHarnessCorner />
-                      <span
-                        style={{
-                          fontFamily: "var(--font-body)",
-                          fontWeight: 500,
-                          color: "var(--ink-strong)",
-                        }}
-                      >
-                        {a.displayName}
-                      </span>
-                      <span
-                        style={{
-                          fontSize: 11,
-                          color: "var(--ink-3)",
-                          overflow: "hidden",
-                          textOverflow: "ellipsis",
-                        }}
-                      >
-                        {a.model || a.adapter}
-                      </span>
-                    </span>
-                    {leadAgentId === a.id && <Check size={13} color="var(--blue)" />}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        </div>
+        <div className="chat-topbar-right" />
       </header>
 
       <div className="draft-canvas">
         <div className="draft-hero">
-          <h1 className="draft-heading">这次聊什么？</h1>
+          <div className="draft-head-row">
+            <h1 className="draft-heading">这次聊什么？</h1>
+            <LeadRoster
+              agents={agents}
+              leadAgentId={leadAgentId}
+              placement="hero"
+              onSelect={(nextId) => setLeadAgentId(nextId)}
+            />
+          </div>
 
           <div className="draft-composer">
             {mentionCandidates.length > 0 && (

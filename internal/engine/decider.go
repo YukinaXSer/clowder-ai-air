@@ -107,7 +107,7 @@ func (d *OpenAICompatDecider) Decide(ctx context.Context, cfg store.DecisionAPIC
 输出字段：{"action":"wake|stop","targets":["agentId"],"mode":"serial|parallel","confidence":0.0-1.0,"reason":"15字以内简明理由"}`
 
 	userPrompt := fmt.Sprintf(
-		"触发类型：%s\n话题：%s\n当前主责（负责综合收口唯一方案）：%s\n关联项目：%s\n可用成员：\n%s\n最近聊天记录：\n%s\n最新触发消息：%s",
+		"触发类型：%s\n话题：%s\n当前统筹（负责综合收口唯一方案）：%s\n关联项目：%s\n可用成员：\n%s\n最近聊天记录：\n%s\n最新触发消息：%s",
 		in.TriggerKind,
 		in.Topic.Title,
 		in.Topic.LeadAgentID,

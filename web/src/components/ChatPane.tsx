@@ -1,4 +1,4 @@
-import { ArrowRight, AtSign, Check, ChevronRight, Copy, Folder, FolderPlus, Info, MessageSquare, PanelRight, Star, X } from "lucide-react";
+import { ArrowRight, AtSign, Check, ChevronRight, Compass, Copy, Folder, FolderPlus, Info, MessageSquare, PanelRight, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   STATUS_META,
@@ -11,6 +11,7 @@ import {
 import { AgentAvatar, getHarnessInfo } from "./AgentAvatar";
 import { Composer } from "./Composer";
 import { FolderPickerPopover, shortenHomePath } from "./FolderPickerPopover";
+import { LeadRoster } from "./LeadRoster";
 
 interface ChatPaneProps {
   topic: Topic;
@@ -123,13 +124,11 @@ export function ChatPane({
   const [titleDraft, setTitleDraft] = useState(topic.title);
   const [editingTitle, setEditingTitle] = useState(false);
   const [repoMenuMode, setRepoMenuMode] = useState<"closed" | "summary" | "picker">("closed");
-  const [leadPopOpen, setLeadPopOpen] = useState(false);
   const [expandedStepsIds, setExpandedStepsIds] = useState<Record<string, boolean>>({});
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const copyTimerRef = useRef<number | null>(null);
   const titleInputRef = useRef<HTMLInputElement>(null);
   const repoMenuRef = useRef<HTMLDivElement>(null);
-  const leadMenuRef = useRef<HTMLDivElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -148,24 +147,19 @@ export function ChatPane({
   useEffect(() => {
     setEditingTitle(false);
     setRepoMenuMode("closed");
-    setLeadPopOpen(false);
   }, [topic.id]);
 
   useEffect(() => {
-    if (repoMenuMode !== "summary" && !leadPopOpen) return;
+    if (repoMenuMode !== "summary") return;
     const onPointerDown = (e: MouseEvent) => {
       const target = e.target as Node;
-      if (repoMenuMode === "summary" && repoMenuRef.current && !repoMenuRef.current.contains(target)) {
+      if (repoMenuRef.current && !repoMenuRef.current.contains(target)) {
         setRepoMenuMode("closed");
-      }
-      if (leadPopOpen && leadMenuRef.current && !leadMenuRef.current.contains(target)) {
-        setLeadPopOpen(false);
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        if (repoMenuMode === "summary") setRepoMenuMode("closed");
-        if (leadPopOpen) setLeadPopOpen(false);
+        setRepoMenuMode("closed");
       }
     };
     document.addEventListener("mousedown", onPointerDown);
@@ -174,7 +168,7 @@ export function ChatPane({
       document.removeEventListener("mousedown", onPointerDown);
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [repoMenuMode, leadPopOpen]);
+  }, [repoMenuMode]);
 
   const commitTitle = () => {
     const trimmed = titleDraft.trim();
@@ -231,7 +225,6 @@ export function ChatPane({
                     : "当前未关联目录（点击挂载工作目录）"
                 }
                 onClick={() => {
-                  setLeadPopOpen(false);
                   setRepoMenuMode((m) => (m === "closed" ? "summary" : "closed"));
                 }}
               >
@@ -384,65 +377,15 @@ export function ChatPane({
         </div>
 
         <div className="chat-topbar-right">
-          <div className="proj-add-wrap" ref={leadMenuRef}>
-            <button
-              type="button"
-              className="topbar-toggle"
-              title="设置本话题主责（协作规则会自动注入各成员上下文）"
-              onClick={() => {
-                setRepoMenuMode("closed");
-                setLeadPopOpen((v) => !v);
-              }}
-            >
-              {topic.leadAgentId && agentMap.get(topic.leadAgentId) ? (
-                <AgentAvatar agent={agentMap.get(topic.leadAgentId)} size={18} />
-              ) : (
-                <Star size={13} />
-              )}
-              <span>
-                主责：{topic.leadAgentId ? agentMap.get(topic.leadAgentId)?.displayName ?? topic.leadAgentId : "未设"}
-              </span>
-            </button>
-            {leadPopOpen && (
-              <div className="proj-popover" style={{ left: "auto", right: 0, width: 248 }}>
-                <button
-                  type="button"
-                  className="proj-pop-item"
-                  onClick={async () => {
-                    await onSetLeadAgent("");
-                    setLeadPopOpen(false);
-                  }}
-                >
-                  <span style={{ color: "var(--ink-2)" }}>不设主责（全员平等自由）</span>
-                  {!topic.leadAgentId && <Check size={13} color="var(--blue)" />}
-                </button>
-                {agents
-                  .filter((a) => a.available)
-                  .map((a) => (
-                    <button
-                      key={a.id}
-                      type="button"
-                      className="proj-pop-item"
-                      onClick={async () => {
-                        await onSetLeadAgent(a.id);
-                        setLeadPopOpen(false);
-                      }}
-                    >
-                      <span style={{ display: "flex", alignItems: "center", gap: 7, minWidth: 0 }}>
-                        <AgentAvatar agent={a} size={20} showHarnessCorner />
-                        <span style={{ fontFamily: "var(--font-body)", fontWeight: 500, color: "var(--ink-strong)" }}>
-                          {a.displayName}
-                        </span>
-                        <span style={{ fontSize: 11, color: "var(--ink-3)", overflow: "hidden", textOverflow: "ellipsis" }}>
-                          {a.model || getHarnessInfo(a.adapter).label}
-                        </span>
-                      </span>
-                      {topic.leadAgentId === a.id && <Check size={13} color="var(--blue)" />}
-                    </button>
-                  ))}
-              </div>
-            )}
-          </div>
+          <LeadRoster
+            agents={agents}
+            leadAgentId={topic.leadAgentId}
+            placement="topbar"
+            onSelect={onSetLeadAgent}
+          />
+          {(agents.some((a) => a.available) || Boolean(topic.leadAgentId)) && (
+            <span className="topbar-divider" aria-hidden="true" />
+          )}
           {showStatusPill &&
             (statusDismissible ? (
               <button
@@ -645,7 +588,15 @@ export function ChatPane({
                   <div className="msg-agent-head">
                     <div className="msg-agent-head-left">
                       <span className="msg-sender">{ag?.displayName ?? m.senderName ?? m.agentId}</span>
-                      {isLead && <span className="msg-lead-tag">主责</span>}
+                      {isLead && (
+                        <span
+                          className="msg-lead-icon"
+                          title="本话题统筹"
+                          aria-label="本话题统筹"
+                        >
+                          <Compass size={12} />
+                        </span>
+                      )}
                       {explicitModel && <span className="msg-model">{explicitModel}</span>}
                       <span className="msg-meta">{formatTime(m.createdAt)}</span>
                       {onlyThinking && (

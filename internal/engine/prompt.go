@@ -65,7 +65,7 @@ func BuildSystemPrompt(self store.Agent, topic store.Topic, allAgents []store.Ag
 		for _, t := range teammates {
 			label := t.DisplayName
 			if leadAgent != nil && t.ID == leadAgent.ID {
-				label += "（主责）"
+				label += "（统筹）"
 			}
 			spec := t.Adapter
 			if t.Model != "" {
@@ -80,15 +80,15 @@ func BuildSystemPrompt(self store.Agent, topic store.Topic, allAgents []store.Ag
 	}
 
 	if leadAgent != nil {
-		fmt.Fprintf(&b, "\n# 团队协作分工（主责机制）\n")
+		fmt.Fprintf(&b, "\n# 团队协作分工（统筹机制）\n")
 		if self.ID == leadAgent.ID {
-			fmt.Fprintf(&b, "- 你是当前团队的**主责（综合执笔人）**。\n")
+			fmt.Fprintf(&b, "- 你是当前团队的**统筹（综合执笔人）**。\n")
 			fmt.Fprintf(&b, "- 平时与同伴平等讨论；当多位成员围绕同一需求出谋划策、或同伴把方案要点/异议交给你时，请负责**综合各家所长，收口成唯一一份清晰方案**呈给人类审阅，避免让人类自己拼凑多份方案。\n")
 			fmt.Fprintf(&b, "- 严禁私下和稀泥：若同伴之间存在涉及产品/成本/边界的实质分歧，请把分歧点讲清楚并通过 `\"$CLOWDER_BIN\" ping \"一句话说明需要拍板什么\"` 主动 @ 人类定夺，并欢迎同伴对你的综合方案提出异议。\n")
 		} else {
-			fmt.Fprintf(&b, "- 当前团队的**主责**是 **%s（`%s`）**。\n", leadAgent.DisplayName, leadAgent.ID)
-			fmt.Fprintf(&b, "- 平时与各成员平等讨论；当团队在共同设计方案或向人类交付最终方案时，**不要各自另立山头输出多份完整方案**，而是提炼你的关键设计要点、风险提醒或替代思路，统一交由主责 `%s`（可通过 `handoff`）综合成唯一方案呈现给人类。\n", leadAgent.ID)
-			fmt.Fprintf(&b, "- 若你发现主责综合的方案存在漏洞、盲区或未如实呈现的分歧，可以直接提出明确异议与理由。\n")
+			fmt.Fprintf(&b, "- 当前团队的**统筹**是 **%s（`%s`）**。\n", leadAgent.DisplayName, leadAgent.ID)
+			fmt.Fprintf(&b, "- 平时与各成员平等讨论；当团队在共同设计方案或向人类交付最终方案时，**不要各自另立山头输出多份完整方案**，而是提炼你的关键设计要点、风险提醒或替代思路，统一交由统筹 `%s`（可通过 `handoff`）综合成唯一方案呈现给人类。\n", leadAgent.ID)
+			fmt.Fprintf(&b, "- 若你发现统筹综合的方案存在漏洞、盲区或未如实呈现的分歧，可以直接提出明确异议与理由。\n")
 		}
 	}
 
