@@ -1,6 +1,7 @@
 import { ArrowUp, Square } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, type Agent, type RoutingDecision } from "../lib/api";
+import { AgentAvatar, formatHarnessModel } from "./AgentAvatar";
 
 interface ComposerProps {
   topicId: string;
@@ -36,16 +37,16 @@ export function Composer({
   const mentionCandidates = useMemo(() => {
     if (mentionQuery === null) return [];
     const specials = [
-      { id: "__all__", handle: "all", label: "全体可用成员", role: "并行响应", color: "var(--blue)" },
-      { id: "__topic__", handle: "topic", label: "本话题参与者", role: "帖内协作", color: "var(--blue)" },
+      { id: "__all__", handle: "all", label: "全体可用成员", sub: "并行响应", agent: undefined as Agent | undefined },
+      { id: "__topic__", handle: "topic", label: "本话题参与者", sub: "帖内协作", agent: undefined as Agent | undefined },
     ];
     const items = [
       ...availAgents.map((a) => ({
         id: a.id,
         handle: a.name,
         label: a.displayName,
-        role: a.role,
-        color: a.color,
+        sub: formatHarnessModel(a.adapter, a.model),
+        agent: a as Agent | undefined,
       })),
       ...specials,
     ];
@@ -105,12 +106,25 @@ export function Composer({
                   applyMention(item.handle);
                 }}
               >
-                <span style={{ display: "flex", alignItems: "center", gap: 7 }}>
-                  <span className="dot" style={{ background: item.color }} />
+                <span style={{ display: "flex", alignItems: "center", gap: 7, minWidth: 0 }}>
+                  {item.agent ? (
+                    <AgentAvatar agent={item.agent} size={22} showHarnessCorner />
+                  ) : (
+                    <span className="dot" style={{ background: "var(--blue)" }} />
+                  )}
                   <strong>@{item.handle}</strong>
                   <span style={{ color: "var(--ink-2)" }}>{item.label}</span>
                 </span>
-                <span style={{ fontSize: 11.5, color: "var(--ink-3)" }}>{item.role}</span>
+                <span
+                  style={{
+                    fontSize: 11,
+                    color: "var(--ink-3)",
+                    fontFamily: item.agent ? "var(--font-code)" : undefined,
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  {item.sub}
+                </span>
               </button>
             ))}
           </div>

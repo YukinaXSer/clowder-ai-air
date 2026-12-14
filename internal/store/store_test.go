@@ -21,6 +21,20 @@ func TestStoreTopicProjectsAndSettings(t *testing.T) {
 	if err != nil || len(agents) != 3 {
 		t.Fatalf("expected 3 seeded agents, got %d, err=%v", len(agents), err)
 	}
+	// Verify avatar round-trip persistence.
+	updatedAg, err := s.UpdateAgent(ctx, Agent{
+		ID:          agents[0].ID,
+		Name:        "lin",
+		DisplayName: "林深",
+		Avatar:      "emoji:🧭",
+		Color:       "#c96442",
+		Adapter:     "claude",
+		Model:       "claude-opus-4-6",
+		Available:   true,
+	})
+	if err != nil || updatedAg.Avatar != "emoji:🧭" || updatedAg.Model != "claude-opus-4-6" {
+		t.Fatalf("avatar round-trip failed: %+v, err=%v", updatedAg, err)
+	}
 
 	p1, err := s.EnsureProject(ctx, "clowder-ai", "/tmp/clowder-ai")
 	if err != nil {

@@ -36,6 +36,7 @@ type Agent struct {
 	ID           string    `json:"id"`
 	Name         string    `json:"name"`
 	DisplayName  string    `json:"displayName"`
+	Avatar       string    `json:"avatar"`
 	Color        string    `json:"color"`
 	Adapter      string    `json:"adapter"` // claude | codex | gemini | mock
 	Model        string    `json:"model"`

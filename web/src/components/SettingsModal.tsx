@@ -1,11 +1,14 @@
 import {
-  Crown,
+  ArrowLeft,
+  ChevronRight,
   Folder,
+  ImagePlus,
   Monitor,
   Moon,
   Palette,
   Plus,
   SlidersHorizontal,
+  Star,
   Sun,
   Trash2,
   Users,
@@ -13,9 +16,20 @@ import {
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api, type Agent, type DecisionAPIConfig, type Project } from "../lib/api";
+import {
+  AVATAR_PALETTES,
+  AgentAvatar,
+  HARNESS_LIST,
+  HarnessGlyph,
+  PRESET_AVATARS,
+  formatHarnessModel,
+  getHarnessInfo,
+  resizeImageToAvatarDataURL,
+} from "./AgentAvatar";
 
 export type ThemePref = "light" | "dark" | "system";
 export type SettingsTab = "members" | "decision" | "projects" | "appearance";
+type AvatarMode = "image" | "emoji" | "mono";
 
 interface SettingsModalProps {
   agents: Agent[];
@@ -30,10 +44,13 @@ interface SettingsModalProps {
   onClose: () => void;
 }
 
+const QUICK_EMOJIS = ["🧭", "⚡", "🔍", "📐", "🛠️", "🎯", "🧪", "✦"];
+
 const emptyAgentDraft = (): Partial<Agent> => ({
   name: "",
   displayName: "",
-  color: "#2383e2",
+  avatar: "preset:terracotta",
+  color: "#c96442",
   adapter: "claude",
   model: "",
   role: "",
@@ -43,8 +60,15 @@ const emptyAgentDraft = (): Partial<Agent> => ({
   available: true,
 });
 
+function detectAvatarMode(avatar?: string): AvatarMode {
+  const v = (avatar ?? "").trim();
+  if (v.startsWith("emoji:")) return "emoji";
+  if (v.startsWith("preset:") || v.startsWith("data:image/") || v.startsWith("http")) return "image";
+  return "mono";
+}
+
 const TAB_TITLES: Record<SettingsTab, string> = {
-  members: "团队成员与默认主猫",
+  members: "团队成员",
   decision: "Decision API 语义路由",
   projects: "已挂载项目目录",
   appearance: "界面外观",
@@ -66,9 +90,11 @@ export function SettingsModal({
 
   // Members tab state
   const [editingAgent, setEditingAgent] = useState<Partial<Agent> | null>(null);
+  const [avatarMode, setAvatarMode] = useState<AvatarMode>("image");
   const [aliasesText, setAliasesText] = useState("");
   const [restrictionsText, setRestrictionsText] = useState("");
   const [agentErr, setAgentErr] = useState("");
+  const [savingAgent, setSavingAgent] = useState(false);
 
   // Decision tab state
   const [cfg, setCfg] = useState<DecisionAPIConfig | null>(null);
@@ -99,32 +125,46 @@ export function SettingsModal({
 
   const startEditAgent = (a: Agent) => {
     setEditingAgent({ ...a });
+    setAvatarMode(detectAvatarMode(a.avatar));
     setAliasesText(a.aliases.join(", "));
     setRestrictionsText(a.restrictions.join("\n"));
     setAgentErr("");
   };
 
   const startCreateAgent = () => {
-    setEditingAgent(emptyAgentDraft());
+    const draft = emptyAgentDraft();
+    setEditingAgent(draft);
+    setAvatarMode("image");
     setAliasesText("");
     setRestrictionsText("");
     setAgentErr("");
   };
 
   const saveAgent = async () => {
-    if (!editingAgent) return;
+    if (!editingAgent || savingAgent) return;
     setAgentErr("");
+    const displayName = (editingAgent.displayName ?? "").trim();
+    const rawName = (editingAgent.name ?? "").trim();
+    if (!rawName && !displayName) {
+      setAgentErr("请填写显示名称或 @ 呼叫标识");
+      return;
+    }
+    const name = rawName || displayName.toLowerCase().replace(/\s+/g, "-");
+    const parsedAliases = aliasesText
+      .split(/[,，\s]+/)
+      .map((s) => s.trim().replace(/^@/, ""))
+      .filter(Boolean);
     const payload: Partial<Agent> = {
       ...editingAgent,
-      aliases: aliasesText
-        .split(/[,，\s]+/)
-        .map((s) => s.trim().replace(/^@/, ""))
-        .filter(Boolean),
+      name,
+      displayName: displayName || name,
+      aliases: parsedAliases.length > 0 ? parsedAliases : [name],
       restrictions: restrictionsText
         .split("\n")
         .map((s) => s.trim())
         .filter(Boolean),
     };
+    setSavingAgent(true);
     try {
       if (editingAgent.id) {
         await api.updateAgent(editingAgent.id, payload);
@@ -133,6 +173,20 @@ export function SettingsModal({
       }
       setEditingAgent(null);
       await onAgentsChanged();
+    } catch (e) {
+      setAgentErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSavingAgent(false);
+    }
+  };
+
+  const handleUploadAvatar = async (file: File) => {
+    if (!editingAgent) return;
+    setAgentErr("");
+    try {
+      const url = await resizeImageToAvatarDataURL(file, 160);
+      setEditingAgent({ ...editingAgent, avatar: url });
+      setAvatarMode("image");
     } catch (e) {
       setAgentErr(e instanceof Error ? e.message : String(e));
     }
@@ -169,9 +223,22 @@ export function SettingsModal({
     }
   };
 
+  const editingHarness = getHarnessInfo(editingAgent?.adapter ?? "claude");
+  const emojiValue = (editingAgent?.avatar ?? "").startsWith("emoji:")
+    ? (editingAgent?.avatar ?? "").slice(6)
+    : "";
+  const monoValue = (editingAgent?.avatar ?? "").startsWith("mono:")
+    ? (editingAgent?.avatar ?? "").slice(5)
+    : "";
+
   return (
     <div className="settings-backdrop" onClick={onClose}>
-      <div className="settings-modal" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="设置">
+      <div
+        className="settings-modal"
+        onClick={(e) => e.stopPropagation()}
+        role="dialog"
+        aria-label="设置"
+      >
         <nav className="settings-nav" aria-label="设置分类">
           <div className="settings-nav-title">设置</div>
           <button
@@ -188,7 +255,10 @@ export function SettingsModal({
           <button
             type="button"
             className={`settings-nav-item${tab === "decision" ? " is-active" : ""}`}
-            onClick={() => setTab("decision")}
+            onClick={() => {
+              setTab("decision");
+              setEditingAgent(null);
+            }}
           >
             <SlidersHorizontal size={15} />
             <span>决策路由</span>
@@ -196,7 +266,10 @@ export function SettingsModal({
           <button
             type="button"
             className={`settings-nav-item${tab === "projects" ? " is-active" : ""}`}
-            onClick={() => setTab("projects")}
+            onClick={() => {
+              setTab("projects");
+              setEditingAgent(null);
+            }}
           >
             <Folder size={15} />
             <span>项目目录</span>
@@ -204,7 +277,10 @@ export function SettingsModal({
           <button
             type="button"
             className={`settings-nav-item${tab === "appearance" ? " is-active" : ""}`}
-            onClick={() => setTab("appearance")}
+            onClick={() => {
+              setTab("appearance");
+              setEditingAgent(null);
+            }}
           >
             <Palette size={15} />
             <span>外观</span>
@@ -213,7 +289,22 @@ export function SettingsModal({
 
         <section className="settings-content">
           <div className="settings-head">
-            <span>{TAB_TITLES[tab]}</span>
+            {tab === "members" && editingAgent ? (
+              <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  title="返回成员列表"
+                  onClick={() => setEditingAgent(null)}
+                >
+                  <ArrowLeft size={16} />
+                </button>
+                <span>{editingAgent.id ? "编辑成员" : "新增成员"}</span>
+              </div>
+            ) : (
+              <span>{TAB_TITLES[tab]}</span>
+            )}
+
             <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
               {tab === "members" && !editingAgent && (
                 <button type="button" className="btn primary" onClick={startCreateAgent}>
@@ -230,21 +321,204 @@ export function SettingsModal({
           <div className="settings-body">
             {tab === "members" &&
               (editingAgent ? (
-                <>
+                <div className="member-editor">
                   {agentErr && (
                     <div className="msg-error" style={{ marginLeft: 0 }}>
                       {agentErr}
                     </div>
                   )}
-                  <div className="settings-grid-2">
-                    <div className="field">
-                      <label>名称（主 @ 标识，如 claude）</label>
-                      <input
-                        value={editingAgent.name ?? ""}
-                        onChange={(e) => setEditingAgent({ ...editingAgent, name: e.target.value })}
-                        placeholder="claude"
+
+                  {/* Identity Hero + 3-mode Avatar Studio */}
+                  <div className="member-hero">
+                    <div className="member-hero-top">
+                      <AgentAvatar
+                        agent={{
+                          displayName: editingAgent.displayName || editingAgent.name || "新",
+                          name: editingAgent.name || "agent",
+                          avatar: editingAgent.avatar ?? "",
+                          color: editingAgent.color ?? "#c96442",
+                          adapter: editingAgent.adapter ?? "claude",
+                        }}
+                        size={48}
+                        showHarnessCorner
                       />
+                      <div className="member-hero-meta">
+                        <div className="member-hero-name">
+                          {editingAgent.displayName?.trim() || editingAgent.name?.trim() || "未命名成员"}
+                        </div>
+                        <div className="member-hero-spec">
+                          {formatHarnessModel(editingAgent.adapter ?? "claude", editingAgent.model)}
+                        </div>
+                      </div>
+                      <div className="avatar-mode-seg" role="tablist" aria-label="头像模式">
+                        <button
+                          type="button"
+                          className={`avatar-mode-btn${avatarMode === "image" ? " is-active" : ""}`}
+                          onClick={() => {
+                            setAvatarMode("image");
+                            if (
+                              !(editingAgent.avatar ?? "").startsWith("preset:") &&
+                              !(editingAgent.avatar ?? "").startsWith("data:image/")
+                            ) {
+                              setEditingAgent({
+                                ...editingAgent,
+                                avatar: `preset:${PRESET_AVATARS[0].id}`,
+                              });
+                            }
+                          }}
+                        >
+                          图片
+                        </button>
+                        <button
+                          type="button"
+                          className={`avatar-mode-btn${avatarMode === "emoji" ? " is-active" : ""}`}
+                          onClick={() => {
+                            setAvatarMode("emoji");
+                            if (!(editingAgent.avatar ?? "").startsWith("emoji:")) {
+                              setEditingAgent({ ...editingAgent, avatar: "emoji:🧭" });
+                            }
+                          }}
+                        >
+                          Emoji
+                        </button>
+                        <button
+                          type="button"
+                          className={`avatar-mode-btn${avatarMode === "mono" ? " is-active" : ""}`}
+                          onClick={() => {
+                            setAvatarMode("mono");
+                            if (
+                              (editingAgent.avatar ?? "").startsWith("preset:") ||
+                              (editingAgent.avatar ?? "").startsWith("data:image/") ||
+                              (editingAgent.avatar ?? "").startsWith("emoji:")
+                            ) {
+                              setEditingAgent({ ...editingAgent, avatar: "" });
+                            }
+                          }}
+                        >
+                          首字
+                        </button>
+                      </div>
                     </div>
+
+                    <div className="avatar-studio-body">
+                      {avatarMode === "image" && (
+                        <div className="avatar-picker-row">
+                          <label className="avatar-upload-btn">
+                            <ImagePlus size={13} />
+                            <span>上传本地图片</span>
+                            <input
+                              type="file"
+                              accept="image/*"
+                              style={{ display: "none" }}
+                              onChange={(e) => {
+                                const f = e.target.files?.[0];
+                                if (f) void handleUploadAvatar(f);
+                                e.target.value = "";
+                              }}
+                            />
+                          </label>
+                          <span className="avatar-picker-sep" />
+                          {PRESET_AVATARS.map((p) => {
+                            const val = `preset:${p.id}`;
+                            return (
+                              <button
+                                key={p.id}
+                                type="button"
+                                className={`avatar-swatch-img${editingAgent.avatar === val ? " is-active" : ""}`}
+                                title={p.label}
+                                onClick={() =>
+                                  setEditingAgent({
+                                    ...editingAgent,
+                                    avatar: val,
+                                    color: p.color,
+                                  })
+                                }
+                              >
+                                <img src={p.url} alt={p.label} />
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {avatarMode === "emoji" && (
+                        <div className="avatar-picker-row">
+                          <input
+                            className="avatar-mini-input"
+                            value={emojiValue}
+                            maxLength={4}
+                            placeholder="任意 Emoji"
+                            onChange={(e) =>
+                              setEditingAgent({
+                                ...editingAgent,
+                                avatar: `emoji:${e.target.value}`,
+                              })
+                            }
+                          />
+                          {QUICK_EMOJIS.map((em) => (
+                            <button
+                              key={em}
+                              type="button"
+                              className={`avatar-swatch-em${emojiValue === em ? " is-active" : ""}`}
+                              onClick={() =>
+                                setEditingAgent({ ...editingAgent, avatar: `emoji:${em}` })
+                              }
+                            >
+                              {em}
+                            </button>
+                          ))}
+                          <span className="avatar-picker-sep" />
+                          {AVATAR_PALETTES.map((pal) => (
+                            <button
+                              key={pal.color}
+                              type="button"
+                              className={`avatar-swatch-dot${editingAgent.color === pal.color ? " is-active" : ""}`}
+                              style={{ background: pal.bg, boxShadow: `inset 0 0 0 1.5px ${pal.color}` }}
+                              title="切换底色"
+                              onClick={() => setEditingAgent({ ...editingAgent, color: pal.color })}
+                            />
+                          ))}
+                        </div>
+                      )}
+
+                      {avatarMode === "mono" && (
+                        <div className="avatar-picker-row">
+                          <input
+                            className="avatar-mini-input"
+                            value={monoValue}
+                            maxLength={2}
+                            placeholder="留空取首字"
+                            onChange={(e) => {
+                              const v = e.target.value;
+                              setEditingAgent({
+                                ...editingAgent,
+                                avatar: v ? `mono:${v}` : "",
+                              });
+                            }}
+                          />
+                          <span className="avatar-picker-sep" />
+                          {AVATAR_PALETTES.map((pal) => (
+                            <button
+                              key={pal.color}
+                              type="button"
+                              className={`avatar-swatch-pal${editingAgent.color === pal.color ? " is-active" : ""}`}
+                              style={{ background: pal.bg, color: pal.fg }}
+                              onClick={() => setEditingAgent({ ...editingAgent, color: pal.color })}
+                            >
+                              {monoValue ||
+                                Array.from((editingAgent.displayName || editingAgent.name || "A").trim())
+                                  .slice(0, 1)
+                                  .join("")
+                                  .toUpperCase()}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Identity Name & Handles (compact 3-col row so editor fits cleanly without scroll) */}
+                  <div className="settings-grid-3">
                     <div className="field">
                       <label>显示名称</label>
                       <input
@@ -252,98 +526,153 @@ export function SettingsModal({
                         onChange={(e) =>
                           setEditingAgent({ ...editingAgent, displayName: e.target.value })
                         }
-                        placeholder="Claude"
+                        placeholder="如 林深 / 老 K"
                       />
                     </div>
-                  </div>
-                  <div className="settings-grid-2">
                     <div className="field">
-                      <label>CLI 适配器</label>
-                      <select
-                        value={editingAgent.adapter ?? "claude"}
-                        onChange={(e) =>
-                          setEditingAgent({ ...editingAgent, adapter: e.target.value })
-                        }
-                      >
-                        <option value="claude">claude (Claude Code CLI)</option>
-                        <option value="codex">codex (Codex CLI)</option>
-                        <option value="gemini">gemini (Gemini CLI)</option>
-                        <option value="mock">mock (本地离线模拟)</option>
-                      </select>
-                    </div>
-                    <div className="field">
-                      <label>模型（留空使用 CLI 默认）</label>
+                      <label>主 @ 标识</label>
                       <input
-                        value={editingAgent.model ?? ""}
-                        onChange={(e) =>
-                          setEditingAgent({ ...editingAgent, model: e.target.value })
-                        }
-                        placeholder="留空走本机 CLI 默认配置"
+                        value={editingAgent.name ?? ""}
+                        onChange={(e) => setEditingAgent({ ...editingAgent, name: e.target.value })}
+                        placeholder="如 lin / k"
+                      />
+                    </div>
+                    <div className="field">
+                      <label>@ 别名（选填）</label>
+                      <input
+                        value={aliasesText}
+                        onChange={(e) => setAliasesText(e.target.value)}
+                        placeholder="逗号分隔"
                       />
                     </div>
                   </div>
+
+                  {/* Execution Matrix: Harness × Model */}
                   <div className="field">
-                    <label>@ 别名（逗号分隔）</label>
+                    <label>执行组合（Harness × 模型）</label>
+                    <div className="harness-picker-row">
+                      {HARNESS_LIST.map((h) => (
+                        <button
+                          key={h.id}
+                          type="button"
+                          className={`harness-chip${(editingAgent.adapter ?? "claude") === h.id ? " is-active" : ""}`}
+                          onClick={() => setEditingAgent({ ...editingAgent, adapter: h.id })}
+                        >
+                          <HarnessGlyph adapter={h.id} size={13} />
+                          <span>{h.label}</span>
+                        </button>
+                      ))}
+                    </div>
                     <input
-                      value={aliasesText}
-                      onChange={(e) => setAliasesText(e.target.value)}
-                      placeholder="claude, opus, 布偶"
+                      style={{ fontFamily: "var(--font-code)", fontSize: 12.5 }}
+                      value={editingAgent.model ?? ""}
+                      onChange={(e) => setEditingAgent({ ...editingAgent, model: e.target.value })}
+                      placeholder="模型 ID（留空则走本机 CLI 默认配置）"
                     />
+                    {editingHarness.models.length > 0 && (
+                      <div className="model-quick-row">
+                        <button
+                          type="button"
+                          className={`model-quick-pill${!(editingAgent.model ?? "").trim() ? " is-active" : ""}`}
+                          onClick={() => setEditingAgent({ ...editingAgent, model: "" })}
+                        >
+                          CLI 默认
+                        </button>
+                        {editingHarness.models.map((m) => (
+                          <button
+                            key={m}
+                            type="button"
+                            className={`model-quick-pill${editingAgent.model === m ? " is-active" : ""}`}
+                            onClick={() => setEditingAgent({ ...editingAgent, model: m })}
+                          >
+                            {m}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
+
+                  {/* Optional personality / prompt note */}
                   <div className="field">
-                    <label>职责</label>
-                    <input
-                      value={editingAgent.role ?? ""}
-                      onChange={(e) => setEditingAgent({ ...editingAgent, role: e.target.value })}
-                    />
-                  </div>
-                  <div className="field">
-                    <label>人设与风格</label>
+                    <label>个性与补充提示（选填）</label>
                     <textarea
-                      rows={3}
+                      rows={2}
                       value={editingAgent.persona ?? ""}
                       onChange={(e) =>
                         setEditingAgent({ ...editingAgent, persona: e.target.value })
                       }
+                      placeholder="留空即纯粹独立个体；可写说话风格、思考偏好或额外习惯，无需设定固定岗位分工"
                     />
                   </div>
-                  <div className="field">
-                    <label>硬约束（每行一条）</label>
-                    <textarea
-                      rows={2}
-                      value={restrictionsText}
-                      onChange={(e) => setRestrictionsText(e.target.value)}
-                    />
-                  </div>
-                  <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
-                    <button type="button" className="btn" onClick={() => setEditingAgent(null)}>
-                      取消
-                    </button>
-                    <button type="button" className="btn primary" onClick={() => void saveAgent()}>
-                      保存
-                    </button>
-                  </div>
-                </>
-              ) : (
-                agents.map((a) => (
-                  <div className="item-card" key={a.id}>
-                    <div className="item-card-head">
-                      <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
-                        <span className="dot" style={{ background: a.color, width: 8, height: 8 }} />
-                        <strong style={{ color: "var(--ink-strong)" }}>{a.displayName}</strong>
-                        <span className="msg-meta">{a.adapter}</span>
+
+                  {/* Collapsible advanced constraints */}
+                  <details className="member-more">
+                    <summary>
+                      <ChevronRight size={13} />
+                      <span>更多选项（硬约束与启用状态）</span>
+                    </summary>
+                    <div className="member-more-body">
+                      <div className="field">
+                        <label>硬约束（每行一条，选填）</label>
+                        <textarea
+                          rows={2}
+                          value={restrictionsText}
+                          onChange={(e) => setRestrictionsText(e.target.value)}
+                          placeholder="如：修改数据库前先给迁移方案"
+                        />
                       </div>
-                      <div style={{ display: "flex", gap: 4, flexShrink: 0 }}>
+                      <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, cursor: "pointer" }}>
+                        <input
+                          type="checkbox"
+                          checked={editingAgent.available ?? true}
+                          onChange={(e) =>
+                            setEditingAgent({ ...editingAgent, available: e.target.checked })
+                          }
+                        />
+                        <span>启用此成员（停用后不会参与自动路由和快捷 @）</span>
+                      </label>
+                    </div>
+                  </details>
+                </div>
+              ) : (
+                /* Plan A: Avatar + bottom-right Harness micro-badge rows */
+                agents.map((a) => {
+                  const note = (a.persona || a.role || "").trim();
+                  return (
+                    <div className={`member-row-a${!a.available ? " is-dim" : ""}`} key={a.id}>
+                      <button
+                        type="button"
+                        className="member-avatar-trigger"
+                        title="点击编辑头像与模型"
+                        onClick={() => startEditAgent(a)}
+                      >
+                        <AgentAvatar agent={a} size={38} showHarnessCorner />
+                      </button>
+
+                      <div className="member-row-main">
+                        <div className="member-row-title-line">
+                          <strong className="member-row-name">{a.displayName}</strong>
+                          <span className="member-spec-badge">
+                            {formatHarnessModel(a.adapter, a.model)}
+                          </span>
+                        </div>
+                        {note && <div className="member-row-note">{note}</div>}
+                        <div className="member-row-aliases">
+                          {a.aliases.map((x) => `@${x}`).join("  ")}
+                        </div>
+                      </div>
+
+                      <div className="member-row-actions">
                         <button
                           type="button"
                           className={`btn btn-sm${defaultLeadAgentId === a.id ? " primary" : ""}`}
-                          title="新建话题将默认继承该成员为主猫，并自动将主猫协作规则注入所有成员上下文"
+                          title="新建话题将默认由该成员担任主责（负责综合多方意见收口方案，不剥夺其他成员讨论与异议权）"
                           onClick={() =>
                             void onSetDefaultLead(defaultLeadAgentId === a.id ? "" : a.id)
                           }
                         >
-                          <Crown size={11} />
-                          <span>{defaultLeadAgentId === a.id ? "默认主猫" : "设主猫"}</span>
+                          <Star size={11} />
+                          <span>{defaultLeadAgentId === a.id ? "默认主责" : "设主责"}</span>
                         </button>
                         <button
                           type="button"
@@ -353,7 +682,7 @@ export function SettingsModal({
                             await onAgentsChanged();
                           }}
                         >
-                          {a.available ? "已启用" : "已停用"}
+                          {a.available ? "启用" : "停用"}
                         </button>
                         <button
                           type="button"
@@ -376,14 +705,8 @@ export function SettingsModal({
                         </button>
                       </div>
                     </div>
-                    {a.role && <div style={{ fontSize: 12.5, color: "var(--ink-2)" }}>{a.role}</div>}
-                    <div
-                      style={{ fontSize: 12, color: "var(--ink-3)", fontFamily: "var(--font-code)" }}
-                    >
-                      {a.aliases.map((x) => `@${x}`).join("  ")}
-                    </div>
-                  </div>
-                ))
+                  );
+                })
               ))}
 
             {tab === "decision" && (
@@ -623,6 +946,22 @@ export function SettingsModal({
               </div>
             )}
           </div>
+
+          {tab === "members" && editingAgent && (
+            <div className="settings-foot">
+              <button type="button" className="btn" onClick={() => setEditingAgent(null)}>
+                取消
+              </button>
+              <button
+                type="button"
+                className="btn primary"
+                disabled={savingAgent}
+                onClick={() => void saveAgent()}
+              >
+                {savingAgent ? "保存中..." : "保存成员"}
+              </button>
+            </div>
+          )}
         </section>
       </div>
     </div>

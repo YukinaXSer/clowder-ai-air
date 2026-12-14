@@ -61,6 +61,7 @@ CREATE TABLE IF NOT EXISTS agents (
 	id TEXT PRIMARY KEY,
 	name TEXT NOT NULL,
 	display_name TEXT NOT NULL,
+	avatar TEXT NOT NULL DEFAULT '',
 	color TEXT NOT NULL DEFAULT '#2383e2',
 	adapter TEXT NOT NULL,
 	model TEXT NOT NULL DEFAULT '',
@@ -164,8 +165,9 @@ CREATE TABLE IF NOT EXISTS settings (
 	if _, err := s.db.ExecContext(ctx, schema); err != nil {
 		return fmt.Errorf("migrate schema: %w", err)
 	}
-	// Idempotent column migration for existing v2 SQLite files.
+	// Idempotent column migrations for existing v2 SQLite files.
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN lead_agent_id TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.ExecContext(ctx, `ALTER TABLE agents ADD COLUMN avatar TEXT NOT NULL DEFAULT ''`)
 	return nil
 }
 
@@ -201,39 +203,42 @@ func (s *Store) SeedDefaultAgents(ctx context.Context) error {
 			ID:           "claude",
 			Name:         "claude",
 			DisplayName:  "Claude",
-			Color:        "#d9730d",
+			Avatar:       "preset:terracotta",
+			Color:        "#c96442",
 			Adapter:      "claude",
 			Model:        "",
-			Role:         "架构与后端",
-			Persona:      "简洁务实，先看清约束再动手，注重接口边界与最小复杂度。",
+			Role:         "",
+			Persona:      "",
 			Restrictions: []string{},
-			Aliases:      []string{"claude", "opus", "sonnet", "布偶"},
+			Aliases:      []string{"claude", "opus", "sonnet"},
 			Available:    true,
 		},
 		{
 			ID:           "codex",
 			Name:         "codex",
 			DisplayName:  "Codex",
+			Avatar:       "preset:pine",
 			Color:        "#0f7b6c",
 			Adapter:      "codex",
 			Model:        "",
-			Role:         "审校与测试",
-			Persona:      "审视严格，直击根因与边界漏洞，用实测说话。",
+			Role:         "",
+			Persona:      "",
 			Restrictions: []string{},
-			Aliases:      []string{"codex", "gpt", "缅因"},
+			Aliases:      []string{"codex", "gpt"},
 			Available:    true,
 		},
 		{
 			ID:           "gemini",
 			Name:         "gemini",
 			DisplayName:  "Gemini",
+			Avatar:       "preset:sky",
 			Color:        "#2383e2",
 			Adapter:      "gemini",
 			Model:        "",
-			Role:         "视觉与前端",
-			Persona:      "克制清爽的工具审美，注重信息层级、浅色纸面与自然交互。",
-			Restrictions: []string{"专注设计与前端交互，不直接修改后端存储协议"},
-			Aliases:      []string{"gemini", "暹罗"},
+			Role:         "",
+			Persona:      "",
+			Restrictions: []string{},
+			Aliases:      []string{"gemini"},
 			Available:    true,
 		},
 	}
@@ -250,7 +255,7 @@ func (s *Store) SeedDefaultAgents(ctx context.Context) error {
 
 func (s *Store) ListAgents(ctx context.Context) ([]Agent, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, name, display_name, color, adapter, model, role, persona,
+		SELECT id, name, display_name, avatar, color, adapter, model, role, persona,
 		       restrictions_json, aliases_json, available, created_at, updated_at
 		FROM agents ORDER BY created_at ASC, id ASC`)
 	if err != nil {
@@ -271,7 +276,7 @@ func (s *Store) ListAgents(ctx context.Context) ([]Agent, error) {
 
 func (s *Store) GetAgent(ctx context.Context, id string) (Agent, error) {
 	row := s.db.QueryRowContext(ctx, `
-		SELECT id, name, display_name, color, adapter, model, role, persona,
+		SELECT id, name, display_name, avatar, color, adapter, model, role, persona,
 		       restrictions_json, aliases_json, available, created_at, updated_at
 		FROM agents WHERE id = ?`, id)
 	a, err := scanAgent(row)
@@ -306,10 +311,10 @@ func (s *Store) CreateAgent(ctx context.Context, a Agent) (Agent, error) {
 
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO agents (
-			id, name, display_name, color, adapter, model, role, persona,
+			id, name, display_name, avatar, color, adapter, model, role, persona,
 			restrictions_json, aliases_json, available, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		a.ID, a.Name, a.DisplayName, a.Color, a.Adapter, a.Model, a.Role, a.Persona,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		a.ID, a.Name, a.DisplayName, a.Avatar, a.Color, a.Adapter, a.Model, a.Role, a.Persona,
 		marshalJSON(a.Restrictions, "[]"), marshalJSON(a.Aliases, "[]"),
 		boolToInt(a.Available), now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano),
 	)
@@ -335,11 +340,11 @@ func (s *Store) UpdateAgent(ctx context.Context, a Agent) (Agent, error) {
 
 	_, err = s.db.ExecContext(ctx, `
 		UPDATE agents SET
-			name = ?, display_name = ?, color = ?, adapter = ?, model = ?,
+			name = ?, display_name = ?, avatar = ?, color = ?, adapter = ?, model = ?,
 			role = ?, persona = ?, restrictions_json = ?, aliases_json = ?,
 			available = ?, updated_at = ?
 		WHERE id = ?`,
-		a.Name, a.DisplayName, a.Color, a.Adapter, a.Model,
+		a.Name, a.DisplayName, a.Avatar, a.Color, a.Adapter, a.Model,
 		a.Role, a.Persona, marshalJSON(a.Restrictions, "[]"), marshalJSON(a.Aliases, "[]"),
 		boolToInt(a.Available), a.UpdatedAt.Format(time.RFC3339Nano), a.ID,
 	)
@@ -1062,7 +1067,7 @@ func scanAgent(r scanner) (Agent, error) {
 	var restrictionsRaw, aliasesRaw, createdRaw, updatedRaw string
 	var avail int
 	err := r.Scan(
-		&a.ID, &a.Name, &a.DisplayName, &a.Color, &a.Adapter, &a.Model,
+		&a.ID, &a.Name, &a.DisplayName, &a.Avatar, &a.Color, &a.Adapter, &a.Model,
 		&a.Role, &a.Persona, &restrictionsRaw, &aliasesRaw, &avail, &createdRaw, &updatedRaw,
 	)
 	if err != nil {

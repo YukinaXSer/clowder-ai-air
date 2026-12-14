@@ -2,6 +2,7 @@ export interface Agent {
   id: string;
   name: string;
   displayName: string;
+  avatar: string;
   color: string;
   adapter: "claude" | "codex" | "gemini" | "mock" | string;
   model: string;
