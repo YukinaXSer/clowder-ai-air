@@ -4191,7 +4191,18 @@ button.dm-peer-topic:hover {
   font-size: 12px;
   color: var(--ink-2);
   background: transparent;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   transition: background 120ms ease, color 120ms ease;
+}
+
+.search-chip-sep {
+  width: 1px;
+  height: 14px;
+  background: var(--hairline-strong);
+  flex-shrink: 0;
+  margin: 0 2px;
 }
 
 .search-chip:hover {
@@ -4285,6 +4296,16 @@ button.dm-peer-topic:hover {
   color: var(--ink-3);
 }
 
+.search-row-archived {
+  flex-shrink: 0;
+  font-size: 10.5px;
+  line-height: 1.2;
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: var(--hover);
+  color: var(--ink-3);
+}
+
 .search-row-time {
   margin-left: auto;
   flex-shrink: 0;
@@ -4319,6 +4340,132 @@ button.dm-peer-topic:hover {
   font-size: 11.5px;
   color: var(--ink-3);
   background: var(--subtle);
+}
+
+/* Archived Topic Banner & Undo Toast */
+.archived-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 16px;
+  background: var(--subtle);
+  border-bottom: 1px solid var(--hairline);
+  font-size: 12.5px;
+  color: var(--ink-2);
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.archived-banner-text {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.archived-banner-icon {
+  color: var(--ink-3);
+  flex-shrink: 0;
+}
+
+.archived-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.archived-delete-warn {
+  font-size: 12px;
+  color: var(--danger);
+  margin-right: 2px;
+}
+
+.archived-banner-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 25px;
+  padding: 0 9px;
+  border-radius: var(--r-sm);
+  font-size: 12px;
+  color: var(--ink-2);
+  background: transparent;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.archived-banner-btn:hover {
+  background: var(--hover);
+  color: var(--ink-strong);
+}
+
+.archived-banner-btn.is-primary {
+  background: var(--paper);
+  color: var(--ink-strong);
+  box-shadow: 0 0 0 1px var(--hairline-strong);
+}
+
+.archived-banner-btn.is-primary:hover {
+  background: var(--hover);
+}
+
+.archived-banner-btn.is-muted-danger {
+  color: var(--ink-3);
+}
+
+.archived-banner-btn.is-muted-danger:hover {
+  background: var(--danger-tint);
+  color: var(--danger);
+}
+
+.archived-banner-btn.is-danger {
+  background: var(--danger-tint);
+  color: var(--danger);
+  font-weight: 500;
+}
+
+.archived-banner-btn.is-danger:hover {
+  background: var(--danger);
+  color: #fff;
+}
+
+.archive-toast {
+  position: fixed;
+  left: 16px;
+  bottom: 16px;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: min(360px, calc(100vw - 32px));
+  padding: 8px 12px;
+  border-radius: var(--r-md);
+  background: var(--elevated);
+  box-shadow: var(--shadow-pop);
+  font-size: 12.5px;
+  color: var(--ink);
+}
+
+.archive-toast-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.archive-toast-undo {
+  flex-shrink: 0;
+  padding: 2px 7px;
+  border-radius: var(--r-sm);
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--blue);
+  background: transparent;
+  transition: background 120ms ease;
+}
+
+.archive-toast-undo:hover {
+  background: var(--blue-tint);
 }
 
 @media (max-width: 1060px) {

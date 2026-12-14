@@ -1,4 +1,4 @@
-import { Pin, Plus, Search, Settings, Trash2, X } from "lucide-react";
+import { Archive, Pin, Plus, Search, Settings, X } from "lucide-react";
 import { useMemo, useState } from "react";
 import { STATUS_META, type Topic } from "../lib/api";
 
@@ -9,7 +9,7 @@ interface SidebarProps {
   onSelectTopic: (id: string) => void;
   onNewTopic: () => void;
   onTogglePin: (t: Topic) => void;
-  onDeleteTopic: (id: string) => void;
+  onArchiveTopic: (t: Topic) => void;
   onOpenSettings: () => void;
   onOpenSearch: (initialQuery?: string) => void;
 }
@@ -27,7 +27,7 @@ export function Sidebar({
   onSelectTopic,
   onNewTopic,
   onTogglePin,
-  onDeleteTopic,
+  onArchiveTopic,
   onOpenSettings,
   onOpenSearch,
 }: SidebarProps) {
@@ -150,10 +150,11 @@ export function Sidebar({
                       <button
                         type="button"
                         className="icon-btn sb-row-act"
-                        title="删除话题"
-                        onClick={() => onDeleteTopic(t.id)}
+                        title="归档话题（隐藏但可搜索）"
+                        aria-label="归档话题"
+                        onClick={() => onArchiveTopic(t)}
                       >
-                        <Trash2 size={12} />
+                        <Archive size={12} />
                       </button>
                     </div>
                   </div>
@@ -214,10 +215,11 @@ export function Sidebar({
                       <button
                         type="button"
                         className="icon-btn sb-row-act"
-                        title="删除话题"
-                        onClick={() => onDeleteTopic(t.id)}
+                        title="归档话题（隐藏但可搜索）"
+                        aria-label="归档话题"
+                        onClick={() => onArchiveTopic(t)}
                       >
-                        <Trash2 size={12} />
+                        <Archive size={12} />
                       </button>
                     </div>
                   </div>

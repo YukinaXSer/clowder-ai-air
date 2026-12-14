@@ -80,6 +80,8 @@ type Topic struct {
 	Projects          []Project   `json:"projects"`
 	PreferredAgentIDs []string    `json:"preferredAgentIds"`
 	Pinned            bool        `json:"pinned"`
+	Archived          bool        `json:"archived"`
+	ArchivedAt        *time.Time  `json:"archivedAt,omitempty"`
 	AutoHopsUsed      int         `json:"autoHopsUsed"`
 	DMCountUsed       int         `json:"dmCountUsed"`
 	CreatedAt         time.Time   `json:"createdAt"`

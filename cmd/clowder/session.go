@@ -25,6 +25,7 @@ type unifiedSessionHit struct {
 	TurnIndex int       `json:"turnIndex"`
 	Role      string    `json:"role"`
 	Snippet   string    `json:"snippet"`
+	Archived  bool      `json:"archived,omitempty"`
 	Timestamp time.Time `json:"timestamp"`
 }
 
@@ -180,10 +181,14 @@ func runSessionSearchCLI(args []string, defaultDB string, dirs runtime.SessionSc
 		if meta == "" {
 			meta = h.Cwd
 		}
+		archivedTag := ""
+		if h.Archived {
+			archivedTag = " [已归档]"
+		}
 		if meta != "" {
-			fmt.Fprintf(out, "%d. [%s] %s | %s | turn #%d (%s) | %s\n", i+1, h.Source, h.Ref, ts, h.TurnIndex, h.Role, meta)
+			fmt.Fprintf(out, "%d. [%s] %s | %s | turn #%d (%s) | %s%s\n", i+1, h.Source, h.Ref, ts, h.TurnIndex, h.Role, meta, archivedTag)
 		} else {
-			fmt.Fprintf(out, "%d. [%s] %s | %s | turn #%d (%s)\n", i+1, h.Source, h.Ref, ts, h.TurnIndex, h.Role)
+			fmt.Fprintf(out, "%d. [%s] %s | %s | turn #%d (%s)%s\n", i+1, h.Source, h.Ref, ts, h.TurnIndex, h.Role, archivedTag)
 		}
 		if h.Snippet != "" {
 			fmt.Fprintf(out, "   %s\n", h.Snippet)
@@ -200,7 +205,7 @@ func searchClowderForSessionCLI(
 	limit int,
 ) ([]unifiedSessionHit, error) {
 	if query == "" {
-		topics, err := ro.ListTopics(ctx)
+		topics, err := ro.ListAllTopics(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -224,6 +229,7 @@ func searchClowderForSessionCLI(
 				TurnIndex: 0,
 				Role:      "topic",
 				Snippet:   t.StatusNote,
+				Archived:  t.Archived,
 				Timestamp: t.UpdatedAt,
 			})
 			if len(out) >= limit {
@@ -264,6 +270,7 @@ func searchClowderForSessionCLI(
 			TurnIndex: int(m.Seq),
 			Role:      role,
 			Snippet:   m.Snippet,
+			Archived:  m.Archived,
 			Timestamp: m.CreatedAt,
 		})
 	}
@@ -283,6 +290,7 @@ func searchClowderForSessionCLI(
 			TurnIndex: 0,
 			Role:      "topic",
 			Snippet:   "[标题命中] " + t.Title,
+			Archived:  t.Archived,
 			Timestamp: t.UpdatedAt,
 		})
 	}

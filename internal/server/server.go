@@ -169,6 +169,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		ProjectID: strings.TrimSpace(r.URL.Query().Get("project_id")),
 		TopicID:   strings.TrimSpace(r.URL.Query().Get("topic_id")),
 		Channel:   strings.TrimSpace(r.URL.Query().Get("channel")),
+		Archived:  strings.TrimSpace(r.URL.Query().Get("archived")),
 		Limit:     limit,
 	})
 	if err != nil {
@@ -366,7 +367,18 @@ func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
 // --- Topics ---
 
 func (s *Server) handleListTopics(w http.ResponseWriter, r *http.Request) {
-	topics, err := s.store.ListTopics(r.Context())
+	var (
+		topics []store.Topic
+		err    error
+	)
+	switch strings.TrimSpace(r.URL.Query().Get("archived")) {
+	case "only":
+		topics, err = s.store.ListArchivedTopics(r.Context())
+	case "all":
+		topics, err = s.store.ListAllTopics(r.Context())
+	default:
+		topics, err = s.store.ListTopics(r.Context())
+	}
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
@@ -456,6 +468,7 @@ func (s *Server) handleUpdateTopic(w http.ResponseWriter, r *http.Request) {
 		LeadAgentID       *string            `json:"leadAgentId"`
 		PreferredAgentIDs []string           `json:"preferredAgentIds"`
 		Pinned            *bool              `json:"pinned"`
+		Archived          *bool              `json:"archived"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
@@ -478,6 +491,26 @@ func (s *Server) handleUpdateTopic(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.Pinned != nil {
 		existing.Pinned = *body.Pinned
+	}
+
+	if body.Archived != nil && *body.Archived && !existing.Archived {
+		if body.Title != nil || body.LeadAgentID != nil || body.PreferredAgentIDs != nil {
+			if _, err := s.store.UpdateTopic(r.Context(), existing); err != nil {
+				writeErr(w, http.StatusInternalServerError, err)
+				return
+			}
+		}
+		updated, err := s.engine.ArchiveTopic(r.Context(), id)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, updated)
+		return
+	}
+	if body.Archived != nil && !*body.Archived {
+		existing.Archived = false
+		existing.ArchivedAt = nil
 	}
 
 	updated, err := s.store.UpdateTopic(r.Context(), existing)
@@ -542,6 +575,9 @@ func (s *Server) handleDeleteTopic(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.engine != nil {
 		s.engine.CleanupTopicDirs(id)
+		ev := engine.SSEEvent{Type: "topic_deleted", Data: map[string]string{"topicId": id}}
+		s.engine.Broker().Publish(id, ev)
+		s.engine.Broker().Publish(engine.GlobalTopicKey, ev)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

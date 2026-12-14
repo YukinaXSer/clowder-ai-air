@@ -1,4 +1,6 @@
 import {
+  Archive,
+  ArchiveRestore,
   ArrowRight,
   AtSign,
   Check,
@@ -13,6 +15,7 @@ import {
   Info,
   MessageSquare,
   PanelRight,
+  Trash2,
   Upload,
   X,
 } from "lucide-react";
@@ -60,6 +63,8 @@ interface ChatPaneProps {
   onResolveDecision: (msgId: string, option: string) => Promise<void>;
   onCancel: () => Promise<void>;
   onDismissStatus: () => Promise<void>;
+  onUnarchiveTopic?: () => Promise<void>;
+  onDeleteTopicPermanently?: () => Promise<void>;
   focusMessageId?: string | null;
   onFocusMessageHandled?: () => void;
   onSelectTopic?: (topicId: string) => void;
@@ -181,6 +186,8 @@ export function ChatPane({
   onResolveDecision,
   onCancel,
   onDismissStatus,
+  onUnarchiveTopic,
+  onDeleteTopicPermanently,
   focusMessageId,
   onFocusMessageHandled,
   onSelectTopic,
@@ -195,6 +202,7 @@ export function ChatPane({
   const [lightboxImg, setLightboxImg] = useState<{ src: string; alt?: string } | null>(null);
   const [dragMode, setDragMode] = useState<"none" | "files" | "ref">("none");
   const [dropNotice, setDropNotice] = useState("");
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const dragDepthRef = useRef(0);
   const composerRef = useRef<ComposerHandle>(null);
   const copyTimerRef = useRef<number | null>(null);
@@ -223,8 +231,13 @@ export function ChatPane({
     setPreviewFileRef(null);
     setDropNotice("");
     setDragMode("none");
+    setConfirmDelete(false);
     dragDepthRef.current = 0;
   }, [topic.id]);
+
+  useEffect(() => {
+    if (!topic.archived) setConfirmDelete(false);
+  }, [topic.archived]);
 
   const handleOpenFile = useCallback((ref: string) => {
     setPreviewFileRef(ref);
@@ -720,6 +733,55 @@ export function ChatPane({
           </button>
         </div>
       </header>
+
+      {topic.archived && (
+        <div className="archived-banner" role="status">
+          <div className="archived-banner-text">
+            <Archive size={13} className="archived-banner-icon" />
+            <span>此话题已归档，仅隐藏于侧边栏；发送消息会自动恢复</span>
+          </div>
+          <div className="archived-banner-actions">
+            {confirmDelete ? (
+              <>
+                <span className="archived-delete-warn">彻底删除后无法恢复？</span>
+                <button
+                  type="button"
+                  className="archived-banner-btn is-danger"
+                  onClick={() => void onDeleteTopicPermanently?.()}
+                >
+                  确认删除
+                </button>
+                <button
+                  type="button"
+                  className="archived-banner-btn"
+                  onClick={() => setConfirmDelete(false)}
+                >
+                  取消
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className="archived-banner-btn is-primary"
+                  onClick={() => void onUnarchiveTopic?.()}
+                >
+                  <ArchiveRestore size={12.5} />
+                  <span>恢复到列表</span>
+                </button>
+                <button
+                  type="button"
+                  className="archived-banner-btn is-muted-danger"
+                  onClick={() => setConfirmDelete(true)}
+                >
+                  <Trash2 size={12} />
+                  <span>彻底删除</span>
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      )}
 
       <div className="timeline">
         <div className="timeline-inner">

@@ -91,8 +91,13 @@ export function App() {
   const [agents, setAgents] = useState<Agent[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [topics, setTopics] = useState<Topic[]>([]);
+  const [externalTopic, setExternalTopic] = useState<Topic | null>(null);
   const [activeTopicId, setActiveTopicId] = useState<string | null>(null);
   const [creatingNewTopic, setCreatingNewTopic] = useState(false);
+  const [archiveToast, setArchiveToast] = useState<{ topicId: string; title: string } | null>(null);
+  const archiveToastTimerRef = useRef<number | null>(null);
+  const externalTopicRef = useRef<Topic | null>(null);
+  externalTopicRef.current = externalTopic;
 
   const [messages, setMessages] = useState<Message[]>([]);
   const [activeAgents, setActiveAgents] = useState<string[]>([]);
@@ -185,8 +190,34 @@ export function App() {
     setTopics(list);
     setActiveTopicId((prev) => {
       if (prev && list.some((t) => t.id === prev)) return prev;
+      if (prev && externalTopicRef.current?.id === prev) return prev;
       return list[0]?.id ?? null;
     });
+  }, []);
+
+  const openTopicById = useCallback((id: string) => {
+    setCreatingNewTopic(false);
+    setRefPickerOpen(false);
+    setActiveTopicId(id);
+  }, []);
+
+  const showArchiveToast = useCallback((topicId: string, title: string) => {
+    if (archiveToastTimerRef.current !== null) {
+      window.clearTimeout(archiveToastTimerRef.current);
+    }
+    setArchiveToast({ topicId, title });
+    archiveToastTimerRef.current = window.setTimeout(() => {
+      setArchiveToast(null);
+      archiveToastTimerRef.current = null;
+    }, 5000);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (archiveToastTimerRef.current !== null) {
+        window.clearTimeout(archiveToastTimerRef.current);
+      }
+    };
   }, []);
 
   const loadTopicData = useCallback(async (topicId: string) => {
@@ -206,14 +237,61 @@ export function App() {
     return subscribeGlobalEvents({
       onReconnect: () => void refreshTopics(),
       onTopicUpdated: (updated) => {
+        if (updated.archived) {
+          setTopics((prev) => prev.filter((t) => t.id !== updated.id));
+          setExternalTopic((prev) => (prev?.id === updated.id ? updated : prev));
+        } else {
+          setTopics((prev) => {
+            const exists = prev.some((t) => t.id === updated.id);
+            if (!exists) return [updated, ...prev];
+            return prev.map((t) => (t.id === updated.id ? updated : t));
+          });
+          setExternalTopic((prev) => (prev?.id === updated.id ? null : prev));
+        }
+      },
+      onTopicDeleted: ({ topicId }) => {
         setTopics((prev) => {
-          const exists = prev.some((t) => t.id === updated.id);
-          if (!exists) return [updated, ...prev];
-          return prev.map((t) => (t.id === updated.id ? updated : t));
+          const next = prev.filter((t) => t.id !== topicId);
+          setActiveTopicId((curr) => (curr === topicId ? next[0]?.id ?? null : curr));
+          return next;
         });
+        setExternalTopic((prev) => (prev?.id === topicId ? null : prev));
       },
     });
   }, [refreshTopics]);
+
+  // Load topic metadata directly when viewing an archived topic (not in active sidebar list).
+  useEffect(() => {
+    if (!activeTopicId || creatingNewTopic) return;
+    if (topics.some((t) => t.id === activeTopicId)) {
+      setExternalTopic((prev) => (prev?.id === activeTopicId ? null : prev));
+      return;
+    }
+    if (externalTopicRef.current?.id === activeTopicId) return;
+    let cancelled = false;
+    void api
+      .getTopic(activeTopicId)
+      .then((res) => {
+        if (cancelled) return;
+        if (res.topic.archived) {
+          setExternalTopic(res.topic);
+        } else {
+          setExternalTopic(null);
+          setTopics((prev) =>
+            prev.some((t) => t.id === res.topic.id)
+              ? prev.map((t) => (t.id === res.topic.id ? res.topic : t))
+              : [res.topic, ...prev],
+          );
+        }
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setExternalTopic((prev) => (prev?.id === activeTopicId ? null : prev));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTopicId, creatingNewTopic, topics]);
 
   const markReadIfVisible = useCallback((topicId: string, upToSeq?: number) => {
     if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
@@ -289,7 +367,25 @@ export function App() {
           }
         },
         onTopicUpdated: (updated) => {
-          setTopics((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+          if (updated.archived) {
+            setTopics((prev) => prev.filter((t) => t.id !== updated.id));
+            setExternalTopic((prev) => (prev?.id === updated.id ? updated : prev));
+          } else {
+            setTopics((prev) =>
+              prev.some((t) => t.id === updated.id)
+                ? prev.map((t) => (t.id === updated.id ? updated : t))
+                : [updated, ...prev],
+            );
+            setExternalTopic((prev) => (prev?.id === updated.id ? null : prev));
+          }
+        },
+        onTopicDeleted: ({ topicId }) => {
+          setTopics((prev) => {
+            const next = prev.filter((t) => t.id !== topicId);
+            setActiveTopicId((curr) => (curr === topicId ? next[0]?.id ?? null : curr));
+            return next;
+          });
+          setExternalTopic((prev) => (prev?.id === topicId ? null : prev));
         },
         onAgentStatus: (st) => {
           setActiveAgents((prev) => {
@@ -320,8 +416,24 @@ export function App() {
     return () => document.removeEventListener("visibilitychange", onVisible);
   }, [activeTopicId, creatingNewTopic, markReadIfVisible]);
 
-  const activeTopic = topics.find((t) => t.id === activeTopicId) ?? null;
+  const activeTopic =
+    topics.find((t) => t.id === activeTopicId) ??
+    (externalTopic?.id === activeTopicId ? externalTopic : null);
   const showDraftCanvas = creatingNewTopic || !activeTopic;
+
+  const updateKnownTopic = useCallback((updated: Topic) => {
+    if (updated.archived) {
+      setTopics((prev) => prev.filter((t) => t.id !== updated.id));
+      setExternalTopic((prev) => (prev?.id === updated.id ? updated : prev));
+    } else {
+      setTopics((prev) =>
+        prev.some((t) => t.id === updated.id)
+          ? prev.map((t) => (t.id === updated.id ? updated : t))
+          : [updated, ...prev],
+      );
+      setExternalTopic((prev) => (prev?.id === updated.id ? null : prev));
+    }
+  }, []);
 
   const handleRegisterProjectPath = async (dirPath: string): Promise<Project> => {
     const p = await api.createProject({ path: dirPath });
@@ -334,7 +446,7 @@ export function App() {
     if (activeTopic.projects.some((p) => p.id === projectId)) return;
     const nextIds = [...activeTopic.projects.map((p) => p.id), projectId];
     const updated = await api.setTopicProjects(activeTopic.id, { projectIds: nextIds });
-    setTopics((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+    updateKnownTopic(updated);
   };
 
   const handleAttachRefPath = async (dirPath: string) => {
@@ -343,14 +455,14 @@ export function App() {
     if (activeTopic.projects.some((x) => x.id === p.id)) return;
     const nextIds = [...activeTopic.projects.map((x) => x.id), p.id];
     const updated = await api.setTopicProjects(activeTopic.id, { projectIds: nextIds });
-    setTopics((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+    updateKnownTopic(updated);
   };
 
   const handleRemoveProject = async (projectId: string) => {
     if (!activeTopic) return;
     const nextIds = activeTopic.projects.filter((p) => p.id !== projectId).map((p) => p.id);
     const updated = await api.setTopicProjects(activeTopic.id, { projectIds: nextIds });
-    setTopics((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+    updateKnownTopic(updated);
   };
 
   const handleSetPrimaryProject = async (projectId: string) => {
@@ -360,7 +472,41 @@ export function App() {
     const updated = await api.setTopicProjects(activeTopic.id, {
       projectIds: [projectId, ...restIds],
     });
-    setTopics((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+    updateKnownTopic(updated);
+  };
+
+  const handleArchiveTopic = async (topic: Topic) => {
+    const remaining = topics.filter((t) => t.id !== topic.id);
+    if (activeTopicId === topic.id) {
+      setExternalTopic(null);
+      setActiveTopicId(remaining[0]?.id ?? null);
+    }
+    await api.updateTopic(topic.id, { archived: true });
+    showArchiveToast(topic.id, topic.title);
+    await refreshTopics();
+  };
+
+  const handleUnarchiveTopic = async (topicId: string, selectAfter = false) => {
+    const restored = await api.updateTopic(topicId, { archived: false });
+    updateKnownTopic(restored);
+    setArchiveToast((prev) => (prev?.topicId === topicId ? null : prev));
+    if (selectAfter) {
+      openTopicById(restored.id);
+    }
+    await refreshTopics();
+  };
+
+  const handleDeleteTopicPermanently = async (topicId: string) => {
+    await api.deleteTopic(topicId);
+    setDraftsByKey((prev) => {
+      if (!(topicId in prev)) return prev;
+      const copy = { ...prev };
+      delete copy[topicId];
+      return copy;
+    });
+    setExternalTopic((prev) => (prev?.id === topicId ? null : prev));
+    setActiveTopicId((curr) => (curr === topicId ? topics.find((t) => t.id !== topicId)?.id ?? null : curr));
+    await refreshTopics();
   };
 
   return (
@@ -369,11 +515,7 @@ export function App() {
         topics={topics}
         activeTopicId={activeTopicId}
         newTopicActive={showDraftCanvas}
-        onSelectTopic={(id) => {
-          setCreatingNewTopic(false);
-          setRefPickerOpen(false);
-          setActiveTopicId(id);
-        }}
+        onSelectTopic={openTopicById}
         onNewTopic={() => {
           setCreatingNewTopic(true);
           setRefPickerOpen(false);
@@ -382,15 +524,8 @@ export function App() {
           await api.updateTopic(t.id, { pinned: !t.pinned });
           await refreshTopics();
         }}
-        onDeleteTopic={async (id) => {
-          await api.deleteTopic(id);
-          setDraftsByKey((prev) => {
-            if (!(id in prev)) return prev;
-            const copy = { ...prev };
-            delete copy[id];
-            return copy;
-          });
-          await refreshTopics();
+        onArchiveTopic={(t) => {
+          void handleArchiveTopic(t);
         }}
         onOpenSettings={() => setSettingsOpen(true)}
         onOpenSearch={(q = "") => {
@@ -421,12 +556,13 @@ export function App() {
               onRemoveProject={handleRemoveProject}
               onSetPrimaryProject={handleSetPrimaryProject}
               onRenameTopic={async (title) => {
-                await api.updateTopic(activeTopic.id, { title });
+                const updated = await api.updateTopic(activeTopic.id, { title });
+                updateKnownTopic(updated);
                 await refreshTopics();
               }}
               onSetLeadAgent={async (leadAgentId) => {
                 const updated = await api.updateTopic(activeTopic.id, { leadAgentId });
-                setTopics((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+                updateKnownTopic(updated);
               }}
               onSend={async (content, attachmentIds) => {
                 await api.postMessage(activeTopic.id, content, { attachmentIds });
@@ -439,15 +575,17 @@ export function App() {
               }}
               onDismissStatus={async () => {
                 const updated = await api.dismissNeedsReply(activeTopic.id);
-                setTopics((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+                updateKnownTopic(updated);
+              }}
+              onUnarchiveTopic={async () => {
+                await handleUnarchiveTopic(activeTopic.id);
+              }}
+              onDeleteTopicPermanently={async () => {
+                await handleDeleteTopicPermanently(activeTopic.id);
               }}
               focusMessageId={focusMessageId}
               onFocusMessageHandled={() => setFocusMessageId(null)}
-              onSelectTopic={(id) => {
-                setCreatingNewTopic(false);
-                setRefPickerOpen(false);
-                setActiveTopicId(id);
-              }}
+              onSelectTopic={openTopicById}
             />
 
             {sceneOpen && (
@@ -515,13 +653,24 @@ export function App() {
           projects={projects}
           agents={agents}
           onJump={(topicId, msgId) => {
-            setCreatingNewTopic(false);
-            setRefPickerOpen(false);
-            setActiveTopicId(topicId);
+            openTopicById(topicId);
             setFocusMessageId(msgId ?? null);
           }}
           onClose={() => setSearchOpen(false)}
         />
+      )}
+
+      {archiveToast && (
+        <div className="archive-toast" role="status" aria-live="polite">
+          <span className="archive-toast-text">已归档「{archiveToast.title}」</span>
+          <button
+            type="button"
+            className="archive-toast-undo"
+            onClick={() => void handleUnarchiveTopic(archiveToast.topicId, true)}
+          >
+            撤销
+          </button>
+        </div>
       )}
     </div>
   );

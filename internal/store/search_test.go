@@ -182,7 +182,38 @@ func TestSearchTopicsAndMessages(t *testing.T) {
 		t.Fatalf("expected read-only search hit, got res=%+v err=%v", roRes, err)
 	}
 
-	// 8. DeleteTopic cleans up FTS index via ON DELETE CASCADE + AFTER DELETE trigger.
+	// 8. Archive keeps topic searchable, excluded from ListTopics, included in ListArchivedTopics and archived filters.
+	topicA.Archived = true
+	if _, err := st.UpdateTopic(ctx, topicA); err != nil {
+		t.Fatalf("archive topicA: %v", err)
+	}
+	activeTopics, err := st.ListTopics(ctx)
+	if err != nil {
+		t.Fatalf("list active topics: %v", err)
+	}
+	for _, tp := range activeTopics {
+		if tp.ID == topicA.ID {
+			t.Fatalf("archived topicA should be excluded from ListTopics")
+		}
+	}
+	archivedTopics, err := st.ListArchivedTopics(ctx)
+	if err != nil || len(archivedTopics) != 1 || archivedTopics[0].ID != topicA.ID || !archivedTopics[0].Archived {
+		t.Fatalf("expected topicA in ListArchivedTopics, got %+v err=%v", archivedTopics, err)
+	}
+	resAll, err := st.Search(ctx, SearchOptions{Query: "trigram"})
+	if err != nil || len(resAll.Messages) != 1 || !resAll.Messages[0].Archived {
+		t.Fatalf("expected archived message hit in default search with Archived=true, got %+v err=%v", resAll, err)
+	}
+	resOnly, err := st.Search(ctx, SearchOptions{Query: "trigram", Archived: "only"})
+	if err != nil || len(resOnly.Messages) != 1 || !resOnly.Messages[0].Archived {
+		t.Fatalf("expected archived message hit with Archived=only, got %+v err=%v", resOnly, err)
+	}
+	resExclude, err := st.Search(ctx, SearchOptions{Query: "trigram", Archived: "exclude"})
+	if err != nil || len(resExclude.Messages) != 0 {
+		t.Fatalf("expected 0 hits with Archived=exclude, got %+v err=%v", resExclude, err)
+	}
+
+	// 9. DeleteTopic cleans up FTS index via ON DELETE CASCADE + AFTER DELETE trigger.
 	if err := st.DeleteTopic(ctx, topicA.ID); err != nil {
 		t.Fatalf("delete topicA: %v", err)
 	}

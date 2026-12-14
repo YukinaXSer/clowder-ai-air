@@ -445,3 +445,177 @@ func TestUpdateAgentReasoningEffort(t *testing.T) {
 		t.Fatalf("expected cleared model/effort, got %+v", got2)
 	}
 }
+
+func TestTopicArchiveLifecycle(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "archive.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	ctx := context.Background()
+	if _, err := st.CreateAgent(ctx, store.Agent{
+		ID: "mock1", Name: "Mock1", DisplayName: "Mock1", Adapter: "mock", Available: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateAgent(ctx, store.Agent{
+		ID: "mock2", Name: "Mock2", DisplayName: "Mock2", Adapter: "mock", Available: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	reg := runtime.NewDefaultRegistry()
+	eng := engine.New(st, reg, nil)
+	srv := New(st, eng, reg)
+	defer srv.Close()
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	proj, err := st.EnsureProject(ctx, "clowder", "/tmp/clowder-archive-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tp, err := st.CreateTopic(ctx, store.Topic{
+		Title:          "归档生命周期测试",
+		Status:         store.TopicNeedsReply,
+		StatusNote:     "Mock1 @了你：请确认",
+		NeedsReplyNote: "Mock1 @了你：请确认",
+		Pinned:         true,
+	}, []string{proj.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherTopic, err := st.CreateTopic(ctx, store.Topic{Title: "其他活跃话题"}, []string{proj.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateMessage(ctx, store.Message{
+		TopicID:    tp.ID,
+		Channel:    store.ChannelPublic,
+		SenderType: store.SenderAgent,
+		AgentID:    "mock1",
+		SenderName: "Mock1",
+		Content:    "这是一条归档后依然要被搜索到的历史记录关键词XYZ",
+		Status:     store.StatusComplete,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Archive via PATCH: clears pin, needs_reply, unread, hides from default list, keeps in ?archived=only.
+	patchTopic := func(payload map[string]any) store.Topic {
+		t.Helper()
+		b, _ := json.Marshal(payload)
+		req, _ := http.NewRequest(http.MethodPatch, ts.URL+"/api/v1/topics/"+tp.ID, bytes.NewReader(b))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("patch topic failed: err=%v status=%v", err, resp.StatusCode)
+		}
+		defer resp.Body.Close()
+		var out store.Topic
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	archived := patchTopic(map[string]any{"archived": true})
+	if !archived.Archived || archived.ArchivedAt == nil {
+		t.Fatalf("expected archived=true with archivedAt, got %+v", archived)
+	}
+	if archived.Pinned || archived.Status != store.TopicIdle || archived.NeedsReplyNote != "" || archived.UnreadCount != 0 {
+		t.Fatalf("expected archive to clear pin/status/needsReply/unread, got %+v", archived)
+	}
+
+	// Default list excludes archived topic; ?archived=only includes it.
+	listTopics := func(qs string) []store.Topic {
+		t.Helper()
+		resp, err := http.Get(ts.URL + "/api/v1/topics" + qs)
+		if err != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("list topics %s failed: err=%v status=%v", qs, err, resp.StatusCode)
+		}
+		defer resp.Body.Close()
+		var wrap struct {
+			Topics []store.Topic `json:"topics"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&wrap); err != nil {
+			t.Fatal(err)
+		}
+		return wrap.Topics
+	}
+
+	activeList := listTopics("")
+	if len(activeList) != 1 || activeList[0].ID != otherTopic.ID {
+		t.Fatalf("expected only otherTopic in active list, got %+v", activeList)
+	}
+	archivedList := listTopics("?archived=only")
+	if len(archivedList) != 1 || archivedList[0].ID != tp.ID {
+		t.Fatalf("expected tp in archived list, got %+v", archivedList)
+	}
+
+	// 2. Archived topic remains searchable in /api/v1/search with archived=true tag.
+	searchResp, err := http.Get(ts.URL + "/api/v1/search?q=" + url.QueryEscape("关键词XYZ"))
+	if err != nil || searchResp.StatusCode != http.StatusOK {
+		t.Fatalf("search failed: err=%v status=%v", err, searchResp.StatusCode)
+	}
+	var sr store.SearchResult
+	if err := json.NewDecoder(searchResp.Body).Decode(&sr); err != nil {
+		t.Fatal(err)
+	}
+	_ = searchResp.Body.Close()
+	if len(sr.Messages) != 1 || sr.Messages[0].TopicID != tp.ID || !sr.Messages[0].Archived {
+		t.Fatalf("expected archived search hit, got %+v", sr)
+	}
+
+	// 3. Peer list excludes archived topic; cross-topic DM targeting archived topic is rejected.
+	peers, err := eng.ListPeerTopics(ctx, engine.ListPeerTopicsOptions{CurrentTopicID: otherTopic.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range peers {
+		if p.TopicID == tp.ID {
+			t.Fatalf("archived topic should not appear in ListPeerTopics")
+		}
+	}
+	if _, err := eng.SendPeerDM(ctx, engine.PeerDMInput{
+		FromTopicID: otherTopic.ID,
+		TopicID:     tp.ID,
+		FromAgentID: "mock1",
+		ToAgentID:   "mock2",
+		Content:     "ping archived",
+	}); err == nil {
+		t.Fatalf("expected SendPeerDM to archived topic to fail")
+	}
+
+	// 4. Sending a human message to an archived topic automatically unarchives it.
+	postBody, _ := json.Marshal(map[string]any{"content": "继续这个话题"})
+	postResp, err := http.Post(ts.URL+"/api/v1/topics/"+tp.ID+"/messages", "application/json", bytes.NewReader(postBody))
+	if err != nil || postResp.StatusCode != http.StatusCreated {
+		t.Fatalf("post message failed: err=%v status=%v", err, postResp.StatusCode)
+	}
+	_ = postResp.Body.Close()
+
+	afterMsg, err := st.GetTopic(ctx, tp.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterMsg.Archived || afterMsg.ArchivedAt != nil {
+		t.Fatalf("expected human reply to auto-unarchive topic, got %+v", afterMsg)
+	}
+	if len(listTopics("")) != 2 {
+		t.Fatalf("expected both topics active after auto-unarchive")
+	}
+
+	// 5. Re-archive then permanently delete via DELETE /api/v1/topics/{id}.
+	_ = patchTopic(map[string]any{"archived": true})
+	delReq, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/v1/topics/"+tp.ID, nil)
+	delResp, err := http.DefaultClient.Do(delReq)
+	if err != nil || delResp.StatusCode != http.StatusNoContent {
+		t.Fatalf("permanent delete failed: err=%v status=%v", err, delResp.StatusCode)
+	}
+	_ = delResp.Body.Close()
+	if _, err := st.GetTopic(ctx, tp.ID); err != store.ErrNotFound {
+		t.Fatalf("expected ErrNotFound after permanent delete, got %v", err)
+	}
+}

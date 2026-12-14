@@ -89,6 +89,7 @@ CREATE TABLE IF NOT EXISTS topics (
 	lead_agent_id TEXT NOT NULL DEFAULT '',
 	preferred_agent_ids_json TEXT NOT NULL DEFAULT '[]',
 	pinned INTEGER NOT NULL DEFAULT 0,
+	archived_at TEXT NOT NULL DEFAULT '',
 	auto_hops_used INTEGER NOT NULL DEFAULT 0,
 	dm_count_used INTEGER NOT NULL DEFAULT 0,
 	created_at TEXT NOT NULL,
@@ -157,6 +158,7 @@ CREATE TABLE IF NOT EXISTS settings (
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN dm_count_used INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN needs_reply_note TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN last_read_seq INTEGER NOT NULL DEFAULT 0`)
+	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN archived_at TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE agents ADD COLUMN avatar TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE agents ADD COLUMN reasoning_effort TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE messages ADD COLUMN channel TEXT NOT NULL DEFAULT 'public'`)
@@ -564,10 +566,29 @@ const topicSelectCols = `
 	   AND m.sender_type = 'agent'
 	   AND m.status = 'complete'
 	   AND m.seq > t.last_read_seq) AS unread_count,
-	t.lead_agent_id, t.preferred_agent_ids_json, t.pinned, t.auto_hops_used, t.dm_count_used, t.created_at, t.updated_at`
+	t.lead_agent_id, t.preferred_agent_ids_json, t.pinned, t.archived_at, t.auto_hops_used, t.dm_count_used, t.created_at, t.updated_at`
 
 func (s *Store) ListTopics(ctx context.Context) ([]Topic, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+topicSelectCols+` FROM topics t ORDER BY t.pinned DESC, t.updated_at DESC`)
+	return s.listTopicsQuery(ctx, `WHERE t.archived_at = ''`, `ORDER BY t.pinned DESC, t.updated_at DESC`)
+}
+
+func (s *Store) ListArchivedTopics(ctx context.Context) ([]Topic, error) {
+	return s.listTopicsQuery(ctx, `WHERE t.archived_at != ''`, `ORDER BY t.archived_at DESC, t.updated_at DESC`)
+}
+
+func (s *Store) ListAllTopics(ctx context.Context) ([]Topic, error) {
+	return s.listTopicsQuery(ctx, ``, `ORDER BY t.pinned DESC, t.updated_at DESC`)
+}
+
+func (s *Store) listTopicsQuery(ctx context.Context, whereClause, orderClause string) ([]Topic, error) {
+	query := `SELECT ` + topicSelectCols + ` FROM topics t`
+	if whereClause != "" {
+		query += ` ` + whereClause
+	}
+	if orderClause != "" {
+		query += ` ` + orderClause
+	}
+	rows, err := s.db.QueryContext(ctx, query)
 	if err != nil {
 		return nil, err
 	}
@@ -659,12 +680,21 @@ func (s *Store) CreateTopic(ctx context.Context, t Topic, projectIDs []string) (
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	archivedAtRaw := ""
+	if t.Archived {
+		if t.ArchivedAt != nil {
+			archivedAtRaw = t.ArchivedAt.UTC().Format(time.RFC3339Nano)
+		} else {
+			archivedAtRaw = now.Format(time.RFC3339Nano)
+		}
+	}
+
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO topics (
-			id, title, status, status_note, needs_reply_note, last_read_seq, lead_agent_id, preferred_agent_ids_json, pinned, auto_hops_used, dm_count_used, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			id, title, status, status_note, needs_reply_note, last_read_seq, lead_agent_id, preferred_agent_ids_json, pinned, archived_at, auto_hops_used, dm_count_used, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		t.ID, t.Title, string(t.Status), t.StatusNote, t.NeedsReplyNote, t.LastReadSeq, t.LeadAgentID, marshalJSON(t.PreferredAgentIDs, "[]"),
-		boolToInt(t.Pinned), t.AutoHopsUsed, t.DMCountUsed, now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano),
+		boolToInt(t.Pinned), archivedAtRaw, t.AutoHopsUsed, t.DMCountUsed, now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano),
 	)
 	if err != nil {
 		return Topic{}, err
@@ -698,15 +728,26 @@ func (s *Store) UpdateTopic(ctx context.Context, t Topic) (Topic, error) {
 		t.LastReadSeq = existing.LastReadSeq
 	}
 
+	archivedAtRaw := ""
+	if t.Archived {
+		if t.ArchivedAt != nil && !t.ArchivedAt.IsZero() {
+			archivedAtRaw = t.ArchivedAt.UTC().Format(time.RFC3339Nano)
+		} else if existing.ArchivedAt != nil && !existing.ArchivedAt.IsZero() {
+			archivedAtRaw = existing.ArchivedAt.UTC().Format(time.RFC3339Nano)
+		} else {
+			archivedAtRaw = t.UpdatedAt.Format(time.RFC3339Nano)
+		}
+	}
+
 	_, err = s.db.ExecContext(ctx, `
 		UPDATE topics SET
 			title = ?, status = ?, status_note = ?, needs_reply_note = ?, last_read_seq = ?,
 			lead_agent_id = ?, preferred_agent_ids_json = ?,
-			pinned = ?, auto_hops_used = ?, dm_count_used = ?, updated_at = ?
+			pinned = ?, archived_at = ?, auto_hops_used = ?, dm_count_used = ?, updated_at = ?
 		WHERE id = ?`,
 		t.Title, string(t.Status), t.StatusNote, t.NeedsReplyNote, t.LastReadSeq,
 		t.LeadAgentID, marshalJSON(t.PreferredAgentIDs, "[]"),
-		boolToInt(t.Pinned), t.AutoHopsUsed, t.DMCountUsed, t.UpdatedAt.Format(time.RFC3339Nano), t.ID,
+		boolToInt(t.Pinned), archivedAtRaw, t.AutoHopsUsed, t.DMCountUsed, t.UpdatedAt.Format(time.RFC3339Nano), t.ID,
 	)
 	if err != nil {
 		return Topic{}, err
@@ -1233,11 +1274,11 @@ func scanAgent(r scanner) (Agent, error) {
 
 func scanTopic(r scanner) (Topic, error) {
 	var t Topic
-	var statusRaw, prefRaw, createdRaw, updatedRaw string
+	var statusRaw, prefRaw, archivedRaw, createdRaw, updatedRaw string
 	var pinned int
 	err := r.Scan(
 		&t.ID, &t.Title, &statusRaw, &t.StatusNote, &t.NeedsReplyNote, &t.LastReadSeq, &t.UnreadCount,
-		&t.LeadAgentID, &prefRaw, &pinned, &t.AutoHopsUsed, &t.DMCountUsed, &createdRaw, &updatedRaw,
+		&t.LeadAgentID, &prefRaw, &pinned, &archivedRaw, &t.AutoHopsUsed, &t.DMCountUsed, &createdRaw, &updatedRaw,
 	)
 	if err != nil {
 		return Topic{}, err
@@ -1247,6 +1288,12 @@ func scanTopic(r scanner) (Topic, error) {
 	t.Projects = []Project{}
 	unmarshalJSON(prefRaw, &t.PreferredAgentIDs)
 	t.Pinned = pinned != 0
+	if strings.TrimSpace(archivedRaw) != "" {
+		t.Archived = true
+		if parsed, pErr := time.Parse(time.RFC3339Nano, archivedRaw); pErr == nil {
+			t.ArchivedAt = &parsed
+		}
+	}
 	t.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdRaw)
 	t.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updatedRaw)
 	return t, nil

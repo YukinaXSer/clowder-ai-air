@@ -34,6 +34,8 @@ export interface Topic {
   projects: Project[];
   preferredAgentIds: string[];
   pinned: boolean;
+  archived: boolean;
+  archivedAt?: string;
   autoHopsUsed: number;
   createdAt: string;
   updatedAt: string;
@@ -171,6 +173,7 @@ export interface TopicSearchHit {
   topicId: string;
   title: string;
   status: TopicStatus;
+  archived?: boolean;
   projects?: Project[];
   updatedAt: string;
 }
@@ -178,6 +181,7 @@ export interface TopicSearchHit {
 export interface MessageSearchHit {
   topicId: string;
   topicTitle: string;
+  archived?: boolean;
   projects?: Project[];
   messageId: string;
   seq: number;
@@ -332,7 +336,12 @@ export const api = {
     req<void>(`/api/v1/projects/${encodeURIComponent(id)}`, { method: "DELETE" }),
 
   // Topics
-  listTopics: () => req<{ topics: Topic[] }>("/api/v1/topics").then((r) => r.topics),
+  listTopics: (opts?: { archived?: "only" | "all" }) => {
+    const qs = opts?.archived ? `?archived=${encodeURIComponent(opts.archived)}` : "";
+    return req<{ topics: Topic[] }>(`/api/v1/topics${qs}`).then((r) => r.topics);
+  },
+  getTopic: (id: string) =>
+    req<{ topic: Topic; activeAgents: string[] }>(`/api/v1/topics/${encodeURIComponent(id)}`),
   createTopic: (t: {
     title?: string;
     leadAgentId?: string;
@@ -446,10 +455,11 @@ export const api = {
       `/api/v1/harnesses${refresh ? "?refresh=1" : ""}`,
     ).then((r) => r.harnesses),
 
-  search: (params: { q: string; projectId?: string; limit?: number }) => {
+  search: (params: { q: string; projectId?: string; archived?: "only" | "exclude"; limit?: number }) => {
     const qs = new URLSearchParams();
     qs.set("q", params.q);
     if (params.projectId) qs.set("project_id", params.projectId);
+    if (params.archived) qs.set("archived", params.archived);
     if (params.limit) qs.set("limit", String(params.limit));
     return req<SearchResult>(`/api/v1/search?${qs.toString()}`);
   },
@@ -519,6 +529,7 @@ export interface TopicSSEHandlers {
   onToolEvent?: (d: { messageId: string; agentId: string; event: ToolEvent }) => void;
   onMessageDone?: (m: Message) => void;
   onTopicUpdated?: (t: Topic) => void;
+  onTopicDeleted?: (d: { topicId: string }) => void;
   onAgentStatus?: (d: { agentId: string; status: "working" | "idle"; messageId?: string }) => void;
   onFSTreeUpdated?: (listing: TreeListing) => void;
   onReconnect?: () => void;
@@ -553,6 +564,9 @@ export function subscribeTopicEvents(
   es.addEventListener("topic_updated", (e) => {
     h.onTopicUpdated?.(JSON.parse((e as MessageEvent).data));
   });
+  es.addEventListener("topic_deleted", (e) => {
+    h.onTopicDeleted?.(JSON.parse((e as MessageEvent).data));
+  });
   es.addEventListener("agent_status", (e) => {
     h.onAgentStatus?.(JSON.parse((e as MessageEvent).data));
   });
@@ -566,6 +580,7 @@ export function subscribeTopicEvents(
 export function subscribeGlobalEvents(h: {
   onReady?: () => void;
   onTopicUpdated?: (t: Topic) => void;
+  onTopicDeleted?: (d: { topicId: string }) => void;
   onReconnect?: () => void;
 }): () => void {
   const es = new EventSource("/api/v1/events");
@@ -578,6 +593,9 @@ export function subscribeGlobalEvents(h: {
   });
   es.addEventListener("topic_updated", (e) => {
     h.onTopicUpdated?.(JSON.parse((e as MessageEvent).data));
+  });
+  es.addEventListener("topic_deleted", (e) => {
+    h.onTopicDeleted?.(JSON.parse((e as MessageEvent).data));
   });
 
   return () => es.close();

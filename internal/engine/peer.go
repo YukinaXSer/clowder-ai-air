@@ -404,7 +404,7 @@ func (e *Engine) SameProjectActivePeers(ctx context.Context, currentTopic store.
 	var hints []ConcurrentPeerHint
 	for _, tid := range otherActiveIDs {
 		tp, err := e.store.GetTopic(ctx, tid)
-		if err != nil {
+		if err != nil || tp.Archived {
 			continue
 		}
 		shared := false

@@ -294,10 +294,15 @@ func (e *Engine) PostUserMessage(ctx context.Context, in PostInput) (PostResult,
 	}
 
 	// Reset auto-hop, peer DM budgets, and active human-attention flags on every human message;
+	// auto-unarchive if the user replies inside an archived topic;
 	// advance read watermark to this message and auto-title on first message.
 	tp.AutoHopsUsed = 0
 	tp.DMCountUsed = 0
 	tp.NeedsReplyNote = ""
+	if tp.Archived {
+		tp.Archived = false
+		tp.ArchivedAt = nil
+	}
 	if userMsg.Seq > tp.LastReadSeq {
 		tp.LastReadSeq = userMsg.Seq
 	}
@@ -448,6 +453,9 @@ func (e *Engine) SendPeerDM(ctx context.Context, in PeerDMInput) (PeerDMResult, 
 	toTopic, err := e.store.GetTopic(ctx, targetTopicID)
 	if err != nil {
 		return PeerDMResult{}, err
+	}
+	if toTopic.Archived {
+		return PeerDMResult{}, errors.New("目标话题已归档，无法发送私聊（如需查阅请使用 clowder peer peek）")
 	}
 	var fromTopic store.Topic
 	if isCrossTopic {
@@ -655,6 +663,9 @@ func (e *Engine) PingHuman(ctx context.Context, in PingHumanInput) (PingHumanRes
 	if err != nil {
 		return PingHumanResult{}, err
 	}
+	if tp.Archived {
+		return PingHumanResult{}, errors.New("话题已归档，无法 @ 人类")
+	}
 	reason := strings.TrimSpace(in.Reason)
 	if reason == "" {
 		reason = "需要你回复"
@@ -769,6 +780,10 @@ func (e *Engine) ResolveDecision(ctx context.Context, topicID, messageID, option
 		tp.AutoHopsUsed = 0
 		tp.DMCountUsed = 0
 		tp.NeedsReplyNote = ""
+		if tp.Archived {
+			tp.Archived = false
+			tp.ArchivedAt = nil
+		}
 		if msg.Seq > tp.LastReadSeq {
 			tp.LastReadSeq = msg.Seq
 		}
@@ -809,8 +824,8 @@ func (e *Engine) ResolveDecision(ctx context.Context, topicID, messageID, option
 	return msg, nil
 }
 
-// Cancel stops running agent(s) and clears pending queues.
-func (e *Engine) Cancel(topicID, agentID string) {
+// cancelSlots stops running agent(s) and clears pending queues without touching topic DB state.
+func (e *Engine) cancelSlots(topicID, agentID string) {
 	e.mu.Lock()
 	for k, s := range e.slots {
 		if k.topicID != topicID {
@@ -830,7 +845,15 @@ func (e *Engine) Cancel(topicID, agentID string) {
 		}
 	}
 	e.mu.Unlock()
+}
+
+// Cancel stops running agent(s) and clears pending queues.
+func (e *Engine) Cancel(topicID, agentID string) {
+	e.cancelSlots(topicID, agentID)
 	if tp, err := e.store.GetTopic(context.Background(), topicID); err == nil {
+		if tp.Archived {
+			return
+		}
 		tp.NeedsReplyNote = ""
 		tp.Status = store.TopicIdle
 		tp.StatusNote = "已手动停止"
@@ -838,6 +861,48 @@ func (e *Engine) Cancel(topicID, agentID string) {
 			e.publishTopicUpdated(updated)
 		}
 	}
+}
+
+// ArchiveTopic stops any active agents in the topic, clears pending attention/pin/unread flags,
+// and marks the topic as archived while preserving all messages, attachments, sessions, and search index.
+func (e *Engine) ArchiveTopic(ctx context.Context, topicID string) (store.Topic, error) {
+	if _, err := e.store.GetTopic(ctx, topicID); err != nil {
+		return store.Topic{}, err
+	}
+	e.cancelSlots(topicID, "")
+	tp, err := e.store.MarkTopicRead(ctx, topicID, 0)
+	if err != nil {
+		return store.Topic{}, err
+	}
+	now := time.Now().UTC()
+	tp.Archived = true
+	tp.ArchivedAt = &now
+	tp.Pinned = false
+	tp.NeedsReplyNote = ""
+	tp.Status = store.TopicIdle
+	tp.StatusNote = ""
+	updated, err := e.store.UpdateTopic(ctx, tp)
+	if err != nil {
+		return store.Topic{}, err
+	}
+	e.publishTopicUpdated(updated)
+	return updated, nil
+}
+
+// UnarchiveTopic restores an archived topic back to the active sidebar list.
+func (e *Engine) UnarchiveTopic(ctx context.Context, topicID string) (store.Topic, error) {
+	tp, err := e.store.GetTopic(ctx, topicID)
+	if err != nil {
+		return store.Topic{}, err
+	}
+	tp.Archived = false
+	tp.ArchivedAt = nil
+	updated, err := e.store.UpdateTopic(ctx, tp)
+	if err != nil {
+		return store.Topic{}, err
+	}
+	e.publishTopicUpdated(updated)
+	return updated, nil
 }
 
 func (e *Engine) dispatchTargets(
@@ -1483,6 +1548,9 @@ func (e *Engine) emitDecisionCard(topicID, resumeAgentID, question string, optio
 	reason := "等你确认：" + truncateHeadTail(question, 24)
 	ctx := context.Background()
 	if tp, gErr := e.store.GetTopic(ctx, topicID); gErr == nil {
+		if tp.Archived {
+			return
+		}
 		tp.NeedsReplyNote = reason
 		tp.Status = store.TopicNeedsReply
 		tp.StatusNote = reason
@@ -1519,7 +1587,7 @@ func (e *Engine) settleTopicWhenIdle(topicID, finishingAgentID, fallbackNote str
 
 	ctx := context.Background()
 	tp, err := e.store.GetTopic(ctx, topicID)
-	if err != nil {
+	if err != nil || tp.Archived {
 		return
 	}
 	if otherBusy {
@@ -1544,7 +1612,7 @@ func (e *Engine) settleTopicWhenIdle(topicID, finishingAgentID, fallbackNote str
 func (e *Engine) updateTopicStatus(topicID string, status store.TopicStatus, note string) {
 	ctx := context.Background()
 	tp, err := e.store.GetTopic(ctx, topicID)
-	if err != nil {
+	if err != nil || tp.Archived {
 		return
 	}
 	tp.Status = status

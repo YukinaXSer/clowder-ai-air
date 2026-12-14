@@ -1,4 +1,4 @@
-import { Hash, MessageSquare, Search, X } from "lucide-react";
+import { Archive, Hash, MessageSquare, Search, X } from "lucide-react";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import {
   api,
@@ -7,6 +7,7 @@ import {
   type MessageSearchHit,
   type Project,
   type SearchResult,
+  type Topic,
   type TopicSearchHit,
 } from "../lib/api";
 
@@ -69,6 +70,8 @@ export function SearchModal({
 }: SearchModalProps) {
   const [query, setQuery] = useState(initialQuery);
   const [projectId, setProjectId] = useState("");
+  const [archivedOnly, setArchivedOnly] = useState(false);
+  const [archivedTopics, setArchivedTopics] = useState<Topic[]>([]);
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<SearchResult>({
     query: "",
@@ -89,16 +92,47 @@ export function SearchModal({
     const trimmed = query.trim();
     if (!trimmed) {
       setResult({ query: "", topics: [], messages: [] });
-      setLoading(false);
-      setSelectedIdx(0);
-      return;
+      if (!archivedOnly) {
+        setArchivedTopics([]);
+        setLoading(false);
+        setSelectedIdx(0);
+        return;
+      }
+
+      let cancelled = false;
+      setLoading(true);
+      void api
+        .listTopics({ archived: "only" })
+        .then((list) => {
+          if (cancelled) return;
+          const filtered = projectId
+            ? list.filter((t) => t.projects.some((p) => p.id === projectId))
+            : list;
+          setArchivedTopics(filtered);
+          setSelectedIdx(0);
+        })
+        .catch(() => {
+          if (!cancelled) setArchivedTopics([]);
+        })
+        .finally(() => {
+          if (!cancelled) setLoading(false);
+        });
+      return () => {
+        cancelled = true;
+      };
     }
 
+    setArchivedTopics([]);
     let cancelled = false;
     setLoading(true);
     const timer = window.setTimeout(() => {
       void api
-        .search({ q: trimmed, projectId: projectId || undefined, limit: 30 })
+        .search({
+          q: trimmed,
+          projectId: projectId || undefined,
+          archived: archivedOnly ? "only" : undefined,
+          limit: 30,
+        })
         .then((res) => {
           if (cancelled) return;
           setResult(res);
@@ -117,18 +151,32 @@ export function SearchModal({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [query, projectId]);
+  }, [query, projectId, archivedOnly]);
+
+  const browseArchivedHits: TopicSearchHit[] = useMemo(() => {
+    if (query.trim() || !archivedOnly) return [];
+    return archivedTopics.map((t) => ({
+      topicId: t.id,
+      title: t.title,
+      status: t.status,
+      archived: true,
+      projects: t.projects,
+      updatedAt: t.archivedAt || t.updatedAt,
+    }));
+  }, [query, archivedOnly, archivedTopics]);
+
+  const displayTopics = query.trim() ? result.topics : browseArchivedHits;
 
   const items: FlatItem[] = useMemo(() => {
     const out: FlatItem[] = [];
-    for (const t of result.topics) {
+    for (const t of displayTopics) {
       out.push({ kind: "topic", key: `t-${t.topicId}`, hit: t });
     }
     for (const m of result.messages) {
       out.push({ kind: "message", key: `m-${m.messageId}`, hit: m });
     }
     return out;
-  }, [result]);
+  }, [displayTopics, result.messages]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -165,7 +213,7 @@ export function SearchModal({
   }, [items, selectedIdx, onJump, onClose]);
 
   const trimmed = query.trim();
-  const topicCount = result.topics.length;
+  const topicCount = displayTopics.length;
 
   return (
     <div
@@ -200,33 +248,59 @@ export function SearchModal({
           <kbd className="search-esc">Esc</kbd>
         </div>
 
-        {projects.length > 1 && (
-          <div className="search-filter-bar">
-            <button
-              type="button"
-              className={`search-chip${projectId === "" ? " is-active" : ""}`}
-              onClick={() => setProjectId("")}
-            >
-              全部项目
-            </button>
-            {projects.map((p) => (
+        <div className="search-filter-bar">
+          <button
+            type="button"
+            className={`search-chip is-scope${!archivedOnly ? " is-active" : ""}`}
+            onClick={() => setArchivedOnly(false)}
+          >
+            全部
+          </button>
+          <button
+            type="button"
+            className={`search-chip is-scope${archivedOnly ? " is-active" : ""}`}
+            onClick={() => setArchivedOnly((v) => !v)}
+          >
+            <Archive size={11.5} />
+            <span>已归档</span>
+          </button>
+          {projects.length > 1 && (
+            <>
+              <span className="search-chip-sep" aria-hidden="true" />
               <button
-                key={p.id}
                 type="button"
-                className={`search-chip${projectId === p.id ? " is-active" : ""}`}
-                onClick={() => setProjectId((prev) => (prev === p.id ? "" : p.id))}
+                className={`search-chip${projectId === "" ? " is-active" : ""}`}
+                onClick={() => setProjectId("")}
               >
-                {p.name}
+                全部项目
               </button>
-            ))}
-          </div>
-        )}
+              {projects.map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  className={`search-chip${projectId === p.id ? " is-active" : ""}`}
+                  onClick={() => setProjectId((prev) => (prev === p.id ? "" : p.id))}
+                >
+                  {p.name}
+                </button>
+              ))}
+            </>
+          )}
+        </div>
 
         <div className="search-results">
-          {!trimmed && (
+          {!trimmed && !archivedOnly && (
             <div className="search-empty">
-              输入关键词实时检索全部话题标题与对话正文，支持多词空格组合
+              输入关键词实时检索全部话题与消息（含已归档），或点击上方「已归档」浏览历史
             </div>
+          )}
+
+          {!trimmed && archivedOnly && loading && items.length === 0 && (
+            <div className="search-empty">加载已归档话题…</div>
+          )}
+
+          {!trimmed && archivedOnly && !loading && items.length === 0 && (
+            <div className="search-empty">暂无已归档的话题</div>
           )}
 
           {trimmed && loading && items.length === 0 && (
@@ -234,13 +308,17 @@ export function SearchModal({
           )}
 
           {trimmed && !loading && items.length === 0 && (
-            <div className="search-empty">没有找到与「{trimmed}」相关的话题或消息</div>
+            <div className="search-empty">
+              没有找到与「{trimmed}」相关的{archivedOnly ? "已归档" : ""}话题或消息
+            </div>
           )}
 
-          {result.topics.length > 0 && (
+          {displayTopics.length > 0 && (
             <div className="search-group">
-              <div className="search-group-label">话题</div>
-              {result.topics.map((t, idx) => {
+              <div className="search-group-label">
+                {!trimmed && archivedOnly ? "已归档话题" : "话题"}
+              </div>
+              {displayTopics.map((t, idx) => {
                 const st = STATUS_META[t.status] ?? STATUS_META.idle;
                 const projLabel =
                   t.projects && t.projects.length > 1
@@ -260,9 +338,18 @@ export function SearchModal({
                     }}
                   >
                     <div className="search-row-top">
-                      <Hash size={13} className="search-row-icon" />
-                      <span className="dot" style={{ background: st.color }} />
+                      {t.archived ? (
+                        <Archive size={13} className="search-row-icon" />
+                      ) : (
+                        <>
+                          <Hash size={13} className="search-row-icon" />
+                          <span className="dot" style={{ background: st.color }} />
+                        </>
+                      )}
                       <span className="search-row-title">{highlightText(t.title, trimmed)}</span>
+                      {t.archived && !archivedOnly && (
+                        <span className="search-row-archived">已归档</span>
+                      )}
                       {projLabel && <span className="search-row-tag">{projLabel}</span>}
                       <span className="search-row-time">{formatShortTime(t.updatedAt)}</span>
                     </div>
@@ -297,6 +384,9 @@ export function SearchModal({
                     <div className="search-row-top">
                       <MessageSquare size={12.5} className="search-row-icon" />
                       <span className="search-row-title">{m.topicTitle}</span>
+                      {m.archived && !archivedOnly && (
+                        <span className="search-row-archived">已归档</span>
+                      )}
                       <span className="search-row-sender">
                         {sender}
                         {m.channel === "dm" ? " · 私聊" : ""}
