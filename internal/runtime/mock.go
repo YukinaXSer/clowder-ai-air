@@ -10,6 +10,7 @@ import (
 // MockRunner is a deterministic in-process runner for tests and offline UI demos.
 type MockRunner struct {
 	mu               sync.Mutex
+	BeforeRun        func(req RunRequest) error
 	Handler          func(ctx context.Context, req RunRequest, emit func(Event))
 	SteerHandler     func(ctx context.Context, req RunRequest, steerCh <-chan string, emit func(Event))
 	Calls            []RunRequest
@@ -65,9 +66,16 @@ func (h *mockRunHandle) markClosed() {
 func (m *MockRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) {
 	m.mu.Lock()
 	m.Calls = append(m.Calls, req)
+	beforeRun := m.BeforeRun
 	handler := m.Handler
 	steerHandler := m.SteerHandler
 	m.mu.Unlock()
+
+	if beforeRun != nil {
+		if err := beforeRun(req); err != nil {
+			return nil, err
+		}
+	}
 
 	ch := make(chan Event, 32)
 	if steerHandler != nil {

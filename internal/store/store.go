@@ -144,6 +144,16 @@ CREATE TABLE IF NOT EXISTS agent_sessions (
 	PRIMARY KEY (topic_id, agent_id)
 );
 
+CREATE TABLE IF NOT EXISTS agent_seen_messages (
+	topic_id TEXT NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
+	agent_id TEXT NOT NULL,
+	message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+	seen_at TEXT NOT NULL,
+	PRIMARY KEY (topic_id, agent_id, message_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_agent_seen_topic_agent ON agent_seen_messages(topic_id, agent_id);
+
 CREATE TABLE IF NOT EXISTS settings (
 	key TEXT PRIMARY KEY,
 	value TEXT NOT NULL,
@@ -239,7 +249,48 @@ CREATE TABLE IF NOT EXISTS settings (
 	if err := s.migrateSearchFTS(ctx); err != nil {
 		return err
 	}
+	if err := s.migrateSeenMessagesBackfill(ctx); err != nil {
+		return err
+	}
 	return nil
+}
+
+// migrateSeenMessagesBackfill performs a one-time conservative backfill for pre-existing
+// agent_sessions created before exact per-message seen tracking existed.
+// It only marks messages the agent definitely saw (its own completed messages and their
+// direct trigger messages), leaving other peers' messages unmarked so any previously
+// skipped peer replies (e.g. late-finishing concurrent turns) are cleanly recovered.
+func (s *Store) migrateSeenMessagesBackfill(ctx context.Context) error {
+	val, err := s.GetSetting(ctx, "schema_seen_messages_backfilled")
+	if err != nil {
+		return err
+	}
+	if val == "1" {
+		return nil
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	_, err = s.db.ExecContext(ctx, `
+		INSERT OR IGNORE INTO agent_seen_messages (topic_id, agent_id, message_id, seen_at)
+		SELECT s.topic_id, s.agent_id, m.id, ?
+		FROM agent_sessions s
+		JOIN messages m ON m.topic_id = s.topic_id
+		WHERE s.cli_session_id != ''
+		  AND m.status != 'streaming'
+		  AND (
+		    (m.sender_type = 'agent' AND m.agent_id = s.agent_id)
+		    OR m.id IN (
+		      SELECT own.trigger_message_id
+		      FROM messages own
+		      WHERE own.topic_id = s.topic_id
+		        AND own.sender_type = 'agent'
+		        AND own.agent_id = s.agent_id
+		        AND own.trigger_message_id != ''
+		    )
+		  )`, now)
+	if err != nil {
+		return err
+	}
+	return s.SetSetting(ctx, "schema_seen_messages_backfilled", "1")
 }
 
 // MarkInterruptedStreamingMessages resets any dangling streaming messages from a previous run
@@ -1150,6 +1201,87 @@ func (s *Store) UpsertAgentSession(ctx context.Context, sess AgentSession) error
 		sess.TopicID, sess.AgentID, sess.CLISessionID, sess.LastSeenSeq, now,
 	)
 	return err
+}
+
+// ClearAgentSession resets both the persisted CLI session binding and all exact
+// delivered-message markers for (topicID, agentID) so the next turn rebuilds
+// full topic context from scratch.
+func (s *Store) ClearAgentSession(ctx context.Context, topicID, agentID string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM agent_seen_messages WHERE topic_id = ? AND agent_id = ?`,
+		topicID, agentID,
+	); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM agent_sessions WHERE topic_id = ? AND agent_id = ?`,
+		topicID, agentID,
+	); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// ListSeenMessageIDs returns the exact set of message IDs already delivered to
+// (topicID, agentID) in its current CLI session.
+func (s *Store) ListSeenMessageIDs(ctx context.Context, topicID, agentID string) (map[string]bool, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT message_id FROM agent_seen_messages WHERE topic_id = ? AND agent_id = ?`,
+		topicID, agentID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := map[string]bool{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out[id] = true
+	}
+	return out, rows.Err()
+}
+
+// MarkMessagesSeen atomically records that the given message IDs have been delivered
+// to (topicID, agentID). Empty IDs are skipped; duplicates are ignored idempotently.
+func (s *Store) MarkMessagesSeen(ctx context.Context, topicID, agentID string, messageIDs []string) error {
+	if len(messageIDs) == 0 {
+		return nil
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	stmt, err := tx.PrepareContext(ctx, `
+		INSERT OR IGNORE INTO agent_seen_messages (topic_id, agent_id, message_id, seen_at)
+		VALUES (?, ?, ?, ?)`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+
+	for _, id := range messageIDs {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if _, err := stmt.ExecContext(ctx, topicID, agentID, id, now); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // --- Settings / Decision API Config ---

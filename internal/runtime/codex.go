@@ -370,8 +370,15 @@ func (r *CodexRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error
 		}
 		threadRaw, err = handle.call(initCtx, "thread/resume", resumeParams)
 		if err != nil {
-			// Fall back to a fresh thread when an old session cannot be resumed.
-			threadRaw, err = handle.call(initCtx, "thread/start", threadParams)
+			handle.closeStdin()
+			<-readerDone
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			// Never silently fall back to a blank thread while the caller only sent
+			// incremental history; signal ErrSessionExpired so the engine rebuilds
+			// full topic context and retries on a fresh thread.
+			return nil, fmt.Errorf("%w: codex thread/resume %s: %v", ErrSessionExpired, req.SessionID, err)
 		}
 	} else {
 		threadRaw, err = handle.call(initCtx, "thread/start", threadParams)
@@ -391,6 +398,11 @@ func (r *CodexRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error
 		handle.closeStdin()
 		<-readerDone
 		return nil, fmt.Errorf("codex thread start: missing thread id")
+	}
+	if req.SessionID != "" && threadResp.Thread.ID != req.SessionID {
+		handle.closeStdin()
+		<-readerDone
+		return nil, fmt.Errorf("%w: codex thread/resume returned mismatched id %s (want %s)", ErrSessionExpired, threadResp.Thread.ID, req.SessionID)
 	}
 
 	handle.stateMu.Lock()

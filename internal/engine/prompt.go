@@ -9,8 +9,8 @@ import (
 )
 
 const (
-	maxHistoryChars       = 6000
-	maxPerMsgChars        = 1600
+	maxHistoryRunes       = 20000
+	maxPerMsgRunes        = 4000
 	maxCommonsSchemaChars = 3000
 )
 
@@ -108,7 +108,7 @@ func BuildSystemPrompt(self store.Agent, topic store.Topic, allAgents []store.Ag
 		b.WriteString("\n# 跨会话检索（猫咖 + 本机各 CLI 历史）\n")
 		b.WriteString("- 需要查找过往讨论或本机其他 CLI（Claude / Codex / Antigravity / Gemini）的历史上下文时，两步按需检索（默认搜本机全量）：\n")
 		b.WriteString("  1. 搜摘要：`\"$CLOWDER_BIN\" session search \"关键词\" [--source all|clowder|claude|codex|agy|gemini] [--project 路径] [--since 7d]`\n")
-		b.WriteString("  2. 读原文：`\"$CLOWDER_BIN\" session read <ref> [--turns 10-15]`\n")
+		b.WriteString("  2. 读原文：`\"$CLOWDER_BIN\" session read <ref> [--turns 10-15]`（回看当前话题完整原文直接传 `\"clowder:$CLOWDER_TOPIC_ID\"`）\n")
 	}
 
 	if cliEnabled {
@@ -139,8 +139,17 @@ func BuildSystemPrompt(self store.Agent, topic store.Topic, allAgents []store.Ag
 	return strings.TrimSpace(b.String())
 }
 
+// TurnPromptResult captures the rendered turn prompt along with exact delivery
+// metadata so the engine only marks messages that were actually observed.
+type TurnPromptResult struct {
+	Prompt              string
+	DeliveredMessageIDs []string
+	OmittedHistoryCount int
+	ActivePeers         []string
+}
+
 // BuildTurnPrompt formats optional same-project concurrent peer hints, incremental cross-agent
-// history since lastSeenSeq, optional critique tag, explicit handoff goal, and trigger content.
+// history, optional critique tag, explicit handoff goal, and trigger content.
 func BuildTurnPrompt(
 	self store.Agent,
 	agentNames map[string]string,
@@ -150,7 +159,64 @@ func BuildTurnPrompt(
 	handoffGoal string,
 	concurrentPeers ...ConcurrentPeerHint,
 ) string {
+	return BuildTurnPromptDetailed(
+		self,
+		agentNames,
+		unseenHistory,
+		nil,
+		true,
+		trigger,
+		critique,
+		handoffGoal,
+		concurrentPeers...,
+	).Prompt
+}
+
+// BuildTurnPromptDetailed formats a turn prompt using exact per-message seen IDs instead of a
+// single monotonic watermark, adds explicit truncation notices (counted in runes, not bytes),
+// preserves the agent's own earlier replies during cold/rebuilt sessions, and surfaces
+// currently-streaming sibling agents in the same topic.
+func BuildTurnPromptDetailed(
+	self store.Agent,
+	agentNames map[string]string,
+	allMessages []store.Message,
+	seenIDs map[string]bool,
+	hasSession bool,
+	trigger store.Message,
+	critique bool,
+	handoffGoal string,
+	concurrentPeers ...ConcurrentPeerHint,
+) TurnPromptResult {
+	return buildTurnPromptWithLimit(
+		self,
+		agentNames,
+		allMessages,
+		seenIDs,
+		hasSession,
+		trigger,
+		critique,
+		handoffGoal,
+		maxHistoryRunes,
+		maxPerMsgRunes,
+		concurrentPeers...,
+	)
+}
+
+func buildTurnPromptWithLimit(
+	self store.Agent,
+	agentNames map[string]string,
+	allMessages []store.Message,
+	seenIDs map[string]bool,
+	hasSession bool,
+	trigger store.Message,
+	critique bool,
+	handoffGoal string,
+	historyBudgetRunes int,
+	perMsgBudgetRunes int,
+	concurrentPeers ...ConcurrentPeerHint,
+) TurnPromptResult {
 	var b strings.Builder
+	var result TurnPromptResult
 
 	if len(concurrentPeers) > 0 {
 		b.WriteString("[同项目并发提醒] 当前另有话题正在操作相同项目目录，改动公共文件前建议先查看进展或私聊对齐：\n")
@@ -177,17 +243,31 @@ func BuildTurnPrompt(
 	}
 
 	var filtered []store.Message
-	for _, m := range unseenHistory {
+	activePeerSeen := map[string]bool{}
+	for _, m := range allMessages {
 		if m.ID == trigger.ID {
 			continue
 		}
 		if m.Status == store.StatusStreaming {
+			if m.Channel != store.ChannelDM && m.SenderType == store.SenderAgent && m.AgentID != "" && m.AgentID != self.ID {
+				label := m.AgentID
+				if n, ok := agentNames[m.AgentID]; ok && n != "" {
+					label = n
+				}
+				if !activePeerSeen[label] {
+					activePeerSeen[label] = true
+					result.ActivePeers = append(result.ActivePeers, label)
+				}
+			}
 			continue
 		}
 		if m.Channel == store.ChannelDM && !dmVisibleToAgent(m, self.ID) {
 			continue
 		}
-		if m.Channel != store.ChannelDM && m.SenderType == store.SenderAgent && m.AgentID == self.ID {
+		if hasSession && m.Channel != store.ChannelDM && m.SenderType == store.SenderAgent && m.AgentID == self.ID {
+			continue
+		}
+		if seenIDs != nil && seenIDs[m.ID] {
 			continue
 		}
 		if strings.TrimSpace(m.Content) == "" && len(m.Attachments) == 0 {
@@ -196,9 +276,20 @@ func BuildTurnPrompt(
 		filtered = append(filtered, m)
 	}
 
+	delivered := make([]string, 0, len(filtered)+1)
+	for _, m := range filtered {
+		if m.ID != "" {
+			delivered = append(delivered, m.ID)
+		}
+	}
+	if trigger.ID != "" {
+		delivered = append(delivered, trigger.ID)
+	}
+	result.DeliveredMessageIDs = delivered
+
 	if len(filtered) > 0 {
 		var lines []string
-		total := 0
+		totalRunes := 0
 		for i := len(filtered) - 1; i >= 0; i-- {
 			m := filtered[i]
 			who := "用户"
@@ -231,10 +322,13 @@ func BuildTurnPrompt(
 				} else {
 					who = m.AgentID
 				}
+				if m.AgentID == self.ID {
+					who += "（你之前的发言）"
+				}
 			} else if m.SenderType == store.SenderSystem {
 				who = "系统"
 			}
-			body := truncateHeadTail(m.Content, maxPerMsgChars)
+			body := truncateHeadTail(m.Content, perMsgBudgetRunes)
 			if brief := formatAttachmentBrief(m.Attachments); brief != "" {
 				if strings.TrimSpace(body) != "" {
 					body = body + " " + brief
@@ -243,16 +337,34 @@ func BuildTurnPrompt(
 				}
 			}
 			line := fmt.Sprintf("[%s] %s", who, body)
-			if total+len(line) > maxHistoryChars && len(lines) > 0 {
+			lineRunes := utf8.RuneCountInString(line)
+			if historyBudgetRunes > 0 && totalRunes+lineRunes > historyBudgetRunes && len(lines) > 0 {
 				break
 			}
 			lines = append(lines, line)
-			total += len(line)
+			totalRunes += lineRunes
 		}
 		for l, r := 0, len(lines)-1; l < r; l, r = l+1, r-1 {
 			lines[l], lines[r] = lines[r], lines[l]
 		}
-		fmt.Fprintf(&b, "[对话历史 - 你缺席期间的 %d 条消息]\n%s\n[/对话历史]\n\n", len(lines), strings.Join(lines, "\n"))
+		omitted := len(filtered) - len(lines)
+		result.OmittedHistoryCount = omitted
+		switch {
+		case omitted > 0:
+			fmt.Fprintf(
+				&b,
+				"[对话历史 - 显示最近 %d 条，另有 %d 条更早消息因篇幅未展开；如需查阅完整记录可运行 \"$CLOWDER_BIN\" session read \"clowder:$CLOWDER_TOPIC_ID\"]\n%s\n[/对话历史]\n\n",
+				len(lines), omitted, strings.Join(lines, "\n"),
+			)
+		case !hasSession:
+			fmt.Fprintf(&b, "[对话历史 - 本话题此前 %d 条消息]\n%s\n[/对话历史]\n\n", len(lines), strings.Join(lines, "\n"))
+		default:
+			fmt.Fprintf(&b, "[对话历史 - 你缺席期间的 %d 条消息]\n%s\n[/对话历史]\n\n", len(lines), strings.Join(lines, "\n"))
+		}
+	}
+
+	if len(result.ActivePeers) > 0 {
+		fmt.Fprintf(&b, "[本话题并发状态] %s 正在回复中（尚未完成，完成后你会在下一轮看到其完整发言）。\n\n", strings.Join(result.ActivePeers, "、"))
 	}
 
 	if critique {
@@ -301,7 +413,8 @@ func BuildTurnPrompt(
 			fmt.Fprintf(&b, "\n\n[私聊回复说明] 这是同伴发来的私聊，你的回复仅记录在私聊折叠区，不会打扰主对话；请简明直接回应。")
 		}
 	}
-	return b.String()
+	result.Prompt = b.String()
+	return result
 }
 
 func formatBytesShort(n int64) string {
@@ -381,13 +494,14 @@ func formatAttachmentBlock(atts []store.Attachment) string {
 }
 
 func truncateHeadTail(s string, maxRunes int) string {
-	if utf8.RuneCountInString(s) <= maxRunes {
+	if maxRunes <= 0 || utf8.RuneCountInString(s) <= maxRunes {
 		return s
 	}
 	runes := []rune(s)
 	headLen := maxRunes * 40 / 100
 	tailLen := maxRunes - headLen
-	return string(runes[:headLen]) + "\n...(省略)...\n" + string(runes[len(runes)-tailLen:])
+	dropped := len(runes) - maxRunes
+	return string(runes[:headLen]) + fmt.Sprintf("\n...(中间省略 %d 字)...\n", dropped) + string(runes[len(runes)-tailLen:])
 }
 
 func formatCommonsSchema(ddls []string, maxRunes int) string {

@@ -321,3 +321,38 @@ func TestBuildCodexUserInputWithLocalImages(t *testing.T) {
 		t.Fatalf("unexpected text item: %#v", items[1])
 	}
 }
+
+func TestCodexResumeFailureReturnsErrSessionExpired(t *testing.T) {
+	tmp := t.TempDir()
+	fakeBin := filepath.Join(tmp, "fake-codex")
+	script := `#!/bin/sh
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":1,"result":{"userAgent":"fake"}}\n'
+      ;;
+    *'"method":"thread/resume"'*)
+      printf '{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"thread not found"}}\n'
+      ;;
+    *'"method":"thread/start"'*)
+      printf '{"jsonrpc":"2.0","id":3,"result":{"thread":{"id":"should-not-start"}}}\n'
+      ;;
+  esac
+done
+`
+	if err := os.WriteFile(fakeBin, []byte(script), 0o755); err != nil {
+		t.Fatalf("write fake codex: %v", err)
+	}
+
+	runner := &CodexRunner{Binary: fakeBin}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	_, err := runner.Run(ctx, RunRequest{
+		SessionID: "stale-thread-id",
+		Prompt:    "hello",
+	})
+	if !errors.Is(err, ErrSessionExpired) {
+		t.Fatalf("expected ErrSessionExpired when thread/resume fails, got: %v", err)
+	}
+}

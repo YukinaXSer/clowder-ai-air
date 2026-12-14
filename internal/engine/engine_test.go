@@ -3,6 +3,7 @@ package engine
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -937,5 +938,389 @@ func TestSteerAndHistoryCarryAttachments(t *testing.T) {
 	eng.Wait()
 	if !strings.Contains(codexPrompt, "bug-screen.png") {
 		t.Fatalf("expected unseen history for codex to preserve attachment-only message, got:\n%s", codexPrompt)
+	}
+}
+
+func TestSteerDoesNotSkipConcurrentPeerReply(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "steer-peer.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	ctx := context.Background()
+	for _, a := range []store.Agent{
+		{ID: "claude", Name: "Claude", DisplayName: "Claude", Adapter: "mock", Aliases: []string{"claude"}, Available: true},
+		{ID: "codex", Name: "Codex", DisplayName: "Codex", Adapter: "mock", Aliases: []string{"codex"}, Available: true},
+	} {
+		if _, err := st.CreateAgent(ctx, a); err != nil {
+			t.Fatalf("create agent: %v", err)
+		}
+	}
+	mock := runtime.NewMockRunner()
+	reg := runtime.NewDefaultRegistry()
+	reg.Register("mock", mock)
+	eng := New(st, reg, nil)
+
+	tp, err := st.CreateTopic(ctx, store.Topic{Title: "steer不吞同伴发言"}, nil)
+	if err != nil {
+		t.Fatalf("create topic: %v", err)
+	}
+
+	claudeStarted := make(chan struct{})
+	codexDone := make(chan struct{})
+	var mu sync.Mutex
+	claudeCalls := 0
+	var claudeTurn2Prompt string
+
+	mock.SteerHandler = func(ctx context.Context, req runtime.RunRequest, steerCh <-chan string, emit func(runtime.Event)) {
+		emit(runtime.Event{Kind: runtime.EventSessionInit, SessionID: "s-" + req.AgentID})
+		switch req.AgentID {
+		case "claude":
+			mu.Lock()
+			claudeCalls++
+			call := claudeCalls
+			mu.Unlock()
+			if call == 1 {
+				close(claudeStarted)
+				select {
+				case <-steerCh:
+					emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "Claude 收到插话并完成"})
+				case <-time.After(3 * time.Second):
+					emit(runtime.Event{Kind: runtime.EventError, Err: "timed out waiting for steer"})
+				}
+			} else {
+				mu.Lock()
+				claudeTurn2Prompt = req.Prompt
+				mu.Unlock()
+				emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "Claude 第二轮看到 Codex 啦"})
+			}
+		case "codex":
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "Codex 的关键方案结论"})
+			close(codexDone)
+		}
+	}
+
+	// 1. Claude starts working.
+	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@claude 开始分析"}); err != nil {
+		t.Fatalf("post 1: %v", err)
+	}
+	<-claudeStarted
+
+	// 2. While Claude is still busy, Codex answers on the public timeline and finishes.
+	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@codex 你先给一个结论"}); err != nil {
+		t.Fatalf("post 2: %v", err)
+	}
+	<-codexDone
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		msgs, _ := st.ListMessages(ctx, tp.ID, 0)
+		done := false
+		for _, m := range msgs {
+			if m.AgentID == "codex" && m.Status == store.StatusComplete {
+				done = true
+				break
+			}
+		}
+		if done {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// 3. Human sends a mid-turn steer to Claude (higher seq than Codex's reply!).
+	steerRes, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "顺便补充一个约束条件XYZ"})
+	if err != nil {
+		t.Fatalf("post 3 steer: %v", err)
+	}
+	if len(steerRes.Routing.SteeredAgentIDs) != 1 || steerRes.Routing.SteeredAgentIDs[0] != "claude" {
+		t.Fatalf("expected live steer to claude, got %+v", steerRes.Routing)
+	}
+	eng.Wait()
+
+	// 4. Next turn for Claude: MUST still see Codex's reply, and MUST NOT replay the already-steered message.
+	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@claude 评价一下 Codex 刚才的方案"}); err != nil {
+		t.Fatalf("post 4: %v", err)
+	}
+	eng.Wait()
+
+	mu.Lock()
+	gotPrompt := claudeTurn2Prompt
+	mu.Unlock()
+
+	if !strings.Contains(gotPrompt, "Codex 的关键方案结论") {
+		t.Fatalf("expected claude turn 2 to include codex's concurrent reply (not skipped by steer), got:\n%s", gotPrompt)
+	}
+	if strings.Contains(gotPrompt, "顺便补充一个约束条件XYZ") {
+		t.Fatalf("expected already-steered user message NOT to be duplicated in history, got:\n%s", gotPrompt)
+	}
+}
+
+func TestConcurrentStreamingPresenceHintAndLateDelivery(t *testing.T) {
+	claudeStarted := make(chan struct{})
+	releaseClaude := make(chan struct{})
+	codexTurn1Done := make(chan struct{})
+
+	var mu sync.Mutex
+	var codexTurn1Prompt, codexTurn2Prompt string
+	codexCalls := 0
+
+	eng, st := setupTestEngine(t, func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
+		emit(runtime.Event{Kind: runtime.EventSessionInit, SessionID: "sess-" + req.AgentID})
+		switch req.AgentID {
+		case "claude":
+			close(claudeStarted)
+			<-releaseClaude
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "Claude 的完整回答内容"})
+		case "codex":
+			mu.Lock()
+			codexCalls++
+			call := codexCalls
+			if call == 1 {
+				codexTurn1Prompt = req.Prompt
+			} else {
+				codexTurn2Prompt = req.Prompt
+			}
+			mu.Unlock()
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "Codex ok"})
+			if call == 1 {
+				close(codexTurn1Done)
+			}
+		}
+	}, nil)
+
+	ctx := context.Background()
+	tp, _ := st.CreateTopic(ctx, store.Topic{Title: "并发在场感知"}, nil)
+
+	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@claude 帮我查一下"}); err != nil {
+		t.Fatalf("post 1: %v", err)
+	}
+	<-claudeStarted
+
+	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@codex 你好"}); err != nil {
+		t.Fatalf("post 2: %v", err)
+	}
+	<-codexTurn1Done
+
+	close(releaseClaude)
+	eng.Wait()
+
+	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@codex 现在看到 Claude 了吗"}); err != nil {
+		t.Fatalf("post 3: %v", err)
+	}
+	eng.Wait()
+
+	mu.Lock()
+	p1, p2 := codexTurn1Prompt, codexTurn2Prompt
+	mu.Unlock()
+
+	if !strings.Contains(p1, "[本话题并发状态]") || !strings.Contains(p1, "Claude 正在回复中") {
+		t.Fatalf("expected codex turn 1 to see streaming presence hint for Claude, got:\n%s", p1)
+	}
+	if !strings.Contains(p2, "Claude 的完整回答内容") {
+		t.Fatalf("expected codex turn 2 to receive Claude's finalized reply, got:\n%s", p2)
+	}
+	if strings.Contains(p2, "[本话题并发状态]") {
+		t.Fatalf("expected no streaming presence hint once Claude finished, got:\n%s", p2)
+	}
+}
+
+func TestSessionExpiredRebuildsFullHistoryAndOwnReplies(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "session-expired.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	ctx := context.Background()
+	for _, a := range []store.Agent{
+		{ID: "claude", Name: "Claude", DisplayName: "Claude", Adapter: "mock", Aliases: []string{"claude"}, Available: true},
+		{ID: "codex", Name: "Codex", DisplayName: "Codex", Adapter: "mock", Aliases: []string{"codex"}, Available: true},
+	} {
+		if _, err := st.CreateAgent(ctx, a); err != nil {
+			t.Fatalf("create agent: %v", err)
+		}
+	}
+	mock := runtime.NewMockRunner()
+	reg := runtime.NewDefaultRegistry()
+	reg.Register("mock", mock)
+	eng := New(st, reg, nil)
+
+	tp, _ := st.CreateTopic(ctx, store.Topic{Title: "过期会话自动重灌"}, nil)
+
+	var mu sync.Mutex
+	expireNextCodexResume := false
+	var rebuiltPrompt string
+	var rebuiltSessionID string
+
+	mock.BeforeRun = func(req runtime.RunRequest) error {
+		mu.Lock()
+		shouldExpire := expireNextCodexResume && req.AgentID == "codex" && req.SessionID != ""
+		mu.Unlock()
+		if shouldExpire {
+			return fmt.Errorf("%w: thread missing", runtime.ErrSessionExpired)
+		}
+		return nil
+	}
+	mock.Handler = func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
+		switch req.AgentID {
+		case "claude":
+			emit(runtime.Event{Kind: runtime.EventSessionInit, SessionID: "claude-s1"})
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "Claude 第一轮提出的架构方案"})
+		case "codex":
+			mu.Lock()
+			if expireNextCodexResume && req.SessionID == "" {
+				rebuiltPrompt = req.Prompt
+				rebuiltSessionID = req.SessionID
+			}
+			mu.Unlock()
+			sid := "codex-s1"
+			if expireNextCodexResume {
+				sid = "codex-s2-fresh"
+			}
+			emit(runtime.Event{Kind: runtime.EventSessionInit, SessionID: sid})
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "Codex 第一轮的补充意见"})
+		}
+	}
+
+	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@claude 先出架构"}); err != nil {
+		t.Fatalf("post 1: %v", err)
+	}
+	eng.Wait()
+	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@codex 补充一下"}); err != nil {
+		t.Fatalf("post 2: %v", err)
+	}
+	eng.Wait()
+
+	mu.Lock()
+	expireNextCodexResume = true
+	mu.Unlock()
+
+	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@codex 总结一下前面所有人说的"}); err != nil {
+		t.Fatalf("post 3: %v", err)
+	}
+	eng.Wait()
+
+	mu.Lock()
+	gotPrompt := rebuiltPrompt
+	gotSID := rebuiltSessionID
+	mu.Unlock()
+
+	if gotSID != "" {
+		t.Fatalf("expected fresh retry with empty SessionID, got %q", gotSID)
+	}
+	if !strings.Contains(gotPrompt, "Claude 第一轮提出的架构方案") {
+		t.Fatalf("expected rebuilt full history to contain Claude's earlier reply, got:\n%s", gotPrompt)
+	}
+	if !strings.Contains(gotPrompt, "Codex（你之前的发言）") || !strings.Contains(gotPrompt, "Codex 第一轮的补充意见") {
+		t.Fatalf("expected rebuilt full history to preserve Codex's own earlier reply, got:\n%s", gotPrompt)
+	}
+	sess, _ := st.GetAgentSession(ctx, tp.ID, "codex")
+	if sess.CLISessionID != "codex-s2-fresh" {
+		t.Fatalf("expected persisted session to update to fresh id, got %+v", sess)
+	}
+	tpAfter, _ := st.GetTopic(ctx, tp.ID)
+	if tpAfter.Status == store.TopicError {
+		t.Fatalf("expected topic not to end in error after automatic session rebuild, got %+v", tpAfter)
+	}
+}
+
+func TestAsyncResumeErrorFallbackRetriesWithFullHistory(t *testing.T) {
+	var mu sync.Mutex
+	claudeCalls := 0
+	var retryPrompt string
+
+	eng, st := setupTestEngine(t, func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
+		if req.AgentID == "codex" {
+			emit(runtime.Event{Kind: runtime.EventSessionInit, SessionID: "codex-s1"})
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "Codex 的基准测试数据"})
+			return
+		}
+		mu.Lock()
+		claudeCalls++
+		call := claudeCalls
+		mu.Unlock()
+		switch call {
+		case 1:
+			emit(runtime.Event{Kind: runtime.EventSessionInit, SessionID: "claude-old"})
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "Claude 首轮回答"})
+		case 2:
+			// Simulate `claude --resume claude-old` exiting with an async resume error and zero text.
+			emit(runtime.Event{Kind: runtime.EventError, Err: "No conversation found with session ID: claude-old"})
+		case 3:
+			mu.Lock()
+			retryPrompt = req.Prompt
+			mu.Unlock()
+			emit(runtime.Event{Kind: runtime.EventSessionInit, SessionID: "claude-new"})
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "Claude 重建会话后成功回答"})
+		}
+	}, nil)
+
+	ctx := context.Background()
+	tp, _ := st.CreateTopic(ctx, store.Topic{Title: "异步resume重建"}, nil)
+
+	_, _ = eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@claude 先聊一句"})
+	eng.Wait()
+	_, _ = eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@codex 跑一下数据"})
+	eng.Wait()
+	_, _ = eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@claude 综合一下"})
+	eng.Wait()
+
+	mu.Lock()
+	calls := claudeCalls
+	gotRetry := retryPrompt
+	mu.Unlock()
+
+	if calls != 3 {
+		t.Fatalf("expected 3 claude runs (initial + failed resume + fresh retry), got %d", calls)
+	}
+	if !strings.Contains(gotRetry, "Claude 首轮回答") || !strings.Contains(gotRetry, "Codex 的基准测试数据") {
+		t.Fatalf("expected async retry prompt to rebuild full history, got:\n%s", gotRetry)
+	}
+	tpAfter, _ := st.GetTopic(ctx, tp.ID)
+	if tpAfter.Status == store.TopicError {
+		t.Fatalf("expected clean idle status after async resume recovery, got %+v", tpAfter)
+	}
+}
+
+func TestTurnPromptRuneBudgetAndExplicitTruncationNotice(t *testing.T) {
+	self := store.Agent{ID: "codex", DisplayName: "Codex"}
+	agentNames := map[string]string{"claude": "Claude", "codex": "Codex"}
+	longCN := func(ch string, n int) string { return strings.Repeat(ch, n) }
+
+	// 3 Chinese messages of 1000 runes (3000 UTF-8 bytes) each.
+	// With a 2500-rune budget, rune counting fits 2 messages (2000+ runes),
+	// whereas byte counting would wrongly fit only 1.
+	msgs := []store.Message{
+		{ID: "m1", Seq: 1, SenderType: store.SenderAgent, AgentID: "claude", Content: "早期甲" + longCN("甲", 997), Status: store.StatusComplete},
+		{ID: "m2", Seq: 2, SenderType: store.SenderAgent, AgentID: "claude", Content: "中期乙" + longCN("乙", 997), Status: store.StatusComplete},
+		{ID: "m3", Seq: 3, SenderType: store.SenderAgent, AgentID: "claude", Content: "近期丙" + longCN("丙", 997), Status: store.StatusComplete},
+	}
+	trig := store.Message{ID: "m4", Seq: 4, SenderType: store.SenderUser, Content: "@codex 看一下"}
+
+	res := buildTurnPromptWithLimit(self, agentNames, msgs, nil, true, trig, false, "", 2500, 1200)
+	if res.OmittedHistoryCount != 1 {
+		t.Fatalf("expected exactly 1 omitted message under 2500-rune budget, got %d", res.OmittedHistoryCount)
+	}
+	if !strings.Contains(res.Prompt, "另有 1 条更早消息因篇幅未展开") {
+		t.Fatalf("expected explicit truncation notice, got:\n%s", res.Prompt)
+	}
+	if !strings.Contains(res.Prompt, `session read "clowder:$CLOWDER_TOPIC_ID"`) {
+		t.Fatalf("expected full-history lookup command hint, got:\n%s", res.Prompt)
+	}
+	if strings.Contains(res.Prompt, "早期甲") {
+		t.Fatalf("expected oldest message m1 to be omitted")
+	}
+	if !strings.Contains(res.Prompt, "中期乙") || !strings.Contains(res.Prompt, "近期丙") {
+		t.Fatalf("expected recent 2 Chinese messages (m2 and m3) to fit under 2500-rune budget")
+	}
+
+	// Single over-limit message includes exact dropped rune count.
+	oversized := []store.Message{
+		{ID: "m-big", Seq: 1, SenderType: store.SenderAgent, AgentID: "claude", Content: longCN("文", 500), Status: store.StatusComplete},
+	}
+	resBig := buildTurnPromptWithLimit(self, agentNames, oversized, nil, true, trig, false, "", 2500, 100)
+	if !strings.Contains(resBig.Prompt, "中间省略 400 字") {
+		t.Fatalf("expected per-message dropped rune count notice, got:\n%s", resBig.Prompt)
 	}
 }

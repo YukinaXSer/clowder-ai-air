@@ -365,3 +365,87 @@ func TestMigrateDropAgentRoleAndPersonaColumns(t *testing.T) {
 		t.Fatalf("expected agent readable after migration, got %+v, err=%v", got, err)
 	}
 }
+
+func TestAgentSeenMessagesAndLegacyBackfill(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "seen-backfill.db")
+
+	s1, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("open initial: %v", err)
+	}
+	tp, err := s1.CreateTopic(ctx, Topic{Title: "历史兼容"}, nil)
+	if err != nil {
+		t.Fatalf("create topic: %v", err)
+	}
+	u1, _ := s1.CreateMessage(ctx, Message{TopicID: tp.ID, SenderType: SenderUser, Content: "问 Claude", Status: StatusComplete})
+	claudeMsg, _ := s1.CreateMessage(ctx, Message{
+		TopicID:          tp.ID,
+		SenderType:       SenderAgent,
+		AgentID:          "claude",
+		Content:          "Claude 的旧回复（曾经卡在 seq=2）",
+		Status:           StatusComplete,
+		TriggerMessageID: u1.ID,
+	})
+	u2, _ := s1.CreateMessage(ctx, Message{TopicID: tp.ID, SenderType: SenderUser, Content: "@Codex 你好", Status: StatusComplete})
+	codexMsg, _ := s1.CreateMessage(ctx, Message{
+		TopicID:          tp.ID,
+		SenderType:       SenderAgent,
+		AgentID:          "codex",
+		Content:          "你好呀",
+		Status:           StatusComplete,
+		TriggerMessageID: u2.ID,
+	})
+	// Simulate pre-migration DB state: codex has cli_session_id & last_seen_seq=4, no seen table rows, no backfill marker.
+	if err := s1.UpsertAgentSession(ctx, AgentSession{
+		TopicID:      tp.ID,
+		AgentID:      "codex",
+		CLISessionID: "codex-old-thread",
+		LastSeenSeq:  codexMsg.Seq,
+	}); err != nil {
+		t.Fatalf("upsert session: %v", err)
+	}
+	_, _ = s1.db.ExecContext(ctx, `DELETE FROM agent_seen_messages`)
+	_, _ = s1.db.ExecContext(ctx, `DELETE FROM settings WHERE key = 'schema_seen_messages_backfilled'`)
+	_ = s1.Close()
+
+	// Reopen triggers one-time conservative backfill.
+	s2, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("reopen migrated: %v", err)
+	}
+	seen, err := s2.ListSeenMessageIDs(ctx, tp.ID, "codex")
+	if err != nil {
+		t.Fatalf("list seen: %v", err)
+	}
+	if !seen[codexMsg.ID] || !seen[u2.ID] {
+		t.Fatalf("expected codex own reply and direct trigger to be backfilled, got %+v", seen)
+	}
+	if seen[claudeMsg.ID] {
+		t.Fatalf("expected legacy peer reply (claude) NOT to be blindly marked seen, got %+v", seen)
+	}
+
+	// ClearAgentSession resets both session binding and seen set, and subsequent reopen must NOT re-backfill.
+	if err := s2.ClearAgentSession(ctx, tp.ID, "codex"); err != nil {
+		t.Fatalf("clear session: %v", err)
+	}
+	sessAfterClear, _ := s2.GetAgentSession(ctx, tp.ID, "codex")
+	if sessAfterClear.CLISessionID != "" || sessAfterClear.LastSeenSeq != 0 {
+		t.Fatalf("expected cleared session, got %+v", sessAfterClear)
+	}
+	seenAfterClear, _ := s2.ListSeenMessageIDs(ctx, tp.ID, "codex")
+	if len(seenAfterClear) != 0 {
+		t.Fatalf("expected empty seen set after clear, got %+v", seenAfterClear)
+	}
+	_ = s2.Close()
+
+	s3, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("reopen third time: %v", err)
+	}
+	defer s3.Close()
+	seenThird, _ := s3.ListSeenMessageIDs(ctx, tp.ID, "codex")
+	if len(seenThird) != 0 {
+		t.Fatalf("expected backfill to stay one-time idempotent after clear, got %+v", seenThird)
+	}
+}

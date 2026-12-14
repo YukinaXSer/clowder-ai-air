@@ -175,7 +175,8 @@ func (e *Engine) isAgentActive(topicID, agentID string) bool {
 }
 
 // trySteerActive attempts a live mid-turn Steer() on an active agent run without holding e.mu across I/O.
-func (e *Engine) trySteerActive(topicID, agentID, steerText string, seenSeq int64, attachments ...runtime.Attachment) (bool, error) {
+// On success, it marks ONLY the steered message ID as seen so concurrent peer messages are never skipped.
+func (e *Engine) trySteerActive(topicID, agentID, steerText, seenMsgID string, attachments ...runtime.Attachment) (bool, error) {
 	key := slotKey{topicID: topicID, agentID: agentID}
 	e.mu.Lock()
 	s := e.slots[key]
@@ -194,12 +195,8 @@ func (e *Engine) trySteerActive(topicID, agentID, steerText string, seenSeq int6
 	if err := h.Steer(steerCtx, steerText, attachments...); err != nil {
 		return false, err
 	}
-	if seenSeq > 0 {
-		_ = e.store.UpsertAgentSession(context.Background(), store.AgentSession{
-			TopicID:     topicID,
-			AgentID:     agentID,
-			LastSeenSeq: seenSeq,
-		})
+	if strings.TrimSpace(seenMsgID) != "" {
+		_ = e.store.MarkMessagesSeen(context.Background(), topicID, agentID, []string{seenMsgID})
 	}
 	return true, nil
 }
@@ -402,7 +399,7 @@ func (e *Engine) PostUserMessage(ctx context.Context, in PostInput) (PostResult,
 	var queuedTargets []string
 	for _, targetID := range routing.TargetAgentIDs {
 		if e.isAgentActive(in.TopicID, targetID) {
-			if ok, _ := e.trySteerActive(in.TopicID, targetID, steerPayload, userMsg.Seq, rtAttachments...); ok {
+			if ok, _ := e.trySteerActive(in.TopicID, targetID, steerPayload, userMsg.ID, rtAttachments...); ok {
 				steeredIDs = append(steeredIDs, targetID)
 				continue
 			}
@@ -603,7 +600,7 @@ func (e *Engine) SendPeerDM(ctx context.Context, in PeerDMInput) (PeerDMResult, 
 	}
 
 	if e.isAgentActive(toTopic.ID, toID) {
-		if ok, _ := e.trySteerActive(toTopic.ID, toID, steerText, dmMsg.Seq); ok {
+		if ok, _ := e.trySteerActive(toTopic.ID, toID, steerText, dmMsg.ID); ok {
 			return PeerDMResult{
 				Message:    dmMsg,
 				OutMessage: outMsg,
@@ -1103,17 +1100,6 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 	}
 
 	sess, _ := e.store.GetAgentSession(ctx, task.topicID, agent.ID)
-	afterSeq := sess.LastSeenSeq
-	if sess.CLISessionID == "" {
-		afterSeq = 0
-	}
-	unseen, _ := e.store.ListMessages(ctx, task.topicID, afterSeq)
-	seenAtStart := task.trigger.Seq
-	for _, u := range unseen {
-		if u.Status != store.StatusStreaming && u.Seq > seenAtStart {
-			seenAtStart = u.Seq
-		}
-	}
 
 	apiURL, binPath, dataPath := e.getCLIEnv()
 	var commonsSchema []string
@@ -1127,7 +1113,35 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 	if apiURL != "" {
 		concurrentPeers = e.SameProjectActivePeers(ctx, tp, agentNames)
 	}
-	turnPrompt := BuildTurnPrompt(agent, agentNames, unseen, task.trigger, task.critique, task.handoffGoal, concurrentPeers...)
+
+	preparePrompt := func(cliSessID string) (TurnPromptResult, int64) {
+		allMsgs, _ := e.store.ListMessages(ctx, task.topicID, 0)
+		var seenIDs map[string]bool
+		if cliSessID != "" {
+			seenIDs, _ = e.store.ListSeenMessageIDs(ctx, task.topicID, agent.ID)
+		}
+		seenAtStart := task.trigger.Seq
+		for _, m := range allMsgs {
+			if m.Status != store.StatusStreaming && m.Seq > seenAtStart {
+				seenAtStart = m.Seq
+			}
+		}
+		res := BuildTurnPromptDetailed(
+			agent,
+			agentNames,
+			allMsgs,
+			seenIDs,
+			cliSessID != "",
+			task.trigger,
+			task.critique,
+			task.handoffGoal,
+			concurrentPeers...,
+		)
+		return res, seenAtStart
+	}
+
+	requestedSessID := sess.CLISessionID
+	promptRes, seenAtStart := preparePrompt(requestedSessID)
 
 	cwd := ""
 	var additionalDirs []string
@@ -1204,125 +1218,153 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 		}
 	}
 
-	handle, runErr := runner.Run(ctx, runtime.RunRequest{
-		AgentID:         agent.ID,
-		Model:           agent.Model,
-		ReasoningEffort: agent.ReasoningEffort,
-		Cwd:             cwd,
-		AdditionalDirs:  additionalDirs,
-		SessionID:       sess.CLISessionID,
-		SystemPrompt:    sysPrompt,
-		Prompt:          turnPrompt,
-		Attachments:     toRuntimeAttachments(task.trigger.Attachments),
-		Env:             runEnv,
-	})
-	if runErr != nil {
-		msg.Status = store.StatusError
-		msg.ErrorText = runErr.Error()
-		if finalized, fErr := e.store.FinalizeMessage(context.Background(), msg); fErr == nil {
-			msg = finalized
-		} else {
-			_ = e.store.UpdateMessage(context.Background(), msg)
-		}
-		e.broker.Publish(task.topicID, SSEEvent{Type: "message_done", Data: msg})
-		e.broker.Publish(task.topicID, SSEEvent{Type: "agent_status", Data: map[string]any{"agentId": agent.ID, "status": "idle"}})
-		e.updateTopicStatus(task.topicID, store.TopicError, fmt.Sprintf("%s 启动失败：%s", agent.DisplayName, truncateHeadTail(runErr.Error(), 60)))
-		return
-	}
+	var (
+		contentBuf   strings.Builder
+		thinkingBuf  strings.Builder
+		toolEvents   []store.ToolEvent
+		newSessID    string
+		usage        *store.Usage
+		errText      string
+		retriedFresh bool
+	)
 
-	e.mu.Lock()
-	slot.handle = handle
-	e.mu.Unlock()
-	defer func() {
+	for {
+		contentBuf.Reset()
+		thinkingBuf.Reset()
+		toolEvents = nil
+		newSessID = requestedSessID
+		usage = nil
+		errText = ""
+
+		handle, runErr := runner.Run(ctx, runtime.RunRequest{
+			AgentID:         agent.ID,
+			Model:           agent.Model,
+			ReasoningEffort: agent.ReasoningEffort,
+			Cwd:             cwd,
+			AdditionalDirs:  additionalDirs,
+			SessionID:       requestedSessID,
+			SystemPrompt:    sysPrompt,
+			Prompt:          promptRes.Prompt,
+			Attachments:     toRuntimeAttachments(task.trigger.Attachments),
+			Env:             runEnv,
+		})
+		if runErr != nil {
+			if requestedSessID != "" && !retriedFresh && errors.Is(runErr, runtime.ErrSessionExpired) {
+				_ = e.store.ClearAgentSession(context.Background(), task.topicID, agent.ID)
+				requestedSessID = ""
+				retriedFresh = true
+				promptRes, seenAtStart = preparePrompt("")
+				continue
+			}
+			msg.Status = store.StatusError
+			msg.ErrorText = runErr.Error()
+			if finalized, fErr := e.store.FinalizeMessage(context.Background(), msg); fErr == nil {
+				msg = finalized
+			} else {
+				_ = e.store.UpdateMessage(context.Background(), msg)
+			}
+			e.broker.Publish(task.topicID, SSEEvent{Type: "message_done", Data: msg})
+			e.broker.Publish(task.topicID, SSEEvent{Type: "agent_status", Data: map[string]any{"agentId": agent.ID, "status": "idle"}})
+			e.updateTopicStatus(task.topicID, store.TopicError, fmt.Sprintf("%s 启动失败：%s", agent.DisplayName, truncateHeadTail(runErr.Error(), 60)))
+			return
+		}
+
+		e.mu.Lock()
+		slot.handle = handle
+		e.mu.Unlock()
+
+		for ev := range handle.Events() {
+			switch ev.Kind {
+			case runtime.EventSessionInit:
+				if ev.SessionID != "" {
+					newSessID = ev.SessionID
+				}
+			case runtime.EventTextDelta:
+				contentBuf.WriteString(ev.Text)
+				tail := tailRunes(contentBuf.String(), maxLiveTailRunes)
+				e.mu.Lock()
+				slot.lastActivity = "正在输出回复"
+				slot.liveTail = tail
+				e.mu.Unlock()
+				e.broker.Publish(task.topicID, SSEEvent{
+					Type: "delta",
+					Data: map[string]any{"messageId": msg.ID, "agentId": agent.ID, "kind": "text", "text": ev.Text},
+				})
+			case runtime.EventThinkingDelta:
+				thinkingBuf.WriteString(ev.Text)
+				e.mu.Lock()
+				if slot.lastActivity == "" || slot.lastActivity == "启动中" {
+					slot.lastActivity = "正在思考"
+				}
+				e.mu.Unlock()
+				e.broker.Publish(task.topicID, SSEEvent{
+					Type: "delta",
+					Data: map[string]any{"messageId": msg.ID, "agentId": agent.ID, "kind": "thinking", "text": ev.Text},
+				})
+			case runtime.EventToolUse:
+				te := store.ToolEvent{
+					ID:        ev.ToolUseID,
+					Type:      "tool_use",
+					ToolName:  ev.ToolName,
+					Input:     ev.ToolInput,
+					Status:    "pending",
+					Timestamp: time.Now().UTC(),
+				}
+				toolEvents = append(toolEvents, te)
+				actSummary := summarizeToolActivity(ev.ToolName, ev.ToolInput)
+				e.mu.Lock()
+				slot.lastActivity = "调用 " + actSummary
+				slot.recentTools = append(slot.recentTools, actSummary)
+				if len(slot.recentTools) > maxRecentToolsPerSlot {
+					slot.recentTools = append([]string(nil), slot.recentTools[len(slot.recentTools)-maxRecentToolsPerSlot:]...)
+				}
+				e.mu.Unlock()
+				e.broker.Publish(task.topicID, SSEEvent{
+					Type: "tool_event",
+					Data: map[string]any{"messageId": msg.ID, "agentId": agent.ID, "event": te},
+				})
+			case runtime.EventToolResult:
+				te := store.ToolEvent{
+					ID:        ev.ToolUseID,
+					Type:      "tool_result",
+					ToolName:  ev.ToolName,
+					Output:    ev.ToolOutput,
+					Status:    ev.ToolStatus,
+					Timestamp: time.Now().UTC(),
+				}
+				toolEvents = append(toolEvents, te)
+				e.broker.Publish(task.topicID, SSEEvent{
+					Type: "tool_event",
+					Data: map[string]any{"messageId": msg.ID, "agentId": agent.ID, "event": te},
+				})
+			case runtime.EventUsage:
+				usage = &store.Usage{
+					InputTokens:  ev.InputTokens,
+					OutputTokens: ev.OutputTokens,
+					CostUSD:      ev.CostUSD,
+				}
+			case runtime.EventError:
+				errText = ev.Err
+			}
+		}
+
 		e.mu.Lock()
 		if slot.handle == handle {
 			slot.handle = nil
 		}
 		e.mu.Unlock()
-	}()
 
-	var (
-		contentBuf  strings.Builder
-		thinkingBuf strings.Builder
-		toolEvents  []store.ToolEvent
-		newSessID   = sess.CLISessionID
-		usage       *store.Usage
-		errText     string
-	)
-
-	for ev := range handle.Events() {
-		switch ev.Kind {
-		case runtime.EventSessionInit:
-			if ev.SessionID != "" {
-				newSessID = ev.SessionID
-			}
-		case runtime.EventTextDelta:
-			contentBuf.WriteString(ev.Text)
-			tail := tailRunes(contentBuf.String(), maxLiveTailRunes)
-			e.mu.Lock()
-			slot.lastActivity = "正在输出回复"
-			slot.liveTail = tail
-			e.mu.Unlock()
-			e.broker.Publish(task.topicID, SSEEvent{
-				Type: "delta",
-				Data: map[string]any{"messageId": msg.ID, "agentId": agent.ID, "kind": "text", "text": ev.Text},
-			})
-		case runtime.EventThinkingDelta:
-			thinkingBuf.WriteString(ev.Text)
-			e.mu.Lock()
-			if slot.lastActivity == "" || slot.lastActivity == "启动中" {
-				slot.lastActivity = "正在思考"
-			}
-			e.mu.Unlock()
-			e.broker.Publish(task.topicID, SSEEvent{
-				Type: "delta",
-				Data: map[string]any{"messageId": msg.ID, "agentId": agent.ID, "kind": "thinking", "text": ev.Text},
-			})
-		case runtime.EventToolUse:
-			te := store.ToolEvent{
-				ID:        ev.ToolUseID,
-				Type:      "tool_use",
-				ToolName:  ev.ToolName,
-				Input:     ev.ToolInput,
-				Status:    "pending",
-				Timestamp: time.Now().UTC(),
-			}
-			toolEvents = append(toolEvents, te)
-			actSummary := summarizeToolActivity(ev.ToolName, ev.ToolInput)
-			e.mu.Lock()
-			slot.lastActivity = "调用 " + actSummary
-			slot.recentTools = append(slot.recentTools, actSummary)
-			if len(slot.recentTools) > maxRecentToolsPerSlot {
-				slot.recentTools = append([]string(nil), slot.recentTools[len(slot.recentTools)-maxRecentToolsPerSlot:]...)
-			}
-			e.mu.Unlock()
-			e.broker.Publish(task.topicID, SSEEvent{
-				Type: "tool_event",
-				Data: map[string]any{"messageId": msg.ID, "agentId": agent.ID, "event": te},
-			})
-		case runtime.EventToolResult:
-			te := store.ToolEvent{
-				ID:        ev.ToolUseID,
-				Type:      "tool_result",
-				ToolName:  ev.ToolName,
-				Output:    ev.ToolOutput,
-				Status:    ev.ToolStatus,
-				Timestamp: time.Now().UTC(),
-			}
-			toolEvents = append(toolEvents, te)
-			e.broker.Publish(task.topicID, SSEEvent{
-				Type: "tool_event",
-				Data: map[string]any{"messageId": msg.ID, "agentId": agent.ID, "event": te},
-			})
-		case runtime.EventUsage:
-			usage = &store.Usage{
-				InputTokens:  ev.InputTokens,
-				OutputTokens: ev.OutputTokens,
-				CostUSD:      ev.CostUSD,
-			}
-		case runtime.EventError:
-			errText = ev.Err
+		// Async resume failure fallback (e.g. `claude --resume <stale>` exits with error before emitting output):
+		// clear the stale binding and retry once with full topic history.
+		if requestedSessID != "" && !retriedFresh && ctx.Err() == nil &&
+			errText != "" && contentBuf.Len() == 0 && len(toolEvents) == 0 && isSessionResumeError(errText) {
+			_ = e.store.ClearAgentSession(context.Background(), task.topicID, agent.ID)
+			requestedSessID = ""
+			retriedFresh = true
+			promptRes, seenAtStart = preparePrompt("")
+			continue
 		}
+		break
 	}
 
 	rawReply := contentBuf.String()
@@ -1355,14 +1397,22 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 		_ = e.store.UpdateMessage(context.Background(), msg)
 	}
 
-	// Only advance watermark to msg.Seq when no other messages intervened during the turn.
-	// If msg.Seq was promoted past concurrent messages, keep watermark at seenAtStart (UpsertAgentSession
-	// takes MAX with any mid-turn steer watermark) so this agent never skips concurrent messages next turn.
 	watermark := seenAtStart
 	if msg.Seq == initialSeq && msg.Seq > watermark {
 		watermark = msg.Seq
 	}
 	if msg.Status == store.StatusComplete {
+		// If the CLI silently replaced the session ID mid-flight instead of resuming,
+		// drop stale seen markers so the new CLI session recovers prior topic history next turn.
+		if requestedSessID != "" && newSessID != "" && newSessID != requestedSessID {
+			_ = e.store.ClearAgentSession(context.Background(), task.topicID, agent.ID)
+		}
+		seenBatch := make([]string, 0, len(promptRes.DeliveredMessageIDs)+1)
+		seenBatch = append(seenBatch, promptRes.DeliveredMessageIDs...)
+		if msg.ID != "" {
+			seenBatch = append(seenBatch, msg.ID)
+		}
+		_ = e.store.MarkMessagesSeen(context.Background(), task.topicID, agent.ID, seenBatch)
 		_ = e.store.UpsertAgentSession(context.Background(), store.AgentSession{
 			TopicID:      task.topicID,
 			AgentID:      agent.ID,
@@ -1421,7 +1471,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 								"[跨话题私聊回复 · 来自话题「%s」(%s) 的 %s (@%s)]\n%s",
 								tp.Title, task.topicID, agent.DisplayName, agent.ID, replyBody,
 							)
-							_, _ = e.trySteerActive(replyTopicID, task.replyToAgentID, replySteer, backMsg.Seq)
+							_, _ = e.trySteerActive(replyTopicID, task.replyToAgentID, replySteer, backMsg.ID)
 						}
 					}
 				} else if e.isAgentActive(task.topicID, task.replyToAgentID) {
@@ -1429,7 +1479,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 						"[同伴私聊回复 · 来自 %s (@%s)]\n%s",
 						agent.DisplayName, agent.ID, replyBody,
 					)
-					_, _ = e.trySteerActive(task.topicID, task.replyToAgentID, replySteer, msg.Seq)
+					_, _ = e.trySteerActive(task.topicID, task.replyToAgentID, replySteer, msg.ID)
 				}
 			}
 		}
@@ -1673,4 +1723,26 @@ func deriveTitle(content string, attachments []store.Attachment) string {
 		return title
 	}
 	return "新话题"
+}
+
+func isSessionResumeError(errText string) bool {
+	lower := strings.ToLower(strings.TrimSpace(errText))
+	if lower == "" {
+		return false
+	}
+	for _, needle := range []string{
+		"no conversation found",
+		"session not found",
+		"thread not found",
+		"conversation not found",
+		"invalid session",
+		"could not resume",
+		"failed to resume",
+		"session expired",
+	} {
+		if strings.Contains(lower, needle) {
+			return true
+		}
+	}
+	return false
 }

@@ -20,6 +20,9 @@ var (
 	ErrSteerUnsupported = errors.New("runtime adapter does not support mid-turn steer")
 	// ErrSteerClosed signals that the active turn has already completed or closed.
 	ErrSteerClosed = errors.New("active run can no longer accept steer")
+	// ErrSessionExpired signals that a requested CLI session could not be resumed
+	// and the caller should clear persisted session state and retry with full history.
+	ErrSessionExpired = errors.New("cli session expired or cannot be resumed")
 )
 
 type EventKind string
