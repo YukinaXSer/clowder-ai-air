@@ -180,3 +180,78 @@ func TestMigrateLegacyAgyToAntigravity(t *testing.T) {
 		t.Fatalf("expected message refs migrated, got %+v err=%v", msgs, err)
 	}
 }
+
+func TestFinalizeMessageOrderingAndUnread(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer s.Close()
+
+	tp, err := s.CreateTopic(ctx, Topic{Title: "并发顺序"}, nil)
+	if err != nil {
+		t.Fatalf("create topic: %v", err)
+	}
+
+	u1, _ := s.CreateMessage(ctx, Message{TopicID: tp.ID, SenderType: SenderUser, Content: "问 Claude", Status: StatusComplete})
+	claudeMsg, _ := s.CreateMessage(ctx, Message{
+		TopicID:          tp.ID,
+		SenderType:       SenderAgent,
+		AgentID:          "claude",
+		Status:           StatusStreaming,
+		TriggerMessageID: u1.ID,
+	})
+	u2, _ := s.CreateMessage(ctx, Message{TopicID: tp.ID, SenderType: SenderUser, Content: "@Codex 你好", Status: StatusComplete})
+	codexMsg, _ := s.CreateMessage(ctx, Message{
+		TopicID:          tp.ID,
+		SenderType:       SenderAgent,
+		AgentID:          "codex",
+		Status:           StatusStreaming,
+		TriggerMessageID: u2.ID,
+	})
+
+	// Human has seen up through u2 (seq=3).
+	if _, err := s.MarkTopicRead(ctx, tp.ID, u2.Seq); err != nil {
+		t.Fatalf("mark read: %v", err)
+	}
+
+	// Codex finishes first while it is already at maxSeq -> keeps its seq.
+	codexMsg.Content = "Codex 先回"
+	codexMsg.Status = StatusComplete
+	codexDone, err := s.FinalizeMessage(ctx, codexMsg)
+	if err != nil {
+		t.Fatalf("finalize codex: %v", err)
+	}
+	if codexDone.Seq != codexMsg.Seq {
+		t.Fatalf("expected codex seq unchanged (%d), got %d", codexMsg.Seq, codexDone.Seq)
+	}
+
+	// Claude finishes after Codex -> promoted to MAX(seq)+1 so it lands at the bottom.
+	claudeMsg.Content = "Claude 后回"
+	claudeMsg.Status = StatusComplete
+	claudeDone, err := s.FinalizeMessage(ctx, claudeMsg)
+	if err != nil {
+		t.Fatalf("finalize claude: %v", err)
+	}
+	if claudeDone.Seq <= codexDone.Seq {
+		t.Fatalf("expected claude seq (%d) > codex seq (%d)", claudeDone.Seq, codexDone.Seq)
+	}
+
+	msgs, err := s.ListMessages(ctx, tp.ID, 0)
+	if err != nil {
+		t.Fatalf("list messages: %v", err)
+	}
+	if len(msgs) != 4 || msgs[2].ID != codexMsg.ID || msgs[3].ID != claudeMsg.ID {
+		t.Fatalf("unexpected finalized timeline order: %+v", msgs)
+	}
+
+	// Both Codex and Claude replies must count as unread after u2.
+	gotTopic, err := s.GetTopic(ctx, tp.ID)
+	if err != nil {
+		t.Fatalf("get topic: %v", err)
+	}
+	if gotTopic.UnreadCount != 2 {
+		t.Fatalf("expected 2 unread replies (codex + claude), got %d", gotTopic.UnreadCount)
+	}
+}

@@ -222,6 +222,9 @@ CREATE TABLE IF NOT EXISTS settings (
 			)
 		}
 	}
+	if err := s.migrateSearchFTS(ctx); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -892,6 +895,73 @@ func (s *Store) UpdateMessage(ctx context.Context, m Message) error {
 		m.RoutingNote, m.PingReason, string(m.Status), usageJSON, m.ErrorText, m.ID,
 	)
 	return err
+}
+
+// FinalizeMessage persists a completed/errored/interrupted message and commits its final timeline
+// position. If newer messages were appended while this message was streaming, it is atomically
+// promoted to MAX(seq)+1 so causal order, unread counts, and peer LastSeenSeq watermarks remain exact.
+func (s *Store) FinalizeMessage(ctx context.Context, m Message) (Message, error) {
+	now := time.Now().UTC()
+	usageJSON, actionJSON, decisionJSON := "", "", ""
+	if m.Usage != nil {
+		usageJSON = marshalJSON(m.Usage, "")
+	}
+	if m.Action != nil {
+		actionJSON = marshalJSON(m.Action, "")
+	}
+	if m.Decision != nil {
+		decisionJSON = marshalJSON(m.Decision, "")
+	}
+	if m.ToolEvents == nil {
+		m.ToolEvents = []ToolEvent{}
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Message{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var currentSeq int64
+	if err := tx.QueryRowContext(ctx, `SELECT seq FROM messages WHERE id = ?`, m.ID).Scan(&currentSeq); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return Message{}, ErrNotFound
+		}
+		return Message{}, err
+	}
+
+	var maxSeq int64
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq), 0) FROM messages WHERE topic_id = ?`, m.TopicID).Scan(&maxSeq); err != nil {
+		return Message{}, err
+	}
+
+	finalSeq := currentSeq
+	if currentSeq < maxSeq {
+		finalSeq = maxSeq + 1
+	}
+	m.Seq = finalSeq
+	m.CreatedAt = now
+
+	_, err = tx.ExecContext(ctx, `
+		UPDATE messages SET
+			seq = ?, content = ?, thinking = ?, tool_events_json = ?, action_json = ?, decision_json = ?,
+			routing_note = ?, ping_reason = ?, status = ?, usage_json = ?, error_text = ?, created_at = ?
+		WHERE id = ?`,
+		m.Seq, m.Content, m.Thinking, marshalJSON(m.ToolEvents, "[]"), actionJSON, decisionJSON,
+		m.RoutingNote, m.PingReason, string(m.Status), usageJSON, m.ErrorText, now.Format(time.RFC3339Nano), m.ID,
+	)
+	if err != nil {
+		return Message{}, err
+	}
+
+	if _, err := tx.ExecContext(ctx, `UPDATE topics SET updated_at = ? WHERE id = ?`, now.Format(time.RFC3339Nano), m.TopicID); err != nil {
+		return Message{}, err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return Message{}, err
+	}
+	return m, nil
 }
 
 func (s *Store) ListMessages(ctx context.Context, topicID string, afterSeq int64) ([]Message, error) {

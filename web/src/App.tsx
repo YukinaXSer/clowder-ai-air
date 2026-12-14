@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { ChatPane } from "./components/ChatPane";
 import { NewTopicDraft } from "./components/NewTopicDraft";
 import { ScenePanel } from "./components/ScenePanel";
+import { SearchModal } from "./components/SearchModal";
 import { SettingsModal, type ThemePref } from "./components/SettingsModal";
 import { Sidebar } from "./components/Sidebar";
 import {
@@ -18,6 +19,15 @@ function readInitialTheme(): ThemePref {
   const saved = localStorage.getItem("clowder-theme");
   if (saved === "dark" || saved === "system" || saved === "light") return saved;
   return "light";
+}
+
+function sortTimelineMessages(list: Message[]): Message[] {
+  return [...list].sort((a, b) => {
+    const aLive = a.status === "streaming" ? 1 : 0;
+    const bLive = b.status === "streaming" ? 1 : 0;
+    if (aLive !== bLive) return aLive - bLive;
+    return a.seq - b.seq;
+  });
 }
 
 export function App() {
@@ -37,6 +47,21 @@ export function App() {
   const [draft, setDraft] = useState("");
 
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchInitialQuery, setSearchInitialQuery] = useState("");
+  const [focusMessageId, setFocusMessageId] = useState<string | null>(null);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setSearchInitialQuery("");
+        setSearchOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   useEffect(() => {
     localStorage.setItem("clowder-theme", themePref);
@@ -75,7 +100,7 @@ export function App() {
 
   const loadTopicData = useCallback(async (topicId: string) => {
     const msgRes = await api.listMessages(topicId);
-    setMessages(msgRes.messages);
+    setMessages(sortTimelineMessages(msgRes.messages));
     setActiveAgents(msgRes.activeAgents);
   }, []);
 
@@ -124,7 +149,9 @@ export function App() {
     const unsub = subscribeTopicEvents(activeTopicId, {
       onReconnect: () => void loadTopicData(activeTopicId),
       onMessageCreated: (m) => {
-        setMessages((prev) => (prev.some((x) => x.id === m.id) ? prev : [...prev, m]));
+        setMessages((prev) =>
+          prev.some((x) => x.id === m.id) ? prev : sortTimelineMessages([...prev, m]),
+        );
         void refreshTopics();
       },
       onDelta: (d) => {
@@ -148,7 +175,9 @@ export function App() {
         );
       },
       onMessageDone: (done) => {
-        setMessages((prev) => prev.map((m) => (m.id === done.id ? done : m)));
+        setMessages((prev) =>
+          sortTimelineMessages(prev.map((m) => (m.id === done.id ? done : m))),
+        );
         if (
           !creatingNewTopic &&
           done.senderType === "agent" &&
@@ -242,6 +271,10 @@ export function App() {
           await refreshTopics();
         }}
         onOpenSettings={() => setSettingsOpen(true)}
+        onOpenSearch={(q = "") => {
+          setSearchInitialQuery(q);
+          setSearchOpen(true);
+        }}
       />
 
       <main className="main-island">
@@ -285,6 +318,8 @@ export function App() {
                 const updated = await api.dismissNeedsReply(activeTopic.id);
                 setTopics((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
               }}
+              focusMessageId={focusMessageId}
+              onFocusMessageHandled={() => setFocusMessageId(null)}
             />
 
             {sceneOpen && (
@@ -335,6 +370,21 @@ export function App() {
           onChangeTheme={setThemePref}
           onAgentsChanged={refreshAgents}
           onClose={() => setSettingsOpen(false)}
+        />
+      )}
+
+      {searchOpen && (
+        <SearchModal
+          initialQuery={searchInitialQuery}
+          projects={projects}
+          agents={agents}
+          onJump={(topicId, msgId) => {
+            setCreatingNewTopic(false);
+            setRefPickerOpen(false);
+            setActiveTopicId(topicId);
+            setFocusMessageId(msgId ?? null);
+          }}
+          onClose={() => setSearchOpen(false)}
         />
       )}
     </div>

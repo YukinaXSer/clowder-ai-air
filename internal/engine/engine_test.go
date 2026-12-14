@@ -702,3 +702,140 @@ func TestSharedWorkspacePromptAndEnv(t *testing.T) {
 		t.Fatal("agent did not run")
 	}
 }
+
+func TestConcurrentCompletionOrderingAndWatermarks(t *testing.T) {
+	claudeStarted := make(chan struct{})
+	releaseClaude := make(chan struct{})
+	codexDone := make(chan struct{})
+
+	var mu sync.Mutex
+	var claudeTurn2Prompt string
+	var codexTurn2Prompt string
+	claudeCalls := 0
+	codexCalls := 0
+
+	eng, st := setupTestEngine(t, func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
+		emit(runtime.Event{Kind: runtime.EventSessionInit, SessionID: "sess-" + req.AgentID})
+		switch req.AgentID {
+		case "claude":
+			mu.Lock()
+			claudeCalls++
+			call := claudeCalls
+			mu.Unlock()
+			if call == 1 {
+				close(claudeStarted)
+				<-releaseClaude
+				emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "Claude 的晚到回复"})
+			} else {
+				mu.Lock()
+				claudeTurn2Prompt = req.Prompt
+				mu.Unlock()
+				emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "Claude 第二轮收到"})
+			}
+		case "codex":
+			mu.Lock()
+			codexCalls++
+			call := codexCalls
+			mu.Unlock()
+			if call == 1 {
+				emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "Codex 先回你好呀"})
+				close(codexDone)
+			} else {
+				mu.Lock()
+				codexTurn2Prompt = req.Prompt
+				mu.Unlock()
+				emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "Codex 第二轮收到"})
+			}
+		}
+	}, nil)
+
+	ctx := context.Background()
+	tp, err := st.CreateTopic(ctx, store.Topic{Title: "并发收口顺序"}, nil)
+	if err != nil {
+		t.Fatalf("create topic: %v", err)
+	}
+
+	// 1. User asks Claude; wait until Claude is actively running.
+	res1, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@claude 现在你的系统提示词里有啥？"})
+	if err != nil {
+		t.Fatalf("post 1: %v", err)
+	}
+	<-claudeStarted
+
+	// 2. While Claude is still running, user asks Codex and Codex finishes first.
+	res2, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@codex 你好呀"})
+	if err != nil {
+		t.Fatalf("post 2: %v", err)
+	}
+	<-codexDone
+	// Wait briefly for Codex's FinalizeMessage to commit before releasing Claude.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		msgs, _ := st.ListMessages(ctx, tp.ID, 0)
+		codexCommitted := false
+		for _, m := range msgs {
+			if m.AgentID == "codex" && m.Status == store.StatusComplete {
+				codexCommitted = true
+				break
+			}
+		}
+		if codexCommitted {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// 3. Release Claude so it finishes AFTER Codex.
+	close(releaseClaude)
+	eng.Wait()
+
+	msgs, err := st.ListMessages(ctx, tp.ID, 0)
+	if err != nil {
+		t.Fatalf("list messages: %v", err)
+	}
+	if len(msgs) != 4 {
+		t.Fatalf("expected 4 messages, got %d: %+v", len(msgs), msgs)
+	}
+	// Expected causal order: u1 -> u2 -> codex -> claude (promoted to end on finalize).
+	if msgs[0].ID != res1.Message.ID || msgs[1].ID != res2.Message.ID || msgs[2].AgentID != "codex" || msgs[3].AgentID != "claude" {
+		t.Fatalf("unexpected timeline order: [%s, %s, %s(%s), %s(%s)]",
+			msgs[0].SenderType, msgs[1].SenderType, msgs[2].SenderType, msgs[2].AgentID, msgs[3].SenderType, msgs[3].AgentID)
+	}
+	if msgs[3].TriggerMessageID != res1.Message.ID {
+		t.Fatalf("expected claude triggerMessageId=%s, got %s", res1.Message.ID, msgs[3].TriggerMessageID)
+	}
+	if msgs[2].TriggerMessageID != res2.Message.ID {
+		t.Fatalf("expected codex triggerMessageId=%s, got %s", res2.Message.ID, msgs[2].TriggerMessageID)
+	}
+
+	// Unread count after u2 must include BOTH codex and claude replies.
+	tpAfter, err := st.GetTopic(ctx, tp.ID)
+	if err != nil {
+		t.Fatalf("get topic: %v", err)
+	}
+	if tpAfter.UnreadCount != 2 {
+		t.Fatalf("expected unreadCount=2, got %d", tpAfter.UnreadCount)
+	}
+
+	// 4. Next turn: Codex must see Claude's later reply, and Claude must see u2 + Codex's reply.
+	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@codex 看到 Claude 说的了吗？"}); err != nil {
+		t.Fatalf("post 3: %v", err)
+	}
+	eng.Wait()
+	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@claude 看到 Codex 说的了吗？"}); err != nil {
+		t.Fatalf("post 4: %v", err)
+	}
+	eng.Wait()
+
+	mu.Lock()
+	gotCodexPrompt := codexTurn2Prompt
+	gotClaudePrompt := claudeTurn2Prompt
+	mu.Unlock()
+
+	if !strings.Contains(gotCodexPrompt, "Claude 的晚到回复") {
+		t.Fatalf("expected codex turn 2 to see claude's finalized reply, got:\n%s", gotCodexPrompt)
+	}
+	if !strings.Contains(gotClaudePrompt, "Codex 先回你好呀") {
+		t.Fatalf("expected claude turn 2 to see codex's concurrent reply, got:\n%s", gotClaudePrompt)
+	}
+}

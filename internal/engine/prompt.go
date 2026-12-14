@@ -114,6 +114,11 @@ func BuildSystemPrompt(self store.Agent, topic store.Topic, allAgents []store.Ag
 			b.WriteString(rendered)
 			b.WriteString("\n")
 		}
+
+		b.WriteString("\n# 跨会话检索（猫咖 + 本机各 CLI 历史）\n")
+		b.WriteString("- 需要查找过往讨论或本机其他 CLI（Claude / Codex / Antigravity / Gemini）的历史上下文时，两步按需检索（默认搜本机全量）：\n")
+		b.WriteString("  1. 搜摘要：`\"$CLOWDER_BIN\" session search \"关键词\" [--source all|clowder|claude|codex|agy|gemini] [--project 路径] [--since 7d]`\n")
+		b.WriteString("  2. 读原文：`\"$CLOWDER_BIN\" session read <ref> [--turns 10-15]`\n")
 	}
 
 	if cliEnabled && len(teammates) > 0 {
@@ -141,6 +146,9 @@ func BuildTurnPrompt(
 	var filtered []store.Message
 	for _, m := range unseenHistory {
 		if m.ID == trigger.ID {
+			continue
+		}
+		if m.Status == store.StatusStreaming {
 			continue
 		}
 		if m.Channel == store.ChannelDM && m.AgentID != self.ID && m.RecipientAgentID != self.ID {

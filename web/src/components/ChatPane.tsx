@@ -1,4 +1,4 @@
-import { ArrowRight, AtSign, Check, ChevronRight, Compass, Copy, Folder, FolderPlus, Info, MessageSquare, PanelRight, X } from "lucide-react";
+import { ArrowRight, AtSign, Check, ChevronRight, Compass, Copy, CornerDownRight, Folder, FolderPlus, Info, MessageSquare, PanelRight, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   STATUS_META,
@@ -33,6 +33,8 @@ interface ChatPaneProps {
   onResolveDecision: (msgId: string, option: string) => Promise<void>;
   onCancel: () => Promise<void>;
   onDismissStatus: () => Promise<void>;
+  focusMessageId?: string | null;
+  onFocusMessageHandled?: () => void;
 }
 
 function formatTime(iso: string): string {
@@ -100,6 +102,21 @@ function summarizeDMPreview(text: string): string {
   return `${first.slice(0, 36)}…`;
 }
 
+function summarizeReplySnippet(text: string): string {
+  const compact = text.replace(/\s+/g, " ").trim();
+  if (compact.length <= 44) return compact;
+  return `${compact.slice(0, 44)}…`;
+}
+
+function orderMessagesForTimeline(messages: Message[]): Message[] {
+  return [...messages].sort((a, b) => {
+    const aLive = a.status === "streaming" ? 1 : 0;
+    const bLive = b.status === "streaming" ? 1 : 0;
+    if (aLive !== bLive) return aLive - bLive;
+    return a.seq - b.seq;
+  });
+}
+
 export function ChatPane({
   topic,
   projects,
@@ -120,13 +137,17 @@ export function ChatPane({
   onResolveDecision,
   onCancel,
   onDismissStatus,
+  focusMessageId,
+  onFocusMessageHandled,
 }: ChatPaneProps) {
   const [titleDraft, setTitleDraft] = useState(topic.title);
   const [editingTitle, setEditingTitle] = useState(false);
   const [repoMenuMode, setRepoMenuMode] = useState<"closed" | "summary" | "picker">("closed");
   const [expandedStepsIds, setExpandedStepsIds] = useState<Record<string, boolean>>({});
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+  const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
   const copyTimerRef = useRef<number | null>(null);
+  const highlightTimerRef = useRef<number | null>(null);
   const titleInputRef = useRef<HTMLInputElement>(null);
   const repoMenuRef = useRef<HTMLDivElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
@@ -134,6 +155,7 @@ export function ChatPane({
   useEffect(() => {
     return () => {
       if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
     };
   }, []);
 
@@ -193,16 +215,52 @@ export function ChatPane({
     }, 1200);
   };
 
+  const handleJumpToMessage = (targetId: string) => {
+    const el = document.getElementById(`msg-${targetId}`);
+    if (!el) return;
+    const parentDetails = el.closest("details");
+    if (parentDetails && !parentDetails.open) {
+      parentDetails.open = true;
+    }
+    el.scrollIntoView({ behavior: "smooth", block: "center" });
+    setHighlightedMsgId(null);
+    window.requestAnimationFrame(() => {
+      setHighlightedMsgId(targetId);
+    });
+    if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
+    highlightTimerRef.current = window.setTimeout(() => {
+      setHighlightedMsgId((curr) => (curr === targetId ? null : curr));
+    }, 1600);
+  };
+
   useEffect(() => {
     setTitleDraft(topic.title);
   }, [topic.id, topic.title]);
 
+  const orderedMessages = useMemo(() => orderMessagesForTimeline(messages), [messages]);
+  const lastOrderedMessage = orderedMessages[orderedMessages.length - 1];
+
   useEffect(() => {
+    if (!focusMessageId) return;
+    if (!orderedMessages.some((m) => m.id === focusMessageId)) return;
+    const raf = window.requestAnimationFrame(() => {
+      handleJumpToMessage(focusMessageId);
+      onFocusMessageHandled?.();
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [focusMessageId, orderedMessages, onFocusMessageHandled]);
+
+  useEffect(() => {
+    if (focusMessageId) return;
     endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [messages.length, messages[messages.length - 1]?.content]);
+  }, [orderedMessages.length, lastOrderedMessage?.id, lastOrderedMessage?.content, focusMessageId]);
 
   const agentMap = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
-  const timelineItems = useMemo(() => groupTimelineItems(messages), [messages]);
+  const messageById = useMemo(
+    () => new Map(orderedMessages.map((m) => [m.id, m])),
+    [orderedMessages],
+  );
+  const timelineItems = useMemo(() => groupTimelineItems(orderedMessages), [orderedMessages]);
   const st = STATUS_META[topic.status] ?? STATUS_META.idle;
   const showStatusPill = topic.status !== "idle";
   const statusDismissible = topic.status === "needs_reply" || topic.status === "error";
@@ -437,7 +495,7 @@ export function ChatPane({
             </div>
           )}
 
-          {timelineItems.map((item) => {
+          {timelineItems.map((item, itemIdx) => {
             if (item.kind === "dm_group") {
               const pairNames: string[] = [];
               const seenIds = new Set<string>();
@@ -475,7 +533,11 @@ export function ChatPane({
                         ? agentMap.get(dm.recipientAgentId)?.displayName ?? dm.recipientAgentId
                         : "";
                       return (
-                        <div className="dm-item" key={dm.id}>
+                        <div
+                          className={`dm-item${highlightedMsgId === dm.id ? " is-jump-highlight" : ""}`}
+                          id={`msg-${dm.id}`}
+                          key={dm.id}
+                        >
                           <div className="dm-item-head">
                             <span className="dm-item-who">
                               {fromName}
@@ -501,7 +563,11 @@ export function ChatPane({
             const m = item.message;
             if (m.senderType === "user") {
               return (
-                <div className="msg-block" key={m.id}>
+                <div
+                  className={`msg-block${highlightedMsgId === m.id ? " is-jump-highlight" : ""}`}
+                  id={`msg-${m.id}`}
+                  key={m.id}
+                >
                   <div className="msg-user">{m.content}</div>
                   {m.routingNote && <div className="msg-user-note">{m.routingNote}</div>}
                 </div>
@@ -567,9 +633,39 @@ export function ChatPane({
               ? `${harnessLabel ? `${harnessLabel} · ` : ""}${explicitModel}`
               : harnessLabel;
             const hasMetaInfo = Boolean(modelLine || hasUsage);
+            const triggerMsg = m.triggerMessageId ? messageById.get(m.triggerMessageId) : undefined;
+            const prevTimelineItem = itemIdx > 0 ? timelineItems[itemIdx - 1] : undefined;
+            const directlyFollowsTrigger =
+              Boolean(
+                triggerMsg &&
+                  prevTimelineItem &&
+                  prevTimelineItem.kind === "message" &&
+                  prevTimelineItem.message.id === triggerMsg.id,
+              );
+            const showReplyRef = Boolean(
+              triggerMsg &&
+                !directlyFollowsTrigger &&
+                triggerMsg.channel !== "dm" &&
+                (triggerMsg.senderType === "user" || triggerMsg.senderType === "agent") &&
+                triggerMsg.content.trim().length > 0,
+            );
+            const replyRefPrefix =
+              triggerMsg?.senderType === "agent"
+                ? `回复 ${
+                    (triggerMsg.agentId ? agentMap.get(triggerMsg.agentId)?.displayName : undefined) ??
+                    triggerMsg.senderName ??
+                    triggerMsg.agentId ??
+                    "成员"
+                  }`
+                : "回复";
+            const replyRefSnippet = triggerMsg ? summarizeReplySnippet(triggerMsg.content) : "";
 
             return (
-              <article className="msg-agent-row" key={m.id}>
+              <article
+                className={`msg-agent-row${highlightedMsgId === m.id ? " is-jump-highlight" : ""}`}
+                id={`msg-${m.id}`}
+                key={m.id}
+              >
                 <AgentAvatar
                   agent={
                     ag ?? {
@@ -661,6 +757,20 @@ export function ChatPane({
                       </div>
                     )}
                   </div>
+
+                  {showReplyRef && triggerMsg && (
+                    <button
+                      type="button"
+                      className="msg-reply-ref"
+                      title={triggerMsg.content}
+                      onClick={() => handleJumpToMessage(triggerMsg.id)}
+                    >
+                      <CornerDownRight size={11.5} className="msg-reply-ref-icon" />
+                      <span className="msg-reply-ref-text">
+                        {replyRefPrefix}「{replyRefSnippet}」
+                      </span>
+                    </button>
+                  )}
 
                   {m.routingNote && <div className="msg-route-note">{m.routingNote}</div>}
 

@@ -11,6 +11,7 @@ interface SidebarProps {
   onTogglePin: (t: Topic) => void;
   onDeleteTopic: (id: string) => void;
   onOpenSettings: () => void;
+  onOpenSearch: (initialQuery?: string) => void;
 }
 
 function projectTag(t: Topic): string {
@@ -28,6 +29,7 @@ export function Sidebar({
   onTogglePin,
   onDeleteTopic,
   onOpenSettings,
+  onOpenSearch,
 }: SidebarProps) {
   const [query, setQuery] = useState("");
 
@@ -64,10 +66,16 @@ export function Sidebar({
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && query.trim()) {
+                e.preventDefault();
+                onOpenSearch(query.trim());
+              }
+            }}
             placeholder="查找话题..."
             aria-label="查找话题"
           />
-          {query && (
+          {query ? (
             <button
               type="button"
               className="sb-search-clear"
@@ -75,6 +83,15 @@ export function Sidebar({
               onClick={() => setQuery("")}
             >
               <X size={12} />
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="sb-search-kbd"
+              title="全局搜索消息（⌘K）"
+              onClick={() => onOpenSearch("")}
+            >
+              ⌘K
             </button>
           )}
         </div>

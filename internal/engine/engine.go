@@ -881,6 +881,12 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 		afterSeq = 0
 	}
 	unseen, _ := e.store.ListMessages(ctx, task.topicID, afterSeq)
+	seenAtStart := task.trigger.Seq
+	for _, u := range unseen {
+		if u.Status != store.StatusStreaming && u.Seq > seenAtStart {
+			seenAtStart = u.Seq
+		}
+	}
 
 	apiURL, binPath, dataPath := e.getCLIEnv()
 	var commonsSchema []string
@@ -923,6 +929,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 	if err != nil {
 		return
 	}
+	initialSeq := msg.Seq
 
 	e.broker.Publish(task.topicID, SSEEvent{
 		Type: "agent_status",
@@ -957,7 +964,11 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 	if runErr != nil {
 		msg.Status = store.StatusError
 		msg.ErrorText = runErr.Error()
-		_ = e.store.UpdateMessage(context.Background(), msg)
+		if finalized, fErr := e.store.FinalizeMessage(context.Background(), msg); fErr == nil {
+			msg = finalized
+		} else {
+			_ = e.store.UpdateMessage(context.Background(), msg)
+		}
 		e.broker.Publish(task.topicID, SSEEvent{Type: "message_done", Data: msg})
 		e.broker.Publish(task.topicID, SSEEvent{Type: "agent_status", Data: map[string]any{"agentId": agent.ID, "status": "idle"}})
 		e.updateTopicStatus(task.topicID, store.TopicError, fmt.Sprintf("%s 启动失败：%s", agent.DisplayName, truncateHeadTail(runErr.Error(), 60)))
@@ -1065,11 +1076,18 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 		msg.Status = store.StatusComplete
 	}
 
-	_ = e.store.UpdateMessage(context.Background(), msg)
+	if finalized, fErr := e.store.FinalizeMessage(context.Background(), msg); fErr == nil {
+		msg = finalized
+	} else {
+		_ = e.store.UpdateMessage(context.Background(), msg)
+	}
 
-	watermark := msg.Seq
-	if task.trigger.Seq > watermark {
-		watermark = task.trigger.Seq
+	// Only advance watermark to msg.Seq when no other messages intervened during the turn.
+	// If msg.Seq was promoted past concurrent messages, keep watermark at seenAtStart (UpsertAgentSession
+	// takes MAX with any mid-turn steer watermark) so this agent never skips concurrent messages next turn.
+	watermark := seenAtStart
+	if msg.Seq == initialSeq && msg.Seq > watermark {
+		watermark = msg.Seq
 	}
 	if msg.Status == store.StatusComplete {
 		_ = e.store.UpsertAgentSession(context.Background(), store.AgentSession{

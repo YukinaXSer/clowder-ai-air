@@ -77,6 +77,9 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("PUT /api/v1/topics/{id}/projects", s.handleSetTopicProjects)
 	s.mux.HandleFunc("DELETE /api/v1/topics/{id}", s.handleDeleteTopic)
 
+	// Search (Clowder internal topics & messages)
+	s.mux.HandleFunc("GET /api/v1/search", s.handleSearch)
+
 	// Messages, peer DMs, human ping, read/dismiss, decisions, routing preview, cancel, and SSE streams
 	s.mux.HandleFunc("GET /api/v1/events", s.handleGlobalEvents)
 	s.mux.HandleFunc("GET /api/v1/topics/{id}/messages", s.handleListMessages)
@@ -110,6 +113,28 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"status":   "ok",
 		"adapters": adapters,
 	})
+}
+
+func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	limit := 30
+	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			limit = n
+		}
+	}
+	res, err := s.store.Search(r.Context(), store.SearchOptions{
+		Query:     q,
+		ProjectID: strings.TrimSpace(r.URL.Query().Get("project_id")),
+		TopicID:   strings.TrimSpace(r.URL.Query().Get("topic_id")),
+		Channel:   strings.TrimSpace(r.URL.Query().Get("channel")),
+		Limit:     limit,
+	})
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleListHarnesses(w http.ResponseWriter, r *http.Request) {

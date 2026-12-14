@@ -3,7 +3,6 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
-  Folder,
   ImagePlus,
   Monitor,
   Moon,
@@ -22,7 +21,6 @@ import {
   type Agent,
   type DecisionAPIConfig,
   type DetectedHarness,
-  type Project,
 } from "../lib/api";
 import {
   AgentAvatar,
@@ -32,16 +30,14 @@ import {
 } from "./AgentAvatar";
 
 export type ThemePref = "light" | "dark" | "system";
-export type SettingsTab = "general" | "members" | "decision" | "projects";
+export type SettingsTab = "general" | "members" | "decision";
 
 interface SettingsModalProps {
   agents: Agent[];
-  projects: Project[];
   themePref: ThemePref;
   initialTab?: SettingsTab;
   onChangeTheme: (pref: ThemePref) => void;
   onAgentsChanged: () => Promise<void>;
-  onProjectsChanged: () => Promise<void>;
   onClose: () => void;
 }
 
@@ -49,7 +45,6 @@ const TAB_TITLES: Record<SettingsTab, string> = {
   general: "通用",
   members: "团队成员",
   decision: "Decision API 语义路由",
-  projects: "已挂载项目目录",
 };
 
 function deriveMentionHandle(displayName: string): string {
@@ -58,12 +53,10 @@ function deriveMentionHandle(displayName: string): string {
 
 export function SettingsModal({
   agents,
-  projects,
   themePref,
   initialTab = "general",
   onChangeTheme,
   onAgentsChanged,
-  onProjectsChanged,
   onClose,
 }: SettingsModalProps) {
   const [tab, setTab] = useState<SettingsTab>(initialTab);
@@ -88,11 +81,6 @@ export function SettingsModal({
   const [apiKeyDraft, setApiKeyDraft] = useState("");
   const [decisionNotice, setDecisionNotice] = useState("");
   const [decisionErr, setDecisionErr] = useState("");
-
-  // Projects tab state
-  const [newProjPath, setNewProjPath] = useState("");
-  const [newProjName, setNewProjName] = useState("");
-  const [projErr, setProjErr] = useState("");
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -276,20 +264,6 @@ export function SettingsModal({
     }
   };
 
-  const addProject = async () => {
-    const p = newProjPath.trim();
-    if (!p) return;
-    setProjErr("");
-    try {
-      await api.createProject({ path: p, name: newProjName.trim() || undefined });
-      setNewProjPath("");
-      setNewProjName("");
-      await onProjectsChanged();
-    } catch (e) {
-      setProjErr(e instanceof Error ? e.message : String(e));
-    }
-  };
-
   const isDirty = Boolean(
     draft &&
       selectedAgent &&
@@ -348,14 +322,6 @@ export function SettingsModal({
           >
             <SlidersHorizontal size={15} />
             <span>决策路由</span>
-          </button>
-          <button
-            type="button"
-            className={`settings-nav-item${tab === "projects" ? " is-active" : ""}`}
-            onClick={() => setTab("projects")}
-          >
-            <Folder size={15} />
-            <span>项目目录</span>
           </button>
         </nav>
 
@@ -965,90 +931,6 @@ export function SettingsModal({
                         </button>
                       </div>
                     </>
-                  )}
-                </>
-              )}
-
-              {tab === "projects" && (
-                <>
-                  {projErr && (
-                    <div className="msg-error" style={{ marginLeft: 0 }}>
-                      {projErr}
-                    </div>
-                  )}
-                  <div className="item-card">
-                    <div style={{ fontSize: 12.5, fontWeight: 500, color: "var(--ink-strong)" }}>
-                      挂载本地代码仓库目录
-                    </div>
-                    <div style={{ display: "flex", gap: 6 }}>
-                      <input
-                        className="settings-inline-input"
-                        style={{ flex: 2 }}
-                        value={newProjPath}
-                        onChange={(e) => setNewProjPath(e.target.value)}
-                        placeholder="/Users/.../repos/my-project"
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") void addProject();
-                        }}
-                      />
-                      <input
-                        className="settings-inline-input"
-                        style={{ flex: 1 }}
-                        value={newProjName}
-                        onChange={(e) => setNewProjName(e.target.value)}
-                        placeholder="别名（可选）"
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") void addProject();
-                        }}
-                      />
-                      <button
-                        type="button"
-                        className="btn primary"
-                        disabled={!newProjPath.trim()}
-                        onClick={() => void addProject()}
-                      >
-                        挂载
-                      </button>
-                    </div>
-                  </div>
-
-                  {projects.length === 0 ? (
-                    <div style={{ fontSize: 12.5, color: "var(--ink-3)", padding: "8px 4px" }}>
-                      还没有已挂载的项目目录，可在上方粘贴本地路径，或在新建话题时直接挂载。
-                    </div>
-                  ) : (
-                    projects.map((p) => (
-                      <div className="settings-row" key={p.id}>
-                        <div style={{ minWidth: 0 }}>
-                          <div style={{ fontWeight: 500, color: "var(--ink-strong)" }}>
-                            {p.name}
-                          </div>
-                          <div
-                            style={{
-                              fontSize: 12,
-                              color: "var(--ink-3)",
-                              fontFamily: "var(--font-code)",
-                              overflow: "hidden",
-                              textOverflow: "ellipsis",
-                              whiteSpace: "nowrap",
-                            }}
-                          >
-                            {p.path}
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          className="icon-btn"
-                          title="移除项目目录"
-                          onClick={async () => {
-                            await api.deleteProject(p.id);
-                            await onProjectsChanged();
-                          }}
-                        >
-                          <Trash2 size={14} />
-                        </button>
-                      </div>
-                    ))
                   )}
                 </>
               )}

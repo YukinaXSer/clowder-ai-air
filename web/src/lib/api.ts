@@ -129,6 +129,35 @@ export interface DetectedHarness {
   models: string[];
 }
 
+export interface TopicSearchHit {
+  topicId: string;
+  title: string;
+  status: TopicStatus;
+  projects?: Project[];
+  updatedAt: string;
+}
+
+export interface MessageSearchHit {
+  topicId: string;
+  topicTitle: string;
+  projects?: Project[];
+  messageId: string;
+  seq: number;
+  channel?: "public" | "dm";
+  senderType: "user" | "agent" | "system";
+  senderName?: string;
+  agentId?: string;
+  recipientAgentId?: string;
+  snippet: string;
+  createdAt: string;
+}
+
+export interface SearchResult {
+  query: string;
+  topics: TopicSearchHit[];
+  messages: MessageSearchHit[];
+}
+
 export interface DirListing {
   path: string;
   parent: string;
@@ -259,6 +288,14 @@ export const api = {
     req<{ harnesses: DetectedHarness[] }>(
       `/api/v1/harnesses${refresh ? "?refresh=1" : ""}`,
     ).then((r) => r.harnesses),
+
+  search: (params: { q: string; projectId?: string; limit?: number }) => {
+    const qs = new URLSearchParams();
+    qs.set("q", params.q);
+    if (params.projectId) qs.set("project_id", params.projectId);
+    if (params.limit) qs.set("limit", String(params.limit));
+    return req<SearchResult>(`/api/v1/search?${qs.toString()}`);
+  },
 
   listDirs: (path?: string) =>
     req<DirListing>(`/api/v1/fs/dirs${path ? `?path=${encodeURIComponent(path)}` : ""}`),

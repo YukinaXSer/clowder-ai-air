@@ -37,6 +37,7 @@ func TestHTTPTopicSSEAndDecisionEndToEnd(t *testing.T) {
 	reg := runtime.NewDefaultRegistry()
 	eng := engine.New(st, reg, nil)
 	srv := New(st, eng, reg)
+	defer srv.Close()
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
@@ -115,6 +116,7 @@ func TestHTTPPeerDMEndpoint(t *testing.T) {
 	reg := runtime.NewDefaultRegistry()
 	eng := engine.New(st, reg, nil)
 	srv := New(st, eng, reg)
+	defer srv.Close()
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
@@ -155,6 +157,7 @@ func TestHTTPPingReadDismissAndGlobalEvents(t *testing.T) {
 	reg := runtime.NewDefaultRegistry()
 	eng := engine.New(st, reg, nil)
 	srv := New(st, eng, reg)
+	defer srv.Close()
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
@@ -256,6 +259,7 @@ func TestHTTPFSTreeAndPickEndpoints(t *testing.T) {
 	reg := runtime.NewDefaultRegistry()
 	eng := engine.New(st, reg, nil)
 	srv := New(st, eng, reg)
+	defer srv.Close()
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
@@ -333,5 +337,53 @@ func TestHTTPFSTreeAndPickEndpoints(t *testing.T) {
 	_ = p3.Body.Close()
 	if unsupOut["unsupported"] != true {
 		t.Fatalf("expected unsupported=true, got %#v", unsupOut)
+	}
+}
+
+func TestSearchEndpoint(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	reg := runtime.NewDefaultRegistry()
+	eng := engine.New(st, reg, nil)
+	srv := New(st, eng, reg)
+	defer srv.Close()
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	proj, err := st.EnsureProject(ctx, "clowder", "/tmp/clowder")
+	if err != nil {
+		t.Fatal(err)
+	}
+	topic, err := st.CreateTopic(ctx, store.Topic{Title: "搜索能力讨论"}, []string{proj.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateMessage(ctx, store.Message{
+		TopicID:    topic.ID,
+		Channel:    store.ChannelPublic,
+		SenderType: store.SenderUser,
+		SenderName: "你",
+		Content:    "按切法1给猫咖加上 Cmd+K 全局搜索",
+		Status:     store.StatusComplete,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	resp, err := http.Get(ts.URL + "/api/v1/search?q=" + url.QueryEscape("切法1"))
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("search failed: err=%v status=%v", err, resp.StatusCode)
+	}
+	var out store.SearchResult
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if len(out.Messages) != 1 || out.Messages[0].TopicID != topic.ID {
+		t.Fatalf("expected 1 message hit, got %+v", out)
 	}
 }

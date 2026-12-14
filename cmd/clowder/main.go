@@ -30,6 +30,8 @@ func main() {
 	switch {
 	case len(os.Args) >= 2 && os.Args[1] == "db":
 		err = runDBCLI(os.Args[2:], defaultDB, os.Stdin, os.Stdout)
+	case len(os.Args) >= 2 && os.Args[1] == "session":
+		err = runSessionCLI(os.Args[2:], defaultDB, os.Stdout)
 	case len(os.Args) >= 2 && os.Args[1] == "peer":
 		err = runPeerCLI(os.Args[2:])
 	case len(os.Args) >= 2 && os.Args[1] == "ping":
