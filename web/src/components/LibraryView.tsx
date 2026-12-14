@@ -755,7 +755,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
     <div className="lib-island">
       <div className="lib-topbar">
         <div className="lib-topbar-left">
-          <span className="lib-topbar-title">指令库</span>
+          <span className="lib-topbar-title">资源库</span>
           <div className="lib-tabs" role="tablist">
             <button
               type="button"
@@ -856,9 +856,9 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
           )}
 
           {loading && !data ? (
-            <div className="lib-empty">正在读取本机 Agent 与指令库...</div>
+            <div className="lib-empty">正在读取本机 Agent 与资源库...</div>
           ) : !data ? (
-            <div className="lib-empty">无法加载指令库</div>
+            <div className="lib-empty">无法加载资源库</div>
           ) : (
             <>
               {/* ============ TAB 1: INSTRUCTIONS ============ */}
@@ -2323,7 +2323,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
             <div className="lib-modal-body" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
               <div className="lib-summary-box">
                 <div>• 关闭所有由 Agent 打开的托管标签页</div>
-                <div>• 从指令库及所有本机 Agent 配置中安全撤回 clowder-browser</div>
+                <div>• 从资源库及所有本机 Agent 配置中安全撤回 clowder-browser</div>
               </div>
               <label className="lib-check-label">
                 <input
@@ -2393,7 +2393,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
             onClick={(e) => e.stopPropagation()}
           >
             <div className="lib-modal-head">
-              <span className="lib-modal-title">从 Magpie 导入并接管指令库</span>
+              <span className="lib-modal-title">从 Magpie 导入并接管资源库</span>
               <button type="button" className="lib-icon-btn" onClick={() => setMagpieModal(null)}>
                 <X size={15} />
               </button>

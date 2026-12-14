@@ -51,8 +51,8 @@ v2 彻底放弃老仓的 Node/TS 多服务、Redis 与 Socket.IO，以纯 Go（`
 - **曾考虑的方案**：在猫咖宿主内嵌飞书/企微/GitHub 等多厂商协议插件与规则路由树，或引入独立 `events_inbox` 队列表与后台分诊消费循环。因前者导致宿主被第三方 SDK 拖垮且与 Decision API 职责冲突，后者违反 ADR 001/002 而否决。
 - **影响与约束**：不内置第三方 IM SDK 或内建定时调度器；外部事件绝不推进人类已读水位线 `last_read_seq`，且进入 Agent 提示词必须经统一 `<external_event>` 不可信输入边界包裹。
 
-### 010：猫咖原生指令库（`internal/library` + `clowder library`），文件真源 + 安全标记块/所有权写回
-在数据目录旁建立独立 `<dataDir>/library/`（`library.json` + `instructions.md` + `instruction-sets/*.md` + `skills/` + `backups/`），统一管理本机所有已检测 Agent（Claude Code / Codex / Antigravity / Gemini / Devin / DeepSeek Harness / Pi / Grok / ZCode / CodeBuddy / WorkBuddy / Cursor / OpenCode）的多套指令集、Skills、MCP 服务器与项目级覆盖；界面在左栏「作品」下方提供独立「指令库」整岛工作台，同时通过 `clowder library` CLI 与 `/api/v1/library/*` REST API 暴露全部能力（含 `import-magpie --takeover` 无损接管）。
+### 010：猫咖原生资源库（`internal/library` + `clowder library`），文件真源 + 安全标记块/所有权写回
+在数据目录旁建立独立 `<dataDir>/library/`（`library.json` + `instructions.md` + `instruction-sets/*.md` + `skills/` + `backups/`），统一管理本机所有已检测 Agent（Claude Code / Codex / Antigravity / Gemini / Devin / DeepSeek Harness / Pi / Grok / ZCode / CodeBuddy / WorkBuddy / Cursor / OpenCode）的多套指令集、Skills、MCP 服务器与项目级覆盖；界面在左栏「作品」下方提供独立「资源库」整岛工作台，同时通过 `clowder library` CLI 与 `/api/v1/library/*` REST API 暴露全部能力（含 `import-magpie --takeover` 无损接管）。
 - **曾考虑的方案**：直接移植 Magpie 7.3 万行的完整 `internal/library`（含社区市场、MCP/Skill 代理路由器、WSL 休眠追踪、RTK/billion-context/context-mode 与 30+ 冷门端），或在猫咖仅做前端壳子直调本机 `magpie`。前者将使 v2 体积翻倍并引入重度外部耦合，后者无法脱离 Magpie 独立运行，故选择按猫咖纯 Go 零新依赖方式精简复刻核心三件套 + 项目级安全写回。
 - **影响与约束**：指令一律以 `<!-- clowder:begin ... -->` / `<!-- clowder:end -->` 标记块增量写回（接管时原地替换旧 `magpie` 块），绝不覆盖用户手写正文；MCP（JSON / 保留式 TOML / DSH YAML Patch）与 Skills 严格依据 `applied` 所有权记录仅增删改猫咖自有条目，修改前自动备份；项目级新建产物全部写入 `.git/info/exclude`（兼容 worktree `commondir`），严禁修改项目 `.gitignore`。
 
@@ -62,6 +62,6 @@ v2 彻底放弃老仓的 Node/TS 多服务、Redis 与 Socket.IO，以纯 Go（`
 - **影响与约束**：WebSocket 与 MCP 端点严格限定本机 loopback，绝不接受未知 `Origin` 连接；Agent 仅允许关闭自己创建的标签页，引用用户标签页时一律克隆同 URL 到独立分组内操作。
 
 ### 012：猫咖内置免 Key 联网搜索 MCP（`internal/websearch` + `clowder mcp web-search`）
-为让所有本机 Agent 无需配置第三方搜索 API Key 即可开箱联网检索与读正文，服务端内置 `web_search` + `web_fetch` 两个 MCP 工具（`/api/v1/web-search/mcp` + `clowder mcp web-search` stdio 桥 + `clowder search` CLI），并与 `Clowder Browser` 统一收编进「指令库 → MCP → 猫咖内置 MCP」模块支持一键添加、试搜与卸载。搜索按优先级自动调度：优先复用本机 `~/.codex/auth.json` 直调 ChatGPT 后台搜索接口（零模型 token 消耗、不扣 5 小时模型额度），失败或未登录时自动降级到可选自定义源（SearXNG / Tavily / Brave / Exa / Jina）及免 Key 兜底引擎（Context.dev / You.com）。
+为让所有本机 Agent 无需配置第三方搜索 API Key 即可开箱联网检索与读正文，服务端内置 `web_search` + `web_fetch` 两个 MCP 工具（`/api/v1/web-search/mcp` + `clowder mcp web-search` stdio 桥 + `clowder search` CLI），并与 `Clowder Browser` 统一收编进「资源库 → MCP → 猫咖内置 MCP」模块支持一键添加、试搜与卸载。搜索按优先级自动调度：优先复用本机 `~/.codex/auth.json` 直调 ChatGPT 后台搜索接口（零模型 token 消耗、不扣 5 小时模型额度），失败或未登录时自动降级到可选自定义源（SearXNG / Tavily / Brave / Exa / Jina）及免 Key 兜底引擎（Context.dev / You.com）。
 - **曾考虑的方案**：要求用户先购买配置 Tavily/Brave Key，或通过调用小模型回合间接完成搜索。因前者有上手门槛、后者耗时高且消耗模型额度而否决。
 - **影响与约束**：`web_fetch` 强制校验公开 IP（`DialContext` + 重定向每跳拦截私网/回环/链路本地地址防 SSRF）；MCP 端点限定本机 loopback 访问。

@@ -143,7 +143,7 @@ export function Sidebar({
           title="指令集 · Skills · MCP · 项目配置"
         >
           <BookMarked size={15} strokeWidth={1.8} />
-          <span>指令库</span>
+          <span>资源库</span>
           {libraryCount > 0 && <span className="sb-nav-count">{libraryCount}</span>}
         </button>
         <button

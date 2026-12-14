@@ -90,7 +90,7 @@ func printLibraryHelp(w io.Writer) {
 	fmt.Fprintln(w, `clowder library — 统一管理所有本机 Agent 的指令集、Skills、MCP 与项目级配置
 
 用法:
-  clowder library [status] [--json]                        查看指令库总览
+  clowder library [status] [--json]                        查看资源库总览
   clowder library sync [--json]                            全量同步到已安装 Agent 与项目
   clowder library targets [--json]                         查看已检测到的本机 Agent 与路径
   clowder library import-magpie [--from ~/.config/magpie] [--dry-run] [--takeover] [--json]
@@ -199,7 +199,7 @@ func runLibraryStatus(mgr *library.Manager, args []string, out io.Writer) error 
 		return enc.Encode(view)
 	}
 
-	fmt.Fprintf(out, "Clowder 指令库 (%s)\n", view.Dir)
+	fmt.Fprintf(out, "Clowder 资源库 (%s)\n", view.Dir)
 	var targetNames []string
 	for _, t := range view.Targets {
 		targetNames = append(targetNames, t.ID)
