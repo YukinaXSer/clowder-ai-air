@@ -55,6 +55,11 @@ func (r *KimiRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error)
 
 type kimiStreamParser struct {
 	sessionEmitted bool
+	model          string
+	accIn          int
+	accOut         int
+	accCacheRead   int
+	accReasoning   int
 }
 
 func (p *kimiStreamParser) emitSessionOnce(sid string, emit func(Event)) {
@@ -63,7 +68,7 @@ func (p *kimiStreamParser) emitSessionOnce(sid string, emit func(Event)) {
 		return
 	}
 	p.sessionEmitted = true
-	emit(Event{Kind: EventSessionInit, SessionID: sid})
+	emit(Event{Kind: EventSessionInit, SessionID: sid, Model: p.model})
 }
 
 func (p *kimiStreamParser) HandleLine(line []byte, emit func(Event)) {
@@ -78,6 +83,7 @@ func (p *kimiStreamParser) HandleLine(line []byte, emit func(Event)) {
 	var env struct {
 		Role             string          `json:"role"`
 		Type             string          `json:"type"`
+		Model            string          `json:"model"`
 		SessionID        string          `json:"session_id"`
 		SessionIDCamel   string          `json:"sessionId"`
 		Content          json.RawMessage `json:"content"`
@@ -103,6 +109,10 @@ func (p *kimiStreamParser) HandleLine(line []byte, emit func(Event)) {
 	}
 	if err := json.Unmarshal(line, &env); err != nil {
 		return
+	}
+
+	if m := strings.TrimSpace(env.Model); m != "" {
+		p.model = m
 	}
 
 	sid := env.SessionID
@@ -146,9 +156,9 @@ func (p *kimiStreamParser) HandleLine(line []byte, emit func(Event)) {
 		}
 
 		if u := env.Usage; u != nil {
-			emitKimiUsage(u, emit)
+			p.emitKimiUsage(u, emit)
 		} else if env.Stats != nil {
-			emitKimiUsage(env.Stats, emit)
+			p.emitKimiUsage(env.Stats, emit)
 		}
 
 		if think := extractKimiThinking(env.Thinking, env.Reasoning, env.ReasoningContent, env.Thought, env.Content); think != "" {
@@ -184,20 +194,32 @@ func (p *kimiStreamParser) HandleLine(line []byte, emit func(Event)) {
 }
 
 type kimiUsage struct {
-	InputTokens        int `json:"input_tokens"`
-	CachedInputTokens  int `json:"cached_input_tokens"`
-	LastTurnInput      int `json:"last_turn_input_tokens"`
-	OutputTokens       int `json:"output_tokens"`
-	TotalTokens        int `json:"total_tokens"`
+	InputTokens       int `json:"input_tokens"`
+	CachedInputTokens int `json:"cached_input_tokens"`
+	LastTurnInput     int `json:"last_turn_input_tokens"`
+	OutputTokens      int `json:"output_tokens"`
+	ReasoningTokens   int `json:"reasoning_tokens"`
+	TotalTokens       int `json:"total_tokens"`
 }
 
-func emitKimiUsage(u *kimiUsage, emit func(Event)) {
-	inTok := u.InputTokens + u.CachedInputTokens
+func (p *kimiStreamParser) emitKimiUsage(u *kimiUsage, emit func(Event)) {
+	inTok := u.InputTokens
 	if inTok == 0 && u.LastTurnInput > 0 {
 		inTok = u.LastTurnInput
 	}
-	if inTok > 0 || u.OutputTokens > 0 {
-		emit(Event{Kind: EventUsage, InputTokens: inTok, OutputTokens: u.OutputTokens})
+	if inTok > 0 || u.CachedInputTokens > 0 || u.OutputTokens > 0 || u.ReasoningTokens > 0 {
+		p.accIn += inTok
+		p.accCacheRead += u.CachedInputTokens
+		p.accOut += u.OutputTokens
+		p.accReasoning += u.ReasoningTokens
+		emit(Event{
+			Kind:            EventUsage,
+			Model:           p.model,
+			InputTokens:     p.accIn,
+			OutputTokens:    p.accOut,
+			CacheReadTokens: p.accCacheRead,
+			ReasoningTokens: p.accReasoning,
+		})
 	}
 }
 

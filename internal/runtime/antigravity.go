@@ -210,6 +210,7 @@ func (r *AntigravityRunner) Run(ctx context.Context, req RunRequest) (RunHandle,
 type agyStreamParser struct {
 	sessionEmitted bool
 	streamedText   bool
+	model          string
 	emittedTools   map[int]string
 	completedTools map[int]bool
 }
@@ -244,12 +245,28 @@ func (p *agyStreamParser) HandleLine(line []byte, emit func(Event)) bool {
 
 	switch probe.Event {
 	case "init":
+		var env struct {
+			Init *struct {
+				ConversationID string `json:"conversation_id"`
+				Model          string `json:"model"`
+			} `json:"init"`
+		}
+		if json.Unmarshal(line, &env) == nil && env.Init != nil {
+			if m := strings.TrimSpace(env.Init.Model); m != "" {
+				p.model = m
+			}
+			if env.Init.ConversationID != "" && !p.sessionEmitted {
+				p.sessionEmitted = true
+				emit(Event{Kind: EventSessionInit, SessionID: env.Init.ConversationID, Model: p.model})
+			}
+		}
 		return false
 
 	case "step_update":
 		var env struct {
 			Step *struct {
 				ConversationID string `json:"conversation_id"`
+				Model          string `json:"model"`
 				StepIndex      int    `json:"step_index"`
 				State          string `json:"state"`
 				StepType       string `json:"step_type"`
@@ -265,9 +282,11 @@ func (p *agyStreamParser) HandleLine(line []byte, emit func(Event)) bool {
 					} `json:"error"`
 				} `json:"tool_info"`
 				Usage *struct {
-					InputTokens     int `json:"input_tokens"`
-					OutputTokens    int `json:"output_tokens"`
-					CacheReadTokens int `json:"cache_read_tokens"`
+					InputTokens      int `json:"input_tokens"`
+					OutputTokens     int `json:"output_tokens"`
+					CacheReadTokens  int `json:"cache_read_tokens"`
+					CacheWriteTokens int `json:"cache_write_tokens"`
+					ThinkingTokens   int `json:"thinking_tokens"`
 				} `json:"usage"`
 			} `json:"step_update"`
 		}
@@ -275,17 +294,24 @@ func (p *agyStreamParser) HandleLine(line []byte, emit func(Event)) bool {
 			return false
 		}
 		st := env.Step
+		if m := strings.TrimSpace(st.Model); m != "" {
+			p.model = m
+		}
 
 		if st.ConversationID != "" && !p.sessionEmitted {
 			p.sessionEmitted = true
-			emit(Event{Kind: EventSessionInit, SessionID: st.ConversationID})
+			emit(Event{Kind: EventSessionInit, SessionID: st.ConversationID, Model: p.model})
 		}
 
-		if st.Usage != nil && (st.Usage.InputTokens > 0 || st.Usage.OutputTokens > 0 || st.Usage.CacheReadTokens > 0) {
+		if st.Usage != nil && (st.Usage.InputTokens > 0 || st.Usage.OutputTokens > 0 || st.Usage.CacheReadTokens > 0 || st.Usage.CacheWriteTokens > 0) {
 			emit(Event{
-				Kind:         EventUsage,
-				InputTokens:  st.Usage.InputTokens + st.Usage.CacheReadTokens,
-				OutputTokens: st.Usage.OutputTokens,
+				Kind:             EventUsage,
+				Model:            p.model,
+				InputTokens:      st.Usage.InputTokens,
+				OutputTokens:     st.Usage.OutputTokens,
+				CacheReadTokens:  st.Usage.CacheReadTokens,
+				CacheWriteTokens: st.Usage.CacheWriteTokens,
+				ReasoningTokens:  st.Usage.ThinkingTokens,
 			})
 		}
 
@@ -356,18 +382,22 @@ func (p *agyStreamParser) HandleLine(line []byte, emit func(Event)) bool {
 	case "result":
 		var env struct {
 			Result *struct {
-				ConversationID string `json:"conversation_id"`
-				Status         string `json:"status"`
-				Response       string `json:"response"`
-				Error          string `json:"error"`
-				DeniedActions  []struct {
+				ConversationID  string  `json:"conversation_id"`
+				Model           string  `json:"model"`
+				Status          string  `json:"status"`
+				Response        string  `json:"response"`
+				Error           string  `json:"error"`
+				DurationSeconds float64 `json:"duration_seconds"`
+				DeniedActions   []struct {
 					Action      string `json:"action"`
 					DisplayName string `json:"display_name"`
 				} `json:"denied_actions"`
 				Usage *struct {
-					InputTokens     int `json:"input_tokens"`
-					OutputTokens    int `json:"output_tokens"`
-					CacheReadTokens int `json:"cache_read_tokens"`
+					InputTokens      int `json:"input_tokens"`
+					OutputTokens     int `json:"output_tokens"`
+					CacheReadTokens  int `json:"cache_read_tokens"`
+					CacheWriteTokens int `json:"cache_write_tokens"`
+					ThinkingTokens   int `json:"thinking_tokens"`
 				} `json:"usage"`
 			} `json:"result"`
 		}
@@ -375,18 +405,26 @@ func (p *agyStreamParser) HandleLine(line []byte, emit func(Event)) bool {
 			return true
 		}
 		res := env.Result
+		if m := strings.TrimSpace(res.Model); m != "" {
+			p.model = m
+		}
 		if res.ConversationID != "" && !p.sessionEmitted {
 			p.sessionEmitted = true
-			emit(Event{Kind: EventSessionInit, SessionID: res.ConversationID})
+			emit(Event{Kind: EventSessionInit, SessionID: res.ConversationID, Model: p.model})
 		}
 		if !p.streamedText && strings.TrimSpace(res.Response) != "" {
 			emit(Event{Kind: EventTextDelta, Text: res.Response})
 		}
-		if res.Usage != nil && (res.Usage.InputTokens > 0 || res.Usage.OutputTokens > 0 || res.Usage.CacheReadTokens > 0) {
+		if res.Usage != nil && (res.Usage.InputTokens > 0 || res.Usage.OutputTokens > 0 || res.Usage.CacheReadTokens > 0 || res.Usage.CacheWriteTokens > 0) {
 			emit(Event{
-				Kind:         EventUsage,
-				InputTokens:  res.Usage.InputTokens + res.Usage.CacheReadTokens,
-				OutputTokens: res.Usage.OutputTokens,
+				Kind:             EventUsage,
+				Model:            p.model,
+				InputTokens:      res.Usage.InputTokens,
+				OutputTokens:     res.Usage.OutputTokens,
+				CacheReadTokens:  res.Usage.CacheReadTokens,
+				CacheWriteTokens: res.Usage.CacheWriteTokens,
+				ReasoningTokens:  res.Usage.ThinkingTokens,
+				DurationMS:       int64(res.DurationSeconds * 1000),
 			})
 		}
 		if len(res.DeniedActions) > 0 {

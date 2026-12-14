@@ -199,13 +199,23 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) 
 	activeSessionID = meta.SessionID
 	sessionMu.Unlock()
 
-	// 3. Apply model & reasoning effort when requested.
+	// 3. Apply model & reasoning effort when requested, and resolve effective session model.
 	cfgCtx, cfgCancel := context.WithTimeout(ctx, 10*time.Second)
 	applyACPSessionOptions(cfgCtx, conn, meta, req.Model, req.ReasoningEffort)
 	cfgCancel()
 
+	resolvedModel := strings.TrimSpace(req.Model)
+	if resolvedModel == "" && meta.Models != nil {
+		resolvedModel = strings.TrimSpace(meta.Models.CurrentModelID)
+	}
+	if resolvedModel == "" {
+		if opt := findACPConfigOption(meta.ConfigOptions, "model"); opt != nil {
+			resolvedModel = strings.TrimSpace(opt.CurrentValue)
+		}
+	}
+
 	// Emit session_init before streaming prompt output.
-	emit(Event{Kind: EventSessionInit, SessionID: meta.SessionID})
+	emit(Event{Kind: EventSessionInit, SessionID: meta.SessionID, Model: resolvedModel})
 
 	fullPrompt := composePromptWithSystemAndImages(req.Prompt, req.SystemPrompt, req.SessionID == "", req.Attachments)
 
@@ -357,17 +367,24 @@ func (p *acpEventParser) HandleUpdate(params json.RawMessage, wantSessionID stri
 	}
 
 	var u struct {
-		SessionUpdate string          `json:"sessionUpdate"`
-		ToolCallID    string          `json:"toolCallId"`
-		Title         string          `json:"title"`
-		Kind          string          `json:"kind"`
-		Status        string          `json:"status"`
-		RawInput      json.RawMessage `json:"rawInput"`
-		RawOutput     json.RawMessage `json:"rawOutput"`
-		Content       json.RawMessage `json:"content"`
-		Used          int             `json:"used"`
-		InputTokens   int             `json:"inputTokens"`
-		OutputTokens  int             `json:"outputTokens"`
+		SessionUpdate     string          `json:"sessionUpdate"`
+		ToolCallID        string          `json:"toolCallId"`
+		Title             string          `json:"title"`
+		Kind              string          `json:"kind"`
+		Status            string          `json:"status"`
+		Model             string          `json:"model"`
+		RawInput          json.RawMessage `json:"rawInput"`
+		RawOutput         json.RawMessage `json:"rawOutput"`
+		Content           json.RawMessage `json:"content"`
+		Used              int             `json:"used"`
+		InputTokens       int             `json:"inputTokens"`
+		OutputTokens      int             `json:"outputTokens"`
+		CachedInputTokens int             `json:"cachedInputTokens"`
+		CacheReadTokens   int             `json:"cacheReadTokens"`
+		CacheWriteTokens  int             `json:"cacheWriteTokens"`
+		ReasoningTokens   int             `json:"reasoningTokens"`
+		CostUSD           float64         `json:"costUsd"`
+		Cost              float64         `json:"cost"`
 	}
 	if err := json.Unmarshal(payload, &u); err != nil || u.SessionUpdate == "" {
 		return
@@ -439,8 +456,25 @@ func (p *acpEventParser) HandleUpdate(params json.RawMessage, wantSessionID stri
 		if inTok == 0 && u.Used > 0 {
 			inTok = u.Used
 		}
-		if inTok > 0 || u.OutputTokens > 0 {
-			emit(Event{Kind: EventUsage, InputTokens: inTok, OutputTokens: u.OutputTokens})
+		cacheRead := u.CacheReadTokens
+		if cacheRead == 0 {
+			cacheRead = u.CachedInputTokens
+		}
+		cost := u.CostUSD
+		if cost == 0 {
+			cost = u.Cost
+		}
+		if inTok > 0 || u.OutputTokens > 0 || cacheRead > 0 || u.CacheWriteTokens > 0 || u.ReasoningTokens > 0 || cost > 0 {
+			emit(Event{
+				Kind:             EventUsage,
+				Model:            strings.TrimSpace(u.Model),
+				InputTokens:      inTok,
+				OutputTokens:     u.OutputTokens,
+				CacheReadTokens:  cacheRead,
+				CacheWriteTokens: u.CacheWriteTokens,
+				ReasoningTokens:  u.ReasoningTokens,
+				CostUSD:          cost,
+			})
 		}
 	}
 }

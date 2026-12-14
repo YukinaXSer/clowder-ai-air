@@ -42,20 +42,31 @@ func (r *OpenCodeRunner) Run(ctx context.Context, req RunRequest) (RunHandle, er
 
 type opencodeStreamParser struct {
 	sessionEmitted bool
+	model          string
+	accIn          int
+	accOut         int
+	accCacheRead   int
+	accCacheWrite  int
+	accReasoning   int
+	accCost        float64
 }
 
 func (p *opencodeStreamParser) HandleLine(line []byte, emit func(Event)) {
 	var env struct {
 		Type      string `json:"type"`
 		SessionID string `json:"sessionID"`
+		Model     string `json:"model"`
+		ModelID   string `json:"modelID"`
 		Part      *struct {
-			Type   string  `json:"type"`
-			Text   string  `json:"text"`
-			Tool   string  `json:"tool"`
-			CallID string  `json:"callID"`
-			Reason string  `json:"reason"`
-			Cost   float64 `json:"cost"`
-			State  *struct {
+			Type    string  `json:"type"`
+			Text    string  `json:"text"`
+			Tool    string  `json:"tool"`
+			CallID  string  `json:"callID"`
+			Reason  string  `json:"reason"`
+			Model   string  `json:"model"`
+			ModelID string  `json:"modelID"`
+			Cost    float64 `json:"cost"`
+			State   *struct {
 				Status string          `json:"status"`
 				Input  json.RawMessage `json:"input"`
 				Output string          `json:"output"`
@@ -83,9 +94,18 @@ func (p *opencodeStreamParser) HandleLine(line []byte, emit func(Event)) {
 		return
 	}
 
+	if m := firstNonEmptyStr(env.ModelID, env.Model); m != "" {
+		p.model = m
+	}
+	if env.Part != nil {
+		if m := firstNonEmptyStr(env.Part.ModelID, env.Part.Model); m != "" {
+			p.model = m
+		}
+	}
+
 	if env.SessionID != "" && !p.sessionEmitted {
 		p.sessionEmitted = true
-		emit(Event{Kind: EventSessionInit, SessionID: env.SessionID})
+		emit(Event{Kind: EventSessionInit, SessionID: env.SessionID, Model: p.model})
 	}
 
 	switch env.Type {
@@ -151,17 +171,27 @@ func (p *opencodeStreamParser) HandleLine(line []byte, emit func(Event)) {
 			return
 		}
 		tok := env.Part.Tokens
-		inTok := tok.Input
+		var cacheRead, cacheWrite int
 		if tok.Cache != nil {
-			inTok += tok.Cache.Read + tok.Cache.Write
+			cacheRead = tok.Cache.Read
+			cacheWrite = tok.Cache.Write
 		}
-		outTok := tok.Output
-		if inTok > 0 || outTok > 0 || env.Part.Cost > 0 {
+		if tok.Input > 0 || tok.Output > 0 || cacheRead > 0 || cacheWrite > 0 || tok.Reasoning > 0 || env.Part.Cost > 0 {
+			p.accIn += tok.Input
+			p.accOut += tok.Output
+			p.accCacheRead += cacheRead
+			p.accCacheWrite += cacheWrite
+			p.accReasoning += tok.Reasoning
+			p.accCost += env.Part.Cost
 			emit(Event{
-				Kind:         EventUsage,
-				InputTokens:  inTok,
-				OutputTokens: outTok,
-				CostUSD:      env.Part.Cost,
+				Kind:             EventUsage,
+				Model:            p.model,
+				InputTokens:      p.accIn,
+				OutputTokens:     p.accOut,
+				CacheReadTokens:  p.accCacheRead,
+				CacheWriteTokens: p.accCacheWrite,
+				ReasoningTokens:  p.accReasoning,
+				CostUSD:          p.accCost,
 			})
 		}
 
@@ -179,6 +209,15 @@ func (p *opencodeStreamParser) HandleLine(line []byte, emit func(Event)) {
 		}
 		emit(Event{Kind: EventError, Err: msg})
 	}
+}
+
+func firstNonEmptyStr(vals ...string) string {
+	for _, v := range vals {
+		if s := strings.TrimSpace(v); s != "" {
+			return s
+		}
+	}
+	return ""
 }
 
 // probeOpenCodeModels reads configured models from local opencode.json (read-only;

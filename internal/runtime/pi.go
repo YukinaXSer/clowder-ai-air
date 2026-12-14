@@ -321,16 +321,31 @@ func (r *PiRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) {
 		emit(Event{Kind: EventDone})
 	}()
 
-	// Query state once to capture Pi's authoritative sessionId for resume.
+	// Query state once to capture Pi's authoritative sessionId and active model.
 	initCtx, initCancel := context.WithTimeout(ctx, 10*time.Second)
 	stateResp, stateErr := handle.request(initCtx, "get_state", nil)
 	initCancel()
 	if stateErr == nil {
 		var st struct {
 			SessionID string `json:"sessionId"`
+			Model     *struct {
+				Provider string `json:"provider"`
+				ID       string `json:"id"`
+			} `json:"model"`
 		}
-		if json.Unmarshal(stateResp.Data, &st) == nil && st.SessionID != "" {
-			emit(Event{Kind: EventSessionInit, SessionID: st.SessionID})
+		if json.Unmarshal(stateResp.Data, &st) == nil {
+			var stateModel string
+			if st.Model != nil {
+				if id := strings.TrimSpace(st.Model.ID); id != "" && id != "unknown" {
+					stateModel = id
+				}
+			}
+			if stateModel != "" {
+				parser.setModel(stateModel)
+			}
+			if st.SessionID != "" {
+				emit(Event{Kind: EventSessionInit, SessionID: st.SessionID, Model: stateModel})
+			}
 		}
 	} else if req.SessionID != "" {
 		emit(Event{Kind: EventSessionInit, SessionID: req.SessionID})
@@ -373,6 +388,25 @@ func (r *PiRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) {
 type piEventParser struct {
 	streamedText     string
 	streamedThinking string
+	modelMu          sync.RWMutex
+	model            string
+	accIn            int
+	accOut           int
+	accCacheRead     int
+	accCacheWrite    int
+	accCost          float64
+}
+
+func (p *piEventParser) setModel(m string) {
+	p.modelMu.Lock()
+	p.model = m
+	p.modelMu.Unlock()
+}
+
+func (p *piEventParser) getModel() string {
+	p.modelMu.RLock()
+	defer p.modelMu.RUnlock()
+	return p.model
 }
 
 // HandleEvent maps one Pi JSONL RPC event into normalized Events.
@@ -392,6 +426,7 @@ func (p *piEventParser) HandleEvent(line []byte, emit func(Event)) bool {
 		} `json:"assistantMessageEvent"`
 		Message *struct {
 			Role         string `json:"role"`
+			Model        string `json:"model"`
 			StopReason   string `json:"stopReason"`
 			ErrorMessage string `json:"errorMessage"`
 			Content      []struct {
@@ -438,15 +473,30 @@ func (p *piEventParser) HandleEvent(line []byte, emit func(Event)) bool {
 		if env.Message == nil || env.Message.Role != "assistant" {
 			return false
 		}
+		if m := strings.TrimSpace(env.Message.Model); m != "" && m != "unknown" {
+			p.setModel(m)
+		}
 		if env.Message.Usage != nil {
-			inTok := env.Message.Usage.Input + env.Message.Usage.CacheRead + env.Message.Usage.CacheWrite
-			outTok := env.Message.Usage.Output
+			u := env.Message.Usage
 			var cost float64
-			if env.Message.Usage.Cost != nil {
-				cost = env.Message.Usage.Cost.Total
+			if u.Cost != nil {
+				cost = u.Cost.Total
 			}
-			if inTok > 0 || outTok > 0 || cost > 0 {
-				emit(Event{Kind: EventUsage, InputTokens: inTok, OutputTokens: outTok, CostUSD: cost})
+			if u.Input > 0 || u.Output > 0 || u.CacheRead > 0 || u.CacheWrite > 0 || cost > 0 {
+				p.accIn += u.Input
+				p.accOut += u.Output
+				p.accCacheRead += u.CacheRead
+				p.accCacheWrite += u.CacheWrite
+				p.accCost += cost
+				emit(Event{
+					Kind:             EventUsage,
+					Model:            p.getModel(),
+					InputTokens:      p.accIn,
+					OutputTokens:     p.accOut,
+					CacheReadTokens:  p.accCacheRead,
+					CacheWriteTokens: p.accCacheWrite,
+					CostUSD:          p.accCost,
+				})
 			}
 		}
 		if env.Message.StopReason == "error" || env.Message.StopReason == "aborted" {

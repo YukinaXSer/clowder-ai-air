@@ -59,7 +59,7 @@ func TestAgyStreamParserAndSteer(t *testing.T) {
 	}
 
 	var gotSession, gotText, gotThink, gotTool, gotToolOut string
-	var gotIn, gotOut int
+	var gotIn, gotCacheRead, gotOut int
 	for _, ev := range events {
 		switch ev.Kind {
 		case EventSessionInit:
@@ -73,13 +73,13 @@ func TestAgyStreamParserAndSteer(t *testing.T) {
 		case EventToolResult:
 			gotToolOut = ev.ToolOutput
 		case EventUsage:
-			gotIn, gotOut = ev.InputTokens, ev.OutputTokens
+			gotIn, gotCacheRead, gotOut = ev.InputTokens, ev.CacheReadTokens, ev.OutputTokens
 		case EventError:
 			t.Fatalf("unexpected error event: %s", ev.Err)
 		}
 	}
-	if gotSession != "conv-1" || gotThink != "thinking..." || gotText != "Hello AGY" || gotTool != "read_file" || gotToolOut != "package main" || gotIn != 120 || gotOut != 15 {
-		t.Fatalf("unexpected parsed AGY events: session=%q think=%q text=%q tool=%q out=%q usage=%d/%d", gotSession, gotThink, gotText, gotTool, gotToolOut, gotIn, gotOut)
+	if gotSession != "conv-1" || gotThink != "thinking..." || gotText != "Hello AGY" || gotTool != "read_file" || gotToolOut != "package main" || gotIn != 100 || gotCacheRead != 20 || gotOut != 15 {
+		t.Fatalf("unexpected parsed AGY events: session=%q think=%q text=%q tool=%q out=%q usage=%d+%d/%d", gotSession, gotThink, gotText, gotTool, gotToolOut, gotIn, gotCacheRead, gotOut)
 	}
 
 	// Denied actions must surface as EventError even when status == SUCCESS.
@@ -206,7 +206,7 @@ done
 	}
 
 	var sid, text, think, tool, toolOut string
-	var inTok, outTok int
+	var inTok, cacheReadTok, outTok int
 	for ev := range handle.Events() {
 		switch ev.Kind {
 		case EventSessionInit:
@@ -220,13 +220,13 @@ done
 		case EventToolResult:
 			toolOut = ev.ToolOutput
 		case EventUsage:
-			inTok, outTok = ev.InputTokens, ev.OutputTokens
+			inTok, cacheReadTok, outTok = ev.InputTokens, ev.CacheReadTokens, ev.OutputTokens
 		case EventError:
 			t.Fatalf("unexpected pi error: %s", ev.Err)
 		}
 	}
-	if sid != "pi-sess-9" || text != "hello pi" || think != "plan" || tool != "bash" || toolOut != "ok.go" || inTok != 60 || outTok != 20 {
-		t.Fatalf("unexpected pi events: sid=%q text=%q think=%q tool=%q out=%q usage=%d/%d", sid, text, think, tool, toolOut, inTok, outTok)
+	if sid != "pi-sess-9" || text != "hello pi" || think != "plan" || tool != "bash" || toolOut != "ok.go" || inTok != 50 || cacheReadTok != 10 || outTok != 20 {
+		t.Fatalf("unexpected pi events: sid=%q text=%q think=%q tool=%q out=%q usage=%d+%d/%d", sid, text, think, tool, toolOut, inTok, cacheReadTok, outTok)
 	}
 }
 
@@ -244,7 +244,7 @@ func TestKimiParserAndConfigProbe(t *testing.T) {
 		p.HandleLine([]byte(ln), emit)
 	}
 	var sid, think, text, tool, toolOut string
-	var inTok, outTok int
+	var inTok, cacheReadTok, outTok int
 	for _, ev := range events {
 		switch ev.Kind {
 		case EventSessionInit:
@@ -258,11 +258,11 @@ func TestKimiParserAndConfigProbe(t *testing.T) {
 		case EventToolResult:
 			toolOut = ev.ToolOutput
 		case EventUsage:
-			inTok, outTok = ev.InputTokens, ev.OutputTokens
+			inTok, cacheReadTok, outTok = ev.InputTokens, ev.CacheReadTokens, ev.OutputTokens
 		}
 	}
-	if sid != "kimi-sess-42" || think != "analyze" || text != "answer" || tool != "read" || toolOut != "file body" || inTok != 100 || outTok != 30 {
-		t.Fatalf("unexpected kimi parse: sid=%q think=%q text=%q tool=%q out=%q usage=%d/%d", sid, think, text, tool, toolOut, inTok, outTok)
+	if sid != "kimi-sess-42" || think != "analyze" || text != "answer" || tool != "read" || toolOut != "file body" || inTok != 80 || cacheReadTok != 20 || outTok != 30 {
+		t.Fatalf("unexpected kimi parse: sid=%q think=%q text=%q tool=%q out=%q usage=%d+%d/%d", sid, think, text, tool, toolOut, inTok, cacheReadTok, outTok)
 	}
 
 	toml := `
@@ -284,25 +284,29 @@ func TestOpenCodeParserConfigAndSkipVersionProbe(t *testing.T) {
 	emit := func(ev Event) { events = append(events, ev) }
 
 	lines := []string{
-		`{"type":"step_start","sessionID":"oc-1","part":{"type":"step-start"}}`,
+		`{"type":"step_start","sessionID":"oc-1","part":{"type":"step-start","modelID":"anthropic/claude-sonnet-4-6"}}`,
 		`{"type":"reasoning","sessionID":"oc-1","part":{"type":"reasoning","text":"hmm"}}`,
 		`{"type":"tool_use","sessionID":"oc-1","part":{"type":"tool","tool":"grep","callID":"call-1","state":{"status":"completed","input":{"q":"foo"},"output":"found"}}}`,
+		`{"type":"step_finish","sessionID":"oc-1","part":{"type":"step-finish","reason":"tool-calls","cost":0.01,"tokens":{"input":40,"output":15,"reasoning":5,"cache":{"read":100,"write":20}}}}`,
 		`{"type":"text","sessionID":"oc-1","part":{"type":"text","text":"done!"}}`,
-		`{"type":"step_finish","sessionID":"oc-1","part":{"type":"step-finish","reason":"stop","cost":0.02,"tokens":{"input":100,"output":40,"cache":{"read":500,"write":50}}}}`,
+		`{"type":"step_finish","sessionID":"oc-1","part":{"type":"step-finish","reason":"stop","cost":0.02,"tokens":{"input":100,"output":40,"reasoning":10,"cache":{"read":500,"write":50}}}}`,
 	}
 	for _, ln := range lines {
 		p.HandleLine([]byte(ln), emit)
 	}
 
 	var sidCount int
-	var sid, think, text, tool, out string
-	var inTok, outTok int
+	var sid, gotModel, think, text, tool, out string
+	var inTok, cacheReadTok, cacheWriteTok, outTok, reasonTok int
 	var cost float64
 	for _, ev := range events {
 		switch ev.Kind {
 		case EventSessionInit:
 			sidCount++
 			sid = ev.SessionID
+			if ev.Model != "" {
+				gotModel = ev.Model
+			}
 		case EventThinkingDelta:
 			think += ev.Text
 		case EventTextDelta:
@@ -312,11 +316,14 @@ func TestOpenCodeParserConfigAndSkipVersionProbe(t *testing.T) {
 		case EventToolResult:
 			out = ev.ToolOutput
 		case EventUsage:
-			inTok, outTok, cost = ev.InputTokens, ev.OutputTokens, ev.CostUSD
+			inTok, cacheReadTok, cacheWriteTok, outTok, reasonTok, cost = ev.InputTokens, ev.CacheReadTokens, ev.CacheWriteTokens, ev.OutputTokens, ev.ReasoningTokens, ev.CostUSD
+			if ev.Model != "" {
+				gotModel = ev.Model
+			}
 		}
 	}
-	if sidCount != 1 || sid != "oc-1" || think != "hmm" || text != "done!" || tool != "grep" || out != "found" || inTok != 650 || outTok != 40 || cost != 0.02 {
-		t.Fatalf("unexpected opencode events: sidCount=%d sid=%q think=%q text=%q tool=%q out=%q usage=%d/%d/%.2f", sidCount, sid, think, text, tool, out, inTok, outTok, cost)
+	if sidCount != 1 || sid != "oc-1" || gotModel != "anthropic/claude-sonnet-4-6" || think != "hmm" || text != "done!" || tool != "grep" || out != "found" || inTok != 140 || cacheReadTok != 600 || cacheWriteTok != 70 || outTok != 55 || reasonTok != 15 || cost < 0.029 || cost > 0.031 {
+		t.Fatalf("unexpected opencode events: sidCount=%d sid=%q model=%q think=%q text=%q tool=%q out=%q usage=%d+%d+%d/%d(r=%d)/%.3f", sidCount, sid, gotModel, think, text, tool, out, inTok, cacheReadTok, cacheWriteTok, outTok, reasonTok, cost)
 	}
 
 	cfg := []byte(`{"model":"anthropic/claude-sonnet-4-6","provider":{"openrouter":{"name":"OpenRouter","models":{"deepseek/r1":{"name":"DeepSeek R1"}}}}}`)
