@@ -20,6 +20,11 @@ import {
   type Work,
   type WorkVersion,
 } from "./lib/api";
+import {
+  deleteTopicScrollSnapshot,
+  persistActiveTopicId,
+  readInitialActiveTopicId,
+} from "./lib/scrollMemory";
 
 const DRAFTS_STORAGE_KEY = "clowder-drafts-v1";
 const NEW_TOPIC_DRAFT_KEY = "__new__";
@@ -102,14 +107,24 @@ export function App() {
   const [activeWorkId, setActiveWorkId] = useState<string | null>(null);
   const [activeWorkVersion, setActiveWorkVersion] = useState<number | null>(null);
   const [externalTopic, setExternalTopic] = useState<Topic | null>(null);
-  const [activeTopicId, setActiveTopicId] = useState<string | null>(null);
+  const [activeTopicId, setActiveTopicId] = useState<string | null>(readInitialActiveTopicId);
   const [creatingNewTopic, setCreatingNewTopic] = useState(false);
   const [archiveToast, setArchiveToast] = useState<{ topicId: string; title: string } | null>(null);
   const archiveToastTimerRef = useRef<number | null>(null);
   const externalTopicRef = useRef<Topic | null>(null);
   externalTopicRef.current = externalTopic;
+  const activeTopicIdRef = useRef<string | null>(activeTopicId);
+  activeTopicIdRef.current = activeTopicId;
+  const creatingNewTopicRef = useRef<boolean>(creatingNewTopic);
+  creatingNewTopicRef.current = creatingNewTopic;
+  const topicsRef = useRef<Topic[]>(topics);
+  topicsRef.current = topics;
 
-  const [messages, setMessages] = useState<Message[]>([]);
+  const [topicMessages, setTopicMessages] = useState<{
+    topicId: string | null;
+    items: Message[];
+    loaded: boolean;
+  }>({ topicId: null, items: [], loaded: false });
   const [activeAgents, setActiveAgents] = useState<string[]>([]);
   const [sceneOpen, setSceneOpen] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth > 1060 : true,
@@ -142,8 +157,8 @@ export function App() {
   const [fsReconnectTick, setFsReconnectTick] = useState(0);
   const fsTreeListenerRef = useRef<((listing: TreeListing) => void) | null>(null);
   const watchClientId = useMemo(
-    () => (activeTopicId && !creatingNewTopic ? makeWatchClientId() : ""),
-    [activeTopicId, creatingNewTopic],
+    () => (activeTopicId ? makeWatchClientId() : ""),
+    [activeTopicId],
   );
   const subscribeFSTree = useCallback((listener: (listing: TreeListing) => void) => {
     fsTreeListenerRef.current = listener;
@@ -212,12 +227,15 @@ export function App() {
     setActiveWorkId((curr) => (curr === workId ? null : curr));
   }, []);
 
+  useEffect(() => {
+    persistActiveTopicId(activeTopicId);
+  }, [activeTopicId]);
+
   const refreshTopics = useCallback(async () => {
     const list = await api.listTopics();
     setTopics(list);
     setActiveTopicId((prev) => {
-      if (prev && list.some((t) => t.id === prev)) return prev;
-      if (prev && externalTopicRef.current?.id === prev) return prev;
+      if (prev) return prev;
       return list[0]?.id ?? null;
     });
   }, []);
@@ -287,10 +305,20 @@ export function App() {
     };
   }, []);
 
-  const loadTopicData = useCallback(async (topicId: string) => {
-    const msgRes = await api.listMessages(topicId);
-    setMessages(sortTimelineMessages(msgRes.messages));
-    setActiveAgents(msgRes.activeAgents);
+  const loadTopicData = useCallback(async (topicId: string): Promise<boolean> => {
+    try {
+      const msgRes = await api.listMessages(topicId);
+      if (activeTopicIdRef.current !== topicId) return false;
+      setTopicMessages({
+        topicId,
+        items: sortTimelineMessages(msgRes.messages),
+        loaded: true,
+      });
+      setActiveAgents(msgRes.activeAgents);
+      return true;
+    } catch {
+      return false;
+    }
   }, []);
 
   useEffect(() => {
@@ -321,6 +349,7 @@ export function App() {
         }
       },
       onTopicDeleted: ({ topicId }) => {
+        deleteTopicScrollSnapshot(topicId);
         setTopics((prev) => {
           const next = prev.filter((t) => t.id !== topicId);
           setActiveTopicId((curr) => (curr === topicId ? next[0]?.id ?? null : curr));
@@ -367,6 +396,10 @@ export function App() {
       .catch(() => {
         if (cancelled) return;
         setExternalTopic((prev) => (prev?.id === activeTopicId ? null : prev));
+        setActiveTopicId((curr) => {
+          if (curr !== activeTopicId) return curr;
+          return topicsRef.current.find((t) => t.id !== activeTopicId)?.id ?? null;
+        });
       });
     return () => {
       cancelled = true;
@@ -387,71 +420,108 @@ export function App() {
 
   useEffect(() => {
     if (!activeTopicId) {
-      setMessages([]);
+      setTopicMessages({ topicId: null, items: [], loaded: false });
       setActiveAgents([]);
       return;
     }
-    void loadTopicData(activeTopicId).then(() => {
-      if (!creatingNewTopic) markReadIfVisible(activeTopicId);
-    });
+    const topicId = activeTopicId;
+    let cancelled = false;
+    let fetchedOnce = false;
+
+    setTopicMessages((prev) =>
+      prev.topicId === topicId ? prev : { topicId, items: [], loaded: false },
+    );
+    setActiveAgents([]);
+
+    const fetchAndMarkRead = () => {
+      fetchedOnce = true;
+      void loadTopicData(topicId).then((ok) => {
+        if (!cancelled && ok && !creatingNewTopicRef.current) {
+          markReadIfVisible(topicId);
+        }
+      });
+    };
+
+    const fallbackTimer = window.setTimeout(() => {
+      if (!cancelled && !fetchedOnce) {
+        fetchAndMarkRead();
+      }
+    }, 350);
 
     const unsub = subscribeTopicEvents(
-      activeTopicId,
+      topicId,
       {
         onReady: () => {
-          void loadTopicData(activeTopicId).then(() => {
-            if (!creatingNewTopic) markReadIfVisible(activeTopicId);
-          });
+          window.clearTimeout(fallbackTimer);
+          if (!cancelled) {
+            fetchAndMarkRead();
+          }
         },
         onReconnect: () => {
-          void loadTopicData(activeTopicId);
-          setFsReconnectTick((n) => n + 1);
+          if (!cancelled) {
+            void loadTopicData(topicId);
+            setFsReconnectTick((n) => n + 1);
+          }
         },
         onMessageCreated: (m) => {
-          setMessages((prev) =>
-            prev.some((x) => x.id === m.id) ? prev : sortTimelineMessages([...prev, m]),
-          );
+          setTopicMessages((prev) => {
+            if (prev.topicId !== topicId) return prev;
+            if (prev.items.some((x) => x.id === m.id)) return prev;
+            return { ...prev, items: sortTimelineMessages([...prev.items, m]) };
+          });
           if (
-            !creatingNewTopic &&
+            !creatingNewTopicRef.current &&
             m.senderType === "event" &&
             m.channel !== "dm" &&
             m.status === "complete"
           ) {
-            markReadIfVisible(activeTopicId, m.seq);
+            markReadIfVisible(topicId, m.seq);
           }
           void refreshTopics();
         },
         onDelta: (d) => {
-          setMessages((prev) =>
-            prev.map((m) => {
-              if (m.id !== d.messageId) return m;
-              if (d.kind === "thinking") {
-                return { ...m, thinking: (m.thinking ?? "") + d.text };
-              }
-              return { ...m, content: m.content + d.text };
-            }),
-          );
+          setTopicMessages((prev) => {
+            if (prev.topicId !== topicId) return prev;
+            return {
+              ...prev,
+              items: prev.items.map((m) => {
+                if (m.id !== d.messageId) return m;
+                if (d.kind === "thinking") {
+                  return { ...m, thinking: (m.thinking ?? "") + d.text };
+                }
+                return { ...m, content: m.content + d.text };
+              }),
+            };
+          });
         },
         onToolEvent: (d) => {
-          setMessages((prev) =>
-            prev.map((m) =>
-              m.id === d.messageId
-                ? { ...m, toolEvents: [...(m.toolEvents ?? []), d.event] }
-                : m,
-            ),
-          );
+          setTopicMessages((prev) => {
+            if (prev.topicId !== topicId) return prev;
+            return {
+              ...prev,
+              items: prev.items.map((m) =>
+                m.id === d.messageId
+                  ? { ...m, toolEvents: [...(m.toolEvents ?? []), d.event] }
+                  : m,
+              ),
+            };
+          });
         },
         onMessageDone: (done) => {
-          setMessages((prev) =>
-            sortTimelineMessages(prev.map((m) => (m.id === done.id ? done : m))),
-          );
+          setTopicMessages((prev) => {
+            if (prev.topicId !== topicId) return prev;
+            return {
+              ...prev,
+              items: sortTimelineMessages(prev.items.map((m) => (m.id === done.id ? done : m))),
+            };
+          });
           if (
-            !creatingNewTopic &&
+            !creatingNewTopicRef.current &&
             done.senderType === "agent" &&
             done.channel !== "dm" &&
             done.status === "complete"
           ) {
-            markReadIfVisible(activeTopicId, done.seq);
+            markReadIfVisible(topicId, done.seq);
           }
         },
         onTopicUpdated: (updated) => {
@@ -467,13 +537,14 @@ export function App() {
             setExternalTopic((prev) => (prev?.id === updated.id ? null : prev));
           }
         },
-        onTopicDeleted: ({ topicId }) => {
+        onTopicDeleted: ({ topicId: deletedId }) => {
+          deleteTopicScrollSnapshot(deletedId);
           setTopics((prev) => {
-            const next = prev.filter((t) => t.id !== topicId);
-            setActiveTopicId((curr) => (curr === topicId ? next[0]?.id ?? null : curr));
+            const next = prev.filter((t) => t.id !== deletedId);
+            setActiveTopicId((curr) => (curr === deletedId ? next[0]?.id ?? null : curr));
             return next;
           });
-          setExternalTopic((prev) => (prev?.id === topicId ? null : prev));
+          setExternalTopic((prev) => (prev?.id === deletedId ? null : prev));
         },
         onAgentStatus: (st) => {
           setActiveAgents((prev) => {
@@ -489,8 +560,12 @@ export function App() {
       },
       watchClientId,
     );
-    return unsub;
-  }, [activeTopicId, creatingNewTopic, watchClientId, loadTopicData, markReadIfVisible, refreshTopics]);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(fallbackTimer);
+      unsub();
+    };
+  }, [activeTopicId, watchClientId, loadTopicData, markReadIfVisible, refreshTopics]);
 
   // Clear unread when switching back to the browser tab while viewing an unread topic.
   useEffect(() => {
@@ -590,6 +665,7 @@ export function App() {
 
   const handleDeleteTopicPermanently = async (topicId: string) => {
     await api.deleteTopic(topicId);
+    deleteTopicScrollSnapshot(topicId);
     setDraftsByKey((prev) => {
       if (!(topicId in prev)) return prev;
       const copy = { ...prev };
@@ -663,7 +739,8 @@ export function App() {
             <ChatPane
               topic={activeTopic}
               projects={projects}
-              messages={messages}
+              messages={topicMessages.topicId === activeTopic.id ? topicMessages.items : []}
+              messagesLoaded={topicMessages.topicId === activeTopic.id && topicMessages.loaded}
               agents={agents}
               activeAgents={activeAgents}
               sceneOpen={sceneOpen}
@@ -756,7 +833,6 @@ export function App() {
               await api.postMessage(created.id, firstMessage, { attachmentIds });
               setCreatingNewTopic(false);
               setActiveTopicId(created.id);
-              await loadTopicData(created.id);
               await refreshTopics();
             }}
           />

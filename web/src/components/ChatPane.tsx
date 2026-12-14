@@ -1,6 +1,7 @@
 import {
   Archive,
   ArchiveRestore,
+  ArrowDown,
   ArrowRight,
   AtSign,
   Check,
@@ -21,7 +22,7 @@ import {
   Webhook,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   STATUS_META,
   type Agent,
@@ -31,6 +32,12 @@ import {
   type ToolEvent,
   type Topic,
 } from "../lib/api";
+import {
+  flushTopicScrollSnapshots,
+  getTopicScrollSnapshot,
+  setTopicScrollSnapshot,
+  type TopicScrollSnapshot,
+} from "../lib/scrollMemory";
 import { AgentAvatar, getHarnessInfo } from "./AgentAvatar";
 import {
   CLOWDER_FILE_REF_MIME,
@@ -49,6 +56,7 @@ interface ChatPaneProps {
   topic: Topic;
   projects: Project[];
   messages: Message[];
+  messagesLoaded: boolean;
   agents: Agent[];
   activeAgents: string[];
   sceneOpen: boolean;
@@ -169,10 +177,71 @@ function orderMessagesForTimeline(messages: Message[]): Message[] {
   });
 }
 
+const BOTTOM_PIN_THRESHOLD = 48;
+const JUMP_BTN_THRESHOLD = 160;
+const ANCHOR_SETTLE_MS = 800;
+
+function distanceFromBottom(el: HTMLElement): number {
+  return Math.max(0, el.scrollHeight - el.scrollTop - el.clientHeight);
+}
+
+function captureTimelineSnapshot(
+  el: HTMLElement,
+  inner: HTMLElement | null,
+): Omit<TopicScrollSnapshot, "updatedAt"> {
+  const atBottom = distanceFromBottom(el) <= BOTTOM_PIN_THRESHOLD;
+  const scrollTop = Math.max(0, Math.round(el.scrollTop));
+  if (atBottom) {
+    return { atBottom: true, scrollTop };
+  }
+  let anchorId: string | undefined;
+  let anchorOffset: number | undefined;
+  if (inner) {
+    const containerTop = el.getBoundingClientRect().top;
+    for (let i = 0; i < inner.children.length; i += 1) {
+      const child = inner.children[i] as HTMLElement;
+      const id = child.dataset.scrollAnchor;
+      if (!id) continue;
+      const rect = child.getBoundingClientRect();
+      if (rect.bottom > containerTop + 4) {
+        anchorId = id;
+        anchorOffset = Math.round(rect.top - containerTop);
+        break;
+      }
+    }
+  }
+  return { atBottom: false, scrollTop, anchorId, anchorOffset };
+}
+
+function applyTimelineAnchor(
+  el: HTMLElement,
+  inner: HTMLElement | null,
+  anchorId: string,
+  anchorOffset: number,
+): boolean {
+  if (!inner) return false;
+  let target: HTMLElement | null = null;
+  for (let i = 0; i < inner.children.length; i += 1) {
+    const child = inner.children[i] as HTMLElement;
+    if (child.dataset.scrollAnchor === anchorId) {
+      target = child;
+      break;
+    }
+  }
+  if (!target) return false;
+  const containerTop = el.getBoundingClientRect().top;
+  const delta = target.getBoundingClientRect().top - containerTop - anchorOffset;
+  if (Math.abs(delta) >= 1) {
+    el.scrollTop = Math.max(0, el.scrollTop + delta);
+  }
+  return true;
+}
+
 export function ChatPane({
   topic,
   projects,
   messages,
+  messagesLoaded,
   agents,
   activeAgents,
   sceneOpen,
@@ -208,18 +277,34 @@ export function ChatPane({
   const [dragMode, setDragMode] = useState<"none" | "files" | "ref">("none");
   const [dropNotice, setDropNotice] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [showJumpToBottom, setShowJumpToBottom] = useState(false);
+  const [hasUnreadBelow, setHasUnreadBelow] = useState(false);
   const dragDepthRef = useRef(0);
   const composerRef = useRef<ComposerHandle>(null);
   const copyTimerRef = useRef<number | null>(null);
   const highlightTimerRef = useRef<number | null>(null);
   const titleInputRef = useRef<HTMLInputElement>(null);
   const repoMenuRef = useRef<HTMLDivElement>(null);
-  const endRef = useRef<HTMLDivElement>(null);
+  const timelineRef = useRef<HTMLDivElement>(null);
+  const timelineInnerRef = useRef<HTMLDivElement>(null);
+  const restoredTopicIdRef = useRef<string | null>(null);
+  const isPinnedBottomRef = useRef(true);
+  const pendingAnchorRef = useRef<{
+    topicId: string;
+    anchorId: string;
+    anchorOffset: number;
+    until: number;
+  } | null>(null);
+  const ignoreScrollUntilRef = useRef(0);
+  const smoothToBottomUntilRef = useRef(0);
+  const persistScrollTimerRef = useRef<number | null>(null);
+  const prevMessageCountRef = useRef(0);
 
   useEffect(() => {
     return () => {
       if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
       if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
+      if (persistScrollTimerRef.current !== null) window.clearTimeout(persistScrollTimerRef.current);
     };
   }, []);
 
@@ -237,6 +322,8 @@ export function ChatPane({
     setDropNotice("");
     setDragMode("none");
     setConfirmDelete(false);
+    setShowJumpToBottom(false);
+    setHasUnreadBelow(false);
     dragDepthRef.current = 0;
   }, [topic.id]);
 
@@ -271,11 +358,35 @@ export function ChatPane({
     [onDraftChange],
   );
 
+  const pinToBottomInstant = useCallback(() => {
+    const el = timelineRef.current;
+    if (!el) return;
+    ignoreScrollUntilRef.current = performance.now() + 80;
+    el.scrollTop = el.scrollHeight;
+  }, []);
+
+  const handleSendWithScroll = useCallback(
+    async (content: string, attachmentIds: string[]) => {
+      pendingAnchorRef.current = null;
+      isPinnedBottomRef.current = true;
+      setShowJumpToBottom(false);
+      setHasUnreadBelow(false);
+      pinToBottomInstant();
+      setTopicScrollSnapshot(
+        topic.id,
+        { atBottom: true, scrollTop: timelineRef.current?.scrollHeight ?? 0 },
+        true,
+      );
+      await onSend(content, attachmentIds);
+    },
+    [onSend, pinToBottomInstant, topic.id],
+  );
+
   const handleSendFromVisual = useCallback(
     (text: string) => {
-      void onSend(text, []);
+      void handleSendWithScroll(text, []);
     },
-    [onSend],
+    [handleSendWithScroll],
   );
 
   const detectDragMode = (dt: DataTransfer): "none" | "files" | "ref" => {
@@ -329,23 +440,79 @@ export function ChatPane({
     }, 1200);
   };
 
-  const handleJumpToMessage = (targetId: string) => {
-    const el = document.getElementById(`msg-${targetId}`);
+  const handleJumpToMessage = useCallback(
+    (targetId: string, behavior: ScrollBehavior = "smooth") => {
+      const el = document.getElementById(`msg-${targetId}`);
+      if (!el) return;
+      const parentDetails = el.closest("details");
+      if (parentDetails && !parentDetails.open) {
+        parentDetails.open = true;
+      }
+      pendingAnchorRef.current = null;
+      isPinnedBottomRef.current = false;
+      el.scrollIntoView({ behavior, block: "center" });
+      setHighlightedMsgId(null);
+      window.requestAnimationFrame(() => {
+        setHighlightedMsgId(targetId);
+      });
+      if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
+      highlightTimerRef.current = window.setTimeout(() => {
+        setHighlightedMsgId((curr) => (curr === targetId ? null : curr));
+      }, 1600);
+    },
+    [],
+  );
+
+  const handleJumpToBottom = useCallback(() => {
+    const el = timelineRef.current;
     if (!el) return;
-    const parentDetails = el.closest("details");
-    if (parentDetails && !parentDetails.open) {
-      parentDetails.open = true;
+    pendingAnchorRef.current = null;
+    isPinnedBottomRef.current = true;
+    setShowJumpToBottom(false);
+    setHasUnreadBelow(false);
+    smoothToBottomUntilRef.current = performance.now() + 1500;
+    el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    setTopicScrollSnapshot(topic.id, { atBottom: true, scrollTop: el.scrollHeight }, true);
+  }, [topic.id]);
+
+  const handleUserScrollIntent = useCallback(() => {
+    pendingAnchorRef.current = null;
+    ignoreScrollUntilRef.current = 0;
+    smoothToBottomUntilRef.current = 0;
+  }, []);
+
+  const handleTimelineScroll = useCallback(() => {
+    const el = timelineRef.current;
+    if (!el) return;
+    if (restoredTopicIdRef.current !== topic.id) return;
+    const now = performance.now();
+    if (now < ignoreScrollUntilRef.current) return;
+
+    const dist = distanceFromBottom(el);
+    const nearBottom = dist <= BOTTOM_PIN_THRESHOLD;
+    if (smoothToBottomUntilRef.current > 0) {
+      if (nearBottom || now >= smoothToBottomUntilRef.current) {
+        smoothToBottomUntilRef.current = 0;
+      } else {
+        return;
+      }
     }
-    el.scrollIntoView({ behavior: "smooth", block: "center" });
-    setHighlightedMsgId(null);
-    window.requestAnimationFrame(() => {
-      setHighlightedMsgId(targetId);
-    });
-    if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
-    highlightTimerRef.current = window.setTimeout(() => {
-      setHighlightedMsgId((curr) => (curr === targetId ? null : curr));
-    }, 1600);
-  };
+
+    isPinnedBottomRef.current = nearBottom;
+    setShowJumpToBottom(dist > JUMP_BTN_THRESHOLD);
+    if (nearBottom) {
+      setHasUnreadBelow(false);
+    }
+
+    const snap = captureTimelineSnapshot(el, timelineInnerRef.current);
+    setTopicScrollSnapshot(topic.id, snap, false);
+    if (persistScrollTimerRef.current === null) {
+      persistScrollTimerRef.current = window.setTimeout(() => {
+        persistScrollTimerRef.current = null;
+        flushTopicScrollSnapshots();
+      }, 150);
+    }
+  }, [topic.id]);
 
   useEffect(() => {
     setTitleDraft(topic.title);
@@ -354,20 +521,153 @@ export function ChatPane({
   const orderedMessages = useMemo(() => orderMessagesForTimeline(messages), [messages]);
   const lastOrderedMessage = orderedMessages[orderedMessages.length - 1];
 
+  // Flush the outgoing topic's already-captured scroll snapshot (DOM has already committed
+  // the incoming topic by the time layout cleanup runs, so never re-read DOM here).
+  useLayoutEffect(() => {
+    return () => {
+      if (persistScrollTimerRef.current !== null) {
+        window.clearTimeout(persistScrollTimerRef.current);
+        persistScrollTimerRef.current = null;
+      }
+      flushTopicScrollSnapshots();
+      restoredTopicIdRef.current = null;
+      pendingAnchorRef.current = null;
+      smoothToBottomUntilRef.current = 0;
+    };
+  }, [topic.id]);
+
+  // Flush the active topic's reading position before reload/tab close/backgrounding.
   useEffect(() => {
-    if (!focusMessageId) return;
+    const persistCurrent = () => {
+      const el = timelineRef.current;
+      if (!el || restoredTopicIdRef.current !== topic.id) return;
+      const snap = captureTimelineSnapshot(el, timelineInnerRef.current);
+      setTopicScrollSnapshot(topic.id, snap, true);
+    };
+    const onVisChange = () => {
+      if (document.visibilityState === "hidden") persistCurrent();
+    };
+    window.addEventListener("pagehide", persistCurrent);
+    document.addEventListener("visibilitychange", onVisChange);
+    return () => {
+      window.removeEventListener("pagehide", persistCurrent);
+      document.removeEventListener("visibilitychange", onVisChange);
+    };
+  }, [topic.id]);
+
+  // Restore saved scroll position (or jump straight to bottom on first visit) before paint.
+  useLayoutEffect(() => {
+    if (!messagesLoaded) return;
+    if (restoredTopicIdRef.current === topic.id) return;
+    const el = timelineRef.current;
+    if (!el) return;
+
+    restoredTopicIdRef.current = topic.id;
+    prevMessageCountRef.current = orderedMessages.length;
+
+    if (focusMessageId) {
+      isPinnedBottomRef.current = false;
+      pendingAnchorRef.current = null;
+      return;
+    }
+
+    const saved = getTopicScrollSnapshot(topic.id);
+    if (!saved || saved.atBottom) {
+      isPinnedBottomRef.current = true;
+      pendingAnchorRef.current = null;
+      pinToBottomInstant();
+      setShowJumpToBottom(false);
+      setHasUnreadBelow(false);
+      return;
+    }
+
+    isPinnedBottomRef.current = false;
+    ignoreScrollUntilRef.current = performance.now() + 100;
+    let anchored = false;
+    if (saved.anchorId !== undefined && saved.anchorOffset !== undefined) {
+      anchored = applyTimelineAnchor(el, timelineInnerRef.current, saved.anchorId, saved.anchorOffset);
+      if (anchored) {
+        pendingAnchorRef.current = {
+          topicId: topic.id,
+          anchorId: saved.anchorId,
+          anchorOffset: saved.anchorOffset,
+          until: performance.now() + ANCHOR_SETTLE_MS,
+        };
+      }
+    }
+    if (!anchored) {
+      const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
+      el.scrollTop = Math.min(saved.scrollTop, maxTop);
+      pendingAnchorRef.current = null;
+    }
+
+    const dist = distanceFromBottom(el);
+    if (dist <= BOTTOM_PIN_THRESHOLD) {
+      isPinnedBottomRef.current = true;
+      setShowJumpToBottom(false);
+    } else {
+      setShowJumpToBottom(dist > JUMP_BTN_THRESHOLD);
+    }
+    setHasUnreadBelow(false);
+  }, [topic.id, messagesLoaded, focusMessageId, orderedMessages.length, pinToBottomInstant]);
+
+  // Keep pinned to bottom (or stabilize restored anchor during async media/diagram layout).
+  useEffect(() => {
+    const inner = timelineInnerRef.current;
+    if (!inner || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => {
+      const el = timelineRef.current;
+      if (!el || restoredTopicIdRef.current !== topic.id) return;
+
+      if (isPinnedBottomRef.current) {
+        pinToBottomInstant();
+        return;
+      }
+
+      const anchor = pendingAnchorRef.current;
+      if (anchor && anchor.topicId === topic.id) {
+        if (performance.now() <= anchor.until) {
+          ignoreScrollUntilRef.current = performance.now() + 80;
+          applyTimelineAnchor(el, inner, anchor.anchorId, anchor.anchorOffset);
+        } else {
+          pendingAnchorRef.current = null;
+        }
+      }
+    });
+    ro.observe(inner);
+    return () => ro.disconnect();
+  }, [topic.id, pinToBottomInstant]);
+
+  // Handle explicit search/work jump target.
+  useEffect(() => {
+    if (!focusMessageId || !messagesLoaded) return;
     if (!orderedMessages.some((m) => m.id === focusMessageId)) return;
     const raf = window.requestAnimationFrame(() => {
-      handleJumpToMessage(focusMessageId);
+      handleJumpToMessage(focusMessageId, "auto");
       onFocusMessageHandled?.();
     });
     return () => window.cancelAnimationFrame(raf);
-  }, [focusMessageId, orderedMessages, onFocusMessageHandled]);
+  }, [focusMessageId, messagesLoaded, orderedMessages, handleJumpToMessage, onFocusMessageHandled]);
 
+  // Follow newly arriving messages only when already pinned to bottom; otherwise surface a quiet indicator.
   useEffect(() => {
-    if (focusMessageId) return;
-    endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [orderedMessages.length, lastOrderedMessage?.id, lastOrderedMessage?.content, focusMessageId]);
+    if (!messagesLoaded || restoredTopicIdRef.current !== topic.id) return;
+    if (orderedMessages.length > prevMessageCountRef.current) {
+      if (isPinnedBottomRef.current) {
+        pinToBottomInstant();
+      } else if (lastOrderedMessage && lastOrderedMessage.channel !== "dm") {
+        setHasUnreadBelow(true);
+      }
+    }
+    prevMessageCountRef.current = orderedMessages.length;
+  }, [
+    orderedMessages.length,
+    lastOrderedMessage?.id,
+    lastOrderedMessage?.channel,
+    topic.id,
+    messagesLoaded,
+    pinToBottomInstant,
+  ]);
 
   const agentMap = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
   const messageById = useMemo(
@@ -792,10 +1092,19 @@ export function ChatPane({
         </div>
       )}
 
-      <div className="timeline">
-        <div className="timeline-inner">
-          {messages.length === 0 && (
-            <div className="empty-state">
+      <div className="timeline-stage">
+        <div
+          className="timeline"
+          ref={timelineRef}
+          onScroll={handleTimelineScroll}
+          onWheel={handleUserScrollIntent}
+          onTouchStart={handleUserScrollIntent}
+          onPointerDown={handleUserScrollIntent}
+          onKeyDown={handleUserScrollIntent}
+        >
+          <div className="timeline-inner" ref={timelineInnerRef}>
+            {messagesLoaded && messages.length === 0 && (
+              <div className="empty-state">
               <h2>开始这段话题</h2>
               <p>
                 直接描述需求，或用{" "}
@@ -842,7 +1151,7 @@ export function ChatPane({
                 : `${pairNames.length > 0 ? pairNames.join(" ↔ ") : "同伴"} 私聊了 ${item.messages.length} 条`;
 
               return (
-                <details className="dm-fold" key={item.id}>
+                <details className="dm-fold" key={item.id} data-scroll-anchor={item.id}>
                   <summary>
                     <ChevronRight size={13} className="dm-chevron" />
                     <MessageSquare size={12.5} className="dm-icon" />
@@ -928,6 +1237,7 @@ export function ChatPane({
                 <div
                   className={`msg-block${highlightedMsgId === m.id ? " is-jump-highlight" : ""}`}
                   id={`msg-${m.id}`}
+                  data-scroll-anchor={m.id}
                   key={m.id}
                 >
                   <div className="msg-user">
@@ -1016,6 +1326,7 @@ export function ChatPane({
                 <article
                   className={`msg-event${highlightedMsgId === m.id ? " is-jump-highlight" : ""}`}
                   id={`msg-${m.id}`}
+                  data-scroll-anchor={m.id}
                   key={m.id}
                 >
                   <div className="msg-event-head">
@@ -1065,6 +1376,7 @@ export function ChatPane({
                 <div
                   className={`msg-block${highlightedMsgId === m.id ? " is-jump-highlight" : ""}`}
                   id={`msg-${m.id}`}
+                  data-scroll-anchor={m.id}
                   key={m.id}
                 >
                   {m.content && <div className="msg-system">{m.content}</div>}
@@ -1191,6 +1503,7 @@ export function ChatPane({
               <article
                 className={`msg-agent-row${highlightedMsgId === m.id ? " is-jump-highlight" : ""}`}
                 id={`msg-${m.id}`}
+                data-scroll-anchor={m.id}
                 key={m.id}
               >
                 <AgentAvatar
@@ -1431,8 +1744,22 @@ export function ChatPane({
               </article>
             );
           })}
-          <div ref={endRef} />
         </div>
+      </div>
+
+      {(showJumpToBottom || hasUnreadBelow) && (
+        <button
+          type="button"
+          className={`jump-bottom-btn${hasUnreadBelow ? " has-new" : ""}`}
+          title="回到底部"
+          aria-label={hasUnreadBelow ? "有新消息，点击回到底部" : "回到底部"}
+          onClick={handleJumpToBottom}
+        >
+          {hasUnreadBelow && <span className="jump-bottom-dot" aria-hidden="true" />}
+          <ArrowDown size={14} strokeWidth={2} />
+          {hasUnreadBelow && <span>新消息</span>}
+        </button>
+      )}
       </div>
 
       <Composer
@@ -1444,7 +1771,7 @@ export function ChatPane({
         activeAgents={activeAgents}
         draft={draft}
         onDraftChange={onDraftChange}
-        onSend={onSend}
+        onSend={handleSendWithScroll}
         onCancel={onCancel}
         notice={dropNotice}
         onClearNotice={() => setDropNotice("")}
