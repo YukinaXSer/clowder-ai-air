@@ -112,6 +112,18 @@ func TestClassifyRuntimeError(t *testing.T) {
 			wantRetryable: false,
 		},
 		{
+			name:          "grok not signed in must not retry",
+			errText:       `Not signed in. To authenticate without a browser, run: grok login --device-code`,
+			wantKind:      ErrorKindAuth,
+			wantRetryable: false,
+		},
+		{
+			name:          "grok authentication required must not retry",
+			errText:       `Authentication required: no auth method id provided`,
+			wantKind:      ErrorKindAuth,
+			wantRetryable: false,
+		},
+		{
 			name:          "cli missing must not retry",
 			errText:       `CLI "agy" not found in PATH: exec: "agy": executable file not found in $PATH`,
 			wantKind:      ErrorKindPermission,

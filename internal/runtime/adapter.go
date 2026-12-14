@@ -104,6 +104,17 @@ func BuiltinSpecs() []AdapterSpec {
 			NewRunner:      func() Runner { return &DeepSeekRunner{} },
 		},
 		{
+			ID:                  "grok",
+			Label:               "Grok",
+			Binary:              "grok",
+			Color:               "#171715",
+			FallbackModels:      []string{"grok-4.6", "grok-4.5"},
+			DefaultEffortLevels: []string{"low", "medium", "high", "xhigh"},
+			DefaultEffort:       "high",
+			ProbeModels:         probeGrokModels,
+			NewRunner:           func() Runner { return &GrokRunner{} },
+		},
+		{
 			ID:             "devin",
 			Label:          "Devin",
 			Binary:         "devin",

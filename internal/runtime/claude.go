@@ -254,19 +254,37 @@ func (r *ClaudeRunner) Run(ctx context.Context, req RunRequest) (RunHandle, erro
 }
 
 type claudeStreamParser struct {
-	currentMsgID     string
-	streamedMsgIDs   map[string]bool
-	streamedThinkIDs map[string]bool
-	toolNames        map[string]string
-	model            string
+	currentMsgID       string
+	streamedMsgIDs     map[string]bool
+	streamedThinkIDs   map[string]bool
+	toolNames          map[string]string
+	model              string
+	defaultErrMsg      string
+	emittedSessionInit bool
 }
 
 func newClaudeStreamParser() *claudeStreamParser {
+	return newClaudeStreamParserWithDefaultErr("claude execution failed")
+}
+
+func newClaudeStreamParserWithDefaultErr(defaultErrMsg string) *claudeStreamParser {
+	if strings.TrimSpace(defaultErrMsg) == "" {
+		defaultErrMsg = "claude execution failed"
+	}
 	return &claudeStreamParser{
 		streamedMsgIDs:   map[string]bool{},
 		streamedThinkIDs: map[string]bool{},
 		toolNames:        map[string]string{},
+		defaultErrMsg:    defaultErrMsg,
 	}
+}
+
+func normalizeStreamModel(model string) string {
+	m := strings.TrimSpace(model)
+	if m == "" || strings.EqualFold(m, "unknown") {
+		return ""
+	}
+	return m
 }
 
 func parseClaudeLine(line []byte, emit func(Event)) {
@@ -320,6 +338,7 @@ func (p *claudeStreamParser) HandleLine(line []byte, emit func(Event)) bool {
 			CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
 			OutputTokens             int `json:"output_tokens"`
 			ThinkingTokens           int `json:"thinking_tokens"`
+			ReasoningTokens          int `json:"reasoning_tokens"`
 			OutputTokensDetails      *struct {
 				ThinkingTokens  int `json:"thinking_tokens"`
 				ReasoningTokens int `json:"reasoning_tokens"`
@@ -362,11 +381,13 @@ func (p *claudeStreamParser) HandleLine(line []byte, emit func(Event)) bool {
 
 	switch env.Type {
 	case "system":
-		if env.Model != "" {
-			p.model = env.Model
+		model := normalizeStreamModel(env.Model)
+		if model != "" {
+			p.model = model
 		}
 		if env.Subtype == "init" && env.SessionID != "" {
-			emit(Event{Kind: EventSessionInit, SessionID: env.SessionID, Model: env.Model})
+			p.emittedSessionInit = true
+			emit(Event{Kind: EventSessionInit, SessionID: env.SessionID, Model: model})
 		}
 	case "stream_event":
 		if env.Event == nil {
@@ -376,8 +397,8 @@ func (p *claudeStreamParser) HandleLine(line []byte, emit func(Event)) bool {
 		case "message_start":
 			if env.Event.Message != nil {
 				p.currentMsgID = env.Event.Message.ID
-				if env.Event.Message.Model != "" {
-					p.model = env.Event.Message.Model
+				if model := normalizeStreamModel(env.Event.Message.Model); model != "" {
+					p.model = model
 				}
 			}
 		case "content_block_delta":
@@ -405,8 +426,8 @@ func (p *claudeStreamParser) HandleLine(line []byte, emit func(Event)) bool {
 		if env.Message == nil {
 			return false
 		}
-		if env.Message.Model != "" {
-			p.model = env.Message.Model
+		if model := normalizeStreamModel(env.Message.Model); model != "" {
+			p.model = model
 		}
 		alreadyStreamed := env.Message.ID != "" && p.streamedMsgIDs[env.Message.ID]
 		alreadyStreamedThink := env.Message.ID != "" && p.streamedThinkIDs[env.Message.ID]
@@ -461,12 +482,19 @@ func (p *claudeStreamParser) HandleLine(line []byte, emit func(Event)) bool {
 			})
 		}
 	case "result":
+		if env.SessionID != "" && !p.emittedSessionInit {
+			p.emittedSessionInit = true
+			emit(Event{Kind: EventSessionInit, SessionID: env.SessionID, Model: p.model})
+		}
 		if env.Usage != nil {
 			cacheRead := env.Usage.CacheReadInputTokens
 			if cacheRead == 0 {
 				cacheRead = env.Usage.CacheReadTokens
 			}
 			reasoning := env.Usage.ThinkingTokens
+			if reasoning == 0 {
+				reasoning = env.Usage.ReasoningTokens
+			}
 			if env.Usage.OutputTokensDetails != nil {
 				if env.Usage.OutputTokensDetails.ThinkingTokens > 0 {
 					reasoning = env.Usage.OutputTokensDetails.ThinkingTokens
@@ -475,12 +503,12 @@ func (p *claudeStreamParser) HandleLine(line []byte, emit func(Event)) bool {
 				}
 			}
 			model := p.model
-			if model == "" && env.Model != "" {
-				model = env.Model
+			if model == "" {
+				model = normalizeStreamModel(env.Model)
 			}
 			if model == "" && len(env.ModelUsage) == 1 {
 				for m := range env.ModelUsage {
-					model = m
+					model = normalizeStreamModel(m)
 				}
 			}
 			emit(Event{
@@ -501,7 +529,10 @@ func (p *claudeStreamParser) HandleLine(line []byte, emit func(Event)) bool {
 				msg = strings.Join(env.Errors, "; ")
 			}
 			if msg == "" {
-				msg = "claude execution failed"
+				msg = p.defaultErrMsg
+				if msg == "" {
+					msg = "claude execution failed"
+				}
 			}
 			emit(Event{Kind: EventError, Err: msg})
 		}

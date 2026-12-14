@@ -30,7 +30,7 @@ func TestBuiltinSpecsSingleSourceOfTruth(t *testing.T) {
 	if _, err := reg.Get("mock"); err != nil {
 		t.Fatalf("mock runner missing: %v", err)
 	}
-	for _, expected := range []string{"claude", "codex", "antigravity", "pi", "kimi", "opencode", "deepseek", "devin", "gemini"} {
+	for _, expected := range []string{"claude", "codex", "antigravity", "pi", "kimi", "opencode", "deepseek", "grok", "devin", "gemini"} {
 		if !seen[expected] {
 			t.Fatalf("expected built-in spec %q missing", expected)
 		}
@@ -574,6 +574,172 @@ func TestGeminiParserResultAndTopLevelErrors(t *testing.T) {
 	}
 	if got[1].Kind != EventError || !strings.Contains(got[1].Err, "503 Service Unavailable") {
 		t.Fatalf("unexpected second gemini error event: %+v", got)
+	}
+}
+
+func TestGrokRunnerAndProbe(t *testing.T) {
+	// 1. Verify CLI argument construction and flag ordering (-p last so stdin is always used).
+	args := buildGrokArgs(RunRequest{
+		Cwd:             "/tmp/repo",
+		Model:           "grok-4.6",
+		ReasoningEffort: "xhigh",
+		SessionID:       "sess-prev",
+		AdditionalDirs:  []string{"/tmp/ref1", "/tmp/ref2"},
+		SystemPrompt:    "Stay concise.",
+	}, false)
+	joined := strings.Join(args, " ")
+	for _, want := range []string{
+		"--output-format streaming-messages-json",
+		"--include-partial-messages",
+		"--always-approve",
+		"--cwd /tmp/repo",
+		"--model grok-4.6",
+		"--reasoning-effort xhigh",
+		"--resume sess-prev",
+		"--add-dir /tmp/ref1",
+		"--add-dir /tmp/ref2",
+		"--rules Stay concise.",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("buildGrokArgs missing %q in %v", want, args)
+		}
+	}
+	if args[len(args)-1] != "-p" {
+		t.Fatalf("expected -p as final flag, got %v", args)
+	}
+	inlineArgs := buildGrokArgs(RunRequest{SystemPrompt: "huge"}, true)
+	if strings.Contains(strings.Join(inlineArgs, " "), "--rules") {
+		t.Fatalf("expected --rules omitted when inlineRules=true, got %v", inlineArgs)
+	}
+
+	// 2. Verify fallback `grok models` text parser.
+	cliModels, ok := parseGrokModelsOutput("You are not authenticated.\n\nDefault model: grok-4.6\n\nAvailable models:\n  * grok-4.6 (default)\n  - grok-4.5\n")
+	if !ok || cliModels.DefaultModel != "grok-4.6" || len(cliModels.Options) != 2 || !cliModels.Options[0].IsDefault || cliModels.Options[1].ID != "grok-4.5" {
+		t.Fatalf("unexpected parseGrokModelsOutput result: ok=%v %+v", ok, cliModels)
+	}
+
+	// 3. End-to-end test against a fake grok binary supporting both ACP initialize probe and streaming-messages-json runs.
+	dir := t.TempDir()
+	fakeGrok := filepath.Join(dir, "fake-grok.sh")
+	script := `#!/bin/sh
+if [ "$1" = "agent" ]; then
+  while IFS= read -r line; do
+    case "$line" in
+      *'"method":"initialize"'*)
+        id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+        printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"_meta":{"modelState":{"currentModelId":"grok-4.6","availableModels":[{"modelId":"grok-4.6","name":"Grok 4.6","description":"Frontier model","_meta":{"supportsReasoningEffort":true,"reasoningEffort":"high","reasoningEfforts":[{"id":"xhigh","value":"xhigh","default":false},{"id":"high","value":"high","default":true},{"id":"medium","value":"medium","default":false},{"id":"low","value":"low","default":false}]}},{"modelId":"grok-4.5","name":"Grok 4.5","_meta":{"supportsReasoningEffort":true,"reasoningEffort":"high","reasoningEfforts":[{"id":"high","value":"high","default":true},{"id":"low","value":"low","default":false}]}}]}}}}\n' "$id"
+        exit 0
+        ;;
+    esac
+  done
+  exit 0
+fi
+
+stdin_prompt=$(cat)
+case "$stdin_prompt" in
+  *TRIGGER_AUTH_ERR*)
+    printf '%s\n' '{"type":"system","subtype":"init","session_id":"","model":"unknown"}'
+    printf '%s\n' '{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["Not signed in. Run grok login."],"usage":{"input_tokens":0,"output_tokens":0}}'
+    exit 1
+    ;;
+esac
+
+printf '%s\n' '{"type":"system","subtype":"init","session_id":"grok-sess-1","model":"grok-4.6"}'
+printf '%s\n' '{"type":"stream_event","event":{"type":"message_start","message":{"id":"msg_1","model":"grok-4.6"}}}'
+printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"checking repo"}}}'
+printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Hello "}}}'
+printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Grok"}}}'
+printf '%s\n' '{"type":"assistant","message":{"id":"msg_1","model":"grok-4.6","content":[{"type":"thinking","thinking":"checking repo"},{"type":"text","text":"Hello Grok"},{"type":"tool_use","id":"call_1","name":"read_file","input":{"path":"go.mod"}}]}}'
+printf '%s\n' '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"call_1","content":"module clowder","is_error":false}]}}'
+printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"duration_ms":420,"total_cost_usd":0.0042,"session_id":"grok-sess-1","usage":{"input_tokens":120,"output_tokens":35,"cache_read_input_tokens":80,"cache_creation_input_tokens":10,"reasoning_tokens":15}}'
+`
+	if err := os.WriteFile(fakeGrok, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// Probe live models via ACP initialize.
+	probed, ok := probeGrokModels(ctx, fakeGrok)
+	if !ok || probed.DefaultModel != "grok-4.6" || probed.DefaultModelLabel != "Grok 4.6" || len(probed.Options) != 2 {
+		t.Fatalf("unexpected probeGrokModels result: ok=%v %+v", ok, probed)
+	}
+	if probed.DefaultEffort != "high" || len(probed.Options[0].EffortLevels) != 4 || len(probed.Options[1].EffortLevels) != 2 {
+		t.Fatalf("unexpected per-model reasoning efforts: %+v", probed.Options)
+	}
+	if strings.Join(probed.Options[0].EffortLevels, ",") != "low,medium,high,xhigh" {
+		t.Fatalf("expected ascending effort levels, got %v", probed.Options[0].EffortLevels)
+	}
+
+	// Stream a full successful turn.
+	runner := &GrokRunner{Binary: fakeGrok}
+	handle, err := runner.Run(ctx, RunRequest{
+		Cwd:             dir,
+		Model:           "grok-4.6",
+		ReasoningEffort: "high",
+		SystemPrompt:    "You are Grok in Clowder.",
+		Prompt:          "Say hi",
+	})
+	if err != nil {
+		t.Fatalf("GrokRunner.Run failed: %v", err)
+	}
+	if err := handle.Steer(ctx, "hi"); !errors.Is(err, ErrSteerUnsupported) {
+		t.Fatalf("expected ErrSteerUnsupported, got %v", err)
+	}
+
+	var sid, model, text, think, toolName, toolOut string
+	var gotIn, gotOut, gotCacheRead, gotCacheWrite, gotReason int
+	var gotCost float64
+	for ev := range handle.Events() {
+		switch ev.Kind {
+		case EventSessionInit:
+			sid = ev.SessionID
+			model = ev.Model
+		case EventTextDelta:
+			text += ev.Text
+		case EventThinkingDelta:
+			think += ev.Text
+		case EventToolUse:
+			toolName = ev.ToolName
+		case EventToolResult:
+			toolOut = ev.ToolOutput
+		case EventUsage:
+			gotIn, gotOut = ev.InputTokens, ev.OutputTokens
+			gotCacheRead, gotCacheWrite, gotReason = ev.CacheReadTokens, ev.CacheWriteTokens, ev.ReasoningTokens
+			gotCost = ev.CostUSD
+			if ev.Model != "" {
+				model = ev.Model
+			}
+		case EventError:
+			t.Fatalf("unexpected error event: %s", ev.Err)
+		}
+	}
+	if sid != "grok-sess-1" || model != "grok-4.6" || text != "Hello Grok" || think != "checking repo" || toolName != "read_file" || toolOut != "module clowder" {
+		t.Fatalf("unexpected streamed output: sid=%q model=%q text=%q think=%q tool=%q out=%q", sid, model, text, think, toolName, toolOut)
+	}
+	if gotIn != 120 || gotOut != 35 || gotCacheRead != 80 || gotCacheWrite != 10 || gotReason != 15 || gotCost != 0.0042 {
+		t.Fatalf("unexpected usage: in=%d out=%d cr=%d cw=%d reason=%d cost=%v", gotIn, gotOut, gotCacheRead, gotCacheWrite, gotReason, gotCost)
+	}
+
+	// Verify error reporting ignores placeholder model="unknown" and emits result error cleanly.
+	errHandle, err := runner.Run(ctx, RunRequest{Cwd: dir, Prompt: "TRIGGER_AUTH_ERR"})
+	if err != nil {
+		t.Fatalf("GrokRunner error run start failed: %v", err)
+	}
+	var errCount int
+	var errMsg string
+	for ev := range errHandle.Events() {
+		if ev.Kind == EventSessionInit && ev.Model == "unknown" {
+			t.Fatalf("placeholder model 'unknown' must not be emitted")
+		}
+		if ev.Kind == EventError {
+			errCount++
+			errMsg = ev.Err
+		}
+	}
+	if errCount != 1 || !strings.Contains(errMsg, "Not signed in") {
+		t.Fatalf("expected single auth error event, got count=%d msg=%q", errCount, errMsg)
 	}
 }
 
