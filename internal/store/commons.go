@@ -16,33 +16,26 @@ import (
 	sqlite3 "modernc.org/sqlite/lib"
 )
 
-func commonsURI(dataPath string) (url.URL, error) {
-	if dataPath == "" {
-		return url.URL{}, errors.New("missing instance data path")
-	}
-	path, err := filepath.Abs(filepath.Join(dataPath+".commons", "workspace.db"))
-	if err != nil {
-		return url.URL{}, err
-	}
-	if business, err := os.Stat(dataPath); err == nil {
-		if shared, err := os.Stat(path); err == nil && os.SameFile(business, shared) {
-			return url.URL{}, errors.New("workspace and business database must be separate files")
-		}
-	}
-	return url.URL{Scheme: "file", Path: filepath.ToSlash(path)}, nil
-}
-
 // RunCommons opens only the instance's shared workspace. No business schema,
 // migrations, history or agent-specific state lives in this database.
 func RunCommons(ctx context.Context, dataPath, query string, snapshot bool, out io.Writer) error {
-	uri, err := commonsURI(dataPath)
+	if dataPath == "" {
+		return errors.New("missing instance data path")
+	}
+	dir, err := filepath.Abs(dataPath + ".commons")
 	if err != nil {
 		return err
 	}
-	dir := filepath.Dir(uri.Path)
 	if err = os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
+	path := filepath.Join(dir, "workspace.db")
+	if business, err := os.Stat(dataPath); err == nil {
+		if shared, err := os.Stat(path); err == nil && os.SameFile(business, shared) {
+			return errors.New("workspace and business database must be separate files")
+		}
+	}
+	uri := url.URL{Scheme: "file", Path: filepath.ToSlash(path)}
 	db, err := sql.Open("sqlite", uri.String()+"?_txlock=immediate&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(ON)")
 	if err != nil {
 		return err
@@ -187,62 +180,4 @@ func snapshotCommons(ctx context.Context, db *sql.DB, dir, daily string) (string
 		return "", fmt.Errorf("snapshot workspace: %w", err)
 	}
 	return name, nil
-}
-
-// CommonsEntry is the only contract with the optional, member-owned view.
-type CommonsEntry struct {
-	Content  string
-	Keywords string
-}
-
-// ReadCommonsContext never creates a workspace, takes a writer lock or runs snapshots.
-func ReadCommonsContext(ctx context.Context, dataPath string) ([]CommonsEntry, error) {
-	if dataPath == "" {
-		return nil, nil
-	}
-	uri, err := commonsURI(dataPath)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := os.Stat(uri.Path); errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	} else if err != nil {
-		return nil, err
-	}
-	ctx, cancel := context.WithTimeout(ctx, 150*time.Millisecond)
-	defer cancel()
-	db, err := sql.Open("sqlite", uri.String()+"?mode=ro&_pragma=trusted_schema(OFF)")
-	if err != nil {
-		return nil, err
-	}
-	defer db.Close()
-	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-
-	// A table with the same name is not consent to publish its contents.
-	var exists bool
-	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema
-		WHERE type='view' AND name='context' COLLATE NOCASE)`).Scan(&exists)
-	if err != nil || !exists {
-		return nil, err
-	}
-
-	// Return one bounded result so the driver's cancellable first SQLite
-	// step covers the entire view, including expensive subsequent rows.
-	var raw []byte
-	err = tx.QueryRowContext(ctx, `SELECT json_group_array(json_object('content',content,'keywords',keywords))
-		FROM (SELECT content,keywords FROM main.context LIMIT 512)
-		WHERE typeof(content)='text' AND instr(content,char(0))=0 AND length(content) BETWEEN 1 AND 512
-		  AND (keywords IS NULL OR (typeof(keywords)='text' AND instr(keywords,char(0))=0 AND length(keywords)<=512))`).Scan(&raw)
-	if err != nil {
-		return nil, err
-	}
-	var entries []CommonsEntry
-	if err = json.Unmarshal(raw, &entries); err != nil {
-		return nil, err
-	}
-	return entries, nil
 }

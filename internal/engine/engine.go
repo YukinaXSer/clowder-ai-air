@@ -163,7 +163,7 @@ func (e *Engine) isAgentActive(topicID, agentID string) bool {
 }
 
 // trySteerActive attempts a live mid-turn Steer() on an active agent run without holding e.mu across I/O.
-func (e *Engine) trySteerActive(topicID, agentID, steerText string, trigger store.Message) (bool, error) {
+func (e *Engine) trySteerActive(topicID, agentID, steerText string, seenSeq int64) (bool, error) {
 	key := slotKey{topicID: topicID, agentID: agentID}
 	e.mu.Lock()
 	s := e.slots[key]
@@ -179,16 +179,14 @@ func (e *Engine) trySteerActive(topicID, agentID, steerText string, trigger stor
 
 	steerCtx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
-	_, _, dataPath := e.getCLIEnv()
-	steerText = withCommons(steerCtx, dataPath, trigger.Content, steerText)
 	if err := h.Steer(steerCtx, steerText); err != nil {
 		return false, err
 	}
-	if trigger.Seq > 0 {
+	if seenSeq > 0 {
 		_ = e.store.UpsertAgentSession(context.Background(), store.AgentSession{
 			TopicID:     topicID,
 			AgentID:     agentID,
-			LastSeenSeq: trigger.Seq,
+			LastSeenSeq: seenSeq,
 		})
 	}
 	return true, nil
@@ -358,7 +356,7 @@ func (e *Engine) PostUserMessage(ctx context.Context, in PostInput) (PostResult,
 	var queuedTargets []string
 	for _, targetID := range routing.TargetAgentIDs {
 		if e.isAgentActive(in.TopicID, targetID) {
-			if ok, _ := e.trySteerActive(in.TopicID, targetID, steerPayload, userMsg); ok {
+			if ok, _ := e.trySteerActive(in.TopicID, targetID, steerPayload, userMsg.Seq); ok {
 				steeredIDs = append(steeredIDs, targetID)
 				continue
 			}
@@ -468,7 +466,7 @@ func (e *Engine) SendPeerDM(ctx context.Context, in PeerDMInput) (PeerDMResult, 
 	)
 
 	if e.isAgentActive(in.TopicID, toID) {
-		if ok, _ := e.trySteerActive(in.TopicID, toID, steerText, dmMsg); ok {
+		if ok, _ := e.trySteerActive(in.TopicID, toID, steerText, dmMsg.Seq); ok {
 			return PeerDMResult{Message: dmMsg, Delivered: "steered", ToAgentID: toAgent.ID}, nil
 		}
 		// Adapter does not support Steer or turn just closed -> enqueue quiet DM follow-up.
@@ -887,7 +885,6 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 	apiURL, binPath, dataPath := e.getCLIEnv()
 	sysPrompt := BuildSystemPrompt(agent, tp, allAgents, apiURL != "")
 	turnPrompt := BuildTurnPrompt(agent, agentNames, unseen, task.trigger, task.critique, task.handoffGoal)
-	turnPrompt = withCommons(ctx, dataPath, task.trigger.Content+"\n"+task.handoffGoal, turnPrompt)
 
 	cwd := ""
 	var additionalDirs []string
@@ -1101,7 +1098,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 					"[同伴私聊回复 · 来自 %s (@%s)]\n%s",
 					agent.DisplayName, agent.ID, strings.TrimSpace(msg.Content),
 				)
-				_, _ = e.trySteerActive(task.topicID, task.replyToAgentID, replySteer, msg)
+				_, _ = e.trySteerActive(task.topicID, task.replyToAgentID, replySteer, msg.Seq)
 			}
 		}
 		e.settleTopicWhenIdle(task.topicID, agent.ID, "")

@@ -58,7 +58,7 @@ internal/
 web/                         # React 19 + Vite + TypeScript + 原生语义 CSS Token
 ```
 
-同一实例的所有可信成员共享 `<data>.commons/workspace.db`。本机 `clowder db` 直接操作该文件。共享库初始为空，成员自行维护表结构。引擎不向共享库写入聊天。成员可通过 `context(content, keywords)` 视图显式发布资料。引擎在每轮调用和实时插话前只读该视图，附上常驻资料和与当前消息或交接目标匹配的资料。读取失败时保留原输入。参考资料不写入消息记录，也不传给 Decision API。
+同一实例的所有可信成员共享 `<data>.commons/workspace.db`。本机 `clowder db` 直接操作该文件。引擎传递实例的绝对路径和使用提示，不向共享库写入聊天，也不把查询结果自动注入其他会话。共享库初始为空，表结构由成员自行维护。
 
 业务 SQLite 核心表：`agents`、`topics`（及 `topic_projects` M:N 关联）、`messages`（单调 `seq` + `channel`（`public`/`dm`）+ `recipient_agent_id` + 折叠步骤 + 拍板卡 + 路由追踪）、`agent_sessions`（`cli_session_id` + 跨成员增量上下文水位线 `last_seen_seq`）、`settings`。
 
@@ -67,4 +67,4 @@ web/                         # React 19 + Vite + TypeScript + 原生语义 CSS T
 ## 5. 推进与协作真源
 
 - 事项推进唯一真源：小黑笔记项目 **Clowder AI（猫咖 v2）** → `工作台`（首个主线条目 `001`）。
-- 架构决策与红线：仓库 [AGENTS.md](AGENTS.md)（ADR 001–007）。
+- 架构决策与红线：仓库 [AGENTS.md](AGENTS.md)（ADR 001–006）。
