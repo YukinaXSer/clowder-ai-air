@@ -134,6 +134,10 @@ func BuildSystemPrompt(self store.Agent, topic store.Topic, allAgents []store.Ag
 		b.WriteString("  1. 写单文件 `.html`（≤512KB，不设 `100vh`，自动撑高）到 `$CLOWDER_VISUAL_DIR`（同时兼容 `$ORCA_CHAT_SCRATCH_DIR`），并在回复中独占一行引用：`::clowder-visual{file=\"chart.html\" title=\"可选标题\"}`；或\n")
 		b.WriteString("  2. 直接输出 ```` ```html preview ```` 内联块。\n")
 		b.WriteString("- 交互 HTML 可使用 `var(--paper)`/`var(--ink)`/`var(--subtle)`/`var(--hairline)`/`var(--blue)`（及兼容变量 `--background`/`--foreground`/`--border`/`--chart-1`..`--chart-5`）随浅/深色主题联动；如需把用户选择回填到聊天输入框，可调用 `window.clowder?.fill(text)`。\n")
+		b.WriteString("\n# 全局作品库（显式交稿与版本迭代）\n")
+		b.WriteString("- 仅当你产出了值得人类独立查看、交互或长期留存的**成品**（如 HTML 交互原型/可视化、架构图/配图、设计方案/分析报告、PDF、音视频）时，显式交稿到全局作品库（零碎代码改动与普通中间文件不要交稿）：\n")
+		b.WriteString("  `\"$CLOWDER_BIN\" work publish <文件路径> [--slug <稳定标识>] [--title \"作品标题\"] [--note \"本次改动说明\"]`\n")
+		b.WriteString("- 迭代修改同一件作品时，**复用同一个 `--slug`**（或在同话题沿用同一文件名），系统会自动叠加版本 `v1 → v2 → v3` 并保存不可变快照；发布前可用 `\"$CLOWDER_BIN\" work list [--topic]` 查看已有作品及其 `slug`。\n")
 	}
 
 	return strings.TrimSpace(b.String())
@@ -270,7 +274,7 @@ func buildTurnPromptWithLimit(
 		if seenIDs != nil && seenIDs[m.ID] {
 			continue
 		}
-		if strings.TrimSpace(m.Content) == "" && len(m.Attachments) == 0 {
+		if strings.TrimSpace(m.Content) == "" && len(m.Attachments) == 0 && m.WorkRef == nil {
 			continue
 		}
 		filtered = append(filtered, m)
@@ -334,6 +338,14 @@ func buildTurnPromptWithLimit(
 					body = body + " " + brief
 				} else {
 					body = brief
+				}
+			}
+			if m.WorkRef != nil {
+				wb := fmt.Sprintf("[发布作品：%s（slug=%s, v%d）]", m.WorkRef.Title, m.WorkRef.Slug, m.WorkRef.Version)
+				if strings.TrimSpace(body) != "" {
+					body = body + " " + wb
+				} else {
+					body = wb
 				}
 			}
 			line := fmt.Sprintf("[%s] %s", who, body)

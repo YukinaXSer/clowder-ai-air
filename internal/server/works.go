@@ -1,0 +1,571 @@
+package server
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"mime"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/liu-zhengdong/clowder-ai/internal/engine"
+	"github.com/liu-zhengdong/clowder-ai/internal/store"
+)
+
+const (
+	maxWorkHTMLBytes  = 2 * 1024 * 1024  // 2 MB
+	maxWorkFileBytes  = 32 * 1024 * 1024 // 32 MB for images & documents
+	maxWorkMediaBytes = 64 * 1024 * 1024 // 64 MB for audio & video
+)
+
+var workAudioVideoMIMEs = map[string]string{
+	".mp3":  "audio/mpeg",
+	".wav":  "audio/wav",
+	".m4a":  "audio/mp4",
+	".ogg":  "audio/ogg",
+	".flac": "audio/flac",
+	".aac":  "audio/aac",
+	".mp4":  "video/mp4",
+	".webm": "video/webm",
+	".mov":  "video/quicktime",
+}
+
+func classifyWorkFile(fileName string, head []byte) (store.WorkKind, string, int64) {
+	ext := strings.ToLower(filepath.Ext(fileName))
+	if ext == ".html" || ext == ".htm" {
+		return store.WorkKindHTML, "text/html; charset=utf-8", maxWorkHTMLBytes
+	}
+	if m, ok := safeMediaMIMEs[ext]; ok {
+		return store.WorkKindImage, m, maxWorkFileBytes
+	}
+	if m, ok := workAudioVideoMIMEs[ext]; ok {
+		return store.WorkKindMedia, m, maxWorkMediaBytes
+	}
+	if ext == ".md" || ext == ".markdown" {
+		return store.WorkKindDoc, "text/markdown; charset=utf-8", maxWorkFileBytes
+	}
+	if ext == ".pdf" {
+		return store.WorkKindDoc, "application/pdf", maxWorkFileBytes
+	}
+	if ext == ".txt" || ext == ".log" {
+		return store.WorkKindDoc, "text/plain; charset=utf-8", maxWorkFileBytes
+	}
+	if ext == ".json" {
+		return store.WorkKindDoc, "application/json; charset=utf-8", maxWorkFileBytes
+	}
+	if ext == ".csv" {
+		return store.WorkKindDoc, "text/csv; charset=utf-8", maxWorkFileBytes
+	}
+	if _, ok := extToLang[ext]; ok {
+		return store.WorkKindDoc, "text/plain; charset=utf-8", maxWorkFileBytes
+	}
+
+	detected := http.DetectContentType(head)
+	if strings.HasPrefix(detected, "image/") {
+		return store.WorkKindImage, detected, maxWorkFileBytes
+	}
+	if strings.HasPrefix(detected, "audio/") || strings.HasPrefix(detected, "video/") {
+		return store.WorkKindMedia, detected, maxWorkMediaBytes
+	}
+	if ext != "" {
+		if byExt := mime.TypeByExtension(ext); byExt != "" {
+			return store.WorkKindDoc, byExt, maxWorkFileBytes
+		}
+	}
+	return store.WorkKindDoc, detected, maxWorkFileBytes
+}
+
+func sanitizeWorkFileName(name string) string {
+	base := filepath.Base(strings.TrimSpace(name))
+	base = strings.ReplaceAll(base, "\x00", "")
+	base = strings.ReplaceAll(base, "/", "_")
+	base = strings.ReplaceAll(base, "\\", "_")
+	if base == "" || base == "." || base == ".." {
+		return "work.bin"
+	}
+	if len(base) > 160 {
+		ext := filepath.Ext(base)
+		stem := strings.TrimSuffix(base, ext)
+		if len(stem) > 140 {
+			stem = stem[:140]
+		}
+		base = stem + ext
+	}
+	return base
+}
+
+func extractDocExcerpt(data []byte) string {
+	if len(data) == 0 || bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) {
+		return ""
+	}
+	raw := string(data)
+	if len(raw) > 4096 {
+		raw = raw[:4096]
+	}
+	var parts []string
+	inFrontmatter := false
+	for idx, line := range strings.Split(raw, "\n") {
+		t := strings.TrimSpace(line)
+		if idx == 0 && t == "---" {
+			inFrontmatter = true
+			continue
+		}
+		if inFrontmatter {
+			if t == "---" {
+				inFrontmatter = false
+			}
+			continue
+		}
+		if t == "" || strings.HasPrefix(t, "```") || strings.HasPrefix(t, "---") {
+			continue
+		}
+		t = strings.TrimLeft(t, "#>-* ")
+		t = strings.TrimSpace(t)
+		if t == "" {
+			continue
+		}
+		parts = append(parts, t)
+		if len(parts) >= 4 {
+			break
+		}
+	}
+	joined := strings.Join(parts, " ")
+	runes := []rune(joined)
+	if len(runes) > 220 {
+		return string(runes[:220]) + "…"
+	}
+	return joined
+}
+
+func decorateWorkURLs(w *store.Work) {
+	if w == nil {
+		return
+	}
+	if w.Latest != nil {
+		w.Latest.RawURL = fmt.Sprintf("/api/v1/works/%s/versions/%d/raw", url.PathEscape(w.ID), w.Latest.Version)
+	}
+	for i := range w.Versions {
+		w.Versions[i].RawURL = fmt.Sprintf("/api/v1/works/%s/versions/%d/raw", url.PathEscape(w.ID), w.Versions[i].Version)
+	}
+}
+
+func (s *Server) handleListWorks(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	limit := 0
+	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			limit = n
+		}
+	}
+	filter := store.ListWorksFilter{
+		TopicID: strings.TrimSpace(q.Get("topicId")),
+		Kind:    store.WorkKind(strings.TrimSpace(q.Get("kind"))),
+		Query:   strings.TrimSpace(q.Get("q")),
+		Limit:   limit,
+	}
+	list, err := s.store.ListWorks(r.Context(), filter)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	for i := range list {
+		decorateWorkURLs(&list[i])
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"works": list})
+}
+
+func (s *Server) handleGetWork(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	work, err := s.store.GetWork(r.Context(), id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeErr(w, http.StatusNotFound, err)
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	decorateWorkURLs(&work)
+	writeJSON(w, http.StatusOK, work)
+}
+
+func (s *Server) handlePublishWork(w http.ResponseWriter, r *http.Request) {
+	if s.engine == nil {
+		writeErr(w, http.StatusServiceUnavailable, errors.New("work storage unavailable"))
+		return
+	}
+	worksRoot, err := s.engine.WorksRootDir()
+	if err != nil {
+		writeErr(w, http.StatusServiceUnavailable, err)
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, maxWorkMediaBytes+512*1024)
+	if err := r.ParseMultipartForm(4 << 20); err != nil {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("invalid multipart upload: %w", err))
+		return
+	}
+	if r.MultipartForm != nil {
+		defer func() { _ = r.MultipartForm.RemoveAll() }()
+	}
+
+	file, header, err := r.FormFile("file")
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, errors.New("missing multipart field 'file'"))
+		return
+	}
+	defer file.Close()
+
+	fileName := sanitizeWorkFileName(header.Filename)
+	rawHead := make([]byte, 4096)
+	nHead, readErr := io.ReadFull(file, rawHead)
+	if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("read uploaded file: %w", readErr))
+		return
+	}
+	head := rawHead[:nHead]
+	if len(head) == 0 {
+		writeErr(w, http.StatusBadRequest, errors.New("uploaded file is empty"))
+		return
+	}
+
+	kind, mimeType, maxBytes := classifyWorkFile(fileName, head)
+
+	topicID := strings.TrimSpace(r.FormValue("topicId"))
+	topicTitle := ""
+	projectName := ""
+	if topicID != "" {
+		topic, tErr := s.store.GetTopic(r.Context(), topicID)
+		if tErr != nil {
+			if errors.Is(tErr, store.ErrNotFound) {
+				writeErr(w, http.StatusNotFound, fmt.Errorf("topic %q not found", topicID))
+				return
+			}
+			writeErr(w, http.StatusInternalServerError, tErr)
+			return
+		}
+		topicTitle = topic.Title
+		if len(topic.Projects) > 0 {
+			projectName = topic.Projects[0].Name
+		}
+	}
+
+	agentID := strings.TrimSpace(r.FormValue("agentId"))
+	agentName := ""
+	if agentID != "" {
+		if ag, aErr := s.store.GetAgent(r.Context(), agentID); aErr == nil {
+			agentName = ag.DisplayName
+			if agentName == "" {
+				agentName = ag.Name
+			}
+		} else {
+			agentName = agentID
+		}
+	}
+
+	rawSlug := strings.TrimSpace(r.FormValue("slug"))
+	stem := strings.TrimSuffix(fileName, filepath.Ext(fileName))
+	fallbackSeed := stem
+	if topicID != "" {
+		prefix := topicID
+		if len(prefix) > 8 {
+			prefix = prefix[:8]
+		}
+		fallbackSeed = prefix + "-" + stem
+	}
+	slug := store.NormalizeWorkSlug(rawSlug, fallbackSeed)
+
+	title := strings.TrimSpace(r.FormValue("title"))
+	if title == "" {
+		title = stem
+		if title == "" {
+			title = fileName
+		}
+	}
+	note := strings.TrimSpace(r.FormValue("note"))
+	sourcePath := strings.TrimSpace(r.FormValue("sourcePath"))
+	silent := strings.TrimSpace(r.FormValue("silent")) == "1" || strings.EqualFold(strings.TrimSpace(r.FormValue("silent")), "true")
+
+	excerpt := ""
+	if kind == store.WorkKindDoc && mimeType != "application/pdf" {
+		excerpt = extractDocExcerpt(head)
+	}
+
+	// Stage to a temporary file first to validate size before opening the SQLite write transaction.
+	if err := os.MkdirAll(worksRoot, 0o700); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	tmpFile, err := os.CreateTemp(worksRoot, ".upload-*")
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	tmpPath := tmpFile.Name()
+	cleanupTmp := true
+	defer func() {
+		if cleanupTmp {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	writtenHead, err := tmpFile.Write(head)
+	if err != nil {
+		_ = tmpFile.Close()
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	limited := io.LimitReader(file, maxBytes-int64(writtenHead)+1)
+	writtenTail, err := io.Copy(tmpFile, limited)
+	if err != nil {
+		_ = tmpFile.Close()
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	if err := tmpFile.Close(); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	totalSize := int64(writtenHead) + writtenTail
+	if totalSize > maxBytes {
+		writeErr(w, http.StatusRequestEntityTooLarge, fmt.Errorf("file exceeds limit of %d MB for kind %s", maxBytes/(1024*1024), kind))
+		return
+	}
+
+	work, ver, err := s.store.PublishWork(r.Context(), store.PublishWorkParams{
+		Slug:        slug,
+		Title:       title,
+		Kind:        kind,
+		TopicID:     topicID,
+		TopicTitle:  topicTitle,
+		ProjectName: projectName,
+		AgentID:     agentID,
+		AgentName:   agentName,
+		FileName:    fileName,
+		MimeType:    mimeType,
+		Note:        note,
+		Excerpt:     excerpt,
+		SourcePath:  sourcePath,
+	}, func(workID string, version int) (string, int64, error) {
+		relDir := filepath.Join(workID, fmt.Sprintf("v%d", version))
+		absDir := filepath.Join(worksRoot, relDir)
+		if mkErr := os.MkdirAll(absDir, 0o700); mkErr != nil {
+			return "", 0, mkErr
+		}
+		relPath := filepath.Join(relDir, fileName)
+		absTarget := filepath.Join(worksRoot, relPath)
+		if mvErr := os.Rename(tmpPath, absTarget); mvErr != nil {
+			return "", 0, mvErr
+		}
+		cleanupTmp = false
+		return filepath.ToSlash(relPath), totalSize, nil
+	})
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+
+	// Post a quiet inline work card message to the originating topic (does not trigger DecideNext).
+	var postedMsg *store.Message
+	if topicID != "" && !silent {
+		msg, mErr := s.store.CreateMessage(r.Context(), store.Message{
+			TopicID:    topicID,
+			Channel:    store.ChannelPublic,
+			SenderType: store.SenderSystem,
+			SenderName: agentName,
+			AgentID:    agentID,
+			WorkRef: &store.WorkCardRef{
+				WorkID:   work.ID,
+				Slug:     work.Slug,
+				Title:    work.Title,
+				Kind:     work.Kind,
+				Version:  ver.Version,
+				FileName: ver.FileName,
+				Note:     ver.Note,
+			},
+			Status: store.StatusComplete,
+		})
+		if mErr == nil {
+			_ = s.store.SetWorkVersionMessageID(r.Context(), ver.ID, msg.ID)
+			ver.MessageID = msg.ID
+			if work.Latest != nil {
+				work.Latest.MessageID = msg.ID
+			}
+			postedMsg = &msg
+			s.engine.Broker().Publish(topicID, engine.SSEEvent{
+				Type: "message_created",
+				Data: msg,
+			})
+		}
+	}
+
+	fullWork, gErr := s.store.GetWork(r.Context(), work.ID)
+	if gErr == nil {
+		work = fullWork
+	}
+	decorateWorkURLs(&work)
+
+	s.engine.Broker().Publish(engine.GlobalTopicKey, engine.SSEEvent{
+		Type: "work_published",
+		Data: work,
+	})
+
+	resp := map[string]any{
+		"work":    work,
+		"version": ver,
+	}
+	if postedMsg != nil {
+		resp["messageId"] = postedMsg.ID
+	}
+	writeJSON(w, http.StatusCreated, resp)
+}
+
+func (s *Server) handleUpdateWork(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	var req struct {
+		Title string `json:"title"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	updated, err := s.store.UpdateWorkTitle(r.Context(), id, req.Title)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeErr(w, http.StatusNotFound, err)
+			return
+		}
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	decorateWorkURLs(&updated)
+	if s.engine != nil {
+		s.engine.Broker().Publish(engine.GlobalTopicKey, engine.SSEEvent{
+			Type: "work_updated",
+			Data: updated,
+		})
+	}
+	writeJSON(w, http.StatusOK, updated)
+}
+
+func (s *Server) handleDeleteWork(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	deleted, err := s.store.DeleteWork(r.Context(), id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeErr(w, http.StatusNotFound, err)
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	if s.engine != nil {
+		if worksRoot, err := s.engine.WorksRootDir(); err == nil {
+			targetDir := filepath.Join(worksRoot, deleted.ID)
+			if resolved, rErr := resolveWithinRoot(targetDir, worksRoot); rErr == nil {
+				_ = os.RemoveAll(resolved)
+			}
+		}
+		s.engine.Broker().Publish(engine.GlobalTopicKey, engine.SSEEvent{
+			Type: "work_deleted",
+			Data: map[string]string{
+				"id":      deleted.ID,
+				"slug":    deleted.Slug,
+				"topicId": deleted.TopicID,
+			},
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "id": deleted.ID})
+}
+
+func (s *Server) handleGetWorkVersionRaw(w http.ResponseWriter, r *http.Request) {
+	if s.engine == nil {
+		writeErr(w, http.StatusServiceUnavailable, errors.New("work storage unavailable"))
+		return
+	}
+	worksRoot, err := s.engine.WorksRootDir()
+	if err != nil {
+		writeErr(w, http.StatusServiceUnavailable, err)
+		return
+	}
+
+	id := strings.TrimSpace(r.PathValue("id"))
+	verNum, err := strconv.Atoi(strings.TrimSpace(r.PathValue("ver")))
+	if err != nil || verNum <= 0 {
+		writeErr(w, http.StatusBadRequest, errors.New("invalid version number"))
+		return
+	}
+	work, err := s.store.GetWork(r.Context(), id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeErr(w, http.StatusNotFound, err)
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	ver, err := s.store.GetWorkVersion(r.Context(), work.ID, verNum)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeErr(w, http.StatusNotFound, err)
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+
+	target := filepath.Join(worksRoot, filepath.FromSlash(ver.StorageRelPath))
+	resolved, err := resolveWithinRoot(target, worksRoot)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			writeErr(w, http.StatusNotFound, errors.New("snapshot file missing"))
+			return
+		}
+		writeErr(w, http.StatusForbidden, errors.New("invalid work snapshot path"))
+		return
+	}
+
+	f, err := os.Open(resolved)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			writeErr(w, http.StatusNotFound, errors.New("snapshot file missing"))
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	defer f.Close()
+
+	info, err := f.Stat()
+	if err != nil || info.IsDir() {
+		writeErr(w, http.StatusNotFound, errors.New("snapshot file unavailable"))
+		return
+	}
+
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+	if ver.MimeType != "" {
+		w.Header().Set("Content-Type", ver.MimeType)
+	}
+
+	download := r.URL.Query().Get("download") == "1"
+	if download {
+		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": ver.FileName}))
+	} else {
+		ext := strings.ToLower(filepath.Ext(ver.FileName))
+		if work.Kind == store.WorkKindHTML || ext == ".html" || ext == ".htm" {
+			w.Header().Set("Content-Security-Policy", visualHTMLCSP)
+		} else if ext == ".svg" || ver.MimeType == "image/svg+xml" {
+			w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'")
+		}
+	}
+
+	http.ServeContent(w, r, ver.FileName, info.ModTime(), f)
+}

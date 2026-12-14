@@ -10,6 +10,7 @@ import {
   Folder,
   FolderPlus,
   GitBranch,
+  Layers,
   MessageSquareQuote,
   PanelRight,
   Plus,
@@ -27,14 +28,16 @@ import {
   type Topic,
   type TreeEntry,
   type TreeListing,
+  type Work,
 } from "../lib/api";
 import { CLOWDER_FILE_REF_MIME } from "./Composer";
 import { FileTypeIcon } from "./FileTypeIcon";
 import { FolderPickerPopover, shortenHomePath } from "./FolderPickerPopover";
 import { GitDiffModal } from "./GitDiffModal";
+import { WORK_KIND_LABELS, formatRelativeWorkTime } from "./WorkPreviewSurface";
 import { FilePreviewModal } from "./markdown/FilePreviewModal";
 
-type PanelTab = "files" | "changes";
+type PanelTab = "files" | "changes" | "works";
 type SortMode = "name" | "modified" | "type";
 
 const SORT_LABELS: Record<SortMode, string> = {
@@ -87,6 +90,7 @@ function sortEntries(entries: TreeEntry[], mode: SortMode): TreeEntry[] {
 interface ScenePanelProps {
   topic: Topic;
   projects: Project[];
+  topicWorks: Work[];
   watchClientId: string;
   fsReconnectTick: number;
   subscribeFSTree: (listener: (listing: TreeListing) => void) => () => void;
@@ -98,11 +102,13 @@ interface ScenePanelProps {
   onSetPrimaryProject: (projectId: string) => Promise<void>;
   onClose: () => void;
   onQuoteFile: (refText: string) => void;
+  onOpenWork: (workId: string, version?: number) => void;
 }
 
 export function ScenePanel({
   topic,
   projects,
+  topicWorks,
   watchClientId,
   fsReconnectTick,
   subscribeFSTree,
@@ -114,6 +120,7 @@ export function ScenePanel({
   onSetPrimaryProject,
   onClose,
   onQuoteFile,
+  onOpenWork,
 }: ScenePanelProps) {
   const [activeTab, setActiveTab] = useState<PanelTab>("files");
   const [sortMode, setSortMode] = useState<SortMode>("name");
@@ -880,6 +887,19 @@ export function ScenePanel({
           </button>
           <button
             type="button"
+            role="tab"
+            aria-selected={activeTab === "works"}
+            className={`scene-tab${activeTab === "works" ? " is-active" : ""}`}
+            onClick={() => setActiveTab("works")}
+          >
+            <Layers size={14} strokeWidth={1.8} />
+            <span>作品</span>
+            {topicWorks.length > 0 && (
+              <span className="scene-tab-count">{topicWorks.length}</span>
+            )}
+          </button>
+          <button
+            type="button"
             className={`scene-head-plus${refPickerOpen ? " is-active" : ""}`}
             title={topic.projects.length === 0 ? "挂载工作目录" : "附挂参考目录"}
             aria-label={topic.projects.length === 0 ? "挂载工作目录" : "附挂参考目录"}
@@ -916,7 +936,7 @@ export function ScenePanel({
       </div>
 
       {/* Row 2: Sub-toolbar */}
-      {activeTab === "files" ? (
+      {activeTab === "works" ? null : activeTab === "files" ? (
         <div className="scene-subbar">
           <div className="scene-sort-wrap" ref={sortMenuRef}>
             <button
@@ -1041,8 +1061,20 @@ export function ScenePanel({
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder={activeTab === "files" ? "搜索文件" : "搜索更改"}
-            aria-label={activeTab === "files" ? "搜索文件" : "搜索更改"}
+            placeholder={
+              activeTab === "files"
+                ? "搜索文件"
+                : activeTab === "changes"
+                  ? "搜索更改"
+                  : "搜索本话题作品"
+            }
+            aria-label={
+              activeTab === "files"
+                ? "搜索文件"
+                : activeTab === "changes"
+                  ? "搜索更改"
+                  : "搜索本话题作品"
+            }
             onKeyDown={(e) => {
               if (e.key === "Escape" && searchQuery) {
                 e.preventDefault();
@@ -1064,9 +1096,56 @@ export function ScenePanel({
         </div>
       </div>
 
-      {/* Row 4: Tree / Search Results / Changes List */}
+      {/* Row 4: Tree / Search Results / Changes List / Topic Works */}
       <div className="scene-body">
-        {activeTab === "changes" ? (
+        {activeTab === "works" ? (
+          (() => {
+            const q = searchQuery.trim().toLowerCase();
+            const filteredWorks = q
+              ? topicWorks.filter(
+                  (w) =>
+                    w.title.toLowerCase().includes(q) ||
+                    w.slug.toLowerCase().includes(q) ||
+                    (w.latest?.fileName ?? "").toLowerCase().includes(q),
+                )
+              : topicWorks;
+            if (filteredWorks.length === 0) {
+              return (
+                <div className="scene-empty-note">
+                  {topicWorks.length === 0
+                    ? "本话题暂无已发布作品"
+                    : "未找到匹配作品"}
+                </div>
+              );
+            }
+            return (
+              <div className="scene-works-list">
+                {filteredWorks.map((w) => (
+                  <button
+                    key={w.id}
+                    type="button"
+                    className="scene-work-row"
+                    onClick={() => onOpenWork(w.id, w.latestVersion)}
+                    title={`打开作品「${w.title}」`}
+                  >
+                    <span className={`work-kind-badge work-kind-${w.kind}`}>
+                      {WORK_KIND_LABELS[w.kind] ?? w.kind}
+                    </span>
+                    <span className="scene-work-main">
+                      <span className="scene-work-title">{w.title}</span>
+                      <span className="scene-work-sub">
+                        <span>{w.agentName || "成员"}</span>
+                        <span>·</span>
+                        <span>{formatRelativeWorkTime(w.updatedAt)}</span>
+                      </span>
+                    </span>
+                    <span className="work-ver-pill">v{w.latestVersion}</span>
+                  </button>
+                ))}
+              </div>
+            );
+          })()
+        ) : activeTab === "changes" ? (
           renderChangesBody()
         ) : searchQuery.trim() ? (
           <div className="scene-search-results">

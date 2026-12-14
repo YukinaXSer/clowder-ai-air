@@ -1,0 +1,192 @@
+package server
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/liu-zhengdong/clowder-ai/internal/engine"
+	"github.com/liu-zhengdong/clowder-ai/internal/runtime"
+	"github.com/liu-zhengdong/clowder-ai/internal/store"
+)
+
+func uploadMultipartWork(t *testing.T, tsURL string, fields map[string]string, fileName string, content []byte) *http.Response {
+	t.Helper()
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	for k, v := range fields {
+		if err := mw.WriteField(k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	part, err := mw.CreateFormFile("file", fileName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := part.Write(content); err != nil {
+		t.Fatal(err)
+	}
+	if err := mw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequest(http.MethodPost, tsURL+"/api/v1/works", &body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp
+}
+
+func TestWorksPublishVersionRawAndDelete(t *testing.T) {
+	tmp := t.TempDir()
+	dbPath := filepath.Join(tmp, "clowder.db")
+
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	ctx := context.Background()
+	_, err = st.CreateAgent(ctx, store.Agent{ID: "codex", Name: "Codex", DisplayName: "大橘", Adapter: "mock", Available: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	proj, err := st.EnsureProject(ctx, "clowder-ai", tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	topic, err := st.CreateTopic(ctx, store.Topic{Title: "作品测试话题"}, []string{proj.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	reg := runtime.NewDefaultRegistry()
+	eng := engine.New(st, reg, nil)
+	srv := New(st, eng, reg)
+	defer srv.Close()
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	eng.SetCLIEnv(ts.URL, "clowder", dbPath)
+
+	// 1. Publish v1 HTML work
+	resp1 := uploadMultipartWork(t, ts.URL, map[string]string{
+		"slug":    "perf-board",
+		"title":   "性能看板",
+		"note":    "初版",
+		"topicId": topic.ID,
+		"agentId": "codex",
+	}, "board.html", []byte("<!doctype html><h1>v1 board</h1>"))
+	defer resp1.Body.Close()
+	if resp1.StatusCode != http.StatusCreated {
+		b, _ := io.ReadAll(resp1.Body)
+		t.Fatalf("publish v1 status=%d body=%s", resp1.StatusCode, string(b))
+	}
+	var pub1 struct {
+		Work      store.Work        `json:"work"`
+		Version   store.WorkVersion `json:"version"`
+		MessageID string            `json:"messageId"`
+	}
+	if err := json.NewDecoder(resp1.Body).Decode(&pub1); err != nil {
+		t.Fatal(err)
+	}
+	if pub1.Work.LatestVersion != 1 || pub1.Work.Kind != store.WorkKindHTML || pub1.MessageID == "" {
+		t.Fatalf("unexpected v1 payload: %+v", pub1)
+	}
+
+	// Verify inline work card message was created on the topic
+	msgs, err := st.ListMessages(ctx, topic.ID, 0)
+	if err != nil || len(msgs) != 1 || msgs[0].WorkRef == nil || msgs[0].WorkRef.WorkID != pub1.Work.ID {
+		t.Fatalf("expected inline work card message, got %+v err=%v", msgs, err)
+	}
+
+	// 2. Publish v2 reusing the same slug
+	resp2 := uploadMultipartWork(t, ts.URL, map[string]string{
+		"slug":    "perf-board",
+		"title":   "性能看板终稿",
+		"note":    "补充 P95",
+		"topicId": topic.ID,
+		"agentId": "codex",
+	}, "board-v2.html", []byte("<!doctype html><h1>v2 board</h1>"))
+	defer resp2.Body.Close()
+	if resp2.StatusCode != http.StatusCreated {
+		t.Fatalf("publish v2 status=%d", resp2.StatusCode)
+	}
+	var pub2 struct {
+		Work    store.Work        `json:"work"`
+		Version store.WorkVersion `json:"version"`
+	}
+	if err := json.NewDecoder(resp2.Body).Decode(&pub2); err != nil {
+		t.Fatal(err)
+	}
+	if pub2.Work.ID != pub1.Work.ID || pub2.Work.LatestVersion != 2 || len(pub2.Work.Versions) != 2 {
+		t.Fatalf("unexpected v2 payload: %+v", pub2)
+	}
+
+	// 3. Raw serving serves both v1 and v2 snapshots with CSP sandbox header
+	rawV1, err := http.Get(ts.URL + pub2.Work.Versions[1].RawURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rawV1.Body.Close()
+	b1, _ := io.ReadAll(rawV1.Body)
+	if rawV1.StatusCode != http.StatusOK || !strings.Contains(string(b1), "v1 board") {
+		t.Fatalf("v1 raw mismatch: status=%d body=%s", rawV1.StatusCode, string(b1))
+	}
+	if !strings.Contains(rawV1.Header.Get("Content-Security-Policy"), "sandbox") {
+		t.Fatalf("expected CSP sandbox header on html raw, got %q", rawV1.Header.Get("Content-Security-Policy"))
+	}
+
+	// 4. Publish markdown doc and confirm automatic excerpt extraction
+	resp3 := uploadMultipartWork(t, ts.URL, map[string]string{
+		"topicId": topic.ID,
+		"agentId": "codex",
+		"silent":  "1",
+	}, "report.md", []byte("# 压测结论\n\n整体 P95 稳定在 42ms 以内。\n"))
+	defer resp3.Body.Close()
+	if resp3.StatusCode != http.StatusCreated {
+		t.Fatalf("publish doc status=%d", resp3.StatusCode)
+	}
+	var pub3 struct {
+		Work    store.Work        `json:"work"`
+		Version store.WorkVersion `json:"version"`
+	}
+	if err := json.NewDecoder(resp3.Body).Decode(&pub3); err != nil {
+		t.Fatal(err)
+	}
+	if pub3.Work.Kind != store.WorkKindDoc || !strings.Contains(pub3.Version.Excerpt, "压测结论") {
+		t.Fatalf("expected doc kind and excerpt, got %+v", pub3)
+	}
+
+	// 5. Delete work removes DB record and snapshot directory
+	worksRoot, _ := eng.WorksRootDir()
+	workDir := filepath.Join(worksRoot, pub1.Work.ID)
+	if _, err := os.Stat(workDir); err != nil {
+		t.Fatalf("expected snapshot dir %s to exist: %v", workDir, err)
+	}
+	delReq, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/v1/works/"+pub1.Work.ID, nil)
+	delResp, err := http.DefaultClient.Do(delReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delResp.Body.Close()
+	if delResp.StatusCode != http.StatusOK {
+		t.Fatalf("delete status=%d", delResp.StatusCode)
+	}
+	if _, err := os.Stat(workDir); !os.IsNotExist(err) {
+		t.Fatalf("expected snapshot dir removed after delete, stat err=%v", err)
+	}
+}

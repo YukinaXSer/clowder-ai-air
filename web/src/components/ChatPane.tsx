@@ -39,6 +39,7 @@ import {
 } from "./Composer";
 import { FolderPickerPopover, shortenHomePath } from "./FolderPickerPopover";
 import { LeadRoster } from "./LeadRoster";
+import { WORK_KIND_LABELS } from "./WorkPreviewSurface";
 import { FilePreviewModal, ImageLightbox } from "./markdown/FilePreviewModal";
 import { MarkdownContent } from "./markdown/MarkdownContent";
 
@@ -68,6 +69,7 @@ interface ChatPaneProps {
   focusMessageId?: string | null;
   onFocusMessageHandled?: () => void;
   onSelectTopic?: (topicId: string) => void;
+  onOpenWork?: (workId: string, version?: number) => void;
 }
 
 function formatTime(iso: string): string {
@@ -191,6 +193,7 @@ export function ChatPane({
   focusMessageId,
   onFocusMessageHandled,
   onSelectTopic,
+  onOpenWork,
 }: ChatPaneProps) {
   const [titleDraft, setTitleDraft] = useState(topic.title);
   const [editingTitle, setEditingTitle] = useState(false);
@@ -1003,9 +1006,38 @@ export function ChatPane({
             }
 
             if (m.senderType === "system") {
+              const wr = m.workRef;
+              const publisherName =
+                (m.agentId ? agentMap.get(m.agentId)?.displayName : undefined) ||
+                m.senderName ||
+                "";
               return (
-                <div className="msg-block" key={m.id}>
+                <div
+                  className={`msg-block${highlightedMsgId === m.id ? " is-jump-highlight" : ""}`}
+                  id={`msg-${m.id}`}
+                  key={m.id}
+                >
                   {m.content && <div className="msg-system">{m.content}</div>}
+                  {wr && (
+                    <button
+                      type="button"
+                      className="msg-work-card"
+                      onClick={() => onOpenWork?.(wr.workId, wr.version)}
+                      title={`打开作品「${wr.title}」`}
+                    >
+                      <span className={`work-kind-badge work-kind-${wr.kind}`}>
+                        {WORK_KIND_LABELS[wr.kind] ?? wr.kind}
+                      </span>
+                      <span className="msg-work-card-main">
+                        <span className="msg-work-card-title">{wr.title}</span>
+                        <span className="msg-work-card-sub">
+                          {publisherName ? `${publisherName} 发布` : "已发布作品"}
+                          {wr.note ? ` · ${wr.note}` : ` · ${wr.fileName}`}
+                        </span>
+                      </span>
+                      <span className="work-ver-pill">v{wr.version}</span>
+                    </button>
+                  )}
                   {m.decision && (
                     <div
                       className={`decision-box${m.decision.resolved ? " is-done" : ""}`}

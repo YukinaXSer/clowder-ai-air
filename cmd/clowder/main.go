@@ -59,6 +59,8 @@ func main() {
 		err = runSessionCLI(os.Args[2:], defaultDB, os.Stdout)
 	case "peer":
 		err = runPeerCLI(os.Args[2:], defaultDB, os.Stdin, os.Stdout)
+	case "work":
+		err = runWorkCLI(os.Args[2:], defaultDB, os.Stdout)
 	case "ping":
 		err = runPingCLI(os.Args[2:])
 	default:
@@ -89,7 +91,7 @@ func printMainHelp(out io.Writer) {
   clowder version                                           查看当前版本
 
 内部/协作子命令:
-  clowder db / session / peer / ping
+  clowder db / session / peer / work / ping
 `, formatVersionString())
 }
 

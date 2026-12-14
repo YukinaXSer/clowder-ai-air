@@ -1,4 +1,4 @@
-import { Archive, Pin, Plus, Search, Settings, X } from "lucide-react";
+import { Archive, Layers, Pin, Plus, Search, Settings, X } from "lucide-react";
 import { useMemo, useState } from "react";
 import { STATUS_META, type Topic } from "../lib/api";
 
@@ -6,7 +6,10 @@ interface SidebarProps {
   topics: Topic[];
   activeTopicId: string | null;
   newTopicActive?: boolean;
+  worksActive?: boolean;
+  worksCount?: number;
   onSelectTopic: (id: string) => void;
+  onOpenWorks: () => void;
   onNewTopic: () => void;
   onTogglePin: (t: Topic) => void;
   onArchiveTopic: (t: Topic) => void;
@@ -24,7 +27,10 @@ export function Sidebar({
   topics,
   activeTopicId,
   newTopicActive = false,
+  worksActive = false,
+  worksCount = 0,
   onSelectTopic,
+  onOpenWorks,
   onNewTopic,
   onTogglePin,
   onArchiveTopic,
@@ -113,6 +119,19 @@ export function Sidebar({
         </button>
       </div>
 
+      <div className="sb-nav">
+        <button
+          type="button"
+          className={`sb-nav-item${worksActive ? " is-selected" : ""}`}
+          onClick={onOpenWorks}
+          title="全局作品库"
+        >
+          <Layers size={15} strokeWidth={1.8} />
+          <span>作品</span>
+          {worksCount > 0 && <span className="sb-nav-count">{worksCount}</span>}
+        </button>
+      </div>
+
       <div className="topic-list">
         {!hasResults && (
           <div className="sb-empty">
@@ -131,7 +150,7 @@ export function Sidebar({
               return (
                 <div
                   key={t.id}
-                  className={`topic-row${!newTopicActive && t.id === activeTopicId ? " is-selected" : ""}`}
+                  className={`topic-row${!newTopicActive && !worksActive && t.id === activeTopicId ? " is-selected" : ""}`}
                   onClick={() => onSelectTopic(t.id)}
                 >
                   <div className="topic-row-top">
@@ -178,7 +197,7 @@ export function Sidebar({
             {otherList.map((t) => {
               const st = STATUS_META[t.status] ?? STATUS_META.idle;
               const tag = projectTag(t);
-              const isSelected = !newTopicActive && t.id === activeTopicId;
+              const isSelected = !newTopicActive && !worksActive && t.id === activeTopicId;
               const unread = !isSelected && (t.unreadCount ?? 0) > 0;
               const dotColor =
                 t.status === "working"

@@ -122,6 +122,64 @@ type DecisionCard struct {
 	ResumeAgentID string    `json:"resumeAgentId,omitempty"`
 }
 
+// WorkKind categorizes published deliverable works in the global library.
+type WorkKind string
+
+const (
+	WorkKindHTML  WorkKind = "html"
+	WorkKindImage WorkKind = "image"
+	WorkKindDoc   WorkKind = "doc"
+	WorkKindMedia WorkKind = "media"
+)
+
+// WorkCardRef is a compact work publication pointer embedded on a topic message.
+type WorkCardRef struct {
+	WorkID   string   `json:"workId"`
+	Slug     string   `json:"slug"`
+	Title    string   `json:"title"`
+	Kind     WorkKind `json:"kind"`
+	Version  int      `json:"version"`
+	FileName string   `json:"fileName"`
+	Note     string   `json:"note,omitempty"`
+}
+
+// WorkVersion represents an immutable snapshot version of a published work.
+type WorkVersion struct {
+	ID             string    `json:"id"`
+	WorkID         string    `json:"workId"`
+	Version        int       `json:"version"`
+	FileName       string    `json:"fileName"`
+	MimeType       string    `json:"mimeType"`
+	SizeBytes      int64     `json:"sizeBytes"`
+	Note           string    `json:"note,omitempty"`
+	Excerpt        string    `json:"excerpt,omitempty"`
+	SourcePath     string    `json:"sourcePath,omitempty"`
+	StorageRelPath string    `json:"-"`
+	MessageID      string    `json:"messageId,omitempty"`
+	AgentID        string    `json:"agentId,omitempty"`
+	AgentName      string    `json:"agentName,omitempty"`
+	RawURL         string    `json:"rawUrl,omitempty"`
+	CreatedAt      time.Time `json:"createdAt"`
+}
+
+// Work represents an explicitly published deliverable in the global works library.
+type Work struct {
+	ID            string        `json:"id"`
+	Slug          string        `json:"slug"`
+	Title         string        `json:"title"`
+	Kind          WorkKind      `json:"kind"`
+	TopicID       string        `json:"topicId,omitempty"`
+	TopicTitle    string        `json:"topicTitle,omitempty"`
+	ProjectName   string        `json:"projectName,omitempty"`
+	AgentID       string        `json:"agentId,omitempty"`
+	AgentName     string        `json:"agentName,omitempty"`
+	LatestVersion int           `json:"latestVersion"`
+	Latest        *WorkVersion  `json:"latest,omitempty"`
+	Versions      []WorkVersion `json:"versions,omitempty"`
+	CreatedAt     time.Time     `json:"createdAt"`
+	UpdatedAt     time.Time     `json:"updatedAt"`
+}
+
 // Attachment represents a file or image attached to a message.
 type Attachment struct {
 	ID       string `json:"id"`
@@ -153,6 +211,7 @@ type Message struct {
 	ToolEvents       []ToolEvent    `json:"toolEvents,omitempty"`
 	Action           *ActionIntent  `json:"action,omitempty"`
 	Decision         *DecisionCard  `json:"decision,omitempty"`
+	WorkRef          *WorkCardRef   `json:"workRef,omitempty"`
 	RoutingNote      string         `json:"routingNote,omitempty"`
 	PingReason       string         `json:"pingReason,omitempty"`
 	Status           MessageStatus  `json:"status"`

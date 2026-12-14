@@ -6,6 +6,7 @@ import { ScenePanel } from "./components/ScenePanel";
 import { SearchModal } from "./components/SearchModal";
 import { SettingsModal, type ThemePref } from "./components/SettingsModal";
 import { Sidebar } from "./components/Sidebar";
+import { WorksLibrary } from "./components/WorksLibrary";
 import {
   api,
   subscribeGlobalEvents,
@@ -15,6 +16,8 @@ import {
   type Project,
   type Topic,
   type TreeListing,
+  type Work,
+  type WorkVersion,
 } from "./lib/api";
 
 const DRAFTS_STORAGE_KEY = "clowder-drafts-v1";
@@ -91,6 +94,10 @@ export function App() {
   const [agents, setAgents] = useState<Agent[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [topics, setTopics] = useState<Topic[]>([]);
+  const [works, setWorks] = useState<Work[]>([]);
+  const [worksOpen, setWorksOpen] = useState(false);
+  const [activeWorkId, setActiveWorkId] = useState<string | null>(null);
+  const [activeWorkVersion, setActiveWorkVersion] = useState<number | null>(null);
   const [externalTopic, setExternalTopic] = useState<Topic | null>(null);
   const [activeTopicId, setActiveTopicId] = useState<string | null>(null);
   const [creatingNewTopic, setCreatingNewTopic] = useState(false);
@@ -185,6 +192,23 @@ export function App() {
     setProjects(await api.listProjects());
   }, []);
 
+  const refreshWorks = useCallback(async () => {
+    const res = await api.listWorks();
+    setWorks(res.works ?? []);
+  }, []);
+
+  const upsertWork = useCallback((w: Work) => {
+    setWorks((prev) => {
+      const rest = prev.filter((item) => item.id !== w.id);
+      return [w, ...rest];
+    });
+  }, []);
+
+  const removeWork = useCallback((workId: string) => {
+    setWorks((prev) => prev.filter((item) => item.id !== workId));
+    setActiveWorkId((curr) => (curr === workId ? null : curr));
+  }, []);
+
   const refreshTopics = useCallback(async () => {
     const list = await api.listTopics();
     setTopics(list);
@@ -196,10 +220,40 @@ export function App() {
   }, []);
 
   const openTopicById = useCallback((id: string) => {
+    setWorksOpen(false);
     setCreatingNewTopic(false);
     setRefPickerOpen(false);
     setActiveTopicId(id);
   }, []);
+
+  const openWorkView = useCallback((workId?: string | null, version?: number | null) => {
+    setCreatingNewTopic(false);
+    setRefPickerOpen(false);
+    setWorksOpen(true);
+    setActiveWorkId(workId ?? null);
+    setActiveWorkVersion(version ?? null);
+  }, []);
+
+  const handleQuoteWork = useCallback(
+    (w: Work, ver: WorkVersion) => {
+      const refText = `关于作品「${w.title}」（slug: \`${w.slug}\`, v${ver.version}）：`;
+      if (w.topicId) {
+        updateDraftForKey(w.topicId, (prev) => ({
+          ...prev,
+          text: prev.text ? `${prev.text}\n${refText}` : refText,
+        }));
+        openTopicById(w.topicId);
+      } else {
+        updateDraftForKey(NEW_TOPIC_DRAFT_KEY, (prev) => ({
+          ...prev,
+          text: prev.text ? `${prev.text}\n${refText}` : refText,
+        }));
+        setWorksOpen(false);
+        setCreatingNewTopic(true);
+      }
+    },
+    [openTopicById, updateDraftForKey],
+  );
 
   const showArchiveToast = useCallback((topicId: string, title: string) => {
     if (archiveToastTimerRef.current !== null) {
@@ -230,12 +284,16 @@ export function App() {
     void refreshAgents();
     void refreshProjects();
     void refreshTopics();
-  }, [refreshAgents, refreshProjects, refreshTopics]);
+    void refreshWorks();
+  }, [refreshAgents, refreshProjects, refreshTopics, refreshWorks]);
 
   // Keep sidebar status & unread counts fresh across all background topics.
   useEffect(() => {
     return subscribeGlobalEvents({
-      onReconnect: () => void refreshTopics(),
+      onReconnect: () => {
+        void refreshTopics();
+        void refreshWorks();
+      },
       onTopicUpdated: (updated) => {
         if (updated.archived) {
           setTopics((prev) => prev.filter((t) => t.id !== updated.id));
@@ -257,8 +315,17 @@ export function App() {
         });
         setExternalTopic((prev) => (prev?.id === topicId ? null : prev));
       },
+      onWorkPublished: (work) => {
+        upsertWork(work);
+      },
+      onWorkUpdated: (work) => {
+        upsertWork(work);
+      },
+      onWorkDeleted: ({ id }) => {
+        removeWork(id);
+      },
     });
-  }, [refreshTopics]);
+  }, [refreshTopics, refreshWorks, upsertWork, removeWork]);
 
   // Load topic metadata directly when viewing an archived topic (not in active sidebar list).
   useEffect(() => {
@@ -419,7 +486,11 @@ export function App() {
   const activeTopic =
     topics.find((t) => t.id === activeTopicId) ??
     (externalTopic?.id === activeTopicId ? externalTopic : null);
-  const showDraftCanvas = creatingNewTopic || !activeTopic;
+  const showDraftCanvas = !worksOpen && (creatingNewTopic || !activeTopic);
+  const activeTopicWorks = useMemo(
+    () => (activeTopic ? works.filter((w) => w.topicId === activeTopic.id) : []),
+    [works, activeTopic],
+  );
 
   const updateKnownTopic = useCallback((updated: Topic) => {
     if (updated.archived) {
@@ -515,8 +586,12 @@ export function App() {
         topics={topics}
         activeTopicId={activeTopicId}
         newTopicActive={showDraftCanvas}
+        worksActive={worksOpen}
+        worksCount={works.length}
         onSelectTopic={openTopicById}
+        onOpenWorks={() => openWorkView(null, null)}
         onNewTopic={() => {
+          setWorksOpen(false);
           setCreatingNewTopic(true);
           setRefPickerOpen(false);
         }}
@@ -535,7 +610,25 @@ export function App() {
       />
 
       <main className="main-island">
-        {!showDraftCanvas && activeTopic ? (
+        {worksOpen ? (
+          <WorksLibrary
+            works={works}
+            agents={agents}
+            activeWorkId={activeWorkId}
+            activeWorkVersion={activeWorkVersion}
+            onSelectWork={(workId, version) => {
+              setActiveWorkId(workId);
+              setActiveWorkVersion(version ?? null);
+            }}
+            onJumpToTopic={(topicId, msgId) => {
+              openTopicById(topicId);
+              if (msgId) setFocusMessageId(msgId);
+            }}
+            onQuoteWork={handleQuoteWork}
+            onWorkUpdated={upsertWork}
+            onWorkDeleted={removeWork}
+          />
+        ) : !showDraftCanvas && activeTopic ? (
           <>
             <ChatPane
               topic={activeTopic}
@@ -586,12 +679,14 @@ export function App() {
               focusMessageId={focusMessageId}
               onFocusMessageHandled={() => setFocusMessageId(null)}
               onSelectTopic={openTopicById}
+              onOpenWork={(workId, version) => openWorkView(workId, version)}
             />
 
             {sceneOpen && (
               <ScenePanel
                 topic={activeTopic}
                 projects={projects}
+                topicWorks={activeTopicWorks}
                 watchClientId={watchClientId}
                 fsReconnectTick={fsReconnectTick}
                 subscribeFSTree={subscribeFSTree}
@@ -611,6 +706,7 @@ export function App() {
                     text: `${prev.text}${prev.text && !prev.text.endsWith(" ") && !prev.text.endsWith("\n") ? " " : ""}${refText} `,
                   }))
                 }
+                onOpenWork={(workId, version) => openWorkView(workId, version)}
               />
             )}
           </>

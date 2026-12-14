@@ -1,0 +1,502 @@
+import {
+  ChevronLeft,
+  Code2,
+  Download,
+  ExternalLink,
+  Eye,
+  FileText,
+  Film,
+  MessageSquareQuote,
+  Music,
+  Trash2,
+} from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import {
+  api,
+  workVersionRawUrl,
+  type Agent,
+  type Work,
+  type WorkKind,
+  type WorkVersion,
+} from "../lib/api";
+import { AgentAvatar } from "./AgentAvatar";
+import { MarkdownContent } from "./markdown/MarkdownContent";
+
+export const WORK_KIND_LABELS: Record<WorkKind, string> = {
+  html: "交互页",
+  image: "图片",
+  doc: "文档",
+  media: "音视频",
+};
+
+export function formatWorkSize(bytes: number): string {
+  if (!bytes || bytes <= 0) return "0 B";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export function formatRelativeWorkTime(iso: string): string {
+  if (!iso) return "";
+  const t = new Date(iso).getTime();
+  if (Number.isNaN(t)) return "";
+  const diffSec = Math.max(0, Math.floor((Date.now() - t) / 1000));
+  if (diffSec < 60) return "刚刚";
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} 小时前`;
+  const days = Math.floor(diffSec / 86400);
+  if (days < 7) return `${days} 天前`;
+  const d = new Date(t);
+  return `${d.getMonth() + 1}/${d.getDate()}`;
+}
+
+function isMarkdownVersion(v: WorkVersion): boolean {
+  const lower = v.fileName.toLowerCase();
+  return (
+    lower.endsWith(".md") ||
+    lower.endsWith(".markdown") ||
+    v.mimeType.toLowerCase().includes("markdown")
+  );
+}
+
+function isPDFVersion(v: WorkVersion): boolean {
+  return (
+    v.fileName.toLowerCase().endsWith(".pdf") ||
+    v.mimeType.toLowerCase().includes("application/pdf")
+  );
+}
+
+interface WorkPreviewSurfaceProps {
+  workId: string;
+  initialVersion?: number | null;
+  agents: Agent[];
+  onBack: () => void;
+  onJumpToTopic: (topicId: string, messageId?: string) => void;
+  onQuoteWork: (work: Work, version: WorkVersion) => void;
+  onWorkUpdated: (work: Work) => void;
+  onWorkDeleted: (workId: string) => void;
+}
+
+export function WorkPreviewSurface({
+  workId,
+  initialVersion,
+  agents,
+  onBack,
+  onJumpToTopic,
+  onQuoteWork,
+  onWorkUpdated,
+  onWorkDeleted,
+}: WorkPreviewSurfaceProps) {
+  const [work, setWork] = useState<Work | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [selectedVersion, setSelectedVersion] = useState<number | null>(initialVersion ?? null);
+  const [titleDraft, setTitleDraft] = useState("");
+  const [htmlMode, setHtmlMode] = useState<"preview" | "source">("preview");
+  const [textContent, setTextContent] = useState<string | null>(null);
+  const [textLoading, setTextLoading] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+
+  const agentMap = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+    setConfirmDelete(false);
+    setHtmlMode("preview");
+    void api
+      .getWork(workId)
+      .then((res) => {
+        if (cancelled) return;
+        setWork(res);
+        setTitleDraft(res.title);
+        if (
+          initialVersion &&
+          res.versions?.some((v) => v.version === initialVersion)
+        ) {
+          setSelectedVersion(initialVersion);
+        } else {
+          setSelectedVersion(res.latestVersion);
+        }
+      })
+      .catch((e) => {
+        if (!cancelled) setError(e instanceof Error ? e.message : String(e));
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [workId, initialVersion]);
+
+  const versions = work?.versions ?? (work?.latest ? [work.latest] : []);
+  const activeVer: WorkVersion | null = useMemo(() => {
+    if (!versions.length) return null;
+    if (selectedVersion != null) {
+      const hit = versions.find((v) => v.version === selectedVersion);
+      if (hit) return hit;
+    }
+    return versions[0];
+  }, [versions, selectedVersion]);
+
+  const needsTextFetch = Boolean(
+    work &&
+      activeVer &&
+      ((work.kind === "doc" && !isPDFVersion(activeVer)) ||
+        (work.kind === "html" && htmlMode === "source")),
+  );
+
+  useEffect(() => {
+    if (!work || !activeVer || !needsTextFetch) {
+      setTextContent(null);
+      return;
+    }
+    let cancelled = false;
+    setTextLoading(true);
+    const url = workVersionRawUrl(work.id, activeVer.version);
+    void fetch(url)
+      .then(async (res) => {
+        if (!res.ok) throw new Error(`加载失败 (${res.status})`);
+        return res.text();
+      })
+      .then((txt) => {
+        if (!cancelled) setTextContent(txt);
+      })
+      .catch((e) => {
+        if (!cancelled) setTextContent(`加载内容失败：${e instanceof Error ? e.message : String(e)}`);
+      })
+      .finally(() => {
+        if (!cancelled) setTextLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [work, activeVer, needsTextFetch]);
+
+  const commitTitle = async () => {
+    if (!work) return;
+    const next = titleDraft.trim();
+    if (!next || next === work.title) {
+      setTitleDraft(work.title);
+      return;
+    }
+    try {
+      const updated = await api.updateWorkTitle(work.id, next);
+      setWork(updated);
+      setTitleDraft(updated.title);
+      onWorkUpdated(updated);
+    } catch {
+      setTitleDraft(work.title);
+    }
+  };
+
+  const handleDelete = async () => {
+    if (!work) return;
+    if (!confirmDelete) {
+      setConfirmDelete(true);
+      return;
+    }
+    try {
+      await api.deleteWork(work.id);
+      onWorkDeleted(work.id);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  if (loading) {
+    return (
+      <section className="work-detail">
+        <header className="work-detail-head">
+          <div className="work-crumb">
+            <button type="button" className="work-crumb-back" onClick={onBack}>
+              <ChevronLeft size={15} />
+              <span>作品</span>
+            </button>
+          </div>
+        </header>
+        <div className="works-empty">
+          <p>正在加载作品…</p>
+        </div>
+      </section>
+    );
+  }
+
+  if (error || !work || !activeVer) {
+    return (
+      <section className="work-detail">
+        <header className="work-detail-head">
+          <div className="work-crumb">
+            <button type="button" className="work-crumb-back" onClick={onBack}>
+              <ChevronLeft size={15} />
+              <span>作品</span>
+            </button>
+          </div>
+        </header>
+        <div className="works-empty">
+          <h3>无法打开作品</h3>
+          <p>{error || "作品不存在或已被删除"}</p>
+        </div>
+      </section>
+    );
+  }
+
+  const rawUrl = workVersionRawUrl(work.id, activeVer.version);
+  const downloadUrl = workVersionRawUrl(work.id, activeVer.version, true);
+  const authorAgent = activeVer.agentId
+    ? agentMap.get(activeVer.agentId)
+    : work.agentId
+      ? agentMap.get(work.agentId)
+      : undefined;
+  const authorName =
+    authorAgent?.displayName || activeVer.agentName || work.agentName || "成员";
+  const isVideo = activeVer.mimeType.startsWith("video/");
+
+  return (
+    <section className="work-detail">
+      <header className="work-detail-head">
+        <div className="work-crumb">
+          <button type="button" className="work-crumb-back" onClick={onBack}>
+            <ChevronLeft size={15} />
+            <span>作品</span>
+          </button>
+          <span className="work-crumb-sep">/</span>
+          <span className={`work-kind-badge work-kind-${work.kind}`}>
+            {WORK_KIND_LABELS[work.kind] ?? work.kind}
+          </span>
+          <input
+            className="work-title-input"
+            value={titleDraft}
+            onChange={(e) => setTitleDraft(e.target.value)}
+            onBlur={() => void commitTitle()}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                (e.target as HTMLInputElement).blur();
+              } else if (e.key === "Escape") {
+                setTitleDraft(work.title);
+                (e.target as HTMLInputElement).blur();
+              }
+            }}
+            aria-label="作品标题"
+            title="点击重命名作品"
+          />
+        </div>
+
+        <div className="work-detail-actions">
+          {versions.length > 1 ? (
+            <div className="works-seg" role="tablist" aria-label="切换版本">
+              {versions.map((v) => (
+                <button
+                  key={v.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={v.version === activeVer.version}
+                  className={v.version === activeVer.version ? "is-active" : ""}
+                  onClick={() => setSelectedVersion(v.version)}
+                  title={v.note ? `v${v.version} · ${v.note}` : `版本 v${v.version}`}
+                >
+                  v{v.version}
+                </button>
+              ))}
+            </div>
+          ) : (
+            <span className="work-ver-pill">v{activeVer.version}</span>
+          )}
+
+          {work.kind === "html" && (
+            <div className="works-seg" role="tablist" aria-label="视图模式">
+              <button
+                type="button"
+                className={htmlMode === "preview" ? "is-active" : ""}
+                onClick={() => setHtmlMode("preview")}
+                title="交互预览"
+              >
+                <Eye size={13} />
+                <span>预览</span>
+              </button>
+              <button
+                type="button"
+                className={htmlMode === "source" ? "is-active" : ""}
+                onClick={() => setHtmlMode("source")}
+                title="查看源码"
+              >
+                <Code2 size={13} />
+                <span>源码</span>
+              </button>
+            </div>
+          )}
+
+          {work.topicId && (
+            <button
+              type="button"
+              className="work-act-btn"
+              onClick={() => onJumpToTopic(work.topicId!, activeVer.messageId || undefined)}
+              title="跳回生成该作品的原话题"
+            >
+              <ExternalLink size={13} />
+              <span>回原话题</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            className="work-act-btn is-primary"
+            onClick={() => onQuoteWork(work, activeVer)}
+            title="带着这份作品回到聊天继续讨论或迭代"
+          >
+            <MessageSquareQuote size={13} />
+            <span>引用续聊</span>
+          </button>
+
+          <a
+            href={downloadUrl}
+            download={activeVer.fileName}
+            className="icon-btn"
+            title={`下载 ${activeVer.fileName}`}
+            aria-label="下载作品"
+          >
+            <Download size={14} />
+          </a>
+
+          <button
+            type="button"
+            className={`work-act-btn is-danger`}
+            onClick={() => void handleDelete()}
+            onBlur={() => setConfirmDelete(false)}
+            title="删除作品及全部历史版本"
+          >
+            <Trash2 size={13} />
+            {confirmDelete && <span>确认删除</span>}
+          </button>
+        </div>
+      </header>
+
+      <div className="work-meta-strip">
+        <div className="work-meta-left">
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+            <AgentAvatar agent={authorAgent} size={18} />
+            <span>{authorName}</span>
+          </span>
+          {work.projectName && (
+            <>
+              <span style={{ color: "var(--ink-3)" }}>·</span>
+              <span className="work-meta-mono">{work.projectName}</span>
+            </>
+          )}
+          {work.topicTitle && (
+            <>
+              <span style={{ color: "var(--ink-3)" }}>·</span>
+              <span>来自「{work.topicTitle}」</span>
+            </>
+          )}
+          {activeVer.note && (
+            <>
+              <span style={{ color: "var(--ink-3)" }}>·</span>
+              <span className="work-meta-note">{activeVer.note}</span>
+            </>
+          )}
+        </div>
+        <div className="work-meta-left">
+          <span className="work-meta-mono" title="续版 slug">
+            {work.slug}
+          </span>
+          <span style={{ color: "var(--ink-3)" }}>·</span>
+          <span>{formatWorkSize(activeVer.sizeBytes)}</span>
+          <span style={{ color: "var(--ink-3)" }}>·</span>
+          <span>{formatRelativeWorkTime(activeVer.createdAt)}</span>
+        </div>
+      </div>
+
+      <div className="work-detail-stage">
+        {work.kind === "html" && htmlMode === "preview" && (
+          <iframe
+            key={`${work.id}-${activeVer.version}`}
+            src={rawUrl}
+            title={work.title}
+            className="work-detail-iframe"
+            sandbox="allow-scripts"
+          />
+        )}
+
+        {work.kind === "html" && htmlMode === "source" && (
+          <pre className="work-detail-code">
+            {textLoading ? "正在读取源码…" : textContent ?? ""}
+          </pre>
+        )}
+
+        {work.kind === "image" && (
+          <div className="work-detail-image-wrap">
+            <img src={rawUrl} alt={work.title} />
+          </div>
+        )}
+
+        {work.kind === "doc" && isPDFVersion(activeVer) && (
+          <iframe
+            key={`${work.id}-${activeVer.version}-pdf`}
+            src={rawUrl}
+            title={work.title}
+            className="work-detail-iframe"
+          />
+        )}
+
+        {work.kind === "doc" && !isPDFVersion(activeVer) && (
+          textLoading ? (
+            <div className="works-empty">
+              <p>正在读取文档内容…</p>
+            </div>
+          ) : isMarkdownVersion(activeVer) ? (
+            <div className="work-detail-doc">
+              <MarkdownContent
+                content={textContent ?? ""}
+                topicId={work.topicId || ""}
+                agents={agents}
+              />
+            </div>
+          ) : (
+            <pre className="work-detail-code">{textContent ?? ""}</pre>
+          )
+        )}
+
+        {work.kind === "media" && (
+          <div className="work-detail-media-wrap">
+            {isVideo ? (
+              <video key={rawUrl} src={rawUrl} controls preload="metadata" />
+            ) : (
+              <div className="work-detail-audio-card">
+                <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                  <Music size={18} style={{ color: "var(--blue)" }} />
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontWeight: 600, color: "var(--ink-strong)" }}>
+                      {work.title}
+                    </div>
+                    <div style={{ fontSize: 12, color: "var(--ink-3)" }}>
+                      {activeVer.fileName} · {formatWorkSize(activeVer.sizeBytes)}
+                    </div>
+                  </div>
+                </div>
+                <audio key={rawUrl} src={rawUrl} controls preload="metadata" />
+              </div>
+            )}
+          </div>
+        )}
+
+        {work.kind !== "html" &&
+          work.kind !== "image" &&
+          work.kind !== "doc" &&
+          work.kind !== "media" && (
+            <div className="works-empty">
+              <FileText size={24} />
+              <p>该文件类型暂不支持内嵌预览，请点击右上角下载查看。</p>
+            </div>
+          )}
+      </div>
+    </section>
+  );
+}
+
+export function WorkMediaIcon({ mimeType }: { mimeType?: string }) {
+  return mimeType?.startsWith("video/") ? <Film size={20} /> : <Music size={20} />;
+}

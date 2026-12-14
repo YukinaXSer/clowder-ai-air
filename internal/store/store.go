@@ -122,6 +122,7 @@ CREATE TABLE IF NOT EXISTS messages (
 	tool_events_json TEXT NOT NULL DEFAULT '[]',
 	action_json TEXT NOT NULL DEFAULT '',
 	decision_json TEXT NOT NULL DEFAULT '',
+	work_ref_json TEXT NOT NULL DEFAULT '',
 	routing_note TEXT NOT NULL DEFAULT '',
 	ping_reason TEXT NOT NULL DEFAULT '',
 	status TEXT NOT NULL,
@@ -159,6 +160,45 @@ CREATE TABLE IF NOT EXISTS settings (
 	value TEXT NOT NULL,
 	updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS works (
+	id TEXT PRIMARY KEY,
+	slug TEXT NOT NULL,
+	title TEXT NOT NULL,
+	kind TEXT NOT NULL,
+	topic_id TEXT NOT NULL DEFAULT '',
+	topic_title TEXT NOT NULL DEFAULT '',
+	project_name TEXT NOT NULL DEFAULT '',
+	agent_id TEXT NOT NULL DEFAULT '',
+	agent_name TEXT NOT NULL DEFAULT '',
+	latest_version INTEGER NOT NULL DEFAULT 1,
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_works_slug ON works(slug);
+CREATE INDEX IF NOT EXISTS idx_works_topic_updated ON works(topic_id, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_works_updated ON works(updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS work_versions (
+	id TEXT PRIMARY KEY,
+	work_id TEXT NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+	version INTEGER NOT NULL,
+	file_name TEXT NOT NULL,
+	mime_type TEXT NOT NULL,
+	size_bytes INTEGER NOT NULL DEFAULT 0,
+	note TEXT NOT NULL DEFAULT '',
+	excerpt TEXT NOT NULL DEFAULT '',
+	source_path TEXT NOT NULL DEFAULT '',
+	storage_rel_path TEXT NOT NULL,
+	message_id TEXT NOT NULL DEFAULT '',
+	agent_id TEXT NOT NULL DEFAULT '',
+	agent_name TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL,
+	UNIQUE(work_id, version)
+);
+
+CREATE INDEX IF NOT EXISTS idx_work_versions_work_ver ON work_versions(work_id, version DESC);
 `
 	if _, err := s.db.ExecContext(ctx, schema); err != nil {
 		return fmt.Errorf("migrate schema: %w", err)
@@ -178,6 +218,7 @@ CREATE TABLE IF NOT EXISTS settings (
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE messages ADD COLUMN peer_direction TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE messages ADD COLUMN ping_reason TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE messages ADD COLUMN attachments_json TEXT NOT NULL DEFAULT '[]'`)
+	_, _ = s.db.ExecContext(ctx, `ALTER TABLE messages ADD COLUMN work_ref_json TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topic_projects ADD COLUMN position INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE agents DROP COLUMN restrictions_json`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE agents DROP COLUMN role`)
@@ -929,7 +970,7 @@ func (s *Store) CreateMessage(ctx context.Context, m Message) (Message, error) {
 	}
 	m.Seq = nextSeq
 
-	usageJSON, actionJSON, decisionJSON := "", "", ""
+	usageJSON, actionJSON, decisionJSON, workRefJSON := "", "", "", ""
 	if m.Usage != nil {
 		usageJSON = marshalJSON(m.Usage, "")
 	}
@@ -939,17 +980,20 @@ func (s *Store) CreateMessage(ctx context.Context, m Message) (Message, error) {
 	if m.Decision != nil {
 		decisionJSON = marshalJSON(m.Decision, "")
 	}
+	if m.WorkRef != nil {
+		workRefJSON = marshalJSON(m.WorkRef, "")
+	}
 
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO messages (
 			id, topic_id, seq, channel, sender_type, sender_name, agent_id, recipient_agent_id,
 			peer_topic_id, peer_topic_title, peer_direction, content, attachments_json, thinking,
-			tool_events_json, action_json, decision_json, routing_note, ping_reason, status,
+			tool_events_json, action_json, decision_json, work_ref_json, routing_note, ping_reason, status,
 			trigger_message_id, hop_depth, usage_json, error_text, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		m.ID, m.TopicID, m.Seq, string(m.Channel), string(m.SenderType), m.SenderName, m.AgentID, m.RecipientAgentID,
 		m.PeerTopicID, m.PeerTopicTitle, string(m.PeerDirection), m.Content, marshalJSON(m.Attachments, "[]"), m.Thinking,
-		marshalJSON(m.ToolEvents, "[]"), actionJSON, decisionJSON, m.RoutingNote, m.PingReason, string(m.Status),
+		marshalJSON(m.ToolEvents, "[]"), actionJSON, decisionJSON, workRefJSON, m.RoutingNote, m.PingReason, string(m.Status),
 		m.TriggerMessageID, m.HopDepth, usageJSON, m.ErrorText, now.Format(time.RFC3339Nano),
 	)
 	if err != nil {
@@ -970,7 +1014,7 @@ func (s *Store) GetMessage(ctx context.Context, id string) (Message, error) {
 	row := s.db.QueryRowContext(ctx, `
 		SELECT id, topic_id, seq, channel, sender_type, sender_name, agent_id, recipient_agent_id,
 		       peer_topic_id, peer_topic_title, peer_direction, content, attachments_json, thinking,
-		       tool_events_json, action_json, decision_json, routing_note, ping_reason, status,
+		       tool_events_json, action_json, decision_json, work_ref_json, routing_note, ping_reason, status,
 		       trigger_message_id, hop_depth, usage_json, error_text, created_at
 		FROM messages WHERE id = ?`, id)
 	m, err := scanMessage(row)
@@ -1082,7 +1126,7 @@ func (s *Store) ListMessages(ctx context.Context, topicID string, afterSeq int64
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, topic_id, seq, channel, sender_type, sender_name, agent_id, recipient_agent_id,
 		       peer_topic_id, peer_topic_title, peer_direction, content, attachments_json, thinking,
-		       tool_events_json, action_json, decision_json, routing_note, ping_reason, status,
+		       tool_events_json, action_json, decision_json, work_ref_json, routing_note, ping_reason, status,
 		       trigger_message_id, hop_depth, usage_json, error_text, created_at
 		FROM messages
 		WHERE topic_id = ? AND seq > ?
@@ -1111,7 +1155,7 @@ func (s *Store) ListRecentMessages(ctx context.Context, topicID string, limit in
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, topic_id, seq, channel, sender_type, sender_name, agent_id, recipient_agent_id,
 		       peer_topic_id, peer_topic_title, peer_direction, content, attachments_json, thinking,
-		       tool_events_json, action_json, decision_json, routing_note, ping_reason, status,
+		       tool_events_json, action_json, decision_json, work_ref_json, routing_note, ping_reason, status,
 		       trigger_message_id, hop_depth, usage_json, error_text, created_at
 		FROM messages
 		WHERE topic_id = ?
@@ -1144,7 +1188,7 @@ func (s *Store) LatestPublicMessagesByTopic(ctx context.Context) (map[string]Mes
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, topic_id, seq, channel, sender_type, sender_name, agent_id, recipient_agent_id,
 		       peer_topic_id, peer_topic_title, peer_direction, content, attachments_json, thinking,
-		       tool_events_json, action_json, decision_json, routing_note, ping_reason, status,
+		       tool_events_json, action_json, decision_json, work_ref_json, routing_note, ping_reason, status,
 		       trigger_message_id, hop_depth, usage_json, error_text, created_at
 		FROM (
 			SELECT *, ROW_NUMBER() OVER (PARTITION BY topic_id ORDER BY seq DESC) AS rn
@@ -1433,11 +1477,11 @@ func scanTopic(r scanner) (Topic, error) {
 
 func scanMessage(r scanner) (Message, error) {
 	var m Message
-	var channelRaw, peerDirRaw, senderRaw, statusRaw, attachmentsRaw, toolsRaw, actionRaw, decisionRaw, usageRaw, createdRaw string
+	var channelRaw, peerDirRaw, senderRaw, statusRaw, attachmentsRaw, toolsRaw, actionRaw, decisionRaw, workRefRaw, usageRaw, createdRaw string
 	err := r.Scan(
 		&m.ID, &m.TopicID, &m.Seq, &channelRaw, &senderRaw, &m.SenderName, &m.AgentID, &m.RecipientAgentID,
 		&m.PeerTopicID, &m.PeerTopicTitle, &peerDirRaw, &m.Content, &attachmentsRaw, &m.Thinking,
-		&toolsRaw, &actionRaw, &decisionRaw, &m.RoutingNote, &m.PingReason, &statusRaw,
+		&toolsRaw, &actionRaw, &decisionRaw, &workRefRaw, &m.RoutingNote, &m.PingReason, &statusRaw,
 		&m.TriggerMessageID, &m.HopDepth, &usageRaw, &m.ErrorText, &createdRaw,
 	)
 	if err != nil {
@@ -1465,6 +1509,11 @@ func scanMessage(r scanner) (Message, error) {
 		var dec DecisionCard
 		unmarshalJSON(decisionRaw, &dec)
 		m.Decision = &dec
+	}
+	if workRefRaw != "" {
+		var wr WorkCardRef
+		unmarshalJSON(workRefRaw, &wr)
+		m.WorkRef = &wr
 	}
 	if usageRaw != "" {
 		var u Usage

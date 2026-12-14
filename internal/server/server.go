@@ -130,6 +130,14 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("DELETE /api/v1/attachments/{attId}", s.handleDeleteAttachment)
 	s.mux.HandleFunc("GET /api/v1/topics/{id}/attachments/{attId}", s.handleGetTopicAttachment)
 
+	// Works (global versioned deliverable library)
+	s.mux.HandleFunc("GET /api/v1/works", s.handleListWorks)
+	s.mux.HandleFunc("POST /api/v1/works", s.handlePublishWork)
+	s.mux.HandleFunc("GET /api/v1/works/{id}", s.handleGetWork)
+	s.mux.HandleFunc("PATCH /api/v1/works/{id}", s.handleUpdateWork)
+	s.mux.HandleFunc("DELETE /api/v1/works/{id}", s.handleDeleteWork)
+	s.mux.HandleFunc("GET /api/v1/works/{id}/versions/{ver}/raw", s.handleGetWorkVersionRaw)
+
 	// Decision API Settings
 	s.mux.HandleFunc("GET /api/v1/settings/decision", s.handleGetDecisionConfig)
 	s.mux.HandleFunc("PUT /api/v1/settings/decision", s.handleSaveDecisionConfig)
