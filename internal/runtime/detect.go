@@ -37,7 +37,7 @@ var knownHarnesses = []DetectedHarness{
 		ID:     "devin",
 		Label:  "Devin",
 		Binary: "devin",
-		Models: []string{"devin-default"},
+		Models: []string{"adaptive", "swe-2.1", "swe-2"},
 	},
 	{
 		ID:     "antigravity",

@@ -165,3 +165,42 @@ func TestBuildClaudeArgsWithAdditionalDirs(t *testing.T) {
 		t.Fatalf("expected two --add-dir flags, got %v (full args: %v)", addDirs, args)
 	}
 }
+
+func TestBuildDevinArgs(t *testing.T) {
+	// Default: uses dangerous permission mode (no --sandbox required) and skips workspace trust prompts.
+	args := buildDevinArgs(RunRequest{}, "/tmp/prompt.txt")
+	want := []string{
+		"--print",
+		"--permission-mode", "dangerous",
+		"--respect-workspace-trust", "false",
+		"--prompt-file", "/tmp/prompt.txt",
+	}
+	if len(args) != len(want) {
+		t.Fatalf("unexpected default args: got %v, want %v", args, want)
+	}
+	for i := range want {
+		if args[i] != want[i] {
+			t.Fatalf("arg[%d] = %q, want %q (full: %v)", i, args[i], want[i], args)
+		}
+	}
+
+	// Legacy placeholder "devin-default" must not be forwarded as --model.
+	legacyArgs := buildDevinArgs(RunRequest{Model: "devin-default"}, "/tmp/prompt.txt")
+	for _, a := range legacyArgs {
+		if a == "--model" || a == "devin-default" {
+			t.Fatalf("expected legacy devin-default model to be omitted, got %v", legacyArgs)
+		}
+	}
+
+	// Real model and session resume flags are forwarded.
+	fullArgs := buildDevinArgs(RunRequest{Model: "swe-2.1", SessionID: "sess-42"}, "/tmp/prompt.txt")
+	wantFull := append(append([]string{}, want...), "--model", "swe-2.1", "--resume", "sess-42")
+	if len(fullArgs) != len(wantFull) {
+		t.Fatalf("unexpected full args: got %v, want %v", fullArgs, wantFull)
+	}
+	for i := range wantFull {
+		if fullArgs[i] != wantFull[i] {
+			t.Fatalf("full arg[%d] = %q, want %q (full: %v)", i, fullArgs[i], wantFull[i], fullArgs)
+		}
+	}
+}

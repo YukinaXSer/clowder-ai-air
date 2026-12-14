@@ -25,7 +25,7 @@ export const HARNESS_LIST: HarnessInfo[] = [
     id: "devin",
     label: "Devin",
     color: "#21C19A",
-    models: ["devin-default"],
+    models: ["adaptive", "swe-2.1", "swe-2"],
   },
   {
     id: "antigravity",

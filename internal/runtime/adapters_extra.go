@@ -39,9 +39,25 @@ func (r *AntigravityRunner) Run(ctx context.Context, req RunRequest) (RunHandle,
 	return runStreamingCLI(ctx, bin, args, req.Cwd, env, fullPrompt, nil, parseJSONOrPlainLine)
 }
 
-// DevinRunner invokes the Devin CLI (`devin --print --permission-mode autonomous --prompt-file <tmp>`).
+// DevinRunner invokes the Devin CLI (`devin --print --permission-mode dangerous --respect-workspace-trust false --prompt-file <tmp>`).
 type DevinRunner struct {
 	Binary string // defaults to "devin"
+}
+
+func buildDevinArgs(req RunRequest, promptFile string) []string {
+	args := []string{
+		"--print",
+		"--permission-mode", "dangerous",
+		"--respect-workspace-trust", "false",
+		"--prompt-file", promptFile,
+	}
+	if model := strings.TrimSpace(req.Model); model != "" && model != "devin-default" {
+		args = append(args, "--model", model)
+	}
+	if req.SessionID != "" {
+		args = append(args, "--resume", req.SessionID)
+	}
+	return args
 }
 
 func (r *DevinRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) {
@@ -67,17 +83,7 @@ func (r *DevinRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error
 	_ = tmp.Close()
 	cleanup := func() { _ = os.Remove(tmp.Name()) }
 
-	args := []string{
-		"--print",
-		"--permission-mode", "autonomous",
-		"--prompt-file", tmp.Name(),
-	}
-	if req.Model != "" {
-		args = append(args, "--model", req.Model)
-	}
-	if req.SessionID != "" {
-		args = append(args, "--resume", req.SessionID)
-	}
+	args := buildDevinArgs(req, tmp.Name())
 
 	env := sanitizeEnv(req.Cwd, nil, req.Env)
 	return runStreamingCLI(ctx, bin, args, req.Cwd, env, "", cleanup, parsePlainTextLine)
