@@ -44,8 +44,8 @@
    - 外部 HTTP 入口严格收口在 `POST /api/v1/ingest/{sourceId}`（反代暴露时只转发此路径），每个收件口独立签发 Bearer Token（仅存 SHA-256 哈希，支持轮换/启停）并可选 HMAC-SHA256 验签；本机脚本/cron 通过 `clowder emit`（走直连 loopback 的 `/api/v1/local/events`）免建收件口零配置投递；
    - 通过 `topics.external_key`（按 `sourceId:` 命名空间隔离）自动复用或新建对应话题；通过 `event_receipts` 原子占坑实现幂等去重与每小时唤醒上限降级（超额转为仅留痕不丢事件）；
    - 支持 `wake`（唤醒成员，复用 Layer 1/Steer/Layer 2）、`record`（仅留痕亮未读）与 `notify`（0 token 直接置顶进「待我回复」）三种投递模式；外部事件落库为 `sender_type = 'event'` 且绝不推进人类已读水位，进入 Agent 提示词时统一包裹 `<external_event>` 注入防线。
-5. **全局统一保险丝**：
-   - 每次人类发言重置 **自动接力预算（默认 6 步）**，归零自动停下请人确认是否继续；
+5. **全局运行护栏**：
+   - 不对单轮自动接力设置硬步数上限，允许成员按显式协作动作或 Decision API 持续接力直至完成或人类手动干预；
    - 任意 Agent 进程崩溃或超时立刻释放槽位，话题标 `出错了` 冒泡进入「待我回复」；
    - 同 `(topic_id, agent_id)` 槽位串行排队，不同 Agent 并行执行。
 

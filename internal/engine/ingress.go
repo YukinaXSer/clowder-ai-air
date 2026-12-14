@@ -345,9 +345,8 @@ func (e *Engine) IngestEvent(ctx context.Context, in EventInput) (EventResult, e
 		}, nil
 	}
 
-	// Reset hop budget when the topic was idle so a fresh external event gets a clean turn budget.
-	if len(e.ActiveAgents(tp.ID)) == 0 && (tp.AutoHopsUsed > 0 || tp.DMCountUsed > 0) {
-		tp.AutoHopsUsed = 0
+	// Reset DM budget when the topic was idle so a fresh external event gets a clean turn budget.
+	if len(e.ActiveAgents(tp.ID)) == 0 && tp.DMCountUsed > 0 {
 		tp.DMCountUsed = 0
 		if updated, uErr := e.store.UpdateTopic(ctx, tp); uErr == nil {
 			tp = updated

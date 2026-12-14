@@ -141,7 +141,6 @@ type Topic struct {
 	Pinned            bool        `json:"pinned"`
 	Archived          bool        `json:"archived"`
 	ArchivedAt        *time.Time  `json:"archivedAt,omitempty"`
-	AutoHopsUsed      int         `json:"autoHopsUsed"`
 	DMCountUsed       int         `json:"dmCountUsed"`
 	CreatedAt         time.Time   `json:"createdAt"`
 	UpdatedAt         time.Time   `json:"updatedAt"`
@@ -340,7 +339,6 @@ type DecisionAPIConfig struct {
 	HasAPIKey           bool    `json:"hasApiKey"`
 	Model               string  `json:"model"`
 	ConfidenceThreshold float64 `json:"confidenceThreshold"`
-	MaxAutoHops         int     `json:"maxAutoHops"`
 	RouteAfterAgent     bool    `json:"routeAfterAgent"`
 	DefaultLeadAgentID  string  `json:"defaultLeadAgentId"`
 }

@@ -270,7 +270,6 @@ func TestLayer2DecisionAPIFailClosedAndWake(t *testing.T) {
 		Enabled:             true,
 		BaseURL:             "http://mock",
 		ConfidenceThreshold: 0.75,
-		MaxAutoHops:         6,
 	})
 	tp, _ := st.CreateTopic(ctx, store.Topic{Title: "样式调整"}, nil)
 
@@ -298,8 +297,18 @@ func TestLayer2DecisionAPIFailClosedAndWake(t *testing.T) {
 	}
 }
 
-func TestSixHopAutoFuse(t *testing.T) {
+func TestAutoHandoffNoSixHopLimit(t *testing.T) {
+	var turns int
+	var mu sync.Mutex
 	eng, st := setupTestEngine(t, func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
+		mu.Lock()
+		turns++
+		cur := turns
+		mu.Unlock()
+		if cur >= 8 {
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "已完成全部 8 轮接力"})
+			return
+		}
 		next := "codex"
 		if req.AgentID == "codex" {
 			next = "claude"
@@ -308,15 +317,22 @@ func TestSixHopAutoFuse(t *testing.T) {
 	}, nil)
 
 	ctx := context.Background()
-	_, _ = st.SaveDecisionConfig(ctx, store.DecisionAPIConfig{MaxAutoHops: 2})
-	tp, _ := st.CreateTopic(ctx, store.Topic{Title: "保险丝测试"}, nil)
+	tp, _ := st.CreateTopic(ctx, store.Topic{Title: "连续自动接力测试"}, nil)
 	_, _ = eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@claude 开始"})
 	eng.Wait()
 
 	msgs, _ := st.ListMessages(ctx, tp.ID, 0)
+	if turns != 8 {
+		t.Fatalf("expected 8 uninterrupted turns without 6-hop cap, got %d", turns)
+	}
+	for _, m := range msgs {
+		if m.Decision != nil {
+			t.Fatalf("did not expect hop-limit decision card, got %+v", m.Decision)
+		}
+	}
 	last := msgs[len(msgs)-1]
-	if last.Decision == nil || !strings.Contains(last.Decision.Question, "2 步") {
-		t.Fatalf("expected fuse decision card after 2 hops, got last msg: %+v", last)
+	if !strings.Contains(last.Content, "已完成全部 8 轮接力") {
+		t.Fatalf("expected final turn completion message, got %+v", last)
 	}
 }
 

@@ -106,7 +106,6 @@ func TestStoreTopicProjectsAndSettings(t *testing.T) {
 		APIKey:              "sk-secret",
 		Model:               "gpt-4o-mini",
 		ConfidenceThreshold: 0.8,
-		MaxAutoHops:         6,
 		RouteAfterAgent:     true,
 	})
 	if err != nil || !saved.Enabled || !saved.HasAPIKey || saved.ConfidenceThreshold != 0.8 {

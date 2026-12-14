@@ -36,7 +36,6 @@ export interface Topic {
   pinned: boolean;
   archived: boolean;
   archivedAt?: string;
-  autoHopsUsed: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -219,7 +218,6 @@ export interface DecisionAPIConfig {
   hasApiKey: boolean;
   model: string;
   confidenceThreshold: number;
-  maxAutoHops: number;
   routeAfterAgent: boolean;
   defaultLeadAgentId: string;
 }

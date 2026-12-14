@@ -663,7 +663,7 @@ const topicSelectCols = `
 	   AND m.sender_type IN ('agent', 'event')
 	   AND m.status = 'complete'
 	   AND m.seq > t.last_read_seq) AS unread_count,
-	t.lead_agent_id, t.preferred_agent_ids_json, t.pinned, t.archived_at, t.auto_hops_used, t.dm_count_used, t.created_at, t.updated_at`
+	t.lead_agent_id, t.preferred_agent_ids_json, t.pinned, t.archived_at, t.dm_count_used, t.created_at, t.updated_at`
 
 func (s *Store) ListTopics(ctx context.Context) ([]Topic, error) {
 	return s.listTopicsQuery(ctx, `WHERE t.archived_at = ''`, `ORDER BY t.pinned DESC, t.updated_at DESC`)
@@ -788,10 +788,10 @@ func (s *Store) CreateTopic(ctx context.Context, t Topic, projectIDs []string) (
 
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO topics (
-			id, title, external_key, status, status_note, needs_reply_note, last_read_seq, lead_agent_id, preferred_agent_ids_json, pinned, archived_at, auto_hops_used, dm_count_used, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			id, title, external_key, status, status_note, needs_reply_note, last_read_seq, lead_agent_id, preferred_agent_ids_json, pinned, archived_at, dm_count_used, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		t.ID, t.Title, strings.TrimSpace(t.ExternalKey), string(t.Status), t.StatusNote, t.NeedsReplyNote, t.LastReadSeq, t.LeadAgentID, marshalJSON(t.PreferredAgentIDs, "[]"),
-		boolToInt(t.Pinned), archivedAtRaw, t.AutoHopsUsed, t.DMCountUsed, now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano),
+		boolToInt(t.Pinned), archivedAtRaw, t.DMCountUsed, now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano),
 	)
 	if err != nil {
 		return Topic{}, err
@@ -843,11 +843,11 @@ func (s *Store) UpdateTopic(ctx context.Context, t Topic) (Topic, error) {
 		UPDATE topics SET
 			title = ?, external_key = ?, status = ?, status_note = ?, needs_reply_note = ?, last_read_seq = ?,
 			lead_agent_id = ?, preferred_agent_ids_json = ?,
-			pinned = ?, archived_at = ?, auto_hops_used = ?, dm_count_used = ?, updated_at = ?
+			pinned = ?, archived_at = ?, dm_count_used = ?, updated_at = ?
 		WHERE id = ?`,
 		t.Title, strings.TrimSpace(t.ExternalKey), string(t.Status), t.StatusNote, t.NeedsReplyNote, t.LastReadSeq,
 		t.LeadAgentID, marshalJSON(t.PreferredAgentIDs, "[]"),
-		boolToInt(t.Pinned), archivedAtRaw, t.AutoHopsUsed, t.DMCountUsed, t.UpdatedAt.Format(time.RFC3339Nano), t.ID,
+		boolToInt(t.Pinned), archivedAtRaw, t.DMCountUsed, t.UpdatedAt.Format(time.RFC3339Nano), t.ID,
 	)
 	if err != nil {
 		return Topic{}, err
@@ -1350,7 +1350,6 @@ func (s *Store) GetDecisionConfig(ctx context.Context) (DecisionAPIConfig, error
 		APIKey:              os.Getenv("CLOWDER_DECISION_API_KEY"),
 		Model:               os.Getenv("CLOWDER_DECISION_MODEL"),
 		ConfidenceThreshold: 0.75,
-		MaxAutoHops:         6,
 		RouteAfterAgent:     false,
 	}
 	if cfg.Model == "" {
@@ -1374,11 +1373,6 @@ func (s *Store) GetDecisionConfig(ctx context.Context) (DecisionAPIConfig, error
 			cfg.ConfidenceThreshold = f
 		}
 	}
-	if v, _ := s.GetSetting(ctx, "decision_max_auto_hops"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 && n <= 30 {
-			cfg.MaxAutoHops = n
-		}
-	}
 	if v, _ := s.GetSetting(ctx, "decision_route_after_agent"); v != "" {
 		cfg.RouteAfterAgent = v == "true"
 	}
@@ -1393,15 +1387,11 @@ func (s *Store) SaveDecisionConfig(ctx context.Context, cfg DecisionAPIConfig) (
 	if cfg.ConfidenceThreshold <= 0 || cfg.ConfidenceThreshold > 1 {
 		cfg.ConfidenceThreshold = 0.75
 	}
-	if cfg.MaxAutoHops <= 0 || cfg.MaxAutoHops > 30 {
-		cfg.MaxAutoHops = 6
-	}
 	pairs := map[string]string{
 		"decision_enabled":           strconv.FormatBool(cfg.Enabled),
 		"decision_base_url":          strings.TrimSpace(cfg.BaseURL),
 		"decision_model":             strings.TrimSpace(cfg.Model),
 		"decision_threshold":         strconv.FormatFloat(cfg.ConfidenceThreshold, 'f', 2, 64),
-		"decision_max_auto_hops":     strconv.Itoa(cfg.MaxAutoHops),
 		"decision_route_after_agent": strconv.FormatBool(cfg.RouteAfterAgent),
 		"default_lead_agent_id":      strings.TrimSpace(cfg.DefaultLeadAgentID),
 	}
@@ -1448,7 +1438,7 @@ func scanTopic(r scanner) (Topic, error) {
 	var pinned int
 	err := r.Scan(
 		&t.ID, &t.Title, &t.ExternalKey, &statusRaw, &t.StatusNote, &t.NeedsReplyNote, &t.LastReadSeq, &t.UnreadCount,
-		&t.LeadAgentID, &prefRaw, &pinned, &archivedRaw, &t.AutoHopsUsed, &t.DMCountUsed, &createdRaw, &updatedRaw,
+		&t.LeadAgentID, &prefRaw, &pinned, &archivedRaw, &t.DMCountUsed, &createdRaw, &updatedRaw,
 	)
 	if err != nil {
 		return Topic{}, err

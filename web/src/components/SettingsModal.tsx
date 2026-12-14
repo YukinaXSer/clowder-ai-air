@@ -907,35 +907,21 @@ export function SettingsModal({
                         </div>
                       </div>
 
-                      <div className="settings-grid-2">
-                        <div className="field">
-                          <label>置信度门槛（0.1–1.0）</label>
-                          <input
-                            type="number"
-                            step="0.05"
-                            min="0.1"
-                            max="1"
-                            value={cfg.confidenceThreshold}
-                            onChange={(e) =>
-                              setCfg({
-                                ...cfg,
-                                confidenceThreshold: Number(e.target.value) || 0.75,
-                              })
-                            }
-                          />
-                        </div>
-                        <div className="field">
-                          <label>单轮最大自动接力步数</label>
-                          <input
-                            type="number"
-                            min="1"
-                            max="30"
-                            value={cfg.maxAutoHops}
-                            onChange={(e) =>
-                              setCfg({ ...cfg, maxAutoHops: Number(e.target.value) || 6 })
-                            }
-                          />
-                        </div>
+                      <div className="field">
+                        <label>置信度门槛（0.1–1.0）</label>
+                        <input
+                          type="number"
+                          step="0.05"
+                          min="0.1"
+                          max="1"
+                          value={cfg.confidenceThreshold}
+                          onChange={(e) =>
+                            setCfg({
+                              ...cfg,
+                              confidenceThreshold: Number(e.target.value) || 0.75,
+                            })
+                          }
+                        />
                       </div>
 
                       <div className="item-card">

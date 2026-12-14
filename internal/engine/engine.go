@@ -99,7 +99,7 @@ type agentSlot struct {
 }
 
 // Engine is the single orchestrator for ADR 003 (Layer 1 explicit actions + Layer 2 Decision API),
-// per-(topic, agent) slot scheduling, mid-turn Steer & peer DM delivery, 6-hop fuse,
+// per-(topic, agent) slot scheduling, mid-turn Steer & peer DM delivery,
 // 4-state topic transitions, and SSE broadcast.
 type Engine struct {
 	store   *store.Store
@@ -290,10 +290,9 @@ func (e *Engine) PostUserMessage(ctx context.Context, in PostInput) (PostResult,
 		return PostResult{}, err
 	}
 
-	// Reset auto-hop, peer DM budgets, and active human-attention flags on every human message;
+	// Reset peer DM budget and active human-attention flags on every human message;
 	// auto-unarchive if the user replies inside an archived topic;
 	// advance read watermark to this message and auto-title on first message.
-	tp.AutoHopsUsed = 0
 	tp.DMCountUsed = 0
 	tp.NeedsReplyNote = ""
 	if tp.Archived {
@@ -772,9 +771,8 @@ func (e *Engine) ResolveDecision(ctx context.Context, topicID, messageID, option
 	}
 	e.broker.Publish(topicID, SSEEvent{Type: "message_done", Data: msg})
 
-	// Reset hop, DM budgets, and active needs_reply flag since human made a decision.
+	// Reset DM budget and active needs_reply flag since human made a decision.
 	if tp, err := e.store.GetTopic(ctx, topicID); err == nil {
-		tp.AutoHopsUsed = 0
 		tp.DMCountUsed = 0
 		tp.NeedsReplyNote = ""
 		if tp.Archived {
@@ -789,7 +787,7 @@ func (e *Engine) ResolveDecision(ctx context.Context, topicID, messageID, option
 		}
 	}
 
-	// Special handling for the 6-hop fuse "stop here" option.
+	// Special handling for legacy "stop here" decision cards.
 	if option == "先停在这里" {
 		e.updateTopicStatus(topicID, store.TopicIdle, "已暂停自动接力")
 		return msg, nil
@@ -971,10 +969,6 @@ func (e *Engine) dispatchTargets(
 			}
 			if thenNotify == "human" {
 				e.settleTopicWhenIdle(topicID, "", "")
-				return
-			}
-			// Wake汇合 agent if within hop budget.
-			if ok := e.consumeAutoHop(topicID, thenNotify); !ok {
 				return
 			}
 			summaryMsg, _ := e.store.CreateMessage(context.Background(), store.Message{
@@ -1625,17 +1619,11 @@ func (e *Engine) handlePostCompletion(topicID string, speaker store.Agent, reply
 				e.settleTopicWhenIdle(topicID, speaker.ID, "")
 				return
 			}
-			if !e.consumeAutoHop(topicID, reply.Action.Targets[0]) {
-				return
-			}
 			_ = e.dispatchTargets(topicID, reply.Action.Targets[:1], ModeExecute, reply, false, reply.Action.Goal, "", reply.HopDepth+1, "")
 			return
 		case "parallel":
 			if len(reply.Action.Targets) == 0 {
 				e.settleTopicWhenIdle(topicID, speaker.ID, "")
-				return
-			}
-			if !e.consumeAutoHop(topicID, reply.Action.Targets[0]) {
 				return
 			}
 			then := reply.Action.ThenNotify
@@ -1661,11 +1649,8 @@ func (e *Engine) handlePostCompletion(topicID string, speaker store.Agent, reply
 				TriggerKind: "agent_completed",
 			})
 			if decErr == nil && decOut.Action == "wake" && len(decOut.Targets) > 0 && decOut.Confidence >= cfg.ConfidenceThreshold {
-				if e.consumeAutoHop(topicID, decOut.Targets[0]) {
-					note := fmt.Sprintf("Decision API 自动接力（%.2f）：%s", decOut.Confidence, decOut.Reason)
-					_ = e.dispatchTargets(topicID, decOut.Targets, decOut.Mode, reply, false, "", note, reply.HopDepth+1, "")
-					return
-				}
+				note := fmt.Sprintf("Decision API 自动接力（%.2f）：%s", decOut.Confidence, decOut.Reason)
+				_ = e.dispatchTargets(topicID, decOut.Targets, decOut.Mode, reply, false, "", note, reply.HopDepth+1, "")
 				return
 			}
 		}
@@ -1673,63 +1658,6 @@ func (e *Engine) handlePostCompletion(topicID string, speaker store.Agent, reply
 
 	// Default Layer 1 rule: no action emitted -> quiet idle (human sees unread dot, not "等你回复").
 	e.settleTopicWhenIdle(topicID, speaker.ID, "")
-}
-
-func (e *Engine) consumeAutoHop(topicID, nextAgentID string) bool {
-	ctx := context.Background()
-	cfg, _ := e.store.GetDecisionConfig(ctx)
-	maxHops := cfg.MaxAutoHops
-	if maxHops <= 0 {
-		maxHops = 6
-	}
-	tp, err := e.store.GetTopic(ctx, topicID)
-	if err != nil {
-		return false
-	}
-	if tp.AutoHopsUsed >= maxHops {
-		e.emitDecisionCard(
-			topicID,
-			nextAgentID,
-			fmt.Sprintf("本轮已自动接力 %d 步，是否继续让 @%s 推进？", maxHops, nextAgentID),
-			[]string{"继续下一轮", "先停在这里"},
-			"自动接力步数已达保险丝上限",
-		)
-		return false
-	}
-	tp.AutoHopsUsed++
-	_, _ = e.store.UpdateTopic(ctx, tp)
-	return true
-}
-
-func (e *Engine) emitDecisionCard(topicID, resumeAgentID, question string, options []string, note string) {
-	msg, err := e.store.CreateMessage(context.Background(), store.Message{
-		TopicID:     topicID,
-		SenderType:  store.SenderSystem,
-		Content:     note,
-		RoutingNote: note,
-		Status:      store.StatusComplete,
-		Decision: &store.DecisionCard{
-			Question:      question,
-			Options:       options,
-			ResumeAgentID: resumeAgentID,
-		},
-	})
-	if err == nil {
-		e.broker.Publish(topicID, SSEEvent{Type: "message_created", Data: msg})
-	}
-	reason := "等你确认：" + truncateHeadTail(question, 24)
-	ctx := context.Background()
-	if tp, gErr := e.store.GetTopic(ctx, topicID); gErr == nil {
-		if tp.Archived {
-			return
-		}
-		tp.NeedsReplyNote = reason
-		tp.Status = store.TopicNeedsReply
-		tp.StatusNote = reason
-		if updated, uErr := e.store.UpdateTopic(ctx, tp); uErr == nil {
-			e.publishTopicUpdated(updated)
-		}
-	}
 }
 
 // settleTopicWhenIdle transitions the topic once no other agents are running or queued.

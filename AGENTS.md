@@ -21,7 +21,7 @@ v2 彻底放弃老仓的 Node/TS 多服务、Redis 与 Socket.IO，以纯 Go（`
 ### 003：两层统一触发链（显式动作协议 + `clowder ping` + Decision API）
 彻底将「给人看的话」与「系统控制触发」解耦，废除老仓正则猜行首 `@` 与 60 文件投影栈：Layer 1 优先执行人类显式 `@`/保险丝快捷卡、Agent 末尾协作动作（`handoff` / `parallel` / `done`，未调默认 `done` 安静落回 `空闲` + 人类未读）与主动 `@` 人类命令（`"$CLOWDER_BIN" ping "<原因>"`，将话题显式标为 `等你回复`）；未命中时走 Layer 2 Decision API 根据聊天记录与可用成员列表输出强类型路由与置信度，经 Fail-Closed 闸门拉起 Agent。
 - **曾考虑的方案**：基于 `diff_hash` 代码指纹的自动审校触发器（原路线 2）。因首版偏重且必要性待日用验证，移出首版列为后续备选。
-- **影响与约束**：单轮人类发言默认设 6 步自动接力硬预算，超步或任意 Agent 异常必须立刻停止并标为 `出错了` / 冒泡到「待我回复」，严禁静默假死或无上限自动重试。
+- **影响与约束**：不再设单轮自动接力硬步数上限（允许连续自主接力直至 `done` 或人类中断）；任意 Agent 异常必须立刻停止并标为 `出错了` / 冒泡到「待我回复」，严禁静默假死或无上限自动重试。
 
 ### 004：CLI 协议全封闭在 `internal/runtime`，支持双向运行中 `Steer`
 所有 Agent CLI（`claude` / `codex` / `gemini` / `mock`）统一藏在 `Runner.Run(ctx, req) (RunHandle, error)` 背后（`RunHandle` 仅暴露 `Events()` 与 `Steer(ctx, text)`），Prompt 经 stdin / JSON-RPC 传递，取消按进程组 `SIGTERM → 3s → SIGKILL` 清理。Claude 通过 `--input-format stream-json`、Codex 通过 `codex app-server --stdio`（`turn/steer`）原生支持运行中插话；不支持的适配器返回 `ErrSteerUnsupported`，由引擎自动降级排队。
