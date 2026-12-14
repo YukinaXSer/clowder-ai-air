@@ -47,17 +47,18 @@ const (
 )
 
 type Agent struct {
-	ID           string    `json:"id"`
-	Name         string    `json:"name"`
-	DisplayName  string    `json:"displayName"`
-	Avatar       string    `json:"avatar"`
-	Color        string    `json:"color"`
-	Adapter     string    `json:"adapter"` // claude | codex | gemini | mock
-	Model       string    `json:"model"`
-	Aliases     []string  `json:"aliases"`
-	Available   bool      `json:"available"`
-	CreatedAt    time.Time `json:"createdAt"`
-	UpdatedAt    time.Time `json:"updatedAt"`
+	ID              string    `json:"id"`
+	Name            string    `json:"name"`
+	DisplayName     string    `json:"displayName"`
+	Avatar          string    `json:"avatar"`
+	Color           string    `json:"color"`
+	Adapter         string    `json:"adapter"` // claude | codex | devin | antigravity | gemini | deepseek | mock
+	Model           string    `json:"model"`
+	ReasoningEffort string    `json:"reasoningEffort"`
+	Aliases         []string  `json:"aliases"`
+	Available       bool      `json:"available"`
+	CreatedAt       time.Time `json:"createdAt"`
+	UpdatedAt       time.Time `json:"updatedAt"`
 }
 
 type Project struct {

@@ -131,6 +131,9 @@ func buildClaudeArgs(req RunRequest, sysPromptFile string) []string {
 	if req.Model != "" {
 		args = append(args, "--model", req.Model)
 	}
+	if effort := strings.TrimSpace(req.ReasoningEffort); effort != "" {
+		args = append(args, "--effort", effort)
+	}
 	if req.SessionID != "" {
 		args = append(args, "--resume", req.SessionID)
 	}

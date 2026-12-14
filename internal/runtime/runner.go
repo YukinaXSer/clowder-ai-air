@@ -61,15 +61,16 @@ type Attachment struct {
 }
 
 type RunRequest struct {
-	AgentID        string
-	Model          string
-	Cwd            string
-	AdditionalDirs []string
-	SessionID      string
-	SystemPrompt   string
-	Prompt         string
-	Attachments    []Attachment
-	Env            map[string]string
+	AgentID         string
+	Model           string
+	ReasoningEffort string
+	Cwd             string
+	AdditionalDirs  []string
+	SessionID       string
+	SystemPrompt    string
+	Prompt          string
+	Attachments     []Attachment
+	Env             map[string]string
 }
 
 // RunHandle represents an active agent turn: callers consume normalized events from

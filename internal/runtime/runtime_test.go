@@ -155,18 +155,66 @@ func TestMockRunnerSteerAndUnsupported(t *testing.T) {
 
 func TestBuildClaudeArgsWithAdditionalDirs(t *testing.T) {
 	args := buildClaudeArgs(RunRequest{
-		Model:          "claude-opus-4-6",
-		AdditionalDirs: []string{"/tmp/ref-a", " ", "/tmp/ref-b"},
+		Model:           "claude-opus-4-6",
+		ReasoningEffort: "xhigh",
+		AdditionalDirs:  []string{"/tmp/ref-a", " ", "/tmp/ref-b"},
 	}, "/tmp/sys.md")
 
 	var addDirs []string
+	var effort string
 	for i := 0; i < len(args)-1; i++ {
 		if args[i] == "--add-dir" {
 			addDirs = append(addDirs, args[i+1])
 		}
+		if args[i] == "--effort" {
+			effort = args[i+1]
+		}
 	}
 	if len(addDirs) != 2 || addDirs[0] != "/tmp/ref-a" || addDirs[1] != "/tmp/ref-b" {
 		t.Fatalf("expected two --add-dir flags, got %v (full args: %v)", addDirs, args)
+	}
+	if effort != "xhigh" {
+		t.Fatalf("expected --effort xhigh, got %q (full args: %v)", effort, args)
+	}
+
+	plainArgs := buildClaudeArgs(RunRequest{Model: "claude-opus-4-6"}, "")
+	for _, a := range plainArgs {
+		if a == "--effort" {
+			t.Fatalf("expected no --effort when ReasoningEffort is empty, got %v", plainArgs)
+		}
+	}
+}
+
+func TestBuildAntigravityArgs(t *testing.T) {
+	args := buildAntigravityArgs(RunRequest{
+		Model:           "gemini-4-neon-high",
+		ReasoningEffort: "xhigh",
+		SessionID:       "sess-1",
+		AdditionalDirs:  []string{"/tmp/extra"},
+	})
+	want := []string{
+		"--print",
+		"--output-format", "stream-json",
+		"--dangerously-skip-permissions",
+		"--model", "gemini-4-neon-high",
+		"--effort", "xhigh",
+		"--resume", "sess-1",
+		"--add-dir", "/tmp/extra",
+	}
+	if len(args) != len(want) {
+		t.Fatalf("unexpected antigravity args: got %v, want %v", args, want)
+	}
+	for i := range want {
+		if args[i] != want[i] {
+			t.Fatalf("arg[%d] = %q, want %q", i, args[i], want[i])
+		}
+	}
+
+	defaultArgs := buildAntigravityArgs(RunRequest{})
+	for _, a := range defaultArgs {
+		if a == "--model" || a == "--effort" {
+			t.Fatalf("expected no --model/--effort on default request, got %v", defaultArgs)
+		}
 	}
 }
 

@@ -21,19 +21,24 @@ func TestStoreTopicProjectsAndSettings(t *testing.T) {
 	if err != nil || len(agents) != 3 {
 		t.Fatalf("expected 3 seeded agents, got %d, err=%v", len(agents), err)
 	}
-	// Verify avatar round-trip persistence.
+	// Verify avatar and reasoningEffort round-trip persistence.
 	updatedAg, err := s.UpdateAgent(ctx, Agent{
-		ID:          agents[0].ID,
-		Name:        "lin",
-		DisplayName: "林深",
-		Avatar:      "emoji:🧭",
-		Color:       "#c96442",
-		Adapter:     "claude",
-		Model:       "claude-opus-4-6",
-		Available:   true,
+		ID:              agents[0].ID,
+		Name:            "lin",
+		DisplayName:     "林深",
+		Avatar:          "emoji:🧭",
+		Color:           "#c96442",
+		Adapter:         "claude",
+		Model:           "claude-opus-4-6",
+		ReasoningEffort: "xhigh",
+		Available:       true,
 	})
-	if err != nil || updatedAg.Avatar != "emoji:🧭" || updatedAg.Model != "claude-opus-4-6" {
-		t.Fatalf("avatar round-trip failed: %+v, err=%v", updatedAg, err)
+	if err != nil || updatedAg.Avatar != "emoji:🧭" || updatedAg.Model != "claude-opus-4-6" || updatedAg.ReasoningEffort != "xhigh" {
+		t.Fatalf("agent update round-trip failed: %+v, err=%v", updatedAg, err)
+	}
+	fetchedAg, err := s.GetAgent(ctx, agents[0].ID)
+	if err != nil || fetchedAg.ReasoningEffort != "xhigh" {
+		t.Fatalf("GetAgent reasoningEffort round-trip failed: %+v, err=%v", fetchedAg, err)
 	}
 
 	p1, err := s.EnsureProject(ctx, "clowder-ai", "/tmp/clowder-ai")

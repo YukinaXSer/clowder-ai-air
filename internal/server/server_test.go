@@ -387,3 +387,61 @@ func TestSearchEndpoint(t *testing.T) {
 		t.Fatalf("expected 1 message hit, got %+v", out)
 	}
 }
+
+func TestUpdateAgentReasoningEffort(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "effort.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	ctx := context.Background()
+	ag, err := st.CreateAgent(ctx, store.Agent{
+		ID: "claude", Name: "Claude", DisplayName: "Claude", Adapter: "claude", Available: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	reg := runtime.NewDefaultRegistry()
+	eng := engine.New(st, reg, nil)
+	srv := New(st, eng, reg)
+	defer srv.Close()
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	patch := func(model, effort string) store.Agent {
+		t.Helper()
+		body, _ := json.Marshal(map[string]any{
+			"name":            ag.Name,
+			"displayName":     ag.DisplayName,
+			"adapter":         ag.Adapter,
+			"model":           model,
+			"reasoningEffort": effort,
+			"aliases":         []string{},
+			"available":       true,
+		})
+		req, _ := http.NewRequest(http.MethodPatch, ts.URL+"/api/v1/agents/"+ag.ID, bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("patch failed: err=%v status=%v", err, resp.StatusCode)
+		}
+		defer resp.Body.Close()
+		var out store.Agent
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	got1 := patch("fable", "xhigh")
+	if got1.Model != "fable" || got1.ReasoningEffort != "xhigh" {
+		t.Fatalf("expected fable/xhigh, got %+v", got1)
+	}
+	// Clearing model & reasoningEffort back to CLI default must persist as empty strings.
+	got2 := patch("", "")
+	if got2.Model != "" || got2.ReasoningEffort != "" {
+		t.Fatalf("expected cleared model/effort, got %+v", got2)
+	}
+}

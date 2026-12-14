@@ -4,8 +4,9 @@ export interface Agent {
   displayName: string;
   avatar: string;
   color: string;
-  adapter: "claude" | "codex" | "gemini" | "mock" | string;
+  adapter: "claude" | "codex" | "devin" | "antigravity" | "gemini" | "deepseek" | "mock" | string;
   model: string;
+  reasoningEffort: string;
   aliases: string[];
   available: boolean;
   createdAt: string;
@@ -140,6 +141,16 @@ export interface DecisionAPIConfig {
   defaultLeadAgentId: string;
 }
 
+export interface ModelOption {
+  id: string;
+  label?: string;
+  group?: string;
+  description?: string;
+  isDefault?: boolean;
+  effortLevels?: string[];
+  defaultEffort?: string;
+}
+
 export interface DetectedHarness {
   id: string;
   label: string;
@@ -148,6 +159,12 @@ export interface DetectedHarness {
   path?: string;
   version?: string;
   models: string[];
+  modelOptions?: ModelOption[];
+  modelsSource?: "live" | "fallback" | string;
+  defaultModel?: string;
+  defaultModelLabel?: string;
+  defaultEffortLevels?: string[];
+  defaultEffort?: string;
 }
 
 export interface TopicSearchHit {

@@ -1140,15 +1140,16 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 	}
 
 	handle, runErr := runner.Run(ctx, runtime.RunRequest{
-		AgentID:        agent.ID,
-		Model:          agent.Model,
-		Cwd:            cwd,
-		AdditionalDirs: additionalDirs,
-		SessionID:      sess.CLISessionID,
-		SystemPrompt:   sysPrompt,
-		Prompt:         turnPrompt,
-		Attachments:    toRuntimeAttachments(task.trigger.Attachments),
-		Env:            runEnv,
+		AgentID:         agent.ID,
+		Model:           agent.Model,
+		ReasoningEffort: agent.ReasoningEffort,
+		Cwd:             cwd,
+		AdditionalDirs:  additionalDirs,
+		SessionID:       sess.CLISessionID,
+		SystemPrompt:    sysPrompt,
+		Prompt:          turnPrompt,
+		Attachments:     toRuntimeAttachments(task.trigger.Attachments),
+		Env:             runEnv,
 	})
 	if runErr != nil {
 		msg.Status = store.StatusError

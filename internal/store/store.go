@@ -65,6 +65,7 @@ CREATE TABLE IF NOT EXISTS agents (
 	color TEXT NOT NULL DEFAULT '#2383e2',
 	adapter TEXT NOT NULL,
 	model TEXT NOT NULL DEFAULT '',
+	reasoning_effort TEXT NOT NULL DEFAULT '',
 	aliases_json TEXT NOT NULL DEFAULT '[]',
 	available INTEGER NOT NULL DEFAULT 1,
 	created_at TEXT NOT NULL,
@@ -157,6 +158,7 @@ CREATE TABLE IF NOT EXISTS settings (
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN needs_reply_note TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN last_read_seq INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE agents ADD COLUMN avatar TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.ExecContext(ctx, `ALTER TABLE agents ADD COLUMN reasoning_effort TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE messages ADD COLUMN channel TEXT NOT NULL DEFAULT 'public'`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE messages ADD COLUMN recipient_agent_id TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE messages ADD COLUMN peer_topic_id TEXT NOT NULL DEFAULT ''`)
@@ -374,7 +376,7 @@ func (s *Store) SeedAgentsForAdapters(ctx context.Context, installedAdapters []s
 
 func (s *Store) ListAgents(ctx context.Context) ([]Agent, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, name, display_name, avatar, color, adapter, model,
+		SELECT id, name, display_name, avatar, color, adapter, model, reasoning_effort,
 		       aliases_json, available, created_at, updated_at
 		FROM agents ORDER BY created_at ASC, id ASC`)
 	if err != nil {
@@ -395,7 +397,7 @@ func (s *Store) ListAgents(ctx context.Context) ([]Agent, error) {
 
 func (s *Store) GetAgent(ctx context.Context, id string) (Agent, error) {
 	row := s.db.QueryRowContext(ctx, `
-		SELECT id, name, display_name, avatar, color, adapter, model,
+		SELECT id, name, display_name, avatar, color, adapter, model, reasoning_effort,
 		       aliases_json, available, created_at, updated_at
 		FROM agents WHERE id = ?`, id)
 	a, err := scanAgent(row)
@@ -425,12 +427,14 @@ func (s *Store) CreateAgent(ctx context.Context, a Agent) (Agent, error) {
 	a.CreatedAt = now
 	a.UpdatedAt = now
 
+	a.Model = strings.TrimSpace(a.Model)
+	a.ReasoningEffort = strings.TrimSpace(a.ReasoningEffort)
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO agents (
-			id, name, display_name, avatar, color, adapter, model,
+			id, name, display_name, avatar, color, adapter, model, reasoning_effort,
 			aliases_json, available, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		a.ID, a.Name, a.DisplayName, a.Avatar, a.Color, a.Adapter, a.Model,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		a.ID, a.Name, a.DisplayName, a.Avatar, a.Color, a.Adapter, a.Model, a.ReasoningEffort,
 		marshalJSON(a.Aliases, "[]"),
 		boolToInt(a.Available), now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano),
 	)
@@ -451,12 +455,14 @@ func (s *Store) UpdateAgent(ctx context.Context, a Agent) (Agent, error) {
 		a.Aliases = []string{}
 	}
 
+	a.Model = strings.TrimSpace(a.Model)
+	a.ReasoningEffort = strings.TrimSpace(a.ReasoningEffort)
 	_, err = s.db.ExecContext(ctx, `
 		UPDATE agents SET
-			name = ?, display_name = ?, avatar = ?, color = ?, adapter = ?, model = ?,
+			name = ?, display_name = ?, avatar = ?, color = ?, adapter = ?, model = ?, reasoning_effort = ?,
 			aliases_json = ?, available = ?, updated_at = ?
 		WHERE id = ?`,
-		a.Name, a.DisplayName, a.Avatar, a.Color, a.Adapter, a.Model,
+		a.Name, a.DisplayName, a.Avatar, a.Color, a.Adapter, a.Model, a.ReasoningEffort,
 		marshalJSON(a.Aliases, "[]"),
 		boolToInt(a.Available), a.UpdatedAt.Format(time.RFC3339Nano), a.ID,
 	)
@@ -1211,7 +1217,7 @@ func scanAgent(r scanner) (Agent, error) {
 	var aliasesRaw, createdRaw, updatedRaw string
 	var avail int
 	err := r.Scan(
-		&a.ID, &a.Name, &a.DisplayName, &a.Avatar, &a.Color, &a.Adapter, &a.Model,
+		&a.ID, &a.Name, &a.DisplayName, &a.Avatar, &a.Color, &a.Adapter, &a.Model, &a.ReasoningEffort,
 		&aliasesRaw, &avail, &createdRaw, &updatedRaw,
 	)
 	if err != nil {

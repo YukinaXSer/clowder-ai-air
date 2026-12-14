@@ -142,6 +142,7 @@ func runServer(args []string, defaultDB string) error {
 	if err != nil {
 		return fmt.Errorf("listen %s: %w", *addr, err)
 	}
+	srv.WarmHarnesses(ctx)
 
 	if err := writeServerState(absData, serverState{
 		PID:       os.Getpid(),

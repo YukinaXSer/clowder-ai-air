@@ -56,4 +56,152 @@ func TestDetectLocalHarnessesSyntheticPath(t *testing.T) {
 			t.Fatalf("expected %s not installed in synthetic PATH, got %+v", h.ID, h)
 		}
 	}
+	// Synthetic binaries don't speak real probe protocol, so models must fall back cleanly.
+	if got[0].ModelsSource != "fallback" || len(got[0].ModelOptions) == 0 {
+		t.Fatalf("expected fallback model options for synthetic claude, got %+v", got[0])
+	}
+}
+
+func TestParseClaudeInitResponse(t *testing.T) {
+	raw := []byte(`{"type":"control_response","response":{"subtype":"success","request_id":"clowder-probe-init","response":{"models":[` +
+		`{"value":"default","resolvedModel":"devin/swe-2-1[1m]","displayName":"Default","supportsEffort":true,"supportedEffortLevels":["low","medium","high","xhigh","max"]},` +
+		`{"value":"fable","resolvedModel":"claude-fable-5-2","displayName":"Fable","description":"Fable 5.2","supportsEffort":true,"supportedEffortLevels":["low","medium","high","max"]},` +
+		`{"value":"fast-no-effort","resolvedModel":"fast-no-effort","displayName":"Fast","supportsEffort":false,"supportedEffortLevels":[]}` +
+		`]}}}`)
+	res, ok := parseClaudeInitResponse(raw)
+	if !ok {
+		t.Fatalf("expected claude init response to parse")
+	}
+	if res.DefaultModel != "devin/swe-2-1[1m]" || len(res.DefaultEffortLevels) != 5 {
+		t.Fatalf("unexpected default model/efforts: %+v", res)
+	}
+	if len(res.Options) != 2 || res.Options[0].ID != "fable" || res.Options[0].Label != "Fable" || len(res.Options[0].EffortLevels) != 4 {
+		t.Fatalf("unexpected parsed options: %+v", res.Options)
+	}
+	if len(res.Options[1].EffortLevels) != 0 {
+		t.Fatalf("expected supportsEffort=false model to have no effort levels, got %+v", res.Options[1])
+	}
+	if _, ok := parseClaudeInitResponse([]byte(`not json`)); ok {
+		t.Fatalf("expected invalid json to fail")
+	}
+}
+
+func TestParseCodexModelsPayload(t *testing.T) {
+	raw := []codexModelPayload{
+		{
+			ID:                     "gpt-6.3-astra",
+			Model:                  "gpt-6.3-astra",
+			DisplayName:            "GPT-6.3-Astra",
+			IsDefault:              true,
+			DefaultReasoningEffort: "medium",
+			SupportedReasoningEfforts: []struct {
+				ReasoningEffort string `json:"reasoningEffort"`
+			}{{ReasoningEffort: "low"}, {ReasoningEffort: "medium"}, {ReasoningEffort: "high"}, {ReasoningEffort: "ultra"}},
+		},
+		{ID: "secret-hidden", Hidden: true, DisplayName: "Hidden"},
+	}
+	res, ok := parseCodexModelsPayload(raw)
+	if !ok {
+		t.Fatalf("expected codex payload to parse")
+	}
+	if len(res.Options) != 1 || res.Options[0].ID != "gpt-6.3-astra" {
+		t.Fatalf("expected hidden model filtered, got %+v", res.Options)
+	}
+	if res.DefaultModel != "gpt-6.3-astra" || res.DefaultEffort != "medium" || len(res.DefaultEffortLevels) != 4 {
+		t.Fatalf("unexpected default codex info: %+v", res)
+	}
+}
+
+func TestParseAntigravityModelsOutput(t *testing.T) {
+	raw := "\r\x1b[32mFetching available models...\x1b[0m\n" +
+		"gemini-4-neon-high\tGemini 4 Neon (High)\n" +
+		"claude-opus-5-5-medium   Claude Opus 5.5 (Medium)\n" +
+		"1.2.3\n"
+	res, ok := parseAntigravityModelsOutput(raw)
+	if !ok {
+		t.Fatalf("expected antigravity models output to parse")
+	}
+	if len(res.Options) != 2 || res.Options[0].ID != "gemini-4-neon-high" || res.Options[1].Label != "Claude Opus 5.5 (Medium)" {
+		t.Fatalf("unexpected antigravity options: %+v", res.Options)
+	}
+	if len(res.DefaultEffortLevels) != 6 || len(res.Options[0].EffortLevels) != 6 {
+		t.Fatalf("expected 6 agy effort levels, got %+v", res)
+	}
+}
+
+func TestParseDevinModelsOutput(t *testing.T) {
+	raw := `Available models (2 families)
+
+SWE-2.1 (swe-2.1)
+  aliases: swe
+  swe-2-1-high    SWE-2.1 High    [262K context, Free]
+  swe-2-1-max     SWE-2.1 Max     [262K context, Free]
+
+Claude Opus 5.5 (claude-opus-5.5)
+  claude-opus-5-5-high  Claude Opus 5.5 High  [1M context, $4 / 1M Input]
+`
+	res, ok := parseDevinModelsOutput(raw)
+	if !ok {
+		t.Fatalf("expected devin models output to parse")
+	}
+	if len(res.Options) != 3 {
+		t.Fatalf("expected 3 devin options, got %+v", res.Options)
+	}
+	if res.Options[0].Group != "SWE-2.1" || res.Options[0].ID != "swe-2-1-high" || res.Options[0].Description != "262K context, Free" {
+		t.Fatalf("unexpected first devin option: %+v", res.Options[0])
+	}
+	if res.Options[2].Group != "Claude Opus 5.5" || len(res.DefaultEffortLevels) != 0 {
+		t.Fatalf("unexpected third devin option or efforts: %+v", res)
+	}
+}
+
+func TestDetectLocalHarnessesLiveProbeEndToEnd(t *testing.T) {
+	binDir := t.TempDir()
+	// Fake agy supporting both `--version` and `models`
+	agyScript := `#!/bin/sh
+if [ "$1" = "--version" ]; then
+  echo "2.0.0"
+  exit 0
+fi
+if [ "$1" = "models" ]; then
+  printf "gemini-4-neon-high\tGemini 4 Neon (High)\n"
+  exit 0
+fi
+`
+	if err := os.WriteFile(filepath.Join(binDir, "agy"), []byte(agyScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Fake devin supporting both `--version` and `models`
+	devinScript := `#!/bin/sh
+if [ "$1" = "--version" ]; then
+  echo "0.9.1"
+  exit 0
+fi
+if [ "$1" = "models" ]; then
+  printf 'Available models (1 families)\n\nSWE-2.1 (swe-2.1)\n  swe-2-1-high  SWE-2.1 High  [262K context, Free]\n'
+  exit 0
+fi
+`
+	if err := os.WriteFile(filepath.Join(binDir, "devin"), []byte(devinScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("PATH", binDir)
+	got := DetectLocalHarnesses(context.Background())
+
+	var devinH, agyH DetectedHarness
+	for _, h := range got {
+		if h.ID == "devin" {
+			devinH = h
+		}
+		if h.ID == "antigravity" {
+			agyH = h
+		}
+	}
+	if devinH.ModelsSource != "live" || len(devinH.ModelOptions) != 1 || devinH.ModelOptions[0].ID != "swe-2-1-high" {
+		t.Fatalf("expected live devin models, got %+v", devinH)
+	}
+	if agyH.ModelsSource != "live" || len(agyH.ModelOptions) != 1 || agyH.ModelOptions[0].ID != "gemini-4-neon-high" {
+		t.Fatalf("expected live agy models, got %+v", agyH)
+	}
 }

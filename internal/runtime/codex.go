@@ -410,6 +410,9 @@ func (r *CodexRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error
 	if req.Cwd != "" {
 		turnParams["cwd"] = req.Cwd
 	}
+	if effort := strings.TrimSpace(req.ReasoningEffort); effort != "" {
+		turnParams["effort"] = effort
+	}
 
 	turnRaw, err := handle.call(initCtx, "turn/start", turnParams)
 	if err != nil {

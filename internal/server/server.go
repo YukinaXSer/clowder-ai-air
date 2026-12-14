@@ -36,8 +36,9 @@ type Server struct {
 
 	pickDirFn func(ctx context.Context) (string, error)
 
-	harnessesMu    sync.Mutex
-	harnessesCache []runtime.DetectedHarness
+	harnessesMu      sync.Mutex
+	harnessesCache   []runtime.DetectedHarness
+	harnessesInFlight chan struct{}
 }
 
 func New(st *store.Store, eng *engine.Engine, runners *runtime.Registry) *Server {
@@ -177,21 +178,59 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
+// WarmHarnesses asynchronously primes the local harness & model cache after startup.
+func (s *Server) WarmHarnesses(ctx context.Context) {
+	go func() {
+		_, _ = s.getHarnesses(ctx, false)
+	}()
+}
+
+func (s *Server) getHarnesses(ctx context.Context, refresh bool) ([]runtime.DetectedHarness, error) {
+	for {
+		s.harnessesMu.Lock()
+		if !refresh && len(s.harnessesCache) > 0 {
+			cached := s.harnessesCache
+			s.harnessesMu.Unlock()
+			return cached, nil
+		}
+		if ch := s.harnessesInFlight; ch != nil {
+			s.harnessesMu.Unlock()
+			select {
+			case <-ch:
+				// Another caller finished probing; re-check cache.
+				refresh = false
+				continue
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		ch := make(chan struct{})
+		s.harnessesInFlight = ch
+		s.harnessesMu.Unlock()
+
+		// Use an independent bounded context so one cancelled HTTP tab does not abort shared warmup.
+		probeCtx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+		detected := runtime.DetectLocalHarnesses(probeCtx)
+		cancel()
+
+		s.harnessesMu.Lock()
+		s.harnessesCache = detected
+		s.harnessesInFlight = nil
+		close(ch)
+		s.harnessesMu.Unlock()
+		return detected, nil
+	}
+}
+
 func (s *Server) handleListHarnesses(w http.ResponseWriter, r *http.Request) {
 	refresh := r.URL.Query().Get("refresh") == "1" || r.URL.Query().Get("refresh") == "true"
 
-	s.harnessesMu.Lock()
-	cached := s.harnessesCache
-	s.harnessesMu.Unlock()
-
-	if refresh || len(cached) == 0 {
-		detected := runtime.DetectLocalHarnesses(r.Context())
-		s.harnessesMu.Lock()
-		s.harnessesCache = detected
-		s.harnessesMu.Unlock()
-		cached = detected
+	detected, err := s.getHarnesses(r.Context(), refresh)
+	if err != nil {
+		writeErr(w, http.StatusRequestTimeout, err)
+		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"harnesses": cached})
+	writeJSON(w, http.StatusOK, map[string]any{"harnesses": detected})
 }
 
 // --- Agents ---

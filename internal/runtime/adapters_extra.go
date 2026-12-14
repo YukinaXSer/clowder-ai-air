@@ -12,19 +12,17 @@ type AntigravityRunner struct {
 	Binary string // defaults to "agy"
 }
 
-func (r *AntigravityRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) {
-	bin := r.Binary
-	if bin == "" {
-		bin = "agy"
-	}
-
+func buildAntigravityArgs(req RunRequest) []string {
 	args := []string{
 		"--print",
 		"--output-format", "stream-json",
 		"--dangerously-skip-permissions",
 	}
-	if req.Model != "" {
-		args = append(args, "--model", req.Model)
+	if model := strings.TrimSpace(req.Model); model != "" {
+		args = append(args, "--model", model)
+	}
+	if effort := strings.TrimSpace(req.ReasoningEffort); effort != "" {
+		args = append(args, "--effort", effort)
 	}
 	if req.SessionID != "" {
 		args = append(args, "--resume", req.SessionID)
@@ -34,6 +32,16 @@ func (r *AntigravityRunner) Run(ctx context.Context, req RunRequest) (RunHandle,
 			args = append(args, "--add-dir", d)
 		}
 	}
+	return args
+}
+
+func (r *AntigravityRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) {
+	bin := r.Binary
+	if bin == "" {
+		bin = "agy"
+	}
+
+	args := buildAntigravityArgs(req)
 
 	fullPrompt := req.Prompt
 	if strings.TrimSpace(req.SystemPrompt) != "" && req.SessionID == "" {
