@@ -158,9 +158,49 @@ type ToolEvent struct {
 }
 
 type Usage struct {
-	InputTokens  int     `json:"inputTokens,omitempty"`
-	OutputTokens int     `json:"outputTokens,omitempty"`
-	CostUSD      float64 `json:"costUsd,omitempty"`
+	InputTokens      int     `json:"inputTokens,omitempty"`
+	OutputTokens     int     `json:"outputTokens,omitempty"`
+	CacheReadTokens  int     `json:"cacheReadTokens,omitempty"`
+	CacheWriteTokens int     `json:"cacheWriteTokens,omitempty"`
+	ReasoningTokens  int     `json:"reasoningTokens,omitempty"`
+	CostUSD          float64 `json:"costUsd,omitempty"`
+	Model            string  `json:"model,omitempty"`
+	Adapter          string  `json:"adapter,omitempty"`
+	DurationMS       int64   `json:"durationMs,omitempty"`
+	TTFTMS           int64   `json:"ttftMs,omitempty"`
+	ToolCalls        int     `json:"toolCalls,omitempty"`
+}
+
+// UsageCallRow is one persisted agent turn joined with topic/agent/project metadata
+// for usage aggregation, ledger filtering, and heatmap computation.
+type UsageCallRow struct {
+	MessageID    string        `json:"messageId"`
+	TopicID      string        `json:"topicId"`
+	TopicTitle   string        `json:"topicTitle"`
+	Channel      MessageChannel `json:"channel"`
+	AgentID      string        `json:"agentId"`
+	AgentName    string        `json:"agentName"`
+	AgentAvatar  string        `json:"agentAvatar"`
+	AgentColor   string        `json:"agentColor"`
+	AgentAdapter string        `json:"agentAdapter"`
+	AgentModel   string        `json:"agentModel"`
+	ProjectID    string        `json:"projectId"`
+	ProjectName  string        `json:"projectName"`
+	Status       MessageStatus `json:"status"`
+	ErrorText    string        `json:"errorText"`
+	Usage        *Usage        `json:"usage"`
+	CreatedAt    time.Time     `json:"createdAt"`
+}
+
+// QuotaSnapshot records one point-in-time reading of a local subscription quota window.
+type QuotaSnapshot struct {
+	ID          int64      `json:"id,omitempty"`
+	Provider    string     `json:"provider"`
+	Account     string     `json:"account"`
+	WindowName  string     `json:"windowName"`
+	UsedPercent float64    `json:"usedPercent"`
+	ResetsAt    *time.Time `json:"resetsAt,omitempty"`
+	RecordedAt  time.Time  `json:"recordedAt"`
 }
 
 // ActionIntent captures Layer 1 structured control actions emitted by an agent.

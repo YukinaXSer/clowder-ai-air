@@ -1219,13 +1219,17 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 	}
 
 	var (
-		contentBuf   strings.Builder
-		thinkingBuf  strings.Builder
-		toolEvents   []store.ToolEvent
-		newSessID    string
-		usage        *store.Usage
-		errText      string
-		retriedFresh bool
+		contentBuf     strings.Builder
+		thinkingBuf    strings.Builder
+		toolEvents     []store.ToolEvent
+		newSessID      string
+		usage          *store.Usage
+		observedModel  string
+		turnStart      time.Time
+		firstContentAt time.Time
+		toolUseCount   int
+		errText        string
+		retriedFresh   bool
 	)
 
 	for {
@@ -1234,6 +1238,10 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 		toolEvents = nil
 		newSessID = requestedSessID
 		usage = nil
+		observedModel = ""
+		turnStart = time.Now()
+		firstContentAt = time.Time{}
+		toolUseCount = 0
 		errText = ""
 
 		handle, runErr := runner.Run(ctx, runtime.RunRequest{
@@ -1279,7 +1287,13 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 				if ev.SessionID != "" {
 					newSessID = ev.SessionID
 				}
+				if ev.Model != "" {
+					observedModel = ev.Model
+				}
 			case runtime.EventTextDelta:
+				if firstContentAt.IsZero() && ev.Text != "" {
+					firstContentAt = time.Now()
+				}
 				contentBuf.WriteString(ev.Text)
 				tail := tailRunes(contentBuf.String(), maxLiveTailRunes)
 				e.mu.Lock()
@@ -1291,6 +1305,9 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 					Data: map[string]any{"messageId": msg.ID, "agentId": agent.ID, "kind": "text", "text": ev.Text},
 				})
 			case runtime.EventThinkingDelta:
+				if firstContentAt.IsZero() && ev.Text != "" {
+					firstContentAt = time.Now()
+				}
 				thinkingBuf.WriteString(ev.Text)
 				e.mu.Lock()
 				if slot.lastActivity == "" || slot.lastActivity == "启动中" {
@@ -1302,6 +1319,10 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 					Data: map[string]any{"messageId": msg.ID, "agentId": agent.ID, "kind": "thinking", "text": ev.Text},
 				})
 			case runtime.EventToolUse:
+				if firstContentAt.IsZero() {
+					firstContentAt = time.Now()
+				}
+				toolUseCount++
 				te := store.ToolEvent{
 					ID:        ev.ToolUseID,
 					Type:      "tool_use",
@@ -1338,10 +1359,18 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 					Data: map[string]any{"messageId": msg.ID, "agentId": agent.ID, "event": te},
 				})
 			case runtime.EventUsage:
+				if ev.Model != "" {
+					observedModel = ev.Model
+				}
 				usage = &store.Usage{
-					InputTokens:  ev.InputTokens,
-					OutputTokens: ev.OutputTokens,
-					CostUSD:      ev.CostUSD,
+					InputTokens:      ev.InputTokens,
+					OutputTokens:     ev.OutputTokens,
+					CacheReadTokens:  ev.CacheReadTokens,
+					CacheWriteTokens: ev.CacheWriteTokens,
+					ReasoningTokens:  ev.ReasoningTokens,
+					CostUSD:          ev.CostUSD,
+					Model:            ev.Model,
+					DurationMS:       ev.DurationMS,
 				}
 			case runtime.EventError:
 				errText = ev.Err
@@ -1373,6 +1402,35 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 	e.mu.Lock()
 	turnPingReason := slot.pingReason
 	e.mu.Unlock()
+
+	wallMS := time.Since(turnStart).Milliseconds()
+	if wallMS < 0 {
+		wallMS = 0
+	}
+	var ttftMS int64
+	if !firstContentAt.IsZero() && !firstContentAt.Before(turnStart) {
+		ttftMS = firstContentAt.Sub(turnStart).Milliseconds()
+	}
+	resolvedModel := strings.TrimSpace(observedModel)
+	if resolvedModel == "" {
+		resolvedModel = strings.TrimSpace(agent.Model)
+	}
+	if usage == nil {
+		usage = &store.Usage{}
+	}
+	if usage.Model == "" {
+		usage.Model = resolvedModel
+	}
+	if usage.Adapter == "" {
+		usage.Adapter = strings.TrimSpace(agent.Adapter)
+	}
+	if usage.DurationMS <= 0 {
+		usage.DurationMS = wallMS
+	}
+	if usage.TTFTMS <= 0 && ttftMS > 0 {
+		usage.TTFTMS = ttftMS
+	}
+	usage.ToolCalls = toolUseCount
 
 	msg.Content = cleanReply
 	msg.Thinking = thinkingBuf.String()

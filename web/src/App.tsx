@@ -7,6 +7,7 @@ import { ScenePanel } from "./components/ScenePanel";
 import { SearchModal } from "./components/SearchModal";
 import { SettingsModal, type ThemePref } from "./components/SettingsModal";
 import { Sidebar } from "./components/Sidebar";
+import { UsagePage } from "./components/UsagePage";
 import { WorksLibrary } from "./components/WorksLibrary";
 import {
   api,
@@ -104,6 +105,7 @@ export function App() {
   const [worksOpen, setWorksOpen] = useState(false);
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [libraryCount, setLibraryCount] = useState(0);
+  const [usageOpen, setUsageOpen] = useState(false);
   const [activeWorkId, setActiveWorkId] = useState<string | null>(null);
   const [activeWorkVersion, setActiveWorkVersion] = useState<number | null>(null);
   const [externalTopic, setExternalTopic] = useState<Topic | null>(null);
@@ -243,6 +245,7 @@ export function App() {
   const openTopicById = useCallback((id: string) => {
     setWorksOpen(false);
     setLibraryOpen(false);
+    setUsageOpen(false);
     setCreatingNewTopic(false);
     setRefPickerOpen(false);
     setActiveTopicId(id);
@@ -250,6 +253,7 @@ export function App() {
 
   const openWorkView = useCallback((workId?: string | null, version?: number | null) => {
     setCreatingNewTopic(false);
+    setUsageOpen(false);
     setRefPickerOpen(false);
     setLibraryOpen(false);
     setWorksOpen(true);
@@ -261,7 +265,16 @@ export function App() {
     setCreatingNewTopic(false);
     setRefPickerOpen(false);
     setWorksOpen(false);
+    setUsageOpen(false);
     setLibraryOpen(true);
+  }, []);
+
+  const openUsageView = useCallback(() => {
+    setCreatingNewTopic(false);
+    setRefPickerOpen(false);
+    setWorksOpen(false);
+    setLibraryOpen(false);
+    setUsageOpen(true);
   }, []);
 
   const handleQuoteWork = useCallback(
@@ -687,12 +700,15 @@ export function App() {
         worksCount={works.length}
         libraryActive={libraryOpen}
         libraryCount={libraryCount}
+        usageActive={usageOpen}
         onSelectTopic={openTopicById}
         onOpenWorks={() => openWorkView(null, null)}
         onOpenLibrary={openLibraryView}
+        onOpenUsage={openUsageView}
         onNewTopic={() => {
           setWorksOpen(false);
           setLibraryOpen(false);
+          setUsageOpen(false);
           setCreatingNewTopic(true);
           setRefPickerOpen(false);
         }}
@@ -711,7 +727,14 @@ export function App() {
       />
 
       <main className="main-island">
-        {libraryOpen ? (
+        {usageOpen ? (
+          <UsagePage
+            onJumpToTopic={(topicId, msgId) => {
+              openTopicById(topicId);
+              if (msgId) setFocusMessageId(msgId);
+            }}
+          />
+        ) : libraryOpen ? (
           <LibraryView
             workspaceProjects={projects}
             onSummaryChange={setLibraryCount}

@@ -39,18 +39,23 @@ const (
 )
 
 type Event struct {
-	Kind         EventKind
-	SessionID    string
-	Text         string
-	ToolUseID    string
-	ToolName     string
-	ToolInput    string
-	ToolOutput   string
-	ToolStatus   string // ok | error
-	InputTokens  int
-	OutputTokens int
-	CostUSD      float64
-	Err          string
+	Kind             EventKind
+	SessionID        string
+	Model            string
+	Text             string
+	ToolUseID        string
+	ToolName         string
+	ToolInput        string
+	ToolOutput       string
+	ToolStatus       string // ok | error
+	InputTokens      int
+	OutputTokens     int
+	CacheReadTokens  int
+	CacheWriteTokens int
+	ReasoningTokens  int
+	DurationMS       int64
+	CostUSD          float64
+	Err              string
 }
 
 type Attachment struct {

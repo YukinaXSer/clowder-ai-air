@@ -256,6 +256,7 @@ func (r *ClaudeRunner) Run(ctx context.Context, req RunRequest) (RunHandle, erro
 type claudeStreamParser struct {
 	currentMsgID   string
 	streamedMsgIDs map[string]bool
+	model          string
 }
 
 func parseClaudeLine(line []byte, emit func(Event)) {
@@ -266,23 +267,33 @@ func parseClaudeLine(line []byte, emit func(Event)) {
 // HandleLine parses one Claude NDJSON line and returns true if this line is a terminal "result" event.
 func (p *claudeStreamParser) HandleLine(line []byte, emit func(Event)) bool {
 	var env struct {
-		Type      string `json:"type"`
-		Subtype   string `json:"subtype"`
-		SessionID string `json:"session_id"`
-		IsError   bool   `json:"is_error"`
-		Result    string `json:"result"`
-		Errors    []string `json:"errors"`
-		TotalCost float64 `json:"total_cost_usd"`
-		Usage     *struct {
+		Type       string   `json:"type"`
+		Subtype    string   `json:"subtype"`
+		SessionID  string   `json:"session_id"`
+		Model      string   `json:"model"`
+		IsError    bool     `json:"is_error"`
+		Result     string   `json:"result"`
+		Errors     []string `json:"errors"`
+		TotalCost  float64  `json:"total_cost_usd"`
+		DurationMS int64    `json:"duration_ms"`
+		Usage      *struct {
 			InputTokens              int `json:"input_tokens"`
 			CacheReadInputTokens     int `json:"cache_read_input_tokens"`
+			CacheReadTokens          int `json:"cache_read_tokens"`
 			CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
 			OutputTokens             int `json:"output_tokens"`
+			ThinkingTokens           int `json:"thinking_tokens"`
+			OutputTokensDetails      *struct {
+				ThinkingTokens  int `json:"thinking_tokens"`
+				ReasoningTokens int `json:"reasoning_tokens"`
+			} `json:"output_tokens_details"`
 		} `json:"usage"`
-		Event *struct {
+		ModelUsage map[string]json.RawMessage `json:"modelUsage"`
+		Event      *struct {
 			Type    string `json:"type"`
 			Message *struct {
-				ID string `json:"id"`
+				ID    string `json:"id"`
+				Model string `json:"model"`
 			} `json:"message"`
 			Delta *struct {
 				Type     string `json:"type"`
@@ -292,6 +303,7 @@ func (p *claudeStreamParser) HandleLine(line []byte, emit func(Event)) bool {
 		} `json:"event"`
 		Message *struct {
 			ID      string `json:"id"`
+			Model   string `json:"model"`
 			Content []struct {
 				Type  string          `json:"type"`
 				ID    string          `json:"id"`
@@ -308,8 +320,11 @@ func (p *claudeStreamParser) HandleLine(line []byte, emit func(Event)) bool {
 
 	switch env.Type {
 	case "system":
+		if env.Model != "" {
+			p.model = env.Model
+		}
 		if env.Subtype == "init" && env.SessionID != "" {
-			emit(Event{Kind: EventSessionInit, SessionID: env.SessionID})
+			emit(Event{Kind: EventSessionInit, SessionID: env.SessionID, Model: env.Model})
 		}
 	case "stream_event":
 		if env.Event == nil {
@@ -319,6 +334,9 @@ func (p *claudeStreamParser) HandleLine(line []byte, emit func(Event)) bool {
 		case "message_start":
 			if env.Event.Message != nil {
 				p.currentMsgID = env.Event.Message.ID
+				if env.Event.Message.Model != "" {
+					p.model = env.Event.Message.Model
+				}
 			}
 		case "content_block_delta":
 			if env.Event.Delta == nil {
@@ -342,6 +360,9 @@ func (p *claudeStreamParser) HandleLine(line []byte, emit func(Event)) bool {
 		if env.Message == nil {
 			return false
 		}
+		if env.Message.Model != "" {
+			p.model = env.Message.Model
+		}
 		alreadyStreamed := env.Message.ID != "" && p.streamedMsgIDs[env.Message.ID]
 		for _, blk := range env.Message.Content {
 			switch blk.Type {
@@ -360,11 +381,37 @@ func (p *claudeStreamParser) HandleLine(line []byte, emit func(Event)) bool {
 		}
 	case "result":
 		if env.Usage != nil {
+			cacheRead := env.Usage.CacheReadInputTokens
+			if cacheRead == 0 {
+				cacheRead = env.Usage.CacheReadTokens
+			}
+			reasoning := env.Usage.ThinkingTokens
+			if env.Usage.OutputTokensDetails != nil {
+				if env.Usage.OutputTokensDetails.ThinkingTokens > 0 {
+					reasoning = env.Usage.OutputTokensDetails.ThinkingTokens
+				} else if env.Usage.OutputTokensDetails.ReasoningTokens > 0 {
+					reasoning = env.Usage.OutputTokensDetails.ReasoningTokens
+				}
+			}
+			model := p.model
+			if model == "" && env.Model != "" {
+				model = env.Model
+			}
+			if model == "" && len(env.ModelUsage) == 1 {
+				for m := range env.ModelUsage {
+					model = m
+				}
+			}
 			emit(Event{
-				Kind:         EventUsage,
-				InputTokens:  env.Usage.InputTokens + env.Usage.CacheReadInputTokens + env.Usage.CacheCreationInputTokens,
-				OutputTokens: env.Usage.OutputTokens,
-				CostUSD:      env.TotalCost,
+				Kind:             EventUsage,
+				Model:            model,
+				InputTokens:      env.Usage.InputTokens,
+				OutputTokens:     env.Usage.OutputTokens,
+				CacheReadTokens:  cacheRead,
+				CacheWriteTokens: env.Usage.CacheCreationInputTokens,
+				ReasoningTokens:  reasoning,
+				DurationMS:       env.DurationMS,
+				CostUSD:          env.TotalCost,
 			})
 		}
 		if env.IsError || (env.Subtype != "" && env.Subtype != "success") {

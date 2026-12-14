@@ -39,6 +39,7 @@ func parseGeminiLine(line []byte, emit func(Event)) {
 	var env struct {
 		Type      string `json:"type"`
 		SessionID string `json:"session_id"`
+		Model     string `json:"model"`
 		Role      string `json:"role"`
 		Content   string `json:"content"`
 		Delta     bool   `json:"delta"`
@@ -46,7 +47,14 @@ func parseGeminiLine(line []byte, emit func(Event)) {
 		ToolID    string `json:"tool_id"`
 		Status    string `json:"status"`
 		Output    string `json:"output"`
-		Error     *struct {
+		Stats     *struct {
+			InputTokens  int   `json:"input_tokens"`
+			OutputTokens int   `json:"output_tokens"`
+			Cached       int   `json:"cached"`
+			Thoughts     int   `json:"thoughts"`
+			DurationMS   int64 `json:"duration_ms"`
+		} `json:"stats"`
+		Error *struct {
 			Message string `json:"message"`
 		} `json:"error"`
 	}
@@ -56,7 +64,7 @@ func parseGeminiLine(line []byte, emit func(Event)) {
 	switch env.Type {
 	case "init":
 		if env.SessionID != "" {
-			emit(Event{Kind: EventSessionInit, SessionID: env.SessionID})
+			emit(Event{Kind: EventSessionInit, SessionID: env.SessionID, Model: env.Model})
 		}
 	case "message":
 		if env.Role == "assistant" && env.Content != "" {
@@ -70,6 +78,22 @@ func parseGeminiLine(line []byte, emit func(Event)) {
 			st = "error"
 		}
 		emit(Event{Kind: EventToolResult, ToolUseID: env.ToolID, ToolName: env.ToolName, ToolOutput: env.Output, ToolStatus: st})
+	case "result":
+		if env.Stats != nil && (env.Stats.InputTokens > 0 || env.Stats.OutputTokens > 0 || env.Stats.Cached > 0) {
+			uncachedIn := env.Stats.InputTokens - env.Stats.Cached
+			if uncachedIn < 0 {
+				uncachedIn = env.Stats.InputTokens
+			}
+			emit(Event{
+				Kind:            EventUsage,
+				Model:           env.Model,
+				InputTokens:     uncachedIn,
+				OutputTokens:    env.Stats.OutputTokens,
+				CacheReadTokens: env.Stats.Cached,
+				ReasoningTokens: env.Stats.Thoughts,
+				DurationMS:      env.Stats.DurationMS,
+			})
+		}
 	case "error":
 		msg := "gemini execution failed"
 		if env.Error != nil && env.Error.Message != "" {

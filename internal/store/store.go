@@ -231,6 +231,20 @@ CREATE TABLE IF NOT EXISTS event_receipts (
 );
 
 CREATE INDEX IF NOT EXISTS idx_event_receipts_source_created ON event_receipts(source_id, created_at);
+
+CREATE INDEX IF NOT EXISTS idx_messages_sender_created ON messages(sender_type, created_at);
+
+CREATE TABLE IF NOT EXISTS quota_snapshots (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	provider TEXT NOT NULL,
+	account TEXT NOT NULL DEFAULT '',
+	window_name TEXT NOT NULL,
+	used_percent REAL NOT NULL,
+	resets_at TEXT NOT NULL DEFAULT '',
+	recorded_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_quota_snapshots_lookup ON quota_snapshots(provider, account, window_name, recorded_at);
 `
 	if _, err := s.db.ExecContext(ctx, schema); err != nil {
 		return fmt.Errorf("migrate schema: %w", err)

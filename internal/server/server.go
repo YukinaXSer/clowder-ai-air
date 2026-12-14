@@ -22,6 +22,7 @@ import (
 	"github.com/liu-zhengdong/clowder-ai/internal/library"
 	"github.com/liu-zhengdong/clowder-ai/internal/runtime"
 	"github.com/liu-zhengdong/clowder-ai/internal/store"
+	"github.com/liu-zhengdong/clowder-ai/internal/usage"
 )
 
 //go:embed all:webdist
@@ -32,6 +33,7 @@ type Server struct {
 	engine    *engine.Engine
 	runners   *runtime.Registry
 	library   *library.Manager
+	quotas    *usage.QuotaService
 	mux       *http.ServeMux
 	fsWatcher *fsWatcher
 	version   string
@@ -48,6 +50,7 @@ func New(st *store.Store, eng *engine.Engine, runners *runtime.Registry) *Server
 		store:     st,
 		engine:    eng,
 		runners:   runners,
+		quotas:    usage.NewQuotaService(st),
 		mux:       http.NewServeMux(),
 		pickDirFn: pickLocalFolderOS,
 	}
@@ -176,6 +179,16 @@ func (s *Server) registerRoutes() {
 	// Decision API Settings
 	s.mux.HandleFunc("GET /api/v1/settings/decision", s.handleGetDecisionConfig)
 	s.mux.HandleFunc("PUT /api/v1/settings/decision", s.handleSaveDecisionConfig)
+
+	// Usage & Local Subscription Quotas
+	s.mux.HandleFunc("GET /api/v1/usage/summary", s.handleUsageSummary)
+	s.mux.HandleFunc("GET /api/v1/usage/requests", s.handleUsageRequests)
+	s.mux.HandleFunc("GET /api/v1/usage/requests.csv", s.handleUsageRequestsCSV)
+	s.mux.HandleFunc("GET /api/v1/usage/heatmap", s.handleUsageHeatmap)
+	s.mux.HandleFunc("GET /api/v1/usage/quotas", s.handleUsageQuotas)
+	s.mux.HandleFunc("POST /api/v1/usage/quotas/refresh", s.handleRefreshUsageQuotas)
+	s.mux.HandleFunc("GET /api/v1/usage/settings", s.handleGetUsageSettings)
+	s.mux.HandleFunc("PUT /api/v1/usage/settings", s.handleSaveUsageSettings)
 
 	// Local directory picker & repo file tree
 	s.mux.HandleFunc("GET /api/v1/fs/dirs", s.handleListDirs)

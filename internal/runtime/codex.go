@@ -567,30 +567,38 @@ func (p *codexAppServerParser) HandleNotification(method string, params json.Raw
 		}
 
 	case "thread/tokenUsage/updated":
+		type codexTokenCounts struct {
+			InputTokens           int `json:"inputTokens"`
+			CachedInputTokens     int `json:"cachedInputTokens"`
+			CacheWriteInputTokens int `json:"cacheWriteInputTokens"`
+			OutputTokens          int `json:"outputTokens"`
+			ReasoningOutputTokens int `json:"reasoningOutputTokens"`
+		}
 		var v struct {
 			TokenUsage struct {
-				Last struct {
-					InputTokens       int `json:"inputTokens"`
-					CachedInputTokens int `json:"cachedInputTokens"`
-					OutputTokens      int `json:"outputTokens"`
-				} `json:"last"`
-				Total struct {
-					InputTokens       int `json:"inputTokens"`
-					CachedInputTokens int `json:"cachedInputTokens"`
-					OutputTokens      int `json:"outputTokens"`
-				} `json:"total"`
+				Last  codexTokenCounts `json:"last"`
+				Total codexTokenCounts `json:"total"`
 			} `json:"tokenUsage"`
 		}
 		if json.Unmarshal(params, &v) == nil {
 			u := v.TokenUsage.Last
-			if u.InputTokens == 0 && u.OutputTokens == 0 {
+			if u.InputTokens == 0 && u.CachedInputTokens == 0 && u.OutputTokens == 0 {
 				u = v.TokenUsage.Total
 			}
 			if u.InputTokens > 0 || u.CachedInputTokens > 0 || u.OutputTokens > 0 {
+				// Codex inputTokens includes cachedInputTokens (OpenAI Responses semantics);
+				// split into uncached input + cache_read so we never double-count cache hits.
+				uncachedIn := u.InputTokens - u.CachedInputTokens
+				if uncachedIn < 0 {
+					uncachedIn = 0
+				}
 				emit(Event{
-					Kind:         EventUsage,
-					InputTokens:  u.InputTokens + u.CachedInputTokens,
-					OutputTokens: u.OutputTokens,
+					Kind:             EventUsage,
+					InputTokens:      uncachedIn,
+					OutputTokens:     u.OutputTokens,
+					CacheReadTokens:  u.CachedInputTokens,
+					CacheWriteTokens: u.CacheWriteInputTokens,
+					ReasoningTokens:  u.ReasoningOutputTokens,
 				})
 			}
 		}

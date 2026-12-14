@@ -51,7 +51,7 @@ func TestClaudeStreamParser(t *testing.T) {
 	if events[3].Kind != EventToolUse || events[3].ToolName != "Bash" {
 		t.Fatalf("unexpected event[3]: %+v", events[3])
 	}
-	if events[4].Kind != EventUsage || events[4].InputTokens != 15 || events[4].OutputTokens != 3 {
+	if events[4].Kind != EventUsage || events[4].InputTokens != 10 || events[4].CacheReadTokens != 5 || events[4].OutputTokens != 3 {
 		t.Fatalf("unexpected event[4]: %+v", events[4])
 	}
 }
@@ -101,7 +101,7 @@ func TestCodexAppServerParser(t *testing.T) {
 	if events[5].Text != "\n\nSecond para" {
 		t.Fatalf("expected paragraph separator, got %q", events[5].Text)
 	}
-	if events[6].InputTokens != 120 || events[6].OutputTokens != 40 {
+	if events[6].InputTokens != 80 || events[6].CacheReadTokens != 20 || events[6].OutputTokens != 40 {
 		t.Fatalf("unexpected usage: %+v", events[6])
 	}
 }

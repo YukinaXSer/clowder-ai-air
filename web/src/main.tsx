@@ -7,6 +7,7 @@ import "./styles/app.css";
 import "./styles/markdown.css";
 import "./styles/works.css";
 import "./styles/library.css";
+import "./styles/usage.css";
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
