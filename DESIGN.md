@@ -58,7 +58,7 @@ internal/
 web/                         # React 19 + Vite + TypeScript + 原生语义 CSS Token
 ```
 
-同一实例的所有可信成员共享 `<data>.commons/workspace.db`。本机 `clowder db` 直接操作该文件。引擎传递实例的绝对路径和使用提示，不向共享库写入聊天，也不把查询结果自动注入其他会话。共享库初始为空，表结构由成员自行维护。
+同一实例的所有可信成员共享 `<data>.commons/workspace.db`。本机 `clowder db` 直接操作该文件。引擎在系统提示词中传递实例的绝对路径、使用提示与当前 `sqlite_schema` 表结构清单（受字数上限约束），不向共享库写入聊天，也不把表内行数据自动注入其他会话。共享库初始为空，表结构由成员自行维护。
 
 业务 SQLite 核心表：`agents`、`topics`（及 `topic_projects` M:N 关联）、`messages`（单调 `seq` + `channel`（`public`/`dm`）+ `recipient_agent_id` + 折叠步骤 + 拍板卡 + 路由追踪）、`agent_sessions`（`cli_session_id` + 跨成员增量上下文水位线 `last_seen_seq`）、`settings`。
 

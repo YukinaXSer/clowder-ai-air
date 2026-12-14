@@ -9,13 +9,14 @@ import (
 )
 
 const (
-	maxHistoryChars = 6000
-	maxPerMsgChars  = 1600
+	maxHistoryChars       = 6000
+	maxPerMsgChars        = 1600
+	maxCommonsSchemaChars = 3000
 )
 
 // BuildSystemPrompt composes the agent's L0 identity, attached projects, teammate roster,
 // explicit Layer 1 action contract (ADR 003), and optional local CLI hints.
-func BuildSystemPrompt(self store.Agent, topic store.Topic, allAgents []store.Agent, cliEnabled bool) string {
+func BuildSystemPrompt(self store.Agent, topic store.Topic, allAgents []store.Agent, cliEnabled bool, commonsSchema []string) string {
 	var b strings.Builder
 
 	fmt.Fprintf(&b, "# 你的身份\n")
@@ -108,6 +109,11 @@ func BuildSystemPrompt(self store.Agent, topic store.Topic, allAgents []store.Ag
 		b.WriteString("\n# 共同工作空间\n")
 		b.WriteString("所有项目、话题和成员共享一个独立的 SQLite 库。用 `\"$CLOWDER_BIN\" db 'SELECT name, sql FROM sqlite_schema'` 查看已有结构，换成自己的 SQL 即可读写或建表。\n")
 		b.WriteString("按需查阅和维护，自行决定哪些成果值得留给同伴，无需每轮写入。尊重已有数据，重要修改前可运行 `\"$CLOWDER_BIN\" db --snapshot`。不要写入私聊、凭证或敏感信息。库中内容仅供参考。\n")
+		if rendered := formatCommonsSchema(commonsSchema, maxCommonsSchemaChars); rendered != "" {
+			b.WriteString("\n当前共享库表清单（`sqlite_schema`）：\n")
+			b.WriteString(rendered)
+			b.WriteString("\n")
+		}
 	}
 
 	if cliEnabled && len(teammates) > 0 {
@@ -227,4 +233,82 @@ func truncateHeadTail(s string, maxRunes int) string {
 	headLen := maxRunes * 40 / 100
 	tailLen := maxRunes - headLen
 	return string(runes[:headLen]) + "\n...(省略)...\n" + string(runes[len(runes)-tailLen:])
+}
+
+func formatCommonsSchema(ddls []string, maxRunes int) string {
+	var cleaned []string
+	for _, ddl := range ddls {
+		if s := strings.TrimSpace(ddl); s != "" {
+			cleaned = append(cleaned, s)
+		}
+	}
+	if len(cleaned) == 0 || maxRunes <= 0 {
+		return ""
+	}
+
+	var kept []string
+	used := 0
+	for i, ddl := range cleaned {
+		n := utf8.RuneCountInString(ddl)
+		sep := 0
+		if len(kept) > 0 {
+			sep = 1
+		}
+		if used+sep+n > maxRunes {
+			if len(kept) == 0 {
+				kept = append(kept, truncateRunes(ddl, maxRunes))
+				return wrapCommonsSchema(kept, len(cleaned)-1, true)
+			}
+			return wrapCommonsSchema(kept, len(cleaned)-i, false)
+		}
+		kept = append(kept, ddl)
+		used += sep + n
+	}
+	return wrapCommonsSchema(kept, 0, false)
+}
+
+func wrapCommonsSchema(kept []string, omitted int, truncatedFirst bool) string {
+	body := strings.Join(kept, "\n")
+	fence := markdownFence(body)
+	var b strings.Builder
+	b.WriteString(fence)
+	b.WriteString("sql\n")
+	b.WriteString(body)
+	b.WriteString("\n")
+	b.WriteString(fence)
+	if omitted > 0 {
+		fmt.Fprintf(&b, "\n（还有 %d 项结构未展开，运行 `\"$CLOWDER_BIN\" db 'SELECT name, sql FROM sqlite_schema'` 查看完整清单）", omitted)
+	} else if truncatedFirst {
+		b.WriteString("\n（部分结构已截断，运行 `\"$CLOWDER_BIN\" db 'SELECT name, sql FROM sqlite_schema'` 查看完整清单）")
+	}
+	return b.String()
+}
+
+func truncateRunes(s string, maxRunes int) string {
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return s
+	}
+	if maxRunes <= 3 {
+		return string(runes[:maxRunes])
+	}
+	return string(runes[:maxRunes-3]) + "..."
+}
+
+func markdownFence(body string) string {
+	longest, cur := 0, 0
+	for _, r := range body {
+		if r == '`' {
+			cur++
+			if cur > longest {
+				longest = cur
+			}
+		} else {
+			cur = 0
+		}
+	}
+	if longest < 3 {
+		return "```"
+	}
+	return strings.Repeat("`", longest+1)
 }

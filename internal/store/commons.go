@@ -10,30 +10,104 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
 )
 
+func commonsPaths(dataPath string) (dir, path string, err error) {
+	if dataPath == "" {
+		return "", "", errors.New("missing instance data path")
+	}
+	dir, err = filepath.Abs(dataPath + ".commons")
+	if err != nil {
+		return "", "", err
+	}
+	return dir, filepath.Join(dir, "workspace.db"), nil
+}
+
+func ensureDistinctCommons(dataPath, sharedPath string) error {
+	if business, err := os.Stat(dataPath); err == nil {
+		if shared, err := os.Stat(sharedPath); err == nil && os.SameFile(business, shared) {
+			return errors.New("workspace and business database must be separate files")
+		}
+	}
+	return nil
+}
+
+// CommonsSchema reads the table and view DDL definitions from the instance's
+// shared workspace without creating the database or triggering snapshots.
+func CommonsSchema(ctx context.Context, dataPath string) ([]string, error) {
+	if strings.TrimSpace(dataPath) == "" {
+		return nil, nil
+	}
+	_, path, err := commonsPaths(dataPath)
+	if err != nil {
+		return nil, err
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if err = ensureDistinctCommons(dataPath, path); err != nil {
+		return nil, err
+	}
+	if info.Size() == 0 {
+		return nil, nil
+	}
+
+	uri := url.URL{Scheme: "file", Path: filepath.ToSlash(path)}
+	db, err := sql.Open("sqlite", uri.String()+"?mode=ro&_pragma=busy_timeout(1000)&_pragma=query_only(ON)")
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+
+	rows, err := db.QueryContext(ctx, `
+		SELECT sql FROM sqlite_schema
+		WHERE type IN ('table', 'view')
+		  AND sql IS NOT NULL
+		  AND name NOT LIKE 'sqlite_%'
+		ORDER BY CASE type WHEN 'table' THEN 0 ELSE 1 END, name`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var ddls []string
+	for rows.Next() {
+		var ddl string
+		if err = rows.Scan(&ddl); err != nil {
+			return nil, err
+		}
+		ddl = strings.TrimSpace(ddl)
+		if ddl != "" {
+			ddls = append(ddls, ddl)
+		}
+	}
+	if err = rows.Err(); err != nil {
+		return nil, err
+	}
+	return ddls, nil
+}
+
 // RunCommons opens only the instance's shared workspace. No business schema,
 // migrations, history or agent-specific state lives in this database.
 func RunCommons(ctx context.Context, dataPath, query string, snapshot bool, out io.Writer) error {
-	if dataPath == "" {
-		return errors.New("missing instance data path")
-	}
-	dir, err := filepath.Abs(dataPath + ".commons")
+	dir, path, err := commonsPaths(dataPath)
 	if err != nil {
 		return err
 	}
 	if err = os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
-	path := filepath.Join(dir, "workspace.db")
-	if business, err := os.Stat(dataPath); err == nil {
-		if shared, err := os.Stat(path); err == nil && os.SameFile(business, shared) {
-			return errors.New("workspace and business database must be separate files")
-		}
+	if err = ensureDistinctCommons(dataPath, path); err != nil {
+		return err
 	}
 	uri := url.URL{Scheme: "file", Path: filepath.ToSlash(path)}
 	db, err := sql.Open("sqlite", uri.String()+"?_txlock=immediate&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(ON)")

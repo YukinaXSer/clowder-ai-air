@@ -1,12 +1,15 @@
 package engine
 
 import (
+	"bytes"
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/liu-zhengdong/clowder-ai/internal/runtime"
 	"github.com/liu-zhengdong/clowder-ai/internal/store"
@@ -323,7 +326,7 @@ func TestLeadAgentContextPromptInjection(t *testing.T) {
 	}
 	topic := store.Topic{Title: "方案设计", LeadAgentID: "claude"}
 
-	leadPrompt := BuildSystemPrompt(agents[0], topic, agents, true)
+	leadPrompt := BuildSystemPrompt(agents[0], topic, agents, true, nil)
 	if !strings.Contains(leadPrompt, "统筹（综合执笔人）") || !strings.Contains(leadPrompt, "唯一一份清晰方案") {
 		t.Fatalf("expected lead synthesis rules in lead prompt, got:\n%s", leadPrompt)
 	}
@@ -331,7 +334,7 @@ func TestLeadAgentContextPromptInjection(t *testing.T) {
 		t.Fatalf("expected peer DM hint when peerEnabled=true, got:\n%s", leadPrompt)
 	}
 
-	peerPrompt := BuildSystemPrompt(agents[1], topic, agents, false)
+	peerPrompt := BuildSystemPrompt(agents[1], topic, agents, false, nil)
 	if !strings.Contains(peerPrompt, "统筹**是 **林深（`claude`）") || !strings.Contains(peerPrompt, "提出明确异议") {
 		t.Fatalf("expected peer collaboration & objection rules in peer prompt, got:\n%s", peerPrompt)
 	}
@@ -581,14 +584,61 @@ func TestMentionRenamedAgentFollowsNewName(t *testing.T) {
 	}
 }
 
+func TestFormatCommonsSchema(t *testing.T) {
+	if got := formatCommonsSchema(nil, maxCommonsSchemaChars); got != "" {
+		t.Fatalf("expected empty for nil, got %q", got)
+	}
+	if got := formatCommonsSchema([]string{"  ", "\n"}, maxCommonsSchemaChars); got != "" {
+		t.Fatalf("expected empty for blank entries, got %q", got)
+	}
+
+	normal := formatCommonsSchema([]string{
+		"CREATE TABLE user_profile (key TEXT PRIMARY KEY, value TEXT)",
+		"CREATE VIEW brief AS SELECT * FROM user_profile",
+	}, maxCommonsSchemaChars)
+	if !strings.HasPrefix(normal, "```sql\n") || !strings.HasSuffix(normal, "\n```") ||
+		!strings.Contains(normal, "CREATE TABLE user_profile") || !strings.Contains(normal, "CREATE VIEW brief") {
+		t.Fatalf("unexpected normal schema formatting:\n%s", normal)
+	}
+
+	// Budget overflow after first table reports remaining count.
+	ddls := []string{
+		"CREATE TABLE t1 (id INT)",
+		"CREATE TABLE t2 (id INT, note TEXT)",
+		"CREATE TABLE t3 (id INT, body TEXT)",
+	}
+	truncated := formatCommonsSchema(ddls, 30)
+	if !strings.Contains(truncated, "CREATE TABLE t1") || strings.Contains(truncated, "CREATE TABLE t2") ||
+		!strings.Contains(truncated, "还有 2 项结构未展开") {
+		t.Fatalf("unexpected truncated schema formatting:\n%s", truncated)
+	}
+
+	// Single oversized UTF-8 DDL truncates safely on rune boundaries.
+	giant := "CREATE TABLE 用户画像 (偏好 TEXT, 说明 TEXT -- " + strings.Repeat("甲乙丙丁", 20) + ")"
+	giantOut := formatCommonsSchema([]string{giant}, 32)
+	if !utf8.ValidString(giantOut) || !strings.Contains(giantOut, "...") || !strings.Contains(giantOut, "部分结构已截断") {
+		t.Fatalf("unexpected giant DDL formatting:\n%s", giantOut)
+	}
+
+	// Triple backticks inside DDL trigger a wider fence.
+	withTicks := formatCommonsSchema([]string{"CREATE TABLE notes (body TEXT -- ```fence```)"}, maxCommonsSchemaChars)
+	if !strings.HasPrefix(withTicks, "````sql\n") || !strings.HasSuffix(withTicks, "\n````") {
+		t.Fatalf("expected 4-backtick fence, got:\n%s", withTicks)
+	}
+}
+
 func TestSharedWorkspacePromptAndEnv(t *testing.T) {
 	self := store.Agent{ID: "solo", Available: true}
-	prompt := BuildSystemPrompt(self, store.Topic{}, []store.Agent{self}, true)
+	prompt := BuildSystemPrompt(self, store.Topic{}, []store.Agent{self}, true, nil)
 	if !strings.Contains(prompt, `"$CLOWDER_BIN" db`) || !strings.Contains(prompt, "私聊、凭证") || strings.Contains(prompt, "peer send") {
 		t.Fatalf("unexpected solo CLI instructions: %s", prompt)
 	}
+	if strings.Contains(prompt, "当前共享库表清单") {
+		t.Fatalf("unexpected schema section when schema is empty: %s", prompt)
+	}
+
 	data := filepath.Join(t.TempDir(), "instance.db")
-	runs := make(chan runtime.RunRequest, 2)
+	runs := make(chan runtime.RunRequest, 3)
 	eng, st := setupTestEngine(t, func(_ context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
 		runs <- req
 		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "done"})
@@ -613,8 +663,42 @@ func TestSharedWorkspacePromptAndEnv(t *testing.T) {
 			if req.Env["CLOWDER_DATA_PATH"] != data || req.Env["CLOWDER_BIN"] != "/bin/clowder" || req.Cwd != project.Path || !strings.Contains(req.SystemPrompt, "sqlite_schema") {
 				t.Fatalf("missing workspace CLI in %s: %v", req.Cwd, req.Env)
 			}
+			if strings.Contains(req.SystemPrompt, "当前共享库表清单") {
+				t.Fatalf("expected no schema listing before workspace exists, got:\n%s", req.SystemPrompt)
+			}
 		default:
 			t.Fatal("agent did not run")
 		}
+	}
+	if _, err := os.Stat(data + ".commons"); !os.IsNotExist(err) {
+		t.Fatalf("expected .commons not to be created by prompt building, err=%v", err)
+	}
+
+	// Once tables exist in the shared workspace, system prompt includes their DDL.
+	var out bytes.Buffer
+	if err := store.RunCommons(t.Context(), data, "CREATE TABLE user_profile (key TEXT PRIMARY KEY, value TEXT)", false, &out); err != nil {
+		t.Fatalf("RunCommons: %v", err)
+	}
+	ctx := t.Context()
+	project, err := st.EnsureProject(ctx, "profile-check", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	topic, err := st.CreateTopic(ctx, store.Topic{Title: "schema"}, []string{project.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = eng.PostUserMessage(ctx, PostInput{TopicID: topic.ID, Content: "@claude hello"}); err != nil {
+		t.Fatal(err)
+	}
+	eng.Wait()
+	select {
+	case req := <-runs:
+		if !strings.Contains(req.SystemPrompt, "当前共享库表清单") ||
+			!strings.Contains(req.SystemPrompt, "CREATE TABLE user_profile (key TEXT PRIMARY KEY, value TEXT)") {
+			t.Fatalf("expected shared workspace schema in system prompt, got:\n%s", req.SystemPrompt)
+		}
+	default:
+		t.Fatal("agent did not run")
 	}
 }

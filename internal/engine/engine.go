@@ -883,7 +883,13 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 	unseen, _ := e.store.ListMessages(ctx, task.topicID, afterSeq)
 
 	apiURL, binPath, dataPath := e.getCLIEnv()
-	sysPrompt := BuildSystemPrompt(agent, tp, allAgents, apiURL != "")
+	var commonsSchema []string
+	if apiURL != "" && dataPath != "" {
+		schemaCtx, cancelSchema := context.WithTimeout(ctx, 2*time.Second)
+		commonsSchema, _ = store.CommonsSchema(schemaCtx, dataPath)
+		cancelSchema()
+	}
+	sysPrompt := BuildSystemPrompt(agent, tp, allAgents, apiURL != "", commonsSchema)
 	turnPrompt := BuildTurnPrompt(agent, agentNames, unseen, task.trigger, task.critique, task.handoffGoal)
 
 	cwd := ""
