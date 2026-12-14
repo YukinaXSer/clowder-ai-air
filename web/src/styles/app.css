@@ -1442,27 +1442,6 @@
   flex-shrink: 0;
 }
 
-.avatar-pop-emojis {
-  display: flex;
-  justify-content: space-between;
-  padding: 4px 2px;
-  border-top: 1px solid var(--hairline);
-  border-bottom: 1px solid var(--hairline);
-  margin: 2px 0;
-}
-
-.avatar-pop-em {
-  width: 28px;
-  height: 28px;
-  border-radius: 6px;
-  font-size: 15px;
-}
-
-.avatar-pop-em:hover,
-.avatar-pop-em.is-active {
-  background: var(--selected);
-}
-
 .member-adv summary {
   cursor: pointer;
   list-style: none;

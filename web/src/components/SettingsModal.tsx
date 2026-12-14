@@ -16,7 +16,7 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   api,
   type Agent,
@@ -44,8 +44,6 @@ interface SettingsModalProps {
   onProjectsChanged: () => Promise<void>;
   onClose: () => void;
 }
-
-const QUICK_EMOJIS = ["🧭", "⚡", "🔍", "📐", "🎯", "✦"];
 
 const TAB_TITLES: Record<SettingsTab, string> = {
   members: "团队成员",
@@ -80,6 +78,7 @@ export function SettingsModal({
   const [savingMember, setSavingMember] = useState(false);
   const [memberNotice, setMemberNotice] = useState("");
   const [memberErr, setMemberErr] = useState("");
+  const avatarFileInputRef = useRef<HTMLInputElement>(null);
 
   // Decision tab state
   const [cfg, setCfg] = useState<DecisionAPIConfig | null>(null);
@@ -484,11 +483,29 @@ export function SettingsModal({
                         className="member-avatar-box"
                         onClick={(e) => e.stopPropagation()}
                       >
+                        <input
+                          ref={avatarFileInputRef}
+                          type="file"
+                          accept="image/*"
+                          style={{ display: "none" }}
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            if (f) void handleUploadAvatar(f);
+                            e.target.value = "";
+                          }}
+                        />
                         <button
                           type="button"
                           className="member-avatar-edit"
-                          title="点击更换头像"
-                          onClick={() => setOpenPop(openPop === "avatar" ? "none" : "avatar")}
+                          title={draft.avatar.trim() ? "点击更换或还原头像" : "点击上传自定义头像"}
+                          onClick={() => {
+                            if (!draft.avatar.trim()) {
+                              setOpenPop("none");
+                              avatarFileInputRef.current?.click();
+                            } else {
+                              setOpenPop(openPop === "avatar" ? "none" : "avatar");
+                            }
+                          }}
                         >
                           <AgentAvatar agent={draft} size={46} showHarnessCorner />
                           <span className="member-avatar-hover">
@@ -496,40 +513,22 @@ export function SettingsModal({
                           </span>
                         </button>
 
-                        {openPop === "avatar" && (
+                        {openPop === "avatar" && Boolean(draft.avatar.trim()) && (
                           <div
                             className="custom-pop"
-                            style={{ width: 204, top: "calc(100% + 6px)", left: 0 }}
+                            style={{ width: 172, top: "calc(100% + 6px)", left: 0 }}
                           >
-                            <label className="custom-pop-item">
+                            <button
+                              type="button"
+                              className="custom-pop-item"
+                              onClick={() => {
+                                setOpenPop("none");
+                                avatarFileInputRef.current?.click();
+                              }}
+                            >
                               <ImagePlus size={14} />
-                              <span>上传本地图片…</span>
-                              <input
-                                type="file"
-                                accept="image/*"
-                                style={{ display: "none" }}
-                                onChange={(e) => {
-                                  const f = e.target.files?.[0];
-                                  if (f) void handleUploadAvatar(f);
-                                  e.target.value = "";
-                                }}
-                              />
-                            </label>
-                            <div className="avatar-pop-emojis">
-                              {QUICK_EMOJIS.map((em) => (
-                                <button
-                                  key={em}
-                                  type="button"
-                                  className={`avatar-pop-em${draft.avatar === `emoji:${em}` ? " is-active" : ""}`}
-                                  onClick={() => {
-                                    setDraft({ ...draft, avatar: `emoji:${em}` });
-                                    setOpenPop("none");
-                                  }}
-                                >
-                                  {em}
-                                </button>
-                              ))}
-                            </div>
+                              <span>更换图片…</span>
+                            </button>
                             <button
                               type="button"
                               className="custom-pop-item"
@@ -539,7 +538,7 @@ export function SettingsModal({
                               }}
                             >
                               <HarnessGlyph adapter={draft.adapter} size={14} />
-                              <span>使用官方图标</span>
+                              <span>还原为官方图标</span>
                             </button>
                           </div>
                         )}
