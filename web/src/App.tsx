@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   EMPTY_TOPIC_TABS,
-  makeDiffCenterTab,
   makeFileCenterTab,
   type CenterTab,
   type TopicCenterTabs,
@@ -16,6 +15,7 @@ import { SettingsModal, type ThemePref } from "./components/SettingsModal";
 import { Sidebar } from "./components/Sidebar";
 import { UsagePage } from "./components/UsagePage";
 import { WorksLibrary } from "./components/WorksLibrary";
+import { type BrowsingWorktree } from "./components/WorktreePopover";
 import {
   api,
   subscribeGlobalEvents,
@@ -23,6 +23,7 @@ import {
   type Agent,
   type Message,
   type Project,
+  type ProjectWorktrees,
   type Topic,
   type TreeListing,
   type Work,
@@ -232,6 +233,54 @@ export function App() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchInitialQuery, setSearchInitialQuery] = useState("");
   const [focusMessageId, setFocusMessageId] = useState<string | null>(null);
+  const [worktreeRepos, setWorktreeRepos] = useState<ProjectWorktrees[]>([]);
+  const [worktreesLoading, setWorktreesLoading] = useState(false);
+  const [browseWorktree, setBrowseWorktree] = useState<BrowsingWorktree | null>(null);
+  const worktreeRefreshTimerRef = useRef<number | null>(null);
+  const worktreeTopicRef = useRef<string | null>(null);
+
+  const loadWorktrees = useCallback(async (topicId: string | null, silent = false) => {
+    if (!topicId) {
+      setWorktreeRepos([]);
+      return;
+    }
+    worktreeTopicRef.current = topicId;
+    if (!silent) setWorktreesLoading(true);
+    try {
+      const repos = await api.getTopicWorktrees(topicId);
+      if (worktreeTopicRef.current === topicId) {
+        setWorktreeRepos(repos);
+      }
+    } catch {
+      // keep last known worktree snapshot on transient errors
+    } finally {
+      if (!silent && worktreeTopicRef.current === topicId) {
+        setWorktreesLoading(false);
+      }
+    }
+  }, []);
+
+  const scheduleWorktreeRefresh = useCallback(
+    (topicId: string | null) => {
+      if (!topicId) return;
+      if (worktreeRefreshTimerRef.current !== null) {
+        window.clearTimeout(worktreeRefreshTimerRef.current);
+      }
+      worktreeRefreshTimerRef.current = window.setTimeout(() => {
+        worktreeRefreshTimerRef.current = null;
+        void loadWorktrees(topicId, true);
+      }, 450);
+    },
+    [loadWorktrees],
+  );
+
+  useEffect(() => {
+    return () => {
+      if (worktreeRefreshTimerRef.current !== null) {
+        window.clearTimeout(worktreeRefreshTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -423,6 +472,9 @@ export function App() {
           });
           setExternalTopic((prev) => (prev?.id === updated.id ? null : prev));
         }
+        if (worktreeTopicRef.current) {
+          scheduleWorktreeRefresh(worktreeTopicRef.current);
+        }
       },
       onTopicDeleted: ({ topicId }) => {
         deleteTopicScrollSnapshot(topicId);
@@ -443,7 +495,7 @@ export function App() {
         removeWork(id);
       },
     });
-  }, [refreshTopics, refreshWorks, upsertWork, removeWork]);
+  }, [refreshTopics, refreshWorks, upsertWork, removeWork, scheduleWorktreeRefresh]);
 
   // Load topic metadata directly when viewing an archived topic (not in active sidebar list).
   useEffect(() => {
@@ -611,6 +663,9 @@ export function App() {
               ),
             };
           });
+          if (d.event.type === "tool_use") {
+            scheduleWorktreeRefresh(topicId);
+          }
         },
         onMessageDone: (done) => {
           setTopicMessages((prev) => {
@@ -620,6 +675,7 @@ export function App() {
               items: sortTimelineMessages(prev.items.map((m) => (m.id === done.id ? done : m))),
             };
           });
+          scheduleWorktreeRefresh(topicId);
           if (
             !creatingNewTopicRef.current &&
             done.senderType === "agent" &&
@@ -658,6 +714,7 @@ export function App() {
             else set.delete(st.agentId);
             return Array.from(set);
           });
+          scheduleWorktreeRefresh(topicId);
         },
         onFSTreeUpdated: (listing) => {
           fsTreeListenerRef.current?.(listing);
@@ -670,7 +727,7 @@ export function App() {
       window.clearTimeout(fallbackTimer);
       unsub();
     };
-  }, [activeTopicId, watchClientId, loadTopicData, markReadIfVisible, refreshTopics]);
+  }, [activeTopicId, watchClientId, loadTopicData, markReadIfVisible, refreshTopics, scheduleWorktreeRefresh]);
 
   // Clear unread when switching back to the browser tab while viewing an unread topic.
   useEffect(() => {
@@ -698,6 +755,45 @@ export function App() {
   const activeTopicWorks = useMemo(
     () => (activeTopic ? works.filter((w) => w.topicId === activeTopic.id) : []),
     [works, activeTopic],
+  );
+  const activeProjectPathsKey = useMemo(
+    () => (activeTopic ? activeTopic.projects.map((p) => p.path).join("\0") : ""),
+    [activeTopic],
+  );
+
+  // Reset browsed worktree when switching topics.
+  useEffect(() => {
+    setBrowseWorktree(null);
+  }, [activeTopicId]);
+
+  // Refresh worktree list whenever topic, attached projects, or reconnect changes.
+  useEffect(() => {
+    if (!activeTopic || creatingNewTopic || activeTopic.projects.length === 0) {
+      worktreeTopicRef.current = null;
+      setWorktreeRepos([]);
+      return;
+    }
+    void loadWorktrees(activeTopic.id, false);
+  }, [activeTopic?.id, activeProjectPathsKey, creatingNewTopic, fsReconnectTick, loadWorktrees]);
+
+  const handleRemoveWorktrees = useCallback(
+    async (projectId: string, paths: string[]): Promise<string | null> => {
+      if (!activeTopic) return null;
+      try {
+        const res = await api.removeTopicWorktrees(activeTopic.id, { projectId, paths });
+        setWorktreeRepos(res.repos);
+        if (browseWorktree && res.removed.includes(browseWorktree.path)) {
+          setBrowseWorktree(null);
+        }
+        if (res.failed && res.failed.length > 0) {
+          return res.failed.map((f) => f.error).join("；");
+        }
+        return null;
+      } catch (e) {
+        return e instanceof Error ? e.message : "移除 worktree 失败";
+      }
+    },
+    [activeTopic, browseWorktree],
   );
 
   const updateKnownTopic = useCallback((updated: Topic) => {
@@ -923,6 +1019,17 @@ export function App() {
               onFocusMessageHandled={() => setFocusMessageId(null)}
               onSelectTopic={openTopicById}
               onOpenWork={(workId, version) => openWorkView(workId, version)}
+              worktreeRepos={worktreeRepos}
+              worktreesLoading={worktreesLoading}
+              onRefreshWorktrees={() => loadWorktrees(activeTopic.id, false)}
+              onBrowseWorktree={(wt) => {
+                const isMain = worktreeRepos.some((r) =>
+                  r.worktrees.some((w) => w.isMain && w.path === wt.path),
+                );
+                setBrowseWorktree(isMain ? null : wt);
+                setSceneOpen(true);
+              }}
+              onRemoveWorktrees={handleRemoveWorktrees}
             />
 
             {sceneOpen && (
@@ -950,11 +1057,10 @@ export function App() {
                     return st.tabs.find((t) => t.id === st.activeTabId) ?? null;
                   })()
                 }
+                browseWorktree={browseWorktree}
+                onResetBrowseWorktree={() => setBrowseWorktree(null)}
                 onOpenFile={(fileRef) =>
                   upsertCenterTab(activeTopic.id, makeFileCenterTab(fileRef, activeTopic.projects))
-                }
-                onOpenDiff={(diff) =>
-                  upsertCenterTab(activeTopic.id, makeDiffCenterTab(diff))
                 }
                 onQuoteFile={(refText) => {
                   updateDraftForKey(activeTopic.id, (prev) => ({

@@ -219,6 +219,9 @@ func (s *Server) handleGetTopicFile(w http.ResponseWriter, r *http.Request) {
 	for _, p := range tp.Projects {
 		addRoot(p.Path)
 	}
+	for _, wtRoot := range s.topicWorktreeRoots(r.Context(), tp) {
+		addRoot(wtRoot)
+	}
 	if vdir, vErr := s.engine.TopicVisualDir(topicID); vErr == nil && vdir != "" {
 		addRoot(vdir)
 	}

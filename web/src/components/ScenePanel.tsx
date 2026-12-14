@@ -4,7 +4,6 @@ import {
   ChevronRight,
   Eye,
   EyeOff,
-  FileDiff,
   FilePlus,
   Files,
   Folder,
@@ -22,8 +21,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   api,
   type FSSearchHit,
-  type GitChangeFile,
-  type GitRepoStatus,
   type Project,
   type Topic,
   type TreeEntry,
@@ -35,8 +32,9 @@ import { CLOWDER_FILE_REF_MIME } from "./Composer";
 import { FileTypeIcon } from "./FileTypeIcon";
 import { FolderPickerPopover, shortenHomePath } from "./FolderPickerPopover";
 import { WORK_KIND_LABELS, formatRelativeWorkTime } from "./WorkPreviewSurface";
+import { type BrowsingWorktree } from "./WorktreePopover";
 
-type PanelTab = "files" | "changes" | "works";
+type PanelTab = "files" | "works";
 type SortMode = "name" | "modified" | "type";
 
 const SORT_LABELS: Record<SortMode, string> = {
@@ -101,13 +99,9 @@ interface ScenePanelProps {
   onSetPrimaryProject: (projectId: string) => Promise<void>;
   onClose: () => void;
   activeCenterTab?: CenterTab | null;
+  browseWorktree?: BrowsingWorktree | null;
+  onResetBrowseWorktree?: () => void;
   onOpenFile: (fileRef: string) => void;
-  onOpenDiff: (diff: {
-    repoPath: string;
-    repoName: string;
-    relPath: string;
-    status: string;
-  }) => void;
   onQuoteFile: (refText: string) => void;
   onOpenWork: (workId: string, version?: number) => void;
 }
@@ -127,8 +121,9 @@ export function ScenePanel({
   onSetPrimaryProject,
   onClose,
   activeCenterTab,
+  browseWorktree,
+  onResetBrowseWorktree,
   onOpenFile,
-  onOpenDiff,
   onQuoteFile,
   onOpenWork,
 }: ScenePanelProps) {
@@ -162,14 +157,33 @@ export function ScenePanel({
   const [searchLoading, setSearchLoading] = useState(false);
   const [searchTruncated, setSearchTruncated] = useState(false);
 
-  // Git changes state
-  const [gitRepos, setGitRepos] = useState<GitRepoStatus[]>([]);
-  const [gitLoading, setGitLoading] = useState(false);
-
   const sortMenuRef = useRef<HTMLDivElement>(null);
   const treeCacheRef = useRef(treeCache);
   treeCacheRef.current = treeCache;
-  const gitRefreshTimerRef = useRef<number | null>(null);
+
+  const effectiveProjects = useMemo<Project[]>(() => {
+    if (browseWorktree) {
+      return [
+        {
+          id: `wt:${browseWorktree.path}`,
+          name: browseWorktree.dirName || browseWorktree.branch,
+          path: browseWorktree.path,
+          createdAt: "",
+        },
+      ];
+    }
+    return topic.projects;
+  }, [browseWorktree, topic.projects]);
+
+  // Switch straight to Files tab when picking a worktree to browse.
+  useEffect(() => {
+    if (browseWorktree) {
+      setActiveTab("files");
+      setSearchQuery("");
+      setSelectedPath(null);
+      setSelectedIsDir(false);
+    }
+  }, [browseWorktree?.path]);
 
   // Reset transient topic-local states when switching topics.
   useEffect(() => {
@@ -216,52 +230,6 @@ export function ScenePanel({
     }
   }, [creating]);
 
-  const loadGitStatus = useCallback(
-    async (silent = false) => {
-      if (topic.projects.length === 0) {
-        setGitRepos([]);
-        return;
-      }
-      if (!silent) setGitLoading(true);
-      try {
-        const repos = await api.getTopicGitStatus(topic.id);
-        setGitRepos(repos);
-      } catch {
-        // keep last known git status on transient errors
-      } finally {
-        if (!silent) setGitLoading(false);
-      }
-    },
-    [topic.id, topic.projects.length],
-  );
-
-  const scheduleGitRefresh = useCallback(() => {
-    if (gitRefreshTimerRef.current !== null) {
-      window.clearTimeout(gitRefreshTimerRef.current);
-    }
-    gitRefreshTimerRef.current = window.setTimeout(() => {
-      gitRefreshTimerRef.current = null;
-      void loadGitStatus(true);
-    }, 350);
-  }, [loadGitStatus]);
-
-  useEffect(() => {
-    return () => {
-      if (gitRefreshTimerRef.current !== null) {
-        window.clearTimeout(gitRefreshTimerRef.current);
-      }
-    };
-  }, []);
-
-  // Load git status on topic/project change, reconnect, or switching to Changes tab.
-  const projectPathsKey = useMemo(
-    () => topic.projects.map((p) => p.path).join("\0"),
-    [topic.projects],
-  );
-  useEffect(() => {
-    void loadGitStatus(activeTab !== "changes");
-  }, [topic.id, projectPathsKey, fsReconnectTick, activeTab, loadGitStatus]);
-
   const applyTreeListings = useCallback((listings: TreeListing[]) => {
     if (listings.length === 0) return;
     setTreeCache((prev) => {
@@ -297,9 +265,8 @@ export function ScenePanel({
   useEffect(() => {
     return subscribeFSTree((listing) => {
       applyTreeListings([listing]);
-      scheduleGitRefresh();
     });
-  }, [subscribeFSTree, applyTreeListings, scheduleGitRefresh]);
+  }, [subscribeFSTree, applyTreeListings]);
 
   // Compute deterministic list of currently visible directories to watch.
   const watchedDirs = useMemo(() => {
@@ -317,14 +284,14 @@ export function ScenePanel({
         }
       }
     };
-    for (const p of topic.projects) {
+    for (const p of effectiveProjects) {
       if (expandedRepos[p.path] !== false) {
         walk(p.path);
       }
     }
     out.sort();
     return out;
-  }, [topic.projects, expandedRepos, expandedDirs, treeCache]);
+  }, [effectiveProjects, expandedRepos, expandedDirs, treeCache]);
 
   const watchedDirsKey = watchedDirs.join("\0");
 
@@ -390,7 +357,7 @@ export function ScenePanel({
   useEffect(() => {
     if (activeTab !== "files") return;
     const q = searchQuery.trim();
-    if (!q || topic.projects.length === 0) {
+    if (!q || effectiveProjects.length === 0) {
       setSearchResults([]);
       setSearchTruncated(false);
       setSearchLoading(false);
@@ -401,7 +368,7 @@ export function ScenePanel({
     setSearchLoading(true);
     const timer = window.setTimeout(() => {
       void api
-        .searchTopicFS(topic.id, q, showHidden)
+        .searchTopicFS(topic.id, q, showHidden, browseWorktree?.path)
         .then((res) => {
           if (cancelled) return;
           setSearchResults(res.results);
@@ -419,7 +386,7 @@ export function ScenePanel({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [activeTab, searchQuery, showHidden, topic.id, topic.projects.length]);
+  }, [activeTab, searchQuery, showHidden, topic.id, effectiveProjects.length, browseWorktree?.path]);
 
   const handleRefresh = useCallback(async () => {
     if (refreshing) return;
@@ -431,27 +398,24 @@ export function ScenePanel({
           const trees = await api.setTopicFSWatch(topic.id, watchClientId, paths);
           applyTreeListings(Object.values(trees));
         }
-        await loadGitStatus(true);
-      } else {
-        await loadGitStatus(false);
       }
     } finally {
       window.setTimeout(() => setRefreshing(false), 260);
     }
-  }, [refreshing, activeTab, watchedDirsKey, watchClientId, topic.id, applyTreeListings, loadGitStatus]);
+  }, [refreshing, activeTab, watchedDirsKey, watchClientId, topic.id, applyTreeListings]);
 
   const resolveCreateParent = useCallback((): string | null => {
-    if (topic.projects.length === 0) return null;
+    if (effectiveProjects.length === 0) return null;
     if (selectedPath) {
-      for (const proj of topic.projects) {
+      for (const proj of effectiveProjects) {
         const prefix = proj.path.endsWith("/") ? proj.path : `${proj.path}/`;
         if (selectedPath === proj.path || selectedPath.startsWith(prefix)) {
           return selectedIsDir ? selectedPath : parentDirOf(selectedPath);
         }
       }
     }
-    return topic.projects[0].path;
-  }, [topic.projects, selectedPath, selectedIsDir]);
+    return effectiveProjects[0].path;
+  }, [effectiveProjects, selectedPath, selectedIsDir]);
 
   const startInlineCreate = useCallback(
     (isDir: boolean) => {
@@ -464,7 +428,7 @@ export function ScenePanel({
       setCreating({ parentPath, isDir });
 
       // Ensure parent repo & directory are expanded so the inline input is visible.
-      const ownerRepo = topic.projects.find(
+      const ownerRepo = effectiveProjects.find(
         (p) => parentPath === p.path || parentPath.startsWith(`${p.path}/`),
       );
       if (ownerRepo) {
@@ -474,7 +438,7 @@ export function ScenePanel({
         }
       }
     },
-    [resolveCreateParent, topic.projects],
+    [resolveCreateParent, effectiveProjects],
   );
 
   const submitInlineCreate = async () => {
@@ -506,7 +470,6 @@ export function ScenePanel({
       } else {
         onOpenFile(res.entry.path);
       }
-      scheduleGitRefresh();
     } catch (e) {
       setCreateError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -521,7 +484,7 @@ export function ScenePanel({
   };
 
   const revealDirInTree = (hit: FSSearchHit) => {
-    const repo = topic.projects.find((p) => p.id === hit.repoId);
+    const repo = effectiveProjects.find((p) => p.id === hit.repoId) ?? effectiveProjects[0];
     if (!repo) return;
     setSearchQuery("");
     setExpandedRepos((prev) => ({ ...prev, [repo.path]: true }));
@@ -538,23 +501,7 @@ export function ScenePanel({
     setSelectedIsDir(true);
   };
 
-  const totalChanges = useMemo(
-    () => gitRepos.reduce((sum, r) => sum + r.files.length, 0),
-    [gitRepos],
-  );
-  const totalDiffStats = useMemo(() => {
-    let add = 0;
-    let del = 0;
-    for (const r of gitRepos) {
-      for (const f of r.files) {
-        add += f.additions;
-        del += f.deletions;
-      }
-    }
-    return { add, del };
-  }, [gitRepos]);
-
-  const singleRepo = topic.projects.length === 1;
+  const singleRepo = effectiveProjects.length === 1;
   const attachedPaths = topic.projects.map((p) => p.path);
 
   const renderInlineCreateRow = (depth: number) => {
@@ -733,140 +680,9 @@ export function ScenePanel({
     );
   };
 
-  const renderChangesBody = () => {
-    if (topic.projects.length === 0) {
-      return (
-        <div className="scene-empty">
-          <p>尚未关联本地文件夹。</p>
-          <button
-            type="button"
-            className="scene-empty-btn"
-            onClick={() => onRefPickerOpenChange(true)}
-          >
-            <FolderPlus size={14} />
-            <span>挂载工作目录</span>
-          </button>
-        </div>
-      );
-    }
-
-    if (gitLoading && gitRepos.length === 0) {
-      return <div className="scene-empty-note">正在检查 Git 更改…</div>;
-    }
-
-    const anyGitRepo = gitRepos.some((r) => r.isGitRepo);
-    if (!anyGitRepo && gitRepos.length > 0) {
-      return <div className="scene-empty-note">当前目录不是 Git 仓库</div>;
-    }
-
-    const q = searchQuery.trim().toLowerCase();
-    const filteredRepos = gitRepos
-      .filter((r) => r.isGitRepo)
-      .map((r) => ({
-        ...r,
-        files: q
-          ? r.files.filter(
-              (f) =>
-                f.relPath.toLowerCase().includes(q) ||
-                r.projectName.toLowerCase().includes(q),
-            )
-          : r.files,
-      }));
-
-    const shownCount = filteredRepos.reduce((sum, r) => sum + r.files.length, 0);
-    if (shownCount === 0) {
-      return (
-        <div className="scene-empty-note">
-          {q ? "没有匹配的更改文件" : "工作区干净，暂无未提交更改"}
-        </div>
-      );
-    }
-
-    const showRepoHead = filteredRepos.length > 1;
-    return filteredRepos.map((repo, idx) => {
-      if (repo.files.length === 0) return null;
-      return (
-        <div key={repo.projectId} className="repo-block">
-          {showRepoHead && idx > 0 && <div className="scene-divider" />}
-          {showRepoHead && (
-            <div className="git-repo-head">
-              <span className="repo-name">{repo.projectName}</span>
-              {repo.branch && (
-                <span className="git-branch-chip">
-                  <GitBranch size={11} />
-                  {repo.branch}
-                </span>
-              )}
-              <span className="git-count-chip">{repo.files.length}</span>
-            </div>
-          )}
-          {repo.files.map((file: GitChangeFile) => {
-            const { fileName, dirPart } = splitRelPath(file.relPath);
-            const isOpenDiff =
-              activeCenterTab?.kind === "diff" &&
-              activeCenterTab.repoPath === repo.projectPath &&
-              activeCenterTab.relPath === file.relPath;
-            const isSelected = isOpenDiff || (!activeCenterTab && selectedPath === file.path);
-            return (
-              <div
-                key={file.path}
-                className={`git-change-row${isSelected ? " is-selected" : ""}`}
-                title={file.relPath}
-                onClick={() => {
-                  setSelectedPath(file.path);
-                  setSelectedIsDir(false);
-                  onOpenDiff({
-                    repoPath: repo.projectPath,
-                    repoName: repo.projectName,
-                    relPath: file.relPath,
-                    status: file.status,
-                  });
-                }}
-              >
-                <FileTypeIcon name={fileName} size={15} />
-                <div className="git-change-main">
-                  <span className="git-change-name">{fileName}</span>
-                  {dirPart && <span className="git-change-dir">{dirPart}</span>}
-                </div>
-                <div className="git-change-right">
-                  {(file.additions > 0 || file.deletions > 0) && (
-                    <span className="git-diff-stat">
-                      {file.additions > 0 && (
-                        <span className="is-add">+{file.additions}</span>
-                      )}
-                      {file.deletions > 0 && (
-                        <span className="is-del">-{file.deletions}</span>
-                      )}
-                    </span>
-                  )}
-                  <span className={`git-status-letter is-${file.status.toLowerCase()}`}>
-                    {file.status}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  className="tree-quote-btn"
-                  title="引用文件路径到输入框"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onQuoteFile(`\`${repo.projectName}/${file.relPath}\``);
-                  }}
-                >
-                  <MessageSquareQuote size={13} />
-                </button>
-              </div>
-            );
-          })}
-        </div>
-      );
-    });
-  };
-
-  const primaryGitBranch = gitRepos.find((r) => r.isGitRepo && r.branch)?.branch ?? "";
-
   return (
     <aside className="scene-col">
-      {/* Row 1: Top Tabs (文件 / 更改 / +) + Collapse */}
+      {/* Row 1: Top Tabs (文件 / 作品 / +) + Collapse */}
       <div className="scene-head">
         <div className="scene-tabs" role="tablist" aria-label="右侧面板">
           <button
@@ -878,19 +694,6 @@ export function ScenePanel({
           >
             <Files size={14} strokeWidth={1.8} />
             <span>文件</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === "changes"}
-            className={`scene-tab${activeTab === "changes" ? " is-active" : ""}`}
-            onClick={() => setActiveTab("changes")}
-          >
-            <FileDiff size={14} strokeWidth={1.8} />
-            <span>更改</span>
-            {totalChanges > 0 && (
-              <span className="scene-tab-count">{totalChanges}</span>
-            )}
           </button>
           <button
             type="button"
@@ -1024,39 +827,21 @@ export function ScenePanel({
             </button>
           </div>
         </div>
-      ) : (
-        <div className="scene-subbar">
-          <div className="git-sub-summary">
-            {primaryGitBranch ? (
-              <span className="git-sub-branch" title={`当前分支：${primaryGitBranch}`}>
-                <GitBranch size={13} strokeWidth={1.8} />
-                <span>{primaryGitBranch}</span>
-              </span>
-            ) : (
-              <span className="git-sub-label">工作区更改</span>
-            )}
-            {(totalDiffStats.add > 0 || totalDiffStats.del > 0) && (
-              <span className="git-diff-stat">
-                {totalDiffStats.add > 0 && (
-                  <span className="is-add">+{totalDiffStats.add}</span>
-                )}
-                {totalDiffStats.del > 0 && (
-                  <span className="is-del">-{totalDiffStats.del}</span>
-                )}
-              </span>
-            )}
-          </div>
-          <div className="scene-actions">
-            <button
-              type="button"
-              className={`scene-act-btn${refreshing || gitLoading ? " is-spinning" : ""}`}
-              title="刷新更改"
-              aria-label="刷新更改"
-              onClick={() => void handleRefresh()}
-            >
-              <RefreshCw size={14} strokeWidth={1.7} />
-            </button>
-          </div>
+      ) : null}
+
+      {activeTab === "files" && browseWorktree && (
+        <div className="scene-wt-banner" title={shortenHomePath(browseWorktree.path)}>
+          <span className="scene-wt-banner-branch">
+            <GitBranch size={12.5} strokeWidth={1.9} />
+            <span>{browseWorktree.branch}</span>
+          </span>
+          <button
+            type="button"
+            className="scene-wt-banner-reset"
+            onClick={() => onResetBrowseWorktree?.()}
+          >
+            回主仓
+          </button>
         </div>
       )}
 
@@ -1068,20 +853,8 @@ export function ScenePanel({
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder={
-              activeTab === "files"
-                ? "搜索文件"
-                : activeTab === "changes"
-                  ? "搜索更改"
-                  : "搜索本话题作品"
-            }
-            aria-label={
-              activeTab === "files"
-                ? "搜索文件"
-                : activeTab === "changes"
-                  ? "搜索更改"
-                  : "搜索本话题作品"
-            }
+            placeholder={activeTab === "files" ? "搜索文件" : "搜索本话题作品"}
+            aria-label={activeTab === "files" ? "搜索文件" : "搜索本话题作品"}
             onKeyDown={(e) => {
               if (e.key === "Escape" && searchQuery) {
                 e.preventDefault();
@@ -1152,8 +925,6 @@ export function ScenePanel({
               </div>
             );
           })()
-        ) : activeTab === "changes" ? (
-          renderChangesBody()
         ) : searchQuery.trim() ? (
           <div className="scene-search-results">
             {searchLoading ? (
@@ -1221,7 +992,7 @@ export function ScenePanel({
               </>
             )}
           </div>
-        ) : topic.projects.length === 0 ? (
+        ) : effectiveProjects.length === 0 ? (
           <div className="scene-empty">
             <p>当前为纯讨论话题，尚未关联本地文件夹。</p>
             <button
@@ -1235,10 +1006,10 @@ export function ScenePanel({
           </div>
         ) : singleRepo ? (
           <div className="repo-block">
-            {renderTreeNodes(topic.projects[0], topic.projects[0].path, 0)}
+            {renderTreeNodes(effectiveProjects[0], effectiveProjects[0].path, 0)}
           </div>
         ) : (
-          topic.projects.map((repo, idx) => {
+          effectiveProjects.map((repo, idx) => {
             const isPrimary = idx === 0;
             const isOpen = expandedRepos[repo.path] !== false;
             return (

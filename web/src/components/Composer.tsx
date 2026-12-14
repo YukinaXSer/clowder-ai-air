@@ -549,7 +549,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     variant === "draft"
       ? "直接描述任务，或粘贴截图/文件、用 @ 呼叫成员，发送即创建话题…"
       : activeAgents.length > 0
-        ? "成员干活中，直接输入或粘贴截图即可实时插话纠偏（@某人 指定对象）…"
+        ? "成员活跃中，直接输入或粘贴截图即可实时插话纠偏（@某人 指定对象）…"
         : hasProjects
           ? "直接说话、粘贴截图/文件，@ 呼叫成员，# 引用仓库文件…"
           : "直接说话、粘贴截图/文件，或用 @ 呼叫成员（Enter 发送，Shift+Enter 换行）…";

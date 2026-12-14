@@ -30,6 +30,7 @@ import {
   type Attachment,
   type Message,
   type Project,
+  type ProjectWorktrees,
   type Topic,
 } from "../lib/api";
 import {
@@ -52,6 +53,7 @@ import { FolderPickerPopover, shortenHomePath } from "./FolderPickerPopover";
 import { LeadRoster } from "./LeadRoster";
 import { ProcessSteps } from "./ProcessSteps";
 import { WORK_KIND_LABELS } from "./WorkPreviewSurface";
+import { WorktreePopover, type BrowsingWorktree } from "./WorktreePopover";
 import { ImageLightbox } from "./markdown/FilePreviewModal";
 import { MarkdownContent } from "./markdown/MarkdownContent";
 
@@ -87,6 +89,11 @@ interface ChatPaneProps {
   onFocusMessageHandled?: () => void;
   onSelectTopic?: (topicId: string) => void;
   onOpenWork?: (workId: string, version?: number) => void;
+  worktreeRepos: ProjectWorktrees[];
+  worktreesLoading: boolean;
+  onRefreshWorktrees: () => void | Promise<void>;
+  onBrowseWorktree: (wt: BrowsingWorktree) => void;
+  onRemoveWorktrees: (projectId: string, paths: string[]) => Promise<string | null>;
 }
 
 function formatTime(iso: string): string {
@@ -244,6 +251,11 @@ export function ChatPane({
   onFocusMessageHandled,
   onSelectTopic,
   onOpenWork,
+  worktreeRepos,
+  worktreesLoading,
+  onRefreshWorktrees,
+  onBrowseWorktree,
+  onRemoveWorktrees,
 }: ChatPaneProps) {
   const [titleDraft, setTitleDraft] = useState(topic.title);
   const [editingTitle, setEditingTitle] = useState(false);
@@ -692,9 +704,8 @@ export function ChatPane({
   );
   const timelineItems = useMemo(() => groupTimelineItems(orderedMessages), [orderedMessages]);
   const st = STATUS_META[topic.status] ?? STATUS_META.idle;
-  const showStatusPill = topic.status !== "idle";
   const statusDismissible = topic.status === "needs_reply" || topic.status === "error";
-  const workingAgents = useMemo(() => {
+  const workingAgents = useMemo<Agent[]>(() => {
     const ids: string[] = [];
     const seen = new Set<string>();
     const add = (id: string | undefined) => {
@@ -717,6 +728,12 @@ export function ChatPane({
         avatar: "",
         color: "#2383e2",
         adapter: "claude",
+        model: "",
+        reasoningEffort: "",
+        aliases: [],
+        available: true,
+        createdAt: "",
+        updatedAt: "",
       };
     });
   }, [activeAgents, orderedMessages, agentMap]);
@@ -727,9 +744,11 @@ export function ChatPane({
     }
     return null;
   }, [orderedMessages]);
-  const visibleWorkingAgents = workingAgents.slice(0, 3);
-  const extraWorkingCount = Math.max(0, workingAgents.length - visibleWorkingAgents.length);
-  const workingNamesLabel = workingAgents.map((a) => a.displayName).join("、");
+  const hasGitWorktrees = useMemo(
+    () => worktreeRepos.some((r) => r.isGitRepo && r.worktrees.length > 0),
+    [worktreeRepos],
+  );
+  const showLiveCapsule = hasGitWorktrees || topic.status === "working" || workingAgents.length > 0;
   const primaryProject = topic.projects[0] ?? null;
   const extraRepoCount = Math.max(0, topic.projects.length - 1);
   const attachedPaths = useMemo(() => topic.projects.map((p) => p.path), [topic.projects]);
@@ -1035,86 +1054,40 @@ export function ChatPane({
             onSelect={onSetLeadAgent}
           />
           {(agents.some((a) => a.available) || Boolean(topic.leadAgentId)) &&
-            (showStatusPill || !sceneOpen) && (
+            (statusDismissible || showLiveCapsule || !sceneOpen) && (
               <span className="topbar-divider" aria-hidden="true" />
             )}
-          {showStatusPill &&
-            (statusDismissible ? (
-              <button
-                type="button"
-                className="status-tag is-dismissible"
-                style={{ background: st.tint, color: st.ink }}
-                title={`${topic.needsReplyNote || topic.statusNote || st.label}（点击标记已知晓，移出待我回复）`}
-                onClick={() => void onDismissStatus()}
-              >
-                <span className="dot" style={{ background: st.color }} />
-                <span>{st.label}</span>
-                <X size={11} className="status-tag-dismiss" />
-              </button>
-            ) : topic.status === "working" ? (
-              visibleWorkingAgents.length > 0 ? (
-                lastStreamingPublicMsg ? (
-                  <button
-                    type="button"
-                    className="status-tag is-working-avatars is-clickable"
-                    style={{ background: st.tint, color: st.ink }}
-                    title={`${workingNamesLabel} 正在处理（点击定位）`}
-                    aria-label={`${workingNamesLabel} 正在处理`}
-                    onClick={() => handleJumpToMessage(lastStreamingPublicMsg.id)}
-                  >
-                    <span className="dot is-breathing" style={{ background: st.color }} />
-                    <span className="working-avatar-stack">
-                      {visibleWorkingAgents.map((a) => (
-                        <span key={a.id} className="working-avatar-item">
-                          <AgentAvatar agent={a} size={19} />
-                        </span>
-                      ))}
-                    </span>
-                    {extraWorkingCount > 0 && (
-                      <span className="working-avatar-more">+{extraWorkingCount}</span>
-                    )}
-                  </button>
-                ) : (
-                  <span
-                    className="status-tag is-working-avatars"
-                    style={{ background: st.tint, color: st.ink }}
-                    title={`${workingNamesLabel} 正在处理`}
-                    aria-label={`${workingNamesLabel} 正在处理`}
-                  >
-                    <span className="dot is-breathing" style={{ background: st.color }} />
-                    <span className="working-avatar-stack">
-                      {visibleWorkingAgents.map((a) => (
-                        <span key={a.id} className="working-avatar-item">
-                          <AgentAvatar agent={a} size={19} />
-                        </span>
-                      ))}
-                    </span>
-                    {extraWorkingCount > 0 && (
-                      <span className="working-avatar-more">+{extraWorkingCount}</span>
-                    )}
-                  </span>
-                )
-              ) : (
-                <span
-                  className="status-tag is-working-routing"
-                  style={{ background: st.tint, color: st.ink }}
-                  title="正在分派成员"
-                  aria-label="正在分派成员"
-                >
-                  <span className="dot is-breathing" style={{ background: st.color }} />
-                  <span className="working-routing-dots" aria-hidden="true">
-                    <i />
-                    <i />
-                    <i />
-                  </span>
-                </span>
-              )
-            ) : (
-              <span className="status-tag" style={{ background: st.tint, color: st.ink }}>
-                <span className="dot" style={{ background: st.color }} />
-                {st.label}
-              </span>
-            ))}
+          {statusDismissible && (
+            <button
+              type="button"
+              className="status-tag is-dismissible"
+              style={{ background: st.tint, color: st.ink }}
+              title={`${topic.needsReplyNote || topic.statusNote || st.label}（点击标记已知晓，移出待我回复）`}
+              onClick={() => void onDismissStatus()}
+            >
+              <span className="dot" style={{ background: st.color }} />
+              <span>{st.label}</span>
+              <X size={11} className="status-tag-dismiss" />
+            </button>
+          )}
+          <WorktreePopover
+            topic={topic}
+            agents={agents}
+            workingAgents={workingAgents}
+            isRouting={topic.status === "working" && workingAgents.length === 0}
+            repos={worktreeRepos}
+            loading={worktreesLoading}
+            onRefresh={onRefreshWorktrees}
+            onSelectTopic={(tid) => onSelectTopic?.(tid)}
+            onBrowseWorktree={onBrowseWorktree}
+            onQuotePath={handleQuoteFile}
+            onRemoveWorktrees={onRemoveWorktrees}
+            onJumpStreaming={
+              lastStreamingPublicMsg
+                ? () => handleJumpToMessage(lastStreamingPublicMsg.id)
+                : undefined
+            }
+          />
           {!sceneOpen && (
             <button
               type="button"

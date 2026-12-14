@@ -312,6 +312,46 @@ export interface FSSearchHit {
   hidden?: boolean;
 }
 
+export interface WorktreeAgent {
+  agentId: string;
+  displayName: string;
+  adapter: string;
+  working: boolean;
+  activity?: string;
+}
+
+export interface WorktreeEntry {
+  path: string;
+  dirName: string;
+  branch: string;
+  head?: string;
+  isMain: boolean;
+  lifecycle: "main" | "working" | "pending" | "merged";
+  removable: boolean;
+  prunable?: boolean;
+  topicId?: string;
+  topicTitle?: string;
+  isCurrentTopic?: boolean;
+  activity?: string;
+  agents: WorktreeAgent[];
+}
+
+export interface ProjectWorktrees {
+  projectId: string;
+  projectName: string;
+  projectPath: string;
+  isGitRepo: boolean;
+  mainBranch?: string;
+  worktrees: WorktreeEntry[];
+  error?: string;
+}
+
+export interface RemoveWorktreesResult {
+  removed: string[];
+  failed: { path: string; error: string }[];
+  repos: ProjectWorktrees[];
+}
+
 export interface GitChangeFile {
   path: string;
   relPath: string;
@@ -614,14 +654,30 @@ export const api = {
         body: JSON.stringify(body),
       },
     ),
-  searchTopicFS: (topicId: string, query: string, includeHidden = false) => {
+  searchTopicFS: (topicId: string, query: string, includeHidden = false, rootPath?: string) => {
     const qs = new URLSearchParams();
     qs.set("q", query);
     if (includeHidden) qs.set("hidden", "1");
+    if (rootPath) qs.set("root", rootPath);
     return req<{ results: FSSearchHit[]; truncated?: boolean }>(
       `/api/v1/topics/${encodeURIComponent(topicId)}/fs/search?${qs.toString()}`,
     );
   },
+  getTopicWorktrees: (topicId: string) =>
+    req<{ repos: ProjectWorktrees[] }>(
+      `/api/v1/topics/${encodeURIComponent(topicId)}/worktrees`,
+    ).then((r) => r.repos),
+  removeTopicWorktrees: (
+    topicId: string,
+    body: { projectId?: string; path?: string; paths?: string[] },
+  ) =>
+    req<RemoveWorktreesResult>(
+      `/api/v1/topics/${encodeURIComponent(topicId)}/worktrees/remove`,
+      {
+        method: "POST",
+        body: JSON.stringify(body),
+      },
+    ),
   getTopicGitStatus: (topicId: string) =>
     req<{ repos: GitRepoStatus[] }>(
       `/api/v1/topics/${encodeURIComponent(topicId)}/git/status`,
@@ -1393,7 +1449,7 @@ export const STATUS_META: Record<
     ink: "#b32626",
   },
   working: {
-    label: "干活中",
+    label: "活跃",
     color: "#2383e2",
     tint: "rgba(35, 131, 226, 0.11)",
     ink: "#155ba1",
