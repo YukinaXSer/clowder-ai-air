@@ -1,18 +1,19 @@
 import {
   AlertTriangle,
   BookOpen,
-  ChevronDown,
   ChevronRight,
   Download,
   FileText,
   FolderGit2,
   FolderPlus,
+  Globe,
   Pencil,
   Plug,
   Plus,
   RefreshCw,
   Search,
   Sparkles,
+  Terminal,
   Trash2,
   X,
 } from "lucide-react";
@@ -23,20 +24,21 @@ import {
   type LibraryImportMagpieResult,
   type LibraryMCPServer,
   type LibraryProject,
-  type LibraryTargetInfo,
   type LibraryViewData,
   type Project,
 } from "../lib/api";
+import {
+  AgentBrandIcon,
+  AgentHandChips,
+  groupTwinTargets,
+  type TargetGroup,
+} from "./LibraryAgentIcons";
 
 type LibraryTab = "instructions" | "skills" | "mcp" | "projects";
 
 interface LibraryViewProps {
   workspaceProjects: Project[];
   onSummaryChange?: (count: number) => void;
-}
-
-function toggleInList(list: string[], id: string): string[] {
-  return list.includes(id) ? list.filter((x) => x !== id) : [...list, id];
 }
 
 function parseKVLines(raw: string): Record<string, string> {
@@ -61,74 +63,18 @@ function formatKVLines(map?: Record<string, string>): string {
     .join("\n");
 }
 
-function TargetChips({
-  targets,
-  selected,
-  onChange,
-  disabled = false,
-  allMeansUnpicked = false,
-  isAllUnpicked = false,
-}: {
-  targets: LibraryTargetInfo[];
-  selected?: string[] | null;
-  onChange: (next: string[], allSelected?: boolean) => void;
-  disabled?: boolean;
-  allMeansUnpicked?: boolean;
-  isAllUnpicked?: boolean;
-}) {
-  const safeTargets = targets ?? [];
-  const safeSelected = selected ?? [];
-  const allIds = safeTargets.map((t) => t.id);
-  const allOn = allMeansUnpicked
-    ? isAllUnpicked || (allIds.length > 0 && allIds.every((id) => safeSelected.includes(id)))
-    : allIds.length > 0 && allIds.every((id) => safeSelected.includes(id));
+function tildePath(p?: string): string {
+  if (!p) return "";
+  return p.replace(/^\/Users\/[^/]+(?=\/|$)/, "~").replace(/^\/home\/[^/]+(?=\/|$)/, "~");
+}
 
-  return (
-    <div className="lib-chips">
-      {safeTargets.length > 1 && (
-        <button
-          type="button"
-          disabled={disabled}
-          className={`lib-chip is-all${allOn ? " is-on" : ""}`}
-          onClick={() => {
-            if (allOn) {
-              onChange([], false);
-            } else {
-              onChange(allIds, true);
-            }
-          }}
-        >
-          全部
-        </button>
-      )}
-      {safeTargets.map((t) => {
-        const on = (allMeansUnpicked && isAllUnpicked) || safeSelected.includes(t.id);
-        return (
-          <button
-            key={t.id}
-            type="button"
-            disabled={disabled}
-            className={`lib-chip${on ? " is-on" : ""}`}
-            title={
-              t.overrideExists
-                ? `${t.name} · 检测到 ${t.overridePath} 覆盖了主文件`
-                : t.instructionsPath || t.mcpPath || t.skillsDir || t.name
-            }
-            onClick={() => {
-              if (allMeansUnpicked && isAllUnpicked) {
-                onChange(allIds.filter((x) => x !== t.id), false);
-              } else {
-                onChange(toggleInList(safeSelected, t.id), false);
-              }
-            }}
-          >
-            <span>{t.name}</span>
-            {t.overrideExists && <span className="lib-chip-warn" />}
-          </button>
-        );
-      })}
-    </div>
-  );
+function firstContentLine(text: string): string {
+  for (const line of (text || "").split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    return trimmed.replace(/^#+\s*/, "");
+  }
+  return "";
 }
 
 export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewProps) {
@@ -139,11 +85,12 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
   const [notice, setNotice] = useState<{ kind: "ok" | "warn" | "err"; text: string } | null>(null);
 
   // Instructions state
-  const [openSetId, setOpenSetId] = useState<string | null>("default");
+  const [openSetId, setOpenSetId] = useState<string | null>(null);
+  const [openAgentKey, setOpenAgentKey] = useState<string | null>(null);
   const [setDrafts, setSetDrafts] = useState<Record<string, { name: string; text: string }>>({});
   const [addingSet, setAddingSet] = useState(false);
   const [newSetName, setNewSetName] = useState("");
-  const [newSetText, setNewSetText] = useState("");
+  const [confirmRemoveSetId, setConfirmRemoveSetId] = useState<string | null>(null);
 
   // Skills state
   const [skillQuery, setSkillQuery] = useState("");
@@ -178,7 +125,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
   } | null>(null);
 
   const applyView = useCallback(
-    (v: LibraryViewData) => {
+    (v: LibraryViewData, resetDrafts = false) => {
       const normalized: LibraryViewData = {
         ...v,
         targets: v.targets ?? [],
@@ -197,18 +144,18 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
       const total = normalized.instrSets.length + normalized.skills.length + normalized.mcp.length;
       onSummaryChange?.(total);
       setSetDrafts((prev) => {
-        const next = { ...prev };
+        const next: Record<string, { name: string; text: string }> = resetDrafts ? {} : { ...prev };
         for (const s of normalized.instrSets) {
-          if (!(s.id in next)) {
+          if (resetDrafts || !(s.id in next)) {
             next[s.id] = { name: s.name, text: s.text };
           }
         }
         return next;
       });
       setProjInstrDrafts((prev) => {
-        const next = { ...prev };
+        const next: Record<string, string> = resetDrafts ? {} : { ...prev };
         for (const p of normalized.projects) {
-          if (!(p.dir in next)) {
+          if (resetDrafts || !(p.dir in next)) {
             next[p.dir] = p.instr;
           }
         }
@@ -234,32 +181,126 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
     void load();
   }, [load]);
 
-  const runMutation = async (fn: () => Promise<{ sync?: { changed: number; problems?: { error: string }[] }; view: LibraryViewData }>, okText?: string) => {
+  const runMutation = useCallback(
+    async (
+      fn: () => Promise<{ sync?: { changed: number; problems?: { error: string }[] }; view: LibraryViewData }>,
+      okText?: string,
+      opts?: { resetDrafts?: boolean },
+    ) => {
+      setBusy(true);
+      setNotice(null);
+      try {
+        const res = await fn();
+        applyView(res.view, opts?.resetDrafts);
+        const probCount = res.view.problems?.length ?? res.sync?.problems?.length ?? 0;
+        if (probCount > 0) {
+          setNotice({ kind: "warn", text: `已保存，但有 ${probCount} 项同步提示（详见下方）` });
+        } else if (okText) {
+          setNotice({ kind: "ok", text: okText });
+        }
+        return res;
+      } catch (e) {
+        setNotice({ kind: "err", text: e instanceof Error ? e.message : String(e) });
+        return null;
+      } finally {
+        setBusy(false);
+      }
+    },
+    [applyView],
+  );
+
+  const instrTargets = useMemo(() => (data?.targets ?? []).filter((t) => t.canInstructions), [data]);
+  const mcpTargets = useMemo(() => (data?.targets ?? []).filter((t) => t.canMcp), [data]);
+  const skillTargets = useMemo(() => (data?.targets ?? []).filter((t) => t.canSkills), [data]);
+
+  const enabledInstrTargets = useMemo(
+    () => instrTargets.filter((t) => (data?.instrAgents ?? []).includes(t.id)),
+    [instrTargets, data],
+  );
+
+  const instrAgentGroups = useMemo(() => {
+    const groups = groupTwinTargets(instrTargets);
+    const activeSet = new Set(data?.instrAgents ?? []);
+    return [...groups].sort((a, b) => {
+      const aOn = a.ids.some((id) => activeSet.has(id));
+      const bOn = b.ids.some((id) => activeSet.has(id));
+      if (aOn !== bOn) return aOn ? -1 : 1;
+      return 0;
+    });
+  }, [instrTargets, data]);
+
+  const dirtyInstrSets = useMemo(() => {
+    if (!data) return [];
+    return data.instrSets.filter((s) => {
+      const d = setDrafts[s.id];
+      if (!d) return false;
+      return d.text !== s.text || d.name !== s.name;
+    });
+  }, [data, setDrafts]);
+
+  const handleSaveDirtyInstructions = useCallback(async () => {
+    if (!data || dirtyInstrSets.length === 0 || busy) return;
     setBusy(true);
     setNotice(null);
     try {
-      const res = await fn();
-      applyView(res.view);
-      const probCount = res.view.problems?.length ?? res.sync?.problems?.length ?? 0;
+      let lastView: LibraryViewData | null = null;
+      let probCount = 0;
+      for (const s of dirtyInstrSets) {
+        const d = setDrafts[s.id];
+        if (!d) continue;
+        const res = await api.updateLibraryInstrSet(s.id, {
+          name: s.id === "default" ? undefined : d.name,
+          text: d.text,
+        });
+        lastView = res.view;
+        probCount = res.view.problems?.length ?? res.sync?.problems?.length ?? 0;
+      }
+      if (lastView) {
+        applyView(lastView, true);
+      }
       if (probCount > 0) {
-        setNotice({ kind: "warn", text: `已保存，但有 ${probCount} 项同步提示（详见下方）` });
-      } else if (okText) {
-        setNotice({ kind: "ok", text: okText });
+        setNotice({ kind: "warn", text: `已保存，但有 ${probCount} 项同步提示` });
+      } else {
+        setNotice({ kind: "ok", text: "指令集已保存并同步" });
       }
     } catch (e) {
       setNotice({ kind: "err", text: e instanceof Error ? e.message : String(e) });
     } finally {
       setBusy(false);
     }
-  };
+  }, [applyView, busy, data, dirtyInstrSets, setDrafts]);
 
-  const instrTargets = useMemo(() => (data?.targets ?? []).filter((t) => t.canInstructions), [data]);
-  const mcpTargets = useMemo(() => (data?.targets ?? []).filter((t) => t.canMcp), [data]);
-  const skillTargets = useMemo(() => (data?.targets ?? []).filter((t) => t.canSkills), [data]);
-  const enabledInstrTargets = useMemo(
-    () => instrTargets.filter((t) => (data?.instrAgents ?? []).includes(t.id)),
-    [instrTargets, data],
-  );
+  const handleDiscardDirtyInstructions = useCallback(() => {
+    if (!data) return;
+    const next: Record<string, { name: string; text: string }> = {};
+    for (const s of data.instrSets) {
+      next[s.id] = { name: s.name, text: s.text };
+    }
+    setSetDrafts(next);
+  }, [data]);
+
+  // Global Cmd/Ctrl+S shortcut when on Instructions tab with unsaved changes
+  useEffect(() => {
+    if (tab !== "instructions" || dirtyInstrSets.length === 0) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+        e.preventDefault();
+        void handleSaveDirtyInstructions();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [tab, dirtyInstrSets.length, handleSaveDirtyInstructions]);
+
+  const handleToggleInstrAgentGroup = (g: TargetGroup, turnOn: boolean) => {
+    if (!data) return;
+    const idSet = new Set(g.ids);
+    const current = data.instrAgents ?? [];
+    const next = turnOn
+      ? Array.from(new Set([...current, ...g.ids]))
+      : current.filter((id) => !idSet.has(id));
+    void runMutation(() => api.setLibraryInstrAgents(next));
+  };
 
   const filteredSkills = useMemo(() => {
     if (!data) return [];
@@ -275,7 +316,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
     if (prefill) {
       setMcpEditingName(null);
       setMcpName(prefill.name);
-      setMcpTransport((prefill.transport === "http" || prefill.transport === "sse" ? prefill.transport : "stdio"));
+      setMcpTransport(prefill.transport === "http" || prefill.transport === "sse" ? prefill.transport : "stdio");
       setMcpCommand(prefill.command ?? "");
       setMcpArgsText((prefill.args ?? []).join("\n"));
       setMcpURL(prefill.url ?? "");
@@ -303,7 +344,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
   const openEditMCPForm = (srv: LibraryMCPServer) => {
     setMcpEditingName(srv.name);
     setMcpName(srv.name);
-    setMcpTransport((srv.transport === "http" || srv.transport === "sse" ? srv.transport : "stdio"));
+    setMcpTransport(srv.transport === "http" || srv.transport === "sse" ? srv.transport : "stdio");
     setMcpCommand(srv.command ?? "");
     setMcpArgsText((srv.args ?? []).join("\n"));
     setMcpURL(srv.url ?? "");
@@ -332,8 +373,8 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
       note: mcpNote.trim() || undefined,
       local: mcpLocal,
     };
-    await runMutation(() => api.upsertLibraryMCP(srv), `已保存 MCP「${srv.name}」并同步`);
-    setMcpFormOpen(false);
+    const res = await runMutation(() => api.upsertLibraryMCP(srv), `已保存 MCP「${srv.name}」并同步`);
+    if (res) setMcpFormOpen(false);
   };
 
   const handleOpenMagpieImport = async () => {
@@ -357,13 +398,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
     setNotice(null);
     try {
       const res = await api.importMagpieLibrary({ dryRun: false, takeover });
-      applyView(res.view);
-      // Refresh drafts from freshly imported sets
-      const freshDrafts: Record<string, { name: string; text: string }> = {};
-      for (const s of res.view.instrSets) {
-        freshDrafts[s.id] = { name: s.name, text: s.text };
-      }
-      setSetDrafts(freshDrafts);
+      applyView(res.view, true);
       setNotice({
         kind: (res.view.problems?.length ?? 0) > 0 ? "warn" : "ok",
         text: `已从 Magpie 导入：${res.result.setsImported} 套指令、${res.result.mcpImported} 个 MCP、${res.result.skillsImported} 个技能${takeover ? "，并完成接管同步" : ""}`,
@@ -375,41 +410,51 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
     }
   };
 
-  const renderProjectCard = (p: LibraryProject) => {
+  const activeSetNames = useMemo(() => {
+    if (!data) return [];
+    return data.instrSets.filter((s) => s.on).map((s) => s.name || "默认全局指令");
+  }, [data]);
+
+  const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+
+  const renderProjectRow = (p: LibraryProject) => {
     const isOpen = openProjectDir === p.dir;
     const projInstrTargets = (data?.targets ?? []).filter((t) => Boolean(t.projectInstr));
     const projSkillTargets = (data?.targets ?? []).filter((t) => Boolean(t.projectSkills));
     const projMcpTargets = (data?.targets ?? []).filter((t) => Boolean(t.projectMcp));
     const draftInstr = projInstrDrafts[p.dir] ?? p.instr;
+    const instrCount = (p.instrAgents ?? []).length;
+    const skillCount = Object.keys(p.skills ?? {}).length;
+    const mcpCount = Object.keys(p.servers ?? {}).length;
 
     return (
-      <div key={p.dir} className="lib-row">
-        <div className="lib-row-top">
-          <div className="lib-row-main">
-            <div className="lib-row-title-line">
-              <button
-                type="button"
-                className="lib-row-title-btn"
-                onClick={() => setOpenProjectDir(isOpen ? null : p.dir)}
-                style={{ display: "inline-flex", alignItems: "center", gap: 5 }}
-              >
-                {isOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-                <FolderGit2 size={14} />
-                <span>{p.name}</span>
-              </button>
-              {p.inGit && <span className="lib-tag is-green">.git/info/exclude 隔离</span>}
-              {!p.exists && <span className="lib-tag is-amber">目录不存在</span>}
-              <span className="lib-tag">
-                指令 {p.instrAgents.length} · Skills {Object.keys(p.skills).length} · MCP {Object.keys(p.servers).length}
-              </span>
+      <div key={p.dir} className="lib-group-item">
+        <div
+          className={`lib-row is-clickable${isOpen ? " is-open" : ""}`}
+          onClick={() => setOpenProjectDir(isOpen ? null : p.dir)}
+        >
+          <span className="lib-glyph">
+            <FolderGit2 size={14} />
+          </span>
+          <div className="lib-who">
+            <div className="lib-name-line">
+              <span className="lib-name">{p.name}</span>
+              {p.inGit && <span className="lib-tag is-green">.git/info/exclude</span>}
+              {!p.exists && <span className="lib-tag is-warn">目录不存在</span>}
             </div>
-            <div className="lib-row-desc lib-mono">{p.dir}</div>
+            <div className="lib-sub is-mono">{tildePath(p.dir)}</div>
           </div>
-          <div className="lib-row-actions">
+          <div className="lib-tags">
+            <span className="lib-tag">
+              指令 {instrCount} · Skills {skillCount} · MCP {mcpCount}
+            </span>
+          </div>
+          <div className="lib-rowacts" onClick={(e) => e.stopPropagation()}>
             <button
               type="button"
-              className="lib-btn is-ghost is-danger"
+              className="lib-icon-btn is-danger"
               title="移除项目配置并安全清理已写入文件"
+              aria-label={`移除项目 ${p.name}`}
               disabled={busy}
               onClick={() =>
                 void runMutation(() => api.deleteLibraryProject(p.dir), `已清理并移除项目「${p.name}」`)
@@ -418,15 +463,17 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
               <Trash2 size={13} />
             </button>
           </div>
+          <span className="lib-chev">
+            <ChevronRight size={13} />
+          </span>
         </div>
 
         {isOpen && (
-          <div className="lib-project-body">
-            {/* Project Instructions */}
-            <div>
-              <div className="lib-project-subhead">项目专属指令（安全写入仓库 AGENTS.md / CLAUDE.md 标记块）</div>
-              <div style={{ marginBottom: 8 }}>
-                <TargetChips
+          <div className="lib-detail" onClick={(e) => e.stopPropagation()}>
+            <div className="lib-detail-block">
+              <div className="lib-detail-row-head">
+                <span className="lib-lab">项目专属指令（安全写回仓库 AGENTS.md / CLAUDE.md 标记块）</span>
+                <AgentHandChips
                   targets={projInstrTargets}
                   selected={p.instrAgents}
                   disabled={busy}
@@ -439,16 +486,14 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                 className="lib-textarea"
                 style={{ minHeight: 110 }}
                 value={draftInstr}
-                placeholder="写只适用于这个项目的规则（不会覆盖仓库原有 AGENTS.md / CLAUDE.md 内容）..."
-                onChange={(e) =>
-                  setProjInstrDrafts((prev) => ({ ...prev, [p.dir]: e.target.value }))
-                }
+                placeholder="只适用于这个项目的规则（保留仓库原有 AGENTS.md / CLAUDE.md 内容）..."
+                onChange={(e) => setProjInstrDrafts((prev) => ({ ...prev, [p.dir]: e.target.value }))}
               />
-              <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 6 }}>
+              <div className="lib-detail-acts" style={{ justifyContent: "flex-end" }}>
                 <button
                   type="button"
                   className="lib-btn is-primary"
-                  disabled={busy}
+                  disabled={busy || draftInstr === p.instr}
                   onClick={() =>
                     void runMutation(
                       () => api.setLibraryProjectInstr(p.dir, draftInstr, p.instrAgents),
@@ -461,61 +506,53 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
               </div>
             </div>
 
-            {/* Project Skills */}
-            <div>
-              <div className="lib-project-subhead">项目专属 Skills</div>
+            <div className="lib-detail-block">
+              <span className="lib-lab">项目专属 Skills</span>
               {data && data.skills.length > 0 ? (
-                <div className="lib-list">
-                  {data.skills.map((sk) => {
-                    const assigned = p.skills[sk.name] ?? [];
-                    return (
-                      <div key={sk.name} className="lib-row" style={{ padding: "8px 0" }}>
-                        <div className="lib-row-top">
-                          <span className="lib-row-title" style={{ fontSize: 12.5 }}>{sk.name}</span>
-                          <TargetChips
-                            targets={projSkillTargets}
-                            selected={assigned}
-                            disabled={busy}
-                            onChange={(next) =>
-                              void runMutation(() => api.setLibraryProjectSkill(p.dir, sk.name, next))
-                            }
-                          />
-                        </div>
+                <div className="lib-subcard">
+                  {data.skills.map((sk) => (
+                    <div key={sk.name} className="lib-row is-compact">
+                      <div className="lib-who">
+                        <div className="lib-name">{sk.name}</div>
                       </div>
-                    );
-                  })}
+                      <AgentHandChips
+                        targets={projSkillTargets}
+                        selected={p.skills[sk.name] ?? []}
+                        disabled={busy}
+                        onChange={(next) =>
+                          void runMutation(() => api.setLibraryProjectSkill(p.dir, sk.name, next))
+                        }
+                      />
+                    </div>
+                  ))}
                 </div>
               ) : (
-                <div className="lib-section-sub">先在 Skills 页导入技能，即可按项目分发。</div>
+                <div className="lib-aside">先在 Skills 页导入技能，即可按项目分发。</div>
               )}
             </div>
 
-            {/* Project MCP */}
-            <div>
-              <div className="lib-project-subhead">项目专属 MCP 服务器</div>
+            <div className="lib-detail-block">
+              <span className="lib-lab">项目专属 MCP 服务器</span>
               {data && data.mcp.length > 0 ? (
-                <div className="lib-list">
-                  {data.mcp.map((srv) => {
-                    const assigned = p.servers[srv.name] ?? [];
-                    return (
-                      <div key={srv.name} className="lib-row" style={{ padding: "8px 0" }}>
-                        <div className="lib-row-top">
-                          <span className="lib-row-title" style={{ fontSize: 12.5 }}>{srv.name}</span>
-                          <TargetChips
-                            targets={projMcpTargets}
-                            selected={assigned}
-                            disabled={busy}
-                            onChange={(next) =>
-                              void runMutation(() => api.setLibraryProjectMCP(p.dir, srv.name, next))
-                            }
-                          />
-                        </div>
+                <div className="lib-subcard">
+                  {data.mcp.map((srv) => (
+                    <div key={srv.name} className="lib-row is-compact">
+                      <div className="lib-who">
+                        <div className="lib-name">{srv.name}</div>
                       </div>
-                    );
-                  })}
+                      <AgentHandChips
+                        targets={projMcpTargets}
+                        selected={p.servers[srv.name] ?? []}
+                        disabled={busy}
+                        onChange={(next) =>
+                          void runMutation(() => api.setLibraryProjectMCP(p.dir, srv.name, next))
+                        }
+                      />
+                    </div>
+                  ))}
                 </div>
               ) : (
-                <div className="lib-section-sub">先在 MCP 页添加服务器，即可按项目分发。</div>
+                <div className="lib-aside">先在 MCP 页添加服务器，即可按项目分发。</div>
               )}
             </div>
           </div>
@@ -614,13 +651,13 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
           )}
 
           {data?.problems && data.problems.length > 0 && (
-            <div className="lib-banner is-warn" style={{ flexDirection: "column" }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 600 }}>
+            <div className="lib-banner is-warn is-stack">
+              <div className="lib-banner-head">
                 <AlertTriangle size={14} />
                 <span>同步提醒（{data.problems.length}）</span>
               </div>
               {data.problems.map((p, idx) => (
-                <div key={idx} className="lib-mono" style={{ fontSize: 11.5 }}>
+                <div key={idx} className="lib-mono">
                   [{p.scope}/{p.kind}] {p.item ? `${p.item}: ` : ""}
                   {p.error}
                 </div>
@@ -637,56 +674,232 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
               {/* ============ TAB 1: INSTRUCTIONS ============ */}
               {tab === "instructions" && (
                 <>
-                  <div className="lib-section">
-                    <div className="lib-section-head">
-                      <div>
-                        <div className="lib-section-title">生效 Agent（安全写回标记块，保留手写内容）</div>
-                        <div className="lib-section-sub">
-                          数据目录：<span className="lib-mono">{data.dir}</span>
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        className="lib-btn"
-                        onClick={() => setAddingSet((v) => !v)}
-                      >
-                        <Plus size={13} />
-                        <span>新建指令集</span>
-                      </button>
-                    </div>
-                    <TargetChips
-                      targets={instrTargets}
-                      selected={data.instrAgents}
-                      disabled={busy}
-                      onChange={(next) =>
-                        void runMutation(() => api.setLibraryInstrAgents(next), "已更新指令生效 Agent")
-                      }
-                    />
-                  </div>
+                  <p className="lib-intro">
+                    写一次，下方开启的 Agent 都会在各自的指令文件里自动读取。数据目录：
+                    <span className="lib-mono">{tildePath(data.dir)}</span>
+                  </p>
 
-                  {addingSet && (
-                    <div className="lib-inline-form">
-                      <div className="lib-field">
-                        <label>指令集名称（例如：人物画像、代码风格、安全红线）</label>
+                  {/* Card 1: Shared instruction sets */}
+                  <div className="lib-card lib-sets">
+                    <div className="lib-cardhead">
+                      <span className="lib-glyph">
+                        <FileText size={14} />
+                      </span>
+                      <span className="lib-cardhead-title">共享指令</span>
+                      <span className="lib-cardhead-note">Markdown · {isMac ? "⌘S" : "Ctrl+S"}</span>
+                    </div>
+
+                    {data.instrSets.map((s) => {
+                      const isOpen = openSetId === s.id;
+                      const draft = setDrafts[s.id] ?? { name: s.name, text: s.text };
+                      const dirty = draft.text !== s.text || draft.name !== s.name;
+                      const summary = firstContentLine(draft.text);
+                      const setAgents = s.agents ?? [];
+                      const enabledIds = new Set(enabledInstrTargets.map((t) => t.id));
+                      const given = setAgents.filter((id) => enabledIds.has(id));
+                      const coversAllEnabled =
+                        enabledInstrTargets.length > 0 &&
+                        ((!s.picked && given.length === 0) ||
+                          enabledInstrTargets.every((t) => given.includes(t.id)));
+                      // Match Magpie: only show agent hand inline when scoped to a true subset
+                      const showInlineHand =
+                        s.on && enabledInstrTargets.length > 0 && !coversAllEnabled;
+
+                      return (
+                        <div key={s.id} className="lib-group-item">
+                          <div
+                            className={`lib-row is-clickable lib-set${isOpen ? " is-open" : ""}${s.on ? " is-on" : ""}`}
+                            onClick={() => {
+                              setOpenSetId(isOpen ? null : s.id);
+                              setConfirmRemoveSetId(null);
+                            }}
+                          >
+                            <div className="lib-who">
+                              <div className="lib-name-line">
+                                <span className="lib-name">{s.name || "默认全局指令"}</span>
+                              </div>
+                              <div className="lib-sub">{summary || "空白"}</div>
+                            </div>
+
+                            <div className="lib-tags">
+                              {dirty && <span className="lib-tag is-warn">未保存</span>}
+                            </div>
+
+                            {showInlineHand && (
+                              <AgentHandChips
+                                targets={enabledInstrTargets}
+                                selected={given}
+                                allMeansUnpicked
+                                isAllUnpicked={!s.picked && given.length === 0}
+                                disabled={busy}
+                                onChange={(next, allSelected) =>
+                                  void runMutation(() =>
+                                    api.updateLibraryInstrSet(s.id, {
+                                      agents: allSelected ? [] : next,
+                                      picked: !allSelected,
+                                    }),
+                                  )
+                                }
+                              />
+                            )}
+
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked={s.on}
+                              aria-label={`开关 ${s.name || "默认全局指令"}`}
+                              className={`lib-switch${s.on ? " is-on" : ""}`}
+                              disabled={busy}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void runMutation(() => api.updateLibraryInstrSet(s.id, { on: !s.on }));
+                              }}
+                            />
+                            <span className="lib-chev">
+                              <ChevronRight size={13} />
+                            </span>
+                          </div>
+
+                          {isOpen && (
+                            <div className="lib-detail" onClick={(e) => e.stopPropagation()}>
+                              <div className="lib-detail-top">
+                                {s.id !== "default" ? (
+                                  <input
+                                    className="lib-input lib-setname"
+                                    value={draft.name}
+                                    onChange={(e) =>
+                                      setSetDrafts((prev) => ({
+                                        ...prev,
+                                        [s.id]: { ...draft, name: e.target.value },
+                                      }))
+                                    }
+                                    placeholder="指令集名称"
+                                  />
+                                ) : (
+                                  <span className="lib-lab">主指令集 · {s.lines} 行</span>
+                                )}
+                                {s.id !== "default" && <span className="lib-lab">{s.lines} 行</span>}
+                              </div>
+
+                              <textarea
+                                className="lib-textarea"
+                                value={draft.text}
+                                spellCheck={false}
+                                onChange={(e) =>
+                                  setSetDrafts((prev) => ({
+                                    ...prev,
+                                    [s.id]: { ...draft, text: e.target.value },
+                                  }))
+                                }
+                                placeholder="写所有 Agent 共同遵守的规则、代码风格、工作流或人物画像..."
+                              />
+
+                              {s.on && enabledInstrTargets.length > 0 && (
+                                <div className="lib-detail-row-head">
+                                  <span className="lib-lab">
+                                    {coversAllEnabled
+                                      ? "分发给下方全部已开启的 Agent"
+                                      : `仅分发给已点亮的 Agent（${given.length}/${enabledInstrTargets.length}）`}
+                                  </span>
+                                  <AgentHandChips
+                                    targets={enabledInstrTargets}
+                                    selected={given}
+                                    allMeansUnpicked
+                                    isAllUnpicked={!s.picked && given.length === 0}
+                                    disabled={busy}
+                                    onChange={(next, allSelected) =>
+                                      void runMutation(() =>
+                                        api.updateLibraryInstrSet(s.id, {
+                                          agents: allSelected ? [] : next,
+                                          picked: !allSelected,
+                                        }),
+                                      )
+                                    }
+                                  />
+                                </div>
+                              )}
+
+                              {s.id !== "default" && (
+                                <div className="lib-detail-acts">
+                                  {confirmRemoveSetId === s.id ? (
+                                    <>
+                                      <button
+                                        type="button"
+                                        className="lib-btn is-danger-fill"
+                                        disabled={busy}
+                                        onClick={() => {
+                                          setConfirmRemoveSetId(null);
+                                          setOpenSetId(null);
+                                          void runMutation(
+                                            () => api.deleteLibraryInstrSet(s.id),
+                                            `已删除指令集「${s.name}」`,
+                                            { resetDrafts: true },
+                                          );
+                                        }}
+                                      >
+                                        确认删除「{s.name}」及其正文
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="lib-btn is-ghost"
+                                        onClick={() => setConfirmRemoveSetId(null)}
+                                      >
+                                        取消
+                                      </button>
+                                    </>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      className="lib-btn is-ghost is-danger"
+                                      disabled={busy}
+                                      onClick={() => setConfirmRemoveSetId(s.id)}
+                                    >
+                                      删除指令集
+                                    </button>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+
+                    {addingSet ? (
+                      <div className="lib-row lib-setnew">
                         <input
-                          className="lib-input"
+                          className="lib-input lib-setname-grow"
+                          autoFocus
                           value={newSetName}
                           onChange={(e) => setNewSetName(e.target.value)}
-                          placeholder="输入名称..."
+                          onKeyDown={async (e) => {
+                            if (e.key === "Escape") {
+                              setAddingSet(false);
+                              setNewSetName("");
+                            } else if (e.key === "Enter" && newSetName.trim() && !busy) {
+                              const name = newSetName.trim();
+                              const res = await runMutation(
+                                () => api.createLibraryInstrSet({ name, text: "", on: true }),
+                                `已创建指令集「${name}」`,
+                              );
+                              if (res) {
+                                const created = res.view.instrSets.find((x) => x.name === name);
+                                if (created) setOpenSetId(created.id);
+                                setNewSetName("");
+                                setAddingSet(false);
+                              }
+                            }
+                          }}
+                          placeholder="输入名称，例如：代码风格、人物画像..."
                         />
-                      </div>
-                      <div className="lib-field">
-                        <label>Markdown 内容</label>
-                        <textarea
-                          className="lib-textarea"
-                          style={{ minHeight: 130 }}
-                          value={newSetText}
-                          onChange={(e) => setNewSetText(e.target.value)}
-                          placeholder="# 指令内容..."
-                        />
-                      </div>
-                      <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
-                        <button type="button" className="lib-btn" onClick={() => setAddingSet(false)}>
+                        <button
+                          type="button"
+                          className="lib-btn is-ghost"
+                          onClick={() => {
+                            setAddingSet(false);
+                            setNewSetName("");
+                          }}
+                        >
                           取消
                         </button>
                         <button
@@ -694,181 +907,180 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                           className="lib-btn is-primary"
                           disabled={busy || !newSetName.trim()}
                           onClick={async () => {
-                            await runMutation(
-                              () =>
-                                api.createLibraryInstrSet({
-                                  name: newSetName.trim(),
-                                  text: newSetText,
-                                  on: true,
-                                }),
-                              `已创建指令集「${newSetName.trim()}」`,
+                            const name = newSetName.trim();
+                            const res = await runMutation(
+                              () => api.createLibraryInstrSet({ name, text: "", on: true }),
+                              `已创建指令集「${name}」`,
                             );
-                            setNewSetName("");
-                            setNewSetText("");
-                            setAddingSet(false);
+                            if (res) {
+                              const created = res.view.instrSets.find((x) => x.name === name);
+                              if (created) setOpenSetId(created.id);
+                              setNewSetName("");
+                              setAddingSet(false);
+                            }
                           }}
                         >
-                          创建并同步
+                          添加
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="lib-setadd">
+                        <button
+                          type="button"
+                          className="lib-action-link"
+                          onClick={() => setAddingSet(true)}
+                        >
+                          <Plus size={13} />
+                          <span>新建指令集</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Section header for Agents */}
+                  <div className="lib-group-head">
+                    <span className="lib-group-label">Agents</span>
+                    <span className="lib-group-note">
+                      {activeSetNames.length > 0
+                        ? `正在读取 ${activeSetNames.join("、")}`
+                        : "当前所有指令集均已关闭"}
+                    </span>
+                    <span className="lib-group-right">只写标记块之间，保留你手写的内容</span>
+                  </div>
+
+                  {/* Card 2: Installed Agents list */}
+                  <div className="lib-card">
+                    {instrAgentGroups.length === 0 ? (
+                      <div className="lib-none">未检测到支持全局指令文件的本机 Agent。</div>
+                    ) : (
+                      instrAgentGroups.map((g) => {
+                        const isOn = g.ids.some((id) => (data.instrAgents ?? []).includes(id));
+                        const isOpen = openAgentKey === g.key;
+                        return (
+                          <div key={g.key} className="lib-group-item">
+                            <div
+                              className={`lib-row is-clickable${isOpen ? " is-open" : ""}${isOn ? "" : " is-dim-icon"}`}
+                              onClick={() => setOpenAgentKey(isOpen ? null : g.key)}
+                            >
+                              <AgentBrandIcon
+                                id={g.primary.id}
+                                name={g.primary.name}
+                                size={20}
+                                className="lib-row-brand"
+                              />
+                              <div className="lib-who">
+                                <div className="lib-name-line">
+                                  <span className="lib-name">{g.label}</span>
+                                </div>
+                                <div className="lib-sub is-mono">
+                                  {tildePath(g.primary.instructionsPath)}
+                                </div>
+                              </div>
+
+                              <div className="lib-tags">
+                                {g.overrideExists && (
+                                  <span
+                                    className="lib-tag is-warn"
+                                    title={`检测到 ${g.overridePath} 存在，会覆盖主指令文件`}
+                                  >
+                                    存在覆盖文件
+                                  </span>
+                                )}
+                                {g.ownInstrLines > 0 && (
+                                  <span
+                                    className="lib-tag"
+                                    title="该文件含你自己的手写内容，猫咖会完整保留"
+                                  >
+                                    自有 {g.ownInstrLines} 行
+                                  </span>
+                                )}
+                              </div>
+
+                              <button
+                                type="button"
+                                role="switch"
+                                aria-checked={isOn}
+                                aria-label={`${g.label} 同步指令`}
+                                className={`lib-switch${isOn ? " is-on" : ""}`}
+                                disabled={busy}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleToggleInstrAgentGroup(g, !isOn);
+                                }}
+                              />
+                              <span className="lib-chev">
+                                <ChevronRight size={13} />
+                              </span>
+                            </div>
+
+                            {isOpen && (
+                              <div className="lib-detail is-agent-detail" onClick={(e) => e.stopPropagation()}>
+                                {g.overrideExists && (
+                                  <div className="lib-warn-box">
+                                    检测到 <span className="lib-mono">{tildePath(g.overridePath)}</span>{" "}
+                                    非空，{g.primary.name} 会优先读取该文件而忽略主文件。
+                                  </div>
+                                )}
+                                <div className="lib-aside">
+                                  写入位置：<span className="lib-mono">{g.primary.instructionsPath}</span>
+                                </div>
+                                {g.ids.length > 1 && (
+                                  <div className="lib-aside">
+                                    {g.label} 共用同一份全局指令文件，开关会自动保持同步。
+                                  </div>
+                                )}
+                                {g.primary.id === "cursor" && (
+                                  <div className="lib-aside">
+                                    Cursor 仅对位于用户主目录下的项目自动加载该规则文件。
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+
+                  {/* Sticky floating save bar when any instruction set has unsaved edits */}
+                  {dirtyInstrSets.length > 0 && (
+                    <div className="lib-savebar">
+                      <span className="lib-savebar-note">
+                        有 {dirtyInstrSets.length} 处未保存的指令修改
+                      </span>
+                      <div className="lib-savebar-acts">
+                        <button
+                          type="button"
+                          className="lib-btn is-ghost"
+                          disabled={busy}
+                          onClick={handleDiscardDirtyInstructions}
+                        >
+                          放弃
+                        </button>
+                        <button
+                          type="button"
+                          className="lib-btn is-primary"
+                          disabled={busy}
+                          onClick={() => void handleSaveDirtyInstructions()}
+                        >
+                          保存并同步
                         </button>
                       </div>
                     </div>
                   )}
-
-                  <div className="lib-list">
-                    {data.instrSets.map((s) => {
-                      const isOpen = openSetId === s.id;
-                      const draft = setDrafts[s.id] ?? { name: s.name, text: s.text };
-                      const dirty = draft.text !== s.text || draft.name !== s.name;
-                      return (
-                        <div key={s.id} className="lib-row">
-                          <div className="lib-row-top">
-                            <div className="lib-row-main">
-                              <div className="lib-row-title-line">
-                                <button
-                                  type="button"
-                                  className="lib-row-title-btn"
-                                  onClick={() => setOpenSetId(isOpen ? null : s.id)}
-                                  style={{ display: "inline-flex", alignItems: "center", gap: 5 }}
-                                >
-                                  {isOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-                                  <span>{s.name || "默认全局指令"}</span>
-                                </button>
-                                <span className="lib-tag">{s.lines} 行</span>
-                                {s.id === "default" && <span className="lib-tag">主指令</span>}
-                                {dirty && <span className="lib-tag is-amber">未保存</span>}
-                              </div>
-                            </div>
-
-                            <div className="lib-row-actions">
-                              <button
-                                type="button"
-                                role="switch"
-                                aria-checked={s.on}
-                                aria-label={`切换 ${s.name}`}
-                                className={`lib-switch${s.on ? " is-on" : ""}`}
-                                disabled={busy}
-                                onClick={() =>
-                                  void runMutation(() =>
-                                    api.updateLibraryInstrSet(s.id, { on: !s.on }),
-                                  )
-                                }
-                              />
-                              {s.id !== "default" && (
-                                <button
-                                  type="button"
-                                  className="lib-btn is-ghost is-danger"
-                                  title="删除指令集"
-                                  disabled={busy}
-                                  onClick={() =>
-                                    void runMutation(
-                                      () => api.deleteLibraryInstrSet(s.id),
-                                      `已删除指令集「${s.name}」`,
-                                    )
-                                  }
-                                >
-                                  <Trash2 size={13} />
-                                </button>
-                              )}
-                            </div>
-                          </div>
-
-                          {s.on && enabledInstrTargets.length > 0 && (
-                            <TargetChips
-                              targets={enabledInstrTargets}
-                              selected={s.agents ?? []}
-                              allMeansUnpicked
-                              isAllUnpicked={!s.picked && (s.agents ?? []).length === 0}
-                              disabled={busy}
-                              onChange={(next, allSelected) =>
-                                void runMutation(() =>
-                                  api.updateLibraryInstrSet(s.id, {
-                                    agents: allSelected ? [] : next,
-                                    picked: !allSelected,
-                                  }),
-                                )
-                              }
-                            />
-                          )}
-
-                          {isOpen && (
-                            <div className="lib-editor-box">
-                              {s.id !== "default" && (
-                                <input
-                                  className="lib-input"
-                                  value={draft.name}
-                                  onChange={(e) =>
-                                    setSetDrafts((prev) => ({
-                                      ...prev,
-                                      [s.id]: { ...draft, name: e.target.value },
-                                    }))
-                                  }
-                                  placeholder="指令集名称"
-                                />
-                              )}
-                              <textarea
-                                className="lib-textarea"
-                                value={draft.text}
-                                onChange={(e) =>
-                                  setSetDrafts((prev) => ({
-                                    ...prev,
-                                    [s.id]: { ...draft, text: e.target.value },
-                                  }))
-                                }
-                                placeholder="编写全局或角色 Markdown 指令..."
-                              />
-                              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                                <span className="lib-section-sub">
-                                  保存后自动写回所有勾选 Agent 的标记块
-                                </span>
-                                <div style={{ display: "flex", gap: 8 }}>
-                                  {dirty && (
-                                    <button
-                                      type="button"
-                                      className="lib-btn"
-                                      onClick={() =>
-                                        setSetDrafts((prev) => ({
-                                          ...prev,
-                                          [s.id]: { name: s.name, text: s.text },
-                                        }))
-                                      }
-                                    >
-                                      放弃修改
-                                    </button>
-                                  )}
-                                  <button
-                                    type="button"
-                                    className="lib-btn is-primary"
-                                    disabled={busy || !dirty}
-                                    onClick={() =>
-                                      void runMutation(
-                                        () =>
-                                          api.updateLibraryInstrSet(s.id, {
-                                            name: draft.name,
-                                            text: draft.text,
-                                          }),
-                                        `已保存「${draft.name}」并同步`,
-                                      )
-                                    }
-                                  >
-                                    保存并同步
-                                  </button>
-                                </div>
-                              </div>
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
                 </>
               )}
 
               {/* ============ TAB 2: SKILLS ============ */}
               {tab === "skills" && (
                 <>
+                  <p className="lib-intro">
+                    统一存放与分发技能目录，悬停行右侧图标可快速切换每个 Agent 的启用状态。
+                  </p>
+
                   <div className="lib-toolbar">
-                    <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                      <div className="works-search" style={{ width: 220 }}>
+                    <div className="lib-toolbar-left">
+                      <div className="lib-search-box">
                         <Search size={13} />
                         <input
                           value={skillQuery}
@@ -876,14 +1088,18 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                           placeholder="筛选技能..."
                         />
                         {skillQuery && (
-                          <button type="button" onClick={() => setSkillQuery("")}>
+                          <button
+                            type="button"
+                            className="lib-search-clear"
+                            onClick={() => setSkillQuery("")}
+                            aria-label="清空筛选"
+                          >
                             <X size={12} />
                           </button>
                         )}
                       </div>
                       <select
-                        className="lib-input"
-                        style={{ height: 30 }}
+                        className="lib-select"
                         value={skillAgentFilter}
                         onChange={(e) => setSkillAgentFilter(e.target.value)}
                       >
@@ -896,7 +1112,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                       </select>
                     </div>
 
-                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                    <div className="lib-toolbar-right">
                       <div className="lib-tabs">
                         <button
                           type="button"
@@ -931,119 +1147,126 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                   </div>
 
                   {addingSkill && (
-                    <div className="lib-inline-form">
-                      <div className="lib-field">
-                        <label>本地技能目录路径 或 GitHub 仓库（如 owner/repo 或 git URL）</label>
-                        <div style={{ display: "flex", gap: 8 }}>
-                          <input
-                            className="lib-input"
-                            style={{ flex: 1 }}
-                            value={skillSource}
-                            onChange={(e) => setSkillSource(e.target.value)}
-                            placeholder="/path/to/my-skill 或 owner/repo"
-                          />
-                          <button
-                            type="button"
-                            className="lib-btn"
-                            onClick={async () => {
-                              try {
-                                const r = await api.pickFolder();
-                                if (r.path) setSkillSource(r.path);
-                              } catch {
-                                // user cancelled
-                              }
-                            }}
-                          >
-                            <FolderPlus size={13} />
-                            <span>选目录</span>
-                          </button>
-                          <button
-                            type="button"
-                            className="lib-btn is-primary"
-                            disabled={busy || !skillSource.trim()}
-                            onClick={async () => {
-                              await runMutation(
-                                () =>
-                                  api.importLibrarySkills(
-                                    skillSource.trim(),
-                                    skillTargets.map((t) => t.id),
-                                  ),
-                                "技能导入并同步完成",
-                              );
+                    <div className="lib-card">
+                      <div className="lib-find-row">
+                        <input
+                          className="lib-find-input"
+                          autoFocus
+                          value={skillSource}
+                          onChange={(e) => setSkillSource(e.target.value)}
+                          placeholder="输入本地技能目录路径 或 GitHub 仓库（如 owner/repo）..."
+                        />
+                        <button
+                          type="button"
+                          className="lib-btn is-ghost"
+                          onClick={async () => {
+                            try {
+                              const r = await api.pickFolder();
+                              if (r.path) setSkillSource(r.path);
+                            } catch {
+                              // user cancelled
+                            }
+                          }}
+                        >
+                          <FolderPlus size={13} />
+                          <span>选目录</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="lib-btn is-primary"
+                          disabled={busy || !skillSource.trim()}
+                          onClick={async () => {
+                            const res = await runMutation(
+                              () =>
+                                api.importLibrarySkills(
+                                  skillSource.trim(),
+                                  skillTargets.map((t) => t.id),
+                                ),
+                              "技能导入并同步完成",
+                            );
+                            if (res) {
                               setSkillSource("");
                               setAddingSkill(false);
-                            }}
-                          >
-                            导入
-                          </button>
-                        </div>
+                            }
+                          }}
+                        >
+                          导入
+                        </button>
                       </div>
                     </div>
                   )}
 
                   {filteredSkills.length === 0 ? (
                     <div className="lib-empty">
-                      {data.skills.length === 0
-                        ? "还没有技能，点击上方「导入技能」或「从 Magpie 导入」。"
-                        : "没有匹配的技能。"}
+                      <b>{data.skills.length === 0 ? "还没有技能" : "没有匹配的技能"}</b>
+                      <p>
+                        {data.skills.length === 0
+                          ? "点击上方「导入技能」添加本地或 GitHub 技能，或直接从 Magpie 导入。"
+                          : "换个关键词或清空 Agent 筛选试试。"}
+                      </p>
                     </div>
                   ) : (
-                    <div className="lib-list">
+                    <div className="lib-card">
                       {filteredSkills.map((sk) => (
-                        <div key={sk.name} className="lib-row">
-                          <div className="lib-row-top">
-                            <div className="lib-row-main">
-                              <div className="lib-row-title-line">
-                                <button
-                                  type="button"
-                                  className="lib-row-title-btn"
-                                  onClick={async () => {
-                                    try {
-                                      const res = await api.getLibrarySkillContent(sk.name);
-                                      setSkillPreview(res);
-                                    } catch {
-                                      setNotice({ kind: "warn", text: `技能 ${sk.name} 没有 SKILL.md` });
-                                    }
-                                  }}
-                                >
-                                  {sk.name}
-                                </button>
-                                {sk.source && <span className="lib-tag">{sk.source}</span>}
-                              </div>
-                              {sk.description && <div className="lib-row-desc">{sk.description}</div>}
-                            </div>
-                            <div className="lib-row-actions">
+                        <div key={sk.name} className="lib-row lib-skill-row">
+                          <span className="lib-glyph">
+                            <Sparkles size={13} />
+                          </span>
+                          <div className="lib-who">
+                            <div className="lib-name-line">
                               <button
                                 type="button"
-                                className="lib-btn is-ghost"
-                                title="查看 SKILL.md"
+                                className="lib-name-btn"
                                 onClick={async () => {
                                   try {
-                                    setSkillPreview(await api.getLibrarySkillContent(sk.name));
+                                    const res = await api.getLibrarySkillContent(sk.name);
+                                    setSkillPreview(res);
                                   } catch {
                                     setNotice({ kind: "warn", text: `技能 ${sk.name} 没有 SKILL.md` });
                                   }
                                 }}
                               >
-                                <FileText size={13} />
+                                {sk.name}
                               </button>
-                              <button
-                                type="button"
-                                className="lib-btn is-ghost is-danger"
-                                title="删除技能（自动备份）"
-                                disabled={busy}
-                                onClick={() =>
-                                  void runMutation(
-                                    () => api.deleteLibrarySkill(sk.name),
-                                    `已删除技能「${sk.name}」`,
-                                  )
-                                }
-                              >
-                                <Trash2 size={13} />
-                              </button>
+                              {sk.source && <span className="lib-tag">{sk.source}</span>}
                             </div>
+                            {sk.description && <div className="lib-sub is-clamp2">{sk.description}</div>}
                           </div>
-                          <TargetChips
+
+                          <div className="lib-rowacts">
+                            <button
+                              type="button"
+                              className="lib-icon-btn"
+                              title="查看 SKILL.md"
+                              aria-label={`查看 ${sk.name} 的 SKILL.md`}
+                              onClick={async () => {
+                                try {
+                                  setSkillPreview(await api.getLibrarySkillContent(sk.name));
+                                } catch {
+                                  setNotice({ kind: "warn", text: `技能 ${sk.name} 没有 SKILL.md` });
+                                }
+                              }}
+                            >
+                              <FileText size={13} />
+                            </button>
+                            <button
+                              type="button"
+                              className="lib-icon-btn is-danger"
+                              title="删除技能（自动备份）"
+                              aria-label={`删除技能 ${sk.name}`}
+                              disabled={busy}
+                              onClick={() =>
+                                void runMutation(
+                                  () => api.deleteLibrarySkill(sk.name),
+                                  `已删除技能「${sk.name}」`,
+                                )
+                              }
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          </div>
+
+                          <AgentHandChips
                             targets={skillTargets}
                             selected={sk.agents}
                             disabled={busy}
@@ -1061,209 +1284,79 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
               {/* ============ TAB 3: MCP SERVERS ============ */}
               {tab === "mcp" && (
                 <>
-                  <div className="lib-section-head">
-                    <div>
-                      <div className="lib-section-title">MCP 服务器（按 Agent 原生格式安全写回，不碰自有配置）</div>
-                      <div className="lib-section-sub">
-                        支持 Claude JSON、Codex/Grok TOML、DSH YAML Patch、Antigravity / Gemini / Devin / Pi / ZCode
-                      </div>
-                    </div>
-                    <button type="button" className="lib-btn" onClick={() => openNewMCPForm()}>
-                      <Plus size={13} />
-                      <span>添加 MCP</span>
-                    </button>
+                  <p className="lib-intro">
+                    添加一次，按各 Agent 原生格式安全写回（Claude JSON / Codex TOML / DSH YAML Patch 等），绝不覆盖自有配置。
+                  </p>
+
+                  <div className="lib-group-head" style={{ marginTop: 0 }}>
+                    <span className="lib-group-label">库内服务器</span>
+                    <span className="lib-group-right">
+                      <button type="button" className="lib-btn" onClick={() => openNewMCPForm()}>
+                        <Plus size={13} />
+                        <span>添加 MCP</span>
+                      </button>
+                    </span>
                   </div>
 
-                  {mcpFormOpen && (
-                    <div className="lib-inline-form">
-                      <div className="lib-section-title">
-                        {mcpEditingName ? `编辑 MCP：${mcpEditingName}` : "添加 MCP 服务器"}
-                      </div>
-                      <div className="lib-form-grid">
-                        <div className="lib-field">
-                          <label>名称</label>
-                          <input
-                            className="lib-input"
-                            value={mcpName}
-                            disabled={Boolean(mcpEditingName)}
-                            onChange={(e) => setMcpName(e.target.value)}
-                            placeholder="例如：chrome-devtools"
-                          />
-                        </div>
-                        <div className="lib-field">
-                          <label>传输方式</label>
-                          <select
-                            className="lib-input"
-                            value={mcpTransport}
-                            onChange={(e) => setMcpTransport(e.target.value as "stdio" | "http" | "sse")}
-                          >
-                            <option value="stdio">stdio（本地命令）</option>
-                            <option value="http">http（Streamable HTTP）</option>
-                            <option value="sse">sse（SSE）</option>
-                          </select>
-                        </div>
-
-                        {mcpTransport === "stdio" ? (
-                          <>
-                            <div className="lib-field is-full">
-                              <label>命令（command）</label>
-                              <input
-                                className="lib-input"
-                                value={mcpCommand}
-                                onChange={(e) => setMcpCommand(e.target.value)}
-                                placeholder="npx 或 /usr/local/bin/obscura"
-                              />
-                            </div>
-                            <div className="lib-field">
-                              <label>参数（每行一个 arg）</label>
-                              <textarea
-                                className="lib-textarea"
-                                style={{ minHeight: 80 }}
-                                value={mcpArgsText}
-                                onChange={(e) => setMcpArgsText(e.target.value)}
-                                placeholder={"-y\nchrome-devtools-mcp@latest"}
-                              />
-                            </div>
-                            <div className="lib-field">
-                              <label>环境变量（每行 KEY=VALUE）</label>
-                              <textarea
-                                className="lib-textarea"
-                                style={{ minHeight: 80 }}
-                                value={mcpEnvText}
-                                onChange={(e) => setMcpEnvText(e.target.value)}
-                                placeholder={"DO_NOT_TRACK=1\nAPI_KEY=${API_KEY}"}
-                              />
-                            </div>
-                          </>
-                        ) : (
-                          <>
-                            <div className="lib-field is-full">
-                              <label>服务器 URL</label>
-                              <input
-                                className="lib-input"
-                                value={mcpURL}
-                                onChange={(e) => setMcpURL(e.target.value)}
-                                placeholder="https://example.com/mcp"
-                              />
-                            </div>
-                            <div className="lib-field is-full">
-                              <label>请求头（每行 KEY=VALUE）</label>
-                              <textarea
-                                className="lib-textarea"
-                                style={{ minHeight: 72 }}
-                                value={mcpHeadersText}
-                                onChange={(e) => setMcpHeadersText(e.target.value)}
-                                placeholder="Authorization=Bearer ${TOKEN}"
-                              />
-                            </div>
-                          </>
-                        )}
-
-                        <div className="lib-field is-full">
-                          <label>备注（可选）</label>
-                          <input
-                            className="lib-input"
-                            value={mcpNote}
-                            onChange={(e) => setMcpNote(e.target.value)}
-                            placeholder="说明这个 MCP 用来做什么..."
-                          />
-                        </div>
-
-                        <div className="lib-field is-full">
-                          <label>分发给哪些 Agent</label>
-                          <TargetChips
-                            targets={mcpTargets}
-                            selected={mcpAgents}
-                            onChange={(next) => setMcpAgents(next)}
-                          />
-                        </div>
-                      </div>
-
-                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                        <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12 }}>
-                          <input
-                            type="checkbox"
-                            checked={mcpLocal}
-                            onChange={(e) => setMcpLocal(e.target.checked)}
-                          />
-                          仅本机有效（local）
-                        </label>
-                        <div style={{ display: "flex", gap: 8 }}>
-                          <button type="button" className="lib-btn" onClick={() => setMcpFormOpen(false)}>
-                            取消
-                          </button>
-                          <button
-                            type="button"
-                            className="lib-btn is-primary"
-                            disabled={busy || !mcpName.trim()}
-                            onClick={() => void handleSaveMCP()}
-                          >
-                            保存并同步
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                  )}
-
                   {data.mcp.length === 0 ? (
-                    <div className="lib-empty">还没有 MCP 服务器，点击「添加 MCP」或「从 Magpie 导入」。</div>
+                    <div className="lib-empty">
+                      <b>还没有 MCP 服务器</b>
+                      <p>点击右上角「添加 MCP」，或从下方已发现的本机 Agent 配置中一键收入。</p>
+                    </div>
                   ) : (
-                    <div className="lib-list">
+                    <div className="lib-card">
                       {data.mcp.map((srv) => {
-                        const summary =
-                          srv.transport === "http" || srv.transport === "sse"
-                            ? srv.url
-                            : [srv.command, ...(srv.args ?? [])].filter(Boolean).join(" ");
+                        const isRemote = srv.transport === "http" || srv.transport === "sse";
+                        const summary = isRemote
+                          ? srv.url
+                          : [srv.command, ...(srv.args ?? [])].filter(Boolean).join(" ");
                         return (
-                          <div key={srv.name} className="lib-row" style={{ opacity: srv.disabled ? 0.55 : 1 }}>
-                            <div className="lib-row-top">
-                              <div className="lib-row-main">
-                                <div className="lib-row-title-line">
-                                  <span className="lib-row-title">{srv.name}</span>
-                                  <span className="lib-tag">{srv.transport}</span>
-                                  {srv.local && <span className="lib-tag">本机</span>}
-                                  {srv.disabled && <span className="lib-tag is-amber">已停用</span>}
-                                </div>
-                                <div className="lib-row-desc lib-mono">{summary}</div>
-                                {srv.note && <div className="lib-row-desc">{srv.note}</div>}
+                          <div
+                            key={srv.name}
+                            className={`lib-row lib-mcp-row${srv.disabled ? " is-off" : ""}`}
+                          >
+                            <span className="lib-glyph">
+                              {isRemote ? <Globe size={14} /> : <Terminal size={14} />}
+                            </span>
+                            <div className="lib-who">
+                              <div className="lib-name-line">
+                                <span className="lib-name is-mono-name">{srv.name}</span>
+                                <span className="lib-tag">{srv.transport}</span>
+                                {srv.local && <span className="lib-tag">仅本机</span>}
                               </div>
-                              <div className="lib-row-actions">
-                                <button
-                                  type="button"
-                                  role="switch"
-                                  aria-checked={!srv.disabled}
-                                  className={`lib-switch${!srv.disabled ? " is-on" : ""}`}
-                                  disabled={busy}
-                                  onClick={() =>
-                                    void runMutation(() => api.toggleLibraryMCP(srv.name, Boolean(srv.disabled)))
-                                  }
-                                />
-                                <button
-                                  type="button"
-                                  className="lib-btn is-ghost"
-                                  title="编辑"
-                                  onClick={() => openEditMCPForm(srv)}
-                                >
-                                  <Pencil size={13} />
-                                </button>
-                                <button
-                                  type="button"
-                                  className="lib-btn is-ghost is-danger"
-                                  title="删除并从已分配 Agent 撤回"
-                                  disabled={busy}
-                                  onClick={() =>
-                                    void runMutation(
-                                      () => api.deleteLibraryMCP(srv.name),
-                                      `已删除 MCP「${srv.name}」`,
-                                    )
-                                  }
-                                >
-                                  <Trash2 size={13} />
-                                </button>
-                              </div>
+                              <div className="lib-sub is-mono">{summary}</div>
+                              {srv.note && <div className="lib-sub">{srv.note}</div>}
                             </div>
+
+                            <div className="lib-rowacts">
+                              <button
+                                type="button"
+                                className="lib-icon-btn"
+                                title="编辑"
+                                aria-label={`编辑 ${srv.name}`}
+                                onClick={() => openEditMCPForm(srv)}
+                              >
+                                <Pencil size={13} />
+                              </button>
+                              <button
+                                type="button"
+                                className="lib-icon-btn is-danger"
+                                title="删除并从已分配 Agent 撤回"
+                                aria-label={`删除 ${srv.name}`}
+                                disabled={busy}
+                                onClick={() =>
+                                  void runMutation(
+                                    () => api.deleteLibraryMCP(srv.name),
+                                    `已删除 MCP「${srv.name}」`,
+                                  )
+                                }
+                              >
+                                <Trash2 size={13} />
+                              </button>
+                            </div>
+
                             {!srv.disabled && (
-                              <TargetChips
+                              <AgentHandChips
                                 targets={mcpTargets}
                                 selected={srv.agents}
                                 disabled={busy}
@@ -1272,6 +1365,18 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                                 }
                               />
                             )}
+
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked={!srv.disabled}
+                              aria-label={`开关 ${srv.name}`}
+                              className={`lib-switch${!srv.disabled ? " is-on" : ""}`}
+                              disabled={busy}
+                              onClick={() =>
+                                void runMutation(() => api.toggleLibraryMCP(srv.name, Boolean(srv.disabled)))
+                              }
+                            />
                           </div>
                         );
                       })}
@@ -1279,35 +1384,42 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                   )}
 
                   {data.discoveredMcp && data.discoveredMcp.length > 0 && (
-                    <div className="lib-section" style={{ marginTop: 10 }}>
-                      <div className="lib-section-title">在本机 Agent 中发现（未入库，猫咖绝不主动修改）</div>
-                      <div className="lib-list">
+                    <>
+                      <div className="lib-group-head">
+                        <span className="lib-group-label">在本机 Agent 中发现</span>
+                        <span className="lib-group-right">未入库 · 猫咖绝不主动修改</span>
+                      </div>
+                      <div className="lib-card">
                         {data.discoveredMcp.map((d) => (
                           <div key={`${d.agentId}-${d.name}`} className="lib-row">
-                            <div className="lib-row-top">
-                              <div className="lib-row-main">
-                                <div className="lib-row-title-line">
-                                  <span className="lib-row-title">{d.name}</span>
-                                  <span className="lib-tag">{d.agentName}</span>
-                                  <span className="lib-tag">{d.transport}</span>
-                                </div>
-                                <div className="lib-row-desc lib-mono">
-                                  {d.url || [d.command, ...(d.args ?? [])].filter(Boolean).join(" ")}
-                                </div>
+                            <AgentBrandIcon
+                              id={d.agentId}
+                              name={d.agentName}
+                              size={18}
+                              className="lib-row-brand"
+                            />
+                            <div className="lib-who">
+                              <div className="lib-name-line">
+                                <span className="lib-name is-mono-name">{d.name}</span>
+                                <span className="lib-tag">{d.agentName}</span>
+                                <span className="lib-tag">{d.transport}</span>
                               </div>
-                              <button
-                                type="button"
-                                className="lib-btn"
-                                onClick={() => openNewMCPForm(d)}
-                              >
-                                <Plus size={12} />
-                                <span>收入库中</span>
-                              </button>
+                              <div className="lib-sub is-mono">
+                                {d.url || [d.command, ...(d.args ?? [])].filter(Boolean).join(" ")}
+                              </div>
                             </div>
+                            <button
+                              type="button"
+                              className="lib-btn"
+                              onClick={() => openNewMCPForm(d)}
+                            >
+                              <Plus size={12} />
+                              <span>收入库中</span>
+                            </button>
                           </div>
                         ))}
                       </div>
-                    </div>
+                    </>
                   )}
                 </>
               )}
@@ -1315,27 +1427,22 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
               {/* ============ TAB 4: PROJECTS ============ */}
               {tab === "projects" && (
                 <>
-                  <div className="lib-section">
-                    <div className="lib-section-head">
-                      <div>
-                        <div className="lib-section-title">项目级配置（指令 · Skills · MCP）</div>
-                        <div className="lib-section-sub">
-                          猫咖新建的项目级文件与链接自动写入 <span className="lib-mono">.git/info/exclude</span>，绝不污染项目 Git 历史。
-                        </div>
-                      </div>
-                    </div>
+                  <p className="lib-intro">
+                    为指定仓库配置项目级指令、Skills 与 MCP；新建的文件与链接自动写入{" "}
+                    <span className="lib-mono">.git/info/exclude</span>，绝不污染项目 Git 历史。
+                  </p>
 
-                    <div style={{ display: "flex", gap: 8 }}>
+                  <div className="lib-card">
+                    <div className="lib-find-row">
                       <input
-                        className="lib-input"
-                        style={{ flex: 1 }}
+                        className="lib-find-input"
                         value={projPathInput}
                         onChange={(e) => setProjPathInput(e.target.value)}
                         placeholder="输入本机项目绝对路径..."
                       />
                       <button
                         type="button"
-                        className="lib-btn"
+                        className="lib-btn is-ghost"
                         onClick={async () => {
                           try {
                             const r = await api.pickFolder();
@@ -1354,35 +1461,35 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                         disabled={busy || !projPathInput.trim()}
                         onClick={async () => {
                           const dir = projPathInput.trim();
-                          await runMutation(() => api.addLibraryProject(dir), "已添加项目");
-                          setOpenProjectDir(dir);
-                          setProjPathInput("");
+                          const res = await runMutation(() => api.addLibraryProject(dir), "已添加项目");
+                          if (res) {
+                            setOpenProjectDir(dir);
+                            setProjPathInput("");
+                          }
                         }}
                       >
                         添加项目
                       </button>
                     </div>
 
-                    {/* Quick-add from Clowder workspace projects */}
-                    {workspaceProjects.length > 0 && (
-                      <div className="lib-chips">
-                        <span className="lib-section-sub" style={{ marginRight: 4 }}>
-                          从猫咖项目快选：
-                        </span>
+                    {workspaceProjects.filter((wp) => !data.projects.some((lp) => lp.dir === wp.path))
+                      .length > 0 && (
+                      <div className="lib-quick-row">
+                        <span className="lib-lab">从猫咖项目快选：</span>
                         {workspaceProjects
                           .filter((wp) => !data.projects.some((lp) => lp.dir === wp.path))
                           .map((wp) => (
                             <button
                               key={wp.id}
                               type="button"
-                              className="lib-chip"
+                              className="lib-quick-pill"
                               disabled={busy}
                               onClick={async () => {
-                                await runMutation(
+                                const res = await runMutation(
                                   () => api.addLibraryProject(wp.path),
                                   `已加入项目「${wp.name}」`,
                                 );
-                                setOpenProjectDir(wp.path);
+                                if (res) setOpenProjectDir(wp.path);
                               }}
                             >
                               <Plus size={11} />
@@ -1394,9 +1501,12 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                   </div>
 
                   {data.projects.length === 0 ? (
-                    <div className="lib-empty">还没有配置项目级覆盖。可从上方快选猫咖项目或添加任意本机目录。</div>
+                    <div className="lib-empty">
+                      <b>还没有配置项目级覆盖</b>
+                      <p>可从上方快选猫咖项目，或直接输入任意本机仓库目录。</p>
+                    </div>
                   ) : (
-                    <div className="lib-list">{data.projects.map(renderProjectCard)}</div>
+                    <div className="lib-card">{data.projects.map(renderProjectRow)}</div>
                   )}
                 </>
               )}
@@ -1405,13 +1515,154 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
         </div>
       </div>
 
+      {/* MCP Add / Edit Modal (Magpie sheet style) */}
+      {mcpFormOpen && (
+        <div className="lib-modal-scrim" onClick={() => setMcpFormOpen(false)}>
+          <div className="lib-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="lib-modal-head">
+              <span className="lib-modal-title">
+                {mcpEditingName ? `编辑 MCP · ${mcpEditingName}` : "添加 MCP 服务器"}
+              </span>
+              <button type="button" className="lib-icon-btn" onClick={() => setMcpFormOpen(false)}>
+                <X size={15} />
+              </button>
+            </div>
+            <div className="lib-modal-body">
+              <div className="lib-form-grid">
+                <div className="lib-field">
+                  <label>名称</label>
+                  <input
+                    className="lib-input"
+                    value={mcpName}
+                    disabled={Boolean(mcpEditingName)}
+                    onChange={(e) => setMcpName(e.target.value)}
+                    placeholder="例如：chrome-devtools"
+                  />
+                </div>
+                <div className="lib-field">
+                  <label>传输方式</label>
+                  <select
+                    className="lib-input"
+                    value={mcpTransport}
+                    onChange={(e) => setMcpTransport(e.target.value as "stdio" | "http" | "sse")}
+                  >
+                    <option value="stdio">stdio（本地命令）</option>
+                    <option value="http">http（Streamable HTTP）</option>
+                    <option value="sse">sse（SSE）</option>
+                  </select>
+                </div>
+
+                {mcpTransport === "stdio" ? (
+                  <>
+                    <div className="lib-field is-full">
+                      <label>命令（command）</label>
+                      <input
+                        className="lib-input is-mono-input"
+                        value={mcpCommand}
+                        onChange={(e) => setMcpCommand(e.target.value)}
+                        placeholder="npx 或 /usr/local/bin/obscura"
+                      />
+                    </div>
+                    <div className="lib-field">
+                      <label>参数（每行一个 arg）</label>
+                      <textarea
+                        className="lib-textarea"
+                        style={{ minHeight: 84 }}
+                        value={mcpArgsText}
+                        onChange={(e) => setMcpArgsText(e.target.value)}
+                        placeholder={"-y\nchrome-devtools-mcp@latest"}
+                      />
+                    </div>
+                    <div className="lib-field">
+                      <label>环境变量（每行 KEY=VALUE）</label>
+                      <textarea
+                        className="lib-textarea"
+                        style={{ minHeight: 84 }}
+                        value={mcpEnvText}
+                        onChange={(e) => setMcpEnvText(e.target.value)}
+                        placeholder={"DO_NOT_TRACK=1\nAPI_KEY=${API_KEY}"}
+                      />
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="lib-field is-full">
+                      <label>服务器 URL</label>
+                      <input
+                        className="lib-input is-mono-input"
+                        value={mcpURL}
+                        onChange={(e) => setMcpURL(e.target.value)}
+                        placeholder="https://example.com/mcp"
+                      />
+                    </div>
+                    <div className="lib-field is-full">
+                      <label>请求头（每行 KEY=VALUE）</label>
+                      <textarea
+                        className="lib-textarea"
+                        style={{ minHeight: 72 }}
+                        value={mcpHeadersText}
+                        onChange={(e) => setMcpHeadersText(e.target.value)}
+                        placeholder="Authorization=Bearer ${TOKEN}"
+                      />
+                    </div>
+                  </>
+                )}
+
+                <div className="lib-field is-full">
+                  <label>备注（可选）</label>
+                  <input
+                    className="lib-input"
+                    value={mcpNote}
+                    onChange={(e) => setMcpNote(e.target.value)}
+                    placeholder="说明这个 MCP 用来做什么..."
+                  />
+                </div>
+
+                <div className="lib-field is-full">
+                  <label>分发给哪些 Agent</label>
+                  <AgentHandChips
+                    variant="bar"
+                    targets={mcpTargets}
+                    selected={mcpAgents}
+                    onChange={(next) => setMcpAgents(next)}
+                  />
+                </div>
+              </div>
+            </div>
+            <div className="lib-modal-foot is-split">
+              <label className="lib-check-label">
+                <input
+                  type="checkbox"
+                  checked={mcpLocal}
+                  onChange={(e) => setMcpLocal(e.target.checked)}
+                />
+                <span>仅本机有效（local）</span>
+              </label>
+              <div className="lib-modal-foot-acts">
+                <button type="button" className="lib-btn is-ghost" onClick={() => setMcpFormOpen(false)}>
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className="lib-btn is-primary"
+                  disabled={busy || !mcpName.trim()}
+                  onClick={() => void handleSaveMCP()}
+                >
+                  保存并同步
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Skill SKILL.md Preview Modal */}
       {skillPreview && (
         <div className="lib-modal-scrim" onClick={() => setSkillPreview(null)}>
           <div className="lib-modal" onClick={(e) => e.stopPropagation()}>
             <div className="lib-modal-head">
               <span className="lib-modal-title">{skillPreview.name} · SKILL.md</span>
-              <button type="button" className="lib-btn is-ghost" onClick={() => setSkillPreview(null)}>
+              <button type="button" className="lib-icon-btn" onClick={() => setSkillPreview(null)}>
                 <X size={15} />
               </button>
             </div>
@@ -1425,26 +1676,31 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
       {/* Magpie Import & Takeover Confirmation Modal */}
       {magpieModal && (
         <div className="lib-modal-scrim" onClick={() => setMagpieModal(null)}>
-          <div className="lib-modal" style={{ width: "min(500px, 100%)" }} onClick={(e) => e.stopPropagation()}>
+          <div
+            className="lib-modal"
+            style={{ width: "min(480px, 100%)" }}
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="lib-modal-head">
               <span className="lib-modal-title">从 Magpie 导入并接管指令库</span>
-              <button type="button" className="lib-btn is-ghost" onClick={() => setMagpieModal(null)}>
+              <button type="button" className="lib-icon-btn" onClick={() => setMagpieModal(null)}>
                 <X size={15} />
               </button>
             </div>
             <div className="lib-modal-body" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
               <div style={{ fontSize: 13 }}>
-                已扫描 <span className="lib-mono">{magpieModal.preview?.sourceDir}</span>：
+                已扫描 <span className="lib-mono">{tildePath(magpieModal.preview?.sourceDir)}</span>：
               </div>
-              <div className="lib-inline-form" style={{ gap: 6, fontSize: 12.5 }}>
+              <div className="lib-summary-box">
                 <div>• 指令集：{magpieModal.preview?.setsImported ?? 0} 套</div>
                 <div>• MCP 服务器：{magpieModal.preview?.mcpImported ?? 0} 个</div>
                 <div>• Skills：{magpieModal.preview?.skillsImported ?? 0} 个</div>
                 <div>• 项目配置：{magpieModal.preview?.projectsImported ?? 0} 个</div>
               </div>
-              <label style={{ display: "flex", alignItems: "flex-start", gap: 8, fontSize: 12.5 }}>
+              <label className="lib-check-label" style={{ alignItems: "flex-start" }}>
                 <input
                   type="checkbox"
+                  style={{ marginTop: 3 }}
                   checked={magpieModal.takeover}
                   onChange={(e) =>
                     setMagpieModal((prev) => (prev ? { ...prev, takeover: e.target.checked } : null))
@@ -1456,7 +1712,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
               </label>
             </div>
             <div className="lib-modal-foot">
-              <button type="button" className="lib-btn" onClick={() => setMagpieModal(null)}>
+              <button type="button" className="lib-btn is-ghost" onClick={() => setMagpieModal(null)}>
                 取消
               </button>
               <button
