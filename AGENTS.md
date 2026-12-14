@@ -1,6 +1,7 @@
 # Clowder AI（v2）开发入口
 
 - 本仓当前主开发分支为孤儿分支 `v2`（原 `main` 保留作只读黑盒参考）。
+- **多 Agent 并行必须起独立 worktree**：本项目常态化多 Agent 并行干活，任何修改（含小修与文档改动）一律从 `v2` 起独立 `git worktree` 与独立分支进行（如 `git worktree add ../clowder-ai-<topic> -b <branch> v2`），禁止直接在主工作区 `v2` 改文件、切分支或留未提交改动；验证通过后合入 `v2`，并及时清理对应 worktree 与已合入分支。
 - 唯一工作台位于小黑笔记项目 **Clowder AI（猫咖 v2）**（项目页 `f44910ac-f1a2-46a5-88ee-3b7c510a156d`，工作台数据库 `28b1fb18-b3ea-49f0-a8d7-a525c5ecc6da`），遵循 `liu-workflow` 单线推进。
 - 架构终态设计见 [DESIGN.md](DESIGN.md)。运行测试：`make test`（`go test -race ./...`）；单二进制构建：`make build`。
 
