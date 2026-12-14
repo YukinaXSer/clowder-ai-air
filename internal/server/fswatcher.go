@@ -13,16 +13,18 @@ import (
 )
 
 const (
-	maxTreeEntries           = 200
+	maxTreeEntries           = 500
 	maxWatchedPathsPerClient = 128
 	fsDebounceWindow         = 100 * time.Millisecond
 	fsRecoveryInterval       = 3 * time.Second
 )
 
 type treeEntry struct {
-	Name  string `json:"name"`
-	Path  string `json:"path"`
-	IsDir bool   `json:"isDir"`
+	Name    string `json:"name"`
+	Path    string `json:"path"`
+	IsDir   bool   `json:"isDir"`
+	Hidden  bool   `json:"hidden,omitempty"`
+	ModTime int64  `json:"modTime,omitempty"`
 }
 
 type treeListing struct {
@@ -32,7 +34,15 @@ type treeListing struct {
 	Error     string      `json:"error,omitempty"`
 }
 
-func readTreeListing(target string) (treeListing, error) {
+var alwaysIgnoredTreeEntries = map[string]bool{
+	".DS_Store": true,
+}
+
+func isHiddenTreeEntry(name string) bool {
+	return strings.HasPrefix(name, ".") || ignoredTreeEntries[name]
+}
+
+func readTreeListing(target string, includeHidden bool) (treeListing, error) {
 	clean := filepath.Clean(target)
 	entries, err := os.ReadDir(clean)
 	if err != nil {
@@ -46,13 +56,22 @@ func readTreeListing(target string) (treeListing, error) {
 	items := make([]treeEntry, 0, len(entries))
 	for _, entry := range entries {
 		name := entry.Name()
-		if ignoredTreeEntries[name] {
+		if alwaysIgnoredTreeEntries[name] {
 			continue
 		}
+		if !includeHidden && ignoredTreeEntries[name] {
+			continue
+		}
+		var modMs int64
+		if info, infoErr := entry.Info(); infoErr == nil {
+			modMs = info.ModTime().UnixMilli()
+		}
 		items = append(items, treeEntry{
-			Name:  name,
-			Path:  filepath.Join(clean, name),
-			IsDir: entry.IsDir(),
+			Name:    name,
+			Path:    filepath.Join(clean, name),
+			IsDir:   entry.IsDir(),
+			Hidden:  isHiddenTreeEntry(name),
+			ModTime: modMs,
 		})
 	}
 	sort.Slice(items, func(i, j int) bool {
@@ -78,7 +97,8 @@ func treeListingEqual(a, b treeListing) bool {
 		return false
 	}
 	for i := range a.Entries {
-		if a.Entries[i] != b.Entries[i] {
+		ae, be := a.Entries[i], b.Entries[i]
+		if ae.Name != be.Name || ae.Path != be.Path || ae.IsDir != be.IsDir || ae.Hidden != be.Hidden {
 			return false
 		}
 	}
@@ -274,7 +294,7 @@ func (fw *fsWatcher) SetClientWatches(clientID, topicID string, rawPaths []strin
 	// Read fresh snapshots without holding the mutex.
 	result := make(map[string]treeListing, len(ordered))
 	for _, p := range ordered {
-		listing, _ := readTreeListing(p)
+		listing, _ := readTreeListing(p, true)
 		result[p] = listing
 	}
 
@@ -415,7 +435,7 @@ func (fw *fsWatcher) handleFSEvent(ev fsnotify.Event) {
 	}
 
 	// Case 2: event on an immediate child inside a watched directory.
-	if parent != name && !ignoredTreeEntries[base] {
+	if parent != name && !alwaysIgnoredTreeEntries[base] {
 		if ev.Has(fsnotify.Create) || ev.Has(fsnotify.Remove) || ev.Has(fsnotify.Rename) {
 			for _, cleanPath := range fw.matchingWatchedDirsLocked(parent) {
 				if _, exists := fw.dirty[cleanPath]; !exists {
@@ -546,7 +566,7 @@ func (fw *fsWatcher) flushDirty() {
 
 	listings := make(map[string]treeListing, len(paths))
 	for _, p := range paths {
-		listing, _ := readTreeListing(p)
+		listing, _ := readTreeListing(p, true)
 		listings[p] = listing
 	}
 

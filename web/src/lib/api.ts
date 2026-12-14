@@ -166,6 +166,8 @@ export interface TreeEntry {
   name: string;
   path: string;
   isDir: boolean;
+  hidden?: boolean;
+  modTime?: number;
 }
 
 export interface TreeListing {
@@ -173,6 +175,47 @@ export interface TreeListing {
   entries: TreeEntry[];
   truncated?: boolean;
   error?: string;
+}
+
+export interface FSSearchHit {
+  repoId: string;
+  repoName: string;
+  name: string;
+  path: string;
+  relPath: string;
+  isDir: boolean;
+  hidden?: boolean;
+}
+
+export interface GitChangeFile {
+  path: string;
+  relPath: string;
+  status: "M" | "A" | "D" | "R" | "U" | string;
+  staged: boolean;
+  unstaged: boolean;
+  additions: number;
+  deletions: number;
+}
+
+export interface GitRepoStatus {
+  projectId: string;
+  projectName: string;
+  projectPath: string;
+  isGitRepo: boolean;
+  branch?: string;
+  files: GitChangeFile[];
+  error?: string;
+}
+
+export interface GitDiffResult {
+  repoPath: string;
+  repoName: string;
+  relPath: string;
+  fullPath: string;
+  diff: string;
+  truncated?: boolean;
+  isBinary?: boolean;
+  untracked?: boolean;
 }
 
 export interface PickFolderResult {
@@ -325,8 +368,10 @@ export const api = {
 
   listDirs: (path?: string) =>
     req<DirListing>(`/api/v1/fs/dirs${path ? `?path=${encodeURIComponent(path)}` : ""}`),
-  listTree: (path: string) =>
-    req<TreeListing>(`/api/v1/fs/tree?path=${encodeURIComponent(path)}`),
+  listTree: (path: string, includeHidden = false) =>
+    req<TreeListing>(
+      `/api/v1/fs/tree?path=${encodeURIComponent(path)}${includeHidden ? "&hidden=1" : ""}`,
+    ),
   setTopicFSWatch: (topicId: string, clientId: string, paths: string[]) =>
     req<{ trees: Record<string, TreeListing> }>(
       `/api/v1/topics/${encodeURIComponent(topicId)}/fs-watch`,
@@ -335,6 +380,37 @@ export const api = {
         body: JSON.stringify({ clientId, paths }),
       },
     ).then((r) => r.trees),
+  createTopicFS: (
+    topicId: string,
+    body: { parentPath: string; name: string; isDir: boolean },
+  ) =>
+    req<{ entry: TreeEntry; relPath: string }>(
+      `/api/v1/topics/${encodeURIComponent(topicId)}/fs/create`,
+      {
+        method: "POST",
+        body: JSON.stringify(body),
+      },
+    ),
+  searchTopicFS: (topicId: string, query: string, includeHidden = false) => {
+    const qs = new URLSearchParams();
+    qs.set("q", query);
+    if (includeHidden) qs.set("hidden", "1");
+    return req<{ results: FSSearchHit[]; truncated?: boolean }>(
+      `/api/v1/topics/${encodeURIComponent(topicId)}/fs/search?${qs.toString()}`,
+    );
+  },
+  getTopicGitStatus: (topicId: string) =>
+    req<{ repos: GitRepoStatus[] }>(
+      `/api/v1/topics/${encodeURIComponent(topicId)}/git/status`,
+    ).then((r) => r.repos),
+  getTopicGitDiff: (topicId: string, repoPath: string, relPath: string) => {
+    const qs = new URLSearchParams();
+    qs.set("repo", repoPath);
+    qs.set("path", relPath);
+    return req<GitDiffResult>(
+      `/api/v1/topics/${encodeURIComponent(topicId)}/git/diff?${qs.toString()}`,
+    );
+  },
   pickFolder: () =>
     req<PickFolderResult>("/api/v1/fs/pick", { method: "POST" }),
   getTopicFile: (topicId: string, path: string, opts?: { start?: number; end?: number }) => {

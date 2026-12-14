@@ -113,6 +113,10 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/topics/{id}/cancel", s.handleCancel)
 	s.mux.HandleFunc("GET /api/v1/topics/{id}/events", s.handleTopicEvents)
 	s.mux.HandleFunc("PUT /api/v1/topics/{id}/fs-watch", s.handleSetTopicFSWatch)
+	s.mux.HandleFunc("POST /api/v1/topics/{id}/fs/create", s.handleCreateTopicFS)
+	s.mux.HandleFunc("GET /api/v1/topics/{id}/fs/search", s.handleSearchTopicFS)
+	s.mux.HandleFunc("GET /api/v1/topics/{id}/git/status", s.handleTopicGitStatus)
+	s.mux.HandleFunc("GET /api/v1/topics/{id}/git/diff", s.handleTopicGitDiff)
 	s.mux.HandleFunc("GET /api/v1/topics/{id}/visuals/{name}", s.handleGetTopicVisual)
 	s.mux.HandleFunc("GET /api/v1/topics/{id}/file", s.handleGetTopicFile)
 
@@ -855,7 +859,8 @@ func (s *Server) handleListTree(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, errors.New("path is required"))
 		return
 	}
-	listing, err := readTreeListing(target)
+	includeHidden := r.URL.Query().Get("hidden") == "1" || r.URL.Query().Get("hidden") == "true"
+	listing, err := readTreeListing(target, includeHidden)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
