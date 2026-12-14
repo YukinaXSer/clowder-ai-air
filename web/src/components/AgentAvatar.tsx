@@ -259,7 +259,7 @@ export function AgentAvatar({
 
   const isCustom = Boolean(imgSrc || text);
   const radius = Math.max(6, Math.round(size * 0.27));
-  const cornerSize = Math.max(14, Math.round(size * 0.44));
+  const cornerSize = Math.max(11, Math.round(size * 0.46));
 
   return (
     <span className="agent-avatar-wrap" style={{ width: size, height: size }}>

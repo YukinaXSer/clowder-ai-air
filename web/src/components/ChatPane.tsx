@@ -1,12 +1,13 @@
-import { ArrowRight, Check, ChevronRight, Folder, MessageSquare, PanelRight, Plus, Star } from "lucide-react";
+import { ArrowRight, Check, ChevronRight, Copy, Folder, Info, MessageSquare, PanelRight, Plus, Star } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   STATUS_META,
   type Agent,
   type Message,
+  type ToolEvent,
   type Topic,
 } from "../lib/api";
-import { AgentAvatar, formatHarnessModel, getHarnessInfo } from "./AgentAvatar";
+import { AgentAvatar, getHarnessInfo } from "./AgentAvatar";
 import { Composer } from "./Composer";
 
 interface ChatPaneProps {
@@ -30,6 +31,38 @@ function formatTime(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "";
   return d.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
+}
+
+function basenameOf(raw: string): string {
+  const cleaned = raw.trim().replace(/[?#].*$/, "").replace(/\/+$/, "");
+  const parts = cleaned.split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] ?? cleaned;
+}
+
+function summarizeToolTarget(ev: ToolEvent): string {
+  const raw = (ev.input ?? "").trim();
+  if (raw.startsWith("{")) {
+    try {
+      const obj = JSON.parse(raw) as Record<string, unknown>;
+      for (const key of ["file_path", "path", "filepath", "file", "target_file"]) {
+        const v = obj[key];
+        if (typeof v === "string" && v.trim()) {
+          const base = basenameOf(v);
+          return base.length > 32 ? `${base.slice(0, 31)}…` : base;
+        }
+      }
+      for (const key of ["pattern", "query", "command", "cmd", "url"]) {
+        const v = obj[key];
+        if (typeof v === "string" && v.trim()) {
+          const line = v.replace(/\s+/g, " ").trim();
+          return line.length > 28 ? `${line.slice(0, 27)}…` : line;
+        }
+      }
+    } catch {
+      // fall through to plain text / tool name
+    }
+  }
+  return ev.toolName || "工具";
 }
 
 type TimelineItem =
@@ -77,7 +110,29 @@ export function ChatPane({
 }: ChatPaneProps) {
   const [titleDraft, setTitleDraft] = useState(topic.title);
   const [leadPopOpen, setLeadPopOpen] = useState(false);
+  const [expandedStepsIds, setExpandedStepsIds] = useState<Record<string, boolean>>({});
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  const toggleSteps = (msgId: string) => {
+    setExpandedStepsIds((prev) => ({ ...prev, [msgId]: !prev[msgId] }));
+  };
+
+  const handleCopyContent = (msgId: string, text: string) => {
+    void navigator.clipboard?.writeText(text);
+    setCopiedMsgId(msgId);
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = window.setTimeout(() => {
+      setCopiedMsgId((curr) => (curr === msgId ? null : curr));
+    }, 1200);
+  };
 
   useEffect(() => {
     setTitleDraft(topic.title);
@@ -335,9 +390,30 @@ export function ChatPane({
             }
 
             const ag = m.agentId ? agentMap.get(m.agentId) : undefined;
-            const toolCount = m.toolEvents?.length ?? 0;
-            const hasSteps = Boolean(m.thinking) || toolCount > 0;
+            const allToolEvents = m.toolEvents ?? [];
+            const toolUses = allToolEvents.filter((te) => te.type === "tool_use");
+            const toolCallCount = toolUses.length > 0 ? toolUses.length : allToolEvents.length;
+            const primaryTool = toolUses[0] ?? allToolEvents[0];
+            const primaryTarget = primaryTool ? summarizeToolTarget(primaryTool) : "";
+            const hasThinking = Boolean(m.thinking);
+            const hasSteps = hasThinking || allToolEvents.length > 0;
+            const onlyThinking = hasThinking && allToolEvents.length === 0;
+            const isStepsOpen = Boolean(expandedStepsIds[m.id]);
             const isLead = Boolean(ag && topic.leadAgentId && ag.id === topic.leadAgentId);
+            const explicitModel = ag?.model?.trim() ?? "";
+            const inTok = m.usage?.inputTokens ?? 0;
+            const outTok = m.usage?.outputTokens ?? 0;
+            const hasUsage = Boolean(m.usage && (inTok || outTok));
+            const harnessLabel = ag ? getHarnessInfo(ag.adapter).label : "";
+            const modelLine = explicitModel
+              ? `${harnessLabel ? `${harnessLabel} · ` : ""}${explicitModel}`
+              : harnessLabel
+                ? `${harnessLabel}（默认模型）`
+                : "";
+            const drawerModelLine = explicitModel
+              ? `${harnessLabel ? `${harnessLabel} · ` : ""}${explicitModel}`
+              : harnessLabel;
+            const hasMetaInfo = Boolean(modelLine || hasUsage);
 
             return (
               <article className="msg-agent-row" key={m.id}>
@@ -351,59 +427,135 @@ export function ChatPane({
                       adapter: "claude",
                     }
                   }
-                  size={30}
+                  size={36}
                   showHarnessCorner
                 />
 
                 <div className="msg-agent-col">
                   <div className="msg-agent-head">
-                    <span className="msg-sender">{ag?.displayName ?? m.senderName ?? m.agentId}</span>
-                    {ag && (
-                      <span className="msg-spec">
-                        {formatHarnessModel(ag.adapter, ag.model)}
-                      </span>
+                    <div className="msg-agent-head-left">
+                      <span className="msg-sender">{ag?.displayName ?? m.senderName ?? m.agentId}</span>
+                      {isLead && <span className="msg-lead-tag">主责</span>}
+                      {explicitModel && <span className="msg-model">{explicitModel}</span>}
+                      <span className="msg-meta">{formatTime(m.createdAt)}</span>
+                      {onlyThinking && (
+                        <>
+                          <span className="msg-head-sep" aria-hidden="true">·</span>
+                          <button
+                            type="button"
+                            className={`msg-think-toggle${m.status === "streaming" ? " is-live" : ""}`}
+                            aria-expanded={isStepsOpen}
+                            onClick={() => toggleSteps(m.id)}
+                          >
+                            <span>{m.status === "streaming" ? "思考中" : "已思考"}</span>
+                            <ChevronRight size={12} className="msg-chev" />
+                          </button>
+                        </>
+                      )}
+                      {m.status === "streaming" && !onlyThinking && (
+                        <span className="msg-live">
+                          <span className="dot" style={{ background: "var(--blue)" }} />
+                          干活中
+                        </span>
+                      )}
+                      {m.status === "interrupted" && (
+                        <span className="msg-meta" style={{ color: "var(--amber)" }}>
+                          已中断
+                        </span>
+                      )}
+                    </div>
+
+                    {(hasMetaInfo || Boolean(m.content)) && (
+                      <div className="msg-agent-head-right">
+                        {hasMetaInfo && (
+                          <span className="msg-info-wrap">
+                            <button
+                              type="button"
+                              className="msg-icon-btn"
+                              aria-label="查看模型与用量"
+                            >
+                              <Info size={13} />
+                            </button>
+                            <span className="msg-info-pop" role="tooltip">
+                              {modelLine && <span>{modelLine}</span>}
+                              {hasUsage && (
+                                <span>
+                                  输入 {inTok.toLocaleString()} · 输出 {outTok.toLocaleString()} tokens
+                                </span>
+                              )}
+                            </span>
+                          </span>
+                        )}
+                        {m.content && (
+                          <button
+                            type="button"
+                            className={`msg-icon-btn${copiedMsgId === m.id ? " is-copied" : ""}`}
+                            title={copiedMsgId === m.id ? "已复制" : "复制回复"}
+                            aria-label={copiedMsgId === m.id ? "已复制" : "复制回复"}
+                            onClick={() => handleCopyContent(m.id, m.content)}
+                          >
+                            {copiedMsgId === m.id ? <Check size={13} /> : <Copy size={13} />}
+                          </button>
+                        )}
+                      </div>
                     )}
-                    {isLead && <span className="msg-lead-tag">主责</span>}
-                    <span className="msg-meta">{formatTime(m.createdAt)}</span>
-                    {m.status === "streaming" && (
-                      <span className="msg-meta" style={{ color: "var(--blue)" }}>
-                        干活中…
-                      </span>
-                    )}
-                    {m.status === "interrupted" && (
-                      <span className="msg-meta" style={{ color: "var(--amber)" }}>
-                        已中断
-                      </span>
-                    )}
-                    {m.usage && (m.usage.inputTokens || m.usage.outputTokens) ? (
-                      <span className="msg-meta">
-                        {m.usage.inputTokens ?? 0} in / {m.usage.outputTokens ?? 0} out
-                      </span>
-                    ) : null}
                   </div>
 
                   {m.routingNote && <div className="msg-route-note">{m.routingNote}</div>}
 
-                  {hasSteps && (
-                    <details className="steps-fold">
-                      <summary>
-                        <ChevronRight size={13} />
-                        <span>
-                          {m.status === "streaming" ? "正在执行" : "已完成"}
-                          {toolCount > 0 ? ` ${toolCount} 条工具事件` : ""}
-                          {m.thinking ? (toolCount > 0 ? " · 含思考过程" : " 思考过程") : ""}
-                        </span>
-                      </summary>
-                      <div className="steps-detail">
-                        {m.thinking && <pre>{m.thinking}</pre>}
-                        {m.toolEvents?.map((te, idx) => (
-                          <div key={`${te.id || idx}-${te.type}`}>
-                            [{te.type === "tool_use" ? "调用" : "返回"} {te.toolName}]{" "}
-                            {te.input || te.output || ""}
-                          </div>
-                        ))}
-                      </div>
-                    </details>
+                  {allToolEvents.length > 0 && (
+                    <button
+                      type="button"
+                      className={`msg-tool-toggle${m.status === "streaming" ? " is-live" : ""}`}
+                      aria-expanded={isStepsOpen}
+                      onClick={() => toggleSteps(m.id)}
+                    >
+                      <ChevronRight size={13} className="msg-chev" />
+                      <span>
+                        {m.status === "streaming" ? (
+                          <>
+                            正在执行 <span className="msg-tool-file">{primaryTarget}</span>…
+                          </>
+                        ) : (
+                          <>
+                            执行了 <span className="msg-tool-file">{primaryTarget}</span>
+                            {toolCallCount > 1 ? ` 等 ${toolCallCount} 步` : ""}
+                            {hasThinking ? " · 含思考" : ""}
+                          </>
+                        )}
+                      </span>
+                    </button>
+                  )}
+
+                  {hasSteps && isStepsOpen && (
+                    <div className="steps-panel">
+                      {m.thinking && <div className="steps-think-text">{m.thinking}</div>}
+                      {allToolEvents.length > 0 && (
+                        <div className="steps-tool-list">
+                          {allToolEvents.map((te, idx) => (
+                            <div className="steps-tool-row" key={`${te.id || idx}-${te.type}`}>
+                              <span className="steps-tool-name">
+                                {te.type === "tool_use" ? "调用" : "返回"} {te.toolName}
+                              </span>
+                              {(te.input || te.output) && (
+                                <span className="steps-tool-detail">{te.input || te.output}</span>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      {(drawerModelLine || hasUsage) && (
+                        <div className="steps-drawer-meta">
+                          {drawerModelLine && <span>{drawerModelLine}</span>}
+                          {drawerModelLine && hasUsage && <span aria-hidden="true">·</span>}
+                          {hasUsage && (
+                            <span>
+                              输入 {inTok.toLocaleString()} / 输出 {outTok.toLocaleString()} tokens
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </div>
                   )}
 
                   {m.content && <div className="msg-body">{m.content}</div>}
