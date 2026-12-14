@@ -7,9 +7,9 @@ import {
   ImagePlus,
   Monitor,
   Moon,
-  Palette,
   Plus,
   RefreshCw,
+  Settings,
   SlidersHorizontal,
   Sun,
   Trash2,
@@ -32,7 +32,7 @@ import {
 } from "./AgentAvatar";
 
 export type ThemePref = "light" | "dark" | "system";
-export type SettingsTab = "members" | "decision" | "projects" | "appearance";
+export type SettingsTab = "general" | "members" | "decision" | "projects";
 
 interface SettingsModalProps {
   agents: Agent[];
@@ -46,17 +46,17 @@ interface SettingsModalProps {
 }
 
 const TAB_TITLES: Record<SettingsTab, string> = {
+  general: "通用",
   members: "团队成员",
   decision: "Decision API 语义路由",
   projects: "已挂载项目目录",
-  appearance: "界面外观",
 };
 
 export function SettingsModal({
   agents,
   projects,
   themePref,
-  initialTab = "members",
+  initialTab = "general",
   onChangeTheme,
   onAgentsChanged,
   onProjectsChanged,
@@ -331,6 +331,14 @@ export function SettingsModal({
           <div className="settings-nav-title">设置</div>
           <button
             type="button"
+            className={`settings-nav-item${tab === "general" ? " is-active" : ""}`}
+            onClick={() => setTab("general")}
+          >
+            <Settings size={15} />
+            <span>通用</span>
+          </button>
+          <button
+            type="button"
             className={`settings-nav-item${tab === "members" ? " is-active" : ""}`}
             onClick={() => setTab("members")}
           >
@@ -352,14 +360,6 @@ export function SettingsModal({
           >
             <Folder size={15} />
             <span>项目目录</span>
-          </button>
-          <button
-            type="button"
-            className={`settings-nav-item${tab === "appearance" ? " is-active" : ""}`}
-            onClick={() => setTab("appearance")}
-          >
-            <Palette size={15} />
-            <span>外观</span>
           </button>
         </nav>
 
@@ -810,6 +810,43 @@ export function SettingsModal({
             </div>
           ) : (
             <div className="settings-body">
+              {tab === "general" && (
+                <div className="settings-row">
+                  <div>
+                    <div style={{ fontWeight: 500, color: "var(--ink-strong)" }}>纸面主题</div>
+                    <div style={{ fontSize: 12, color: "var(--ink-3)" }}>
+                      默认采用浅色纸面，也可以随时切换到暗色或跟随系统
+                    </div>
+                  </div>
+                  <div className="theme-seg">
+                    <button
+                      type="button"
+                      className={`theme-seg-btn${themePref === "light" ? " is-active" : ""}`}
+                      onClick={() => onChangeTheme("light")}
+                    >
+                      <Sun size={13} />
+                      <span>浅色</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`theme-seg-btn${themePref === "dark" ? " is-active" : ""}`}
+                      onClick={() => onChangeTheme("dark")}
+                    >
+                      <Moon size={13} />
+                      <span>暗色</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`theme-seg-btn${themePref === "system" ? " is-active" : ""}`}
+                      onClick={() => onChangeTheme("system")}
+                    >
+                      <Monitor size={13} />
+                      <span>系统</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {tab === "decision" && (
                 <>
                   {decisionErr && (
@@ -1014,43 +1051,6 @@ export function SettingsModal({
                     ))
                   )}
                 </>
-              )}
-
-              {tab === "appearance" && (
-                <div className="settings-row">
-                  <div>
-                    <div style={{ fontWeight: 500, color: "var(--ink-strong)" }}>纸面主题</div>
-                    <div style={{ fontSize: 12, color: "var(--ink-3)" }}>
-                      默认采用浅色纸面，也可以随时切换到暗色或跟随系统
-                    </div>
-                  </div>
-                  <div className="theme-seg">
-                    <button
-                      type="button"
-                      className={`theme-seg-btn${themePref === "light" ? " is-active" : ""}`}
-                      onClick={() => onChangeTheme("light")}
-                    >
-                      <Sun size={13} />
-                      <span>浅色</span>
-                    </button>
-                    <button
-                      type="button"
-                      className={`theme-seg-btn${themePref === "dark" ? " is-active" : ""}`}
-                      onClick={() => onChangeTheme("dark")}
-                    >
-                      <Moon size={13} />
-                      <span>暗色</span>
-                    </button>
-                    <button
-                      type="button"
-                      className={`theme-seg-btn${themePref === "system" ? " is-active" : ""}`}
-                      onClick={() => onChangeTheme("system")}
-                    >
-                      <Monitor size={13} />
-                      <span>系统</span>
-                    </button>
-                  </div>
-                </div>
               )}
             </div>
           )}

@@ -82,7 +82,7 @@ export function Sidebar({
         <button
           type="button"
           className="icon-btn"
-          title="设置（成员 · 决策 · 项目 · 外观）"
+          title="设置（通用 · 成员 · 决策 · 项目）"
           onClick={onOpenSettings}
         >
           <Settings size={15} />

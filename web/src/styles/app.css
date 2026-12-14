@@ -984,7 +984,7 @@
   cursor: not-allowed;
 }
 
-/* Unified Settings Modal (成员 · 决策 · 项目 · 外观) */
+/* Unified Settings Modal (通用 · 成员 · 决策 · 项目) */
 .settings-backdrop {
   position: fixed;
   inset: 0;
