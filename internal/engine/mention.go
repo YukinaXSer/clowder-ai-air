@@ -222,7 +222,7 @@ func ResolveExplicitOrFallback(
 		addPart(id)
 	}
 	for _, m := range history {
-		if m.SenderType == store.SenderAgent && m.AgentID != "" {
+		if m.Channel != store.ChannelDM && m.SenderType == store.SenderAgent && m.AgentID != "" {
 			addPart(m.AgentID)
 		}
 	}
@@ -230,6 +230,7 @@ func ResolveExplicitOrFallback(
 	targets := ParseUserMentions(content, agents, participants)
 	explicit := len(targets) > 0
 	layer := "layer1_explicit"
+	reason := ""
 
 	if !explicit && allowFallback {
 		layer = "fallback"
@@ -241,13 +242,24 @@ func ResolveExplicitOrFallback(
 		}
 		if ideateTag && len(validPreferred) > 1 {
 			targets = validPreferred
+			reason = "按 #ideate 并行交给偏好成员"
+		}
+		if len(targets) == 0 {
+			if leadID := strings.TrimSpace(topic.LeadAgentID); leadID != "" && availSet[leadID] {
+				targets = []string{leadID}
+				reason = "默认交给话题统筹"
+			}
 		}
 		if len(targets) == 0 {
 			for i := len(history) - 1; i >= 0; i-- {
+				if history[i].Channel == store.ChannelDM {
+					continue
+				}
 				if history[i].SenderType == store.SenderUser {
 					prev := ParseUserMentions(history[i].Content, agents, participants)
 					if len(prev) > 0 {
-						targets = prev
+						targets = []string{prev[0]}
+						reason = "沿用上次 @ 的首位成员"
 						break
 					}
 				}
@@ -256,17 +268,23 @@ func ResolveExplicitOrFallback(
 		if len(targets) == 0 {
 			for i := len(history) - 1; i >= 0; i-- {
 				m := history[i]
+				if m.Channel == store.ChannelDM {
+					continue
+				}
 				if m.SenderType == store.SenderAgent && m.Status == store.StatusComplete && availSet[m.AgentID] {
 					targets = []string{m.AgentID}
+					reason = "沿用最近回复的成员"
 					break
 				}
 			}
 		}
 		if len(targets) == 0 && len(validPreferred) > 0 {
 			targets = []string{validPreferred[0]}
+			reason = "默认交给话题偏好成员"
 		}
 		if len(targets) == 0 && firstAvail != "" {
 			targets = []string{firstAvail}
+			reason = "默认交给可用成员"
 		}
 	}
 
@@ -291,5 +309,6 @@ func ResolveExplicitOrFallback(
 		Critique:       critiqueTag,
 		Explicit:       explicit,
 		Layer:          layer,
+		Reason:         reason,
 	}
 }

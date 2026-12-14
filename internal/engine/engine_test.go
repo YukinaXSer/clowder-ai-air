@@ -1399,3 +1399,178 @@ func TestEnginePreservesInterleavedThinkingAndToolTrace(t *testing.T) {
 		t.Fatalf("unexpected event[3]: %#v", agentMsg.ToolEvents[3])
 	}
 }
+
+func TestFallbackRoutingLeadFirstAndSingleTarget(t *testing.T) {
+	agents := []store.Agent{
+		{ID: "claude", Name: "Claude", DisplayName: "Claude", Adapter: "mock", Available: true},
+		{ID: "codex", Name: "Codex", DisplayName: "Codex", Adapter: "mock", Available: true},
+		{ID: "gemini", Name: "Gemini", DisplayName: "Gemini", Adapter: "mock", Available: true},
+		{ID: "offline", Name: "Offline", DisplayName: "Offline", Adapter: "mock", Available: false},
+	}
+
+	multiMentionHistory := []store.Message{
+		{ID: "m1", SenderType: store.SenderUser, Content: "@codex @gemini 一起看看这个设计"},
+		{ID: "m2", SenderType: store.SenderAgent, AgentID: "gemini", Status: store.StatusComplete, Content: "gemini 回复"},
+	}
+
+	// 1. Topic has an available lead: implicit message routes ONLY to lead even after multi-@ history.
+	gotLead := ResolveExplicitOrFallback("继续推进吧", store.Topic{LeadAgentID: "claude"}, agents, multiMentionHistory, true)
+	if gotLead.Explicit || gotLead.Layer != "fallback" || gotLead.Mode != ModeExecute ||
+		len(gotLead.TargetAgentIDs) != 1 || gotLead.TargetAgentIDs[0] != "claude" {
+		t.Fatalf("expected fallback to lead claude (serial), got %+v", gotLead)
+	}
+
+	// 2. Explicit @ still overrides topic lead.
+	gotExplicit := ResolveExplicitOrFallback("@gemini 你来写单测", store.Topic{LeadAgentID: "claude"}, agents, multiMentionHistory, true)
+	if !gotExplicit.Explicit || gotExplicit.Layer != "layer1_explicit" ||
+		len(gotExplicit.TargetAgentIDs) != 1 || gotExplicit.TargetAgentIDs[0] != "gemini" {
+		t.Fatalf("expected explicit @gemini to override lead, got %+v", gotExplicit)
+	}
+
+	// 3. Unavailable lead degrades cleanly to first available @ from previous user message.
+	gotOfflineLead := ResolveExplicitOrFallback("继续", store.Topic{LeadAgentID: "offline"}, agents, multiMentionHistory, true)
+	if len(gotOfflineLead.TargetAgentIDs) != 1 || gotOfflineLead.TargetAgentIDs[0] != "codex" || gotOfflineLead.Mode != ModeExecute {
+		t.Fatalf("expected offline lead to degrade to first previous @ (codex), got %+v", gotOfflineLead)
+	}
+
+	// 4. No lead + previous user message @'d multiple agents -> ONLY first available @ (not all).
+	gotFirstMention := ResolveExplicitOrFallback("补充一句", store.Topic{}, agents, multiMentionHistory, true)
+	if gotFirstMention.Mode != ModeExecute || len(gotFirstMention.TargetAgentIDs) != 1 || gotFirstMention.TargetAgentIDs[0] != "codex" {
+		t.Fatalf("expected single target [codex] after multi-@ without lead, got %+v", gotFirstMention)
+	}
+
+	// 5. Previous user message had unavailable first @ -> skips to first available @ (gemini).
+	partialAvailHistory := []store.Message{
+		{ID: "m1", SenderType: store.SenderUser, Content: "@offline @gemini @codex 帮忙看下"},
+	}
+	gotSkipOffline := ResolveExplicitOrFallback("继续", store.Topic{}, agents, partialAvailHistory, true)
+	if len(gotSkipOffline.TargetAgentIDs) != 1 || gotSkipOffline.TargetAgentIDs[0] != "gemini" {
+		t.Fatalf("expected skip unavailable first @ to [gemini], got %+v", gotSkipOffline)
+	}
+
+	// 6. Previous user message used @all -> implicit follow-up still picks only first available agent.
+	allMentionHistory := []store.Message{
+		{ID: "m1", SenderType: store.SenderUser, Content: "@all 各自发表意见"},
+	}
+	gotAfterAll := ResolveExplicitOrFallback("再补充一点", store.Topic{}, agents, allMentionHistory, true)
+	if len(gotAfterAll.TargetAgentIDs) != 1 || gotAfterAll.TargetAgentIDs[0] != "claude" {
+		t.Fatalf("expected single target [claude] after @all without lead, got %+v", gotAfterAll)
+	}
+
+	// 7. No lead and no prior user @ -> falls back to latest completed PUBLIC agent replier (ignoring DM & streaming).
+	replierHistory := []store.Message{
+		{ID: "m1", SenderType: store.SenderUser, Content: "开场白无提及"},
+		{ID: "m2", SenderType: store.SenderAgent, AgentID: "codex", Status: store.StatusComplete, Content: "公开回复"},
+		{ID: "m3", Channel: store.ChannelDM, SenderType: store.SenderAgent, AgentID: "gemini", Status: store.StatusComplete, Content: "私聊内容"},
+		{ID: "m4", SenderType: store.SenderAgent, AgentID: "claude", Status: store.StatusStreaming, Content: "未完成流"},
+	}
+	gotReplier := ResolveExplicitOrFallback("那接着做吧", store.Topic{}, agents, replierHistory, true)
+	if len(gotReplier.TargetAgentIDs) != 1 || gotReplier.TargetAgentIDs[0] != "codex" {
+		t.Fatalf("expected latest completed public replier [codex], got %+v", gotReplier)
+	}
+
+	// 8. Empty history without lead falls back to preferred[0], then first available.
+	gotPref := ResolveExplicitOrFallback("你好", store.Topic{PreferredAgentIDs: []string{"offline", "gemini", "codex"}}, agents, nil, true)
+	if len(gotPref.TargetAgentIDs) != 1 || gotPref.TargetAgentIDs[0] != "gemini" {
+		t.Fatalf("expected first available preferred agent [gemini], got %+v", gotPref)
+	}
+	gotDefault := ResolveExplicitOrFallback("你好", store.Topic{}, agents, nil, true)
+	if len(gotDefault.TargetAgentIDs) != 1 || gotDefault.TargetAgentIDs[0] != "claude" {
+		t.Fatalf("expected global first available [claude], got %+v", gotDefault)
+	}
+
+	// 9. Explicit #ideate with multiple preferred agents still fans out in parallel.
+	gotIdeate := ResolveExplicitOrFallback("#ideate 发散下方案", store.Topic{
+		LeadAgentID:       "claude",
+		PreferredAgentIDs: []string{"codex", "gemini"},
+	}, agents, multiMentionHistory, true)
+	if gotIdeate.Mode != ModeIdeate || len(gotIdeate.TargetAgentIDs) != 2 {
+		t.Fatalf("expected #ideate with preferred agents to fan out, got %+v", gotIdeate)
+	}
+}
+
+func TestPostUserMessageFallbackAfterMultiMention(t *testing.T) {
+	var mu sync.Mutex
+	var calls []string
+	eng, st := setupTestEngine(t, func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
+		mu.Lock()
+		calls = append(calls, req.AgentID)
+		mu.Unlock()
+		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "ok"})
+	}, nil)
+
+	ctx := context.Background()
+
+	// Case A: Topic without lead -> @codex @gemini followed by unmentioned message wakes ONLY codex.
+	tpNoLead, err := st.CreateTopic(ctx, store.Topic{Title: "无统筹多猫"}, nil)
+	if err != nil {
+		t.Fatalf("create topic: %v", err)
+	}
+	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tpNoLead.ID, Content: "@codex @gemini 先看一眼"}); err != nil {
+		t.Fatalf("post multi-mention: %v", err)
+	}
+	eng.Wait()
+
+	mu.Lock()
+	calls = nil
+	mu.Unlock()
+
+	previewNoLead, err := eng.PreviewRouting(ctx, tpNoLead.ID, "补一句不带提及")
+	if err != nil {
+		t.Fatalf("preview routing: %v", err)
+	}
+	if len(previewNoLead.TargetAgentIDs) != 1 || previewNoLead.TargetAgentIDs[0] != "codex" {
+		t.Fatalf("expected preview [codex], got %+v", previewNoLead)
+	}
+	resNoLead, err := eng.PostUserMessage(ctx, PostInput{TopicID: tpNoLead.ID, Content: "补一句不带提及"})
+	if err != nil {
+		t.Fatalf("post unmentioned: %v", err)
+	}
+	eng.Wait()
+	if len(resNoLead.Routing.TargetAgentIDs) != 1 || resNoLead.Routing.TargetAgentIDs[0] != "codex" {
+		t.Fatalf("expected routing [codex], got %+v", resNoLead.Routing)
+	}
+	mu.Lock()
+	gotCallsA := append([]string(nil), calls...)
+	calls = nil
+	mu.Unlock()
+	if len(gotCallsA) != 1 || gotCallsA[0] != "codex" {
+		t.Fatalf("expected only codex invoked, got %v", gotCallsA)
+	}
+
+	// Case B: Topic with lead claude -> @codex @gemini followed by unmentioned message wakes ONLY claude.
+	tpWithLead, err := st.CreateTopic(ctx, store.Topic{Title: "有统筹多猫", LeadAgentID: "claude"}, nil)
+	if err != nil {
+		t.Fatalf("create topic with lead: %v", err)
+	}
+	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tpWithLead.ID, Content: "@codex @gemini 讨论下方案"}); err != nil {
+		t.Fatalf("post multi-mention with lead: %v", err)
+	}
+	eng.Wait()
+
+	mu.Lock()
+	calls = nil
+	mu.Unlock()
+
+	previewLead, err := eng.PreviewRouting(ctx, tpWithLead.ID, "请收口")
+	if err != nil {
+		t.Fatalf("preview routing with lead: %v", err)
+	}
+	if len(previewLead.TargetAgentIDs) != 1 || previewLead.TargetAgentIDs[0] != "claude" {
+		t.Fatalf("expected preview [claude], got %+v", previewLead)
+	}
+	resLead, err := eng.PostUserMessage(ctx, PostInput{TopicID: tpWithLead.ID, Content: "请收口"})
+	if err != nil {
+		t.Fatalf("post unmentioned with lead: %v", err)
+	}
+	eng.Wait()
+	if len(resLead.Routing.TargetAgentIDs) != 1 || resLead.Routing.TargetAgentIDs[0] != "claude" {
+		t.Fatalf("expected routing [claude], got %+v", resLead.Routing)
+	}
+	mu.Lock()
+	gotCallsB := append([]string(nil), calls...)
+	mu.Unlock()
+	if len(gotCallsB) != 1 || gotCallsB[0] != "claude" {
+		t.Fatalf("expected only lead claude invoked, got %v", gotCallsB)
+	}
+}
