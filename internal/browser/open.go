@@ -14,7 +14,7 @@ import (
 // Refuses to delete arbitrary directories that do not look like the extension folder.
 func Remove(dir string) error {
 	clean := filepath.Clean(strings.TrimSpace(dir))
-	if clean == "" || clean == "." || clean == "/" {
+	if clean == "" || clean == "." || clean == "/" || filepath.Dir(clean) == clean {
 		return errors.New("refusing to remove invalid extension directory")
 	}
 	home, _ := os.UserHomeDir()
