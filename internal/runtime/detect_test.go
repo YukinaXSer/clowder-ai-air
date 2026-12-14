@@ -38,18 +38,26 @@ func TestDetectLocalHarnessesSyntheticPath(t *testing.T) {
 	}
 
 	t.Setenv("PATH", binDir)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("npm_config_cache", "")
 	got := DetectLocalHarnesses(context.Background())
-	if len(got) != 6 {
-		t.Fatalf("expected 6 known harnesses, got %d", len(got))
+	if len(got) != len(BuiltinSpecs()) {
+		t.Fatalf("expected %d known harnesses, got %d", len(BuiltinSpecs()), len(got))
 	}
-	if !got[0].Installed || got[0].ID != "claude" || got[0].Version != "v2.9.1" {
-		t.Fatalf("expected claude detected with v2.9.1, got %+v", got[0])
+	byID := map[string]DetectedHarness{}
+	for _, h := range got {
+		byID[h.ID] = h
 	}
-	if !got[3].Installed || got[3].ID != "antigravity" || got[3].Label != "Antigravity" || got[3].Binary != "agy" || got[3].Version != "v1.2.3" {
-		t.Fatalf("expected antigravity detected via agy binary with v1.2.3, got %+v", got[3])
+	claude := byID["claude"]
+	if !claude.Installed || claude.Version != "v2.9.1" || !claude.SupportsSteer {
+		t.Fatalf("expected claude detected with v2.9.1 and steer, got %+v", claude)
 	}
-	for i, h := range got {
-		if i == 0 || i == 3 {
+	agy := byID["antigravity"]
+	if !agy.Installed || agy.Label != "Antigravity" || agy.Binary != "agy" || agy.Version != "v1.2.3" || !agy.SupportsSteer {
+		t.Fatalf("expected antigravity detected via agy binary with v1.2.3, got %+v", agy)
+	}
+	for _, h := range got {
+		if h.ID == "claude" || h.ID == "antigravity" {
 			continue
 		}
 		if h.Installed {
@@ -57,8 +65,8 @@ func TestDetectLocalHarnessesSyntheticPath(t *testing.T) {
 		}
 	}
 	// Synthetic binaries don't speak real probe protocol, so models must fall back cleanly.
-	if got[0].ModelsSource != "fallback" || len(got[0].ModelOptions) == 0 {
-		t.Fatalf("expected fallback model options for synthetic claude, got %+v", got[0])
+	if claude.ModelsSource != "fallback" || len(claude.ModelOptions) == 0 {
+		t.Fatalf("expected fallback model options for synthetic claude, got %+v", claude)
 	}
 }
 

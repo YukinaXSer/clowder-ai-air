@@ -111,12 +111,11 @@ type Registry struct {
 
 func NewDefaultRegistry() *Registry {
 	r := &Registry{runners: map[string]Runner{}}
-	r.Register("claude", &ClaudeRunner{})
-	r.Register("codex", &CodexRunner{})
-	r.Register("devin", &DevinRunner{})
-	r.Register("antigravity", &AntigravityRunner{})
-	r.Register("gemini", &GeminiRunner{})
-	r.Register("deepseek", &DeepSeekRunner{})
+	for _, spec := range BuiltinSpecs() {
+		if spec.NewRunner != nil {
+			r.Register(spec.ID, spec.NewRunner())
+		}
+	}
 	r.Register("mock", NewMockRunner())
 	return r
 }
@@ -375,4 +374,32 @@ func runStreamingCLI(
 	}()
 
 	return staticRunHandle{events: ch}, nil
+}
+
+// composePromptWithSystemAndImages builds a plain-text prompt for CLIs without
+// dedicated system-prompt or native image-block flags.
+func composePromptWithSystemAndImages(prompt, systemPrompt string, includeSystem bool, attachments []Attachment) string {
+	var b strings.Builder
+	if includeSystem && strings.TrimSpace(systemPrompt) != "" {
+		b.WriteString("<system>\n")
+		b.WriteString(systemPrompt)
+		b.WriteString("\n</system>\n\n")
+	}
+	b.WriteString(prompt)
+
+	var imgPaths []string
+	for _, att := range attachments {
+		if att.IsImage && strings.TrimSpace(att.Path) != "" {
+			imgPaths = append(imgPaths, att.Path)
+		}
+	}
+	if len(imgPaths) > 0 {
+		b.WriteString("\n\n[Attached local image files — inspect via file/read tool if supported]\n")
+		for _, p := range imgPaths {
+			b.WriteString("- ")
+			b.WriteString(p)
+			b.WriteByte('\n')
+		}
+	}
+	return b.String()
 }

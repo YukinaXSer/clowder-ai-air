@@ -1,13 +1,9 @@
 package runtime
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,114 +16,16 @@ type CodexRunner struct {
 	Binary string // defaults to "codex"
 }
 
-type rpcResponse struct {
-	Result json.RawMessage
-	Err    string
-}
-
 type codexAppServerHandle struct {
 	events <-chan Event
-	proc   *managedProcess
-
-	writeMu sync.Mutex
-	stdin   io.WriteCloser
-	closed  bool
+	conn   *jsonrpcConn
 
 	stateMu      sync.Mutex
 	threadID     string
 	activeTurnID string
-
-	pendingMu sync.Mutex
-	pending   map[int64]chan rpcResponse
-	nextID    atomic.Int64
 }
 
 func (h *codexAppServerHandle) Events() <-chan Event { return h.events }
-
-func (h *codexAppServerHandle) writeJSON(v any) error {
-	b, err := json.Marshal(v)
-	if err != nil {
-		return err
-	}
-	b = append(b, '\n')
-
-	h.writeMu.Lock()
-	defer h.writeMu.Unlock()
-	if h.closed || h.stdin == nil {
-		return ErrSteerClosed
-	}
-	_, err = h.stdin.Write(b)
-	return err
-}
-
-func (h *codexAppServerHandle) closeStdin() {
-	h.writeMu.Lock()
-	if !h.closed {
-		h.closed = true
-		if h.stdin != nil {
-			_ = h.stdin.Close()
-		}
-	}
-	h.writeMu.Unlock()
-
-	h.pendingMu.Lock()
-	for id, ch := range h.pending {
-		select {
-		case ch <- rpcResponse{Err: ErrSteerClosed.Error()}:
-		default:
-		}
-		delete(h.pending, id)
-	}
-	h.pendingMu.Unlock()
-}
-
-func (h *codexAppServerHandle) call(ctx context.Context, method string, params any) (json.RawMessage, error) {
-	id := h.nextID.Add(1)
-	ch := make(chan rpcResponse, 1)
-
-	h.pendingMu.Lock()
-	h.pending[id] = ch
-	h.pendingMu.Unlock()
-
-	req := map[string]any{
-		"jsonrpc": "2.0",
-		"id":      id,
-		"method":  method,
-	}
-	if params != nil {
-		req["params"] = params
-	}
-	if err := h.writeJSON(req); err != nil {
-		h.pendingMu.Lock()
-		delete(h.pending, id)
-		h.pendingMu.Unlock()
-		return nil, err
-	}
-
-	select {
-	case resp := <-ch:
-		if resp.Err != "" {
-			return nil, errors.New(resp.Err)
-		}
-		return resp.Result, nil
-	case <-ctx.Done():
-		h.pendingMu.Lock()
-		delete(h.pending, id)
-		h.pendingMu.Unlock()
-		return nil, ctx.Err()
-	}
-}
-
-func (h *codexAppServerHandle) notify(method string, params any) error {
-	msg := map[string]any{
-		"jsonrpc": "2.0",
-		"method":  method,
-	}
-	if params != nil {
-		msg["params"] = params
-	}
-	return h.writeJSON(msg)
-}
 
 func isCodexLocalImageMIME(mimeType string) bool {
 	switch strings.ToLower(strings.TrimSpace(mimeType)) {
@@ -168,7 +66,7 @@ func (h *codexAppServerHandle) Steer(ctx context.Context, text string, attachmen
 	steerCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	_, err := h.call(steerCtx, "turn/steer", map[string]any{
+	_, err := h.conn.Call(steerCtx, "turn/steer", map[string]any{
 		"threadId":       threadID,
 		"expectedTurnId": turnID,
 		"input":          buildCodexUserInput(text, attachments),
@@ -184,106 +82,43 @@ func (r *CodexRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error
 
 	args := []string{"app-server", "--stdio"}
 	env := sanitizeEnv(req.Cwd, nil, req.Env)
-	proc, err := startManagedProcess(ctx, bin, args, req.Cwd, env, nil)
-	if err != nil {
-		return nil, err
-	}
 
 	eventsCh := make(chan Event, 64)
-	handle := &codexAppServerHandle{
-		events:  eventsCh,
-		proc:    proc,
-		stdin:   proc.stdin,
-		pending: map[int64]chan rpcResponse{},
+	handle := &codexAppServerHandle{events: eventsCh}
+	parser := &codexAppServerParser{streamedItems: map[string]bool{}}
+
+	var (
+		sawError    atomic.Bool
+		sawTurnDone atomic.Bool
+		connRef     atomic.Pointer[jsonrpcConn]
+	)
+
+	emit := func(ev Event) {
+		if ev.Kind == EventError {
+			sawError.Store(true)
+		}
+		select {
+		case eventsCh <- ev:
+		case <-ctx.Done():
+		}
 	}
 
-	parser := &codexAppServerParser{streamedItems: map[string]bool{}}
-	readerDone := make(chan struct{})
-
-	// Background stdout reader dispatches JSON-RPC responses and server notifications.
-	go func() {
-		defer close(readerDone)
-		defer close(eventsCh)
-		defer handle.closeStdin()
-
-		emit := func(ev Event) {
-			select {
-			case eventsCh <- ev:
-			case <-ctx.Done():
+	conn, err := startJSONRPCConn(ctx, bin, args, req.Cwd, env, nil, jsonrpcHandlers{
+		OnServerRequest: func(id json.RawMessage, _ string, _ json.RawMessage) {
+			if c := connRef.Load(); c != nil {
+				// Auto-accept approval fallback so headless runs never deadlock.
+				_ = c.ReplyResult(id, map[string]any{"decision": "accept"})
 			}
-		}
-
-		scanner := bufio.NewScanner(proc.stdout)
-		scanner.Buffer(make([]byte, 64*1024), maxLineBytes)
-		var sawError bool
-		var sawTurnDone bool
-
-		for scanner.Scan() {
-			line := bytes.TrimSpace(scanner.Bytes())
-			if len(line) == 0 {
-				continue
-			}
-
-			var env struct {
-				ID     json.RawMessage `json:"id"`
-				Method string          `json:"method"`
-				Params json.RawMessage `json:"params"`
-				Result json.RawMessage `json:"result"`
-				Error  *struct {
-					Code    int    `json:"code"`
-					Message string `json:"message"`
-				} `json:"error"`
-			}
-			if err := json.Unmarshal(line, &env); err != nil {
-				continue
-			}
-
-			// 1. Response to one of our JSON-RPC requests.
-			if len(env.ID) > 0 && env.Method == "" {
-				var id int64
-				if err := json.Unmarshal(env.ID, &id); err == nil {
-					handle.pendingMu.Lock()
-					ch, ok := handle.pending[id]
-					if ok {
-						delete(handle.pending, id)
-					}
-					handle.pendingMu.Unlock()
-					if ok {
-						res := rpcResponse{Result: env.Result}
-						if env.Error != nil {
-							res.Err = env.Error.Message
-							if res.Err == "" {
-								res.Err = fmt.Sprintf("codex rpc error %d", env.Error.Code)
-							}
-						}
-						ch <- res
-					}
-				}
-				continue
-			}
-
-			// 2. Server-initiated request (e.g. approval fallback): auto-accept so headless run never deadlocks.
-			if len(env.ID) > 0 && env.Method != "" {
-				_ = handle.writeJSON(map[string]any{
-					"jsonrpc": "2.0",
-					"id":      json.RawMessage(env.ID),
-					"result":  map[string]any{"decision": "accept"},
-				})
-				continue
-			}
-
-			// 3. Server notification.
-			if env.Method == "" {
-				continue
-			}
-			if env.Method == "turn/started" {
+		},
+		OnNotification: func(method string, params json.RawMessage) bool {
+			if method == "turn/started" {
 				var ts struct {
 					ThreadID string `json:"threadId"`
 					Turn     struct {
 						ID string `json:"id"`
 					} `json:"turn"`
 				}
-				if json.Unmarshal(env.Params, &ts) == nil && ts.Turn.ID != "" {
+				if json.Unmarshal(params, &ts) == nil && ts.Turn.ID != "" {
 					handle.stateMu.Lock()
 					if ts.ThreadID != "" {
 						handle.threadID = ts.ThreadID
@@ -291,58 +126,60 @@ func (r *CodexRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error
 					handle.activeTurnID = ts.Turn.ID
 					handle.stateMu.Unlock()
 				}
-				continue
+				return false
 			}
-
-			done := parser.HandleNotification(env.Method, env.Params, func(ev Event) {
-				if ev.Kind == EventError {
-					sawError = true
-				}
-				emit(ev)
-			})
+			done := parser.HandleNotification(method, params, emit)
 			if done {
-				sawTurnDone = true
+				sawTurnDone.Store(true)
 				handle.stateMu.Lock()
 				handle.activeTurnID = ""
 				handle.stateMu.Unlock()
-				handle.closeStdin()
-				break
+				return true
 			}
-		}
-
-		waitErr := proc.waitAndFinish()
-		if ctx.Err() != nil {
-			emit(Event{Kind: EventError, Err: "已取消执行"})
+			return false
+		},
+		OnExit: func(waitErr error) {
+			defer close(eventsCh)
+			if ctx.Err() != nil {
+				emit(Event{Kind: EventError, Err: "已取消执行"})
+				emit(Event{Kind: EventDone})
+				return
+			}
+			if waitErr != nil && !sawError.Load() && !sawTurnDone.Load() {
+				msg := waitErr.Error()
+				if c := connRef.Load(); c != nil {
+					if tail := c.StderrTail(); tail != "" {
+						msg = fmt.Sprintf("%s: %s", msg, tail)
+					}
+				}
+				emit(Event{Kind: EventError, Err: msg})
+			}
 			emit(Event{Kind: EventDone})
-			return
-		}
-		if waitErr != nil && !sawError && !sawTurnDone {
-			msg := waitErr.Error()
-			if tail := proc.stderrTail.String(); tail != "" {
-				msg = fmt.Sprintf("%s: %s", msg, tail)
-			}
-			emit(Event{Kind: EventError, Err: msg})
-		}
-		emit(Event{Kind: EventDone})
-	}()
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	connRef.Store(conn)
+	handle.conn = conn
 
 	// Handshake: initialize -> initialized -> thread/resume|start -> turn/start.
 	initCtx, initCancel := context.WithTimeout(ctx, 15*time.Second)
 	defer initCancel()
 
-	if _, err := handle.call(initCtx, "initialize", map[string]any{
+	if _, err := conn.Call(initCtx, "initialize", map[string]any{
 		"clientInfo": map[string]any{
 			"name":    "clowder",
 			"version": "2.0",
 		},
 	}); err != nil {
-		handle.closeStdin()
-		<-readerDone
+		conn.Close()
+		conn.WaitReader()
 		return nil, fmt.Errorf("codex initialize: %w", err)
 	}
-	if err := handle.notify("initialized", nil); err != nil {
-		handle.closeStdin()
-		<-readerDone
+	if err := conn.Notify("initialized", nil); err != nil {
+		conn.Close()
+		conn.WaitReader()
 		return nil, fmt.Errorf("codex initialized: %w", err)
 	}
 
@@ -368,10 +205,10 @@ func (r *CodexRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error
 		for k, v := range threadParams {
 			resumeParams[k] = v
 		}
-		threadRaw, err = handle.call(initCtx, "thread/resume", resumeParams)
+		threadRaw, err = conn.Call(initCtx, "thread/resume", resumeParams)
 		if err != nil {
-			handle.closeStdin()
-			<-readerDone
+			conn.Close()
+			conn.WaitReader()
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
@@ -381,11 +218,11 @@ func (r *CodexRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error
 			return nil, fmt.Errorf("%w: codex thread/resume %s: %v", ErrSessionExpired, req.SessionID, err)
 		}
 	} else {
-		threadRaw, err = handle.call(initCtx, "thread/start", threadParams)
+		threadRaw, err = conn.Call(initCtx, "thread/start", threadParams)
 	}
 	if err != nil {
-		handle.closeStdin()
-		<-readerDone
+		conn.Close()
+		conn.WaitReader()
 		return nil, fmt.Errorf("codex thread start: %w", err)
 	}
 
@@ -395,13 +232,13 @@ func (r *CodexRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error
 		} `json:"thread"`
 	}
 	if err := json.Unmarshal(threadRaw, &threadResp); err != nil || threadResp.Thread.ID == "" {
-		handle.closeStdin()
-		<-readerDone
+		conn.Close()
+		conn.WaitReader()
 		return nil, fmt.Errorf("codex thread start: missing thread id")
 	}
 	if req.SessionID != "" && threadResp.Thread.ID != req.SessionID {
-		handle.closeStdin()
-		<-readerDone
+		conn.Close()
+		conn.WaitReader()
 		return nil, fmt.Errorf("%w: codex thread/resume returned mismatched id %s (want %s)", ErrSessionExpired, threadResp.Thread.ID, req.SessionID)
 	}
 
@@ -426,10 +263,10 @@ func (r *CodexRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error
 		turnParams["effort"] = effort
 	}
 
-	turnRaw, err := handle.call(initCtx, "turn/start", turnParams)
+	turnRaw, err := conn.Call(initCtx, "turn/start", turnParams)
 	if err != nil {
-		handle.closeStdin()
-		<-readerDone
+		conn.Close()
+		conn.WaitReader()
 		return nil, fmt.Errorf("codex turn start: %w", err)
 	}
 	var turnResp struct {

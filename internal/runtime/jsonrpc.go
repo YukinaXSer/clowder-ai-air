@@ -1,0 +1,258 @@
+package runtime
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"sync"
+	"sync/atomic"
+)
+
+type rpcResponse struct {
+	Result json.RawMessage
+	Err    string
+}
+
+type jsonrpcHandlers struct {
+	OnNotification  func(method string, params json.RawMessage) (stop bool)
+	OnServerRequest func(id json.RawMessage, method string, params json.RawMessage)
+	OnExit          func(waitErr error)
+}
+
+// jsonrpcConn manages a bidirectional JSON-RPC 2.0 session over a managed child
+// process's stdin/stdout pipes. Shared by Codex app-server, ACP, and live model probes.
+type jsonrpcConn struct {
+	proc *managedProcess
+
+	writeMu sync.Mutex
+	stdin   io.WriteCloser
+	closed  bool
+
+	pendingMu sync.Mutex
+	pending   map[int64]chan rpcResponse
+	nextID    atomic.Int64
+
+	readerDone chan struct{}
+}
+
+func startJSONRPCConn(
+	ctx context.Context,
+	binary string,
+	args []string,
+	cwd string,
+	env []string,
+	cleanup func(),
+	handlers jsonrpcHandlers,
+) (*jsonrpcConn, error) {
+	proc, err := startManagedProcess(ctx, binary, args, cwd, env, cleanup)
+	if err != nil {
+		return nil, err
+	}
+
+	c := &jsonrpcConn{
+		proc:       proc,
+		stdin:      proc.stdin,
+		pending:    map[int64]chan rpcResponse{},
+		readerDone: make(chan struct{}),
+	}
+
+	go func() {
+		defer close(c.readerDone)
+		defer c.Close()
+
+		scanner := bufio.NewScanner(proc.stdout)
+		scanner.Buffer(make([]byte, 64*1024), maxLineBytes)
+
+		for scanner.Scan() {
+			line := bytes.TrimSpace(scanner.Bytes())
+			if len(line) == 0 {
+				continue
+			}
+
+			var env struct {
+				ID     json.RawMessage `json:"id"`
+				Method string          `json:"method"`
+				Params json.RawMessage `json:"params"`
+				Result json.RawMessage `json:"result"`
+				Error  *struct {
+					Code    int    `json:"code"`
+					Message string `json:"message"`
+				} `json:"error"`
+			}
+			if err := json.Unmarshal(line, &env); err != nil {
+				continue
+			}
+
+			// 1. Response to one of our outgoing JSON-RPC requests.
+			if len(env.ID) > 0 && env.Method == "" {
+				var id int64
+				if err := json.Unmarshal(env.ID, &id); err == nil {
+					c.pendingMu.Lock()
+					ch, ok := c.pending[id]
+					if ok {
+						delete(c.pending, id)
+					}
+					c.pendingMu.Unlock()
+					if ok {
+						res := rpcResponse{Result: env.Result}
+						if env.Error != nil {
+							res.Err = env.Error.Message
+							if res.Err == "" {
+								res.Err = fmt.Sprintf("rpc error %d", env.Error.Code)
+							}
+						}
+						ch <- res
+					}
+				}
+				continue
+			}
+
+			// 2. Server-initiated request (has both id and method).
+			if len(env.ID) > 0 && env.Method != "" {
+				if handlers.OnServerRequest != nil {
+					handlers.OnServerRequest(env.ID, env.Method, env.Params)
+				}
+				continue
+			}
+
+			// 3. Server notification (method without id).
+			if env.Method != "" && handlers.OnNotification != nil {
+				if handlers.OnNotification(env.Method, env.Params) {
+					c.Close()
+					break
+				}
+			}
+		}
+
+		waitErr := proc.waitAndFinish()
+		c.Close()
+		if handlers.OnExit != nil {
+			handlers.OnExit(waitErr)
+		}
+	}()
+
+	return c, nil
+}
+
+func (c *jsonrpcConn) writeJSON(v any) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	b = append(b, '\n')
+
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	if c.closed || c.stdin == nil {
+		return ErrSteerClosed
+	}
+	_, err = c.stdin.Write(b)
+	return err
+}
+
+func (c *jsonrpcConn) Close() {
+	c.writeMu.Lock()
+	if !c.closed {
+		c.closed = true
+		if c.stdin != nil {
+			_ = c.stdin.Close()
+		}
+	}
+	c.writeMu.Unlock()
+
+	c.pendingMu.Lock()
+	for id, ch := range c.pending {
+		select {
+		case ch <- rpcResponse{Err: ErrSteerClosed.Error()}:
+		default:
+		}
+		delete(c.pending, id)
+	}
+	c.pendingMu.Unlock()
+}
+
+func (c *jsonrpcConn) Call(ctx context.Context, method string, params any) (json.RawMessage, error) {
+	id := c.nextID.Add(1)
+	ch := make(chan rpcResponse, 1)
+
+	c.pendingMu.Lock()
+	if c.closed {
+		c.pendingMu.Unlock()
+		return nil, ErrSteerClosed
+	}
+	c.pending[id] = ch
+	c.pendingMu.Unlock()
+
+	req := map[string]any{
+		"jsonrpc": "2.0",
+		"id":      id,
+		"method":  method,
+	}
+	if params != nil {
+		req["params"] = params
+	}
+	if err := c.writeJSON(req); err != nil {
+		c.pendingMu.Lock()
+		delete(c.pending, id)
+		c.pendingMu.Unlock()
+		return nil, err
+	}
+
+	select {
+	case resp := <-ch:
+		if resp.Err != "" {
+			return nil, errors.New(resp.Err)
+		}
+		return resp.Result, nil
+	case <-ctx.Done():
+		c.pendingMu.Lock()
+		delete(c.pending, id)
+		c.pendingMu.Unlock()
+		return nil, ctx.Err()
+	}
+}
+
+func (c *jsonrpcConn) Notify(method string, params any) error {
+	msg := map[string]any{
+		"jsonrpc": "2.0",
+		"method":  method,
+	}
+	if params != nil {
+		msg["params"] = params
+	}
+	return c.writeJSON(msg)
+}
+
+func (c *jsonrpcConn) ReplyResult(id json.RawMessage, result any) error {
+	return c.writeJSON(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      json.RawMessage(id),
+		"result":  result,
+	})
+}
+
+func (c *jsonrpcConn) ReplyError(id json.RawMessage, code int, message string) error {
+	return c.writeJSON(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      json.RawMessage(id),
+		"error": map[string]any{
+			"code":    code,
+			"message": message,
+		},
+	})
+}
+
+func (c *jsonrpcConn) WaitReader() {
+	<-c.readerDone
+}
+
+func (c *jsonrpcConn) StderrTail() string {
+	if c.proc == nil || c.proc.stderrTail == nil {
+		return ""
+	}
+	return c.proc.stderrTail.String()
+}

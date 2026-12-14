@@ -40,21 +40,6 @@ var (
 	devinFamilyRe    = regexp.MustCompile(`^(.+?)\s*\(([^()]+)\)\s*$`)
 )
 
-func probeHarnessModels(ctx context.Context, harnessID, binPath string) (probedModelsResult, bool) {
-	switch harnessID {
-	case "claude":
-		return probeClaudeModels(ctx, binPath)
-	case "codex":
-		return probeCodexModels(ctx, binPath)
-	case "antigravity":
-		return probeAntigravityModels(ctx, binPath)
-	case "devin":
-		return probeDevinModels(ctx, binPath)
-	default:
-		return probedModelsResult{}, false
-	}
-}
-
 func probeEnv() []string {
 	env := append([]string{}, os.Environ()...)
 	env = append(env, "CI=1", "NO_COLOR=1", "TERM=dumb")
@@ -74,6 +59,48 @@ func startProbeCmd(ctx context.Context, binPath string, args ...string) (*exec.C
 		_ = cmd.Wait()
 	}
 	return cmd, cleanup
+}
+
+// runProbeStdout executes a short-lived probe command in its own process group
+// and guarantees the entire process group is killed on timeout/cancellation.
+func runProbeStdout(ctx context.Context, binPath string, args ...string) ([]byte, bool) {
+	cmd, cleanup := startProbeCmd(ctx, binPath, args...)
+	var stdout bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = nil
+	if err := cmd.Start(); err != nil {
+		return nil, false
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err := <-done:
+		return stdout.Bytes(), err == nil
+	case <-ctx.Done():
+		cleanup()
+		return stdout.Bytes(), false
+	}
+}
+
+// runProbeCombinedOutput is like runProbeStdout but merges stderr into output
+// (used for `--version` checks that print to stderr).
+func runProbeCombinedOutput(ctx context.Context, binPath string, args ...string) ([]byte, bool) {
+	cmd, cleanup := startProbeCmd(ctx, binPath, args...)
+	var buf bytes.Buffer
+	cmd.Stdout = &buf
+	cmd.Stderr = &buf
+	if err := cmd.Start(); err != nil {
+		return nil, false
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err := <-done:
+		return buf.Bytes(), err == nil
+	case <-ctx.Done():
+		cleanup()
+		return buf.Bytes(), false
+	}
 }
 
 // probeClaudeModels sends the Claude stream-json `initialize` control request
@@ -237,113 +264,33 @@ func probeCodexModels(ctx context.Context, binPath string) (probedModelsResult, 
 	tctx, cancel := context.WithTimeout(ctx, modelProbeTimeout)
 	defer cancel()
 
-	cmd, cleanup := startProbeCmd(tctx, binPath, "app-server", "--stdio")
-	stdin, err := cmd.StdinPipe()
+	conn, err := startJSONRPCConn(tctx, binPath, []string{"app-server", "--stdio"}, "", probeEnv(), nil, jsonrpcHandlers{})
 	if err != nil {
 		return probedModelsResult{}, false
 	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return probedModelsResult{}, false
-	}
-	cmd.Stderr = nil
-
-	if err := cmd.Start(); err != nil {
-		return probedModelsResult{}, false
-	}
-	defer cleanup()
-
-	writeMsg := func(v any) error {
-		b, err := json.Marshal(v)
-		if err != nil {
-			return err
-		}
-		_, err = stdin.Write(append(b, '\n'))
-		return err
-	}
-
-	lineCh := make(chan []byte, 32)
-	go func() {
-		defer close(lineCh)
-		scanner := bufio.NewScanner(stdout)
-		scanner.Buffer(make([]byte, 64*1024), 8*1024*1024)
-		for scanner.Scan() {
-			cp := append([]byte(nil), scanner.Bytes()...)
-			select {
-			case lineCh <- cp:
-			case <-tctx.Done():
-				return
-			}
-		}
+	defer func() {
+		conn.Close()
+		conn.WaitReader()
 	}()
 
-	waitResponse := func(wantID int64) (json.RawMessage, bool) {
-		for {
-			select {
-			case <-tctx.Done():
-				return nil, false
-			case line, ok := <-lineCh:
-				if !ok {
-					return nil, false
-				}
-				var env struct {
-					ID     json.RawMessage `json:"id"`
-					Result json.RawMessage `json:"result"`
-					Error  json.RawMessage `json:"error"`
-				}
-				if json.Unmarshal(bytes.TrimSpace(line), &env) != nil || len(env.ID) == 0 {
-					continue
-				}
-				var id int64
-				if json.Unmarshal(env.ID, &id) != nil || id != wantID {
-					continue
-				}
-				if len(env.Error) > 0 && string(env.Error) != "null" {
-					return nil, false
-				}
-				return env.Result, true
-			}
-		}
-	}
-
-	if err := writeMsg(map[string]any{
-		"jsonrpc": "2.0",
-		"id":      1,
-		"method":  "initialize",
-		"params": map[string]any{
-			"clientInfo": map[string]any{"name": "clowder", "version": "2.0"},
-		},
+	if _, err := conn.Call(tctx, "initialize", map[string]any{
+		"clientInfo": map[string]any{"name": "clowder", "version": "2.0"},
 	}); err != nil {
 		return probedModelsResult{}, false
 	}
-	if _, ok := waitResponse(1); !ok {
-		return probedModelsResult{}, false
-	}
-	if err := writeMsg(map[string]any{
-		"jsonrpc": "2.0",
-		"method":  "initialized",
-	}); err != nil {
+	if err := conn.Notify("initialized", nil); err != nil {
 		return probedModelsResult{}, false
 	}
 
 	var allRaw []codexModelPayload
 	var cursor string
-	for page := int64(0); page < 10; page++ {
-		reqID := int64(2) + page
+	for page := 0; page < 10; page++ {
 		params := map[string]any{}
 		if cursor != "" {
 			params["cursor"] = cursor
 		}
-		if err := writeMsg(map[string]any{
-			"jsonrpc": "2.0",
-			"id":      reqID,
-			"method":  "model/list",
-			"params":  params,
-		}); err != nil {
-			break
-		}
-		rawResult, ok := waitResponse(reqID)
-		if !ok {
+		rawResult, err := conn.Call(tctx, "model/list", params)
+		if err != nil {
 			if page == 0 {
 				return probedModelsResult{}, false
 			}
@@ -365,8 +312,6 @@ func probeCodexModels(ctx context.Context, binPath string) (probedModelsResult, 
 		}
 		cursor = resp.NextCursor
 	}
-	_ = stdin.Close()
-
 	return parseCodexModelsPayload(allRaw)
 }
 
@@ -452,16 +397,11 @@ func probeAntigravityModels(ctx context.Context, binPath string) (probedModelsRe
 	tctx, cancel := context.WithTimeout(ctx, modelProbeTimeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(tctx, binPath, "models")
-	cmd.Env = probeEnv()
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	var stdout bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = nil
-	if err := cmd.Run(); err != nil && stdout.Len() == 0 {
+	raw, ok := runProbeStdout(tctx, binPath, "models")
+	if !ok && len(raw) == 0 {
 		return probedModelsResult{}, false
 	}
-	return parseAntigravityModelsOutput(stdout.String())
+	return parseAntigravityModelsOutput(string(raw))
 }
 
 func parseAntigravityModelsOutput(raw string) (probedModelsResult, bool) {
@@ -520,16 +460,11 @@ func probeDevinModels(ctx context.Context, binPath string) (probedModelsResult, 
 	tctx, cancel := context.WithTimeout(ctx, modelProbeTimeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(tctx, binPath, "models")
-	cmd.Env = probeEnv()
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	var stdout bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = nil
-	if err := cmd.Run(); err != nil && stdout.Len() == 0 {
+	raw, ok := runProbeStdout(tctx, binPath, "models")
+	if !ok && len(raw) == 0 {
 		return probedModelsResult{}, false
 	}
-	return parseDevinModelsOutput(stdout.String())
+	return parseDevinModelsOutput(string(raw))
 }
 
 func parseDevinModelsOutput(raw string) (probedModelsResult, bool) {

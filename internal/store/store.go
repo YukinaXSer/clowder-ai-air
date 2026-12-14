@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/liu-zhengdong/clowder-ai/internal/runtime"
 	_ "modernc.org/sqlite"
 )
 
@@ -416,73 +417,28 @@ func (s *Store) SeedAgentsForAdapters(ctx context.Context, installedAdapters []s
 		return nil
 	}
 
-	catalog := []Agent{
-		{
-			ID:          "claude",
-			Name:        "Claude",
-			DisplayName: "Claude",
+	specs := runtime.BuiltinSpecs()
+	catalog := make([]Agent, 0, len(specs))
+	for _, sp := range specs {
+		shortName := sp.Label
+		if parts := strings.Fields(sp.Label); len(parts) > 0 {
+			shortName = parts[0]
+		}
+		color := sp.Color
+		if color == "" {
+			color = "#6b6962"
+		}
+		catalog = append(catalog, Agent{
+			ID:          sp.ID,
+			Name:        shortName,
+			DisplayName: shortName,
 			Avatar:      "",
-			Color:       "#D97757",
-			Adapter:     "claude",
+			Color:       color,
+			Adapter:     sp.ID,
 			Model:       "",
 			Aliases:     []string{},
 			Available:   true,
-		},
-		{
-			ID:          "codex",
-			Name:        "Codex",
-			DisplayName: "Codex",
-			Avatar:      "",
-			Color:       "#171715",
-			Adapter:     "codex",
-			Model:       "",
-			Aliases:     []string{},
-			Available:   true,
-		},
-		{
-			ID:          "devin",
-			Name:        "Devin",
-			DisplayName: "Devin",
-			Avatar:      "",
-			Color:       "#21C19A",
-			Adapter:     "devin",
-			Model:       "",
-			Aliases:     []string{},
-			Available:   true,
-		},
-		{
-			ID:          "antigravity",
-			Name:        "Antigravity",
-			DisplayName: "Antigravity",
-			Avatar:      "",
-			Color:       "#3186FF",
-			Adapter:     "antigravity",
-			Model:       "",
-			Aliases:     []string{},
-			Available:   true,
-		},
-		{
-			ID:          "gemini",
-			Name:        "Gemini",
-			DisplayName: "Gemini",
-			Avatar:      "",
-			Color:       "#3186FF",
-			Adapter:     "gemini",
-			Model:       "",
-			Aliases:     []string{},
-			Available:   true,
-		},
-		{
-			ID:          "deepseek",
-			Name:        "DeepSeek",
-			DisplayName: "DeepSeek",
-			Avatar:      "",
-			Color:       "#4D6BFE",
-			Adapter:     "deepseek",
-			Model:       "",
-			Aliases:     []string{},
-			Available:   true,
-		},
+		})
 	}
 
 	allow := map[string]bool{}

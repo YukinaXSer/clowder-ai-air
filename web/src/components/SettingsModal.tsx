@@ -30,6 +30,7 @@ import {
   HarnessGlyph,
   getHarnessInfo,
   resizeImageToAvatarDataURL,
+  syncDetectedHarnesses,
 } from "./AgentAvatar";
 import {
   ModelPickerPopover,
@@ -73,7 +74,7 @@ export function SettingsModal({
 }: SettingsModalProps) {
   const [tab, setTab] = useState<SettingsTab>(initialTab);
 
-  // Local 6-CLI Harness detection
+  // Local CLI Harness detection
   const [harnesses, setHarnesses] = useState<DetectedHarness[]>([]);
   const [scanning, setScanning] = useState(false);
 
@@ -113,7 +114,9 @@ export function SettingsModal({
   const loadHarnesses = async (refresh = false) => {
     setScanning(true);
     try {
-      setHarnesses(await api.listHarnesses(refresh));
+      const list = await api.listHarnesses(refresh);
+      syncDetectedHarnesses(list);
+      setHarnesses(list);
     } catch {
       // keep existing fallback
     } finally {
@@ -208,7 +211,7 @@ export function SettingsModal({
         name: handle,
         displayName,
         avatar: "",
-        color: getHarnessInfo(h.id).color,
+        color: h.color || getHarnessInfo(h.id).color,
         adapter: h.id,
         model: "",
         reasoningEffort: "",

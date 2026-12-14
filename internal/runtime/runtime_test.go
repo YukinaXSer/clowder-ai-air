@@ -193,8 +193,9 @@ func TestBuildAntigravityArgs(t *testing.T) {
 		AdditionalDirs:  []string{"/tmp/extra"},
 	})
 	want := []string{
-		"--print",
+		"--input-format", "stream-json",
 		"--output-format", "stream-json",
+		"--print=",
 		"--dangerously-skip-permissions",
 		"--model", "gemini-4-neon-high",
 		"--effort", "xhigh",

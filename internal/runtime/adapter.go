@@ -1,0 +1,124 @@
+package runtime
+
+import "context"
+
+// AdapterSpec is the single source of truth for a built-in CLI harness:
+// runtime Runner registration, local availability detection, live model probing,
+// starter agent seeding, and frontend harness metadata all derive from it.
+type AdapterSpec struct {
+	ID                  string
+	Label               string
+	Binary              string
+	Color               string
+	SupportsSteer       bool
+	SkipVersionProbe    bool
+	FallbackModels      []string
+	DefaultEffortLevels []string
+	DefaultEffort       string
+
+	// ResolveBinary overrides default exec.LookPath(Binary) discovery when a CLI
+	// has non-standard installation locations (e.g. npx cache for DeepSeek DSH).
+	ResolveBinary func() (path string, ok bool)
+
+	// ProbeModels optionally queries live available models and reasoning efforts.
+	ProbeModels func(ctx context.Context, binPath string) (probedModelsResult, bool)
+
+	// NewRunner constructs the Runner registered in NewDefaultRegistry.
+	NewRunner func() Runner
+}
+
+// BuiltinSpecs returns all supported built-in CLI harness specs in display order.
+func BuiltinSpecs() []AdapterSpec {
+	return []AdapterSpec{
+		{
+			ID:                  "claude",
+			Label:               "Claude Code",
+			Binary:              "claude",
+			Color:               "#D97757",
+			SupportsSteer:       true,
+			FallbackModels:      []string{"claude-opus-4-6", "claude-sonnet-4-6", "claude-haiku-4-5"},
+			DefaultEffortLevels: []string{"low", "medium", "high", "xhigh", "max"},
+			ProbeModels:         probeClaudeModels,
+			NewRunner:           func() Runner { return &ClaudeRunner{} },
+		},
+		{
+			ID:                  "codex",
+			Label:               "Codex",
+			Binary:              "codex",
+			Color:               "#171715",
+			SupportsSteer:       true,
+			FallbackModels:      []string{"gpt-5.3-codex", "o3-pro", "o4-mini"},
+			DefaultEffortLevels: []string{"low", "medium", "high", "xhigh"},
+			ProbeModels:         probeCodexModels,
+			NewRunner:           func() Runner { return &CodexRunner{} },
+		},
+		{
+			ID:                  "antigravity",
+			Label:               "Antigravity",
+			Binary:              "agy",
+			Color:               "#3186FF",
+			SupportsSteer:       true,
+			FallbackModels:      []string{"gemini-2.5-pro", "claude-opus-4-6"},
+			DefaultEffortLevels: []string{"none", "low", "medium", "high", "xhigh", "max"},
+			ProbeModels:         probeAntigravityModels,
+			NewRunner:           func() Runner { return &AntigravityRunner{} },
+		},
+		{
+			ID:                  "pi",
+			Label:               "Pi",
+			Binary:              "pi",
+			Color:               "#10B981",
+			SupportsSteer:       true,
+			FallbackModels:      []string{},
+			DefaultEffortLevels: []string{"off", "minimal", "low", "medium", "high", "xhigh", "max"},
+			ProbeModels:         probePiModels,
+			NewRunner:           func() Runner { return &PiRunner{} },
+		},
+		{
+			ID:             "kimi",
+			Label:          "Kimi Code",
+			Binary:         "kimi",
+			Color:          "#6B6F9E",
+			FallbackModels: []string{"kimi-k2-thinking", "kimi-k2-0905-preview"},
+			ProbeModels:    probeKimiModels,
+			NewRunner:      func() Runner { return &KimiRunner{} },
+		},
+		{
+			ID:               "opencode",
+			Label:            "OpenCode",
+			Binary:           "opencode",
+			Color:            "#C8A951",
+			SkipVersionProbe: true, // LL-055: some opencode builds boot full agent on --version and ignore SIGTERM
+			FallbackModels:   []string{"anthropic/claude-sonnet-4-6", "openai/gpt-5.3-codex"},
+			ProbeModels:      probeOpenCodeModels,
+			NewRunner:        func() Runner { return &OpenCodeRunner{} },
+		},
+		{
+			ID:             "deepseek",
+			Label:          "DeepSeek (DSH)",
+			Binary:         "dsh",
+			Color:          "#4D6BFE",
+			FallbackModels: []string{"deepseek-reasoner", "deepseek-chat"},
+			ResolveBinary:  resolveDSHBinaryPath,
+			ProbeModels:    probeDSHModels,
+			NewRunner:      func() Runner { return &DeepSeekRunner{} },
+		},
+		{
+			ID:             "devin",
+			Label:          "Devin",
+			Binary:         "devin",
+			Color:          "#21C19A",
+			FallbackModels: []string{"adaptive", "swe-2.1", "swe-2"},
+			ProbeModels:    probeDevinModels,
+			NewRunner:      func() Runner { return &DevinRunner{} },
+		},
+		{
+			ID:             "gemini",
+			Label:          "Gemini CLI",
+			Binary:         "gemini",
+			Color:          "#3186FF",
+			FallbackModels: []string{"gemini-2.5-pro", "gemini-2.5-flash"},
+			NewRunner:      func() Runner { return &GeminiRunner{} },
+		},
+	}
+}

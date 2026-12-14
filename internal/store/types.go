@@ -110,7 +110,7 @@ type Agent struct {
 	DisplayName     string    `json:"displayName"`
 	Avatar          string    `json:"avatar"`
 	Color           string    `json:"color"`
-	Adapter         string    `json:"adapter"` // claude | codex | devin | antigravity | gemini | deepseek | mock
+	Adapter         string    `json:"adapter"` // claude | codex | antigravity | pi | kimi | opencode | deepseek | devin | gemini | mock
 	Model           string    `json:"model"`
 	ReasoningEffort string    `json:"reasoningEffort"`
 	Aliases         []string  `json:"aliases"`

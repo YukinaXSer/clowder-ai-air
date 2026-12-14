@@ -15,6 +15,8 @@ type DetectedHarness struct {
 	ID                  string        `json:"id"`
 	Label               string        `json:"label"`
 	Binary              string        `json:"binary"`
+	Color               string        `json:"color,omitempty"`
+	SupportsSteer       bool          `json:"supportsSteer,omitempty"`
 	Installed           bool          `json:"installed"`
 	Path                string        `json:"path,omitempty"`
 	Version             string        `json:"version,omitempty"`
@@ -27,101 +29,84 @@ type DetectedHarness struct {
 	DefaultEffort       string        `json:"defaultEffort,omitempty"`
 }
 
-var knownHarnesses = []DetectedHarness{
-	{
-		ID:                  "claude",
-		Label:               "Claude Code",
-		Binary:              "claude",
-		Models:              []string{"claude-opus-4-6", "claude-sonnet-4-6", "claude-haiku-4-5"},
-		DefaultEffortLevels: []string{"low", "medium", "high", "xhigh", "max"},
-	},
-	{
-		ID:                  "codex",
-		Label:               "Codex",
-		Binary:              "codex",
-		Models:              []string{"gpt-5.3-codex", "o3-pro", "o4-mini"},
-		DefaultEffortLevels: []string{"low", "medium", "high", "xhigh"},
-	},
-	{
-		ID:     "devin",
-		Label:  "Devin",
-		Binary: "devin",
-		Models: []string{"adaptive", "swe-2.1", "swe-2"},
-	},
-	{
-		ID:                  "antigravity",
-		Label:               "Antigravity",
-		Binary:              "agy",
-		Models:              []string{"gemini-2.5-pro", "claude-opus-4-6"},
-		DefaultEffortLevels: []string{"none", "low", "medium", "high", "xhigh", "max"},
-	},
-	{
-		ID:     "gemini",
-		Label:  "Gemini CLI",
-		Binary: "gemini",
-		Models: []string{"gemini-2.5-pro", "gemini-2.5-flash"},
-	},
-	{
-		ID:     "deepseek",
-		Label:  "DeepSeek",
-		Binary: "deepseek",
-		Models: []string{"deepseek-r1", "deepseek-v3"},
-	},
-}
-
 var semverRe = regexp.MustCompile(`v?\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.-]+)?`)
 
-// DetectLocalHarnesses probes $PATH concurrently for supported CLI harnesses,
-// their versions, and their live available models & reasoning effort levels.
+// DetectLocalHarnesses probes locally installed CLI harnesses concurrently,
+// collecting their versions and live available models & reasoning effort levels
+// from the single BuiltinSpecs() source of truth.
 func DetectLocalHarnesses(ctx context.Context) []DetectedHarness {
-	out := make([]DetectedHarness, len(knownHarnesses))
+	specs := BuiltinSpecs()
+	out := make([]DetectedHarness, len(specs))
 	var wg sync.WaitGroup
 
-	for i, spec := range knownHarnesses {
-		out[i] = spec
-		out[i].Models = append([]string{}, spec.Models...)
-		out[i].DefaultEffortLevels = append([]string{}, spec.DefaultEffortLevels...)
-		out[i].ModelOptions = fallbackModelOptions(spec.Models, spec.DefaultEffortLevels)
-		out[i].ModelsSource = "fallback"
+	for i, spec := range specs {
+		out[i] = DetectedHarness{
+			ID:                  spec.ID,
+			Label:               spec.Label,
+			Binary:              spec.Binary,
+			Color:               spec.Color,
+			SupportsSteer:       spec.SupportsSteer,
+			Models:              append([]string{}, spec.FallbackModels...),
+			ModelOptions:        fallbackModelOptions(spec.FallbackModels, spec.DefaultEffortLevels),
+			ModelsSource:        "fallback",
+			DefaultEffortLevels: append([]string{}, spec.DefaultEffortLevels...),
+			DefaultEffort:       spec.DefaultEffort,
+		}
 
 		wg.Add(1)
-		go func(idx int, harnessID, bin string) {
+		go func(idx int, sp AdapterSpec) {
 			defer wg.Done()
-			p, err := exec.LookPath(bin)
-			if err != nil {
+
+			var (
+				p  string
+				ok bool
+			)
+			if sp.ResolveBinary != nil {
+				p, ok = sp.ResolveBinary()
+			} else if sp.Binary != "" {
+				if resolved, err := exec.LookPath(sp.Binary); err == nil {
+					p, ok = resolved, true
+				}
+			}
+			if !ok || p == "" {
 				return
 			}
 			out[idx].Installed = true
 			out[idx].Path = p
 
 			var innerWG sync.WaitGroup
-			innerWG.Add(2)
-			go func() {
-				defer innerWG.Done()
-				out[idx].Version = probeBinaryVersion(ctx, p)
-			}()
-			go func() {
-				defer innerWG.Done()
-				if probed, ok := probeHarnessModels(ctx, harnessID, p); ok {
-					out[idx].ModelOptions = probed.Options
-					out[idx].Models = modelIDsFromOptions(probed.Options)
-					out[idx].ModelsSource = "live"
-					if probed.DefaultModel != "" {
-						out[idx].DefaultModel = probed.DefaultModel
+			if !sp.SkipVersionProbe {
+				innerWG.Add(1)
+				go func() {
+					defer innerWG.Done()
+					out[idx].Version = probeBinaryVersion(ctx, p)
+				}()
+			}
+			if sp.ProbeModels != nil {
+				innerWG.Add(1)
+				go func() {
+					defer innerWG.Done()
+					if probed, ok := sp.ProbeModels(ctx, p); ok {
+						out[idx].ModelOptions = probed.Options
+						out[idx].Models = modelIDsFromOptions(probed.Options)
+						out[idx].ModelsSource = "live"
+						if probed.DefaultModel != "" {
+							out[idx].DefaultModel = probed.DefaultModel
+						}
+						if probed.DefaultModelLabel != "" {
+							out[idx].DefaultModelLabel = probed.DefaultModelLabel
+						}
+						if len(probed.DefaultEffortLevels) > 0 {
+							out[idx].DefaultEffortLevels = probed.DefaultEffortLevels
+						}
+						if probed.DefaultEffort != "" {
+							out[idx].DefaultEffort = probed.DefaultEffort
+						}
 					}
-					if probed.DefaultModelLabel != "" {
-						out[idx].DefaultModelLabel = probed.DefaultModelLabel
-					}
-					if len(probed.DefaultEffortLevels) > 0 {
-						out[idx].DefaultEffortLevels = probed.DefaultEffortLevels
-					}
-					if probed.DefaultEffort != "" {
-						out[idx].DefaultEffort = probed.DefaultEffort
-					}
-				}
-			}()
+				}()
+			}
 			innerWG.Wait()
-		}(i, spec.ID, spec.Binary)
+		}(i, spec)
 	}
 	wg.Wait()
 	return out
@@ -130,8 +115,8 @@ func DetectLocalHarnesses(ctx context.Context) []DetectedHarness {
 func probeBinaryVersion(ctx context.Context, binPath string) string {
 	tctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 	defer cancel()
-	raw, err := exec.CommandContext(tctx, binPath, "--version").CombinedOutput()
-	if err != nil && len(raw) == 0 {
+	raw, ok := runProbeCombinedOutput(tctx, binPath, "--version")
+	if !ok && len(raw) == 0 {
 		return ""
 	}
 	return parseVersionToken(string(raw))

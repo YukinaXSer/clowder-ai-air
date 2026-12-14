@@ -236,6 +236,8 @@ export interface DetectedHarness {
   id: string;
   label: string;
   binary: string;
+  color?: string;
+  supportsSteer?: boolean;
   installed: boolean;
   path?: string;
   version?: string;
