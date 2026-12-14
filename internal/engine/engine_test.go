@@ -845,3 +845,97 @@ func TestConcurrentCompletionOrderingAndWatermarks(t *testing.T) {
 		t.Fatalf("expected claude turn 2 to see codex's concurrent reply, got:\n%s", gotClaudePrompt)
 	}
 }
+
+func TestSteerAndHistoryCarryAttachments(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	ctx := context.Background()
+	for _, a := range []store.Agent{
+		{ID: "claude", Name: "claude", DisplayName: "Claude", Adapter: "mock", Aliases: []string{"claude"}, Available: true},
+		{ID: "codex", Name: "codex", DisplayName: "Codex", Adapter: "mock", Aliases: []string{"codex"}, Available: true},
+	} {
+		if _, err := st.CreateAgent(ctx, a); err != nil {
+			t.Fatalf("create agent: %v", err)
+		}
+	}
+	mock := runtime.NewMockRunner()
+	reg := runtime.NewDefaultRegistry()
+	reg.Register("mock", mock)
+	eng := New(st, reg, nil)
+
+	tp, err := st.CreateTopic(ctx, store.Topic{Title: "steer-att"}, nil)
+	if err != nil {
+		t.Fatalf("create topic: %v", err)
+	}
+
+	started := make(chan struct{})
+	steered := make(chan string, 1)
+	mock.SteerHandler = func(ctx context.Context, req runtime.RunRequest, steerCh <-chan string, emit func(runtime.Event)) {
+		emit(runtime.Event{Kind: runtime.EventSessionInit, SessionID: "s-" + req.AgentID})
+		if req.AgentID == "claude" {
+			close(started)
+			select {
+			case msg := <-steerCh:
+				steered <- msg
+				emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "看到了补充截图"})
+			case <-time.After(3 * time.Second):
+			}
+			return
+		}
+		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "codex ok"})
+	}
+
+	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@claude 开始排查"}); err != nil {
+		t.Fatalf("post 1: %v", err)
+	}
+	<-started
+
+	// Mid-turn attachment-only steer!
+	att := store.Attachment{
+		ID:       "att-12345678",
+		Name:     "bug-screen.png",
+		MimeType: "image/png",
+		Size:     1024,
+		Path:     "/tmp/bug-screen.png",
+		IsImage:  true,
+	}
+	res, err := eng.PostUserMessage(ctx, PostInput{
+		TopicID:     tp.ID,
+		Content:     "",
+		Attachments: []store.Attachment{att},
+	})
+	if err != nil {
+		t.Fatalf("steer post with attachment only: %v", err)
+	}
+	if len(res.Routing.SteeredAgentIDs) != 1 || res.Routing.SteeredAgentIDs[0] != "claude" {
+		t.Fatalf("expected steered claude, got %+v", res.Routing)
+	}
+	steerMsg := <-steered
+	if !strings.Contains(steerMsg, "bug-screen.png") || !strings.Contains(steerMsg, "/tmp/bug-screen.png") {
+		t.Fatalf("expected steer text to include attachment info, got %q", steerMsg)
+	}
+	eng.Wait()
+
+	if len(mock.SteerAttachments) != 1 || len(mock.SteerAttachments[0]) != 1 || mock.SteerAttachments[0][0].Path != "/tmp/bug-screen.png" {
+		t.Fatalf("expected runtime Steer to receive attachment struct, got %+v", mock.SteerAttachments)
+	}
+
+	// Next turn for codex should include the attachment-only message in unseen history
+	mock.SteerHandler = nil
+	var codexPrompt string
+	mock.Handler = func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
+		codexPrompt = req.Prompt
+		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "ok"})
+	}
+	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@codex 帮我看前面那张图"}); err != nil {
+		t.Fatalf("post 3: %v", err)
+	}
+	eng.Wait()
+	if !strings.Contains(codexPrompt, "bug-screen.png") {
+		t.Fatalf("expected unseen history for codex to preserve attachment-only message, got:\n%s", codexPrompt)
+	}
+}

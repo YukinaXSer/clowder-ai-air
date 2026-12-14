@@ -70,6 +70,25 @@ export interface DecisionCard {
   resumeAgentId?: string;
 }
 
+export interface Attachment {
+  id: string;
+  name: string;
+  mimeType: string;
+  size: number;
+  path?: string;
+  isImage?: boolean;
+  isText?: boolean;
+  lines?: number;
+  url?: string;
+}
+
+export interface TopicFileSearchHit {
+  projectName: string;
+  relPath: string;
+  path: string;
+  isDir: boolean;
+}
+
 export interface Message {
   id: string;
   topicId: string;
@@ -83,6 +102,7 @@ export interface Message {
   peerTopicTitle?: string;
   peerDirection?: "in" | "out" | "";
   content: string;
+  attachments?: Attachment[];
   thinking?: string;
   toolEvents?: ToolEvent[];
   action?: ActionIntent;
@@ -327,11 +347,59 @@ export const api = {
     req<{ messages: Message[]; activeAgents: string[] }>(
       `/api/v1/topics/${encodeURIComponent(topicId)}/messages`,
     ),
-  postMessage: (topicId: string, content: string, senderName = "") =>
-    req<{ message: Message; routing: RoutingDecision }>(
+  postMessage: (
+    topicId: string,
+    content: string,
+    opts?: string | { senderName?: string; attachmentIds?: string[] },
+  ) => {
+    const senderName = typeof opts === "string" ? opts : opts?.senderName ?? "";
+    const attachmentIds = typeof opts === "string" ? undefined : opts?.attachmentIds;
+    return req<{ message: Message; routing: RoutingDecision }>(
       `/api/v1/topics/${encodeURIComponent(topicId)}/messages`,
-      { method: "POST", body: JSON.stringify({ content, senderName }) },
-    ),
+      {
+        method: "POST",
+        body: JSON.stringify({
+          content,
+          senderName,
+          ...(attachmentIds && attachmentIds.length > 0 ? { attachmentIds } : {}),
+        }),
+      },
+    );
+  },
+  uploadAttachment: async (file: File, topicId?: string): Promise<Attachment> => {
+    const form = new FormData();
+    form.append("file", file, file.name);
+    if (topicId) form.append("topicId", topicId);
+    const res = await fetch("/api/v1/attachments", {
+      method: "POST",
+      body: form,
+    });
+    if (!res.ok) {
+      let msg = `${res.status} ${res.statusText}`;
+      try {
+        const data = (await res.json()) as { error?: string };
+        if (data.error) msg = data.error;
+      } catch {
+        // ignore non-JSON
+      }
+      throw new Error(msg);
+    }
+    return (await res.json()) as Attachment;
+  },
+  deleteAttachment: (attId: string, topicId?: string) => {
+    const qs = topicId ? `?topicId=${encodeURIComponent(topicId)}` : "";
+    return req<void>(`/api/v1/attachments/${encodeURIComponent(attId)}${qs}`, {
+      method: "DELETE",
+    });
+  },
+  searchTopicFiles: (topicId: string, q: string, limit = 16) => {
+    const qs = new URLSearchParams();
+    if (q) qs.set("q", q);
+    if (limit > 0) qs.set("limit", String(limit));
+    return req<{ files: TopicFileSearchHit[] }>(
+      `/api/v1/topics/${encodeURIComponent(topicId)}/files/search?${qs.toString()}`,
+    ).then((r) => r.files);
+  },
   resolveDecision: (topicId: string, msgId: string, option: string, resolvedBy = "") =>
     req<Message>(
       `/api/v1/topics/${encodeURIComponent(topicId)}/decisions/${encodeURIComponent(msgId)}/resolve`,
@@ -428,6 +496,7 @@ export const api = {
 };
 
 export interface TopicSSEHandlers {
+  onReady?: () => void;
   onMessageCreated?: (m: Message) => void;
   onDelta?: (d: { messageId: string; agentId: string; kind: "text" | "thinking"; text: string }) => void;
   onToolEvent?: (d: { messageId: string; agentId: string; event: ToolEvent }) => void;
@@ -449,6 +518,7 @@ export function subscribeTopicEvents(
 
   es.addEventListener("ready", () => {
     if (openedOnce) h.onReconnect?.();
+    else h.onReady?.();
     openedOnce = true;
   });
   es.addEventListener("message_created", (e) => {
@@ -477,6 +547,7 @@ export function subscribeTopicEvents(
 }
 
 export function subscribeGlobalEvents(h: {
+  onReady?: () => void;
   onTopicUpdated?: (t: Topic) => void;
   onReconnect?: () => void;
 }): () => void {
@@ -485,6 +556,7 @@ export function subscribeGlobalEvents(h: {
 
   es.addEventListener("ready", () => {
     if (openedOnce) h.onReconnect?.();
+    else h.onReady?.();
     openedOnce = true;
   });
   es.addEventListener("topic_updated", (e) => {

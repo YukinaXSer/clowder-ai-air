@@ -121,6 +121,13 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/v1/topics/{id}/git/diff", s.handleTopicGitDiff)
 	s.mux.HandleFunc("GET /api/v1/topics/{id}/visuals/{name}", s.handleGetTopicVisual)
 	s.mux.HandleFunc("GET /api/v1/topics/{id}/file", s.handleGetTopicFile)
+	s.mux.HandleFunc("GET /api/v1/topics/{id}/files/search", s.handleSearchTopicFiles)
+
+	// Attachments (upload/staging + topic-scoped serving)
+	s.mux.HandleFunc("POST /api/v1/attachments", s.handleUploadAttachment)
+	s.mux.HandleFunc("GET /api/v1/attachments/{attId}", s.handleGetAttachment)
+	s.mux.HandleFunc("DELETE /api/v1/attachments/{attId}", s.handleDeleteAttachment)
+	s.mux.HandleFunc("GET /api/v1/topics/{id}/attachments/{attId}", s.handleGetTopicAttachment)
 
 	// Decision API Settings
 	s.mux.HandleFunc("GET /api/v1/settings/decision", s.handleGetDecisionConfig)
@@ -494,6 +501,9 @@ func (s *Server) handleDeleteTopic(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
+	if s.engine != nil {
+		s.engine.CleanupTopicDirs(id)
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -523,17 +533,36 @@ func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 	topicID := r.PathValue("id")
 	var body struct {
-		SenderName string `json:"senderName"`
-		Content    string `json:"content"`
+		SenderName    string   `json:"senderName"`
+		Content       string   `json:"content"`
+		AttachmentIDs []string `json:"attachmentIds"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
+	var attachments []store.Attachment
+	if len(body.AttachmentIDs) > 0 {
+		if _, err := s.store.GetTopic(r.Context(), topicID); err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				writeErr(w, http.StatusNotFound, err)
+				return
+			}
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		var aErr error
+		attachments, aErr = s.resolveAndCommitAttachments(topicID, body.AttachmentIDs)
+		if aErr != nil {
+			writeErr(w, http.StatusBadRequest, aErr)
+			return
+		}
+	}
 	res, err := s.engine.PostUserMessage(r.Context(), engine.PostInput{
-		TopicID:    topicID,
-		SenderName: body.SenderName,
-		Content:    body.Content,
+		TopicID:     topicID,
+		SenderName:  body.SenderName,
+		Content:     body.Content,
+		Attachments: attachments,
 	})
 	if errors.Is(err, store.ErrNotFound) {
 		writeErr(w, http.StatusNotFound, err)

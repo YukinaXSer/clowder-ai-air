@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChatPane } from "./components/ChatPane";
+import { EMPTY_DRAFT, type DraftAttachment, type TopicDraft } from "./components/Composer";
 import { NewTopicDraft } from "./components/NewTopicDraft";
 import { ScenePanel } from "./components/ScenePanel";
 import { SearchModal } from "./components/SearchModal";
@@ -15,6 +16,53 @@ import {
   type Topic,
   type TreeListing,
 } from "./lib/api";
+
+const DRAFTS_STORAGE_KEY = "clowder-drafts-v1";
+const NEW_TOPIC_DRAFT_KEY = "__new__";
+
+function loadPersistedDrafts(): Record<string, TopicDraft> {
+  try {
+    const raw = sessionStorage.getItem(DRAFTS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, { text?: string; attachments?: DraftAttachment[] }>;
+    if (!parsed || typeof parsed !== "object") return {};
+    const out: Record<string, TopicDraft> = {};
+    for (const [key, val] of Object.entries(parsed)) {
+      const text = typeof val?.text === "string" ? val.text : "";
+      const atts: DraftAttachment[] = Array.isArray(val?.attachments)
+        ? val.attachments
+            .filter((a) => a && a.status === "ready" && a.server?.id)
+            .map((a) => ({
+              ...a,
+              previewUrl: a.server?.isImage ? a.server.url : undefined,
+            }))
+        : [];
+      if (text || atts.length > 0) {
+        out[key] = { text, attachments: atts };
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function persistDrafts(drafts: Record<string, TopicDraft>) {
+  try {
+    const compact: Record<string, TopicDraft> = {};
+    for (const [key, d] of Object.entries(drafts)) {
+      const readyAtts = d.attachments
+        .filter((a) => a.status === "ready" && a.server?.id)
+        .map(({ pastedText: _omit, ...rest }) => rest);
+      if (d.text || readyAtts.length > 0) {
+        compact[key] = { text: d.text, attachments: readyAtts };
+      }
+    }
+    sessionStorage.setItem(DRAFTS_STORAGE_KEY, JSON.stringify(compact));
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 function makeWatchClientId(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -52,7 +100,28 @@ export function App() {
     typeof window !== "undefined" ? window.innerWidth > 1060 : true,
   );
   const [refPickerOpen, setRefPickerOpen] = useState(false);
-  const [draft, setDraft] = useState("");
+  const [draftsByKey, setDraftsByKey] = useState<Record<string, TopicDraft>>(loadPersistedDrafts);
+
+  useEffect(() => {
+    persistDrafts(draftsByKey);
+  }, [draftsByKey]);
+
+  const updateDraftForKey = useCallback(
+    (key: string, updater: TopicDraft | ((prev: TopicDraft) => TopicDraft)) => {
+      setDraftsByKey((prev) => {
+        const current = prev[key] ?? EMPTY_DRAFT;
+        const next = typeof updater === "function" ? updater(current) : updater;
+        if (!next.text && next.attachments.length === 0) {
+          if (!(key in prev)) return prev;
+          const copy = { ...prev };
+          delete copy[key];
+          return copy;
+        }
+        return { ...prev, [key]: next };
+      });
+    },
+    [],
+  );
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [fsReconnectTick, setFsReconnectTick] = useState(0);
@@ -171,6 +240,11 @@ export function App() {
     const unsub = subscribeTopicEvents(
       activeTopicId,
       {
+        onReady: () => {
+          void loadTopicData(activeTopicId).then(() => {
+            if (!creatingNewTopic) markReadIfVisible(activeTopicId);
+          });
+        },
         onReconnect: () => {
           void loadTopicData(activeTopicId);
           setFsReconnectTick((n) => n + 1);
@@ -310,6 +384,12 @@ export function App() {
         }}
         onDeleteTopic={async (id) => {
           await api.deleteTopic(id);
+          setDraftsByKey((prev) => {
+            if (!(id in prev)) return prev;
+            const copy = { ...prev };
+            delete copy[id];
+            return copy;
+          });
           await refreshTopics();
         }}
         onOpenSettings={() => setSettingsOpen(true)}
@@ -329,8 +409,8 @@ export function App() {
               agents={agents}
               activeAgents={activeAgents}
               sceneOpen={sceneOpen}
-              draft={draft}
-              onDraftChange={setDraft}
+              draft={draftsByKey[activeTopic.id] ?? EMPTY_DRAFT}
+              onDraftChange={(updater) => updateDraftForKey(activeTopic.id, updater)}
               onToggleScene={() => setSceneOpen((v) => !v)}
               onOpenFilesPanel={(openAttachPicker = false) => {
                 setSceneOpen(true);
@@ -348,8 +428,8 @@ export function App() {
                 const updated = await api.updateTopic(activeTopic.id, { leadAgentId });
                 setTopics((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
               }}
-              onSend={async (content) => {
-                await api.postMessage(activeTopic.id, content);
+              onSend={async (content, attachmentIds) => {
+                await api.postMessage(activeTopic.id, content, { attachmentIds });
               }}
               onResolveDecision={async (msgId, option) => {
                 await api.resolveDecision(activeTopic.id, msgId, option);
@@ -388,7 +468,10 @@ export function App() {
                   setRefPickerOpen(false);
                 }}
                 onQuoteFile={(refText) =>
-                  setDraft((d) => `${d}${d && !d.endsWith(" ") ? " " : ""}${refText} `)
+                  updateDraftForKey(activeTopic.id, (prev) => ({
+                    ...prev,
+                    text: `${prev.text}${prev.text && !prev.text.endsWith(" ") && !prev.text.endsWith("\n") ? " " : ""}${refText} `,
+                  }))
                 }
               />
             )}
@@ -397,17 +480,18 @@ export function App() {
           <NewTopicDraft
             projects={projects}
             agents={agents}
+            draft={draftsByKey[NEW_TOPIC_DRAFT_KEY] ?? EMPTY_DRAFT}
+            onDraftChange={(updater) => updateDraftForKey(NEW_TOPIC_DRAFT_KEY, updater)}
             onRegisterProjectPath={handleRegisterProjectPath}
-            onCreateAndSend={async ({ title, projectId, leadAgentId, firstMessage }) => {
+            onCreateAndSend={async ({ title, projectId, leadAgentId, firstMessage, attachmentIds }) => {
               const created = await api.createTopic({
                 title: title || "",
                 leadAgentId,
                 projectIds: projectId ? [projectId] : [],
               });
+              await api.postMessage(created.id, firstMessage, { attachmentIds });
               setCreatingNewTopic(false);
               setActiveTopicId(created.id);
-              await refreshTopics();
-              await api.postMessage(created.id, firstMessage);
               await loadTopicData(created.id);
               await refreshTopics();
             }}

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -11,6 +12,8 @@ import (
 	"strings"
 	"sync"
 )
+
+const maxClaudeInlineImageBytes = 4 * 1024 * 1024 // 4 MB raw file cap for base64 image blocks
 
 // ClaudeRunner invokes `claude -p --input-format stream-json --output-format stream-json`
 // with a bidirectional stdin pipe so mid-turn Steer() messages are injected live.
@@ -30,11 +33,11 @@ func (h *claudeRunHandle) Events() <-chan Event {
 	return h.events
 }
 
-func (h *claudeRunHandle) Steer(ctx context.Context, text string) error {
+func (h *claudeRunHandle) Steer(ctx context.Context, text string, attachments ...Attachment) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	frame, err := marshalClaudeUserFrame(text)
+	frame, err := marshalClaudeUserFrame(text, attachments)
 	if err != nil {
 		return err
 	}
@@ -60,12 +63,53 @@ func (h *claudeRunHandle) closeStdin() {
 	h.mu.Unlock()
 }
 
-func marshalClaudeUserFrame(text string) ([]byte, error) {
+func isClaudeInlineImageMIME(mimeType string) bool {
+	switch strings.ToLower(strings.TrimSpace(mimeType)) {
+	case "image/png", "image/jpeg", "image/gif", "image/webp":
+		return true
+	default:
+		return false
+	}
+}
+
+func marshalClaudeUserFrame(text string, attachments []Attachment) ([]byte, error) {
+	var blocks []map[string]any
+	for _, att := range attachments {
+		if !att.IsImage || att.Path == "" || !isClaudeInlineImageMIME(att.MimeType) {
+			continue
+		}
+		info, err := os.Stat(att.Path)
+		if err != nil || info.IsDir() || info.Size() == 0 || info.Size() > maxClaudeInlineImageBytes {
+			continue
+		}
+		raw, err := os.ReadFile(att.Path)
+		if err != nil {
+			continue
+		}
+		blocks = append(blocks, map[string]any{
+			"type": "image",
+			"source": map[string]any{
+				"type":       "base64",
+				"media_type": strings.ToLower(strings.TrimSpace(att.MimeType)),
+				"data":       base64.StdEncoding.EncodeToString(raw),
+			},
+		})
+	}
+
+	var msgContent any = text
+	if len(blocks) > 0 {
+		blocks = append(blocks, map[string]any{
+			"type": "text",
+			"text": text,
+		})
+		msgContent = blocks
+	}
+
 	payload := map[string]any{
 		"type": "user",
 		"message": map[string]any{
 			"role":    "user",
-			"content": text,
+			"content": msgContent,
 		},
 	}
 	b, err := json.Marshal(payload)
@@ -133,7 +177,7 @@ func (r *ClaudeRunner) Run(ctx context.Context, req RunRequest) (RunHandle, erro
 		return nil, err
 	}
 
-	initialFrame, err := marshalClaudeUserFrame(req.Prompt)
+	initialFrame, err := marshalClaudeUserFrame(req.Prompt, req.Attachments)
 	if err != nil {
 		_ = proc.stdin.Close()
 		_ = proc.waitAndFinish()

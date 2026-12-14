@@ -1,47 +1,55 @@
-import { ArrowUp, ChevronDown, Folder, MessageSquare } from "lucide-react";
+import { ChevronDown, Folder, MessageSquare, Upload } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Agent, Project } from "../lib/api";
-import { AgentAvatar, formatHarnessModel } from "./AgentAvatar";
+import {
+  Composer,
+  extractDroppedFiles,
+  type ComposerHandle,
+  type TopicDraft,
+} from "./Composer";
 import { FolderPickerPopover } from "./FolderPickerPopover";
 import { LeadRoster } from "./LeadRoster";
-import { MemberMentionPicker } from "./MemberMentionPicker";
 
 interface NewTopicDraftProps {
   projects: Project[];
   agents: Agent[];
+  draft: TopicDraft;
+  onDraftChange: (updater: TopicDraft | ((prev: TopicDraft) => TopicDraft)) => void;
   onRegisterProjectPath: (dirPath: string) => Promise<Project>;
   onCreateAndSend: (opts: {
     title: string;
     projectId: string | null;
     leadAgentId: string;
     firstMessage: string;
+    attachmentIds: string[];
   }) => Promise<void>;
 }
 
 /**
- * Paper-first new-topic draft canvas (replaces the old NewTopicModal):
- * - Title demoted to quiet optional topbar input (auto-extracted from first message when left blank)
- * - Single-select primary repo (CLI cwd) via Scheme 3 FolderPickerPopover
- * - Message composer is the immediate focus; sending creates the topic and posts the first message in one step.
+ * Paper-first new-topic draft canvas:
+ * - Reuses the unified Composer (paste/drop/attach images & files, @mentions, long-paste chips)
+ * - Single-select primary repo (CLI cwd) via FolderPickerPopover
+ * - Sending creates the topic and posts the first message + attachments in one step.
  */
 export function NewTopicDraft({
   projects,
   agents,
+  draft,
+  onDraftChange,
   onRegisterProjectPath,
   onCreateAndSend,
 }: NewTopicDraftProps) {
   const [title, setTitle] = useState("");
-  const [draft, setDraft] = useState("");
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(
     () => projects[0]?.id ?? null,
   );
   const [leadAgentId, setLeadAgentId] = useState("");
   const [pickerOpen, setPickerOpen] = useState(false);
-  const [mentionIdx, setMentionIdx] = useState(0);
-  const [sending, setSending] = useState(false);
-  const [errMsg, setErrMsg] = useState("");
+  const [dragActive, setDragActive] = useState(false);
+  const [dropNotice, setDropNotice] = useState("");
 
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const dragDepthRef = useRef(0);
+  const composerRef = useRef<ComposerHandle>(null);
 
   // Sync default project when projects load asynchronously on first boot.
   const initializedRef = useRef(false);
@@ -57,72 +65,41 @@ export function NewTopicDraft({
     [projects, selectedProjectId],
   );
 
-  const availAgents = useMemo(() => agents.filter((a) => a.available), [agents]);
-
-  const mentionQuery = useMemo(() => {
-    const m = draft.match(/(?:^|\s)@([^\s@]*)$/);
-    return m ? m[1].toLowerCase() : null;
-  }, [draft]);
-
-  const mentionCandidates = useMemo(() => {
-    if (mentionQuery === null) return [];
-    const specials = [
-      {
-        id: "__all__",
-        handle: "all",
-        label: "全体可用成员",
-        sub: "并行响应",
-        agent: undefined as Agent | undefined,
-      },
-    ];
-    const items = [
-      ...availAgents.map((a) => ({
-        id: a.id,
-        handle: a.name,
-        label: a.displayName,
-        sub: formatHarnessModel(a.adapter, a.model),
-        agent: a as Agent | undefined,
-      })),
-      ...specials,
-    ];
-    if (!mentionQuery) return items;
-    return items.filter(
-      (i) =>
-        i.handle.toLowerCase().includes(mentionQuery) ||
-        i.label.toLowerCase().includes(mentionQuery),
-    );
-  }, [mentionQuery, availAgents]);
-
-  useEffect(() => {
-    setMentionIdx(0);
-  }, [mentionQuery]);
-
-  const applyMention = (handle: string) => {
-    setDraft((prev) => prev.replace(/(^|\s)@[^\s@]*$/, `$1@${handle} `));
-    textareaRef.current?.focus();
-  };
-
-  const handleSend = async () => {
-    const trimmed = draft.trim();
-    if (!trimmed || sending) return;
-    setSending(true);
-    setErrMsg("");
-    try {
-      await onCreateAndSend({
-        title: title.trim(),
-        projectId: selectedProjectId,
-        leadAgentId,
-        firstMessage: trimmed,
-      });
-    } catch (e) {
-      setErrMsg(e instanceof Error ? e.message : String(e));
-    } finally {
-      setSending(false);
-    }
-  };
+  const hasFiles = (e: React.DragEvent) => Array.from(e.dataTransfer.types).includes("Files");
 
   return (
-    <section className="chat-col">
+    <section
+      className="chat-col"
+      onDragEnter={(e) => {
+        if (!hasFiles(e)) return;
+        e.preventDefault();
+        dragDepthRef.current += 1;
+        setDragActive(true);
+      }}
+      onDragOver={(e) => {
+        if (!hasFiles(e)) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "copy";
+      }}
+      onDragLeave={(e) => {
+        if (!hasFiles(e)) return;
+        dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+        if (dragDepthRef.current === 0) setDragActive(false);
+      }}
+      onDrop={(e) => {
+        if (!hasFiles(e)) return;
+        e.preventDefault();
+        dragDepthRef.current = 0;
+        setDragActive(false);
+        const { files, skippedDirs } = extractDroppedFiles(e.dataTransfer);
+        if (skippedDirs > 0) {
+          setDropNotice("暂不支持直接拖入文件夹，请点击下方目录按钮挂载工作目录");
+        }
+        if (files.length > 0) {
+          composerRef.current?.addFiles(files);
+        }
+      }}
+    >
       <header className="chat-topbar">
         <div className="chat-topbar-left">
           <input
@@ -149,144 +126,74 @@ export function NewTopicDraft({
             />
           </div>
 
-          <div className="draft-composer">
-            {mentionCandidates.length > 0 && (
-              <div className="mention-pop">
-                {mentionCandidates.map((item, idx) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    className={`mention-item${idx === mentionIdx ? " is-selected" : ""}`}
-                    onMouseDown={(e) => {
-                      e.preventDefault();
-                      applyMention(item.handle);
+          <Composer
+            ref={composerRef}
+            variant="draft"
+            autoFocus
+            agents={agents}
+            draft={draft}
+            onDraftChange={onDraftChange}
+            notice={dropNotice}
+            onClearNotice={() => setDropNotice("")}
+            onSend={async (content, attachmentIds) => {
+              await onCreateAndSend({
+                title: title.trim(),
+                projectId: selectedProjectId,
+                leadAgentId,
+                firstMessage: content,
+                attachmentIds,
+              });
+            }}
+            leftSlot={
+              <div style={{ position: "relative" }}>
+                <button
+                  type="button"
+                  className={`repo-trigger${pickerOpen ? " is-open" : ""}`}
+                  title={selectedProject ? `主工作目录：${selectedProject.path}` : "不关联本地目录"}
+                  onClick={() => setPickerOpen((v) => !v)}
+                >
+                  {selectedProject ? <Folder size={13} /> : <MessageSquare size={13} />}
+                  <span className={selectedProject ? "repo-trigger-mono" : ""}>
+                    {selectedProject ? selectedProject.name : "不关联目录"}
+                  </span>
+                  <ChevronDown size={13} />
+                </button>
+
+                {pickerOpen && (
+                  <FolderPickerPopover
+                    projects={projects}
+                    selectedPaths={selectedProject ? [selectedProject.path] : []}
+                    allowNone
+                    onSelectProject={(p) => {
+                      initializedRef.current = true;
+                      setSelectedProjectId(p.id);
                     }}
-                  >
-                    <span style={{ display: "flex", alignItems: "center", gap: 7, minWidth: 0 }}>
-                      {item.agent ? (
-                        <AgentAvatar agent={item.agent} size={22} showHarnessCorner />
-                      ) : (
-                        <span className="dot" style={{ background: "var(--blue)" }} />
-                      )}
-                      <strong>@{item.handle}</strong>
-                      <span style={{ color: "var(--ink-2)" }}>{item.label}</span>
-                    </span>
-                    <span
-                      style={{
-                        fontSize: 11,
-                        color: "var(--ink-3)",
-                        fontFamily: item.agent ? "var(--font-code)" : undefined,
-                        whiteSpace: "nowrap",
-                      }}
-                    >
-                      {item.sub}
-                    </span>
-                  </button>
-                ))}
+                    onSelectPath={async (dirPath) => {
+                      initializedRef.current = true;
+                      const registered = await onRegisterProjectPath(dirPath);
+                      setSelectedProjectId(registered.id);
+                    }}
+                    onSelectNone={() => {
+                      initializedRef.current = true;
+                      setSelectedProjectId(null);
+                    }}
+                    onClose={() => setPickerOpen(false)}
+                  />
+                )}
               </div>
-            )}
-
-            <textarea
-              ref={textareaRef}
-              autoFocus
-              className="draft-textarea"
-              rows={3}
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-              placeholder="直接描述任务，或用 @ 呼叫成员，发送即创建话题…"
-              onKeyDown={(e) => {
-                if (mentionCandidates.length > 0) {
-                  if (e.key === "ArrowDown") {
-                    e.preventDefault();
-                    setMentionIdx((i) => (i + 1) % mentionCandidates.length);
-                    return;
-                  }
-                  if (e.key === "ArrowUp") {
-                    e.preventDefault();
-                    setMentionIdx((i) => (i - 1 + mentionCandidates.length) % mentionCandidates.length);
-                    return;
-                  }
-                  if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
-                    e.preventDefault();
-                    applyMention(mentionCandidates[mentionIdx].handle);
-                    return;
-                  }
-                }
-                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                  e.preventDefault();
-                  void handleSend();
-                }
-              }}
-            />
-
-            <div className="draft-composer-foot">
-              <div className="draft-composer-left">
-                <div style={{ position: "relative" }}>
-                  <button
-                    type="button"
-                    className={`repo-trigger${pickerOpen ? " is-open" : ""}`}
-                    title={selectedProject ? `主工作目录：${selectedProject.path}` : "不关联本地目录"}
-                    onClick={() => setPickerOpen((v) => !v)}
-                  >
-                    {selectedProject ? (
-                      <Folder size={13} />
-                    ) : (
-                      <MessageSquare size={13} />
-                    )}
-                    <span className={selectedProject ? "repo-trigger-mono" : ""}>
-                      {selectedProject ? selectedProject.name : "不关联目录"}
-                    </span>
-                    <ChevronDown size={13} />
-                  </button>
-
-                  {pickerOpen && (
-                    <FolderPickerPopover
-                      projects={projects}
-                      selectedPaths={selectedProject ? [selectedProject.path] : []}
-                      allowNone
-                      onSelectProject={(p) => {
-                        initializedRef.current = true;
-                        setSelectedProjectId(p.id);
-                      }}
-                      onSelectPath={async (dirPath) => {
-                        initializedRef.current = true;
-                        const registered = await onRegisterProjectPath(dirPath);
-                        setSelectedProjectId(registered.id);
-                      }}
-                      onSelectNone={() => {
-                        initializedRef.current = true;
-                        setSelectedProjectId(null);
-                      }}
-                      onClose={() => setPickerOpen(false)}
-                    />
-                  )}
-                </div>
-
-                <MemberMentionPicker
-                  agents={availAgents}
-                  draft={draft}
-                  onDraftChange={setDraft}
-                  onFocusInput={() => textareaRef.current?.focus()}
-                  placement="down"
-                />
-              </div>
-
-              <button
-                type="button"
-                className="btn primary btn-icon"
-                disabled={!draft.trim() || sending}
-                onClick={() => void handleSend()}
-                title={sending ? "创建中…" : "发送"}
-                aria-label={sending ? "创建中…" : "发送"}
-              >
-                <ArrowUp size={15} strokeWidth={2.2} />
-              </button>
-            </div>
-          </div>
-
-          {errMsg && <div className="msg-error">{errMsg}</div>}
+            }
+          />
         </div>
       </div>
+
+      {dragActive && (
+        <div className="drop-overlay">
+          <div className="drop-overlay-card">
+            <Upload size={22} />
+            <span>松手添加图片或文件到首条消息</span>
+          </div>
+        </div>
+      )}
     </section>
   );
 }

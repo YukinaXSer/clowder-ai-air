@@ -245,6 +245,25 @@ func (s *Store) searchTopics(ctx context.Context, terms []string, opts SearchOpt
 	return hits, nil
 }
 
+func (s *Store) hasAttachmentsColumn(ctx context.Context) bool {
+	rows, err := s.db.QueryContext(ctx, `PRAGMA table_info(messages)`)
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull int
+		var dflt sql.NullString
+		var pk int
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err == nil && name == "attachments_json" {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Store) searchMessages(ctx context.Context, terms []string, opts SearchOptions, limit int) ([]MessageSearchHit, error) {
 	var ftsTerms []string
 	var likeTerms []string
@@ -257,28 +276,44 @@ func (s *Store) searchMessages(ctx context.Context, terms []string, opts SearchO
 	}
 
 	useFTS := len(ftsTerms) > 0 && s.hasMessagesFTS(ctx)
+	hasAttCol := s.hasAttachmentsColumn(ctx)
 
-	var joins strings.Builder
 	var where []string
 	var args []any
 
+	var contentConds []string
+	var contentArgs []any
 	if useFTS {
-		joins.WriteString(` JOIN messages_fts f ON f.rowid = m.rowid`)
-		where = append(where, `messages_fts MATCH ?`)
-		args = append(args, buildFTSTrigramQuery(ftsTerms))
-		// Always verify exact case-insensitive substring match for any short terms.
+		contentConds = append(contentConds, `m.rowid IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?)`)
+		contentArgs = append(contentArgs, buildFTSTrigramQuery(ftsTerms))
 		for _, lt := range likeTerms {
-			where = append(where, `LOWER(m.content) LIKE ? ESCAPE '\'`)
-			args = append(args, "%"+escapeLike(strings.ToLower(lt))+"%")
+			contentConds = append(contentConds, `LOWER(m.content) LIKE ? ESCAPE '\'`)
+			contentArgs = append(contentArgs, "%"+escapeLike(strings.ToLower(lt))+"%")
 		}
 	} else {
 		for _, t := range terms {
-			where = append(where, `LOWER(m.content) LIKE ? ESCAPE '\'`)
-			args = append(args, "%"+escapeLike(strings.ToLower(t))+"%")
+			contentConds = append(contentConds, `LOWER(m.content) LIKE ? ESCAPE '\'`)
+			contentArgs = append(contentArgs, "%"+escapeLike(strings.ToLower(t))+"%")
 		}
 	}
 
-	where = append(where, `m.content != ''`)
+	if hasAttCol {
+		var attConds []string
+		var attArgs []any
+		attConds = append(attConds, `m.attachments_json != '' AND m.attachments_json != '[]'`)
+		for _, t := range terms {
+			attConds = append(attConds, `LOWER(m.attachments_json) LIKE ? ESCAPE '\'`)
+			attArgs = append(attArgs, "%"+escapeLike(strings.ToLower(t))+"%")
+		}
+		where = append(where, "(("+strings.Join(contentConds, " AND ")+") OR ("+strings.Join(attConds, " AND ")+"))")
+		args = append(args, contentArgs...)
+		args = append(args, attArgs...)
+		where = append(where, `(m.content != '' OR (m.attachments_json != '' AND m.attachments_json != '[]'))`)
+	} else {
+		where = append(where, contentConds...)
+		args = append(args, contentArgs...)
+		where = append(where, `m.content != ''`)
+	}
 
 	if opts.TopicID != "" {
 		where = append(where, `m.topic_id = ?`)
@@ -306,11 +341,14 @@ func (s *Store) searchMessages(ctx context.Context, terms []string, opts SearchO
 	}
 
 	orderBy := ` ORDER BY m.created_at DESC, m.seq DESC`
+	attSelect := `'[]'`
+	if hasAttCol {
+		attSelect = `m.attachments_json`
+	}
 	sqlQuery := `SELECT m.topic_id, t.title, m.id, m.seq, m.channel, m.sender_type, m.sender_name,
-		m.agent_id, m.recipient_agent_id, m.content, m.created_at
+		m.agent_id, m.recipient_agent_id, m.content, ` + attSelect + `, m.created_at
 		FROM messages m
 		JOIN topics t ON t.id = m.topic_id` +
-		joins.String() +
 		` WHERE ` + strings.Join(where, " AND ") +
 		orderBy + ` LIMIT ?`
 	args = append(args, limit)
@@ -325,10 +363,10 @@ func (s *Store) searchMessages(ctx context.Context, terms []string, opts SearchO
 	projectCache := make(map[string][]Project)
 	for rows.Next() {
 		var h MessageSearchHit
-		var ch, st, content, created string
+		var ch, st, content, attRaw, created string
 		if err := rows.Scan(
 			&h.TopicID, &h.TopicTitle, &h.MessageID, &h.Seq, &ch, &st, &h.SenderName,
-			&h.AgentID, &h.RecipientAgentID, &content, &created,
+			&h.AgentID, &h.RecipientAgentID, &content, &attRaw, &created,
 		); err != nil {
 			return nil, err
 		}
@@ -338,7 +376,28 @@ func (s *Store) searchMessages(ctx context.Context, terms []string, opts SearchO
 		h.Channel = MessageChannel(ch)
 		h.SenderType = SenderType(st)
 		h.CreatedAt, _ = time.Parse(time.RFC3339Nano, created)
-		h.Snippet = BuildSearchSnippet(content, terms, 140)
+		snippetSource := content
+		if attRaw != "" && attRaw != "[]" {
+			var atts []Attachment
+			unmarshalJSON(attRaw, &atts)
+			if len(atts) > 0 {
+				names := make([]string, 0, len(atts))
+				for _, a := range atts {
+					if a.Name != "" {
+						names = append(names, a.Name)
+					}
+				}
+				if len(names) > 0 {
+					attSummary := "[附件: " + strings.Join(names, ", ") + "]"
+					if strings.TrimSpace(snippetSource) == "" {
+						snippetSource = attSummary
+					} else {
+						snippetSource = snippetSource + " " + attSummary
+					}
+				}
+			}
+		}
+		h.Snippet = BuildSearchSnippet(snippetSource, terms, 140)
 		hits = append(hits, h)
 	}
 	if err := rows.Err(); err != nil {

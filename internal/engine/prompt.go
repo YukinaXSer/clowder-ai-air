@@ -190,7 +190,7 @@ func BuildTurnPrompt(
 		if m.Channel != store.ChannelDM && m.SenderType == store.SenderAgent && m.AgentID == self.ID {
 			continue
 		}
-		if strings.TrimSpace(m.Content) == "" {
+		if strings.TrimSpace(m.Content) == "" && len(m.Attachments) == 0 {
 			continue
 		}
 		filtered = append(filtered, m)
@@ -234,7 +234,15 @@ func BuildTurnPrompt(
 			} else if m.SenderType == store.SenderSystem {
 				who = "系统"
 			}
-			line := fmt.Sprintf("[%s] %s", who, truncateHeadTail(m.Content, maxPerMsgChars))
+			body := truncateHeadTail(m.Content, maxPerMsgChars)
+			if brief := formatAttachmentBrief(m.Attachments); brief != "" {
+				if strings.TrimSpace(body) != "" {
+					body = body + " " + brief
+				} else {
+					body = brief
+				}
+			}
+			line := fmt.Sprintf("[%s] %s", who, body)
 			if total+len(line) > maxHistoryChars && len(lines) > 0 {
 				break
 			}
@@ -278,7 +286,14 @@ func BuildTurnPrompt(
 			sender = trigger.AgentID + "（交接）"
 		}
 	}
-	fmt.Fprintf(&b, "[%s]\n%s", sender, trigger.Content)
+	if strings.TrimSpace(trigger.Content) != "" {
+		fmt.Fprintf(&b, "[%s]\n%s", sender, trigger.Content)
+	} else {
+		fmt.Fprintf(&b, "[%s]", sender)
+	}
+	if attBlock := formatAttachmentBlock(trigger.Attachments); attBlock != "" {
+		fmt.Fprintf(&b, "\n\n%s", attBlock)
+	}
 	if trigger.Channel == store.ChannelDM {
 		if trigger.PeerTopicID != "" {
 			fmt.Fprintf(&b, "\n\n[跨话题私聊回复说明] 这是来自其他话题的私聊，你的回复仅记录在两边私聊折叠区，不会打扰主对话；请简明直接回应。")
@@ -286,6 +301,82 @@ func BuildTurnPrompt(
 			fmt.Fprintf(&b, "\n\n[私聊回复说明] 这是同伴发来的私聊，你的回复仅记录在私聊折叠区，不会打扰主对话；请简明直接回应。")
 		}
 	}
+	return b.String()
+}
+
+func formatBytesShort(n int64) string {
+	switch {
+	case n < 1024:
+		return fmt.Sprintf("%dB", n)
+	case n < 1024*1024:
+		return fmt.Sprintf("%.1fKB", float64(n)/1024)
+	default:
+		return fmt.Sprintf("%.1fMB", float64(n)/(1024*1024))
+	}
+}
+
+func formatAttachmentBrief(atts []store.Attachment) string {
+	if len(atts) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(atts))
+	for _, a := range atts {
+		meta := a.MimeType
+		if meta == "" {
+			if a.IsImage {
+				meta = "image"
+			} else {
+				meta = "file"
+			}
+		}
+		if a.Lines > 0 {
+			meta += fmt.Sprintf(", %d行", a.Lines)
+		} else if a.Size > 0 {
+			meta += ", " + formatBytesShort(a.Size)
+		}
+		if a.Path != "" {
+			parts = append(parts, fmt.Sprintf("%s (%s, path: %s)", a.Name, meta, a.Path))
+		} else {
+			parts = append(parts, fmt.Sprintf("%s (%s)", a.Name, meta))
+		}
+	}
+	return "[附件: " + strings.Join(parts, "; ") + "]"
+}
+
+func formatAttachmentBlock(atts []store.Attachment) string {
+	if len(atts) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("[本条消息附件]\n")
+	for _, a := range atts {
+		kind := "文件"
+		if a.IsImage {
+			kind = "图片"
+		} else if a.IsText {
+			kind = "文本"
+		}
+		var details []string
+		if a.MimeType != "" {
+			details = append(details, a.MimeType)
+		}
+		if a.Size > 0 {
+			details = append(details, formatBytesShort(a.Size))
+		}
+		if a.Lines > 0 {
+			details = append(details, fmt.Sprintf("%d行", a.Lines))
+		}
+		meta := ""
+		if len(details) > 0 {
+			meta = " (" + strings.Join(details, ", ") + ")"
+		}
+		if a.Path != "" {
+			fmt.Fprintf(&b, "- [%s] %s%s -> `%s`\n", kind, a.Name, meta, a.Path)
+		} else {
+			fmt.Fprintf(&b, "- [%s] %s%s\n", kind, a.Name, meta)
+		}
+	}
+	b.WriteString("（图片已尽可能随多模态输入提供；所有附件均已保存在上述本地路径，必要时可直接读取。）")
 	return b.String()
 }
 

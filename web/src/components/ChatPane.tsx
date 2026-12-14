@@ -1,18 +1,42 @@
-import { ArrowRight, AtSign, Check, ChevronRight, Compass, Copy, CornerDownRight, Folder, FolderPlus, Info, MessageSquare, PanelRight, X } from "lucide-react";
+import {
+  ArrowRight,
+  AtSign,
+  Check,
+  ChevronRight,
+  Compass,
+  Copy,
+  CornerDownRight,
+  Download,
+  FileText,
+  Folder,
+  FolderPlus,
+  Info,
+  MessageSquare,
+  PanelRight,
+  Upload,
+  X,
+} from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   STATUS_META,
   type Agent,
+  type Attachment,
   type Message,
   type Project,
   type ToolEvent,
   type Topic,
 } from "../lib/api";
 import { AgentAvatar, getHarnessInfo } from "./AgentAvatar";
-import { Composer } from "./Composer";
+import {
+  CLOWDER_FILE_REF_MIME,
+  Composer,
+  extractDroppedFiles,
+  type ComposerHandle,
+  type TopicDraft,
+} from "./Composer";
 import { FolderPickerPopover, shortenHomePath } from "./FolderPickerPopover";
 import { LeadRoster } from "./LeadRoster";
-import { FilePreviewModal } from "./markdown/FilePreviewModal";
+import { FilePreviewModal, ImageLightbox } from "./markdown/FilePreviewModal";
 import { MarkdownContent } from "./markdown/MarkdownContent";
 
 interface ChatPaneProps {
@@ -22,8 +46,8 @@ interface ChatPaneProps {
   agents: Agent[];
   activeAgents: string[];
   sceneOpen: boolean;
-  draft: string;
-  onDraftChange: (v: string) => void;
+  draft: TopicDraft;
+  onDraftChange: (updater: TopicDraft | ((prev: TopicDraft) => TopicDraft)) => void;
   onToggleScene: () => void;
   onOpenFilesPanel: (openAttachPicker?: boolean) => void;
   onAttachRefProject: (projectId: string) => Promise<void>;
@@ -32,7 +56,7 @@ interface ChatPaneProps {
   onSetPrimaryProject: (projectId: string) => Promise<void>;
   onRenameTopic: (title: string) => void;
   onSetLeadAgent: (agentId: string) => Promise<void>;
-  onSend: (content: string) => Promise<void>;
+  onSend: (content: string, attachmentIds: string[]) => Promise<void>;
   onResolveDecision: (msgId: string, option: string) => Promise<void>;
   onCancel: () => Promise<void>;
   onDismissStatus: () => Promise<void>;
@@ -106,10 +130,25 @@ function summarizeDMPreview(text: string): string {
   return `${first.slice(0, 36)}…`;
 }
 
-function summarizeReplySnippet(text: string): string {
-  const compact = text.replace(/\s+/g, " ").trim();
-  if (compact.length <= 44) return compact;
-  return `${compact.slice(0, 44)}…`;
+function summarizeReplySnippet(m: Message): string {
+  const compact = m.content.replace(/\s+/g, " ").trim();
+  if (compact) {
+    if (compact.length <= 44) return compact;
+    return `${compact.slice(0, 44)}…`;
+  }
+  const atts = m.attachments ?? [];
+  if (atts.length > 0) {
+    const names = atts.map((a) => a.name).join("、");
+    const label = `[附件: ${names}]`;
+    return label.length <= 44 ? label : `${label.slice(0, 44)}…`;
+  }
+  return "";
+}
+
+function formatAttSize(n: number): string {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 function orderMessagesForTimeline(messages: Message[]): Message[] {
@@ -153,8 +192,11 @@ export function ChatPane({
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
   const [previewFileRef, setPreviewFileRef] = useState<string | null>(null);
-  const draftRef = useRef(draft);
-  draftRef.current = draft;
+  const [lightboxImg, setLightboxImg] = useState<{ src: string; alt?: string } | null>(null);
+  const [dragMode, setDragMode] = useState<"none" | "files" | "ref">("none");
+  const [dropNotice, setDropNotice] = useState("");
+  const dragDepthRef = useRef(0);
+  const composerRef = useRef<ComposerHandle>(null);
   const copyTimerRef = useRef<number | null>(null);
   const highlightTimerRef = useRef<number | null>(null);
   const titleInputRef = useRef<HTMLInputElement>(null);
@@ -179,6 +221,9 @@ export function ChatPane({
     setEditingTitle(false);
     setRepoMenuMode("closed");
     setPreviewFileRef(null);
+    setDropNotice("");
+    setDragMode("none");
+    dragDepthRef.current = 0;
   }, [topic.id]);
 
   const handleOpenFile = useCallback((ref: string) => {
@@ -187,28 +232,40 @@ export function ChatPane({
 
   const handleFillComposer = useCallback(
     (text: string) => {
-      const curr = draftRef.current;
-      const next = curr && !curr.endsWith("\n") && !curr.endsWith(" ") ? `${curr}\n${text}` : `${curr}${text}`;
-      onDraftChange(next);
+      onDraftChange((prev) => {
+        const curr = prev.text;
+        const next = curr && !curr.endsWith("\n") && !curr.endsWith(" ") ? `${curr}\n${text}` : `${curr}${text}`;
+        return { ...prev, text: next };
+      });
     },
     [onDraftChange],
   );
 
   const handleQuoteFile = useCallback(
     (refText: string) => {
-      const curr = draftRef.current;
-      const sep = curr && !curr.endsWith(" ") && !curr.endsWith("\n") ? " " : "";
-      onDraftChange(`${curr}${sep}${refText} `);
+      onDraftChange((prev) => {
+        const curr = prev.text;
+        const sep = curr && !curr.endsWith(" ") && !curr.endsWith("\n") ? " " : "";
+        return { ...prev, text: `${curr}${sep}${refText} ` };
+      });
+      composerRef.current?.focus();
     },
     [onDraftChange],
   );
 
   const handleSendFromVisual = useCallback(
     (text: string) => {
-      void onSend(text);
+      void onSend(text, []);
     },
     [onSend],
   );
+
+  const detectDragMode = (dt: DataTransfer): "none" | "files" | "ref" => {
+    const types = Array.from(dt.types);
+    if (types.includes(CLOWDER_FILE_REF_MIME)) return "ref";
+    if (types.includes("Files")) return "files";
+    return "none";
+  };
 
   useEffect(() => {
     if (repoMenuMode !== "summary") return;
@@ -344,7 +401,47 @@ export function ChatPane({
   const attachedPaths = useMemo(() => topic.projects.map((p) => p.path), [topic.projects]);
 
   return (
-    <section className="chat-col">
+    <section
+      className="chat-col"
+      onDragEnter={(e) => {
+        const mode = detectDragMode(e.dataTransfer);
+        if (mode === "none") return;
+        e.preventDefault();
+        dragDepthRef.current += 1;
+        setDragMode(mode);
+      }}
+      onDragOver={(e) => {
+        const mode = detectDragMode(e.dataTransfer);
+        if (mode === "none") return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "copy";
+      }}
+      onDragLeave={(e) => {
+        const mode = detectDragMode(e.dataTransfer);
+        if (mode === "none") return;
+        dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+        if (dragDepthRef.current === 0) setDragMode("none");
+      }}
+      onDrop={(e) => {
+        const mode = detectDragMode(e.dataTransfer);
+        if (mode === "none") return;
+        e.preventDefault();
+        dragDepthRef.current = 0;
+        setDragMode("none");
+        if (mode === "ref") {
+          const refText = e.dataTransfer.getData(CLOWDER_FILE_REF_MIME);
+          if (refText) handleQuoteFile(refText);
+          return;
+        }
+        const { files, skippedDirs } = extractDroppedFiles(e.dataTransfer);
+        if (skippedDirs > 0) {
+          setDropNotice("暂不支持直接拖入文件夹，请点击顶部目录按钮附挂参考目录");
+        }
+        if (files.length > 0) {
+          composerRef.current?.addFiles(files);
+        }
+      }}
+    >
       <header className="chat-topbar">
         <div className="chat-topbar-left">
           <div className="crumb-wrap">
@@ -753,6 +850,9 @@ export function ChatPane({
 
             const m = item.message;
             if (m.senderType === "user") {
+              const atts: Attachment[] = m.attachments ?? [];
+              const imgAtts = atts.filter((a) => a.isImage && a.url);
+              const fileAtts = atts.filter((a) => !a.isImage || !a.url);
               return (
                 <div
                   className={`msg-block${highlightedMsgId === m.id ? " is-jump-highlight" : ""}`}
@@ -760,13 +860,76 @@ export function ChatPane({
                   key={m.id}
                 >
                   <div className="msg-user">
-                    <MarkdownContent
-                      content={m.content}
-                      topicId={topic.id}
-                      agents={agents}
-                      compact
-                      onOpenFile={handleOpenFile}
-                    />
+                    {imgAtts.length > 0 && (
+                      <div className={`msg-att-imgs${imgAtts.length === 1 ? " is-single" : ""}`}>
+                        {imgAtts.map((a) => (
+                          <button
+                            key={a.id}
+                            type="button"
+                            className="msg-att-img-btn"
+                            title={`${a.name} (${formatAttSize(a.size)})`}
+                            onClick={() => setLightboxImg({ src: a.url!, alt: a.name })}
+                          >
+                            <img src={a.url} alt={a.name} loading="lazy" />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    {fileAtts.length > 0 && (
+                      <div className="msg-att-files">
+                        {fileAtts.map((a) => {
+                          const canPreviewText = Boolean(a.isText && a.path);
+                          const downloadHref = a.url
+                            ? `${a.url}${a.url.includes("?") ? "&" : "?"}download=1`
+                            : undefined;
+                          return (
+                            <div key={a.id} className="msg-att-chip">
+                              <button
+                                type="button"
+                                className="msg-att-chip-main"
+                                title={
+                                  canPreviewText
+                                    ? `点击预览 ${a.name}`
+                                    : `${a.name} (${formatAttSize(a.size)})`
+                                }
+                                onClick={() => {
+                                  if (canPreviewText && a.path) {
+                                    handleOpenFile(a.path);
+                                  } else if (a.url) {
+                                    window.open(a.url, "_blank", "noopener,noreferrer");
+                                  }
+                                }}
+                              >
+                                <FileText size={13} className="msg-att-chip-ico" />
+                                <span className="msg-att-chip-name">{a.name}</span>
+                                <span className="msg-att-chip-meta">
+                                  {a.lines && a.lines > 0 ? `${a.lines} 行` : formatAttSize(a.size)}
+                                </span>
+                              </button>
+                              {downloadHref && (
+                                <a
+                                  href={downloadHref}
+                                  download={a.name}
+                                  className="msg-att-chip-dl"
+                                  title="下载文件"
+                                >
+                                  <Download size={12} />
+                                </a>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                    {m.content && (
+                      <MarkdownContent
+                        content={m.content}
+                        topicId={topic.id}
+                        agents={agents}
+                        compact
+                        onOpenFile={handleOpenFile}
+                      />
+                    )}
                   </div>
                   {m.routingNote && <div className="msg-user-note">{m.routingNote}</div>}
                 </div>
@@ -854,7 +1017,7 @@ export function ChatPane({
                 !directlyFollowsTrigger &&
                 triggerMsg.channel !== "dm" &&
                 (triggerMsg.senderType === "user" || triggerMsg.senderType === "agent") &&
-                triggerMsg.content.trim().length > 0,
+                (triggerMsg.content.trim().length > 0 || (triggerMsg.attachments?.length ?? 0) > 0),
             );
             const replyRefPrefix =
               triggerMsg?.senderType === "agent"
@@ -865,7 +1028,7 @@ export function ChatPane({
                     "成员"
                   }`
                 : "回复";
-            const replyRefSnippet = triggerMsg ? summarizeReplySnippet(triggerMsg.content) : "";
+            const replyRefSnippet = triggerMsg ? summarizeReplySnippet(triggerMsg) : "";
 
             return (
               <article
@@ -1116,13 +1279,32 @@ export function ChatPane({
       </div>
 
       <Composer
+        ref={composerRef}
+        variant="chat"
+        topicId={topic.id}
+        hasProjects={topic.projects.length > 0}
         agents={agents}
         activeAgents={activeAgents}
         draft={draft}
         onDraftChange={onDraftChange}
         onSend={onSend}
         onCancel={onCancel}
+        notice={dropNotice}
+        onClearNotice={() => setDropNotice("")}
       />
+
+      {dragMode !== "none" && (
+        <div className="drop-overlay">
+          <div className="drop-overlay-card">
+            <Upload size={22} />
+            <span>
+              {dragMode === "ref"
+                ? "松手引用文件路径到输入框"
+                : "松手添加图片或文件到消息"}
+            </span>
+          </div>
+        </div>
+      )}
 
       {previewFileRef && (
         <FilePreviewModal
@@ -1130,6 +1312,14 @@ export function ChatPane({
           fileRef={previewFileRef}
           onQuoteFile={handleQuoteFile}
           onClose={() => setPreviewFileRef(null)}
+        />
+      )}
+
+      {lightboxImg && (
+        <ImageLightbox
+          src={lightboxImg.src}
+          alt={lightboxImg.alt}
+          onClose={() => setLightboxImg(null)}
         />
       )}
     </section>

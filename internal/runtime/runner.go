@@ -50,6 +50,16 @@ type Event struct {
 	Err          string
 }
 
+type Attachment struct {
+	Name     string
+	MimeType string
+	Size     int64
+	Path     string
+	IsImage  bool
+	IsText   bool
+	Lines    int
+}
+
 type RunRequest struct {
 	AgentID        string
 	Model          string
@@ -58,14 +68,15 @@ type RunRequest struct {
 	SessionID      string
 	SystemPrompt   string
 	Prompt         string
+	Attachments    []Attachment
 	Env            map[string]string
 }
 
 // RunHandle represents an active agent turn: callers consume normalized events from
-// Events() and may inject mid-turn steering messages via Steer().
+// Events() and may inject mid-turn steering messages (with optional attachments) via Steer().
 type RunHandle interface {
 	Events() <-chan Event
-	Steer(ctx context.Context, text string) error
+	Steer(ctx context.Context, text string, attachments ...Attachment) error
 }
 
 // staticRunHandle wraps a read-only event channel for adapters without mid-turn steer.
@@ -74,7 +85,7 @@ type staticRunHandle struct {
 }
 
 func (h staticRunHandle) Events() <-chan Event { return h.events }
-func (h staticRunHandle) Steer(_ context.Context, _ string) error {
+func (h staticRunHandle) Steer(_ context.Context, _ string, _ ...Attachment) error {
 	return ErrSteerUnsupported
 }
 

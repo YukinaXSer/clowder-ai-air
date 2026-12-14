@@ -222,6 +222,9 @@ func (s *Server) handleGetTopicFile(w http.ResponseWriter, r *http.Request) {
 	if vdir, vErr := s.engine.TopicVisualDir(topicID); vErr == nil && vdir != "" {
 		addRoot(vdir)
 	}
+	if adir, aErr := s.engine.TopicAttachmentsDir(topicID); aErr == nil && adir != "" {
+		addRoot(adir)
+	}
 	if allProjects, pErr := s.store.ListProjects(r.Context()); pErr == nil {
 		for _, p := range allProjects {
 			addRoot(p.Path)
@@ -279,6 +282,7 @@ func (s *Server) handleGetTopicFile(w http.ResponseWriter, r *http.Request) {
 	}
 
 	relPath := filepath.Base(resolved)
+	displayName := filepath.Base(resolved)
 	if matchedRoot != "" {
 		if rootEval, rErr := filepath.EvalSymlinks(matchedRoot); rErr == nil {
 			matchedRoot = rootEval
@@ -287,13 +291,21 @@ func (s *Server) handleGetTopicFile(w http.ResponseWriter, r *http.Request) {
 			relPath = filepath.ToSlash(rel)
 		}
 	}
+	if adir, aErr := s.engine.TopicAttachmentsDir(topicID); aErr == nil && adir != "" {
+		if adirEval, eErr := filepath.EvalSymlinks(adir); eErr == nil && isPathWithin(resolved, adirEval) {
+			if _, orig, ok := strings.Cut(displayName, "__"); ok && orig != "" {
+				displayName = orig
+				relPath = orig
+			}
+		}
+	}
 
 	rawURL := fmt.Sprintf("/api/v1/topics/%s/file?path=%s&raw=1", url.PathEscape(topicID), url.QueryEscape(resolved))
 	if isImage {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"path":     resolved,
 			"relPath":  relPath,
-			"name":     filepath.Base(resolved),
+			"name":     displayName,
 			"size":     info.Size(),
 			"isImage":  true,
 			"mimeType": mimeType,
@@ -393,7 +405,7 @@ func (s *Server) handleGetTopicFile(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"path":       resolved,
 		"relPath":    relPath,
-		"name":       filepath.Base(resolved),
+		"name":       displayName,
 		"size":       info.Size(),
 		"language":   lang,
 		"totalLines": totalLines,

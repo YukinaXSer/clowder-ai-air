@@ -129,7 +129,33 @@ func (h *codexAppServerHandle) notify(method string, params any) error {
 	return h.writeJSON(msg)
 }
 
-func (h *codexAppServerHandle) Steer(ctx context.Context, text string) error {
+func isCodexLocalImageMIME(mimeType string) bool {
+	switch strings.ToLower(strings.TrimSpace(mimeType)) {
+	case "image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp":
+		return true
+	default:
+		return false
+	}
+}
+
+func buildCodexUserInput(text string, attachments []Attachment) []map[string]any {
+	items := make([]map[string]any, 0, 1+len(attachments))
+	for _, att := range attachments {
+		if att.IsImage && strings.TrimSpace(att.Path) != "" && isCodexLocalImageMIME(att.MimeType) {
+			items = append(items, map[string]any{
+				"type": "localImage",
+				"path": att.Path,
+			})
+		}
+	}
+	items = append(items, map[string]any{
+		"type": "text",
+		"text": text,
+	})
+	return items
+}
+
+func (h *codexAppServerHandle) Steer(ctx context.Context, text string, attachments ...Attachment) error {
 	h.stateMu.Lock()
 	threadID := h.threadID
 	turnID := h.activeTurnID
@@ -145,9 +171,7 @@ func (h *codexAppServerHandle) Steer(ctx context.Context, text string) error {
 	_, err := h.call(steerCtx, "turn/steer", map[string]any{
 		"threadId":       threadID,
 		"expectedTurnId": turnID,
-		"input": []map[string]any{
-			{"type": "text", "text": text},
-		},
+		"input":          buildCodexUserInput(text, attachments),
 	})
 	return err
 }
@@ -381,9 +405,7 @@ func (r *CodexRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error
 	turnParams := map[string]any{
 		"threadId":       threadResp.Thread.ID,
 		"approvalPolicy": "never",
-		"input": []map[string]any{
-			{"type": "text", "text": req.Prompt},
-		},
+		"input":          buildCodexUserInput(req.Prompt, req.Attachments),
 	}
 	if req.Cwd != "" {
 		turnParams["cwd"] = req.Cwd

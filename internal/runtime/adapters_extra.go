@@ -29,6 +29,11 @@ func (r *AntigravityRunner) Run(ctx context.Context, req RunRequest) (RunHandle,
 	if req.SessionID != "" {
 		args = append(args, "--resume", req.SessionID)
 	}
+	for _, dir := range req.AdditionalDirs {
+		if d := strings.TrimSpace(dir); d != "" {
+			args = append(args, "--add-dir", d)
+		}
+	}
 
 	fullPrompt := req.Prompt
 	if strings.TrimSpace(req.SystemPrompt) != "" && req.SessionID == "" {

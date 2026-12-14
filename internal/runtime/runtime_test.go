@@ -2,8 +2,12 @@ package runtime
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -202,5 +206,70 @@ func TestBuildDevinArgs(t *testing.T) {
 		if fullArgs[i] != wantFull[i] {
 			t.Fatalf("full arg[%d] = %q, want %q (full: %v)", i, fullArgs[i], wantFull[i], fullArgs)
 		}
+	}
+}
+
+func TestMarshalClaudeUserFrameWithImageAttachments(t *testing.T) {
+	tmp := t.TempDir()
+	pngPath := filepath.Join(tmp, "shot.png")
+	rawPNG, _ := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
+	if err := os.WriteFile(pngPath, rawPNG, 0o600); err != nil {
+		t.Fatalf("write png: %v", err)
+	}
+	svgPath := filepath.Join(tmp, "icon.svg")
+	_ = os.WriteFile(svgPath, []byte("<svg></svg>"), 0o600)
+
+	// 1. Plain text without attachments stays a string content
+	plainFrame, err := marshalClaudeUserFrame("hello", nil)
+	if err != nil {
+		t.Fatalf("marshal plain: %v", err)
+	}
+	var plainOut struct {
+		Message struct {
+			Content any `json:"content"`
+		} `json:"message"`
+	}
+	_ = json.Unmarshal(plainFrame, &plainOut)
+	if s, ok := plainOut.Message.Content.(string); !ok || s != "hello" {
+		t.Fatalf("expected string content, got %#v", plainOut.Message.Content)
+	}
+
+	// 2. Supported PNG produces multimodal content array; unsupported SVG is skipped from inline blocks
+	mmFrame, err := marshalClaudeUserFrame("check ui", []Attachment{
+		{Name: "shot.png", MimeType: "image/png", Path: pngPath, IsImage: true},
+		{Name: "icon.svg", MimeType: "image/svg+xml", Path: svgPath, IsImage: true},
+	})
+	if err != nil {
+		t.Fatalf("marshal multimodal: %v", err)
+	}
+	var mmOut struct {
+		Message struct {
+			Content []map[string]any `json:"content"`
+		} `json:"message"`
+	}
+	if err := json.Unmarshal(mmFrame, &mmOut); err != nil {
+		t.Fatalf("unmarshal multimodal frame: %v", err)
+	}
+	if len(mmOut.Message.Content) != 2 {
+		t.Fatalf("expected 2 content blocks (1 image + 1 text), got %d: %s", len(mmOut.Message.Content), string(mmFrame))
+	}
+	if mmOut.Message.Content[0]["type"] != "image" || mmOut.Message.Content[1]["type"] != "text" {
+		t.Fatalf("unexpected block types: %#v", mmOut.Message.Content)
+	}
+}
+
+func TestBuildCodexUserInputWithLocalImages(t *testing.T) {
+	items := buildCodexUserInput("look at this", []Attachment{
+		{Name: "shot.png", MimeType: "image/png", Path: "/tmp/shot.png", IsImage: true},
+		{Name: "notes.txt", MimeType: "text/plain", Path: "/tmp/notes.txt", IsText: true},
+	})
+	if len(items) != 2 {
+		t.Fatalf("expected 2 codex input items (localImage + text), got %#v", items)
+	}
+	if items[0]["type"] != "localImage" || items[0]["path"] != "/tmp/shot.png" {
+		t.Fatalf("unexpected image item: %#v", items[0])
+	}
+	if items[1]["type"] != "text" || !strings.Contains(items[1]["text"].(string), "look at this") {
+		t.Fatalf("unexpected text item: %#v", items[1])
 	}
 }

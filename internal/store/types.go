@@ -119,6 +119,19 @@ type DecisionCard struct {
 	ResumeAgentID string    `json:"resumeAgentId,omitempty"`
 }
 
+// Attachment represents a file or image attached to a message.
+type Attachment struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	MimeType string `json:"mimeType"`
+	Size     int64  `json:"size"`
+	Path     string `json:"path,omitempty"`
+	IsImage  bool   `json:"isImage,omitempty"`
+	IsText   bool   `json:"isText,omitempty"`
+	Lines    int    `json:"lines,omitempty"`
+	URL      string `json:"url,omitempty"`
+}
+
 type Message struct {
 	ID               string         `json:"id"`
 	TopicID          string         `json:"topicId"`
@@ -132,18 +145,19 @@ type Message struct {
 	PeerTopicTitle   string         `json:"peerTopicTitle,omitempty"`
 	PeerDirection    PeerDirection  `json:"peerDirection,omitempty"`
 	Content          string         `json:"content"`
-	Thinking         string        `json:"thinking,omitempty"`
-	ToolEvents       []ToolEvent   `json:"toolEvents,omitempty"`
+	Attachments      []Attachment   `json:"attachments,omitempty"`
+	Thinking         string         `json:"thinking,omitempty"`
+	ToolEvents       []ToolEvent    `json:"toolEvents,omitempty"`
 	Action           *ActionIntent  `json:"action,omitempty"`
 	Decision         *DecisionCard  `json:"decision,omitempty"`
 	RoutingNote      string         `json:"routingNote,omitempty"`
 	PingReason       string         `json:"pingReason,omitempty"`
 	Status           MessageStatus  `json:"status"`
-	TriggerMessageID string        `json:"triggerMessageId,omitempty"`
-	HopDepth         int           `json:"hopDepth,omitempty"`
-	Usage            *Usage        `json:"usage,omitempty"`
-	ErrorText        string        `json:"errorText,omitempty"`
-	CreatedAt        time.Time     `json:"createdAt"`
+	TriggerMessageID string         `json:"triggerMessageId,omitempty"`
+	HopDepth         int            `json:"hopDepth,omitempty"`
+	Usage            *Usage         `json:"usage,omitempty"`
+	ErrorText        string         `json:"errorText,omitempty"`
+	CreatedAt        time.Time      `json:"createdAt"`
 }
 
 type AgentSession struct {

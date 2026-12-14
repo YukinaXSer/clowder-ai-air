@@ -25,9 +25,10 @@ var (
 )
 
 type PostInput struct {
-	TopicID    string `json:"topicId"`
-	SenderName string `json:"senderName,omitempty"`
-	Content    string `json:"content"`
+	TopicID     string             `json:"topicId"`
+	SenderName  string             `json:"senderName,omitempty"`
+	Content     string             `json:"content"`
+	Attachments []store.Attachment `json:"attachments,omitempty"`
 }
 
 type PostResult struct {
@@ -174,7 +175,7 @@ func (e *Engine) isAgentActive(topicID, agentID string) bool {
 }
 
 // trySteerActive attempts a live mid-turn Steer() on an active agent run without holding e.mu across I/O.
-func (e *Engine) trySteerActive(topicID, agentID, steerText string, seenSeq int64) (bool, error) {
+func (e *Engine) trySteerActive(topicID, agentID, steerText string, seenSeq int64, attachments ...runtime.Attachment) (bool, error) {
 	key := slotKey{topicID: topicID, agentID: agentID}
 	e.mu.Lock()
 	s := e.slots[key]
@@ -190,7 +191,7 @@ func (e *Engine) trySteerActive(topicID, agentID, steerText string, seenSeq int6
 
 	steerCtx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
-	if err := h.Steer(steerCtx, steerText); err != nil {
+	if err := h.Steer(steerCtx, steerText, attachments...); err != nil {
 		return false, err
 	}
 	if seenSeq > 0 {
@@ -201,6 +202,25 @@ func (e *Engine) trySteerActive(topicID, agentID, steerText string, seenSeq int6
 		})
 	}
 	return true, nil
+}
+
+func toRuntimeAttachments(atts []store.Attachment) []runtime.Attachment {
+	if len(atts) == 0 {
+		return nil
+	}
+	out := make([]runtime.Attachment, 0, len(atts))
+	for _, a := range atts {
+		out = append(out, runtime.Attachment{
+			Name:     a.Name,
+			MimeType: a.MimeType,
+			Size:     a.Size,
+			Path:     a.Path,
+			IsImage:  a.IsImage,
+			IsText:   a.IsText,
+			Lines:    a.Lines,
+		})
+	}
+	return out
 }
 
 func (e *Engine) PreviewRouting(ctx context.Context, topicID, content string) (RoutingDecision, error) {
@@ -243,7 +263,7 @@ func (e *Engine) PreviewRouting(ctx context.Context, topicID, content string) (R
 
 func (e *Engine) PostUserMessage(ctx context.Context, in PostInput) (PostResult, error) {
 	content := strings.TrimSpace(in.Content)
-	if content == "" {
+	if content == "" && len(in.Attachments) == 0 {
 		return PostResult{}, errors.New("message content cannot be empty")
 	}
 
@@ -262,11 +282,12 @@ func (e *Engine) PostUserMessage(ctx context.Context, in PostInput) (PostResult,
 	cfg, _ := e.store.GetDecisionConfig(ctx)
 
 	userMsg, err := e.store.CreateMessage(ctx, store.Message{
-		TopicID:    in.TopicID,
-		SenderType: store.SenderUser,
-		SenderName: strings.TrimSpace(in.SenderName),
-		Content:    content,
-		Status:     store.StatusComplete,
+		TopicID:     in.TopicID,
+		SenderType:  store.SenderUser,
+		SenderName:  strings.TrimSpace(in.SenderName),
+		Content:     content,
+		Attachments: in.Attachments,
+		Status:      store.StatusComplete,
 	})
 	if err != nil {
 		return PostResult{}, err
@@ -285,7 +306,7 @@ func (e *Engine) PostUserMessage(ctx context.Context, in PostInput) (PostResult,
 		tp.StatusNote = ""
 	}
 	if len(history) == 0 && (tp.Title == "" || tp.Title == "新话题") {
-		tp.Title = deriveTitle(content)
+		tp.Title = deriveTitle(content, in.Attachments)
 	}
 	if updated, uErr := e.store.UpdateTopic(ctx, tp); uErr == nil {
 		tp = updated
@@ -361,13 +382,22 @@ func (e *Engine) PostUserMessage(ctx context.Context, in PostInput) (PostResult,
 	if senderLabel == "" {
 		senderLabel = "用户"
 	}
-	steerPayload := fmt.Sprintf("[人类中途补充 · 来自 %s]\n%s", senderLabel, content)
+	var steerBuilder strings.Builder
+	fmt.Fprintf(&steerBuilder, "[人类中途补充 · 来自 %s]", senderLabel)
+	if content != "" {
+		fmt.Fprintf(&steerBuilder, "\n%s", content)
+	}
+	if attBlock := formatAttachmentBlock(in.Attachments); attBlock != "" {
+		fmt.Fprintf(&steerBuilder, "\n\n%s", attBlock)
+	}
+	steerPayload := steerBuilder.String()
+	rtAttachments := toRuntimeAttachments(in.Attachments)
 
 	var steeredIDs []string
 	var queuedTargets []string
 	for _, targetID := range routing.TargetAgentIDs {
 		if e.isAgentActive(in.TopicID, targetID) {
-			if ok, _ := e.trySteerActive(in.TopicID, targetID, steerPayload, userMsg.Seq); ok {
+			if ok, _ := e.trySteerActive(in.TopicID, targetID, steerPayload, userMsg.Seq, rtAttachments...); ok {
 				steeredIDs = append(steeredIDs, targetID)
 				continue
 			}
@@ -1101,6 +1131,13 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 			runEnv["ORCA_CHAT_SCRATCH_DIR"] = visualDir
 		}
 	}
+	if attDir, aErr := TopicAttachmentsDir(dataPath, task.topicID); aErr == nil && attDir != "" {
+		if info, statErr := os.Stat(attDir); statErr == nil && info.IsDir() {
+			if attDir != cwd {
+				additionalDirs = append(additionalDirs, attDir)
+			}
+		}
+	}
 
 	handle, runErr := runner.Run(ctx, runtime.RunRequest{
 		AgentID:        agent.ID,
@@ -1110,6 +1147,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 		SessionID:      sess.CLISessionID,
 		SystemPrompt:   sysPrompt,
 		Prompt:         turnPrompt,
+		Attachments:    toRuntimeAttachments(task.trigger.Attachments),
 		Env:            runEnv,
 	})
 	if runErr != nil {
@@ -1536,14 +1574,34 @@ func (e *Engine) publishSystemNotice(topicID, text string) {
 	e.broker.Publish(topicID, SSEEvent{Type: "message_created", Data: msg})
 }
 
-func deriveTitle(content string) string {
+func deriveTitle(content string, attachments []store.Attachment) string {
 	line := strings.TrimSpace(strings.Split(content, "\n")[0])
 	runes := []rune(line)
 	if len(runes) > 28 {
 		return string(runes[:28]) + "…"
 	}
-	if len(runes) == 0 {
-		return "新话题"
+	if len(runes) > 0 {
+		return line
 	}
-	return line
+	if len(attachments) > 0 {
+		first := attachments[0]
+		prefix := "文件"
+		if first.IsImage {
+			prefix = "图片"
+		}
+		base := strings.TrimSpace(first.Name)
+		if base == "" {
+			base = prefix
+		}
+		title := prefix + " · " + base
+		if len(attachments) > 1 {
+			title = fmt.Sprintf("%s 等 %d 个", title, len(attachments))
+		}
+		tr := []rune(title)
+		if len(tr) > 28 {
+			return string(tr[:28]) + "…"
+		}
+		return title
+	}
+	return "新话题"
 }

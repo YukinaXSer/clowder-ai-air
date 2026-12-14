@@ -1,0 +1,308 @@
+package server
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/liu-zhengdong/clowder-ai/internal/engine"
+	"github.com/liu-zhengdong/clowder-ai/internal/runtime"
+	"github.com/liu-zhengdong/clowder-ai/internal/store"
+)
+
+const test1x1PNGBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+
+func newAttachmentTestServer(t *testing.T) (*Server, *store.Store, *engine.Engine, *runtime.MockRunner, string) {
+	t.Helper()
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "clowder.db")
+
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	mock := runtime.NewMockRunner()
+	reg := runtime.NewDefaultRegistry()
+	reg.Register("mock", mock)
+	_, err = st.CreateAgent(context.Background(), store.Agent{
+		ID:          "coder",
+		Name:        "Coder",
+		DisplayName: "Coder",
+		Adapter:     "mock",
+		Available:   true,
+	})
+	if err != nil {
+		t.Fatalf("create agent: %v", err)
+	}
+
+	eng := engine.New(st, reg, nil)
+	eng.SetCLIEnv("http://127.0.0.1:3030", "/usr/local/bin/clowder", dbPath)
+	srv := New(st, eng, reg)
+	t.Cleanup(func() { _ = srv.Close() })
+	return srv, st, eng, mock, dbPath
+}
+
+func uploadMultipartFile(t *testing.T, handler http.Handler, topicID, filename string, data []byte) *httptest.ResponseRecorder {
+	t.Helper()
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	if topicID != "" {
+		if err := mw.WriteField("topicId", topicID); err != nil {
+			t.Fatalf("write topicId field: %v", err)
+		}
+	}
+	fw, err := mw.CreateFormFile("file", filename)
+	if err != nil {
+		t.Fatalf("create form file: %v", err)
+	}
+	if _, err := fw.Write(data); err != nil {
+		t.Fatalf("write file data: %v", err)
+	}
+	if err := mw.Close(); err != nil {
+		t.Fatalf("close multipart: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/attachments", &buf)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestAttachmentUploadCommitPreviewSearchAndCleanup(t *testing.T) {
+	srv, st, eng, mock, dbPath := newAttachmentTestServer(t)
+	h := srv.Handler()
+
+	// 1. Upload PNG image to staging (simulating NewTopicDraft before topic creation)
+	pngBytes, err := base64.StdEncoding.DecodeString(test1x1PNGBase64)
+	if err != nil {
+		t.Fatalf("decode png: %v", err)
+	}
+	rec := uploadMultipartFile(t, h, "", "截图-首页.png", pngBytes)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("upload png status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var imgAtt store.Attachment
+	if err := json.Unmarshal(rec.Body.Bytes(), &imgAtt); err != nil {
+		t.Fatalf("unmarshal img att: %v", err)
+	}
+	if !imgAtt.IsImage || imgAtt.MimeType != "image/png" || imgAtt.ID == "" {
+		t.Fatalf("unexpected image metadata: %+v", imgAtt)
+	}
+
+	// Verify staging preview works
+	getStaged := httptest.NewRecorder()
+	h.ServeHTTP(getStaged, httptest.NewRequest(http.MethodGet, imgAtt.URL, nil))
+	if getStaged.Code != http.StatusOK || getStaged.Header().Get("Content-Type") != "image/png" {
+		t.Fatalf("staged get failed: code=%d ct=%s", getStaged.Code, getStaged.Header().Get("Content-Type"))
+	}
+
+	// 2. Upload text file to staging and delete another unsent one
+	txtData := []byte("line 1\nline 2\nline 3\n")
+	recTxt := uploadMultipartFile(t, h, "", "error-trace.log", txtData)
+	if recTxt.Code != http.StatusCreated {
+		t.Fatalf("upload txt status=%d body=%s", recTxt.Code, recTxt.Body.String())
+	}
+	var txtAtt store.Attachment
+	_ = json.Unmarshal(recTxt.Body.Bytes(), &txtAtt)
+	if txtAtt.IsImage || !txtAtt.IsText || txtAtt.Lines != 3 {
+		t.Fatalf("unexpected text metadata: %+v", txtAtt)
+	}
+
+	recTmp := uploadMultipartFile(t, h, "", "discard.txt", []byte("temp"))
+	var tmpAtt store.Attachment
+	_ = json.Unmarshal(recTmp.Body.Bytes(), &tmpAtt)
+	delTmp := httptest.NewRecorder()
+	h.ServeHTTP(delTmp, httptest.NewRequest(http.MethodDelete, "/api/v1/attachments/"+tmpAtt.ID, nil))
+	if delTmp.Code != http.StatusNoContent {
+		t.Fatalf("delete staged status=%d", delTmp.Code)
+	}
+	if _, err := os.Stat(tmpAtt.Path); !os.IsNotExist(err) {
+		t.Fatalf("expected staged file removed, stat err=%v", err)
+	}
+
+	// 3. Create topic and send an attachment-only message (empty content)
+	tp, err := st.CreateTopic(context.Background(), store.Topic{Title: ""}, nil)
+	if err != nil {
+		t.Fatalf("create topic: %v", err)
+	}
+	postBody, _ := json.Marshal(map[string]any{
+		"content":       "",
+		"attachmentIds": []string{imgAtt.ID, txtAtt.ID},
+	})
+	postRec := httptest.NewRecorder()
+	postReq := httptest.NewRequest(http.MethodPost, "/api/v1/topics/"+tp.ID+"/messages", bytes.NewReader(postBody))
+	postReq.Header.Set("Content-Type", "application/json")
+	h.ServeHTTP(postRec, postReq)
+	if postRec.Code != http.StatusCreated {
+		t.Fatalf("post attachment-only message failed: code=%d body=%s", postRec.Code, postRec.Body.String())
+	}
+	eng.Wait()
+
+	// Verify auto-title derived from first attachment
+	updatedTopic, err := st.GetTopic(context.Background(), tp.ID)
+	if err != nil {
+		t.Fatalf("get topic: %v", err)
+	}
+	if !strings.Contains(updatedTopic.Title, "截图-首页.png") {
+		t.Fatalf("expected auto-derived title with filename, got %q", updatedTopic.Title)
+	}
+
+	// Verify mock runner received attachments and additional dir
+	if len(mock.Calls) == 0 {
+		t.Fatalf("expected mock agent called")
+	}
+	call := mock.Calls[0]
+	if len(call.Attachments) != 2 {
+		t.Fatalf("expected 2 attachments passed to runner, got %d", len(call.Attachments))
+	}
+	if !strings.Contains(call.Prompt, "截图-首页.png") || !strings.Contains(call.Prompt, "error-trace.log") {
+		t.Fatalf("expected prompt to list attachments, got %q", call.Prompt)
+	}
+	attDir, _ := engine.TopicAttachmentsDir(dbPath, tp.ID)
+	foundDir := false
+	for _, d := range call.AdditionalDirs {
+		if d == attDir {
+			foundDir = true
+		}
+	}
+	if !foundDir {
+		t.Fatalf("expected topic attachment dir %q in AdditionalDirs %v", attDir, call.AdditionalDirs)
+	}
+
+	// 4. Verify committed topic attachment serving and text preview via /file
+	msgs, err := st.ListMessages(context.Background(), tp.ID, 0)
+	if err != nil || len(msgs) == 0 || len(msgs[0].Attachments) != 2 {
+		t.Fatalf("expected persisted message attachments, got err=%v msgs=%+v", err, msgs)
+	}
+	committedImg := msgs[0].Attachments[0]
+	committedTxt := msgs[0].Attachments[1]
+
+	getCommitted := httptest.NewRecorder()
+	h.ServeHTTP(getCommitted, httptest.NewRequest(http.MethodGet, committedImg.URL, nil))
+	if getCommitted.Code != http.StatusOK {
+		t.Fatalf("get committed image failed: code=%d", getCommitted.Code)
+	}
+	bodyBytes, _ := io.ReadAll(getCommitted.Body)
+	if !bytes.Equal(bodyBytes, pngBytes) {
+		t.Fatalf("served image bytes mismatch")
+	}
+
+	filePrevRec := httptest.NewRecorder()
+	h.ServeHTTP(filePrevRec, httptest.NewRequest(http.MethodGet, "/api/v1/topics/"+tp.ID+"/file?path="+committedTxt.Path, nil))
+	if filePrevRec.Code != http.StatusOK {
+		t.Fatalf("preview text attachment failed: code=%d body=%s", filePrevRec.Code, filePrevRec.Body.String())
+	}
+	var prev struct {
+		Name    string `json:"name"`
+		RelPath string `json:"relPath"`
+		Content string `json:"content"`
+	}
+	_ = json.Unmarshal(filePrevRec.Body.Bytes(), &prev)
+	if prev.Name != "error-trace.log" || !strings.Contains(prev.Content, "line 2") {
+		t.Fatalf("unexpected text attachment preview: %+v", prev)
+	}
+
+	// 5. Verify global search matches attachment filename on attachment-only message
+	searchRes, err := st.Search(context.Background(), store.SearchOptions{Query: "error-trace"})
+	if err != nil {
+		t.Fatalf("search failed: %v", err)
+	}
+	if len(searchRes.Messages) != 1 || !strings.Contains(searchRes.Messages[0].Snippet, "error-trace.log") {
+		t.Fatalf("expected search hit on attachment filename, got %+v", searchRes.Messages)
+	}
+
+	// 6. Verify deleting topic removes both .attachments/<id> and .visuals/<id>
+	vdir, _ := engine.TopicVisualDir(dbPath, tp.ID)
+	_ = os.MkdirAll(vdir, 0o700)
+	_ = os.WriteFile(filepath.Join(vdir, "demo.html"), []byte("<h1>hi</h1>"), 0o600)
+
+	delRec := httptest.NewRecorder()
+	h.ServeHTTP(delRec, httptest.NewRequest(http.MethodDelete, "/api/v1/topics/"+tp.ID, nil))
+	if delRec.Code != http.StatusNoContent {
+		t.Fatalf("delete topic status=%d", delRec.Code)
+	}
+	if _, err := os.Stat(attDir); !os.IsNotExist(err) {
+		t.Fatalf("expected attachment dir cleaned up, err=%v", err)
+	}
+	if _, err := os.Stat(vdir); !os.IsNotExist(err) {
+		t.Fatalf("expected visual dir cleaned up, err=%v", err)
+	}
+}
+
+func TestAttachmentInvalidIDsRejected(t *testing.T) {
+	srv, st, _, _, _ := newAttachmentTestServer(t)
+	h := srv.Handler()
+	tp, _ := st.CreateTopic(context.Background(), store.Topic{Title: "t"}, nil)
+
+	// Path traversal attempt in attachment ID
+	postBody, _ := json.Marshal(map[string]any{
+		"content":       "hi",
+		"attachmentIds": []string{"../etc/passwd"},
+	})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/topics/"+tp.ID+"/messages", bytes.NewReader(postBody)))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid attachment id, got %d", rec.Code)
+	}
+
+	// Non-existent attachment ID
+	postBody2, _ := json.Marshal(map[string]any{
+		"content":       "hi",
+		"attachmentIds": []string{"11111111-2222-3333-4444-555555555555"},
+	})
+	rec2 := httptest.NewRecorder()
+	h.ServeHTTP(rec2, httptest.NewRequest(http.MethodPost, "/api/v1/topics/"+tp.ID+"/messages", bytes.NewReader(postBody2)))
+	if rec2.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for missing attachment id, got %d", rec2.Code)
+	}
+}
+
+func TestSearchTopicFilesFuzzyAndSkipIgnoredDirs(t *testing.T) {
+	srv, st, _, _, _ := newAttachmentTestServer(t)
+	h := srv.Handler()
+
+	repoDir := t.TempDir()
+	mustWrite := func(rel string) {
+		full := filepath.Join(repoDir, rel)
+		_ = os.MkdirAll(filepath.Dir(full), 0o755)
+		_ = os.WriteFile(full, []byte("x"), 0o644)
+	}
+	mustWrite("README.md")
+	mustWrite("web/src/components/Composer.tsx")
+	mustWrite("internal/engine/engine.go")
+	mustWrite("node_modules/pkg/Composer.tsx")
+	mustWrite(".git/HEAD")
+
+	proj, err := st.EnsureProject(context.Background(), "demo", repoDir)
+	if err != nil {
+		t.Fatalf("ensure project: %v", err)
+	}
+	tp, err := st.CreateTopic(context.Background(), store.Topic{Title: "t"}, []string{proj.ID})
+	if err != nil {
+		t.Fatalf("create topic: %v", err)
+	}
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/topics/"+tp.ID+"/files/search?q=comp", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("search files status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var out struct {
+		Files []topicFileSearchHit `json:"files"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	if len(out.Files) != 1 || out.Files[0].RelPath != "web/src/components/Composer.tsx" {
+		t.Fatalf("expected only Composer.tsx (skipping node_modules/.git), got %+v", out.Files)
+	}
+}

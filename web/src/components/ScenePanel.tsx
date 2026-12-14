@@ -28,6 +28,7 @@ import {
   type TreeEntry,
   type TreeListing,
 } from "../lib/api";
+import { CLOWDER_FILE_REF_MIME } from "./Composer";
 import { FileTypeIcon } from "./FileTypeIcon";
 import { FolderPickerPopover, shortenHomePath } from "./FolderPickerPopover";
 import { GitDiffModal } from "./GitDiffModal";
@@ -645,13 +646,20 @@ export function ScenePanel({
 
           if (entry.isDir) {
             const isOpen = Boolean(expandedDirs[entry.path]);
+            const dirRef = `\`${repo.name}/${rel}/\``;
             return (
               <div key={entry.path}>
                 <div
                   className={`tree-row${isSelected ? " is-selected" : ""}${entry.hidden ? " is-hidden" : ""}`}
                   style={{ paddingLeft: indent }}
+                  draggable
+                  onDragStart={(e) => {
+                    e.dataTransfer.setData(CLOWDER_FILE_REF_MIME, dirRef);
+                    e.dataTransfer.setData("text/plain", dirRef);
+                    e.dataTransfer.effectAllowed = "copy";
+                  }}
                   onClick={() => toggleDir(entry.path)}
-                  title={entry.path}
+                  title={`${entry.path}（可拖入对话引用）`}
                 >
                   {isOpen ? (
                     <ChevronDown size={14} className="tree-chev" />
@@ -665,7 +673,7 @@ export function ScenePanel({
                     title="引用目录路径到输入框"
                     onClick={(e) => {
                       e.stopPropagation();
-                      onQuoteFile(`\`${repo.name}/${rel}/\``);
+                      onQuoteFile(dirRef);
                     }}
                   >
                     <MessageSquareQuote size={13} />
@@ -676,12 +684,19 @@ export function ScenePanel({
             );
           }
 
+          const fileRef = `\`${repo.name}/${rel}\``;
           return (
             <div
               key={entry.path}
               className={`tree-row${isSelected ? " is-selected" : ""}${entry.hidden ? " is-hidden" : ""}`}
               style={{ paddingLeft: indent }}
-              title={entry.path}
+              draggable
+              onDragStart={(e) => {
+                e.dataTransfer.setData(CLOWDER_FILE_REF_MIME, fileRef);
+                e.dataTransfer.setData("text/plain", fileRef);
+                e.dataTransfer.effectAllowed = "copy";
+              }}
+              title={`${entry.path}（点击预览，拖入对话或点右侧按钮引用）`}
               onClick={() => {
                 setSelectedPath(entry.path);
                 setSelectedIsDir(false);
@@ -696,7 +711,7 @@ export function ScenePanel({
                 title="引用文件路径到输入框"
                 onClick={(e) => {
                   e.stopPropagation();
-                  onQuoteFile(`\`${repo.name}/${rel}\``);
+                  onQuoteFile(fileRef);
                 }}
               >
                 <MessageSquareQuote size={13} />

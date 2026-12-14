@@ -97,7 +97,24 @@ func (d *OpenAICompatDecider) Decide(ctx context.Context, cfg store.DecisionAPIC
 		} else if m.SenderType == store.SenderSystem {
 			who = "系统"
 		}
-		fmt.Fprintf(&conv, "[%s] %s\n", who, truncateHeadTail(m.Content, 360))
+		body := truncateHeadTail(m.Content, 360)
+		if brief := formatAttachmentBrief(m.Attachments); brief != "" {
+			if strings.TrimSpace(body) != "" {
+				body += " " + brief
+			} else {
+				body = brief
+			}
+		}
+		fmt.Fprintf(&conv, "[%s] %s\n", who, body)
+	}
+
+	triggerText := truncateHeadTail(in.Trigger.Content, 600)
+	if brief := formatAttachmentBrief(in.Trigger.Attachments); brief != "" {
+		if strings.TrimSpace(triggerText) != "" {
+			triggerText += " " + brief
+		} else {
+			triggerText = brief
+		}
 	}
 
 	sysPrompt := `你是多 Agent 协作工作台的决策路由层（Decision API）。根据聊天记录和可用成员，严格输出 JSON 对象，不得包含多余说明。
@@ -114,7 +131,7 @@ func (d *OpenAICompatDecider) Decide(ctx context.Context, cfg store.DecisionAPIC
 		strings.Join(projNames, ", "),
 		roster.String(),
 		conv.String(),
-		truncateHeadTail(in.Trigger.Content, 600),
+		triggerText,
 	)
 
 	reqBody := map[string]any{

@@ -1,5 +1,5 @@
 import hljs from "highlight.js/lib/common";
-import { Check, Copy, FileText, MessageSquareQuote, X } from "lucide-react";
+import { Check, Copy, Download, FileText, MessageSquareQuote, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, type TopicFilePreview } from "../../lib/api";
 
@@ -207,6 +207,8 @@ interface ImageLightboxProps {
 }
 
 export function ImageLightbox({ src, alt, onClose }: ImageLightboxProps) {
+  const [copied, setCopied] = useState(false);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
@@ -215,19 +217,77 @@ export function ImageLightbox({ src, alt, onClose }: ImageLightboxProps) {
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
+  const handleCopyImage = async () => {
+    try {
+      if (typeof ClipboardItem === "undefined" || !navigator.clipboard?.write) return;
+      const resp = await fetch(src);
+      const blob = await resp.blob();
+      const pngBlob =
+        blob.type === "image/png"
+          ? blob
+          : await new Promise<Blob>((resolve, reject) => {
+              const img = new Image();
+              img.crossOrigin = "anonymous";
+              img.onload = () => {
+                const canvas = document.createElement("canvas");
+                canvas.width = img.naturalWidth;
+                canvas.height = img.naturalHeight;
+                const ctx = canvas.getContext("2d");
+                if (!ctx) {
+                  reject(new Error("canvas unavailable"));
+                  return;
+                }
+                ctx.drawImage(img, 0, 0);
+                canvas.toBlob((out) => (out ? resolve(out) : reject(new Error("toBlob failed"))), "image/png");
+              };
+              img.onerror = () => reject(new Error("image load failed"));
+              img.src = URL.createObjectURL(blob);
+            });
+      await navigator.clipboard.write([new ClipboardItem({ "image/png": pngBlob })]);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1200);
+    } catch {
+      // Fallback: copy image URL or name silently ignored if clipboard blocked
+    }
+  };
+
+  const downloadHref = src.includes("?") ? `${src}&download=1` : `${src}?download=1`;
+
   return (
     <div className="md-lightbox-backdrop" onClick={onClose}>
       <div className="md-lightbox-panel" onClick={(e) => e.stopPropagation()}>
         <div className="md-lightbox-bar">
           <span className="md-lightbox-title">{alt || "图片预览"}</span>
-          <button
-            type="button"
-            className="md-head-btn"
-            onClick={onClose}
-            title="关闭 (Esc)"
-          >
-            <X size={14} />
-          </button>
+          <div className="md-lightbox-controls">
+            {typeof ClipboardItem !== "undefined" && (
+              <button
+                type="button"
+                className={`md-head-btn${copied ? " is-copied" : ""}`}
+                onClick={() => void handleCopyImage()}
+                title="复制图片"
+              >
+                {copied ? <Check size={12} /> : <Copy size={12} />}
+                <span>{copied ? "已复制" : "复制"}</span>
+              </button>
+            )}
+            <a
+              href={downloadHref}
+              download={alt || "image"}
+              className="md-head-btn"
+              title="下载图片"
+            >
+              <Download size={12} />
+              <span>下载</span>
+            </a>
+            <button
+              type="button"
+              className="md-head-btn"
+              onClick={onClose}
+              title="关闭 (Esc)"
+            >
+              <X size={14} />
+            </button>
+          </div>
         </div>
         <div className="md-lightbox-stage">
           <img src={src} alt={alt || ""} className="md-lightbox-img" />

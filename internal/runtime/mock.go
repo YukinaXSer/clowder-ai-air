@@ -9,10 +9,11 @@ import (
 
 // MockRunner is a deterministic in-process runner for tests and offline UI demos.
 type MockRunner struct {
-	mu           sync.Mutex
-	Handler      func(ctx context.Context, req RunRequest, emit func(Event))
-	SteerHandler func(ctx context.Context, req RunRequest, steerCh <-chan string, emit func(Event))
-	Calls        []RunRequest
+	mu               sync.Mutex
+	Handler          func(ctx context.Context, req RunRequest, emit func(Event))
+	SteerHandler     func(ctx context.Context, req RunRequest, steerCh <-chan string, emit func(Event))
+	Calls            []RunRequest
+	SteerAttachments [][]Attachment
 }
 
 func NewMockRunner() *MockRunner {
@@ -20,6 +21,7 @@ func NewMockRunner() *MockRunner {
 }
 
 type mockRunHandle struct {
+	owner   *MockRunner
 	events  <-chan Event
 	steerCh chan string
 
@@ -29,14 +31,22 @@ type mockRunHandle struct {
 
 func (h *mockRunHandle) Events() <-chan Event { return h.events }
 
-func (h *mockRunHandle) Steer(ctx context.Context, text string) error {
+func (h *mockRunHandle) Steer(ctx context.Context, text string, attachments ...Attachment) error {
 	h.mu.Lock()
 	if h.closed {
 		h.mu.Unlock()
 		return ErrSteerClosed
 	}
 	ch := h.steerCh
+	owner := h.owner
 	h.mu.Unlock()
+
+	if owner != nil && len(attachments) > 0 {
+		owner.mu.Lock()
+		cp := append([]Attachment(nil), attachments...)
+		owner.SteerAttachments = append(owner.SteerAttachments, cp)
+		owner.mu.Unlock()
+	}
 
 	select {
 	case ch <- text:
@@ -62,7 +72,7 @@ func (m *MockRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error)
 	ch := make(chan Event, 32)
 	if steerHandler != nil {
 		steerCh := make(chan string, 16)
-		handle := &mockRunHandle{events: ch, steerCh: steerCh}
+		handle := &mockRunHandle{owner: m, events: ch, steerCh: steerCh}
 		go func() {
 			defer func() {
 				handle.markClosed()
