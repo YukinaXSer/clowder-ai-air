@@ -121,14 +121,19 @@ func ClassifyRuntimeError(err error, errText string) ClassifiedError {
 		"not signed in",
 		"not authenticated",
 		"you are not logged into",
+		"signed out",
+		"sign-in has expired",
+		"sign-in expired",
 		"unauthorized",
 		"unauthenticated",
 		"invalid api key",
 		"invalid_api_key",
+		"invalid token",
 		"auth token is invalid",
 		"authentication_error",
 		"authentication failed",
 		"authentication required",
+		"try logging out and logging in again",
 		"invalid_grant",
 		"token has been expired or revoked",
 		"http 401",
@@ -146,11 +151,18 @@ func ClassifyRuntimeError(err error, errText string) ClassifiedError {
 	}
 
 	// Fatal: hard quota / billing / plan exhaustion (never retry).
-	if containsAny(lower,
+	// Strip Claude Code's "(not your usage limit)" note so temporary usage-page throttling
+	// is classified as retryable rate-limit rather than hard quota exhaustion.
+	quotaCheckLower := strings.ReplaceAll(lower, "(not your usage limit)", "")
+	if containsAny(quotaCheckLower,
 		"insufficient_quota",
 		"credit balance",
 		"usage limit",
+		"session limit",
+		"hit your limit",
 		"quota exceeded",
+		"individual quota reached",
+		"third-party quota reached",
 		"spend limit",
 		"exceeded your current quota",
 		"out of credits",

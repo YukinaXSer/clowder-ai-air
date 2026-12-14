@@ -124,6 +124,24 @@ func TestClassifyRuntimeError(t *testing.T) {
 			wantRetryable: false,
 		},
 		{
+			name:          "devin revoked token must not retry",
+			errText:       `Logged in (via Devin). Invalid token, try logging out and logging in again.`,
+			wantKind:      ErrorKindAuth,
+			wantRetryable: false,
+		},
+		{
+			name:          "agy pool quota exhausted must not retry",
+			errText:       `transport error (ResourceExhausted, HTTP 429): Individual quota reached. Resets in 12h.`,
+			wantKind:      ErrorKindQuotaExhausted,
+			wantRetryable: false,
+		},
+		{
+			name:          "claude temporary usage page throttle is retryable rate limit",
+			errText:       `HTTP 429: Claude is temporarily limiting requests to the usage page (not your usage limit)`,
+			wantKind:      ErrorKindRateLimit,
+			wantRetryable: true,
+		},
+		{
 			name:          "cli missing must not retry",
 			errText:       `CLI "agy" not found in PATH: exec: "agy": executable file not found in $PATH`,
 			wantKind:      ErrorKindPermission,

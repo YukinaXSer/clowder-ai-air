@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	clowderruntime "github.com/liu-zhengdong/clowder-ai/internal/runtime"
 	"github.com/liu-zhengdong/clowder-ai/internal/store"
 )
 
@@ -424,5 +425,66 @@ func TestExtraQuotaAndBalanceProbes(t *testing.T) {
 	// Non-plan Z.ai / Zhipu key message should be silently ignored without an error card.
 	if _, _, ok, errMsg := parseZaiQuotaJSON([]byte(`{"success":false,"msg":"当前用户不存在coding plan"}`)); ok || errMsg != "" {
 		t.Fatalf("expected non-plan zai response to be silently skipped, got ok=%v err=%q", ok, errMsg)
+	}
+
+	// Nested Grok Build CLI auth.json format is recognized.
+	if email, ok := readGrokSignedInEmail([]byte(`{"https://accounts.x.ai":{"key":"k","email":"nested@x.ai"}}`)); !ok || email != "nested@x.ai" {
+		t.Fatalf("expected nested grok auth.json email, got ok=%v email=%q", ok, email)
+	}
+}
+
+func TestClaudeUsageOveragesExtraAndPassiveFallback(t *testing.T) {
+	now := time.Now().UTC()
+	// "Last 7d · 403 requests · 388 sessions" must not trigger HTTP 403 auth error;
+	// overages notice and extra_usage credits should be parsed cleanly.
+	raw := `[{"type":"usage_report","usage_report":{"limits":[],"extra_usage":{"is_enabled":true,"used_credits":2500,"monthly_limit":10000,"currency":"USD"}}},` +
+		`{"type":"result","is_error":false,"result":"You are currently using your overages to power your Claude Code usage.\nCurrent session: 100% used\nCurrent week (all models): 62% used\nLast 7d · 403 requests · 388 sessions"}]`
+	ext, err := extractClaudeUsageOutput([]byte(raw))
+	if err != nil {
+		t.Fatalf("extractClaudeUsageOutput: %v", err)
+	}
+	ws, err := parseClaudeUsageText(ext.resultText, ext.limits, ext.extraUsage, ext.hasEmptyLimits, now)
+	if err != nil {
+		t.Fatalf("parseClaudeUsageText: %v", err)
+	}
+	if len(ws) != 4 {
+		t.Fatalf("expected 4 windows (5h, 7d, extra credits, overage), got %+v", ws)
+	}
+
+	// Passive rate_limit_event fallback when /usage command fails.
+	st := openTestStore(t)
+	claudeDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(claudeDir, ".claude.json"), []byte(`{"oauthAccount":{"emailAddress":"c@example.com"}}`), 0o600)
+	emptyDir := t.TempDir()
+
+	qs := NewQuotaService(st)
+	qs.claudeHomeFn = func() string { return claudeDir }
+	qs.codexHomeFn = func() string { return emptyDir }
+	qs.piAgentDirFn = func() string { return emptyDir }
+	qs.kimiHomeFn = func() string { return emptyDir }
+	qs.dshHomeFn = func() string { return emptyDir }
+	qs.devinCredPathFn = func() string { return filepath.Join(emptyDir, "missing.toml") }
+	qs.grokHomeFn = func() string { return emptyDir }
+	qs.envLookupFn = func(string) string { return "" }
+	qs.lookPathFn = func(file string) (string, error) {
+		if file == "claude" {
+			return "/usr/local/bin/claude", nil
+		}
+		return "", os.ErrNotExist
+	}
+	qs.runCmdFn = func(ctx context.Context, dir string, env []string, name string, args ...string) ([]byte, []byte, error) {
+		return nil, []byte("429 temporary limit"), os.ErrDeadlineExceeded
+	}
+
+	qs.ObserveClaudeRateLimit(clowderruntime.ClaudeRateLimitInfo{
+		RateLimitType: "five_hour",
+		Utilization:   0.48,
+		ResetsAt:      now.Add(2 * time.Hour).Unix(),
+		Status:        "allowed",
+	})
+
+	resp := qs.GetQuotas(context.Background(), true, "claude", 7)
+	if len(resp.Cards) != 1 || resp.Cards[0].Error != "" || len(resp.Cards[0].Windows) != 1 || resp.Cards[0].Windows[0].UsedPercent != 48 {
+		t.Fatalf("expected passive claude fallback card at 48%%, got %+v", resp.Cards)
 	}
 }
