@@ -34,10 +34,28 @@ var knownHarnesses = []DetectedHarness{
 		Models: []string{"gpt-5.3-codex", "o3-pro", "o4-mini"},
 	},
 	{
+		ID:     "devin",
+		Label:  "Devin",
+		Binary: "devin",
+		Models: []string{"devin-default"},
+	},
+	{
+		ID:     "agy",
+		Label:  "AGY",
+		Binary: "agy",
+		Models: []string{"gemini-2.5-pro", "claude-opus-4-6"},
+	},
+	{
 		ID:     "gemini",
 		Label:  "Gemini CLI",
 		Binary: "gemini",
 		Models: []string{"gemini-2.5-pro", "gemini-2.5-flash"},
+	},
+	{
+		ID:     "deepseek",
+		Label:  "DeepSeek",
+		Binary: "deepseek",
+		Models: []string{"deepseek-r1", "deepseek-v3"},
 	},
 }
 

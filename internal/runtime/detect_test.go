@@ -34,13 +34,15 @@ func TestDetectLocalHarnessesSyntheticPath(t *testing.T) {
 
 	t.Setenv("PATH", binDir)
 	got := DetectLocalHarnesses(context.Background())
-	if len(got) != 3 {
-		t.Fatalf("expected 3 known harnesses, got %d", len(got))
+	if len(got) != 6 {
+		t.Fatalf("expected 6 known harnesses, got %d", len(got))
 	}
 	if !got[0].Installed || got[0].ID != "claude" || got[0].Version != "v2.9.1" {
 		t.Fatalf("expected claude detected with v2.9.1, got %+v", got[0])
 	}
-	if got[1].Installed || got[2].Installed {
-		t.Fatalf("expected codex and gemini not installed in synthetic PATH, got %+v %+v", got[1], got[2])
+	for _, h := range got[1:] {
+		if h.Installed {
+			t.Fatalf("expected %s not installed in synthetic PATH, got %+v", h.ID, h)
+		}
 	}
 }

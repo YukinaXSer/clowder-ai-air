@@ -1,11 +1,14 @@
 import {
   Camera,
+  Check,
+  ChevronDown,
   ChevronRight,
   Folder,
   ImagePlus,
   Monitor,
   Moon,
   Palette,
+  Plus,
   RefreshCw,
   SlidersHorizontal,
   Sun,
@@ -43,7 +46,6 @@ interface SettingsModalProps {
 }
 
 const QUICK_EMOJIS = ["🧭", "⚡", "🔍", "📐", "🎯", "✦"];
-const CUSTOM_MODEL_SENTINEL = "__custom__";
 
 const TAB_TITLES: Record<SettingsTab, string> = {
   members: "团队成员",
@@ -64,17 +66,17 @@ export function SettingsModal({
 }: SettingsModalProps) {
   const [tab, setTab] = useState<SettingsTab>(initialTab);
 
-  // Local Harness detection
+  // Local 6-CLI Harness detection
   const [harnesses, setHarnesses] = useState<DetectedHarness[]>([]);
   const [scanning, setScanning] = useState(false);
 
-  // Plan C Master-Detail member state
+  // Plan C Master-Detail member state + popovers
   const [selectedId, setSelectedId] = useState<string>(() => agents[0]?.id ?? "");
   const [draft, setDraft] = useState<Agent | null>(null);
   const [aliasesText, setAliasesText] = useState("");
   const [restrictionsText, setRestrictionsText] = useState("");
   const [customModelMode, setCustomModelMode] = useState(false);
-  const [avatarPopOpen, setAvatarPopOpen] = useState(false);
+  const [openPop, setOpenPop] = useState<"none" | "add" | "avatar" | "harness" | "model">("none");
   const [savingMember, setSavingMember] = useState(false);
   const [memberNotice, setMemberNotice] = useState("");
   const [memberErr, setMemberErr] = useState("");
@@ -93,8 +95,8 @@ export function SettingsModal({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        if (avatarPopOpen) {
-          setAvatarPopOpen(false);
+        if (openPop !== "none") {
+          setOpenPop("none");
           return;
         }
         onClose();
@@ -102,7 +104,7 @@ export function SettingsModal({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose, avatarPopOpen]);
+  }, [onClose, openPop]);
 
   const loadHarnesses = async (refresh = false) => {
     setScanning(true);
@@ -127,7 +129,6 @@ export function SettingsModal({
       .catch((e) => setDecisionErr(e instanceof Error ? e.message : String(e)));
   }, [tab, cfg]);
 
-  // Keep selectedId valid when agents list changes
   useEffect(() => {
     if (agents.length === 0) {
       setSelectedId("");
@@ -144,7 +145,6 @@ export function SettingsModal({
     [agents, selectedId],
   );
 
-  // Sync draft when selectedAgent changes
   useEffect(() => {
     if (!selectedAgent) {
       setDraft(null);
@@ -157,28 +157,13 @@ export function SettingsModal({
       harnesses.find((h) => h.id === selectedAgent.adapter)?.models ??
       getHarnessInfo(selectedAgent.adapter).models;
     setCustomModelMode(Boolean(selectedAgent.model && !knownModels.includes(selectedAgent.model)));
-    setAvatarPopOpen(false);
+    setOpenPop("none");
     setMemberNotice("");
     setMemberErr("");
   }, [selectedAgent, harnesses]);
 
   const installedHarnesses = useMemo(() => harnesses.filter((h) => h.installed), [harnesses]);
   const missingHarnesses = useMemo(() => harnesses.filter((h) => !h.installed), [harnesses]);
-
-  const pickerHarnesses = useMemo(() => {
-    const base = installedHarnesses.length > 0 ? [...installedHarnesses] : [...harnesses];
-    if (draft && !base.some((h) => h.id === draft.adapter)) {
-      const info = getHarnessInfo(draft.adapter);
-      base.push({
-        id: info.id,
-        label: info.label,
-        binary: info.id,
-        installed: false,
-        models: info.models,
-      });
-    }
-    return base;
-  }, [installedHarnesses, harnesses, draft]);
 
   const currentHarnessModels = useMemo(() => {
     if (!draft) return [];
@@ -190,6 +175,7 @@ export function SettingsModal({
 
   const handleAddFromHarness = async (h: DetectedHarness) => {
     setMemberErr("");
+    setOpenPop("none");
     const count = agents.filter((a) => a.adapter === h.id).length;
     const baseName = h.label.split(" ")[0];
     const displayName = count === 0 ? baseName : `${baseName} ${count + 1}`;
@@ -258,7 +244,7 @@ export function SettingsModal({
     try {
       const url = await resizeImageToAvatarDataURL(file, 160);
       setDraft({ ...draft, avatar: url });
-      setAvatarPopOpen(false);
+      setOpenPop("none");
     } catch (e) {
       setMemberErr(e instanceof Error ? e.message : String(e));
     }
@@ -326,8 +312,8 @@ export function SettingsModal({
     <div
       className="settings-backdrop"
       onClick={() => {
-        if (avatarPopOpen) {
-          setAvatarPopOpen(false);
+        if (openPop !== "none") {
+          setOpenPop("none");
           return;
         }
         onClose();
@@ -337,7 +323,7 @@ export function SettingsModal({
         className="settings-modal"
         onClick={(e) => {
           e.stopPropagation();
-          if (avatarPopOpen) setAvatarPopOpen(false);
+          if (openPop !== "none") setOpenPop("none");
         }}
         role="dialog"
         aria-label="设置"
@@ -381,18 +367,87 @@ export function SettingsModal({
         <section className="settings-content">
           <div className="settings-head">
             <span>{TAB_TITLES[tab]}</span>
-            <button type="button" className="icon-btn" title="关闭" onClick={onClose}>
-              <X size={16} />
-            </button>
+            <div style={{ display: "flex", alignItems: "center", gap: 6, position: "relative" }}>
+              {tab === "members" && (
+                <button
+                  type="button"
+                  className="btn primary"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setOpenPop(openPop === "add" ? "none" : "add");
+                  }}
+                >
+                  <Plus size={14} />
+                  <span>新建成员</span>
+                </button>
+              )}
+
+              {tab === "members" && openPop === "add" && (
+                <div
+                  className="custom-pop"
+                  style={{ width: 236, top: "calc(100% + 6px)", right: 0 }}
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <div className="custom-pop-sec">从本机已装 CLI 添加</div>
+                  {installedHarnesses.length > 0 ? (
+                    installedHarnesses.map((h) => (
+                      <button
+                        key={h.id}
+                        type="button"
+                        className="custom-pop-item"
+                        title={h.path || h.binary}
+                        onClick={() => void handleAddFromHarness(h)}
+                      >
+                        <HarnessGlyph adapter={h.id} size={15} />
+                        <span style={{ flex: 1 }}>{h.label}</span>
+                        {h.version && <span className="member-ver">{h.version}</span>}
+                      </button>
+                    ))
+                  ) : (
+                    <div className="custom-pop-empty">
+                      {scanning ? "正在扫描本机 CLI..." : "未检测到已装 CLI"}
+                    </div>
+                  )}
+
+                  {missingHarnesses.length > 0 && (
+                    <>
+                      <div className="custom-pop-div" />
+                      <div className="custom-pop-sec">未检测到</div>
+                      {missingHarnesses.map((h) => (
+                        <div key={h.id} className="custom-pop-item is-disabled">
+                          <HarnessGlyph adapter={h.id} size={15} />
+                          <span style={{ flex: 1 }}>{h.label}</span>
+                          <span className="member-ver">未安装</span>
+                        </div>
+                      ))}
+                    </>
+                  )}
+
+                  <div className="custom-pop-div" />
+                  <button
+                    type="button"
+                    className="custom-pop-item"
+                    onClick={() => void loadHarnesses(true)}
+                  >
+                    <RefreshCw size={13} className={scanning ? "is-spinning" : ""} />
+                    <span>重新扫描本机 CLI</span>
+                  </button>
+                </div>
+              )}
+
+              <button type="button" className="icon-btn" title="关闭" onClick={onClose}>
+                <X size={16} />
+              </button>
+            </div>
           </div>
 
           {tab === "members" ? (
-            /* Plan C: macOS Master-Detail Split */
+            /* Pure Master-Detail Split */
             <div className="member-split">
               <div className="member-split-list">
                 <div className="member-split-scroll">
                   {agents.length === 0 ? (
-                    <div className="member-split-empty">点下方本机 Harness 添加成员</div>
+                    <div className="member-split-empty">点右上角「新建成员」添加</div>
                   ) : (
                     agents.map((a) => (
                       <button
@@ -410,44 +465,6 @@ export function SettingsModal({
                         </div>
                       </button>
                     ))
-                  )}
-                </div>
-
-                <div className="member-split-foot">
-                  <div className="member-scan-head">
-                    <span>本机已安装</span>
-                    <button
-                      type="button"
-                      className="member-scan-btn"
-                      title="重新扫描本机 Harness"
-                      onClick={() => void loadHarnesses(true)}
-                    >
-                      <RefreshCw size={11} className={scanning ? "is-spinning" : ""} />
-                    </button>
-                  </div>
-                  {installedHarnesses.length > 0 ? (
-                    installedHarnesses.map((h) => (
-                      <button
-                        key={h.id}
-                        type="button"
-                        className="member-add-btn"
-                        title={h.path ? `${h.path}${h.version ? ` (${h.version})` : ""}` : h.label}
-                        onClick={() => void handleAddFromHarness(h)}
-                      >
-                        <HarnessGlyph adapter={h.id} size={13} />
-                        <span style={{ flex: 1 }}>+ {h.label}</span>
-                        {h.version && <span className="member-ver">{h.version}</span>}
-                      </button>
-                    ))
-                  ) : (
-                    <div className="member-scan-none">
-                      {scanning ? "正在扫描本机 CLI..." : "未检测到已装 CLI"}
-                    </div>
-                  )}
-                  {missingHarnesses.length > 0 && (
-                    <div className="member-scan-missing">
-                      未安装：{missingHarnesses.map((h) => h.label).join("、")}
-                    </div>
                   )}
                 </div>
               </div>
@@ -471,7 +488,7 @@ export function SettingsModal({
                           type="button"
                           className="member-avatar-edit"
                           title="点击更换头像"
-                          onClick={() => setAvatarPopOpen((v) => !v)}
+                          onClick={() => setOpenPop(openPop === "avatar" ? "none" : "avatar")}
                         >
                           <AgentAvatar agent={draft} size={46} showHarnessCorner />
                           <span className="member-avatar-hover">
@@ -479,9 +496,12 @@ export function SettingsModal({
                           </span>
                         </button>
 
-                        {avatarPopOpen && (
-                          <div className="avatar-pop">
-                            <label className="avatar-pop-item">
+                        {openPop === "avatar" && (
+                          <div
+                            className="custom-pop"
+                            style={{ width: 204, top: "calc(100% + 6px)", left: 0 }}
+                          >
+                            <label className="custom-pop-item">
                               <ImagePlus size={14} />
                               <span>上传本地图片…</span>
                               <input
@@ -503,7 +523,7 @@ export function SettingsModal({
                                   className={`avatar-pop-em${draft.avatar === `emoji:${em}` ? " is-active" : ""}`}
                                   onClick={() => {
                                     setDraft({ ...draft, avatar: `emoji:${em}` });
-                                    setAvatarPopOpen(false);
+                                    setOpenPop("none");
                                   }}
                                 >
                                   {em}
@@ -512,10 +532,10 @@ export function SettingsModal({
                             </div>
                             <button
                               type="button"
-                              className="avatar-pop-item"
+                              className="custom-pop-item"
                               onClick={() => {
                                 setDraft({ ...draft, avatar: "" });
-                                setAvatarPopOpen(false);
+                                setOpenPop("none");
                               }}
                             >
                               <HarnessGlyph adapter={draft.adapter} size={14} />
@@ -535,66 +555,163 @@ export function SettingsModal({
                       </div>
                     </div>
 
-                    {/* Row 2: Harness (detected official icons) */}
-                    <div className="field">
-                      <label>Harness</label>
-                      <div className="harness-seg">
-                        {pickerHarnesses.map((h) => (
-                          <button
-                            key={h.id}
-                            type="button"
-                            className={`harness-seg-btn${draft.adapter === h.id ? " is-active" : ""}`}
-                            onClick={() => {
-                              setDraft({ ...draft, adapter: h.id, model: "" });
-                              setCustomModelMode(false);
-                            }}
+                    {/* Row 2: Equal-height custom Harness × Model dropdowns */}
+                    <div className="member-dual-row">
+                      <div
+                        className="field"
+                        style={{ position: "relative" }}
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <label>Harness</label>
+                        <button
+                          type="button"
+                          className={`custom-select-btn${openPop === "harness" ? " is-open" : ""}`}
+                          onClick={() => setOpenPop(openPop === "harness" ? "none" : "harness")}
+                        >
+                          <span className="custom-select-val">
+                            <HarnessGlyph adapter={draft.adapter} size={15} />
+                            <span>{getHarnessInfo(draft.adapter).label}</span>
+                          </span>
+                          <ChevronDown size={14} className="custom-select-caret" />
+                        </button>
+
+                        {openPop === "harness" && (
+                          <div
+                            className="custom-pop"
+                            style={{ width: "100%", minWidth: 210, top: "calc(100% + 4px)", left: 0 }}
                           >
-                            <HarnessGlyph adapter={h.id} size={14} />
-                            <span>{h.label}</span>
-                          </button>
-                        ))}
+                            {installedHarnesses.length > 0 && (
+                              <>
+                                <div className="custom-pop-sec">本机已安装</div>
+                                {installedHarnesses.map((h) => (
+                                  <button
+                                    key={h.id}
+                                    type="button"
+                                    className="custom-pop-item"
+                                    onClick={() => {
+                                      setDraft({ ...draft, adapter: h.id, model: "" });
+                                      setCustomModelMode(false);
+                                      setOpenPop("none");
+                                    }}
+                                  >
+                                    <HarnessGlyph adapter={h.id} size={14} />
+                                    <span style={{ flex: 1 }}>{h.label}</span>
+                                    {draft.adapter === h.id ? (
+                                      <Check size={13} color="var(--blue)" />
+                                    ) : (
+                                      h.version && <span className="member-ver">{h.version}</span>
+                                    )}
+                                  </button>
+                                ))}
+                              </>
+                            )}
+                            {missingHarnesses.length > 0 && (
+                              <>
+                                <div className="custom-pop-div" />
+                                <div className="custom-pop-sec">未检测到</div>
+                                {missingHarnesses.map((h) => (
+                                  <div key={h.id} className="custom-pop-item is-disabled">
+                                    <HarnessGlyph adapter={h.id} size={14} />
+                                    <span style={{ flex: 1 }}>{h.label}</span>
+                                    <span className="member-ver">未安装</span>
+                                  </div>
+                                ))}
+                              </>
+                            )}
+                          </div>
+                        )}
+                      </div>
+
+                      <div
+                        className="field"
+                        style={{ position: "relative" }}
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <label>模型</label>
+                        <button
+                          type="button"
+                          className={`custom-select-btn${openPop === "model" ? " is-open" : ""}`}
+                          onClick={() => setOpenPop(openPop === "model" ? "none" : "model")}
+                        >
+                          <span className="custom-select-val custom-select-mono">
+                            {customModelMode
+                              ? draft.model || "自定义模型…"
+                              : draft.model || "CLI 默认"}
+                          </span>
+                          <ChevronDown size={14} className="custom-select-caret" />
+                        </button>
+
+                        {openPop === "model" && (
+                          <div
+                            className="custom-pop"
+                            style={{ width: "100%", top: "calc(100% + 4px)", left: 0 }}
+                          >
+                            <button
+                              type="button"
+                              className="custom-pop-item"
+                              onClick={() => {
+                                setDraft({ ...draft, model: "" });
+                                setCustomModelMode(false);
+                                setOpenPop("none");
+                              }}
+                            >
+                              <span className="custom-select-mono" style={{ flex: 1 }}>
+                                CLI 默认
+                              </span>
+                              {!customModelMode && !draft.model && (
+                                <Check size={13} color="var(--blue)" />
+                              )}
+                            </button>
+                            {currentHarnessModels.map((mod) => (
+                              <button
+                                key={mod}
+                                type="button"
+                                className="custom-pop-item"
+                                onClick={() => {
+                                  setDraft({ ...draft, model: mod });
+                                  setCustomModelMode(false);
+                                  setOpenPop("none");
+                                }}
+                              >
+                                <span className="custom-select-mono" style={{ flex: 1 }}>
+                                  {mod}
+                                </span>
+                                {!customModelMode && draft.model === mod && (
+                                  <Check size={13} color="var(--blue)" />
+                                )}
+                              </button>
+                            ))}
+                            <div className="custom-pop-div" />
+                            <button
+                              type="button"
+                              className="custom-pop-item"
+                              onClick={() => {
+                                setCustomModelMode(true);
+                                setOpenPop("none");
+                              }}
+                            >
+                              <span style={{ flex: 1 }}>自定义模型 ID…</span>
+                              {customModelMode && <Check size={13} color="var(--blue)" />}
+                            </button>
+                          </div>
+                        )}
                       </div>
                     </div>
 
-                    {/* Row 3: Model dropdown (+ optional custom input) */}
-                    <div className="field">
-                      <label>模型</label>
-                      <select
-                        value={
-                          customModelMode
-                            ? CUSTOM_MODEL_SENTINEL
-                            : draft.model || ""
-                        }
-                        onChange={(e) => {
-                          const v = e.target.value;
-                          if (v === CUSTOM_MODEL_SENTINEL) {
-                            setCustomModelMode(true);
-                          } else {
-                            setCustomModelMode(false);
-                            setDraft({ ...draft, model: v });
-                          }
-                        }}
-                      >
-                        <option value="">CLI 默认</option>
-                        {currentHarnessModels.map((mod) => (
-                          <option key={mod} value={mod}>
-                            {mod}
-                          </option>
-                        ))}
-                        <option value={CUSTOM_MODEL_SENTINEL}>自定义模型 ID…</option>
-                      </select>
-                      {customModelMode && (
+                    {customModelMode && (
+                      <div className="field">
+                        <label>自定义模型 ID</label>
                         <input
-                          style={{ fontFamily: "var(--font-code)", fontSize: 12.5, marginTop: 4 }}
+                          style={{ fontFamily: "var(--font-code)", fontSize: 12.5 }}
                           value={draft.model}
                           onChange={(e) => setDraft({ ...draft, model: e.target.value })}
                           placeholder="输入任意模型 ID，如 claude-opus-4-6"
                           autoFocus
                         />
-                      )}
-                    </div>
+                      </div>
+                    )}
 
-                    {/* Row 4: Optional prompt */}
+                    {/* Row 3: Optional prompt */}
                     <div className="field">
                       <label>补充提示（选填）</label>
                       <textarea
@@ -682,7 +799,7 @@ export function SettingsModal({
                 </div>
               ) : (
                 <div className="member-detail-empty">
-                  从左侧选择一位成员，或点击左下角本机 Harness 添加成员
+                  点击右上角「新建成员」，从本机已装 CLI 添加第一位成员
                 </div>
               )}
             </div>
