@@ -255,3 +255,59 @@ func TestFinalizeMessageOrderingAndUnread(t *testing.T) {
 		t.Fatalf("expected 2 unread replies (codex + claude), got %d", gotTopic.UnreadCount)
 	}
 }
+
+func TestTopicProjectsPreserveInsertionOrder(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(filepath.Join(t.TempDir(), "order.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer s.Close()
+
+	// Intentionally pick names where reference sorts before primary lexicographically ('O' < 'c', 'A' < 'c').
+	primary, err := s.EnsureProject(ctx, "clowder-ai", "/tmp/repos/clowder-ai")
+	if err != nil {
+		t.Fatalf("ensure primary: %v", err)
+	}
+	refObsidian, err := s.EnsureProject(ctx, "Obsidian笔记-库外", "/tmp/Documents/Obsidian笔记-库外")
+	if err != nil {
+		t.Fatalf("ensure refObsidian: %v", err)
+	}
+	refAlpha, err := s.EnsureProject(ctx, "AlphaRef", "/tmp/Documents/AlphaRef")
+	if err != nil {
+		t.Fatalf("ensure refAlpha: %v", err)
+	}
+
+	// 1. CreateTopic preserves explicit order even when later projects sort earlier by name.
+	tp, err := s.CreateTopic(ctx, Topic{Title: "顺序验证"}, []string{primary.ID, refObsidian.ID})
+	if err != nil {
+		t.Fatalf("create topic: %v", err)
+	}
+	if len(tp.Projects) != 2 || tp.Projects[0].ID != primary.ID || tp.Projects[1].ID != refObsidian.ID {
+		t.Fatalf("CreateTopic did not preserve project order: got %+v", tp.Projects)
+	}
+
+	// 2. SetTopicProjects preserves primary when appending another lexicographically earlier reference (with empty/dup entries).
+	updated, err := s.SetTopicProjects(ctx, tp.ID, []string{"", primary.ID, refObsidian.ID, primary.ID, refAlpha.ID})
+	if err != nil {
+		t.Fatalf("set topic projects: %v", err)
+	}
+	if len(updated.Projects) != 3 ||
+		updated.Projects[0].ID != primary.ID ||
+		updated.Projects[1].ID != refObsidian.ID ||
+		updated.Projects[2].ID != refAlpha.ID {
+		t.Fatalf("SetTopicProjects did not preserve order: got %+v", updated.Projects)
+	}
+
+	// 3. Reordering via SetTopicProjects promotes a reference to primary cleanly.
+	promoted, err := s.SetTopicProjects(ctx, tp.ID, []string{refAlpha.ID, primary.ID, refObsidian.ID})
+	if err != nil {
+		t.Fatalf("promote project: %v", err)
+	}
+	if len(promoted.Projects) != 3 ||
+		promoted.Projects[0].ID != refAlpha.ID ||
+		promoted.Projects[1].ID != primary.ID ||
+		promoted.Projects[2].ID != refObsidian.ID {
+		t.Fatalf("promoted order mismatch: got %+v", promoted.Projects)
+	}
+}

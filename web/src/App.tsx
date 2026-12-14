@@ -279,6 +279,16 @@ export function App() {
     setTopics((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
   };
 
+  const handleSetPrimaryProject = async (projectId: string) => {
+    if (!activeTopic) return;
+    if (activeTopic.projects[0]?.id === projectId) return;
+    const restIds = activeTopic.projects.filter((p) => p.id !== projectId).map((p) => p.id);
+    const updated = await api.setTopicProjects(activeTopic.id, {
+      projectIds: [projectId, ...restIds],
+    });
+    setTopics((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+  };
+
   return (
     <div className="app-shell">
       <Sidebar
@@ -329,6 +339,7 @@ export function App() {
               onAttachRefProject={handleAttachRefProject}
               onAttachRefPath={handleAttachRefPath}
               onRemoveProject={handleRemoveProject}
+              onSetPrimaryProject={handleSetPrimaryProject}
               onRenameTopic={async (title) => {
                 await api.updateTopic(activeTopic.id, { title });
                 await refreshTopics();
@@ -366,6 +377,7 @@ export function App() {
                 onAttachRefProject={handleAttachRefProject}
                 onAttachRefPath={handleAttachRefPath}
                 onRemoveProject={handleRemoveProject}
+                onSetPrimaryProject={handleSetPrimaryProject}
                 onClose={() => {
                   setSceneOpen(false);
                   setRefPickerOpen(false);

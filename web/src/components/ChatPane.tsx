@@ -29,6 +29,7 @@ interface ChatPaneProps {
   onAttachRefProject: (projectId: string) => Promise<void>;
   onAttachRefPath: (dirPath: string) => Promise<void>;
   onRemoveProject: (projectId: string) => Promise<void>;
+  onSetPrimaryProject: (projectId: string) => Promise<void>;
   onRenameTopic: (title: string) => void;
   onSetLeadAgent: (agentId: string) => Promise<void>;
   onSend: (content: string) => Promise<void>;
@@ -133,6 +134,7 @@ export function ChatPane({
   onAttachRefProject,
   onAttachRefPath,
   onRemoveProject,
+  onSetPrimaryProject,
   onRenameTopic,
   onSetLeadAgent,
   onSend,
@@ -314,7 +316,7 @@ export function ChatPane({
                 className={`crumb-repo-btn${repoMenuMode !== "closed" ? " is-open" : ""}`}
                 title={
                   primaryProject
-                    ? `主工作目录 (CLI cwd)：${primaryProject.path}（点击查看或附挂参考目录）`
+                    ? `主目录：${primaryProject.path}（点击查看或附挂参考目录）`
                     : "当前未关联目录（点击挂载工作目录）"
                 }
                 onClick={() => {
@@ -383,9 +385,26 @@ export function ChatPane({
                               {shortenHomePath(repo.path)}
                             </span>
                           </div>
-                          <span className={`repo-role-badge${isPrimary ? " is-primary" : " is-ref"}`}>
-                            {isPrimary ? "主 · cwd" : "参考"}
-                          </span>
+                          {isPrimary ? (
+                            <span
+                              className="repo-role-badge is-primary"
+                              title="主工作目录（Agent 默认在此目录运行）"
+                            >
+                              主目录
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              className="repo-role-badge is-ref is-clickable"
+                              title="点击设为主目录"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void onSetPrimaryProject(repo.id);
+                              }}
+                            >
+                              参考
+                            </button>
+                          )}
                           {!isPrimary && (
                             <button
                               type="button"

@@ -99,6 +99,7 @@ CREATE TABLE IF NOT EXISTS topics (
 CREATE TABLE IF NOT EXISTS topic_projects (
 	topic_id TEXT NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
 	project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+	position INTEGER NOT NULL DEFAULT 0,
 	added_at TEXT NOT NULL,
 	PRIMARY KEY (topic_id, project_id)
 );
@@ -157,6 +158,7 @@ CREATE TABLE IF NOT EXISTS settings (
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE messages ADD COLUMN channel TEXT NOT NULL DEFAULT 'public'`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE messages ADD COLUMN recipient_agent_id TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE messages ADD COLUMN ping_reason TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topic_projects ADD COLUMN position INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE agents DROP COLUMN restrictions_json`)
 	// Normalize legacy topic statuses: `done` -> `idle`, and passive legacy `needs_reply` -> `idle`.
 	_, _ = s.db.ExecContext(ctx, `UPDATE topics SET status = 'idle' WHERE status = 'done'`)
@@ -615,7 +617,7 @@ func (s *Store) listTopicProjects(ctx context.Context, topicID string) ([]Projec
 		FROM projects p
 		JOIN topic_projects tp ON tp.project_id = p.id
 		WHERE tp.topic_id = ?
-		ORDER BY tp.added_at ASC, p.name ASC`, topicID)
+		ORDER BY tp.position ASC, tp.added_at ASC, p.name ASC`, topicID)
 	if err != nil {
 		return nil, err
 	}
@@ -667,16 +669,8 @@ func (s *Store) CreateTopic(ctx context.Context, t Topic, projectIDs []string) (
 		return Topic{}, err
 	}
 
-	for _, pid := range projectIDs {
-		if strings.TrimSpace(pid) == "" {
-			continue
-		}
-		if _, err := tx.ExecContext(ctx,
-			`INSERT OR IGNORE INTO topic_projects (topic_id, project_id, added_at) VALUES (?, ?, ?)`,
-			t.ID, pid, now.Format(time.RFC3339Nano),
-		); err != nil {
-			return Topic{}, err
-		}
+	if err := insertTopicProjects(ctx, tx, t.ID, projectIDs, now.Format(time.RFC3339Nano)); err != nil {
+		return Topic{}, err
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -762,16 +756,8 @@ func (s *Store) SetTopicProjects(ctx context.Context, topicID string, projectIDs
 	if _, err := tx.ExecContext(ctx, `DELETE FROM topic_projects WHERE topic_id = ?`, topicID); err != nil {
 		return Topic{}, err
 	}
-	for _, pid := range projectIDs {
-		if strings.TrimSpace(pid) == "" {
-			continue
-		}
-		if _, err := tx.ExecContext(ctx,
-			`INSERT OR IGNORE INTO topic_projects (topic_id, project_id, added_at) VALUES (?, ?, ?)`,
-			topicID, pid, now,
-		); err != nil {
-			return Topic{}, err
-		}
+	if err := insertTopicProjects(ctx, tx, topicID, projectIDs, now); err != nil {
+		return Topic{}, err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE topics SET updated_at = ? WHERE id = ?`, now, topicID); err != nil {
 		return Topic{}, err
@@ -780,6 +766,29 @@ func (s *Store) SetTopicProjects(ctx context.Context, topicID string, projectIDs
 		return Topic{}, err
 	}
 	return s.GetTopic(ctx, topicID)
+}
+
+func insertTopicProjects(ctx context.Context, tx *sql.Tx, topicID string, projectIDs []string, addedAt string) error {
+	seen := make(map[string]struct{}, len(projectIDs))
+	pos := 0
+	for _, rawPID := range projectIDs {
+		pid := strings.TrimSpace(rawPID)
+		if pid == "" {
+			continue
+		}
+		if _, dup := seen[pid]; dup {
+			continue
+		}
+		seen[pid] = struct{}{}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT OR IGNORE INTO topic_projects (topic_id, project_id, position, added_at) VALUES (?, ?, ?, ?)`,
+			topicID, pid, pos, addedAt,
+		); err != nil {
+			return err
+		}
+		pos++
+	}
+	return nil
 }
 
 func (s *Store) DeleteTopic(ctx context.Context, id string) error {

@@ -28,6 +28,7 @@ interface ScenePanelProps {
   onAttachRefProject: (projectId: string) => Promise<void>;
   onAttachRefPath: (dirPath: string) => Promise<void>;
   onRemoveProject: (projectId: string) => Promise<void>;
+  onSetPrimaryProject: (projectId: string) => Promise<void>;
   onClose: () => void;
   onQuoteFile: (refText: string) => void;
 }
@@ -43,6 +44,7 @@ export function ScenePanel({
   onAttachRefProject,
   onAttachRefPath,
   onRemoveProject,
+  onSetPrimaryProject,
   onClose,
   onQuoteFile,
 }: ScenePanelProps) {
@@ -313,9 +315,26 @@ export function ScenePanel({
                   <span className="repo-name" title={repo.path}>
                     {repo.name}
                   </span>
-                  <span className={`repo-role-badge${isPrimary ? " is-primary" : " is-ref"}`}>
-                    {isPrimary ? "主 · cwd" : "参考"}
-                  </span>
+                  {isPrimary ? (
+                    <span
+                      className="repo-role-badge is-primary"
+                      title="主工作目录（Agent 默认在此目录运行）"
+                    >
+                      主目录
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      className="repo-role-badge is-ref is-clickable"
+                      title="点击设为主目录"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void onSetPrimaryProject(repo.id);
+                      }}
+                    >
+                      参考
+                    </button>
+                  )}
                   <span style={{ flex: 1 }} />
                   {!isPrimary && (
                     <button
