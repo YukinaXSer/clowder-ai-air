@@ -455,7 +455,7 @@ export function ChatPane({
         }
       }}
     >
-      <header className="chat-topbar">
+      <header className={`chat-topbar${!sceneOpen ? " is-scene-closed" : ""}`}>
         <div className="chat-topbar-left">
           <div className="crumb-wrap">
             <div className="crumb-repo-wrap" ref={repoMenuRef}>
@@ -643,9 +643,10 @@ export function ChatPane({
             placement="topbar"
             onSelect={onSetLeadAgent}
           />
-          {(agents.some((a) => a.available) || Boolean(topic.leadAgentId)) && (
-            <span className="topbar-divider" aria-hidden="true" />
-          )}
+          {(agents.some((a) => a.available) || Boolean(topic.leadAgentId)) &&
+            (showStatusPill || !sceneOpen) && (
+              <span className="topbar-divider" aria-hidden="true" />
+            )}
           {showStatusPill &&
             (statusDismissible ? (
               <button
@@ -723,14 +724,17 @@ export function ChatPane({
                 {st.label}
               </span>
             ))}
-          <button
-            type="button"
-            className={`topbar-toggle${sceneOpen ? " is-active" : ""}`}
-            onClick={onToggleScene}
-          >
-            <PanelRight size={14} />
-            <span>文件</span>
-          </button>
+          {!sceneOpen && (
+            <button
+              type="button"
+              className="icon-btn"
+              title="展开文件面板"
+              aria-label="展开文件面板"
+              onClick={onToggleScene}
+            >
+              <PanelRight size={15} strokeWidth={1.7} />
+            </button>
+          )}
         </div>
       </header>
 

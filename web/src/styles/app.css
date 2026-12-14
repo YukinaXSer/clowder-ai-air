@@ -336,6 +336,10 @@
   flex-shrink: 0;
 }
 
+.chat-topbar.is-scene-closed {
+  padding-right: 8px;
+}
+
 .chat-topbar-left {
   display: flex;
   align-items: center;
@@ -742,28 +746,6 @@
 
 .working-routing-dots i:nth-child(3) {
   animation-delay: 0.32s;
-}
-
-.topbar-toggle {
-  height: 28px;
-  padding: 0 10px;
-  border-radius: var(--r-sm);
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12.5px;
-  color: var(--ink-2);
-  white-space: nowrap;
-}
-
-.topbar-toggle:hover {
-  background: var(--hover);
-  color: var(--ink-strong);
-}
-
-.topbar-toggle.is-active {
-  background: var(--selected);
-  color: var(--ink-strong);
 }
 
 /* Conversation stream */
