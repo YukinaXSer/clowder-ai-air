@@ -8,7 +8,6 @@ import {
   Moon,
   Plus,
   RefreshCw,
-  Search,
   Settings,
   SlidersHorizontal,
   Sun,
@@ -22,7 +21,6 @@ import {
   type Agent,
   type DecisionAPIConfig,
   type DetectedHarness,
-  type ModelOption,
 } from "../lib/api";
 import {
   AgentAvatar,
@@ -30,6 +28,12 @@ import {
   getHarnessInfo,
   resizeImageToAvatarDataURL,
 } from "./AgentAvatar";
+import {
+  ModelPickerPopover,
+  formatEffortShort,
+  getDisplayModelTitle,
+  resolveHarnessModelOptions,
+} from "./ModelPickerPopover";
 
 export type ThemePref = "light" | "dark" | "system";
 export type SettingsTab = "general" | "members" | "decision";
@@ -53,38 +57,6 @@ function deriveMentionHandle(displayName: string): string {
   return displayName.trim().replace(/\s+/g, "-");
 }
 
-const EFFORT_LABELS: Record<string, string> = {
-  none: "关闭 (none)",
-  low: "低 (low)",
-  medium: "中 (medium)",
-  high: "高 (high)",
-  xhigh: "极高 (xhigh)",
-  max: "最大 (max)",
-  ultra: "Ultra",
-  persistent: "Persistent",
-};
-
-function formatEffortLabel(level: string): string {
-  const key = level.trim().toLowerCase();
-  return EFFORT_LABELS[key] ?? level;
-}
-
-function resolveHarnessModelOptions(
-  harness: DetectedHarness | undefined,
-  adapter: string,
-): ModelOption[] {
-  if (harness?.modelOptions && harness.modelOptions.length > 0) {
-    return harness.modelOptions;
-  }
-  const fallbackIds = harness?.models ?? getHarnessInfo(adapter).models;
-  const fallbackEfforts = harness?.defaultEffortLevels;
-  return fallbackIds.map((id) => ({
-    id,
-    label: id,
-    effortLevels: fallbackEfforts,
-  }));
-}
-
 export function SettingsModal({
   agents,
   themePref,
@@ -103,15 +75,14 @@ export function SettingsModal({
   const [selectedId, setSelectedId] = useState<string>(() => agents[0]?.id ?? "");
   const [draft, setDraft] = useState<Agent | null>(null);
   const [aliasesText, setAliasesText] = useState("");
-  const [customModelMode, setCustomModelMode] = useState(false);
-  const [modelQuery, setModelQuery] = useState("");
   const [openPop, setOpenPop] = useState<
-    "none" | "add" | "avatar" | "harness" | "model" | "effort"
+    "none" | "add" | "avatar" | "harness" | "model"
   >("none");
   const [savingMember, setSavingMember] = useState(false);
   const [memberNotice, setMemberNotice] = useState("");
   const [memberErr, setMemberErr] = useState("");
   const avatarFileInputRef = useRef<HTMLInputElement>(null);
+  const modelTriggerRef = useRef<HTMLButtonElement>(null);
 
   // Decision tab state
   const [cfg, setCfg] = useState<DecisionAPIConfig | null>(null);
@@ -179,20 +150,10 @@ export function SettingsModal({
     }
     setDraft({ ...selectedAgent, reasoningEffort: selectedAgent.reasoningEffort ?? "" });
     setAliasesText(selectedAgent.aliases.join(", "));
-    setModelQuery("");
     setOpenPop("none");
     setMemberNotice("");
     setMemberErr("");
   }, [selectedAgent]);
-
-  useEffect(() => {
-    if (!selectedAgent) return;
-    const h = harnesses.find((x) => x.id === selectedAgent.adapter);
-    const knownOptions = resolveHarnessModelOptions(h, selectedAgent.adapter);
-    setCustomModelMode(
-      Boolean(selectedAgent.model && !knownOptions.some((m) => m.id === selectedAgent.model)),
-    );
-  }, [selectedAgent, harnesses]);
 
   const installedHarnesses = useMemo(() => harnesses.filter((h) => h.installed), [harnesses]);
   const missingHarnesses = useMemo(() => harnesses.filter((h) => !h.installed), [harnesses]);
@@ -208,35 +169,9 @@ export function SettingsModal({
   }, [currentHarness, draft]);
 
   const selectedModelOption = useMemo(() => {
-    if (!draft || !draft.model || customModelMode) return null;
+    if (!draft || !draft.model) return null;
     return currentModelOptions.find((m) => m.id === draft.model) ?? null;
-  }, [currentModelOptions, draft, customModelMode]);
-
-  const filteredModelOptions = useMemo(() => {
-    const q = modelQuery.trim().toLowerCase();
-    if (!q) return currentModelOptions;
-    return currentModelOptions.filter(
-      (m) =>
-        m.id.toLowerCase().includes(q) ||
-        (m.label ?? "").toLowerCase().includes(q) ||
-        (m.group ?? "").toLowerCase().includes(q),
-    );
-  }, [currentModelOptions, modelQuery]);
-
-  const MODEL_RENDER_LIMIT = 120;
-  const visibleModelOptions = useMemo(() => {
-    if (filteredModelOptions.length <= MODEL_RENDER_LIMIT) return filteredModelOptions;
-    const sliced = filteredModelOptions.slice(0, MODEL_RENDER_LIMIT);
-    if (
-      draft?.model &&
-      !sliced.some((m) => m.id === draft.model) &&
-      filteredModelOptions.some((m) => m.id === draft.model)
-    ) {
-      const selected = filteredModelOptions.find((m) => m.id === draft.model);
-      if (selected) return [selected, ...sliced];
-    }
-    return sliced;
-  }, [filteredModelOptions, draft?.model]);
+  }, [currentModelOptions, draft]);
 
   const availableEffortLevels = useMemo(() => {
     if (!draft) return [];
@@ -513,12 +448,19 @@ export function SettingsModal({
                         <div className="member-list-txt">
                           <div className="member-list-name">{a.displayName}</div>
                           <div className="member-list-sub">
-                            {[
-                              a.model || getHarnessInfo(a.adapter).label,
-                              a.reasoningEffort ? a.reasoningEffort : "",
-                            ]
-                              .filter(Boolean)
-                              .join(" · ")}
+                            {(() => {
+                              const ah = harnesses.find((x) => x.id === a.adapter);
+                              const aOpts = resolveHarnessModelOptions(ah, a.adapter);
+                              const modelText = a.model
+                                ? getDisplayModelTitle(a.adapter, a.model, aOpts)
+                                : getHarnessInfo(a.adapter).label;
+                              return [
+                                modelText,
+                                a.reasoningEffort ? formatEffortShort(a.reasoningEffort) : "",
+                              ]
+                                .filter(Boolean)
+                                .join(" · ");
+                            })()}
                           </div>
                         </div>
                       </button>
@@ -664,8 +606,6 @@ export function SettingsModal({
                                         model: "",
                                         reasoningEffort: "",
                                       });
-                                      setCustomModelMode(false);
-                                      setModelQuery("");
                                       setOpenPop("none");
                                     }}
                                   >
@@ -704,276 +644,62 @@ export function SettingsModal({
                         style={{ position: "relative" }}
                         onClick={(e) => e.stopPropagation()}
                       >
-                        <span className="inset-label">模型</span>
+                        <span className="inset-label">
+                          {availableEffortLevels.length > 0 ? "模型与强度" : "模型"}
+                        </span>
                         <button
+                          ref={modelTriggerRef}
                           type="button"
                           className={`inset-ghost-btn inset-value-btn${openPop === "model" ? " is-open" : ""}`}
                           title={
                             draft.model
-                              ? selectedModelOption?.label && selectedModelOption.label !== draft.model
-                                ? `${selectedModelOption.label} (${draft.model})`
-                                : draft.model
+                              ? `${getDisplayModelTitle(draft.adapter, draft.model, currentModelOptions)} (${draft.model})`
                               : defaultModelHint
                                 ? `CLI 默认 (${defaultModelHint})`
                                 : "CLI 默认"
                           }
-                          onClick={() => {
-                            if (openPop === "model") {
-                              setOpenPop("none");
-                            } else {
-                              setModelQuery("");
-                              setOpenPop("model");
-                            }
-                          }}
+                          onClick={() => setOpenPop(openPop === "model" ? "none" : "model")}
                         >
-                          <span className="inset-value-txt custom-select-mono">
-                            {customModelMode
-                              ? draft.model || "自定义模型…"
-                              : draft.model
-                                ? selectedModelOption?.label || draft.model
-                                : "CLI 默认"}
+                          <span className="inset-value-txt">
+                            {getDisplayModelTitle(draft.adapter, draft.model, currentModelOptions)}
                           </span>
+                          {availableEffortLevels.length > 0 && (
+                            <span className="inset-effort-tag">
+                              {draft.reasoningEffort
+                                ? formatEffortShort(draft.reasoningEffort)
+                                : defaultEffortHint
+                                  ? `默认·${formatEffortShort(defaultEffortHint)}`
+                                  : "默认"}
+                            </span>
+                          )}
                           <ChevronDown size={13} className="custom-select-caret" />
                         </button>
 
                         {openPop === "model" && (
-                          <div
-                            className="custom-pop model-pop"
-                            style={{ top: "calc(100% + 2px)", right: 10 }}
-                          >
-                            <div className="model-pop-head">
-                              {currentModelOptions.length > 6 ? (
-                                <label className="model-pop-search">
-                                  <Search size={12} />
-                                  <input
-                                    value={modelQuery}
-                                    onChange={(e) => setModelQuery(e.target.value)}
-                                    placeholder={`搜索 ${currentModelOptions.length} 个模型…`}
-                                    autoFocus
-                                  />
-                                </label>
-                              ) : (
-                                <span className="custom-pop-sec" style={{ padding: "0 4px" }}>
-                                  {currentHarness?.modelsSource === "live"
-                                    ? "来自本机 CLI"
-                                    : "可用模型"}
-                                </span>
-                              )}
-                              <button
-                                type="button"
-                                className="model-pop-refresh"
-                                title="重新从本机 CLI 读取模型"
-                                onClick={() => void loadHarnesses(true)}
-                              >
-                                <RefreshCw size={12} className={scanning ? "is-spinning" : ""} />
-                              </button>
-                            </div>
-
-                            <div className="model-pop-list">
-                              {(!modelQuery.trim() ||
-                                "cli 默认 default".includes(modelQuery.trim().toLowerCase())) && (
-                                <button
-                                  type="button"
-                                  className="custom-pop-item model-pop-item"
-                                  onClick={() => {
-                                    const nextEfforts = currentHarness?.defaultEffortLevels ?? [];
-                                    const nextEffort = nextEfforts.includes(draft.reasoningEffort)
-                                      ? draft.reasoningEffort
-                                      : "";
-                                    setDraft({
-                                      ...draft,
-                                      model: "",
-                                      reasoningEffort: nextEffort,
-                                    });
-                                    setCustomModelMode(false);
-                                    setOpenPop("none");
-                                  }}
-                                >
-                                  <div className="model-pop-item-txt">
-                                    <span className="model-pop-item-title">CLI 默认</span>
-                                    {defaultModelHint && (
-                                      <span className="model-pop-item-sub custom-select-mono">
-                                        {defaultModelHint}
-                                      </span>
-                                    )}
-                                  </div>
-                                  {!customModelMode && !draft.model && (
-                                    <Check size={13} color="var(--blue)" style={{ flexShrink: 0 }} />
-                                  )}
-                                </button>
-                              )}
-
-                              {scanning && currentModelOptions.length === 0 && (
-                                <div className="custom-pop-empty">正在读取本机 CLI 模型…</div>
-                              )}
-
-                              {filteredModelOptions.length === 0 && modelQuery.trim() !== "" && (
-                                <div className="custom-pop-empty">没有匹配的模型</div>
-                              )}
-
-                              {visibleModelOptions.map((opt, idx) => {
-                                const prevGroup =
-                                  idx > 0 ? visibleModelOptions[idx - 1].group : "";
-                                const showGroup = Boolean(opt.group && opt.group !== prevGroup);
-                                const title = opt.label || opt.id;
-                                const showSubID = Boolean(opt.label && opt.label !== opt.id);
-                                return (
-                                  <div key={opt.id}>
-                                    {showGroup && (
-                                      <div className="custom-pop-sec">{opt.group}</div>
-                                    )}
-                                    <button
-                                      type="button"
-                                      className="custom-pop-item model-pop-item"
-                                      title={opt.description || opt.id}
-                                      onClick={() => {
-                                        const nextEfforts = opt.effortLevels ?? [];
-                                        const nextEffort = nextEfforts.includes(
-                                          draft.reasoningEffort,
-                                        )
-                                          ? draft.reasoningEffort
-                                          : "";
-                                        setDraft({
-                                          ...draft,
-                                          model: opt.id,
-                                          reasoningEffort: nextEffort,
-                                        });
-                                        setCustomModelMode(false);
-                                        setOpenPop("none");
-                                      }}
-                                    >
-                                      <div className="model-pop-item-txt">
-                                        <span className="model-pop-item-title">
-                                          <span>{title}</span>
-                                          {opt.isDefault && (
-                                            <span className="model-pop-badge">默认</span>
-                                          )}
-                                        </span>
-                                        {showSubID && (
-                                          <span className="model-pop-item-sub custom-select-mono">
-                                            {opt.id}
-                                          </span>
-                                        )}
-                                      </div>
-                                      {!customModelMode && draft.model === opt.id && (
-                                        <Check
-                                          size={13}
-                                          color="var(--blue)"
-                                          style={{ flexShrink: 0 }}
-                                        />
-                                      )}
-                                    </button>
-                                  </div>
-                                );
-                              })}
-
-                              {filteredModelOptions.length > visibleModelOptions.length && (
-                                <div className="custom-pop-empty">
-                                  已显示前 {visibleModelOptions.length} / {filteredModelOptions.length}{" "}
-                                  项，输入关键词筛选更多
-                                </div>
-                              )}
-                            </div>
-
-                            <div className="custom-pop-div" />
-                            <button
-                              type="button"
-                              className="custom-pop-item"
-                              onClick={() => {
-                                setCustomModelMode(true);
-                                setOpenPop("none");
-                              }}
-                            >
-                              <span style={{ flex: 1 }}>自定义模型 ID…</span>
-                              {customModelMode && <Check size={13} color="var(--blue)" />}
-                            </button>
-                          </div>
+                          <ModelPickerPopover
+                            adapter={draft.adapter}
+                            harness={currentHarness}
+                            options={currentModelOptions}
+                            model={draft.model}
+                            reasoningEffort={draft.reasoningEffort}
+                            scanning={scanning}
+                            anchorRef={modelTriggerRef}
+                            onSelectModel={(nextModel, nextEffort, shouldClose) => {
+                              setDraft({
+                                ...draft,
+                                model: nextModel,
+                                reasoningEffort: nextEffort,
+                              });
+                              if (shouldClose) setOpenPop("none");
+                            }}
+                            onSelectEffort={(lv) =>
+                              setDraft({ ...draft, reasoningEffort: lv })
+                            }
+                            onRefresh={() => void loadHarnesses(true)}
+                            onClose={() => setOpenPop("none")}
+                          />
                         )}
                       </div>
-
-                      {customModelMode && (
-                        <>
-                          <div className="inset-div" />
-                          <div className="inset-row">
-                            <span className="inset-label">自定义 ID</span>
-                            <input
-                              className="inset-inline-in"
-                              value={draft.model}
-                              onChange={(e) => setDraft({ ...draft, model: e.target.value })}
-                              placeholder="输入模型 ID"
-                              autoFocus
-                            />
-                          </div>
-                        </>
-                      )}
-
-                      {availableEffortLevels.length > 0 && (
-                        <>
-                          <div className="inset-div" />
-                          <div
-                            className="inset-row"
-                            style={{ position: "relative" }}
-                            onClick={(e) => e.stopPropagation()}
-                          >
-                            <span className="inset-label">思考强度</span>
-                            <button
-                              type="button"
-                              className={`inset-ghost-btn${openPop === "effort" ? " is-open" : ""}`}
-                              onClick={() => setOpenPop(openPop === "effort" ? "none" : "effort")}
-                            >
-                              <span>
-                                {draft.reasoningEffort
-                                  ? formatEffortLabel(draft.reasoningEffort)
-                                  : defaultEffortHint
-                                    ? `CLI 默认 (${defaultEffortHint})`
-                                    : "CLI 默认"}
-                              </span>
-                              <ChevronDown size={13} className="custom-select-caret" />
-                            </button>
-
-                            {openPop === "effort" && (
-                              <div
-                                className="custom-pop"
-                                style={{ width: 224, top: "calc(100% + 2px)", right: 10 }}
-                              >
-                                <button
-                                  type="button"
-                                  className="custom-pop-item"
-                                  onClick={() => {
-                                    setDraft({ ...draft, reasoningEffort: "" });
-                                    setOpenPop("none");
-                                  }}
-                                >
-                                  <span style={{ flex: 1 }}>
-                                    {defaultEffortHint
-                                      ? `CLI 默认 (${defaultEffortHint})`
-                                      : "CLI 默认"}
-                                  </span>
-                                  {!draft.reasoningEffort && (
-                                    <Check size={13} color="var(--blue)" />
-                                  )}
-                                </button>
-                                {availableEffortLevels.map((lv) => (
-                                  <button
-                                    key={lv}
-                                    type="button"
-                                    className="custom-pop-item"
-                                    onClick={() => {
-                                      setDraft({ ...draft, reasoningEffort: lv });
-                                      setOpenPop("none");
-                                    }}
-                                  >
-                                    <span style={{ flex: 1 }}>{formatEffortLabel(lv)}</span>
-                                    {draft.reasoningEffort === lv && (
-                                      <Check size={13} color="var(--blue)" />
-                                    )}
-                                  </button>
-                                ))}
-                              </div>
-                            )}
-                          </div>
-                        </>
-                      )}
                     </div>
 
                     {/* Quiet collapsible advanced options */}
