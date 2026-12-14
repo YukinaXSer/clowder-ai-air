@@ -7,7 +7,7 @@ import {
   type Project,
   type Topic,
 } from "../lib/api";
-import { AgentAvatar, formatHarnessModel } from "./AgentAvatar";
+import { AgentAvatar, formatHarnessModel, getHarnessInfo } from "./AgentAvatar";
 import { Composer } from "./Composer";
 
 interface ChatPaneProps {
@@ -244,7 +244,7 @@ export function ChatPane({
                           {a.displayName}
                         </span>
                         <span style={{ fontSize: 11, color: "var(--ink-3)", overflow: "hidden", textOverflow: "ellipsis" }}>
-                          {a.model || a.adapter}
+                          {a.model || getHarnessInfo(a.adapter).label}
                         </span>
                       </span>
                       {topic.leadAgentId === a.id && <Check size={13} color="var(--blue)" />}

@@ -31,6 +31,11 @@ func TestDetectLocalHarnessesSyntheticPath(t *testing.T) {
 	if err := os.WriteFile(fakeClaude, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	fakeAgy := filepath.Join(binDir, "agy")
+	agyScript := "#!/bin/sh\necho \"1.2.3\"\n"
+	if err := os.WriteFile(fakeAgy, []byte(agyScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
 
 	t.Setenv("PATH", binDir)
 	got := DetectLocalHarnesses(context.Background())
@@ -40,7 +45,13 @@ func TestDetectLocalHarnessesSyntheticPath(t *testing.T) {
 	if !got[0].Installed || got[0].ID != "claude" || got[0].Version != "v2.9.1" {
 		t.Fatalf("expected claude detected with v2.9.1, got %+v", got[0])
 	}
-	for _, h := range got[1:] {
+	if !got[3].Installed || got[3].ID != "antigravity" || got[3].Label != "Antigravity" || got[3].Binary != "agy" || got[3].Version != "v1.2.3" {
+		t.Fatalf("expected antigravity detected via agy binary with v1.2.3, got %+v", got[3])
+	}
+	for i, h := range got {
+		if i == 0 || i == 3 {
+			continue
+		}
 		if h.Installed {
 			t.Fatalf("expected %s not installed in synthetic PATH, got %+v", h.ID, h)
 		}

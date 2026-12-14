@@ -28,8 +28,8 @@ export const HARNESS_LIST: HarnessInfo[] = [
     models: ["devin-default"],
   },
   {
-    id: "agy",
-    label: "AGY",
+    id: "antigravity",
+    label: "Antigravity",
     color: "#3186FF",
     models: ["gemini-2.5-pro", "claude-opus-4-6"],
   },
@@ -74,7 +74,7 @@ export function formatHarnessModel(adapter: string, model?: string): string {
   return m ? `${h.label} × ${m}` : `${h.label} · 默认模型`;
 }
 
-/** Exact official brand SVGs (Claude, OpenAI Codex, Devin, Antigravity/AGY, Gemini, DeepSeek). */
+/** Exact official brand SVGs (Claude, OpenAI Codex, Devin, Antigravity, Gemini, DeepSeek). */
 export function HarnessGlyph({ adapter, size = 14 }: { adapter: string; size?: number }) {
   const uid = useId().replace(/:/g, "");
 
@@ -119,15 +119,15 @@ export function HarnessGlyph({ adapter, size = 14 }: { adapter: string; size?: n
     );
   }
 
-  if (adapter === "agy") {
+  if (adapter === "antigravity") {
     return (
       <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
         <path
           d="M21.751 22.607c1.34 1.005 3.35.335 1.508-1.508C17.73 15.74 18.904 1 12.037 1 5.17 1 6.342 15.74.815 21.1c-2.01 2.009.167 2.511 1.507 1.506 5.192-3.517 4.857-9.714 9.715-9.714 4.857 0 4.522 6.197 9.714 9.715z"
-          fill={`url(#agy_${uid})`}
+          fill={`url(#antigravity_${uid})`}
         />
         <defs>
-          <linearGradient id={`agy_${uid}`} x1="2" y1="22" x2="22" y2="2" gradientUnits="userSpaceOnUse">
+          <linearGradient id={`antigravity_${uid}`} x1="2" y1="22" x2="22" y2="2" gradientUnits="userSpaceOnUse">
             <stop stopColor="#00B95C" />
             <stop offset="0.34" stopColor="#FABC12" />
             <stop offset="0.68" stopColor="#3186FF" />

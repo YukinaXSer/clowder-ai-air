@@ -7,12 +7,12 @@ import (
 	"strings"
 )
 
-// AgyRunner invokes the Antigravity CLI (`agy --print --output-format stream-json`).
-type AgyRunner struct {
+// AntigravityRunner invokes the Antigravity CLI (`agy --print --output-format stream-json`).
+type AntigravityRunner struct {
 	Binary string // defaults to "agy"
 }
 
-func (r *AgyRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) {
+func (r *AntigravityRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) {
 	bin := r.Binary
 	if bin == "" {
 		bin = "agy"

@@ -93,7 +93,7 @@ func NewDefaultRegistry() *Registry {
 	r.Register("claude", &ClaudeRunner{})
 	r.Register("codex", &CodexRunner{})
 	r.Register("devin", &DevinRunner{})
-	r.Register("agy", &AgyRunner{})
+	r.Register("antigravity", &AntigravityRunner{})
 	r.Register("gemini", &GeminiRunner{})
 	r.Register("deepseek", &DeepSeekRunner{})
 	r.Register("mock", NewMockRunner())

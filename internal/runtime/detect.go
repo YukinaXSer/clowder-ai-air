@@ -40,8 +40,8 @@ var knownHarnesses = []DetectedHarness{
 		Models: []string{"devin-default"},
 	},
 	{
-		ID:     "agy",
-		Label:  "AGY",
+		ID:     "antigravity",
+		Label:  "Antigravity",
 		Binary: "agy",
 		Models: []string{"gemini-2.5-pro", "claude-opus-4-6"},
 	},

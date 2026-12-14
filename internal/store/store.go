@@ -174,6 +174,32 @@ CREATE TABLE IF NOT EXISTS settings (
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE agents ADD COLUMN avatar TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE messages ADD COLUMN channel TEXT NOT NULL DEFAULT 'public'`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE messages ADD COLUMN recipient_agent_id TEXT NOT NULL DEFAULT ''`)
+	// Rename legacy "agy" harness/default agent to "antigravity".
+	_, _ = s.db.ExecContext(ctx, `UPDATE agents SET adapter = 'antigravity' WHERE adapter = 'agy'`)
+	_, _ = s.db.ExecContext(ctx, `
+		UPDATE agents
+		SET id = 'antigravity',
+		    name = CASE WHEN name = 'agy' THEN 'antigravity' ELSE name END,
+		    display_name = CASE WHEN UPPER(display_name) = 'AGY' THEN 'Antigravity' ELSE display_name END,
+		    aliases_json = CASE WHEN aliases_json = '["agy","antigravity"]' THEN '["antigravity","agy"]' ELSE aliases_json END
+		WHERE id = 'agy'
+		  AND NOT EXISTS (SELECT 1 FROM agents WHERE id = 'antigravity')`)
+	_, _ = s.db.ExecContext(ctx, `
+		UPDATE messages
+		SET agent_id = 'antigravity',
+		    sender_name = CASE WHEN UPPER(sender_name) = 'AGY' THEN 'Antigravity' ELSE sender_name END
+		WHERE agent_id = 'agy'
+		  AND NOT EXISTS (SELECT 1 FROM agents WHERE id = 'agy')`)
+	_, _ = s.db.ExecContext(ctx, `
+		UPDATE messages
+		SET recipient_agent_id = 'antigravity'
+		WHERE recipient_agent_id = 'agy'
+		  AND NOT EXISTS (SELECT 1 FROM agents WHERE id = 'agy')`)
+	_, _ = s.db.ExecContext(ctx, `
+		UPDATE topics
+		SET lead_agent_id = 'antigravity'
+		WHERE lead_agent_id = 'agy'
+		  AND NOT EXISTS (SELECT 1 FROM agents WHERE id = 'agy')`)
 	return nil
 }
 
@@ -254,17 +280,17 @@ func (s *Store) SeedAgentsForAdapters(ctx context.Context, installedAdapters []s
 			Available:    true,
 		},
 		{
-			ID:           "agy",
-			Name:         "agy",
-			DisplayName:  "AGY",
+			ID:           "antigravity",
+			Name:         "antigravity",
+			DisplayName:  "Antigravity",
 			Avatar:       "",
 			Color:        "#3186FF",
-			Adapter:      "agy",
+			Adapter:      "antigravity",
 			Model:        "",
 			Role:         "",
 			Persona:      "",
 			Restrictions: []string{},
-			Aliases:      []string{"agy", "antigravity"},
+			Aliases:      []string{"antigravity", "agy"},
 			Available:    true,
 		},
 		{

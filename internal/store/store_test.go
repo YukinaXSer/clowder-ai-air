@@ -119,3 +119,61 @@ func TestStoreTopicProjectsAndSettings(t *testing.T) {
 		t.Fatalf("unexpected decision config: %+v, err=%v", saved, err)
 	}
 }
+
+func TestMigrateLegacyAgyToAntigravity(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "legacy.db")
+	s, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	if _, err := s.CreateAgent(ctx, Agent{
+		ID:          "agy",
+		Name:        "agy",
+		DisplayName: "AGY",
+		Adapter:     "agy",
+		Aliases:     []string{"agy", "antigravity"},
+		Available:   true,
+	}); err != nil {
+		t.Fatalf("seed legacy agy: %v", err)
+	}
+	tp, err := s.CreateTopic(ctx, Topic{Title: "legacy", Status: TopicNeedsReply, LeadAgentID: "agy"}, nil)
+	if err != nil {
+		t.Fatalf("create topic: %v", err)
+	}
+	if _, err := s.CreateMessage(ctx, Message{
+		TopicID:          tp.ID,
+		SenderType:       SenderAgent,
+		SenderName:       "AGY",
+		AgentID:          "agy",
+		RecipientAgentID: "agy",
+		Content:          "hi",
+		Status:           StatusComplete,
+	}); err != nil {
+		t.Fatalf("create message: %v", err)
+	}
+	_ = s.Close()
+
+	// Re-open to trigger migration.
+	s2, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer s2.Close()
+
+	ag, err := s2.GetAgent(ctx, "antigravity")
+	if err != nil {
+		t.Fatalf("expected migrated antigravity agent, got err=%v", err)
+	}
+	if ag.Name != "antigravity" || ag.DisplayName != "Antigravity" || ag.Adapter != "antigravity" {
+		t.Fatalf("unexpected migrated agent: %+v", ag)
+	}
+	tpAfter, err := s2.GetTopic(ctx, tp.ID)
+	if err != nil || tpAfter.LeadAgentID != "antigravity" {
+		t.Fatalf("expected lead agent migrated, got %+v err=%v", tpAfter, err)
+	}
+	msgs, err := s2.ListMessages(ctx, tp.ID, 0)
+	if err != nil || len(msgs) != 1 || msgs[0].AgentID != "antigravity" || msgs[0].RecipientAgentID != "antigravity" || msgs[0].SenderName != "Antigravity" {
+		t.Fatalf("expected message refs migrated, got %+v err=%v", msgs, err)
+	}
+}
