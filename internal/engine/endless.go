@@ -77,11 +77,17 @@ func (e *Engine) endlessRetryDelay(attempt int) time.Duration {
 	return t.retrySchedule[idx]
 }
 
+type endlessTimerEntry struct {
+	id     uint64
+	cancel context.CancelFunc
+}
+
 // CancelEndlessTimer cancels any pending cooldown timer waiting to schedule the next endless round.
 func (e *Engine) CancelEndlessTimer(topicID string) {
 	e.mu.Lock()
-	if cancel := e.endlessTimers[topicID]; cancel != nil {
-		cancel()
+	e.endlessCancelEpoch[topicID]++
+	if entry, ok := e.endlessTimers[topicID]; ok {
+		entry.cancel()
 		delete(e.endlessTimers, topicID)
 	}
 	e.mu.Unlock()
@@ -131,7 +137,8 @@ func (e *Engine) IsTopicBusy(topicID string) bool {
 	if e.topicHasBusyLocked(topicID, "") {
 		return true
 	}
-	return e.endlessTimers[topicID] != nil
+	_, pending := e.endlessTimers[topicID]
+	return pending
 }
 
 // StartEndlessTopic immediately wakes the coordinator for an endless topic if it already has
@@ -150,7 +157,8 @@ func (e *Engine) StartEndlessTopic(ctx context.Context, topicID string) (bool, e
 	}
 
 	e.mu.Lock()
-	busy := e.topicHasBusyLocked(topicID, "") || e.endlessTimers[topicID] != nil
+	_, timerPending := e.endlessTimers[topicID]
+	busy := e.topicHasBusyLocked(topicID, "") || timerPending
 	e.mu.Unlock()
 	if busy {
 		return false, nil
@@ -223,6 +231,10 @@ func (e *Engine) latestPublicTrigger(ctx context.Context, topicID string) (store
 // scheduling the coordinator's next autonomous round. Returns true if endless mode owns the transition.
 func (e *Engine) continueEndlessIfActive(topicID, finishingAgentID string, reply *store.Message) bool {
 	ctx := context.Background()
+	e.mu.Lock()
+	startEpoch := e.endlessCancelEpoch[topicID]
+	e.mu.Unlock()
+
 	tp, err := e.store.GetTopic(ctx, topicID)
 	if err != nil || tp.Archived || !tp.EndlessMode || strings.TrimSpace(tp.LeadAgentID) == "" {
 		return false
@@ -233,8 +245,12 @@ func (e *Engine) continueEndlessIfActive(topicID, finishingAgentID string, reply
 
 	e.mu.Lock()
 	otherBusy := e.topicHasBusyLocked(topicID, finishingAgentID)
-	timerPending := e.endlessTimers[topicID] != nil
+	_, timerPending := e.endlessTimers[topicID]
+	cancelled := e.endlessCancelEpoch[topicID] != startEpoch
 	e.mu.Unlock()
+	if cancelled {
+		return true
+	}
 	if otherBusy || timerPending {
 		e.publishTopicUpdated(tp)
 		return true
@@ -261,6 +277,13 @@ func (e *Engine) continueEndlessIfActive(topicID, finishingAgentID string, reply
 	}
 	tp = updated
 
+	e.mu.Lock()
+	cancelled = e.endlessCancelEpoch[topicID] != startEpoch
+	e.mu.Unlock()
+	if cancelled {
+		return true
+	}
+
 	tuning := e.getEndlessTuning()
 	freshSession := false
 	if tuning.sessionResetKeep > 0 && tp.EndlessRounds > 1 && tp.EndlessRounds%tuning.sessionResetKeep == 0 {
@@ -269,9 +292,11 @@ func (e *Engine) continueEndlessIfActive(topicID, finishingAgentID string, reply
 	}
 
 	statusNote := fmt.Sprintf("%s 无穷死磕中（第 %d 轮）", lead.DisplayName, tp.EndlessRounds)
-	if saved, uErr := e.store.UpdateTopicStatus(ctx, topicID, store.TopicWorking, statusNote, ""); uErr == nil {
-		tp = saved
+	saved, updatedEndless, uErr := e.store.UpdateTopicStatusIfEndless(ctx, topicID, store.TopicWorking, statusNote)
+	if uErr != nil || !updatedEndless {
+		return true
 	}
+	tp = saved
 	e.publishTopicUpdated(tp)
 
 	cooldown := tuning.stepDelay
@@ -289,7 +314,7 @@ func (e *Engine) continueEndlessIfActive(topicID, finishingAgentID string, reply
 	}
 
 	nextRound := tp.EndlessRounds
-	e.scheduleEndlessDispatch(topicID, lead.ID, lead.DisplayName, trigger, nextRound, freshSession, cooldown)
+	e.scheduleEndlessDispatch(topicID, lead.ID, lead.DisplayName, trigger, nextRound, freshSession, cooldown, startEpoch)
 	return true
 }
 
@@ -299,22 +324,34 @@ func (e *Engine) scheduleEndlessDispatch(
 	round int,
 	freshSession bool,
 	delay time.Duration,
+	expectedEpoch uint64,
 ) {
 	e.mu.Lock()
-	if prev := e.endlessTimers[topicID]; prev != nil {
-		prev()
+	if e.endlessCancelEpoch[topicID] != expectedEpoch {
+		e.mu.Unlock()
+		return
+	}
+	if prev, ok := e.endlessTimers[topicID]; ok {
+		prev.cancel()
 		delete(e.endlessTimers, topicID)
 	}
+	e.endlessTimerSeq++
+	entryID := e.endlessTimerSeq
 	timerCtx, cancel := context.WithCancel(context.Background())
-	e.endlessTimers[topicID] = cancel
+	e.endlessTimers[topicID] = endlessTimerEntry{id: entryID, cancel: cancel}
 	e.mu.Unlock()
 
-	dispatch := func() {
-		defer func() {
-			e.mu.Lock()
+	clearTimer := func() {
+		e.mu.Lock()
+		if cur, ok := e.endlessTimers[topicID]; ok && cur.id == entryID {
 			delete(e.endlessTimers, topicID)
-			e.mu.Unlock()
-		}()
+		}
+		e.mu.Unlock()
+	}
+
+	dispatch := func() {
+		// Clear timer slot before settling so settleWorkingTopicIfIdle doesn't observe itself as pending.
+		clearTimer()
 		if timerCtx.Err() != nil {
 			return
 		}
@@ -354,9 +391,7 @@ func (e *Engine) scheduleEndlessDispatch(
 		case <-timer.C:
 			dispatch()
 		case <-timerCtx.Done():
-			e.mu.Lock()
-			delete(e.endlessTimers, topicID)
-			e.mu.Unlock()
+			clearTimer()
 		}
 	}()
 }

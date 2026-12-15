@@ -1379,6 +1379,23 @@ func (s *Store) UpdateTopicStatus(ctx context.Context, topicID string, status To
 	return s.GetTopic(ctx, topicID)
 }
 
+// UpdateTopicStatusIfEndless atomically updates status only if endless_mode is still active and non-archived.
+func (s *Store) UpdateTopicStatusIfEndless(ctx context.Context, topicID string, status TopicStatus, statusNote string) (Topic, bool, error) {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE topics SET status = ?, status_note = ?, needs_reply_note = '', updated_at = ? WHERE id = ? AND endless_mode = 1 AND archived_at = ''`,
+		string(status), statusNote, time.Now().UTC().Format(time.RFC3339Nano), topicID,
+	)
+	if err != nil {
+		return Topic{}, false, err
+	}
+	affected, _ := res.RowsAffected()
+	if affected == 0 {
+		return Topic{}, false, nil
+	}
+	tp, err := s.GetTopic(ctx, topicID)
+	return tp, err == nil, err
+}
+
 // ListActiveEndlessTopics returns all non-archived topics with endless_mode enabled and a coordinator assigned.
 func (s *Store) ListActiveEndlessTopics(ctx context.Context) ([]Topic, error) {
 	return s.listTopicsQuery(ctx, `WHERE t.archived_at = '' AND t.endless_mode = 1 AND t.lead_agent_id != ''`, `ORDER BY t.updated_at DESC`)

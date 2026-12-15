@@ -153,7 +153,9 @@ type Engine struct {
 	onDelegate           func(topicID, speakerID, replyMsgID string)
 	transientRetryDelays []time.Duration
 	endless              endlessTuning
-	endlessTimers        map[string]context.CancelFunc
+	endlessTimers        map[string]endlessTimerEntry
+	endlessCancelEpoch   map[string]uint64
+	endlessTimerSeq      uint64
 	beforeRunHook        func(ctx context.Context, agent store.Agent) (TurnAccountBinding, error)
 	defaultEffortFn      func(ctx context.Context, adapter, model string) string
 	wg                   sync.WaitGroup
@@ -211,7 +213,8 @@ func New(st *store.Store, runners *runtime.Registry) *Engine {
 		seenDelegates:        map[string]struct{}{},
 		transientRetryDelays: append([]time.Duration(nil), defaultTransientRetryDelays...),
 		endless:              defaultEndlessTuning(),
-		endlessTimers:        map[string]context.CancelFunc{},
+		endlessTimers:        map[string]endlessTimerEntry{},
+		endlessCancelEpoch:   map[string]uint64{},
 		streams:              map[string]*streamBuffer{},
 	}
 }
@@ -1061,8 +1064,8 @@ func (e *Engine) Cancel(topicID, agentID string) {
 		if tp.Archived {
 			return
 		}
-		if agentID == "" || (tp.LeadAgentID != "" && tp.LeadAgentID == agentID) {
-			e.CancelEndlessTimer(topicID)
+		stopEndless := agentID == "" || (tp.LeadAgentID != "" && tp.LeadAgentID == agentID)
+		if stopEndless {
 			tp.EndlessMode = false
 			tp.EndlessRounds = 0
 		}
@@ -1071,6 +1074,9 @@ func (e *Engine) Cancel(topicID, agentID string) {
 		tp.StatusNote = "已手动停止"
 		if updated, uErr := e.store.UpdateTopic(context.Background(), tp); uErr == nil {
 			e.publishTopicUpdated(updated)
+		}
+		if stopEndless {
+			e.CancelEndlessTimer(topicID)
 		}
 	}
 }
@@ -2401,7 +2407,8 @@ func (e *Engine) settleWorkingTopicIfIdle(topicID string) {
 		return
 	}
 	e.mu.Lock()
-	stillBusy := e.topicHasBusyLocked(topicID, "") || e.endlessTimers[topicID] != nil
+	_, timerPending := e.endlessTimers[topicID]
+	stillBusy := e.topicHasBusyLocked(topicID, "") || timerPending
 	e.mu.Unlock()
 	if stillBusy {
 		return
