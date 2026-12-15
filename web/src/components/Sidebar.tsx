@@ -70,6 +70,8 @@ interface SidebarProps {
   onUnarchiveTopic?: (t: Topic) => void;
   onOpenSettings: () => void;
   onOpenSearch: (initialQuery?: string) => void;
+  archiveToast?: { topicId: string; title: string } | null;
+  onUndoArchive?: (topicId: string) => void;
 }
 
 const STATUS_CHIP_META: Record<
@@ -116,6 +118,8 @@ export function Sidebar({
   onUnarchiveTopic,
   onOpenSettings,
   onOpenSearch,
+  archiveToast = null,
+  onUndoArchive,
 }: SidebarProps) {
   const { uiStyle } = useUIStyle();
   const styleCopy = getStyleCopy(uiStyle);
@@ -739,6 +743,7 @@ export function Sidebar({
         </button>
       </div>
 
+      <div className="sb-topic-list-wrap">
       <div className="topic-list" ref={listRef}>
         {!hasAnyTopicsInWorkspace && !filterActive && (
           <div className="sb-empty">
@@ -884,6 +889,25 @@ export function Sidebar({
             ) : null}
           </div>
         )}
+      </div>
+
+      {archiveToast && (
+        <div className="archive-toast" role="status" aria-live="polite">
+          <span
+            className="archive-toast-text"
+            title={`已归档「${archiveToast.title}」`}
+          >
+            已归档「{archiveToast.title}」
+          </span>
+          <button
+            type="button"
+            className="archive-toast-undo"
+            onClick={() => onUndoArchive?.(archiveToast.topicId)}
+          >
+            撤销
+          </button>
+        </div>
+      )}
       </div>
 
       <div className="sb-footer">

@@ -1345,6 +1345,8 @@ export function App() {
           setSearchInitialQuery(q);
           setSearchOpen(true);
         }}
+        archiveToast={archiveToast}
+        onUndoArchive={(topicId) => void handleUnarchiveTopic(topicId, true)}
       />
 
       <main className="main-island">
@@ -1592,19 +1594,6 @@ export function App() {
           }}
           onClose={() => setSearchOpen(false)}
         />
-      )}
-
-      {archiveToast && (
-        <div className="archive-toast" role="status" aria-live="polite">
-          <span className="archive-toast-text">已归档「{archiveToast.title}」</span>
-          <button
-            type="button"
-            className="archive-toast-undo"
-            onClick={() => void handleUnarchiveTopic(archiveToast.topicId, true)}
-          >
-            撤销
-          </button>
-        </div>
       )}
 
       <UpdateNotice />
