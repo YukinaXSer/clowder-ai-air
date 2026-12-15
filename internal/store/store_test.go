@@ -1146,3 +1146,72 @@ func TestLatestPublicInterjectionSeqFiltersAgentsAndDMs(t *testing.T) {
 		t.Fatalf("expected %d after schedule, got %d", sched.Seq, got)
 	}
 }
+
+func TestTopicAgentEffortsAndSessionLastEffort(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(filepath.Join(t.TempDir(), "topic-efforts.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer s.Close()
+
+	tp, err := s.CreateTopic(ctx, Topic{
+		Title:        "话题覆写测试",
+		AgentEfforts: map[string]string{" codex ": " persistent ", "claude": ""},
+	}, nil)
+	if err != nil {
+		t.Fatalf("create topic: %v", err)
+	}
+	if len(tp.AgentEfforts) != 1 || tp.AgentEfforts["codex"] != "persistent" {
+		t.Fatalf("expected normalized agentEfforts, got %+v", tp.AgentEfforts)
+	}
+
+	// Partial UpdateTopic with nil AgentEfforts preserves existing overrides.
+	tp.Title = "改名不丢失覆写"
+	tp.AgentEfforts = nil
+	updated, err := s.UpdateTopic(ctx, tp)
+	if err != nil {
+		t.Fatalf("update title only: %v", err)
+	}
+	if updated.AgentEfforts["codex"] != "persistent" {
+		t.Fatalf("expected agentEfforts preserved on nil update, got %+v", updated.AgentEfforts)
+	}
+
+	// Clearing via explicit empty map removes all overrides.
+	updated.AgentEfforts = map[string]string{}
+	cleared, err := s.UpdateTopic(ctx, updated)
+	if err != nil {
+		t.Fatalf("clear agentEfforts: %v", err)
+	}
+	if len(cleared.AgentEfforts) != 0 {
+		t.Fatalf("expected empty agentEfforts after clear, got %+v", cleared.AgentEfforts)
+	}
+
+	// AgentSession LastEffort persists and clears cleanly.
+	if err := s.UpsertAgentSession(ctx, AgentSession{
+		TopicID:      tp.ID,
+		AgentID:      "codex",
+		CLISessionID: "thr-1",
+		LastSeenSeq:  1,
+		LastEffort:   "persistent",
+	}); err != nil {
+		t.Fatalf("upsert session: %v", err)
+	}
+	sess1, err := s.GetAgentSession(ctx, tp.ID, "codex")
+	if err != nil || sess1.LastEffort != "persistent" {
+		t.Fatalf("expected LastEffort=persistent, got %+v err=%v", sess1, err)
+	}
+	if err := s.UpsertAgentSession(ctx, AgentSession{
+		TopicID:      tp.ID,
+		AgentID:      "codex",
+		CLISessionID: "thr-1",
+		LastSeenSeq:  2,
+		LastEffort:   "",
+	}); err != nil {
+		t.Fatalf("clear session LastEffort: %v", err)
+	}
+	sess2, err := s.GetAgentSession(ctx, tp.ID, "codex")
+	if err != nil || sess2.LastEffort != "" || sess2.LastSeenSeq != 2 {
+		t.Fatalf("expected cleared LastEffort and seq=2, got %+v err=%v", sess2, err)
+	}
+}

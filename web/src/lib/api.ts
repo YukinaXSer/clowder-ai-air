@@ -56,6 +56,7 @@ export interface Topic {
   leadAgentId: string;
   projects: Project[];
   preferredAgentIds: string[];
+  agentEfforts?: Record<string, string>;
   participantAgentIds?: string[];
   pinned: boolean;
   sortOrder?: number;
@@ -690,6 +691,7 @@ export const api = {
     projectIds?: string[];
     projectPaths?: string[];
     preferredAgentIds?: string[];
+    agentEfforts?: Record<string, string>;
   }) => req<Topic>("/api/v1/topics", { method: "POST", body: JSON.stringify(t) }),
   updateTopic: (id: string, patch: Partial<Topic>) =>
     req<Topic>(`/api/v1/topics/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(patch) }),

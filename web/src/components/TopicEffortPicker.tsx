@@ -1,0 +1,263 @@
+import { ChevronDown, Infinity as InfinityIcon } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { Agent, DetectedHarness, RoutingDecision } from "../lib/api";
+import { summarizeRoutingPreview } from "../lib/routingPreview";
+import {
+  computeNextAgentEfforts,
+  formatEffortShort,
+  resolveAgentEffortMeta,
+  type AgentEffortMeta,
+} from "../lib/topicEffort";
+import { AgentAvatar } from "./AgentAvatar";
+import "./TopicEffortPicker.css";
+
+interface TopicEffortPickerProps {
+  agents: Agent[];
+  harnesses: DetectedHarness[];
+  agentEfforts: Record<string, string>;
+  onChangeAgentEfforts: (next: Record<string, string>) => void | Promise<void>;
+  routingPreview?: RoutingDecision | null;
+  onFocusInput?: () => void;
+}
+
+export function TopicEffortPicker({
+  agents,
+  harnesses,
+  agentEfforts,
+  onChangeAgentEfforts,
+  routingPreview = null,
+  onFocusInput,
+}: TopicEffortPickerProps) {
+  const [open, setOpen] = useState(false);
+  const [activeTabId, setActiveTabId] = useState("");
+  const wrapRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setOpen(false);
+        onFocusInput?.();
+      }
+    };
+    document.addEventListener("mousedown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [open, onFocusInput]);
+
+  const summary = useMemo(
+    () => summarizeRoutingPreview(routingPreview, agents),
+    [routingPreview, agents],
+  );
+
+  const metaById = useMemo(() => {
+    const m = new Map<string, AgentEffortMeta>();
+    for (const a of agents) {
+      m.set(a.id, resolveAgentEffortMeta(a, harnesses));
+    }
+    return m;
+  }, [agents, harnesses]);
+
+  const targetAgents = useMemo(() => {
+    const raw = summary.targets.length > 0 ? summary.targets : agents.slice(0, 1);
+    return raw.filter((a) => {
+      const hasEfforts = (metaById.get(a.id)?.efforts.length ?? 0) > 0;
+      const hasOverride = Boolean((agentEfforts[a.id] ?? "").trim());
+      return hasEfforts || hasOverride;
+    });
+  }, [summary.targets, agents, metaById, agentEfforts]);
+
+  const popoverAgents = useMemo(() => {
+    const out: Agent[] = [];
+    const seen = new Set<string>();
+    for (const a of targetAgents) {
+      if (!seen.has(a.id)) {
+        seen.add(a.id);
+        out.push(a);
+      }
+    }
+    for (const a of agents) {
+      if (!seen.has(a.id) && (agentEfforts[a.id] ?? "").trim()) {
+        seen.add(a.id);
+        out.push(a);
+      }
+    }
+    return out;
+  }, [targetAgents, agents, agentEfforts]);
+
+  const activeAgent = useMemo(() => {
+    if (popoverAgents.length === 0) return null;
+    return popoverAgents.find((a) => a.id === activeTabId) ?? popoverAgents[0];
+  }, [popoverAgents, activeTabId]);
+
+  if (popoverAgents.length === 0 || !activeAgent) {
+    return null;
+  }
+
+  const primary = targetAgents[0] ?? popoverAgents[0];
+  const primaryOverride = (agentEfforts[primary.id] ?? "").trim();
+  const primaryGlobal = (primary.reasoningEffort ?? "").trim();
+  const primaryMeta = metaById.get(primary.id) ?? { efforts: [], defaultEffort: "" };
+  const primaryEffective = primaryOverride || primaryGlobal || primaryMeta.defaultEffort;
+  const anyTargetOverridden = targetAgents.some((a) => Boolean((agentEfforts[a.id] ?? "").trim()));
+  const overriddenTargetCount = targetAgents.filter((a) =>
+    Boolean((agentEfforts[a.id] ?? "").trim()),
+  ).length;
+  const hiddenOverrideCount = popoverAgents.length - targetAgents.length;
+
+  let triggerText = "强度";
+  let showInfinityOnTrigger = false;
+  if (targetAgents.length <= 1) {
+    if (primaryOverride) {
+      triggerText = formatEffortShort(primaryOverride);
+      showInfinityOnTrigger = primaryOverride === "persistent";
+    } else if (primaryGlobal) {
+      triggerText = formatEffortShort(primaryGlobal);
+      showInfinityOnTrigger = primaryGlobal === "persistent";
+    } else if (primaryEffective) {
+      triggerText = `默认·${formatEffortShort(primaryEffective)}`;
+    } else {
+      triggerText = "默认";
+    }
+  } else if (overriddenTargetCount > 0) {
+    triggerText = `已调 ${overriddenTargetCount} 位`;
+  }
+
+  const triggerTitle =
+    targetAgents.length <= 1
+      ? primaryOverride
+        ? `${primary.displayName} 本话题思考强度：${formatEffortShort(primaryOverride)}（点击调整或恢复默认）`
+        : `${primary.displayName} 本话题思考强度：跟随默认（点击临时调整）`
+      : `调整本话题成员思考强度（不改全局设置）`;
+
+  const activeMeta = metaById.get(activeAgent.id) ?? { efforts: [], defaultEffort: "" };
+  const activeOverride = (agentEfforts[activeAgent.id] ?? "").trim();
+  const activeGlobal = (activeAgent.reasoningEffort ?? "").trim();
+  const activeBase = activeGlobal || activeMeta.defaultEffort;
+  const activeBaseLabel = activeGlobal
+    ? formatEffortShort(activeGlobal)
+    : activeBase
+      ? `CLI默认·${formatEffortShort(activeBase)}`
+      : "CLI默认";
+  const activeSelected = activeOverride || activeGlobal;
+
+  const updateAgentEffort = (agent: Agent, nextEffort: string) => {
+    void onChangeAgentEfforts(computeNextAgentEfforts(agentEfforts, agent, nextEffort));
+  };
+
+  return (
+    <div className="topic-effort-wrap" ref={wrapRef}>
+      <button
+        type="button"
+        className={`topic-effort-trigger${anyTargetOverridden ? " is-overridden" : ""}${open ? " is-open" : ""}`}
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        title={triggerTitle}
+        onClick={() => {
+          if (!open) {
+            setActiveTabId(primary.id);
+          }
+          setOpen((v) => !v);
+        }}
+      >
+        {showInfinityOnTrigger && (
+          <InfinityIcon size={13} strokeWidth={2.1} className="topic-effort-inf" />
+        )}
+        <span>{triggerText}</span>
+        {hiddenOverrideCount > 0 && targetAgents.length <= 1 && !primaryOverride && (
+          <span className="topic-effort-dot" aria-hidden="true" />
+        )}
+        <ChevronDown size={11} strokeWidth={2} className="topic-effort-chev" />
+      </button>
+
+      {open && (
+        <div
+          className="topic-effort-pop"
+          role="dialog"
+          aria-label="本话题思考强度"
+        >
+          {popoverAgents.length > 1 && (
+            <div className="topic-effort-tabs" role="tablist" aria-label="切换成员">
+              {popoverAgents.map((a) => {
+                const ov = (agentEfforts[a.id] ?? "").trim();
+                const base = ov || (a.reasoningEffort ?? "").trim() || (metaById.get(a.id)?.defaultEffort ?? "");
+                const isTabActive = a.id === activeAgent.id;
+                return (
+                  <button
+                    key={a.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={isTabActive}
+                    className={`topic-effort-tab${isTabActive ? " is-active" : ""}`}
+                    onClick={() => setActiveTabId(a.id)}
+                  >
+                    <AgentAvatar agent={a} size={16} />
+                    <span className="topic-effort-tab-name">{a.displayName}</span>
+                    {base && (
+                      <span className={`topic-effort-tab-val${ov ? " is-overridden" : ""}`}>
+                        {ov === "persistent" ? "∞" : formatEffortShort(base)}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          <div className="topic-effort-head">
+            <span className="topic-effort-head-who">
+              <AgentAvatar agent={activeAgent} size={16} />
+              <span>{activeAgent.displayName} · 本话题强度</span>
+            </span>
+            {activeOverride ? (
+              <button
+                type="button"
+                className="topic-effort-reset is-active"
+                onClick={() => updateAgentEffort(activeAgent, "")}
+              >
+                恢复默认 ({activeBaseLabel})
+              </button>
+            ) : (
+              <span className="topic-effort-reset">已用默认 ({activeBaseLabel})</span>
+            )}
+          </div>
+
+          <div className="topic-effort-track" role="radiogroup" aria-label={`${activeAgent.displayName} 思考强度`}>
+            {activeMeta.efforts.map((lv) => {
+              const isSelected = activeSelected === lv;
+              const isPersistent = lv === "persistent";
+              return (
+                <button
+                  key={lv}
+                  type="button"
+                  role="radio"
+                  aria-checked={isSelected}
+                  className={`topic-effort-pill${isSelected ? " is-active" : ""}${isPersistent ? " is-persistent" : ""}`}
+                  title={lv}
+                  onClick={() => {
+                    if (activeOverride === lv) {
+                      updateAgentEffort(activeAgent, "");
+                    } else {
+                      updateAgentEffort(activeAgent, lv);
+                    }
+                  }}
+                >
+                  {isPersistent && <InfinityIcon size={12.5} strokeWidth={2.1} />}
+                  <span>{formatEffortShort(lv)}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

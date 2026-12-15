@@ -17,19 +17,11 @@ import {
 import { createPortal } from "react-dom";
 import type { DetectedHarness, ModelOption } from "../lib/api";
 import { isImeComposing } from "../lib/ime";
+import { EFFORT_SHORT, formatEffortShort } from "../lib/topicEffort";
 import { HarnessGlyph, getHarnessInfo } from "./AgentAvatar";
 import "./ModelPickerPopover.css";
 
-const EFFORT_SHORT: Record<string, string> = {
-  none: "关闭",
-  low: "低",
-  medium: "中",
-  high: "高",
-  xhigh: "极高",
-  max: "最大",
-  ultra: "Ultra",
-  persistent: "持续",
-};
+export { formatEffortShort };
 
 const GROUP_PREFIX_MAP: Record<string, string> = {
   auto: "Routing Group",
@@ -47,11 +39,6 @@ const TRAILING_GROUP_SUFFIX_RE =
 
 const MODEL_SEARCH_RENDER_LIMIT = 120;
 const COLLAPSED_GROUP_LIMIT = 4;
-
-export function formatEffortShort(level: string): string {
-  const key = level.trim().toLowerCase();
-  return EFFORT_SHORT[key] ?? level;
-}
 
 export function resolveHarnessModelOptions(
   harness: DetectedHarness | undefined,

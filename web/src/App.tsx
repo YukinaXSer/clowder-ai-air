@@ -22,6 +22,7 @@ import {
   HarnessLoginModal,
   type HarnessLoginRequest,
 } from "./components/HarnessLoginModal";
+import { syncDetectedHarnesses } from "./components/AgentAvatar";
 import { SettingsModal, type SettingsTab, type ThemePref } from "./components/SettingsModal";
 import { Sidebar } from "./components/Sidebar";
 import { UpdateNotice } from "./components/UpdateNotice";
@@ -34,6 +35,7 @@ import {
   subscribeTopicEvents,
   type Agent,
   type CatCafePreset,
+  type DetectedHarness,
   type Message,
   type Project,
   type ProjectWorktrees,
@@ -218,6 +220,24 @@ export function App() {
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>("general");
   const [loginRequest, setLoginRequest] = useState<HarnessLoginRequest | null>(null);
   const [harnessesRefreshTick, setHarnessesRefreshTick] = useState(0);
+  const [harnesses, setHarnesses] = useState<DetectedHarness[]>([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void api
+      .listHarnesses(harnessesRefreshTick > 0)
+      .then((list) => {
+        if (cancelled) return;
+        syncDetectedHarnesses(list);
+        setHarnesses(list);
+      })
+      .catch(() => {
+        // Fallback options inside ModelPickerPopover/TopicEffortPicker still apply on transient errors.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [harnessesRefreshTick]);
   const promptedAuthMsgIdsRef = useRef<Set<string>>(new Set());
   const [fsReconnectTick, setFsReconnectTick] = useState(0);
   const fsTreeListenerRef = useRef<((listing: TreeListing) => void) | null>(null);
@@ -1341,6 +1361,7 @@ export function App() {
               messages={topicMessages.topicId === activeTopic.id ? topicMessages.items : []}
               messagesLoaded={topicMessages.topicId === activeTopic.id && topicMessages.loaded}
               agents={agents}
+              harnesses={harnesses}
               activeAgents={activeAgents}
               sceneOpen={sceneOpen}
               centerTabs={centerTabsByTopic[activeTopic.id] ?? EMPTY_TOPIC_TABS}
@@ -1366,6 +1387,10 @@ export function App() {
               onSetLeadAgent={async (leadAgentId) => {
                 writeLastNewTopicLeadAgentId(leadAgentId);
                 const updated = await api.updateTopic(activeTopic.id, { leadAgentId });
+                updateKnownTopic(updated);
+              }}
+              onSetAgentEfforts={async (agentEfforts) => {
+                const updated = await api.updateTopic(activeTopic.id, { agentEfforts });
                 updateKnownTopic(updated);
               }}
               onSend={async (content, attachmentIds) => {
@@ -1452,6 +1477,7 @@ export function App() {
           <NewTopicDraft
             projects={projects}
             agents={agents}
+            harnesses={harnesses}
             topics={topics}
             works={works}
             focusTick={newTopicFocusTick}
@@ -1463,11 +1489,12 @@ export function App() {
             }}
             onOpenWork={(workId, version) => openWorkView(workId, version)}
             onOpenWorks={() => openWorkView(null, null)}
-            onCreateAndSend={async ({ title, projectId, leadAgentId, firstMessage, attachmentIds }) => {
+            onCreateAndSend={async ({ title, projectId, leadAgentId, agentEfforts, firstMessage, attachmentIds }) => {
               const created = await api.createTopic({
                 title: title || "",
                 leadAgentId,
                 projectIds: projectId ? [projectId] : [],
+                agentEfforts,
               });
               await api.postMessage(created.id, firstMessage, { attachmentIds });
               updateKnownTopic(created);
@@ -1492,6 +1519,7 @@ export function App() {
           onChangeUIStyle={handleChangeUIStyle}
           onChangeNotificationPrefs={setNotificationPrefs}
           onAgentsChanged={refreshAgents}
+          onHarnessesLoaded={setHarnesses}
           onRequestHarnessLogin={(req) => setLoginRequest(req)}
           onClose={() => setSettingsOpen(false)}
         />

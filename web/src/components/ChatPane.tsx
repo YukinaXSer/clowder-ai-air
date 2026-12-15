@@ -15,6 +15,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import {
   STATUS_META,
   type Agent,
+  type DetectedHarness,
   type Message,
   type Project,
   type ProjectWorktrees,
@@ -64,6 +65,7 @@ interface ChatPaneProps {
   messages: Message[];
   messagesLoaded: boolean;
   agents: Agent[];
+  harnesses?: DetectedHarness[];
   activeAgents: string[];
   sceneOpen: boolean;
   centerTabs: TopicCenterTabs;
@@ -78,6 +80,7 @@ interface ChatPaneProps {
   onSetPrimaryProject: (projectId: string) => Promise<void>;
   onRenameTopic: (title: string) => void;
   onSetLeadAgent: (agentId: string) => Promise<void>;
+  onSetAgentEfforts?: (agentEfforts: Record<string, string>) => Promise<void>;
   onSend: (content: string, attachmentIds: string[]) => Promise<void>;
   onResolveDecision: (msgId: string, option: string) => Promise<void>;
   onCancel: () => Promise<void>;
@@ -180,6 +183,7 @@ export function ChatPane({
   messages,
   messagesLoaded,
   agents,
+  harnesses = [],
   activeAgents,
   sceneOpen,
   centerTabs,
@@ -194,6 +198,7 @@ export function ChatPane({
   onSetPrimaryProject,
   onRenameTopic,
   onSetLeadAgent,
+  onSetAgentEfforts,
   onSend,
   onResolveDecision,
   onCancel,
@@ -1438,6 +1443,9 @@ export function ChatPane({
           })()}|${agents.map((a) => `${a.id}:${a.available ? 1 : 0}:${a.name}`).join(",")}`}
           hasProjects={topic.projects.length > 0}
           agents={agents}
+          harnesses={harnesses}
+          agentEfforts={topic.agentEfforts ?? {}}
+          onChangeAgentEfforts={onSetAgentEfforts}
           activeAgents={activeAgents}
           onSend={handleSendWithScroll}
           onCancel={onCancel}

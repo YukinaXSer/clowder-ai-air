@@ -2471,3 +2471,117 @@ func TestConcurrentStreamingAgentsDoNotFragmentEachOther(t *testing.T) {
 		t.Fatalf("expected unfragmented codex reply, got %q", byAgent["codex"].Content)
 	}
 }
+
+func TestTopicAgentEffortOverrideAndCodexStickyReset(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(filepath.Join(t.TempDir(), "effort-engine.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	if _, err := st.CreateAgent(ctx, store.Agent{
+		ID:              "codex",
+		Name:            "codex",
+		DisplayName:     "Codex",
+		Adapter:         "codex",
+		Model:           "gpt-6.3-astra",
+		ReasoningEffort: "",
+		Available:       true,
+	}); err != nil {
+		t.Fatalf("create codex agent: %v", err)
+	}
+	if _, err := st.CreateAgent(ctx, store.Agent{
+		ID:              "claude",
+		Name:            "claude",
+		DisplayName:     "Claude",
+		Adapter:         "mock",
+		ReasoningEffort: "high",
+		Available:       true,
+	}); err != nil {
+		t.Fatalf("create claude agent: %v", err)
+	}
+
+	var mu sync.Mutex
+	var gotEfforts []string
+	mock := runtime.NewMockRunner()
+	mock.Handler = func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
+		mu.Lock()
+		gotEfforts = append(gotEfforts, req.AgentID+":"+req.ReasoningEffort)
+		mu.Unlock()
+		emit(runtime.Event{Kind: runtime.EventSessionInit, SessionID: "thr-" + req.AgentID})
+		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "ok"})
+	}
+	reg := runtime.NewDefaultRegistry()
+	reg.Register("mock", mock)
+	reg.Register("codex", mock)
+
+	eng := New(st, reg)
+	eng.SetDefaultEffortLookup(func(_ context.Context, adapter, model string) string {
+		if adapter == "codex" && model == "gpt-6.3-astra" {
+			return "medium"
+		}
+		return ""
+	})
+
+	tpA, err := st.CreateTopic(ctx, store.Topic{
+		Title:        "长实验",
+		AgentEfforts: map[string]string{"codex": "persistent"},
+	}, nil)
+	if err != nil {
+		t.Fatalf("create topic A: %v", err)
+	}
+	tpB, err := st.CreateTopic(ctx, store.Topic{Title: "普通话题"}, nil)
+	if err != nil {
+		t.Fatalf("create topic B: %v", err)
+	}
+
+	// Turn 1 in topic A uses topic override "persistent".
+	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tpA.ID, Content: "@codex 跑实验"}); err != nil {
+		t.Fatalf("post A1: %v", err)
+	}
+	eng.Wait()
+
+	// Topic B without override keeps agent's global default ("" for codex, "high" for claude).
+	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tpB.ID, Content: "@codex @claude 普通讨论"}); err != nil {
+		t.Fatalf("post B1: %v", err)
+	}
+	eng.Wait()
+
+	// Clear topic A override while codex global ReasoningEffort is "".
+	// Turn 2 on the resumed codex thread must explicitly pass "medium" once to clear sticky thread effort.
+	tpA.AgentEfforts = map[string]string{}
+	if _, err := st.UpdateTopic(ctx, tpA); err != nil {
+		t.Fatalf("clear topic A effort: %v", err)
+	}
+	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tpA.ID, Content: "@codex 恢复默认再跑一次"}); err != nil {
+		t.Fatalf("post A2: %v", err)
+	}
+	eng.Wait()
+
+	// Turn 3 in topic A now has clean LastEffort="", so it omits effort ("") cleanly again.
+	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tpA.ID, Content: "@codex 再聊一句"}); err != nil {
+		t.Fatalf("post A3: %v", err)
+	}
+	eng.Wait()
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(gotEfforts) != 5 {
+		t.Fatalf("gotEfforts=%v, want 5 entries", gotEfforts)
+	}
+	if gotEfforts[0] != "codex:persistent" {
+		t.Fatalf("turn 1 got %q, want codex:persistent (all=%v)", gotEfforts[0], gotEfforts)
+	}
+	// @codex @claude in Topic B run concurrently, so check indices 1..2 as a set.
+	bSet := map[string]bool{gotEfforts[1]: true, gotEfforts[2]: true}
+	if !bSet["codex:"] || !bSet["claude:high"] {
+		t.Fatalf("topic B concurrent efforts = %v, want codex: and claude:high", gotEfforts[1:3])
+	}
+	if gotEfforts[3] != "codex:medium" {
+		t.Fatalf("turn A2 sticky reset got %q, want codex:medium (all=%v)", gotEfforts[3], gotEfforts)
+	}
+	if gotEfforts[4] != "codex:" {
+		t.Fatalf("turn A3 got %q, want codex: (all=%v)", gotEfforts[4], gotEfforts)
+	}
+}

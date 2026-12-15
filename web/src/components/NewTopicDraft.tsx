@@ -8,7 +8,7 @@ import {
   Upload,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api, type Agent, type Project, type Topic, type Work } from "../lib/api";
+import { api, type Agent, type DetectedHarness, type Project, type Topic, type Work } from "../lib/api";
 import {
   resolveInitialNewTopicLeadAgentId,
   resolveInitialNewTopicProjectId,
@@ -32,6 +32,7 @@ import "./NewTopicDraft.css";
 interface NewTopicDraftProps {
   projects: Project[];
   agents: Agent[];
+  harnesses?: DetectedHarness[];
   topics?: Topic[];
   works: Work[];
   focusTick?: number;
@@ -44,6 +45,7 @@ interface NewTopicDraftProps {
     title: string;
     projectId: string | null;
     leadAgentId: string;
+    agentEfforts?: Record<string, string>;
     firstMessage: string;
     attachmentIds: string[];
   }) => Promise<void>;
@@ -58,6 +60,7 @@ interface NewTopicDraftProps {
 export function NewTopicDraft({
   projects,
   agents,
+  harnesses = [],
   topics = [],
   works,
   focusTick = 0,
@@ -78,6 +81,7 @@ export function NewTopicDraft({
   const [leadAgentId, setLeadAgentId] = useState(() =>
     resolveInitialNewTopicLeadAgentId({ agents, topics }),
   );
+  const [agentEfforts, setAgentEfforts] = useState<Record<string, string>>({});
   const [pickerOpen, setPickerOpen] = useState(false);
   const [dragActive, setDragActive] = useState(false);
   const [dropNotice, setDropNotice] = useState("");
@@ -314,6 +318,9 @@ export function NewTopicDraft({
             autoFocus
             leadAgentId={leadAgentId}
             agents={agents}
+            harnesses={harnesses}
+            agentEfforts={agentEfforts}
+            onChangeAgentEfforts={(next) => setAgentEfforts(next)}
             notice={dropNotice}
             onClearNotice={() => setDropNotice("")}
             onSend={async (content, attachmentIds) => {
@@ -323,9 +330,11 @@ export function NewTopicDraft({
                 title: "",
                 projectId: selectedProjectId,
                 leadAgentId,
+                agentEfforts,
                 firstMessage: content,
                 attachmentIds,
               });
+              setAgentEfforts({});
             }}
           />
         </div>

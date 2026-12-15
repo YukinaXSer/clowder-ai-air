@@ -129,6 +129,7 @@ func New(st *store.Store, eng *engine.Engine, runners *runtime.Registry) *Server
 	s.loadBrowserConfig()
 	s.loadWebSearchConfig()
 	if eng != nil {
+		eng.SetDefaultEffortLookup(s.lookupDefaultEffort)
 		s.fsWatcher = newFSWatcher(func(topicID string, ev engine.SSEEvent) {
 			eng.Broker().Publish(topicID, ev)
 		})
@@ -498,6 +499,43 @@ func (s *Server) handleListHarnesses(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"harnesses": detected})
+}
+
+func (s *Server) lookupDefaultEffort(ctx context.Context, adapter, model string) string {
+	adapter = strings.TrimSpace(adapter)
+	model = strings.TrimSpace(model)
+	if adapter == "" {
+		return ""
+	}
+	s.harnessesMu.Lock()
+	cached := s.harnessesCache
+	s.harnessesMu.Unlock()
+	if len(cached) == 0 {
+		probeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		cached, _ = s.getHarnesses(probeCtx, false)
+		cancel()
+	}
+	for _, h := range cached {
+		if !strings.EqualFold(h.ID, adapter) {
+			continue
+		}
+		if model != "" {
+			for _, opt := range h.ModelOptions {
+				if strings.EqualFold(opt.ID, model) && strings.TrimSpace(opt.DefaultEffort) != "" {
+					return strings.TrimSpace(opt.DefaultEffort)
+				}
+			}
+		}
+		if strings.TrimSpace(h.DefaultEffort) != "" {
+			return strings.TrimSpace(h.DefaultEffort)
+		}
+	}
+	for _, spec := range runtime.BuiltinSpecs() {
+		if strings.EqualFold(spec.ID, adapter) {
+			return strings.TrimSpace(spec.DefaultEffort)
+		}
+	}
+	return ""
 }
 
 func (s *Server) handleStartHarnessLogin(w http.ResponseWriter, r *http.Request) {
@@ -950,11 +988,12 @@ func (s *Server) handleListTopics(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleCreateTopic(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Title             string   `json:"title"`
-		LeadAgentID       *string  `json:"leadAgentId"`
-		ProjectIDs        []string `json:"projectIds"`
-		ProjectPaths      []string `json:"projectPaths"`
-		PreferredAgentIDs []string `json:"preferredAgentIds"`
+		Title             string            `json:"title"`
+		LeadAgentID       *string           `json:"leadAgentId"`
+		ProjectIDs        []string          `json:"projectIds"`
+		ProjectPaths      []string          `json:"projectPaths"`
+		PreferredAgentIDs []string          `json:"preferredAgentIds"`
+		AgentEfforts      map[string]string `json:"agentEfforts"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
@@ -990,6 +1029,7 @@ func (s *Server) handleCreateTopic(w http.ResponseWriter, r *http.Request) {
 		StatusNote:        "",
 		LeadAgentID:       leadID,
 		PreferredAgentIDs: body.PreferredAgentIDs,
+		AgentEfforts:      body.AgentEfforts,
 	}, pids)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
@@ -1032,6 +1072,7 @@ func (s *Server) handleUpdateTopic(w http.ResponseWriter, r *http.Request) {
 		StatusNote        *string            `json:"statusNote"`
 		LeadAgentID       *string            `json:"leadAgentId"`
 		PreferredAgentIDs []string           `json:"preferredAgentIds"`
+		AgentEfforts      map[string]string  `json:"agentEfforts"`
 		Pinned            *bool              `json:"pinned"`
 		Archived          *bool              `json:"archived"`
 	}
@@ -1059,12 +1100,15 @@ func (s *Server) handleUpdateTopic(w http.ResponseWriter, r *http.Request) {
 	if body.PreferredAgentIDs != nil {
 		existing.PreferredAgentIDs = body.PreferredAgentIDs
 	}
+	if body.AgentEfforts != nil {
+		existing.AgentEfforts = body.AgentEfforts
+	}
 	if body.Pinned != nil {
 		existing.Pinned = *body.Pinned
 	}
 
 	if body.Archived != nil && *body.Archived && !existing.Archived {
-		if body.Title != nil || body.LeadAgentID != nil || body.PreferredAgentIDs != nil {
+		if body.Title != nil || body.LeadAgentID != nil || body.PreferredAgentIDs != nil || body.AgentEfforts != nil {
 			if _, err := s.store.UpdateTopic(r.Context(), existing); err != nil {
 				writeErr(w, http.StatusInternalServerError, err)
 				return

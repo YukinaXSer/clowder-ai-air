@@ -446,6 +446,62 @@ func TestUpdateAgentReasoningEffort(t *testing.T) {
 	}
 }
 
+func TestTopicAgentEffortsAPI(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "topic-efforts-api.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	reg := runtime.NewDefaultRegistry()
+	eng := engine.New(st, reg)
+	srv := New(st, eng, reg)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	createResp, err := http.Post(ts.URL+"/api/v1/topics", "application/json", bytes.NewReader([]byte(`{
+		"title": "话题强度API",
+		"agentEfforts": {"codex": "persistent"}
+	}`)))
+	if err != nil || createResp.StatusCode != http.StatusCreated {
+		t.Fatalf("create topic failed: err=%v status=%v", err, createResp.StatusCode)
+	}
+	defer createResp.Body.Close()
+	var created store.Topic
+	if err := json.NewDecoder(createResp.Body).Decode(&created); err != nil {
+		t.Fatal(err)
+	}
+	if created.AgentEfforts["codex"] != "persistent" {
+		t.Fatalf("expected codex=persistent on create, got %+v", created.AgentEfforts)
+	}
+
+	// Patching title alone must keep agentEfforts intact.
+	patchTopic := func(payload string) store.Topic {
+		req, _ := http.NewRequest(http.MethodPatch, ts.URL+"/api/v1/topics/"+created.ID, bytes.NewReader([]byte(payload)))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("patch topic failed: err=%v status=%v", err, resp.StatusCode)
+		}
+		defer resp.Body.Close()
+		var out store.Topic
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	renamed := patchTopic(`{"title": "新标题"}`)
+	if renamed.AgentEfforts["codex"] != "persistent" {
+		t.Fatalf("expected agentEfforts preserved after rename, got %+v", renamed.AgentEfforts)
+	}
+
+	cleared := patchTopic(`{"agentEfforts": {}}`)
+	if len(cleared.AgentEfforts) != 0 {
+		t.Fatalf("expected agentEfforts cleared, got %+v", cleared.AgentEfforts)
+	}
+}
+
 func TestTopicArchiveLifecycle(t *testing.T) {
 	st, err := store.Open(filepath.Join(t.TempDir(), "archive.db"))
 	if err != nil {

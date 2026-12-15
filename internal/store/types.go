@@ -196,10 +196,11 @@ type Topic struct {
 	NeedsReplyNote    string      `json:"needsReplyNote,omitempty"`
 	LastReadSeq       int64       `json:"lastReadSeq"`
 	UnreadCount       int         `json:"unreadCount"`
-	LeadAgentID         string      `json:"leadAgentId"`
-	Projects            []Project   `json:"projects"`
-	PreferredAgentIDs   []string    `json:"preferredAgentIds"`
-	ParticipantAgentIDs []string    `json:"participantAgentIds"`
+	LeadAgentID         string            `json:"leadAgentId"`
+	Projects            []Project         `json:"projects"`
+	PreferredAgentIDs   []string          `json:"preferredAgentIds"`
+	AgentEfforts        map[string]string `json:"agentEfforts"`
+	ParticipantAgentIDs []string          `json:"participantAgentIds"`
 	Pinned              bool        `json:"pinned"`
 	SortOrder           int64       `json:"sortOrder"`
 	Archived            bool        `json:"archived"`
@@ -399,6 +400,7 @@ type AgentSession struct {
 	AgentID      string    `json:"agentId"`
 	CLISessionID string    `json:"cliSessionId"`
 	LastSeenSeq  int64     `json:"lastSeenSeq"`
+	LastEffort   string    `json:"lastEffort,omitempty"`
 	UpdatedAt    time.Time `json:"updatedAt"`
 }
 

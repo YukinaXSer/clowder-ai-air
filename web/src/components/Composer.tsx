@@ -23,6 +23,7 @@ import {
 import {
   api,
   type Agent,
+  type DetectedHarness,
   type RoutingDecision,
   type TopicFileSearchHit,
 } from "../lib/api";
@@ -46,6 +47,7 @@ import { AgentAvatar, formatHarnessModel } from "./AgentAvatar";
 import { RichComposerInput, type RichComposerHandle } from "./RichComposerInput";
 import { ImageLightbox } from "./markdown/FilePreviewModal";
 import { MemberMentionPicker } from "./MemberMentionPicker";
+import { TopicEffortPicker } from "./TopicEffortPicker";
 import "./Composer.css";
 
 export const CLOWDER_FILE_REF_MIME = "application/x-clowder-file-ref";
@@ -139,6 +141,9 @@ interface ComposerProps {
   routingRefreshKey?: string;
   hasProjects?: boolean;
   agents: Agent[];
+  harnesses?: DetectedHarness[];
+  agentEfforts?: Record<string, string>;
+  onChangeAgentEfforts?: (next: Record<string, string>) => void | Promise<void>;
   activeAgents?: string[];
   onSend: (content: string, attachmentIds: string[]) => Promise<void>;
   onCancel?: () => Promise<void>;
@@ -157,6 +162,9 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     routingRefreshKey = "",
     hasProjects = false,
     agents,
+    harnesses = [],
+    agentEfforts,
+    onChangeAgentEfforts,
     activeAgents = [],
     onSend,
     onCancel,
@@ -1053,6 +1061,16 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
             placement="up"
             routingPreview={effectiveRoutingPreview}
           />
+          {onChangeAgentEfforts && (
+            <TopicEffortPicker
+              agents={availAgents}
+              harnesses={harnesses}
+              agentEfforts={agentEfforts ?? {}}
+              onChangeAgentEfforts={onChangeAgentEfforts}
+              routingPreview={effectiveRoutingPreview}
+              onFocusInput={() => editorRef.current?.focus()}
+            />
+          )}
           <button
             type="button"
             className="composer-tool-btn"

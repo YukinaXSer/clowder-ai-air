@@ -97,6 +97,7 @@ CREATE TABLE IF NOT EXISTS topics (
 	last_read_seq INTEGER NOT NULL DEFAULT 0,
 	lead_agent_id TEXT NOT NULL DEFAULT '',
 	preferred_agent_ids_json TEXT NOT NULL DEFAULT '[]',
+	agent_efforts_json TEXT NOT NULL DEFAULT '{}',
 	pinned INTEGER NOT NULL DEFAULT 0,
 	sort_order INTEGER NOT NULL DEFAULT 0,
 	archived_at TEXT NOT NULL DEFAULT '',
@@ -154,6 +155,7 @@ CREATE TABLE IF NOT EXISTS agent_sessions (
 	agent_id TEXT NOT NULL,
 	cli_session_id TEXT NOT NULL DEFAULT '',
 	last_seen_seq INTEGER NOT NULL DEFAULT 0,
+	last_effort TEXT NOT NULL DEFAULT '',
 	updated_at TEXT NOT NULL,
 	PRIMARY KEY (topic_id, agent_id)
 );
@@ -289,6 +291,7 @@ CREATE TABLE IF NOT EXISTS schedules (
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN title_source TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `CREATE UNIQUE INDEX IF NOT EXISTS idx_topics_external_key ON topics(external_key) WHERE external_key != ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN lead_agent_id TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN agent_efforts_json TEXT NOT NULL DEFAULT '{}'`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN dm_count_used INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN needs_reply_note TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN last_read_seq INTEGER NOT NULL DEFAULT 0`)
@@ -298,6 +301,7 @@ CREATE TABLE IF NOT EXISTS schedules (
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE agents ADD COLUMN avatar TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE agents ADD COLUMN account_id TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE agents ADD COLUMN reasoning_effort TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.ExecContext(ctx, `ALTER TABLE agent_sessions ADD COLUMN last_effort TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE agents ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE messages ADD COLUMN channel TEXT NOT NULL DEFAULT 'public'`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE messages ADD COLUMN recipient_agent_id TEXT NOT NULL DEFAULT ''`)
@@ -1043,7 +1047,7 @@ const topicSelectCols = `
 	   AND m.sender_type IN ('agent', 'event', 'schedule')
 	   AND m.status = 'complete'
 	   AND m.seq > t.last_read_seq) AS unread_count,
-	t.lead_agent_id, t.preferred_agent_ids_json, t.pinned, t.sort_order, t.archived_at, t.dm_count_used, t.created_at, t.updated_at`
+	t.lead_agent_id, t.preferred_agent_ids_json, t.agent_efforts_json, t.pinned, t.sort_order, t.archived_at, t.dm_count_used, t.created_at, t.updated_at`
 
 func (s *Store) ListTopics(ctx context.Context) ([]Topic, error) {
 	return s.listTopicsQuery(ctx, `WHERE t.archived_at = ''`, `ORDER BY t.pinned DESC, t.sort_order ASC, t.updated_at DESC`)
@@ -1229,6 +1233,7 @@ func (s *Store) CreateTopic(ctx context.Context, t Topic, projectIDs []string) (
 	if t.PreferredAgentIDs == nil {
 		t.PreferredAgentIDs = []string{}
 	}
+	t.AgentEfforts = normalizeAgentEfforts(t.AgentEfforts)
 	t.CreatedAt = now
 	t.UpdatedAt = now
 
@@ -1256,9 +1261,9 @@ func (s *Store) CreateTopic(ctx context.Context, t Topic, projectIDs []string) (
 
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO topics (
-			id, title, title_source, external_key, schedule_id, status, status_note, needs_reply_note, last_read_seq, lead_agent_id, preferred_agent_ids_json, pinned, sort_order, archived_at, dm_count_used, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		t.ID, t.Title, strings.TrimSpace(t.TitleSource), strings.TrimSpace(t.ExternalKey), strings.TrimSpace(t.ScheduleID), string(t.Status), t.StatusNote, t.NeedsReplyNote, t.LastReadSeq, t.LeadAgentID, marshalJSON(t.PreferredAgentIDs, "[]"),
+			id, title, title_source, external_key, schedule_id, status, status_note, needs_reply_note, last_read_seq, lead_agent_id, preferred_agent_ids_json, agent_efforts_json, pinned, sort_order, archived_at, dm_count_used, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		t.ID, t.Title, strings.TrimSpace(t.TitleSource), strings.TrimSpace(t.ExternalKey), strings.TrimSpace(t.ScheduleID), string(t.Status), t.StatusNote, t.NeedsReplyNote, t.LastReadSeq, t.LeadAgentID, marshalJSON(t.PreferredAgentIDs, "[]"), marshalJSON(t.AgentEfforts, "{}"),
 		boolToInt(t.Pinned), t.SortOrder, archivedAtRaw, t.DMCountUsed, now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano),
 	)
 	if err != nil {
@@ -1288,6 +1293,10 @@ func (s *Store) UpdateTopic(ctx context.Context, t Topic) (Topic, error) {
 	if t.PreferredAgentIDs == nil {
 		t.PreferredAgentIDs = existing.PreferredAgentIDs
 	}
+	if t.AgentEfforts == nil {
+		t.AgentEfforts = existing.AgentEfforts
+	}
+	t.AgentEfforts = normalizeAgentEfforts(t.AgentEfforts)
 	if strings.TrimSpace(t.ExternalKey) == "" {
 		t.ExternalKey = existing.ExternalKey
 	}
@@ -1323,11 +1332,11 @@ func (s *Store) UpdateTopic(ctx context.Context, t Topic) (Topic, error) {
 	_, err = s.db.ExecContext(ctx, `
 		UPDATE topics SET
 			title = ?, title_source = ?, external_key = ?, schedule_id = ?, status = ?, status_note = ?, needs_reply_note = ?, last_read_seq = ?,
-			lead_agent_id = ?, preferred_agent_ids_json = ?,
+			lead_agent_id = ?, preferred_agent_ids_json = ?, agent_efforts_json = ?,
 			pinned = ?, sort_order = ?, archived_at = ?, dm_count_used = ?, updated_at = ?
 		WHERE id = ?`,
 		t.Title, strings.TrimSpace(t.TitleSource), strings.TrimSpace(t.ExternalKey), strings.TrimSpace(t.ScheduleID), string(t.Status), t.StatusNote, t.NeedsReplyNote, t.LastReadSeq,
-		t.LeadAgentID, marshalJSON(t.PreferredAgentIDs, "[]"),
+		t.LeadAgentID, marshalJSON(t.PreferredAgentIDs, "[]"), marshalJSON(t.AgentEfforts, "{}"),
 		boolToInt(t.Pinned), t.SortOrder, archivedAtRaw, t.DMCountUsed, t.UpdatedAt.Format(time.RFC3339Nano), t.ID,
 	)
 	if err != nil {
@@ -2033,9 +2042,9 @@ func (s *Store) GetAgentSession(ctx context.Context, topicID, agentID string) (A
 	var sess AgentSession
 	var updatedRaw string
 	err := s.db.QueryRowContext(ctx, `
-		SELECT topic_id, agent_id, cli_session_id, last_seen_seq, updated_at
+		SELECT topic_id, agent_id, cli_session_id, last_seen_seq, last_effort, updated_at
 		FROM agent_sessions WHERE topic_id = ? AND agent_id = ?`, topicID, agentID,
-	).Scan(&sess.TopicID, &sess.AgentID, &sess.CLISessionID, &sess.LastSeenSeq, &updatedRaw)
+	).Scan(&sess.TopicID, &sess.AgentID, &sess.CLISessionID, &sess.LastSeenSeq, &sess.LastEffort, &updatedRaw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return AgentSession{TopicID: topicID, AgentID: agentID}, nil
 	}
@@ -2049,13 +2058,14 @@ func (s *Store) GetAgentSession(ctx context.Context, topicID, agentID string) (A
 func (s *Store) UpsertAgentSession(ctx context.Context, sess AgentSession) error {
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO agent_sessions (topic_id, agent_id, cli_session_id, last_seen_seq, updated_at)
-		VALUES (?, ?, ?, ?, ?)
+		INSERT INTO agent_sessions (topic_id, agent_id, cli_session_id, last_seen_seq, last_effort, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?)
 		ON CONFLICT(topic_id, agent_id) DO UPDATE SET
 			cli_session_id = CASE WHEN excluded.cli_session_id != '' THEN excluded.cli_session_id ELSE agent_sessions.cli_session_id END,
 			last_seen_seq = MAX(agent_sessions.last_seen_seq, excluded.last_seen_seq),
+			last_effort = excluded.last_effort,
 			updated_at = excluded.updated_at`,
-		sess.TopicID, sess.AgentID, sess.CLISessionID, sess.LastSeenSeq, now,
+		sess.TopicID, sess.AgentID, sess.CLISessionID, sess.LastSeenSeq, strings.TrimSpace(sess.LastEffort), now,
 	)
 	return err
 }
@@ -2206,21 +2216,37 @@ func scanAgent(r scanner) (Agent, error) {
 	return a, nil
 }
 
+func normalizeAgentEfforts(in map[string]string) map[string]string {
+	out := map[string]string{}
+	for k, v := range in {
+		ak := strings.TrimSpace(k)
+		av := strings.TrimSpace(v)
+		if ak == "" || av == "" {
+			continue
+		}
+		out[ak] = av
+	}
+	return out
+}
+
 func scanTopic(r scanner) (Topic, error) {
 	var t Topic
-	var statusRaw, prefRaw, archivedRaw, createdRaw, updatedRaw string
+	var statusRaw, prefRaw, effortsRaw, archivedRaw, createdRaw, updatedRaw string
 	var pinned int
 	err := r.Scan(
 		&t.ID, &t.Title, &t.TitleSource, &t.ExternalKey, &t.ScheduleID, &statusRaw, &t.StatusNote, &t.NeedsReplyNote, &t.LastReadSeq, &t.UnreadCount,
-		&t.LeadAgentID, &prefRaw, &pinned, &t.SortOrder, &archivedRaw, &t.DMCountUsed, &createdRaw, &updatedRaw,
+		&t.LeadAgentID, &prefRaw, &effortsRaw, &pinned, &t.SortOrder, &archivedRaw, &t.DMCountUsed, &createdRaw, &updatedRaw,
 	)
 	if err != nil {
 		return Topic{}, err
 	}
 	t.Status = TopicStatus(statusRaw)
 	t.PreferredAgentIDs = []string{}
+	t.AgentEfforts = map[string]string{}
 	t.Projects = []Project{}
 	unmarshalJSON(prefRaw, &t.PreferredAgentIDs)
+	unmarshalJSON(effortsRaw, &t.AgentEfforts)
+	t.AgentEfforts = normalizeAgentEfforts(t.AgentEfforts)
 	t.Pinned = pinned != 0
 	if strings.TrimSpace(archivedRaw) != "" {
 		t.Archived = true

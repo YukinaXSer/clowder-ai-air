@@ -74,6 +74,7 @@ interface SettingsModalProps {
   onChangeUIStyle: (style: UIStyle) => Promise<void> | void;
   onChangeNotificationPrefs: (next: NotificationPrefs) => void;
   onAgentsChanged: (nextAgents?: Agent[]) => Promise<void> | void;
+  onHarnessesLoaded?: (harnesses: DetectedHarness[]) => void;
   onRequestHarnessLogin?: (req: HarnessLoginRequest) => void;
   onClose: () => void;
 }
@@ -100,6 +101,7 @@ export function SettingsModal({
   onChangeUIStyle,
   onChangeNotificationPrefs,
   onAgentsChanged,
+  onHarnessesLoaded,
   onRequestHarnessLogin,
   onClose,
 }: SettingsModalProps) {
@@ -466,6 +468,7 @@ export function SettingsModal({
       const list = await api.listHarnesses(refresh);
       syncDetectedHarnesses(list);
       setHarnesses(list);
+      onHarnessesLoaded?.(list);
     } catch {
       // keep existing fallback
     } finally {

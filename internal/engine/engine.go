@@ -151,6 +151,7 @@ type Engine struct {
 	onDelegate           func(topicID, speakerID, replyMsgID string)
 	transientRetryDelays []time.Duration
 	beforeRunHook        func(ctx context.Context, agent store.Agent) (TurnAccountBinding, error)
+	defaultEffortFn      func(ctx context.Context, adapter, model string) string
 	wg                   sync.WaitGroup
 
 	streamMu sync.RWMutex
@@ -166,6 +167,34 @@ func (e *Engine) SetBeforeRunHook(fn func(ctx context.Context, agent store.Agent
 	e.mu.Lock()
 	e.beforeRunHook = fn
 	e.mu.Unlock()
+}
+
+// SetDefaultEffortLookup registers an optional callback that resolves the CLI's
+// default reasoning effort for (adapter, model) when clearing a sticky topic override.
+func (e *Engine) SetDefaultEffortLookup(fn func(ctx context.Context, adapter, model string) string) {
+	e.mu.Lock()
+	e.defaultEffortFn = fn
+	e.mu.Unlock()
+}
+
+func (e *Engine) resolveTurnEffort(ctx context.Context, tp store.Topic, agent store.Agent, cliSessID, lastEffort string) (string, string) {
+	if ov := strings.TrimSpace(tp.AgentEfforts[agent.ID]); ov != "" {
+		return ov, ov
+	}
+	if global := strings.TrimSpace(agent.ReasoningEffort); global != "" {
+		return global, global
+	}
+	if cliSessID != "" && strings.TrimSpace(lastEffort) != "" && strings.EqualFold(strings.TrimSpace(agent.Adapter), "codex") {
+		e.mu.Lock()
+		lookup := e.defaultEffortFn
+		e.mu.Unlock()
+		if lookup != nil {
+			if def := strings.TrimSpace(lookup(ctx, agent.Adapter, agent.Model)); def != "" {
+				return def, ""
+			}
+		}
+	}
+	return "", ""
 }
 
 func New(st *store.Store, runners *runtime.Registry) *Engine {
@@ -1357,6 +1386,8 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 	}
 
 	sess, _ := e.store.GetAgentSession(ctx, task.topicID, agent.ID)
+	sessLastEffort := sess.LastEffort
+	var recordedLastEffort string
 
 	apiURL, binPath, dataPath := e.getCLIEnv()
 	var commonsSchema []string
@@ -1666,11 +1697,13 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 		seg.resetActiveThinking()
 		toolStarts := map[string]time.Time{}
 		runReqSessID := requestedSessID
+		var runEffort string
+		runEffort, recordedLastEffort = e.resolveTurnEffort(ctx, tp, agent, runReqSessID, sessLastEffort)
 
 		handle, runErr := runner.Run(ctx, runtime.RunRequest{
 			AgentID:         agent.ID,
 			Model:           agent.Model,
-			ReasoningEffort: agent.ReasoningEffort,
+			ReasoningEffort: runEffort,
 			Cwd:             cwd,
 			AdditionalDirs:  additionalDirs,
 			SessionID:       runReqSessID,
@@ -1689,6 +1722,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 				_ = e.store.ClearAgentSession(context.Background(), task.topicID, agent.ID)
 				requestedSessID = ""
 				newSessID = ""
+				sessLastEffort = ""
 				retriedFresh = true
 				promptRes, seenAtStart = preparePrompt("")
 				currentPrompt = promptRes.Prompt
@@ -1968,6 +2002,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 					AgentID:      agent.ID,
 					CLISessionID: newSessID,
 					LastSeenSeq:  seenAtStart,
+					LastEffort:   recordedLastEffort,
 				})
 				e.broker.Publish(task.topicID, SSEEvent{Type: "message_deleted", Data: map[string]any{"messageId": msg.ID}})
 				e.broker.Publish(task.topicID, SSEEvent{Type: "agent_status", Data: map[string]any{"agentId": agent.ID, "status": "idle"}})
@@ -2086,6 +2121,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 			AgentID:      agent.ID,
 			CLISessionID: newSessID,
 			LastSeenSeq:  watermark,
+			LastEffort:   recordedLastEffort,
 		})
 	} else if hasModelProgress && newSessID != "" && !finalCls.SessionExpired {
 		// Preserve valid CLI session binding when a turn fails or is interrupted AFTER
@@ -2102,6 +2138,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 			AgentID:      agent.ID,
 			CLISessionID: newSessID,
 			LastSeenSeq:  preserveWatermark,
+			LastEffort:   recordedLastEffort,
 		})
 	}
 
