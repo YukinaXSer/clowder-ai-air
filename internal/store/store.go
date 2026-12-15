@@ -702,12 +702,17 @@ func (s *Store) listTopicsQuery(ctx context.Context, whereClause, orderClause st
 		return nil, err
 	}
 
+	participantsByTopic, err := s.listAllTopicMessageAgents(ctx)
+	if err != nil {
+		return nil, err
+	}
 	for i := range topics {
 		projs, err := s.listTopicProjects(ctx, topics[i].ID)
 		if err != nil {
 			return nil, err
 		}
 		topics[i].Projects = projs
+		topics[i].ParticipantAgentIDs = mergeTopicParticipantIDs(topics[i], participantsByTopic[topics[i].ID])
 	}
 	return topics, nil
 }
@@ -726,7 +731,80 @@ func (s *Store) GetTopic(ctx context.Context, id string) (Topic, error) {
 		return Topic{}, err
 	}
 	t.Projects = projs
+	msgAgents, err := s.listTopicMessageAgents(ctx, t.ID)
+	if err != nil {
+		return Topic{}, err
+	}
+	t.ParticipantAgentIDs = mergeTopicParticipantIDs(t, msgAgents)
 	return t, nil
+}
+
+func (s *Store) listAllTopicMessageAgents(ctx context.Context) (map[string][]string, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT topic_id, agent_id
+		FROM messages
+		WHERE sender_type = 'agent' AND agent_id != ''
+		GROUP BY topic_id, agent_id
+		ORDER BY topic_id ASC, MIN(seq) ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[string][]string)
+	for rows.Next() {
+		var topicID, agentID string
+		if err := rows.Scan(&topicID, &agentID); err != nil {
+			return nil, err
+		}
+		out[topicID] = append(out[topicID], agentID)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) listTopicMessageAgents(ctx context.Context, topicID string) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT agent_id
+		FROM messages
+		WHERE topic_id = ? AND sender_type = 'agent' AND agent_id != ''
+		GROUP BY agent_id
+		ORDER BY MIN(seq) ASC`, topicID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []string{}
+	for rows.Next() {
+		var agentID string
+		if err := rows.Scan(&agentID); err != nil {
+			return nil, err
+		}
+		out = append(out, agentID)
+	}
+	return out, rows.Err()
+}
+
+func mergeTopicParticipantIDs(t Topic, msgAgents []string) []string {
+	out := []string{}
+	seen := make(map[string]struct{})
+	add := func(id string) {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			return
+		}
+		if _, ok := seen[id]; ok {
+			return
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	add(t.LeadAgentID)
+	for _, id := range t.PreferredAgentIDs {
+		add(id)
+	}
+	for _, id := range msgAgents {
+		add(id)
+	}
+	return out
 }
 
 func (s *Store) listTopicProjects(ctx context.Context, topicID string) ([]Project, error) {

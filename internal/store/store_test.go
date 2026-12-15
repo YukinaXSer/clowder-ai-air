@@ -435,3 +435,71 @@ func TestAgentSeenMessagesAndLegacyBackfill(t *testing.T) {
 		t.Fatalf("expected backfill to stay one-time idempotent after clear, got %+v", seenThird)
 	}
 }
+
+func TestTopicParticipantAgentIDs(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(filepath.Join(t.TempDir(), "participants.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer s.Close()
+
+	emptyTopic, err := s.CreateTopic(ctx, Topic{Title: "空话题"}, nil)
+	if err != nil {
+		t.Fatalf("create empty topic: %v", err)
+	}
+	if emptyTopic.ParticipantAgentIDs == nil || len(emptyTopic.ParticipantAgentIDs) != 0 {
+		t.Fatalf("expected non-nil empty participantAgentIds, got %#v", emptyTopic.ParticipantAgentIDs)
+	}
+
+	activeTopic, err := s.CreateTopic(ctx, Topic{
+		Title:             "多成员协作",
+		LeadAgentID:       "claude",
+		PreferredAgentIDs: []string{"codex", "claude"},
+	}, nil)
+	if err != nil {
+		t.Fatalf("create active topic: %v", err)
+	}
+	// User messages and duplicate agent messages should not pollute or duplicate participant list.
+	_, _ = s.CreateMessage(ctx, Message{TopicID: activeTopic.ID, SenderType: SenderUser, Content: "hello", Status: StatusComplete})
+	_, _ = s.CreateMessage(ctx, Message{TopicID: activeTopic.ID, SenderType: SenderAgent, AgentID: "deepseek", Content: "hi", Status: StatusComplete})
+	_, _ = s.CreateMessage(ctx, Message{TopicID: activeTopic.ID, SenderType: SenderAgent, AgentID: "claude", Content: "reply", Status: StatusComplete})
+	_, _ = s.CreateMessage(ctx, Message{TopicID: activeTopic.ID, SenderType: SenderAgent, AgentID: "deepseek", Content: "again", Status: StatusComplete})
+
+	gotSingle, err := s.GetTopic(ctx, activeTopic.ID)
+	if err != nil {
+		t.Fatalf("get topic: %v", err)
+	}
+	want := []string{"claude", "codex", "deepseek"}
+	if len(gotSingle.ParticipantAgentIDs) != len(want) {
+		t.Fatalf("GetTopic participantAgentIds = %v, want %v", gotSingle.ParticipantAgentIDs, want)
+	}
+	for i := range want {
+		if gotSingle.ParticipantAgentIDs[i] != want[i] {
+			t.Fatalf("GetTopic participantAgentIds[%d] = %q, want %q", i, gotSingle.ParticipantAgentIDs[i], want[i])
+		}
+	}
+
+	listed, err := s.ListTopics(ctx)
+	if err != nil {
+		t.Fatalf("list topics: %v", err)
+	}
+	var found *Topic
+	for i := range listed {
+		if listed[i].ID == activeTopic.ID {
+			found = &listed[i]
+			break
+		}
+	}
+	if found == nil {
+		t.Fatalf("active topic missing from ListTopics")
+	}
+	if len(found.ParticipantAgentIDs) != len(want) {
+		t.Fatalf("ListTopics participantAgentIds = %v, want %v", found.ParticipantAgentIDs, want)
+	}
+	for i := range want {
+		if found.ParticipantAgentIDs[i] != want[i] {
+			t.Fatalf("ListTopics participantAgentIds[%d] = %q, want %q", i, found.ParticipantAgentIDs[i], want[i])
+		}
+	}
+}

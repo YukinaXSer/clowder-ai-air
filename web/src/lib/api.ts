@@ -33,6 +33,7 @@ export interface Topic {
   leadAgentId: string;
   projects: Project[];
   preferredAgentIds: string[];
+  participantAgentIds?: string[];
   pinned: boolean;
   archived: boolean;
   archivedAt?: string;

@@ -131,6 +131,7 @@ export function App() {
   const [agents, setAgents] = useState<Agent[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [topics, setTopics] = useState<Topic[]>([]);
+  const [archivedTopics, setArchivedTopics] = useState<Topic[]>([]);
   const [topicsLoaded, setTopicsLoaded] = useState(false);
   const [works, setWorks] = useState<Work[]>([]);
   const [worksOpen, setWorksOpen] = useState(false);
@@ -427,7 +428,10 @@ export function App() {
 
   const refreshTopics = useCallback(async () => {
     try {
-      const list = await api.listTopics();
+      const [list, archivedList] = await Promise.all([
+        api.listTopics(),
+        api.listTopics({ archived: "only" }).catch(() => [] as Topic[]),
+      ]);
       const map = new Map<string, Topic>();
       for (const t of list) {
         map.set(t.id, t);
@@ -440,6 +444,7 @@ export function App() {
       knownTopicsRef.current = map;
       initialTopicsSeededRef.current = true;
       setTopics(list);
+      setArchivedTopics(archivedList);
       setActiveTopicId((prev) => {
         if (prev) return prev;
         return list[0]?.id ?? null;
@@ -677,8 +682,14 @@ export function App() {
 
         if (updated.archived) {
           setTopics((prev) => prev.filter((t) => t.id !== updated.id));
+          setArchivedTopics((prev) => {
+            const exists = prev.some((t) => t.id === updated.id);
+            if (!exists) return [updated, ...prev];
+            return prev.map((t) => (t.id === updated.id ? updated : t));
+          });
           setExternalTopic((prev) => (prev?.id === updated.id ? updated : prev));
         } else {
+          setArchivedTopics((prev) => prev.filter((t) => t.id !== updated.id));
           setTopics((prev) => {
             const exists = prev.some((t) => t.id === updated.id);
             if (!exists) return [updated, ...prev];
@@ -700,6 +711,7 @@ export function App() {
           setActiveTopicId((curr) => (curr === topicId ? next[0]?.id ?? null : curr));
           return next;
         });
+        setArchivedTopics((prev) => prev.filter((t) => t.id !== topicId));
         setExternalTopic((prev) => (prev?.id === topicId ? null : prev));
       },
       onWorkPublished: (work) => {
@@ -1154,6 +1166,8 @@ export function App() {
     <div className="app-shell">
       <Sidebar
         topics={topics}
+        archivedTopics={archivedTopics}
+        agents={agents}
         activeTopicId={activeTopicId}
         newTopicActive={showDraftCanvas}
         worksActive={worksOpen}
@@ -1187,6 +1201,9 @@ export function App() {
         }}
         onArchiveTopic={(t) => {
           void handleArchiveTopic(t);
+        }}
+        onUnarchiveTopic={(t) => {
+          void handleUnarchiveTopic(t.id);
         }}
         onOpenSettings={() => setSettingsOpen(true)}
         onOpenSearch={(q = "") => {

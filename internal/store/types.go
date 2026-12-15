@@ -135,10 +135,11 @@ type Topic struct {
 	NeedsReplyNote    string      `json:"needsReplyNote,omitempty"`
 	LastReadSeq       int64       `json:"lastReadSeq"`
 	UnreadCount       int         `json:"unreadCount"`
-	LeadAgentID       string      `json:"leadAgentId"`
-	Projects          []Project   `json:"projects"`
-	PreferredAgentIDs []string    `json:"preferredAgentIds"`
-	Pinned            bool        `json:"pinned"`
+	LeadAgentID         string      `json:"leadAgentId"`
+	Projects            []Project   `json:"projects"`
+	PreferredAgentIDs   []string    `json:"preferredAgentIds"`
+	ParticipantAgentIDs []string    `json:"participantAgentIds"`
+	Pinned              bool        `json:"pinned"`
 	Archived          bool        `json:"archived"`
 	ArchivedAt        *time.Time  `json:"archivedAt,omitempty"`
 	DMCountUsed       int         `json:"dmCountUsed"`
