@@ -73,7 +73,6 @@ func BuiltinSpecs() []AdapterSpec {
 			Label:               "Antigravity",
 			Binary:              "agy",
 			Color:               "#3186FF",
-			SupportsSteer:       true,
 			FallbackModels:      []string{"gemini-2.5-pro", "claude-opus-4-6"},
 			DefaultEffortLevels: []string{"none", "low", "medium", "high", "xhigh", "max"},
 			ProbeModels:         probeAntigravityModels,

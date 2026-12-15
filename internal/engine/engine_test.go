@@ -2247,3 +2247,144 @@ func TestSteerPreservesSealedSegmentHandoffOnEmptyTail(t *testing.T) {
 		t.Fatalf("expected codex woken by preserved segment handoff, got %v", gotCalls)
 	}
 }
+
+func TestAntigravityQueuesUserAndDMWithoutPrematureSeen(t *testing.T) {
+	dir := t.TempDir()
+	fakeAgy := filepath.Join(dir, "agy")
+	startedFile := filepath.Join(dir, "turn1.started")
+	gateFile := filepath.Join(dir, "turn1.release")
+
+	script := fmt.Sprintf(`#!/bin/sh
+IFS= read -r line
+resume=""
+for arg in "$@"; do
+  if [ "$prev" = "--resume" ]; then
+    resume="$arg"
+  fi
+  prev="$arg"
+done
+printf '{"event":"init","init":{"conversation_id":"conv-agy-1","cwd":"/tmp"}}\n'
+if [ -z "$resume" ]; then
+  printf '{"event":"step_update","step_update":{"conversation_id":"conv-agy-1","step_index":1,"state":"ACTIVE","step_type":"response","text_delta":"first-turn"}}\n'
+  touch %q
+  while [ ! -f %q ]; do
+    sleep 0.02
+  done
+  printf '{"event":"result","result":{"conversation_id":"conv-agy-1","status":"SUCCESS","response":"first-turn"}}\n'
+else
+  printf '{"event":"step_update","step_update":{"conversation_id":"conv-agy-1","step_index":1,"state":"ACTIVE","step_type":"response","text_delta":"resumed-turn"}}\n'
+  printf '{"event":"result","result":{"conversation_id":"conv-agy-1","status":"SUCCESS","response":"resumed-turn"}}\n'
+fi
+`, startedFile, gateFile)
+	if err := os.WriteFile(fakeAgy, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := store.Open(filepath.Join(dir, "agy-queue.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	ctx := context.Background()
+	for _, a := range []store.Agent{
+		{ID: "antigravity", Name: "斑斑", DisplayName: "斑斑", Adapter: "antigravity", Aliases: []string{"antigravity"}, Available: true},
+		{ID: "codex", Name: "砚砚", DisplayName: "砚砚", Adapter: "mock", Aliases: []string{"codex"}, Available: true},
+	} {
+		if _, err := st.CreateAgent(ctx, a); err != nil {
+			t.Fatalf("create agent: %v", err)
+		}
+	}
+
+	reg := runtime.NewDefaultRegistry()
+	reg.Register("antigravity", &runtime.AntigravityRunner{Binary: fakeAgy})
+	eng := New(st, reg)
+	eng.SetCLIEnv("http://127.0.0.1:3030", "/usr/local/bin/clowder", "/tmp/test-clowder.db")
+
+	tp, err := st.CreateTopic(ctx, store.Topic{Title: "斑斑排队不丢消息"}, nil)
+	if err != nil {
+		t.Fatalf("create topic: %v", err)
+	}
+
+	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@斑斑 先跑第一轮"}); err != nil {
+		t.Fatalf("post initial: %v", err)
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, statErr := os.Stat(startedFile); statErr == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, statErr := os.Stat(startedFile); statErr != nil {
+		t.Fatalf("timed out waiting for fake agy turn 1 to start")
+	}
+
+	dmRes, err := eng.SendPeerDM(ctx, PeerDMInput{
+		TopicID:     tp.ID,
+		FromAgentID: "codex",
+		ToAgentID:   "antigravity",
+		Content:     "本地实测更快，先看状态",
+	})
+	if err != nil {
+		t.Fatalf("send peer dm: %v", err)
+	}
+	if dmRes.Delivered != "queued" {
+		t.Fatalf("expected antigravity DM to queue instead of steering, got %q", dmRes.Delivered)
+	}
+
+	u2, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@斑斑 收到请回复"})
+	if err != nil {
+		t.Fatalf("post u2: %v", err)
+	}
+	if u2.Message.RoutingNote != "" {
+		t.Fatalf("expected queued user follow-up without live-steer RoutingNote, got %q", u2.Message.RoutingNote)
+	}
+
+	seenBeforeExit, err := st.ListSeenMessageIDs(ctx, tp.ID, "antigravity")
+	if err != nil {
+		t.Fatalf("list seen: %v", err)
+	}
+	if seenBeforeExit[dmRes.Message.ID] || seenBeforeExit[u2.Message.ID] {
+		t.Fatalf("expected queued DM and user message NOT marked seen before turn 1 ends, got %+v", seenBeforeExit)
+	}
+
+	if err := os.WriteFile(gateFile, []byte("go"), 0o644); err != nil {
+		t.Fatalf("release gate: %v", err)
+	}
+	eng.Wait()
+
+	msgs, err := st.ListMessages(ctx, tp.ID, 0)
+	if err != nil {
+		t.Fatalf("list messages: %v", err)
+	}
+	var agyPublic []store.Message
+	var agyDM []store.Message
+	for _, m := range msgs {
+		if m.AgentID != "antigravity" {
+			continue
+		}
+		if m.Channel == store.ChannelDM {
+			agyDM = append(agyDM, m)
+		} else {
+			agyPublic = append(agyPublic, m)
+		}
+	}
+	if len(agyPublic) != 2 {
+		t.Fatalf("expected 2 separate public replies (first + queued follow-up), got %d: %+v", len(agyPublic), agyPublic)
+	}
+	if agyPublic[0].Content != "first-turn" || agyPublic[1].Content != "resumed-turn" {
+		t.Fatalf("unexpected public replies: %+v", agyPublic)
+	}
+	if len(agyDM) != 1 || agyDM[0].Content != "resumed-turn" {
+		t.Fatalf("expected 1 isolated DM reply, got %+v", agyDM)
+	}
+	seenAfter, err := st.ListSeenMessageIDs(ctx, tp.ID, "antigravity")
+	if err != nil {
+		t.Fatalf("list seen after: %v", err)
+	}
+	if !seenAfter[dmRes.Message.ID] || !seenAfter[u2.Message.ID] {
+		t.Fatalf("expected queued DM and user message marked seen after processing, got %+v", seenAfter)
+	}
+}

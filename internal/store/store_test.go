@@ -976,3 +976,73 @@ func TestSealMessageSegmentAndFinalizePreservation(t *testing.T) {
 		t.Fatalf("expected PreserveSeq CreatedAt=%v preserved, got %v", stayCreated, finalStay.CreatedAt)
 	}
 }
+
+func TestLatestVisiblePublicSeqCrossProcess(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "shared.db")
+
+	sOld, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("open sOld: %v", err)
+	}
+	defer sOld.Close()
+
+	sNew, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("open sNew: %v", err)
+	}
+	defer sNew.Close()
+
+	tp, err := sOld.CreateTopic(ctx, Topic{Title: "跨进程可见序号"}, nil)
+	if err != nil {
+		t.Fatalf("create topic: %v", err)
+	}
+	u1, err := sOld.CreateMessage(ctx, Message{
+		TopicID:    tp.ID,
+		Channel:    ChannelPublic,
+		SenderType: SenderUser,
+		Content:    "第一条",
+		Status:     StatusComplete,
+	})
+	if err != nil {
+		t.Fatalf("create u1: %v", err)
+	}
+
+	// Prime sOld's local state, then also notify an unflushed in-memory streaming seq.
+	if got := sOld.LatestVisiblePublicSeq(tp.ID); got != u1.Seq {
+		t.Fatalf("expected initial latest seq=%d, got %d", u1.Seq, got)
+	}
+
+	// Simulate the successor instance creating a newer visible public message (and DM message which must be ignored).
+	u2, err := sNew.CreateMessage(ctx, Message{
+		TopicID:    tp.ID,
+		Channel:    ChannelPublic,
+		SenderType: SenderUser,
+		Content:    "新实例写入",
+		Status:     StatusComplete,
+	})
+	if err != nil {
+		t.Fatalf("create u2: %v", err)
+	}
+	if _, err := sNew.CreateMessage(ctx, Message{
+		TopicID:          tp.ID,
+		Channel:          ChannelDM,
+		SenderType:       SenderAgent,
+		AgentID:          "codex",
+		RecipientAgentID: "antigravity",
+		Content:          "私聊不计入公屏",
+		Status:           StatusComplete,
+	}); err != nil {
+		t.Fatalf("create dm: %v", err)
+	}
+
+	if got := sOld.LatestVisiblePublicSeq(tp.ID); got != u2.Seq {
+		t.Fatalf("expected draining sOld to see successor public seq=%d, got %d", u2.Seq, got)
+	}
+
+	// Same-process unflushed progress bumped via NotifyVisiblePublicSeq must also remain visible.
+	sOld.NotifyVisiblePublicSeq(tp.ID, u2.Seq+5)
+	if got := sOld.LatestVisiblePublicSeq(tp.ID); got != u2.Seq+5 {
+		t.Fatalf("expected in-memory bump seq=%d, got %d", u2.Seq+5, got)
+	}
+}

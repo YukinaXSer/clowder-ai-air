@@ -98,24 +98,19 @@ func TestAgyStreamParserAndSteer(t *testing.T) {
 		t.Fatalf("expected denied_actions to emit EventError, got %+v", deniedEvents)
 	}
 
-	// End-to-end fake agy binary verifying bidirectional stream-json + Steer().
+	// End-to-end fake agy binary verifying stream-json single-turn execution + ErrSteerUnsupported.
 	binDir := t.TempDir()
 	fakeAgy := filepath.Join(binDir, "agy")
 	script := `#!/bin/sh
-while IFS= read -r line; do
-  case "$line" in
-    *"turn1"*)
-      printf '{"event":"init","init":{"cwd":"/tmp"}}\n'
-      printf '{"event":"step_update","step_update":{"conversation_id":"conv-live","step_index":1,"state":"ACTIVE","step_type":"response","text_delta":"first-"}}\n'
-      sleep 0.15
-      printf '{"event":"result","result":{"conversation_id":"conv-live","status":"SUCCESS","response":"first-"}}\n'
-      ;;
-    *"turn2"*)
-      printf '{"event":"step_update","step_update":{"conversation_id":"conv-live","step_index":2,"state":"DONE","step_type":"response","text_delta":"steered"}}\n'
-      printf '{"event":"result","result":{"conversation_id":"conv-live","status":"SUCCESS","response":"steered"}}\n'
-      ;;
-  esac
-done
+IFS= read -r line
+case "$line" in
+  *"turn1"*)
+    printf '{"event":"init","init":{"cwd":"/tmp"}}\n'
+    printf '{"event":"step_update","step_update":{"conversation_id":"conv-live","step_index":1,"state":"ACTIVE","step_type":"response","text_delta":"first-turn"}}\n'
+    sleep 0.15
+    printf '{"event":"result","result":{"conversation_id":"conv-live","status":"SUCCESS","response":"first-turn"}}\n'
+    ;;
+esac
 `
 	if err := os.WriteFile(fakeAgy, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
@@ -128,8 +123,8 @@ done
 	if err != nil {
 		t.Fatalf("agy run failed: %v", err)
 	}
-	if err := handle.Steer(ctx, "turn2"); err != nil {
-		t.Fatalf("agy steer failed: %v", err)
+	if err := handle.Steer(ctx, "turn2"); !errors.Is(err, ErrSteerUnsupported) {
+		t.Fatalf("expected ErrSteerUnsupported from agy handle.Steer, got %v", err)
 	}
 	var combined string
 	for ev := range handle.Events() {
@@ -140,8 +135,8 @@ done
 			t.Fatalf("unexpected error: %s", ev.Err)
 		}
 	}
-	if combined != "first-steered" {
-		t.Fatalf("expected first-steered, got %q", combined)
+	if combined != "first-turn" {
+		t.Fatalf("expected first-turn, got %q", combined)
 	}
 }
 

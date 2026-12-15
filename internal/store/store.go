@@ -1598,19 +1598,12 @@ func (s *Store) NotifyVisiblePublicSeq(topicID string, seq int64) {
 }
 
 // LatestVisiblePublicSeq returns the highest seq of any visible public message in a topic
-// (excluding still-empty streaming placeholders).
+// (excluding still-empty streaming placeholders). Always reconciles against SQLite so
+// hot-handover draining predecessors observe messages created by the active successor.
 func (s *Store) LatestVisiblePublicSeq(topicID string) int64 {
 	if topicID == "" {
 		return 0
 	}
-	s.publicSeqMu.Lock()
-	if s.publicMaxSeq != nil {
-		if v, ok := s.publicMaxSeq[topicID]; ok {
-			s.publicSeqMu.Unlock()
-			return v
-		}
-	}
-	s.publicSeqMu.Unlock()
 
 	var maxSeq int64
 	_ = s.db.QueryRow(`

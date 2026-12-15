@@ -6,27 +6,27 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"strings"
-	"sync"
 )
 
-// AntigravityRunner invokes `agy --print --input-format stream-json --output-format stream-json`
-// with a bidirectional stdin pipe so mid-turn Steer() messages are queued live.
+// AntigravityRunner invokes `agy --print --input-format stream-json --output-format stream-json`,
+// passing the initial prompt over stdin to avoid OS argument-length limits.
+// Note: `agy` queues stream-json stdin lines until the active turn and all background
+// tasks finish, so true mid-turn Steer() is unsupported and returns ErrSteerUnsupported
+// so Clowder queues follow-ups without prematurely marking unseen messages as seen.
 type AntigravityRunner struct {
 	Binary string // defaults to "agy"
 }
 
 type agyRunHandle struct {
 	events <-chan Event
-
-	mu           sync.Mutex
-	stdin        io.WriteCloser
-	closed       bool
-	pendingTurns int
 }
 
 func (h *agyRunHandle) Events() <-chan Event { return h.events }
+
+func (h *agyRunHandle) Steer(_ context.Context, _ string, _ ...Attachment) error {
+	return ErrSteerUnsupported
+}
 
 func marshalAgyUserFrame(text string, attachments []Attachment) ([]byte, error) {
 	full := composePromptWithSystemAndImages(text, "", false, attachments)
@@ -44,51 +44,6 @@ func marshalAgyUserFrame(text string, attachments []Attachment) ([]byte, error) 
 		return nil, err
 	}
 	return append(b, '\n'), nil
-}
-
-func (h *agyRunHandle) Steer(ctx context.Context, text string, attachments ...Attachment) error {
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	frame, err := marshalAgyUserFrame(text, attachments)
-	if err != nil {
-		return err
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.closed || h.stdin == nil {
-		return ErrSteerClosed
-	}
-	if _, err := h.stdin.Write(frame); err != nil {
-		return err
-	}
-	h.pendingTurns++
-	return nil
-}
-
-func (h *agyRunHandle) onTurnResult() {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.pendingTurns > 0 {
-		h.pendingTurns--
-	}
-	if h.pendingTurns == 0 && !h.closed {
-		h.closed = true
-		if h.stdin != nil {
-			_ = h.stdin.Close()
-		}
-	}
-}
-
-func (h *agyRunHandle) closeStdin() {
-	h.mu.Lock()
-	if !h.closed {
-		h.closed = true
-		if h.stdin != nil {
-			_ = h.stdin.Close()
-		}
-	}
-	h.mu.Unlock()
 }
 
 func buildAntigravityArgs(req RunRequest) []string {
@@ -141,17 +96,14 @@ func (r *AntigravityRunner) Run(ctx context.Context, req RunRequest) (RunHandle,
 	}
 
 	ch := make(chan Event, 64)
-	handle := &agyRunHandle{
-		events:       ch,
-		stdin:        proc.stdin,
-		pendingTurns: 1,
-	}
+	handle := &agyRunHandle{events: ch}
 
 	if _, err := proc.stdin.Write(initialFrame); err != nil {
-		handle.closeStdin()
+		_ = proc.stdin.Close()
 		_ = proc.waitAndFinish()
 		return nil, fmt.Errorf("write agy initial prompt: %w", err)
 	}
+	_ = proc.stdin.Close()
 
 	parser := &agyStreamParser{
 		emittedTools:   map[int]string{},
@@ -160,7 +112,6 @@ func (r *AntigravityRunner) Run(ctx context.Context, req RunRequest) (RunHandle,
 
 	go func() {
 		defer close(ch)
-		defer handle.closeStdin()
 
 		emit := func(ev Event) {
 			select {
@@ -177,15 +128,12 @@ func (r *AntigravityRunner) Run(ctx context.Context, req RunRequest) (RunHandle,
 			if len(line) == 0 {
 				continue
 			}
-			isResult := parser.HandleLine(line, func(ev Event) {
+			parser.HandleLine(line, func(ev Event) {
 				if ev.Kind == EventError {
 					sawError = true
 				}
 				emit(ev)
 			})
-			if isResult {
-				handle.onTurnResult()
-			}
 		}
 
 		waitErr := proc.waitAndFinish()
