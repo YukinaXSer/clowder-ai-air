@@ -163,6 +163,7 @@
 .lib-body {
   flex: 1;
   min-height: 0;
+  overflow-x: hidden;
   overflow-y: auto;
   overflow-anchor: none;
   padding: 18px 24px 64px;
@@ -720,6 +721,8 @@
   line-height: 1.6;
   color: var(--ink-strong);
   resize: vertical;
+  overflow-x: hidden;
+  overflow-wrap: anywhere;
   outline: none;
   transition: border-color 120ms ease, box-shadow 120ms ease;
 }

@@ -7,6 +7,7 @@
   flex-direction: column;
   align-items: center;
   padding: 28px 24px 16px;
+  overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
 }
@@ -14,6 +15,7 @@
 .draft-stage-inner {
   width: 100%;
   max-width: 720px;
+  min-width: 0;
   margin: auto 0;
   display: flex;
   flex-direction: column;

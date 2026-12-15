@@ -178,3 +178,59 @@ test("settings modal scrollable bodies keep flex scroll container rules", () => 
     "GeneralSettingsTab.css must override .settings-body spacing with higher specificity",
   );
 });
+
+test("composer editor, pills, and textareas prevent horizontal scrollbars", () => {
+  const composerCss = fs.readFileSync(
+    path.join(SRC_DIR, "components/Composer.css"),
+    "utf8",
+  );
+  const editorMatch = composerCss.match(/\.rich-composer-editor\s*\{([\s\S]*?)\}/);
+  assert.ok(editorMatch, "Composer.css must define .rich-composer-editor");
+  assert.match(editorMatch[1], /overflow-x:\s*hidden\b/);
+  assert.match(editorMatch[1], /overflow-wrap:\s*anywhere\b/);
+  assert.match(editorMatch[1], /min-width:\s*0\b/);
+
+  const pillMatch = composerCss.match(/\.composer-pill\s*\{([\s\S]*?)\}/);
+  assert.ok(pillMatch, "Composer.css must define .composer-pill");
+  assert.match(pillMatch[1], /max-width:\s*calc\(100%\s*-\s*2px\)/);
+
+  const pillLabelMatch = composerCss.match(/\.composer-pill-label\s*\{([\s\S]*?)\}/);
+  assert.ok(pillLabelMatch, "Composer.css must define .composer-pill-label");
+  assert.match(pillLabelMatch[1], /overflow:\s*hidden\b/);
+  assert.match(pillLabelMatch[1], /text-overflow:\s*ellipsis\b/);
+
+  const textareaChecks: Array<[string, RegExp]> = [
+    ["styles/primitives.css", /\.field textarea\s*\{([\s\S]*?)\}/],
+    ["components/SchedulesView.css", /\.sched-prompt-ta\s*\{([\s\S]*?)\}/],
+    ["components/LibraryView.css", /\.lib-textarea\s*\{([\s\S]*?)\}/],
+    ["components/AccountsSettingsTab.css", /\.acct-textarea\s*\{([\s\S]*?)\}/],
+  ];
+  for (const [rel, re] of textareaChecks) {
+    const css = fs.readFileSync(path.join(SRC_DIR, rel), "utf8");
+    const m = css.match(re);
+    assert.ok(m, `${rel} must define ${re}`);
+    assert.match(m[1], /overflow-x:\s*hidden\b/, `${rel} textarea must set overflow-x: hidden`);
+    assert.match(m[1], /overflow-wrap:\s*anywhere\b/, `${rel} textarea must set overflow-wrap: anywhere`);
+  }
+});
+
+test("every overflow-y scroll container explicitly declares overflow-x", () => {
+  const cssFiles = walkFiles(SRC_DIR, [".css"]);
+  const violations: string[] = [];
+  for (const file of cssFiles) {
+    const rel = relSrc(file);
+    const clean = stripCssComments(fs.readFileSync(file, "utf8"));
+    for (const m of clean.matchAll(/([^{}]+)\{([^{}]+)\}/g)) {
+      const sel = m[1].replace(/\s+/g, " ").trim();
+      const body = m[2];
+      if (/\boverflow-y\s*:\s*(auto|scroll)\b/.test(body) && !/\boverflow-x\s*:/.test(body)) {
+        violations.push(`${rel}: ${sel}`);
+      }
+    }
+  }
+  assert.deepEqual(
+    violations,
+    [],
+    `Rules with overflow-y: auto/scroll must explicitly declare overflow-x:\n${violations.join("\n")}`,
+  );
+});

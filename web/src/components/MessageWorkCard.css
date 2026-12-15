@@ -194,6 +194,7 @@
 .msg-work-inline-doc {
   padding: 14px 16px;
   max-height: 420px;
+  overflow-x: hidden;
   overflow-y: auto;
 }
 
@@ -201,12 +202,14 @@
   margin: 0;
   padding: 12px 14px;
   max-height: 400px;
-  overflow: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
   font-family: var(--font-code);
   font-size: 12px;
   line-height: 1.55;
   color: var(--ink);
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
   word-break: break-word;
 }
 

@@ -8,6 +8,7 @@
 .composer-box {
   position: relative;
   max-width: 720px;
+  min-width: 0;
   margin: 0 auto;
   border-radius: 12px;
   background: var(--subtle);
@@ -52,13 +53,16 @@
 
 .rich-composer-editor {
   width: 100%;
+  min-width: 0;
+  padding-right: 2px;
+  overflow-x: hidden;
   overflow-y: auto;
   outline: none;
   background: transparent;
   color: var(--ink-strong);
   font-family: var(--font-body);
   white-space: pre-wrap;
-  overflow-wrap: break-word;
+  overflow-wrap: anywhere;
   word-break: normal;
   cursor: text;
 }
@@ -81,6 +85,7 @@
   display: inline-flex;
   align-items: baseline;
   gap: 4px;
+  max-width: calc(100% - 2px);
   padding: 0 6px 0 2.5px;
   margin: 0 1px;
   border-radius: 6px;
@@ -144,6 +149,9 @@
 }
 
 .composer-pill-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
@@ -164,6 +172,7 @@
   left: 0;
   width: 300px;
   max-height: 230px;
+  overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
   background: var(--elevated);
@@ -192,6 +201,7 @@
 
 .draft-composer {
   position: relative;
+  min-width: 0;
   border-radius: 14px;
   background: var(--subtle);
   box-shadow: 0 0 0 1px var(--hairline);

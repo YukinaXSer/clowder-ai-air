@@ -212,6 +212,7 @@
 
 .member-pop-list {
   max-height: 240px;
+  overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
   display: flex;

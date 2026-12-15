@@ -574,6 +574,11 @@
   resize: none;
 }
 
+.field textarea {
+  overflow-x: hidden;
+  overflow-wrap: anywhere;
+}
+
 .field input:hover,
 .field textarea:hover,
 .field select:hover {

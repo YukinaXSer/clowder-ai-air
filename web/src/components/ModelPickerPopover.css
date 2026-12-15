@@ -91,6 +91,7 @@
 
 .model-pop-a-list {
   max-height: 196px;
+  overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 6px 4px 8px 8px;

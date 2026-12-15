@@ -55,6 +55,7 @@
 .update-modal__body {
   flex: 1 1 auto;
   min-height: 150px;
+  overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 16px 20px 20px;

@@ -401,6 +401,7 @@
   display: inline-flex;
   align-items: baseline;
   gap: 4px;
+  max-width: calc(100% - 2px);
   padding: 0 6px 0 2.5px;
   margin: 0 1px;
   border-radius: 6px;
@@ -442,6 +443,7 @@
   display: inline-flex;
   align-items: baseline;
   gap: 3px;
+  max-width: calc(100% - 2px);
   padding: 0 6px 0 5px;
   margin: 0 1px;
   border-radius: 6px;
@@ -458,6 +460,13 @@
 :root[data-theme="dark"] .md-mode-chip {
   color: color-mix(in srgb, var(--amber) 72%, var(--ink-strong));
   background-color: color-mix(in srgb, var(--amber) 20%, rgba(255, 255, 255, 0.06));
+}
+
+.md-mention-chip > span:last-child,
+.md-mode-chip > span:last-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* Images */

@@ -265,6 +265,7 @@
 
 .wt-pop-body {
   padding: 6px;
+  overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
   display: flex;
