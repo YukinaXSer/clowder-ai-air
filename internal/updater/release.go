@@ -1,0 +1,327 @@
+package updater
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const (
+	DefaultRepo    = "liu-zhengdong/clowder-ai"
+	DefaultAPIBase = "https://api.github.com"
+)
+
+// Release describes a GitHub Release payload.
+type Release struct {
+	TagName string  `json:"tag_name"`
+	Name    string  `json:"name"`
+	HTMLURL string  `json:"html_url"`
+	Body    string  `json:"body"`
+	Assets  []Asset `json:"assets"`
+}
+
+// Asset describes a single downloadable file in a GitHub Release.
+type Asset struct {
+	Name               string `json:"name"`
+	BrowserDownloadURL string `json:"browser_download_url"`
+}
+
+// FindAsset returns the release asset matching name (exact match).
+func (r *Release) FindAsset(name string) *Asset {
+	if r == nil {
+		return nil
+	}
+	for i := range r.Assets {
+		if r.Assets[i].Name == name {
+			return &r.Assets[i]
+		}
+	}
+	return nil
+}
+
+// FetchRelease queries GitHub Releases API for the latest release (when tag == "")
+// or a specific release tag.
+func FetchRelease(apiBase, repo, tag, currentVersion string) (*Release, error) {
+	base := strings.TrimRight(strings.TrimSpace(apiBase), "/")
+	if base == "" {
+		base = DefaultAPIBase
+	}
+	repo = strings.TrimSpace(repo)
+	if repo == "" {
+		repo = DefaultRepo
+	}
+	endpoint := fmt.Sprintf("%s/repos/%s/releases/latest", base, repo)
+	if strings.TrimSpace(tag) != "" {
+		endpoint = fmt.Sprintf("%s/repos/%s/releases/tags/%s", base, repo, strings.TrimSpace(tag))
+	}
+
+	req, err := http.NewRequest(http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("User-Agent", userAgentFor(currentVersion))
+	applyGitHubAuth(req)
+
+	client := &http.Client{Timeout: 20 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("查询 GitHub Release 失败: %w", err)
+	}
+	defer resp.Body.Close()
+
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, fmt.Errorf("未找到发布版本（%s）。如尚未发布 Release，可用 `clowder update --from-source` 从本地源码更新", endpoint)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("GitHub API 返回 HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+
+	var rel Release
+	if err := json.Unmarshal(body, &rel); err != nil {
+		return nil, fmt.Errorf("解析 GitHub Release 失败: %w", err)
+	}
+	if strings.TrimSpace(rel.TagName) == "" {
+		return nil, errors.New("release tag_name is empty")
+	}
+	return &rel, nil
+}
+
+// DownloadToFile streams urlStr to destPath (capped at 512 MiB) and fsyncs.
+func DownloadToFile(urlStr, destPath, currentVersion string) error {
+	req, err := http.NewRequest(http.MethodGet, urlStr, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", userAgentFor(currentVersion))
+	applyGitHubAuth(req)
+
+	client := &http.Client{Timeout: 180 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	f, err := os.Create(destPath)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if _, err := io.Copy(f, io.LimitReader(resp.Body, 512<<20)); err != nil {
+		return err
+	}
+	return f.Sync()
+}
+
+// ParseChecksums parses sha256sum output (single-line .sha256 or multi-line checksums.txt).
+func ParseChecksums(content string) map[string]string {
+	out := map[string]string{}
+	for _, line := range strings.Split(content, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) == 1 && len(fields[0]) == 64 {
+			out[""] = strings.ToLower(fields[0])
+			continue
+		}
+		if len(fields) < 2 {
+			continue
+		}
+		sum := strings.ToLower(fields[0])
+		name := strings.TrimPrefix(fields[1], "*")
+		name = filepath.Base(name)
+		out[name] = sum
+	}
+	return out
+}
+
+// VerifyFileSHA256 asserts that filePath's SHA-256 hex digest matches expectedHex.
+func VerifyFileSHA256(filePath, expectedHex string) error {
+	f, err := os.Open(filePath)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return err
+	}
+	actual := hex.EncodeToString(h.Sum(nil))
+	if !strings.EqualFold(actual, strings.TrimSpace(expectedHex)) {
+		return fmt.Errorf("SHA-256 校验失败：期望 %s，实际 %s", expectedHex, actual)
+	}
+	return nil
+}
+
+// NormalizeVersionTag trims whitespace and a leading "v"/"V".
+func NormalizeVersionTag(v string) string {
+	v = strings.TrimSpace(v)
+	v = strings.TrimPrefix(v, "v")
+	v = strings.TrimPrefix(v, "V")
+	return v
+}
+
+// IsReleaseSemver reports whether v looks like a release semver (e.g. v2.0.1 or 2.1.0-rc.1).
+func IsReleaseSemver(v string) bool {
+	_, ok := parseSemver(v)
+	return ok
+}
+
+// IsNewerVersion returns true when latest is strictly newer than current.
+// If current is not a semver (e.g. "dev" or a git commit SHA), it returns true
+// whenever latest is a valid semver and differs from current.
+func IsNewerVersion(current, latest string) bool {
+	curNorm := NormalizeVersionTag(current)
+	latNorm := NormalizeVersionTag(latest)
+	if latNorm == "" || curNorm == latNorm {
+		return false
+	}
+	latSV, latOK := parseSemver(latNorm)
+	if !latOK {
+		return curNorm != latNorm
+	}
+	curSV, curOK := parseSemver(curNorm)
+	if !curOK {
+		return true
+	}
+	if curSV.major != latSV.major {
+		return latSV.major > curSV.major
+	}
+	if curSV.minor != latSV.minor {
+		return latSV.minor > curSV.minor
+	}
+	if curSV.patch != latSV.patch {
+		return latSV.patch > curSV.patch
+	}
+	// Stable release > prerelease of same x.y.z
+	if curSV.pre != "" && latSV.pre == "" {
+		return true
+	}
+	if curSV.pre == "" && latSV.pre != "" {
+		return false
+	}
+	return latSV.pre > curSV.pre
+}
+
+type semver struct {
+	major int
+	minor int
+	patch int
+	pre   string
+}
+
+func parseSemver(raw string) (semver, bool) {
+	s := NormalizeVersionTag(raw)
+	if s == "" {
+		return semver{}, false
+	}
+	// Strip build metadata (+...)
+	if idx := strings.IndexByte(s, '+'); idx >= 0 {
+		s = s[:idx]
+	}
+	var pre string
+	if idx := strings.IndexByte(s, '-'); idx >= 0 {
+		pre = s[idx+1:]
+		s = s[:idx]
+	}
+	parts := strings.Split(s, ".")
+	if len(parts) < 2 || len(parts) > 3 {
+		return semver{}, false
+	}
+	maj, err := strconv.Atoi(parts[0])
+	if err != nil {
+		return semver{}, false
+	}
+	min, err := strconv.Atoi(parts[1])
+	if err != nil {
+		return semver{}, false
+	}
+	pat := 0
+	if len(parts) == 3 {
+		pat, err = strconv.Atoi(parts[2])
+		if err != nil {
+			return semver{}, false
+		}
+	}
+	return semver{major: maj, minor: min, patch: pat, pre: pre}, true
+}
+
+// ExtractNumericVersion extracts X.Y.Z from a tag or falls back to "2.0.0".
+func ExtractNumericVersion(v string) string {
+	sv, ok := parseSemver(v)
+	if !ok {
+		return "2.0.0"
+	}
+	return fmt.Sprintf("%d.%d.%d", sv.major, sv.minor, sv.patch)
+}
+
+// QueryWorkingTopics returns the titles of currently working topics on a running Clowder server.
+func QueryWorkingTopics(baseURL string) ([]string, error) {
+	u := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if u == "" {
+		return nil, nil
+	}
+	if !strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://") {
+		u = "http://" + u
+	}
+	client := &http.Client{Timeout: 2 * time.Second}
+	resp, err := client.Get(u + "/api/v1/topics")
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("topics HTTP %d", resp.StatusCode)
+	}
+	var body struct {
+		Topics []struct {
+			Title  string `json:"title"`
+			Status string `json:"status"`
+		} `json:"topics"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&body); err != nil {
+		return nil, err
+	}
+	var working []string
+	for _, t := range body.Topics {
+		if t.Status == "working" {
+			title := strings.TrimSpace(t.Title)
+			if title == "" {
+				title = "未命名话题"
+			}
+			working = append(working, title)
+		}
+	}
+	return working, nil
+}
+
+func userAgentFor(ver string) string {
+	v := strings.TrimSpace(ver)
+	if v == "" {
+		v = "dev"
+	}
+	return "clowder-ai/" + v
+}
+
+func applyGitHubAuth(req *http.Request) {
+	if tok := strings.TrimSpace(os.Getenv("GITHUB_TOKEN")); tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	} else if tok := strings.TrimSpace(os.Getenv("GH_TOKEN")); tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+}

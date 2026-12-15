@@ -153,7 +153,7 @@ jobs:
           rm -rf internal/server/webdist/*
           cp -R web/dist/* internal/server/webdist/
 
-      - name: Package macOS desktop app (.dmg)
+      - name: Package macOS desktop app (.dmg + .sha256)
         if: matrix.platform == 'darwin'
         env:
           TAG: ${{ inputs.tag || github.ref_name }}
@@ -163,9 +163,11 @@ jobs:
           SHORT_SHA="${COMMIT:0:7}"
           APP_VER="${TAG#v}"
           make desktop-macos VERSION="${TAG}" APP_VERSION="${APP_VER}" COMMIT="${SHORT_SHA}"
-          mv "bin/Clowder-AI-darwin-${{ matrix.arch }}.dmg" "bin/Clowder-AI_${TAG}_darwin_${{ matrix.arch }}.dmg"
+          OUT="Clowder-AI_${TAG}_darwin_${{ matrix.arch }}.dmg"
+          mv "bin/Clowder-AI-darwin-${{ matrix.arch }}.dmg" "bin/${OUT}"
+          (cd bin && shasum -a 256 "${OUT}" > "${OUT}.sha256")
 
-      - name: Package Windows desktop installer (.exe + .zip)
+      - name: Package Windows desktop installer (.exe + .zip + .sha256)
         if: matrix.platform == 'windows'
         shell: bash
         env:
@@ -177,10 +179,13 @@ jobs:
           APP_VER="${TAG#v}"
           go run github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0 generate webview2bootstrapper -dir build/desktop/windows/nsis
           make desktop-windows VERSION="${TAG}" APP_VERSION="${APP_VER}" COMMIT="${SHORT_SHA}" WIN_ARCH="${{ matrix.arch }}"
-          mv "bin/Clowder-AI-windows-${{ matrix.arch }}.zip" "bin/Clowder-AI_${TAG}_windows_${{ matrix.arch }}.zip"
-          mv "bin/Clowder-AI-windows-${{ matrix.arch }}-installer.exe" "bin/Clowder-AI_${TAG}_windows_${{ matrix.arch }}-installer.exe"
+          ZIP_OUT="Clowder-AI_${TAG}_windows_${{ matrix.arch }}.zip"
+          EXE_OUT="Clowder-AI_${TAG}_windows_${{ matrix.arch }}-installer.exe"
+          mv "bin/Clowder-AI-windows-${{ matrix.arch }}.zip" "bin/${ZIP_OUT}"
+          mv "bin/Clowder-AI-windows-${{ matrix.arch }}-installer.exe" "bin/${EXE_OUT}"
+          (cd bin && sha256sum "${ZIP_OUT}" > "${ZIP_OUT}.sha256" && sha256sum "${EXE_OUT}" > "${EXE_OUT}.sha256")
 
-      - name: Package Linux desktop packages (.deb + .rpm)
+      - name: Package Linux desktop packages (.deb + .rpm + .tar.gz + .sha256)
         if: matrix.platform == 'linux'
         env:
           TAG: ${{ inputs.tag || github.ref_name }}
@@ -190,8 +195,13 @@ jobs:
           SHORT_SHA="${COMMIT:0:7}"
           APP_VER="${TAG#v}"
           make desktop-linux VERSION="${TAG}" APP_VERSION="${APP_VER}" COMMIT="${SHORT_SHA}" LINUX_ARCH="${{ matrix.arch }}"
-          mv "bin/Clowder-AI-linux-${{ matrix.arch }}.deb" "bin/Clowder-AI_${TAG}_linux_${{ matrix.arch }}.deb"
-          mv "bin/Clowder-AI-linux-${{ matrix.arch }}.rpm" "bin/Clowder-AI_${TAG}_linux_${{ matrix.arch }}.rpm"
+          DEB_OUT="Clowder-AI_${TAG}_linux_${{ matrix.arch }}.deb"
+          RPM_OUT="Clowder-AI_${TAG}_linux_${{ matrix.arch }}.rpm"
+          TAR_OUT="Clowder-AI_${TAG}_linux_${{ matrix.arch }}.tar.gz"
+          mv "bin/Clowder-AI-linux-${{ matrix.arch }}.deb" "bin/${DEB_OUT}"
+          mv "bin/Clowder-AI-linux-${{ matrix.arch }}.rpm" "bin/${RPM_OUT}"
+          mv "bin/Clowder-AI-linux-${{ matrix.arch }}.tar.gz" "bin/${TAR_OUT}"
+          (cd bin && sha256sum "${TAR_OUT}" > "${TAR_OUT}.sha256")
 
       - name: Upload desktop installers to GitHub Release
         shell: bash

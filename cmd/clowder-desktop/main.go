@@ -158,12 +158,22 @@ func main() {
 		})
 	}
 
-	modeLabel := "内置服务 · " + backend.URL
+	modeLabel := fmt.Sprintf("版本 %s · 内置服务 (%s)", version, backend.URL)
 	if backend.Attached {
-		modeLabel = "已连接后台服务 · " + backend.URL
+		modeLabel = fmt.Sprintf("版本 %s · 后台服务 (%s)", version, backend.URL)
 	}
 	infoItem := trayMenu.Add(modeLabel)
 	infoItem.SetEnabled(false)
+
+	var deskUpdater *desktopUpdater
+	updateItem := trayMenu.Add("检查更新…")
+	updateItem.OnClick(func(_ *application.Context) {
+		if deskUpdater != nil {
+			deskUpdater.OnMenuClick()
+		}
+	})
+	deskUpdater = newDesktopUpdater(app, mainWin, backend.URL, &quitting, updateItem, version)
+	deskUpdater.StartBackgroundLoop()
 
 	trayMenu.AddSeparator()
 	trayMenu.Add("退出 Clowder AI").OnClick(func(_ *application.Context) {

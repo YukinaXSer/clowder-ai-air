@@ -5,47 +5,38 @@ import (
 	"archive/zip"
 	"compress/gzip"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/liu-zhengdong/clowder-ai/internal/updater"
 )
 
-type githubRelease struct {
-	TagName string        `json:"tag_name"`
-	Name    string        `json:"name"`
-	HTMLURL string        `json:"html_url"`
-	Assets  []githubAsset `json:"assets"`
-}
-
-type githubAsset struct {
-	Name               string `json:"name"`
-	BrowserDownloadURL string `json:"browser_download_url"`
-}
+type githubRelease = updater.Release
+type githubAsset = updater.Asset
 
 type updateOptions struct {
-	Check      bool
-	Version    string
-	FromSource bool
-	SourceDir  string
-	Repo       string
-	APIBase    string
-	DataPath   string
-	Force      bool
-	NoRestart  bool
-	TargetBin  string // optional override for tests
-	GOOS       string // optional override for tests
-	GOARCH     string // optional override for tests
+	Check       bool
+	Version     string
+	FromSource  bool
+	SourceDir   string
+	Repo        string
+	APIBase     string
+	DataPath    string
+	Force       bool
+	NoRestart   bool
+	NoDesktop   bool
+	DesktopPath string
+	TargetBin   string // optional override for tests
+	GOOS        string // optional override for tests
+	GOARCH      string // optional override for tests
 }
 
 func runUpdateCLI(args []string, defaultDB string, out io.Writer) error {
@@ -59,28 +50,32 @@ func runUpdateCLI(args []string, defaultDB string, out io.Writer) error {
 	dataPath := fs.String("data", defaultDB, "SQLite database path")
 	force := fs.Bool("force", false, "Force reinstall even if already up to date, and force restart working topics")
 	noRestart := fs.Bool("no-restart", false, "Replace binary without restarting running server")
+	noDesktop := fs.Bool("no-desktop", false, "Skip updating installed desktop app")
+	desktopPath := fs.String("desktop-path", "", "Optional desktop app install path (auto-detected if empty)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 
 	opts := updateOptions{
-		Check:      *checkOnly,
-		Version:    strings.TrimSpace(*targetVer),
-		FromSource: *fromSource || strings.TrimSpace(*sourceDir) != "",
-		SourceDir:  strings.TrimSpace(*sourceDir),
-		Repo:       strings.TrimSpace(*repo),
-		APIBase:    strings.TrimSpace(os.Getenv("CLOWDER_UPDATE_API_BASE")),
-		DataPath:   *dataPath,
-		Force:      *force,
-		NoRestart:  *noRestart,
-		GOOS:       runtime.GOOS,
-		GOARCH:     runtime.GOARCH,
+		Check:       *checkOnly,
+		Version:     strings.TrimSpace(*targetVer),
+		FromSource:  *fromSource || strings.TrimSpace(*sourceDir) != "",
+		SourceDir:   strings.TrimSpace(*sourceDir),
+		Repo:        strings.TrimSpace(*repo),
+		APIBase:     strings.TrimSpace(os.Getenv("CLOWDER_UPDATE_API_BASE")),
+		DataPath:    *dataPath,
+		Force:       *force,
+		NoRestart:   *noRestart,
+		NoDesktop:   *noDesktop,
+		DesktopPath: strings.TrimSpace(*desktopPath),
+		GOOS:        runtime.GOOS,
+		GOARCH:      runtime.GOARCH,
 	}
 	if opts.Repo == "" {
 		opts.Repo = releaseRepo
 	}
 	if opts.APIBase == "" {
-		opts.APIBase = "https://api.github.com"
+		opts.APIBase = updater.DefaultAPIBase
 	}
 	return executeUpdate(opts, out)
 }
@@ -95,12 +90,22 @@ func executeUpdate(opts updateOptions, out io.Writer) error {
 		targetBin = exe
 	}
 
+	var desktopInst *updater.DesktopInstall
+	desktopWasRunning := false
+	if !opts.NoDesktop {
+		if inst, ok := updater.DetectDesktopInstall(opts.DesktopPath); ok {
+			desktopInst = inst
+			desktopWasRunning = updater.IsDesktopRunning()
+		}
+	}
+
 	var newVer string
+	var desktopUpdated bool
 	var err error
 	if opts.FromSource {
-		newVer, targetBin, err = updateFromSource(opts, targetBin, out)
+		newVer, targetBin, desktopUpdated, err = updateFromSource(opts, targetBin, desktopInst, out)
 	} else {
-		newVer, err = updateFromGitHubRelease(opts, targetBin, out)
+		newVer, desktopUpdated, err = updateFromGitHubRelease(opts, targetBin, desktopInst, out)
 	}
 	if err != nil {
 		return err
@@ -114,107 +119,122 @@ func executeUpdate(opts updateOptions, out io.Writer) error {
 		fmt.Fprintf(out, "已更新到 %s（已跳过自动重启；可稍后执行 clowder restart 生效）\n", newVer)
 		return nil
 	}
-	return maybeRestartAfterUpdate(targetBin, opts.DataPath, newVer, opts.Force, out)
+	return maybeRestartAfterUpdate(targetBin, opts.DataPath, newVer, opts.Force, desktopInst, desktopUpdated && desktopWasRunning, out)
 }
 
-func updateFromGitHubRelease(opts updateOptions, targetBin string, out io.Writer) (string, error) {
-	rel, err := fetchGitHubRelease(opts.APIBase, opts.Repo, opts.Version)
+func updateFromGitHubRelease(opts updateOptions, targetBin string, desktopInst *updater.DesktopInstall, out io.Writer) (string, bool, error) {
+	rel, err := updater.FetchRelease(opts.APIBase, opts.Repo, opts.Version, version)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	tag := strings.TrimSpace(rel.TagName)
 	if tag == "" {
-		return "", errors.New("release tag_name is empty")
+		return "", false, errors.New("release tag_name is empty")
 	}
 
-	if !opts.Force && normalizeVersionTag(version) == normalizeVersionTag(tag) {
+	if !opts.Force && updater.NormalizeVersionTag(version) == updater.NormalizeVersionTag(tag) {
 		fmt.Fprintf(out, "当前已是最新版本 %s\n", tag)
-		return "", nil
+		return "", false, nil
 	}
 	if opts.Check {
 		fmt.Fprintf(out, "发现新版本：%s（当前：%s）\n发布页：%s\n执行 `clowder update` 即可升级。\n", tag, version, rel.HTMLURL)
-		return "", nil
+		return "", false, nil
 	}
 
 	assetName := releaseAssetName(tag, opts.GOOS, opts.GOARCH)
-	var archiveAsset, checksumAsset *githubAsset
-	for i := range rel.Assets {
-		a := &rel.Assets[i]
-		switch a.Name {
-		case assetName:
-			archiveAsset = a
-		case "checksums.txt":
-			checksumAsset = a
-		}
-	}
+	archiveAsset := rel.FindAsset(assetName)
+	checksumAsset := rel.FindAsset("checksums.txt")
 	if archiveAsset == nil {
-		return "", fmt.Errorf("未在 %s 中找到匹配当前平台的安装包 %s", tag, assetName)
+		return "", false, fmt.Errorf("未在 %s 中找到匹配当前平台的安装包 %s", tag, assetName)
 	}
 	if checksumAsset == nil {
-		return "", fmt.Errorf("未在 %s 中找到校验文件 checksums.txt（拒绝无校验安装）", tag)
+		return "", false, fmt.Errorf("未在 %s 中找到校验文件 checksums.txt（拒绝无校验安装）", tag)
 	}
 
 	tmpDir, err := os.MkdirTemp("", "clowder-update-*")
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	defer os.RemoveAll(tmpDir)
 
 	fmt.Fprintf(out, "正在下载 %s (%s/%s)...\n", tag, opts.GOOS, opts.GOARCH)
 	archivePath := filepath.Join(tmpDir, assetName)
 	checksumsPath := filepath.Join(tmpDir, "checksums.txt")
-	if err := downloadURLToFile(checksumAsset.BrowserDownloadURL, checksumsPath); err != nil {
-		return "", fmt.Errorf("下载 checksums.txt 失败: %w", err)
+	if err := updater.DownloadToFile(checksumAsset.BrowserDownloadURL, checksumsPath, version); err != nil {
+		return "", false, fmt.Errorf("下载 checksums.txt 失败: %w", err)
 	}
-	if err := downloadURLToFile(archiveAsset.BrowserDownloadURL, archivePath); err != nil {
-		return "", fmt.Errorf("下载 %s 失败: %w", assetName, err)
+	if err := updater.DownloadToFile(archiveAsset.BrowserDownloadURL, archivePath, version); err != nil {
+		return "", false, fmt.Errorf("下载 %s 失败: %w", assetName, err)
 	}
 
 	csBytes, err := os.ReadFile(checksumsPath)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
-	checksums := parseChecksums(string(csBytes))
+	checksums := updater.ParseChecksums(string(csBytes))
 	expectedSum, ok := checksums[assetName]
 	if !ok {
-		return "", fmt.Errorf("checksums.txt 中缺少 %s 的 SHA-256 校验值", assetName)
+		return "", false, fmt.Errorf("checksums.txt 中缺少 %s 的 SHA-256 校验值", assetName)
 	}
-	if err := verifyFileSHA256(archivePath, expectedSum); err != nil {
-		return "", err
+	if err := updater.VerifyFileSHA256(archivePath, expectedSum); err != nil {
+		return "", false, err
 	}
 
 	newBinPath := filepath.Join(tmpDir, binaryFilename(opts.GOOS))
 	if err := extractBinaryFromArchive(archivePath, newBinPath, binaryFilename(opts.GOOS)); err != nil {
-		return "", fmt.Errorf("解压安装包失败: %w", err)
+		return "", false, fmt.Errorf("解压安装包失败: %w", err)
 	}
 
 	if err := smokeTestBinary(newBinPath); err != nil {
-		return "", fmt.Errorf("新二进制自检失败: %w", err)
+		return "", false, fmt.Errorf("新二进制自检失败: %w", err)
 	}
 
-	if err := replaceExecutableAtomic(targetBin, newBinPath); err != nil {
-		return "", fmt.Errorf("替换可执行文件 %s 失败（若需权限请检查目录写权限）: %w", targetBin, err)
+	if err := updater.ReplaceFileAtomic(targetBin, newBinPath); err != nil {
+		return "", false, fmt.Errorf("替换可执行文件 %s 失败（若需权限请检查目录写权限）: %w", targetBin, err)
 	}
 	fmt.Fprintf(out, "已成功更新二进制至 %s（%s）\n", tag, targetBin)
-	return tag, nil
+
+	desktopUpdated := false
+	if desktopInst != nil {
+		desktopAsset := updater.DesktopAssetName(tag, opts.GOOS, opts.GOARCH)
+		if rel.FindAsset(desktopAsset) == nil {
+			fmt.Fprintf(out, "提示：Release %s 未包含桌面安装包 %s，本次仅更新了 CLI。\n", tag, desktopAsset)
+		} else {
+			if _, derr := updater.UpdateDesktopFromGitHubRelease(updater.DesktopReleaseOptions{
+				Install:        desktopInst,
+				CurrentVersion: version,
+				TargetVersion:  tag,
+				Repo:           opts.Repo,
+				APIBase:        opts.APIBase,
+				GOOS:           opts.GOOS,
+				GOARCH:         opts.GOARCH,
+				Force:          true,
+				Out:            out,
+			}); derr != nil {
+				return "", false, fmt.Errorf("更新桌面版失败: %w", derr)
+			}
+			desktopUpdated = true
+		}
+	}
+	return tag, desktopUpdated, nil
 }
 
-func updateFromSource(opts updateOptions, targetBin string, out io.Writer) (string, string, error) {
+func updateFromSource(opts updateOptions, targetBin string, desktopInst *updater.DesktopInstall, out io.Writer) (string, string, bool, error) {
 	repoRoot, err := findSourceRepoRoot(opts.SourceDir)
 	if err != nil {
-		return "", targetBin, err
+		return "", targetBin, false, err
 	}
 	if opts.Check {
 		gitVer := detectGitVersion(repoRoot)
 		fmt.Fprintf(out, "源码仓库：%s\n源码版本：%s（当前二进制：%s）\n", repoRoot, gitVer, version)
-		return "", targetBin, nil
+		return "", targetBin, false, nil
 	}
 
 	// If invoked via `go run` (temporary build dir), install to <repo>/bin/clowder(.exe) instead.
 	if strings.Contains(targetBin, string(filepath.Separator)+"go-build") {
 		targetBin = filepath.Join(repoRoot, "bin", binaryFilename(opts.GOOS))
 		if err := os.MkdirAll(filepath.Dir(targetBin), 0o755); err != nil {
-			return "", targetBin, err
+			return "", targetBin, false, err
 		}
 	}
 
@@ -222,21 +242,21 @@ func updateFromSource(opts updateOptions, targetBin string, out io.Writer) (stri
 	webDir := filepath.Join(repoRoot, "web")
 	if err := runBuildStep(webDir, out, "pnpm", "install", "--frozen-lockfile"); err != nil {
 		if err2 := runBuildStep(webDir, out, "pnpm", "install"); err2 != nil {
-			return "", targetBin, fmt.Errorf("前端依赖安装失败: %w", err2)
+			return "", targetBin, false, fmt.Errorf("前端依赖安装失败: %w", err2)
 		}
 	}
 	if err := runBuildStep(webDir, out, "pnpm", "build"); err != nil {
-		return "", targetBin, fmt.Errorf("前端构建失败: %w", err)
+		return "", targetBin, false, fmt.Errorf("前端构建失败: %w", err)
 	}
 
 	webDistDst := filepath.Join(repoRoot, "internal", "server", "webdist")
 	if err := syncEmbeddedWebDist(filepath.Join(webDir, "dist"), webDistDst); err != nil {
-		return "", targetBin, fmt.Errorf("同步内嵌前端产物失败: %w", err)
+		return "", targetBin, false, fmt.Errorf("同步内嵌前端产物失败: %w", err)
 	}
 
 	tmpDir, err := os.MkdirTemp("", "clowder-src-build-*")
 	if err != nil {
-		return "", targetBin, err
+		return "", targetBin, false, err
 	}
 	defer os.RemoveAll(tmpDir)
 
@@ -247,19 +267,35 @@ func updateFromSource(opts updateOptions, targetBin string, out io.Writer) (stri
 
 	newBinPath := filepath.Join(tmpDir, binaryFilename(opts.GOOS))
 	if err := runBuildStep(repoRoot, out, "go", "build", "-ldflags", ldflags, "-o", newBinPath, "./cmd/clowder"); err != nil {
-		return "", targetBin, fmt.Errorf("Go 二进制编译失败（运行中服务未受影响）: %w", err)
+		return "", targetBin, false, fmt.Errorf("Go 二进制编译失败（运行中服务未受影响）: %w", err)
 	}
 	if err := smokeTestBinary(newBinPath); err != nil {
-		return "", targetBin, fmt.Errorf("新二进制自检失败: %w", err)
+		return "", targetBin, false, fmt.Errorf("新二进制自检失败: %w", err)
 	}
-	if err := replaceExecutableAtomic(targetBin, newBinPath); err != nil {
-		return "", targetBin, fmt.Errorf("替换可执行文件 %s 失败: %w", targetBin, err)
+	if err := updater.ReplaceFileAtomic(targetBin, newBinPath); err != nil {
+		return "", targetBin, false, fmt.Errorf("替换可执行文件 %s 失败: %w", targetBin, err)
 	}
 	fmt.Fprintf(out, "已从源码更新二进制至 %s（%s）\n", newVer, targetBin)
-	return newVer, targetBin, nil
+
+	desktopUpdated := false
+	if desktopInst != nil {
+		if err := updater.BuildAndInstallDesktopFromSource(updater.DesktopSourceOptions{
+			Install:    desktopInst,
+			RepoRoot:   repoRoot,
+			CLIBinPath: targetBin,
+			Version:    newVer,
+			Commit:     gitCommit,
+			BuildDate:  nowUTC,
+			Out:        out,
+		}); err != nil {
+			return "", targetBin, false, fmt.Errorf("同步更新桌面版失败（CLI 已更新）: %w", err)
+		}
+		desktopUpdated = true
+	}
+	return newVer, targetBin, desktopUpdated, nil
 }
 
-func maybeRestartAfterUpdate(newBinPath, dataPath, newVer string, force bool, out io.Writer) error {
+func maybeRestartAfterUpdate(newBinPath, dataPath, newVer string, force bool, desktopInst *updater.DesktopInstall, restartDesktop bool, out io.Writer) error {
 	absData, err := filepath.Abs(dataPath)
 	if err != nil {
 		return err
@@ -269,11 +305,6 @@ func maybeRestartAfterUpdate(newBinPath, dataPath, newVer string, force bool, ou
 	svcMatches := svcInstalled && sameCleanPath(svc.DataPath, absData)
 
 	running := stateErr == nil && isProcessAlive(st.PID)
-	if !running && !svcMatches {
-		fmt.Fprintf(out, "服务当前未运行，随时可执行 `clowder start` 启动 %s。\n", newVer)
-		return nil
-	}
-
 	addr := defaultListenAddr
 	if stateErr == nil && st.Addr != "" {
 		addr = st.Addr
@@ -281,125 +312,31 @@ func maybeRestartAfterUpdate(newBinPath, dataPath, newVer string, force bool, ou
 		addr = svc.Addr
 	}
 
-	if err := checkWorkingGuard(addr, force); err != nil {
-		fmt.Fprintf(out, "二进制已更新至 %s，但暂未重启服务：%v\n", newVer, err)
-		fmt.Fprintln(out, "等空闲后执行 `clowder restart` 即可切到新版本。")
-		return nil
-	}
-
-	cmd := exec.Command(newBinPath, "restart", "--data", absData, "--force")
-	cmd.Stdout = out
-	cmd.Stderr = out
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("二进制已更新，但重启服务失败: %w", err)
-	}
-	return nil
-}
-
-func fetchGitHubRelease(apiBase, repo, tag string) (*githubRelease, error) {
-	base := strings.TrimRight(strings.TrimSpace(apiBase), "/")
-	endpoint := fmt.Sprintf("%s/repos/%s/releases/latest", base, repo)
-	if tag != "" {
-		endpoint = fmt.Sprintf("%s/repos/%s/releases/tags/%s", base, repo, tag)
-	}
-	req, err := http.NewRequest(http.MethodGet, endpoint, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("User-Agent", "clowder-ai/"+version)
-	if tok := strings.TrimSpace(os.Getenv("GITHUB_TOKEN")); tok != "" {
-		req.Header.Set("Authorization", "Bearer "+tok)
-	} else if tok := strings.TrimSpace(os.Getenv("GH_TOKEN")); tok != "" {
-		req.Header.Set("Authorization", "Bearer "+tok)
-	}
-
-	client := &http.Client{Timeout: 20 * time.Second}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("查询 GitHub Release 失败: %w", err)
-	}
-	defer resp.Body.Close()
-
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
-	if resp.StatusCode == http.StatusNotFound {
-		return nil, fmt.Errorf("未找到发布版本（%s）。如尚未发布 Release，可用 `clowder update --from-source` 从本地源码更新", endpoint)
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("GitHub API 返回 HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
-	}
-
-	var rel githubRelease
-	if err := json.Unmarshal(body, &rel); err != nil {
-		return nil, fmt.Errorf("解析 GitHub Release 失败: %w", err)
-	}
-	return &rel, nil
-}
-
-func downloadURLToFile(urlStr, destPath string) error {
-	req, err := http.NewRequest(http.MethodGet, urlStr, nil)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("User-Agent", "clowder-ai/"+version)
-	if tok := strings.TrimSpace(os.Getenv("GITHUB_TOKEN")); tok != "" {
-		req.Header.Set("Authorization", "Bearer "+tok)
-	} else if tok := strings.TrimSpace(os.Getenv("GH_TOKEN")); tok != "" {
-		req.Header.Set("Authorization", "Bearer "+tok)
-	}
-
-	client := &http.Client{Timeout: 120 * time.Second}
-	resp, err := client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("HTTP %d", resp.StatusCode)
-	}
-	f, err := os.Create(destPath)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	if _, err := io.Copy(f, io.LimitReader(resp.Body, 256<<20)); err != nil {
-		return err
-	}
-	return f.Sync()
-}
-
-func parseChecksums(content string) map[string]string {
-	out := map[string]string{}
-	for _, line := range strings.Split(content, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
+	if running || svcMatches || restartDesktop {
+		if err := checkWorkingGuard(addr, force); err != nil {
+			fmt.Fprintf(out, "已更新至 %s，但暂未重启服务/桌面版：%v\n", newVer, err)
+			fmt.Fprintln(out, "等空闲后执行 `clowder restart`（并重新打开桌面版）即可切到新版本。")
+			return nil
 		}
-		fields := strings.Fields(line)
-		if len(fields) < 2 {
-			continue
-		}
-		sum := strings.ToLower(fields[0])
-		name := strings.TrimPrefix(fields[1], "*")
-		name = filepath.Base(name)
-		out[name] = sum
 	}
-	return out
-}
 
-func verifyFileSHA256(filePath, expectedHex string) error {
-	f, err := os.Open(filePath)
-	if err != nil {
-		return err
+	if !running && !svcMatches {
+		fmt.Fprintf(out, "后台服务当前未运行，随时可执行 `clowder start` 启动 %s。\n", newVer)
+	} else {
+		cmd := exec.Command(newBinPath, "restart", "--data", absData, "--force")
+		cmd.Stdout = out
+		cmd.Stderr = out
+		if err := cmd.Run(); err != nil {
+			return fmt.Errorf("二进制已更新，但重启服务失败: %w", err)
+		}
 	}
-	defer f.Close()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return err
-	}
-	actual := hex.EncodeToString(h.Sum(nil))
-	if !strings.EqualFold(actual, strings.TrimSpace(expectedHex)) {
-		return fmt.Errorf("SHA-256 校验失败：期望 %s，实际 %s", expectedHex, actual)
+
+	if restartDesktop && desktopInst != nil {
+		fmt.Fprintf(out, "正在重启桌面版（%s）...\n", desktopInst.Path)
+		updater.StopRunningDesktop()
+		if err := updater.LaunchDesktopApp(desktopInst); err != nil {
+			fmt.Fprintf(out, "警告：桌面版已更新但自动拉起失败（请手动重新打开）: %v\n", err)
+		}
 	}
 	return nil
 }
@@ -503,78 +440,6 @@ func extractBinaryFromTarGz(archivePath, destPath, wantName string) error {
 	return fmt.Errorf("压缩包中未找到 %s 可执行文件", wantName)
 }
 
-// replaceExecutableAtomic writes the replacement binary to a fresh file (new inode)
-// in the same directory as targetPath and renames it atomically. Using a fresh inode
-// avoids macOS Apple Silicon code-signature invalidation when replacing a running binary;
-// on Windows, a running .exe cannot be overwritten directly but can be renamed aside first.
-func replaceExecutableAtomic(targetPath, newBinPath string) error {
-	dir := filepath.Dir(targetPath)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	src, err := os.Open(newBinPath)
-	if err != nil {
-		return err
-	}
-	defer src.Close()
-
-	tmp, err := os.CreateTemp(dir, ".clowder-update-*")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	if _, err := io.Copy(tmp, src); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Chmod(0o755); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if runtime.GOOS == "windows" {
-		oldPath := targetPath + ".old"
-		_ = os.Remove(oldPath)
-		hadOld := false
-		if _, statErr := os.Stat(targetPath); statErr == nil {
-			if err := os.Rename(targetPath, oldPath); err != nil {
-				return err
-			}
-			hadOld = true
-		}
-		if err := os.Rename(tmpPath, targetPath); err != nil {
-			if hadOld {
-				_ = os.Rename(oldPath, targetPath)
-			}
-			return err
-		}
-		cleanup = false
-		if hadOld {
-			// Best-effort cleanup; if the old .exe is still running it will be removed on next update.
-			_ = os.Remove(oldPath)
-		}
-		return nil
-	}
-	if err := os.Rename(tmpPath, targetPath); err != nil {
-		return err
-	}
-	cleanup = false
-	return nil
-}
-
 func smokeTestBinary(binPath string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -583,10 +448,6 @@ func smokeTestBinary(binPath string) error {
 		return fmt.Errorf("%w (%s)", err, strings.TrimSpace(string(out)))
 	}
 	return nil
-}
-
-func normalizeVersionTag(v string) string {
-	return strings.TrimPrefix(strings.TrimSpace(v), "v")
 }
 
 func findSourceRepoRoot(explicit string) (string, error) {
