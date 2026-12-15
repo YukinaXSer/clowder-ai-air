@@ -20,7 +20,9 @@ import {
   type Agent,
   type LoginFlowSnapshot,
 } from "../lib/api";
+import { computeQuotaPace } from "../lib/quotaPace";
 import { AVATAR_SIZE, AgentAvatar, HarnessGlyph } from "./AgentAvatar";
+import { QuotaBar, QuotaPaceTag, type QuotaBarTone } from "./QuotaBar";
 import "./AccountsSettingsTab.css";
 
 interface AccountsSettingsTabProps {
@@ -75,10 +77,10 @@ function shortRailLabel(label: string): string {
   return label.replace(/\s*\(DSH\)$/, "");
 }
 
-function barTone(pct: number): string {
-  if (pct >= 90) return "is-full";
-  if (pct >= 70) return "is-warn";
-  return "";
+function barTone(pct: number): QuotaBarTone {
+  if (pct >= 90) return "danger";
+  if (pct >= 70) return "warn";
+  return "ok";
 }
 
 function maxUsedPercent(acc: AccountView): number | null {
@@ -967,14 +969,18 @@ export function AccountsSettingsTab({
                             <>
                               {acc.quota?.windows && acc.quota.windows.length > 0 ? (
                                 <div className="acct-quota-list">
-                                  {acc.quota.windows.map((w) =>
-                                    w.display && w.usedPercent === 0 ? (
-                                      <div key={w.name} className="acct-q-head">
-                                        <span className="acct-q-name">{w.name}</span>
-                                        <span className="acct-q-pct">{w.display}</span>
-                                      </div>
-                                    ) : (
-                                      <div key={w.name} className="acct-q-win">
+                                  {acc.quota.windows.map((w) => {
+                                    if (w.display && w.usedPercent === 0) {
+                                      return (
+                                        <div key={w.name} className="acct-q-head">
+                                          <span className="acct-q-name">{w.name}</span>
+                                          <span className="acct-q-pct">{w.display}</span>
+                                        </div>
+                                      );
+                                    }
+                                    const pace = computeQuotaPace(w, false);
+                                    return (
+                                      <div key={w.name} className="acct-q-win" title={pace?.tooltip}>
                                         <div className="acct-q-head">
                                           <span className="acct-q-name">{w.name}</span>
                                           <span className="acct-q-right">
@@ -983,22 +989,21 @@ export function AccountsSettingsTab({
                                                 {fmtResetShort(w.resetsAt)}
                                               </span>
                                             )}
+                                            {pace && <QuotaPaceTag pace={pace} />}
                                             <span className="acct-q-pct">
                                               已用 {Math.round(w.usedPercent)}%
                                             </span>
                                           </span>
                                         </div>
-                                        <div className="acct-q-track">
-                                          <div
-                                            className={`acct-q-fill ${barTone(w.usedPercent)}`}
-                                            style={{
-                                              width: `${Math.min(100, Math.max(0, w.usedPercent))}%`,
-                                            }}
-                                          />
-                                        </div>
+                                        <QuotaBar
+                                          fillPct={w.usedPercent}
+                                          tone={barTone(w.usedPercent)}
+                                          pace={pace}
+                                          haloColor="var(--subtle)"
+                                        />
                                       </div>
-                                    ),
-                                  )}
+                                    );
+                                  })}
                                 </div>
                               ) : acc.quota?.error ? (
                                 <div className="acct-quota-hint is-err">{acc.quota.error}</div>

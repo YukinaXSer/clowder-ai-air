@@ -21,11 +21,12 @@ import {
   type UsageModelGroup,
   type UsageModelPrice,
   type UsageQuotaCard,
-  type UsageQuotaPoint,
   type UsageQuotasResponse,
   type UsageSettings,
   type UsageSummaryResponse,
 } from "../lib/api";
+import { computeQuotaPace } from "../lib/quotaPace";
+import { QuotaBar, QuotaPaceTag, type QuotaBarTone } from "./QuotaBar";
 import "./UsagePage.css";
 import "./UsageQuotas.css";
 import "./UsagePriceModal.css";
@@ -90,9 +91,9 @@ function fmtDuration(ms: number): string {
   return `${h}h ${m % 60}m`;
 }
 
-function fmtResetCountdown(iso?: string): string {
+function fmtResetCountdown(iso?: string, nowMs = Date.now()): string {
   if (!iso) return "";
-  const diff = new Date(iso).getTime() - Date.now();
+  const diff = new Date(iso).getTime() - nowMs;
   if (Number.isNaN(diff) || diff <= 0) return "即将重置";
   const mins = Math.floor(diff / 60000);
   if (mins < 60) return `${mins}m 后重置`;
@@ -171,9 +172,9 @@ export function UsagePage({ onJumpToTopic }: UsagePageProps) {
   const [summaryLoading, setSummaryLoading] = useState(true);
   const [quotas, setQuotas] = useState<UsageQuotasResponse | null>(null);
   const [quotasLoading, setQuotasLoading] = useState(false);
-  const [quotaDays, setQuotaDays] = useState<number>(7);
   const [quotaShowRemaining, setQuotaShowRemaining] = useState<boolean>(true);
   const [maskAccounts, setMaskAccounts] = useState<boolean>(false);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
   const [settings, setSettings] = useState<UsageSettings>({
     currency: "USD",
@@ -234,20 +235,18 @@ export function UsagePage({ onJumpToTopic }: UsagePageProps) {
     }
   }, [rangeParams]);
 
-  const loadQuotas = useCallback(
-    async (refresh = false, provider = "") => {
-      setQuotasLoading(true);
-      try {
-        const res = refresh
-          ? await api.refreshUsageQuotas({ provider: provider || undefined, days: quotaDays })
-          : await api.getUsageQuotas({ days: quotaDays });
-        setQuotas(res);
-      } finally {
-        setQuotasLoading(false);
-      }
-    },
-    [quotaDays],
-  );
+  const loadQuotas = useCallback(async (refresh = false, provider = "") => {
+    setQuotasLoading(true);
+    try {
+      const res = refresh
+        ? await api.refreshUsageQuotas({ provider: provider || undefined, days: 0 })
+        : await api.getUsageQuotas({ days: 0 });
+      setQuotas(res);
+      setNowMs(Date.now());
+    } finally {
+      setQuotasLoading(false);
+    }
+  }, []);
 
   const loadLedger = useCallback(async () => {
     setLedgerLoading(true);
@@ -306,6 +305,11 @@ export function UsagePage({ onJumpToTopic }: UsagePageProps) {
   useEffect(() => {
     void loadQuotas(false);
   }, [loadQuotas]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     if (tab === "requests") {
@@ -486,8 +490,7 @@ export function UsagePage({ onJumpToTopic }: UsagePageProps) {
               loading={summaryLoading}
               quotas={quotas}
               quotasLoading={quotasLoading}
-              quotaDays={quotaDays}
-              onChangeQuotaDays={setQuotaDays}
+              nowMs={nowMs}
               quotaShowRemaining={quotaShowRemaining}
               onToggleQuotaMode={() => setQuotaShowRemaining((v) => !v)}
               maskAccounts={maskAccounts}
@@ -615,8 +618,7 @@ interface OverviewTabProps {
   loading: boolean;
   quotas: UsageQuotasResponse | null;
   quotasLoading: boolean;
-  quotaDays: number;
-  onChangeQuotaDays: (d: number) => void;
+  nowMs: number;
   quotaShowRemaining: boolean;
   onToggleQuotaMode: () => void;
   maskAccounts: boolean;
@@ -640,8 +642,7 @@ function OverviewTab({
   loading,
   quotas,
   quotasLoading,
-  quotaDays,
-  onChangeQuotaDays,
+  nowMs,
   quotaShowRemaining,
   onToggleQuotaMode,
   maskAccounts,
@@ -699,25 +700,11 @@ function OverviewTab({
             <span className="usage-sec-title" style={{ cursor: "default" }}>
               本机订阅额度
               <span className="usage-sec-count">{cards.length}</span>
+              <span className="usage-quota-legend" title="竖线位置代表当前时间下按匀速消耗的预期比例">
+                竖线为匀速预期
+              </span>
             </span>
             <div className="usage-sec-actions">
-              <div className="usage-segs" title="历史趋势曲线跨度">
-                {[
-                  [0, "无曲线"],
-                  [2, "2 天"],
-                  [7, "7 天"],
-                  [30, "30 天"],
-                ].map(([d, lbl]) => (
-                  <button
-                    key={String(d)}
-                    type="button"
-                    className={`usage-seg${quotaDays === d ? " is-active" : ""}`}
-                    onClick={() => onChangeQuotaDays(d as number)}
-                  >
-                    {lbl}
-                  </button>
-                ))}
-              </div>
               <button
                 type="button"
                 className="usage-pill-btn"
@@ -748,9 +735,9 @@ function OverviewTab({
                 <QuotaCardView
                   key={`${card.provider}-${card.account ?? ""}`}
                   card={card}
+                  nowMs={nowMs}
                   showRemaining={quotaShowRemaining}
                   maskAccountName={maskAccounts}
-                  showCurve={quotaDays > 0}
                   refreshing={quotasLoading}
                   onRefresh={() => onRefreshQuota(card.provider)}
                 />
@@ -1103,16 +1090,16 @@ function OverviewTab({
 
 function QuotaCardView({
   card,
+  nowMs,
   showRemaining,
   maskAccountName,
-  showCurve,
   refreshing,
   onRefresh,
 }: {
   card: UsageQuotaCard;
+  nowMs: number;
   showRemaining: boolean;
   maskAccountName: boolean;
-  showCurve: boolean;
   refreshing: boolean;
   onRefresh: () => void;
 }) {
@@ -1177,31 +1164,27 @@ function QuotaCardView({
                 const rem = Math.max(0, Math.round((100 - used) * 10) / 10);
                 const pctShown = showRemaining ? rem : Math.round(used * 10) / 10;
                 const fillPct = showRemaining ? rem : used;
-                const level = used >= 90 ? "is-danger" : used >= 75 ? "is-warn" : "is-ok";
+                const tone: QuotaBarTone = used >= 90 ? "danger" : used >= 75 ? "warn" : "ok";
+                const pace = computeQuotaPace(w, showRemaining, nowMs);
                 return (
-                  <div key={`${sec.group}-${w.name}`} className="usage-quota-win">
+                  <div key={`${sec.group}-${w.name}`} className="usage-quota-win" title={pace?.tooltip}>
                     <div className="usage-quota-win-head">
                       <span className="usage-quota-win-name">{w.name}</span>
                       <span className="usage-quota-win-nums">
-                        {w.resetsAt && (
-                          <span className="usage-quota-reset">{fmtResetCountdown(w.resetsAt)}</span>
-                        )}
                         <span className="usage-quota-pct">
                           {w.display ? w.display : `${pctShown}%`}
                         </span>
                       </span>
                     </div>
                     {!w.display && (
-                      <div className="usage-quota-bar-row">
-                        <div className="usage-quota-track">
-                          <div
-                            className={`usage-quota-fill ${level}`}
-                            style={{ width: `${Math.min(100, Math.max(0, fillPct))}%` }}
-                          />
-                        </div>
-                        {showCurve && w.history && w.history.length >= 2 && (
-                          <QuotaSparkline points={w.history} showRemaining={showRemaining} />
-                        )}
+                      <QuotaBar fillPct={fillPct} tone={tone} pace={pace} />
+                    )}
+                    {(w.resetsAt || pace) && (
+                      <div className="usage-quota-win-meta">
+                        <span className="usage-quota-reset">
+                          {w.resetsAt ? fmtResetCountdown(w.resetsAt, nowMs) : ""}
+                        </span>
+                        {pace && <QuotaPaceTag pace={pace} />}
                       </div>
                     )}
                   </div>
@@ -1219,34 +1202,6 @@ function QuotaCardView({
         </div>
       )}
     </div>
-  );
-}
-
-function QuotaSparkline({
-  points,
-  showRemaining,
-}: {
-  points: UsageQuotaPoint[];
-  showRemaining: boolean;
-}) {
-  const W = 58;
-  const H = 18;
-  const d = useMemo(() => {
-    if (points.length < 2) return "";
-    return points
-      .map((pt, i) => {
-        const x = (i / (points.length - 1)) * (W - 2) + 1;
-        const val = showRemaining ? 100 - pt.usedPercent : pt.usedPercent;
-        const y = H - 2 - (Math.min(100, Math.max(0, val)) / 100) * (H - 4);
-        return `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`;
-      })
-      .join(" ");
-  }, [points, showRemaining]);
-
-  return (
-    <svg className="usage-quota-spark" viewBox={`0 0 ${W} ${H}`} aria-hidden="true">
-      <path d={d} fill="none" stroke="var(--blue)" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
   );
 }
 

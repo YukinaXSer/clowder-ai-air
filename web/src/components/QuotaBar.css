@@ -1,0 +1,84 @@
+/* QuotaBar — progress bar with time-based even-pace sliding marker */
+
+.quota-bar-track {
+  position: relative;
+  flex: 1;
+  height: 6px;
+  border-radius: 99px;
+  background: var(--hairline);
+}
+
+:root[data-theme="dark"] .quota-bar-track {
+  background: rgba(255, 255, 255, 0.11);
+}
+
+.quota-bar-clip {
+  position: absolute;
+  inset: 0;
+  border-radius: 99px;
+  overflow: hidden;
+}
+
+.quota-bar-fill {
+  height: 100%;
+  border-radius: 99px;
+  transition: width 0.25s ease;
+}
+
+.quota-bar-fill.is-ok {
+  background: var(--blue);
+}
+
+.quota-bar-fill.is-warn {
+  background: var(--amber);
+}
+
+.quota-bar-fill.is-danger {
+  background: var(--danger);
+}
+
+.quota-bar-slider {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  width: 2.5px;
+  transform: translateX(-50%);
+  border-radius: 99px;
+  background: var(--ink-strong);
+  box-shadow: 0 0 0 1.5px var(--quota-bar-halo, var(--paper));
+  transition: left 0.25s ease;
+  pointer-events: none;
+}
+
+.quota-bar-slider.is-fast {
+  background: var(--ink-strong);
+}
+
+.quota-bar-slider.is-slow {
+  background: var(--ink-2);
+}
+
+.quota-bar-slider.is-even {
+  background: var(--ink-strong);
+}
+
+.quota-pace-tag {
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+.quota-pace-tag.is-fast {
+  color: var(--amber);
+  font-weight: 600;
+}
+
+.quota-pace-tag.is-slow {
+  color: var(--green);
+}
+
+.quota-pace-tag.is-even {
+  color: var(--ink-3);
+}

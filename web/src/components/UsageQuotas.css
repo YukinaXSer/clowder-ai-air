@@ -221,43 +221,20 @@
   text-align: right;
 }
 
-.usage-quota-bar-row {
+.usage-quota-win-meta {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 8px;
+  min-height: 15px;
+  font-variant-numeric: tabular-nums;
 }
 
-.usage-quota-track {
-  flex: 1;
-  height: 6px;
-  border-radius: 99px;
-  background: var(--hairline);
-  overflow: hidden;
-}
-
-.usage-quota-fill {
-  height: 100%;
-  border-radius: 99px;
-  transition: width 0.25s ease;
-}
-
-.usage-quota-fill.is-ok {
-  background: var(--blue);
-}
-
-.usage-quota-fill.is-warn {
-  background: var(--amber);
-}
-
-.usage-quota-fill.is-danger {
-  background: var(--danger);
-}
-
-.usage-quota-spark {
-  width: 58px;
-  height: 18px;
-  flex-shrink: 0;
-  opacity: 0.88;
+.usage-quota-legend {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--ink-3);
+  margin-left: 2px;
 }
 
 .usage-quota-err {
