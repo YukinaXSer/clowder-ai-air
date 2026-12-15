@@ -5,14 +5,19 @@ import "./styles/tokens.css";
 import "./styles/primitives.css";
 import "./styles/layout.css";
 import { App } from "./App";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import "./styles/markdown.css";
 import "./styles/works.css";
+import { installGlobalErrorHandlers } from "./lib/clientError";
 import { readCachedUIStyle } from "./lib/uiStyle";
 
 document.documentElement.dataset.uiStyle = readCachedUIStyle();
+installGlobalErrorHandlers();
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <App />
+    <ErrorBoundary>
+      <App />
+    </ErrorBoundary>
   </StrictMode>,
 );

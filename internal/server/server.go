@@ -73,6 +73,11 @@ type Server struct {
 
 	updateMu  sync.Mutex
 	updateMgr *serverUpdateManager
+
+	clientErrMu          sync.Mutex
+	clientErrWindowStart time.Time
+	clientErrCount       int
+	clientErrLogFn       func(string)
 }
 
 // HandoverRequest configures an in-place hot handover triggered via POST /api/v1/local/handover.
@@ -220,6 +225,7 @@ func (s *Server) Handler() http.Handler {
 
 func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/v1/health", s.handleHealth)
+	s.mux.HandleFunc("POST /api/v1/client-errors", s.handleClientError)
 	s.mux.HandleFunc("GET /api/v1/update/status", s.handleGetUpdateStatus)
 	s.mux.HandleFunc("POST /api/v1/update/check", s.handleCheckUpdate)
 	s.mux.HandleFunc("POST /api/v1/update/apply", s.handleApplyUpdate)

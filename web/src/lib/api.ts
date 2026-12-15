@@ -1875,6 +1875,14 @@ export interface TopicSSEHandlers {
   onReconnect?: () => void;
 }
 
+function parseSSEData<T>(e: Event): { ok: true; value: T } | { ok: false } {
+  try {
+    return { ok: true, value: JSON.parse((e as MessageEvent).data) as T };
+  } catch {
+    return { ok: false };
+  }
+}
+
 export function subscribeTopicEvents(
   topicId: string,
   h: TopicSSEHandlers,
@@ -1884,49 +1892,41 @@ export function subscribeTopicEvents(
   const es = new EventSource(`/api/v1/topics/${encodeURIComponent(topicId)}/events${qs}`);
   let openedOnce = false;
 
+  const onJson = <T,>(eventName: string, fn?: (data: T) => void) => {
+    es.addEventListener(eventName, (e) => {
+      if (!fn) return;
+      const parsed = parseSSEData<T>(e);
+      if (parsed.ok) fn(parsed.value);
+    });
+  };
+
   es.addEventListener("ready", () => {
     if (openedOnce) h.onReconnect?.();
     else h.onReady?.();
     openedOnce = true;
   });
-  es.addEventListener("message_created", (e) => {
-    h.onMessageCreated?.(JSON.parse((e as MessageEvent).data));
-  });
-  es.addEventListener("delta", (e) => {
-    h.onDelta?.(JSON.parse((e as MessageEvent).data));
-  });
-  es.addEventListener("tool_event", (e) => {
-    h.onToolEvent?.(JSON.parse((e as MessageEvent).data));
-  });
-  es.addEventListener("message_works_updated", (e) => {
-    h.onMessageWorksUpdated?.(JSON.parse((e as MessageEvent).data));
-  });
-  es.addEventListener("message_done", (e) => {
-    h.onMessageDone?.(JSON.parse((e as MessageEvent).data));
-  });
-  es.addEventListener("message_deleted", (e) => {
-    h.onMessageDeleted?.(JSON.parse((e as MessageEvent).data));
-  });
-  es.addEventListener("topic_updated", (e) => {
-    h.onTopicUpdated?.(JSON.parse((e as MessageEvent).data));
-  });
-  es.addEventListener("topic_deleted", (e) => {
-    h.onTopicDeleted?.(JSON.parse((e as MessageEvent).data));
-  });
-  es.addEventListener("agent_status", (e) => {
-    h.onAgentStatus?.(JSON.parse((e as MessageEvent).data));
-  });
-  es.addEventListener("auth_required", (e) => {
-    h.onAuthRequired?.(JSON.parse((e as MessageEvent).data));
-  });
-  es.addEventListener("fs_tree_updated", (e) => {
-    h.onFSTreeUpdated?.(JSON.parse((e as MessageEvent).data));
-  });
+  onJson<Message>("message_created", h.onMessageCreated);
+  onJson<Parameters<NonNullable<TopicSSEHandlers["onDelta"]>>[0]>("delta", h.onDelta);
+  onJson<Parameters<NonNullable<TopicSSEHandlers["onToolEvent"]>>[0]>("tool_event", h.onToolEvent);
+  onJson<Parameters<NonNullable<TopicSSEHandlers["onMessageWorksUpdated"]>>[0]>(
+    "message_works_updated",
+    h.onMessageWorksUpdated,
+  );
+  onJson<Message>("message_done", h.onMessageDone);
+  onJson<{ messageId: string }>("message_deleted", h.onMessageDeleted);
+  onJson<Topic>("topic_updated", h.onTopicUpdated);
+  onJson<{ topicId: string }>("topic_deleted", h.onTopicDeleted);
+  onJson<Parameters<NonNullable<TopicSSEHandlers["onAgentStatus"]>>[0]>(
+    "agent_status",
+    h.onAgentStatus,
+  );
+  onJson<AuthRequiredEvent>("auth_required", h.onAuthRequired);
+  onJson<TreeListing>("fs_tree_updated", h.onFSTreeUpdated);
 
   return () => es.close();
 }
 
-export function subscribeGlobalEvents(h: {
+export interface GlobalSSEHandlers {
   onReady?: () => void;
   onTopicUpdated?: (t: Topic) => void;
   onTopicsReordered?: (d: { topics: Topic[] }) => void;
@@ -1941,53 +1941,112 @@ export function subscribeGlobalEvents(h: {
   onUpdateState?: (st: UpdateStatus) => void;
   onServerHandover?: () => void;
   onReconnect?: () => void;
-}): () => void {
+}
+
+// Share a single EventSource("/api/v1/events") across all in-page subscribers (App, appUpdate, etc.)
+// so each browser tab uses one fewer permanent HTTP/1.1 connection slot.
+const globalSSESubs = new Set<GlobalSSEHandlers>();
+let sharedGlobalES: EventSource | null = null;
+let sharedGlobalOpenedOnce = false;
+
+function dispatchGlobal<T>(fn: (sub: GlobalSSEHandlers, data: T) => void, data: T): void {
+  for (const sub of Array.from(globalSSESubs)) {
+    try {
+      fn(sub, data);
+    } catch {
+      // isolate subscriber errors so one listener never breaks fan-out
+    }
+  }
+}
+
+function ensureSharedGlobalES(): void {
+  if (sharedGlobalES || typeof EventSource === "undefined") return;
   const es = new EventSource("/api/v1/events");
-  let openedOnce = false;
+  sharedGlobalES = es;
+  sharedGlobalOpenedOnce = false;
+
+  const wireJson = <T,>(eventName: string, call: (sub: GlobalSSEHandlers, data: T) => void) => {
+    es.addEventListener(eventName, (e) => {
+      const parsed = parseSSEData<T>(e);
+      if (parsed.ok) dispatchGlobal(call, parsed.value);
+    });
+  };
 
   es.addEventListener("ready", () => {
-    if (openedOnce) h.onReconnect?.();
-    else h.onReady?.();
-    openedOnce = true;
+    const isReconnect = sharedGlobalOpenedOnce;
+    sharedGlobalOpenedOnce = true;
+    for (const sub of Array.from(globalSSESubs)) {
+      try {
+        if (isReconnect) sub.onReconnect?.();
+        else sub.onReady?.();
+      } catch {
+        // isolate subscriber errors
+      }
+    }
   });
-  es.addEventListener("topic_updated", (e) => {
-    h.onTopicUpdated?.(JSON.parse((e as MessageEvent).data));
-  });
-  es.addEventListener("topics_reordered", (e) => {
-    h.onTopicsReordered?.(JSON.parse((e as MessageEvent).data));
-  });
-  es.addEventListener("topic_deleted", (e) => {
-    h.onTopicDeleted?.(JSON.parse((e as MessageEvent).data));
-  });
-  es.addEventListener("work_published", (e) => {
-    h.onWorkPublished?.(JSON.parse((e as MessageEvent).data));
-  });
-  es.addEventListener("work_updated", (e) => {
-    h.onWorkUpdated?.(JSON.parse((e as MessageEvent).data));
-  });
-  es.addEventListener("work_deleted", (e) => {
-    h.onWorkDeleted?.(JSON.parse((e as MessageEvent).data));
-  });
-  es.addEventListener("commons_changed", (e) => {
-    h.onCommonsChanged?.(JSON.parse((e as MessageEvent).data));
-  });
-  es.addEventListener("schedules_changed", (e) => {
-    h.onSchedulesChanged?.(JSON.parse((e as MessageEvent).data));
-  });
-  es.addEventListener("agents_changed", (e) => {
-    h.onAgentsChanged?.(JSON.parse((e as MessageEvent).data));
-  });
-  es.addEventListener("ui_style_changed", (e) => {
-    h.onUIStyleChanged?.(JSON.parse((e as MessageEvent).data));
-  });
-  es.addEventListener("update_state", (e) => {
-    h.onUpdateState?.(JSON.parse((e as MessageEvent).data));
-  });
+  wireJson<Topic>("topic_updated", (s, d) => s.onTopicUpdated?.(d));
+  wireJson<{ topics: Topic[] }>("topics_reordered", (s, d) => s.onTopicsReordered?.(d));
+  wireJson<{ topicId: string }>("topic_deleted", (s, d) => s.onTopicDeleted?.(d));
+  wireJson<Work>("work_published", (s, d) => s.onWorkPublished?.(d));
+  wireJson<Work>("work_updated", (s, d) => s.onWorkUpdated?.(d));
+  wireJson<{ id: string; slug?: string; topicId?: string }>("work_deleted", (s, d) =>
+    s.onWorkDeleted?.(d),
+  );
+  wireJson<{ updatedAt: string }>("commons_changed", (s, d) => s.onCommonsChanged?.(d));
+  wireJson<{ updatedAt: string }>("schedules_changed", (s, d) => s.onSchedulesChanged?.(d));
+  wireJson<{ agents?: Agent[] }>("agents_changed", (s, d) => s.onAgentsChanged?.(d));
+  wireJson<{ style: UIStyle; agents?: Agent[] }>("ui_style_changed", (s, d) =>
+    s.onUIStyleChanged?.(d),
+  );
+  wireJson<UpdateStatus>("update_state", (s, d) => s.onUpdateState?.(d));
   es.addEventListener("server_handover", () => {
-    h.onServerHandover?.();
+    for (const sub of Array.from(globalSSESubs)) {
+      try {
+        sub.onServerHandover?.();
+      } catch {
+        // isolate subscriber errors
+      }
+    }
   });
+}
 
-  return () => es.close();
+function closeSharedGlobalES(): void {
+  if (sharedGlobalES) {
+    sharedGlobalES.close();
+    sharedGlobalES = null;
+  }
+  sharedGlobalOpenedOnce = false;
+}
+
+export function subscribeGlobalEvents(h: GlobalSSEHandlers): () => void {
+  const alreadyOpen = sharedGlobalES !== null && sharedGlobalOpenedOnce;
+  globalSSESubs.add(h);
+  ensureSharedGlobalES();
+
+  if (alreadyOpen && h.onReady) {
+    queueMicrotask(() => {
+      if (globalSSESubs.has(h)) {
+        try {
+          h.onReady?.();
+        } catch {
+          // isolate subscriber errors
+        }
+      }
+    });
+  }
+
+  return () => {
+    globalSSESubs.delete(h);
+    if (globalSSESubs.size === 0) {
+      closeSharedGlobalES();
+    }
+  };
+}
+
+/** Test-only helper to clear shared global SSE state between unit tests. */
+export function resetGlobalEventsForTest(): void {
+  globalSSESubs.clear();
+  closeSharedGlobalES();
 }
 
 export const STATUS_META: Record<

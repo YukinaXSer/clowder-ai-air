@@ -173,6 +173,7 @@ export function isDesktopApp(): boolean {
 /** Test-only override hook for simulating desktop bridge in unit tests. */
 export function setDesktopBridgeForTest(info: DesktopBridgeInfo | null): void {
   cachedBridge = info;
+  closeSharedDesktopBridgeES();
 }
 
 async function bridgeFetch(
@@ -296,63 +297,107 @@ export async function openDesktopReleasePage(): Promise<boolean> {
   return Boolean(res && res.ok);
 }
 
-export function subscribeDesktopUpdateEvents(handlers: {
+interface DesktopBridgeSub {
   onUpdateState?: (st: UpdateStatus) => void;
   onOpenModal?: () => void;
-}): () => void {
+  onNotificationClick?: (ev: DesktopNotificationClickEvent) => void;
+}
+
+const desktopBridgeSubs = new Set<DesktopBridgeSub>();
+let sharedDesktopBridgeES: EventSource | null = null;
+let sharedDesktopBridgeUrl = "";
+
+function closeSharedDesktopBridgeES(): void {
+  if (sharedDesktopBridgeES) {
+    sharedDesktopBridgeES.close();
+    sharedDesktopBridgeES = null;
+  }
+  sharedDesktopBridgeUrl = "";
+}
+
+function ensureSharedDesktopBridgeES(url: string): void {
+  if (typeof EventSource === "undefined") return;
+  if (sharedDesktopBridgeES && sharedDesktopBridgeUrl === url) return;
+  closeSharedDesktopBridgeES();
+  const es = new EventSource(url);
+  sharedDesktopBridgeES = es;
+  sharedDesktopBridgeUrl = url;
+
+  es.addEventListener("update_state", (raw: Event) => {
+    try {
+      const parsed = JSON.parse((raw as MessageEvent<string>).data) as UpdateStatus;
+      if (parsed && typeof parsed === "object") {
+        for (const sub of Array.from(desktopBridgeSubs)) {
+          try {
+            sub.onUpdateState?.(parsed);
+          } catch {
+            // isolate subscriber errors
+          }
+        }
+      }
+    } catch {
+      // ignore malformed payloads
+    }
+  });
+  es.addEventListener("open_update_modal", () => {
+    for (const sub of Array.from(desktopBridgeSubs)) {
+      try {
+        sub.onOpenModal?.();
+      } catch {
+        // isolate subscriber errors
+      }
+    }
+  });
+  es.addEventListener("notification_click", (raw: Event) => {
+    try {
+      const parsed = JSON.parse((raw as MessageEvent<string>).data) as DesktopNotificationClickEvent;
+      if (parsed && typeof parsed === "object") {
+        for (const sub of Array.from(desktopBridgeSubs)) {
+          try {
+            sub.onNotificationClick?.(parsed);
+          } catch {
+            // isolate subscriber errors
+          }
+        }
+      }
+    } catch {
+      // ignore malformed payloads
+    }
+  });
+}
+
+function subscribeDesktopBridge(sub: DesktopBridgeSub): () => void {
   const info = getDesktopBridgeInfo();
   if (!info || typeof EventSource === "undefined") {
     return () => {};
   }
   const url = `${info.bridgeUrl}/events?token=${encodeURIComponent(info.token)}`;
-  const es = new EventSource(url);
-  const handleState = (raw: Event) => {
-    try {
-      const parsed = JSON.parse((raw as MessageEvent<string>).data) as UpdateStatus;
-      if (parsed && typeof parsed === "object") {
-        handlers.onUpdateState?.(parsed);
-      }
-    } catch {
-      // ignore malformed payloads
+  desktopBridgeSubs.add(sub);
+  ensureSharedDesktopBridgeES(url);
+  return () => {
+    desktopBridgeSubs.delete(sub);
+    if (desktopBridgeSubs.size === 0) {
+      closeSharedDesktopBridgeES();
     }
   };
-  const handleOpen = () => {
-    handlers.onOpenModal?.();
-  };
-  es.addEventListener("update_state", handleState);
-  es.addEventListener("open_update_modal", handleOpen);
-  return () => {
-    es.removeEventListener("update_state", handleState);
-    es.removeEventListener("open_update_modal", handleOpen);
-    es.close();
-  };
+}
+
+export function subscribeDesktopUpdateEvents(handlers: {
+  onUpdateState?: (st: UpdateStatus) => void;
+  onOpenModal?: () => void;
+}): () => void {
+  return subscribeDesktopBridge({
+    onUpdateState: handlers.onUpdateState,
+    onOpenModal: handlers.onOpenModal,
+  });
 }
 
 export function subscribeDesktopNotificationClicks(
   onClick: (ev: DesktopNotificationClickEvent) => void,
 ): () => void {
-  const info = getDesktopBridgeInfo();
-  if (!info || typeof EventSource === "undefined") {
-    return () => {};
-  }
-  const url = `${info.bridgeUrl}/events?token=${encodeURIComponent(info.token)}`;
-  const es = new EventSource(url);
-  const handleClick = (raw: Event) => {
-    const msg = raw as MessageEvent<string>;
-    try {
-      const parsed = JSON.parse(msg.data) as DesktopNotificationClickEvent;
-      if (parsed && typeof parsed === "object") {
-        onClick(parsed);
-      }
-    } catch {
-      // ignore malformed payloads
-    }
-  };
-  es.addEventListener("notification_click", handleClick);
-  return () => {
-    es.removeEventListener("notification_click", handleClick);
-    es.close();
-  };
+  return subscribeDesktopBridge({
+    onNotificationClick: onClick,
+  });
 }
 
 // Eagerly capture & scrub `#__clowder_desktop=...` before React router or UI reads the URL.

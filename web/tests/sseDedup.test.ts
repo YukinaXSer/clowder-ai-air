@@ -1,0 +1,197 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { resetGlobalEventsForTest, subscribeGlobalEvents } from "../src/lib/api.ts";
+import {
+  setDesktopBridgeForTest,
+  subscribeDesktopNotificationClicks,
+  subscribeDesktopUpdateEvents,
+} from "../src/lib/desktopBridge.ts";
+
+class FakeEventSource {
+  static instances: FakeEventSource[] = [];
+  readonly url: string;
+  closed = false;
+  private listeners = new Map<string, Set<(e: Event) => void>>();
+
+  constructor(url: string) {
+    this.url = url;
+    FakeEventSource.instances.push(this);
+  }
+
+  addEventListener(type: string, fn: (e: Event) => void): void {
+    let set = this.listeners.get(type);
+    if (!set) {
+      set = new Set();
+      this.listeners.set(type, set);
+    }
+    set.add(fn);
+  }
+
+  removeEventListener(type: string, fn: (e: Event) => void): void {
+    this.listeners.get(type)?.delete(fn);
+  }
+
+  emit(type: string, data?: string): void {
+    const ev = { data } as unknown as Event;
+    for (const fn of Array.from(this.listeners.get(type) ?? [])) {
+      fn(ev);
+    }
+  }
+
+  close(): void {
+    this.closed = true;
+  }
+}
+
+function installFakeEventSource() {
+  const orig = (globalThis as Record<string, unknown>).EventSource;
+  FakeEventSource.instances = [];
+  (globalThis as Record<string, unknown>).EventSource = FakeEventSource;
+  return () => {
+    (globalThis as Record<string, unknown>).EventSource = orig;
+    FakeEventSource.instances = [];
+  };
+}
+
+test("subscribeGlobalEvents shares a single EventSource across subscribers with ref-counted lifecycle", async () => {
+  const restore = installFakeEventSource();
+  try {
+    resetGlobalEventsForTest();
+
+    let readyA = 0;
+    let reconnectA = 0;
+    let handoversA = 0;
+    let readyB = 0;
+    let reconnectB = 0;
+    let handoversB = 0;
+    let updatedTopicId = "";
+
+    const unsubA = subscribeGlobalEvents({
+      onReady: () => {
+        readyA += 1;
+      },
+      onReconnect: () => {
+        reconnectA += 1;
+      },
+      onServerHandover: () => {
+        handoversA += 1;
+      },
+      onTopicUpdated: (t) => {
+        updatedTopicId = t.id;
+      },
+    });
+    const unsubB = subscribeGlobalEvents({
+      onReady: () => {
+        readyB += 1;
+      },
+      onReconnect: () => {
+        reconnectB += 1;
+      },
+      onServerHandover: () => {
+        handoversB += 1;
+      },
+    });
+
+    assert.equal(FakeEventSource.instances.length, 1);
+    const es = FakeEventSource.instances[0];
+    assert.equal(es.url, "/api/v1/events");
+
+    // Initial ready notifies both subscribers
+    es.emit("ready", '{"scope":"global"}');
+    assert.equal(readyA, 1);
+    assert.equal(readyB, 1);
+    assert.equal(reconnectA, 0);
+
+    // Late subscriber receives async onReady without opening a second EventSource
+    let readyC = 0;
+    const unsubC = subscribeGlobalEvents({
+      onReady: () => {
+        readyC += 1;
+      },
+    });
+    assert.equal(FakeEventSource.instances.length, 1);
+    await new Promise<void>((r) => queueMicrotask(r));
+    assert.equal(readyC, 1);
+
+    // Malformed JSON does not throw or break subsequent events
+    es.emit("topic_updated", "{bad-json");
+    es.emit("topic_updated", JSON.stringify({ id: "t-42" }));
+    assert.equal(updatedTopicId, "t-42");
+
+    // Subsequent ready triggers onReconnect
+    es.emit("ready", '{"scope":"global"}');
+    assert.equal(reconnectA, 1);
+    assert.equal(reconnectB, 1);
+
+    // server_handover fans out to all
+    es.emit("server_handover", "{}");
+    assert.equal(handoversA, 1);
+    assert.equal(handoversB, 1);
+
+    // Unsubscribing some subscribers keeps shared EventSource alive until last leaves
+    unsubA();
+    unsubC();
+    assert.equal(es.closed, false);
+
+    unsubB();
+    assert.equal(es.closed, true);
+
+    // Next subscription opens a fresh EventSource
+    const unsubD = subscribeGlobalEvents({});
+    assert.equal(FakeEventSource.instances.length, 2);
+    unsubD();
+    assert.equal(FakeEventSource.instances[1].closed, true);
+  } finally {
+    resetGlobalEventsForTest();
+    restore();
+  }
+});
+
+test("desktopBridge shares a single EventSource across update and notification subscriptions", () => {
+  const restore = installFakeEventSource();
+  try {
+    setDesktopBridgeForTest({
+      bridgeUrl: "http://127.0.0.1:65040",
+      token: "secret-tok",
+      platform: "darwin",
+      canOpenSettings: true,
+      supportsUpdate: true,
+    });
+
+    let updateVersion = "";
+    let modalOpens = 0;
+    let clickedTopic = "";
+
+    const unsubUpdate = subscribeDesktopUpdateEvents({
+      onUpdateState: (st) => {
+        updateVersion = st.latestVersion ?? "";
+      },
+      onOpenModal: () => {
+        modalOpens += 1;
+      },
+    });
+    const unsubClick = subscribeDesktopNotificationClicks((ev) => {
+      clickedTopic = ev.topicId ?? "";
+    });
+
+    assert.equal(FakeEventSource.instances.length, 1);
+    const es = FakeEventSource.instances[0];
+    assert.equal(es.url, "http://127.0.0.1:65040/events?token=secret-tok");
+
+    es.emit("update_state", JSON.stringify({ latestVersion: "v2.1.0" }));
+    es.emit("open_update_modal", "{}");
+    es.emit("notification_click", JSON.stringify({ topicId: "tp-9" }));
+
+    assert.equal(updateVersion, "v2.1.0");
+    assert.equal(modalOpens, 1);
+    assert.equal(clickedTopic, "tp-9");
+
+    unsubUpdate();
+    assert.equal(es.closed, false);
+    unsubClick();
+    assert.equal(es.closed, true);
+  } finally {
+    setDesktopBridgeForTest(null);
+    restore();
+  }
+});
