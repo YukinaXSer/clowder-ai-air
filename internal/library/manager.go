@@ -19,7 +19,7 @@ import (
 // Manager owns all reads, writes, and synchronization for one Clowder Library directory.
 type Manager struct {
 	mu        sync.Mutex
-	dir       string // e.g. ~/.clowder-v2/library
+	dir       string // e.g. ~/.clowder-l/library
 	homeDir   string // user home dir (overridable in tests)
 	magpieDir string // default ~/.config/magpie (overridable in tests)
 	usePATH   bool   // whether DetectTargets checks PATH (false in isolated tests)
@@ -36,7 +36,7 @@ type Options struct {
 func DefaultDirForDB(dbPath string) string {
 	if strings.TrimSpace(dbPath) == "" {
 		home, _ := os.UserHomeDir()
-		return filepath.Join(home, ".clowder-v2", "library")
+		return filepath.Join(home, ".clowder-l", "library")
 	}
 	return filepath.Join(filepath.Dir(filepath.Clean(dbPath)), "library")
 }

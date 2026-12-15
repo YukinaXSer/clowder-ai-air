@@ -249,7 +249,7 @@ CREATE INDEX IF NOT EXISTS idx_quota_snapshots_lookup ON quota_snapshots(provide
 	if _, err := s.db.ExecContext(ctx, schema); err != nil {
 		return fmt.Errorf("migrate schema: %w", err)
 	}
-	// Idempotent column migrations for existing v2 SQLite files.
+	// Idempotent column migrations for existing Clowder-L SQLite files.
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN external_key TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `CREATE UNIQUE INDEX IF NOT EXISTS idx_topics_external_key ON topics(external_key) WHERE external_key != ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN lead_agent_id TEXT NOT NULL DEFAULT ''`)

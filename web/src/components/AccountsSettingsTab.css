@@ -621,12 +621,6 @@
   min-height: 0;
 }
 
-.acct-submodal-row {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
 .acct-seg {
   display: flex;
   padding: 3px;

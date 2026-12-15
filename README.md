@@ -1,4 +1,4 @@
-# Clowder AI v2
+# Clowder-L
 
 极简重写的本地多 Agent 协作工作台：**Go + SQLite（WAL）** 单机后端 + **React 19** 清爽前端（参考小黑笔记设计体系）。
 
@@ -14,13 +14,13 @@
 ### 一键安装（macOS / Linux）
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/liu-zhengdong/clowder-ai/v2/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/liu-zhengdong/clowder-ai/Clowder-L/scripts/install.sh | sh
 ```
 
 ### 服务启停与一键更新
 
 ```bash
-# 后台启动（默认监听 http://127.0.0.1:3030，日志落在 ~/.clowder-v2/server.log）
+# 后台启动（默认监听 http://127.0.0.1:3030，日志落在 ~/.clowder-l/server.log）
 clowder start
 
 # 查看运行状态、版本与活跃话题
@@ -92,5 +92,5 @@ clowder db --snapshot
 
 - Agent 在任意项目目录使用 `"$CLOWDER_BIN" db 'SQL'`。手动运行时，如服务指定了 `--data`，请给 `db` 传入相同的业务库路径，例如 `clowder db --data /tmp/cafe.db 'SELECT 1'`。
 - 每次调用在一个事务里执行，失败时回滚。无需自行开启或提交事务。命令禁止挂接其他数据库。查询以 JSON 数组逐行输出，首行是列名。多条语句建议把唯一的查询放在最后。以退出码确认提交成功。
-- 默认文件为 `~/.clowder-v2/clowder.db.commons/workspace.db`。每天首次对非空库执行 SQL 前，猫咖在同目录按星期轮换快照，最多保留七份。手动快照单独保存，命令输出完整路径。
+- 默认文件为 `~/.clowder-l/clowder.db.commons/workspace.db`。每天首次对非空库执行 SQL 前，猫咖在同目录按星期轮换快照，最多保留七份。手动快照单独保存，命令输出完整路径。
 - 恢复时先停止该实例和所有共享库读写进程。将原 `workspace.db` 连同现有的 `-wal`、`-shm` 文件移到备份目录，再把所选快照复制为 `workspace.db`。用 `clowder db 'PRAGMA integrity_check'` 检查并核对数据后再启动。

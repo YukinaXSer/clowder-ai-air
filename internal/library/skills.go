@@ -236,7 +236,10 @@ func (m *Manager) isManagedSkillEntry(dst, name string) bool {
 		if clean == filepath.Clean(m.skillPath(name)) {
 			return true
 		}
-		// Seamless takeover of legacy Magpie skill symlinks
+		// Seamless takeover of legacy .clowder-v2 and Magpie skill symlinks
+		if strings.Contains(clean, filepath.Join(".clowder-v2", "library", "skills", name)) {
+			return true
+		}
 		if m.magpieDir != "" && clean == filepath.Clean(filepath.Join(m.magpieDir, "library", "skills", name)) {
 			return true
 		}

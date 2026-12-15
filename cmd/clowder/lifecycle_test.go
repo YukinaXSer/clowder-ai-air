@@ -148,21 +148,21 @@ func TestUpdateFromGitHubReleaseCheckVerifyAndAtomicReplace(t *testing.T) {
 }
 
 func TestServiceConfigRoundTripAndLogTail(t *testing.T) {
-	plist := renderLaunchdPlist("/Users/me/.local/bin/clowder", "127.0.0.1:3030", "/Users/me/.clowder-v2/clowder.db", "/Users/me/.clowder-v2/server.log", "/opt/homebrew/bin:/usr/bin")
+	plist := renderLaunchdPlist("/Users/me/.local/bin/clowder", "127.0.0.1:3030", "/Users/me/.clowder-l/clowder.db", "/Users/me/.clowder-l/server.log", "/opt/homebrew/bin:/usr/bin")
 	var parsedDarwin installedOSService
 	parseServiceConfig("launchd", plist, &parsedDarwin)
 	if parsedDarwin.ExePath != "/Users/me/.local/bin/clowder" ||
 		parsedDarwin.Addr != "127.0.0.1:3030" ||
-		parsedDarwin.DataPath != "/Users/me/.clowder-v2/clowder.db" {
+		parsedDarwin.DataPath != "/Users/me/.clowder-l/clowder.db" {
 		t.Fatalf("unexpected parsed launchd config: %+v", parsedDarwin)
 	}
 
-	unit := renderSystemdUnit("/home/me/.local/bin/clowder", "127.0.0.1:3031", "/home/me/.clowder-v2/clowder.db", "/usr/local/bin:/usr/bin")
+	unit := renderSystemdUnit("/home/me/.local/bin/clowder", "127.0.0.1:3031", "/home/me/.clowder-l/clowder.db", "/usr/local/bin:/usr/bin")
 	var parsedLinux installedOSService
 	parseServiceConfig("systemd", unit, &parsedLinux)
 	if parsedLinux.ExePath != "/home/me/.local/bin/clowder" ||
 		parsedLinux.Addr != "127.0.0.1:3031" ||
-		parsedLinux.DataPath != "/home/me/.clowder-v2/clowder.db" {
+		parsedLinux.DataPath != "/home/me/.clowder-l/clowder.db" {
 		t.Fatalf("unexpected parsed systemd config: %+v", parsedLinux)
 	}
 

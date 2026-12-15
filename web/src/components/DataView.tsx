@@ -400,7 +400,7 @@ export function DataView({
 
   // Empty state: workspace.db does not exist yet or has 0 user tables/views
   if (!overview || !overview.exists || overview.tables.length === 0) {
-    const displayPath = tildePath(overview?.path) || "~/.clowder-v2/clowder.db.commons/workspace.db";
+    const displayPath = tildePath(overview?.path) || "~/.clowder-l/clowder.db.commons/workspace.db";
     return (
       <div className="data-island">
         <div className="data-topbar">

@@ -25,7 +25,7 @@ func TestLibraryHTTPWorkflow(t *testing.T) {
 	_ = os.MkdirAll(filepath.Join(home, ".codex"), 0o755)
 	_ = os.MkdirAll(filepath.Join(home, ".claude"), 0o755)
 
-	mgr := library.NewManager(filepath.Join(home, ".clowder-v2", "library"), library.Options{
+	mgr := library.NewManager(filepath.Join(home, ".clowder-l", "library"), library.Options{
 		HomeDir:     home,
 		DisablePATH: true,
 	})

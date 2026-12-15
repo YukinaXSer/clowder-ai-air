@@ -1,17 +1,17 @@
-# Clowder AI（v2）开发入口
+# Clowder-L 开发入口
 
-- 本仓当前主开发分支为孤儿分支 `v2`（原 `main` 保留作只读黑盒参考）。
-- **多 Agent 并行必须起独立 worktree**：本项目常态化多 Agent 并行干活，任何修改（含小修与文档改动）一律从 `v2` 起独立 `git worktree` 与独立分支进行（如 `git worktree add ../clowder-ai-<topic> -b <branch> v2`），禁止直接在主工作区 `v2` 改文件、切分支或留未提交改动；验证通过后合入 `v2`，并及时清理对应 worktree 与已合入分支。
-- **代码合入 `v2` 后自动更新本机服务**：涉及前后端或 CLI 代码的改动合入 `v2` 并清理 worktree 后，在主工作区执行 `clowder update --from-source` 构建并原子替换本机二进制（内置干活中保护：空闲时自动重启生效，有话题干活中时仅更新二进制、不打断运行；纯文档改动可跳过）。
+- 本仓当前主开发分支为孤儿分支 `Clowder-L`（原 `main` 保留作只读黑盒参考）。
+- **多 Agent 并行必须起独立 worktree**：本项目常态化多 Agent 并行干活，任何修改（含小修与文档改动）一律从 `Clowder-L` 起独立 `git worktree` 与独立分支进行（如 `git worktree add ../clowder-ai-<topic> -b <branch> Clowder-L`），禁止直接在主工作区 `Clowder-L` 改文件、切分支或留未提交改动；验证通过后合入 `Clowder-L`，并及时清理对应 worktree 与已合入分支。
+- **代码合入 `Clowder-L` 后自动更新本机服务**：涉及前后端或 CLI 代码的改动合入 `Clowder-L` 并清理 worktree 后，在主工作区执行 `clowder update --from-source` 构建并原子替换本机二进制（内置干活中保护：空闲时自动重启生效，有话题干活中时仅更新二进制、不打断运行；纯文档改动可跳过）。
 - **成员展示与点选一律用头像（禁止纯文字胶囊）**：前端任何展示、单选或多选团队成员的界面（话题统筹、默认唤醒成员、运行态、作品作者等）统一复用 `<AgentAvatar />` 以头像直选表达，选中/未选通过透明度、角标与 tooltip 区分，禁止退化为带色点或无头像的纯文字胶囊。
 - **CLI 跨端能力全量对齐红线**：`runtime.BuiltinSpecs()` 是所有内置 CLI 的唯一真源。凡新增跨 CLI 能力（多账号、登录、用量、配置写回等）或向 `runtime.BuiltinSpecs()` 新增 CLI，必须按驱动注册表一次性补齐全部内置 CLI，并配穷举对齐测试（如 `TestAllBuiltinHarnessesAccountParity`）在 `go test` 期硬拦缺漏；严禁在后端、CLI 或前端硬编码 `"codex" / "claude"` 子集列表。
-- 唯一工作台位于小黑笔记项目 **Clowder AI（猫咖 v2）**（项目页 `f44910ac-f1a2-46a5-88ee-3b7c510a156d`，工作台数据库 `28b1fb18-b3ea-49f0-a8d7-a525c5ecc6da`），遵循 `liu-workflow` 单线推进。
+- 唯一工作台位于小黑笔记项目 **Clowder-L（猫咖）**（项目页 `f44910ac-f1a2-46a5-88ee-3b7c510a156d`，工作台数据库 `28b1fb18-b3ea-49f0-a8d7-a525c5ecc6da`），遵循 `liu-workflow` 单线推进。
 - 架构终态设计见 [DESIGN.md](DESIGN.md)。运行测试：`make test`（`go test -race ./...`）；单二进制构建：`make build`。
 
 ## 架构决策与红线
 
 ### 001：纯 Go + SQLite（WAL）单机架构，REST 写 + SSE 推
-v2 彻底放弃老仓的 Node/TS 多服务、Redis 与 Socket.IO，以纯 Go（`modernc.org/sqlite` 零 CGO）单二进制内嵌 React 19 前端运行；所有写操作统一走 REST，实时推送统一走原生 SSE。
+Clowder-L 彻底放弃老仓的 Node/TS 多服务、Redis 与 Socket.IO，以纯 Go（`modernc.org/sqlite` 零 CGO）单二进制内嵌 React 19 前端运行；所有写操作统一走 REST，实时推送统一走原生 SSE。
 - **曾考虑的方案**：持久化 Jobs 队列表 + Worker 池 + 双向 WebSocket Hub。因状态双头写易产生僵死槽位（重演老仓 60 文件 `ball-custody` 清理债）而否决。
 - **影响与约束**：进程重启时将残留 `streaming` 消息一次性标为 `interrupted`，不引入外部进程守护或 Redis 租约；严禁为同一写操作同时暴露 REST 与 WS 两套入口。
 
@@ -55,7 +55,7 @@ v2 彻底放弃老仓的 Node/TS 多服务、Redis 与 Socket.IO，以纯 Go（`
 
 ### 010：猫咖原生资源库（`internal/library` + `clowder library`），文件真源 + 安全标记块/所有权写回
 在数据目录旁建立独立 `<dataDir>/library/`（`library.json` + `instructions.md` + `instruction-sets/*.md` + `skills/` + `backups/`），统一管理本机所有已检测 Agent（Claude Code / Codex / Antigravity / Gemini / Devin / DeepSeek Harness / Pi / Grok / ZCode / CodeBuddy / WorkBuddy / Cursor / OpenCode）的多套指令集、Skills、MCP 服务器与项目级覆盖；界面在左栏「作品」下方提供独立「资源库」整岛工作台，同时通过 `clowder library` CLI 与 `/api/v1/library/*` REST API 暴露全部能力（含 `import-magpie --takeover` 无损接管）。
-- **曾考虑的方案**：直接移植 Magpie 7.3 万行的完整 `internal/library`（含社区市场、MCP/Skill 代理路由器、WSL 休眠追踪、RTK/billion-context/context-mode 与 30+ 冷门端），或在猫咖仅做前端壳子直调本机 `magpie`。前者将使 v2 体积翻倍并引入重度外部耦合，后者无法脱离 Magpie 独立运行，故选择按猫咖纯 Go 零新依赖方式精简复刻核心三件套 + 项目级安全写回。
+- **曾考虑的方案**：直接移植 Magpie 7.3 万行的完整 `internal/library`（含社区市场、MCP/Skill 代理路由器、WSL 休眠追踪、RTK/billion-context/context-mode 与 30+ 冷门端），或在猫咖仅做前端壳子直调本机 `magpie`。前者将使 Clowder-L 体积翻倍并引入重度外部耦合，后者无法脱离 Magpie 独立运行，故选择按猫咖纯 Go 零新依赖方式精简复刻核心三件套 + 项目级安全写回。
 - **影响与约束**：指令一律以 `<!-- clowder:begin ... -->` / `<!-- clowder:end -->` 标记块增量写回（接管时原地替换旧 `magpie` 块），绝不覆盖用户手写正文；MCP（JSON / 保留式 TOML / DSH YAML Patch）与 Skills 严格依据 `applied` 所有权记录仅增删改猫咖自有条目，修改前自动备份；项目级新建产物全部写入 `.git/info/exclude`（兼容 worktree `commondir`），严禁修改项目 `.gitignore`。
 
 ### 011：猫咖原生浏览器 MCP（`internal/browser` + 内嵌 MV3 扩展 + 三层自动回收）

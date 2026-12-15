@@ -84,10 +84,10 @@ type Instance struct {
 	closeErr  error
 }
 
-// DefaultDBPath returns ~/.clowder-v2/clowder.db.
+// DefaultDBPath returns ~/.clowder-l/clowder.db.
 func DefaultDBPath() string {
 	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".clowder-v2", "clowder.db")
+	return filepath.Join(home, ".clowder-l", "clowder.db")
 }
 
 // NormalizeLoopbackURL normalizes a listen address such as ":3030" or "0.0.0.0:3030"

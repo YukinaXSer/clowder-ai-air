@@ -88,7 +88,7 @@ func printMainHelp(out io.Writer) {
 	fmt.Fprintf(out, `%s
 
 用法:
-  clowder [serve] [--addr 127.0.0.1:3030] [--data ~/.clowder-v2/clowder.db]
+  clowder [serve] [--addr 127.0.0.1:3030] [--data ~/.clowder-l/clowder.db]
   clowder start   [--addr ...] [--data ...] [--autostart]   后台启动服务
   clowder stop    [--data ...] [--force]                    停止后台服务
   clowder restart [--addr ...] [--data ...] [--force] [--cold] 重启后台服务（默认无中断热交接）

@@ -1478,7 +1478,7 @@ func (s *Server) staticUIHandler() http.Handler {
 		if _, err := fs.Stat(sub, "index.html"); err != nil {
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte("Clowder AI v2 API is running. Run Vite dev server in web/ or `make build` to embed UI.\n"))
+			_, _ = w.Write([]byte("Clowder-L API is running. Run Vite dev server in web/ or `make build` to embed UI.\n"))
 			return
 		}
 		reqPath := strings.TrimPrefix(filepath.Clean(r.URL.Path), "/")

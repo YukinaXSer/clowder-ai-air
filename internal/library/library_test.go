@@ -12,7 +12,7 @@ import (
 func setupTestEnv(t *testing.T) (*Manager, string) {
 	t.Helper()
 	home := t.TempDir()
-	libDir := filepath.Join(home, ".clowder-v2", "library")
+	libDir := filepath.Join(home, ".clowder-l", "library")
 	magpieDir := filepath.Join(home, ".config", "magpie")
 
 	// Seed installed agent directories
@@ -315,19 +315,31 @@ func TestSkillsSyncConflictProtectionAndImport(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Put a legacy Magpie symlink in ~/.claude/skills/my-skill -> should be cleanly taken over
-	legacyTarget := filepath.Join(home, ".config", "magpie", "library", "skills", "my-skill")
-	if err := os.MkdirAll(legacyTarget, 0o755); err != nil {
+	// Put a legacy .clowder-v2 symlink in ~/.claude/skills/my-skill -> should be cleanly taken over
+	legacyV2Target := filepath.Join(home, ".clowder-v2", "library", "skills", "my-skill")
+	if err := os.MkdirAll(legacyV2Target, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(filepath.Join(home, ".claude", "skills"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(legacyTarget, filepath.Join(home, ".claude", "skills", "my-skill")); err != nil {
+	if err := os.Symlink(legacyV2Target, filepath.Join(home, ".claude", "skills", "my-skill")); err != nil {
 		t.Fatal(err)
 	}
 
-	imported, syncRes, err := mgr.ImportSkills(context.Background(), srcSkill, []string{"claude", "codex"})
+	// Put a legacy Magpie symlink in ~/.gemini/config/skills/my-skill -> should also be cleanly taken over
+	legacyTarget := filepath.Join(home, ".config", "magpie", "library", "skills", "my-skill")
+	if err := os.MkdirAll(legacyTarget, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(home, ".gemini", "config", "skills"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(legacyTarget, filepath.Join(home, ".gemini", "config", "skills", "my-skill")); err != nil {
+		t.Fatal(err)
+	}
+
+	imported, syncRes, err := mgr.ImportSkills(context.Background(), srcSkill, []string{"claude", "codex", "antigravity"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -335,10 +347,14 @@ func TestSkillsSyncConflictProtectionAndImport(t *testing.T) {
 		t.Fatalf("unexpected imported skills: %+v", imported)
 	}
 
-	// Claude symlink should now point to Clowder library
+	// Claude (.clowder-v2) and Antigravity (magpie) symlinks should now point to Clowder-L library
 	linkDst, err := os.Readlink(filepath.Join(home, ".claude", "skills", "my-skill"))
 	if err != nil || filepath.Clean(linkDst) != filepath.Clean(mgr.skillPath("my-skill")) {
 		t.Fatalf("expected claude symlink to point to clowder library, got %q err=%v", linkDst, err)
+	}
+	agyDst, err := os.Readlink(filepath.Join(home, ".gemini", "config", "skills", "my-skill"))
+	if err != nil || filepath.Clean(agyDst) != filepath.Clean(mgr.skillPath("my-skill")) {
+		t.Fatalf("expected antigravity symlink to point to clowder library, got %q err=%v", agyDst, err)
 	}
 
 	// Codex unmanaged skill should NOT be overwritten, and a problem must be reported
@@ -525,7 +541,7 @@ func TestImportFromMagpieAndTakeover(t *testing.T) {
 
 func TestViewJSONNeverEmitsNullSlices(t *testing.T) {
 	home := t.TempDir()
-	libDir := filepath.Join(home, ".clowder-v2", "library")
+	libDir := filepath.Join(home, ".clowder-l", "library")
 	mgr := NewManager(libDir, Options{
 		HomeDir:     home,
 		MagpieDir:   filepath.Join(home, ".config", "magpie"),
