@@ -3,6 +3,7 @@ import {
   BellOff,
   BellRing,
   Camera,
+  Cat,
   Check,
   ChevronDown,
   ChevronRight,
@@ -13,7 +14,9 @@ import {
   Moon,
   Plus,
   RefreshCw,
+  RotateCcw,
   Settings,
+  SlidersHorizontal,
   Sun,
   Trash2,
   Users,
@@ -28,7 +31,14 @@ import {
   type Agent,
   type DetectedHarness,
   type Project,
+  type UIStyle,
 } from "../lib/api";
+import {
+  AVATAR_GLYPH_SENTINEL,
+  findCatCafePreset,
+  getStyleCopy,
+  useUIStyle,
+} from "../lib/uiStyle";
 import {
   buildMemberUpdatePayload,
   deriveMentionHandle,
@@ -76,10 +86,12 @@ interface SettingsModalProps {
   agents: Agent[];
   projects?: Project[];
   themePref: ThemePref;
+  uiStyle: UIStyle;
   notificationPrefs: NotificationPrefs;
   initialTab?: SettingsTab;
   harnessesRefreshTick?: number;
   onChangeTheme: (pref: ThemePref) => void;
+  onChangeUIStyle: (style: UIStyle) => Promise<void> | void;
   onChangeNotificationPrefs: (next: NotificationPrefs) => void;
   onAgentsChanged: () => Promise<void>;
   onRequestHarnessLogin?: (req: HarnessLoginRequest) => void;
@@ -100,15 +112,20 @@ export function SettingsModal({
   agents,
   projects = [],
   themePref,
+  uiStyle,
   notificationPrefs,
   initialTab = "general",
   harnessesRefreshTick = 0,
   onChangeTheme,
+  onChangeUIStyle,
   onChangeNotificationPrefs,
   onAgentsChanged,
   onRequestHarnessLogin,
   onClose,
 }: SettingsModalProps) {
+  const { presets } = useUIStyle();
+  const styleCopy = getStyleCopy(uiStyle);
+  const [switchingStyle, setSwitchingStyle] = useState(false);
   const [tab, setTab] = useState<SettingsTab>(initialTab);
   const [desktopPerm, setDesktopPerm] = useState<DesktopPermissionState>(() =>
     getDesktopPermissionState(),
@@ -144,6 +161,7 @@ export function SettingsModal({
     aliasesText: "",
   });
   const activeAgentIdRef = useRef<string>("");
+  const syncedAgentSigRef = useRef<string>("");
   const savedAgentByIdRef = useRef<Map<string, Agent>>(new Map());
   const saveTimerRef = useRef<number | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
@@ -576,8 +594,18 @@ export function SettingsModal({
 
   useEffect(() => {
     const nextId = selectedAgent?.id ?? "";
-    if (nextId === activeAgentIdRef.current) return;
+    const nextSig = selectedAgent
+      ? `${selectedAgent.id}|${selectedAgent.displayName}|${selectedAgent.name}|${selectedAgent.customName ? 1 : 0}|${selectedAgent.avatar}|${uiStyle}`
+      : "";
+    const switchedAgent = nextId !== activeAgentIdRef.current;
+    const idleRemoteSync =
+      !switchedAgent &&
+      nextSig !== syncedAgentSigRef.current &&
+      saveTimerRef.current === null &&
+      (!nextId || !savingAgentIdsRef.current.has(nextId));
+    if (!switchedAgent && !idleRemoteSync) return;
     activeAgentIdRef.current = nextId;
+    syncedAgentSigRef.current = nextSig;
     clearMemberNoticeTimer();
     isComposingRef.current = false;
 
@@ -604,7 +632,7 @@ export function SettingsModal({
     setSavingMember(false);
     setMemberNotice("");
     setMemberErr("");
-  }, [clearMemberNoticeTimer, selectedAgent]);
+  }, [clearMemberNoticeTimer, selectedAgent, uiStyle]);
 
   const installedHarnesses = useMemo(() => harnesses.filter((h) => h.installed), [harnesses]);
   const missingHarnesses = useMemo(() => harnesses.filter((h) => !h.installed), [harnesses]);
@@ -671,17 +699,64 @@ export function SettingsModal({
     }
   };
 
+  const handleSelectUIStyle = async (next: UIStyle) => {
+    if (next === uiStyle || switchingStyle) return;
+    flushPendingMemberSave();
+    clearMemberSaveTimer();
+    // Drop cached member draft so switching tabs or closing Settings right after a style toggle
+    // never flushes a stale pre-switch resolved name as a user rename.
+    activeAgentIdRef.current = "";
+    syncedAgentSigRef.current = "";
+    draftRef.current = { draft: null, aliasesText: "" };
+    setSwitchingStyle(true);
+    try {
+      await onChangeUIStyle(next);
+    } finally {
+      if (mountedRef.current) setSwitchingStyle(false);
+    }
+  };
+
+  const handleResetDefaultName = async () => {
+    if (!draft) return;
+    setMemberErr("");
+    clearMemberSaveTimer();
+    try {
+      const updated = await api.updateAgent(draft.id, {
+        ...draft,
+        resetDefaultName: true,
+      });
+      savedAgentByIdRef.current.set(updated.id, updated);
+      const nextDraft: Agent = { ...updated, reasoningEffort: updated.reasoningEffort ?? "" };
+      draftRef.current = { draft: nextDraft, aliasesText };
+      setDraft(nextDraft);
+      await onAgentsChangedRef.current();
+      setMemberNotice("已恢复风格默认名");
+      clearMemberNoticeTimer();
+      noticeTimerRef.current = window.setTimeout(() => {
+        noticeTimerRef.current = null;
+        if (mountedRef.current) {
+          setMemberNotice((cur) => (cur === "已恢复风格默认名" ? "" : cur));
+        }
+      }, MEMBER_SAVED_NOTICE_MS);
+    } catch (e) {
+      setMemberErr(e instanceof Error ? e.message : String(e));
+    }
+  };
+
   const handleAddFromHarness = async (h: DetectedHarness) => {
     setMemberErr("");
     setOpenPop("none");
     const count = agents.filter((a) => a.adapter === h.id).length;
-    const baseName = h.label.split(" ")[0];
+    const preset = findCatCafePreset(presets, h.id);
+    const baseName =
+      uiStyle === "catcafe" && preset ? preset.nickname : h.label.split(" ")[0];
     const displayName = count === 0 ? baseName : `${baseName} ${count + 1}`;
     const handle = deriveMentionHandle(displayName);
     try {
       const created = await api.createAgent({
         name: handle,
         displayName,
+        customName: count > 0,
         avatar: "",
         color: h.color || getHarnessInfo(h.id).color,
         adapter: h.id,
@@ -764,8 +839,8 @@ export function SettingsModal({
             className={`settings-nav-item${tab === "members" ? " is-active" : ""}`}
             onClick={() => handleSelectTab("members")}
           >
-            <Users size={15} />
-            <span>团队成员</span>
+            {uiStyle === "catcafe" ? <Cat size={15} /> : <Users size={15} />}
+            <span>{styleCopy.membersNavLabel}</span>
           </button>
           <button
             type="button"
@@ -802,7 +877,7 @@ export function SettingsModal({
           ) : (
             <>
               <div className="settings-head">
-                <span>{TAB_TITLES[tab]}</span>
+                <span>{tab === "members" ? styleCopy.membersTitle : TAB_TITLES[tab]}</span>
                 <div style={{ display: "flex", alignItems: "center", gap: 6, position: "relative" }}>
                   {tab === "members" && (
                     <button
@@ -814,7 +889,7 @@ export function SettingsModal({
                       }}
                     >
                       <Plus size={14} />
-                      <span>新建成员</span>
+                      <span>{styleCopy.addMemberLabel}</span>
                     </button>
                   )}
 
@@ -883,7 +958,7 @@ export function SettingsModal({
               <div className="member-split-list">
                 <div className="member-split-scroll">
                   {agents.length === 0 ? (
-                    <div className="member-split-empty">暂无团队成员</div>
+                    <div className="member-split-empty">{styleCopy.emptyMembersLabel}</div>
                   ) : (
                     agents.map((a) => {
                       const ah = harnesses.find((x) => x.id === a.adapter);
@@ -991,14 +1066,9 @@ export function SettingsModal({
                         <button
                           type="button"
                           className="member-avatar-edit"
-                          title={draft.avatar.trim() ? "点击更换或还原头像" : "点击上传自定义头像"}
+                          title="点击选择猫咪头像、上传图片或还原默认"
                           onClick={() => {
-                            if (!draft.avatar.trim()) {
-                              setOpenPop("none");
-                              avatarFileInputRef.current?.click();
-                            } else {
-                              setOpenPop(openPop === "avatar" ? "none" : "avatar");
-                            }
+                            setOpenPop(openPop === "avatar" ? "none" : "avatar");
                           }}
                         >
                           <AgentAvatar agent={draft} size={46} showHarnessCorner />
@@ -1007,11 +1077,44 @@ export function SettingsModal({
                           </span>
                         </button>
 
-                        {openPop === "avatar" && Boolean(draft.avatar.trim()) && (
+                        {openPop === "avatar" && (
                           <div
-                            className="custom-pop"
-                            style={{ width: 172, top: "calc(100% + 6px)", left: 0 }}
+                            className="custom-pop member-avatar-pop"
+                            style={{ width: 236, top: "calc(100% + 6px)", left: 0 }}
                           >
+                            <div className="custom-pop-sec">内置猫咪头像</div>
+                            <div className="member-cat-grid">
+                              {presets.map((p) => {
+                                const active =
+                                  draft.avatar === p.avatar ||
+                                  (!draft.avatar &&
+                                    uiStyle === "catcafe" &&
+                                    draft.adapter === p.adapter);
+                                return (
+                                  <button
+                                    key={p.adapter}
+                                    type="button"
+                                    className={`member-cat-pick${active ? " is-active" : ""}`}
+                                    title={`${p.nickname} · ${p.breed}（${p.minimalName}）`}
+                                    onClick={() => {
+                                      const nextAvatar =
+                                        uiStyle === "catcafe" && draft.adapter === p.adapter
+                                          ? ""
+                                          : p.avatar;
+                                      updateMemberDraft(
+                                        { ...draft, avatar: nextAvatar },
+                                        aliasesText,
+                                        true,
+                                      );
+                                      setOpenPop("none");
+                                    }}
+                                  >
+                                    <img src={p.avatar} alt={p.nickname} />
+                                  </button>
+                                );
+                              })}
+                            </div>
+                            <div className="custom-pop-div" />
                             <button
                               type="button"
                               className="custom-pop-item"
@@ -1021,19 +1124,38 @@ export function SettingsModal({
                               }}
                             >
                               <ImagePlus size={14} />
-                              <span>更换图片…</span>
+                              <span>上传自定义图片…</span>
                             </button>
-                            <button
-                              type="button"
-                              className="custom-pop-item"
-                              onClick={() => {
-                                updateMemberDraft({ ...draft, avatar: "" }, aliasesText, true);
-                                setOpenPop("none");
-                              }}
-                            >
-                              <HarnessGlyph adapter={draft.adapter} size={14} />
-                              <span>还原为官方图标</span>
-                            </button>
+                            {draft.avatar.trim() !== "" && (
+                              <button
+                                type="button"
+                                className="custom-pop-item"
+                                onClick={() => {
+                                  updateMemberDraft({ ...draft, avatar: "" }, aliasesText, true);
+                                  setOpenPop("none");
+                                }}
+                              >
+                                <RotateCcw size={13} />
+                                <span>恢复风格默认头像</span>
+                              </button>
+                            )}
+                            {uiStyle === "catcafe" && draft.avatar !== AVATAR_GLYPH_SENTINEL && (
+                              <button
+                                type="button"
+                                className="custom-pop-item"
+                                onClick={() => {
+                                  updateMemberDraft(
+                                    { ...draft, avatar: AVATAR_GLYPH_SENTINEL },
+                                    aliasesText,
+                                    true,
+                                  );
+                                  setOpenPop("none");
+                                }}
+                              >
+                                <HarnessGlyph adapter={draft.adapter} size={14} />
+                                <span>固定使用官方图标</span>
+                              </button>
+                            )}
                           </div>
                         )}
                       </div>
@@ -1089,7 +1211,20 @@ export function SettingsModal({
                           placeholder="未命名成员"
                           aria-label="成员名称"
                         />
-                        <div className="member-hero-b-handle">@{draft.name || "member"}</div>
+                        <div className="member-hero-b-handle-row">
+                          <div className="member-hero-b-handle">@{draft.name || "member"}</div>
+                          {draft.customName && findCatCafePreset(presets, draft.adapter) && (
+                            <button
+                              type="button"
+                              className="member-reset-name-btn"
+                              title="恢复跟随当前风格默认名称（猫咖/简约自动切换）"
+                              onClick={() => void handleResetDefaultName()}
+                            >
+                              <RotateCcw size={11} />
+                              <span>恢复默认名</span>
+                            </button>
+                          )}
+                        </div>
                       </div>
                     </div>
 
@@ -1605,7 +1740,38 @@ export function SettingsModal({
                 <>
                   <div className="settings-row">
                     <div>
-                      <div style={{ fontWeight: 500, color: "var(--ink-strong)" }}>纸面主题</div>
+                      <div style={{ fontWeight: 500, color: "var(--ink-strong)" }}>界面风格</div>
+                      <div style={{ fontSize: 12, color: "var(--ink-3)" }}>
+                        {uiStyle === "catcafe"
+                          ? "猫咖预置猫咪昵称、手绘猫头像与微暖纸面（不覆盖手动改过的成员）"
+                          : "简约模式回归中性纸面，默认成员以 CLI 原名与官方图标呈现"}
+                      </div>
+                    </div>
+                    <div className="theme-seg">
+                      <button
+                        type="button"
+                        className={`theme-seg-btn${uiStyle === "catcafe" ? " is-active" : ""}`}
+                        disabled={switchingStyle}
+                        onClick={() => void handleSelectUIStyle("catcafe")}
+                      >
+                        <Cat size={13} />
+                        <span>猫咖</span>
+                      </button>
+                      <button
+                        type="button"
+                        className={`theme-seg-btn${uiStyle === "minimal" ? " is-active" : ""}`}
+                        disabled={switchingStyle}
+                        onClick={() => void handleSelectUIStyle("minimal")}
+                      >
+                        <SlidersHorizontal size={13} />
+                        <span>简约</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="settings-row">
+                    <div>
+                      <div style={{ fontWeight: 500, color: "var(--ink-strong)" }}>明暗外观</div>
                       <div style={{ fontSize: 12, color: "var(--ink-3)" }}>
                         默认采用浅色纸面，也可以随时切换到暗色或跟随系统
                       </div>

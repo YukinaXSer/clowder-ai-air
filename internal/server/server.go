@@ -206,6 +206,10 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("DELETE /api/v1/accounts/{id}", s.handleDeleteAccount)
 	s.mux.HandleFunc("POST /api/v1/accounts/{id}/refresh", s.handleRefreshAccountQuota)
 
+	// UI Style (Cat Cafe default / Minimal)
+	s.mux.HandleFunc("GET /api/v1/ui-style", s.handleGetUIStyle)
+	s.mux.HandleFunc("PUT /api/v1/ui-style", s.handleSetUIStyle)
+
 	// Agents
 	s.mux.HandleFunc("GET /api/v1/agents", s.handleListAgents)
 	s.mux.HandleFunc("POST /api/v1/agents", s.handleCreateAgent)
@@ -512,10 +516,60 @@ func (s *Server) handleRetryAgent(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+// --- UI Style ---
+
+func (s *Server) handleGetUIStyle(w http.ResponseWriter, r *http.Request) {
+	style, err := s.store.GetUIStyle(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"style":   style,
+		"presets": store.BuiltinCatCafePresets(),
+	})
+}
+
+func (s *Server) handleSetUIStyle(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Style string `json:"style"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	parsed, ok := store.ParseUIStyle(body.Style)
+	if !ok {
+		writeErr(w, http.StatusBadRequest, errors.New("style must be catcafe or minimal"))
+		return
+	}
+	if err := s.store.SetUIStyle(r.Context(), parsed); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	agents, err := s.store.ListResolvedAgents(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	s.engine.Broker().Publish(engine.GlobalTopicKey, engine.SSEEvent{
+		Type: "ui_style_changed",
+		Data: map[string]any{
+			"style":  parsed,
+			"agents": agents,
+		},
+	})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"style":   parsed,
+		"presets": store.BuiltinCatCafePresets(),
+		"agents":  agents,
+	})
+}
+
 // --- Agents ---
 
 func (s *Server) handleListAgents(w http.ResponseWriter, r *http.Request) {
-	agents, err := s.store.ListAgents(r.Context())
+	agents, err := s.store.ListResolvedAgents(r.Context())
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
@@ -541,12 +595,21 @@ func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
+	// If the caller creates a default-following member (customName == false) with a built-in
+	// adapter, normalize the persisted canonical name to the adapter's minimal starter name.
+	if !in.CustomName {
+		if minName := store.MinimalAdapterName(in.Adapter); minName != "" {
+			in.Name = minName
+			in.DisplayName = minName
+		}
+	}
 	created, err := s.store.CreateAgent(r.Context(), in)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, created)
+	style, _ := s.store.GetUIStyle(r.Context())
+	writeJSON(w, http.StatusCreated, store.ResolveAgentForStyle(created, style))
 }
 
 func (s *Server) handleSyncDetectedAgents(w http.ResponseWriter, r *http.Request) {
@@ -582,7 +645,9 @@ func (s *Server) handleSyncDetectedAgents(w http.ResponseWriter, r *http.Request
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	agents, err := s.store.ListAgents(r.Context())
+	style, _ := s.store.GetUIStyle(r.Context())
+	resolvedCreated := store.ResolveAgentsForStyle(created, style)
+	agents, err := s.store.ListResolvedAgents(r.Context())
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
@@ -594,7 +659,7 @@ func (s *Server) handleSyncDetectedAgents(w http.ResponseWriter, r *http.Request
 	}()
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"created":           created,
+		"created":           resolvedCreated,
 		"agents":            agents,
 		"installedAdapters": installed,
 	})
@@ -612,11 +677,15 @@ func (s *Server) handleUpdateAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var patch store.Agent
-	if err := decodeJSON(r, &patch); err != nil {
+	var req struct {
+		store.Agent
+		ResetDefaultName bool `json:"resetDefaultName"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
+	patch := req.Agent
 	patch.ID = existing.ID
 	if patch.Name == "" {
 		patch.Name = existing.Name
@@ -643,6 +712,33 @@ func (s *Server) handleUpdateAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	style, _ := s.store.GetUIStyle(r.Context())
+	resolvedExisting := store.ResolveAgentForStyle(existing, style)
+	if req.ResetDefaultName {
+		patch.CustomName = false
+		if minName := store.MinimalAdapterName(patch.Adapter); minName != "" {
+			patch.Name = minName
+			patch.DisplayName = minName
+		}
+	} else if !existing.CustomName {
+		// Keep default-following semantics when the user only changed model/avatar/adapter
+		// and left the resolved name untouched.
+		if patch.DisplayName == resolvedExisting.DisplayName && patch.Name == resolvedExisting.Name {
+			patch.CustomName = false
+			if minName := store.MinimalAdapterName(patch.Adapter); minName != "" {
+				patch.Name = minName
+				patch.DisplayName = minName
+			} else {
+				patch.Name = existing.Name
+				patch.DisplayName = existing.DisplayName
+			}
+		} else {
+			patch.CustomName = true
+		}
+	} else {
+		patch.CustomName = true
+	}
+
 	updated, err := s.store.UpdateAgent(r.Context(), patch)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
@@ -651,7 +747,7 @@ func (s *Server) handleUpdateAgent(w http.ResponseWriter, r *http.Request) {
 	if updated.AccountID != existing.AccountID || updated.Adapter != existing.Adapter {
 		_ = s.store.ClearAllAgentSessions(r.Context(), updated.ID)
 	}
-	writeJSON(w, http.StatusOK, updated)
+	writeJSON(w, http.StatusOK, store.ResolveAgentForStyle(updated, style))
 }
 
 func (s *Server) validateAgentAccountBinding(ctx context.Context, adapter, accountID string) error {

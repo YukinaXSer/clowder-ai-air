@@ -1,5 +1,6 @@
 import { useId } from "react";
 import type { Agent, DetectedHarness } from "../lib/api";
+import { AVATAR_GLYPH_SENTINEL, findCatCafePreset, useUIStyle } from "../lib/uiStyle";
 
 export interface HarnessInfo {
   id: string;
@@ -327,8 +328,9 @@ interface AgentAvatarProps {
 export function AgentAvatar({
   agent,
   size = 36,
-  showHarnessCorner = false,
+  showHarnessCorner,
 }: AgentAvatarProps) {
+  const { uiStyle, presets } = useUIStyle();
   const displayName = agent?.displayName || agent?.name || "A";
   const avatarVal = (agent?.avatar ?? "").trim();
   const adapter = agent?.adapter || "claude";
@@ -337,10 +339,13 @@ export function AgentAvatar({
   let text = "";
   let isEmoji = false;
 
-  if (
+  if (avatarVal === AVATAR_GLYPH_SENTINEL) {
+    // Explicit override: always render official CLI brand glyph.
+  } else if (
     avatarVal.startsWith("data:image/") ||
     avatarVal.startsWith("http://") ||
-    avatarVal.startsWith("https://")
+    avatarVal.startsWith("https://") ||
+    avatarVal.startsWith("/")
   ) {
     imgSrc = avatarVal;
   } else if (avatarVal.startsWith("emoji:")) {
@@ -348,11 +353,19 @@ export function AgentAvatar({
     isEmoji = true;
   } else if (avatarVal.startsWith("mono:")) {
     text = avatarVal.slice(5).trim().slice(0, 2);
+  } else if (!avatarVal && uiStyle === "catcafe") {
+    const preset = findCatCafePreset(presets, adapter);
+    if (preset?.avatar) {
+      imgSrc = preset.avatar;
+    }
   }
 
-  const isCustom = Boolean(imgSrc || text);
+  const hasNonGlyphAvatar = Boolean(imgSrc || text);
+  const shouldShowCorner =
+    hasNonGlyphAvatar &&
+    (showHarnessCorner !== undefined ? showHarnessCorner : size >= 26);
   const radius = Math.max(6, Math.round(size * 0.27));
-  const cornerSize = Math.max(11, Math.round(size * 0.46));
+  const cornerSize = Math.max(11, Math.min(18, Math.round(size * 0.44)));
 
   return (
     <span className="agent-avatar-wrap" style={{ width: size, height: size }}>
@@ -376,13 +389,13 @@ export function AgentAvatar({
         )}
       </span>
 
-      {showHarnessCorner && isCustom && (
+      {shouldShowCorner && (
         <span
           className="agent-avatar-corner"
           style={{ width: cornerSize, height: cornerSize }}
           title={getHarnessInfo(adapter).label}
         >
-          <HarnessGlyph adapter={adapter} size={Math.round(cornerSize * 0.66)} />
+          <HarnessGlyph adapter={adapter} size={Math.round(cornerSize * 0.64)} />
         </span>
       )}
     </span>

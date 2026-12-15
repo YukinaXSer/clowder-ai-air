@@ -27,14 +27,23 @@ import {
   subscribeGlobalEvents,
   subscribeTopicEvents,
   type Agent,
+  type CatCafePreset,
   type Message,
   type Project,
   type ProjectWorktrees,
   type Topic,
   type TreeListing,
+  type UIStyle,
   type Work,
   type WorkVersion,
 } from "./lib/api";
+import {
+  DEFAULT_CAT_CAFE_PRESETS,
+  UIStyleContext,
+  getStyleCopy,
+  readCachedUIStyle,
+  writeCachedUIStyle,
+} from "./lib/uiStyle";
 import {
   deleteTopicScrollSnapshot,
   persistActiveTopicId,
@@ -126,6 +135,8 @@ function sortTimelineMessages(list: Message[]): Message[] {
 
 export function App() {
   const [themePref, setThemePref] = useState<ThemePref>(readInitialTheme);
+  const [uiStyle, setUIStyle] = useState<UIStyle>(readCachedUIStyle);
+  const [catPresets, setCatPresets] = useState<CatCafePreset[]>(DEFAULT_CAT_CAFE_PRESETS);
   const [notificationPrefs, setNotificationPrefs] = useState<NotificationPrefs>(loadNotificationPrefs);
   const notificationPrefsRef = useRef<NotificationPrefs>(notificationPrefs);
   notificationPrefsRef.current = notificationPrefs;
@@ -358,6 +369,39 @@ export function App() {
     return () => mq.removeEventListener("change", apply);
   }, [themePref]);
 
+  useEffect(() => {
+    writeCachedUIStyle(uiStyle);
+    document.documentElement.dataset.uiStyle = uiStyle;
+  }, [uiStyle]);
+
+  const refreshUIStyle = useCallback(async () => {
+    try {
+      const snap = await api.getUIStyle();
+      setUIStyle(snap.style);
+      if (snap.presets?.length) {
+        setCatPresets(snap.presets);
+      }
+    } catch {
+      // keep cached fallback
+    }
+  }, []);
+
+  const handleChangeUIStyle = useCallback(async (next: UIStyle) => {
+    const snap = await api.setUIStyle(next);
+    setUIStyle(snap.style);
+    if (snap.presets?.length) {
+      setCatPresets(snap.presets);
+    }
+    if (snap.agents) {
+      setAgents(snap.agents);
+    }
+  }, []);
+
+  const uiStyleCtxValue = useMemo(
+    () => ({ uiStyle, presets: catPresets }),
+    [uiStyle, catPresets],
+  );
+
   const refreshAgents = useCallback(async () => {
     setAgents(await api.listAgents());
   }, []);
@@ -425,8 +469,8 @@ export function App() {
         if (t.status === "error") hasError = true;
       }
     }
-    updateBrowserAttentionBadge(urgentCount, hasError);
-  }, [topics]);
+    updateBrowserAttentionBadge(urgentCount, hasError, getStyleCopy(uiStyle).brandTitle);
+  }, [topics, uiStyle]);
 
   const refreshTopics = useCallback(async () => {
     try {
@@ -563,12 +607,13 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    void refreshUIStyle();
     void refreshAgents();
     void refreshProjects();
     void refreshTopics();
     void refreshWorks();
     void refreshCommonsCount();
-  }, [refreshAgents, refreshProjects, refreshTopics, refreshWorks, refreshCommonsCount]);
+  }, [refreshUIStyle, refreshAgents, refreshProjects, refreshTopics, refreshWorks, refreshCommonsCount]);
 
   useEffect(() => {
     return () => {
@@ -649,10 +694,20 @@ export function App() {
   useEffect(() => {
     return subscribeGlobalEvents({
       onReconnect: () => {
+        void refreshUIStyle();
+        void refreshAgents();
         void refreshTopics();
         void refreshWorks();
         void refreshCommonsCount();
         setCommonsRevision((n) => n + 1);
+      },
+      onUIStyleChanged: ({ style, agents: nextAgents }) => {
+        setUIStyle(style);
+        if (nextAgents) {
+          setAgents(nextAgents);
+        } else {
+          void refreshAgents();
+        }
       },
       onTopicUpdated: (updated) => {
         if (initialTopicsSeededRef.current) {
@@ -747,7 +802,7 @@ export function App() {
         }, 2600);
       },
     });
-  }, [refreshTopics, refreshWorks, refreshCommonsCount, upsertWork, removeWork, scheduleWorktreeRefresh, getCurrentFocusContext]);
+  }, [refreshUIStyle, refreshAgents, refreshTopics, refreshWorks, refreshCommonsCount, upsertWork, removeWork, scheduleWorktreeRefresh, getCurrentFocusContext]);
 
   // Load topic metadata directly when viewing an archived topic (not in active sidebar list).
   useEffect(() => {
@@ -1165,6 +1220,7 @@ export function App() {
   };
 
   return (
+    <UIStyleContext.Provider value={uiStyleCtxValue}>
     <div className="app-shell">
       <Sidebar
         topics={topics}
@@ -1409,10 +1465,12 @@ export function App() {
           agents={agents}
           projects={projects}
           themePref={themePref}
+          uiStyle={uiStyle}
           notificationPrefs={notificationPrefs}
           initialTab={settingsInitialTab}
           harnessesRefreshTick={harnessesRefreshTick}
           onChangeTheme={setThemePref}
+          onChangeUIStyle={handleChangeUIStyle}
           onChangeNotificationPrefs={setNotificationPrefs}
           onAgentsChanged={refreshAgents}
           onRequestHarnessLogin={(req) => setLoginRequest(req)}
@@ -1458,5 +1516,6 @@ export function App() {
         </div>
       )}
     </div>
+    </UIStyleContext.Provider>
   );
 }

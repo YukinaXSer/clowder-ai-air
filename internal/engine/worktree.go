@@ -160,7 +160,7 @@ func (e *Engine) SnapshotWorktreeSignals(ctx context.Context, projectRoots []str
 	if err != nil {
 		return nil
 	}
-	agents, err := e.store.ListAgents(ctx)
+	agents, err := e.store.ListResolvedAgents(ctx)
 	if err != nil {
 		return nil
 	}

@@ -43,27 +43,48 @@ type aliasEntry struct {
 func buildAliasTable(agents []store.Agent) []aliasEntry {
 	var list []aliasEntry
 	seen := map[string]bool{}
+	explicitClaimed := map[string]bool{}
+	addEntry := func(raw string, agentID string) {
+		c := strings.TrimSpace(strings.TrimPrefix(raw, "@"))
+		if c == "" {
+			return
+		}
+		low := strings.ToLower(c)
+		key := low + "\x00" + agentID
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		list = append(list, aliasEntry{
+			aliasLower: low,
+			runeLen:    utf8.RuneCountInString(low),
+			agentID:    agentID,
+		})
+	}
 	for _, a := range agents {
 		if !a.Available {
 			continue
 		}
 		candidates := append([]string{a.Name, a.DisplayName}, a.Aliases...)
 		for _, c := range candidates {
-			c = strings.TrimSpace(strings.TrimPrefix(c, "@"))
-			if c == "" {
+			trimmed := strings.TrimSpace(strings.TrimPrefix(c, "@"))
+			if trimmed == "" {
 				continue
 			}
-			low := strings.ToLower(c)
-			key := low + "\x00" + a.ID
-			if seen[key] {
+			explicitClaimed[strings.ToLower(trimmed)] = true
+			addEntry(trimmed, a.ID)
+		}
+	}
+	for _, a := range agents {
+		if !a.Available {
+			continue
+		}
+		for _, implicit := range store.ImplicitMentionAliases(a) {
+			low := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(implicit, "@")))
+			if low == "" || explicitClaimed[low] {
 				continue
 			}
-			seen[key] = true
-			list = append(list, aliasEntry{
-				aliasLower: low,
-				runeLen:    utf8.RuneCountInString(low),
-				agentID:    a.ID,
-			})
+			addEntry(implicit, a.ID)
 		}
 	}
 	sort.Slice(list, func(i, j int) bool {

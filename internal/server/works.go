@@ -260,7 +260,7 @@ func (s *Server) handlePublishWork(w http.ResponseWriter, r *http.Request) {
 	agentID := strings.TrimSpace(r.FormValue("agentId"))
 	agentName := ""
 	if agentID != "" {
-		if ag, aErr := s.store.GetAgent(r.Context(), agentID); aErr == nil {
+		if ag, aErr := s.store.GetResolvedAgent(r.Context(), agentID); aErr == nil {
 			agentName = ag.DisplayName
 			if agentName == "" {
 				agentName = ag.Name

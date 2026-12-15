@@ -35,6 +35,7 @@ import {
   type Topic,
 } from "../lib/api";
 import { isImeComposing } from "../lib/ime";
+import { getStyleCopy, useUIStyle } from "../lib/uiStyle";
 import {
   flushTopicScrollSnapshots,
   getTopicScrollSnapshot,
@@ -277,6 +278,8 @@ export function ChatPane({
   onRemoveWorktrees,
   onRequestHarnessLogin,
 }: ChatPaneProps) {
+  const { uiStyle } = useUIStyle();
+  const styleCopy = getStyleCopy(uiStyle);
   const [titleDraft, setTitleDraft] = useState(topic.title);
   const [editingTitle, setEditingTitle] = useState(false);
   const [repoMenuMode, setRepoMenuMode] = useState<"closed" | "summary" | "picker">("closed");
@@ -1196,7 +1199,7 @@ export function ChatPane({
           <div className="timeline-inner" ref={timelineInnerRef}>
             {messagesLoaded && messages.length === 0 && (
               <div className="empty-state">
-              <h2>开始这段话题</h2>
+              <h2>{styleCopy.emptyTopicTitle}</h2>
               <p>
                 直接描述需求，或用{" "}
                 {agents
@@ -1208,7 +1211,7 @@ export function ChatPane({
                       <code>@{a.name}</code>
                     </span>
                   ))}{" "}
-                点名成员，也可在右侧「文件」面板随时引用文件。
+                {styleCopy.emptyTopicHintSuffix}
               </p>
             </div>
           )}

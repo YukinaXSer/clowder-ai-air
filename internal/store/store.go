@@ -61,6 +61,7 @@ CREATE TABLE IF NOT EXISTS agents (
 	id TEXT PRIMARY KEY,
 	name TEXT NOT NULL,
 	display_name TEXT NOT NULL,
+	custom_name INTEGER NOT NULL DEFAULT 0,
 	avatar TEXT NOT NULL DEFAULT '',
 	color TEXT NOT NULL DEFAULT '#2383e2',
 	adapter TEXT NOT NULL,
@@ -258,6 +259,7 @@ CREATE INDEX IF NOT EXISTS idx_quota_snapshots_lookup ON quota_snapshots(provide
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN needs_reply_note TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN last_read_seq INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN archived_at TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.ExecContext(ctx, `ALTER TABLE agents ADD COLUMN custom_name INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE agents ADD COLUMN avatar TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE agents ADD COLUMN account_id TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE agents ADD COLUMN reasoning_effort TEXT NOT NULL DEFAULT ''`)
@@ -344,7 +346,41 @@ CREATE INDEX IF NOT EXISTS idx_quota_snapshots_lookup ON quota_snapshots(provide
 	if err := s.migrateSeenMessagesBackfill(ctx); err != nil {
 		return err
 	}
+	if err := s.migrateAgentCustomNames(ctx); err != nil {
+		return err
+	}
 	return nil
+}
+
+// migrateAgentCustomNames marks pre-existing agents that were manually renamed away from
+// their adapter's canonical starter name so switching UI styles preserves custom names.
+func (s *Store) migrateAgentCustomNames(ctx context.Context) error {
+	val, err := s.GetSetting(ctx, settingAgentCustomNameMigrated)
+	if err != nil {
+		return err
+	}
+	if val == "1" {
+		return nil
+	}
+	agents, err := s.ListAgents(ctx)
+	if err != nil {
+		return err
+	}
+	for _, a := range agents {
+		if a.CustomName {
+			continue
+		}
+		minName := MinimalAdapterName(a.Adapter)
+		if minName == "" {
+			continue
+		}
+		if !strings.EqualFold(strings.TrimSpace(a.DisplayName), minName) {
+			if _, err := s.db.ExecContext(ctx, `UPDATE agents SET custom_name = 1 WHERE id = ?`, a.ID); err != nil {
+				return err
+			}
+		}
+	}
+	return s.SetSetting(ctx, settingAgentCustomNameMigrated, "1")
 }
 
 // migrateSeenMessagesBackfill performs a one-time conservative backfill for pre-existing
@@ -665,7 +701,7 @@ func (s *Store) SyncInstalledAgents(ctx context.Context, installedAdapters []str
 
 func (s *Store) ListAgents(ctx context.Context) ([]Agent, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, name, display_name, avatar, color, adapter, account_id, model, reasoning_effort,
+		SELECT id, name, display_name, custom_name, avatar, color, adapter, account_id, model, reasoning_effort,
 		       aliases_json, available, created_at, updated_at
 		FROM agents ORDER BY created_at ASC, id ASC`)
 	if err != nil {
@@ -686,7 +722,7 @@ func (s *Store) ListAgents(ctx context.Context) ([]Agent, error) {
 
 func (s *Store) GetAgent(ctx context.Context, id string) (Agent, error) {
 	row := s.db.QueryRowContext(ctx, `
-		SELECT id, name, display_name, avatar, color, adapter, account_id, model, reasoning_effort,
+		SELECT id, name, display_name, custom_name, avatar, color, adapter, account_id, model, reasoning_effort,
 		       aliases_json, available, created_at, updated_at
 		FROM agents WHERE id = ?`, id)
 	a, err := scanAgent(row)
@@ -721,10 +757,10 @@ func (s *Store) CreateAgent(ctx context.Context, a Agent) (Agent, error) {
 	a.ReasoningEffort = strings.TrimSpace(a.ReasoningEffort)
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO agents (
-			id, name, display_name, avatar, color, adapter, account_id, model, reasoning_effort,
+			id, name, display_name, custom_name, avatar, color, adapter, account_id, model, reasoning_effort,
 			aliases_json, available, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		a.ID, a.Name, a.DisplayName, a.Avatar, a.Color, a.Adapter, a.AccountID, a.Model, a.ReasoningEffort,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		a.ID, a.Name, a.DisplayName, boolToInt(a.CustomName), a.Avatar, a.Color, a.Adapter, a.AccountID, a.Model, a.ReasoningEffort,
 		marshalJSON(a.Aliases, "[]"),
 		boolToInt(a.Available), now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano),
 	)
@@ -751,10 +787,10 @@ func (s *Store) UpdateAgent(ctx context.Context, a Agent) (Agent, error) {
 	a.ReasoningEffort = strings.TrimSpace(a.ReasoningEffort)
 	_, err = s.db.ExecContext(ctx, `
 		UPDATE agents SET
-			name = ?, display_name = ?, avatar = ?, color = ?, adapter = ?, account_id = ?, model = ?, reasoning_effort = ?,
+			name = ?, display_name = ?, custom_name = ?, avatar = ?, color = ?, adapter = ?, account_id = ?, model = ?, reasoning_effort = ?,
 			aliases_json = ?, available = ?, updated_at = ?
 		WHERE id = ?`,
-		a.Name, a.DisplayName, a.Avatar, a.Color, a.Adapter, a.AccountID, a.Model, a.ReasoningEffort,
+		a.Name, a.DisplayName, boolToInt(a.CustomName), a.Avatar, a.Color, a.Adapter, a.AccountID, a.Model, a.ReasoningEffort,
 		marshalJSON(a.Aliases, "[]"),
 		boolToInt(a.Available), a.UpdatedAt.Format(time.RFC3339Nano), a.ID,
 	)
@@ -1671,14 +1707,15 @@ type scanner interface {
 func scanAgent(r scanner) (Agent, error) {
 	var a Agent
 	var aliasesRaw, createdRaw, updatedRaw string
-	var avail int
+	var customName, avail int
 	err := r.Scan(
-		&a.ID, &a.Name, &a.DisplayName, &a.Avatar, &a.Color, &a.Adapter, &a.AccountID, &a.Model, &a.ReasoningEffort,
+		&a.ID, &a.Name, &a.DisplayName, &customName, &a.Avatar, &a.Color, &a.Adapter, &a.AccountID, &a.Model, &a.ReasoningEffort,
 		&aliasesRaw, &avail, &createdRaw, &updatedRaw,
 	)
 	if err != nil {
 		return Agent{}, err
 	}
+	a.CustomName = customName != 0
 	a.Aliases = []string{}
 	unmarshalJSON(aliasesRaw, &a.Aliases)
 	a.Available = avail != 0

@@ -35,6 +35,7 @@ import {
   type CompletionKind,
 } from "../lib/composerCompletion";
 import { isImeComposing } from "../lib/ime";
+import { findCatCafePreset, getStyleCopy, useUIStyle } from "../lib/uiStyle";
 import { AgentAvatar, formatHarnessModel } from "./AgentAvatar";
 import { ImageLightbox } from "./markdown/FilePreviewModal";
 import { MemberMentionPicker } from "./MemberMentionPicker";
@@ -181,6 +182,8 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   },
   ref,
 ) {
+  const { uiStyle, presets } = useUIStyle();
+  const styleCopy = getStyleCopy(uiStyle);
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState("");
   const [activeIdx, setActiveIdx] = useState(0);
@@ -548,18 +551,27 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
             { id: "__all__", handle: "all", label: "全体可用成员", sub: "并行响应", agent: undefined as Agent | undefined },
           ];
     const items = [
-      ...availAgents.map((a) => ({
-        id: a.id,
-        handle: a.name,
-        label: a.displayName,
-        aliases: a.aliases ?? [],
-        sub: formatHarnessModel(a.adapter, a.model),
-        agent: a as Agent | undefined,
-      })),
+      ...availAgents.map((a) => {
+        const extraAliases: string[] = [];
+        if (!a.customName) {
+          const preset = findCatCafePreset(presets, a.adapter);
+          if (preset) {
+            extraAliases.push(preset.nickname, preset.minimalName, preset.adapter);
+          }
+        }
+        return {
+          id: a.id,
+          handle: a.name,
+          label: a.displayName,
+          aliases: [...(a.aliases ?? []), ...extraAliases],
+          sub: formatHarnessModel(a.adapter, a.model),
+          agent: a as Agent | undefined,
+        };
+      }),
       ...specials.map((s) => ({ ...s, aliases: [] as string[] })),
     ];
     return filterAndRankMentions(items, mentionQuery);
-  }, [mentionQuery, availAgents, variant]);
+  }, [mentionQuery, availAgents, variant, presets]);
 
   useEffect(() => {
     if (hashQuery === null || !topicId || !hasProjects) {
@@ -784,12 +796,12 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
 
   const placeholder =
     variant === "draft"
-      ? "直接描述任务，或粘贴截图/文件、用 @ 呼叫成员，发送即创建话题…"
+      ? styleCopy.composerDraftPlaceholder
       : activeAgents.length > 0
-        ? "成员活跃中，直接输入或粘贴截图即可实时插话纠偏（@某人 指定对象）…"
+        ? styleCopy.composerWorkingPlaceholder
         : hasProjects
-          ? "直接说话、粘贴截图/文件，@ 呼叫成员，# 引用仓库文件…"
-          : "直接说话、粘贴截图/文件，或用 @ 呼叫成员（Enter 发送，Shift+Enter 换行）…";
+          ? styleCopy.composerProjectPlaceholder
+          : styleCopy.composerDefaultPlaceholder;
 
   const showPopoverUp = variant === "chat";
   const popClass = showPopoverUp ? "mention-pop" : "mention-pop is-down";

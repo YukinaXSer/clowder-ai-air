@@ -291,7 +291,7 @@ func (e *Engine) PreviewRouting(ctx context.Context, topicID, content string) (R
 	if err != nil {
 		return RoutingDecision{}, err
 	}
-	agents, err := e.store.ListAgents(ctx)
+	agents, err := e.store.ListResolvedAgents(ctx)
 	if err != nil {
 		return RoutingDecision{}, err
 	}
@@ -330,7 +330,7 @@ func (e *Engine) PostUserMessage(ctx context.Context, in PostInput) (PostResult,
 	if err != nil {
 		return PostResult{}, err
 	}
-	agents, err := e.store.ListAgents(ctx)
+	agents, err := e.store.ListResolvedAgents(ctx)
 	if err != nil {
 		return PostResult{}, err
 	}
@@ -487,7 +487,7 @@ func (e *Engine) SendPeerDM(ctx context.Context, in PeerDMInput) (PeerDMResult, 
 		fromTopic = toTopic
 	}
 
-	agents, err := e.store.ListAgents(ctx)
+	agents, err := e.store.ListResolvedAgents(ctx)
 	if err != nil {
 		return PeerDMResult{}, err
 	}
@@ -694,7 +694,7 @@ func (e *Engine) PingHuman(ctx context.Context, in PingHumanInput) (PingHumanRes
 	var fromID string
 	var fromLabel string
 	if strings.TrimSpace(in.FromAgentID) != "" {
-		agents, err := e.store.ListAgents(ctx)
+		agents, err := e.store.ListResolvedAgents(ctx)
 		if err != nil {
 			return PingHumanResult{}, err
 		}
@@ -894,7 +894,7 @@ func (e *Engine) RetryAgent(ctx context.Context, topicID, agentID string) error 
 	if _, err := e.store.GetTopic(ctx, topicID); err != nil {
 		return err
 	}
-	agent, err := e.store.GetAgent(ctx, agentID)
+	agent, err := e.store.GetResolvedAgent(ctx, agentID)
 	if err != nil {
 		return err
 	}
@@ -1157,7 +1157,7 @@ func (e *Engine) drainSlot(key slotKey, s *agentSlot) {
 }
 
 func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTask) {
-	agent, err := e.store.GetAgent(ctx, task.agentID)
+	agent, err := e.store.GetResolvedAgent(ctx, task.agentID)
 	if err != nil {
 		e.updateTopicStatus(task.topicID, store.TopicError, fmt.Sprintf("未找到成员 %q", task.agentID))
 		return
@@ -1172,7 +1172,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 		return
 	}
 
-	allAgents, _ := e.store.ListAgents(ctx)
+	allAgents, _ := e.store.ListResolvedAgents(ctx)
 	agentNames := map[string]string{}
 	for _, a := range allAgents {
 		agentNames[a.ID] = a.DisplayName

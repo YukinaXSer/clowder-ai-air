@@ -170,7 +170,7 @@ func (e *Engine) ListPeerTopics(ctx context.Context, opts ListPeerTopicsOptions)
 	if err != nil {
 		return nil, err
 	}
-	agents, err := e.store.ListAgents(ctx)
+	agents, err := e.store.ListResolvedAgents(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -299,7 +299,7 @@ func (e *Engine) PeekTopic(ctx context.Context, topicID, viewerAgentID, viewerTo
 	if err != nil {
 		return TopicPeek{}, err
 	}
-	agents, err := e.store.ListAgents(ctx)
+	agents, err := e.store.ListResolvedAgents(ctx)
 	if err != nil {
 		return TopicPeek{}, err
 	}

@@ -881,3 +881,65 @@
   font-size: 12px;
   color: var(--red);
 }
+
+/* Cat avatar preset picker & default name reset */
+.member-avatar-pop {
+  padding: 6px;
+}
+
+.member-cat-grid {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 6px;
+  padding: 4px 6px 6px;
+}
+
+.member-cat-pick {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  overflow: hidden;
+  padding: 0;
+  border: 2px solid transparent;
+  background: var(--subtle);
+  transition: transform 0.12s ease, border-color 0.12s ease, box-shadow 0.12s ease;
+}
+
+.member-cat-pick:hover {
+  transform: translateY(-1px);
+  border-color: var(--hairline-strong);
+}
+
+.member-cat-pick.is-active {
+  border-color: var(--blue);
+  box-shadow: 0 0 0 2px var(--blue-tint);
+}
+
+.member-cat-pick img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.member-hero-b-handle-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.member-reset-name-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
+  color: var(--ink-3);
+  padding: 1px 6px;
+  border-radius: 5px;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.member-reset-name-btn:hover {
+  background: var(--hover);
+  color: var(--ink-strong);
+}

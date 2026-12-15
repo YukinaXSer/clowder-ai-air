@@ -218,7 +218,7 @@ func (e *Engine) handleBridgeEvent(ev handoff.BridgeEvent) {
 func (e *Engine) handleDelegatedPostCompletion(topicID, speakerID, replyMsgID string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	speaker, err := e.store.GetAgent(ctx, speakerID)
+	speaker, err := e.store.GetResolvedAgent(ctx, speakerID)
 	if err != nil {
 		return
 	}
@@ -226,7 +226,7 @@ func (e *Engine) handleDelegatedPostCompletion(topicID, speakerID, replyMsgID st
 	if err != nil {
 		return
 	}
-	allAgents, err := e.store.ListAgents(ctx)
+	allAgents, err := e.store.ListResolvedAgents(ctx)
 	if err != nil {
 		return
 	}

@@ -316,7 +316,7 @@ func (e *Engine) IngestEvent(ctx context.Context, in EventInput) (EventResult, e
 		}
 	}
 
-	agents, err := e.store.ListAgents(ctx)
+	agents, err := e.store.ListResolvedAgents(ctx)
 	if err != nil {
 		finalizeReceipt("recorded", false)
 		return EventResult{}, err

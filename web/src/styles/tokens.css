@@ -95,6 +95,61 @@
   --scrollbar-thumb-active: rgba(255, 255, 255, 0.42);
 }
 
+/* Cat Cafe atmosphere — warm oat-latte paper + subtle roasted cinnamon accent. */
+:root[data-ui-style="catcafe"] {
+  --shell: #f5f1ea;
+  --paper: #fffefb;
+  --scene-bg: #fcf9f3;
+  --subtle: #f6f1e8;
+  --elevated: #fffefb;
+  --hover: rgba(74, 56, 38, 0.052);
+  --selected: rgba(74, 56, 38, 0.086);
+
+  --ink-strong: #231d18;
+  --ink: #3c342d;
+  --ink-2: rgba(60, 52, 45, 0.67);
+  --ink-3: rgba(60, 52, 45, 0.46);
+  --hairline: rgba(74, 56, 38, 0.092);
+  --hairline-strong: rgba(74, 56, 38, 0.155);
+  --dot-idle: rgba(74, 56, 38, 0.24);
+
+  --blue: #b85f2e;
+  --blue-hover: #9e4e22;
+  --blue-tint: rgba(184, 95, 46, 0.11);
+
+  --shadow-island: 0 1px 2px rgba(56, 40, 24, 0.045), 0 0 0 1px rgba(74, 56, 38, 0.065);
+  --scrollbar-thumb: rgba(74, 56, 38, 0.16);
+  --scrollbar-thumb-hover: rgba(74, 56, 38, 0.3);
+  --scrollbar-thumb-active: rgba(74, 56, 38, 0.42);
+}
+
+:root[data-theme="dark"][data-ui-style="catcafe"] {
+  --shell: #171412;
+  --paper: #1f1b18;
+  --scene-bg: #1b1815;
+  --subtle: #28231e;
+  --elevated: #28231e;
+  --hover: rgba(255, 244, 232, 0.058);
+  --selected: rgba(255, 244, 232, 0.098);
+
+  --ink-strong: #f6f0e8;
+  --ink: #e0d8ce;
+  --ink-2: #b8aea2;
+  --ink-3: #8b8075;
+  --hairline: rgba(255, 244, 232, 0.095);
+  --hairline-strong: rgba(255, 244, 232, 0.165);
+  --dot-idle: rgba(255, 244, 232, 0.25);
+
+  --blue: #e08d58;
+  --blue-hover: #ec9f6e;
+  --blue-tint: rgba(224, 141, 88, 0.18);
+
+  --shadow-island: 0 1px 2px rgba(0, 0, 0, 0.38), 0 0 0 1px rgba(255, 244, 232, 0.068);
+  --scrollbar-thumb: rgba(255, 244, 232, 0.16);
+  --scrollbar-thumb-hover: rgba(255, 244, 232, 0.3);
+  --scrollbar-thumb-active: rgba(255, 244, 232, 0.42);
+}
+
 *,
 *::before,
 *::after {

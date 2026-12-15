@@ -21,6 +21,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { createPortal } from "react-dom";
 import { STATUS_META, type Agent, type Topic } from "../lib/api";
 import { isImeComposing } from "../lib/ime";
+import { getStyleCopy, useUIStyle } from "../lib/uiStyle";
 import {
   collectFilterProjects,
   computeTopicStatusCounts,
@@ -102,6 +103,8 @@ export function Sidebar({
   onOpenSettings,
   onOpenSearch,
 }: SidebarProps) {
+  const { uiStyle } = useUIStyle();
+  const styleCopy = getStyleCopy(uiStyle);
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<TopicFilterState>(EMPTY_TOPIC_FILTER);
   const [filterOpen, setFilterOpen] = useState(false);
@@ -507,7 +510,7 @@ export function Sidebar({
       <div className="topic-list" ref={listRef}>
         {!hasAnyTopicsInWorkspace && !filterActive && (
           <div className="sb-empty">
-            {query.trim() ? "没有匹配的话题" : "暂无话题，点右上角 + 新建"}
+            {query.trim() ? "没有匹配的话题" : styleCopy.emptyTopicsLabel}
           </div>
         )}
 

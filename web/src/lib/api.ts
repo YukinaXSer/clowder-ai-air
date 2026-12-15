@@ -1,7 +1,24 @@
+export type UIStyle = "catcafe" | "minimal";
+
+export interface CatCafePreset {
+  adapter: string;
+  nickname: string;
+  breed: string;
+  minimalName: string;
+  avatar: string;
+  accentColor: string;
+}
+
+export interface UIStyleSnapshot {
+  style: UIStyle;
+  presets: CatCafePreset[];
+}
+
 export interface Agent {
   id: string;
   name: string;
   displayName: string;
+  customName?: boolean;
   avatar: string;
   color: string;
   adapter: "claude" | "codex" | "antigravity" | "pi" | "kimi" | "opencode" | "deepseek" | "grok" | "devin" | "gemini" | "mock" | string;
@@ -535,6 +552,14 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  // UI Style
+  getUIStyle: () => req<UIStyleSnapshot>("/api/v1/ui-style"),
+  setUIStyle: (style: UIStyle) =>
+    req<UIStyleSnapshot & { agents: Agent[] }>("/api/v1/ui-style", {
+      method: "PUT",
+      body: JSON.stringify({ style }),
+    }),
+
   // Agents
   listAgents: () => req<{ agents: Agent[] }>("/api/v1/agents").then((r) => r.agents),
   createAgent: (a: Partial<Agent>) =>
@@ -547,7 +572,7 @@ export const api = {
         body: JSON.stringify(adapters && adapters.length > 0 ? { adapters } : {}),
       },
     ),
-  updateAgent: (id: string, a: Partial<Agent>) =>
+  updateAgent: (id: string, a: Partial<Agent> & { resetDefaultName?: boolean }) =>
     req<Agent>(`/api/v1/agents/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(a) }),
   deleteAgent: (id: string) =>
     req<void>(`/api/v1/agents/${encodeURIComponent(id)}`, { method: "DELETE" }),
@@ -1738,6 +1763,7 @@ export function subscribeGlobalEvents(h: {
   onWorkUpdated?: (w: Work) => void;
   onWorkDeleted?: (d: { id: string; slug?: string; topicId?: string }) => void;
   onCommonsChanged?: (d: { updatedAt: string }) => void;
+  onUIStyleChanged?: (d: { style: UIStyle; agents?: Agent[] }) => void;
   onReconnect?: () => void;
 }): () => void {
   const es = new EventSource("/api/v1/events");
@@ -1765,6 +1791,9 @@ export function subscribeGlobalEvents(h: {
   });
   es.addEventListener("commons_changed", (e) => {
     h.onCommonsChanged?.(JSON.parse((e as MessageEvent).data));
+  });
+  es.addEventListener("ui_style_changed", (e) => {
+    h.onUIStyleChanged?.(JSON.parse((e as MessageEvent).data));
   });
 
   return () => es.close();

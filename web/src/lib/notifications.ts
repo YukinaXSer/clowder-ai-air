@@ -736,9 +736,13 @@ function findPrimaryFaviconLink(): HTMLLinkElement | null {
  * Updates `document.title` and overlays a restrained status dot on the browser favicon
  * whenever there are urgent topics awaiting reply or in error.
  */
-export function updateBrowserAttentionBadge(urgentCount: number, hasError: boolean): void {
+export function updateBrowserAttentionBadge(
+  urgentCount: number,
+  hasError: boolean,
+  baseTitle = "Clowder AI",
+): void {
   if (typeof document === "undefined") return;
-  document.title = urgentCount > 0 ? `(${urgentCount}) Clowder AI` : "Clowder AI";
+  document.title = urgentCount > 0 ? `(${urgentCount}) ${baseTitle}` : baseTitle;
 
   const badgeKey = urgentCount > 0 ? (hasError ? "error" : "needs_reply") : "clean";
   if (badgeKey === lastBadgeKey) return;

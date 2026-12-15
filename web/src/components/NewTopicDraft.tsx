@@ -15,6 +15,7 @@ import {
   writeLastNewTopicLeadAgentId,
   writeLastNewTopicProjectId,
 } from "../lib/newTopicPrefs";
+import { getStyleCopy, useUIStyle } from "../lib/uiStyle";
 import { pickRecentWorks } from "../lib/works";
 import {
   Composer,
@@ -69,6 +70,8 @@ export function NewTopicDraft({
   onOpenWorks,
   onCreateAndSend,
 }: NewTopicDraftProps) {
+  const { uiStyle } = useUIStyle();
+  const styleCopy = getStyleCopy(uiStyle);
   const userPickedProjectRef = useRef(false);
   const userPickedLeadRef = useRef(false);
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(() =>
@@ -161,7 +164,7 @@ export function NewTopicDraft({
       <div className="draft-canvas">
         <div className="draft-hero">
           <div className="draft-head-row">
-            <h1 className="draft-heading">这次聊什么？</h1>
+            <h1 className="draft-heading">{styleCopy.draftHeading}</h1>
             <LeadRoster
               agents={agents}
               leadAgentId={leadAgentId}

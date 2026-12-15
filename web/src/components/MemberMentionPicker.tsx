@@ -1,7 +1,8 @@
 import { AtSign, Check, Users } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { Agent, RoutingDecision } from "../lib/api";
+import type { Agent, CatCafePreset, RoutingDecision } from "../lib/api";
 import { summarizeRoutingPreview } from "../lib/routingPreview";
+import { findCatCafePreset, useUIStyle } from "../lib/uiStyle";
 import { AgentAvatar, formatHarnessModel } from "./AgentAvatar";
 import "./MemberMentionPicker.css";
 
@@ -35,8 +36,14 @@ function mentionRegex(token: string, global = false): RegExp {
   );
 }
 
-function agentTokens(agent: Agent): string[] {
+function agentTokens(agent: Agent, presets: CatCafePreset[]): string[] {
   const raw = [agent.name, agent.displayName, ...(agent.aliases ?? [])];
+  if (!agent.customName) {
+    const preset = findCatCafePreset(presets, agent.adapter);
+    if (preset) {
+      raw.push(preset.nickname, preset.minimalName, preset.adapter);
+    }
+  }
   const seen = new Set<string>();
   const out: string[] = [];
   for (const item of raw) {
@@ -55,9 +62,9 @@ function hasTokenMention(draft: string, token: string): boolean {
   return mentionRegex(token).test(stripNonMentionSegments(draft));
 }
 
-function isAgentMentioned(draft: string, agent: Agent): boolean {
+function isAgentMentioned(draft: string, agent: Agent, presets: CatCafePreset[]): boolean {
   const cleaned = stripNonMentionSegments(draft);
-  return agentTokens(agent).some((tok) => mentionRegex(tok).test(cleaned));
+  return agentTokens(agent, presets).some((tok) => mentionRegex(tok).test(cleaned));
 }
 
 function removeTokensFromDraft(draft: string, tokens: string[]): string {
@@ -92,6 +99,7 @@ export function MemberMentionPicker({
   placement = "up",
   routingPreview = null,
 }: MemberMentionPickerProps) {
+  const { presets } = useUIStyle();
   const [open, setOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
 
@@ -120,8 +128,8 @@ export function MemberMentionPicker({
     [draft],
   );
   const selectedAgents = useMemo(
-    () => agents.filter((a) => isAgentMentioned(draft, a)),
-    [agents, draft],
+    () => agents.filter((a) => isAgentMentioned(draft, a, presets)),
+    [agents, draft, presets],
   );
   const summary = useMemo(
     () => summarizeRoutingPreview(routingPreview, agents),
@@ -135,8 +143,8 @@ export function MemberMentionPicker({
   const maxVisibleStack = 4;
 
   const toggleAgent = (agent: Agent) => {
-    if (isAgentMentioned(draft, agent)) {
-      onDraftChange(removeTokensFromDraft(draft, agentTokens(agent)));
+    if (isAgentMentioned(draft, agent, presets)) {
+      onDraftChange(removeTokensFromDraft(draft, agentTokens(agent, presets)));
     } else {
       const base = mentionedAll ? removeTokensFromDraft(draft, ["all", "全体"]) : draft;
       onDraftChange(insertHandleIntoDraft(base, agent.name));
@@ -148,7 +156,7 @@ export function MemberMentionPicker({
     if (mentionedAll) {
       onDraftChange(removeTokensFromDraft(draft, ["all", "全体"]));
     } else {
-      const allTokens = agents.flatMap((a) => agentTokens(a));
+      const allTokens = agents.flatMap((a) => agentTokens(a, presets));
       const base = removeTokensFromDraft(draft, allTokens);
       onDraftChange(insertHandleIntoDraft(base, "all"));
     }
@@ -163,7 +171,7 @@ export function MemberMentionPicker({
       "thread",
       "本帖",
       "本话题",
-      ...agents.flatMap((a) => agentTokens(a)),
+      ...agents.flatMap((a) => agentTokens(a, presets)),
     ];
     onDraftChange(removeTokensFromDraft(draft, allTokens));
     onFocusInput?.();
@@ -323,7 +331,7 @@ export function MemberMentionPicker({
 
           <div className="member-pop-list">
             {agents.map((a) => {
-              const sel = isAgentMentioned(draft, a);
+              const sel = isAgentMentioned(draft, a, presets);
               const isImplicitHit = !isExplicit && implicitTargetIds.has(a.id);
               const spec = formatHarnessModel(a.adapter, a.model);
               return (

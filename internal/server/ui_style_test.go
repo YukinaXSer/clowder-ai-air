@@ -1,0 +1,177 @@
+package server
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"testing"
+
+	"github.com/liu-zhengdong/clowder-ai/internal/engine"
+	"github.com/liu-zhengdong/clowder-ai/internal/runtime"
+	"github.com/liu-zhengdong/clowder-ai/internal/store"
+)
+
+func TestUIStyleAPIAndAgentIdentityLifecycle(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "uistyle-api.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	ctx := context.Background()
+	if _, err := st.CreateAgent(ctx, store.Agent{
+		ID: "claude", Name: "Claude", DisplayName: "Claude", Adapter: "claude", Available: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateAgent(ctx, store.Agent{
+		ID: "codex", Name: "Codex", DisplayName: "Codex", Adapter: "codex", Available: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	reg := runtime.NewDefaultRegistry()
+	eng := engine.New(st, reg)
+	srv := New(st, eng, reg)
+	defer srv.Close()
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// 1. GET /api/v1/ui-style defaults to catcafe with all BuiltinSpecs presets.
+	resp, err := http.Get(ts.URL + "/api/v1/ui-style")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/v1/ui-style failed: err=%v status=%v", err, resp.StatusCode)
+	}
+	var styleSnap struct {
+		Style   store.UIStyle         `json:"style"`
+		Presets []store.CatCafePreset `json:"presets"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&styleSnap); err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if styleSnap.Style != store.UIStyleCatCafe {
+		t.Fatalf("expected default catcafe, got %q", styleSnap.Style)
+	}
+	if len(styleSnap.Presets) != len(runtime.BuiltinSpecs()) {
+		t.Fatalf("presets len=%d != BuiltinSpecs len=%d", len(styleSnap.Presets), len(runtime.BuiltinSpecs()))
+	}
+
+	// 2. GET /api/v1/agents returns resolved Cat Cafe nicknames.
+	listAgents := func() []store.Agent {
+		t.Helper()
+		r, err := http.Get(ts.URL + "/api/v1/agents")
+		if err != nil || r.StatusCode != http.StatusOK {
+			t.Fatalf("GET /api/v1/agents: err=%v status=%v", err, r.StatusCode)
+		}
+		defer r.Body.Close()
+		var out struct {
+			Agents []store.Agent `json:"agents"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&out); err != nil {
+			t.Fatal(err)
+		}
+		return out.Agents
+	}
+
+	ags := listAgents()
+	if ags[0].DisplayName != "宪宪" || ags[1].DisplayName != "砚砚" {
+		t.Fatalf("expected 宪宪 & 砚砚 in catcafe mode, got %+v", ags)
+	}
+
+	// 3. Updating ONLY claude's model (keeping resolved name 宪宪) must NOT lock customName.
+	patchAgent := func(id string, payload map[string]any) store.Agent {
+		t.Helper()
+		b, _ := json.Marshal(payload)
+		req, _ := http.NewRequest(http.MethodPatch, ts.URL+"/api/v1/agents/"+id, bytes.NewReader(b))
+		req.Header.Set("Content-Type", "application/json")
+		r, err := http.DefaultClient.Do(req)
+		if err != nil || r.StatusCode != http.StatusOK {
+			t.Fatalf("PATCH agent %s failed: err=%v status=%v", id, err, r.StatusCode)
+		}
+		defer r.Body.Close()
+		var out store.Agent
+		if err := json.NewDecoder(r.Body).Decode(&out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	updatedClaude := patchAgent("claude", map[string]any{
+		"name":        "宪宪",
+		"displayName": "宪宪",
+		"adapter":     "claude",
+		"model":       "claude-sonnet-4-6",
+		"available":   true,
+	})
+	if updatedClaude.CustomName || updatedClaude.DisplayName != "宪宪" || updatedClaude.Model != "claude-sonnet-4-6" {
+		t.Fatalf("updating model should keep customName=false: %+v", updatedClaude)
+	}
+
+	// 4. Renaming codex explicitly to "小太阳" locks customName=true.
+	updatedCodex := patchAgent("codex", map[string]any{
+		"name":        "小太阳",
+		"displayName": "小太阳",
+		"adapter":     "codex",
+		"available":   true,
+	})
+	if !updatedCodex.CustomName || updatedCodex.DisplayName != "小太阳" {
+		t.Fatalf("renaming codex should set customName=true: %+v", updatedCodex)
+	}
+
+	// 5. Switch to minimal: claude -> Claude, custom codex stays 小太阳.
+	putStyle := func(style string) int {
+		b, _ := json.Marshal(map[string]string{"style": style})
+		req, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/ui-style", bytes.NewReader(b))
+		req.Header.Set("Content-Type", "application/json")
+		r, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Body.Close()
+		return r.StatusCode
+	}
+	if code := putStyle("invalid"); code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid style, got %d", code)
+	}
+	if code := putStyle("minimal"); code != http.StatusOK {
+		t.Fatalf("expected 200 for minimal style, got %d", code)
+	}
+	ags = listAgents()
+	if ags[0].DisplayName != "Claude" || ags[1].DisplayName != "小太阳" {
+		t.Fatalf("expected Claude + 小太阳 in minimal mode, got %+v", ags)
+	}
+
+	// 6. Cross-style @mentions work in both modes: @宪宪 and @Claude both route to claude.
+	if ids := engine.ParseUserMentions("请问 @宪宪 看看", ags, nil); len(ids) != 1 || ids[0] != "claude" {
+		t.Fatalf("expected @宪宪 to match claude even in minimal mode, got %v", ids)
+	}
+	if ids := engine.ParseUserMentions("请问 @Claude 看看", ags, nil); len(ids) != 1 || ids[0] != "claude" {
+		t.Fatalf("expected @Claude to match claude, got %v", ids)
+	}
+
+	// 7. Resetting codex's custom name restores style-following behavior.
+	resetCodex := patchAgent("codex", map[string]any{
+		"name":             "小太阳",
+		"displayName":      "小太阳",
+		"adapter":          "codex",
+		"available":        true,
+		"resetDefaultName": true,
+	})
+	if resetCodex.CustomName || resetCodex.DisplayName != "Codex" {
+		t.Fatalf("expected resetDefaultName to restore Codex in minimal mode, got %+v", resetCodex)
+	}
+	if code := putStyle("catcafe"); code != http.StatusOK {
+		t.Fatalf("expected 200 switching back to catcafe, got %d", code)
+	}
+	ags = listAgents()
+	if ags[0].DisplayName != "宪宪" || ags[1].DisplayName != "砚砚" {
+		t.Fatalf("expected both agents back to 宪宪 & 砚砚 in catcafe mode, got %+v", ags)
+	}
+	if ids := engine.ParseUserMentions("@Claude 和 @codex 一起看", ags, nil); len(ids) != 2 || ids[0] != "claude" || ids[1] != "codex" {
+		t.Fatalf("expected @Claude and @codex to still work in catcafe mode, got %v", ids)
+	}
+}

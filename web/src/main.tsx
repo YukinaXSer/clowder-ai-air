@@ -7,6 +7,9 @@ import "./styles/layout.css";
 import { App } from "./App";
 import "./styles/markdown.css";
 import "./styles/works.css";
+import { readCachedUIStyle } from "./lib/uiStyle";
+
+document.documentElement.dataset.uiStyle = readCachedUIStyle();
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
