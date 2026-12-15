@@ -244,9 +244,11 @@ func Start(ctx context.Context, opts Options) (*Instance, error) {
 	}
 
 	var keepTopicIDs, keepMsgIDs []string
+	var allTakenSlots []handoff.ActiveSlot
 	if taken != nil {
+		allTakenSlots = taken.Meta.AllActiveSlots()
 		topicSeen := map[string]struct{}{}
-		for _, sl := range taken.Meta.ActiveSlots {
+		for _, sl := range allTakenSlots {
 			if sl.TopicID != "" {
 				if _, ok := topicSeen[sl.TopicID]; !ok {
 					topicSeen[sl.TopicID] = struct{}{}
@@ -319,12 +321,10 @@ func Start(ctx context.Context, opts Options) (*Instance, error) {
 	eng.SetCLIEnv(baseURL, cliBin, absData)
 
 	bridgeCtx, bridgeCancel := context.WithCancel(context.Background())
-	if taken != nil && (len(taken.Meta.ActiveSlots) > 0 || taken.Meta.BridgeSock != "") {
-		var bc *handoff.BridgeClient
-		if taken.Meta.BridgeSock != "" {
-			bc = handoff.NewBridgeClient(taken.Meta.BridgeSock)
+	if taken != nil {
+		if bridges := taken.Meta.AllBridges(); len(bridges) > 0 {
+			eng.AttachUpstreams(bridgeCtx, bridges)
 		}
-		eng.AttachPredecessor(bridgeCtx, taken.Meta.ActiveSlots, bc)
 	}
 
 	srv := server.New(st, eng, reg)
@@ -390,7 +390,7 @@ func Start(ctx context.Context, opts Options) (*Instance, error) {
 			log.Printf("warn: handover ack failed: %v", ackErr)
 		} else {
 			log.Printf("hot handover complete: took over %s from pid %d (%d draining slot(s))",
-				actualAddr, taken.Meta.PID, len(taken.Meta.ActiveSlots))
+				actualAddr, taken.Meta.PID, len(allTakenSlots))
 		}
 	}
 

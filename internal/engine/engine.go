@@ -10,7 +10,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/liu-zhengdong/clowder-ai/internal/handoff"
 	"github.com/liu-zhengdong/clowder-ai/internal/runtime"
 	"github.com/liu-zhengdong/clowder-ai/internal/store"
 )
@@ -124,8 +123,10 @@ type Engine struct {
 
 	mu                   sync.Mutex
 	slots                map[slotKey]*agentSlot
-	remoteSlots          map[slotKey]*remoteSlot
-	bridge               *handoff.BridgeClient
+	remoteSlots          map[slotKey][]*remoteSlot
+	upstreams            []*upstreamBridge
+	nextUpstreamID       int
+	seenDelegates        map[string]struct{}
 	draining             bool
 	onSlotDrained        func(topicID, agentID, msgID string)
 	onDelegate           func(topicID, speakerID, replyMsgID string)
@@ -149,7 +150,8 @@ func New(st *store.Store, runners *runtime.Registry) *Engine {
 		runners:              runners,
 		broker:               NewBroker(),
 		slots:                map[slotKey]*agentSlot{},
-		remoteSlots:          map[slotKey]*remoteSlot{},
+		remoteSlots:          map[slotKey][]*remoteSlot{},
+		seenDelegates:        map[string]struct{}{},
 		transientRetryDelays: append([]time.Duration(nil), defaultTransientRetryDelays...),
 	}
 }
@@ -209,8 +211,8 @@ func (e *Engine) ActiveAgents(topicID string) []string {
 			seen[k.agentID] = struct{}{}
 		}
 	}
-	for k := range e.remoteSlots {
-		if k.topicID == topicID {
+	for k, list := range e.remoteSlots {
+		if k.topicID == topicID && len(list) > 0 {
 			seen[k.agentID] = struct{}{}
 		}
 	}
@@ -229,7 +231,7 @@ func (e *Engine) isAgentActive(topicID, agentID string) bool {
 	if s := e.slots[key]; s != nil && s.busy {
 		return true
 	}
-	return e.remoteSlots[key] != nil
+	return len(e.remoteSlots[key]) > 0
 }
 
 // trySteerActive attempts a live mid-turn Steer() on an active agent run (local or
@@ -1139,9 +1141,14 @@ func (e *Engine) drainSlot(key slotKey, s *agentSlot) {
 		s.hopDepth = task.hopDepth
 		e.mu.Unlock()
 
-		// If the predecessor instance is still draining this (topic, agent) slot,
-		// wait until it finishes before starting a new local CLI session.
-		if waitCh := e.remoteSlotDone(key); waitCh != nil {
+		// If any predecessor instance is still draining this (topic, agent) slot,
+		// wait until all upstream turns for it finish before starting a new local CLI session.
+		aborted := false
+		for {
+			waitCh := e.remoteSlotDone(key)
+			if waitCh == nil {
+				break
+			}
 			select {
 			case <-waitCh:
 			case <-runCtx.Done():
@@ -1149,8 +1156,14 @@ func (e *Engine) drainSlot(key slotKey, s *agentSlot) {
 				if task.done != nil {
 					close(task.done)
 				}
-				continue
+				aborted = true
 			}
+			if aborted {
+				break
+			}
+		}
+		if aborted {
+			continue
 		}
 
 		e.executeTask(runCtx, s, task)
@@ -2089,8 +2102,8 @@ func (e *Engine) settleTopicWhenIdle(topicID, finishingAgentID, fallbackNote str
 		}
 	}
 	if !otherBusy {
-		for k := range e.remoteSlots {
-			if k.topicID == topicID {
+		for k, list := range e.remoteSlots {
+			if k.topicID == topicID && len(list) > 0 {
 				otherBusy = true
 				break
 			}

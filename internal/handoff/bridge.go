@@ -32,7 +32,6 @@ type BridgeServer struct {
 	closed   bool
 	backlog  []BridgeEvent
 	subs     map[chan BridgeEvent]struct{}
-	everSub  bool
 	stopCh   chan struct{}
 	stopOnce sync.Once
 }
@@ -113,7 +112,7 @@ func (bs *BridgeServer) Emit(ev BridgeEvent) {
 	if bs.closed {
 		return
 	}
-	if !bs.everSub {
+	if len(bs.subs) == 0 {
 		if len(bs.backlog) >= maxBridgeBacklog {
 			// Keep the newest events while preserving drain/delegate control messages.
 			bs.backlog = append(bs.backlog[1:], ev)
@@ -156,7 +155,6 @@ func (bs *BridgeServer) handleEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	initial := bs.backlog
 	bs.backlog = nil
-	bs.everSub = true
 	bs.subs[ch] = struct{}{}
 	bs.mu.Unlock()
 
@@ -262,43 +260,61 @@ func NewBridgeClient(sockPath string) *BridgeClient {
 	}
 }
 
-// StreamEvents subscribes to GET /events on the predecessor and invokes onEvent
-// for every decoded BridgeEvent until the stream closes (EOF) or ctx is cancelled.
-func (bc *BridgeClient) StreamEvents(ctx context.Context, onEvent func(BridgeEvent)) error {
+// SubscribeEvents synchronously establishes the GET /events stream and spawns a
+// background reader invoking onEvent until EOF or ctx cancellation.
+func (bc *BridgeClient) SubscribeEvents(ctx context.Context, onEvent func(BridgeEvent)) (<-chan error, error) {
+	done := make(chan error, 1)
 	if bc == nil || bc.sock == "" {
-		return nil
+		close(done)
+		return done, nil
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://predecessor/events", nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	resp, err := bc.client.Do(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("bridge events HTTP %d", resp.StatusCode)
+		_ = resp.Body.Close()
+		return nil, fmt.Errorf("bridge events HTTP %d", resp.StatusCode)
 	}
-	scanner := bufio.NewScanner(resp.Body)
-	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
-	for scanner.Scan() {
-		line := bytes.TrimSpace(scanner.Bytes())
-		if len(line) == 0 {
-			continue
+	go func() {
+		defer close(done)
+		defer resp.Body.Close()
+		scanner := bufio.NewScanner(resp.Body)
+		scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
+		for scanner.Scan() {
+			line := bytes.TrimSpace(scanner.Bytes())
+			if len(line) == 0 {
+				continue
+			}
+			var ev BridgeEvent
+			if err := json.Unmarshal(line, &ev); err != nil {
+				continue
+			}
+			if onEvent != nil {
+				onEvent(ev)
+			}
 		}
-		var ev BridgeEvent
-		if err := json.Unmarshal(line, &ev); err != nil {
-			continue
+		if err := scanner.Err(); err != nil && !errors.Is(err, io.EOF) && ctx.Err() == nil {
+			done <- err
+			return
 		}
-		if onEvent != nil {
-			onEvent(ev)
-		}
-	}
-	if err := scanner.Err(); err != nil && !errors.Is(err, io.EOF) && ctx.Err() == nil {
+		done <- nil
+	}()
+	return done, nil
+}
+
+// StreamEvents subscribes to GET /events on the predecessor and invokes onEvent
+// for every decoded BridgeEvent until the stream closes (EOF) or ctx is cancelled.
+func (bc *BridgeClient) StreamEvents(ctx context.Context, onEvent func(BridgeEvent)) error {
+	done, err := bc.SubscribeEvents(ctx, onEvent)
+	if err != nil {
 		return err
 	}
-	return nil
+	return <-done
 }
 
 // Steer forwards a mid-turn Steer request to the draining predecessor.
@@ -350,6 +366,14 @@ func (bc *BridgeClient) Cancel(ctx context.Context, req CancelRequest) error {
 	}
 	defer resp.Body.Close()
 	return nil
+}
+
+// SockPath returns the Unix socket path targeted by this client.
+func (bc *BridgeClient) SockPath() string {
+	if bc == nil {
+		return ""
+	}
+	return bc.sock
 }
 
 // Close releases transport resources.

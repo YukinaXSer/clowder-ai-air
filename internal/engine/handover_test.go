@@ -161,3 +161,174 @@ func TestEngineDrainBridgeSteerAndSSEMirroring(t *testing.T) {
 		t.Fatalf("expected 0 active agents after drain, got %v", active)
 	}
 }
+
+func TestEngineChainedMultiGenerationHandover(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "clowder.db")
+	stA, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatalf("open store A: %v", err)
+	}
+	defer stA.Close()
+	stB, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatalf("open store B: %v", err)
+	}
+	defer stB.Close()
+	stC, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatalf("open store C: %v", err)
+	}
+	defer stC.Close()
+
+	started := make(chan struct{})
+	steeredText := make(chan string, 1)
+
+	mockA := runtime.NewMockRunner()
+	mockA.SteerHandler = func(ctx context.Context, req runtime.RunRequest, steerCh <-chan string, emit func(runtime.Event)) {
+		emit(runtime.Event{Kind: runtime.EventSessionInit, SessionID: "s-a"})
+		close(started)
+		select {
+		case s := <-steerCh:
+			steeredText <- s
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "chained steer: " + s})
+		case <-ctx.Done():
+			emit(runtime.Event{Kind: runtime.EventError, Err: "canceled"})
+		}
+	}
+	regA := runtime.NewDefaultRegistry()
+	regA.Register("mock", mockA)
+	engA := New(stA, regA)
+
+	engB := New(stB, runtime.NewDefaultRegistry())
+	engC := New(stC, runtime.NewDefaultRegistry())
+
+	ag, err := stA.CreateAgent(context.Background(), store.Agent{
+		Name: "cat1", DisplayName: "Cat1", Adapter: "mock", Available: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tp, err := stA.CreateTopic(context.Background(), store.Topic{
+		Title:             "Chained Bridge Test",
+		PreferredAgentIDs: []string{ag.ID},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := engA.PostUserMessage(context.Background(), PostInput{
+		TopicID: tp.ID,
+		Content: "@cat1 long task",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for A turn to start")
+	}
+
+	sockDir, err := os.MkdirTemp("/tmp", "clowder-br3-*")
+	if err != nil {
+		t.Fatalf("MkdirTemp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+
+	// Hop 1: A -> B
+	bsA, err := handoff.StartBridgeServer(filepath.Join(sockDir, "ba"), engA.NewDrainBridgeHandler())
+	if err != nil {
+		t.Fatalf("StartBridgeServer A: %v", err)
+	}
+	engA.EnterDrainMode(bsA)
+	localA, upA := engA.SnapshotHandover()
+	if len(localA) != 1 || len(upA) != 0 {
+		t.Fatalf("unexpected snapshot from A: local=%+v up=%+v", localA, upA)
+	}
+
+	ctxB, cancelB := context.WithCancel(context.Background())
+	engB.AttachUpstreams(ctxB, handoff.Meta{
+		BridgeSock:  bsA.SockPath(),
+		ActiveSlots: localA,
+		Upstreams:   upA,
+	}.AllBridges())
+
+	// Hop 2: B -> C while A is still draining (and B has 0 local turns).
+	bsB, err := handoff.StartBridgeServer(filepath.Join(sockDir, "bb"), engB.NewDrainBridgeHandler())
+	if err != nil {
+		t.Fatalf("StartBridgeServer B: %v", err)
+	}
+	engB.EnterDrainMode(bsB)
+	localB, upB := engB.SnapshotHandover()
+	if len(localB) != 0 || len(upB) != 1 || len(upB[0].ActiveSlots) != 1 {
+		t.Fatalf("unexpected snapshot from B: local=%+v up=%+v", localB, upB)
+	}
+
+	sseC, unsubC := engC.Broker().Subscribe(tp.ID)
+	defer unsubC()
+	ctxC, cancelC := context.WithCancel(context.Background())
+	defer cancelC()
+	engC.AttachUpstreams(ctxC, handoff.Meta{
+		BridgeSock:  bsB.SockPath(),
+		ActiveSlots: localB,
+		Upstreams:   upB,
+	}.AllBridges())
+
+	// B exits cleanly after handing over to C: must NOT mark A's streaming message interrupted!
+	cancelB()
+	bsB.Close()
+	time.Sleep(60 * time.Millisecond)
+
+	msgsAfterBExit, err := stC.ListMessages(context.Background(), tp.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range msgsAfterBExit {
+		if m.Status == store.StatusInterrupted || m.Status == store.StatusError {
+			t.Fatalf("B exiting prematurely marked A's message %+v", m)
+		}
+	}
+	if active := engC.ActiveAgents(tp.ID); len(active) != 1 || active[0] != ag.ID {
+		t.Fatalf("expected C to keep tracking A's active agent %s, got %v", ag.ID, active)
+	}
+
+	// Steer sent to C reaches A directly and finishes A's turn cleanly.
+	res, err := engC.PostUserMessage(context.Background(), PostInput{
+		TopicID: tp.ID,
+		Content: "finish cleanly",
+	})
+	if err != nil {
+		t.Fatalf("PostUserMessage on C: %v", err)
+	}
+	if len(res.Routing.SteeredAgentIDs) != 1 || res.Routing.SteeredAgentIDs[0] != ag.ID {
+		t.Fatalf("expected steer on C to route to A, got %+v", res.Routing)
+	}
+	select {
+	case got := <-steeredText:
+		if !strings.Contains(got, "finish cleanly") {
+			t.Fatalf("unexpected steered text: %q", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for steer on A")
+	}
+
+	engA.Wait()
+	time.Sleep(60 * time.Millisecond)
+	bsA.Close()
+
+	gotDone := false
+	deadline := time.After(3 * time.Second)
+	for !gotDone {
+		select {
+		case ev := <-sseC:
+			if ev.Type == "message_done" {
+				gotDone = true
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for mirrored message_done on C")
+		}
+	}
+	time.Sleep(80 * time.Millisecond)
+	if active := engC.ActiveAgents(tp.ID); len(active) != 0 {
+		t.Fatalf("expected 0 active agents on C after A drained, got %v", active)
+	}
+}

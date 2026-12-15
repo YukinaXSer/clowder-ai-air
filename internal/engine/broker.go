@@ -55,6 +55,16 @@ func (b *Broker) Subscribe(threadID string) (<-chan SSEEvent, func()) {
 }
 
 func (b *Broker) Publish(threadID string, ev SSEEvent) {
+	b.publish(threadID, ev, true)
+}
+
+// PublishNoTap delivers ev to local SSE subscribers without invoking the handover
+// drain tap (used for upstream-bridged events during handover to prevent duplicate forwarding).
+func (b *Broker) PublishNoTap(threadID string, ev SSEEvent) {
+	b.publish(threadID, ev, false)
+}
+
+func (b *Broker) publish(threadID string, ev SSEEvent, invokeTap bool) {
 	b.mu.RLock()
 	m := b.subs[threadID]
 	tap := b.tap
@@ -66,7 +76,7 @@ func (b *Broker) Publish(threadID string, ev SSEEvent) {
 		}
 	}
 	b.mu.RUnlock()
-	if tap != nil {
+	if invokeTap && tap != nil {
 		tap(threadID, ev)
 	}
 }

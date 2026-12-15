@@ -189,3 +189,177 @@ func TestHotReloadPreservesRunningSession(t *testing.T) {
 		t.Fatalf("expected completed agent reply after hot reload drain, got %+v", msgList.Messages)
 	}
 }
+
+// TestHotReloadChainedPreservesRunningSession verifies back-to-back hot reloads (v1 -> v2 -> v3)
+// while an agent turn in v1 is still draining: v2 exits cleanly with 0 local turns, v3 spares
+// v1's active slot during startup recovery, and v1 finishes cleanly without interrupting the topic.
+func TestHotReloadChainedPreservesRunningSession(t *testing.T) {
+	tmpDir := t.TempDir()
+	binV1 := filepath.Join(tmpDir, "clowder-v1")
+	binV2 := filepath.Join(tmpDir, "clowder-v2")
+	binV3 := filepath.Join(tmpDir, "clowder-v3")
+
+	buildBin := func(outPath, ver string) {
+		t.Helper()
+		cmd := exec.Command("go", "build", "-ldflags", "-X main.version="+ver, "-o", outPath, ".")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("build %s failed: %v\n%s", ver, err, string(out))
+		}
+	}
+	buildBin(binV1, "v1.0.0")
+	buildBin(binV2, "v2.0.0")
+	buildBin(binV3, "v3.0.0")
+
+	dbPath := filepath.Join(tmpDir, "clowder.db")
+
+	v1Cmd := exec.Command(binV1, "serve", "--addr", "127.0.0.1:0", "--data", dbPath)
+	v1Cmd.Env = append(os.Environ(), "CLOWDER_MOCK_DELAY_MS=4000")
+	var v1Log bytes.Buffer
+	v1Cmd.Stdout = &v1Log
+	v1Cmd.Stderr = &v1Log
+	if err := v1Cmd.Start(); err != nil {
+		t.Fatalf("start v1 server: %v", err)
+	}
+	v1Exited := make(chan error, 1)
+	go func() { v1Exited <- v1Cmd.Wait() }()
+
+	var st *localserver.State
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if s, err := localserver.ReadState(dbPath); err == nil && s.PID == v1Cmd.Process.Pid && s.Addr != "" {
+			if h, ok := localserver.QueryHealth(s.Addr); ok && h.Version == "v1.0.0" {
+				st = s
+				break
+			}
+		}
+		time.Sleep(80 * time.Millisecond)
+	}
+	if st == nil {
+		_ = v1Cmd.Process.Kill()
+		t.Fatalf("v1 server did not become healthy; log:\n%s", v1Log.String())
+	}
+	baseURL := localserver.NormalizeLoopbackURL(st.Addr)
+
+	t.Cleanup(func() {
+		if cur, err := localserver.ReadState(dbPath); err == nil && cur.PID > 0 && cur.PID != v1Cmd.Process.Pid {
+			_ = stopServerProcess(cur.PID, true)
+		}
+		_ = v1Cmd.Process.Kill()
+	})
+
+	postJSON := func(path string, body any) map[string]any {
+		t.Helper()
+		b, _ := json.Marshal(body)
+		resp, err := http.Post(baseURL+path, "application/json", bytes.NewReader(b))
+		if err != nil {
+			t.Fatalf("POST %s: %v", path, err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			t.Fatalf("POST %s HTTP %d: %v", path, resp.StatusCode, out)
+		}
+		return out
+	}
+
+	agResp := postJSON("/api/v1/agents", map[string]any{
+		"name":        "slowcat",
+		"displayName": "SlowCat",
+		"adapter":     "mock",
+		"available":   true,
+	})
+	agentID, _ := agResp["id"].(string)
+	tpResp := postJSON("/api/v1/topics", map[string]any{
+		"title":             "Chained Reload Test",
+		"preferredAgentIds": []string{agentID},
+	})
+	topicID, _ := tpResp["id"].(string)
+
+	postJSON("/api/v1/topics/"+topicID+"/messages", map[string]any{
+		"content": "@slowcat please run chained reload test",
+	})
+	time.Sleep(150 * time.Millisecond)
+
+	// Reload 1: v1 -> v2 while v1's turn is actively running.
+	out1, err := exec.Command(binV2, "reload", "--data", dbPath, "--no-desktop", "--timeout", "20s").CombinedOutput()
+	if err != nil {
+		t.Fatalf("reload v1->v2 failed: %v\n%s\nv1 log:\n%s", err, string(out1), v1Log.String())
+	}
+	if !strings.Contains(string(out1), "后台静默排空 1 个活跃话题") {
+		t.Fatalf("expected v1->v2 to report 1 draining topic, got:\n%s", string(out1))
+	}
+
+	// Reload 2: v2 -> v3 immediately while v1 is STILL draining and v2 has 0 local turns!
+	out2, err := exec.Command(binV3, "reload", "--data", dbPath, "--no-desktop", "--timeout", "20s").CombinedOutput()
+	if err != nil {
+		t.Fatalf("reload v2->v3 failed: %v\n%s\nv1 log:\n%s", err, string(out2), v1Log.String())
+	}
+	if !strings.Contains(string(out2), "v3.0.0") || !strings.Contains(string(out2), "后台静默排空 1 个活跃话题") {
+		t.Fatalf("expected v2->v3 to carry forward 1 draining topic, got:\n%s", string(out2))
+	}
+
+	h, ok := localserver.QueryHealth(st.Addr)
+	if !ok || h.Version != "v3.0.0" {
+		t.Fatalf("expected v3.0.0 on %s immediately after chained reload, got ok=%v health=%+v", st.Addr, ok, h)
+	}
+
+	select {
+	case exitErr := <-v1Exited:
+		if exitErr != nil {
+			t.Fatalf("v1 exited with error: %v\nlog:\n%s", exitErr, v1Log.String())
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatalf("timed out waiting for v1 to drain and exit\nlog:\n%s", v1Log.String())
+	}
+
+	// Verify both message and topic state in v3 are clean (not interrupted/error).
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/api/v1/topics/"+topicID+"/messages", nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("list messages from v3: %v", err)
+	}
+	defer resp.Body.Close()
+	var msgList struct {
+		Messages []struct {
+			SenderType string `json:"senderType"`
+			Status     string `json:"status"`
+		} `json:"messages"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&msgList); err != nil {
+		t.Fatalf("decode messages: %v", err)
+	}
+	foundComplete := false
+	for _, m := range msgList.Messages {
+		if m.SenderType == "agent" {
+			if m.Status == "interrupted" || m.Status == "error" {
+				t.Fatalf("agent message was interrupted/errored during chained hot reload: %+v", m)
+			}
+			if m.Status == "complete" {
+				foundComplete = true
+			}
+		}
+	}
+	if !foundComplete {
+		t.Fatalf("expected completed agent reply after chained hot reload, got %+v", msgList.Messages)
+	}
+
+	tpReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/api/v1/topics/"+topicID, nil)
+	tpGetResp, err := http.DefaultClient.Do(tpReq)
+	if err != nil {
+		t.Fatalf("get topic from v3: %v", err)
+	}
+	defer tpGetResp.Body.Close()
+	var tpState struct {
+		Status     string `json:"status"`
+		StatusNote string `json:"statusNote"`
+	}
+	if err := json.NewDecoder(tpGetResp.Body).Decode(&tpState); err != nil {
+		t.Fatalf("decode topic: %v", err)
+	}
+	if tpState.Status == "error" {
+		t.Fatalf("topic status was set to error during chained reload: %+v", tpState)
+	}
+}

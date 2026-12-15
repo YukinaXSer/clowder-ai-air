@@ -45,13 +45,60 @@ type ActiveSlot struct {
 	MessageID string `json:"messageId,omitempty"`
 }
 
-// Meta travels alongside the handed-off TCP listener FD.
-type Meta struct {
-	Addr        string       `json:"addr"`
-	PID         int          `json:"pid"`
-	Version     string       `json:"version,omitempty"`
+// UpstreamBridge identifies a draining predecessor's Unix bridge socket and the
+// active agent slots it is still draining, carried across chained hot handovers.
+type UpstreamBridge struct {
 	BridgeSock  string       `json:"bridgeSock,omitempty"`
 	ActiveSlots []ActiveSlot `json:"activeSlots,omitempty"`
+}
+
+// Meta travels alongside the handed-off TCP listener FD.
+type Meta struct {
+	Addr        string           `json:"addr"`
+	PID         int              `json:"pid"`
+	Version     string           `json:"version,omitempty"`
+	BridgeSock  string           `json:"bridgeSock,omitempty"`
+	ActiveSlots []ActiveSlot     `json:"activeSlots,omitempty"`
+	Upstreams   []UpstreamBridge `json:"upstreams,omitempty"`
+}
+
+// AllBridges returns every draining upstream bridge represented by m, combining
+// the direct predecessor's BridgeSock/ActiveSlots with any older Upstreams.
+func (m Meta) AllBridges() []UpstreamBridge {
+	var out []UpstreamBridge
+	if m.BridgeSock != "" || len(m.ActiveSlots) > 0 {
+		out = append(out, UpstreamBridge{
+			BridgeSock:  m.BridgeSock,
+			ActiveSlots: append([]ActiveSlot(nil), m.ActiveSlots...),
+		})
+	}
+	for _, u := range m.Upstreams {
+		if u.BridgeSock == "" && len(u.ActiveSlots) == 0 {
+			continue
+		}
+		if u.BridgeSock != "" && u.BridgeSock == m.BridgeSock {
+			continue
+		}
+		out = append(out, UpstreamBridge{
+			BridgeSock:  u.BridgeSock,
+			ActiveSlots: append([]ActiveSlot(nil), u.ActiveSlots...),
+		})
+	}
+	return out
+}
+
+// AllActiveSlots returns all active draining slots across the direct predecessor
+// and any older upstream predecessors.
+func (m Meta) AllActiveSlots() []ActiveSlot {
+	bridges := m.AllBridges()
+	if len(bridges) == 0 {
+		return nil
+	}
+	var out []ActiveSlot
+	for _, b := range bridges {
+		out = append(out, b.ActiveSlots...)
+	}
+	return out
 }
 
 // BridgeEvent is streamed from the draining predecessor to the successor over the

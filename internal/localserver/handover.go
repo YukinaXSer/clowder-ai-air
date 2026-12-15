@@ -136,13 +136,14 @@ func (inst *Instance) Handover(ctx context.Context, req server.HandoverRequest) 
 		didBeforeGive = true
 	}
 
-	activeSlots := inst.eng.ActiveSlots()
+	localSlots, upstreams := inst.eng.SnapshotHandover()
 	meta := handoff.Meta{
 		Addr:        inst.addr,
 		PID:         inst.pid,
 		Version:     inst.version,
 		BridgeSock:  bridge.SockPath(),
-		ActiveSlots: activeSlots,
+		ActiveSlots: localSlots,
+		Upstreams:   upstreams,
 	}
 	giveErr := conn.Give(tcpFile, meta)
 	_ = tcpFile.Close()
@@ -168,7 +169,7 @@ func (inst *Instance) Handover(ctx context.Context, req server.HandoverRequest) 
 		_ = inst.ln.Close()
 	}
 
-	drainingTopics := uniqueTopicIDs(activeSlots)
+	drainingTopics := uniqueTopicIDs(meta.AllActiveSlots())
 	res := server.HandoverResult{
 		Status:          "handed_over",
 		OldPID:          inst.pid,
@@ -222,7 +223,7 @@ func (inst *Instance) finishHandoverDrain(
 		log.Printf("hot handover: all in-flight turns drained cleanly; predecessor (pid %d) exiting", inst.pid)
 	case <-time.After(drainTimeout):
 		log.Printf("hot handover: drain timeout (%s) reached; cancelling remaining turns before exit", drainTimeout)
-		for _, sl := range inst.eng.ActiveSlots() {
+		for _, sl := range inst.eng.LocalActiveSlots() {
 			inst.eng.Cancel(sl.TopicID, sl.AgentID)
 		}
 		select {

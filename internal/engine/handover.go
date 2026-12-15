@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"sort"
+	"sync"
 	"time"
 
 	"github.com/liu-zhengdong/clowder-ai/internal/handoff"
@@ -12,14 +13,36 @@ import (
 )
 
 type remoteSlot struct {
-	messageID string
-	done      chan struct{}
+	upstreamID int
+	messageID  string
+	client     *handoff.BridgeClient
+	done       chan struct{}
+	doneOnce   sync.Once
 }
 
-// ActiveSlots returns a snapshot of all locally executing (topicID, agentID, messageID) slots.
-func (e *Engine) ActiveSlots() []handoff.ActiveSlot {
+func (rs *remoteSlot) closeDone() {
+	if rs != nil {
+		rs.doneOnce.Do(func() {
+			close(rs.done)
+		})
+	}
+}
+
+type upstreamBridge struct {
+	id     int
+	sock   string
+	client *handoff.BridgeClient
+	slots  map[slotKey]*remoteSlot
+}
+
+// LocalActiveSlots returns a snapshot of locally executing (topicID, agentID, messageID) slots.
+func (e *Engine) LocalActiveSlots() []handoff.ActiveSlot {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	return e.localActiveSlotsLocked()
+}
+
+func (e *Engine) localActiveSlotsLocked() []handoff.ActiveSlot {
 	out := make([]handoff.ActiveSlot, 0, len(e.slots))
 	for k, s := range e.slots {
 		if s != nil && s.busy {
@@ -30,13 +53,79 @@ func (e *Engine) ActiveSlots() []handoff.ActiveSlot {
 			})
 		}
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].TopicID != out[j].TopicID {
-			return out[i].TopicID < out[j].TopicID
-		}
-		return out[i].AgentID < out[j].AgentID
-	})
+	sortActiveSlots(out)
 	return out
+}
+
+// ActiveSlots returns a snapshot of all currently executing (topicID, agentID, messageID) slots,
+// including turns still draining in upstream predecessor instances.
+func (e *Engine) ActiveSlots() []handoff.ActiveSlot {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	out := e.localActiveSlotsLocked()
+	for k, list := range e.remoteSlots {
+		for _, rs := range list {
+			if rs == nil {
+				continue
+			}
+			out = append(out, handoff.ActiveSlot{
+				TopicID:   k.topicID,
+				AgentID:   k.agentID,
+				MessageID: rs.messageID,
+			})
+		}
+	}
+	sortActiveSlots(out)
+	return out
+}
+
+// SnapshotHandover atomically captures both locally executing slots and any still-draining
+// upstream bridges so chained hot handovers preserve multi-generation in-flight turns.
+func (e *Engine) SnapshotHandover() ([]handoff.ActiveSlot, []handoff.UpstreamBridge) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	local := e.localActiveSlotsLocked()
+	var upstreams []handoff.UpstreamBridge
+	for _, up := range e.upstreams {
+		if up == nil {
+			continue
+		}
+		if up.sock == "" && len(up.slots) == 0 {
+			continue
+		}
+		slots := make([]handoff.ActiveSlot, 0, len(up.slots))
+		for k, rs := range up.slots {
+			if rs == nil {
+				continue
+			}
+			slots = append(slots, handoff.ActiveSlot{
+				TopicID:   k.topicID,
+				AgentID:   k.agentID,
+				MessageID: rs.messageID,
+			})
+		}
+		if len(slots) == 0 {
+			continue
+		}
+		sortActiveSlots(slots)
+		upstreams = append(upstreams, handoff.UpstreamBridge{
+			BridgeSock:  up.sock,
+			ActiveSlots: slots,
+		})
+	}
+	return local, upstreams
+}
+
+func sortActiveSlots(slots []handoff.ActiveSlot) {
+	sort.Slice(slots, func(i, j int) bool {
+		if slots[i].TopicID != slots[j].TopicID {
+			return slots[i].TopicID < slots[j].TopicID
+		}
+		if slots[i].AgentID != slots[j].AgentID {
+			return slots[i].AgentID < slots[j].AgentID
+		}
+		return slots[i].MessageID < slots[j].MessageID
+	})
 }
 
 // ActiveTopicIDs returns sorted unique topic IDs currently executing (locally or draining remotely).
@@ -49,8 +138,10 @@ func (e *Engine) ActiveTopicIDs() []string {
 			seen[k.topicID] = struct{}{}
 		}
 	}
-	for k := range e.remoteSlots {
-		seen[k.topicID] = struct{}{}
+	for k, list := range e.remoteSlots {
+		if len(list) > 0 {
+			seen[k.topicID] = struct{}{}
+		}
 	}
 	out := make([]string, 0, len(seen))
 	for id := range seen {
@@ -158,61 +249,187 @@ func (h engineBridgeHandler) Cancel(_ context.Context, req handoff.CancelRequest
 	h.eng.cancelSlots(req.TopicID, req.AgentID)
 }
 
-// AttachPredecessor tracks active slots still draining in the predecessor instance
+// AttachPredecessor tracks active slots still draining in a single predecessor instance
 // and streams live SSE / slot_drained / delegate events from the bridge until EOF.
 func (e *Engine) AttachPredecessor(ctx context.Context, slots []handoff.ActiveSlot, client *handoff.BridgeClient) {
 	if len(slots) == 0 && client == nil {
 		return
 	}
+	e.attachBridge(ctx, slots, client.SockPath(), client)
+}
+
+// AttachUpstreams tracks active slots still draining across one or more upstream
+// predecessor instances and subscribes to each bridge synchronously before returning.
+func (e *Engine) AttachUpstreams(ctx context.Context, bridges []handoff.UpstreamBridge) {
+	for _, b := range bridges {
+		if b.BridgeSock == "" && len(b.ActiveSlots) == 0 {
+			continue
+		}
+		var bc *handoff.BridgeClient
+		if b.BridgeSock != "" {
+			bc = handoff.NewBridgeClient(b.BridgeSock)
+		}
+		e.attachBridge(ctx, b.ActiveSlots, b.BridgeSock, bc)
+	}
+}
+
+func (e *Engine) attachBridge(ctx context.Context, slots []handoff.ActiveSlot, sock string, client *handoff.BridgeClient) {
 	e.mu.Lock()
 	if e.remoteSlots == nil {
-		e.remoteSlots = map[slotKey]*remoteSlot{}
+		e.remoteSlots = map[slotKey][]*remoteSlot{}
+	}
+	e.nextUpstreamID++
+	up := &upstreamBridge{
+		id:     e.nextUpstreamID,
+		sock:   sock,
+		client: client,
+		slots:  map[slotKey]*remoteSlot{},
 	}
 	for _, sl := range slots {
 		key := slotKey{topicID: sl.TopicID, agentID: sl.AgentID}
-		if _, exists := e.remoteSlots[key]; !exists {
-			e.remoteSlots[key] = &remoteSlot{
-				messageID: sl.MessageID,
-				done:      make(chan struct{}),
-			}
+		if _, exists := up.slots[key]; exists {
+			continue
 		}
+		rs := &remoteSlot{
+			upstreamID: up.id,
+			messageID:  sl.MessageID,
+			client:     client,
+			done:       make(chan struct{}),
+		}
+		up.slots[key] = rs
+		e.remoteSlots[key] = append(e.remoteSlots[key], rs)
 	}
-	e.bridge = client
+	e.upstreams = append(e.upstreams, up)
 	e.mu.Unlock()
 
 	if client == nil {
 		return
 	}
 
+	doneCh, err := client.SubscribeEvents(ctx, func(ev handoff.BridgeEvent) {
+		e.handleBridgeEvent(up, ev)
+	})
+	if err != nil {
+		client.Close()
+		if ctx.Err() != nil {
+			e.detachUpstream(up)
+			return
+		}
+		e.finishUpstreamDrain(up)
+		return
+	}
+
 	go func() {
 		defer client.Close()
-		_ = client.StreamEvents(ctx, e.handleBridgeEvent)
-		e.finishPredecessorDrain()
+		<-doneCh
+		if ctx.Err() != nil {
+			e.detachUpstream(up)
+			return
+		}
+		e.finishUpstreamDrain(up)
 	}()
 }
 
-func (e *Engine) handleBridgeEvent(ev handoff.BridgeEvent) {
+func (e *Engine) handleBridgeEvent(up *upstreamBridge, ev handoff.BridgeEvent) {
 	switch ev.Kind {
 	case "sse":
 		if ev.TopicID == "" || ev.EventType == "" {
 			return
 		}
-		e.broker.Publish(ev.TopicID, SSEEvent{
+		sseEv := SSEEvent{
 			Type: ev.EventType,
 			Data: ev.EventData,
-		})
+		}
+		if e.isDraining() {
+			e.broker.PublishNoTap(ev.TopicID, sseEv)
+		} else {
+			e.broker.Publish(ev.TopicID, sseEv)
+		}
 	case "slot_drained":
 		key := slotKey{topicID: ev.TopicID, agentID: ev.AgentID}
-		e.mu.Lock()
-		rs := e.remoteSlots[key]
-		delete(e.remoteSlots, key)
-		e.mu.Unlock()
-		if rs != nil {
-			close(rs.done)
+		removed := e.removeUpstreamSlot(up, key, ev.MessageID)
+		if e.isDraining() && removed {
+			if onDrained := e.getOnSlotDrained(); onDrained != nil {
+				onDrained(ev.TopicID, ev.AgentID, ev.MessageID)
+			}
 		}
 	case "delegate":
+		if e.isDraining() {
+			if onDel := e.getOnDelegate(); onDel != nil {
+				onDel(ev.TopicID, ev.SpeakerID, ev.ReplyMsgID)
+				return
+			}
+		}
+		if !e.markDelegateSeen(ev.ReplyMsgID) {
+			return
+		}
 		go e.handleDelegatedPostCompletion(ev.TopicID, ev.SpeakerID, ev.ReplyMsgID)
 	}
+}
+
+func (e *Engine) removeUpstreamSlot(up *upstreamBridge, key slotKey, msgID string) bool {
+	e.mu.Lock()
+	var target *remoteSlot
+	if up != nil {
+		target = up.slots[key]
+		if target != nil {
+			delete(up.slots, key)
+		}
+	}
+	// If a slot_drained relay arrives from a direct predecessor while the slot is tracked
+	// under an older upstream bridge, match it by (key, msgID) across upstreams.
+	if target == nil && msgID != "" {
+		for _, other := range e.upstreams {
+			if other == nil {
+				continue
+			}
+			if cand := other.slots[key]; cand != nil && cand.messageID == msgID {
+				target = cand
+				delete(other.slots, key)
+				break
+			}
+		}
+	}
+	if target != nil {
+		list := e.remoteSlots[key]
+		filtered := list[:0]
+		for _, item := range list {
+			if item != target {
+				filtered = append(filtered, item)
+			}
+		}
+		if len(filtered) == 0 {
+			delete(e.remoteSlots, key)
+		} else {
+			e.remoteSlots[key] = filtered
+		}
+	}
+	e.mu.Unlock()
+
+	if target != nil {
+		target.closeDone()
+		return true
+	}
+	return false
+}
+
+func (e *Engine) markDelegateSeen(replyMsgID string) bool {
+	if replyMsgID == "" {
+		return true
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.seenDelegates == nil {
+		e.seenDelegates = map[string]struct{}{}
+	}
+	if _, seen := e.seenDelegates[replyMsgID]; seen {
+		return false
+	}
+	if len(e.seenDelegates) >= 256 {
+		e.seenDelegates = map[string]struct{}{}
+	}
+	e.seenDelegates[replyMsgID] = struct{}{}
+	return true
 }
 
 func (e *Engine) handleDelegatedPostCompletion(topicID, speakerID, replyMsgID string) {
@@ -233,32 +450,17 @@ func (e *Engine) handleDelegatedPostCompletion(topicID, speakerID, replyMsgID st
 	e.handlePostCompletion(topicID, speaker, reply, allAgents)
 }
 
-func (e *Engine) finishPredecessorDrain() {
-	e.mu.Lock()
-	var abandonedTopics []string
-	var abandonedMsgs []string
-	topicSeen := map[string]struct{}{}
-	for k, rs := range e.remoteSlots {
-		if rs != nil {
-			if rs.messageID != "" {
-				abandonedMsgs = append(abandonedMsgs, rs.messageID)
-			}
-			close(rs.done)
-		}
-		if _, ok := topicSeen[k.topicID]; !ok {
-			topicSeen[k.topicID] = struct{}{}
-			abandonedTopics = append(abandonedTopics, k.topicID)
-		}
-		delete(e.remoteSlots, k)
-	}
-	e.bridge = nil
-	e.mu.Unlock()
+func (e *Engine) detachUpstream(up *upstreamBridge) {
+	_, _ = e.clearUpstream(up)
+}
 
+func (e *Engine) finishUpstreamDrain(up *upstreamBridge) {
+	abandonedTopics, abandonedMsgs := e.clearUpstream(up)
 	if len(abandonedTopics) == 0 && len(abandonedMsgs) == 0 {
 		return
 	}
 	// If any remote slots were never acknowledged as drained before bridge EOF,
-	// the predecessor exited abnormally; mark only still-streaming leftovers interrupted.
+	// that upstream predecessor exited abnormally; mark only still-streaming leftovers interrupted.
 	e.store.MarkSpecificStreamingMessagesInterrupted(context.Background(), abandonedTopics, abandonedMsgs)
 	for _, topicID := range abandonedTopics {
 		if tp, err := e.store.GetTopic(context.Background(), topicID); err == nil {
@@ -267,23 +469,71 @@ func (e *Engine) finishPredecessorDrain() {
 	}
 }
 
+func (e *Engine) clearUpstream(up *upstreamBridge) (abandonedTopics, abandonedMsgs []string) {
+	if up == nil {
+		return nil, nil
+	}
+	e.mu.Lock()
+	topicSeen := map[string]struct{}{}
+	var toClose []*remoteSlot
+	for k, rs := range up.slots {
+		if rs != nil {
+			if rs.messageID != "" {
+				abandonedMsgs = append(abandonedMsgs, rs.messageID)
+			}
+			toClose = append(toClose, rs)
+		}
+		if _, ok := topicSeen[k.topicID]; !ok {
+			topicSeen[k.topicID] = struct{}{}
+			abandonedTopics = append(abandonedTopics, k.topicID)
+		}
+		list := e.remoteSlots[k]
+		filtered := list[:0]
+		for _, item := range list {
+			if item != rs {
+				filtered = append(filtered, item)
+			}
+		}
+		if len(filtered) == 0 {
+			delete(e.remoteSlots, k)
+		} else {
+			e.remoteSlots[k] = filtered
+		}
+		delete(up.slots, k)
+	}
+	nextUpstreams := e.upstreams[:0]
+	for _, item := range e.upstreams {
+		if item != up {
+			nextUpstreams = append(nextUpstreams, item)
+		}
+	}
+	e.upstreams = nextUpstreams
+	e.mu.Unlock()
+
+	for _, rs := range toClose {
+		rs.closeDone()
+	}
+	return abandonedTopics, abandonedMsgs
+}
+
 func (e *Engine) remoteSlotDone(key slotKey) <-chan struct{} {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if rs := e.remoteSlots[key]; rs != nil {
-		return rs.done
+	list := e.remoteSlots[key]
+	if len(list) == 0 {
+		return nil
 	}
-	return nil
+	return list[0].done
 }
 
 func (e *Engine) hasRemoteSlot(topicID, agentID string) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if agentID != "" {
-		return e.remoteSlots[slotKey{topicID: topicID, agentID: agentID}] != nil
+		return len(e.remoteSlots[slotKey{topicID: topicID, agentID: agentID}]) > 0
 	}
-	for k := range e.remoteSlots {
-		if k.topicID == topicID {
+	for k, list := range e.remoteSlots {
+		if k.topicID == topicID && len(list) > 0 {
 			return true
 		}
 	}
@@ -291,11 +541,17 @@ func (e *Engine) hasRemoteSlot(topicID, agentID string) bool {
 }
 
 func (e *Engine) trySteerRemote(topicID, agentID, steerText, seenMsgID string, attachments ...runtime.Attachment) (bool, error) {
+	key := slotKey{topicID: topicID, agentID: agentID}
 	e.mu.Lock()
-	rs := e.remoteSlots[slotKey{topicID: topicID, agentID: agentID}]
-	bc := e.bridge
+	list := e.remoteSlots[key]
+	clients := make([]*handoff.BridgeClient, 0, len(list))
+	for _, rs := range list {
+		if rs != nil && rs.client != nil {
+			clients = append(clients, rs.client)
+		}
+	}
 	e.mu.Unlock()
-	if rs == nil || bc == nil {
+	if len(clients) == 0 {
 		return false, runtime.ErrSteerClosed
 	}
 
@@ -311,56 +567,76 @@ func (e *Engine) trySteerRemote(topicID, agentID, steerText, seenMsgID string, a
 			Lines:    a.Lines,
 		})
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
-	defer cancel()
-	resp, err := bc.Steer(ctx, handoff.SteerRequest{
-		TopicID:     topicID,
-		AgentID:     agentID,
-		Text:        steerText,
-		SeenMsgID:   seenMsgID,
-		Attachments: reqAtts,
-	})
-	if err != nil {
-		return false, runtime.ErrSteerClosed
+
+	var lastErr error = runtime.ErrSteerClosed
+	for _, bc := range clients {
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		resp, err := bc.Steer(ctx, handoff.SteerRequest{
+			TopicID:     topicID,
+			AgentID:     agentID,
+			Text:        steerText,
+			SeenMsgID:   seenMsgID,
+			Attachments: reqAtts,
+		})
+		cancel()
+		if err != nil {
+			lastErr = runtime.ErrSteerClosed
+			continue
+		}
+		if resp.OK {
+			return true, nil
+		}
+		if resp.Unsupported {
+			return false, runtime.ErrSteerUnsupported
+		}
+		if resp.Closed {
+			lastErr = runtime.ErrSteerClosed
+			continue
+		}
+		if resp.Error != "" {
+			return false, errors.New(resp.Error)
+		}
 	}
-	if resp.OK {
-		return true, nil
-	}
-	if resp.Unsupported {
-		return false, runtime.ErrSteerUnsupported
-	}
-	if resp.Closed {
-		return false, runtime.ErrSteerClosed
-	}
-	if resp.Error != "" {
-		return false, errors.New(resp.Error)
-	}
-	return false, runtime.ErrSteerClosed
+	return false, lastErr
 }
 
 func (e *Engine) cancelRemote(topicID, agentID string) {
 	e.mu.Lock()
-	bc := e.bridge
-	hasMatch := false
-	for k := range e.remoteSlots {
-		if k.topicID == topicID && (agentID == "" || k.agentID == agentID) {
-			hasMatch = true
-			break
+	seen := map[*handoff.BridgeClient]struct{}{}
+	var clients []*handoff.BridgeClient
+	for k, list := range e.remoteSlots {
+		if k.topicID != topicID || (agentID != "" && k.agentID != agentID) {
+			continue
+		}
+		for _, rs := range list {
+			if rs == nil || rs.client == nil {
+				continue
+			}
+			if _, ok := seen[rs.client]; !ok {
+				seen[rs.client] = struct{}{}
+				clients = append(clients, rs.client)
+			}
 		}
 	}
 	e.mu.Unlock()
-	if !hasMatch || bc == nil {
-		return
+
+	for _, bc := range clients {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = bc.Cancel(ctx, handoff.CancelRequest{TopicID: topicID, AgentID: agentID})
+		cancel()
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	_ = bc.Cancel(ctx, handoff.CancelRequest{TopicID: topicID, AgentID: agentID})
 }
 
 func (e *Engine) isDraining() bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.draining
+}
+
+func (e *Engine) getOnSlotDrained() func(topicID, agentID, msgID string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.onSlotDrained
 }
 
 func (e *Engine) getOnDelegate() func(topicID, speakerID, replyMsgID string) {
