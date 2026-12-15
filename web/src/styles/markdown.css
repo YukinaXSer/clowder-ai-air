@@ -328,16 +328,16 @@
 /* @member mention pill */
 .md-mention-chip {
   display: inline-flex;
-  align-items: center;
+  align-items: baseline;
   gap: 4px;
-  height: 20px;
-  padding: 0 6px 0 2px;
+  padding: 0 6px 0 2.5px;
   margin: 0 1px;
   border-radius: 6px;
-  font-size: 0.9em;
+  font-size: 1em;
   font-weight: 500;
-  line-height: 1;
-  vertical-align: -4px;
+  line-height: 1.36;
+  vertical-align: baseline;
+  white-space: nowrap;
   color: var(--ink-strong);
   background-color: color-mix(in srgb, var(--mention-color, var(--blue)) 12%, var(--paper));
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--mention-color, var(--blue)) 22%, transparent);
@@ -356,24 +356,29 @@
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--blue) 22%, transparent);
 }
 
+.md-mention-chip > .agent-avatar-wrap,
 .md-mention-ico {
+  align-self: center;
   flex-shrink: 0;
+}
+
+.md-mention-ico {
   opacity: 0.85;
 }
 
 /* #mode control tag pill */
 .md-mode-chip {
   display: inline-flex;
-  align-items: center;
+  align-items: baseline;
   gap: 3px;
-  height: 20px;
   padding: 0 6px 0 5px;
   margin: 0 1px;
   border-radius: 6px;
-  font-size: 0.88em;
+  font-size: 1em;
   font-weight: 500;
-  line-height: 1;
-  vertical-align: -4px;
+  line-height: 1.36;
+  vertical-align: baseline;
+  white-space: nowrap;
   color: var(--amber);
   background-color: var(--amber-tint);
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--amber) 24%, transparent);

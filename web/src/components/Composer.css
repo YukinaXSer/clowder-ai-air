@@ -79,16 +79,15 @@
 /* Inline atomic @member / @group / #mode / #file pills inside Composer */
 .composer-pill {
   display: inline-flex;
-  align-items: center;
+  align-items: baseline;
   gap: 4px;
-  height: 21px;
   padding: 0 6px 0 2.5px;
   margin: 0 1px;
   border-radius: 6px;
-  font-size: 13px;
+  font-size: 1em;
   font-weight: 500;
-  line-height: 1;
-  vertical-align: -4.5px;
+  line-height: 1.36;
+  vertical-align: baseline;
   user-select: all;
   cursor: default;
   transition: background 120ms ease, box-shadow 120ms ease;
@@ -127,20 +126,25 @@
   font-family: var(--font-code);
   font-size: 12px;
   font-weight: 450;
+  line-height: 1.5;
 }
 
 :root[data-theme="dark"] .composer-pill.is-file {
   background: rgba(255, 255, 255, 0.08);
 }
 
+.composer-pill > .agent-avatar-wrap,
 .composer-pill-ico {
+  align-self: center;
   flex-shrink: 0;
+}
+
+.composer-pill-ico {
   opacity: 0.85;
 }
 
 .composer-pill-label {
   white-space: nowrap;
-  line-height: 1;
 }
 
 .composer-bar {
