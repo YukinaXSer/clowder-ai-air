@@ -12,6 +12,7 @@ import { api, type Agent, type Project, type Topic, type Work } from "../lib/api
 import {
   resolveInitialNewTopicLeadAgentId,
   resolveInitialNewTopicProjectId,
+  resolveRecentProjectIds,
   writeLastNewTopicLeadAgentId,
   writeLastNewTopicProjectId,
 } from "../lib/newTopicPrefs";
@@ -23,7 +24,7 @@ import {
   type ComposerHandle,
   type TopicDraft,
 } from "./Composer";
-import { FolderPickerPopover } from "./FolderPickerPopover";
+import { FolderPickerPopover, shortenHomePath } from "./FolderPickerPopover";
 import { LeadRoster } from "./LeadRoster";
 import { WorkCard } from "./WorkCard";
 import "./NewTopicDraft.css";
@@ -123,6 +124,10 @@ export function NewTopicDraft({
     () => projects.find((p) => p.id === selectedProjectId) ?? null,
     [projects, selectedProjectId],
   );
+  const recentProjectIds = useMemo(
+    () => resolveRecentProjectIds(projects, topics, 3),
+    [projects, topics],
+  );
   const agentMap = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
   const recentWorks = useMemo(() => pickRecentWorks(works, 3), [works]);
 
@@ -175,6 +180,63 @@ export function NewTopicDraft({
                 writeLastNewTopicLeadAgentId(nextId);
               }}
             />
+          </div>
+
+          <div className="draft-context-row">
+            <div className="draft-dir-anchor">
+              <button
+                type="button"
+                className={`draft-dir-trigger${pickerOpen ? " is-open" : ""}${selectedProject ? "" : " is-none"}`}
+                aria-expanded={pickerOpen}
+                aria-haspopup="menu"
+                title={selectedProject ? `主工作目录：${selectedProject.path}` : "纯对话（不关联本地目录）"}
+                onClick={() => setPickerOpen((v) => !v)}
+              >
+                {selectedProject ? (
+                  <Folder size={13.5} className="draft-dir-ico is-accent" />
+                ) : (
+                  <MessageSquare size={13.5} className="draft-dir-ico" />
+                )}
+                <span className="draft-dir-prefix">
+                  {selectedProject ? "工作目录" : "模式"}
+                </span>
+                <span className="draft-dir-name">
+                  {selectedProject ? selectedProject.name : "纯对话（不关联目录）"}
+                </span>
+                {selectedProject && (
+                  <span className="draft-dir-path">
+                    {shortenHomePath(selectedProject.path)}
+                  </span>
+                )}
+                <ChevronDown size={13} className="draft-dir-chev" />
+              </button>
+
+              {pickerOpen && (
+                <FolderPickerPopover
+                  projects={projects}
+                  selectedPaths={selectedProject ? [selectedProject.path] : []}
+                  recentProjectIds={recentProjectIds}
+                  allowNone
+                  onSelectProject={(p) => {
+                    userPickedProjectRef.current = true;
+                    setSelectedProjectId(p.id);
+                    writeLastNewTopicProjectId(p.id);
+                  }}
+                  onSelectPath={async (dirPath) => {
+                    userPickedProjectRef.current = true;
+                    const registered = await onRegisterProjectPath(dirPath);
+                    setSelectedProjectId(registered.id);
+                    writeLastNewTopicProjectId(registered.id);
+                  }}
+                  onSelectNone={() => {
+                    userPickedProjectRef.current = true;
+                    setSelectedProjectId(null);
+                    writeLastNewTopicProjectId(null);
+                  }}
+                  onClose={() => setPickerOpen(false)}
+                />
+              )}
+            </div>
           </div>
 
           {agents.length === 0 && (
@@ -230,47 +292,6 @@ export function NewTopicDraft({
                 attachmentIds,
               });
             }}
-            leftSlot={
-              <div style={{ position: "relative" }}>
-                <button
-                  type="button"
-                  className={`repo-trigger${pickerOpen ? " is-open" : ""}`}
-                  title={selectedProject ? `主工作目录：${selectedProject.path}` : "不关联本地目录"}
-                  onClick={() => setPickerOpen((v) => !v)}
-                >
-                  {selectedProject ? <Folder size={13} /> : <MessageSquare size={13} />}
-                  <span className={selectedProject ? "repo-trigger-selected" : ""}>
-                    {selectedProject ? selectedProject.name : "不关联目录"}
-                  </span>
-                  <ChevronDown size={13} />
-                </button>
-
-                {pickerOpen && (
-                  <FolderPickerPopover
-                    projects={projects}
-                    selectedPaths={selectedProject ? [selectedProject.path] : []}
-                    allowNone
-                    onSelectProject={(p) => {
-                      userPickedProjectRef.current = true;
-                      setSelectedProjectId(p.id);
-                      writeLastNewTopicProjectId(p.id);
-                    }}
-                    onSelectPath={async (dirPath) => {
-                      userPickedProjectRef.current = true;
-                      const registered = await onRegisterProjectPath(dirPath);
-                      setSelectedProjectId(registered.id);
-                      writeLastNewTopicProjectId(registered.id);
-                    }}
-                    onSelectNone={() => {
-                      userPickedProjectRef.current = true;
-                      setSelectedProjectId(null);
-                      writeLastNewTopicProjectId(null);
-                    }}
-                    onClose={() => setPickerOpen(false)}
-                  />
-                )}
-              </div>
-            }
           />
 
           {recentWorks.length > 0 && (

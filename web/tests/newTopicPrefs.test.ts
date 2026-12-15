@@ -8,6 +8,7 @@ import {
   readLastNewTopicProjectId,
   resolveInitialNewTopicLeadAgentId,
   resolveInitialNewTopicProjectId,
+  resolveRecentProjectIds,
   writeLastNewTopicLeadAgentId,
   writeLastNewTopicProjectId,
   type StorageLike,
@@ -199,4 +200,32 @@ test("lead agent preference seeds from most recent topic when never saved", () =
     resolveInitialNewTopicLeadAgentId({ agents: AGENTS, topics: [older, latest], storage }),
     "antigravity",
   );
+});
+
+test("resolveRecentProjectIds returns unique existing project IDs ordered by topic recency", () => {
+  const extraProjects: Project[] = [
+    ...PROJECTS,
+    { id: "p-three", name: "three", path: "/Users/me/three", createdAt: "2026-12-09T10:00:00Z" },
+    { id: "p-four", name: "four", path: "/Users/me/four", createdAt: "2026-12-08T10:00:00Z" },
+  ];
+  const deletedProject: Project = {
+    id: "p-deleted",
+    name: "deleted",
+    path: "/Users/me/deleted",
+    createdAt: "2026-12-01T10:00:00Z",
+  };
+  const topics: Topic[] = [
+    makeTopic({ id: "t-old", createdAt: "2026-12-10T10:00:00Z", projects: [extraProjects[3]] }),
+    makeTopic({ id: "t-mid", createdAt: "2026-12-12T10:00:00Z", projects: [extraProjects[0], deletedProject] }),
+    makeTopic({ id: "t-new", createdAt: "2026-12-15T10:00:00Z", projects: [extraProjects[1]] }),
+    makeTopic({ id: "t-dup", createdAt: "2026-12-14T10:00:00Z", projects: [extraProjects[1], extraProjects[2]] }),
+  ];
+
+  assert.deepEqual(resolveRecentProjectIds(extraProjects, topics, 3), [
+    "p-clowder",
+    "p-three",
+    "p-obsidian",
+  ]);
+  assert.deepEqual(resolveRecentProjectIds([], topics, 3), []);
+  assert.deepEqual(resolveRecentProjectIds(extraProjects, [], 3), []);
 });
