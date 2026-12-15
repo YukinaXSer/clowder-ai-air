@@ -1,0 +1,330 @@
+package localserver
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/liu-zhengdong/clowder-ai/internal/handoff"
+	"github.com/liu-zhengdong/clowder-ai/internal/server"
+)
+
+const defaultDrainTimeout = 30 * time.Minute
+
+// HandoverHooks integrates host-specific lifecycle actions (CLI daemon vs Desktop app)
+// into Instance's zero-downtime hot handover.
+type HandoverHooks struct {
+	// DesktopEmbedded marks this server as hosted inside clowder-desktop.
+	DesktopEmbedded bool
+	// LaunchSuccessor spawns the successor process beside this one.
+	LaunchSuccessor func(exeOverride, addr, dataPath string) error
+	// BeforeGive runs right before transferring the TCP listener FD (e.g. desktop releases flock).
+	BeforeGive func()
+	// OnRollback runs if handover fails after BeforeGive (e.g. desktop retakes flock).
+	OnRollback func()
+	// OnHandedOver runs right after the successor Acks (e.g. desktop hides window & tray).
+	OnHandedOver func(res server.HandoverResult)
+	// OnDrained runs once all in-flight turns have drained and resources are closed.
+	OnDrained func()
+	// DrainTimeout bounds how long the draining predecessor waits for in-flight turns (default 30m).
+	DrainTimeout time.Duration
+	// HandshakeTimeout bounds how long to wait for the successor to connect and Ack (default 30s).
+	HandshakeTimeout time.Duration
+}
+
+// HasHandoverOffer reports whether a live predecessor is currently offering a hot handover
+// socket for dataPath.
+func HasHandoverOffer(dataPath string) bool {
+	absData, err := filepath.Abs(dataPath)
+	if err != nil {
+		absData = dataPath
+	}
+	return handoff.HasOffer(filepath.Dir(absData), absData)
+}
+
+// Handover initiates zero-downtime TCP listener handoff to a newly spawned successor,
+// then drains all in-flight Agent turns silently in the background before signalling Drained().
+func (inst *Instance) Handover(ctx context.Context, req server.HandoverRequest) (server.HandoverResult, error) {
+	if !handoff.Supported() {
+		return server.HandoverResult{}, handoff.ErrUnsupported
+	}
+	hooks := inst.handoverHooks
+	if hooks == nil || hooks.LaunchSuccessor == nil {
+		return server.HandoverResult{}, errors.New("hot handover launcher is not configured")
+	}
+
+	inst.handoverMu.Lock()
+	if inst.handoverActive || inst.handedOff.Load() {
+		inst.handoverMu.Unlock()
+		return server.HandoverResult{}, errors.New("hot handover is already in progress")
+	}
+	inst.handoverActive = true
+	inst.handoverMu.Unlock()
+
+	success := false
+	defer func() {
+		if !success {
+			inst.handoverMu.Lock()
+			inst.handoverActive = false
+			inst.handoverMu.Unlock()
+		}
+	}()
+
+	dataDir := filepath.Dir(inst.dataPath)
+	offer, err := handoff.Open(dataDir, inst.dataPath)
+	if err != nil {
+		return server.HandoverResult{}, fmt.Errorf("open handover offer: %w", err)
+	}
+
+	bridgeSock := filepath.Join(offer.Dir(), "b")
+	bridge, err := handoff.StartBridgeServer(bridgeSock, inst.eng.NewDrainBridgeHandler())
+	if err != nil {
+		offer.Close()
+		return server.HandoverResult{}, fmt.Errorf("start drain bridge: %w", err)
+	}
+
+	// Start mirroring SSE + drain events into bridge backlog BEFORE launching the successor
+	// so no event emitted between Give() and successor /events subscribe is ever missed.
+	inst.eng.EnterDrainMode(bridge)
+
+	rollback := func(didBeforeGive bool) {
+		inst.eng.ExitDrainMode()
+		bridge.Close()
+		offer.Close()
+		if didBeforeGive && hooks.OnRollback != nil {
+			hooks.OnRollback()
+		}
+	}
+
+	if err := hooks.LaunchSuccessor(strings.TrimSpace(req.ExePath), inst.addr, inst.dataPath); err != nil {
+		rollback(false)
+		return server.HandoverResult{}, fmt.Errorf("launch successor: %w", err)
+	}
+
+	hsTimeout := hooks.HandshakeTimeout
+	if hsTimeout <= 0 {
+		hsTimeout = 30 * time.Second
+	}
+	acceptCtx, cancelAccept := context.WithTimeout(ctx, hsTimeout)
+	conn, err := offer.Accept(acceptCtx)
+	cancelAccept()
+	if err != nil {
+		rollback(false)
+		return server.HandoverResult{}, fmt.Errorf("wait for successor to connect: %w", err)
+	}
+	defer conn.Close()
+
+	tcpFile, err := inst.listenerFile()
+	if err != nil {
+		rollback(false)
+		return server.HandoverResult{}, fmt.Errorf("duplicate tcp listener fd: %w", err)
+	}
+
+	didBeforeGive := false
+	if hooks.BeforeGive != nil {
+		hooks.BeforeGive()
+		didBeforeGive = true
+	}
+
+	activeSlots := inst.eng.ActiveSlots()
+	meta := handoff.Meta{
+		Addr:        inst.addr,
+		PID:         inst.pid,
+		Version:     inst.version,
+		BridgeSock:  bridge.SockPath(),
+		ActiveSlots: activeSlots,
+	}
+	giveErr := conn.Give(tcpFile, meta)
+	_ = tcpFile.Close()
+	if giveErr != nil {
+		rollback(didBeforeGive)
+		return server.HandoverResult{}, fmt.Errorf("transfer listener fd: %w", giveErr)
+	}
+
+	if err := conn.AwaitAck(hsTimeout); err != nil {
+		rollback(didBeforeGive)
+		return server.HandoverResult{}, fmt.Errorf("wait for successor ready ack: %w", err)
+	}
+
+	// Handover succeeded: successor is now serving on the shared TCP socket.
+	// Close our own listener copy synchronously BEFORE returning HTTP 200 so that
+	// the moment the caller receives 200 OK, 100% of new TCP connections are
+	// accepted by the successor (existing accepted connections like this HTTP
+	// response remain open until flushed).
+	success = true
+	offer.Withdraw()
+	inst.handedOff.Store(true)
+	if inst.ln != nil {
+		_ = inst.ln.Close()
+	}
+
+	drainingTopics := uniqueTopicIDs(activeSlots)
+	res := server.HandoverResult{
+		Status:          "handed_over",
+		OldPID:          inst.pid,
+		OldVersion:      inst.version,
+		NewPID:          conn.Hello.PID,
+		NewVersion:      conn.Hello.Version,
+		Addr:            inst.addr,
+		DrainingTopics:  drainingTopics,
+		DesktopEmbedded: hooks.DesktopEmbedded,
+	}
+
+	drainTimeout := hooks.DrainTimeout
+	if drainTimeout <= 0 {
+		drainTimeout = defaultDrainTimeout
+	}
+
+	go inst.finishHandoverDrain(res, offer, bridge, drainTimeout)
+	return res, nil
+}
+
+func (inst *Instance) finishHandoverDrain(
+	res server.HandoverResult,
+	offer *handoff.Offer,
+	bridge *handoff.BridgeServer,
+	drainTimeout time.Duration,
+) {
+	// Give the HTTP 200 response for POST /api/v1/local/handover a brief beat to flush.
+	time.Sleep(60 * time.Millisecond)
+
+	if inst.handoverHooks != nil && inst.handoverHooks.OnHandedOver != nil {
+		inst.handoverHooks.OnHandedOver(res)
+	}
+
+	// Disconnect SSE/WS and shut down any remaining idle HTTP connections on the predecessor.
+	inst.srv.SetDraining()
+	shutCtx, cancelShut := context.WithTimeout(context.Background(), 3*time.Second)
+	_ = inst.httpSrv.Shutdown(shutCtx)
+	cancelShut()
+
+	log.Printf("hot handover: handed %s to pid %d (%s); draining %d active topic(s)...",
+		inst.addr, res.NewPID, res.NewVersion, len(res.DrainingTopics))
+
+	waitDone := make(chan struct{})
+	go func() {
+		inst.eng.Wait()
+		close(waitDone)
+	}()
+
+	select {
+	case <-waitDone:
+		log.Printf("hot handover: all in-flight turns drained cleanly; predecessor (pid %d) exiting", inst.pid)
+	case <-time.After(drainTimeout):
+		log.Printf("hot handover: drain timeout (%s) reached; cancelling remaining turns before exit", drainTimeout)
+		for _, sl := range inst.eng.ActiveSlots() {
+			inst.eng.Cancel(sl.TopicID, sl.AgentID)
+		}
+		select {
+		case <-waitDone:
+		case <-time.After(5 * time.Second):
+		}
+	}
+
+	// Allow final slot_drained / message_done events to flush over the Unix bridge.
+	time.Sleep(80 * time.Millisecond)
+	bridge.Close()
+	offer.Close()
+
+	closeCtx, cancelClose := context.WithTimeout(context.Background(), 2*time.Second)
+	_ = inst.Close(closeCtx)
+	cancelClose()
+
+	inst.drainOnce.Do(func() {
+		close(inst.drainedCh)
+	})
+	if inst.handoverHooks != nil && inst.handoverHooks.OnDrained != nil {
+		inst.handoverHooks.OnDrained()
+	}
+}
+
+func (inst *Instance) listenerFile() (*os.File, error) {
+	if inst.ln == nil {
+		return nil, errors.New("server listener is nil")
+	}
+	tl, ok := inst.ln.(*net.TCPListener)
+	if !ok {
+		return nil, fmt.Errorf("listener %T is not a TCP listener", inst.ln)
+	}
+	return tl.File()
+}
+
+func uniqueTopicIDs(slots []handoff.ActiveSlot) []string {
+	if len(slots) == 0 {
+		return nil
+	}
+	seen := map[string]struct{}{}
+	out := make([]string, 0, len(slots))
+	for _, sl := range slots {
+		if sl.TopicID == "" {
+			continue
+		}
+		if _, ok := seen[sl.TopicID]; ok {
+			continue
+		}
+		seen[sl.TopicID] = struct{}{}
+		out = append(out, sl.TopicID)
+	}
+	return out
+}
+
+// ErrHandoverNotSupported indicates the running server does not support /api/v1/local/handover
+// (e.g., an older binary predating hot handover, or Windows).
+var ErrHandoverNotSupported = errors.New("running server does not support hot handover")
+
+// RequestHandover asks a running local Clowder server at addr to perform zero-downtime
+// hot handover via POST /api/v1/local/handover.
+func RequestHandover(ctx context.Context, addr string, req server.HandoverRequest) (server.HandoverResult, error) {
+	base := strings.TrimRight(NormalizeLoopbackURL(addr), "/")
+	body, err := json.Marshal(req)
+	if err != nil {
+		return server.HandoverResult{}, err
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/api/v1/local/handover", bytes.NewReader(body))
+	if err != nil {
+		return server.HandoverResult{}, err
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+
+	client := &http.Client{
+		Transport: &http.Transport{DisableKeepAlives: true},
+	}
+	resp, err := client.Do(httpReq)
+	if err != nil {
+		return server.HandoverResult{}, err
+	}
+	defer resp.Body.Close()
+
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed || resp.StatusCode == http.StatusNotImplemented {
+		return server.HandoverResult{}, ErrHandoverNotSupported
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		var errResp struct {
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(raw, &errResp) == nil && errResp.Error != "" {
+			if strings.Contains(errResp.Error, handoff.ErrUnsupported.Error()) {
+				return server.HandoverResult{}, ErrHandoverNotSupported
+			}
+			return server.HandoverResult{}, errors.New(errResp.Error)
+		}
+		return server.HandoverResult{}, fmt.Errorf("handover HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+
+	var res server.HandoverResult
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return server.HandoverResult{}, fmt.Errorf("decode handover response: %w", err)
+	}
+	return res, nil
+}

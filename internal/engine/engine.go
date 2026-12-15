@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/liu-zhengdong/clowder-ai/internal/handoff"
 	"github.com/liu-zhengdong/clowder-ai/internal/runtime"
 	"github.com/liu-zhengdong/clowder-ai/internal/store"
 )
@@ -88,6 +89,7 @@ type agentSlot struct {
 	active        context.CancelFunc
 	handle        runtime.RunHandle
 	activeChannel store.MessageChannel
+	activeMsgID   string
 	dmSentTargets map[slotKey]bool
 	pingReason    string
 	startedAt     time.Time
@@ -114,6 +116,11 @@ type Engine struct {
 
 	mu                   sync.Mutex
 	slots                map[slotKey]*agentSlot
+	remoteSlots          map[slotKey]*remoteSlot
+	bridge               *handoff.BridgeClient
+	draining             bool
+	onSlotDrained        func(topicID, agentID, msgID string)
+	onDelegate           func(topicID, speakerID, replyMsgID string)
 	transientRetryDelays []time.Duration
 	beforeRunHook        func(ctx context.Context, adapter string) string
 	wg                   sync.WaitGroup
@@ -133,6 +140,7 @@ func New(st *store.Store, runners *runtime.Registry) *Engine {
 		runners:              runners,
 		broker:               NewBroker(),
 		slots:                map[slotKey]*agentSlot{},
+		remoteSlots:          map[slotKey]*remoteSlot{},
 		transientRetryDelays: append([]time.Duration(nil), defaultTransientRetryDelays...),
 	}
 }
@@ -186,11 +194,20 @@ func (e *Engine) Wait() {
 func (e *Engine) ActiveAgents(topicID string) []string {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	out := []string{}
+	seen := map[string]struct{}{}
 	for k, s := range e.slots {
 		if k.topicID == topicID && s.busy {
-			out = append(out, k.agentID)
+			seen[k.agentID] = struct{}{}
 		}
+	}
+	for k := range e.remoteSlots {
+		if k.topicID == topicID {
+			seen[k.agentID] = struct{}{}
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for id := range seen {
+		out = append(out, id)
 	}
 	sort.Strings(out)
 	return out
@@ -199,13 +216,24 @@ func (e *Engine) ActiveAgents(topicID string) []string {
 func (e *Engine) isAgentActive(topicID, agentID string) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	s := e.slots[slotKey{topicID: topicID, agentID: agentID}]
-	return s != nil && s.busy
+	key := slotKey{topicID: topicID, agentID: agentID}
+	if s := e.slots[key]; s != nil && s.busy {
+		return true
+	}
+	return e.remoteSlots[key] != nil
 }
 
-// trySteerActive attempts a live mid-turn Steer() on an active agent run without holding e.mu across I/O.
+// trySteerActive attempts a live mid-turn Steer() on an active agent run (local or
+// draining remotely in a predecessor instance) without holding e.mu across I/O.
 // On success, it marks ONLY the steered message ID as seen so concurrent peer messages are never skipped.
 func (e *Engine) trySteerActive(topicID, agentID, steerText, seenMsgID string, attachments ...runtime.Attachment) (bool, error) {
+	if e.hasRemoteSlot(topicID, agentID) {
+		return e.trySteerRemote(topicID, agentID, steerText, seenMsgID, attachments...)
+	}
+	return e.trySteerLocal(topicID, agentID, steerText, seenMsgID, attachments...)
+}
+
+func (e *Engine) trySteerLocal(topicID, agentID, steerText, seenMsgID string, attachments ...runtime.Attachment) (bool, error) {
 	key := slotKey{topicID: topicID, agentID: agentID}
 	e.mu.Lock()
 	s := e.slots[key]
@@ -832,6 +860,7 @@ func (e *Engine) cancelSlots(topicID, agentID string) {
 // Cancel stops running agent(s) and clears pending queues.
 func (e *Engine) Cancel(topicID, agentID string) {
 	e.cancelSlots(topicID, agentID)
+	e.cancelRemote(topicID, agentID)
 	if tp, err := e.store.GetTopic(context.Background(), topicID); err == nil {
 		if tp.Archived {
 			return
@@ -1059,8 +1088,14 @@ func (e *Engine) drainSlot(key slotKey, s *agentSlot) {
 		if len(s.queue) == 0 {
 			s.busy = false
 			s.active = nil
+			lastMsgID := s.activeMsgID
+			s.activeMsgID = ""
+			onDrained := e.onSlotDrained
 			delete(e.slots, key)
 			e.mu.Unlock()
+			if onDrained != nil {
+				onDrained(key.topicID, key.agentID, lastMsgID)
+			}
 			return
 		}
 		task := s.queue[0]
@@ -1069,6 +1104,7 @@ func (e *Engine) drainSlot(key slotKey, s *agentSlot) {
 		s.active = cancel
 		s.handle = nil
 		s.activeChannel = task.replyChannel
+		s.activeMsgID = ""
 		s.dmSentTargets = map[slotKey]bool{}
 		s.pingReason = ""
 		s.startedAt = time.Now().UTC()
@@ -1078,6 +1114,20 @@ func (e *Engine) drainSlot(key slotKey, s *agentSlot) {
 		s.liveTail = ""
 		s.hopDepth = task.hopDepth
 		e.mu.Unlock()
+
+		// If the predecessor instance is still draining this (topic, agent) slot,
+		// wait until it finishes before starting a new local CLI session.
+		if waitCh := e.remoteSlotDone(key); waitCh != nil {
+			select {
+			case <-waitCh:
+			case <-runCtx.Done():
+				cancel()
+				if task.done != nil {
+					close(task.done)
+				}
+				continue
+			}
+		}
 
 		e.executeTask(runCtx, s, task)
 		cancel()
@@ -1200,6 +1250,9 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 	if err != nil {
 		return
 	}
+	e.mu.Lock()
+	slot.activeMsgID = msg.ID
+	e.mu.Unlock()
 	initialSeq := msg.Seq
 
 	e.broker.Publish(task.topicID, SSEEvent{
@@ -1875,12 +1928,24 @@ func (e *Engine) handlePostCompletion(topicID string, speaker store.Agent, reply
 				e.settleTopicWhenIdle(topicID, speaker.ID, "")
 				return
 			}
+			if e.isDraining() {
+				if onDel := e.getOnDelegate(); onDel != nil {
+					onDel(topicID, speaker.ID, reply.ID)
+					return
+				}
+			}
 			_ = e.dispatchTargets(topicID, reply.Action.Targets[:1], ModeExecute, reply, false, reply.Action.Goal, "", reply.HopDepth+1, "")
 			return
 		case "parallel":
 			if len(reply.Action.Targets) == 0 {
 				e.settleTopicWhenIdle(topicID, speaker.ID, "")
 				return
+			}
+			if e.isDraining() {
+				if onDel := e.getOnDelegate(); onDel != nil {
+					onDel(topicID, speaker.ID, reply.ID)
+					return
+				}
 			}
 			then := reply.Action.ThenNotify
 			if then == "" {
@@ -1916,6 +1981,14 @@ func (e *Engine) settleTopicWhenIdle(topicID, finishingAgentID, fallbackNote str
 		if s.busy || len(s.queue) > 0 {
 			otherBusy = true
 			break
+		}
+	}
+	if !otherBusy {
+		for k := range e.remoteSlots {
+			if k.topicID == topicID {
+				otherBusy = true
+				break
+			}
 		}
 	}
 	e.mu.Unlock()

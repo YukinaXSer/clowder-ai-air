@@ -629,7 +629,9 @@ func installDesktopFromTarGz(archivePath string, install *DesktopInstall) error 
 }
 
 // ReplaceMacAppBundleAtomic copies newAppPath onto the same filesystem as targetAppPath,
-// swaps it into place with rollback protection, and removes the old bundle.
+// swaps it into place with rollback protection, and safely retires the previous bundle
+// (keeping it in `.clowder-old/` while a running instance still executes from it so macOS
+// syspolicyd does not block child processes during hot handover).
 func ReplaceMacAppBundleAtomic(targetAppPath, newAppPath string) error {
 	parent := filepath.Dir(targetAppPath)
 	if err := os.MkdirAll(parent, 0o755); err != nil {
@@ -637,7 +639,6 @@ func ReplaceMacAppBundleAtomic(targetAppPath, newAppPath string) error {
 	}
 	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
 	stagedNew := filepath.Join(parent, ".clowder-app-new-"+suffix+".app")
-	stagedOld := filepath.Join(parent, ".clowder-app-old-"+suffix+".app")
 	cleanupNew := true
 	defer func() {
 		if cleanupNew {
@@ -652,23 +653,37 @@ func ReplaceMacAppBundleAtomic(targetAppPath, newAppPath string) error {
 		_ = exec.Command("xattr", "-cr", stagedNew).Run()
 	}
 
-	hadOld := false
+	var retiredOld string
 	if _, err := os.Stat(targetAppPath); err == nil {
-		if err := os.Rename(targetAppPath, stagedOld); err != nil {
-			return fmt.Errorf("move previous app aside: %w", err)
+		if runtime.GOOS == "darwin" {
+			retiredOld, err = RetireMacAppBundle(targetAppPath)
+			if err != nil {
+				return fmt.Errorf("retire previous app aside: %w", err)
+			}
+		} else {
+			stagedOld := filepath.Join(parent, ".clowder-app-old-"+suffix+".app")
+			if err := os.Rename(targetAppPath, stagedOld); err != nil {
+				return fmt.Errorf("move previous app aside: %w", err)
+			}
+			retiredOld = stagedOld
 		}
-		hadOld = true
 	}
 
 	if err := os.Rename(stagedNew, targetAppPath); err != nil {
-		if hadOld {
-			_ = os.Rename(stagedOld, targetAppPath)
+		if retiredOld != "" {
+			_ = os.Rename(retiredOld, targetAppPath)
 		}
 		return fmt.Errorf("install new app bundle: %w", err)
 	}
 	cleanupNew = false
-	if hadOld {
-		_ = os.RemoveAll(stagedOld)
+	if retiredOld != "" {
+		if runtime.GOOS == "darwin" {
+			// Immediately deletes retiredOld if nothing runs from it; otherwise keeps it
+			// until the draining old desktop exits.
+			RemoveRetiredMacApps(targetAppPath)
+		} else {
+			_ = os.RemoveAll(retiredOld)
+		}
 	}
 	return nil
 }

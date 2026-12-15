@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"os"
@@ -10,6 +11,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/liu-zhengdong/clowder-ai/internal/handoff"
+	"github.com/liu-zhengdong/clowder-ai/internal/localserver"
+	"github.com/liu-zhengdong/clowder-ai/internal/server"
 	"github.com/liu-zhengdong/clowder-ai/internal/updater"
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
@@ -23,17 +27,18 @@ type desktopUpdater struct {
 	app            *application.App
 	mainWin        *application.WebviewWindow
 	backendURL     string
+	embedded       *localserver.Instance
 	quitting       *atomic.Bool
 	menuItem       *application.MenuItem
 	repo           string
 	apiBase        string
 	currentVersion string
 
-	mu            sync.Mutex
-	busy          bool
-	notifiedTag   string
+	mu             sync.Mutex
+	busy           bool
+	notifiedTag    string
 	pendingRestart bool
-	pendingTag    string
+	pendingTag     string
 	pendingInstall *updater.DesktopInstall
 }
 
@@ -41,6 +46,7 @@ func newDesktopUpdater(
 	app *application.App,
 	mainWin *application.WebviewWindow,
 	backendURL string,
+	embedded *localserver.Instance,
 	quitting *atomic.Bool,
 	menuItem *application.MenuItem,
 	currentVersion string,
@@ -57,6 +63,7 @@ func newDesktopUpdater(
 		app:            app,
 		mainWin:        mainWin,
 		backendURL:     backendURL,
+		embedded:       embedded,
 		quitting:       quitting,
 		menuItem:       menuItem,
 		repo:           repo,
@@ -281,6 +288,42 @@ func (u *desktopUpdater) performUpdate(rel *updater.Release, install *updater.De
 }
 
 func (u *desktopUpdater) tryRestartNow(install *updater.DesktopInstall, tag string) {
+	// 1. Embedded desktop on Unix: hand off the live socket to the new desktop app
+	// immediately even while topics are working; this process hides and drains silently.
+	if u.embedded != nil && handoff.Supported() {
+		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		_, err := u.embedded.Handover(ctx, server.HandoverRequest{Reason: "desktop update " + tag})
+		cancel()
+		if err == nil {
+			return
+		}
+		log.Printf("warn: desktop hot handover failed (%v); falling back to idle-guarded relaunch", err)
+	}
+
+	// 2. Attached desktop (external server): hot-reload the external server if supported,
+	// then relaunch this thin desktop shell without interrupting any running agents.
+	if u.embedded == nil {
+		if handoff.Supported() {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			_, _ = localserver.RequestHandover(ctx, u.backendURL, server.HandoverRequest{
+				ExePath: install.CLIBinPath,
+				Reason:  "desktop update " + tag,
+			})
+			cancel()
+		}
+		if err := updater.ScheduleDesktopRelaunch(install, 1*time.Second); err != nil {
+			u.showInfoDialog(
+				"更新完成，请手动重启",
+				fmt.Sprintf("已成功更新至 %s，但自动重启失败（%v），请退出后重新打开 Clowder AI。", tag, err),
+			)
+			return
+		}
+		u.quitting.Store(true)
+		u.app.Quit()
+		return
+	}
+
+	// 3. Fallback (Windows or handover failure): guard against interrupting active topics.
 	if working, err := updater.QueryWorkingTopics(u.backendURL); err == nil && len(working) > 0 {
 		u.showInfoDialog(
 			"更新已就绪（等待空闲重启）",

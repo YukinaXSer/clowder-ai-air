@@ -1,0 +1,151 @@
+// Package handoff implements zero-downtime TCP listener handoff (Unix SCM_RIGHTS)
+// and a short-lived local Unix socket drain bridge so a new Clowder instance can
+// take over the serving port immediately while the predecessor finishes any in-flight
+// Agent turns without interrupting them.
+package handoff
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"time"
+)
+
+// ErrUnsupported is returned on platforms that cannot pass TCP socket FDs between
+// processes (e.g. Windows).
+var ErrUnsupported = errors.New("hot handover is not supported on this platform")
+
+const (
+	pointerName  = "handover.json"
+	pointerFresh = 2 * time.Minute
+	ackLine      = "serving\n"
+)
+
+// selfPID is overridden in tests to allow self-handover testing.
+var selfPID = os.Getpid
+
+type pointer struct {
+	PID      int       `json:"pid"`
+	Sock     string    `json:"sock"`
+	DataPath string    `json:"dataPath"`
+	At       time.Time `json:"at"`
+}
+
+// Hello identifies the successor process taking over from the predecessor.
+type Hello struct {
+	PID     int    `json:"pid"`
+	Version string `json:"version"`
+}
+
+// ActiveSlot identifies an Agent turn still executing in the predecessor during drain.
+type ActiveSlot struct {
+	TopicID   string `json:"topicId"`
+	AgentID   string `json:"agentId"`
+	MessageID string `json:"messageId,omitempty"`
+}
+
+// Meta travels alongside the handed-off TCP listener FD.
+type Meta struct {
+	Addr        string       `json:"addr"`
+	PID         int          `json:"pid"`
+	Version     string       `json:"version,omitempty"`
+	BridgeSock  string       `json:"bridgeSock,omitempty"`
+	ActiveSlots []ActiveSlot `json:"activeSlots,omitempty"`
+}
+
+// BridgeEvent is streamed from the draining predecessor to the successor over the
+// local Unix bridge socket (GET /events, NDJSON).
+type BridgeEvent struct {
+	Kind       string          `json:"kind"` // "sse" | "slot_drained" | "delegate"
+	TopicID    string          `json:"topicId,omitempty"`
+	AgentID    string          `json:"agentId,omitempty"`
+	MessageID  string          `json:"messageId,omitempty"`
+	EventType  string          `json:"eventType,omitempty"`
+	EventData  json.RawMessage `json:"eventData,omitempty"`
+	SpeakerID  string          `json:"speakerId,omitempty"`
+	ReplyMsgID string          `json:"replyMsgId,omitempty"`
+}
+
+// SteerAttachment mirrors runtime.Attachment for JSON forwarding over the drain bridge.
+type SteerAttachment struct {
+	Name     string `json:"name"`
+	MimeType string `json:"mimeType,omitempty"`
+	Size     int64  `json:"size,omitempty"`
+	Path     string `json:"path,omitempty"`
+	IsImage  bool   `json:"isImage,omitempty"`
+	IsText   bool   `json:"isText,omitempty"`
+	Lines    int    `json:"lines,omitempty"`
+}
+
+// SteerRequest forwards a mid-turn Steer call from successor to predecessor.
+type SteerRequest struct {
+	TopicID     string            `json:"topicId"`
+	AgentID     string            `json:"agentId"`
+	Text        string            `json:"text"`
+	SeenMsgID   string            `json:"seenMsgId,omitempty"`
+	Attachments []SteerAttachment `json:"attachments,omitempty"`
+}
+
+// SteerResponse reports the result of forwarding Steer to the predecessor.
+type SteerResponse struct {
+	OK          bool   `json:"ok"`
+	Unsupported bool   `json:"unsupported,omitempty"`
+	Closed      bool   `json:"closed,omitempty"`
+	Error       string `json:"error,omitempty"`
+}
+
+// CancelRequest forwards a Cancel call from successor to predecessor.
+type CancelRequest struct {
+	TopicID string `json:"topicId"`
+	AgentID string `json:"agentId,omitempty"`
+}
+
+// HasOffer reports whether a fresh, live handover offer exists for dataPath in dataDir.
+func HasOffer(dataDir, dataPath string) bool {
+	if !Supported() {
+		return false
+	}
+	_, ok := readPointer(dataDir, dataPath)
+	return ok
+}
+
+func readPointer(dataDir, dataPath string) (pointer, bool) {
+	if dataDir == "" {
+		return pointer{}, false
+	}
+	b, err := os.ReadFile(filepath.Join(dataDir, pointerName))
+	if err != nil {
+		return pointer{}, false
+	}
+	var p pointer
+	if json.Unmarshal(b, &p) != nil || p.Sock == "" || p.PID <= 0 || p.PID == selfPID() {
+		return pointer{}, false
+	}
+	if time.Since(p.At) > pointerFresh || p.At.After(time.Now().Add(time.Minute)) {
+		return pointer{}, false
+	}
+	if dataPath != "" && p.DataPath != "" && !sameCleanPath(p.DataPath, dataPath) {
+		return pointer{}, false
+	}
+	if !processAlive(p.PID) {
+		return pointer{}, false
+	}
+	return p, true
+}
+
+func sameCleanPath(a, b string) bool {
+	if aa, err := filepath.Abs(a); err == nil {
+		a = aa
+	}
+	if bb, err := filepath.Abs(b); err == nil {
+		b = bb
+	}
+	if ra, err := filepath.EvalSymlinks(a); err == nil {
+		a = ra
+	}
+	if rb, err := filepath.EvalSymlinks(b); err == nil {
+		b = rb
+	}
+	return filepath.Clean(a) == filepath.Clean(b)
+}

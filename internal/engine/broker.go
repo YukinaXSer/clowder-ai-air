@@ -17,10 +17,19 @@ const GlobalTopicKey = "*"
 type Broker struct {
 	mu   sync.RWMutex
 	subs map[string]map[chan SSEEvent]struct{}
+	tap  func(topicID string, ev SSEEvent)
 }
 
 func NewBroker() *Broker {
 	return &Broker{subs: map[string]map[chan SSEEvent]struct{}{}}
+}
+
+// SetTap registers an optional observer called for every published event (used
+// during hot handover drain to mirror SSE frames to the successor instance).
+func (b *Broker) SetTap(fn func(topicID string, ev SSEEvent)) {
+	b.mu.Lock()
+	b.tap = fn
+	b.mu.Unlock()
 }
 
 func (b *Broker) Subscribe(threadID string) (<-chan SSEEvent, func()) {
@@ -48,6 +57,7 @@ func (b *Broker) Subscribe(threadID string) (<-chan SSEEvent, func()) {
 func (b *Broker) Publish(threadID string, ev SSEEvent) {
 	b.mu.RLock()
 	m := b.subs[threadID]
+	tap := b.tap
 	for ch := range m {
 		select {
 		case ch <- ev:
@@ -56,4 +66,7 @@ func (b *Broker) Publish(threadID string, ev SSEEvent) {
 		}
 	}
 	b.mu.RUnlock()
+	if tap != nil {
+		tap(threadID, ev)
+	}
 }

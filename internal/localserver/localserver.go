@@ -12,10 +12,12 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/liu-zhengdong/clowder-ai/internal/accounts"
 	"github.com/liu-zhengdong/clowder-ai/internal/engine"
+	"github.com/liu-zhengdong/clowder-ai/internal/handoff"
 	"github.com/liu-zhengdong/clowder-ai/internal/library"
 	"github.com/liu-zhengdong/clowder-ai/internal/runtime"
 	"github.com/liu-zhengdong/clowder-ai/internal/server"
@@ -47,20 +49,36 @@ type Options struct {
 	Version        string
 	CLIBinPath     string
 	SeedCwdProject bool
+	Handover       *HandoverHooks
+	// SkipHandoverTake disables checking handover.json on startup (used in unit tests).
+	SkipHandoverTake bool
 }
 
-// Instance is a running local Clowder HTTP server with clean shutdown.
+// Instance is a running local Clowder HTTP server with clean shutdown and optional hot handover.
 type Instance struct {
 	addr     string
 	url      string
 	dataPath string
+	version  string
 	pid      int
 
-	st      *store.Store
-	eng     *engine.Engine
-	srv     *server.Server
-	httpSrv *http.Server
-	serveCh chan error
+	ln             net.Listener
+	st             *store.Store
+	eng            *engine.Engine
+	srv            *server.Server
+	httpSrv        *http.Server
+	serveCh        chan error
+	drainedCh      chan struct{}
+	drainOnce      sync.Once
+	predecessorPID int
+	tookOver       bool
+
+	bridgeCancel context.CancelFunc
+
+	handoverHooks  *HandoverHooks
+	handoverMu     sync.Mutex
+	handoverActive bool
+	handedOff      atomic.Bool
 
 	closeOnce sync.Once
 	closeErr  error
@@ -203,18 +221,54 @@ func Start(ctx context.Context, opts Options) (*Instance, error) {
 		ver = "dev"
 	}
 
+	// Attempt to take over a live TCP listener offered by a predecessor instance.
+	var taken *handoff.Taken
+	if !opts.SkipHandoverTake && handoff.Supported() {
+		var takeErr error
+		taken, takeErr = handoff.Take(filepath.Dir(absData), absData, handoff.Hello{
+			PID:     os.Getpid(),
+			Version: ver,
+		}, 20*time.Second)
+		if takeErr != nil {
+			log.Printf("warn: hot handover take failed (falling back to normal listen): %v", takeErr)
+		}
+	}
+
 	st, err := store.Open(absData)
 	if err != nil {
+		if taken != nil {
+			taken.Close()
+			_ = taken.Listener.Close()
+		}
 		return nil, fmt.Errorf("open store: %w", err)
 	}
 
-	if n, err := st.MarkInterruptedStreamingMessages(ctx); err != nil {
+	var keepTopicIDs, keepMsgIDs []string
+	if taken != nil {
+		topicSeen := map[string]struct{}{}
+		for _, sl := range taken.Meta.ActiveSlots {
+			if sl.TopicID != "" {
+				if _, ok := topicSeen[sl.TopicID]; !ok {
+					topicSeen[sl.TopicID] = struct{}{}
+					keepTopicIDs = append(keepTopicIDs, sl.TopicID)
+				}
+			}
+			if sl.MessageID != "" {
+				keepMsgIDs = append(keepMsgIDs, sl.MessageID)
+			}
+		}
+	}
+	if n, err := st.MarkInterruptedStreamingMessagesExcept(ctx, keepTopicIDs, keepMsgIDs); err != nil {
 		log.Printf("warn: mark interrupted messages: %v", err)
 	} else if n > 0 {
 		log.Printf("recovered %d interrupted streaming message(s) from previous run", n)
 	}
 
 	if err := st.SeedDefaultAgents(ctx); err != nil {
+		if taken != nil {
+			taken.Close()
+			_ = taken.Listener.Close()
+		}
 		_ = st.Close()
 		return nil, fmt.Errorf("seed default agents: %w", err)
 	}
@@ -227,15 +281,24 @@ func Start(ctx context.Context, opts Options) (*Instance, error) {
 		}
 	}
 
-	ln, err := net.Listen("tcp", addr)
-	if err != nil {
-		_ = st.Close()
-		return nil, fmt.Errorf("listen %s: %w", addr, err)
-	}
-
+	var ln net.Listener
 	actualAddr := addr
-	if strings.HasSuffix(addr, ":0") {
-		actualAddr = ln.Addr().String()
+	if taken != nil {
+		ln = taken.Listener
+		if strings.TrimSpace(taken.Meta.Addr) != "" {
+			actualAddr = taken.Meta.Addr
+		} else {
+			actualAddr = ln.Addr().String()
+		}
+	} else {
+		ln, err = net.Listen("tcp", addr)
+		if err != nil {
+			_ = st.Close()
+			return nil, fmt.Errorf("listen %s: %w", addr, err)
+		}
+		if strings.HasSuffix(addr, ":0") {
+			actualAddr = ln.Addr().String()
+		}
 	}
 	baseURL := NormalizeLoopbackURL(actualAddr)
 
@@ -247,6 +310,15 @@ func Start(ctx context.Context, opts Options) (*Instance, error) {
 	reg := runtime.NewDefaultRegistry()
 	eng := engine.New(st, reg)
 	eng.SetCLIEnv(baseURL, cliBin, absData)
+
+	bridgeCtx, bridgeCancel := context.WithCancel(context.Background())
+	if taken != nil && (len(taken.Meta.ActiveSlots) > 0 || taken.Meta.BridgeSock != "") {
+		var bc *handoff.BridgeClient
+		if taken.Meta.BridgeSock != "" {
+			bc = handoff.NewBridgeClient(taken.Meta.BridgeSock)
+		}
+		eng.AttachPredecessor(bridgeCtx, taken.Meta.ActiveSlots, bc)
+	}
 
 	srv := server.New(st, eng, reg)
 	srv.SetLibraryManager(library.NewManager(library.DefaultDirForDB(absData)))
@@ -274,25 +346,48 @@ func Start(ctx context.Context, opts Options) (*Instance, error) {
 	}
 
 	serveCh := make(chan error, 1)
+	inst := &Instance{
+		addr:          actualAddr,
+		url:           baseURL,
+		dataPath:      absData,
+		version:       ver,
+		pid:           pid,
+		ln:            ln,
+		st:            st,
+		eng:           eng,
+		srv:           srv,
+		httpSrv:       httpSrv,
+		serveCh:       serveCh,
+		drainedCh:     make(chan struct{}),
+		bridgeCancel:  bridgeCancel,
+		handoverHooks: opts.Handover,
+	}
+	if taken != nil {
+		inst.tookOver = true
+		inst.predecessorPID = taken.Meta.PID
+	}
+	if opts.Handover != nil {
+		srv.SetHandoverHandler(inst.Handover)
+	}
+
 	go func() {
 		log.Printf("Clowder AI %s listening on %s (db: %s)", ver, baseURL, absData)
-		if err := httpSrv.Serve(ln); err != nil && err != http.ErrServerClosed {
+		if err := httpSrv.Serve(ln); err != nil && err != http.ErrServerClosed && !inst.handedOff.Load() {
 			serveCh <- err
 		}
 		close(serveCh)
 	}()
 
-	return &Instance{
-		addr:     actualAddr,
-		url:      baseURL,
-		dataPath: absData,
-		pid:      pid,
-		st:       st,
-		eng:      eng,
-		srv:      srv,
-		httpSrv:  httpSrv,
-		serveCh:  serveCh,
-	}, nil
+	if taken != nil {
+		if ackErr := taken.Ack(); ackErr != nil {
+			log.Printf("warn: handover ack failed: %v", ackErr)
+		} else {
+			log.Printf("hot handover complete: took over %s from pid %d (%d draining slot(s))",
+				actualAddr, taken.Meta.PID, len(taken.Meta.ActiveSlots))
+		}
+	}
+
+	return inst, nil
 }
 
 // Addr returns the listening address (host:port).
@@ -304,6 +399,27 @@ func (inst *Instance) URL() string { return inst.url }
 // Err returns a channel that yields any fatal Serve error and closes on exit.
 func (inst *Instance) Err() <-chan error { return inst.serveCh }
 
+// Drained returns a channel that closes once this instance has handed off to a
+// successor and finished draining all in-flight turns.
+func (inst *Instance) Drained() <-chan struct{} { return inst.drainedCh }
+
+// TookOver reports whether this instance started by inheriting a live socket via hot handover.
+func (inst *Instance) TookOver() bool { return inst != nil && inst.tookOver }
+
+// PredecessorPID returns the PID of the instance this one took over from (0 if normal startup).
+func (inst *Instance) PredecessorPID() int {
+	if inst == nil {
+		return 0
+	}
+	return inst.predecessorPID
+}
+
+// HandedOff reports whether this instance has handed off its listening socket to a successor.
+func (inst *Instance) HandedOff() bool { return inst != nil && inst.handedOff.Load() }
+
+// Engine returns the underlying Engine (used in tests and host coordination).
+func (inst *Instance) Engine() *engine.Engine { return inst.eng }
+
 // Close gracefully stops HTTP serving, waits for active engine work, closes the server
 // and store, and removes server.json if owned by this process.
 func (inst *Instance) Close(ctx context.Context) error {
@@ -311,6 +427,10 @@ func (inst *Instance) Close(ctx context.Context) error {
 		return nil
 	}
 	inst.closeOnce.Do(func() {
+		if inst.bridgeCancel != nil {
+			inst.bridgeCancel()
+		}
+		inst.srv.StopStreams()
 		inst.closeErr = inst.httpSrv.Shutdown(ctx)
 		inst.eng.Wait()
 		inst.srv.Close()

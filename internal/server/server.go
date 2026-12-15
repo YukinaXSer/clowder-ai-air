@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/liu-zhengdong/clowder-ai/internal/accounts"
@@ -59,6 +60,30 @@ type Server struct {
 	harnessesCache    []runtime.DetectedHarness
 	harnessesInFlight chan struct{}
 	loginMgr          *runtime.LoginManager
+
+	draining    atomic.Bool
+	sseStopOnce sync.Once
+	sseStopCh   chan struct{}
+	handoverMu  sync.RWMutex
+	handoverFn  func(ctx context.Context, req HandoverRequest) (HandoverResult, error)
+}
+
+// HandoverRequest configures an in-place hot handover triggered via POST /api/v1/local/handover.
+type HandoverRequest struct {
+	ExePath string `json:"exePath,omitempty"`
+	Reason  string `json:"reason,omitempty"`
+}
+
+// HandoverResult reports the outcome of a completed hot handover handshake.
+type HandoverResult struct {
+	Status          string   `json:"status"`
+	OldPID          int      `json:"oldPid"`
+	OldVersion      string   `json:"oldVersion"`
+	NewPID          int      `json:"newPid"`
+	NewVersion      string   `json:"newVersion"`
+	Addr            string   `json:"addr"`
+	DrainingTopics  []string `json:"drainingTopics,omitempty"`
+	DesktopEmbedded bool     `json:"desktopEmbedded,omitempty"`
 }
 
 func New(st *store.Store, eng *engine.Engine, runners *runtime.Registry) *Server {
@@ -73,6 +98,7 @@ func New(st *store.Store, eng *engine.Engine, runners *runtime.Registry) *Server
 		pickDirFn:    pickLocalFolderOS,
 		openChromeFn: browser.OpenChromeExtensions,
 		revealDirFn:  browser.RevealExtensionDir,
+		sseStopCh:    make(chan struct{}),
 	}
 	runtime.SetClaudeRateLimitObserver(s.quotas.ObserveClaudeRateLimit)
 	s.loginMgr = runtime.NewLoginManager(func(_ string) {
@@ -104,7 +130,34 @@ func (s *Server) SetVersion(v string) {
 	s.version = strings.TrimSpace(v)
 }
 
+// SetHandoverHandler registers the callback invoked by POST /api/v1/local/handover.
+func (s *Server) SetHandoverHandler(fn func(ctx context.Context, req HandoverRequest) (HandoverResult, error)) {
+	s.handoverMu.Lock()
+	s.handoverFn = fn
+	s.handoverMu.Unlock()
+}
+
+// SetDraining marks this HTTP server as handing off so responses emit Connection: close
+// and long-lived SSE / WebSocket streams disconnect cleanly to reconnect to the successor.
+func (s *Server) SetDraining() {
+	s.draining.Store(true)
+	s.StopStreams()
+	if s.browser != nil {
+		s.browser.Close()
+	}
+}
+
+// StopStreams terminates active SSE streams so clients immediately reconnect to the successor.
+func (s *Server) StopStreams() {
+	s.sseStopOnce.Do(func() {
+		if s.sseStopCh != nil {
+			close(s.sseStopCh)
+		}
+	})
+}
+
 func (s *Server) Close() error {
+	s.StopStreams()
 	if s.browser != nil {
 		s.browser.Close()
 	}
@@ -122,7 +175,13 @@ func (s *Server) Close() error {
 }
 
 func (s *Server) Handler() http.Handler {
-	return corsMiddleware(s.mux)
+	base := corsMiddleware(s.mux)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.draining.Load() {
+			w.Header().Set("Connection", "close")
+		}
+		base.ServeHTTP(w, r)
+	})
 }
 
 func (s *Server) registerRoutes() {
@@ -260,6 +319,7 @@ func (s *Server) registerRoutes() {
 	// External Event Ingress (isolated /api/v1/ingest/* for reverse-proxy exposure + local CLI + management)
 	s.mux.HandleFunc("POST /api/v1/ingest/{sourceId}", s.handleIngestEvent)
 	s.mux.HandleFunc("POST /api/v1/local/events", s.handleLocalEvent)
+	s.mux.HandleFunc("POST /api/v1/local/handover", s.handleLocalHandover)
 	s.mux.HandleFunc("GET /api/v1/ingress/sources", s.handleListIngressSources)
 	s.mux.HandleFunc("POST /api/v1/ingress/sources", s.handleCreateIngressSource)
 	s.mux.HandleFunc("PATCH /api/v1/ingress/sources/{id}", s.handleUpdateIngressSource)
@@ -1118,7 +1178,7 @@ func (s *Server) streamSSE(w http.ResponseWriter, r *http.Request, subKey, ready
 	ch, unsub := s.engine.Broker().Subscribe(subKey)
 	defer unsub()
 
-	fmt.Fprintf(w, "event: ready\ndata: %s\n\n", readyPayload)
+	fmt.Fprintf(w, "retry: 200\nevent: ready\ndata: %s\n\n", readyPayload)
 	flusher.Flush()
 
 	heartbeat := time.NewTicker(25 * time.Second)
@@ -1127,6 +1187,10 @@ func (s *Server) streamSSE(w http.ResponseWriter, r *http.Request, subKey, ready
 	for {
 		select {
 		case <-r.Context().Done():
+			return
+		case <-s.sseStopCh:
+			fmt.Fprint(w, "event: server_handover\ndata: {}\n\n")
+			flusher.Flush()
 			return
 		case <-heartbeat.C:
 			fmt.Fprint(w, ": ping\n\n")
@@ -1140,6 +1204,31 @@ func (s *Server) streamSSE(w http.ResponseWriter, r *http.Request, subKey, ready
 			flusher.Flush()
 		}
 	}
+}
+
+func (s *Server) handleLocalHandover(w http.ResponseWriter, r *http.Request) {
+	if !isLoopbackRequest(r) {
+		writeErr(w, http.StatusForbidden, errors.New("local handover endpoint only accepts direct loopback requests"))
+		return
+	}
+	s.handoverMu.RLock()
+	fn := s.handoverFn
+	s.handoverMu.RUnlock()
+	if fn == nil {
+		writeErr(w, http.StatusNotImplemented, errors.New("hot handover is not enabled on this instance"))
+		return
+	}
+	var req HandoverRequest
+	if r.Body != nil {
+		_ = decodeJSON(r, &req)
+	}
+	res, err := fn(r.Context(), req)
+	if err != nil {
+		writeErr(w, http.StatusConflict, err)
+		return
+	}
+	w.Header().Set("Connection", "close")
+	writeJSON(w, http.StatusOK, res)
 }
 
 // --- Filesystem directory browser ---

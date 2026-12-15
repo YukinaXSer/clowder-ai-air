@@ -35,6 +35,8 @@ func main() {
 		err = runStopCLI(os.Args[2:], defaultDB, os.Stdout)
 	case "restart":
 		err = runRestartCLI(os.Args[2:], defaultDB, os.Stdout)
+	case "reload":
+		err = runReloadCLI(os.Args[2:], defaultDB, os.Stdout)
 	case "status":
 		err = runStatusCLI(os.Args[2:], defaultDB, os.Stdout)
 	case "logs":
@@ -89,7 +91,8 @@ func printMainHelp(out io.Writer) {
   clowder [serve] [--addr 127.0.0.1:3030] [--data ~/.clowder-v2/clowder.db]
   clowder start   [--addr ...] [--data ...] [--autostart]   后台启动服务
   clowder stop    [--data ...] [--force]                    停止后台服务
-  clowder restart [--addr ...] [--data ...] [--force]       重启后台服务
+  clowder restart [--addr ...] [--data ...] [--force] [--cold] 重启后台服务（默认无中断热交接）
+  clowder reload  [--data ...] [--build] [--source-dir ...]    热重启猫咖（不断开当前会话，适合自改源码）
   clowder status  [--data ...]                              查看运行状态与版本
   clowder logs    [--data ...] [-n 80] [-f]                 查看后台日志
   clowder service <install|uninstall|status>                管理开机自启（launchd / systemd）
@@ -109,11 +112,19 @@ func runServer(args []string, defaultDB string) error {
 		return err
 	}
 
+	startExe, _ := resolveExecutablePath()
+	startExe = strings.TrimSuffix(startExe, " (deleted)")
+
 	inst, err := localserver.Start(context.Background(), localserver.Options{
 		Addr:           *addr,
 		DataPath:       *dataPath,
 		Version:        version,
 		SeedCwdProject: true,
+		Handover: &localserver.HandoverHooks{
+			LaunchSuccessor: func(exeOverride, listenAddr, dbPath string) error {
+				return spawnSuccessorServer(startExe, exeOverride, listenAddr, dbPath)
+			},
+		},
 	})
 	if err != nil {
 		return err
@@ -127,6 +138,9 @@ func runServer(args []string, defaultDB string) error {
 	case err := <-inst.Err():
 		_ = inst.Close(context.Background())
 		return err
+	case <-inst.Drained():
+		log.Println("hot handover drain finished; exiting cleanly")
+		return nil
 	case <-stop:
 	}
 

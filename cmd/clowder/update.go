@@ -16,6 +16,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/liu-zhengdong/clowder-ai/internal/handoff"
+	"github.com/liu-zhengdong/clowder-ai/internal/localserver"
+	"github.com/liu-zhengdong/clowder-ai/internal/server"
 	"github.com/liu-zhengdong/clowder-ai/internal/updater"
 )
 
@@ -310,6 +313,33 @@ func maybeRestartAfterUpdate(newBinPath, dataPath, newVer string, force bool, de
 		addr = st.Addr
 	} else if svcMatches && svc.Addr != "" {
 		addr = svc.Addr
+	}
+
+	// Prefer zero-downtime hot handover on Unix so updating while topics are working
+	// (including a cat updating clowder-ai itself!) never interrupts active sessions.
+	if running && handoff.Supported() {
+		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		res, hoErr := localserver.RequestHandover(ctx, addr, server.HandoverRequest{
+			ExePath: newBinPath,
+			Reason:  "clowder update",
+		})
+		cancel()
+		if hoErr == nil {
+			printHandoverSummary(out, res)
+			// If the server is external (not embedded inside desktop) and desktop was updated while running,
+			// relaunching the thin desktop shell interrupts zero agents.
+			if !res.DesktopEmbedded && restartDesktop && desktopInst != nil {
+				fmt.Fprintf(out, "正在重启桌面版（%s）...\n", desktopInst.Path)
+				updater.StopRunningDesktop()
+				if err := updater.LaunchDesktopApp(desktopInst); err != nil {
+					fmt.Fprintf(out, "警告：桌面版已更新但自动拉起失败（请手动重新打开）: %v\n", err)
+				}
+			}
+			return nil
+		}
+		if !errors.Is(hoErr, localserver.ErrHandoverNotSupported) {
+			fmt.Fprintf(out, "提示：热交接未完成（%v），回退到空闲检查重启…\n", hoErr)
+		}
 	}
 
 	if running || svcMatches || restartDesktop {

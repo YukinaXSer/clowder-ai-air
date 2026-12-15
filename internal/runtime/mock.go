@@ -3,6 +3,8 @@ package runtime
 import (
 	"context"
 	"fmt"
+	"os"
+	"strconv"
 	"sync"
 	"time"
 )
@@ -115,8 +117,14 @@ func (m *MockRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error)
 
 		emit(Event{Kind: EventSessionInit, SessionID: "mock-sess-" + req.AgentID})
 		emit(Event{Kind: EventThinkingDelta, Text: "正在理解上下文..."})
+		delay := 20 * time.Millisecond
+		if raw := os.Getenv("CLOWDER_MOCK_DELAY_MS"); raw != "" {
+			if ms, err := strconv.Atoi(raw); err == nil && ms > 0 {
+				delay = time.Duration(ms) * time.Millisecond
+			}
+		}
 		select {
-		case <-time.After(20 * time.Millisecond):
+		case <-time.After(delay):
 		case <-ctx.Done():
 			emit(Event{Kind: EventError, Err: "已取消执行"})
 			emit(Event{Kind: EventDone})

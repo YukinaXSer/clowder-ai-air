@@ -386,18 +386,105 @@ func (s *Store) migrateSeenMessagesBackfill(ctx context.Context) error {
 // MarkInterruptedStreamingMessages resets any dangling streaming messages from a previous run
 // and updates any stuck `working` topics to `error` so nothing ever silently hangs.
 func (s *Store) MarkInterruptedStreamingMessages(ctx context.Context) (int64, error) {
-	res, err := s.db.ExecContext(ctx,
-		`UPDATE messages SET status = ? WHERE status = ?`,
-		string(StatusInterrupted), string(StatusStreaming),
+	return s.MarkInterruptedStreamingMessagesExcept(ctx, nil, nil)
+}
+
+// MarkInterruptedStreamingMessagesExcept resets dangling streaming messages and stuck
+// `working` topics while sparing messages/topics still actively draining in a predecessor
+// instance during hot handover.
+func (s *Store) MarkInterruptedStreamingMessagesExcept(ctx context.Context, keepTopicIDs, keepMessageIDs []string) (int64, error) {
+	var (
+		res sql.Result
+		err error
 	)
+	if len(keepMessageIDs) == 0 && len(keepTopicIDs) == 0 {
+		res, err = s.db.ExecContext(ctx,
+			`UPDATE messages SET status = ? WHERE status = ?`,
+			string(StatusInterrupted), string(StatusStreaming),
+		)
+	} else {
+		var conds []string
+		args := []any{string(StatusInterrupted), string(StatusStreaming)}
+		if len(keepMessageIDs) > 0 {
+			conds = append(conds, fmt.Sprintf("id NOT IN (%s)", placeholders(len(keepMessageIDs))))
+			for _, id := range keepMessageIDs {
+				args = append(args, id)
+			}
+		}
+		if len(keepTopicIDs) > 0 {
+			conds = append(conds, fmt.Sprintf("topic_id NOT IN (%s)", placeholders(len(keepTopicIDs))))
+			for _, id := range keepTopicIDs {
+				args = append(args, id)
+			}
+		}
+		query := `UPDATE messages SET status = ? WHERE status = ? AND ` + strings.Join(conds, " AND ")
+		res, err = s.db.ExecContext(ctx, query, args...)
+	}
 	if err != nil {
 		return 0, err
 	}
-	_, _ = s.db.ExecContext(ctx,
-		`UPDATE topics SET status = ?, status_note = ? WHERE status = ?`,
-		string(TopicError), "上次运行被中断，请确认是否继续", string(TopicWorking),
-	)
+
+	if len(keepTopicIDs) == 0 {
+		_, _ = s.db.ExecContext(ctx,
+			`UPDATE topics SET status = ?, status_note = ? WHERE status = ?`,
+			string(TopicError), "上次运行被中断，请确认是否继续", string(TopicWorking),
+		)
+	} else {
+		args := []any{string(TopicError), "上次运行被中断，请确认是否继续", string(TopicWorking)}
+		for _, id := range keepTopicIDs {
+			args = append(args, id)
+		}
+		query := fmt.Sprintf(
+			`UPDATE topics SET status = ?, status_note = ? WHERE status = ? AND id NOT IN (%s)`,
+			placeholders(len(keepTopicIDs)),
+		)
+		_, _ = s.db.ExecContext(ctx, query, args...)
+	}
 	return res.RowsAffected()
+}
+
+// MarkSpecificStreamingMessagesInterrupted cleans up streaming messages and working topics
+// left behind if a draining predecessor crashes unexpectedly before completing its turns.
+func (s *Store) MarkSpecificStreamingMessagesInterrupted(ctx context.Context, topicIDs, messageIDs []string) {
+	if len(messageIDs) > 0 {
+		args := []any{string(StatusInterrupted), string(StatusStreaming)}
+		for _, id := range messageIDs {
+			args = append(args, id)
+		}
+		query := fmt.Sprintf(
+			`UPDATE messages SET status = ? WHERE status = ? AND id IN (%s)`,
+			placeholders(len(messageIDs)),
+		)
+		_, _ = s.db.ExecContext(ctx, query, args...)
+	}
+	if len(topicIDs) > 0 {
+		args := []any{string(StatusInterrupted), string(StatusStreaming)}
+		for _, id := range topicIDs {
+			args = append(args, id)
+		}
+		query := fmt.Sprintf(
+			`UPDATE messages SET status = ? WHERE status = ? AND topic_id IN (%s)`,
+			placeholders(len(topicIDs)),
+		)
+		_, _ = s.db.ExecContext(ctx, query, args...)
+
+		tArgs := []any{string(TopicError), "旧实例异常退出，部分运行被中断，请确认是否继续", string(TopicWorking)}
+		for _, id := range topicIDs {
+			tArgs = append(tArgs, id)
+		}
+		tQuery := fmt.Sprintf(
+			`UPDATE topics SET status = ?, status_note = ? WHERE status = ? AND id IN (%s)`,
+			placeholders(len(topicIDs)),
+		)
+		_, _ = s.db.ExecContext(ctx, tQuery, tArgs...)
+	}
+}
+
+func placeholders(n int) string {
+	if n <= 0 {
+		return ""
+	}
+	return strings.Repeat("?,", n-1) + "?"
 }
 
 // SeedDefaultAgents inserts starter agents when the agents table is empty.

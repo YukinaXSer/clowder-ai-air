@@ -28,7 +28,7 @@ func TestResolveOrStartBackendAttachesToHealthyServer(t *testing.T) {
 	addr := strings.TrimPrefix(srv.URL, "http://")
 	dbPath := filepath.Join(t.TempDir(), "clowder.db")
 
-	target, err := resolveOrStartBackend(addr, dbPath, "v2.0.0")
+	target, err := resolveOrStartBackend(addr, dbPath, "v2.0.0", nil)
 	if err != nil {
 		t.Fatalf("resolveOrStartBackend failed: %v", err)
 	}
@@ -42,7 +42,7 @@ func TestResolveOrStartBackendAttachesToHealthyServer(t *testing.T) {
 
 func TestResolveOrStartBackendStartsEmbeddedWhenNoneRunning(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "clowder.db")
-	target, err := resolveOrStartBackend("127.0.0.1:0", dbPath, "v2.0.0-test")
+	target, err := resolveOrStartBackend("127.0.0.1:0", dbPath, "v2.0.0-test", nil)
 	if err != nil {
 		t.Fatalf("resolveOrStartBackend failed: %v", err)
 	}

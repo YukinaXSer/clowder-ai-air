@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -17,7 +18,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/liu-zhengdong/clowder-ai/internal/handoff"
 	"github.com/liu-zhengdong/clowder-ai/internal/localserver"
+	"github.com/liu-zhengdong/clowder-ai/internal/server"
 )
 
 const defaultListenAddr = localserver.DefaultListenAddr
@@ -249,13 +252,37 @@ func runRestartCLI(args []string, defaultDB string, out io.Writer) error {
 	fs.SetOutput(out)
 	addr := fs.String("addr", "", "HTTP listen address (defaults to previous addr or 127.0.0.1:3030)")
 	dataPath := fs.String("data", defaultDB, "SQLite database path")
-	force := fs.Bool("force", false, "Force restart even if topics are currently working")
+	force := fs.Bool("force", false, "Force cold restart even if topics are currently working")
+	cold := fs.Bool("cold", false, "Use cold stop+start instead of zero-downtime hot handover")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	absData, err := filepath.Abs(*dataPath)
 	if err != nil {
 		return err
+	}
+
+	// Default on Unix: try zero-downtime hot handover first whenever the listen address is unchanged.
+	if !*cold && handoff.Supported() {
+		if st, readErr := readServerState(absData); readErr == nil && isProcessAlive(st.PID) && strings.TrimSpace(st.Addr) != "" {
+			wantAddr := strings.TrimSpace(*addr)
+			if wantAddr == "" || wantAddr == st.Addr {
+				exe, _ := resolveExecutablePath()
+				ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+				res, hoErr := localserver.RequestHandover(ctx, st.Addr, server.HandoverRequest{
+					ExePath: exe,
+					Reason:  "clowder restart",
+				})
+				cancel()
+				if hoErr == nil {
+					printHandoverSummary(out, res)
+					return nil
+				}
+				if !errors.Is(hoErr, localserver.ErrHandoverNotSupported) {
+					fmt.Fprintf(out, "提示：热交接未成功（%v），回退到常规重启…\n", hoErr)
+				}
+			}
+		}
 	}
 
 	if svc, ok := detectInstalledOSService(); ok && sameCleanPath(svc.DataPath, absData) {

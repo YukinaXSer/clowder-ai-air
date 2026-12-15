@@ -138,6 +138,8 @@ func BuildSystemPrompt(self store.Agent, topic store.Topic, allAgents []store.Ag
 		b.WriteString("- 仅当你产出了值得人类独立查看、交互或长期留存的**成品**（如 HTML 交互原型/可视化、架构图/配图、设计方案/分析报告、PDF、音视频）时，显式交稿到全局作品库（零碎代码改动与普通中间文件不要交稿）：\n")
 		b.WriteString("  `\"$CLOWDER_BIN\" work publish <文件路径> [--slug <稳定标识>] [--title \"作品标题\"] [--note \"本次改动说明\"]`\n")
 		b.WriteString("- 迭代修改同一件作品时，**复用同一个 `--slug`**（或在同话题沿用同一文件名），系统会自动叠加版本 `v1 → v2 → v3` 并保存不可变快照；发布前可用 `\"$CLOWDER_BIN\" work list [--topic]` 查看已有作品及其 `slug`。\n")
+		b.WriteString("\n# 猫咖自重启与热接管（修改猫咖自身源码后生效）\n")
+		b.WriteString("- 需重启当前猫咖进程而不中断正在进行的会话时（新实例无缝接管端口，旧实例后台排空当前回合），执行：`\"$CLOWDER_BIN\" reload`；若需直接从源码构建并热重启，执行：`\"$CLOWDER_BIN\" reload --build [--source-dir <仓库路径>]`。\n")
 	}
 
 	return strings.TrimSpace(b.String())

@@ -11,10 +11,13 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/liu-zhengdong/clowder-ai/internal/localserver"
+	"github.com/liu-zhengdong/clowder-ai/internal/server"
+	"github.com/liu-zhengdong/clowder-ai/internal/updater"
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
 )
@@ -44,36 +47,127 @@ func main() {
 	// Ignore OS-injected launcher args (e.g. macOS -psn_0_...) without failing startup.
 	_ = fs.Parse(filterDesktopArgs(os.Args[1:]))
 
-	backend, err := resolveOrStartBackend(*addr, *dataPath, version)
+	// Capture executable & bundle path before any in-place update retires the bundle aside.
+	startExe, _ := localserver.ResolveExecutablePath()
+	startExe = strings.TrimSuffix(startExe, " (deleted)")
+	startDesktopInst, _ := updater.DetectCurrentDesktopInstall()
+	if startDesktopInst != nil && startDesktopInst.Kind == updater.DesktopKindMacApp {
+		updater.RemoveRetiredMacApps(startDesktopInst.Path)
+	}
+
+	takingOver := localserver.HasHandoverOffer(*dataPath)
+	if !useWailsSingleInstance() && !takingOver {
+		if held, lerr := holdDesktopInstance(*dataPath); lerr == nil && !held {
+			log.Println("another Clowder AI desktop instance is already running; exiting duplicate launch")
+			return
+		}
+	}
+
+	var (
+		quitting atomic.Bool
+		uiMu     sync.Mutex
+		app      *application.App
+		mainWin  *application.WebviewWindow
+		tray     *application.SystemTray
+		bridge   *desktopBridge
+	)
+
+	handoverHooks := &localserver.HandoverHooks{
+		DesktopEmbedded: true,
+		LaunchSuccessor: func(_, listenAddr, dbPath string) error {
+			return launchDesktopSuccessor(startDesktopInst, startExe, listenAddr, dbPath)
+		},
+		BeforeGive: releaseDesktopInstance,
+		OnRollback: retakeDesktopInstance,
+		OnHandedOver: func(res server.HandoverResult) {
+			log.Printf("desktop hot handover: successor pid=%d (%s) is serving %s; hiding predecessor UI while draining %d topic(s)",
+				res.NewPID, res.NewVersion, res.Addr, len(res.DrainingTopics))
+			uiMu.Lock()
+			a, w, t, br := app, mainWin, tray, bridge
+			uiMu.Unlock()
+			if br != nil {
+				_ = br.Close()
+			}
+			if a != nil {
+				application.InvokeAsync(func() {
+					if w != nil {
+						w.Hide()
+					}
+					if t != nil {
+						t.Destroy()
+					}
+				})
+			}
+		},
+		OnDrained: func() {
+			quitting.Store(true)
+			releaseDesktopInstance()
+			uiMu.Lock()
+			a := app
+			uiMu.Unlock()
+			if a != nil {
+				application.InvokeAsync(func() {
+					a.Quit()
+				})
+			}
+		},
+	}
+
+	backend, err := resolveOrStartBackend(*addr, *dataPath, version, handoverHooks)
 	if err != nil {
 		log.Fatalf("clowder desktop startup failed: %v", err)
 	}
-
-	var quitting atomic.Bool
-	var mainWin *application.WebviewWindow
-	var bridge *desktopBridge
+	if !useWailsSingleInstance() && takingOver {
+		_ = acquireDesktopInstanceWithWait(*dataPath, 5*time.Second)
+	}
+	if backend.Instance != nil && backend.Instance.TookOver() && backend.Instance.PredecessorPID() > 0 &&
+		startDesktopInst != nil && startDesktopInst.Kind == updater.DesktopKindMacApp {
+		predPID := backend.Instance.PredecessorPID()
+		appBundle := startDesktopInst.Path
+		go func() {
+			if waitForPredecessorExit(predPID, 35*time.Minute) {
+				updater.RemoveRetiredMacApps(appBundle)
+			}
+		}()
+	}
 
 	showMainWindow := func() {
-		if mainWin == nil {
+		uiMu.Lock()
+		w := mainWin
+		uiMu.Unlock()
+		if w == nil {
 			return
 		}
-		if mainWin.IsMinimised() {
-			mainWin.UnMinimise()
+		if w.IsMinimised() {
+			w.UnMinimise()
 		}
-		mainWin.Show()
-		mainWin.Focus()
+		w.Show()
+		w.Focus()
 	}
 
 	safeNotifier := newSafeNotificationService()
 	var bridgeErr error
-	bridge, bridgeErr = startDesktopBridge(backend.URL, safeNotifier, showMainWindow)
+	br, bridgeErr := startDesktopBridge(backend.URL, safeNotifier, showMainWindow)
 	if bridgeErr != nil {
 		log.Printf("warn: desktop notification bridge unavailable: %v", bridgeErr)
 	} else {
-		safeNotifier.SetClickHandler(bridge.EmitNotificationClick)
+		safeNotifier.SetClickHandler(br.EmitNotificationClick)
+	}
+	uiMu.Lock()
+	bridge = br
+	uiMu.Unlock()
+
+	var singleInst *application.SingleInstanceOptions
+	if useWailsSingleInstance() {
+		singleInst = &application.SingleInstanceOptions{
+			UniqueID: "com.clowder-ai.desktop",
+			OnSecondInstanceLaunch: func(_ application.SecondInstanceData) {
+				showMainWindow()
+			},
+		}
 	}
 
-	app := application.New(application.Options{
+	newApp := application.New(application.Options{
 		Name:        "Clowder AI",
 		Description: "本地多 Agent 协作工作台",
 		Icon:        appIcon,
@@ -83,28 +177,30 @@ func main() {
 		Mac: application.MacOptions{
 			ApplicationShouldTerminateAfterLastWindowClosed: false,
 		},
-		SingleInstance: &application.SingleInstanceOptions{
-			UniqueID: "com.clowder-ai.desktop",
-			OnSecondInstanceLaunch: func(_ application.SecondInstanceData) {
-				showMainWindow()
-			},
-		},
+		SingleInstance: singleInst,
 		ShouldQuit: func() bool {
 			quitting.Store(true)
 			return true
 		},
 		OnShutdown: func() {
 			quitting.Store(true)
-			if bridge != nil {
-				_ = bridge.Close()
+			releaseDesktopInstance()
+			uiMu.Lock()
+			curBridge := bridge
+			uiMu.Unlock()
+			if curBridge != nil {
+				_ = curBridge.Close()
 			}
-			if backend.Instance != nil {
+			if backend.Instance != nil && !backend.Instance.HandedOff() {
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				defer cancel()
 				_ = backend.Instance.Close(ctx)
 			}
 		},
 	})
+	uiMu.Lock()
+	app = newApp
+	uiMu.Unlock()
 
 	// Standard app menu ensures Cmd+C/V/X/A/Z/Q work properly inside macOS WKWebView.
 	app.Menu.Set(application.DefaultApplicationMenu())
@@ -114,7 +210,7 @@ func main() {
 		windowURL = bridge.WindowURL(backend.URL)
 	}
 
-	mainWin = app.Window.NewWithOptions(application.WebviewWindowOptions{
+	newWin := app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Name:             "main",
 		Title:            "Clowder AI",
 		URL:              windowURL,
@@ -134,6 +230,9 @@ func main() {
 			},
 		},
 	})
+	uiMu.Lock()
+	mainWin = newWin
+	uiMu.Unlock()
 
 	// Closing the window hides it to the system tray so background Agents and MCP stay alive.
 	mainWin.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
@@ -148,9 +247,12 @@ func main() {
 	})
 
 	// System tray
-	tray := app.SystemTray.New()
-	tray.SetIcon(trayIcon)
-	tray.SetTooltip("Clowder AI")
+	newTray := app.SystemTray.New()
+	newTray.SetIcon(trayIcon)
+	newTray.SetTooltip("Clowder AI")
+	uiMu.Lock()
+	tray = newTray
+	uiMu.Unlock()
 
 	trayMenu := app.NewMenu()
 	trayMenu.Add("打开 Clowder AI").OnClick(func(_ *application.Context) {
@@ -193,7 +295,7 @@ func main() {
 			deskUpdater.OnMenuClick()
 		}
 	})
-	deskUpdater = newDesktopUpdater(app, mainWin, backend.URL, &quitting, updateItem, version)
+	deskUpdater = newDesktopUpdater(app, mainWin, backend.URL, backend.Instance, &quitting, updateItem, version)
 	deskUpdater.StartBackgroundLoop()
 
 	trayMenu.AddSeparator()
@@ -208,22 +310,26 @@ func main() {
 	}
 }
 
-func resolveOrStartBackend(addr, dataPath, ver string) (*backendTarget, error) {
-	// 1. Reuse an already-running Clowder server recorded in server.json if healthy.
-	if st, err := localserver.ReadState(dataPath); err == nil && strings.TrimSpace(st.Addr) != "" {
-		if _, ok := localserver.QueryHealth(st.Addr); ok {
+func resolveOrStartBackend(addr, dataPath, ver string, handover *localserver.HandoverHooks) (*backendTarget, error) {
+	// 0. If a predecessor is actively offering a hot handover socket for this dataPath,
+	// take over immediately instead of attaching to the draining predecessor.
+	if !localserver.HasHandoverOffer(dataPath) {
+		// 1. Reuse an already-running Clowder server recorded in server.json if healthy.
+		if st, err := localserver.ReadState(dataPath); err == nil && strings.TrimSpace(st.Addr) != "" {
+			if _, ok := localserver.QueryHealth(st.Addr); ok {
+				return &backendTarget{
+					URL:      localserver.NormalizeLoopbackURL(st.Addr),
+					Attached: true,
+				}, nil
+			}
+		}
+		// 2. Reuse an already-running Clowder server listening on the requested address.
+		if _, ok := localserver.QueryHealth(addr); ok {
 			return &backendTarget{
-				URL:      localserver.NormalizeLoopbackURL(st.Addr),
+				URL:      localserver.NormalizeLoopbackURL(addr),
 				Attached: true,
 			}, nil
 		}
-	}
-	// 2. Reuse an already-running Clowder server listening on the requested address.
-	if _, ok := localserver.QueryHealth(addr); ok {
-		return &backendTarget{
-			URL:      localserver.NormalizeLoopbackURL(addr),
-			Attached: true,
-		}, nil
 	}
 
 	cliBin := resolveCLIBinary()
@@ -233,6 +339,7 @@ func resolveOrStartBackend(addr, dataPath, ver string) (*backendTarget, error) {
 		Version:        ver,
 		CLIBinPath:     cliBin,
 		SeedCwdProject: false,
+		Handover:       handover,
 	}
 	inst, err := localserver.Start(context.Background(), opts)
 	if err != nil && addr != "127.0.0.1:0" {
@@ -249,6 +356,31 @@ func resolveOrStartBackend(addr, dataPath, ver string) (*backendTarget, error) {
 		Attached: false,
 		Instance: inst,
 	}, nil
+}
+
+func launchDesktopSuccessor(inst *updater.DesktopInstall, fallbackExe, addr, dataPath string) error {
+	var extraArgs []string
+	if addr != "" && addr != localserver.DefaultListenAddr {
+		extraArgs = append(extraArgs, "--addr", addr)
+	}
+	if dataPath != "" && dataPath != localserver.DefaultDBPath() {
+		extraArgs = append(extraArgs, "--data", dataPath)
+	}
+	if inst != nil {
+		return updater.LaunchDesktopBeside(inst, extraArgs...)
+	}
+	if fallbackExe == "" {
+		return fmt.Errorf("desktop executable path is unknown")
+	}
+	cmd := exec.Command(fallbackExe, extraArgs...)
+	cmd.Stdin = nil
+	cmd.Stdout = nil
+	cmd.Stderr = nil
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	_ = cmd.Process.Release()
+	return nil
 }
 
 // resolveCLIBinary locates the companion `clowder` CLI executable used by Agents
