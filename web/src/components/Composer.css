@@ -50,111 +50,97 @@
     0 0 0 1px color-mix(in srgb, var(--blue) 46%, transparent);
 }
 
-.composer-editor-wrap {
-  position: relative;
+.rich-composer-editor {
   width: 100%;
-}
-
-.composer-highlight-backdrop,
-.composer-textarea,
-.draft-textarea {
+  overflow-y: auto;
+  outline: none;
+  background: transparent;
+  color: var(--ink-strong);
   font-family: var(--font-body);
-  letter-spacing: normal;
-  word-spacing: normal;
-  tab-size: 4;
-  padding: 0;
-  border: none;
-  box-sizing: border-box;
   white-space: pre-wrap;
   overflow-wrap: break-word;
   word-break: normal;
+  cursor: text;
 }
 
-.composer-highlight-backdrop {
-  position: absolute;
-  top: 0;
-  left: 0;
-  overflow: hidden;
+.rich-composer-editor:empty::before {
+  content: attr(data-placeholder);
+  color: var(--ink-3);
   pointer-events: none;
-  user-select: none;
-  color: transparent;
-  background: transparent;
-  font-size: 14px;
-  line-height: 1.52;
-  z-index: 0;
 }
 
-.composer-highlight-backdrop.is-draft {
-  font-size: 14.5px;
-  line-height: 1.58;
-}
-
-.composer-hl {
-  color: transparent;
-  background: transparent;
-  border-radius: 3.5px;
-  -webkit-box-decoration-break: clone;
-  box-decoration-break: clone;
-}
-
-.composer-hl-mention {
-  --hl-bg: color-mix(in srgb, var(--hl-color, var(--blue)) 16%, transparent);
-  background-color: var(--hl-bg);
-  box-shadow: 0 0 0 1.5px var(--hl-bg);
-}
-
-:root[data-theme="dark"] .composer-hl-mention {
-  --hl-bg: color-mix(in srgb, var(--hl-color, var(--blue)) 26%, rgba(255, 255, 255, 0.06));
-}
-
-.composer-hl-group {
-  --hl-bg: color-mix(in srgb, var(--blue) 14%, transparent);
-  background-color: var(--hl-bg);
-  box-shadow: 0 0 0 1.5px var(--hl-bg);
-}
-
-:root[data-theme="dark"] .composer-hl-group {
-  --hl-bg: color-mix(in srgb, var(--blue) 24%, rgba(255, 255, 255, 0.06));
-}
-
-.composer-hl-mode {
-  --hl-bg: color-mix(in srgb, var(--amber) 15%, transparent);
-  background-color: var(--hl-bg);
-  box-shadow: 0 0 0 1.5px var(--hl-bg);
-}
-
-:root[data-theme="dark"] .composer-hl-mode {
-  --hl-bg: color-mix(in srgb, var(--amber) 24%, rgba(255, 255, 255, 0.06));
-}
-
-.composer-hl-file {
-  --hl-bg: rgba(55, 53, 47, 0.08);
-  background-color: var(--hl-bg);
-  box-shadow: 0 0 0 1.5px var(--hl-bg);
-}
-
-:root[data-theme="dark"] .composer-hl-file {
-  --hl-bg: rgba(255, 255, 255, 0.11);
-}
-
-.composer-hl-tail {
-  color: transparent;
-}
-
-.composer-textarea {
-  position: relative;
-  z-index: 1;
-  display: block;
-  width: 100%;
+.composer-editor {
   min-height: 42px;
   max-height: 200px;
-  overflow-y: auto;
-  resize: none;
-  outline: none;
-  background: transparent;
   font-size: 14px;
-  line-height: 1.52;
+  line-height: 1.62;
+}
+
+/* Inline atomic @member / @group / #mode / #file pills inside Composer */
+.composer-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 21px;
+  padding: 0 6px 0 2.5px;
+  margin: 0 1px;
+  border-radius: 6px;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1;
+  vertical-align: -4.5px;
+  user-select: all;
+  cursor: default;
+  transition: background 120ms ease, box-shadow 120ms ease;
+}
+
+.composer-pill.is-mention {
   color: var(--ink-strong);
+  background: color-mix(in srgb, var(--pill-color, var(--blue)) 13%, var(--paper));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--pill-color, var(--blue)) 24%, transparent);
+}
+
+:root[data-theme="dark"] .composer-pill.is-mention {
+  background: color-mix(in srgb, var(--pill-color, var(--blue)) 22%, rgba(255, 255, 255, 0.06));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--pill-color, var(--blue)) 34%, transparent);
+}
+
+.composer-pill.is-group {
+  padding-left: 6px;
+  color: var(--blue);
+  background: var(--blue-tint);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--blue) 22%, transparent);
+}
+
+.composer-pill.is-mode {
+  padding-left: 6px;
+  color: var(--amber);
+  background: var(--amber-tint);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--amber) 24%, transparent);
+}
+
+.composer-pill.is-file {
+  padding-left: 5.5px;
+  color: var(--ink);
+  background: var(--paper);
+  box-shadow: 0 0 0 1px var(--hairline-strong);
+  font-family: var(--font-code);
+  font-size: 12px;
+  font-weight: 450;
+}
+
+:root[data-theme="dark"] .composer-pill.is-file {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.composer-pill-ico {
+  flex-shrink: 0;
+  opacity: 0.85;
+}
+
+.composer-pill-label {
+  white-space: nowrap;
+  line-height: 1;
 }
 
 .composer-bar {
@@ -220,24 +206,11 @@
   box-shadow: 0 4px 18px rgba(0, 0, 0, 0.28), 0 0 0 1px var(--hairline-strong);
 }
 
-.draft-textarea {
-  position: relative;
-  z-index: 1;
-  display: block;
-  width: 100%;
+.draft-editor {
   min-height: 68px;
   max-height: 240px;
-  overflow-y: auto;
-  resize: none;
-  outline: none;
-  background: transparent;
   font-size: 14.5px;
-  line-height: 1.58;
-  color: var(--ink-strong);
-}
-
-.draft-textarea::placeholder {
-  color: var(--ink-3);
+  line-height: 1.66;
 }
 
 .draft-composer-foot {

@@ -1,5 +1,14 @@
 import "katex/dist/katex.min.css";
-import { AlertCircle, AlertTriangle, FileText, Flame, Info, Lightbulb } from "lucide-react";
+import {
+  AlertCircle,
+  AlertTriangle,
+  FileText,
+  Flame,
+  Hash,
+  Info,
+  Lightbulb,
+  Users,
+} from "lucide-react";
 import React, { Children, isValidElement, memo, useMemo, useState, type ReactNode } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import rehypeKatex from "rehype-katex";
@@ -11,9 +20,12 @@ import { topicFileRawUrl, type Agent } from "../../lib/api";
 import {
   buildMentionAliasTable,
   findInlineTokensInText,
+  GROUP_DISPLAY_LABELS,
+  MODE_DISPLAY_LABELS,
   type MentionAliasEntry,
 } from "../../lib/composerHighlight";
 import { useUIStyle } from "../../lib/uiStyle";
+import { AgentAvatar } from "../AgentAvatar";
 import { CodeBlock } from "./CodeBlock";
 import { ImageLightbox } from "./FilePreviewModal";
 import { HtmlVisualFrame } from "./HtmlVisualFrame";
@@ -158,25 +170,31 @@ function decorateMentions(node: ReactNode, aliasTable: readonly MentionAliasEntr
           <span
             key={`m-${idx}-${m.start}`}
             className="md-mention-chip"
+            title={rawToken}
             style={
               m.agent.color
                 ? ({ "--mention-color": m.agent.color } as React.CSSProperties)
                 : undefined
             }
           >
-            @{m.agent.displayName || m.agent.name}
+            <AgentAvatar agent={m.agent} size={15} />
+            <span>{m.agent.displayName || m.agent.name}</span>
           </span>,
         );
       } else if (m.kind === "group") {
+        const key = rawToken.slice(1).toLowerCase();
         parts.push(
-          <span key={`g-${idx}-${m.start}`} className="md-mention-chip">
-            {rawToken}
+          <span key={`g-${idx}-${m.start}`} className="md-mention-chip is-group" title={rawToken}>
+            <Users size={11.5} className="md-mention-ico" />
+            <span>{GROUP_DISPLAY_LABELS[key] ?? rawToken}</span>
           </span>,
         );
       } else {
+        const key = rawToken.slice(1).toLowerCase();
         parts.push(
-          <span key={`t-${idx}-${m.start}`} className="md-mode-chip">
-            {rawToken}
+          <span key={`t-${idx}-${m.start}`} className="md-mode-chip" title={rawToken}>
+            <Hash size={11} className="md-mention-ico" />
+            <span>{MODE_DISPLAY_LABELS[key] ?? rawToken.slice(1)}</span>
           </span>,
         );
       }

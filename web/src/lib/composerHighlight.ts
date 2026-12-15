@@ -1,4 +1,4 @@
-import { parseCodePathRef } from "../components/markdown/preprocess.ts";
+import { parseCodePathRef, type CodePathRef } from "../components/markdown/preprocess.ts";
 import type { Agent, CatCafePreset } from "./api.ts";
 
 export interface MentionAliasEntry {
@@ -12,8 +12,13 @@ export type HighlightKind = "plain" | "mention" | "group" | "mode" | "file";
 export interface HighlightSegment {
   text: string;
   kind: HighlightKind;
+  start: number;
+  end: number;
+  isChip: boolean;
   agent?: Agent;
   color?: string;
+  fileRef?: CodePathRef;
+  fileLabel?: string;
 }
 
 export interface InlineTokenMatch {
@@ -33,6 +38,21 @@ export const GROUP_MENTION_TOKENS = [
 ] as const;
 
 export const MODE_TAG_TOKENS = ["critique", "execute", "ideate"] as const;
+
+export const GROUP_DISPLAY_LABELS: Record<string, string> = {
+  all: "全体成员",
+  全体: "全体成员",
+  topic: "本话题",
+  thread: "本话题",
+  本帖: "本话题",
+  本话题: "本话题",
+};
+
+export const MODE_DISPLAY_LABELS: Record<string, string> = {
+  ideate: "并行发散",
+  execute: "串行执行",
+  critique: "尖锐审校",
+};
 
 const RE_FENCED_CODE = /```[\s\S]*?```/g;
 const RE_INLINE_CODE = /`[^`]+`/g;
@@ -193,14 +213,28 @@ function scanMaskedTokens(
   return matches;
 }
 
+export function formatFileChipLabel(ref: CodePathRef): string {
+  const base = ref.path.split("/").filter(Boolean).pop() ?? ref.path;
+  if (ref.startLine !== undefined && ref.endLine !== undefined) {
+    return `${base}:${ref.startLine}-${ref.endLine}`;
+  }
+  if (ref.startLine !== undefined) {
+    return `${base}:${ref.startLine}`;
+  }
+  return base;
+}
+
 /**
- * Splits composer draft text into character-exact highlight segments for the backdrop layer.
- * Every segment concatenated reproduces `text` verbatim so textarea caret alignment stays exact.
+ * Splits composer draft text into character-exact segments.
+ * When `activeCaret` is provided and falls within `[start, end]` of a token,
+ * that token stays plain text so the user can continue editing (e.g. `@砚砚` -> `@砚砚2`)
+ * before it folds into an atomic pill once the caret moves away or a delimiter is typed.
  */
 export function tokenizeComposerHighlights(
   text: string,
   agents: readonly Agent[],
   presets: readonly CatCafePreset[] = [],
+  activeCaret?: number,
 ): HighlightSegment[] {
   if (!text) return [];
 
@@ -213,6 +247,7 @@ export function tokenizeComposerHighlights(
     end: number;
     kind: Exclude<HighlightKind, "plain">;
     agent?: Agent;
+    fileRef?: CodePathRef;
   }
   const spans: Span[] = [];
 
@@ -231,8 +266,9 @@ export function tokenizeComposerHighlights(
   maskPattern(RE_FENCED_CODE);
   maskPattern(RE_INLINE_CODE, (start, end, raw) => {
     const inner = raw.slice(1, -1);
-    if (parseCodePathRef(inner)) {
-      spans.push({ start, end, kind: "file" });
+    const ref = parseCodePathRef(inner);
+    if (ref) {
+      spans.push({ start, end, kind: "file", fileRef: ref });
     }
   });
   maskPattern(RE_URL);
@@ -248,29 +284,53 @@ export function tokenizeComposerHighlights(
     });
   }
 
-  if (spans.length === 0) {
-    return [{ text, kind: "plain" }];
+  const activeSpans = spans.filter(
+    (sp) =>
+      activeCaret === undefined ||
+      activeCaret < sp.start ||
+      activeCaret > sp.end,
+  );
+
+  if (activeSpans.length === 0) {
+    return [{ text, kind: "plain", start: 0, end: text.length, isChip: false }];
   }
 
-  spans.sort((a, b) => a.start - b.start);
+  activeSpans.sort((a, b) => a.start - b.start);
 
   const out: HighlightSegment[] = [];
   let cursor = 0;
-  for (const sp of spans) {
+  for (const sp of activeSpans) {
     if (sp.start < cursor) continue;
     if (sp.start > cursor) {
-      out.push({ text: text.slice(cursor, sp.start), kind: "plain" });
+      out.push({
+        text: text.slice(cursor, sp.start),
+        kind: "plain",
+        start: cursor,
+        end: sp.start,
+        isChip: false,
+      });
     }
     out.push({
       text: text.slice(sp.start, sp.end),
       kind: sp.kind,
+      start: sp.start,
+      end: sp.end,
+      isChip: true,
       agent: sp.agent,
       color: sp.agent?.color,
+      fileRef: sp.fileRef,
+      fileLabel: sp.fileRef ? formatFileChipLabel(sp.fileRef) : undefined,
     });
     cursor = sp.end;
   }
   if (cursor < text.length) {
-    out.push({ text: text.slice(cursor), kind: "plain" });
+    out.push({
+      text: text.slice(cursor),
+      kind: "plain",
+      start: cursor,
+      end: text.length,
+      isChip: false,
+    });
   }
   return out;
 }

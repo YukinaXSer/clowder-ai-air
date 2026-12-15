@@ -129,3 +129,29 @@ test("findInlineTokensInText: supports Chinese nicknames, preset aliases, and un
     ],
   );
 });
+
+test("tokenizeComposerHighlights: keeps active token editable while caret is inside/at boundary, folds when caret moves away", () => {
+  const text = "请 @砚砚 ";
+  // Caret at end of "@砚砚" (index 5) before space -> stays plain so user can still type "@砚砚2"
+  const typing = tokenizeComposerHighlights("请 @砚砚", AGENTS, PRESETS, 5);
+  assert.equal(typing.some((s) => s.isChip), false);
+
+  // Caret moves after trailing space (index 6) -> folds into chip immediately
+  const folded = tokenizeComposerHighlights(text, AGENTS, PRESETS, 6);
+  const chip = folded.find((s) => s.isChip);
+  assert.equal(chip?.kind, "mention");
+  assert.equal(chip?.text, "@砚砚");
+  assert.equal(chip?.agent?.id, "codex");
+
+  // File chip exposes concise filename + line label
+  const fileLine = "看下 `web/src/components/Composer.tsx:42` ";
+  const fileSegs = tokenizeComposerHighlights(
+    fileLine,
+    AGENTS,
+    PRESETS,
+    fileLine.length,
+  );
+  const fileChip = fileSegs.find((s) => s.kind === "file");
+  assert.equal(fileChip?.isChip, true);
+  assert.equal(fileChip?.fileLabel, "Composer.tsx:42");
+});

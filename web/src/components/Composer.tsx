@@ -18,7 +18,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type CSSProperties,
   type ReactNode,
 } from "react";
 import {
@@ -29,10 +28,7 @@ import {
   type TopicFileSearchHit,
 } from "../lib/api";
 import { computeDraftRoutingPreview } from "../lib/routingPreview";
-import {
-  tokenizeComposerHighlights,
-  type HighlightKind,
-} from "../lib/composerHighlight";
+import { tokenizeComposerHighlights } from "../lib/composerHighlight";
 import {
   applyCompletionReplacement,
   detectCompletionTrigger,
@@ -42,6 +38,7 @@ import {
 import { isImeComposing } from "../lib/ime";
 import { findCatCafePreset, getStyleCopy, useUIStyle } from "../lib/uiStyle";
 import { AgentAvatar, formatHarnessModel } from "./AgentAvatar";
+import { RichComposerInput, type RichComposerHandle } from "./RichComposerInput";
 import { ImageLightbox } from "./markdown/FilePreviewModal";
 import { MemberMentionPicker } from "./MemberMentionPicker";
 import "./Composer.css";
@@ -149,14 +146,6 @@ const MODE_TAGS = [
   { tag: "execute", label: "串行执行", sub: "按顺序逐步推进" },
 ];
 
-const HIGHLIGHT_KIND_CLASS: Record<HighlightKind, string> = {
-  plain: "",
-  mention: "composer-hl-mention",
-  group: "composer-hl-group",
-  mode: "composer-hl-mode",
-  file: "composer-hl-file",
-};
-
 interface ComposerProps {
   variant?: "chat" | "draft";
   topicId?: string;
@@ -211,8 +200,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   const lastPreviewTopicRef = useRef<string | undefined>(undefined);
   const lastPreviewRefreshKeyRef = useRef<string>("");
 
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const backdropRef = useRef<HTMLDivElement>(null);
+  const editorRef = useRef<RichComposerHandle>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const pasteCounterRef = useRef(0);
@@ -221,7 +209,6 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
 
   const composingRef = useRef(false);
   const justEndedCompositionRef = useRef(false);
-  const justEndedTimerRef = useRef<number | null>(null);
   const pendingCaretRef = useRef<{ expectedText: string; caret: number } | null>(null);
   const pendingComposeCommitRef = useRef<{
     kind: CompletionKind;
@@ -279,18 +266,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     variant === "draft" ? draftRoutingPreview : remoteRoutingPreview;
 
   useEffect(() => {
-    const el = textareaRef.current;
-    if (el && document.activeElement === el) {
-      setIsFocused(true);
-      setSelection({
-        start: el.selectionStart ?? el.value.length,
-        end: el.selectionEnd ?? el.value.length,
-      });
-    }
     return () => {
-      if (justEndedTimerRef.current !== null) {
-        window.clearTimeout(justEndedTimerRef.current);
-      }
       if (pendingComposeTimerRef.current !== null) {
         window.clearTimeout(pendingComposeTimerRef.current);
       }
@@ -302,44 +278,13 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     const pending = pendingCaretRef.current;
     if (!pending) return;
     pendingCaretRef.current = null;
-    const el = textareaRef.current;
+    const el = editorRef.current;
     if (!el || el.value !== pending.expectedText) return;
     const clamped = Math.max(0, Math.min(pending.caret, el.value.length));
-    el.focus();
-    el.setSelectionRange(clamped, clamped);
+    el.setSelectionRange(clamped, clamped, { focus: true });
     setSelection({ start: clamped, end: clamped });
     setIsFocused(true);
   }, [draft.text]);
-
-  const syncBackdropLayout = useCallback(() => {
-    const el = textareaRef.current;
-    const bd = backdropRef.current;
-    if (!el || !bd) return;
-    bd.style.width = `${el.clientWidth}px`;
-    bd.style.height = `${el.clientHeight}px`;
-    bd.scrollTop = el.scrollTop;
-    bd.scrollLeft = el.scrollLeft;
-  }, []);
-
-  // Auto-resize textarea height to fit content smoothly and keep highlight backdrop aligned.
-  useLayoutEffect(() => {
-    const el = textareaRef.current;
-    if (!el) return;
-    el.style.height = "auto";
-    const maxH = variant === "draft" ? 240 : 200;
-    const minH = variant === "draft" ? 68 : 42;
-    const next = Math.max(minH, Math.min(el.scrollHeight, maxH));
-    el.style.height = `${next}px`;
-    syncBackdropLayout();
-  }, [draft.text, variant, syncBackdropLayout]);
-
-  useEffect(() => {
-    const el = textareaRef.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(() => syncBackdropLayout());
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [syncBackdropLayout]);
 
   useEffect(() => {
     setSendError("");
@@ -462,7 +407,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     ref,
     () => ({
       addFiles: (files: File[]) => enqueueFiles(files),
-      focus: () => textareaRef.current?.focus(),
+      focus: () => editorRef.current?.focus(),
     }),
     [enqueueFiles],
   );
@@ -501,14 +446,14 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
           // ignore
         });
       }
-      textareaRef.current?.focus();
+      editorRef.current?.focus();
     },
     [onDraftChange, topicId],
   );
 
-  const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+  const handlePasteFilesOrLongText = (e: React.ClipboardEvent<HTMLDivElement>): boolean => {
     const dt = e.clipboardData;
-    if (!dt) return;
+    if (!dt) return false;
 
     const files: File[] = [];
     if (dt.files && dt.files.length > 0) {
@@ -528,7 +473,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     if (files.length > 0) {
       e.preventDefault();
       enqueueFiles(files);
-      return;
+      return true;
     }
 
     const plain = dt.getData("text/plain");
@@ -542,16 +487,17 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
         });
         const map = new Map<File, string>([[f, plain]]);
         enqueueFiles([f], map);
+        return true;
       }
     }
+    return false;
   };
 
   // --- Unified caret-aware @ / # completion ---
-  const syncSelectionFromEl = useCallback((el: HTMLTextAreaElement | null) => {
-    if (!el) return;
-    const start = el.selectionStart ?? el.value.length;
-    const end = el.selectionEnd ?? start;
-    setSelection((prev) => (prev.start === start && prev.end === end ? prev : { start, end }));
+  const handleSelectionChange = useCallback((nextSel: { start: number; end: number }) => {
+    setSelection((prev) =>
+      prev.start === nextSel.start && prev.end === nextSel.end ? prev : nextSel,
+    );
   }, []);
 
   const activeTrigger = useMemo(() => {
@@ -740,7 +686,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
         replacement,
         matchStrings,
       };
-      const el = textareaRef.current;
+      const el = editorRef.current;
 
       // If the user clicked a suggestion while an IME composition is still active
       // (e.g. typing `@cla` in Chinese IME), force-end composition via blur() first
@@ -757,19 +703,17 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
           if (!pending) return;
           pendingComposeCommitRef.current = null;
           composingRef.current = false;
-          const target = textareaRef.current;
+          const target = editorRef.current;
           if (!target) return;
-          const liveStart = target.selectionStart ?? target.value.length;
-          const liveEnd = target.selectionEnd ?? liveStart;
-          applyReplacementToText(target.value, liveStart, liveEnd, pending);
+          const liveSel = target.getSelection();
+          applyReplacementToText(target.value, liveSel.start, liveSel.end, pending);
         }, 0);
         return;
       }
 
       const liveText = el ? el.value : draftRef.current.text;
-      const liveStart = el ? (el.selectionStart ?? liveText.length) : selection.start;
-      const liveEnd = el ? (el.selectionEnd ?? liveStart) : selection.end;
-      applyReplacementToText(liveText, liveStart, liveEnd, opts);
+      const liveSel = el ? el.getSelection() : selection;
+      applyReplacementToText(liveText, liveSel.start, liveSel.end, opts);
     },
     [effectiveTrigger, selection.start, selection.end, applyReplacementToText],
   );
@@ -1044,80 +988,22 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
         </div>
       )}
 
-      <div className="composer-editor-wrap">
-        <div
-          ref={backdropRef}
-          aria-hidden="true"
-          className={`composer-highlight-backdrop${variant === "draft" ? " is-draft" : ""}`}
-        >
-          {highlightSegments.map((seg, idx) =>
-            seg.kind === "plain" ? (
-              <span key={idx}>{seg.text}</span>
-            ) : (
-              <mark
-                key={idx}
-                className={`composer-hl ${HIGHLIGHT_KIND_CLASS[seg.kind]}`}
-                style={
-                  seg.color
-                    ? ({ "--hl-color": seg.color } as CSSProperties)
-                    : undefined
-                }
-              >
-                {seg.text}
-              </mark>
-            ),
-          )}
-          <span className="composer-hl-tail">{"\u200b"}</span>
-        </div>
-
-        <textarea
-          ref={textareaRef}
-          autoFocus={autoFocus}
-          className={variant === "draft" ? "draft-textarea" : "composer-textarea"}
-          value={draft.text}
-          rows={variant === "draft" ? 3 : 2}
-          placeholder={placeholder}
-          onScroll={syncBackdropLayout}
-        onFocus={(e) => {
-          setIsFocused(true);
-          syncSelectionFromEl(e.currentTarget);
+      <RichComposerInput
+        ref={editorRef}
+        autoFocus={autoFocus}
+        className={variant === "draft" ? "draft-editor" : "composer-editor"}
+        value={draft.text}
+        placeholder={placeholder}
+        agents={availAgents}
+        presets={presets}
+        onChange={setText}
+        onSelectionChange={handleSelectionChange}
+        onFocusChange={setIsFocused}
+        onCompositionStateChange={(composing, justEnded) => {
+          composingRef.current = composing;
+          justEndedCompositionRef.current = justEnded;
         }}
-        onBlur={() => {
-          setIsFocused(false);
-        }}
-        onCompositionStart={() => {
-          setIsFocused(true);
-          composingRef.current = true;
-          justEndedCompositionRef.current = false;
-        }}
-        onCompositionEnd={(e) => {
-          setIsFocused(true);
-          composingRef.current = false;
-          justEndedCompositionRef.current = true;
-          if (justEndedTimerRef.current !== null) {
-            window.clearTimeout(justEndedTimerRef.current);
-          }
-          justEndedTimerRef.current = window.setTimeout(() => {
-            justEndedTimerRef.current = null;
-            justEndedCompositionRef.current = false;
-          }, 0);
-          syncSelectionFromEl(e.currentTarget);
-        }}
-        onChange={(e) => {
-          setIsFocused(true);
-          setText(e.target.value);
-          syncSelectionFromEl(e.currentTarget);
-        }}
-        onSelect={(e) => syncSelectionFromEl(e.currentTarget)}
-        onClick={(e) => {
-          setIsFocused(true);
-          syncSelectionFromEl(e.currentTarget);
-        }}
-        onKeyUp={(e) => {
-          setIsFocused(true);
-          syncSelectionFromEl(e.currentTarget);
-        }}
-        onPaste={handlePaste}
+        onPasteFilesOrLongText={handlePasteFilesOrLongText}
         onKeyDown={(e) => {
           if (isImeComposing(e, composingRef.current, justEndedCompositionRef.current)) {
             return;
@@ -1160,7 +1046,6 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
           }
         }}
       />
-      </div>
 
       <input
         ref={fileInputRef}
@@ -1181,7 +1066,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
             agents={availAgents}
             draft={draft.text}
             onDraftChange={setText}
-            onFocusInput={() => textareaRef.current?.focus()}
+            onFocusInput={() => editorRef.current?.focus()}
             placement={variant === "draft" ? "down" : "up"}
             routingPreview={effectiveRoutingPreview}
           />
