@@ -8,6 +8,12 @@ import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import { topicFileRawUrl, type Agent } from "../../lib/api";
+import {
+  buildMentionAliasTable,
+  findInlineTokensInText,
+  type MentionAliasEntry,
+} from "../../lib/composerHighlight";
+import { useUIStyle } from "../../lib/uiStyle";
 import { CodeBlock } from "./CodeBlock";
 import { ImageLightbox } from "./FilePreviewModal";
 import { HtmlVisualFrame } from "./HtmlVisualFrame";
@@ -132,55 +138,50 @@ function resolveImageSrc(src: string | undefined, topicId?: string): string | un
   return s;
 }
 
-function buildMentionLookup(agents?: Agent[]): Map<string, Agent> {
-  const map = new Map<string, Agent>();
-  if (!agents) return map;
-  for (const a of agents) {
-    for (const key of [a.id, a.name, ...(a.aliases ?? [])]) {
-      const k = key.trim().toLowerCase();
-      if (k) map.set(k, a);
-    }
-  }
-  return map;
-}
-
-const MENTION_TOKEN_RE = /(^|[\s([（【，。；：、])(@[A-Za-z0-9_.-]+)/g;
-
-function decorateMentions(node: ReactNode, lookup: Map<string, Agent>): ReactNode {
-  if (lookup.size === 0) return node;
+function decorateMentions(node: ReactNode, aliasTable: readonly MentionAliasEntry[]): ReactNode {
   return Children.map(node, (child, idx) => {
-    if (typeof child !== "string" || !child.includes("@")) return child;
+    if (typeof child !== "string" || (!child.includes("@") && !child.includes("#"))) {
+      return child;
+    }
+    const matches = findInlineTokensInText(child, aliasTable);
+    if (matches.length === 0) return child;
+
     const parts: ReactNode[] = [];
     let lastIndex = 0;
-    MENTION_TOKEN_RE.lastIndex = 0;
-    let m: RegExpExecArray | null;
-    while ((m = MENTION_TOKEN_RE.exec(child)) !== null) {
-      const prefix = m[1];
-      const token = m[2];
-      const name = token.slice(1).toLowerCase();
-      const agent = lookup.get(name);
-      if (!agent) continue;
-
-      const tokenStart = m.index + prefix.length;
-      if (tokenStart > lastIndex) {
-        parts.push(child.slice(lastIndex, tokenStart));
+    for (const m of matches) {
+      if (m.start > lastIndex) {
+        parts.push(child.slice(lastIndex, m.start));
       }
-      parts.push(
-        <span
-          key={`m-${idx}-${tokenStart}`}
-          className="md-mention-chip"
-          style={
-            agent.color
-              ? ({ "--mention-color": agent.color } as React.CSSProperties)
-              : undefined
-          }
-        >
-          @{agent.displayName || agent.name}
-        </span>,
-      );
-      lastIndex = tokenStart + token.length;
+      const rawToken = child.slice(m.start, m.end);
+      if (m.kind === "mention" && m.agent) {
+        parts.push(
+          <span
+            key={`m-${idx}-${m.start}`}
+            className="md-mention-chip"
+            style={
+              m.agent.color
+                ? ({ "--mention-color": m.agent.color } as React.CSSProperties)
+                : undefined
+            }
+          >
+            @{m.agent.displayName || m.agent.name}
+          </span>,
+        );
+      } else if (m.kind === "group") {
+        parts.push(
+          <span key={`g-${idx}-${m.start}`} className="md-mention-chip">
+            {rawToken}
+          </span>,
+        );
+      } else {
+        parts.push(
+          <span key={`t-${idx}-${m.start}`} className="md-mode-chip">
+            {rawToken}
+          </span>,
+        );
+      }
+      lastIndex = m.end;
     }
-    if (parts.length === 0) return child;
     if (lastIndex < child.length) parts.push(child.slice(lastIndex));
     return parts;
   });
@@ -198,11 +199,15 @@ function MarkdownContentInner({
 }: MarkdownContentProps) {
   const [lightboxImg, setLightboxImg] = useState<{ src: string; alt?: string } | null>(null);
 
+  const { presets } = useUIStyle();
   const preprocessed = useMemo(
     () => preprocessMarkdown(content, streaming),
     [content, streaming],
   );
-  const mentionLookup = useMemo(() => buildMentionLookup(agents), [agents]);
+  const mentionAliasTable = useMemo(
+    () => buildMentionAliasTable(agents ?? [], presets, { includeUnavailable: true }),
+    [agents, presets],
+  );
 
   const remarkPlugins = useMemo(() => [remarkGfm, remarkMath], []);
   const rehypePlugins = useMemo(
@@ -264,11 +269,11 @@ function MarkdownContentInner({
     },
 
     p({ children }) {
-      return <p>{decorateMentions(children, mentionLookup)}</p>;
+      return <p>{decorateMentions(children, mentionAliasTable)}</p>;
     },
 
     li({ children, className }) {
-      return <li className={className}>{decorateMentions(children, mentionLookup)}</li>;
+      return <li className={className}>{decorateMentions(children, mentionAliasTable)}</li>;
     },
 
     blockquote({ children }) {

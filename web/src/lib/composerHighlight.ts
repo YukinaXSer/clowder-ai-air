@@ -1,0 +1,299 @@
+import { parseCodePathRef } from "../components/markdown/preprocess.ts";
+import type { Agent, CatCafePreset } from "./api.ts";
+
+export interface MentionAliasEntry {
+  aliasLower: string;
+  codePointLen: number;
+  agent: Agent;
+}
+
+export type HighlightKind = "plain" | "mention" | "group" | "mode" | "file";
+
+export interface HighlightSegment {
+  text: string;
+  kind: HighlightKind;
+  agent?: Agent;
+  color?: string;
+}
+
+export interface InlineTokenMatch {
+  start: number;
+  end: number;
+  kind: "mention" | "group" | "mode";
+  agent?: Agent;
+}
+
+export const GROUP_MENTION_TOKENS = [
+  "本话题",
+  "thread",
+  "topic",
+  "全体",
+  "本帖",
+  "all",
+] as const;
+
+export const MODE_TAG_TOKENS = ["critique", "execute", "ideate"] as const;
+
+const RE_FENCED_CODE = /```[\s\S]*?```/g;
+const RE_INLINE_CODE = /`[^`]+`/g;
+const RE_URL = /https?:\/\/\S+/g;
+const RE_EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
+
+const BOUNDARY_BEFORE_BLOCK_RE = /[\p{L}\p{N}_.]/u;
+const BOUNDARY_AFTER_BLOCK_RE = /[\p{L}\p{N}_-]/u;
+
+function codePointAtBefore(text: string, idx: number): string {
+  const code = text.charCodeAt(idx - 1);
+  if (idx >= 2 && code >= 0xdc00 && code <= 0xdfff) {
+    const hi = text.charCodeAt(idx - 2);
+    if (hi >= 0xd800 && hi <= 0xdbff) {
+      return text.slice(idx - 2, idx);
+    }
+  }
+  return text[idx - 1];
+}
+
+function codePointAtIndex(text: string, idx: number): string {
+  const cp = text.codePointAt(idx);
+  return cp === undefined ? "" : String.fromCodePoint(cp);
+}
+
+export function isMentionBoundaryBefore(text: string, idx: number): boolean {
+  if (idx <= 0) return true;
+  return !BOUNDARY_BEFORE_BLOCK_RE.test(codePointAtBefore(text, idx));
+}
+
+export function isMentionBoundaryAfter(text: string, idx: number): boolean {
+  if (idx >= text.length) return true;
+  return !BOUNDARY_AFTER_BLOCK_RE.test(codePointAtIndex(text, idx));
+}
+
+/**
+ * Builds an alias lookup table matching internal/engine/mention.go buildAliasTable:
+ * explicit name/displayName/aliases take precedence over implicit preset aliases,
+ * and longer aliases match before shorter ones.
+ */
+export function buildMentionAliasTable(
+  agents: readonly Agent[],
+  presets: readonly CatCafePreset[] = [],
+  options: { includeUnavailable?: boolean } = {},
+): MentionAliasEntry[] {
+  const { includeUnavailable = false } = options;
+  const scoped = includeUnavailable ? agents : agents.filter((a) => a.available);
+  const list: MentionAliasEntry[] = [];
+  const seen = new Set<string>();
+  const explicitClaimed = new Set<string>();
+
+  const addEntry = (raw: string, agent: Agent) => {
+    const clean = raw.trim().replace(/^@+/, "");
+    if (!clean) return;
+    const low = clean.toLowerCase();
+    const key = `${low}\0${agent.id}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    list.push({
+      aliasLower: low,
+      codePointLen: Array.from(low).length,
+      agent,
+    });
+  };
+
+  for (const a of scoped) {
+    for (const raw of [a.name, a.displayName, ...(a.aliases ?? [])]) {
+      const clean = raw.trim().replace(/^@+/, "");
+      if (!clean) continue;
+      explicitClaimed.add(clean.toLowerCase());
+      addEntry(clean, a);
+    }
+  }
+
+  if (presets.length > 0) {
+    const presetMap = new Map(presets.map((p) => [p.adapter.trim().toLowerCase(), p]));
+    for (const a of scoped) {
+      if (a.customName) continue;
+      const preset = presetMap.get(a.adapter.trim().toLowerCase());
+      if (!preset) continue;
+      for (const raw of [preset.nickname, preset.minimalName, preset.adapter]) {
+        const clean = raw.trim().replace(/^@+/, "");
+        if (!clean) continue;
+        const low = clean.toLowerCase();
+        if (explicitClaimed.has(low)) continue;
+        addEntry(clean, a);
+      }
+    }
+  }
+
+  list.sort((a, b) => {
+    if (b.codePointLen !== a.codePointLen) {
+      return b.codePointLen - a.codePointLen;
+    }
+    return a.aliasLower.localeCompare(b.aliasLower);
+  });
+
+  return list;
+}
+
+function maskRange(chars: string[], start: number, end: number): void {
+  for (let i = start; i < end; i++) {
+    chars[i] = " ";
+  }
+}
+
+function scanMaskedTokens(
+  maskedLower: string,
+  aliasTable: readonly MentionAliasEntry[],
+): InlineTokenMatch[] {
+  const matches: InlineTokenMatch[] = [];
+
+  for (let i = 0; i < maskedLower.length; i++) {
+    const ch = maskedLower[i];
+    if (ch !== "@" && ch !== "#") continue;
+    if (!isMentionBoundaryBefore(maskedLower, i)) continue;
+
+    const rest = maskedLower.slice(i + 1);
+
+    if (ch === "@") {
+      let matched = false;
+      for (const grp of GROUP_MENTION_TOKENS) {
+        if (rest.startsWith(grp) && isMentionBoundaryAfter(rest, grp.length)) {
+          const end = i + 1 + grp.length;
+          matches.push({ start: i, end, kind: "group" });
+          i = end - 1;
+          matched = true;
+          break;
+        }
+      }
+      if (matched) continue;
+
+      for (const entry of aliasTable) {
+        if (
+          rest.startsWith(entry.aliasLower) &&
+          isMentionBoundaryAfter(rest, entry.aliasLower.length)
+        ) {
+          const end = i + 1 + entry.aliasLower.length;
+          matches.push({ start: i, end, kind: "mention", agent: entry.agent });
+          i = end - 1;
+          break;
+        }
+      }
+      continue;
+    }
+
+    // ch === '#'
+    for (const tag of MODE_TAG_TOKENS) {
+      if (rest.startsWith(tag) && isMentionBoundaryAfter(rest, tag.length)) {
+        const end = i + 1 + tag.length;
+        matches.push({ start: i, end, kind: "mode" });
+        i = end - 1;
+        break;
+      }
+    }
+  }
+
+  return matches;
+}
+
+/**
+ * Splits composer draft text into character-exact highlight segments for the backdrop layer.
+ * Every segment concatenated reproduces `text` verbatim so textarea caret alignment stays exact.
+ */
+export function tokenizeComposerHighlights(
+  text: string,
+  agents: readonly Agent[],
+  presets: readonly CatCafePreset[] = [],
+): HighlightSegment[] {
+  if (!text) return [];
+
+  const aliasTable = buildMentionAliasTable(agents, presets, { includeUnavailable: false });
+  // Use UTF-16 code-unit array so regex match.index and slice() indices match verbatim.
+  const utf16Chars = text.split("");
+
+  interface Span {
+    start: number;
+    end: number;
+    kind: Exclude<HighlightKind, "plain">;
+    agent?: Agent;
+  }
+  const spans: Span[] = [];
+
+  const maskPattern = (re: RegExp, onMatch?: (start: number, end: number, raw: string) => void) => {
+    re.lastIndex = 0;
+    const snapshot = utf16Chars.join("");
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(snapshot)) !== null) {
+      const start = m.index;
+      const end = start + m[0].length;
+      onMatch?.(start, end, m[0]);
+      maskRange(utf16Chars, start, end);
+    }
+  };
+
+  maskPattern(RE_FENCED_CODE);
+  maskPattern(RE_INLINE_CODE, (start, end, raw) => {
+    const inner = raw.slice(1, -1);
+    if (parseCodePathRef(inner)) {
+      spans.push({ start, end, kind: "file" });
+    }
+  });
+  maskPattern(RE_URL);
+  maskPattern(RE_EMAIL);
+
+  const maskedLower = utf16Chars.join("").toLowerCase();
+  for (const tok of scanMaskedTokens(maskedLower, aliasTable)) {
+    spans.push({
+      start: tok.start,
+      end: tok.end,
+      kind: tok.kind,
+      agent: tok.agent,
+    });
+  }
+
+  if (spans.length === 0) {
+    return [{ text, kind: "plain" }];
+  }
+
+  spans.sort((a, b) => a.start - b.start);
+
+  const out: HighlightSegment[] = [];
+  let cursor = 0;
+  for (const sp of spans) {
+    if (sp.start < cursor) continue;
+    if (sp.start > cursor) {
+      out.push({ text: text.slice(cursor, sp.start), kind: "plain" });
+    }
+    out.push({
+      text: text.slice(sp.start, sp.end),
+      kind: sp.kind,
+      agent: sp.agent,
+      color: sp.agent?.color,
+    });
+    cursor = sp.end;
+  }
+  if (cursor < text.length) {
+    out.push({ text: text.slice(cursor), kind: "plain" });
+  }
+  return out;
+}
+
+/**
+ * Finds `@member`, `@all`/`@全体`, and `#mode` tokens in rendered markdown text nodes
+ * while ignoring URLs and email addresses.
+ */
+export function findInlineTokensInText(
+  text: string,
+  aliasTable: readonly MentionAliasEntry[],
+): InlineTokenMatch[] {
+  if (!text || (!text.includes("@") && !text.includes("#"))) return [];
+  const utf16Chars = text.split("");
+
+  for (const re of [RE_URL, RE_EMAIL]) {
+    re.lastIndex = 0;
+    const snapshot = utf16Chars.join("");
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(snapshot)) !== null) {
+      maskRange(utf16Chars, m.index, m.index + m[0].length);
+    }
+  }
+
+  return scanMaskedTokens(utf16Chars.join("").toLowerCase(), aliasTable);
+}

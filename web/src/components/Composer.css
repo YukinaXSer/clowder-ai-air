@@ -11,19 +11,145 @@
   margin: 0 auto;
   border-radius: 12px;
   background: var(--subtle);
+  box-shadow: 0 0 0 1px transparent;
   padding: 10px 12px 8px;
   display: flex;
   flex-direction: column;
   gap: 6px;
+  transition: background 140ms ease, box-shadow 140ms ease;
+}
+
+.composer-box:focus-within {
+  background: var(--paper);
+  box-shadow: 0 2px 12px rgba(15, 15, 15, 0.045), 0 0 0 1px var(--hairline-strong);
+}
+
+:root[data-theme="dark"] .composer-box:focus-within {
+  box-shadow: 0 2px 14px rgba(0, 0, 0, 0.28), 0 0 0 1px var(--hairline-strong);
+}
+
+.composer-box.is-steerable {
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--green) 36%, transparent);
+}
+
+.composer-box.is-steerable:focus-within {
+  box-shadow:
+    0 3px 14px color-mix(in srgb, var(--green) 11%, transparent),
+    0 0 0 1px color-mix(in srgb, var(--green) 52%, transparent);
+}
+
+.composer-box.is-multi-target,
+.draft-composer.is-multi-target {
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--blue) 30%, transparent);
+}
+
+.composer-box.is-multi-target:focus-within,
+.draft-composer.is-multi-target:focus-within {
+  box-shadow:
+    0 3px 14px color-mix(in srgb, var(--blue) 10%, transparent),
+    0 0 0 1px color-mix(in srgb, var(--blue) 46%, transparent);
+}
+
+.composer-editor-wrap {
+  position: relative;
+  width: 100%;
+}
+
+.composer-highlight-backdrop,
+.composer-textarea,
+.draft-textarea {
+  font-family: var(--font-body);
+  letter-spacing: normal;
+  word-spacing: normal;
+  tab-size: 4;
+  padding: 0;
+  border: none;
+  box-sizing: border-box;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  word-break: normal;
+}
+
+.composer-highlight-backdrop {
+  position: absolute;
+  top: 0;
+  left: 0;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+  color: transparent;
+  background: transparent;
+  font-size: 14px;
+  line-height: 1.52;
+  z-index: 0;
+}
+
+.composer-highlight-backdrop.is-draft {
+  font-size: 14.5px;
+  line-height: 1.58;
+}
+
+.composer-hl {
+  color: transparent;
+  background: transparent;
+  border-radius: 3.5px;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+.composer-hl-mention {
+  --hl-bg: color-mix(in srgb, var(--hl-color, var(--blue)) 16%, transparent);
+  background-color: var(--hl-bg);
+  box-shadow: 0 0 0 1.5px var(--hl-bg);
+}
+
+:root[data-theme="dark"] .composer-hl-mention {
+  --hl-bg: color-mix(in srgb, var(--hl-color, var(--blue)) 26%, rgba(255, 255, 255, 0.06));
+}
+
+.composer-hl-group {
+  --hl-bg: color-mix(in srgb, var(--blue) 14%, transparent);
+  background-color: var(--hl-bg);
+  box-shadow: 0 0 0 1.5px var(--hl-bg);
+}
+
+:root[data-theme="dark"] .composer-hl-group {
+  --hl-bg: color-mix(in srgb, var(--blue) 24%, rgba(255, 255, 255, 0.06));
+}
+
+.composer-hl-mode {
+  --hl-bg: color-mix(in srgb, var(--amber) 15%, transparent);
+  background-color: var(--hl-bg);
+  box-shadow: 0 0 0 1.5px var(--hl-bg);
+}
+
+:root[data-theme="dark"] .composer-hl-mode {
+  --hl-bg: color-mix(in srgb, var(--amber) 24%, rgba(255, 255, 255, 0.06));
+}
+
+.composer-hl-file {
+  --hl-bg: rgba(55, 53, 47, 0.08);
+  background-color: var(--hl-bg);
+  box-shadow: 0 0 0 1.5px var(--hl-bg);
+}
+
+:root[data-theme="dark"] .composer-hl-file {
+  --hl-bg: rgba(255, 255, 255, 0.11);
+}
+
+.composer-hl-tail {
+  color: transparent;
 }
 
 .composer-textarea {
+  position: relative;
+  z-index: 1;
+  display: block;
   width: 100%;
   min-height: 42px;
   max-height: 200px;
   overflow-y: auto;
   resize: none;
-  border: none;
   outline: none;
   background: transparent;
   font-size: 14px;
@@ -95,12 +221,14 @@
 }
 
 .draft-textarea {
+  position: relative;
+  z-index: 1;
+  display: block;
   width: 100%;
   min-height: 68px;
   max-height: 240px;
   overflow-y: auto;
   resize: none;
-  border: none;
   outline: none;
   background: transparent;
   font-size: 14.5px;
@@ -332,6 +460,16 @@
 
 .mention-pop.is-wide {
   width: min(440px, 100%);
+}
+
+.mention-pop.is-empty-hint {
+  width: auto;
+  max-width: min(320px, 100%);
+  padding: 7px 11px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--ink-3);
+  pointer-events: none;
 }
 
 .hash-file-left {

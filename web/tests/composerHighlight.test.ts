@@ -1,0 +1,131 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import type { Agent, CatCafePreset } from "../src/lib/api.ts";
+import {
+  buildMentionAliasTable,
+  findInlineTokensInText,
+  tokenizeComposerHighlights,
+} from "../src/lib/composerHighlight.ts";
+
+const AGENTS: Agent[] = [
+  {
+    id: "claude",
+    name: "claude",
+    displayName: "宪宪",
+    avatar: "",
+    color: "#2383e2",
+    adapter: "claude",
+    model: "claude-opus-4-6",
+    aliases: ["opus"],
+    available: true,
+    createdAt: "",
+    updatedAt: "",
+  },
+  {
+    id: "codex",
+    name: "codex",
+    displayName: "砚砚",
+    avatar: "",
+    color: "#0f7b6c",
+    adapter: "codex",
+    model: "gpt-5.4",
+    aliases: [],
+    available: true,
+    createdAt: "",
+    updatedAt: "",
+  },
+  {
+    id: "fe926b6a",
+    name: "砚砚2",
+    displayName: "砚砚2",
+    avatar: "",
+    color: "#c47f17",
+    adapter: "codex",
+    model: "gpt-5.4",
+    aliases: [],
+    available: true,
+    createdAt: "",
+    updatedAt: "",
+  },
+  {
+    id: "gemini-off",
+    name: "gemini",
+    displayName: "离线猫",
+    avatar: "",
+    color: "#999999",
+    adapter: "gemini",
+    model: "gemini-2.5-pro",
+    aliases: [],
+    available: false,
+    createdAt: "",
+    updatedAt: "",
+  },
+];
+
+const PRESETS: CatCafePreset[] = [
+  {
+    adapter: "codex",
+    nickname: "小砚",
+    breed: "",
+    minimalName: "Codex",
+    avatar: "",
+    accentColor: "#0f7b6c",
+  },
+];
+
+test("tokenizeComposerHighlights: highlights valid @mentions, @groups, #modes, and file refs", () => {
+  const input = "请 @宪宪 和 @砚砚2 看下 `web/src/components/Composer.tsx:10` @全体 #ideate";
+  const segs = tokenizeComposerHighlights(input, AGENTS, PRESETS);
+
+  assert.equal(segs.map((s) => s.text).join(""), input);
+  assert.deepEqual(
+    segs
+      .filter((s) => s.kind !== "plain")
+      .map((s) => ({ text: s.text, kind: s.kind, id: s.agent?.id })),
+    [
+      { text: "@宪宪", kind: "mention", id: "claude" },
+      { text: "@砚砚2", kind: "mention", id: "fe926b6a" },
+      { text: "`web/src/components/Composer.tsx:10`", kind: "file", id: undefined },
+      { text: "@全体", kind: "group", id: undefined },
+      { text: "#ideate", kind: "mode", id: undefined },
+    ],
+  );
+});
+
+test("tokenizeComposerHighlights: ignores emails, URLs, code blocks, CJK-attached @, and unavailable agents", () => {
+  const input = [
+    "联系 foo@claude.ai 或 https://example.com/@claude",
+    "代码里的 `@claude` 和普通 `const x = 1`",
+    "```\n@宪宪 #execute\n```",
+    "请问@宪宪 以及 @离线猫 和 @不存在 #123 #critique-extra",
+    "🐱 @opus 正常触发",
+  ].join("\n");
+
+  const segs = tokenizeComposerHighlights(input, AGENTS, PRESETS);
+  assert.equal(segs.map((s) => s.text).join(""), input);
+
+  const nonPlain = segs.filter((s) => s.kind !== "plain");
+  assert.deepEqual(
+    nonPlain.map((s) => ({ text: s.text, kind: s.kind, id: s.agent?.id })),
+    [{ text: "@opus", kind: "mention", id: "claude" }],
+  );
+});
+
+test("findInlineTokensInText: supports Chinese nicknames, preset aliases, and unavailable history agents", () => {
+  const table = buildMentionAliasTable(AGENTS, PRESETS, { includeUnavailable: true });
+  const text = "刚才 @宪宪 和 @离线猫 在 #execute 讨论，邮箱 a@codex.com 不算";
+  const hits = findInlineTokensInText(text, table);
+
+  assert.deepEqual(
+    hits.map((h) => ({
+      raw: text.slice(h.start, h.end),
+      kind: h.kind,
+      id: h.agent?.id,
+    })),
+    [
+      { raw: "@宪宪", kind: "mention", id: "claude" },
+      { raw: "@离线猫", kind: "mention", id: "gemini-off" },
+      { raw: "#execute", kind: "mode", id: undefined },
+    ],
+  );
+});

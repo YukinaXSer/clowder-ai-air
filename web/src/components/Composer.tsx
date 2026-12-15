@@ -18,6 +18,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type ReactNode,
 } from "react";
 import {
@@ -28,6 +29,10 @@ import {
   type TopicFileSearchHit,
 } from "../lib/api";
 import { computeDraftRoutingPreview } from "../lib/routingPreview";
+import {
+  tokenizeComposerHighlights,
+  type HighlightKind,
+} from "../lib/composerHighlight";
 import {
   applyCompletionReplacement,
   detectCompletionTrigger,
@@ -144,6 +149,14 @@ const MODE_TAGS = [
   { tag: "execute", label: "串行执行", sub: "按顺序逐步推进" },
 ];
 
+const HIGHLIGHT_KIND_CLASS: Record<HighlightKind, string> = {
+  plain: "",
+  mention: "composer-hl-mention",
+  group: "composer-hl-group",
+  mode: "composer-hl-mode",
+  file: "composer-hl-file",
+};
+
 interface ComposerProps {
   variant?: "chat" | "draft";
   topicId?: string;
@@ -199,6 +212,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   const lastPreviewRefreshKeyRef = useRef<string>("");
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const backdropRef = useRef<HTMLDivElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const pasteCounterRef = useRef(0);
@@ -297,8 +311,18 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     setIsFocused(true);
   }, [draft.text]);
 
-  // Auto-resize textarea height to fit content smoothly.
-  useEffect(() => {
+  const syncBackdropLayout = useCallback(() => {
+    const el = textareaRef.current;
+    const bd = backdropRef.current;
+    if (!el || !bd) return;
+    bd.style.width = `${el.clientWidth}px`;
+    bd.style.height = `${el.clientHeight}px`;
+    bd.scrollTop = el.scrollTop;
+    bd.scrollLeft = el.scrollLeft;
+  }, []);
+
+  // Auto-resize textarea height to fit content smoothly and keep highlight backdrop aligned.
+  useLayoutEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
     el.style.height = "auto";
@@ -306,7 +330,16 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     const minH = variant === "draft" ? 68 : 42;
     const next = Math.max(minH, Math.min(el.scrollHeight, maxH));
     el.style.height = `${next}px`;
-  }, [draft.text, variant]);
+    syncBackdropLayout();
+  }, [draft.text, variant, syncBackdropLayout]);
+
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => syncBackdropLayout());
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [syncBackdropLayout]);
 
   useEffect(() => {
     setSendError("");
@@ -628,6 +661,16 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
         ? hashCandidates.length
         : 0;
   const safeActiveIdx = activeCount > 0 ? Math.min(activeIdx, activeCount - 1) : 0;
+  const showUnmatchedMentionHint =
+    effectiveTrigger?.kind === "mention" &&
+    mentionQuery !== null &&
+    mentionQuery.trim().length > 0 &&
+    mentionCandidates.length === 0;
+
+  const highlightSegments = useMemo(
+    () => tokenizeComposerHighlights(draft.text, availAgents, presets),
+    [draft.text, availAgents, presets],
+  );
 
   useEffect(() => {
     setActiveIdx(0);
@@ -805,9 +848,33 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
 
   const showPopoverUp = variant === "chat";
   const popClass = showPopoverUp ? "mention-pop" : "mention-pop is-down";
+  const hasExplicitMentionToken = highlightSegments.some(
+    (seg) => seg.kind === "mention" || seg.kind === "group",
+  );
+  const isSteerable =
+    variant === "chat" &&
+    (Boolean(effectiveRoutingPreview?.steeredAgentIds?.length) ||
+      (activeAgents.length > 0 && !hasExplicitMentionToken && !effectiveRoutingPreview?.explicit));
+  const isMultiTarget = Boolean(
+    effectiveRoutingPreview?.explicit &&
+      (effectiveRoutingPreview?.targetAgentIds?.length ?? 0) >= 2,
+  );
+  const boxClassName = [
+    variant === "draft" ? "draft-composer" : "composer-box",
+    isSteerable ? "is-steerable" : "",
+    !isSteerable && isMultiTarget ? "is-multi-target" : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
 
   const inner = (
-    <div className={variant === "draft" ? "draft-composer" : "composer-box"}>
+    <div className={boxClassName}>
+      {showUnmatchedMentionHint && (
+        <div ref={popoverRef} className={`${popClass} is-empty-hint`} role="status">
+          未匹配到可用成员，将作为普通文本发送
+        </div>
+      )}
+
       {activeKind === "mention" && (
         <div ref={popoverRef} className={popClass}>
           {mentionCandidates.map((item, idx) => (
@@ -977,13 +1044,40 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
         </div>
       )}
 
-      <textarea
-        ref={textareaRef}
-        autoFocus={autoFocus}
-        className={variant === "draft" ? "draft-textarea" : "composer-textarea"}
-        value={draft.text}
-        rows={variant === "draft" ? 3 : 2}
-        placeholder={placeholder}
+      <div className="composer-editor-wrap">
+        <div
+          ref={backdropRef}
+          aria-hidden="true"
+          className={`composer-highlight-backdrop${variant === "draft" ? " is-draft" : ""}`}
+        >
+          {highlightSegments.map((seg, idx) =>
+            seg.kind === "plain" ? (
+              <span key={idx}>{seg.text}</span>
+            ) : (
+              <mark
+                key={idx}
+                className={`composer-hl ${HIGHLIGHT_KIND_CLASS[seg.kind]}`}
+                style={
+                  seg.color
+                    ? ({ "--hl-color": seg.color } as CSSProperties)
+                    : undefined
+                }
+              >
+                {seg.text}
+              </mark>
+            ),
+          )}
+          <span className="composer-hl-tail">{"\u200b"}</span>
+        </div>
+
+        <textarea
+          ref={textareaRef}
+          autoFocus={autoFocus}
+          className={variant === "draft" ? "draft-textarea" : "composer-textarea"}
+          value={draft.text}
+          rows={variant === "draft" ? 3 : 2}
+          placeholder={placeholder}
+          onScroll={syncBackdropLayout}
         onFocus={(e) => {
           setIsFocused(true);
           syncSelectionFromEl(e.currentTarget);
@@ -1055,6 +1149,10 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
               if (triggerKey) setDismissedKey(triggerKey);
               return;
             }
+          } else if (showUnmatchedMentionHint && e.key === "Escape") {
+            e.preventDefault();
+            if (triggerKey) setDismissedKey(triggerKey);
+            return;
           }
           if (e.key === "Enter" && !e.shiftKey) {
             e.preventDefault();
@@ -1062,6 +1160,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
           }
         }}
       />
+      </div>
 
       <input
         ref={fileInputRef}

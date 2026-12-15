@@ -1,4 +1,10 @@
-import type { Agent, RoutingDecision } from "./api";
+import type { Agent, RoutingDecision } from "./api.ts";
+import {
+  buildMentionAliasTable,
+  GROUP_MENTION_TOKENS,
+  isMentionBoundaryAfter,
+  isMentionBoundaryBefore,
+} from "./composerHighlight.ts";
 
 export interface RoutingPreviewSummary {
   kind: "explicit" | "steer" | "fallback" | "empty";
@@ -18,18 +24,6 @@ function stripNonMentionText(text: string): string {
     .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, " ");
 }
 
-function isBoundaryBefore(text: string, idx: number): boolean {
-  if (idx <= 0) return true;
-  const ch = text[idx - 1];
-  return !/[\p{L}\p{N}_.]/u.test(ch);
-}
-
-function isBoundaryAfter(text: string, idx: number): boolean {
-  if (idx >= text.length) return true;
-  const ch = text[idx];
-  return !/[\p{L}\p{N}_-]/u.test(ch);
-}
-
 function hasHashTag(text: string, tag: string): boolean {
   const low = stripNonMentionText(text).toLowerCase();
   const target = `#${tag.toLowerCase()}`;
@@ -38,41 +32,12 @@ function hasHashTag(text: string, tag: string): boolean {
     const i = low.indexOf(target, pos);
     if (i < 0) return false;
     const after = i + target.length;
-    if (isBoundaryBefore(low, i) && isBoundaryAfter(low, after)) {
+    if (isMentionBoundaryBefore(low, i) && isMentionBoundaryAfter(low, after)) {
       return true;
     }
     pos = i + 1;
   }
   return false;
-}
-
-interface AliasEntry {
-  aliasLower: string;
-  agentId: string;
-}
-
-function buildAliasTable(availAgents: Agent[]): AliasEntry[] {
-  const list: AliasEntry[] = [];
-  const seen = new Set<string>();
-  for (const a of availAgents) {
-    const candidates = [a.name, a.displayName, ...(a.aliases ?? [])];
-    for (const raw of candidates) {
-      const clean = raw.trim().replace(/^@+/, "");
-      if (!clean) continue;
-      const low = clean.toLowerCase();
-      const key = `${low}\0${a.id}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      list.push({ aliasLower: low, agentId: a.id });
-    }
-  }
-  list.sort((a, b) => {
-    if (b.aliasLower.length !== a.aliasLower.length) {
-      return b.aliasLower.length - a.aliasLower.length;
-    }
-    return a.aliasLower.localeCompare(b.aliasLower);
-  });
-  return list;
 }
 
 /**
@@ -87,7 +52,7 @@ export function computeDraftRoutingPreview(
   const availAgents = agents.filter((a) => a.available);
   const availOrder = availAgents.map((a) => a.id);
   const availSet = new Set(availOrder);
-  const table = buildAliasTable(availAgents);
+  const table = buildMentionAliasTable(availAgents);
 
   const low = stripNonMentionText(text).toLowerCase();
   const matched: string[] = [];
@@ -100,12 +65,12 @@ export function computeDraftRoutingPreview(
   };
 
   for (let i = 0; i < low.length; i++) {
-    if (low[i] !== "@" || !isBoundaryBefore(low, i)) continue;
+    if (low[i] !== "@" || !isMentionBoundaryBefore(low, i)) continue;
     const rest = low.slice(i + 1);
 
     let consumed = 0;
-    for (const grp of ["all", "全体", "topic", "thread", "本帖", "本话题"]) {
-      if (rest.startsWith(grp) && isBoundaryAfter(rest, grp.length)) {
+    for (const grp of GROUP_MENTION_TOKENS) {
+      if (rest.startsWith(grp) && isMentionBoundaryAfter(rest, grp.length)) {
         for (const id of availOrder) add(id);
         consumed = grp.length;
         break;
@@ -117,8 +82,11 @@ export function computeDraftRoutingPreview(
     }
 
     for (const entry of table) {
-      if (rest.startsWith(entry.aliasLower) && isBoundaryAfter(rest, entry.aliasLower.length)) {
-        add(entry.agentId);
+      if (
+        rest.startsWith(entry.aliasLower) &&
+        isMentionBoundaryAfter(rest, entry.aliasLower.length)
+      ) {
+        add(entry.agent.id);
         i += entry.aliasLower.length;
         break;
       }
