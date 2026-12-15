@@ -1,6 +1,12 @@
 import { ChevronDown, Folder, MessageSquare, RefreshCw, Settings, Upload } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api, type Agent, type Project } from "../lib/api";
+import { api, type Agent, type Project, type Topic } from "../lib/api";
+import {
+  resolveInitialNewTopicLeadAgentId,
+  resolveInitialNewTopicProjectId,
+  writeLastNewTopicLeadAgentId,
+  writeLastNewTopicProjectId,
+} from "../lib/newTopicPrefs";
 import {
   Composer,
   extractDroppedFiles,
@@ -14,6 +20,7 @@ import "./NewTopicDraft.css";
 interface NewTopicDraftProps {
   projects: Project[];
   agents: Agent[];
+  topics?: Topic[];
   draft: TopicDraft;
   onDraftChange: (updater: TopicDraft | ((prev: TopicDraft) => TopicDraft)) => void;
   onRegisterProjectPath: (dirPath: string) => Promise<Project>;
@@ -37,6 +44,7 @@ interface NewTopicDraftProps {
 export function NewTopicDraft({
   projects,
   agents,
+  topics = [],
   draft,
   onDraftChange,
   onRegisterProjectPath,
@@ -45,10 +53,14 @@ export function NewTopicDraft({
   onCreateAndSend,
 }: NewTopicDraftProps) {
   const [title, setTitle] = useState("");
-  const [selectedProjectId, setSelectedProjectId] = useState<string | null>(
-    () => projects[0]?.id ?? null,
+  const userPickedProjectRef = useRef(false);
+  const userPickedLeadRef = useRef(false);
+  const [selectedProjectId, setSelectedProjectId] = useState<string | null>(() =>
+    resolveInitialNewTopicProjectId({ projects, topics }),
   );
-  const [leadAgentId, setLeadAgentId] = useState("");
+  const [leadAgentId, setLeadAgentId] = useState(() =>
+    resolveInitialNewTopicLeadAgentId({ agents, topics }),
+  );
   const [pickerOpen, setPickerOpen] = useState(false);
   const [dragActive, setDragActive] = useState(false);
   const [dropNotice, setDropNotice] = useState("");
@@ -77,14 +89,16 @@ export function NewTopicDraft({
   const dragDepthRef = useRef(0);
   const composerRef = useRef<ComposerHandle>(null);
 
-  // Sync default project when projects load asynchronously on first boot.
-  const initializedRef = useRef(false);
+  // Sync remembered or latest-topic defaults when async data loads before user picks explicitly.
   useEffect(() => {
-    if (!initializedRef.current && projects.length > 0 && selectedProjectId === null) {
-      initializedRef.current = true;
-      setSelectedProjectId(projects[0].id);
-    }
-  }, [projects, selectedProjectId]);
+    if (userPickedProjectRef.current) return;
+    setSelectedProjectId(resolveInitialNewTopicProjectId({ projects, topics }));
+  }, [projects, topics]);
+
+  useEffect(() => {
+    if (userPickedLeadRef.current) return;
+    setLeadAgentId(resolveInitialNewTopicLeadAgentId({ agents, topics }));
+  }, [agents, topics]);
 
   const selectedProject = useMemo(
     () => projects.find((p) => p.id === selectedProjectId) ?? null,
@@ -148,7 +162,11 @@ export function NewTopicDraft({
               agents={agents}
               leadAgentId={leadAgentId}
               placement="hero"
-              onSelect={(nextId) => setLeadAgentId(nextId)}
+              onSelect={(nextId) => {
+                userPickedLeadRef.current = true;
+                setLeadAgentId(nextId);
+                writeLastNewTopicLeadAgentId(nextId);
+              }}
             />
           </div>
 
@@ -195,6 +213,8 @@ export function NewTopicDraft({
             notice={dropNotice}
             onClearNotice={() => setDropNotice("")}
             onSend={async (content, attachmentIds) => {
+              writeLastNewTopicProjectId(selectedProjectId);
+              writeLastNewTopicLeadAgentId(leadAgentId);
               await onCreateAndSend({
                 title: title.trim(),
                 projectId: selectedProjectId,
@@ -224,17 +244,20 @@ export function NewTopicDraft({
                     selectedPaths={selectedProject ? [selectedProject.path] : []}
                     allowNone
                     onSelectProject={(p) => {
-                      initializedRef.current = true;
+                      userPickedProjectRef.current = true;
                       setSelectedProjectId(p.id);
+                      writeLastNewTopicProjectId(p.id);
                     }}
                     onSelectPath={async (dirPath) => {
-                      initializedRef.current = true;
+                      userPickedProjectRef.current = true;
                       const registered = await onRegisterProjectPath(dirPath);
                       setSelectedProjectId(registered.id);
+                      writeLastNewTopicProjectId(registered.id);
                     }}
                     onSelectNone={() => {
-                      initializedRef.current = true;
+                      userPickedProjectRef.current = true;
                       setSelectedProjectId(null);
+                      writeLastNewTopicProjectId(null);
                     }}
                     onClose={() => setPickerOpen(false)}
                   />

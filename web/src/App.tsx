@@ -10,6 +10,7 @@ import { EMPTY_DRAFT, type DraftAttachment, type TopicDraft } from "./components
 import { DataView } from "./components/DataView";
 import { LibraryView } from "./components/LibraryView";
 import { NewTopicDraft } from "./components/NewTopicDraft";
+import { writeLastNewTopicLeadAgentId } from "./lib/newTopicPrefs";
 import { ScenePanel } from "./components/ScenePanel";
 import { SearchModal } from "./components/SearchModal";
 import {
@@ -1288,6 +1289,7 @@ export function App() {
                 await refreshTopics();
               }}
               onSetLeadAgent={async (leadAgentId) => {
+                writeLastNewTopicLeadAgentId(leadAgentId);
                 const updated = await api.updateTopic(activeTopic.id, { leadAgentId });
                 updateKnownTopic(updated);
               }}
@@ -1374,6 +1376,7 @@ export function App() {
           <NewTopicDraft
             projects={projects}
             agents={agents}
+            topics={topics}
             draft={draftsByKey[NEW_TOPIC_DRAFT_KEY] ?? EMPTY_DRAFT}
             onDraftChange={(updater) => updateDraftForKey(NEW_TOPIC_DRAFT_KEY, updater)}
             onRegisterProjectPath={handleRegisterProjectPath}
