@@ -221,15 +221,6 @@
   text-align: right;
 }
 
-.usage-quota-win-meta {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-height: 15px;
-  font-variant-numeric: tabular-nums;
-}
-
 .usage-quota-legend {
   font-size: 11px;
   font-weight: 400;

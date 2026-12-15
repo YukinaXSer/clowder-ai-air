@@ -1,8 +1,17 @@
-/* QuotaBar — progress bar with time-based even-pace sliding marker */
+/* QuotaBar — progress bar with circular time-based pace slider & right pace slot */
+
+.quota-bar-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  flex: none;
+}
 
 .quota-bar-track {
   position: relative;
   flex: 1;
+  min-width: 0;
   height: 6px;
   border-radius: 99px;
   background: var(--hairline);
@@ -37,48 +46,53 @@
   background: var(--danger);
 }
 
-.quota-bar-slider {
+.quota-bar-knob {
   position: absolute;
-  top: -3px;
-  bottom: -3px;
-  width: 2.5px;
-  transform: translateX(-50%);
+  top: 50%;
+  width: 10px;
+  height: 10px;
+  transform: translate(-50%, -50%);
   border-radius: 99px;
-  background: var(--ink-strong);
-  box-shadow: 0 0 0 1.5px var(--quota-bar-halo, var(--paper));
-  transition: left 0.25s ease;
+  background: var(--quota-bar-halo, var(--paper));
+  border: 2px solid var(--ink-strong);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.15);
+  transition: left 0.25s ease, border-color 0.2s ease;
   pointer-events: none;
 }
 
-.quota-bar-slider.is-fast {
-  background: var(--ink-strong);
+.quota-bar-knob.is-fast {
+  border-color: var(--amber);
 }
 
-.quota-bar-slider.is-slow {
-  background: var(--ink-2);
+.quota-bar-knob.is-slow {
+  border-color: var(--green);
 }
 
-.quota-bar-slider.is-even {
-  background: var(--ink-strong);
+.quota-bar-knob.is-even {
+  border-color: var(--ink-strong);
 }
 
-.quota-pace-tag {
+.quota-pace-slot {
+  width: 58px;
+  flex-shrink: 0;
+  text-align: right;
   font-size: 11px;
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-  color: var(--ink-3);
-  white-space: nowrap;
-}
-
-.quota-pace-tag.is-fast {
-  color: var(--amber);
   font-weight: 600;
-}
-
-.quota-pace-tag.is-slow {
-  color: var(--green);
-}
-
-.quota-pace-tag.is-even {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
   color: var(--ink-3);
+}
+
+.quota-pace-slot.is-fast {
+  color: var(--amber);
+}
+
+.quota-pace-slot.is-slow {
+  color: var(--green);
+  font-weight: 500;
+}
+
+.quota-pace-slot.is-even {
+  color: var(--ink-3);
+  font-weight: 500;
 }

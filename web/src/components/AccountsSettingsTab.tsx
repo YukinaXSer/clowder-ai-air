@@ -22,7 +22,7 @@ import {
 } from "../lib/api";
 import { computeQuotaPace } from "../lib/quotaPace";
 import { AVATAR_SIZE, AgentAvatar, HarnessGlyph } from "./AgentAvatar";
-import { QuotaBar, QuotaPaceTag, type QuotaBarTone } from "./QuotaBar";
+import { QuotaBar, type QuotaBarTone } from "./QuotaBar";
 import "./AccountsSettingsTab.css";
 
 interface AccountsSettingsTabProps {
@@ -968,43 +968,50 @@ export function AccountsSettingsTab({
                           {!acc.lapsed && (
                             <>
                               {acc.quota?.windows && acc.quota.windows.length > 0 ? (
-                                <div className="acct-quota-list">
-                                  {acc.quota.windows.map((w) => {
-                                    if (w.display && w.usedPercent === 0) {
-                                      return (
-                                        <div key={w.name} className="acct-q-head">
-                                          <span className="acct-q-name">{w.name}</span>
-                                          <span className="acct-q-pct">{w.display}</span>
-                                        </div>
-                                      );
-                                    }
-                                    const pace = computeQuotaPace(w, false);
-                                    return (
-                                      <div key={w.name} className="acct-q-win" title={pace?.tooltip}>
-                                        <div className="acct-q-head">
-                                          <span className="acct-q-name">{w.name}</span>
-                                          <span className="acct-q-right">
-                                            {w.resetsAt && (
-                                              <span className="acct-q-reset">
-                                                {fmtResetShort(w.resetsAt)}
+                                (() => {
+                                  const hasAnyPace = acc.quota.windows.some(
+                                    (win) => !(win.display && win.usedPercent === 0) && computeQuotaPace(win, false) !== null,
+                                  );
+                                  return (
+                                    <div className="acct-quota-list">
+                                      {acc.quota.windows.map((w) => {
+                                        if (w.display && w.usedPercent === 0) {
+                                          return (
+                                            <div key={w.name} className="acct-q-head">
+                                              <span className="acct-q-name">{w.name}</span>
+                                              <span className="acct-q-pct">{w.display}</span>
+                                            </div>
+                                          );
+                                        }
+                                        const pace = computeQuotaPace(w, false);
+                                        return (
+                                          <div key={w.name} className="acct-q-win" title={pace?.tooltip}>
+                                            <div className="acct-q-head">
+                                              <span className="acct-q-name">{w.name}</span>
+                                              <span className="acct-q-right">
+                                                {w.resetsAt && (
+                                                  <span className="acct-q-reset">
+                                                    {fmtResetShort(w.resetsAt)}
+                                                  </span>
+                                                )}
+                                                <span className="acct-q-pct">
+                                                  已用 {Math.round(w.usedPercent)}%
+                                                </span>
                                               </span>
-                                            )}
-                                            {pace && <QuotaPaceTag pace={pace} />}
-                                            <span className="acct-q-pct">
-                                              已用 {Math.round(w.usedPercent)}%
-                                            </span>
-                                          </span>
-                                        </div>
-                                        <QuotaBar
-                                          fillPct={w.usedPercent}
-                                          tone={barTone(w.usedPercent)}
-                                          pace={pace}
-                                          haloColor="var(--subtle)"
-                                        />
-                                      </div>
-                                    );
-                                  })}
-                                </div>
+                                            </div>
+                                            <QuotaBar
+                                              fillPct={w.usedPercent}
+                                              tone={barTone(w.usedPercent)}
+                                              pace={pace}
+                                              reservePaceSlot={hasAnyPace}
+                                              haloColor="var(--subtle)"
+                                            />
+                                          </div>
+                                        );
+                                      })}
+                                    </div>
+                                  );
+                                })()
                               ) : acc.quota?.error ? (
                                 <div className="acct-quota-hint is-err">{acc.quota.error}</div>
                               ) : busyRefreshId === acc.id ? (

@@ -26,7 +26,7 @@ import {
   type UsageSummaryResponse,
 } from "../lib/api";
 import { computeQuotaPace } from "../lib/quotaPace";
-import { QuotaBar, QuotaPaceTag, type QuotaBarTone } from "./QuotaBar";
+import { QuotaBar, type QuotaBarTone } from "./QuotaBar";
 import "./UsagePage.css";
 import "./UsageQuotas.css";
 import "./UsagePriceModal.css";
@@ -700,8 +700,8 @@ function OverviewTab({
             <span className="usage-sec-title" style={{ cursor: "default" }}>
               本机订阅额度
               <span className="usage-sec-count">{cards.length}</span>
-              <span className="usage-quota-legend" title="竖线位置代表当前时间下按匀速消耗的预期比例">
-                竖线为匀速预期
+              <span className="usage-quota-legend" title="圆点滑块位置代表当前时间下按匀速消耗的预期比例">
+                圆点为匀速预期
               </span>
             </span>
             <div className="usage-sec-actions">
@@ -1118,6 +1118,11 @@ function QuotaCardView({
     return out;
   }, [card.windows]);
 
+  const hasAnyPace = useMemo(
+    () => (card.windows ?? []).some((w) => !w.display && computeQuotaPace(w, showRemaining, nowMs) !== null),
+    [card.windows, showRemaining, nowMs],
+  );
+
   return (
     <div className="usage-quota-card">
       <div className="usage-quota-top">
@@ -1171,21 +1176,21 @@ function QuotaCardView({
                     <div className="usage-quota-win-head">
                       <span className="usage-quota-win-name">{w.name}</span>
                       <span className="usage-quota-win-nums">
+                        {w.resetsAt && (
+                          <span className="usage-quota-reset">{fmtResetCountdown(w.resetsAt, nowMs)}</span>
+                        )}
                         <span className="usage-quota-pct">
                           {w.display ? w.display : `${pctShown}%`}
                         </span>
                       </span>
                     </div>
                     {!w.display && (
-                      <QuotaBar fillPct={fillPct} tone={tone} pace={pace} />
-                    )}
-                    {(w.resetsAt || pace) && (
-                      <div className="usage-quota-win-meta">
-                        <span className="usage-quota-reset">
-                          {w.resetsAt ? fmtResetCountdown(w.resetsAt, nowMs) : ""}
-                        </span>
-                        {pace && <QuotaPaceTag pace={pace} />}
-                      </div>
+                      <QuotaBar
+                        fillPct={fillPct}
+                        tone={tone}
+                        pace={pace}
+                        reservePaceSlot={hasAnyPace}
+                      />
                     )}
                   </div>
                 );
