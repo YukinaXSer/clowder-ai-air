@@ -55,6 +55,8 @@ func main() {
 		err = runSessionCLI(os.Args[2:], defaultDB, os.Stdout)
 	case "peer":
 		err = runPeerCLI(os.Args[2:], defaultDB, os.Stdin, os.Stdout)
+	case "handoff":
+		err = runHandoffCLI(os.Args[2:], defaultDB, os.Stdin, os.Stdout)
 	case "work":
 		err = runWorkCLI(os.Args[2:], defaultDB, os.Stdout)
 	case "library", "lib":
@@ -100,7 +102,7 @@ func printMainHelp(out io.Writer) {
   clowder version                                           查看当前版本
 
 内部/协作子命令:
-  clowder library / accounts / browser / search / mcp / db / session / peer / work / emit / ping
+  clowder library / accounts / browser / search / mcp / db / session / peer / handoff / work / emit / ping
 `, formatVersionString())
 }
 

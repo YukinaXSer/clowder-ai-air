@@ -271,6 +271,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/v1/peers/topics", s.handleListPeerTopics)
 	s.mux.HandleFunc("GET /api/v1/peers/topics/{id}", s.handlePeekPeerTopic)
 	s.mux.HandleFunc("POST /api/v1/topics/{id}/ping", s.handlePingHuman)
+	s.mux.HandleFunc("POST /api/v1/topics/{id}/handoff", s.handleQueueHandoff)
 	s.mux.HandleFunc("POST /api/v1/topics/{id}/read", s.handleMarkTopicRead)
 	s.mux.HandleFunc("POST /api/v1/topics/{id}/dismiss", s.handleDismissNeedsReply)
 	s.mux.HandleFunc("POST /api/v1/topics/{id}/decisions/{msgId}/resolve", s.handleResolveDecision)
@@ -1329,6 +1330,45 @@ func (s *Server) handlePingHuman(w http.ResponseWriter, r *http.Request) {
 		TopicID:     topicID,
 		FromAgentID: body.FromAgentID,
 		Reason:      body.Reason,
+	})
+	if errors.Is(err, store.ErrNotFound) {
+		writeErr(w, http.StatusNotFound, err)
+		return
+	}
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleQueueHandoff(w http.ResponseWriter, r *http.Request) {
+	topicID := r.PathValue("id")
+	var body struct {
+		FromAgentID string   `json:"fromAgentId"`
+		Target      string   `json:"target"`
+		Targets     []string `json:"targets"`
+		Goal        string   `json:"goal"`
+		ThenNotify  string   `json:"thenNotify"`
+		Title       string   `json:"title"`
+		Parallel    bool     `json:"parallel"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	targets := append([]string(nil), body.Targets...)
+	if strings.TrimSpace(body.Target) != "" {
+		targets = append(targets, body.Target)
+	}
+	res, err := s.engine.QueueHandoff(r.Context(), engine.QueueHandoffInput{
+		TopicID:     topicID,
+		FromAgentID: body.FromAgentID,
+		Targets:     targets,
+		Goal:        body.Goal,
+		ThenNotify:  body.ThenNotify,
+		Title:       body.Title,
+		Parallel:    body.Parallel,
 	})
 	if errors.Is(err, store.ErrNotFound) {
 		writeErr(w, http.StatusNotFound, err)

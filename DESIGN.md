@@ -30,7 +30,7 @@
 1. **显式指令与本地确定性回退（0 延迟）**：
    - 人类显式 `@成员`（支持 `@all`/`@全体`/`@本话题` 与 `#execute`/`#ideate`/`#critique` 标签）或点击拍板卡；
    - 未写 `@` 时：若有成员正在干活，优先实时插话（`Steer`）；否则走本地确定性回退（话题统筹 → 上次 `@` → 最近回复 → 话题偏好 → 首个可用成员）；
-   - Agent 末尾显式协作动作：`handoff(to, goal)`、`parallel(tasks, then)`、`done`（未调任何动作默认 `done` 安静落回 `空闲` + 人类未读，零客套 ping-pong）；
+   - Agent 显式协作动作：`"$CLOWDER_BIN" handoff` CLI 命令或回复末尾 `clowder-action` 块（`handoff(to, goal)`、`parallel(tasks, then)`、`done`，未调任何动作默认 `done` 安静落回 `空闲` + 人类未读，零客套 ping-pong）；
    - Agent 真正需要人类拍板、选型或补充关键信息时，调用内置命令 `"$CLOWDER_BIN" ping "<简短原因>"` 主动 `@` 人类，将话题置顶进「待我回复」（看一眼不消，回复或点已知晓才消）。
 2. **运行中实时插话（`Steer`）、跨话题感知与同伴私聊（`dm` 通道）**：
    - `internal/runtime` 的 `RunHandle` 暴露 `Steer(ctx, text)`：Claude 通过双向 `stream-json`、Codex 通过 `codex app-server --stdio`（`turn/steer`）原生支持运行中途注入消息，不支持的适配器自动降级为轮末排队；

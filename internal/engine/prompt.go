@@ -86,11 +86,22 @@ func BuildSystemPrompt(self store.Agent, topic store.Topic, allAgents []store.Ag
 
 	fmt.Fprintf(&b, "\n# 显式协作动作协议（Layer 1）\n")
 	fmt.Fprintf(&b, "- 正常用人话汇报结论；普通正文里的 `@某人` 不会自动触发其他成员，也不会把话题标成「等你回复」（人类会通过未读消息自然看到你的发言）。\n")
-	fmt.Fprintf(&b, "- 若本轮结束需要触发下一步，请在回复**最末尾**附单个 ```clowder-action JSON 块：\n")
+	if cliEnabled && len(teammates) > 0 {
+		fmt.Fprintf(&b, "- **推荐用 CLI 命令交接（最稳，不受正文排版位置影响）**：\n")
+		fmt.Fprintf(&b, "  - 交接给下一位：`\"$CLOWDER_BIN\" handoff <同伴ID> \"下一步明确目标\"`（多人并行：`\"$CLOWDER_BIN\" handoff <id1,id2> \"目标\" [--then <汇总成员ID|human>]`）\n")
+	}
+	fmt.Fprintf(&b, "- 也可在回复**最末尾**（其后不要再加正文）附单个 ```clowder-action JSON 块：\n")
 	fmt.Fprintf(&b, "  - 交接给同伴：`{\"action\":\"handoff\",\"targets\":[\"codex\"],\"goal\":\"审校改动并补测试\"}`\n")
 	fmt.Fprintf(&b, "  - 并行派发并汇合：`{\"action\":\"parallel\",\"targets\":[\"codex\",\"gemini\"],\"goal\":\"分别检查后端与前端\",\"thenNotify\":\"human\"}`\n")
 	fmt.Fprintf(&b, "  - 直接收口（默认，可不写块）：`{\"action\":\"done\"}`\n")
 	fmt.Fprintf(&b, "  - 顺带命名或刷新话题标题（已被人类手动改名除外）：可在上述 JSON 中附 `\"title\":\"简短准确标题\"`（建议 4–16 字，例如 `{\"action\":\"done\",\"title\":\"登录鉴权重构\"}`）\n")
+	if len(teammates) > 0 {
+		fmt.Fprintf(&b, "- **双猫/多猫接力协作准则**：只要共同推进的任务尚未到达里程碑，或仍需同伴审校、对照、复核与续跑，**不要用 `done`（或省略动作）直接截断循环**，请显式 `handoff` 交给下一位继续。")
+		if cliEnabled {
+			fmt.Fprintf(&b, "（`peer send` 仅用于双方并行干活时私下对齐细节，**不会触发公屏下一轮接力**；阶段性结论落地后仍须在公屏显式 `handoff`。）")
+		}
+		fmt.Fprintf(&b, "\n")
+	}
 
 	if cliEnabled {
 		b.WriteString("\n# 主动 @ 人类（仅在需要人类介入时调用）\n")
@@ -343,7 +354,7 @@ func buildTurnPromptWithLimit(
 	}
 
 	if len(result.ActivePeers) > 0 {
-		fmt.Fprintf(&b, "[本话题并发状态] %s 正在回复中（尚未完成，完成后你会在下一轮看到其完整发言）。\n\n", strings.Join(result.ActivePeers, "、"))
+		fmt.Fprintf(&b, "[本话题并发状态] %s 正在回复中（尚未完成；本轮双方各自结束后系统不会自动续聊，如需对方审校、汇合或继续推进，请显式 handoff 给对方）。\n\n", strings.Join(result.ActivePeers, "、"))
 	}
 
 	if critique {

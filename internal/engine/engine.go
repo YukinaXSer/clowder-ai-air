@@ -63,6 +63,21 @@ type PingHumanResult struct {
 	Reason string      `json:"reason"`
 }
 
+type QueueHandoffInput struct {
+	TopicID     string   `json:"topicId"`
+	FromAgentID string   `json:"fromAgentId"`
+	Targets     []string `json:"targets"`
+	Goal        string   `json:"goal"`
+	ThenNotify  string   `json:"thenNotify,omitempty"`
+	Title       string   `json:"title,omitempty"`
+	Parallel    bool     `json:"parallel,omitempty"`
+}
+
+type QueueHandoffResult struct {
+	FromAgentID string             `json:"fromAgentId"`
+	Action      store.ActionIntent `json:"action"`
+}
+
 type slotKey struct {
 	topicID string
 	agentID string
@@ -92,6 +107,7 @@ type agentSlot struct {
 	activeSeg     *runSegment
 	dmSentTargets map[slotKey]bool
 	pingReason    string
+	pendingAction *store.ActionIntent
 	startedAt     time.Time
 	lastActivity  string
 	recentTools   []string
@@ -783,6 +799,87 @@ func (e *Engine) PingHuman(ctx context.Context, in PingHumanInput) (PingHumanRes
 	return PingHumanResult{Topic: updated, Reason: reason}, nil
 }
 
+// QueueHandoff records an explicit handoff / parallel action on the sender's currently
+// active public turn so it fires deterministically on turn completion regardless of
+// trailing prose or segment splits (`$CLOWDER_BIN handoff`).
+func (e *Engine) QueueHandoff(ctx context.Context, in QueueHandoffInput) (QueueHandoffResult, error) {
+	tp, err := e.store.GetTopic(ctx, strings.TrimSpace(in.TopicID))
+	if err != nil {
+		return QueueHandoffResult{}, err
+	}
+	if tp.Archived {
+		return QueueHandoffResult{}, errors.New("话题已归档，无法交接")
+	}
+
+	agents, err := e.store.ListResolvedAgents(ctx)
+	if err != nil {
+		return QueueHandoffResult{}, err
+	}
+	fromID := resolveSingleAgent(in.FromAgentID, agents)
+	if fromID == "" {
+		return QueueHandoffResult{}, fmt.Errorf("unknown sender agent %q", in.FromAgentID)
+	}
+
+	var rawTargets []string
+	for _, item := range in.Targets {
+		for _, part := range strings.Split(item, ",") {
+			if p := strings.TrimSpace(part); p != "" {
+				rawTargets = append(rawTargets, p)
+			}
+		}
+	}
+	targets := resolveUniqueTargets(rawTargets, fromID, agents)
+	if len(targets) == 0 {
+		return QueueHandoffResult{}, errors.New("未找到可用的交接目标成员（不能交接给自己或离线成员）")
+	}
+
+	actionKind := "handoff"
+	if in.Parallel || len(targets) > 1 {
+		actionKind = "parallel"
+	} else {
+		targets = targets[:1]
+	}
+
+	thenNotify := strings.TrimSpace(in.ThenNotify)
+	if actionKind == "parallel" {
+		if thenNotify == "" || strings.EqualFold(thenNotify, "human") {
+			thenNotify = "human"
+		} else if id := resolveSingleAgent(thenNotify, agents); id != "" {
+			thenNotify = id
+		} else {
+			return QueueHandoffResult{}, fmt.Errorf("unknown thenNotify target %q", in.ThenNotify)
+		}
+	} else {
+		thenNotify = ""
+	}
+
+	act := store.ActionIntent{
+		Action:     actionKind,
+		Targets:    targets,
+		Goal:       strings.TrimSpace(in.Goal),
+		ThenNotify: thenNotify,
+		Title:      strings.TrimSpace(in.Title),
+	}
+
+	e.mu.Lock()
+	s := e.slots[slotKey{topicID: tp.ID, agentID: fromID}]
+	if s == nil || !s.busy {
+		e.mu.Unlock()
+		return QueueHandoffResult{}, errors.New("当前成员不在运行回合中，无法登记交接")
+	}
+	if s.activeChannel == store.ChannelDM {
+		e.mu.Unlock()
+		return QueueHandoffResult{}, errors.New("私聊（dm）回合不能直接触发公屏交接，请先通过 peer send 回复或回到主对话")
+	}
+	s.pendingAction = &act
+	e.mu.Unlock()
+
+	return QueueHandoffResult{
+		FromAgentID: fromID,
+		Action:      act,
+	}, nil
+}
+
 // DismissNeedsReply clears an active `needs_reply` or `error` state back to `idle` (or `working` if busy).
 func (e *Engine) DismissNeedsReply(ctx context.Context, topicID string) (store.Topic, error) {
 	tp, err := e.store.GetTopic(ctx, topicID)
@@ -1222,6 +1319,7 @@ func (e *Engine) drainSlot(key slotKey, s *agentSlot) {
 		s.handle = nil
 		s.dmSentTargets = nil
 		s.pingReason = ""
+		s.pendingAction = nil
 		s.lastActivity = ""
 		s.recentTools = nil
 		s.recentPaths = nil
@@ -1836,11 +1934,14 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 
 	stopFlusher()
 	msg, initialSeq, rawReply, finalThinking, finalTools, segHasProgress, didSplit, allSegMsgIDs := seg.finish()
-	cleanReply, act := ExtractActionBlock(rawReply, agent.ID, allAgents)
+	cleanReply, textAct := ExtractActionBlock(rawReply, agent.ID, allAgents)
 
 	e.mu.Lock()
 	turnPingReason := slot.pingReason
+	pendingAct := slot.pendingAction
+	slot.pendingAction = nil
 	e.mu.Unlock()
+	act := mergeTurnActions(textAct, pendingAct)
 
 	// If a mid-turn steer opened a fresh trailing segment right as the runtime exited
 	// cleanly with zero additional output and no work attachments, discard the empty trailing stub.
@@ -1868,6 +1969,30 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 				})
 				e.broker.Publish(task.topicID, SSEEvent{Type: "message_deleted", Data: map[string]any{"messageId": msg.ID}})
 				e.broker.Publish(task.topicID, SSEEvent{Type: "agent_status", Data: map[string]any{"agentId": agent.ID, "status": "idle"}})
+				if channel == store.ChannelPublic && act != nil {
+					if act.Title != "" {
+						e.maybeApplyAgentTopicTitle(task.topicID, act.Title)
+					}
+					var prevMsg store.Message
+					for i := len(allSegMsgIDs) - 1; i >= 0; i-- {
+						pid := allSegMsgIDs[i]
+						if pid == "" || pid == msg.ID {
+							continue
+						}
+						if loaded, lErr := e.store.GetMessage(context.Background(), pid); lErr == nil {
+							prevMsg = loaded
+							break
+						}
+					}
+					if prevMsg.ID != "" {
+						prevMsg.Action = act
+						_ = e.store.UpdateMessage(context.Background(), prevMsg)
+						e.broker.Publish(task.topicID, SSEEvent{Type: "message_done", Data: prevMsg})
+						e.handlePostCompletion(task.topicID, agent, prevMsg, allAgents)
+						return
+					}
+				}
+				e.settleTopicWhenIdle(task.topicID, agent.ID, "")
 				return
 			}
 		}

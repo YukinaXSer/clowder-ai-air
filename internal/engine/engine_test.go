@@ -2081,3 +2081,169 @@ func TestConcurrentPublicInterjectionPreservesCompletedPreOutput(t *testing.T) {
 			msgs[0].SenderType, msgs[1].AgentID, msgs[2].SenderType, msgs[3].AgentID)
 	}
 }
+
+func TestExtractActionBlockTrailingProseFallback(t *testing.T) {
+	agents := []store.Agent{
+		{ID: "claude", Name: "claude", DisplayName: "Claude", Available: true},
+		{ID: "codex", Name: "codex", DisplayName: "Codex", Available: true},
+	}
+
+	// 1. Short closing sentence after clowder-action fence still extracts handoff and strips only the fence.
+	replyWithTrailingNote := "已完成主实验设计。\n\n```clowder-action\n{\"action\":\"handoff\",\"targets\":[\"codex\"],\"goal\":\"审校参数\"}\n```\n已通过私聊向 @Codex 同步背景，请接力核查。"
+	clean, act := ExtractActionBlock(replyWithTrailingNote, "claude", agents)
+	if act == nil || act.Action != "handoff" || len(act.Targets) != 1 || act.Targets[0] != "codex" || act.Goal != "审校参数" {
+		t.Fatalf("expected handoff with trailing prose to parse, got %+v", act)
+	}
+	if strings.Contains(clean, "clowder-action") || !strings.Contains(clean, "已完成主实验设计。") || !strings.Contains(clean, "已通过私聊向 @Codex 同步背景") {
+		t.Fatalf("unexpected cleaned reply: %q", clean)
+	}
+
+	// 2. Example block in the middle followed by long prose or another code fence must NOT falsely trigger.
+	docReply := "协议说明如下：\n```clowder-action\n{\"action\":\"handoff\",\"targets\":[\"codex\"],\"goal\":\"示例\"}\n```\n\n下面还有一段代码示例：\n```go\nfmt.Println(\"ok\")\n```\n" + strings.Repeat("说明文字。", 80)
+	cleanDoc, actDoc := ExtractActionBlock(docReply, "claude", agents)
+	if actDoc != nil {
+		t.Fatalf("expected documentation example not to trigger, got %+v", actDoc)
+	}
+	if cleanDoc != docReply {
+		t.Fatalf("expected doc reply untouched, got %q", cleanDoc)
+	}
+
+	// 3. Example in middle + valid trailing action block at end -> trailing block wins.
+	bothReply := "引用示例：\n```clowder-action\n{\"action\":\"handoff\",\"targets\":[\"codex\"]}\n```\n\n最终结论如上。\n```clowder-action\n{\"action\":\"done\",\"title\":\"协议说明\"}\n```"
+	cleanBoth, actBoth := ExtractActionBlock(bothReply, "claude", agents)
+	if actBoth == nil || actBoth.Action != "done" || actBoth.Title != "协议说明" {
+		t.Fatalf("expected trailing block to win, got %+v", actBoth)
+	}
+	if strings.HasSuffix(cleanBoth, "```") && strings.Contains(cleanBoth, "协议说明") {
+		t.Fatalf("expected trailing action fence stripped, got %q", cleanBoth)
+	}
+}
+
+func TestQueueHandoffMidTurnAndLoop(t *testing.T) {
+	var mu sync.Mutex
+	var calls []string
+	var engRef *Engine
+	var topicID string
+
+	eng, st := setupTestEngine(t, func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
+		mu.Lock()
+		calls = append(calls, req.AgentID)
+		step := len(calls)
+		mu.Unlock()
+
+		emit(runtime.Event{Kind: runtime.EventSessionInit, SessionID: "s-" + req.AgentID})
+		switch {
+		case req.AgentID == "claude" && step == 1:
+			// Simulate `$CLOWDER_BIN handoff codex "审校改动"` followed by a habitual trailing `done` + title block.
+			if _, err := engRef.QueueHandoff(context.Background(), QueueHandoffInput{
+				TopicID:     topicID,
+				FromAgentID: "claude",
+				Targets:     []string{"codex"},
+				Goal:        "审校改动",
+			}); err != nil {
+				t.Errorf("QueueHandoff failed: %v", err)
+			}
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "第一轮实验方案已写完。\n```clowder-action\n{\"action\":\"done\",\"title\":\"双猫接力验证\"}\n```"})
+		case req.AgentID == "codex" && step == 2:
+			if _, err := engRef.QueueHandoff(context.Background(), QueueHandoffInput{
+				TopicID:     topicID,
+				FromAgentID: "codex",
+				Targets:     []string{"claude"},
+				Goal:        "按审校意见跑第二轮",
+			}); err != nil {
+				t.Errorf("QueueHandoff back failed: %v", err)
+			}
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "已抓出两条问题，退回继续改。"})
+		default:
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "全部核验通过，收口。"})
+		}
+	})
+	engRef = eng
+
+	ctx := context.Background()
+	tp, err := st.CreateTopic(ctx, store.Topic{Title: "新话题"}, nil)
+	if err != nil {
+		t.Fatalf("create topic: %v", err)
+	}
+	topicID = tp.ID
+
+	// Outside an active turn, QueueHandoff must fail cleanly.
+	if _, err := eng.QueueHandoff(ctx, QueueHandoffInput{
+		TopicID:     tp.ID,
+		FromAgentID: "claude",
+		Targets:     []string{"codex"},
+		Goal:        "invalid",
+	}); err == nil {
+		t.Fatal("expected QueueHandoff outside active turn to fail")
+	}
+
+	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@claude 开始协作"}); err != nil {
+		t.Fatalf("post: %v", err)
+	}
+	eng.Wait()
+
+	mu.Lock()
+	gotCalls := append([]string(nil), calls...)
+	mu.Unlock()
+	if len(gotCalls) != 3 || gotCalls[0] != "claude" || gotCalls[1] != "codex" || gotCalls[2] != "claude" {
+		t.Fatalf("expected claude -> codex -> claude loop, got %v", gotCalls)
+	}
+
+	tpAfter, _ := st.GetTopic(ctx, tp.ID)
+	if tpAfter.Title != "双猫接力验证" {
+		t.Fatalf("expected title preserved from trailing block, got %q", tpAfter.Title)
+	}
+	msgs, _ := st.ListMessages(ctx, tp.ID, 0)
+	if len(msgs) != 4 {
+		t.Fatalf("expected 4 messages (user + 3 agent turns), got %d", len(msgs))
+	}
+	if msgs[1].Action == nil || msgs[1].Action.Action != "handoff" || msgs[1].Action.Targets[0] != "codex" {
+		t.Fatalf("expected claude turn to persist handoff action, got %+v", msgs[1].Action)
+	}
+	if msgs[2].Action == nil || msgs[2].Action.Action != "handoff" || msgs[2].Action.Targets[0] != "claude" {
+		t.Fatalf("expected codex turn to persist handoff action, got %+v", msgs[2].Action)
+	}
+}
+
+func TestSteerPreservesSealedSegmentHandoffOnEmptyTail(t *testing.T) {
+	claudePreDone := make(chan struct{})
+	releaseClaudeExit := make(chan struct{})
+	var mu sync.Mutex
+	var calls []string
+
+	eng, st := setupSteerTestEngine(t, func(ctx context.Context, req runtime.RunRequest, steerCh <-chan string, emit func(runtime.Event)) {
+		mu.Lock()
+		calls = append(calls, req.AgentID)
+		mu.Unlock()
+		emit(runtime.Event{Kind: runtime.EventSessionInit, SessionID: "s-" + req.AgentID})
+		if req.AgentID == "claude" {
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "已完成。\n```clowder-action\n{\"action\":\"handoff\",\"targets\":[\"codex\"],\"goal\":\"复核\"}\n```"})
+			close(claudePreDone)
+			<-steerCh
+			<-releaseClaudeExit
+			return
+		}
+		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "已接手复核。"})
+	})
+
+	ctx := context.Background()
+	tp, _ := st.CreateTopic(ctx, store.Topic{Title: "分段保留交接"}, nil)
+	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@claude 开始"}); err != nil {
+		t.Fatalf("post u1: %v", err)
+	}
+	<-claudePreDone
+
+	// Mid-turn steer right after claude emitted handoff, followed by empty exit.
+	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "顺便注意边界"}); err != nil {
+		t.Fatalf("post steer: %v", err)
+	}
+	close(releaseClaudeExit)
+	eng.Wait()
+
+	mu.Lock()
+	gotCalls := append([]string(nil), calls...)
+	mu.Unlock()
+	if len(gotCalls) != 2 || gotCalls[0] != "claude" || gotCalls[1] != "codex" {
+		t.Fatalf("expected codex woken by preserved segment handoff, got %v", gotCalls)
+	}
+}
