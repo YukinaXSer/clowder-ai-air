@@ -1377,6 +1377,7 @@ export function App() {
             projects={projects}
             agents={agents}
             topics={topics}
+            works={works}
             draft={draftsByKey[NEW_TOPIC_DRAFT_KEY] ?? EMPTY_DRAFT}
             onDraftChange={(updater) => updateDraftForKey(NEW_TOPIC_DRAFT_KEY, updater)}
             onRegisterProjectPath={handleRegisterProjectPath}
@@ -1385,6 +1386,8 @@ export function App() {
               setSettingsInitialTab("members");
               setSettingsOpen(true);
             }}
+            onOpenWork={(workId, version) => openWorkView(workId, version)}
+            onOpenWorks={() => openWorkView(null, null)}
             onCreateAndSend={async ({ title, projectId, leadAgentId, firstMessage, attachmentIds }) => {
               const created = await api.createTopic({
                 title: title || "",

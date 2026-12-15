@@ -1,12 +1,21 @@
-import { ChevronDown, Folder, MessageSquare, RefreshCw, Settings, Upload } from "lucide-react";
+import {
+  ChevronDown,
+  ChevronRight,
+  Folder,
+  MessageSquare,
+  RefreshCw,
+  Settings,
+  Upload,
+} from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api, type Agent, type Project, type Topic } from "../lib/api";
+import { api, type Agent, type Project, type Topic, type Work } from "../lib/api";
 import {
   resolveInitialNewTopicLeadAgentId,
   resolveInitialNewTopicProjectId,
   writeLastNewTopicLeadAgentId,
   writeLastNewTopicProjectId,
 } from "../lib/newTopicPrefs";
+import { pickRecentWorks } from "../lib/works";
 import {
   Composer,
   extractDroppedFiles,
@@ -15,17 +24,21 @@ import {
 } from "./Composer";
 import { FolderPickerPopover } from "./FolderPickerPopover";
 import { LeadRoster } from "./LeadRoster";
+import { WorkCard } from "./WorkCard";
 import "./NewTopicDraft.css";
 
 interface NewTopicDraftProps {
   projects: Project[];
   agents: Agent[];
   topics?: Topic[];
+  works: Work[];
   draft: TopicDraft;
   onDraftChange: (updater: TopicDraft | ((prev: TopicDraft) => TopicDraft)) => void;
   onRegisterProjectPath: (dirPath: string) => Promise<Project>;
   onAgentsChanged?: () => Promise<void>;
   onOpenMemberSettings?: () => void;
+  onOpenWork: (workId: string, version?: number | null) => void;
+  onOpenWorks?: () => void;
   onCreateAndSend: (opts: {
     title: string;
     projectId: string | null;
@@ -39,20 +52,23 @@ interface NewTopicDraftProps {
  * Paper-first new-topic draft canvas:
  * - Reuses the unified Composer (paste/drop/attach images & files, @mentions, long-paste chips)
  * - Single-select primary repo (CLI cwd) via FolderPickerPopover
+ * - Shows recent published works below the composer when available
  * - Sending creates the topic and posts the first message + attachments in one step.
  */
 export function NewTopicDraft({
   projects,
   agents,
   topics = [],
+  works,
   draft,
   onDraftChange,
   onRegisterProjectPath,
   onAgentsChanged,
   onOpenMemberSettings,
+  onOpenWork,
+  onOpenWorks,
   onCreateAndSend,
 }: NewTopicDraftProps) {
-  const [title, setTitle] = useState("");
   const userPickedProjectRef = useRef(false);
   const userPickedLeadRef = useRef(false);
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(() =>
@@ -104,6 +120,8 @@ export function NewTopicDraft({
     () => projects.find((p) => p.id === selectedProjectId) ?? null,
     [projects, selectedProjectId],
   );
+  const agentMap = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
+  const recentWorks = useMemo(() => pickRecentWorks(works, 3), [works]);
 
   const hasFiles = (e: React.DragEvent) => Array.from(e.dataTransfer.types).includes("Files");
 
@@ -140,20 +158,6 @@ export function NewTopicDraft({
         }
       }}
     >
-      <header className="chat-topbar">
-        <div className="chat-topbar-left">
-          <input
-            className="title-input is-draft"
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
-            placeholder="新话题（首条消息自动提炼）"
-            aria-label="话题标题（可选）"
-          />
-        </div>
-
-        <div className="chat-topbar-right" />
-      </header>
-
       <div className="draft-canvas">
         <div className="draft-hero">
           <div className="draft-head-row">
@@ -216,7 +220,7 @@ export function NewTopicDraft({
               writeLastNewTopicProjectId(selectedProjectId);
               writeLastNewTopicLeadAgentId(leadAgentId);
               await onCreateAndSend({
-                title: title.trim(),
+                title: "",
                 projectId: selectedProjectId,
                 leadAgentId,
                 firstMessage: content,
@@ -265,6 +269,34 @@ export function NewTopicDraft({
               </div>
             }
           />
+
+          {recentWorks.length > 0 && (
+            <section className="draft-recent-works" aria-label="最近作品">
+              <div className="draft-recent-works-head">
+                <span className="draft-recent-works-title">最近作品</span>
+                {works.length > recentWorks.length && onOpenWorks && (
+                  <button
+                    type="button"
+                    className="draft-recent-works-more"
+                    onClick={onOpenWorks}
+                  >
+                    <span>全部 {works.length} 件</span>
+                    <ChevronRight size={12} />
+                  </button>
+                )}
+              </div>
+              <div className="draft-recent-works-grid">
+                {recentWorks.map((w) => (
+                  <WorkCard
+                    key={w.id}
+                    work={w}
+                    agent={w.agentId ? agentMap.get(w.agentId) : undefined}
+                    onClick={() => onOpenWork(w.id, w.latestVersion)}
+                  />
+                ))}
+              </div>
+            </section>
+          )}
         </div>
       </div>
 

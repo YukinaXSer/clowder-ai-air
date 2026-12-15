@@ -96,17 +96,6 @@
   background: var(--subtle);
 }
 
-.title-input.is-draft {
-  font-weight: 500;
-  color: var(--ink-2);
-  width: 250px;
-}
-
-.title-input.is-draft:focus {
-  color: var(--ink-strong);
-  font-weight: 600;
-}
-
 .chat-topbar-right {
   display: flex;
   align-items: center;
