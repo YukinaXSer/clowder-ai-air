@@ -242,6 +242,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/v1/agents", s.handleListAgents)
 	s.mux.HandleFunc("POST /api/v1/agents", s.handleCreateAgent)
 	s.mux.HandleFunc("POST /api/v1/agents/sync-detected", s.handleSyncDetectedAgents)
+	s.mux.HandleFunc("PUT /api/v1/agents/order", s.handleReorderAgents)
 	s.mux.HandleFunc("PATCH /api/v1/agents/{id}", s.handleUpdateAgent)
 	s.mux.HandleFunc("DELETE /api/v1/agents/{id}", s.handleDeleteAgent)
 
@@ -646,6 +647,7 @@ func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	style, _ := s.store.GetUIStyle(r.Context())
+	s.publishAgentsChanged(r.Context(), nil)
 	writeJSON(w, http.StatusCreated, store.ResolveAgentForStyle(created, style))
 }
 
@@ -695,10 +697,56 @@ func (s *Server) handleSyncDetectedAgents(w http.ResponseWriter, r *http.Request
 		_, _ = s.getHarnesses(context.Background(), true)
 	}()
 
+	if len(created) > 0 {
+		s.publishAgentsChanged(r.Context(), agents)
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"created":           resolvedCreated,
 		"agents":            agents,
 		"installedAdapters": installed,
+	})
+}
+
+func (s *Server) handleReorderAgents(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		IDs []string `json:"ids"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if len(body.IDs) == 0 {
+		writeErr(w, http.StatusBadRequest, errors.New("ids is required"))
+		return
+	}
+	if err := s.store.ReorderAgents(r.Context(), body.IDs); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	agents, err := s.store.ListResolvedAgents(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	s.publishAgentsChanged(r.Context(), agents)
+	writeJSON(w, http.StatusOK, map[string]any{"agents": agents})
+}
+
+func (s *Server) publishAgentsChanged(ctx context.Context, resolved []store.Agent) {
+	if s.engine == nil {
+		return
+	}
+	if resolved == nil {
+		var err error
+		resolved, err = s.store.ListResolvedAgents(ctx)
+		if err != nil {
+			return
+		}
+	}
+	s.engine.Broker().Publish(engine.GlobalTopicKey, engine.SSEEvent{
+		Type: "agents_changed",
+		Data: map[string]any{"agents": resolved},
 	})
 }
 
@@ -784,6 +832,7 @@ func (s *Server) handleUpdateAgent(w http.ResponseWriter, r *http.Request) {
 	if updated.AccountID != existing.AccountID || updated.Adapter != existing.Adapter {
 		_ = s.store.ClearAllAgentSessions(r.Context(), updated.ID)
 	}
+	s.publishAgentsChanged(r.Context(), nil)
 	writeJSON(w, http.StatusOK, store.ResolveAgentForStyle(updated, style))
 }
 
@@ -812,6 +861,7 @@ func (s *Server) handleDeleteAgent(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
+	s.publishAgentsChanged(r.Context(), nil)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -853,6 +903,7 @@ func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
+	s.publishAgentsChanged(r.Context(), nil)
 	w.WriteHeader(http.StatusNoContent)
 }
 

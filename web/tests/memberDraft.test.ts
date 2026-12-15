@@ -2,10 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { Agent } from "../src/lib/api.ts";
 import {
+  applyAgentOrder,
   buildMemberUpdatePayload,
   deriveMentionHandle,
   hasMemberChanges,
   parseMemberAliases,
+  reorderAgentIds,
 } from "../src/lib/memberDraft.ts";
 
 function makeAgent(overrides: Partial<Agent> = {}): Agent {
@@ -89,4 +91,19 @@ test("hasMemberChanges ignores trailing alias separator noise and detects real e
   if (availabilityChanged.ok) {
     assert.equal(hasMemberChanges(availabilityChanged.payload, saved), true);
   }
+});
+
+test("reorderAgentIds and applyAgentOrder move items cleanly and handle edge cases", () => {
+  assert.deepEqual(reorderAgentIds(["a", "b", "c", "d"], 0, 2), ["b", "c", "a", "d"]);
+  assert.deepEqual(reorderAgentIds(["a", "b", "c", "d"], 3, 1), ["a", "d", "b", "c"]);
+  assert.deepEqual(reorderAgentIds(["a", "b", "c"], 1, 1), ["a", "b", "c"]);
+  assert.deepEqual(reorderAgentIds(["a", "b", "c"], -1, 2), ["a", "b", "c"]);
+  assert.deepEqual(reorderAgentIds(["a", "b", "c"], 0, 5), ["a", "b", "c"]);
+
+  const items = [{ id: "a" }, { id: "b" }, { id: "c" }];
+  assert.deepEqual(applyAgentOrder(items, null), items);
+  assert.deepEqual(
+    applyAgentOrder(items, ["c", "missing", "a"]).map((x) => x.id),
+    ["c", "a", "b"],
+  );
 });

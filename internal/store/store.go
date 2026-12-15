@@ -70,6 +70,7 @@ CREATE TABLE IF NOT EXISTS agents (
 	reasoning_effort TEXT NOT NULL DEFAULT '',
 	aliases_json TEXT NOT NULL DEFAULT '[]',
 	available INTEGER NOT NULL DEFAULT 1,
+	sort_order INTEGER NOT NULL DEFAULT 0,
 	created_at TEXT NOT NULL,
 	updated_at TEXT NOT NULL
 );
@@ -292,6 +293,7 @@ CREATE TABLE IF NOT EXISTS schedules (
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE agents ADD COLUMN avatar TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE agents ADD COLUMN account_id TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE agents ADD COLUMN reasoning_effort TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.ExecContext(ctx, `ALTER TABLE agents ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE messages ADD COLUMN channel TEXT NOT NULL DEFAULT 'public'`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE messages ADD COLUMN recipient_agent_id TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE messages ADD COLUMN peer_topic_id TEXT NOT NULL DEFAULT ''`)
@@ -732,8 +734,8 @@ func (s *Store) SyncInstalledAgents(ctx context.Context, installedAdapters []str
 func (s *Store) ListAgents(ctx context.Context) ([]Agent, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, name, display_name, custom_name, avatar, color, adapter, account_id, model, reasoning_effort,
-		       aliases_json, available, created_at, updated_at
-		FROM agents ORDER BY created_at ASC, id ASC`)
+		       aliases_json, available, sort_order, created_at, updated_at
+		FROM agents ORDER BY sort_order ASC, created_at ASC, id ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -753,7 +755,7 @@ func (s *Store) ListAgents(ctx context.Context) ([]Agent, error) {
 func (s *Store) GetAgent(ctx context.Context, id string) (Agent, error) {
 	row := s.db.QueryRowContext(ctx, `
 		SELECT id, name, display_name, custom_name, avatar, color, adapter, account_id, model, reasoning_effort,
-		       aliases_json, available, created_at, updated_at
+		       aliases_json, available, sort_order, created_at, updated_at
 		FROM agents WHERE id = ?`, id)
 	a, err := scanAgent(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -779,6 +781,11 @@ func (s *Store) CreateAgent(ctx context.Context, a Agent) (Agent, error) {
 	if a.Aliases == nil {
 		a.Aliases = []string{}
 	}
+	if a.SortOrder <= 0 {
+		var maxOrder int
+		_ = s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(sort_order), 0) FROM agents`).Scan(&maxOrder)
+		a.SortOrder = maxOrder + 1
+	}
 	a.CreatedAt = now
 	a.UpdatedAt = now
 
@@ -788,11 +795,11 @@ func (s *Store) CreateAgent(ctx context.Context, a Agent) (Agent, error) {
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO agents (
 			id, name, display_name, custom_name, avatar, color, adapter, account_id, model, reasoning_effort,
-			aliases_json, available, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			aliases_json, available, sort_order, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		a.ID, a.Name, a.DisplayName, boolToInt(a.CustomName), a.Avatar, a.Color, a.Adapter, a.AccountID, a.Model, a.ReasoningEffort,
 		marshalJSON(a.Aliases, "[]"),
-		boolToInt(a.Available), now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano),
+		boolToInt(a.Available), a.SortOrder, now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano),
 	)
 	if err != nil {
 		return Agent{}, err
@@ -806,6 +813,7 @@ func (s *Store) UpdateAgent(ctx context.Context, a Agent) (Agent, error) {
 	if err != nil {
 		return Agent{}, err
 	}
+	a.SortOrder = existing.SortOrder
 	a.CreatedAt = existing.CreatedAt
 	a.UpdatedAt = time.Now().UTC()
 	if a.Aliases == nil {
@@ -828,6 +836,57 @@ func (s *Store) UpdateAgent(ctx context.Context, a Agent) (Agent, error) {
 		return Agent{}, err
 	}
 	return a, nil
+}
+
+// ReorderAgents persists a new explicit display/execution order for agents.
+// Valid IDs in orderedIDs are placed first (in order, deduplicated), followed by
+// any remaining existing agents in their prior relative order.
+func (s *Store) ReorderAgents(ctx context.Context, orderedIDs []string) error {
+	existing, err := s.ListAgents(ctx)
+	if err != nil {
+		return err
+	}
+	if len(existing) == 0 {
+		return nil
+	}
+	valid := make(map[string]bool, len(existing))
+	for _, a := range existing {
+		valid[a.ID] = true
+	}
+	seen := make(map[string]bool, len(existing))
+	finalOrder := make([]string, 0, len(existing))
+	for _, raw := range orderedIDs {
+		id := strings.TrimSpace(raw)
+		if id == "" || !valid[id] || seen[id] {
+			continue
+		}
+		seen[id] = true
+		finalOrder = append(finalOrder, id)
+	}
+	for _, a := range existing {
+		if !seen[a.ID] {
+			finalOrder = append(finalOrder, a.ID)
+		}
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	stmt, err := tx.PrepareContext(ctx, `UPDATE agents SET sort_order = ? WHERE id = ?`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+
+	for idx, id := range finalOrder {
+		if _, err := stmt.ExecContext(ctx, idx+1, id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // ClearAgentAccountID resets account_id to "" for any agent bound to a deleted account
@@ -1842,7 +1901,7 @@ func scanAgent(r scanner) (Agent, error) {
 	var customName, avail int
 	err := r.Scan(
 		&a.ID, &a.Name, &a.DisplayName, &customName, &a.Avatar, &a.Color, &a.Adapter, &a.AccountID, &a.Model, &a.ReasoningEffort,
-		&aliasesRaw, &avail, &createdRaw, &updatedRaw,
+		&aliasesRaw, &avail, &a.SortOrder, &createdRaw, &updatedRaw,
 	)
 	if err != nil {
 		return Agent{}, err

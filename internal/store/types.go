@@ -167,6 +167,7 @@ type Agent struct {
 	ReasoningEffort string    `json:"reasoningEffort"`
 	Aliases         []string  `json:"aliases"`
 	Available       bool      `json:"available"`
+	SortOrder       int       `json:"sortOrder"`
 	CreatedAt       time.Time `json:"createdAt"`
 	UpdatedAt       time.Time `json:"updatedAt"`
 }

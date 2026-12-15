@@ -30,6 +30,7 @@ export interface Agent {
   reasoningEffort: string;
   aliases: string[];
   available: boolean;
+  sortOrder?: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -646,6 +647,11 @@ export const api = {
     ),
   updateAgent: (id: string, a: Partial<Agent> & { resetDefaultName?: boolean }) =>
     req<Agent>(`/api/v1/agents/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(a) }),
+  reorderAgents: (ids: string[]) =>
+    req<{ agents: Agent[] }>("/api/v1/agents/order", {
+      method: "PUT",
+      body: JSON.stringify({ ids }),
+    }).then((r) => r.agents),
   deleteAgent: (id: string) =>
     req<void>(`/api/v1/agents/${encodeURIComponent(id)}`, { method: "DELETE" }),
 
@@ -1895,6 +1901,7 @@ export function subscribeGlobalEvents(h: {
   onWorkDeleted?: (d: { id: string; slug?: string; topicId?: string }) => void;
   onCommonsChanged?: (d: { updatedAt: string }) => void;
   onSchedulesChanged?: (d: { updatedAt: string }) => void;
+  onAgentsChanged?: (d: { agents?: Agent[] }) => void;
   onUIStyleChanged?: (d: { style: UIStyle; agents?: Agent[] }) => void;
   onUpdateState?: (st: UpdateStatus) => void;
   onServerHandover?: () => void;
@@ -1928,6 +1935,9 @@ export function subscribeGlobalEvents(h: {
   });
   es.addEventListener("schedules_changed", (e) => {
     h.onSchedulesChanged?.(JSON.parse((e as MessageEvent).data));
+  });
+  es.addEventListener("agents_changed", (e) => {
+    h.onAgentsChanged?.(JSON.parse((e as MessageEvent).data));
   });
   es.addEventListener("ui_style_changed", (e) => {
     h.onUIStyleChanged?.(JSON.parse((e as MessageEvent).data));

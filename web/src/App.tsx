@@ -409,7 +409,11 @@ export function App() {
     [uiStyle, catPresets],
   );
 
-  const refreshAgents = useCallback(async () => {
+  const refreshAgents = useCallback(async (nextAgents?: Agent[]) => {
+    if (nextAgents) {
+      setAgents(nextAgents);
+      return;
+    }
     setAgents(await api.listAgents());
   }, []);
 
@@ -725,6 +729,13 @@ export function App() {
       },
       onUIStyleChanged: ({ style, agents: nextAgents }) => {
         setUIStyle(style);
+        if (nextAgents) {
+          setAgents(nextAgents);
+        } else {
+          void refreshAgents();
+        }
+      },
+      onAgentsChanged: ({ agents: nextAgents }) => {
         if (nextAgents) {
           setAgents(nextAgents);
         } else {

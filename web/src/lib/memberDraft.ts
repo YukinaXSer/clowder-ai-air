@@ -70,3 +70,42 @@ export function hasMemberChanges(payload: MemberSavePayload, saved: Agent): bool
   }
   return payload.aliases.some((alias, idx) => alias !== saved.aliases[idx]);
 }
+
+export function reorderAgentIds(ids: string[], fromIndex: number, toIndex: number): string[] {
+  if (
+    fromIndex < 0 ||
+    toIndex < 0 ||
+    fromIndex >= ids.length ||
+    toIndex >= ids.length ||
+    fromIndex === toIndex
+  ) {
+    return ids.slice();
+  }
+  const next = ids.slice();
+  const [moved] = next.splice(fromIndex, 1);
+  next.splice(toIndex, 0, moved);
+  return next;
+}
+
+export function applyAgentOrder<T extends { id: string }>(
+  items: T[],
+  orderedIds: string[] | null,
+): T[] {
+  if (!orderedIds || orderedIds.length === 0) return items;
+  const byId = new Map(items.map((item) => [item.id, item]));
+  const result: T[] = [];
+  const seen = new Set<string>();
+  for (const id of orderedIds) {
+    const item = byId.get(id);
+    if (item && !seen.has(id)) {
+      seen.add(id);
+      result.push(item);
+    }
+  }
+  for (const item of items) {
+    if (!seen.has(item.id)) {
+      result.push(item);
+    }
+  }
+  return result;
+}

@@ -644,3 +644,64 @@ func TestUpdateStreamingProgressRespectsStreamingStatus(t *testing.T) {
 		t.Fatalf("finalized message overwritten: %+v", got)
 	}
 }
+
+func TestStoreReorderAgents(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(filepath.Join(t.TempDir(), "reorder.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer s.Close()
+
+	for _, id := range []string{"a1", "a2", "a3"} {
+		if _, err := s.CreateAgent(ctx, Agent{ID: id, Name: id, DisplayName: id, Adapter: "mock", Available: true}); err != nil {
+			t.Fatalf("create %s: %v", id, err)
+		}
+	}
+
+	// Reorder with duplicates and unknown IDs; omitted existing ID stays at tail.
+	if err := s.ReorderAgents(ctx, []string{"a3", "unknown", "a3", "a1"}); err != nil {
+		t.Fatalf("reorder: %v", err)
+	}
+	agents, err := s.ListAgents(ctx)
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if len(agents) != 3 || agents[0].ID != "a3" || agents[1].ID != "a1" || agents[2].ID != "a2" {
+		t.Fatalf("unexpected order after reorder: %+v", agents)
+	}
+	if agents[0].SortOrder != 1 || agents[1].SortOrder != 2 || agents[2].SortOrder != 3 {
+		t.Fatalf("unexpected sortOrder values: %d, %d, %d", agents[0].SortOrder, agents[1].SortOrder, agents[2].SortOrder)
+	}
+
+	// UpdateAgent must preserve SortOrder.
+	updated, err := s.UpdateAgent(ctx, Agent{
+		ID:          "a3",
+		Name:        "a3-renamed",
+		DisplayName: "A3",
+		Adapter:     "mock",
+		Available:   true,
+	})
+	if err != nil {
+		t.Fatalf("update: %v", err)
+	}
+	if updated.SortOrder != 1 {
+		t.Fatalf("expected UpdateAgent to preserve sortOrder=1, got %d", updated.SortOrder)
+	}
+
+	// New CreateAgent appends to the end.
+	a4, err := s.CreateAgent(ctx, Agent{ID: "a4", Name: "a4", DisplayName: "a4", Adapter: "mock", Available: true})
+	if err != nil {
+		t.Fatalf("create a4: %v", err)
+	}
+	if a4.SortOrder != 4 {
+		t.Fatalf("expected new agent sortOrder=4, got %d", a4.SortOrder)
+	}
+	agents, err = s.ListAgents(ctx)
+	if err != nil {
+		t.Fatalf("list after create: %v", err)
+	}
+	if len(agents) != 4 || agents[3].ID != "a4" {
+		t.Fatalf("expected a4 at end, got %+v", agents)
+	}
+}

@@ -4,6 +4,7 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  GripVertical,
   ImagePlus,
   KeyRound,
   LogIn,
@@ -32,9 +33,11 @@ import {
   useUIStyle,
 } from "../lib/uiStyle";
 import {
+  applyAgentOrder,
   buildMemberUpdatePayload,
   deriveMentionHandle,
   hasMemberChanges,
+  reorderAgentIds,
 } from "../lib/memberDraft";
 import type { NotificationPrefs } from "../lib/notifications";
 import { AccountsSettingsTab } from "./AccountsSettingsTab";
@@ -70,7 +73,7 @@ interface SettingsModalProps {
   onChangeTheme: (pref: ThemePref) => void;
   onChangeUIStyle: (style: UIStyle) => Promise<void> | void;
   onChangeNotificationPrefs: (next: NotificationPrefs) => void;
-  onAgentsChanged: () => Promise<void>;
+  onAgentsChanged: (nextAgents?: Agent[]) => Promise<void> | void;
   onRequestHarnessLogin?: (req: HarnessLoginRequest) => void;
   onClose: () => void;
 }
@@ -139,6 +142,18 @@ export function SettingsModal({
   const queuedSaveRef = useRef<Map<string, { draft: Agent; aliasesText: string }>>(new Map());
   const deletedAgentIdsRef = useRef<Set<string>>(new Set());
   const isComposingRef = useRef(false);
+  const memberScrollRef = useRef<HTMLDivElement>(null);
+  const suppressClickRef = useRef(false);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+  const reorderSeqRef = useRef(0);
+  const [optimisticOrderIds, setOptimisticOrderIds] = useState<string[] | null>(null);
+  const [dragState, setDragState] = useState<{
+    id: string;
+    fromIndex: number;
+    toIndex: number;
+    deltaY: number;
+    stepHeight: number;
+  } | null>(null);
   const onAgentsChangedRef = useRef(onAgentsChanged);
   onAgentsChangedRef.current = onAgentsChanged;
 
@@ -305,9 +320,117 @@ export function SettingsModal({
     [flushPendingMemberSave, selectedId],
   );
 
+  const displayedAgents = useMemo(
+    () => applyAgentOrder(agents, optimisticOrderIds),
+    [agents, optimisticOrderIds],
+  );
+
+  const commitAgentOrder = useCallback(async (nextIds: string[]) => {
+    const seq = ++reorderSeqRef.current;
+    setOptimisticOrderIds(nextIds);
+    setMemberErr("");
+    try {
+      const updated = await api.reorderAgents(nextIds);
+      await onAgentsChangedRef.current(updated);
+      if (mountedRef.current && seq === reorderSeqRef.current) {
+        setOptimisticOrderIds(null);
+      }
+    } catch (e) {
+      if (mountedRef.current && seq === reorderSeqRef.current) {
+        setOptimisticOrderIds(null);
+        setMemberErr(e instanceof Error ? e.message : String(e));
+      }
+    }
+  }, []);
+
+  const handleMemberPointerDown = useCallback(
+    (e: React.PointerEvent<HTMLButtonElement>, id: string, fromIndex: number) => {
+      if (e.button !== 0 || displayedAgents.length < 2) return;
+      dragCleanupRef.current?.();
+
+      const container = memberScrollRef.current;
+      const rows = container
+        ? Array.from(container.querySelectorAll<HTMLElement>("[data-member-row-id]"))
+        : [];
+      let stepHeight = 44;
+      if (rows.length >= 2) {
+        const step = rows[1].getBoundingClientRect().top - rows[0].getBoundingClientRect().top;
+        if (step > 0) stepHeight = step;
+      } else if (rows.length === 1) {
+        const h = rows[0].getBoundingClientRect().height;
+        if (h > 0) stepHeight = h + 2;
+      }
+
+      const startX = e.clientX;
+      const startY = e.clientY;
+      const startScrollTop = container?.scrollTop ?? 0;
+      const currentOrder = displayedAgents.map((item) => item.id);
+      let activated = false;
+      let latestToIndex = fromIndex;
+
+      const onMove = (ev: PointerEvent) => {
+        if (!activated) {
+          if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < 5) {
+            return;
+          }
+          activated = true;
+          suppressClickRef.current = true;
+          document.body.classList.add("is-reordering-members");
+        }
+        const scrollDelta = (container?.scrollTop ?? 0) - startScrollTop;
+        const rawDeltaY = ev.clientY - startY + scrollDelta;
+        const minDelta = -fromIndex * stepHeight;
+        const maxDelta = (currentOrder.length - 1 - fromIndex) * stepHeight;
+        const clampedDeltaY = Math.max(minDelta, Math.min(maxDelta, rawDeltaY));
+        const toIndex = Math.max(
+          0,
+          Math.min(
+            currentOrder.length - 1,
+            Math.round(fromIndex + clampedDeltaY / stepHeight),
+          ),
+        );
+        latestToIndex = toIndex;
+        setDragState({
+          id,
+          fromIndex,
+          toIndex,
+          deltaY: clampedDeltaY,
+          stepHeight,
+        });
+      };
+
+      const finish = (commit: boolean) => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onCancel);
+        dragCleanupRef.current = null;
+        document.body.classList.remove("is-reordering-members");
+        setDragState(null);
+        if (activated) {
+          window.setTimeout(() => {
+            suppressClickRef.current = false;
+          }, 0);
+          if (commit && latestToIndex !== fromIndex) {
+            void commitAgentOrder(reorderAgentIds(currentOrder, fromIndex, latestToIndex));
+          }
+        }
+      };
+
+      const onUp = () => finish(true);
+      const onCancel = () => finish(false);
+
+      dragCleanupRef.current = () => finish(false);
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onCancel);
+    },
+    [commitAgentOrder, displayedAgents],
+  );
+
   useEffect(() => {
     mountedRef.current = true;
     return () => {
+      dragCleanupRef.current?.();
       flushPendingMemberSave();
       mountedRef.current = false;
       clearMemberNoticeTimer();
@@ -749,11 +872,11 @@ export function SettingsModal({
             /* Pure Master-Detail Split */
             <div className="member-split">
               <div className="member-split-list">
-                <div className="member-split-scroll">
-                  {agents.length === 0 ? (
+                <div className="member-split-scroll" ref={memberScrollRef}>
+                  {displayedAgents.length === 0 ? (
                     <div className="member-split-empty">{styleCopy.emptyMembersLabel}</div>
                   ) : (
-                    agents.map((a) => {
+                    displayedAgents.map((a, idx) => {
                       const ah = harnesses.find((x) => x.id === a.adapter);
                       const aOpts = resolveHarnessModelOptions(ah, a.adapter);
                       const modelText = a.model
@@ -766,15 +889,69 @@ export function SettingsModal({
                         a.displayName,
                         modelText || getHarnessInfo(a.adapter).label,
                         effortText,
+                        displayedAgents.length > 1 ? "按住上下拖动调序" : "",
                       ].filter(Boolean);
+                      const isDragging = dragState?.id === a.id;
+                      let translateY = 0;
+                      if (dragState) {
+                        if (isDragging) {
+                          translateY = dragState.deltaY;
+                        } else if (
+                          dragState.fromIndex < dragState.toIndex &&
+                          idx > dragState.fromIndex &&
+                          idx <= dragState.toIndex
+                        ) {
+                          translateY = -dragState.stepHeight;
+                        } else if (
+                          dragState.fromIndex > dragState.toIndex &&
+                          idx >= dragState.toIndex &&
+                          idx < dragState.fromIndex
+                        ) {
+                          translateY = dragState.stepHeight;
+                        }
+                      }
                       return (
                         <button
                           key={a.id}
                           type="button"
-                          className={`member-list-item${selectedId === a.id ? " is-active" : ""}${!a.available ? " is-dim" : ""}`}
+                          data-member-row-id={a.id}
+                          className={`member-list-item${selectedId === a.id ? " is-active" : ""}${!a.available ? " is-dim" : ""}${isDragging ? " is-dragging" : ""}${dragState && !isDragging ? " is-reordering" : ""}${displayedAgents.length > 1 ? " is-draggable" : ""}`}
+                          style={
+                            translateY !== 0
+                              ? { transform: `translateY(${translateY}px)` }
+                              : undefined
+                          }
                           title={tooltipParts.join(" · ")}
-                          onClick={() => handleSelectMember(a.id)}
+                          onPointerDown={(e) => handleMemberPointerDown(e, a.id, idx)}
+                          onClick={(e) => {
+                            if (suppressClickRef.current) {
+                              suppressClickRef.current = false;
+                              e.preventDefault();
+                              return;
+                            }
+                            handleSelectMember(a.id);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+                              e.preventDefault();
+                              const nextIdx = idx + (e.key === "ArrowUp" ? -1 : 1);
+                              if (nextIdx >= 0 && nextIdx < displayedAgents.length) {
+                                void commitAgentOrder(
+                                  reorderAgentIds(
+                                    displayedAgents.map((item) => item.id),
+                                    idx,
+                                    nextIdx,
+                                  ),
+                                );
+                              }
+                            }
+                          }}
                         >
+                          {displayedAgents.length > 1 && (
+                            <span className="member-drag-grip" aria-hidden="true">
+                              <GripVertical size={11} />
+                            </span>
+                          )}
                           <AgentAvatar agent={a} size={30} showHarnessCorner />
                           <div className="member-list-txt">
                             <span className="member-list-name">{a.displayName}</span>

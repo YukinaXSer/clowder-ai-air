@@ -876,3 +876,87 @@ func TestHTTPListMessagesHydratesActiveStreamAndRev(t *testing.T) {
 	}
 	eng.Wait()
 }
+
+func TestReorderAgentsAPI(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "reorder-api.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.SeedDefaultAgents(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	reg := runtime.NewDefaultRegistry()
+	eng := engine.New(st, reg)
+	srv := New(st, eng, reg)
+	defer srv.Close()
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	initial, err := st.ListAgents(context.Background())
+	if err != nil || len(initial) < 3 {
+		t.Fatalf("expected seeded agents, got %d err=%v", len(initial), err)
+	}
+
+	// Empty ids rejected with 400.
+	badReq, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/agents/order", strings.NewReader(`{"ids":[]}`))
+	badResp, err := http.DefaultClient.Do(badReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = badResp.Body.Close()
+	if badResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 on empty ids, got %d", badResp.StatusCode)
+	}
+
+	// Reverse order via PUT /api/v1/agents/order.
+	subCh, cancel := eng.Broker().Subscribe(engine.GlobalTopicKey)
+	defer cancel()
+
+	want := []string{initial[2].ID, initial[0].ID, initial[1].ID}
+	bodyBytes, _ := json.Marshal(map[string]any{"ids": want})
+	req, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/agents/order", bytes.NewReader(bodyBytes))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT /api/v1/agents/order status = %d", resp.StatusCode)
+	}
+	var putOut struct {
+		Agents []store.Agent `json:"agents"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&putOut); err != nil {
+		t.Fatal(err)
+	}
+	if len(putOut.Agents) != 3 || putOut.Agents[0].ID != want[0] || putOut.Agents[1].ID != want[1] || putOut.Agents[2].ID != want[2] {
+		t.Fatalf("unexpected PUT order: %+v", putOut.Agents)
+	}
+
+	// GET /api/v1/agents persists the new order.
+	getResp, err := http.Get(ts.URL + "/api/v1/agents")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer getResp.Body.Close()
+	var getOut struct {
+		Agents []store.Agent `json:"agents"`
+	}
+	if err := json.NewDecoder(getResp.Body).Decode(&getOut); err != nil {
+		t.Fatal(err)
+	}
+	if len(getOut.Agents) != 3 || getOut.Agents[0].ID != want[0] || getOut.Agents[1].ID != want[1] || getOut.Agents[2].ID != want[2] {
+		t.Fatalf("unexpected GET order: %+v", getOut.Agents)
+	}
+
+	// Verify SSE broadcast agents_changed.
+	select {
+	case ev := <-subCh:
+		if ev.Type != "agents_changed" {
+			t.Fatalf("expected agents_changed SSE event, got %q", ev.Type)
+		}
+	case <-time.After(time.Second):
+		t.Fatalf("timed out waiting for agents_changed SSE event")
+	}
+}
