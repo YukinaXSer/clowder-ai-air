@@ -1,9 +1,12 @@
 import {
+  Check,
   ChevronDown,
   ChevronUp,
+  Columns3,
   Copy,
   Database,
   Eye,
+  PanelLeft,
   RefreshCw,
   Search,
   Table2,
@@ -19,10 +22,28 @@ import {
   type CommonsRowDetail,
   type CommonsRowsPage,
 } from "../lib/api";
+import {
+  classifyDrawerFields,
+  formatBytes,
+  formatUpdatedTime,
+  getStatusTone,
+  identifyKeyColumns,
+  isLongTextColumn,
+  orderColumnsForDisplay,
+  parseJsonValue,
+  pickDefaultVisibleCols,
+  statusToneClass,
+  summarizeTruncatedJsonCell,
+  tildePath,
+} from "./dataViewUtils";
 import { MarkdownContent } from "./markdown/MarkdownContent";
 import "./DataView.css";
 
 const PAGE_SIZE = 50;
+const RAIL_STORAGE_KEY = "clowder.data.railOpen";
+const WRAP_STORAGE_KEY = "clowder.data.wrapRows";
+const COLS_STORAGE_PREFIX = "clowder.data.cols.";
+const DEFAULT_DRAWER_HEIGHT = 268;
 
 interface DataViewProps {
   refreshRevision: number;
@@ -30,89 +51,181 @@ interface DataViewProps {
   onTableCountChange?: (count: number) => void;
 }
 
-function formatBytes(bytes: number): string {
-  if (!bytes || bytes <= 0) return "0 B";
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes >= 10240 ? 0 : 1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
-}
-
-function formatUpdatedTime(iso?: string): string {
-  if (!iso) return "";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  const now = new Date();
-  const hh = String(d.getHours()).padStart(2, "0");
-  const mm = String(d.getMinutes()).padStart(2, "0");
-  const sameDay =
-    d.getFullYear() === now.getFullYear() &&
-    d.getMonth() === now.getMonth() &&
-    d.getDate() === now.getDate();
-  if (sameDay) return `今天 ${hh}:${mm}`;
-  const m = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
-  return `${m}-${day} ${hh}:${mm}`;
-}
-
-function tildePath(p?: string): string {
-  if (!p) return "";
-  return p.replace(/^\/Users\/[^/]+(?=\/|$)/, "~").replace(/^\/home\/[^/]+(?=\/|$)/, "~");
-}
-
-function tryParseJson(v: unknown): string | null {
-  if (typeof v !== "string") return null;
-  const s = v.trim();
-  if (s.length < 2) return null;
-  if (!(s.startsWith("{") && s.endsWith("}")) && !(s.startsWith("[") && s.endsWith("]"))) {
-    return null;
-  }
+function readStoredBool(key: string, fallback: boolean): boolean {
   try {
-    return JSON.stringify(JSON.parse(s), null, 2);
+    const raw = window.localStorage.getItem(key);
+    if (raw === "true") return true;
+    if (raw === "false") return false;
   } catch {
-    return null;
+    // ignore storage failures
+  }
+  return fallback;
+}
+
+function readStoredVisibleCols(tableName: string, orderedCols: CommonsColumn[]): Set<string> {
+  const validNames = new Set(orderedCols.map((c) => c.name));
+  try {
+    const raw = window.localStorage.getItem(`${COLS_STORAGE_PREFIX}${tableName}`);
+    if (raw) {
+      const arr = JSON.parse(raw) as unknown;
+      if (Array.isArray(arr)) {
+        const filtered = arr.filter((n): n is string => typeof n === "string" && validNames.has(n));
+        if (filtered.length > 0) return new Set(filtered);
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return pickDefaultVisibleCols(orderedCols);
+}
+
+function writeStoredVisibleCols(tableName: string, cols: Set<string>): void {
+  try {
+    window.localStorage.setItem(`${COLS_STORAGE_PREFIX}${tableName}`, JSON.stringify([...cols]));
+  } catch {
+    // ignore
   }
 }
 
-function looksLikeMarkdown(v: unknown): boolean {
-  if (typeof v !== "string") return false;
-  if (v.length < 32) return false;
+function renderStatusPill(colName: string, value: unknown) {
+  const tone = getStatusTone(colName, value);
+  if (!tone) return null;
   return (
-    /(^|\n)#{1,6}\s+/.test(v) ||
-    /(^|\n)[-*]\s+/.test(v) ||
-    /```/.test(v) ||
-    /\*\*[^*\n]+\*\*/.test(v) ||
-    /`[^`\n]+`/.test(v)
+    <span className={`data-status-badge ${statusToneClass(tone)}`}>
+      <span className="data-status-dot" />
+      <span>{String(value)}</span>
+    </span>
   );
 }
 
-function renderGridCell(cell: CommonsCell | undefined) {
+function renderGridCell(
+  col: CommonsColumn,
+  cell: CommonsCell | undefined,
+  wrapRows: boolean,
+  isTitleCol: boolean,
+  isCodeCol: boolean,
+) {
   if (!cell || (!cell.isBlob && (cell.value === null || cell.value === undefined))) {
     return <span className="data-cell-null">NULL</span>;
   }
   if (cell.isBlob) {
     return <span className="data-cell-blob">BLOB · {formatBytes(cell.blobBytes ?? 0)}</span>;
   }
+
+  const statusPill = renderStatusPill(col.name, cell.value);
+  if (statusPill) return statusPill;
+
   if (typeof cell.value === "number") {
     return <span className="data-cell-num">{String(cell.value)}</span>;
   }
+
   const str = String(cell.value);
-  const trimmed = str.trim();
-  const isJsonLike =
-    (trimmed.startsWith("{") && trimmed.endsWith("}")) ||
-    (trimmed.startsWith("[") && trimmed.endsWith("]"));
-  if (isJsonLike) {
+  const parsed = parseJsonValue(str);
+  if (parsed) {
+    if (parsed.kind === "array") {
+      if (parsed.items.length === 0) {
+        return <span className="data-cell-null">[]</span>;
+      }
+      const allShortStrings =
+        parsed.items.every((x) => typeof x === "string" && x.length <= 20) &&
+        parsed.items.length <= 6;
+      if (allShortStrings && /tag/i.test(col.name)) {
+        const shown = parsed.items.slice(0, 2);
+        const extra = parsed.items.length - shown.length;
+        return (
+          <span className="data-cell-chips" title={parsed.items.map(String).join(", ")}>
+            {shown.map((t, idx) => (
+              <span key={`${String(t)}-${idx}`} className="data-chip">
+                {String(t)}
+              </span>
+            ))}
+            {extra > 0 && <span className="data-chip-more">+{extra}</span>}
+          </span>
+        );
+      }
+      return (
+        <span className="data-chip" title={parsed.items.map(String).join(", ")}>
+          {parsed.items.length} 项
+        </span>
+      );
+    }
+
+    const keys = Object.keys(parsed.obj);
+    if (keys.length === 0) {
+      return <span className="data-cell-null">{"{}"}</span>;
+    }
     return (
-      <span className="data-cell-json">
-        {str}
-        {cell.truncated && <span className="data-cell-trunc">…</span>}
+      <span className="data-chip" title={keys.join(", ")}>
+        {keys.length} 组 · {keys[0]}
       </span>
     );
   }
+
+  if (cell.truncated) {
+    const truncSummary = summarizeTruncatedJsonCell(str);
+    if (truncSummary) {
+      return (
+        <span className="data-chip" title="点击行在底部详情查看完整 JSON">
+          {truncSummary.label}
+        </span>
+      );
+    }
+  }
+
+  if (isCodeCol) {
+    return <span className="data-cell-code">{str}</span>;
+  }
+
+  if (wrapRows && isLongTextColumn(col.name, str)) {
+    return (
+      <div className={`data-cell-clamp${isTitleCol ? " is-primary" : " is-muted"}`}>
+        {str}
+        {cell.truncated && <span className="data-cell-trunc">…</span>}
+      </div>
+    );
+  }
+
   return (
-    <>
+    <div className="data-cell-nowrap">
       {str}
       {cell.truncated && <span className="data-cell-trunc">…</span>}
-    </>
+    </div>
+  );
+}
+
+function renderStructuredObject(obj: Record<string, unknown>) {
+  const entries = Object.entries(obj);
+  if (entries.length === 0) {
+    return <span className="data-cell-null">空对象 {"{}"}</span>;
+  }
+  return (
+    <table className="data-metrics-table">
+      <tbody>
+        {entries.map(([key, val]) => (
+          <tr key={key}>
+            <th>{key}</th>
+            <td>
+              {val && typeof val === "object" && !Array.isArray(val) ? (
+                <div className="data-metric-pairs">
+                  {Object.entries(val as Record<string, unknown>).map(([sk, sv]) => (
+                    <span key={sk} className="data-metric-pair">
+                      <span className="data-metric-k">{sk}</span>
+                      <span className="data-metric-v">
+                        {typeof sv === "object" ? JSON.stringify(sv) : String(sv)}
+                      </span>
+                    </span>
+                  ))}
+                </div>
+              ) : Array.isArray(val) ? (
+                <span className="data-cell-json">{val.map(String).join(" · ")}</span>
+              ) : (
+                <span className="data-cell-num">{String(val)}</span>
+              )}
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
   );
 }
 
@@ -124,6 +237,12 @@ export function DataView({
   const [overview, setOverview] = useState<CommonsOverview | null>(null);
   const [overviewLoading, setOverviewLoading] = useState(true);
   const [overviewErr, setOverviewErr] = useState<string | null>(null);
+
+  const [railOpen, setRailOpen] = useState<boolean>(() => readStoredBool(RAIL_STORAGE_KEY, true));
+  const [wrapRows, setWrapRows] = useState<boolean>(() => readStoredBool(WRAP_STORAGE_KEY, true));
+  const [tableMenuOpen, setTableMenuOpen] = useState(false);
+  const [colsMenuOpen, setColsMenuOpen] = useState(false);
+  const [visibleColsByTable, setVisibleColsByTable] = useState<Record<string, Set<string>>>({});
 
   const [selectedTable, setSelectedTable] = useState<string>("");
   const [tableFilter, setTableFilter] = useState("");
@@ -142,8 +261,9 @@ export function DataView({
   const [selectedRowKey, setSelectedRowKey] = useState<string | null>(null);
   const [rowDetail, setRowDetail] = useState<CommonsRowDetail | null>(null);
   const [rowDetailLoading, setRowDetailLoading] = useState(false);
+  const [drawerHeight, setDrawerHeight] = useState<number>(DEFAULT_DRAWER_HEIGHT);
 
-  const [rawMdFields, setRawMdFields] = useState<Record<string, boolean>>({});
+  const [rawFields, setRawFields] = useState<Record<string, boolean>>({});
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [manualSpinning, setManualSpinning] = useState(false);
   const [localUpdatedLabel, setLocalUpdatedLabel] = useState<string | null>(null);
@@ -152,6 +272,25 @@ export function DataView({
   const labelTimerRef = useRef<number | null>(null);
   const rowsReqSeqRef = useRef(0);
   const detailReqSeqRef = useRef(0);
+  const colsAnchorRef = useRef<HTMLDivElement>(null);
+  const tableMenuAnchorRef = useRef<HTMLDivElement>(null);
+  const dragStateRef = useRef<{ startY: number; startH: number } | null>(null);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(RAIL_STORAGE_KEY, String(railOpen));
+    } catch {
+      // ignore
+    }
+  }, [railOpen]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(WRAP_STORAGE_KEY, String(wrapRows));
+    } catch {
+      // ignore
+    }
+  }, [wrapRows]);
 
   // Debounce row search query
   useEffect(() => {
@@ -169,18 +308,40 @@ export function DataView({
     };
   }, []);
 
-  // Esc closes right inspector dock
+  // Close popovers on outside click
   useEffect(() => {
-    if (!selectedRowKey) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setSelectedRowKey(null);
-        setRowDetail(null);
+    if (!colsMenuOpen && !tableMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (colsMenuOpen && colsAnchorRef.current && !colsAnchorRef.current.contains(target)) {
+        setColsMenuOpen(false);
+      }
+      if (tableMenuOpen && tableMenuAnchorRef.current && !tableMenuAnchorRef.current.contains(target)) {
+        setTableMenuOpen(false);
       }
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [selectedRowKey]);
+    window.addEventListener("mousedown", onPointerDown);
+    return () => window.removeEventListener("mousedown", onPointerDown);
+  }, [colsMenuOpen, tableMenuOpen]);
+
+  // Drawer resize drag handlers
+  useEffect(() => {
+    const onMove = (e: MouseEvent) => {
+      const st = dragStateRef.current;
+      if (!st) return;
+      const next = Math.max(168, Math.min(480, st.startH + (st.startY - e.clientY)));
+      setDrawerHeight(next);
+    };
+    const onUp = () => {
+      dragStateRef.current = null;
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+    return () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+  }, []);
 
   const flashLabel = useCallback((text: string) => {
     setLocalUpdatedLabel(text);
@@ -240,18 +401,15 @@ export function DataView({
     [debouncedQuery, sortCol, sortDir, offset],
   );
 
-  // Initial overview fetch
   useEffect(() => {
     void loadOverview(false);
   }, [loadOverview]);
 
-  // Fetch rows whenever table / query / sort / pagination changes
   useEffect(() => {
     if (!selectedTable || mode !== "data") return;
     void loadRows(selectedTable, false);
   }, [selectedTable, mode, loadRows]);
 
-  // React to SSE auto-refresh ticks without flickering or resetting user state
   const prevRevRef = useRef(refreshRevision);
   useEffect(() => {
     if (refreshRevision === prevRevRef.current) return;
@@ -268,12 +426,50 @@ export function DataView({
     [overview, selectedTable],
   );
 
-  const selectedRowFromPage: CommonsRow | null = useMemo(() => {
-    if (!selectedRowKey || !rowsPage) return null;
-    return rowsPage.rows.find((r) => r.rowKey === selectedRowKey) ?? null;
+  const rawColumns: CommonsColumn[] = useMemo(
+    () => rowsPage?.columns ?? activeTableSummary?.columns ?? [],
+    [rowsPage, activeTableSummary],
+  );
+
+  const orderedColumns: CommonsColumn[] = useMemo(
+    () => orderColumnsForDisplay(rawColumns),
+    [rawColumns],
+  );
+
+  const keyCols = useMemo(() => identifyKeyColumns(rawColumns), [rawColumns]);
+
+  const colIndexByName = useMemo(() => {
+    const map = new Map<string, number>();
+    rawColumns.forEach((c, idx) => map.set(c.name, idx));
+    return map;
+  }, [rawColumns]);
+
+  const visibleColSet = useMemo(() => {
+    if (!selectedTable || orderedColumns.length === 0) return new Set<string>();
+    const existing = visibleColsByTable[selectedTable];
+    if (existing) {
+      const valid = new Set([...existing].filter((name) => colIndexByName.has(name)));
+      if (valid.size > 0) return valid;
+    }
+    return readStoredVisibleCols(selectedTable, orderedColumns);
+  }, [selectedTable, orderedColumns, visibleColsByTable, colIndexByName]);
+
+  const displayedColumns = useMemo(() => {
+    const list = orderedColumns.filter((c) => visibleColSet.has(c.name));
+    return list.length > 0 ? list : orderedColumns.slice(0, 1);
+  }, [orderedColumns, visibleColSet]);
+
+  const selectedRowIndex = useMemo(() => {
+    if (!selectedRowKey || !rowsPage) return -1;
+    return rowsPage.rows.findIndex((r) => r.rowKey === selectedRowKey);
   }, [selectedRowKey, rowsPage]);
 
-  // Fetch untruncated full row when inspector opens on a rowid table (also refreshes on SSE)
+  const selectedRowFromPage: CommonsRow | null = useMemo(() => {
+    if (selectedRowIndex < 0 || !rowsPage) return null;
+    return rowsPage.rows[selectedRowIndex] ?? null;
+  }, [selectedRowIndex, rowsPage]);
+
+  // Fetch untruncated full row when drawer opens on a rowid table
   useEffect(() => {
     if (!selectedRowKey || !selectedTable || !rowsPage?.hasRowId || mode !== "data") {
       setRowDetail(null);
@@ -294,7 +490,6 @@ export function DataView({
       })
       .catch(() => {
         if (seq !== detailReqSeqRef.current) return;
-        // Fall back to page row values if row disappeared or failed
         setRowDetail(null);
       })
       .finally(() => {
@@ -302,7 +497,45 @@ export function DataView({
       });
   }, [selectedRowKey, selectedTable, rowsPage?.hasRowId, mode, refreshRevision]);
 
+  // Keyboard shortcuts: Esc closes menus first then drawer; ArrowUp/ArrowDown steps rows in drawer
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        if (colsMenuOpen) {
+          setColsMenuOpen(false);
+          return;
+        }
+        if (tableMenuOpen) {
+          setTableMenuOpen(false);
+          return;
+        }
+        if (selectedRowKey) {
+          setSelectedRowKey(null);
+          setRowDetail(null);
+        }
+        return;
+      }
+
+      if (!selectedRowKey || !rowsPage || mode !== "data") return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA") return;
+
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        const delta = e.key === "ArrowDown" ? 1 : -1;
+        const nextRow = rowsPage.rows[selectedRowIndex + delta];
+        if (nextRow) {
+          e.preventDefault();
+          setSelectedRowKey(nextRow.rowKey);
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [colsMenuOpen, tableMenuOpen, selectedRowKey, rowsPage, selectedRowIndex, mode]);
+
   const handleSelectTable = (name: string) => {
+    setTableMenuOpen(false);
+    setColsMenuOpen(false);
     if (name === selectedTable) return;
     setSelectedTable(name);
     setSearchInput("");
@@ -313,6 +546,33 @@ export function DataView({
     setSelectedRowKey(null);
     setRowDetail(null);
     setRowsErr(null);
+  };
+
+  const handleToggleColumn = (colName: string) => {
+    if (!selectedTable) return;
+    const next = new Set(visibleColSet);
+    if (next.has(colName)) {
+      if (next.size <= 1) return;
+      next.delete(colName);
+    } else {
+      next.add(colName);
+    }
+    writeStoredVisibleCols(selectedTable, next);
+    setVisibleColsByTable((prev) => ({ ...prev, [selectedTable]: next }));
+  };
+
+  const handleSelectAllCols = () => {
+    if (!selectedTable) return;
+    const next = new Set(orderedColumns.map((c) => c.name));
+    writeStoredVisibleCols(selectedTable, next);
+    setVisibleColsByTable((prev) => ({ ...prev, [selectedTable]: next }));
+  };
+
+  const handleResetDefaultCols = () => {
+    if (!selectedTable) return;
+    const next = pickDefaultVisibleCols(orderedColumns);
+    writeStoredVisibleCols(selectedTable, next);
+    setVisibleColsByTable((prev) => ({ ...prev, [selectedTable]: next }));
   };
 
   const handleSort = (colName: string) => {
@@ -360,7 +620,6 @@ export function DataView({
   const livePillText = localUpdatedLabel ?? (justUpdated ? "刚更新" : "自动同步中");
   const livePillActive = Boolean(localUpdatedLabel || justUpdated);
 
-  // Loading first load
   if (overviewLoading && !overview) {
     return (
       <div className="data-island">
@@ -374,7 +633,6 @@ export function DataView({
     );
   }
 
-  // Error loading overview
   if (overviewErr && !overview) {
     return (
       <div className="data-island">
@@ -398,7 +656,6 @@ export function DataView({
     );
   }
 
-  // Empty state: workspace.db does not exist yet or has 0 user tables/views
   if (!overview || !overview.exists || overview.tables.length === 0) {
     const displayPath = tildePath(overview?.path) || "~/.clowder-l/clowder.db.commons/workspace.db";
     return (
@@ -451,18 +708,34 @@ export function DataView({
     );
   }
 
-  // Inspector data source: prefer full rowDetail when loaded, fall back to page row
-  const inspectorOpen = mode === "data" && Boolean(selectedRowKey && (rowDetail || selectedRowFromPage));
-  const inspectorCols: CommonsColumn[] =
+  const drawerOpen = mode === "data" && Boolean(selectedRowKey && (rowDetail || selectedRowFromPage));
+  const drawerCols: CommonsColumn[] =
     rowDetail?.columns ?? rowsPage?.columns ?? activeTableSummary?.columns ?? [];
-  const inspectorCells: CommonsCell[] = rowDetail?.cells ?? selectedRowFromPage?.cells ?? [];
-  const inspectorHeaderId = (() => {
-    const firstVal = inspectorCells[0]?.value;
-    if (firstVal !== null && firstVal !== undefined && String(firstVal).length <= 32) {
-      return `#${String(firstVal)}`;
-    }
-    return selectedRowKey ? `#${selectedRowKey}` : "";
-  })();
+  const drawerCells: CommonsCell[] = rowDetail?.cells ?? selectedRowFromPage?.cells ?? [];
+
+  const getCellByColName = (name?: string): CommonsCell | undefined => {
+    if (!name) return undefined;
+    const idx = drawerCols.findIndex((c) => c.name === name);
+    return idx >= 0 ? drawerCells[idx] : undefined;
+  };
+
+  const drawerCodeCell = getCellByColName(keyCols.codeCol);
+  const drawerCodeLabel =
+    drawerCodeCell?.value !== null && drawerCodeCell?.value !== undefined
+      ? keyCols.codeCol === "id"
+        ? `#${String(drawerCodeCell.value)}`
+        : String(drawerCodeCell.value)
+      : selectedRowKey
+        ? `#${selectedRowKey}`
+        : "";
+  const drawerStatusCell = getCellByColName(keyCols.statusCol);
+  const drawerTitleCell = getCellByColName(keyCols.titleCol);
+  const drawerTitleText =
+    drawerTitleCell?.value !== null && drawerTitleCell?.value !== undefined
+      ? String(drawerTitleCell.value)
+      : "";
+
+  const { scalarFields, richFields } = classifyDrawerFields(drawerCols, drawerCells);
 
   const totalRows = rowsPage?.totalRows ?? 0;
   const currentPage = Math.floor(offset / PAGE_SIZE) + 1;
@@ -473,108 +746,150 @@ export function DataView({
   return (
     <div className="data-island">
       <div className="data-layout">
-        {/* Left Rail: Tables & Views */}
-        <aside className="data-rail" aria-label="数据表列表">
-          <div className="data-rail-head">
-            <span className="data-title">数据表</span>
-            <span className="data-meta">{overview.tables.length} 项</span>
-          </div>
+        {/* Collapsible Left Rail: Tables & Views */}
+        {railOpen && (
+          <aside className="data-rail" aria-label="数据表列表">
+            <div className="data-rail-head">
+              <span className="data-title">数据表</span>
+              <span className="data-meta">{overview.tables.length} 项</span>
+            </div>
 
-          <div className="data-rail-search">
-            <div className="data-search-box">
-              <Search size={13} />
-              <input
-                value={tableFilter}
-                onChange={(e) => setTableFilter(e.target.value)}
-                placeholder="筛选表名..."
-                aria-label="筛选表名"
-              />
-              {tableFilter && (
-                <button
-                  type="button"
-                  className="data-search-clear"
-                  title="清空"
-                  onClick={() => setTableFilter("")}
-                >
-                  <X size={11} />
-                </button>
+            <div className="data-rail-search">
+              <div className="data-search-box">
+                <Search size={13} />
+                <input
+                  value={tableFilter}
+                  onChange={(e) => setTableFilter(e.target.value)}
+                  placeholder="筛选表名..."
+                  aria-label="筛选表名"
+                />
+                {tableFilter && (
+                  <button
+                    type="button"
+                    className="data-search-clear"
+                    title="清空"
+                    onClick={() => setTableFilter("")}
+                  >
+                    <X size={11} />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="data-rail-list">
+              {filteredTables.length > 0 && (
+                <>
+                  <div className="data-group-label">
+                    <span>表</span>
+                    <span>{filteredTables.length}</span>
+                  </div>
+                  {filteredTables.map((t) => (
+                    <button
+                      key={t.name}
+                      type="button"
+                      className={`data-table-item${t.name === selectedTable ? " is-selected" : ""}`}
+                      onClick={() => handleSelectTable(t.name)}
+                      title={t.error ? `${t.name}（读取异常：${t.error}）` : `${t.name}（${t.rowCount} 行）`}
+                    >
+                      <Table2 size={14} strokeWidth={1.8} />
+                      <span className="data-table-name">{t.name}</span>
+                      <span className={`data-table-count${t.rowCount < 0 ? " is-err" : ""}`}>
+                        {t.rowCount < 0 ? "!" : t.rowCount}
+                      </span>
+                    </button>
+                  ))}
+                </>
+              )}
+
+              {filteredViews.length > 0 && (
+                <>
+                  <div className="data-group-label">
+                    <span>视图</span>
+                    <span>{filteredViews.length}</span>
+                  </div>
+                  {filteredViews.map((t) => (
+                    <button
+                      key={t.name}
+                      type="button"
+                      className={`data-table-item${t.name === selectedTable ? " is-selected" : ""}`}
+                      onClick={() => handleSelectTable(t.name)}
+                      title={t.error ? `${t.name}（视图异常：${t.error}）` : `${t.name}（${t.rowCount} 行）`}
+                    >
+                      <Eye size={14} strokeWidth={1.8} />
+                      <span className="data-table-name">{t.name}</span>
+                      <span className={`data-table-count${t.rowCount < 0 ? " is-err" : ""}`}>
+                        {t.rowCount < 0 ? "!" : t.rowCount}
+                      </span>
+                    </button>
+                  ))}
+                </>
+              )}
+
+              {filteredTables.length === 0 && filteredViews.length === 0 && (
+                <div className="data-rail-empty">无匹配的数据表</div>
               )}
             </div>
-          </div>
 
-          <div className="data-rail-list">
-            {filteredTables.length > 0 && (
-              <>
-                <div className="data-group-label">
-                  <span>表</span>
-                  <span>{filteredTables.length}</span>
-                </div>
-                {filteredTables.map((t) => (
-                  <button
-                    key={t.name}
-                    type="button"
-                    className={`data-table-item${t.name === selectedTable ? " is-selected" : ""}`}
-                    onClick={() => handleSelectTable(t.name)}
-                    title={t.error ? `${t.name}（读取异常：${t.error}）` : `${t.name}（${t.rowCount} 行）`}
-                  >
-                    <Table2 size={14} strokeWidth={1.8} />
-                    <span className="data-table-name">{t.name}</span>
-                    <span className={`data-table-count${t.rowCount < 0 ? " is-err" : ""}`}>
-                      {t.rowCount < 0 ? "!" : t.rowCount}
-                    </span>
-                  </button>
-                ))}
-              </>
-            )}
+            <div className="data-rail-foot" title={overview.path}>
+              <span>workspace.db · {formatBytes(overview.sizeBytes)}</span>
+              {overview.updatedAt && <span>最近写入 · {formatUpdatedTime(overview.updatedAt)}</span>}
+            </div>
+          </aside>
+        )}
 
-            {filteredViews.length > 0 && (
-              <>
-                <div className="data-group-label">
-                  <span>视图</span>
-                  <span>{filteredViews.length}</span>
-                </div>
-                {filteredViews.map((t) => (
-                  <button
-                    key={t.name}
-                    type="button"
-                    className={`data-table-item${t.name === selectedTable ? " is-selected" : ""}`}
-                    onClick={() => handleSelectTable(t.name)}
-                    title={t.error ? `${t.name}（视图异常：${t.error}）` : `${t.name}（${t.rowCount} 行）`}
-                  >
-                    <Eye size={14} strokeWidth={1.8} />
-                    <span className="data-table-name">{t.name}</span>
-                    <span className={`data-table-count${t.rowCount < 0 ? " is-err" : ""}`}>
-                      {t.rowCount < 0 ? "!" : t.rowCount}
-                    </span>
-                  </button>
-                ))}
-              </>
-            )}
-
-            {filteredTables.length === 0 && filteredViews.length === 0 && (
-              <div className="data-rail-empty">无匹配的数据表</div>
-            )}
-          </div>
-
-          <div className="data-rail-foot" title={overview.path}>
-            <span>workspace.db · {formatBytes(overview.sizeBytes)}</span>
-            {overview.updatedAt && <span>最近写入 · {formatUpdatedTime(overview.updatedAt)}</span>}
-          </div>
-        </aside>
-
-        {/* Center: Table Toolbar + Grid / Schema */}
+        {/* Main Area: Toolbar + Enhanced Grid + Bottom Drawer */}
         <section className="data-main" aria-label="数据内容">
           <div className="data-topbar">
             <div className="data-topbar-left">
-              <span className="data-title-code" title={selectedTable}>
-                {selectedTable}
-              </span>
-              {!inspectorOpen && activeTableSummary && (
+              <button
+                type="button"
+                className={`icon-btn${railOpen ? " is-on" : ""}`}
+                title={railOpen ? "收起数据表目录" : "展开数据表目录"}
+                aria-label={railOpen ? "收起数据表目录" : "展开数据表目录"}
+                onClick={() => setRailOpen((v) => !v)}
+              >
+                <PanelLeft size={15} />
+              </button>
+
+              {railOpen ? (
+                <span className="data-title-code" title={selectedTable}>
+                  {selectedTable}
+                </span>
+              ) : (
+                <div className="data-popover-anchor" ref={tableMenuAnchorRef}>
+                  <button
+                    type="button"
+                    className="data-table-picker-btn"
+                    onClick={() => setTableMenuOpen((v) => !v)}
+                    title="切换数据表"
+                  >
+                    <span className="data-title-code">{selectedTable}</span>
+                    <ChevronDown size={13} />
+                  </button>
+                  {tableMenuOpen && (
+                    <div className="data-popover-panel data-table-popover">
+                      {overview.tables.map((t) => (
+                        <button
+                          key={t.name}
+                          type="button"
+                          className={`data-col-check-row${t.name === selectedTable ? " is-active" : ""}`}
+                          onClick={() => handleSelectTable(t.name)}
+                        >
+                          <span className="data-table-name">{t.name}</span>
+                          <span className="data-table-count">{t.rowCount < 0 ? "!" : t.rowCount}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {activeTableSummary && (
                 <span className="data-meta">
-                  {activeTableSummary.rowCount >= 0 ? `${activeTableSummary.rowCount} 行` : "异常"} ·{" "}
-                  {activeTableSummary.columns.length} 列
+                  {activeTableSummary.rowCount >= 0 ? `${activeTableSummary.rowCount} 行` : "异常"}
                 </span>
               )}
+
               <div className="data-mode-seg" role="tablist" aria-label="视图模式">
                 <button
                   type="button"
@@ -599,29 +914,101 @@ export function DataView({
 
             <div className="data-topbar-right">
               {mode === "data" && (
-                <div className="data-search-box">
-                  <Search size={13} />
-                  <input
-                    value={searchInput}
-                    onChange={(e) => setSearchInput(e.target.value)}
-                    placeholder="搜本表内容..."
-                    aria-label="搜本表内容"
-                  />
-                  {searchInput && (
+                <>
+                  <div className="data-search-box">
+                    <Search size={13} />
+                    <input
+                      value={searchInput}
+                      onChange={(e) => setSearchInput(e.target.value)}
+                      placeholder="搜本表内容..."
+                      aria-label="搜本表内容"
+                    />
+                    {searchInput && (
+                      <button
+                        type="button"
+                        className="data-search-clear"
+                        title="清空搜索"
+                        onClick={() => {
+                          setSearchInput("");
+                          setDebouncedQuery("");
+                          setOffset(0);
+                        }}
+                      >
+                        <X size={11} />
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="data-mode-seg" role="group" aria-label="行高显示">
                     <button
                       type="button"
-                      className="data-search-clear"
-                      title="清空搜索"
-                      onClick={() => {
-                        setSearchInput("");
-                        setDebouncedQuery("");
-                        setOffset(0);
-                      }}
+                      className={!wrapRows ? "is-active" : ""}
+                      onClick={() => setWrapRows(false)}
+                      title="单行紧凑显示"
                     >
-                      <X size={11} />
+                      紧凑
                     </button>
-                  )}
-                </div>
+                    <button
+                      type="button"
+                      className={wrapRows ? "is-active" : ""}
+                      onClick={() => setWrapRows(true)}
+                      title="长文本双行折行显示"
+                    >
+                      双行折行
+                    </button>
+                  </div>
+
+                  <div className="data-popover-anchor" ref={colsAnchorRef}>
+                    <button
+                      type="button"
+                      className={`data-cols-btn${colsMenuOpen ? " is-on" : ""}`}
+                      onClick={() => setColsMenuOpen((v) => !v)}
+                      title="勾选要显示的列"
+                    >
+                      <Columns3 size={13} />
+                      <span>
+                        列 {displayedColumns.length}/{orderedColumns.length}
+                      </span>
+                    </button>
+
+                    {colsMenuOpen && (
+                      <div className="data-popover-panel" role="dialog" aria-label="列显示设置">
+                        <div className="data-popover-head">
+                          <span>显隐字段</span>
+                          <div className="data-popover-actions">
+                            <button type="button" className="data-mini-btn" onClick={handleResetDefaultCols}>
+                              默认
+                            </button>
+                            <button type="button" className="data-mini-btn" onClick={handleSelectAllCols}>
+                              全选
+                            </button>
+                          </div>
+                        </div>
+                        <div className="data-popover-list">
+                          {orderedColumns.map((col) => {
+                            const checked = visibleColSet.has(col.name);
+                            return (
+                              <button
+                                key={col.name}
+                                type="button"
+                                className="data-col-check-row"
+                                onClick={() => handleToggleColumn(col.name)}
+                              >
+                                <span className="data-col-check-label">
+                                  <span className="data-col-check-name">{col.name}</span>
+                                  {col.type && <span className="data-th-type">{col.type}</span>}
+                                </span>
+                                <span className={`data-check-box${checked ? " is-checked" : ""}`}>
+                                  {checked && <Check size={10} strokeWidth={2.6} />}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </>
               )}
 
               <span
@@ -712,10 +1099,14 @@ export function DataView({
                 <table className="data-grid">
                   <thead>
                     <tr>
-                      {(rowsPage?.columns ?? activeTableSummary?.columns ?? []).map((col) => {
+                      {displayedColumns.map((col, idx) => {
                         const isSorted = sortCol === col.name;
                         return (
-                          <th key={col.name} onClick={() => handleSort(col.name)}>
+                          <th
+                            key={col.name}
+                            className={idx === 0 ? "data-sticky-col" : undefined}
+                            onClick={() => handleSort(col.name)}
+                          >
                             <span className="data-th-inner">
                               <span>{col.name}</span>
                               {col.type && <span className="data-th-type">{col.type}</span>}
@@ -735,7 +1126,7 @@ export function DataView({
                     {rowsLoading && !rowsPage ? (
                       <tr>
                         <td
-                          colSpan={Math.max(1, activeTableSummary?.columns.length ?? 1)}
+                          colSpan={Math.max(1, displayedColumns.length)}
                           className="data-table-empty-cell"
                         >
                           正在加载…
@@ -744,7 +1135,7 @@ export function DataView({
                     ) : !rowsPage || rowsPage.rows.length === 0 ? (
                       <tr>
                         <td
-                          colSpan={Math.max(1, rowsPage?.columns.length ?? activeTableSummary?.columns.length ?? 1)}
+                          colSpan={Math.max(1, displayedColumns.length)}
                           className="data-table-empty-cell"
                         >
                           {debouncedQuery ? `没有匹配「${debouncedQuery}」的记录` : "当前表暂无记录"}
@@ -766,9 +1157,24 @@ export function DataView({
                               }
                             }}
                           >
-                            {rowsPage.columns.map((col, idx) => (
-                              <td key={col.name}>{renderGridCell(row.cells[idx])}</td>
-                            ))}
+                            {displayedColumns.map((col, idx) => {
+                              const rawIdx = colIndexByName.get(col.name) ?? -1;
+                              const cell = rawIdx >= 0 ? row.cells[rawIdx] : undefined;
+                              return (
+                                <td
+                                  key={col.name}
+                                  className={idx === 0 ? "data-sticky-col" : undefined}
+                                >
+                                  {renderGridCell(
+                                    col,
+                                    cell,
+                                    wrapRows,
+                                    col.name === keyCols.titleCol,
+                                    col.name === keyCols.codeCol,
+                                  )}
+                                </td>
+                              );
+                            })}
                           </tr>
                         );
                       })
@@ -777,13 +1183,204 @@ export function DataView({
                 </table>
               </div>
 
+              {/* Bottom Record Detail Drawer */}
+              {drawerOpen && (
+                <section
+                  className="data-drawer"
+                  style={{ height: `${drawerHeight}px` }}
+                  aria-label="记录详情"
+                >
+                  <div
+                    className="data-drawer-resizer"
+                    title="上下拖拽调整详情高度"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      dragStateRef.current = { startY: e.clientY, startH: drawerHeight };
+                    }}
+                  />
+                  <div className="data-drawer-head">
+                    <div className="data-drawer-head-left">
+                      <span className="data-drawer-code">{drawerCodeLabel}</span>
+                      {keyCols.statusCol &&
+                        drawerStatusCell &&
+                        renderStatusPill(keyCols.statusCol, drawerStatusCell.value)}
+                      {drawerTitleText && (
+                        <span className="data-drawer-subtitle" title={drawerTitleText}>
+                          {drawerTitleText}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="data-drawer-head-right">
+                      <button
+                        type="button"
+                        className="data-mini-btn"
+                        disabled={selectedRowIndex <= 0}
+                        title="上一条（↑）"
+                        onClick={() => {
+                          const prev = rowsPage?.rows[selectedRowIndex - 1];
+                          if (prev) setSelectedRowKey(prev.rowKey);
+                        }}
+                      >
+                        <ChevronUp size={12} />
+                        <span>上一条</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="data-mini-btn"
+                        disabled={!rowsPage || selectedRowIndex >= rowsPage.rows.length - 1}
+                        title="下一条（↓）"
+                        onClick={() => {
+                          const next = rowsPage?.rows[selectedRowIndex + 1];
+                          if (next) setSelectedRowKey(next.rowKey);
+                        }}
+                      >
+                        <ChevronDown size={12} />
+                        <span>下一条</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        title="关闭详情（Esc）"
+                        aria-label="关闭详情"
+                        onClick={() => {
+                          setSelectedRowKey(null);
+                          setRowDetail(null);
+                        }}
+                      >
+                        <X size={15} />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="data-drawer-body">
+                    {rowDetailLoading && !rowDetail && (
+                      <div className="data-field-note">正在读取完整字段…</div>
+                    )}
+
+                    {scalarFields.length > 0 && (
+                      <div className="data-meta-strip">
+                        {scalarFields.map(({ col, cell }) => {
+                          const isNull =
+                            !cell || (!cell.isBlob && (cell.value === null || cell.value === undefined));
+                          const statusEl = !isNull ? renderStatusPill(col.name, cell?.value) : null;
+                          return (
+                            <div key={col.name} className="data-meta-kv">
+                              <span className="data-meta-k">{col.name}</span>
+                              {isNull ? (
+                                <span className="data-cell-null">NULL</span>
+                              ) : statusEl ? (
+                                statusEl
+                              ) : (
+                                <span className="data-meta-v">{String(cell?.value)}</span>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {richFields.length > 0 && (
+                      <div className="data-drawer-grid">
+                        {richFields.map(({ col, cell, parsedJson, isMd }) => {
+                          const fieldKey = `${selectedTable}::${selectedRowKey}::${col.name}`;
+                          if (cell?.isBlob) {
+                            return (
+                              <div key={col.name} className="data-detail-card">
+                                <div className="data-field-head">
+                                  <span className="data-field-name">{col.name}</span>
+                                </div>
+                                <div className="data-field-val">
+                                  <span className="data-cell-blob">
+                                    二进制 BLOB · {formatBytes(cell.blobBytes ?? 0)}（只读省略内容）
+                                  </span>
+                                </div>
+                              </div>
+                            );
+                          }
+
+                          const rawStr = String(cell?.value ?? "");
+                          const showRaw = Boolean(rawFields[fieldKey]);
+                          const copyVal = parsedJson ? parsedJson.pretty : rawStr;
+
+                          return (
+                            <div key={col.name} className="data-detail-card">
+                              <div className="data-field-head">
+                                <span className="data-field-name">{col.name}</span>
+                                <div className="data-field-actions">
+                                  {(parsedJson || isMd) && (
+                                    <button
+                                      type="button"
+                                      className={`data-mini-btn${showRaw ? " is-on" : ""}`}
+                                      onClick={() =>
+                                        setRawFields((prev) => ({
+                                          ...prev,
+                                          [fieldKey]: !prev[fieldKey],
+                                        }))
+                                      }
+                                    >
+                                      {showRaw ? (isMd ? "渲染" : "可视化") : "原文"}
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    className="data-mini-btn"
+                                    onClick={() => handleCopy(fieldKey, copyVal)}
+                                  >
+                                    {copiedKey === fieldKey ? "已复制" : "复制"}
+                                  </button>
+                                </div>
+                              </div>
+
+                              {parsedJson && !showRaw ? (
+                                parsedJson.kind === "array" ? (
+                                  parsedJson.items.length === 0 ? (
+                                    <span className="data-cell-null">[]</span>
+                                  ) : (
+                                    <div className="data-chips-wrap">
+                                      {parsedJson.items.map((item, idx) => (
+                                        <span key={idx} className="data-chip">
+                                          {typeof item === "object" ? JSON.stringify(item) : String(item)}
+                                        </span>
+                                      ))}
+                                    </div>
+                                  )
+                                ) : (
+                                  renderStructuredObject(parsedJson.obj)
+                                )
+                              ) : parsedJson && showRaw ? (
+                                <pre className="data-field-pre">{parsedJson.pretty}</pre>
+                              ) : isMd && !showRaw ? (
+                                <div className="data-field-md">
+                                  <MarkdownContent content={rawStr} compact />
+                                </div>
+                              ) : isMd && showRaw ? (
+                                <pre className="data-field-pre">{rawStr}</pre>
+                              ) : (
+                                <div className="data-field-val">{rawStr}</div>
+                              )}
+
+                              {cell?.truncated && (
+                                <div className="data-field-note">
+                                  内容超长，已截断展示（原文约 {cell.charCount?.toLocaleString("en-US")} 字符）
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </section>
+              )}
+
               <div className="data-footer">
                 <span>
                   {totalRows === 0
                     ? "共 0 行"
                     : `显示 ${rangeStart}–${rangeEnd} / 共 ${totalRows} 行`}
                   {debouncedQuery && rowsPage ? `（全表 ${rowsPage.tableRows} 行）` : ""}
-                  {" · 只读模式 · 点击行查看完整内容"}
+                  {" · 首列冻结 · 点击行展开底部详情"}
                 </span>
                 <div className="data-pager">
                   <button
@@ -810,120 +1407,6 @@ export function DataView({
             </>
           )}
         </section>
-
-        {/* Right Inspector Dock: Full Cell Reader (JSON pretty + Markdown render + Copy) */}
-        {inspectorOpen && (
-          <aside className="data-inspector" aria-label="记录详情">
-            <div className="data-inspector-head">
-              <span className="data-inspector-title" title={`${selectedTable} ${inspectorHeaderId}`}>
-                {selectedTable} · {inspectorHeaderId}
-              </span>
-              <button
-                type="button"
-                className="icon-btn"
-                title="关闭详情（Esc）"
-                aria-label="关闭详情"
-                onClick={() => {
-                  setSelectedRowKey(null);
-                  setRowDetail(null);
-                }}
-              >
-                <X size={15} />
-              </button>
-            </div>
-
-            <div className="data-inspector-body">
-              {rowDetailLoading && !rowDetail && (
-                <div className="data-field-note">正在读取完整字段…</div>
-              )}
-              {inspectorCols.map((col, idx) => {
-                const cell = inspectorCells[idx];
-                const fieldKey = `${selectedTable}::${selectedRowKey}::${col.name}`;
-                if (!cell || (!cell.isBlob && (cell.value === null || cell.value === undefined))) {
-                  return (
-                    <div key={col.name} className="data-field-block">
-                      <div className="data-field-head">
-                        <span className="data-field-name">{col.name}</span>
-                      </div>
-                      <div className="data-field-val">
-                        <span className="data-cell-null">NULL</span>
-                      </div>
-                    </div>
-                  );
-                }
-
-                if (cell.isBlob) {
-                  return (
-                    <div key={col.name} className="data-field-block">
-                      <div className="data-field-head">
-                        <span className="data-field-name">{col.name}</span>
-                      </div>
-                      <div className="data-field-val">
-                        <span className="data-cell-blob">
-                          二进制 BLOB · {formatBytes(cell.blobBytes ?? 0)}（只读省略内容）
-                        </span>
-                      </div>
-                    </div>
-                  );
-                }
-
-                const rawStr = String(cell.value);
-                const prettyJson = tryParseJson(rawStr);
-                const isMd = !prettyJson && looksLikeMarkdown(rawStr);
-                const showRawMd = Boolean(rawMdFields[fieldKey]);
-
-                return (
-                  <div key={col.name} className="data-field-block">
-                    <div className="data-field-head">
-                      <span className="data-field-name">{col.name}</span>
-                      <div className="data-field-actions">
-                        {isMd && (
-                          <button
-                            type="button"
-                            className={`data-mini-btn${showRawMd ? "" : " is-on"}`}
-                            onClick={() =>
-                              setRawMdFields((prev) => ({
-                                ...prev,
-                                [fieldKey]: !prev[fieldKey],
-                              }))
-                            }
-                          >
-                            {showRawMd ? "渲染" : "原文"}
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          className="data-mini-btn"
-                          onClick={() => handleCopy(fieldKey, prettyJson ?? rawStr)}
-                        >
-                          {copiedKey === fieldKey ? "已复制" : "复制"}
-                        </button>
-                      </div>
-                    </div>
-
-                    {prettyJson ? (
-                      <pre className="data-field-pre">{prettyJson}</pre>
-                    ) : isMd && !showRawMd ? (
-                      <div className="data-field-md">
-                        <MarkdownContent content={rawStr} compact />
-                      </div>
-                    ) : isMd && showRawMd ? (
-                      <pre className="data-field-pre">{rawStr}</pre>
-                    ) : (
-                      <div className="data-field-val">{rawStr}</div>
-                    )}
-
-                    {cell.truncated && (
-                      <div className="data-field-note">
-                        内容超长，已截断展示（原文约 {cell.charCount?.toLocaleString("en-US")} 字符）
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          </aside>
-        )}
       </div>
     </div>
   );
