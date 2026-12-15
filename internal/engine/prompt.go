@@ -3,6 +3,7 @@ package engine
 import (
 	"fmt"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/liu-zhengdong/clowder-ai/internal/store"
@@ -294,88 +295,49 @@ func buildTurnPromptWithLimit(
 	result.DeliveredMessageIDs = delivered
 
 	if len(filtered) > 0 {
-		var lines []string
+		msgByID := make(map[string]store.Message, len(allMessages))
+		for _, m := range allMessages {
+			if m.ID != "" {
+				msgByID[m.ID] = m
+			}
+		}
+		refTime := trigger.CreatedAt
+		if refTime.IsZero() {
+			refTime = time.Now()
+		}
+
+		var entries []string
 		totalRunes := 0
 		for i := len(filtered) - 1; i >= 0; i-- {
-			m := filtered[i]
-			who := "用户"
-			if m.Channel == store.ChannelDM {
-				fromName := m.AgentID
-				if n, ok := agentNames[m.AgentID]; ok {
-					fromName = n
-				}
-				toName := m.RecipientAgentID
-				if n, ok := agentNames[m.RecipientAgentID]; ok {
-					toName = n
-				}
-				peerLabel := strings.TrimSpace(m.PeerTopicTitle)
-				if peerLabel == "" {
-					peerLabel = m.PeerTopicID
-				}
-				switch m.PeerDirection {
-				case store.PeerDirOut:
-					who = fmt.Sprintf("跨话题私聊 %s→[%s]%s", fromName, peerLabel, toName)
-				case store.PeerDirIn:
-					who = fmt.Sprintf("跨话题私聊 [%s]%s→%s", peerLabel, fromName, toName)
-				default:
-					who = fmt.Sprintf("私聊 %s→%s", fromName, toName)
-				}
-			} else if m.SenderName != "" && m.SenderType == store.SenderUser {
-				who = m.SenderName
-			} else if m.SenderType == store.SenderAgent {
-				if n, ok := agentNames[m.AgentID]; ok {
-					who = n
-				} else {
-					who = m.AgentID
-				}
-				if m.AgentID == self.ID {
-					who += "（你之前的发言）"
-				}
-			} else if m.SenderType == store.SenderSystem {
-				who = "系统"
-			} else if m.SenderType == store.SenderEvent {
-				who = formatExternalEventLabel(m)
+			entry := formatHistoryEntry(filtered[i], self.ID, agentNames, msgByID, refTime, perMsgBudgetRunes)
+			entryRunes := utf8.RuneCountInString(entry)
+			sepRunes := 0
+			if len(entries) > 0 {
+				sepRunes = 2 // "\n\n" between entries
 			}
-			body := truncateHeadTail(m.Content, perMsgBudgetRunes)
-			if brief := formatAttachmentBrief(m.Attachments); brief != "" {
-				if strings.TrimSpace(body) != "" {
-					body = body + " " + brief
-				} else {
-					body = brief
-				}
-			}
-			if m.WorkRef != nil {
-				wb := fmt.Sprintf("[发布作品：%s（slug=%s, v%d）]", m.WorkRef.Title, m.WorkRef.Slug, m.WorkRef.Version)
-				if strings.TrimSpace(body) != "" {
-					body = body + " " + wb
-				} else {
-					body = wb
-				}
-			}
-			line := fmt.Sprintf("[%s] %s", who, body)
-			lineRunes := utf8.RuneCountInString(line)
-			if historyBudgetRunes > 0 && totalRunes+lineRunes > historyBudgetRunes && len(lines) > 0 {
+			if historyBudgetRunes > 0 && totalRunes+sepRunes+entryRunes > historyBudgetRunes && len(entries) > 0 {
 				break
 			}
-			lines = append(lines, line)
-			totalRunes += lineRunes
+			entries = append(entries, entry)
+			totalRunes += sepRunes + entryRunes
 		}
-		for l, r := 0, len(lines)-1; l < r; l, r = l+1, r-1 {
-			lines[l], lines[r] = lines[r], lines[l]
+		for l, r := 0, len(entries)-1; l < r; l, r = l+1, r-1 {
+			entries[l], entries[r] = entries[r], entries[l]
 		}
-		omitted := len(filtered) - len(lines)
+		omitted := len(filtered) - len(entries)
 		result.OmittedHistoryCount = omitted
+		joined := strings.Join(entries, "\n\n")
 		switch {
 		case omitted > 0:
 			fmt.Fprintf(
 				&b,
 				"[对话历史 - 显示最近 %d 条，另有 %d 条更早消息因篇幅未展开；如需查阅完整记录可运行 \"$CLOWDER_BIN\" session read \"clowder:$CLOWDER_TOPIC_ID\"]\n%s\n[/对话历史]\n\n",
-				len(lines), omitted, strings.Join(lines, "\n"),
+				len(entries), omitted, joined,
 			)
 		case !hasSession:
-			fmt.Fprintf(&b, "[对话历史 - 本话题此前 %d 条消息]\n%s\n[/对话历史]\n\n", len(lines), strings.Join(lines, "\n"))
+			fmt.Fprintf(&b, "[对话历史 - 本话题此前 %d 条消息]\n%s\n[/对话历史]\n\n", len(entries), joined)
 		default:
-			fmt.Fprintf(&b, "[对话历史 - 你缺席期间的 %d 条消息]\n%s\n[/对话历史]\n\n", len(lines), strings.Join(lines, "\n"))
+			fmt.Fprintf(&b, "[对话历史 - 自你上次发言后的 %d 条消息]\n%s\n[/对话历史]\n\n", len(entries), joined)
 		}
 	}
 
@@ -435,6 +397,127 @@ func buildTurnPromptWithLimit(
 	}
 	result.Prompt = b.String()
 	return result
+}
+
+func formatMessageSpeaker(m store.Message, selfID string, agentNames map[string]string) string {
+	if m.Channel == store.ChannelDM {
+		fromName := m.AgentID
+		if n, ok := agentNames[m.AgentID]; ok && n != "" {
+			fromName = n
+		}
+		toName := m.RecipientAgentID
+		if n, ok := agentNames[m.RecipientAgentID]; ok && n != "" {
+			toName = n
+		}
+		peerLabel := strings.TrimSpace(m.PeerTopicTitle)
+		if peerLabel == "" {
+			peerLabel = m.PeerTopicID
+		}
+		switch m.PeerDirection {
+		case store.PeerDirOut:
+			return fmt.Sprintf("跨话题私聊 %s→[%s]%s", fromName, peerLabel, toName)
+		case store.PeerDirIn:
+			return fmt.Sprintf("跨话题私聊 [%s]%s→%s", peerLabel, fromName, toName)
+		default:
+			return fmt.Sprintf("私聊 %s→%s", fromName, toName)
+		}
+	}
+	if m.SenderName != "" && m.SenderType == store.SenderUser {
+		return m.SenderName
+	}
+	if m.SenderType == store.SenderAgent {
+		who := m.AgentID
+		if n, ok := agentNames[m.AgentID]; ok && n != "" {
+			who = n
+		}
+		if selfID != "" && m.AgentID == selfID {
+			who += "（你之前的发言）"
+		}
+		return who
+	}
+	if m.SenderType == store.SenderSystem {
+		return "系统"
+	}
+	if m.SenderType == store.SenderEvent {
+		return formatExternalEventLabel(m)
+	}
+	return "用户"
+}
+
+func formatHistoryHeader(
+	m store.Message,
+	selfID string,
+	agentNames map[string]string,
+	msgByID map[string]store.Message,
+	refTime time.Time,
+) string {
+	parts := make([]string, 0, 5)
+	if m.Seq > 0 {
+		parts = append(parts, fmt.Sprintf("#%d", m.Seq))
+	}
+	if !m.CreatedAt.IsZero() {
+		local := m.CreatedAt.Local()
+		refLocal := refTime.Local()
+		if local.Year() == refLocal.Year() && local.YearDay() == refLocal.YearDay() {
+			parts = append(parts, local.Format("15:04"))
+		} else {
+			parts = append(parts, local.Format("01-02 15:04"))
+		}
+	}
+	parts = append(parts, formatMessageSpeaker(m, selfID, agentNames))
+	if m.TriggerMessageID != "" {
+		if ref, ok := msgByID[m.TriggerMessageID]; ok {
+			refWho := formatMessageSpeaker(ref, "", agentNames)
+			if ref.Seq > 0 {
+				parts = append(parts, fmt.Sprintf("回复 #%d %s", ref.Seq, refWho))
+			} else {
+				parts = append(parts, fmt.Sprintf("回复 %s", refWho))
+			}
+		}
+	}
+	if m.Action != nil && (m.Action.Action == "handoff" || m.Action.Action == "parallel") && len(m.Action.Targets) > 0 {
+		targetNames := make([]string, 0, len(m.Action.Targets))
+		for _, id := range m.Action.Targets {
+			if n, ok := agentNames[id]; ok && n != "" {
+				targetNames = append(targetNames, n)
+			} else if id != "" {
+				targetNames = append(targetNames, id)
+			}
+		}
+		if len(targetNames) > 0 {
+			verb := "交接"
+			if m.Action.Action == "parallel" {
+				verb = "并行"
+			}
+			parts = append(parts, fmt.Sprintf("%s→%s", verb, strings.Join(targetNames, "、")))
+		}
+	}
+	return "[" + strings.Join(parts, " · ") + "]"
+}
+
+func formatHistoryEntry(
+	m store.Message,
+	selfID string,
+	agentNames map[string]string,
+	msgByID map[string]store.Message,
+	refTime time.Time,
+	perMsgBudgetRunes int,
+) string {
+	lines := make([]string, 0, 4)
+	lines = append(lines, formatHistoryHeader(m, selfID, agentNames, msgByID, refTime))
+	if strings.TrimSpace(m.Content) != "" {
+		body := strings.Trim(truncateHeadTail(m.Content, perMsgBudgetRunes), "\r\n")
+		if body != "" {
+			lines = append(lines, body)
+		}
+	}
+	if brief := formatAttachmentBrief(m.Attachments); brief != "" {
+		lines = append(lines, brief)
+	}
+	if m.WorkRef != nil {
+		lines = append(lines, fmt.Sprintf("[发布作品：%s（slug=%s, v%d）]", m.WorkRef.Title, m.WorkRef.Slug, m.WorkRef.Version))
+	}
+	return strings.Join(lines, "\n")
 }
 
 func formatBytesShort(n int64) string {

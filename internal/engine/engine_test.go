@@ -1283,6 +1283,73 @@ func TestTurnPromptRuneBudgetAndExplicitTruncationNotice(t *testing.T) {
 	}
 }
 
+func TestTurnPromptHistoryFormatting(t *testing.T) {
+	self := store.Agent{ID: "antigravity", DisplayName: "斑斑"}
+	agentNames := map[string]string{"antigravity": "斑斑", "codex": "砚砚", "claude": "宪宪"}
+	base := time.Date(2026, 12, 15, 11, 20, 0, 0, time.Local)
+	prevDay := base.Add(-24 * time.Hour)
+
+	msgs := []store.Message{
+		{
+			ID:         "m1",
+			Seq:        1,
+			SenderType: store.SenderUser,
+			Content:    "之前的提问",
+			Status:     store.StatusComplete,
+			CreatedAt:  prevDay,
+		},
+		{
+			ID:         "m2",
+			Seq:        2,
+			SenderType: store.SenderUser,
+			Content:    "看看这张截图\n```txt\nline1\n```",
+			Attachments: []store.Attachment{
+				{Name: "shot.png", MimeType: "image/png", Size: 2048, IsImage: true, Path: "/tmp/shot.png"},
+			},
+			Status:    store.StatusComplete,
+			CreatedAt: base.Add(2 * time.Minute),
+		},
+		{
+			ID:               "m3",
+			Seq:              3,
+			SenderType:       store.SenderAgent,
+			AgentID:          "codex",
+			TriggerMessageID: "m1",
+			Content:          "第一段结论\n\n第二段补充",
+			WorkRef:          &store.WorkCardRef{Title: "架构全景", Slug: "arch", Version: 2},
+			Action:           &store.ActionIntent{Action: "handoff", Targets: []string{"claude"}},
+			Status:           store.StatusComplete,
+			CreatedAt:        base.Add(5 * time.Minute),
+		},
+	}
+	trig := store.Message{ID: "m4", Seq: 4, SenderType: store.SenderUser, Content: "继续", CreatedAt: base.Add(6 * time.Minute)}
+
+	// m1 was already seen in an earlier turn, but m3's reply relation to #1 should still resolve.
+	seen := map[string]bool{"m1": true}
+	res := BuildTurnPromptDetailed(self, agentNames, msgs, seen, true, trig, false, "")
+	p := res.Prompt
+
+	if !strings.Contains(p, "[对话历史 - 自你上次发言后的 2 条消息]") {
+		t.Fatalf("expected updated delta history header, got:\n%s", p)
+	}
+	wantM2Header := fmt.Sprintf("[#2 · %s · 用户]", msgs[1].CreatedAt.Local().Format("15:04"))
+	if !strings.Contains(p, wantM2Header+"\n看看这张截图\n```txt\nline1\n```\n[附件: shot.png (image/png, 2.0KB, path: /tmp/shot.png)]") {
+		t.Fatalf("expected m2 header, body, and separate attachment line, got:\n%s", p)
+	}
+	wantM3Header := fmt.Sprintf("[#3 · %s · 砚砚 · 回复 #1 用户 · 交接→宪宪]", msgs[2].CreatedAt.Local().Format("15:04"))
+	wantBetween := "\n[附件: shot.png (image/png, 2.0KB, path: /tmp/shot.png)]\n\n" + wantM3Header + "\n第一段结论\n\n第二段补充\n[发布作品：架构全景（slug=arch, v2）]"
+	if !strings.Contains(p, wantBetween) {
+		t.Fatalf("expected blank-line separation, reply link, handoff tag, and separate work line, got:\n%s", p)
+	}
+
+	// Cross-day message shows MM-DD HH:MM when included (cold session).
+	cold := BuildTurnPromptDetailed(self, agentNames, msgs, nil, false, trig, false, "")
+	wantM1Header := fmt.Sprintf("[#1 · %s · 用户]", prevDay.Local().Format("01-02 15:04"))
+	if !strings.Contains(cold.Prompt, "[对话历史 - 本话题此前 3 条消息]\n"+wantM1Header) {
+		t.Fatalf("expected cross-day date prefix in cold session header, got:\n%s", cold.Prompt)
+	}
+}
+
 func TestEnginePreservesInterleavedThinkingAndToolTrace(t *testing.T) {
 	exitTwo := 2
 	eng, st := setupTestEngine(t, func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
