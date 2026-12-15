@@ -249,18 +249,81 @@
 }
 
 /* Tables — quiet hairlines, ZERO zebra striping */
-.md-table-wrap {
+.md-table-outer {
+  position: relative;
   margin: 0.75em 0;
+  max-width: 100%;
+}
+
+.md-table-outer.is-scroll-left::before,
+.md-table-outer.is-scroll-right::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 10px;
+  width: 24px;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.md-table-outer.is-scroll-left::before {
+  left: 0;
+  background: linear-gradient(to right, var(--paper) 18%, transparent);
+}
+
+.md-table-outer.is-scroll-right::after {
+  right: 0;
+  background: linear-gradient(to left, var(--paper) 18%, transparent);
+}
+
+.md-table-actions {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--paper) 94%, transparent);
+  border: 1px solid var(--hairline);
+  box-shadow: var(--shadow-island);
+  backdrop-filter: blur(6px);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.14s ease;
+}
+
+.md-table-outer:hover .md-table-actions,
+.md-table-outer:focus-within .md-table-actions,
+.md-table-outer.is-copied-visible .md-table-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+@media (hover: none) {
+  .md-table-actions {
+    opacity: 0.9;
+    pointer-events: auto;
+  }
+}
+
+.md-table-wrap {
   overflow-x: auto;
   max-width: 100%;
   border-radius: 6px;
 }
 
 .md-root table {
-  width: 100%;
+  width: max-content;
+  min-width: 100%;
   border-collapse: collapse;
   font-size: 13.5px;
   line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+  word-break: normal;
+  overflow-wrap: break-word;
 }
 
 .md-root thead th {
@@ -269,13 +332,21 @@
   color: var(--ink-strong);
   padding: 7px 11px;
   border-bottom: 1.5px solid var(--hairline-strong);
-  white-space: nowrap;
+  vertical-align: bottom;
+  max-width: 240px;
+  white-space: normal;
+  word-break: normal;
+  overflow-wrap: break-word;
 }
 
 .md-root tbody td {
   padding: 7px 11px;
   border-bottom: 1px solid var(--hairline);
   vertical-align: top;
+  max-width: 280px;
+  white-space: normal;
+  word-break: normal;
+  overflow-wrap: break-word;
 }
 
 .md-root tbody tr:last-child td {
@@ -723,6 +794,42 @@
 .md-lightbox-panel.is-wide {
   width: min(94vw, 1140px);
   height: min(88vh, 840px);
+}
+
+.md-lightbox-panel.is-table-wide {
+  width: min(94vw, 1200px);
+  max-height: 88vh;
+}
+
+.md-table-modal-ico {
+  color: var(--ink-3);
+  flex-shrink: 0;
+}
+
+.md-table-modal-stage {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 0 20px 20px;
+}
+
+.md-table-modal-stage thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--paper);
+  padding-top: 13px;
+  padding-bottom: 9px;
+  max-width: 380px;
+}
+
+.md-table-modal-stage tbody td {
+  max-width: 440px;
+}
+
+.md-table-modal-stage tbody tr:hover {
+  background: var(--hover);
 }
 
 .md-lightbox-bar {

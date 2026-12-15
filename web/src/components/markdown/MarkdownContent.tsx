@@ -38,6 +38,7 @@ import { AgentAvatar } from "../AgentAvatar";
 import { CodeBlock } from "./CodeBlock";
 import { ImageLightbox } from "./FilePreviewModal";
 import { HtmlVisualFrame } from "./HtmlVisualFrame";
+import { TableBlock } from "./TableBlock";
 import { parseCodePathRef, preprocessMarkdown } from "./preprocess";
 
 export interface MarkdownContentProps {
@@ -316,11 +317,7 @@ function createMarkdownComponents(
     },
 
     table({ children }) {
-      return (
-        <div className="md-table-wrap">
-          <table>{children}</table>
-        </div>
-      );
+      return <TableBlock>{children}</TableBlock>;
     },
 
     a({ href, children, title }) {
