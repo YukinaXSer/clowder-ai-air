@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/liu-zhengdong/clowder-ai/internal/accounts"
 	"github.com/liu-zhengdong/clowder-ai/internal/browser"
 	"github.com/liu-zhengdong/clowder-ai/internal/engine"
 	"github.com/liu-zhengdong/clowder-ai/internal/library"
@@ -34,8 +35,9 @@ type Server struct {
 	store     *store.Store
 	engine    *engine.Engine
 	runners   *runtime.Registry
-	library    *library.Manager
-	browser    *browser.Relay
+	library   *library.Manager
+	accounts  *accounts.Manager
+	browser   *browser.Relay
 	webSearch  *websearch.Service
 	browserURL string
 	browserBin string
@@ -130,6 +132,18 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/v1/harness-logins/{flowId}", s.handleGetHarnessLogin)
 	s.mux.HandleFunc("POST /api/v1/harness-logins/{flowId}/input", s.handleHarnessLoginInput)
 	s.mux.HandleFunc("DELETE /api/v1/harness-logins/{flowId}", s.handleCancelHarnessLogin)
+
+	// Multi-Account Vault (Magpie-style single-holder credential handoff + per-account quotas)
+	s.mux.HandleFunc("GET /api/v1/accounts", s.handleListAccounts)
+	s.mux.HandleFunc("POST /api/v1/accounts/switch", s.handleSwitchAccount)
+	s.mux.HandleFunc("POST /api/v1/accounts/add", s.handleStartAddAccount)
+	s.mux.HandleFunc("POST /api/v1/accounts/claude-token", s.handleAddClaudeSetupToken)
+	s.mux.HandleFunc("POST /api/v1/accounts/import-magpie", s.handleImportMagpieAccounts)
+	s.mux.HandleFunc("POST /api/v1/accounts/refresh", s.handleRefreshAllAccountsQuota)
+	s.mux.HandleFunc("POST /api/v1/accounts/auto-switch", s.handleSetAccountAutoSwitch)
+	s.mux.HandleFunc("PATCH /api/v1/accounts/{id}", s.handleUpdateAccount)
+	s.mux.HandleFunc("DELETE /api/v1/accounts/{id}", s.handleDeleteAccount)
+	s.mux.HandleFunc("POST /api/v1/accounts/{id}/refresh", s.handleRefreshAccountQuota)
 
 	// Agents
 	s.mux.HandleFunc("GET /api/v1/agents", s.handleListAgents)

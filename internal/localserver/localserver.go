@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/liu-zhengdong/clowder-ai/internal/accounts"
 	"github.com/liu-zhengdong/clowder-ai/internal/engine"
 	"github.com/liu-zhengdong/clowder-ai/internal/library"
 	"github.com/liu-zhengdong/clowder-ai/internal/runtime"
@@ -249,6 +250,7 @@ func Start(ctx context.Context, opts Options) (*Instance, error) {
 
 	srv := server.New(st, eng, reg)
 	srv.SetLibraryManager(library.NewManager(library.DefaultDirForDB(absData)))
+	srv.SetAccountsManager(accounts.NewManager(accounts.DefaultVaultPathForDB(absData)))
 	srv.SetBrowserEnv(baseURL, cliBin)
 	srv.SetVersion(ver)
 	srv.WarmHarnesses(ctx)

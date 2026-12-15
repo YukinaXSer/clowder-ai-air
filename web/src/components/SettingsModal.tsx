@@ -7,6 +7,7 @@ import {
   ChevronDown,
   ChevronRight,
   ImagePlus,
+  KeyRound,
   LogIn,
   Monitor,
   Moon,
@@ -44,6 +45,7 @@ import {
   type NotificationPrefs,
   type SoundVolume,
 } from "../lib/notifications";
+import { AccountsSettingsTab } from "./AccountsSettingsTab";
 import { IngressSettingsTab } from "./IngressSettingsTab";
 import type { HarnessLoginRequest } from "./HarnessLoginModal";
 import {
@@ -62,7 +64,7 @@ import {
 import "./SettingsModal.css";
 
 export type ThemePref = "light" | "dark" | "system";
-export type SettingsTab = "general" | "members" | "events";
+export type SettingsTab = "general" | "members" | "accounts" | "events";
 
 interface SettingsModalProps {
   agents: Agent[];
@@ -81,6 +83,7 @@ interface SettingsModalProps {
 const TAB_TITLES: Record<SettingsTab, string> = {
   general: "通用",
   members: "团队成员",
+  accounts: "账号",
   events: "外部事件收件口",
 };
 
@@ -541,6 +544,14 @@ export function SettingsModal({
           </button>
           <button
             type="button"
+            className={`settings-nav-item${tab === "accounts" ? " is-active" : ""}`}
+            onClick={() => setTab("accounts")}
+          >
+            <KeyRound size={15} />
+            <span>账号</span>
+          </button>
+          <button
+            type="button"
             className={`settings-nav-item${tab === "events" ? " is-active" : ""}`}
             onClick={() => setTab("events")}
           >
@@ -552,6 +563,14 @@ export function SettingsModal({
         <section className="settings-content">
           {tab === "events" ? (
             <IngressSettingsTab agents={agents} projects={projects} onClose={onClose} />
+          ) : tab === "accounts" ? (
+            <AccountsSettingsTab
+              agents={agents}
+              onClose={onClose}
+              onAccountsChanged={() => {
+                void loadHarnesses(true);
+              }}
+            />
           ) : (
             <>
               <div className="settings-head">
@@ -884,6 +903,15 @@ export function SettingsModal({
                                     </span>
                                   </span>
                                 ) : null}
+                                {(currentHarness.id === "codex" || currentHarness.id === "claude") && (
+                                  <button
+                                    type="button"
+                                    className="harness-login-trigger"
+                                    onClick={() => setTab("accounts")}
+                                  >
+                                    <span>多账号</span>
+                                  </button>
+                                )}
                                 {currentHarness.canLogin && onRequestHarnessLogin && (
                                   <button
                                     type="button"

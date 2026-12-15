@@ -1,0 +1,281 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/liu-zhengdong/clowder-ai/internal/accounts"
+	"github.com/liu-zhengdong/clowder-ai/internal/runtime"
+)
+
+// SetAccountsManager attaches the multi-account vault manager and wires cross-module
+// invalidation (harnesses, quota cards, Codex websearch fallback, and opt-in auto-switch).
+func (s *Server) SetAccountsManager(mgr *accounts.Manager) {
+	s.accounts = mgr
+	if mgr == nil {
+		return
+	}
+	mgr.OnSwitch(func(adapter string) {
+		s.harnessesMu.Lock()
+		s.harnessesCache = nil
+		s.harnessesMu.Unlock()
+		if s.quotas != nil {
+			s.quotas.InvalidateProvider(adapter)
+		}
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+			defer cancel()
+			_, _ = s.getHarnesses(ctx, true)
+		}()
+	})
+	if s.webSearch != nil {
+		s.webSearch.SetCodexAuthProvider(mgr.BestCodexAuth)
+	}
+	if s.engine != nil {
+		s.engine.SetBeforeRunHook(func(ctx context.Context, adapter string) string {
+			if switched, ok := mgr.MaybeAutoSwitch(ctx, adapter); ok && switched != nil {
+				return switched.Alias
+			}
+			if active, ok := mgr.ActiveAccount(ctx, adapter); ok {
+				return active.Alias
+			}
+			return ""
+		})
+	}
+}
+
+func (s *Server) requireAccounts(w http.ResponseWriter) *accounts.Manager {
+	if s.accounts == nil {
+		writeErr(w, http.StatusServiceUnavailable, errors.New("multi-account manager not initialized"))
+		return nil
+	}
+	return s.accounts
+}
+
+func (s *Server) handleListAccounts(w http.ResponseWriter, r *http.Request) {
+	mgr := s.requireAccounts(w)
+	if mgr == nil {
+		return
+	}
+	snap := mgr.List(r.Context())
+	writeJSON(w, http.StatusOK, snap)
+}
+
+func (s *Server) handleSwitchAccount(w http.ResponseWriter, r *http.Request) {
+	mgr := s.requireAccounts(w)
+	if mgr == nil {
+		return
+	}
+	var body struct {
+		ID      string `json:"id"`
+		Adapter string `json:"adapter"`
+		Query   string `json:"query"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	var (
+		view accounts.AccountView
+		err  error
+	)
+	if strings.TrimSpace(body.ID) != "" {
+		view, err = mgr.Switch(r.Context(), body.ID)
+	} else if strings.TrimSpace(body.Adapter) != "" && strings.TrimSpace(body.Query) != "" {
+		view, err = mgr.SwitchByAdapter(r.Context(), body.Adapter, body.Query)
+	} else {
+		writeErr(w, http.StatusBadRequest, errors.New("id or adapter+query is required"))
+		return
+	}
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"account":  view,
+		"snapshot": mgr.List(r.Context()),
+	})
+}
+
+func (s *Server) handleStartAddAccount(w http.ResponseWriter, r *http.Request) {
+	mgr := s.requireAccounts(w)
+	if mgr == nil {
+		return
+	}
+	var body struct {
+		Adapter string `json:"adapter"`
+		Method  string `json:"method"`
+		Alias   string `json:"alias"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	adp := strings.ToLower(strings.TrimSpace(body.Adapter))
+	alias := strings.TrimSpace(body.Alias)
+	dir, extraEnv, stripEnv, err := mgr.PrepareIsolatedLoginDir(adp)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+
+	snap, err := s.loginMgr.StartWithOptions(adp, body.Method, runtime.LoginStartOptions{
+		ExtraEnv: extraEnv,
+		StripEnv: stripEnv,
+		OnFinished: func(succeeded bool) (string, error) {
+			if !succeeded {
+				return "", nil
+			}
+			imported, impErr := mgr.ImportFromIsolatedDir(context.Background(), adp, dir, alias)
+			if impErr != nil {
+				return "", impErr
+			}
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+				defer cancel()
+				_, _ = mgr.ProbeQuota(ctx, imported.ID)
+			}()
+			return imported.Alias, nil
+		},
+		Cleanup: func() {
+			_ = os.RemoveAll(dir)
+		},
+	})
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"flow": snap})
+}
+
+func (s *Server) handleAddClaudeSetupToken(w http.ResponseWriter, r *http.Request) {
+	mgr := s.requireAccounts(w)
+	if mgr == nil {
+		return
+	}
+	var body struct {
+		Token string `json:"token"`
+		Alias string `json:"alias"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	view, err := mgr.AddClaudeSetupToken(r.Context(), body.Token, body.Alias)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"account":  view,
+		"snapshot": mgr.List(r.Context()),
+	})
+}
+
+func (s *Server) handleImportMagpieAccounts(w http.ResponseWriter, r *http.Request) {
+	mgr := s.requireAccounts(w)
+	if mgr == nil {
+		return
+	}
+	res, err := mgr.ImportFromMagpie(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"result":   res,
+		"snapshot": mgr.List(r.Context()),
+	})
+}
+
+func (s *Server) handleUpdateAccount(w http.ResponseWriter, r *http.Request) {
+	mgr := s.requireAccounts(w)
+	if mgr == nil {
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	var patch accounts.UpdatePatch
+	if err := decodeJSON(r, &patch); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	view, err := mgr.Update(r.Context(), id, patch)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"account":  view,
+		"snapshot": mgr.List(r.Context()),
+	})
+}
+
+func (s *Server) handleDeleteAccount(w http.ResponseWriter, r *http.Request) {
+	mgr := s.requireAccounts(w)
+	if mgr == nil {
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	if err := mgr.Remove(r.Context(), id); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":       true,
+		"snapshot": mgr.List(r.Context()),
+	})
+}
+
+func (s *Server) handleRefreshAccountQuota(w http.ResponseWriter, r *http.Request) {
+	mgr := s.requireAccounts(w)
+	if mgr == nil {
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	view, err := mgr.ProbeQuota(r.Context(), id)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"account":  view,
+		"snapshot": mgr.List(r.Context()),
+	})
+}
+
+func (s *Server) handleRefreshAllAccountsQuota(w http.ResponseWriter, r *http.Request) {
+	mgr := s.requireAccounts(w)
+	if mgr == nil {
+		return
+	}
+	snap := mgr.ProbeAll(r.Context())
+	writeJSON(w, http.StatusOK, snap)
+}
+
+func (s *Server) handleSetAccountAutoSwitch(w http.ResponseWriter, r *http.Request) {
+	mgr := s.requireAccounts(w)
+	if mgr == nil {
+		return
+	}
+	var body struct {
+		Adapter string `json:"adapter"`
+		Enabled bool   `json:"enabled"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	auto, err := mgr.SetAutoSwitch(body.Adapter, body.Enabled)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"autoSwitch": auto,
+		"snapshot":   mgr.List(r.Context()),
+	})
+}

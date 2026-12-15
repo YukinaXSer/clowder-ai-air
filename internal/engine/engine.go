@@ -115,7 +115,16 @@ type Engine struct {
 	mu                   sync.Mutex
 	slots                map[slotKey]*agentSlot
 	transientRetryDelays []time.Duration
+	beforeRunHook        func(ctx context.Context, adapter string) string
 	wg                   sync.WaitGroup
+}
+
+// SetBeforeRunHook registers an optional callback invoked right before launching an agent turn
+// (used by the multi-account manager for opt-in auto-switch and account provenance tracking).
+func (e *Engine) SetBeforeRunHook(fn func(ctx context.Context, adapter string) string) {
+	e.mu.Lock()
+	e.beforeRunHook = fn
+	e.mu.Unlock()
 }
 
 func New(st *store.Store, runners *runtime.Registry) *Engine {
@@ -1231,6 +1240,14 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 
 	retryDelays := e.getTransientRetryDelays()
 
+	var executedAccount string
+	e.mu.Lock()
+	beforeHook := e.beforeRunHook
+	e.mu.Unlock()
+	if beforeHook != nil {
+		executedAccount = strings.TrimSpace(beforeHook(ctx, agent.Adapter))
+	}
+
 	var (
 		contentBuf             strings.Builder
 		thinkingBuf            strings.Builder
@@ -1686,6 +1703,9 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 	}
 	if usage.Adapter == "" {
 		usage.Adapter = strings.TrimSpace(agent.Adapter)
+	}
+	if usage.Account == "" && executedAccount != "" {
+		usage.Account = executedAccount
 	}
 	if usage.DurationMS <= 0 {
 		usage.DurationMS = wallMS

@@ -1,0 +1,737 @@
+/* AccountsSettingsTab — Direction B: Master-detail multi-account inspector */
+
+.acct-wrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  position: relative;
+}
+
+.acct-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.acct-split {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+
+/* Left grouped account roster */
+.acct-list {
+  width: 214px;
+  flex-shrink: 0;
+  border-right: 1px solid var(--hairline);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.acct-list-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.acct-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.acct-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 6px 4px;
+}
+
+.acct-group-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-3);
+}
+
+.acct-group-add {
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ink-3);
+}
+
+.acct-group-add:hover {
+  background: var(--hover);
+  color: var(--ink-strong);
+}
+
+.acct-group-empty {
+  padding: 5px 8px;
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.acct-item {
+  width: 100%;
+  padding: 7px 8px;
+  border-radius: 7px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-align: left;
+}
+
+.acct-item:hover {
+  background: var(--hover);
+}
+
+.acct-item.is-selected {
+  background: var(--selected);
+}
+
+.acct-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.acct-dot.is-blue { background: var(--blue); }
+.acct-dot.is-green { background: var(--green); }
+.acct-dot.is-danger { background: var(--danger); }
+.acct-dot.is-muted { background: var(--ink-3); }
+
+.acct-item-txt {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.acct-item-name {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink-strong);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.acct-item-sub {
+  font-size: 11px;
+  color: var(--ink-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+
+.acct-list-foot {
+  padding: 9px 8px;
+  border-top: 1px solid var(--hairline);
+}
+
+.acct-add-full-btn {
+  width: 100%;
+  justify-content: center;
+}
+
+/* Right detail inspector */
+.acct-detail {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.acct-detail-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+}
+
+.acct-empty {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 24px;
+  gap: 8px;
+  color: var(--ink-3);
+  font-size: 13px;
+}
+
+.acct-empty-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink-strong);
+}
+
+.acct-empty-desc {
+  max-width: 320px;
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.acct-empty-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.acct-banner {
+  padding: 8px 11px;
+  border-radius: 8px;
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.acct-banner.is-ok {
+  background: var(--green-tint);
+  color: var(--green);
+}
+
+.acct-banner.is-err {
+  background: var(--danger-tint);
+  color: var(--danger);
+}
+
+.acct-banner-x {
+  width: 20px;
+  height: 20px;
+  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: inherit;
+  opacity: 0.75;
+}
+
+.acct-banner-x:hover {
+  opacity: 1;
+  background: var(--hover);
+}
+
+/* Hero */
+.acct-hero {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.acct-hero-badge {
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  background: var(--subtle);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.acct-hero-txt {
+  flex: 1;
+  min-width: 0;
+}
+
+.acct-hero-name-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.acct-hero-name {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ink-strong);
+}
+
+.acct-hero-sub {
+  font-size: 12px;
+  color: var(--ink-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.acct-chip {
+  font-size: 11px;
+  font-weight: 500;
+  padding: 1px 6px;
+  border-radius: 5px;
+  line-height: 17px;
+  white-space: nowrap;
+}
+
+.acct-chip.is-neutral {
+  background: var(--hover);
+  color: var(--ink-2);
+}
+
+.acct-chip.is-blue {
+  background: var(--blue-tint);
+  color: var(--blue);
+}
+
+.acct-chip.is-danger {
+  background: var(--danger-tint);
+  color: var(--danger);
+}
+
+/* Real-time quota card */
+.acct-quota-card {
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.acct-quota-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.acct-quota-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-strong);
+}
+
+.acct-quota-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.acct-q-win {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.acct-q-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.acct-q-name {
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.acct-q-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.acct-q-reset {
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+
+.acct-q-pct {
+  color: var(--ink-strong);
+  font-weight: 600;
+}
+
+.acct-q-track {
+  height: 6px;
+  border-radius: 99px;
+  background: rgba(55, 53, 47, 0.09);
+  overflow: hidden;
+}
+
+:root[data-theme="dark"] .acct-q-track {
+  background: rgba(255, 255, 255, 0.11);
+}
+
+.acct-q-fill {
+  height: 100%;
+  border-radius: 99px;
+  background: var(--green);
+}
+
+.acct-q-fill.is-warn { background: var(--amber); }
+.acct-q-fill.is-full { background: var(--danger); }
+
+.acct-quota-hint {
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.acct-quota-hint.is-err {
+  color: var(--danger);
+}
+
+/* Properties controls */
+.acct-alias-input {
+  width: 176px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--hairline-strong);
+  background: var(--paper);
+  font-size: 12.5px;
+  color: var(--ink-strong);
+  outline: none;
+}
+
+.acct-alias-input:focus {
+  border-color: var(--blue);
+}
+
+.acct-member-val {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.acct-ava-stack {
+  display: inline-flex;
+  align-items: center;
+}
+
+.acct-ava-item {
+  display: inline-flex;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1.5px var(--subtle);
+}
+
+.acct-ava-item + .acct-ava-item {
+  margin-left: -6px;
+}
+
+.acct-member-cnt {
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.acct-muted-val {
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.acct-toggle {
+  width: 32px;
+  height: 18px;
+  border-radius: 99px;
+  background: rgba(55, 53, 47, 0.18);
+  position: relative;
+  flex-shrink: 0;
+  transition: background 140ms ease;
+}
+
+:root[data-theme="dark"] .acct-toggle {
+  background: rgba(255, 255, 255, 0.22);
+}
+
+.acct-toggle::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
+  transition: left 140ms ease;
+}
+
+.acct-toggle.is-on {
+  background: var(--blue);
+}
+
+.acct-toggle.is-on::after {
+  left: 16px;
+}
+
+/* Detail footer */
+.acct-detail-foot {
+  padding: 10px 18px;
+  border-top: 1px solid var(--hairline);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.acct-remove-confirm {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--danger);
+}
+
+.btn.danger-ghost {
+  background: transparent;
+  color: var(--danger);
+}
+
+.btn.danger-ghost:hover {
+  background: var(--danger-tint);
+}
+
+.btn.danger {
+  background: var(--danger);
+  color: #fff;
+}
+
+.btn.xs {
+  height: 24px;
+  padding: 0 8px;
+  font-size: 11.5px;
+}
+
+/* Add Account Submodal */
+.acct-submodal-scrim {
+  position: absolute;
+  inset: 0;
+  background: var(--scrim);
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+.acct-submodal {
+  width: 440px;
+  max-width: 100%;
+  background: var(--elevated);
+  border-radius: 12px;
+  box-shadow: var(--shadow-pop);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.acct-submodal-head {
+  padding: 12px 15px;
+  border-bottom: 1px solid var(--hairline);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.acct-submodal-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink-strong);
+}
+
+.acct-submodal-body {
+  padding: 14px 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.acct-submodal-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.acct-seg {
+  display: flex;
+  padding: 3px;
+  border-radius: 8px;
+  background: var(--subtle);
+  gap: 3px;
+}
+
+.acct-seg-btn {
+  flex: 1;
+  height: 28px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-2);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+}
+
+.acct-seg-btn.is-active {
+  background: var(--paper);
+  color: var(--ink-strong);
+  box-shadow: 0 1px 2px rgba(15, 15, 15, 0.08);
+}
+
+.acct-field-label {
+  display: block;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-2);
+  margin-bottom: 5px;
+}
+
+.acct-text-input {
+  width: 100%;
+  height: 33px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid var(--hairline-strong);
+  background: var(--paper);
+  font-size: 13px;
+  color: var(--ink-strong);
+  outline: none;
+}
+
+.acct-text-input:focus {
+  border-color: var(--blue);
+}
+
+.acct-flow-box {
+  background: var(--subtle);
+  border-radius: 9px;
+  padding: 11px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.acct-flow-desc {
+  line-height: 1.55;
+}
+
+.acct-flow-desc code {
+  font-family: var(--font-code);
+  font-size: 11.5px;
+  color: var(--ink-strong);
+}
+
+.acct-method-row {
+  display: flex;
+  gap: 6px;
+}
+
+.acct-method-chip {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--ink-2);
+  background: transparent;
+}
+
+.acct-method-chip.is-active {
+  background: var(--paper);
+  color: var(--ink-strong);
+  font-weight: 500;
+  box-shadow: 0 1px 2px rgba(15, 15, 15, 0.07);
+}
+
+.acct-flow-live {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.acct-flow-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-strong);
+  font-weight: 500;
+}
+
+.acct-code-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: var(--paper);
+  padding: 7px 10px;
+  border-radius: 7px;
+}
+
+.acct-user-code {
+  font-family: var(--font-code);
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--ink-strong);
+}
+
+.acct-auth-url {
+  font-family: var(--font-code);
+  font-size: 11px;
+  color: var(--ink);
+  background: var(--paper);
+  padding: 7px 9px;
+  border-radius: 7px;
+  word-break: break-all;
+  max-height: 76px;
+  overflow-y: auto;
+  border: 1px solid var(--hairline);
+}
+
+.acct-url-actions {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.acct-cb-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.acct-submodal-err {
+  font-size: 12px;
+  color: var(--danger);
+}
+
+.acct-submodal-foot {
+  padding: 10px 15px;
+  border-top: 1px solid var(--hairline);
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}

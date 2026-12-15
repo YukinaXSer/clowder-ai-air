@@ -212,6 +212,7 @@ type Service struct {
 	cfg          Config
 	httpClient   *http.Client
 	codexHomeFn  func() string
+	codexAuthFn  func(ctx context.Context) (accessToken, accountID, email string, ok bool)
 	codexBaseURL string
 	contextURL   string
 	youFreeURL   string
