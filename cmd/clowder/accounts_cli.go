@@ -1,0 +1,149 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"strings"
+	"time"
+
+	"github.com/liu-zhengdong/clowder-ai/internal/accounts"
+)
+
+func runAccountsCLI(args []string, defaultDB string, out io.Writer) error {
+	fs := flag.NewFlagSet("accounts", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	dataPath := fs.String("data", defaultDB, "SQLite database path")
+	asJSON := fs.Bool("json", false, "output JSON")
+
+	// Extract optional global flags before or after subcommand.
+	var rest []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--json" {
+			*asJSON = true
+			continue
+		}
+		if a == "--data" && i+1 < len(args) {
+			*dataPath = args[i+1]
+			i++
+			continue
+		}
+		if strings.HasPrefix(a, "--data=") {
+			*dataPath = strings.TrimPrefix(a, "--data=")
+			continue
+		}
+		if a == "-h" || a == "--help" || a == "help" {
+			printAccountsHelp(out)
+			return nil
+		}
+		rest = append(rest, a)
+	}
+
+	mgr := accounts.NewManager(accounts.DefaultVaultPathForDB(*dataPath))
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	sub := "list"
+	if len(rest) > 0 {
+		sub = strings.ToLower(strings.TrimSpace(rest[0]))
+		rest = rest[1:]
+	}
+
+	switch sub {
+	case "list", "ls":
+		snap := mgr.List(ctx)
+		if *asJSON {
+			enc := json.NewEncoder(out)
+			enc.SetIndent("", "  ")
+			return enc.Encode(snap)
+		}
+		if len(snap.Accounts) == 0 {
+			fmt.Fprintln(out, "暂无已记住的账号。")
+			return nil
+		}
+		for _, a := range snap.Accounts {
+			mark := " "
+			if a.Active {
+				mark = "*"
+			} else if a.Lapsed != "" {
+				mark = "!"
+			}
+			plan := a.Plan
+			if plan != "" {
+				plan = " [" + plan + "]"
+			}
+			extra := ""
+			if a.Email != "" && a.Alias != a.Email {
+				extra = " (" + a.Email + ")"
+			}
+			if a.Lapsed != "" {
+				extra += " — 需重新登录"
+			}
+			fmt.Fprintf(out, "%s %-7s %s%s%s\n", mark, a.Adapter, a.Alias, plan, extra)
+		}
+		return nil
+
+	case "switch", "use":
+		if len(rest) < 2 {
+			return errors.New("用法: clowder accounts switch <codex|claude> <备注|邮箱|ID>")
+		}
+		view, err := mgr.SwitchByAdapter(ctx, rest[0], strings.Join(rest[1:], " "))
+		if err != nil {
+			return err
+		}
+		if *asJSON {
+			return json.NewEncoder(out).Encode(view)
+		}
+		fmt.Fprintf(out, "✓ %s 已切换至 %s (%s)\n", view.Adapter, view.Alias, view.User)
+		return nil
+
+	case "import-magpie":
+		res, err := mgr.ImportFromMagpie(ctx)
+		if err != nil {
+			return err
+		}
+		if *asJSON {
+			return json.NewEncoder(out).Encode(res)
+		}
+		fmt.Fprintf(out, "✓ 已从 Magpie 导入 %d 个账号，跳过 %d 个已存在账号\n", res.Imported, res.Skipped)
+		return nil
+
+	case "auto-switch":
+		if len(rest) < 2 {
+			return errors.New("用法: clowder accounts auto-switch <codex|claude> <on|off>")
+		}
+		on := strings.EqualFold(rest[1], "on") || strings.EqualFold(rest[1], "true") || rest[1] == "1"
+		auto, err := mgr.SetAutoSwitch(rest[0], on)
+		if err != nil {
+			return err
+		}
+		if *asJSON {
+			return json.NewEncoder(out).Encode(auto)
+		}
+		stateStr := "已关闭"
+		if on {
+			stateStr = "已开启"
+		}
+		fmt.Fprintf(out, "✓ %s 额度耗尽自动切下一个：%s\n", rest[0], stateStr)
+		return nil
+
+	default:
+		printAccountsHelp(out)
+		return fmt.Errorf("未知子命令 %q", sub)
+	}
+}
+
+func printAccountsHelp(out io.Writer) {
+	fmt.Fprint(out, `clowder accounts — 管理多账号保险库（Codex / Claude Code）
+
+用法:
+  clowder accounts [list] [--json]                   列出全部已记住账号与当前活跃状态
+  clowder accounts switch <codex|claude> <备注|邮箱>  单持有者原子切换账号
+  clowder accounts import-magpie                     从本机 Magpie logins.json 导入账号
+  clowder accounts auto-switch <codex|claude> on|off 开关「额度耗尽自动切下一个」
+`)
+}

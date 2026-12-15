@@ -55,6 +55,7 @@ cmd/clowder/main.go          # 单一入口：参数解析、初始化与优雅�
 internal/
   store/                     # 唯一 SQLite 读写层（WAL + 纯 Go modernc.org/sqlite）
   library/                   # 原生资源库：多套指令集 / Skills / MCP / 项目级安全写回与 Magpie 接管
+  accounts/                  # 单持有者多账号保险库：Codex/Claude 原子切换、隔离新增、Magpie 导入与分号额度
   runtime/                   # 统一 CLI Runner（claude / codex / gemini / mock）与进程组中断
   engine/                    # 编排状态机：显式动作 + 本地确定性回退 + 槽位队列 + SSE Broker
   server/                    # Go net/http REST + SSE + go:embed 前端静态资源
@@ -70,4 +71,4 @@ web/                         # React 19 + Vite + TypeScript + 原生语义 CSS T
 ## 5. 推进与协作真源
 
 - 事项推进唯一真源：小黑笔记项目 **Clowder AI（猫咖 v2）** → `工作台`（首个主线条目 `001`）。
-- 架构决策与红线：仓库 [AGENTS.md](AGENTS.md)（ADR 001–010）。
+- 架构决策与红线：仓库 [AGENTS.md](AGENTS.md)（ADR 001–013）。

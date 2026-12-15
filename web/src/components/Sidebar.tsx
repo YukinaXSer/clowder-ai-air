@@ -454,7 +454,7 @@ export function Sidebar({
         <button
           type="button"
           className="icon-btn"
-          title="设置（通用 · 成员 · 外部事件）"
+          title="设置（通用 · 成员 · 账号 · 外部事件）"
           onClick={onOpenSettings}
         >
           <Settings size={15} />

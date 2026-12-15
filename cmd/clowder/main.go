@@ -57,6 +57,8 @@ func main() {
 		err = runWorkCLI(os.Args[2:], defaultDB, os.Stdout)
 	case "library", "lib":
 		err = runLibraryCLI(os.Args[2:], defaultDB, os.Stdin, os.Stdout)
+	case "accounts", "account":
+		err = runAccountsCLI(os.Args[2:], defaultDB, os.Stdout)
 	case "mcp":
 		err = runMCPCLI(os.Args[2:], defaultDB, os.Stdin, os.Stdout)
 	case "browser":
@@ -95,7 +97,7 @@ func printMainHelp(out io.Writer) {
   clowder version                                           查看当前版本
 
 内部/协作子命令:
-  clowder library / browser / search / mcp / db / session / peer / work / emit / ping
+  clowder library / accounts / browser / search / mcp / db / session / peer / work / emit / ping
 `, formatVersionString())
 }
 

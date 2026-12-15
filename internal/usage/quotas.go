@@ -295,6 +295,23 @@ func runCommandDefault(ctx context.Context, dir string, env []string, name strin
 	return stdout.Bytes(), stderr.Bytes(), err
 }
 
+// InvalidateProvider clears cached quota state for one provider (e.g. after switching accounts).
+func (qs *QuotaService) InvalidateProvider(provider string) {
+	prov := strings.ToLower(strings.TrimSpace(provider))
+	if prov == "" {
+		return
+	}
+	qs.mu.Lock()
+	delete(qs.cached, prov)
+	delete(qs.cachedAt, prov)
+	if prov == "claude" {
+		qs.claudePassive = nil
+		qs.claudePassiveAt = time.Time{}
+		qs.claudeOverage = nil
+	}
+	qs.mu.Unlock()
+}
+
 // GetQuotas returns all detected local subscription quota cards with history curves attached.
 func (qs *QuotaService) GetQuotas(ctx context.Context, forceRefresh bool, onlyProvider string, historyDays int) QuotasResponse {
 	if historyDays < 0 {

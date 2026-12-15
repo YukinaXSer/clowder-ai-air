@@ -57,6 +57,54 @@ export interface Usage {
   inputTokens?: number;
   outputTokens?: number;
   costUsd?: number;
+  account?: string;
+}
+
+export interface AccountQuotaWindow {
+  name: string;
+  usedPercent: number;
+  spanSeconds?: number;
+  resetsAt?: string;
+}
+
+export interface AccountQuota {
+  plan?: string;
+  balance?: string;
+  until?: string;
+  windows: AccountQuotaWindow[];
+  readAt?: string;
+  error?: string;
+}
+
+export interface AccountView {
+  id: string;
+  adapter: "codex" | "claude" | string;
+  user: string;
+  email?: string;
+  alias: string;
+  plan?: string;
+  until?: string;
+  source?: string;
+  authKind: "oauth" | "setup_token" | string;
+  active: boolean;
+  inPool: boolean;
+  lapsed?: string;
+  seenAt: string;
+  updatedAt: string;
+  quota?: AccountQuota;
+}
+
+export interface AccountsSnapshot {
+  accounts: AccountView[];
+  autoSwitch: Record<string, boolean>;
+  magpieAvailable: boolean;
+  magpieImportCount: number;
+}
+
+export interface AccountsImportResult {
+  imported: number;
+  skipped: number;
+  names?: string[];
 }
 
 export interface ActionIntent {
@@ -667,6 +715,66 @@ export const api = {
       `/api/v1/harness-logins/${encodeURIComponent(flowId)}`,
       { method: "DELETE" },
     ).then((r) => r.flow),
+
+  // Multi-Account Vault
+  listAccounts: () => req<AccountsSnapshot>("/api/v1/accounts"),
+
+  switchAccount: (id: string) =>
+    req<{ account: AccountView; snapshot: AccountsSnapshot }>("/api/v1/accounts/switch", {
+      method: "POST",
+      body: JSON.stringify({ id }),
+    }),
+
+  startAddAccount: (adapter: string, alias?: string, method?: string) =>
+    req<{ flow: LoginFlowSnapshot }>("/api/v1/accounts/add", {
+      method: "POST",
+      body: JSON.stringify({ adapter, alias: alias || "", method: method || "" }),
+    }).then((r) => r.flow),
+
+  addClaudeSetupToken: (token: string, alias?: string) =>
+    req<{ account: AccountView; snapshot: AccountsSnapshot }>("/api/v1/accounts/claude-token", {
+      method: "POST",
+      body: JSON.stringify({ token, alias: alias || "" }),
+    }),
+
+  importMagpieAccounts: () =>
+    req<{ result: AccountsImportResult; snapshot: AccountsSnapshot }>(
+      "/api/v1/accounts/import-magpie",
+      { method: "POST" },
+    ),
+
+  updateAccount: (id: string, patch: { alias?: string; inPool?: boolean }) =>
+    req<{ account: AccountView; snapshot: AccountsSnapshot }>(
+      `/api/v1/accounts/${encodeURIComponent(id)}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(patch),
+      },
+    ),
+
+  deleteAccount: (id: string) =>
+    req<{ ok: boolean; snapshot: AccountsSnapshot }>(
+      `/api/v1/accounts/${encodeURIComponent(id)}`,
+      { method: "DELETE" },
+    ),
+
+  refreshAccountQuota: (id: string) =>
+    req<{ account: AccountView; snapshot: AccountsSnapshot }>(
+      `/api/v1/accounts/${encodeURIComponent(id)}/refresh`,
+      { method: "POST" },
+    ),
+
+  refreshAllAccountsQuota: () =>
+    req<AccountsSnapshot>("/api/v1/accounts/refresh", { method: "POST" }),
+
+  setAccountAutoSwitch: (adapter: string, enabled: boolean) =>
+    req<{ autoSwitch: Record<string, boolean>; snapshot: AccountsSnapshot }>(
+      "/api/v1/accounts/auto-switch",
+      {
+        method: "POST",
+        body: JSON.stringify({ adapter, enabled }),
+      },
+    ),
 
   retryTopicAgent: (topicId: string, agentId: string) =>
     req<{ ok: boolean }>(`/api/v1/topics/${encodeURIComponent(topicId)}/retry`, {

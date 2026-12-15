@@ -73,14 +73,25 @@ type LoginFlowSnapshot struct {
 	FinishedAt   *time.Time       `json:"finishedAt,omitempty"`
 }
 
+// LoginStartOptions customizes a CLI sign-in flow (e.g. isolated CODEX_HOME/CLAUDE_CONFIG_DIR
+// when adding an additional account without disturbing the currently active host sign-in).
+type LoginStartOptions struct {
+	ExtraEnv   map[string]string
+	StripEnv   []string
+	OnFinished func(succeeded bool) (accountLabel string, err error)
+	Cleanup    func()
+}
+
 type loginFlow struct {
-	mu       sync.Mutex
-	snap     LoginFlowSnapshot
-	cancel   context.CancelFunc
-	stdin    io.WriteCloser
-	done     chan struct{}
-	shimDir  string
-	rawAccum strings.Builder
+	mu         sync.Mutex
+	snap       LoginFlowSnapshot
+	cancel     context.CancelFunc
+	stdin      io.WriteCloser
+	done       chan struct{}
+	shimDir    string
+	onFinished func(succeeded bool) (string, error)
+	cleanup    func()
+	rawAccum   strings.Builder
 }
 
 // LoginManager orchestrates interactive CLI sign-in flows (OAuth / device code)
@@ -104,6 +115,10 @@ func NewLoginManager(onSucceeded func(adapterID string)) *LoginManager {
 }
 
 func (m *LoginManager) Start(adapterID, methodID string) (LoginFlowSnapshot, error) {
+	return m.StartWithOptions(adapterID, methodID, LoginStartOptions{})
+}
+
+func (m *LoginManager) StartWithOptions(adapterID, methodID string, opts LoginStartOptions) (LoginFlowSnapshot, error) {
 	adapterID = strings.ToLower(strings.TrimSpace(adapterID))
 	if adapterID == "" {
 		return LoginFlowSnapshot{}, errors.New("adapter id is required")
@@ -149,6 +164,9 @@ func (m *LoginManager) Start(adapterID, methodID string) (LoginFlowSnapshot, err
 
 	shimDir, shimPath, err := createBrowserInterceptShim()
 	if err != nil {
+		if opts.Cleanup != nil {
+			opts.Cleanup()
+		}
 		return LoginFlowSnapshot{}, fmt.Errorf("准备登录环境失败: %w", err)
 	}
 
@@ -158,30 +176,42 @@ func (m *LoginManager) Start(adapterID, methodID string) (LoginFlowSnapshot, err
 		cmd.Dir = home
 	}
 	configureProcessGroup(cmd)
-	cmd.Env = buildLoginEnv(shimDir, shimPath)
+	cmd.Env = buildLoginEnvWithOptions(shimDir, shimPath, opts.ExtraEnv, opts.StripEnv)
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		cancel()
 		_ = os.RemoveAll(shimDir)
+		if opts.Cleanup != nil {
+			opts.Cleanup()
+		}
 		return LoginFlowSnapshot{}, err
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		cancel()
 		_ = os.RemoveAll(shimDir)
+		if opts.Cleanup != nil {
+			opts.Cleanup()
+		}
 		return LoginFlowSnapshot{}, err
 	}
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
 		cancel()
 		_ = os.RemoveAll(shimDir)
+		if opts.Cleanup != nil {
+			opts.Cleanup()
+		}
 		return LoginFlowSnapshot{}, err
 	}
 
 	if err := cmd.Start(); err != nil {
 		cancel()
 		_ = os.RemoveAll(shimDir)
+		if opts.Cleanup != nil {
+			opts.Cleanup()
+		}
 		return LoginFlowSnapshot{}, fmt.Errorf("启动 %s 登录失败: %w", spec.Label, err)
 	}
 
@@ -198,10 +228,12 @@ func (m *LoginManager) Start(adapterID, methodID string) (LoginFlowSnapshot, err
 			Status:      "starting",
 			StartedAt:   now,
 		},
-		cancel:  cancel,
-		stdin:   stdin,
-		done:    make(chan struct{}),
-		shimDir: shimDir,
+		cancel:     cancel,
+		stdin:      stdin,
+		done:       make(chan struct{}),
+		shimDir:    shimDir,
+		onFinished: opts.OnFinished,
+		cleanup:    opts.Cleanup,
 	}
 
 	// Ensure whole process tree is torn down on cancel/timeout.
@@ -307,6 +339,9 @@ func (m *LoginManager) watchFlow(
 		if f.shimDir != "" {
 			_ = os.RemoveAll(f.shimDir)
 		}
+		if f.cleanup != nil {
+			f.cleanup()
+		}
 		m.mu.Lock()
 		if m.activeByAdp[spec.ID] == f.snap.FlowID {
 			delete(m.activeByAdp, spec.ID)
@@ -345,12 +380,26 @@ func (m *LoginManager) watchFlow(
 	f.mu.Unlock()
 
 	if wasCancelled {
+		if f.onFinished != nil {
+			_, _ = f.onFinished(false)
+		}
 		return
 	}
 
 	if waitErr == nil {
 		var account string
-		if spec.Auth != nil && spec.Auth.CheckAuth != nil {
+		if f.onFinished != nil {
+			lbl, finErr := f.onFinished(true)
+			if finErr != nil {
+				f.mu.Lock()
+				f.snap.Status = "failed"
+				f.snap.Error = finErr.Error()
+				f.snap.FinishedAt = &now
+				f.mu.Unlock()
+				return
+			}
+			account = lbl
+		} else if spec.Auth != nil && spec.Auth.CheckAuth != nil {
 			checkCtx, cancel := context.WithTimeout(context.Background(), authStatusCheckTimout)
 			st := spec.Auth.CheckAuth(checkCtx, binPath)
 			cancel()
@@ -368,6 +417,9 @@ func (m *LoginManager) watchFlow(
 			m.onSucceeded(spec.ID)
 		}
 		return
+	}
+	if f.onFinished != nil {
+		_, _ = f.onFinished(false)
 	}
 
 	errMsg := waitErr.Error()
@@ -507,6 +559,18 @@ exit 0
 }
 
 func buildLoginEnv(shimDir, shimPath string) []string {
+	return buildLoginEnvWithOptions(shimDir, shimPath, nil, nil)
+}
+
+func buildLoginEnvWithOptions(shimDir, shimPath string, extra map[string]string, strip []string) []string {
+	stripSet := map[string]bool{}
+	for _, k := range strip {
+		stripSet[strings.ToUpper(strings.TrimSpace(k))] = true
+	}
+	overrideSet := map[string]bool{}
+	for k := range extra {
+		overrideSet[strings.ToUpper(strings.TrimSpace(k))] = true
+	}
 	var out []string
 	var curPath string
 	for _, kv := range os.Environ() {
@@ -514,7 +578,11 @@ func buildLoginEnv(shimDir, shimPath string) []string {
 		if !ok {
 			continue
 		}
-		switch strings.ToUpper(k) {
+		uk := strings.ToUpper(k)
+		if stripSet[uk] || overrideSet[uk] {
+			continue
+		}
+		switch uk {
 		case "PATH":
 			curPath = v
 			continue
@@ -534,6 +602,9 @@ func buildLoginEnv(shimDir, shimPath string) []string {
 		"CLICOLOR=0",
 		"TERM=dumb",
 	)
+	for k, v := range extra {
+		out = append(out, k+"="+v)
+	}
 	return out
 }
 

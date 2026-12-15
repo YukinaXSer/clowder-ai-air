@@ -26,7 +26,23 @@ type codexAuthFile struct {
 	} `json:"tokens"`
 }
 
+// SetCodexAuthProvider registers a dynamic Codex credential lookup (e.g. from the multi-account vault)
+// so built-in web search prefers the active Codex account and falls back to another valid account.
+func (s *Service) SetCodexAuthProvider(fn func(ctx context.Context) (accessToken, accountID, email string, ok bool)) {
+	s.mu.Lock()
+	s.codexAuthFn = fn
+	s.mu.Unlock()
+}
+
 func (s *Service) readCodexAuth() (accessToken, accountID, email string, ok bool) {
+	s.mu.Lock()
+	provider := s.codexAuthFn
+	s.mu.Unlock()
+	if provider != nil {
+		if tok, aid, em, found := provider(context.Background()); found {
+			return tok, aid, em, true
+		}
+	}
 	home := ""
 	if s.codexHomeFn != nil {
 		home = s.codexHomeFn()

@@ -1,0 +1,266 @@
+package accounts
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func makeFakeJWT(email, plan, accountID string) string {
+	hdr := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none"}`))
+	claims, _ := json.Marshal(map[string]any{
+		"email": email,
+		"https://api.openai.com/auth": map[string]any{
+			"chatgpt_plan_type":                 plan,
+			"chatgpt_account_id":                accountID,
+			"chatgpt_subscription_active_until": time.Now().Add(30 * 24 * time.Hour).UTC().Format(time.RFC3339),
+		},
+	})
+	body := base64.RawURLEncoding.EncodeToString(claims)
+	return hdr + "." + body + ".sig"
+}
+
+func makeCodexAuthJSON(email, plan, accountID, accessTok, refreshTok string) []byte {
+	b, _ := json.Marshal(map[string]any{
+		"auth_mode": "chatgpt",
+		"tokens": map[string]any{
+			"id_token":      makeFakeJWT(email, plan, accountID),
+			"access_token":  accessTok,
+			"refresh_token": refreshTok,
+			"account_id":    accountID,
+		},
+	})
+	return b
+}
+
+func newIsolatedTestManager(t *testing.T) (*Manager, string, string, string) {
+	t.Helper()
+	tmp := t.TempDir()
+	vaultPath := filepath.Join(tmp, "accounts.json")
+	codexHome := filepath.Join(tmp, "codex-home")
+	claudeDir := filepath.Join(tmp, "claude-dir")
+	claudeProf := filepath.Join(tmp, ".claude.json")
+	magpiePath := filepath.Join(tmp, "magpie-logins.json")
+
+	_ = os.MkdirAll(codexHome, 0o700)
+	_ = os.MkdirAll(claudeDir, 0o700)
+
+	m := NewManager(vaultPath)
+	m.allowKeychain = false
+	m.codexHomeFn = func() string { return codexHome }
+	m.claudeDirFn = func() string { return claudeDir }
+	m.claudeProfilePathFn = func() string { return claudeProf }
+	m.magpieLoginsPathFn = func() string { return magpiePath }
+	return m, codexHome, claudeDir, magpiePath
+}
+
+func TestCodexSingleHolderSwitchPreservesRotatedRefreshToken(t *testing.T) {
+	ctx := context.Background()
+	m, codexHome, _, _ := newIsolatedTestManager(t)
+
+	// 1. Host ~/.codex starts logged into Personal account (token v1).
+	personalV1 := makeCodexAuthJSON("personal@example.com", "pro", "acct-p", "acc-p-1", "ref-p-1")
+	if err := os.WriteFile(filepath.Join(codexHome, "auth.json"), personalV1, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	snap := m.List(ctx)
+	if len(snap.Accounts) != 1 || !snap.Accounts[0].Active || snap.Accounts[0].Email != "personal@example.com" {
+		t.Fatalf("expected 1 active personal account, got %+v", snap.Accounts)
+	}
+	personalID := snap.Accounts[0].ID
+
+	// Set custom alias on Personal.
+	alias := "私人主号"
+	if _, err := m.Update(ctx, personalID, UpdatePatch{Alias: &alias}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Add a 2nd Codex account (Work) from an isolated login directory without touching live ~/.codex.
+	isoDir := t.TempDir()
+	workAuth := makeCodexAuthJSON("work@acme.io", "team", "acct-w", "acc-w-1", "ref-w-1")
+	if err := os.WriteFile(filepath.Join(isoDir, "auth.json"), workAuth, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	workView, err := m.ImportFromIsolatedDir(ctx, AdapterCodex, isoDir, "公司号")
+	if err != nil {
+		t.Fatalf("ImportFromIsolatedDir: %v", err)
+	}
+	if workView.Active {
+		t.Fatalf("newly imported account must not kick out active personal account")
+	}
+
+	// 3. Simulate Codex CLI rotating Personal's refresh token to v2 on disk before switch!
+	personalV2 := makeCodexAuthJSON("personal@example.com", "pro", "acct-p", "acc-p-2", "ref-p-2-rotated")
+	if err := os.WriteFile(filepath.Join(codexHome, "auth.json"), personalV2, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 4. Switch to Work account: live auth.json becomes Work, and Personal's rotated v2 token MUST be preserved in vault.
+	switched, err := m.Switch(ctx, workView.ID)
+	if err != nil {
+		t.Fatalf("Switch to work: %v", err)
+	}
+	if !switched.Active || switched.Alias != "公司号" {
+		t.Fatalf("expected active 公司号, got %+v", switched)
+	}
+
+	liveBytes, _ := os.ReadFile(filepath.Join(codexHome, "auth.json"))
+	if !strings.Contains(string(liveBytes), "acc-w-1") {
+		t.Fatalf("expected live auth.json to hold work token, got %s", string(liveBytes))
+	}
+
+	// 5. Switch BACK to Personal and verify rotated refresh token v2 was restored (not stale v1!).
+	back, err := m.Switch(ctx, personalID)
+	if err != nil {
+		t.Fatalf("Switch back to personal: %v", err)
+	}
+	if !back.Active || back.Alias != "私人主号" {
+		t.Fatalf("expected alias 私人主号 preserved, got %+v", back)
+	}
+	liveBytes, _ = os.ReadFile(filepath.Join(codexHome, "auth.json"))
+	if !strings.Contains(string(liveBytes), "ref-p-2-rotated") {
+		t.Fatalf("expected rotated refresh token v2 restored, got %s", string(liveBytes))
+	}
+
+	// 6. Verify public JSON NEVER leaks any secrets.
+	pubJSON, _ := json.Marshal(m.List(ctx))
+	for _, secret := range []string{"acc-p-2", "ref-p-2-rotated", "acc-w-1", "ref-w-1"} {
+		if strings.Contains(string(pubJSON), secret) {
+			t.Fatalf("public AccountView leaked secret %q", secret)
+		}
+	}
+}
+
+func TestClaudeOAuthAndSetupTokenSwitch(t *testing.T) {
+	ctx := context.Background()
+	m, _, claudeDir, _ := newIsolatedTestManager(t)
+
+	// Host ~/.claude has OAuth credentials + .claude.json with unrelated keys we must preserve.
+	oauthCred := `{"claudeAiOauth":{"accessToken":"cl-access-1","refreshToken":"cl-ref-1","expiresAt":4102444800000,"subscriptionType":"max","rateLimitTier":"default_claude_max_20x"}}`
+	_ = os.WriteFile(filepath.Join(claudeDir, ".credentials.json"), []byte(oauthCred), 0o600)
+	_ = os.WriteFile(m.claudeProfilePathFn(), []byte(`{"theme":"light","numStartups":42,"oauthAccount":{"emailAddress":"me@example.com","organizationName":"Personal"}}`), 0o600)
+
+	snap := m.List(ctx)
+	if len(snap.Accounts) != 1 || snap.Accounts[0].Plan != "Max 20x" || !snap.Accounts[0].Active {
+		t.Fatalf("expected 1 active Claude Max 20x account, got %+v", snap.Accounts)
+	}
+	oauthID := snap.Accounts[0].ID
+
+	// Add a setup-token account.
+	tok := "sk-ant-oat01-AbCdEfGh1234567890"
+	tokView, err := m.AddClaudeSetupToken(ctx, tok, "公司 Token")
+	if err != nil {
+		t.Fatalf("AddClaudeSetupToken: %v", err)
+	}
+	if tokView.AuthKind != AuthKindSetupToken || tokView.Active {
+		t.Fatalf("unexpected token account view: %+v", tokView)
+	}
+
+	// Switch to setup-token -> writes settings.json env.CLAUDE_CODE_OAUTH_TOKEN while leaving .credentials.json intact.
+	if _, err := m.Switch(ctx, tokView.ID); err != nil {
+		t.Fatalf("Switch to setup-token: %v", err)
+	}
+	if got := m.readClaudeSettingsToken(claudeDir); got != tok {
+		t.Fatalf("expected settings.json token %q, got %q", tok, got)
+	}
+
+	// Switch back to OAuth -> clears settings.json token and preserves .claude.json unrelated keys.
+	if _, err := m.Switch(ctx, oauthID); err != nil {
+		t.Fatalf("Switch back to OAuth: %v", err)
+	}
+	if got := m.readClaudeSettingsToken(claudeDir); got != "" {
+		t.Fatalf("expected settings.json token cleared, got %q", got)
+	}
+	profRaw, _ := os.ReadFile(m.claudeProfilePathFn())
+	if !strings.Contains(string(profRaw), `"numStartups": 42`) {
+		t.Fatalf("expected .claude.json existing fields preserved, got %s", string(profRaw))
+	}
+}
+
+func TestImportFromMagpieAndQuotaAutoSwitch(t *testing.T) {
+	ctx := context.Background()
+	m, codexHome, _, magpiePath := newIsolatedTestManager(t)
+
+	// Host live is Account A.
+	authA := makeCodexAuthJSON("a@example.com", "pro", "acct-a", "tok-a", "ref-a")
+	authB := makeCodexAuthJSON("b@example.com", "team", "acct-b", "tok-b", "ref-b")
+	_ = os.WriteFile(filepath.Join(codexHome, "auth.json"), authA, 0o600)
+
+	// Magpie logins.json contains Account A (duplicate), Account B (new), and a plugin entry (skipped).
+	magpieRaw, _ := json.Marshal([]map[string]any{
+		{"id": "1", "agent": "codex", "user": "a@example.com", "plan": "pro", "auth": json.RawMessage(authA)},
+		{"id": "2", "agent": "codex", "user": "b@example.com", "plan": "team", "auth": json.RawMessage(authB)},
+		{"id": "3", "agent": "plugin:devin", "user": "devin@example.com", "auth": nil},
+	})
+	_ = os.WriteFile(magpiePath, magpieRaw, 0o600)
+
+	res, err := m.ImportFromMagpie(ctx)
+	if err != nil {
+		t.Fatalf("ImportFromMagpie: %v", err)
+	}
+	if res.Imported != 1 || res.Skipped != 1 {
+		t.Fatalf("expected 1 imported & 1 skipped, got %+v", res)
+	}
+
+	// Mock Codex /wham/usage: tok-a is 100% exhausted, tok-b has 15% used.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth := r.Header.Get("Authorization")
+		if auth == "Bearer tok-a" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"plan_type": "pro",
+				"rate_limit": map[string]any{
+					"primary_window": map[string]any{
+						"used_percent":         100,
+						"limit_window_seconds": 18000,
+						"reset_after_seconds":  3600,
+					},
+				},
+			})
+			return
+		}
+		if auth == "Bearer tok-b" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"plan_type": "team",
+				"rate_limit": map[string]any{
+					"primary_window": map[string]any{
+						"used_percent":         15,
+						"limit_window_seconds": 18000,
+						"reset_after_seconds":  14400,
+					},
+				},
+			})
+			return
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+	m.codexBaseURL = srv.URL
+
+	// Auto-switch is OFF by default -> must NOT switch.
+	if _, sw := m.MaybeAutoSwitch(ctx, AdapterCodex); sw {
+		t.Fatalf("expected no auto-switch while toggle is off")
+	}
+
+	// Enable auto-switch -> should detect tok-a is 100% exhausted and switch to b@example.com!
+	if _, err := m.SetAutoSwitch(AdapterCodex, true); err != nil {
+		t.Fatal(err)
+	}
+	switched, ok := m.MaybeAutoSwitch(ctx, AdapterCodex)
+	if !ok || switched == nil || switched.Email != "b@example.com" {
+		t.Fatalf("expected auto-switch to b@example.com, got ok=%v switched=%+v", ok, switched)
+	}
+
+	// Verify BestCodexAuth returns the newly active account B.
+	tok, _, email, has := m.BestCodexAuth(ctx)
+	if !has || tok != "tok-b" || email != "b@example.com" {
+		t.Fatalf("BestCodexAuth mismatch: has=%v tok=%q email=%q", has, tok, email)
+	}
+}

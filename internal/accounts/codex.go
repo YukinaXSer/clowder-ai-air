@@ -1,0 +1,369 @@
+package accounts
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type codexAuthPayload struct {
+	AuthMode string `json:"auth_mode,omitempty"`
+	Tokens   struct {
+		IDToken      string `json:"id_token,omitempty"`
+		AccessToken  string `json:"access_token,omitempty"`
+		RefreshToken string `json:"refresh_token,omitempty"`
+		AccountID    string `json:"account_id,omitempty"`
+	} `json:"tokens"`
+	OpenAIAPIKey string `json:"OPENAI_API_KEY,omitempty"`
+}
+
+type codexIdentity struct {
+	User      string
+	Email     string
+	AccountID string
+	Plan      string
+	Until     *time.Time
+	IsAPIKey  bool
+}
+
+var codexCredStoreRe = regexp.MustCompile(`(?m)^\s*cli_auth_credentials_store\s*=\s*"([^"]+)"`)
+
+func defaultCodexHome() string {
+	if v := strings.TrimSpace(os.Getenv("CODEX_HOME")); v != "" {
+		return v
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ""
+	}
+	return filepath.Join(home, ".codex")
+}
+
+func codexConfigUsesKeychain(home string) bool {
+	if runtime.GOOS != "darwin" || home == "" {
+		return false
+	}
+	raw, err := os.ReadFile(filepath.Join(home, "config.toml"))
+	if err != nil {
+		return false
+	}
+	m := codexCredStoreRe.FindStringSubmatch(string(raw))
+	if len(m) != 2 {
+		return false
+	}
+	mode := strings.ToLower(strings.TrimSpace(m[1]))
+	return mode == "keyring" || mode == "auto"
+}
+
+func codexKeychainAccount(home string) string {
+	canonical, err := filepath.EvalSymlinks(home)
+	if err != nil || canonical == "" {
+		canonical = filepath.Clean(home)
+	}
+	sum := sha256.Sum256([]byte(canonical))
+	return "cli|" + hex.EncodeToString(sum[:])[:16]
+}
+
+func parseCodexAuth(raw []byte) (codexIdentity, codexAuthPayload, bool) {
+	var p codexAuthPayload
+	if err := json.Unmarshal(bytes.TrimSpace(raw), &p); err != nil {
+		return codexIdentity{}, p, false
+	}
+	if strings.EqualFold(strings.TrimSpace(p.AuthMode), "apikey") && strings.TrimSpace(p.Tokens.AccessToken) == "" {
+		return codexIdentity{IsAPIKey: true}, p, false
+	}
+	if strings.TrimSpace(p.Tokens.AccessToken) == "" {
+		return codexIdentity{}, p, false
+	}
+	claims := decodeJWTClaims(p.Tokens.IDToken)
+	email, _ := claims["email"].(string)
+	email = strings.TrimSpace(email)
+
+	authMap, _ := claims["https://api.openai.com/auth"].(map[string]any)
+	plan := ""
+	var until *time.Time
+	accountID := strings.TrimSpace(p.Tokens.AccountID)
+	if authMap != nil {
+		if pt, ok := authMap["chatgpt_plan_type"].(string); ok {
+			plan = normalizeCodexPlan(pt)
+		}
+		if aid, ok := authMap["chatgpt_account_id"].(string); ok && accountID == "" {
+			accountID = strings.TrimSpace(aid)
+		}
+		if s, ok := authMap["chatgpt_subscription_active_until"].(string); ok && s != "" {
+			if t, err := time.Parse(time.RFC3339, s); err == nil {
+				utc := t.UTC()
+				until = &utc
+			}
+		}
+	}
+
+	user := email
+	if user == "" && accountID != "" {
+		user = accountID
+	}
+	if user == "" {
+		sum := sha256.Sum256(raw)
+		user = "codex-" + hex.EncodeToString(sum[:6])
+	}
+	return codexIdentity{
+		User:      user,
+		Email:     email,
+		AccountID: accountID,
+		Plan:      plan,
+		Until:     until,
+	}, p, true
+}
+
+func normalizeCodexPlan(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	switch strings.ToLower(s) {
+	case "plus":
+		return "Plus"
+	case "pro":
+		return "Pro"
+	case "prolite":
+		return "Pro Lite"
+	case "team":
+		return "Team"
+	case "enterprise":
+		return "Enterprise"
+	case "free":
+		return "Free"
+	default:
+		return s
+	}
+}
+
+func (m *Manager) readCodexLiveRaw(ctx context.Context, home string) ([]byte, bool) {
+	if home == "" {
+		return nil, false
+	}
+	if raw, err := os.ReadFile(filepath.Join(home, "auth.json")); err == nil && len(bytes.TrimSpace(raw)) > 0 {
+		return bytes.TrimSpace(raw), true
+	}
+	if codexConfigUsesKeychain(home) {
+		acct := codexKeychainAccount(home)
+		if acct != "" {
+			tctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+			defer cancel()
+			stdout, _, err := m.runCmdFn(tctx, "", nil, "security", "find-generic-password", "-s", "Codex Auth", "-a", acct, "-w")
+			if err == nil && len(bytes.TrimSpace(stdout)) > 0 {
+				return bytes.TrimSpace(stdout), true
+			}
+		}
+	}
+	return nil, false
+}
+
+func (m *Manager) writeCodexLiveRaw(ctx context.Context, home string, raw []byte) error {
+	if home == "" {
+		return errors.New("codex home directory not found")
+	}
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		return fmt.Errorf("mkdir codex home: %w", err)
+	}
+	var pretty bytes.Buffer
+	if err := json.Indent(&pretty, bytes.TrimSpace(raw), "", "  "); err == nil {
+		pretty.WriteByte('\n')
+		raw = pretty.Bytes()
+	}
+	if err := writeFileAtomic(filepath.Join(home, "auth.json"), raw, 0o600); err != nil {
+		return fmt.Errorf("write codex auth.json: %w", err)
+	}
+	if codexConfigUsesKeychain(home) {
+		acct := codexKeychainAccount(home)
+		if acct != "" {
+			tctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+			defer cancel()
+			_, _, _ = m.runCmdFn(tctx, "", nil, "security", "add-generic-password", "-U", "-s", "Codex Auth", "-a", acct, "-w", string(bytes.TrimSpace(raw)))
+		}
+	}
+	return nil
+}
+
+type codexWhamUsageResp struct {
+	PlanType string `json:"plan_type"`
+	Credits  *struct {
+		Has       bool   `json:"has_credits"`
+		Unlimited bool   `json:"unlimited"`
+		Balance   string `json:"balance"`
+	} `json:"credits"`
+	RateLimit struct {
+		Allowed      *bool            `json:"allowed"`
+		LimitReached *bool            `json:"limit_reached"`
+		Primary      *codexWhamWindow `json:"primary_window"`
+		Secondary    *codexWhamWindow `json:"secondary_window"`
+	} `json:"rate_limit"`
+	SpendControl *struct {
+		Reached         bool `json:"reached"`
+		IndividualLimit *struct {
+			Unit       string `json:"unit"`
+			Limit      any    `json:"limit"`
+			Used       any    `json:"used"`
+			ResetAt    any    `json:"reset_at"`
+			ResetAfter any    `json:"reset_after_seconds"`
+		} `json:"individual_limit"`
+	} `json:"spend_control"`
+}
+
+type codexWhamWindow struct {
+	UsedPercent        float64 `json:"used_percent"`
+	LimitWindowSeconds int64   `json:"limit_window_seconds"`
+	ResetAfterSeconds  int64   `json:"reset_after_seconds"`
+	ResetAt            int64   `json:"reset_at"`
+}
+
+func (m *Manager) probeCodexAccountQuota(ctx context.Context, acc Account, now time.Time) (AccountQuota, bool) {
+	id, payload, ok := parseCodexAuth(acc.Auth)
+	if !ok {
+		return AccountQuota{Error: "凭据缺失或格式无效", ReadAt: &now}, true
+	}
+
+	reqCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	endpoint := strings.TrimRight(m.codexBaseURL, "/") + "/wham/usage"
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return AccountQuota{Error: err.Error(), ReadAt: &now}, false
+	}
+	req.Header.Set("Authorization", "Bearer "+payload.Tokens.AccessToken)
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", fmt.Sprintf("codex_cli_rs/0.177.0 (%s; %s)", runtime.GOOS, runtime.GOARCH))
+	if id.AccountID != "" {
+		req.Header.Set("chatgpt-account-id", id.AccountID)
+	}
+
+	resp, err := m.httpClient.Do(req)
+	if err != nil {
+		return AccountQuota{Error: fmt.Sprintf("请求失败: %v", err), ReadAt: &now}, false
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 512<<10))
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return AccountQuota{Error: "登录态已过期，请重新登录", ReadAt: &now}, true
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return AccountQuota{Error: fmt.Sprintf("上游返回 HTTP %d", resp.StatusCode), ReadAt: &now}, false
+	}
+
+	var data codexWhamUsageResp
+	if err := json.Unmarshal(body, &data); err != nil {
+		return AccountQuota{Error: "无法解析 Codex 额度响应", ReadAt: &now}, false
+	}
+
+	q := AccountQuota{
+		Plan:    normalizeCodexPlan(data.PlanType),
+		Until:   id.Until,
+		Windows: []QuotaWindow{},
+		ReadAt:  &now,
+	}
+	if q.Plan == "" {
+		q.Plan = id.Plan
+	}
+	if data.Credits != nil && data.Credits.Has && !data.Credits.Unlimited {
+		if n, perr := strconv.ParseFloat(strings.TrimSpace(data.Credits.Balance), 64); perr == nil && n > 0 && !math.IsNaN(n) {
+			q.Balance = fmt.Sprintf("%.2f credits", n)
+		}
+	}
+	if data.RateLimit.Primary != nil {
+		q.Windows = append(q.Windows, convertCodexWindow(*data.RateLimit.Primary, now))
+	}
+	if data.RateLimit.Secondary != nil {
+		q.Windows = append(q.Windows, convertCodexWindow(*data.RateLimit.Secondary, now))
+	}
+	if len(q.Windows) == 0 && data.SpendControl != nil && data.SpendControl.IndividualLimit != nil {
+		il := data.SpendControl.IndividualLimit
+		lim := anyFloatVal(il.Limit)
+		used := anyFloatVal(il.Used)
+		if lim > 0 && used >= 0 {
+			pct := math.Min(100, math.Max(0, (used/lim)*100))
+			w := QuotaWindow{Name: "月度额度", UsedPercent: math.Round(pct*10) / 10}
+			if ra := int64(anyFloatVal(il.ResetAt)); ra > 0 {
+				t := time.Unix(ra, 0).UTC()
+				w.ResetsAt = &t
+			}
+			q.Windows = append(q.Windows, w)
+		}
+	}
+	return q, false
+}
+
+func convertCodexWindow(w codexWhamWindow, now time.Time) QuotaWindow {
+	out := QuotaWindow{
+		Name:        formatWindowSpan(w.LimitWindowSeconds),
+		UsedPercent: math.Min(100, math.Max(0, math.Round(w.UsedPercent*10)/10)),
+		SpanSeconds: w.LimitWindowSeconds,
+	}
+	if w.ResetAt > 0 {
+		t := time.Unix(w.ResetAt, 0).UTC()
+		out.ResetsAt = &t
+	} else if w.ResetAfterSeconds > 0 {
+		t := now.Add(time.Duration(w.ResetAfterSeconds) * time.Second).UTC()
+		out.ResetsAt = &t
+	}
+	return out
+}
+
+func formatWindowSpan(secs int64) string {
+	switch {
+	case secs <= 0:
+		return "窗口"
+	case secs == 18000:
+		return "5 小时"
+	case secs == 604800:
+		return "7 天"
+	case secs%86400 == 0:
+		return fmt.Sprintf("%d 天", secs/86400)
+	case secs%3600 == 0:
+		return fmt.Sprintf("%d 小时", secs/3600)
+	default:
+		return fmt.Sprintf("%d 分钟", secs/60)
+	}
+}
+
+func decodeJWTClaims(tok string) map[string]any {
+	parts := strings.Split(tok, ".")
+	if len(parts) < 2 {
+		return nil
+	}
+	b, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return nil
+	}
+	var m map[string]any
+	if json.Unmarshal(b, &m) != nil {
+		return nil
+	}
+	return m
+}
+
+func anyFloatVal(v any) float64 {
+	switch x := v.(type) {
+	case float64:
+		return x
+	case string:
+		if n, err := strconv.ParseFloat(strings.TrimSpace(x), 64); err == nil {
+			return n
+		}
+	}
+	return -1
+}

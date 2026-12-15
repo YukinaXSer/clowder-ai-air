@@ -66,3 +66,8 @@ v2 彻底放弃老仓的 Node/TS 多服务、Redis 与 Socket.IO，以纯 Go（`
 为让所有本机 Agent 无需配置第三方搜索 API Key 即可开箱联网检索与读正文，服务端内置 `web_search` + `web_fetch` 两个 MCP 工具（`/api/v1/web-search/mcp` + `clowder mcp web-search` stdio 桥 + `clowder search` CLI），并与 `Clowder Browser` 统一收编进「资源库 → MCP → 猫咖内置 MCP」模块支持一键添加、试搜与卸载。搜索按优先级自动调度：优先复用本机 `~/.codex/auth.json` 直调 ChatGPT 后台搜索接口（零模型 token 消耗、不扣 5 小时模型额度），失败或未登录时自动降级到可选自定义源（SearXNG / Tavily / Brave / Exa / Jina）及免 Key 兜底引擎（Context.dev / You.com）。
 - **曾考虑的方案**：要求用户先购买配置 Tavily/Brave Key，或通过调用小模型回合间接完成搜索。因前者有上手门槛、后者耗时高且消耗模型额度而否决。
 - **影响与约束**：`web_fetch` 强制校验公开 IP（`DialContext` + 重定向每跳拦截私网/回环/链路本地地址防 SSRF）；MCP 端点限定本机 loopback 访问。
+
+### 013：单持有者多账号保险库（`internal/accounts` + 设置内主从账号工作台）
+借鉴 Magpie 的单持有者凭据切换机制，在数据目录旁以 `0600` 权限持久化 `<dataDir>/accounts.json`，统一管理本机 Codex 与 Claude Code 的多套订阅账号（自动发现当前宿主登录态、隔离临时目录新增 OAuth 账号或粘贴 `claude setup-token`、一键导入 `~/.config/magpie/logins.json`）。切换账号时先回存宿主当前最新轮换后的 refresh token 再原子替换本机凭据，保证同一 refresh token 永不双写互踢且无需维护复杂的目录软链树；每账号独立探测 5h/7d 实时额度，默认纯手动切换，提供按适配器可选开启的「额度耗尽自动切下一个」保险开关。界面在设置弹窗新增「账号」主从工作台（左栏按 Harness 分组列账号，右栏展示实时额度、备注、跟随成员 `<AgentAvatar />`、策略开关与导入/移除），并同步联动内置联网搜索兜底与用量页缓存失效。
+- **曾考虑的方案**：为每个托管账号维护独立 `CODEX_HOME` 软链目录树（老仓 F320 方案），或把多账号管理并入用量页卡片。前者软链与跨平台权限维护成本高且与宿主 CLI 割裂，后者在三方向原型评审中被用户否决并选定设置内主从工作台（方向 B）。
+- **影响与约束**：HTTP 响应与 CLI 输出一律经 `AccountView` 剥离全部明文 token / 凭据字段，严禁将 `auth` / `profile` 秘密透传至前端；移除账号仅从猫咖保险库忘记，不撤销远端订阅，且当仅剩唯一本机活跃账号时拒绝误删。

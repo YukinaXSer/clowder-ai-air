@@ -168,6 +168,7 @@ type Usage struct {
 	CostUSD          float64 `json:"costUsd,omitempty"`
 	Model            string  `json:"model,omitempty"`
 	Adapter          string  `json:"adapter,omitempty"`
+	Account          string  `json:"account,omitempty"`
 	DurationMS       int64   `json:"durationMs,omitempty"`
 	TTFTMS           int64   `json:"ttftMs,omitempty"`
 	ToolCalls        int     `json:"toolCalls,omitempty"`
