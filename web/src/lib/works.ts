@@ -1,4 +1,4 @@
-import type { Work } from "./api.ts";
+import type { Message, Work, WorkCardRef } from "./api.ts";
 
 function workTimestampMs(iso: string): number {
   if (!iso) return 0;
@@ -18,4 +18,26 @@ export function pickRecentWorks(works: readonly Work[], limit = 3): Work[] {
       return workTimestampMs(b.createdAt) - workTimestampMs(a.createdAt);
     })
     .slice(0, limit);
+}
+
+/**
+ * Collect deduplicated work card refs attached to a message, preferring `workRefs`
+ * while staying backward-compatible with legacy singular `workRef` system rows.
+ */
+export function collectMessageWorkRefs(
+  msg: Pick<Message, "workRef" | "workRefs">,
+): WorkCardRef[] {
+  const out: WorkCardRef[] = [];
+  const seen = new Set<string>();
+  const push = (ref?: WorkCardRef) => {
+    if (!ref || !ref.workId) return;
+    if (seen.has(ref.workId)) return;
+    seen.add(ref.workId);
+    out.push(ref);
+  };
+  for (const r of msg.workRefs ?? []) {
+    push(r);
+  }
+  push(msg.workRef);
+  return out;
 }

@@ -127,6 +127,7 @@ CREATE TABLE IF NOT EXISTS messages (
 	action_json TEXT NOT NULL DEFAULT '',
 	decision_json TEXT NOT NULL DEFAULT '',
 	work_ref_json TEXT NOT NULL DEFAULT '',
+	work_refs_json TEXT NOT NULL DEFAULT '[]',
 	event_meta_json TEXT NOT NULL DEFAULT '',
 	routing_note TEXT NOT NULL DEFAULT '',
 	ping_reason TEXT NOT NULL DEFAULT '',
@@ -273,6 +274,7 @@ CREATE INDEX IF NOT EXISTS idx_quota_snapshots_lookup ON quota_snapshots(provide
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE messages ADD COLUMN ping_reason TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE messages ADD COLUMN attachments_json TEXT NOT NULL DEFAULT '[]'`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE messages ADD COLUMN work_ref_json TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.ExecContext(ctx, `ALTER TABLE messages ADD COLUMN work_refs_json TEXT NOT NULL DEFAULT '[]'`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE messages ADD COLUMN event_meta_json TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topic_projects ADD COLUMN position INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE agents DROP COLUMN restrictions_json`)
@@ -1295,7 +1297,7 @@ func (s *Store) DeleteTopic(ctx context.Context, id string) error {
 const messageSelectCols = `
 	id, topic_id, seq, channel, sender_type, sender_name, agent_id, recipient_agent_id,
 	peer_topic_id, peer_topic_title, peer_direction, content, attachments_json, thinking,
-	tool_events_json, action_json, decision_json, work_ref_json, event_meta_json, routing_note, ping_reason, status,
+	tool_events_json, action_json, decision_json, work_ref_json, work_refs_json, event_meta_json, routing_note, ping_reason, status,
 	trigger_message_id, hop_depth, usage_json, error_text, created_at`
 
 func (s *Store) CreateMessage(ctx context.Context, m Message) (Message, error) {
@@ -1314,6 +1316,9 @@ func (s *Store) CreateMessage(ctx context.Context, m Message) (Message, error) {
 	}
 	if m.Attachments == nil {
 		m.Attachments = []Attachment{}
+	}
+	if m.WorkRefs == nil {
+		m.WorkRefs = []WorkCardRef{}
 	}
 	m.CreatedAt = now
 
@@ -1350,12 +1355,12 @@ func (s *Store) CreateMessage(ctx context.Context, m Message) (Message, error) {
 		INSERT INTO messages (
 			id, topic_id, seq, channel, sender_type, sender_name, agent_id, recipient_agent_id,
 			peer_topic_id, peer_topic_title, peer_direction, content, attachments_json, thinking,
-			tool_events_json, action_json, decision_json, work_ref_json, event_meta_json, routing_note, ping_reason, status,
+			tool_events_json, action_json, decision_json, work_ref_json, work_refs_json, event_meta_json, routing_note, ping_reason, status,
 			trigger_message_id, hop_depth, usage_json, error_text, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		m.ID, m.TopicID, m.Seq, string(m.Channel), string(m.SenderType), m.SenderName, m.AgentID, m.RecipientAgentID,
 		m.PeerTopicID, m.PeerTopicTitle, string(m.PeerDirection), m.Content, marshalJSON(m.Attachments, "[]"), m.Thinking,
-		marshalJSON(m.ToolEvents, "[]"), actionJSON, decisionJSON, workRefJSON, eventMetaJSON, m.RoutingNote, m.PingReason, string(m.Status),
+		marshalJSON(m.ToolEvents, "[]"), actionJSON, decisionJSON, workRefJSON, marshalJSON(m.WorkRefs, "[]"), eventMetaJSON, m.RoutingNote, m.PingReason, string(m.Status),
 		m.TriggerMessageID, m.HopDepth, usageJSON, m.ErrorText, now.Format(time.RFC3339Nano),
 	)
 	if err != nil {
@@ -1438,11 +1443,24 @@ func (s *Store) FinalizeMessage(ctx context.Context, m Message) (Message, error)
 	defer func() { _ = tx.Rollback() }()
 
 	var currentSeq int64
-	if err := tx.QueryRowContext(ctx, `SELECT seq FROM messages WHERE id = ?`, m.ID).Scan(&currentSeq); err != nil {
+	var workRefsRaw string
+	if err := tx.QueryRowContext(ctx, `SELECT seq, work_refs_json FROM messages WHERE id = ?`, m.ID).Scan(&currentSeq, &workRefsRaw); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Message{}, ErrNotFound
 		}
 		return Message{}, err
+	}
+
+	var storedRefs []WorkCardRef
+	if workRefsRaw != "" && workRefsRaw != "[]" {
+		unmarshalJSON(workRefsRaw, &storedRefs)
+	}
+	if len(storedRefs) > 0 {
+		merged := append([]WorkCardRef(nil), storedRefs...)
+		for _, r := range m.WorkRefs {
+			merged = upsertWorkCardRefSlice(merged, r)
+		}
+		m.WorkRefs = merged
 	}
 
 	var maxSeq int64
@@ -1460,10 +1478,10 @@ func (s *Store) FinalizeMessage(ctx context.Context, m Message) (Message, error)
 	_, err = tx.ExecContext(ctx, `
 		UPDATE messages SET
 			seq = ?, content = ?, attachments_json = ?, thinking = ?, tool_events_json = ?, action_json = ?, decision_json = ?,
-			routing_note = ?, ping_reason = ?, status = ?, usage_json = ?, error_text = ?, created_at = ?
+			work_refs_json = ?, routing_note = ?, ping_reason = ?, status = ?, usage_json = ?, error_text = ?, created_at = ?
 		WHERE id = ?`,
 		m.Seq, m.Content, marshalJSON(m.Attachments, "[]"), m.Thinking, marshalJSON(m.ToolEvents, "[]"), actionJSON, decisionJSON,
-		m.RoutingNote, m.PingReason, string(m.Status), usageJSON, m.ErrorText, now.Format(time.RFC3339Nano), m.ID,
+		marshalJSON(m.WorkRefs, "[]"), m.RoutingNote, m.PingReason, string(m.Status), usageJSON, m.ErrorText, now.Format(time.RFC3339Nano), m.ID,
 	)
 	if err != nil {
 		return Message{}, err
@@ -1477,6 +1495,53 @@ func (s *Store) FinalizeMessage(ctx context.Context, m Message) (Message, error)
 		return Message{}, err
 	}
 	return m, nil
+}
+
+func upsertWorkCardRefSlice(refs []WorkCardRef, next WorkCardRef) []WorkCardRef {
+	for i := range refs {
+		if (next.WorkID != "" && refs[i].WorkID == next.WorkID) || (next.Slug != "" && refs[i].Slug == next.Slug) {
+			refs[i] = next
+			return refs
+		}
+	}
+	return append(refs, next)
+}
+
+// UpsertMessageWorkRef attaches or updates a work card reference directly on an existing message
+// (used when an agent publishes or iterates a work mid-turn so the card stays anchored to its reply).
+func (s *Store) UpsertMessageWorkRef(ctx context.Context, messageID string, ref WorkCardRef) (Message, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Message{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var workRefsRaw string
+	if err := tx.QueryRowContext(ctx, `SELECT work_refs_json FROM messages WHERE id = ?`, messageID).Scan(&workRefsRaw); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return Message{}, ErrNotFound
+		}
+		return Message{}, err
+	}
+
+	var refs []WorkCardRef
+	if workRefsRaw != "" && workRefsRaw != "[]" {
+		unmarshalJSON(workRefsRaw, &refs)
+	}
+	refs = upsertWorkCardRefSlice(refs, ref)
+
+	if _, err := tx.ExecContext(ctx, `UPDATE messages SET work_refs_json = ? WHERE id = ?`, marshalJSON(refs, "[]"), messageID); err != nil {
+		return Message{}, err
+	}
+
+	updated, err := scanMessage(tx.QueryRowContext(ctx, `SELECT `+messageSelectCols+` FROM messages WHERE id = ?`, messageID))
+	if err != nil {
+		return Message{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Message{}, err
+	}
+	return updated, nil
 }
 
 func (s *Store) ListMessages(ctx context.Context, topicID string, afterSeq int64) ([]Message, error) {
@@ -1761,11 +1826,11 @@ func scanTopic(r scanner) (Topic, error) {
 
 func scanMessage(r scanner) (Message, error) {
 	var m Message
-	var channelRaw, peerDirRaw, senderRaw, statusRaw, attachmentsRaw, toolsRaw, actionRaw, decisionRaw, workRefRaw, eventMetaRaw, usageRaw, createdRaw string
+	var channelRaw, peerDirRaw, senderRaw, statusRaw, attachmentsRaw, toolsRaw, actionRaw, decisionRaw, workRefRaw, workRefsRaw, eventMetaRaw, usageRaw, createdRaw string
 	err := r.Scan(
 		&m.ID, &m.TopicID, &m.Seq, &channelRaw, &senderRaw, &m.SenderName, &m.AgentID, &m.RecipientAgentID,
 		&m.PeerTopicID, &m.PeerTopicTitle, &peerDirRaw, &m.Content, &attachmentsRaw, &m.Thinking,
-		&toolsRaw, &actionRaw, &decisionRaw, &workRefRaw, &eventMetaRaw, &m.RoutingNote, &m.PingReason, &statusRaw,
+		&toolsRaw, &actionRaw, &decisionRaw, &workRefRaw, &workRefsRaw, &eventMetaRaw, &m.RoutingNote, &m.PingReason, &statusRaw,
 		&m.TriggerMessageID, &m.HopDepth, &usageRaw, &m.ErrorText, &createdRaw,
 	)
 	if err != nil {
@@ -1798,6 +1863,9 @@ func scanMessage(r scanner) (Message, error) {
 		var wr WorkCardRef
 		unmarshalJSON(workRefRaw, &wr)
 		m.WorkRef = &wr
+	}
+	if workRefsRaw != "" && workRefsRaw != "[]" {
+		unmarshalJSON(workRefsRaw, &m.WorkRefs)
 	}
 	if eventMetaRaw != "" {
 		var em EventMeta

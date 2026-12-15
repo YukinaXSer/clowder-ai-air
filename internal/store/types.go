@@ -324,6 +324,7 @@ type Message struct {
 	Action           *ActionIntent  `json:"action,omitempty"`
 	Decision         *DecisionCard  `json:"decision,omitempty"`
 	WorkRef          *WorkCardRef   `json:"workRef,omitempty"`
+	WorkRefs         []WorkCardRef  `json:"workRefs,omitempty"`
 	EventMeta        *EventMeta     `json:"eventMeta,omitempty"`
 	RoutingNote      string         `json:"routingNote,omitempty"`
 	PingReason       string         `json:"pingReason,omitempty"`

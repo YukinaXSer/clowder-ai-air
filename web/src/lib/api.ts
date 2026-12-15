@@ -275,6 +275,7 @@ export interface Message {
   action?: ActionIntent;
   decision?: DecisionCard;
   workRef?: WorkCardRef;
+  workRefs?: WorkCardRef[];
   eventMeta?: EventMeta;
   routingNote?: string;
   pingReason?: string;
@@ -1701,6 +1702,7 @@ export interface TopicSSEHandlers {
     stepId?: string;
   }) => void;
   onToolEvent?: (d: { messageId: string; agentId: string; event: ToolEvent }) => void;
+  onMessageWorksUpdated?: (d: { messageId: string; workRefs: WorkCardRef[] }) => void;
   onMessageDone?: (m: Message) => void;
   onTopicUpdated?: (t: Topic) => void;
   onTopicDeleted?: (d: { topicId: string }) => void;
@@ -1732,6 +1734,9 @@ export function subscribeTopicEvents(
   });
   es.addEventListener("tool_event", (e) => {
     h.onToolEvent?.(JSON.parse((e as MessageEvent).data));
+  });
+  es.addEventListener("message_works_updated", (e) => {
+    h.onMessageWorksUpdated?.(JSON.parse((e as MessageEvent).data));
   });
   es.addEventListener("message_done", (e) => {
     h.onMessageDone?.(JSON.parse((e as MessageEvent).data));

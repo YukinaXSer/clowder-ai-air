@@ -130,3 +130,103 @@ func TestPublishAndVersionWorks(t *testing.T) {
 		t.Fatalf("expected ErrNotFound after delete, got %v", err)
 	}
 }
+
+func TestUpsertMessageWorkRefAndFinalizePreserves(t *testing.T) {
+	st, err := Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+
+	tp, err := st.CreateTopic(ctx, Topic{Title: "作品归属测试"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg, err := st.CreateMessage(ctx, Message{
+		TopicID:    tp.ID,
+		SenderType: SenderAgent,
+		SenderName: "斑斑",
+		AgentID:    "antigravity",
+		Status:     StatusStreaming,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Publish v1 -> attaches 1 work ref
+	u1, err := st.UpsertMessageWorkRef(ctx, msg.ID, WorkCardRef{
+		WorkID:   "wk_1",
+		Slug:     "proto-a",
+		Title:    "架构原型",
+		Kind:     WorkKindHTML,
+		Version:  1,
+		FileName: "proto.html",
+		Note:     "v1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(u1.WorkRefs) != 1 || u1.WorkRefs[0].Version != 1 {
+		t.Fatalf("expected 1 workRef v1, got %+v", u1.WorkRefs)
+	}
+
+	// Same turn v2 on same work -> replaces v1 in place
+	u2, err := st.UpsertMessageWorkRef(ctx, msg.ID, WorkCardRef{
+		WorkID:   "wk_1",
+		Slug:     "proto-a",
+		Title:    "架构原型",
+		Kind:     WorkKindHTML,
+		Version:  2,
+		FileName: "proto.html",
+		Note:     "v2",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(u2.WorkRefs) != 1 || u2.WorkRefs[0].Version != 2 || u2.WorkRefs[0].Note != "v2" {
+		t.Fatalf("expected v1 replaced by v2 in place, got %+v", u2.WorkRefs)
+	}
+
+	// Different work in same turn -> appended
+	u3, err := st.UpsertMessageWorkRef(ctx, msg.ID, WorkCardRef{
+		WorkID:   "wk_2",
+		Slug:     "notes-b",
+		Title:    "说明文档",
+		Kind:     WorkKindDoc,
+		Version:  1,
+		FileName: "notes.md",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(u3.WorkRefs) != 2 || u3.WorkRefs[1].WorkID != "wk_2" {
+		t.Fatalf("expected 2 workRefs, got %+v", u3.WorkRefs)
+	}
+
+	// Another message created concurrently -> FinalizeMessage bumps seq and preserves WorkRefs!
+	_, err = st.CreateMessage(ctx, Message{
+		TopicID:    tp.ID,
+		SenderType: SenderUser,
+		Content:    "插话",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg.Content = "最终回复正文"
+	msg.Status = StatusComplete
+	finalized, err := st.FinalizeMessage(ctx, msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(finalized.WorkRefs) != 2 || finalized.WorkRefs[0].Version != 2 {
+		t.Fatalf("expected FinalizeMessage to preserve WorkRefs, got %+v", finalized.WorkRefs)
+	}
+	reloaded, err := st.GetMessage(ctx, msg.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reloaded.WorkRefs) != 2 || reloaded.WorkRefs[0].Version != 2 {
+		t.Fatalf("expected persisted WorkRefs after FinalizeMessage, got %+v", reloaded.WorkRefs)
+	}
+}

@@ -372,37 +372,60 @@ func (s *Server) handlePublishWork(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Post a quiet inline work card message to the originating topic (does not trigger DecideNext).
+	// Anchor the work card directly onto the agent's active reply message (merging same-turn
+	// v1→v2 iterations in place); fall back to a standalone system card when published outside a turn.
 	var postedMsg *store.Message
 	if topicID != "" && !silent {
-		msg, mErr := s.store.CreateMessage(r.Context(), store.Message{
-			TopicID:    topicID,
-			Channel:    store.ChannelPublic,
-			SenderType: store.SenderSystem,
-			SenderName: agentName,
-			AgentID:    agentID,
-			WorkRef: &store.WorkCardRef{
-				WorkID:   work.ID,
-				Slug:     work.Slug,
-				Title:    work.Title,
-				Kind:     work.Kind,
-				Version:  ver.Version,
-				FileName: ver.FileName,
-				Note:     ver.Note,
-			},
-			Status: store.StatusComplete,
-		})
-		if mErr == nil {
-			_ = s.store.SetWorkVersionMessageID(r.Context(), ver.ID, msg.ID)
-			ver.MessageID = msg.ID
-			if work.Latest != nil {
-				work.Latest.MessageID = msg.ID
+		cardRef := store.WorkCardRef{
+			WorkID:   work.ID,
+			Slug:     work.Slug,
+			Title:    work.Title,
+			Kind:     work.Kind,
+			Version:  ver.Version,
+			FileName: ver.FileName,
+			Note:     ver.Note,
+		}
+		attached := false
+		if activeMsgID := s.engine.ActiveMessageID(topicID, agentID); activeMsgID != "" {
+			if updatedMsg, uErr := s.store.UpsertMessageWorkRef(r.Context(), activeMsgID, cardRef); uErr == nil {
+				attached = true
+				_ = s.store.SetWorkVersionMessageID(r.Context(), ver.ID, updatedMsg.ID)
+				ver.MessageID = updatedMsg.ID
+				if work.Latest != nil {
+					work.Latest.MessageID = updatedMsg.ID
+				}
+				postedMsg = &updatedMsg
+				s.engine.Broker().Publish(topicID, engine.SSEEvent{
+					Type: "message_works_updated",
+					Data: map[string]any{
+						"messageId": updatedMsg.ID,
+						"workRefs":  updatedMsg.WorkRefs,
+					},
+				})
 			}
-			postedMsg = &msg
-			s.engine.Broker().Publish(topicID, engine.SSEEvent{
-				Type: "message_created",
-				Data: msg,
+		}
+		if !attached {
+			msg, mErr := s.store.CreateMessage(r.Context(), store.Message{
+				TopicID:    topicID,
+				Channel:    store.ChannelPublic,
+				SenderType: store.SenderSystem,
+				SenderName: agentName,
+				AgentID:    agentID,
+				WorkRef:    &cardRef,
+				Status:     store.StatusComplete,
 			})
+			if mErr == nil {
+				_ = s.store.SetWorkVersionMessageID(r.Context(), ver.ID, msg.ID)
+				ver.MessageID = msg.ID
+				if work.Latest != nil {
+					work.Latest.MessageID = msg.ID
+				}
+				postedMsg = &msg
+				s.engine.Broker().Publish(topicID, engine.SSEEvent{
+					Type: "message_created",
+					Data: msg,
+				})
+			}
 		}
 	}
 

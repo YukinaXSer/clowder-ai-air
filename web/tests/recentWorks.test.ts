@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { Work } from "../src/lib/api.ts";
-import { pickRecentWorks } from "../src/lib/works.ts";
+import type { Work, WorkCardRef } from "../src/lib/api.ts";
+import { collectMessageWorkRefs, pickRecentWorks } from "../src/lib/works.ts";
 
 function makeWork(overrides: Partial<Work> = {}): Work {
   return {
@@ -60,4 +60,34 @@ test("pickRecentWorks breaks updatedAt ties by createdAt desc and handles invali
     ["tie-new", "tie-old", "bad-date"],
   );
   assert.deepEqual(pickRecentWorks([newerCreated], 0), []);
+});
+
+test("collectMessageWorkRefs prefers workRefs, falls back to workRef, and deduplicates by workId", () => {
+  const refV2: WorkCardRef = {
+    workId: "wk-1",
+    slug: "arch",
+    title: "架构全景",
+    kind: "html",
+    version: 2,
+    fileName: "arch.html",
+  };
+  const refOther: WorkCardRef = {
+    workId: "wk-2",
+    slug: "notes",
+    title: "笔记",
+    kind: "doc",
+    version: 1,
+    fileName: "notes.md",
+  };
+  const refLegacy: WorkCardRef = {
+    ...refV2,
+    version: 1,
+  };
+
+  assert.deepEqual(collectMessageWorkRefs({}), []);
+  assert.deepEqual(collectMessageWorkRefs({ workRef: refLegacy }), [refLegacy]);
+  assert.deepEqual(
+    collectMessageWorkRefs({ workRefs: [refV2, refOther], workRef: refLegacy }),
+    [refV2, refOther],
+  );
 });

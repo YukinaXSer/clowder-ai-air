@@ -974,6 +974,15 @@ export function App() {
             scheduleWorktreeRefresh(topicId);
           }
         },
+        onMessageWorksUpdated: ({ messageId, workRefs }) => {
+          setTopicMessages((prev) => {
+            if (prev.topicId !== topicId) return prev;
+            return {
+              ...prev,
+              items: prev.items.map((m) => (m.id === messageId ? { ...m, workRefs } : m)),
+            };
+          });
+        },
         onMessageDone: (done) => {
           setTopicMessages((prev) => {
             if (prev.topicId !== topicId) return prev;
@@ -1372,6 +1381,7 @@ export function App() {
               focusMessageId={focusMessageId}
               onFocusMessageHandled={() => setFocusMessageId(null)}
               onSelectTopic={openTopicById}
+              works={works}
               onOpenWork={(workId, version) => openWorkView(workId, version)}
               worktreeRepos={worktreeRepos}
               worktreesLoading={worktreesLoading}

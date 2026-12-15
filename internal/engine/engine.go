@@ -1090,6 +1090,20 @@ func (e *Engine) enqueue(task queuedTask) error {
 	return nil
 }
 
+// ActiveMessageID returns the currently active public streaming message ID for (topicID, agentID), if any.
+func (e *Engine) ActiveMessageID(topicID, agentID string) string {
+	if topicID == "" || agentID == "" {
+		return ""
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	s := e.slots[slotKey{topicID: topicID, agentID: agentID}]
+	if s == nil || !s.busy || s.activeChannel == store.ChannelDM {
+		return ""
+	}
+	return s.activeMsgID
+}
+
 func (e *Engine) drainSlot(key slotKey, s *agentSlot) {
 	defer e.wg.Done()
 

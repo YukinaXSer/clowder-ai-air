@@ -804,48 +804,8 @@
 }
 
 /* ============================================================
- * Inline Chat Work Card & Topic Right-Panel Works Tab
+ * Topic Right-Panel Works Tab
  * ============================================================ */
-.msg-work-card {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  max-width: 480px;
-  padding: 9px 12px;
-  border-radius: 9px;
-  background: var(--subtle);
-  text-align: left;
-  transition: background 110ms ease;
-}
-
-.msg-work-card:hover {
-  background: var(--selected);
-}
-
-.msg-work-card-main {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.msg-work-card-title {
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--ink-strong);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.msg-work-card-sub {
-  font-size: 11.5px;
-  color: var(--ink-3);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
 
 /* ScenePanel topic works list */
 .scene-works-list {

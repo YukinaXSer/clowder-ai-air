@@ -33,9 +33,11 @@ import {
   type Project,
   type ProjectWorktrees,
   type Topic,
+  type Work,
 } from "../lib/api";
 import { isImeComposing } from "../lib/ime";
 import { getStyleCopy, useUIStyle } from "../lib/uiStyle";
+import { collectMessageWorkRefs } from "../lib/works";
 import {
   flushTopicScrollSnapshots,
   getTopicScrollSnapshot,
@@ -55,8 +57,8 @@ import { FileTypeIcon } from "./FileTypeIcon";
 import { FolderPickerPopover, shortenHomePath } from "./FolderPickerPopover";
 import type { HarnessLoginRequest } from "./HarnessLoginModal";
 import { LeadRoster } from "./LeadRoster";
+import { MessageWorkCard } from "./MessageWorkCard";
 import { ProcessSteps } from "./ProcessSteps";
-import { WORK_KIND_LABELS } from "./WorkPreviewSurface";
 import { WorktreePopover, type BrowsingWorktree } from "./WorktreePopover";
 import { ImageLightbox } from "./markdown/FilePreviewModal";
 import { MarkdownContent } from "./markdown/MarkdownContent";
@@ -93,6 +95,7 @@ interface ChatPaneProps {
   focusMessageId?: string | null;
   onFocusMessageHandled?: () => void;
   onSelectTopic?: (topicId: string) => void;
+  works?: Work[];
   onOpenWork?: (workId: string, version?: number) => void;
   worktreeRepos: ProjectWorktrees[];
   worktreesLoading: boolean;
@@ -270,6 +273,7 @@ export function ChatPane({
   focusMessageId,
   onFocusMessageHandled,
   onSelectTopic,
+  works = [],
   onOpenWork,
   worktreeRepos,
   worktreesLoading,
@@ -721,6 +725,7 @@ export function ChatPane({
   ]);
 
   const agentMap = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
+  const worksById = useMemo(() => new Map(works.map((w) => [w.id, w])), [works]);
   const messageById = useMemo(
     () => new Map(orderedMessages.map((m) => [m.id, m])),
     [orderedMessages],
@@ -1461,7 +1466,7 @@ export function ChatPane({
             }
 
             if (m.senderType === "system") {
-              const wr = m.workRef;
+              const sysWorks = collectMessageWorkRefs(m);
               const publisherName =
                 (m.agentId ? agentMap.get(m.agentId)?.displayName : undefined) ||
                 m.senderName ||
@@ -1474,25 +1479,20 @@ export function ChatPane({
                   key={m.id}
                 >
                   {m.content && <div className="msg-system">{m.content}</div>}
-                  {wr && (
-                    <button
-                      type="button"
-                      className="msg-work-card"
-                      onClick={() => onOpenWork?.(wr.workId, wr.version)}
-                      title={`打开作品「${wr.title}」`}
-                    >
-                      <span className={`work-kind-badge work-kind-${wr.kind}`}>
-                        {WORK_KIND_LABELS[wr.kind] ?? wr.kind}
-                      </span>
-                      <span className="msg-work-card-main">
-                        <span className="msg-work-card-title">{wr.title}</span>
-                        <span className="msg-work-card-sub">
-                          {publisherName ? `${publisherName} 发布` : "已发布作品"}
-                          {wr.note ? ` · ${wr.note}` : ` · ${wr.fileName}`}
-                        </span>
-                      </span>
-                      <span className="work-ver-pill">v{wr.version}</span>
-                    </button>
+                  {sysWorks.length > 0 && (
+                    <div className="msg-work-list" style={{ marginTop: m.content ? 6 : 0 }}>
+                      {sysWorks.map((wr) => (
+                        <MessageWorkCard
+                          key={wr.workId}
+                          workRef={wr}
+                          work={worksById.get(wr.workId)}
+                          topicId={topic.id}
+                          agents={agents}
+                          publisherName={publisherName || "已发布作品"}
+                          onOpenWork={onOpenWork}
+                        />
+                      ))}
+                    </div>
                   )}
                   {m.decision && (
                     <div
@@ -1581,6 +1581,8 @@ export function ChatPane({
                     }`
                   : "回复";
             const replyRefSnippet = triggerMsg ? summarizeReplySnippet(triggerMsg) : "";
+
+            const agentWorkRefs = collectMessageWorkRefs(m);
 
             return (
               <article
@@ -1706,6 +1708,21 @@ export function ChatPane({
                         onFillComposer={handleFillComposer}
                         onSendPrompt={handleSendFromVisual}
                       />
+                    </div>
+                  )}
+
+                  {agentWorkRefs.length > 0 && (
+                    <div className="msg-work-list">
+                      {agentWorkRefs.map((wr) => (
+                        <MessageWorkCard
+                          key={wr.workId}
+                          workRef={wr}
+                          work={worksById.get(wr.workId)}
+                          topicId={topic.id}
+                          agents={agents}
+                          onOpenWork={onOpenWork}
+                        />
+                      ))}
                     </div>
                   )}
 
