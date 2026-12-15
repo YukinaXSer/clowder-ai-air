@@ -789,20 +789,26 @@ export function SettingsModal({
                                 {currentHarness.authStatus === "logged_in" ? (
                                   <span
                                     className="harness-auth-pill is-ok"
-                                    title={currentHarness.authAccount || "已登录"}
+                                    title={
+                                      currentHarness.authAccount
+                                        ? `已登录 · ${currentHarness.authAccount}`
+                                        : "已登录"
+                                    }
                                   >
                                     <span className="harness-auth-dot" />
-                                    <span>
-                                      已登录
-                                      {currentHarness.authAccount
-                                        ? ` · ${currentHarness.authAccount}`
-                                        : ""}
+                                    <span className="harness-auth-text">
+                                      {currentHarness.authAccount || "已登录"}
                                     </span>
                                   </span>
                                 ) : currentHarness.authStatus === "logged_out" ? (
-                                  <span className="harness-auth-pill is-warn">
+                                  <span
+                                    className="harness-auth-pill is-warn"
+                                    title={currentHarness.authDetail || "未登录"}
+                                  >
                                     <span className="harness-auth-dot" />
-                                    <span>{currentHarness.authDetail || "未登录"}</span>
+                                    <span className="harness-auth-text">
+                                      {currentHarness.authDetail || "未登录"}
+                                    </span>
                                   </span>
                                 ) : null}
                                 {currentHarness.canLogin && onRequestHarnessLogin && (
@@ -823,7 +829,9 @@ export function SettingsModal({
                                       })
                                     }
                                   >
-                                    <LogIn size={12} />
+                                    {currentHarness.authStatus === "logged_out" && (
+                                      <LogIn size={12} />
+                                    )}
                                     <span>
                                       {currentHarness.authStatus === "logged_out"
                                         ? "去登录"
