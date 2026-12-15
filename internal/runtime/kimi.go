@@ -45,7 +45,7 @@ func (r *KimiRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error)
 
 	fullPrompt := composePromptWithSystemAndImages(req.Prompt, req.SystemPrompt, req.SessionID == "", req.Attachments)
 	args := buildKimiArgs(req, fullPrompt)
-	env := sanitizeEnv(req.Cwd, nil, req.Env)
+	env := sanitizeEnvForRequest(req)
 
 	parser := &kimiStreamParser{
 		sessionEmitted: req.SessionID != "",

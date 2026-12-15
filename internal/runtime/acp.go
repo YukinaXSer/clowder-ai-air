@@ -169,7 +169,10 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) 
 	if cwd == "" {
 		cwd, _ = os.Getwd()
 	}
-	env := sanitizeEnv(cwd, r.EnvStrip, req.Env)
+	strip := make([]string, 0, len(r.EnvStrip)+len(req.StripEnv))
+	strip = append(strip, r.EnvStrip...)
+	strip = append(strip, req.StripEnv...)
+	env := sanitizeEnv(cwd, strip, req.Env)
 
 	eventsCh := make(chan Event, 64)
 	var (

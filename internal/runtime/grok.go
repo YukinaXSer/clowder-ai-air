@@ -68,7 +68,7 @@ func (r *GrokRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error)
 		req.Attachments,
 	)
 
-	env := sanitizeEnv(req.Cwd, nil, req.Env)
+	env := sanitizeEnvForRequest(req)
 	parser := newClaudeStreamParserWithDefaultErr("grok execution failed")
 	return runStreamingCLI(ctx, bin, args, req.Cwd, env, fullPrompt, nil, func(line []byte, emit func(Event)) {
 		parser.HandleLine(line, emit)

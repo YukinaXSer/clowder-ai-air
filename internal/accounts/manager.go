@@ -558,6 +558,7 @@ func (m *Manager) Remove(ctx context.Context, id string) error {
 	}
 	v.Accounts = filtered
 	delete(m.quotas, target.ID)
+	_ = os.RemoveAll(m.accountProfileDir(target.Adapter, target.ID))
 	return m.writeVaultLocked(v)
 }
 

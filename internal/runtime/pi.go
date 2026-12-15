@@ -221,7 +221,7 @@ func (r *PiRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) {
 	}
 
 	args := buildPiArgs(req, sessionDir, tmpPath)
-	env := sanitizeEnv(req.Cwd, nil, req.Env)
+	env := sanitizeEnvForRequest(req)
 	proc, err := startManagedProcess(ctx, bin, args, req.Cwd, env, func() {
 		if tmpPath != "" {
 			_ = os.Remove(tmpPath)

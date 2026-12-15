@@ -537,6 +537,10 @@ func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
+	if err := s.validateAgentAccountBinding(r.Context(), in.Adapter, in.AccountID); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
 	created, err := s.store.CreateAgent(r.Context(), in)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
@@ -630,13 +634,39 @@ func (s *Server) handleUpdateAgent(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
+	// Switching harness clears any stale account binding unless the caller passed a valid account for the new adapter.
+	if patch.Adapter != existing.Adapter && strings.TrimSpace(patch.AccountID) == existing.AccountID {
+		patch.AccountID = ""
+	}
+	if err := s.validateAgentAccountBinding(r.Context(), patch.Adapter, patch.AccountID); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
 
 	updated, err := s.store.UpdateAgent(r.Context(), patch)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
+	if updated.AccountID != existing.AccountID || updated.Adapter != existing.Adapter {
+		_ = s.store.ClearAllAgentSessions(r.Context(), updated.ID)
+	}
 	writeJSON(w, http.StatusOK, updated)
+}
+
+func (s *Server) validateAgentAccountBinding(ctx context.Context, adapter, accountID string) error {
+	accountID = strings.TrimSpace(accountID)
+	if accountID == "" || s.accounts == nil {
+		return nil
+	}
+	acc, ok := s.accounts.GetAccountView(ctx, accountID)
+	if !ok {
+		return errors.New("所选账号不存在或已被移除")
+	}
+	if !strings.EqualFold(acc.Adapter, strings.TrimSpace(adapter)) {
+		return errors.New("所选账号与当前 CLI 不匹配")
+	}
+	return nil
 }
 
 func (s *Server) handleDeleteAgent(w http.ResponseWriter, r *http.Request) {

@@ -31,7 +31,7 @@ func (r *GeminiRunner) Run(ctx context.Context, req RunRequest) (RunHandle, erro
 		fullPrompt = "<system>\n" + req.SystemPrompt + "\n</system>\n\n" + req.Prompt
 	}
 
-	env := sanitizeEnv(req.Cwd, nil, req.Env)
+	env := sanitizeEnvForRequest(req)
 	return runStreamingCLI(ctx, bin, args, req.Cwd, env, fullPrompt, nil, parseGeminiLine)
 }
 

@@ -80,6 +80,7 @@ type RunRequest struct {
 	Prompt          string
 	Attachments     []Attachment
 	Env             map[string]string
+	StripEnv        []string
 }
 
 // RunHandle represents an active agent turn: callers consume normalized events from
@@ -152,6 +153,17 @@ const (
 	stderrTailCap  = 64 * 1024        // 64KB stderr diagnostic cap
 	killGraceDelay = 3 * time.Second
 )
+
+// sanitizeEnvForRequest merges runner-specific strip keys with req.StripEnv and applies req.Env.
+func sanitizeEnvForRequest(req RunRequest, defaultStrip ...string) []string {
+	var strip []string
+	if len(defaultStrip) > 0 || len(req.StripEnv) > 0 {
+		strip = make([]string, 0, len(defaultStrip)+len(req.StripEnv))
+		strip = append(strip, defaultStrip...)
+		strip = append(strip, req.StripEnv...)
+	}
+	return sanitizeEnv(req.Cwd, strip, req.Env)
+}
 
 // sanitizeEnv copies os.Environ, strips unwanted vars, and syncs PWD/INIT_CWD when cwd is set.
 func sanitizeEnv(cwd string, stripKeys []string, extra map[string]string) []string {

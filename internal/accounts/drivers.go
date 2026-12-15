@@ -2,6 +2,7 @@ package accounts
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	clowderruntime "github.com/liu-zhengdong/clowder-ai/internal/runtime"
@@ -38,6 +39,17 @@ type AccountDriver interface {
 	// ProbeQuota fetches live usage/balance windows for a single account.
 	// markLapsed signals that the upstream explicitly rejected the credential (401/403).
 	ProbeQuota(ctx context.Context, m *Manager, acc Account, isActive bool, now time.Time) (q AccountQuota, markLapsed bool)
+
+	// PrepareRuntime materializes an isolated persistent execution environment for acc
+	// under profileDir so a member independently bound to acc can run concurrently with
+	// other members of the same CLI without touching host credentials.
+	// syncBack is invoked after the turn ends to persist any rotated credentials back to the vault.
+	PrepareRuntime(ctx context.Context, m *Manager, acc Account, profileDir string) (
+		extraEnv map[string]string,
+		stripEnv []string,
+		syncBack func(ctx context.Context) (updatedAuth, updatedProfile json.RawMessage, changed bool),
+		err error,
+	)
 }
 
 // BuiltinDrivers returns the exhaustive set of multi-account drivers aligned with

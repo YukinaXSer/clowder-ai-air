@@ -64,6 +64,7 @@ CREATE TABLE IF NOT EXISTS agents (
 	avatar TEXT NOT NULL DEFAULT '',
 	color TEXT NOT NULL DEFAULT '#2383e2',
 	adapter TEXT NOT NULL,
+	account_id TEXT NOT NULL DEFAULT '',
 	model TEXT NOT NULL DEFAULT '',
 	reasoning_effort TEXT NOT NULL DEFAULT '',
 	aliases_json TEXT NOT NULL DEFAULT '[]',
@@ -258,6 +259,7 @@ CREATE INDEX IF NOT EXISTS idx_quota_snapshots_lookup ON quota_snapshots(provide
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN last_read_seq INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN archived_at TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE agents ADD COLUMN avatar TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.ExecContext(ctx, `ALTER TABLE agents ADD COLUMN account_id TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE agents ADD COLUMN reasoning_effort TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE messages ADD COLUMN channel TEXT NOT NULL DEFAULT 'public'`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE messages ADD COLUMN recipient_agent_id TEXT NOT NULL DEFAULT ''`)
@@ -663,7 +665,7 @@ func (s *Store) SyncInstalledAgents(ctx context.Context, installedAdapters []str
 
 func (s *Store) ListAgents(ctx context.Context) ([]Agent, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, name, display_name, avatar, color, adapter, model, reasoning_effort,
+		SELECT id, name, display_name, avatar, color, adapter, account_id, model, reasoning_effort,
 		       aliases_json, available, created_at, updated_at
 		FROM agents ORDER BY created_at ASC, id ASC`)
 	if err != nil {
@@ -684,7 +686,7 @@ func (s *Store) ListAgents(ctx context.Context) ([]Agent, error) {
 
 func (s *Store) GetAgent(ctx context.Context, id string) (Agent, error) {
 	row := s.db.QueryRowContext(ctx, `
-		SELECT id, name, display_name, avatar, color, adapter, model, reasoning_effort,
+		SELECT id, name, display_name, avatar, color, adapter, account_id, model, reasoning_effort,
 		       aliases_json, available, created_at, updated_at
 		FROM agents WHERE id = ?`, id)
 	a, err := scanAgent(row)
@@ -714,14 +716,15 @@ func (s *Store) CreateAgent(ctx context.Context, a Agent) (Agent, error) {
 	a.CreatedAt = now
 	a.UpdatedAt = now
 
+	a.AccountID = strings.TrimSpace(a.AccountID)
 	a.Model = strings.TrimSpace(a.Model)
 	a.ReasoningEffort = strings.TrimSpace(a.ReasoningEffort)
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO agents (
-			id, name, display_name, avatar, color, adapter, model, reasoning_effort,
+			id, name, display_name, avatar, color, adapter, account_id, model, reasoning_effort,
 			aliases_json, available, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		a.ID, a.Name, a.DisplayName, a.Avatar, a.Color, a.Adapter, a.Model, a.ReasoningEffort,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		a.ID, a.Name, a.DisplayName, a.Avatar, a.Color, a.Adapter, a.AccountID, a.Model, a.ReasoningEffort,
 		marshalJSON(a.Aliases, "[]"),
 		boolToInt(a.Available), now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano),
 	)
@@ -743,14 +746,15 @@ func (s *Store) UpdateAgent(ctx context.Context, a Agent) (Agent, error) {
 		a.Aliases = []string{}
 	}
 
+	a.AccountID = strings.TrimSpace(a.AccountID)
 	a.Model = strings.TrimSpace(a.Model)
 	a.ReasoningEffort = strings.TrimSpace(a.ReasoningEffort)
 	_, err = s.db.ExecContext(ctx, `
 		UPDATE agents SET
-			name = ?, display_name = ?, avatar = ?, color = ?, adapter = ?, model = ?, reasoning_effort = ?,
+			name = ?, display_name = ?, avatar = ?, color = ?, adapter = ?, account_id = ?, model = ?, reasoning_effort = ?,
 			aliases_json = ?, available = ?, updated_at = ?
 		WHERE id = ?`,
-		a.Name, a.DisplayName, a.Avatar, a.Color, a.Adapter, a.Model, a.ReasoningEffort,
+		a.Name, a.DisplayName, a.Avatar, a.Color, a.Adapter, a.AccountID, a.Model, a.ReasoningEffort,
 		marshalJSON(a.Aliases, "[]"),
 		boolToInt(a.Available), a.UpdatedAt.Format(time.RFC3339Nano), a.ID,
 	)
@@ -758,6 +762,36 @@ func (s *Store) UpdateAgent(ctx context.Context, a Agent) (Agent, error) {
 		return Agent{}, err
 	}
 	return a, nil
+}
+
+// ClearAgentAccountID resets account_id to "" for any agent bound to a deleted account
+// and clears their cached CLI sessions so the next turn starts cleanly on the active account.
+func (s *Store) ClearAgentAccountID(ctx context.Context, accountID string) error {
+	accountID = strings.TrimSpace(accountID)
+	if accountID == "" {
+		return nil
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id FROM agents WHERE account_id = ?`, accountID)
+	if err != nil {
+		return err
+	}
+	var affected []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err == nil {
+			affected = append(affected, id)
+		}
+	}
+	_ = rows.Close()
+
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	if _, err := s.db.ExecContext(ctx, `UPDATE agents SET account_id = '', updated_at = ? WHERE account_id = ?`, now, accountID); err != nil {
+		return err
+	}
+	for _, agentID := range affected {
+		_ = s.ClearAllAgentSessions(ctx, agentID)
+	}
+	return nil
 }
 
 func (s *Store) DeleteAgent(ctx context.Context, id string) error {
@@ -1508,6 +1542,24 @@ func (s *Store) UpsertAgentSession(ctx context.Context, sess AgentSession) error
 	return err
 }
 
+// ClearAllAgentSessions clears all persisted CLI session bindings for an agent across
+// every topic (used when the agent switches harness or independently bound account).
+func (s *Store) ClearAllAgentSessions(ctx context.Context, agentID string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx, `DELETE FROM agent_seen_messages WHERE agent_id = ?`, agentID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM agent_sessions WHERE agent_id = ?`, agentID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // ClearAgentSession resets both the persisted CLI session binding and all exact
 // delivered-message markers for (topicID, agentID) so the next turn rebuilds
 // full topic context from scratch.
@@ -1621,7 +1673,7 @@ func scanAgent(r scanner) (Agent, error) {
 	var aliasesRaw, createdRaw, updatedRaw string
 	var avail int
 	err := r.Scan(
-		&a.ID, &a.Name, &a.DisplayName, &a.Avatar, &a.Color, &a.Adapter, &a.Model, &a.ReasoningEffort,
+		&a.ID, &a.Name, &a.DisplayName, &a.Avatar, &a.Color, &a.Adapter, &a.AccountID, &a.Model, &a.ReasoningEffort,
 		&aliasesRaw, &avail, &createdRaw, &updatedRaw,
 	)
 	if err != nil {

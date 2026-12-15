@@ -6,6 +6,7 @@ export interface MemberSavePayload {
   avatar: string;
   color: string;
   adapter: Agent["adapter"];
+  accountId: string;
   model: string;
   reasoningEffort: string;
   aliases: string[];
@@ -41,6 +42,7 @@ export function buildMemberUpdatePayload(
       avatar: draft.avatar,
       color: draft.color,
       adapter: draft.adapter,
+      accountId: (draft.accountId ?? "").trim(),
       model: draft.model,
       reasoningEffort: draft.reasoningEffort ?? "",
       aliases: parseMemberAliases(aliasesText),
@@ -56,6 +58,7 @@ export function hasMemberChanges(payload: MemberSavePayload, saved: Agent): bool
     payload.avatar !== saved.avatar ||
     payload.color !== saved.color ||
     payload.adapter !== saved.adapter ||
+    payload.accountId !== (saved.accountId ?? "") ||
     payload.model !== saved.model ||
     payload.reasoningEffort !== (saved.reasoningEffort ?? "") ||
     payload.available !== saved.available

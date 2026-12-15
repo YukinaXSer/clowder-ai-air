@@ -5,6 +5,7 @@ export interface Agent {
   avatar: string;
   color: string;
   adapter: "claude" | "codex" | "antigravity" | "pi" | "kimi" | "opencode" | "deepseek" | "grok" | "devin" | "gemini" | "mock" | string;
+  accountId?: string;
   model: string;
   reasoningEffort: string;
   aliases: string[];

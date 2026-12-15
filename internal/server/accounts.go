@@ -9,7 +9,9 @@ import (
 	"time"
 
 	"github.com/liu-zhengdong/clowder-ai/internal/accounts"
+	"github.com/liu-zhengdong/clowder-ai/internal/engine"
 	"github.com/liu-zhengdong/clowder-ai/internal/runtime"
+	"github.com/liu-zhengdong/clowder-ai/internal/store"
 )
 
 // SetAccountsManager attaches the multi-account vault manager and wires cross-module
@@ -36,14 +38,26 @@ func (s *Server) SetAccountsManager(mgr *accounts.Manager) {
 		s.webSearch.SetCodexAuthProvider(mgr.BestCodexAuth)
 	}
 	if s.engine != nil {
-		s.engine.SetBeforeRunHook(func(ctx context.Context, adapter string) string {
-			if switched, ok := mgr.MaybeAutoSwitch(ctx, adapter); ok && switched != nil {
-				return switched.Alias
+		s.engine.SetBeforeRunHook(func(ctx context.Context, agent store.Agent) (engine.TurnAccountBinding, error) {
+			if strings.TrimSpace(agent.AccountID) != "" {
+				prep, err := mgr.PrepareAccountRuntime(ctx, agent.Adapter, agent.AccountID)
+				if err != nil {
+					return engine.TurnAccountBinding{}, err
+				}
+				return engine.TurnAccountBinding{
+					AccountLabel: prep.AccountAlias,
+					ExtraEnv:     prep.ExtraEnv,
+					StripEnv:     prep.StripEnv,
+					Cleanup:      prep.Cleanup,
+				}, nil
 			}
-			if active, ok := mgr.ActiveAccount(ctx, adapter); ok {
-				return active.Alias
+			if switched, ok := mgr.MaybeAutoSwitch(ctx, agent.Adapter); ok && switched != nil {
+				return engine.TurnAccountBinding{AccountLabel: switched.Alias}, nil
 			}
-			return ""
+			if active, ok := mgr.ActiveAccount(ctx, agent.Adapter); ok {
+				return engine.TurnAccountBinding{AccountLabel: active.Alias}, nil
+			}
+			return engine.TurnAccountBinding{}, nil
 		})
 	}
 }
@@ -249,6 +263,7 @@ func (s *Server) handleDeleteAccount(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
+	_ = s.store.ClearAgentAccountID(r.Context(), id)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":       true,
 		"snapshot": mgr.List(r.Context()),

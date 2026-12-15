@@ -202,7 +202,7 @@ func (r *ClaudeRunner) Run(ctx context.Context, req RunRequest) (RunHandle, erro
 	}
 	args := buildClaudeArgs(req, tmpPath)
 
-	env := sanitizeEnv(req.Cwd, []string{"CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"}, req.Env)
+	env := sanitizeEnvForRequest(req, "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT")
 	proc, err := startManagedProcess(ctx, bin, args, req.Cwd, env, func() {
 		if tmpPath != "" {
 			_ = os.Remove(tmpPath)

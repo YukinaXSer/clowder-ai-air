@@ -127,7 +127,7 @@ func (r *AntigravityRunner) Run(ctx context.Context, req RunRequest) (RunHandle,
 	args := buildAntigravityArgs(req)
 	fullPrompt := composePromptWithSystemAndImages(req.Prompt, req.SystemPrompt, req.SessionID == "", req.Attachments)
 
-	env := sanitizeEnv(req.Cwd, nil, req.Env)
+	env := sanitizeEnvForRequest(req)
 	proc, err := startManagedProcess(ctx, bin, args, req.Cwd, env, nil)
 	if err != nil {
 		return nil, err

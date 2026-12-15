@@ -34,7 +34,7 @@ func (r *OpenCodeRunner) Run(ctx context.Context, req RunRequest) (RunHandle, er
 
 	fullPrompt := composePromptWithSystemAndImages(req.Prompt, req.SystemPrompt, req.SessionID == "", req.Attachments)
 	args := buildOpenCodeArgs(req, fullPrompt)
-	env := sanitizeEnv(req.Cwd, nil, req.Env)
+	env := sanitizeEnvForRequest(req)
 
 	parser := &opencodeStreamParser{}
 	return runStreamingCLI(ctx, bin, args, req.Cwd, env, "", nil, parser.HandleLine)

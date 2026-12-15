@@ -211,3 +211,184 @@ func TestAllExtraDriversRoundTripSwitch(t *testing.T) {
 		}
 	}
 }
+
+// TestAllBuiltinHarnessesPrepareAccountRuntime verifies independent per-member account
+// runtime isolation, host config preservation, rotated token sync-back, and error guards
+// across ALL 10 built-in CLIs in runtime.BuiltinSpecs().
+func TestAllBuiltinHarnessesPrepareAccountRuntime(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	m := NewManager(filepath.Join(tmp, "accounts.json"))
+	m.allowKeychain = false
+
+	m.codexHomeFn = func() string { return filepath.Join(tmp, "codex") }
+	m.claudeDirFn = func() string { return filepath.Join(tmp, "claude") }
+	m.claudeProfilePathFn = func() string { return filepath.Join(tmp, "claude.json") }
+	m.agyTokenPathFn = func() string { return filepath.Join(tmp, "agy", "antigravity-oauth-token") }
+	m.grokHomeFn = func() string { return filepath.Join(tmp, "grok") }
+	m.devinCredPathFn = func() string { return filepath.Join(tmp, "devin", "credentials.toml") }
+	m.kimiHomeFn = func() string { return filepath.Join(tmp, "kimi") }
+	m.geminiHomeFn = func() string { return filepath.Join(tmp, "gemini") }
+	m.dshHomeFn = func() string { return filepath.Join(tmp, "dsh") }
+	m.opencodeAuthPathFn = func() string { return filepath.Join(tmp, "opencode", "auth.json") }
+	m.piAgentDirFn = func() string { return filepath.Join(tmp, "pi") }
+	m.magpieLoginsPathFn = func() string { return filepath.Join(tmp, "magpie-logins.json") }
+
+	// Seed host configs to verify they are preserved in isolated profiles.
+	_ = writeFileAtomic(filepath.Join(m.codexHomeFn(), "config.toml"), []byte("cli_auth_credentials_store = \"keyring\"\nmodel = \"gpt-5.3-codex\"\n"), 0o600)
+	_ = os.MkdirAll(filepath.Join(m.codexHomeFn(), "skills"), 0o755)
+	_ = writeFileAtomic(m.claudeProfilePathFn(), []byte(`{"mcpServers":{"demo":{"command":"echo"}},"oauthAccount":{"emailAddress":"host@example.com"}}`), 0o600)
+
+	// Seed 10 vault accounts (one per built-in CLI) + a 2nd Codex account to verify concurrent isolation.
+	codexA := Account{
+		ID: "codex-a", Adapter: AdapterCodex, User: "a@codex.test", Alias: "Codex A", InPool: true,
+		Auth: json.RawMessage(`{"tokens":{"access_token":"codex-tok-a","refresh_token":"codex-ref-a"}}`),
+	}
+	codexB := Account{
+		ID: "codex-b", Adapter: AdapterCodex, User: "b@codex.test", Alias: "Codex B", InPool: true,
+		Auth: json.RawMessage(`{"tokens":{"access_token":"codex-tok-b","refresh_token":"codex-ref-b"}}`),
+	}
+	claudeOAuth := Account{
+		ID: "claude-a", Adapter: AdapterClaude, User: "a@claude.test", Alias: "Claude OAuth", AuthKind: AuthKindOAuth, InPool: true,
+		Auth:    json.RawMessage(`{"claudeAiOauth":{"accessToken":"cl-tok-a","refreshToken":"cl-ref-a","expiresAt":9999999999999}}`),
+		Profile: json.RawMessage(`{"emailAddress":"a@claude.test"}`),
+	}
+	claudeSetup := Account{
+		ID: "claude-tok", Adapter: AdapterClaude, User: "setup-tok", Alias: "Claude Token", AuthKind: AuthKindSetupToken, InPool: true,
+		Auth: json.RawMessage(`{"setupToken":"sk-ant-oat01-abcdefghijkl"}`),
+	}
+	dshKey := Account{
+		ID: "dsh-a", Adapter: AdapterDeepSeek, User: "dsh-a", Alias: "DSH Key", AuthKind: AuthKindAPIKey, InPool: true,
+		Auth: json.RawMessage(`{"apiKey":"sk-dsh-bound-12345"}`),
+	}
+	agyAcc := Account{
+		ID: "agy-a", Adapter: AdapterAntigravity, User: "agy@test", Alias: "AGY A", InPool: true,
+		Auth: json.RawMessage(`{"id_token_email":"agy@test","token":{"access_token":"agy-tok-a"}}`),
+	}
+	grokAcc := Account{
+		ID: "grok-a", Adapter: AdapterGrok, User: "grok@test", Alias: "Grok A", InPool: true,
+		Auth: json.RawMessage(`{"email":"grok@test","access_token":"grok-tok-a"}`),
+	}
+	devinAcc := Account{
+		ID: "devin-a", Adapter: AdapterDevin, User: "devin@test", Alias: "Devin A", InPool: true,
+		Auth: json.RawMessage(`{"credentialsToml":"email = \"devin@test\"\ntoken = \"devin-tok-a\"\n"}`),
+	}
+	kimiAcc := Account{
+		ID: "kimi-a", Adapter: AdapterKimi, User: "kimi@test", Alias: "Kimi A", InPool: true,
+		Auth: json.RawMessage(`{"file":"credentials.json","raw":"{\"access_token\":\"kimi-tok-a\"}"}`),
+	}
+	geminiAcc := Account{
+		ID: "gemini-a", Adapter: AdapterGemini, User: "gem@test", Email: "gem@test", Alias: "Gemini A", InPool: true,
+		Auth: json.RawMessage(`{"access_token":"gem-tok-a","refresh_token":"gem-ref-a"}`),
+	}
+	opencodeAcc := Account{
+		ID: "oc-a", Adapter: AdapterOpenCode, User: "oc@test", Alias: "OpenCode A", InPool: true,
+		Auth: json.RawMessage(`{"openai":{"type":"api","key":"oc-tok-a"}}`),
+	}
+	piAcc := Account{
+		ID: "pi-a", Adapter: AdapterPi, User: "pi@test", Alias: "Pi A", InPool: true,
+		Auth: json.RawMessage(`{"openai":{"apiKey":"pi-tok-a"}}`),
+	}
+	lapsedAcc := Account{
+		ID: "codex-lapsed", Adapter: AdapterCodex, User: "old@codex.test", Alias: "Expired", Lapsed: "401 expired",
+		Auth: json.RawMessage(`{"tokens":{"access_token":"dead"}}`),
+	}
+
+	m.mu.Lock()
+	_ = m.writeVaultLocked(VaultFile{
+		Version: 1,
+		Accounts: []Account{
+			codexA, codexB, claudeOAuth, claudeSetup, dshKey, agyAcc, grokAcc,
+			devinAcc, kimiAcc, geminiAcc, opencodeAcc, piAcc, lapsedAcc,
+		},
+	})
+	m.mu.Unlock()
+
+	// Verify EVERY built-in CLI in runtime.BuiltinSpecs() can materialize an isolated runtime.
+	byAdapter := map[string]Account{
+		AdapterCodex:       codexA,
+		AdapterClaude:      claudeOAuth,
+		AdapterAntigravity: agyAcc,
+		AdapterPi:          piAcc,
+		AdapterKimi:        kimiAcc,
+		AdapterOpenCode:    opencodeAcc,
+		AdapterDeepSeek:    dshKey,
+		AdapterGrok:        grokAcc,
+		AdapterDevin:       devinAcc,
+		AdapterGemini:      geminiAcc,
+	}
+	for _, sp := range clowderruntime.BuiltinSpecs() {
+		acc, ok := byAdapter[sp.ID]
+		if !ok {
+			t.Fatalf("missing test fixture for built-in CLI %q", sp.ID)
+		}
+		prep, err := m.PrepareAccountRuntime(ctx, sp.ID, acc.ID)
+		if err != nil {
+			t.Fatalf("PrepareAccountRuntime(%s) failed: %v", sp.ID, err)
+		}
+		if len(prep.ExtraEnv) == 0 {
+			t.Errorf("PrepareAccountRuntime(%s) returned empty ExtraEnv", sp.ID)
+		}
+		if prep.Cleanup != nil {
+			prep.Cleanup()
+		}
+	}
+
+	// Verify Codex A & B get distinct CODEX_HOME dirs, file-store config, skills symlink, and token sync-back.
+	prepA, err := m.PrepareAccountRuntime(ctx, AdapterCodex, codexA.ID)
+	if err != nil {
+		t.Fatalf("codex A prepare: %v", err)
+	}
+	prepB, err := m.PrepareAccountRuntime(ctx, AdapterCodex, codexB.ID)
+	if err != nil {
+		t.Fatalf("codex B prepare: %v", err)
+	}
+	if prepA.ExtraEnv["CODEX_HOME"] == prepB.ExtraEnv["CODEX_HOME"] {
+		t.Fatalf("expected distinct CODEX_HOME for Codex A and B, both got %q", prepA.ExtraEnv["CODEX_HOME"])
+	}
+	cfgA, _ := os.ReadFile(filepath.Join(prepA.ExtraEnv["CODEX_HOME"], "config.toml"))
+	if !strings.Contains(string(cfgA), `cli_auth_credentials_store = "file"`) || !strings.Contains(string(cfgA), `model = "gpt-5.3-codex"`) {
+		t.Fatalf("codex profile config.toml did not preserve settings or force file store: %s", string(cfgA))
+	}
+	// Simulate Codex rotating its token inside profile A during a turn, then call Cleanup().
+	_ = writeFileAtomic(filepath.Join(prepA.ExtraEnv["CODEX_HOME"], "auth.json"),
+		[]byte(`{"tokens":{"access_token":"codex-tok-a-ROTATED","refresh_token":"codex-ref-a-ROTATED"}}`), 0o600)
+	prepA.Cleanup()
+	prepB.Cleanup()
+
+	m.mu.Lock()
+	vAfter := m.readVaultLocked()
+	m.mu.Unlock()
+	idxA := findAccountIndex(vAfter.Accounts, codexA.ID, AdapterCodex)
+	if !strings.Contains(string(vAfter.Accounts[idxA].Auth), "codex-tok-a-ROTATED") {
+		t.Fatalf("Cleanup() did not sync rotated token back to vault: %s", string(vAfter.Accounts[idxA].Auth))
+	}
+
+	// Verify Claude OAuth preserves host MCP servers while injecting account oauthAccount.
+	prepCl, err := m.PrepareAccountRuntime(ctx, AdapterClaude, claudeOAuth.ID)
+	if err != nil {
+		t.Fatalf("claude oauth prepare: %v", err)
+	}
+	clProf, _ := os.ReadFile(filepath.Join(prepCl.ExtraEnv["CLAUDE_CONFIG_DIR"], ".claude.json"))
+	if !strings.Contains(string(clProf), `"mcpServers"`) || !strings.Contains(string(clProf), `"a@claude.test"`) {
+		t.Fatalf("claude profile .claude.json missing mcpServers or oauthAccount: %s", string(clProf))
+	}
+	prepCl.Cleanup()
+
+	// Verify Claude setup-token uses env directly without CLAUDE_CONFIG_DIR.
+	prepTok, err := m.PrepareAccountRuntime(ctx, AdapterClaude, claudeSetup.ID)
+	if err != nil {
+		t.Fatalf("claude setup-token prepare: %v", err)
+	}
+	if prepTok.ExtraEnv["CLAUDE_CODE_OAUTH_TOKEN"] != "sk-ant-oat01-abcdefghijkl" {
+		t.Fatalf("unexpected CLAUDE_CODE_OAUTH_TOKEN: %+v", prepTok.ExtraEnv)
+	}
+
+	// Verify lapsed or missing account fails loudly instead of silently falling back to host.
+	if _, err := m.PrepareAccountRuntime(ctx, AdapterCodex, lapsedAcc.ID); err == nil {
+		t.Fatal("expected error for lapsed bound account")
+	}
+	if _, err := m.PrepareAccountRuntime(ctx, AdapterCodex, "nonexistent"); err == nil {
+		t.Fatal("expected error for nonexistent bound account")
+	}
+}

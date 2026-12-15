@@ -24,6 +24,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   api,
+  type AccountsSnapshot,
   type Agent,
   type DetectedHarness,
   type Project,
@@ -117,8 +118,10 @@ export function SettingsModal({
   const [testRingKey, setTestRingKey] = useState(0);
   const testSentTimerRef = useRef<number | null>(null);
 
-  // Local CLI Harness detection
+  // Local CLI Harness detection & multi-account catalog
   const [harnesses, setHarnesses] = useState<DetectedHarness[]>([]);
+  const [accountsSnap, setAccountsSnap] = useState<AccountsSnapshot | null>(null);
+  const [accountsFocusAdapter, setAccountsFocusAdapter] = useState<string>("");
   const [scanning, setScanning] = useState(false);
   const [syncingDetected, setSyncingDetected] = useState(false);
   const [scanFeedback, setScanFeedback] = useState("");
@@ -128,7 +131,7 @@ export function SettingsModal({
   const [draft, setDraft] = useState<Agent | null>(null);
   const [aliasesText, setAliasesText] = useState("");
   const [openPop, setOpenPop] = useState<
-    "none" | "add" | "avatar" | "harness" | "model"
+    "none" | "add" | "avatar" | "harness" | "account" | "model"
   >("none");
   const [savingMember, setSavingMember] = useState(false);
   const [memberNotice, setMemberNotice] = useState("");
@@ -291,9 +294,15 @@ export function SettingsModal({
   }, [flushPendingMemberSave, onClose]);
 
   const handleSelectTab = useCallback(
-    (nextTab: SettingsTab) => {
+    (nextTab: SettingsTab, focusAdapter?: string) => {
+      if (focusAdapter !== undefined) {
+        setAccountsFocusAdapter(focusAdapter);
+      } else if (nextTab === "accounts") {
+        setAccountsFocusAdapter("");
+      }
       if (nextTab === tab) return;
       flushPendingMemberSave();
+      setOpenPop("none");
       setTab(nextTab);
     },
     [flushPendingMemberSave, tab],
@@ -508,6 +517,15 @@ export function SettingsModal({
     },
   ];
 
+  const loadAccountsSnap = useCallback(async () => {
+    try {
+      const snap = await api.listAccounts();
+      setAccountsSnap(snap);
+    } catch {
+      // keep existing snapshot
+    }
+  }, []);
+
   const loadHarnesses = async (refresh = false) => {
     setScanning(true);
     try {
@@ -523,13 +541,15 @@ export function SettingsModal({
 
   useEffect(() => {
     void loadHarnesses(false);
-  }, []);
+    void loadAccountsSnap();
+  }, [loadAccountsSnap]);
 
   useEffect(() => {
     if (harnessesRefreshTick > 0) {
       void loadHarnesses(true);
+      void loadAccountsSnap();
     }
-  }, [harnessesRefreshTick]);
+  }, [harnessesRefreshTick, loadAccountsSnap]);
 
   useEffect(() => {
     const next = new Map<string, Agent>();
@@ -771,9 +791,12 @@ export function SettingsModal({
           ) : tab === "accounts" ? (
             <AccountsSettingsTab
               agents={agents}
+              initialAdapter={accountsFocusAdapter || undefined}
               onClose={handleCloseModal}
               onAccountsChanged={() => {
                 void loadHarnesses(true);
+                void loadAccountsSnap();
+                void onAgentsChangedRef.current();
               }}
             />
           ) : (
@@ -1106,6 +1129,7 @@ export function SettingsModal({
                                         {
                                           ...draft,
                                           adapter: h.id,
+                                          accountId: "",
                                           model: "",
                                           reasoningEffort: "",
                                         },
@@ -1146,78 +1170,195 @@ export function SettingsModal({
                       <div className="inset-div" />
 
                       {currentHarness?.installed &&
-                        (currentHarness.authStatus === "logged_in" ||
-                          currentHarness.authStatus === "logged_out" ||
-                          currentHarness.canLogin) && (
-                          <>
-                            <div className="inset-row">
-                              <span className="inset-label">登录状态</span>
-                              <div className="harness-auth-row">
-                                {currentHarness.authStatus === "logged_in" ? (
-                                  <span
-                                    className="harness-auth-pill is-ok"
-                                    title={
-                                      currentHarness.authAccount
-                                        ? `已登录 · ${currentHarness.authAccount}`
-                                        : "已登录"
-                                    }
-                                  >
-                                    <span className="harness-auth-dot" />
-                                    <span className="harness-auth-text">
-                                      {currentHarness.authAccount || "已登录"}
-                                    </span>
-                                  </span>
-                                ) : currentHarness.authStatus === "logged_out" ? (
-                                  <span
-                                    className="harness-auth-pill is-warn"
-                                    title={currentHarness.authDetail || "未登录"}
-                                  >
-                                    <span className="harness-auth-dot" />
-                                    <span className="harness-auth-text">
-                                      {currentHarness.authDetail || "未登录"}
-                                    </span>
-                                  </span>
-                                ) : null}
+                        (() => {
+                          const adapterAccounts = (accountsSnap?.accounts ?? []).filter(
+                            (a) => a.adapter === draft.adapter,
+                          );
+                          const boundAcc = (draft.accountId ?? "").trim()
+                            ? adapterAccounts.find((a) => a.id === draft.accountId) ?? null
+                            : null;
+                          const activeHostAcc = adapterAccounts.find((a) => a.active) ?? null;
+                          const hostLabel =
+                            activeHostAcc?.alias ||
+                            (currentHarness.authStatus === "logged_in"
+                              ? currentHarness.authAccount || "已登录"
+                              : "");
+                          const isBound = Boolean((draft.accountId ?? "").trim());
+                          const dotTone = boundAcc
+                            ? boundAcc.lapsed
+                              ? "is-danger"
+                              : "is-blue"
+                            : isBound
+                              ? "is-warn"
+                              : hostLabel
+                                ? "is-ok"
+                                : "is-warn";
+                          const triggerLabel = boundAcc
+                            ? boundAcc.alias
+                            : isBound
+                              ? "绑定账号已失效"
+                              : hostLabel
+                                ? `跟随当前 · ${hostLabel}`
+                                : "未登录";
+
+                          return (
+                            <>
+                              <div
+                                className="inset-row"
+                                style={{ position: "relative" }}
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <span className="inset-label">账号</span>
                                 <button
                                   type="button"
-                                  className="harness-login-trigger"
-                                  onClick={() => handleSelectTab("accounts")}
+                                  className={`inset-ghost-btn inset-value-btn${openPop === "account" ? " is-open" : ""}`}
+                                  title={
+                                    boundAcc
+                                      ? `独立绑定账号：${boundAcc.alias}${boundAcc.email && boundAcc.email !== boundAcc.alias ? ` (${boundAcc.email})` : ""}`
+                                      : hostLabel
+                                        ? `跟随本机当前 ${currentHarness.label} 账号：${hostLabel}`
+                                        : `${currentHarness.label} 尚未登录`
+                                  }
+                                  onClick={() =>
+                                    setOpenPop(openPop === "account" ? "none" : "account")
+                                  }
                                 >
-                                  <span>多账号</span>
+                                  <span className={`member-acct-dot ${dotTone}`} />
+                                  <span className="inset-value-txt">{triggerLabel}</span>
+                                  {boundAcc && <span className="member-acct-tag">独立</span>}
+                                  <ChevronDown size={13} className="custom-select-caret" />
                                 </button>
-                                {currentHarness.canLogin && onRequestHarnessLogin && (
-                                  <button
-                                    type="button"
-                                    className={`harness-login-trigger${
-                                      currentHarness.authStatus === "logged_out"
-                                        ? " is-primary"
-                                        : ""
-                                    }`}
-                                    onClick={() =>
-                                      onRequestHarnessLogin({
-                                        adapter: currentHarness.id,
-                                        reason:
-                                          currentHarness.authStatus === "logged_out"
-                                            ? `${currentHarness.label} 当前未登录，完成授权后即可使用`
-                                            : `重新授权本机 ${currentHarness.label} CLI`,
-                                      })
-                                    }
+
+                                {openPop === "account" && (
+                                  <div
+                                    className="custom-pop member-acct-pop"
+                                    style={{ width: 272, top: "calc(100% + 2px)", right: 10 }}
                                   >
-                                    {currentHarness.authStatus === "logged_out" && (
-                                      <LogIn size={12} />
+                                    <button
+                                      type="button"
+                                      className="custom-pop-item member-acct-opt"
+                                      onClick={() => {
+                                        updateMemberDraft(
+                                          { ...draft, accountId: "" },
+                                          aliasesText,
+                                          true,
+                                        );
+                                        setOpenPop("none");
+                                      }}
+                                    >
+                                      <span
+                                        className={`member-acct-dot ${hostLabel ? "is-ok" : "is-warn"}`}
+                                      />
+                                      <span className="member-acct-opt-txt">
+                                        <span className="member-acct-opt-name">
+                                          跟随本机当前账号
+                                        </span>
+                                        <span className="member-acct-opt-sub">
+                                          {hostLabel ? `当前：${hostLabel}` : "当前未登录"}
+                                        </span>
+                                      </span>
+                                      {!isBound && <Check size={13} color="var(--blue)" />}
+                                    </button>
+
+                                    <div className="custom-pop-div" />
+                                    <div className="custom-pop-sec">独立绑定账号（可并发隔离）</div>
+
+                                    {adapterAccounts.length > 0 ? (
+                                      adapterAccounts.map((acc) => {
+                                        const isSel = draft.accountId === acc.id;
+                                        const accDot = acc.lapsed
+                                          ? "is-danger"
+                                          : acc.active
+                                            ? "is-blue"
+                                            : "is-ok";
+                                        const subText = acc.lapsed
+                                          ? "凭据已失效，请先重登"
+                                          : [
+                                              acc.email && acc.email !== acc.alias
+                                                ? acc.email
+                                                : "",
+                                              acc.plan || "",
+                                              acc.active ? "本机当前" : "",
+                                            ]
+                                              .filter(Boolean)
+                                              .join(" · ");
+                                        return (
+                                          <button
+                                            key={acc.id}
+                                            type="button"
+                                            className={`custom-pop-item member-acct-opt${acc.lapsed ? " is-disabled" : ""}`}
+                                            disabled={Boolean(acc.lapsed)}
+                                            onClick={() => {
+                                              updateMemberDraft(
+                                                { ...draft, accountId: acc.id },
+                                                aliasesText,
+                                                true,
+                                              );
+                                              setOpenPop("none");
+                                            }}
+                                          >
+                                            <span className={`member-acct-dot ${accDot}`} />
+                                            <span className="member-acct-opt-txt">
+                                              <span className="member-acct-opt-name">
+                                                {acc.alias}
+                                              </span>
+                                              {subText && (
+                                                <span className="member-acct-opt-sub">
+                                                  {subText}
+                                                </span>
+                                              )}
+                                            </span>
+                                            {isSel && <Check size={13} color="var(--blue)" />}
+                                          </button>
+                                        );
+                                      })
+                                    ) : (
+                                      <div className="member-acct-empty">
+                                        暂无已保存的 {currentHarness.label} 账号
+                                      </div>
                                     )}
-                                    <span>
-                                      {currentHarness.authStatus === "logged_out"
-                                        ? "去登录"
-                                        : "重新登录"}
-                                    </span>
-                                  </button>
+
+                                    <div className="custom-pop-div" />
+                                    {currentHarness.authStatus === "logged_out" &&
+                                      currentHarness.canLogin &&
+                                      onRequestHarnessLogin && (
+                                        <button
+                                          type="button"
+                                          className="custom-pop-item"
+                                          onClick={() => {
+                                            setOpenPop("none");
+                                            onRequestHarnessLogin({
+                                              adapter: currentHarness.id,
+                                              reason: `${currentHarness.label} 当前未登录，完成授权后即可使用`,
+                                            });
+                                          }}
+                                        >
+                                          <LogIn size={13} />
+                                          <span style={{ flex: 1 }}>
+                                            立即登录 {currentHarness.label}
+                                          </span>
+                                        </button>
+                                      )}
+                                    <button
+                                      type="button"
+                                      className="custom-pop-item"
+                                      onClick={() => {
+                                        handleSelectTab("accounts", draft.adapter);
+                                      }}
+                                    >
+                                      <Plus size={13} />
+                                      <span style={{ flex: 1 }}>
+                                        添加 / 管理 {currentHarness.label} 账号
+                                      </span>
+                                      <ChevronRight size={13} style={{ color: "var(--ink-3)" }} />
+                                    </button>
+                                  </div>
                                 )}
                               </div>
-                            </div>
-                            <div className="inset-div" />
-                          </>
-                        )}
+                              <div className="inset-div" />
+                            </>
+                          );
+                        })()}
 
                       <div
                         className="inset-row"

@@ -81,7 +81,7 @@ func (r *CodexRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error
 	}
 
 	args := []string{"app-server", "--stdio"}
-	env := sanitizeEnv(req.Cwd, nil, req.Env)
+	env := sanitizeEnvForRequest(req)
 
 	eventsCh := make(chan Event, 64)
 	handle := &codexAppServerHandle{events: eventsCh}

@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -109,5 +110,93 @@ func TestAccountsRESTEndpointsAndSecretRedaction(t *testing.T) {
 		if snap.Adapters[i].ID != sp.ID {
 			t.Errorf("snap.Adapters[%d].ID = %q, want %q", i, snap.Adapters[i].ID, sp.ID)
 		}
+	}
+}
+
+func TestAgentIndependentAccountBindingEndToEnd(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	reg := runtime.NewDefaultRegistry()
+	eng := engine.New(st, reg)
+	srv := New(st, eng, reg)
+	defer srv.Close()
+
+	tmp := t.TempDir()
+	mgr := accounts.NewManager(filepath.Join(tmp, "accounts.json"))
+	srv.SetAccountsManager(mgr)
+
+	// Add 2 independent DeepSeek API key accounts and 1 Claude setup-token account.
+	ds1, err := mgr.AddTokenAccount(ctx, accounts.AdapterDeepSeek, "sk-ds-member-one-1111", "DS 一号")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ds2, err := mgr.AddTokenAccount(ctx, accounts.AdapterDeepSeek, "sk-ds-member-two-2222", "DS 二号")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cl1, err := mgr.AddTokenAccount(ctx, accounts.AdapterClaude, "sk-ant-oat01-MemberBindClaude999", "Claude 一号")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Create two DeepSeek agents bound to different accounts.
+	ag1, err := st.CreateAgent(ctx, store.Agent{Name: "ds1", DisplayName: "DS1", Adapter: "deepseek", AccountID: ds1.ID, Available: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ag2, err := st.CreateAgent(ctx, store.Agent{Name: "ds2", DisplayName: "DS2", Adapter: "deepseek", AccountID: ds2.ID, Available: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// PATCH agent 1 to bind Claude account should be rejected (adapter mismatch).
+	req := httptest.NewRequest(http.MethodPatch, "/api/v1/agents/"+ag1.ID, bytes.NewBufferString(`{"accountId":"`+cl1.ID+`"}`))
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for cross-adapter accountId, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// PATCH agent 1 to switch to ds2 should succeed and persist.
+	req = httptest.NewRequest(http.MethodPatch, "/api/v1/agents/"+ag1.ID, bytes.NewBufferString(`{"accountId":"`+ds2.ID+`"}`))
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 switching agent account, got %d: %s", rec.Code, rec.Body.String())
+	}
+	reloaded1, _ := st.GetAgent(ctx, ag1.ID)
+	if reloaded1.AccountID != ds2.ID {
+		t.Fatalf("expected agent1 accountId=%q, got %q", ds2.ID, reloaded1.AccountID)
+	}
+
+	// Verify both agents materialize completely independent credentials via PrepareAccountRuntime.
+	prep1, err := mgr.PrepareAccountRuntime(ctx, ag1.Adapter, ds1.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prep2, err := mgr.PrepareAccountRuntime(ctx, ag2.Adapter, ag2.AccountID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prep1.ExtraEnv["DEEPSEEK_API_KEY"] != "sk-ds-member-one-1111" || prep2.ExtraEnv["DEEPSEEK_API_KEY"] != "sk-ds-member-two-2222" {
+		t.Fatalf("expected distinct keys for ds1/ds2, got %+v vs %+v", prep1.ExtraEnv, prep2.ExtraEnv)
+	}
+
+	// Deleting ds2 via DELETE /api/v1/accounts/{id} must automatically clear accountId on both agents bound to ds2.
+	req = httptest.NewRequest(http.MethodDelete, "/api/v1/accounts/"+ds2.ID, nil)
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 deleting account ds2, got %d: %s", rec.Code, rec.Body.String())
+	}
+	reloaded1, _ = st.GetAgent(ctx, ag1.ID)
+	reloaded2, _ := st.GetAgent(ctx, ag2.ID)
+	if reloaded1.AccountID != "" || reloaded2.AccountID != "" {
+		t.Fatalf("expected deleted account binding to clear on agents, got %q and %q", reloaded1.AccountID, reloaded2.AccountID)
 	}
 }

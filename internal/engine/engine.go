@@ -104,6 +104,14 @@ type agentSlot struct {
 // Engine is the single orchestrator for ADR 003 (explicit actions + deterministic local fallback),
 // per-(topic, agent) slot scheduling, mid-turn Steer & peer DM delivery,
 // 4-state topic transitions, and SSE broadcast.
+// TurnAccountBinding describes the account credentials and provenance resolved for one agent turn.
+type TurnAccountBinding struct {
+	AccountLabel string
+	ExtraEnv     map[string]string
+	StripEnv     []string
+	Cleanup      func()
+}
+
 type Engine struct {
 	store   *store.Store
 	runners *runtime.Registry
@@ -122,13 +130,14 @@ type Engine struct {
 	onSlotDrained        func(topicID, agentID, msgID string)
 	onDelegate           func(topicID, speakerID, replyMsgID string)
 	transientRetryDelays []time.Duration
-	beforeRunHook        func(ctx context.Context, adapter string) string
+	beforeRunHook        func(ctx context.Context, agent store.Agent) (TurnAccountBinding, error)
 	wg                   sync.WaitGroup
 }
 
 // SetBeforeRunHook registers an optional callback invoked right before launching an agent turn
-// (used by the multi-account manager for opt-in auto-switch and account provenance tracking).
-func (e *Engine) SetBeforeRunHook(fn func(ctx context.Context, adapter string) string) {
+// (used by the multi-account manager for per-member isolated accounts, opt-in auto-switch,
+// and account provenance tracking).
+func (e *Engine) SetBeforeRunHook(fn func(ctx context.Context, agent store.Agent) (TurnAccountBinding, error)) {
 	e.mu.Lock()
 	e.beforeRunHook = fn
 	e.mu.Unlock()
@@ -1294,11 +1303,30 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 	retryDelays := e.getTransientRetryDelays()
 
 	var executedAccount string
+	var stripEnv []string
+	var accountBindErr error
 	e.mu.Lock()
 	beforeHook := e.beforeRunHook
 	e.mu.Unlock()
 	if beforeHook != nil {
-		executedAccount = strings.TrimSpace(beforeHook(ctx, agent.Adapter))
+		binding, bErr := beforeHook(ctx, agent)
+		if bErr != nil {
+			accountBindErr = bErr
+		} else {
+			executedAccount = strings.TrimSpace(binding.AccountLabel)
+			if len(binding.ExtraEnv) > 0 {
+				if runEnv == nil {
+					runEnv = map[string]string{}
+				}
+				for k, v := range binding.ExtraEnv {
+					runEnv[k] = v
+				}
+			}
+			stripEnv = binding.StripEnv
+			if binding.Cleanup != nil {
+				defer binding.Cleanup()
+			}
+		}
 	}
 
 	var (
@@ -1410,6 +1438,11 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 	}
 
 	for {
+		if accountBindErr != nil {
+			errText = accountBindErr.Error()
+			errPhase = "账号准备失败"
+			break
+		}
 		errText = ""
 		var attemptUsage *store.Usage
 		activeThinkIdx := -1
@@ -1439,6 +1472,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 			Prompt:          currentPrompt,
 			Attachments:     currentAttachments,
 			Env:             runEnv,
+			StripEnv:        stripEnv,
 		})
 		if runErr != nil {
 			if ctx.Err() != nil {

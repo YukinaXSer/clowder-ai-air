@@ -396,8 +396,14 @@
 .acct-card-actions {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   flex-shrink: 0;
+}
+
+.acct-bound-group {
+  display: inline-flex;
+  align-items: center;
+  padding-right: 2px;
 }
 
 .acct-card-icon-btn {

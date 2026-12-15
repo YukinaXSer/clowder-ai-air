@@ -25,6 +25,7 @@ import "./AccountsSettingsTab.css";
 
 interface AccountsSettingsTabProps {
   agents: Agent[];
+  initialAdapter?: string;
   onClose: () => void;
   onAccountsChanged?: () => void;
 }
@@ -121,12 +122,13 @@ function defaultAddModeFor(cap?: AdapterAccountCapability): AddTabMode {
 
 export function AccountsSettingsTab({
   agents,
+  initialAdapter,
   onClose,
   onAccountsChanged,
 }: AccountsSettingsTabProps) {
   const [snap, setSnap] = useState<AccountsSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
-  const [selectedAdapter, setSelectedAdapter] = useState<string>("");
+  const [selectedAdapter, setSelectedAdapter] = useState<string>(() => initialAdapter || "");
   const [showUnlogged, setShowUnlogged] = useState(false);
   const [expandedAccId, setExpandedAccId] = useState<string>("");
   const [aliasDraft, setAliasDraft] = useState("");
@@ -184,8 +186,8 @@ export function AccountsSettingsTab({
   }, []);
 
   useEffect(() => {
-    void loadAccounts();
-  }, [loadAccounts]);
+    void loadAccounts(initialAdapter);
+  }, [loadAccounts, initialAdapter]);
 
   const adapters = snap?.adapters ?? [];
   const accounts = snap?.accounts ?? [];
@@ -283,9 +285,25 @@ export function AccountsSettingsTab({
     };
   }, [currentCap?.supportsQuota, platformAccounts]);
 
-  const platformAgents = useMemo(() => {
+  const followingAgents = useMemo(() => {
     if (!currentAdapterId) return [];
-    return agents.filter((a) => a.adapter === currentAdapterId && a.available);
+    return agents.filter(
+      (a) => a.adapter === currentAdapterId && a.available && !(a.accountId ?? "").trim(),
+    );
+  }, [agents, currentAdapterId]);
+
+  const boundAgentsByAccount = useMemo(() => {
+    const m = new Map<string, Agent[]>();
+    if (!currentAdapterId) return m;
+    for (const ag of agents) {
+      const aid = (ag.accountId ?? "").trim();
+      if (ag.adapter === currentAdapterId && ag.available && aid) {
+        const list = m.get(aid);
+        if (list) list.push(ag);
+        else m.set(aid, [ag]);
+      }
+    }
+    return m;
   }, [agents, currentAdapterId]);
 
   const adapterLabel = (id: string) => adapterMap.get(id)?.label || id;
@@ -717,10 +735,15 @@ export function AccountsSettingsTab({
                 {platformAccounts.length > 0 && (
                   <div className="acct-plat-policy">
                     <div className="acct-plat-policy-left">
-                      <span className="acct-plat-policy-lbl">跟随成员</span>
-                      {platformAgents.length > 0 ? (
+                      <span
+                        className="acct-plat-policy-lbl"
+                        title="未独立绑定账号的成员将自动跟随本机当前账号"
+                      >
+                        跟随当前
+                      </span>
+                      {followingAgents.length > 0 ? (
                         <span className="acct-ava-stack">
-                          {platformAgents.map((ag) => (
+                          {followingAgents.map((ag) => (
                             <span
                               key={ag.id}
                               className="acct-ava-item"
@@ -731,7 +754,7 @@ export function AccountsSettingsTab({
                           ))}
                         </span>
                       ) : (
-                        <span className="acct-muted-val">暂无成员</span>
+                        <span className="acct-muted-val">均已独立绑号</span>
                       )}
                     </div>
 
@@ -828,6 +851,7 @@ export function AccountsSettingsTab({
 
                   {platformAccounts.map((acc) => {
                     const expanded = expandedAccId === acc.id;
+                    const boundAgents = boundAgentsByAccount.get(acc.id) ?? [];
                     const emailSub = acc.email || acc.user || "";
                     const showSubEmail = Boolean(emailSub && emailSub !== acc.alias);
                     const sourceText = `${fmtSourceLabel(acc, currentCap.label)}${
@@ -863,6 +887,24 @@ export function AccountsSettingsTab({
                             </div>
 
                             <div className="acct-card-actions">
+                              {boundAgents.length > 0 && (
+                                <span
+                                  className="acct-bound-group"
+                                  title={`独立绑定成员：${boundAgents.map((a) => a.displayName || a.name).join("、")}`}
+                                >
+                                  <span className="acct-ava-stack">
+                                    {boundAgents.map((ag) => (
+                                      <span
+                                        key={ag.id}
+                                        className="acct-ava-item"
+                                        title={`独立绑定：${ag.displayName || ag.name}`}
+                                      >
+                                        <AgentAvatar agent={ag} size={20} />
+                                      </span>
+                                    ))}
+                                  </span>
+                                </span>
+                              )}
                               {acc.lapsed ? (
                                 <button
                                   type="button"
