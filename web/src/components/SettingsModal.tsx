@@ -58,6 +58,7 @@ import {
   getDisplayModelTitle,
   resolveHarnessModelOptions,
 } from "./ModelPickerPopover";
+import "./SettingsModal.css";
 
 export type ThemePref = "light" | "dark" | "system";
 export type SettingsTab = "general" | "members" | "events";

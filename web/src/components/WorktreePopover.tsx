@@ -16,6 +16,7 @@ import type {
 } from "../lib/api";
 import { AgentAvatar } from "./AgentAvatar";
 import { shortenHomePath } from "./FolderPickerPopover";
+import "./WorktreePopover.css";
 
 export interface BrowsingWorktree {
   projectId: string;

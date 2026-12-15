@@ -20,6 +20,7 @@ import {
   type Project,
 } from "../lib/api";
 import { AgentAvatar } from "./AgentAvatar";
+import "./IngressSettingsTab.css";
 
 interface IngressSettingsTabProps {
   agents: Agent[];

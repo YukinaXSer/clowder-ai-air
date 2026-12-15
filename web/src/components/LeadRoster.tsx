@@ -2,6 +2,7 @@ import { Compass, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Agent } from "../lib/api";
 import { AgentAvatar, getHarnessInfo } from "./AgentAvatar";
+import "./LeadRoster.css";
 
 interface LeadRosterProps {
   agents: Agent[];

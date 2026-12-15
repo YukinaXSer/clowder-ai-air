@@ -9,6 +9,7 @@ import {
 } from "./Composer";
 import { FolderPickerPopover } from "./FolderPickerPopover";
 import { LeadRoster } from "./LeadRoster";
+import "./NewTopicDraft.css";
 
 interface NewTopicDraftProps {
   projects: Project[];

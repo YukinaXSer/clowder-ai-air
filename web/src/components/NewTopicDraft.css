@@ -1,0 +1,61 @@
+/* NewTopicDraft — paper-first new topic draft canvas */
+
+.draft-canvas {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 11vh 24px 24px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.draft-hero {
+  width: 100%;
+  max-width: 640px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.draft-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.draft-heading {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--ink-strong);
+  letter-spacing: -0.015em;
+}
+
+.repo-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 7px;
+  background: var(--paper);
+  box-shadow: 0 0 0 1px var(--hairline-strong);
+  font-size: 12.5px;
+  color: var(--ink-strong);
+}
+
+.repo-trigger:hover {
+  background: var(--hover);
+}
+
+.repo-trigger.is-open {
+  background: var(--blue-tint);
+  color: var(--blue);
+  box-shadow: inset 0 0 0 1px rgba(35, 131, 226, 0.28);
+}
+
+.repo-trigger-selected {
+  font-weight: 500;
+}

@@ -1,0 +1,148 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import test from "node:test";
+
+const SRC_DIR = path.resolve(import.meta.dirname, "../src");
+
+// Default per-file line budget to prevent another monolithic stylesheet.
+const DEFAULT_MAX_LINES = 1200;
+// Existing dedicated-page stylesheets carry an explicit cap (no further unbounded growth).
+const LEGACY_LINE_CAPS: Record<string, number> = {
+  "styles/library.css": 2000,
+  "styles/usage.css": 1400,
+};
+
+function walkFiles(dir: string, exts: string[]): string[] {
+  const results: string[] = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      results.push(...walkFiles(full, exts));
+    } else if (exts.some((ext) => entry.name.endsWith(ext))) {
+      results.push(full);
+    }
+  }
+  return results.sort();
+}
+
+function relSrc(filePath: string): string {
+  return path.relative(SRC_DIR, filePath).split(path.sep).join("/");
+}
+
+function stripCssComments(css: string): string {
+  return css.replace(/\/\*[\s\S]*?\*\//g, "");
+}
+
+function extractCssClasses(css: string): Set<string> {
+  const clean = stripCssComments(css);
+  const classes = new Set<string>();
+  // Match selectors before `{` (skipping property values inside declarations).
+  const withoutDecls = clean.replace(/\{[^{}]*\}/g, "{}");
+  for (const m of withoutDecls.matchAll(/\.([a-zA-Z_][a-zA-Z0-9_-]*)/g)) {
+    classes.add(m[1]);
+  }
+  return classes;
+}
+
+test("CSS files stay within per-file line budgets and app.css stays retired", () => {
+  const cssFiles = walkFiles(SRC_DIR, [".css"]);
+  assert.ok(cssFiles.length > 0, "expected CSS files under web/src");
+
+  const rels = cssFiles.map(relSrc);
+  assert.ok(
+    !rels.includes("styles/app.css"),
+    "styles/app.css is retired; place styles in colocated components/*.css or styles/primitives.css",
+  );
+
+  const violations: string[] = [];
+  for (const file of cssFiles) {
+    const rel = relSrc(file);
+    const lines = fs.readFileSync(file, "utf8").split("\n").length;
+    const cap = LEGACY_LINE_CAPS[rel] ?? DEFAULT_MAX_LINES;
+    if (lines > cap) {
+      violations.push(`${rel}: ${lines} lines > cap ${cap}`);
+    }
+  }
+  assert.deepEqual(violations, [], `CSS line budget exceeded:\n${violations.join("\n")}`);
+});
+
+test("every CSS file under web/src is imported by at least one TS/TSX module", () => {
+  const cssFiles = walkFiles(SRC_DIR, [".css"]);
+  const codeFiles = walkFiles(SRC_DIR, [".ts", ".tsx"]);
+
+  const imported = new Set<string>();
+  for (const codeFile of codeFiles) {
+    const content = fs.readFileSync(codeFile, "utf8");
+    const dir = path.dirname(codeFile);
+    for (const m of content.matchAll(/import\s+["']([^"']+\.css)["']/g)) {
+      const spec = m[1];
+      if (spec.startsWith(".")) {
+        const resolved = relSrc(path.resolve(dir, spec));
+        imported.add(resolved);
+      }
+    }
+  }
+
+  const orphans = cssFiles.map(relSrc).filter((rel) => !imported.has(rel));
+  assert.deepEqual(orphans, [], `Orphan CSS files not imported anywhere:\n${orphans.join("\n")}`);
+});
+
+test("main.tsx loads base CSS layers (tokens -> primitives -> layout) before App", () => {
+  const mainContent = fs.readFileSync(path.join(SRC_DIR, "main.tsx"), "utf8");
+  const idxTokens = mainContent.indexOf('"./styles/tokens.css"');
+  const idxPrimitives = mainContent.indexOf('"./styles/primitives.css"');
+  const idxLayout = mainContent.indexOf('"./styles/layout.css"');
+  const idxApp = mainContent.indexOf('"./App"');
+
+  assert.ok(idxTokens >= 0, "main.tsx must import ./styles/tokens.css");
+  assert.ok(idxPrimitives >= 0, "main.tsx must import ./styles/primitives.css");
+  assert.ok(idxLayout >= 0, "main.tsx must import ./styles/layout.css");
+  assert.ok(idxApp >= 0, "main.tsx must import ./App");
+
+  assert.ok(
+    idxTokens < idxPrimitives && idxPrimitives < idxLayout && idxLayout < idxApp,
+    "main.tsx must import tokens.css -> primitives.css -> layout.css before App so component CSS overrides base styles cleanly",
+  );
+});
+
+test("colocated component CSS and base layers do not accumulate dead classes", () => {
+  const codeFiles = walkFiles(SRC_DIR, [".ts", ".tsx"]);
+  const allCode = codeFiles.map((f) => fs.readFileSync(f, "utf8")).join("\n");
+
+  const checkedCss = walkFiles(SRC_DIR, [".css"]).filter((file) => {
+    const rel = relSrc(file);
+    return (
+      rel.startsWith("components/") ||
+      rel === "styles/primitives.css" ||
+      rel === "styles/layout.css"
+    );
+  });
+
+  // Dynamic state modifiers composed via template literals (e.g. `is-${status}`, `is-${mm.cls}`).
+  const DYNAMIC_MODIFIERS = new Set([
+    "is-a",
+    "is-d",
+    "is-m",
+    "is-r",
+    "is-u",
+    "is-wake",
+    "is-record",
+    "is-notify",
+  ]);
+
+  const dead: string[] = [];
+  for (const file of checkedCss) {
+    const rel = relSrc(file);
+    const classes = extractCssClasses(fs.readFileSync(file, "utf8"));
+    for (const cls of classes) {
+      if (DYNAMIC_MODIFIERS.has(cls)) continue;
+      const escaped = cls.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const re = new RegExp(`(?<![a-zA-Z0-9_-])${escaped}(?![a-zA-Z0-9_-])`);
+      if (!re.test(allCode)) {
+        dead.push(`${rel}: .${cls}`);
+      }
+    }
+  }
+  assert.deepEqual(dead, [], `Unused CSS classes found:\n${dead.join("\n")}`);
+});

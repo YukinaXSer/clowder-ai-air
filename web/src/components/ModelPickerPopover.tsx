@@ -18,6 +18,7 @@ import { createPortal } from "react-dom";
 import type { DetectedHarness, ModelOption } from "../lib/api";
 import { isImeComposing } from "../lib/ime";
 import { HarnessGlyph, getHarnessInfo } from "./AgentAvatar";
+import "./ModelPickerPopover.css";
 
 const EFFORT_SHORT: Record<string, string> = {
   none: "关闭",

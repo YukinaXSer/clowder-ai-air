@@ -38,6 +38,7 @@ import { isImeComposing } from "../lib/ime";
 import { AgentAvatar, formatHarnessModel } from "./AgentAvatar";
 import { ImageLightbox } from "./markdown/FilePreviewModal";
 import { MemberMentionPicker } from "./MemberMentionPicker";
+import "./Composer.css";
 
 export const CLOWDER_FILE_REF_MIME = "application/x-clowder-file-ref";
 

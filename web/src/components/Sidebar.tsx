@@ -2,6 +2,7 @@ import { Archive, BarChart3, Bell, BellOff, BookMarked, Layers, Pin, Plus, Searc
 import { useMemo, useState } from "react";
 import { STATUS_META, type Topic } from "../lib/api";
 import { isImeComposing } from "../lib/ime";
+import "./Sidebar.css";
 
 interface SidebarProps {
   topics: Topic[];

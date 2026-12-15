@@ -34,6 +34,7 @@ import { FileTypeIcon } from "./FileTypeIcon";
 import { FolderPickerPopover, shortenHomePath } from "./FolderPickerPopover";
 import { WORK_KIND_LABELS, formatRelativeWorkTime } from "./WorkPreviewSurface";
 import { type BrowsingWorktree } from "./WorktreePopover";
+import "./ScenePanel.css";
 
 type PanelTab = "files" | "works";
 type SortMode = "name" | "modified" | "type";

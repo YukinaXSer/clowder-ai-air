@@ -17,6 +17,7 @@ import {
   type TopicFilePreview,
 } from "../lib/api";
 import { MarkdownContent } from "./markdown/MarkdownContent";
+import "./CenterTabViewer.css";
 
 export type CenterTab =
   | {

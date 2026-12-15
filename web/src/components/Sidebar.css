@@ -1,0 +1,245 @@
+/* Left Sidebar — project/topic tree & search bar */
+
+.sidebar {
+  width: 244px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 2px 0;
+  user-select: none;
+  overflow: hidden;
+}
+
+.sb-mute-btn.is-muted {
+  color: var(--amber, #c47f17);
+  background: rgba(196, 127, 23, 0.1);
+}
+
+.sb-mute-btn.is-muted:hover {
+  color: var(--amber, #c47f17);
+  background: rgba(196, 127, 23, 0.16);
+}
+
+.sb-search-strip {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 2px 4px;
+  flex-shrink: 0;
+}
+
+.sb-search-box {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding: 0 9px;
+  border-radius: 8px;
+  background: rgba(55, 53, 47, 0.055);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+:root[data-theme="dark"] .sb-search-box {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.sb-search-box:focus-within {
+  background: var(--paper);
+  box-shadow: 0 0 0 1px var(--hairline-strong);
+}
+
+.sb-search-icon {
+  color: var(--ink-3);
+  flex-shrink: 0;
+}
+
+.sb-search-box input {
+  width: 100%;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  font-size: 13px;
+  color: var(--ink-strong);
+}
+
+.sb-search-box input::placeholder {
+  color: var(--ink-3);
+}
+
+.sb-search-kbd {
+  flex-shrink: 0;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-family: var(--font-code);
+  font-size: 10.5px;
+  line-height: 18px;
+  color: var(--ink-3);
+  background: rgba(55, 53, 47, 0.055);
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.sb-search-kbd:hover {
+  background: var(--hover);
+  color: var(--ink-strong);
+}
+
+:root[data-theme="dark"] .sb-search-kbd {
+  background: rgba(255, 255, 255, 0.07);
+}
+
+.topic-list {
+  flex: 1;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-right: 2px;
+}
+
+.sb-empty {
+  padding: 12px 10px;
+  font-size: 12.5px;
+  color: var(--ink-3);
+}
+
+.sb-section {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sb-section-head {
+  height: 24px;
+  padding: 0 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-3);
+}
+
+.topic-row {
+  position: relative;
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: 7px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.topic-row.is-compact {
+  min-height: 30px;
+  justify-content: center;
+  padding: 4px 8px;
+}
+
+.topic-row:hover {
+  background: var(--hover);
+}
+
+.topic-row.is-selected {
+  background: var(--paper);
+  box-shadow: 0 1px 2px rgba(15, 15, 15, 0.05);
+}
+
+:root[data-theme="dark"] .topic-row.is-selected {
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
+}
+
+.topic-row-top {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.topic-row-title {
+  flex: 1;
+  font-size: 13.5px;
+  font-weight: 400;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.topic-row.is-selected .topic-row-title,
+.topic-row.is-unread .topic-row-title {
+  color: var(--ink-strong);
+  font-weight: 500;
+}
+
+.topic-row-unread {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--blue-tint);
+  color: var(--blue);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.topic-row:hover .topic-row-unread {
+  display: none;
+}
+
+.topic-row-pin {
+  color: var(--ink-3);
+  flex-shrink: 0;
+}
+
+.topic-row:hover .topic-row-pin {
+  display: none;
+}
+
+.topic-row-actions {
+  display: none;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.topic-row:hover .topic-row-actions {
+  display: flex;
+}
+
+.sb-row-act {
+  width: 22px;
+  height: 22px;
+}
+
+.topic-row-sub {
+  padding-left: 14px;
+  font-size: 11.5px;
+  color: var(--ink-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.topic-row-sub.is-urgent {
+  color: #8a5708;
+}
+
+:root[data-theme="dark"] .topic-row-sub.is-urgent {
+  color: var(--amber);
+}
+
+.topic-row-sub.is-error {
+  color: var(--danger);
+}

@@ -59,6 +59,7 @@ import { WORK_KIND_LABELS } from "./WorkPreviewSurface";
 import { WorktreePopover, type BrowsingWorktree } from "./WorktreePopover";
 import { ImageLightbox } from "./markdown/FilePreviewModal";
 import { MarkdownContent } from "./markdown/MarkdownContent";
+import "./ChatPane.css";
 
 interface ChatPaneProps {
   topic: Topic;

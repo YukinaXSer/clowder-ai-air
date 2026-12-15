@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { Agent, RoutingDecision } from "../lib/api";
 import { summarizeRoutingPreview } from "../lib/routingPreview";
 import { AgentAvatar, formatHarnessModel } from "./AgentAvatar";
+import "./MemberMentionPicker.css";
 
 interface MemberMentionPickerProps {
   agents: Agent[];

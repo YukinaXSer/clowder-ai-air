@@ -1,0 +1,172 @@
+/* Layout A — Quiet 3-Pane Workspace shell, main island, topbar frame & archive toast */
+
+.app-shell {
+  height: 100%;
+  width: 100%;
+  display: flex;
+  gap: 12px;
+  padding: 10px 12px 12px;
+  background: var(--shell);
+  overflow: hidden;
+}
+
+.main-island {
+  flex: 1;
+  min-width: 0;
+  background: var(--paper);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-island);
+  display: flex;
+  overflow: hidden;
+  position: relative;
+}
+
+.chat-col {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.chat-topbar {
+  height: 46px;
+  padding: 0 18px;
+  border-bottom: 1px solid var(--hairline);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-shrink: 0;
+}
+
+.chat-topbar.is-scene-closed {
+  padding-right: 8px;
+}
+
+.chat-topbar-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.title-input {
+  border: none;
+  outline: none;
+  background: transparent;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink-strong);
+  padding: 3px 6px;
+  border-radius: var(--r-sm);
+  min-width: 110px;
+  max-width: 280px;
+}
+
+.title-input:hover,
+.title-input:focus {
+  background: var(--subtle);
+}
+
+.title-input.is-editing {
+  flex: 1;
+  min-width: 100px;
+  max-width: 360px;
+  background: var(--subtle);
+}
+
+.title-btn {
+  min-width: 0;
+  max-width: 100%;
+  padding: 3px 6px;
+  border-radius: var(--r-sm);
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink-strong);
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: text;
+}
+
+.title-btn:hover {
+  background: var(--subtle);
+}
+
+.title-input.is-draft {
+  font-weight: 500;
+  color: var(--ink-2);
+  width: 250px;
+}
+
+.title-input.is-draft:focus {
+  color: var(--ink-strong);
+  font-weight: 600;
+}
+
+.chat-topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.empty-state {
+  max-width: 440px;
+  margin: 14vh auto 0;
+  text-align: center;
+}
+
+.empty-state h2 {
+  margin: 0 0 8px;
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--ink-strong);
+}
+
+.empty-state p {
+  margin: 0 0 18px;
+  font-size: 13.5px;
+  color: var(--ink-3);
+}
+
+.archive-toast {
+  position: fixed;
+  left: 16px;
+  bottom: 16px;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: min(360px, calc(100vw - 32px));
+  padding: 8px 12px;
+  border-radius: var(--r-md);
+  background: var(--elevated);
+  box-shadow: var(--shadow-pop);
+  font-size: 12.5px;
+  color: var(--ink);
+}
+
+.archive-toast-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.archive-toast-undo {
+  flex-shrink: 0;
+  padding: 2px 7px;
+  border-radius: var(--r-sm);
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--blue);
+  background: transparent;
+  transition: background 120ms ease;
+}
+
+.archive-toast-undo:hover {
+  background: var(--blue-tint);
+}

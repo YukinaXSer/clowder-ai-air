@@ -2,6 +2,7 @@ import { Check, ChevronLeft, ChevronRight, Folder, FolderOpen, Search } from "lu
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, type DirListing, type Project } from "../lib/api";
 import { isImeComposing } from "../lib/ime";
+import "./FolderPickerPopover.css";
 
 export function shortenHomePath(p: string): string {
   return p.replace(/^\/Users\/[^/]+/, "~").replace(/^\/home\/[^/]+/, "~");

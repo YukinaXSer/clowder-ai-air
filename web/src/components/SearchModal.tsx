@@ -11,6 +11,7 @@ import {
   type TopicSearchHit,
 } from "../lib/api";
 import { isImeComposing } from "../lib/ime";
+import "./SearchModal.css";
 
 interface SearchModalProps {
   initialQuery?: string;

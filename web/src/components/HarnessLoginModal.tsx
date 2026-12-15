@@ -18,6 +18,7 @@ import {
   type LoginFlowSnapshot,
 } from "../lib/api";
 import { HarnessGlyph, getHarnessInfo } from "./AgentAvatar";
+import "./HarnessLoginModal.css";
 
 export interface HarnessLoginRequest {
   adapter: string;
