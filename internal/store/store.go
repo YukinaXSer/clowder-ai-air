@@ -95,6 +95,7 @@ CREATE TABLE IF NOT EXISTS topics (
 	lead_agent_id TEXT NOT NULL DEFAULT '',
 	preferred_agent_ids_json TEXT NOT NULL DEFAULT '[]',
 	pinned INTEGER NOT NULL DEFAULT 0,
+	sort_order INTEGER NOT NULL DEFAULT 0,
 	archived_at TEXT NOT NULL DEFAULT '',
 	auto_hops_used INTEGER NOT NULL DEFAULT 0,
 	dm_count_used INTEGER NOT NULL DEFAULT 0,
@@ -288,6 +289,7 @@ CREATE TABLE IF NOT EXISTS schedules (
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN dm_count_used INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN needs_reply_note TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN last_read_seq INTEGER NOT NULL DEFAULT 0`)
+	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN archived_at TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE agents ADD COLUMN custom_name INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE agents ADD COLUMN avatar TEXT NOT NULL DEFAULT ''`)
@@ -1011,10 +1013,10 @@ const topicSelectCols = `
 	   AND m.sender_type IN ('agent', 'event', 'schedule')
 	   AND m.status = 'complete'
 	   AND m.seq > t.last_read_seq) AS unread_count,
-	t.lead_agent_id, t.preferred_agent_ids_json, t.pinned, t.archived_at, t.dm_count_used, t.created_at, t.updated_at`
+	t.lead_agent_id, t.preferred_agent_ids_json, t.pinned, t.sort_order, t.archived_at, t.dm_count_used, t.created_at, t.updated_at`
 
 func (s *Store) ListTopics(ctx context.Context) ([]Topic, error) {
-	return s.listTopicsQuery(ctx, `WHERE t.archived_at = ''`, `ORDER BY t.pinned DESC, t.updated_at DESC`)
+	return s.listTopicsQuery(ctx, `WHERE t.archived_at = ''`, `ORDER BY t.pinned DESC, t.sort_order ASC, t.updated_at DESC`)
 }
 
 func (s *Store) ListArchivedTopics(ctx context.Context) ([]Topic, error) {
@@ -1022,7 +1024,7 @@ func (s *Store) ListArchivedTopics(ctx context.Context) ([]Topic, error) {
 }
 
 func (s *Store) ListAllTopics(ctx context.Context) ([]Topic, error) {
-	return s.listTopicsQuery(ctx, ``, `ORDER BY t.pinned DESC, t.updated_at DESC`)
+	return s.listTopicsQuery(ctx, ``, `ORDER BY t.pinned DESC, t.sort_order ASC, t.updated_at DESC`)
 }
 
 func (s *Store) listTopicsQuery(ctx context.Context, whereClause, orderClause string) ([]Topic, error) {
@@ -1214,13 +1216,20 @@ func (s *Store) CreateTopic(ctx context.Context, t Topic, projectIDs []string) (
 			archivedAtRaw = now.Format(time.RFC3339Nano)
 		}
 	}
+	if !t.Archived && t.SortOrder == 0 {
+		var minOrder int64
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MIN(sort_order), 0) FROM topics WHERE archived_at = ''`).Scan(&minOrder); err != nil {
+			return Topic{}, err
+		}
+		t.SortOrder = minOrder - 1
+	}
 
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO topics (
-			id, title, title_source, external_key, schedule_id, status, status_note, needs_reply_note, last_read_seq, lead_agent_id, preferred_agent_ids_json, pinned, archived_at, dm_count_used, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			id, title, title_source, external_key, schedule_id, status, status_note, needs_reply_note, last_read_seq, lead_agent_id, preferred_agent_ids_json, pinned, sort_order, archived_at, dm_count_used, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		t.ID, t.Title, strings.TrimSpace(t.TitleSource), strings.TrimSpace(t.ExternalKey), strings.TrimSpace(t.ScheduleID), string(t.Status), t.StatusNote, t.NeedsReplyNote, t.LastReadSeq, t.LeadAgentID, marshalJSON(t.PreferredAgentIDs, "[]"),
-		boolToInt(t.Pinned), archivedAtRaw, t.DMCountUsed, now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano),
+		boolToInt(t.Pinned), t.SortOrder, archivedAtRaw, t.DMCountUsed, now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano),
 	)
 	if err != nil {
 		return Topic{}, err
@@ -1262,6 +1271,13 @@ func (s *Store) UpdateTopic(ctx context.Context, t Topic) (Topic, error) {
 	if t.LastReadSeq < existing.LastReadSeq {
 		t.LastReadSeq = existing.LastReadSeq
 	}
+	t.SortOrder = existing.SortOrder
+	if existing.Archived && !t.Archived {
+		var minOrder int64
+		if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MIN(sort_order), 0) FROM topics WHERE archived_at = ''`).Scan(&minOrder); err == nil {
+			t.SortOrder = minOrder - 1
+		}
+	}
 
 	archivedAtRaw := ""
 	if t.Archived {
@@ -1278,16 +1294,81 @@ func (s *Store) UpdateTopic(ctx context.Context, t Topic) (Topic, error) {
 		UPDATE topics SET
 			title = ?, title_source = ?, external_key = ?, schedule_id = ?, status = ?, status_note = ?, needs_reply_note = ?, last_read_seq = ?,
 			lead_agent_id = ?, preferred_agent_ids_json = ?,
-			pinned = ?, archived_at = ?, dm_count_used = ?, updated_at = ?
+			pinned = ?, sort_order = ?, archived_at = ?, dm_count_used = ?, updated_at = ?
 		WHERE id = ?`,
 		t.Title, strings.TrimSpace(t.TitleSource), strings.TrimSpace(t.ExternalKey), strings.TrimSpace(t.ScheduleID), string(t.Status), t.StatusNote, t.NeedsReplyNote, t.LastReadSeq,
 		t.LeadAgentID, marshalJSON(t.PreferredAgentIDs, "[]"),
-		boolToInt(t.Pinned), archivedAtRaw, t.DMCountUsed, t.UpdatedAt.Format(time.RFC3339Nano), t.ID,
+		boolToInt(t.Pinned), t.SortOrder, archivedAtRaw, t.DMCountUsed, t.UpdatedAt.Format(time.RFC3339Nano), t.ID,
 	)
 	if err != nil {
 		return Topic{}, err
 	}
 	return s.GetTopic(ctx, t.ID)
+}
+
+// ReorderTopics persists a user-defined display order across active topics without
+// mutating updated_at timestamps. Unmentioned active topics keep their relative order after topicIDs.
+func (s *Store) ReorderTopics(ctx context.Context, topicIDs []string) ([]Topic, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM topics WHERE archived_at = '' ORDER BY pinned DESC, sort_order ASC, updated_at DESC`)
+	if err != nil {
+		return nil, err
+	}
+	var existingIDs []string
+	activeSet := make(map[string]struct{})
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		existingIDs = append(existingIDs, id)
+		activeSet[id] = struct{}{}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, err
+	}
+	_ = rows.Close()
+
+	finalOrder := make([]string, 0, len(existingIDs))
+	seen := make(map[string]struct{}, len(existingIDs))
+	for _, rawID := range topicIDs {
+		id := strings.TrimSpace(rawID)
+		if id == "" {
+			continue
+		}
+		if _, ok := activeSet[id]; !ok {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		finalOrder = append(finalOrder, id)
+	}
+	for _, id := range existingIDs {
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		finalOrder = append(finalOrder, id)
+	}
+
+	for idx, id := range finalOrder {
+		if _, err := tx.ExecContext(ctx, `UPDATE topics SET sort_order = ? WHERE id = ?`, int64(idx+1), id); err != nil {
+			return nil, err
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return s.ListTopics(ctx)
 }
 
 // MarkTopicRead monotonically advances last_read_seq without bumping updated_at
@@ -1921,7 +2002,7 @@ func scanTopic(r scanner) (Topic, error) {
 	var pinned int
 	err := r.Scan(
 		&t.ID, &t.Title, &t.TitleSource, &t.ExternalKey, &t.ScheduleID, &statusRaw, &t.StatusNote, &t.NeedsReplyNote, &t.LastReadSeq, &t.UnreadCount,
-		&t.LeadAgentID, &prefRaw, &pinned, &archivedRaw, &t.DMCountUsed, &createdRaw, &updatedRaw,
+		&t.LeadAgentID, &prefRaw, &pinned, &t.SortOrder, &archivedRaw, &t.DMCountUsed, &createdRaw, &updatedRaw,
 	)
 	if err != nil {
 		return Topic{}, err

@@ -201,7 +201,8 @@ type Topic struct {
 	PreferredAgentIDs   []string    `json:"preferredAgentIds"`
 	ParticipantAgentIDs []string    `json:"participantAgentIds"`
 	Pinned              bool        `json:"pinned"`
-	Archived          bool        `json:"archived"`
+	SortOrder           int64       `json:"sortOrder"`
+	Archived            bool        `json:"archived"`
 	ArchivedAt        *time.Time  `json:"archivedAt,omitempty"`
 	DMCountUsed       int         `json:"dmCountUsed"`
 	CreatedAt         time.Time   `json:"createdAt"`

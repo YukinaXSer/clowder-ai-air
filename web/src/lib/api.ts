@@ -58,6 +58,7 @@ export interface Topic {
   preferredAgentIds: string[];
   participantAgentIds?: string[];
   pinned: boolean;
+  sortOrder?: number;
   archived: boolean;
   archivedAt?: string;
   createdAt: string;
@@ -678,6 +679,11 @@ export const api = {
   }) => req<Topic>("/api/v1/topics", { method: "POST", body: JSON.stringify(t) }),
   updateTopic: (id: string, patch: Partial<Topic>) =>
     req<Topic>(`/api/v1/topics/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(patch) }),
+  reorderTopics: (topicIds: string[]) =>
+    req<{ topics: Topic[] }>("/api/v1/topics/reorder", {
+      method: "PUT",
+      body: JSON.stringify({ topicIds }),
+    }).then((r) => r.topics),
   setTopicProjects: (id: string, body: { projectIds?: string[]; projectPaths?: string[] }) =>
     req<Topic>(`/api/v1/topics/${encodeURIComponent(id)}/projects`, {
       method: "PUT",
@@ -1895,6 +1901,7 @@ export function subscribeTopicEvents(
 export function subscribeGlobalEvents(h: {
   onReady?: () => void;
   onTopicUpdated?: (t: Topic) => void;
+  onTopicsReordered?: (d: { topics: Topic[] }) => void;
   onTopicDeleted?: (d: { topicId: string }) => void;
   onWorkPublished?: (w: Work) => void;
   onWorkUpdated?: (w: Work) => void;
@@ -1917,6 +1924,9 @@ export function subscribeGlobalEvents(h: {
   });
   es.addEventListener("topic_updated", (e) => {
     h.onTopicUpdated?.(JSON.parse((e as MessageEvent).data));
+  });
+  es.addEventListener("topics_reordered", (e) => {
+    h.onTopicsReordered?.(JSON.parse((e as MessageEvent).data));
   });
   es.addEventListener("topic_deleted", (e) => {
     h.onTopicDeleted?.(JSON.parse((e as MessageEvent).data));

@@ -29,6 +29,7 @@ import {
   EMPTY_TOPIC_FILTER,
   filterTopics,
   hasActiveTopicFilter,
+  moveTopicInMainList,
   NO_PROJECT_FILTER,
   type TopicFilterState,
   type TopicStatusFilter,
@@ -64,6 +65,7 @@ interface SidebarProps {
   onOpenSchedules: () => void;
   onNewTopic: () => void;
   onTogglePin: (t: Topic) => void;
+  onReorderTopics?: (orderedMainIds: string[]) => void;
   onArchiveTopic: (t: Topic) => void;
   onUnarchiveTopic?: (t: Topic) => void;
   onOpenSettings: () => void;
@@ -109,6 +111,7 @@ export function Sidebar({
   onOpenSchedules,
   onNewTopic,
   onTogglePin,
+  onReorderTopics,
   onArchiveTopic,
   onUnarchiveTopic,
   onOpenSettings,
@@ -125,6 +128,22 @@ export function Sidebar({
   const listRef = useRef<HTMLDivElement | null>(null);
   const filterBtnRef = useRef<HTMLButtonElement | null>(null);
   const popRef = useRef<HTMLDivElement | null>(null);
+
+  const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [dropSlot, setDropSlot] = useState<number | null>(null);
+  const dragStateRef = useRef<{
+    id: string;
+    pinned: boolean;
+    fromIndex: number;
+    groupEnd: number;
+    dropSlot: number | null;
+    startX: number;
+    startY: number;
+    lastClientY: number;
+    active: boolean;
+  } | null>(null);
+  const suppressClickRef = useRef(false);
+  const autoScrollRafRef = useRef<number | null>(null);
 
   const filterActive = hasActiveTopicFilter(filter);
   const isTopicSelectionAllowed =
@@ -150,6 +169,182 @@ export function Sidebar({
     }
     return { urgentList: urgent, mainList: other };
   }, [filteredItems, filterActive]);
+
+  const mainListRef = useRef<Topic[]>(mainList);
+  mainListRef.current = mainList;
+  const onReorderTopicsRef = useRef(onReorderTopics);
+  onReorderTopicsRef.current = onReorderTopics;
+  const canReorder = !filterActive && !query.trim() && mainList.length > 1 && Boolean(onReorderTopics);
+
+  const computeDropSlot = useCallback(
+    (clientY: number, fromIndex: number, pinned: boolean): { slot: number | null; groupEnd: number } => {
+      const container = listRef.current;
+      const list = mainListRef.current;
+      let groupStart = 0;
+      let groupEnd = list.length - 1;
+      if (pinned) {
+        while (groupEnd >= 0 && !list[groupEnd].pinned) groupEnd--;
+      } else {
+        while (groupStart < list.length && list[groupStart].pinned) groupStart++;
+      }
+      if (!container || groupStart > groupEnd) return { slot: null, groupEnd };
+
+      const rows = Array.from(container.querySelectorAll<HTMLElement>("[data-topic-main-id]"));
+      if (rows.length !== list.length) return { slot: null, groupEnd };
+
+      let slot = groupEnd + 1;
+      for (let i = groupStart; i <= groupEnd; i++) {
+        const rect = rows[i].getBoundingClientRect();
+        if (clientY < rect.top + rect.height / 2) {
+          slot = i;
+          break;
+        }
+      }
+      if (slot === fromIndex || slot === fromIndex + 1) {
+        return { slot: null, groupEnd };
+      }
+      return { slot, groupEnd };
+    },
+    [],
+  );
+
+  const handleTopicPointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>, t: Topic, idx: number) => {
+      if (!canReorder || e.button !== 0) return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest("button, .topic-row-actions")) return;
+
+      const list = mainListRef.current;
+      let groupCount = 0;
+      for (const item of list) {
+        if (item.pinned === t.pinned) groupCount++;
+      }
+      if (groupCount <= 1) return;
+
+      dragStateRef.current = {
+        id: t.id,
+        pinned: t.pinned,
+        fromIndex: idx,
+        groupEnd: list.length - 1,
+        dropSlot: null,
+        startX: e.clientX,
+        startY: e.clientY,
+        lastClientY: e.clientY,
+        active: false,
+      };
+
+      const stopAutoScroll = () => {
+        if (autoScrollRafRef.current !== null) {
+          cancelAnimationFrame(autoScrollRafRef.current);
+          autoScrollRafRef.current = null;
+        }
+      };
+
+      const stepAutoScroll = () => {
+        const cur = dragStateRef.current;
+        const container = listRef.current;
+        if (!cur || !cur.active || !container) {
+          autoScrollRafRef.current = null;
+          return;
+        }
+        const rect = container.getBoundingClientRect();
+        const edge = 28;
+        let delta = 0;
+        if (cur.lastClientY < rect.top + edge) {
+          delta = -Math.max(2, Math.round(((rect.top + edge - cur.lastClientY) / edge) * 9));
+        } else if (cur.lastClientY > rect.bottom - edge) {
+          delta = Math.max(2, Math.round(((cur.lastClientY - (rect.bottom - edge)) / edge) * 9));
+        }
+        if (delta !== 0) {
+          const prevScroll = container.scrollTop;
+          container.scrollTop += delta;
+          if (container.scrollTop !== prevScroll) {
+            const { slot, groupEnd } = computeDropSlot(cur.lastClientY, cur.fromIndex, cur.pinned);
+            cur.groupEnd = groupEnd;
+            if (slot !== cur.dropSlot) {
+              cur.dropSlot = slot;
+              setDropSlot(slot);
+            }
+          }
+          autoScrollRafRef.current = requestAnimationFrame(stepAutoScroll);
+        } else {
+          autoScrollRafRef.current = null;
+        }
+      };
+
+      const onMove = (ev: PointerEvent) => {
+        const cur = dragStateRef.current;
+        if (!cur) return;
+        cur.lastClientY = ev.clientY;
+        if (!cur.active) {
+          if (Math.hypot(ev.clientX - cur.startX, ev.clientY - cur.startY) < 5) {
+            return;
+          }
+          cur.active = true;
+          suppressClickRef.current = true;
+          document.body.classList.add("is-dragging-topic");
+          window.getSelection()?.removeAllRanges();
+          setDraggingId(cur.id);
+        }
+        const { slot, groupEnd } = computeDropSlot(ev.clientY, cur.fromIndex, cur.pinned);
+        cur.groupEnd = groupEnd;
+        if (slot !== cur.dropSlot) {
+          cur.dropSlot = slot;
+          setDropSlot(slot);
+        }
+        const container = listRef.current;
+        if (container && autoScrollRafRef.current === null) {
+          const rect = container.getBoundingClientRect();
+          if (ev.clientY < rect.top + 28 || ev.clientY > rect.bottom - 28) {
+            autoScrollRafRef.current = requestAnimationFrame(stepAutoScroll);
+          }
+        }
+      };
+
+      const onUp = (ev: PointerEvent) => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onUp);
+        stopAutoScroll();
+        document.body.classList.remove("is-dragging-topic");
+
+        const cur = dragStateRef.current;
+        dragStateRef.current = null;
+        setDraggingId(null);
+        setDropSlot(null);
+
+        if (cur?.active) {
+          window.setTimeout(() => {
+            suppressClickRef.current = false;
+          }, 0);
+          if (ev.type === "pointerup" && cur.dropSlot !== null) {
+            const reordered = moveTopicInMainList(
+              mainListRef.current,
+              cur.fromIndex,
+              cur.dropSlot,
+            );
+            if (reordered) {
+              onReorderTopicsRef.current?.(reordered.map((item) => item.id));
+            }
+          }
+        }
+      };
+
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onUp);
+    },
+    [canReorder, computeDropSlot],
+  );
+
+  useEffect(() => {
+    return () => {
+      document.body.classList.remove("is-dragging-topic");
+      if (autoScrollRafRef.current !== null) {
+        cancelAnimationFrame(autoScrollRafRef.current);
+      }
+    };
+  }, []);
 
   const statusCounts = useMemo(
     () => computeTopicStatusCounts(topics, archivedTopics),
@@ -285,7 +480,7 @@ export function Sidebar({
     ? `${mainList.length}/${pool.length}`
     : `${mainList.length}`;
 
-  const renderTopicRow = (t: Topic, urgentStyle: boolean) => {
+  const renderTopicRow = (t: Topic, urgentStyle: boolean, mainIndex?: number) => {
     const st = STATUS_META[t.status] ?? (urgentStyle ? STATUS_META.needs_reply : STATUS_META.idle);
     const isSelected = isTopicSelectionAllowed && t.id === activeTopicId;
     const unread = !isSelected && !t.archived && (t.unreadCount ?? 0) > 0;
@@ -293,6 +488,23 @@ export function Sidebar({
     const isUrgentStatus = t.status === "needs_reply" || t.status === "error";
 
     const isScheduledTopic = Boolean(t.scheduleId) || Boolean(boundScheduleTopicIds?.has(t.id));
+    const isMainDraggable = mainIndex !== undefined && canReorder;
+    const isDragging = isMainDraggable && draggingId === t.id;
+    const dragCur = dragStateRef.current;
+    const showDropBefore =
+      isMainDraggable &&
+      draggingId !== null &&
+      dropSlot !== null &&
+      dragCur !== null &&
+      dropSlot <= dragCur.groupEnd &&
+      dropSlot === mainIndex;
+    const showDropAfter =
+      isMainDraggable &&
+      draggingId !== null &&
+      dropSlot !== null &&
+      dragCur !== null &&
+      dropSlot === dragCur.groupEnd + 1 &&
+      mainIndex === dragCur.groupEnd;
 
     if (urgentStyle && isUrgentStatus) {
       return (
@@ -338,8 +550,16 @@ export function Sidebar({
     return (
       <div
         key={t.id}
-        className={`topic-row is-compact${isSelected ? " is-selected" : ""}${unread ? " is-unread" : ""}${t.archived ? " is-archived" : ""}`}
-        onClick={() => onSelectTopic(t.id)}
+        data-topic-main-id={mainIndex !== undefined ? t.id : undefined}
+        className={`topic-row is-compact${isSelected ? " is-selected" : ""}${unread ? " is-unread" : ""}${t.archived ? " is-archived" : ""}${isDragging ? " is-dragging" : ""}${showDropBefore ? " is-drop-before" : ""}${showDropAfter ? " is-drop-after" : ""}`}
+        onPointerDown={mainIndex !== undefined ? (e) => handleTopicPointerDown(e, t, mainIndex) : undefined}
+        onClick={() => {
+          if (suppressClickRef.current) {
+            suppressClickRef.current = false;
+            return;
+          }
+          onSelectTopic(t.id);
+        }}
       >
         <div className="topic-row-top">
           {isWorking && (
@@ -641,7 +861,9 @@ export function Sidebar({
             )}
 
             {mainList.length > 0 ? (
-              mainList.map((t) => renderTopicRow(t, filterActive))
+              mainList.map((t, idx) =>
+                renderTopicRow(t, filterActive, filterActive || query.trim() ? undefined : idx),
+              )
             ) : filterActive || query.trim() ? (
               <div className="sb-empty">
                 <span>当前条件下没有匹配的话题</span>

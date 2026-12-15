@@ -165,3 +165,71 @@ export function computeTopicStatusCounts(
     archived: archivedTopics.length,
   };
 }
+
+/**
+ * Deterministic topic comparator matching backend SQL:
+ * pinned DESC, sort_order ASC, updated_at DESC.
+ */
+export function compareTopics(a: Topic, b: Topic): number {
+  if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+  const ao = a.sortOrder ?? 0;
+  const bo = b.sortOrder ?? 0;
+  if (ao !== bo) return ao - bo;
+  const at = Date.parse(a.updatedAt) || 0;
+  const bt = Date.parse(b.updatedAt) || 0;
+  return bt - at;
+}
+
+/**
+ * Move an item in mainList from `fromIndex` to gap `dropSlot` (0..mainList.length),
+ * clamping within the dragged topic's `pinned` group. Returns null on no-op.
+ */
+export function moveTopicInMainList(
+  mainList: Topic[],
+  fromIndex: number,
+  dropSlot: number,
+): Topic[] | null {
+  if (fromIndex < 0 || fromIndex >= mainList.length) return null;
+  const dragged = mainList[fromIndex];
+  let groupStart = 0;
+  let groupEnd = mainList.length - 1;
+  if (dragged.pinned) {
+    while (groupEnd >= 0 && !mainList[groupEnd].pinned) groupEnd--;
+  } else {
+    while (groupStart < mainList.length && mainList[groupStart].pinned) groupStart++;
+  }
+  const clampedSlot = Math.max(groupStart, Math.min(groupEnd + 1, dropSlot));
+  if (clampedSlot === fromIndex || clampedSlot === fromIndex + 1) return null;
+
+  const next = [...mainList];
+  const [moved] = next.splice(fromIndex, 1);
+  const insertAt = clampedSlot > fromIndex ? clampedSlot - 1 : clampedSlot;
+  next.splice(insertAt, 0, moved);
+  return next;
+}
+
+/**
+ * Merge a reordered `mainList` order back into the full active topic ID list,
+ * keeping urgent ("待我回复") topics in their relative slots.
+ */
+export function applyMainTopicOrder(
+  allTopics: Topic[],
+  reorderedMainIds: string[],
+): string[] {
+  const mainSet = new Set(reorderedMainIds);
+  let cursor = 0;
+  return allTopics.map((t) => {
+    if (!mainSet.has(t.id)) return t.id;
+    const nextId = reorderedMainIds[cursor];
+    cursor++;
+    return nextId ?? t.id;
+  });
+}
+
+export function upsertActiveTopic(list: Topic[], updated: Topic): Topic[] {
+  const exists = list.some((t) => t.id === updated.id);
+  const next = exists
+    ? list.map((t) => (t.id === updated.id ? updated : t))
+    : [updated, ...list];
+  return next.sort(compareTopics);
+}

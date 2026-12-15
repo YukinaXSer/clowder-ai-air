@@ -42,6 +42,11 @@ import {
   type WorkVersion,
 } from "./lib/api";
 import {
+  applyMainTopicOrder,
+  compareTopics,
+  upsertActiveTopic,
+} from "./lib/topicFilter";
+import {
   applyTopicStreamEvent,
   reconcileTopicMessagesSnapshot,
   type TopicStreamEvent,
@@ -185,6 +190,7 @@ export function App() {
   schedulesOpenRef.current = schedulesOpen;
   const topicsRef = useRef<Topic[]>(topics);
   topicsRef.current = topics;
+  const reorderSeqRef = useRef(0);
   const knownTopicsRef = useRef<Map<string, Topic>>(new Map());
   const initialTopicsSeededRef = useRef(false);
   const suppressedStopUntilRef = useRef<Map<string, number>>(new Map());
@@ -780,16 +786,19 @@ export function App() {
           setExternalTopic((prev) => (prev?.id === updated.id ? updated : prev));
         } else {
           setArchivedTopics((prev) => prev.filter((t) => t.id !== updated.id));
-          setTopics((prev) => {
-            const exists = prev.some((t) => t.id === updated.id);
-            if (!exists) return [updated, ...prev];
-            return prev.map((t) => (t.id === updated.id ? updated : t));
-          });
+          setTopics((prev) => upsertActiveTopic(prev, updated));
           setExternalTopic((prev) => (prev?.id === updated.id ? null : prev));
         }
         if (worktreeTopicRef.current) {
           scheduleWorktreeRefresh(worktreeTopicRef.current);
         }
+      },
+      onTopicsReordered: ({ topics: reordered }) => {
+        if (!Array.isArray(reordered)) return;
+        for (const t of reordered) {
+          knownTopicsRef.current.set(t.id, t);
+        }
+        setTopics(reordered);
       },
       onTopicDeleted: ({ topicId }) => {
         knownTopicsRef.current.delete(topicId);
@@ -858,11 +867,7 @@ export function App() {
           setExternalTopic(res.topic);
         } else {
           setExternalTopic(null);
-          setTopics((prev) =>
-            prev.some((t) => t.id === res.topic.id)
-              ? prev.map((t) => (t.id === res.topic.id ? res.topic : t))
-              : [res.topic, ...prev],
-          );
+          setTopics((prev) => upsertActiveTopic(prev, res.topic));
         }
       })
       .catch(() => {
@@ -1020,11 +1025,7 @@ export function App() {
             setTopics((prev) => prev.filter((t) => t.id !== updated.id));
             setExternalTopic((prev) => (prev?.id === updated.id ? updated : prev));
           } else {
-            setTopics((prev) =>
-              prev.some((t) => t.id === updated.id)
-                ? prev.map((t) => (t.id === updated.id ? updated : t))
-                : [updated, ...prev],
-            );
+            setTopics((prev) => upsertActiveTopic(prev, updated));
             setExternalTopic((prev) => (prev?.id === updated.id ? null : prev));
           }
         },
@@ -1169,14 +1170,36 @@ export function App() {
       setTopics((prev) => prev.filter((t) => t.id !== updated.id));
       setExternalTopic((prev) => (prev?.id === updated.id ? updated : prev));
     } else {
-      setTopics((prev) =>
-        prev.some((t) => t.id === updated.id)
-          ? prev.map((t) => (t.id === updated.id ? updated : t))
-          : [updated, ...prev],
-      );
+      setTopics((prev) => upsertActiveTopic(prev, updated));
       setExternalTopic((prev) => (prev?.id === updated.id ? null : prev));
     }
   }, []);
+
+  const handleReorderTopics = useCallback(
+    async (reorderedMainIds: string[]) => {
+      const seq = ++reorderSeqRef.current;
+      const fullOrder = applyMainTopicOrder(topicsRef.current, reorderedMainIds);
+      const rankMap = new Map(fullOrder.map((id, idx) => [id, idx + 1]));
+      setTopics((prev) =>
+        [...prev]
+          .map((t) => (rankMap.has(t.id) ? { ...t, sortOrder: rankMap.get(t.id)! } : t))
+          .sort(compareTopics),
+      );
+      try {
+        const saved = await api.reorderTopics(fullOrder);
+        if (reorderSeqRef.current !== seq) return;
+        for (const t of saved) {
+          knownTopicsRef.current.set(t.id, t);
+        }
+        setTopics(saved);
+      } catch {
+        if (reorderSeqRef.current === seq) {
+          void refreshTopics();
+        }
+      }
+    },
+    [refreshTopics],
+  );
 
   const handleRegisterProjectPath = async (dirPath: string): Promise<Project> => {
     const p = await api.createProject({ path: dirPath });
@@ -1303,6 +1326,9 @@ export function App() {
         onTogglePin={async (t) => {
           await api.updateTopic(t.id, { pinned: !t.pinned });
           await refreshTopics();
+        }}
+        onReorderTopics={(ids) => {
+          void handleReorderTopics(ids);
         }}
         onArchiveTopic={(t) => {
           void handleArchiveTopic(t);

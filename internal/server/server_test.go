@@ -960,3 +960,116 @@ func TestReorderAgentsAPI(t *testing.T) {
 		t.Fatalf("timed out waiting for agents_changed SSE event")
 	}
 }
+
+func TestReorderTopicsAPIAndSSE(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(filepath.Join(t.TempDir(), "clowder.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	reg := runtime.NewDefaultRegistry()
+	reg.Register("mock", runtime.NewMockRunner())
+	eng := engine.New(st, reg)
+	srv := New(st, eng, reg)
+	defer srv.Close()
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	a, _ := st.CreateTopic(ctx, store.Topic{Title: "A"}, nil)
+	b, _ := st.CreateTopic(ctx, store.Topic{Title: "B"}, nil)
+	c, _ := st.CreateTopic(ctx, store.Topic{Title: "C"}, nil)
+
+	sseCtx, cancelSSE := context.WithCancel(ctx)
+	defer cancelSSE()
+	sseReq, _ := http.NewRequestWithContext(sseCtx, http.MethodGet, ts.URL+"/api/v1/events", nil)
+	sseResp, err := http.DefaultClient.Do(sseReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sseResp.Body.Close()
+
+	reorderedCh := make(chan []string, 1)
+	go func() {
+		sc := bufio.NewScanner(sseResp.Body)
+		var evType string
+		for sc.Scan() {
+			line := sc.Text()
+			if strings.HasPrefix(line, "event: ") {
+				evType = strings.TrimPrefix(line, "event: ")
+			} else if strings.HasPrefix(line, "data: ") && evType == "topics_reordered" {
+				var wrap struct {
+					Topics []store.Topic `json:"topics"`
+				}
+				if json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &wrap) == nil {
+					ids := make([]string, len(wrap.Topics))
+					for i, tp := range wrap.Topics {
+						ids[i] = tp.ID
+					}
+					select {
+					case reorderedCh <- ids:
+					default:
+					}
+					return
+				}
+			}
+		}
+	}()
+
+	// Wait briefly for SSE subscription registration.
+	time.Sleep(40 * time.Millisecond)
+
+	body, _ := json.Marshal(map[string]any{"topicIds": []string{a.ID, c.ID, b.ID}})
+	req, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/topics/reorder", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT /api/v1/topics/reorder failed: err=%v status=%v", err, resp.StatusCode)
+	}
+	var out struct {
+		Topics []store.Topic `json:"topics"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+
+	want := []string{a.ID, c.ID, b.ID}
+	if len(out.Topics) != 3 {
+		t.Fatalf("expected 3 topics, got %d", len(out.Topics))
+	}
+	for i := range want {
+		if out.Topics[i].ID != want[i] {
+			t.Fatalf("response[%d] = %q, want %q", i, out.Topics[i].ID, want[i])
+		}
+	}
+
+	select {
+	case sseIDs := <-reorderedCh:
+		for i := range want {
+			if sseIDs[i] != want[i] {
+				t.Fatalf("SSE topics_reordered[%d] = %q, want %q", i, sseIDs[i], want[i])
+			}
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for topics_reordered SSE event")
+	}
+
+	// Verify persisted via GET /api/v1/topics.
+	listResp, err := http.Get(ts.URL + "/api/v1/topics")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listResp.Body.Close()
+	var listWrap struct {
+		Topics []store.Topic `json:"topics"`
+	}
+	if err := json.NewDecoder(listResp.Body).Decode(&listWrap); err != nil {
+		t.Fatal(err)
+	}
+	for i := range want {
+		if listWrap.Topics[i].ID != want[i] {
+			t.Fatalf("GET /api/v1/topics[%d] = %q, want %q", i, listWrap.Topics[i].ID, want[i])
+		}
+	}
+}

@@ -2,13 +2,17 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { Topic } from "../src/lib/api.ts";
 import {
+  applyMainTopicOrder,
   collectFilterProjects,
+  compareTopics,
   computeTopicStatusCounts,
   EMPTY_TOPIC_FILTER,
   filterTopics,
   getTopicAgentIds,
   hasActiveTopicFilter,
+  moveTopicInMainList,
   NO_PROJECT_FILTER,
+  upsertActiveTopic,
 } from "../src/lib/topicFilter.ts";
 
 function makeTopic(overrides: Partial<Topic>): Topic {
@@ -25,6 +29,7 @@ function makeTopic(overrides: Partial<Topic>): Topic {
     preferredAgentIds: overrides.preferredAgentIds ?? [],
     participantAgentIds: overrides.participantAgentIds,
     pinned: overrides.pinned ?? false,
+    sortOrder: overrides.sortOrder,
     archived: overrides.archived ?? false,
     createdAt: overrides.createdAt ?? "2026-12-15T00:00:00Z",
     updatedAt: overrides.updatedAt ?? "2026-12-15T00:00:00Z",
@@ -159,4 +164,69 @@ test("collectFilterProjects and computeTopicStatusCounts report accurate counts"
     pinned: 1,
     archived: 1,
   });
+});
+
+test("topic drag reorder helpers preserve pinned groups, urgent slots, and deterministic sorting", () => {
+  const p1 = makeTopic({ id: "p1", pinned: true, sortOrder: 1 });
+  const p2 = makeTopic({ id: "p2", pinned: true, sortOrder: 2 });
+  const u1 = makeTopic({ id: "u1", pinned: false, sortOrder: 3 });
+  const u2 = makeTopic({ id: "u2", pinned: false, sortOrder: 4 });
+  const u3 = makeTopic({ id: "u3", pinned: false, sortOrder: 5 });
+  const mainList = [p1, p2, u1, u2, u3];
+
+  // Adjacent slots are no-ops.
+  assert.equal(moveTopicInMainList(mainList, 2, 2), null);
+  assert.equal(moveTopicInMainList(mainList, 2, 3), null);
+
+  // Dragging unpinned u3 up above p1 clamps to start of unpinned group (slot 2).
+  const clampedUp = moveTopicInMainList(mainList, 4, 0);
+  assert.deepEqual(
+    clampedUp?.map((t) => t.id),
+    ["p1", "p2", "u3", "u1", "u2"],
+  );
+
+  // Dragging pinned p1 down past unpinned clamps to end of pinned group (slot 2).
+  const clampedDown = moveTopicInMainList(mainList, 0, 5);
+  assert.deepEqual(
+    clampedDown?.map((t) => t.id),
+    ["p2", "p1", "u1", "u2", "u3"],
+  );
+
+  // Dragging u1 down after u2 (slot 4) places u1 between u2 and u3.
+  const movedDown = moveTopicInMainList(mainList, 2, 4);
+  assert.deepEqual(
+    movedDown?.map((t) => t.id),
+    ["p1", "p2", "u2", "u1", "u3"],
+  );
+
+  // applyMainTopicOrder keeps urgent topics in their relative slots.
+  const urg1 = makeTopic({ id: "urg1", status: "needs_reply", sortOrder: 1 });
+  const urg2 = makeTopic({ id: "urg2", status: "error", sortOrder: 4 });
+  const all = [urg1, u1, u2, urg2, u3];
+  assert.deepEqual(applyMainTopicOrder(all, ["u3", "u1", "u2"]), [
+    "urg1",
+    "u3",
+    "u1",
+    "urg2",
+    "u2",
+  ]);
+
+  // compareTopics & upsertActiveTopic honor pinned -> sortOrder -> updatedAt DESC.
+  const newer = makeTopic({
+    id: "u2",
+    pinned: false,
+    sortOrder: 4,
+    updatedAt: "2026-12-15T12:00:00Z",
+  });
+  const afterUpdate = upsertActiveTopic([u1, u2, u3], newer);
+  assert.deepEqual(
+    afterUpdate.map((t) => t.id),
+    ["u1", "u2", "u3"],
+  );
+  const newestCreated = makeTopic({ id: "u0", pinned: false, sortOrder: -1 });
+  assert.deepEqual(
+    upsertActiveTopic(afterUpdate, newestCreated).map((t) => t.id),
+    ["u0", "u1", "u2", "u3"],
+  );
+  assert.ok(compareTopics(p1, newestCreated) < 0);
 });

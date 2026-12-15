@@ -254,6 +254,7 @@ func (s *Server) registerRoutes() {
 	// Topics (M:N with Projects)
 	s.mux.HandleFunc("GET /api/v1/topics", s.handleListTopics)
 	s.mux.HandleFunc("POST /api/v1/topics", s.handleCreateTopic)
+	s.mux.HandleFunc("PUT /api/v1/topics/reorder", s.handleReorderTopics)
 	s.mux.HandleFunc("GET /api/v1/topics/{id}", s.handleGetTopic)
 	s.mux.HandleFunc("PATCH /api/v1/topics/{id}", s.handleUpdateTopic)
 	s.mux.HandleFunc("PUT /api/v1/topics/{id}/projects", s.handleSetTopicProjects)
@@ -1073,6 +1074,27 @@ func (s *Server) handleUpdateTopic(w http.ResponseWriter, r *http.Request) {
 	s.engine.Broker().Publish(updated.ID, ev)
 	s.engine.Broker().Publish(engine.GlobalTopicKey, ev)
 	writeJSON(w, http.StatusOK, updated)
+}
+
+func (s *Server) handleReorderTopics(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		TopicIDs []string `json:"topicIds"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	topics, err := s.store.ReorderTopics(r.Context(), body.TopicIDs)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	payload := map[string]any{"topics": topics}
+	s.engine.Broker().Publish(engine.GlobalTopicKey, engine.SSEEvent{
+		Type: "topics_reordered",
+		Data: payload,
+	})
+	writeJSON(w, http.StatusOK, payload)
 }
 
 func (s *Server) handleSetTopicProjects(w http.ResponseWriter, r *http.Request) {

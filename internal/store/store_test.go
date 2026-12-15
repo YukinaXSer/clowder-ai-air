@@ -705,3 +705,121 @@ func TestStoreReorderAgents(t *testing.T) {
 		t.Fatalf("expected a4 at end, got %+v", agents)
 	}
 }
+
+func TestTopicSortOrderAndReorder(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(filepath.Join(t.TempDir(), "clowder.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer s.Close()
+
+	t1, err := s.CreateTopic(ctx, Topic{Title: "话题1"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t2, err := s.CreateTopic(ctx, Topic{Title: "话题2"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t3, err := s.CreateTopic(ctx, Topic{Title: "话题3"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p1, err := s.CreateTopic(ctx, Topic{Title: "置顶1", Pinned: true}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Newly created topics get strictly decreasing sort_order, with pinned still first.
+	listed, err := s.ListTopics(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotIDs := []string{listed[0].ID, listed[1].ID, listed[2].ID, listed[3].ID}
+	wantIDs := []string{p1.ID, t3.ID, t2.ID, t1.ID}
+	for i := range wantIDs {
+		if gotIDs[i] != wantIDs[i] {
+			t.Fatalf("initial order[%d] = %q, want %q (all=%v)", i, gotIDs[i], wantIDs[i], gotIDs)
+		}
+	}
+
+	// Reorder unpinned topics, ignoring unknown IDs and keeping unmentioned active topics.
+	prevT1Updated := t1.UpdatedAt
+	reordered, err := s.ReorderTopics(ctx, []string{t1.ID, "non-existent", t3.ID, t1.ID})
+	if err != nil {
+		t.Fatalf("ReorderTopics: %v", err)
+	}
+	// Pinned p1 stays first (pinned DESC), then t1, t3, and unmentioned t2 at the end.
+	wantAfterReorder := []string{p1.ID, t1.ID, t3.ID, t2.ID}
+	for i := range wantAfterReorder {
+		if reordered[i].ID != wantAfterReorder[i] {
+			t.Fatalf("after reorder[%d] = %q, want %q", i, reordered[i].ID, wantAfterReorder[i])
+		}
+	}
+	// ReorderTopics must not bump updated_at.
+	afterT1, err := s.GetTopic(ctx, t1.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !afterT1.UpdatedAt.Equal(prevT1Updated) {
+		t.Fatalf("ReorderTopics mutated updated_at: got %v, want %v", afterT1.UpdatedAt, prevT1Updated)
+	}
+
+	// Updating a lower-ranked topic (bumping updated_at) must not break the manual order.
+	t2.Title = "话题2-有新消息"
+	if _, err := s.UpdateTopic(ctx, t2); err != nil {
+		t.Fatal(err)
+	}
+	listedAfterUpdate, err := s.ListTopics(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range wantAfterReorder {
+		if listedAfterUpdate[i].ID != wantAfterReorder[i] {
+			t.Fatalf("after UpdateTopic[%d] = %q, want %q", i, listedAfterUpdate[i].ID, wantAfterReorder[i])
+		}
+	}
+
+	// Creating a new topic after reorder puts it at the top of unpinned (below p1).
+	t4, err := s.CreateTopic(ctx, Topic{Title: "话题4"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listedAfterCreate, err := s.ListTopics(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantAfterCreate := []string{p1.ID, t4.ID, t1.ID, t3.ID, t2.ID}
+	for i := range wantAfterCreate {
+		if listedAfterCreate[i].ID != wantAfterCreate[i] {
+			t.Fatalf("after CreateTopic[%d] = %q, want %q", i, listedAfterCreate[i].ID, wantAfterCreate[i])
+		}
+	}
+
+	// Archiving and unarchiving brings the restored topic to the top of unpinned.
+	t2Now, err := s.GetTopic(ctx, t2.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t2Now.Archived = true
+	if _, err := s.UpdateTopic(ctx, t2Now); err != nil {
+		t.Fatal(err)
+	}
+	t2Arch, err := s.GetTopic(ctx, t2.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t2Arch.Archived = false
+	t2Arch.ArchivedAt = nil
+	if _, err := s.UpdateTopic(ctx, t2Arch); err != nil {
+		t.Fatal(err)
+	}
+	listedAfterUnarchive, err := s.ListTopics(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if listedAfterUnarchive[0].ID != p1.ID || listedAfterUnarchive[1].ID != t2.ID {
+		t.Fatalf("expected unarchived t2 right after pinned p1, got %q, %q", listedAfterUnarchive[0].ID, listedAfterUnarchive[1].ID)
+	}
+}
