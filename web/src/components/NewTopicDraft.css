@@ -33,31 +33,108 @@
   letter-spacing: -0.015em;
 }
 
-.repo-trigger {
+.draft-context-row {
+  display: flex;
+  align-items: center;
+  margin-top: -6px;
+  padding: 0 2px;
+}
+
+.draft-dir-anchor {
+  position: relative;
+  display: inline-flex;
+  max-width: calc(100% + 6px);
+  min-width: 0;
+  margin-left: -6px;
+}
+
+.draft-dir-trigger {
+  height: 26px;
+  max-width: 100%;
+  min-width: 0;
+  padding: 0 8px 0 6px;
+  border-radius: 6px;
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 28px;
-  padding: 0 9px;
-  border-radius: 7px;
-  background: var(--paper);
-  box-shadow: 0 0 0 1px var(--hairline-strong);
   font-size: 12.5px;
   color: var(--ink-strong);
+  transition: background 120ms ease, color 120ms ease;
 }
 
-.repo-trigger:hover {
+.draft-dir-trigger:hover {
   background: var(--hover);
 }
 
-.repo-trigger.is-open {
+.draft-dir-trigger.is-open {
   background: var(--blue-tint);
   color: var(--blue);
-  box-shadow: inset 0 0 0 1px rgba(35, 131, 226, 0.28);
 }
 
-.repo-trigger-selected {
+.draft-dir-ico {
+  color: var(--ink-3);
+  flex-shrink: 0;
+}
+
+.draft-dir-ico.is-accent {
+  color: var(--blue);
+}
+
+.draft-dir-prefix {
+  color: var(--ink-3);
+  font-weight: 400;
+  flex-shrink: 0;
+}
+
+.draft-dir-trigger.is-open .draft-dir-prefix {
+  color: var(--blue);
+  opacity: 0.78;
+}
+
+.draft-dir-name {
   font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.draft-dir-trigger.is-none .draft-dir-name {
+  color: var(--ink-2);
+  font-weight: 400;
+}
+
+.draft-dir-trigger.is-none.is-open .draft-dir-name {
+  color: var(--blue);
+  font-weight: 500;
+}
+
+.draft-dir-path {
+  font-family: var(--font-code);
+  font-size: 11.5px;
+  color: var(--ink-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.draft-dir-trigger.is-open .draft-dir-path {
+  color: var(--blue);
+  opacity: 0.78;
+}
+
+.draft-dir-chev {
+  color: var(--ink-3);
+  flex-shrink: 0;
+}
+
+.draft-dir-trigger.is-open .draft-dir-chev {
+  color: var(--blue);
+}
+
+@media (max-width: 640px) {
+  .draft-dir-path {
+    display: none;
+  }
 }
 
 .draft-no-agents-bar {

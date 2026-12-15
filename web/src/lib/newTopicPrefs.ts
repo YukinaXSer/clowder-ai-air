@@ -94,6 +94,30 @@ export function findLatestTopic(topics: Topic[]): Topic | null {
   return best;
 }
 
+/**
+ * Returns up to `limit` distinct existing project IDs ordered by most recent topic usage.
+ */
+export function resolveRecentProjectIds(
+  projects: Project[],
+  topics: Topic[],
+  limit = 3,
+): string[] {
+  if (projects.length === 0 || topics.length === 0 || limit <= 0) return [];
+  const validIds = new Set(projects.map((p) => p.id));
+  const sorted = [...topics].sort((a, b) => topicRecencyScore(b) - topicRecencyScore(a));
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const t of sorted) {
+    for (const p of t.projects ?? []) {
+      if (!validIds.has(p.id) || seen.has(p.id)) continue;
+      seen.add(p.id);
+      out.push(p.id);
+      if (out.length >= limit) return out;
+    }
+  }
+  return out;
+}
+
 export function resolveInitialNewTopicProjectId(opts: {
   projects: Project[];
   topics?: Topic[];

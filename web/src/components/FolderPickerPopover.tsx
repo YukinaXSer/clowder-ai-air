@@ -1,4 +1,12 @@
-import { Check, ChevronLeft, ChevronRight, Folder, FolderOpen, Search } from "lucide-react";
+import {
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Folder,
+  FolderOpen,
+  MessageSquare,
+  Search,
+} from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, type DirListing, type Project } from "../lib/api";
 import { isImeComposing } from "../lib/ime";
@@ -12,6 +20,7 @@ interface FolderPickerPopoverProps {
   projects: Project[];
   selectedPaths: string[];
   disabledPaths?: string[];
+  recentProjectIds?: string[];
   allowNone?: boolean;
   alignUp?: boolean;
   onSelectProject: (project: Project) => void | Promise<void>;
@@ -20,17 +29,21 @@ interface FolderPickerPopoverProps {
   onClose: () => void;
 }
 
+type FlatOption =
+  | { kind: "none" }
+  | { kind: "project"; project: Project; disabled: boolean };
+
 /**
- * Scheme 3 (Searchable Recent Projects + Native Finder + Split Footer):
- * - Top: quiet filter input
- * - Middle: flat single-click project rows (zero checkboxes, zero zebra stripes)
- * - Bottom: "从访达选择…" (calls OS native picker, gracefully falls back to 2-view dir browser if unsupported)
- *           + optional "不关联目录" on the right.
+ * Layered folder picker popover:
+ * - Top: quiet filter input with ↑↓ ↵ keyboard navigation
+ * - Middle: optional "纯对话（不关联目录）" row + "最近常用" / "全部已挂目录" grouping + right-aligned paths
+ * - Bottom: full-width native Finder picker (gracefully falls back to 2-view dir browser if unsupported)
  */
 export function FolderPickerPopover({
   projects,
   selectedPaths,
   disabledPaths = [],
+  recentProjectIds = [],
   allowNone = false,
   alignUp = false,
   onSelectProject,
@@ -41,6 +54,7 @@ export function FolderPickerPopover({
   const [query, setQuery] = useState("");
   const [picking, setPicking] = useState(false);
   const [errMsg, setErrMsg] = useState("");
+  const [kbIndex, setKbIndex] = useState(-1);
 
   // Fallback in-app directory browser (only used when native OS picker is unavailable, e.g. headless/Linux)
   const [browseMode, setBrowseMode] = useState(false);
@@ -48,6 +62,7 @@ export function FolderPickerPopover({
   const [loadingDir, setLoadingDir] = useState(false);
 
   const rootRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const onPointerDown = (e: MouseEvent) => {
@@ -76,14 +91,87 @@ export function FolderPickerPopover({
 
   const disabledSet = useMemo(() => new Set(disabledPaths), [disabledPaths]);
   const selectedSet = useMemo(() => new Set(selectedPaths), [selectedPaths]);
+  const showNoneRow = allowNone && Boolean(onSelectNone);
+  const noneSelected = showNoneRow && selectedPaths.length === 0;
 
+  const trimmedQuery = query.trim().toLowerCase();
   const filteredProjects = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return projects;
+    if (!trimmedQuery) return projects;
     return projects.filter(
-      (p) => p.name.toLowerCase().includes(q) || p.path.toLowerCase().includes(q),
+      (p) =>
+        p.name.toLowerCase().includes(trimmedQuery) ||
+        p.path.toLowerCase().includes(trimmedQuery),
     );
-  }, [projects, query]);
+  }, [projects, trimmedQuery]);
+
+  const { recentProjects, otherProjects, hasRecentSplit } = useMemo(() => {
+    if (trimmedQuery || recentProjectIds.length === 0) {
+      return {
+        recentProjects: [] as Project[],
+        otherProjects: filteredProjects,
+        hasRecentSplit: false,
+      };
+    }
+    const recentSet = new Set(recentProjectIds);
+    const byId = new Map(projects.map((p) => [p.id, p]));
+    const recents = recentProjectIds
+      .map((id) => byId.get(id))
+      .filter((p): p is Project => Boolean(p));
+    const others = projects.filter((p) => !recentSet.has(p.id));
+    if (recents.length === 0 || others.length === 0) {
+      return {
+        recentProjects: [] as Project[],
+        otherProjects: filteredProjects,
+        hasRecentSplit: false,
+      };
+    }
+    return {
+      recentProjects: recents,
+      otherProjects: others,
+      hasRecentSplit: true,
+    };
+  }, [trimmedQuery, recentProjectIds, projects, filteredProjects]);
+
+  const flatOptions = useMemo<FlatOption[]>(() => {
+    const out: FlatOption[] = [];
+    if (!trimmedQuery && showNoneRow) {
+      out.push({ kind: "none" });
+    }
+    const ordered = hasRecentSplit
+      ? [...recentProjects, ...otherProjects]
+      : filteredProjects;
+    for (const p of ordered) {
+      out.push({ kind: "project", project: p, disabled: disabledSet.has(p.path) });
+    }
+    return out;
+  }, [
+    trimmedQuery,
+    showNoneRow,
+    hasRecentSplit,
+    recentProjects,
+    otherProjects,
+    filteredProjects,
+    disabledSet,
+  ]);
+
+  useEffect(() => {
+    if (kbIndex < 0 || !listRef.current) return;
+    const activeEl = listRef.current.querySelector<HTMLElement>(
+      `[data-fp-idx="${kbIndex}"]`,
+    );
+    activeEl?.scrollIntoView({ block: "nearest" });
+  }, [kbIndex]);
+
+  const activateOption = async (opt: FlatOption) => {
+    if (opt.kind === "none") {
+      onSelectNone?.();
+      onClose();
+      return;
+    }
+    if (opt.disabled) return;
+    await onSelectProject(opt.project);
+    onClose();
+  };
 
   const openFallbackBrowser = async (path?: string) => {
     setBrowseMode(true);
@@ -115,6 +203,64 @@ export function FolderPickerPopover({
       setErrMsg(e instanceof Error ? e.message : String(e));
     } finally {
       setPicking(false);
+    }
+  };
+
+  const indexMap = useMemo(() => {
+    const map = new Map<string, number>();
+    flatOptions.forEach((opt, i) => {
+      map.set(opt.kind === "none" ? "__none__" : opt.project.id, i);
+    });
+    return map;
+  }, [flatOptions]);
+
+  const renderProjectRow = (p: Project) => {
+    const isSelected = selectedSet.has(p.path);
+    const isDisabled = disabledSet.has(p.path);
+    const idx = indexMap.get(p.id) ?? -1;
+    const isKb = idx >= 0 && idx === kbIndex;
+    return (
+      <button
+        key={p.id}
+        type="button"
+        data-fp-idx={idx}
+        className={`fp-menu-item${isSelected ? " is-selected" : ""}${isKb ? " is-kb" : ""}${isDisabled ? " is-disabled" : ""}`}
+        disabled={isDisabled}
+        onClick={() => void activateOption({ kind: "project", project: p, disabled: isDisabled })}
+      >
+        <Folder
+          size={14}
+          className={isSelected ? "fp-ico-accent" : "fp-ico"}
+        />
+        <span className="fp-item-name">{p.name}</span>
+        <span className="fp-item-sub" title={p.path}>
+          {shortenHomePath(p.path)}
+        </span>
+        {isDisabled ? (
+          <span className="fp-item-state">已挂</span>
+        ) : isSelected ? (
+          <Check size={14} color="var(--blue)" strokeWidth={2.2} style={{ flexShrink: 0 }} />
+        ) : null}
+      </button>
+    );
+  };
+
+  const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (isImeComposing(e)) return;
+    if (flatOptions.length === 0) return;
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      setKbIndex((prev) => (prev < 0 ? 0 : (prev + 1) % flatOptions.length));
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      setKbIndex((prev) =>
+        prev < 0 ? flatOptions.length - 1 : (prev - 1 + flatOptions.length) % flatOptions.length,
+      );
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      const targetIdx = kbIndex < 0 ? 0 : kbIndex;
+      const opt = flatOptions[targetIdx];
+      if (opt) void activateOption(opt);
     }
   };
 
@@ -185,50 +331,73 @@ export function FolderPickerPopover({
             <input
               autoFocus
               value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="筛选项目…"
+              onChange={(e) => {
+                const val = e.target.value;
+                setQuery(val);
+                setKbIndex(val.trim() ? 0 : -1);
+              }}
+              onKeyDown={handleSearchKeyDown}
+              placeholder="搜索目录名或路径…"
               aria-label="筛选项目"
             />
+            <span className="fp-kbd-hint" aria-hidden="true">
+              ↑↓ ↵
+            </span>
           </div>
 
           {errMsg && <div className="fp-err">{errMsg}</div>}
 
-          <div className="fp-menu-list">
+          <div className="fp-menu-list" ref={listRef}>
+            {!trimmedQuery && showNoneRow && (
+              <>
+                <button
+                  type="button"
+                  data-fp-idx={indexMap.get("__none__")}
+                  className={`fp-menu-item${noneSelected ? " is-selected" : ""}${
+                    kbIndex === indexMap.get("__none__") ? " is-kb" : ""
+                  }`}
+                  onClick={() => void activateOption({ kind: "none" })}
+                >
+                  <MessageSquare
+                    size={14}
+                    className={noneSelected ? "fp-ico-accent" : "fp-ico"}
+                  />
+                  <span className="fp-item-name">纯对话（不关联目录）</span>
+                  <span className="fp-item-sub">自由问答</span>
+                  {noneSelected && (
+                    <Check
+                      size={14}
+                      color="var(--blue)"
+                      strokeWidth={2.2}
+                      style={{ flexShrink: 0 }}
+                    />
+                  )}
+                </button>
+                <div className="fp-menu-sep" />
+              </>
+            )}
+
             {filteredProjects.length === 0 ? (
               <div className="fp-empty">
-                {projects.length === 0 ? "暂无已挂载项目，点下方从访达选择" : "无匹配项目"}
+                {projects.length === 0
+                  ? "暂无已挂载项目，点下方从访达选择"
+                  : "没有匹配的目录，可从下方访达添加"}
               </div>
+            ) : hasRecentSplit ? (
+              <>
+                <div className="fp-sec-label">
+                  <span>最近常用</span>
+                  <span>{recentProjects.length}</span>
+                </div>
+                {recentProjects.map(renderProjectRow)}
+                <div className="fp-sec-label is-spaced">
+                  <span>全部已挂目录</span>
+                  <span>{otherProjects.length}</span>
+                </div>
+                {otherProjects.map(renderProjectRow)}
+              </>
             ) : (
-              filteredProjects.map((p) => {
-                const isSelected = selectedSet.has(p.path);
-                const isDisabled = disabledSet.has(p.path);
-                return (
-                  <button
-                    key={p.id}
-                    type="button"
-                    className={`fp-menu-item${isSelected ? " is-selected" : ""}${isDisabled ? " is-disabled" : ""}`}
-                    disabled={isDisabled}
-                    onClick={async () => {
-                      await onSelectProject(p);
-                      onClose();
-                    }}
-                  >
-                    <Folder
-                      size={14}
-                      className={isSelected ? "fp-ico-accent" : "fp-ico"}
-                    />
-                    <span className="fp-item-name">{p.name}</span>
-                    <span className="fp-item-sub" title={p.path}>
-                      {shortenHomePath(p.path)}
-                    </span>
-                    {isDisabled ? (
-                      <span className="fp-item-state">已挂</span>
-                    ) : isSelected ? (
-                      <Check size={14} color="var(--blue)" strokeWidth={2.2} />
-                    ) : null}
-                  </button>
-                );
-              })
+              filteredProjects.map(renderProjectRow)
             )}
           </div>
 
@@ -240,20 +409,14 @@ export function FolderPickerPopover({
               onClick={() => void handleNativePick()}
             >
               <FolderOpen size={13} />
-              <span>{picking ? "正在打开访达…" : "从访达选择…"}</span>
+              <span>
+                {picking
+                  ? "正在打开访达…"
+                  : showNoneRow
+                    ? "从访达添加其他目录…"
+                    : "从访达选择…"}
+              </span>
             </button>
-            {allowNone && onSelectNone && (
-              <button
-                type="button"
-                className="fp-none-btn"
-                onClick={() => {
-                  onSelectNone();
-                  onClose();
-                }}
-              >
-                不关联目录
-              </button>
-            )}
           </div>
         </>
       )}
