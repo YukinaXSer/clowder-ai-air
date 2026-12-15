@@ -44,6 +44,8 @@ import {
   resolveWebSearchSources,
   WebSearchConfigModal,
 } from "./WebSearchConfigModal";
+import "./LibraryView.css";
+import "./LibraryModals.css";
 
 type LibraryTab = "instructions" | "skills" | "mcp" | "projects";
 

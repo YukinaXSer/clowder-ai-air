@@ -20,6 +20,7 @@ import {
   type WebSearchTestResult,
 } from "../lib/api";
 import { AgentBrandIcon } from "./LibraryAgentIcons";
+import "./WebSearchConfigModal.css";
 
 interface VendorMeta {
   vendor: string;

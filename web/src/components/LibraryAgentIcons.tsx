@@ -13,6 +13,7 @@ import piIcon from "../assets/agent-icons/pi.svg";
 import workbuddyIcon from "../assets/agent-icons/workbuddy-color.svg";
 import zcodeIcon from "../assets/agent-icons/zcode.png";
 import type { LibraryTargetInfo } from "../lib/api";
+import "./LibraryAgentIcons.css";
 
 interface BrandSpec {
   src: string;

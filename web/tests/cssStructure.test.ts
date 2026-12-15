@@ -5,13 +5,13 @@ import test from "node:test";
 
 const SRC_DIR = path.resolve(import.meta.dirname, "../src");
 
-// Default per-file line budget to prevent another monolithic stylesheet.
-const DEFAULT_MAX_LINES = 1200;
-// Existing dedicated-page stylesheets carry an explicit cap (no further unbounded growth).
-const LEGACY_LINE_CAPS: Record<string, number> = {
-  "styles/library.css": 2000,
-  "styles/usage.css": 1400,
-};
+// Per-file line budget across all stylesheets (zero legacy exemptions).
+const MAX_LINES_PER_FILE = 1200;
+const RETIRED_STYLESHEETS = new Set([
+  "styles/app.css",
+  "styles/library.css",
+  "styles/usage.css",
+]);
 
 function walkFiles(dir: string, exts: string[]): string[] {
   const results: string[] = [];
@@ -45,23 +45,24 @@ function extractCssClasses(css: string): Set<string> {
   return classes;
 }
 
-test("CSS files stay within per-file line budgets and app.css stays retired", () => {
+test("CSS files stay within per-file line budgets and monolithic sheets stay retired", () => {
   const cssFiles = walkFiles(SRC_DIR, [".css"]);
   assert.ok(cssFiles.length > 0, "expected CSS files under web/src");
 
   const rels = cssFiles.map(relSrc);
-  assert.ok(
-    !rels.includes("styles/app.css"),
-    "styles/app.css is retired; place styles in colocated components/*.css or styles/primitives.css",
-  );
+  for (const retired of RETIRED_STYLESHEETS) {
+    assert.ok(
+      !rels.includes(retired),
+      `${retired} is retired; place styles in colocated components/*.css or styles/primitives.css`,
+    );
+  }
 
   const violations: string[] = [];
   for (const file of cssFiles) {
     const rel = relSrc(file);
     const lines = fs.readFileSync(file, "utf8").split("\n").length;
-    const cap = LEGACY_LINE_CAPS[rel] ?? DEFAULT_MAX_LINES;
-    if (lines > cap) {
-      violations.push(`${rel}: ${lines} lines > cap ${cap}`);
+    if (lines > MAX_LINES_PER_FILE) {
+      violations.push(`${rel}: ${lines} lines > cap ${MAX_LINES_PER_FILE}`);
     }
   }
   assert.deepEqual(violations, [], `CSS line budget exceeded:\n${violations.join("\n")}`);
@@ -119,7 +120,7 @@ test("colocated component CSS and base layers do not accumulate dead classes", (
     );
   });
 
-  // Dynamic state modifiers composed via template literals (e.g. `is-${status}`, `is-${mm.cls}`).
+  // Dynamic state modifiers composed via template literals (e.g. `is-${status}`, `is-${mm.cls}`, `is-${provider}`).
   const DYNAMIC_MODIFIERS = new Set([
     "is-a",
     "is-d",
@@ -129,6 +130,14 @@ test("colocated component CSS and base layers do not accumulate dead classes", (
     "is-wake",
     "is-record",
     "is-notify",
+    "is-agy",
+    "is-claude",
+    "is-codex",
+    "is-deepseek",
+    "is-devin",
+    "is-grok",
+    "is-kimi",
+    "is-zai",
   ]);
 
   const dead: string[] = [];
