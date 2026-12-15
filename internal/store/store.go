@@ -487,22 +487,9 @@ func placeholders(n int) string {
 	return strings.Repeat("?,", n-1) + "?"
 }
 
-// SeedDefaultAgents inserts starter agents when the agents table is empty.
-func (s *Store) SeedDefaultAgents(ctx context.Context) error {
-	return s.SeedAgentsForAdapters(ctx, nil)
-}
+const settingAgentsAutoSeeded = "agents_auto_seeded"
 
-// SeedAgentsForAdapters seeds starter agents only for the detected local adapters
-// (falling back to all built-in templates when installedAdapters is empty).
-func (s *Store) SeedAgentsForAdapters(ctx context.Context, installedAdapters []string) error {
-	var count int
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM agents`).Scan(&count); err != nil {
-		return err
-	}
-	if count > 0 {
-		return nil
-	}
-
+func starterAgentCatalog() []Agent {
 	specs := runtime.BuiltinSpecs()
 	catalog := make([]Agent, 0, len(specs))
 	for _, sp := range specs {
@@ -526,10 +513,29 @@ func (s *Store) SeedAgentsForAdapters(ctx context.Context, installedAdapters []s
 			Available:   true,
 		})
 	}
+	return catalog
+}
 
+// SeedDefaultAgents inserts starter agents when the agents table is empty.
+func (s *Store) SeedDefaultAgents(ctx context.Context) error {
+	return s.SeedAgentsForAdapters(ctx, nil)
+}
+
+// SeedAgentsForAdapters seeds starter agents only for the detected local adapters
+// (falling back to starter templates when installedAdapters is empty, used by unit tests).
+func (s *Store) SeedAgentsForAdapters(ctx context.Context, installedAdapters []string) error {
+	var count int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM agents`).Scan(&count); err != nil {
+		return err
+	}
+	if count > 0 {
+		return nil
+	}
+
+	catalog := starterAgentCatalog()
 	allow := map[string]bool{}
 	for _, id := range installedAdapters {
-		allow[id] = true
+		allow[strings.ToLower(strings.TrimSpace(id))] = true
 	}
 
 	var toSeed []Agent
@@ -555,6 +561,102 @@ func (s *Store) SeedAgentsForAdapters(ctx context.Context, installedAdapters []s
 		}
 	}
 	return nil
+}
+
+// AutoProvisionAgents provisions starter team members once on a blank installation
+// strictly from the locally detected CLI adapters.
+//   - If agents already exist, it records the one-shot marker and makes no changes.
+//   - If auto-provisioning already ran once (e.g. user later deleted all members), it does not re-seed.
+//   - If no local CLIs are detected yet on a blank machine, it leaves the team empty without setting
+//     the marker so installing CLIs later and restarting (or clicking rescan) provisions them cleanly.
+func (s *Store) AutoProvisionAgents(ctx context.Context, installedAdapters []string) ([]Agent, error) {
+	var count int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM agents`).Scan(&count); err != nil {
+		return nil, err
+	}
+	if count > 0 {
+		_ = s.SetSetting(ctx, settingAgentsAutoSeeded, "1")
+		return []Agent{}, nil
+	}
+
+	seededFlag, err := s.GetSetting(ctx, settingAgentsAutoSeeded)
+	if err != nil {
+		return nil, err
+	}
+	if seededFlag == "1" {
+		return []Agent{}, nil
+	}
+
+	allow := map[string]bool{}
+	for _, id := range installedAdapters {
+		if trimmed := strings.ToLower(strings.TrimSpace(id)); trimmed != "" {
+			allow[trimmed] = true
+		}
+	}
+	if len(allow) == 0 {
+		return []Agent{}, nil
+	}
+
+	created := []Agent{}
+	for _, a := range starterAgentCatalog() {
+		if !allow[a.Adapter] {
+			continue
+		}
+		ag, err := s.CreateAgent(ctx, a)
+		if err != nil {
+			return created, err
+		}
+		created = append(created, ag)
+	}
+	if len(created) > 0 {
+		if err := s.SetSetting(ctx, settingAgentsAutoSeeded, "1"); err != nil {
+			return created, err
+		}
+	}
+	return created, nil
+}
+
+// SyncInstalledAgents creates starter team members for any detected local CLI adapter
+// not yet represented in the current team, without touching or duplicating existing members.
+func (s *Store) SyncInstalledAgents(ctx context.Context, installedAdapters []string) ([]Agent, error) {
+	existing, err := s.ListAgents(ctx)
+	if err != nil {
+		return nil, err
+	}
+	existingAdapters := map[string]bool{}
+	existingIDs := map[string]bool{}
+	for _, a := range existing {
+		existingAdapters[strings.ToLower(strings.TrimSpace(a.Adapter))] = true
+		existingIDs[strings.ToLower(strings.TrimSpace(a.ID))] = true
+	}
+
+	allow := map[string]bool{}
+	for _, id := range installedAdapters {
+		if trimmed := strings.ToLower(strings.TrimSpace(id)); trimmed != "" {
+			allow[trimmed] = true
+		}
+	}
+
+	created := []Agent{}
+	for _, tmpl := range starterAgentCatalog() {
+		if !allow[tmpl.Adapter] || existingAdapters[tmpl.Adapter] {
+			continue
+		}
+		if existingIDs[strings.ToLower(tmpl.ID)] {
+			tmpl.ID = ""
+		}
+		ag, err := s.CreateAgent(ctx, tmpl)
+		if err != nil {
+			return created, err
+		}
+		existingAdapters[tmpl.Adapter] = true
+		existingIDs[strings.ToLower(ag.ID)] = true
+		created = append(created, ag)
+	}
+	if len(created) > 0 {
+		_ = s.SetSetting(ctx, settingAgentsAutoSeeded, "1")
+	}
+	return created, nil
 }
 
 // --- Agents ---
@@ -626,6 +728,7 @@ func (s *Store) CreateAgent(ctx context.Context, a Agent) (Agent, error) {
 	if err != nil {
 		return Agent{}, err
 	}
+	_ = s.SetSetting(ctx, settingAgentsAutoSeeded, "1")
 	return a, nil
 }
 

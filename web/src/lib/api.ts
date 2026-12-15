@@ -519,6 +519,14 @@ export const api = {
   listAgents: () => req<{ agents: Agent[] }>("/api/v1/agents").then((r) => r.agents),
   createAgent: (a: Partial<Agent>) =>
     req<Agent>("/api/v1/agents", { method: "POST", body: JSON.stringify(a) }),
+  syncDetectedAgents: (adapters?: string[]) =>
+    req<{ created: Agent[]; agents: Agent[]; installedAdapters: string[] }>(
+      "/api/v1/agents/sync-detected",
+      {
+        method: "POST",
+        body: JSON.stringify(adapters && adapters.length > 0 ? { adapters } : {}),
+      },
+    ),
   updateAgent: (id: string, a: Partial<Agent>) =>
     req<Agent>(`/api/v1/agents/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(a) }),
   deleteAgent: (id: string) =>

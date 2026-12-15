@@ -2,10 +2,11 @@ package library
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/liu-zhengdong/clowder-ai/internal/runtime"
 )
 
 type mcpFormat string
@@ -107,7 +108,7 @@ func DetectTargets(homeDir string, usePATH bool) []*Target {
 			return false
 		}
 		for _, n := range names {
-			if _, err := exec.LookPath(n); err == nil {
+			if _, ok := runtime.ResolveCLIBinary(n); ok {
 				return true
 			}
 		}

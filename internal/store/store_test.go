@@ -503,3 +503,78 @@ func TestTopicParticipantAgentIDs(t *testing.T) {
 		}
 	}
 }
+
+func TestAutoProvisionAndSyncInstalledAgents(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(filepath.Join(t.TempDir(), "clowder.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer s.Close()
+
+	// 1. Blank machine with 0 detected CLIs stays empty (does not fabricate broken agents)
+	// and does not permanently lock out future first-run provisioning.
+	created, err := s.AutoProvisionAgents(ctx, nil)
+	if err != nil {
+		t.Fatalf("AutoProvisionAgents(nil): %v", err)
+	}
+	if len(created) != 0 {
+		t.Fatalf("expected 0 agents when no CLI detected, got %+v", created)
+	}
+	agents, err := s.ListAgents(ctx)
+	if err != nil || len(agents) != 0 {
+		t.Fatalf("expected empty team, got %d, err=%v", len(agents), err)
+	}
+
+	// 2. Once CLIs are detected on first run, provisions matching starter members in canonical order.
+	created, err = s.AutoProvisionAgents(ctx, []string{"deepseek", "claude", "codex", "unknown-cli"})
+	if err != nil {
+		t.Fatalf("AutoProvisionAgents(installed): %v", err)
+	}
+	wantIDs := []string{"claude", "codex", "deepseek"}
+	if len(created) != len(wantIDs) {
+		t.Fatalf("expected %d provisioned agents, got %+v", len(wantIDs), created)
+	}
+	for i, id := range wantIDs {
+		if created[i].ID != id || created[i].Adapter != id || created[i].Model != "" || !created[i].Available {
+			t.Fatalf("unexpected provisioned agent[%d]: %+v", i, created[i])
+		}
+	}
+
+	// 3. If user deletes all agents later, restarting must NOT resurrect them.
+	for _, a := range created {
+		if err := s.DeleteAgent(ctx, a.ID); err != nil {
+			t.Fatalf("delete %s: %v", a.ID, err)
+		}
+	}
+	recreated, err := s.AutoProvisionAgents(ctx, []string{"claude", "codex"})
+	if err != nil {
+		t.Fatalf("second AutoProvisionAgents: %v", err)
+	}
+	if len(recreated) != 0 {
+		t.Fatalf("expected one-shot guard to prevent re-seeding after manual deletion, got %+v", recreated)
+	}
+
+	// 4. SyncInstalledAgents only adds adapters not yet represented (even when an existing member was renamed).
+	if _, err := s.CreateAgent(ctx, Agent{
+		ID:          "my-claude",
+		Name:        "林深",
+		DisplayName: "林深",
+		Adapter:     "claude",
+		Available:   true,
+	}); err != nil {
+		t.Fatalf("create custom claude: %v", err)
+	}
+	synced, err := s.SyncInstalledAgents(ctx, []string{"claude", "codex", "deepseek"})
+	if err != nil {
+		t.Fatalf("SyncInstalledAgents: %v", err)
+	}
+	if len(synced) != 2 || synced[0].Adapter != "codex" || synced[1].Adapter != "deepseek" {
+		t.Fatalf("expected only codex and deepseek to be synced, got %+v", synced)
+	}
+	// Repeating sync is idempotent.
+	syncedAgain, err := s.SyncInstalledAgents(ctx, []string{"claude", "codex", "deepseek"})
+	if err != nil || len(syncedAgain) != 0 {
+		t.Fatalf("expected idempotent sync, got %+v, err=%v", syncedAgain, err)
+	}
+}

@@ -116,6 +116,8 @@ export function SettingsModal({
   // Local CLI Harness detection
   const [harnesses, setHarnesses] = useState<DetectedHarness[]>([]);
   const [scanning, setScanning] = useState(false);
+  const [syncingDetected, setSyncingDetected] = useState(false);
+  const [scanFeedback, setScanFeedback] = useState("");
 
   // Plan C Master-Detail member state + popovers
   const [selectedId, setSelectedId] = useState<string>(() => agents[0]?.id ?? "");
@@ -374,6 +376,10 @@ export function SettingsModal({
 
   const installedHarnesses = useMemo(() => harnesses.filter((h) => h.installed), [harnesses]);
   const missingHarnesses = useMemo(() => harnesses.filter((h) => !h.installed), [harnesses]);
+  const unaddedInstalledHarnesses = useMemo(
+    () => installedHarnesses.filter((h) => !agents.some((a) => a.adapter === h.id)),
+    [installedHarnesses, agents],
+  );
 
   const currentHarness = useMemo(
     () => (draft ? harnesses.find((h) => h.id === draft.adapter) : undefined),
@@ -406,6 +412,32 @@ export function SettingsModal({
   const defaultModelHint = useMemo(() => {
     return currentHarness?.defaultModelLabel || currentHarness?.defaultModel || "";
   }, [currentHarness]);
+
+  const handleSyncDetected = async (adapters?: string[]) => {
+    if (syncingDetected) return;
+    setMemberErr("");
+    setScanFeedback("");
+    setSyncingDetected(true);
+    try {
+      const res = await api.syncDetectedAgents(adapters);
+      await onAgentsChanged();
+      if (res.created.length > 0) {
+        if (!selectedId || agents.length === 0) {
+          setSelectedId(res.created[0].id);
+        }
+        setScanFeedback(`已预置 ${res.created.length} 位成员`);
+      } else if (res.installedAdapters.length === 0) {
+        setScanFeedback("暂未检测到已安装的本机 AI CLI");
+      } else {
+        setScanFeedback("本机已装 CLI 均已在团队中");
+      }
+      void loadHarnesses(true);
+    } catch (e) {
+      setMemberErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSyncingDetected(false);
+    }
+  };
 
   const handleAddFromHarness = async (h: DetectedHarness) => {
     setMemberErr("");
@@ -655,7 +687,7 @@ export function SettingsModal({
               <div className="member-split-list">
                 <div className="member-split-scroll">
                   {agents.length === 0 ? (
-                    <div className="member-split-empty">点右上角「新建成员」添加</div>
+                    <div className="member-split-empty">暂无团队成员</div>
                   ) : (
                     agents.map((a) => {
                       const ah = harnesses.find((x) => x.id === a.adapter);
@@ -698,6 +730,40 @@ export function SettingsModal({
                     })
                   )}
                 </div>
+
+                {agents.length > 0 && unaddedInstalledHarnesses.length > 0 && (
+                  <div className="member-discovered-box">
+                    <div className="member-discovered-head">
+                      <span>发现本机新 CLI</span>
+                      <button
+                        type="button"
+                        className="member-discovered-all"
+                        disabled={syncingDetected}
+                        onClick={() =>
+                          void handleSyncDetected(unaddedInstalledHarnesses.map((h) => h.id))
+                        }
+                      >
+                        {syncingDetected ? "加入中…" : "全部加入"}
+                      </button>
+                    </div>
+                    <div className="member-discovered-list">
+                      {unaddedInstalledHarnesses.map((h) => (
+                        <button
+                          key={h.id}
+                          type="button"
+                          className="member-discovered-item"
+                          title={`一键预置 ${h.label}`}
+                          disabled={syncingDetected}
+                          onClick={() => void handleSyncDetected([h.id])}
+                        >
+                          <HarnessGlyph adapter={h.id} size={18} />
+                          <span className="member-discovered-name">{h.label}</span>
+                          <Plus size={13} className="member-discovered-plus" />
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
 
               {draft ? (
@@ -1079,7 +1145,74 @@ export function SettingsModal({
                 </div>
               ) : (
                 <div className="member-detail-empty">
-                  点击右上角「新建成员」，从本机已装 CLI 添加第一位成员
+                  <div className="member-empty-onboarding">
+                    {unaddedInstalledHarnesses.length > 0 ? (
+                      <>
+                        <div className="member-empty-glyphs">
+                          {unaddedInstalledHarnesses.map((h) => (
+                            <span
+                              key={h.id}
+                              className="member-empty-glyph-chip"
+                              title={h.label}
+                            >
+                              <HarnessGlyph adapter={h.id} size={22} />
+                            </span>
+                          ))}
+                        </div>
+                        <div className="member-empty-title">
+                          检测到 {unaddedInstalledHarnesses.length} 个本机 CLI
+                        </div>
+                        <div className="member-empty-desc">
+                          可直接预置为团队成员，模型与配置默认跟随各 CLI 自身设置。
+                        </div>
+                        <div className="member-empty-actions">
+                          <button
+                            type="button"
+                            className="btn primary"
+                            disabled={syncingDetected}
+                            onClick={() => void handleSyncDetected()}
+                          >
+                            <Plus size={14} />
+                            <span>{syncingDetected ? "预置中..." : "一键预置全部成员"}</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="btn"
+                            disabled={scanning || syncingDetected}
+                            onClick={() => void loadHarnesses(true)}
+                          >
+                            <RefreshCw size={13} className={scanning ? "is-spinning" : ""} />
+                            <span>重新扫描</span>
+                          </button>
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <div className="member-empty-title">尚未检测到本机 AI CLI</div>
+                        <div className="member-empty-desc">
+                          安装 Claude Code、Codex、DeepSeek (dsh) 等任意 CLI 后，点下方按钮即可自动扫描并预置团队成员。
+                        </div>
+                        <div className="member-empty-actions">
+                          <button
+                            type="button"
+                            className="btn primary"
+                            disabled={scanning || syncingDetected}
+                            onClick={() => void handleSyncDetected()}
+                          >
+                            <RefreshCw
+                              size={13}
+                              className={scanning || syncingDetected ? "is-spinning" : ""}
+                            />
+                            <span>
+                              {scanning || syncingDetected ? "正在扫描..." : "扫描本机 CLI"}
+                            </span>
+                          </button>
+                        </div>
+                      </>
+                    )}
+                    {scanFeedback && <div className="member-empty-feedback">{scanFeedback}</div>}
+                    {memberErr && <div className="member-empty-err">{memberErr}</div>}
+                  </div>
                 </div>
               )}
             </div>

@@ -619,3 +619,73 @@ func TestTopicArchiveLifecycle(t *testing.T) {
 		t.Fatalf("expected ErrNotFound after permanent delete, got %v", err)
 	}
 }
+
+func TestSyncDetectedAgentsAPI(t *testing.T) {
+	binDir := t.TempDir()
+	homeDir := t.TempDir()
+	for _, bin := range []string{"claude", "codex", "dsh"} {
+		if err := os.WriteFile(filepath.Join(binDir, bin), []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", binDir)
+	t.Setenv("HOME", homeDir)
+	t.Setenv("npm_config_cache", "")
+
+	st, err := store.Open(filepath.Join(t.TempDir(), "sync.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	reg := runtime.NewDefaultRegistry()
+	eng := engine.New(st, reg)
+	srv := New(st, eng, reg)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	postSync := func(body string) (created []store.Agent, agents []store.Agent, installed []string) {
+		t.Helper()
+		resp, err := http.Post(ts.URL+"/api/v1/agents/sync-detected", "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatalf("POST sync-detected: %v", err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("POST sync-detected status = %d", resp.StatusCode)
+		}
+		var out struct {
+			Created           []store.Agent `json:"created"`
+			Agents            []store.Agent `json:"agents"`
+			InstalledAdapters []string      `json:"installedAdapters"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			t.Fatalf("decode response: %v", err)
+		}
+		return out.Created, out.Agents, out.InstalledAdapters
+	}
+
+	// 1. Sync all detected CLIs into an empty store.
+	created, agents, installed := postSync(`{}`)
+	if len(created) != 3 || len(agents) != 3 || len(installed) != 3 {
+		t.Fatalf("expected 3 synced agents, got created=%d agents=%d installed=%v", len(created), len(agents), installed)
+	}
+	if created[0].Adapter != "claude" || created[1].Adapter != "codex" || created[2].Adapter != "deepseek" {
+		t.Fatalf("unexpected adapter order: %+v", created)
+	}
+
+	// 2. Second sync is idempotent.
+	created2, agents2, _ := postSync(`{}`)
+	if len(created2) != 0 || len(agents2) != 3 {
+		t.Fatalf("expected idempotent sync, got created=%d agents=%d", len(created2), len(agents2))
+	}
+
+	// 3. Install kimi later and sync selectively.
+	if err := os.WriteFile(filepath.Join(binDir, "kimi"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	created3, agents3, installed3 := postSync(`{"adapters":["kimi"]}`)
+	if len(created3) != 1 || created3[0].Adapter != "kimi" || len(agents3) != 4 || len(installed3) != 4 {
+		t.Fatalf("expected selective kimi sync, got created=%+v agents=%d installed=%v", created3, len(agents3), installed3)
+	}
+}

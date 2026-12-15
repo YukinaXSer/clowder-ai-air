@@ -59,3 +59,47 @@
 .repo-trigger-selected {
   font-weight: 500;
 }
+
+.draft-no-agents-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--subtle);
+  box-shadow: 0 0 0 1px var(--hairline);
+}
+
+.draft-no-agents-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.draft-no-agents-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-strong);
+}
+
+.draft-no-agents-sub {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ink-3);
+}
+
+.draft-no-agents-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+@media (max-width: 640px) {
+  .draft-no-agents-bar {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}
