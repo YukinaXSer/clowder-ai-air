@@ -97,6 +97,7 @@ type queuedTask struct {
 	replyToTopicTitle   string
 	endlessRound        int
 	endlessFreshSession bool
+	prioritize          bool
 	done                chan struct{}
 }
 
@@ -104,6 +105,7 @@ type agentSlot struct {
 	queue         []queuedTask
 	active        context.CancelFunc
 	handle        runtime.RunHandle
+	handleReady   chan struct{}
 	activeChannel store.MessageChannel
 	activeMsgID   string
 	activeSeg     *runSegment
@@ -333,11 +335,28 @@ func (e *Engine) trySteerLocal(topicID, agentID, steerText, seenMsgID string, st
 	s := e.slots[key]
 	var h runtime.RunHandle
 	var seg *runSegment
+	var readyCh <-chan struct{}
 	if s != nil && s.busy {
 		h = s.handle
 		seg = s.activeSeg
+		readyCh = s.handleReady
 	}
 	e.mu.Unlock()
+
+	if h == nil && readyCh != nil {
+		waitTimer := time.NewTimer(3 * time.Second)
+		select {
+		case <-readyCh:
+			waitTimer.Stop()
+			e.mu.Lock()
+			if s := e.slots[key]; s != nil && s.busy {
+				h = s.handle
+				seg = s.activeSeg
+			}
+			e.mu.Unlock()
+		case <-waitTimer.C:
+		}
+	}
 
 	if h == nil {
 		return false, runtime.ErrSteerClosed
@@ -501,9 +520,13 @@ func (e *Engine) PostUserMessage(ctx context.Context, in PostInput) (PostResult,
 	routingNote := ""
 
 	// Attempt live mid-turn Steer for any target agent that is currently running.
+	// If a running adapter cannot steer mid-turn (e.g. Antigravity ACP), interrupt
+	// the active turn cleanly and replace it immediately with the human message.
 	agentNames := map[string]string{}
+	agentAdapters := map[string]string{}
 	for _, a := range agents {
 		agentNames[a.ID] = a.DisplayName
+		agentAdapters[a.ID] = a.Adapter
 	}
 	senderLabel := strings.TrimSpace(in.SenderName)
 	if senderLabel == "" {
@@ -525,34 +548,54 @@ func (e *Engine) PostUserMessage(ctx context.Context, in PostInput) (PostResult,
 		preview:    summarizeSteerPreview(content, in.Attachments),
 	}
 	var steeredIDs []string
+	var interruptedIDs []string
 	var queuedTargets []string
+	prioritizeTargets := map[string]bool{}
 	for _, targetID := range routing.TargetAgentIDs {
 		if e.isAgentActive(in.TopicID, targetID) {
-			if ok, _ := e.trySteerActive(in.TopicID, targetID, steerPayload, userMsg.ID, steerMeta, rtAttachments...); ok {
+			ok, steerErr := e.trySteerActive(in.TopicID, targetID, steerPayload, userMsg.ID, steerMeta, rtAttachments...)
+			if ok {
 				steeredIDs = append(steeredIDs, targetID)
 				continue
+			}
+			shouldInterrupt := errors.Is(steerErr, runtime.ErrSteerUnsupported) ||
+				(errors.Is(steerErr, runtime.ErrSteerClosed) && !runtime.AdapterSupportsSteer(agentAdapters[targetID]) && e.isAgentActive(in.TopicID, targetID))
+			if shouldInterrupt && e.interruptSlotForReplace(in.TopicID, targetID) {
+				interruptedIDs = append(interruptedIDs, targetID)
+				prioritizeTargets[targetID] = true
 			}
 		}
 		queuedTargets = append(queuedTargets, targetID)
 	}
 
-	if len(steeredIDs) > 0 {
+	if len(steeredIDs) > 0 || len(interruptedIDs) > 0 {
 		routing.SteeredAgentIDs = steeredIDs
-		names := make([]string, 0, len(steeredIDs))
-		for _, id := range steeredIDs {
-			if n, ok := agentNames[id]; ok && n != "" {
-				names = append(names, n)
-			} else {
-				names = append(names, id)
+		routing.InterruptedAgentIDs = interruptedIDs
+		formatNames := func(ids []string) string {
+			names := make([]string, 0, len(ids))
+			for _, id := range ids {
+				if n, ok := agentNames[id]; ok && n != "" {
+					names = append(names, n)
+				} else {
+					names = append(names, id)
+				}
 			}
+			return strings.Join(names, "、")
 		}
-		userMsg.RoutingNote = fmt.Sprintf("已实时插话给 %s", strings.Join(names, "、"))
+		var noteParts []string
+		if len(steeredIDs) > 0 {
+			noteParts = append(noteParts, fmt.Sprintf("已实时插话给 %s", formatNames(steeredIDs)))
+		}
+		if len(interruptedIDs) > 0 {
+			noteParts = append(noteParts, fmt.Sprintf("已打断 %s 当前回合并转入新消息", formatNames(interruptedIDs)))
+		}
+		userMsg.RoutingNote = strings.Join(noteParts, "；")
 		_ = e.store.UpdateMessage(context.Background(), userMsg)
 		e.broker.Publish(in.TopicID, SSEEvent{Type: "message_done", Data: userMsg})
 	}
 
 	if len(queuedTargets) > 0 {
-		if err := e.dispatchTargets(in.TopicID, queuedTargets, routing.Mode, userMsg, routing.Critique, "", routingNote, 0, ""); err != nil {
+		if err := e.dispatchTargetsWithPriority(in.TopicID, queuedTargets, routing.Mode, userMsg, routing.Critique, "", routingNote, 0, "", prioritizeTargets); err != nil {
 			return PostResult{}, err
 		}
 	}
@@ -1033,6 +1076,24 @@ func (e *Engine) ResolveDecision(ctx context.Context, topicID, messageID, option
 	return msg, nil
 }
 
+// interruptSlotForReplace cancels the currently running turn for (topicID, agentID)
+// (local or draining remote) without resetting topic EndlessMode, clearing pending queue items,
+// or setting "已手动停止", so a human replacement message runs immediately after unwind.
+func (e *Engine) interruptSlotForReplace(topicID, agentID string) bool {
+	interrupted := false
+	e.mu.Lock()
+	if s := e.slots[slotKey{topicID: topicID, agentID: agentID}]; s != nil && s.busy && s.active != nil {
+		s.active()
+		interrupted = true
+	}
+	e.mu.Unlock()
+	if e.hasRemoteSlot(topicID, agentID) {
+		e.cancelRemote(topicID, agentID)
+		interrupted = true
+	}
+	return interrupted
+}
+
 // cancelSlots stops running agent(s) and clears pending queues without touching topic DB state.
 func (e *Engine) cancelSlots(topicID, agentID string) {
 	e.mu.Lock()
@@ -1173,6 +1234,21 @@ func (e *Engine) dispatchTargets(
 	hopDepth int,
 	thenNotify string,
 ) error {
+	return e.dispatchTargetsWithPriority(topicID, targets, mode, trigger, critique, handoffGoal, routingNote, hopDepth, thenNotify, nil)
+}
+
+func (e *Engine) dispatchTargetsWithPriority(
+	topicID string,
+	targets []string,
+	mode RoutingMode,
+	trigger store.Message,
+	critique bool,
+	handoffGoal string,
+	routingNote string,
+	hopDepth int,
+	thenNotify string,
+	prioritizeIDs map[string]bool,
+) error {
 	if len(targets) == 0 {
 		return nil
 	}
@@ -1193,6 +1269,7 @@ func (e *Engine) dispatchTargets(
 					handoffGoal: handoffGoal,
 					routingNote: routingNote,
 					hopDepth:    hopDepth,
+					prioritize:  prioritizeIDs[agentID],
 					done:        done,
 				}); err != nil {
 					e.publishSystemNotice(topicID, fmt.Sprintf("@%s 队列已满，未入队", agentID))
@@ -1217,6 +1294,7 @@ func (e *Engine) dispatchTargets(
 				handoffGoal: handoffGoal,
 				routingNote: routingNote,
 				hopDepth:    hopDepth,
+				prioritize:  prioritizeIDs[agentID],
 				done:        done,
 			}); err != nil {
 				return err
@@ -1255,6 +1333,7 @@ func (e *Engine) dispatchTargets(
 			handoffGoal: handoffGoal,
 			routingNote: routingNote,
 			hopDepth:    hopDepth,
+			prioritize:  prioritizeIDs[agentID],
 		}); err != nil {
 			return err
 		}
@@ -1271,11 +1350,15 @@ func (e *Engine) enqueue(task queuedTask) error {
 		s = &agentSlot{}
 		e.slots[key] = s
 	}
-	if len(s.queue) >= MaxQueueDepth {
+	if !task.prioritize && len(s.queue) >= MaxQueueDepth {
 		e.mu.Unlock()
 		return ErrQueueFull
 	}
-	s.queue = append(s.queue, task)
+	if task.prioritize && len(s.queue) > 0 {
+		s.queue = append([]queuedTask{task}, s.queue...)
+	} else {
+		s.queue = append(s.queue, task)
+	}
 	shouldStart := !s.busy
 	if shouldStart {
 		s.busy = true
@@ -1330,8 +1413,10 @@ func (e *Engine) drainSlot(key slotKey, s *agentSlot) {
 		task := s.queue[0]
 		s.queue = s.queue[1:]
 		runCtx, cancel := context.WithCancel(context.Background())
+		readyCh := make(chan struct{})
 		s.active = cancel
 		s.handle = nil
+		s.handleReady = readyCh
 		s.activeChannel = task.replyChannel
 		s.activeMsgID = ""
 		s.activeSeg = nil
@@ -1373,6 +1458,14 @@ func (e *Engine) drainSlot(key slotKey, s *agentSlot) {
 		e.executeTask(runCtx, s, task)
 		cancel()
 		e.mu.Lock()
+		if s.handleReady != nil {
+			select {
+			case <-s.handleReady:
+			default:
+				close(s.handleReady)
+			}
+			s.handleReady = nil
+		}
 		s.handle = nil
 		s.dmSentTargets = nil
 		s.pingReason = ""
@@ -1806,6 +1899,13 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 
 		e.mu.Lock()
 		slot.handle = handle
+		if slot.handleReady != nil {
+			select {
+			case <-slot.handleReady:
+			default:
+				close(slot.handleReady)
+			}
+		}
 		e.mu.Unlock()
 
 		for ev := range handle.Events() {
@@ -2193,7 +2293,12 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 	}
 
 	e.broker.Publish(task.topicID, SSEEvent{Type: "message_done", Data: msg})
-	e.broker.Publish(task.topicID, SSEEvent{Type: "agent_status", Data: map[string]any{"agentId": agent.ID, "status": "idle"}})
+	e.mu.Lock()
+	hasQueued := len(slot.queue) > 0
+	e.mu.Unlock()
+	if !(msg.Status == store.StatusInterrupted && hasQueued) {
+		e.broker.Publish(task.topicID, SSEEvent{Type: "agent_status", Data: map[string]any{"agentId": agent.ID, "status": "idle"}})
+	}
 
 	// Failure bubbles directly to human ("出错了").
 	if msg.Status == store.StatusError {

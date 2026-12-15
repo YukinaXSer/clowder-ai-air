@@ -5,6 +5,7 @@
 - **代码合入 `Clowder-L` 后自动更新本机服务**：涉及前后端或 CLI 代码的改动合入 `Clowder-L` 并清理 worktree 后，在主工作区执行 `clowder update --from-source` 构建并原子替换本机二进制（内置干活中保护：空闲时自动重启生效，有话题干活中时仅更新二进制、不打断运行；纯文档改动可跳过）。
 - **成员展示与点选一律用头像（禁止纯文字胶囊）**：前端任何展示、单选或多选团队成员的界面（话题统筹、默认唤醒成员、运行态、作品作者等）统一复用 `<AgentAvatar />` 以头像直选表达，选中/未选通过透明度、角标与 tooltip 区分，禁止退化为带色点或无头像的纯文字胶囊。
 - **CLI 跨端能力全量对齐红线**：`runtime.BuiltinSpecs()` 是所有内置 CLI 的唯一真源。凡新增跨 CLI 能力（多账号、资源库、用量、登录、配置写回、猫咖主题预置等）或向 `runtime.BuiltinSpecs()` 新增 CLI，必须按驱动/目标注册表一次性补齐全部内置 CLI，并配穷举对齐测试（`TestAllBuiltinHarnessesAccountParity` / `TestAllBuiltinHarnessesLibraryParity` / `TestAllBuiltinHarnessesUsageParity` / `TestAllBuiltinHarnessesThemeParity`）在 `go test` 期硬拦缺漏；严禁在后端、CLI 或前端硬编码 `"codex" / "claude"` 子集列表。
+- **CLI 接入优先使用 ACP**：新增或演进 `internal/runtime` 适配器时，凡 CLI 原生支持 ACP（Agent Client Protocol，JSON-RPC over stdio），一律优先接入共享 `ACPRunner`（`internal/runtime/acp.go`），不优先使用 `--print` / 单回合文本模式；仅当 CLI 无 ACP 或官方专有双向协议提供不可替代能力（如 Claude 双向 `stream-json`、Codex `app-server`）时使用专用适配器。
 - 唯一工作台位于小黑笔记项目 **Clowder-L（猫咖）**（项目页 `f44910ac-f1a2-46a5-88ee-3b7c510a156d`，工作台数据库 `28b1fb18-b3ea-49f0-a8d7-a525c5ecc6da`），遵循 `liu-workflow` 单线推进。
 - 架构终态设计见 [DESIGN.md](DESIGN.md)。运行测试：`make test`（`go test -race ./...`）；单二进制构建：`make build`。
 
@@ -25,9 +26,9 @@ Clowder-L 彻底放弃老仓的 Node/TS 多服务、Redis 与 Socket.IO，以纯
 - **曾考虑的方案**：基于 `diff_hash` 代码指纹的自动审校触发器（原路线 2）与外置 Decision API 语义路由层。因现阶段日用场景下显式指令与本地确定性回退已足够，暂不引入外部语义路由依赖，留待后续需要时再按独立层接入。
 - **影响与约束**：不再设单轮自动接力硬步数上限（允许连续自主接力直至 `done` 或人类中断）；任意 Agent 异常必须立刻停止并标为 `出错了` / 冒泡到「待我回复」，严禁静默假死或无上限自动重试。
 
-### 004：CLI 协议全封闭在 `internal/runtime`，支持双向运行中 `Steer`
-所有 Agent CLI（`claude` / `codex` / `gemini` / `mock`）统一藏在 `Runner.Run(ctx, req) (RunHandle, error)` 背后（`RunHandle` 仅暴露 `Events()` 与 `Steer(ctx, text)`），Prompt 经 stdin / JSON-RPC 传递，取消按进程组 `SIGTERM → 3s → SIGKILL` 清理。Claude 通过 `--input-format stream-json`、Codex 通过 `codex app-server --stdio`（`turn/steer`）原生支持运行中插话；不支持的适配器返回 `ErrSteerUnsupported`，由引擎自动降级排队。
-- **影响与约束**：CLI 参数格式、双向 stream-json 与 JSON-RPC 细节不得泄漏至 `internal/engine`、`internal/server` 或前端。
+### 004：CLI 协议全封闭在 `internal/runtime`，优先 ACP 并支持运行中 `Steer` / 打断顶替
+所有 Agent CLI（`claude` / `codex` / `antigravity` / `pi` / `devin` / `deepseek` / `gemini` / `mock` 等）统一藏在 `Runner.Run(ctx, req) (RunHandle, error)` 背后（`RunHandle` 仅暴露 `Events()` 与 `Steer(ctx, text)`），Prompt 经 stdin / JSON-RPC 传递，取消按进程组 `SIGTERM → 3s → SIGKILL` 清理。凡 CLI 原生提供 ACP 接口时优先走 `ACPRunner`（如 `agy acp`、`devin acp`、`dsh --profile acp`）；Claude 通过双向 `stream-json`、Codex 通过 `codex app-server --stdio`（`turn/steer`）、Pi 通过 RPC、Devin 通过 ACP `midTurnPrompts` 原生支持运行中插话；不支持运行中注入的适配器返回 `ErrSteerUnsupported`，其中人类发言直接触发「优雅打断当前回合（如 ACP `session/cancel`）并立刻转入新消息顶替」，同伴私聊 `dm` 仍走静默排队不打断主线。
+- **影响与约束**：CLI 参数格式、双向 stream-json 与 JSON-RPC / ACP 细节不得泄漏至 `internal/engine`、`internal/server` 或前端。
 
 ### 005：话题级可选「统筹」经上下文注入泛化，不硬编撮合按钮或固定工作流
 允许人类在具体话题随时点选或取消该话题的统筹成员（`lead_agent_id`，界面以成员头像直选与罗盘图标标示，不堆文字标签）；系统自动将该角色与协作软规则注入所有 Agent 的 L0 上下文（同伴平时平等讨论，出综合方案时汇交统筹收口成唯一方案、可对统筹方案提异议，真分歧通过 `clowder ping` 主动 `@` 人类定夺）。

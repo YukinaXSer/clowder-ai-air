@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -12,11 +13,12 @@ import (
 )
 
 // ACPRunner is an internal shared Runner for named CLIs that speak the Agent
-// Client Protocol (JSON-RPC 2.0 over stdio), such as DeepSeek DSH (`dsh --profile acp`)
-// and Devin (`devin acp`).
+// Client Protocol (JSON-RPC 2.0 over stdio), such as Antigravity (`agy acp`),
+// DeepSeek DSH (`dsh --profile acp`), and Devin (`devin acp`).
 type ACPRunner struct {
 	Binary        string
 	Args          []string
+	BuildArgs     func(RunRequest) []string
 	ResolveLaunch func() (binary string, args []string, err error)
 	EnvStrip      []string
 	// Mode optionally selects an ACP session mode (e.g. "bypass") when advertised.
@@ -62,6 +64,7 @@ type acpRunHandle struct {
 	sessionID     string
 	resolvedModel string
 	emit          func(Event)
+	parser        *acpEventParser
 
 	mu       sync.Mutex
 	closed   bool
@@ -135,6 +138,11 @@ func (h *acpRunHandle) awaitPrompt(ch <-chan rpcResponse, cleanup func()) {
 
 	if callErr == nil && len(res.Result) > 0 {
 		emitACPPromptResultUsage(res.Result, h.resolvedModel, h.emit)
+		if h.parser != nil && acpStopReason(res.Result) == "end_turn" {
+			if execErr := extractACPExecutorError(h.parser.takeTurnAssistantText()); execErr != "" {
+				callErr = errors.New(execErr)
+			}
+		}
 	}
 
 	h.mu.Lock()
@@ -149,18 +157,21 @@ func (h *acpRunHandle) awaitPrompt(ch <-chan rpcResponse, cleanup func()) {
 	h.mu.Unlock()
 }
 
-func (r *ACPRunner) resolveCmd() (string, []string, error) {
+func (r *ACPRunner) resolveCmd(req RunRequest) (string, []string, error) {
 	if r.ResolveLaunch != nil {
 		return r.ResolveLaunch()
 	}
 	if strings.TrimSpace(r.Binary) == "" {
 		return "", nil, fmt.Errorf("acp runner missing binary")
 	}
+	if r.BuildArgs != nil {
+		return r.Binary, r.BuildArgs(req), nil
+	}
 	return r.Binary, append([]string{}, r.Args...), nil
 }
 
 func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) {
-	bin, args, err := r.resolveCmd()
+	bin, args, err := r.resolveCmd(req)
 	if err != nil {
 		return nil, err
 	}
@@ -265,6 +276,17 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) 
 	}
 	_ = json.Unmarshal(initRaw, &initResp)
 	supportsMidTurn := acpSupportsMidTurnPrompts(initResp.AgentCapabilities.Meta)
+	supportsAgySysPrompt := acpSupportsAntigravitySystemPromptAppend(initResp.AgentCapabilities.Meta)
+	var sessionMetaParam map[string]any
+	if supportsAgySysPrompt && strings.TrimSpace(req.SystemPrompt) != "" {
+		sessionMetaParam = map[string]any{
+			"antigravity": map[string]any{
+				"systemPrompt": map[string]any{
+					"append": req.SystemPrompt,
+				},
+			},
+		}
+	}
 
 	// 2. Open or resume ACP session.
 	var meta acpSessionMeta
@@ -274,17 +296,24 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) 
 		if !initResp.AgentCapabilities.LoadSession && initResp.AgentCapabilities.SessionCapabilities.Resume != nil {
 			method = "session/resume"
 		}
-		raw, loadErr := conn.Call(sessCtx, method, map[string]any{
+		loadParams := map[string]any{
 			"sessionId":  req.SessionID,
 			"cwd":        cwd,
 			"mcpServers": []any{},
-		})
+		}
+		if sessionMetaParam != nil {
+			loadParams["_meta"] = sessionMetaParam
+		}
+		raw, loadErr := conn.Call(sessCtx, method, loadParams)
 		sessCancel()
 		if loadErr != nil {
 			conn.Close()
 			conn.WaitReader()
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
+			}
+			if acpIsAuthError(loadErr) {
+				return nil, loadErr
 			}
 			return nil, fmt.Errorf("%w: %v", ErrSessionExpired, loadErr)
 		}
@@ -293,10 +322,14 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) 
 			meta.SessionID = req.SessionID
 		}
 	} else {
-		raw, newErr := conn.Call(sessCtx, "session/new", map[string]any{
+		newParams := map[string]any{
 			"cwd":        cwd,
 			"mcpServers": []any{},
-		})
+		}
+		if sessionMetaParam != nil {
+			newParams["_meta"] = sessionMetaParam
+		}
+		raw, newErr := conn.Call(sessCtx, "session/new", newParams)
 		sessCancel()
 		if newErr != nil {
 			conn.Close()
@@ -317,10 +350,10 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) 
 
 	// 3. Apply mode, model & reasoning effort when requested, and resolve effective session model.
 	cfgCtx, cfgCancel := context.WithTimeout(ctx, 10*time.Second)
-	applyACPSessionOptions(cfgCtx, conn, meta, r.Mode, req.Model, req.ReasoningEffort)
+	normalizedModel := applyACPSessionOptions(cfgCtx, conn, meta, r.Mode, req.Model, req.ReasoningEffort)
 	cfgCancel()
 
-	resolvedModel := strings.TrimSpace(req.Model)
+	resolvedModel := normalizedModel
 	if resolvedModel == "" && meta.Models != nil {
 		resolvedModel = strings.TrimSpace(meta.Models.CurrentModelID)
 	}
@@ -335,7 +368,8 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) 
 	emit(Event{Kind: EventSessionInit, SessionID: meta.SessionID, Model: resolvedModel})
 	readyForUpdates.Store(true)
 
-	fullPrompt := composePromptWithSystemAndImages(req.Prompt, req.SystemPrompt, req.SessionID == "", req.Attachments)
+	includeSystem := req.SessionID == "" && sessionMetaParam == nil
+	fullPrompt := composePromptWithSystemAndImages(req.Prompt, req.SystemPrompt, includeSystem, req.Attachments)
 
 	// 4. Execute session/prompt in background; cancel cleanly on ctx.Done().
 	// When the server advertises mid-turn prompts (e.g. Devin ACP), expose Steer().
@@ -346,6 +380,7 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) 
 		sessionID:     meta.SessionID,
 		resolvedModel: resolvedModel,
 		emit:          emit,
+		parser:        parser,
 		allDone:       make(chan struct{}),
 	}
 	handle.startInitialPrompt(fullPrompt)
@@ -404,6 +439,72 @@ func acpSupportsMidTurnPrompts(meta map[string]any) bool {
 		}
 	}
 	return false
+}
+
+func acpSupportsAntigravitySystemPromptAppend(meta map[string]any) bool {
+	if len(meta) == 0 {
+		return false
+	}
+	agy, ok := meta["antigravity"].(map[string]any)
+	if !ok {
+		return false
+	}
+	sp, ok := agy["systemPrompt"].(map[string]any)
+	if !ok {
+		return false
+	}
+	v, ok := sp["append"].(bool)
+	return ok && v
+}
+
+func acpIsAuthError(err error) bool {
+	if err == nil {
+		return false
+	}
+	low := strings.ToLower(err.Error())
+	return strings.Contains(low, "authentication required") ||
+		strings.Contains(low, "not logged in") ||
+		strings.Contains(low, "unauthorized")
+}
+
+func acpStopReason(result json.RawMessage) string {
+	var resp struct {
+		StopReason string `json:"stopReason"`
+	}
+	if json.Unmarshal(result, &resp) != nil {
+		return ""
+	}
+	return strings.TrimSpace(resp.StopReason)
+}
+
+func extractACPExecutorError(lastAssistant string) string {
+	trimmed := strings.TrimRight(lastAssistant, "\r\n")
+	if trimmed == "" {
+		return ""
+	}
+	const marker = "⚠ "
+	if idx := strings.LastIndex(trimmed, "\n"+marker); idx >= 0 {
+		candidate := strings.TrimSpace(trimmed[idx+1+len(marker):])
+		if isACPExecutorErrorLine(candidate) {
+			return candidate
+		}
+		return ""
+	}
+	candidate := strings.TrimPrefix(strings.TrimSpace(trimmed), "⚠️")
+	candidate = strings.TrimPrefix(strings.TrimSpace(candidate), "⚠")
+	candidate = strings.TrimSpace(candidate)
+	if isACPExecutorErrorLine(candidate) {
+		return candidate
+	}
+	return ""
+}
+
+func isACPExecutorErrorLine(line string) bool {
+	if line == "" || strings.ContainsAny(line, "\r\n") {
+		return false
+	}
+	return strings.HasPrefix(line, "agent executor error: ") ||
+		strings.HasPrefix(line, "failed to construct executor: ")
 }
 
 func emitACPPromptResultUsage(result json.RawMessage, fallbackModel string, emit func(Event)) {
@@ -465,7 +566,7 @@ func emitACPPromptResultUsage(result json.RawMessage, fallbackModel string, emit
 	})
 }
 
-func applyACPSessionOptions(ctx context.Context, conn *jsonrpcConn, meta acpSessionMeta, mode, model, effort string) {
+func applyACPSessionOptions(ctx context.Context, conn *jsonrpcConn, meta acpSessionMeta, mode, model, effort string) string {
 	mode = strings.TrimSpace(mode)
 	model = strings.TrimSpace(model)
 	effort = strings.TrimSpace(effort)
@@ -489,6 +590,13 @@ func applyACPSessionOptions(ctx context.Context, conn *jsonrpcConn, meta acpSess
 
 	if model != "" {
 		if opt := findACPConfigOption(meta.ConfigOptions, "model"); opt != nil {
+			normalizedModel, inferredEffort := resolveACPModelOption(opt, model)
+			if normalizedModel != "" {
+				model = normalizedModel
+				if effort == "" && inferredEffort != "" {
+					effort = inferredEffort
+				}
+			}
 			if opt.CurrentValue != model {
 				_, _ = conn.Call(ctx, "session/set_config_option", map[string]any{
 					"sessionId": meta.SessionID,
@@ -506,15 +614,72 @@ func applyACPSessionOptions(ctx context.Context, conn *jsonrpcConn, meta acpSess
 
 	if effort != "" {
 		if opt := findACPConfigOption(meta.ConfigOptions, "thought_level", "reasoning_effort", "effort"); opt != nil {
-			if opt.CurrentValue != effort {
+			if resolvedEffort := resolveACPEffortOption(opt, effort); resolvedEffort != "" && opt.CurrentValue != resolvedEffort {
 				_, _ = conn.Call(ctx, "session/set_config_option", map[string]any{
 					"sessionId": meta.SessionID,
 					"configId":  opt.ID,
-					"value":     effort,
+					"value":     resolvedEffort,
 				})
 			}
 		}
 	}
+	return model
+}
+
+func resolveACPModelOption(opt *acpConfigOption, requested string) (model string, inferredEffort string) {
+	if opt == nil || len(opt.Options) == 0 {
+		return requested, ""
+	}
+	for _, o := range opt.Options {
+		if o.Value == requested {
+			return requested, ""
+		}
+	}
+	// Legacy Antigravity model IDs combined model + effort (e.g. "gemini-4-hydrogen-high").
+	// When the ACP catalog exposes base models + separate thought_level, split cleanly.
+	for _, suffix := range []string{"xhigh", "high", "medium", "low", "minimal", "none", "max"} {
+		dash := "-" + suffix
+		if strings.HasSuffix(requested, dash) {
+			base := strings.TrimSuffix(requested, dash)
+			for _, o := range opt.Options {
+				if o.Value == base {
+					return base, suffix
+				}
+			}
+		}
+	}
+	return requested, ""
+}
+
+func resolveACPEffortOption(opt *acpConfigOption, requested string) string {
+	if opt == nil || len(opt.Options) == 0 {
+		return requested
+	}
+	has := func(val string) bool {
+		for _, o := range opt.Options {
+			if o.Value == val {
+				return true
+			}
+		}
+		return false
+	}
+	if has(requested) {
+		return requested
+	}
+	switch requested {
+	case "max":
+		if has("xhigh") {
+			return "xhigh"
+		}
+		if has("high") {
+			return "high"
+		}
+	case "minimal":
+		if has("low") {
+			return "low"
+		}
+	}
+	return ""
 }
 
 func findACPConfigOption(opts []acpConfigOption, keys ...string) *acpConfigOption {
@@ -567,8 +732,27 @@ func buildACPPermissionAutoApprove(params json.RawMessage) map[string]any {
 }
 
 type acpEventParser struct {
-	emittedTools map[string]string // toolCallId -> toolName
-	defaultModel string
+	emittedTools  map[string]string // toolCallId -> toolName
+	defaultModel  string
+	turnTextMu    sync.Mutex
+	turnAssistant strings.Builder
+}
+
+func (p *acpEventParser) appendAssistantText(text string) {
+	if text == "" {
+		return
+	}
+	p.turnTextMu.Lock()
+	p.turnAssistant.WriteString(text)
+	p.turnTextMu.Unlock()
+}
+
+func (p *acpEventParser) takeTurnAssistantText() string {
+	p.turnTextMu.Lock()
+	defer p.turnTextMu.Unlock()
+	out := p.turnAssistant.String()
+	p.turnAssistant.Reset()
+	return out
 }
 
 func (p *acpEventParser) HandleUpdate(params json.RawMessage, wantSessionID string, emit func(Event)) {
@@ -617,6 +801,7 @@ func (p *acpEventParser) HandleUpdate(params json.RawMessage, wantSessionID stri
 	switch u.SessionUpdate {
 	case "agent_message_chunk":
 		if text := extractACPText(u.Content); text != "" {
+			p.appendAssistantText(text)
 			emit(Event{Kind: EventTextDelta, Text: text})
 		}
 	case "agent_thought_chunk":

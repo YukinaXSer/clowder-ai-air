@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -37,81 +38,50 @@ func TestBuiltinSpecsSingleSourceOfTruth(t *testing.T) {
 	}
 }
 
-func TestAgyStreamParserAndSteer(t *testing.T) {
-	p := &agyStreamParser{}
-	var events []Event
-	emit := func(ev Event) { events = append(events, ev) }
-
-	lines := []string{
-		`{"event":"init","init":{"cwd":"/tmp","tools":["read_file"],"permission_mode":"auto"}}`,
-		`{"event":"step_update","step_update":{"conversation_id":"conv-1","step_index":1,"state":"ACTIVE","step_type":"thought","text_delta":"thinking..."}}`,
-		`{"event":"step_update","step_update":{"conversation_id":"conv-1","step_index":2,"state":"ACTIVE","step_type":"tool","tool_name":"read_file","tool_info":{"parameters":{"path":"a.go"}}}}`,
-		`{"event":"step_update","step_update":{"conversation_id":"conv-1","step_index":2,"state":"DONE","step_type":"tool","tool_name":"read_file","tool_info":{"output":"package main"}}}`,
-		`{"event":"step_update","step_update":{"conversation_id":"conv-1","step_index":3,"state":"ACTIVE","step_type":"response","text_delta":"Hello "}}`,
-		`{"event":"step_update","step_update":{"conversation_id":"conv-1","step_index":3,"state":"DONE","step_type":"response","text_delta":"AGY"}}`,
-		`{"event":"result","result":{"conversation_id":"conv-1","status":"SUCCESS","response":"Hello AGY","usage":{"input_tokens":100,"cache_read_tokens":20,"output_tokens":15}}}`,
+func TestAntigravityACPRunnerAndHelpers(t *testing.T) {
+	if got := extractACPExecutorError("partial\n⚠ agent executor error: rate limited\n"); got != "agent executor error: rate limited" {
+		t.Fatalf("expected trailing executor error extracted, got %q", got)
 	}
-	for i, ln := range lines {
-		isRes := p.HandleLine([]byte(ln), emit)
-		if (i == len(lines)-1) != isRes {
-			t.Fatalf("line %d: isResult=%v, want %v", i, isRes, i == len(lines)-1)
-		}
+	if got := extractACPExecutorError("⚠ failed to construct executor: missing credentials\n"); got != "failed to construct executor: missing credentials" {
+		t.Fatalf("expected standalone executor error extracted, got %q", got)
+	}
+	if got := extractACPExecutorError("normal reply mentioning ⚠ warning"); got != "" {
+		t.Fatalf("expected normal text not misclassified, got %q", got)
 	}
 
-	var gotSession, gotText, gotThink, gotTool, gotToolOut string
-	var gotIn, gotCacheRead, gotOut int
-	for _, ev := range events {
-		switch ev.Kind {
-		case EventSessionInit:
-			gotSession = ev.SessionID
-		case EventTextDelta:
-			gotText += ev.Text
-		case EventThinkingDelta:
-			gotThink += ev.Text
-		case EventToolUse:
-			gotTool = ev.ToolName
-		case EventToolResult:
-			gotToolOut = ev.ToolOutput
-		case EventUsage:
-			gotIn, gotCacheRead, gotOut = ev.InputTokens, ev.CacheReadTokens, ev.OutputTokens
-		case EventError:
-			t.Fatalf("unexpected error event: %s", ev.Err)
-		}
-	}
-	if gotSession != "conv-1" || gotThink != "thinking..." || gotText != "Hello AGY" || gotTool != "read_file" || gotToolOut != "package main" || gotIn != 100 || gotCacheRead != 20 || gotOut != 15 {
-		t.Fatalf("unexpected parsed AGY events: session=%q think=%q text=%q tool=%q out=%q usage=%d+%d/%d", gotSession, gotThink, gotText, gotTool, gotToolOut, gotIn, gotCacheRead, gotOut)
-	}
-
-	// Denied actions must surface as EventError even when status == SUCCESS.
-	var deniedEvents []Event
-	p2 := &agyStreamParser{}
-	p2.HandleLine([]byte(`{"event":"result","result":{"conversation_id":"conv-2","status":"SUCCESS","response":"","denied_actions":[{"action":"run_command","display_name":"Run Shell"}]}}`), func(ev Event) {
-		deniedEvents = append(deniedEvents, ev)
-	})
-	var sawDenied bool
-	for _, ev := range deniedEvents {
-		if ev.Kind == EventError && strings.Contains(ev.Err, "Run Shell") {
-			sawDenied = true
-		}
-	}
-	if !sawDenied {
-		t.Fatalf("expected denied_actions to emit EventError, got %+v", deniedEvents)
-	}
-
-	// End-to-end fake agy binary verifying stream-json single-turn execution + ErrSteerUnsupported.
+	// End-to-end fake `agy acp` binary verifying:
+	// - `_meta.antigravity.systemPrompt.append` delivered on session/new (and NOT duplicated into prompt)
+	// - legacy combined model "gemini-4-hydrogen-low" normalized to "gemini-4-hydrogen" + thought_level="low"
+	// - thinking/text/tool_call/usage updates streamed
+	// - handle.Steer returns ErrSteerUnsupported
 	binDir := t.TempDir()
 	fakeAgy := filepath.Join(binDir, "agy")
-	script := `#!/bin/sh
-IFS= read -r line
-case "$line" in
-  *"turn1"*)
-    printf '{"event":"init","init":{"cwd":"/tmp"}}\n'
-    printf '{"event":"step_update","step_update":{"conversation_id":"conv-live","step_index":1,"state":"ACTIVE","step_type":"response","text_delta":"first-turn"}}\n'
-    sleep 0.15
-    printf '{"event":"result","result":{"conversation_id":"conv-live","status":"SUCCESS","response":"first-turn"}}\n'
-    ;;
-esac
-`
+	logFile := filepath.Join(binDir, "rpc.log")
+	script := fmt.Sprintf(`#!/bin/sh
+while IFS= read -r line; do
+  printf '%%s\n' "$line" >> %q
+  id=$(printf '%%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%%s,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"_meta":{"antigravity":{"systemPrompt":{"append":true}}}}}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":%%s,"result":{"sessionId":"agy-acp-1","configOptions":[{"id":"model","category":"model","currentValue":"gemini-4-neon","options":[{"value":"gemini-4-neon","name":"Gemini 4 Neon"},{"value":"gemini-4-hydrogen","name":"Gemini 4 Hydrogen"}]},{"id":"thought_level","category":"thought_level","currentValue":"high","options":[{"value":"low","name":"Low"},{"value":"high","name":"High"}]}]}}\n' "$id"
+      ;;
+    *'"method":"session/set_config_option"'*)
+      printf '{"jsonrpc":"2.0","id":%%s,"result":{"configOptions":[]}}\n' "$id"
+      ;;
+    *'"method":"session/prompt"'*)
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-acp-1","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"thinking..."}}}}\n'
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-acp-1","update":{"sessionUpdate":"tool_call","toolCallId":"tc-1","title":"read_file","rawInput":{"Path":"a.go"}}}}\n'
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-acp-1","update":{"sessionUpdate":"tool_call_update","toolCallId":"tc-1","status":"completed","rawOutput":"package main"}}}\n'
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-acp-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Hello AGY ACP"}}}}\n'
+      sleep 0.1
+      printf '{"jsonrpc":"2.0","id":%%s,"result":{"stopReason":"end_turn","usage":{"inputTokens":120,"cachedReadTokens":30,"outputTokens":25}}}\n' "$id"
+      ;;
+  esac
+done
+`, logFile)
 	if err := os.WriteFile(fakeAgy, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -119,24 +89,59 @@ esac
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	runner := &AntigravityRunner{Binary: fakeAgy}
-	handle, err := runner.Run(ctx, RunRequest{Prompt: "turn1"})
+	handle, err := runner.Run(ctx, RunRequest{
+		Model:        "gemini-4-hydrogen-low",
+		SystemPrompt: "CLOWDER_SYS_RULE",
+		Prompt:       "turn1",
+	})
 	if err != nil {
-		t.Fatalf("agy run failed: %v", err)
+		t.Fatalf("agy acp run failed: %v", err)
 	}
 	if err := handle.Steer(ctx, "turn2"); !errors.Is(err, ErrSteerUnsupported) {
-		t.Fatalf("expected ErrSteerUnsupported from agy handle.Steer, got %v", err)
+		t.Fatalf("expected ErrSteerUnsupported from agy acp handle.Steer, got %v", err)
 	}
-	var combined string
+
+	var sid, model, think, text, tool, toolOut string
+	var inTok, cacheRead, outTok int
 	for ev := range handle.Events() {
-		if ev.Kind == EventTextDelta {
-			combined += ev.Text
-		}
-		if ev.Kind == EventError {
+		switch ev.Kind {
+		case EventSessionInit:
+			sid = ev.SessionID
+			model = ev.Model
+		case EventThinkingDelta:
+			think += ev.Text
+		case EventTextDelta:
+			text += ev.Text
+		case EventToolUse:
+			tool = ev.ToolName
+		case EventToolResult:
+			toolOut = ev.ToolOutput
+		case EventUsage:
+			inTok, cacheRead, outTok = ev.InputTokens, ev.CacheReadTokens, ev.OutputTokens
+		case EventError:
 			t.Fatalf("unexpected error: %s", ev.Err)
 		}
 	}
-	if combined != "first-turn" {
-		t.Fatalf("expected first-turn, got %q", combined)
+	if sid != "agy-acp-1" || model != "gemini-4-hydrogen" || think != "thinking..." || text != "Hello AGY ACP" || tool != "read_file" || toolOut != "package main" || inTok != 120 || cacheRead != 30 || outTok != 25 {
+		t.Fatalf("unexpected agy acp events: sid=%q model=%q think=%q text=%q tool=%q out=%q usage=%d+%d/%d", sid, model, think, text, tool, toolOut, inTok, cacheRead, outTok)
+	}
+
+	rawLog, err := os.ReadFile(logFile)
+	if err != nil {
+		t.Fatalf("read rpc log: %v", err)
+	}
+	logStr := string(rawLog)
+	if !strings.Contains(logStr, `"append":"CLOWDER_SYS_RULE"`) {
+		t.Fatalf("expected systemPrompt.append in session/new, got:\n%s", logStr)
+	}
+	if strings.Contains(logStr, `<system>\nCLOWDER_SYS_RULE`) || strings.Contains(logStr, `<system>`) {
+		t.Fatalf("expected system prompt NOT duplicated into user prompt when append capability is active, got:\n%s", logStr)
+	}
+	if !strings.Contains(logStr, `"configId":"model","sessionId":"agy-acp-1","value":"gemini-4-hydrogen"`) {
+		t.Fatalf("expected legacy model normalized to gemini-4-hydrogen, got:\n%s", logStr)
+	}
+	if !strings.Contains(logStr, `"configId":"thought_level","sessionId":"agy-acp-1","value":"low"`) {
+		t.Fatalf("expected inferred effort low applied, got:\n%s", logStr)
 	}
 }
 
@@ -543,17 +548,6 @@ func TestFormatJSONRPCErrorPreservesDataDetail(t *testing.T) {
 	gotDedup := formatJSONRPCError(-32603, "already detailed", json.RawMessage(`"already detailed"`))
 	if gotDedup != "already detailed" {
 		t.Fatalf("expected no duplication, got %q", gotDedup)
-	}
-}
-
-func TestAgyStreamParserTopLevelErrorEvent(t *testing.T) {
-	p := &agyStreamParser{}
-	var got []Event
-	emit := func(ev Event) { got = append(got, ev) }
-
-	p.HandleLine([]byte(`{"event":"error","error":{"message":"NOT_FOUND (code 404): Requested entity was not found."}}`), emit)
-	if len(got) != 1 || got[0].Kind != EventError || !strings.Contains(got[0].Err, "Requested entity was not found") {
-		t.Fatalf("expected EventError from top-level error event, got %+v", got)
 	}
 }
 

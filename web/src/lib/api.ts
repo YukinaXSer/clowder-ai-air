@@ -368,6 +368,7 @@ export interface TopicAutoArchiveSweepResult {
 export interface RoutingDecision {
   targetAgentIds: string[];
   steeredAgentIds?: string[];
+  interruptedAgentIds?: string[];
   mode: "execute" | "ideate";
   critique: boolean;
   explicit: boolean;
