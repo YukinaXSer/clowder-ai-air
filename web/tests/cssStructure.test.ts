@@ -156,3 +156,25 @@ test("colocated component CSS and base layers do not accumulate dead classes", (
   }
   assert.deepEqual(dead, [], `Unused CSS classes found:\n${dead.join("\n")}`);
 });
+
+test("settings modal scrollable bodies keep flex scroll container rules", () => {
+  const modalCss = fs.readFileSync(
+    path.join(SRC_DIR, "components/SettingsModal.css"),
+    "utf8",
+  );
+  const bodyMatch = modalCss.match(/\.settings-body\s*\{([\s\S]*?)\}/);
+  assert.ok(bodyMatch, "SettingsModal.css must define .settings-body");
+  assert.match(bodyMatch[1], /flex:\s*1\b/);
+  assert.match(bodyMatch[1], /min-height:\s*0\b/);
+  assert.match(bodyMatch[1], /overflow-y:\s*auto\b/);
+
+  const generalCss = fs.readFileSync(
+    path.join(SRC_DIR, "components/GeneralSettingsTab.css"),
+    "utf8",
+  );
+  assert.match(
+    generalCss,
+    /\.settings-body\.settings-body-general\s*\{/,
+    "GeneralSettingsTab.css must override .settings-body spacing with higher specificity",
+  );
+});

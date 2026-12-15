@@ -85,6 +85,21 @@
   flex-shrink: 0;
 }
 
+.settings-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.settings-body > * {
+  flex-shrink: 0;
+}
+
 .settings-grid-2 {
   display: grid;
   grid-template-columns: 1fr 1fr;
