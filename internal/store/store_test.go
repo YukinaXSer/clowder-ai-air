@@ -578,3 +578,69 @@ func TestAutoProvisionAndSyncInstalledAgents(t *testing.T) {
 		t.Fatalf("expected idempotent sync, got %+v, err=%v", syncedAgain, err)
 	}
 }
+
+func TestUpdateStreamingProgressRespectsStreamingStatus(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(filepath.Join(t.TempDir(), "stream_progress.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer s.Close()
+
+	tp, err := s.CreateTopic(ctx, Topic{Title: "流式快照"}, nil)
+	if err != nil {
+		t.Fatalf("create topic: %v", err)
+	}
+	msg, err := s.CreateMessage(ctx, Message{
+		TopicID:    tp.ID,
+		SenderType: SenderAgent,
+		AgentID:    "claude",
+		Status:     StatusStreaming,
+	})
+	if err != nil {
+		t.Fatalf("create message: %v", err)
+	}
+
+	tools := []ToolEvent{
+		{ID: "think-1", Type: "thinking", ToolName: "Thinking", Output: "先查代码", Status: "ok"},
+		{ID: "t1", Type: "tool_use", ToolName: "Bash", Input: "ls", Status: "pending"},
+	}
+	if err := s.UpdateStreamingProgress(ctx, msg.ID, "", "先查代码", tools, false); err != nil {
+		t.Fatalf("update thinking/tools: %v", err)
+	}
+	got, err := s.GetMessage(ctx, msg.ID)
+	if err != nil {
+		t.Fatalf("get message: %v", err)
+	}
+	if got.Content != "" || got.Thinking != "先查代码" || len(got.ToolEvents) != 2 {
+		t.Fatalf("unexpected progress after non-content update: %+v", got)
+	}
+
+	if err := s.UpdateStreamingProgress(ctx, msg.ID, "部分回复", "先查代码", tools, true); err != nil {
+		t.Fatalf("update with content: %v", err)
+	}
+	got, err = s.GetMessage(ctx, msg.ID)
+	if err != nil {
+		t.Fatalf("get message after content update: %v", err)
+	}
+	if got.Content != "部分回复" {
+		t.Fatalf("expected partial content, got %q", got.Content)
+	}
+
+	// Once finalized, UpdateStreamingProgress must be a no-op.
+	msg.Content = "最终回复"
+	msg.Status = StatusComplete
+	if _, err := s.FinalizeMessage(ctx, msg); err != nil {
+		t.Fatalf("finalize: %v", err)
+	}
+	if err := s.UpdateStreamingProgress(ctx, msg.ID, "旧快照", "旧思考", nil, true); err != nil {
+		t.Fatalf("update after finalize should not error: %v", err)
+	}
+	got, err = s.GetMessage(ctx, msg.ID)
+	if err != nil {
+		t.Fatalf("get finalized: %v", err)
+	}
+	if got.Content != "最终回复" || got.Status != StatusComplete {
+		t.Fatalf("finalized message overwritten: %+v", got)
+	}
+}

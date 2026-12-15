@@ -1414,6 +1414,33 @@ func (s *Store) UpdateMessage(ctx context.Context, m Message) error {
 	return err
 }
 
+// UpdateStreamingProgress persists partial content, thinking, and tool events for an active
+// streaming message so crash recovery and hot-handover reads retain mid-turn progress.
+// It is guarded by status = 'streaming' so it never overwrites a finalized message.
+func (s *Store) UpdateStreamingProgress(ctx context.Context, messageID, content, thinking string, toolEvents []ToolEvent, updateContent bool) error {
+	if messageID == "" {
+		return nil
+	}
+	if toolEvents == nil {
+		toolEvents = []ToolEvent{}
+	}
+	toolsJSON := marshalJSON(toolEvents, "[]")
+	if updateContent {
+		_, err := s.db.ExecContext(ctx, `
+			UPDATE messages SET content = ?, thinking = ?, tool_events_json = ?
+			WHERE id = ? AND status = ?`,
+			content, thinking, toolsJSON, messageID, string(StatusStreaming),
+		)
+		return err
+	}
+	_, err := s.db.ExecContext(ctx, `
+		UPDATE messages SET thinking = ?, tool_events_json = ?
+		WHERE id = ? AND status = ?`,
+		thinking, toolsJSON, messageID, string(StatusStreaming),
+	)
+	return err
+}
+
 // FinalizeMessage persists a completed/errored/interrupted message and commits its final timeline
 // position. If newer messages were appended while this message was streaming, it is atomically
 // promoted to MAX(seq)+1 so causal order, unread counts, and peer LastSeenSeq watermarks remain exact.

@@ -742,3 +742,137 @@ func TestTopicTitleSourceAPI(t *testing.T) {
 		t.Fatalf("expected manual titleSource after PATCH, got %+v", updated)
 	}
 }
+
+func TestHTTPListMessagesHydratesActiveStreamAndRev(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "hydrate-http.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	ctx := context.Background()
+	_, err = st.CreateAgent(ctx, store.Agent{
+		ID: "claude", Name: "claude", DisplayName: "Claude", Adapter: "mock", Aliases: []string{"claude"}, Available: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	midTurn := make(chan struct{})
+	release := make(chan struct{})
+	mock := runtime.NewMockRunner()
+	mock.Handler = func(runCtx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
+		emit(runtime.Event{Kind: runtime.EventThinkingDelta, Text: "分析结构"})
+		emit(runtime.Event{Kind: runtime.EventToolUse, ToolUseID: "u1", ToolName: "Bash", ToolInput: "go test"})
+		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "已完成一半"})
+		close(midTurn)
+		select {
+		case <-release:
+		case <-runCtx.Done():
+			return
+		}
+		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "，全部通过。"})
+	}
+	reg := runtime.NewDefaultRegistry()
+	reg.Register("mock", mock)
+	eng := engine.New(st, reg)
+	srv := New(st, eng, reg)
+	defer srv.Close()
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	tp, err := st.CreateTopic(ctx, store.Topic{Title: "切换恢复"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sseCtx, sseCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer sseCancel()
+	sseReq, _ := http.NewRequestWithContext(sseCtx, http.MethodGet, ts.URL+"/api/v1/topics/"+tp.ID+"/events", nil)
+	sseResp, err := http.DefaultClient.Do(sseReq)
+	if err != nil {
+		t.Fatalf("sse connect: %v", err)
+	}
+	defer sseResp.Body.Close()
+
+	type revFrame struct {
+		Rev int64 `json:"rev"`
+	}
+	lastSSERev := make(chan int64, 16)
+	doneSSE := make(chan struct{})
+	go func() {
+		scanner := bufio.NewScanner(sseResp.Body)
+		var evType string
+		for scanner.Scan() {
+			line := scanner.Text()
+			if strings.HasPrefix(line, "event: ") {
+				evType = strings.TrimPrefix(line, "event: ")
+			} else if strings.HasPrefix(line, "data: ") && (evType == "delta" || evType == "tool_event") {
+				var f revFrame
+				if json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &f) == nil && f.Rev > 0 {
+					lastSSERev <- f.Rev
+				}
+			} else if evType == "message_done" {
+				close(doneSSE)
+				return
+			}
+		}
+	}()
+
+	postBody, _ := json.Marshal(map[string]string{"content": "@claude 开始干活", "senderName": "政东"})
+	postResp, err := http.Post(ts.URL+"/api/v1/topics/"+tp.ID+"/messages", "application/json", bytes.NewReader(postBody))
+	if err != nil || postResp.StatusCode != http.StatusCreated {
+		t.Fatalf("post failed: err=%v status=%v", err, postResp.StatusCode)
+	}
+	_ = postResp.Body.Close()
+
+	select {
+	case <-midTurn:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for mid-turn")
+	}
+
+	// Simulate user switching to another topic and switching back: GET /messages mid-turn.
+	msgResp, err := http.Get(ts.URL + "/api/v1/topics/" + tp.ID + "/messages")
+	if err != nil {
+		t.Fatalf("get messages: %v", err)
+	}
+	var payload struct {
+		Messages []store.Message `json:"messages"`
+	}
+	if err := json.NewDecoder(msgResp.Body).Decode(&payload); err != nil {
+		t.Fatalf("decode messages: %v", err)
+	}
+	_ = msgResp.Body.Close()
+
+	if len(payload.Messages) != 2 {
+		t.Fatalf("expected 2 messages, got %d", len(payload.Messages))
+	}
+	live := payload.Messages[1]
+	if live.Status != store.StatusStreaming || live.Content != "已完成一半" || live.Thinking != "分析结构" || len(live.ToolEvents) != 2 {
+		t.Fatalf("expected hydrated mid-turn streaming state, got %+v", live)
+	}
+	if live.StreamRev < 3 {
+		t.Fatalf("expected streamRev >= 3, got %d", live.StreamRev)
+	}
+
+	// Drain initial SSE revs and verify monotonic rev values match.
+	var maxRev int64
+	for len(lastSSERev) > 0 {
+		r := <-lastSSERev
+		if r > maxRev {
+			maxRev = r
+		}
+	}
+	if maxRev != live.StreamRev {
+		t.Fatalf("expected SSE rev (%d) to match REST streamRev (%d)", maxRev, live.StreamRev)
+	}
+
+	close(release)
+	select {
+	case <-doneSSE:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for message_done")
+	}
+	eng.Wait()
+}

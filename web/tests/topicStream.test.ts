@@ -1,0 +1,123 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import type { Message } from "../src/lib/api.ts";
+import {
+  applyTopicStreamEvent,
+  reconcileTopicMessagesSnapshot,
+  type TopicStreamEvent,
+} from "../src/lib/topicStream.ts";
+
+function makeMsg(overrides: Partial<Message>): Message {
+  return {
+    id: overrides.id ?? "m1",
+    topicId: overrides.topicId ?? "t1",
+    seq: overrides.seq ?? 1,
+    senderType: overrides.senderType ?? "agent",
+    agentId: overrides.agentId ?? "antigravity",
+    content: overrides.content ?? "",
+    thinking: overrides.thinking,
+    toolEvents: overrides.toolEvents,
+    status: overrides.status ?? "streaming",
+    streamRev: overrides.streamRev,
+    createdAt: overrides.createdAt ?? "2026-12-15T12:48:00Z",
+  };
+}
+
+test("reconcileTopicMessagesSnapshot deduplicates events covered by streamRev and replays newer ones", () => {
+  const snapshot: Message[] = [
+    makeMsg({ id: "u1", seq: 1, senderType: "user", status: "complete", content: "开始" }),
+    makeMsg({
+      id: "m1",
+      seq: 2,
+      status: "streaming",
+      streamRev: 3,
+      thinking: "先读代码",
+      toolEvents: [
+        { id: "think-1", type: "thinking", toolName: "Thinking", output: "先读代码", status: "ok", timestamp: "" },
+        { id: "t1", type: "tool_use", toolName: "Read", input: "a.ts", status: "pending", timestamp: "" },
+      ],
+      content: "一半",
+    }),
+  ];
+
+  const buffered: TopicStreamEvent[] = [
+    // Rev 2 & 3 already included in REST snapshot -> must NOT be duplicated.
+    {
+      type: "tool_event",
+      data: {
+        messageId: "m1",
+        agentId: "antigravity",
+        rev: 2,
+        event: { id: "t1", type: "tool_use", toolName: "Read", input: "a.ts", status: "pending", timestamp: "" },
+      },
+    },
+    {
+      type: "delta",
+      delta: { messageId: "m1", agentId: "antigravity", kind: "text", text: "一半", rev: 3 },
+    },
+    // Rev 4 & 5 arrived after REST snapshot -> must be applied in order.
+    {
+      type: "tool_event",
+      data: {
+        messageId: "m1",
+        agentId: "antigravity",
+        rev: 4,
+        event: { id: "t1", type: "tool_result", toolName: "Read", output: "ok", status: "ok", timestamp: "" },
+      },
+    },
+    {
+      type: "delta",
+      delta: { messageId: "m1", agentId: "antigravity", kind: "text", text: "，继续输出", rev: 5 },
+    },
+  ];
+
+  const out = reconcileTopicMessagesSnapshot(snapshot, buffered);
+  assert.equal(out.length, 2);
+  assert.equal(out[1].content, "一半，继续输出");
+  assert.equal(out[1].toolEvents?.length, 3);
+  assert.equal(out[1].streamRev, 5);
+});
+
+test("reconcileTopicMessagesSnapshot ignores stale buffered deltas if snapshot already finalized", () => {
+  const snapshot: Message[] = [
+    makeMsg({
+      id: "m1",
+      seq: 2,
+      status: "complete",
+      content: "最终回答",
+      toolEvents: [],
+    }),
+  ];
+
+  const buffered: TopicStreamEvent[] = [
+    {
+      type: "delta",
+      delta: { messageId: "m1", agentId: "antigravity", kind: "text", text: "旧增量", rev: 9 },
+    },
+  ];
+
+  const out = reconcileTopicMessagesSnapshot(snapshot, buffered);
+  assert.equal(out[0].status, "complete");
+  assert.equal(out[0].content, "最终回答");
+});
+
+test("applyTopicStreamEvent appends new message_created and settles with message_done", () => {
+  let items: Message[] = [];
+  items = applyTopicStreamEvent(items, {
+    type: "message_created",
+    message: makeMsg({ id: "m2", seq: 2, status: "streaming" }),
+  });
+  items = applyTopicStreamEvent(items, {
+    type: "delta",
+    delta: { messageId: "m2", agentId: "antigravity", kind: "thinking", text: "思考", stepId: "think-1", rev: 1 },
+  });
+  assert.equal(items[0].thinking, "思考");
+  assert.equal(items[0].toolEvents?.length, 1);
+
+  items = applyTopicStreamEvent(items, {
+    type: "message_done",
+    message: makeMsg({ id: "m2", seq: 2, status: "complete", content: "完成" }),
+  });
+  assert.equal(items[0].status, "complete");
+  assert.equal(items[0].content, "完成");
+});

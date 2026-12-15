@@ -179,6 +179,8 @@ func (e *Engine) EnterDrainMode(bridge *handoff.BridgeServer) {
 	}
 	e.mu.Unlock()
 
+	e.FlushActiveStreams()
+
 	if bridge != nil {
 		e.broker.SetTap(func(topicID string, ev SSEEvent) {
 			raw, err := json.Marshal(ev.Data)

@@ -280,6 +280,7 @@ export interface Message {
   routingNote?: string;
   pingReason?: string;
   status: "streaming" | "complete" | "error" | "interrupted";
+  streamRev?: number;
   triggerMessageId?: string;
   hopDepth?: number;
   usage?: Usage;
@@ -1700,8 +1701,9 @@ export interface TopicSSEHandlers {
     kind: "text" | "thinking";
     text: string;
     stepId?: string;
+    rev?: number;
   }) => void;
-  onToolEvent?: (d: { messageId: string; agentId: string; event: ToolEvent }) => void;
+  onToolEvent?: (d: { messageId: string; agentId: string; event: ToolEvent; rev?: number }) => void;
   onMessageWorksUpdated?: (d: { messageId: string; workRefs: WorkCardRef[] }) => void;
   onMessageDone?: (m: Message) => void;
   onTopicUpdated?: (t: Topic) => void;

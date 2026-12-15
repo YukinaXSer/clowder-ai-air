@@ -329,6 +329,7 @@ type Message struct {
 	RoutingNote      string         `json:"routingNote,omitempty"`
 	PingReason       string         `json:"pingReason,omitempty"`
 	Status           MessageStatus  `json:"status"`
+	StreamRev        int64          `json:"streamRev,omitempty"`
 	TriggerMessageID string         `json:"triggerMessageId,omitempty"`
 	HopDepth         int            `json:"hopDepth,omitempty"`
 	Usage            *Usage         `json:"usage,omitempty"`

@@ -1062,6 +1062,7 @@ func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
+	s.engine.HydrateStreamingMessages(topicID, msgs)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"messages":     msgs,
 		"activeAgents": s.engine.ActiveAgents(topicID),

@@ -38,6 +38,11 @@ import {
   type WorkVersion,
 } from "./lib/api";
 import {
+  applyTopicStreamEvent,
+  reconcileTopicMessagesSnapshot,
+  type TopicStreamEvent,
+} from "./lib/topicStream";
+import {
   DEFAULT_CAT_CAFE_PRESETS,
   UIStyleContext,
   getStyleCopy,
@@ -122,15 +127,6 @@ function readInitialTheme(): ThemePref {
   const saved = localStorage.getItem("clowder-theme");
   if (saved === "dark" || saved === "system" || saved === "light") return saved;
   return "light";
-}
-
-function sortTimelineMessages(list: Message[]): Message[] {
-  return [...list].sort((a, b) => {
-    const aLive = a.status === "streaming" ? 1 : 0;
-    const bLive = b.status === "streaming" ? 1 : 0;
-    if (aLive !== bLive) return aLive - bLive;
-    return a.seq - b.seq;
-  });
 }
 
 export function App() {
@@ -590,22 +586,6 @@ export function App() {
     };
   }, []);
 
-  const loadTopicData = useCallback(async (topicId: string): Promise<boolean> => {
-    try {
-      const msgRes = await api.listMessages(topicId);
-      if (activeTopicIdRef.current !== topicId) return false;
-      setTopicMessages({
-        topicId,
-        items: sortTimelineMessages(msgRes.messages),
-        loaded: true,
-      });
-      setActiveAgents(msgRes.activeAgents);
-      return true;
-    } catch {
-      return false;
-    }
-  }, []);
-
   useEffect(() => {
     void refreshUIStyle();
     void refreshAgents();
@@ -862,15 +842,56 @@ export function App() {
     const topicId = activeTopicId;
     let cancelled = false;
     let fetchedOnce = false;
+    let syncToken = 0;
+    let activeSync: { token: number; events: TopicStreamEvent[] } | null = {
+      token: 0,
+      events: [],
+    };
 
     setTopicMessages((prev) =>
       prev.topicId === topicId ? prev : { topicId, items: [], loaded: false },
     );
     setActiveAgents([]);
 
+    const syncMessagesSnapshot = async (): Promise<boolean> => {
+      const token = ++syncToken;
+      const priorEvents = activeSync && activeSync.token === 0 ? activeSync.events : [];
+      activeSync = { token, events: priorEvents };
+      try {
+        const msgRes = await api.listMessages(topicId);
+        if (cancelled || activeTopicIdRef.current !== topicId) return false;
+        const buffered = activeSync && activeSync.token === token ? activeSync.events : [];
+        if (activeSync && activeSync.token === token) {
+          activeSync = null;
+        }
+        setTopicMessages({
+          topicId,
+          items: reconcileTopicMessagesSnapshot(msgRes.messages, buffered),
+          loaded: true,
+        });
+        setActiveAgents(msgRes.activeAgents);
+        return true;
+      } catch {
+        if (activeSync && activeSync.token === token) {
+          activeSync = null;
+        }
+        return false;
+      }
+    };
+
+    const dispatchStreamEvent = (ev: TopicStreamEvent) => {
+      if (activeSync) {
+        activeSync.events.push(ev);
+      }
+      setTopicMessages((prev) => {
+        if (prev.topicId !== topicId) return prev;
+        return { ...prev, items: applyTopicStreamEvent(prev.items, ev) };
+      });
+    };
+
     const fetchAndMarkRead = () => {
       fetchedOnce = true;
-      void loadTopicData(topicId).then((ok) => {
+      void syncMessagesSnapshot().then((ok) => {
         if (!cancelled && ok && !creatingNewTopicRef.current) {
           markReadIfVisible(topicId);
         }
@@ -894,16 +915,12 @@ export function App() {
         },
         onReconnect: () => {
           if (!cancelled) {
-            void loadTopicData(topicId);
+            void syncMessagesSnapshot();
             setFsReconnectTick((n) => n + 1);
           }
         },
         onMessageCreated: (m) => {
-          setTopicMessages((prev) => {
-            if (prev.topicId !== topicId) return prev;
-            if (prev.items.some((x) => x.id === m.id)) return prev;
-            return { ...prev, items: sortTimelineMessages([...prev.items, m]) };
-          });
+          dispatchStreamEvent({ type: "message_created", message: m });
           if (
             !creatingNewTopicRef.current &&
             m.senderType === "event" &&
@@ -915,82 +932,22 @@ export function App() {
           void refreshTopics();
         },
         onDelta: (d) => {
-          setTopicMessages((prev) => {
-            if (prev.topicId !== topicId) return prev;
-            return {
-              ...prev,
-              items: prev.items.map((m) => {
-                if (m.id !== d.messageId) return m;
-                if (d.kind === "thinking") {
-                  const nextThinking = (m.thinking ?? "") + d.text;
-                  if (!d.text) {
-                    return { ...m, thinking: nextThinking };
-                  }
-                  const existing = m.toolEvents ?? [];
-                  const targetId = d.stepId;
-                  let nextEvents = existing;
-                  if (targetId) {
-                    const idx = existing.findIndex(
-                      (ev) => ev.type === "thinking" && ev.id === targetId,
-                    );
-                    if (idx >= 0) {
-                      nextEvents = existing.map((ev, i) =>
-                        i === idx ? { ...ev, output: (ev.output ?? "") + d.text } : ev,
-                      );
-                    } else {
-                      nextEvents = [
-                        ...existing,
-                        {
-                          id: targetId,
-                          type: "thinking",
-                          toolName: "Thinking",
-                          output: d.text,
-                          status: "ok",
-                          timestamp: new Date().toISOString(),
-                        },
-                      ];
-                    }
-                  }
-                  return { ...m, thinking: nextThinking, toolEvents: nextEvents };
-                }
-                return { ...m, content: m.content + d.text };
-              }),
-            };
-          });
+          dispatchStreamEvent({ type: "delta", delta: d });
         },
         onToolEvent: (d) => {
-          setTopicMessages((prev) => {
-            if (prev.topicId !== topicId) return prev;
-            return {
-              ...prev,
-              items: prev.items.map((m) =>
-                m.id === d.messageId
-                  ? { ...m, toolEvents: [...(m.toolEvents ?? []), d.event] }
-                  : m,
-              ),
-            };
-          });
+          dispatchStreamEvent({ type: "tool_event", data: d });
           if (d.event.type === "tool_use") {
             scheduleWorktreeRefresh(topicId);
           }
         },
         onMessageWorksUpdated: ({ messageId, workRefs }) => {
-          setTopicMessages((prev) => {
-            if (prev.topicId !== topicId) return prev;
-            return {
-              ...prev,
-              items: prev.items.map((m) => (m.id === messageId ? { ...m, workRefs } : m)),
-            };
+          dispatchStreamEvent({
+            type: "message_works_updated",
+            data: { messageId, workRefs },
           });
         },
         onMessageDone: (done) => {
-          setTopicMessages((prev) => {
-            if (prev.topicId !== topicId) return prev;
-            return {
-              ...prev,
-              items: sortTimelineMessages(prev.items.map((m) => (m.id === done.id ? done : m))),
-            };
-          });
+          dispatchStreamEvent({ type: "message_done", message: done });
           scheduleWorktreeRefresh(topicId);
           if (
             !creatingNewTopicRef.current &&
@@ -1060,7 +1017,7 @@ export function App() {
       window.clearTimeout(fallbackTimer);
       unsub();
     };
-  }, [activeTopicId, watchClientId, loadTopicData, markReadIfVisible, refreshTopics, scheduleWorktreeRefresh]);
+  }, [activeTopicId, watchClientId, markReadIfVisible, refreshTopics, scheduleWorktreeRefresh]);
 
   // Clear unread when switching back to the browser tab while viewing an unread topic.
   useEffect(() => {

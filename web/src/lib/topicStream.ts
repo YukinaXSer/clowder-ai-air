@@ -1,0 +1,136 @@
+import type { Message, ToolEvent, WorkCardRef } from "./api.ts";
+
+export type TopicStreamEvent =
+  | { type: "message_created"; message: Message }
+  | {
+      type: "delta";
+      delta: {
+        messageId: string;
+        agentId: string;
+        kind: "text" | "thinking";
+        text: string;
+        stepId?: string;
+        rev?: number;
+      };
+    }
+  | {
+      type: "tool_event";
+      data: {
+        messageId: string;
+        agentId: string;
+        event: ToolEvent;
+        rev?: number;
+      };
+    }
+  | {
+      type: "message_works_updated";
+      data: { messageId: string; workRefs: WorkCardRef[] };
+    }
+  | { type: "message_done"; message: Message };
+
+export function sortTimelineMessages(list: Message[]): Message[] {
+  return [...list].sort((a, b) => {
+    const aLive = a.status === "streaming" ? 1 : 0;
+    const bLive = b.status === "streaming" ? 1 : 0;
+    if (aLive !== bLive) return aLive - bLive;
+    return a.seq - b.seq;
+  });
+}
+
+export function applyTopicStreamEvent(items: Message[], ev: TopicStreamEvent): Message[] {
+  switch (ev.type) {
+    case "message_created": {
+      if (items.some((x) => x.id === ev.message.id)) return items;
+      return sortTimelineMessages([...items, ev.message]);
+    }
+    case "delta": {
+      const d = ev.delta;
+      let changed = false;
+      const next = items.map((m) => {
+        if (m.id !== d.messageId) return m;
+        if (m.status !== "streaming") return m;
+        if (typeof d.rev === "number" && d.rev <= (m.streamRev ?? 0)) return m;
+        changed = true;
+        const nextRev = typeof d.rev === "number" ? d.rev : m.streamRev;
+        if (d.kind === "thinking") {
+          const nextThinking = (m.thinking ?? "") + d.text;
+          if (!d.text) {
+            return { ...m, thinking: nextThinking, streamRev: nextRev };
+          }
+          const existing = m.toolEvents ?? [];
+          const targetId = d.stepId;
+          let nextEvents = existing;
+          if (targetId) {
+            const idx = existing.findIndex((x) => x.type === "thinking" && x.id === targetId);
+            if (idx >= 0) {
+              nextEvents = existing.map((x, i) =>
+                i === idx ? { ...x, output: (x.output ?? "") + d.text } : x,
+              );
+            } else {
+              nextEvents = [
+                ...existing,
+                {
+                  id: targetId,
+                  type: "thinking",
+                  toolName: "Thinking",
+                  output: d.text,
+                  status: "ok",
+                  timestamp: new Date().toISOString(),
+                },
+              ];
+            }
+          }
+          return { ...m, thinking: nextThinking, toolEvents: nextEvents, streamRev: nextRev };
+        }
+        return { ...m, content: m.content + d.text, streamRev: nextRev };
+      });
+      return changed ? next : items;
+    }
+    case "tool_event": {
+      const d = ev.data;
+      let changed = false;
+      const next = items.map((m) => {
+        if (m.id !== d.messageId) return m;
+        if (m.status !== "streaming") return m;
+        if (typeof d.rev === "number" && d.rev <= (m.streamRev ?? 0)) return m;
+        changed = true;
+        return {
+          ...m,
+          toolEvents: [...(m.toolEvents ?? []), d.event],
+          streamRev: typeof d.rev === "number" ? d.rev : m.streamRev,
+        };
+      });
+      return changed ? next : items;
+    }
+    case "message_works_updated": {
+      const { messageId, workRefs } = ev.data;
+      let changed = false;
+      const next = items.map((m) => {
+        if (m.id !== messageId) return m;
+        if (workRefs.length < (m.workRefs?.length ?? 0)) return m;
+        changed = true;
+        return { ...m, workRefs };
+      });
+      return changed ? next : items;
+    }
+    case "message_done": {
+      const done = ev.message;
+      const exists = items.some((m) => m.id === done.id);
+      const next = exists
+        ? items.map((m) => (m.id === done.id ? done : m))
+        : [...items, done];
+      return sortTimelineMessages(next);
+    }
+  }
+}
+
+export function reconcileTopicMessagesSnapshot(
+  snapshot: Message[],
+  bufferedEvents: TopicStreamEvent[],
+): Message[] {
+  let next = sortTimelineMessages(snapshot);
+  for (const ev of bufferedEvents) {
+    next = applyTopicStreamEvent(next, ev);
+  }
+  return next;
+}
