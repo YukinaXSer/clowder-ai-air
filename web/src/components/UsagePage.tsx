@@ -39,13 +39,13 @@ type TrendStyle = "bars" | "line";
 type SplitBy = "model" | "agent" | "project";
 
 const SERIES_PALETTE = [
-  "#6366f1",
-  "#2383e2",
-  "#0f7b6c",
-  "#d97706",
+  "var(--blue)",
+  "var(--green)",
+  "var(--amber)",
+  "#0ea5e9",
   "#e0608f",
   "#8b5cf6",
-  "#0ea5e9",
+  "#64748b",
   "#94a3b8",
 ];
 
@@ -881,7 +881,7 @@ function OverviewTab({
                       <div className="usage-row-who">
                         <span
                           className="usage-row-dot"
-                          style={{ background: ag.color || "#6366f1" }}
+                          style={{ background: ag.color || "var(--blue)" }}
                         />
                         <div className="usage-row-text">
                           <span className="usage-row-name">{ag.name}</span>
@@ -897,7 +897,7 @@ function OverviewTab({
                             className="usage-row-fill"
                             style={{
                               width: `${Math.max(2, Math.round(share * 100))}%`,
-                              background: ag.color || "#7c77ee",
+                              background: ag.color || "var(--blue)",
                             }}
                           />
                         </div>
@@ -1245,7 +1245,7 @@ function QuotaSparkline({
 
   return (
     <svg className="usage-quota-spark" viewBox={`0 0 ${W} ${H}`} aria-hidden="true">
-      <path d={d} fill="none" stroke="#6366f1" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+      <path d={d} fill="none" stroke="var(--blue)" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   );
 }
@@ -2223,7 +2223,7 @@ function TopicsTab({
                     width={14}
                     height={h}
                     rx={2.5}
-                    fill={hb.calls > 0 ? "#6366f1" : "var(--subtle)"}
+                    fill={hb.calls > 0 ? "var(--blue)" : "var(--hairline)"}
                     opacity={hb.calls > 0 ? 0.8 : 1}
                   >
                     <title>{`${String(hb.hour).padStart(2, "0")}:00 · ${hb.calls} 次调用 · ${fmtNum(hb.tokens)} tokens`}</title>
@@ -2293,7 +2293,7 @@ function TopicsTab({
                         className="usage-row-fill"
                         style={{
                           width: `${Math.max(3, Math.round((a.totals.totalTokens / maxA) * 100))}%`,
-                          background: a.color || "#6366f1",
+                          background: a.color || "var(--blue)",
                         }}
                       />
                     </div>

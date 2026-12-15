@@ -492,7 +492,7 @@
 .acct-q-fill {
   height: 100%;
   border-radius: 99px;
-  background: var(--green);
+  background: var(--blue);
 }
 
 .acct-q-fill.is-warn { background: var(--amber); }

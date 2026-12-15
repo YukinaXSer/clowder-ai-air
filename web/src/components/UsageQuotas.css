@@ -231,7 +231,7 @@
   flex: 1;
   height: 6px;
   border-radius: 99px;
-  background: var(--subtle);
+  background: var(--hairline);
   overflow: hidden;
 }
 
@@ -242,7 +242,7 @@
 }
 
 .usage-quota-fill.is-ok {
-  background: #6366f1;
+  background: var(--blue);
 }
 
 .usage-quota-fill.is-warn {

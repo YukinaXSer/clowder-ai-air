@@ -330,20 +330,16 @@
 }
 
 .usage-bar-main {
-  fill: #bcb7f7;
+  fill: color-mix(in srgb, var(--blue) 36%, var(--paper));
   transition: fill 0.12s ease;
 }
 
 .usage-bar-cap {
-  fill: #5b54e8;
+  fill: var(--blue);
 }
 
 :root[data-theme="dark"] .usage-bar-main {
-  fill: rgba(139, 134, 246, 0.45);
-}
-
-:root[data-theme="dark"] .usage-bar-cap {
-  fill: #8f89ff;
+  fill: color-mix(in srgb, var(--blue) 42%, var(--paper));
 }
 
 .usage-axis-labels {
@@ -470,14 +466,14 @@
   flex: 1;
   height: 5px;
   border-radius: 99px;
-  background: var(--subtle);
+  background: var(--hairline);
   overflow: hidden;
 }
 
 .usage-row-fill {
   height: 100%;
   border-radius: 99px;
-  background: #7c77ee;
+  background: var(--blue);
 }
 
 .usage-row-share {
@@ -671,35 +667,35 @@
 }
 
 .usage-heat-cell.l1 {
-  background: #dddbfc;
+  background: color-mix(in srgb, var(--blue) 18%, var(--paper));
 }
 
 .usage-heat-cell.l2 {
-  background: #b5b0f7;
+  background: color-mix(in srgb, var(--blue) 38%, var(--paper));
 }
 
 .usage-heat-cell.l3 {
-  background: #7f78ee;
+  background: color-mix(in srgb, var(--blue) 66%, var(--paper));
 }
 
 .usage-heat-cell.l4 {
-  background: #4e46dc;
+  background: var(--blue);
 }
 
 :root[data-theme="dark"] .usage-heat-cell.l1 {
-  background: rgba(127, 120, 238, 0.22);
+  background: color-mix(in srgb, var(--blue) 22%, var(--paper));
 }
 
 :root[data-theme="dark"] .usage-heat-cell.l2 {
-  background: rgba(127, 120, 238, 0.44);
+  background: color-mix(in srgb, var(--blue) 44%, var(--paper));
 }
 
 :root[data-theme="dark"] .usage-heat-cell.l3 {
-  background: rgba(127, 120, 238, 0.72);
+  background: color-mix(in srgb, var(--blue) 72%, var(--paper));
 }
 
 :root[data-theme="dark"] .usage-heat-cell.l4 {
-  background: #948eff;
+  background: var(--blue);
 }
 
 .usage-heat-foot {
