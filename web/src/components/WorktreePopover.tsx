@@ -14,7 +14,7 @@ import type {
   WorktreeAgent,
   WorktreeEntry,
 } from "../lib/api";
-import { AgentAvatar } from "./AgentAvatar";
+import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
 import { shortenHomePath } from "./FolderPickerPopover";
 import "./WorktreePopover.css";
 
@@ -154,7 +154,7 @@ export function WorktreePopover({
             <span className="working-avatar-stack">
               {visibleWorkingAgents.map((a) => (
                 <span key={a.id} className="working-avatar-item">
-                  <AgentAvatar agent={a} size={19} />
+                  <AgentAvatar agent={a} size={AVATAR_SIZE.compact} />
                 </span>
               ))}
             </span>
@@ -174,7 +174,7 @@ export function WorktreePopover({
           <span className="working-avatar-stack">
             {visibleWorkingAgents.map((a) => (
               <span key={a.id} className="working-avatar-item">
-                <AgentAvatar agent={a} size={19} />
+                <AgentAvatar agent={a} size={AVATAR_SIZE.compact} />
               </span>
             ))}
           </span>
@@ -393,7 +393,7 @@ export function WorktreePopover({
                       className="wt-agent-av"
                       title={tip}
                     >
-                      <AgentAvatar agent={ag} size={20} />
+                      <AgentAvatar agent={ag} size={AVATAR_SIZE.control} />
                       {wa.working && <span className="wt-agent-working-dot" />}
                     </span>
                   );
@@ -481,7 +481,7 @@ export function WorktreePopover({
               <span className="working-avatar-stack">
                 {visibleWorkingAgents.map((a) => (
                   <span key={a.id} className="working-avatar-item">
-                    <AgentAvatar agent={a} size={18} />
+                    <AgentAvatar agent={a} size={AVATAR_SIZE.compact} />
                   </span>
                 ))}
               </span>
@@ -522,7 +522,7 @@ export function WorktreePopover({
                         className="wt-pill-peer-av"
                         title={`${p.agent.displayName} 活跃于 ${p.branch}`}
                       >
-                        <AgentAvatar agent={p.agent} size={18} />
+                        <AgentAvatar agent={p.agent} size={AVATAR_SIZE.compact} />
                         <span className="wt-agent-working-dot is-sm" />
                       </span>
                     ))}

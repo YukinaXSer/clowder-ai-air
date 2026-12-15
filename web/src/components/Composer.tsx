@@ -43,7 +43,7 @@ import {
 } from "../lib/composerCompletion";
 import { isImeComposing } from "../lib/ime";
 import { findCatCafePreset, getStyleCopy, useUIStyle } from "../lib/uiStyle";
-import { AgentAvatar, formatHarnessModel } from "./AgentAvatar";
+import { AVATAR_SIZE, AgentAvatar, formatHarnessModel } from "./AgentAvatar";
 import { RichComposerInput, type RichComposerHandle } from "./RichComposerInput";
 import { ImageLightbox } from "./markdown/FilePreviewModal";
 import { MemberMentionPicker } from "./MemberMentionPicker";
@@ -827,7 +827,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
             >
               <span style={{ display: "flex", alignItems: "center", gap: 7, minWidth: 0 }}>
                 {item.agent ? (
-                  <AgentAvatar agent={item.agent} size={22} showHarnessCorner />
+                  <AgentAvatar agent={item.agent} size={AVATAR_SIZE.control} showHarnessCorner />
                 ) : (
                   <span className="dot" style={{ background: "var(--blue)" }} />
                 )}

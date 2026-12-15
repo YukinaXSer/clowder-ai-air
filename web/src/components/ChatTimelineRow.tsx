@@ -18,7 +18,7 @@ import { memo } from "react";
 import { type Agent, type Attachment, type Message, type Work } from "../lib/api";
 import { buildMessageTimeline } from "../lib/messageTimeline";
 import { collectMessageWorkRefs } from "../lib/works";
-import { AgentAvatar, getHarnessInfo } from "./AgentAvatar";
+import { AVATAR_SIZE, AgentAvatar, getHarnessInfo } from "./AgentAvatar";
 import type { HarnessLoginRequest } from "./HarnessLoginModal";
 import { MessageWorkCard } from "./MessageWorkCard";
 import { ProcessSteps } from "./ProcessSteps";
@@ -571,7 +571,7 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
             adapter: "claude",
           }
         }
-        size={36}
+        size={AVATAR_SIZE.message}
         showHarnessCorner
       />
 

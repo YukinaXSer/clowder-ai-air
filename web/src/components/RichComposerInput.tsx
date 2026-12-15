@@ -28,7 +28,7 @@ import {
   serializeEditorDom,
   setSelectionFromTextOffsets,
 } from "../lib/richEditorDom";
-import { AgentAvatar } from "./AgentAvatar";
+import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
 
 export interface RichComposerHandle {
   focus: () => void;
@@ -56,7 +56,7 @@ function renderPillInner(seg: HighlightSegment) {
   if (seg.kind === "mention" && seg.agent) {
     return (
       <>
-        <AgentAvatar agent={seg.agent} size={16} />
+        <AgentAvatar agent={seg.agent} size={AVATAR_SIZE.inline} />
         <span className="composer-pill-label">
           {seg.agent.displayName || seg.agent.name}
         </span>

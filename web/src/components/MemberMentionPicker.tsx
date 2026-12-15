@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { Agent, CatCafePreset, RoutingDecision } from "../lib/api";
 import { summarizeRoutingPreview } from "../lib/routingPreview";
 import { findCatCafePreset, useUIStyle } from "../lib/uiStyle";
-import { AgentAvatar, formatHarnessModel } from "./AgentAvatar";
+import { AVATAR_SIZE, AgentAvatar, formatHarnessModel } from "./AgentAvatar";
 import "./MemberMentionPicker.css";
 
 interface MemberMentionPickerProps {
@@ -241,7 +241,7 @@ export function MemberMentionPicker({
             <span className="mention-avatar-stack is-selected-stack">
               {stackAgents.map((a) => (
                 <span key={a.id} className="mention-stack-item">
-                  <AgentAvatar agent={a} size={18} />
+                  <AgentAvatar agent={a} size={AVATAR_SIZE.compact} />
                 </span>
               ))}
               {overflowCount > 0 && (
@@ -262,7 +262,7 @@ export function MemberMentionPicker({
             <span className="mention-avatar-stack">
               {stackAgents.map((a) => (
                 <span key={a.id} className="mention-stack-item">
-                  <AgentAvatar agent={a} size={18} />
+                  <AgentAvatar agent={a} size={AVATAR_SIZE.compact} />
                 </span>
               ))}
               {overflowCount > 0 && (
@@ -279,7 +279,7 @@ export function MemberMentionPicker({
             <span className="mention-avatar-stack">
               {stackAgents.map((a) => (
                 <span key={a.id} className="mention-stack-item">
-                  <AgentAvatar agent={a} size={18} />
+                  <AgentAvatar agent={a} size={AVATAR_SIZE.compact} />
                 </span>
               ))}
               {overflowCount > 0 && (
@@ -300,7 +300,7 @@ export function MemberMentionPicker({
             <span className="mention-avatar-stack" aria-hidden="true">
               {agents.slice(0, 3).map((a) => (
                 <span key={a.id} className="mention-stack-item">
-                  <AgentAvatar agent={a} size={18} />
+                  <AgentAvatar agent={a} size={AVATAR_SIZE.compact} />
                 </span>
               ))}
             </span>
@@ -344,7 +344,7 @@ export function MemberMentionPicker({
                   onClick={() => toggleAgent(a)}
                 >
                   <span className="member-pop-left">
-                    <AgentAvatar agent={a} size={20} showHarnessCorner />
+                    <AgentAvatar agent={a} size={AVATAR_SIZE.control} showHarnessCorner />
                     <span className="member-pop-name">{a.displayName}</span>
                     <span className="member-pop-sub">{spec}</span>
                   </span>

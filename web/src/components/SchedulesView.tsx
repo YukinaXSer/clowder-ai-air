@@ -18,7 +18,7 @@ import {
   type ScheduleTopicMode,
   type Topic,
 } from "../lib/api";
-import { AgentAvatar } from "./AgentAvatar";
+import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
 import "./SchedulesView.css";
 
 interface SchedulesViewProps {
@@ -581,7 +581,7 @@ export function SchedulesView({
                     <span className="sched-rail-avatars">
                       {s.agentIds.map((aid) => {
                         const ag = agentMap.get(aid);
-                        return ag ? <AgentAvatar key={aid} agent={ag} size={17} /> : null;
+                        return ag ? <AgentAvatar key={aid} agent={ag} size={AVATAR_SIZE.compact} /> : null;
                       })}
                     </span>
                   </div>
@@ -776,7 +776,7 @@ export function SchedulesView({
                               }))
                             }
                           >
-                            <AgentAvatar agent={a} size={26} />
+                            <AgentAvatar agent={a} size={AVATAR_SIZE.control} />
                             {active && (
                               <span className="sched-av-check" aria-hidden="true">
                                 <Check size={8} strokeWidth={3} />

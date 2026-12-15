@@ -8,7 +8,7 @@ import {
   resolveAgentEffortMeta,
   type AgentEffortMeta,
 } from "../lib/topicEffort";
-import { AgentAvatar } from "./AgentAvatar";
+import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
 import "./TopicEffortPicker.css";
 
 interface TopicEffortPickerProps {
@@ -199,7 +199,7 @@ export function TopicEffortPicker({
                     className={`topic-effort-tab${isTabActive ? " is-active" : ""}`}
                     onClick={() => setActiveTabId(a.id)}
                   >
-                    <AgentAvatar agent={a} size={16} />
+                    <AgentAvatar agent={a} size={AVATAR_SIZE.inline} />
                     <span className="topic-effort-tab-name">{a.displayName}</span>
                     {base && (
                       <span className={`topic-effort-tab-val${ov ? " is-overridden" : ""}`}>
@@ -214,7 +214,7 @@ export function TopicEffortPicker({
 
           <div className="topic-effort-head">
             <span className="topic-effort-head-who">
-              <AgentAvatar agent={activeAgent} size={16} />
+              <AgentAvatar agent={activeAgent} size={AVATAR_SIZE.inline} />
               <span>{activeAgent.displayName} · 本话题强度</span>
             </span>
             {activeOverride ? (

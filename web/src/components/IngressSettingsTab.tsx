@@ -19,7 +19,7 @@ import {
   type IngressSource,
   type Project,
 } from "../lib/api";
-import { AgentAvatar } from "./AgentAvatar";
+import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
 import "./IngressSettingsTab.css";
 
 interface IngressSettingsTabProps {
@@ -592,7 +592,7 @@ export function IngressSettingsTab({ agents, projects, onClose }: IngressSetting
                             }
                             onClick={() => toggleDraftTarget(a.id)}
                           >
-                            <AgentAvatar agent={a} size={26} />
+                            <AgentAvatar agent={a} size={AVATAR_SIZE.control} />
                             {active && (
                               <span className="ingress-av-check" aria-hidden="true">
                                 <Check size={8} strokeWidth={3} />
@@ -783,7 +783,7 @@ export function IngressSettingsTab({ agents, projects, onClose }: IngressSetting
                               >
                                 {targetAgents.map((a) => (
                                   <span key={a.id} className="ingress-row-av">
-                                    <AgentAvatar agent={a} size={18} />
+                                    <AgentAvatar agent={a} size={AVATAR_SIZE.compact} />
                                   </span>
                                 ))}
                               </span>

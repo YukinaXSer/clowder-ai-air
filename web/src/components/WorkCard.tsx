@@ -1,7 +1,7 @@
 import { FileText, Film, Globe, Music } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { workVersionRawUrl, type Agent, type Work } from "../lib/api";
-import { AgentAvatar } from "./AgentAvatar";
+import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
 import { formatRelativeWorkTime, formatWorkSize } from "./WorkPreviewSurface";
 
 const AUDIO_WAVE_HEIGHTS = [16, 30, 42, 22, 38, 28, 18, 36, 44, 26, 20, 34, 24, 14];
@@ -146,7 +146,7 @@ export function WorkCard({ work, agent, onClick }: WorkCardProps) {
         </div>
         <div className="work-card-sub">
           <div className="work-card-origin">
-            <AgentAvatar agent={agent} size={17} />
+            <AgentAvatar agent={agent} size={AVATAR_SIZE.compact} />
             <span className="work-card-topic">
               {work.topicTitle || work.projectName || work.slug}
             </span>

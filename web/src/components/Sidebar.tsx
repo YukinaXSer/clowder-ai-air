@@ -35,7 +35,7 @@ import {
   type TopicFilterState,
   type TopicStatusFilter,
 } from "../lib/topicFilter";
-import { AgentAvatar } from "./AgentAvatar";
+import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
 import "./Sidebar.css";
 
 interface SidebarProps {
@@ -857,7 +857,7 @@ export function Sidebar({
                       title="点击移除成员筛选"
                       onClick={() => toggleAgent(aid)}
                     >
-                      <AgentAvatar agent={ag} size={14} />
+                      <AgentAvatar agent={ag} size={AVATAR_SIZE.chip} />
                       <span className="sb-filter-chip-txt">{label}</span>
                       <span className="sb-filter-chip-x">
                         <X size={10} />
@@ -1069,7 +1069,7 @@ export function Sidebar({
                         aria-pressed={active}
                         onClick={() => toggleAgent(ag.id)}
                       >
-                        <AgentAvatar agent={ag} size={24} />
+                        <AgentAvatar agent={ag} size={AVATAR_SIZE.control} />
                         {active && (
                           <span className="sb-filter-avatar-badge" aria-hidden="true">
                             <Check size={8} strokeWidth={2.8} />

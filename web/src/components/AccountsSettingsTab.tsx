@@ -20,7 +20,7 @@ import {
   type Agent,
   type LoginFlowSnapshot,
 } from "../lib/api";
-import { AgentAvatar, HarnessGlyph } from "./AgentAvatar";
+import { AVATAR_SIZE, AgentAvatar, HarnessGlyph } from "./AgentAvatar";
 import "./AccountsSettingsTab.css";
 
 interface AccountsSettingsTabProps {
@@ -749,7 +749,7 @@ export function AccountsSettingsTab({
                               className="acct-ava-item"
                               title={ag.displayName || ag.name}
                             >
-                              <AgentAvatar agent={ag} size={22} />
+                              <AgentAvatar agent={ag} size={AVATAR_SIZE.control} />
                             </span>
                           ))}
                         </span>
@@ -899,7 +899,7 @@ export function AccountsSettingsTab({
                                         className="acct-ava-item"
                                         title={`独立绑定：${ag.displayName || ag.name}`}
                                       >
-                                        <AgentAvatar agent={ag} size={20} />
+                                        <AgentAvatar agent={ag} size={AVATAR_SIZE.control} />
                                       </span>
                                     ))}
                                   </span>

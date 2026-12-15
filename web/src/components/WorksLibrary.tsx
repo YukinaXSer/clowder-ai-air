@@ -1,7 +1,7 @@
 import { Layers, LayoutGrid, List, Search, X } from "lucide-react";
 import { useMemo, useState } from "react";
 import { type Agent, type Work, type WorkKind, type WorkVersion } from "../lib/api";
-import { AgentAvatar } from "./AgentAvatar";
+import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
 import { WorkCard } from "./WorkCard";
 import {
   WORK_KIND_LABELS,
@@ -245,7 +245,7 @@ export function WorksLibrary({
                   <span className="works-list-topic">
                     {w.topicTitle || w.projectName || w.slug}
                   </span>
-                  <AgentAvatar agent={ag} size={18} />
+                  <AgentAvatar agent={ag} size={AVATAR_SIZE.compact} />
                   <span className="works-list-time">
                     {formatRelativeWorkTime(w.updatedAt)}
                   </span>

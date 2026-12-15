@@ -1,7 +1,7 @@
 import { Compass, Infinity as InfinityIcon, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Agent } from "../lib/api";
-import { AgentAvatar, getHarnessInfo } from "./AgentAvatar";
+import { AVATAR_SIZE, AgentAvatar, getHarnessInfo } from "./AgentAvatar";
 import "./LeadRoster.css";
 
 interface LeadRosterProps {
@@ -104,7 +104,6 @@ export function LeadRoster({
   };
 
   const isTopbar = placement === "topbar";
-  const avSize = isTopbar ? 24 : 26;
 
   return (
     <div
@@ -118,7 +117,7 @@ export function LeadRoster({
           title={`${leadAgent.displayName} 为本话题统筹（平时平等讨论，方案由其统一收口）`}
         >
           <span className={`lead-pill-av${endlessMode ? " is-endless-ring" : ""}${endlessMode && endlessRetrying ? " is-retrying" : ""}`}>
-            <AgentAvatar agent={leadAgent} size={18} />
+            <AgentAvatar agent={leadAgent} size={AVATAR_SIZE.compact} />
           </span>
           <span className="lead-pill-name">{leadAgent.displayName}</span>
           <span className="lead-icon-mark" aria-label="统筹">
@@ -181,7 +180,7 @@ export function LeadRoster({
               aria-label={`设 ${a.displayName} 为本话题统筹`}
               onClick={() => void handlePick(a.id)}
             >
-              <AgentAvatar agent={a} size={avSize} />
+              <AgentAvatar agent={a} size={AVATAR_SIZE.control} />
             </button>
           ))}
 
@@ -208,7 +207,7 @@ export function LeadRoster({
                       onClick={() => void handlePick(a.id)}
                     >
                       <span style={{ display: "flex", alignItems: "center", gap: 7, minWidth: 0 }}>
-                        <AgentAvatar agent={a} size={20} showHarnessCorner />
+                        <AgentAvatar agent={a} size={AVATAR_SIZE.control} showHarnessCorner />
                         <span style={{ fontWeight: 500, color: "var(--ink-strong)" }}>
                           {a.displayName}
                         </span>

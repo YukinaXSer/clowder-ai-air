@@ -381,9 +381,9 @@
 
 .sb-filter-avatar-btn {
   position: relative;
-  width: 30px;
-  height: 30px;
-  border-radius: 8px;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
   display: inline-flex;
   align-items: center;
   justify-content: center;

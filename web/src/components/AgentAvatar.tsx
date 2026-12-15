@@ -319,6 +319,25 @@ export async function resizeImageToAvatarDataURL(file: File, maxSize = 160): Pro
   return canvas.toDataURL("image/png");
 }
 
+export const AVATAR_SIZE = {
+  /** Tiny filter/tag chips (14px). */
+  chip: 14,
+  /** Inline markdown @mentions matching body text line height (15px). */
+  text: 15,
+  /** Inline composer pills and compact tabs (16px). */
+  inline: 16,
+  /** Compact pills, status stacks, and card metadata (18px). */
+  compact: 18,
+  /** Unified standard size for avatar pickers, menu rows, and stacks (20px). */
+  control: 20,
+  /** Settings member sidebar rows (30px). */
+  list: 30,
+  /** Chat timeline message rows — intentionally large (36px). */
+  message: 36,
+  /** Settings member detail hero preview (46px). */
+  hero: 46,
+} as const;
+
 interface AgentAvatarProps {
   agent?: Pick<Agent, "displayName" | "name" | "avatar" | "color" | "adapter">;
   size?: number;
@@ -327,7 +346,7 @@ interface AgentAvatarProps {
 
 export function AgentAvatar({
   agent,
-  size = 36,
+  size = AVATAR_SIZE.message,
   showHarnessCorner,
 }: AgentAvatarProps) {
   const { uiStyle, presets } = useUIStyle();
@@ -363,7 +382,7 @@ export function AgentAvatar({
   const hasNonGlyphAvatar = Boolean(imgSrc || text);
   const shouldShowCorner =
     hasNonGlyphAvatar &&
-    (showHarnessCorner !== undefined ? showHarnessCorner : size >= 26);
+    (showHarnessCorner !== undefined ? showHarnessCorner : size >= AVATAR_SIZE.list);
   const radius = Math.max(6, Math.round(size * 0.27));
   const cornerSize = Math.max(11, Math.min(18, Math.round(size * 0.44)));
 

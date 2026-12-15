@@ -20,7 +20,7 @@ import {
   type WorkVersion,
 } from "../lib/api";
 import { isImeComposing } from "../lib/ime";
-import { AgentAvatar } from "./AgentAvatar";
+import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
 import { MarkdownContent } from "./markdown/MarkdownContent";
 
 export const WORK_KIND_LABELS: Record<WorkKind, string> = {
@@ -379,7 +379,7 @@ export function WorkPreviewSurface({
       <div className="work-meta-strip">
         <div className="work-meta-left">
           <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-            <AgentAvatar agent={authorAgent} size={18} />
+            <AgentAvatar agent={authorAgent} size={AVATAR_SIZE.compact} />
             <span>{authorName}</span>
           </span>
           {work.projectName && (

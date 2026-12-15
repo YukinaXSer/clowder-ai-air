@@ -45,6 +45,7 @@ import { GeneralSettingsTab } from "./GeneralSettingsTab";
 import { IngressSettingsTab } from "./IngressSettingsTab";
 import type { HarnessLoginRequest } from "./HarnessLoginModal";
 import {
+  AVATAR_SIZE,
   AgentAvatar,
   HarnessGlyph,
   getHarnessInfo,
@@ -955,7 +956,7 @@ export function SettingsModal({
                               <GripVertical size={11} />
                             </span>
                           )}
-                          <AgentAvatar agent={a} size={30} showHarnessCorner />
+                          <AgentAvatar agent={a} size={AVATAR_SIZE.list} showHarnessCorner />
                           <div className="member-list-txt">
                             <span className="member-list-name">{a.displayName}</span>
                             {(modelText || effortText) && (
@@ -1044,7 +1045,7 @@ export function SettingsModal({
                             setOpenPop(openPop === "avatar" ? "none" : "avatar");
                           }}
                         >
-                          <AgentAvatar agent={draft} size={46} showHarnessCorner />
+                          <AgentAvatar agent={draft} size={AVATAR_SIZE.hero} showHarnessCorner />
                           <span className="member-avatar-hover">
                             <Camera size={14} />
                           </span>

@@ -34,7 +34,7 @@ import {
   type MentionAliasEntry,
 } from "../../lib/composerHighlight";
 import { useUIStyle } from "../../lib/uiStyle";
-import { AgentAvatar } from "../AgentAvatar";
+import { AVATAR_SIZE, AgentAvatar } from "../AgentAvatar";
 import { CodeBlock } from "./CodeBlock";
 import { ImageLightbox } from "./FilePreviewModal";
 import { HtmlVisualFrame } from "./HtmlVisualFrame";
@@ -187,7 +187,7 @@ function decorateMentions(node: ReactNode, aliasTable: readonly MentionAliasEntr
                 : undefined
             }
           >
-            <AgentAvatar agent={m.agent} size={15} />
+            <AgentAvatar agent={m.agent} size={AVATAR_SIZE.text} />
             <span>{m.agent.displayName || m.agent.name}</span>
           </span>,
         );
