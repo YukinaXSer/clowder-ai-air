@@ -203,9 +203,7 @@ export function App() {
     loaded: boolean;
   }>({ topicId: null, items: [], loaded: false });
   const [activeAgents, setActiveAgents] = useState<string[]>([]);
-  const [sceneOpen, setSceneOpen] = useState(() =>
-    typeof window !== "undefined" ? window.innerWidth > 1060 : true,
-  );
+  const [sceneOpen, setSceneOpen] = useState(false);
   const [refPickerOpen, setRefPickerOpen] = useState(false);
   const [draftsByKey, setDraftsByKey] = useState<Record<string, TopicDraft>>(loadPersistedDrafts);
   const [centerTabsByTopic, setCenterTabsByTopic] = useState<Record<string, TopicCenterTabs>>({});
