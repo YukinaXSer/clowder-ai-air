@@ -1760,51 +1760,98 @@ button.dm-peer-topic:hover {
   font-weight: 400;
 }
 
-.inset-row.ingress-row-stack {
+.inset-row.ingress-targets-row {
   height: auto;
-  min-height: 40px;
-  padding: 10px 13px;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 7px;
+  min-height: 44px;
+  padding: 7px 13px;
 }
 
-.ingress-target-pills {
-  display: flex;
+.ingress-avatar-row {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
   flex-wrap: wrap;
   gap: 6px;
 }
 
-.ingress-target-pill {
-  height: 26px;
-  padding: 0 9px;
-  border-radius: 999px;
-  background: var(--paper);
-  box-shadow: 0 0 0 1px var(--hairline);
-  color: var(--ink-2);
-  font-size: 12px;
+.ingress-av-btn {
+  position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  white-space: nowrap;
+  justify-content: center;
+  border-radius: 8px;
+  padding: 0;
+  transition: transform 120ms ease, opacity 120ms ease;
 }
 
-.ingress-target-pill:hover {
-  color: var(--ink-strong);
+.ingress-av-btn:hover {
+  transform: translateY(-1px);
+  z-index: 2;
 }
 
-.ingress-target-pill.is-active {
-  background: var(--blue-tint);
-  color: var(--blue);
-  box-shadow: 0 0 0 1px rgba(35, 131, 226, 0.28);
-  font-weight: 500;
+.ingress-av-btn:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
 }
 
-.ingress-agent-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
+.ingress-av-btn.is-idle {
+  opacity: 0.62;
+}
+
+.ingress-av-btn.is-idle:hover {
+  opacity: 1;
+}
+
+.ingress-av-btn.is-dim {
+  opacity: 0.36;
+}
+
+.ingress-av-btn.is-dim:hover {
+  opacity: 0.92;
+}
+
+.ingress-av-btn.is-active {
+  opacity: 1;
+}
+
+.ingress-av-check {
+  position: absolute;
+  right: -3px;
+  bottom: -3px;
+  width: 13px;
+  height: 13px;
+  border-radius: 999px;
+  background: var(--blue);
+  color: #ffffff;
+  box-shadow: 0 0 0 1.5px var(--subtle);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+:root[data-theme="dark"] .ingress-av-check {
+  box-shadow: 0 0 0 1.5px #242422;
+}
+
+.ingress-row-avatars {
+  display: inline-flex;
+  align-items: center;
   flex-shrink: 0;
+}
+
+.ingress-row-av {
+  display: inline-flex;
+  border-radius: 6px;
+  box-shadow: 0 0 0 1.5px var(--subtle);
+}
+
+.ingress-row-av + .ingress-row-av {
+  margin-left: -4px;
+}
+
+:root[data-theme="dark"] .ingress-row-av {
+  box-shadow: 0 0 0 1.5px #242422;
 }
 
 .ingress-hmac-cell {

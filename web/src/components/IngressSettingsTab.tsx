@@ -19,6 +19,7 @@ import {
   type IngressSource,
   type Project,
 } from "../lib/api";
+import { AgentAvatar } from "./AgentAvatar";
 
 interface IngressSettingsTabProps {
   agents: Agent[];
@@ -563,26 +564,39 @@ export function IngressSettingsTab({ agents, projects, onClose }: IngressSetting
               {availableAgents.length > 0 && (
                 <>
                   <div className="inset-div" />
-                  <div className="inset-row ingress-row-stack">
+                  <div className="inset-row ingress-targets-row">
                     <span className="inset-label">
                       默认唤醒成员
-                      <span className="ingress-hint">（可选，未选按事件或 @ 决定）</span>
+                      <span className="ingress-hint">（可选）</span>
                     </span>
-                    <div className="ingress-target-pills">
+                    <div
+                      className="ingress-avatar-row"
+                      role="group"
+                      aria-label="默认唤醒成员"
+                    >
                       {availableAgents.map((a) => {
                         const active = draft.defaultTargets.includes(a.id);
+                        const hasAny = draft.defaultTargets.length > 0;
                         return (
                           <button
                             key={a.id}
                             type="button"
-                            className={`ingress-target-pill${active ? " is-active" : ""}`}
+                            className={`ingress-av-btn${active ? " is-active" : hasAny ? " is-dim" : " is-idle"}`}
+                            aria-pressed={active}
+                            aria-label={`${active ? "取消默认唤醒" : "默认唤醒"} ${a.displayName}`}
+                            title={
+                              active
+                                ? `${a.displayName}（已选 · 点击取消）`
+                                : `${a.displayName}（点击设为默认唤醒）`
+                            }
                             onClick={() => toggleDraftTarget(a.id)}
                           >
-                            <span
-                              className="ingress-agent-dot"
-                              style={{ background: a.color || "var(--blue)" }}
-                            />
-                            <span>{a.displayName}</span>
+                            <AgentAvatar agent={a} size={26} />
+                            {active && (
+                              <span className="ingress-av-check" aria-hidden="true">
+                                <Check size={8} strokeWidth={3} />
+                              </span>
+                            )}
                           </button>
                         );
                       })}
@@ -738,6 +752,9 @@ export function IngressSettingsTab({ agents, projects, onClose }: IngressSetting
                 {sources.map((src, idx) => {
                   const mm = MODE_META[src.defaultMode];
                   const projName = projects.find((p) => p.id === src.defaultProjectId)?.name;
+                  const targetAgents = (src.defaultTargets ?? [])
+                    .map((id) => agents.find((a) => a.id === id))
+                    .filter((a): a is Agent => Boolean(a));
                   return (
                     <div key={src.id}>
                       {idx > 0 && <div className="inset-div" />}
@@ -758,6 +775,18 @@ export function IngressSettingsTab({ agents, projects, onClose }: IngressSetting
                             <span className={`ingress-dot${src.enabled ? "" : " is-off"}`} />
                             <span className="ingress-row-name">{src.name}</span>
                             <span className={`ingress-mode-pill is-${mm.cls}`}>{mm.short}</span>
+                            {targetAgents.length > 0 && (
+                              <span
+                                className="ingress-row-avatars"
+                                title={`默认唤醒：${targetAgents.map((a) => a.displayName).join("、")}`}
+                              >
+                                {targetAgents.map((a) => (
+                                  <span key={a.id} className="ingress-row-av">
+                                    <AgentAvatar agent={a} size={18} />
+                                  </span>
+                                ))}
+                              </span>
+                            )}
                             {src.hasHmacSecret && <span className="ingress-micro-tag">HMAC</span>}
                           </div>
                           <div className="ingress-row-meta">
