@@ -1018,6 +1018,9 @@ export function App() {
             markReadIfVisible(topicId, done.seq);
           }
         },
+        onMessageDeleted: ({ messageId }) => {
+          dispatchStreamEvent({ type: "message_deleted", messageId });
+        },
         onTopicUpdated: (updated) => {
           if (updated.archived) {
             setTopics((prev) => prev.filter((t) => t.id !== updated.id));

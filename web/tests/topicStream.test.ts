@@ -4,6 +4,7 @@ import type { Message } from "../src/lib/api.ts";
 import {
   applyTopicStreamEvent,
   reconcileTopicMessagesSnapshot,
+  sortTimelineMessages,
   type TopicStreamEvent,
 } from "../src/lib/topicStream.ts";
 
@@ -120,4 +121,45 @@ test("applyTopicStreamEvent appends new message_created and settles with message
   });
   assert.equal(items[0].status, "complete");
   assert.equal(items[0].content, "完成");
+});
+
+test("sortTimelineMessages keeps non-empty streaming segment at its seq and floats only empty streaming placeholders", () => {
+  const ordered = sortTimelineMessages([
+    makeMsg({ id: "u1", seq: 1, senderType: "user", status: "complete", content: "开始" }),
+    makeMsg({ id: "seg1", seq: 2, status: "streaming", content: "已有前半段输出" }),
+    makeMsg({ id: "u2", seq: 3, senderType: "user", status: "complete", content: "插话" }),
+    makeMsg({ id: "wait-empty", seq: 2, status: "streaming", content: "" }),
+  ]);
+  assert.deepEqual(
+    ordered.map((m) => m.id),
+    ["u1", "seg1", "u2", "wait-empty"],
+  );
+});
+
+test("applyTopicStreamEvent upserts promoted message_created seq and removes message_deleted stubs", () => {
+  let items: Message[] = [
+    makeMsg({ id: "u1", seq: 1, senderType: "user", status: "complete", content: "开始" }),
+    makeMsg({ id: "m1", seq: 2, status: "streaming", content: "" }),
+    makeMsg({ id: "u2", seq: 3, senderType: "user", status: "complete", content: "插话" }),
+  ];
+
+  // Empty m1 promoted after u2 via message_created upsert.
+  items = applyTopicStreamEvent(items, {
+    type: "message_created",
+    message: makeMsg({ id: "m1", seq: 4, status: "streaming", content: "" }),
+  });
+  assert.deepEqual(
+    items.map((m) => `${m.id}:${m.seq}`),
+    ["u1:1", "u2:3", "m1:4"],
+  );
+
+  // Unused empty trailing segment deleted cleanly.
+  items = applyTopicStreamEvent(items, {
+    type: "message_deleted",
+    messageId: "m1",
+  });
+  assert.deepEqual(
+    items.map((m) => m.id),
+    ["u1", "u2"],
+  );
 });

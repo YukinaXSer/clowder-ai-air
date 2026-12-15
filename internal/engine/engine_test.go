@@ -1797,7 +1797,7 @@ func TestAutoTopicTitleLifecycleAndManualLock(t *testing.T) {
 	}
 }
 
-func TestHumanMidTurnSteerInsertsTimelineMarkerAndBreaksText(t *testing.T) {
+func TestHumanMidTurnSteerSealsSegmentAndContinuesAfterInterjection(t *testing.T) {
 	firstTextEmitted := make(chan struct{})
 	dmSent := make(chan struct{})
 	var engRef *Engine
@@ -1875,34 +1875,209 @@ func TestHumanMidTurnSteerInsertsTimelineMarkerAndBreaksText(t *testing.T) {
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}
-	var claudeMsg *store.Message
-	for i := range msgs {
-		if msgs[i].Channel != store.ChannelDM && msgs[i].SenderType == store.SenderAgent && msgs[i].AgentID == "claude" {
-			claudeMsg = &msgs[i]
+	var claudeMsgs []store.Message
+	for _, m := range msgs {
+		if m.Channel != store.ChannelDM && m.SenderType == store.SenderAgent && m.AgentID == "claude" {
+			claudeMsgs = append(claudeMsgs, m)
 		}
 	}
-	if claudeMsg == nil {
-		t.Fatalf("expected finalized claude message")
+	if len(claudeMsgs) != 2 {
+		t.Fatalf("expected 2 claude public segments (sealed before steer + continuation after steer), got %d: %+v", len(claudeMsgs), claudeMsgs)
 	}
-	wantContent := "🚀 已推送分支。\n\n已顺便更新 README。"
-	if claudeMsg.Content != wantContent {
-		t.Fatalf("unexpected content:\n got: %q\nwant: %q", claudeMsg.Content, wantContent)
+	seg1, seg2 := claudeMsgs[0], claudeMsgs[1]
+	if seg1.Content != "🚀 已推送分支。" || seg1.Status != store.StatusComplete {
+		t.Fatalf("unexpected seg1: %+v", seg1)
 	}
-	var steerEvents []store.ToolEvent
-	for _, ev := range claudeMsg.ToolEvents {
-		if ev.Type == "steer" {
-			steerEvents = append(steerEvents, ev)
+	if seg2.Content != "已顺便更新 README。" || seg2.Status != store.StatusComplete {
+		t.Fatalf("unexpected seg2: %+v", seg2)
+	}
+	if !(seg1.Seq < steerRes.Message.Seq && steerRes.Message.Seq < seg2.Seq) {
+		t.Fatalf("expected seg1.Seq(%d) < steer.Seq(%d) < seg2.Seq(%d)", seg1.Seq, steerRes.Message.Seq, seg2.Seq)
+	}
+	if seg2.TriggerMessageID != steerRes.Message.ID {
+		t.Fatalf("expected seg2.TriggerMessageID=%s, got %s", steerRes.Message.ID, seg2.TriggerMessageID)
+	}
+	for _, m := range claudeMsgs {
+		for _, ev := range m.ToolEvents {
+			if ev.Type == "steer" {
+				t.Fatalf("segmented timeline must not emit redundant steer ToolEvents: %+v", ev)
+			}
+			if strings.Contains(ev.Output, "私聊对齐") {
+				t.Fatalf("quiet peer DM must never leak into public ToolEvents: %+v", ev)
+			}
 		}
-		if strings.Contains(ev.Output, "私聊对齐") {
-			t.Fatalf("quiet peer DM must never leak into public ToolEvents: %+v", ev)
+	}
+}
+
+func TestConcurrentPublicInterjectionSplitsRunningAgentInPlace(t *testing.T) {
+	claudeSeg1Ready := make(chan struct{})
+	releaseClaudeSeg2 := make(chan struct{})
+	var mu sync.Mutex
+	var claudeTurn2Prompt string
+	claudeCalls := 0
+	codexCalls := 0
+
+	eng, st := setupTestEngine(t, func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
+		emit(runtime.Event{Kind: runtime.EventSessionInit, SessionID: "sess-" + req.AgentID})
+		switch req.AgentID {
+		case "claude":
+			mu.Lock()
+			claudeCalls++
+			call := claudeCalls
+			mu.Unlock()
+			if call == 1 {
+				emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "前半段进展"})
+				emit(runtime.Event{Kind: runtime.EventToolUse, ToolUseID: "t-pending", ToolName: "Bash", ToolInput: `{"command":"sleep 1"}`})
+				close(claudeSeg1Ready)
+				<-releaseClaudeSeg2
+				exit0 := 0
+				// In-flight tool_result must still stay paired inside seg1 before seg2 splits on new output.
+				emit(runtime.Event{Kind: runtime.EventToolResult, ToolUseID: "t-pending", ToolName: "Bash", ToolOutput: "ok", ToolStatus: "ok", ToolExitCode: &exit0})
+				emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "后半段结论"})
+			} else {
+				mu.Lock()
+				claudeTurn2Prompt = req.Prompt
+				mu.Unlock()
+				emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "第二轮已看到插话"})
+			}
+		case "codex":
+			mu.Lock()
+			codexCalls++
+			mu.Unlock()
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "Codex 插话回复"})
 		}
+	})
+
+	ctx := context.Background()
+	tp, err := st.CreateTopic(ctx, store.Topic{Title: "并发旁路分段测试"}, nil)
+	if err != nil {
+		t.Fatalf("create topic: %v", err)
 	}
-	if len(steerEvents) != 1 {
-		t.Fatalf("expected exactly 1 human steer event, got %d (%+v)", len(steerEvents), claudeMsg.ToolEvents)
+
+	u1, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@claude 开始长任务"})
+	if err != nil {
+		t.Fatalf("post u1: %v", err)
 	}
-	se := steerEvents[0]
-	wantOff := utf16CodeUnitLen("🚀 已推送分支。")
-	if se.TextOffset != wantOff || se.RefMessageID != steerRes.Message.ID || se.Input != "政东" || se.Output != "@claude 顺便更新 README" {
-		t.Fatalf("unexpected steer event: %+v (want offset=%d ref=%s)", se, wantOff, steerRes.Message.ID)
+	<-claudeSeg1Ready
+
+	u2, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@codex 旁路问一句"})
+	if err != nil {
+		t.Fatalf("post u2: %v", err)
+	}
+	// Wait until Codex finishes before letting Claude emit seg2.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		msgs, _ := st.ListMessages(ctx, tp.ID, 0)
+		done := false
+		for _, m := range msgs {
+			if m.AgentID == "codex" && m.Status == store.StatusComplete {
+				done = true
+				break
+			}
+		}
+		if done {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	close(releaseClaudeSeg2)
+	eng.Wait()
+
+	msgs, err := st.ListMessages(ctx, tp.ID, 0)
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	// Expected chronological order: u1 -> claude(seg1) -> u2 -> codex -> claude(seg2).
+	if len(msgs) != 5 {
+		t.Fatalf("expected 5 messages, got %d: %+v", len(msgs), msgs)
+	}
+	if msgs[0].ID != u1.Message.ID ||
+		msgs[1].AgentID != "claude" ||
+		msgs[2].ID != u2.Message.ID ||
+		msgs[3].AgentID != "codex" ||
+		msgs[4].AgentID != "claude" {
+		t.Fatalf("unexpected order: [%s, %s, %s, %s, %s]",
+			msgs[0].SenderType, msgs[1].AgentID, msgs[2].SenderType, msgs[3].AgentID, msgs[4].AgentID)
+	}
+	seg1, seg2 := msgs[1], msgs[4]
+	if seg1.Content != "前半段进展" || len(seg1.ToolEvents) != 2 {
+		t.Fatalf("expected seg1 to retain pre-output and paired tool_result, got content=%q tools=%+v", seg1.Content, seg1.ToolEvents)
+	}
+	if seg2.Content != "后半段结论" || seg2.TriggerMessageID != seg1.ID {
+		t.Fatalf("expected seg2 continuation referencing seg1(%s), got content=%q trig=%s", seg1.ID, seg2.Content, seg2.TriggerMessageID)
+	}
+
+	// Next turn for Claude must still see u2 and codex's reply (watermark must not skip past seg2.Seq).
+	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@claude 下一步"}); err != nil {
+		t.Fatalf("post u3: %v", err)
+	}
+	eng.Wait()
+
+	mu.Lock()
+	gotPrompt := claudeTurn2Prompt
+	mu.Unlock()
+	if !strings.Contains(gotPrompt, "旁路问一句") || !strings.Contains(gotPrompt, "Codex 插话回复") {
+		t.Fatalf("expected turn 2 prompt to include concurrent u2 and codex reply, got:\n%s", gotPrompt)
+	}
+}
+
+func TestConcurrentPublicInterjectionPreservesCompletedPreOutput(t *testing.T) {
+	claudePreDone := make(chan struct{})
+	releaseClaudeExit := make(chan struct{})
+
+	eng, st := setupTestEngine(t, func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
+		emit(runtime.Event{Kind: runtime.EventSessionInit, SessionID: "sess-" + req.AgentID})
+		if req.AgentID == "claude" {
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "14:25 的输出"})
+			close(claudePreDone)
+			<-releaseClaudeExit
+			return
+		}
+		if req.AgentID == "codex" {
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "14:51 的回复"})
+		}
+	})
+
+	ctx := context.Background()
+	tp, err := st.CreateTopic(ctx, store.Topic{Title: "前段输出不瞬移"}, nil)
+	if err != nil {
+		t.Fatalf("create topic: %v", err)
+	}
+
+	u1, _ := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@claude 先跑"})
+	<-claudePreDone
+
+	u2, _ := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@codex 你来说"})
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		msgs, _ := st.ListMessages(ctx, tp.ID, 0)
+		done := false
+		for _, m := range msgs {
+			if m.AgentID == "codex" && m.Status == store.StatusComplete {
+				done = true
+				break
+			}
+		}
+		if done {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// Claude exits without emitting anything after u2 -> must stay BEFORE u2!
+	close(releaseClaudeExit)
+	eng.Wait()
+
+	msgs, err := st.ListMessages(ctx, tp.ID, 0)
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if len(msgs) != 4 {
+		t.Fatalf("expected 4 messages, got %d: %+v", len(msgs), msgs)
+	}
+	if msgs[0].ID != u1.Message.ID || msgs[1].AgentID != "claude" || msgs[2].ID != u2.Message.ID || msgs[3].AgentID != "codex" {
+		t.Fatalf("expected claude to stay anchored before u2, got [%s, %s, %s, %s]",
+			msgs[0].SenderType, msgs[1].AgentID, msgs[2].SenderType, msgs[3].AgentID)
 	}
 }
