@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"regexp"
 	goruntime "runtime"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -65,20 +67,111 @@ func ResolveCLIBinary(name string, extraDirs ...string) (string, bool) {
 		return p, true
 	}
 
-	// 3. Common user / package-manager bin directories omitted in minimal daemon PATH.
+	// 3. Common user / package-manager / version-manager bin directories omitted in minimal daemon or GUI app PATH.
 	var fallbackDirs []string
 	if home != "" {
 		fallbackDirs = append(fallbackDirs,
 			filepath.Join(home, ".local", "bin"),
+			filepath.Join(home, ".local", "share", "mise", "shims"),
+			filepath.Join(home, ".asdf", "shims"),
+			filepath.Join(home, ".volta", "bin"),
+			filepath.Join(home, ".fnm", "aliases", "default", "bin"),
+			filepath.Join(home, ".local", "share", "fnm", "aliases", "default", "bin"),
 			filepath.Join(home, ".bun", "bin"),
 			filepath.Join(home, ".npm-global", "bin"),
+			filepath.Join(home, ".npm-packages", "bin"),
+			filepath.Join(home, ".yarn", "bin"),
+			filepath.Join(home, ".config", "yarn", "global", "node_modules", ".bin"),
+			filepath.Join(home, ".cargo", "bin"),
 			filepath.Join(home, "bin"),
 		)
+		switch goruntime.GOOS {
+		case "darwin":
+			fallbackDirs = append(fallbackDirs,
+				filepath.Join(home, "Library", "Application Support", "fnm", "aliases", "default", "bin"),
+				filepath.Join(home, "Library", "pnpm"),
+			)
+		case "windows":
+			if appData := strings.TrimSpace(os.Getenv("APPDATA")); appData != "" {
+				fallbackDirs = append(fallbackDirs, filepath.Join(appData, "npm"))
+			}
+			if localAppData := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); localAppData != "" {
+				fallbackDirs = append(fallbackDirs,
+					filepath.Join(localAppData, "pnpm"),
+					filepath.Join(localAppData, "Volta", "bin"),
+				)
+			}
+			fallbackDirs = append(fallbackDirs, filepath.Join(home, "scoop", "shims"))
+		default:
+			fallbackDirs = append(fallbackDirs, filepath.Join(home, ".local", "share", "pnpm"))
+		}
+		fallbackDirs = append(fallbackDirs, nvmNodeBinDirs(home)...)
 	}
 	if goruntime.GOOS != "windows" && pathIncludesSystemDirs(os.Getenv("PATH")) {
 		fallbackDirs = append(fallbackDirs, "/opt/homebrew/bin", "/usr/local/bin")
 	}
 	return findBinaryInDirs(name, fallbackDirs)
+}
+
+// nvmNodeBinDirs returns installed nvm Node version bin directories sorted newest-first.
+func nvmNodeBinDirs(home string) []string {
+	var roots []string
+	if home != "" {
+		roots = append(roots, filepath.Join(home, ".nvm"))
+	}
+	if nvmDir := strings.TrimSpace(os.Getenv("NVM_DIR")); nvmDir != "" && pathIncludesSystemDirs(os.Getenv("PATH")) {
+		roots = append(roots, nvmDir)
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, nvmDir := range roots {
+		versionsRoot := filepath.Join(nvmDir, "versions", "node")
+		entries, err := os.ReadDir(versionsRoot)
+		if err != nil || len(entries) == 0 {
+			continue
+		}
+		names := make([]string, 0, len(entries))
+		for _, e := range entries {
+			if e.IsDir() {
+				names = append(names, e.Name())
+			}
+		}
+		sort.Slice(names, func(i, j int) bool {
+			return compareVersionDesc(names[i], names[j])
+		})
+		for _, n := range names {
+			dir := filepath.Join(versionsRoot, n, "bin")
+			if !seen[dir] {
+				seen[dir] = true
+				out = append(out, dir)
+			}
+		}
+	}
+	return out
+}
+
+func compareVersionDesc(a, b string) bool {
+	pa := parseNumericVersion(a)
+	pb := parseNumericVersion(b)
+	for i := 0; i < len(pa) && i < len(pb); i++ {
+		if pa[i] != pb[i] {
+			return pa[i] > pb[i]
+		}
+	}
+	return a > b
+}
+
+func parseNumericVersion(s string) [3]int {
+	s = strings.TrimPrefix(strings.TrimSpace(s), "v")
+	if idx := strings.IndexAny(s, "-+"); idx >= 0 {
+		s = s[:idx]
+	}
+	parts := strings.Split(s, ".")
+	var out [3]int
+	for i := 0; i < len(parts) && i < 3; i++ {
+		out[i], _ = strconv.Atoi(parts[i])
+	}
+	return out
 }
 
 // pathIncludesSystemDirs guards host-wide /opt/homebrew/bin & /usr/local/bin fallbacks
@@ -155,6 +248,29 @@ type DetectedHarness struct {
 
 var semverRe = regexp.MustCompile(`v?\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.-]+)?`)
 
+func resolveSpecBinary(sp AdapterSpec) (string, bool) {
+	if sp.ResolveBinary != nil {
+		return sp.ResolveBinary()
+	}
+	if sp.Binary != "" {
+		return ResolveCLIBinary(sp.Binary)
+	}
+	return "", false
+}
+
+// DetectInstalledAdapters quickly scans local executables (no subprocess probes)
+// and returns installed built-in adapter IDs in canonical BuiltinSpecs() order.
+func DetectInstalledAdapters() []string {
+	specs := BuiltinSpecs()
+	installed := make([]string, 0, len(specs))
+	for _, sp := range specs {
+		if p, ok := resolveSpecBinary(sp); ok && p != "" {
+			installed = append(installed, sp.ID)
+		}
+	}
+	return installed
+}
+
 // DetectLocalHarnesses probes locally installed CLI harnesses concurrently,
 // collecting their versions and live available models & reasoning effort levels
 // from the single BuiltinSpecs() source of truth.
@@ -186,15 +302,7 @@ func DetectLocalHarnesses(ctx context.Context) []DetectedHarness {
 		go func(idx int, sp AdapterSpec) {
 			defer wg.Done()
 
-			var (
-				p  string
-				ok bool
-			)
-			if sp.ResolveBinary != nil {
-				p, ok = sp.ResolveBinary()
-			} else if sp.Binary != "" {
-				p, ok = ResolveCLIBinary(sp.Binary)
-			}
+			p, ok := resolveSpecBinary(sp)
 			if !ok || p == "" {
 				return
 			}

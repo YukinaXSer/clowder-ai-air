@@ -213,3 +213,74 @@ fi
 		t.Fatalf("expected live agy models, got %+v", agyH)
 	}
 }
+
+func TestDetectInstalledAdaptersAndVersionManagerFallbacks(t *testing.T) {
+	home := t.TempDir()
+	emptyPath := t.TempDir()
+
+	// Claude in ~/.local/bin
+	localBin := filepath.Join(home, ".local", "bin")
+	if err := os.MkdirAll(localBin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(localBin, "claude"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Codex in ~/.nvm/versions/node (two versions: v8.17.0 and v22.12.0; v22 must win)
+	nvmOld := filepath.Join(home, ".nvm", "versions", "node", "v8.17.0", "bin")
+	nvmNew := filepath.Join(home, ".nvm", "versions", "node", "v22.12.0", "bin")
+	for _, d := range []string{nvmOld, nvmNew} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(d, "codex"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// DeepSeek DSH in ~/.npm/_npx cache + node in ~/.local/share/mise/shims (minimal PATH has neither)
+	miseShims := filepath.Join(home, ".local", "share", "mise", "shims")
+	if err := os.MkdirAll(miseShims, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(miseShims, "node"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dshPkgDir := filepath.Join(home, ".npm", "_npx", "abc123", "node_modules", "@deepseek-ai", "dsh")
+	if err := os.MkdirAll(filepath.Join(dshPkgDir, "dist"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dshPkgDir, "package.json"), []byte(`{"name":"@deepseek-ai/dsh","bin":{"dsh":"dist/cli.js"}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dshPkgDir, "dist", "cli.js"), []byte("// dsh\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("PATH", emptyPath)
+	t.Setenv("HOME", home)
+	t.Setenv("npm_config_cache", "")
+
+	// Verify newest nvm version wins.
+	if gotCodex, ok := ResolveCLIBinary("codex"); !ok || gotCodex != filepath.Join(nvmNew, "codex") {
+		t.Fatalf("expected newest nvm codex %q, got %q (ok=%v)", filepath.Join(nvmNew, "codex"), gotCodex, ok)
+	}
+
+	installed := DetectInstalledAdapters()
+	want := []string{"claude", "codex", "deepseek"}
+	if len(installed) != len(want) {
+		t.Fatalf("DetectInstalledAdapters() = %v, want %v", installed, want)
+	}
+	for i := range want {
+		if installed[i] != want[i] {
+			t.Fatalf("DetectInstalledAdapters()[%d] = %q, want %q (all=%v)", i, installed[i], want[i], installed)
+		}
+	}
+
+	// Empty machine must return empty slice (no host leaks).
+	t.Setenv("HOME", t.TempDir())
+	if none := DetectInstalledAdapters(); len(none) != 0 {
+		t.Fatalf("expected no adapters on blank machine, got %v", none)
+	}
+}

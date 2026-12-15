@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -52,15 +51,15 @@ func resolveDSHBinaryPath() (string, bool) {
 }
 
 func resolveDSHLaunch() (string, []string, bool) {
-	if p, err := exec.LookPath("dsh"); err == nil {
+	if p, ok := ResolveCLIBinary("dsh"); ok {
 		return p, []string{"--profile", "acp"}, true
 	}
 	entry := findCachedDSHEntry(defaultNpmCaches())
 	if entry == "" {
 		return "", nil, false
 	}
-	nodeBin, err := exec.LookPath("node")
-	if err != nil {
+	nodeBin, ok := ResolveCLIBinary("node")
+	if !ok {
 		return "", nil, false
 	}
 	return nodeBin, []string{entry, "--profile", "acp"}, true

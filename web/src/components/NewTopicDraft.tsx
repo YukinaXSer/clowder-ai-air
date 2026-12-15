@@ -1,6 +1,6 @@
-import { ChevronDown, Folder, MessageSquare, Upload } from "lucide-react";
+import { ChevronDown, Folder, MessageSquare, RefreshCw, Settings, Upload } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { Agent, Project } from "../lib/api";
+import { api, type Agent, type Project } from "../lib/api";
 import {
   Composer,
   extractDroppedFiles,
@@ -17,6 +17,8 @@ interface NewTopicDraftProps {
   draft: TopicDraft;
   onDraftChange: (updater: TopicDraft | ((prev: TopicDraft) => TopicDraft)) => void;
   onRegisterProjectPath: (dirPath: string) => Promise<Project>;
+  onAgentsChanged?: () => Promise<void>;
+  onOpenMemberSettings?: () => void;
   onCreateAndSend: (opts: {
     title: string;
     projectId: string | null;
@@ -38,6 +40,8 @@ export function NewTopicDraft({
   draft,
   onDraftChange,
   onRegisterProjectPath,
+  onAgentsChanged,
+  onOpenMemberSettings,
   onCreateAndSend,
 }: NewTopicDraftProps) {
   const [title, setTitle] = useState("");
@@ -48,6 +52,27 @@ export function NewTopicDraft({
   const [pickerOpen, setPickerOpen] = useState(false);
   const [dragActive, setDragActive] = useState(false);
   const [dropNotice, setDropNotice] = useState("");
+  const [scanningCLIs, setScanningCLIs] = useState(false);
+  const [cliScanNote, setCliScanNote] = useState("");
+
+  const handleRescanCLIs = async () => {
+    if (scanningCLIs) return;
+    setScanningCLIs(true);
+    setCliScanNote("");
+    try {
+      const res = await api.syncDetectedAgents();
+      if (onAgentsChanged) {
+        await onAgentsChanged();
+      }
+      if (res.created.length === 0 && res.agents.length === 0) {
+        setCliScanNote("暂未检测到本机 CLI，安装 Claude Code / Codex / DeepSeek (dsh) 等后再试");
+      }
+    } catch (e) {
+      setCliScanNote(e instanceof Error ? e.message : String(e));
+    } finally {
+      setScanningCLIs(false);
+    }
+  };
 
   const dragDepthRef = useRef(0);
   const composerRef = useRef<ComposerHandle>(null);
@@ -126,6 +151,38 @@ export function NewTopicDraft({
               onSelect={(nextId) => setLeadAgentId(nextId)}
             />
           </div>
+
+          {agents.length === 0 && (
+            <div className="draft-no-agents-bar" role="status">
+              <div className="draft-no-agents-copy">
+                <div className="draft-no-agents-title">尚未检测到本机 AI CLI</div>
+                <div className="draft-no-agents-sub">
+                  {cliScanNote || "安装 Claude Code、Codex、DeepSeek (dsh) 等任意 CLI 后，点右侧即可自动预置团队成员"}
+                </div>
+              </div>
+              <div className="draft-no-agents-actions">
+                <button
+                  type="button"
+                  className="btn primary"
+                  disabled={scanningCLIs}
+                  onClick={() => void handleRescanCLIs()}
+                >
+                  <RefreshCw size={13} className={scanningCLIs ? "is-spinning" : ""} />
+                  <span>{scanningCLIs ? "扫描中..." : "扫描本机 CLI"}</span>
+                </button>
+                {onOpenMemberSettings && (
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={onOpenMemberSettings}
+                  >
+                    <Settings size={13} />
+                    <span>成员设置</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
 
           <Composer
             ref={composerRef}

@@ -264,13 +264,20 @@ func Start(ctx context.Context, opts Options) (*Instance, error) {
 		log.Printf("recovered %d interrupted streaming message(s) from previous run", n)
 	}
 
-	if err := st.SeedDefaultAgents(ctx); err != nil {
+	installedAdapters := runtime.DetectInstalledAdapters()
+	if seeded, err := st.AutoProvisionAgents(ctx, installedAdapters); err != nil {
 		if taken != nil {
 			taken.Close()
 			_ = taken.Listener.Close()
 		}
 		_ = st.Close()
-		return nil, fmt.Errorf("seed default agents: %w", err)
+		return nil, fmt.Errorf("auto-provision agents: %w", err)
+	} else if len(seeded) > 0 {
+		names := make([]string, 0, len(seeded))
+		for _, a := range seeded {
+			names = append(names, a.DisplayName)
+		}
+		log.Printf("auto-provisioned %d agent(s) from detected local CLIs: %s", len(seeded), strings.Join(names, ", "))
 	}
 
 	if opts.SeedCwdProject {

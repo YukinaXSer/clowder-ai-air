@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
 	"os"
@@ -207,6 +208,7 @@ func (s *Server) registerRoutes() {
 	// Agents
 	s.mux.HandleFunc("GET /api/v1/agents", s.handleListAgents)
 	s.mux.HandleFunc("POST /api/v1/agents", s.handleCreateAgent)
+	s.mux.HandleFunc("POST /api/v1/agents/sync-detected", s.handleSyncDetectedAgents)
 	s.mux.HandleFunc("PATCH /api/v1/agents/{id}", s.handleUpdateAgent)
 	s.mux.HandleFunc("DELETE /api/v1/agents/{id}", s.handleDeleteAgent)
 
@@ -540,6 +542,57 @@ func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, created)
+}
+
+func (s *Server) handleSyncDetectedAgents(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Adapters []string `json:"adapters"`
+	}
+	if r.Body != nil {
+		_ = json.NewDecoder(io.LimitReader(r.Body, 64*1024)).Decode(&body)
+	}
+
+	installed := runtime.DetectInstalledAdapters()
+	if installed == nil {
+		installed = []string{}
+	}
+
+	target := installed
+	if len(body.Adapters) > 0 {
+		installedSet := make(map[string]bool, len(installed))
+		for _, id := range installed {
+			installedSet[id] = true
+		}
+		target = make([]string, 0, len(body.Adapters))
+		for _, id := range body.Adapters {
+			id = strings.ToLower(strings.TrimSpace(id))
+			if installedSet[id] {
+				target = append(target, id)
+			}
+		}
+	}
+
+	created, err := s.store.SyncInstalledAgents(r.Context(), target)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	agents, err := s.store.ListAgents(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+
+	// Refresh cached harness metadata asynchronously so version/models/auth reflect latest state.
+	go func() {
+		_, _ = s.getHarnesses(context.Background(), true)
+	}()
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"created":           created,
+		"agents":            agents,
+		"installedAdapters": installed,
+	})
 }
 
 func (s *Server) handleUpdateAgent(w http.ResponseWriter, r *http.Request) {

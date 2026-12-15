@@ -16,7 +16,7 @@ import {
   HarnessLoginModal,
   type HarnessLoginRequest,
 } from "./components/HarnessLoginModal";
-import { SettingsModal, type ThemePref } from "./components/SettingsModal";
+import { SettingsModal, type SettingsTab, type ThemePref } from "./components/SettingsModal";
 import { Sidebar } from "./components/Sidebar";
 import { UsagePage } from "./components/UsagePage";
 import { WorksLibrary } from "./components/WorksLibrary";
@@ -257,6 +257,7 @@ export function App() {
   );
 
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>("general");
   const [loginRequest, setLoginRequest] = useState<HarnessLoginRequest | null>(null);
   const [harnessesRefreshTick, setHarnessesRefreshTick] = useState(0);
   const promptedAuthMsgIdsRef = useRef<Set<string>>(new Set());
@@ -1205,7 +1206,10 @@ export function App() {
         onUnarchiveTopic={(t) => {
           void handleUnarchiveTopic(t.id);
         }}
-        onOpenSettings={() => setSettingsOpen(true)}
+        onOpenSettings={() => {
+          setSettingsInitialTab("general");
+          setSettingsOpen(true);
+        }}
         onOpenSearch={(q = "") => {
           setSearchInitialQuery(q);
           setSearchOpen(true);
@@ -1373,6 +1377,11 @@ export function App() {
             draft={draftsByKey[NEW_TOPIC_DRAFT_KEY] ?? EMPTY_DRAFT}
             onDraftChange={(updater) => updateDraftForKey(NEW_TOPIC_DRAFT_KEY, updater)}
             onRegisterProjectPath={handleRegisterProjectPath}
+            onAgentsChanged={refreshAgents}
+            onOpenMemberSettings={() => {
+              setSettingsInitialTab("members");
+              setSettingsOpen(true);
+            }}
             onCreateAndSend={async ({ title, projectId, leadAgentId, firstMessage, attachmentIds }) => {
               const created = await api.createTopic({
                 title: title || "",
@@ -1395,6 +1404,7 @@ export function App() {
           projects={projects}
           themePref={themePref}
           notificationPrefs={notificationPrefs}
+          initialTab={settingsInitialTab}
           harnessesRefreshTick={harnessesRefreshTick}
           onChangeTheme={setThemePref}
           onChangeNotificationPrefs={setNotificationPrefs}
