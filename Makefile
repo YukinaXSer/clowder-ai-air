@@ -78,16 +78,28 @@ desktop-windows: build-web
 		status=$$?; rm -f "cmd/clowder-desktop/rsrc_windows_$(WIN_ARCH).syso"; exit $$status
 	CGO_ENABLED=0 GOOS=windows GOARCH=$(WIN_ARCH) \
 		go build -trimpath -ldflags "$(LDFLAGS)" -o "bin/windows-$(WIN_ARCH)/clowder.exe" ./cmd/clowder
-	(cd "bin/windows-$(WIN_ARCH)" && zip -q "../Clowder-AI-windows-$(WIN_ARCH).zip" clowder-desktop.exe clowder.exe)
-	@if command -v makensis >/dev/null 2>&1; then \
+	@(cd "bin/windows-$(WIN_ARCH)" && \
+		if command -v zip >/dev/null 2>&1; then \
+			zip -q "../Clowder-AI-windows-$(WIN_ARCH).zip" clowder-desktop.exe clowder.exe; \
+		elif command -v 7z >/dev/null 2>&1; then \
+			7z a -tzip -bso0 "../Clowder-AI-windows-$(WIN_ARCH).zip" clowder-desktop.exe clowder.exe; \
+		else \
+			powershell.exe -NoProfile -Command "Compress-Archive -Path 'clowder-desktop.exe','clowder.exe' -DestinationPath '../Clowder-AI-windows-$(WIN_ARCH).zip' -Force"; \
+		fi)
+	@MAKENSIS_BIN="$$(command -v makensis 2>/dev/null || true)"; \
+	if [ -z "$$MAKENSIS_BIN" ] && [ -x "/c/Program Files (x86)/NSIS/makensis.exe" ]; then \
+		MAKENSIS_BIN="/c/Program Files (x86)/NSIS/makensis.exe"; \
+	fi; \
+	if [ -n "$$MAKENSIS_BIN" ]; then \
 		SKIP_WV2=""; \
 		if [ ! -f build/desktop/windows/nsis/MicrosoftEdgeWebview2Setup.exe ]; then SKIP_WV2="-DWAILS_SKIP_WEBVIEW2"; fi; \
 		ARCH_UPPER=$$(echo "$(WIN_ARCH)" | tr 'a-z' 'A-Z'); \
-		makensis $$SKIP_WV2 \
+		ROOT_DIR=$$(pwd -W 2>/dev/null || pwd); \
+		"$$MAKENSIS_BIN" $$SKIP_WV2 \
 			-DINFO_PRODUCTVERSION="$(APP_VERSION)" \
-			-DARG_WAILS_$${ARCH_UPPER}_BINARY="$$(pwd)/bin/windows-$(WIN_ARCH)/clowder-desktop.exe" \
-			-DARG_CLI_BINARY="$$(pwd)/bin/windows-$(WIN_ARCH)/clowder.exe" \
-			-DARG_OUTFILE="$$(pwd)/bin/Clowder-AI-windows-$(WIN_ARCH)-installer.exe" \
+			-DARG_WAILS_$${ARCH_UPPER}_BINARY="$$ROOT_DIR/bin/windows-$(WIN_ARCH)/clowder-desktop.exe" \
+			-DARG_CLI_BINARY="$$ROOT_DIR/bin/windows-$(WIN_ARCH)/clowder.exe" \
+			-DARG_OUTFILE="$$ROOT_DIR/bin/Clowder-AI-windows-$(WIN_ARCH)-installer.exe" \
 			build/desktop/windows/nsis/project.nsi; \
 		echo "Built bin/Clowder-AI-windows-$(WIN_ARCH)-installer.exe"; \
 	else \

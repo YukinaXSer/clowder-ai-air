@@ -177,6 +177,10 @@ jobs:
           set -euo pipefail
           SHORT_SHA="${COMMIT:0:7}"
           APP_VER="${TAG#v}"
+          export PATH="$PATH:/c/Program Files (x86)/NSIS"
+          if ! command -v makensis >/dev/null 2>&1; then
+            choco install nsis -y --no-progress
+          fi
           go run github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0 generate webview2bootstrapper -dir build/desktop/windows/nsis
           make desktop-windows VERSION="${TAG}" APP_VERSION="${APP_VER}" COMMIT="${SHORT_SHA}" WIN_ARCH="${{ matrix.arch }}"
           ZIP_OUT="Clowder-AI_${TAG}_windows_${{ matrix.arch }}.zip"
