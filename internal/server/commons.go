@@ -206,15 +206,52 @@ func (cw *commonsWatcher) detachCommonsDir() {
 	}
 }
 
+type commonsFileState struct {
+	dbExists       bool
+	dbSize         int64
+	dbModUnixNano  int64
+	dbChangeSeq    [4]byte
+	walSize        int64
+	walModUnixNano int64
+}
+
+func readCommonsFileState(commonsDir string) commonsFileState {
+	var st commonsFileState
+	dbPath := filepath.Join(commonsDir, "workspace.db")
+	if info, err := os.Stat(dbPath); err == nil && !info.IsDir() {
+		st.dbExists = true
+		st.dbSize = info.Size()
+		st.dbModUnixNano = info.ModTime().UnixNano()
+		if f, err := os.Open(dbPath); err == nil {
+			var hdr [28]byte
+			if n, err := f.ReadAt(hdr[:], 0); err == nil || n == len(hdr) {
+				copy(st.dbChangeSeq[:], hdr[24:28])
+			}
+			_ = f.Close()
+		}
+	}
+	// Only treat non-empty WAL files as meaningful state: read-only SQLite
+	// connections in WAL mode can create/remove an empty 0-byte -wal file.
+	walPath := filepath.Join(commonsDir, "workspace.db-wal")
+	if info, err := os.Stat(walPath); err == nil && !info.IsDir() && info.Size() > 0 {
+		st.walSize = info.Size()
+		st.walModUnixNano = info.ModTime().UnixNano()
+	}
+	return st
+}
+
 func isCommonsDBFile(name string) bool {
 	base := filepath.Base(name)
-	return base == "workspace.db" || base == "workspace.db-wal" || base == "workspace.db-shm"
+	// Do not watch workspace.db-shm: read-only WAL readers touch -shm on open/close,
+	// which would cause SSE commons_changed -> GET /commons/overview -> -shm loop forever.
+	return base == "workspace.db" || base == "workspace.db-wal"
 }
 
 func (cw *commonsWatcher) loop() {
 	defer close(cw.doneCh)
 	defer cw.watcher.Close()
 
+	lastState := readCommonsFileState(cw.commonsDir)
 	var timer *time.Timer
 	var timerCh <-chan time.Time
 
@@ -279,6 +316,11 @@ func (cw *commonsWatcher) loop() {
 			}
 		case <-timerCh:
 			timerCh = nil
+			nextState := readCommonsFileState(cw.commonsDir)
+			if nextState == lastState {
+				continue
+			}
+			lastState = nextState
 			if cw.publish != nil {
 				cw.publish(engine.SSEEvent{
 					Type: "commons_changed",

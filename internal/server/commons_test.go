@@ -155,3 +155,97 @@ func TestCommonsEndpointsAndLiveWatcher(t *testing.T) {
 		t.Fatalf("expected 404 for missing table, got %d", missingResp.StatusCode)
 	}
 }
+
+func TestCommonsReadDoesNotTriggerWatcherLoop(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "clowder.db")
+
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	reg := runtime.NewDefaultRegistry()
+	eng := engine.New(st, reg)
+	eng.SetCLIEnv("http://127.0.0.1:0", "clowder", dbPath)
+
+	srv := New(st, eng, reg)
+	t.Cleanup(func() { _ = srv.Close() })
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	subCh, cancel := eng.Broker().Subscribe(engine.GlobalTopicKey)
+	defer cancel()
+
+	var out bytes.Buffer
+	if err := store.RunCommons(context.Background(), dbPath, `
+		CREATE TABLE notes (id INTEGER PRIMARY KEY, content TEXT);
+		INSERT INTO notes (content) VALUES ('hello');
+	`, false, &out); err != nil {
+		t.Fatalf("RunCommons write: %v", err)
+	}
+
+	// Wait for the initial commons_changed event from the write.
+	deadline := time.After(3 * time.Second)
+	for {
+		select {
+		case ev := <-subCh:
+			if ev.Type == "commons_changed" {
+				goto drained
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for initial commons_changed event")
+		}
+	}
+
+drained:
+	// Let any trailing write debounce settle, then drain channel.
+	time.Sleep(400 * time.Millisecond)
+	for len(subCh) > 0 {
+		<-subCh
+	}
+
+	// Read-only overview/rows/row/schema queries must NOT emit commons_changed
+	// (otherwise SSE -> refreshCommonsCount -> GET overview loops forever).
+	for i := 0; i < 3; i++ {
+		for _, path := range []string{
+			"/api/v1/commons/overview",
+			"/api/v1/commons/tables/notes/rows",
+			"/api/v1/commons/tables/notes/row?rowid=1",
+		} {
+			resp, err := http.Get(ts.URL + path)
+			if err != nil {
+				t.Fatalf("GET %s #%d: %v", path, i, err)
+			}
+			resp.Body.Close()
+		}
+		if _, err := store.CommonsSchema(context.Background(), dbPath); err != nil {
+			t.Fatalf("CommonsSchema #%d: %v", i, err)
+		}
+		time.Sleep(350 * time.Millisecond)
+	}
+
+	for len(subCh) > 0 {
+		ev := <-subCh
+		if ev.Type == "commons_changed" {
+			t.Fatalf("read-only commons query unexpectedly triggered commons_changed SSE event: %+v", ev)
+		}
+	}
+
+	// A genuine subsequent write must still emit commons_changed.
+	if err := store.RunCommons(context.Background(), dbPath, `INSERT INTO notes (content) VALUES ('after-read');`, false, &out); err != nil {
+		t.Fatalf("RunCommons second write: %v", err)
+	}
+	deadline2 := time.After(3 * time.Second)
+	for {
+		select {
+		case ev := <-subCh:
+			if ev.Type == "commons_changed" {
+				return
+			}
+		case <-deadline2:
+			t.Fatal("timed out waiting for commons_changed after subsequent write")
+		}
+	}
+}
