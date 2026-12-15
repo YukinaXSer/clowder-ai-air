@@ -2388,3 +2388,86 @@ fi
 		t.Fatalf("expected queued DM and user message marked seen after processing, got %+v", seenAfter)
 	}
 }
+
+func TestConcurrentStreamingAgentsDoNotFragmentEachOther(t *testing.T) {
+	// Synchronize strictly between two simultaneously streaming agents so their
+	// deltas interleave back-and-forth (A1 -> B1 -> A2 -> B2 -> B completes -> A finishes)
+	// and verify neither agent's message splits into fragmented segments.
+	claudeTurn1 := make(chan struct{})
+	codexTurn1 := make(chan struct{})
+	claudeTurn2 := make(chan struct{})
+	var stRef *store.Store
+	var topicID string
+
+	eng, st := setupTestEngine(t, func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
+		emit(runtime.Event{Kind: runtime.EventSessionInit, SessionID: "sess-" + req.AgentID})
+		switch req.AgentID {
+		case "claude":
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "第一段："})
+			close(claudeTurn1)
+			<-codexTurn1
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "第二段："})
+			close(claudeTurn2)
+			// Wait until codex has completely finalized in SQLite before claude finishes.
+			deadline := time.Now().Add(3 * time.Second)
+			for time.Now().Before(deadline) {
+				msgs, _ := stRef.ListMessages(context.Background(), topicID, 0)
+				codexCompleted := false
+				for _, m := range msgs {
+					if m.AgentID == "codex" && m.Status == store.StatusComplete {
+						codexCompleted = true
+						break
+					}
+				}
+				if codexCompleted {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			// Even after codex has completed, claude continuing its reply must stay in one bubble.
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "收尾结论。"})
+		case "codex":
+			<-claudeTurn1
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "A1|"})
+			close(codexTurn1)
+			<-claudeTurn2
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "A2|"})
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "A3"})
+		}
+	})
+	stRef = st
+
+	ctx := context.Background()
+	tp, err := st.CreateTopic(ctx, store.Topic{Title: "双猫并发不碎片化"}, nil)
+	if err != nil {
+		t.Fatalf("create topic: %v", err)
+	}
+	topicID = tp.ID
+
+	u1, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@claude @codex 各自同步结论"})
+	if err != nil {
+		t.Fatalf("post u1: %v", err)
+	}
+	eng.Wait()
+
+	msgs, err := st.ListMessages(ctx, tp.ID, 0)
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if len(msgs) != 3 {
+		t.Fatalf("expected exactly 3 public messages (user + claude + codex), got %d: %+v", len(msgs), msgs)
+	}
+	if msgs[0].ID != u1.Message.ID {
+		t.Fatalf("expected first message to be u1, got %+v", msgs[0])
+	}
+	byAgent := map[string]store.Message{}
+	for _, m := range msgs[1:] {
+		byAgent[m.AgentID] = m
+	}
+	if byAgent["claude"].Content != "第一段：第二段：收尾结论。" {
+		t.Fatalf("expected unfragmented claude reply, got %q", byAgent["claude"].Content)
+	}
+	if byAgent["codex"].Content != "A1|A2|A3" {
+		t.Fatalf("expected unfragmented codex reply, got %q", byAgent["codex"].Content)
+	}
+}

@@ -1626,6 +1626,26 @@ func (s *Store) LatestVisiblePublicSeq(topicID string) int64 {
 	return got
 }
 
+// LatestPublicInterjectionSeq returns the highest seq of any external or human public
+// message (user, event, or schedule) in a topic. In-progress agent segments split on
+// these interjections rather than on concurrent sibling agent messages, preventing two
+// simultaneously streaming agents from fragmenting each other.
+func (s *Store) LatestPublicInterjectionSeq(topicID string) int64 {
+	if topicID == "" {
+		return 0
+	}
+	var maxSeq int64
+	_ = s.db.QueryRow(`
+		SELECT COALESCE(MAX(seq), 0)
+		FROM messages
+		WHERE topic_id = ?
+		  AND channel = 'public'
+		  AND sender_type IN ('user', 'event', 'schedule')`,
+		topicID,
+	).Scan(&maxSeq)
+	return maxSeq
+}
+
 // DeleteMessage removes an unused empty streaming message (for example a steer segment
 // opened right at turn EOF before any output was produced).
 func (s *Store) DeleteMessage(ctx context.Context, messageID string) error {

@@ -1046,3 +1046,103 @@ func TestLatestVisiblePublicSeqCrossProcess(t *testing.T) {
 		t.Fatalf("expected in-memory bump seq=%d, got %d", u2.Seq+5, got)
 	}
 }
+
+func TestLatestPublicInterjectionSeqFiltersAgentsAndDMs(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(filepath.Join(t.TempDir(), "interject.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer s.Close()
+
+	tp, err := s.CreateTopic(ctx, Topic{Title: "插话序号过滤"}, nil)
+	if err != nil {
+		t.Fatalf("create topic: %v", err)
+	}
+
+	u1, err := s.CreateMessage(ctx, Message{
+		TopicID:    tp.ID,
+		Channel:    ChannelPublic,
+		SenderType: SenderUser,
+		Content:    "人类消息",
+		Status:     StatusComplete,
+	})
+	if err != nil {
+		t.Fatalf("u1: %v", err)
+	}
+	if got := s.LatestPublicInterjectionSeq(tp.ID); got != u1.Seq {
+		t.Fatalf("expected %d after user msg, got %d", u1.Seq, got)
+	}
+
+	// Sibling agent messages (streaming or complete), system notices, and DMs must NOT advance interjection seq.
+	if _, err := s.CreateMessage(ctx, Message{
+		TopicID:    tp.ID,
+		Channel:    ChannelPublic,
+		SenderType: SenderAgent,
+		AgentID:    "codex",
+		Content:    "并发猫发言",
+		Status:     StatusStreaming,
+	}); err != nil {
+		t.Fatalf("agent streaming: %v", err)
+	}
+	if _, err := s.CreateMessage(ctx, Message{
+		TopicID:    tp.ID,
+		Channel:    ChannelPublic,
+		SenderType: SenderAgent,
+		AgentID:    "claude",
+		Content:    "完成猫发言",
+		Status:     StatusComplete,
+	}); err != nil {
+		t.Fatalf("agent complete: %v", err)
+	}
+	if _, err := s.CreateMessage(ctx, Message{
+		TopicID:    tp.ID,
+		Channel:    ChannelPublic,
+		SenderType: SenderSystem,
+		Content:    "作品发布提示",
+		Status:     StatusComplete,
+	}); err != nil {
+		t.Fatalf("system: %v", err)
+	}
+	if _, err := s.CreateMessage(ctx, Message{
+		TopicID:          tp.ID,
+		Channel:          ChannelDM,
+		SenderType:       SenderUser,
+		RecipientAgentID: "codex",
+		Content:          "私聊不计入",
+		Status:           StatusComplete,
+	}); err != nil {
+		t.Fatalf("dm: %v", err)
+	}
+	if got := s.LatestPublicInterjectionSeq(tp.ID); got != u1.Seq {
+		t.Fatalf("expected interjection seq to remain %d, got %d", u1.Seq, got)
+	}
+
+	ev, err := s.CreateMessage(ctx, Message{
+		TopicID:    tp.ID,
+		Channel:    ChannelPublic,
+		SenderType: SenderEvent,
+		Content:    "外部事件",
+		Status:     StatusComplete,
+	})
+	if err != nil {
+		t.Fatalf("event: %v", err)
+	}
+	if got := s.LatestPublicInterjectionSeq(tp.ID); got != ev.Seq {
+		t.Fatalf("expected %d after event, got %d", ev.Seq, got)
+	}
+
+	sched, err := s.CreateMessage(ctx, Message{
+		TopicID:    tp.ID,
+		Channel:    ChannelPublic,
+		SenderType: SenderSchedule,
+		Content:    "定时触发",
+		Status:     StatusComplete,
+	})
+	if err != nil {
+		t.Fatalf("schedule: %v", err)
+	}
+	if got := s.LatestPublicInterjectionSeq(tp.ID); got != sched.Seq {
+		t.Fatalf("expected %d after schedule, got %d", sched.Seq, got)
+	}
+}

@@ -419,10 +419,11 @@ func (seg *runSegment) rotateLocked(triggerMsgID string) {
 
 func (seg *runSegment) prepareForOutputLocked() {
 	if seg.channel == store.ChannelPublic {
-		latestVis := seg.eng.store.LatestVisiblePublicSeq(seg.topicID)
-		if !seg.hasProgress && latestVis > seg.msg.Seq {
-			seg.promoteIfEmptyLocked()
-		} else if seg.hasProgress && latestVis > seg.msg.Seq {
+		if !seg.hasProgress {
+			if seg.eng.store.LatestVisiblePublicSeq(seg.topicID) > seg.msg.Seq {
+				seg.promoteIfEmptyLocked()
+			}
+		} else if seg.eng.store.LatestPublicInterjectionSeq(seg.topicID) > seg.msg.Seq {
 			trigID := seg.msg.ID
 			if seg.pendingSteerMsgID != "" {
 				trigID = seg.pendingSteerMsgID
