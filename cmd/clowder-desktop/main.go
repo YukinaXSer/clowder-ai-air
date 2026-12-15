@@ -296,6 +296,10 @@ func main() {
 		}
 	})
 	deskUpdater = newDesktopUpdater(app, mainWin, backend.URL, backend.Instance, &quitting, updateItem, version)
+	if bridge != nil {
+		bridge.SetUpdateHandler(deskUpdater)
+		deskUpdater.SetCallbacks(bridge.EmitUpdateStatus, bridge.EmitOpenUpdateModal)
+	}
 	deskUpdater.StartBackgroundLoop()
 
 	trayMenu.AddSeparator()

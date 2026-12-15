@@ -334,3 +334,22 @@ func TestRestartDesktopAppRetriesAndVerifiesRunning(t *testing.T) {
 		t.Fatalf("expected 2 launch attempts before failing, got %d", launchCount)
 	}
 }
+
+func TestCollectIntermediateReleases(t *testing.T) {
+	history := []Release{
+		{TagName: "v0.16.0", Body: "latest"},
+		{TagName: "v0.15.0", Body: "middle"},
+		{TagName: "v0.14.0", Body: "current"},
+		{TagName: "v0.13.0", Body: "older"},
+	}
+	got := CollectIntermediateReleases("v0.14.0", "v0.16.0", &history[0], history)
+	if len(got) != 2 || got[0].TagName != "v0.16.0" || got[1].TagName != "v0.15.0" {
+		t.Fatalf("expected v0.16.0 and v0.15.0, got %+v", got)
+	}
+
+	// Non-semver current version falls back to latest release only.
+	gotDev := CollectIntermediateReleases("dev", "v0.16.0", &history[0], history)
+	if len(gotDev) != 1 || gotDev[0].TagName != "v0.16.0" {
+		t.Fatalf("expected only v0.16.0 for dev build, got %+v", gotDev)
+	}
+}

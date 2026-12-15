@@ -1,0 +1,200 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	goruntime "runtime"
+	"testing"
+	"time"
+
+	"github.com/liu-zhengdong/clowder-ai/internal/engine"
+	"github.com/liu-zhengdong/clowder-ai/internal/runtime"
+	"github.com/liu-zhengdong/clowder-ai/internal/store"
+	"github.com/liu-zhengdong/clowder-ai/internal/updater"
+)
+
+func newUpdateTestServer(t *testing.T) *Server {
+	t.Helper()
+	st, err := store.Open(filepath.Join(t.TempDir(), "clowder.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	reg := runtime.NewDefaultRegistry()
+	eng := engine.New(st, reg)
+	srv := New(st, eng, reg)
+	t.Cleanup(func() { _ = srv.Close() })
+	return srv
+}
+
+func TestServerUpdateEndpointsCheckAndApply(t *testing.T) {
+	assetName := updater.ReleaseAssetName("v0.15.0", goruntime.GOOS, goruntime.GOARCH)
+	ghStub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/test/clowder/releases/latest":
+			_ = json.NewEncoder(w).Encode(updater.Release{
+				TagName:     "v0.15.0",
+				Name:        "Clowder AI v0.15.0",
+				HTMLURL:     "https://github.com/test/clowder/releases/tag/v0.15.0",
+				Body:        "### 新功能\n- 底部弹出发现新版本提示与更新内容预览",
+				PublishedAt: "2026-12-15T06:00:00Z",
+				Assets: []updater.Asset{
+					{Name: assetName, BrowserDownloadURL: "http://example.invalid/" + assetName},
+					{Name: "checksums.txt", BrowserDownloadURL: "http://example.invalid/checksums.txt"},
+				},
+			})
+		case "/repos/test/clowder/releases":
+			_ = json.NewEncoder(w).Encode([]updater.Release{
+				{
+					TagName:     "v0.15.0",
+					Name:        "Clowder AI v0.15.0",
+					Body:        "- 自动更新 UI",
+					PublishedAt: "2026-12-15T06:00:00Z",
+				},
+				{
+					TagName:     "v0.14.2",
+					Name:        "Clowder AI v0.14.2",
+					Body:        "- 修复热交接排空问题",
+					PublishedAt: "2026-12-14T12:00:00Z",
+				},
+				{
+					TagName: "v0.14.1",
+					Name:    "Clowder AI v0.14.1",
+					Body:    "- 旧版本",
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ghStub.Close()
+
+	t.Setenv("CLOWDER_UPDATE_REPO", "test/clowder")
+	t.Setenv("CLOWDER_UPDATE_API_BASE", ghStub.URL)
+
+	s := newUpdateTestServer(t)
+	s.SetVersion("v0.14.1")
+	mgr := s.ensureUpdateMgr()
+	fakeExe := filepath.Join(t.TempDir(), "clowder")
+	if err := os.WriteFile(fakeExe, []byte("old"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mgr.exePathFn = func() (string, error) { return fakeExe, nil }
+	mgr.detectDesktopFn = func() (*updater.DesktopInstall, bool) { return nil, false }
+
+	applyCalled := make(chan updater.CLIReleaseOptions, 1)
+	mgr.applyCLIFn = func(opts updater.CLIReleaseOptions) (string, bool, error) {
+		applyCalled <- opts
+		return "v0.15.0", false, nil
+	}
+
+	handoverCalled := make(chan HandoverRequest, 1)
+	s.SetHandoverHandler(func(_ context.Context, req HandoverRequest) (HandoverResult, error) {
+		handoverCalled <- req
+		return HandoverResult{Status: "ok", NewVersion: "v0.15.0"}, nil
+	})
+
+	// 1. Initial status
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/update/status", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/update/status code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var st updater.UpdateStatus
+	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	if st.CurrentVersion != "v0.14.1" || st.RuntimeKind != "server" || st.Available {
+		t.Fatalf("unexpected initial status: %+v", st)
+	}
+
+	// 2. Check for update -> collects v0.15.0 and v0.14.2 (excludes v0.14.1)
+	rec = httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/update/check", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/v1/update/check code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	if !st.Available || !st.CanSelfUpdate || st.LatestVersion != "v0.15.0" || st.State != updater.UpdateStateAvailable {
+		t.Fatalf("unexpected checked status: %+v", st)
+	}
+	if len(st.Releases) != 2 || st.Releases[0].Tag != "v0.15.0" || st.Releases[1].Tag != "v0.14.2" {
+		t.Fatalf("expected 2 intermediate releases (v0.15.0, v0.14.2), got %+v", st.Releases)
+	}
+
+	// 3. Apply update -> invokes applyCLIFn and handoverFn
+	rec = httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/update/apply", nil))
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("POST /api/v1/update/apply code=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	select {
+	case opts := <-applyCalled:
+		if opts.TargetBin != fakeExe || opts.TargetVersion != "v0.15.0" {
+			t.Fatalf("unexpected apply opts: %+v", opts)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for applyCLIFn")
+	}
+
+	select {
+	case ho := <-handoverCalled:
+		if ho.ExePath != fakeExe {
+			t.Fatalf("unexpected handover exe: %+v", ho)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for handoverFn")
+	}
+}
+
+func TestServerUpdateRejectsDevSelfUpdate(t *testing.T) {
+	assetName := updater.ReleaseAssetName("v0.15.0", goruntime.GOOS, goruntime.GOARCH)
+	ghStub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/test/clowder/releases/latest":
+			_ = json.NewEncoder(w).Encode(updater.Release{
+				TagName: "v0.15.0",
+				HTMLURL: "https://github.com/test/clowder/releases/tag/v0.15.0",
+				Assets: []updater.Asset{
+					{Name: assetName, BrowserDownloadURL: "http://example.invalid/" + assetName},
+					{Name: "checksums.txt", BrowserDownloadURL: "http://example.invalid/checksums.txt"},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ghStub.Close()
+
+	t.Setenv("CLOWDER_UPDATE_REPO", "test/clowder")
+	t.Setenv("CLOWDER_UPDATE_API_BASE", ghStub.URL)
+
+	s := newUpdateTestServer(t)
+	s.SetVersion("dev")
+
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/update/check", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("check status code=%d", rec.Code)
+	}
+	var st updater.UpdateStatus
+	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	if !st.Available || st.CanSelfUpdate || st.UnsupportedReason == "" {
+		t.Fatalf("expected available=true canSelfUpdate=false for dev build, got %+v", st)
+	}
+
+	rec = httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/update/apply", nil))
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 for dev self-update apply, got %d", rec.Code)
+	}
+}

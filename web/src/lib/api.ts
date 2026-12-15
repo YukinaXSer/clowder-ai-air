@@ -1,3 +1,6 @@
+import type { UpdateStatus } from "./desktopBridge";
+export type { DesktopUpdateState, UpdateReleaseNote, UpdateStatus } from "./desktopBridge";
+
 export type UIStyle = "catcafe" | "minimal";
 
 export interface CatCafePreset {
@@ -608,7 +611,19 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
   return (await res.json()) as T;
 }
 
+export interface HealthSnapshot {
+  status: string;
+  adapters: string[];
+  version?: string;
+}
+
 export const api = {
+  // Health & Updates
+  getHealth: () => req<HealthSnapshot>("/api/v1/health"),
+  getUpdateStatus: () => req<UpdateStatus>("/api/v1/update/status"),
+  checkUpdate: () => req<UpdateStatus>("/api/v1/update/check", { method: "POST" }),
+  applyUpdate: () => req<UpdateStatus>("/api/v1/update/apply", { method: "POST" }),
+
   // UI Style
   getUIStyle: () => req<UIStyleSnapshot>("/api/v1/ui-style"),
   setUIStyle: (style: UIStyle) =>
@@ -1881,6 +1896,8 @@ export function subscribeGlobalEvents(h: {
   onCommonsChanged?: (d: { updatedAt: string }) => void;
   onSchedulesChanged?: (d: { updatedAt: string }) => void;
   onUIStyleChanged?: (d: { style: UIStyle; agents?: Agent[] }) => void;
+  onUpdateState?: (st: UpdateStatus) => void;
+  onServerHandover?: () => void;
   onReconnect?: () => void;
 }): () => void {
   const es = new EventSource("/api/v1/events");
@@ -1914,6 +1931,12 @@ export function subscribeGlobalEvents(h: {
   });
   es.addEventListener("ui_style_changed", (e) => {
     h.onUIStyleChanged?.(JSON.parse((e as MessageEvent).data));
+  });
+  es.addEventListener("update_state", (e) => {
+    h.onUpdateState?.(JSON.parse((e as MessageEvent).data));
+  });
+  es.addEventListener("server_handover", () => {
+    h.onServerHandover?.();
   });
 
   return () => es.close();

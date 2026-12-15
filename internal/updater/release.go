@@ -22,11 +22,105 @@ const (
 
 // Release describes a GitHub Release payload.
 type Release struct {
-	TagName string  `json:"tag_name"`
-	Name    string  `json:"name"`
-	HTMLURL string  `json:"html_url"`
-	Body    string  `json:"body"`
-	Assets  []Asset `json:"assets"`
+	TagName     string  `json:"tag_name"`
+	Name        string  `json:"name"`
+	HTMLURL     string  `json:"html_url"`
+	Body        string  `json:"body"`
+	PublishedAt string  `json:"published_at,omitempty"`
+	Draft       bool    `json:"draft,omitempty"`
+	Prerelease  bool    `json:"prerelease,omitempty"`
+	Assets      []Asset `json:"assets"`
+}
+
+// ResolveRepoAndAPIBase returns the configured GitHub repo and API base URL.
+func ResolveRepoAndAPIBase(repo, apiBase string) (string, string) {
+	r := strings.TrimSpace(repo)
+	if r == "" {
+		r = strings.TrimSpace(os.Getenv("CLOWDER_UPDATE_REPO"))
+	}
+	if r == "" {
+		r = DefaultRepo
+	}
+	base := strings.TrimRight(strings.TrimSpace(apiBase), "/")
+	if base == "" {
+		base = strings.TrimRight(strings.TrimSpace(os.Getenv("CLOWDER_UPDATE_API_BASE")), "/")
+	}
+	if base == "" {
+		base = DefaultAPIBase
+	}
+	return r, base
+}
+
+// FetchReleases lists recent GitHub Releases (excluding drafts and prereleases).
+// Best-effort helper for collecting intermediate release notes between versions.
+func FetchReleases(apiBase, repo, currentVersion string, limit int) ([]Release, error) {
+	repo, base := ResolveRepoAndAPIBase(repo, apiBase)
+	if limit <= 0 || limit > 30 {
+		limit = 15
+	}
+	endpoint := fmt.Sprintf("%s/repos/%s/releases?per_page=%d", base, repo, limit)
+	req, err := http.NewRequest(http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("User-Agent", userAgentFor(currentVersion))
+	applyGitHubAuth(req)
+
+	client := &http.Client{Timeout: 12 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	var raw []Release
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&raw); err != nil {
+		return nil, err
+	}
+	out := make([]Release, 0, len(raw))
+	for _, rel := range raw {
+		if rel.Draft || rel.Prerelease || strings.TrimSpace(rel.TagName) == "" {
+			continue
+		}
+		out = append(out, rel)
+	}
+	return out, nil
+}
+
+// CollectIntermediateReleases selects releases strictly newer than currentVersion
+// and up to targetTag (inclusive), falling back to latestRel when history is unavailable.
+func CollectIntermediateReleases(currentVersion, targetTag string, latestRel *Release, history []Release) []Release {
+	targetNorm := NormalizeVersionTag(targetTag)
+	if targetNorm == "" && latestRel != nil {
+		targetNorm = NormalizeVersionTag(latestRel.TagName)
+	}
+	curIsSemver := IsReleaseSemver(currentVersion)
+	var out []Release
+	seen := map[string]bool{}
+	for _, rel := range history {
+		tagNorm := NormalizeVersionTag(rel.TagName)
+		if tagNorm == "" || seen[tagNorm] {
+			continue
+		}
+		if targetNorm != "" && IsNewerVersion(targetNorm, rel.TagName) {
+			continue
+		}
+		if curIsSemver && !IsNewerVersion(currentVersion, rel.TagName) {
+			continue
+		}
+		if !curIsSemver && targetNorm != "" && tagNorm != targetNorm {
+			continue
+		}
+		seen[tagNorm] = true
+		out = append(out, rel)
+	}
+	if len(out) == 0 && latestRel != nil && strings.TrimSpace(latestRel.TagName) != "" {
+		out = append(out, *latestRel)
+	}
+	return out
 }
 
 // Asset describes a single downloadable file in a GitHub Release.

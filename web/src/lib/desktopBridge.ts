@@ -5,6 +5,45 @@ export interface DesktopBridgeInfo {
   token: string;
   platform: string;
   canOpenSettings: boolean;
+  supportsUpdate?: boolean;
+}
+
+export type DesktopUpdateState =
+  | "idle"
+  | "checking"
+  | "up_to_date"
+  | "available"
+  | "downloading"
+  | "installing"
+  | "restarting"
+  | "waiting_idle"
+  | "error";
+
+export interface UpdateReleaseNote {
+  tag: string;
+  name?: string;
+  body?: string;
+  htmlUrl?: string;
+  publishedAt?: string;
+}
+
+export interface UpdateStatus {
+  managed: boolean;
+  runtimeKind: "desktop" | "server" | string;
+  currentVersion: string;
+  state: DesktopUpdateState;
+  available: boolean;
+  latestVersion?: string;
+  releaseName?: string;
+  releaseBody?: string;
+  releaseUrl?: string;
+  publishedAt?: string;
+  releases?: UpdateReleaseNote[];
+  canSelfUpdate: boolean;
+  unsupportedReason?: string;
+  workingTopics?: string[];
+  error?: string;
+  checkedAt?: string;
 }
 
 export interface DesktopNotificationPayload {
@@ -52,7 +91,11 @@ function normalizeBridgeInfo(raw: unknown): DesktopBridgeInfo | null {
   if (!bridgeUrl || !token || !isLoopbackBridgeURL(bridgeUrl)) {
     return null;
   }
-  return { bridgeUrl, token, platform, canOpenSettings };
+  const out: DesktopBridgeInfo = { bridgeUrl, token, platform, canOpenSettings };
+  if (typeof obj.supportsUpdate === "boolean") {
+    out.supportsUpdate = obj.supportsUpdate;
+  }
+  return out;
 }
 
 function decodeBase64URL(encoded: string): string {
@@ -194,6 +237,95 @@ export async function clearDesktopNativeNotification(tag: string): Promise<void>
 export async function openDesktopNotificationSettings(): Promise<boolean> {
   const res = await bridgeFetch("/settings", { method: "POST" });
   return Boolean(res && res.ok);
+}
+
+export async function fetchDesktopUpdateStatus(): Promise<UpdateStatus | null> {
+  const res = await bridgeFetch("/update/status", { method: "GET" });
+  if (!res || !res.ok) return null;
+  try {
+    return (await res.json()) as UpdateStatus;
+  } catch {
+    return null;
+  }
+}
+
+export async function checkDesktopUpdate(): Promise<UpdateStatus | null> {
+  const res = await bridgeFetch("/update/check", { method: "POST" });
+  if (!res || !res.ok) return null;
+  try {
+    return (await res.json()) as UpdateStatus;
+  } catch {
+    return null;
+  }
+}
+
+export async function applyDesktopUpdate(): Promise<{ ok: boolean; status?: UpdateStatus; error?: string }> {
+  const res = await bridgeFetch("/update/apply", { method: "POST" });
+  if (!res) {
+    return { ok: false, error: "无法连接桌面端更新服务" };
+  }
+  const data = (await res.json().catch(() => null)) as (UpdateStatus & { error?: string; status?: UpdateStatus }) | null;
+  if (!res.ok) {
+    return {
+      ok: false,
+      status: data?.status,
+      error: data?.error || `请求失败（HTTP ${res.status}）`,
+    };
+  }
+  return { ok: true, status: data ?? undefined };
+}
+
+export async function restartDesktopUpdate(): Promise<{ ok: boolean; status?: UpdateStatus; error?: string }> {
+  const res = await bridgeFetch("/update/restart", { method: "POST" });
+  if (!res) {
+    return { ok: false, error: "无法连接桌面端重启服务" };
+  }
+  const data = (await res.json().catch(() => null)) as (UpdateStatus & { error?: string; status?: UpdateStatus }) | null;
+  if (!res.ok) {
+    return {
+      ok: false,
+      status: data?.status,
+      error: data?.error || `请求失败（HTTP ${res.status}）`,
+    };
+  }
+  return { ok: true, status: data ?? undefined };
+}
+
+export async function openDesktopReleasePage(): Promise<boolean> {
+  const res = await bridgeFetch("/update/open-release", { method: "POST" });
+  return Boolean(res && res.ok);
+}
+
+export function subscribeDesktopUpdateEvents(handlers: {
+  onUpdateState?: (st: UpdateStatus) => void;
+  onOpenModal?: () => void;
+}): () => void {
+  const info = getDesktopBridgeInfo();
+  if (!info || typeof EventSource === "undefined") {
+    return () => {};
+  }
+  const url = `${info.bridgeUrl}/events?token=${encodeURIComponent(info.token)}`;
+  const es = new EventSource(url);
+  const handleState = (raw: Event) => {
+    try {
+      const parsed = JSON.parse((raw as MessageEvent<string>).data) as UpdateStatus;
+      if (parsed && typeof parsed === "object") {
+        handlers.onUpdateState?.(parsed);
+      }
+    } catch {
+      // ignore malformed payloads
+    }
+  };
+  const handleOpen = () => {
+    handlers.onOpenModal?.();
+  };
+  es.addEventListener("update_state", handleState);
+  es.addEventListener("open_update_modal", handleOpen);
+  return () => {
+    es.removeEventListener("update_state", handleState);
+    es.removeEventListener("open_update_modal", handleOpen);
+    es.close();
+  };
 }
 
 export function subscribeDesktopNotificationClicks(

@@ -11,6 +11,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/liu-zhengdong/clowder-ai/internal/updater"
 )
 
 type fakeNotifier struct {
@@ -240,5 +242,156 @@ func TestClickEventFromUserInfoAndSafeServiceWithoutStartup(t *testing.T) {
 	}
 	if got := svc.RequestPermission(); got != permUnsupported {
 		t.Fatalf("expected unsupported request before startup, got %q", got)
+	}
+}
+
+type fakeDesktopUpdateHandler struct {
+	mu           sync.Mutex
+	status       updater.UpdateStatus
+	checkCount   int
+	applyCount   int
+	restartCount int
+	openedPage   bool
+}
+
+func (f *fakeDesktopUpdateHandler) Status() updater.UpdateStatus {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.status
+}
+
+func (f *fakeDesktopUpdateHandler) CheckSync(_ bool) updater.UpdateStatus {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.checkCount++
+	f.status.State = updater.UpdateStateAvailable
+	f.status.Available = true
+	f.status.LatestVersion = "v0.16.0"
+	f.status.CanSelfUpdate = true
+	return f.status
+}
+
+func (f *fakeDesktopUpdateHandler) Apply() (updater.UpdateStatus, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.applyCount++
+	f.status.State = updater.UpdateStateDownloading
+	return f.status, nil
+}
+
+func (f *fakeDesktopUpdateHandler) Restart() (updater.UpdateStatus, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.restartCount++
+	f.status.State = updater.UpdateStateRestarting
+	return f.status, nil
+}
+
+func (f *fakeDesktopUpdateHandler) OpenReleasePage() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.openedPage = true
+	return nil
+}
+
+func TestDesktopBridgeUpdateEndpointsAndSSE(t *testing.T) {
+	fn := &fakeNotifier{perm: permGranted}
+	b, err := startDesktopBridge("http://127.0.0.1:3030", fn, nil)
+	if err != nil {
+		t.Fatalf("startDesktopBridge failed: %v", err)
+	}
+	defer b.Close()
+
+	uh := &fakeDesktopUpdateHandler{
+		status: updater.UpdateStatus{
+			Managed:        true,
+			RuntimeKind:    "desktop",
+			CurrentVersion: "v0.14.1",
+			State:          updater.UpdateStateIdle,
+		},
+	}
+	b.SetUpdateHandler(uh)
+
+	doReq := func(method, path string) (int, updater.UpdateStatus) {
+		t.Helper()
+		req, _ := http.NewRequest(method, b.baseURL+path, nil)
+		req.Header.Set("Origin", "http://127.0.0.1:3030")
+		req.Header.Set(desktopBridgeTokenHdr, b.token)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s failed: %v", method, path, err)
+		}
+		defer resp.Body.Close()
+		var st updater.UpdateStatus
+		_ = json.NewDecoder(resp.Body).Decode(&st)
+		return resp.StatusCode, st
+	}
+
+	code, st := doReq(http.MethodGet, "/update/status")
+	if code != http.StatusOK || st.CurrentVersion != "v0.14.1" {
+		t.Fatalf("GET /update/status code=%d st=%+v", code, st)
+	}
+
+	code, st = doReq(http.MethodPost, "/update/check")
+	if code != http.StatusOK || !st.Available || st.LatestVersion != "v0.16.0" {
+		t.Fatalf("POST /update/check code=%d st=%+v", code, st)
+	}
+
+	code, st = doReq(http.MethodPost, "/update/apply")
+	if code != http.StatusAccepted || st.State != updater.UpdateStateDownloading {
+		t.Fatalf("POST /update/apply code=%d st=%+v", code, st)
+	}
+
+	code, st = doReq(http.MethodPost, "/update/restart")
+	if code != http.StatusAccepted || st.State != updater.UpdateStateRestarting {
+		t.Fatalf("POST /update/restart code=%d st=%+v", code, st)
+	}
+
+	code, _ = doReq(http.MethodPost, "/update/open-release")
+	if code != http.StatusOK || !uh.openedPage {
+		t.Fatalf("POST /update/open-release code=%d opened=%v", code, uh.openedPage)
+	}
+
+	// Verify SSE update_state broadcast
+	sseReq, _ := http.NewRequest(http.MethodGet, b.baseURL+"/events?token="+url.QueryEscape(b.token), nil)
+	sseReq.Header.Set("Origin", "http://127.0.0.1:3030")
+	sseResp, err := http.DefaultClient.Do(sseReq)
+	if err != nil {
+		t.Fatalf("connect SSE: %v", err)
+	}
+	defer sseResp.Body.Close()
+
+	reader := bufio.NewReader(sseResp.Body)
+	_, _ = reader.ReadString('\n')
+	_, _ = reader.ReadString('\n')
+
+	b.EmitUpdateStatus(updater.UpdateStatus{
+		Managed:       true,
+		RuntimeKind:   "desktop",
+		State:         updater.UpdateStateAvailable,
+		Available:     true,
+		LatestVersion: "v0.16.1",
+	})
+
+	done := make(chan string, 1)
+	go func() {
+		var lines []string
+		for i := 0; i < 3; i++ {
+			line, err := reader.ReadString('\n')
+			if err != nil {
+				return
+			}
+			lines = append(lines, strings.TrimSpace(line))
+		}
+		done <- strings.Join(lines, "\n")
+	}()
+
+	select {
+	case raw := <-done:
+		if !strings.Contains(raw, "event: update_state") || !strings.Contains(raw, `"latestVersion":"v0.16.1"`) {
+			t.Fatalf("unexpected SSE update_state: %q", raw)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for SSE update_state")
 	}
 }

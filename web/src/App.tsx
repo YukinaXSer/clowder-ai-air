@@ -20,6 +20,7 @@ import {
 } from "./components/HarnessLoginModal";
 import { SettingsModal, type SettingsTab, type ThemePref } from "./components/SettingsModal";
 import { Sidebar } from "./components/Sidebar";
+import { UpdateNotice } from "./components/UpdateNotice";
 import { UsagePage } from "./components/UsagePage";
 import { WorksLibrary } from "./components/WorksLibrary";
 import { type BrowsingWorktree } from "./components/WorktreePopover";
@@ -1563,6 +1564,8 @@ export function App() {
           </button>
         </div>
       )}
+
+      <UpdateNotice />
     </div>
     </UIStyleContext.Provider>
   );

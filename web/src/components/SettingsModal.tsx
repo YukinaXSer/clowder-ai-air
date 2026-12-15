@@ -24,7 +24,13 @@ import {
   Webhook,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import {
+  checkForAppUpdate,
+  getAppUpdateState,
+  openUpdateModal,
+  subscribeAppUpdateState,
+} from "../lib/appUpdate";
 import {
   api,
   type AccountsSnapshot,
@@ -125,6 +131,11 @@ export function SettingsModal({
 }: SettingsModalProps) {
   const { presets } = useUIStyle();
   const styleCopy = getStyleCopy(uiStyle);
+  const updateState = useSyncExternalStore(
+    subscribeAppUpdateState,
+    getAppUpdateState,
+    getAppUpdateState,
+  );
   const [switchingStyle, setSwitchingStyle] = useState(false);
   const [tab, setTab] = useState<SettingsTab>(initialTab);
   const [desktopPerm, setDesktopPerm] = useState<DesktopPermissionState>(() =>
@@ -2003,6 +2014,56 @@ export function SettingsModal({
                         </button>
                       </div>
                     ))}
+                  </div>
+
+                  <div className="settings-section-label">关于与自动更新</div>
+                  <div className="settings-row">
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontWeight: 500, color: "var(--ink-strong)" }}>
+                        Clowder AI{" "}
+                        {updateState.status.currentVersion
+                          ? /^[vV]/.test(updateState.status.currentVersion)
+                            ? updateState.status.currentVersion
+                            : `v${updateState.status.currentVersion}`
+                          : ""}
+                      </div>
+                      <div style={{ fontSize: 12, color: "var(--ink-3)" }}>
+                        {updateState.status.available
+                          ? `发现新版本 ${updateState.status.latestVersion}，可查看更新内容并一键升级`
+                          : updateState.status.state === "up_to_date"
+                            ? "当前已是最新版本"
+                            : updateState.status.error
+                              ? `检查失败：${updateState.status.error}`
+                              : desktopApp
+                                ? "桌面客户端支持应用内下载校验并无中断热切换重启"
+                                : "Web 服务支持检查更新与无中断热交接升级"}
+                      </div>
+                    </div>
+                    <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                      {updateState.status.available ? (
+                        <button
+                          type="button"
+                          className="btn sm primary"
+                          onClick={() => openUpdateModal()}
+                        >
+                          <RefreshCw size={12} />
+                          <span>查看更新</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="btn sm"
+                          disabled={updateState.checking}
+                          onClick={() => void checkForAppUpdate({ openModalOnAvailable: true })}
+                        >
+                          <RefreshCw
+                            size={12}
+                            className={updateState.checking ? "is-spinning" : undefined}
+                          />
+                          <span>{updateState.checking ? "检查中…" : "检查更新"}</span>
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </>
               )}

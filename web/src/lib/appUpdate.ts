@@ -1,0 +1,401 @@
+import { api, subscribeGlobalEvents, type UpdateStatus } from "./api.ts";
+import {
+  applyDesktopUpdate,
+  checkDesktopUpdate,
+  fetchDesktopUpdateStatus,
+  getDesktopBridgeInfo,
+  isDesktopApp,
+  openDesktopReleasePage,
+  restartDesktopUpdate,
+  subscribeDesktopUpdateEvents,
+} from "./desktopBridge.ts";
+
+export interface AppUpdateViewState {
+  status: UpdateStatus;
+  dismissed: boolean;
+  modalOpen: boolean;
+  reloadNeeded: boolean;
+  reloadVersion: string;
+  checking: boolean;
+  actionError: string;
+}
+
+const DEFAULT_STATUS: UpdateStatus = {
+  managed: false,
+  runtimeKind: "server",
+  currentVersion: "",
+  state: "idle",
+  available: false,
+  canSelfUpdate: false,
+};
+
+const BG_CHECK_DELAY_MS = 12_000;
+const BG_CHECK_INTERVAL_MS = 6 * 60 * 60_000;
+const MIN_FOCUS_CHECK_MS = 10 * 60_000;
+const RELOAD_POLL_MS = 900;
+const RELOAD_TIMEOUT_MS = 45_000;
+const DISMISS_STORAGE_KEY = "clowder-update-dismissed-v1";
+
+function isReleaseSemver(raw: string): boolean {
+  const s = raw.trim().replace(/^[vV]/, "").split("+")[0].split("-")[0];
+  return /^\d+\.\d+(\.\d+)?$/.test(s);
+}
+
+function loadDismissedVersion(): string {
+  try {
+    return window.sessionStorage.getItem(DISMISS_STORAGE_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+
+function saveDismissedVersion(ver: string): void {
+  try {
+    if (ver) window.sessionStorage.setItem(DISMISS_STORAGE_KEY, ver);
+    else window.sessionStorage.removeItem(DISMISS_STORAGE_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+let state: AppUpdateViewState = {
+  status: DEFAULT_STATUS,
+  dismissed: false,
+  modalOpen: false,
+  reloadNeeded: false,
+  reloadVersion: "",
+  checking: false,
+  actionError: "",
+};
+
+const listeners = new Set<() => void>();
+let monitorRefs = 0;
+let stopMonitorFn: (() => void) | null = null;
+let initialServerVersion = "";
+let lastCheckedAtMs = 0;
+let reloadPollingTimer: number | undefined;
+
+function emit(): void {
+  for (const fn of [...listeners]) fn();
+}
+
+function setState(patch: Partial<AppUpdateViewState>): void {
+  state = { ...state, ...patch };
+  emit();
+}
+
+function isBusyState(s: UpdateStatus["state"]): boolean {
+  return s === "downloading" || s === "installing" || s === "restarting";
+}
+
+function applyIncomingStatus(next: UpdateStatus): void {
+  const latest = (next.latestVersion || "").trim();
+  const dismissedVer = loadDismissedVersion();
+  const forceVisible = isBusyState(next.state) || next.state === "waiting_idle" || next.state === "error";
+  const dismissed = Boolean(
+    !forceVisible && next.available && latest && dismissedVer && dismissedVer === latest,
+  );
+  setState({
+    status: next,
+    dismissed,
+    checking: next.state === "checking",
+    actionError: next.state === "error" && next.error ? next.error : "",
+  });
+}
+
+export function getAppUpdateState(): AppUpdateViewState {
+  return state;
+}
+
+export function subscribeAppUpdateState(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+/** Test-only reset helper. */
+export function resetAppUpdateForTest(): void {
+  if (reloadPollingTimer !== undefined) {
+    window.clearTimeout(reloadPollingTimer);
+    reloadPollingTimer = undefined;
+  }
+  initialServerVersion = "";
+  lastCheckedAtMs = 0;
+  state = {
+    status: DEFAULT_STATUS,
+    dismissed: false,
+    modalOpen: false,
+    reloadNeeded: false,
+    reloadVersion: "",
+    checking: false,
+    actionError: "",
+  };
+  emit();
+}
+
+function useDesktopBridgeUpdates(): boolean {
+  const info = getDesktopBridgeInfo();
+  return Boolean(info && info.supportsUpdate !== false);
+}
+
+async function fetchStatusOnce(): Promise<void> {
+  if (useDesktopBridgeUpdates()) {
+    const desk = await fetchDesktopUpdateStatus();
+    if (desk) {
+      applyIncomingStatus(desk);
+      return;
+    }
+  }
+  try {
+    const srv = await api.getUpdateStatus();
+    applyIncomingStatus(srv);
+  } catch {
+    // ignore transient offline/startup errors
+  }
+}
+
+async function checkServerVersionDrift(): Promise<void> {
+  try {
+    const health = await api.getHealth();
+    const ver = (health.version || "").trim();
+    if (!ver) return;
+    if (!initialServerVersion) {
+      initialServerVersion = ver;
+      return;
+    }
+    if (ver !== initialServerVersion && !isDesktopApp()) {
+      setState({
+        reloadNeeded: true,
+        reloadVersion: ver,
+        dismissed: false,
+      });
+    }
+  } catch {
+    // ignore transient errors during handover
+  }
+}
+
+function startReloadWatch(targetVersion: string): void {
+  if (typeof window === "undefined") return;
+  if (reloadPollingTimer !== undefined) {
+    window.clearTimeout(reloadPollingTimer);
+    reloadPollingTimer = undefined;
+  }
+  const deadline = Date.now() + RELOAD_TIMEOUT_MS;
+  let sawDowntime = false;
+
+  const tick = async () => {
+    try {
+      const health = await api.getHealth();
+      const ver = (health.version || "").trim();
+      const switched =
+        (targetVersion && ver && ver === targetVersion) ||
+        (initialServerVersion && ver && ver !== initialServerVersion) ||
+        sawDowntime;
+      if (switched) {
+        window.location.reload();
+        return;
+      }
+    } catch {
+      sawDowntime = true;
+    }
+    if (Date.now() < deadline) {
+      reloadPollingTimer = window.setTimeout(() => void tick(), RELOAD_POLL_MS);
+    } else {
+      setState({
+        actionError: "更新包已安装，如页面未自动刷新，请手动刷新页面或重启客户端。",
+      });
+    }
+  };
+
+  reloadPollingTimer = window.setTimeout(() => void tick(), RELOAD_POLL_MS);
+}
+
+export async function checkForAppUpdate(options?: {
+  silent?: boolean;
+  openModalOnAvailable?: boolean;
+}): Promise<UpdateStatus | null> {
+  lastCheckedAtMs = Date.now();
+  if (!options?.silent) {
+    saveDismissedVersion("");
+    setState({ checking: true, actionError: "", dismissed: false });
+  }
+  try {
+    let next: UpdateStatus | null = null;
+    if (useDesktopBridgeUpdates()) {
+      next = await checkDesktopUpdate();
+    } else {
+      next = await api.checkUpdate();
+    }
+    if (next) {
+      applyIncomingStatus(next);
+      if (next.available && options?.openModalOnAvailable) {
+        setState({ modalOpen: true });
+      }
+      return next;
+    }
+    setState({ checking: false });
+    return null;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    setState({
+      checking: false,
+      actionError: options?.silent ? "" : msg,
+    });
+    return null;
+  }
+}
+
+export async function applyAppUpdate(): Promise<void> {
+  if (state.reloadNeeded) {
+    if (typeof window !== "undefined") window.location.reload();
+    return;
+  }
+
+  setState({ actionError: "", dismissed: false });
+
+  if (useDesktopBridgeUpdates()) {
+    if (state.status.state === "waiting_idle") {
+      const res = await restartDesktopUpdate();
+      if (!res.ok) {
+        setState({ actionError: res.error || "重启失败，请手动重启客户端" });
+        return;
+      }
+      if (res.status) applyIncomingStatus(res.status);
+      return;
+    }
+    const res = await applyDesktopUpdate();
+    if (!res.ok) {
+      if (res.status) applyIncomingStatus(res.status);
+      setState({ actionError: res.error || "启动更新失败" });
+      return;
+    }
+    if (res.status) applyIncomingStatus(res.status);
+    return;
+  }
+
+  if (state.status.state === "waiting_idle") {
+    if (typeof window !== "undefined") window.location.reload();
+    return;
+  }
+
+  try {
+    const next = await api.applyUpdate();
+    applyIncomingStatus(next);
+    startReloadWatch(next.latestVersion || "");
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    setState({ actionError: msg });
+  }
+}
+
+export function openUpdateModal(): void {
+  setState({ modalOpen: true, actionError: "" });
+}
+
+export function closeUpdateModal(): void {
+  setState({ modalOpen: false });
+}
+
+export function dismissUpdateNotice(): void {
+  const latest = (state.status.latestVersion || "").trim();
+  if (latest) saveDismissedVersion(latest);
+  setState({ dismissed: true, modalOpen: false });
+}
+
+export async function openUpdateReleasePage(): Promise<void> {
+  if (useDesktopBridgeUpdates()) {
+    const ok = await openDesktopReleasePage();
+    if (ok) return;
+  }
+  const url = state.status.releaseUrl;
+  if (url && typeof window !== "undefined") {
+    window.open(url, "_blank", "noopener,noreferrer");
+  }
+}
+
+export function startAppUpdateMonitor(): () => void {
+  monitorRefs += 1;
+  if (monitorRefs > 1 && stopMonitorFn) {
+    return () => {
+      monitorRefs = Math.max(0, monitorRefs - 1);
+      if (monitorRefs === 0 && stopMonitorFn) {
+        stopMonitorFn();
+        stopMonitorFn = null;
+      }
+    };
+  }
+
+  let unsubDesktop = () => {};
+  let unsubGlobal = () => {};
+
+  void fetchStatusOnce();
+  void checkServerVersionDrift();
+
+  if (useDesktopBridgeUpdates()) {
+    unsubDesktop = subscribeDesktopUpdateEvents({
+      onUpdateState: (st) => applyIncomingStatus(st),
+      onOpenModal: () => setState({ modalOpen: true, dismissed: false }),
+    });
+  }
+
+  unsubGlobal = subscribeGlobalEvents({
+    onUpdateState: (st) => {
+      if (!useDesktopBridgeUpdates()) applyIncomingStatus(st);
+    },
+    onServerHandover: () => {
+      if (!isDesktopApp()) {
+        startReloadWatch(state.status.latestVersion || "");
+      }
+    },
+    onReconnect: () => {
+      void fetchStatusOnce();
+      void checkServerVersionDrift();
+    },
+  });
+
+  const bgTimer = window.setTimeout(() => {
+    if (!useDesktopBridgeUpdates() && isReleaseSemver(state.status.currentVersion)) {
+      void checkForAppUpdate({ silent: true });
+    }
+  }, BG_CHECK_DELAY_MS);
+
+  const pollTimer = window.setInterval(() => {
+    if (!useDesktopBridgeUpdates() && isReleaseSemver(state.status.currentVersion)) {
+      void checkForAppUpdate({ silent: true });
+    }
+  }, BG_CHECK_INTERVAL_MS);
+
+  const onVisible = () => {
+    if (document.visibilityState !== "visible") return;
+    void fetchStatusOnce();
+    void checkServerVersionDrift();
+    if (
+      !useDesktopBridgeUpdates() &&
+      isReleaseSemver(state.status.currentVersion) &&
+      Date.now() - lastCheckedAtMs >= MIN_FOCUS_CHECK_MS
+    ) {
+      void checkForAppUpdate({ silent: true });
+    }
+  };
+  document.addEventListener("visibilitychange", onVisible);
+  window.addEventListener("focus", onVisible);
+
+  stopMonitorFn = () => {
+    unsubDesktop();
+    unsubGlobal();
+    window.clearTimeout(bgTimer);
+    window.clearInterval(pollTimer);
+    document.removeEventListener("visibilitychange", onVisible);
+    window.removeEventListener("focus", onVisible);
+  };
+
+  return () => {
+    monitorRefs = Math.max(0, monitorRefs - 1);
+    if (monitorRefs === 0 && stopMonitorFn) {
+      stopMonitorFn();
+      stopMonitorFn = null;
+    }
+  };
+}

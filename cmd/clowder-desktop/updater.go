@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -33,6 +34,8 @@ type desktopUpdater struct {
 	repo           string
 	apiBase        string
 	currentVersion string
+	onStateChange  func(updater.UpdateStatus)
+	onOpenModal    func()
 
 	mu             sync.Mutex
 	busy           bool
@@ -40,6 +43,8 @@ type desktopUpdater struct {
 	pendingRestart bool
 	pendingTag     string
 	pendingInstall *updater.DesktopInstall
+	pendingRelease *updater.Release
+	status         updater.UpdateStatus
 }
 
 func newDesktopUpdater(
@@ -51,14 +56,7 @@ func newDesktopUpdater(
 	menuItem *application.MenuItem,
 	currentVersion string,
 ) *desktopUpdater {
-	repo := strings.TrimSpace(os.Getenv("CLOWDER_UPDATE_REPO"))
-	if repo == "" {
-		repo = updater.DefaultRepo
-	}
-	apiBase := strings.TrimSpace(os.Getenv("CLOWDER_UPDATE_API_BASE"))
-	if apiBase == "" {
-		apiBase = updater.DefaultAPIBase
-	}
+	repo, apiBase := updater.ResolveRepoAndAPIBase("", "")
 	return &desktopUpdater{
 		app:            app,
 		mainWin:        mainWin,
@@ -69,23 +67,78 @@ func newDesktopUpdater(
 		repo:           repo,
 		apiBase:        apiBase,
 		currentVersion: currentVersion,
+		status: updater.UpdateStatus{
+			Managed:        true,
+			RuntimeKind:    "desktop",
+			CurrentVersion: currentVersion,
+			State:          updater.UpdateStateIdle,
+		},
 	}
+}
+
+func (u *desktopUpdater) SetCallbacks(onStateChange func(updater.UpdateStatus), onOpenModal func()) {
+	u.mu.Lock()
+	u.onStateChange = onStateChange
+	u.onOpenModal = onOpenModal
+	u.mu.Unlock()
+}
+
+func (u *desktopUpdater) Status() updater.UpdateStatus {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.copyStatusLocked()
+}
+
+func (u *desktopUpdater) copyStatusLocked() updater.UpdateStatus {
+	st := u.status
+	if len(st.Releases) > 0 {
+		rels := make([]updater.UpdateReleaseNote, len(st.Releases))
+		copy(rels, st.Releases)
+		st.Releases = rels
+	}
+	if len(st.WorkingTopics) > 0 {
+		wt := make([]string, len(st.WorkingTopics))
+		copy(wt, st.WorkingTopics)
+		st.WorkingTopics = wt
+	}
+	return st
+}
+
+func (u *desktopUpdater) updateStatus(fn func(st *updater.UpdateStatus)) updater.UpdateStatus {
+	u.mu.Lock()
+	fn(&u.status)
+	snap := u.copyStatusLocked()
+	cb := u.onStateChange
+	u.mu.Unlock()
+	if cb != nil {
+		cb(snap)
+	}
+	return snap
+}
+
+func (u *desktopUpdater) setMenuLabel(label string, enabled bool) {
+	if u.menuItem == nil {
+		return
+	}
+	u.menuItem.SetLabel(label)
+	u.menuItem.SetEnabled(enabled)
 }
 
 func (u *desktopUpdater) StartBackgroundLoop() {
 	if strings.TrimSpace(os.Getenv("CLOWDER_DISABLE_AUTO_UPDATE")) == "1" {
 		return
 	}
+	forceCheck := strings.TrimSpace(os.Getenv("CLOWDER_FORCE_UPDATE_CHECK")) == "1"
 	// Only run silent periodic checks on tagged release builds; local dev/commit builds
-	// can still trigger manual checks from the tray menu at any time.
-	if !updater.IsReleaseSemver(u.currentVersion) {
+	// can still trigger manual checks from the UI or tray menu at any time.
+	if !forceCheck && !updater.IsReleaseSemver(u.currentVersion) {
 		return
 	}
 	go func() {
 		timer := time.NewTimer(autoCheckInitialDelay)
 		defer timer.Stop()
 		<-timer.C
-		if u.quitting.Load() {
+		if u.quitting != nil && u.quitting.Load() {
 			return
 		}
 		u.Check(false)
@@ -93,7 +146,7 @@ func (u *desktopUpdater) StartBackgroundLoop() {
 		ticker := time.NewTicker(autoCheckInterval)
 		defer ticker.Stop()
 		for range ticker.C {
-			if u.quitting.Load() {
+			if u.quitting != nil && u.quitting.Load() {
 				return
 			}
 			u.Check(false)
@@ -101,26 +154,58 @@ func (u *desktopUpdater) StartBackgroundLoop() {
 	}()
 }
 
-// OnMenuClick handles clicking the tray's "检查更新…" / "点击重启" menu item.
+// OnMenuClick handles clicking the tray's "检查更新…" / "发现新版本…" / "点击重启" menu item.
 func (u *desktopUpdater) OnMenuClick() {
 	u.mu.Lock()
-	if u.pendingRestart && u.pendingInstall != nil {
-		install := u.pendingInstall
-		tag := u.pendingTag
-		u.mu.Unlock()
-		go u.tryRestartNow(install, tag)
-		return
-	}
+	pendingRestart := u.pendingRestart
+	install := u.pendingInstall
+	tag := u.pendingTag
+	hasAvailable := u.status.Available
+	onOpenModal := u.onOpenModal
 	u.mu.Unlock()
 
-	go u.Check(true)
+	if pendingRestart && install != nil {
+		go u.tryRestartNow(install, tag, false)
+		return
+	}
+	if hasAvailable && onOpenModal != nil {
+		u.showWindow()
+		onOpenModal()
+		return
+	}
+
+	go func() {
+		st := u.CheckSync(true)
+		if st.Available && onOpenModal != nil {
+			u.showWindow()
+			onOpenModal()
+		}
+	}()
 }
 
-func (u *desktopUpdater) Check(interactive bool) {
-	u.mu.Lock()
-	if u.busy {
-		u.mu.Unlock()
+func (u *desktopUpdater) showWindow() {
+	if u.mainWin == nil {
 		return
+	}
+	if u.mainWin.IsMinimised() {
+		u.mainWin.UnMinimise()
+	}
+	u.mainWin.Show()
+	u.mainWin.Focus()
+}
+
+// Check performs an update check (kept for background ticker compatibility).
+func (u *desktopUpdater) Check(interactive bool) {
+	_ = u.CheckSync(interactive)
+}
+
+// CheckSync checks GitHub Releases synchronously and returns the latest UpdateStatus.
+func (u *desktopUpdater) CheckSync(interactive bool) updater.UpdateStatus {
+	u.mu.Lock()
+	if u.busy || u.pendingRestart {
+		snap := u.copyStatusLocked()
+		u.mu.Unlock()
+		return snap
 	}
 	u.busy = true
 	u.mu.Unlock()
@@ -131,10 +216,11 @@ func (u *desktopUpdater) Check(interactive bool) {
 		u.mu.Unlock()
 	}()
 
-	if interactive && u.menuItem != nil {
-		u.menuItem.SetLabel("正在检查更新…")
-		u.menuItem.SetEnabled(false)
-	}
+	u.setMenuLabel("正在检查更新…", false)
+	u.updateStatus(func(st *updater.UpdateStatus) {
+		st.State = updater.UpdateStateChecking
+		st.Error = ""
+	})
 
 	rel, asset, hasUpdate, err := updater.CheckDesktopRelease(updater.DesktopReleaseOptions{
 		CurrentVersion: u.currentVersion,
@@ -144,115 +230,183 @@ func (u *desktopUpdater) Check(interactive bool) {
 		GOARCH:         runtime.GOARCH,
 	})
 
-	if interactive && u.menuItem != nil {
-		u.menuItem.SetEnabled(true)
-	}
+	u.setMenuLabel("检查更新…", true)
+	nowStr := time.Now().UTC().Format(time.RFC3339)
 
 	if err != nil {
-		if u.menuItem != nil {
-			u.menuItem.SetLabel("检查更新…")
-		}
-		if interactive {
+		snap := u.updateStatus(func(st *updater.UpdateStatus) {
+			st.CheckedAt = nowStr
+			if st.Available {
+				st.State = updater.UpdateStateAvailable
+			} else {
+				st.State = updater.UpdateStateError
+			}
+			st.Error = err.Error()
+		})
+		if interactive && (u.mainWin == nil || !u.mainWin.IsVisible()) {
 			u.showErrorDialog("检查更新失败", err.Error())
-		} else {
+		} else if !interactive {
 			log.Printf("auto-update check skipped: %v", err)
 		}
-		return
+		return snap
 	}
 
 	if !hasUpdate {
-		if u.menuItem != nil {
-			u.menuItem.SetLabel("检查更新…")
-		}
-		if interactive {
+		snap := u.updateStatus(func(st *updater.UpdateStatus) {
+			st.CheckedAt = nowStr
+			st.State = updater.UpdateStateUpToDate
+			st.Available = false
+			st.LatestVersion = rel.TagName
+			st.ReleaseName = strings.TrimSpace(rel.Name)
+			st.ReleaseBody = strings.TrimSpace(rel.Body)
+			st.ReleaseURL = strings.TrimSpace(rel.HTMLURL)
+			st.PublishedAt = strings.TrimSpace(rel.PublishedAt)
+			st.Releases = updater.ReleaseNotesFromHistory([]updater.Release{*rel})
+			st.CanSelfUpdate = false
+			st.UnsupportedReason = ""
+			st.WorkingTopics = nil
+			st.Error = ""
+		})
+		if interactive && (u.mainWin == nil || !u.mainWin.IsVisible()) {
 			u.showInfoDialog("已是最新版本", fmt.Sprintf("当前已是最新版本 %s（%s）。", rel.TagName, u.currentVersion))
 		}
-		return
+		return snap
 	}
 
-	if u.menuItem != nil {
-		u.menuItem.SetLabel("发现新版本 " + rel.TagName + "…")
-	}
-
-	// Avoid repeatedly prompting in background for the same release tag.
-	if !interactive {
-		u.mu.Lock()
-		alreadyNotified := u.notifiedTag == rel.TagName
-		u.notifiedTag = rel.TagName
-		u.mu.Unlock()
-		if alreadyNotified {
-			return
-		}
+	history, histErr := updater.FetchReleases(u.apiBase, u.repo, u.currentVersion, 15)
+	var collected []updater.Release
+	if histErr == nil {
+		collected = updater.CollectIntermediateReleases(u.currentVersion, rel.TagName, rel, history)
+	} else {
+		collected = []updater.Release{*rel}
 	}
 
 	install, canSelfUpdate := updater.DetectCurrentDesktopInstall()
-	if canSelfUpdate && asset != nil {
-		u.promptSelfUpdate(rel, install)
-		return
+	unsupportedReason := ""
+	if !canSelfUpdate {
+		unsupportedReason = "当前为源码或非打包运行方式，请前往发布页下载安装包，或在仓库执行 `clowder update --from-source`。"
+	} else if asset == nil {
+		canSelfUpdate = false
+		unsupportedReason = fmt.Sprintf("Release %s 未包含当前平台的桌面安装包（%s）。", rel.TagName, updater.DesktopAssetName(rel.TagName, runtime.GOOS, runtime.GOARCH))
 	}
 
-	if interactive {
-		u.promptOpenReleasePage(rel)
-	}
-}
-
-func (u *desktopUpdater) promptSelfUpdate(rel *updater.Release, install *updater.DesktopInstall) {
-	dlg := u.app.Dialog.Question().
-		SetTitle("发现新版本 " + rel.TagName).
-		SetMessage(fmt.Sprintf(
-			"当前版本：%s\n最新版本：%s\n\n是否立即下载、校验并更新 Clowder AI 桌面版？",
-			u.currentVersion, rel.TagName,
-		))
-	if u.mainWin != nil && u.mainWin.IsVisible() {
-		dlg.AttachToWindow(u.mainWin)
-	}
-	updateBtn := dlg.AddButton("立即更新").OnClick(func() {
-		go u.performUpdate(rel, install)
-	})
-	dlg.AddButton("打开发布页").OnClick(func() {
-		_ = u.app.Browser.OpenURL(rel.HTMLURL)
-	})
-	cancelBtn := dlg.AddButton("稍后")
-	dlg.SetDefaultButton(updateBtn)
-	dlg.SetCancelButton(cancelBtn)
-	dlg.Show()
-}
-
-func (u *desktopUpdater) promptOpenReleasePage(rel *updater.Release) {
-	dlg := u.app.Dialog.Question().
-		SetTitle("发现新版本 " + rel.TagName).
-		SetMessage(fmt.Sprintf(
-			"当前版本：%s\n最新版本：%s\n\n当前为源码/非打包运行方式，请前往发布页下载安装包，或在仓库执行 `clowder update --from-source`。",
-			u.currentVersion, rel.TagName,
-		))
-	openBtn := dlg.AddButton("打开发布页").OnClick(func() {
-		_ = u.app.Browser.OpenURL(rel.HTMLURL)
-	})
-	cancelBtn := dlg.AddButton("关闭")
-	dlg.SetDefaultButton(openBtn)
-	dlg.SetCancelButton(cancelBtn)
-	dlg.Show()
-}
-
-func (u *desktopUpdater) performUpdate(rel *updater.Release, install *updater.DesktopInstall) {
 	u.mu.Lock()
-	if u.busy {
-		u.mu.Unlock()
-		return
+	u.pendingRelease = rel
+	if canSelfUpdate {
+		u.pendingInstall = install
+	} else {
+		u.pendingInstall = nil
 	}
+	u.notifiedTag = rel.TagName
+	u.mu.Unlock()
+
+	u.setMenuLabel("发现新版本 "+rel.TagName+"…", true)
+	return u.updateStatus(func(st *updater.UpdateStatus) {
+		st.CheckedAt = nowStr
+		st.State = updater.UpdateStateAvailable
+		st.Available = true
+		st.LatestVersion = rel.TagName
+		st.ReleaseName = strings.TrimSpace(rel.Name)
+		st.ReleaseBody = strings.TrimSpace(rel.Body)
+		st.ReleaseURL = strings.TrimSpace(rel.HTMLURL)
+		st.PublishedAt = strings.TrimSpace(rel.PublishedAt)
+		st.Releases = updater.ReleaseNotesFromHistory(collected)
+		st.CanSelfUpdate = canSelfUpdate
+		st.UnsupportedReason = unsupportedReason
+		st.WorkingTopics = nil
+		st.Error = ""
+	})
+}
+
+// Apply triggers downloading, verifying, installing, and restarting to the latest release.
+func (u *desktopUpdater) Apply() (updater.UpdateStatus, error) {
+	u.mu.Lock()
+	if u.pendingRestart && u.pendingInstall != nil {
+		install := u.pendingInstall
+		tag := u.pendingTag
+		snap := u.copyStatusLocked()
+		u.mu.Unlock()
+		go u.tryRestartNow(install, tag, true)
+		return snap, nil
+	}
+	if u.busy {
+		snap := u.copyStatusLocked()
+		u.mu.Unlock()
+		return snap, nil
+	}
+	if !u.status.Available || u.pendingRelease == nil {
+		snap := u.copyStatusLocked()
+		u.mu.Unlock()
+		return snap, errors.New("当前没有待安装的新版本")
+	}
+	if !u.status.CanSelfUpdate || u.pendingInstall == nil {
+		reason := u.status.UnsupportedReason
+		if reason == "" {
+			reason = "当前运行方式不支持应用内自动更新"
+		}
+		snap := u.copyStatusLocked()
+		u.mu.Unlock()
+		return snap, errors.New(reason)
+	}
+	rel := u.pendingRelease
+	install := u.pendingInstall
 	u.busy = true
 	u.mu.Unlock()
 
+	snap := u.updateStatus(func(st *updater.UpdateStatus) {
+		st.State = updater.UpdateStateDownloading
+		st.Error = ""
+	})
+	go u.performUpdate(rel, install)
+	return snap, nil
+}
+
+// Restart triggers restarting into an already-installed pending update.
+func (u *desktopUpdater) Restart() (updater.UpdateStatus, error) {
+	u.mu.Lock()
+	if !u.pendingRestart || u.pendingInstall == nil {
+		snap := u.copyStatusLocked()
+		u.mu.Unlock()
+		return snap, errors.New("当前没有待重启的新版本")
+	}
+	install := u.pendingInstall
+	tag := u.pendingTag
+	u.mu.Unlock()
+
+	snap := u.updateStatus(func(st *updater.UpdateStatus) {
+		st.State = updater.UpdateStateRestarting
+		st.Error = ""
+	})
+	go u.tryRestartNow(install, tag, true)
+	return snap, nil
+}
+
+// OpenReleasePage opens the latest release HTML URL in the user's browser.
+func (u *desktopUpdater) OpenReleasePage() error {
+	u.mu.Lock()
+	urlStr := strings.TrimSpace(u.status.ReleaseURL)
+	u.mu.Unlock()
+	if urlStr == "" {
+		urlStr = fmt.Sprintf("https://github.com/%s/releases", u.repo)
+	}
+	if u.app == nil {
+		return errors.New("desktop application is not initialized")
+	}
+	return u.app.Browser.OpenURL(urlStr)
+}
+
+func (u *desktopUpdater) performUpdate(rel *updater.Release, install *updater.DesktopInstall) {
 	defer func() {
 		u.mu.Lock()
 		u.busy = false
 		u.mu.Unlock()
 	}()
 
-	if u.menuItem != nil {
-		u.menuItem.SetLabel("正在下载更新 " + rel.TagName + "…")
-		u.menuItem.SetEnabled(false)
-	}
+	u.setMenuLabel("正在下载更新 "+rel.TagName+"…", false)
+	u.updateStatus(func(st *updater.UpdateStatus) {
+		st.State = updater.UpdateStateDownloading
+		st.Error = ""
+	})
 
 	tag, err := updater.UpdateDesktopFromGitHubRelease(updater.DesktopReleaseOptions{
 		Install:        install,
@@ -265,11 +419,11 @@ func (u *desktopUpdater) performUpdate(rel *updater.Release, install *updater.De
 		Force:          true,
 	})
 	if err != nil {
-		if u.menuItem != nil {
-			u.menuItem.SetLabel("发现新版本 " + rel.TagName + "…")
-			u.menuItem.SetEnabled(true)
-		}
-		u.showErrorDialog("更新失败", err.Error())
+		u.setMenuLabel("发现新版本 "+rel.TagName+"…", true)
+		u.updateStatus(func(st *updater.UpdateStatus) {
+			st.State = updater.UpdateStateError
+			st.Error = err.Error()
+		})
 		return
 	}
 
@@ -279,15 +433,17 @@ func (u *desktopUpdater) performUpdate(rel *updater.Release, install *updater.De
 	u.pendingInstall = install
 	u.mu.Unlock()
 
-	if u.menuItem != nil {
-		u.menuItem.SetLabel("已就绪 " + tag + " · 点击重启")
-		u.menuItem.SetEnabled(true)
-	}
+	u.setMenuLabel("已就绪 "+tag+" · 点击重启", true)
+	u.updateStatus(func(st *updater.UpdateStatus) {
+		st.State = updater.UpdateStateRestarting
+		st.LatestVersion = tag
+		st.Error = ""
+	})
 
-	u.tryRestartNow(install, tag)
+	u.tryRestartNow(install, tag, false)
 }
 
-func (u *desktopUpdater) tryRestartNow(install *updater.DesktopInstall, tag string) {
+func (u *desktopUpdater) tryRestartNow(install *updater.DesktopInstall, tag string, forceRestart bool) {
 	// 1. Embedded desktop on Unix: hand off the live socket to the new desktop app
 	// immediately even while topics are working; this process hides and drains silently.
 	if u.embedded != nil && handoff.Supported() {
@@ -312,41 +468,52 @@ func (u *desktopUpdater) tryRestartNow(install *updater.DesktopInstall, tag stri
 			cancel()
 		}
 		if err := updater.ScheduleDesktopRelaunch(install, 1*time.Second); err != nil {
-			u.showInfoDialog(
-				"更新完成，请手动重启",
-				fmt.Sprintf("已成功更新至 %s，但自动重启失败（%v），请退出后重新打开 Clowder AI。", tag, err),
-			)
+			u.updateStatus(func(st *updater.UpdateStatus) {
+				st.State = updater.UpdateStateError
+				st.Error = fmt.Sprintf("已成功更新至 %s，但自动重启失败（%v），请退出后重新打开 Clowder AI。", tag, err)
+			})
 			return
 		}
-		u.quitting.Store(true)
-		u.app.Quit()
+		if u.quitting != nil {
+			u.quitting.Store(true)
+		}
+		if u.app != nil {
+			u.app.Quit()
+		}
 		return
 	}
 
-	// 3. Fallback (Windows or handover failure): guard against interrupting active topics.
-	if working, err := updater.QueryWorkingTopics(u.backendURL); err == nil && len(working) > 0 {
-		u.showInfoDialog(
-			"更新已就绪（等待空闲重启）",
-			fmt.Sprintf(
-				"新版本 %s 已安装完成，但当前有 %d 个话题正在干活中（%s）。\n为避免中断 Agent，已暂缓重启；空闲后在托盘点击「已就绪 %s · 点击重启」即可生效。",
-				tag, len(working), strings.Join(working, "、"), tag,
-			),
-		)
-		return
+	// 3. Fallback (Windows or handover failure): guard against interrupting active topics unless forced.
+	if !forceRestart {
+		if working, err := updater.QueryWorkingTopics(u.backendURL); err == nil && len(working) > 0 {
+			u.updateStatus(func(st *updater.UpdateStatus) {
+				st.State = updater.UpdateStateWaitingIdle
+				st.WorkingTopics = working
+				st.Error = ""
+			})
+			return
+		}
 	}
 
 	if err := updater.ScheduleDesktopRelaunch(install, 1*time.Second); err != nil {
-		u.showInfoDialog(
-			"更新完成，请手动重启",
-			fmt.Sprintf("已成功更新至 %s，但自动重启失败（%v），请退出后重新打开 Clowder AI。", tag, err),
-		)
+		u.updateStatus(func(st *updater.UpdateStatus) {
+			st.State = updater.UpdateStateError
+			st.Error = fmt.Sprintf("已成功更新至 %s，但自动重启失败（%v），请退出后重新打开 Clowder AI。", tag, err)
+		})
 		return
 	}
-	u.quitting.Store(true)
-	u.app.Quit()
+	if u.quitting != nil {
+		u.quitting.Store(true)
+	}
+	if u.app != nil {
+		u.app.Quit()
+	}
 }
 
 func (u *desktopUpdater) showInfoDialog(title, msg string) {
+	if u.app == nil {
+		return
+	}
 	dlg := u.app.Dialog.Info().SetTitle(title).SetMessage(msg)
 	if u.mainWin != nil && u.mainWin.IsVisible() {
 		dlg.AttachToWindow(u.mainWin)
@@ -355,6 +522,9 @@ func (u *desktopUpdater) showInfoDialog(title, msg string) {
 }
 
 func (u *desktopUpdater) showErrorDialog(title, msg string) {
+	if u.app == nil {
+		return
+	}
 	dlg := u.app.Dialog.Error().SetTitle(title).SetMessage(msg)
 	if u.mainWin != nil && u.mainWin.IsVisible() {
 		dlg.AttachToWindow(u.mainWin)

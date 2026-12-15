@@ -69,6 +69,9 @@ type Server struct {
 	sseStopCh   chan struct{}
 	handoverMu  sync.RWMutex
 	handoverFn  func(ctx context.Context, req HandoverRequest) (HandoverResult, error)
+
+	updateMu  sync.Mutex
+	updateMgr *serverUpdateManager
 }
 
 // HandoverRequest configures an in-place hot handover triggered via POST /api/v1/local/handover.
@@ -132,6 +135,9 @@ func New(st *store.Store, eng *engine.Engine, runners *runtime.Registry) *Server
 
 func (s *Server) SetVersion(v string) {
 	s.version = strings.TrimSpace(v)
+	if s.updateMgr != nil {
+		s.updateMgr.setVersion(s.version)
+	}
 }
 
 // SetHandoverHandler registers the callback invoked by POST /api/v1/local/handover.
@@ -206,6 +212,9 @@ func (s *Server) Handler() http.Handler {
 
 func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/v1/health", s.handleHealth)
+	s.mux.HandleFunc("GET /api/v1/update/status", s.handleGetUpdateStatus)
+	s.mux.HandleFunc("POST /api/v1/update/check", s.handleCheckUpdate)
+	s.mux.HandleFunc("POST /api/v1/update/apply", s.handleApplyUpdate)
 	s.mux.HandleFunc("GET /api/v1/harnesses", s.handleListHarnesses)
 	s.mux.HandleFunc("POST /api/v1/harnesses/{id}/login", s.handleStartHarnessLogin)
 	s.mux.HandleFunc("GET /api/v1/harness-logins/{flowId}", s.handleGetHarnessLogin)

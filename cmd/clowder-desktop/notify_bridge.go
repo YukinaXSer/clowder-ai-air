@@ -19,6 +19,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/liu-zhengdong/clowder-ai/internal/updater"
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/services/notifications"
 )
@@ -242,8 +243,21 @@ func clickEventFromUserInfo(info map[string]any) notificationClickEvent {
 	return ev
 }
 
-// desktopBridge exposes native desktop notification capabilities to the web UI
-// running inside the Wails webview via an authenticated loopback HTTP server.
+// desktopBridge exposes native desktop notification & auto-update capabilities
+// to the web UI running inside the Wails webview via an authenticated loopback HTTP server.
+type desktopUpdateHandler interface {
+	Status() updater.UpdateStatus
+	CheckSync(interactive bool) updater.UpdateStatus
+	Apply() (updater.UpdateStatus, error)
+	Restart() (updater.UpdateStatus, error)
+	OpenReleasePage() error
+}
+
+type bridgeSSEEvent struct {
+	Name string
+	Data any
+}
+
 type desktopBridge struct {
 	server        *http.Server
 	baseURL       string
@@ -252,8 +266,11 @@ type desktopBridge struct {
 	notifier      nativeNotifier
 	onFocus       func()
 
+	updateMu sync.RWMutex
+	updater  desktopUpdateHandler
+
 	mu      sync.Mutex
-	clients map[chan notificationClickEvent]struct{}
+	clients map[chan bridgeSSEEvent]struct{}
 	closed  bool
 }
 
@@ -262,6 +279,7 @@ type desktopBridgeBootstrap struct {
 	Token           string `json:"token"`
 	Platform        string `json:"platform"`
 	CanOpenSettings bool   `json:"canOpenSettings"`
+	SupportsUpdate  bool   `json:"supportsUpdate"`
 }
 
 func startDesktopBridge(backendURL string, notifier nativeNotifier, onFocus func()) (*desktopBridge, error) {
@@ -284,7 +302,7 @@ func startDesktopBridge(backendURL string, notifier nativeNotifier, onFocus func
 		allowedOrigin: origin,
 		notifier:      notifier,
 		onFocus:       onFocus,
-		clients:       make(map[chan notificationClickEvent]struct{}),
+		clients:       make(map[chan bridgeSSEEvent]struct{}),
 	}
 
 	mux := http.NewServeMux()
@@ -293,6 +311,11 @@ func startDesktopBridge(backendURL string, notifier nativeNotifier, onFocus func
 	mux.HandleFunc("/notify", b.handleNotify)
 	mux.HandleFunc("/notify/clear", b.handleNotifyClear)
 	mux.HandleFunc("/settings", b.handleOpenSettings)
+	mux.HandleFunc("/update/status", b.handleUpdateStatus)
+	mux.HandleFunc("/update/check", b.handleUpdateCheck)
+	mux.HandleFunc("/update/apply", b.handleUpdateApply)
+	mux.HandleFunc("/update/restart", b.handleUpdateRestart)
+	mux.HandleFunc("/update/open-release", b.handleUpdateOpenRelease)
 	mux.HandleFunc("/events", b.handleEvents)
 
 	b.server = &http.Server{
@@ -322,6 +345,7 @@ func (b *desktopBridge) WindowURL(backendURL string) string {
 		Token:           b.token,
 		Platform:        runtime.GOOS,
 		CanOpenSettings: b.notifier != nil && b.notifier.CanOpenSettings(),
+		SupportsUpdate:  true,
 	})
 	if err != nil {
 		return backendURL
@@ -330,21 +354,47 @@ func (b *desktopBridge) WindowURL(backendURL string) string {
 	return u.String()
 }
 
-func (b *desktopBridge) EmitNotificationClick(ev notificationClickEvent) {
-	if b.onFocus != nil {
-		b.onFocus()
-	}
+func (b *desktopBridge) SetUpdateHandler(h desktopUpdateHandler) {
+	b.updateMu.Lock()
+	b.updater = h
+	b.updateMu.Unlock()
+}
+
+func (b *desktopBridge) getUpdateHandler() desktopUpdateHandler {
+	b.updateMu.RLock()
+	h := b.updater
+	b.updateMu.RUnlock()
+	return h
+}
+
+func (b *desktopBridge) emitSSE(name string, data any) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.closed {
 		return
 	}
+	ev := bridgeSSEEvent{Name: name, Data: data}
 	for ch := range b.clients {
 		select {
 		case ch <- ev:
 		default:
 		}
 	}
+}
+
+func (b *desktopBridge) EmitUpdateStatus(st updater.UpdateStatus) {
+	b.emitSSE("update_state", st)
+}
+
+func (b *desktopBridge) EmitOpenUpdateModal() {
+	b.emitSSE("open_update_modal", map[string]any{"open": true})
+}
+
+func (b *desktopBridge) EmitNotificationClick(ev notificationClickEvent) {
+	if b.onFocus != nil {
+		b.onFocus()
+	}
+	b.emitSSE("notification_click", ev)
 }
 
 func (b *desktopBridge) Close() error {
@@ -502,6 +552,105 @@ func (b *desktopBridge) handleOpenSettings(w http.ResponseWriter, r *http.Reques
 	writeBridgeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+func (b *desktopBridge) handleUpdateStatus(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !b.authorized(r, false) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	h := b.getUpdateHandler()
+	if h == nil {
+		writeBridgeJSON(w, http.StatusOK, updater.UpdateStatus{Managed: false, RuntimeKind: "desktop", State: updater.UpdateStateIdle})
+		return
+	}
+	writeBridgeJSON(w, http.StatusOK, h.Status())
+}
+
+func (b *desktopBridge) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !b.authorized(r, false) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	h := b.getUpdateHandler()
+	if h == nil {
+		writeBridgeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "desktop updater unavailable"})
+		return
+	}
+	writeBridgeJSON(w, http.StatusOK, h.CheckSync(false))
+}
+
+func (b *desktopBridge) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !b.authorized(r, false) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	h := b.getUpdateHandler()
+	if h == nil {
+		writeBridgeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "desktop updater unavailable"})
+		return
+	}
+	st, err := h.Apply()
+	if err != nil {
+		writeBridgeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "status": st})
+		return
+	}
+	writeBridgeJSON(w, http.StatusAccepted, st)
+}
+
+func (b *desktopBridge) handleUpdateRestart(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !b.authorized(r, false) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	h := b.getUpdateHandler()
+	if h == nil {
+		writeBridgeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "desktop updater unavailable"})
+		return
+	}
+	st, err := h.Restart()
+	if err != nil {
+		writeBridgeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "status": st})
+		return
+	}
+	writeBridgeJSON(w, http.StatusAccepted, st)
+}
+
+func (b *desktopBridge) handleUpdateOpenRelease(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !b.authorized(r, false) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	h := b.getUpdateHandler()
+	if h == nil {
+		writeBridgeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "desktop updater unavailable"})
+		return
+	}
+	if err := h.OpenReleasePage(); err != nil {
+		writeBridgeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeBridgeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
 func (b *desktopBridge) handleEvents(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -520,7 +669,7 @@ func (b *desktopBridge) handleEvents(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 
-	ch := make(chan notificationClickEvent, 8)
+	ch := make(chan bridgeSSEEvent, 16)
 	b.mu.Lock()
 	if b.closed {
 		b.mu.Unlock()
@@ -549,11 +698,11 @@ func (b *desktopBridge) handleEvents(w http.ResponseWriter, r *http.Request) {
 			if !open {
 				return
 			}
-			data, err := json.Marshal(ev)
+			data, err := json.Marshal(ev.Data)
 			if err != nil {
 				continue
 			}
-			_, _ = fmt.Fprintf(w, "event: notification_click\ndata: %s\n\n", data)
+			_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.Name, data)
 			flusher.Flush()
 		case <-keepalive.C:
 			_, _ = fmt.Fprint(w, ": keepalive\n\n")

@@ -1,9 +1,6 @@
 package main
 
 import (
-	"archive/tar"
-	"archive/zip"
-	"compress/gzip"
 	"context"
 	"errors"
 	"flag"
@@ -144,82 +141,19 @@ func updateFromGitHubRelease(opts updateOptions, targetBin string, desktopInst *
 		return "", false, nil
 	}
 
-	assetName := releaseAssetName(tag, opts.GOOS, opts.GOARCH)
-	archiveAsset := rel.FindAsset(assetName)
-	checksumAsset := rel.FindAsset("checksums.txt")
-	if archiveAsset == nil {
-		return "", false, fmt.Errorf("未在 %s 中找到匹配当前平台的安装包 %s", tag, assetName)
-	}
-	if checksumAsset == nil {
-		return "", false, fmt.Errorf("未在 %s 中找到校验文件 checksums.txt（拒绝无校验安装）", tag)
-	}
-
-	tmpDir, err := os.MkdirTemp("", "clowder-update-*")
-	if err != nil {
-		return "", false, err
-	}
-	defer os.RemoveAll(tmpDir)
-
-	fmt.Fprintf(out, "正在下载 %s (%s/%s)...\n", tag, opts.GOOS, opts.GOARCH)
-	archivePath := filepath.Join(tmpDir, assetName)
-	checksumsPath := filepath.Join(tmpDir, "checksums.txt")
-	if err := updater.DownloadToFile(checksumAsset.BrowserDownloadURL, checksumsPath, version); err != nil {
-		return "", false, fmt.Errorf("下载 checksums.txt 失败: %w", err)
-	}
-	if err := updater.DownloadToFile(archiveAsset.BrowserDownloadURL, archivePath, version); err != nil {
-		return "", false, fmt.Errorf("下载 %s 失败: %w", assetName, err)
-	}
-
-	csBytes, err := os.ReadFile(checksumsPath)
-	if err != nil {
-		return "", false, err
-	}
-	checksums := updater.ParseChecksums(string(csBytes))
-	expectedSum, ok := checksums[assetName]
-	if !ok {
-		return "", false, fmt.Errorf("checksums.txt 中缺少 %s 的 SHA-256 校验值", assetName)
-	}
-	if err := updater.VerifyFileSHA256(archivePath, expectedSum); err != nil {
-		return "", false, err
-	}
-
-	newBinPath := filepath.Join(tmpDir, binaryFilename(opts.GOOS))
-	if err := extractBinaryFromArchive(archivePath, newBinPath, binaryFilename(opts.GOOS)); err != nil {
-		return "", false, fmt.Errorf("解压安装包失败: %w", err)
-	}
-
-	if err := smokeTestBinary(newBinPath); err != nil {
-		return "", false, fmt.Errorf("新二进制自检失败: %w", err)
-	}
-
-	if err := updater.ReplaceFileAtomic(targetBin, newBinPath); err != nil {
-		return "", false, fmt.Errorf("替换可执行文件 %s 失败（若需权限请检查目录写权限）: %w", targetBin, err)
-	}
-	fmt.Fprintf(out, "已成功更新二进制至 %s（%s）\n", tag, targetBin)
-
-	desktopUpdated := false
-	if desktopInst != nil {
-		desktopAsset := updater.DesktopAssetName(tag, opts.GOOS, opts.GOARCH)
-		if rel.FindAsset(desktopAsset) == nil {
-			fmt.Fprintf(out, "提示：Release %s 未包含桌面安装包 %s，本次仅更新了 CLI。\n", tag, desktopAsset)
-		} else {
-			if _, derr := updater.UpdateDesktopFromGitHubRelease(updater.DesktopReleaseOptions{
-				Install:        desktopInst,
-				CurrentVersion: version,
-				TargetVersion:  tag,
-				Repo:           opts.Repo,
-				APIBase:        opts.APIBase,
-				GOOS:           opts.GOOS,
-				GOARCH:         opts.GOARCH,
-				Force:          true,
-				Out:            out,
-			}); derr != nil {
-				return "", false, fmt.Errorf("更新桌面版失败: %w", derr)
-			}
-			desktopUpdated = true
-		}
-	}
-	return tag, desktopUpdated, nil
+	return updater.UpdateCLIFromGitHubRelease(updater.CLIReleaseOptions{
+		TargetBin:      targetBin,
+		CurrentVersion: version,
+		TargetVersion:  tag,
+		Release:        rel,
+		Repo:           opts.Repo,
+		APIBase:        opts.APIBase,
+		GOOS:           opts.GOOS,
+		GOARCH:         opts.GOARCH,
+		Force:          true,
+		DesktopInstall: desktopInst,
+		Out:            out,
+	})
 }
 
 func updateFromSource(opts updateOptions, targetBin string, desktopInst *updater.DesktopInstall, out io.Writer) (string, string, bool, error) {
@@ -370,112 +304,19 @@ func maybeRestartAfterUpdate(newBinPath, dataPath, newVer string, force bool, de
 }
 
 func binaryFilename(goos string) string {
-	if goos == "windows" {
-		return "clowder.exe"
-	}
-	return "clowder"
+	return updater.BinaryFilename(goos)
 }
 
 func releaseAssetName(tag, goos, goarch string) string {
-	ext := ".tar.gz"
-	if goos == "windows" {
-		ext = ".zip"
-	}
-	return fmt.Sprintf("clowder_%s_%s_%s%s", tag, goos, goarch, ext)
+	return updater.ReleaseAssetName(tag, goos, goarch)
 }
 
 func extractBinaryFromArchive(archivePath, destPath, wantName string) error {
-	if strings.HasSuffix(strings.ToLower(archivePath), ".zip") {
-		return extractBinaryFromZip(archivePath, destPath, wantName)
-	}
-	return extractBinaryFromTarGz(archivePath, destPath, wantName)
-}
-
-func extractBinaryFromZip(archivePath, destPath, wantName string) error {
-	zr, err := zip.OpenReader(archivePath)
-	if err != nil {
-		return err
-	}
-	defer zr.Close()
-
-	for _, f := range zr.File {
-		if f.FileInfo().IsDir() {
-			continue
-		}
-		base := filepath.Base(f.Name)
-		if !strings.EqualFold(base, wantName) && !strings.EqualFold(base, "clowder.exe") && base != "clowder" {
-			continue
-		}
-		rc, err := f.Open()
-		if err != nil {
-			return err
-		}
-		out, err := os.OpenFile(destPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
-		if err != nil {
-			_ = rc.Close()
-			return err
-		}
-		_, copyErr := io.Copy(out, io.LimitReader(rc, 256<<20))
-		closeOutErr := out.Close()
-		_ = rc.Close()
-		if copyErr != nil {
-			return copyErr
-		}
-		return closeOutErr
-	}
-	return fmt.Errorf("压缩包中未找到 %s 可执行文件", wantName)
-}
-
-func extractBinaryFromTarGz(archivePath, destPath, wantName string) error {
-	f, err := os.Open(archivePath)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	gz, err := gzip.NewReader(f)
-	if err != nil {
-		return err
-	}
-	defer gz.Close()
-
-	tr := tar.NewReader(gz)
-	for {
-		hdr, err := tr.Next()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return err
-		}
-		if hdr.Typeflag != tar.TypeReg {
-			continue
-		}
-		base := filepath.Base(hdr.Name)
-		if base != wantName && base != "clowder" {
-			continue
-		}
-		out, err := os.OpenFile(destPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
-		if err != nil {
-			return err
-		}
-		_, copyErr := io.Copy(out, io.LimitReader(tr, 256<<20))
-		closeErr := out.Close()
-		if copyErr != nil {
-			return copyErr
-		}
-		return closeErr
-	}
-	return fmt.Errorf("压缩包中未找到 %s 可执行文件", wantName)
+	return updater.ExtractBinaryFromArchive(archivePath, destPath, wantName)
 }
 
 func smokeTestBinary(binPath string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, binPath, "version").CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("%w (%s)", err, strings.TrimSpace(string(out)))
-	}
-	return nil
+	return updater.SmokeTestBinary(binPath)
 }
 
 func findSourceRepoRoot(explicit string) (string, error) {
