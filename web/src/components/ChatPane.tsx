@@ -702,9 +702,11 @@ export function ChatPane({
       if (document.visibilityState === "hidden") persistCurrent();
     };
     window.addEventListener("pagehide", persistCurrent);
+    window.addEventListener("beforeunload", persistCurrent);
     document.addEventListener("visibilitychange", onVisChange);
     return () => {
       window.removeEventListener("pagehide", persistCurrent);
+      window.removeEventListener("beforeunload", persistCurrent);
       document.removeEventListener("visibilitychange", onVisChange);
     };
   }, [topic.id]);
