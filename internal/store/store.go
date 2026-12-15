@@ -96,6 +96,8 @@ CREATE TABLE IF NOT EXISTS topics (
 	needs_reply_note TEXT NOT NULL DEFAULT '',
 	last_read_seq INTEGER NOT NULL DEFAULT 0,
 	lead_agent_id TEXT NOT NULL DEFAULT '',
+	endless_mode INTEGER NOT NULL DEFAULT 0,
+	endless_rounds INTEGER NOT NULL DEFAULT 0,
 	preferred_agent_ids_json TEXT NOT NULL DEFAULT '[]',
 	agent_efforts_json TEXT NOT NULL DEFAULT '{}',
 	pinned INTEGER NOT NULL DEFAULT 0,
@@ -291,6 +293,8 @@ CREATE TABLE IF NOT EXISTS schedules (
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN title_source TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `CREATE UNIQUE INDEX IF NOT EXISTS idx_topics_external_key ON topics(external_key) WHERE external_key != ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN lead_agent_id TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN endless_mode INTEGER NOT NULL DEFAULT 0`)
+	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN endless_rounds INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN agent_efforts_json TEXT NOT NULL DEFAULT '{}'`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN dm_count_used INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN needs_reply_note TEXT NOT NULL DEFAULT ''`)
@@ -1047,7 +1051,7 @@ const topicSelectCols = `
 	   AND m.sender_type IN ('agent', 'event', 'schedule')
 	   AND m.status = 'complete'
 	   AND m.seq > t.last_read_seq) AS unread_count,
-	t.lead_agent_id, t.preferred_agent_ids_json, t.agent_efforts_json, t.pinned, t.sort_order, t.archived_at, t.dm_count_used, t.created_at, t.updated_at`
+	t.lead_agent_id, t.endless_mode, t.endless_rounds, t.preferred_agent_ids_json, t.agent_efforts_json, t.pinned, t.sort_order, t.archived_at, t.dm_count_used, t.created_at, t.updated_at`
 
 func (s *Store) ListTopics(ctx context.Context) ([]Topic, error) {
 	return s.listTopicsQuery(ctx, `WHERE t.archived_at = ''`, `ORDER BY t.pinned DESC, t.sort_order ASC, t.updated_at DESC`)
@@ -1261,9 +1265,9 @@ func (s *Store) CreateTopic(ctx context.Context, t Topic, projectIDs []string) (
 
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO topics (
-			id, title, title_source, external_key, schedule_id, status, status_note, needs_reply_note, last_read_seq, lead_agent_id, preferred_agent_ids_json, agent_efforts_json, pinned, sort_order, archived_at, dm_count_used, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		t.ID, t.Title, strings.TrimSpace(t.TitleSource), strings.TrimSpace(t.ExternalKey), strings.TrimSpace(t.ScheduleID), string(t.Status), t.StatusNote, t.NeedsReplyNote, t.LastReadSeq, t.LeadAgentID, marshalJSON(t.PreferredAgentIDs, "[]"), marshalJSON(t.AgentEfforts, "{}"),
+			id, title, title_source, external_key, schedule_id, status, status_note, needs_reply_note, last_read_seq, lead_agent_id, endless_mode, endless_rounds, preferred_agent_ids_json, agent_efforts_json, pinned, sort_order, archived_at, dm_count_used, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		t.ID, t.Title, strings.TrimSpace(t.TitleSource), strings.TrimSpace(t.ExternalKey), strings.TrimSpace(t.ScheduleID), string(t.Status), t.StatusNote, t.NeedsReplyNote, t.LastReadSeq, t.LeadAgentID, boolToInt(t.EndlessMode), t.EndlessRounds, marshalJSON(t.PreferredAgentIDs, "[]"), marshalJSON(t.AgentEfforts, "{}"),
 		boolToInt(t.Pinned), t.SortOrder, archivedAtRaw, t.DMCountUsed, now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano),
 	)
 	if err != nil {
@@ -1332,17 +1336,52 @@ func (s *Store) UpdateTopic(ctx context.Context, t Topic) (Topic, error) {
 	_, err = s.db.ExecContext(ctx, `
 		UPDATE topics SET
 			title = ?, title_source = ?, external_key = ?, schedule_id = ?, status = ?, status_note = ?, needs_reply_note = ?, last_read_seq = ?,
-			lead_agent_id = ?, preferred_agent_ids_json = ?, agent_efforts_json = ?,
+			lead_agent_id = ?, endless_mode = ?, endless_rounds = ?, preferred_agent_ids_json = ?, agent_efforts_json = ?,
 			pinned = ?, sort_order = ?, archived_at = ?, dm_count_used = ?, updated_at = ?
 		WHERE id = ?`,
 		t.Title, strings.TrimSpace(t.TitleSource), strings.TrimSpace(t.ExternalKey), strings.TrimSpace(t.ScheduleID), string(t.Status), t.StatusNote, t.NeedsReplyNote, t.LastReadSeq,
-		t.LeadAgentID, marshalJSON(t.PreferredAgentIDs, "[]"), marshalJSON(t.AgentEfforts, "{}"),
+		t.LeadAgentID, boolToInt(t.EndlessMode), t.EndlessRounds, marshalJSON(t.PreferredAgentIDs, "[]"), marshalJSON(t.AgentEfforts, "{}"),
 		boolToInt(t.Pinned), t.SortOrder, archivedAtRaw, t.DMCountUsed, t.UpdatedAt.Format(time.RFC3339Nano), t.ID,
 	)
 	if err != nil {
 		return Topic{}, err
 	}
 	return s.GetTopic(ctx, t.ID)
+}
+
+// IncrementTopicEndlessRound atomically increments endless_rounds for an active endless topic.
+// Returns (topic, true, nil) when endless_mode is still active, or (zero, false, nil) if disabled concurrently.
+func (s *Store) IncrementTopicEndlessRound(ctx context.Context, topicID string) (Topic, bool, error) {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE topics SET endless_rounds = endless_rounds + 1, updated_at = ? WHERE id = ? AND endless_mode = 1 AND archived_at = ''`,
+		time.Now().UTC().Format(time.RFC3339Nano), topicID,
+	)
+	if err != nil {
+		return Topic{}, false, err
+	}
+	affected, _ := res.RowsAffected()
+	if affected == 0 {
+		return Topic{}, false, nil
+	}
+	tp, err := s.GetTopic(ctx, topicID)
+	return tp, err == nil, err
+}
+
+// UpdateTopicStatus atomically updates only status, status_note, needs_reply_note and updated_at
+// without overwriting concurrent configuration edits (like endlessMode, leadAgentId, or title).
+func (s *Store) UpdateTopicStatus(ctx context.Context, topicID string, status TopicStatus, statusNote, needsReplyNote string) (Topic, error) {
+	if _, err := s.db.ExecContext(ctx,
+		`UPDATE topics SET status = ?, status_note = ?, needs_reply_note = ?, updated_at = ? WHERE id = ?`,
+		string(status), statusNote, needsReplyNote, time.Now().UTC().Format(time.RFC3339Nano), topicID,
+	); err != nil {
+		return Topic{}, err
+	}
+	return s.GetTopic(ctx, topicID)
+}
+
+// ListActiveEndlessTopics returns all non-archived topics with endless_mode enabled and a coordinator assigned.
+func (s *Store) ListActiveEndlessTopics(ctx context.Context) ([]Topic, error) {
+	return s.listTopicsQuery(ctx, `WHERE t.archived_at = '' AND t.endless_mode = 1 AND t.lead_agent_id != ''`, `ORDER BY t.updated_at DESC`)
 }
 
 // ReorderTopics persists a user-defined display order across active topics without
@@ -2232,15 +2271,16 @@ func normalizeAgentEfforts(in map[string]string) map[string]string {
 func scanTopic(r scanner) (Topic, error) {
 	var t Topic
 	var statusRaw, prefRaw, effortsRaw, archivedRaw, createdRaw, updatedRaw string
-	var pinned int
+	var endlessMode, pinned int
 	err := r.Scan(
 		&t.ID, &t.Title, &t.TitleSource, &t.ExternalKey, &t.ScheduleID, &statusRaw, &t.StatusNote, &t.NeedsReplyNote, &t.LastReadSeq, &t.UnreadCount,
-		&t.LeadAgentID, &prefRaw, &effortsRaw, &pinned, &t.SortOrder, &archivedRaw, &t.DMCountUsed, &createdRaw, &updatedRaw,
+		&t.LeadAgentID, &endlessMode, &t.EndlessRounds, &prefRaw, &effortsRaw, &pinned, &t.SortOrder, &archivedRaw, &t.DMCountUsed, &createdRaw, &updatedRaw,
 	)
 	if err != nil {
 		return Topic{}, err
 	}
 	t.Status = TopicStatus(statusRaw)
+	t.EndlessMode = endlessMode != 0
 	t.PreferredAgentIDs = []string{}
 	t.AgentEfforts = map[string]string{}
 	t.Projects = []Project{}

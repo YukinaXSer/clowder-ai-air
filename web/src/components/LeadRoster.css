@@ -88,7 +88,87 @@
   font-size: 12.5px;
   font-weight: 500;
   margin-right: 2px;
-  max-width: 180px;
+  max-width: 260px;
+}
+
+.lead-pill-av {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.lead-pill-av.is-endless-ring::after {
+  content: "";
+  position: absolute;
+  inset: -2.5px;
+  border-radius: 999px;
+  border: 1.5px solid var(--blue);
+  border-top-color: transparent;
+  animation: lead-endless-spin 1.8s linear infinite;
+  pointer-events: none;
+}
+
+.lead-pill-av.is-endless-ring.is-retrying::after {
+  border-color: var(--amber);
+  border-top-color: transparent;
+  animation-duration: 3.2s;
+}
+
+@keyframes lead-endless-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lead-pill-av.is-endless-ring::after {
+    animation: none;
+    border-top-color: var(--blue);
+  }
+  .lead-pill-av.is-endless-ring.is-retrying::after {
+    border-top-color: var(--amber);
+  }
+}
+
+.lead-endless-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 6px;
+  color: var(--ink-3);
+  font-size: 11px;
+  font-weight: 500;
+  flex-shrink: 0;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.lead-endless-btn:hover {
+  background: var(--selected);
+  color: var(--ink-strong);
+}
+
+.lead-endless-btn.is-on {
+  background: var(--blue-tint);
+  color: var(--blue);
+  font-weight: 600;
+}
+
+.lead-endless-btn.is-on:hover {
+  filter: brightness(0.95);
+}
+
+.lead-endless-btn.is-on.is-retrying {
+  background: var(--amber-tint);
+  color: var(--amber);
+}
+
+.lead-endless-label {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .lead-pill:hover {

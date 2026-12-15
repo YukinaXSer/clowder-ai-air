@@ -402,6 +402,10 @@ func Start(ctx context.Context, opts Options) (*Instance, error) {
 
 	srv.StartScheduler()
 
+	if resumed := eng.RecoverEndlessTopics(context.Background()); resumed > 0 {
+		log.Printf("resumed %d endless topic(s) from previous run", resumed)
+	}
+
 	return inst, nil
 }
 

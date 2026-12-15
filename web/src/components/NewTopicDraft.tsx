@@ -45,6 +45,7 @@ interface NewTopicDraftProps {
     title: string;
     projectId: string | null;
     leadAgentId: string;
+    endlessMode?: boolean;
     agentEfforts?: Record<string, string>;
     firstMessage: string;
     attachmentIds: string[];
@@ -81,6 +82,7 @@ export function NewTopicDraft({
   const [leadAgentId, setLeadAgentId] = useState(() =>
     resolveInitialNewTopicLeadAgentId({ agents, topics }),
   );
+  const [endlessMode, setEndlessMode] = useState(false);
   const [agentEfforts, setAgentEfforts] = useState<Record<string, string>>({});
   const [pickerOpen, setPickerOpen] = useState(false);
   const [dragActive, setDragActive] = useState(false);
@@ -301,13 +303,16 @@ export function NewTopicDraft({
             <LeadRoster
               agents={agents}
               leadAgentId={leadAgentId}
+              endlessMode={endlessMode}
               placement="hero"
               popUp
               onSelect={(nextId) => {
                 userPickedLeadRef.current = true;
                 setLeadAgentId(nextId);
+                if (!nextId) setEndlessMode(false);
                 writeLastNewTopicLeadAgentId(nextId);
               }}
+              onToggleEndless={(enabled) => setEndlessMode(enabled)}
             />
           </div>
 
@@ -330,10 +335,12 @@ export function NewTopicDraft({
                 title: "",
                 projectId: selectedProjectId,
                 leadAgentId,
+                endlessMode: Boolean(leadAgentId && endlessMode),
                 agentEfforts,
                 firstMessage: content,
                 attachmentIds,
               });
+              setEndlessMode(false);
               setAgentEfforts({});
             }}
           />

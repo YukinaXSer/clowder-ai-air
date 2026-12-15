@@ -10,6 +10,7 @@ import {
   Database,
   Folder,
   Inbox,
+  Infinity as InfinityIcon,
   Layers,
   ListFilter,
   Pin,
@@ -520,6 +521,9 @@ export function Sidebar({
           <div className="topic-row-top">
             <span className="dot" style={{ background: st.color }} />
             <span className="topic-row-title">{t.title}</span>
+            {t.endlessMode && !t.archived && (
+              <InfinityIcon size={12} className="topic-row-endless" aria-label="无穷模式" />
+            )}
             {isScheduledTopic && <Clock size={11} className="topic-row-clock" aria-label="定时任务话题" />}
             {t.pinned && <Pin size={11} className="topic-row-pin" aria-label="已置顶" />}
             <div className="topic-row-actions" onClick={(e) => e.stopPropagation()}>
@@ -573,6 +577,13 @@ export function Sidebar({
             <span className="dot" style={{ background: st.color }} />
           )}
           <span className="topic-row-title">{t.title}</span>
+          {t.endlessMode && !t.archived && (
+            <InfinityIcon
+              size={12}
+              className="topic-row-endless"
+              aria-label="无穷模式持续推进中"
+            />
+          )}
           {isScheduledTopic && (
             <Clock size={11} className="topic-row-clock" aria-label="定时任务话题" />
           )}

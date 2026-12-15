@@ -94,8 +94,10 @@ type queuedTask struct {
 	replyChannel      store.MessageChannel
 	replyToAgentID    string
 	replyToTopicID    string
-	replyToTopicTitle string
-	done              chan struct{}
+	replyToTopicTitle   string
+	endlessRound        int
+	endlessFreshSession bool
+	done                chan struct{}
 }
 
 type agentSlot struct {
@@ -150,6 +152,8 @@ type Engine struct {
 	onSlotDrained        func(topicID, agentID, msgID string)
 	onDelegate           func(topicID, speakerID, replyMsgID string)
 	transientRetryDelays []time.Duration
+	endless              endlessTuning
+	endlessTimers        map[string]context.CancelFunc
 	beforeRunHook        func(ctx context.Context, agent store.Agent) (TurnAccountBinding, error)
 	defaultEffortFn      func(ctx context.Context, adapter, model string) string
 	wg                   sync.WaitGroup
@@ -206,6 +210,8 @@ func New(st *store.Store, runners *runtime.Registry) *Engine {
 		remoteSlots:          map[slotKey][]*remoteSlot{},
 		seenDelegates:        map[string]struct{}{},
 		transientRetryDelays: append([]time.Duration(nil), defaultTransientRetryDelays...),
+		endless:              defaultEndlessTuning(),
+		endlessTimers:        map[string]context.CancelFunc{},
 		streams:              map[string]*streamBuffer{},
 	}
 }
@@ -455,6 +461,9 @@ func (e *Engine) PostUserMessage(ctx context.Context, in PostInput) (PostResult,
 		tp.Status = store.TopicIdle
 		tp.StatusNote = ""
 	}
+	if tp.EndlessMode && tp.EndlessRounds == 0 && strings.TrimSpace(tp.LeadAgentID) != "" {
+		tp.EndlessRounds = 1
+	}
 	if len(history) == 0 && (tp.Title == "" || tp.Title == "新话题") {
 		tp.Title = deriveTitle(content, in.Attachments)
 		tp.TitleSource = store.TitleSourceAuto
@@ -463,6 +472,7 @@ func (e *Engine) PostUserMessage(ctx context.Context, in PostInput) (PostResult,
 		tp = updated
 		e.publishTopicUpdated(tp)
 	}
+	e.CancelEndlessTimer(in.TopicID)
 
 	e.broker.Publish(in.TopicID, SSEEvent{Type: "message_created", Data: userMsg})
 
@@ -779,6 +789,9 @@ func (e *Engine) PingHuman(ctx context.Context, in PingHumanInput) (PingHumanRes
 	if tp.Archived {
 		return PingHumanResult{}, errors.New("话题已归档，无法 @ 人类")
 	}
+	if tp.EndlessMode {
+		return PingHumanResult{}, errors.New("当前话题处于无穷模式，禁止请求人类介入或暂停，请自行判断决策并继续推进")
+	}
 	reason := strings.TrimSpace(in.Reason)
 	if reason == "" {
 		reason = "需要你回复"
@@ -1048,6 +1061,11 @@ func (e *Engine) Cancel(topicID, agentID string) {
 		if tp.Archived {
 			return
 		}
+		if agentID == "" || (tp.LeadAgentID != "" && tp.LeadAgentID == agentID) {
+			e.CancelEndlessTimer(topicID)
+			tp.EndlessMode = false
+			tp.EndlessRounds = 0
+		}
 		tp.NeedsReplyNote = ""
 		tp.Status = store.TopicIdle
 		tp.StatusNote = "已手动停止"
@@ -1101,6 +1119,7 @@ func (e *Engine) ArchiveTopic(ctx context.Context, topicID string) (store.Topic,
 		return store.Topic{}, err
 	}
 	e.cancelSlots(topicID, "")
+	e.CancelEndlessTimer(topicID)
 	tp, err := e.store.MarkTopicRead(ctx, topicID, 0)
 	if err != nil {
 		return store.Topic{}, err
@@ -1109,6 +1128,7 @@ func (e *Engine) ArchiveTopic(ctx context.Context, topicID string) (store.Topic,
 	tp.Archived = true
 	tp.ArchivedAt = &now
 	tp.Pinned = false
+	tp.EndlessMode = false
 	tp.NeedsReplyNote = ""
 	tp.Status = store.TopicIdle
 	tp.StatusNote = ""
@@ -1432,6 +1452,14 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 		if hint := formatTopicTitleHint(latestTP, task.trigger); hint != "" {
 			res.Prompt += "\n\n" + hint
 		}
+		if task.endlessRound > 0 {
+			var eb strings.Builder
+			fmt.Fprintf(&eb, "[无穷模式 · 第 %d 轮自动续推] 你上一轮已完成阶段输出，但当前处于人类授权的无穷死磕模式，系统不会停止。请不要向人类提问或等待指示，直接核验当前真实进展并推进下一步最高价值的工作。", task.endlessRound)
+			if task.endlessFreshSession {
+				eb.WriteString("\n[系统自动换气] 为防止超长会话窗口衰减，本轮已自动开启全新 CLI 会话，请基于上方历史记录与磁盘/共享库状态无缝接续。")
+			}
+			res.Prompt += "\n\n" + eb.String()
+		}
 		return res, seenAtStart
 	}
 
@@ -1513,6 +1541,22 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 	}
 
 	retryDelays := e.getTransientRetryDelays()
+	nextRetryDecision := func(cls ClassifiedError, rawErr string, resumeMidTurn bool, curRetries int) (time.Duration, string, bool) {
+		if !cls.Retryable {
+			return 0, "", false
+		}
+		if e.isTopicEndlessActive(ctx, task.topicID) {
+			nextAttempt := curRetries + 1
+			delay := e.endlessRetryDelay(nextAttempt)
+			return delay, formatEndlessRetryStepInput(cls, rawErr, nextAttempt, delay, resumeMidTurn), true
+		}
+		if curRetries < len(retryDelays) {
+			nextAttempt := curRetries + 1
+			delay := retryDelays[nextAttempt-1]
+			return delay, formatRetryStepInput(cls, rawErr, nextAttempt, len(retryDelays), delay, resumeMidTurn), true
+		}
+		return 0, "", false
+	}
 
 	var executedAccount string
 	var stripEnv []string
@@ -1731,22 +1775,22 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 				attempt++
 				continue
 			}
-			if cls.Retryable && transientRetries < len(retryDelays) && (!hasModelProgress || newSessID != "") {
-				transientRetries++
-				delay := retryDelays[transientRetries-1]
-				resumeMidTurn := hasModelProgress && newSessID != ""
-				stepInput := formatRetryStepInput(cls, runErr.Error(), transientRetries, len(retryDelays), delay, resumeMidTurn)
-				if !recordRecoveryStep(fmt.Sprintf("retry-%d", transientRetries), "自动重试", stepInput, runErr.Error(), delay) {
-					break
+			resumeMidTurn := hasModelProgress && newSessID != ""
+			if !hasModelProgress || newSessID != "" || e.isTopicEndlessActive(ctx, task.topicID) {
+				if delay, stepInput, ok := nextRetryDecision(cls, runErr.Error(), resumeMidTurn, transientRetries); ok {
+					transientRetries++
+					if !recordRecoveryStep(fmt.Sprintf("retry-%d", transientRetries), "自动重试", stepInput, runErr.Error(), delay) {
+						break
+					}
+					if resumeMidTurn {
+						requestedSessID = newSessID
+						currentPrompt = buildTransientContinuePrompt(cls, runErr.Error())
+						currentAttachments = nil
+						seg.markSegSep()
+					}
+					attempt++
+					continue
 				}
-				if resumeMidTurn {
-					requestedSessID = newSessID
-					currentPrompt = buildTransientContinuePrompt(cls, runErr.Error())
-					currentAttachments = nil
-					seg.markSegSep()
-				}
-				attempt++
-				continue
 			}
 			errText = runErr.Error()
 			errPhase = "启动失败"
@@ -1933,11 +1977,9 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 		// HTTP 5xx, rate limit/overload, TLS handshake timeout / EOF / stream drop).
 		// Pre-output failures retry the original prompt; mid-turn failures safely continue
 		// ONLY when we hold a valid CLI session ID so completed tool calls are never duplicated.
-		if cls.Retryable && transientRetries < len(retryDelays) {
-			if !hasModelProgress {
+		if !hasModelProgress {
+			if delay, stepInput, ok := nextRetryDecision(cls, errText, false, transientRetries); ok {
 				transientRetries++
-				delay := retryDelays[transientRetries-1]
-				stepInput := formatRetryStepInput(cls, errText, transientRetries, len(retryDelays), delay, false)
 				if !recordRecoveryStep(fmt.Sprintf("retry-%d", transientRetries), "自动重试", stepInput, errText, delay) {
 					break
 				}
@@ -1947,16 +1989,18 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 				attempt++
 				continue
 			}
-			if newSessID != "" {
+		} else if newSessID != "" || e.isTopicEndlessActive(ctx, task.topicID) {
+			resumeMidTurn := newSessID != ""
+			if delay, stepInput, ok := nextRetryDecision(cls, errText, resumeMidTurn, transientRetries); ok {
 				transientRetries++
-				delay := retryDelays[transientRetries-1]
-				stepInput := formatRetryStepInput(cls, errText, transientRetries, len(retryDelays), delay, true)
 				if !recordRecoveryStep(fmt.Sprintf("retry-%d", transientRetries), "自动重试", stepInput, errText, delay) {
 					break
 				}
-				requestedSessID = newSessID
-				currentPrompt = buildTransientContinuePrompt(cls, errText)
-				currentAttachments = nil
+				if resumeMidTurn {
+					requestedSessID = newSessID
+					currentPrompt = buildTransientContinuePrompt(cls, errText)
+					currentAttachments = nil
+				}
 				seg.markSegSep()
 				attempt++
 				continue
@@ -2279,6 +2323,9 @@ func (e *Engine) handlePostCompletion(topicID string, speaker store.Agent, reply
 	if reply.Action != nil {
 		switch reply.Action.Action {
 		case "done":
+			if e.continueEndlessIfActive(topicID, speaker.ID, &reply) {
+				return
+			}
 			e.settleTopicWhenIdle(topicID, speaker.ID, "")
 			return
 		case "handoff":
@@ -2314,7 +2361,10 @@ func (e *Engine) handlePostCompletion(topicID string, speaker store.Agent, reply
 		}
 	}
 
-	// Default rule: no action emitted -> quiet idle (human sees unread dot, not "等你回复").
+	// Default rule: endless mode hands baton back to coordinator; otherwise quiet idle.
+	if e.continueEndlessIfActive(topicID, speaker.ID, &reply) {
+		return
+	}
 	e.settleTopicWhenIdle(topicID, speaker.ID, "")
 }
 
@@ -2351,20 +2401,22 @@ func (e *Engine) settleWorkingTopicIfIdle(topicID string) {
 		return
 	}
 	e.mu.Lock()
-	stillBusy := e.topicHasBusyLocked(topicID, "")
+	stillBusy := e.topicHasBusyLocked(topicID, "") || e.endlessTimers[topicID] != nil
 	e.mu.Unlock()
 	if stillBusy {
 		return
 	}
-	if tp.NeedsReplyNote != "" {
-		tp.Status = store.TopicNeedsReply
-		tp.StatusNote = tp.NeedsReplyNote
-	} else {
-		tp.Status = store.TopicIdle
-		tp.StatusNote = ""
+	if e.continueEndlessIfActive(topicID, "", nil) {
+		return
 	}
-	if updated, err := e.store.UpdateTopic(ctx, tp); err == nil {
-		e.publishTopicUpdated(updated)
+	if tp.NeedsReplyNote != "" {
+		if updated, err := e.store.UpdateTopicStatus(ctx, topicID, store.TopicNeedsReply, tp.NeedsReplyNote, tp.NeedsReplyNote); err == nil {
+			e.publishTopicUpdated(updated)
+		}
+	} else {
+		if updated, err := e.store.UpdateTopicStatus(ctx, topicID, store.TopicIdle, "", ""); err == nil {
+			e.publishTopicUpdated(updated)
+		}
 	}
 }
 
@@ -2388,17 +2440,14 @@ func (e *Engine) settleTopicWhenIdle(topicID, finishingAgentID, fallbackNote str
 		return
 	}
 	if tp.NeedsReplyNote != "" {
-		tp.Status = store.TopicNeedsReply
-		tp.StatusNote = tp.NeedsReplyNote
+		if updated, err := e.store.UpdateTopicStatus(ctx, topicID, store.TopicNeedsReply, tp.NeedsReplyNote, tp.NeedsReplyNote); err == nil {
+			e.publishTopicUpdated(updated)
+		}
 	} else if tp.Status != store.TopicError {
-		tp.Status = store.TopicIdle
-		tp.StatusNote = fallbackNote
+		if updated, err := e.store.UpdateTopicStatus(ctx, topicID, store.TopicIdle, fallbackNote, ""); err == nil {
+			e.publishTopicUpdated(updated)
+		}
 	}
-	updated, err := e.store.UpdateTopic(ctx, tp)
-	if err != nil {
-		return
-	}
-	e.publishTopicUpdated(updated)
 }
 
 func (e *Engine) updateTopicStatus(topicID string, status store.TopicStatus, note string) {
@@ -2407,13 +2456,9 @@ func (e *Engine) updateTopicStatus(topicID string, status store.TopicStatus, not
 	if err != nil || tp.Archived {
 		return
 	}
-	tp.Status = status
-	tp.StatusNote = note
-	updated, err := e.store.UpdateTopic(ctx, tp)
-	if err != nil {
-		return
+	if updated, err := e.store.UpdateTopicStatus(ctx, topicID, status, note, tp.NeedsReplyNote); err == nil {
+		e.publishTopicUpdated(updated)
 	}
-	e.publishTopicUpdated(updated)
 }
 
 func (e *Engine) AddTopicUpdatedHook(fn func(store.Topic)) {

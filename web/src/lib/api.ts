@@ -54,6 +54,8 @@ export interface Topic {
   lastReadSeq: number;
   unreadCount: number;
   leadAgentId: string;
+  endlessMode?: boolean;
+  endlessRounds?: number;
   projects: Project[];
   preferredAgentIds: string[];
   agentEfforts?: Record<string, string>;
@@ -695,6 +697,7 @@ export const api = {
   createTopic: (t: {
     title?: string;
     leadAgentId?: string;
+    endlessMode?: boolean;
     projectIds?: string[];
     projectPaths?: string[];
     preferredAgentIds?: string[];

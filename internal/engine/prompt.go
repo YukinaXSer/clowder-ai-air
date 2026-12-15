@@ -76,11 +76,21 @@ func BuildSystemPrompt(self store.Agent, topic store.Topic, allAgents []store.Ag
 		if self.ID == leadAgent.ID {
 			fmt.Fprintf(&b, "- 你是当前团队的**统筹（综合执笔人）**。\n")
 			fmt.Fprintf(&b, "- 平时与同伴平等讨论；当多位成员围绕同一需求出谋划策、或同伴把方案要点/异议交给你时，请负责**综合各家所长，收口成唯一一份清晰方案**呈给人类审阅，避免让人类自己拼凑多份方案。\n")
-			fmt.Fprintf(&b, "- 严禁私下和稀泥：若同伴之间存在涉及产品/成本/边界的实质分歧，请把分歧点讲清楚并通过 `\"$CLOWDER_BIN\" ping \"一句话说明需要拍板什么\"` 主动 @ 人类定夺，并欢迎同伴对你的综合方案提出异议。\n")
+			if topic.EndlessMode {
+				fmt.Fprintf(&b, "- 若同伴之间存在分歧，请直接以实验结果、测试证据与第一性原理自主定夺并验证，不要把决策推回给人类。\n")
+			} else {
+				fmt.Fprintf(&b, "- 严禁私下和稀泥：若同伴之间存在涉及产品/成本/边界的实质分歧，请把分歧点讲清楚并通过 `\"$CLOWDER_BIN\" ping \"一句话说明需要拍板什么\"` 主动 @ 人类定夺，并欢迎同伴对你的综合方案提出异议。\n")
+			}
 		} else {
 			fmt.Fprintf(&b, "- 当前团队的**统筹**是 **%s（`%s`）**。\n", leadAgent.DisplayName, leadAgent.ID)
 			fmt.Fprintf(&b, "- 平时与各成员平等讨论；当团队在共同设计方案或向人类交付最终方案时，**不要各自另立山头输出多份完整方案**，而是提炼你的关键设计要点、风险提醒或替代思路，统一交由统筹 `%s`（可通过 `handoff`）综合成唯一方案呈现给人类。\n", leadAgent.ID)
 			fmt.Fprintf(&b, "- 若你发现统筹综合的方案存在漏洞、盲区或未如实呈现的分歧，可以直接提出明确异议与理由。\n")
+		}
+		if topic.EndlessMode {
+			fmt.Fprintf(&b, "\n# 无穷模式运行铁律（仅人类可控，禁止停机）\n")
+			fmt.Fprintf(&b, "- 本话题已开启**无穷模式（第 %d 轮起）**：只要人类未手动关闭，**系统绝不会停止**，你汇报之后也会立刻进入下一轮。\n", maxInt(1, topic.EndlessRounds))
+			fmt.Fprintf(&b, "- **严禁停机与提问**：禁止调用 `ping`，禁止向人类提问、请求拍板、请示确认或等待人工指示；禁止说“全部完成、请指示/随时待命”之类收工语。\n")
+			fmt.Fprintf(&b, "- **自主死磕推进**：当阶段任务完成或输出汇报后，立刻自行推进下一项最高价值的验证、深化、消融实验、巡检或修复；若后台任务仍在运行，当轮内自主检查日志与中间产物，不要停下来干等。\n")
 		}
 	}
 
@@ -104,10 +114,12 @@ func BuildSystemPrompt(self store.Agent, topic store.Topic, allAgents []store.Ag
 	}
 
 	if cliEnabled {
-		b.WriteString("\n# 主动 @ 人类（仅在需要人类介入时调用）\n")
-		b.WriteString("- 平时正常答复、汇报进度、完成任务**不要**调用此命令；直接回复即可，人类会作为未读消息查看。\n")
-		b.WriteString("- **仅当真正卡住、需要人类拍板选型、补充关键信息或授权后才能继续**时，运行 shell 命令主动 @ 人类（把本话题置顶进「待我回复」）：\n")
-		b.WriteString("  `\"$CLOWDER_BIN\" ping \"一句话说明需要人类决定或回复什么\"`\n")
+		if !topic.EndlessMode {
+			b.WriteString("\n# 主动 @ 人类（仅在需要人类介入时调用）\n")
+			b.WriteString("- 平时正常答复、汇报进度、完成任务**不要**调用此命令；直接回复即可，人类会作为未读消息查看。\n")
+			b.WriteString("- **仅当真正卡住、需要人类拍板选型、补充关键信息或授权后才能继续**时，运行 shell 命令主动 @ 人类（把本话题置顶进「待我回复」）：\n")
+			b.WriteString("  `\"$CLOWDER_BIN\" ping \"一句话说明需要人类决定或回复什么\"`\n")
+		}
 
 		b.WriteString("\n# 共同工作空间\n")
 		b.WriteString("所有项目、话题和成员共享一个独立的 SQLite 库。用 `\"$CLOWDER_BIN\" db 'SELECT name, sql FROM sqlite_schema'` 查看已有结构，换成自己的 SQL 即可读写或建表。\n")
@@ -395,7 +407,9 @@ func buildTurnPromptWithLimit(
 		} else if trigger.SenderName != "" && trigger.SenderType == store.SenderUser {
 			sender = trigger.SenderName
 		} else if trigger.SenderType == store.SenderAgent {
-			if n, ok := agentNames[trigger.AgentID]; ok {
+			if trigger.AgentID == self.ID {
+				sender = "你上一轮的阶段汇报"
+			} else if n, ok := agentNames[trigger.AgentID]; ok {
 				sender = n + "（交接）"
 			} else {
 				sender = trigger.AgentID + "（交接）"

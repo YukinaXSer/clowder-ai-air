@@ -1,4 +1,4 @@
-import { Compass, X } from "lucide-react";
+import { Compass, Infinity as InfinityIcon, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Agent } from "../lib/api";
 import { AgentAvatar, getHarnessInfo } from "./AgentAvatar";
@@ -7,9 +7,13 @@ import "./LeadRoster.css";
 interface LeadRosterProps {
   agents: Agent[];
   leadAgentId: string;
+  endlessMode?: boolean;
+  endlessRounds?: number;
+  endlessRetrying?: boolean;
   placement: "hero" | "topbar";
   popUp?: boolean;
   onSelect: (agentId: string) => void | Promise<void>;
+  onToggleEndless?: (enabled: boolean) => void | Promise<void>;
 }
 
 const MAX_INLINE_OTHERS = 5;
@@ -21,7 +25,17 @@ const MAX_INLINE_OTHERS = 5;
  *   remaining members step back cleanly beside it (stacked and fanning on hover in topbar).
  * - Zero "统筹" text badge clutter; role is communicated via the Compass icon and tooltips.
  */
-export function LeadRoster({ agents, leadAgentId, placement, popUp = false, onSelect }: LeadRosterProps) {
+export function LeadRoster({
+  agents,
+  leadAgentId,
+  endlessMode = false,
+  endlessRounds = 0,
+  endlessRetrying = false,
+  placement,
+  popUp = false,
+  onSelect,
+  onToggleEndless,
+}: LeadRosterProps) {
   const [busy, setBusy] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const moreRef = useRef<HTMLDivElement>(null);
@@ -76,6 +90,19 @@ export function LeadRoster({ agents, leadAgentId, placement, popUp = false, onSe
     }
   };
 
+  const handleToggleEndless = async () => {
+    if (busy || !onToggleEndless) return;
+    try {
+      const result = onToggleEndless(!endlessMode);
+      if (result && typeof (result as Promise<void>).then === "function") {
+        setBusy(true);
+        await result;
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const isTopbar = placement === "topbar";
   const avSize = isTopbar ? 24 : 26;
 
@@ -87,14 +114,40 @@ export function LeadRoster({ agents, leadAgentId, placement, popUp = false, onSe
     >
       {leadAgent ? (
         <div
-          className="lead-pill"
+          className={`lead-pill${endlessMode ? " is-endless" : ""}${endlessMode && endlessRetrying ? " is-retrying" : ""}`}
           title={`${leadAgent.displayName} 为本话题统筹（平时平等讨论，方案由其统一收口）`}
         >
-          <AgentAvatar agent={leadAgent} size={18} />
+          <span className={`lead-pill-av${endlessMode ? " is-endless-ring" : ""}${endlessMode && endlessRetrying ? " is-retrying" : ""}`}>
+            <AgentAvatar agent={leadAgent} size={18} />
+          </span>
           <span className="lead-pill-name">{leadAgent.displayName}</span>
           <span className="lead-icon-mark" aria-label="统筹">
             <Compass size={13} />
           </span>
+          {onToggleEndless && (
+            <button
+              type="button"
+              className={`lead-endless-btn${endlessMode ? " is-on" : ""}${endlessMode && endlessRetrying ? " is-retrying" : ""}`}
+              disabled={busy}
+              aria-pressed={endlessMode}
+              title={
+                endlessMode
+                  ? `无穷死磕中${endlessRounds > 0 ? `（第 ${endlessRounds} 轮）` : ""} · 仅人可控，禁 ping / 提问；点击关闭`
+                  : "开启无穷模式：统筹汇报后不收工，持续推进直到手动停止"
+              }
+              aria-label={endlessMode ? "关闭无穷模式" : "开启无穷模式"}
+              onClick={() => void handleToggleEndless()}
+            >
+              <InfinityIcon size={12.5} strokeWidth={endlessMode ? 2.2 : 1.85} />
+              {endlessMode ? (
+                <span className="lead-endless-label">
+                  {endlessRetrying ? "重试" : endlessRounds > 0 ? `第${endlessRounds}轮` : "无穷"}
+                </span>
+              ) : (
+                placement === "hero" && <span className="lead-endless-label">无穷</span>
+              )}
+            </button>
+          )}
           <button
             type="button"
             className="lead-pill-clear"

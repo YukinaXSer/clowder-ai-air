@@ -197,6 +197,8 @@ type Topic struct {
 	LastReadSeq       int64       `json:"lastReadSeq"`
 	UnreadCount       int         `json:"unreadCount"`
 	LeadAgentID         string            `json:"leadAgentId"`
+	EndlessMode         bool              `json:"endlessMode"`
+	EndlessRounds       int               `json:"endlessRounds"`
 	Projects            []Project         `json:"projects"`
 	PreferredAgentIDs   []string          `json:"preferredAgentIds"`
 	AgentEfforts        map[string]string `json:"agentEfforts"`

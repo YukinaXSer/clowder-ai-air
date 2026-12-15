@@ -80,6 +80,7 @@ interface ChatPaneProps {
   onSetPrimaryProject: (projectId: string) => Promise<void>;
   onRenameTopic: (title: string) => void;
   onSetLeadAgent: (agentId: string) => Promise<void>;
+  onToggleEndless?: (enabled: boolean) => Promise<void>;
   onSetAgentEfforts?: (agentEfforts: Record<string, string>) => Promise<void>;
   onSend: (content: string, attachmentIds: string[]) => Promise<void>;
   onResolveDecision: (msgId: string, option: string) => Promise<void>;
@@ -198,6 +199,7 @@ export function ChatPane({
   onSetPrimaryProject,
   onRenameTopic,
   onSetLeadAgent,
+  onToggleEndless,
   onSetAgentEfforts,
   onSend,
   onResolveDecision,
@@ -887,6 +889,12 @@ export function ChatPane({
     }
     return null;
   }, [orderedMessages]);
+  const endlessRetrying = Boolean(
+    topic.endlessMode &&
+      lastStreamingPublicMsg?.toolEvents?.some(
+        (ev) => ev.type === "tool_use" && ev.status === "pending" && ev.toolName === "自动重试",
+      ),
+  );
   const hasGitWorktrees = useMemo(
     () => worktreeRepos.some((r) => r.isGitRepo && r.worktrees.length > 0),
     [worktreeRepos],
@@ -1194,8 +1202,12 @@ export function ChatPane({
           <LeadRoster
             agents={agents}
             leadAgentId={topic.leadAgentId}
+            endlessMode={Boolean(topic.endlessMode)}
+            endlessRounds={topic.endlessRounds ?? 0}
+            endlessRetrying={endlessRetrying}
             placement="topbar"
             onSelect={onSetLeadAgent}
+            onToggleEndless={onToggleEndless}
           />
           {(agents.some((a) => a.available) || Boolean(topic.leadAgentId)) &&
             (statusDismissible || showLiveCapsule || !sceneOpen) && (
@@ -1447,6 +1459,7 @@ export function ChatPane({
           agentEfforts={topic.agentEfforts ?? {}}
           onChangeAgentEfforts={onSetAgentEfforts}
           activeAgents={activeAgents}
+          endlessMode={Boolean(topic.endlessMode && topic.status === "working")}
           onSend={handleSendWithScroll}
           onCancel={onCancel}
           notice={dropNotice}

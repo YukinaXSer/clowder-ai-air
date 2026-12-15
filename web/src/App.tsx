@@ -1389,6 +1389,10 @@ export function App() {
                 const updated = await api.updateTopic(activeTopic.id, { leadAgentId });
                 updateKnownTopic(updated);
               }}
+              onToggleEndless={async (endlessMode) => {
+                const updated = await api.updateTopic(activeTopic.id, { endlessMode });
+                updateKnownTopic(updated);
+              }}
               onSetAgentEfforts={async (agentEfforts) => {
                 const updated = await api.updateTopic(activeTopic.id, { agentEfforts });
                 updateKnownTopic(updated);
@@ -1489,10 +1493,11 @@ export function App() {
             }}
             onOpenWork={(workId, version) => openWorkView(workId, version)}
             onOpenWorks={() => openWorkView(null, null)}
-            onCreateAndSend={async ({ title, projectId, leadAgentId, agentEfforts, firstMessage, attachmentIds }) => {
+            onCreateAndSend={async ({ title, projectId, leadAgentId, endlessMode, agentEfforts, firstMessage, attachmentIds }) => {
               const created = await api.createTopic({
                 title: title || "",
                 leadAgentId,
+                endlessMode,
                 projectIds: projectId ? [projectId] : [],
                 agentEfforts,
               });

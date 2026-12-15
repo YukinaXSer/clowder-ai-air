@@ -992,6 +992,7 @@ func (s *Server) handleCreateTopic(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Title             string            `json:"title"`
 		LeadAgentID       *string           `json:"leadAgentId"`
+		EndlessMode       bool              `json:"endlessMode"`
 		ProjectIDs        []string          `json:"projectIds"`
 		ProjectPaths      []string          `json:"projectPaths"`
 		PreferredAgentIDs []string          `json:"preferredAgentIds"`
@@ -1005,6 +1006,10 @@ func (s *Server) handleCreateTopic(w http.ResponseWriter, r *http.Request) {
 	leadID := ""
 	if body.LeadAgentID != nil {
 		leadID = strings.TrimSpace(*body.LeadAgentID)
+	}
+	if body.EndlessMode && leadID == "" {
+		writeErr(w, http.StatusBadRequest, errors.New("开启无穷模式必须先指定统筹成员"))
+		return
 	}
 
 	pids := append([]string{}, body.ProjectIDs...)
@@ -1030,6 +1035,7 @@ func (s *Server) handleCreateTopic(w http.ResponseWriter, r *http.Request) {
 		Status:            store.TopicIdle,
 		StatusNote:        "",
 		LeadAgentID:       leadID,
+		EndlessMode:       body.EndlessMode,
 		PreferredAgentIDs: body.PreferredAgentIDs,
 		AgentEfforts:      body.AgentEfforts,
 	}, pids)
@@ -1068,11 +1074,13 @@ func (s *Server) handleUpdateTopic(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	wasEndless := existing.EndlessMode
 	var body struct {
 		Title             *string            `json:"title"`
 		Status            *store.TopicStatus `json:"status"`
 		StatusNote        *string            `json:"statusNote"`
 		LeadAgentID       *string            `json:"leadAgentId"`
+		EndlessMode       *bool              `json:"endlessMode"`
 		PreferredAgentIDs []string           `json:"preferredAgentIds"`
 		AgentEfforts      map[string]string  `json:"agentEfforts"`
 		Pinned            *bool              `json:"pinned"`
@@ -1098,6 +1106,22 @@ func (s *Server) handleUpdateTopic(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.LeadAgentID != nil {
 		existing.LeadAgentID = strings.TrimSpace(*body.LeadAgentID)
+		if existing.LeadAgentID == "" && existing.EndlessMode {
+			existing.EndlessMode = false
+			existing.EndlessRounds = 0
+		}
+	}
+	if body.EndlessMode != nil {
+		if *body.EndlessMode {
+			if strings.TrimSpace(existing.LeadAgentID) == "" {
+				writeErr(w, http.StatusBadRequest, errors.New("开启无穷模式必须先指定统筹成员"))
+				return
+			}
+			existing.EndlessMode = true
+		} else {
+			existing.EndlessMode = false
+			existing.EndlessRounds = 0
+		}
 	}
 	if body.PreferredAgentIDs != nil {
 		existing.PreferredAgentIDs = body.PreferredAgentIDs
@@ -1137,6 +1161,20 @@ func (s *Server) handleUpdateTopic(w http.ResponseWriter, r *http.Request) {
 	ev := engine.SSEEvent{Type: "topic_updated", Data: updated}
 	s.engine.Broker().Publish(updated.ID, ev)
 	s.engine.Broker().Publish(engine.GlobalTopicKey, ev)
+
+	if !wasEndless && updated.EndlessMode {
+		if _, sErr := s.engine.StartEndlessTopic(context.Background(), updated.ID); sErr == nil {
+			if refreshed, gErr := s.store.GetTopic(r.Context(), updated.ID); gErr == nil {
+				updated = refreshed
+			}
+		}
+	} else if wasEndless && !updated.EndlessMode {
+		s.engine.OnEndlessDisabled(updated.ID)
+		if refreshed, gErr := s.store.GetTopic(r.Context(), updated.ID); gErr == nil {
+			updated = refreshed
+		}
+	}
+
 	writeJSON(w, http.StatusOK, updated)
 }
 

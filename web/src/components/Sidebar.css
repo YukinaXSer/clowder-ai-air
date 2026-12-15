@@ -568,8 +568,14 @@ body.is-dragging-topic * {
   flex-shrink: 0;
 }
 
+.topic-row-endless {
+  color: var(--blue);
+  flex-shrink: 0;
+}
+
 .topic-row:hover .topic-row-pin,
-.topic-row:hover .topic-row-clock {
+.topic-row:hover .topic-row-clock,
+.topic-row:hover .topic-row-endless {
   display: none;
 }
 

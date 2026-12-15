@@ -145,6 +145,7 @@ interface ComposerProps {
   agentEfforts?: Record<string, string>;
   onChangeAgentEfforts?: (next: Record<string, string>) => void | Promise<void>;
   activeAgents?: string[];
+  endlessMode?: boolean;
   onSend: (content: string, attachmentIds: string[]) => Promise<void>;
   onCancel?: () => Promise<void>;
   leftSlot?: ReactNode;
@@ -166,6 +167,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     agentEfforts,
     onChangeAgentEfforts,
     activeAgents = [],
+    endlessMode = false,
     onSend,
     onCancel,
     leftSlot,
@@ -1083,13 +1085,13 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
         </div>
 
         <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-          {variant === "chat" && activeAgents.length > 0 && onCancel && (
+          {variant === "chat" && (activeAgents.length > 0 || endlessMode) && onCancel && (
             <button
               type="button"
               className="btn danger btn-icon"
               onClick={() => void onCancel()}
-              title={`停止 (${activeAgents.length})`}
-              aria-label={`停止 (${activeAgents.length})`}
+              title={endlessMode ? "停止并关闭无穷模式" : `停止 (${activeAgents.length})`}
+              aria-label={endlessMode ? "停止并关闭无穷模式" : `停止 (${activeAgents.length})`}
             >
               <Pause size={14} fill="currentColor" strokeWidth={0} />
             </button>

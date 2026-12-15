@@ -360,6 +360,30 @@ func formatRetryStepInput(cls ClassifiedError, rawErr string, attempt, maxAttemp
 	return fmt.Sprintf("%s%s (%d/%d)", summary, waitStr, attempt, maxAttempts)
 }
 
+func formatEndlessRetryStepInput(cls ClassifiedError, rawErr string, attempt int, delay time.Duration, resumeMidTurn bool) string {
+	summary := cls.Summary
+	if summary == "" {
+		summary = "上游临时波动"
+	}
+	action := "重试"
+	if resumeMidTurn {
+		action = "续跑"
+	}
+	waitStr := ""
+	if delay >= time.Second {
+		waitStr = fmt.Sprintf("，%ds 后%s", int((delay+500*time.Millisecond)/time.Second), action)
+	} else if delay > 0 {
+		waitStr = fmt.Sprintf("，%dms 后%s", delay.Milliseconds(), action)
+	} else {
+		waitStr = "，立即" + action
+	}
+	brief := truncateHeadTail(singleLineErr(rawErr), 72)
+	if brief != "" {
+		return fmt.Sprintf("%s（%s）%s (第 %d 次)", summary, brief, waitStr, attempt)
+	}
+	return fmt.Sprintf("%s%s (第 %d 次)", summary, waitStr, attempt)
+}
+
 func formatErrorForUser(cls ClassifiedError, rawErr string, retryAttempts int) string {
 	raw := strings.TrimSpace(rawErr)
 	if raw == "" {
