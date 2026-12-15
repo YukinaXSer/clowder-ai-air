@@ -1,0 +1,92 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import type { Agent } from "../src/lib/api.ts";
+import {
+  buildMemberUpdatePayload,
+  deriveMentionHandle,
+  hasMemberChanges,
+  parseMemberAliases,
+} from "../src/lib/memberDraft.ts";
+
+function makeAgent(overrides: Partial<Agent> = {}): Agent {
+  return {
+    id: overrides.id ?? "claude",
+    name: overrides.name ?? "宪宪",
+    displayName: overrides.displayName ?? "宪宪",
+    avatar: overrides.avatar ?? "",
+    color: overrides.color ?? "#d97706",
+    adapter: overrides.adapter ?? "claude",
+    model: overrides.model ?? "",
+    reasoningEffort: overrides.reasoningEffort ?? "",
+    aliases: overrides.aliases ?? [],
+    available: overrides.available ?? true,
+    createdAt: overrides.createdAt ?? "2026-12-15T00:00:00Z",
+    updatedAt: overrides.updatedAt ?? "2026-12-15T00:00:00Z",
+  };
+}
+
+test("deriveMentionHandle and parseMemberAliases normalize whitespace and @ prefixes", () => {
+  assert.equal(deriveMentionHandle("  Claude Code  "), "Claude-Code");
+  assert.deepEqual(parseMemberAliases("@cc, 宪宝， @claude-helper  "), [
+    "cc",
+    "宪宝",
+    "claude-helper",
+  ]);
+  assert.deepEqual(parseMemberAliases(" , ， "), []);
+});
+
+test("buildMemberUpdatePayload rejects empty name and falls back handle/displayName", () => {
+  const empty = buildMemberUpdatePayload(
+    makeAgent({ displayName: "   ", name: "  " }),
+    "",
+  );
+  assert.deepEqual(empty, { ok: false, error: "请填写成员名称" });
+
+  const fromDisplay = buildMemberUpdatePayload(
+    makeAgent({ displayName: "  New Cat  ", name: "" }),
+    "@cat1, cat2",
+  );
+  assert.equal(fromDisplay.ok, true);
+  if (fromDisplay.ok) {
+    assert.equal(fromDisplay.payload.displayName, "New Cat");
+    assert.equal(fromDisplay.payload.name, "New-Cat");
+    assert.deepEqual(fromDisplay.payload.aliases, ["cat1", "cat2"]);
+  }
+
+  const fromHandle = buildMemberUpdatePayload(
+    makeAgent({ displayName: "  ", name: "codex-pro" }),
+    "",
+  );
+  assert.equal(fromHandle.ok, true);
+  if (fromHandle.ok) {
+    assert.equal(fromHandle.payload.displayName, "codex-pro");
+    assert.equal(fromHandle.payload.name, "codex-pro");
+  }
+});
+
+test("hasMemberChanges ignores trailing alias separator noise and detects real edits", () => {
+  const saved = makeAgent({ aliases: ["cc", "xian"] });
+  const sameNormalized = buildMemberUpdatePayload(saved, "cc, xian, ");
+  assert.equal(sameNormalized.ok, true);
+  if (sameNormalized.ok) {
+    assert.equal(hasMemberChanges(sameNormalized.payload, saved), false);
+  }
+
+  const modelChanged = buildMemberUpdatePayload(
+    makeAgent({ ...saved, model: "claude-opus-4-6", reasoningEffort: "high" }),
+    "cc, xian",
+  );
+  assert.equal(modelChanged.ok, true);
+  if (modelChanged.ok) {
+    assert.equal(hasMemberChanges(modelChanged.payload, saved), true);
+  }
+
+  const availabilityChanged = buildMemberUpdatePayload(
+    makeAgent({ ...saved, available: false }),
+    "cc, xian",
+  );
+  assert.equal(availabilityChanged.ok, true);
+  if (availabilityChanged.ok) {
+    assert.equal(hasMemberChanges(availabilityChanged.payload, saved), true);
+  }
+});

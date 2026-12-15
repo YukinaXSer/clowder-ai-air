@@ -21,13 +21,18 @@ import {
   Webhook,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   api,
   type Agent,
   type DetectedHarness,
   type Project,
 } from "../lib/api";
+import {
+  buildMemberUpdatePayload,
+  deriveMentionHandle,
+  hasMemberChanges,
+} from "../lib/memberDraft";
 import {
   getDesktopBridgeInfo,
   isDesktopApp,
@@ -87,9 +92,8 @@ const TAB_TITLES: Record<SettingsTab, string> = {
   events: "外部事件收件口",
 };
 
-function deriveMentionHandle(displayName: string): string {
-  return displayName.trim().replace(/\s+/g, "-");
-}
+const MEMBER_AUTOSAVE_DEBOUNCE_MS = 450;
+const MEMBER_SAVED_NOTICE_MS = 1800;
 
 export function SettingsModal({
   agents,
@@ -131,6 +135,187 @@ export function SettingsModal({
   const [memberErr, setMemberErr] = useState("");
   const avatarFileInputRef = useRef<HTMLInputElement>(null);
   const modelTriggerRef = useRef<HTMLButtonElement>(null);
+  const mountedRef = useRef(true);
+  const draftRef = useRef<{ draft: Agent | null; aliasesText: string }>({
+    draft: null,
+    aliasesText: "",
+  });
+  const activeAgentIdRef = useRef<string>("");
+  const savedAgentByIdRef = useRef<Map<string, Agent>>(new Map());
+  const saveTimerRef = useRef<number | null>(null);
+  const noticeTimerRef = useRef<number | null>(null);
+  const savingAgentIdsRef = useRef<Set<string>>(new Set());
+  const queuedSaveRef = useRef<Map<string, { draft: Agent; aliasesText: string }>>(new Map());
+  const deletedAgentIdsRef = useRef<Set<string>>(new Set());
+  const isComposingRef = useRef(false);
+  const onAgentsChangedRef = useRef(onAgentsChanged);
+  onAgentsChangedRef.current = onAgentsChanged;
+
+  const clearMemberSaveTimer = useCallback(() => {
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+  }, []);
+
+  const clearMemberNoticeTimer = useCallback(() => {
+    if (noticeTimerRef.current !== null) {
+      window.clearTimeout(noticeTimerRef.current);
+      noticeTimerRef.current = null;
+    }
+  }, []);
+
+  const persistMember = useCallback(
+    async (targetDraft: Agent, targetAliasesText: string) => {
+      const agentId = targetDraft.id;
+      if (deletedAgentIdsRef.current.has(agentId)) return;
+
+      const parsed = buildMemberUpdatePayload(targetDraft, targetAliasesText);
+      if (!parsed.ok) {
+        if (mountedRef.current && activeAgentIdRef.current === agentId) {
+          clearMemberNoticeTimer();
+          setMemberNotice("");
+          setMemberErr(parsed.error);
+        }
+        return;
+      }
+
+      const saved = savedAgentByIdRef.current.get(agentId);
+      if (saved && !hasMemberChanges(parsed.payload, saved)) {
+        if (mountedRef.current && activeAgentIdRef.current === agentId) {
+          setMemberErr("");
+        }
+        return;
+      }
+
+      if (savingAgentIdsRef.current.has(agentId)) {
+        queuedSaveRef.current.set(agentId, {
+          draft: targetDraft,
+          aliasesText: targetAliasesText,
+        });
+        return;
+      }
+
+      savingAgentIdsRef.current.add(agentId);
+      if (mountedRef.current && activeAgentIdRef.current === agentId) {
+        clearMemberNoticeTimer();
+        setSavingMember(true);
+        setMemberErr("");
+        setMemberNotice("");
+      }
+
+      try {
+        const updated = await api.updateAgent(agentId, parsed.payload);
+        savedAgentByIdRef.current.set(updated.id, updated);
+        await onAgentsChangedRef.current();
+        if (
+          mountedRef.current &&
+          activeAgentIdRef.current === agentId &&
+          !queuedSaveRef.current.has(agentId)
+        ) {
+          setMemberNotice("已自动保存");
+          clearMemberNoticeTimer();
+          noticeTimerRef.current = window.setTimeout(() => {
+            noticeTimerRef.current = null;
+            if (mountedRef.current) {
+              setMemberNotice((cur) => (cur === "已自动保存" ? "" : cur));
+            }
+          }, MEMBER_SAVED_NOTICE_MS);
+        }
+      } catch (e) {
+        if (mountedRef.current && activeAgentIdRef.current === agentId) {
+          setMemberErr(e instanceof Error ? e.message : String(e));
+        }
+      } finally {
+        savingAgentIdsRef.current.delete(agentId);
+        const queued = queuedSaveRef.current.get(agentId);
+        if (queued && !deletedAgentIdsRef.current.has(agentId)) {
+          queuedSaveRef.current.delete(agentId);
+          void persistMember(queued.draft, queued.aliasesText);
+        } else if (mountedRef.current && activeAgentIdRef.current === agentId) {
+          setSavingMember(false);
+        }
+      }
+    },
+    [clearMemberNoticeTimer],
+  );
+
+  const flushPendingMemberSave = useCallback(() => {
+    const hadPendingTimer = saveTimerRef.current !== null;
+    clearMemberSaveTimer();
+    const latest = draftRef.current;
+    if (!latest.draft) return;
+    if (hadPendingTimer) {
+      void persistMember(latest.draft, latest.aliasesText);
+      return;
+    }
+    const parsed = buildMemberUpdatePayload(latest.draft, latest.aliasesText);
+    const saved = savedAgentByIdRef.current.get(latest.draft.id);
+    if (parsed.ok && (!saved || hasMemberChanges(parsed.payload, saved))) {
+      void persistMember(latest.draft, latest.aliasesText);
+    }
+  }, [clearMemberSaveTimer, persistMember]);
+
+  const scheduleMemberSave = useCallback(
+    (nextDraft: Agent, nextAliasesText: string, immediate = false) => {
+      clearMemberSaveTimer();
+      if (immediate) {
+        void persistMember(nextDraft, nextAliasesText);
+        return;
+      }
+      if (isComposingRef.current) return;
+      saveTimerRef.current = window.setTimeout(() => {
+        saveTimerRef.current = null;
+        const latest = draftRef.current;
+        if (latest.draft && latest.draft.id === nextDraft.id) {
+          void persistMember(latest.draft, latest.aliasesText);
+        }
+      }, MEMBER_AUTOSAVE_DEBOUNCE_MS);
+    },
+    [clearMemberSaveTimer, persistMember],
+  );
+
+  const updateMemberDraft = useCallback(
+    (nextDraft: Agent, nextAliasesText: string, immediate = false) => {
+      draftRef.current = { draft: nextDraft, aliasesText: nextAliasesText };
+      setDraft(nextDraft);
+      setAliasesText(nextAliasesText);
+      scheduleMemberSave(nextDraft, nextAliasesText, immediate);
+    },
+    [scheduleMemberSave],
+  );
+
+  const handleCloseModal = useCallback(() => {
+    flushPendingMemberSave();
+    onClose();
+  }, [flushPendingMemberSave, onClose]);
+
+  const handleSelectTab = useCallback(
+    (nextTab: SettingsTab) => {
+      if (nextTab === tab) return;
+      flushPendingMemberSave();
+      setTab(nextTab);
+    },
+    [flushPendingMemberSave, tab],
+  );
+
+  const handleSelectMember = useCallback(
+    (id: string) => {
+      if (id === selectedId) return;
+      flushPendingMemberSave();
+      setSelectedId(id);
+    },
+    [flushPendingMemberSave, selectedId],
+  );
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      flushPendingMemberSave();
+      mountedRef.current = false;
+      clearMemberNoticeTimer();
+    };
+  }, [clearMemberNoticeTimer, flushPendingMemberSave]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -139,12 +324,12 @@ export function SettingsModal({
           setOpenPop("none");
           return;
         }
-        onClose();
+        handleCloseModal();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose, openPop]);
+  }, [handleCloseModal, openPop]);
 
   const desktopApp = isDesktopApp();
   const canOpenDesktopSettings = Boolean(getDesktopBridgeInfo()?.canOpenSettings);
@@ -347,9 +532,16 @@ export function SettingsModal({
   }, [harnessesRefreshTick]);
 
   useEffect(() => {
+    const next = new Map<string, Agent>();
+    for (const a of agents) {
+      next.set(a.id, a);
+    }
+    savedAgentByIdRef.current = next;
+  }, [agents]);
+
+  useEffect(() => {
     if (agents.length === 0) {
       setSelectedId("");
-      setDraft(null);
       return;
     }
     if (!selectedId || !agents.some((a) => a.id === selectedId)) {
@@ -363,16 +555,36 @@ export function SettingsModal({
   );
 
   useEffect(() => {
+    const nextId = selectedAgent?.id ?? "";
+    if (nextId === activeAgentIdRef.current) return;
+    activeAgentIdRef.current = nextId;
+    clearMemberNoticeTimer();
+    isComposingRef.current = false;
+
     if (!selectedAgent) {
+      draftRef.current = { draft: null, aliasesText: "" };
       setDraft(null);
+      setAliasesText("");
+      setOpenPop("none");
+      setSavingMember(false);
+      setMemberNotice("");
+      setMemberErr("");
       return;
     }
-    setDraft({ ...selectedAgent, reasoningEffort: selectedAgent.reasoningEffort ?? "" });
-    setAliasesText(selectedAgent.aliases.join(", "));
+
+    const nextDraft: Agent = {
+      ...selectedAgent,
+      reasoningEffort: selectedAgent.reasoningEffort ?? "",
+    };
+    const nextAliases = selectedAgent.aliases.join(", ");
+    draftRef.current = { draft: nextDraft, aliasesText: nextAliases };
+    setDraft(nextDraft);
+    setAliasesText(nextAliases);
     setOpenPop("none");
+    setSavingMember(false);
     setMemberNotice("");
     setMemberErr("");
-  }, [selectedAgent]);
+  }, [clearMemberNoticeTimer, selectedAgent]);
 
   const installedHarnesses = useMemo(() => harnesses.filter((h) => h.installed), [harnesses]);
   const missingHarnesses = useMemo(() => harnesses.filter((h) => !h.installed), [harnesses]);
@@ -465,45 +677,14 @@ export function SettingsModal({
     }
   };
 
-  const handleSaveMember = async () => {
-    if (!draft || savingMember) return;
-    setMemberErr("");
-    setMemberNotice("");
-    const displayName = draft.displayName.trim();
-    const rawName = draft.name.trim();
-    if (!displayName && !rawName) {
-      setMemberErr("请填写成员名称");
-      return;
-    }
-    const name = rawName || deriveMentionHandle(displayName);
-    const parsedAliases = aliasesText
-      .split(/[,，\s]+/)
-      .map((s) => s.trim().replace(/^@/, ""))
-      .filter(Boolean);
-    const payload: Partial<Agent> = {
-      ...draft,
-      name,
-      displayName: displayName || name,
-      aliases: parsedAliases,
-    };
-    setSavingMember(true);
-    try {
-      await api.updateAgent(draft.id, payload);
-      await onAgentsChanged();
-      setMemberNotice("已保存");
-    } catch (e) {
-      setMemberErr(e instanceof Error ? e.message : String(e));
-    } finally {
-      setSavingMember(false);
-    }
-  };
-
   const handleUploadAvatar = async (file: File) => {
     if (!draft) return;
     setMemberErr("");
     try {
       const url = await resizeImageToAvatarDataURL(file, 160);
-      setDraft({ ...draft, avatar: url });
+      const latest = draftRef.current;
+      const base = latest.draft && latest.draft.id === draft.id ? latest.draft : draft;
+      updateMemberDraft({ ...base, avatar: url }, latest.aliasesText, true);
       setOpenPop("none");
     } catch (e) {
       setMemberErr(e instanceof Error ? e.message : String(e));
@@ -512,29 +693,21 @@ export function SettingsModal({
 
   const handleDeleteMember = async () => {
     if (!draft) return;
+    const targetId = draft.id;
     setMemberErr("");
+    clearMemberSaveTimer();
+    deletedAgentIdsRef.current.add(targetId);
+    queuedSaveRef.current.delete(targetId);
     try {
-      const remaining = agents.filter((a) => a.id !== draft.id);
-      await api.deleteAgent(draft.id);
+      const remaining = agents.filter((a) => a.id !== targetId);
+      await api.deleteAgent(targetId);
       await onAgentsChanged();
       setSelectedId(remaining[0]?.id ?? "");
     } catch (e) {
+      deletedAgentIdsRef.current.delete(targetId);
       setMemberErr(e instanceof Error ? e.message : String(e));
     }
   };
-
-  const isDirty = Boolean(
-    draft &&
-      selectedAgent &&
-      (draft.displayName !== selectedAgent.displayName ||
-        draft.name !== selectedAgent.name ||
-        draft.avatar !== selectedAgent.avatar ||
-        draft.adapter !== selectedAgent.adapter ||
-        draft.model !== selectedAgent.model ||
-        (draft.reasoningEffort ?? "") !== (selectedAgent.reasoningEffort ?? "") ||
-        draft.available !== selectedAgent.available ||
-        aliasesText !== selectedAgent.aliases.join(", ")),
-  );
 
   return (
     <div
@@ -544,7 +717,7 @@ export function SettingsModal({
           setOpenPop("none");
           return;
         }
-        onClose();
+        handleCloseModal();
       }}
     >
       <div
@@ -561,7 +734,7 @@ export function SettingsModal({
           <button
             type="button"
             className={`settings-nav-item${tab === "general" ? " is-active" : ""}`}
-            onClick={() => setTab("general")}
+            onClick={() => handleSelectTab("general")}
           >
             <Settings size={15} />
             <span>通用</span>
@@ -569,7 +742,7 @@ export function SettingsModal({
           <button
             type="button"
             className={`settings-nav-item${tab === "members" ? " is-active" : ""}`}
-            onClick={() => setTab("members")}
+            onClick={() => handleSelectTab("members")}
           >
             <Users size={15} />
             <span>团队成员</span>
@@ -577,7 +750,7 @@ export function SettingsModal({
           <button
             type="button"
             className={`settings-nav-item${tab === "accounts" ? " is-active" : ""}`}
-            onClick={() => setTab("accounts")}
+            onClick={() => handleSelectTab("accounts")}
           >
             <KeyRound size={15} />
             <span>账号</span>
@@ -585,7 +758,7 @@ export function SettingsModal({
           <button
             type="button"
             className={`settings-nav-item${tab === "events" ? " is-active" : ""}`}
-            onClick={() => setTab("events")}
+            onClick={() => handleSelectTab("events")}
           >
             <Webhook size={15} />
             <span>外部事件</span>
@@ -594,11 +767,11 @@ export function SettingsModal({
 
         <section className="settings-content">
           {tab === "events" ? (
-            <IngressSettingsTab agents={agents} projects={projects} onClose={onClose} />
+            <IngressSettingsTab agents={agents} projects={projects} onClose={handleCloseModal} />
           ) : tab === "accounts" ? (
             <AccountsSettingsTab
               agents={agents}
-              onClose={onClose}
+              onClose={handleCloseModal}
               onAccountsChanged={() => {
                 void loadHarnesses(true);
               }}
@@ -675,7 +848,7 @@ export function SettingsModal({
                 </div>
               )}
 
-              <button type="button" className="icon-btn" title="关闭" onClick={onClose}>
+              <button type="button" className="icon-btn" title="关闭" onClick={handleCloseModal}>
                 <X size={16} />
               </button>
             </div>
@@ -709,7 +882,7 @@ export function SettingsModal({
                           type="button"
                           className={`member-list-item${selectedId === a.id ? " is-active" : ""}${!a.available ? " is-dim" : ""}`}
                           title={tooltipParts.join(" · ")}
-                          onClick={() => setSelectedId(a.id)}
+                          onClick={() => handleSelectMember(a.id)}
                         >
                           <AgentAvatar agent={a} size={30} showHarnessCorner />
                           <div className="member-list-txt">
@@ -831,7 +1004,7 @@ export function SettingsModal({
                               type="button"
                               className="custom-pop-item"
                               onClick={() => {
-                                setDraft({ ...draft, avatar: "" });
+                                updateMemberDraft({ ...draft, avatar: "" }, aliasesText, true);
                                 setOpenPop("none");
                               }}
                             >
@@ -846,17 +1019,49 @@ export function SettingsModal({
                         <input
                           className="member-name-seamless"
                           value={draft.displayName}
+                          onCompositionStart={() => {
+                            isComposingRef.current = true;
+                          }}
+                          onCompositionEnd={(e) => {
+                            isComposingRef.current = false;
+                            const nextDisplayName = e.currentTarget.value;
+                            const prevAutoHandle = deriveMentionHandle(draft.displayName);
+                            const shouldSyncName =
+                              !draft.name.trim() ||
+                              draft.name.toLowerCase() === prevAutoHandle.toLowerCase();
+                            updateMemberDraft(
+                              {
+                                ...draft,
+                                displayName: nextDisplayName,
+                                name: shouldSyncName
+                                  ? deriveMentionHandle(nextDisplayName)
+                                  : draft.name,
+                              },
+                              aliasesText,
+                            );
+                          }}
                           onChange={(e) => {
                             const nextDisplayName = e.target.value;
                             const prevAutoHandle = deriveMentionHandle(draft.displayName);
                             const shouldSyncName =
                               !draft.name.trim() ||
                               draft.name.toLowerCase() === prevAutoHandle.toLowerCase();
-                            setDraft({
-                              ...draft,
-                              displayName: nextDisplayName,
-                              name: shouldSyncName ? deriveMentionHandle(nextDisplayName) : draft.name,
-                            });
+                            updateMemberDraft(
+                              {
+                                ...draft,
+                                displayName: nextDisplayName,
+                                name: shouldSyncName
+                                  ? deriveMentionHandle(nextDisplayName)
+                                  : draft.name,
+                              },
+                              aliasesText,
+                            );
+                          }}
+                          onBlur={() => flushPendingMemberSave()}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" && !isComposingRef.current) {
+                              e.currentTarget.blur();
+                            }
                           }}
                           placeholder="未命名成员"
                           aria-label="成员名称"
@@ -897,12 +1102,16 @@ export function SettingsModal({
                                     type="button"
                                     className="custom-pop-item"
                                     onClick={() => {
-                                      setDraft({
-                                        ...draft,
-                                        adapter: h.id,
-                                        model: "",
-                                        reasoningEffort: "",
-                                      });
+                                      updateMemberDraft(
+                                        {
+                                          ...draft,
+                                          adapter: h.id,
+                                          model: "",
+                                          reasoningEffort: "",
+                                        },
+                                        aliasesText,
+                                        true,
+                                      );
                                       setOpenPop("none");
                                     }}
                                   >
@@ -972,7 +1181,7 @@ export function SettingsModal({
                                 <button
                                   type="button"
                                   className="harness-login-trigger"
-                                  onClick={() => setTab("accounts")}
+                                  onClick={() => handleSelectTab("accounts")}
                                 >
                                   <span>多账号</span>
                                 </button>
@@ -1056,15 +1265,23 @@ export function SettingsModal({
                             scanning={scanning}
                             anchorRef={modelTriggerRef}
                             onSelectModel={(nextModel, nextEffort, shouldClose) => {
-                              setDraft({
-                                ...draft,
-                                model: nextModel,
-                                reasoningEffort: nextEffort,
-                              });
+                              updateMemberDraft(
+                                {
+                                  ...draft,
+                                  model: nextModel,
+                                  reasoningEffort: nextEffort,
+                                },
+                                aliasesText,
+                                true,
+                              );
                               if (shouldClose) setOpenPop("none");
                             }}
                             onSelectEffort={(lv) =>
-                              setDraft({ ...draft, reasoningEffort: lv })
+                              updateMemberDraft(
+                                { ...draft, reasoningEffort: lv },
+                                aliasesText,
+                                true,
+                              )
                             }
                             onRefresh={() => void loadHarnesses(true)}
                             onClose={() => setOpenPop("none")}
@@ -1085,14 +1302,38 @@ export function SettingsModal({
                             <label>主 @ 标识</label>
                             <input
                               value={draft.name}
-                              onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+                              onCompositionStart={() => {
+                                isComposingRef.current = true;
+                              }}
+                              onCompositionEnd={(e) => {
+                                isComposingRef.current = false;
+                                updateMemberDraft(
+                                  { ...draft, name: e.currentTarget.value },
+                                  aliasesText,
+                                );
+                              }}
+                              onChange={(e) =>
+                                updateMemberDraft(
+                                  { ...draft, name: e.target.value },
+                                  aliasesText,
+                                )
+                              }
+                              onBlur={() => flushPendingMemberSave()}
                             />
                           </div>
                           <div className="field">
                             <label>@ 别名（逗号分隔）</label>
                             <input
                               value={aliasesText}
-                              onChange={(e) => setAliasesText(e.target.value)}
+                              onCompositionStart={() => {
+                                isComposingRef.current = true;
+                              }}
+                              onCompositionEnd={(e) => {
+                                isComposingRef.current = false;
+                                updateMemberDraft(draft, e.currentTarget.value);
+                              }}
+                              onChange={(e) => updateMemberDraft(draft, e.target.value)}
+                              onBlur={() => flushPendingMemberSave()}
                               placeholder="留空即可；可填额外外号"
                             />
                           </div>
@@ -1109,7 +1350,13 @@ export function SettingsModal({
                           <input
                             type="checkbox"
                             checked={draft.available}
-                            onChange={(e) => setDraft({ ...draft, available: e.target.checked })}
+                            onChange={(e) =>
+                              updateMemberDraft(
+                                { ...draft, available: e.target.checked },
+                                aliasesText,
+                                true,
+                              )
+                            }
                           />
                           <span>启用此成员</span>
                         </label>
@@ -1126,18 +1373,15 @@ export function SettingsModal({
                     >
                       <Trash2 size={14} />
                     </button>
-                    <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                      {memberNotice && (
-                        <span style={{ fontSize: 12, color: "var(--green)" }}>{memberNotice}</span>
-                      )}
-                      <button
-                        type="button"
-                        className="btn primary"
-                        disabled={!isDirty || savingMember}
-                        onClick={() => void handleSaveMember()}
-                      >
-                        {savingMember ? "保存中..." : "保存"}
-                      </button>
+                    <div className="member-autosave-meta" aria-live="polite">
+                      {savingMember ? (
+                        <span className="member-autosave-saving">保存中...</span>
+                      ) : memberNotice ? (
+                        <span className="member-autosave-saved">
+                          <Check size={12} />
+                          <span>{memberNotice}</span>
+                        </span>
+                      ) : null}
                     </div>
                   </div>
                 </div>
