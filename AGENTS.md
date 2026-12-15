@@ -78,7 +78,7 @@ Clowder-L 彻底放弃老仓的 Node/TS 多服务、Redis 与 Socket.IO，以纯
 - **曾考虑的方案**：拆出独立常驻 Worker 守护进程隔离 Agent 与 HTTP 网关，或强制停机后靠各 CLI `--resume` 续跑。前者违背 ADR 001 单二进制极简原则且改动引擎仍需重启 Worker；后者会粗暴打断工具调用并让自改猫在命令返回前被杀，故否决。
 - **影响与约束**：`POST /api/v1/local/handover` 严格限定本机 loopback；Windows 不支持 `SCM_RIGHTS` 时自动回退到空闲检查重启；双实例短时共存依赖 SQLite WAL，新增 schema 迁移须保持向后兼容。
 
-### 015：猫咖原生定时任务调度（`internal/scheduler` + 话题原生承载 + 方案 A 主从工作台）
-为让定时自动化任务具备人类可感知的 UI 入口与原生话题运行反馈，在业务 SQLite 新增 `schedules` 表（`topics.schedule_id` + `messages.sender_type = 'schedule'`），由 `internal/scheduler` 内置纯 Go 5 位 Cron 解析与 15s 轮询器直接复用现有话题、槽位队列、SSE 实时流与「待我回复」提醒。界面在左栏 `.sb-nav` 新增与「作品 / 资源库 / 用量 / 数据」同级的「定时任务」入口（带呼吸运行点与启用数），采用方案 A 主从分栏工作台（左清单 + 右配置与最近触发跳转），支持「复用固定话题（可选每轮重置 CLI 会话）」与「每次新建话题」切换，并支持扫描导入 `~/.paseo/schedules/*.json`。
-- **曾考虑的方案**：继续依赖外部 Paseo / `launchd` 再调用 `clowder emit`，或采用单列时间轨（方案 B）/ 因果流向卡（方案 C）。前者 UI 无法直接查看启停改期且被 `<external_event>` 降权；UI 经多范式原型评审选定与「数据 / 账号」同源的方案 A 主从分栏工作台。
+### 015：猫咖原生定时任务调度（`internal/scheduler` + 话题原生承载 + 分组行主从工作台）
+为让定时自动化任务具备人类可感知的 UI 入口与原生话题运行反馈，在业务 SQLite 新增 `schedules` 表（`topics.schedule_id` + `messages.sender_type = 'schedule'`），由 `internal/scheduler` 内置纯 Go 5 位 Cron 解析与 15s 轮询器直接复用现有话题、槽位队列、SSE 实时流与「待我回复」提醒。界面在左栏 `.sb-nav` 新增与「作品 / 资源库 / 用量 / 数据」同级的「定时任务」入口（带呼吸运行点与启用数），采用苹果分组行主从工作台（左纯净清单 + 右侧 `inset-group` 自动保存配置与最近触发跳转），支持「复用固定话题（可选指定已有话题、可选每轮重置 CLI 会话）」与「每次新建话题」切换，并支持扫描导入 `~/.paseo/schedules/*.json`。
+- **曾考虑的方案**：继续依赖外部 Paseo / `launchd` 再调用 `clowder emit`，或采用单列时间轨 / 因果流向卡 / 双栏重表单。前者 UI 无法直接查看启停改期且被 `<external_event>` 降权；UI 经多范式原型评审选定与「外部事件 / 账号」同源的苹果分组行主从工作台。
 - **影响与约束**：休眠或停机错过的触发点（超过 2 分钟宽限窗口）默认直接跳过并顺延至下一周期，不集中补跑；热交接期间旧实例 `SetDraining` 立刻停表、新实例在接管端口后才 `StartScheduler`，杜绝双实例重复触发；不另建 `schedule_runs` 历史表，运行记录直接从 `messages`/`topics` 派生态。

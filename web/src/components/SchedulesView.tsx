@@ -5,10 +5,9 @@ import {
   FolderPlus,
   Play,
   Plus,
-  Trash2,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   api,
   type Agent,
@@ -17,6 +16,7 @@ import {
   type Schedule,
   type ScheduleRunSummary,
   type ScheduleTopicMode,
+  type Topic,
 } from "../lib/api";
 import { AgentAvatar } from "./AgentAvatar";
 import "./SchedulesView.css";
@@ -24,6 +24,7 @@ import "./SchedulesView.css";
 interface SchedulesViewProps {
   agents: Agent[];
   projects: Project[];
+  topics: Topic[];
   schedules: Schedule[];
   paseoAvailable: PaseoSchedulePreview[];
   refreshRevision: number;
@@ -51,7 +52,6 @@ const CRON_PRESETS: { label: string; expr: string }[] = [
   { label: "每小时", expr: "0 * * * *" },
   { label: "每 2 小时", expr: "0 */2 * * *" },
   { label: "每周一 09:00", expr: "0 9 * * 1" },
-  { label: "工作日 09:30", expr: "30 9 * * 1-5" },
 ];
 
 export function humanizeCron(expr: string): string {
@@ -141,6 +141,7 @@ function createEmptyDraft(agents: Agent[], projects: Project[]): DraftState {
 export function SchedulesView({
   agents,
   projects,
+  topics,
   schedules,
   paseoAvailable,
   refreshRevision,
@@ -150,11 +151,15 @@ export function SchedulesView({
   const [selectedId, setSelectedId] = useState<string>("");
   const [draft, setDraft] = useState<DraftState | null>(null);
   const [runs, setRuns] = useState<ScheduleRunSummary[]>([]);
-  const [saving, setSaving] = useState(false);
+  const [customCronOpen, setCustomCronOpen] = useState(false);
+  const [saveState, setSaveState] = useState<"idle" | "saving" | "saved" | "error">("idle");
+  const [saveError, setSaveError] = useState("");
   const [runningNow, setRunningNow] = useState(false);
   const [importing, setImporting] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [feedback, setFeedback] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
+
+  const debounceRef = useRef<number | null>(null);
+  const savedHideRef = useRef<number | null>(null);
 
   const availableAgents = useMemo(() => agents.filter((a) => a.available), [agents]);
   const agentMap = useMemo(() => {
@@ -163,12 +168,39 @@ export function SchedulesView({
     return map;
   }, [agents]);
 
+  const topicMap = useMemo(() => {
+    const map = new Map<string, Topic>();
+    for (const t of topics) map.set(t.id, t);
+    return map;
+  }, [topics]);
+
   const unimportedPaseoCount = useMemo(
     () => paseoAvailable.filter((p) => !p.alreadyImported).length,
     [paseoAvailable],
   );
 
-  // Sync selection when schedules load or change.
+  const activeCount = useMemo(
+    () => schedules.filter((s) => s.enabled).length,
+    [schedules],
+  );
+
+  useEffect(() => {
+    return () => {
+      if (debounceRef.current !== null) window.clearTimeout(debounceRef.current);
+      if (savedHideRef.current !== null) window.clearTimeout(savedHideRef.current);
+    };
+  }, []);
+
+  const flashSaved = useCallback(() => {
+    setSaveState("saved");
+    setSaveError("");
+    if (savedHideRef.current !== null) window.clearTimeout(savedHideRef.current);
+    savedHideRef.current = window.setTimeout(() => {
+      setSaveState((prev) => (prev === "saved" ? "idle" : prev));
+    }, 1800);
+  }, []);
+
+  // Sync selection when schedules load or change remotely.
   useEffect(() => {
     if (draft?.isNew) return;
     if (schedules.length === 0) {
@@ -180,26 +212,20 @@ export function SchedulesView({
     if (found && found.id !== selectedId) {
       setSelectedId(found.id);
       setDraft(scheduleToDraft(found));
+      setCustomCronOpen(!CRON_PRESETS.some((p) => p.expr === found.cronExpr.trim()));
       setConfirmDelete(false);
-      setFeedback(null);
-    } else if (found && draft && draft.id === found.id) {
-      // Keep unsaved text edits if dirty; otherwise refresh metadata.
-      const dirty =
-        draft.name !== found.name ||
-        draft.cronExpr !== found.cronExpr ||
-        draft.timezone !== (found.timezone || "Asia/Shanghai") ||
-        draft.prompt !== found.prompt ||
-        draft.topicMode !== found.topicMode ||
-        draft.freshSession !== found.freshSession ||
-        JSON.stringify(draft.agentIds) !== JSON.stringify(found.agentIds ?? []) ||
-        JSON.stringify(draft.projectPaths) !== JSON.stringify(found.projectPaths ?? []);
-      if (!dirty) {
-        setDraft(scheduleToDraft(found));
-      }
+      setSaveState("idle");
+      setSaveError("");
     } else if (found && !draft) {
       setDraft(scheduleToDraft(found));
+      setCustomCronOpen(!CRON_PRESETS.some((p) => p.expr === found.cronExpr.trim()));
+    } else if (found && draft && draft.id === found.id && saveState !== "saving") {
+      // Refresh server-managed topicId / enabled if updated externally (e.g. RunNow created topic).
+      if (found.topicId !== draft.topicId && !draft.topicId) {
+        setDraft((prev) => (prev ? { ...prev, topicId: found.topicId ?? "" } : prev));
+      }
     }
-  }, [schedules, selectedId, draft]);
+  }, [schedules, selectedId, draft, saveState]);
 
   const selectedSchedule = useMemo(
     () => schedules.find((s) => s.id === selectedId) ?? null,
@@ -227,118 +253,169 @@ export function SchedulesView({
     void loadRuns(selectedId);
   }, [selectedId, draft?.isNew, refreshRevision, loadRuns]);
 
-  const isDirty = useMemo(() => {
-    if (!draft) return false;
-    if (draft.isNew) return true;
-    if (!selectedSchedule) return false;
-    return (
-      draft.name !== selectedSchedule.name ||
-      draft.cronExpr !== selectedSchedule.cronExpr ||
-      draft.timezone !== (selectedSchedule.timezone || "Asia/Shanghai") ||
-      draft.prompt !== selectedSchedule.prompt ||
-      draft.topicMode !== selectedSchedule.topicMode ||
-      draft.freshSession !== selectedSchedule.freshSession ||
-      draft.enabled !== selectedSchedule.enabled ||
-      JSON.stringify(draft.agentIds) !== JSON.stringify(selectedSchedule.agentIds ?? []) ||
-      JSON.stringify(draft.projectPaths) !== JSON.stringify(selectedSchedule.projectPaths ?? [])
-    );
-  }, [draft, selectedSchedule]);
+  const persistPatch = useCallback(
+    async (nextDraft: DraftState) => {
+      if (nextDraft.isNew) return;
+      if (!nextDraft.name.trim()) {
+        setSaveState("error");
+        setSaveError("任务名称不能为空");
+        return;
+      }
+      if (!nextDraft.prompt.trim()) {
+        setSaveState("error");
+        setSaveError("执行指令不能为空");
+        return;
+      }
+      setSaveState("saving");
+      setSaveError("");
+      try {
+        await api.updateSchedule(nextDraft.id, {
+          name: nextDraft.name.trim(),
+          cronExpr: nextDraft.cronExpr.trim(),
+          timezone: nextDraft.timezone.trim() || "Asia/Shanghai",
+          prompt: nextDraft.prompt.trim(),
+          agentIds: nextDraft.agentIds,
+          projectPaths: nextDraft.projectPaths,
+          topicMode: nextDraft.topicMode,
+          topicId: nextDraft.topicMode === "reuse" ? nextDraft.topicId : "",
+          freshSession: nextDraft.freshSession,
+          enabled: nextDraft.enabled,
+        });
+        await onRefresh();
+        flashSaved();
+      } catch (e) {
+        setSaveState("error");
+        setSaveError(e instanceof Error ? e.message : "保存失败");
+      }
+    },
+    [onRefresh, flashSaved],
+  );
 
-  const handleStartNew = () => {
-    setSelectedId("__new__");
-    setDraft(createEmptyDraft(agents, projects));
-    setConfirmDelete(false);
-    setFeedback(null);
+  const updateDraftImmediate = useCallback(
+    (updater: (prev: DraftState) => DraftState) => {
+      setDraft((prev) => {
+        if (!prev) return prev;
+        const next = updater(prev);
+        if (!next.isNew) {
+          if (debounceRef.current !== null) {
+            window.clearTimeout(debounceRef.current);
+            debounceRef.current = null;
+          }
+          void persistPatch(next);
+        }
+        return next;
+      });
+    },
+    [persistPatch],
+  );
+
+  const updateDraftDebounced = useCallback(
+    (updater: (prev: DraftState) => DraftState) => {
+      setDraft((prev) => {
+        if (!prev) return prev;
+        const next = updater(prev);
+        if (!next.isNew) {
+          if (debounceRef.current !== null) window.clearTimeout(debounceRef.current);
+          debounceRef.current = window.setTimeout(() => {
+            debounceRef.current = null;
+            void persistPatch(next);
+          }, 550);
+        }
+        return next;
+      });
+    },
+    [persistPatch],
+  );
+
+  const handleFlushText = () => {
+    if (!draft || draft.isNew) return;
+    if (debounceRef.current !== null) {
+      window.clearTimeout(debounceRef.current);
+      debounceRef.current = null;
+      void persistPatch(draft);
+    }
   };
 
-  const handleSelect = (s: Schedule) => {
-    setSelectedId(s.id);
-    setDraft(scheduleToDraft(s));
-    setConfirmDelete(false);
-    setFeedback(null);
-  };
-
-  const handleSave = async () => {
-    if (!draft || saving) return;
+  const handleCreateNew = async () => {
+    if (!draft || !draft.isNew) return;
     if (!draft.name.trim()) {
-      setFeedback({ kind: "error", text: "请填写任务名称" });
+      setSaveState("error");
+      setSaveError("请填写任务名称");
       return;
     }
     if (!draft.prompt.trim()) {
-      setFeedback({ kind: "error", text: "请填写执行指令 Prompt" });
+      setSaveState("error");
+      setSaveError("请填写执行指令");
       return;
     }
-    setSaving(true);
-    setFeedback(null);
+    setSaveState("saving");
+    setSaveError("");
     try {
-      if (draft.isNew) {
-        const created = await api.createSchedule({
-          name: draft.name.trim(),
-          cronExpr: draft.cronExpr.trim(),
-          timezone: draft.timezone.trim() || "Asia/Shanghai",
-          prompt: draft.prompt.trim(),
-          agentIds: draft.agentIds,
-          projectPaths: draft.projectPaths,
-          topicMode: draft.topicMode,
-          freshSession: draft.freshSession,
-          enabled: draft.enabled,
-        });
-        setSelectedId(created.id);
-        setDraft(scheduleToDraft(created));
-        await onRefresh();
-        setFeedback({ kind: "ok", text: "已创建定时任务" });
-      } else {
-        const updated = await api.updateSchedule(draft.id, {
-          name: draft.name.trim(),
-          cronExpr: draft.cronExpr.trim(),
-          timezone: draft.timezone.trim() || "Asia/Shanghai",
-          prompt: draft.prompt.trim(),
-          agentIds: draft.agentIds,
-          projectPaths: draft.projectPaths,
-          topicMode: draft.topicMode,
-          freshSession: draft.freshSession,
-          enabled: draft.enabled,
-        });
-        setDraft(scheduleToDraft(updated));
-        await onRefresh();
-        setFeedback({ kind: "ok", text: "已保存" });
-      }
+      const created = await api.createSchedule({
+        name: draft.name.trim(),
+        cronExpr: draft.cronExpr.trim(),
+        timezone: draft.timezone.trim() || "Asia/Shanghai",
+        prompt: draft.prompt.trim(),
+        agentIds: draft.agentIds,
+        projectPaths: draft.projectPaths,
+        topicMode: draft.topicMode,
+        topicId: draft.topicMode === "reuse" && draft.topicId ? draft.topicId : undefined,
+        freshSession: draft.freshSession,
+        enabled: draft.enabled,
+      });
+      setSelectedId(created.id);
+      setDraft(scheduleToDraft(created));
+      await onRefresh();
+      flashSaved();
     } catch (e) {
-      setFeedback({ kind: "error", text: e instanceof Error ? e.message : "保存失败" });
-    } finally {
-      setSaving(false);
+      setSaveState("error");
+      setSaveError(e instanceof Error ? e.message : "创建失败");
     }
   };
 
-  const handleToggleEnabled = async (s: Schedule) => {
-    try {
-      const updated = await api.updateSchedule(s.id, { enabled: !s.enabled });
-      if (draft && draft.id === s.id && !draft.isNew) {
-        setDraft((prev) => (prev ? { ...prev, enabled: updated.enabled } : prev));
-      }
-      await onRefresh();
-    } catch (e) {
-      setFeedback({ kind: "error", text: e instanceof Error ? e.message : "切换状态失败" });
+  const handleStartNew = () => {
+    if (debounceRef.current !== null) {
+      window.clearTimeout(debounceRef.current);
+      debounceRef.current = null;
     }
+    setSelectedId("__new__");
+    setDraft(createEmptyDraft(agents, projects));
+    setCustomCronOpen(false);
+    setConfirmDelete(false);
+    setSaveState("idle");
+    setSaveError("");
+  };
+
+  const handleSelect = (s: Schedule) => {
+    if (debounceRef.current !== null) {
+      window.clearTimeout(debounceRef.current);
+      debounceRef.current = null;
+      if (draft && !draft.isNew) void persistPatch(draft);
+    }
+    setSelectedId(s.id);
+    setDraft(scheduleToDraft(s));
+    setCustomCronOpen(!CRON_PRESETS.some((p) => p.expr === s.cronExpr.trim()));
+    setConfirmDelete(false);
+    setSaveState("idle");
+    setSaveError("");
   };
 
   const handleRunNow = async () => {
     if (!draft || draft.isNew || runningNow) return;
-    if (isDirty) {
-      await handleSave();
-    }
+    handleFlushText();
     setRunningNow(true);
-    setFeedback(null);
+    setSaveError("");
     try {
       const res = await api.runScheduleNow(draft.id);
       await onRefresh();
       await loadRuns(draft.id);
-      setFeedback({ kind: "ok", text: "已唤醒成员执行，结果将写入对应话题" });
-      if (res.topicId && draft.topicMode === "reuse") {
+      if (res.topicId && draft.topicMode === "reuse" && !draft.topicId) {
         setDraft((prev) => (prev ? { ...prev, topicId: res.topicId } : prev));
       }
+      flashSaved();
     } catch (e) {
-      setFeedback({ kind: "error", text: e instanceof Error ? e.message : "触发失败" });
+      setSaveState("error");
+      setSaveError(e instanceof Error ? e.message : "触发失败");
     } finally {
       setRunningNow(false);
     }
@@ -346,8 +423,11 @@ export function SchedulesView({
 
   const handleDelete = async () => {
     if (!draft || draft.isNew) {
-      setDraft(schedules[0] ? scheduleToDraft(schedules[0]) : null);
-      setSelectedId(schedules[0]?.id ?? "");
+      const first = schedules[0];
+      setSelectedId(first?.id ?? "");
+      setDraft(first ? scheduleToDraft(first) : null);
+      setSaveState("idle");
+      setSaveError("");
       return;
     }
     if (!confirmDelete) {
@@ -361,26 +441,26 @@ export function SchedulesView({
       setDraft(null);
       await onRefresh();
     } catch (e) {
-      setFeedback({ kind: "error", text: e instanceof Error ? e.message : "删除失败" });
+      setSaveState("error");
+      setSaveError(e instanceof Error ? e.message : "删除失败");
     }
   };
 
   const handleImportPaseo = async () => {
     if (importing) return;
     setImporting(true);
-    setFeedback(null);
+    setSaveError("");
     try {
       const res = await api.importPaseoSchedules();
       await onRefresh();
       if (res.imported.length > 0) {
         setSelectedId(res.imported[0].id);
         setDraft(scheduleToDraft(res.imported[0]));
-        setFeedback({ kind: "ok", text: `已从 Paseo 导入 ${res.imported.length} 个定时任务` });
-      } else {
-        setFeedback({ kind: "ok", text: "Paseo 中的定时任务均已导入" });
+        flashSaved();
       }
     } catch (e) {
-      setFeedback({ kind: "error", text: e instanceof Error ? e.message : "导入失败" });
+      setSaveState("error");
+      setSaveError(e instanceof Error ? e.message : "导入失败");
     } finally {
       setImporting(false);
     }
@@ -390,23 +470,18 @@ export function SchedulesView({
     if (!draft) return;
     try {
       const res = await api.pickFolder();
-      if (res.path && !draft.projectPaths.includes(res.path)) {
-        setDraft({ ...draft, projectPaths: [...draft.projectPaths, res.path] });
+      const picked = res.path;
+      if (picked && !draft.projectPaths.includes(picked)) {
+        updateDraftImmediate((prev) => ({
+          ...prev,
+          projectPaths: prev.projectPaths.includes(picked)
+            ? prev.projectPaths
+            : [...prev.projectPaths, picked],
+        }));
       }
     } catch {
       // User cancelled native picker
     }
-  };
-
-  const toggleDraftAgent = (agentId: string) => {
-    if (!draft) return;
-    const exists = draft.agentIds.includes(agentId);
-    setDraft({
-      ...draft,
-      agentIds: exists
-        ? draft.agentIds.filter((id) => id !== agentId)
-        : [...draft.agentIds, agentId],
-    });
   };
 
   const statusDotClass = (s: Schedule) => {
@@ -416,31 +491,52 @@ export function SchedulesView({
     return "sched-dot is-enabled";
   };
 
+  const boundTopicTitle = draft?.topicId
+    ? topicMap.get(draft.topicId)?.title || "绑定话题"
+    : "";
+
+  const subtitleText = useMemo(() => {
+    if (!draft) return "";
+    if (draft.isNew) return "填写规则后点击创建 · 休眠错过自动跳过";
+    if (selectedSchedule?.lastStatus === "running") return "成员正在执行本次定时任务…";
+    if (selectedSchedule?.lastStatus === "error") {
+      return selectedSchedule.lastError || "上次执行出错，请进入对应话题查看";
+    }
+    if (!draft.enabled) return "当前已暂停";
+    if (selectedSchedule?.nextRunAt) {
+      return `下次触发：${formatDateTime(selectedSchedule.nextRunAt)}（${formatCountdown(selectedSchedule.nextRunAt)}）· 休眠错过自动跳过`;
+    }
+    return "休眠错过自动跳过";
+  }, [draft, selectedSchedule]);
+
   return (
     <section className="sched-island" aria-label="定时任务">
       <header className="sched-topbar">
         <div className="sched-topbar-left">
           <span className="sched-topbar-title">定时任务</span>
           <span className="sched-topbar-sub">
-            共 {schedules.length} 项 · 休眠错过默认跳过
+            {schedules.length > 0 ? `${activeCount} / ${schedules.length} 项启用中` : "共 0 项"}
           </span>
         </div>
         <div className="sched-topbar-actions">
-          {paseoAvailable.length > 0 && (
+          {saveState === "saving" && <span className="sched-save-pill">保存中…</span>}
+          {saveState === "saved" && (
+            <span className="sched-save-pill is-ok">
+              <Check size={12} />
+              <span>已自动保存</span>
+            </span>
+          )}
+          {saveState === "error" && (
+            <span className="sched-save-pill is-error">{saveError}</span>
+          )}
+          {unimportedPaseoCount > 0 && (
             <button
               type="button"
               className="sched-btn"
-              disabled={importing || unimportedPaseoCount === 0}
+              disabled={importing}
               onClick={() => void handleImportPaseo()}
-              title={
-                unimportedPaseoCount > 0
-                  ? `发现 ${unimportedPaseoCount} 个未导入的 Paseo 定时任务`
-                  : "Paseo 定时任务已全部导入"
-              }
             >
-              {unimportedPaseoCount > 0
-                ? `导入 Paseo (${unimportedPaseoCount})`
-                : "Paseo 已导入"}
+              导入 Paseo ({unimportedPaseoCount})
             </button>
           )}
           <button type="button" className="sched-btn is-primary" onClick={handleStartNew}>
@@ -476,15 +572,6 @@ export function SchedulesView({
                   <div className="sched-rail-top">
                     <span className={statusDotClass(s)} />
                     <span className="sched-rail-name">{s.name}</span>
-                    <button
-                      type="button"
-                      className={`sched-switch${s.enabled ? " is-on" : ""}`}
-                      aria-label={s.enabled ? `暂停 ${s.name}` : `启用 ${s.name}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void handleToggleEnabled(s);
-                      }}
-                    />
                   </div>
                   <div className="sched-rail-meta">
                     <span>
@@ -504,15 +591,7 @@ export function SchedulesView({
           </div>
         </aside>
 
-        <div
-          className="sched-detail"
-          onKeyDown={(e) => {
-            if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
-              e.preventDefault();
-              void handleSave();
-            }
-          }}
-        >
+        <div className="sched-detail">
           {!draft ? (
             <div className="sched-empty">
               <div className="sched-empty-icon">
@@ -522,14 +601,14 @@ export function SchedulesView({
               <div className="sched-empty-desc">
                 到点后会自动往对应话题发送指令并唤醒成员，运行中在左栏亮蓝点、完成后亮未读提醒。
               </div>
-              <div className="sched-row">
+              <div className="sched-inset-ctrl">
                 {unimportedPaseoCount > 0 && (
                   <button
                     type="button"
                     className="sched-btn"
                     onClick={() => void handleImportPaseo()}
                   >
-                    从 Paseo 导入 ({unimportedPaseoCount})
+                    导入 Paseo ({unimportedPaseoCount})
                   </button>
                 )}
                 <button type="button" className="sched-btn is-primary" onClick={handleStartNew}>
@@ -541,23 +620,32 @@ export function SchedulesView({
           ) : (
             <>
               <div className="sched-detail-head">
-                <div className="sched-name-wrap">
-                  {selectedSchedule && <span className={statusDotClass(selectedSchedule)} />}
-                  <input
-                    className="sched-name-input"
-                    value={draft.name}
-                    placeholder="输入定时任务名称（如：每日夜间教训复盘）"
-                    onChange={(e) => setDraft({ ...draft, name: e.target.value })}
-                  />
-                  {selectedSchedule?.lastStatus === "running" && (
-                    <span className="sched-chip is-active">执行中</span>
-                  )}
-                  {selectedSchedule?.lastStatus === "error" && (
-                    <span className="sched-chip is-danger" title={selectedSchedule.lastError}>
-                      上次出错
-                    </span>
-                  )}
+                <div className="sched-title-col">
+                  <div className="sched-name-wrap">
+                    <span
+                      className={
+                        selectedSchedule
+                          ? statusDotClass(selectedSchedule)
+                          : "sched-dot is-enabled"
+                      }
+                    />
+                    <input
+                      className="sched-name-input"
+                      value={draft.name}
+                      placeholder="输入定时任务名称（如：每日夜间教训复盘）"
+                      onChange={(e) =>
+                        updateDraftDebounced((prev) => ({ ...prev, name: e.target.value }))
+                      }
+                      onBlur={handleFlushText}
+                    />
+                  </div>
+                  <div
+                    className={`sched-subtitle${selectedSchedule?.lastStatus === "error" ? " is-error" : ""}`}
+                  >
+                    {subtitleText}
+                  </div>
                 </div>
+
                 <div className="sched-head-actions">
                   {!draft.isNew && (
                     <button
@@ -573,145 +661,231 @@ export function SchedulesView({
                   <button
                     type="button"
                     className={`sched-switch${draft.enabled ? " is-on" : ""}`}
-                    aria-label="启用定时任务"
-                    onClick={() => setDraft({ ...draft, enabled: !draft.enabled })}
+                    aria-label={draft.enabled ? "暂停定时任务" : "启用定时任务"}
+                    onClick={() =>
+                      updateDraftImmediate((prev) => ({ ...prev, enabled: !prev.enabled }))
+                    }
                   />
                   <button
                     type="button"
-                    className={`sched-btn${confirmDelete ? " is-danger" : ""}`}
+                    className={`sched-btn${confirmDelete ? " is-danger" : " is-ghost"}`}
                     onClick={() => void handleDelete()}
                   >
-                    <Trash2 size={13} />
                     <span>{draft.isNew ? "取消" : confirmDelete ? "确认删除" : "删除"}</span>
                   </button>
                 </div>
               </div>
 
-              <div className="sched-form-grid">
-                <div className="sched-label">执行周期</div>
-                <div className="sched-field">
-                  <div className="sched-row">
+              {/* Group 1: Inset Rules */}
+              <div className="sched-inset-group">
+                <div className="sched-inset-row">
+                  <span className="sched-inset-label">执行周期</span>
+                  <div className="sched-inset-ctrl">
                     {CRON_PRESETS.map((p) => (
                       <button
                         key={p.expr}
                         type="button"
-                        className={`sched-chip is-clickable${draft.cronExpr.trim() === p.expr ? " is-active" : ""}`}
-                        onClick={() => setDraft({ ...draft, cronExpr: p.expr })}
+                        className={`sched-preset-btn${draft.cronExpr.trim() === p.expr ? " is-on" : ""}`}
+                        onClick={() =>
+                          updateDraftImmediate((prev) => ({ ...prev, cronExpr: p.expr }))
+                        }
                       >
                         {p.label}
                       </button>
                     ))}
+                    <button
+                      type="button"
+                      className="sched-link"
+                      onClick={() => setCustomCronOpen((v) => !v)}
+                    >
+                      {customCronOpen ? "收起 Cron" : "自定义"}
+                    </button>
                   </div>
-                  <div className="sched-row">
-                    <input
-                      className="sched-input is-mono"
-                      style={{ width: 150 }}
-                      value={draft.cronExpr}
-                      placeholder="0 3 * * *"
-                      onChange={(e) => setDraft({ ...draft, cronExpr: e.target.value })}
-                    />
-                    <input
-                      className="sched-input is-mono"
-                      style={{ width: 140 }}
-                      value={draft.timezone}
-                      placeholder="Asia/Shanghai"
-                      onChange={(e) => setDraft({ ...draft, timezone: e.target.value })}
-                    />
-                    {selectedSchedule?.nextRunAt && draft.enabled && (
-                      <span className="sched-chip is-active">
-                        下次：{formatDateTime(selectedSchedule.nextRunAt)}（
-                        {formatCountdown(selectedSchedule.nextRunAt)}）
+                </div>
+
+                {customCronOpen && (
+                  <>
+                    <div className="sched-inset-div" />
+                    <div className="sched-inset-row">
+                      <span className="sched-inset-label">
+                        Cron 与时区
+                        <span className="sched-inset-hint">分 时 日 月 周</span>
                       </span>
-                    )}
-                    <span className="sched-chip">休眠错过：跳过等下次</span>
-                  </div>
-                </div>
-
-                <div className="sched-label">执行成员</div>
-                <div className="sched-field">
-                  <div className="sched-av-grid" role="group" aria-label="选择执行成员">
-                    {availableAgents.map((a) => {
-                      const active = draft.agentIds.includes(a.id);
-                      const hasAny = draft.agentIds.length > 0;
-                      return (
-                        <button
-                          key={a.id}
-                          type="button"
-                          className={`sched-av-btn${active ? " is-active" : hasAny ? " is-dim" : " is-idle"}`}
-                          aria-pressed={active}
-                          title={
-                            active
-                              ? `${a.displayName}（已选 · 点击取消）`
-                              : `${a.displayName}（点击加入）`
+                      <div className="sched-inset-ctrl">
+                        <input
+                          className="sched-inset-input is-mono"
+                          style={{ width: 132 }}
+                          value={draft.cronExpr}
+                          placeholder="0 3 * * *"
+                          onChange={(e) =>
+                            updateDraftDebounced((prev) => ({
+                              ...prev,
+                              cronExpr: e.target.value,
+                            }))
                           }
-                          onClick={() => toggleDraftAgent(a.id)}
-                        >
-                          <AgentAvatar agent={a} size={26} />
-                          {active && (
-                            <span className="sched-av-check" aria-hidden="true">
-                              <Check size={8} strokeWidth={3} />
-                            </span>
-                          )}
-                        </button>
-                      );
-                    })}
+                          onBlur={handleFlushText}
+                        />
+                        <input
+                          className="sched-inset-input is-mono"
+                          style={{ width: 132 }}
+                          value={draft.timezone}
+                          placeholder="Asia/Shanghai"
+                          onChange={(e) =>
+                            updateDraftDebounced((prev) => ({
+                              ...prev,
+                              timezone: e.target.value,
+                            }))
+                          }
+                          onBlur={handleFlushText}
+                        />
+                      </div>
+                    </div>
+                  </>
+                )}
+
+                <div className="sched-inset-div" />
+                <div className="sched-inset-row">
+                  <span className="sched-inset-label">
+                    执行成员
                     {draft.agentIds.length === 0 && (
-                      <span className="sched-msg">未指定时按话题默认成员唤醒</span>
+                      <span className="sched-inset-hint">未指定时按话题默认成员</span>
                     )}
+                  </span>
+                  <div className="sched-inset-ctrl">
+                    <div className="sched-av-grid" role="group" aria-label="选择执行成员">
+                      {availableAgents.map((a) => {
+                        const active = draft.agentIds.includes(a.id);
+                        const hasAny = draft.agentIds.length > 0;
+                        return (
+                          <button
+                            key={a.id}
+                            type="button"
+                            className={`sched-av-btn${active ? " is-active" : hasAny ? " is-dim" : " is-idle"}`}
+                            aria-pressed={active}
+                            title={
+                              active
+                                ? `${a.displayName}（已选 · 点击取消）`
+                                : `${a.displayName}（点击加入）`
+                            }
+                            onClick={() =>
+                              updateDraftImmediate((prev) => ({
+                                ...prev,
+                                agentIds: prev.agentIds.includes(a.id)
+                                  ? prev.agentIds.filter((id) => id !== a.id)
+                                  : [...prev.agentIds, a.id],
+                              }))
+                            }
+                          >
+                            <AgentAvatar agent={a} size={26} />
+                            {active && (
+                              <span className="sched-av-check" aria-hidden="true">
+                                <Check size={8} strokeWidth={3} />
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
                 </div>
 
-                <div className="sched-label">目标话题</div>
-                <div className="sched-field">
-                  <div className="sched-row">
+                <div className="sched-inset-div" />
+                <div className="sched-inset-row">
+                  <span className="sched-inset-label">
+                    目标话题
+                    <span className="sched-inset-hint">
+                      {draft.topicMode === "reuse"
+                        ? draft.freshSession
+                          ? "每轮重置 CLI 会话"
+                          : "延续话题上下文"
+                        : "按日期新建话题"}
+                    </span>
+                  </span>
+                  <div className="sched-inset-ctrl">
                     <div className="sched-seg" role="group" aria-label="目标话题模式">
                       <button
                         type="button"
                         className={draft.topicMode === "reuse" ? "is-on" : ""}
-                        onClick={() => setDraft({ ...draft, topicMode: "reuse" })}
+                        onClick={() =>
+                          updateDraftImmediate((prev) => ({ ...prev, topicMode: "reuse" }))
+                        }
                       >
                         复用固定话题
                       </button>
                       <button
                         type="button"
                         className={draft.topicMode === "new" ? "is-on" : ""}
-                        onClick={() => setDraft({ ...draft, topicMode: "new" })}
+                        onClick={() =>
+                          updateDraftImmediate((prev) => ({ ...prev, topicMode: "new" }))
+                        }
                       >
                         每次新建话题
                       </button>
                     </div>
-                    {draft.topicMode === "reuse" && draft.topicId && (
+                    {draft.topicMode === "reuse" && (
                       <button
                         type="button"
-                        className="sched-link"
-                        onClick={() => onJumpToTopic(draft.topicId)}
+                        className={`sched-toggle-chip${draft.freshSession ? " is-on" : ""}`}
+                        onClick={() =>
+                          updateDraftImmediate((prev) => ({
+                            ...prev,
+                            freshSession: !prev.freshSession,
+                          }))
+                        }
+                        title="保留同一话题聊天时间线，但每轮清空 CLI --resume 防止上下文膨胀"
                       >
-                        <span>打开绑定话题</span>
-                        <ArrowUpRight size={13} />
+                        {draft.freshSession ? "✓ 每轮新会话" : "延续会话"}
                       </button>
                     )}
-                    {draft.topicMode === "reuse" && !draft.topicId && (
-                      <span className="sched-msg">首次触发时自动创建并绑定话题</span>
-                    )}
-                    {draft.topicMode === "new" && (
-                      <span className="sched-msg">每次触发新建「任务名 · MM-DD」独立话题</span>
-                    )}
                   </div>
-                  {draft.topicMode === "reuse" && (
-                    <label className="sched-check">
-                      <input
-                        type="checkbox"
-                        checked={draft.freshSession}
-                        onChange={(e) => setDraft({ ...draft, freshSession: e.target.checked })}
-                      />
-                      <span>每次触发重置成员 CLI 会话（保留同一话题时间线，上下文不膨胀）</span>
-                    </label>
-                  )}
                 </div>
 
-                <div className="sched-label">关联项目</div>
-                <div className="sched-field">
-                  <div className="sched-row">
+                {draft.topicMode === "reuse" && (
+                  <>
+                    <div className="sched-inset-div" />
+                    <div className="sched-inset-row">
+                      <span className="sched-inset-label">指定到话题</span>
+                      <div className="sched-inset-ctrl">
+                        <select
+                          className="sched-inset-select"
+                          aria-label="指定到话题"
+                          value={draft.topicId}
+                          onChange={(e) =>
+                            updateDraftImmediate((prev) => ({
+                              ...prev,
+                              topicId: e.target.value,
+                            }))
+                          }
+                        >
+                          <option value="">首次触发自动新建专属话题</option>
+                          {draft.topicId && !topicMap.has(draft.topicId) && (
+                            <option value={draft.topicId}>当前绑定话题（已归档）</option>
+                          )}
+                          {topics.map((t) => (
+                            <option key={t.id} value={t.id}>
+                              {t.title}
+                            </option>
+                          ))}
+                        </select>
+                        {draft.topicId && (
+                          <button
+                            type="button"
+                            className="sched-link"
+                            onClick={() => onJumpToTopic(draft.topicId)}
+                          >
+                            <span>打开</span>
+                            <ArrowUpRight size={13} />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </>
+                )}
+
+                <div className="sched-inset-div" />
+                <div className="sched-inset-row">
+                  <span className="sched-inset-label">关联项目</span>
+                  <div className="sched-inset-ctrl">
                     {draft.projectPaths.map((p) => (
                       <span key={p} className="sched-path-tag" title={p}>
                         <span>{tildePath(p)}</span>
@@ -720,33 +894,37 @@ export function SchedulesView({
                           className="sched-path-del"
                           aria-label={`移除 ${p}`}
                           onClick={() =>
-                            setDraft({
-                              ...draft,
-                              projectPaths: draft.projectPaths.filter((x) => x !== p),
-                            })
+                            updateDraftImmediate((prev) => ({
+                              ...prev,
+                              projectPaths: prev.projectPaths.filter((x) => x !== p),
+                            }))
                           }
                         >
                           <X size={12} />
                         </button>
                       </span>
                     ))}
-                    {projects.length > 0 && (
+                    {projects.some((p) => !draft.projectPaths.includes(p.path)) && (
                       <select
-                        className="sched-select"
+                        className="sched-inset-select"
+                        style={{ maxWidth: 164 }}
                         value=""
                         onChange={(e) => {
                           const p = e.target.value;
                           if (p && !draft.projectPaths.includes(p)) {
-                            setDraft({ ...draft, projectPaths: [...draft.projectPaths, p] });
+                            updateDraftImmediate((prev) => ({
+                              ...prev,
+                              projectPaths: [...prev.projectPaths, p],
+                            }));
                           }
                         }}
                       >
-                        <option value="">+ 从工作区添加项目…</option>
+                        <option value="">+ 工作区项目…</option>
                         {projects
                           .filter((p) => !draft.projectPaths.includes(p.path))
                           .map((p) => (
                             <option key={p.id} value={p.path}>
-                              {p.name} ({tildePath(p.path)})
+                              {p.name}
                             </option>
                           ))}
                       </select>
@@ -757,42 +935,69 @@ export function SchedulesView({
                       onClick={() => void handlePickProjectDir()}
                     >
                       <FolderPlus size={13} />
-                      <span>选择目录</span>
-                    </button>
-                  </div>
-                </div>
-
-                <div className="sched-label">指令 Prompt</div>
-                <div className="sched-field">
-                  <textarea
-                    className="sched-textarea"
-                    value={draft.prompt}
-                    placeholder="定时到达时发给成员的执行指令（以主人一等指令执行）"
-                    onChange={(e) => setDraft({ ...draft, prompt: e.target.value })}
-                  />
-                  <div className="sched-save-bar">
-                    <span
-                      className={`sched-msg${feedback?.kind === "error" ? " is-error" : feedback?.kind === "ok" ? " is-ok" : ""}`}
-                    >
-                      {feedback?.text ?? (isDirty ? "有未保存更改（⌘S 保存）" : "")}
-                    </span>
-                    <button
-                      type="button"
-                      className="sched-btn is-primary"
-                      disabled={saving || (!draft.isNew && !isDirty)}
-                      onClick={() => void handleSave()}
-                    >
-                      {saving ? "保存中…" : draft.isNew ? "创建定时任务" : "保存更改"}
+                      <span>目录</span>
                     </button>
                   </div>
                 </div>
               </div>
 
+              {/* Group 2: Prompt */}
+              <div className="sched-inset-group">
+                <div className="sched-prompt-wrap">
+                  <div className="sched-prompt-head">
+                    <span>
+                      {draft.isNew ? "指令 Prompt" : "指令 Prompt（即时自动保存）"}
+                    </span>
+                    {draft.topicMode === "reuse" && draft.topicId && (
+                      <button
+                        type="button"
+                        className="sched-link"
+                        onClick={() => onJumpToTopic(draft.topicId)}
+                      >
+                        <span>打开「{boundTopicTitle}」</span>
+                        <ArrowUpRight size={13} />
+                      </button>
+                    )}
+                  </div>
+                  <textarea
+                    className="sched-prompt-ta"
+                    value={draft.prompt}
+                    placeholder="定时到达时发给成员的执行指令（以主人一等指令执行）"
+                    onChange={(e) =>
+                      updateDraftDebounced((prev) => ({ ...prev, prompt: e.target.value }))
+                    }
+                    onBlur={handleFlushText}
+                  />
+                </div>
+              </div>
+
+              {draft.isNew && (
+                <div className="sched-create-bar">
+                  <button
+                    type="button"
+                    className="sched-btn"
+                    onClick={() => void handleDelete()}
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    className="sched-btn is-primary"
+                    disabled={saveState === "saving"}
+                    onClick={() => void handleCreateNew()}
+                  >
+                    {saveState === "saving" ? "创建中…" : "创建定时任务"}
+                  </button>
+                </div>
+              )}
+
               {!draft.isNew && (
                 <div className="sched-runs">
-                  <div className="sched-runs-title">最近触发记录（结果留在对应话题中）</div>
+                  <div className="sched-runs-title">最近触发（结果留在话题中）</div>
                   {runs.length === 0 ? (
-                    <div className="sched-msg">暂无触发记录，可点击右上角「立即跑一次」验证。</div>
+                    <div className="sched-inset-hint">
+                      暂无触发记录，可点击右上角「立即跑一次」验证。
+                    </div>
                   ) : (
                     runs.map((r) => (
                       <div key={r.messageId} className="sched-run-row">

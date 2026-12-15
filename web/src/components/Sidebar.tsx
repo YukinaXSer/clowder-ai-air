@@ -53,6 +53,7 @@ interface SidebarProps {
   schedulesActive?: boolean;
   schedulesCount?: number;
   schedulesRunning?: boolean;
+  boundScheduleTopicIds?: Set<string>;
   notificationsMuted?: boolean;
   onToggleMute?: () => void;
   onSelectTopic: (id: string) => void;
@@ -97,6 +98,7 @@ export function Sidebar({
   schedulesActive = false,
   schedulesCount = 0,
   schedulesRunning = false,
+  boundScheduleTopicIds,
   notificationsMuted = false,
   onToggleMute,
   onSelectTopic,
@@ -290,6 +292,8 @@ export function Sidebar({
     const isWorking = t.status === "working";
     const isUrgentStatus = t.status === "needs_reply" || t.status === "error";
 
+    const isScheduledTopic = Boolean(t.scheduleId) || Boolean(boundScheduleTopicIds?.has(t.id));
+
     if (urgentStyle && isUrgentStatus) {
       return (
         <div
@@ -300,7 +304,7 @@ export function Sidebar({
           <div className="topic-row-top">
             <span className="dot" style={{ background: st.color }} />
             <span className="topic-row-title">{t.title}</span>
-            {t.scheduleId && <Clock size={11} className="topic-row-clock" aria-label="定时任务话题" />}
+            {isScheduledTopic && <Clock size={11} className="topic-row-clock" aria-label="定时任务话题" />}
             {t.pinned && <Pin size={11} className="topic-row-pin" aria-label="已置顶" />}
             <div className="topic-row-actions" onClick={(e) => e.stopPropagation()}>
               <button
@@ -345,7 +349,7 @@ export function Sidebar({
             <span className="dot" style={{ background: st.color }} />
           )}
           <span className="topic-row-title">{t.title}</span>
-          {t.scheduleId && (
+          {isScheduledTopic && (
             <Clock size={11} className="topic-row-clock" aria-label="定时任务话题" />
           )}
           {t.archived && (

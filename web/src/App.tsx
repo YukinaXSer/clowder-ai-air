@@ -1095,6 +1095,13 @@ export function App() {
     () => schedules.some((s) => s.lastStatus === "running"),
     [schedules],
   );
+  const boundScheduleTopicIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const s of schedules) {
+      if (s.topicId) set.add(s.topicId);
+    }
+    return set;
+  }, [schedules]);
   const activeTopicWorks = useMemo(
     () => (activeTopic ? works.filter((w) => w.topicId === activeTopic.id) : []),
     [works, activeTopic],
@@ -1258,6 +1265,7 @@ export function App() {
         schedulesActive={schedulesOpen}
         schedulesCount={schedulesActiveCount}
         schedulesRunning={schedulesRunning}
+        boundScheduleTopicIds={boundScheduleTopicIds}
         notificationsMuted={notificationPrefs.muted}
         onToggleMute={() =>
           setNotificationPrefs((prev) => ({ ...prev, muted: !prev.muted }))
@@ -1302,6 +1310,7 @@ export function App() {
           <SchedulesView
             agents={agents}
             projects={projects}
+            topics={topics}
             schedules={schedules}
             paseoAvailable={paseoAvailable}
             refreshRevision={schedulesRevision}
