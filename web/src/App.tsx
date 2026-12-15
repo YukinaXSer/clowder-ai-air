@@ -30,6 +30,7 @@ import { UsagePage } from "./components/UsagePage";
 import { WorksLibrary } from "./components/WorksLibrary";
 import { type BrowsingWorktree } from "./components/WorktreePopover";
 import {
+  ApiError,
   api,
   subscribeGlobalEvents,
   subscribeTopicEvents,
@@ -66,8 +67,8 @@ import {
 } from "./lib/uiStyle";
 import {
   deleteTopicScrollSnapshot,
-  persistActiveTopicId,
-  readInitialActiveTopicId,
+  persistTopicSelection,
+  readInitialTopicSelection,
 } from "./lib/scrollMemory";
 import {
   NOTIFICATION_PREFS_KEY,
@@ -126,8 +127,13 @@ export function App() {
   const [activeWorkId, setActiveWorkId] = useState<string | null>(null);
   const [activeWorkVersion, setActiveWorkVersion] = useState<number | null>(null);
   const [externalTopic, setExternalTopic] = useState<Topic | null>(null);
-  const [activeTopicId, setActiveTopicId] = useState<string | null>(readInitialActiveTopicId);
-  const [creatingNewTopic, setCreatingNewTopic] = useState(false);
+  const [initialTopicSelection] = useState(readInitialTopicSelection);
+  const [activeTopicId, setActiveTopicId] = useState<string | null>(
+    initialTopicSelection.activeTopicId,
+  );
+  const [creatingNewTopic, setCreatingNewTopic] = useState(
+    initialTopicSelection.creatingNewTopic,
+  );
   const [newTopicFocusTick, setNewTopicFocusTick] = useState(0);
   const [archiveToast, setArchiveToast] = useState<{ topicId: string; title: string } | null>(null);
   const archiveToastTimerRef = useRef<number | null>(null);
@@ -417,8 +423,8 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    persistActiveTopicId(activeTopicId);
-  }, [activeTopicId]);
+    persistTopicSelection({ activeTopicId, creatingNewTopic });
+  }, [activeTopicId, creatingNewTopic]);
 
   useEffect(() => {
     saveNotificationPrefs(notificationPrefs);
@@ -473,10 +479,13 @@ export function App() {
       setArchivedTopics(archivedList);
       setActiveTopicId((prev) => {
         if (prev) return prev;
+        if (creatingNewTopicRef.current) return null;
         return list[0]?.id ?? null;
       });
-    } finally {
       setTopicsLoaded(true);
+    } catch {
+      // Keep topicsLoaded unchanged on transient startup/restart errors so we never
+      // discard a restored activeTopicId before the backend finishes coming up.
     }
   }, []);
 
@@ -758,6 +767,7 @@ export function App() {
         lastPingNoteByTopicRef.current.delete(topicId);
         suppressedStopUntilRef.current.delete(topicId);
         deleteTopicScrollSnapshot(topicId);
+        deleteTopicDraft(topicId);
         setTopics((prev) => {
           const next = prev.filter((t) => t.id !== topicId);
           setActiveTopicId((curr) => (curr === topicId ? next[0]?.id ?? null : curr));
@@ -805,7 +815,7 @@ export function App() {
 
   // Load topic metadata directly when viewing an archived topic (not in active sidebar list).
   useEffect(() => {
-    if (!activeTopicId || creatingNewTopic) return;
+    if (!activeTopicId || creatingNewTopic || !topicsLoaded) return;
     if (topics.some((t) => t.id === activeTopicId)) {
       setExternalTopic((prev) => (prev?.id === activeTopicId ? null : prev));
       return;
@@ -823,18 +833,22 @@ export function App() {
           setTopics((prev) => upsertActiveTopic(prev, res.topic));
         }
       })
-      .catch(() => {
+      .catch((err) => {
         if (cancelled) return;
-        setExternalTopic((prev) => (prev?.id === activeTopicId ? null : prev));
-        setActiveTopicId((curr) => {
-          if (curr !== activeTopicId) return curr;
-          return topicsRef.current.find((t) => t.id !== activeTopicId)?.id ?? null;
-        });
+        // Only fall back when the topic is confirmed gone (404); transient restart/network
+        // errors must not wipe the restored activeTopicId.
+        if (err instanceof ApiError && err.status === 404) {
+          setExternalTopic((prev) => (prev?.id === activeTopicId ? null : prev));
+          setActiveTopicId((curr) => {
+            if (curr !== activeTopicId) return curr;
+            return topicsRef.current.find((t) => t.id !== activeTopicId)?.id ?? null;
+          });
+        }
       });
     return () => {
       cancelled = true;
     };
-  }, [activeTopicId, creatingNewTopic, topics]);
+  }, [activeTopicId, creatingNewTopic, topics, topicsLoaded]);
 
   const markReadIfVisible = useCallback((topicId: string, upToSeq?: number) => {
     if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
@@ -987,6 +1001,7 @@ export function App() {
         },
         onTopicDeleted: ({ topicId: deletedId }) => {
           deleteTopicScrollSnapshot(deletedId);
+          deleteTopicDraft(deletedId);
           setTopics((prev) => {
             const next = prev.filter((t) => t.id !== deletedId);
             setActiveTopicId((curr) => (curr === deletedId ? next[0]?.id ?? null : curr));

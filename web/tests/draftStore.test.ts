@@ -1,14 +1,138 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  DRAFTS_STORAGE_KEY,
   EMPTY_DRAFT,
+  NEW_TOPIC_DRAFT_KEY,
   deleteTopicDraft,
+  flushPersistedDrafts,
   getTopicDraft,
+  resetDraftStoreForTest,
   subscribeTopicDraft,
   updateTopicDraft,
 } from "../src/lib/draftStore.ts";
 
+class MemoryStorage implements Storage {
+  private map = new Map<string, string>();
+  quotaBytes: number | null = null;
+
+  get length(): number {
+    return this.map.size;
+  }
+
+  clear(): void {
+    this.map.clear();
+  }
+
+  getItem(key: string): string | null {
+    return this.map.has(key) ? this.map.get(key)! : null;
+  }
+
+  key(index: number): string | null {
+    return Array.from(this.map.keys())[index] ?? null;
+  }
+
+  removeItem(key: string): void {
+    this.map.delete(key);
+  }
+
+  setItem(key: string, value: string): void {
+    if (this.quotaBytes !== null && value.length > this.quotaBytes) {
+      throw new Error("QuotaExceededError");
+    }
+    this.map.set(key, value);
+  }
+}
+
+interface MockBrowserEnv {
+  localStorage: MemoryStorage;
+  sessionStorage: MemoryStorage;
+  visibilityState: "visible" | "hidden";
+  dispatchWindow(type: string, event?: unknown): void;
+  dispatchDocument(type: string, event?: unknown): void;
+  restore(): void;
+}
+
+function installMockBrowser(
+  initialLocal?: MemoryStorage,
+  initialSession?: MemoryStorage,
+): MockBrowserEnv {
+  const prevWindow = (globalThis as Record<string, unknown>).window;
+  const prevDocument = (globalThis as Record<string, unknown>).document;
+
+  const localStorage = initialLocal ?? new MemoryStorage();
+  const sessionStorage = initialSession ?? new MemoryStorage();
+  const winListeners = new Map<string, Set<(ev?: unknown) => void>>();
+  const docListeners = new Map<string, Set<(ev?: unknown) => void>>();
+
+  const env: MockBrowserEnv = {
+    localStorage,
+    sessionStorage,
+    visibilityState: "visible",
+    dispatchWindow(type: string, event?: unknown) {
+      for (const fn of Array.from(winListeners.get(type) ?? [])) {
+        fn(event);
+      }
+    },
+    dispatchDocument(type: string, event?: unknown) {
+      for (const fn of Array.from(docListeners.get(type) ?? [])) {
+        fn(event);
+      }
+    },
+    restore() {
+      resetDraftStoreForTest();
+      if (prevWindow === undefined) {
+        delete (globalThis as Record<string, unknown>).window;
+      } else {
+        (globalThis as Record<string, unknown>).window = prevWindow;
+      }
+      if (prevDocument === undefined) {
+        delete (globalThis as Record<string, unknown>).document;
+      } else {
+        (globalThis as Record<string, unknown>).document = prevDocument;
+      }
+    },
+  };
+
+  (globalThis as Record<string, unknown>).window = {
+    localStorage,
+    sessionStorage,
+    addEventListener(type: string, fn: (ev?: unknown) => void) {
+      let set = winListeners.get(type);
+      if (!set) {
+        set = new Set();
+        winListeners.set(type, set);
+      }
+      set.add(fn);
+    },
+    removeEventListener(type: string, fn: (ev?: unknown) => void) {
+      winListeners.get(type)?.delete(fn);
+    },
+  };
+
+  (globalThis as Record<string, unknown>).document = {
+    get visibilityState() {
+      return env.visibilityState;
+    },
+    addEventListener(type: string, fn: (ev?: unknown) => void) {
+      let set = docListeners.get(type);
+      if (!set) {
+        set = new Set();
+        docListeners.set(type, set);
+      }
+      set.add(fn);
+    },
+    removeEventListener(type: string, fn: (ev?: unknown) => void) {
+      docListeners.get(type)?.delete(fn);
+    },
+  };
+
+  resetDraftStoreForTest();
+  return env;
+}
+
 test("draftStore isolates notifications per topic key and clears empty drafts", () => {
+  resetDraftStoreForTest();
   let hitsA = 0;
   let hitsB = 0;
   const unsubA = subscribeTopicDraft("topic-a", () => {
@@ -45,5 +169,160 @@ test("draftStore isolates notifications per topic key and clears empty drafts", 
   } finally {
     unsubA();
     unsubB();
+    resetDraftStoreForTest();
+  }
+});
+
+test("draftStore persists text and ready attachments to localStorage across full restart", () => {
+  const env = installMockBrowser();
+  try {
+    updateTopicDraft("topic-1", {
+      text: "重启后不能丢",
+      attachments: [
+        {
+          localId: "att-1",
+          name: "shot.png",
+          size: 1234,
+          mimeType: "image/png",
+          isImage: true,
+          isText: false,
+          status: "ready",
+          server: {
+            id: "srv-1",
+            name: "shot.png",
+            size: 1234,
+            mimeType: "image/png",
+            isImage: true,
+            url: "/api/v1/attachments/srv-1",
+          },
+        },
+        {
+          localId: "att-uploading",
+          name: "pending.txt",
+          size: 10,
+          mimeType: "text/plain",
+          isImage: false,
+          isText: true,
+          status: "uploading",
+        },
+      ],
+    });
+    updateTopicDraft(NEW_TOPIC_DRAFT_KEY, { text: "新话题草稿", attachments: [] });
+
+    // Simulate desktop/tab blur right before restart (inside debounce window).
+    env.dispatchWindow("blur");
+    assert.ok(env.localStorage.getItem(DRAFTS_STORAGE_KEY));
+
+    // Simulate app restart: sessionStorage wiped, fresh JS module state, localStorage survives.
+    env.sessionStorage.clear();
+    resetDraftStoreForTest();
+
+    const restored = getTopicDraft("topic-1");
+    assert.equal(restored.text, "重启后不能丢");
+    assert.equal(restored.attachments.length, 1);
+    assert.equal(restored.attachments[0].server?.id, "srv-1");
+    assert.equal(restored.attachments[0].previewUrl, "/api/v1/attachments/srv-1");
+    assert.equal(getTopicDraft(NEW_TOPIC_DRAFT_KEY).text, "新话题草稿");
+  } finally {
+    env.restore();
+  }
+});
+
+test("draftStore migrates legacy sessionStorage drafts once and never resurrects cleared drafts", () => {
+  const env = installMockBrowser();
+  try {
+    env.sessionStorage.setItem(
+      DRAFTS_STORAGE_KEY,
+      JSON.stringify({ "topic-legacy": { text: "旧会话里的字", attachments: [] } }),
+    );
+
+    assert.equal(getTopicDraft("topic-legacy").text, "旧会话里的字");
+    // Legacy sessionStorage entry should be migrated to localStorage and removed from sessionStorage.
+    assert.equal(env.sessionStorage.getItem(DRAFTS_STORAGE_KEY), null);
+    assert.ok(env.localStorage.getItem(DRAFTS_STORAGE_KEY)?.includes("旧会话里的字"));
+
+    // Clearing the draft flushes synchronously so an immediate restart never resurrects it.
+    updateTopicDraft("topic-legacy", { text: "", attachments: [] });
+    assert.equal(env.localStorage.getItem(DRAFTS_STORAGE_KEY), null);
+
+    resetDraftStoreForTest();
+    assert.deepEqual(getTopicDraft("topic-legacy"), EMPTY_DRAFT);
+  } finally {
+    env.restore();
+  }
+});
+
+test("draftStore merges dirty keys with concurrent tabs and reacts to storage events", () => {
+  const env = installMockBrowser();
+  try {
+    updateTopicDraft("topic-a", { text: "tab A draft", attachments: [] });
+    flushPersistedDrafts();
+
+    // Another tab writes topic-b directly into localStorage while tab A edits topic-a.
+    env.localStorage.setItem(
+      DRAFTS_STORAGE_KEY,
+      JSON.stringify({
+        "topic-a": { text: "tab A draft", attachments: [], updatedAt: 100 },
+        "topic-b": { text: "tab B draft", attachments: [], updatedAt: 200 },
+      }),
+    );
+
+    updateTopicDraft("topic-a", { text: "tab A edited", attachments: [] });
+    env.dispatchWindow("beforeunload");
+
+    const stored = JSON.parse(env.localStorage.getItem(DRAFTS_STORAGE_KEY) || "{}") as Record<
+      string,
+      { text: string }
+    >;
+    assert.equal(stored["topic-a"]?.text, "tab A edited");
+    assert.equal(stored["topic-b"]?.text, "tab B draft");
+
+    // Storage event from another tab updates non-dirty keys and notifies subscribers.
+    let notifiedB = 0;
+    const unsubB = subscribeTopicDraft("topic-b", () => {
+      notifiedB += 1;
+    });
+    const nextPayload = JSON.stringify({
+      "topic-a": { text: "tab A edited", attachments: [], updatedAt: 300 },
+      "topic-b": { text: "tab B updated remotely", attachments: [], updatedAt: 400 },
+    });
+    env.localStorage.setItem(DRAFTS_STORAGE_KEY, nextPayload);
+    env.dispatchWindow("storage", {
+      key: DRAFTS_STORAGE_KEY,
+      newValue: nextPayload,
+      storageArea: env.localStorage,
+    });
+    unsubB();
+
+    assert.equal(getTopicDraft("topic-b").text, "tab B updated remotely");
+    assert.equal(notifiedB, 1);
+  } finally {
+    env.restore();
+  }
+});
+
+test("draftStore evicts oldest entries when hitting localStorage quota so active draft persists", () => {
+  const env = installMockBrowser();
+  try {
+    env.localStorage.setItem(
+      DRAFTS_STORAGE_KEY,
+      JSON.stringify({
+        "old-topic": { text: "x".repeat(400), attachments: [], updatedAt: 10 },
+      }),
+    );
+    // Tight quota: enough for active draft alone, not enough for old-topic + active draft.
+    env.localStorage.quotaBytes = 160;
+
+    updateTopicDraft("active-topic", { text: "正在打的字", attachments: [] });
+    flushPersistedDrafts();
+
+    const stored = JSON.parse(env.localStorage.getItem(DRAFTS_STORAGE_KEY) || "{}") as Record<
+      string,
+      { text: string }
+    >;
+    assert.equal(stored["active-topic"]?.text, "正在打的字");
+    assert.equal(stored["old-topic"], undefined);
+  } finally {
+    env.restore();
   }
 });
