@@ -3,7 +3,6 @@ import {
   ArchiveRestore,
   ArrowDown,
   ArrowRight,
-  AtSign,
   Check,
   ChevronRight,
   Clock,
@@ -1792,7 +1791,6 @@ export function ChatPane({
 
                   {m.pingReason && (
                     <div className="ping-note">
-                      <AtSign size={12} />
                       <span>@了你：{m.pingReason}</span>
                     </div>
                   )}

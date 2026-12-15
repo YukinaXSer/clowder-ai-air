@@ -868,13 +868,13 @@ button.dm-peer-topic:hover {
 .ping-note {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
   align-self: flex-start;
-  padding: 2px 8px;
-  border-radius: 999px;
+  padding: 4px 10px;
+  border-radius: 10px;
   background: var(--amber-tint);
   color: #8a5708;
   font-size: 12px;
+  line-height: 1.45;
   font-weight: 500;
 }
 
