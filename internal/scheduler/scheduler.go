@@ -97,11 +97,7 @@ func (s *Scheduler) publishChanged() {
 	})
 }
 
-func (s *Scheduler) reconcileStaleRunning(ctx context.Context) {
-	list, err := s.store.ListSchedules(ctx)
-	if err != nil {
-		return
-	}
+func (s *Scheduler) reconcileRunningList(ctx context.Context, list []store.Schedule) bool {
 	changed := false
 	for _, sc := range list {
 		if sc.LastStatus != "running" {
@@ -124,7 +120,15 @@ func (s *Scheduler) reconcileStaleRunning(ctx context.Context) {
 			changed = true
 		}
 	}
-	if changed {
+	return changed
+}
+
+func (s *Scheduler) reconcileStaleRunning(ctx context.Context) {
+	list, err := s.store.ListSchedules(ctx)
+	if err != nil {
+		return
+	}
+	if s.reconcileRunningList(ctx, list) {
 		s.publishChanged()
 	}
 }
@@ -166,7 +170,7 @@ func (s *Scheduler) tick(ctx context.Context) {
 		return
 	}
 	now := s.nowFn().UTC()
-	changed := false
+	changed := s.reconcileRunningList(ctx, list)
 
 	for _, sc := range list {
 		if !sc.Enabled {
