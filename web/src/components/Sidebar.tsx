@@ -6,6 +6,7 @@ import {
   BellOff,
   BookMarked,
   Check,
+  Clock,
   Database,
   Folder,
   Inbox,
@@ -49,6 +50,9 @@ interface SidebarProps {
   dataActive?: boolean;
   dataCount?: number;
   dataLivePulse?: boolean;
+  schedulesActive?: boolean;
+  schedulesCount?: number;
+  schedulesRunning?: boolean;
   notificationsMuted?: boolean;
   onToggleMute?: () => void;
   onSelectTopic: (id: string) => void;
@@ -56,6 +60,7 @@ interface SidebarProps {
   onOpenLibrary: () => void;
   onOpenUsage: () => void;
   onOpenData: () => void;
+  onOpenSchedules: () => void;
   onNewTopic: () => void;
   onTogglePin: (t: Topic) => void;
   onArchiveTopic: (t: Topic) => void;
@@ -89,6 +94,9 @@ export function Sidebar({
   dataActive = false,
   dataCount = 0,
   dataLivePulse = false,
+  schedulesActive = false,
+  schedulesCount = 0,
+  schedulesRunning = false,
   notificationsMuted = false,
   onToggleMute,
   onSelectTopic,
@@ -96,6 +104,7 @@ export function Sidebar({
   onOpenLibrary,
   onOpenUsage,
   onOpenData,
+  onOpenSchedules,
   onNewTopic,
   onTogglePin,
   onArchiveTopic,
@@ -117,7 +126,7 @@ export function Sidebar({
 
   const filterActive = hasActiveTopicFilter(filter);
   const isTopicSelectionAllowed =
-    !newTopicActive && !worksActive && !libraryActive && !usageActive && !dataActive;
+    !newTopicActive && !worksActive && !libraryActive && !usageActive && !dataActive && !schedulesActive;
 
   const { pool, items: filteredItems } = useMemo(
     () => filterTopics(topics, archivedTopics, query, filter),
@@ -291,6 +300,7 @@ export function Sidebar({
           <div className="topic-row-top">
             <span className="dot" style={{ background: st.color }} />
             <span className="topic-row-title">{t.title}</span>
+            {t.scheduleId && <Clock size={11} className="topic-row-clock" aria-label="定时任务话题" />}
             {t.pinned && <Pin size={11} className="topic-row-pin" aria-label="已置顶" />}
             <div className="topic-row-actions" onClick={(e) => e.stopPropagation()}>
               <button
@@ -335,6 +345,9 @@ export function Sidebar({
             <span className="dot" style={{ background: st.color }} />
           )}
           <span className="topic-row-title">{t.title}</span>
+          {t.scheduleId && (
+            <Clock size={11} className="topic-row-clock" aria-label="定时任务话题" />
+          )}
           {t.archived && (
             <Archive size={11} className="topic-row-archived-ico" aria-label="已归档" />
           )}
@@ -504,6 +517,17 @@ export function Sidebar({
           <span>数据</span>
           {dataLivePulse && <span className="sb-nav-live-dot" aria-hidden="true" />}
           {dataCount > 0 && <span className="sb-nav-count">{dataCount}</span>}
+        </button>
+        <button
+          type="button"
+          className={`sb-nav-item${schedulesActive ? " is-selected" : ""}`}
+          onClick={onOpenSchedules}
+          title="定时任务（自动唤醒话题与执行记录）"
+        >
+          <Clock size={15} strokeWidth={1.8} />
+          <span>定时任务</span>
+          {schedulesRunning && <span className="sb-nav-live-dot is-breathing" aria-hidden="true" />}
+          {schedulesCount > 0 && <span className="sb-nav-count">{schedulesCount}</span>}
         </button>
       </div>
 

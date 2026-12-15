@@ -6,6 +6,7 @@ import {
   AtSign,
   Check,
   ChevronRight,
+  Clock,
   Compass,
   Copy,
   CornerDownRight,
@@ -1465,6 +1466,42 @@ export function ChatPane({
               );
             }
 
+            if (m.senderType === "schedule") {
+              const schedName = m.scheduleMeta?.scheduleName || m.senderName || "定时任务";
+              return (
+                <article
+                  className={`msg-event${highlightedMsgId === m.id ? " is-jump-highlight" : ""}`}
+                  id={`msg-${m.id}`}
+                  data-scroll-anchor={m.id}
+                  key={m.id}
+                >
+                  <div className="msg-event-head">
+                    <span className="msg-event-badge">
+                      <Clock size={12} />
+                      <span>定时任务 · {schedName}</span>
+                    </span>
+                    {m.scheduleMeta?.cronExpr && (
+                      <span className="msg-event-type">{m.scheduleMeta.cronExpr}</span>
+                    )}
+                    {m.scheduleMeta?.manual && <span className="msg-event-tag">手动触发</span>}
+                    <span className="msg-event-time">{formatTime(m.createdAt)}</span>
+                  </div>
+                  {m.content && (
+                    <div className="msg-event-body">
+                      <MarkdownContent
+                        content={m.content}
+                        topicId={topic.id}
+                        agents={agents}
+                        compact
+                        onOpenFile={handleOpenFile}
+                      />
+                    </div>
+                  )}
+                  {m.routingNote && <div className="msg-event-note">{m.routingNote}</div>}
+                </article>
+              );
+            }
+
             if (m.senderType === "system") {
               const sysWorks = collectMessageWorkRefs(m);
               const publisherName =
@@ -1561,7 +1598,8 @@ export function ChatPane({
                 triggerMsg.channel !== "dm" &&
                 (triggerMsg.senderType === "user" ||
                   triggerMsg.senderType === "agent" ||
-                  triggerMsg.senderType === "event") &&
+                  triggerMsg.senderType === "event" ||
+                  triggerMsg.senderType === "schedule") &&
                 (triggerMsg.content.trim().length > 0 || (triggerMsg.attachments?.length ?? 0) > 0),
             );
             const replyRefPrefix =
@@ -1579,7 +1617,9 @@ export function ChatPane({
                       triggerMsg.senderName ||
                       "外部事件"
                     }`
-                  : "回复";
+                  : triggerMsg?.senderType === "schedule"
+                    ? `执行 ${triggerMsg.scheduleMeta?.scheduleName || triggerMsg.senderName || "定时任务"}`
+                    : "回复";
             const replyRefSnippet = triggerMsg ? summarizeReplySnippet(triggerMsg) : "";
 
             const agentWorkRefs = collectMessageWorkRefs(m);

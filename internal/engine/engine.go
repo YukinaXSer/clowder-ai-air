@@ -128,6 +128,8 @@ type Engine struct {
 	nextUpstreamID       int
 	seenDelegates        map[string]struct{}
 	draining             bool
+	topicHooksMu         sync.RWMutex
+	topicHooks           []func(store.Topic)
 	onSlotDrained        func(topicID, agentID, msgID string)
 	onDelegate           func(topicID, speakerID, replyMsgID string)
 	transientRetryDelays []time.Duration
@@ -2162,10 +2164,27 @@ func (e *Engine) updateTopicStatus(topicID string, status store.TopicStatus, not
 	e.publishTopicUpdated(updated)
 }
 
+func (e *Engine) AddTopicUpdatedHook(fn func(store.Topic)) {
+	if fn == nil {
+		return
+	}
+	e.topicHooksMu.Lock()
+	e.topicHooks = append(e.topicHooks, fn)
+	e.topicHooksMu.Unlock()
+}
+
 func (e *Engine) publishTopicUpdated(tp store.Topic) {
 	ev := SSEEvent{Type: "topic_updated", Data: tp}
 	e.broker.Publish(tp.ID, ev)
 	e.broker.Publish(GlobalTopicKey, ev)
+
+	e.topicHooksMu.RLock()
+	hooks := make([]func(store.Topic), len(e.topicHooks))
+	copy(hooks, e.topicHooks)
+	e.topicHooksMu.RUnlock()
+	for _, fn := range hooks {
+		go fn(tp)
+	}
 }
 
 func (e *Engine) publishSystemNotice(topicID, text string) {

@@ -51,7 +51,7 @@ Clowder-L 彻底放弃老仓的 Node/TS 多服务、Redis 与 Socket.IO，以纯
 ### 009：外部事件统一收件口（薄标准契约 + 同表统一流，协议适配外置）
 对外暴露单一标准 JSON 收件口 `POST /api/v1/ingest/{sourceId}`（独立路径前缀便于反代隔离，每源独立 Token 哈希 + 可选 HMAC-SHA256 验签）与本机直连 loopback 免配置 CLI `clowder emit`（`/api/v1/local/events`）；用 `topics.external_key` 归属话题、`event_receipts` 原子占坑同时实现幂等去重与每小时唤醒限流，消息统一写入 `messages`（`sender_type = 'event'`）并复用现有 `Steer` / 显式触发编排与 SSE 出站流。
 - **曾考虑的方案**：在猫咖宿主内嵌飞书/企微/GitHub 等多厂商协议插件与规则路由树，或引入独立 `events_inbox` 队列表与后台分诊消费循环。因前者导致宿主被第三方 SDK 与复杂路由规则拖垮，后者违反 ADR 001/002 而否决。
-- **影响与约束**：不内置第三方 IM SDK 或内建定时调度器；外部事件绝不推进人类已读水位线 `last_read_seq`，且进入 Agent 提示词必须经统一 `<external_event>` 不可信输入边界包裹。
+- **影响与约束**：不内置第三方 IM SDK；外部事件绝不推进人类已读水位线 `last_read_seq`，且进入 Agent 提示词必须经统一 `<external_event>` 不可信输入边界包裹。主人自建的周期定时任务改由 ADR 015 内置轻量调度器承载，不走外部事件不可信沙箱。
 
 ### 010：猫咖原生资源库（`internal/library` + `clowder library`），文件真源 + 安全标记块/所有权写回
 在数据目录旁建立独立 `<dataDir>/library/`（`library.json` + `instructions.md` + `instruction-sets/*.md` + `skills/` + `backups/`），统一管理本机所有已检测 Agent（Claude Code / Codex / Antigravity / Gemini / Devin / DeepSeek Harness / Pi / Kimi Code / Grok / ZCode / CodeBuddy / WorkBuddy / Cursor / OpenCode）的多套指令集、Skills、MCP 服务器与项目级覆盖；界面在左栏「作品」下方提供独立「资源库」整岛工作台，同时通过 `clowder library` CLI 与 `/api/v1/library/*` REST API 暴露全部能力（含 `import-magpie --takeover` 无损接管）。
@@ -77,3 +77,8 @@ Clowder-L 彻底放弃老仓的 Node/TS 多服务、Redis 与 Socket.IO，以纯
 为支持猫猫修改猫咖自身源码并原地生效而不中断正在工作的会话（含自改猫自身回合），Unix（macOS / Linux）下统一复用 `POST /api/v1/local/handover` 与 `internal/handoff`：旧实例通过私密 Unix Socket 的 `SCM_RIGHTS` 将正在监听的 TCP 套接字文件描述符及活跃 `(topicID, agentID, messageID)` 移交给并排拉起的新实例，新实例跳过这些排空 ID 的启动清障并回 `Ack` 立即接管端口；旧实例同步关闭自身监听副本、在后台通过临时 Unix 桥接向新实例镜像实时 SSE 并承接中途 `Steer` / `Cancel`，待当前回合全部排空后自行退出（后续 `handoff`/`parallel` 下一跳委托给新实例执行）。CLI 侧提供专供 Agent 与人类的 `clowder reload [--build]`，同时 `clowder restart`、`clowder update --from-source` 与桌面端内嵌/外挂更新全部优先走同一套热交接；桌面端在 Unix 改用可提前释放的 `flock` 替代不可释放的 Wails `SingleInstance`，macOS `.app` 替换时先将旧包挪入 `.clowder-old/` 待进程退出后再清（防止 `syspolicyd` 拦截子进程），`launchd` 配置改为 `SuccessfulExit: false` 防止旧实例正常退出触发误拉起。
 - **曾考虑的方案**：拆出独立常驻 Worker 守护进程隔离 Agent 与 HTTP 网关，或强制停机后靠各 CLI `--resume` 续跑。前者违背 ADR 001 单二进制极简原则且改动引擎仍需重启 Worker；后者会粗暴打断工具调用并让自改猫在命令返回前被杀，故否决。
 - **影响与约束**：`POST /api/v1/local/handover` 严格限定本机 loopback；Windows 不支持 `SCM_RIGHTS` 时自动回退到空闲检查重启；双实例短时共存依赖 SQLite WAL，新增 schema 迁移须保持向后兼容。
+
+### 015：猫咖原生定时任务调度（`internal/scheduler` + 话题原生承载 + 方案 A 主从工作台）
+为让定时自动化任务具备人类可感知的 UI 入口与原生话题运行反馈，在业务 SQLite 新增 `schedules` 表（`topics.schedule_id` + `messages.sender_type = 'schedule'`），由 `internal/scheduler` 内置纯 Go 5 位 Cron 解析与 15s 轮询器直接复用现有话题、槽位队列、SSE 实时流与「待我回复」提醒。界面在左栏 `.sb-nav` 新增与「作品 / 资源库 / 用量 / 数据」同级的「定时任务」入口（带呼吸运行点与启用数），采用方案 A 主从分栏工作台（左清单 + 右配置与最近触发跳转），支持「复用固定话题（可选每轮重置 CLI 会话）」与「每次新建话题」切换，并支持扫描导入 `~/.paseo/schedules/*.json`。
+- **曾考虑的方案**：继续依赖外部 Paseo / `launchd` 再调用 `clowder emit`，或采用单列时间轨（方案 B）/ 因果流向卡（方案 C）。前者 UI 无法直接查看启停改期且被 `<external_event>` 降权；UI 经多范式原型评审选定与「数据 / 账号」同源的方案 A 主从分栏工作台。
+- **影响与约束**：休眠或停机错过的触发点（超过 2 分钟宽限窗口）默认直接跳过并顺延至下一周期，不集中补跑；热交接期间旧实例 `SetDraining` 立刻停表、新实例在接管端口后才 `StartScheduler`，杜绝双实例重复触发；不另建 `schedule_runs` 历史表，运行记录直接从 `messages`/`topics` 派生态。

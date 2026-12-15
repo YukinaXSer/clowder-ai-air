@@ -9,6 +9,7 @@ import { ChatPane } from "./components/ChatPane";
 import { EMPTY_DRAFT, type DraftAttachment, type TopicDraft } from "./components/Composer";
 import { DataView } from "./components/DataView";
 import { LibraryView } from "./components/LibraryView";
+import { SchedulesView } from "./components/SchedulesView";
 import { NewTopicDraft } from "./components/NewTopicDraft";
 import { writeLastNewTopicLeadAgentId } from "./lib/newTopicPrefs";
 import { ScenePanel } from "./components/ScenePanel";
@@ -31,6 +32,8 @@ import {
   type Message,
   type Project,
   type ProjectWorktrees,
+  type PaseoSchedulePreview,
+  type Schedule,
   type Topic,
   type TreeListing,
   type UIStyle,
@@ -147,6 +150,10 @@ export function App() {
   const [libraryCount, setLibraryCount] = useState(0);
   const [usageOpen, setUsageOpen] = useState(false);
   const [dataOpen, setDataOpen] = useState(false);
+  const [schedulesOpen, setSchedulesOpen] = useState(false);
+  const [schedules, setSchedules] = useState<Schedule[]>([]);
+  const [paseoAvailable, setPaseoAvailable] = useState<PaseoSchedulePreview[]>([]);
+  const [schedulesRevision, setSchedulesRevision] = useState(0);
   const [commonsTableCount, setCommonsTableCount] = useState(0);
   const [commonsRevision, setCommonsRevision] = useState(0);
   const [commonsJustUpdated, setCommonsJustUpdated] = useState(false);
@@ -172,6 +179,8 @@ export function App() {
   usageOpenRef.current = usageOpen;
   const dataOpenRef = useRef<boolean>(dataOpen);
   dataOpenRef.current = dataOpen;
+  const schedulesOpenRef = useRef<boolean>(schedulesOpen);
+  schedulesOpenRef.current = schedulesOpen;
   const topicsRef = useRef<Topic[]>(topics);
   topicsRef.current = topics;
   const knownTopicsRef = useRef<Map<string, Topic>>(new Map());
@@ -420,6 +429,16 @@ export function App() {
     }
   }, []);
 
+  const refreshSchedules = useCallback(async () => {
+    try {
+      const res = await api.listSchedules();
+      setSchedules(res.schedules ?? []);
+      setPaseoAvailable(res.paseoAvailable ?? []);
+    } catch {
+      // ignore transient errors
+    }
+  }, []);
+
   const upsertWork = useCallback((w: Work) => {
     setWorks((prev) => {
       const rest = prev.filter((item) => item.id !== w.id);
@@ -501,6 +520,7 @@ export function App() {
     setLibraryOpen(false);
     setUsageOpen(false);
     setDataOpen(false);
+    setSchedulesOpen(false);
     setCreatingNewTopic(false);
     setRefPickerOpen(false);
     setActiveTopicId(id);
@@ -510,6 +530,7 @@ export function App() {
     setCreatingNewTopic(false);
     setUsageOpen(false);
     setDataOpen(false);
+    setSchedulesOpen(false);
     setRefPickerOpen(false);
     setLibraryOpen(false);
     setWorksOpen(true);
@@ -523,6 +544,7 @@ export function App() {
     setWorksOpen(false);
     setUsageOpen(false);
     setDataOpen(false);
+    setSchedulesOpen(false);
     setLibraryOpen(true);
   }, []);
 
@@ -532,6 +554,7 @@ export function App() {
     setWorksOpen(false);
     setLibraryOpen(false);
     setDataOpen(false);
+    setSchedulesOpen(false);
     setUsageOpen(true);
   }, []);
 
@@ -541,8 +564,20 @@ export function App() {
     setWorksOpen(false);
     setLibraryOpen(false);
     setUsageOpen(false);
+    setSchedulesOpen(false);
     setDataOpen(true);
   }, []);
+
+  const openSchedulesView = useCallback(() => {
+    setCreatingNewTopic(false);
+    setRefPickerOpen(false);
+    setWorksOpen(false);
+    setLibraryOpen(false);
+    setUsageOpen(false);
+    setDataOpen(false);
+    setSchedulesOpen(true);
+    void refreshSchedules();
+  }, [refreshSchedules]);
 
   const handleQuoteWork = useCallback(
     (w: Work, ver: WorkVersion) => {
@@ -561,6 +596,7 @@ export function App() {
         setWorksOpen(false);
         setLibraryOpen(false);
         setDataOpen(false);
+        setSchedulesOpen(false);
         setCreatingNewTopic(true);
       }
     },
@@ -593,7 +629,8 @@ export function App() {
     void refreshTopics();
     void refreshWorks();
     void refreshCommonsCount();
-  }, [refreshUIStyle, refreshAgents, refreshProjects, refreshTopics, refreshWorks, refreshCommonsCount]);
+    void refreshSchedules();
+  }, [refreshUIStyle, refreshAgents, refreshProjects, refreshTopics, refreshWorks, refreshCommonsCount, refreshSchedules]);
 
   useEffect(() => {
     return () => {
@@ -613,6 +650,7 @@ export function App() {
       !libraryOpenRef.current &&
       !usageOpenRef.current &&
       !dataOpenRef.current &&
+      !schedulesOpenRef.current &&
       !creatingNewTopicRef.current;
     return {
       windowFocused,
@@ -655,7 +693,7 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    if (!activeTopicId || worksOpen || libraryOpen || usageOpen || dataOpen || creatingNewTopic) return;
+    if (!activeTopicId || worksOpen || libraryOpen || usageOpen || dataOpen || schedulesOpen || creatingNewTopic) return;
     dispatcherRef.current?.clearTopicPopup(activeTopicId);
     const onFocus = () => {
       if (document.visibilityState === "visible") {
@@ -668,7 +706,7 @@ export function App() {
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onFocus);
     };
-  }, [activeTopicId, worksOpen, libraryOpen, usageOpen, dataOpen, creatingNewTopic]);
+  }, [activeTopicId, worksOpen, libraryOpen, usageOpen, dataOpen, schedulesOpen, creatingNewTopic]);
 
   // Keep sidebar status & unread counts fresh across all background topics.
   useEffect(() => {
@@ -679,6 +717,7 @@ export function App() {
         void refreshTopics();
         void refreshWorks();
         void refreshCommonsCount();
+        void refreshSchedules();
         setCommonsRevision((n) => n + 1);
       },
       onUIStyleChanged: ({ style, agents: nextAgents }) => {
@@ -781,8 +820,12 @@ export function App() {
           commonsPulseTimerRef.current = null;
         }, 2600);
       },
+      onSchedulesChanged: () => {
+        setSchedulesRevision((n) => n + 1);
+        void refreshSchedules();
+      },
     });
-  }, [refreshUIStyle, refreshAgents, refreshTopics, refreshWorks, refreshCommonsCount, upsertWork, removeWork, scheduleWorktreeRefresh, getCurrentFocusContext]);
+  }, [refreshUIStyle, refreshAgents, refreshTopics, refreshWorks, refreshCommonsCount, refreshSchedules, upsertWork, removeWork, scheduleWorktreeRefresh, getCurrentFocusContext]);
 
   // Load topic metadata directly when viewing an archived topic (not in active sidebar list).
   useEffect(() => {
@@ -1040,8 +1083,18 @@ export function App() {
     !worksOpen &&
     !libraryOpen &&
     !usageOpen &&
+    !dataOpen &&
+    !schedulesOpen &&
     !resolvingTopic &&
     (creatingNewTopic || !activeTopic);
+  const schedulesActiveCount = useMemo(
+    () => schedules.filter((s) => s.enabled).length,
+    [schedules],
+  );
+  const schedulesRunning = useMemo(
+    () => schedules.some((s) => s.lastStatus === "running"),
+    [schedules],
+  );
   const activeTopicWorks = useMemo(
     () => (activeTopic ? works.filter((w) => w.topicId === activeTopic.id) : []),
     [works, activeTopic],
@@ -1202,6 +1255,9 @@ export function App() {
         dataActive={dataOpen}
         dataCount={commonsTableCount}
         dataLivePulse={commonsJustUpdated}
+        schedulesActive={schedulesOpen}
+        schedulesCount={schedulesActiveCount}
+        schedulesRunning={schedulesRunning}
         notificationsMuted={notificationPrefs.muted}
         onToggleMute={() =>
           setNotificationPrefs((prev) => ({ ...prev, muted: !prev.muted }))
@@ -1211,11 +1267,13 @@ export function App() {
         onOpenLibrary={openLibraryView}
         onOpenUsage={openUsageView}
         onOpenData={openDataView}
+        onOpenSchedules={openSchedulesView}
         onNewTopic={() => {
           setWorksOpen(false);
           setLibraryOpen(false);
           setUsageOpen(false);
           setDataOpen(false);
+          setSchedulesOpen(false);
           setCreatingNewTopic(true);
           setRefPickerOpen(false);
         }}
@@ -1240,7 +1298,21 @@ export function App() {
       />
 
       <main className="main-island">
-        {dataOpen ? (
+        {schedulesOpen ? (
+          <SchedulesView
+            agents={agents}
+            projects={projects}
+            schedules={schedules}
+            paseoAvailable={paseoAvailable}
+            refreshRevision={schedulesRevision}
+            onRefresh={refreshSchedules}
+            onJumpToTopic={(topicId, msgId) => {
+              openTopicById(topicId);
+              selectCenterTab(topicId, "chat");
+              if (msgId) setFocusMessageId(msgId);
+            }}
+          />
+        ) : dataOpen ? (
           <DataView
             refreshRevision={commonsRevision}
             justUpdated={commonsJustUpdated}

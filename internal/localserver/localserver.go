@@ -394,6 +394,8 @@ func Start(ctx context.Context, opts Options) (*Instance, error) {
 		}
 	}
 
+	srv.StartScheduler()
+
 	return inst, nil
 }
 

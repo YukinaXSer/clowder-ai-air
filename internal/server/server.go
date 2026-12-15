@@ -25,6 +25,7 @@ import (
 	"github.com/liu-zhengdong/clowder-ai/internal/engine"
 	"github.com/liu-zhengdong/clowder-ai/internal/library"
 	"github.com/liu-zhengdong/clowder-ai/internal/runtime"
+	"github.com/liu-zhengdong/clowder-ai/internal/scheduler"
 	"github.com/liu-zhengdong/clowder-ai/internal/store"
 	"github.com/liu-zhengdong/clowder-ai/internal/usage"
 	"github.com/liu-zhengdong/clowder-ai/internal/websearch"
@@ -44,7 +45,8 @@ type Server struct {
 	browserURL string
 	browserBin string
 	quotas     *usage.QuotaService
-	mux       *http.ServeMux
+	scheduler  *scheduler.Scheduler
+	mux        *http.ServeMux
 	fsWatcher *fsWatcher
 	version   string
 
@@ -95,6 +97,7 @@ func New(st *store.Store, eng *engine.Engine, runners *runtime.Registry) *Server
 		browser:      browser.NewRelay(),
 		webSearch:    websearch.NewService(),
 		quotas:       usage.NewQuotaService(st),
+		scheduler:    scheduler.New(st, eng),
 		mux:          http.NewServeMux(),
 		pickDirFn:    pickLocalFolderOS,
 		openChromeFn: browser.OpenChromeExtensions,
@@ -138,10 +141,25 @@ func (s *Server) SetHandoverHandler(fn func(ctx context.Context, req HandoverReq
 	s.handoverMu.Unlock()
 }
 
+// StartScheduler begins evaluating recurring cron schedules on the active server.
+func (s *Server) StartScheduler() {
+	if s.scheduler != nil {
+		s.scheduler.Start()
+	}
+}
+
+// StopScheduler halts recurring schedule ticks (called on handover drain or shutdown).
+func (s *Server) StopScheduler() {
+	if s.scheduler != nil {
+		s.scheduler.Stop()
+	}
+}
+
 // SetDraining marks this HTTP server as handing off so responses emit Connection: close
 // and long-lived SSE / WebSocket streams disconnect cleanly to reconnect to the successor.
 func (s *Server) SetDraining() {
 	s.draining.Store(true)
+	s.StopScheduler()
 	s.StopStreams()
 	if s.browser != nil {
 		s.browser.Close()
@@ -158,6 +176,7 @@ func (s *Server) StopStreams() {
 }
 
 func (s *Server) Close() error {
+	s.StopScheduler()
 	s.StopStreams()
 	if s.browser != nil {
 		s.browser.Close()
@@ -277,6 +296,15 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/v1/commons/overview", s.handleCommonsOverview)
 	s.mux.HandleFunc("GET /api/v1/commons/tables/{name}/rows", s.handleCommonsTableRows)
 	s.mux.HandleFunc("GET /api/v1/commons/tables/{name}/row", s.handleCommonsTableRow)
+
+	// Recurring Schedules
+	s.mux.HandleFunc("GET /api/v1/schedules", s.handleListSchedules)
+	s.mux.HandleFunc("POST /api/v1/schedules", s.handleCreateSchedule)
+	s.mux.HandleFunc("POST /api/v1/schedules/import-paseo", s.handleImportPaseoSchedules)
+	s.mux.HandleFunc("PATCH /api/v1/schedules/{id}", s.handleUpdateSchedule)
+	s.mux.HandleFunc("DELETE /api/v1/schedules/{id}", s.handleDeleteSchedule)
+	s.mux.HandleFunc("POST /api/v1/schedules/{id}/run", s.handleRunScheduleNow)
+	s.mux.HandleFunc("GET /api/v1/schedules/{id}/runs", s.handleListScheduleRuns)
 
 	// Library (Instructions, Skills, MCP & Project-level Overrides)
 	s.mux.HandleFunc("GET /api/v1/library", s.handleGetLibrary)

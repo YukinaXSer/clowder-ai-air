@@ -86,6 +86,7 @@ CREATE TABLE IF NOT EXISTS topics (
 	title TEXT NOT NULL,
 	title_source TEXT NOT NULL DEFAULT '',
 	external_key TEXT NOT NULL DEFAULT '',
+	schedule_id TEXT NOT NULL DEFAULT '',
 	status TEXT NOT NULL DEFAULT 'idle',
 	status_note TEXT NOT NULL DEFAULT '',
 	needs_reply_note TEXT NOT NULL DEFAULT '',
@@ -129,6 +130,7 @@ CREATE TABLE IF NOT EXISTS messages (
 	work_ref_json TEXT NOT NULL DEFAULT '',
 	work_refs_json TEXT NOT NULL DEFAULT '[]',
 	event_meta_json TEXT NOT NULL DEFAULT '',
+	schedule_meta_json TEXT NOT NULL DEFAULT '',
 	routing_note TEXT NOT NULL DEFAULT '',
 	ping_reason TEXT NOT NULL DEFAULT '',
 	status TEXT NOT NULL,
@@ -249,12 +251,36 @@ CREATE TABLE IF NOT EXISTS quota_snapshots (
 );
 
 CREATE INDEX IF NOT EXISTS idx_quota_snapshots_lookup ON quota_snapshots(provider, account, window_name, recorded_at);
+
+CREATE TABLE IF NOT EXISTS schedules (
+	id TEXT PRIMARY KEY,
+	name TEXT NOT NULL,
+	cron_expr TEXT NOT NULL,
+	timezone TEXT NOT NULL DEFAULT 'Asia/Shanghai',
+	prompt TEXT NOT NULL,
+	agent_ids_json TEXT NOT NULL DEFAULT '[]',
+	project_paths_json TEXT NOT NULL DEFAULT '[]',
+	topic_mode TEXT NOT NULL DEFAULT 'reuse',
+	topic_id TEXT NOT NULL DEFAULT '',
+	fresh_session INTEGER NOT NULL DEFAULT 1,
+	enabled INTEGER NOT NULL DEFAULT 1,
+	last_run_at TEXT NOT NULL DEFAULT '',
+	last_status TEXT NOT NULL DEFAULT '',
+	last_error TEXT NOT NULL DEFAULT '',
+	last_topic_id TEXT NOT NULL DEFAULT '',
+	next_run_at TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL
+);
 `
 	if _, err := s.db.ExecContext(ctx, schema); err != nil {
 		return fmt.Errorf("migrate schema: %w", err)
 	}
 	// Idempotent column migrations for existing Clowder-L SQLite files.
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN external_key TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN schedule_id TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_topics_schedule_id ON topics(schedule_id) WHERE schedule_id != ''`)
+	_, _ = s.db.ExecContext(ctx, `ALTER TABLE messages ADD COLUMN schedule_meta_json TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN title_source TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `CREATE UNIQUE INDEX IF NOT EXISTS idx_topics_external_key ON topics(external_key) WHERE external_key != ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN lead_agent_id TEXT NOT NULL DEFAULT ''`)
@@ -919,11 +945,11 @@ func (s *Store) DeleteProject(ctx context.Context, id string) error {
 // --- Topics (M:N with Projects) ---
 
 const topicSelectCols = `
-	t.id, t.title, t.title_source, t.external_key, t.status, t.status_note, t.needs_reply_note, t.last_read_seq,
+	t.id, t.title, t.title_source, t.external_key, t.schedule_id, t.status, t.status_note, t.needs_reply_note, t.last_read_seq,
 	(SELECT COUNT(*) FROM messages m
 	 WHERE m.topic_id = t.id
 	   AND (m.channel = '' OR m.channel = 'public')
-	   AND m.sender_type IN ('agent', 'event')
+	   AND m.sender_type IN ('agent', 'event', 'schedule')
 	   AND m.status = 'complete'
 	   AND m.seq > t.last_read_seq) AS unread_count,
 	t.lead_agent_id, t.preferred_agent_ids_json, t.pinned, t.archived_at, t.dm_count_used, t.created_at, t.updated_at`
@@ -1132,9 +1158,9 @@ func (s *Store) CreateTopic(ctx context.Context, t Topic, projectIDs []string) (
 
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO topics (
-			id, title, title_source, external_key, status, status_note, needs_reply_note, last_read_seq, lead_agent_id, preferred_agent_ids_json, pinned, archived_at, dm_count_used, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		t.ID, t.Title, strings.TrimSpace(t.TitleSource), strings.TrimSpace(t.ExternalKey), string(t.Status), t.StatusNote, t.NeedsReplyNote, t.LastReadSeq, t.LeadAgentID, marshalJSON(t.PreferredAgentIDs, "[]"),
+			id, title, title_source, external_key, schedule_id, status, status_note, needs_reply_note, last_read_seq, lead_agent_id, preferred_agent_ids_json, pinned, archived_at, dm_count_used, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		t.ID, t.Title, strings.TrimSpace(t.TitleSource), strings.TrimSpace(t.ExternalKey), strings.TrimSpace(t.ScheduleID), string(t.Status), t.StatusNote, t.NeedsReplyNote, t.LastReadSeq, t.LeadAgentID, marshalJSON(t.PreferredAgentIDs, "[]"),
 		boolToInt(t.Pinned), archivedAtRaw, t.DMCountUsed, now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano),
 	)
 	if err != nil {
@@ -1167,6 +1193,9 @@ func (s *Store) UpdateTopic(ctx context.Context, t Topic) (Topic, error) {
 	if strings.TrimSpace(t.ExternalKey) == "" {
 		t.ExternalKey = existing.ExternalKey
 	}
+	if strings.TrimSpace(t.ScheduleID) == "" {
+		t.ScheduleID = existing.ScheduleID
+	}
 	if strings.TrimSpace(t.TitleSource) == "" {
 		t.TitleSource = existing.TitleSource
 	}
@@ -1188,11 +1217,11 @@ func (s *Store) UpdateTopic(ctx context.Context, t Topic) (Topic, error) {
 
 	_, err = s.db.ExecContext(ctx, `
 		UPDATE topics SET
-			title = ?, title_source = ?, external_key = ?, status = ?, status_note = ?, needs_reply_note = ?, last_read_seq = ?,
+			title = ?, title_source = ?, external_key = ?, schedule_id = ?, status = ?, status_note = ?, needs_reply_note = ?, last_read_seq = ?,
 			lead_agent_id = ?, preferred_agent_ids_json = ?,
 			pinned = ?, archived_at = ?, dm_count_used = ?, updated_at = ?
 		WHERE id = ?`,
-		t.Title, strings.TrimSpace(t.TitleSource), strings.TrimSpace(t.ExternalKey), string(t.Status), t.StatusNote, t.NeedsReplyNote, t.LastReadSeq,
+		t.Title, strings.TrimSpace(t.TitleSource), strings.TrimSpace(t.ExternalKey), strings.TrimSpace(t.ScheduleID), string(t.Status), t.StatusNote, t.NeedsReplyNote, t.LastReadSeq,
 		t.LeadAgentID, marshalJSON(t.PreferredAgentIDs, "[]"),
 		boolToInt(t.Pinned), archivedAtRaw, t.DMCountUsed, t.UpdatedAt.Format(time.RFC3339Nano), t.ID,
 	)
@@ -1297,7 +1326,7 @@ func (s *Store) DeleteTopic(ctx context.Context, id string) error {
 const messageSelectCols = `
 	id, topic_id, seq, channel, sender_type, sender_name, agent_id, recipient_agent_id,
 	peer_topic_id, peer_topic_title, peer_direction, content, attachments_json, thinking,
-	tool_events_json, action_json, decision_json, work_ref_json, work_refs_json, event_meta_json, routing_note, ping_reason, status,
+	tool_events_json, action_json, decision_json, work_ref_json, work_refs_json, event_meta_json, schedule_meta_json, routing_note, ping_reason, status,
 	trigger_message_id, hop_depth, usage_json, error_text, created_at`
 
 func (s *Store) CreateMessage(ctx context.Context, m Message) (Message, error) {
@@ -1334,7 +1363,7 @@ func (s *Store) CreateMessage(ctx context.Context, m Message) (Message, error) {
 	}
 	m.Seq = nextSeq
 
-	usageJSON, actionJSON, decisionJSON, workRefJSON, eventMetaJSON := "", "", "", "", ""
+	usageJSON, actionJSON, decisionJSON, workRefJSON, eventMetaJSON, scheduleMetaJSON := "", "", "", "", "", ""
 	if m.Usage != nil {
 		usageJSON = marshalJSON(m.Usage, "")
 	}
@@ -1350,17 +1379,20 @@ func (s *Store) CreateMessage(ctx context.Context, m Message) (Message, error) {
 	if m.EventMeta != nil {
 		eventMetaJSON = marshalJSON(m.EventMeta, "")
 	}
+	if m.ScheduleMeta != nil {
+		scheduleMetaJSON = marshalJSON(m.ScheduleMeta, "")
+	}
 
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO messages (
 			id, topic_id, seq, channel, sender_type, sender_name, agent_id, recipient_agent_id,
 			peer_topic_id, peer_topic_title, peer_direction, content, attachments_json, thinking,
-			tool_events_json, action_json, decision_json, work_ref_json, work_refs_json, event_meta_json, routing_note, ping_reason, status,
+			tool_events_json, action_json, decision_json, work_ref_json, work_refs_json, event_meta_json, schedule_meta_json, routing_note, ping_reason, status,
 			trigger_message_id, hop_depth, usage_json, error_text, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		m.ID, m.TopicID, m.Seq, string(m.Channel), string(m.SenderType), m.SenderName, m.AgentID, m.RecipientAgentID,
 		m.PeerTopicID, m.PeerTopicTitle, string(m.PeerDirection), m.Content, marshalJSON(m.Attachments, "[]"), m.Thinking,
-		marshalJSON(m.ToolEvents, "[]"), actionJSON, decisionJSON, workRefJSON, marshalJSON(m.WorkRefs, "[]"), eventMetaJSON, m.RoutingNote, m.PingReason, string(m.Status),
+		marshalJSON(m.ToolEvents, "[]"), actionJSON, decisionJSON, workRefJSON, marshalJSON(m.WorkRefs, "[]"), eventMetaJSON, scheduleMetaJSON, m.RoutingNote, m.PingReason, string(m.Status),
 		m.TriggerMessageID, m.HopDepth, usageJSON, m.ErrorText, now.Format(time.RFC3339Nano),
 	)
 	if err != nil {
@@ -1829,7 +1861,7 @@ func scanTopic(r scanner) (Topic, error) {
 	var statusRaw, prefRaw, archivedRaw, createdRaw, updatedRaw string
 	var pinned int
 	err := r.Scan(
-		&t.ID, &t.Title, &t.TitleSource, &t.ExternalKey, &statusRaw, &t.StatusNote, &t.NeedsReplyNote, &t.LastReadSeq, &t.UnreadCount,
+		&t.ID, &t.Title, &t.TitleSource, &t.ExternalKey, &t.ScheduleID, &statusRaw, &t.StatusNote, &t.NeedsReplyNote, &t.LastReadSeq, &t.UnreadCount,
 		&t.LeadAgentID, &prefRaw, &pinned, &archivedRaw, &t.DMCountUsed, &createdRaw, &updatedRaw,
 	)
 	if err != nil {
@@ -1853,11 +1885,11 @@ func scanTopic(r scanner) (Topic, error) {
 
 func scanMessage(r scanner) (Message, error) {
 	var m Message
-	var channelRaw, peerDirRaw, senderRaw, statusRaw, attachmentsRaw, toolsRaw, actionRaw, decisionRaw, workRefRaw, workRefsRaw, eventMetaRaw, usageRaw, createdRaw string
+	var channelRaw, peerDirRaw, senderRaw, statusRaw, attachmentsRaw, toolsRaw, actionRaw, decisionRaw, workRefRaw, workRefsRaw, eventMetaRaw, scheduleMetaRaw, usageRaw, createdRaw string
 	err := r.Scan(
 		&m.ID, &m.TopicID, &m.Seq, &channelRaw, &senderRaw, &m.SenderName, &m.AgentID, &m.RecipientAgentID,
 		&m.PeerTopicID, &m.PeerTopicTitle, &peerDirRaw, &m.Content, &attachmentsRaw, &m.Thinking,
-		&toolsRaw, &actionRaw, &decisionRaw, &workRefRaw, &workRefsRaw, &eventMetaRaw, &m.RoutingNote, &m.PingReason, &statusRaw,
+		&toolsRaw, &actionRaw, &decisionRaw, &workRefRaw, &workRefsRaw, &eventMetaRaw, &scheduleMetaRaw, &m.RoutingNote, &m.PingReason, &statusRaw,
 		&m.TriggerMessageID, &m.HopDepth, &usageRaw, &m.ErrorText, &createdRaw,
 	)
 	if err != nil {
@@ -1898,6 +1930,11 @@ func scanMessage(r scanner) (Message, error) {
 		var em EventMeta
 		unmarshalJSON(eventMetaRaw, &em)
 		m.EventMeta = &em
+	}
+	if scheduleMetaRaw != "" {
+		var sm ScheduleMeta
+		unmarshalJSON(scheduleMetaRaw, &sm)
+		m.ScheduleMeta = &sm
 	}
 	if usageRaw != "" {
 		var u Usage

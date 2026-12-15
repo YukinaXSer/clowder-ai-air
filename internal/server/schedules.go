@@ -1,0 +1,311 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/liu-zhengdong/clowder-ai/internal/engine"
+	"github.com/liu-zhengdong/clowder-ai/internal/scheduler"
+	"github.com/liu-zhengdong/clowder-ai/internal/store"
+)
+
+type scheduleInput struct {
+	Name         *string                  `json:"name"`
+	CronExpr     *string                  `json:"cronExpr"`
+	Timezone     *string                  `json:"timezone"`
+	Prompt       *string                  `json:"prompt"`
+	AgentIDs     *[]string                `json:"agentIds"`
+	ProjectPaths *[]string                `json:"projectPaths"`
+	TopicMode    *store.ScheduleTopicMode `json:"topicMode"`
+	TopicID      *string                  `json:"topicId"`
+	FreshSession *bool                    `json:"freshSession"`
+	Enabled      *bool                    `json:"enabled"`
+}
+
+func (s *Server) publishSchedulesChanged() {
+	if s.engine == nil {
+		return
+	}
+	s.engine.Broker().Publish(engine.GlobalTopicKey, engine.SSEEvent{
+		Type: "schedules_changed",
+		Data: map[string]any{"updatedAt": time.Now().UTC().Format(time.RFC3339Nano)},
+	})
+}
+
+func (s *Server) handleListSchedules(w http.ResponseWriter, r *http.Request) {
+	list, err := s.store.ListSchedules(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	paseo, _ := scheduler.ScanPaseoSchedules(r.Context(), s.store, "")
+	if paseo == nil {
+		paseo = []scheduler.PaseoSchedulePreview{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"schedules":      list,
+		"paseoAvailable": paseo,
+	})
+}
+
+func (s *Server) handleCreateSchedule(w http.ResponseWriter, r *http.Request) {
+	var in scheduleInput
+	if err := decodeJSON(r, &in); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	name := ""
+	if in.Name != nil {
+		name = strings.TrimSpace(*in.Name)
+	}
+	if name == "" {
+		writeErr(w, http.StatusBadRequest, errors.New("任务名称不能为空"))
+		return
+	}
+	cronExpr := ""
+	if in.CronExpr != nil {
+		cronExpr = strings.TrimSpace(*in.CronExpr)
+	}
+	tz := "Asia/Shanghai"
+	if in.Timezone != nil && strings.TrimSpace(*in.Timezone) != "" {
+		tz = strings.TrimSpace(*in.Timezone)
+	}
+	prompt := ""
+	if in.Prompt != nil {
+		prompt = strings.TrimSpace(*in.Prompt)
+	}
+	if prompt == "" {
+		writeErr(w, http.StatusBadRequest, errors.New("执行指令不能为空"))
+		return
+	}
+
+	enabled := true
+	if in.Enabled != nil {
+		enabled = *in.Enabled
+	}
+	freshSession := true
+	if in.FreshSession != nil {
+		freshSession = *in.FreshSession
+	}
+	topicMode := store.ScheduleTopicReuse
+	if in.TopicMode != nil && *in.TopicMode == store.ScheduleTopicNew {
+		topicMode = store.ScheduleTopicNew
+	}
+	topicID := ""
+	if in.TopicID != nil {
+		topicID = strings.TrimSpace(*in.TopicID)
+	}
+	var agentIDs, projectPaths []string
+	if in.AgentIDs != nil {
+		agentIDs = *in.AgentIDs
+	}
+	if in.ProjectPaths != nil {
+		projectPaths = *in.ProjectPaths
+	}
+
+	var nextPtr *time.Time
+	next, err := scheduler.ComputeNextRun(cronExpr, tz, time.Now().UTC())
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("Cron 表达式无效: %w", err))
+		return
+	}
+	if enabled {
+		nextPtr = &next
+	}
+
+	created, err := s.store.CreateSchedule(r.Context(), store.Schedule{
+		Name:         name,
+		CronExpr:     cronExpr,
+		Timezone:     tz,
+		Prompt:       prompt,
+		AgentIDs:     agentIDs,
+		ProjectPaths: projectPaths,
+		TopicMode:    topicMode,
+		TopicID:      topicID,
+		FreshSession: freshSession,
+		Enabled:      enabled,
+		NextRunAt:    nextPtr,
+	})
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	s.publishSchedulesChanged()
+	writeJSON(w, http.StatusCreated, created)
+}
+
+func (s *Server) handleUpdateSchedule(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	cur, err := s.store.GetSchedule(r.Context(), id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeErr(w, http.StatusNotFound, errors.New("定时任务不存在"))
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+
+	var in scheduleInput
+	if err := decodeJSON(r, &in); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+
+	recomputeNext := false
+	if in.Name != nil {
+		cur.Name = strings.TrimSpace(*in.Name)
+		if cur.Name == "" {
+			writeErr(w, http.StatusBadRequest, errors.New("任务名称不能为空"))
+			return
+		}
+	}
+	if in.CronExpr != nil {
+		nextExpr := strings.TrimSpace(*in.CronExpr)
+		if nextExpr != cur.CronExpr {
+			recomputeNext = true
+		}
+		cur.CronExpr = nextExpr
+	}
+	if in.Timezone != nil {
+		nextTZ := strings.TrimSpace(*in.Timezone)
+		if nextTZ == "" {
+			nextTZ = "Asia/Shanghai"
+		}
+		if nextTZ != cur.Timezone {
+			recomputeNext = true
+		}
+		cur.Timezone = nextTZ
+	}
+	if in.Prompt != nil {
+		cur.Prompt = strings.TrimSpace(*in.Prompt)
+		if cur.Prompt == "" {
+			writeErr(w, http.StatusBadRequest, errors.New("执行指令不能为空"))
+			return
+		}
+	}
+	if in.AgentIDs != nil {
+		cur.AgentIDs = *in.AgentIDs
+	}
+	if in.ProjectPaths != nil {
+		cur.ProjectPaths = *in.ProjectPaths
+	}
+	if in.TopicMode != nil {
+		if *in.TopicMode == store.ScheduleTopicNew {
+			cur.TopicMode = store.ScheduleTopicNew
+		} else {
+			cur.TopicMode = store.ScheduleTopicReuse
+		}
+	}
+	if in.TopicID != nil {
+		cur.TopicID = strings.TrimSpace(*in.TopicID)
+	}
+	if in.FreshSession != nil {
+		cur.FreshSession = *in.FreshSession
+	}
+	if in.Enabled != nil {
+		if *in.Enabled && !cur.Enabled {
+			recomputeNext = true
+		}
+		cur.Enabled = *in.Enabled
+		if !cur.Enabled {
+			cur.NextRunAt = nil
+		}
+	}
+
+	if cur.Enabled && (recomputeNext || cur.NextRunAt == nil) {
+		next, cErr := scheduler.ComputeNextRun(cur.CronExpr, cur.Timezone, time.Now().UTC())
+		if cErr != nil {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("Cron 表达式无效: %w", cErr))
+			return
+		}
+		cur.NextRunAt = &next
+	} else if !cur.Enabled {
+		if _, cErr := scheduler.ParseCron(cur.CronExpr); cErr != nil {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("Cron 表达式无效: %w", cErr))
+			return
+		}
+	}
+
+	updated, err := s.store.UpdateSchedule(r.Context(), cur)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	s.publishSchedulesChanged()
+	writeJSON(w, http.StatusOK, updated)
+}
+
+func (s *Server) handleDeleteSchedule(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if err := s.store.DeleteSchedule(r.Context(), id); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeErr(w, http.StatusNotFound, errors.New("定时任务不存在"))
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	s.publishSchedulesChanged()
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": true})
+}
+
+func (s *Server) handleRunScheduleNow(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if s.scheduler == nil {
+		writeErr(w, http.StatusServiceUnavailable, errors.New("scheduler unavailable"))
+		return
+	}
+	tp, msg, err := s.scheduler.RunNow(context.Background(), id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeErr(w, http.StatusNotFound, errors.New("定时任务不存在"))
+			return
+		}
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	sched, _ := s.store.GetSchedule(r.Context(), id)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"schedule":  sched,
+		"topicId":   tp.ID,
+		"messageId": msg.ID,
+	})
+}
+
+func (s *Server) handleListScheduleRuns(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if _, err := s.store.GetSchedule(r.Context(), id); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeErr(w, http.StatusNotFound, errors.New("定时任务不存在"))
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	runs, err := s.store.ListScheduleRuns(r.Context(), id, 15)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"runs": runs})
+}
+
+func (s *Server) handleImportPaseoSchedules(w http.ResponseWriter, r *http.Request) {
+	imported, skipped, err := scheduler.ImportPaseoSchedules(r.Context(), s.store, "")
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	if len(imported) > 0 {
+		s.publishSchedulesChanged()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"imported": imported,
+		"skipped":  skipped,
+	})
+}

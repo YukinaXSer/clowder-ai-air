@@ -372,7 +372,9 @@ export function SearchModal({
                     ? "你"
                     : m.senderType === "event"
                       ? `事件 · ${m.senderName || "外部"}`
-                      : m.agentId
+                      : m.senderType === "schedule"
+                        ? `定时 · ${m.senderName || "任务"}`
+                        : m.agentId
                         ? agentMap.get(m.agentId)?.displayName ?? m.senderName ?? m.agentId
                         : m.senderName || "系统";
                 return (

@@ -29,6 +29,22 @@
   flex-shrink: 0;
 }
 
+.sb-nav-live-dot.is-breathing {
+  background: var(--blue);
+  animation: sb-nav-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes sb-nav-pulse {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.42;
+    transform: scale(0.84);
+  }
+}
+
 .sb-search-strip {
   display: flex;
   align-items: center;
@@ -504,12 +520,14 @@
   display: none;
 }
 
-.topic-row-pin {
+.topic-row-pin,
+.topic-row-clock {
   color: var(--ink-3);
   flex-shrink: 0;
 }
 
-.topic-row:hover .topic-row-pin {
+.topic-row:hover .topic-row-pin,
+.topic-row:hover .topic-row-clock {
   display: none;
 }
 

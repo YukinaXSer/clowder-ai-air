@@ -355,6 +355,16 @@ func buildTurnPromptWithLimit(
 
 	if trigger.SenderType == store.SenderEvent {
 		b.WriteString(formatExternalEventPrompt(trigger))
+	} else if trigger.SenderType == store.SenderSchedule {
+		label := "定时任务"
+		if trigger.ScheduleMeta != nil && strings.TrimSpace(trigger.ScheduleMeta.ScheduleName) != "" {
+			label = "定时任务 · " + strings.TrimSpace(trigger.ScheduleMeta.ScheduleName)
+		}
+		if strings.TrimSpace(trigger.Content) != "" {
+			fmt.Fprintf(&b, "[%s]\n%s", label, strings.TrimSpace(trigger.Content))
+		} else {
+			fmt.Fprintf(&b, "[%s]", label)
+		}
 	} else {
 		sender := "用户"
 		if trigger.Channel == store.ChannelDM && trigger.SenderType == store.SenderAgent {
@@ -441,6 +451,12 @@ func formatMessageSpeaker(m store.Message, selfID string, agentNames map[string]
 	}
 	if m.SenderType == store.SenderEvent {
 		return formatExternalEventLabel(m)
+	}
+	if m.SenderType == store.SenderSchedule {
+		if m.ScheduleMeta != nil && strings.TrimSpace(m.ScheduleMeta.ScheduleName) != "" {
+			return "定时任务 · " + strings.TrimSpace(m.ScheduleMeta.ScheduleName)
+		}
+		return "定时任务"
 	}
 	return "用户"
 }

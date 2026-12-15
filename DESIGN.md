@@ -56,6 +56,7 @@ internal/
   store/                     # 唯一 SQLite 读写层（WAL + 纯 Go modernc.org/sqlite）
   library/                   # 原生资源库：多套指令集 / Skills / MCP / 项目级安全写回与 Magpie 接管
   accounts/                  # 单持有者多账号保险库：Codex/Claude 原子切换、隔离新增、Magpie 导入与分号额度
+  scheduler/                 # 纯 Go 轻量 Cron 调度器与 Paseo 定时任务导入
   runtime/                   # 统一 CLI Runner（claude / codex / gemini / mock）与进程组中断
   engine/                    # 编排状态机：显式动作 + 本地确定性回退 + 槽位队列 + SSE Broker
   server/                    # Go net/http REST + SSE + go:embed 前端静态资源
@@ -64,7 +65,7 @@ web/                         # React 19 + Vite + TypeScript + 原生语义 CSS T
 
 同一实例的所有可信成员共享 `<data>.commons/workspace.db`。本机 `clowder db` 直接操作该文件。引擎在系统提示词中传递实例的绝对路径、使用提示与当前 `sqlite_schema` 表结构清单（受字数上限约束），不向共享库写入聊天，也不把表内行数据自动注入其他会话。共享库初始为空，表结构由成员自行维护。
 
-业务 SQLite 核心表：`agents`、`topics`（含可选唯一 `external_key` 及 `topic_projects` M:N 关联）、`messages`（单调 `seq` + `channel`（`public`/`dm`）+ `sender_type`（`user`/`agent`/`system`/`event`）+ `event_meta_json` + `recipient_agent_id` + 跨话题关联 `peer_topic_id`/`peer_topic_title`/`peer_direction` + 折叠步骤 + 拍板卡 + 作品卡引用 `work_ref_json` + 路由追踪）、`agent_sessions`（`cli_session_id` + 跨成员增量上下文水位线 `last_seen_seq`）、`works` / `work_versions`（全局显式作品元数据与不可变版本快照，快照落盘于 `<data>.works/`）、`ingress_sources`、`event_receipts`、`settings`。
+业务 SQLite 核心表：`agents`、`topics`（含可选唯一 `external_key`、`schedule_id` 及 `topic_projects` M:N 关联）、`messages`（单调 `seq` + `channel`（`public`/`dm`）+ `sender_type`（`user`/`agent`/`system`/`event`/`schedule`）+ `event_meta_json` + `schedule_meta_json` + `recipient_agent_id` + 跨话题关联 `peer_topic_id`/`peer_topic_title`/`peer_direction` + 折叠步骤 + 拍板卡 + 作品卡引用 `work_ref_json` + 路由追踪）、`agent_sessions`（`cli_session_id` + 跨成员增量上下文水位线 `last_seen_seq`）、`works` / `work_versions`（全局显式作品元数据与不可变版本快照，快照落盘于 `<data>.works/`）、`schedules`、`ingress_sources`、`event_receipts`、`settings`。
 
 ---
 

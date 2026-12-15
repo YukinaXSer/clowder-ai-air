@@ -8,11 +8,61 @@ import (
 type SenderType string
 
 const (
-	SenderUser   SenderType = "user"
-	SenderAgent  SenderType = "agent"
-	SenderSystem SenderType = "system"
-	SenderEvent  SenderType = "event"
+	SenderUser     SenderType = "user"
+	SenderAgent    SenderType = "agent"
+	SenderSystem   SenderType = "system"
+	SenderEvent    SenderType = "event"
+	SenderSchedule SenderType = "schedule"
 )
+
+// ScheduleMeta captures provenance for a scheduled trigger message.
+type ScheduleMeta struct {
+	ScheduleID   string `json:"scheduleId"`
+	ScheduleName string `json:"scheduleName"`
+	CronExpr     string `json:"cronExpr,omitempty"`
+	Manual       bool   `json:"manual,omitempty"`
+}
+
+type ScheduleTopicMode string
+
+const (
+	ScheduleTopicReuse ScheduleTopicMode = "reuse"
+	ScheduleTopicNew   ScheduleTopicMode = "new"
+)
+
+// Schedule defines a recurring cron-driven prompt attached to Clowder topics.
+type Schedule struct {
+	ID           string            `json:"id"`
+	Name         string            `json:"name"`
+	CronExpr     string            `json:"cronExpr"`
+	Timezone     string            `json:"timezone"`
+	Prompt       string            `json:"prompt"`
+	AgentIDs     []string          `json:"agentIds"`
+	ProjectPaths []string          `json:"projectPaths"`
+	TopicMode    ScheduleTopicMode `json:"topicMode"`
+	TopicID      string            `json:"topicId,omitempty"`
+	FreshSession bool              `json:"freshSession"`
+	Enabled      bool              `json:"enabled"`
+	LastRunAt    *time.Time        `json:"lastRunAt,omitempty"`
+	LastStatus   string            `json:"lastStatus,omitempty"` // "" | "running" | "ok" | "error"
+	LastError    string            `json:"lastError,omitempty"`
+	LastTopicID  string            `json:"lastTopicId,omitempty"`
+	NextRunAt    *time.Time        `json:"nextRunAt,omitempty"`
+	CreatedAt    time.Time         `json:"createdAt"`
+	UpdatedAt    time.Time         `json:"updatedAt"`
+}
+
+// ScheduleRunSummary represents one past trigger of a schedule derived directly from messages/topics.
+type ScheduleRunSummary struct {
+	MessageID  string     `json:"messageId"`
+	TopicID    string     `json:"topicId"`
+	TopicTitle string     `json:"topicTitle"`
+	TopicState TopicStatus `json:"topicStatus"`
+	Manual     bool       `json:"manual,omitempty"`
+	Status     string     `json:"status"` // running | ok | error
+	Summary    string     `json:"summary"`
+	TriggeredAt time.Time `json:"triggeredAt"`
+}
 
 type EventMode string
 
@@ -139,6 +189,7 @@ type Topic struct {
 	Title             string      `json:"title"`
 	TitleSource       string      `json:"titleSource,omitempty"`
 	ExternalKey       string      `json:"externalKey,omitempty"`
+	ScheduleID        string      `json:"scheduleId,omitempty"`
 	Status            TopicStatus `json:"status"`
 	StatusNote        string      `json:"statusNote"`
 	NeedsReplyNote    string      `json:"needsReplyNote,omitempty"`
@@ -326,6 +377,7 @@ type Message struct {
 	WorkRef          *WorkCardRef   `json:"workRef,omitempty"`
 	WorkRefs         []WorkCardRef  `json:"workRefs,omitempty"`
 	EventMeta        *EventMeta     `json:"eventMeta,omitempty"`
+	ScheduleMeta     *ScheduleMeta  `json:"scheduleMeta,omitempty"`
 	RoutingNote      string         `json:"routingNote,omitempty"`
 	PingReason       string         `json:"pingReason,omitempty"`
 	Status           MessageStatus  `json:"status"`

@@ -43,6 +43,7 @@ export type TopicStatus = "idle" | "working" | "needs_reply" | "error";
 export interface Topic {
   id: string;
   title: string;
+  scheduleId?: string;
   status: TopicStatus;
   statusNote: string;
   needsReplyNote?: string;
@@ -256,12 +257,65 @@ export interface IngressSource {
   updatedAt: string;
 }
 
+export interface ScheduleMeta {
+  scheduleId: string;
+  scheduleName: string;
+  cronExpr?: string;
+  manual?: boolean;
+}
+
+export type ScheduleTopicMode = "reuse" | "new";
+
+export interface Schedule {
+  id: string;
+  name: string;
+  cronExpr: string;
+  timezone: string;
+  prompt: string;
+  agentIds: string[];
+  projectPaths: string[];
+  topicMode: ScheduleTopicMode;
+  topicId?: string;
+  freshSession: boolean;
+  enabled: boolean;
+  lastRunAt?: string;
+  lastStatus?: string; // "" | "running" | "ok" | "error"
+  lastError?: string;
+  lastTopicId?: string;
+  nextRunAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PaseoSchedulePreview {
+  paseoId: string;
+  name: string;
+  cronExpr: string;
+  timezone: string;
+  prompt: string;
+  projectPaths?: string[];
+  agentIds?: string[];
+  enabled: boolean;
+  alreadyImported: boolean;
+}
+
+export interface ScheduleRunSummary {
+  messageId: string;
+  topicId: string;
+  topicTitle: string;
+  topicStatus: TopicStatus;
+  manual?: boolean;
+  status: "running" | "ok" | "error";
+  summary: string;
+  triggeredAt: string;
+}
+
 export interface Message {
   id: string;
   topicId: string;
   seq: number;
   channel?: "public" | "dm";
-  senderType: "user" | "agent" | "system" | "event";
+  senderType: "user" | "agent" | "system" | "event" | "schedule";
   senderName?: string;
   agentId?: string;
   recipientAgentId?: string;
@@ -277,6 +331,7 @@ export interface Message {
   workRef?: WorkCardRef;
   workRefs?: WorkCardRef[];
   eventMeta?: EventMeta;
+  scheduleMeta?: ScheduleMeta;
   routingNote?: string;
   pingReason?: string;
   status: "streaming" | "complete" | "error" | "interrupted";
@@ -381,7 +436,7 @@ export interface MessageSearchHit {
   messageId: string;
   seq: number;
   channel?: "public" | "dm";
-  senderType: "user" | "agent" | "system" | "event";
+  senderType: "user" | "agent" | "system" | "event" | "schedule";
   senderName?: string;
   agentId?: string;
   recipientAgentId?: string;
@@ -1188,6 +1243,60 @@ export const api = {
     req<CommonsRowDetail>(
       `/api/v1/commons/tables/${encodeURIComponent(tableName)}/row?rowid=${encodeURIComponent(rowid)}`,
     ),
+
+  // Recurring Schedules
+  listSchedules: () =>
+    req<{ schedules: Schedule[]; paseoAvailable: PaseoSchedulePreview[] }>("/api/v1/schedules"),
+  createSchedule: (body: {
+    name: string;
+    cronExpr: string;
+    timezone?: string;
+    prompt: string;
+    agentIds?: string[];
+    projectPaths?: string[];
+    topicMode?: ScheduleTopicMode;
+    topicId?: string;
+    freshSession?: boolean;
+    enabled?: boolean;
+  }) =>
+    req<Schedule>("/api/v1/schedules", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  updateSchedule: (
+    id: string,
+    body: Partial<{
+      name: string;
+      cronExpr: string;
+      timezone: string;
+      prompt: string;
+      agentIds: string[];
+      projectPaths: string[];
+      topicMode: ScheduleTopicMode;
+      topicId: string;
+      freshSession: boolean;
+      enabled: boolean;
+    }>,
+  ) =>
+    req<Schedule>(`/api/v1/schedules/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
+  deleteSchedule: (id: string) =>
+    req<{ deleted: boolean }>(`/api/v1/schedules/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+  runScheduleNow: (id: string) =>
+    req<{ schedule: Schedule; topicId: string; messageId: string }>(
+      `/api/v1/schedules/${encodeURIComponent(id)}/run`,
+      { method: "POST" },
+    ),
+  listScheduleRuns: (id: string) =>
+    req<{ runs: ScheduleRunSummary[] }>(`/api/v1/schedules/${encodeURIComponent(id)}/runs`),
+  importPaseoSchedules: () =>
+    req<{ imported: Schedule[]; skipped: number }>("/api/v1/schedules/import-paseo", {
+      method: "POST",
+    }),
 };
 
 export interface CommonsColumn {
@@ -1770,6 +1879,7 @@ export function subscribeGlobalEvents(h: {
   onWorkUpdated?: (w: Work) => void;
   onWorkDeleted?: (d: { id: string; slug?: string; topicId?: string }) => void;
   onCommonsChanged?: (d: { updatedAt: string }) => void;
+  onSchedulesChanged?: (d: { updatedAt: string }) => void;
   onUIStyleChanged?: (d: { style: UIStyle; agents?: Agent[] }) => void;
   onReconnect?: () => void;
 }): () => void {
@@ -1798,6 +1908,9 @@ export function subscribeGlobalEvents(h: {
   });
   es.addEventListener("commons_changed", (e) => {
     h.onCommonsChanged?.(JSON.parse((e as MessageEvent).data));
+  });
+  es.addEventListener("schedules_changed", (e) => {
+    h.onSchedulesChanged?.(JSON.parse((e as MessageEvent).data));
   });
   es.addEventListener("ui_style_changed", (e) => {
     h.onUIStyleChanged?.(JSON.parse((e as MessageEvent).data));
