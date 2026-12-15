@@ -298,10 +298,12 @@ type runSegment struct {
 	msg                store.Message
 	initialSeq         int64
 	sb                 *streamBuffer
-	hasProgress        bool
-	didSplit           bool
-	closed             bool
-	allMsgIDs          []string
+	hasProgress           bool
+	didSplit              bool
+	closed                bool
+	pendingSteerSeq       uint64
+	pendingSteerMsgID     string
+	allMsgIDs             []string
 	toolUseIDs         map[string]bool
 	lastFlushedContent string
 	flushCh            chan struct{}
@@ -413,7 +415,12 @@ func (seg *runSegment) prepareForOutputLocked() {
 		if !seg.hasProgress && latestVis > seg.msg.Seq {
 			seg.promoteIfEmptyLocked()
 		} else if seg.hasProgress && latestVis > seg.msg.Seq {
-			seg.rotateLocked(seg.msg.ID)
+			trigID := seg.msg.ID
+			if seg.pendingSteerMsgID != "" {
+				trigID = seg.pendingSteerMsgID
+				seg.pendingSteerMsgID = ""
+			}
+			seg.rotateLocked(trigID)
 		}
 	}
 	seg.hasProgress = true
@@ -422,7 +429,32 @@ func (seg *runSegment) prepareForOutputLocked() {
 	}
 }
 
-func (seg *runSegment) onSteer(steerMsgID string) {
+func (seg *runSegment) beginSteer(steerMsgID string) uint64 {
+	if seg == nil || strings.TrimSpace(steerMsgID) == "" {
+		return 0
+	}
+	seg.mu.Lock()
+	defer seg.mu.Unlock()
+	if seg.closed || seg.channel != store.ChannelPublic {
+		return 0
+	}
+	seg.pendingSteerSeq++
+	seg.pendingSteerMsgID = steerMsgID
+	return seg.pendingSteerSeq
+}
+
+func (seg *runSegment) cancelSteer(tok uint64) {
+	if seg == nil || tok == 0 {
+		return
+	}
+	seg.mu.Lock()
+	if seg.pendingSteerSeq == tok {
+		seg.pendingSteerMsgID = ""
+	}
+	seg.mu.Unlock()
+}
+
+func (seg *runSegment) commitSteer(tok uint64, steerMsgID string) {
 	if seg == nil || strings.TrimSpace(steerMsgID) == "" {
 		return
 	}
@@ -431,6 +463,12 @@ func (seg *runSegment) onSteer(steerMsgID string) {
 	if seg.closed || seg.channel != store.ChannelPublic {
 		return
 	}
+	// If runtime already emitted post-steer output while h.Steer was in flight,
+	// prepareForOutputLocked already consumed pendingSteerMsgID and rotated cleanly.
+	if tok != 0 && (seg.pendingSteerSeq != tok || seg.pendingSteerMsgID == "") {
+		return
+	}
+	seg.pendingSteerMsgID = ""
 	if !seg.hasProgress {
 		if seg.eng.store.LatestVisiblePublicSeq(seg.topicID) > seg.msg.Seq {
 			seg.promoteIfEmptyLocked()

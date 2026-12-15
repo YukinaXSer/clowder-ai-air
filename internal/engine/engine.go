@@ -287,16 +287,23 @@ func (e *Engine) trySteerLocal(topicID, agentID, steerText, seenMsgID string, st
 		return false, runtime.ErrSteerClosed
 	}
 
+	var steerTok uint64
+	if steerMeta != nil && seg != nil {
+		steerTok = seg.beginSteer(seenMsgID)
+	}
 	steerCtx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
 	if err := h.Steer(steerCtx, steerText, attachments...); err != nil {
+		if steerTok != 0 {
+			seg.cancelSteer(steerTok)
+		}
 		return false, err
 	}
 	if strings.TrimSpace(seenMsgID) != "" {
 		_ = e.store.MarkMessagesSeen(context.Background(), topicID, agentID, []string{seenMsgID})
 	}
 	if steerMeta != nil && seg != nil {
-		seg.onSteer(seenMsgID)
+		seg.commitSteer(steerTok, seenMsgID)
 	}
 	return true, nil
 }
