@@ -96,7 +96,7 @@ export interface AccountQuota {
 
 export interface AccountView {
   id: string;
-  adapter: "codex" | "claude" | string;
+  adapter: string;
   user: string;
   email?: string;
   alias: string;

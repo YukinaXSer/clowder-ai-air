@@ -938,3 +938,193 @@ func parseGrokUsageJSON(raw []byte, now time.Time) (string, []QuotaWindow, bool)
 	}
 	return firstNonEmpty(payload.Plan, payload.Tier), ws, true
 }
+
+// --- 9. Gemini CLI Quota Probe (Google Code Assist) ---
+
+func defaultGeminiHome() string {
+	if env := strings.TrimSpace(os.Getenv("GEMINI_CLI_HOME")); env != "" {
+		return env
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ""
+	}
+	return filepath.Join(home, ".gemini")
+}
+
+func (qs *QuotaService) discoverGeminiOAuth() (accessToken, account, project string, present bool) {
+	dir := ""
+	if qs.geminiHomeFn != nil {
+		dir = qs.geminiHomeFn()
+	}
+	if dir == "" {
+		return "", "", "", false
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "oauth_creds.json"))
+	if err != nil {
+		return "", "", "", false
+	}
+	var creds struct {
+		AccessToken string `json:"access_token"`
+		Token       string `json:"token"`
+		Email       string `json:"email"`
+		Project     string `json:"project"`
+	}
+	if json.Unmarshal(raw, &creds) != nil {
+		return "", "", "", false
+	}
+	tok := firstNonEmpty(creds.AccessToken, creds.Token)
+	if tok == "" {
+		return "", "", "", false
+	}
+	acc := strings.TrimSpace(creds.Email)
+	if acc == "" {
+		if gaRaw, err := os.ReadFile(filepath.Join(dir, "google_accounts.json")); err == nil {
+			var ga struct {
+				Active string `json:"active"`
+			}
+			if json.Unmarshal(gaRaw, &ga) == nil {
+				acc = strings.TrimSpace(ga.Active)
+			}
+		}
+	}
+	proj := firstNonEmpty(creds.Project, qs.envLookupFn("GOOGLE_CLOUD_PROJECT"))
+	return tok, acc, proj, true
+}
+
+func (qs *QuotaService) probeGemini(ctx context.Context, now time.Time) (QuotaCard, bool) {
+	token, account, project, present := qs.discoverGeminiOAuth()
+	if !present {
+		return QuotaCard{}, false
+	}
+
+	card := QuotaCard{
+		Provider: "gemini",
+		Name:     "Gemini CLI",
+		Account:  account,
+		Windows:  []QuotaWindow{},
+	}
+
+	base := strings.TrimRight(qs.geminiBaseURL, "/")
+	if base == "" {
+		base = "https://cloudcode-pa.googleapis.com"
+	}
+
+	reqCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+
+	// 1. Discover project + plan via loadCodeAssist.
+	loadBody := map[string]any{
+		"metadata": map[string]any{
+			"ideType":    "IDE_UNSPECIFIED",
+			"platform":   "PLATFORM_UNSPECIFIED",
+			"pluginType": "GEMINI",
+		},
+	}
+	if project != "" {
+		loadBody["cloudaicompanionProject"] = project
+	}
+	var loadResp struct {
+		CloudaicompanionProject string `json:"cloudaicompanionProject"`
+		CurrentTier             *struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+		} `json:"currentTier"`
+	}
+	status, err := qs.callGeminiCodeAssist(reqCtx, base+"/v1internal:loadCodeAssist", token, loadBody, &loadResp)
+	if err != nil {
+		if status == http.StatusUnauthorized || status == http.StatusForbidden {
+			card.Error = "OAuth 凭据已过期，请运行 gemini 重新登录"
+		} else {
+			card.Error = fmt.Sprintf("查询失败: %v", err)
+		}
+		return card, true
+	}
+	if loadResp.CurrentTier != nil {
+		card.Plan = firstNonEmpty(loadResp.CurrentTier.Name, loadResp.CurrentTier.ID)
+	}
+	projID := firstNonEmpty(loadResp.CloudaicompanionProject, project)
+	if projID == "" {
+		// Personal Google accounts without a Code Assist project don't expose retrieveUserQuota.
+		tNow := now
+		card.ReadAt = &tNow
+		card.Windows = []QuotaWindow{{Name: "账号状态", Display: "已登录（未绑定 GCP 项目）"}}
+		return card, true
+	}
+
+	// 2. Fetch per-model quota buckets via retrieveUserQuota.
+	var quotaResp struct {
+		Buckets []struct {
+			ModelID           string   `json:"modelId"`
+			RemainingFraction *float64 `json:"remainingFraction"`
+			ResetTime         string   `json:"resetTime"`
+		} `json:"buckets"`
+	}
+	status, err = qs.callGeminiCodeAssist(reqCtx, base+"/v1internal:retrieveUserQuota", token, map[string]any{"project": projID}, &quotaResp)
+	if err != nil {
+		if status == http.StatusUnauthorized || status == http.StatusForbidden {
+			card.Error = "OAuth 凭据已过期，请运行 gemini 重新登录"
+		} else {
+			card.Error = fmt.Sprintf("查询配额失败: %v", err)
+		}
+		return card, true
+	}
+
+	seen := map[string]bool{}
+	var ws []QuotaWindow
+	for _, b := range quotaResp.Buckets {
+		id := strings.TrimSpace(b.ModelID)
+		if id == "" || seen[id] || strings.HasSuffix(id, "_vertex") || b.RemainingFraction == nil {
+			continue
+		}
+		seen[id] = true
+		used := (1.0 - *b.RemainingFraction) * 100.0
+		used = math.Min(100, math.Max(0, math.Round(used*10)/10))
+		qw := QuotaWindow{
+			Name:        id,
+			UsedPercent: used,
+		}
+		if ts := strings.TrimSpace(b.ResetTime); ts != "" {
+			if t, parseErr := time.Parse(time.RFC3339, ts); parseErr == nil {
+				utc := t.UTC()
+				qw.ResetsAt = &utc
+			}
+		}
+		ws = append(ws, qw)
+	}
+	sort.Slice(ws, func(i, j int) bool { return ws[i].Name < ws[j].Name })
+	if len(ws) == 0 {
+		ws = []QuotaWindow{{Name: "账号状态", Display: "已登录"}}
+	}
+	card.Windows = ws
+	tNow := now
+	card.ReadAt = &tNow
+	return card, true
+}
+
+func (qs *QuotaService) callGeminiCodeAssist(ctx context.Context, endpoint, token string, reqBody any, out any) (int, error) {
+	b, err := json.Marshal(reqBody)
+	if err != nil {
+		return 0, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(b))
+	if err != nil {
+		return 0, err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", "GeminiCLI/0.1.0 (darwin; arm64)")
+	resp, err := qs.httpClient.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 512<<10))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return resp.StatusCode, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	if err := json.Unmarshal(body, out); err != nil {
+		return resp.StatusCode, err
+	}
+	return resp.StatusCode, nil
+}

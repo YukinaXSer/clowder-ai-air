@@ -47,7 +47,7 @@ type QuotaWindow struct {
 
 // QuotaCard represents one local subscription provider's current quota status.
 type QuotaCard struct {
-	Provider string        `json:"provider"` // codex | agy | claude | devin | zai | kimi | deepseek | grok
+	Provider string        `json:"provider"` // codex | agy | claude | devin | zai | kimi | deepseek | grok | gemini
 	Name     string        `json:"name"`
 	Account  string        `json:"account,omitempty"`
 	Plan     string        `json:"plan,omitempty"`
@@ -86,6 +86,7 @@ type QuotaService struct {
 	moonshotCNURL   string
 	moonshotAIURL   string
 	deepseekBaseURL string
+	geminiBaseURL   string
 	codexHomeFn     func() string
 	claudeHomeFn    func() string
 	piAgentDirFn    func() string
@@ -93,6 +94,7 @@ type QuotaService struct {
 	dshHomeFn       func() string
 	devinCredPathFn func() string
 	grokHomeFn      func() string
+	geminiHomeFn    func() string
 	envLookupFn     func(string) string
 	runCmdFn        func(ctx context.Context, dir string, env []string, name string, args ...string) ([]byte, []byte, error)
 	lookPathFn      func(file string) (string, error)
@@ -114,6 +116,7 @@ func NewQuotaService(st *store.Store) *QuotaService {
 		moonshotCNURL:   "https://api.moonshot.cn",
 		moonshotAIURL:   "https://api.moonshot.ai",
 		deepseekBaseURL: "https://api.deepseek.com",
+		geminiBaseURL:   "https://cloudcode-pa.googleapis.com",
 		codexHomeFn:     defaultCodexHome,
 		claudeHomeFn:    defaultClaudeHome,
 		piAgentDirFn:    defaultPiAgentDir,
@@ -121,6 +124,7 @@ func NewQuotaService(st *store.Store) *QuotaService {
 		dshHomeFn:       defaultDSHHome,
 		devinCredPathFn: defaultDevinCredPath,
 		grokHomeFn:      defaultGrokHome,
+		geminiHomeFn:    defaultGeminiHome,
 		envLookupFn:     os.Getenv,
 		runCmdFn:        runCommandDefault,
 		lookPathFn:      defaultLookPath,
@@ -295,19 +299,22 @@ func runCommandDefault(ctx context.Context, dir string, env []string, name strin
 	return stdout.Bytes(), stderr.Bytes(), err
 }
 
-// InvalidateProvider clears cached quota state for one provider (e.g. after switching accounts).
+// InvalidateProvider clears cached quota state for one provider or runtime adapter ID
+// (e.g. "antigravity" -> "agy", "pi" -> "zai") after switching accounts.
 func (qs *QuotaService) InvalidateProvider(provider string) {
-	prov := strings.ToLower(strings.TrimSpace(provider))
-	if prov == "" {
+	targets := ResolveInvalidateTargets(provider)
+	if len(targets) == 0 {
 		return
 	}
 	qs.mu.Lock()
-	delete(qs.cached, prov)
-	delete(qs.cachedAt, prov)
-	if prov == "claude" {
-		qs.claudePassive = nil
-		qs.claudePassiveAt = time.Time{}
-		qs.claudeOverage = nil
+	for _, prov := range targets {
+		delete(qs.cached, prov)
+		delete(qs.cachedAt, prov)
+		if prov == "claude" {
+			qs.claudePassive = nil
+			qs.claudePassiveAt = time.Time{}
+			qs.claudeOverage = nil
+		}
 	}
 	qs.mu.Unlock()
 }
@@ -322,17 +329,17 @@ func (qs *QuotaService) GetQuotas(ctx context.Context, forceRefresh bool, onlyPr
 	}
 	now := time.Now().UTC()
 
-	providers := []string{"codex", "agy", "claude", "zai", "kimi", "deepseek", "devin", "grok"}
+	specs := directQuotaSpecs()
 	var wg sync.WaitGroup
-	results := make([]*QuotaCard, len(providers))
+	results := make([]*QuotaCard, len(specs))
 
-	for i, prov := range providers {
-		i, prov := i, prov
+	for i, sp := range specs {
+		i, sp := i, sp
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			force := forceRefresh && (onlyProvider == "" || strings.EqualFold(onlyProvider, prov))
-			card, present := qs.fetchOne(ctx, prov, force, now)
+			force := forceRefresh && (onlyProvider == "" || matchesQuotaKey(sp, strings.ToLower(strings.TrimSpace(onlyProvider))))
+			card, present := qs.fetchOne(ctx, sp, force, now)
 			if present {
 				results[i] = &card
 			}
@@ -340,7 +347,7 @@ func (qs *QuotaService) GetQuotas(ctx context.Context, forceRefresh bool, onlyPr
 	}
 	wg.Wait()
 
-	cards := make([]QuotaCard, 0, len(providers))
+	cards := make([]QuotaCard, 0, len(specs))
 	for _, c := range results {
 		if c != nil {
 			cards = append(cards, *c)
@@ -361,7 +368,8 @@ func (qs *QuotaService) GetQuotas(ctx context.Context, forceRefresh bool, onlyPr
 	}
 }
 
-func (qs *QuotaService) fetchOne(ctx context.Context, prov string, force bool, now time.Time) (QuotaCard, bool) {
+func (qs *QuotaService) fetchOne(ctx context.Context, sp QuotaSpec, force bool, now time.Time) (QuotaCard, bool) {
+	prov := sp.ProviderID
 	if !force {
 		qs.mu.Lock()
 		card, ok := qs.cached[prov]
@@ -372,26 +380,10 @@ func (qs *QuotaService) fetchOne(ctx context.Context, prov string, force bool, n
 		}
 	}
 
-	var card QuotaCard
-	var present bool
-	switch prov {
-	case "codex":
-		card, present = qs.probeCodex(ctx, now)
-	case "agy":
-		card, present = qs.probeAgy(ctx, now)
-	case "claude":
-		card, present = qs.probeClaude(ctx, now)
-	case "zai":
-		card, present = qs.probeZai(ctx, now)
-	case "kimi":
-		card, present = qs.probeKimi(ctx, now)
-	case "deepseek":
-		card, present = qs.probeDeepSeek(ctx, now)
-	case "devin":
-		card, present = qs.probeDevin(ctx, now)
-	case "grok":
-		card, present = qs.probeGrok(ctx, now)
+	if sp.Probe == nil {
+		return QuotaCard{}, false
 	}
+	card, present := sp.Probe(qs, ctx, now)
 	if !present {
 		return QuotaCard{}, false
 	}

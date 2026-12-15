@@ -267,6 +267,7 @@ func TestQuotaProbesAndHistory(t *testing.T) {
 	qs.dshHomeFn = func() string { return emptyDir }
 	qs.devinCredPathFn = func() string { return filepath.Join(emptyDir, "missing.toml") }
 	qs.grokHomeFn = func() string { return emptyDir }
+	qs.geminiHomeFn = func() string { return emptyDir }
 	qs.envLookupFn = func(string) string { return "" }
 	qs.lookPathFn = func(file string) (string, error) { return "/usr/local/bin/" + file, nil }
 	agyResetISO := time.Now().Add(2 * time.Hour).UTC().Format(time.RFC3339)
@@ -381,6 +382,7 @@ func TestExtraQuotaAndBalanceProbes(t *testing.T) {
 	qs.dshHomeFn = func() string { return dshDir }
 	qs.devinCredPathFn = func() string { return devinCred }
 	qs.grokHomeFn = func() string { return grokDir }
+	qs.geminiHomeFn = func() string { return emptyDir }
 	qs.envLookupFn = func(string) string { return "" }
 	qs.lookPathFn = func(file string) (string, error) {
 		if file == "devin" || file == "grok" {
@@ -465,6 +467,7 @@ func TestClaudeUsageOveragesExtraAndPassiveFallback(t *testing.T) {
 	qs.dshHomeFn = func() string { return emptyDir }
 	qs.devinCredPathFn = func() string { return filepath.Join(emptyDir, "missing.toml") }
 	qs.grokHomeFn = func() string { return emptyDir }
+	qs.geminiHomeFn = func() string { return emptyDir }
 	qs.envLookupFn = func(string) string { return "" }
 	qs.lookPathFn = func(file string) (string, error) {
 		if file == "claude" {

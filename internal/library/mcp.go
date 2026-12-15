@@ -290,7 +290,7 @@ func buildJSONMCPEntry(format mcpFormat, s MCPServer) (map[string]any, bool) {
 				e["env"] = cloneStringMap(s.Env)
 			}
 		}
-	case fmtDevin:
+	case fmtDevin, fmtKimi:
 		e["transport"] = normalizeTransport(s)
 		if s.Remote() {
 			e["url"] = s.URL
@@ -303,6 +303,9 @@ func buildJSONMCPEntry(format mcpFormat, s MCPServer) (map[string]any, bool) {
 			if len(s.Env) > 0 {
 				e["env"] = cloneStringMap(s.Env)
 			}
+		}
+		if format == fmtKimi && s.CallTimeout > 0 {
+			e["toolTimeoutMs"] = s.CallTimeout * 1000
 		}
 	case fmtOpenCode:
 		if s.Remote() {

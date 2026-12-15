@@ -1,0 +1,196 @@
+package usage
+
+import (
+	"context"
+	"strings"
+	"time"
+)
+
+// QuotaMode describes how a built-in CLI harness participates in the Usage quota dashboard.
+type QuotaMode string
+
+const (
+	// QuotaModeDirect means this provider exposes a direct quota/balance probe card.
+	QuotaModeDirect QuotaMode = "direct"
+	// QuotaModeDelegated means this harness is a multi-provider BYOK shell whose quota belongs
+	// to its configured upstream provider(s) rather than a standalone harness account endpoint.
+	QuotaModeDelegated QuotaMode = "delegated"
+)
+
+// QuotaSpec is the single registry entry connecting a runtime.BuiltinSpecs() CLI (or a
+// standalone upstream plan like "zai") to QuotaService probing and cache invalidation.
+// Every CLI in runtime.BuiltinSpecs() MUST appear in BuiltinQuotaSpecs() (enforced by
+// TestAllBuiltinHarnessesUsageParity).
+type QuotaSpec struct {
+	// SpecID matches runtime.BuiltinSpecs().ID; empty for standalone plans not tied to one CLI.
+	SpecID string
+	// ProviderID is the QuotaCard.Provider key and cache key (only for QuotaModeDirect).
+	ProviderID string
+	// Aliases are extra names accepted by InvalidateProvider / onlyProvider (e.g. "antigravity" -> "agy").
+	Aliases []string
+	// Mode declares whether this entry probes directly or delegates quota to upstream providers.
+	Mode QuotaMode
+	// DelegatedNote explains why a QuotaModeDelegated harness has no standalone quota endpoint.
+	DelegatedNote string
+	// InvalidateProviders lists cache keys cleared when this harness switches accounts.
+	InvalidateProviders []string
+	// Probe fetches live quota windows for QuotaModeDirect entries.
+	Probe func(qs *QuotaService, ctx context.Context, now time.Time) (QuotaCard, bool)
+}
+
+// BuiltinQuotaSpecs returns the exhaustive ordered list of quota specs aligned with
+// runtime.BuiltinSpecs() plus standalone upstream plans (zai).
+func BuiltinQuotaSpecs() []QuotaSpec {
+	return []QuotaSpec{
+		{
+			SpecID:              "codex",
+			ProviderID:          "codex",
+			Mode:                QuotaModeDirect,
+			InvalidateProviders: []string{"codex"},
+			Probe:               (*QuotaService).probeCodex,
+		},
+		{
+			SpecID:              "antigravity",
+			ProviderID:          "agy",
+			Aliases:             []string{"antigravity"},
+			Mode:                QuotaModeDirect,
+			InvalidateProviders: []string{"agy"},
+			Probe:               (*QuotaService).probeAgy,
+		},
+		{
+			SpecID:              "claude",
+			ProviderID:          "claude",
+			Mode:                QuotaModeDirect,
+			InvalidateProviders: []string{"claude"},
+			Probe:               (*QuotaService).probeClaude,
+		},
+		{
+			// Standalone Zhipu / Z.ai GLM Coding Plan (discovered from env or Pi auth.json).
+			ProviderID:          "zai",
+			Mode:                QuotaModeDirect,
+			InvalidateProviders: []string{"zai"},
+			Probe:               (*QuotaService).probeZai,
+		},
+		{
+			SpecID:              "kimi",
+			ProviderID:          "kimi",
+			Mode:                QuotaModeDirect,
+			InvalidateProviders: []string{"kimi"},
+			Probe:               (*QuotaService).probeKimi,
+		},
+		{
+			SpecID:              "deepseek",
+			ProviderID:          "deepseek",
+			Aliases:             []string{"dsh"},
+			Mode:                QuotaModeDirect,
+			InvalidateProviders: []string{"deepseek"},
+			Probe:               (*QuotaService).probeDeepSeek,
+		},
+		{
+			SpecID:              "devin",
+			ProviderID:          "devin",
+			Mode:                QuotaModeDirect,
+			InvalidateProviders: []string{"devin"},
+			Probe:               (*QuotaService).probeDevin,
+		},
+		{
+			SpecID:              "grok",
+			ProviderID:          "grok",
+			Mode:                QuotaModeDirect,
+			InvalidateProviders: []string{"grok"},
+			Probe:               (*QuotaService).probeGrok,
+		},
+		{
+			SpecID:              "gemini",
+			ProviderID:          "gemini",
+			Mode:                QuotaModeDirect,
+			InvalidateProviders: []string{"gemini"},
+			Probe:               (*QuotaService).probeGemini,
+		},
+		{
+			SpecID:              "pi",
+			Mode:                QuotaModeDelegated,
+			DelegatedNote:       "Pi 是多供应商 BYOK CLI，无独立官方配额接口；其 auth.json 中配置的智谱/GLM Coding Plan 已由 zai 探针自动展示",
+			InvalidateProviders: []string{"zai"},
+		},
+		{
+			SpecID:              "opencode",
+			Mode:                QuotaModeDelegated,
+			DelegatedNote:       "OpenCode 是多供应商 BYOK CLI，无独立官方配额接口；具体模型额度归属其配置的上游供应商（Claude/Codex/DeepSeek/Kimi 等）",
+			InvalidateProviders: []string{"claude", "codex", "deepseek", "kimi", "zai"},
+		},
+	}
+}
+
+func directQuotaSpecs() []QuotaSpec {
+	all := BuiltinQuotaSpecs()
+	out := make([]QuotaSpec, 0, len(all))
+	for _, sp := range all {
+		if sp.Mode == QuotaModeDirect && sp.ProviderID != "" && sp.Probe != nil {
+			out = append(out, sp)
+		}
+	}
+	return out
+}
+
+func findDirectQuotaSpec(providerOrAlias string) (QuotaSpec, bool) {
+	key := strings.ToLower(strings.TrimSpace(providerOrAlias))
+	if key == "" {
+		return QuotaSpec{}, false
+	}
+	for _, sp := range BuiltinQuotaSpecs() {
+		if sp.Mode != QuotaModeDirect {
+			continue
+		}
+		if matchesQuotaKey(sp, key) {
+			return sp, true
+		}
+	}
+	return QuotaSpec{}, false
+}
+
+func matchesQuotaKey(sp QuotaSpec, key string) bool {
+	if strings.EqualFold(sp.ProviderID, key) || (sp.SpecID != "" && strings.EqualFold(sp.SpecID, key)) {
+		return true
+	}
+	for _, a := range sp.Aliases {
+		if strings.EqualFold(a, key) {
+			return true
+		}
+	}
+	return false
+}
+
+// ResolveInvalidateTargets maps a runtime adapter ID or quota provider ID (e.g. "antigravity",
+// "pi", "codex") to all QuotaService cache keys that must be invalidated on account switch.
+func ResolveInvalidateTargets(id string) []string {
+	key := strings.ToLower(strings.TrimSpace(id))
+	if key == "" {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	add := func(p string) {
+		p = strings.ToLower(strings.TrimSpace(p))
+		if p != "" && !seen[p] {
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	matched := false
+	for _, sp := range BuiltinQuotaSpecs() {
+		if matchesQuotaKey(sp, key) {
+			matched = true
+			if sp.ProviderID != "" {
+				add(sp.ProviderID)
+			}
+			for _, inv := range sp.InvalidateProviders {
+				add(inv)
+			}
+		}
+	}
+	if !matched {
+		add(key)
+	}
+	return out
+}

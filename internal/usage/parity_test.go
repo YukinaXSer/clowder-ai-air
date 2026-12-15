@@ -1,0 +1,164 @@
+package usage
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	clowderruntime "github.com/liu-zhengdong/clowder-ai/internal/runtime"
+)
+
+// TestAllBuiltinHarnessesUsageParity is a structural enforcement guard:
+// whenever a new built-in CLI is added to runtime.BuiltinSpecs(), this test FAILS
+// unless internal/usage explicitly registers a QuotaSpec for it (either QuotaModeDirect
+// with a working Probe, or QuotaModeDelegated with an explicit DelegatedNote).
+func TestAllBuiltinHarnessesUsageParity(t *testing.T) {
+	specs := clowderruntime.BuiltinSpecs()
+	if len(specs) == 0 {
+		t.Fatal("runtime.BuiltinSpecs() returned empty list")
+	}
+
+	quotaSpecs := BuiltinQuotaSpecs()
+	bySpecID := map[string]QuotaSpec{}
+	seenProvider := map[string]bool{}
+	for _, qs := range quotaSpecs {
+		if qs.ProviderID != "" {
+			if seenProvider[qs.ProviderID] {
+				t.Errorf("duplicate QuotaSpec ProviderID %q", qs.ProviderID)
+			}
+			seenProvider[qs.ProviderID] = true
+		}
+		if qs.SpecID != "" {
+			if _, dup := bySpecID[qs.SpecID]; dup {
+				t.Errorf("duplicate QuotaSpec SpecID %q", qs.SpecID)
+			}
+			bySpecID[qs.SpecID] = qs
+		}
+	}
+
+	specIDs := map[string]bool{}
+	for _, sp := range specs {
+		specIDs[sp.ID] = true
+		qsp, ok := bySpecID[sp.ID]
+		if !ok {
+			t.Errorf("CLI %q (%s) 已注册在 runtime.BuiltinSpecs()，但缺少 internal/usage BuiltinQuotaSpecs() 登记；禁止静默遗漏内置 CLI", sp.ID, sp.Label)
+			continue
+		}
+		switch qsp.Mode {
+		case QuotaModeDirect:
+			if strings.TrimSpace(qsp.ProviderID) == "" || qsp.Probe == nil {
+				t.Errorf("CLI %q 声明 QuotaModeDirect，但缺少 ProviderID 或 Probe 函数", sp.ID)
+			}
+		case QuotaModeDelegated:
+			if strings.TrimSpace(qsp.DelegatedNote) == "" {
+				t.Errorf("CLI %q 声明 QuotaModeDelegated，但缺少 DelegatedNote 说明", sp.ID)
+			}
+		default:
+			t.Errorf("CLI %q 的 QuotaSpec Mode=%q 非法", sp.ID, qsp.Mode)
+		}
+	}
+
+	// Ensure no orphan SpecID exists outside runtime.BuiltinSpecs().
+	for _, qsp := range quotaSpecs {
+		if qsp.SpecID != "" && !specIDs[qsp.SpecID] {
+			t.Errorf("orphan QuotaSpec SpecID %q is not present in runtime.BuiltinSpecs()", qsp.SpecID)
+		}
+	}
+
+	// Verify InvalidateProvider alias resolution (e.g. switching "antigravity" clears "agy",
+	// switching "pi" clears "zai").
+	svc := NewQuotaService(nil)
+	now := time.Now().UTC()
+	svc.mu.Lock()
+	svc.cached["agy"] = QuotaCard{Provider: "agy", Name: "Antigravity"}
+	svc.cachedAt["agy"] = now
+	svc.cached["zai"] = QuotaCard{Provider: "zai", Name: "GLM Coding Plan"}
+	svc.cachedAt["zai"] = now
+	svc.mu.Unlock()
+
+	svc.InvalidateProvider("antigravity")
+	svc.mu.Lock()
+	_, agyStillCached := svc.cached["agy"]
+	svc.mu.Unlock()
+	if agyStillCached {
+		t.Fatalf("InvalidateProvider(\"antigravity\") failed to clear \"agy\" quota cache")
+	}
+
+	svc.InvalidateProvider("pi")
+	svc.mu.Lock()
+	_, zaiStillCached := svc.cached["zai"]
+	svc.mu.Unlock()
+	if zaiStillCached {
+		t.Fatalf("InvalidateProvider(\"pi\") failed to clear \"zai\" quota cache")
+	}
+}
+
+func TestProbeGeminiQuota(t *testing.T) {
+	resetAt := time.Now().UTC().Add(4 * time.Hour).Truncate(time.Second)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer gem-access-123" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch {
+		case strings.HasSuffix(r.URL.Path, ":loadCodeAssist"):
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"cloudaicompanionProject": "demo-gcp-proj",
+				"currentTier": map[string]any{
+					"id":   "standard-tier",
+					"name": "Code Assist Standard",
+				},
+			})
+		case strings.HasSuffix(r.URL.Path, ":retrieveUserQuota"):
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"buckets": []map[string]any{
+					{
+						"modelId":           "gemini-2.5-pro",
+						"remainingFraction": 0.72,
+						"resetTime":         resetAt.Format(time.RFC3339),
+					},
+					{
+						"modelId":           "gemini-2.5-pro_vertex",
+						"remainingFraction": 0.5,
+					},
+				},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	gemDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(gemDir, "oauth_creds.json"), []byte(`{"access_token":"gem-access-123"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gemDir, "google_accounts.json"), []byte(`{"active":"dev@example.com"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	svc := NewQuotaService(nil)
+	svc.geminiBaseURL = srv.URL
+	svc.geminiHomeFn = func() string { return gemDir }
+	svc.envLookupFn = func(string) string { return "" }
+
+	card, ok := svc.probeGemini(context.Background(), time.Now().UTC())
+	if !ok {
+		t.Fatalf("expected gemini card present")
+	}
+	if card.Error != "" {
+		t.Fatalf("unexpected gemini error: %s", card.Error)
+	}
+	if card.Account != "dev@example.com" || card.Plan != "Code Assist Standard" {
+		t.Fatalf("unexpected account/plan: %+v", card)
+	}
+	if len(card.Windows) != 1 || card.Windows[0].Name != "gemini-2.5-pro" || card.Windows[0].UsedPercent != 28 {
+		t.Fatalf("unexpected gemini windows: %+v", card.Windows)
+	}
+}

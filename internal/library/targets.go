@@ -17,6 +17,7 @@ const (
 	fmtGemini      mcpFormat = "gemini"      // mcpServers.{name} with httpUrl for http
 	fmtAntigravity mcpFormat = "antigravity" // mcpServers.{name} with serverUrl for remote
 	fmtDevin       mcpFormat = "devin"       // mcpServers.{name} with transport: stdio|http|sse
+	fmtKimi        mcpFormat = "kimi"        // mcpServers.{name} with transport/url/headers/command/args/env + toolTimeoutMs
 	fmtDsh         mcpFormat = "dsh"         // YAML patch list cordis.patch.yml @deepseek-ai/dsh-mcp-client
 	fmtPiNative    mcpFormat = "pi"          // mcpServers.{name} command/args/env or url/headers
 	fmtGrok        mcpFormat = "grok"        // TOML [mcp_servers.{name}]
@@ -54,7 +55,9 @@ var projectSkillsDirs = map[string]string{
 	"antigravity": ".agents/skills",
 	"dsh":         ".agents/skills",
 	"pi":          ".agents/skills",
+	"kimi":        ".agents/skills",
 	"grok":        ".agents/skills",
+	"devin":       ".agents/skills",
 	"cursor":      ".agents/skills",
 	"opencode":    ".agents/skills",
 	"codebuddy":   ".codebuddy/skills",
@@ -67,6 +70,7 @@ var projectMCPFiles = map[string]projectMCPSpec{
 	"agy":         {".agents/mcp_config.json", fmtAntigravity},
 	"antigravity": {".agents/mcp_config.json", fmtAntigravity},
 	"pi":          {".pi/mcp.json", fmtPiNative},
+	"kimi":        {".kimi/mcp.json", fmtKimi},
 	"zcode":       {".zcode/config.json", fmtZCode},
 	"codebuddy":   {".mcp.json", fmtClaude},
 	"cursor":      {".cursor/mcp.json", fmtCursor},
@@ -77,8 +81,11 @@ var projectInstrNames = map[string][]string{
 	"claude":    {"CLAUDE.md", ".claude/CLAUDE.md"},
 	"codex":     {"AGENTS.md", "AGENTS.override.md"},
 	"pi":        {"AGENTS.md", "AGENTS.override.md", "CLAUDE.md"},
+	"kimi":      {"AGENTS.md"},
 	"opencode":  {"AGENTS.md", "CLAUDE.md"},
 	"gemini":    {"GEMINI.md"},
+	"devin":     {"AGENTS.md"},
+	"dsh":       {"AGENTS.md"},
 	"codebuddy": {"CODEBUDDY.md"},
 	"cursor":    {"AGENTS.md"},
 	"grok":      {"AGENTS.md"},
@@ -94,7 +101,19 @@ const cursorFrontmatter = "---\ndescription: Clowder Library instructions\nalway
 // TargetOrder defines canonical display ordering for targets.
 var TargetOrder = []string{
 	"claude", "codex", "agy", "antigravity", "gemini", "devin", "dsh",
-	"pi", "grok", "zcode", "codebuddy", "workbuddy", "cursor", "opencode",
+	"pi", "kimi", "grok", "zcode", "codebuddy", "workbuddy", "cursor", "opencode",
+}
+
+// TargetIDForRuntimeSpec maps a runtime.BuiltinSpecs() ID to its canonical library Target ID.
+// Every built-in CLI in runtime.BuiltinSpecs() MUST map to a detected Target (enforced by
+// TestAllBuiltinHarnessesLibraryParity).
+func TargetIDForRuntimeSpec(specID string) string {
+	switch strings.ToLower(strings.TrimSpace(specID)) {
+	case "deepseek":
+		return "dsh"
+	default:
+		return strings.ToLower(strings.TrimSpace(specID))
+	}
 }
 
 // DetectTargets probes homeDir (and PATH when usePATH is true) for supported local agents.
@@ -266,7 +285,29 @@ func DetectTargets(homeDir string, usePATH bool) []*Target {
 		})
 	}
 
-	// 9. Grok Build
+	// 9. Kimi Code (2.x ~/.kimi-code or legacy kimi-cli ~/.kimi)
+	{
+		dir := filepath.Join(homeDir, ".kimi")
+		if env := strings.TrimSpace(os.Getenv("KIMI_CODE_HOME")); env != "" && usePATH {
+			dir = env
+		} else if hasDir(filepath.Join(homeDir, ".kimi-code")) {
+			dir = filepath.Join(homeDir, ".kimi-code")
+		} else if env := strings.TrimSpace(os.Getenv("KIMI_SHARE_DIR")); env != "" && usePATH {
+			dir = env
+		}
+		installed := hasDir(dir) || hasDir(filepath.Join(homeDir, ".kimi-code")) || hasDir(filepath.Join(homeDir, ".kimi")) || hasBin("kimi")
+		out = append(out, &Target{
+			ID:               "kimi",
+			Name:             "Kimi Code",
+			Installed:        installed,
+			InstructionsPath: filepath.Join(dir, "AGENTS.md"),
+			MCPPath:          filepath.Join(dir, "mcp.json"),
+			MCPFormat:        fmtKimi,
+			SkillsDir:        filepath.Join(dir, "skills"),
+		})
+	}
+
+	// 10. Grok Build
 	{
 		dir := filepath.Join(homeDir, ".grok")
 		if env := strings.TrimSpace(os.Getenv("GROK_HOME")); env != "" && usePATH {

@@ -87,6 +87,11 @@
   color: var(--ink-strong);
 }
 
+.usage-quota-badge-dot.is-gemini {
+  background: rgba(49, 134, 255, 0.12);
+  color: #1a73e8;
+}
+
 :root[data-theme="dark"] .usage-quota-badge-dot.is-zai {
   color: #a5b4fc;
 }
@@ -105,6 +110,10 @@
 
 :root[data-theme="dark"] .usage-quota-badge-dot.is-grok {
   background: rgba(255, 255, 255, 0.1);
+}
+
+:root[data-theme="dark"] .usage-quota-badge-dot.is-gemini {
+  color: #8ab4f8;
 }
 
 .usage-quota-meta {

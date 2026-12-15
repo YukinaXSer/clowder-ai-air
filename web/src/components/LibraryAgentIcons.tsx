@@ -8,6 +8,7 @@ import deepseekIcon from "../assets/agent-icons/deepseek-color.svg";
 import devinIcon from "../assets/agent-icons/devin.svg";
 import geminiIcon from "../assets/agent-icons/geminicli-color.svg";
 import grokIcon from "../assets/agent-icons/grok.svg";
+import kimiIcon from "../assets/agent-icons/kimi.svg";
 import opencodeIcon from "../assets/agent-icons/opencode.svg";
 import piIcon from "../assets/agent-icons/pi.svg";
 import workbuddyIcon from "../assets/agent-icons/workbuddy-color.svg";
@@ -29,6 +30,7 @@ const AGENT_BRAND_ICONS: Record<string, BrandSpec> = {
   devin: { src: devinIcon, mono: true },
   dsh: { src: deepseekIcon },
   pi: { src: piIcon, mono: true },
+  kimi: { src: kimiIcon },
   grok: { src: grokIcon, mono: true },
   zcode: { src: zcodeIcon },
   codebuddy: { src: codebuddyIcon },
