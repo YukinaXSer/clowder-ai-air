@@ -2,11 +2,18 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { Topic, Work } from "../src/lib/api.ts";
 import {
+  parseDesktopBridgeHash,
+  setDesktopBridgeForTest,
+} from "../src/lib/desktopBridge.ts";
+import {
   DEFAULT_NOTIFICATION_PREFS,
   detectTopicAlert,
   detectWorkAlert,
   evaluateAlertDelivery,
+  getDesktopPermissionState,
   normalizeNotificationPrefs,
+  refreshDesktopPermissionState,
+  requestDesktopPermission,
   shouldCoalesceTopicAlert,
 } from "../src/lib/notifications.ts";
 
@@ -271,4 +278,77 @@ test("normalizeNotificationPrefs: safely handles malformed or partial stored pay
   assert.equal(partial.soundVolume, "medium");
   assert.equal(partial.events.done, false);
   assert.equal(partial.events.ping, true);
+});
+
+test("parseDesktopBridgeHash: accepts valid loopback payload and rejects invalid/remote URLs", () => {
+  const encode = (obj: unknown) =>
+    `#__clowder_desktop=${Buffer.from(JSON.stringify(obj), "utf8").toString("base64url")}`;
+
+  const parsed = parseDesktopBridgeHash(
+    encode({
+      bridgeUrl: "http://127.0.0.1:54321/",
+      token: "secret-token",
+      platform: "darwin",
+      canOpenSettings: true,
+    }),
+  );
+  assert.deepEqual(parsed, {
+    bridgeUrl: "http://127.0.0.1:54321",
+    token: "secret-token",
+    platform: "darwin",
+    canOpenSettings: true,
+  });
+
+  assert.equal(parseDesktopBridgeHash(""), null);
+  assert.equal(parseDesktopBridgeHash("#other=123"), null);
+  assert.equal(parseDesktopBridgeHash("#__clowder_desktop=%%%not-base64"), null);
+  assert.equal(
+    parseDesktopBridgeHash(
+      encode({ bridgeUrl: "https://evil.example", token: "abc", platform: "darwin" }),
+    ),
+    null,
+  );
+  assert.equal(
+    parseDesktopBridgeHash(encode({ bridgeUrl: "http://127.0.0.1:54321", token: "" })),
+    null,
+  );
+});
+
+test("desktop bridge permission flow bypasses browser Notification API", async () => {
+  const origFetch = globalThis.fetch;
+  const calls: { url: string; method?: string; token?: string }[] = [];
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    const headers = (init?.headers ?? {}) as Record<string, string>;
+    calls.push({ url, method: init?.method, token: headers["X-Clowder-Desktop-Token"] });
+    if (url.endsWith("/permission")) {
+      return new Response(JSON.stringify({ state: "default" }), { status: 200 });
+    }
+    if (url.endsWith("/permission/request")) {
+      return new Response(JSON.stringify({ state: "granted" }), { status: 200 });
+    }
+    return new Response("not found", { status: 404 });
+  }) as typeof fetch;
+
+  setDesktopBridgeForTest({
+    bridgeUrl: "http://127.0.0.1:59999",
+    token: "tok-123",
+    platform: "darwin",
+    canOpenSettings: true,
+  });
+
+  try {
+    assert.equal(await refreshDesktopPermissionState(), "default");
+    assert.equal(getDesktopPermissionState(), "default");
+
+    assert.equal(await requestDesktopPermission(), "granted");
+    assert.equal(getDesktopPermissionState(), "granted");
+
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0].token, "tok-123");
+    assert.equal(calls[1].method, "POST");
+  } finally {
+    setDesktopBridgeForTest(null);
+    globalThis.fetch = origFetch;
+  }
 });

@@ -51,6 +51,7 @@ func main() {
 
 	var quitting atomic.Bool
 	var mainWin *application.WebviewWindow
+	var bridge *desktopBridge
 
 	showMainWindow := func() {
 		if mainWin == nil {
@@ -63,10 +64,22 @@ func main() {
 		mainWin.Focus()
 	}
 
+	safeNotifier := newSafeNotificationService()
+	var bridgeErr error
+	bridge, bridgeErr = startDesktopBridge(backend.URL, safeNotifier, showMainWindow)
+	if bridgeErr != nil {
+		log.Printf("warn: desktop notification bridge unavailable: %v", bridgeErr)
+	} else {
+		safeNotifier.SetClickHandler(bridge.EmitNotificationClick)
+	}
+
 	app := application.New(application.Options{
 		Name:        "Clowder AI",
 		Description: "本地多 Agent 协作工作台",
 		Icon:        appIcon,
+		Services: []application.Service{
+			application.NewService(safeNotifier),
+		},
 		Mac: application.MacOptions{
 			ApplicationShouldTerminateAfterLastWindowClosed: false,
 		},
@@ -82,6 +95,9 @@ func main() {
 		},
 		OnShutdown: func() {
 			quitting.Store(true)
+			if bridge != nil {
+				_ = bridge.Close()
+			}
 			if backend.Instance != nil {
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				defer cancel()
@@ -93,10 +109,15 @@ func main() {
 	// Standard app menu ensures Cmd+C/V/X/A/Z/Q work properly inside macOS WKWebView.
 	app.Menu.Set(application.DefaultApplicationMenu())
 
+	windowURL := backend.URL
+	if bridge != nil {
+		windowURL = bridge.WindowURL(backend.URL)
+	}
+
 	mainWin = app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Name:             "main",
 		Title:            "Clowder AI",
-		URL:              backend.URL,
+		URL:              windowURL,
 		Width:            1360,
 		Height:           860,
 		MinWidth:         960,

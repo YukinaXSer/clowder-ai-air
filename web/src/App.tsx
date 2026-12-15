@@ -46,6 +46,7 @@ import {
   installAudioUnlocker,
   loadNotificationPrefs,
   normalizeNotificationPrefs,
+  refreshDesktopPermissionState,
   saveNotificationPrefs,
   updateBrowserAttentionBadge,
   type FocusContext,
@@ -565,6 +566,20 @@ export function App() {
       }
     };
   }, [openTopicById, openWorkView, selectCenterTab]);
+
+  useEffect(() => {
+    const syncNativePerm = () => {
+      if (document.visibilityState === "visible") {
+        void refreshDesktopPermissionState();
+      }
+    };
+    window.addEventListener("focus", syncNativePerm);
+    document.addEventListener("visibilitychange", syncNativePerm);
+    return () => {
+      window.removeEventListener("focus", syncNativePerm);
+      document.removeEventListener("visibilitychange", syncNativePerm);
+    };
+  }, []);
 
   useEffect(() => {
     if (!activeTopicId || worksOpen || libraryOpen || usageOpen || creatingNewTopic) return;

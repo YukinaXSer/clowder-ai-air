@@ -27,9 +27,17 @@ import {
   type Project,
 } from "../lib/api";
 import {
+  getDesktopBridgeInfo,
+  isDesktopApp,
+  openDesktopNotificationSettings,
+} from "../lib/desktopBridge";
+import {
   getDesktopPermissionState,
   playAlertSound,
+  refreshDesktopPermissionState,
   requestDesktopPermission,
+  sendPreviewDesktopNotification,
+  subscribeDesktopPermissionChange,
   type DesktopPermissionState,
   type NotificationKind,
   type NotificationPrefs,
@@ -128,15 +136,27 @@ export function SettingsModal({
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose, openPop]);
 
+  const desktopApp = isDesktopApp();
+  const canOpenDesktopSettings = Boolean(getDesktopBridgeInfo()?.canOpenSettings);
+
   useEffect(() => {
-    const syncPerm = () => setDesktopPerm(getDesktopPermissionState());
+    const syncPerm = () => {
+      if (desktopApp) {
+        void refreshDesktopPermissionState().then(setDesktopPerm);
+      } else {
+        setDesktopPerm(getDesktopPermissionState());
+      }
+    };
+    syncPerm();
+    const unsub = subscribeDesktopPermissionChange(setDesktopPerm);
     window.addEventListener("focus", syncPerm);
     document.addEventListener("visibilitychange", syncPerm);
     return () => {
+      unsub();
       window.removeEventListener("focus", syncPerm);
       document.removeEventListener("visibilitychange", syncPerm);
     };
-  }, []);
+  }, [desktopApp]);
 
   const handleEnableDesktop = async () => {
     setTestNoticeMsg("");
@@ -144,41 +164,51 @@ export function SettingsModal({
     setDesktopPerm(res);
     if (res === "granted") {
       onChangeNotificationPrefs({ ...notificationPrefs, desktopEnabled: true, muted: false });
-      try {
-        const n = new Notification("Clowder AI 桌面通知已开启", {
-          body: "当成员 @你、运行出错或后台任务完成时，会在这里提醒你。",
-          icon: "/favicon-32x32.png",
-          silent: true,
-        });
-        window.setTimeout(() => n.close(), 4500);
-      } catch {
-        // ignore
-      }
+      await sendPreviewDesktopNotification({
+        title: "Clowder AI 桌面通知已开启",
+        body: "当成员 @你、运行出错或后台任务完成时，会在这里提醒你。",
+        autoCloseMs: 4500,
+      });
     } else if (res === "denied") {
-      setTestNoticeMsg("浏览器已拦截通知权限，请点地址栏左侧图标重新允许");
+      setTestNoticeMsg(
+        desktopApp
+          ? canOpenDesktopSettings
+            ? "系统通知权限未开启，请点右侧「打开系统设置」重新允许"
+            : "系统通知权限已关闭，请在系统设置中允许 Clowder AI 发送通知"
+          : "浏览器已拦截通知权限，请点地址栏左侧图标重新允许",
+      );
     }
   };
 
-  const handleTestDesktop = () => {
+  const handleOpenDesktopSettings = async () => {
     setTestNoticeMsg("");
-    if (desktopPerm !== "granted" || typeof Notification === "undefined") return;
-    try {
-      const n = new Notification("测试通知 · Clowder AI", {
-        body: "Claude @了你：这是一条桌面通知预览，点击可回到猫咖窗口",
-        icon: "/favicon-32x32.png",
-        silent: true,
-      });
-      n.onclick = () => {
-        window.focus();
-        n.close();
-      };
+    const ok = await openDesktopNotificationSettings();
+    if (ok) {
+      setTestNoticeMsg("已打开系统通知设置，允许 Clowder AI 后返回窗口即自动生效");
+    } else {
+      setTestNoticeMsg("无法自动打开系统设置，请手动前往「系统设置 → 通知 → Clowder AI」开启");
+    }
+  };
+
+  const handleTestDesktop = async () => {
+    setTestNoticeMsg("");
+    if (desktopPerm !== "granted") return;
+    const ok = await sendPreviewDesktopNotification({
+      title: "测试通知 · Clowder AI",
+      body: "Claude @了你：这是一条桌面通知预览，点击可回到猫咖窗口",
+    });
+    if (ok) {
       if (notificationPrefs.soundEnabled) {
         playAlertSound("ping", notificationPrefs.soundVolume);
       }
       setTestNoticeMsg("已发送测试通知");
       window.setTimeout(() => setTestNoticeMsg(""), 2600);
-    } catch {
-      setTestNoticeMsg("发送失败，请检查系统通知中心是否开启了浏览器提醒");
+    } else {
+      setTestNoticeMsg(
+        desktopApp
+          ? "发送失败，请检查系统通知设置是否允许 Clowder AI 提醒"
+          : "发送失败，请检查系统通知中心是否开启了浏览器提醒",
+      );
     }
   };
 
@@ -210,15 +240,23 @@ export function SettingsModal({
       case "granted":
         return notificationPrefs.desktopEnabled
           ? "已授权，后台触发提醒时弹出系统通知，点击直达对应话题"
-          : "已获浏览器授权，当前已关闭桌面弹窗";
+          : desktopApp
+            ? "已获系统通知授权，当前已关闭桌面弹窗"
+            : "已获浏览器授权，当前已关闭桌面弹窗";
       case "default":
-        return "首次开启时请求浏览器权限，未授权前仅播放提示音与标题角标";
+        return desktopApp
+          ? "首次开启时将请求系统通知权限，未授权前仅播放提示音"
+          : "首次开启时请求浏览器权限，未授权前仅播放提示音与标题角标";
       case "denied":
-        return "已被浏览器拦截，请在地址栏左侧站点设置中重新允许通知";
+        return desktopApp
+          ? "系统已关闭 Clowder AI 通知权限，请在系统设置中重新允许"
+          : "已被浏览器拦截，请在地址栏左侧站点设置中重新允许通知";
       case "insecure":
         return "当前为非 HTTPS / 非 localhost 访问，浏览器禁用桌面通知（提示音与标题角标仍可用）";
       default:
-        return "当前浏览器不支持桌面通知 API";
+        return desktopApp
+          ? "当前运行方式不支持系统通知，请通过已安装的桌面应用打开"
+          : "当前浏览器不支持桌面通知 API";
     }
   })();
 
@@ -1042,7 +1080,7 @@ export function SettingsModal({
                   <div className="settings-row">
                     <div style={{ minWidth: 0 }}>
                       <div style={{ fontWeight: 500, color: "var(--ink-strong)" }}>
-                        浏览器桌面通知
+                        {desktopApp ? "系统桌面通知" : "浏览器桌面通知"}
                       </div>
                       <div style={{ fontSize: 12, color: "var(--ink-3)" }}>{desktopSubtext}</div>
                       {testNoticeMsg && (
@@ -1058,7 +1096,7 @@ export function SettingsModal({
                             <button
                               type="button"
                               className="btn sm"
-                              onClick={handleTestDesktop}
+                              onClick={() => void handleTestDesktop()}
                             >
                               <Bell size={12} />
                               <span>测试</span>
@@ -1100,9 +1138,22 @@ export function SettingsModal({
                           <Bell size={12} />
                           <span>授权并开启</span>
                         </button>
+                      ) : desktopPerm === "denied" && desktopApp && canOpenDesktopSettings ? (
+                        <button
+                          type="button"
+                          className="btn sm"
+                          onClick={() => void handleOpenDesktopSettings()}
+                        >
+                          <Settings size={12} />
+                          <span>打开系统设置</span>
+                        </button>
                       ) : (
                         <span className="notify-perm-tag">
-                          {desktopPerm === "denied" ? "已拦截" : "不可用"}
+                          {desktopPerm === "denied"
+                            ? desktopApp
+                              ? "系统已关闭"
+                              : "已拦截"
+                            : "不可用"}
                         </span>
                       )}
                     </div>

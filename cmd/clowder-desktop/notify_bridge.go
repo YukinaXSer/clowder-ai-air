@@ -1,0 +1,585 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"net/url"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/wailsapp/wails/v3/pkg/services/notifications"
+)
+
+const (
+	permGranted     = "granted"
+	permDenied      = "denied"
+	permDefault     = "default"
+	permUnsupported = "unsupported"
+
+	desktopBridgeHashPrefix = "__clowder_desktop="
+	desktopBridgeTokenHdr   = "X-Clowder-Desktop-Token"
+)
+
+type notifySendRequest struct {
+	ID          string `json:"id"`
+	Title       string `json:"title"`
+	Body        string `json:"body"`
+	Tag         string `json:"tag"`
+	Silent      bool   `json:"silent"`
+	Kind        string `json:"kind"`
+	TopicID     string `json:"topicId"`
+	WorkID      string `json:"workId"`
+	WorkVersion int    `json:"workVersion"`
+}
+
+type notifyClearRequest struct {
+	Tag string `json:"tag"`
+}
+
+type notificationClickEvent struct {
+	Kind        string `json:"kind,omitempty"`
+	TopicID     string `json:"topicId,omitempty"`
+	WorkID      string `json:"workId,omitempty"`
+	WorkVersion int    `json:"workVersion,omitempty"`
+}
+
+type nativeNotifier interface {
+	PermissionState() string
+	RequestPermission() string
+	Send(req notifySendRequest) error
+	Clear(tag string) error
+	CanOpenSettings() bool
+	OpenSettings() error
+}
+
+// safeNotificationService wraps Wails' native NotificationService so startup
+// failure (e.g. running unbundled `go run` on macOS or headless Linux without
+// D-Bus) never prevents the desktop window from opening.
+type safeNotificationService struct {
+	ns        *notifications.NotificationService
+	available atomic.Bool
+
+	mu      sync.RWMutex
+	onClick func(notificationClickEvent)
+}
+
+func newSafeNotificationService() *safeNotificationService {
+	s := &safeNotificationService{
+		ns: notifications.New(),
+	}
+	s.ns.OnNotificationResponse(func(result notifications.NotificationResult) {
+		if result.Error != nil {
+			log.Printf("warn: desktop notification response error: %v", result.Error)
+			return
+		}
+		ev := clickEventFromUserInfo(result.Response.UserInfo)
+		s.mu.RLock()
+		cb := s.onClick
+		s.mu.RUnlock()
+		if cb != nil {
+			cb(ev)
+		}
+	})
+	return s
+}
+
+func (s *safeNotificationService) SetClickHandler(fn func(notificationClickEvent)) {
+	s.mu.Lock()
+	s.onClick = fn
+	s.mu.Unlock()
+}
+
+func (s *safeNotificationService) ServiceName() string {
+	return "clowder/safe-notifications"
+}
+
+func (s *safeNotificationService) ServiceStartup(ctx context.Context, options application.ServiceOptions) error {
+	if err := s.ns.ServiceStartup(ctx, options); err != nil {
+		log.Printf("warn: native desktop notifications unavailable: %v", err)
+		s.available.Store(false)
+		return nil
+	}
+	s.available.Store(true)
+	return nil
+}
+
+func (s *safeNotificationService) ServiceShutdown() error {
+	if !s.available.Load() {
+		return nil
+	}
+	return s.ns.ServiceShutdown()
+}
+
+func (s *safeNotificationService) PermissionState() string {
+	if !s.available.Load() {
+		return permUnsupported
+	}
+	return queryNativePermissionState(s.ns)
+}
+
+func (s *safeNotificationService) RequestPermission() string {
+	if !s.available.Load() {
+		return permUnsupported
+	}
+	granted, err := s.ns.RequestNotificationAuthorization()
+	if err != nil {
+		log.Printf("warn: request native notification authorization: %v", err)
+	}
+	// Re-query the exact OS authorization state when available so macOS can
+	// distinguish between granted and denied accurately.
+	state := queryNativePermissionState(s.ns)
+	if state == permDefault && !granted {
+		return permDenied
+	}
+	if granted && state != permGranted {
+		return permGranted
+	}
+	return state
+}
+
+func (s *safeNotificationService) Send(req notifySendRequest) error {
+	if !s.available.Load() {
+		return fmt.Errorf("native notifications unavailable")
+	}
+	title := strings.TrimSpace(req.Title)
+	if title == "" {
+		return fmt.Errorf("notification title cannot be empty")
+	}
+	id := strings.TrimSpace(req.ID)
+	if id == "" {
+		id = strings.TrimSpace(req.Tag)
+	}
+	if id == "" {
+		id = fmt.Sprintf("clowder-%d", time.Now().UnixNano())
+	}
+
+	userInfo := map[string]any{}
+	if req.Kind != "" {
+		userInfo["kind"] = req.Kind
+	}
+	if req.TopicID != "" {
+		userInfo["topicId"] = req.TopicID
+	}
+	if req.WorkID != "" {
+		userInfo["workId"] = req.WorkID
+	}
+	if req.WorkVersion > 0 {
+		userInfo["workVersion"] = strconv.Itoa(req.WorkVersion)
+	}
+
+	opts := notifications.NotificationOptions{
+		ID:       id,
+		Title:    title,
+		Body:     req.Body,
+		ThreadID: strings.TrimSpace(req.Tag),
+		Data:     userInfo,
+	}
+	if req.Silent {
+		opts.Sound = &notifications.NotificationSound{Silent: true}
+	}
+	return s.ns.SendNotification(opts)
+}
+
+func (s *safeNotificationService) Clear(tag string) error {
+	if !s.available.Load() {
+		return nil
+	}
+	tag = strings.TrimSpace(tag)
+	if tag == "" {
+		return nil
+	}
+	_ = s.ns.RemoveDeliveredNotification(tag)
+	_ = s.ns.RemovePendingNotification(tag)
+	_ = s.ns.RemoveNotification(tag)
+	return nil
+}
+
+func (s *safeNotificationService) CanOpenSettings() bool {
+	return canOpenOSNotificationSettings()
+}
+
+func (s *safeNotificationService) OpenSettings() error {
+	return openOSNotificationSettings()
+}
+
+func clickEventFromUserInfo(info map[string]any) notificationClickEvent {
+	var ev notificationClickEvent
+	if info == nil {
+		return ev
+	}
+	if v, ok := info["kind"].(string); ok {
+		ev.Kind = v
+	}
+	if v, ok := info["topicId"].(string); ok {
+		ev.TopicID = v
+	}
+	if v, ok := info["workId"].(string); ok {
+		ev.WorkID = v
+	}
+	switch v := info["workVersion"].(type) {
+	case float64:
+		ev.WorkVersion = int(v)
+	case int:
+		ev.WorkVersion = v
+	case string:
+		if n, err := strconv.Atoi(v); err == nil {
+			ev.WorkVersion = n
+		}
+	}
+	return ev
+}
+
+// desktopBridge exposes native desktop notification capabilities to the web UI
+// running inside the Wails webview via an authenticated loopback HTTP server.
+type desktopBridge struct {
+	server        *http.Server
+	baseURL       string
+	token         string
+	allowedOrigin string
+	notifier      nativeNotifier
+	onFocus       func()
+
+	mu      sync.Mutex
+	clients map[chan notificationClickEvent]struct{}
+	closed  bool
+}
+
+type desktopBridgeBootstrap struct {
+	BridgeURL       string `json:"bridgeUrl"`
+	Token           string `json:"token"`
+	Platform        string `json:"platform"`
+	CanOpenSettings bool   `json:"canOpenSettings"`
+}
+
+func startDesktopBridge(backendURL string, notifier nativeNotifier, onFocus func()) (*desktopBridge, error) {
+	origin, err := extractOrigin(backendURL)
+	if err != nil {
+		return nil, fmt.Errorf("parse backend origin: %w", err)
+	}
+	token, err := generateBridgeToken()
+	if err != nil {
+		return nil, fmt.Errorf("generate bridge token: %w", err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, fmt.Errorf("listen desktop bridge: %w", err)
+	}
+
+	b := &desktopBridge{
+		baseURL:       "http://" + ln.Addr().String(),
+		token:         token,
+		allowedOrigin: origin,
+		notifier:      notifier,
+		onFocus:       onFocus,
+		clients:       make(map[chan notificationClickEvent]struct{}),
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/permission", b.handlePermission)
+	mux.HandleFunc("/permission/request", b.handlePermissionRequest)
+	mux.HandleFunc("/notify", b.handleNotify)
+	mux.HandleFunc("/notify/clear", b.handleNotifyClear)
+	mux.HandleFunc("/settings", b.handleOpenSettings)
+	mux.HandleFunc("/events", b.handleEvents)
+
+	b.server = &http.Server{
+		Handler:           b.withCORS(mux),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	go func() {
+		if err := b.server.Serve(ln); err != nil && err != http.ErrServerClosed {
+			log.Printf("warn: desktop notification bridge stopped: %v", err)
+		}
+	}()
+
+	return b, nil
+}
+
+// WindowURL attaches the bootstrap configuration to the backend URL fragment so
+// the web UI can discover the authenticated desktop bridge synchronously on any
+// OS webview without leaking the token to the backend HTTP server.
+func (b *desktopBridge) WindowURL(backendURL string) string {
+	u, err := url.Parse(backendURL)
+	if err != nil {
+		return backendURL
+	}
+	payload, err := json.Marshal(desktopBridgeBootstrap{
+		BridgeURL:       b.baseURL,
+		Token:           b.token,
+		Platform:        runtime.GOOS,
+		CanOpenSettings: b.notifier != nil && b.notifier.CanOpenSettings(),
+	})
+	if err != nil {
+		return backendURL
+	}
+	u.Fragment = desktopBridgeHashPrefix + base64.RawURLEncoding.EncodeToString(payload)
+	return u.String()
+}
+
+func (b *desktopBridge) EmitNotificationClick(ev notificationClickEvent) {
+	if b.onFocus != nil {
+		b.onFocus()
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return
+	}
+	for ch := range b.clients {
+		select {
+		case ch <- ev:
+		default:
+		}
+	}
+}
+
+func (b *desktopBridge) Close() error {
+	b.mu.Lock()
+	if !b.closed {
+		b.closed = true
+		for ch := range b.clients {
+			close(ch)
+			delete(b.clients, ch)
+		}
+	}
+	b.mu.Unlock()
+	if b.server == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	return b.server.Shutdown(ctx)
+}
+
+func (b *desktopBridge) withCORS(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		origin := r.Header.Get("Origin")
+		if origin != "" {
+			if origin != b.allowedOrigin {
+				http.Error(w, "forbidden origin", http.StatusForbidden)
+				return
+			}
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Set("Vary", "Origin")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, "+desktopBridgeTokenHdr)
+		}
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (b *desktopBridge) authorized(r *http.Request, allowQueryToken bool) bool {
+	got := r.Header.Get(desktopBridgeTokenHdr)
+	if got == "" && allowQueryToken {
+		got = r.URL.Query().Get("token")
+	}
+	if len(got) != len(b.token) {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(got), []byte(b.token)) == 1
+}
+
+func (b *desktopBridge) permissionPayload(state string) map[string]any {
+	return map[string]any{
+		"state":           state,
+		"platform":        runtime.GOOS,
+		"canOpenSettings": b.notifier != nil && b.notifier.CanOpenSettings(),
+	}
+}
+
+func (b *desktopBridge) handlePermission(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !b.authorized(r, false) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	state := permUnsupported
+	if b.notifier != nil {
+		state = b.notifier.PermissionState()
+	}
+	writeBridgeJSON(w, http.StatusOK, b.permissionPayload(state))
+}
+
+func (b *desktopBridge) handlePermissionRequest(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !b.authorized(r, false) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	state := permUnsupported
+	if b.notifier != nil {
+		state = b.notifier.RequestPermission()
+	}
+	writeBridgeJSON(w, http.StatusOK, b.permissionPayload(state))
+}
+
+func (b *desktopBridge) handleNotify(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !b.authorized(r, false) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	var req notifySendRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
+		writeBridgeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid payload"})
+		return
+	}
+	if b.notifier == nil {
+		writeBridgeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "native notifications unavailable"})
+		return
+	}
+	if err := b.notifier.Send(req); err != nil {
+		writeBridgeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeBridgeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (b *desktopBridge) handleNotifyClear(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !b.authorized(r, false) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	var req notifyClearRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
+		writeBridgeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid payload"})
+		return
+	}
+	if b.notifier != nil {
+		_ = b.notifier.Clear(req.Tag)
+	}
+	writeBridgeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (b *desktopBridge) handleOpenSettings(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !b.authorized(r, false) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if b.notifier == nil || !b.notifier.CanOpenSettings() {
+		writeBridgeJSON(w, http.StatusNotImplemented, map[string]any{"error": "opening settings not supported"})
+		return
+	}
+	if err := b.notifier.OpenSettings(); err != nil {
+		writeBridgeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeBridgeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (b *desktopBridge) handleEvents(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !b.authorized(r, true) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+
+	ch := make(chan notificationClickEvent, 8)
+	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return
+	}
+	b.clients[ch] = struct{}{}
+	b.mu.Unlock()
+
+	defer func() {
+		b.mu.Lock()
+		delete(b.clients, ch)
+		b.mu.Unlock()
+	}()
+
+	_, _ = fmt.Fprint(w, ": connected\n\n")
+	flusher.Flush()
+
+	keepalive := time.NewTicker(25 * time.Second)
+	defer keepalive.Stop()
+
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case ev, open := <-ch:
+			if !open {
+				return
+			}
+			data, err := json.Marshal(ev)
+			if err != nil {
+				continue
+			}
+			_, _ = fmt.Fprintf(w, "event: notification_click\ndata: %s\n\n", data)
+			flusher.Flush()
+		case <-keepalive.C:
+			_, _ = fmt.Fprint(w, ": keepalive\n\n")
+			flusher.Flush()
+		}
+	}
+}
+
+func extractOrigin(rawURL string) (string, error) {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return "", fmt.Errorf("invalid URL %q", rawURL)
+	}
+	return u.Scheme + "://" + u.Host, nil
+}
+
+func generateBridgeToken() (string, error) {
+	var buf [32]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(buf[:]), nil
+}
+
+func writeBridgeJSON(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(payload)
+}

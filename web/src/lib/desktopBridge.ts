@@ -1,0 +1,229 @@
+export type NativePermissionState = "granted" | "denied" | "default" | "unsupported";
+
+export interface DesktopBridgeInfo {
+  bridgeUrl: string;
+  token: string;
+  platform: string;
+  canOpenSettings: boolean;
+}
+
+export interface DesktopNotificationPayload {
+  id?: string;
+  title: string;
+  body?: string;
+  tag?: string;
+  silent?: boolean;
+  kind?: string;
+  topicId?: string;
+  workId?: string;
+  workVersion?: number;
+}
+
+export interface DesktopNotificationClickEvent {
+  kind?: string;
+  topicId?: string;
+  workId?: string;
+  workVersion?: number;
+}
+
+const DESKTOP_BRIDGE_HASH_PREFIX = "#__clowder_desktop=";
+const DESKTOP_BRIDGE_STORAGE_KEY = "clowder-desktop-bridge-v1";
+const DESKTOP_BRIDGE_TOKEN_HEADER = "X-Clowder-Desktop-Token";
+
+let cachedBridge: DesktopBridgeInfo | null | undefined;
+
+function isLoopbackBridgeURL(raw: string): boolean {
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== "http:") return false;
+    return u.hostname === "127.0.0.1" || u.hostname === "localhost" || u.hostname === "[::1]";
+  } catch {
+    return false;
+  }
+}
+
+function normalizeBridgeInfo(raw: unknown): DesktopBridgeInfo | null {
+  if (!raw || typeof raw !== "object") return null;
+  const obj = raw as Record<string, unknown>;
+  const bridgeUrl = typeof obj.bridgeUrl === "string" ? obj.bridgeUrl.replace(/\/+$/, "") : "";
+  const token = typeof obj.token === "string" ? obj.token.trim() : "";
+  const platform = typeof obj.platform === "string" ? obj.platform : "";
+  const canOpenSettings = Boolean(obj.canOpenSettings);
+  if (!bridgeUrl || !token || !isLoopbackBridgeURL(bridgeUrl)) {
+    return null;
+  }
+  return { bridgeUrl, token, platform, canOpenSettings };
+}
+
+function decodeBase64URL(encoded: string): string {
+  const normalized = encoded.replace(/-/g, "+").replace(/_/g, "/");
+  const pad = normalized.length % 4;
+  const padded = pad === 0 ? normalized : normalized + "=".repeat(4 - pad);
+  const bin = atob(padded);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  return new TextDecoder().decode(bytes);
+}
+
+export function parseDesktopBridgeHash(hash: string): DesktopBridgeInfo | null {
+  if (!hash || !hash.startsWith(DESKTOP_BRIDGE_HASH_PREFIX)) {
+    return null;
+  }
+  const encoded = hash.slice(DESKTOP_BRIDGE_HASH_PREFIX.length).trim();
+  if (!encoded) return null;
+  try {
+    const jsonText = decodeBase64URL(encoded);
+    return normalizeBridgeInfo(JSON.parse(jsonText));
+  } catch {
+    return null;
+  }
+}
+
+function normalizePermissionState(raw: unknown): NativePermissionState {
+  if (raw === "granted" || raw === "denied" || raw === "default" || raw === "unsupported") {
+    return raw;
+  }
+  return "unsupported";
+}
+
+function loadDesktopBridgeInfo(): DesktopBridgeInfo | null {
+  if (typeof window === "undefined") return null;
+
+  const fromHash = parseDesktopBridgeHash(window.location.hash || "");
+  if (fromHash) {
+    try {
+      window.sessionStorage.setItem(DESKTOP_BRIDGE_STORAGE_KEY, JSON.stringify(fromHash));
+    } catch {
+      // ignore storage errors
+    }
+    try {
+      const cleanUrl = `${window.location.pathname}${window.location.search}`;
+      window.history.replaceState(null, "", cleanUrl);
+    } catch {
+      // ignore history errors
+    }
+    return fromHash;
+  }
+
+  try {
+    const stored = window.sessionStorage.getItem(DESKTOP_BRIDGE_STORAGE_KEY);
+    if (!stored) return null;
+    return normalizeBridgeInfo(JSON.parse(stored));
+  } catch {
+    return null;
+  }
+}
+
+export function getDesktopBridgeInfo(): DesktopBridgeInfo | null {
+  if (cachedBridge === undefined) {
+    cachedBridge = loadDesktopBridgeInfo();
+  }
+  return cachedBridge;
+}
+
+export function isDesktopApp(): boolean {
+  return getDesktopBridgeInfo() !== null;
+}
+
+/** Test-only override hook for simulating desktop bridge in unit tests. */
+export function setDesktopBridgeForTest(info: DesktopBridgeInfo | null): void {
+  cachedBridge = info;
+}
+
+async function bridgeFetch(
+  path: string,
+  init: { method?: "GET" | "POST"; body?: unknown } = {},
+): Promise<Response | null> {
+  const info = getDesktopBridgeInfo();
+  if (!info) return null;
+  const headers: Record<string, string> = {
+    [DESKTOP_BRIDGE_TOKEN_HEADER]: info.token,
+  };
+  let body: string | undefined;
+  if (init.body !== undefined) {
+    headers["Content-Type"] = "application/json";
+    body = JSON.stringify(init.body);
+  }
+  try {
+    return await fetch(`${info.bridgeUrl}${path}`, {
+      method: init.method ?? "GET",
+      headers,
+      body,
+    });
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchDesktopNotificationPermission(): Promise<NativePermissionState> {
+  const res = await bridgeFetch("/permission", { method: "GET" });
+  if (!res || !res.ok) return "unsupported";
+  try {
+    const data = (await res.json()) as { state?: unknown };
+    return normalizePermissionState(data?.state);
+  } catch {
+    return "unsupported";
+  }
+}
+
+export async function requestDesktopNativePermission(): Promise<NativePermissionState> {
+  const res = await bridgeFetch("/permission/request", { method: "POST" });
+  if (!res || !res.ok) return "unsupported";
+  try {
+    const data = (await res.json()) as { state?: unknown };
+    return normalizePermissionState(data?.state);
+  } catch {
+    return "unsupported";
+  }
+}
+
+export async function sendDesktopNativeNotification(
+  payload: DesktopNotificationPayload,
+): Promise<boolean> {
+  const res = await bridgeFetch("/notify", { method: "POST", body: payload });
+  return Boolean(res && res.ok);
+}
+
+export async function clearDesktopNativeNotification(tag: string): Promise<void> {
+  if (!tag) return;
+  await bridgeFetch("/notify/clear", { method: "POST", body: { tag } });
+}
+
+export async function openDesktopNotificationSettings(): Promise<boolean> {
+  const res = await bridgeFetch("/settings", { method: "POST" });
+  return Boolean(res && res.ok);
+}
+
+export function subscribeDesktopNotificationClicks(
+  onClick: (ev: DesktopNotificationClickEvent) => void,
+): () => void {
+  const info = getDesktopBridgeInfo();
+  if (!info || typeof EventSource === "undefined") {
+    return () => {};
+  }
+  const url = `${info.bridgeUrl}/events?token=${encodeURIComponent(info.token)}`;
+  const es = new EventSource(url);
+  const handleClick = (raw: Event) => {
+    const msg = raw as MessageEvent<string>;
+    try {
+      const parsed = JSON.parse(msg.data) as DesktopNotificationClickEvent;
+      if (parsed && typeof parsed === "object") {
+        onClick(parsed);
+      }
+    } catch {
+      // ignore malformed payloads
+    }
+  };
+  es.addEventListener("notification_click", handleClick);
+  return () => {
+    es.removeEventListener("notification_click", handleClick);
+    es.close();
+  };
+}
+
+// Eagerly capture & scrub `#__clowder_desktop=...` before React router or UI reads the URL.
+if (typeof window !== "undefined") {
+  getDesktopBridgeInfo();
+}

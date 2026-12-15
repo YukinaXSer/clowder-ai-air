@@ -1,4 +1,12 @@
 import type { Topic, Work } from "./api";
+import {
+  clearDesktopNativeNotification,
+  fetchDesktopNotificationPermission,
+  isDesktopApp,
+  requestDesktopNativePermission,
+  sendDesktopNativeNotification,
+  subscribeDesktopNotificationClicks,
+} from "./desktopBridge.ts";
 
 export type NotificationKind = "ping" | "error" | "done" | "work";
 export type NotificationScope = "unfocused" | "always";
@@ -121,7 +129,43 @@ export function saveNotificationPrefs(prefs: NotificationPrefs): void {
   }
 }
 
+let cachedNativePerm: DesktopPermissionState = "default";
+const permListeners = new Set<(state: DesktopPermissionState) => void>();
+
+function setCachedNativePerm(next: DesktopPermissionState): void {
+  if (cachedNativePerm === next) return;
+  cachedNativePerm = next;
+  for (const fn of permListeners) {
+    try {
+      fn(next);
+    } catch {
+      // ignore listener errors
+    }
+  }
+}
+
+export function subscribeDesktopPermissionChange(
+  listener: (state: DesktopPermissionState) => void,
+): () => void {
+  permListeners.add(listener);
+  return () => {
+    permListeners.delete(listener);
+  };
+}
+
+export async function refreshDesktopPermissionState(): Promise<DesktopPermissionState> {
+  if (!isDesktopApp()) {
+    return getDesktopPermissionState();
+  }
+  const state = await fetchDesktopNotificationPermission();
+  setCachedNativePerm(state);
+  return state;
+}
+
 export function getDesktopPermissionState(): DesktopPermissionState {
+  if (isDesktopApp()) {
+    return cachedNativePerm;
+  }
   if (typeof window === "undefined") return "unsupported";
   if (typeof window.isSecureContext === "boolean" && !window.isSecureContext) {
     return "insecure";
@@ -131,6 +175,11 @@ export function getDesktopPermissionState(): DesktopPermissionState {
 }
 
 export async function requestDesktopPermission(): Promise<DesktopPermissionState> {
+  if (isDesktopApp()) {
+    const res = await requestDesktopNativePermission();
+    setCachedNativePerm(res);
+    return res;
+  }
   const state = getDesktopPermissionState();
   if (state === "unsupported" || state === "insecure" || state === "granted" || state === "denied") {
     return state;
@@ -140,6 +189,44 @@ export async function requestDesktopPermission(): Promise<DesktopPermissionState
     return res;
   } catch {
     return getDesktopPermissionState();
+  }
+}
+
+export async function sendPreviewDesktopNotification(opts: {
+  title: string;
+  body: string;
+  tag?: string;
+  autoCloseMs?: number;
+}): Promise<boolean> {
+  if (isDesktopApp()) {
+    if (getDesktopPermissionState() !== "granted") return false;
+    return sendDesktopNativeNotification({
+      title: opts.title,
+      body: opts.body,
+      tag: opts.tag,
+      silent: true,
+    });
+  }
+  if (getDesktopPermissionState() !== "granted" || typeof Notification === "undefined") {
+    return false;
+  }
+  try {
+    const n = new Notification(opts.title, {
+      body: opts.body,
+      tag: opts.tag,
+      icon: "/favicon-32x32.png",
+      silent: true,
+    });
+    n.onclick = () => {
+      window.focus();
+      n.close();
+    };
+    if (opts.autoCloseMs && opts.autoCloseMs > 0) {
+      window.setTimeout(() => n.close(), opts.autoCloseMs);
+    }
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -446,6 +533,7 @@ export class NotificationDispatcher {
   private readonly channel: BroadcastChannel | null;
   private readonly suppressedKeys = new Set<string>();
   private readonly onNavigate: (alert: DetectedAlert) => void;
+  private readonly unsubscribeDesktopClicks: () => void;
 
   constructor(onNavigate: (alert: DetectedAlert) => void) {
     this.tabId =
@@ -465,9 +553,30 @@ export class NotificationDispatcher {
     } else {
       this.channel = null;
     }
+
+    if (isDesktopApp()) {
+      void refreshDesktopPermissionState();
+      this.unsubscribeDesktopClicks = subscribeDesktopNotificationClicks((ev) => {
+        const kind: NotificationKind =
+          ev.kind === "error" || ev.kind === "done" || ev.kind === "work" ? ev.kind : "ping";
+        this.onNavigate({
+          kind,
+          topicId: ev.topicId || "",
+          workId: ev.workId,
+          workVersion: ev.workVersion,
+          title: "",
+          body: "",
+          dedupeKey: "",
+          tag: "",
+        });
+      });
+    } else {
+      this.unsubscribeDesktopClicks = () => {};
+    }
   }
 
   destroy(): void {
+    this.unsubscribeDesktopClicks();
     this.channel?.close();
     for (const popup of this.activePopups.values()) {
       try {
@@ -482,6 +591,10 @@ export class NotificationDispatcher {
   /** Closes any open OS notification for a topic once the user switches to it. */
   clearTopicPopup(topicId: string): void {
     const tag = `clowder:topic:${topicId}`;
+    if (isDesktopApp()) {
+      void clearDesktopNativeNotification(tag);
+      return;
+    }
     const existing = this.activePopups.get(tag);
     if (existing) {
       try {
@@ -555,27 +668,43 @@ export class NotificationDispatcher {
         }
       }
 
-      if (delivery.shouldDesktop && typeof Notification !== "undefined" && Notification.permission === "granted") {
-        try {
-          const n = new Notification(alert.title, {
-            body: alert.body,
-            tag: alert.tag,
-            icon: "/favicon-32x32.png",
-            silent: true, // We play our own curated Web Audio chime (or stay silent if sound is off).
-          });
-          this.activePopups.set(alert.tag, n);
-          n.onclick = () => {
-            window.focus();
-            this.onNavigate(alert);
-            n.close();
-          };
-          n.onclose = () => {
-            if (this.activePopups.get(alert.tag) === n) {
-              this.activePopups.delete(alert.tag);
-            }
-          };
-        } catch {
-          // ignore browser notification failures
+      if (delivery.shouldDesktop) {
+        if (isDesktopApp()) {
+          if (getDesktopPermissionState() === "granted") {
+            void sendDesktopNativeNotification({
+              id: alert.tag || alert.dedupeKey,
+              title: alert.title,
+              body: alert.body,
+              tag: alert.tag,
+              silent: true, // We play our own curated Web Audio chime (or stay silent if sound is off).
+              kind: alert.kind,
+              topicId: alert.topicId,
+              workId: alert.workId,
+              workVersion: alert.workVersion,
+            });
+          }
+        } else if (typeof Notification !== "undefined" && Notification.permission === "granted") {
+          try {
+            const n = new Notification(alert.title, {
+              body: alert.body,
+              tag: alert.tag,
+              icon: "/favicon-32x32.png",
+              silent: true, // We play our own curated Web Audio chime (or stay silent if sound is off).
+            });
+            this.activePopups.set(alert.tag, n);
+            n.onclick = () => {
+              window.focus();
+              this.onNavigate(alert);
+              n.close();
+            };
+            n.onclose = () => {
+              if (this.activePopups.get(alert.tag) === n) {
+                this.activePopups.delete(alert.tag);
+              }
+            };
+          } catch {
+            // ignore browser notification failures
+          }
         }
       }
     }, 45);
