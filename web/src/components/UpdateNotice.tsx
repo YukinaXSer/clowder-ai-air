@@ -37,7 +37,7 @@ export function UpdateNotice() {
     reloadNeeded ||
     isBusy ||
     isWaitingIdle ||
-    (status.available && !dismissed);
+    (update.autoCheck && status.available && !dismissed);
 
   if (!showPill && !modalOpen) return null;
 

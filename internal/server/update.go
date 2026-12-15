@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	goruntime "runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -88,6 +89,45 @@ func (s *Server) publishUpdateState(st updater.UpdateStatus) {
 	})
 }
 
+const autoCheckKey = "update_auto_check"
+
+func (s *Server) autoCheckEnabled(ctx context.Context) (bool, error) {
+	raw, err := s.store.GetSetting(ctx, autoCheckKey)
+	if err != nil {
+		return false, err
+	}
+	if raw == "" {
+		return true, nil
+	}
+	return strconv.ParseBool(raw)
+}
+
+func (s *Server) handleGetAutoCheck(w http.ResponseWriter, r *http.Request) {
+	enabled, err := s.autoCheckEnabled(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"enabled": enabled})
+}
+
+func (s *Server) handleSetAutoCheck(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if err := decodeJSON(r, &body); err != nil || body.Enabled == nil {
+		writeErr(w, http.StatusBadRequest, errors.New("enabled must be a boolean"))
+		return
+	}
+	if err := s.store.SetSetting(r.Context(), autoCheckKey, strconv.FormatBool(*body.Enabled)); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	data := map[string]bool{"enabled": *body.Enabled}
+	s.engine.Broker().Publish(engine.GlobalTopicKey, engine.SSEEvent{Type: "update_auto_check", Data: data})
+	writeJSON(w, http.StatusOK, data)
+}
+
 func (s *Server) handleGetUpdateStatus(w http.ResponseWriter, r *http.Request) {
 	mgr := s.ensureUpdateMgr()
 	writeJSON(w, http.StatusOK, mgr.snapshot())
@@ -95,6 +135,18 @@ func (s *Server) handleGetUpdateStatus(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleCheckUpdate(w http.ResponseWriter, r *http.Request) {
 	mgr := s.ensureUpdateMgr()
+	// Recheck at the network boundary in case a tab missed the settings event.
+	if r.URL.Query().Get("automatic") == "1" {
+		enabled, err := s.autoCheckEnabled(r.Context())
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		if !enabled {
+			writeJSON(w, http.StatusOK, mgr.snapshot())
+			return
+		}
+	}
 
 	mgr.mu.Lock()
 	if mgr.busy {

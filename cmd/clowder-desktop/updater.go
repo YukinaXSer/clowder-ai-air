@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
 	"runtime"
 	"strings"
@@ -141,7 +143,7 @@ func (u *desktopUpdater) StartBackgroundLoop() {
 		if u.quitting != nil && u.quitting.Load() {
 			return
 		}
-		u.Check(false)
+		u.checkInBackground()
 
 		ticker := time.NewTicker(autoCheckInterval)
 		defer ticker.Stop()
@@ -149,7 +151,7 @@ func (u *desktopUpdater) StartBackgroundLoop() {
 			if u.quitting != nil && u.quitting.Load() {
 				return
 			}
-			u.Check(false)
+			u.checkInBackground()
 		}
 	}()
 }
@@ -194,9 +196,21 @@ func (u *desktopUpdater) showWindow() {
 	u.mainWin.Focus()
 }
 
-// Check performs an update check (kept for background ticker compatibility).
-func (u *desktopUpdater) Check(interactive bool) {
-	_ = u.CheckSync(interactive)
+// Read the shared preference on every tick, including when the backend runs
+// in a separate process. Skip this tick if the preference cannot be read.
+func (u *desktopUpdater) checkInBackground() {
+	client := http.Client{Timeout: 3 * time.Second}
+	resp, err := client.Get(strings.TrimRight(u.backendURL, "/") + "/api/v1/update/auto-check")
+	if err != nil {
+		return
+	}
+	defer resp.Body.Close()
+	var cfg struct {
+		Enabled bool `json:"enabled"`
+	}
+	if resp.StatusCode == http.StatusOK && json.NewDecoder(resp.Body).Decode(&cfg) == nil && cfg.Enabled {
+		u.CheckSync(false)
+	}
 }
 
 // CheckSync checks GitHub Releases synchronously and returns the latest UpdateStatus.

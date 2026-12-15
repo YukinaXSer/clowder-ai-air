@@ -8,6 +8,7 @@ import {
   getAppUpdateState,
   openUpdateModal,
   resetAppUpdateForTest,
+  setAutoCheck,
 } from "../src/lib/appUpdate.ts";
 import { setDesktopBridgeForTest } from "../src/lib/desktopBridge.ts";
 
@@ -159,6 +160,35 @@ test("appUpdate falls back to server /api/v1/update endpoints in browser mode", 
     await applyAppUpdate();
     assert.equal(applyCalled, 1);
     assert.equal(getAppUpdateState().status.state, "downloading");
+  } finally {
+    resetAppUpdateForTest();
+    cleanup();
+  }
+});
+
+test("automatic checks require an enabled preference, manual checks remain available", async () => {
+  const calls: string[] = [];
+  const cleanup = installMockGlobals(async (input, init) => {
+    if (String(input) === "/api/v1/update/auto-check") {
+      assert.equal(init?.method, "PUT");
+      return Response.json(JSON.parse(String(init?.body)));
+    }
+    calls.push(String(input));
+    return Response.json({ state: "up_to_date", available: false });
+  });
+  try {
+    resetAppUpdateForTest();
+    setDesktopBridgeForTest(null);
+    await checkForAppUpdate({ silent: true });
+    await setAutoCheck(false);
+    await checkForAppUpdate({ silent: true });
+    assert.deepEqual(calls, []);
+    await checkForAppUpdate();
+    await setAutoCheck(true);
+    await checkForAppUpdate({ silent: true });
+    await setAutoCheck(false);
+    await checkForAppUpdate({ silent: true });
+    assert.deepEqual(calls, ["/api/v1/update/check", "/api/v1/update/check?automatic=1"]);
   } finally {
     resetAppUpdateForTest();
     cleanup();

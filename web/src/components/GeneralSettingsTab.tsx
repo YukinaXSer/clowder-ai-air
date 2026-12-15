@@ -18,6 +18,7 @@ import {
   checkForAppUpdate,
   getAppUpdateState,
   openUpdateModal,
+  setAutoCheck,
   subscribeAppUpdateState,
 } from "../lib/appUpdate";
 import { api, type TopicAutoArchiveStatus, type UIStyle } from "../lib/api";
@@ -100,6 +101,20 @@ export function GeneralSettingsTab({
     getAppUpdateState,
     getAppUpdateState,
   );
+  const [savingAutoCheck, setSavingAutoCheck] = useState(false);
+  const [autoCheckError, setAutoCheckError] = useState("");
+  const saveAutoCheck = async (enabled: boolean) => {
+    if (enabled === updateState.autoCheck) return;
+    setSavingAutoCheck(true);
+    setAutoCheckError("");
+    try {
+      await setAutoCheck(enabled);
+    } catch {
+      setAutoCheckError("保存失败，请重试");
+    } finally {
+      setSavingAutoCheck(false);
+    }
+  };
   const [testNoticeMsg, setTestNoticeMsg] = useState("");
   const [testSent, setTestSent] = useState(false);
   const [testRingKey, setTestRingKey] = useState(0);
@@ -825,6 +840,37 @@ export function GeneralSettingsTab({
 
       <div className="inset-group">
         <div className="general-inset-row">
+          <div className="general-row-copy">
+            <div className="general-row-inline">
+              <span className="general-row-title">自动检查更新</span>
+              <span className="general-row-hint" aria-live="polite">
+                {autoCheckError || (updateState.autoCheck === null
+                  ? "暂未读取到设置"
+                  : updateState.autoCheck
+                    ? "定期检查 GitHub 新版本，安装前需确认"
+                    : "仅手动检查时访问 GitHub")}
+              </span>
+            </div>
+          </div>
+          <div className="general-row-ctrl">
+            <div className="theme-seg" role="group" aria-label="自动检查更新">
+              {[true, false].map((enabled) => (
+                <button
+                  key={String(enabled)}
+                  type="button"
+                  className={`theme-seg-btn${updateState.autoCheck === enabled ? " is-active" : ""}`}
+                  aria-pressed={updateState.autoCheck === enabled}
+                  disabled={savingAutoCheck}
+                  onClick={() => void saveAutoCheck(enabled)}
+                >
+                  <span>{enabled ? "开启" : "关闭"}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+        <div className="inset-div" />
+        <div className="general-inset-row">
           <div
             className="general-row-copy"
             title={
@@ -860,7 +906,7 @@ export function GeneralSettingsTab({
             </div>
           </div>
           <div className="general-row-ctrl">
-            {updateState.status.available ? (
+            {updateState.autoCheck && updateState.status.available ? (
               <button
                 type="button"
                 className="btn btn-sm primary"

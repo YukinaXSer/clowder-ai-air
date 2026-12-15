@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	goruntime "runtime"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -196,5 +198,49 @@ func TestServerUpdateRejectsDevSelfUpdate(t *testing.T) {
 	s.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/update/apply", nil))
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("expected 409 for dev self-update apply, got %d", rec.Code)
+	}
+}
+
+func TestUpdateAutoCheck(t *testing.T) {
+	var calls atomic.Int32
+	gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		_, _ = w.Write([]byte(`{"tag_name":"v2.0.0"}`))
+	}))
+	defer gh.Close()
+	t.Setenv("CLOWDER_UPDATE_API_BASE", gh.URL)
+	s := newUpdateTestServer(t)
+	s.SetVersion("v2.0.0")
+	request := func(method, path, body string, code int) string {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rec, httptest.NewRequest(method, "/api/v1/update/"+path, strings.NewReader(body)))
+		if rec.Code != code {
+			t.Fatalf("%s %s: %d %s", method, path, rec.Code, rec.Body.String())
+		}
+		return strings.TrimSpace(rec.Body.String())
+	}
+	if got := request("GET", "auto-check", "", 200); got != `{"enabled":true}` {
+		t.Fatal(got)
+	}
+	request("PUT", "auto-check", `{"enabled":false}`, 200)
+	for _, invalid := range []string{`{}`, `{"enabled":null}`, `{"enabled":"true"}`} {
+		request("PUT", "auto-check", invalid, 400)
+	}
+	if got := request("GET", "auto-check", "", 200); got != `{"enabled":false}` {
+		t.Fatal(got)
+	}
+	request("POST", "check?automatic=1", "", 200)
+	if calls.Load() != 0 {
+		t.Fatal("disabled background check contacted GitHub")
+	}
+	request("POST", "check", "", 200)
+	if calls.Load() != 1 {
+		t.Fatal("manual check blocked")
+	}
+	request("PUT", "auto-check", `{"enabled":true}`, 200)
+	request("POST", "check?automatic=1", "", 200)
+	if calls.Load() != 2 {
+		t.Fatal("background check did not resume")
 	}
 }

@@ -313,3 +313,20 @@ func TestDaemonStartStatusRestartStopEndToEnd(t *testing.T) {
 		t.Fatalf("expected stopped status, err=%v out=%s", err, string(statusStopped))
 	}
 }
+
+func TestUpdateSkipsBaseTagOfSourceBuild(t *testing.T) {
+	old := version
+	defer func() { version = old }()
+	version = "v2.0.0-16-gf8ab4bd31"
+	gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(githubRelease{TagName: "v2.0.0"})
+	}))
+	defer gh.Close()
+	for _, target := range []string{"", "v2.0.0"} {
+		var out bytes.Buffer
+		_, _, err := updateFromGitHubRelease(updateOptions{APIBase: gh.URL, Check: true, Version: target}, "", nil, &out)
+		if err != nil || strings.Contains(out.String(), "发现新版本") != (target != "") {
+			t.Fatalf("target %q: %s %v", target, out.String(), err)
+		}
+	}
+}

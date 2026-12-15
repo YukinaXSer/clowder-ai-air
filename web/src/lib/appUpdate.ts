@@ -11,6 +11,7 @@ import {
 } from "./desktopBridge.ts";
 
 export interface AppUpdateViewState {
+  autoCheck: boolean | null;
   status: UpdateStatus;
   dismissed: boolean;
   modalOpen: boolean;
@@ -59,6 +60,7 @@ function saveDismissedVersion(ver: string): void {
 }
 
 let state: AppUpdateViewState = {
+  autoCheck: null,
   status: DEFAULT_STATUS,
   dismissed: false,
   modalOpen: false,
@@ -123,6 +125,7 @@ export function resetAppUpdateForTest(): void {
   initialServerVersion = "";
   lastCheckedAtMs = 0;
   state = {
+    autoCheck: null,
     status: DEFAULT_STATUS,
     dismissed: false,
     modalOpen: false,
@@ -137,6 +140,29 @@ export function resetAppUpdateForTest(): void {
 function useDesktopBridgeUpdates(): boolean {
   const info = getDesktopBridgeInfo();
   return Boolean(info && info.supportsUpdate !== false);
+}
+
+let preferenceRevision = 0;
+
+function applyAutoCheck(autoCheck: boolean): void {
+  preferenceRevision++;
+  setState({ autoCheck });
+}
+
+async function loadAutoCheck(): Promise<void> {
+  const revision = preferenceRevision;
+  try {
+    const { enabled } = await api.getAutoCheck();
+    if (revision === preferenceRevision) applyAutoCheck(enabled);
+  } catch {
+    // Stay manual-only until the preference is known.
+    if (revision === preferenceRevision) setState({ autoCheck: null });
+  }
+}
+
+export async function setAutoCheck(enabled: boolean): Promise<void> {
+  const saved = await api.setAutoCheck(enabled);
+  applyAutoCheck(saved.enabled);
 }
 
 async function fetchStatusOnce(): Promise<void> {
@@ -216,6 +242,7 @@ export async function checkForAppUpdate(options?: {
   silent?: boolean;
   openModalOnAvailable?: boolean;
 }): Promise<UpdateStatus | null> {
+  if (options?.silent && !state.autoCheck) return null;
   lastCheckedAtMs = Date.now();
   if (!options?.silent) {
     saveDismissedVersion("");
@@ -226,7 +253,7 @@ export async function checkForAppUpdate(options?: {
     if (useDesktopBridgeUpdates()) {
       next = await checkDesktopUpdate();
     } else {
-      next = await api.checkUpdate();
+      next = await api.checkUpdate(options?.silent);
     }
     if (next) {
       applyIncomingStatus(next);
@@ -330,6 +357,7 @@ export function startAppUpdateMonitor(): () => void {
   let unsubDesktop = () => {};
   let unsubGlobal = () => {};
 
+  void loadAutoCheck();
   void fetchStatusOnce();
   void checkServerVersionDrift();
 
@@ -341,6 +369,7 @@ export function startAppUpdateMonitor(): () => void {
   }
 
   unsubGlobal = subscribeGlobalEvents({
+    onAutoCheck: applyAutoCheck,
     onUpdateState: (st) => {
       if (!useDesktopBridgeUpdates()) applyIncomingStatus(st);
     },
@@ -350,6 +379,7 @@ export function startAppUpdateMonitor(): () => void {
       }
     },
     onReconnect: () => {
+      void loadAutoCheck();
       void fetchStatusOnce();
       void checkServerVersionDrift();
     },

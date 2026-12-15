@@ -638,7 +638,14 @@ export const api = {
   // Health & Updates
   getHealth: () => req<HealthSnapshot>("/api/v1/health"),
   getUpdateStatus: () => req<UpdateStatus>("/api/v1/update/status"),
-  checkUpdate: () => req<UpdateStatus>("/api/v1/update/check", { method: "POST" }),
+  getAutoCheck: () => req<{ enabled: boolean }>("/api/v1/update/auto-check"),
+  setAutoCheck: (enabled: boolean) =>
+    req<{ enabled: boolean }>("/api/v1/update/auto-check", {
+      method: "PUT",
+      body: JSON.stringify({ enabled }),
+    }),
+  checkUpdate: (automatic = false) =>
+    req<UpdateStatus>(automatic ? "/api/v1/update/check?automatic=1" : "/api/v1/update/check", { method: "POST" }),
   applyUpdate: () => req<UpdateStatus>("/api/v1/update/apply", { method: "POST" }),
 
   // UI Style
@@ -1940,6 +1947,7 @@ export interface GlobalSSEHandlers {
   onSchedulesChanged?: (d: { updatedAt: string }) => void;
   onAgentsChanged?: (d: { agents?: Agent[] }) => void;
   onUIStyleChanged?: (d: { style: UIStyle; agents?: Agent[] }) => void;
+  onAutoCheck?: (enabled: boolean) => void;
   onUpdateState?: (st: UpdateStatus) => void;
   onServerHandover?: () => void;
   onReconnect?: () => void;
@@ -2000,6 +2008,7 @@ function ensureSharedGlobalES(): void {
   wireJson<{ style: UIStyle; agents?: Agent[] }>("ui_style_changed", (s, d) =>
     s.onUIStyleChanged?.(d),
   );
+  wireJson<{ enabled: boolean }>("update_auto_check", (s, d) => s.onAutoCheck?.(d.enabled));
   wireJson<UpdateStatus>("update_state", (s, d) => s.onUpdateState?.(d));
   es.addEventListener("server_handover", () => {
     for (const sub of Array.from(globalSSESubs)) {

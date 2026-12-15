@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -276,11 +277,16 @@ func IsReleaseSemver(v string) bool {
 	return ok
 }
 
+// git describe --tags --always --dirty appends commit distance and hash.
+// Compare against the base tag so a local build ahead of a release does
+// not look like a prerelease of that same release.
+var describeSuffix = regexp.MustCompile(`(-[0-9]+-g[0-9a-f]+(-dirty)?|-dirty)$`)
+
 // IsNewerVersion returns true when latest is strictly newer than current.
 // If current is not a semver (e.g. "dev" or a git commit SHA), it returns true
 // whenever latest is a valid semver and differs from current.
 func IsNewerVersion(current, latest string) bool {
-	curNorm := NormalizeVersionTag(current)
+	curNorm := describeSuffix.ReplaceAllString(NormalizeVersionTag(current), "")
 	latNorm := NormalizeVersionTag(latest)
 	if latNorm == "" || curNorm == latNorm {
 		return false

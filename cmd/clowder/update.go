@@ -132,8 +132,9 @@ func updateFromGitHubRelease(opts updateOptions, targetBin string, desktopInst *
 		return "", false, errors.New("release tag_name is empty")
 	}
 
-	if !opts.Force && updater.NormalizeVersionTag(version) == updater.NormalizeVersionTag(tag) {
-		fmt.Fprintf(out, "当前已是最新版本 %s\n", tag)
+	sameTag := updater.NormalizeVersionTag(version) == updater.NormalizeVersionTag(tag)
+	if !opts.Force && (sameTag || (opts.Version == "" && !updater.IsNewerVersion(version, tag))) {
+		fmt.Fprintf(out, "没有更新的发布版本（当前：%s，发布版：%s）\n", version, tag)
 		return "", false, nil
 	}
 	if opts.Check {
