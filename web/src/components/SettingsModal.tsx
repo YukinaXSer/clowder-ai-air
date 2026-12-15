@@ -1,6 +1,7 @@
 import {
   Bell,
   BellOff,
+  BellRing,
   Camera,
   Check,
   ChevronDown,
@@ -105,6 +106,9 @@ export function SettingsModal({
     getDesktopPermissionState(),
   );
   const [testNoticeMsg, setTestNoticeMsg] = useState("");
+  const [testSent, setTestSent] = useState(false);
+  const [testRingKey, setTestRingKey] = useState(0);
+  const testSentTimerRef = useRef<number | null>(null);
 
   // Local CLI Harness detection
   const [harnesses, setHarnesses] = useState<DetectedHarness[]>([]);
@@ -191,6 +195,24 @@ export function SettingsModal({
     }
   };
 
+  useEffect(() => {
+    return () => {
+      if (testSentTimerRef.current !== null) {
+        window.clearTimeout(testSentTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!notificationPrefs.desktopEnabled) {
+      if (testSentTimerRef.current !== null) {
+        window.clearTimeout(testSentTimerRef.current);
+        testSentTimerRef.current = null;
+      }
+      setTestSent(false);
+    }
+  }, [notificationPrefs.desktopEnabled]);
+
   const handleTestDesktop = async () => {
     setTestNoticeMsg("");
     if (desktopPerm !== "granted") return;
@@ -202,9 +224,21 @@ export function SettingsModal({
       if (notificationPrefs.soundEnabled) {
         playAlertSound("ping", notificationPrefs.soundVolume);
       }
-      setTestNoticeMsg("已发送测试通知");
-      window.setTimeout(() => setTestNoticeMsg(""), 2600);
+      setTestSent(true);
+      setTestRingKey((k) => k + 1);
+      if (testSentTimerRef.current !== null) {
+        window.clearTimeout(testSentTimerRef.current);
+      }
+      testSentTimerRef.current = window.setTimeout(() => {
+        setTestSent(false);
+        testSentTimerRef.current = null;
+      }, 2200);
     } else {
+      if (testSentTimerRef.current !== null) {
+        window.clearTimeout(testSentTimerRef.current);
+        testSentTimerRef.current = null;
+      }
+      setTestSent(false);
       setTestNoticeMsg(
         desktopApp
           ? "发送失败，请检查系统通知设置是否允许 Clowder AI 提醒"
@@ -1096,11 +1130,19 @@ export function SettingsModal({
                           {notificationPrefs.desktopEnabled && (
                             <button
                               type="button"
-                              className="btn sm"
+                              className={`btn sm notify-test-btn${testSent ? " is-sent" : ""}`}
                               onClick={() => void handleTestDesktop()}
                             >
-                              <Bell size={12} />
-                              <span>测试</span>
+                              {testSent ? (
+                                <BellRing
+                                  key={testRingKey}
+                                  size={12}
+                                  className="notify-test-bell is-ringing"
+                                />
+                              ) : (
+                                <Bell size={12} className="notify-test-bell" />
+                              )}
+                              <span>{testSent ? "已发出" : "测试"}</span>
                             </button>
                           )}
                           <div className="theme-seg">
