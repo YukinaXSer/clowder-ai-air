@@ -388,8 +388,13 @@ func parseCodexModelsPayload(items []codexModelPayload) (probedModelsResult, boo
 	return res, true
 }
 
-// probeAntigravityModels runs `agy models` and parses its stdout lines (`id\tlabel`).
+// probeAntigravityModels prefers querying `agy acp` session/new configOptions (which returns
+// curated base models and thought_level options without combined-suffix duplicates),
+// falling back to `agy models` text parsing if ACP probing fails.
 func probeAntigravityModels(ctx context.Context, binPath string) (probedModelsResult, bool) {
+	if res, ok := probeACPModels(ctx, binPath, []string{"acp"}); ok {
+		return res, true
+	}
 	tctx, cancel := context.WithTimeout(ctx, modelProbeTimeout)
 	defer cancel()
 

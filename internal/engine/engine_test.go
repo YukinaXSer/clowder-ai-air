@@ -2255,27 +2255,34 @@ func TestAntigravityQueuesUserAndDMWithoutPrematureSeen(t *testing.T) {
 	gateFile := filepath.Join(dir, "turn1.release")
 
 	script := fmt.Sprintf(`#!/bin/sh
-IFS= read -r line
-resume=""
-for arg in "$@"; do
-  if [ "$prev" = "--resume" ]; then
-    resume="$arg"
-  fi
-  prev="$arg"
+while IFS= read -r line; do
+  id=$(printf '%%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%%s,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"_meta":{"antigravity":{"systemPrompt":{"append":true}}}}}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":%%s,"result":{"sessionId":"conv-agy-1"}}\n' "$id"
+      ;;
+    *'"method":"session/load"'*)
+      printf '{"jsonrpc":"2.0","id":%%s,"result":{"sessionId":"conv-agy-1"}}\n' "$id"
+      ;;
+    *'"method":"session/prompt"'*)
+      if [ ! -f %q ]; then
+        printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"conv-agy-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"first-turn"}}}}\n'
+        touch %q
+        while [ ! -f %q ]; do
+          sleep 0.02
+        done
+        printf '{"jsonrpc":"2.0","id":%%s,"result":{"stopReason":"end_turn"}}\n' "$id"
+      else
+        printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"conv-agy-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"resumed-turn"}}}}\n'
+        printf '{"jsonrpc":"2.0","id":%%s,"result":{"stopReason":"end_turn"}}\n' "$id"
+      fi
+      ;;
+  esac
 done
-printf '{"event":"init","init":{"conversation_id":"conv-agy-1","cwd":"/tmp"}}\n'
-if [ -z "$resume" ]; then
-  printf '{"event":"step_update","step_update":{"conversation_id":"conv-agy-1","step_index":1,"state":"ACTIVE","step_type":"response","text_delta":"first-turn"}}\n'
-  touch %q
-  while [ ! -f %q ]; do
-    sleep 0.02
-  done
-  printf '{"event":"result","result":{"conversation_id":"conv-agy-1","status":"SUCCESS","response":"first-turn"}}\n'
-else
-  printf '{"event":"step_update","step_update":{"conversation_id":"conv-agy-1","step_index":1,"state":"ACTIVE","step_type":"response","text_delta":"resumed-turn"}}\n'
-  printf '{"event":"result","result":{"conversation_id":"conv-agy-1","status":"SUCCESS","response":"resumed-turn"}}\n'
-fi
-`, startedFile, gateFile)
+`, startedFile, startedFile, gateFile)
 	if err := os.WriteFile(fakeAgy, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -2301,7 +2308,7 @@ fi
 	eng := New(st, reg)
 	eng.SetCLIEnv("http://127.0.0.1:3030", "/usr/local/bin/clowder", "/tmp/test-clowder.db")
 
-	tp, err := st.CreateTopic(ctx, store.Topic{Title: "斑斑排队不丢消息"}, nil)
+	tp, err := st.CreateTopic(ctx, store.Topic{Title: "斑斑私聊排队与人类插话打断"}, nil)
 	if err != nil {
 		t.Fatalf("create topic: %v", err)
 	}
@@ -2321,6 +2328,7 @@ fi
 		t.Fatalf("timed out waiting for fake agy turn 1 to start")
 	}
 
+	// 1. Peer DM must still queue without interrupting turn 1 or marking seen prematurely.
 	dmRes, err := eng.SendPeerDM(ctx, PeerDMInput{
 		TopicID:     tp.ID,
 		FromAgentID: "codex",
@@ -2334,26 +2342,38 @@ fi
 		t.Fatalf("expected antigravity DM to queue instead of steering, got %q", dmRes.Delivered)
 	}
 
-	u2, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@斑斑 收到请回复"})
-	if err != nil {
-		t.Fatalf("post u2: %v", err)
-	}
-	if u2.Message.RoutingNote != "" {
-		t.Fatalf("expected queued user follow-up without live-steer RoutingNote, got %q", u2.Message.RoutingNote)
-	}
-
 	seenBeforeExit, err := st.ListSeenMessageIDs(ctx, tp.ID, "antigravity")
 	if err != nil {
 		t.Fatalf("list seen: %v", err)
 	}
-	if seenBeforeExit[dmRes.Message.ID] || seenBeforeExit[u2.Message.ID] {
-		t.Fatalf("expected queued DM and user message NOT marked seen before turn 1 ends, got %+v", seenBeforeExit)
+	if seenBeforeExit[dmRes.Message.ID] {
+		t.Fatalf("expected queued DM NOT marked seen before turn 1 ends, got %+v", seenBeforeExit)
 	}
 
-	if err := os.WriteFile(gateFile, []byte("go"), 0o644); err != nil {
-		t.Fatalf("release gate: %v", err)
+	// 2. Human follow-up while antigravity is blocked in turn 1 must immediately interrupt turn 1
+	//    (via session/cancel + process cancel) and jump ahead to run the replacement turn without waiting for gateFile.
+	u2, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@斑斑 别等了，直接改用新方案"})
+	if err != nil {
+		t.Fatalf("post u2: %v", err)
 	}
-	eng.Wait()
+	if len(u2.Routing.InterruptedAgentIDs) != 1 || u2.Routing.InterruptedAgentIDs[0] != "antigravity" {
+		t.Fatalf("expected antigravity in InterruptedAgentIDs, got %+v", u2.Routing)
+	}
+	if !strings.Contains(u2.Message.RoutingNote, "已打断 斑斑") {
+		t.Fatalf("expected interrupt RoutingNote on user message, got %q", u2.Message.RoutingNote)
+	}
+
+	// Wait WITHOUT releasing gateFile: turn 1 must have been killed and replaced immediately.
+	waitDone := make(chan struct{})
+	go func() {
+		eng.Wait()
+		close(waitDone)
+	}()
+	select {
+	case <-waitDone:
+	case <-time.After(6 * time.Second):
+		t.Fatalf("timed out waiting for interrupted turn1 and replacement turns to finish (gateFile was never released)")
+	}
 
 	msgs, err := st.ListMessages(ctx, tp.ID, 0)
 	if err != nil {
@@ -2372,20 +2392,23 @@ fi
 		}
 	}
 	if len(agyPublic) != 2 {
-		t.Fatalf("expected 2 separate public replies (first + queued follow-up), got %d: %+v", len(agyPublic), agyPublic)
+		t.Fatalf("expected 2 public replies (interrupted turn1 + replacement turn2), got %d: %+v", len(agyPublic), agyPublic)
 	}
-	if agyPublic[0].Content != "first-turn" || agyPublic[1].Content != "resumed-turn" {
-		t.Fatalf("unexpected public replies: %+v", agyPublic)
+	if agyPublic[0].Status != store.StatusInterrupted || agyPublic[0].Content != "first-turn" {
+		t.Fatalf("expected first public reply interrupted with partial content, got status=%q content=%q", agyPublic[0].Status, agyPublic[0].Content)
+	}
+	if agyPublic[1].Status != store.StatusComplete || agyPublic[1].Content != "resumed-turn" {
+		t.Fatalf("expected replacement turn complete with resumed-turn, got status=%q content=%q", agyPublic[1].Status, agyPublic[1].Content)
 	}
 	if len(agyDM) != 1 || agyDM[0].Content != "resumed-turn" {
-		t.Fatalf("expected 1 isolated DM reply, got %+v", agyDM)
+		t.Fatalf("expected queued DM to still run after prioritized human replacement, got %+v", agyDM)
 	}
 	seenAfter, err := st.ListSeenMessageIDs(ctx, tp.ID, "antigravity")
 	if err != nil {
 		t.Fatalf("list seen after: %v", err)
 	}
 	if !seenAfter[dmRes.Message.ID] || !seenAfter[u2.Message.ID] {
-		t.Fatalf("expected queued DM and user message marked seen after processing, got %+v", seenAfter)
+		t.Fatalf("expected DM and replacement user message marked seen after processing, got %+v", seenAfter)
 	}
 }
 
@@ -2582,6 +2605,116 @@ func TestTopicAgentEffortOverrideAndCodexStickyReset(t *testing.T) {
 		t.Fatalf("turn A2 sticky reset got %q, want codex:medium (all=%v)", gotEfforts[3], gotEfforts)
 	}
 	if gotEfforts[4] != "codex:" {
-		t.Fatalf("turn A3 got %q, want codex: (all=%v)", gotEfforts[4], gotEfforts)
+		t.Fatalf("turn A3 got %q, want codex:", gotEfforts[4])
+	}
+}
+
+func TestHumanInterjectionInterruptsDuringStartupAndPreservesEndless(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "startup-interrupt.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	ctx := context.Background()
+	if _, err := st.CreateAgent(ctx, store.Agent{
+		ID:          "antigravity",
+		Name:        "斑斑",
+		DisplayName: "斑斑",
+		Adapter:     "antigravity",
+		Aliases:     []string{"antigravity"},
+		Available:   true,
+	}); err != nil {
+		t.Fatalf("create agent: %v", err)
+	}
+
+	var mu sync.Mutex
+	var prompts []string
+	turn1Entered := make(chan struct{})
+	turn1Block := make(chan struct{})
+	turn2Done := make(chan struct{})
+	var turn2Once sync.Once
+
+	mockAgy := &runtime.MockRunner{
+		BeforeRun: func(req runtime.RunRequest) error {
+			mu.Lock()
+			idx := len(prompts)
+			prompts = append(prompts, req.Prompt)
+			mu.Unlock()
+			if idx == 0 {
+				// Simulate slow ACP handshake before handle is attached to slot.
+				close(turn1Entered)
+				<-turn1Block
+			}
+			return nil
+		},
+		Handler: func(runCtx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
+			mu.Lock()
+			count := len(prompts)
+			mu.Unlock()
+			if count == 1 {
+				emit(runtime.Event{Kind: runtime.EventSessionInit, SessionID: "sess-replace-1"})
+				<-runCtx.Done()
+				return
+			}
+			emit(runtime.Event{Kind: runtime.EventSessionInit, SessionID: "sess-replace-2"})
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "replaced-ok"})
+			turn2Once.Do(func() { close(turn2Done) })
+		},
+	}
+
+	reg := runtime.NewDefaultRegistry()
+	reg.Register("antigravity", mockAgy)
+	eng := New(st, reg)
+	eng.SetEndlessTuningForTest([]time.Duration{5 * time.Millisecond}, 200*time.Millisecond, 5*time.Millisecond, 3)
+
+	tp, err := st.CreateTopic(ctx, store.Topic{Title: "启动中隐式插话", EndlessMode: true, LeadAgentID: "antigravity"}, nil)
+	if err != nil {
+		t.Fatalf("create topic: %v", err)
+	}
+
+	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@斑斑 先开始"}); err != nil {
+		t.Fatalf("post u1: %v", err)
+	}
+	<-turn1Entered
+
+	// Implicit follow-up (no @mention) while antigravity is still starting up (handle == nil).
+	// Unblock BeforeRun after 50ms (within the 3s handleReady wait) so handle attaches and is interrupted immediately.
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		close(turn1Block)
+	}()
+	u2, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "等下，直接按 B 方案来"})
+	if err != nil {
+		t.Fatalf("post u2: %v", err)
+	}
+	if u2.Routing.Layer != "layer1_steer" || len(u2.Routing.InterruptedAgentIDs) != 1 || u2.Routing.InterruptedAgentIDs[0] != "antigravity" {
+		t.Fatalf("expected layer1_steer interrupt for antigravity, got %+v", u2.Routing)
+	}
+
+	select {
+	case <-turn2Done:
+	case <-time.After(6 * time.Second):
+		t.Fatalf("timed out waiting for startup interrupt & replacement")
+	}
+
+	freshTP, err := st.GetTopic(ctx, tp.ID)
+	if err != nil {
+		t.Fatalf("get topic: %v", err)
+	}
+	if !freshTP.EndlessMode {
+		t.Fatalf("expected EndlessMode preserved across interrupt-and-replace")
+	}
+	eng.Cancel(tp.ID, "")
+	eng.Wait()
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(prompts) < 2 {
+		t.Fatalf("expected at least 2 runs (interrupted turn1 + replacement), got %d", len(prompts))
+	}
+	if !strings.Contains(prompts[1], "先开始") || !strings.Contains(prompts[1], "直接按 B 方案来") {
+		t.Fatalf("expected replacement prompt to retain unseen u1 and carry u2, got %q", prompts[1])
 	}
 }

@@ -18,13 +18,14 @@ const (
 )
 
 type RoutingDecision struct {
-	TargetAgentIDs  []string    `json:"targetAgentIds"`
-	SteeredAgentIDs []string    `json:"steeredAgentIds,omitempty"`
-	Mode            RoutingMode `json:"mode"`
-	Critique        bool        `json:"critique"`
-	Explicit        bool        `json:"explicit"`
-	Layer           string      `json:"layer"` // layer1_explicit | layer1_steer | fallback
-	Reason          string      `json:"reason,omitempty"`
+	TargetAgentIDs      []string    `json:"targetAgentIds"`
+	SteeredAgentIDs     []string    `json:"steeredAgentIds,omitempty"`
+	InterruptedAgentIDs []string    `json:"interruptedAgentIds,omitempty"`
+	Mode                RoutingMode `json:"mode"`
+	Critique            bool        `json:"critique"`
+	Explicit            bool        `json:"explicit"`
+	Layer               string      `json:"layer"` // layer1_explicit | layer1_steer | fallback
+	Reason              string      `json:"reason,omitempty"`
 }
 
 var (

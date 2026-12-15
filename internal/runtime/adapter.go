@@ -30,6 +30,17 @@ type AdapterSpec struct {
 	NewRunner func() Runner
 }
 
+// AdapterSupportsSteer reports whether a built-in CLI adapter supports native
+// mid-turn Steer() injection without interrupting the active turn.
+func AdapterSupportsSteer(adapterID string) bool {
+	for _, spec := range BuiltinSpecs() {
+		if spec.ID == adapterID {
+			return spec.SupportsSteer
+		}
+	}
+	return false
+}
+
 // BuiltinSpecs returns all supported built-in CLI harness specs in display order.
 func BuiltinSpecs() []AdapterSpec {
 	return []AdapterSpec{

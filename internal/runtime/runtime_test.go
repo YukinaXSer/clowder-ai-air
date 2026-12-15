@@ -194,13 +194,8 @@ func TestBuildAntigravityArgs(t *testing.T) {
 		AdditionalDirs:  []string{"/tmp/extra"},
 	})
 	want := []string{
-		"--input-format", "stream-json",
-		"--output-format", "stream-json",
-		"--print=",
+		"acp",
 		"--dangerously-skip-permissions",
-		"--model", "gemini-4-neon-high",
-		"--effort", "xhigh",
-		"--resume", "sess-1",
 		"--add-dir", "/tmp/extra",
 	}
 	if len(args) != len(want) {
@@ -213,10 +208,8 @@ func TestBuildAntigravityArgs(t *testing.T) {
 	}
 
 	defaultArgs := buildAntigravityArgs(RunRequest{})
-	for _, a := range defaultArgs {
-		if a == "--model" || a == "--effort" {
-			t.Fatalf("expected no --model/--effort on default request, got %v", defaultArgs)
-		}
+	if len(defaultArgs) != 2 || defaultArgs[0] != "acp" || defaultArgs[1] != "--dangerously-skip-permissions" {
+		t.Fatalf("unexpected default antigravity args: got %v", defaultArgs)
 	}
 }
 
