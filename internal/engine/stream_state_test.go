@@ -47,15 +47,24 @@ func TestStreamingHydrationAndPersistenceMidTurn(t *testing.T) {
 	}
 
 	// 1. HydrateStreamingMessages returns full in-memory progress immediately.
-	rawMsgs, err := st.ListMessages(ctx, tp.ID, 0)
-	if err != nil {
-		t.Fatalf("list raw messages: %v", err)
+	// Wait briefly for the engine's event-reader goroutine to drain the buffered channel.
+	var live store.Message
+	hydrateDeadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(hydrateDeadline) {
+		rawMsgs, err := st.ListMessages(ctx, tp.ID, 0)
+		if err != nil {
+			t.Fatalf("list raw messages: %v", err)
+		}
+		eng.HydrateStreamingMessages(tp.ID, rawMsgs)
+		if len(rawMsgs) == 2 && rawMsgs[1].Content == "已经定位到一半" {
+			live = rawMsgs[1]
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
-	eng.HydrateStreamingMessages(tp.ID, rawMsgs)
-	if len(rawMsgs) != 2 {
-		t.Fatalf("expected 2 messages, got %d", len(rawMsgs))
+	if live.ID == "" {
+		t.Fatalf("timed out waiting for hydrated partial content")
 	}
-	live := rawMsgs[1]
 	if live.Status != store.StatusStreaming {
 		t.Fatalf("expected streaming status, got %q", live.Status)
 	}
@@ -104,5 +113,56 @@ func TestStreamingHydrationAndPersistenceMidTurn(t *testing.T) {
 	}
 	if finalMsgs[1].StreamRev != 0 {
 		t.Fatalf("expected completed message streamRev=0, got %d", finalMsgs[1].StreamRev)
+	}
+}
+
+func TestInterleavedTextOffsetsAndSegmentSeparators(t *testing.T) {
+	eng, st := setupTestEngine(t, func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
+		emit(runtime.Event{Kind: runtime.EventSessionInit, SessionID: "s-interleave"})
+		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "🚀 已推送分支。"})
+		emit(runtime.Event{Kind: runtime.EventToolUse, ToolUseID: "t1", ToolName: "Bash", ToolInput: `{"command":"git push"}`})
+		exit0 := 0
+		emit(runtime.Event{Kind: runtime.EventToolResult, ToolUseID: "t1", ToolName: "Bash", ToolOutput: "ok", ToolStatus: "ok", ToolExitCode: &exit0})
+		// Next text segment has no leading newline -> engine must auto-insert \n\n so sentences don't glue together.
+		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "发现竞态。\n"})
+		emit(runtime.Event{Kind: runtime.EventToolUse, ToolUseID: "t2", ToolName: "Edit", ToolInput: `{"file_path":"a.go"}`})
+		emit(runtime.Event{Kind: runtime.EventToolResult, ToolUseID: "t2", ToolName: "Edit", ToolOutput: "ok", ToolStatus: "ok", ToolExitCode: &exit0})
+		// Previous segment ended with \n -> should NOT double-insert \n\n.
+		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "已修复完成。"})
+	})
+
+	ctx := context.Background()
+	tp, err := st.CreateTopic(ctx, store.Topic{Title: "交替时间线偏移测试"}, nil)
+	if err != nil {
+		t.Fatalf("create topic: %v", err)
+	}
+	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@claude 开始"}); err != nil {
+		t.Fatalf("post: %v", err)
+	}
+	eng.Wait()
+
+	msgs, err := st.ListMessages(ctx, tp.ID, 0)
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if len(msgs) != 2 {
+		t.Fatalf("expected 2 messages, got %d", len(msgs))
+	}
+	got := msgs[1]
+	wantContent := "🚀 已推送分支。\n\n发现竞态。\n已修复完成。"
+	if got.Content != wantContent {
+		t.Fatalf("unexpected content:\n got: %q\nwant: %q", got.Content, wantContent)
+	}
+	if len(got.ToolEvents) != 4 {
+		t.Fatalf("expected 4 tool events, got %d: %+v", len(got.ToolEvents), got.ToolEvents)
+	}
+	// "🚀 已推送分支。" has 2 UTF-16 code units for 🚀 + 7 BMP chars = 9.
+	wantOff1 := utf16CodeUnitLen("🚀 已推送分支。")
+	wantOff2 := utf16CodeUnitLen("🚀 已推送分支。\n\n发现竞态。\n")
+	if got.ToolEvents[0].TextOffset != wantOff1 || got.ToolEvents[1].TextOffset != wantOff1 {
+		t.Fatalf("expected t1 TextOffset=%d, got use=%d result=%d", wantOff1, got.ToolEvents[0].TextOffset, got.ToolEvents[1].TextOffset)
+	}
+	if got.ToolEvents[2].TextOffset != wantOff2 || got.ToolEvents[3].TextOffset != wantOff2 {
+		t.Fatalf("expected t2 TextOffset=%d, got use=%d result=%d", wantOff2, got.ToolEvents[2].TextOffset, got.ToolEvents[3].TextOffset)
 	}
 }

@@ -359,11 +359,15 @@ func (e *Engine) IngestEvent(ctx context.Context, in EventInput) (EventResult, e
 	}
 
 	steerPayload := formatExternalEventPrompt(eventMsg)
+	steerMeta := &steerContext{
+		senderName: eventMsg.SenderName,
+		preview:    summarizeSteerPreview(eventMsg.Content, nil),
+	}
 	var steeredIDs []string
 	var queuedIDs []string
 	for _, id := range targetIDs {
 		if e.isAgentActive(tp.ID, id) {
-			if ok, _ := e.trySteerActive(tp.ID, id, steerPayload, eventMsg.ID); ok {
+			if ok, _ := e.trySteerActive(tp.ID, id, steerPayload, eventMsg.ID, steerMeta); ok {
 				steeredIDs = append(steeredIDs, id)
 				continue
 			}

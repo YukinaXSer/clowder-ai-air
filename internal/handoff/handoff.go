@@ -127,11 +127,13 @@ type SteerAttachment struct {
 
 // SteerRequest forwards a mid-turn Steer call from successor to predecessor.
 type SteerRequest struct {
-	TopicID     string            `json:"topicId"`
-	AgentID     string            `json:"agentId"`
-	Text        string            `json:"text"`
-	SeenMsgID   string            `json:"seenMsgId,omitempty"`
-	Attachments []SteerAttachment `json:"attachments,omitempty"`
+	TopicID      string            `json:"topicId"`
+	AgentID      string            `json:"agentId"`
+	Text         string            `json:"text"`
+	SeenMsgID    string            `json:"seenMsgId,omitempty"`
+	SteerSender  string            `json:"steerSender,omitempty"`
+	SteerPreview string            `json:"steerPreview,omitempty"`
+	Attachments  []SteerAttachment `json:"attachments,omitempty"`
 }
 
 // SteerResponse reports the result of forwarding Steer to the predecessor.

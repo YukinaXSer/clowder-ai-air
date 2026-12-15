@@ -240,29 +240,63 @@ func (e *Engine) isAgentActive(topicID, agentID string) bool {
 	return len(e.remoteSlots[key]) > 0
 }
 
+type steerContext struct {
+	senderName string
+	preview    string
+}
+
+func summarizeSteerPreview(content string, attachments []store.Attachment) string {
+	collapsed := strings.Join(strings.Fields(strings.TrimSpace(content)), " ")
+	if collapsed != "" {
+		runes := []rune(collapsed)
+		if len(runes) > 84 {
+			return string(runes[:83]) + "…"
+		}
+		return collapsed
+	}
+	if len(attachments) > 0 {
+		return fmt.Sprintf("[%d 个附件]", len(attachments))
+	}
+	return ""
+}
+
 // trySteerActive attempts a live mid-turn Steer() on an active agent run (local or
 // draining remotely in a predecessor instance) without holding e.mu across I/O.
 // On success, it marks ONLY the steered message ID as seen so concurrent peer messages are never skipped.
-func (e *Engine) trySteerActive(topicID, agentID, steerText, seenMsgID string, attachments ...runtime.Attachment) (bool, error) {
+func (e *Engine) trySteerActive(topicID, agentID, steerText, seenMsgID string, steerMeta *steerContext, attachments ...runtime.Attachment) (bool, error) {
 	if e.hasRemoteSlot(topicID, agentID) {
-		return e.trySteerRemote(topicID, agentID, steerText, seenMsgID, attachments...)
+		return e.trySteerRemote(topicID, agentID, steerText, seenMsgID, steerMeta, attachments...)
 	}
-	return e.trySteerLocal(topicID, agentID, steerText, seenMsgID, attachments...)
+	return e.trySteerLocal(topicID, agentID, steerText, seenMsgID, steerMeta, attachments...)
 }
 
-func (e *Engine) trySteerLocal(topicID, agentID, steerText, seenMsgID string, attachments ...runtime.Attachment) (bool, error) {
+func (e *Engine) trySteerLocal(topicID, agentID, steerText, seenMsgID string, steerMeta *steerContext, attachments ...runtime.Attachment) (bool, error) {
 	key := slotKey{topicID: topicID, agentID: agentID}
 	e.mu.Lock()
 	s := e.slots[key]
 	var h runtime.RunHandle
+	var activeMsgID string
 	if s != nil && s.busy {
 		h = s.handle
+		activeMsgID = s.activeMsgID
 	}
 	e.mu.Unlock()
 
 	if h == nil {
 		return false, runtime.ErrSteerClosed
 	}
+
+	sb := e.getStreamBuffer(activeMsgID)
+	var tok *pendingSteerToken
+	if sb != nil {
+		tok = sb.beginSteer()
+	}
+	committed := false
+	defer func() {
+		if sb != nil && tok != nil && !committed {
+			sb.finishSteer(tok, false, "", "", "", time.Time{})
+		}
+	}()
 
 	steerCtx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
@@ -271,6 +305,21 @@ func (e *Engine) trySteerLocal(topicID, agentID, steerText, seenMsgID string, at
 	}
 	if strings.TrimSpace(seenMsgID) != "" {
 		_ = e.store.MarkMessagesSeen(context.Background(), topicID, agentID, []string{seenMsgID})
+	}
+	if sb != nil && tok != nil {
+		committed = true
+		var senderName, preview string
+		if steerMeta != nil {
+			senderName = steerMeta.senderName
+			preview = steerMeta.preview
+		}
+		if ev, rev, ok := sb.finishSteer(tok, steerMeta != nil, seenMsgID, senderName, preview, time.Now().UTC()); ok {
+			sb.requestFlush()
+			e.broker.Publish(topicID, SSEEvent{
+				Type: "tool_event",
+				Data: map[string]any{"messageId": activeMsgID, "agentId": agentID, "event": ev, "rev": rev},
+			})
+		}
 	}
 	return true, nil
 }
@@ -427,11 +476,15 @@ func (e *Engine) PostUserMessage(ctx context.Context, in PostInput) (PostResult,
 	steerPayload := steerBuilder.String()
 	rtAttachments := toRuntimeAttachments(in.Attachments)
 
+	steerMeta := &steerContext{
+		senderName: senderLabel,
+		preview:    summarizeSteerPreview(content, in.Attachments),
+	}
 	var steeredIDs []string
 	var queuedTargets []string
 	for _, targetID := range routing.TargetAgentIDs {
 		if e.isAgentActive(in.TopicID, targetID) {
-			if ok, _ := e.trySteerActive(in.TopicID, targetID, steerPayload, userMsg.ID, rtAttachments...); ok {
+			if ok, _ := e.trySteerActive(in.TopicID, targetID, steerPayload, userMsg.ID, steerMeta, rtAttachments...); ok {
 				steeredIDs = append(steeredIDs, targetID)
 				continue
 			}
@@ -632,7 +685,7 @@ func (e *Engine) SendPeerDM(ctx context.Context, in PeerDMInput) (PeerDMResult, 
 	}
 
 	if e.isAgentActive(toTopic.ID, toID) {
-		if ok, _ := e.trySteerActive(toTopic.ID, toID, steerText, dmMsg.ID); ok {
+		if ok, _ := e.trySteerActive(toTopic.ID, toID, steerText, dmMsg.ID, nil); ok {
 			return PeerDMResult{
 				Message:    dmMsg,
 				OutMessage: outMsg,
@@ -1427,7 +1480,6 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 		toolUseCount           int
 		attempt                int
 		hasModelProgress       bool
-		needContinueSep        bool
 		retriedFresh           bool
 		transientRetries       int
 		currentPrompt          = promptRes.Prompt
@@ -1464,14 +1516,14 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 			Status:    "pending",
 			Timestamp: startNow,
 		}
-		useRev := sb.appendToolEvent(useEv)
+		useRev, stampedUse := sb.appendToolEvent(useEv)
 		sb.requestFlush()
 		e.mu.Lock()
 		slot.lastActivity = input
 		e.mu.Unlock()
 		e.broker.Publish(task.topicID, SSEEvent{
 			Type: "tool_event",
-			Data: map[string]any{"messageId": msg.ID, "agentId": agent.ID, "event": useEv, "rev": useRev},
+			Data: map[string]any{"messageId": msg.ID, "agentId": agent.ID, "event": stampedUse, "rev": useRev},
 		})
 
 		if delay > 0 {
@@ -1490,11 +1542,11 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 					DurationMS: doneNow.Sub(startNow).Milliseconds(),
 					Timestamp:  doneNow,
 				}
-				resRev := sb.appendToolEvent(resEv)
+				resRev, stampedRes := sb.appendToolEvent(resEv)
 				sb.requestFlush()
 				e.broker.Publish(task.topicID, SSEEvent{
 					Type: "tool_event",
-					Data: map[string]any{"messageId": msg.ID, "agentId": agent.ID, "event": resEv, "rev": resRev},
+					Data: map[string]any{"messageId": msg.ID, "agentId": agent.ID, "event": stampedRes, "rev": resRev},
 				})
 				return false
 			}
@@ -1514,11 +1566,11 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 			DurationMS: durMS,
 			Timestamp:  doneNow,
 		}
-		resRev := sb.appendToolEvent(resEv)
+		resRev, stampedRes := sb.appendToolEvent(resEv)
 		sb.requestFlush()
 		e.broker.Publish(task.topicID, SSEEvent{
 			Type: "tool_event",
-			Data: map[string]any{"messageId": msg.ID, "agentId": agent.ID, "event": resEv, "rev": resRev},
+			Data: map[string]any{"messageId": msg.ID, "agentId": agent.ID, "event": stampedRes, "rev": resRev},
 		})
 		return true
 	}
@@ -1577,7 +1629,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 					requestedSessID = newSessID
 					currentPrompt = buildTransientContinuePrompt(cls, runErr.Error())
 					currentAttachments = nil
-					needContinueSep = sb.contentLen() > 0
+					sb.markSegSep()
 				}
 				attempt++
 				continue
@@ -1607,19 +1659,15 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 					if firstContentAt.IsZero() {
 						firstContentAt = time.Now()
 					}
-					if needContinueSep {
-						needContinueSep = false
-						if !sb.endsWithNewline() && !strings.HasPrefix(ev.Text, "\n") {
-							sepRev, _ := sb.appendContent("\n\n", maxLiveTailRunes)
-							e.broker.Publish(task.topicID, SSEEvent{
-								Type: "delta",
-								Data: map[string]any{"messageId": msg.ID, "agentId": agent.ID, "kind": "text", "text": "\n\n", "rev": sepRev},
-							})
-						}
-					}
 					hasModelProgress = true
 				}
-				rev, tail := sb.appendContent(ev.Text, maxLiveTailRunes)
+				sepRev, rev, tail := sb.appendTextDelta(ev.Text, maxLiveTailRunes)
+				if sepRev > 0 {
+					e.broker.Publish(task.topicID, SSEEvent{
+						Type: "delta",
+						Data: map[string]any{"messageId": msg.ID, "agentId": agent.ID, "kind": "text", "text": "\n\n", "rev": sepRev},
+					})
+				}
 				e.mu.Lock()
 				slot.lastActivity = "正在输出回复"
 				slot.liveTail = tail
@@ -1673,7 +1721,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 					Status:    "pending",
 					Timestamp: now,
 				}
-				rev := sb.appendToolEvent(te)
+				rev, stampedTE := sb.appendToolEvent(te)
 				sb.requestFlush()
 				actSummary := summarizeToolActivity(ev.ToolName, ev.ToolInput)
 				toolPaths := extractPathsFromToolInput(ev.ToolName, ev.ToolInput, cwd)
@@ -1689,7 +1737,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 				e.mu.Unlock()
 				e.broker.Publish(task.topicID, SSEEvent{
 					Type: "tool_event",
-					Data: map[string]any{"messageId": msg.ID, "agentId": agent.ID, "event": te, "rev": rev},
+					Data: map[string]any{"messageId": msg.ID, "agentId": agent.ID, "event": stampedTE, "rev": rev},
 				})
 			case runtime.EventToolResult:
 				now := time.Now().UTC()
@@ -1717,11 +1765,11 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 					DurationMS: durMS,
 					Timestamp:  now,
 				}
-				rev := sb.appendToolEvent(te)
+				rev, stampedTE := sb.appendToolEvent(te)
 				sb.requestFlush()
 				e.broker.Publish(task.topicID, SSEEvent{
 					Type: "tool_event",
-					Data: map[string]any{"messageId": msg.ID, "agentId": agent.ID, "event": te, "rev": rev},
+					Data: map[string]any{"messageId": msg.ID, "agentId": agent.ID, "event": stampedTE, "rev": rev},
 				})
 			case runtime.EventUsage:
 				if ev.Model != "" {
@@ -1800,7 +1848,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 				requestedSessID = newSessID
 				currentPrompt = buildTransientContinuePrompt(cls, errText)
 				currentAttachments = nil
-				needContinueSep = sb.contentLen() > 0
+				sb.markSegSep()
 				attempt++
 				continue
 			}
@@ -1811,6 +1859,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 		break
 	}
 
+	sb.waitPendingSteers(time.Second)
 	stopFlusher()
 	rawReply, finalThinking, finalTools, _ := sb.snapshot()
 	cleanReply, act := ExtractActionBlock(rawReply, agent.ID, allAgents)
@@ -1984,7 +2033,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 								"[跨话题私聊回复 · 来自话题「%s」(%s) 的 %s (@%s)]\n%s",
 								tp.Title, task.topicID, agent.DisplayName, agent.ID, replyBody,
 							)
-							_, _ = e.trySteerActive(replyTopicID, task.replyToAgentID, replySteer, backMsg.ID)
+							_, _ = e.trySteerActive(replyTopicID, task.replyToAgentID, replySteer, backMsg.ID, nil)
 						}
 					}
 				} else if e.isAgentActive(task.topicID, task.replyToAgentID) {
@@ -1992,7 +2041,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 						"[同伴私聊回复 · 来自 %s (@%s)]\n%s",
 						agent.DisplayName, agent.ID, replyBody,
 					)
-					_, _ = e.trySteerActive(task.topicID, task.replyToAgentID, replySteer, msg.ID)
+					_, _ = e.trySteerActive(task.topicID, task.replyToAgentID, replySteer, msg.ID, nil)
 				}
 			}
 		}

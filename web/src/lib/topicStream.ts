@@ -75,6 +75,7 @@ export function applyTopicStreamEvent(items: Message[], ev: TopicStreamEvent): M
                   toolName: "Thinking",
                   output: d.text,
                   status: "ok",
+                  textOffset: m.content.length,
                   timestamp: new Date().toISOString(),
                 },
               ];

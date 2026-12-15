@@ -67,13 +67,15 @@ export interface Topic {
 
 export interface ToolEvent {
   id: string;
-  type: "thinking" | "tool_use" | "tool_result";
+  type: "thinking" | "tool_use" | "tool_result" | "steer";
   toolName: string;
   input?: string;
   output?: string;
   status?: string;
   exitCode?: number;
   durationMs?: number;
+  textOffset?: number;
+  refMessageId?: string;
   timestamp: string;
 }
 

@@ -756,6 +756,62 @@ button.dm-peer-topic:hover {
   color: var(--ink-3);
 }
 
+.msg-steer-break {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 0;
+  min-width: 0;
+}
+
+.msg-steer-rule {
+  flex: 1 1 12px;
+  height: 1px;
+  background: var(--hairline);
+}
+
+.msg-steer-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  min-width: 0;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--subtle);
+  color: var(--ink-2);
+  font-size: 11.5px;
+  line-height: 1.5;
+  text-align: left;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.msg-steer-chip.is-clickable:hover {
+  background: var(--hover);
+  color: var(--blue);
+}
+
+.msg-steer-ico {
+  flex-shrink: 0;
+  opacity: 0.78;
+}
+
+.msg-steer-label {
+  font-weight: 500;
+  flex-shrink: 0;
+}
+
+.msg-steer-preview {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-3);
+}
+
+.msg-steer-chip.is-clickable:hover .msg-steer-preview {
+  color: inherit;
+}
+
 .msg-wait-dots {
   display: inline-flex;
   align-items: center;

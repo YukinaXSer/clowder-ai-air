@@ -16,14 +16,39 @@ type streamBuffer struct {
 	topicID        string
 	messageID      string
 	content        strings.Builder
+	utf16Len       int
 	thinking       strings.Builder
 	toolEvents     []store.ToolEvent
 	activeThinkIdx int
 	thinkStart     time.Time
 	thinkSeq       int
+	needSegSep     bool
+	pendingSteers  int
+	steerWaitCh    chan struct{}
+	closed         bool
 	rev            int64
 	dirty          bool
 	flushCh        chan struct{}
+}
+
+type pendingSteerToken struct {
+	sb         *streamBuffer
+	hasContent bool
+	offset     int
+	insertSeq  int
+	done       bool
+}
+
+func utf16CodeUnitLen(s string) int {
+	n := 0
+	for _, r := range s {
+		if r >= 0x10000 {
+			n += 2
+		} else {
+			n++
+		}
+	}
+	return n
 }
 
 func newStreamBuffer(topicID, messageID string) *streamBuffer {
@@ -80,24 +105,29 @@ func (sb *streamBuffer) closeThinking(now time.Time) {
 	sb.activeThinkIdx = -1
 }
 
-func (sb *streamBuffer) contentLen() int {
+func (sb *streamBuffer) markSegSep() {
 	sb.mu.Lock()
-	n := sb.content.Len()
+	if sb.content.Len() > 0 {
+		sb.needSegSep = true
+	}
 	sb.mu.Unlock()
-	return n
 }
 
-func (sb *streamBuffer) endsWithNewline() bool {
+func (sb *streamBuffer) appendTextDelta(text string, maxTailRunes int) (sepRev, rev int64, tail string) {
 	sb.mu.Lock()
-	s := sb.content.String()
-	sb.mu.Unlock()
-	return strings.HasSuffix(s, "\n")
-}
-
-func (sb *streamBuffer) appendContent(text string, maxTailRunes int) (rev int64, tail string) {
-	sb.mu.Lock()
-	sb.content.WriteString(text)
 	if text != "" {
+		if sb.needSegSep {
+			sb.needSegSep = false
+			if sb.content.Len() > 0 && !strings.HasSuffix(sb.content.String(), "\n") && !strings.HasPrefix(text, "\n") {
+				sb.content.WriteString("\n\n")
+				sb.utf16Len += 2
+				sb.rev++
+				sepRev = sb.rev
+				sb.dirty = true
+			}
+		}
+		sb.content.WriteString(text)
+		sb.utf16Len += utf16CodeUnitLen(text)
 		sb.dirty = true
 	}
 	sb.rev++
@@ -106,7 +136,7 @@ func (sb *streamBuffer) appendContent(text string, maxTailRunes int) (rev int64,
 		tail = tailRunes(sb.content.String(), maxTailRunes)
 	}
 	sb.mu.Unlock()
-	return rev, tail
+	return sepRev, rev, tail
 }
 
 func (sb *streamBuffer) appendThinking(text string, now time.Time) (stepID string, rev int64) {
@@ -118,14 +148,18 @@ func (sb *streamBuffer) appendThinking(text string, now time.Time) (stepID strin
 			stepID = fmt.Sprintf("think-%d", sb.thinkSeq)
 			sb.thinkStart = now
 			sb.toolEvents = append(sb.toolEvents, store.ToolEvent{
-				ID:        stepID,
-				Type:      "thinking",
-				ToolName:  "Thinking",
-				Output:    text,
-				Status:    "ok",
-				Timestamp: now,
+				ID:         stepID,
+				Type:       "thinking",
+				ToolName:   "Thinking",
+				Output:     text,
+				Status:     "ok",
+				TextOffset: sb.utf16Len,
+				Timestamp:  now,
 			})
 			sb.activeThinkIdx = len(sb.toolEvents) - 1
+			if sb.content.Len() > 0 {
+				sb.needSegSep = true
+			}
 		} else {
 			sb.toolEvents[sb.activeThinkIdx].Output += text
 			if dur := now.Sub(sb.thinkStart).Milliseconds(); dur > 0 {
@@ -141,14 +175,113 @@ func (sb *streamBuffer) appendThinking(text string, now time.Time) (stepID strin
 	return stepID, rev
 }
 
-func (sb *streamBuffer) appendToolEvent(ev store.ToolEvent) int64 {
+func (sb *streamBuffer) appendToolEvent(ev store.ToolEvent) (int64, store.ToolEvent) {
 	sb.mu.Lock()
+	ev.TextOffset = sb.utf16Len
 	sb.toolEvents = append(sb.toolEvents, ev)
+	if sb.content.Len() > 0 {
+		sb.needSegSep = true
+	}
 	sb.rev++
 	rev := sb.rev
 	sb.dirty = true
 	sb.mu.Unlock()
-	return rev
+	return rev, ev
+}
+
+func (sb *streamBuffer) beginSteer() *pendingSteerToken {
+	sb.mu.Lock()
+	defer sb.mu.Unlock()
+	if sb.closed {
+		return nil
+	}
+	sb.pendingSteers++
+	hasProgress := sb.content.Len() > 0 || len(sb.toolEvents) > 0
+	if sb.content.Len() > 0 {
+		sb.needSegSep = true
+	}
+	return &pendingSteerToken{
+		sb:         sb,
+		hasContent: hasProgress,
+		offset:     sb.utf16Len,
+		insertSeq:  len(sb.toolEvents),
+	}
+}
+
+func (sb *streamBuffer) finishSteer(tok *pendingSteerToken, commit bool, refMsgID, senderName, preview string, now time.Time) (store.ToolEvent, int64, bool) {
+	if tok == nil {
+		return store.ToolEvent{}, 0, false
+	}
+	sb.mu.Lock()
+	defer sb.mu.Unlock()
+	if tok.done {
+		return store.ToolEvent{}, 0, false
+	}
+	tok.done = true
+	if sb.pendingSteers > 0 {
+		sb.pendingSteers--
+	}
+	if sb.pendingSteers == 0 && sb.steerWaitCh != nil {
+		close(sb.steerWaitCh)
+		sb.steerWaitCh = nil
+	}
+	if !commit || !tok.hasContent || strings.TrimSpace(preview) == "" {
+		return store.ToolEvent{}, 0, false
+	}
+	insertAt := tok.insertSeq
+	if insertAt > len(sb.toolEvents) {
+		insertAt = len(sb.toolEvents)
+	}
+	if sb.activeThinkIdx >= 0 && sb.activeThinkIdx < insertAt {
+		if dur := now.Sub(sb.thinkStart).Milliseconds(); dur > 0 {
+			sb.toolEvents[sb.activeThinkIdx].DurationMS = dur
+		}
+		sb.activeThinkIdx = -1
+	} else if sb.activeThinkIdx >= insertAt {
+		sb.activeThinkIdx++
+	}
+	sb.rev++
+	evID := "steer-" + strings.TrimSpace(refMsgID)
+	if strings.TrimSpace(refMsgID) == "" {
+		evID = fmt.Sprintf("steer-%d", sb.rev)
+	}
+	ev := store.ToolEvent{
+		ID:           evID,
+		Type:         "steer",
+		ToolName:     "Steer",
+		Input:        strings.TrimSpace(senderName),
+		Output:       strings.TrimSpace(preview),
+		Status:       "ok",
+		TextOffset:   tok.offset,
+		RefMessageID: strings.TrimSpace(refMsgID),
+		Timestamp:    now,
+	}
+	sb.toolEvents = append(sb.toolEvents, store.ToolEvent{})
+	copy(sb.toolEvents[insertAt+1:], sb.toolEvents[insertAt:])
+	sb.toolEvents[insertAt] = ev
+	sb.dirty = true
+	return ev, sb.rev, true
+}
+
+func (sb *streamBuffer) waitPendingSteers(maxWait time.Duration) {
+	sb.mu.Lock()
+	sb.closed = true
+	if sb.pendingSteers == 0 {
+		sb.mu.Unlock()
+		return
+	}
+	if sb.steerWaitCh == nil {
+		sb.steerWaitCh = make(chan struct{})
+	}
+	ch := sb.steerWaitCh
+	sb.mu.Unlock()
+
+	timer := time.NewTimer(maxWait)
+	defer timer.Stop()
+	select {
+	case <-ch:
+	case <-timer.C:
+	}
 }
 
 func (sb *streamBuffer) snapshot() (content, thinking string, toolEvents []store.ToolEvent, rev int64) {

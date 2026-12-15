@@ -163,10 +163,14 @@ func (e *Engine) TriggerSchedule(ctx context.Context, sched store.Schedule, manu
 	}
 
 	steerPayload := fmt.Sprintf("[定时任务 · %s]\n%s", name, prompt)
+	steerMeta := &steerContext{
+		senderName: "定时任务 · " + name,
+		preview:    summarizeSteerPreview(prompt, nil),
+	}
 	var steeredIDs, queuedIDs []string
 	for _, id := range targetIDs {
 		if e.isAgentActive(tp.ID, id) {
-			if ok, _ := e.trySteerActive(tp.ID, id, steerPayload, schedMsg.ID); ok {
+			if ok, _ := e.trySteerActive(tp.ID, id, steerPayload, schedMsg.ID, steerMeta); ok {
 				steeredIDs = append(steeredIDs, id)
 				continue
 			}

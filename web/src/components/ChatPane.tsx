@@ -36,6 +36,7 @@ import {
   type Work,
 } from "../lib/api";
 import { isImeComposing } from "../lib/ime";
+import { buildMessageTimeline } from "../lib/messageTimeline";
 import { getStyleCopy, useUIStyle } from "../lib/uiStyle";
 import { collectMessageWorkRefs } from "../lib/works";
 import {
@@ -1561,12 +1562,9 @@ export function ChatPane({
             }
 
             const ag = m.agentId ? agentMap.get(m.agentId) : undefined;
-            const allToolEvents = m.toolEvents ?? [];
-            const hasBodyContent = m.content.trim().length > 0;
-            const hasThinking = Boolean(m.thinking);
-            const hasSteps = hasThinking || allToolEvents.length > 0;
+            const timelineBlocks = buildMessageTimeline(m);
             const isWaitingFirstToken =
-              m.status === "streaming" && !hasSteps && !hasBodyContent;
+              m.status === "streaming" && timelineBlocks.length === 0;
             const isLead = Boolean(ag && topic.leadAgentId && ag.id === topic.leadAgentId);
             const explicitModel = ag?.model?.trim() ?? "";
             const inTok = m.usage?.inputTokens ?? 0;
@@ -1718,35 +1716,82 @@ export function ChatPane({
 
                   {m.routingNote && <div className="msg-route-note">{m.routingNote}</div>}
 
-                  {hasSteps && (
-                    <ProcessSteps
-                      message={m}
-                      topicId={topic.id}
-                      agents={agents}
-                      drawerModelLine={drawerModelLine}
-                      onOpenFile={handleOpenFile}
-                    />
-                  )}
+                  {timelineBlocks.map((block, blockIdx) => {
+                    const isTrailingBlock = blockIdx === timelineBlocks.length - 1;
+                    if (block.kind === "steps") {
+                      return (
+                        <ProcessSteps
+                          key={block.id}
+                          message={m}
+                          topicId={topic.id}
+                          agents={agents}
+                          drawerModelLine={drawerModelLine}
+                          onOpenFile={handleOpenFile}
+                          eventsOverride={block.events}
+                          includeLegacyThinking={block.includeLegacyThinking}
+                          streamingOverride={m.status === "streaming" && isTrailingBlock}
+                          hasBodyAfter={block.hasTrailingContent}
+                          showFooterMeta={block.isLastSteps}
+                        />
+                      );
+                    }
+                    if (block.kind === "steer") {
+                      const steerLabel = block.senderName
+                        ? `${block.senderName} 插话`
+                        : "中途插话";
+                      return (
+                        <div key={block.id} className="msg-steer-break">
+                          <span className="msg-steer-rule" aria-hidden="true" />
+                          {block.refMessageId ? (
+                            <button
+                              type="button"
+                              className="msg-steer-chip is-clickable"
+                              title={block.preview || steerLabel}
+                              onClick={() => handleJumpToMessage(block.refMessageId!)}
+                            >
+                              <CornerDownRight size={11.5} className="msg-steer-ico" />
+                              <span className="msg-steer-label">{steerLabel}</span>
+                              {block.preview && (
+                                <span className="msg-steer-preview">「{block.preview}」</span>
+                              )}
+                            </button>
+                          ) : (
+                            <span className="msg-steer-chip" title={block.preview || steerLabel}>
+                              <CornerDownRight size={11.5} className="msg-steer-ico" />
+                              <span className="msg-steer-label">{steerLabel}</span>
+                              {block.preview && (
+                                <span className="msg-steer-preview">「{block.preview}」</span>
+                              )}
+                            </span>
+                          )}
+                          <span className="msg-steer-rule" aria-hidden="true" />
+                        </div>
+                      );
+                    }
+                    const showCaret = m.status === "streaming" && isTrailingBlock;
+                    return (
+                      <div
+                        key={block.id}
+                        className={`msg-body${showCaret ? " is-streaming" : ""}`}
+                      >
+                        <MarkdownContent
+                          content={block.text}
+                          topicId={topic.id}
+                          agents={agents}
+                          streaming={showCaret}
+                          onOpenFile={handleOpenFile}
+                          onFillComposer={handleFillComposer}
+                          onSendPrompt={handleSendFromVisual}
+                        />
+                      </div>
+                    );
+                  })}
 
                   {isWaitingFirstToken && (
                     <div className="msg-wait-dots" role="status" aria-label="正在生成回复">
                       <i />
                       <i />
                       <i />
-                    </div>
-                  )}
-
-                  {m.content && (
-                    <div className={`msg-body${m.status === "streaming" ? " is-streaming" : ""}`}>
-                      <MarkdownContent
-                        content={m.content}
-                        topicId={topic.id}
-                        agents={agents}
-                        streaming={m.status === "streaming"}
-                        onOpenFile={handleOpenFile}
-                        onFillComposer={handleFillComposer}
-                        onSendPrompt={handleSendFromVisual}
-                      />
                     </div>
                   )}
 

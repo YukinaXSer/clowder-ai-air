@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -230,7 +231,14 @@ func (h engineBridgeHandler) Steer(_ context.Context, req handoff.SteerRequest) 
 			Lines:    a.Lines,
 		})
 	}
-	ok, err := h.eng.trySteerLocal(req.TopicID, req.AgentID, req.Text, req.SeenMsgID, atts...)
+	var meta *steerContext
+	if strings.TrimSpace(req.SteerPreview) != "" || strings.TrimSpace(req.SteerSender) != "" {
+		meta = &steerContext{
+			senderName: req.SteerSender,
+			preview:    req.SteerPreview,
+		}
+	}
+	ok, err := h.eng.trySteerLocal(req.TopicID, req.AgentID, req.Text, req.SeenMsgID, meta, atts...)
 	if ok {
 		return handoff.SteerResponse{OK: true}
 	}
@@ -542,7 +550,7 @@ func (e *Engine) hasRemoteSlot(topicID, agentID string) bool {
 	return false
 }
 
-func (e *Engine) trySteerRemote(topicID, agentID, steerText, seenMsgID string, attachments ...runtime.Attachment) (bool, error) {
+func (e *Engine) trySteerRemote(topicID, agentID, steerText, seenMsgID string, steerMeta *steerContext, attachments ...runtime.Attachment) (bool, error) {
 	key := slotKey{topicID: topicID, agentID: agentID}
 	e.mu.Lock()
 	list := e.remoteSlots[key]
@@ -570,15 +578,23 @@ func (e *Engine) trySteerRemote(topicID, agentID, steerText, seenMsgID string, a
 		})
 	}
 
+	var steerSender, steerPreview string
+	if steerMeta != nil {
+		steerSender = steerMeta.senderName
+		steerPreview = steerMeta.preview
+	}
+
 	var lastErr error = runtime.ErrSteerClosed
 	for _, bc := range clients {
 		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 		resp, err := bc.Steer(ctx, handoff.SteerRequest{
-			TopicID:     topicID,
-			AgentID:     agentID,
-			Text:        steerText,
-			SeenMsgID:   seenMsgID,
-			Attachments: reqAtts,
+			TopicID:      topicID,
+			AgentID:      agentID,
+			Text:         steerText,
+			SeenMsgID:    seenMsgID,
+			SteerSender:  steerSender,
+			SteerPreview: steerPreview,
+			Attachments:  reqAtts,
 		})
 		cancel()
 		if err != nil {

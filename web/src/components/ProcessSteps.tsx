@@ -798,6 +798,11 @@ export interface ProcessStepsProps {
   agents: Agent[];
   drawerModelLine?: string;
   onOpenFile: (path: string) => void;
+  eventsOverride?: ToolEvent[];
+  includeLegacyThinking?: boolean;
+  streamingOverride?: boolean;
+  hasBodyAfter?: boolean;
+  showFooterMeta?: boolean;
 }
 
 export function ProcessSteps({
@@ -806,15 +811,39 @@ export function ProcessSteps({
   agents,
   drawerModelLine,
   onOpenFile,
+  eventsOverride,
+  includeLegacyThinking = true,
+  streamingOverride,
+  hasBodyAfter,
+  showFooterMeta = true,
 }: ProcessStepsProps) {
   const [groupOpen, setGroupOpen] = useState(false);
   const [expandedSteps, setExpandedSteps] = useState<Record<string, boolean>>({});
 
-  const items = useMemo(() => buildProcessTimeline(message), [message]);
+  const effectiveStatus =
+    streamingOverride !== undefined
+      ? streamingOverride
+        ? "streaming"
+        : "complete"
+      : message.status;
+
+  const items = useMemo(
+    () =>
+      buildProcessTimeline(
+        eventsOverride !== undefined
+          ? {
+              thinking: includeLegacyThinking ? message.thinking : undefined,
+              toolEvents: eventsOverride,
+              status: effectiveStatus,
+            }
+          : message,
+      ),
+    [eventsOverride, includeLegacyThinking, effectiveStatus, message],
+  );
   if (items.length === 0) return null;
 
-  const isStreaming = message.status === "streaming";
-  const hasBodyContent = message.content.trim().length > 0;
+  const isStreaming = effectiveStatus === "streaming";
+  const hasBodyContent = hasBodyAfter ?? message.content.trim().length > 0;
   const summary = summarizeProcessTimeline(items, isStreaming, hasBodyContent);
 
   const inTok = message.usage?.inputTokens ?? 0;
@@ -852,7 +881,7 @@ export function ProcessSteps({
               onOpenFile={onOpenFile}
             />
           ))}
-          {(drawerModelLine || hasUsage) && (
+          {showFooterMeta && (drawerModelLine || hasUsage) && (
             <div className="ps-footer-meta">
               {drawerModelLine && <span>{drawerModelLine}</span>}
               {drawerModelLine && hasUsage && <span aria-hidden="true">·</span>}

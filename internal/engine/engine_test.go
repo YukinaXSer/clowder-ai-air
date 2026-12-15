@@ -1796,3 +1796,113 @@ func TestAutoTopicTitleLifecycleAndManualLock(t *testing.T) {
 		t.Fatalf("expected manually locked topic prompt to omit topic title hint, got:\n%s", gotPrompts[3])
 	}
 }
+
+func TestHumanMidTurnSteerInsertsTimelineMarkerAndBreaksText(t *testing.T) {
+	firstTextEmitted := make(chan struct{})
+	dmSent := make(chan struct{})
+	var engRef *Engine
+	var topicID string
+
+	eng, st := setupSteerTestEngine(t, func(ctx context.Context, req runtime.RunRequest, steerCh <-chan string, emit func(runtime.Event)) {
+		emit(runtime.Event{Kind: runtime.EventSessionInit, SessionID: "s-" + req.AgentID})
+		if req.AgentID == "claude" {
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "🚀 已推送分支。"})
+			emit(runtime.Event{Kind: runtime.EventToolUse, ToolUseID: "t1", ToolName: "Bash", ToolInput: `{"command":"git push"}`})
+			exit0 := 0
+			emit(runtime.Event{Kind: runtime.EventToolResult, ToolUseID: "t1", ToolName: "Bash", ToolOutput: "ok", ToolStatus: "ok", ToolExitCode: &exit0})
+			close(firstTextEmitted)
+
+			var gotHuman, gotDM bool
+			deadline := time.After(3 * time.Second)
+			for !gotHuman || !gotDM {
+				select {
+				case s := <-steerCh:
+					if strings.Contains(s, "顺便更新 README") {
+						gotHuman = true
+					}
+					if strings.Contains(s, "私聊对齐") {
+						gotDM = true
+					}
+				case <-deadline:
+					emit(runtime.Event{Kind: runtime.EventError, Err: "timed out waiting for steers"})
+					return
+				}
+			}
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "已顺便更新 README。"})
+			return
+		}
+		if req.AgentID == "codex" {
+			<-firstTextEmitted
+			res, err := engRef.SendPeerDM(ctx, PeerDMInput{
+				TopicID:     topicID,
+				FromAgentID: "codex",
+				ToAgentID:   "claude",
+				Content:     "私聊对齐：不用改 CHANGELOG",
+			})
+			if err != nil || res.Delivered != "steered" {
+				emit(runtime.Event{Kind: runtime.EventError, Err: "dm steer failed"})
+				return
+			}
+			close(dmSent)
+		}
+	})
+	engRef = eng
+
+	ctx := context.Background()
+	tp, err := st.CreateTopic(ctx, store.Topic{Title: "插话时间线测试"}, nil)
+	if err != nil {
+		t.Fatalf("create topic: %v", err)
+	}
+	topicID = tp.ID
+
+	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@claude @codex 开始干活"}); err != nil {
+		t.Fatalf("post: %v", err)
+	}
+	<-firstTextEmitted
+	<-dmSent
+
+	steerRes, err := eng.PostUserMessage(ctx, PostInput{
+		TopicID:    tp.ID,
+		SenderName: "政东",
+		Content:    "@claude 顺便更新 README",
+	})
+	if err != nil {
+		t.Fatalf("human steer: %v", err)
+	}
+	eng.Wait()
+
+	msgs, err := st.ListMessages(ctx, tp.ID, 0)
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	var claudeMsg *store.Message
+	for i := range msgs {
+		if msgs[i].Channel != store.ChannelDM && msgs[i].SenderType == store.SenderAgent && msgs[i].AgentID == "claude" {
+			claudeMsg = &msgs[i]
+		}
+	}
+	if claudeMsg == nil {
+		t.Fatalf("expected finalized claude message")
+	}
+	wantContent := "🚀 已推送分支。\n\n已顺便更新 README。"
+	if claudeMsg.Content != wantContent {
+		t.Fatalf("unexpected content:\n got: %q\nwant: %q", claudeMsg.Content, wantContent)
+	}
+	var steerEvents []store.ToolEvent
+	for _, ev := range claudeMsg.ToolEvents {
+		if ev.Type == "steer" {
+			steerEvents = append(steerEvents, ev)
+		}
+		if strings.Contains(ev.Output, "私聊对齐") {
+			t.Fatalf("quiet peer DM must never leak into public ToolEvents: %+v", ev)
+		}
+	}
+	if len(steerEvents) != 1 {
+		t.Fatalf("expected exactly 1 human steer event, got %d (%+v)", len(steerEvents), claudeMsg.ToolEvents)
+	}
+	se := steerEvents[0]
+	wantOff := utf16CodeUnitLen("🚀 已推送分支。")
+	if se.TextOffset != wantOff || se.RefMessageID != steerRes.Message.ID || se.Input != "政东" || se.Output != "@claude 顺便更新 README" {
+		t.Fatalf("unexpected steer event: %+v (want offset=%d ref=%s)", se, wantOff, steerRes.Message.ID)
+	}
+}
