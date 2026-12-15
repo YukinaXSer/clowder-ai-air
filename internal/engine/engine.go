@@ -1124,7 +1124,12 @@ func (e *Engine) drainSlot(key slotKey, s *agentSlot) {
 			s.activeMsgID = ""
 			onDrained := e.onSlotDrained
 			delete(e.slots, key)
+			stillBusy := e.topicHasBusyLocked(key.topicID, "")
+			draining := e.draining
 			e.mu.Unlock()
+			if !stillBusy && !draining {
+				e.settleWorkingTopicIfIdle(key.topicID)
+			}
 			if onDrained != nil {
 				onDrained(key.topicID, key.agentID, lastMsgID)
 			}
@@ -2092,37 +2097,63 @@ func (e *Engine) handlePostCompletion(topicID string, speaker store.Agent, reply
 	e.settleTopicWhenIdle(topicID, speaker.ID, "")
 }
 
+func (e *Engine) topicHasBusyLocked(topicID, excludeAgentID string) bool {
+	for k, s := range e.slots {
+		if k.topicID != topicID {
+			continue
+		}
+		if excludeAgentID != "" && k.agentID == excludeAgentID {
+			if len(s.queue) > 0 {
+				return true
+			}
+			continue
+		}
+		if s.busy || len(s.queue) > 0 {
+			return true
+		}
+	}
+	for k, list := range e.remoteSlots {
+		if k.topicID == topicID && len(list) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// settleWorkingTopicIfIdle runs as a safety net when the last slot for a topic drains
+// (preventing a parallel sibling race where both slots see each other busy before
+// returning to drainSlot). It only transitions if the topic is still in `working`.
+func (e *Engine) settleWorkingTopicIfIdle(topicID string) {
+	ctx := context.Background()
+	tp, err := e.store.GetTopic(ctx, topicID)
+	if err != nil || tp.Archived || tp.Status != store.TopicWorking {
+		return
+	}
+	e.mu.Lock()
+	stillBusy := e.topicHasBusyLocked(topicID, "")
+	e.mu.Unlock()
+	if stillBusy {
+		return
+	}
+	if tp.NeedsReplyNote != "" {
+		tp.Status = store.TopicNeedsReply
+		tp.StatusNote = tp.NeedsReplyNote
+	} else {
+		tp.Status = store.TopicIdle
+		tp.StatusNote = ""
+	}
+	if updated, err := e.store.UpdateTopic(ctx, tp); err == nil {
+		e.publishTopicUpdated(updated)
+	}
+}
+
 // settleTopicWhenIdle transitions the topic once no other agents are running or queued.
 // If any agent explicitly called PingHuman during the round (`NeedsReplyNote != ""`),
 // it lands on `needs_reply` so parallel siblings never overwrite a peer's `@human` ping.
 // Otherwise it lands quietly on `idle` while preserving any `error` state.
 func (e *Engine) settleTopicWhenIdle(topicID, finishingAgentID, fallbackNote string) {
 	e.mu.Lock()
-	otherBusy := false
-	for k, s := range e.slots {
-		if k.topicID != topicID {
-			continue
-		}
-		if k.agentID == finishingAgentID {
-			if len(s.queue) > 0 {
-				otherBusy = true
-				break
-			}
-			continue
-		}
-		if s.busy || len(s.queue) > 0 {
-			otherBusy = true
-			break
-		}
-	}
-	if !otherBusy {
-		for k, list := range e.remoteSlots {
-			if k.topicID == topicID && len(list) > 0 {
-				otherBusy = true
-				break
-			}
-		}
-	}
+	otherBusy := e.topicHasBusyLocked(topicID, finishingAgentID)
 	e.mu.Unlock()
 
 	ctx := context.Background()

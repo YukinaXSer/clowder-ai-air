@@ -208,6 +208,50 @@ func TestUnreadAndParallelPingPreservation(t *testing.T) {
 	}
 }
 
+func TestParallelSimultaneousFinishNeverLeavesWorking(t *testing.T) {
+	for i := 0; i < 20; i++ {
+		var engRef *Engine
+		var topicID string
+		var startWG sync.WaitGroup
+		startWG.Add(2)
+
+		eng, st := setupTestEngine(t, func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
+			// Synchronize both siblings so they exit executeTask at the exact same instant.
+			startWG.Done()
+			startWG.Wait()
+			if req.AgentID == "claude" {
+				_, _ = engRef.PingHuman(context.Background(), PingHumanInput{
+					TopicID:     topicID,
+					FromAgentID: "claude",
+					Reason:      "同步确认",
+				})
+			}
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "done"})
+		})
+		engRef = eng
+
+		ctx := context.Background()
+		tp, err := st.CreateTopic(ctx, store.Topic{Title: "并发同时收工"}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		topicID = tp.ID
+
+		if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@claude @codex 一起看"}); err != nil {
+			t.Fatalf("iter %d post: %v", i, err)
+		}
+		eng.Wait()
+
+		after, err := st.GetTopic(ctx, tp.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if after.Status != store.TopicNeedsReply {
+			t.Fatalf("iter %d: expected needs_reply after simultaneous finish, got %q (%q)", i, after.Status, after.StatusNote)
+		}
+	}
+}
+
 func TestLayer1ParallelBarrier(t *testing.T) {
 	var mu sync.Mutex
 	var order []string
