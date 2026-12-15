@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestParseVersionToken(t *testing.T) {
@@ -282,5 +283,22 @@ func TestDetectInstalledAdaptersAndVersionManagerFallbacks(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	if none := DetectInstalledAdapters(); len(none) != 0 {
 		t.Fatalf("expected no adapters on blank machine, got %v", none)
+	}
+}
+
+func TestRunProbeOutputCancelRaceFree(t *testing.T) {
+	binDir := t.TempDir()
+	slowScript := filepath.Join(binDir, "slow-probe")
+	if err := os.WriteFile(slowScript, []byte("#!/bin/sh\necho starting >&2\nsleep 5\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	for i := 0; i < 5; i++ {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+		_, ok := runProbeCombinedOutput(ctx, slowScript)
+		cancel()
+		if ok {
+			t.Fatalf("expected cancelled probe to return ok=false")
+		}
 	}
 }

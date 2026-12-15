@@ -63,34 +63,13 @@ func startProbeCmd(ctx context.Context, binPath string, args ...string) (*exec.C
 	return cmd, cleanup
 }
 
-// runProbeStdout executes a short-lived probe command in its own process group
-// and guarantees the entire process group is killed on timeout/cancellation.
-func runProbeStdout(ctx context.Context, binPath string, args ...string) ([]byte, bool) {
-	cmd, cleanup := startProbeCmd(ctx, binPath, args...)
-	var stdout bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = nil
-	if err := cmd.Start(); err != nil {
-		return nil, false
-	}
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
-	select {
-	case err := <-done:
-		return stdout.Bytes(), err == nil
-	case <-ctx.Done():
-		cleanup()
-		return stdout.Bytes(), false
-	}
-}
-
-// runProbeCombinedOutput is like runProbeStdout but merges stderr into output
-// (used for `--version` checks that print to stderr).
-func runProbeCombinedOutput(ctx context.Context, binPath string, args ...string) ([]byte, bool) {
-	cmd, cleanup := startProbeCmd(ctx, binPath, args...)
+func runProbeOutput(ctx context.Context, combineStderr bool, binPath string, args ...string) ([]byte, bool) {
+	cmd, _ := startProbeCmd(ctx, binPath, args...)
 	var buf bytes.Buffer
 	cmd.Stdout = &buf
-	cmd.Stderr = &buf
+	if combineStderr {
+		cmd.Stderr = &buf
+	}
 	if err := cmd.Start(); err != nil {
 		return nil, false
 	}
@@ -100,9 +79,24 @@ func runProbeCombinedOutput(ctx context.Context, binPath string, args ...string)
 	case err := <-done:
 		return buf.Bytes(), err == nil
 	case <-ctx.Done():
-		cleanup()
+		// Kill the whole process group, then wait for the single Wait() goroutine
+		// to finish draining pipes before reading buf.
+		killProcessTreeNow(cmd)
+		<-done
 		return buf.Bytes(), false
 	}
+}
+
+// runProbeStdout executes a short-lived probe command in its own process group
+// and guarantees the entire process group is killed on timeout/cancellation.
+func runProbeStdout(ctx context.Context, binPath string, args ...string) ([]byte, bool) {
+	return runProbeOutput(ctx, false, binPath, args...)
+}
+
+// runProbeCombinedOutput is like runProbeStdout but merges stderr into output
+// (used for `--version` checks that print to stderr).
+func runProbeCombinedOutput(ctx context.Context, binPath string, args ...string) ([]byte, bool) {
+	return runProbeOutput(ctx, true, binPath, args...)
 }
 
 // probeClaudeModels sends the Claude stream-json `initialize` control request
