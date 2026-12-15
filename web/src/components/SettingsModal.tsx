@@ -477,22 +477,26 @@ export function SettingsModal({
         </nav>
 
         <section className="settings-content">
-          <div className="settings-head">
-            <span>{TAB_TITLES[tab]}</span>
-            <div style={{ display: "flex", alignItems: "center", gap: 6, position: "relative" }}>
-              {tab === "members" && (
-                <button
-                  type="button"
-                  className="btn primary"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setOpenPop(openPop === "add" ? "none" : "add");
-                  }}
-                >
-                  <Plus size={14} />
-                  <span>新建成员</span>
-                </button>
-              )}
+          {tab === "events" ? (
+            <IngressSettingsTab agents={agents} projects={projects} onClose={onClose} />
+          ) : (
+            <>
+              <div className="settings-head">
+                <span>{TAB_TITLES[tab]}</span>
+                <div style={{ display: "flex", alignItems: "center", gap: 6, position: "relative" }}>
+                  {tab === "members" && (
+                    <button
+                      type="button"
+                      className="btn primary"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setOpenPop(openPop === "add" ? "none" : "add");
+                      }}
+                    >
+                      <Plus size={14} />
+                      <span>新建成员</span>
+                    </button>
+                  )}
 
               {tab === "members" && openPop === "add" && (
                 <div
@@ -1190,9 +1194,9 @@ export function SettingsModal({
                   </div>
                 </>
               )}
-
-              {tab === "events" && <IngressSettingsTab agents={agents} projects={projects} />}
             </div>
+          )}
+            </>
           )}
         </section>
       </div>

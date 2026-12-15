@@ -1,4 +1,16 @@
-import { Check, Copy, KeyRound, Plus, Trash2, Webhook } from "lucide-react";
+import {
+  Check,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Copy,
+  KeyRound,
+  Plus,
+  Terminal,
+  Trash2,
+  Webhook,
+  X,
+} from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import {
   api,
@@ -11,30 +23,114 @@ import {
 interface IngressSettingsTabProps {
   agents: Agent[];
   projects: Project[];
+  onClose: () => void;
 }
 
-const MODE_LABELS: Record<EventMode, string> = {
-  wake: "唤醒猫处理",
-  record: "仅留痕（不唤醒）",
-  notify: "直接喊我（等你回复）",
+type IngressView = "list" | "detail" | "new";
+
+interface SourceDraft {
+  id: string;
+  name: string;
+  defaultMode: EventMode;
+  defaultProjectId: string;
+  defaultTargets: string[];
+  maxWakesText: string;
+  hmacSecret: string;
+  clearHmac: boolean;
+  enabled: boolean;
+}
+
+const MODE_META: Record<EventMode, { short: string; label: string; cls: string }> = {
+  wake: { short: "唤醒猫", label: "唤醒猫处理", cls: "wake" },
+  record: { short: "仅留痕", label: "仅留痕", cls: "record" },
+  notify: { short: "喊我", label: "直接喊我", cls: "notify" },
 };
 
-export function IngressSettingsTab({ agents, projects }: IngressSettingsTabProps) {
+const LOCAL_CLI_EXAMPLE = `clowder emit --source ci --key "pr-42" --title "CI 失败" "go test 超时"`;
+
+function blankDraft(): SourceDraft {
+  return {
+    id: "",
+    name: "",
+    defaultMode: "wake",
+    defaultProjectId: "",
+    defaultTargets: [],
+    maxWakesText: "10",
+    hmacSecret: "",
+    clearHmac: false,
+    enabled: true,
+  };
+}
+
+function draftFromSource(src: IngressSource): SourceDraft {
+  return {
+    id: src.id,
+    name: src.name,
+    defaultMode: src.defaultMode,
+    defaultProjectId: src.defaultProjectId ?? "",
+    defaultTargets: [...(src.defaultTargets ?? [])],
+    maxWakesText: String(src.maxWakesPerHour),
+    hmacSecret: "",
+    clearHmac: false,
+    enabled: src.enabled,
+  };
+}
+
+function parseMaxWakes(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return 10;
+  const n = Number.parseInt(trimmed, 10);
+  if (!Number.isFinite(n) || String(n) !== trimmed) return null;
+  if (n === 0 || n < -1 || n > 500) return null;
+  return n;
+}
+
+function formatLastEvent(iso?: string): string {
+  if (!iso) return "尚未收到事件";
+  const ts = Date.parse(iso);
+  if (Number.isNaN(ts)) return "尚未收到事件";
+  const diffSec = Math.floor((Date.now() - ts) / 1000);
+  if (diffSec < 60) return "刚刚收到事件";
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin} 分钟前`;
+  const diffHour = Math.floor(diffMin / 60);
+  if (diffHour < 24) return `${diffHour} 小时前`;
+  const d = new Date(ts);
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  const yesterday = new Date();
+  yesterday.setDate(yesterday.getDate() - 1);
+  if (
+    d.getFullYear() === yesterday.getFullYear() &&
+    d.getMonth() === yesterday.getMonth() &&
+    d.getDate() === yesterday.getDate()
+  ) {
+    return `昨天 ${hh}:${mm}`;
+  }
+  return `${d.getMonth() + 1}/${d.getDate()} ${hh}:${mm}`;
+}
+
+function sameTargets(a: string[] = [], b: string[] = []): boolean {
+  if (a.length !== b.length) return false;
+  const sa = [...a].sort();
+  const sb = [...b].sort();
+  return sa.every((v, i) => v === sb[i]);
+}
+
+export function IngressSettingsTab({ agents, projects, onClose }: IngressSettingsTabProps) {
   const [sources, setSources] = useState<IngressSource[]>([]);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState("");
-  const [notice, setNotice] = useState("");
+  const [savedNotice, setSavedNotice] = useState("");
 
-  // Create form state
-  const [creating, setCreating] = useState(false);
-  const [newID, setNewID] = useState("");
-  const [newName, setNewName] = useState("");
-  const [newMode, setNewMode] = useState<EventMode>("wake");
-  const [newProjectId, setNewProjectId] = useState("");
-  const [newTargets, setNewTargets] = useState<string[]>([]);
-  const [newMaxWakes, setNewMaxWakes] = useState(10);
-  const [newHMAC, setNewHMAC] = useState("");
+  const [view, setView] = useState<IngressView>("list");
+  const [selectedId, setSelectedId] = useState("");
+  const [draft, setDraft] = useState<SourceDraft>(blankDraft);
   const [submitting, setSubmitting] = useState(false);
+
+  const [cliExpanded, setCliExpanded] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [confirmRotate, setConfirmRotate] = useState(false);
 
   // One-time revealed token after create or rotate
   const [freshToken, setFreshToken] = useState<{ sourceId: string; token: string } | null>(null);
@@ -42,6 +138,11 @@ export function IngressSettingsTab({ agents, projects }: IngressSettingsTabProps
 
   const availableAgents = useMemo(() => agents.filter((a) => a.available), [agents]);
   const origin = typeof window !== "undefined" ? window.location.origin : "http://127.0.0.1:3030";
+
+  const selectedSource = useMemo(
+    () => (view === "detail" ? sources.find((s) => s.id === selectedId) ?? null : null),
+    [view, sources, selectedId],
+  );
 
   const loadSources = async () => {
     setLoading(true);
@@ -59,6 +160,24 @@ export function IngressSettingsTab({ agents, projects }: IngressSettingsTabProps
     void loadSources();
   }, []);
 
+  // Escape pops push subpage first before letting SettingsModal close
+  useEffect(() => {
+    if (view === "list") return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        setView("list");
+        setSelectedId("");
+        setConfirmDelete(false);
+        setConfirmRotate(false);
+        setErr("");
+        setSavedNotice("");
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [view]);
+
   const copyText = (key: string, text: string) => {
     void navigator.clipboard?.writeText(text).then(() => {
       setCopiedKey(key);
@@ -66,43 +185,95 @@ export function IngressSettingsTab({ agents, projects }: IngressSettingsTabProps
     });
   };
 
-  const toggleTarget = (agentId: string) => {
-    setNewTargets((prev) =>
-      prev.includes(agentId) ? prev.filter((id) => id !== agentId) : [...prev, agentId],
-    );
+  const endpointOf = (id: string) => `${origin}/api/v1/ingest/${encodeURIComponent(id)}`;
+
+  const curlOf = (src: IngressSource) => {
+    const ep = endpointOf(src.id);
+    const tokenPlaceholder =
+      freshToken?.sourceId === src.id ? freshToken.token : "<YOUR_TOKEN>";
+    return `curl -X POST ${ep} \\\n  -H "Authorization: Bearer ${tokenPlaceholder}" \\\n  -H "Idempotency-Key: evt-001" \\\n  -H "Content-Type: application/json" \\\n  -d '{"topicKey":"demo","title":"测试事件","body":"收到一条外部事件"}'`;
   };
 
+  const openNew = () => {
+    setDraft(blankDraft());
+    setSelectedId("");
+    setView("new");
+    setErr("");
+    setSavedNotice("");
+    setConfirmDelete(false);
+    setConfirmRotate(false);
+  };
+
+  const openDetail = (src: IngressSource) => {
+    setSelectedId(src.id);
+    setDraft(draftFromSource(src));
+    setView("detail");
+    setErr("");
+    setSavedNotice("");
+    setConfirmDelete(false);
+    setConfirmRotate(false);
+  };
+
+  const backToList = () => {
+    setView("list");
+    setSelectedId("");
+    setErr("");
+    setSavedNotice("");
+    setConfirmDelete(false);
+    setConfirmRotate(false);
+  };
+
+  const toggleDraftTarget = (agentId: string) => {
+    setDraft((prev) => ({
+      ...prev,
+      defaultTargets: prev.defaultTargets.includes(agentId)
+        ? prev.defaultTargets.filter((id) => id !== agentId)
+        : [...prev.defaultTargets, agentId],
+    }));
+  };
+
+  const isDetailDirty = Boolean(
+    view === "detail" &&
+      selectedSource &&
+      (draft.name.trim() !== selectedSource.name ||
+        draft.defaultMode !== selectedSource.defaultMode ||
+        draft.defaultProjectId !== (selectedSource.defaultProjectId ?? "") ||
+        !sameTargets(draft.defaultTargets, selectedSource.defaultTargets ?? []) ||
+        draft.maxWakesText.trim() !== String(selectedSource.maxWakesPerHour) ||
+        draft.enabled !== selectedSource.enabled ||
+        draft.hmacSecret.trim() !== "" ||
+        draft.clearHmac),
+  );
+
   const handleCreate = async () => {
-    const id = newID.trim().toLowerCase();
+    const id = draft.id.trim().toLowerCase();
     if (!id) {
-      setErr("请填写收件口 ID（例如 github、monitor、feishu）");
+      setErr("请填写收件口 ID（仅小写字母、数字、- 或 _）");
+      return;
+    }
+    const maxWakes = parseMaxWakes(draft.maxWakesText);
+    if (maxWakes === null) {
+      setErr("每小时最多唤醒次数请填写 1–500，或填 -1 表示不限");
       return;
     }
     setSubmitting(true);
     setErr("");
-    setNotice("");
     try {
       const res = await api.createIngressSource({
         id,
-        name: newName.trim() || id,
-        defaultMode: newMode,
-        defaultProjectId: newProjectId,
-        defaultTargets: newTargets,
-        maxWakesPerHour: newMaxWakes,
-        hmacSecret: newHMAC.trim(),
+        name: draft.name.trim() || id,
+        defaultMode: draft.defaultMode,
+        defaultProjectId: draft.defaultProjectId,
+        defaultTargets: draft.defaultTargets,
+        maxWakesPerHour: maxWakes,
+        hmacSecret: draft.hmacSecret.trim(),
         enabled: true,
       });
+      setSources((prev) => [...prev.filter((s) => s.id !== res.source.id), res.source]);
       setFreshToken({ sourceId: res.source.id, token: res.token });
-      setCreating(false);
-      setNewID("");
-      setNewName("");
-      setNewMode("wake");
-      setNewProjectId("");
-      setNewTargets([]);
-      setNewMaxWakes(10);
-      setNewHMAC("");
-      setNotice(`已创建收件口「${res.source.name}」，请及时复制上方一次性 Token`);
-      await loadSources();
+      setSelectedId(res.source.id);
+      setDraft(draftFromSource(res.source));
+      setView("detail");
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
     } finally {
@@ -110,322 +281,581 @@ export function IngressSettingsTab({ agents, projects }: IngressSettingsTabProps
     }
   };
 
-  const handleToggleEnabled = async (src: IngressSource) => {
+  const handleSave = async () => {
+    if (!selectedSource || submitting) return;
+    const maxWakes = parseMaxWakes(draft.maxWakesText);
+    if (maxWakes === null) {
+      setErr("每小时最多唤醒次数请填写 1–500，或填 -1 表示不限");
+      return;
+    }
+    setSubmitting(true);
     setErr("");
+    setSavedNotice("");
     try {
-      const updated = await api.updateIngressSource(src.id, { enabled: !src.enabled });
+      const payload: Parameters<typeof api.updateIngressSource>[1] = {
+        name: draft.name.trim() || selectedSource.id,
+        defaultMode: draft.defaultMode,
+        defaultProjectId: draft.defaultProjectId,
+        defaultTargets: draft.defaultTargets,
+        maxWakesPerHour: maxWakes,
+        enabled: draft.enabled,
+      };
+      if (draft.clearHmac) {
+        payload.hmacSecret = "";
+      } else if (draft.hmacSecret.trim()) {
+        payload.hmacSecret = draft.hmacSecret.trim();
+      }
+      const updated = await api.updateIngressSource(selectedSource.id, payload);
       setSources((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+      setDraft(draftFromSource(updated));
+      setSavedNotice("已保存");
+      setTimeout(() => setSavedNotice((c) => (c === "已保存" ? "" : c)), 1800);
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSubmitting(false);
     }
   };
 
-  const handleChangeMode = async (src: IngressSource, mode: EventMode) => {
+  const handleQuickToggleEnabled = async () => {
+    if (!selectedSource || submitting) return;
+    const nextEnabled = !draft.enabled;
+    setDraft((prev) => ({ ...prev, enabled: nextEnabled }));
     setErr("");
     try {
-      const updated = await api.updateIngressSource(src.id, { defaultMode: mode });
+      const updated = await api.updateIngressSource(selectedSource.id, { enabled: nextEnabled });
       setSources((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
     } catch (e) {
+      setDraft((prev) => ({ ...prev, enabled: !nextEnabled }));
       setErr(e instanceof Error ? e.message : String(e));
     }
   };
 
   const handleRotate = async (src: IngressSource) => {
-    if (!window.confirm(`确定轮换「${src.name}」的 Token？旧 Token 将立即失效。`)) return;
     setErr("");
+    setConfirmRotate(false);
     try {
       const res = await api.rotateIngressSourceToken(src.id);
       setFreshToken({ sourceId: res.source.id, token: res.token });
       setSources((prev) => prev.map((s) => (s.id === res.source.id ? res.source : s)));
-      setNotice(`已轮换「${src.name}」Token，请立即复制保存`);
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
     }
   };
 
   const handleDelete = async (src: IngressSource) => {
-    if (!window.confirm(`确定删除收件口「${src.name}」？外部调用将立刻返回 404。`)) return;
     setErr("");
     try {
       await api.deleteIngressSource(src.id);
       if (freshToken?.sourceId === src.id) setFreshToken(null);
       setSources((prev) => prev.filter((s) => s.id !== src.id));
+      backToList();
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
     }
   };
 
-  const localCliExample = `clowder emit --source ci --key "pr-42" --title "CI 失败" "go test 超时"`;
-
-  return (
-    <div className="ingress-tab">
-      {err && (
-        <div className="msg-error" style={{ marginLeft: 0 }}>
-          {err}
-        </div>
-      )}
-      {notice && <div style={{ fontSize: 12.5, color: "var(--green)" }}>{notice}</div>}
-
-      {/* Zero-config local CLI hint */}
-      <div className="item-card">
-        <div className="ingress-card-head">
-          <div>
-            <div style={{ fontWeight: 500, color: "var(--ink-strong)", fontSize: 13 }}>
-              本机脚本 / Cron 免配置投递
-            </div>
-            <div style={{ fontSize: 12, color: "var(--ink-3)", marginTop: 2 }}>
-              本机直接运行 <code>clowder emit</code> 即可投递事件，无需预先创建收件口或填写 Token。
-            </div>
-          </div>
-          <button
-            type="button"
-            className="btn"
-            onClick={() => copyText("cli-example", localCliExample)}
-          >
-            {copiedKey === "cli-example" ? <Check size={13} /> : <Copy size={13} />}
-            <span>{copiedKey === "cli-example" ? "已复制" : "复制命令"}</span>
-          </button>
-        </div>
-        <pre className="ingress-code">{localCliExample}</pre>
-      </div>
-
-      {/* One-time token reveal banner */}
-      {freshToken && (
-        <div className="ingress-token-box">
-          <div className="ingress-token-head">
-            <span>
-              <strong>{freshToken.sourceId}</strong> 新 Token（仅展示这一次，请妥善保存）
-            </span>
+  const renderTokenBanner = (onlyForSourceId?: string) => {
+    if (!freshToken) return null;
+    if (onlyForSourceId && freshToken.sourceId !== onlyForSourceId) return null;
+    const copied = copiedKey === "fresh-token";
+    return (
+      <div className="ingress-token-box">
+        <div className="ingress-token-head">
+          <span>
+            <strong>{freshToken.sourceId}</strong> 新 Token（仅展示一次，请立即保存）
+          </span>
+          <div className="ingress-inline-actions">
             <button
               type="button"
-              className="btn primary"
+              className="btn primary btn-sm"
               onClick={() => copyText("fresh-token", freshToken.token)}
             >
-              {copiedKey === "fresh-token" ? <Check size={13} /> : <Copy size={13} />}
-              <span>{copiedKey === "fresh-token" ? "已复制" : "复制 Token"}</span>
+              {copied ? <Check size={12} /> : <Copy size={12} />}
+              <span>{copied ? "已复制" : "复制 Token"}</span>
+            </button>
+            <button
+              type="button"
+              className="icon-btn"
+              title="收起"
+              onClick={() => setFreshToken(null)}
+            >
+              <X size={14} />
             </button>
           </div>
-          <code className="ingress-token-val">{freshToken.token}</code>
         </div>
-      )}
+        <code className="ingress-token-val">{freshToken.token}</code>
+      </div>
+    );
+  };
 
-      {/* HTTP Ingress Sources header */}
-      <div className="ingress-sec-head">
-        <div>
-          <div style={{ fontWeight: 500, color: "var(--ink-strong)", fontSize: 13 }}>
-            外部 HTTP 收件口（<code>/api/v1/ingest/&#123;id&#125;</code>）
+  // Push Subpage: Create or Detail/Edit
+  if (view === "new" || (view === "detail" && selectedSource)) {
+    const isNew = view === "new";
+    const src = selectedSource;
+
+    return (
+      <>
+        <div className="settings-head">
+          <div className="ingress-head-left">
+            <button type="button" className="ingress-back-btn" onClick={backToList}>
+              <ChevronLeft size={15} />
+              <span>返回</span>
+            </button>
+            <span className="ingress-head-sep">/</span>
+            <span className="ingress-head-crumb">{isNew ? "新建收件口" : src?.name}</span>
           </div>
-          <div style={{ fontSize: 12, color: "var(--ink-3)", marginTop: 2 }}>
-            对外暴露反代时只需转发 <code>/api/v1/ingest/*</code> 路径，每个收件口独立鉴权、去重与限流。
+          <div className="ingress-inline-actions">
+            {!isNew && src && (
+              <button
+                type="button"
+                className={`ingress-toggle-pill${draft.enabled ? "" : " is-off"}`}
+                onClick={() => void handleQuickToggleEnabled()}
+              >
+                <span className={`ingress-dot${draft.enabled ? "" : " is-off"}`} />
+                <span>{draft.enabled ? "已启用" : "已停用"}</span>
+              </button>
+            )}
+            <button type="button" className="icon-btn" title="关闭" onClick={onClose}>
+              <X size={16} />
+            </button>
           </div>
         </div>
-        {!creating && (
-          <button type="button" className="btn primary" onClick={() => setCreating(true)}>
-            <Plus size={14} />
-            <span>新建收件口</span>
+
+        <div className="ingress-wrap">
+          <div className="ingress-scroll">
+            {err && (
+              <div className="msg-error" style={{ marginLeft: 0 }}>
+                {err}
+              </div>
+            )}
+
+            {!isNew && src && renderTokenBanner(src.id)}
+
+            {/* Group 1: Identity & Access */}
+            <div className="inset-group">
+              <div className="inset-row">
+                <span className="inset-label">显示名称</span>
+                <input
+                  className="ingress-inset-input"
+                  value={draft.name}
+                  onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+                  placeholder="例如 GitHub Webhook"
+                />
+              </div>
+              <div className="inset-div" />
+              <div className="inset-row">
+                <span className="inset-label">收件口 ID</span>
+                {isNew ? (
+                  <input
+                    className="ingress-inset-input is-mono"
+                    value={draft.id}
+                    onChange={(e) => setDraft({ ...draft, id: e.target.value })}
+                    placeholder="github / monitor / feishu"
+                  />
+                ) : (
+                  <code className="ingress-path-val">/api/v1/ingest/{src?.id}</code>
+                )}
+              </div>
+
+              {!isNew && src && (
+                <>
+                  <div className="inset-div" />
+                  <div className="inset-row">
+                    <span className="inset-label">
+                      接入与调试
+                      {src.tokenPrefix && (
+                        <code className="ingress-token-prefix">{src.tokenPrefix}</code>
+                      )}
+                    </span>
+                    <div className="ingress-inline-actions">
+                      <button
+                        type="button"
+                        className="btn subtle btn-sm"
+                        onClick={() => copyText(`url:${src.id}`, endpointOf(src.id))}
+                      >
+                        {copiedKey === `url:${src.id}` ? <Check size={12} /> : <Copy size={12} />}
+                        <span>{copiedKey === `url:${src.id}` ? "已复制 URL" : "复制 URL"}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="btn subtle btn-sm"
+                        onClick={() => copyText(`curl:${src.id}`, curlOf(src))}
+                      >
+                        {copiedKey === `curl:${src.id}` ? (
+                          <Check size={12} />
+                        ) : (
+                          <Terminal size={12} />
+                        )}
+                        <span>{copiedKey === `curl:${src.id}` ? "已复制 curl" : "复制 curl"}</span>
+                      </button>
+                      {confirmRotate ? (
+                        <button
+                          type="button"
+                          className="btn danger btn-sm"
+                          onClick={() => void handleRotate(src)}
+                        >
+                          确认轮换
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="btn subtle btn-sm"
+                          onClick={() => setConfirmRotate(true)}
+                        >
+                          <KeyRound size={12} />
+                          <span>轮换 Token</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+
+            {/* Group 2: Routing & Limits */}
+            <div className="inset-group">
+              <div className="inset-row">
+                <span className="inset-label">默认处理方式</span>
+                <div className="theme-seg">
+                  {(["wake", "record", "notify"] as EventMode[]).map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      className={`theme-seg-btn${draft.defaultMode === m ? " is-active" : ""}`}
+                      onClick={() => setDraft({ ...draft, defaultMode: m })}
+                    >
+                      {MODE_META[m].label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="inset-div" />
+              <div className="inset-row">
+                <span className="inset-label">默认绑定项目</span>
+                <select
+                  className="ingress-inset-select"
+                  value={draft.defaultProjectId}
+                  onChange={(e) => setDraft({ ...draft, defaultProjectId: e.target.value })}
+                >
+                  <option value="">不预设项目</option>
+                  {projects.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="inset-div" />
+              <div className="inset-row">
+                <span className="inset-label">
+                  每小时最多唤醒次数 <span className="ingress-hint">（-1 不限）</span>
+                </span>
+                <input
+                  type="number"
+                  min={-1}
+                  max={500}
+                  className="ingress-inset-input is-num"
+                  value={draft.maxWakesText}
+                  onChange={(e) => setDraft({ ...draft, maxWakesText: e.target.value })}
+                />
+              </div>
+              {availableAgents.length > 0 && (
+                <>
+                  <div className="inset-div" />
+                  <div className="inset-row ingress-row-stack">
+                    <span className="inset-label">
+                      默认唤醒成员
+                      <span className="ingress-hint">（可选，未选按事件或 @ 决定）</span>
+                    </span>
+                    <div className="ingress-target-pills">
+                      {availableAgents.map((a) => {
+                        const active = draft.defaultTargets.includes(a.id);
+                        return (
+                          <button
+                            key={a.id}
+                            type="button"
+                            className={`ingress-target-pill${active ? " is-active" : ""}`}
+                            onClick={() => toggleDraftTarget(a.id)}
+                          >
+                            <span
+                              className="ingress-agent-dot"
+                              style={{ background: a.color || "var(--blue)" }}
+                            />
+                            <span>{a.displayName}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </>
+              )}
+              <div className="inset-div" />
+              <div className="inset-row">
+                <span className="inset-label">可选 HMAC-SHA256 密钥</span>
+                <div className="ingress-hmac-cell">
+                  <input
+                    type="password"
+                    className="ingress-inset-input"
+                    value={draft.hmacSecret}
+                    onChange={(e) =>
+                      setDraft({ ...draft, hmacSecret: e.target.value, clearHmac: false })
+                    }
+                    placeholder={
+                      !isNew && src?.hasHmacSecret && !draft.clearHmac
+                        ? "已配置（留空保持不变）"
+                        : "留空则仅用 Bearer Token"
+                    }
+                  />
+                  {!isNew && src?.hasHmacSecret && !draft.clearHmac && !draft.hmacSecret && (
+                    <button
+                      type="button"
+                      className="ingress-clear-link"
+                      onClick={() => setDraft({ ...draft, clearHmac: true })}
+                    >
+                      清除
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="member-detail-foot">
+            {!isNew && src ? (
+              confirmDelete ? (
+                <div className="ingress-inline-confirm">
+                  <span>删除后外部请求将返回 404</span>
+                  <button
+                    type="button"
+                    className="btn danger btn-sm"
+                    onClick={() => void handleDelete(src)}
+                  >
+                    确认删除
+                  </button>
+                  <button
+                    type="button"
+                    className="btn ghost btn-sm"
+                    onClick={() => setConfirmDelete(false)}
+                  >
+                    取消
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  className="btn ghost btn-sm ingress-del-btn"
+                  onClick={() => setConfirmDelete(true)}
+                >
+                  <Trash2 size={13} />
+                  <span>删除收件口</span>
+                </button>
+              )
+            ) : (
+              <button type="button" className="btn ghost" onClick={backToList}>
+                取消
+              </button>
+            )}
+
+            <div className="ingress-inline-actions">
+              {savedNotice && <span className="ingress-saved-msg">{savedNotice}</span>}
+              {isNew ? (
+                <button
+                  type="button"
+                  className="btn primary"
+                  disabled={submitting}
+                  onClick={() => void handleCreate()}
+                >
+                  {submitting ? "创建中..." : "创建并生成 Token"}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn primary"
+                  disabled={!isDetailDirty || submitting}
+                  onClick={() => void handleSave()}
+                >
+                  {submitting ? "保存中..." : "保存修改"}
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      </>
+    );
+  }
+
+  // Primary List View (Option B)
+  return (
+    <>
+      <div className="settings-head">
+        <span>外部事件收件口</span>
+        <div className="ingress-inline-actions">
+          {sources.length > 0 && (
+            <button type="button" className="btn primary" onClick={openNew}>
+              <Plus size={14} />
+              <span>新建收件口</span>
+            </button>
+          )}
+          <button type="button" className="icon-btn" title="关闭" onClick={onClose}>
+            <X size={16} />
           </button>
-        )}
+        </div>
       </div>
 
-      {/* Create form */}
-      {creating && (
-        <div className="item-card ingress-form">
-          <div className="settings-grid-2">
-            <div className="field">
-              <label>收件口 ID（用于 URL，仅小写字母/数字/-/_）</label>
-              <input
-                value={newID}
-                onChange={(e) => setNewID(e.target.value)}
-                placeholder="例如 github / monitor / feishu"
-              />
-            </div>
-            <div className="field">
-              <label>显示名称</label>
-              <input
-                value={newName}
-                onChange={(e) => setNewName(e.target.value)}
-                placeholder="例如 GitHub Webhook"
-              />
-            </div>
-          </div>
-
-          <div className="settings-grid-2">
-            <div className="field">
-              <label>默认处理方式</label>
-              <select
-                value={newMode}
-                onChange={(e) => setNewMode(e.target.value as EventMode)}
-              >
-                <option value="wake">{MODE_LABELS.wake}</option>
-                <option value="record">{MODE_LABELS.record}</option>
-                <option value="notify">{MODE_LABELS.notify}</option>
-              </select>
-            </div>
-            <div className="field">
-              <label>每小时最多唤醒次数（防风暴，-1 不限）</label>
-              <input
-                type="number"
-                min={-1}
-                max={500}
-                value={newMaxWakes}
-                onChange={(e) => setNewMaxWakes(Number(e.target.value) || 10)}
-              />
-            </div>
-          </div>
-
-          <div className="settings-grid-2">
-            <div className="field">
-              <label>默认绑定项目（新话题生效）</label>
-              <select
-                value={newProjectId}
-                onChange={(e) => setNewProjectId(e.target.value)}
-              >
-                <option value="">不预设项目</option>
-                {projects.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="field">
-              <label>可选 HMAC-SHA256 签名密钥</label>
-              <input
-                type="password"
-                value={newHMAC}
-                onChange={(e) => setNewHMAC(e.target.value)}
-                placeholder="留空则仅用 Bearer Token"
-              />
-            </div>
-          </div>
-
-          {availableAgents.length > 0 && (
-            <div className="field">
-              <label>默认唤醒成员（不选则按事件指定或正文 @ 决定，未指定仅留痕）</label>
-              <div className="ingress-target-pills">
-                {availableAgents.map((a) => {
-                  const active = newTargets.includes(a.id);
-                  return (
-                    <button
-                      key={a.id}
-                      type="button"
-                      className={`ingress-target-pill${active ? " is-active" : ""}`}
-                      onClick={() => toggleTarget(a.id)}
-                    >
-                      {a.displayName}
-                    </button>
-                  );
-                })}
-              </div>
+      <div className="ingress-wrap">
+        <div className="ingress-scroll">
+          {err && (
+            <div className="msg-error" style={{ marginLeft: 0 }}>
+              {err}
             </div>
           )}
 
-          <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
-            <button type="button" className="btn" onClick={() => setCreating(false)}>
-              取消
-            </button>
-            <button
-              type="button"
-              className="btn primary"
-              disabled={submitting}
-              onClick={() => void handleCreate()}
-            >
-              {submitting ? "创建中..." : "创建并生成 Token"}
-            </button>
-          </div>
-        </div>
-      )}
+          {renderTokenBanner()}
 
-      {/* Source list */}
-      {loading ? (
-        <div style={{ fontSize: 12.5, color: "var(--ink-3)" }}>加载中...</div>
-      ) : sources.length === 0 ? (
-        <div className="ingress-empty">
-          <Webhook size={16} />
-          <span>尚未创建 HTTP 收件口；需要从外部 Webhook 推事件时点击右上角「新建收件口」。</span>
-        </div>
-      ) : (
-        <div className="ingress-list">
-          {sources.map((src) => {
-            const endpoint = `${origin}/api/v1/ingest/${encodeURIComponent(src.id)}`;
-            const tokenPlaceholder =
-              freshToken?.sourceId === src.id ? freshToken.token : "<YOUR_TOKEN>";
-            const curlCmd = `curl -X POST ${endpoint} \\\n  -H "Authorization: Bearer ${tokenPlaceholder}" \\\n  -H "Idempotency-Key: evt-001" \\\n  -H "Content-Type: application/json" \\\n  -d '{"topicKey":"demo","title":"测试事件","body":"收到一条外部事件"}'`;
-            const projName = projects.find((p) => p.id === src.defaultProjectId)?.name;
-
-            return (
-              <div key={src.id} className={`item-card ingress-row${src.enabled ? "" : " is-disabled"}`}>
-                <div className="ingress-row-top">
-                  <div className="ingress-row-title">
-                    <span className="ingress-row-name">{src.name}</span>
-                    <code className="ingress-row-slug">{src.id}</code>
-                    {src.tokenPrefix && <span className="ingress-row-meta">{src.tokenPrefix}</span>}
-                    {src.hasHmacSecret && <span className="ingress-row-meta">HMAC</span>}
-                    {projName && <span className="ingress-row-meta">项目: {projName}</span>}
-                    <span className="ingress-row-meta">
-                      {src.maxWakesPerHour < 0 ? "不限频" : `${src.maxWakesPerHour} 次/时`}
-                    </span>
-                  </div>
-
-                  <div className="ingress-row-actions">
-                    <select
-                      className="ingress-mode-select"
-                      value={src.defaultMode}
-                      onChange={(e) => void handleChangeMode(src, e.target.value as EventMode)}
-                    >
-                      <option value="wake">{MODE_LABELS.wake}</option>
-                      <option value="record">{MODE_LABELS.record}</option>
-                      <option value="notify">{MODE_LABELS.notify}</option>
-                    </select>
-                    <button
-                      type="button"
-                      className="btn"
-                      onClick={() => void handleToggleEnabled(src)}
-                    >
-                      {src.enabled ? "已启用" : "已停用"}
-                    </button>
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      title="复制 Webhook URL"
-                      onClick={() => copyText(`url:${src.id}`, endpoint)}
-                    >
-                      {copiedKey === `url:${src.id}` ? <Check size={13} /> : <Copy size={13} />}
-                    </button>
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      title="轮换 Token"
-                      onClick={() => void handleRotate(src)}
-                    >
-                      <KeyRound size={13} />
-                    </button>
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      title="删除收件口"
-                      onClick={() => void handleDelete(src)}
-                    >
-                      <Trash2 size={13} />
-                    </button>
-                  </div>
-                </div>
-
-                <div className="ingress-row-sub">
-                  <code className="ingress-endpoint">{endpoint}</code>
-                  <button
-                    type="button"
-                    className="ingress-copy-link"
-                    onClick={() => copyText(`curl:${src.id}`, curlCmd)}
-                  >
-                    {copiedKey === `curl:${src.id}` ? "已复制 curl" : "复制 curl 示例"}
-                  </button>
-                </div>
+          {loading ? (
+            <div className="ingress-loading">加载中...</div>
+          ) : sources.length === 0 ? (
+            <div className="ingress-empty-stage">
+              <div className="ingress-empty-icon">
+                <Webhook size={20} />
               </div>
-            );
-          })}
+              <div className="ingress-empty-title">还没有外部 HTTP 收件口</div>
+              <div className="ingress-empty-desc">
+                为 GitHub、监控告警或第三方服务创建独立收件口，支持独立鉴权、幂等去重与唤醒限流。
+              </div>
+              <button type="button" className="btn primary" onClick={openNew}>
+                <Plus size={14} />
+                <span>新建收件口</span>
+              </button>
+              <div className="ingress-empty-foot">
+                对外暴露反代时只需转发 <code>/api/v1/ingest/*</code>
+              </div>
+            </div>
+          ) : (
+            <>
+              <div className="inset-group ingress-list-group">
+                {sources.map((src, idx) => {
+                  const mm = MODE_META[src.defaultMode];
+                  const projName = projects.find((p) => p.id === src.defaultProjectId)?.name;
+                  return (
+                    <div key={src.id}>
+                      {idx > 0 && <div className="inset-div" />}
+                      <div
+                        className={`ingress-list-row${src.enabled ? "" : " is-dim"}`}
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => openDetail(src)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            openDetail(src);
+                          }
+                        }}
+                      >
+                        <div className="ingress-row-main">
+                          <div className="ingress-row-top">
+                            <span className={`ingress-dot${src.enabled ? "" : " is-off"}`} />
+                            <span className="ingress-row-name">{src.name}</span>
+                            <span className={`ingress-mode-pill is-${mm.cls}`}>{mm.short}</span>
+                            {src.hasHmacSecret && <span className="ingress-micro-tag">HMAC</span>}
+                          </div>
+                          <div className="ingress-row-meta">
+                            <code>/api/v1/ingest/{src.id}</code>
+                            {projName && <span>· {projName}</span>}
+                            <span>
+                              · {src.maxWakesPerHour < 0 ? "不限频" : `${src.maxWakesPerHour} 次/时`}
+                            </span>
+                            <span>· {formatLastEvent(src.lastEventAt)}</span>
+                          </div>
+                        </div>
+
+                        <div
+                          className="ingress-row-actions"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            title="复制 Webhook URL"
+                            onClick={() => copyText(`url:${src.id}`, endpointOf(src.id))}
+                          >
+                            {copiedKey === `url:${src.id}` ? (
+                              <Check size={13} />
+                            ) : (
+                              <Copy size={13} />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            title="复制 curl 示例"
+                            onClick={() => copyText(`curl:${src.id}`, curlOf(src))}
+                          >
+                            {copiedKey === `curl:${src.id}` ? (
+                              <Check size={13} />
+                            ) : (
+                              <Terminal size={13} />
+                            )}
+                          </button>
+                          <span className="ingress-row-chev">
+                            <ChevronRight size={15} />
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="ingress-list-foot">
+                <span>共 {sources.length} 个收件口 · 点击任意项编辑路由规则与凭证</span>
+                <span>
+                  反代转发 <code>/api/v1/ingest/*</code>
+                </span>
+              </div>
+            </>
+          )}
         </div>
-      )}
-    </div>
+
+        {/* Quiet bottom-docked Local CLI strip */}
+        <div className="ingress-cli-dock">
+          <div className="ingress-cli-dock-row">
+            <div className="ingress-cli-dock-left">
+              <Terminal size={14} className="ingress-cli-ico" />
+              <span className="ingress-cli-title">本机 CLI 免配置</span>
+              <code className="ingress-cli-inline">{LOCAL_CLI_EXAMPLE}</code>
+            </div>
+            <div className="ingress-inline-actions">
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => copyText("cli-example", LOCAL_CLI_EXAMPLE)}
+              >
+                {copiedKey === "cli-example" ? <Check size={12} /> : <Copy size={12} />}
+                <span>{copiedKey === "cli-example" ? "已复制" : "复制命令"}</span>
+              </button>
+              <button
+                type="button"
+                className="icon-btn"
+                title={cliExpanded ? "收起示例" : "展开示例"}
+                onClick={() => setCliExpanded((v) => !v)}
+              >
+                {cliExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+              </button>
+            </div>
+          </div>
+
+          {cliExpanded && (
+            <div className="ingress-cli-expand">
+              <pre className="ingress-cli-pre">{LOCAL_CLI_EXAMPLE}</pre>
+              <div className="ingress-cli-note">
+                本机脚本或 Cron 直接运行即可投递事件，无需预先创建收件口或填写 Token。
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </>
   );
 }
