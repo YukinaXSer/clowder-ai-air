@@ -447,14 +447,6 @@ export function Sidebar({
             </button>
           )}
         </div>
-        <button
-          type="button"
-          className={`icon-btn${newTopicActive ? " is-active" : ""}`}
-          title="新建话题"
-          onClick={onNewTopic}
-        >
-          <Plus size={16} />
-        </button>
         {onToggleMute && (
           <button
             type="button"
@@ -471,14 +463,6 @@ export function Sidebar({
             {notificationsMuted ? <BellOff size={15} /> : <Bell size={15} />}
           </button>
         )}
-        <button
-          type="button"
-          className="icon-btn"
-          title="设置（通用 · 成员 · 账号 · 外部事件）"
-          onClick={onOpenSettings}
-        >
-          <Settings size={15} />
-        </button>
       </div>
 
       <div className="sb-nav">
@@ -678,6 +662,27 @@ export function Sidebar({
             ) : null}
           </div>
         )}
+      </div>
+
+      <div className="sb-footer">
+        <button
+          type="button"
+          className={`sb-new-topic-btn${newTopicActive ? " is-active" : ""}`}
+          title="新建话题"
+          onClick={onNewTopic}
+        >
+          <Plus size={15} strokeWidth={2} />
+          <span>新话题</span>
+        </button>
+        <button
+          type="button"
+          className="icon-btn sb-settings-btn"
+          title="设置（通用 · 成员 · 账号 · 外部事件）"
+          aria-label="设置"
+          onClick={onOpenSettings}
+        >
+          <Settings size={15} />
+        </button>
       </div>
 
       {filterOpen &&
