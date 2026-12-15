@@ -7,6 +7,7 @@ import {
 } from "./components/CenterTabViewer";
 import { ChatPane } from "./components/ChatPane";
 import { EMPTY_DRAFT, type DraftAttachment, type TopicDraft } from "./components/Composer";
+import { DataView } from "./components/DataView";
 import { LibraryView } from "./components/LibraryView";
 import { NewTopicDraft } from "./components/NewTopicDraft";
 import { ScenePanel } from "./components/ScenePanel";
@@ -136,6 +137,11 @@ export function App() {
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [libraryCount, setLibraryCount] = useState(0);
   const [usageOpen, setUsageOpen] = useState(false);
+  const [dataOpen, setDataOpen] = useState(false);
+  const [commonsTableCount, setCommonsTableCount] = useState(0);
+  const [commonsRevision, setCommonsRevision] = useState(0);
+  const [commonsJustUpdated, setCommonsJustUpdated] = useState(false);
+  const commonsPulseTimerRef = useRef<number | null>(null);
   const [activeWorkId, setActiveWorkId] = useState<string | null>(null);
   const [activeWorkVersion, setActiveWorkVersion] = useState<number | null>(null);
   const [externalTopic, setExternalTopic] = useState<Topic | null>(null);
@@ -155,6 +161,8 @@ export function App() {
   libraryOpenRef.current = libraryOpen;
   const usageOpenRef = useRef<boolean>(usageOpen);
   usageOpenRef.current = usageOpen;
+  const dataOpenRef = useRef<boolean>(dataOpen);
+  dataOpenRef.current = dataOpen;
   const topicsRef = useRef<Topic[]>(topics);
   topicsRef.current = topics;
   const knownTopicsRef = useRef<Map<string, Topic>>(new Map());
@@ -360,6 +368,15 @@ export function App() {
     setWorks(res.works ?? []);
   }, []);
 
+  const refreshCommonsCount = useCallback(async () => {
+    try {
+      const ov = await api.getCommonsOverview();
+      setCommonsTableCount(ov.tables.length);
+    } catch {
+      // ignore transient errors
+    }
+  }, []);
+
   const upsertWork = useCallback((w: Work) => {
     setWorks((prev) => {
       const rest = prev.filter((item) => item.id !== w.id);
@@ -436,6 +453,7 @@ export function App() {
     setWorksOpen(false);
     setLibraryOpen(false);
     setUsageOpen(false);
+    setDataOpen(false);
     setCreatingNewTopic(false);
     setRefPickerOpen(false);
     setActiveTopicId(id);
@@ -444,6 +462,7 @@ export function App() {
   const openWorkView = useCallback((workId?: string | null, version?: number | null) => {
     setCreatingNewTopic(false);
     setUsageOpen(false);
+    setDataOpen(false);
     setRefPickerOpen(false);
     setLibraryOpen(false);
     setWorksOpen(true);
@@ -456,6 +475,7 @@ export function App() {
     setRefPickerOpen(false);
     setWorksOpen(false);
     setUsageOpen(false);
+    setDataOpen(false);
     setLibraryOpen(true);
   }, []);
 
@@ -464,7 +484,17 @@ export function App() {
     setRefPickerOpen(false);
     setWorksOpen(false);
     setLibraryOpen(false);
+    setDataOpen(false);
     setUsageOpen(true);
+  }, []);
+
+  const openDataView = useCallback(() => {
+    setCreatingNewTopic(false);
+    setRefPickerOpen(false);
+    setWorksOpen(false);
+    setLibraryOpen(false);
+    setUsageOpen(false);
+    setDataOpen(true);
   }, []);
 
   const handleQuoteWork = useCallback(
@@ -483,6 +513,7 @@ export function App() {
         }));
         setWorksOpen(false);
         setLibraryOpen(false);
+        setDataOpen(false);
         setCreatingNewTopic(true);
       }
     },
@@ -529,7 +560,16 @@ export function App() {
     void refreshProjects();
     void refreshTopics();
     void refreshWorks();
-  }, [refreshAgents, refreshProjects, refreshTopics, refreshWorks]);
+    void refreshCommonsCount();
+  }, [refreshAgents, refreshProjects, refreshTopics, refreshWorks, refreshCommonsCount]);
+
+  useEffect(() => {
+    return () => {
+      if (commonsPulseTimerRef.current !== null) {
+        window.clearTimeout(commonsPulseTimerRef.current);
+      }
+    };
+  }, []);
 
   const getCurrentFocusContext = useCallback((): FocusContext => {
     const windowFocused =
@@ -540,6 +580,7 @@ export function App() {
       !worksOpenRef.current &&
       !libraryOpenRef.current &&
       !usageOpenRef.current &&
+      !dataOpenRef.current &&
       !creatingNewTopicRef.current;
     return {
       windowFocused,
@@ -582,7 +623,7 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    if (!activeTopicId || worksOpen || libraryOpen || usageOpen || creatingNewTopic) return;
+    if (!activeTopicId || worksOpen || libraryOpen || usageOpen || dataOpen || creatingNewTopic) return;
     dispatcherRef.current?.clearTopicPopup(activeTopicId);
     const onFocus = () => {
       if (document.visibilityState === "visible") {
@@ -595,7 +636,7 @@ export function App() {
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onFocus);
     };
-  }, [activeTopicId, worksOpen, libraryOpen, usageOpen, creatingNewTopic]);
+  }, [activeTopicId, worksOpen, libraryOpen, usageOpen, dataOpen, creatingNewTopic]);
 
   // Keep sidebar status & unread counts fresh across all background topics.
   useEffect(() => {
@@ -603,6 +644,8 @@ export function App() {
       onReconnect: () => {
         void refreshTopics();
         void refreshWorks();
+        void refreshCommonsCount();
+        setCommonsRevision((n) => n + 1);
       },
       onTopicUpdated: (updated) => {
         if (initialTopicsSeededRef.current) {
@@ -677,8 +720,20 @@ export function App() {
       onWorkDeleted: ({ id }) => {
         removeWork(id);
       },
+      onCommonsChanged: () => {
+        setCommonsRevision((n) => n + 1);
+        void refreshCommonsCount();
+        setCommonsJustUpdated(true);
+        if (commonsPulseTimerRef.current !== null) {
+          window.clearTimeout(commonsPulseTimerRef.current);
+        }
+        commonsPulseTimerRef.current = window.setTimeout(() => {
+          setCommonsJustUpdated(false);
+          commonsPulseTimerRef.current = null;
+        }, 2600);
+      },
     });
-  }, [refreshTopics, refreshWorks, upsertWork, removeWork, scheduleWorktreeRefresh, getCurrentFocusContext]);
+  }, [refreshTopics, refreshWorks, refreshCommonsCount, upsertWork, removeWork, scheduleWorktreeRefresh, getCurrentFocusContext]);
 
   // Load topic metadata directly when viewing an archived topic (not in active sidebar list).
   useEffect(() => {
@@ -1106,6 +1161,9 @@ export function App() {
         libraryActive={libraryOpen}
         libraryCount={libraryCount}
         usageActive={usageOpen}
+        dataActive={dataOpen}
+        dataCount={commonsTableCount}
+        dataLivePulse={commonsJustUpdated}
         notificationsMuted={notificationPrefs.muted}
         onToggleMute={() =>
           setNotificationPrefs((prev) => ({ ...prev, muted: !prev.muted }))
@@ -1114,10 +1172,12 @@ export function App() {
         onOpenWorks={() => openWorkView(null, null)}
         onOpenLibrary={openLibraryView}
         onOpenUsage={openUsageView}
+        onOpenData={openDataView}
         onNewTopic={() => {
           setWorksOpen(false);
           setLibraryOpen(false);
           setUsageOpen(false);
+          setDataOpen(false);
           setCreatingNewTopic(true);
           setRefPickerOpen(false);
         }}
@@ -1136,7 +1196,13 @@ export function App() {
       />
 
       <main className="main-island">
-        {usageOpen ? (
+        {dataOpen ? (
+          <DataView
+            refreshRevision={commonsRevision}
+            justUpdated={commonsJustUpdated}
+            onTableCountChange={setCommonsTableCount}
+          />
+        ) : usageOpen ? (
           <UsagePage
             onJumpToTopic={(topicId, msgId) => {
               openTopicById(topicId);

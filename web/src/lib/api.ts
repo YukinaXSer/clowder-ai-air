@@ -998,7 +998,85 @@ export const api = {
       method: "PUT",
       body: JSON.stringify(cfg),
     }),
+
+  // Shared SQLite commons workspace (strictly read-only)
+  getCommonsOverview: () => req<CommonsOverview>("/api/v1/commons/overview"),
+  getCommonsTableRows: (
+    tableName: string,
+    opts?: { q?: string; sort?: string; dir?: "asc" | "desc"; limit?: number; offset?: number },
+  ) => {
+    const qs = new URLSearchParams();
+    if (opts?.q) qs.set("q", opts.q);
+    if (opts?.sort) qs.set("sort", opts.sort);
+    if (opts?.dir) qs.set("dir", opts.dir);
+    if (opts?.limit !== undefined) qs.set("limit", String(opts.limit));
+    if (opts?.offset !== undefined) qs.set("offset", String(opts.offset));
+    const tail = qs.toString() ? `?${qs.toString()}` : "";
+    return req<CommonsRowsPage>(`/api/v1/commons/tables/${encodeURIComponent(tableName)}/rows${tail}`);
+  },
+  getCommonsTableRow: (tableName: string, rowid: string) =>
+    req<CommonsRowDetail>(
+      `/api/v1/commons/tables/${encodeURIComponent(tableName)}/row?rowid=${encodeURIComponent(rowid)}`,
+    ),
 };
+
+export interface CommonsColumn {
+  name: string;
+  type: string;
+  notNull: boolean;
+  pk: boolean;
+  defaultValue?: string;
+}
+
+export interface CommonsTableSummary {
+  name: string;
+  type: "table" | "view";
+  rowCount: number;
+  columns: CommonsColumn[];
+  ddl: string;
+  hasRowId: boolean;
+  error?: string;
+}
+
+export interface CommonsOverview {
+  exists: boolean;
+  path: string;
+  sizeBytes: number;
+  updatedAt?: string;
+  tables: CommonsTableSummary[];
+}
+
+export interface CommonsCell {
+  value: string | number | boolean | null;
+  isBlob?: boolean;
+  blobBytes?: number;
+  truncated?: boolean;
+  charCount?: number;
+}
+
+export interface CommonsRow {
+  rowKey: string;
+  cells: CommonsCell[];
+}
+
+export interface CommonsRowsPage {
+  table: string;
+  type: "table" | "view";
+  hasRowId: boolean;
+  columns: CommonsColumn[];
+  rows: CommonsRow[];
+  totalRows: number;
+  tableRows: number;
+  limit: number;
+  offset: number;
+}
+
+export interface CommonsRowDetail {
+  table: string;
+  rowKey: string;
+  columns: CommonsColumn[];
+  cells: CommonsCell[];
+}
 
 export interface BrowserStatus {
   connected: boolean;
@@ -1516,6 +1594,7 @@ export function subscribeGlobalEvents(h: {
   onWorkPublished?: (w: Work) => void;
   onWorkUpdated?: (w: Work) => void;
   onWorkDeleted?: (d: { id: string; slug?: string; topicId?: string }) => void;
+  onCommonsChanged?: (d: { updatedAt: string }) => void;
   onReconnect?: () => void;
 }): () => void {
   const es = new EventSource("/api/v1/events");
@@ -1540,6 +1619,9 @@ export function subscribeGlobalEvents(h: {
   });
   es.addEventListener("work_deleted", (e) => {
     h.onWorkDeleted?.(JSON.parse((e as MessageEvent).data));
+  });
+  es.addEventListener("commons_changed", (e) => {
+    h.onCommonsChanged?.(JSON.parse((e as MessageEvent).data));
   });
 
   return () => es.close();

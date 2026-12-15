@@ -164,6 +164,12 @@ func (e *Engine) getCLIEnv() (apiURL, binPath, dataPath string) {
 	return apiURL, binPath, dataPath
 }
 
+// DataPath returns the configured instance database path for this engine.
+func (e *Engine) DataPath() string {
+	_, _, dataPath := e.getCLIEnv()
+	return dataPath
+}
+
 func (e *Engine) Wait() {
 	e.wg.Wait()
 }

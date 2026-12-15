@@ -21,6 +21,14 @@
   background: rgba(196, 127, 23, 0.16);
 }
 
+.sb-nav-live-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--green);
+  flex-shrink: 0;
+}
+
 .sb-search-strip {
   display: flex;
   align-items: center;

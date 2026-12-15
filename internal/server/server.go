@@ -44,6 +44,10 @@ type Server struct {
 	fsWatcher *fsWatcher
 	version   string
 
+	commonsMu           sync.Mutex
+	commonsPathOverride string
+	commonsWatcher      *commonsWatcher
+
 	pickDirFn func(ctx context.Context) (string, error)
 
 	openChromeFn func(extID string) error
@@ -90,6 +94,7 @@ func New(st *store.Store, eng *engine.Engine, runners *runtime.Registry) *Server
 		s.fsWatcher = newFSWatcher(nil)
 	}
 	s.registerRoutes()
+	s.ensureCommonsWatcher()
 	return s
 }
 
@@ -100,6 +105,13 @@ func (s *Server) SetVersion(v string) {
 func (s *Server) Close() error {
 	if s.browser != nil {
 		s.browser.Close()
+	}
+	s.commonsMu.Lock()
+	cw := s.commonsWatcher
+	s.commonsWatcher = nil
+	s.commonsMu.Unlock()
+	if cw != nil {
+		_ = cw.Close()
 	}
 	if s.fsWatcher != nil {
 		return s.fsWatcher.Close()
@@ -180,6 +192,11 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("PATCH /api/v1/works/{id}", s.handleUpdateWork)
 	s.mux.HandleFunc("DELETE /api/v1/works/{id}", s.handleDeleteWork)
 	s.mux.HandleFunc("GET /api/v1/works/{id}/versions/{ver}/raw", s.handleGetWorkVersionRaw)
+
+	// Shared SQLite commons workspace (strictly read-only structured inspection)
+	s.mux.HandleFunc("GET /api/v1/commons/overview", s.handleCommonsOverview)
+	s.mux.HandleFunc("GET /api/v1/commons/tables/{name}/rows", s.handleCommonsTableRows)
+	s.mux.HandleFunc("GET /api/v1/commons/tables/{name}/row", s.handleCommonsTableRow)
 
 	// Library (Instructions, Skills, MCP & Project-level Overrides)
 	s.mux.HandleFunc("GET /api/v1/library", s.handleGetLibrary)

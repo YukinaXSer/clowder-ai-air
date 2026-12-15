@@ -1,4 +1,4 @@
-import { Archive, BarChart3, Bell, BellOff, BookMarked, Layers, Pin, Plus, Search, Settings, X } from "lucide-react";
+import { Archive, BarChart3, Bell, BellOff, BookMarked, Database, Layers, Pin, Plus, Search, Settings, X } from "lucide-react";
 import { useMemo, useState } from "react";
 import { STATUS_META, type Topic } from "../lib/api";
 import { isImeComposing } from "../lib/ime";
@@ -13,12 +13,16 @@ interface SidebarProps {
   libraryActive?: boolean;
   libraryCount?: number;
   usageActive?: boolean;
+  dataActive?: boolean;
+  dataCount?: number;
+  dataLivePulse?: boolean;
   notificationsMuted?: boolean;
   onToggleMute?: () => void;
   onSelectTopic: (id: string) => void;
   onOpenWorks: () => void;
   onOpenLibrary: () => void;
   onOpenUsage: () => void;
+  onOpenData: () => void;
   onNewTopic: () => void;
   onTogglePin: (t: Topic) => void;
   onArchiveTopic: (t: Topic) => void;
@@ -35,12 +39,16 @@ export function Sidebar({
   libraryActive = false,
   libraryCount = 0,
   usageActive = false,
+  dataActive = false,
+  dataCount = 0,
+  dataLivePulse = false,
   notificationsMuted = false,
   onToggleMute,
   onSelectTopic,
   onOpenWorks,
   onOpenLibrary,
   onOpenUsage,
+  onOpenData,
   onNewTopic,
   onTogglePin,
   onArchiveTopic,
@@ -176,6 +184,17 @@ export function Sidebar({
           <BarChart3 size={15} strokeWidth={1.8} />
           <span>用量</span>
         </button>
+        <button
+          type="button"
+          className={`sb-nav-item${dataActive ? " is-selected" : ""}`}
+          onClick={onOpenData}
+          title="猫猫共享 SQLite 数据（只读）"
+        >
+          <Database size={15} strokeWidth={1.8} />
+          <span>数据</span>
+          {dataLivePulse && <span className="sb-nav-live-dot" aria-hidden="true" />}
+          {dataCount > 0 && <span className="sb-nav-count">{dataCount}</span>}
+        </button>
       </div>
 
       <div className="topic-list">
@@ -196,7 +215,7 @@ export function Sidebar({
               return (
                 <div
                   key={t.id}
-                  className={`topic-row${!newTopicActive && !worksActive && !libraryActive && !usageActive && t.id === activeTopicId ? " is-selected" : ""}`}
+                  className={`topic-row${!newTopicActive && !worksActive && !libraryActive && !usageActive && !dataActive && t.id === activeTopicId ? " is-selected" : ""}`}
                   onClick={() => onSelectTopic(t.id)}
                 >
                   <div className="topic-row-top">
@@ -242,7 +261,7 @@ export function Sidebar({
             </div>
             {otherList.map((t) => {
               const st = STATUS_META[t.status] ?? STATUS_META.idle;
-              const isSelected = !newTopicActive && !worksActive && !libraryActive && !usageActive && t.id === activeTopicId;
+              const isSelected = !newTopicActive && !worksActive && !libraryActive && !usageActive && !dataActive && t.id === activeTopicId;
               const unread = !isSelected && (t.unreadCount ?? 0) > 0;
               const isWorking = t.status === "working";
               return (
