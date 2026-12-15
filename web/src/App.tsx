@@ -164,6 +164,7 @@ export function App() {
   const [externalTopic, setExternalTopic] = useState<Topic | null>(null);
   const [activeTopicId, setActiveTopicId] = useState<string | null>(readInitialActiveTopicId);
   const [creatingNewTopic, setCreatingNewTopic] = useState(false);
+  const [newTopicFocusTick, setNewTopicFocusTick] = useState(0);
   const [archiveToast, setArchiveToast] = useState<{ topicId: string; title: string } | null>(null);
   const archiveToastTimerRef = useRef<number | null>(null);
   const externalTopicRef = useRef<Topic | null>(null);
@@ -599,6 +600,7 @@ export function App() {
         setDataOpen(false);
         setSchedulesOpen(false);
         setCreatingNewTopic(true);
+        setNewTopicFocusTick((t) => t + 1);
       }
     },
     [openTopicById, updateDraftForKey],
@@ -1284,6 +1286,7 @@ export function App() {
           setDataOpen(false);
           setSchedulesOpen(false);
           setCreatingNewTopic(true);
+          setNewTopicFocusTick((t) => t + 1);
           setRefPickerOpen(false);
         }}
         onTogglePin={async (t) => {
@@ -1484,6 +1487,7 @@ export function App() {
             topics={topics}
             works={works}
             draft={draftsByKey[NEW_TOPIC_DRAFT_KEY] ?? EMPTY_DRAFT}
+            focusTick={newTopicFocusTick}
             onDraftChange={(updater) => updateDraftForKey(NEW_TOPIC_DRAFT_KEY, updater)}
             onRegisterProjectPath={handleRegisterProjectPath}
             onAgentsChanged={refreshAgents}

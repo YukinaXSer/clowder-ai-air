@@ -790,8 +790,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
           ? styleCopy.composerProjectPlaceholder
           : styleCopy.composerDefaultPlaceholder;
 
-  const showPopoverUp = variant === "chat";
-  const popClass = showPopoverUp ? "mention-pop" : "mention-pop is-down";
+  const popClass = "mention-pop";
   const hasExplicitMentionToken = highlightSegments.some(
     (seg) => seg.kind === "mention" || seg.kind === "group",
   );
@@ -1067,7 +1066,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
             draft={draft.text}
             onDraftChange={setText}
             onFocusInput={() => editorRef.current?.focus()}
-            placement={variant === "draft" ? "down" : "up"}
+            placement="up"
             routingPreview={effectiveRoutingPreview}
           />
           <button

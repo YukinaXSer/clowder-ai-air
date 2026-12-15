@@ -35,6 +35,7 @@ interface NewTopicDraftProps {
   topics?: Topic[];
   works: Work[];
   draft: TopicDraft;
+  focusTick?: number;
   onDraftChange: (updater: TopicDraft | ((prev: TopicDraft) => TopicDraft)) => void;
   onRegisterProjectPath: (dirPath: string) => Promise<Project>;
   onAgentsChanged?: () => Promise<void>;
@@ -51,11 +52,10 @@ interface NewTopicDraftProps {
 }
 
 /**
- * Paper-first new-topic draft canvas:
- * - Reuses the unified Composer (paste/drop/attach images & files, @mentions, long-paste chips)
- * - Single-select primary repo (CLI cwd) via FolderPickerPopover
- * - Shows recent published works below the composer when available
- * - Sending creates the topic and posts the first message + attachments in one step.
+ * Paper-first new-topic draft canvas (bottom-anchored dock matching ChatPane):
+ * - Upper stage shows the greeting, optional CLI onboarding bar, and recent published works
+ * - Bottom dock keeps directory context, coordinator roster, and Composer aligned at the bottom
+ *   so clicking "+ 新话题" at bottom-left moves naturally right without vertical travel or jump on send.
  */
 export function NewTopicDraft({
   projects,
@@ -63,6 +63,7 @@ export function NewTopicDraft({
   topics = [],
   works,
   draft,
+  focusTick = 0,
   onDraftChange,
   onRegisterProjectPath,
   onAgentsChanged,
@@ -108,6 +109,12 @@ export function NewTopicDraft({
 
   const dragDepthRef = useRef(0);
   const composerRef = useRef<ComposerHandle>(null);
+
+  useEffect(() => {
+    if (focusTick > 0) {
+      composerRef.current?.focus();
+    }
+  }, [focusTick]);
 
   // Sync remembered or latest-topic defaults when async data loads before user picks explicitly.
   useEffect(() => {
@@ -166,22 +173,74 @@ export function NewTopicDraft({
         }
       }}
     >
-      <div className="draft-canvas">
-        <div className="draft-hero">
-          <div className="draft-head-row">
-            <h1 className="draft-heading">{styleCopy.draftHeading}</h1>
-            <LeadRoster
-              agents={agents}
-              leadAgentId={leadAgentId}
-              placement="hero"
-              onSelect={(nextId) => {
-                userPickedLeadRef.current = true;
-                setLeadAgentId(nextId);
-                writeLastNewTopicLeadAgentId(nextId);
-              }}
-            />
-          </div>
+      <div className="draft-stage">
+        <div className="draft-stage-inner">
+          <h1 className="draft-heading">{styleCopy.draftHeading}</h1>
 
+          {agents.length === 0 && (
+            <div className="draft-no-agents-bar" role="status">
+              <div className="draft-no-agents-copy">
+                <div className="draft-no-agents-title">尚未检测到本机 AI CLI</div>
+                <div className="draft-no-agents-sub">
+                  {cliScanNote || "安装 Claude Code、Codex、DeepSeek (dsh) 等任意 CLI 后，点右侧即可自动预置团队成员"}
+                </div>
+              </div>
+              <div className="draft-no-agents-actions">
+                <button
+                  type="button"
+                  className="btn primary"
+                  disabled={scanningCLIs}
+                  onClick={() => void handleRescanCLIs()}
+                >
+                  <RefreshCw size={13} className={scanningCLIs ? "is-spinning" : ""} />
+                  <span>{scanningCLIs ? "扫描中..." : "扫描本机 CLI"}</span>
+                </button>
+                {onOpenMemberSettings && (
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={onOpenMemberSettings}
+                  >
+                    <Settings size={13} />
+                    <span>成员设置</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {recentWorks.length > 0 && (
+            <section className="draft-recent-works" aria-label="最近作品">
+              <div className="draft-recent-works-head">
+                <span className="draft-recent-works-title">最近作品</span>
+                {works.length > recentWorks.length && onOpenWorks && (
+                  <button
+                    type="button"
+                    className="draft-recent-works-more"
+                    onClick={onOpenWorks}
+                  >
+                    <span>全部 {works.length} 件</span>
+                    <ChevronRight size={12} />
+                  </button>
+                )}
+              </div>
+              <div className="draft-recent-works-grid">
+                {recentWorks.map((w) => (
+                  <WorkCard
+                    key={w.id}
+                    work={w}
+                    agent={w.agentId ? agentMap.get(w.agentId) : undefined}
+                    onClick={() => onOpenWork(w.id, w.latestVersion)}
+                  />
+                ))}
+              </div>
+            </section>
+          )}
+        </div>
+      </div>
+
+      <div className="draft-dock">
+        <div className="draft-dock-inner">
           <div className="draft-context-row">
             <div className="draft-dir-anchor">
               <button
@@ -217,6 +276,7 @@ export function NewTopicDraft({
                   selectedPaths={selectedProject ? [selectedProject.path] : []}
                   recentProjectIds={recentProjectIds}
                   allowNone
+                  alignUp
                   onSelectProject={(p) => {
                     userPickedProjectRef.current = true;
                     setSelectedProjectId(p.id);
@@ -237,39 +297,19 @@ export function NewTopicDraft({
                 />
               )}
             </div>
-          </div>
 
-          {agents.length === 0 && (
-            <div className="draft-no-agents-bar" role="status">
-              <div className="draft-no-agents-copy">
-                <div className="draft-no-agents-title">尚未检测到本机 AI CLI</div>
-                <div className="draft-no-agents-sub">
-                  {cliScanNote || "安装 Claude Code、Codex、DeepSeek (dsh) 等任意 CLI 后，点右侧即可自动预置团队成员"}
-                </div>
-              </div>
-              <div className="draft-no-agents-actions">
-                <button
-                  type="button"
-                  className="btn primary"
-                  disabled={scanningCLIs}
-                  onClick={() => void handleRescanCLIs()}
-                >
-                  <RefreshCw size={13} className={scanningCLIs ? "is-spinning" : ""} />
-                  <span>{scanningCLIs ? "扫描中..." : "扫描本机 CLI"}</span>
-                </button>
-                {onOpenMemberSettings && (
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={onOpenMemberSettings}
-                  >
-                    <Settings size={13} />
-                    <span>成员设置</span>
-                  </button>
-                )}
-              </div>
-            </div>
-          )}
+            <LeadRoster
+              agents={agents}
+              leadAgentId={leadAgentId}
+              placement="hero"
+              popUp
+              onSelect={(nextId) => {
+                userPickedLeadRef.current = true;
+                setLeadAgentId(nextId);
+                writeLastNewTopicLeadAgentId(nextId);
+              }}
+            />
+          </div>
 
           <Composer
             ref={composerRef}
@@ -293,34 +333,6 @@ export function NewTopicDraft({
               });
             }}
           />
-
-          {recentWorks.length > 0 && (
-            <section className="draft-recent-works" aria-label="最近作品">
-              <div className="draft-recent-works-head">
-                <span className="draft-recent-works-title">最近作品</span>
-                {works.length > recentWorks.length && onOpenWorks && (
-                  <button
-                    type="button"
-                    className="draft-recent-works-more"
-                    onClick={onOpenWorks}
-                  >
-                    <span>全部 {works.length} 件</span>
-                    <ChevronRight size={12} />
-                  </button>
-                )}
-              </div>
-              <div className="draft-recent-works-grid">
-                {recentWorks.map((w) => (
-                  <WorkCard
-                    key={w.id}
-                    work={w}
-                    agent={w.agentId ? agentMap.get(w.agentId) : undefined}
-                    onClick={() => onOpenWork(w.id, w.latestVersion)}
-                  />
-                ))}
-              </div>
-            </section>
-          )}
         </div>
       </div>
 

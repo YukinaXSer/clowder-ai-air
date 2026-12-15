@@ -8,6 +8,7 @@ interface LeadRosterProps {
   agents: Agent[];
   leadAgentId: string;
   placement: "hero" | "topbar";
+  popUp?: boolean;
   onSelect: (agentId: string) => void | Promise<void>;
 }
 
@@ -20,7 +21,7 @@ const MAX_INLINE_OTHERS = 5;
  *   remaining members step back cleanly beside it (stacked and fanning on hover in topbar).
  * - Zero "统筹" text badge clutter; role is communicated via the Compass icon and tooltips.
  */
-export function LeadRoster({ agents, leadAgentId, placement, onSelect }: LeadRosterProps) {
+export function LeadRoster({ agents, leadAgentId, placement, popUp = false, onSelect }: LeadRosterProps) {
   const [busy, setBusy] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const moreRef = useRef<HTMLDivElement>(null);
@@ -145,7 +146,7 @@ export function LeadRoster({ agents, leadAgentId, placement, onSelect }: LeadRos
                 +{overflowOthers.length}
               </button>
               {moreOpen && (
-                <div className="proj-popover" style={{ left: "auto", right: 0, width: 224 }}>
+                <div className={`proj-popover${popUp ? " is-up" : ""}`} style={{ left: "auto", right: 0, width: 224 }}>
                   {overflowOthers.map((a) => (
                     <button
                       key={a.id}

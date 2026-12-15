@@ -17,10 +17,7 @@
 
 .fp-pop.is-up {
   top: auto;
-  bottom: calc(100% + 6px);
-  left: 10px;
-  right: 10px;
-  width: auto;
+  bottom: calc(100% + 8px);
 }
 
 .fp-search {

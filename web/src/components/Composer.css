@@ -426,11 +426,6 @@
   background: rgba(0, 0, 0, 0.06);
 }
 
-.mention-pop.is-down {
-  bottom: auto;
-  top: calc(100% + 6px);
-}
-
 .mention-pop.is-wide {
   width: min(440px, 100%);
 }
