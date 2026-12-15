@@ -94,13 +94,13 @@ desktop-windows: build-web
 		SKIP_WV2=""; \
 		if [ ! -f build/desktop/windows/nsis/MicrosoftEdgeWebview2Setup.exe ]; then SKIP_WV2="-DWAILS_SKIP_WEBVIEW2"; fi; \
 		ARCH_UPPER=$$(echo "$(WIN_ARCH)" | tr 'a-z' 'A-Z'); \
-		ROOT_DIR=$$(pwd -W 2>/dev/null || pwd); \
+		ROOT_DIR=$$(cygpath -w "$$(pwd)" 2>/dev/null || pwd -W 2>/dev/null | tr '/' '\\' || pwd); \
 		"$$MAKENSIS_BIN" $$SKIP_WV2 \
 			-DINFO_PRODUCTVERSION="$(APP_VERSION)" \
-			-DARG_WAILS_$${ARCH_UPPER}_BINARY="$$ROOT_DIR/bin/windows-$(WIN_ARCH)/clowder-desktop.exe" \
-			-DARG_CLI_BINARY="$$ROOT_DIR/bin/windows-$(WIN_ARCH)/clowder.exe" \
-			-DARG_OUTFILE="$$ROOT_DIR/bin/Clowder-AI-windows-$(WIN_ARCH)-installer.exe" \
-			build/desktop/windows/nsis/project.nsi; \
+			-DARG_WAILS_$${ARCH_UPPER}_BINARY="$$ROOT_DIR\\bin\\windows-$(WIN_ARCH)\\clowder-desktop.exe" \
+			-DARG_CLI_BINARY="$$ROOT_DIR\\bin\\windows-$(WIN_ARCH)\\clowder.exe" \
+			-DARG_OUTFILE="$$ROOT_DIR\\bin\\Clowder-AI-windows-$(WIN_ARCH)-installer.exe" \
+			build/desktop/windows/nsis/project.nsi && \
 		echo "Built bin/Clowder-AI-windows-$(WIN_ARCH)-installer.exe"; \
 	else \
 		echo "Built bin/Clowder-AI-windows-$(WIN_ARCH).zip (install makensis to also generate NSIS installer .exe)"; \
