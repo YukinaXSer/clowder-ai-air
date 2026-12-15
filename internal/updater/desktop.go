@@ -1,0 +1,906 @@
+package updater
+
+import (
+	"archive/tar"
+	"archive/zip"
+	"compress/gzip"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+)
+
+const (
+	MacAppName          = "Clowder AI.app"
+	DesktopKindMacApp   = "macos-app"
+	DesktopKindWinDir   = "windows-dir"
+	DesktopKindLinuxBin = "linux-bin"
+)
+
+// DesktopInstall describes a locally installed Clowder AI desktop application.
+type DesktopInstall struct {
+	Kind       string // DesktopKindMacApp | DesktopKindWinDir | DesktopKindLinuxBin
+	Path       string // .app bundle path on macOS, or clowder-desktop(.exe) path on Windows/Linux
+	CLIBinPath string // Companion clowder(.exe) path bundled with the desktop app
+}
+
+// DesktopReleaseOptions configures updating a desktop installation from GitHub Releases.
+type DesktopReleaseOptions struct {
+	Install        *DesktopInstall
+	CurrentVersion string
+	TargetVersion  string // empty for latest
+	Repo           string
+	APIBase        string
+	GOOS           string
+	GOARCH         string
+	Force          bool
+	Out            io.Writer
+}
+
+// DesktopSourceOptions configures building and replacing a desktop installation from local source.
+type DesktopSourceOptions struct {
+	Install     *DesktopInstall
+	RepoRoot    string
+	CLIBinPath  string // already-built clowder CLI binary to bundle inside the desktop app
+	Version     string
+	Commit      string
+	BuildDate   string
+	Out         io.Writer
+}
+
+// DesktopAssetName returns the GitHub Release archive/DMG filename for the desktop app.
+func DesktopAssetName(tag, goos, goarch string) string {
+	switch goos {
+	case "darwin":
+		return fmt.Sprintf("Clowder-AI_%s_darwin_%s.dmg", tag, goarch)
+	case "windows":
+		return fmt.Sprintf("Clowder-AI_%s_windows_%s.zip", tag, goarch)
+	default:
+		return fmt.Sprintf("Clowder-AI_%s_%s_%s.tar.gz", tag, goos, goarch)
+	}
+}
+
+// DetectCurrentDesktopInstall detects the desktop installation owning the current
+// running executable (used inside cmd/clowder-desktop).
+func DetectCurrentDesktopInstall() (*DesktopInstall, bool) {
+	exe, err := os.Executable()
+	if err != nil || exe == "" {
+		return nil, false
+	}
+	if resolved, err := filepath.EvalSymlinks(exe); err == nil && resolved != "" {
+		exe = resolved
+	}
+	return desktopInstallFromExecutable(exe, runtime.GOOS)
+}
+
+func desktopInstallFromExecutable(exe, goos string) (*DesktopInstall, bool) {
+	clean := filepath.Clean(exe)
+	switch goos {
+	case "darwin":
+		// Inside <path>/Clowder AI.app/Contents/MacOS/clowder-desktop
+		const marker = ".app" + string(filepath.Separator) + "Contents" + string(filepath.Separator) + "MacOS" + string(filepath.Separator)
+		if idx := strings.Index(clean, marker); idx >= 0 {
+			appPath := clean[:idx+len(".app")]
+			return &DesktopInstall{
+				Kind:       DesktopKindMacApp,
+				Path:       appPath,
+				CLIBinPath: filepath.Join(appPath, "Contents", "Resources", "bin", "clowder"),
+			}, true
+		}
+		return nil, false
+	case "windows":
+		base := clean
+		dir := ""
+		if idx := strings.LastIndexAny(clean, `/\`); idx >= 0 {
+			base = clean[idx+1:]
+			dir = clean[:idx]
+		}
+		if strings.EqualFold(base, "clowder-desktop.exe") {
+			cliPath := "clowder.exe"
+			if dir != "" {
+				cliPath = dir + string(filepath.Separator) + "clowder.exe"
+			}
+			return &DesktopInstall{
+				Kind:       DesktopKindWinDir,
+				Path:       clean,
+				CLIBinPath: cliPath,
+			}, true
+		}
+		return nil, false
+	default:
+		if filepath.Base(clean) == "clowder-desktop" {
+			return &DesktopInstall{
+				Kind:       DesktopKindLinuxBin,
+				Path:       clean,
+				CLIBinPath: filepath.Join(filepath.Dir(clean), "clowder"),
+			}, true
+		}
+		return nil, false
+	}
+}
+
+// DetectDesktopInstall locates an installed desktop app on this machine.
+// If explicitPath is non-empty, it constructs a DesktopInstall targeting that path
+// (even if it does not yet exist, allowing initial installation).
+func DetectDesktopInstall(explicitPath string) (*DesktopInstall, bool) {
+	if p := strings.TrimSpace(explicitPath); p != "" {
+		abs, err := filepath.Abs(p)
+		if err == nil {
+			p = abs
+		}
+		switch runtime.GOOS {
+		case "darwin":
+			if !strings.HasSuffix(p, ".app") {
+				p = filepath.Join(p, MacAppName)
+			}
+			return &DesktopInstall{
+				Kind:       DesktopKindMacApp,
+				Path:       p,
+				CLIBinPath: filepath.Join(p, "Contents", "Resources", "bin", "clowder"),
+			}, true
+		case "windows":
+			if !strings.HasSuffix(strings.ToLower(p), ".exe") {
+				p = filepath.Join(p, "clowder-desktop.exe")
+			}
+			return &DesktopInstall{
+				Kind:       DesktopKindWinDir,
+				Path:       p,
+				CLIBinPath: filepath.Join(filepath.Dir(p), "clowder.exe"),
+			}, true
+		default:
+			if fi, err := os.Stat(p); err == nil && fi.IsDir() {
+				p = filepath.Join(p, "clowder-desktop")
+			}
+			return &DesktopInstall{
+				Kind:       DesktopKindLinuxBin,
+				Path:       p,
+				CLIBinPath: filepath.Join(filepath.Dir(p), "clowder"),
+			}, true
+		}
+	}
+
+	home, _ := os.UserHomeDir()
+	switch runtime.GOOS {
+	case "darwin":
+		candidates := []string{
+			filepath.Join("/Applications", MacAppName),
+		}
+		if home != "" {
+			candidates = append(candidates, filepath.Join(home, "Applications", MacAppName))
+		}
+		for _, c := range candidates {
+			if fi, err := os.Stat(c); err == nil && fi.IsDir() {
+				return &DesktopInstall{
+					Kind:       DesktopKindMacApp,
+					Path:       c,
+					CLIBinPath: filepath.Join(c, "Contents", "Resources", "bin", "clowder"),
+				}, true
+			}
+		}
+	case "windows":
+		localAppData := strings.TrimSpace(os.Getenv("LOCALAPPDATA"))
+		var candidates []string
+		if localAppData != "" {
+			candidates = append(candidates,
+				filepath.Join(localAppData, "Programs", "ClowderAI", "clowder-desktop.exe"),
+				filepath.Join(localAppData, "Programs", "Clowder AI", "clowder-desktop.exe"),
+			)
+		}
+		for _, c := range candidates {
+			if fi, err := os.Stat(c); err == nil && !fi.IsDir() {
+				return &DesktopInstall{
+					Kind:       DesktopKindWinDir,
+					Path:       c,
+					CLIBinPath: filepath.Join(filepath.Dir(c), "clowder.exe"),
+				}, true
+			}
+		}
+	default:
+		var candidates []string
+		if home != "" {
+			candidates = append(candidates, filepath.Join(home, ".local", "bin", "clowder-desktop"))
+		}
+		candidates = append(candidates, "/usr/local/bin/clowder-desktop")
+		for _, c := range candidates {
+			if fi, err := os.Stat(c); err == nil && !fi.IsDir() {
+				return &DesktopInstall{
+					Kind:       DesktopKindLinuxBin,
+					Path:       c,
+					CLIBinPath: filepath.Join(filepath.Dir(c), "clowder"),
+				}, true
+			}
+		}
+	}
+	return nil, false
+}
+
+// CheckDesktopRelease fetches the latest (or requested) GitHub Release and reports
+// whether an update is available along with the matched desktop asset.
+func CheckDesktopRelease(opts DesktopReleaseOptions) (*Release, *Asset, bool, error) {
+	goos := opts.GOOS
+	if goos == "" {
+		goos = runtime.GOOS
+	}
+	goarch := opts.GOARCH
+	if goarch == "" {
+		goarch = runtime.GOARCH
+	}
+	rel, err := FetchRelease(opts.APIBase, opts.Repo, opts.TargetVersion, opts.CurrentVersion)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	assetName := DesktopAssetName(rel.TagName, goos, goarch)
+	asset := rel.FindAsset(assetName)
+	hasUpdate := opts.Force || IsNewerVersion(opts.CurrentVersion, rel.TagName)
+	return rel, asset, hasUpdate, nil
+}
+
+// UpdateDesktopFromGitHubRelease downloads, SHA-256 verifies, and atomically installs
+// a desktop update from GitHub Releases.
+func UpdateDesktopFromGitHubRelease(opts DesktopReleaseOptions) (string, error) {
+	if opts.Install == nil {
+		return "", errors.New("未检测到本地桌面版安装路径")
+	}
+	goos := opts.GOOS
+	if goos == "" {
+		goos = runtime.GOOS
+	}
+	goarch := opts.GOARCH
+	if goarch == "" {
+		goarch = runtime.GOARCH
+	}
+
+	rel, asset, hasUpdate, err := CheckDesktopRelease(opts)
+	if err != nil {
+		return "", err
+	}
+	if !hasUpdate {
+		return "", nil
+	}
+	if asset == nil {
+		return "", fmt.Errorf("未在 %s 中找到匹配当前平台的桌面安装包 %s", rel.TagName, DesktopAssetName(rel.TagName, goos, goarch))
+	}
+
+	// Require a SHA-256 checksum sidecar (<asset>.sha256) or checksums.txt entry.
+	sumAsset := rel.FindAsset(asset.Name + ".sha256")
+	if sumAsset == nil {
+		sumAsset = rel.FindAsset("checksums.txt")
+	}
+	if sumAsset == nil {
+		return "", fmt.Errorf("未在 %s 中找到 %s 的校验文件（拒绝无校验安装）", rel.TagName, asset.Name)
+	}
+
+	tmpDir, err := os.MkdirTemp("", "clowder-desktop-update-*")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(tmpDir)
+
+	if opts.Out != nil {
+		fmt.Fprintf(opts.Out, "正在下载桌面版 %s (%s)...\n", rel.TagName, asset.Name)
+	}
+	sumPath := filepath.Join(tmpDir, sumAsset.Name)
+	if err := DownloadToFile(sumAsset.BrowserDownloadURL, sumPath, opts.CurrentVersion); err != nil {
+		return "", fmt.Errorf("下载校验文件失败: %w", err)
+	}
+	pkgPath := filepath.Join(tmpDir, asset.Name)
+	if err := DownloadToFile(asset.BrowserDownloadURL, pkgPath, opts.CurrentVersion); err != nil {
+		return "", fmt.Errorf("下载桌面安装包 %s 失败: %w", asset.Name, err)
+	}
+
+	sumBytes, err := os.ReadFile(sumPath)
+	if err != nil {
+		return "", err
+	}
+	checksums := ParseChecksums(string(sumBytes))
+	expectedSum, ok := checksums[asset.Name]
+	if !ok {
+		expectedSum, ok = checksums[""]
+	}
+	if !ok || expectedSum == "" {
+		return "", fmt.Errorf("校验文件中缺少 %s 的 SHA-256 校验值", asset.Name)
+	}
+	if err := VerifyFileSHA256(pkgPath, expectedSum); err != nil {
+		return "", err
+	}
+
+	switch opts.Install.Kind {
+	case DesktopKindMacApp:
+		if err := installMacAppFromDMG(pkgPath, opts.Install.Path); err != nil {
+			return "", err
+		}
+	case DesktopKindWinDir:
+		if err := installDesktopFromZip(pkgPath, opts.Install); err != nil {
+			return "", err
+		}
+	case DesktopKindLinuxBin:
+		if err := installDesktopFromTarGz(pkgPath, opts.Install); err != nil {
+			return "", err
+		}
+	default:
+		return "", fmt.Errorf("unsupported desktop install kind: %s", opts.Install.Kind)
+	}
+
+	if opts.Out != nil {
+		fmt.Fprintf(opts.Out, "已更新桌面版至 %s（%s）\n", rel.TagName, opts.Install.Path)
+	}
+	return rel.TagName, nil
+}
+
+// BuildAndInstallDesktopFromSource compiles cmd/clowder-desktop from repoRoot
+// (assuming internal/server/webdist is already up to date) and atomically replaces
+// the target desktop installation.
+func BuildAndInstallDesktopFromSource(opts DesktopSourceOptions) error {
+	if opts.Install == nil {
+		return errors.New("desktop install target is nil")
+	}
+	tmpDir, err := os.MkdirTemp("", "clowder-desktop-src-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmpDir)
+
+	ver := strings.TrimSpace(opts.Version)
+	if ver == "" {
+		ver = "dev"
+	}
+	commit := strings.TrimSpace(opts.Commit)
+	if commit == "" {
+		commit = "none"
+	}
+	buildDate := strings.TrimSpace(opts.BuildDate)
+	if buildDate == "" {
+		buildDate = time.Now().UTC().Format("2006-01-02T15:04:05Z")
+	}
+	ldflags := fmt.Sprintf("-s -w -X main.version=%s -X main.commit=%s -X main.buildDate=%s", ver, commit, buildDate)
+
+	switch opts.Install.Kind {
+	case DesktopKindMacApp:
+		if opts.Out != nil {
+			fmt.Fprintf(opts.Out, "正在从源码构建桌面版（%s）...\n", opts.Install.Path)
+		}
+		desktopBin := filepath.Join(tmpDir, "clowder-desktop")
+		cmd := exec.Command("go", "build", "-tags", "production", "-trimpath", "-ldflags", ldflags, "-o", desktopBin, "./cmd/clowder-desktop")
+		cmd.Dir = opts.RepoRoot
+		cmd.Env = append(os.Environ(),
+			"MACOSX_DEPLOYMENT_TARGET=13.0",
+			"CGO_CFLAGS=-mmacosx-version-min=13.0",
+			"CGO_LDFLAGS=-mmacosx-version-min=13.0",
+		)
+		cmd.Stdout = opts.Out
+		cmd.Stderr = opts.Out
+		if err := cmd.Run(); err != nil {
+			return fmt.Errorf("构建桌面版二进制失败: %w", err)
+		}
+
+		stagedApp := filepath.Join(tmpDir, MacAppName)
+		if err := assembleMacAppBundle(stagedApp, opts.RepoRoot, desktopBin, opts.CLIBinPath, ver); err != nil {
+			return err
+		}
+		if err := ReplaceMacAppBundleAtomic(opts.Install.Path, stagedApp); err != nil {
+			return fmt.Errorf("替换 %s 失败: %w", opts.Install.Path, err)
+		}
+		if opts.Out != nil {
+			fmt.Fprintf(opts.Out, "已同步更新桌面版至 %s（%s）\n", ver, opts.Install.Path)
+		}
+		return nil
+
+	case DesktopKindWinDir:
+		if opts.Out != nil {
+			fmt.Fprintf(opts.Out, "正在从源码构建桌面版（%s）...\n", opts.Install.Path)
+		}
+		desktopBin := filepath.Join(tmpDir, "clowder-desktop.exe")
+		cmd := exec.Command("go", "build", "-tags", "production", "-trimpath", "-ldflags", ldflags+" -H windowsgui", "-o", desktopBin, "./cmd/clowder-desktop")
+		cmd.Dir = opts.RepoRoot
+		cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
+		cmd.Stdout = opts.Out
+		cmd.Stderr = opts.Out
+		if err := cmd.Run(); err != nil {
+			return fmt.Errorf("构建 Windows 桌面版失败: %w", err)
+		}
+		if err := ReplaceFileAtomic(opts.Install.Path, desktopBin); err != nil {
+			return fmt.Errorf("替换 %s 失败: %w", opts.Install.Path, err)
+		}
+		if opts.CLIBinPath != "" && opts.Install.CLIBinPath != "" && !sameCleanPath(opts.CLIBinPath, opts.Install.CLIBinPath) {
+			_ = ReplaceFileAtomic(opts.Install.CLIBinPath, opts.CLIBinPath)
+		}
+		if opts.Out != nil {
+			fmt.Fprintf(opts.Out, "已同步更新桌面版至 %s（%s）\n", ver, opts.Install.Path)
+		}
+		return nil
+
+	case DesktopKindLinuxBin:
+		if opts.Out != nil {
+			fmt.Fprintf(opts.Out, "正在从源码构建桌面版（%s）...\n", opts.Install.Path)
+		}
+		desktopBin := filepath.Join(tmpDir, "clowder-desktop")
+		cmd := exec.Command("go", "build", "-tags", "production", "-trimpath", "-ldflags", ldflags, "-o", desktopBin, "./cmd/clowder-desktop")
+		cmd.Dir = opts.RepoRoot
+		cmd.Stdout = opts.Out
+		cmd.Stderr = opts.Out
+		if err := cmd.Run(); err != nil {
+			// Fall back to purego build if GTK4 development headers are not installed locally.
+			cmd2 := exec.Command("go", "build", "-tags", "production,purego", "-trimpath", "-ldflags", ldflags, "-o", desktopBin, "./cmd/clowder-desktop")
+			cmd2.Dir = opts.RepoRoot
+			cmd2.Env = append(os.Environ(), "CGO_ENABLED=0")
+			cmd2.Stdout = opts.Out
+			cmd2.Stderr = opts.Out
+			if err2 := cmd2.Run(); err2 != nil {
+				return fmt.Errorf("构建 Linux 桌面版失败: %w", err)
+			}
+		}
+		if err := ReplaceFileAtomic(opts.Install.Path, desktopBin); err != nil {
+			return fmt.Errorf("替换 %s 失败（若需权限请检查目录写权限）: %w", opts.Install.Path, err)
+		}
+		if opts.CLIBinPath != "" && opts.Install.CLIBinPath != "" && !sameCleanPath(opts.CLIBinPath, opts.Install.CLIBinPath) {
+			_ = ReplaceFileAtomic(opts.Install.CLIBinPath, opts.CLIBinPath)
+		}
+		if opts.Out != nil {
+			fmt.Fprintf(opts.Out, "已同步更新桌面版至 %s（%s）\n", ver, opts.Install.Path)
+		}
+		return nil
+
+	default:
+		return fmt.Errorf("unsupported desktop install kind: %s", opts.Install.Kind)
+	}
+}
+
+func assembleMacAppBundle(appPath, repoRoot, desktopBin, cliBin, ver string) error {
+	macOSDir := filepath.Join(appPath, "Contents", "MacOS")
+	resBinDir := filepath.Join(appPath, "Contents", "Resources", "bin")
+	if err := os.MkdirAll(macOSDir, 0o755); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(resBinDir, 0o755); err != nil {
+		return err
+	}
+
+	plistTmpl, err := os.ReadFile(filepath.Join(repoRoot, "build", "desktop", "darwin", "Info.plist"))
+	if err != nil {
+		return fmt.Errorf("read Info.plist template: %w", err)
+	}
+	appVer := ExtractNumericVersion(ver)
+	plistContent := strings.ReplaceAll(string(plistTmpl), "__VERSION__", appVer)
+	if err := os.WriteFile(filepath.Join(appPath, "Contents", "Info.plist"), []byte(plistContent), 0o644); err != nil {
+		return err
+	}
+
+	iconSrc := filepath.Join(repoRoot, "build", "desktop", "darwin", "icons.icns")
+	if err := copySingleFile(iconSrc, filepath.Join(appPath, "Contents", "Resources", "icons.icns"), 0o644); err != nil {
+		return fmt.Errorf("copy icons.icns: %w", err)
+	}
+	if err := copySingleFile(desktopBin, filepath.Join(macOSDir, "clowder-desktop"), 0o755); err != nil {
+		return fmt.Errorf("copy clowder-desktop: %w", err)
+	}
+	if strings.TrimSpace(cliBin) != "" {
+		if err := copySingleFile(cliBin, filepath.Join(resBinDir, "clowder"), 0o755); err != nil {
+			return fmt.Errorf("copy companion clowder cli: %w", err)
+		}
+	}
+
+	_ = exec.Command("xattr", "-cr", appPath).Run()
+	if out, err := exec.Command("codesign", "--force", "--deep", "--sign", "-", appPath).CombinedOutput(); err != nil {
+		return fmt.Errorf("codesign app bundle: %w (%s)", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+func installMacAppFromDMG(dmgPath, targetAppPath string) error {
+	mountDir, err := os.MkdirTemp("", "clowder-dmg-mount-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(mountDir)
+
+	if out, err := exec.Command("hdiutil", "attach", "-nobrowse", "-readonly", "-mountpoint", mountDir, dmgPath).CombinedOutput(); err != nil {
+		return fmt.Errorf("挂载 DMG 失败: %w (%s)", err, strings.TrimSpace(string(out)))
+	}
+	defer func() {
+		_ = exec.Command("hdiutil", "detach", "-force", mountDir).Run()
+	}()
+
+	mountedApp := filepath.Join(mountDir, MacAppName)
+	if fi, err := os.Stat(mountedApp); err != nil || !fi.IsDir() {
+		// Search top-level entries for any .app bundle.
+		entries, _ := os.ReadDir(mountDir)
+		mountedApp = ""
+		for _, e := range entries {
+			if e.IsDir() && strings.HasSuffix(e.Name(), ".app") {
+				mountedApp = filepath.Join(mountDir, e.Name())
+				break
+			}
+		}
+		if mountedApp == "" {
+			return errors.New("DMG 中未找到 Clowder AI.app")
+		}
+	}
+	return ReplaceMacAppBundleAtomic(targetAppPath, mountedApp)
+}
+
+func installDesktopFromZip(zipPath string, install *DesktopInstall) error {
+	zr, err := zip.OpenReader(zipPath)
+	if err != nil {
+		return err
+	}
+	defer zr.Close()
+
+	tmpDir, err := os.MkdirTemp("", "clowder-zip-extract-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmpDir)
+
+	var desktopExtracted, cliExtracted string
+	for _, f := range zr.File {
+		if f.FileInfo().IsDir() {
+			continue
+		}
+		base := filepath.Base(f.Name)
+		switch {
+		case strings.EqualFold(base, "clowder-desktop.exe") || base == "clowder-desktop":
+			dst := filepath.Join(tmpDir, base)
+			if err := extractZipEntry(f, dst); err != nil {
+				return err
+			}
+			desktopExtracted = dst
+		case strings.EqualFold(base, "clowder.exe") || base == "clowder":
+			dst := filepath.Join(tmpDir, base)
+			if err := extractZipEntry(f, dst); err != nil {
+				return err
+			}
+			cliExtracted = dst
+		}
+	}
+	if desktopExtracted == "" {
+		return errors.New("压缩包中未找到 clowder-desktop 可执行文件")
+	}
+	if err := ReplaceFileAtomic(install.Path, desktopExtracted); err != nil {
+		return err
+	}
+	if cliExtracted != "" && install.CLIBinPath != "" {
+		_ = ReplaceFileAtomic(install.CLIBinPath, cliExtracted)
+	}
+	return nil
+}
+
+func installDesktopFromTarGz(archivePath string, install *DesktopInstall) error {
+	f, err := os.Open(archivePath)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		return err
+	}
+	defer gz.Close()
+
+	tmpDir, err := os.MkdirTemp("", "clowder-tar-extract-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmpDir)
+
+	tr := tar.NewReader(gz)
+	var desktopExtracted, cliExtracted string
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		if hdr.Typeflag != tar.TypeReg {
+			continue
+		}
+		base := filepath.Base(hdr.Name)
+		switch base {
+		case "clowder-desktop":
+			dst := filepath.Join(tmpDir, base)
+			if err := writeStreamToFile(tr, dst, 0o755); err != nil {
+				return err
+			}
+			desktopExtracted = dst
+		case "clowder":
+			dst := filepath.Join(tmpDir, base)
+			if err := writeStreamToFile(tr, dst, 0o755); err != nil {
+				return err
+			}
+			cliExtracted = dst
+		}
+	}
+	if desktopExtracted == "" {
+		return errors.New("压缩包中未找到 clowder-desktop 可执行文件")
+	}
+	if err := ReplaceFileAtomic(install.Path, desktopExtracted); err != nil {
+		return err
+	}
+	if cliExtracted != "" && install.CLIBinPath != "" {
+		_ = ReplaceFileAtomic(install.CLIBinPath, cliExtracted)
+	}
+	return nil
+}
+
+// ReplaceMacAppBundleAtomic copies newAppPath onto the same filesystem as targetAppPath,
+// swaps it into place with rollback protection, and removes the old bundle.
+func ReplaceMacAppBundleAtomic(targetAppPath, newAppPath string) error {
+	parent := filepath.Dir(targetAppPath)
+	if err := os.MkdirAll(parent, 0o755); err != nil {
+		return err
+	}
+	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
+	stagedNew := filepath.Join(parent, ".clowder-app-new-"+suffix+".app")
+	stagedOld := filepath.Join(parent, ".clowder-app-old-"+suffix+".app")
+	cleanupNew := true
+	defer func() {
+		if cleanupNew {
+			_ = os.RemoveAll(stagedNew)
+		}
+	}()
+
+	if err := copyDirPreserve(newAppPath, stagedNew); err != nil {
+		return fmt.Errorf("stage app bundle: %w", err)
+	}
+	if runtime.GOOS == "darwin" {
+		_ = exec.Command("xattr", "-cr", stagedNew).Run()
+	}
+
+	hadOld := false
+	if _, err := os.Stat(targetAppPath); err == nil {
+		if err := os.Rename(targetAppPath, stagedOld); err != nil {
+			return fmt.Errorf("move previous app aside: %w", err)
+		}
+		hadOld = true
+	}
+
+	if err := os.Rename(stagedNew, targetAppPath); err != nil {
+		if hadOld {
+			_ = os.Rename(stagedOld, targetAppPath)
+		}
+		return fmt.Errorf("install new app bundle: %w", err)
+	}
+	cleanupNew = false
+	if hadOld {
+		_ = os.RemoveAll(stagedOld)
+	}
+	return nil
+}
+
+// ReplaceFileAtomic writes newFilePath to a fresh inode in targetPath's directory
+// and renames it atomically (handling Windows locked .exe via .old swap).
+func ReplaceFileAtomic(targetPath, newFilePath string) error {
+	dir := filepath.Dir(targetPath)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	src, err := os.Open(newFilePath)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+
+	tmp, err := os.CreateTemp(dir, ".clowder-update-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if _, err := io.Copy(tmp, src); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(0o755); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+
+	if runtime.GOOS == "windows" {
+		oldPath := targetPath + ".old"
+		_ = os.Remove(oldPath)
+		hadOld := false
+		if _, statErr := os.Stat(targetPath); statErr == nil {
+			if err := os.Rename(targetPath, oldPath); err != nil {
+				return err
+			}
+			hadOld = true
+		}
+		if err := os.Rename(tmpPath, targetPath); err != nil {
+			if hadOld {
+				_ = os.Rename(oldPath, targetPath)
+			}
+			return err
+		}
+		cleanup = false
+		if hadOld {
+			_ = os.Remove(oldPath)
+		}
+		return nil
+	}
+
+	if err := os.Rename(tmpPath, targetPath); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
+}
+
+// IsDesktopRunning reports whether a clowder-desktop process appears to be running.
+func IsDesktopRunning() bool {
+	switch runtime.GOOS {
+	case "darwin", "linux":
+		return exec.Command("pgrep", "-x", "clowder-desktop").Run() == nil
+	case "windows":
+		out, err := exec.Command("tasklist", "/FI", "IMAGENAME eq clowder-desktop.exe").Output()
+		return err == nil && strings.Contains(strings.ToLower(string(out)), "clowder-desktop.exe")
+	default:
+		return false
+	}
+}
+
+// StopRunningDesktop gracefully asks any running clowder-desktop process to exit.
+func StopRunningDesktop() {
+	switch runtime.GOOS {
+	case "darwin":
+		_ = exec.Command("osascript", "-e", `tell application "Clowder AI" to quit`).Run()
+		deadline := time.Now().Add(4 * time.Second)
+		for time.Now().Before(deadline) {
+			if !IsDesktopRunning() {
+				return
+			}
+			time.Sleep(150 * time.Millisecond)
+		}
+		_ = exec.Command("pkill", "-TERM", "-x", "clowder-desktop").Run()
+	case "linux":
+		_ = exec.Command("pkill", "-TERM", "-x", "clowder-desktop").Run()
+	case "windows":
+		_ = exec.Command("taskkill", "/T", "/IM", "clowder-desktop.exe").Run()
+	}
+}
+
+// ScheduleDesktopRelaunch starts a detached helper that waits briefly for the
+// current desktop instance to exit and release its single-instance lock, then
+// launches the updated desktop app.
+func ScheduleDesktopRelaunch(install *DesktopInstall, delay time.Duration) error {
+	if install == nil {
+		return errors.New("desktop install target is nil")
+	}
+	sec := int(delay / time.Second)
+	if sec < 1 {
+		sec = 1
+	}
+	switch install.Kind {
+	case DesktopKindMacApp:
+		script := fmt.Sprintf("sleep %d; open -a \"$1\"", sec)
+		cmd := exec.Command("/bin/sh", "-c", script, "relaunch", install.Path)
+		return cmd.Start()
+	case DesktopKindWinDir:
+		cmdLine := fmt.Sprintf(`timeout /t %d /nobreak >nul & start "" "%s"`, sec, install.Path)
+		cmd := exec.Command("cmd", "/c", cmdLine)
+		return cmd.Start()
+	default:
+		script := fmt.Sprintf("sleep %d; \"$1\" >/dev/null 2>&1 &", sec)
+		cmd := exec.Command("/bin/sh", "-c", script, "relaunch", install.Path)
+		return cmd.Start()
+	}
+}
+
+// LaunchDesktopApp immediately launches the installed desktop application.
+func LaunchDesktopApp(install *DesktopInstall) error {
+	if install == nil {
+		return errors.New("desktop install target is nil")
+	}
+	switch install.Kind {
+	case DesktopKindMacApp:
+		return exec.Command("open", "-a", install.Path).Start()
+	case DesktopKindWinDir:
+		return exec.Command(install.Path).Start()
+	default:
+		return exec.Command(install.Path).Start()
+	}
+}
+
+func extractZipEntry(f *zip.File, dst string) error {
+	rc, err := f.Open()
+	if err != nil {
+		return err
+	}
+	defer rc.Close()
+	return writeStreamToFile(rc, dst, 0o755)
+}
+
+func writeStreamToFile(r io.Reader, dst string, mode fs.FileMode) error {
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
+	if err != nil {
+		return err
+	}
+	_, copyErr := io.Copy(out, io.LimitReader(r, 512<<20))
+	closeErr := out.Close()
+	if copyErr != nil {
+		return copyErr
+	}
+	return closeErr
+}
+
+func copySingleFile(src, dst string, mode fs.FileMode) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	return writeStreamToFile(in, dst, mode)
+}
+
+func copyDirPreserve(src, dst string) error {
+	return filepath.WalkDir(src, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(src, path)
+		if err != nil {
+			return err
+		}
+		target := dst
+		if rel != "." {
+			target = filepath.Join(dst, rel)
+		}
+		info, err := os.Lstat(path)
+		if err != nil {
+			return err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			linkTarget, err := os.Readlink(path)
+			if err != nil {
+				return err
+			}
+			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+				return err
+			}
+			return os.Symlink(linkTarget, target)
+		}
+		if info.IsDir() {
+			return os.MkdirAll(target, info.Mode().Perm())
+		}
+		return copySingleFile(path, target, info.Mode().Perm())
+	})
+}
+
+func sameCleanPath(a, b string) bool {
+	if strings.TrimSpace(a) == "" || strings.TrimSpace(b) == "" {
+		return false
+	}
+	aa, err1 := filepath.Abs(a)
+	bb, err2 := filepath.Abs(b)
+	if err1 != nil {
+		aa = filepath.Clean(a)
+	}
+	if err2 != nil {
+		bb = filepath.Clean(b)
+	}
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(aa, bb)
+	}
+	return aa == bb
+}

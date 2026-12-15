@@ -1,4 +1,4 @@
-.PHONY: test build build-web install run dev desktop-macos desktop-windows desktop-linux
+.PHONY: test build build-web install run dev desktop-macos install-desktop-macos desktop-windows desktop-linux
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 APP_VERSION ?= $(shell echo "$(VERSION)" | grep -Eo '^[vV]?[0-9]+\.[0-9]+\.[0-9]+' | sed 's/^[vV]//' | grep . || echo 2.0.0)
@@ -54,6 +54,14 @@ desktop-macos: build-web
 	rm -rf "bin/dmg-stage"
 	@echo "Built bin/Clowder AI.app and bin/Clowder-AI-darwin-$(HOST_ARCH).dmg"
 
+install-desktop-macos: desktop-macos
+	rm -rf "/Applications/.Clowder AI.app.new"
+	cp -R "bin/Clowder AI.app" "/Applications/.Clowder AI.app.new"
+	xattr -cr "/Applications/.Clowder AI.app.new"
+	rm -rf "/Applications/Clowder AI.app"
+	mv "/Applications/.Clowder AI.app.new" "/Applications/Clowder AI.app"
+	@echo "Installed /Applications/Clowder AI.app"
+
 desktop-windows: build-web
 	mkdir -p "bin/windows-$(WIN_ARCH)"
 	$(WAILS3) generate syso -arch $(WIN_ARCH) \
@@ -94,6 +102,7 @@ desktop-linux: build-web
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(LINUX_ARCH) \
 		go build -trimpath -ldflags "$(LDFLAGS)" -o "bin/linux/clowder" ./cmd/clowder
 	sed -e 's/__ARCH__/$(LINUX_ARCH)/g' -e 's/__VERSION__/$(APP_VERSION)/g' build/desktop/linux/nfpm/nfpm.yaml > bin/linux/nfpm.yaml
+	tar -C bin/linux -czf "bin/Clowder-AI-linux-$(LINUX_ARCH).tar.gz" clowder-desktop clowder
 	$(WAILS3) tool package -format deb -name "Clowder-AI-linux-$(LINUX_ARCH)" -config bin/linux/nfpm.yaml -out bin
 	$(WAILS3) tool package -format rpm -name "Clowder-AI-linux-$(LINUX_ARCH)" -config bin/linux/nfpm.yaml -out bin
-	@echo "Built bin/Clowder-AI-linux-$(LINUX_ARCH).deb and .rpm"
+	@echo "Built bin/Clowder-AI-linux-$(LINUX_ARCH).tar.gz, .deb and .rpm"
