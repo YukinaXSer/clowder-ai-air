@@ -168,6 +168,8 @@ func (inst *Instance) Handover(ctx context.Context, req server.HandoverRequest) 
 	if inst.ln != nil {
 		_ = inst.ln.Close()
 	}
+	inst.httpSrv.SetKeepAlivesEnabled(false)
+	inst.srv.SetDraining()
 
 	drainingTopics := uniqueTopicIDs(meta.AllActiveSlots())
 	res := server.HandoverResult{
@@ -196,15 +198,12 @@ func (inst *Instance) finishHandoverDrain(
 	bridge *handoff.BridgeServer,
 	drainTimeout time.Duration,
 ) {
-	// Give the HTTP 200 response for POST /api/v1/local/handover a brief beat to flush.
-	time.Sleep(60 * time.Millisecond)
-
 	if inst.handoverHooks != nil && inst.handoverHooks.OnHandedOver != nil {
 		inst.handoverHooks.OnHandedOver(res)
 	}
 
-	// Disconnect SSE/WS and shut down any remaining idle HTTP connections on the predecessor.
-	inst.srv.SetDraining()
+	// Shut down any remaining idle HTTP keep-alive connections on the predecessor;
+	// Shutdown waits cleanly for the in-flight POST /api/v1/local/handover response to flush.
 	shutCtx, cancelShut := context.WithTimeout(context.Background(), 3*time.Second)
 	_ = inst.httpSrv.Shutdown(shutCtx)
 	cancelShut()

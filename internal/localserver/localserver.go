@@ -173,8 +173,14 @@ func QueryHealth(addr string) (HealthSnapshot, bool) {
 	if strings.TrimSpace(addr) == "" {
 		return HealthSnapshot{}, false
 	}
+	req, err := http.NewRequest(http.MethodGet, NormalizeLoopbackURL(addr)+"/api/v1/health", nil)
+	if err != nil {
+		return HealthSnapshot{}, false
+	}
+	// Avoid reusing stale pooled keep-alive connections across hot handover boundaries.
+	req.Close = true
 	client := &http.Client{Timeout: 1500 * time.Millisecond}
-	resp, err := client.Get(NormalizeLoopbackURL(addr) + "/api/v1/health")
+	resp, err := client.Do(req)
 	if err != nil {
 		return HealthSnapshot{}, false
 	}

@@ -11,6 +11,7 @@ import (
 
 	"github.com/liu-zhengdong/clowder-ai/internal/handoff"
 	"github.com/liu-zhengdong/clowder-ai/internal/runtime"
+	"github.com/liu-zhengdong/clowder-ai/internal/store"
 )
 
 type remoteSlot struct {
@@ -465,21 +466,31 @@ func (e *Engine) detachUpstream(up *upstreamBridge) {
 }
 
 func (e *Engine) finishUpstreamDrain(up *upstreamBridge) {
-	abandonedTopics, abandonedMsgs := e.clearUpstream(up)
-	if len(abandonedTopics) == 0 && len(abandonedMsgs) == 0 {
+	abandonedSlots, abandonedTopics := e.clearUpstream(up)
+	if len(abandonedSlots) == 0 {
 		return
 	}
-	// If any remote slots were never acknowledged as drained before bridge EOF,
-	// that upstream predecessor exited abnormally; mark only still-streaming leftovers interrupted.
-	e.store.MarkSpecificStreamingMessagesInterrupted(context.Background(), abandonedTopics, abandonedMsgs)
-	for _, topicID := range abandonedTopics {
+	// Mark only the specific streaming messages owned by this disconnected upstream;
+	// siblings running locally or on healthy upstream bridges remain untouched.
+	interruptedTopics := e.store.MarkSpecificStreamingMessagesInterrupted(context.Background(), abandonedSlots)
+	interruptedSet := make(map[string]struct{}, len(interruptedTopics))
+	for _, topicID := range interruptedTopics {
+		interruptedSet[topicID] = struct{}{}
 		if tp, err := e.store.GetTopic(context.Background(), topicID); err == nil {
 			e.publishTopicUpdated(tp)
 		}
 	}
+	// If all abandoned slots had already finalized before bridge EOF, settle any working
+	// topic cleanly when no other local or remote slot remains active.
+	for _, topicID := range abandonedTopics {
+		if _, ok := interruptedSet[topicID]; ok {
+			continue
+		}
+		e.settleWorkingTopicIfIdle(topicID)
+	}
 }
 
-func (e *Engine) clearUpstream(up *upstreamBridge) (abandonedTopics, abandonedMsgs []string) {
+func (e *Engine) clearUpstream(up *upstreamBridge) (abandonedSlots []store.InterruptedSlot, abandonedTopics []string) {
 	if up == nil {
 		return nil, nil
 	}
@@ -487,12 +498,16 @@ func (e *Engine) clearUpstream(up *upstreamBridge) (abandonedTopics, abandonedMs
 	topicSeen := map[string]struct{}{}
 	var toClose []*remoteSlot
 	for k, rs := range up.slots {
+		msgID := ""
 		if rs != nil {
-			if rs.messageID != "" {
-				abandonedMsgs = append(abandonedMsgs, rs.messageID)
-			}
+			msgID = rs.messageID
 			toClose = append(toClose, rs)
 		}
+		abandonedSlots = append(abandonedSlots, store.InterruptedSlot{
+			TopicID:   k.topicID,
+			AgentID:   k.agentID,
+			MessageID: msgID,
+		})
 		if _, ok := topicSeen[k.topicID]; !ok {
 			topicSeen[k.topicID] = struct{}{}
 			abandonedTopics = append(abandonedTopics, k.topicID)
@@ -523,7 +538,7 @@ func (e *Engine) clearUpstream(up *upstreamBridge) (abandonedTopics, abandonedMs
 	for _, rs := range toClose {
 		rs.closeDone()
 	}
-	return abandonedTopics, abandonedMsgs
+	return abandonedSlots, abandonedTopics
 }
 
 func (e *Engine) remoteSlotDone(key slotKey) <-chan struct{} {

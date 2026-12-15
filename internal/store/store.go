@@ -515,41 +515,68 @@ func (s *Store) MarkInterruptedStreamingMessagesExcept(ctx context.Context, keep
 	return res.RowsAffected()
 }
 
-// MarkSpecificStreamingMessagesInterrupted cleans up streaming messages and working topics
-// left behind if a draining predecessor crashes unexpectedly before completing its turns.
-func (s *Store) MarkSpecificStreamingMessagesInterrupted(ctx context.Context, topicIDs, messageIDs []string) {
-	if len(messageIDs) > 0 {
-		args := []any{string(StatusInterrupted), string(StatusStreaming)}
-		for _, id := range messageIDs {
-			args = append(args, id)
-		}
-		query := fmt.Sprintf(
-			`UPDATE messages SET status = ? WHERE status = ? AND id IN (%s)`,
-			placeholders(len(messageIDs)),
-		)
-		_, _ = s.db.ExecContext(ctx, query, args...)
-	}
-	if len(topicIDs) > 0 {
-		args := []any{string(StatusInterrupted), string(StatusStreaming)}
-		for _, id := range topicIDs {
-			args = append(args, id)
-		}
-		query := fmt.Sprintf(
-			`UPDATE messages SET status = ? WHERE status = ? AND topic_id IN (%s)`,
-			placeholders(len(topicIDs)),
-		)
-		_, _ = s.db.ExecContext(ctx, query, args...)
+// InterruptedSlot identifies an upstream (topicID, agentID, messageID) execution slot
+// left unacknowledged when its draining predecessor disconnected.
+type InterruptedSlot struct {
+	TopicID   string
+	AgentID   string
+	MessageID string
+}
 
+// MarkSpecificStreamingMessagesInterrupted cleans up only the specific streaming messages
+// owned by a crashed draining predecessor and returns the topic IDs where at least one
+// streaming message was actually interrupted. Other active runs in the same topic on
+// healthy instances remain untouched.
+func (s *Store) MarkSpecificStreamingMessagesInterrupted(ctx context.Context, slots []InterruptedSlot) []string {
+	if len(slots) == 0 {
+		return nil
+	}
+	affectedSeen := make(map[string]struct{}, len(slots))
+	var affectedTopics []string
+	for _, sl := range slots {
+		var (
+			res sql.Result
+			err error
+		)
+		switch {
+		case sl.MessageID != "":
+			res, err = s.db.ExecContext(ctx,
+				`UPDATE messages SET status = ? WHERE status = ? AND id = ?`,
+				string(StatusInterrupted), string(StatusStreaming), sl.MessageID,
+			)
+		case sl.TopicID != "" && sl.AgentID != "":
+			res, err = s.db.ExecContext(ctx,
+				`UPDATE messages SET status = ? WHERE status = ? AND topic_id = ? AND agent_id = ?`,
+				string(StatusInterrupted), string(StatusStreaming), sl.TopicID, sl.AgentID,
+			)
+		case sl.TopicID != "":
+			res, err = s.db.ExecContext(ctx,
+				`UPDATE messages SET status = ? WHERE status = ? AND topic_id = ?`,
+				string(StatusInterrupted), string(StatusStreaming), sl.TopicID,
+			)
+		}
+		if err != nil || res == nil {
+			continue
+		}
+		if n, _ := res.RowsAffected(); n > 0 && sl.TopicID != "" {
+			if _, ok := affectedSeen[sl.TopicID]; !ok {
+				affectedSeen[sl.TopicID] = struct{}{}
+				affectedTopics = append(affectedTopics, sl.TopicID)
+			}
+		}
+	}
+	if len(affectedTopics) > 0 {
 		tArgs := []any{string(TopicError), "旧实例异常退出，部分运行被中断，请确认是否继续", string(TopicWorking)}
-		for _, id := range topicIDs {
+		for _, id := range affectedTopics {
 			tArgs = append(tArgs, id)
 		}
 		tQuery := fmt.Sprintf(
 			`UPDATE topics SET status = ?, status_note = ? WHERE status = ? AND id IN (%s)`,
-			placeholders(len(topicIDs)),
+			placeholders(len(affectedTopics)),
 		)
 		_, _ = s.db.ExecContext(ctx, tQuery, tArgs...)
 	}
+	return affectedTopics
 }
 
 func placeholders(n int) string {

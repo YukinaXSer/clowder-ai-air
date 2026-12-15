@@ -154,6 +154,10 @@ func TestHotReloadPreservesRunningSession(t *testing.T) {
 	case <-time.After(15 * time.Second):
 		t.Fatalf("timed out waiting for old process to drain and exit\nlog:\n%s", oldLog.String())
 	}
+	if !strings.Contains(oldLog.String(), "all in-flight turns drained cleanly") ||
+		!strings.Contains(oldLog.String(), "hot handover drain finished; exiting cleanly") {
+		t.Fatalf("expected old process to wait for Drained() instead of exiting early via Err(), log:\n%s", oldLog.String())
+	}
 
 	// Verify the agent's reply completed cleanly (NOT interrupted / NOT error).
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

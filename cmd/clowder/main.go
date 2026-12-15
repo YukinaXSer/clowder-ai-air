@@ -134,21 +134,38 @@ func runServer(args []string, defaultDB string) error {
 	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
 	defer signal.Stop(stop)
 
-	select {
-	case err := <-inst.Err():
-		_ = inst.Close(context.Background())
-		return err
-	case <-inst.Drained():
-		log.Println("hot handover drain finished; exiting cleanly")
-		return nil
-	case <-stop:
-	}
+	return awaitServerInstance(inst, stop)
+}
 
-	log.Println("shutting down...")
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	_ = inst.Close(shutdownCtx)
-	return nil
+func awaitServerInstance(inst *localserver.Instance, stop <-chan os.Signal) error {
+	errCh := inst.Err()
+	for {
+		select {
+		case err, ok := <-errCh:
+			if !ok {
+				// Handover closes the HTTP listener (and thus serveCh) as soon as the
+				// successor takes over; keep waiting on Drained() so finishHandoverDrain
+				// can flush bridge events and clean up before the process exits.
+				if inst.HandedOff() {
+					errCh = nil
+					continue
+				}
+				_ = inst.Close(context.Background())
+				return nil
+			}
+			_ = inst.Close(context.Background())
+			return err
+		case <-inst.Drained():
+			log.Println("hot handover drain finished; exiting cleanly")
+			return nil
+		case <-stop:
+			log.Println("shutting down...")
+			shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = inst.Close(shutdownCtx)
+			return nil
+		}
+	}
 }
 
 func normalizeLoopbackURL(addr string) string {

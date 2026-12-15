@@ -100,6 +100,94 @@ func TestStoreTopicProjectsAndSettings(t *testing.T) {
 	}
 }
 
+func TestMarkSpecificStreamingMessagesInterruptedScoped(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer s.Close()
+
+	tp, err := s.CreateTopic(ctx, Topic{
+		Title:  "Scoped Interrupt Test",
+		Status: TopicWorking,
+	}, nil)
+	if err != nil {
+		t.Fatalf("create topic: %v", err)
+	}
+
+	mA, err := s.CreateMessage(ctx, Message{
+		TopicID:    tp.ID,
+		SenderType: SenderAgent,
+		AgentID:    "antigravity",
+		Content:    "still running on healthy upstream",
+		Status:     StatusStreaming,
+	})
+	if err != nil {
+		t.Fatalf("create mA: %v", err)
+	}
+	mB, err := s.CreateMessage(ctx, Message{
+		TopicID:    tp.ID,
+		SenderType: SenderAgent,
+		AgentID:    "codex",
+		Content:    "finished on predecessor",
+		Status:     StatusComplete,
+	})
+	if err != nil {
+		t.Fatalf("create mB: %v", err)
+	}
+	mC, err := s.CreateMessage(ctx, Message{
+		TopicID:    tp.ID,
+		SenderType: SenderAgent,
+		AgentID:    "claude",
+		Content:    "crashed mid-stream",
+		Status:     StatusStreaming,
+	})
+	if err != nil {
+		t.Fatalf("create mC: %v", err)
+	}
+
+	// 1. An already-completed abandoned slot must NOT interrupt healthy siblings or mark topic error.
+	affected := s.MarkSpecificStreamingMessagesInterrupted(ctx, []InterruptedSlot{{
+		TopicID:   tp.ID,
+		AgentID:   "codex",
+		MessageID: mB.ID,
+	}})
+	if len(affected) != 0 {
+		t.Fatalf("expected 0 affected topics for already-completed slot, got %v", affected)
+	}
+	gotA, _ := s.GetMessage(ctx, mA.ID)
+	if gotA.Status != StatusStreaming {
+		t.Fatalf("expected healthy sibling mA to stay streaming, got %s", gotA.Status)
+	}
+	gotTP, _ := s.GetTopic(ctx, tp.ID)
+	if gotTP.Status != TopicWorking {
+		t.Fatalf("expected topic to stay working, got %s", gotTP.Status)
+	}
+
+	// 2. A genuinely streaming crashed slot marks ONLY mC interrupted and leaves mA untouched.
+	affected = s.MarkSpecificStreamingMessagesInterrupted(ctx, []InterruptedSlot{{
+		TopicID:   tp.ID,
+		AgentID:   "claude",
+		MessageID: mC.ID,
+	}})
+	if len(affected) != 1 || affected[0] != tp.ID {
+		t.Fatalf("expected [%s] affected, got %v", tp.ID, affected)
+	}
+	gotC, _ := s.GetMessage(ctx, mC.ID)
+	if gotC.Status != StatusInterrupted {
+		t.Fatalf("expected crashed mC to be interrupted, got %s", gotC.Status)
+	}
+	gotA, _ = s.GetMessage(ctx, mA.ID)
+	if gotA.Status != StatusStreaming {
+		t.Fatalf("expected healthy sibling mA to stay streaming when mC crashed, got %s", gotA.Status)
+	}
+	gotTP, _ = s.GetTopic(ctx, tp.ID)
+	if gotTP.Status != TopicError {
+		t.Fatalf("expected topic status error when mC genuinely interrupted, got %s", gotTP.Status)
+	}
+}
+
 func TestMigrateLegacyAgyToAntigravity(t *testing.T) {
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "legacy.db")

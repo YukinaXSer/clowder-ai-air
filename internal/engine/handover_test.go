@@ -332,3 +332,175 @@ func TestEngineChainedMultiGenerationHandover(t *testing.T) {
 		t.Fatalf("expected 0 active agents on C after A drained, got %v", active)
 	}
 }
+
+func TestEngineUpstreamDropDoesNotInterruptHealthySibling(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "clowder.db")
+	stA, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatalf("open store A: %v", err)
+	}
+	defer stA.Close()
+	stB, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatalf("open store B: %v", err)
+	}
+	defer stB.Close()
+	stC, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatalf("open store C: %v", err)
+	}
+	defer stC.Close()
+
+	startedA := make(chan struct{})
+	releaseA := make(chan struct{})
+	mockA := runtime.NewMockRunner()
+	mockA.SteerHandler = func(ctx context.Context, req runtime.RunRequest, steerCh <-chan string, emit func(runtime.Event)) {
+		emit(runtime.Event{Kind: runtime.EventSessionInit, SessionID: "s-a"})
+		close(startedA)
+		select {
+		case <-releaseA:
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "A finished"})
+		case <-ctx.Done():
+			emit(runtime.Event{Kind: runtime.EventError, Err: "canceled"})
+		}
+	}
+	regA := runtime.NewDefaultRegistry()
+	regA.Register("mock", mockA)
+	engA := New(stA, regA)
+
+	startedB := make(chan struct{})
+	releaseB := make(chan struct{})
+	mockB := runtime.NewMockRunner()
+	mockB.SteerHandler = func(ctx context.Context, req runtime.RunRequest, steerCh <-chan string, emit func(runtime.Event)) {
+		emit(runtime.Event{Kind: runtime.EventSessionInit, SessionID: "s-b"})
+		close(startedB)
+		select {
+		case <-releaseB:
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "B finished"})
+		case <-ctx.Done():
+			emit(runtime.Event{Kind: runtime.EventError, Err: "canceled"})
+		}
+	}
+	regB := runtime.NewDefaultRegistry()
+	regB.Register("mock", mockB)
+	engB := New(stB, regB)
+
+	engC := New(stC, runtime.NewDefaultRegistry())
+
+	ag1, err := stA.CreateAgent(context.Background(), store.Agent{
+		Name: "cat1", DisplayName: "Cat1", Adapter: "mock", Available: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ag2, err := stA.CreateAgent(context.Background(), store.Agent{
+		Name: "cat2", DisplayName: "Cat2", Adapter: "mock", Available: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tp, err := stA.CreateTopic(context.Background(), store.Topic{
+		Title:             "Sibling Upstream Drop Test",
+		PreferredAgentIDs: []string{ag1.ID, ag2.ID},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := engA.PostUserMessage(context.Background(), PostInput{
+		TopicID: tp.ID,
+		Content: "@cat1 long task",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	<-startedA
+
+	sockDir, err := os.MkdirTemp("/tmp", "clowder-sib-*")
+	if err != nil {
+		t.Fatalf("MkdirTemp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+
+	bsA, err := handoff.StartBridgeServer(filepath.Join(sockDir, "ba"), engA.NewDrainBridgeHandler())
+	if err != nil {
+		t.Fatal(err)
+	}
+	engA.EnterDrainMode(bsA)
+	slotsA, _ := engA.SnapshotHandover()
+
+	// Mirror real handover chain A -> B -> C: B tracks A's remote slot while running cat2 locally.
+	ctxB, cancelB := context.WithCancel(context.Background())
+	defer cancelB()
+	engB.AttachUpstreams(ctxB, []handoff.UpstreamBridge{
+		{BridgeSock: bsA.SockPath(), ActiveSlots: slotsA},
+	})
+
+	if _, err := engB.PostUserMessage(context.Background(), PostInput{
+		TopicID: tp.ID,
+		Content: "@cat2 short task",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	<-startedB
+
+	bsB, err := handoff.StartBridgeServer(filepath.Join(sockDir, "bb"), engB.NewDrainBridgeHandler())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Do NOT call EnterDrainMode on B so B drops its bridge without emitting slot_drained,
+	// simulating an upstream closing right after its local turn finalized in SQLite.
+	slotsB := engB.LocalActiveSlots()
+
+	ctxC, cancelC := context.WithCancel(context.Background())
+	defer cancelC()
+	engC.AttachUpstreams(ctxC, []handoff.UpstreamBridge{
+		{BridgeSock: bsA.SockPath(), ActiveSlots: slotsA},
+		{BridgeSock: bsB.SockPath(), ActiveSlots: slotsB},
+	})
+
+	// B finishes its turn cleanly in SQLite, then drops its bridge without slot_drained.
+	close(releaseB)
+	engB.Wait()
+	bsB.Close()
+	time.Sleep(100 * time.Millisecond)
+
+	// Healthy sibling A on bsA MUST remain streaming and active, and topic must stay working!
+	msgs, err := stC.ListMessages(context.Background(), tp.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cat1Status, cat2Status store.MessageStatus
+	for _, m := range msgs {
+		if m.AgentID == ag1.ID {
+			cat1Status = m.Status
+		} else if m.AgentID == ag2.ID {
+			cat2Status = m.Status
+		}
+	}
+	if cat1Status != store.StatusStreaming {
+		t.Fatalf("expected healthy sibling cat1 to stay streaming, got %q", cat1Status)
+	}
+	if cat2Status != store.StatusComplete {
+		t.Fatalf("expected finished cat2 to stay complete, got %q", cat2Status)
+	}
+	tpNow, err := stC.GetTopic(context.Background(), tp.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tpNow.Status != store.TopicWorking {
+		t.Fatalf("expected topic to stay working while cat1 is healthy, got %q (%q)", tpNow.Status, tpNow.StatusNote)
+	}
+	if active := engC.ActiveAgents(tp.ID); len(active) != 1 || active[0] != ag1.ID {
+		t.Fatalf("expected cat1 still active, got %v", active)
+	}
+
+	// Finish A cleanly too.
+	close(releaseA)
+	engA.Wait()
+	time.Sleep(60 * time.Millisecond)
+	bsA.Close()
+	time.Sleep(80 * time.Millisecond)
+	if active := engC.ActiveAgents(tp.ID); len(active) != 0 {
+		t.Fatalf("expected 0 active agents after A finishes, got %v", active)
+	}
+}
