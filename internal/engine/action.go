@@ -40,6 +40,10 @@ func ExtractActionBlock(reply, speakerAgentID string, agents []store.Agent) (str
 	}
 
 	act.Action = strings.ToLower(strings.TrimSpace(act.Action))
+	act.Title = strings.TrimSpace(act.Title)
+	if act.Action == "" && act.Title != "" {
+		act.Action = "done"
+	}
 	switch act.Action {
 	case "handoff", "parallel", "done":
 	default:

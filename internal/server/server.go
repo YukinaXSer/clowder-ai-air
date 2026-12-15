@@ -872,8 +872,13 @@ func (s *Server) handleCreateTopic(w http.ResponseWriter, r *http.Request) {
 		pids = append(pids, p.ID)
 	}
 
+	titleSource := store.TitleSourceAuto
+	if strings.TrimSpace(body.Title) != "" {
+		titleSource = store.TitleSourceManual
+	}
 	created, err := s.store.CreateTopic(r.Context(), store.Topic{
 		Title:             body.Title,
+		TitleSource:       titleSource,
 		Status:            store.TopicIdle,
 		StatusNote:        "",
 		LeadAgentID:       leadID,
@@ -929,6 +934,11 @@ func (s *Server) handleUpdateTopic(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.Title != nil {
 		existing.Title = strings.TrimSpace(*body.Title)
+		if existing.Title != "" {
+			existing.TitleSource = store.TitleSourceManual
+		} else {
+			existing.TitleSource = store.TitleSourceAuto
+		}
 	}
 	if body.Status != nil {
 		existing.Status = *body.Status

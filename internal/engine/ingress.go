@@ -439,14 +439,17 @@ func (e *Engine) resolveEventTopic(
 			return store.Topic{}, false, err
 		}
 		topicTitle := title
+		titleSource := store.TitleSourceManual
 		if topicTitle == "" {
 			topicTitle = deriveTitle(body, nil)
+			titleSource = store.TitleSourceAuto
 		}
 		if topicTitle == "" {
 			topicTitle = fmt.Sprintf("[%s] %s", sourceName, topicKey)
 		}
 		created, err := e.store.CreateTopic(ctx, store.Topic{
 			Title:       topicTitle,
+			TitleSource: titleSource,
 			ExternalKey: extKey,
 		}, projectIDs)
 		if err != nil {
@@ -470,14 +473,17 @@ func (e *Engine) resolveEventTopic(
 		return store.Topic{}, false, err
 	}
 	topicTitle := title
+	titleSource := store.TitleSourceManual
 	if topicTitle == "" {
 		topicTitle = deriveTitle(body, nil)
+		titleSource = store.TitleSourceAuto
 	}
 	if topicTitle == "" {
 		topicTitle = fmt.Sprintf("[%s] 外部事件", sourceName)
 	}
 	created, err := e.store.CreateTopic(ctx, store.Topic{
-		Title: topicTitle,
+		Title:       topicTitle,
+		TitleSource: titleSource,
 	}, projectIDs)
 	if err != nil {
 		return store.Topic{}, false, err

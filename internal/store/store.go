@@ -84,6 +84,7 @@ CREATE TABLE IF NOT EXISTS projects (
 CREATE TABLE IF NOT EXISTS topics (
 	id TEXT PRIMARY KEY,
 	title TEXT NOT NULL,
+	title_source TEXT NOT NULL DEFAULT '',
 	external_key TEXT NOT NULL DEFAULT '',
 	status TEXT NOT NULL DEFAULT 'idle',
 	status_note TEXT NOT NULL DEFAULT '',
@@ -253,6 +254,7 @@ CREATE INDEX IF NOT EXISTS idx_quota_snapshots_lookup ON quota_snapshots(provide
 	}
 	// Idempotent column migrations for existing Clowder-L SQLite files.
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN external_key TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN title_source TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `CREATE UNIQUE INDEX IF NOT EXISTS idx_topics_external_key ON topics(external_key) WHERE external_key != ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN lead_agent_id TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN dm_count_used INTEGER NOT NULL DEFAULT 0`)
@@ -915,7 +917,7 @@ func (s *Store) DeleteProject(ctx context.Context, id string) error {
 // --- Topics (M:N with Projects) ---
 
 const topicSelectCols = `
-	t.id, t.title, t.external_key, t.status, t.status_note, t.needs_reply_note, t.last_read_seq,
+	t.id, t.title, t.title_source, t.external_key, t.status, t.status_note, t.needs_reply_note, t.last_read_seq,
 	(SELECT COUNT(*) FROM messages m
 	 WHERE m.topic_id = t.id
 	   AND (m.channel = '' OR m.channel = 'public')
@@ -1098,6 +1100,9 @@ func (s *Store) CreateTopic(ctx context.Context, t Topic, projectIDs []string) (
 	}
 	if strings.TrimSpace(t.Title) == "" {
 		t.Title = "新话题"
+		if strings.TrimSpace(t.TitleSource) == "" {
+			t.TitleSource = TitleSourceAuto
+		}
 	}
 	if t.Status == "" {
 		t.Status = TopicIdle
@@ -1125,9 +1130,9 @@ func (s *Store) CreateTopic(ctx context.Context, t Topic, projectIDs []string) (
 
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO topics (
-			id, title, external_key, status, status_note, needs_reply_note, last_read_seq, lead_agent_id, preferred_agent_ids_json, pinned, archived_at, dm_count_used, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		t.ID, t.Title, strings.TrimSpace(t.ExternalKey), string(t.Status), t.StatusNote, t.NeedsReplyNote, t.LastReadSeq, t.LeadAgentID, marshalJSON(t.PreferredAgentIDs, "[]"),
+			id, title, title_source, external_key, status, status_note, needs_reply_note, last_read_seq, lead_agent_id, preferred_agent_ids_json, pinned, archived_at, dm_count_used, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		t.ID, t.Title, strings.TrimSpace(t.TitleSource), strings.TrimSpace(t.ExternalKey), string(t.Status), t.StatusNote, t.NeedsReplyNote, t.LastReadSeq, t.LeadAgentID, marshalJSON(t.PreferredAgentIDs, "[]"),
 		boolToInt(t.Pinned), archivedAtRaw, t.DMCountUsed, now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano),
 	)
 	if err != nil {
@@ -1160,6 +1165,9 @@ func (s *Store) UpdateTopic(ctx context.Context, t Topic) (Topic, error) {
 	if strings.TrimSpace(t.ExternalKey) == "" {
 		t.ExternalKey = existing.ExternalKey
 	}
+	if strings.TrimSpace(t.TitleSource) == "" {
+		t.TitleSource = existing.TitleSource
+	}
 
 	if t.LastReadSeq < existing.LastReadSeq {
 		t.LastReadSeq = existing.LastReadSeq
@@ -1178,11 +1186,11 @@ func (s *Store) UpdateTopic(ctx context.Context, t Topic) (Topic, error) {
 
 	_, err = s.db.ExecContext(ctx, `
 		UPDATE topics SET
-			title = ?, external_key = ?, status = ?, status_note = ?, needs_reply_note = ?, last_read_seq = ?,
+			title = ?, title_source = ?, external_key = ?, status = ?, status_note = ?, needs_reply_note = ?, last_read_seq = ?,
 			lead_agent_id = ?, preferred_agent_ids_json = ?,
 			pinned = ?, archived_at = ?, dm_count_used = ?, updated_at = ?
 		WHERE id = ?`,
-		t.Title, strings.TrimSpace(t.ExternalKey), string(t.Status), t.StatusNote, t.NeedsReplyNote, t.LastReadSeq,
+		t.Title, strings.TrimSpace(t.TitleSource), strings.TrimSpace(t.ExternalKey), string(t.Status), t.StatusNote, t.NeedsReplyNote, t.LastReadSeq,
 		t.LeadAgentID, marshalJSON(t.PreferredAgentIDs, "[]"),
 		boolToInt(t.Pinned), archivedAtRaw, t.DMCountUsed, t.UpdatedAt.Format(time.RFC3339Nano), t.ID,
 	)
@@ -1729,7 +1737,7 @@ func scanTopic(r scanner) (Topic, error) {
 	var statusRaw, prefRaw, archivedRaw, createdRaw, updatedRaw string
 	var pinned int
 	err := r.Scan(
-		&t.ID, &t.Title, &t.ExternalKey, &statusRaw, &t.StatusNote, &t.NeedsReplyNote, &t.LastReadSeq, &t.UnreadCount,
+		&t.ID, &t.Title, &t.TitleSource, &t.ExternalKey, &statusRaw, &t.StatusNote, &t.NeedsReplyNote, &t.LastReadSeq, &t.UnreadCount,
 		&t.LeadAgentID, &prefRaw, &pinned, &archivedRaw, &t.DMCountUsed, &createdRaw, &updatedRaw,
 	)
 	if err != nil {

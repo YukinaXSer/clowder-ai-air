@@ -128,9 +128,16 @@ type Project struct {
 	CreatedAt time.Time `json:"createdAt"`
 }
 
+const (
+	TitleSourceAuto   = "auto"
+	TitleSourceAgent  = "agent"
+	TitleSourceManual = "manual"
+)
+
 type Topic struct {
 	ID                string      `json:"id"`
 	Title             string      `json:"title"`
+	TitleSource       string      `json:"titleSource,omitempty"`
 	ExternalKey       string      `json:"externalKey,omitempty"`
 	Status            TopicStatus `json:"status"`
 	StatusNote        string      `json:"statusNote"`
@@ -214,6 +221,7 @@ type ActionIntent struct {
 	Targets    []string `json:"targets,omitempty"`
 	Goal       string   `json:"goal,omitempty"`
 	ThenNotify string   `json:"thenNotify,omitempty"` // agentId or "human"
+	Title      string   `json:"title,omitempty"`
 }
 
 // DecisionCard represents an inline human decision prompt attached to a message.

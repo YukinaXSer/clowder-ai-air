@@ -689,3 +689,56 @@ func TestSyncDetectedAgentsAPI(t *testing.T) {
 		t.Fatalf("expected selective kimi sync, got created=%+v agents=%d installed=%v", created3, len(agents3), installed3)
 	}
 }
+
+func TestTopicTitleSourceAPI(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "title-source.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	reg := runtime.NewDefaultRegistry()
+	eng := engine.New(st, reg)
+	srv := New(st, eng, reg)
+	defer srv.Close()
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// Creating with empty title marks titleSource=auto.
+	resp, err := http.Post(ts.URL+"/api/v1/topics", "application/json", strings.NewReader(`{"title":""}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201, got %d", resp.StatusCode)
+	}
+	var created store.Topic
+	if err := json.NewDecoder(resp.Body).Decode(&created); err != nil {
+		t.Fatal(err)
+	}
+	if created.Title != "新话题" || created.TitleSource != store.TitleSourceAuto {
+		t.Fatalf("expected default auto topic title, got %+v", created)
+	}
+
+	// Patching title marks titleSource=manual.
+	req, err := http.NewRequest(http.MethodPatch, ts.URL+"/api/v1/topics/"+created.ID, strings.NewReader(`{"title":"手动命名话题"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	patchResp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer patchResp.Body.Close()
+	if patchResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200, got %d", patchResp.StatusCode)
+	}
+	var updated store.Topic
+	if err := json.NewDecoder(patchResp.Body).Decode(&updated); err != nil {
+		t.Fatal(err)
+	}
+	if updated.Title != "手动命名话题" || updated.TitleSource != store.TitleSourceManual {
+		t.Fatalf("expected manual titleSource after PATCH, got %+v", updated)
+	}
+}

@@ -369,6 +369,7 @@ func (e *Engine) PostUserMessage(ctx context.Context, in PostInput) (PostResult,
 	}
 	if len(history) == 0 && (tp.Title == "" || tp.Title == "新话题") {
 		tp.Title = deriveTitle(content, in.Attachments)
+		tp.TitleSource = store.TitleSourceAuto
 	}
 	if updated, uErr := e.store.UpdateTopic(ctx, tp); uErr == nil {
 		tp = updated
@@ -1216,6 +1217,13 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 			task.handoffGoal,
 			concurrentPeers...,
 		)
+		latestTP := tp
+		if fresh, gErr := e.store.GetTopic(ctx, task.topicID); gErr == nil {
+			latestTP = fresh
+		}
+		if hint := formatTopicTitleHint(latestTP, task.trigger); hint != "" {
+			res.Prompt += "\n\n" + hint
+		}
 		return res, seenAtStart
 	}
 
@@ -1946,8 +1954,57 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 		return
 	}
 
+	if act != nil && act.Title != "" {
+		e.maybeApplyAgentTopicTitle(task.topicID, act.Title)
+	}
+
 	// Post-completion trigger chain: explicit action -> quiet idle.
 	e.handlePostCompletion(task.topicID, agent, msg, allAgents)
+}
+
+func (e *Engine) maybeApplyAgentTopicTitle(topicID, rawTitle string) {
+	nextTitle := sanitizeTopicTitle(rawTitle)
+	if nextTitle == "" {
+		return
+	}
+	tp, err := e.store.GetTopic(context.Background(), topicID)
+	if err != nil || tp.TitleSource == store.TitleSourceManual {
+		return
+	}
+	if tp.Title == nextTitle && tp.TitleSource == store.TitleSourceAgent {
+		return
+	}
+	tp.Title = nextTitle
+	tp.TitleSource = store.TitleSourceAgent
+	if updated, uErr := e.store.UpdateTopic(context.Background(), tp); uErr == nil {
+		e.publishTopicUpdated(updated)
+	}
+}
+
+func sanitizeTopicTitle(raw string) string {
+	var line string
+	for _, part := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
+		p := strings.TrimSpace(part)
+		if p != "" {
+			line = p
+			break
+		}
+	}
+	line = strings.Join(strings.Fields(line), " ")
+	line = strings.TrimSpace(strings.Trim(line, "#*`\"'"))
+	for _, pair := range [][2]string{{"「", "」"}, {"《", "》"}, {"【", "】"}} {
+		if strings.HasPrefix(line, pair[0]) && strings.HasSuffix(line, pair[1]) {
+			line = strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(line, pair[0]), pair[1]))
+		}
+	}
+	if line == "" || line == "新话题" || line == "未命名话题" {
+		return ""
+	}
+	runes := []rune(line)
+	if len(runes) > 36 {
+		return string(runes[:36]) + "…"
+	}
+	return line
 }
 
 func (e *Engine) handlePostCompletion(topicID string, speaker store.Agent, reply store.Message, agents []store.Agent) {

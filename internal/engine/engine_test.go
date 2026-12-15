@@ -1583,3 +1583,172 @@ func TestPostUserMessageFallbackAfterMultiMention(t *testing.T) {
 		t.Fatalf("expected only lead claude invoked, got %v", gotCallsB)
 	}
 }
+
+func TestExtractActionBlockWithTitle(t *testing.T) {
+	agents := []store.Agent{{ID: "claude", Name: "claude", DisplayName: "Claude", Available: true}}
+
+	clean, act := ExtractActionBlock("这里是分析结论。\n```clowder-action\n{\"action\":\"done\",\"title\":\"登录鉴权重构\"}\n```", "claude", agents)
+	if clean != "这里是分析结论。" {
+		t.Fatalf("expected clean reply, got %q", clean)
+	}
+	if act == nil || act.Action != "done" || act.Title != "登录鉴权重构" {
+		t.Fatalf("unexpected action intent: %+v", act)
+	}
+
+	// Omitting action while providing title defaults action to "done" and still strips the block.
+	clean2, act2 := ExtractActionBlock("已定位问题。\n```clowder-action\n{\"title\":\"  数据库锁死排查  \"}\n```", "claude", agents)
+	if clean2 != "已定位问题。" {
+		t.Fatalf("expected clean reply for title-only action, got %q", clean2)
+	}
+	if act2 == nil || act2.Action != "done" || act2.Title != "数据库锁死排查" {
+		t.Fatalf("unexpected title-only action intent: %+v", act2)
+	}
+}
+
+func TestSanitizeTopicTitle(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"", ""},
+		{"   \n  ", ""},
+		{"新话题", ""},
+		{"未命名话题", ""},
+		{"  「话题标题自动命名」\n第二行忽略 ", "话题标题自动命名"},
+		{"**Fix   login\tbug**", "Fix login bug"},
+		{strings.Repeat("字", 40), strings.Repeat("字", 36) + "…"},
+	}
+	for _, tc := range cases {
+		if got := sanitizeTopicTitle(tc.in); got != tc.want {
+			t.Fatalf("sanitizeTopicTitle(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestAutoTopicTitleLifecycleAndManualLock(t *testing.T) {
+	var mu sync.Mutex
+	var prompts []string
+	turn := 0
+
+	eng, st := setupTestEngine(t, func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
+		mu.Lock()
+		turn++
+		curTurn := turn
+		prompts = append(prompts, req.Prompt)
+		mu.Unlock()
+
+		emit(runtime.Event{Kind: runtime.EventSessionInit, SessionID: "s-" + req.AgentID})
+		switch curTurn {
+		case 1:
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "我先帮你查一下。\n```clowder-action\n{\"action\":\"done\",\"title\":\"排查登录接口报错\"}\n```"})
+		case 2:
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "已切到 OAuth 改造。\n```clowder-action\n{\"action\":\"done\",\"title\":\"重构 OAuth 鉴权流程\"}\n```"})
+		case 3:
+			// Even if agent tries to rename after manual lock, engine must ignore it.
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "已处理。\n```clowder-action\n{\"action\":\"done\",\"title\":\"不该覆盖手动标题\"}\n```"})
+		default:
+			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "DM 回复。\n```clowder-action\n{\"action\":\"done\",\"title\":\"DM 不该改标题\"}\n```"})
+		}
+		emit(runtime.Event{Kind: runtime.EventDone})
+	})
+
+	ctx := context.Background()
+	tp, err := st.CreateTopic(ctx, store.Topic{Title: ""}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tp.Title != "新话题" || tp.TitleSource != store.TitleSourceAuto {
+		t.Fatalf("expected auto default topic title, got %+v", tp)
+	}
+
+	// Turn 1: placeholder prompt hint + agent names topic.
+	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@claude 帮我看看这个报错"}); err != nil {
+		t.Fatal(err)
+	}
+	eng.Wait()
+
+	after1, err := st.GetTopic(ctx, tp.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after1.Title != "排查登录接口报错" || after1.TitleSource != store.TitleSourceAgent {
+		t.Fatalf("expected agent-set title after turn 1, got title=%q source=%q", after1.Title, after1.TitleSource)
+	}
+
+	// Turn 2: light refresh hint + agent refreshes title on topic shift.
+	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@claude 我们干脆把 OAuth 鉴权整套重构吧"}); err != nil {
+		t.Fatal(err)
+	}
+	eng.Wait()
+
+	after2, err := st.GetTopic(ctx, tp.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after2.Title != "重构 OAuth 鉴权流程" || after2.TitleSource != store.TitleSourceAgent {
+		t.Fatalf("expected refreshed title after turn 2, got title=%q source=%q", after2.Title, after2.TitleSource)
+	}
+
+	// Quiet DM turn must never emit title hint or change topic title.
+	if _, err := eng.SendPeerDM(ctx, PeerDMInput{
+		TopicID:     tp.ID,
+		FromAgentID: "claude",
+		ToAgentID:   "codex",
+		Content:     "私聊对一下细节",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	eng.Wait()
+	afterDM, err := st.GetTopic(ctx, tp.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterDM.Title != "重构 OAuth 鉴权流程" {
+		t.Fatalf("DM turn must not alter topic title, got %q", afterDM.Title)
+	}
+
+	// Manual rename locks title against future agent overwrites and suppresses title prompt hints.
+	afterDM.Title = "人类定名"
+	afterDM.TitleSource = store.TitleSourceManual
+	if _, err := st.UpdateTopic(ctx, afterDM); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reset turn counter to 3 by decrementing turn before posting turn 3? Actually curTurn was 4 on DM;
+	// let's make sure case >=3 handles turn 3+ by checking prompts and title protection.
+	mu.Lock()
+	turn = 2 // next turn will be curTurn == 3
+	mu.Unlock()
+
+	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@claude 继续"}); err != nil {
+		t.Fatal(err)
+	}
+	eng.Wait()
+
+	after3, err := st.GetTopic(ctx, tp.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after3.Title != "人类定名" || after3.TitleSource != store.TitleSourceManual {
+		t.Fatalf("manual title must stay locked, got title=%q source=%q", after3.Title, after3.TitleSource)
+	}
+
+	mu.Lock()
+	gotPrompts := append([]string(nil), prompts...)
+	mu.Unlock()
+	if len(gotPrompts) != 4 {
+		t.Fatalf("expected 4 prompts recorded, got %d", len(gotPrompts))
+	}
+	if !strings.Contains(gotPrompts[0], "（自动占位）") {
+		t.Fatalf("expected turn 1 prompt to contain auto placeholder hint, got:\n%s", gotPrompts[0])
+	}
+	if !strings.Contains(gotPrompts[1], "当前标题为「排查登录接口报错」") || strings.Contains(gotPrompts[1], "（自动占位）") {
+		t.Fatalf("expected turn 2 prompt to contain light refresh hint, got:\n%s", gotPrompts[1])
+	}
+	if strings.Contains(gotPrompts[2], "[话题标题]") {
+		t.Fatalf("expected DM prompt to omit topic title hint, got:\n%s", gotPrompts[2])
+	}
+	if strings.Contains(gotPrompts[3], "[话题标题]") {
+		t.Fatalf("expected manually locked topic prompt to omit topic title hint, got:\n%s", gotPrompts[3])
+	}
+}

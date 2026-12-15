@@ -90,6 +90,7 @@ func BuildSystemPrompt(self store.Agent, topic store.Topic, allAgents []store.Ag
 	fmt.Fprintf(&b, "  - 交接给同伴：`{\"action\":\"handoff\",\"targets\":[\"codex\"],\"goal\":\"审校改动并补测试\"}`\n")
 	fmt.Fprintf(&b, "  - 并行派发并汇合：`{\"action\":\"parallel\",\"targets\":[\"codex\",\"gemini\"],\"goal\":\"分别检查后端与前端\",\"thenNotify\":\"human\"}`\n")
 	fmt.Fprintf(&b, "  - 直接收口（默认，可不写块）：`{\"action\":\"done\"}`\n")
+	fmt.Fprintf(&b, "  - 顺带命名或刷新话题标题（已被人类手动改名除外）：可在上述 JSON 中附 `\"title\":\"简短准确标题\"`（建议 4–16 字，例如 `{\"action\":\"done\",\"title\":\"登录鉴权重构\"}`）\n")
 
 	if cliEnabled {
 		b.WriteString("\n# 主动 @ 人类（仅在需要人类介入时调用）\n")
@@ -518,6 +519,34 @@ func formatHistoryEntry(
 		lines = append(lines, fmt.Sprintf("[发布作品：%s（slug=%s, v%d）]", m.WorkRef.Title, m.WorkRef.Slug, m.WorkRef.Version))
 	}
 	return strings.Join(lines, "\n")
+}
+
+func formatTopicTitleHint(topic store.Topic, trigger store.Message) string {
+	if trigger.Channel == store.ChannelDM || topic.TitleSource == store.TitleSourceManual {
+		return ""
+	}
+	title := strings.TrimSpace(topic.Title)
+	if isPlaceholderOrAutoTitle(topic) {
+		if title == "" {
+			title = "新话题"
+		}
+		return fmt.Sprintf("[话题标题] 当前标题为「%s」（自动占位）。请在本轮回复末尾 ```clowder-action 附带 \"title\":\"简短准确标题\"（建议 4–16 字，例如 {\"action\":\"done\",\"title\":\"...\"}）为其命名。", title)
+	}
+	if title == "" {
+		return ""
+	}
+	return fmt.Sprintf("[话题标题] 当前标题为「%s」（仅当讨论重心已明显切换时，在末尾 clowder-action 附 \"title\" 刷新；否则无需附带）。", title)
+}
+
+func isPlaceholderOrAutoTitle(topic store.Topic) bool {
+	if topic.TitleSource == store.TitleSourceAuto {
+		return true
+	}
+	if topic.TitleSource != "" {
+		return false
+	}
+	trimmed := strings.TrimSpace(topic.Title)
+	return trimmed == "" || trimmed == "新话题" || strings.HasSuffix(trimmed, "…")
 }
 
 func formatBytesShort(n int64) string {
