@@ -223,47 +223,89 @@ func (s *Store) ListScheduleRuns(ctx context.Context, scheduleID string, limit i
 		limit = 50
 	}
 	rows, err := s.db.QueryContext(ctx, `
+		WITH target_runs AS (
+			SELECT
+				m.id,
+				m.topic_id,
+				m.seq,
+				COALESCE(t.title, '') AS topic_title,
+				COALESCE(t.status, 'idle') AS topic_status,
+				m.schedule_meta_json,
+				m.created_at,
+				COALESCE((
+					SELECT MIN(n.seq) FROM messages n
+					WHERE n.topic_id = m.topic_id
+					  AND n.seq > m.seq
+					  AND n.sender_type = 'schedule'
+				), 0) AS next_sched_seq
+			FROM messages m
+			JOIN topics t ON t.id = m.topic_id
+			WHERE m.sender_type = 'schedule'
+			  AND json_valid(m.schedule_meta_json)
+			  AND json_extract(m.schedule_meta_json, '$.scheduleId') = ?
+			ORDER BY m.created_at DESC, m.seq DESC
+			LIMIT ?
+		)
 		SELECT
-			m.id,
-			m.topic_id,
-			COALESCE(t.title, ''),
-			COALESCE(t.status, 'idle'),
-			m.schedule_meta_json,
-			m.created_at,
-			COALESCE((
-				SELECT r.content FROM messages r
-				WHERE r.topic_id = m.topic_id
-				  AND r.seq > m.seq
+			tr.id,
+			tr.topic_id,
+			tr.topic_title,
+			tr.topic_status,
+			tr.schedule_meta_json,
+			tr.created_at,
+			tr.next_sched_seq,
+			(
+				SELECT COUNT(*) FROM messages r
+				WHERE r.topic_id = tr.topic_id
+				  AND r.seq > tr.seq
+				  AND (tr.next_sched_seq = 0 OR r.seq < tr.next_sched_seq)
 				  AND (r.channel = '' OR r.channel = 'public')
 				  AND r.sender_type = 'agent'
-				ORDER BY r.seq ASC
-				LIMIT 1
-			), ''),
+			) AS reply_count,
+			(
+				SELECT COUNT(*) FROM messages r
+				WHERE r.topic_id = tr.topic_id
+				  AND r.seq > tr.seq
+				  AND (tr.next_sched_seq = 0 OR r.seq < tr.next_sched_seq)
+				  AND (r.channel = '' OR r.channel = 'public')
+				  AND r.sender_type = 'agent'
+				  AND r.status = 'streaming'
+			) AS streaming_count,
 			COALESCE((
 				SELECT r.status FROM messages r
-				WHERE r.topic_id = m.topic_id
-				  AND r.seq > m.seq
+				WHERE r.topic_id = tr.topic_id
+				  AND r.seq > tr.seq
+				  AND (tr.next_sched_seq = 0 OR r.seq < tr.next_sched_seq)
 				  AND (r.channel = '' OR r.channel = 'public')
 				  AND r.sender_type = 'agent'
-				ORDER BY r.seq ASC
+				ORDER BY r.seq DESC
 				LIMIT 1
-			), ''),
+			), '') AS last_reply_status,
+			COALESCE((
+				SELECT r.content FROM messages r
+				WHERE r.topic_id = tr.topic_id
+				  AND r.seq > tr.seq
+				  AND (tr.next_sched_seq = 0 OR r.seq < tr.next_sched_seq)
+				  AND (r.channel = '' OR r.channel = 'public')
+				  AND r.sender_type = 'agent'
+				  AND trim(r.content) != ''
+				ORDER BY r.seq DESC
+				LIMIT 1
+			), '') AS last_reply_content,
 			COALESCE((
 				SELECT r.error_text FROM messages r
-				WHERE r.topic_id = m.topic_id
-				  AND r.seq > m.seq
+				WHERE r.topic_id = tr.topic_id
+				  AND r.seq > tr.seq
+				  AND (tr.next_sched_seq = 0 OR r.seq < tr.next_sched_seq)
 				  AND (r.channel = '' OR r.channel = 'public')
 				  AND r.sender_type = 'agent'
-				ORDER BY r.seq ASC
+				  AND r.status = 'error'
+				  AND trim(r.error_text) != ''
+				ORDER BY r.seq DESC
 				LIMIT 1
-			), '')
-		FROM messages m
-		JOIN topics t ON t.id = m.topic_id
-		WHERE m.sender_type = 'schedule'
-		  AND json_valid(m.schedule_meta_json)
-		  AND json_extract(m.schedule_meta_json, '$.scheduleId') = ?
-		ORDER BY m.created_at DESC
-		LIMIT ?`, scheduleID, limit)
+			), '') AS last_error_text
+		FROM target_runs tr
+		ORDER BY tr.created_at DESC, tr.seq DESC`, scheduleID, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -272,11 +314,13 @@ func (s *Store) ListScheduleRuns(ctx context.Context, scheduleID string, limit i
 	out := []ScheduleRunSummary{}
 	for rows.Next() {
 		var item ScheduleRunSummary
-		var metaRaw, createdRaw, replyContent, replyStatus, replyErr string
+		var metaRaw, createdRaw, lastReplyStatus, lastReplyContent, lastErrorText string
 		var topicStatusRaw string
+		var nextSchedSeq, replyCount, streamingCount int
 		if err := rows.Scan(
 			&item.MessageID, &item.TopicID, &item.TopicTitle, &topicStatusRaw,
-			&metaRaw, &createdRaw, &replyContent, &replyStatus, &replyErr,
+			&metaRaw, &createdRaw, &nextSchedSeq, &replyCount, &streamingCount,
+			&lastReplyStatus, &lastReplyContent, &lastErrorText,
 		); err != nil {
 			return nil, err
 		}
@@ -287,19 +331,23 @@ func (s *Store) ListScheduleRuns(ctx context.Context, scheduleID string, limit i
 			item.Manual = sm.Manual
 		}
 		item.TriggeredAt, _ = time.Parse(time.RFC3339Nano, createdRaw)
+		isLatestInTopic := nextSchedSeq == 0
 		switch {
-		case replyStatus == string(StatusStreaming) || item.TopicState == TopicWorking:
+		case streamingCount > 0 || (replyCount == 0 && isLatestInTopic && item.TopicState == TopicWorking):
 			item.Status = "running"
 			item.Summary = "成员正在执行…"
-		case replyStatus == string(StatusError) || item.TopicState == TopicError:
+		case lastReplyStatus == string(StatusError) || (replyCount == 0 && isLatestInTopic && item.TopicState == TopicError):
 			item.Status = "error"
-			item.Summary = firstLineExcerpt(replyErr, 120)
+			item.Summary = firstLineExcerpt(lastErrorText, 120)
 			if item.Summary == "" {
 				item.Summary = "执行出错，请在话题中查看"
 			}
+		case lastReplyStatus == string(StatusInterrupted) && strings.TrimSpace(lastReplyContent) == "":
+			item.Status = "error"
+			item.Summary = "执行已中断"
 		default:
 			item.Status = "ok"
-			item.Summary = firstLineExcerpt(replyContent, 120)
+			item.Summary = firstLineExcerpt(lastReplyContent, 120)
 			if item.Summary == "" {
 				item.Summary = "已触发"
 			}

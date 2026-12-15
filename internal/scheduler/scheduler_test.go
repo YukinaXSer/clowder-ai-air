@@ -191,3 +191,44 @@ func TestPaseoImportAndFreshSession(t *testing.T) {
 		t.Fatalf("expected stale CLI session to be cleared by freshSession")
 	}
 }
+
+func TestSchedulerTickReconcilesStaleRunningStatus(t *testing.T) {
+	st, _, sched := setupSchedulerTest(t)
+	ctx := context.Background()
+
+	tp, err := st.CreateTopic(ctx, store.Topic{
+		Title:  "已结束的话题",
+		Status: store.TopicIdle,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	future := time.Now().UTC().Add(time.Hour)
+	sc, err := st.CreateSchedule(ctx, store.Schedule{
+		Name:        "陈旧状态校准",
+		CronExpr:    "0 3 * * *",
+		Timezone:    "Asia/Shanghai",
+		Prompt:      "检查状态",
+		AgentIDs:    []string{"mock"},
+		TopicMode:   store.ScheduleTopicReuse,
+		TopicID:     tp.ID,
+		LastTopicID: tp.ID,
+		LastStatus:  "running",
+		Enabled:     false, // Even paused schedules should reconcile stale running state
+		NextRunAt:   &future,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sched.tick(ctx)
+
+	got, err := st.GetSchedule(ctx, sc.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.LastStatus != "ok" {
+		t.Fatalf("expected stale running schedule to reconcile to ok on tick, got %q", got.LastStatus)
+	}
+}
