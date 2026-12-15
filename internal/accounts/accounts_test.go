@@ -272,3 +272,65 @@ func TestImportFromMagpieAndQuotaAutoSwitch(t *testing.T) {
 		t.Fatalf("BestCodexAuth mismatch: has=%v tok=%q email=%q", has, tok, email)
 	}
 }
+
+func TestDevinAccountProbeQuota(t *testing.T) {
+	ctx := context.Background()
+	m, _, _, _ := newIsolatedTestManager(t)
+
+	revoked := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/exa.seat_management_pb.SeatManagementService/GetUserStatus" {
+			http.NotFound(w, r)
+			return
+		}
+		if revoked {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"code":"unauthenticated","message":"Invalid token"}`))
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"userStatus": map[string]any{
+				"email":     "devin-acc@example.com",
+				"teamsTier": "TEAMS_TIER_DEVIN_PRO",
+				"planStatus": map[string]any{
+					"planInfo":                    map[string]any{"billingStrategy": "BILLING_STRATEGY_QUOTA"},
+					"dailyQuotaRemainingPercent":  90,
+					"weeklyQuotaRemainingPercent": 50,
+					"dailyQuotaResetAtUnix":       time.Now().Add(2 * time.Hour).Unix(),
+					"weeklyQuotaResetAtUnix":      time.Now().Add(72 * time.Hour).Unix(),
+				},
+			},
+		})
+	}))
+	defer srv.Close()
+	m.devinServerURL = srv.URL
+
+	credPath := m.devinCredPathFn()
+	_ = writeFileAtomic(credPath, []byte("windsurf_api_key = \"devin-session-token$live\"\n"), 0o600)
+	snap := m.List(ctx)
+	var devinID string
+	for _, a := range snap.Accounts {
+		if a.Adapter == AdapterDevin {
+			devinID = a.ID
+			break
+		}
+	}
+	if devinID == "" {
+		t.Fatalf("expected live devin account to be discovered")
+	}
+
+	view, err := m.ProbeQuota(ctx, devinID)
+	if err != nil || view.Quota == nil || view.Quota.Error != "" {
+		t.Fatalf("ProbeQuota failed: err=%v view=%+v", err, view)
+	}
+	if view.Quota.Plan != "Devin Pro" || len(view.Quota.Windows) != 2 || view.Quota.Windows[0].UsedPercent != 10 || view.Quota.Windows[1].UsedPercent != 50 {
+		t.Fatalf("unexpected devin account quota: %+v", view.Quota)
+	}
+
+	// Revoked token on server marks account lapsed.
+	revoked = true
+	lapsedView, err := m.ProbeQuota(ctx, devinID)
+	if err != nil || lapsedView.Lapsed == "" {
+		t.Fatalf("expected revoked devin token to mark account lapsed, got err=%v view=%+v", err, lapsedView)
+	}
+}

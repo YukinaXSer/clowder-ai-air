@@ -87,6 +87,7 @@ type QuotaService struct {
 	moonshotAIURL   string
 	deepseekBaseURL string
 	geminiBaseURL   string
+	devinServerURL  string
 	codexHomeFn     func() string
 	claudeHomeFn    func() string
 	piAgentDirFn    func() string

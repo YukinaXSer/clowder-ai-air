@@ -491,3 +491,86 @@ func TestClaudeUsageOveragesExtraAndPassiveFallback(t *testing.T) {
 		t.Fatalf("expected passive claude fallback card at 48%%, got %+v", resp.Cards)
 	}
 }
+
+func TestDevinGetUserStatusQuotaProbe(t *testing.T) {
+	st := openTestStore(t)
+	ctx := context.Background()
+
+	futureDaily := time.Now().Add(3 * time.Hour).Unix()
+	futureWeekly := time.Now().Add(96 * time.Hour).Unix()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/exa.seat_management_pb.SeatManagementService/GetUserStatus" {
+			http.NotFound(w, r)
+			return
+		}
+		var req struct {
+			Metadata struct {
+				APIKey string `json:"apiKey"`
+			} `json:"metadata"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Metadata.APIKey == "devin-session-token$expired" {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"code":"unauthenticated","message":"Invalid token"}`))
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"userStatus": map[string]any{
+				"email":      "devin-pro@example.com",
+				"teamStatus": "USER_TEAM_STATUS_APPROVED",
+				"teamsTier":  "TEAMS_TIER_DEVIN_PRO",
+				"planStatus": map[string]any{
+					"planInfo": map[string]any{
+						"teamsTier":       "TEAMS_TIER_DEVIN_PRO",
+						"planName":        "Pro",
+						"billingStrategy": "BILLING_STRATEGY_QUOTA",
+					},
+					"planEnd":                     "2027-01-05T08:36:03Z",
+					"dailyQuotaRemainingPercent":  75,
+					"weeklyQuotaRemainingPercent": 54,
+					"dailyQuotaResetAtUnix":       futureDaily,
+					"weeklyQuotaResetAtUnix":      futureWeekly,
+				},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	devinCred := filepath.Join(t.TempDir(), "credentials.toml")
+	_ = os.WriteFile(devinCred, []byte("windsurf_api_key = \"devin-session-token$valid\"\napi_server_url = \""+srv.URL+"\"\n"), 0o600)
+
+	emptyDir := t.TempDir()
+	qs := NewQuotaService(st)
+	qs.codexHomeFn = func() string { return emptyDir }
+	qs.claudeHomeFn = func() string { return emptyDir }
+	qs.piAgentDirFn = func() string { return emptyDir }
+	qs.kimiHomeFn = func() string { return emptyDir }
+	qs.dshHomeFn = func() string { return emptyDir }
+	qs.grokHomeFn = func() string { return emptyDir }
+	qs.geminiHomeFn = func() string { return emptyDir }
+	qs.devinCredPathFn = func() string { return devinCred }
+	qs.envLookupFn = func(string) string { return "" }
+	qs.lookPathFn = func(string) (string, error) { return "", os.ErrNotExist }
+
+	resp := qs.GetQuotas(ctx, true, "devin", 7)
+	if len(resp.Cards) != 1 {
+		t.Fatalf("expected 1 devin card, got %+v", resp.Cards)
+	}
+	c := resp.Cards[0]
+	if c.Error != "" || c.Account != "devin-pro@example.com" || c.Plan != "Devin Pro" || c.Until == nil {
+		t.Fatalf("unexpected devin card header: %+v", c)
+	}
+	if len(c.Windows) != 2 || c.Windows[0].Name != "1 天" || c.Windows[0].UsedPercent != 25 || c.Windows[1].Name != "7 天" || c.Windows[1].UsedPercent != 46 {
+		t.Fatalf("unexpected devin quota windows: %+v", c.Windows)
+	}
+	if c.Windows[0].ResetsAt == nil || c.Windows[1].ResetsAt == nil {
+		t.Fatalf("expected reset timestamps on devin windows: %+v", c.Windows)
+	}
+
+	// Revoked/expired token should surface a clear re-login error card.
+	_ = os.WriteFile(devinCred, []byte("windsurf_api_key = \"devin-session-token$expired\"\napi_server_url = \""+srv.URL+"\"\n"), 0o600)
+	resp2 := qs.GetQuotas(ctx, true, "devin", 7)
+	if len(resp2.Cards) != 1 || resp2.Cards[0].Error == "" {
+		t.Fatalf("expected expired devin error card, got %+v", resp2.Cards)
+	}
+}

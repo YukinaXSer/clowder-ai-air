@@ -38,6 +38,7 @@ type Manager struct {
 	claudeBaseURL       string
 	kimiBaseURL         string
 	deepseekBaseURL     string
+	devinServerURL      string
 	codexHomeFn         func() string
 	claudeDirFn         func() string
 	claudeProfilePathFn func() string

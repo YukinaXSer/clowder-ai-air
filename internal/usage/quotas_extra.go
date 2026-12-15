@@ -16,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	clowderruntime "github.com/liu-zhengdong/clowder-ai/internal/runtime"
 )
 
 func defaultPiAgentDir() string {
@@ -712,7 +714,7 @@ func currencySymbol(code string) string {
 	}
 }
 
-// --- 7. Devin Subscription Status Probe (`devin auth status`) ---
+// --- 7. Devin Quota & Status Probe (GetUserStatus Connect-RPC + `devin auth status` fallback) ---
 
 func (qs *QuotaService) probeDevin(ctx context.Context, now time.Time) (QuotaCard, bool) {
 	credPath := qs.devinCredPathFn()
@@ -723,6 +725,51 @@ func (qs *QuotaService) probeDevin(ctx context.Context, now time.Time) (QuotaCar
 	if err != nil || len(bytes.TrimSpace(raw)) == 0 {
 		return QuotaCard{}, false
 	}
+
+	cred := clowderruntime.ParseDevinCredentialsTOML(raw)
+	if cred.HasWindsurfKey || qs.devinServerURL != "" {
+		st, status, fetchErr := clowderruntime.FetchDevinUserStatus(ctx, qs.httpClient, cred, qs.devinServerURL)
+		if fetchErr == nil {
+			ws := make([]QuotaWindow, 0, len(st.Windows))
+			for _, w := range st.Windows {
+				ws = append(ws, QuotaWindow{
+					Name:        w.Name,
+					UsedPercent: w.UsedPercent,
+					SpanSeconds: w.SpanSeconds,
+					ResetsAt:    w.ResetsAt,
+					Display:     w.Display,
+				})
+			}
+			tNow := now
+			return QuotaCard{
+				Provider: "devin",
+				Name:     "Devin",
+				Account:  st.Account,
+				Plan:     st.Plan,
+				Until:    st.Until,
+				Windows:  ws,
+				ReadAt:   &tNow,
+				Held:     st.LimitReached,
+			}, true
+		}
+		if status == http.StatusUnauthorized || status == http.StatusForbidden {
+			return QuotaCard{
+				Provider: "devin",
+				Name:     "Devin",
+				Windows:  []QuotaWindow{},
+				Error:    "Devin 登录态已失效，请运行 devin auth login 重新登录",
+			}, true
+		}
+		if bin, berr := qs.lookPathFn("devin"); berr != nil || bin == "" {
+			return QuotaCard{
+				Provider: "devin",
+				Name:     "Devin",
+				Windows:  []QuotaWindow{},
+				Error:    fmt.Sprintf("查询失败: %v", fetchErr),
+			}, true
+		}
+	}
+
 	bin, err := qs.lookPathFn("devin")
 	if err != nil || bin == "" {
 		return QuotaCard{}, false

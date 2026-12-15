@@ -767,14 +767,51 @@ func (devinDriver) ImportMagpieEntry(e magpieSavedLogin) (Account, bool) {
 }
 
 func (devinDriver) ProbeQuota(ctx context.Context, m *Manager, acc Account, isActive bool, now time.Time) (AccountQuota, bool) {
+	var stored devinStoredAuth
+	_ = json.Unmarshal(acc.Auth, &stored)
+	credRaw := []byte(stored.CredentialsTOML)
+	if isActive && m.devinCredPathFn != nil {
+		if p := m.devinCredPathFn(); p != "" {
+			if raw, err := os.ReadFile(p); err == nil && len(bytes.TrimSpace(raw)) > 0 {
+				credRaw = raw
+			}
+		}
+	}
+	if len(bytes.TrimSpace(credRaw)) > 0 {
+		cred := clowderruntime.ParseDevinCredentialsTOML(credRaw)
+		if cred.HasWindsurfKey || m.devinServerURL != "" {
+			st, status, fetchErr := clowderruntime.FetchDevinUserStatus(ctx, m.httpClient, cred, m.devinServerURL)
+			if fetchErr == nil {
+				ws := make([]QuotaWindow, 0, len(st.Windows))
+				for _, w := range st.Windows {
+					ws = append(ws, QuotaWindow{
+						Name:        w.Name,
+						UsedPercent: w.UsedPercent,
+						SpanSeconds: w.SpanSeconds,
+						ResetsAt:    w.ResetsAt,
+						Display:     w.Display,
+					})
+				}
+				return AccountQuota{
+					Plan:    st.Plan,
+					Until:   st.Until,
+					Windows: ws,
+					ReadAt:  &now,
+				}, false
+			}
+			if status == http.StatusUnauthorized || status == http.StatusForbidden {
+				return AccountQuota{Error: "登录态已失效，请重新登录", ReadAt: &now}, true
+			}
+		}
+	}
+
 	bin, ok := clowderruntime.ResolveCLIBinary("devin")
 	if !ok {
 		return AccountQuota{Windows: []QuotaWindow{{Name: "状态", Display: "凭证已保存"}}, ReadAt: &now}, false
 	}
 	var env []string
 	if !isActive {
-		var stored devinStoredAuth
-		if json.Unmarshal(acc.Auth, &stored) != nil || strings.TrimSpace(stored.CredentialsTOML) == "" {
+		if strings.TrimSpace(stored.CredentialsTOML) == "" {
 			return AccountQuota{Error: "凭证无效", ReadAt: &now}, true
 		}
 		tmp, err := os.MkdirTemp("", "clowder-devin-probe-*")
