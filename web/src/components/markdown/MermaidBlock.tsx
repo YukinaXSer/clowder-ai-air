@@ -1,5 +1,5 @@
 import { Check, Code2, Copy, Download, Eye, Maximize2, Minus, Plus, RotateCcw, X } from "lucide-react";
-import { useEffect, useId, useRef, useState } from "react";
+import { memo, useEffect, useId, useRef, useState } from "react";
 
 interface MermaidBlockProps {
   code: string;
@@ -19,7 +19,7 @@ function getResolvedTheme(): "dark" | "light" {
   return document.documentElement.dataset.theme === "dark" ? "dark" : "light";
 }
 
-export function MermaidBlock({ code, streaming = false }: MermaidBlockProps) {
+export const MermaidBlock = memo(function MermaidBlock({ code, streaming = false }: MermaidBlockProps) {
   const reactId = useId().replace(/[^a-zA-Z0-9]/g, "");
   const [mode, setMode] = useState<"preview" | "source">("preview");
   const [svg, setSvg] = useState<string>("");
@@ -253,4 +253,4 @@ export function MermaidBlock({ code, streaming = false }: MermaidBlockProps) {
       )}
     </div>
   );
-}
+});

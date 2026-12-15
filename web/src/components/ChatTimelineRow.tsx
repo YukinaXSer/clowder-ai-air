@@ -1,0 +1,806 @@
+import {
+  ArrowRight,
+  Check,
+  ChevronRight,
+  Clock,
+  Compass,
+  Copy,
+  CornerDownRight,
+  Download,
+  ExternalLink,
+  FileText,
+  Info,
+  LogIn,
+  MessageSquare,
+  Webhook,
+} from "lucide-react";
+import { memo } from "react";
+import { type Agent, type Attachment, type Message, type Work } from "../lib/api";
+import { buildMessageTimeline } from "../lib/messageTimeline";
+import { collectMessageWorkRefs } from "../lib/works";
+import { AgentAvatar, getHarnessInfo } from "./AgentAvatar";
+import type { HarnessLoginRequest } from "./HarnessLoginModal";
+import { MessageWorkCard } from "./MessageWorkCard";
+import { ProcessSteps } from "./ProcessSteps";
+import { MarkdownContent } from "./markdown/MarkdownContent";
+
+export type TimelineItem =
+  | { kind: "message"; message: Message }
+  | { kind: "dm_group"; id: string; messages: Message[] };
+
+function isAuthErrorText(text: string): boolean {
+  const lower = text.toLowerCase();
+  return (
+    text.includes("登录或鉴权失效") ||
+    lower.includes("not signed in") ||
+    lower.includes("not logged in") ||
+    lower.includes("not authenticated") ||
+    lower.includes("authentication required") ||
+    lower.includes("authentication failed") ||
+    lower.includes("auth token is invalid") ||
+    lower.includes("unauthorized")
+  );
+}
+
+function formatTime(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
+}
+
+function summarizeDMPreview(text: string): string {
+  const first = text.replace(/\s+/g, " ").trim();
+  if (first.length <= 36) return first;
+  return `${first.slice(0, 36)}…`;
+}
+
+function summarizeReplySnippet(m: Message): string {
+  const compact = m.content.replace(/\s+/g, " ").trim();
+  if (compact) {
+    if (compact.length <= 44) return compact;
+    return `${compact.slice(0, 44)}…`;
+  }
+  const atts = m.attachments ?? [];
+  if (atts.length > 0) {
+    const names = atts.map((a) => a.name).join("、");
+    const label = `[附件: ${names}]`;
+    return label.length <= 44 ? label : `${label.slice(0, 44)}…`;
+  }
+  return "";
+}
+
+function formatAttSize(n: number): string {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+interface TimelineDmGroupRowProps {
+  groupId: string;
+  messages: Message[];
+  topicId: string;
+  agents: Agent[];
+  agentMap: Map<string, Agent>;
+  highlightedDmId: string | null;
+  onOpenFile: (fileRef: string) => void;
+  onFillComposer: (text: string) => void;
+  onSelectTopic?: (topicId: string) => void;
+}
+
+function areDmMessagesEqual(a: readonly Message[], b: readonly Message[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+export const TimelineDmGroupRow = memo(
+  function TimelineDmGroupRow({
+    groupId,
+    messages,
+    topicId,
+    agents,
+    agentMap,
+    highlightedDmId,
+    onOpenFile,
+    onFillComposer,
+    onSelectTopic,
+  }: TimelineDmGroupRowProps) {
+    const pairNames: string[] = [];
+    const seenIds = new Set<string>();
+    const peerTopicLabels: string[] = [];
+    const seenPeerTopics = new Set<string>();
+    for (const dm of messages) {
+      for (const id of [dm.agentId, dm.recipientAgentId]) {
+        if (id && !seenIds.has(id)) {
+          seenIds.add(id);
+          pairNames.push(agentMap.get(id)?.displayName ?? id);
+        }
+      }
+      if (dm.peerTopicId && !seenPeerTopics.has(dm.peerTopicId)) {
+        seenPeerTopics.add(dm.peerTopicId);
+        peerTopicLabels.push(dm.peerTopicTitle || dm.peerTopicId);
+      }
+    }
+    const streaming = messages.some((dm) => dm.status === "streaming");
+    const lastDM = messages[messages.length - 1];
+    const preview = lastDM?.content ? summarizeDMPreview(lastDM.content) : "";
+    const hasCrossTopic = peerTopicLabels.length > 0;
+    const foldTitle = hasCrossTopic
+      ? peerTopicLabels.length === 1
+        ? `跨话题私聊 · ${peerTopicLabels[0]} · ${messages.length} 条`
+        : `跨话题私聊了 ${messages.length} 条`
+      : `${pairNames.length > 0 ? pairNames.join(" ↔ ") : "同伴"} 私聊了 ${messages.length} 条`;
+
+    return (
+      <details className="dm-fold" data-scroll-anchor={groupId}>
+        <summary>
+          <ChevronRight size={13} className="dm-chevron" />
+          <MessageSquare size={12.5} className="dm-icon" />
+          <span className="dm-title">{foldTitle}</span>
+          {streaming && <span className="dm-live">沟通中…</span>}
+          {preview && <span className="dm-preview">· {preview}</span>}
+        </summary>
+        <div className="dm-list">
+          {messages.map((dm) => {
+            const fromName =
+              (dm.agentId ? agentMap.get(dm.agentId)?.displayName : undefined) ??
+              dm.senderName ??
+              dm.agentId ??
+              "成员";
+            const toName = dm.recipientAgentId
+              ? agentMap.get(dm.recipientAgentId)?.displayName ?? dm.recipientAgentId
+              : "";
+            const peerLabel = dm.peerTopicTitle || dm.peerTopicId || "";
+            const peerChip =
+              dm.peerTopicId && peerLabel ? (
+                onSelectTopic ? (
+                  <button
+                    type="button"
+                    className="dm-peer-topic"
+                    title={`跳转到话题「${peerLabel}」`}
+                    onClick={() => onSelectTopic(dm.peerTopicId!)}
+                  >
+                    {peerLabel}
+                  </button>
+                ) : (
+                  <span className="dm-peer-topic">{peerLabel}</span>
+                )
+              ) : null;
+            return (
+              <div
+                className={`dm-item${highlightedDmId === dm.id ? " is-jump-highlight" : ""}`}
+                id={`msg-${dm.id}`}
+                key={dm.id}
+              >
+                <div className="dm-item-head">
+                  <span className="dm-item-who">
+                    {dm.peerDirection === "in" && peerChip}
+                    {fromName}
+                    {toName ? " → " : ""}
+                    {dm.peerDirection === "out" && peerChip}
+                    {toName}
+                  </span>
+                  <span className="msg-meta">{formatTime(dm.createdAt)}</span>
+                  {dm.status === "streaming" && (
+                    <span className="msg-meta" style={{ color: "var(--blue)" }}>
+                      回复中…
+                    </span>
+                  )}
+                </div>
+                {dm.content && (
+                  <div className="dm-item-body">
+                    <MarkdownContent
+                      content={dm.content}
+                      topicId={topicId}
+                      agents={agents}
+                      streaming={dm.status === "streaming"}
+                      compact
+                      onOpenFile={onOpenFile}
+                      onFillComposer={onFillComposer}
+                    />
+                  </div>
+                )}
+                {dm.errorText && <div className="msg-error">{dm.errorText}</div>}
+              </div>
+            );
+          })}
+        </div>
+      </details>
+    );
+  },
+  (prev, next) =>
+    prev.groupId === next.groupId &&
+    prev.topicId === next.topicId &&
+    prev.agents === next.agents &&
+    prev.agentMap === next.agentMap &&
+    prev.highlightedDmId === next.highlightedDmId &&
+    prev.onOpenFile === next.onOpenFile &&
+    prev.onFillComposer === next.onFillComposer &&
+    prev.onSelectTopic === next.onSelectTopic &&
+    areDmMessagesEqual(prev.messages, next.messages),
+);
+
+interface TimelineMessageRowProps {
+  message: Message;
+  topicId: string;
+  agents: Agent[];
+  agentMap: Map<string, Agent>;
+  worksById?: Map<string, Work>;
+  triggerMsg?: Message;
+  directlyFollowsTrigger: boolean;
+  isLead: boolean;
+  isHighlighted: boolean;
+  isCopied: boolean;
+  canRequestLogin: boolean;
+  onOpenFile: (fileRef: string) => void;
+  onFillComposer: (text: string) => void;
+  onSendFromVisual: (text: string) => void;
+  onCopyContent: (msgId: string, text: string) => void;
+  onJumpToMessage: (targetId: string) => void;
+  onResolveDecision: (msgId: string, option: string) => Promise<void>;
+  onOpenWork?: (workId: string, version?: number) => void;
+  onOpenLightbox: (img: { src: string; alt?: string }) => void;
+  onRequestHarnessLogin?: (req: HarnessLoginRequest) => void;
+}
+
+export const TimelineMessageRow = memo(function TimelineMessageRow({
+  message: m,
+  topicId,
+  agents,
+  agentMap,
+  worksById,
+  triggerMsg,
+  directlyFollowsTrigger,
+  isLead,
+  isHighlighted,
+  isCopied,
+  canRequestLogin,
+  onOpenFile,
+  onFillComposer,
+  onSendFromVisual,
+  onCopyContent,
+  onJumpToMessage,
+  onResolveDecision,
+  onOpenWork,
+  onOpenLightbox,
+  onRequestHarnessLogin,
+}: TimelineMessageRowProps) {
+  if (m.senderType === "user") {
+    const atts: Attachment[] = m.attachments ?? [];
+    const imgAtts = atts.filter((a) => a.isImage && a.url);
+    const fileAtts = atts.filter((a) => !a.isImage || !a.url);
+    return (
+      <div
+        className={`msg-block${isHighlighted ? " is-jump-highlight" : ""}`}
+        id={`msg-${m.id}`}
+        data-scroll-anchor={m.id}
+      >
+        <div className="msg-user">
+          {imgAtts.length > 0 && (
+            <div className={`msg-att-imgs${imgAtts.length === 1 ? " is-single" : ""}`}>
+              {imgAtts.map((a) => (
+                <button
+                  key={a.id}
+                  type="button"
+                  className="msg-att-img-btn"
+                  title={`${a.name} (${formatAttSize(a.size)})`}
+                  onClick={() => onOpenLightbox({ src: a.url!, alt: a.name })}
+                >
+                  <img src={a.url} alt={a.name} loading="lazy" />
+                </button>
+              ))}
+            </div>
+          )}
+          {fileAtts.length > 0 && (
+            <div className="msg-att-files">
+              {fileAtts.map((a) => {
+                const canPreviewText = Boolean(a.isText && a.path);
+                const downloadHref = a.url
+                  ? `${a.url}${a.url.includes("?") ? "&" : "?"}download=1`
+                  : undefined;
+                return (
+                  <div key={a.id} className="msg-att-chip">
+                    <button
+                      type="button"
+                      className="msg-att-chip-main"
+                      title={
+                        canPreviewText
+                          ? `点击预览 ${a.name}`
+                          : `${a.name} (${formatAttSize(a.size)})`
+                      }
+                      onClick={() => {
+                        if (canPreviewText && a.path) {
+                          onOpenFile(a.path);
+                        } else if (a.url) {
+                          window.open(a.url, "_blank", "noopener,noreferrer");
+                        }
+                      }}
+                    >
+                      <FileText size={13} className="msg-att-chip-ico" />
+                      <span className="msg-att-chip-name">{a.name}</span>
+                      <span className="msg-att-chip-meta">
+                        {a.lines && a.lines > 0 ? `${a.lines} 行` : formatAttSize(a.size)}
+                      </span>
+                    </button>
+                    {downloadHref && (
+                      <a
+                        href={downloadHref}
+                        download={a.name}
+                        className="msg-att-chip-dl"
+                        title="下载文件"
+                      >
+                        <Download size={12} />
+                      </a>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+          {m.content && (
+            <MarkdownContent
+              content={m.content}
+              topicId={topicId}
+              agents={agents}
+              compact
+              onOpenFile={onOpenFile}
+            />
+          )}
+        </div>
+        {m.routingNote && <div className="msg-user-note">{m.routingNote}</div>}
+      </div>
+    );
+  }
+
+  if (m.senderType === "event") {
+    const srcLabel = m.eventMeta?.sourceName || m.eventMeta?.sourceId || m.senderName || "外部事件";
+    const evType = m.eventMeta?.eventType;
+    const evUrl = m.eventMeta?.url;
+    return (
+      <article
+        className={`msg-event${isHighlighted ? " is-jump-highlight" : ""}`}
+        id={`msg-${m.id}`}
+        data-scroll-anchor={m.id}
+      >
+        <div className="msg-event-head">
+          <span className="msg-event-badge">
+            <Webhook size={12} />
+            <span>{srcLabel}</span>
+          </span>
+          {evType && <span className="msg-event-type">{evType}</span>}
+          {m.eventMeta?.local && <span className="msg-event-tag">本机</span>}
+          {evUrl && (
+            <a
+              className="msg-event-link"
+              href={evUrl}
+              target="_blank"
+              rel="noreferrer"
+              title={evUrl}
+            >
+              <span>来源链接</span>
+              <ExternalLink size={11} />
+            </a>
+          )}
+          <span className="msg-event-time">{formatTime(m.createdAt)}</span>
+        </div>
+        {m.content && (
+          <div className="msg-event-body">
+            <MarkdownContent
+              content={m.content}
+              topicId={topicId}
+              agents={agents}
+              compact
+              onOpenFile={onOpenFile}
+            />
+          </div>
+        )}
+        {m.routingNote && <div className="msg-event-note">{m.routingNote}</div>}
+      </article>
+    );
+  }
+
+  if (m.senderType === "schedule") {
+    const schedName = m.scheduleMeta?.scheduleName || m.senderName || "定时任务";
+    return (
+      <article
+        className={`msg-event${isHighlighted ? " is-jump-highlight" : ""}`}
+        id={`msg-${m.id}`}
+        data-scroll-anchor={m.id}
+      >
+        <div className="msg-event-head">
+          <span className="msg-event-badge">
+            <Clock size={12} />
+            <span>定时任务 · {schedName}</span>
+          </span>
+          {m.scheduleMeta?.cronExpr && (
+            <span className="msg-event-type">{m.scheduleMeta.cronExpr}</span>
+          )}
+          {m.scheduleMeta?.manual && <span className="msg-event-tag">手动触发</span>}
+          <span className="msg-event-time">{formatTime(m.createdAt)}</span>
+        </div>
+        {m.content && (
+          <div className="msg-event-body">
+            <MarkdownContent
+              content={m.content}
+              topicId={topicId}
+              agents={agents}
+              compact
+              onOpenFile={onOpenFile}
+            />
+          </div>
+        )}
+        {m.routingNote && <div className="msg-event-note">{m.routingNote}</div>}
+      </article>
+    );
+  }
+
+  if (m.senderType === "system") {
+    const sysWorks = collectMessageWorkRefs(m);
+    const publisherName =
+      (m.agentId ? agentMap.get(m.agentId)?.displayName : undefined) || m.senderName || "";
+    return (
+      <div
+        className={`msg-block${isHighlighted ? " is-jump-highlight" : ""}`}
+        id={`msg-${m.id}`}
+        data-scroll-anchor={m.id}
+      >
+        {m.content && <div className="msg-system">{m.content}</div>}
+        {sysWorks.length > 0 && (
+          <div className="msg-work-list" style={{ marginTop: m.content ? 6 : 0 }}>
+            {sysWorks.map((wr) => (
+              <MessageWorkCard
+                key={wr.workId}
+                workRef={wr}
+                work={worksById?.get(wr.workId)}
+                topicId={topicId}
+                agents={agents}
+                publisherName={publisherName || "已发布作品"}
+                onOpenWork={onOpenWork}
+              />
+            ))}
+          </div>
+        )}
+        {m.decision && (
+          <div
+            className={`decision-box${m.decision.resolved ? " is-done" : ""}`}
+            style={{ marginLeft: 0 }}
+          >
+            <div className="decision-q">
+              {m.decision.resolved ? `已拍板：${m.decision.resolved}` : m.decision.question}
+            </div>
+            {!m.decision.resolved && (
+              <div className="decision-opts">
+                {m.decision.options.map((opt, idx) => (
+                  <button
+                    key={opt}
+                    type="button"
+                    className={`btn${idx === 0 ? " primary" : ""}`}
+                    onClick={() => void onResolveDecision(m.id, opt)}
+                  >
+                    {opt}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  const ag = m.agentId ? agentMap.get(m.agentId) : undefined;
+  const timelineBlocks = buildMessageTimeline(m);
+  const isWaitingFirstToken = m.status === "streaming" && timelineBlocks.length === 0;
+  const explicitModel = ag?.model?.trim() ?? "";
+  const inTok = m.usage?.inputTokens ?? 0;
+  const outTok = m.usage?.outputTokens ?? 0;
+  const hasUsage = Boolean(m.usage && (inTok || outTok));
+  const harnessLabel = ag ? getHarnessInfo(ag.adapter).label : "";
+  const modelLine = explicitModel
+    ? `${harnessLabel ? `${harnessLabel} · ` : ""}${explicitModel}`
+    : harnessLabel
+      ? `${harnessLabel}（默认模型）`
+      : "";
+  const drawerModelLine = explicitModel
+    ? `${harnessLabel ? `${harnessLabel} · ` : ""}${explicitModel}`
+    : harnessLabel;
+  const hasMetaInfo = Boolean(modelLine || hasUsage);
+  const isSelfContinuation = Boolean(
+    triggerMsg &&
+      triggerMsg.senderType === "agent" &&
+      m.agentId &&
+      triggerMsg.agentId === m.agentId,
+  );
+  const showReplyRef = Boolean(
+    triggerMsg &&
+      !directlyFollowsTrigger &&
+      triggerMsg.channel !== "dm" &&
+      (triggerMsg.senderType === "user" ||
+        triggerMsg.senderType === "agent" ||
+        triggerMsg.senderType === "event" ||
+        triggerMsg.senderType === "schedule") &&
+      (isSelfContinuation ||
+        triggerMsg.content.trim().length > 0 ||
+        (triggerMsg.attachments?.length ?? 0) > 0),
+  );
+  const replyRefPrefix =
+    triggerMsg?.senderType === "agent"
+      ? isSelfContinuation
+        ? "接续前段"
+        : `回复 ${
+            (triggerMsg.agentId ? agentMap.get(triggerMsg.agentId)?.displayName : undefined) ??
+            triggerMsg.senderName ??
+            triggerMsg.agentId ??
+            "成员"
+          }`
+      : triggerMsg?.senderType === "event"
+        ? `响应 ${
+            triggerMsg.eventMeta?.sourceName ||
+            triggerMsg.eventMeta?.sourceId ||
+            triggerMsg.senderName ||
+            "外部事件"
+          }`
+        : triggerMsg?.senderType === "schedule"
+          ? `执行 ${triggerMsg.scheduleMeta?.scheduleName || triggerMsg.senderName || "定时任务"}`
+          : "回复";
+  const replyRefSnippet = triggerMsg ? summarizeReplySnippet(triggerMsg) : "";
+  const replyRefLabel = replyRefSnippet
+    ? `${replyRefPrefix}「${replyRefSnippet}」`
+    : isSelfContinuation && triggerMsg
+      ? `接续 ${formatTime(triggerMsg.createdAt)} 的执行`
+      : replyRefPrefix;
+
+  const agentWorkRefs = collectMessageWorkRefs(m);
+
+  return (
+    <article
+      className={`msg-agent-row${isHighlighted ? " is-jump-highlight" : ""}`}
+      id={`msg-${m.id}`}
+      data-scroll-anchor={m.id}
+    >
+      <AgentAvatar
+        agent={
+          ag ?? {
+            displayName: m.senderName ?? m.agentId ?? "Agent",
+            name: m.agentId ?? "agent",
+            avatar: "",
+            color: "#2383e2",
+            adapter: "claude",
+          }
+        }
+        size={36}
+        showHarnessCorner
+      />
+
+      <div className="msg-agent-col">
+        <div className="msg-agent-head">
+          <div className="msg-agent-head-left">
+            <span className="msg-sender">{ag?.displayName ?? m.senderName ?? m.agentId}</span>
+            {isLead && (
+              <span className="msg-lead-icon" title="本话题统筹" aria-label="本话题统筹">
+                <Compass size={12} />
+              </span>
+            )}
+            {explicitModel && <span className="msg-model">{explicitModel}</span>}
+            <span className="msg-meta">{formatTime(m.createdAt)}</span>
+            {m.status === "interrupted" && (
+              <span className="msg-meta" style={{ color: "var(--amber)" }}>
+                已中断
+              </span>
+            )}
+          </div>
+
+          {(hasMetaInfo || Boolean(m.content)) && (
+            <div className="msg-agent-head-right">
+              {hasMetaInfo && (
+                <span className="msg-info-wrap">
+                  <button
+                    type="button"
+                    className="msg-icon-btn"
+                    aria-label="查看模型与用量"
+                  >
+                    <Info size={13} />
+                  </button>
+                  <span className="msg-info-pop" role="tooltip">
+                    {modelLine && <span>{modelLine}</span>}
+                    {hasUsage && (
+                      <span>
+                        输入 {inTok.toLocaleString()} · 输出 {outTok.toLocaleString()} tokens
+                      </span>
+                    )}
+                  </span>
+                </span>
+              )}
+              {m.content && (
+                <button
+                  type="button"
+                  className={`msg-icon-btn${isCopied ? " is-copied" : ""}`}
+                  title={isCopied ? "已复制" : "复制回复"}
+                  aria-label={isCopied ? "已复制" : "复制回复"}
+                  onClick={() => onCopyContent(m.id, m.content)}
+                >
+                  {isCopied ? <Check size={13} /> : <Copy size={13} />}
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+
+        {showReplyRef && triggerMsg && (
+          <button
+            type="button"
+            className="msg-reply-ref"
+            title={triggerMsg.content}
+            onClick={() => onJumpToMessage(triggerMsg.id)}
+          >
+            <CornerDownRight size={11.5} className="msg-reply-ref-icon" />
+            <span className="msg-reply-ref-text">{replyRefLabel}</span>
+          </button>
+        )}
+
+        {m.routingNote && <div className="msg-route-note">{m.routingNote}</div>}
+
+        {timelineBlocks.map((block, blockIdx) => {
+          const isTrailingBlock = blockIdx === timelineBlocks.length - 1;
+          if (block.kind === "steps") {
+            return (
+              <ProcessSteps
+                key={block.id}
+                message={m}
+                topicId={topicId}
+                agents={agents}
+                drawerModelLine={drawerModelLine}
+                onOpenFile={onOpenFile}
+                eventsOverride={block.events}
+                includeLegacyThinking={block.includeLegacyThinking}
+                streamingOverride={m.status === "streaming" && isTrailingBlock}
+                hasBodyAfter={block.hasTrailingContent}
+                showFooterMeta={block.isLastSteps}
+              />
+            );
+          }
+          if (block.kind === "steer") {
+            const steerLabel = block.senderName ? `${block.senderName} 插话` : "中途插话";
+            return (
+              <div key={block.id} className="msg-steer-break">
+                <span className="msg-steer-rule" aria-hidden="true" />
+                {block.refMessageId ? (
+                  <button
+                    type="button"
+                    className="msg-steer-chip is-clickable"
+                    title={block.preview || steerLabel}
+                    onClick={() => onJumpToMessage(block.refMessageId!)}
+                  >
+                    <CornerDownRight size={11.5} className="msg-steer-ico" />
+                    <span className="msg-steer-label">{steerLabel}</span>
+                    {block.preview && (
+                      <span className="msg-steer-preview">「{block.preview}」</span>
+                    )}
+                  </button>
+                ) : (
+                  <span className="msg-steer-chip" title={block.preview || steerLabel}>
+                    <CornerDownRight size={11.5} className="msg-steer-ico" />
+                    <span className="msg-steer-label">{steerLabel}</span>
+                    {block.preview && (
+                      <span className="msg-steer-preview">「{block.preview}」</span>
+                    )}
+                  </span>
+                )}
+                <span className="msg-steer-rule" aria-hidden="true" />
+              </div>
+            );
+          }
+          const showCaret = m.status === "streaming" && isTrailingBlock;
+          return (
+            <div key={block.id} className={`msg-body${showCaret ? " is-streaming" : ""}`}>
+              <MarkdownContent
+                content={block.text}
+                topicId={topicId}
+                agents={agents}
+                streaming={showCaret}
+                onOpenFile={onOpenFile}
+                onFillComposer={onFillComposer}
+                onSendPrompt={onSendFromVisual}
+              />
+            </div>
+          );
+        })}
+
+        {isWaitingFirstToken && (
+          <div className="msg-wait-dots" role="status" aria-label="正在生成回复">
+            <i />
+            <i />
+            <i />
+          </div>
+        )}
+
+        {agentWorkRefs.length > 0 && (
+          <div className="msg-work-list">
+            {agentWorkRefs.map((wr) => (
+              <MessageWorkCard
+                key={wr.workId}
+                workRef={wr}
+                work={worksById?.get(wr.workId)}
+                topicId={topicId}
+                agents={agents}
+                onOpenWork={onOpenWork}
+              />
+            ))}
+          </div>
+        )}
+
+        {m.decision && (
+          <div className={`decision-box${m.decision.resolved ? " is-done" : ""}`}>
+            <div className="decision-q">
+              {m.decision.resolved ? `已拍板：${m.decision.resolved}` : m.decision.question}
+            </div>
+            {!m.decision.resolved && (
+              <div className="decision-opts">
+                {m.decision.options.map((opt, idx) => (
+                  <button
+                    key={opt}
+                    type="button"
+                    className={`btn${idx === 0 ? " primary" : ""}`}
+                    onClick={() => void onResolveDecision(m.id, opt)}
+                  >
+                    {opt}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {m.pingReason && (
+          <div className="ping-note">
+            <span>@了你：{m.pingReason}</span>
+          </div>
+        )}
+
+        {m.action &&
+          (m.action.action === "handoff" || m.action.action === "parallel") &&
+          m.action.targets &&
+          m.action.targets.length > 0 && (
+            <div className="handoff-note">
+              <ArrowRight size={12} />
+              <span>
+                已交给{" "}
+                {m.action.targets.map((id) => agentMap.get(id)?.displayName ?? id).join("、")}
+                {m.action.goal ? `：${m.action.goal}` : ""}
+              </span>
+            </div>
+          )}
+
+        {m.errorText && (
+          <div className="msg-error">
+            <span className="msg-error-text">{m.errorText}</span>
+            {canRequestLogin &&
+              onRequestHarnessLogin &&
+              ag &&
+              isAuthErrorText(m.errorText) && (
+                <button
+                  type="button"
+                  className="msg-error-login-btn"
+                  onClick={() =>
+                    onRequestHarnessLogin({
+                      adapter: ag.adapter,
+                      topicId,
+                      agentId: ag.id,
+                      agentName: ag.displayName,
+                      reason: `${ag.displayName} 未登录或登录已过期`,
+                    })
+                  }
+                >
+                  <LogIn size={12} />
+                  <span>去登录 {getHarnessInfo(ag.adapter).label}</span>
+                </button>
+              )}
+          </div>
+        )}
+      </div>
+    </article>
+  );
+});

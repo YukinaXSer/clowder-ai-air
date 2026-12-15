@@ -23,10 +23,15 @@ import {
 import {
   api,
   type Agent,
-  type Attachment,
   type RoutingDecision,
   type TopicFileSearchHit,
 } from "../lib/api";
+import {
+  EMPTY_DRAFT,
+  useTopicDraft,
+  type DraftAttachment,
+  type TopicDraft,
+} from "../lib/draftStore";
 import { computeDraftRoutingPreview } from "../lib/routingPreview";
 import { tokenizeComposerHighlights } from "../lib/composerHighlight";
 import {
@@ -50,27 +55,7 @@ const MAX_ATTACHMENT_BYTES = 32 * 1024 * 1024;
 const LONG_PASTE_LINE_THRESHOLD = 150;
 const LONG_PASTE_CHAR_THRESHOLD = 8000;
 
-export interface DraftAttachment {
-  localId: string;
-  name: string;
-  size: number;
-  mimeType: string;
-  isImage: boolean;
-  isText: boolean;
-  lines?: number;
-  status: "uploading" | "ready" | "error";
-  error?: string;
-  previewUrl?: string;
-  server?: Attachment;
-  pastedText?: string;
-}
-
-export interface TopicDraft {
-  text: string;
-  attachments: DraftAttachment[];
-}
-
-export const EMPTY_DRAFT: TopicDraft = { text: "", attachments: [] };
+export { EMPTY_DRAFT, type DraftAttachment, type TopicDraft };
 
 export interface ComposerHandle {
   addFiles: (files: File[]) => void;
@@ -148,14 +133,13 @@ const MODE_TAGS = [
 
 interface ComposerProps {
   variant?: "chat" | "draft";
+  draftKey: string;
   topicId?: string;
   leadAgentId?: string;
   routingRefreshKey?: string;
   hasProjects?: boolean;
   agents: Agent[];
   activeAgents?: string[];
-  draft: TopicDraft;
-  onDraftChange: (updater: TopicDraft | ((prev: TopicDraft) => TopicDraft)) => void;
   onSend: (content: string, attachmentIds: string[]) => Promise<void>;
   onCancel?: () => Promise<void>;
   leftSlot?: ReactNode;
@@ -167,14 +151,13 @@ interface ComposerProps {
 export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
   {
     variant = "chat",
+    draftKey,
     topicId,
     leadAgentId = "",
     routingRefreshKey = "",
     hasProjects = false,
     agents,
     activeAgents = [],
-    draft,
-    onDraftChange,
     onSend,
     onCancel,
     leftSlot,
@@ -184,6 +167,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   },
   ref,
 ) {
+  const [draft, onDraftChange] = useTopicDraft(draftKey);
   const { uiStyle, presets } = useUIStyle();
   const styleCopy = getStyleCopy(uiStyle);
   const [sending, setSending] = useState(false);
@@ -236,7 +220,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     }
 
     const seq = ++previewSeqRef.current;
-    const delayMs = topicChanged || keyChanged || draft.text.trim() === "" ? 0 : 80;
+    const delayMs = topicChanged || keyChanged || draft.text.trim() === "" ? 0 : 150;
     const timer = window.setTimeout(() => {
       void api
         .previewRouting(topicId, draft.text)

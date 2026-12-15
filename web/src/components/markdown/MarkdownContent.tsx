@@ -9,7 +9,16 @@ import {
   Lightbulb,
   Users,
 } from "lucide-react";
-import React, { Children, isValidElement, memo, useMemo, useState, type ReactNode } from "react";
+import React, {
+  Children,
+  isValidElement,
+  memo,
+  useMemo,
+  useRef,
+  useState,
+  type MutableRefObject,
+  type ReactNode,
+} from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import rehypeKatex from "rehype-katex";
 import rehypeRaw from "rehype-raw";
@@ -205,41 +214,31 @@ function decorateMentions(node: ReactNode, aliasTable: readonly MentionAliasEntr
   });
 }
 
-function MarkdownContentInner({
-  content,
-  topicId,
-  agents,
-  streaming = false,
-  compact = false,
-  onOpenFile,
-  onFillComposer,
-  onSendPrompt,
-}: MarkdownContentProps) {
-  const [lightboxImg, setLightboxImg] = useState<{ src: string; alt?: string } | null>(null);
+interface MarkdownRenderContext {
+  topicId?: string;
+  streaming: boolean;
+  mentionAliasTable: readonly MentionAliasEntry[];
+  onOpenFile?: (fileRef: string) => void;
+  onFillComposer?: (text: string) => void;
+  onSendPrompt?: (text: string) => void;
+  setLightboxImg: (img: { src: string; alt?: string } | null) => void;
+}
 
-  const { presets } = useUIStyle();
-  const preprocessed = useMemo(
-    () => preprocessMarkdown(content, streaming),
-    [content, streaming],
-  );
-  const mentionAliasTable = useMemo(
-    () => buildMentionAliasTable(agents ?? [], presets, { includeUnavailable: true }),
-    [agents, presets],
-  );
+const REMARK_PLUGINS = [remarkGfm, remarkMath];
+const REHYPE_PLUGINS: React.ComponentProps<typeof ReactMarkdown>["rehypePlugins"] = [
+  rehypeRaw,
+  [rehypeSanitize, sanitizeSchema],
+  [rehypeKatex, { throwOnError: false, strict: false }],
+];
 
-  const remarkPlugins = useMemo(() => [remarkGfm, remarkMath], []);
-  const rehypePlugins = useMemo(
-    () => [
-      rehypeRaw,
-      [rehypeSanitize, sanitizeSchema] as [typeof rehypeSanitize, typeof sanitizeSchema],
-      [rehypeKatex, { throwOnError: false, strict: false }] as [typeof rehypeKatex, { throwOnError: boolean; strict: boolean }],
-    ],
-    [],
-  );
-
-  const buildComponents = (segmentUnclosedFence: boolean): Components => ({
+function createMarkdownComponents(
+  ctxRef: MutableRefObject<MarkdownRenderContext>,
+  segmentUnclosedFence: boolean,
+): Components {
+  return {
     // Pass fenced code blocks cleanly to CodeBlock (bypassing default <pre> wrapper).
     pre({ children }) {
+      const ctx = ctxRef.current;
       const child = Children.toArray(children)[0];
       if (isValidElement<{ className?: string; children?: ReactNode }>(child)) {
         const cls = child.props.className ?? "";
@@ -249,10 +248,10 @@ function MarkdownContentInner({
             <CodeBlock
               className={cls}
               code={rawCode}
-              topicId={topicId}
-              streaming={streaming && segmentUnclosedFence}
-              onFillComposer={onFillComposer}
-              onSendPrompt={onSendPrompt}
+              topicId={ctx.topicId}
+              streaming={ctx.streaming && segmentUnclosedFence}
+              onFillComposer={ctx.onFillComposer}
+              onSendPrompt={ctx.onSendPrompt}
             />
           );
         }
@@ -261,9 +260,10 @@ function MarkdownContentInner({
     },
 
     code({ node: _node, className, children, ...rest }) {
+      const ctx = ctxRef.current;
       const text = extractText(children);
       // Inline code: detect workspace file paths & line numbers -> clickable chip!
-      if (!className && onOpenFile && topicId && !text.includes("\n")) {
+      if (!className && ctx.onOpenFile && ctx.topicId && !text.includes("\n")) {
         const ref = parseCodePathRef(text);
         if (ref) {
           return (
@@ -271,7 +271,7 @@ function MarkdownContentInner({
               type="button"
               className="md-file-ref"
               title={`点击预览 ${ref.raw}`}
-              onClick={() => onOpenFile(ref.raw)}
+              onClick={() => ctx.onOpenFile?.(ref.raw)}
             >
               <FileText size={11.5} className="md-file-ref-icon" />
               <span>{text}</span>
@@ -287,11 +287,15 @@ function MarkdownContentInner({
     },
 
     p({ children }) {
-      return <p>{decorateMentions(children, mentionAliasTable)}</p>;
+      return <p>{decorateMentions(children, ctxRef.current.mentionAliasTable)}</p>;
     },
 
     li({ children, className }) {
-      return <li className={className}>{decorateMentions(children, mentionAliasTable)}</li>;
+      return (
+        <li className={className}>
+          {decorateMentions(children, ctxRef.current.mentionAliasTable)}
+        </li>
+      );
     },
 
     blockquote({ children }) {
@@ -320,13 +324,14 @@ function MarkdownContentInner({
     },
 
     a({ href, children, title }) {
-      if (href && href.startsWith("file://") && onOpenFile && topicId) {
+      const ctx = ctxRef.current;
+      if (href && href.startsWith("file://") && ctx.onOpenFile && ctx.topicId) {
         return (
           <button
             type="button"
             className="md-file-ref is-link"
             title={title || `预览 ${href}`}
-            onClick={() => onOpenFile(href)}
+            onClick={() => ctx.onOpenFile?.(href)}
           >
             <FileText size={11.5} className="md-file-ref-icon" />
             <span>{children}</span>
@@ -341,7 +346,8 @@ function MarkdownContentInner({
     },
 
     img({ src, alt, title }) {
-      const resolved = resolveImageSrc(src, topicId);
+      const ctx = ctxRef.current;
+      const resolved = resolveImageSrc(src, ctx.topicId);
       if (!resolved) return null;
       return (
         <img
@@ -350,11 +356,61 @@ function MarkdownContentInner({
           title={title}
           loading="lazy"
           className="md-img"
-          onClick={() => setLightboxImg({ src: resolved, alt: alt ?? title })}
+          onClick={() => ctx.setLightboxImg({ src: resolved, alt: alt ?? title })}
         />
       );
     },
+  };
+}
+
+function MarkdownContentInner({
+  content,
+  topicId,
+  agents,
+  streaming = false,
+  compact = false,
+  onOpenFile,
+  onFillComposer,
+  onSendPrompt,
+}: MarkdownContentProps) {
+  const [lightboxImg, setLightboxImg] = useState<{ src: string; alt?: string } | null>(null);
+
+  const { presets } = useUIStyle();
+  const preprocessed = useMemo(
+    () => preprocessMarkdown(content, streaming),
+    [content, streaming],
+  );
+  const mentionAliasTable = useMemo(
+    () => buildMentionAliasTable(agents ?? [], presets, { includeUnavailable: true }),
+    [agents, presets],
+  );
+
+  const ctxRef = useRef<MarkdownRenderContext>({
+    topicId,
+    streaming,
+    mentionAliasTable,
+    onOpenFile,
+    onFillComposer,
+    onSendPrompt,
+    setLightboxImg,
   });
+  ctxRef.current = {
+    topicId,
+    streaming,
+    mentionAliasTable,
+    onOpenFile,
+    onFillComposer,
+    onSendPrompt,
+    setLightboxImg,
+  };
+
+  const components = useMemo(
+    () => ({
+      closed: createMarkdownComponents(ctxRef, false),
+      unclosed: createMarkdownComponents(ctxRef, true),
+    }),
+    [],
+  );
 
   if (preprocessed.segments.length === 0) return null;
 
@@ -377,9 +433,9 @@ function MarkdownContentInner({
         return (
           <ReactMarkdown
             key={`md-${idx}`}
-            remarkPlugins={remarkPlugins}
-            rehypePlugins={rehypePlugins}
-            components={buildComponents(Boolean(seg.unclosedFence))}
+            remarkPlugins={REMARK_PLUGINS}
+            rehypePlugins={REHYPE_PLUGINS}
+            components={seg.unclosedFence ? components.unclosed : components.closed}
           >
             {seg.text}
           </ReactMarkdown>

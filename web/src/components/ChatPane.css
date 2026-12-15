@@ -345,6 +345,30 @@
   gap: 20px;
 }
 
+.timeline-history-gate {
+  display: flex;
+  justify-content: center;
+  padding: 2px 0 4px;
+}
+
+.timeline-history-btn {
+  border: 1px solid var(--hairline);
+  background: var(--subtle);
+  color: var(--ink-3);
+  font-size: 12px;
+  line-height: 1.4;
+  padding: 5px 14px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: color 0.14s ease, border-color 0.14s ease, background-color 0.14s ease;
+}
+
+.timeline-history-btn:hover {
+  color: var(--ink-2);
+  border-color: var(--hairline-strong);
+  background: var(--hover);
+}
+
 .msg-block {
   display: flex;
   flex-direction: column;

@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import {
   Brain,
   Check,
@@ -805,7 +805,7 @@ export interface ProcessStepsProps {
   showFooterMeta?: boolean;
 }
 
-export function ProcessSteps({
+export const ProcessSteps = memo(function ProcessSteps({
   message,
   topicId,
   agents,
@@ -896,4 +896,4 @@ export function ProcessSteps({
       )}
     </div>
   );
-}
+});

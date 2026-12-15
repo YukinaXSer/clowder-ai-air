@@ -173,6 +173,10 @@ export const RichComposerInput = forwardRef<RichComposerHandle, RichComposerInpu
       if (!root) return;
       const offsets = getTextOffsetsFromSelection(root);
       if (offsets) {
+        const prev = lastSelectionRef.current;
+        if (offsets.start === prev.start && offsets.end === prev.end) {
+          return;
+        }
         lastSelectionRef.current = offsets;
         onSelectionChange(offsets);
         setCaretTick((t) => (t + 1) & 0x7fffffff);

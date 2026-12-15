@@ -18,11 +18,11 @@ import {
 } from "../lib/newTopicPrefs";
 import { getStyleCopy, useUIStyle } from "../lib/uiStyle";
 import { pickRecentWorks } from "../lib/works";
+import { NEW_TOPIC_DRAFT_KEY } from "../lib/draftStore";
 import {
   Composer,
   extractDroppedFiles,
   type ComposerHandle,
-  type TopicDraft,
 } from "./Composer";
 import { FolderPickerPopover, shortenHomePath } from "./FolderPickerPopover";
 import { LeadRoster } from "./LeadRoster";
@@ -34,9 +34,7 @@ interface NewTopicDraftProps {
   agents: Agent[];
   topics?: Topic[];
   works: Work[];
-  draft: TopicDraft;
   focusTick?: number;
-  onDraftChange: (updater: TopicDraft | ((prev: TopicDraft) => TopicDraft)) => void;
   onRegisterProjectPath: (dirPath: string) => Promise<Project>;
   onAgentsChanged?: () => Promise<void>;
   onOpenMemberSettings?: () => void;
@@ -62,9 +60,7 @@ export function NewTopicDraft({
   agents,
   topics = [],
   works,
-  draft,
   focusTick = 0,
-  onDraftChange,
   onRegisterProjectPath,
   onAgentsChanged,
   onOpenMemberSettings,
@@ -314,11 +310,10 @@ export function NewTopicDraft({
           <Composer
             ref={composerRef}
             variant="draft"
+            draftKey={NEW_TOPIC_DRAFT_KEY}
             autoFocus
             leadAgentId={leadAgentId}
             agents={agents}
-            draft={draft}
-            onDraftChange={onDraftChange}
             notice={dropNotice}
             onClearNotice={() => setDropNotice("")}
             onSend={async (content, attachmentIds) => {

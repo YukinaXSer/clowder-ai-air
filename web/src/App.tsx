@@ -6,7 +6,11 @@ import {
   type TopicCenterTabs,
 } from "./components/CenterTabViewer";
 import { ChatPane } from "./components/ChatPane";
-import { EMPTY_DRAFT, type DraftAttachment, type TopicDraft } from "./components/Composer";
+import {
+  NEW_TOPIC_DRAFT_KEY,
+  deleteTopicDraft,
+  updateTopicDraft,
+} from "./lib/draftStore";
 import { DataView } from "./components/DataView";
 import { LibraryView } from "./components/LibraryView";
 import { SchedulesView } from "./components/SchedulesView";
@@ -77,53 +81,6 @@ import {
   type FocusContext,
   type NotificationPrefs,
 } from "./lib/notifications";
-
-const DRAFTS_STORAGE_KEY = "clowder-drafts-v1";
-const NEW_TOPIC_DRAFT_KEY = "__new__";
-
-function loadPersistedDrafts(): Record<string, TopicDraft> {
-  try {
-    const raw = sessionStorage.getItem(DRAFTS_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as Record<string, { text?: string; attachments?: DraftAttachment[] }>;
-    if (!parsed || typeof parsed !== "object") return {};
-    const out: Record<string, TopicDraft> = {};
-    for (const [key, val] of Object.entries(parsed)) {
-      const text = typeof val?.text === "string" ? val.text : "";
-      const atts: DraftAttachment[] = Array.isArray(val?.attachments)
-        ? val.attachments
-            .filter((a) => a && a.status === "ready" && a.server?.id)
-            .map((a) => ({
-              ...a,
-              previewUrl: a.server?.isImage ? a.server.url : undefined,
-            }))
-        : [];
-      if (text || atts.length > 0) {
-        out[key] = { text, attachments: atts };
-      }
-    }
-    return out;
-  } catch {
-    return {};
-  }
-}
-
-function persistDrafts(drafts: Record<string, TopicDraft>) {
-  try {
-    const compact: Record<string, TopicDraft> = {};
-    for (const [key, d] of Object.entries(drafts)) {
-      const readyAtts = d.attachments
-        .filter((a) => a.status === "ready" && a.server?.id)
-        .map(({ pastedText: _omit, ...rest }) => rest);
-      if (d.text || readyAtts.length > 0) {
-        compact[key] = { text: d.text, attachments: readyAtts };
-      }
-    }
-    sessionStorage.setItem(DRAFTS_STORAGE_KEY, JSON.stringify(compact));
-  } catch {
-    // ignore storage quota errors
-  }
-}
 
 function makeWatchClientId(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -205,7 +162,6 @@ export function App() {
   const [activeAgents, setActiveAgents] = useState<string[]>([]);
   const [sceneOpen, setSceneOpen] = useState(false);
   const [refPickerOpen, setRefPickerOpen] = useState(false);
-  const [draftsByKey, setDraftsByKey] = useState<Record<string, TopicDraft>>(loadPersistedDrafts);
   const [centerTabsByTopic, setCenterTabsByTopic] = useState<Record<string, TopicCenterTabs>>({});
 
   const upsertCenterTab = useCallback((topicId: string, nextTab: CenterTab) => {
@@ -257,27 +213,6 @@ export function App() {
       };
     });
   }, []);
-
-  useEffect(() => {
-    persistDrafts(draftsByKey);
-  }, [draftsByKey]);
-
-  const updateDraftForKey = useCallback(
-    (key: string, updater: TopicDraft | ((prev: TopicDraft) => TopicDraft)) => {
-      setDraftsByKey((prev) => {
-        const current = prev[key] ?? EMPTY_DRAFT;
-        const next = typeof updater === "function" ? updater(current) : updater;
-        if (!next.text && next.attachments.length === 0) {
-          if (!(key in prev)) return prev;
-          const copy = { ...prev };
-          delete copy[key];
-          return copy;
-        }
-        return { ...prev, [key]: next };
-      });
-    },
-    [],
-  );
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>("general");
@@ -593,13 +528,13 @@ export function App() {
     (w: Work, ver: WorkVersion) => {
       const refText = `关于作品「${w.title}」（slug: \`${w.slug}\`, v${ver.version}）：`;
       if (w.topicId) {
-        updateDraftForKey(w.topicId, (prev) => ({
+        updateTopicDraft(w.topicId, (prev) => ({
           ...prev,
           text: prev.text ? `${prev.text}\n${refText}` : refText,
         }));
         openTopicById(w.topicId);
       } else {
-        updateDraftForKey(NEW_TOPIC_DRAFT_KEY, (prev) => ({
+        updateTopicDraft(NEW_TOPIC_DRAFT_KEY, (prev) => ({
           ...prev,
           text: prev.text ? `${prev.text}\n${refText}` : refText,
         }));
@@ -611,7 +546,7 @@ export function App() {
         setNewTopicFocusTick((t) => t + 1);
       }
     },
-    [openTopicById, updateDraftForKey],
+    [openTopicById],
   );
 
   const showArchiveToast = useCallback((topicId: string, title: string) => {
@@ -1266,12 +1201,7 @@ export function App() {
   const handleDeleteTopicPermanently = async (topicId: string) => {
     await api.deleteTopic(topicId);
     deleteTopicScrollSnapshot(topicId);
-    setDraftsByKey((prev) => {
-      if (!(topicId in prev)) return prev;
-      const copy = { ...prev };
-      delete copy[topicId];
-      return copy;
-    });
+    deleteTopicDraft(topicId);
     setCenterTabsByTopic((prev) => {
       if (!(topicId in prev)) return prev;
       const copy = { ...prev };
@@ -1413,14 +1343,12 @@ export function App() {
               agents={agents}
               activeAgents={activeAgents}
               sceneOpen={sceneOpen}
-              draft={draftsByKey[activeTopic.id] ?? EMPTY_DRAFT}
               centerTabs={centerTabsByTopic[activeTopic.id] ?? EMPTY_TOPIC_TABS}
               onSelectCenterTab={(tabId) => selectCenterTab(activeTopic.id, tabId)}
               onCloseCenterTab={(tabId) => closeCenterTab(activeTopic.id, tabId)}
               onOpenFileTab={(fileRef) =>
                 upsertCenterTab(activeTopic.id, makeFileCenterTab(fileRef, activeTopic.projects))
               }
-              onDraftChange={(updater) => updateDraftForKey(activeTopic.id, updater)}
               onToggleScene={() => setSceneOpen((v) => !v)}
               onOpenFilesPanel={(openAttachPicker = false) => {
                 setSceneOpen(true);
@@ -1510,7 +1438,7 @@ export function App() {
                   upsertCenterTab(activeTopic.id, makeFileCenterTab(fileRef, activeTopic.projects))
                 }
                 onQuoteFile={(refText) => {
-                  updateDraftForKey(activeTopic.id, (prev) => ({
+                  updateTopicDraft(activeTopic.id, (prev) => ({
                     ...prev,
                     text: `${prev.text}${prev.text && !prev.text.endsWith(" ") && !prev.text.endsWith("\n") ? " " : ""}${refText} `,
                   }));
@@ -1526,9 +1454,7 @@ export function App() {
             agents={agents}
             topics={topics}
             works={works}
-            draft={draftsByKey[NEW_TOPIC_DRAFT_KEY] ?? EMPTY_DRAFT}
             focusTick={newTopicFocusTick}
-            onDraftChange={(updater) => updateDraftForKey(NEW_TOPIC_DRAFT_KEY, updater)}
             onRegisterProjectPath={handleRegisterProjectPath}
             onAgentsChanged={refreshAgents}
             onOpenMemberSettings={() => {

@@ -1,7 +1,7 @@
 import DOMPurify from "dompurify";
 import hljs from "highlight.js/lib/common";
 import { Check, ChevronDown, ChevronUp, Code2, Copy, Eye, Maximize2, X } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import { HtmlVisualFrame } from "./HtmlVisualFrame";
 import { MermaidBlock } from "./MermaidBlock";
 
@@ -207,7 +207,7 @@ function DiffBlock({ code }: { code: string }) {
   );
 }
 
-export function CodeBlock({
+export const CodeBlock = memo(function CodeBlock({
   className,
   meta,
   code,
@@ -312,4 +312,4 @@ export function CodeBlock({
       )}
     </div>
   );
-}
+});
