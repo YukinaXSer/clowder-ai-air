@@ -8,6 +8,8 @@ LDFLAGS := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.bui
 INSTALL_DIR ?= $(HOME)/.local/bin
 WAILS3  := go run github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
 HOST_ARCH := $(shell go env GOARCH)
+MAC_ARCH ?= $(HOST_ARCH)
+MAC_CLANG_ARCH := $(if $(filter amd64,$(MAC_ARCH)),x86_64,$(MAC_ARCH))
 WIN_ARCH ?= amd64
 LINUX_ARCH ?= amd64
 
@@ -35,10 +37,12 @@ run:
 
 desktop-macos: build-web
 	mkdir -p bin
-	MACOSX_DEPLOYMENT_TARGET=13.0 CGO_CFLAGS="-mmacosx-version-min=13.0" CGO_LDFLAGS="-mmacosx-version-min=13.0" \
+	MACOSX_DEPLOYMENT_TARGET=13.0 CGO_ENABLED=1 GOOS=darwin GOARCH=$(MAC_ARCH) \
+		CGO_CFLAGS="-mmacosx-version-min=13.0 -arch $(MAC_CLANG_ARCH)" \
+		CGO_LDFLAGS="-mmacosx-version-min=13.0 -arch $(MAC_CLANG_ARCH)" \
 		go build -tags production -trimpath -ldflags "$(LDFLAGS)" -o "bin/clowder-desktop" ./cmd/clowder-desktop
-	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o "bin/clowder" ./cmd/clowder
-	rm -rf "bin/Clowder AI.app" "bin/dmg-stage" "bin/Clowder-AI-darwin-$(HOST_ARCH).dmg"
+	CGO_ENABLED=0 GOOS=darwin GOARCH=$(MAC_ARCH) go build -trimpath -ldflags "$(LDFLAGS)" -o "bin/clowder" ./cmd/clowder
+	rm -rf "bin/Clowder AI.app" "bin/dmg-stage" "bin/Clowder-AI-darwin-$(MAC_ARCH).dmg"
 	mkdir -p "bin/Clowder AI.app/Contents/MacOS" "bin/Clowder AI.app/Contents/Resources/bin"
 	sed 's/__VERSION__/$(APP_VERSION)/g' build/desktop/darwin/Info.plist > "bin/Clowder AI.app/Contents/Info.plist"
 	cp build/desktop/darwin/icons.icns "bin/Clowder AI.app/Contents/Resources/icons.icns"
@@ -50,9 +54,9 @@ desktop-macos: build-web
 	mkdir -p "bin/dmg-stage"
 	cp -R "bin/Clowder AI.app" "bin/dmg-stage/"
 	ln -s /Applications "bin/dmg-stage/Applications"
-	hdiutil create -volname "Clowder AI" -srcfolder "bin/dmg-stage" -ov -format UDZO "bin/Clowder-AI-darwin-$(HOST_ARCH).dmg"
+	hdiutil create -volname "Clowder AI" -srcfolder "bin/dmg-stage" -ov -format UDZO "bin/Clowder-AI-darwin-$(MAC_ARCH).dmg"
 	rm -rf "bin/dmg-stage"
-	@echo "Built bin/Clowder AI.app and bin/Clowder-AI-darwin-$(HOST_ARCH).dmg"
+	@echo "Built bin/Clowder AI.app and bin/Clowder-AI-darwin-$(MAC_ARCH).dmg"
 
 install-desktop-macos: desktop-macos
 	rm -rf "/Applications/.Clowder AI.app.new"

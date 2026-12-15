@@ -104,10 +104,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-14
+          - os: macos-latest
             platform: darwin
             arch: arm64
-          - os: macos-13
+          - os: macos-latest
             platform: darwin
             arch: amd64
           - os: windows-latest
@@ -162,7 +162,7 @@ jobs:
           set -euo pipefail
           SHORT_SHA="${COMMIT:0:7}"
           APP_VER="${TAG#v}"
-          make desktop-macos VERSION="${TAG}" APP_VERSION="${APP_VER}" COMMIT="${SHORT_SHA}"
+          make desktop-macos VERSION="${TAG}" APP_VERSION="${APP_VER}" COMMIT="${SHORT_SHA}" MAC_ARCH="${{ matrix.arch }}"
           OUT="Clowder-AI_${TAG}_darwin_${{ matrix.arch }}.dmg"
           mv "bin/Clowder-AI-darwin-${{ matrix.arch }}.dmg" "bin/${OUT}"
           (cd bin && shasum -a 256 "${OUT}" > "${OUT}.sha256")
