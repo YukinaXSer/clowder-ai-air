@@ -16,11 +16,13 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	clowderruntime "github.com/liu-zhengdong/clowder-ai/internal/runtime"
 )
 
 // Manager owns the single-holder multi-account credential vault (<dataDir>/accounts.json),
 // live host synchronization, atomic switching, Magpie import, per-account quota probing,
-// and optional auto-switch on quota exhaustion.
+// and optional auto-switch across every built-in CLI registered in runtime.BuiltinSpecs().
 type Manager struct {
 	vaultPath string
 
@@ -28,12 +30,25 @@ type Manager struct {
 	quotas      map[string]AccountQuota
 	onSwitchFns []func(adapter string)
 
+	drivers      map[string]AccountDriver
+	adapterOrder map[string]int
+
 	httpClient          *http.Client
 	codexBaseURL        string
 	claudeBaseURL       string
+	kimiBaseURL         string
+	deepseekBaseURL     string
 	codexHomeFn         func() string
 	claudeDirFn         func() string
 	claudeProfilePathFn func() string
+	agyTokenPathFn      func() string
+	grokHomeFn          func() string
+	devinCredPathFn     func() string
+	kimiHomeFn          func() string
+	geminiHomeFn        func() string
+	dshHomeFn           func() string
+	opencodeAuthPathFn  func() string
+	piAgentDirFn        func() string
 	magpieLoginsPathFn  func() string
 	allowKeychain       bool
 	runCmdFn            func(ctx context.Context, dir string, env []string, name string, args ...string) ([]byte, []byte, error)
@@ -75,22 +90,70 @@ func runCmdDefault(ctx context.Context, dir string, env []string, name string, a
 }
 
 func NewManager(vaultPath string) *Manager {
+	drivers := map[string]AccountDriver{}
+	for _, d := range BuiltinDrivers() {
+		drivers[d.ID()] = d
+	}
+	order := map[string]int{}
+	for idx, sp := range clowderruntime.BuiltinSpecs() {
+		order[sp.ID] = idx
+	}
+
 	m := &Manager{
-		vaultPath:     vaultPath,
-		quotas:        map[string]AccountQuota{},
-		httpClient:    &http.Client{Timeout: 12 * time.Second},
-		codexBaseURL:  "https://chatgpt.com/backend-api",
-		claudeBaseURL: "https://api.anthropic.com",
-		codexHomeFn:   defaultCodexHome,
-		claudeDirFn:   defaultClaudeDir,
+		vaultPath:          vaultPath,
+		quotas:             map[string]AccountQuota{},
+		drivers:            drivers,
+		adapterOrder:       order,
+		httpClient:         &http.Client{Timeout: 12 * time.Second},
+		codexBaseURL:       "https://chatgpt.com/backend-api",
+		claudeBaseURL:      "https://api.anthropic.com",
+		kimiBaseURL:        "https://api.kimi.com/coding/v1",
+		deepseekBaseURL:    "https://api.deepseek.com",
+		codexHomeFn:        defaultCodexHome,
+		claudeDirFn:        defaultClaudeDir,
+		agyTokenPathFn:     defaultAgyTokenPath,
+		grokHomeFn:         defaultGrokHome,
+		devinCredPathFn:    defaultDevinCredPath,
+		kimiHomeFn:         defaultKimiHome,
+		geminiHomeFn:       defaultGeminiHome,
+		dshHomeFn:          defaultDSHHome,
+		opencodeAuthPathFn: defaultOpenCodeAuthPath,
+		piAgentDirFn:       defaultPiAgentDir,
 		magpieLoginsPathFn: defaultMagpieLoginsPath,
-		allowKeychain: true,
-		runCmdFn:      runCmdDefault,
+		allowKeychain:      true,
+		runCmdFn:           runCmdDefault,
 	}
 	m.claudeProfilePathFn = func() string {
 		return defaultClaudeProfilePath(m.claudeDirFn())
 	}
 	return m
+}
+
+// Driver returns the registered AccountDriver for an adapter ID.
+func (m *Manager) Driver(adapter string) (AccountDriver, bool) {
+	d, ok := m.drivers[strings.ToLower(strings.TrimSpace(adapter))]
+	return d, ok
+}
+
+// Capabilities returns the ordered capability catalog for EVERY built-in CLI in runtime.BuiltinSpecs().
+func (m *Manager) Capabilities() []AdapterCapability {
+	specs := clowderruntime.BuiltinSpecs()
+	out := make([]AdapterCapability, 0, len(specs))
+	for _, sp := range specs {
+		inst := isHarnessInstalled(sp)
+		if d, ok := m.drivers[sp.ID]; ok {
+			out = append(out, d.Capability(sp, inst))
+		} else {
+			out = append(out, AdapterCapability{
+				ID:                sp.ID,
+				Label:             sp.Label,
+				Installed:         inst,
+				Supported:         false,
+				UnsupportedReason: "尚未注册该 CLI 的多账号驱动",
+			})
+		}
+	}
+	return out
 }
 
 // OnSwitch registers a callback fired whenever an adapter switches active account.
@@ -114,19 +177,18 @@ func (m *Manager) notifySwitch(adapter string) {
 func (m *Manager) readVaultLocked() VaultFile {
 	v := VaultFile{
 		Version:    1,
-		AutoSwitch: map[string]bool{AdapterCodex: false, AdapterClaude: false},
+		AutoSwitch: map[string]bool{},
 		Accounts:   []Account{},
+	}
+	for _, sp := range clowderruntime.BuiltinSpecs() {
+		v.AutoSwitch[sp.ID] = false
 	}
 	raw, err := os.ReadFile(m.vaultPath)
 	if err != nil || len(bytes.TrimSpace(raw)) == 0 {
 		return v
 	}
 	if err := json.Unmarshal(raw, &v); err != nil {
-		return VaultFile{
-			Version:    1,
-			AutoSwitch: map[string]bool{AdapterCodex: false, AdapterClaude: false},
-			Accounts:   []Account{},
-		}
+		v = VaultFile{Version: 1, AutoSwitch: map[string]bool{}, Accounts: []Account{}}
 	}
 	if v.Version == 0 {
 		v.Version = 1
@@ -134,9 +196,9 @@ func (m *Manager) readVaultLocked() VaultFile {
 	if v.AutoSwitch == nil {
 		v.AutoSwitch = map[string]bool{}
 	}
-	for _, adp := range []string{AdapterCodex, AdapterClaude} {
-		if _, ok := v.AutoSwitch[adp]; !ok {
-			v.AutoSwitch[adp] = false
+	for _, sp := range clowderruntime.BuiltinSpecs() {
+		if _, ok := v.AutoSwitch[sp.ID]; !ok {
+			v.AutoSwitch[sp.ID] = false
 		}
 	}
 	return v
@@ -178,12 +240,8 @@ func upsertAccount(list []Account, incoming Account) ([]Account, Account) {
 	for i := range list {
 		if list[i].Adapter == incoming.Adapter &&
 			(list[i].ID == incoming.ID || strings.EqualFold(list[i].User, incoming.User)) {
-			// Preserve user-owned metadata (ID, Alias, InPool) while updating fresher credentials.
 			existing := list[i]
-			if existing.Alias != "" && incoming.Alias == "" {
-				incoming.Alias = existing.Alias
-			}
-			if existing.Alias != "" && incoming.Source == "live" {
+			if existing.Alias != "" && (incoming.Alias == "" || incoming.Source == "live") {
 				incoming.Alias = existing.Alias
 			}
 			incoming.ID = existing.ID
@@ -211,80 +269,20 @@ func upsertAccount(list []Account, incoming Account) ([]Account, Account) {
 	return list, incoming
 }
 
-// syncLiveLocked discovers the host CLI's currently signed-in Codex and Claude accounts,
-// persisting the latest rotated tokens back into the vault and returning live account IDs per adapter.
+// syncLiveLocked discovers the host CLI's currently signed-in accounts across EVERY registered driver.
 func (m *Manager) syncLiveLocked(ctx context.Context, v *VaultFile) (liveIDs map[string]string, changed bool) {
 	liveIDs = map[string]string{}
-	now := time.Now().UTC()
-
-	// 1. Codex live (~/.codex/auth.json or Keychain)
-	if raw, ok := m.readCodexLiveRaw(ctx, m.codexHomeFn()); ok {
-		if id, _, parsed := parseCodexAuth(raw); parsed {
-			accID := stableAccountID(AdapterCodex, id.User)
-			inc := Account{
-				ID:       accID,
-				Adapter:  AdapterCodex,
-				User:     id.User,
-				Email:    id.Email,
-				Plan:     id.Plan,
-				Until:    id.Until,
-				Source:   "live",
-				AuthKind: AuthKindOAuth,
-				InPool:   true,
-				Lapsed:   "",
-				SeenAt:   now,
-				Auth:     json.RawMessage(raw),
-			}
-			var saved Account
-			v.Accounts, saved = upsertAccount(v.Accounts, inc)
-			liveIDs[AdapterCodex] = saved.ID
-			changed = true
+	for _, sp := range clowderruntime.BuiltinSpecs() {
+		drv, ok := m.drivers[sp.ID]
+		if !ok {
+			continue
 		}
-	}
-
-	// 2. Claude live (setup-token override in settings.json OR OAuth credentials + .claude.json)
-	claudeDir := m.claudeDirFn()
-	if tok := m.readClaudeSettingsToken(claudeDir); tok != "" {
-		authBytes, _ := json.Marshal(map[string]string{"setupToken": tok})
-		if user, email, plan, kind, _, parsed := parseClaudeAuthAndProfile(authBytes, nil); parsed {
-			inc := Account{
-				ID:       stableAccountID(AdapterClaude, user),
-				Adapter:  AdapterClaude,
-				User:     user,
-				Email:    email,
-				Plan:     plan,
-				Source:   "setup-token",
-				AuthKind: kind,
-				InPool:   true,
-				SeenAt:   now,
-				Auth:     authBytes,
-			}
+		found, activeID := drv.ReadLive(ctx, m)
+		for _, inc := range found {
 			var saved Account
 			v.Accounts, saved = upsertAccount(v.Accounts, inc)
-			liveIDs[AdapterClaude] = saved.ID
-			changed = true
-		}
-	}
-	if authRaw, profRaw, ok := m.readClaudeOAuthLive(ctx, claudeDir, false); ok {
-		if user, email, plan, kind, _, parsed := parseClaudeAuthAndProfile(authRaw, profRaw); parsed {
-			inc := Account{
-				ID:       stableAccountID(AdapterClaude, user),
-				Adapter:  AdapterClaude,
-				User:     user,
-				Email:    email,
-				Plan:     plan,
-				Source:   "live",
-				AuthKind: kind,
-				InPool:   true,
-				Lapsed:   "",
-				SeenAt:   now,
-				Auth:     authRaw,
-				Profile:  profRaw,
-			}
-			var saved Account
-			v.Accounts, saved = upsertAccount(v.Accounts, inc)
-			if liveIDs[AdapterClaude] == "" {
-				liveIDs[AdapterClaude] = saved.ID
+			if activeID != "" && (inc.ID == activeID || saved.ID == activeID) {
+				liveIDs[sp.ID] = saved.ID
 			}
 			changed = true
 		}
@@ -292,7 +290,7 @@ func (m *Manager) syncLiveLocked(ctx context.Context, v *VaultFile) (liveIDs map
 	return liveIDs, changed
 }
 
-// List syncs live CLI accounts and returns the secret-free view of all remembered accounts.
+// List syncs live CLI accounts across all drivers and returns the secret-free snapshot.
 func (m *Manager) List(ctx context.Context) ListSnapshot {
 	m.mu.Lock()
 	v := m.readVaultLocked()
@@ -312,8 +310,16 @@ func (m *Manager) List(ctx context.Context) ListSnapshot {
 		views = append(views, av)
 	}
 	sort.SliceStable(views, func(i, j int) bool {
-		if views[i].Adapter != views[j].Adapter {
-			return adapterOrder(views[i].Adapter) < adapterOrder(views[j].Adapter)
+		oi, okI := m.adapterOrder[views[i].Adapter]
+		if !okI {
+			oi = 999
+		}
+		oj, okJ := m.adapterOrder[views[j].Adapter]
+		if !okJ {
+			oj = 999
+		}
+		if oi != oj {
+			return oi < oj
 		}
 		if views[i].Active != views[j].Active {
 			return views[i].Active
@@ -330,21 +336,11 @@ func (m *Manager) List(ctx context.Context) ListSnapshot {
 		autoCopy[k] = val
 	}
 	return ListSnapshot{
+		Adapters:          m.Capabilities(),
 		Accounts:          views,
 		AutoSwitch:        autoCopy,
 		MagpieAvailable:   magpieAvail,
 		MagpieImportCount: magpieCount,
-	}
-}
-
-func adapterOrder(a string) int {
-	switch a {
-	case AdapterCodex:
-		return 0
-	case AdapterClaude:
-		return 1
-	default:
-		return 9
 	}
 }
 
@@ -406,7 +402,6 @@ func (m *Manager) Switch(ctx context.Context, idOrQuery string) (AccountView, er
 
 	m.mu.Lock()
 	v := m.readVaultLocked()
-	// 1. Capture the host CLI's freshest live credentials BEFORE overwriting them!
 	liveIDs, _ := m.syncLiveLocked(ctx, &v)
 
 	idx := findAccountIndex(v.Accounts, q, "")
@@ -415,6 +410,11 @@ func (m *Manager) Switch(ctx context.Context, idOrQuery string) (AccountView, er
 		return AccountView{}, fmt.Errorf("未找到账号 %q", idOrQuery)
 	}
 	target := v.Accounts[idx]
+	drv, ok := m.drivers[target.Adapter]
+	if !ok {
+		m.mu.Unlock()
+		return AccountView{}, fmt.Errorf("暂不支持切换 %s 账号", target.Adapter)
+	}
 	if target.Lapsed != "" {
 		m.mu.Unlock()
 		return AccountView{}, fmt.Errorf("账号「%s」登录已失效，请重新登录后再切换", target.DisplayAlias())
@@ -431,33 +431,15 @@ func (m *Manager) Switch(ctx context.Context, idOrQuery string) (AccountView, er
 		return toAccountView(target, true, qSnap), nil
 	}
 
-	// Save outgoing live credentials to disk first so nothing can be lost if write fails.
+	// Save outgoing live credentials to disk first so nothing is lost on switch.
 	if err := m.writeVaultLocked(v); err != nil {
 		m.mu.Unlock()
 		return AccountView{}, fmt.Errorf("保存当前凭证快照失败: %w", err)
 	}
 
-	var writeErr error
-	switch target.Adapter {
-	case AdapterCodex:
-		writeErr = m.writeCodexLiveRaw(ctx, m.codexHomeFn(), target.Auth)
-	case AdapterClaude:
-		if target.AuthKind == AuthKindSetupToken {
-			_, _, _, _, tok, ok := parseClaudeAuthAndProfile(target.Auth, nil)
-			if !ok {
-				writeErr = errors.New("无效的 Claude setup-token")
-			} else {
-				writeErr = m.writeClaudeSettingsToken(m.claudeDirFn(), tok)
-			}
-		} else {
-			writeErr = m.writeClaudeOAuthLive(ctx, m.claudeDirFn(), target.Auth, target.Profile)
-		}
-	default:
-		writeErr = fmt.Errorf("暂不支持切换 %s 账号", target.Adapter)
-	}
-	if writeErr != nil {
+	if err := drv.WriteLive(ctx, m, target); err != nil {
 		m.mu.Unlock()
-		return AccountView{}, writeErr
+		return AccountView{}, err
 	}
 
 	v.Accounts[idx].InPool = true
@@ -534,8 +516,6 @@ func (m *Manager) Update(ctx context.Context, id string, patch UpdatePatch) (Acc
 }
 
 // Remove forgets an account from Clowder's vault (never revokes remote subscriptions).
-// If the account is currently active and another non-lapsed account exists for the same adapter,
-// it switches to the next available account first; if it is the only host live account, refuses to drop it.
 func (m *Manager) Remove(ctx context.Context, id string) error {
 	m.mu.Lock()
 	v := m.readVaultLocked()
@@ -581,10 +561,10 @@ func (m *Manager) Remove(ctx context.Context, id string) error {
 	return m.writeVaultLocked(v)
 }
 
-// SetAutoSwitch toggles automatic failover switching on quota exhaustion for an adapter.
+// SetAutoSwitch toggles automatic failover switching on quota exhaustion for any registered adapter.
 func (m *Manager) SetAutoSwitch(adapter string, enabled bool) (map[string]bool, error) {
 	adp := strings.ToLower(strings.TrimSpace(adapter))
-	if adp != AdapterCodex && adp != AdapterClaude {
+	if _, ok := m.drivers[adp]; !ok {
 		return nil, fmt.Errorf("不支持的适配器 %q", adapter)
 	}
 	m.mu.Lock()
@@ -601,145 +581,48 @@ func (m *Manager) SetAutoSwitch(adapter string, enabled bool) (map[string]bool, 
 	return cp, nil
 }
 
-// PrepareIsolatedLoginDir creates a temporary isolated config directory for signing in
-// an additional Codex or Claude account without touching the currently active host account.
+// PrepareIsolatedLoginDir delegates isolated temp login setup to the adapter's driver.
 func (m *Manager) PrepareIsolatedLoginDir(adapter string) (dir string, extraEnv map[string]string, stripEnv []string, err error) {
-	adp := strings.ToLower(strings.TrimSpace(adapter))
-	switch adp {
-	case AdapterCodex:
-		dir, err = os.MkdirTemp("", "clowder-codex-login-*")
-		if err != nil {
-			return "", nil, nil, err
-		}
-		// Force file-based auth.json inside the isolated dir so Keychain is never touched.
-		_ = os.WriteFile(filepath.Join(dir, "config.toml"), []byte("cli_auth_credentials_store = \"file\"\n"), 0o600)
-		return dir, map[string]string{
-			"CODEX_HOME": dir,
-		}, []string{"OPENAI_API_KEY", "CODEX_API_KEY"}, nil
-	case AdapterClaude:
-		dir, err = os.MkdirTemp("", "clowder-claude-login-*")
-		if err != nil {
-			return "", nil, nil, err
-		}
-		return dir, map[string]string{
-			"CLAUDE_CONFIG_DIR": dir,
-		}, []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"}, nil
-	default:
+	drv, ok := m.Driver(adapter)
+	if !ok {
 		return "", nil, nil, fmt.Errorf("暂不支持为 %s 添加多账号", adapter)
 	}
+	return drv.PrepareIsolatedLogin(m)
 }
 
-// ImportFromIsolatedDir reads newly authorized credentials from a temporary login directory
-// and saves them into the vault without disturbing the active live account.
+// ImportFromIsolatedDir reads newly authorized credentials from a temp login directory into the vault.
 func (m *Manager) ImportFromIsolatedDir(ctx context.Context, adapter, dir, alias string) (AccountView, error) {
-	adp := strings.ToLower(strings.TrimSpace(adapter))
-	now := time.Now().UTC()
-	alias = strings.TrimSpace(alias)
-
-	var inc Account
-	switch adp {
-	case AdapterCodex:
-		raw, err := os.ReadFile(filepath.Join(dir, "auth.json"))
-		if err != nil || len(bytes.TrimSpace(raw)) == 0 {
-			return AccountView{}, errors.New("未在登录目录检测到 Codex 凭证，请确认授权已完成")
-		}
-		id, _, ok := parseCodexAuth(raw)
-		if !ok {
-			return AccountView{}, errors.New("无法解析 Codex 登录凭证")
-		}
-		inc = Account{
-			ID:       stableAccountID(AdapterCodex, id.User),
-			Adapter:  AdapterCodex,
-			User:     id.User,
-			Email:    id.Email,
-			Alias:    alias,
-			Plan:     id.Plan,
-			Until:    id.Until,
-			Source:   "oauth",
-			AuthKind: AuthKindOAuth,
-			InPool:   true,
-			Lapsed:   "",
-			SeenAt:   now,
-			Auth:     bytes.TrimSpace(raw),
-		}
-	case AdapterClaude:
-		authRaw, profRaw, ok := m.readClaudeOAuthLive(ctx, dir, true)
-		if !ok {
-			return AccountView{}, errors.New("未在登录目录检测到 Claude 凭证，请确认授权已完成")
-		}
-		user, email, plan, kind, _, parsed := parseClaudeAuthAndProfile(authRaw, profRaw)
-		if !parsed {
-			return AccountView{}, errors.New("无法解析 Claude 登录凭证")
-		}
-		inc = Account{
-			ID:       stableAccountID(AdapterClaude, user),
-			Adapter:  AdapterClaude,
-			User:     user,
-			Email:    email,
-			Alias:    alias,
-			Plan:     plan,
-			Source:   "oauth",
-			AuthKind: kind,
-			InPool:   true,
-			Lapsed:   "",
-			SeenAt:   now,
-			Auth:     authRaw,
-			Profile:  profRaw,
-		}
-	default:
+	drv, ok := m.Driver(adapter)
+	if !ok {
 		return AccountView{}, fmt.Errorf("不支持的适配器 %q", adapter)
 	}
-
-	m.mu.Lock()
-	v := m.readVaultLocked()
-	liveIDs, _ := m.syncLiveLocked(ctx, &v)
-	var saved Account
-	v.Accounts, saved = upsertAccount(v.Accounts, inc)
-	if alias != "" {
-		for i := range v.Accounts {
-			if v.Accounts[i].ID == saved.ID {
-				v.Accounts[i].Alias = alias
-				saved = v.Accounts[i]
-				break
-			}
-		}
-	}
-	err := m.writeVaultLocked(v)
-	qSnap := m.quotas[saved.ID]
-	m.mu.Unlock()
+	inc, err := drv.ImportFromIsolatedDir(ctx, m, dir, alias)
 	if err != nil {
 		return AccountView{}, err
 	}
-	return toAccountView(saved, liveIDs[saved.Adapter] == saved.ID, qSnap), nil
+	return m.saveImportedAccount(ctx, inc, alias)
 }
 
-// AddClaudeSetupToken saves a long-lived `claude setup-token` (`sk-ant-oat01-...`) into the vault.
-func (m *Manager) AddClaudeSetupToken(ctx context.Context, token, alias string) (AccountView, error) {
-	tok := strings.TrimSpace(token)
-	if !isValidClaudeSetupToken(tok) {
-		return AccountView{}, errors.New("无效的 setup-token（应以 sk-ant-oat01- 开头）")
-	}
-	authBytes, _ := json.Marshal(map[string]string{"setupToken": tok})
-	user, email, plan, kind, _, ok := parseClaudeAuthAndProfile(authBytes, nil)
+// AddTokenAccount validates and stores a pasted token / API key / profile JSON for any supporting adapter.
+func (m *Manager) AddTokenAccount(ctx context.Context, adapter, token, alias string) (AccountView, error) {
+	drv, ok := m.Driver(adapter)
 	if !ok {
-		return AccountView{}, errors.New("无效的 setup-token")
+		return AccountView{}, fmt.Errorf("不支持的适配器 %q", adapter)
 	}
+	inc, err := drv.AddToken(ctx, m, token, alias)
+	if err != nil {
+		return AccountView{}, err
+	}
+	return m.saveImportedAccount(ctx, inc, alias)
+}
+
+// AddClaudeSetupToken is a convenience alias for AddTokenAccount(ctx, AdapterClaude, token, alias).
+func (m *Manager) AddClaudeSetupToken(ctx context.Context, token, alias string) (AccountView, error) {
+	return m.AddTokenAccount(ctx, AdapterClaude, token, alias)
+}
+
+func (m *Manager) saveImportedAccount(ctx context.Context, inc Account, alias string) (AccountView, error) {
 	alias = strings.TrimSpace(alias)
-	now := time.Now().UTC()
-	inc := Account{
-		ID:       stableAccountID(AdapterClaude, user),
-		Adapter:  AdapterClaude,
-		User:     user,
-		Email:    email,
-		Alias:    alias,
-		Plan:     plan,
-		Source:   "setup-token",
-		AuthKind: kind,
-		InPool:   true,
-		Lapsed:   "",
-		SeenAt:   now,
-		Auth:     authBytes,
-	}
 	m.mu.Lock()
 	v := m.readVaultLocked()
 	liveIDs, _ := m.syncLiveLocked(ctx, &v)
@@ -776,6 +659,22 @@ type magpieSavedLogin struct {
 	Hidden  string          `json:"hidden"`
 }
 
+func (m *Manager) matchMagpieEntry(e magpieSavedLogin) (Account, bool) {
+	if e.Hidden != "" || len(bytes.TrimSpace(e.Auth)) == 0 || string(bytes.TrimSpace(e.Auth)) == "null" {
+		return Account{}, false
+	}
+	for _, sp := range clowderruntime.BuiltinSpecs() {
+		drv, ok := m.drivers[sp.ID]
+		if !ok {
+			continue
+		}
+		if inc, matched := drv.ImportMagpieEntry(e); matched {
+			return inc, true
+		}
+	}
+	return Account{}, false
+}
+
 func (m *Manager) inspectMagpieImportable(existing []Account) (available bool, importable int) {
 	p := m.magpieLoginsPathFn()
 	if p == "" {
@@ -791,21 +690,18 @@ func (m *Manager) inspectMagpieImportable(existing []Account) (available bool, i
 	}
 	available = true
 	for _, e := range entries {
-		if e.Hidden != "" || len(bytes.TrimSpace(e.Auth)) == 0 || string(bytes.TrimSpace(e.Auth)) == "null" {
+		inc, matched := m.matchMagpieEntry(e)
+		if !matched {
 			continue
 		}
-		if e.Agent != AdapterCodex && e.Agent != AdapterClaude {
-			continue
-		}
-		if findAccountIndex(existing, e.User, e.Agent) < 0 {
+		if findAccountIndex(existing, inc.User, inc.Adapter) < 0 {
 			importable++
 		}
 	}
 	return available, importable
 }
 
-// ImportFromMagpie imports Codex and Claude accounts from ~/.config/magpie/logins.json
-// (skipping already-known accounts and hidden/unsupported entries).
+// ImportFromMagpie imports all supported CLI accounts from ~/.config/magpie/logins.json.
 func (m *Manager) ImportFromMagpie(ctx context.Context) (ImportResult, error) {
 	p := m.magpieLoginsPathFn()
 	if p == "" {
@@ -826,76 +722,14 @@ func (m *Manager) ImportFromMagpie(ctx context.Context) (ImportResult, error) {
 	_, _ = m.syncLiveLocked(ctx, &v)
 
 	var res ImportResult
-	now := time.Now().UTC()
 	for _, e := range entries {
-		if e.Hidden != "" || len(bytes.TrimSpace(e.Auth)) == 0 || string(bytes.TrimSpace(e.Auth)) == "null" {
+		inc, matched := m.matchMagpieEntry(e)
+		if !matched {
 			continue
 		}
-		if e.Agent != AdapterCodex && e.Agent != AdapterClaude {
+		if findAccountIndex(v.Accounts, inc.User, inc.Adapter) >= 0 {
+			res.Skipped++
 			continue
-		}
-		var inc Account
-		switch e.Agent {
-		case AdapterCodex:
-			id, _, ok := parseCodexAuth(e.Auth)
-			if !ok {
-				continue
-			}
-			user := id.User
-			if user == "" {
-				user = strings.TrimSpace(e.User)
-			}
-			if findAccountIndex(v.Accounts, user, AdapterCodex) >= 0 {
-				res.Skipped++
-				continue
-			}
-			plan := id.Plan
-			if plan == "" {
-				plan = normalizeCodexPlan(e.Plan)
-			}
-			inc = Account{
-				ID:       stableAccountID(AdapterCodex, user),
-				Adapter:  AdapterCodex,
-				User:     user,
-				Email:    id.Email,
-				Plan:     plan,
-				Until:    id.Until,
-				Source:   "magpie",
-				AuthKind: AuthKindOAuth,
-				InPool:   true,
-				Lapsed:   strings.TrimSpace(e.Lapsed),
-				SeenAt:   now,
-				Auth:     e.Auth,
-			}
-		case AdapterClaude:
-			user, email, plan, kind, _, ok := parseClaudeAuthAndProfile(e.Auth, e.Profile)
-			if !ok {
-				continue
-			}
-			if user == "" {
-				user = strings.TrimSpace(e.User)
-			}
-			if findAccountIndex(v.Accounts, user, AdapterClaude) >= 0 {
-				res.Skipped++
-				continue
-			}
-			if plan == "" {
-				plan = e.Plan
-			}
-			inc = Account{
-				ID:       stableAccountID(AdapterClaude, user),
-				Adapter:  AdapterClaude,
-				User:     user,
-				Email:    email,
-				Plan:     plan,
-				Source:   "magpie",
-				AuthKind: kind,
-				InPool:   true,
-				Lapsed:   strings.TrimSpace(e.Lapsed),
-				SeenAt:   now,
-				Auth:     e.Auth,
-				Profile:  e.Profile,
-			}
 		}
 		var saved Account
 		v.Accounts, saved = upsertAccount(v.Accounts, inc)
@@ -911,7 +745,7 @@ func (m *Manager) ImportFromMagpie(ctx context.Context) (ImportResult, error) {
 	return res, nil
 }
 
-// ProbeQuota fetches live rate-limit windows for a single account ID and caches them.
+// ProbeQuota fetches live rate-limit/balance windows for a single account ID via its driver.
 func (m *Manager) ProbeQuota(ctx context.Context, id string) (AccountView, error) {
 	m.mu.Lock()
 	v := m.readVaultLocked()
@@ -926,19 +760,14 @@ func (m *Manager) ProbeQuota(ctx context.Context, id string) (AccountView, error
 	}
 	acc := v.Accounts[idx]
 	isActive := liveIDs[acc.Adapter] == acc.ID
+	drv, ok := m.drivers[acc.Adapter]
 	m.mu.Unlock()
-
-	now := time.Now().UTC()
-	var q AccountQuota
-	var markLapsed bool
-	switch acc.Adapter {
-	case AdapterCodex:
-		q, markLapsed = m.probeCodexAccountQuota(ctx, acc, now)
-	case AdapterClaude:
-		q, markLapsed = m.probeClaudeAccountQuota(ctx, acc, now)
-	default:
+	if !ok {
 		return AccountView{}, fmt.Errorf("暂不支持查询 %s 额度", acc.Adapter)
 	}
+
+	now := time.Now().UTC()
+	q, markLapsed := drv.ProbeQuota(ctx, m, acc, isActive, now)
 
 	m.mu.Lock()
 	v = m.readVaultLocked()
@@ -957,7 +786,6 @@ func (m *Manager) ProbeQuota(ctx context.Context, id string) (AccountView, error
 		_ = m.writeVaultLocked(v)
 		acc = v.Accounts[i]
 	}
-	// Preserve previous good windows on transient non-auth errors so UI never blanks out.
 	if q.Error != "" && !markLapsed {
 		if prev, had := m.quotas[acc.ID]; had && len(prev.Windows) > 0 && len(q.Windows) == 0 {
 			prev.Error = q.Error
@@ -989,11 +817,10 @@ func (m *Manager) ProbeAll(ctx context.Context) ListSnapshot {
 }
 
 // MaybeAutoSwitch checks whether auto-switch is enabled for adapter and whether the active
-// account's cached quota is exhausted (>= 100%). If so, atomically switches to the next
-// in-pool account with available headroom and returns its AccountView.
+// account's quota is exhausted (>= 100%). If so, atomically switches to the next in-pool account with headroom.
 func (m *Manager) MaybeAutoSwitch(ctx context.Context, adapter string) (switchedTo *AccountView, switched bool) {
 	adp := strings.ToLower(strings.TrimSpace(adapter))
-	if adp != AdapterCodex && adp != AdapterClaude {
+	if _, ok := m.drivers[adp]; !ok {
 		return nil, false
 	}
 
@@ -1012,7 +839,6 @@ func (m *Manager) MaybeAutoSwitch(ctx context.Context, adapter string) (switched
 	activeQuota := m.quotas[activeID]
 	m.mu.Unlock()
 
-	// Refresh active quota if we have never read it or reading is older than 2 minutes.
 	now := time.Now().UTC()
 	if activeQuota.ReadAt == nil || now.Sub(*activeQuota.ReadAt) > 2*time.Minute {
 		if refreshed, err := m.ProbeQuota(ctx, activeID); err == nil && refreshed.Quota != nil {
@@ -1023,7 +849,6 @@ func (m *Manager) MaybeAutoSwitch(ctx context.Context, adapter string) (switched
 		return nil, false
 	}
 
-	// Find candidate in-pool accounts with headroom.
 	snap := m.List(ctx)
 	for _, cand := range snap.Accounts {
 		if cand.Adapter != adp || cand.ID == activeID || !cand.InPool || cand.Lapsed != "" {
@@ -1049,6 +874,9 @@ func isQuotaExhausted(q AccountQuota, now time.Time) bool {
 		return false
 	}
 	for _, w := range q.Windows {
+		if w.Display != "" && w.UsedPercent == 0 {
+			continue
+		}
 		if w.ResetsAt != nil && !w.ResetsAt.After(now) {
 			continue
 		}

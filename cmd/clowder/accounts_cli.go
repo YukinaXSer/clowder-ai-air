@@ -89,7 +89,7 @@ func runAccountsCLI(args []string, defaultDB string, out io.Writer) error {
 
 	case "switch", "use":
 		if len(rest) < 2 {
-			return errors.New("用法: clowder accounts switch <codex|claude> <备注|邮箱|ID>")
+			return errors.New("用法: clowder accounts switch <cli> <备注|邮箱|ID>")
 		}
 		view, err := mgr.SwitchByAdapter(ctx, rest[0], strings.Join(rest[1:], " "))
 		if err != nil {
@@ -114,7 +114,7 @@ func runAccountsCLI(args []string, defaultDB string, out io.Writer) error {
 
 	case "auto-switch":
 		if len(rest) < 2 {
-			return errors.New("用法: clowder accounts auto-switch <codex|claude> <on|off>")
+			return errors.New("用法: clowder accounts auto-switch <cli> <on|off>")
 		}
 		on := strings.EqualFold(rest[1], "on") || strings.EqualFold(rest[1], "true") || rest[1] == "1"
 		auto, err := mgr.SetAutoSwitch(rest[0], on)
@@ -138,12 +138,12 @@ func runAccountsCLI(args []string, defaultDB string, out io.Writer) error {
 }
 
 func printAccountsHelp(out io.Writer) {
-	fmt.Fprint(out, `clowder accounts — 管理多账号保险库（Codex / Claude Code）
+	fmt.Fprint(out, `clowder accounts — 管理全量内置 CLI 的多账号保险库
 
 用法:
-  clowder accounts [list] [--json]                   列出全部已记住账号与当前活跃状态
-  clowder accounts switch <codex|claude> <备注|邮箱>  单持有者原子切换账号
-  clowder accounts import-magpie                     从本机 Magpie logins.json 导入账号
-  clowder accounts auto-switch <codex|claude> on|off 开关「额度耗尽自动切下一个」
+  clowder accounts [list] [--json]               列出全部已记住账号与当前活跃状态
+  clowder accounts switch <cli> <备注|邮箱|ID>   单持有者原子切换账号
+  clowder accounts import-magpie                 从本机 Magpie logins.json 导入账号
+  clowder accounts auto-switch <cli> on|off      开关「额度耗尽自动切下一个」
 `)
 }

@@ -57,6 +57,14 @@ func newIsolatedTestManager(t *testing.T) (*Manager, string, string, string) {
 	m.codexHomeFn = func() string { return codexHome }
 	m.claudeDirFn = func() string { return claudeDir }
 	m.claudeProfilePathFn = func() string { return claudeProf }
+	m.agyTokenPathFn = func() string { return filepath.Join(tmp, "agy", "token") }
+	m.grokHomeFn = func() string { return filepath.Join(tmp, "grok") }
+	m.devinCredPathFn = func() string { return filepath.Join(tmp, "devin", "credentials.toml") }
+	m.kimiHomeFn = func() string { return filepath.Join(tmp, "kimi") }
+	m.geminiHomeFn = func() string { return filepath.Join(tmp, "gemini") }
+	m.dshHomeFn = func() string { return filepath.Join(tmp, "dsh") }
+	m.opencodeAuthPathFn = func() string { return filepath.Join(tmp, "opencode", "auth.json") }
+	m.piAgentDirFn = func() string { return filepath.Join(tmp, "pi") }
 	m.magpieLoginsPathFn = func() string { return magpiePath }
 	return m, codexHome, claudeDir, magpiePath
 }

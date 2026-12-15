@@ -1,0 +1,1648 @@
+package accounts
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	clowderruntime "github.com/liu-zhengdong/clowder-ai/internal/runtime"
+)
+
+// --- Default path helpers for all non-Codex/Claude CLIs ---
+
+func defaultAgyTokenPath() string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ""
+	}
+	return filepath.Join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token")
+}
+
+func defaultGrokHome() string {
+	if v := strings.TrimSpace(os.Getenv("GROK_HOME")); v != "" {
+		return v
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ""
+	}
+	return filepath.Join(home, ".grok")
+}
+
+func defaultDevinCredPath() string {
+	if runtime.GOOS == "windows" {
+		if app := strings.TrimSpace(os.Getenv("APPDATA")); app != "" {
+			return filepath.Join(app, "devin", "credentials.toml")
+		}
+	}
+	if xdg := strings.TrimSpace(os.Getenv("XDG_DATA_HOME")); xdg != "" {
+		return filepath.Join(xdg, "devin", "credentials.toml")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ""
+	}
+	return filepath.Join(home, ".local", "share", "devin", "credentials.toml")
+}
+
+func defaultKimiHome() string {
+	if v := strings.TrimSpace(os.Getenv("KIMI_SHARE_DIR")); v != "" {
+		return v
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ""
+	}
+	return filepath.Join(home, ".kimi")
+}
+
+func defaultGeminiHome() string {
+	if v := strings.TrimSpace(os.Getenv("GEMINI_CLI_HOME")); v != "" {
+		return v
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ""
+	}
+	return filepath.Join(home, ".gemini")
+}
+
+func defaultDSHHome() string {
+	if v := strings.TrimSpace(os.Getenv("DSH_HOME")); v != "" {
+		return v
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ""
+	}
+	return filepath.Join(home, ".dsh")
+}
+
+func defaultOpenCodeAuthPath() string {
+	if xdg := strings.TrimSpace(os.Getenv("XDG_DATA_HOME")); xdg != "" {
+		return filepath.Join(xdg, "opencode", "auth.json")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ""
+	}
+	return filepath.Join(home, ".local", "share", "opencode", "auth.json")
+}
+
+func defaultPiAgentDir() string {
+	if v := strings.TrimSpace(os.Getenv("PI_CODING_AGENT_DIR")); v != "" {
+		return v
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ""
+	}
+	return filepath.Join(home, ".pi", "agent")
+}
+
+func methodsOf(spec clowderruntime.AdapterSpec) []clowderruntime.AuthMethodSpec {
+	if spec.Auth == nil || len(spec.Auth.Methods) == 0 {
+		return nil
+	}
+	return append([]clowderruntime.AuthMethodSpec{}, spec.Auth.Methods...)
+}
+
+func shortHash(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:5])
+}
+
+// =========================================================================
+// 1. Antigravity (`agy`) — aligned with Magpie agy_keyring.go
+// =========================================================================
+
+type antigravityDriver struct{}
+
+func (antigravityDriver) ID() string { return AdapterAntigravity }
+
+func (antigravityDriver) Capability(spec clowderruntime.AdapterSpec, installed bool) AdapterCapability {
+	methods := methodsOf(spec)
+	return AdapterCapability{
+		ID:                 spec.ID,
+		Label:              spec.Label,
+		Installed:          installed,
+		Supported:          true,
+		CanOAuthAdd:        len(methods) > 0,
+		LoginMethods:       methods,
+		CanTokenAdd:        false,
+		SupportsQuota:      true,
+		SupportsAutoSwitch: true,
+	}
+}
+
+func decodeGoKeyringValue(raw string) []byte {
+	v := strings.TrimSpace(raw)
+	switch {
+	case strings.HasPrefix(v, "go-keyring-base64:"):
+		b, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(v, "go-keyring-base64:"))
+		if err == nil {
+			return bytes.TrimSpace(b)
+		}
+	case strings.HasPrefix(v, "go-keyring-encoded:"):
+		b, err := hex.DecodeString(strings.TrimPrefix(v, "go-keyring-encoded:"))
+		if err == nil {
+			return bytes.TrimSpace(b)
+		}
+	}
+	return []byte(v)
+}
+
+func parseAgyTokenJSON(raw []byte) (email string, ok bool) {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 {
+		return "", false
+	}
+	var doc struct {
+		Email string `json:"id_token_email"`
+		Token *struct {
+			AccessToken  string `json:"access_token"`
+			RefreshToken string `json:"refresh_token"`
+		} `json:"token"`
+		AccessToken  string `json:"access_token"`
+		RefreshToken string `json:"refresh_token"`
+	}
+	if json.Unmarshal(raw, &doc) != nil {
+		return "", false
+	}
+	hasTok := (doc.Token != nil && (doc.Token.AccessToken != "" || doc.Token.RefreshToken != "")) ||
+		doc.AccessToken != "" || doc.RefreshToken != ""
+	if !hasTok {
+		return "", false
+	}
+	email = strings.TrimSpace(doc.Email)
+	if email == "" {
+		email = "antigravity-" + shortHash(raw)
+	}
+	return email, true
+}
+
+func (antigravityDriver) ReadLive(ctx context.Context, m *Manager) ([]Account, string) {
+	var raw []byte
+	if p := m.agyTokenPathFn(); p != "" {
+		if b, err := os.ReadFile(p); err == nil && len(bytes.TrimSpace(b)) > 0 {
+			raw = decodeGoKeyringValue(string(b))
+		}
+	}
+	if len(raw) == 0 && runtime.GOOS == "darwin" && m.allowKeychain {
+		tctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		stdout, _, err := m.runCmdFn(tctx, "", nil, "security", "find-generic-password", "-s", "gemini", "-a", "antigravity", "-w")
+		cancel()
+		if err == nil && len(bytes.TrimSpace(stdout)) > 0 {
+			raw = decodeGoKeyringValue(string(stdout))
+		}
+	}
+	email, ok := parseAgyTokenJSON(raw)
+	if !ok {
+		return nil, ""
+	}
+	accID := stableAccountID(AdapterAntigravity, email)
+	acc := Account{
+		ID:       accID,
+		Adapter:  AdapterAntigravity,
+		User:     email,
+		Email:    emailIfContainsAt(email),
+		Source:   "live",
+		AuthKind: AuthKindOAuth,
+		InPool:   true,
+		SeenAt:   time.Now().UTC(),
+		Auth:     json.RawMessage(raw),
+	}
+	return []Account{acc}, accID
+}
+
+func (antigravityDriver) WriteLive(ctx context.Context, m *Manager, acc Account) error {
+	raw := bytes.TrimSpace(acc.Auth)
+	if len(raw) == 0 {
+		return errors.New("缺少 Antigravity 凭证")
+	}
+	if p := m.agyTokenPathFn(); p != "" {
+		if _, err := os.Stat(p); err == nil || runtime.GOOS != "darwin" || !m.allowKeychain {
+			if err := writeFileAtomic(p, append(raw, '\n'), 0o600); err != nil {
+				return err
+			}
+		}
+	}
+	if runtime.GOOS == "darwin" && m.allowKeychain {
+		encoded := "go-keyring-base64:" + base64.StdEncoding.EncodeToString(raw)
+		tctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		_, _, err := m.runCmdFn(tctx, "", nil, "security", "add-generic-password", "-U", "-s", "gemini", "-a", "antigravity", "-w", encoded)
+		cancel()
+		if err != nil {
+			if p := m.agyTokenPathFn(); p != "" {
+				return writeFileAtomic(p, append(raw, '\n'), 0o600)
+			}
+			return fmt.Errorf("写入 Antigravity Keychain 失败: %w", err)
+		}
+	}
+	return nil
+}
+
+func (antigravityDriver) PrepareIsolatedLogin(_ *Manager) (string, map[string]string, []string, error) {
+	dir, err := os.MkdirTemp("", "clowder-agy-login-*")
+	if err != nil {
+		return "", nil, nil, err
+	}
+	// Run agy login with isolated HOME + AGY_NO_KEYRING=1 so it writes the token file cleanly without touching Keychain.
+	return dir, map[string]string{
+		"HOME":           dir,
+		"AGY_NO_KEYRING": "1",
+	}, []string{"GEMINI_API_KEY", "GOOGLE_API_KEY"}, nil
+}
+
+func (antigravityDriver) ImportFromIsolatedDir(_ context.Context, _ *Manager, dir, alias string) (Account, error) {
+	p := filepath.Join(dir, ".gemini", "antigravity-cli", "antigravity-oauth-token")
+	raw, err := os.ReadFile(p)
+	if err != nil || len(bytes.TrimSpace(raw)) == 0 {
+		return Account{}, errors.New("未检测到 Antigravity 登录凭证，请确认授权已完成")
+	}
+	decoded := decodeGoKeyringValue(string(raw))
+	email, ok := parseAgyTokenJSON(decoded)
+	if !ok {
+		return Account{}, errors.New("无法解析 Antigravity 凭证")
+	}
+	return Account{
+		ID:       stableAccountID(AdapterAntigravity, email),
+		Adapter:  AdapterAntigravity,
+		User:     email,
+		Email:    emailIfContainsAt(email),
+		Alias:    strings.TrimSpace(alias),
+		Source:   "oauth",
+		AuthKind: AuthKindOAuth,
+		InPool:   true,
+		SeenAt:   time.Now().UTC(),
+		Auth:     decoded,
+	}, nil
+}
+
+func (antigravityDriver) AddToken(_ context.Context, _ *Manager, _, _ string) (Account, error) {
+	return Account{}, errors.New("Antigravity 请使用官方 OAuth 或手动授权码登录")
+}
+
+func (antigravityDriver) ImportMagpieEntry(e magpieSavedLogin) (Account, bool) {
+	if e.Agent != AdapterAntigravity && e.Agent != "plugin:agy-cli" {
+		return Account{}, false
+	}
+	email, ok := parseAgyTokenJSON(e.Auth)
+	if !ok {
+		return Account{}, false
+	}
+	if strings.TrimSpace(e.User) != "" && strings.Contains(e.User, "@") {
+		email = strings.TrimSpace(e.User)
+	}
+	return Account{
+		ID:       stableAccountID(AdapterAntigravity, email),
+		Adapter:  AdapterAntigravity,
+		User:     email,
+		Email:    emailIfContainsAt(email),
+		Plan:     strings.TrimSpace(e.Plan),
+		Source:   "magpie",
+		AuthKind: AuthKindOAuth,
+		InPool:   true,
+		Lapsed:   strings.TrimSpace(e.Lapsed),
+		SeenAt:   time.Now().UTC(),
+		Auth:     e.Auth,
+	}, true
+}
+
+func (antigravityDriver) ProbeQuota(ctx context.Context, m *Manager, acc Account, isActive bool, now time.Time) (AccountQuota, bool) {
+	bin, ok := clowderruntime.ResolveCLIBinary("agy")
+	if !ok {
+		return AccountQuota{Error: "本机未安装 agy CLI", ReadAt: &now}, false
+	}
+	var env []string
+	var tmpDir string
+	if !isActive {
+		// Isolate non-active Antigravity probe into a temporary HOME with AGY_NO_KEYRING=1.
+		var err error
+		tmpDir, err = os.MkdirTemp("", "clowder-agy-probe-*")
+		if err != nil {
+			return AccountQuota{Error: err.Error(), ReadAt: &now}, false
+		}
+		defer os.RemoveAll(tmpDir)
+		tokFile := filepath.Join(tmpDir, ".gemini", "antigravity-cli", "antigravity-oauth-token")
+		if err := writeFileAtomic(tokFile, acc.Auth, 0o600); err != nil {
+			return AccountQuota{Error: err.Error(), ReadAt: &now}, false
+		}
+		env = envWithOverrides(map[string]string{"HOME": tmpDir, "AGY_NO_KEYRING": "1"})
+	}
+	tctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	stdout, stderr, runErr := m.runCmdFn(tctx, "", env, bin, "usage", "--json")
+	var payload struct {
+		Command *struct {
+			Data *struct {
+				Groups []struct {
+					Name    string `json:"name"`
+					Buckets []struct {
+						Name              string  `json:"name"`
+						Window            string  `json:"window"`
+						RemainingFraction float64 `json:"remaining_fraction"`
+						ResetTime         string  `json:"reset_time"`
+					} `json:"buckets"`
+				} `json:"groups"`
+			} `json:"data"`
+		} `json:"command"`
+	}
+	if json.Unmarshal(bytes.TrimSpace(stdout), &payload) != nil || payload.Command == nil || payload.Command.Data == nil {
+		msg := strings.TrimSpace(string(stderr))
+		if msg == "" && runErr != nil {
+			msg = runErr.Error()
+		}
+		if msg == "" {
+			msg = "当前账号暂无法读取 Antigravity 额度"
+		}
+		return AccountQuota{Error: msg, ReadAt: &now}, false
+	}
+	q := AccountQuota{Windows: []QuotaWindow{}, ReadAt: &now}
+	for _, g := range payload.Command.Data.Groups {
+		for _, b := range g.Buckets {
+			used := math.Min(100, math.Max(0, math.Round((1-b.RemainingFraction)*1000)/10))
+			name := strings.TrimSpace(b.Window)
+			if name == "" {
+				name = strings.TrimSpace(b.Name)
+			}
+			if g.Name != "" && name != "" {
+				name = g.Name + " · " + name
+			}
+			w := QuotaWindow{Name: name, UsedPercent: used}
+			if t, err := time.Parse(time.RFC3339, strings.TrimSpace(b.ResetTime)); err == nil {
+				utc := t.UTC()
+				w.ResetsAt = &utc
+			}
+			q.Windows = append(q.Windows, w)
+		}
+	}
+	return q, false
+}
+
+// =========================================================================
+// 2. Grok (`grok`) — GROK_HOME/auth.json single-holder swap
+// =========================================================================
+
+type grokDriver struct{}
+
+func (grokDriver) ID() string { return AdapterGrok }
+
+func (grokDriver) Capability(spec clowderruntime.AdapterSpec, installed bool) AdapterCapability {
+	methods := methodsOf(spec)
+	return AdapterCapability{
+		ID:                 spec.ID,
+		Label:              spec.Label,
+		Installed:          installed,
+		Supported:          true,
+		CanOAuthAdd:        len(methods) > 0,
+		LoginMethods:       methods,
+		CanTokenAdd:        true,
+		TokenLabel:         "API Key",
+		TokenPlaceholder:   "xai-...",
+		TokenHint:          "粘贴 xAI API Key（或使用上方官方 OAuth / 设备码登录）。",
+		SupportsQuota:      true,
+		SupportsAutoSwitch: true,
+	}
+}
+
+func parseGrokAuthRaw(raw []byte) (email string, expired bool, ok bool) {
+	type entry struct {
+		Key         string `json:"key"`
+		AccessToken string `json:"access_token"`
+		Token       string `json:"token"`
+		Email       string `json:"email"`
+		ExpiresAt   string `json:"expires_at"`
+	}
+	check := func(e entry) (string, bool, bool) {
+		tok := firstNonEmptyStr(e.Key, e.AccessToken, e.Token)
+		if tok == "" {
+			return "", false, false
+		}
+		exp := false
+		if e.ExpiresAt != "" {
+			if t, err := time.Parse(time.RFC3339, e.ExpiresAt); err == nil && time.Now().After(t) {
+				exp = true
+			}
+		}
+		return strings.TrimSpace(e.Email), exp, true
+	}
+	var flat entry
+	if json.Unmarshal(raw, &flat) == nil {
+		if em, exp, valid := check(flat); valid {
+			return em, exp, true
+		}
+	}
+	var nested map[string]entry
+	if json.Unmarshal(raw, &nested) == nil {
+		keys := make([]string, 0, len(nested))
+		for k := range nested {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			if em, exp, valid := check(nested[k]); valid {
+				return em, exp, true
+			}
+		}
+	}
+	return "", false, false
+}
+
+func (grokDriver) ReadLive(_ context.Context, m *Manager) ([]Account, string) {
+	home := m.grokHomeFn()
+	if home == "" {
+		return nil, ""
+	}
+	raw, err := os.ReadFile(filepath.Join(home, "auth.json"))
+	if err != nil || len(bytes.TrimSpace(raw)) == 0 {
+		return nil, ""
+	}
+	email, expired, ok := parseGrokAuthRaw(raw)
+	if !ok {
+		return nil, ""
+	}
+	user := email
+	if user == "" {
+		user = "grok-" + shortHash(raw)
+	}
+	lapsed := ""
+	if expired {
+		lapsed = "登录已过期，请重新登录"
+	}
+	accID := stableAccountID(AdapterGrok, user)
+	return []Account{{
+		ID:       accID,
+		Adapter:  AdapterGrok,
+		User:     user,
+		Email:    emailIfContainsAt(email),
+		Source:   "live",
+		AuthKind: AuthKindOAuth,
+		InPool:   true,
+		Lapsed:   lapsed,
+		SeenAt:   time.Now().UTC(),
+		Auth:     bytes.TrimSpace(raw),
+	}}, accID
+}
+
+func (grokDriver) WriteLive(_ context.Context, m *Manager, acc Account) error {
+	home := m.grokHomeFn()
+	if home == "" {
+		return errors.New("未找到 Grok 配置目录")
+	}
+	return writeFileAtomic(filepath.Join(home, "auth.json"), append(bytes.TrimSpace(acc.Auth), '\n'), 0o600)
+}
+
+func (grokDriver) PrepareIsolatedLogin(_ *Manager) (string, map[string]string, []string, error) {
+	dir, err := os.MkdirTemp("", "clowder-grok-login-*")
+	if err != nil {
+		return "", nil, nil, err
+	}
+	return dir, map[string]string{"GROK_HOME": dir}, []string{"XAI_API_KEY"}, nil
+}
+
+func (grokDriver) ImportFromIsolatedDir(_ context.Context, _ *Manager, dir, alias string) (Account, error) {
+	raw, err := os.ReadFile(filepath.Join(dir, "auth.json"))
+	if err != nil || len(bytes.TrimSpace(raw)) == 0 {
+		return Account{}, errors.New("未检测到 Grok 登录凭证")
+	}
+	email, _, ok := parseGrokAuthRaw(raw)
+	if !ok {
+		return Account{}, errors.New("无法解析 Grok 凭证")
+	}
+	user := email
+	if user == "" {
+		user = "grok-" + shortHash(raw)
+	}
+	return Account{
+		ID:       stableAccountID(AdapterGrok, user),
+		Adapter:  AdapterGrok,
+		User:     user,
+		Email:    emailIfContainsAt(email),
+		Alias:    strings.TrimSpace(alias),
+		Source:   "oauth",
+		AuthKind: AuthKindOAuth,
+		InPool:   true,
+		SeenAt:   time.Now().UTC(),
+		Auth:     bytes.TrimSpace(raw),
+	}, nil
+}
+
+func (grokDriver) AddToken(_ context.Context, _ *Manager, token, alias string) (Account, error) {
+	tok := strings.TrimSpace(token)
+	if len(tok) < 8 {
+		return Account{}, errors.New("无效的 Grok API Key")
+	}
+	authBytes, _ := json.Marshal(map[string]string{"key": tok})
+	user := "grok-key-" + shortHash([]byte(tok))
+	return Account{
+		ID:       stableAccountID(AdapterGrok, user),
+		Adapter:  AdapterGrok,
+		User:     user,
+		Alias:    strings.TrimSpace(alias),
+		Plan:     "API Key",
+		Source:   "api-key",
+		AuthKind: AuthKindAPIKey,
+		InPool:   true,
+		SeenAt:   time.Now().UTC(),
+		Auth:     authBytes,
+	}, nil
+}
+
+func (grokDriver) ImportMagpieEntry(e magpieSavedLogin) (Account, bool) {
+	if e.Agent != AdapterGrok && e.Agent != "plugin:grok" {
+		return Account{}, false
+	}
+	email, _, ok := parseGrokAuthRaw(e.Auth)
+	if !ok {
+		return Account{}, false
+	}
+	user := firstNonEmptyStr(email, strings.TrimSpace(e.User), "grok-"+shortHash(e.Auth))
+	return Account{
+		ID:       stableAccountID(AdapterGrok, user),
+		Adapter:  AdapterGrok,
+		User:     user,
+		Email:    emailIfContainsAt(user),
+		Plan:     strings.TrimSpace(e.Plan),
+		Source:   "magpie",
+		AuthKind: AuthKindOAuth,
+		InPool:   true,
+		Lapsed:   strings.TrimSpace(e.Lapsed),
+		SeenAt:   time.Now().UTC(),
+		Auth:     e.Auth,
+	}, true
+}
+
+func (grokDriver) ProbeQuota(ctx context.Context, m *Manager, acc Account, isActive bool, now time.Time) (AccountQuota, bool) {
+	bin, ok := clowderruntime.ResolveCLIBinary("grok")
+	if !ok {
+		return AccountQuota{Windows: []QuotaWindow{{Name: "状态", Display: "凭证已保存"}}, ReadAt: &now}, false
+	}
+	var env []string
+	if !isActive {
+		tmp, err := os.MkdirTemp("", "clowder-grok-probe-*")
+		if err != nil {
+			return AccountQuota{Error: err.Error(), ReadAt: &now}, false
+		}
+		defer os.RemoveAll(tmp)
+		_ = writeFileAtomic(filepath.Join(tmp, "auth.json"), acc.Auth, 0o600)
+		env = envWithOverrides(map[string]string{"GROK_HOME": tmp})
+	}
+	tctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	stdout, _, err := m.runCmdFn(tctx, "", env, bin, "usage", "--json")
+	if err != nil && len(bytes.TrimSpace(stdout)) == 0 {
+		return AccountQuota{Windows: []QuotaWindow{{Name: "账户状态", Display: "凭证有效"}}, ReadAt: &now}, false
+	}
+	var payload struct {
+		Plan    string `json:"plan"`
+		Windows []struct {
+			Name             string   `json:"name"`
+			Label            string   `json:"label"`
+			UsedPercent      float64  `json:"used_percent"`
+			RemainingPercent *float64 `json:"remaining_percent"`
+		} `json:"windows"`
+	}
+	if json.Unmarshal(bytes.TrimSpace(stdout), &payload) == nil && len(payload.Windows) > 0 {
+		q := AccountQuota{Plan: payload.Plan, Windows: []QuotaWindow{}, ReadAt: &now}
+		for _, w := range payload.Windows {
+			pct := w.UsedPercent
+			if pct == 0 && w.RemainingPercent != nil {
+				pct = 100 - *w.RemainingPercent
+			}
+			q.Windows = append(q.Windows, QuotaWindow{
+				Name:        firstNonEmptyStr(w.Label, w.Name, "窗口"),
+				UsedPercent: math.Min(100, math.Max(0, math.Round(pct*10)/10)),
+			})
+		}
+		return q, false
+	}
+	return AccountQuota{Windows: []QuotaWindow{{Name: "账户状态", Display: "凭证已保存"}}, ReadAt: &now}, false
+}
+
+// =========================================================================
+// 3. Devin (`devin`) — XDG_DATA_HOME/devin/credentials.toml single-holder swap
+// =========================================================================
+
+type devinDriver struct{}
+
+func (devinDriver) ID() string { return AdapterDevin }
+
+func (devinDriver) Capability(spec clowderruntime.AdapterSpec, installed bool) AdapterCapability {
+	methods := methodsOf(spec)
+	return AdapterCapability{
+		ID:                 spec.ID,
+		Label:              spec.Label,
+		Installed:          installed,
+		Supported:          true,
+		CanOAuthAdd:        len(methods) > 0,
+		LoginMethods:       methods,
+		CanTokenAdd:        false,
+		SupportsQuota:      true,
+		SupportsAutoSwitch: true,
+	}
+}
+
+type devinStoredAuth struct {
+	CredentialsTOML string `json:"credentialsToml"`
+	Email           string `json:"email,omitempty"`
+	Tier            string `json:"tier,omitempty"`
+}
+
+var devinTomlEmailRe = regexp.MustCompile(`(?m)^\s*email\s*=\s*"([^"]+)"`)
+
+func wrapDevinCredentialsTOML(raw []byte, hintEmail, hintTier string) (Account, bool) {
+	txt := strings.TrimSpace(string(raw))
+	if txt == "" {
+		return Account{}, false
+	}
+	email := strings.TrimSpace(hintEmail)
+	if email == "" {
+		if m := devinTomlEmailRe.FindStringSubmatch(txt); len(m) == 2 {
+			email = strings.TrimSpace(m[1])
+		}
+	}
+	user := email
+	if user == "" {
+		user = "devin-" + shortHash([]byte(txt))
+	}
+	blob, _ := json.Marshal(devinStoredAuth{CredentialsTOML: txt + "\n", Email: email, Tier: hintTier})
+	return Account{
+		ID:       stableAccountID(AdapterDevin, user),
+		Adapter:  AdapterDevin,
+		User:     user,
+		Email:    emailIfContainsAt(email),
+		Plan:     strings.TrimSpace(hintTier),
+		AuthKind: AuthKindOAuth,
+		InPool:   true,
+		SeenAt:   time.Now().UTC(),
+		Auth:     blob,
+	}, true
+}
+
+func (devinDriver) ReadLive(_ context.Context, m *Manager) ([]Account, string) {
+	p := m.devinCredPathFn()
+	if p == "" {
+		return nil, ""
+	}
+	raw, err := os.ReadFile(p)
+	if err != nil || len(bytes.TrimSpace(raw)) == 0 {
+		return nil, ""
+	}
+	acc, ok := wrapDevinCredentialsTOML(raw, "", "")
+	if !ok {
+		return nil, ""
+	}
+	acc.Source = "live"
+	return []Account{acc}, acc.ID
+}
+
+func (devinDriver) WriteLive(_ context.Context, m *Manager, acc Account) error {
+	p := m.devinCredPathFn()
+	if p == "" {
+		return errors.New("未找到 Devin 凭证路径")
+	}
+	var stored devinStoredAuth
+	if err := json.Unmarshal(acc.Auth, &stored); err != nil || strings.TrimSpace(stored.CredentialsTOML) == "" {
+		return errors.New("无效的 Devin 凭证数据")
+	}
+	return writeFileAtomic(p, []byte(stored.CredentialsTOML), 0o600)
+}
+
+func (devinDriver) PrepareIsolatedLogin(_ *Manager) (string, map[string]string, []string, error) {
+	dir, err := os.MkdirTemp("", "clowder-devin-login-*")
+	if err != nil {
+		return "", nil, nil, err
+	}
+	return dir, map[string]string{"XDG_DATA_HOME": dir, "APPDATA": dir}, nil, nil
+}
+
+func (devinDriver) ImportFromIsolatedDir(_ context.Context, _ *Manager, dir, alias string) (Account, error) {
+	raw, err := os.ReadFile(filepath.Join(dir, "devin", "credentials.toml"))
+	if err != nil || len(bytes.TrimSpace(raw)) == 0 {
+		return Account{}, errors.New("未检测到 Devin 登录凭证")
+	}
+	acc, ok := wrapDevinCredentialsTOML(raw, "", "")
+	if !ok {
+		return Account{}, errors.New("无法解析 Devin 凭证")
+	}
+	acc.Alias = strings.TrimSpace(alias)
+	acc.Source = "oauth"
+	return acc, nil
+}
+
+func (devinDriver) AddToken(_ context.Context, _ *Manager, _, _ string) (Account, error) {
+	return Account{}, errors.New("Devin 请使用浏览器登录或手动令牌流程添加账号")
+}
+
+func (devinDriver) ImportMagpieEntry(e magpieSavedLogin) (Account, bool) {
+	if e.Agent != AdapterDevin && e.Agent != "plugin:devin" {
+		return Account{}, false
+	}
+	var stored devinStoredAuth
+	if json.Unmarshal(e.Auth, &stored) == nil && strings.TrimSpace(stored.CredentialsTOML) != "" {
+		acc, ok := wrapDevinCredentialsTOML([]byte(stored.CredentialsTOML), firstNonEmptyStr(stored.Email, e.User), firstNonEmptyStr(stored.Tier, e.Plan))
+		if ok {
+			acc.Source = "magpie"
+			return acc, true
+		}
+	}
+	return Account{}, false
+}
+
+func (devinDriver) ProbeQuota(ctx context.Context, m *Manager, acc Account, isActive bool, now time.Time) (AccountQuota, bool) {
+	bin, ok := clowderruntime.ResolveCLIBinary("devin")
+	if !ok {
+		return AccountQuota{Windows: []QuotaWindow{{Name: "状态", Display: "凭证已保存"}}, ReadAt: &now}, false
+	}
+	var env []string
+	if !isActive {
+		var stored devinStoredAuth
+		if json.Unmarshal(acc.Auth, &stored) != nil || strings.TrimSpace(stored.CredentialsTOML) == "" {
+			return AccountQuota{Error: "凭证无效", ReadAt: &now}, true
+		}
+		tmp, err := os.MkdirTemp("", "clowder-devin-probe-*")
+		if err != nil {
+			return AccountQuota{Error: err.Error(), ReadAt: &now}, false
+		}
+		defer os.RemoveAll(tmp)
+		_ = writeFileAtomic(filepath.Join(tmp, "devin", "credentials.toml"), []byte(stored.CredentialsTOML), 0o600)
+		env = envWithOverrides(map[string]string{"XDG_DATA_HOME": tmp, "APPDATA": tmp})
+	}
+	tctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	stdout, stderr, _ := m.runCmdFn(tctx, "", env, bin, "auth", "status")
+	txt := strings.TrimSpace(string(stdout) + "\n" + string(stderr))
+	lower := strings.ToLower(txt)
+	for _, bad := range []string{"not logged in", "invalid token", "authentication required"} {
+		if strings.Contains(lower, bad) {
+			return AccountQuota{Error: "登录态已失效，请重新登录", ReadAt: &now}, true
+		}
+	}
+	var tier string
+	for _, ln := range strings.Split(txt, "\n") {
+		k, v, has := strings.Cut(strings.TrimSpace(ln), ":")
+		if has && (strings.EqualFold(strings.TrimSpace(k), "tier") || strings.EqualFold(strings.TrimSpace(k), "plan")) {
+			tier = strings.TrimSpace(v)
+		}
+	}
+	disp := "订阅生效中"
+	if tier != "" {
+		disp = tier
+	}
+	return AccountQuota{
+		Plan:    tier,
+		Windows: []QuotaWindow{{Name: "账户状态", Display: disp}},
+		ReadAt:  &now,
+	}, false
+}
+
+// =========================================================================
+// 4. Kimi Code (`kimi`) — KIMI_SHARE_DIR single-holder swap + /usages probe
+// =========================================================================
+
+type kimiDriver struct{}
+
+func (kimiDriver) ID() string { return AdapterKimi }
+
+func (kimiDriver) Capability(spec clowderruntime.AdapterSpec, installed bool) AdapterCapability {
+	methods := methodsOf(spec)
+	return AdapterCapability{
+		ID:                 spec.ID,
+		Label:              spec.Label,
+		Installed:          installed,
+		Supported:          true,
+		CanOAuthAdd:        len(methods) > 0,
+		LoginMethods:       methods,
+		CanTokenAdd:        true,
+		TokenLabel:         "API Key",
+		TokenPlaceholder:   "sk-kimi-...",
+		TokenHint:          "粘贴 Kimi Code / Moonshot API Key，或使用上方官方 OAuth 登录。",
+		SupportsQuota:      true,
+		SupportsAutoSwitch: true,
+	}
+}
+
+type kimiStoredAuth struct {
+	File   string `json:"file"` // credentials.json | auth.json
+	Raw    string `json:"raw"`
+	Email  string `json:"email,omitempty"`
+	APIKey string `json:"apiKey,omitempty"`
+}
+
+func readKimiFromDir(dir string) (Account, bool) {
+	if dir == "" {
+		return Account{}, false
+	}
+	for _, fname := range []string{"credentials.json", "auth.json"} {
+		raw, err := os.ReadFile(filepath.Join(dir, fname))
+		if err != nil || len(bytes.TrimSpace(raw)) == 0 {
+			continue
+		}
+		var m map[string]any
+		if json.Unmarshal(raw, &m) != nil {
+			continue
+		}
+		tok := firstNonEmptyStr(strField(m, "access_token"), strField(m, "accessToken"), strField(m, "token"), strField(m, "api_key"), strField(m, "key"))
+		if tok == "" {
+			continue
+		}
+		email := strings.TrimSpace(strField(m, "email"))
+		user := firstNonEmptyStr(email, "kimi-"+shortHash(raw))
+		blob, _ := json.Marshal(kimiStoredAuth{File: fname, Raw: string(bytes.TrimSpace(raw)), Email: email, APIKey: tok})
+		return Account{
+			ID:       stableAccountID(AdapterKimi, user),
+			Adapter:  AdapterKimi,
+			User:     user,
+			Email:    emailIfContainsAt(email),
+			Plan:     "Kimi Code",
+			AuthKind: AuthKindOAuth,
+			InPool:   true,
+			SeenAt:   time.Now().UTC(),
+			Auth:     blob,
+		}, true
+	}
+	return Account{}, false
+}
+
+func (kimiDriver) ReadLive(_ context.Context, m *Manager) ([]Account, string) {
+	acc, ok := readKimiFromDir(m.kimiHomeFn())
+	if !ok {
+		return nil, ""
+	}
+	acc.Source = "live"
+	return []Account{acc}, acc.ID
+}
+
+func (kimiDriver) WriteLive(_ context.Context, m *Manager, acc Account) error {
+	dir := m.kimiHomeFn()
+	if dir == "" {
+		return errors.New("未找到 Kimi 配置目录")
+	}
+	var stored kimiStoredAuth
+	if err := json.Unmarshal(acc.Auth, &stored); err != nil || strings.TrimSpace(stored.Raw) == "" {
+		return errors.New("无效的 Kimi 凭证")
+	}
+	fname := stored.File
+	if fname == "" {
+		fname = "credentials.json"
+	}
+	return writeFileAtomic(filepath.Join(dir, fname), append([]byte(stored.Raw), '\n'), 0o600)
+}
+
+func (kimiDriver) PrepareIsolatedLogin(_ *Manager) (string, map[string]string, []string, error) {
+	dir, err := os.MkdirTemp("", "clowder-kimi-login-*")
+	if err != nil {
+		return "", nil, nil, err
+	}
+	return dir, map[string]string{"KIMI_SHARE_DIR": dir}, []string{"KIMI_API_KEY", "MOONSHOT_API_KEY"}, nil
+}
+
+func (kimiDriver) ImportFromIsolatedDir(_ context.Context, _ *Manager, dir, alias string) (Account, error) {
+	acc, ok := readKimiFromDir(dir)
+	if !ok {
+		return Account{}, errors.New("未检测到 Kimi 登录凭证")
+	}
+	acc.Alias = strings.TrimSpace(alias)
+	acc.Source = "oauth"
+	return acc, nil
+}
+
+func (kimiDriver) AddToken(_ context.Context, _ *Manager, token, alias string) (Account, error) {
+	tok := strings.TrimSpace(token)
+	if len(tok) < 8 {
+		return Account{}, errors.New("无效的 Kimi API Key")
+	}
+	rawCred, _ := json.Marshal(map[string]string{"api_key": tok})
+	user := "kimi-key-" + shortHash([]byte(tok))
+	blob, _ := json.Marshal(kimiStoredAuth{File: "credentials.json", Raw: string(rawCred), APIKey: tok})
+	return Account{
+		ID:       stableAccountID(AdapterKimi, user),
+		Adapter:  AdapterKimi,
+		User:     user,
+		Alias:    strings.TrimSpace(alias),
+		Plan:     "API Key",
+		Source:   "api-key",
+		AuthKind: AuthKindAPIKey,
+		InPool:   true,
+		SeenAt:   time.Now().UTC(),
+		Auth:     blob,
+	}, nil
+}
+
+func (kimiDriver) ImportMagpieEntry(_ magpieSavedLogin) (Account, bool) { return Account{}, false }
+
+func (kimiDriver) ProbeQuota(ctx context.Context, m *Manager, acc Account, _ bool, now time.Time) (AccountQuota, bool) {
+	var stored kimiStoredAuth
+	if json.Unmarshal(acc.Auth, &stored) != nil || strings.TrimSpace(stored.APIKey) == "" {
+		return AccountQuota{Error: "凭据缺失", ReadAt: &now}, true
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	endpoint := strings.TrimRight(m.kimiBaseURL, "/") + "/usages"
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return AccountQuota{Error: err.Error(), ReadAt: &now}, false
+	}
+	req.Header.Set("Authorization", "Bearer "+stored.APIKey)
+	req.Header.Set("Accept", "application/json")
+	resp, err := m.httpClient.Do(req)
+	if err != nil {
+		return AccountQuota{Error: fmt.Sprintf("请求失败: %v", err), ReadAt: &now}, false
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return AccountQuota{Error: "登录态已过期，请重新登录", ReadAt: &now}, true
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return AccountQuota{Error: fmt.Sprintf("上游返回 HTTP %d", resp.StatusCode), ReadAt: &now}, false
+	}
+	var r struct {
+		Usages map[string]map[string]any `json:"usages"`
+	}
+	q := AccountQuota{Plan: "Kimi Code", Windows: []QuotaWindow{}, ReadAt: &now}
+	if json.Unmarshal(body, &r) == nil {
+		for _, sp := range []struct {
+			key, name string
+			span      int64
+		}{
+			{"limit_5h", "5 小时", 5 * 3600},
+			{"limit_7d", "7 天", 7 * 86400},
+			{"limit_month_code", "月度", 30 * 86400},
+		} {
+			if d := r.Usages[sp.key]; d != nil {
+				ratio := anyFloatVal(d["used_ratio"])
+				if ratio >= 0 {
+					q.Windows = append(q.Windows, QuotaWindow{
+						Name:        sp.name,
+						UsedPercent: math.Min(100, math.Max(0, math.Round(ratio*1000)/10)),
+						SpanSeconds: sp.span,
+					})
+				}
+			}
+		}
+	}
+	if len(q.Windows) == 0 {
+		q.Windows = []QuotaWindow{{Name: "状态", Display: "凭证有效"}}
+	}
+	return q, false
+}
+
+// =========================================================================
+// 5. Gemini CLI (`gemini`) — ~/.gemini/oauth_creds.json + google_accounts.json
+// =========================================================================
+
+type geminiDriver struct{}
+
+func (geminiDriver) ID() string { return AdapterGemini }
+
+func (geminiDriver) Capability(spec clowderruntime.AdapterSpec, installed bool) AdapterCapability {
+	return AdapterCapability{
+		ID:                 spec.ID,
+		Label:              spec.Label,
+		Installed:          installed,
+		Supported:          true,
+		CanOAuthAdd:        false,
+		CanTokenAdd:        true,
+		TokenLabel:         "OAuth JSON",
+		TokenPlaceholder:   `{"access_token":"...","refresh_token":"..."}`,
+		TokenHint:          "在终端登录不同 Google 账号后猫咖会自动记住；也可直接粘贴 oauth_creds.json 内容或从 Magpie 导入。",
+		SupportsQuota:      false,
+		SupportsAutoSwitch: false,
+		ManualAddHint:      "在终端运行 gemini 切换 Google 账号后，猫咖会自动记住每个账号快照，之后即可在此一键互切。",
+	}
+}
+
+func (geminiDriver) ReadLive(_ context.Context, m *Manager) ([]Account, string) {
+	dir := m.geminiHomeFn()
+	if dir == "" {
+		return nil, ""
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "oauth_creds.json"))
+	if err != nil || len(bytes.TrimSpace(raw)) == 0 {
+		return nil, ""
+	}
+	var mCred map[string]any
+	if json.Unmarshal(raw, &mCred) != nil || firstNonEmptyStr(strField(mCred, "access_token"), strField(mCred, "refresh_token")) == "" {
+		return nil, ""
+	}
+	var email string
+	if acctRaw, err := os.ReadFile(filepath.Join(dir, "google_accounts.json")); err == nil {
+		var ga struct {
+			Active string `json:"active"`
+		}
+		if json.Unmarshal(acctRaw, &ga) == nil {
+			email = strings.TrimSpace(ga.Active)
+		}
+	}
+	if email == "" {
+		if idTok := strField(mCred, "id_token"); idTok != "" {
+			if claims := decodeJWTClaims(idTok); claims != nil {
+				email, _ = claims["email"].(string)
+			}
+		}
+	}
+	user := firstNonEmptyStr(strings.TrimSpace(email), "gemini-"+shortHash(raw))
+	prof, _ := json.Marshal(map[string]string{"email": strings.TrimSpace(email)})
+	accID := stableAccountID(AdapterGemini, user)
+	return []Account{{
+		ID:       accID,
+		Adapter:  AdapterGemini,
+		User:     user,
+		Email:    emailIfContainsAt(email),
+		Plan:     "Google OAuth",
+		Source:   "live",
+		AuthKind: AuthKindOAuth,
+		InPool:   true,
+		SeenAt:   time.Now().UTC(),
+		Auth:     bytes.TrimSpace(raw),
+		Profile:  prof,
+	}}, accID
+}
+
+func (geminiDriver) WriteLive(_ context.Context, m *Manager, acc Account) error {
+	dir := m.geminiHomeFn()
+	if dir == "" {
+		return errors.New("未找到 Gemini CLI 配置目录")
+	}
+	if err := writeFileAtomic(filepath.Join(dir, "oauth_creds.json"), append(bytes.TrimSpace(acc.Auth), '\n'), 0o600); err != nil {
+		return err
+	}
+	if acc.Email != "" {
+		gaPath := filepath.Join(dir, "google_accounts.json")
+		doc := map[string]any{"active": acc.Email, "old": []string{}}
+		if raw, err := os.ReadFile(gaPath); err == nil {
+			_ = json.Unmarshal(raw, &doc)
+			doc["active"] = acc.Email
+		}
+		if out, err := json.MarshalIndent(doc, "", "  "); err == nil {
+			_ = writeFileAtomic(gaPath, append(out, '\n'), 0o600)
+		}
+	}
+	return nil
+}
+
+func (geminiDriver) PrepareIsolatedLogin(_ *Manager) (string, map[string]string, []string, error) {
+	return "", nil, nil, errors.New("Gemini CLI 暂不支持非交互式浏览器登录，请在终端运行 gemini 登录或粘贴 oauth_creds.json")
+}
+
+func (geminiDriver) ImportFromIsolatedDir(_ context.Context, _ *Manager, _, _ string) (Account, error) {
+	return Account{}, errors.New("Gemini CLI 请通过终端自动发现或粘贴 oauth_creds.json 添加")
+}
+
+func (geminiDriver) AddToken(_ context.Context, _ *Manager, token, alias string) (Account, error) {
+	raw := bytes.TrimSpace([]byte(token))
+	var mCred map[string]any
+	if json.Unmarshal(raw, &mCred) != nil || firstNonEmptyStr(strField(mCred, "access_token"), strField(mCred, "refresh_token")) == "" {
+		return Account{}, errors.New("请粘贴有效的 Gemini oauth_creds.json（需包含 access_token 或 refresh_token）")
+	}
+	var email string
+	if idTok := strField(mCred, "id_token"); idTok != "" {
+		if claims := decodeJWTClaims(idTok); claims != nil {
+			email, _ = claims["email"].(string)
+		}
+	}
+	user := firstNonEmptyStr(strings.TrimSpace(email), strings.TrimSpace(alias), "gemini-"+shortHash(raw))
+	return Account{
+		ID:       stableAccountID(AdapterGemini, user),
+		Adapter:  AdapterGemini,
+		User:     user,
+		Email:    emailIfContainsAt(email),
+		Alias:    strings.TrimSpace(alias),
+		Plan:     "Google OAuth",
+		Source:   "oauth",
+		AuthKind: AuthKindOAuth,
+		InPool:   true,
+		SeenAt:   time.Now().UTC(),
+		Auth:     raw,
+	}, nil
+}
+
+func (geminiDriver) ImportMagpieEntry(e magpieSavedLogin) (Account, bool) {
+	if e.Agent != AdapterGemini {
+		return Account{}, false
+	}
+	var mCred map[string]any
+	if json.Unmarshal(e.Auth, &mCred) != nil || firstNonEmptyStr(strField(mCred, "access_token"), strField(mCred, "refresh_token")) == "" {
+		return Account{}, false
+	}
+	user := firstNonEmptyStr(strings.TrimSpace(e.User), "gemini-"+shortHash(e.Auth))
+	return Account{
+		ID:       stableAccountID(AdapterGemini, user),
+		Adapter:  AdapterGemini,
+		User:     user,
+		Email:    emailIfContainsAt(user),
+		Plan:     firstNonEmptyStr(strings.TrimSpace(e.Plan), "Google OAuth"),
+		Source:   "magpie",
+		AuthKind: AuthKindOAuth,
+		InPool:   true,
+		Lapsed:   strings.TrimSpace(e.Lapsed),
+		SeenAt:   time.Now().UTC(),
+		Auth:     e.Auth,
+	}, true
+}
+
+func (geminiDriver) ProbeQuota(_ context.Context, _ *Manager, _ Account, _ bool, now time.Time) (AccountQuota, bool) {
+	return AccountQuota{Windows: []QuotaWindow{{Name: "状态", Display: "Google OAuth 凭据已保存"}}, ReadAt: &now}, false
+}
+
+// =========================================================================
+// 6. DeepSeek DSH (`deepseek`) — ~/.dsh/.env / .credentials.yaml + /user/balance
+// =========================================================================
+
+type deepseekDriver struct{}
+
+func (deepseekDriver) ID() string { return AdapterDeepSeek }
+
+func (deepseekDriver) Capability(spec clowderruntime.AdapterSpec, installed bool) AdapterCapability {
+	return AdapterCapability{
+		ID:                 spec.ID,
+		Label:              spec.Label,
+		Installed:          installed,
+		Supported:          true,
+		CanOAuthAdd:        false,
+		CanTokenAdd:        true,
+		TokenLabel:         "API Key",
+		TokenPlaceholder:   "sk-...",
+		TokenHint:          "粘贴 DeepSeek API Key（sk-...），可保存多把 Key 并查询各自实时余额与一键切换。",
+		SupportsQuota:      true,
+		SupportsAutoSwitch: false,
+	}
+}
+
+type dshStoredAuth struct {
+	APIKey string `json:"apiKey,omitempty"`
+	YAML   string `json:"yaml,omitempty"`
+}
+
+func (deepseekDriver) ReadLive(_ context.Context, m *Manager) ([]Account, string) {
+	dir := m.dshHomeFn()
+	if dir == "" {
+		return nil, ""
+	}
+	if raw, err := os.ReadFile(filepath.Join(dir, ".env")); err == nil {
+		for _, ln := range strings.Split(string(raw), "\n") {
+			k, v, ok := strings.Cut(strings.TrimSpace(ln), "=")
+			if ok && strings.TrimSpace(k) == "DEEPSEEK_API_KEY" {
+				key := strings.Trim(strings.TrimSpace(v), `"'`)
+				if key != "" {
+					user := "dsh-" + shortHash([]byte(key))
+					blob, _ := json.Marshal(dshStoredAuth{APIKey: key})
+					accID := stableAccountID(AdapterDeepSeek, user)
+					return []Account{{
+						ID:       accID,
+						Adapter:  AdapterDeepSeek,
+						User:     user,
+						Plan:     "API Key",
+						Source:   "live",
+						AuthKind: AuthKindAPIKey,
+						InPool:   true,
+						SeenAt:   time.Now().UTC(),
+						Auth:     blob,
+					}}, accID
+				}
+			}
+		}
+	}
+	if raw, err := os.ReadFile(filepath.Join(dir, ".credentials.yaml")); err == nil && len(bytes.TrimSpace(raw)) > 0 {
+		user := "dsh-cred-" + shortHash(raw)
+		blob, _ := json.Marshal(dshStoredAuth{YAML: string(raw)})
+		accID := stableAccountID(AdapterDeepSeek, user)
+		return []Account{{
+			ID:       accID,
+			Adapter:  AdapterDeepSeek,
+			User:     user,
+			Plan:     "DSH",
+			Source:   "live",
+			AuthKind: AuthKindOAuth,
+			InPool:   true,
+			SeenAt:   time.Now().UTC(),
+			Auth:     blob,
+		}}, accID
+	}
+	return nil, ""
+}
+
+func (deepseekDriver) WriteLive(_ context.Context, m *Manager, acc Account) error {
+	dir := m.dshHomeFn()
+	if dir == "" {
+		return errors.New("未找到 DeepSeek (DSH) 配置目录")
+	}
+	var stored dshStoredAuth
+	if err := json.Unmarshal(acc.Auth, &stored); err != nil {
+		return errors.New("无效的 DeepSeek 凭证")
+	}
+	if stored.YAML != "" {
+		return writeFileAtomic(filepath.Join(dir, ".credentials.yaml"), []byte(stored.YAML), 0o600)
+	}
+	if stored.APIKey == "" {
+		return errors.New("缺少 DeepSeek API Key")
+	}
+	envPath := filepath.Join(dir, ".env")
+	var lines []string
+	replaced := false
+	if raw, err := os.ReadFile(envPath); err == nil {
+		for _, ln := range strings.Split(strings.TrimRight(string(raw), "\n"), "\n") {
+			k, _, ok := strings.Cut(strings.TrimSpace(ln), "=")
+			if ok && strings.TrimSpace(k) == "DEEPSEEK_API_KEY" {
+				lines = append(lines, "DEEPSEEK_API_KEY="+stored.APIKey)
+				replaced = true
+			} else if ln != "" {
+				lines = append(lines, ln)
+			}
+		}
+	}
+	if !replaced {
+		lines = append(lines, "DEEPSEEK_API_KEY="+stored.APIKey)
+	}
+	return writeFileAtomic(envPath, []byte(strings.Join(lines, "\n")+"\n"), 0o600)
+}
+
+func (deepseekDriver) PrepareIsolatedLogin(_ *Manager) (string, map[string]string, []string, error) {
+	return "", nil, nil, errors.New("DeepSeek (DSH) 请通过粘贴 API Key 添加多账号")
+}
+
+func (deepseekDriver) ImportFromIsolatedDir(_ context.Context, _ *Manager, _, _ string) (Account, error) {
+	return Account{}, errors.New("DeepSeek (DSH) 请通过粘贴 API Key 添加多账号")
+}
+
+func (deepseekDriver) AddToken(_ context.Context, _ *Manager, token, alias string) (Account, error) {
+	key := strings.TrimSpace(token)
+	if len(key) < 8 {
+		return Account{}, errors.New("无效的 DeepSeek API Key")
+	}
+	user := "dsh-" + shortHash([]byte(key))
+	blob, _ := json.Marshal(dshStoredAuth{APIKey: key})
+	return Account{
+		ID:       stableAccountID(AdapterDeepSeek, user),
+		Adapter:  AdapterDeepSeek,
+		User:     user,
+		Alias:    strings.TrimSpace(alias),
+		Plan:     "API Key",
+		Source:   "api-key",
+		AuthKind: AuthKindAPIKey,
+		InPool:   true,
+		SeenAt:   time.Now().UTC(),
+		Auth:     blob,
+	}, nil
+}
+
+func (deepseekDriver) ImportMagpieEntry(_ magpieSavedLogin) (Account, bool) { return Account{}, false }
+
+func (deepseekDriver) ProbeQuota(ctx context.Context, m *Manager, acc Account, _ bool, now time.Time) (AccountQuota, bool) {
+	var stored dshStoredAuth
+	if json.Unmarshal(acc.Auth, &stored) != nil || stored.APIKey == "" {
+		return AccountQuota{Windows: []QuotaWindow{{Name: "状态", Display: "DSH 凭证已保存"}}, ReadAt: &now}, false
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	endpoint := strings.TrimRight(m.deepseekBaseURL, "/") + "/user/balance"
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return AccountQuota{Error: err.Error(), ReadAt: &now}, false
+	}
+	req.Header.Set("Authorization", "Bearer "+stored.APIKey)
+	req.Header.Set("Accept", "application/json")
+	resp, err := m.httpClient.Do(req)
+	if err != nil {
+		return AccountQuota{Error: fmt.Sprintf("请求失败: %v", err), ReadAt: &now}, false
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 128<<10))
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return AccountQuota{Error: "DeepSeek API Key 无效", ReadAt: &now}, true
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return AccountQuota{Error: fmt.Sprintf("上游返回 HTTP %d", resp.StatusCode), ReadAt: &now}, false
+	}
+	var r struct {
+		BalanceInfos []struct {
+			Currency     string `json:"currency"`
+			TotalBalance string `json:"total_balance"`
+		} `json:"balance_infos"`
+	}
+	if json.Unmarshal(body, &r) != nil || len(r.BalanceInfos) == 0 {
+		return AccountQuota{Error: "无法解析 DeepSeek 余额", ReadAt: &now}, false
+	}
+	q := AccountQuota{Plan: "API", Windows: []QuotaWindow{}, ReadAt: &now}
+	for _, info := range r.BalanceInfos {
+		if tot, err := strconv.ParseFloat(strings.TrimSpace(info.TotalBalance), 64); err == nil {
+			sym := "¥"
+			if strings.EqualFold(info.Currency, "USD") {
+				sym = "$"
+			}
+			disp := fmt.Sprintf("%s%.2f", sym, tot)
+			q.Balance = disp
+			q.Windows = append(q.Windows, QuotaWindow{Name: "账户余额", Display: disp})
+		}
+	}
+	return q, false
+}
+
+// =========================================================================
+// 7. OpenCode (`opencode`) — XDG_DATA_HOME/opencode/auth.json profile swap
+// =========================================================================
+
+type opencodeDriver struct{}
+
+func (opencodeDriver) ID() string { return AdapterOpenCode }
+
+func (opencodeDriver) Capability(spec clowderruntime.AdapterSpec, installed bool) AdapterCapability {
+	methods := methodsOf(spec)
+	return AdapterCapability{
+		ID:                 spec.ID,
+		Label:              spec.Label,
+		Installed:          installed,
+		Supported:          true,
+		CanOAuthAdd:        len(methods) > 0,
+		LoginMethods:       methods,
+		CanTokenAdd:        true,
+		TokenLabel:         "auth.json",
+		TokenPlaceholder:   `{"anthropic":{"type":"api","key":"..."}}`,
+		TokenHint:          "粘贴 OpenCode auth.json 凭据配置集，或使用上方官方登录新增独立凭据集。",
+		SupportsQuota:      false,
+		SupportsAutoSwitch: false,
+	}
+}
+
+func summarizeProviderMap(raw []byte) (label string, ok bool) {
+	var entries map[string]map[string]any
+	if json.Unmarshal(bytes.TrimSpace(raw), &entries) != nil || len(entries) == 0 {
+		return "", false
+	}
+	var provs []string
+	for k, v := range entries {
+		if len(v) > 0 {
+			provs = append(provs, k)
+		}
+	}
+	if len(provs) == 0 {
+		return "", false
+	}
+	sort.Strings(provs)
+	if len(provs) > 2 {
+		return fmt.Sprintf("%s, %s +%d", provs[0], provs[1], len(provs)-2), true
+	}
+	return strings.Join(provs, ", "), true
+}
+
+func (opencodeDriver) ReadLive(_ context.Context, m *Manager) ([]Account, string) {
+	p := m.opencodeAuthPathFn()
+	if p == "" {
+		return nil, ""
+	}
+	raw, err := os.ReadFile(p)
+	if err != nil || len(bytes.TrimSpace(raw)) == 0 {
+		return nil, ""
+	}
+	provs, ok := summarizeProviderMap(raw)
+	if !ok {
+		return nil, ""
+	}
+	user := "opencode-" + shortHash(bytes.TrimSpace(raw))
+	accID := stableAccountID(AdapterOpenCode, user)
+	return []Account{{
+		ID:       accID,
+		Adapter:  AdapterOpenCode,
+		User:     user,
+		Alias:    provs,
+		Plan:     "Profile",
+		Source:   "live",
+		AuthKind: AuthKindProfile,
+		InPool:   true,
+		SeenAt:   time.Now().UTC(),
+		Auth:     bytes.TrimSpace(raw),
+	}}, accID
+}
+
+func (opencodeDriver) WriteLive(_ context.Context, m *Manager, acc Account) error {
+	p := m.opencodeAuthPathFn()
+	if p == "" {
+		return errors.New("未找到 OpenCode auth.json 路径")
+	}
+	return writeFileAtomic(p, append(bytes.TrimSpace(acc.Auth), '\n'), 0o600)
+}
+
+func (opencodeDriver) PrepareIsolatedLogin(_ *Manager) (string, map[string]string, []string, error) {
+	dir, err := os.MkdirTemp("", "clowder-opencode-login-*")
+	if err != nil {
+		return "", nil, nil, err
+	}
+	return dir, map[string]string{"XDG_DATA_HOME": dir}, nil, nil
+}
+
+func (opencodeDriver) ImportFromIsolatedDir(_ context.Context, _ *Manager, dir, alias string) (Account, error) {
+	raw, err := os.ReadFile(filepath.Join(dir, "opencode", "auth.json"))
+	if err != nil || len(bytes.TrimSpace(raw)) == 0 {
+		return Account{}, errors.New("未检测到 OpenCode 登录凭证")
+	}
+	provs, ok := summarizeProviderMap(raw)
+	if !ok {
+		return Account{}, errors.New("无法解析 OpenCode auth.json")
+	}
+	user := "opencode-" + shortHash(bytes.TrimSpace(raw))
+	return Account{
+		ID:       stableAccountID(AdapterOpenCode, user),
+		Adapter:  AdapterOpenCode,
+		User:     user,
+		Alias:    firstNonEmptyStr(strings.TrimSpace(alias), provs),
+		Plan:     "Profile",
+		Source:   "oauth",
+		AuthKind: AuthKindProfile,
+		InPool:   true,
+		SeenAt:   time.Now().UTC(),
+		Auth:     bytes.TrimSpace(raw),
+	}, nil
+}
+
+func (opencodeDriver) AddToken(_ context.Context, _ *Manager, token, alias string) (Account, error) {
+	raw := bytes.TrimSpace([]byte(token))
+	provs, ok := summarizeProviderMap(raw)
+	if !ok {
+		return Account{}, errors.New("请粘贴有效的 OpenCode auth.json 对象")
+	}
+	user := "opencode-" + shortHash(raw)
+	return Account{
+		ID:       stableAccountID(AdapterOpenCode, user),
+		Adapter:  AdapterOpenCode,
+		User:     user,
+		Alias:    firstNonEmptyStr(strings.TrimSpace(alias), provs),
+		Plan:     "Profile",
+		Source:   "api-key",
+		AuthKind: AuthKindProfile,
+		InPool:   true,
+		SeenAt:   time.Now().UTC(),
+		Auth:     raw,
+	}, nil
+}
+
+func (opencodeDriver) ImportMagpieEntry(_ magpieSavedLogin) (Account, bool) { return Account{}, false }
+
+func (opencodeDriver) ProbeQuota(_ context.Context, _ *Manager, acc Account, _ bool, now time.Time) (AccountQuota, bool) {
+	provs, _ := summarizeProviderMap(acc.Auth)
+	if provs == "" {
+		provs = "已保存"
+	}
+	return AccountQuota{Windows: []QuotaWindow{{Name: "已配提供商", Display: provs}}, ReadAt: &now}, false
+}
+
+// =========================================================================
+// 8. Pi (`pi`) — PI_CODING_AGENT_DIR/auth.json profile swap
+// =========================================================================
+
+type piDriver struct{}
+
+func (piDriver) ID() string { return AdapterPi }
+
+func (piDriver) Capability(spec clowderruntime.AdapterSpec, installed bool) AdapterCapability {
+	return AdapterCapability{
+		ID:                 spec.ID,
+		Label:              spec.Label,
+		Installed:          installed,
+		Supported:          true,
+		CanOAuthAdd:        false,
+		CanTokenAdd:        true,
+		TokenLabel:         "auth.json",
+		TokenPlaceholder:   `{"zhipu":{"key":"..."},"openai":{"apiKey":"..."}}`,
+		TokenHint:          "粘贴一套 Pi auth.json 凭据配置集，支持保存多套提供商凭据并一键切换。",
+		SupportsQuota:      false,
+		SupportsAutoSwitch: false,
+		ManualAddHint:      "可在终端运行 pi auth login <provider> 登录后自动同步，或粘贴 auth.json 新增多套配置。",
+	}
+}
+
+func (piDriver) ReadLive(_ context.Context, m *Manager) ([]Account, string) {
+	dir := m.piAgentDirFn()
+	if dir == "" {
+		return nil, ""
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "auth.json"))
+	if err != nil || len(bytes.TrimSpace(raw)) == 0 {
+		return nil, ""
+	}
+	provs, ok := summarizeProviderMap(raw)
+	if !ok {
+		return nil, ""
+	}
+	user := "pi-" + shortHash(bytes.TrimSpace(raw))
+	accID := stableAccountID(AdapterPi, user)
+	return []Account{{
+		ID:       accID,
+		Adapter:  AdapterPi,
+		User:     user,
+		Alias:    provs,
+		Plan:     "Profile",
+		Source:   "live",
+		AuthKind: AuthKindProfile,
+		InPool:   true,
+		SeenAt:   time.Now().UTC(),
+		Auth:     bytes.TrimSpace(raw),
+	}}, accID
+}
+
+func (piDriver) WriteLive(_ context.Context, m *Manager, acc Account) error {
+	dir := m.piAgentDirFn()
+	if dir == "" {
+		return errors.New("未找到 Pi agent 配置目录")
+	}
+	return writeFileAtomic(filepath.Join(dir, "auth.json"), append(bytes.TrimSpace(acc.Auth), '\n'), 0o600)
+}
+
+func (piDriver) PrepareIsolatedLogin(_ *Manager) (string, map[string]string, []string, error) {
+	return "", nil, nil, errors.New("Pi 请粘贴 auth.json 凭据集或在终端运行 pi auth login <provider>")
+}
+
+func (piDriver) ImportFromIsolatedDir(_ context.Context, _ *Manager, _, _ string) (Account, error) {
+	return Account{}, errors.New("Pi 请通过 auth.json 添加凭据集")
+}
+
+func (piDriver) AddToken(_ context.Context, _ *Manager, token, alias string) (Account, error) {
+	raw := bytes.TrimSpace([]byte(token))
+	provs, ok := summarizeProviderMap(raw)
+	if !ok {
+		return Account{}, errors.New("请粘贴有效的 Pi auth.json 对象")
+	}
+	user := "pi-" + shortHash(raw)
+	return Account{
+		ID:       stableAccountID(AdapterPi, user),
+		Adapter:  AdapterPi,
+		User:     user,
+		Alias:    firstNonEmptyStr(strings.TrimSpace(alias), provs),
+		Plan:     "Profile",
+		Source:   "api-key",
+		AuthKind: AuthKindProfile,
+		InPool:   true,
+		SeenAt:   time.Now().UTC(),
+		Auth:     raw,
+	}, nil
+}
+
+func (piDriver) ImportMagpieEntry(_ magpieSavedLogin) (Account, bool) { return Account{}, false }
+
+func (piDriver) ProbeQuota(_ context.Context, _ *Manager, acc Account, _ bool, now time.Time) (AccountQuota, bool) {
+	provs, _ := summarizeProviderMap(acc.Auth)
+	if provs == "" {
+		provs = "已保存"
+	}
+	return AccountQuota{Windows: []QuotaWindow{{Name: "已配提供商", Display: provs}}, ReadAt: &now}, false
+}
+
+// --- Shared small helpers ---
+
+func firstNonEmptyStr(vals ...string) string {
+	for _, v := range vals {
+		if t := strings.TrimSpace(v); t != "" {
+			return t
+		}
+	}
+	return ""
+}
+
+func strField(m map[string]any, key string) string {
+	v, _ := m[key].(string)
+	return strings.TrimSpace(v)
+}
+
+func emailIfContainsAt(s string) string {
+	s = strings.TrimSpace(s)
+	if strings.Contains(s, "@") {
+		return s
+	}
+	return ""
+}
+
+func envWithOverrides(extra map[string]string) []string {
+	override := map[string]bool{}
+	for k := range extra {
+		override[strings.ToUpper(k)] = true
+	}
+	out := make([]string, 0, len(os.Environ())+len(extra))
+	for _, kv := range os.Environ() {
+		k, _, ok := strings.Cut(kv, "=")
+		if !ok || override[strings.ToUpper(k)] {
+			continue
+		}
+		out = append(out, kv)
+	}
+	for k, v := range extra {
+		out = append(out, k+"="+v)
+	}
+	return out
+}

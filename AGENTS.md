@@ -4,6 +4,7 @@
 - **多 Agent 并行必须起独立 worktree**：本项目常态化多 Agent 并行干活，任何修改（含小修与文档改动）一律从 `v2` 起独立 `git worktree` 与独立分支进行（如 `git worktree add ../clowder-ai-<topic> -b <branch> v2`），禁止直接在主工作区 `v2` 改文件、切分支或留未提交改动；验证通过后合入 `v2`，并及时清理对应 worktree 与已合入分支。
 - **代码合入 `v2` 后自动更新本机服务**：涉及前后端或 CLI 代码的改动合入 `v2` 并清理 worktree 后，在主工作区执行 `clowder update --from-source` 构建并原子替换本机二进制（内置干活中保护：空闲时自动重启生效，有话题干活中时仅更新二进制、不打断运行；纯文档改动可跳过）。
 - **成员展示与点选一律用头像（禁止纯文字胶囊）**：前端任何展示、单选或多选团队成员的界面（话题统筹、默认唤醒成员、运行态、作品作者等）统一复用 `<AgentAvatar />` 以头像直选表达，选中/未选通过透明度、角标与 tooltip 区分，禁止退化为带色点或无头像的纯文字胶囊。
+- **CLI 跨端能力全量对齐红线**：`runtime.BuiltinSpecs()` 是所有内置 CLI 的唯一真源。凡新增跨 CLI 能力（多账号、登录、用量、配置写回等）或向 `runtime.BuiltinSpecs()` 新增 CLI，必须按驱动注册表一次性补齐全部内置 CLI，并配穷举对齐测试（如 `TestAllBuiltinHarnessesAccountParity`）在 `go test` 期硬拦缺漏；严禁在后端、CLI 或前端硬编码 `"codex" / "claude"` 子集列表。
 - 唯一工作台位于小黑笔记项目 **Clowder AI（猫咖 v2）**（项目页 `f44910ac-f1a2-46a5-88ee-3b7c510a156d`，工作台数据库 `28b1fb18-b3ea-49f0-a8d7-a525c5ecc6da`），遵循 `liu-workflow` 单线推进。
 - 架构终态设计见 [DESIGN.md](DESIGN.md)。运行测试：`make test`（`go test -race ./...`）；单二进制构建：`make build`。
 
@@ -67,10 +68,10 @@ v2 彻底放弃老仓的 Node/TS 多服务、Redis 与 Socket.IO，以纯 Go（`
 - **曾考虑的方案**：要求用户先购买配置 Tavily/Brave Key，或通过调用小模型回合间接完成搜索。因前者有上手门槛、后者耗时高且消耗模型额度而否决。
 - **影响与约束**：`web_fetch` 强制校验公开 IP（`DialContext` + 重定向每跳拦截私网/回环/链路本地地址防 SSRF）；MCP 端点限定本机 loopback 访问。
 
-### 013：单持有者多账号保险库（`internal/accounts` + 设置内主从账号工作台）
-借鉴 Magpie 的单持有者凭据切换机制，在数据目录旁以 `0600` 权限持久化 `<dataDir>/accounts.json`，统一管理本机 Codex 与 Claude Code 的多套订阅账号（自动发现当前宿主登录态、隔离临时目录新增 OAuth 账号或粘贴 `claude setup-token`、一键导入 `~/.config/magpie/logins.json`）。切换账号时先回存宿主当前最新轮换后的 refresh token 再原子替换本机凭据，保证同一 refresh token 永不双写互踢且无需维护复杂的目录软链树；每账号独立探测 5h/7d 实时额度，默认纯手动切换，提供按适配器可选开启的「额度耗尽自动切下一个」保险开关。界面在设置弹窗新增「账号」主从工作台（左栏按 Harness 分组列账号，右栏展示实时额度、备注、跟随成员 `<AgentAvatar />`、策略开关与导入/移除），并同步联动内置联网搜索兜底与用量页缓存失效。
-- **曾考虑的方案**：为每个托管账号维护独立 `CODEX_HOME` 软链目录树（老仓 F320 方案），或把多账号管理并入用量页卡片。前者软链与跨平台权限维护成本高且与宿主 CLI 割裂，后者在三方向原型评审中被用户否决并选定设置内主从工作台（方向 B）。
-- **影响与约束**：HTTP 响应与 CLI 输出一律经 `AccountView` 剥离全部明文 token / 凭据字段，严禁将 `auth` / `profile` 秘密透传至前端；移除账号仅从猫咖保险库忘记，不撤销远端订阅，且当仅剩唯一本机活跃账号时拒绝误删。
+### 013：单持有者全 CLI 多账号保险库（`internal/accounts` + 设置内主从账号工作台）
+借鉴 Magpie 的单持有者凭据切换机制，在数据目录旁以 `0600` 权限持久化 `<dataDir>/accounts.json`，以驱动注册表（`AccountDriver` + `BuiltinDrivers()`）统一覆盖 `runtime.BuiltinSpecs()` 全部 10 个内置 CLI（Claude Code / Codex / Antigravity / Pi / Kimi / OpenCode / DeepSeek / Grok / Devin / Gemini），支持自动发现宿主当前登录态、隔离临时目录新增 OAuth 账号、粘贴 Token / API Key / 凭据配置 JSON 及一键导入 `~/.config/magpie/logins.json`。切换账号时先回存宿主当前最新轮换后的凭据再原子替换本机配置，保证同一 refresh token 永不双写互踢且无需维护目录软链树；每账号独立探测实时额度/余额，默认纯手动切换，提供按适配器可选开启的「额度耗尽自动切下一个」保险开关。界面在设置弹窗提供「账号」主从工作台（左栏与添加弹窗均由后端下发的 `adapters` 能力清单驱动，右栏展示实时额度、备注、跟随成员 `<AgentAvatar />`、策略开关与导入/移除），并同步联动内置联网搜索兜底与用量页缓存失效。
+- **曾考虑的方案**：为每个托管账号维护独立 `CODEX_HOME` 软链目录树（老仓 F320 方案），或把多账号管理并入用量页卡片，或仅支持 Codex/Claude 两家。前两者软链维护成本高或在原型评审中被否决，后者因割裂 CLI 生态由 `TestAllBuiltinHarnessesAccountParity` 结构门禁彻底封堵。
+- **影响与约束**：新增或改动内置 CLI 必须同步维护 `BuiltinDrivers()` 并通过 `TestAllBuiltinHarnessesAccountParity`；HTTP 响应与 CLI 输出一律经 `AccountView` 剥离全部明文 token / 凭据字段，严禁将 `auth` / `profile` 秘密透传至前端；移除账号仅从猫咖保险库忘记，不撤销远端订阅，且当仅剩唯一本机活跃账号时拒绝误删。
 
 ### 014：零中断热交接与自重启（`internal/handoff` + `clowder reload` + 桌面端旁路排空）
 为支持猫猫修改猫咖自身源码并原地生效而不中断正在工作的会话（含自改猫自身回合），Unix（macOS / Linux）下统一复用 `POST /api/v1/local/handover` 与 `internal/handoff`：旧实例通过私密 Unix Socket 的 `SCM_RIGHTS` 将正在监听的 TCP 套接字文件描述符及活跃 `(topicID, agentID, messageID)` 移交给并排拉起的新实例，新实例跳过这些排空 ID 的启动清障并回 `Ack` 立即接管端口；旧实例同步关闭自身监听副本、在后台通过临时 Unix 桥接向新实例镜像实时 SSE 并承接中途 `Steer` / `Cancel`，待当前回合全部排空后自行退出（后续 `handoff`/`parallel` 下一跳委托给新实例执行）。CLI 侧提供专供 Agent 与人类的 `clowder reload [--build]`，同时 `clowder restart`、`clowder update --from-source` 与桌面端内嵌/外挂更新全部优先走同一套热交接；桌面端在 Unix 改用可提前释放的 `flock` 替代不可释放的 Wails `SingleInstance`，macOS `.app` 替换时先将旧包挪入 `.clowder-old/` 待进程退出后再清（防止 `syspolicyd` 拦截子进程），`launchd` 配置改为 `SuccessfulExit: false` 防止旧实例正常退出触发误拉起。

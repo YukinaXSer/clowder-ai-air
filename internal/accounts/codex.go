@@ -19,6 +19,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	clowderruntime "github.com/liu-zhengdong/clowder-ai/internal/runtime"
 )
 
 type codexAuthPayload struct {
@@ -366,4 +368,133 @@ func anyFloatVal(v any) float64 {
 		}
 	}
 	return -1
+}
+
+// --- Codex AccountDriver ---
+
+type codexDriver struct{}
+
+func (codexDriver) ID() string { return AdapterCodex }
+
+func (codexDriver) Capability(spec clowderruntime.AdapterSpec, installed bool) AdapterCapability {
+	var methods []clowderruntime.AuthMethodSpec
+	if spec.Auth != nil {
+		methods = append([]clowderruntime.AuthMethodSpec{}, spec.Auth.Methods...)
+	}
+	return AdapterCapability{
+		ID:                 spec.ID,
+		Label:              spec.Label,
+		Installed:          installed,
+		Supported:          true,
+		CanOAuthAdd:        len(methods) > 0,
+		LoginMethods:       methods,
+		CanTokenAdd:        false,
+		SupportsQuota:      true,
+		SupportsAutoSwitch: true,
+	}
+}
+
+func (codexDriver) ReadLive(ctx context.Context, m *Manager) ([]Account, string) {
+	raw, ok := m.readCodexLiveRaw(ctx, m.codexHomeFn())
+	if !ok {
+		return nil, ""
+	}
+	id, _, parsed := parseCodexAuth(raw)
+	if !parsed {
+		return nil, ""
+	}
+	now := time.Now().UTC()
+	accID := stableAccountID(AdapterCodex, id.User)
+	acc := Account{
+		ID:       accID,
+		Adapter:  AdapterCodex,
+		User:     id.User,
+		Email:    id.Email,
+		Plan:     id.Plan,
+		Until:    id.Until,
+		Source:   "live",
+		AuthKind: AuthKindOAuth,
+		InPool:   true,
+		SeenAt:   now,
+		Auth:     json.RawMessage(raw),
+	}
+	return []Account{acc}, accID
+}
+
+func (codexDriver) WriteLive(ctx context.Context, m *Manager, acc Account) error {
+	return m.writeCodexLiveRaw(ctx, m.codexHomeFn(), acc.Auth)
+}
+
+func (codexDriver) PrepareIsolatedLogin(_ *Manager) (string, map[string]string, []string, error) {
+	dir, err := os.MkdirTemp("", "clowder-codex-login-*")
+	if err != nil {
+		return "", nil, nil, err
+	}
+	_ = os.WriteFile(filepath.Join(dir, "config.toml"), []byte("cli_auth_credentials_store = \"file\"\n"), 0o600)
+	return dir, map[string]string{"CODEX_HOME": dir}, []string{"OPENAI_API_KEY", "CODEX_API_KEY"}, nil
+}
+
+func (codexDriver) ImportFromIsolatedDir(_ context.Context, _ *Manager, dir, alias string) (Account, error) {
+	raw, err := os.ReadFile(filepath.Join(dir, "auth.json"))
+	if err != nil || len(bytes.TrimSpace(raw)) == 0 {
+		return Account{}, errors.New("未在登录目录检测到 Codex 凭证，请确认授权已完成")
+	}
+	id, _, ok := parseCodexAuth(raw)
+	if !ok {
+		return Account{}, errors.New("无法解析 Codex 登录凭证")
+	}
+	return Account{
+		ID:       stableAccountID(AdapterCodex, id.User),
+		Adapter:  AdapterCodex,
+		User:     id.User,
+		Email:    id.Email,
+		Alias:    strings.TrimSpace(alias),
+		Plan:     id.Plan,
+		Until:    id.Until,
+		Source:   "oauth",
+		AuthKind: AuthKindOAuth,
+		InPool:   true,
+		SeenAt:   time.Now().UTC(),
+		Auth:     bytes.TrimSpace(raw),
+	}, nil
+}
+
+func (codexDriver) AddToken(_ context.Context, _ *Manager, _, _ string) (Account, error) {
+	return Account{}, errors.New("Codex 请使用官方 OAuth / 设备码登录添加账号")
+}
+
+func (codexDriver) ImportMagpieEntry(e magpieSavedLogin) (Account, bool) {
+	if e.Agent != AdapterCodex {
+		return Account{}, false
+	}
+	id, _, ok := parseCodexAuth(e.Auth)
+	if !ok {
+		return Account{}, false
+	}
+	user := id.User
+	if user == "" {
+		user = strings.TrimSpace(e.User)
+	}
+	plan := id.Plan
+	if plan == "" {
+		plan = normalizeCodexPlan(e.Plan)
+	}
+	return Account{
+		ID:       stableAccountID(AdapterCodex, user),
+		Adapter:  AdapterCodex,
+		User:     user,
+		Email:    id.Email,
+		Plan:     plan,
+		Until:    id.Until,
+		Source:   "magpie",
+		AuthKind: AuthKindOAuth,
+		InPool:   true,
+		Lapsed:   strings.TrimSpace(e.Lapsed),
+		SeenAt:   time.Now().UTC(),
+		Auth:     e.Auth,
+	}, true
+}
+
+func (codexDriver) ProbeQuota(ctx context.Context, m *Manager, acc Account, _ bool, now time.Time) (AccountQuota, bool) {
+	return m.probeCodexAccountQuota(ctx, acc, now)
 }

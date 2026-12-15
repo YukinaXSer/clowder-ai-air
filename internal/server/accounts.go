@@ -152,6 +152,31 @@ func (s *Server) handleStartAddAccount(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"flow": snap})
 }
 
+func (s *Server) handleAddTokenAccount(w http.ResponseWriter, r *http.Request) {
+	mgr := s.requireAccounts(w)
+	if mgr == nil {
+		return
+	}
+	var body struct {
+		Adapter string `json:"adapter"`
+		Token   string `json:"token"`
+		Alias   string `json:"alias"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	view, err := mgr.AddTokenAccount(r.Context(), body.Adapter, body.Token, body.Alias)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"account":  view,
+		"snapshot": mgr.List(r.Context()),
+	})
+}
+
 func (s *Server) handleAddClaudeSetupToken(w http.ResponseWriter, r *http.Request) {
 	mgr := s.requireAccounts(w)
 	if mgr == nil {

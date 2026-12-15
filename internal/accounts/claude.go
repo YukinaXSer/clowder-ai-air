@@ -17,6 +17,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	clowderruntime "github.com/liu-zhengdong/clowder-ai/internal/runtime"
 )
 
 var claudeSetupTokenRe = regexp.MustCompile(`^sk-ant-oat01-[A-Za-z0-9_-]{8,}$`)
@@ -378,4 +380,183 @@ func (m *Manager) probeClaudeAccountQuota(ctx context.Context, acc Account, now 
 		addWin("7 天 · Sonnet", 7*86400, data.SevenDaySonnet.Utilization, data.SevenDaySonnet.ResetsAt)
 	}
 	return q, false
+}
+
+// --- Claude Code AccountDriver ---
+
+type claudeDriver struct{}
+
+func (claudeDriver) ID() string { return AdapterClaude }
+
+func (claudeDriver) Capability(spec clowderruntime.AdapterSpec, installed bool) AdapterCapability {
+	var methods []clowderruntime.AuthMethodSpec
+	if spec.Auth != nil {
+		methods = append([]clowderruntime.AuthMethodSpec{}, spec.Auth.Methods...)
+	}
+	return AdapterCapability{
+		ID:                 spec.ID,
+		Label:              spec.Label,
+		Installed:          installed,
+		Supported:          true,
+		CanOAuthAdd:        len(methods) > 0,
+		LoginMethods:       methods,
+		CanTokenAdd:        true,
+		TokenLabel:         "setup-token",
+		TokenPlaceholder:   "sk-ant-oat01-...",
+		TokenHint:          "在终端运行 claude setup-token 获取长效令牌后粘贴到下方（以 sk-ant-oat01- 开头）。",
+		SupportsQuota:      true,
+		SupportsAutoSwitch: true,
+	}
+}
+
+func (claudeDriver) ReadLive(ctx context.Context, m *Manager) ([]Account, string) {
+	now := time.Now().UTC()
+	claudeDir := m.claudeDirFn()
+	var out []Account
+	var activeID string
+
+	if tok := m.readClaudeSettingsToken(claudeDir); tok != "" {
+		authBytes, _ := json.Marshal(map[string]string{"setupToken": tok})
+		if user, email, plan, kind, _, parsed := parseClaudeAuthAndProfile(authBytes, nil); parsed {
+			acc := Account{
+				ID:       stableAccountID(AdapterClaude, user),
+				Adapter:  AdapterClaude,
+				User:     user,
+				Email:    email,
+				Plan:     plan,
+				Source:   "setup-token",
+				AuthKind: kind,
+				InPool:   true,
+				SeenAt:   now,
+				Auth:     authBytes,
+			}
+			out = append(out, acc)
+			activeID = acc.ID
+		}
+	}
+	if authRaw, profRaw, ok := m.readClaudeOAuthLive(ctx, claudeDir, false); ok {
+		if user, email, plan, kind, _, parsed := parseClaudeAuthAndProfile(authRaw, profRaw); parsed {
+			acc := Account{
+				ID:       stableAccountID(AdapterClaude, user),
+				Adapter:  AdapterClaude,
+				User:     user,
+				Email:    email,
+				Plan:     plan,
+				Source:   "live",
+				AuthKind: kind,
+				InPool:   true,
+				SeenAt:   now,
+				Auth:     authRaw,
+				Profile:  profRaw,
+			}
+			out = append(out, acc)
+			if activeID == "" {
+				activeID = acc.ID
+			}
+		}
+	}
+	return out, activeID
+}
+
+func (claudeDriver) WriteLive(ctx context.Context, m *Manager, acc Account) error {
+	if acc.AuthKind == AuthKindSetupToken {
+		_, _, _, _, tok, ok := parseClaudeAuthAndProfile(acc.Auth, nil)
+		if !ok {
+			return errors.New("无效的 Claude setup-token")
+		}
+		return m.writeClaudeSettingsToken(m.claudeDirFn(), tok)
+	}
+	return m.writeClaudeOAuthLive(ctx, m.claudeDirFn(), acc.Auth, acc.Profile)
+}
+
+func (claudeDriver) PrepareIsolatedLogin(_ *Manager) (string, map[string]string, []string, error) {
+	dir, err := os.MkdirTemp("", "clowder-claude-login-*")
+	if err != nil {
+		return "", nil, nil, err
+	}
+	return dir, map[string]string{"CLAUDE_CONFIG_DIR": dir}, []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"}, nil
+}
+
+func (claudeDriver) ImportFromIsolatedDir(ctx context.Context, m *Manager, dir, alias string) (Account, error) {
+	authRaw, profRaw, ok := m.readClaudeOAuthLive(ctx, dir, true)
+	if !ok {
+		return Account{}, errors.New("未在登录目录检测到 Claude 凭证，请确认授权已完成")
+	}
+	user, email, plan, kind, _, parsed := parseClaudeAuthAndProfile(authRaw, profRaw)
+	if !parsed {
+		return Account{}, errors.New("无法解析 Claude 登录凭证")
+	}
+	return Account{
+		ID:       stableAccountID(AdapterClaude, user),
+		Adapter:  AdapterClaude,
+		User:     user,
+		Email:    email,
+		Alias:    strings.TrimSpace(alias),
+		Plan:     plan,
+		Source:   "oauth",
+		AuthKind: kind,
+		InPool:   true,
+		SeenAt:   time.Now().UTC(),
+		Auth:     authRaw,
+		Profile:  profRaw,
+	}, nil
+}
+
+func (claudeDriver) AddToken(_ context.Context, _ *Manager, token, alias string) (Account, error) {
+	tok := strings.TrimSpace(token)
+	if !isValidClaudeSetupToken(tok) {
+		return Account{}, errors.New("无效的 setup-token（应以 sk-ant-oat01- 开头）")
+	}
+	authBytes, _ := json.Marshal(map[string]string{"setupToken": tok})
+	user, email, plan, kind, _, ok := parseClaudeAuthAndProfile(authBytes, nil)
+	if !ok {
+		return Account{}, errors.New("无效的 setup-token")
+	}
+	return Account{
+		ID:       stableAccountID(AdapterClaude, user),
+		Adapter:  AdapterClaude,
+		User:     user,
+		Email:    email,
+		Alias:    strings.TrimSpace(alias),
+		Plan:     plan,
+		Source:   "setup-token",
+		AuthKind: kind,
+		InPool:   true,
+		SeenAt:   time.Now().UTC(),
+		Auth:     authBytes,
+	}, nil
+}
+
+func (claudeDriver) ImportMagpieEntry(e magpieSavedLogin) (Account, bool) {
+	if e.Agent != AdapterClaude {
+		return Account{}, false
+	}
+	user, email, plan, kind, _, ok := parseClaudeAuthAndProfile(e.Auth, e.Profile)
+	if !ok {
+		return Account{}, false
+	}
+	if user == "" {
+		user = strings.TrimSpace(e.User)
+	}
+	if plan == "" {
+		plan = e.Plan
+	}
+	return Account{
+		ID:       stableAccountID(AdapterClaude, user),
+		Adapter:  AdapterClaude,
+		User:     user,
+		Email:    email,
+		Plan:     plan,
+		Source:   "magpie",
+		AuthKind: kind,
+		InPool:   true,
+		Lapsed:   strings.TrimSpace(e.Lapsed),
+		SeenAt:   time.Now().UTC(),
+		Auth:     e.Auth,
+		Profile:  e.Profile,
+	}, true
+}
+
+func (claudeDriver) ProbeQuota(ctx context.Context, m *Manager, acc Account, _ bool, now time.Time) (AccountQuota, bool) {
+	return m.probeClaudeAccountQuota(ctx, acc, now)
 }

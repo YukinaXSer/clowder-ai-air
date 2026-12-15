@@ -969,15 +969,13 @@ export function SettingsModal({
                                     </span>
                                   </span>
                                 ) : null}
-                                {(currentHarness.id === "codex" || currentHarness.id === "claude") && (
-                                  <button
-                                    type="button"
-                                    className="harness-login-trigger"
-                                    onClick={() => setTab("accounts")}
-                                  >
-                                    <span>多账号</span>
-                                  </button>
-                                )}
+                                <button
+                                  type="button"
+                                  className="harness-login-trigger"
+                                  onClick={() => setTab("accounts")}
+                                >
+                                  <span>多账号</span>
+                                </button>
                                 {currentHarness.canLogin && onRequestHarnessLogin && (
                                   <button
                                     type="button"

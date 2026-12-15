@@ -65,6 +65,24 @@ export interface AccountQuotaWindow {
   usedPercent: number;
   spanSeconds?: number;
   resetsAt?: string;
+  display?: string;
+}
+
+export interface AdapterAccountCapability {
+  id: string;
+  label: string;
+  installed: boolean;
+  supported: boolean;
+  canOAuthAdd: boolean;
+  loginMethods?: AuthMethodSpec[];
+  canTokenAdd: boolean;
+  tokenLabel?: string;
+  tokenPlaceholder?: string;
+  tokenHint?: string;
+  supportsQuota: boolean;
+  supportsAutoSwitch: boolean;
+  manualAddHint?: string;
+  unsupportedReason?: string;
 }
 
 export interface AccountQuota {
@@ -95,6 +113,7 @@ export interface AccountView {
 }
 
 export interface AccountsSnapshot {
+  adapters: AdapterAccountCapability[];
   accounts: AccountView[];
   autoSwitch: Record<string, boolean>;
   magpieAvailable: boolean;
@@ -738,6 +757,12 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ adapter, alias: alias || "", method: method || "" }),
     }).then((r) => r.flow),
+
+  addTokenAccount: (adapter: string, token: string, alias?: string) =>
+    req<{ account: AccountView; snapshot: AccountsSnapshot }>("/api/v1/accounts/token", {
+      method: "POST",
+      body: JSON.stringify({ adapter, token, alias: alias || "" }),
+    }),
 
   addClaudeSetupToken: (token: string, alias?: string) =>
     req<{ account: AccountView; snapshot: AccountsSnapshot }>("/api/v1/accounts/claude-token", {

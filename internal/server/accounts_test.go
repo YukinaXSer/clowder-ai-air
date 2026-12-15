@@ -74,4 +74,40 @@ func TestAccountsRESTEndpointsAndSecretRedaction(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), `"codex":true`) {
 		t.Fatalf("expected codex autoSwitch true, got %s", rec.Body.String())
 	}
+
+	// 4. Add a non-Claude/Codex adapter account via generic POST /api/v1/accounts/token.
+	dsKey := "sk-deepseek-rest-test-secret-7788"
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/accounts/token", bytes.NewBufferString(`{"adapter":"deepseek","token":"`+dsKey+`","alias":"DS 备用 Key"}`))
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 on generic /accounts/token, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), dsKey) {
+		t.Fatalf("generic /accounts/token response must never leak API key secret")
+	}
+
+	// 5. GET /api/v1/accounts must expose capability descriptors for EVERY built-in CLI in runtime.BuiltinSpecs().
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/accounts", nil)
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on GET /api/v1/accounts, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), dsKey) || strings.Contains(rec.Body.String(), tok) {
+		t.Fatalf("GET /api/v1/accounts leaked secret")
+	}
+	var snap accounts.ListSnapshot
+	if err := json.Unmarshal(rec.Body.Bytes(), &snap); err != nil {
+		t.Fatal(err)
+	}
+	specs := runtime.BuiltinSpecs()
+	if len(snap.Adapters) != len(specs) {
+		t.Fatalf("GET /api/v1/accounts returned %d adapters, want %d matching runtime.BuiltinSpecs()", len(snap.Adapters), len(specs))
+	}
+	for i, sp := range specs {
+		if snap.Adapters[i].ID != sp.ID {
+			t.Errorf("snap.Adapters[%d].ID = %q, want %q", i, snap.Adapters[i].ID, sp.ID)
+		}
+	}
 }

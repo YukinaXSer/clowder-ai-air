@@ -14,6 +14,7 @@ import {
   api,
   type AccountView,
   type AccountsSnapshot,
+  type AdapterAccountCapability,
   type Agent,
   type LoginFlowSnapshot,
 } from "../lib/api";
@@ -25,11 +26,6 @@ interface AccountsSettingsTabProps {
   onClose: () => void;
   onAccountsChanged?: () => void;
 }
-
-const ADAPTER_GROUPS = [
-  { id: "codex", label: "Codex" },
-  { id: "claude", label: "Claude Code" },
-] as const;
 
 type AddTabMode = "oauth" | "token" | "import";
 
@@ -55,14 +51,16 @@ function fmtDateShort(iso?: string): string {
   return `${y}-${m}-${day}`;
 }
 
-function fmtSourceLabel(acc: AccountView): string {
+function fmtSourceLabel(acc: AccountView, label: string): string {
   switch (acc.source) {
     case "live":
-      return acc.adapter === "codex" ? "本机 ~/.codex" : "本机 Claude 登录";
+      return `本机 ${label}`;
     case "magpie":
       return "Magpie 导入";
     case "setup-token":
       return "setup-token";
+    case "api-key":
+      return "API Key / 配置";
     case "oauth":
       return "猫咖保险库";
     default:
@@ -79,12 +77,22 @@ function barTone(pct: number): string {
 function tightestUsageSummary(acc: AccountView): string {
   if (acc.lapsed) return "需重登";
   const wins = acc.quota?.windows ?? [];
-  if (wins.length === 0) return acc.plan || "未查额度";
-  let maxPct = 0;
-  for (const w of wins) {
-    if (w.usedPercent > maxPct) maxPct = w.usedPercent;
+  if (wins.length === 0) return acc.plan || "已记住";
+  const pctWins = wins.filter((w) => !w.display || w.usedPercent > 0);
+  if (pctWins.length > 0) {
+    let maxPct = 0;
+    for (const w of pctWins) {
+      if (w.usedPercent > maxPct) maxPct = w.usedPercent;
+    }
+    return `已用 ${Math.round(maxPct)}%`;
   }
-  return `已用 ${Math.round(maxPct)}%`;
+  return wins[0].display || acc.plan || "已记住";
+}
+
+function defaultAddModeFor(cap?: AdapterAccountCapability): AddTabMode {
+  if (cap?.canOAuthAdd) return "oauth";
+  if (cap?.canTokenAdd) return "token";
+  return "import";
 }
 
 export function AccountsSettingsTab({
@@ -103,12 +111,12 @@ export function AccountsSettingsTab({
   const [notice, setNotice] = useState("");
   const [errMsg, setErrMsg] = useState("");
 
-  // Add account modal state
+  // Add account modal state — 100% driven by snap.adapters
   const [addOpen, setAddOpen] = useState(false);
-  const [addAdapter, setAddAdapter] = useState<"codex" | "claude">("codex");
+  const [addAdapter, setAddAdapter] = useState<string>("codex");
   const [addMode, setAddMode] = useState<AddTabMode>("oauth");
   const [addAlias, setAddAlias] = useState("");
-  const [addMethod, setAddMethod] = useState<string>("oauth");
+  const [addMethod, setAddMethod] = useState<string>("");
   const [addToken, setAddToken] = useState("");
   const [addFlow, setAddFlow] = useState<LoginFlowSnapshot | null>(null);
   const [addErr, setAddErr] = useState("");
@@ -143,11 +151,36 @@ export function AccountsSettingsTab({
     void loadAccounts();
   }, [loadAccounts]);
 
+  const adapters = snap?.adapters ?? [];
   const accounts = snap?.accounts ?? [];
+
+  const adapterMap = useMemo(() => {
+    const m = new Map<string, AdapterAccountCapability>();
+    for (const a of adapters) m.set(a.id, a);
+    return m;
+  }, [adapters]);
+
+  // Left roster shows every supported CLI that is either installed locally or already has saved accounts.
+  const visibleGroups = useMemo(() => {
+    const withAccounts = new Set(accounts.map((a) => a.adapter));
+    const list = adapters.filter(
+      (adp) => adp.supported && (adp.installed || withAccounts.has(adp.id)),
+    );
+    return list.length > 0 ? list : adapters.filter((adp) => adp.supported);
+  }, [adapters, accounts]);
+
+  // Add-account picker lists all supported CLIs (installed first, then uninstalled).
+  const addableAdapters = useMemo(() => {
+    const sup = adapters.filter((a) => a.supported);
+    return [...sup].sort((a, b) => Number(b.installed) - Number(a.installed));
+  }, [adapters]);
+
   const selected = useMemo(
     () => accounts.find((a) => a.id === selectedId) ?? accounts[0] ?? null,
     [accounts, selectedId],
   );
+  const selectedCap = selected ? adapterMap.get(selected.adapter) : undefined;
+  const addCap = adapterMap.get(addAdapter) ?? addableAdapters[0];
 
   useEffect(() => {
     if (!selected) {
@@ -158,9 +191,10 @@ export function AccountsSettingsTab({
     setConfirmRemoveId("");
   }, [selected?.id, selected?.alias]);
 
-  // Auto-probe quota once when inspecting an account that has no reading yet.
+  // Auto-probe quota once when inspecting an account that supports quota and has no reading yet.
   useEffect(() => {
     if (!selected || selected.lapsed) return;
+    if (selectedCap && !selectedCap.supportsQuota) return;
     if (selected.quota?.readAt || probedOnceRef.current.has(selected.id)) return;
     probedOnceRef.current.add(selected.id);
     setBusyRefreshId(selected.id);
@@ -173,12 +207,14 @@ export function AccountsSettingsTab({
       .finally(() => {
         setBusyRefreshId((cur) => (cur === selected.id ? "" : cur));
       });
-  }, [selected?.id, selected?.lapsed, selected?.quota?.readAt]);
+  }, [selected?.id, selected?.lapsed, selected?.quota?.readAt, selectedCap]);
 
   const followingAgents = useMemo(() => {
     if (!selected || !selected.active) return [];
     return agents.filter((a) => a.adapter === selected.adapter && a.available);
   }, [agents, selected]);
+
+  const adapterLabel = (id: string) => adapterMap.get(id)?.label || id;
 
   const handleSwitch = async (id: string) => {
     if (busySwitch) return;
@@ -187,9 +223,7 @@ export function AccountsSettingsTab({
     try {
       const res = await api.switchAccount(id);
       setSnap(res.snapshot);
-      showNotice(
-        `${res.account.adapter === "codex" ? "Codex" : "Claude Code"} 已切换至「${res.account.alias}」`,
-      );
+      showNotice(`${adapterLabel(res.account.adapter)} 已切换至「${res.account.alias}」`);
       onAccountsChanged?.();
     } catch (e) {
       setErrMsg(e instanceof Error ? e.message : String(e));
@@ -219,7 +253,9 @@ export function AccountsSettingsTab({
     try {
       const res = await api.updateAccount(acc.id, { inPool: !acc.inPool });
       setSnap(res.snapshot);
-      showNotice(res.account.inPool ? `「${acc.alias}」已加入可用池` : `「${acc.alias}」已移出自动切换池`);
+      showNotice(
+        res.account.inPool ? `「${acc.alias}」已加入可用池` : `「${acc.alias}」已移出自动切换池`,
+      );
     } catch (e) {
       setErrMsg(e instanceof Error ? e.message : String(e));
     }
@@ -232,8 +268,8 @@ export function AccountsSettingsTab({
       setSnap(res.snapshot);
       showNotice(
         !cur
-          ? `${adapter === "codex" ? "Codex" : "Claude Code"} 已开启额度耗尽自动切换`
-          : `${adapter === "codex" ? "Codex" : "Claude Code"} 已切回纯手动切号`,
+          ? `${adapterLabel(adapter)} 已开启额度耗尽自动切换`
+          : `${adapterLabel(adapter)} 已切回纯手动切号`,
       );
     } catch (e) {
       setErrMsg(e instanceof Error ? e.message : String(e));
@@ -250,7 +286,7 @@ export function AccountsSettingsTab({
       if (res.account.quota?.error) {
         setErrMsg(res.account.quota.error);
       } else {
-        showNotice(`已刷新「${res.account.alias}」实时额度`);
+        showNotice(`已刷新「${res.account.alias}」状态`);
       }
     } catch (e) {
       setErrMsg(e instanceof Error ? e.message : String(e));
@@ -330,16 +366,37 @@ export function AccountsSettingsTab({
     }
   }, []);
 
-  const openAddModal = (adapter: "codex" | "claude", mode: AddTabMode = "oauth", presetAlias = "") => {
+  const selectAddAdapter = (adapterId: string, preferredMode?: AddTabMode) => {
     void cancelAddFlow();
-    setAddAdapter(adapter);
-    setAddMode(mode);
-    setAddAlias(presetAlias);
-    setAddMethod("oauth");
-    setAddToken("");
+    const cap = adapterMap.get(adapterId);
+    setAddAdapter(adapterId);
     setAddFlow(null);
     setAddErr("");
+    setAddToken("");
     setCallbackInput("");
+    setAddMethod(cap?.loginMethods?.[0]?.id ?? "");
+    if (preferredMode) {
+      if (preferredMode === "oauth" && !cap?.canOAuthAdd) {
+        setAddMode(defaultAddModeFor(cap));
+      } else if (preferredMode === "token" && !cap?.canTokenAdd) {
+        setAddMode(defaultAddModeFor(cap));
+      } else {
+        setAddMode(preferredMode);
+      }
+    } else {
+      setAddMode(defaultAddModeFor(cap));
+    }
+  };
+
+  const openAddModal = (adapterId?: string, mode?: AddTabMode, presetAlias = "") => {
+    const target =
+      adapterId ||
+      selected?.adapter ||
+      visibleGroups[0]?.id ||
+      addableAdapters[0]?.id ||
+      "codex";
+    setAddAlias(presetAlias);
+    selectAddAdapter(target, mode);
     setAddOpen(true);
   };
 
@@ -372,7 +429,9 @@ export function AccountsSettingsTab({
       if (addFlow.status === "succeeded") {
         activeFlowIdRef.current = "";
         void loadAccounts().then(() => {
-          showNotice(`已添加 ${addAdapter === "codex" ? "Codex" : "Claude"} 账号${addFlow.account ? `「${addFlow.account}」` : ""}`);
+          showNotice(
+            `已添加 ${adapterLabel(addAdapter)} 账号${addFlow.account ? `「${addFlow.account}」` : ""}`,
+          );
           onAccountsChanged?.();
           setAddOpen(false);
           setAddFlow(null);
@@ -403,18 +462,18 @@ export function AccountsSettingsTab({
     };
   }, [cancelAddFlow]);
 
-  const handleSaveClaudeToken = async () => {
+  const handleSaveTokenAccount = async () => {
     if (!addToken.trim()) {
-      setAddErr("请粘贴由 claude setup-token 生成的令牌");
+      setAddErr(`请先输入 ${addCap?.tokenLabel || "凭证"} 内容`);
       return;
     }
     setAddBusy(true);
     setAddErr("");
     try {
-      const res = await api.addClaudeSetupToken(addToken.trim(), addAlias.trim());
+      const res = await api.addTokenAccount(addAdapter, addToken.trim(), addAlias.trim());
       setSnap(res.snapshot);
       setSelectedId(res.account.id);
-      showNotice(`已添加 Claude 令牌账号「${res.account.alias}」`);
+      showNotice(`已添加 ${adapterLabel(addAdapter)} 账号「${res.account.alias}」`);
       onAccountsChanged?.();
       setAddOpen(false);
     } catch (e) {
@@ -445,6 +504,10 @@ export function AccountsSettingsTab({
     }
   };
 
+  const isMultilineToken =
+    addCap?.tokenLabel?.toLowerCase().includes("json") ||
+    addCap?.tokenPlaceholder?.trim().startsWith("{");
+
   return (
     <div className="acct-wrap">
       <div className="settings-head">
@@ -455,7 +518,7 @@ export function AccountsSettingsTab({
             className="btn ghost sm"
             disabled={busyRefreshAll || accounts.length === 0}
             onClick={() => void handleRefreshAll()}
-            title="并发刷新所有账号额度"
+            title="并发刷新所有账号状态与额度"
           >
             <RefreshCw size={12} className={busyRefreshAll ? "is-spinning" : ""} />
             <span>全部刷新</span>
@@ -467,10 +530,10 @@ export function AccountsSettingsTab({
       </div>
 
       <div className="acct-split">
-        {/* Left grouped account roster */}
+        {/* Left grouped account roster — dynamically derived from runtime.BuiltinSpecs() */}
         <aside className="acct-list">
           <div className="acct-list-scroll">
-            {ADAPTER_GROUPS.map((grp) => {
+            {visibleGroups.map((grp) => {
               const items = accounts.filter((a) => a.adapter === grp.id);
               return (
                 <div key={grp.id} className="acct-group">
@@ -483,14 +546,14 @@ export function AccountsSettingsTab({
                       type="button"
                       className="acct-group-add"
                       title={`添加 ${grp.label} 账号`}
-                      onClick={() => openAddModal(grp.id, "oauth")}
+                      onClick={() => openAddModal(grp.id)}
                     >
                       <Plus size={13} />
                     </button>
                   </div>
 
                   {items.length === 0 ? (
-                    <div className="acct-group-empty">暂无已登录账号</div>
+                    <div className="acct-group-empty">未登录</div>
                   ) : (
                     items.map((acc) => {
                       const dotCls = acc.lapsed
@@ -500,10 +563,11 @@ export function AccountsSettingsTab({
                           : acc.inPool
                             ? "is-green"
                             : "is-muted";
+                      const summary = tightestUsageSummary(acc);
                       const subParts = [
                         acc.active ? "当前" : "",
-                        tightestUsageSummary(acc),
-                        acc.plan && tightestUsageSummary(acc) !== acc.plan ? acc.plan : "",
+                        summary,
+                        acc.plan && summary !== acc.plan ? acc.plan : "",
                       ].filter(Boolean);
                       return (
                         <button
@@ -534,12 +598,7 @@ export function AccountsSettingsTab({
             <button
               type="button"
               className="btn acct-add-full-btn"
-              onClick={() =>
-                openAddModal(
-                  selected?.adapter === "claude" ? "claude" : "codex",
-                  "oauth",
-                )
-              }
+              onClick={() => openAddModal(selected?.adapter)}
             >
               <Plus size={13} />
               <span>添加新账号</span>
@@ -555,16 +614,16 @@ export function AccountsSettingsTab({
             <div className="acct-empty">
               <div className="acct-empty-title">还没有记住任何账号</div>
               <div className="acct-empty-desc">
-                添加多个 Codex 或 Claude Code 账号后，可在此实时对比 5h / 7d 额度并一键原子切换。
+                支持全部已装内置 CLI 的多账号保存与单持有者原子切换，可对比额度并随时一键换号。
               </div>
               <div className="acct-empty-actions">
                 <button
                   type="button"
                   className="btn primary"
-                  onClick={() => openAddModal("codex", "oauth")}
+                  onClick={() => openAddModal()}
                 >
                   <Plus size={13} />
-                  <span>添加 Codex 账号</span>
+                  <span>添加新账号</span>
                 </button>
                 {snap?.magpieAvailable && (
                   <button
@@ -624,8 +683,10 @@ export function AccountsSettingsTab({
                       className="btn primary"
                       onClick={() =>
                         openAddModal(
-                          selected.adapter === "claude" ? "claude" : "codex",
-                          selected.authKind === "setup_token" ? "token" : "oauth",
+                          selected.adapter,
+                          selected.authKind === "setup_token" || selected.authKind === "api_key"
+                            ? "token"
+                            : "oauth",
                           selected.alias,
                         )
                       }
@@ -644,11 +705,13 @@ export function AccountsSettingsTab({
                   ) : null}
                 </div>
 
-                {/* Real-time quota windows */}
+                {/* Real-time quota / status card */}
                 {!selected.lapsed && (
                   <div className="inset-group acct-quota-card">
                     <div className="acct-quota-head">
-                      <span className="acct-quota-title">实时额度</span>
+                      <span className="acct-quota-title">
+                        {selectedCap?.supportsQuota ? "实时额度" : "账号状态"}
+                      </span>
                       <button
                         type="button"
                         className="btn ghost xs"
@@ -664,39 +727,46 @@ export function AccountsSettingsTab({
                     </div>
                     {selected.quota?.windows && selected.quota.windows.length > 0 ? (
                       <div className="acct-quota-list">
-                        {selected.quota.windows.map((w) => (
-                          <div key={w.name} className="acct-q-win">
-                            <div className="acct-q-head">
+                        {selected.quota.windows.map((w) =>
+                          w.display && w.usedPercent === 0 ? (
+                            <div key={w.name} className="acct-q-head">
                               <span className="acct-q-name">{w.name}</span>
-                              <span className="acct-q-right">
-                                {w.resetsAt && (
-                                  <span className="acct-q-reset">
-                                    {fmtResetShort(w.resetsAt)}
+                              <span className="acct-q-pct">{w.display}</span>
+                            </div>
+                          ) : (
+                            <div key={w.name} className="acct-q-win">
+                              <div className="acct-q-head">
+                                <span className="acct-q-name">{w.name}</span>
+                                <span className="acct-q-right">
+                                  {w.resetsAt && (
+                                    <span className="acct-q-reset">
+                                      {fmtResetShort(w.resetsAt)}
+                                    </span>
+                                  )}
+                                  <span className="acct-q-pct">
+                                    已用 {Math.round(w.usedPercent)}%
                                   </span>
-                                )}
-                                <span className="acct-q-pct">
-                                  已用 {Math.round(w.usedPercent)}%
                                 </span>
-                              </span>
+                              </div>
+                              <div className="acct-q-track">
+                                <div
+                                  className={`acct-q-fill ${barTone(w.usedPercent)}`}
+                                  style={{
+                                    width: `${Math.min(100, Math.max(0, w.usedPercent))}%`,
+                                  }}
+                                />
+                              </div>
                             </div>
-                            <div className="acct-q-track">
-                              <div
-                                className={`acct-q-fill ${barTone(w.usedPercent)}`}
-                                style={{
-                                  width: `${Math.min(100, Math.max(0, w.usedPercent))}%`,
-                                }}
-                              />
-                            </div>
-                          </div>
-                        ))}
+                          ),
+                        )}
                       </div>
                     ) : selected.quota?.error ? (
                       <div className="acct-quota-hint is-err">{selected.quota.error}</div>
                     ) : (
                       <div className="acct-quota-hint">
                         {busyRefreshId === selected.id
-                          ? "正在查询最新额度..."
-                          : "点右上角刷新查看当前 5 小时 / 7 天窗口用量"}
+                          ? "正在查询最新状态..."
+                          : "点右上角刷新查看当前用量或余额"}
                       </div>
                     )}
                   </div>
@@ -745,43 +815,47 @@ export function AccountsSettingsTab({
                       )}
                     </div>
                   </div>
-                  <div className="inset-div" />
-                  <div className="inset-row">
-                    <span
-                      className="inset-label"
-                      title="开启后，当前账号 5 小时或 7 天窗口耗尽时，猫咖自动切换至可用池中下一个有余量的账号"
-                    >
-                      额度耗尽自动切下一个
-                    </span>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={Boolean(snap?.autoSwitch?.[selected.adapter])}
-                      className={`acct-toggle${snap?.autoSwitch?.[selected.adapter] ? " is-on" : ""}`}
-                      onClick={() => void handleToggleAutoSwitch(selected.adapter)}
-                    />
-                  </div>
-                  <div className="inset-div" />
-                  <div className="inset-row">
-                    <span
-                      className="inset-label"
-                      title="取消勾选后，自动切换将跳过此账号（仍可手动设为当前）"
-                    >
-                      参与自动切换可用池
-                    </span>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={selected.inPool}
-                      className={`acct-toggle${selected.inPool ? " is-on" : ""}`}
-                      onClick={() => void handleToggleInPool(selected)}
-                    />
-                  </div>
+                  {selectedCap?.supportsAutoSwitch && (
+                    <>
+                      <div className="inset-div" />
+                      <div className="inset-row">
+                        <span
+                          className="inset-label"
+                          title="开启后，当前账号窗口耗尽时，猫咖自动切换至可用池中下一个有余量的账号"
+                        >
+                          额度耗尽自动切下一个
+                        </span>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={Boolean(snap?.autoSwitch?.[selected.adapter])}
+                          className={`acct-toggle${snap?.autoSwitch?.[selected.adapter] ? " is-on" : ""}`}
+                          onClick={() => void handleToggleAutoSwitch(selected.adapter)}
+                        />
+                      </div>
+                      <div className="inset-div" />
+                      <div className="inset-row">
+                        <span
+                          className="inset-label"
+                          title="取消勾选后，自动切换将跳过此账号（仍可手动设为当前）"
+                        >
+                          参与自动切换可用池
+                        </span>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={selected.inPool}
+                          className={`acct-toggle${selected.inPool ? " is-on" : ""}`}
+                          onClick={() => void handleToggleInPool(selected)}
+                        />
+                      </div>
+                    </>
+                  )}
                   <div className="inset-div" />
                   <div className="inset-row">
                     <span className="inset-label">凭据来源</span>
                     <span className="acct-muted-val">
-                      {fmtSourceLabel(selected)}
+                      {fmtSourceLabel(selected, adapterLabel(selected.adapter))}
                       {selected.until ? ` · 到期 ${fmtDateShort(selected.until)}` : ""}
                     </span>
                   </div>
@@ -823,7 +897,7 @@ export function AccountsSettingsTab({
                   className="btn ghost sm"
                   disabled={addBusy}
                   onClick={() => void handleImportMagpie()}
-                  title="从本机 ~/.config/magpie/logins.json 导入 Codex 与 Claude 账号"
+                  title="从本机 ~/.config/magpie/logins.json 导入所有受支持 CLI 账号"
                 >
                   <Download size={13} />
                   <span>
@@ -839,7 +913,7 @@ export function AccountsSettingsTab({
         </div>
       </div>
 
-      {/* Add / Import Account Submodal */}
+      {/* Add / Import Account Submodal — supports ALL built-in CLIs from runtime.BuiltinSpecs() */}
       {addOpen && (
         <div
           className="acct-submodal-scrim"
@@ -851,9 +925,7 @@ export function AccountsSettingsTab({
             <div className="acct-submodal-head">
               <span className="acct-submodal-title">
                 <HarnessGlyph adapter={addAdapter} size={16} />
-                <span>
-                  添加 {addAdapter === "codex" ? "Codex" : "Claude Code"} 账号
-                </span>
+                <span>添加 {addCap?.label || addAdapter} 账号</span>
               </span>
               <button
                 type="button"
@@ -866,36 +938,28 @@ export function AccountsSettingsTab({
             </div>
 
             <div className="acct-submodal-body">
-              <div className="acct-submodal-row">
-                <div className="acct-seg">
-                  <button
-                    type="button"
-                    className={`acct-seg-btn${addAdapter === "codex" ? " is-active" : ""}`}
-                    onClick={() => {
-                      void cancelAddFlow();
-                      setAddFlow(null);
-                      setAddAdapter("codex");
-                      if (addMode === "token") setAddMode("oauth");
-                    }}
-                  >
-                    <HarnessGlyph adapter="codex" size={13} />
-                    <span>Codex</span>
-                  </button>
-                  <button
-                    type="button"
-                    className={`acct-seg-btn${addAdapter === "claude" ? " is-active" : ""}`}
-                    onClick={() => {
-                      void cancelAddFlow();
-                      setAddFlow(null);
-                      setAddAdapter("claude");
-                    }}
-                  >
-                    <HarnessGlyph adapter="claude" size={13} />
-                    <span>Claude Code</span>
-                  </button>
+              {/* Dynamic CLI selector grid across ALL built-in harnesses */}
+              <div>
+                <div className="acct-field-label">选择 CLI</div>
+                <div className="acct-cli-grid">
+                  {addableAdapters.map((adp) => (
+                    <button
+                      key={adp.id}
+                      type="button"
+                      className={`acct-cli-chip${addAdapter === adp.id ? " is-active" : ""}${!adp.installed ? " is-uninstalled" : ""}`}
+                      title={adp.installed ? adp.label : `${adp.label}（本机未检测到 CLI）`}
+                      onClick={() => selectAddAdapter(adp.id)}
+                    >
+                      <HarnessGlyph adapter={adp.id} size={13} />
+                      <span>{adp.label}</span>
+                    </button>
+                  ))}
                 </div>
+              </div>
 
-                <div className="acct-seg">
+              {/* Dynamic add-mode tabs for the selected CLI */}
+              <div className="acct-seg">
+                {addCap?.canOAuthAdd && (
                   <button
                     type="button"
                     className={`acct-seg-btn${addMode === "oauth" ? " is-active" : ""}`}
@@ -904,35 +968,35 @@ export function AccountsSettingsTab({
                       setAddErr("");
                     }}
                   >
-                    官方 OAuth
+                    官方登录
                   </button>
-                  {addAdapter === "claude" && (
-                    <button
-                      type="button"
-                      className={`acct-seg-btn${addMode === "token" ? " is-active" : ""}`}
-                      onClick={() => {
-                        void cancelAddFlow();
-                        setAddFlow(null);
-                        setAddMode("token");
-                        setAddErr("");
-                      }}
-                    >
-                      setup-token
-                    </button>
-                  )}
+                )}
+                {addCap?.canTokenAdd && (
                   <button
                     type="button"
-                    className={`acct-seg-btn${addMode === "import" ? " is-active" : ""}`}
+                    className={`acct-seg-btn${addMode === "token" ? " is-active" : ""}`}
                     onClick={() => {
                       void cancelAddFlow();
                       setAddFlow(null);
-                      setAddMode("import");
+                      setAddMode("token");
                       setAddErr("");
                     }}
                   >
-                    Magpie 导入
+                    {addCap.tokenLabel || "令牌 / 配置"}
                   </button>
-                </div>
+                )}
+                <button
+                  type="button"
+                  className={`acct-seg-btn${addMode === "import" ? " is-active" : ""}`}
+                  onClick={() => {
+                    void cancelAddFlow();
+                    setAddFlow(null);
+                    setAddMode("import");
+                    setAddErr("");
+                  }}
+                >
+                  Magpie 导入
+                </button>
               </div>
 
               {addMode !== "import" && (
@@ -950,34 +1014,26 @@ export function AccountsSettingsTab({
                 </div>
               )}
 
-              {addMode === "oauth" && (
+              {addMode === "oauth" && addCap?.canOAuthAdd && (
                 <div className="acct-flow-box">
-                  {addAdapter === "codex" && !addFlow && (
+                  {(addCap.loginMethods?.length ?? 0) > 1 && !addFlow && (
                     <div className="acct-method-row">
-                      <button
-                        type="button"
-                        className={`acct-method-chip${addMethod === "oauth" ? " is-active" : ""}`}
-                        onClick={() => setAddMethod("oauth")}
-                      >
-                        浏览器 / 复制链接
-                      </button>
-                      <button
-                        type="button"
-                        className={`acct-method-chip${addMethod === "device" ? " is-active" : ""}`}
-                        onClick={() => setAddMethod("device")}
-                      >
-                        设备码登录
-                      </button>
+                      {addCap.loginMethods!.map((m) => (
+                        <button
+                          key={m.id}
+                          type="button"
+                          className={`acct-method-chip${addMethod === m.id ? " is-active" : ""}`}
+                          onClick={() => setAddMethod(m.id)}
+                        >
+                          {m.label}
+                        </button>
+                      ))}
                     </div>
                   )}
 
                   {!addFlow ? (
                     <div className="acct-flow-desc">
-                      在临时隔离目录启动官方{" "}
-                      <code>
-                        {addAdapter === "codex" ? "codex login" : "claude auth login"}
-                      </code>
-                      ，可复制链接到公司 Chrome 或无痕窗口完成授权，
+                      在临时隔离目录启动官方 <code>{addCap.label}</code> 登录流程，可复制链接到其他 Chrome Profile 或无痕窗口授权，
                       <strong>不会影响你当前正在使用的账号</strong>。
                     </div>
                   ) : (
@@ -1060,27 +1116,36 @@ export function AccountsSettingsTab({
                 </div>
               )}
 
-              {addMode === "token" && addAdapter === "claude" && (
+              {addMode === "token" && addCap?.canTokenAdd && (
                 <div className="acct-flow-box">
                   <div className="acct-flow-desc">
-                    在终端运行 <code>claude setup-token</code> 获取长效令牌后粘贴到下方（以{" "}
-                    <code>sk-ant-oat01-</code> 开头）。
+                    {addCap.tokenHint || `粘贴 ${addCap.label} 凭证内容。`}
                   </div>
-                  <input
-                    type="password"
-                    className="acct-text-input"
-                    value={addToken}
-                    onChange={(e) => setAddToken(e.target.value)}
-                    placeholder="sk-ant-oat01-..."
-                  />
+                  {isMultilineToken ? (
+                    <textarea
+                      className="acct-textarea"
+                      rows={3}
+                      value={addToken}
+                      onChange={(e) => setAddToken(e.target.value)}
+                      placeholder={addCap.tokenPlaceholder || "{...}"}
+                    />
+                  ) : (
+                    <input
+                      type="password"
+                      className="acct-text-input"
+                      value={addToken}
+                      onChange={(e) => setAddToken(e.target.value)}
+                      placeholder={addCap.tokenPlaceholder || "输入令牌或 API Key"}
+                    />
+                  )}
                 </div>
               )}
 
               {addMode === "import" && (
                 <div className="acct-flow-box">
                   <div className="acct-flow-desc">
-                    从本机 <code>~/.config/magpie/logins.json</code> 导入 Codex 与 Claude 账号；
-                    已存在的同邮箱账号会自动跳过。
+                    从本机 <code>~/.config/magpie/logins.json</code> 导入所有受支持 CLI 的账号；
+                    已存在的同账号会自动跳过。
                     {snap?.magpieAvailable ? (
                       <div style={{ marginTop: 4 }}>
                         当前检测到 <strong>{snap.magpieImportCount}</strong> 个可导入的新账号。
@@ -1114,9 +1179,9 @@ export function AccountsSettingsTab({
                   type="button"
                   className="btn primary"
                   disabled={addBusy}
-                  onClick={() => void handleSaveClaudeToken()}
+                  onClick={() => void handleSaveTokenAccount()}
                 >
-                  {addBusy ? "保存中..." : "保存令牌账号"}
+                  {addBusy ? "保存中..." : "保存账号"}
                 </button>
               )}
               {addMode === "import" && (

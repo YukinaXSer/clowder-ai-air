@@ -197,6 +197,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/v1/accounts", s.handleListAccounts)
 	s.mux.HandleFunc("POST /api/v1/accounts/switch", s.handleSwitchAccount)
 	s.mux.HandleFunc("POST /api/v1/accounts/add", s.handleStartAddAccount)
+	s.mux.HandleFunc("POST /api/v1/accounts/token", s.handleAddTokenAccount)
 	s.mux.HandleFunc("POST /api/v1/accounts/claude-token", s.handleAddClaudeSetupToken)
 	s.mux.HandleFunc("POST /api/v1/accounts/import-magpie", s.handleImportMagpieAccounts)
 	s.mux.HandleFunc("POST /api/v1/accounts/refresh", s.handleRefreshAllAccountsQuota)
