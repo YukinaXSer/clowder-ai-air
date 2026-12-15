@@ -1,7 +1,4 @@
 import {
-  Bell,
-  BellOff,
-  BellRing,
   Camera,
   Cat,
   Check,
@@ -10,27 +7,16 @@ import {
   ImagePlus,
   KeyRound,
   LogIn,
-  Monitor,
-  Moon,
   Plus,
   RefreshCw,
   RotateCcw,
   Settings,
-  SlidersHorizontal,
-  Sun,
   Trash2,
   Users,
-  Volume2,
   Webhook,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import {
-  checkForAppUpdate,
-  getAppUpdateState,
-  openUpdateModal,
-  subscribeAppUpdateState,
-} from "../lib/appUpdate";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   api,
   type AccountsSnapshot,
@@ -50,24 +36,9 @@ import {
   deriveMentionHandle,
   hasMemberChanges,
 } from "../lib/memberDraft";
-import {
-  getDesktopBridgeInfo,
-  isDesktopApp,
-  openDesktopNotificationSettings,
-} from "../lib/desktopBridge";
-import {
-  getDesktopPermissionState,
-  playAlertSound,
-  refreshDesktopPermissionState,
-  requestDesktopPermission,
-  sendPreviewDesktopNotification,
-  subscribeDesktopPermissionChange,
-  type DesktopPermissionState,
-  type NotificationKind,
-  type NotificationPrefs,
-  type SoundVolume,
-} from "../lib/notifications";
+import type { NotificationPrefs } from "../lib/notifications";
 import { AccountsSettingsTab } from "./AccountsSettingsTab";
+import { GeneralSettingsTab } from "./GeneralSettingsTab";
 import { IngressSettingsTab } from "./IngressSettingsTab";
 import type { HarnessLoginRequest } from "./HarnessLoginModal";
 import {
@@ -131,20 +102,8 @@ export function SettingsModal({
 }: SettingsModalProps) {
   const { presets } = useUIStyle();
   const styleCopy = getStyleCopy(uiStyle);
-  const updateState = useSyncExternalStore(
-    subscribeAppUpdateState,
-    getAppUpdateState,
-    getAppUpdateState,
-  );
   const [switchingStyle, setSwitchingStyle] = useState(false);
   const [tab, setTab] = useState<SettingsTab>(initialTab);
-  const [desktopPerm, setDesktopPerm] = useState<DesktopPermissionState>(() =>
-    getDesktopPermissionState(),
-  );
-  const [testNoticeMsg, setTestNoticeMsg] = useState("");
-  const [testSent, setTestSent] = useState(false);
-  const [testRingKey, setTestRingKey] = useState(0);
-  const testSentTimerRef = useRef<number | null>(null);
 
   // Local CLI Harness detection & multi-account catalog
   const [harnesses, setHarnesses] = useState<DetectedHarness[]>([]);
@@ -368,183 +327,6 @@ export function SettingsModal({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [handleCloseModal, openPop]);
-
-  const desktopApp = isDesktopApp();
-  const canOpenDesktopSettings = Boolean(getDesktopBridgeInfo()?.canOpenSettings);
-
-  useEffect(() => {
-    const syncPerm = () => {
-      if (desktopApp) {
-        void refreshDesktopPermissionState().then(setDesktopPerm);
-      } else {
-        setDesktopPerm(getDesktopPermissionState());
-      }
-    };
-    syncPerm();
-    const unsub = subscribeDesktopPermissionChange(setDesktopPerm);
-    window.addEventListener("focus", syncPerm);
-    document.addEventListener("visibilitychange", syncPerm);
-    return () => {
-      unsub();
-      window.removeEventListener("focus", syncPerm);
-      document.removeEventListener("visibilitychange", syncPerm);
-    };
-  }, [desktopApp]);
-
-  const handleEnableDesktop = async () => {
-    setTestNoticeMsg("");
-    const res = await requestDesktopPermission();
-    setDesktopPerm(res);
-    if (res === "granted") {
-      onChangeNotificationPrefs({ ...notificationPrefs, desktopEnabled: true, muted: false });
-      await sendPreviewDesktopNotification({
-        title: "Clowder AI 桌面通知已开启",
-        body: "当成员 @你、运行出错或后台任务完成时，会在这里提醒你。",
-        autoCloseMs: 4500,
-      });
-    } else if (res === "denied") {
-      setTestNoticeMsg(
-        desktopApp
-          ? canOpenDesktopSettings
-            ? "系统通知权限未开启，请点右侧「打开系统设置」重新允许"
-            : "系统通知权限已关闭，请在系统设置中允许 Clowder AI 发送通知"
-          : "浏览器已拦截通知权限，请点地址栏左侧图标重新允许",
-      );
-    }
-  };
-
-  const handleOpenDesktopSettings = async () => {
-    setTestNoticeMsg("");
-    const ok = await openDesktopNotificationSettings();
-    if (ok) {
-      setTestNoticeMsg("已打开系统通知设置，允许 Clowder AI 后返回窗口即自动生效");
-    } else {
-      setTestNoticeMsg("无法自动打开系统设置，请手动前往「系统设置 → 通知 → Clowder AI」开启");
-    }
-  };
-
-  useEffect(() => {
-    return () => {
-      if (testSentTimerRef.current !== null) {
-        window.clearTimeout(testSentTimerRef.current);
-      }
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!notificationPrefs.desktopEnabled) {
-      if (testSentTimerRef.current !== null) {
-        window.clearTimeout(testSentTimerRef.current);
-        testSentTimerRef.current = null;
-      }
-      setTestSent(false);
-    }
-  }, [notificationPrefs.desktopEnabled]);
-
-  const handleTestDesktop = async () => {
-    setTestNoticeMsg("");
-    if (desktopPerm !== "granted") return;
-    const ok = await sendPreviewDesktopNotification({
-      title: "测试通知 · Clowder AI",
-      body: "Claude @了你：这是一条桌面通知预览，点击可回到猫咖窗口",
-    });
-    if (ok) {
-      if (notificationPrefs.soundEnabled) {
-        playAlertSound("ping", notificationPrefs.soundVolume);
-      }
-      setTestSent(true);
-      setTestRingKey((k) => k + 1);
-      if (testSentTimerRef.current !== null) {
-        window.clearTimeout(testSentTimerRef.current);
-      }
-      testSentTimerRef.current = window.setTimeout(() => {
-        setTestSent(false);
-        testSentTimerRef.current = null;
-      }, 2200);
-    } else {
-      if (testSentTimerRef.current !== null) {
-        window.clearTimeout(testSentTimerRef.current);
-        testSentTimerRef.current = null;
-      }
-      setTestSent(false);
-      setTestNoticeMsg(
-        desktopApp
-          ? "发送失败，请检查系统通知设置是否允许 Clowder AI 提醒"
-          : "发送失败，请检查系统通知中心是否开启了浏览器提醒",
-      );
-    }
-  };
-
-  const handleSoundSelect = (val: "off" | SoundVolume) => {
-    if (val === "off") {
-      onChangeNotificationPrefs({ ...notificationPrefs, soundEnabled: false });
-      return;
-    }
-    onChangeNotificationPrefs({
-      ...notificationPrefs,
-      soundEnabled: true,
-      soundVolume: val,
-    });
-    playAlertSound("ping", val);
-  };
-
-  const handleToggleEvent = (kind: NotificationKind, checked: boolean) => {
-    onChangeNotificationPrefs({
-      ...notificationPrefs,
-      events: {
-        ...notificationPrefs.events,
-        [kind]: checked,
-      },
-    });
-  };
-
-  const desktopSubtext = (() => {
-    switch (desktopPerm) {
-      case "granted":
-        return notificationPrefs.desktopEnabled
-          ? "已授权，后台触发提醒时弹出系统通知，点击直达对应话题"
-          : desktopApp
-            ? "已获系统通知授权，当前已关闭桌面弹窗"
-            : "已获浏览器授权，当前已关闭桌面弹窗";
-      case "default":
-        return desktopApp
-          ? "首次开启时将请求系统通知权限，未授权前仅播放提示音"
-          : "首次开启时请求浏览器权限，未授权前仅播放提示音与标题角标";
-      case "denied":
-        return desktopApp
-          ? "系统已关闭 Clowder AI 通知权限，请在系统设置中重新允许"
-          : "已被浏览器拦截，请在地址栏左侧站点设置中重新允许通知";
-      case "insecure":
-        return "当前为非 HTTPS / 非 localhost 访问，浏览器禁用桌面通知（提示音与标题角标仍可用）";
-      default:
-        return desktopApp
-          ? "当前运行方式不支持系统通知，请通过已安装的桌面应用打开"
-          : "当前浏览器不支持桌面通知 API";
-    }
-  })();
-
-  const eventRows: { kind: NotificationKind; title: string; desc: string }[] = [
-    {
-      kind: "ping",
-      title: "@我 / 等你回复",
-      desc: "成员调用 clowder ping 主动 @ 你，或外部事件进入「待我回复」",
-    },
-    {
-      kind: "error",
-      title: "运行出错 / 需要重登",
-      desc: "成员异常中断、自动重试耗尽或本机 CLI 登录凭证过期",
-    },
-    {
-      kind: "done",
-      title: "后台任务完成",
-      desc: "话题内整轮所有成员回复收工（手动停止不触发）",
-    },
-    {
-      kind: "work",
-      title: "新作品交稿",
-      desc: "成员发布新版本交互原型、图表或文档作品",
-    },
-  ];
 
   const loadAccountsSnap = useCallback(async () => {
     try {
@@ -1746,328 +1528,15 @@ export function SettingsModal({
               )}
             </div>
           ) : (
-            <div className="settings-body">
-              {tab === "general" && (
-                <>
-                  <div className="settings-row">
-                    <div>
-                      <div style={{ fontWeight: 500, color: "var(--ink-strong)" }}>界面风格</div>
-                      <div style={{ fontSize: 12, color: "var(--ink-3)" }}>
-                        {uiStyle === "catcafe"
-                          ? "猫咖预置猫咪昵称、手绘猫头像与微暖纸面（不覆盖手动改过的成员）"
-                          : "简约模式回归中性纸面，默认成员以 CLI 原名与官方图标呈现"}
-                      </div>
-                    </div>
-                    <div className="theme-seg">
-                      <button
-                        type="button"
-                        className={`theme-seg-btn${uiStyle === "catcafe" ? " is-active" : ""}`}
-                        disabled={switchingStyle}
-                        onClick={() => void handleSelectUIStyle("catcafe")}
-                      >
-                        <Cat size={13} />
-                        <span>猫咖</span>
-                      </button>
-                      <button
-                        type="button"
-                        className={`theme-seg-btn${uiStyle === "minimal" ? " is-active" : ""}`}
-                        disabled={switchingStyle}
-                        onClick={() => void handleSelectUIStyle("minimal")}
-                      >
-                        <SlidersHorizontal size={13} />
-                        <span>简约</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="settings-row">
-                    <div>
-                      <div style={{ fontWeight: 500, color: "var(--ink-strong)" }}>明暗外观</div>
-                      <div style={{ fontSize: 12, color: "var(--ink-3)" }}>
-                        默认采用浅色纸面，也可以随时切换到暗色或跟随系统
-                      </div>
-                    </div>
-                    <div className="theme-seg">
-                      <button
-                        type="button"
-                        className={`theme-seg-btn${themePref === "light" ? " is-active" : ""}`}
-                        onClick={() => onChangeTheme("light")}
-                      >
-                        <Sun size={13} />
-                        <span>浅色</span>
-                      </button>
-                      <button
-                        type="button"
-                        className={`theme-seg-btn${themePref === "dark" ? " is-active" : ""}`}
-                        onClick={() => onChangeTheme("dark")}
-                      >
-                        <Moon size={13} />
-                        <span>暗色</span>
-                      </button>
-                      <button
-                        type="button"
-                        className={`theme-seg-btn${themePref === "system" ? " is-active" : ""}`}
-                        onClick={() => onChangeTheme("system")}
-                      >
-                        <Monitor size={13} />
-                        <span>系统</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="settings-section-label">通知与提示音（仅当前设备生效）</div>
-
-                  {notificationPrefs.muted && (
-                    <div className="notify-muted-banner">
-                      <BellOff size={14} />
-                      <span>当前处于临时静音，所有桌面通知与提示音已暂停</span>
-                      <button
-                        type="button"
-                        className="btn sm"
-                        onClick={() =>
-                          onChangeNotificationPrefs({ ...notificationPrefs, muted: false })
-                        }
-                      >
-                        恢复提醒
-                      </button>
-                    </div>
-                  )}
-
-                  <div className="settings-row">
-                    <div style={{ minWidth: 0 }}>
-                      <div style={{ fontWeight: 500, color: "var(--ink-strong)" }}>
-                        {desktopApp ? "系统桌面通知" : "浏览器桌面通知"}
-                      </div>
-                      <div style={{ fontSize: 12, color: "var(--ink-3)" }}>{desktopSubtext}</div>
-                      {testNoticeMsg && (
-                        <div style={{ fontSize: 11.5, color: "var(--ink-2)", marginTop: 3 }}>
-                          {testNoticeMsg}
-                        </div>
-                      )}
-                    </div>
-                    <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
-                      {desktopPerm === "granted" ? (
-                        <>
-                          {notificationPrefs.desktopEnabled && (
-                            <button
-                              type="button"
-                              className={`btn sm notify-test-btn${testSent ? " is-sent" : ""}`}
-                              onClick={() => void handleTestDesktop()}
-                            >
-                              {testSent ? (
-                                <BellRing
-                                  key={testRingKey}
-                                  size={12}
-                                  className="notify-test-bell is-ringing"
-                                />
-                              ) : (
-                                <Bell size={12} className="notify-test-bell" />
-                              )}
-                              <span>{testSent ? "已发出" : "测试"}</span>
-                            </button>
-                          )}
-                          <div className="theme-seg">
-                            <button
-                              type="button"
-                              className={`theme-seg-btn${notificationPrefs.desktopEnabled ? " is-active" : ""}`}
-                              onClick={() =>
-                                onChangeNotificationPrefs({
-                                  ...notificationPrefs,
-                                  desktopEnabled: true,
-                                })
-                              }
-                            >
-                              <span>开启</span>
-                            </button>
-                            <button
-                              type="button"
-                              className={`theme-seg-btn${!notificationPrefs.desktopEnabled ? " is-active" : ""}`}
-                              onClick={() =>
-                                onChangeNotificationPrefs({
-                                  ...notificationPrefs,
-                                  desktopEnabled: false,
-                                })
-                              }
-                            >
-                              <span>关闭</span>
-                            </button>
-                          </div>
-                        </>
-                      ) : desktopPerm === "default" ? (
-                        <button
-                          type="button"
-                          className="btn sm primary"
-                          onClick={() => void handleEnableDesktop()}
-                        >
-                          <Bell size={12} />
-                          <span>授权并开启</span>
-                        </button>
-                      ) : desktopPerm === "denied" && desktopApp && canOpenDesktopSettings ? (
-                        <button
-                          type="button"
-                          className="btn sm"
-                          onClick={() => void handleOpenDesktopSettings()}
-                        >
-                          <Settings size={12} />
-                          <span>打开系统设置</span>
-                        </button>
-                      ) : (
-                        <span className="notify-perm-tag">
-                          {desktopPerm === "denied"
-                            ? desktopApp
-                              ? "系统已关闭"
-                              : "已拦截"
-                            : "不可用"}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="settings-row">
-                    <div style={{ minWidth: 0 }}>
-                      <div style={{ fontWeight: 500, color: "var(--ink-strong)" }}>提示音</div>
-                      <div style={{ fontSize: 12, color: "var(--ink-3)" }}>
-                        内置轻柔合成音色，自动区分 @你、报错、完工与交稿
-                      </div>
-                    </div>
-                    <div className="theme-seg">
-                      {(
-                        [
-                          { id: "off", label: "关闭" },
-                          { id: "low", label: "轻" },
-                          { id: "medium", label: "中" },
-                          { id: "high", label: "响" },
-                        ] as const
-                      ).map((opt) => {
-                        const active =
-                          opt.id === "off"
-                            ? !notificationPrefs.soundEnabled
-                            : notificationPrefs.soundEnabled &&
-                              notificationPrefs.soundVolume === opt.id;
-                        return (
-                          <button
-                            key={opt.id}
-                            type="button"
-                            className={`theme-seg-btn${active ? " is-active" : ""}`}
-                            onClick={() => handleSoundSelect(opt.id)}
-                          >
-                            <span>{opt.label}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  <div className="settings-row">
-                    <div style={{ minWidth: 0 }}>
-                      <div style={{ fontWeight: 500, color: "var(--ink-strong)" }}>提醒时机</div>
-                      <div style={{ fontSize: 12, color: "var(--ink-3)" }}>
-                        默认正盯着当前话题时不打扰，切到别的话题或别的窗口时提醒
-                      </div>
-                    </div>
-                    <div className="theme-seg">
-                      <button
-                        type="button"
-                        className={`theme-seg-btn${notificationPrefs.scope === "unfocused" ? " is-active" : ""}`}
-                        onClick={() =>
-                          onChangeNotificationPrefs({ ...notificationPrefs, scope: "unfocused" })
-                        }
-                      >
-                        <span>未聚焦时</span>
-                      </button>
-                      <button
-                        type="button"
-                        className={`theme-seg-btn${notificationPrefs.scope === "always" ? " is-active" : ""}`}
-                        onClick={() =>
-                          onChangeNotificationPrefs({ ...notificationPrefs, scope: "always" })
-                        }
-                      >
-                        <span>始终响铃</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="notify-events-card">
-                    <div className="notify-events-head">提醒场景</div>
-                    {eventRows.map((row) => (
-                      <div key={row.kind} className="notify-event-row">
-                        <label className="notify-event-check">
-                          <input
-                            type="checkbox"
-                            checked={notificationPrefs.events[row.kind]}
-                            onChange={(e) => handleToggleEvent(row.kind, e.target.checked)}
-                          />
-                          <span className="notify-event-copy">
-                            <span className="notify-event-title">{row.title}</span>
-                            <span className="notify-event-desc">{row.desc}</span>
-                          </span>
-                        </label>
-                        <button
-                          type="button"
-                          className="icon-btn notify-preview-btn"
-                          title={`试听「${row.title}」提示音`}
-                          onClick={() =>
-                            playAlertSound(row.kind, notificationPrefs.soundVolume)
-                          }
-                        >
-                          <Volume2 size={14} />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-
-                  <div className="settings-section-label">关于与自动更新</div>
-                  <div className="settings-row">
-                    <div style={{ minWidth: 0 }}>
-                      <div style={{ fontWeight: 500, color: "var(--ink-strong)" }}>
-                        Clowder AI{" "}
-                        {updateState.status.currentVersion
-                          ? /^[vV]/.test(updateState.status.currentVersion)
-                            ? updateState.status.currentVersion
-                            : `v${updateState.status.currentVersion}`
-                          : ""}
-                      </div>
-                      <div style={{ fontSize: 12, color: "var(--ink-3)" }}>
-                        {updateState.status.available
-                          ? `发现新版本 ${updateState.status.latestVersion}，可查看更新内容并一键升级`
-                          : updateState.status.state === "up_to_date"
-                            ? "当前已是最新版本"
-                            : updateState.status.error
-                              ? `检查失败：${updateState.status.error}`
-                              : desktopApp
-                                ? "桌面客户端支持应用内下载校验并无中断热切换重启"
-                                : "Web 服务支持检查更新与无中断热交接升级"}
-                      </div>
-                    </div>
-                    <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
-                      {updateState.status.available ? (
-                        <button
-                          type="button"
-                          className="btn sm primary"
-                          onClick={() => openUpdateModal()}
-                        >
-                          <RefreshCw size={12} />
-                          <span>查看更新</span>
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          className="btn sm"
-                          disabled={updateState.checking}
-                          onClick={() => void checkForAppUpdate({ openModalOnAvailable: true })}
-                        >
-                          <RefreshCw
-                            size={12}
-                            className={updateState.checking ? "is-spinning" : undefined}
-                          />
-                          <span>{updateState.checking ? "检查中…" : "检查更新"}</span>
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                </>
-              )}
-            </div>
+            <GeneralSettingsTab
+              themePref={themePref}
+              uiStyle={uiStyle}
+              switchingStyle={switchingStyle}
+              notificationPrefs={notificationPrefs}
+              onChangeTheme={onChangeTheme}
+              onSelectUIStyle={handleSelectUIStyle}
+              onChangeNotificationPrefs={onChangeNotificationPrefs}
+            />
           )}
             </>
           )}
