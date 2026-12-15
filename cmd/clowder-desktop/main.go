@@ -57,7 +57,7 @@ func main() {
 
 	takingOver := localserver.HasHandoverOffer(*dataPath)
 	if !useWailsSingleInstance() && !takingOver {
-		if held, lerr := holdDesktopInstance(*dataPath); lerr == nil && !held {
+		if !acquireDesktopInstanceWithWait(*dataPath, 1500*time.Millisecond) {
 			log.Println("another Clowder AI desktop instance is already running; exiting duplicate launch")
 			return
 		}

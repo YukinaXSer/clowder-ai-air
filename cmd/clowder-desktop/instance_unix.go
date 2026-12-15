@@ -54,11 +54,12 @@ func holdDesktopInstance(dataPath string) (bool, error) {
 	return true, nil
 }
 
-// acquireDesktopInstanceWithWait waits briefly for a predecessor releasing its flock during handover.
+// acquireDesktopInstanceWithWait waits briefly for a predecessor releasing its flock during handover or restart.
 func acquireDesktopInstanceWithWait(dataPath string, timeout time.Duration) bool {
 	deadline := time.Now().Add(timeout)
 	for {
-		if ok, _ := holdDesktopInstance(dataPath); ok {
+		ok, err := holdDesktopInstance(dataPath)
+		if ok || err != nil {
 			return true
 		}
 		if time.Now().After(deadline) {

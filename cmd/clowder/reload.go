@@ -112,8 +112,7 @@ func runReloadCLI(args []string, defaultDB string, out io.Writer) error {
 	// relaunching the thin desktop UI shell interrupts zero agents.
 	if !res.DesktopEmbedded && desktopUpdated && desktopWasRunning && desktopInst != nil {
 		fmt.Fprintf(out, "正在刷新桌面端窗口（%s）...\n", desktopInst.Path)
-		updater.StopRunningDesktop()
-		if err := updater.LaunchDesktopApp(desktopInst); err != nil {
+		if err := updater.RestartDesktopApp(desktopInst); err != nil {
 			fmt.Fprintf(out, "警告：桌面端已更新但自动拉起失败（请手动重新打开）: %v\n", err)
 		}
 	}

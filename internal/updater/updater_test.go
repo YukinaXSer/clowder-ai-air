@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestIsNewerVersion(t *testing.T) {
@@ -203,5 +204,133 @@ func TestUpdateDesktopFromTarGzAndMacBundleSwap(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(filepath.Join(targetApp, "Contents", "MacOS", "clowder-desktop")); string(b) != "new-app" {
 		t.Fatalf("unexpected swapped mac app contents: %q", string(b))
+	}
+}
+
+func withMockDesktopOps(t *testing.T) {
+	t.Helper()
+	origRunning := desktopRunningFn
+	origGraceful := desktopGracefulQuitFn
+	origTerm := desktopTermFn
+	origKill := desktopKillFn
+	origLaunch := desktopLaunchFn
+	origPoll := desktopPollInterval
+	origGracefulWait := desktopGracefulWait
+	origTermWait := desktopTermWait
+	origKillWait := desktopKillWait
+	origStartWait := desktopStartWait
+	t.Cleanup(func() {
+		desktopRunningFn = origRunning
+		desktopGracefulQuitFn = origGraceful
+		desktopTermFn = origTerm
+		desktopKillFn = origKill
+		desktopLaunchFn = origLaunch
+		desktopPollInterval = origPoll
+		desktopGracefulWait = origGracefulWait
+		desktopTermWait = origTermWait
+		desktopKillWait = origKillWait
+		desktopStartWait = origStartWait
+	})
+	desktopPollInterval = 2 * time.Millisecond
+	desktopGracefulWait = 10 * time.Millisecond
+	desktopTermWait = 10 * time.Millisecond
+	desktopKillWait = 10 * time.Millisecond
+	desktopStartWait = 12 * time.Millisecond
+}
+
+func TestStopRunningDesktopEscalatesAndWaitsForExit(t *testing.T) {
+	withMockDesktopOps(t)
+
+	// Case 1: not running -> must not invoke any quit/kill hooks.
+	var gracefulCalls, termCalls, killCalls int
+	desktopRunningFn = func() bool { return false }
+	desktopGracefulQuitFn = func() { gracefulCalls++ }
+	desktopTermFn = func() { termCalls++ }
+	desktopKillFn = func() { killCalls++ }
+	StopRunningDesktop()
+	if gracefulCalls != 0 || termCalls != 0 || killCalls != 0 {
+		t.Fatalf("expected no stop calls when not running, got graceful=%d term=%d kill=%d", gracefulCalls, termCalls, killCalls)
+	}
+
+	// Case 2: ignores graceful quit, exits a few polls after SIGTERM -> must wait for exit and skip SIGKILL.
+	running := true
+	pollsAfterTerm := 0
+	desktopRunningFn = func() bool {
+		if termCalls > 0 {
+			pollsAfterTerm++
+			if pollsAfterTerm >= 3 {
+				running = false
+			}
+		}
+		return running
+	}
+	StopRunningDesktop()
+	if gracefulCalls != 1 || termCalls != 1 || killCalls != 0 {
+		t.Fatalf("expected graceful=1 term=1 kill=0, got graceful=%d term=%d kill=%d", gracefulCalls, termCalls, killCalls)
+	}
+	if running {
+		t.Fatalf("StopRunningDesktop returned while process was still running")
+	}
+
+	// Case 3: ignores both graceful quit and SIGTERM -> must escalate to SIGKILL.
+	gracefulCalls, termCalls, killCalls = 0, 0, 0
+	running = true
+	desktopRunningFn = func() bool {
+		if killCalls > 0 {
+			running = false
+		}
+		return running
+	}
+	StopRunningDesktop()
+	if gracefulCalls != 1 || termCalls != 1 || killCalls != 1 {
+		t.Fatalf("expected graceful=1 term=1 kill=1, got graceful=%d term=%d kill=%d", gracefulCalls, termCalls, killCalls)
+	}
+}
+
+func TestRestartDesktopAppRetriesAndVerifiesRunning(t *testing.T) {
+	withMockDesktopOps(t)
+
+	if err := RestartDesktopApp(nil); err == nil {
+		t.Fatalf("expected error for nil install")
+	}
+
+	// Case 1: old process exits after TERM; first launch is swallowed, second launch succeeds.
+	running := true
+	launchCount := 0
+	desktopRunningFn = func() bool { return running }
+	desktopGracefulQuitFn = func() {}
+	desktopTermFn = func() { running = false }
+	desktopKillFn = func() {}
+	desktopLaunchFn = func(_ *DesktopInstall) error {
+		if running {
+			t.Fatalf("launch invoked before old desktop process exited")
+		}
+		launchCount++
+		if launchCount == 2 {
+			running = true
+		}
+		return nil
+	}
+
+	inst := &DesktopInstall{Kind: DesktopKindMacApp, Path: "/Applications/Clowder AI.app"}
+	if err := RestartDesktopApp(inst); err != nil {
+		t.Fatalf("RestartDesktopApp failed unexpectedly: %v", err)
+	}
+	if launchCount != 2 {
+		t.Fatalf("expected 2 launch attempts (1 retry), got %d", launchCount)
+	}
+
+	// Case 2: app fails to stay running across both attempts -> must surface an error.
+	running = false
+	launchCount = 0
+	desktopLaunchFn = func(_ *DesktopInstall) error {
+		launchCount++
+		return nil
+	}
+	if err := RestartDesktopApp(inst); err == nil {
+		t.Fatalf("expected error when desktop fails to come up")
+	}
+	if launchCount != 2 {
+		t.Fatalf("expected 2 launch attempts before failing, got %d", launchCount)
 	}
 }

@@ -759,8 +759,25 @@ func ReplaceFileAtomic(targetPath, newFilePath string) error {
 	return nil
 }
 
+var (
+	desktopRunningFn      = isDesktopRunningOS
+	desktopGracefulQuitFn = gracefulQuitDesktopOS
+	desktopTermFn         = termDesktopOS
+	desktopKillFn         = killDesktopOS
+	desktopLaunchFn       = launchDesktopAppOS
+	desktopPollInterval   = 150 * time.Millisecond
+	desktopGracefulWait   = 3 * time.Second
+	desktopTermWait       = 3 * time.Second
+	desktopKillWait       = 1500 * time.Millisecond
+	desktopStartWait      = 3 * time.Second
+)
+
 // IsDesktopRunning reports whether a clowder-desktop process appears to be running.
 func IsDesktopRunning() bool {
+	return desktopRunningFn()
+}
+
+func isDesktopRunningOS() bool {
 	switch runtime.GOOS {
 	case "darwin", "linux":
 		return exec.Command("pgrep", "-x", "clowder-desktop").Run() == nil
@@ -772,29 +789,93 @@ func IsDesktopRunning() bool {
 	}
 }
 
-// StopRunningDesktop gracefully asks any running clowder-desktop process to exit.
-func StopRunningDesktop() {
-	switch runtime.GOOS {
-	case "darwin":
+func gracefulQuitDesktopOS() {
+	if runtime.GOOS == "darwin" {
 		_ = exec.Command("osascript", "-e", `tell application "Clowder AI" to quit`).Run()
-		deadline := time.Now().Add(4 * time.Second)
-		for time.Now().Before(deadline) {
-			if !IsDesktopRunning() {
-				return
-			}
-			time.Sleep(150 * time.Millisecond)
-		}
-		_ = exec.Command("pkill", "-TERM", "-x", "clowder-desktop").Run()
-	case "linux":
+	}
+}
+
+func termDesktopOS() {
+	switch runtime.GOOS {
+	case "darwin", "linux":
 		_ = exec.Command("pkill", "-TERM", "-x", "clowder-desktop").Run()
 	case "windows":
 		_ = exec.Command("taskkill", "/T", "/IM", "clowder-desktop.exe").Run()
 	}
 }
 
-// ScheduleDesktopRelaunch starts a detached helper that waits briefly for the
-// current desktop instance to exit and release its single-instance lock, then
-// launches the updated desktop app.
+func killDesktopOS() {
+	switch runtime.GOOS {
+	case "darwin", "linux":
+		_ = exec.Command("pkill", "-KILL", "-x", "clowder-desktop").Run()
+	case "windows":
+		_ = exec.Command("taskkill", "/F", "/T", "/IM", "clowder-desktop.exe").Run()
+	}
+}
+
+func waitDesktopState(wantRunning bool, timeout time.Duration) bool {
+	if desktopRunningFn() == wantRunning {
+		return true
+	}
+	interval := desktopPollInterval
+	if interval <= 0 {
+		interval = 10 * time.Millisecond
+	}
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		time.Sleep(interval)
+		if desktopRunningFn() == wantRunning {
+			return true
+		}
+	}
+	return desktopRunningFn() == wantRunning
+}
+
+// StopRunningDesktop stops any running clowder-desktop process and waits until it
+// has fully exited (escalating from graceful quit -> SIGTERM -> SIGKILL) so a
+// subsequent relaunch never races with the outgoing process's single-instance lock
+// or macOS LaunchServices registration.
+func StopRunningDesktop() {
+	if !desktopRunningFn() {
+		return
+	}
+	desktopGracefulQuitFn()
+	if waitDesktopState(false, desktopGracefulWait) {
+		return
+	}
+	desktopTermFn()
+	if waitDesktopState(false, desktopTermWait) {
+		return
+	}
+	desktopKillFn()
+	_ = waitDesktopState(false, desktopKillWait)
+}
+
+// RestartDesktopApp stops any running thin desktop shell cleanly, launches the
+// installed desktop app, and verifies that it actually came up (retrying once if
+// the OS launcher swallowed the first open during process teardown).
+func RestartDesktopApp(install *DesktopInstall) error {
+	if install == nil {
+		return errors.New("desktop install target is nil")
+	}
+	StopRunningDesktop()
+	var lastErr error
+	for attempt := 0; attempt < 2; attempt++ {
+		if err := desktopLaunchFn(install); err != nil {
+			lastErr = err
+			continue
+		}
+		if waitDesktopState(true, desktopStartWait) {
+			return nil
+		}
+		lastErr = errors.New("桌面端进程未能保持运行")
+	}
+	return lastErr
+}
+
+// ScheduleDesktopRelaunch starts a detached helper that waits for the current
+// desktop instance to exit and release its single-instance lock, then launches
+// the updated desktop app.
 func ScheduleDesktopRelaunch(install *DesktopInstall, delay time.Duration) error {
 	if install == nil {
 		return errors.New("desktop install target is nil")
@@ -805,7 +886,7 @@ func ScheduleDesktopRelaunch(install *DesktopInstall, delay time.Duration) error
 	}
 	switch install.Kind {
 	case DesktopKindMacApp:
-		script := fmt.Sprintf("sleep %d; open -a \"$1\"", sec)
+		script := fmt.Sprintf("sleep %d; i=0; while pgrep -x clowder-desktop >/dev/null 2>&1 && [ $i -lt 20 ]; do sleep 0.25; i=$((i+1)); done; open -a \"$1\"", sec)
 		cmd := exec.Command("/bin/sh", "-c", script, "relaunch", install.Path)
 		return cmd.Start()
 	case DesktopKindWinDir:
@@ -813,7 +894,7 @@ func ScheduleDesktopRelaunch(install *DesktopInstall, delay time.Duration) error
 		cmd := exec.Command("cmd", "/c", cmdLine)
 		return cmd.Start()
 	default:
-		script := fmt.Sprintf("sleep %d; \"$1\" >/dev/null 2>&1 &", sec)
+		script := fmt.Sprintf("sleep %d; i=0; while pgrep -x clowder-desktop >/dev/null 2>&1 && [ $i -lt 20 ]; do sleep 0.25; i=$((i+1)); done; \"$1\" >/dev/null 2>&1 &", sec)
 		cmd := exec.Command("/bin/sh", "-c", script, "relaunch", install.Path)
 		return cmd.Start()
 	}
@@ -824,9 +905,21 @@ func LaunchDesktopApp(install *DesktopInstall) error {
 	if install == nil {
 		return errors.New("desktop install target is nil")
 	}
+	return desktopLaunchFn(install)
+}
+
+func launchDesktopAppOS(install *DesktopInstall) error {
 	switch install.Kind {
 	case DesktopKindMacApp:
-		return exec.Command("open", "-a", install.Path).Start()
+		out, err := exec.Command("open", "-a", install.Path).CombinedOutput()
+		if err != nil {
+			msg := strings.TrimSpace(string(out))
+			if msg != "" {
+				return fmt.Errorf("open -a %q: %w (%s)", install.Path, err, msg)
+			}
+			return fmt.Errorf("open -a %q: %w", install.Path, err)
+		}
+		return nil
 	case DesktopKindWinDir:
 		return exec.Command(install.Path).Start()
 	default:

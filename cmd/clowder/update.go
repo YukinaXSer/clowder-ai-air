@@ -330,8 +330,7 @@ func maybeRestartAfterUpdate(newBinPath, dataPath, newVer string, force bool, de
 			// relaunching the thin desktop shell interrupts zero agents.
 			if !res.DesktopEmbedded && restartDesktop && desktopInst != nil {
 				fmt.Fprintf(out, "正在重启桌面版（%s）...\n", desktopInst.Path)
-				updater.StopRunningDesktop()
-				if err := updater.LaunchDesktopApp(desktopInst); err != nil {
+				if err := updater.RestartDesktopApp(desktopInst); err != nil {
 					fmt.Fprintf(out, "警告：桌面版已更新但自动拉起失败（请手动重新打开）: %v\n", err)
 				}
 			}
@@ -363,8 +362,7 @@ func maybeRestartAfterUpdate(newBinPath, dataPath, newVer string, force bool, de
 
 	if restartDesktop && desktopInst != nil {
 		fmt.Fprintf(out, "正在重启桌面版（%s）...\n", desktopInst.Path)
-		updater.StopRunningDesktop()
-		if err := updater.LaunchDesktopApp(desktopInst); err != nil {
+		if err := updater.RestartDesktopApp(desktopInst); err != nil {
 			fmt.Fprintf(out, "警告：桌面版已更新但自动拉起失败（请手动重新打开）: %v\n", err)
 		}
 	}
