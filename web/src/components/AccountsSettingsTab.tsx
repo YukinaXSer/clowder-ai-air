@@ -1,11 +1,13 @@
 import {
   Check,
+  ChevronDown,
   Copy,
   Download,
   ExternalLink,
   Loader2,
   Plus,
   RefreshCw,
+  SlidersHorizontal,
   Trash2,
   X,
 } from "lucide-react";
@@ -68,25 +70,47 @@ function fmtSourceLabel(acc: AccountView, label: string): string {
   }
 }
 
+function shortRailLabel(label: string): string {
+  return label.replace(/\s*\(DSH\)$/, "");
+}
+
 function barTone(pct: number): string {
   if (pct >= 90) return "is-full";
   if (pct >= 70) return "is-warn";
   return "";
 }
 
-function tightestUsageSummary(acc: AccountView): string {
-  if (acc.lapsed) return "需重登";
+function maxUsedPercent(acc: AccountView): number | null {
   const wins = acc.quota?.windows ?? [];
-  if (wins.length === 0) return acc.plan || "已记住";
   const pctWins = wins.filter((w) => !w.display || w.usedPercent > 0);
-  if (pctWins.length > 0) {
-    let maxPct = 0;
-    for (const w of pctWins) {
-      if (w.usedPercent > maxPct) maxPct = w.usedPercent;
-    }
-    return `已用 ${Math.round(maxPct)}%`;
+  if (pctWins.length === 0) return null;
+  let maxPct = 0;
+  for (const w of pctWins) {
+    if (w.usedPercent > maxPct) maxPct = w.usedPercent;
   }
-  return wins[0].display || acc.plan || "已记住";
+  return maxPct;
+}
+
+function accountDotClass(acc: AccountView): string {
+  if (acc.lapsed) return "is-danger";
+  if (acc.active) {
+    const pct = maxUsedPercent(acc);
+    if (pct !== null && pct >= 80) return "is-amber";
+    return "is-blue";
+  }
+  return acc.inPool ? "is-green" : "is-muted";
+}
+
+function adapterDotClass(items: AccountView[]): string {
+  if (items.length === 0) return "is-muted";
+  if (items.some((a) => a.lapsed)) return "is-danger";
+  const active = items.find((a) => a.active);
+  if (active) {
+    const pct = maxUsedPercent(active);
+    if (pct !== null && pct >= 80) return "is-amber";
+    return "is-blue";
+  }
+  return "is-green";
 }
 
 function defaultAddModeFor(cap?: AdapterAccountCapability): AddTabMode {
@@ -102,9 +126,11 @@ export function AccountsSettingsTab({
 }: AccountsSettingsTabProps) {
   const [snap, setSnap] = useState<AccountsSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
-  const [selectedId, setSelectedId] = useState<string>("");
+  const [selectedAdapter, setSelectedAdapter] = useState<string>("");
+  const [showUnlogged, setShowUnlogged] = useState(false);
+  const [expandedAccId, setExpandedAccId] = useState<string>("");
   const [aliasDraft, setAliasDraft] = useState("");
-  const [busySwitch, setBusySwitch] = useState(false);
+  const [busySwitchId, setBusySwitchId] = useState<string>("");
   const [busyRefreshId, setBusyRefreshId] = useState<string>("");
   const [busyRefreshAll, setBusyRefreshAll] = useState(false);
   const [confirmRemoveId, setConfirmRemoveId] = useState<string>("");
@@ -132,13 +158,23 @@ export function AccountsSettingsTab({
     setErrMsg("");
   }, []);
 
-  const loadAccounts = useCallback(async () => {
+  const loadAccounts = useCallback(async (preferAdapter?: string) => {
     try {
       const data = await api.listAccounts();
       setSnap(data);
-      setSelectedId((prev) => {
-        if (prev && data.accounts.some((a) => a.id === prev)) return prev;
-        return data.accounts[0]?.id ?? "";
+      setSelectedAdapter((prev) => {
+        const supported = data.adapters.filter((a) => a.supported);
+        const withAccounts = new Set(data.accounts.map((a) => a.adapter));
+        if (preferAdapter && supported.some((a) => a.id === preferAdapter)) {
+          return preferAdapter;
+        }
+        if (prev && supported.some((a) => a.id === prev)) {
+          return prev;
+        }
+        const firstLogged = supported.find((a) => withAccounts.has(a.id));
+        if (firstLogged) return firstLogged.id;
+        const firstInstalled = supported.find((a) => a.installed);
+        return firstInstalled?.id ?? supported[0]?.id ?? "";
       });
     } catch (e) {
       setErrMsg(e instanceof Error ? e.message : String(e));
@@ -160,14 +196,31 @@ export function AccountsSettingsTab({
     return m;
   }, [adapters]);
 
-  // Left roster shows every supported CLI that is either installed locally or already has saved accounts.
-  const visibleGroups = useMemo(() => {
-    const withAccounts = new Set(accounts.map((a) => a.adapter));
+  const accountsByAdapter = useMemo(() => {
+    const m = new Map<string, AccountView[]>();
+    for (const acc of accounts) {
+      const list = m.get(acc.adapter);
+      if (list) list.push(acc);
+      else m.set(acc.adapter, [acc]);
+    }
+    return m;
+  }, [accounts]);
+
+  // Left CLI index: logged-in CLIs on top; installed-but-unlogged CLIs collapsed underneath.
+  const loggedAdapters = useMemo(
+    () => adapters.filter((a) => a.supported && (accountsByAdapter.get(a.id)?.length ?? 0) > 0),
+    [adapters, accountsByAdapter],
+  );
+
+  const unloggedAdapters = useMemo(() => {
     const list = adapters.filter(
-      (adp) => adp.supported && (adp.installed || withAccounts.has(adp.id)),
+      (a) => a.supported && a.installed && (accountsByAdapter.get(a.id)?.length ?? 0) === 0,
     );
-    return list.length > 0 ? list : adapters.filter((adp) => adp.supported);
-  }, [adapters, accounts]);
+    if (loggedAdapters.length === 0 && list.length === 0) {
+      return adapters.filter((a) => a.supported);
+    }
+    return list;
+  }, [adapters, accountsByAdapter, loggedAdapters.length]);
 
   // Add-account picker lists all supported CLIs (installed first, then uninstalled).
   const addableAdapters = useMemo(() => {
@@ -175,50 +228,79 @@ export function AccountsSettingsTab({
     return [...sup].sort((a, b) => Number(b.installed) - Number(a.installed));
   }, [adapters]);
 
-  const selected = useMemo(
-    () => accounts.find((a) => a.id === selectedId) ?? accounts[0] ?? null,
-    [accounts, selectedId],
+  const currentAdapterId =
+    selectedAdapter || loggedAdapters[0]?.id || unloggedAdapters[0]?.id || "";
+  const currentCap = adapterMap.get(currentAdapterId);
+  const platformAccounts = useMemo(
+    () => accountsByAdapter.get(currentAdapterId) ?? [],
+    [accountsByAdapter, currentAdapterId],
   );
-  const selectedCap = selected ? adapterMap.get(selected.adapter) : undefined;
+  const expandedAcc = useMemo(
+    () => platformAccounts.find((a) => a.id === expandedAccId) ?? null,
+    [platformAccounts, expandedAccId],
+  );
   const addCap = adapterMap.get(addAdapter) ?? addableAdapters[0];
 
+  // Auto-expand unlogged section when there are zero logged-in CLIs yet.
+  const isUnloggedExpanded = showUnlogged || loggedAdapters.length === 0;
+
   useEffect(() => {
-    if (!selected) {
+    if (!expandedAcc) {
       setAliasDraft("");
       return;
     }
-    setAliasDraft(selected.alias);
+    setAliasDraft(expandedAcc.alias);
     setConfirmRemoveId("");
-  }, [selected?.id, selected?.alias]);
+  }, [expandedAcc?.id, expandedAcc?.alias]);
 
-  // Auto-probe quota once when inspecting an account that supports quota and has no reading yet.
+  // Auto-probe quota once for accounts in the currently viewed CLI that support quota and have no reading yet.
   useEffect(() => {
-    if (!selected || selected.lapsed) return;
-    if (selectedCap && !selectedCap.supportsQuota) return;
-    if (selected.quota?.readAt || probedOnceRef.current.has(selected.id)) return;
-    probedOnceRef.current.add(selected.id);
-    setBusyRefreshId(selected.id);
-    api
-      .refreshAccountQuota(selected.id)
-      .then((res) => setSnap(res.snapshot))
-      .catch(() => {
-        // silent background probe failure; user can click Refresh manually
-      })
-      .finally(() => {
-        setBusyRefreshId((cur) => (cur === selected.id ? "" : cur));
-      });
-  }, [selected?.id, selected?.lapsed, selected?.quota?.readAt, selectedCap]);
+    if (!currentCap?.supportsQuota || platformAccounts.length === 0) return;
+    const pending = platformAccounts.filter(
+      (acc) => !acc.lapsed && !acc.quota?.readAt && !probedOnceRef.current.has(acc.id),
+    );
+    if (pending.length === 0) return;
+    let cancelled = false;
+    (async () => {
+      for (const acc of pending) {
+        if (cancelled) return;
+        probedOnceRef.current.add(acc.id);
+        setBusyRefreshId(acc.id);
+        try {
+          const res = await api.refreshAccountQuota(acc.id);
+          if (!cancelled) setSnap(res.snapshot);
+        } catch {
+          // silent background probe failure; user can click Refresh manually
+        } finally {
+          if (!cancelled) {
+            setBusyRefreshId((cur) => (cur === acc.id ? "" : cur));
+          }
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [currentCap?.supportsQuota, platformAccounts]);
 
-  const followingAgents = useMemo(() => {
-    if (!selected || !selected.active) return [];
-    return agents.filter((a) => a.adapter === selected.adapter && a.available);
-  }, [agents, selected]);
+  const platformAgents = useMemo(() => {
+    if (!currentAdapterId) return [];
+    return agents.filter((a) => a.adapter === currentAdapterId && a.available);
+  }, [agents, currentAdapterId]);
 
   const adapterLabel = (id: string) => adapterMap.get(id)?.label || id;
 
+  const handleSelectAdapter = (id: string) => {
+    setSelectedAdapter(id);
+    setExpandedAccId("");
+    setConfirmRemoveId("");
+    setNotice("");
+    setErrMsg("");
+  };
+
   const handleSwitch = async (id: string) => {
-    if (busySwitch) return;
-    setBusySwitch(true);
+    if (busySwitchId) return;
+    setBusySwitchId(id);
     setErrMsg("");
     try {
       const res = await api.switchAccount(id);
@@ -228,24 +310,23 @@ export function AccountsSettingsTab({
     } catch (e) {
       setErrMsg(e instanceof Error ? e.message : String(e));
     } finally {
-      setBusySwitch(false);
+      setBusySwitchId("");
     }
   };
 
-  const handleCommitAlias = async () => {
-    if (!selected) return;
+  const handleCommitAlias = async (acc: AccountView) => {
     const next = aliasDraft.trim();
-    if (!next || next === selected.alias) {
-      setAliasDraft(selected.alias);
+    if (!next || next === acc.alias) {
+      setAliasDraft(acc.alias);
       return;
     }
     try {
-      const res = await api.updateAccount(selected.id, { alias: next });
+      const res = await api.updateAccount(acc.id, { alias: next });
       setSnap(res.snapshot);
       showNotice(`备注已更新为「${res.account.alias}」`);
     } catch (e) {
       setErrMsg(e instanceof Error ? e.message : String(e));
-      setAliasDraft(selected.alias);
+      setAliasDraft(acc.alias);
     }
   };
 
@@ -315,9 +396,7 @@ export function AccountsSettingsTab({
       const res = await api.deleteAccount(acc.id);
       setSnap(res.snapshot);
       setConfirmRemoveId("");
-      setSelectedId((prev) =>
-        prev === acc.id ? res.snapshot.accounts[0]?.id ?? "" : prev,
-      );
+      setExpandedAccId((prev) => (prev === acc.id ? "" : prev));
       showNotice(`已从猫咖移除「${acc.alias}」`);
       onAccountsChanged?.();
     } catch (e) {
@@ -335,8 +414,8 @@ export function AccountsSettingsTab({
       setSnap(res.snapshot);
       if (res.result.imported > 0) {
         showNotice(`已从 Magpie 导入 ${res.result.imported} 个账号`);
-        if (res.snapshot.accounts.length > 0 && !selectedId) {
-          setSelectedId(res.snapshot.accounts[0].id);
+        if (res.snapshot.accounts.length > 0 && !currentAdapterId) {
+          setSelectedAdapter(res.snapshot.accounts[0].adapter);
         }
         onAccountsChanged?.();
         setAddOpen(false);
@@ -391,8 +470,8 @@ export function AccountsSettingsTab({
   const openAddModal = (adapterId?: string, mode?: AddTabMode, presetAlias = "") => {
     const target =
       adapterId ||
-      selected?.adapter ||
-      visibleGroups[0]?.id ||
+      currentAdapterId ||
+      loggedAdapters[0]?.id ||
       addableAdapters[0]?.id ||
       "codex";
     setAddAlias(presetAlias);
@@ -428,7 +507,7 @@ export function AccountsSettingsTab({
     if (addFlow.status !== "starting" && addFlow.status !== "waiting") {
       if (addFlow.status === "succeeded") {
         activeFlowIdRef.current = "";
-        void loadAccounts().then(() => {
+        void loadAccounts(addAdapter).then(() => {
           showNotice(
             `已添加 ${adapterLabel(addAdapter)} 账号${addFlow.account ? `「${addFlow.account}」` : ""}`,
           );
@@ -472,7 +551,7 @@ export function AccountsSettingsTab({
     try {
       const res = await api.addTokenAccount(addAdapter, addToken.trim(), addAlias.trim());
       setSnap(res.snapshot);
-      setSelectedId(res.account.id);
+      setSelectedAdapter(res.account.adapter);
       showNotice(`已添加 ${adapterLabel(addAdapter)} 账号「${res.account.alias}」`);
       onAccountsChanged?.();
       setAddOpen(false);
@@ -508,11 +587,47 @@ export function AccountsSettingsTab({
     addCap?.tokenLabel?.toLowerCase().includes("json") ||
     addCap?.tokenPlaceholder?.trim().startsWith("{");
 
+  const renderRailRow = (adp: AdapterAccountCapability, dim: boolean) => {
+    const items = accountsByAdapter.get(adp.id) ?? [];
+    const isSel = currentAdapterId === adp.id;
+    return (
+      <button
+        key={adp.id}
+        type="button"
+        className={`acct-cli-row${isSel ? " is-selected" : ""}${dim ? " is-dim" : ""}`}
+        title={adp.label}
+        onClick={() => handleSelectAdapter(adp.id)}
+      >
+        <HarnessGlyph adapter={adp.id} size={15} />
+        <span className="acct-cli-name">{shortRailLabel(adp.label)}</span>
+        {items.length > 0 && (
+          <span className="acct-cli-meta">
+            {items.length > 1 && <span className="acct-cli-cnt">{items.length}</span>}
+            <span className={`acct-dot ${adapterDotClass(items)}`} />
+          </span>
+        )}
+      </button>
+    );
+  };
+
   return (
     <div className="acct-wrap">
       <div className="settings-head">
         <span>账号</span>
         <div className="acct-head-actions">
+          <button
+            type="button"
+            className="btn ghost sm"
+            disabled={addBusy}
+            onClick={() => void handleImportMagpie()}
+            title="从本机 ~/.config/magpie/logins.json 导入所有受支持 CLI 账号"
+          >
+            <Download size={12} />
+            <span>
+              导入
+              {snap && snap.magpieImportCount > 0 ? ` (${snap.magpieImportCount})` : ""}
+            </span>
+          </button>
           <button
             type="button"
             className="btn ghost sm"
@@ -530,384 +645,411 @@ export function AccountsSettingsTab({
       </div>
 
       <div className="acct-split">
-        {/* Left grouped account roster — dynamically derived from runtime.BuiltinSpecs() */}
-        <aside className="acct-list">
-          <div className="acct-list-scroll">
-            {visibleGroups.map((grp) => {
-              const items = accounts.filter((a) => a.adapter === grp.id);
-              return (
-                <div key={grp.id} className="acct-group">
-                  <div className="acct-group-head">
-                    <span className="acct-group-title">
-                      <HarnessGlyph adapter={grp.id} size={14} />
-                      <span>{grp.label}</span>
-                    </span>
-                    <button
-                      type="button"
-                      className="acct-group-add"
-                      title={`添加 ${grp.label} 账号`}
-                      onClick={() => openAddModal(grp.id)}
-                    >
-                      <Plus size={13} />
-                    </button>
-                  </div>
-
-                  {items.length === 0 ? (
-                    <div className="acct-group-empty">未登录</div>
-                  ) : (
-                    items.map((acc) => {
-                      const dotCls = acc.lapsed
-                        ? "is-danger"
-                        : acc.active
-                          ? "is-blue"
-                          : acc.inPool
-                            ? "is-green"
-                            : "is-muted";
-                      const summary = tightestUsageSummary(acc);
-                      const subParts = [
-                        acc.active ? "当前" : "",
-                        summary,
-                        acc.plan && summary !== acc.plan ? acc.plan : "",
-                      ].filter(Boolean);
-                      return (
-                        <button
-                          key={acc.id}
-                          type="button"
-                          className={`acct-item${selected?.id === acc.id ? " is-selected" : ""}`}
-                          onClick={() => {
-                            setSelectedId(acc.id);
-                            setNotice("");
-                            setErrMsg("");
-                          }}
-                        >
-                          <span className={`acct-dot ${dotCls}`} />
-                          <span className="acct-item-txt">
-                            <span className="acct-item-name">{acc.alias}</span>
-                            <span className="acct-item-sub">{subParts.join(" · ")}</span>
-                          </span>
-                        </button>
-                      );
-                    })
-                  )}
+        {/* Left CLI index rail — dynamically derived from runtime.BuiltinSpecs() */}
+        <aside className="acct-rail" aria-label="CLI 平台列表">
+          <div className="acct-rail-scroll">
+            {loggedAdapters.length > 0 && (
+              <>
+                <div className="acct-rail-sec">
+                  <span>已登录</span>
+                  <span>{loggedAdapters.length}</span>
                 </div>
-              );
-            })}
-          </div>
+                {loggedAdapters.map((adp) => renderRailRow(adp, false))}
+              </>
+            )}
 
-          <div className="acct-list-foot">
-            <button
-              type="button"
-              className="btn acct-add-full-btn"
-              onClick={() => openAddModal(selected?.adapter)}
-            >
-              <Plus size={13} />
-              <span>添加新账号</span>
-            </button>
+            {unloggedAdapters.length > 0 && (
+              <>
+                <button
+                  type="button"
+                  className="acct-unlogged-toggle"
+                  aria-expanded={isUnloggedExpanded}
+                  onClick={() => setShowUnlogged((v) => !v)}
+                >
+                  <span>未登录（{unloggedAdapters.length}）</span>
+                  <ChevronDown
+                    size={12}
+                    className={`acct-unlogged-chev${isUnloggedExpanded ? " is-open" : ""}`}
+                  />
+                </button>
+                {isUnloggedExpanded &&
+                  unloggedAdapters.map((adp) => renderRailRow(adp, true))}
+              </>
+            )}
           </div>
         </aside>
 
-        {/* Right detail inspector */}
-        <div className="acct-detail">
+        {/* Right CLI platform workspace */}
+        <div className="acct-main">
           {loading ? (
             <div className="acct-empty">正在读取本机账号...</div>
-          ) : !selected ? (
+          ) : !currentCap ? (
             <div className="acct-empty">
-              <div className="acct-empty-title">还没有记住任何账号</div>
-              <div className="acct-empty-desc">
-                支持全部已装内置 CLI 的多账号保存与单持有者原子切换，可对比额度并随时一键换号。
-              </div>
-              <div className="acct-empty-actions">
-                <button
-                  type="button"
-                  className="btn primary"
-                  onClick={() => openAddModal()}
-                >
-                  <Plus size={13} />
-                  <span>添加新账号</span>
-                </button>
-                {snap?.magpieAvailable && (
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={() => void handleImportMagpie()}
-                  >
-                    <Download size={13} />
-                    <span>从 Magpie 导入</span>
-                  </button>
-                )}
-              </div>
+              <div className="acct-empty-title">暂无受支持的 CLI</div>
             </div>
           ) : (
             <>
-              <div className="acct-detail-scroll">
-                {(notice || errMsg) && (
-                  <div className={`acct-banner${errMsg ? " is-err" : " is-ok"}`}>
-                    <span>{errMsg || notice}</span>
-                    <button
-                      type="button"
-                      className="acct-banner-x"
-                      onClick={() => {
-                        setNotice("");
-                        setErrMsg("");
-                      }}
-                    >
-                      <X size={12} />
-                    </button>
-                  </div>
-                )}
-
-                {/* Hero */}
-                <div className="acct-hero">
-                  <div className="acct-hero-badge">
-                    <HarnessGlyph adapter={selected.adapter} size={22} />
-                  </div>
-                  <div className="acct-hero-txt">
-                    <div className="acct-hero-name-row">
-                      <span className="acct-hero-name">{selected.alias}</span>
-                      {selected.plan && (
-                        <span className="acct-chip is-neutral">{selected.plan}</span>
-                      )}
-                      {selected.active ? (
-                        <span className="acct-chip is-blue">当前使用</span>
-                      ) : selected.lapsed ? (
-                        <span className="acct-chip is-danger">需重登</span>
-                      ) : null}
+              <div className="acct-plat-head">
+                <div className="acct-plat-top">
+                  <div className="acct-plat-id">
+                    <div className="acct-plat-icon">
+                      <HarnessGlyph adapter={currentCap.id} size={19} />
                     </div>
-                    <div className="acct-hero-sub">
-                      {selected.email || selected.user}
+                    <div className="acct-plat-txt">
+                      <div className="acct-plat-title">{currentCap.label}</div>
+                      <div className="acct-plat-sub">
+                        {platformAccounts.length > 0
+                          ? `共 ${platformAccounts.length} 个账号`
+                          : "未配置账号"}
+                      </div>
                     </div>
                   </div>
-                  {selected.lapsed ? (
-                    <button
-                      type="button"
-                      className="btn primary"
-                      onClick={() =>
-                        openAddModal(
-                          selected.adapter,
-                          selected.authKind === "setup_token" || selected.authKind === "api_key"
-                            ? "token"
-                            : "oauth",
-                          selected.alias,
-                        )
-                      }
-                    >
-                      重新登录
-                    </button>
-                  ) : !selected.active ? (
-                    <button
-                      type="button"
-                      className="btn primary"
-                      disabled={busySwitch}
-                      onClick={() => void handleSwitch(selected.id)}
-                    >
-                      {busySwitch ? "切换中..." : "设为当前"}
-                    </button>
-                  ) : null}
+                  <button
+                    type="button"
+                    className="btn sm"
+                    onClick={() => openAddModal(currentCap.id)}
+                  >
+                    <Plus size={12} />
+                    <span>添加账号</span>
+                  </button>
                 </div>
 
-                {/* Real-time quota / status card */}
-                {!selected.lapsed && (
-                  <div className="inset-group acct-quota-card">
-                    <div className="acct-quota-head">
-                      <span className="acct-quota-title">
-                        {selectedCap?.supportsQuota ? "实时额度" : "账号状态"}
-                      </span>
-                      <button
-                        type="button"
-                        className="btn ghost xs"
-                        disabled={busyRefreshId === selected.id}
-                        onClick={() => void handleRefreshOne(selected.id)}
-                      >
-                        <RefreshCw
-                          size={12}
-                          className={busyRefreshId === selected.id ? "is-spinning" : ""}
-                        />
-                        <span>刷新</span>
-                      </button>
+                {platformAccounts.length > 0 && (
+                  <div className="acct-plat-policy">
+                    <div className="acct-plat-policy-left">
+                      <span className="acct-plat-policy-lbl">跟随成员</span>
+                      {platformAgents.length > 0 ? (
+                        <span className="acct-ava-stack">
+                          {platformAgents.map((ag) => (
+                            <span
+                              key={ag.id}
+                              className="acct-ava-item"
+                              title={ag.displayName || ag.name}
+                            >
+                              <AgentAvatar agent={ag} size={22} />
+                            </span>
+                          ))}
+                        </span>
+                      ) : (
+                        <span className="acct-muted-val">暂无成员</span>
+                      )}
                     </div>
-                    {selected.quota?.windows && selected.quota.windows.length > 0 ? (
-                      <div className="acct-quota-list">
-                        {selected.quota.windows.map((w) =>
-                          w.display && w.usedPercent === 0 ? (
-                            <div key={w.name} className="acct-q-head">
-                              <span className="acct-q-name">{w.name}</span>
-                              <span className="acct-q-pct">{w.display}</span>
-                            </div>
-                          ) : (
-                            <div key={w.name} className="acct-q-win">
-                              <div className="acct-q-head">
-                                <span className="acct-q-name">{w.name}</span>
-                                <span className="acct-q-right">
-                                  {w.resetsAt && (
-                                    <span className="acct-q-reset">
-                                      {fmtResetShort(w.resetsAt)}
-                                    </span>
-                                  )}
-                                  <span className="acct-q-pct">
-                                    已用 {Math.round(w.usedPercent)}%
-                                  </span>
-                                </span>
-                              </div>
-                              <div className="acct-q-track">
-                                <div
-                                  className={`acct-q-fill ${barTone(w.usedPercent)}`}
-                                  style={{
-                                    width: `${Math.min(100, Math.max(0, w.usedPercent))}%`,
-                                  }}
-                                />
-                              </div>
-                            </div>
-                          ),
-                        )}
+
+                    {currentCap.supportsAutoSwitch ? (
+                      <div className="acct-plat-policy-right">
+                        <span
+                          className="acct-plat-policy-lbl"
+                          title="开启后，当前账号窗口耗尽时，猫咖自动切换至可用池中下一个有余量的账号"
+                        >
+                          耗尽自动切
+                        </span>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-label={`${currentCap.label} 耗尽自动切换`}
+                          aria-checked={Boolean(snap?.autoSwitch?.[currentCap.id])}
+                          className={`acct-toggle sm${snap?.autoSwitch?.[currentCap.id] ? " is-on" : ""}`}
+                          onClick={() => void handleToggleAutoSwitch(currentCap.id)}
+                        />
                       </div>
-                    ) : selected.quota?.error ? (
-                      <div className="acct-quota-hint is-err">{selected.quota.error}</div>
                     ) : (
-                      <div className="acct-quota-hint">
-                        {busyRefreshId === selected.id
-                          ? "正在查询最新状态..."
-                          : "点右上角刷新查看当前用量或余额"}
-                      </div>
+                      <span className="acct-muted-val">手动切号</span>
                     )}
                   </div>
                 )}
+              </div>
 
-                {/* Properties inset group */}
-                <div className="inset-group">
-                  <div className="inset-row">
-                    <span className="inset-label">账号备注</span>
-                    <input
-                      className="acct-alias-input"
-                      value={aliasDraft}
-                      placeholder={selected.email || selected.user}
-                      onChange={(e) => setAliasDraft(e.target.value)}
-                      onBlur={() => void handleCommitAlias()}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") {
-                          (e.target as HTMLInputElement).blur();
-                        }
-                      }}
-                    />
-                  </div>
-                  <div className="inset-div" />
-                  <div className="inset-row">
-                    <span className="inset-label">当前使用此号的成员</span>
-                    <div className="acct-member-val">
-                      {followingAgents.length > 0 ? (
-                        <>
-                          <span className="acct-ava-stack">
-                            {followingAgents.map((ag) => (
-                              <span
-                                key={ag.id}
-                                className="acct-ava-item"
-                                title={ag.displayName || ag.name}
-                              >
-                                <AgentAvatar agent={ag} size={22} />
-                              </span>
-                            ))}
-                          </span>
-                          <span className="acct-member-cnt">
-                            {followingAgents.length} 名
-                          </span>
-                        </>
-                      ) : (
-                        <span className="acct-muted-val">未命中（待切换）</span>
-                      )}
+              {platformAccounts.length === 0 ? (
+                <div className="acct-empty">
+                  {(notice || errMsg) && (
+                    <div
+                      className={`acct-banner${errMsg ? " is-err" : " is-ok"}`}
+                      style={{ alignSelf: "stretch", marginBottom: 12 }}
+                    >
+                      <span>{errMsg || notice}</span>
+                      <button
+                        type="button"
+                        className="acct-banner-x"
+                        onClick={() => {
+                          setNotice("");
+                          setErrMsg("");
+                        }}
+                      >
+                        <X size={12} />
+                      </button>
                     </div>
-                  </div>
-                  {selectedCap?.supportsAutoSwitch && (
-                    <>
-                      <div className="inset-div" />
-                      <div className="inset-row">
-                        <span
-                          className="inset-label"
-                          title="开启后，当前账号窗口耗尽时，猫咖自动切换至可用池中下一个有余量的账号"
-                        >
-                          额度耗尽自动切下一个
-                        </span>
-                        <button
-                          type="button"
-                          role="switch"
-                          aria-checked={Boolean(snap?.autoSwitch?.[selected.adapter])}
-                          className={`acct-toggle${snap?.autoSwitch?.[selected.adapter] ? " is-on" : ""}`}
-                          onClick={() => void handleToggleAutoSwitch(selected.adapter)}
-                        />
-                      </div>
-                      <div className="inset-div" />
-                      <div className="inset-row">
-                        <span
-                          className="inset-label"
-                          title="取消勾选后，自动切换将跳过此账号（仍可手动设为当前）"
-                        >
-                          参与自动切换可用池
-                        </span>
-                        <button
-                          type="button"
-                          role="switch"
-                          aria-checked={selected.inPool}
-                          className={`acct-toggle${selected.inPool ? " is-on" : ""}`}
-                          onClick={() => void handleToggleInPool(selected)}
-                        />
-                      </div>
-                    </>
                   )}
-                  <div className="inset-div" />
-                  <div className="inset-row">
-                    <span className="inset-label">凭据来源</span>
-                    <span className="acct-muted-val">
-                      {fmtSourceLabel(selected, adapterLabel(selected.adapter))}
-                      {selected.until ? ` · 到期 ${fmtDateShort(selected.until)}` : ""}
-                    </span>
+                  <div className="acct-empty-ico">
+                    <HarnessGlyph adapter={currentCap.id} size={22} />
+                  </div>
+                  <div className="acct-empty-title">{currentCap.label} 尚未登录</div>
+                  <div className="acct-empty-desc">
+                    添加账号后，猫咖将记住凭据，支持多号额度比对与单持有者原子切号。
+                  </div>
+                  <div className="acct-empty-actions">
+                    <button
+                      type="button"
+                      className="btn primary"
+                      onClick={() => openAddModal(currentCap.id)}
+                    >
+                      <Plus size={13} />
+                      <span>添加 {currentCap.label} 账号</span>
+                    </button>
+                    {snap?.magpieAvailable && (
+                      <button
+                        type="button"
+                        className="btn"
+                        disabled={addBusy}
+                        onClick={() => void handleImportMagpie()}
+                      >
+                        <Download size={13} />
+                        <span>从 Magpie 导入</span>
+                      </button>
+                    )}
                   </div>
                 </div>
-              </div>
+              ) : (
+                <div className="acct-body">
+                  {(notice || errMsg) && (
+                    <div className={`acct-banner${errMsg ? " is-err" : " is-ok"}`}>
+                      <span>{errMsg || notice}</span>
+                      <button
+                        type="button"
+                        className="acct-banner-x"
+                        onClick={() => {
+                          setNotice("");
+                          setErrMsg("");
+                        }}
+                      >
+                        <X size={12} />
+                      </button>
+                    </div>
+                  )}
 
-              <div className="acct-detail-foot">
-                {confirmRemoveId === selected.id ? (
-                  <div className="acct-remove-confirm">
-                    <span>仅从猫咖移除，确认？</span>
-                    <button
-                      type="button"
-                      className="btn danger xs"
-                      onClick={() => void handleDelete(selected)}
-                    >
-                      确认移除
-                    </button>
-                    <button
-                      type="button"
-                      className="btn ghost xs"
-                      onClick={() => setConfirmRemoveId("")}
-                    >
-                      取消
-                    </button>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    className="btn danger-ghost sm"
-                    onClick={() => setConfirmRemoveId(selected.id)}
-                  >
-                    <Trash2 size={13} />
-                    <span>移除</span>
-                  </button>
-                )}
+                  {platformAccounts.map((acc) => {
+                    const expanded = expandedAccId === acc.id;
+                    const emailSub = acc.email || acc.user || "";
+                    const showSubEmail = Boolean(emailSub && emailSub !== acc.alias);
+                    const sourceText = `${fmtSourceLabel(acc, currentCap.label)}${
+                      acc.until ? ` · 到期 ${fmtDateShort(acc.until)}` : ""
+                    }`;
 
-                <button
-                  type="button"
-                  className="btn ghost sm"
-                  disabled={addBusy}
-                  onClick={() => void handleImportMagpie()}
-                  title="从本机 ~/.config/magpie/logins.json 导入所有受支持 CLI 账号"
-                >
-                  <Download size={13} />
-                  <span>
-                    从 Magpie 导入
-                    {snap && snap.magpieImportCount > 0
-                      ? ` (${snap.magpieImportCount})`
-                      : ""}
-                  </span>
-                </button>
-              </div>
+                    return (
+                      <div key={acc.id} className="acct-card">
+                        <div className="acct-card-main">
+                          <div className="acct-card-top">
+                            <div className="acct-card-who">
+                              <span className={`acct-dot ${accountDotClass(acc)}`} />
+                              <div className="acct-card-name-wrap">
+                                <div className="acct-card-name-line">
+                                  <span className="acct-card-name" title={acc.alias}>
+                                    {acc.alias}
+                                  </span>
+                                  {acc.plan && (
+                                    <span className="acct-chip is-neutral">{acc.plan}</span>
+                                  )}
+                                  {acc.active ? (
+                                    <span className="acct-chip is-blue">当前</span>
+                                  ) : acc.lapsed ? (
+                                    <span className="acct-chip is-danger">需重登</span>
+                                  ) : null}
+                                </div>
+                                {showSubEmail && (
+                                  <div className="acct-card-email" title={emailSub}>
+                                    {emailSub}
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+
+                            <div className="acct-card-actions">
+                              {acc.lapsed ? (
+                                <button
+                                  type="button"
+                                  className="btn primary xs"
+                                  onClick={() =>
+                                    openAddModal(
+                                      acc.adapter,
+                                      acc.authKind === "setup_token" ||
+                                        acc.authKind === "api_key"
+                                        ? "token"
+                                        : "oauth",
+                                      acc.alias,
+                                    )
+                                  }
+                                >
+                                  重登
+                                </button>
+                              ) : !acc.active ? (
+                                <button
+                                  type="button"
+                                  className="btn primary xs"
+                                  disabled={busySwitchId !== ""}
+                                  onClick={() => void handleSwitch(acc.id)}
+                                >
+                                  {busySwitchId === acc.id ? "切换中..." : "设为当前"}
+                                </button>
+                              ) : null}
+
+                              {!acc.lapsed && (
+                                <button
+                                  type="button"
+                                  className="icon-btn acct-card-icon-btn"
+                                  title="刷新此号状态"
+                                  disabled={busyRefreshId === acc.id}
+                                  onClick={() => void handleRefreshOne(acc.id)}
+                                >
+                                  <RefreshCw
+                                    size={12}
+                                    className={busyRefreshId === acc.id ? "is-spinning" : ""}
+                                  />
+                                </button>
+                              )}
+
+                              <button
+                                type="button"
+                                className={`icon-btn acct-card-icon-btn${expanded ? " is-active" : ""}`}
+                                title="备注、可用池与移除"
+                                aria-expanded={expanded}
+                                onClick={() => {
+                                  setExpandedAccId((prev) => (prev === acc.id ? "" : acc.id));
+                                  setConfirmRemoveId("");
+                                }}
+                              >
+                                <SlidersHorizontal size={13} />
+                              </button>
+                            </div>
+                          </div>
+
+                          {!acc.lapsed && (
+                            <>
+                              {acc.quota?.windows && acc.quota.windows.length > 0 ? (
+                                <div className="acct-quota-list">
+                                  {acc.quota.windows.map((w) =>
+                                    w.display && w.usedPercent === 0 ? (
+                                      <div key={w.name} className="acct-q-head">
+                                        <span className="acct-q-name">{w.name}</span>
+                                        <span className="acct-q-pct">{w.display}</span>
+                                      </div>
+                                    ) : (
+                                      <div key={w.name} className="acct-q-win">
+                                        <div className="acct-q-head">
+                                          <span className="acct-q-name">{w.name}</span>
+                                          <span className="acct-q-right">
+                                            {w.resetsAt && (
+                                              <span className="acct-q-reset">
+                                                {fmtResetShort(w.resetsAt)}
+                                              </span>
+                                            )}
+                                            <span className="acct-q-pct">
+                                              已用 {Math.round(w.usedPercent)}%
+                                            </span>
+                                          </span>
+                                        </div>
+                                        <div className="acct-q-track">
+                                          <div
+                                            className={`acct-q-fill ${barTone(w.usedPercent)}`}
+                                            style={{
+                                              width: `${Math.min(100, Math.max(0, w.usedPercent))}%`,
+                                            }}
+                                          />
+                                        </div>
+                                      </div>
+                                    ),
+                                  )}
+                                </div>
+                              ) : acc.quota?.error ? (
+                                <div className="acct-quota-hint is-err">{acc.quota.error}</div>
+                              ) : busyRefreshId === acc.id ? (
+                                <div className="acct-quota-hint">正在查询最新状态...</div>
+                              ) : (
+                                <div className="acct-quota-hint">{sourceText}</div>
+                              )}
+                            </>
+                          )}
+                        </div>
+
+                        {expanded && (
+                          <div className="acct-card-expand">
+                            <div className="acct-exp-row">
+                              <span className="acct-exp-label">账号备注</span>
+                              <input
+                                className="acct-alias-input"
+                                value={aliasDraft}
+                                placeholder={acc.email || acc.user}
+                                onChange={(e) => setAliasDraft(e.target.value)}
+                                onBlur={() => void handleCommitAlias(acc)}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter") {
+                                    (e.target as HTMLInputElement).blur();
+                                  }
+                                }}
+                              />
+                            </div>
+
+                            {currentCap.supportsAutoSwitch && (
+                              <div className="acct-exp-row">
+                                <span
+                                  className="acct-exp-label"
+                                  title="取消勾选后，自动切换将跳过此账号（仍可手动设为当前）"
+                                >
+                                  参与自动切换可用池
+                                </span>
+                                <button
+                                  type="button"
+                                  role="switch"
+                                  aria-checked={acc.inPool}
+                                  className={`acct-toggle sm${acc.inPool ? " is-on" : ""}`}
+                                  onClick={() => void handleToggleInPool(acc)}
+                                />
+                              </div>
+                            )}
+
+                            <div className="acct-exp-row">
+                              <span className="acct-exp-label">凭据来源</span>
+                              <span className="acct-muted-val">{sourceText}</span>
+                            </div>
+
+                            <div className="acct-exp-foot">
+                              <span className="acct-exp-note">
+                                仅从猫咖保险库移除，不影响远端订阅
+                              </span>
+                              {confirmRemoveId === acc.id ? (
+                                <div className="acct-remove-confirm">
+                                  <span>确认移除？</span>
+                                  <button
+                                    type="button"
+                                    className="btn danger xs"
+                                    onClick={() => void handleDelete(acc)}
+                                  >
+                                    移除
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn ghost xs"
+                                    onClick={() => setConfirmRemoveId("")}
+                                  >
+                                    取消
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  className="btn danger-ghost xs"
+                                  onClick={() => setConfirmRemoveId(acc.id)}
+                                >
+                                  <Trash2 size={12} />
+                                  <span>移除</span>
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </>
           )}
         </div>
