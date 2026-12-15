@@ -911,3 +911,68 @@ func TestTopicSortOrderAndReorder(t *testing.T) {
 		t.Fatalf("expected unarchived t2 right after pinned p1, got %q, %q", listedAfterUnarchive[0].ID, listedAfterUnarchive[1].ID)
 	}
 }
+
+func TestSealMessageSegmentAndFinalizePreservation(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(filepath.Join(t.TempDir(), "seal.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer s.Close()
+
+	tp, err := s.CreateTopic(ctx, Topic{Title: "分段原地封口"}, nil)
+	if err != nil {
+		t.Fatalf("create topic: %v", err)
+	}
+
+	u1, _ := s.CreateMessage(ctx, Message{TopicID: tp.ID, SenderType: SenderUser, Content: "开始", Status: StatusComplete})
+	seg1, _ := s.CreateMessage(ctx, Message{
+		TopicID:          tp.ID,
+		SenderType:       SenderAgent,
+		AgentID:          "claude",
+		Status:           StatusStreaming,
+		TriggerMessageID: u1.ID,
+	})
+	origCreatedAt := seg1.CreatedAt
+	if err := s.UpdateStreamingProgress(ctx, seg1.ID, "前段产出", "", []ToolEvent{{ID: "t1", Type: "tool_use", ToolName: "Bash", Status: "pending"}}, true); err != nil {
+		t.Fatalf("update streaming: %v", err)
+	}
+	u2, _ := s.CreateMessage(ctx, Message{TopicID: tp.ID, SenderType: SenderUser, Content: "插话", Status: StatusComplete})
+
+	seg1.Content = "前段产出"
+	sealed, err := s.SealMessageSegment(ctx, seg1)
+	if err != nil {
+		t.Fatalf("seal segment: %v", err)
+	}
+	if sealed.Seq != seg1.Seq || sealed.Seq >= u2.Seq {
+		t.Fatalf("expected sealed segment seq=%d < u2.Seq=%d, got %d", seg1.Seq, u2.Seq, sealed.Seq)
+	}
+	if !sealed.CreatedAt.Equal(origCreatedAt) {
+		t.Fatalf("expected sealed CreatedAt=%v preserved, got %v", origCreatedAt, sealed.CreatedAt)
+	}
+
+	// FinalizeMessage with persisted content (or PreserveSeq) also stays anchored in place.
+	segStay, _ := s.CreateMessage(ctx, Message{
+		TopicID:          tp.ID,
+		SenderType:       SenderAgent,
+		AgentID:          "codex",
+		Status:           StatusStreaming,
+		TriggerMessageID: u2.ID,
+	})
+	stayOrigSeq := segStay.Seq
+	stayCreated := segStay.CreatedAt
+	_, _ = s.CreateMessage(ctx, Message{TopicID: tp.ID, SenderType: SenderUser, Content: "又一条", Status: StatusComplete})
+	segStay.Content = "已经说过的话"
+	segStay.Status = StatusComplete
+	segStay.PreserveSeq = true
+	finalStay, err := s.FinalizeMessage(ctx, segStay)
+	if err != nil {
+		t.Fatalf("finalize preserve: %v", err)
+	}
+	if finalStay.Seq != stayOrigSeq {
+		t.Fatalf("expected PreserveSeq message to stay at seq=%d, got %d", stayOrigSeq, finalStay.Seq)
+	}
+	if !finalStay.CreatedAt.Equal(stayCreated) {
+		t.Fatalf("expected PreserveSeq CreatedAt=%v preserved, got %v", stayCreated, finalStay.CreatedAt)
+	}
+}

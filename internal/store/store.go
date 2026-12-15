@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -19,7 +20,9 @@ var ErrNotFound = errors.New("not found")
 
 // Store is the single owner of SQLite persistence.
 type Store struct {
-	db *sql.DB
+	db           *sql.DB
+	publicSeqMu  sync.Mutex
+	publicMaxSeq map[string]int64
 }
 
 func Open(dbPath string) (*Store, error) {
@@ -1573,7 +1576,71 @@ func (s *Store) CreateMessage(ctx context.Context, m Message) (Message, error) {
 	if err := tx.Commit(); err != nil {
 		return Message{}, err
 	}
+	if m.Channel == ChannelPublic && m.Status != StatusStreaming {
+		s.NotifyVisiblePublicSeq(m.TopicID, m.Seq)
+	}
 	return m, nil
+}
+
+// NotifyVisiblePublicSeq records the highest visible public-timeline seq for a topic.
+func (s *Store) NotifyVisiblePublicSeq(topicID string, seq int64) {
+	if topicID == "" || seq <= 0 {
+		return
+	}
+	s.publicSeqMu.Lock()
+	if s.publicMaxSeq == nil {
+		s.publicMaxSeq = map[string]int64{}
+	}
+	if seq > s.publicMaxSeq[topicID] {
+		s.publicMaxSeq[topicID] = seq
+	}
+	s.publicSeqMu.Unlock()
+}
+
+// LatestVisiblePublicSeq returns the highest seq of any visible public message in a topic
+// (excluding still-empty streaming placeholders).
+func (s *Store) LatestVisiblePublicSeq(topicID string) int64 {
+	if topicID == "" {
+		return 0
+	}
+	s.publicSeqMu.Lock()
+	if s.publicMaxSeq != nil {
+		if v, ok := s.publicMaxSeq[topicID]; ok {
+			s.publicSeqMu.Unlock()
+			return v
+		}
+	}
+	s.publicSeqMu.Unlock()
+
+	var maxSeq int64
+	_ = s.db.QueryRow(`
+		SELECT COALESCE(MAX(seq), 0)
+		FROM messages
+		WHERE topic_id = ?
+		  AND channel = 'public'
+		  AND (status != 'streaming' OR content != '' OR thinking != '' OR (tool_events_json != '' AND tool_events_json != '[]'))`,
+		topicID,
+	).Scan(&maxSeq)
+	s.publicSeqMu.Lock()
+	if s.publicMaxSeq == nil {
+		s.publicMaxSeq = map[string]int64{}
+	}
+	if maxSeq > s.publicMaxSeq[topicID] {
+		s.publicMaxSeq[topicID] = maxSeq
+	}
+	got := s.publicMaxSeq[topicID]
+	s.publicSeqMu.Unlock()
+	return got
+}
+
+// DeleteMessage removes an unused empty streaming message (for example a steer segment
+// opened right at turn EOF before any output was produced).
+func (s *Store) DeleteMessage(ctx context.Context, messageID string) error {
+	if strings.TrimSpace(messageID) == "" {
+		return nil
+	}
+	_, err := s.db.ExecContext(ctx, `DELETE FROM messages WHERE id = ?`, messageID)
+	return err
 }
 
 func (s *Store) GetMessage(ctx context.Context, id string) (Message, error) {
@@ -1640,9 +1707,114 @@ func (s *Store) UpdateStreamingProgress(ctx context.Context, messageID, content,
 	return err
 }
 
-// FinalizeMessage persists a completed/errored/interrupted message and commits its final timeline
-// position. If newer messages were appended while this message was streaming, it is atomically
-// promoted to MAX(seq)+1 so causal order, unread counts, and peer LastSeenSeq watermarks remain exact.
+// PromoteMessageToTail moves a still-empty streaming message to MAX(seq)+1 and refreshes
+// its created_at so it sits after any messages posted while it was silent.
+func (s *Store) PromoteMessageToTail(ctx context.Context, messageID string) (Message, error) {
+	now := time.Now().UTC()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Message{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var topicID string
+	var currentSeq int64
+	if err := tx.QueryRowContext(ctx, `SELECT topic_id, seq FROM messages WHERE id = ?`, messageID).Scan(&topicID, &currentSeq); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return Message{}, ErrNotFound
+		}
+		return Message{}, err
+	}
+
+	var maxSeq int64
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq), 0) FROM messages WHERE topic_id = ?`, topicID).Scan(&maxSeq); err != nil {
+		return Message{}, err
+	}
+	if currentSeq < maxSeq {
+		nextSeq := maxSeq + 1
+		if _, err := tx.ExecContext(ctx, `UPDATE messages SET seq = ?, created_at = ? WHERE id = ?`, nextSeq, now.Format(time.RFC3339Nano), messageID); err != nil {
+			return Message{}, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return Message{}, err
+	}
+	return s.GetMessage(ctx, messageID)
+}
+
+// SealMessageSegment finalizes a completed segment strictly in place without changing
+// its seq or created_at, keeping prior work chronologically anchored above later interjections.
+func (s *Store) SealMessageSegment(ctx context.Context, m Message) (Message, error) {
+	now := time.Now().UTC()
+	if m.ToolEvents == nil {
+		m.ToolEvents = []ToolEvent{}
+	}
+	if m.Attachments == nil {
+		m.Attachments = []Attachment{}
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Message{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var currentSeq int64
+	var workRefsRaw, createdAtRaw string
+	if err := tx.QueryRowContext(ctx, `SELECT seq, work_refs_json, created_at FROM messages WHERE id = ?`, m.ID).Scan(&currentSeq, &workRefsRaw, &createdAtRaw); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return Message{}, ErrNotFound
+		}
+		return Message{}, err
+	}
+	m.WorkRefs = mergeStoredWorkRefs(workRefsRaw, m.WorkRefs)
+	m.Seq = currentSeq
+	m.Status = StatusComplete
+	if parsed, pErr := time.Parse(time.RFC3339Nano, createdAtRaw); pErr == nil {
+		m.CreatedAt = parsed
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE messages SET
+			content = ?, attachments_json = ?, thinking = ?, tool_events_json = ?,
+			work_refs_json = ?, routing_note = ?, status = ?
+		WHERE id = ?`,
+		m.Content, marshalJSON(m.Attachments, "[]"), m.Thinking, marshalJSON(m.ToolEvents, "[]"),
+		marshalJSON(m.WorkRefs, "[]"), m.RoutingNote, string(StatusComplete), m.ID,
+	); err != nil {
+		return Message{}, err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE topics SET updated_at = ? WHERE id = ?`, now.Format(time.RFC3339Nano), m.TopicID); err != nil {
+		return Message{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Message{}, err
+	}
+	if m.Channel == ChannelPublic {
+		s.NotifyVisiblePublicSeq(m.TopicID, m.Seq)
+	}
+	return m, nil
+}
+
+func mergeStoredWorkRefs(workRefsRaw string, next []WorkCardRef) []WorkCardRef {
+	var storedRefs []WorkCardRef
+	if workRefsRaw != "" && workRefsRaw != "[]" {
+		unmarshalJSON(workRefsRaw, &storedRefs)
+	}
+	if len(storedRefs) == 0 {
+		return next
+	}
+	merged := append([]WorkCardRef(nil), storedRefs...)
+	for _, r := range next {
+		merged = upsertWorkCardRefSlice(merged, r)
+	}
+	return merged
+}
+
+// FinalizeMessage persists a completed/errored/interrupted message.
+// If the message had never emitted any content before newer messages arrived (!PreserveSeq and
+// empty persisted content/thinking/toolEvents), it is atomically promoted to MAX(seq)+1 so
+// silent starts do not strand empty bubbles in the past while preserving unread accounting.
+// Messages that already produced output at their seq stay anchored at their original position.
 func (s *Store) FinalizeMessage(ctx context.Context, m Message) (Message, error) {
 	now := time.Now().UTC()
 	usageJSON, actionJSON, decisionJSON := "", "", ""
@@ -1669,37 +1841,32 @@ func (s *Store) FinalizeMessage(ctx context.Context, m Message) (Message, error)
 	defer func() { _ = tx.Rollback() }()
 
 	var currentSeq int64
-	var workRefsRaw string
-	if err := tx.QueryRowContext(ctx, `SELECT seq, work_refs_json FROM messages WHERE id = ?`, m.ID).Scan(&currentSeq, &workRefsRaw); err != nil {
+	var workRefsRaw, prevContent, prevThinking, prevToolsRaw, createdAtRaw string
+	if err := tx.QueryRowContext(ctx, `SELECT seq, work_refs_json, content, thinking, tool_events_json, created_at FROM messages WHERE id = ?`, m.ID).
+		Scan(&currentSeq, &workRefsRaw, &prevContent, &prevThinking, &prevToolsRaw, &createdAtRaw); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Message{}, ErrNotFound
 		}
 		return Message{}, err
 	}
 
-	var storedRefs []WorkCardRef
-	if workRefsRaw != "" && workRefsRaw != "[]" {
-		unmarshalJSON(workRefsRaw, &storedRefs)
-	}
-	if len(storedRefs) > 0 {
-		merged := append([]WorkCardRef(nil), storedRefs...)
-		for _, r := range m.WorkRefs {
-			merged = upsertWorkCardRefSlice(merged, r)
-		}
-		m.WorkRefs = merged
-	}
+	m.WorkRefs = mergeStoredWorkRefs(workRefsRaw, m.WorkRefs)
 
 	var maxSeq int64
 	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq), 0) FROM messages WHERE topic_id = ?`, m.TopicID).Scan(&maxSeq); err != nil {
 		return Message{}, err
 	}
 
+	wasEmptyInDB := prevContent == "" && prevThinking == "" && (prevToolsRaw == "" || prevToolsRaw == "[]")
 	finalSeq := currentSeq
-	if currentSeq < maxSeq {
+	createdAt := now
+	if !m.PreserveSeq && currentSeq < maxSeq && wasEmptyInDB {
 		finalSeq = maxSeq + 1
+	} else if parsed, pErr := time.Parse(time.RFC3339Nano, createdAtRaw); pErr == nil {
+		createdAt = parsed
 	}
 	m.Seq = finalSeq
-	m.CreatedAt = now
+	m.CreatedAt = createdAt
 
 	_, err = tx.ExecContext(ctx, `
 		UPDATE messages SET
@@ -1707,7 +1874,7 @@ func (s *Store) FinalizeMessage(ctx context.Context, m Message) (Message, error)
 			work_refs_json = ?, routing_note = ?, ping_reason = ?, status = ?, usage_json = ?, error_text = ?, created_at = ?
 		WHERE id = ?`,
 		m.Seq, m.Content, marshalJSON(m.Attachments, "[]"), m.Thinking, marshalJSON(m.ToolEvents, "[]"), actionJSON, decisionJSON,
-		marshalJSON(m.WorkRefs, "[]"), m.RoutingNote, m.PingReason, string(m.Status), usageJSON, m.ErrorText, now.Format(time.RFC3339Nano), m.ID,
+		marshalJSON(m.WorkRefs, "[]"), m.RoutingNote, m.PingReason, string(m.Status), usageJSON, m.ErrorText, createdAt.Format(time.RFC3339Nano), m.ID,
 	)
 	if err != nil {
 		return Message{}, err
@@ -1719,6 +1886,9 @@ func (s *Store) FinalizeMessage(ctx context.Context, m Message) (Message, error)
 
 	if err := tx.Commit(); err != nil {
 		return Message{}, err
+	}
+	if m.Channel == ChannelPublic {
+		s.NotifyVisiblePublicSeq(m.TopicID, m.Seq)
 	}
 	return m, nil
 }

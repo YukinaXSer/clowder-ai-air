@@ -1844,6 +1844,7 @@ export interface TopicSSEHandlers {
   onToolEvent?: (d: { messageId: string; agentId: string; event: ToolEvent; rev?: number }) => void;
   onMessageWorksUpdated?: (d: { messageId: string; workRefs: WorkCardRef[] }) => void;
   onMessageDone?: (m: Message) => void;
+  onMessageDeleted?: (d: { messageId: string }) => void;
   onTopicUpdated?: (t: Topic) => void;
   onTopicDeleted?: (d: { topicId: string }) => void;
   onAgentStatus?: (d: { agentId: string; status: "working" | "idle"; messageId?: string }) => void;
@@ -1880,6 +1881,9 @@ export function subscribeTopicEvents(
   });
   es.addEventListener("message_done", (e) => {
     h.onMessageDone?.(JSON.parse((e as MessageEvent).data));
+  });
+  es.addEventListener("message_deleted", (e) => {
+    h.onMessageDeleted?.(JSON.parse((e as MessageEvent).data));
   });
   es.addEventListener("topic_updated", (e) => {
     h.onTopicUpdated?.(JSON.parse((e as MessageEvent).data));

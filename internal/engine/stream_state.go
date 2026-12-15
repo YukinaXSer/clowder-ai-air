@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"sync"
@@ -23,20 +24,9 @@ type streamBuffer struct {
 	thinkStart     time.Time
 	thinkSeq       int
 	needSegSep     bool
-	pendingSteers  int
-	steerWaitCh    chan struct{}
-	closed         bool
 	rev            int64
 	dirty          bool
 	flushCh        chan struct{}
-}
-
-type pendingSteerToken struct {
-	sb         *streamBuffer
-	hasContent bool
-	offset     int
-	insertSeq  int
-	done       bool
 }
 
 func utf16CodeUnitLen(s string) int {
@@ -189,99 +179,14 @@ func (sb *streamBuffer) appendToolEvent(ev store.ToolEvent) (int64, store.ToolEv
 	return rev, ev
 }
 
-func (sb *streamBuffer) beginSteer() *pendingSteerToken {
-	sb.mu.Lock()
-	defer sb.mu.Unlock()
-	if sb.closed {
-		return nil
-	}
-	sb.pendingSteers++
-	hasProgress := sb.content.Len() > 0 || len(sb.toolEvents) > 0
-	if sb.content.Len() > 0 {
-		sb.needSegSep = true
-	}
-	return &pendingSteerToken{
-		sb:         sb,
-		hasContent: hasProgress,
-		offset:     sb.utf16Len,
-		insertSeq:  len(sb.toolEvents),
-	}
-}
-
-func (sb *streamBuffer) finishSteer(tok *pendingSteerToken, commit bool, refMsgID, senderName, preview string, now time.Time) (store.ToolEvent, int64, bool) {
-	if tok == nil {
-		return store.ToolEvent{}, 0, false
+func (sb *streamBuffer) hasProgress() bool {
+	if sb == nil {
+		return false
 	}
 	sb.mu.Lock()
-	defer sb.mu.Unlock()
-	if tok.done {
-		return store.ToolEvent{}, 0, false
-	}
-	tok.done = true
-	if sb.pendingSteers > 0 {
-		sb.pendingSteers--
-	}
-	if sb.pendingSteers == 0 && sb.steerWaitCh != nil {
-		close(sb.steerWaitCh)
-		sb.steerWaitCh = nil
-	}
-	if !commit || !tok.hasContent || strings.TrimSpace(preview) == "" {
-		return store.ToolEvent{}, 0, false
-	}
-	insertAt := tok.insertSeq
-	if insertAt > len(sb.toolEvents) {
-		insertAt = len(sb.toolEvents)
-	}
-	if sb.activeThinkIdx >= 0 && sb.activeThinkIdx < insertAt {
-		if dur := now.Sub(sb.thinkStart).Milliseconds(); dur > 0 {
-			sb.toolEvents[sb.activeThinkIdx].DurationMS = dur
-		}
-		sb.activeThinkIdx = -1
-	} else if sb.activeThinkIdx >= insertAt {
-		sb.activeThinkIdx++
-	}
-	sb.rev++
-	evID := "steer-" + strings.TrimSpace(refMsgID)
-	if strings.TrimSpace(refMsgID) == "" {
-		evID = fmt.Sprintf("steer-%d", sb.rev)
-	}
-	ev := store.ToolEvent{
-		ID:           evID,
-		Type:         "steer",
-		ToolName:     "Steer",
-		Input:        strings.TrimSpace(senderName),
-		Output:       strings.TrimSpace(preview),
-		Status:       "ok",
-		TextOffset:   tok.offset,
-		RefMessageID: strings.TrimSpace(refMsgID),
-		Timestamp:    now,
-	}
-	sb.toolEvents = append(sb.toolEvents, store.ToolEvent{})
-	copy(sb.toolEvents[insertAt+1:], sb.toolEvents[insertAt:])
-	sb.toolEvents[insertAt] = ev
-	sb.dirty = true
-	return ev, sb.rev, true
-}
-
-func (sb *streamBuffer) waitPendingSteers(maxWait time.Duration) {
-	sb.mu.Lock()
-	sb.closed = true
-	if sb.pendingSteers == 0 {
-		sb.mu.Unlock()
-		return
-	}
-	if sb.steerWaitCh == nil {
-		sb.steerWaitCh = make(chan struct{})
-	}
-	ch := sb.steerWaitCh
+	ok := sb.content.Len() > 0 || sb.thinking.Len() > 0 || len(sb.toolEvents) > 0
 	sb.mu.Unlock()
-
-	timer := time.NewTimer(maxWait)
-	defer timer.Stop()
-	select {
-	case <-ch:
-	case <-timer.C:
-	}
+	return ok
 }
 
 func (sb *streamBuffer) snapshot() (content, thinking string, toolEvents []store.ToolEvent, rev int64) {
@@ -373,4 +278,269 @@ func (e *Engine) FlushActiveStreams() {
 		sb.requestFlush()
 	}
 	e.streamMu.RUnlock()
+}
+
+// runSegment coordinates chronological segment sealing and continuation for a single
+// agent execution so pre-interjection output stays anchored in place while post-interjection
+// output continues in a new message appended after the interjection.
+type runSegment struct {
+	mu                 sync.Mutex
+	eng                *Engine
+	slot               *agentSlot
+	topicID            string
+	agentID            string
+	channel            store.MessageChannel
+	hopDepth           int
+	replyToAgentID     string
+	replyToTopicID     string
+	replyToTopicTitle  string
+	routingNote        string
+	msg                store.Message
+	initialSeq         int64
+	sb                 *streamBuffer
+	hasProgress        bool
+	didSplit           bool
+	closed             bool
+	allMsgIDs          []string
+	toolUseIDs         map[string]bool
+	lastFlushedContent string
+	flushCh            chan struct{}
+}
+
+func newRunSegment(eng *Engine, slot *agentSlot, task queuedTask, msg store.Message, channel store.MessageChannel, sb *streamBuffer) *runSegment {
+	return &runSegment{
+		eng:               eng,
+		slot:              slot,
+		topicID:           task.topicID,
+		agentID:           task.agentID,
+		channel:           channel,
+		hopDepth:          task.hopDepth,
+		replyToAgentID:    task.replyToAgentID,
+		replyToTopicID:    task.replyToTopicID,
+		replyToTopicTitle: task.replyToTopicTitle,
+		routingNote:       task.routingNote,
+		msg:               msg,
+		initialSeq:        msg.Seq,
+		sb:                sb,
+		allMsgIDs:         []string{msg.ID},
+		toolUseIDs:        map[string]bool{},
+		flushCh:           sb.flushCh,
+	}
+}
+
+func (seg *runSegment) currentMsgID() string {
+	seg.mu.Lock()
+	id := seg.msg.ID
+	seg.mu.Unlock()
+	return id
+}
+
+func (seg *runSegment) promoteIfEmptyLocked() {
+	promoted, err := seg.eng.store.PromoteMessageToTail(context.Background(), seg.msg.ID)
+	if err != nil {
+		return
+	}
+	seg.msg = promoted
+	seg.initialSeq = promoted.Seq
+	seg.eng.broker.Publish(seg.topicID, SSEEvent{Type: "message_created", Data: promoted})
+}
+
+func (seg *runSegment) rotateLocked(triggerMsgID string) {
+	oldMsg := seg.msg
+	rawContent, thinking, tools, _ := seg.sb.snapshot()
+	allAgents, _ := seg.eng.store.ListResolvedAgents(context.Background())
+	cleanContent, _ := ExtractActionBlock(rawContent, seg.agentID, allAgents)
+	oldMsg.Content = cleanContent
+	oldMsg.Thinking = thinking
+	oldMsg.ToolEvents = tools
+
+	sealed, err := seg.eng.store.SealMessageSegment(context.Background(), oldMsg)
+	if err != nil {
+		return
+	}
+
+	newRec := store.Message{
+		TopicID:          seg.topicID,
+		Channel:          seg.channel,
+		SenderType:       store.SenderAgent,
+		SenderName:       seg.msg.SenderName,
+		AgentID:          seg.agentID,
+		RecipientAgentID: seg.replyToAgentID,
+		RoutingNote:      seg.routingNote,
+		Status:           store.StatusStreaming,
+		TriggerMessageID: triggerMsgID,
+		HopDepth:         seg.hopDepth,
+	}
+	if seg.channel == store.ChannelDM && seg.replyToTopicID != "" && seg.replyToTopicID != seg.topicID {
+		newRec.PeerTopicID = seg.replyToTopicID
+		newRec.PeerTopicTitle = seg.replyToTopicTitle
+		newRec.PeerDirection = store.PeerDirOut
+	}
+	newMsg, cErr := seg.eng.store.CreateMessage(context.Background(), newRec)
+	if cErr != nil {
+		return
+	}
+
+	seg.eng.unregisterStream(oldMsg.ID)
+	newSB := seg.eng.registerStream(seg.topicID, newMsg.ID)
+	newSB.flushCh = seg.flushCh
+	seg.msg = newMsg
+	seg.sb = newSB
+	seg.hasProgress = false
+	seg.didSplit = true
+	seg.lastFlushedContent = ""
+	seg.allMsgIDs = append(seg.allMsgIDs, newMsg.ID)
+	seg.toolUseIDs = map[string]bool{}
+
+	if seg.slot != nil {
+		seg.eng.mu.Lock()
+		seg.slot.activeMsgID = newMsg.ID
+		seg.slot.liveTail = ""
+		seg.eng.mu.Unlock()
+	}
+
+	seg.eng.broker.Publish(seg.topicID, SSEEvent{Type: "message_done", Data: sealed})
+	seg.eng.broker.Publish(seg.topicID, SSEEvent{Type: "message_created", Data: newMsg})
+	seg.eng.broker.Publish(seg.topicID, SSEEvent{
+		Type: "agent_status",
+		Data: map[string]any{"agentId": seg.agentID, "status": "working", "messageId": newMsg.ID},
+	})
+}
+
+func (seg *runSegment) prepareForOutputLocked() {
+	if seg.channel == store.ChannelPublic {
+		latestVis := seg.eng.store.LatestVisiblePublicSeq(seg.topicID)
+		if !seg.hasProgress && latestVis > seg.msg.Seq {
+			seg.promoteIfEmptyLocked()
+		} else if seg.hasProgress && latestVis > seg.msg.Seq {
+			seg.rotateLocked(seg.msg.ID)
+		}
+	}
+	seg.hasProgress = true
+	if seg.channel == store.ChannelPublic {
+		seg.eng.store.NotifyVisiblePublicSeq(seg.topicID, seg.msg.Seq)
+	}
+}
+
+func (seg *runSegment) onSteer(steerMsgID string) {
+	if seg == nil || strings.TrimSpace(steerMsgID) == "" {
+		return
+	}
+	seg.mu.Lock()
+	defer seg.mu.Unlock()
+	if seg.closed || seg.channel != store.ChannelPublic {
+		return
+	}
+	if !seg.hasProgress {
+		if seg.eng.store.LatestVisiblePublicSeq(seg.topicID) > seg.msg.Seq {
+			seg.promoteIfEmptyLocked()
+		}
+		return
+	}
+	seg.rotateLocked(steerMsgID)
+}
+
+func (seg *runSegment) appendTextDelta(text string, maxTailRunes int) (msgID string, sepRev, rev int64, tail string) {
+	seg.mu.Lock()
+	defer seg.mu.Unlock()
+	if text != "" {
+		seg.prepareForOutputLocked()
+		seg.sb.closeThinking(time.Now().UTC())
+	}
+	sepRev, rev, tail = seg.sb.appendTextDelta(text, maxTailRunes)
+	return seg.msg.ID, sepRev, rev, tail
+}
+
+func (seg *runSegment) appendThinking(text string, now time.Time) (msgID, stepID string, rev int64) {
+	seg.mu.Lock()
+	defer seg.mu.Unlock()
+	if text != "" {
+		seg.prepareForOutputLocked()
+	}
+	stepID, rev = seg.sb.appendThinking(text, now)
+	return seg.msg.ID, stepID, rev
+}
+
+func (seg *runSegment) appendToolUse(ev store.ToolEvent) (msgID string, rev int64, stamped store.ToolEvent) {
+	seg.mu.Lock()
+	defer seg.mu.Unlock()
+	seg.prepareForOutputLocked()
+	seg.sb.closeThinking(ev.Timestamp)
+	if ev.ID != "" {
+		seg.toolUseIDs[ev.ID] = true
+	}
+	rev, stamped = seg.sb.appendToolEvent(ev)
+	seg.sb.requestFlush()
+	return seg.msg.ID, rev, stamped
+}
+
+func (seg *runSegment) appendToolResult(ev store.ToolEvent) (msgID string, rev int64, stamped store.ToolEvent) {
+	seg.mu.Lock()
+	defer seg.mu.Unlock()
+	if ev.ID == "" || !seg.toolUseIDs[ev.ID] {
+		if !seg.hasProgress && seg.channel == store.ChannelPublic && seg.eng.store.LatestVisiblePublicSeq(seg.topicID) > seg.msg.Seq {
+			seg.promoteIfEmptyLocked()
+		}
+	}
+	seg.hasProgress = true
+	if seg.channel == store.ChannelPublic {
+		seg.eng.store.NotifyVisiblePublicSeq(seg.topicID, seg.msg.Seq)
+	}
+	seg.sb.closeThinking(ev.Timestamp)
+	rev, stamped = seg.sb.appendToolEvent(ev)
+	seg.sb.requestFlush()
+	return seg.msg.ID, rev, stamped
+}
+
+func (seg *runSegment) closeThinking(now time.Time) {
+	seg.mu.Lock()
+	if seg.sb != nil {
+		seg.sb.closeThinking(now)
+	}
+	seg.mu.Unlock()
+}
+
+func (seg *runSegment) resetActiveThinking() {
+	seg.mu.Lock()
+	if seg.sb != nil {
+		seg.sb.resetActiveThinking()
+	}
+	seg.mu.Unlock()
+}
+
+func (seg *runSegment) markSegSep() {
+	seg.mu.Lock()
+	if seg.sb != nil {
+		seg.sb.markSegSep()
+	}
+	seg.mu.Unlock()
+}
+
+func (seg *runSegment) flush() {
+	seg.mu.Lock()
+	defer seg.mu.Unlock()
+	if seg.closed || seg.sb == nil {
+		return
+	}
+	content, thinking, tools, dirty := seg.sb.takeDirtySnapshot()
+	if !dirty {
+		return
+	}
+	updateContent := content != seg.lastFlushedContent
+	if err := seg.eng.store.UpdateStreamingProgress(context.Background(), seg.msg.ID, content, thinking, tools, updateContent); err == nil {
+		seg.lastFlushedContent = content
+	}
+}
+
+func (seg *runSegment) flushSignal() <-chan struct{} {
+	return seg.flushCh
+}
+
+func (seg *runSegment) finish() (msg store.Message, initialSeq int64, content, thinking string, tools []store.ToolEvent, hasProgress, didSplit bool, allMsgIDs []string) {
+	seg.mu.Lock()
+	defer seg.mu.Unlock()
+	seg.closed = true
+	content, thinking, tools, _ = seg.sb.snapshot()
+	ids := append([]string(nil), seg.allMsgIDs...)
+	return seg.msg, seg.initialSeq, content, thinking, tools, seg.hasProgress, seg.didSplit, ids
 }

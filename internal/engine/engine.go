@@ -89,6 +89,7 @@ type agentSlot struct {
 	handle        runtime.RunHandle
 	activeChannel store.MessageChannel
 	activeMsgID   string
+	activeSeg     *runSegment
 	dmSentTargets map[slotKey]bool
 	pingReason    string
 	startedAt     time.Time
@@ -275,28 +276,16 @@ func (e *Engine) trySteerLocal(topicID, agentID, steerText, seenMsgID string, st
 	e.mu.Lock()
 	s := e.slots[key]
 	var h runtime.RunHandle
-	var activeMsgID string
+	var seg *runSegment
 	if s != nil && s.busy {
 		h = s.handle
-		activeMsgID = s.activeMsgID
+		seg = s.activeSeg
 	}
 	e.mu.Unlock()
 
 	if h == nil {
 		return false, runtime.ErrSteerClosed
 	}
-
-	sb := e.getStreamBuffer(activeMsgID)
-	var tok *pendingSteerToken
-	if sb != nil {
-		tok = sb.beginSteer()
-	}
-	committed := false
-	defer func() {
-		if sb != nil && tok != nil && !committed {
-			sb.finishSteer(tok, false, "", "", "", time.Time{})
-		}
-	}()
 
 	steerCtx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
@@ -306,20 +295,8 @@ func (e *Engine) trySteerLocal(topicID, agentID, steerText, seenMsgID string, st
 	if strings.TrimSpace(seenMsgID) != "" {
 		_ = e.store.MarkMessagesSeen(context.Background(), topicID, agentID, []string{seenMsgID})
 	}
-	if sb != nil && tok != nil {
-		committed = true
-		var senderName, preview string
-		if steerMeta != nil {
-			senderName = steerMeta.senderName
-			preview = steerMeta.preview
-		}
-		if ev, rev, ok := sb.finishSteer(tok, steerMeta != nil, seenMsgID, senderName, preview, time.Now().UTC()); ok {
-			sb.requestFlush()
-			e.broker.Publish(topicID, SSEEvent{
-				Type: "tool_event",
-				Data: map[string]any{"messageId": activeMsgID, "agentId": agentID, "event": ev, "rev": rev},
-			})
-		}
+	if steerMeta != nil && seg != nil {
+		seg.onSteer(seenMsgID)
 	}
 	return true, nil
 }
@@ -1175,6 +1152,7 @@ func (e *Engine) drainSlot(key slotKey, s *agentSlot) {
 			s.active = nil
 			lastMsgID := s.activeMsgID
 			s.activeMsgID = ""
+			s.activeSeg = nil
 			onDrained := e.onSlotDrained
 			delete(e.slots, key)
 			stillBusy := e.topicHasBusyLocked(key.topicID, "")
@@ -1195,6 +1173,7 @@ func (e *Engine) drainSlot(key slotKey, s *agentSlot) {
 		s.handle = nil
 		s.activeChannel = task.replyChannel
 		s.activeMsgID = ""
+		s.activeSeg = nil
 		s.dmSentTargets = map[slotKey]bool{}
 		s.pingReason = ""
 		s.startedAt = time.Now().UTC()
@@ -1358,10 +1337,6 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 	if err != nil {
 		return
 	}
-	e.mu.Lock()
-	slot.activeMsgID = msg.ID
-	e.mu.Unlock()
-	initialSeq := msg.Seq
 
 	e.broker.Publish(task.topicID, SSEEvent{
 		Type: "agent_status",
@@ -1429,7 +1404,19 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 	}
 
 	sb := e.registerStream(task.topicID, msg.ID)
-	defer e.unregisterStream(msg.ID)
+	seg := newRunSegment(e, slot, task, msg, channel, sb)
+	e.mu.Lock()
+	slot.activeMsgID = msg.ID
+	slot.activeSeg = seg
+	e.mu.Unlock()
+	defer func() {
+		e.unregisterStream(seg.currentMsgID())
+		e.mu.Lock()
+		if slot.activeSeg == seg {
+			slot.activeSeg = nil
+		}
+		e.mu.Unlock()
+	}()
 
 	stopFlush := make(chan struct{})
 	flushDone := make(chan struct{})
@@ -1444,17 +1431,6 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 
 	go func() {
 		defer close(flushDone)
-		var lastFlushedContent string
-		flush := func() {
-			content, thinking, tools, dirty := sb.takeDirtySnapshot()
-			if !dirty {
-				return
-			}
-			updateContent := content != lastFlushedContent
-			if err := e.store.UpdateStreamingProgress(context.Background(), msg.ID, content, thinking, tools, updateContent); err == nil {
-				lastFlushedContent = content
-			}
-		}
 		ticker := time.NewTicker(time.Second)
 		defer ticker.Stop()
 		for {
@@ -1462,9 +1438,9 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 			case <-stopFlush:
 				return
 			case <-ticker.C:
-				flush()
-			case <-sb.flushCh:
-				flush()
+				seg.flush()
+			case <-seg.flushSignal():
+				seg.flush()
 			}
 		}
 	}()
@@ -1516,14 +1492,13 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 			Status:    "pending",
 			Timestamp: startNow,
 		}
-		useRev, stampedUse := sb.appendToolEvent(useEv)
-		sb.requestFlush()
+		useMsgID, useRev, stampedUse := seg.appendToolUse(useEv)
 		e.mu.Lock()
 		slot.lastActivity = input
 		e.mu.Unlock()
 		e.broker.Publish(task.topicID, SSEEvent{
 			Type: "tool_event",
-			Data: map[string]any{"messageId": msg.ID, "agentId": agent.ID, "event": stampedUse, "rev": useRev},
+			Data: map[string]any{"messageId": useMsgID, "agentId": agent.ID, "event": stampedUse, "rev": useRev},
 		})
 
 		if delay > 0 {
@@ -1542,11 +1517,10 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 					DurationMS: doneNow.Sub(startNow).Milliseconds(),
 					Timestamp:  doneNow,
 				}
-				resRev, stampedRes := sb.appendToolEvent(resEv)
-				sb.requestFlush()
+				resMsgID, resRev, stampedRes := seg.appendToolResult(resEv)
 				e.broker.Publish(task.topicID, SSEEvent{
 					Type: "tool_event",
-					Data: map[string]any{"messageId": msg.ID, "agentId": agent.ID, "event": stampedRes, "rev": resRev},
+					Data: map[string]any{"messageId": resMsgID, "agentId": agent.ID, "event": stampedRes, "rev": resRev},
 				})
 				return false
 			}
@@ -1566,11 +1540,10 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 			DurationMS: durMS,
 			Timestamp:  doneNow,
 		}
-		resRev, stampedRes := sb.appendToolEvent(resEv)
-		sb.requestFlush()
+		resMsgID, resRev, stampedRes := seg.appendToolResult(resEv)
 		e.broker.Publish(task.topicID, SSEEvent{
 			Type: "tool_event",
-			Data: map[string]any{"messageId": msg.ID, "agentId": agent.ID, "event": stampedRes, "rev": resRev},
+			Data: map[string]any{"messageId": resMsgID, "agentId": agent.ID, "event": stampedRes, "rev": resRev},
 		})
 		return true
 	}
@@ -1583,7 +1556,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 		}
 		errText = ""
 		var attemptUsage *store.Usage
-		sb.resetActiveThinking()
+		seg.resetActiveThinking()
 		toolStarts := map[string]time.Time{}
 		runReqSessID := requestedSessID
 
@@ -1629,7 +1602,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 					requestedSessID = newSessID
 					currentPrompt = buildTransientContinuePrompt(cls, runErr.Error())
 					currentAttachments = nil
-					sb.markSegSep()
+					seg.markSegSep()
 				}
 				attempt++
 				continue
@@ -1655,17 +1628,16 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 				}
 			case runtime.EventTextDelta:
 				if ev.Text != "" {
-					sb.closeThinking(time.Now().UTC())
 					if firstContentAt.IsZero() {
 						firstContentAt = time.Now()
 					}
 					hasModelProgress = true
 				}
-				sepRev, rev, tail := sb.appendTextDelta(ev.Text, maxLiveTailRunes)
+				evMsgID, sepRev, rev, tail := seg.appendTextDelta(ev.Text, maxLiveTailRunes)
 				if sepRev > 0 {
 					e.broker.Publish(task.topicID, SSEEvent{
 						Type: "delta",
-						Data: map[string]any{"messageId": msg.ID, "agentId": agent.ID, "kind": "text", "text": "\n\n", "rev": sepRev},
+						Data: map[string]any{"messageId": evMsgID, "agentId": agent.ID, "kind": "text", "text": "\n\n", "rev": sepRev},
 					})
 				}
 				e.mu.Lock()
@@ -1674,7 +1646,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 				e.mu.Unlock()
 				e.broker.Publish(task.topicID, SSEEvent{
 					Type: "delta",
-					Data: map[string]any{"messageId": msg.ID, "agentId": agent.ID, "kind": "text", "text": ev.Text, "rev": rev},
+					Data: map[string]any{"messageId": evMsgID, "agentId": agent.ID, "kind": "text", "text": ev.Text, "rev": rev},
 				})
 			case runtime.EventThinkingDelta:
 				now := time.Now().UTC()
@@ -1684,13 +1656,13 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 					}
 					hasModelProgress = true
 				}
-				thinkStepID, rev := sb.appendThinking(ev.Text, now)
+				evMsgID, thinkStepID, rev := seg.appendThinking(ev.Text, now)
 				e.mu.Lock()
 				if slot.lastActivity == "" || slot.lastActivity == "启动中" {
 					slot.lastActivity = "正在思考"
 				}
 				e.mu.Unlock()
-				deltaData := map[string]any{"messageId": msg.ID, "agentId": agent.ID, "kind": "thinking", "text": ev.Text, "rev": rev}
+				deltaData := map[string]any{"messageId": evMsgID, "agentId": agent.ID, "kind": "thinking", "text": ev.Text, "rev": rev}
 				if thinkStepID != "" {
 					deltaData["stepId"] = thinkStepID
 				}
@@ -1700,7 +1672,6 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 				})
 			case runtime.EventToolUse:
 				now := time.Now().UTC()
-				sb.closeThinking(now)
 				if firstContentAt.IsZero() {
 					firstContentAt = time.Now()
 				}
@@ -1721,8 +1692,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 					Status:    "pending",
 					Timestamp: now,
 				}
-				rev, stampedTE := sb.appendToolEvent(te)
-				sb.requestFlush()
+				evMsgID, rev, stampedTE := seg.appendToolUse(te)
 				actSummary := summarizeToolActivity(ev.ToolName, ev.ToolInput)
 				toolPaths := extractPathsFromToolInput(ev.ToolName, ev.ToolInput, cwd)
 				e.mu.Lock()
@@ -1737,11 +1707,10 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 				e.mu.Unlock()
 				e.broker.Publish(task.topicID, SSEEvent{
 					Type: "tool_event",
-					Data: map[string]any{"messageId": msg.ID, "agentId": agent.ID, "event": stampedTE, "rev": rev},
+					Data: map[string]any{"messageId": evMsgID, "agentId": agent.ID, "event": stampedTE, "rev": rev},
 				})
 			case runtime.EventToolResult:
 				now := time.Now().UTC()
-				sb.closeThinking(now)
 				toolID := ev.ToolUseID
 				if attempt > 0 && toolID != "" {
 					toolID = fmt.Sprintf("r%d-%s", attempt, toolID)
@@ -1765,11 +1734,10 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 					DurationMS: durMS,
 					Timestamp:  now,
 				}
-				rev, stampedTE := sb.appendToolEvent(te)
-				sb.requestFlush()
+				evMsgID, rev, stampedTE := seg.appendToolResult(te)
 				e.broker.Publish(task.topicID, SSEEvent{
 					Type: "tool_event",
-					Data: map[string]any{"messageId": msg.ID, "agentId": agent.ID, "event": stampedTE, "rev": rev},
+					Data: map[string]any{"messageId": evMsgID, "agentId": agent.ID, "event": stampedTE, "rev": rev},
 				})
 			case runtime.EventUsage:
 				if ev.Model != "" {
@@ -1789,7 +1757,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 				errText = ev.Err
 			}
 		}
-		sb.closeThinking(time.Now().UTC())
+		seg.closeThinking(time.Now().UTC())
 
 		e.mu.Lock()
 		if slot.handle == handle {
@@ -1848,7 +1816,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 				requestedSessID = newSessID
 				currentPrompt = buildTransientContinuePrompt(cls, errText)
 				currentAttachments = nil
-				sb.markSegSep()
+				seg.markSegSep()
 				attempt++
 				continue
 			}
@@ -1859,14 +1827,44 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 		break
 	}
 
-	sb.waitPendingSteers(time.Second)
 	stopFlusher()
-	rawReply, finalThinking, finalTools, _ := sb.snapshot()
+	msg, initialSeq, rawReply, finalThinking, finalTools, segHasProgress, didSplit, allSegMsgIDs := seg.finish()
 	cleanReply, act := ExtractActionBlock(rawReply, agent.ID, allAgents)
 
 	e.mu.Lock()
 	turnPingReason := slot.pingReason
 	e.mu.Unlock()
+
+	// If a mid-turn steer opened a fresh trailing segment right as the runtime exited
+	// cleanly with zero additional output and no work attachments, discard the empty trailing stub.
+	if didSplit && !segHasProgress && errText == "" && ctx.Err() == nil {
+		freshTail, gErr := e.store.GetMessage(context.Background(), msg.ID)
+		if gErr == nil && len(freshTail.WorkRefs) == 0 {
+			if dErr := e.store.DeleteMessage(context.Background(), msg.ID); dErr == nil {
+				e.unregisterStream(msg.ID)
+				if !retriedFresh && initialRequestedSessID != "" && newSessID != "" && newSessID != initialRequestedSessID {
+					_ = e.store.ClearAgentSession(context.Background(), task.topicID, agent.ID)
+				}
+				seenBatch := make([]string, 0, len(promptRes.DeliveredMessageIDs)+len(allSegMsgIDs))
+				seenBatch = append(seenBatch, promptRes.DeliveredMessageIDs...)
+				for _, id := range allSegMsgIDs {
+					if id != "" && id != msg.ID {
+						seenBatch = append(seenBatch, id)
+					}
+				}
+				_ = e.store.MarkMessagesSeen(context.Background(), task.topicID, agent.ID, seenBatch)
+				_ = e.store.UpsertAgentSession(context.Background(), store.AgentSession{
+					TopicID:      task.topicID,
+					AgentID:      agent.ID,
+					CLISessionID: newSessID,
+					LastSeenSeq:  seenAtStart,
+				})
+				e.broker.Publish(task.topicID, SSEEvent{Type: "message_deleted", Data: map[string]any{"messageId": msg.ID}})
+				e.broker.Publish(task.topicID, SSEEvent{Type: "agent_status", Data: map[string]any{"agentId": agent.ID, "status": "idle"}})
+				return
+			}
+		}
+	}
 
 	wallMS := time.Since(turnStart).Milliseconds()
 	if wallMS < 0 {
@@ -1910,6 +1908,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 	msg.Action = act
 	msg.PingReason = turnPingReason
 	msg.Usage = usage
+	msg.PreserveSeq = segHasProgress
 
 	switch {
 	case ctx.Err() != nil:
@@ -1931,7 +1930,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 	e.unregisterStream(msg.ID)
 
 	watermark := seenAtStart
-	if msg.Seq == initialSeq && msg.Seq > watermark {
+	if !didSplit && msg.Seq == initialSeq && msg.Seq > watermark {
 		watermark = msg.Seq
 	}
 	if msg.Status == store.StatusComplete {
@@ -1940,10 +1939,12 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 		if !retriedFresh && initialRequestedSessID != "" && newSessID != "" && newSessID != initialRequestedSessID {
 			_ = e.store.ClearAgentSession(context.Background(), task.topicID, agent.ID)
 		}
-		seenBatch := make([]string, 0, len(promptRes.DeliveredMessageIDs)+1)
+		seenBatch := make([]string, 0, len(promptRes.DeliveredMessageIDs)+len(allSegMsgIDs))
 		seenBatch = append(seenBatch, promptRes.DeliveredMessageIDs...)
-		if msg.ID != "" {
-			seenBatch = append(seenBatch, msg.ID)
+		for _, id := range allSegMsgIDs {
+			if id != "" {
+				seenBatch = append(seenBatch, id)
+			}
 		}
 		_ = e.store.MarkMessagesSeen(context.Background(), task.topicID, agent.ID, seenBatch)
 		_ = e.store.UpsertAgentSession(context.Background(), store.AgentSession{

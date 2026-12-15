@@ -347,6 +347,23 @@ func (e *Engine) handleBridgeEvent(up *upstreamBridge, ev handoff.BridgeEvent) {
 		if ev.TopicID == "" || ev.EventType == "" {
 			return
 		}
+		if ev.EventType == "agent_status" && len(ev.EventData) > 0 {
+			var statusEv struct {
+				AgentID   string `json:"agentId"`
+				Status    string `json:"status"`
+				MessageID string `json:"messageId"`
+			}
+			if json.Unmarshal(ev.EventData, &statusEv) == nil && statusEv.Status == "working" && statusEv.AgentID != "" && statusEv.MessageID != "" {
+				key := slotKey{topicID: ev.TopicID, agentID: statusEv.AgentID}
+				e.mu.Lock()
+				if up != nil {
+					if rs := up.slots[key]; rs != nil {
+						rs.messageID = statusEv.MessageID
+					}
+				}
+				e.mu.Unlock()
+			}
+		}
 		sseEv := SSEEvent{
 			Type: ev.EventType,
 			Data: ev.EventData,

@@ -26,13 +26,23 @@ export type TopicStreamEvent =
       type: "message_works_updated";
       data: { messageId: string; workRefs: WorkCardRef[] };
     }
-  | { type: "message_done"; message: Message };
+  | { type: "message_done"; message: Message }
+  | { type: "message_deleted"; messageId: string };
+
+function isEmptyStreaming(m: Message): boolean {
+  return (
+    m.status === "streaming" &&
+    !m.content &&
+    !m.thinking &&
+    !(m.toolEvents && m.toolEvents.length > 0)
+  );
+}
 
 export function sortTimelineMessages(list: Message[]): Message[] {
   return [...list].sort((a, b) => {
-    const aLive = a.status === "streaming" ? 1 : 0;
-    const bLive = b.status === "streaming" ? 1 : 0;
-    if (aLive !== bLive) return aLive - bLive;
+    const aWait = isEmptyStreaming(a) ? 1 : 0;
+    const bWait = isEmptyStreaming(b) ? 1 : 0;
+    if (aWait !== bWait) return aWait - bWait;
     return a.seq - b.seq;
   });
 }
@@ -40,8 +50,11 @@ export function sortTimelineMessages(list: Message[]): Message[] {
 export function applyTopicStreamEvent(items: Message[], ev: TopicStreamEvent): Message[] {
   switch (ev.type) {
     case "message_created": {
-      if (items.some((x) => x.id === ev.message.id)) return items;
-      return sortTimelineMessages([...items, ev.message]);
+      const exists = items.some((x) => x.id === ev.message.id);
+      const next = exists
+        ? items.map((x) => (x.id === ev.message.id ? ev.message : x))
+        : [...items, ev.message];
+      return sortTimelineMessages(next);
     }
     case "delta": {
       const d = ev.delta;
@@ -121,6 +134,10 @@ export function applyTopicStreamEvent(items: Message[], ev: TopicStreamEvent): M
         ? items.map((m) => (m.id === done.id ? done : m))
         : [...items, done];
       return sortTimelineMessages(next);
+    }
+    case "message_deleted": {
+      if (!items.some((m) => m.id === ev.messageId)) return items;
+      return items.filter((m) => m.id !== ev.messageId);
     }
   }
 }

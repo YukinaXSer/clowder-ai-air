@@ -37,6 +37,7 @@ import {
 } from "../lib/api";
 import { isImeComposing } from "../lib/ime";
 import { buildMessageTimeline } from "../lib/messageTimeline";
+import { sortTimelineMessages } from "../lib/topicStream";
 import { getStyleCopy, useUIStyle } from "../lib/uiStyle";
 import { collectMessageWorkRefs } from "../lib/works";
 import {
@@ -172,15 +173,6 @@ function formatAttSize(n: number): string {
   if (n < 1024) return `${n} B`;
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
   return `${(n / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-function orderMessagesForTimeline(messages: Message[]): Message[] {
-  return [...messages].sort((a, b) => {
-    const aLive = a.status === "streaming" ? 1 : 0;
-    const bLive = b.status === "streaming" ? 1 : 0;
-    if (aLive !== bLive) return aLive - bLive;
-    return a.seq - b.seq;
-  });
 }
 
 const BOTTOM_PIN_THRESHOLD = 48;
@@ -574,7 +566,7 @@ export function ChatPane({
     setTitleDraft(topic.title);
   }, [topic.id, topic.title]);
 
-  const orderedMessages = useMemo(() => orderMessagesForTimeline(messages), [messages]);
+  const orderedMessages = useMemo(() => sortTimelineMessages(messages), [messages]);
   const lastOrderedMessage = orderedMessages[orderedMessages.length - 1];
 
   // Flush the outgoing topic's already-captured scroll snapshot (DOM has already committed
@@ -1589,6 +1581,12 @@ export function ChatPane({
                   prevTimelineItem.kind === "message" &&
                   prevTimelineItem.message.id === triggerMsg.id,
               );
+            const isSelfContinuation = Boolean(
+              triggerMsg &&
+                triggerMsg.senderType === "agent" &&
+                m.agentId &&
+                triggerMsg.agentId === m.agentId,
+            );
             const showReplyRef = Boolean(
               triggerMsg &&
                 !directlyFollowsTrigger &&
@@ -1597,16 +1595,20 @@ export function ChatPane({
                   triggerMsg.senderType === "agent" ||
                   triggerMsg.senderType === "event" ||
                   triggerMsg.senderType === "schedule") &&
-                (triggerMsg.content.trim().length > 0 || (triggerMsg.attachments?.length ?? 0) > 0),
+                (isSelfContinuation ||
+                  triggerMsg.content.trim().length > 0 ||
+                  (triggerMsg.attachments?.length ?? 0) > 0),
             );
             const replyRefPrefix =
               triggerMsg?.senderType === "agent"
-                ? `回复 ${
-                    (triggerMsg.agentId ? agentMap.get(triggerMsg.agentId)?.displayName : undefined) ??
-                    triggerMsg.senderName ??
-                    triggerMsg.agentId ??
-                    "成员"
-                  }`
+                ? isSelfContinuation
+                  ? "接续前段"
+                  : `回复 ${
+                      (triggerMsg.agentId ? agentMap.get(triggerMsg.agentId)?.displayName : undefined) ??
+                      triggerMsg.senderName ??
+                      triggerMsg.agentId ??
+                      "成员"
+                    }`
                 : triggerMsg?.senderType === "event"
                   ? `响应 ${
                       triggerMsg.eventMeta?.sourceName ||
@@ -1618,6 +1620,11 @@ export function ChatPane({
                     ? `执行 ${triggerMsg.scheduleMeta?.scheduleName || triggerMsg.senderName || "定时任务"}`
                     : "回复";
             const replyRefSnippet = triggerMsg ? summarizeReplySnippet(triggerMsg) : "";
+            const replyRefLabel = replyRefSnippet
+              ? `${replyRefPrefix}「${replyRefSnippet}」`
+              : isSelfContinuation && triggerMsg
+                ? `接续 ${formatTime(triggerMsg.createdAt)} 的执行`
+                : replyRefPrefix;
 
             const agentWorkRefs = collectMessageWorkRefs(m);
 
@@ -1708,9 +1715,7 @@ export function ChatPane({
                       onClick={() => handleJumpToMessage(triggerMsg.id)}
                     >
                       <CornerDownRight size={11.5} className="msg-reply-ref-icon" />
-                      <span className="msg-reply-ref-text">
-                        {replyRefPrefix}「{replyRefSnippet}」
-                      </span>
+                      <span className="msg-reply-ref-text">{replyRefLabel}</span>
                     </button>
                   )}
 
