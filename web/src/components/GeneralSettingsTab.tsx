@@ -1,4 +1,5 @@
 import {
+  Archive,
   Bell,
   BellOff,
   BellRing,
@@ -19,7 +20,7 @@ import {
   openUpdateModal,
   subscribeAppUpdateState,
 } from "../lib/appUpdate";
-import type { UIStyle } from "../lib/api";
+import { api, type TopicAutoArchiveStatus, type UIStyle } from "../lib/api";
 import {
   getDesktopBridgeInfo,
   isDesktopApp,
@@ -103,6 +104,16 @@ export function GeneralSettingsTab({
   const [testSent, setTestSent] = useState(false);
   const [testRingKey, setTestRingKey] = useState(0);
   const testSentTimerRef = useRef<number | null>(null);
+  const [autoArchive, setAutoArchive] = useState<TopicAutoArchiveStatus>({
+    enabled: true,
+    days: 120,
+    eligibleCount: 0,
+  });
+  const [autoArchiveLoaded, setAutoArchiveLoaded] = useState(false);
+  const [autoArchiveDaysDraft, setAutoArchiveDaysDraft] = useState("120");
+  const [autoArchiveSaving, setAutoArchiveSaving] = useState(false);
+  const [autoArchiveRunning, setAutoArchiveRunning] = useState(false);
+  const [autoArchiveFeedback, setAutoArchiveFeedback] = useState("");
 
   const desktopApp = isDesktopApp();
   const canOpenDesktopSettings = Boolean(getDesktopBridgeInfo()?.canOpenSettings);
@@ -133,6 +144,71 @@ export function GeneralSettingsTab({
       }
     };
   }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    void api
+      .getTopicAutoArchive()
+      .then((res) => {
+        if (cancelled) return;
+        setAutoArchive(res);
+        setAutoArchiveDaysDraft(String(res.days));
+        setAutoArchiveLoaded(true);
+      })
+      .catch(() => {
+        if (!cancelled) setAutoArchiveLoaded(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const saveAutoArchiveConfig = async (next: { enabled: boolean; days: number }) => {
+    const clampedDays = Math.max(1, Math.min(3650, Math.round(next.days)));
+    setAutoArchiveSaving(true);
+    setAutoArchiveFeedback("");
+    try {
+      const saved = await api.saveTopicAutoArchive({
+        enabled: next.enabled,
+        days: clampedDays,
+      });
+      setAutoArchive(saved);
+      setAutoArchiveDaysDraft(String(saved.days));
+    } catch (err) {
+      setAutoArchiveDaysDraft(String(autoArchive.days));
+      setAutoArchiveFeedback(err instanceof Error ? err.message : "保存自动归档配置失败");
+    } finally {
+      setAutoArchiveSaving(false);
+    }
+  };
+
+  const commitCustomAutoArchiveDays = () => {
+    const parsed = Number.parseInt(autoArchiveDaysDraft.trim(), 10);
+    if (!Number.isFinite(parsed) || parsed < 1 || parsed > 3650) {
+      setAutoArchiveDaysDraft(String(autoArchive.days));
+      return;
+    }
+    if (parsed === autoArchive.days) return;
+    void saveAutoArchiveConfig({ enabled: autoArchive.enabled, days: parsed });
+  };
+
+  const handleRunAutoArchiveNow = async () => {
+    setAutoArchiveRunning(true);
+    setAutoArchiveFeedback("");
+    try {
+      const res = await api.runTopicAutoArchive();
+      setAutoArchive((prev) => ({ ...prev, eligibleCount: res.eligibleCount }));
+      setAutoArchiveFeedback(
+        res.archivedCount > 0
+          ? `已归档 ${res.archivedCount} 个闲置话题（可在搜索「已归档」查看）`
+          : "当前没有符合条件的闲置话题",
+      );
+    } catch (err) {
+      setAutoArchiveFeedback(err instanceof Error ? err.message : "执行自动归档失败");
+    } finally {
+      setAutoArchiveRunning(false);
+    }
+  };
 
   useEffect(() => {
     if (!notificationPrefs.desktopEnabled) {
@@ -603,6 +679,144 @@ export function GeneralSettingsTab({
             </div>
           </div>
         ))}
+      </div>
+
+      <div className="general-sec-head" style={{ marginTop: 2 }}>
+        <span>话题与归档</span>
+        <span className="general-sec-meta">全局生效</span>
+      </div>
+
+      <div className="inset-group">
+        <div className="general-inset-row">
+          <div
+            className="general-row-copy"
+            title="超过设定天数无新消息的话题自动移入已归档（保留消息、附件与检索，发消息可自动恢复）；自动跳过置顶、运行中、待回复与定时复用话题"
+          >
+            <div className="general-row-inline">
+              <span className="general-row-title">闲置自动归档</span>
+              <span className="general-row-hint">
+                {!autoArchiveLoaded
+                  ? "读取配置中…"
+                  : autoArchive.enabled
+                    ? `超过 ${autoArchive.days} 天无新消息自动收纳`
+                    : "已关闭 · 仅手动归档"}
+              </span>
+            </div>
+            {autoArchiveFeedback && (
+              <div className="general-row-feedback">{autoArchiveFeedback}</div>
+            )}
+          </div>
+          <div className="general-row-ctrl">
+            {autoArchiveLoaded && autoArchive.enabled && autoArchive.eligibleCount > 0 && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={autoArchiveRunning || autoArchiveSaving}
+                title={`立即归档 ${autoArchive.eligibleCount} 个已超过 ${autoArchive.days} 天未活跃的话题`}
+                onClick={() => void handleRunAutoArchiveNow()}
+              >
+                <Archive size={12} />
+                <span>
+                  {autoArchiveRunning
+                    ? "归档中…"
+                    : `立即归档 (${autoArchive.eligibleCount})`}
+                </span>
+              </button>
+            )}
+            <div className="theme-seg">
+              <button
+                type="button"
+                className={`theme-seg-btn${autoArchive.enabled ? " is-active" : ""}`}
+                disabled={!autoArchiveLoaded || autoArchiveSaving}
+                onClick={() => {
+                  if (!autoArchive.enabled) {
+                    void saveAutoArchiveConfig({
+                      enabled: true,
+                      days: autoArchive.days,
+                    });
+                  }
+                }}
+              >
+                <span>开启</span>
+              </button>
+              <button
+                type="button"
+                className={`theme-seg-btn${!autoArchive.enabled ? " is-active" : ""}`}
+                disabled={!autoArchiveLoaded || autoArchiveSaving}
+                onClick={() => {
+                  if (autoArchive.enabled) {
+                    void saveAutoArchiveConfig({
+                      enabled: false,
+                      days: autoArchive.days,
+                    });
+                  }
+                }}
+              >
+                <span>关闭</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {autoArchive.enabled && (
+          <>
+            <div className="inset-div" />
+            <div className="general-inset-row">
+              <div
+                className="general-row-copy"
+                title="按话题最后消息时间计算，保留消息、附件与全文搜索；置顶、运行中、待回复与定时复用话题始终豁免"
+              >
+                <div className="general-row-inline">
+                  <span className="general-row-title">静置天数</span>
+                  <span className="general-row-hint">
+                    {autoArchive.eligibleCount > 0
+                      ? `当前 ${autoArchive.eligibleCount} 个话题已超期`
+                      : "跳过置顶、待回复与定时复用话题"}
+                  </span>
+                </div>
+              </div>
+              <div className="general-row-ctrl">
+                <div className="theme-seg">
+                  {[30, 90, 120, 180].map((d) => (
+                    <button
+                      key={d}
+                      type="button"
+                      className={`theme-seg-btn${autoArchive.days === d ? " is-active" : ""}`}
+                      disabled={!autoArchiveLoaded || autoArchiveSaving}
+                      onClick={() => {
+                        if (autoArchive.days !== d) {
+                          void saveAutoArchiveConfig({ enabled: true, days: d });
+                        }
+                      }}
+                    >
+                      <span>{d}天</span>
+                    </button>
+                  ))}
+                </div>
+                <label className="general-days-custom" title="自定义静置天数（1 - 3650 天）">
+                  <input
+                    type="number"
+                    min={1}
+                    max={3650}
+                    step={1}
+                    className="general-days-input"
+                    aria-label="自定义静置天数"
+                    disabled={!autoArchiveLoaded || autoArchiveSaving}
+                    value={autoArchiveDaysDraft}
+                    onChange={(e) => setAutoArchiveDaysDraft(e.target.value)}
+                    onBlur={commitCustomAutoArchiveDays}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.currentTarget.blur();
+                      }
+                    }}
+                  />
+                  <span className="general-days-unit">天</span>
+                </label>
+              </div>
+            </div>
+          </>
+        )}
       </div>
 
       <div className="general-sec-head" style={{ marginTop: 2 }}>

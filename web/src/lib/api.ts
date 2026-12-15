@@ -350,6 +350,18 @@ export interface Message {
   createdAt: string;
 }
 
+export interface TopicAutoArchiveStatus {
+  enabled: boolean;
+  days: number;
+  eligibleCount: number;
+}
+
+export interface TopicAutoArchiveSweepResult {
+  archivedCount: number;
+  archivedIds: string[];
+  eligibleCount: number;
+}
+
 export interface RoutingDecision {
   targetAgentIds: string[];
   steeredAgentIds?: string[];
@@ -693,6 +705,16 @@ export const api = {
     }),
   deleteTopic: (id: string) =>
     req<void>(`/api/v1/topics/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  getTopicAutoArchive: () => req<TopicAutoArchiveStatus>("/api/v1/topics/auto-archive"),
+  saveTopicAutoArchive: (cfg: { enabled: boolean; days: number }) =>
+    req<TopicAutoArchiveStatus>("/api/v1/topics/auto-archive", {
+      method: "PUT",
+      body: JSON.stringify(cfg),
+    }),
+  runTopicAutoArchive: () =>
+    req<TopicAutoArchiveSweepResult>("/api/v1/topics/auto-archive/run", {
+      method: "POST",
+    }),
   markTopicRead: (id: string, upToSeq?: number) =>
     req<Topic>(`/api/v1/topics/${encodeURIComponent(id)}/read`, {
       method: "POST",

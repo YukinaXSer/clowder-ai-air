@@ -155,6 +155,8 @@ type Engine struct {
 
 	streamMu sync.RWMutex
 	streams  map[string]*streamBuffer
+
+	autoArchiveMu sync.Mutex
 }
 
 // SetBeforeRunHook registers an optional callback invoked right before launching an agent turn

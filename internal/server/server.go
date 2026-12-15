@@ -44,9 +44,10 @@ type Server struct {
 	webSearch  *websearch.Service
 	browserURL string
 	browserBin string
-	quotas     *usage.QuotaService
-	scheduler  *scheduler.Scheduler
-	mux        *http.ServeMux
+	quotas       *usage.QuotaService
+	scheduler    *scheduler.Scheduler
+	autoArchiver *autoArchiveLoop
+	mux          *http.ServeMux
 	fsWatcher *fsWatcher
 	version   string
 
@@ -101,6 +102,7 @@ func New(st *store.Store, eng *engine.Engine, runners *runtime.Registry) *Server
 		webSearch:    websearch.NewService(),
 		quotas:       usage.NewQuotaService(st),
 		scheduler:    scheduler.New(st, eng),
+		autoArchiver: newAutoArchiveLoop(eng),
 		mux:          http.NewServeMux(),
 		pickDirFn:    pickLocalFolderOS,
 		openChromeFn: browser.OpenChromeExtensions,
@@ -147,17 +149,23 @@ func (s *Server) SetHandoverHandler(fn func(ctx context.Context, req HandoverReq
 	s.handoverMu.Unlock()
 }
 
-// StartScheduler begins evaluating recurring cron schedules on the active server.
+// StartScheduler begins evaluating recurring cron schedules and background auto-archive on the active server.
 func (s *Server) StartScheduler() {
 	if s.scheduler != nil {
 		s.scheduler.Start()
 	}
+	if s.autoArchiver != nil {
+		s.autoArchiver.Start()
+	}
 }
 
-// StopScheduler halts recurring schedule ticks (called on handover drain or shutdown).
+// StopScheduler halts recurring schedule ticks and background auto-archive (called on handover drain or shutdown).
 func (s *Server) StopScheduler() {
 	if s.scheduler != nil {
 		s.scheduler.Stop()
+	}
+	if s.autoArchiver != nil {
+		s.autoArchiver.Stop()
 	}
 }
 
@@ -254,6 +262,9 @@ func (s *Server) registerRoutes() {
 	// Topics (M:N with Projects)
 	s.mux.HandleFunc("GET /api/v1/topics", s.handleListTopics)
 	s.mux.HandleFunc("POST /api/v1/topics", s.handleCreateTopic)
+	s.mux.HandleFunc("GET /api/v1/topics/auto-archive", s.handleGetTopicAutoArchive)
+	s.mux.HandleFunc("PUT /api/v1/topics/auto-archive", s.handleSaveTopicAutoArchive)
+	s.mux.HandleFunc("POST /api/v1/topics/auto-archive/run", s.handleRunTopicAutoArchive)
 	s.mux.HandleFunc("PUT /api/v1/topics/reorder", s.handleReorderTopics)
 	s.mux.HandleFunc("GET /api/v1/topics/{id}", s.handleGetTopic)
 	s.mux.HandleFunc("PATCH /api/v1/topics/{id}", s.handleUpdateTopic)
