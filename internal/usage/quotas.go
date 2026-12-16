@@ -88,6 +88,7 @@ type QuotaService struct {
 	deepseekBaseURL string
 	geminiBaseURL   string
 	devinServerURL  string
+	grokBaseURL     string
 	codexHomeFn     func() string
 	claudeHomeFn    func() string
 	piAgentDirFn    func() string
@@ -118,6 +119,7 @@ func NewQuotaService(st *store.Store) *QuotaService {
 		moonshotAIURL:   "https://api.moonshot.ai",
 		deepseekBaseURL: "https://api.deepseek.com",
 		geminiBaseURL:   "https://cloudcode-pa.googleapis.com",
+		grokBaseURL:     clowderruntime.DefaultGrokBaseURL,
 		codexHomeFn:     defaultCodexHome,
 		claudeHomeFn:    defaultClaudeHome,
 		piAgentDirFn:    defaultPiAgentDir,

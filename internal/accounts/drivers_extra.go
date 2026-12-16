@@ -378,14 +378,25 @@ func (antigravityDriver) ProbeQuota(ctx context.Context, m *Manager, acc Account
 	for _, g := range payload.Command.Data.Groups {
 		for _, b := range g.Buckets {
 			used := math.Min(100, math.Max(0, math.Round((1-b.RemainingFraction)*1000)/10))
-			name := strings.TrimSpace(b.Window)
-			if name == "" {
-				name = strings.TrimSpace(b.Name)
+			winLabel := strings.TrimSpace(b.Window)
+			var span int64
+			switch strings.ToLower(winLabel) {
+			case "5h":
+				winLabel = "5 小时"
+				span = 5 * 3600
+			case "weekly":
+				winLabel = "7 天"
+				span = 7 * 86400
+			default:
+				if winLabel == "" {
+					winLabel = strings.TrimSpace(b.Name)
+				}
 			}
+			name := winLabel
 			if g.Name != "" && name != "" {
 				name = g.Name + " · " + name
 			}
-			w := QuotaWindow{Name: name, UsedPercent: used}
+			w := QuotaWindow{Name: name, UsedPercent: used, SpanSeconds: span}
 			if t, err := time.Parse(time.RFC3339, strings.TrimSpace(b.ResetTime)); err == nil {
 				utc := t.UTC()
 				w.ResetsAt = &utc
@@ -589,49 +600,133 @@ func (grokDriver) ImportMagpieEntry(e magpieSavedLogin) (Account, bool) {
 	}, true
 }
 
-func (grokDriver) ProbeQuota(ctx context.Context, m *Manager, acc Account, isActive bool, now time.Time) (AccountQuota, bool) {
+func refreshGrokAccountAuth(ctx context.Context, m *Manager, acc Account, isActive bool) (clowderruntime.GrokCredential, bool) {
 	bin, ok := clowderruntime.ResolveCLIBinary("grok")
 	if !ok {
-		return AccountQuota{Windows: []QuotaWindow{{Name: "状态", Display: "凭证已保存"}}, ReadAt: &now}, false
+		return clowderruntime.GrokCredential{}, false
 	}
+	var targetDir string
 	var env []string
-	if !isActive {
+	if isActive {
+		targetDir = m.grokHomeFn()
+		if targetDir != "" {
+			env = envWithOverrides(map[string]string{"GROK_HOME": targetDir})
+		}
+	} else {
 		tmp, err := os.MkdirTemp("", "clowder-grok-probe-*")
 		if err != nil {
-			return AccountQuota{Error: err.Error(), ReadAt: &now}, false
+			return clowderruntime.GrokCredential{}, false
 		}
 		defer os.RemoveAll(tmp)
-		_ = writeFileAtomic(filepath.Join(tmp, "auth.json"), acc.Auth, 0o600)
+		if err := writeFileAtomic(filepath.Join(tmp, "auth.json"), acc.Auth, 0o600); err != nil {
+			return clowderruntime.GrokCredential{}, false
+		}
+		targetDir = tmp
 		env = envWithOverrides(map[string]string{"GROK_HOME": tmp})
 	}
-	tctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	if targetDir == "" {
+		return clowderruntime.GrokCredential{}, false
+	}
+	tctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
-	stdout, _, err := m.runCmdFn(tctx, "", env, bin, "usage", "--json")
-	if err != nil && len(bytes.TrimSpace(stdout)) == 0 {
-		return AccountQuota{Windows: []QuotaWindow{{Name: "账户状态", Display: "凭证有效"}}, ReadAt: &now}, false
+	_, _, _ = m.runCmdFn(tctx, "", env, bin, "models")
+	raw, err := os.ReadFile(filepath.Join(targetDir, "auth.json"))
+	if err != nil {
+		return clowderruntime.GrokCredential{}, false
 	}
-	var payload struct {
-		Plan    string `json:"plan"`
-		Windows []struct {
-			Name             string   `json:"name"`
-			Label            string   `json:"label"`
-			UsedPercent      float64  `json:"used_percent"`
-			RemainingPercent *float64 `json:"remaining_percent"`
-		} `json:"windows"`
-	}
-	if json.Unmarshal(bytes.TrimSpace(stdout), &payload) == nil && len(payload.Windows) > 0 {
-		q := AccountQuota{Plan: payload.Plan, Windows: []QuotaWindow{}, ReadAt: &now}
-		for _, w := range payload.Windows {
-			pct := w.UsedPercent
-			if pct == 0 && w.RemainingPercent != nil {
-				pct = 100 - *w.RemainingPercent
+	return clowderruntime.ParseGrokAuthJSON(raw)
+}
+
+func (grokDriver) ProbeQuota(ctx context.Context, m *Manager, acc Account, isActive bool, now time.Time) (AccountQuota, bool) {
+	raw := acc.Auth
+	if isActive {
+		if home := m.grokHomeFn(); home != "" {
+			if liveRaw, err := os.ReadFile(filepath.Join(home, "auth.json")); err == nil && len(bytes.TrimSpace(liveRaw)) > 0 {
+				raw = liveRaw
 			}
-			q.Windows = append(q.Windows, QuotaWindow{
-				Name:        firstNonEmptyStr(w.Label, w.Name, "窗口"),
-				UsedPercent: math.Min(100, math.Max(0, math.Round(pct*10)/10)),
+		}
+	}
+	cred, ok := clowderruntime.ParseGrokAuthJSON(raw)
+	if !ok {
+		return AccountQuota{Error: "凭据缺失", ReadAt: &now}, true
+	}
+
+	refreshed := false
+	if cred.NeedsRefresh(now) {
+		refreshed = true
+		if fresh, fok := refreshGrokAccountAuth(ctx, m, acc, isActive); fok {
+			cred = fresh
+		}
+	}
+
+	reqCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	st, status, fetchErr := clowderruntime.FetchGrokBilling(reqCtx, m.httpClient, m.grokBaseURL, cred.Key)
+	if status == http.StatusUnauthorized && !refreshed {
+		refreshed = true
+		if fresh, fok := refreshGrokAccountAuth(ctx, m, acc, isActive); fok && fresh.Key != "" {
+			cred = fresh
+			st, status, fetchErr = clowderruntime.FetchGrokBilling(reqCtx, m.httpClient, m.grokBaseURL, cred.Key)
+		}
+	}
+	if fetchErr == nil && len(st.Windows) > 0 {
+		ws := make([]QuotaWindow, 0, len(st.Windows))
+		for _, w := range st.Windows {
+			ws = append(ws, QuotaWindow{
+				Name:        w.Name,
+				UsedPercent: w.UsedPercent,
+				SpanSeconds: w.SpanSeconds,
+				ResetsAt:    w.ResetsAt,
+				Display:     w.Display,
 			})
 		}
-		return q, false
+		return AccountQuota{Plan: st.Plan, Windows: ws, ReadAt: &now}, false
+	}
+	if status == http.StatusUnauthorized || status == http.StatusForbidden {
+		return AccountQuota{Error: "登录态已过期，请重新登录", ReadAt: &now}, true
+	}
+
+	// Fallback: try `grok usage --json` in case future CLI versions support it directly.
+	if bin, ok := clowderruntime.ResolveCLIBinary("grok"); ok {
+		var env []string
+		if !isActive {
+			if tmp, err := os.MkdirTemp("", "clowder-grok-probe-*"); err == nil {
+				defer os.RemoveAll(tmp)
+				_ = writeFileAtomic(filepath.Join(tmp, "auth.json"), acc.Auth, 0o600)
+				env = envWithOverrides(map[string]string{"GROK_HOME": tmp})
+			}
+		}
+		tctx, tcancel := context.WithTimeout(ctx, 8*time.Second)
+		defer tcancel()
+		stdout, _, err := m.runCmdFn(tctx, "", env, bin, "usage", "--json")
+		if err == nil || len(bytes.TrimSpace(stdout)) > 0 {
+			var payload struct {
+				Plan    string `json:"plan"`
+				Windows []struct {
+					Name             string   `json:"name"`
+					Label            string   `json:"label"`
+					UsedPercent      float64  `json:"used_percent"`
+					RemainingPercent *float64 `json:"remaining_percent"`
+				} `json:"windows"`
+			}
+			if json.Unmarshal(bytes.TrimSpace(stdout), &payload) == nil && len(payload.Windows) > 0 {
+				q := AccountQuota{Plan: payload.Plan, Windows: []QuotaWindow{}, ReadAt: &now}
+				for _, w := range payload.Windows {
+					pct := w.UsedPercent
+					if pct == 0 && w.RemainingPercent != nil {
+						pct = 100 - *w.RemainingPercent
+					}
+					q.Windows = append(q.Windows, QuotaWindow{
+						Name:        firstNonEmptyStr(w.Label, w.Name, "窗口"),
+						UsedPercent: math.Min(100, math.Max(0, math.Round(pct*10)/10)),
+					})
+				}
+				return q, false
+			}
+		}
+	}
+	if fetchErr != nil {
+		return AccountQuota{Error: fmt.Sprintf("查询 Grok 额度失败: %v", fetchErr), ReadAt: &now}, false
 	}
 	return AccountQuota{Windows: []QuotaWindow{{Name: "账户状态", Display: "凭证已保存"}}, ReadAt: &now}, false
 }
@@ -1027,10 +1122,29 @@ func (kimiDriver) ProbeQuota(ctx context.Context, m *Manager, acc Account, _ boo
 			if d := r.Usages[sp.key]; d != nil {
 				ratio := anyFloatVal(d["used_ratio"])
 				if ratio >= 0 {
+					var resetsAt *time.Time
+					for _, rk := range []string{"resetTime", "resetAt", "reset_at", "reset_time", "next_reset_time"} {
+						if s, _ := d[rk].(string); s != "" {
+							if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+								utc := t.UTC()
+								resetsAt = &utc
+								break
+							}
+						}
+						if n := anyFloatVal(d[rk]); n > 0 {
+							t := time.Unix(int64(n), 0).UTC()
+							if n > 1e11 {
+								t = time.UnixMilli(int64(n)).UTC()
+							}
+							resetsAt = &t
+							break
+						}
+					}
 					q.Windows = append(q.Windows, QuotaWindow{
 						Name:        sp.name,
 						UsedPercent: math.Min(100, math.Max(0, math.Round(ratio*1000)/10)),
 						SpanSeconds: sp.span,
+						ResetsAt:    resetsAt,
 					})
 				}
 			}

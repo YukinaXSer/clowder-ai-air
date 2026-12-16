@@ -334,3 +334,84 @@ func TestDevinAccountProbeQuota(t *testing.T) {
 		t.Fatalf("expected revoked devin token to mark account lapsed, got err=%v view=%+v", err, lapsedView)
 	}
 }
+
+func TestGrokAndKimiAccountProbeQuota(t *testing.T) {
+	ctx := context.Background()
+	m, _, _, _ := newIsolatedTestManager(t)
+
+	futureISO := time.Now().UTC().Add(48 * time.Hour).Format(time.RFC3339)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/billing":
+			if r.Header.Get("Authorization") != "Bearer grok-live-key" {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"config": map[string]any{
+					"currentPeriod": map[string]any{
+						"type": "USAGE_PERIOD_TYPE_WEEKLY",
+						"end":  futureISO,
+					},
+					"creditUsagePercent": 16.0,
+				},
+			})
+		case "/usages":
+			if r.Header.Get("Authorization") != "Bearer kimi-key" {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"usages": map[string]any{
+					"limit_5h": map[string]any{"used_ratio": 0.25, "reset_at": futureISO},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	m.grokBaseURL = srv.URL
+	m.kimiBaseURL = srv.URL
+
+	_ = writeFileAtomic(
+		filepath.Join(m.grokHomeFn(), "auth.json"),
+		[]byte(`{"https://auth.x.ai::cid":{"key":"grok-live-key","email":"grok@example.com"}}`),
+		0o600,
+	)
+	_ = writeFileAtomic(
+		filepath.Join(m.kimiHomeFn(), "credentials.json"),
+		[]byte(`{"api_key":"kimi-key","email":"kimi@example.com"}`),
+		0o600,
+	)
+
+	snap := m.List(ctx)
+	var grokID, kimiID string
+	for _, a := range snap.Accounts {
+		if a.Adapter == AdapterGrok {
+			grokID = a.ID
+		}
+		if a.Adapter == AdapterKimi {
+			kimiID = a.ID
+		}
+	}
+	if grokID == "" || kimiID == "" {
+		t.Fatalf("expected grok and kimi accounts discovered, got grok=%q kimi=%q", grokID, kimiID)
+	}
+
+	gv, err := m.ProbeQuota(ctx, grokID)
+	if err != nil || gv.Quota == nil || gv.Quota.Error != "" {
+		t.Fatalf("grok ProbeQuota failed: err=%v view=%+v", err, gv)
+	}
+	if len(gv.Quota.Windows) != 1 || gv.Quota.Windows[0].Name != "7 天" || gv.Quota.Windows[0].UsedPercent != 16 || gv.Quota.Windows[0].SpanSeconds != 7*86400 || gv.Quota.Windows[0].ResetsAt == nil {
+		t.Fatalf("unexpected grok account quota: %+v", gv.Quota)
+	}
+
+	kv, err := m.ProbeQuota(ctx, kimiID)
+	if err != nil || kv.Quota == nil || kv.Quota.Error != "" {
+		t.Fatalf("kimi ProbeQuota failed: err=%v view=%+v", err, kv)
+	}
+	if len(kv.Quota.Windows) != 1 || kv.Quota.Windows[0].SpanSeconds != 5*3600 || kv.Quota.Windows[0].ResetsAt == nil {
+		t.Fatalf("expected kimi account quota with SpanSeconds and ResetsAt, got %+v", kv.Quota)
+	}
+}

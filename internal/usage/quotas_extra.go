@@ -854,7 +854,26 @@ func (qs *QuotaService) probeDevin(ctx context.Context, now time.Time) (QuotaCar
 	return card, true
 }
 
-// --- 8. Grok Plan Usage Probe (`grok usage --json`, conditional) ---
+// --- 8. Grok Plan Usage Probe (cli-chat-proxy.grok.com/v1/billing + `grok usage --json` fallback) ---
+
+func (qs *QuotaService) refreshGrokAuthFile(ctx context.Context, grokHome string) (clowderruntime.GrokCredential, bool) {
+	bin, err := qs.lookPathFn("grok")
+	if err != nil || bin == "" {
+		return clowderruntime.GrokCredential{}, false
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	var env []string
+	if grokHome != "" {
+		env = append(os.Environ(), "GROK_HOME="+grokHome)
+	}
+	_, _, _ = qs.runCmdFn(reqCtx, "", env, bin, "models")
+	raw, err := os.ReadFile(filepath.Join(grokHome, "auth.json"))
+	if err != nil {
+		return clowderruntime.GrokCredential{}, false
+	}
+	return clowderruntime.ParseGrokAuthJSON(raw)
+}
 
 func (qs *QuotaService) probeGrok(ctx context.Context, now time.Time) (QuotaCard, bool) {
 	grokHome := qs.grokHomeFn()
@@ -865,38 +884,90 @@ func (qs *QuotaService) probeGrok(ctx context.Context, now time.Time) (QuotaCard
 	if err != nil {
 		return QuotaCard{}, false
 	}
-	email, ok := readGrokSignedInEmail(raw)
+	cred, ok := clowderruntime.ParseGrokAuthJSON(raw)
 	if !ok {
-		return QuotaCard{}, false
-	}
-	bin, err := qs.lookPathFn("grok")
-	if err != nil || bin == "" {
 		return QuotaCard{}, false
 	}
 
-	reqCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	refreshed := false
+	if cred.NeedsRefresh(now) {
+		refreshed = true
+		if fresh, fok := qs.refreshGrokAuthFile(ctx, grokHome); fok {
+			cred = fresh
+		}
+	}
+
+	reqCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	stdout, stderr, runErr := qs.runCmdFn(reqCtx, "", nil, bin, "usage", "--json")
-	if runErr != nil && len(bytes.TrimSpace(stdout)) == 0 {
-		// Current Grok builds print "can't show your plan's usage here yet" without a daemon;
-		// stay quiet rather than showing a noisy error card.
-		return QuotaCard{}, false
+	st, status, fetchErr := clowderruntime.FetchGrokBilling(reqCtx, qs.httpClient, qs.grokBaseURL, cred.Key)
+	if status == http.StatusUnauthorized && !refreshed {
+		refreshed = true
+		if fresh, fok := qs.refreshGrokAuthFile(ctx, grokHome); fok && fresh.Key != "" {
+			cred = fresh
+			st, status, fetchErr = clowderruntime.FetchGrokBilling(reqCtx, qs.httpClient, qs.grokBaseURL, cred.Key)
+		}
 	}
-	_ = stderr
-	plan, ws, ok := parseGrokUsageJSON(stdout, now)
-	if !ok {
-		return QuotaCard{}, false
+	if fetchErr == nil && len(st.Windows) > 0 {
+		ws := make([]QuotaWindow, 0, len(st.Windows))
+		for _, w := range st.Windows {
+			ws = append(ws, QuotaWindow{
+				Name:        w.Name,
+				UsedPercent: w.UsedPercent,
+				SpanSeconds: w.SpanSeconds,
+				ResetsAt:    w.ResetsAt,
+				Display:     w.Display,
+			})
+		}
+		tNow := now
+		return QuotaCard{
+			Provider: "grok",
+			Name:     "Grok",
+			Account:  cred.Email,
+			Plan:     st.Plan,
+			Windows:  ws,
+			ReadAt:   &tNow,
+		}, true
 	}
-	card := QuotaCard{
-		Provider: "grok",
-		Name:     "Grok",
-		Account:  email,
-		Plan:     plan,
-		Windows:  ws,
+	if status == http.StatusUnauthorized || status == http.StatusForbidden {
+		return QuotaCard{
+			Provider: "grok",
+			Name:     "Grok",
+			Account:  cred.Email,
+			Windows:  []QuotaWindow{},
+			Error:    "Grok 登录态已失效，请运行 grok login 重新登录",
+		}, true
 	}
-	tNow := now
-	card.ReadAt = &tNow
-	return card, true
+
+	// Fallback: try `grok usage --json` in case future CLI versions support it directly.
+	if bin, err := qs.lookPathFn("grok"); err == nil && bin != "" {
+		cliCtx, cliCancel := context.WithTimeout(ctx, 8*time.Second)
+		defer cliCancel()
+		stdout, _, runErr := qs.runCmdFn(cliCtx, "", nil, bin, "usage", "--json")
+		if runErr == nil || len(bytes.TrimSpace(stdout)) > 0 {
+			if plan, ws, pok := parseGrokUsageJSON(stdout, now); pok {
+				tNow := now
+				return QuotaCard{
+					Provider: "grok",
+					Name:     "Grok",
+					Account:  cred.Email,
+					Plan:     plan,
+					Windows:  ws,
+					ReadAt:   &tNow,
+				}, true
+			}
+		}
+	}
+
+	if fetchErr != nil {
+		return QuotaCard{
+			Provider: "grok",
+			Name:     "Grok",
+			Account:  cred.Email,
+			Windows:  []QuotaWindow{},
+			Error:    fmt.Sprintf("查询 Grok 额度失败: %v", fetchErr),
+		}, true
+	}
+	return QuotaCard{}, false
 }
 
 func readGrokSignedInEmail(raw []byte) (string, bool) {
@@ -1135,6 +1206,7 @@ func (qs *QuotaService) probeGemini(ctx context.Context, now time.Time) (QuotaCa
 			if t, parseErr := time.Parse(time.RFC3339, ts); parseErr == nil {
 				utc := t.UTC()
 				qw.ResetsAt = &utc
+				qw.SpanSeconds = 24 * 3600
 			}
 		}
 		ws = append(ws, qw)

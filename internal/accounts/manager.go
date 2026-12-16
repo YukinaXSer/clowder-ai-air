@@ -39,6 +39,7 @@ type Manager struct {
 	kimiBaseURL         string
 	deepseekBaseURL     string
 	devinServerURL      string
+	grokBaseURL         string
 	codexHomeFn         func() string
 	claudeDirFn         func() string
 	claudeProfilePathFn func() string
@@ -110,6 +111,7 @@ func NewManager(vaultPath string) *Manager {
 		claudeBaseURL:      "https://api.anthropic.com",
 		kimiBaseURL:        "https://api.kimi.com/coding/v1",
 		deepseekBaseURL:    "https://api.deepseek.com",
+		grokBaseURL:        clowderruntime.DefaultGrokBaseURL,
 		codexHomeFn:        defaultCodexHome,
 		claudeDirFn:        defaultClaudeDir,
 		agyTokenPathFn:     defaultAgyTokenPath,

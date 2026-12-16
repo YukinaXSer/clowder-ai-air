@@ -349,6 +349,21 @@ func TestExtraQuotaAndBalanceProbes(t *testing.T) {
 					{"currency": "CNY", "total_balance": "58.40", "granted_balance": "10.00", "topped_up_balance": "48.40"},
 				},
 			})
+		case "/grok/v1/billing":
+			if r.Header.Get("Authorization") != "Bearer grok-tok" {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"config": map[string]any{
+					"currentPeriod": map[string]any{
+						"type":  "USAGE_PERIOD_TYPE_WEEKLY",
+						"start": time.Now().UTC().Add(-24 * time.Hour).Format(time.RFC3339),
+						"end":   futureISO,
+					},
+					"creditUsagePercent": 16.0,
+				},
+			})
 		default:
 			http.NotFound(w, r)
 		}
@@ -375,6 +390,7 @@ func TestExtraQuotaAndBalanceProbes(t *testing.T) {
 	qs.zaiCNBaseURL = srv.URL
 	qs.kimiCodeBaseURL = srv.URL + "/coding/v1"
 	qs.deepseekBaseURL = srv.URL
+	qs.grokBaseURL = srv.URL + "/grok/v1"
 	qs.codexHomeFn = func() string { return emptyDir }
 	qs.claudeHomeFn = func() string { return emptyDir }
 	qs.piAgentDirFn = func() string { return piDir }
@@ -420,7 +436,7 @@ func TestExtraQuotaAndBalanceProbes(t *testing.T) {
 	if dv := byProv["devin"]; dv.Account != "dev@example.com" || dv.Plan != "Devin Pro" || len(dv.Windows) != 1 {
 		t.Fatalf("unexpected devin card: %+v", dv)
 	}
-	if g := byProv["grok"]; g.Account != "g@x.ai" || g.Plan != "SuperGrok" || len(g.Windows) != 1 || g.Windows[0].UsedPercent != 27.5 {
+	if g := byProv["grok"]; g.Account != "g@x.ai" || len(g.Windows) != 1 || g.Windows[0].Name != "7 天" || g.Windows[0].UsedPercent != 16 || g.Windows[0].SpanSeconds != 7*86400 || g.Windows[0].ResetsAt == nil {
 		t.Fatalf("unexpected grok card: %+v", g)
 	}
 
@@ -432,6 +448,67 @@ func TestExtraQuotaAndBalanceProbes(t *testing.T) {
 	// Nested Grok Build CLI auth.json format is recognized.
 	if email, ok := readGrokSignedInEmail([]byte(`{"https://accounts.x.ai":{"key":"k","email":"nested@x.ai"}}`)); !ok || email != "nested@x.ai" {
 		t.Fatalf("expected nested grok auth.json email, got ok=%v email=%q", ok, email)
+	}
+}
+
+func TestProbeGrokBillingRefreshesOn401(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	futureISO := time.Now().UTC().Add(48 * time.Hour).Format(time.RFC3339)
+	grokDir := t.TempDir()
+	authPath := filepath.Join(grokDir, "auth.json")
+	_ = os.WriteFile(authPath, []byte(`{"https://auth.x.ai::cid":{"key":"stale-tok","email":"g@x.ai"}}`), 0o600)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer fresh-tok" {
+			http.Error(w, `{"error":"Invalid or expired credentials"}`, http.StatusUnauthorized)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"config": map[string]any{
+				"currentPeriod": map[string]any{
+					"type": "USAGE_PERIOD_TYPE_WEEKLY",
+					"end":  futureISO,
+				},
+				"creditUsagePercent": 22.5,
+			},
+		})
+	}))
+	defer srv.Close()
+
+	refreshedCalls := 0
+	qs := NewQuotaService(st)
+	qs.grokBaseURL = srv.URL
+	qs.grokHomeFn = func() string { return grokDir }
+	qs.lookPathFn = func(file string) (string, error) {
+		if file == "grok" {
+			return "/usr/local/bin/grok", nil
+		}
+		return "", os.ErrNotExist
+	}
+	qs.runCmdFn = func(ctx context.Context, dir string, env []string, name string, args ...string) ([]byte, []byte, error) {
+		if len(args) > 0 && args[0] == "models" {
+			refreshedCalls++
+			_ = os.WriteFile(authPath, []byte(`{"https://auth.x.ai::cid":{"key":"fresh-tok","email":"g@x.ai"}}`), 0o600)
+			return []byte("grok-4\n"), nil, nil
+		}
+		return nil, nil, os.ErrNotExist
+	}
+
+	card, ok := qs.probeGrok(ctx, time.Now().UTC())
+	if !ok || card.Error != "" {
+		t.Fatalf("expected refreshed grok card, got ok=%v card=%+v", ok, card)
+	}
+	if refreshedCalls != 1 {
+		t.Fatalf("expected 1 grok models refresh call, got %d", refreshedCalls)
+	}
+	if len(card.Windows) != 1 || card.Windows[0].UsedPercent != 22.5 || card.Windows[0].SpanSeconds != 7*86400 {
+		t.Fatalf("unexpected refreshed grok windows: %+v", card.Windows)
 	}
 }
 
