@@ -234,3 +234,26 @@ test("every overflow-y scroll container explicitly declares overflow-x", () => {
     `Rules with overflow-y: auto/scroll must explicitly declare overflow-x:\n${violations.join("\n")}`,
   );
 });
+
+test("process step rows truncate long tool titles without overlapping right metadata", () => {
+  const psCss = fs.readFileSync(
+    path.join(SRC_DIR, "styles/process-steps.css"),
+    "utf8",
+  );
+  const triggerMatch = psCss.match(/\.ps-row-trigger\s*\{([\s\S]*?)\}/);
+  assert.ok(triggerMatch, "process-steps.css must define .ps-row-trigger");
+  assert.match(triggerMatch[1], /min-width:\s*0\b/);
+  assert.match(triggerMatch[1], /overflow:\s*hidden\b/);
+
+  const verbMatch = psCss.match(/\.ps-verb\s*\{([\s\S]*?)\}/);
+  assert.ok(verbMatch, "process-steps.css must define .ps-verb");
+  assert.doesNotMatch(
+    verbMatch[1],
+    /flex-shrink:\s*0\b/,
+    ".ps-verb must be able to shrink so long ACP/command tool titles cannot overflow past .ps-row-right",
+  );
+  assert.match(verbMatch[1], /min-width:\s*0\b/);
+  assert.match(verbMatch[1], /white-space:\s*nowrap\b/);
+  assert.match(verbMatch[1], /overflow:\s*hidden\b/);
+  assert.match(verbMatch[1], /text-overflow:\s*ellipsis\b/);
+});

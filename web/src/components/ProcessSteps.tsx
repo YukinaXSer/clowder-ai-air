@@ -121,7 +121,7 @@ function classifyTool(toolName: string): { category: ToolCategory; verb: string 
   ) {
     return { category: "web", verb: "Web" };
   }
-  return { category: "other", verb: toolName.trim() || "工具" };
+  return { category: "other", verb: toolName.replace(/\s+/g, " ").trim() || "工具" };
 }
 
 function tryParseJSONObject(raw: string): Record<string, unknown> | null {
@@ -612,7 +612,14 @@ function ProcessStepRow({
       ? isOpen
         ? ""
         : item.text.replace(/\s+/g, " ").trim()
-      : item.target;
+      : item.target.trim() === item.verb.trim()
+        ? ""
+        : item.target;
+
+  const triggerTitle =
+    item.kind === "tool"
+      ? (targetPreview ? `${item.verb} ${targetPreview}` : item.verb).slice(0, 500)
+      : undefined;
 
   const outputTabLabel = outputDiff ? "Diff" : "输出";
   const activeTab: IOTab = tab;
@@ -626,6 +633,7 @@ function ProcessStepRow({
           type="button"
           className="ps-row-trigger"
           aria-expanded={isOpen}
+          title={triggerTitle}
           onClick={onToggle}
         >
           <span className={`ps-row-icon${iconStatusCls}`}>
