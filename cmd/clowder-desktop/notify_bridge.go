@@ -248,6 +248,7 @@ func clickEventFromUserInfo(info map[string]any) notificationClickEvent {
 type desktopUpdateHandler interface {
 	Status() updater.UpdateStatus
 	CheckSync(interactive bool) updater.UpdateStatus
+	CheckAuto() updater.UpdateStatus
 	Apply() (updater.UpdateStatus, error)
 	Restart() (updater.UpdateStatus, error)
 	OpenReleasePage() error
@@ -625,6 +626,10 @@ func (b *desktopBridge) handleUpdateCheck(w http.ResponseWriter, r *http.Request
 	h := b.getUpdateHandler()
 	if h == nil {
 		writeBridgeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "desktop updater unavailable"})
+		return
+	}
+	if r.URL.Query().Get("automatic") == "1" {
+		writeBridgeJSON(w, http.StatusOK, h.CheckAuto())
 		return
 	}
 	writeBridgeJSON(w, http.StatusOK, h.CheckSync(false))

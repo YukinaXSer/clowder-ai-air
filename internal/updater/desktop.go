@@ -906,14 +906,40 @@ func ScheduleDesktopRelaunch(install *DesktopInstall, delay time.Duration) error
 		cmd := exec.Command("/bin/sh", "-c", script, "relaunch", install.Path)
 		return cmd.Start()
 	case DesktopKindWinDir:
-		cmdLine := fmt.Sprintf(`timeout /t %d /nobreak >nul & start "" "%s"`, sec, install.Path)
-		cmd := exec.Command("cmd", "/c", cmdLine)
+		script := windowsRelaunchScript(os.Getpid(), sec, install.Path)
+		cmd := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script)
 		procutil.HideWindow(cmd)
 		return cmd.Start()
 	default:
 		script := fmt.Sprintf("sleep %d; i=0; while pgrep -x clowder-desktop >/dev/null 2>&1 && [ $i -lt 20 ]; do sleep 0.25; i=$((i+1)); done; \"$1\" >/dev/null 2>&1 &", sec)
 		cmd := exec.Command("/bin/sh", "-c", script, "relaunch", install.Path)
 		return cmd.Start()
+	}
+}
+
+// windowsRelaunchScript builds a PowerShell script that waits for the outgoing
+// desktop PID to exit (releasing Wails SingleInstance and the local port) before
+// launching the updated binary. Unlike cmd `timeout`, PowerShell Start-Sleep does
+// not fail when stdin is redirected or absent in a -H windowsgui desktop process.
+func windowsRelaunchScript(pid, delaySec int, exePath string) string {
+	escaped := strings.ReplaceAll(exePath, "'", "''")
+	return fmt.Sprintf(
+		"Start-Sleep -Seconds %d; for ($i=0; $i -lt 40; $i++) { if (-not (Get-Process -Id %d -ErrorAction SilentlyContinue)) { break }; Start-Sleep -Milliseconds 250 }; Start-Process -FilePath '%s'",
+		delaySec, pid, escaped,
+	)
+}
+
+// RemoveRetiredWindowsBinaries best-effort cleans `.old` files left behind when
+// ReplaceFileAtomic swapped running Windows executables in place.
+func RemoveRetiredWindowsBinaries(install *DesktopInstall) {
+	if install == nil || install.Kind != DesktopKindWinDir {
+		return
+	}
+	if strings.TrimSpace(install.Path) != "" {
+		_ = os.Remove(install.Path + ".old")
+	}
+	if strings.TrimSpace(install.CLIBinPath) != "" {
+		_ = os.Remove(install.CLIBinPath + ".old")
 	}
 }
 

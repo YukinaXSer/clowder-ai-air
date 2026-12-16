@@ -394,7 +394,7 @@ func (m *Manager) readLatestVersion(ctx context.Context, sp Spec, plan *InstallP
 		return ""
 	}
 	ttl := latestFreshTTL
-	if plan.Via == "brew" {
+	if plan.Via == "brew" || plan.Via == "winget" {
 		ttl = brewFreshTTL
 	}
 	return m.latests.get(key, "", ttl, errorRetryTTL, func() (string, error) {
@@ -414,6 +414,10 @@ func (m *Manager) defaultFetchLatest(ctx context.Context, sp Spec, plan *Install
 		bctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
 		return fetchBrewLatest(bctx, plan.BrewBin, plan.Pkg, plan.Cask)
+	case "winget":
+		wctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		return fetchWinGetLatest(wctx, plan.WinGetBin, plan.Pkg)
 	case "uv", "pipx":
 		if plan.Pkg == "" {
 			return "", errors.New("missing pypi package")
@@ -612,8 +616,8 @@ func (m *Manager) runUpgradeLocked(ctx context.Context, sp Spec) (CLIStatus, err
 	m.emitChange(ctx)
 
 	m.versions.forget(realPath)
-	if plan.Via == "brew" && plan.Pkg != "" {
-		m.latests.forget("brew:" + plan.Pkg)
+	if (plan.Via == "brew" || plan.Via == "winget") && plan.Pkg != "" {
+		m.latests.forget(plan.Via + ":" + plan.Pkg)
 	}
 
 	if err != nil {

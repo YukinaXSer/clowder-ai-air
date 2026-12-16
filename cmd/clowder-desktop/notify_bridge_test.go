@@ -246,12 +246,13 @@ func TestClickEventFromUserInfoAndSafeServiceWithoutStartup(t *testing.T) {
 }
 
 type fakeDesktopUpdateHandler struct {
-	mu           sync.Mutex
-	status       updater.UpdateStatus
-	checkCount   int
-	applyCount   int
-	restartCount int
-	openedPage   bool
+	mu             sync.Mutex
+	status         updater.UpdateStatus
+	checkCount     int
+	autoCheckCount int
+	applyCount     int
+	restartCount   int
+	openedPage     bool
 }
 
 func (f *fakeDesktopUpdateHandler) Status() updater.UpdateStatus {
@@ -268,6 +269,13 @@ func (f *fakeDesktopUpdateHandler) CheckSync(_ bool) updater.UpdateStatus {
 	f.status.Available = true
 	f.status.LatestVersion = "v0.16.0"
 	f.status.CanSelfUpdate = true
+	return f.status
+}
+
+func (f *fakeDesktopUpdateHandler) CheckAuto() updater.UpdateStatus {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.autoCheckCount++
 	return f.status
 }
 
@@ -330,6 +338,11 @@ func TestDesktopBridgeUpdateEndpointsAndSSE(t *testing.T) {
 	code, st := doReq(http.MethodGet, "/update/status")
 	if code != http.StatusOK || st.CurrentVersion != "v0.14.1" {
 		t.Fatalf("GET /update/status code=%d st=%+v", code, st)
+	}
+
+	code, st = doReq(http.MethodPost, "/update/check?automatic=1")
+	if code != http.StatusOK || uh.autoCheckCount != 1 || uh.checkCount != 0 {
+		t.Fatalf("POST /update/check?automatic=1 code=%d auto=%d manual=%d", code, uh.autoCheckCount, uh.checkCount)
 	}
 
 	code, st = doReq(http.MethodPost, "/update/check")

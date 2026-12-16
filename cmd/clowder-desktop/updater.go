@@ -23,7 +23,7 @@ import (
 
 const (
 	autoCheckInitialDelay = 15 * time.Second
-	autoCheckInterval     = 6 * time.Hour
+	autoCheckInterval     = 1 * time.Hour
 )
 
 type desktopUpdater struct {
@@ -196,21 +196,29 @@ func (u *desktopUpdater) showWindow() {
 	u.mainWin.Focus()
 }
 
-// Read the shared preference on every tick, including when the backend runs
-// in a separate process. Skip this tick if the preference cannot be read.
-func (u *desktopUpdater) checkInBackground() {
+// CheckAuto honors the shared auto-check preference before contacting GitHub,
+// returning the cached status untouched when automatic checks are disabled or
+// the backend preference cannot be read.
+func (u *desktopUpdater) CheckAuto() updater.UpdateStatus {
 	client := http.Client{Timeout: 3 * time.Second}
 	resp, err := client.Get(strings.TrimRight(u.backendURL, "/") + "/api/v1/update/auto-check")
 	if err != nil {
-		return
+		return u.Status()
 	}
 	defer resp.Body.Close()
 	var cfg struct {
 		Enabled bool `json:"enabled"`
 	}
 	if resp.StatusCode == http.StatusOK && json.NewDecoder(resp.Body).Decode(&cfg) == nil && cfg.Enabled {
-		u.CheckSync(false)
+		return u.CheckSync(false)
 	}
+	return u.Status()
+}
+
+// Read the shared preference on every tick, including when the backend runs
+// in a separate process. Skip this tick if the preference cannot be read.
+func (u *desktopUpdater) checkInBackground() {
+	_ = u.CheckAuto()
 }
 
 // CheckSync checks GitHub Releases synchronously and returns the latest UpdateStatus.

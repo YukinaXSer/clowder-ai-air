@@ -97,6 +97,12 @@ function applyIncomingStatus(next: UpdateStatus): void {
   const dismissed = Boolean(
     !forceVisible && next.available && latest && dismissedVer && dismissedVer === latest,
   );
+  if (next.checkedAt) {
+    const parsed = Date.parse(next.checkedAt);
+    if (Number.isFinite(parsed) && parsed > lastCheckedAtMs) {
+      lastCheckedAtMs = parsed;
+    }
+  }
   setState({
     status: next,
     dismissed,
@@ -251,7 +257,7 @@ export async function checkForAppUpdate(options?: {
   try {
     let next: UpdateStatus | null = null;
     if (useDesktopBridgeUpdates()) {
-      next = await checkDesktopUpdate();
+      next = await checkDesktopUpdate(Boolean(options?.silent));
     } else {
       next = await api.checkUpdate(options?.silent);
     }
@@ -402,7 +408,6 @@ export function startAppUpdateMonitor(): () => void {
     void fetchStatusOnce();
     void checkServerVersionDrift();
     if (
-      !useDesktopBridgeUpdates() &&
       isReleaseSemver(state.status.currentVersion) &&
       Date.now() - lastCheckedAtMs >= MIN_FOCUS_CHECK_MS
     ) {

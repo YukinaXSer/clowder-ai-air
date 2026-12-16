@@ -36,6 +36,7 @@ type Spec struct {
 	// Package ecosystems where this CLI is published (primary first).
 	NPM     []string
 	Brew    []string
+	WinGet  []string
 	PyPI    string // uv tool / pipx package name (e.g. "kimi-cli")
 	Scripts bool   // npm package requires postinstall scripts to install native binary
 	Target  bool   // vendor self-updater accepts explicit target version argument
@@ -85,6 +86,7 @@ func builtinSpecDefs() map[string]Spec {
 		"claude": {
 			NPM:         []string{"@anthropic-ai/claude-code"},
 			Brew:        []string{"claude-code", "claude-code@latest"},
+			WinGet:      []string{"Anthropic.ClaudeCode"},
 			Scripts:     true,
 			InstallHint: "curl -fsSL https://claude.ai/install.sh | bash",
 			SelfCmd: func(bin, realSlash string) []string {
@@ -100,6 +102,7 @@ func builtinSpecDefs() map[string]Spec {
 		"codex": {
 			NPM:         []string{"@openai/codex"},
 			Brew:        []string{"codex"},
+			WinGet:      []string{"OpenAI.Codex"},
 			InstallHint: "npm install -g @openai/codex",
 			SelfCmd: func(bin, realSlash string) []string {
 				lower := strings.ToLower(realSlash)
@@ -178,7 +181,8 @@ func builtinSpecDefs() map[string]Spec {
 			InstallHint: "curl -fsSL https://cli.devin.ai/install.sh | sh",
 			SelfCmd: func(bin, realSlash string) []string {
 				lower := strings.ToLower(realSlash)
-				if strings.Contains(lower, "/.local/share/devin/cli/") {
+				if strings.Contains(lower, "/.local/share/devin/cli/") ||
+					strings.Contains(lower, "/appdata/local/devin/cli/") {
 					return []string{bin, "update"}
 				}
 				return nil
@@ -194,11 +198,12 @@ func builtinSpecDefs() map[string]Spec {
 
 // InstallPlan describes how an installed CLI can be checked and upgraded.
 type InstallPlan struct {
-	Via       string   // "self" | "brew" | "npm" | "bun" | "pnpm" | "uv" | "pipx"
-	ViaLabel  string   // human-readable label (e.g. "官方安装", "Homebrew Cask", "npm · mise")
-	Pkg       string   // npm / brew / pypi package name
+	Via       string   // "self" | "brew" | "winget" | "npm" | "bun" | "pnpm" | "uv" | "pipx"
+	ViaLabel  string   // human-readable label (e.g. "官方安装", "Homebrew Cask", "WinGet", "npm · mise")
+	Pkg       string   // npm / brew / winget / pypi package name
 	Cask      bool     // Homebrew cask vs formula
 	BrewBin   string   // resolved brew binary path
+	WinGetBin string   // resolved winget binary path
 	Prefix    string   // npm global prefix
 	PathFirst string   // bin directory to prepend on PATH (e.g. matching node dir)
 	Cmd       []string // command + args to execute upgrade
@@ -313,11 +318,13 @@ func resolveRealAndShim(ctx context.Context, bin string) (realPath string, reshi
 	base := filepath.Base(bin)
 
 	// Unwrap mise / asdf shim directories when encountered.
+	// On Windows, shims have `.exe`/`.cmd`/`.bat` suffixes that `mise which` rejects.
+	toolName := stripShimExt(base)
 	if strings.Contains(lowerBin, "/mise/shims/") {
 		if miseBin, ok := runtime.ResolveCLIBinary("mise"); ok {
 			reshim = []string{miseBin, "reshim"}
 			mgrTag = "mise"
-			if out, err := runShortOutput(ctx, miseBin, "which", base); err == nil {
+			if out, err := runShortOutput(ctx, miseBin, "which", toolName); err == nil {
 				if p := strings.TrimSpace(out); p != "" && fileExists(p) {
 					bin = p
 				}
@@ -327,7 +334,7 @@ func resolveRealAndShim(ctx context.Context, bin string) (realPath string, reshi
 		if asdfBin, ok := runtime.ResolveCLIBinary("asdf"); ok {
 			reshim = []string{asdfBin, "reshim"}
 			mgrTag = "asdf"
-			if out, err := runShortOutput(ctx, asdfBin, "which", base); err == nil {
+			if out, err := runShortOutput(ctx, asdfBin, "which", toolName); err == nil {
 				if p := strings.TrimSpace(out); p != "" && fileExists(p) {
 					bin = p
 				}
@@ -397,6 +404,13 @@ func DetectInstallPlan(ctx context.Context, sp Spec, bin string, installedVer st
 		}
 	}
 
+	// 2b. Windows Package Manager (WinGet) installed under .../Microsoft/WinGet/Packages/<ID>_...
+	if len(sp.WinGet) > 0 {
+		if p := planFromWinGet(realSlash, sp.WinGet); p != nil {
+			return realPath, p
+		}
+	}
+
 	// 3. Node package managers (npm, bun, pnpm).
 	for _, pkg := range sp.NPM {
 		if p := planFromNodeModules(ctx, pkg, sp.Scripts, bin, realSlash, reshim, mgrTag); p != nil {
@@ -444,17 +458,54 @@ func planFromBrew(realSlash string, m []string) *InstallPlan {
 	}
 }
 
+var resolveWinGetBinFn = func() (string, bool) {
+	return runtime.ResolveCLIBinary("winget")
+}
+
+func planFromWinGet(realSlash string, pkgIDs []string) *InstallPlan {
+	lower := strings.ToLower(realSlash)
+	const marker = "/microsoft/winget/packages/"
+	idx := strings.Index(lower, marker)
+	if idx < 0 {
+		return nil
+	}
+	rest := lower[idx+len(marker):]
+	for _, id := range pkgIDs {
+		idLower := strings.ToLower(strings.TrimSpace(id))
+		if idLower == "" {
+			continue
+		}
+		if strings.HasPrefix(rest, idLower+"_") || strings.HasPrefix(rest, idLower+"/") {
+			wingetBin, ok := resolveWinGetBinFn()
+			if !ok {
+				return nil
+			}
+			return &InstallPlan{
+				Via:       "winget",
+				ViaLabel:  "WinGet",
+				Pkg:       id,
+				WinGetBin: wingetBin,
+				Cmd: []string{
+					wingetBin, "upgrade", "--id", id, "--exact",
+					"--accept-package-agreements", "--accept-source-agreements", "--disable-interactivity",
+				},
+			}
+		}
+	}
+	return nil
+}
+
 func planFromNodeModules(ctx context.Context, pkg string, scripts bool, bin, realSlash string, reshim []string, mgrTag string) *InstallPlan {
 	mark := "/node_modules/" + pkg + "/"
+	realNative := filepath.FromSlash(realSlash)
 	modules := ""
 	if i := strings.Index(realSlash, mark); i >= 0 {
 		modules = realSlash[:i] + "/node_modules"
-	} else if shimNamesPackage(bin, pkg) {
-		cand := filepath.ToSlash(filepath.Join(filepath.Dir(bin), "node_modules"))
-		if dirExists(filepath.Join(filepath.FromSlash(cand), filepath.FromSlash(pkg))) {
-			modules = cand
-		}
-	} else if !bunxNamesPackage(bin, pkg) {
+	} else if cand := findNodeModulesForShim(realNative, pkg); cand != "" {
+		modules = cand
+	} else if cand := findNodeModulesForShim(bin, pkg); cand != "" {
+		modules = cand
+	} else if !bunxNamesPackage(realNative, pkg) && !bunxNamesPackage(bin, pkg) {
 		return nil
 	}
 
@@ -597,16 +648,19 @@ func planFromPythonTool(pkg, bin, realSlash string) *InstallPlan {
 }
 
 // npmPackageVersion reads the version field from the enclosing package.json when realPath
-// resides inside a node_modules/<pkg>/ directory (fast and avoids invoking --version).
+// resides inside a node_modules/<pkg>/ directory or is a sibling npm bin shim.
 func npmPackageVersion(realPath string, pkgs []string) string {
 	slash := filepath.ToSlash(realPath)
 	for _, pkg := range pkgs {
 		mark := "/node_modules/" + pkg + "/"
-		i := strings.Index(slash, mark)
-		if i < 0 {
+		var pkgJSON string
+		if i := strings.Index(slash, mark); i >= 0 {
+			pkgJSON = filepath.FromSlash(slash[:i] + mark + "package.json")
+		} else if modDir := findNodeModulesForShim(realPath, pkg); modDir != "" {
+			pkgJSON = filepath.Join(filepath.FromSlash(modDir), filepath.FromSlash(pkg), "package.json")
+		} else {
 			continue
 		}
-		pkgJSON := filepath.FromSlash(slash[:i] + mark + "package.json")
 		raw, err := os.ReadFile(pkgJSON)
 		if err != nil {
 			continue
@@ -752,6 +806,42 @@ func fetchBrewLatest(ctx context.Context, brewBin, pkg string, cask bool) (strin
 		return "", errors.New("brew info missing version")
 	}
 	return v, nil
+}
+
+func fetchWinGetLatest(ctx context.Context, wingetBin, pkgID string) (string, error) {
+	cmd := exec.CommandContext(ctx, wingetBin, "list", "--id", pkgID, "--exact", "--accept-source-agreements", "--disable-interactivity")
+	procutil.HideWindow(cmd)
+	out, err := cmd.Output()
+	if err != nil {
+		return "", err
+	}
+	return parseWinGetListLatest(string(out), pkgID)
+}
+
+func parseWinGetListLatest(out, pkgID string) (string, error) {
+	clean := ansiRe.ReplaceAllString(out, " ")
+	for _, line := range strings.Split(clean, "\n") {
+		fields := strings.Fields(strings.TrimSpace(line))
+		for i, f := range fields {
+			if !strings.EqualFold(f, pkgID) {
+				continue
+			}
+			rest := fields[i+1:]
+			if len(rest) == 0 {
+				continue
+			}
+			installed := ParseVersion(" " + rest[0])
+			if len(rest) >= 2 {
+				if avail := ParseVersion(" " + rest[1]); avail != "" {
+					return avail, nil
+				}
+			}
+			if installed != "" {
+				return installed, nil
+			}
+		}
+	}
+	return "", errors.New("winget list missing package version")
 }
 
 func fetchPyPILatest(ctx context.Context, client *http.Client, pkg string) (string, error) {
@@ -900,6 +990,40 @@ func isDirWritable(dir string) bool {
 	_ = f.Close()
 	_ = os.Remove(name)
 	return true
+}
+
+func stripShimExt(name string) string {
+	ext := strings.ToLower(filepath.Ext(name))
+	switch ext {
+	case ".exe", ".cmd", ".bat":
+		return strings.TrimSuffix(name, filepath.Ext(name))
+	default:
+		return name
+	}
+}
+
+func findNodeModulesForShim(shimPath, pkg string) string {
+	if strings.TrimSpace(shimPath) == "" {
+		return ""
+	}
+	matched := shimNamesPackage(shimPath, pkg)
+	if !matched && filepath.Ext(shimPath) == "" {
+		matched = shimNamesPackage(shimPath+".cmd", pkg)
+	}
+	if !matched {
+		return ""
+	}
+	dir := filepath.Dir(shimPath)
+	candidates := []string{
+		filepath.Join(dir, "node_modules"),
+		filepath.Join(filepath.Dir(dir), "lib", "node_modules"),
+	}
+	for _, cand := range candidates {
+		if dirExists(filepath.Join(cand, filepath.FromSlash(pkg))) {
+			return filepath.ToSlash(cand)
+		}
+	}
+	return ""
 }
 
 func shimNamesPackage(bin, pkg string) bool {

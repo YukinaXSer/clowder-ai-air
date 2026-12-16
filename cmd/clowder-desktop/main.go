@@ -53,8 +53,13 @@ func main() {
 	startExe, _ := localserver.ResolveExecutablePath()
 	startExe = strings.TrimSuffix(startExe, " (deleted)")
 	startDesktopInst, _ := updater.DetectCurrentDesktopInstall()
-	if startDesktopInst != nil && startDesktopInst.Kind == updater.DesktopKindMacApp {
-		updater.RemoveRetiredMacApps(startDesktopInst.Path)
+	if startDesktopInst != nil {
+		switch startDesktopInst.Kind {
+		case updater.DesktopKindMacApp:
+			updater.RemoveRetiredMacApps(startDesktopInst.Path)
+		case updater.DesktopKindWinDir:
+			updater.RemoveRetiredWindowsBinaries(startDesktopInst)
+		}
 	}
 
 	takingOver := localserver.HasHandoverOffer(*dataPath)

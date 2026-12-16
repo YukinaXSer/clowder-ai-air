@@ -189,7 +189,25 @@ test("automatic checks require an enabled preference, manual checks remain avail
     await setAutoCheck(false);
     await checkForAppUpdate({ silent: true });
     assert.deepEqual(calls, ["/api/v1/update/check", "/api/v1/update/check?automatic=1"]);
+
+    // Desktop bridge also passes ?automatic=1 for silent checks and respects autoCheck.
+    setDesktopBridgeForTest({
+      bridgeUrl: "http://127.0.0.1:49999",
+      token: "tok",
+      platform: "windows",
+      canOpenSettings: false,
+      supportsUpdate: true,
+    });
+    await checkForAppUpdate({ silent: true });
+    await setAutoCheck(true);
+    await checkForAppUpdate({ silent: true });
+    assert.deepEqual(calls, [
+      "/api/v1/update/check",
+      "/api/v1/update/check?automatic=1",
+      "http://127.0.0.1:49999/update/check?automatic=1",
+    ]);
   } finally {
+    setDesktopBridgeForTest(null);
     resetAppUpdateForTest();
     cleanup();
   }

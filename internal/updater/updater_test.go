@@ -358,3 +358,69 @@ func TestCollectIntermediateReleases(t *testing.T) {
 		t.Fatalf("expected only v0.16.0 for dev build, got %+v", gotDev)
 	}
 }
+
+func TestFetchReleaseFallsBackToWebOnRateLimit(t *testing.T) {
+	origWebBase := githubWebBase
+	origGHTokenFn := ghTokenFn
+	t.Cleanup(func() {
+		githubWebBase = origWebBase
+		ghTokenFn = origGHTokenFn
+	})
+	ghTokenFn = func() string { return "" }
+
+	assetName := "Clowder-AI_v2.0.4_windows_amd64.zip"
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/test/clowder/releases/latest":
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"message":"API rate limit exceeded"}`))
+		case "/test/clowder/releases/latest":
+			w.Header().Set("Location", srv.URL+"/test/clowder/releases/tag/v2.0.4")
+			w.WriteHeader(http.StatusFound)
+		case "/test/clowder/releases/expanded_assets/v2.0.4":
+			_, _ = fmt.Fprintf(w, `<ul>
+				<li><a href="/test/clowder/releases/download/v2.0.4/%s">zip</a></li>
+				<li><a href="/test/clowder/releases/download/v2.0.4/%s.sha256">sha</a></li>
+				<li><a href="/test/clowder/releases/download/v2.0.4/checksums.txt">cs</a></li>
+			</ul>`, assetName, assetName)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	githubWebBase = srv.URL
+	rel, err := FetchRelease(srv.URL, "test/clowder", "", "v2.0.3")
+	if err != nil {
+		t.Fatalf("FetchRelease rate-limit fallback failed: %v", err)
+	}
+	if rel.TagName != "v2.0.4" {
+		t.Fatalf("expected tag v2.0.4, got %q", rel.TagName)
+	}
+	if a := rel.FindAsset(assetName); a == nil || a.BrowserDownloadURL != srv.URL+"/test/clowder/releases/download/v2.0.4/"+assetName {
+		t.Fatalf("unexpected desktop asset: %+v", a)
+	}
+	if a := rel.FindAsset(assetName + ".sha256"); a == nil {
+		t.Fatalf("missing sidecar sha256 asset in %+v", rel.Assets)
+	}
+	if a := rel.FindAsset("checksums.txt"); a == nil {
+		t.Fatalf("missing checksums.txt asset in %+v", rel.Assets)
+	}
+}
+
+func TestWindowsRelaunchScriptWaitsForPIDAndEscapesPath(t *testing.T) {
+	script := windowsRelaunchScript(12345, 2, `C:\Users\O'Brien\Clowder AI\clowder-desktop.exe`)
+	if !bytes.Contains([]byte(script), []byte("Get-Process -Id 12345")) {
+		t.Fatalf("script missing PID wait: %s", script)
+	}
+	if !bytes.Contains([]byte(script), []byte("Start-Sleep -Seconds 2")) {
+		t.Fatalf("script missing delay: %s", script)
+	}
+	if !bytes.Contains([]byte(script), []byte(`'C:\Users\O''Brien\Clowder AI\clowder-desktop.exe'`)) {
+		t.Fatalf("script did not escape single quote in path: %s", script)
+	}
+	if bytes.Contains([]byte(script), []byte("timeout")) {
+		t.Fatalf("script must not rely on cmd timeout: %s", script)
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -158,6 +159,69 @@ func TestDetectInstallPlan(t *testing.T) {
 	_, agyPlan := DetectInstallPlan(context.Background(), defs["antigravity"], agyBin, "1.5.31")
 	if agyPlan != nil {
 		t.Fatalf("antigravity plan = %#v, want nil", agyPlan)
+	}
+
+	// 7. Devin Windows official installer layout (%LOCALAPPDATA%\devin\cli\bin\devin.exe)
+	devinWin := filepath.Join(tmp, "AppData", "Local", "devin", "cli", "bin", "devin.exe")
+	mustWriteFile(t, devinWin, "bin")
+	_, devinPlan := DetectInstallPlan(context.Background(), defs["devin"], devinWin, "3000.14.30821")
+	if devinPlan == nil || devinPlan.Via != "self" || !strings.HasSuffix(devinPlan.CommandString(), " update") {
+		t.Fatalf("devin windows self plan = %#v", devinPlan)
+	}
+
+	// 8. Claude WinGet package layout
+	origWinGet := resolveWinGetBinFn
+	t.Cleanup(func() { resolveWinGetBinFn = origWinGet })
+	resolveWinGetBinFn = func() (string, bool) { return "winget", true }
+	claudeWG := filepath.Join(tmp, "AppData", "Local", "Microsoft", "WinGet", "Packages", "Anthropic.ClaudeCode_Microsoft.Winget.Source_8wekyb3d8bbwe", "claude.exe")
+	mustWriteFile(t, claudeWG, "bin")
+	_, claudeWGPlan := DetectInstallPlan(context.Background(), defs["claude"], claudeWG, "2.1.334")
+	if claudeWGPlan == nil || claudeWGPlan.Via != "winget" || claudeWGPlan.Pkg != "Anthropic.ClaudeCode" || !strings.Contains(claudeWGPlan.CommandString(), "winget upgrade --id Anthropic.ClaudeCode") {
+		t.Fatalf("claude winget plan = %#v", claudeWGPlan)
+	}
+
+	// 9. Windows mise unwrapped npm shim (bin = mise/shims/pi.exe, real = mise/installs/node/24.21.0/pi)
+	if stripShimExt("pi.exe") != "pi" || stripShimExt("dsh.CMD") != "dsh" || stripShimExt("claude") != "claude" {
+		t.Fatalf("unexpected stripShimExt behavior")
+	}
+	miseNodeDir := filepath.Join(tmp, "mise", "installs", "node", "24.21.0")
+	miseRealShim := filepath.Join(miseNodeDir, "pi")
+	mustWriteFile(t, miseRealShim, "#!/bin/sh\nexec node \"$basedir/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js\" \"$@\"\n")
+	mustWriteFile(t, filepath.Join(miseNodeDir, "npm.cmd"), "@echo off\n")
+	mustWriteFile(t, filepath.Join(miseNodeDir, "node_modules", "@earendil-works", "pi-coding-agent", "package.json"), `{"version":"1.9.1"}`)
+	miseBin := filepath.Join(tmp, "mise", "shims", "pi.exe")
+	mustWriteFile(t, miseBin, "MZ-binary-shim")
+	if v := npmPackageVersion(miseRealShim, defs["pi"].NPM); v != "1.9.1" {
+		t.Fatalf("npmPackageVersion(shim) = %q, want 1.9.1", v)
+	}
+	if modDir := findNodeModulesForShim(miseRealShim, "@earendil-works/pi-coding-agent"); modDir == "" {
+		t.Fatalf("findNodeModulesForShim returned empty for %s", miseRealShim)
+	}
+	// Directly test planFromNodeModules when realPath is the unwrapped shim and bin is the opaque .exe shim.
+	p := planFromNodeModules(context.Background(), "@earendil-works/pi-coding-agent", false, miseBin, filepath.ToSlash(miseRealShim), []string{"mise", "reshim"}, "mise")
+	if goruntime.GOOS == "windows" && p == nil {
+		t.Fatalf("expected non-nil mise npm plan on windows")
+	}
+	if p != nil && (p.Via != "npm" || p.ViaLabel != "npm · mise" || p.Pkg != "@earendil-works/pi-coding-agent") {
+		t.Fatalf("unexpected mise npm plan = %#v", p)
+	}
+}
+
+func TestParseWinGetListLatest(t *testing.T) {
+	updatableOut := "\r\nName        Id                   Version Available Source\r\n" +
+		"---------------------------------------------------------\r\n" +
+		"Claude Code Anthropic.ClaudeCode 2.1.334 2.1.345   winget\r\n"
+	got, err := parseWinGetListLatest(updatableOut, "Anthropic.ClaudeCode")
+	if err != nil || got != "2.1.345" {
+		t.Fatalf("parseWinGetListLatest(updatable) = %q, %v; want 2.1.345", got, err)
+	}
+
+	upToDateOut := "名称        ID                   版本    源\n" +
+		"--------------------------------------------\n" +
+		"Claude Code Anthropic.ClaudeCode 2.1.345 winget\n"
+	got, err = parseWinGetListLatest(upToDateOut, "Anthropic.ClaudeCode")
+	if err != nil || got != "2.1.345" {
+		t.Fatalf("parseWinGetListLatest(up-to-date) = %q, %v; want 2.1.345", got, err)
 	}
 }
 

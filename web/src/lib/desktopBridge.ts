@@ -280,8 +280,9 @@ export async function fetchDesktopUpdateStatus(): Promise<UpdateStatus | null> {
   }
 }
 
-export async function checkDesktopUpdate(): Promise<UpdateStatus | null> {
-  const res = await bridgeFetch("/update/check", { method: "POST" });
+export async function checkDesktopUpdate(automatic = false): Promise<UpdateStatus | null> {
+  const path = automatic ? "/update/check?automatic=1" : "/update/check";
+  const res = await bridgeFetch(path, { method: "POST" });
   if (!res || !res.ok) return null;
   try {
     return (await res.json()) as UpdateStatus;
