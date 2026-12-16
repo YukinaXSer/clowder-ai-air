@@ -70,6 +70,7 @@ interface SidebarProps {
   onArchiveTopic: (t: Topic) => void;
   onUnarchiveTopic?: (t: Topic) => void;
   onOpenSettings: () => void;
+  cliUpdatableCount?: number;
   onOpenSearch: (initialQuery?: string) => void;
   archiveToast?: { topicId: string; title: string } | null;
   onUndoArchive?: (topicId: string) => void;
@@ -118,6 +119,7 @@ export function Sidebar({
   onArchiveTopic,
   onUnarchiveTopic,
   onOpenSettings,
+  cliUpdatableCount = 0,
   onOpenSearch,
   archiveToast = null,
   onUndoArchive,
@@ -934,11 +936,16 @@ export function Sidebar({
         <button
           type="button"
           className="icon-btn sb-settings-btn"
-          title="设置（通用 · 成员 · 账号 · 外部事件）"
+          title={
+            cliUpdatableCount > 0
+              ? `设置（${cliUpdatableCount} 个 CLI 有新版本）`
+              : "设置（通用 · 成员 · 账号 · CLI 工具 · 外部事件）"
+          }
           aria-label="设置"
           onClick={onOpenSettings}
         >
           <Settings size={15} />
+          {cliUpdatableCount > 0 && <span className="sb-settings-dot" aria-hidden="true" />}
         </button>
       </div>
 

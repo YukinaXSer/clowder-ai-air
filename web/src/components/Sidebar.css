@@ -659,9 +659,21 @@ body.is-dragging-topic * {
 }
 
 .sb-settings-btn {
+  position: relative;
   width: 32px;
   height: 32px;
   border-radius: 8px;
+}
+
+.sb-settings-dot {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--blue);
+  box-shadow: 0 0 0 1.5px var(--shell);
 }
 
 .archive-toast {

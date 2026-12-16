@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   EMPTY_TOPIC_TABS,
   makeFileCenterTab,
@@ -27,6 +27,7 @@ import { syncDetectedHarnesses } from "./components/AgentAvatar";
 import { SettingsModal, type SettingsTab, type ThemePref } from "./components/SettingsModal";
 import { Sidebar } from "./components/Sidebar";
 import { UpdateNotice } from "./components/UpdateNotice";
+import { getCLIUpdateState, subscribeCLIUpdateState } from "./lib/cliUpdate";
 import { UsagePage } from "./components/UsagePage";
 import { WorksLibrary } from "./components/WorksLibrary";
 import { type BrowsingWorktree } from "./components/WorktreePopover";
@@ -227,6 +228,12 @@ export function App() {
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>("general");
+  const cliUpdateView = useSyncExternalStore(
+    subscribeCLIUpdateState,
+    getCLIUpdateState,
+    getCLIUpdateState,
+  );
+  const cliUpdatableCount = cliUpdateView.snapshot.updatableCount ?? 0;
   const [loginRequest, setLoginRequest] = useState<HarnessLoginRequest | null>(null);
   const [harnessesRefreshTick, setHarnessesRefreshTick] = useState(0);
   const [harnesses, setHarnesses] = useState<DetectedHarness[]>([]);
@@ -1320,6 +1327,7 @@ export function App() {
           setSettingsInitialTab("general");
           setSettingsOpen(true);
         }}
+        cliUpdatableCount={cliUpdatableCount}
         onOpenSearch={(q = "") => {
           setSearchInitialQuery(q);
           setSearchOpen(true);
@@ -1603,7 +1611,12 @@ export function App() {
         />
       )}
 
-      <UpdateNotice />
+      <UpdateNotice
+        onOpenCLISettings={() => {
+          setSettingsInitialTab("cli");
+          setSettingsOpen(true);
+        }}
+      />
     </div>
     </UIStyleContext.Provider>
   );

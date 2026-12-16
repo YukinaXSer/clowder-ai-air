@@ -1,0 +1,389 @@
+package cliupdate
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/liu-zhengdong/clowder-ai/internal/runtime"
+)
+
+// TestAllBuiltinHarnessesCLIUpdateParity enforces the AGENTS.md cross-CLI parity redline:
+// every built-in CLI in runtime.BuiltinSpecs() MUST have a registered CLI update spec
+// in cliupdate.BuiltinSpecs(), with no omissions or stale orphan entries.
+func TestAllBuiltinHarnessesCLIUpdateParity(t *testing.T) {
+	base := runtime.BuiltinSpecs()
+	defs := builtinSpecDefs()
+	specs := BuiltinSpecs()
+
+	if len(specs) != len(base) {
+		t.Fatalf("cliupdate.BuiltinSpecs() len=%d, want %d (matching runtime.BuiltinSpecs())", len(specs), len(base))
+	}
+
+	seen := make(map[string]bool, len(base))
+	for i, b := range base {
+		seen[b.ID] = true
+		if _, ok := defs[b.ID]; !ok {
+			t.Errorf("built-in harness %q (%s) missing from cliupdate.builtinSpecDefs()", b.ID, b.Label)
+			continue
+		}
+		sp := specs[i]
+		if sp.ID != b.ID {
+			t.Errorf("spec[%d].ID = %q, want canonical order %q", i, sp.ID, b.ID)
+		}
+		if strings.TrimSpace(sp.Label) == "" {
+			t.Errorf("spec %q has empty Label", sp.ID)
+		}
+		if strings.TrimSpace(sp.InstallHint) == "" {
+			t.Errorf("spec %q has empty InstallHint", sp.ID)
+		}
+	}
+
+	for id := range defs {
+		if !seen[id] {
+			t.Errorf("orphan cliupdate spec %q is not present in runtime.BuiltinSpecs()", id)
+		}
+	}
+}
+
+func TestVersionComparisonAndParsing(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want string
+	}{
+		{"claude 2.1.341 (Claude Code)", "2.1.341"},
+		{"\x1b[32mcodex-cli v0.177.1\x1b[0m", "0.177.1"},
+		{"1.0.87-rc.1", "1.0.87-rc.1"},
+		{"no version here", ""},
+	}
+	for _, tc := range cases {
+		if got := ParseVersion(tc.raw); got != tc.want {
+			t.Errorf("ParseVersion(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+
+	cmpCases := []struct {
+		a, b string
+		want bool
+	}{
+		{"2.1.348", "2.1.341", true},
+		{"2.1.341", "2.1.348", false},
+		{"2.1.341", "2.1.341", false},
+		{"1.0.87", "1.0.87-rc.1", true},
+		{"1.0.87-rc.1", "1.0.87", false},
+		{"1.0.87-rc.10", "1.0.87-rc.2", true},
+		{"v0.179.0", "0.177.1", true},
+		{"", "1.0.0", false},
+	}
+	for _, tc := range cmpCases {
+		if got := Newer(tc.a, tc.b); got != tc.want {
+			t.Errorf("Newer(%q, %q) = %v, want %v", tc.a, tc.b, got, tc.want)
+		}
+	}
+}
+
+func TestDetectInstallPlan(t *testing.T) {
+	tmp := t.TempDir()
+	defs := builtinSpecDefs()
+
+	// 1. Claude self-installer layout
+	claudeReal := filepath.Join(tmp, ".local", "share", "claude", "versions", "2.1.341", "claude")
+	mustWriteFile(t, claudeReal, "#!/bin/sh\n")
+	claudeSpec := defs["claude"]
+	_, plan := DetectInstallPlan(context.Background(), claudeSpec, claudeReal, "2.1.341")
+	if plan == nil || plan.Via != "self" || plan.Pkg != "@anthropic-ai/claude-code" || plan.CommandString() != "claude update" {
+		t.Fatalf("claude self plan = %#v", plan)
+	}
+
+	// 2. Codex Homebrew Cask layout
+	brewPrefix := filepath.Join(tmp, "homebrew")
+	brewBin := filepath.Join(brewPrefix, "bin", "brew")
+	mustWriteFile(t, brewBin, "#!/bin/sh\n")
+	codexReal := filepath.Join(brewPrefix, "Caskroom", "codex", "0.177.1", "bin", "codex")
+	mustWriteFile(t, codexReal, "#!/bin/sh\n")
+	codexSpec := defs["codex"]
+	_, plan = DetectInstallPlan(context.Background(), codexSpec, codexReal, "0.177.1")
+	if plan == nil || plan.Via != "brew" || !plan.Cask || plan.Pkg != "codex" || plan.CommandString() != "brew upgrade --cask codex" {
+		t.Fatalf("codex brew plan = %#v", plan)
+	}
+
+	// 3. DeepSeek npm install inside node_modules
+	nodePrefix := filepath.Join(tmp, "node-env")
+	npmBin := filepath.Join(nodePrefix, "bin", "npm")
+	mustWriteFile(t, npmBin, "#!/bin/sh\necho 10.9.0\n")
+	_ = os.Chmod(npmBin, 0o755)
+	dshEntry := filepath.Join(nodePrefix, "lib", "node_modules", "@deepseek-ai", "dsh", "lib", "bin.js")
+	mustWriteFile(t, dshEntry, "#!/usr/bin/env node\n")
+	mustWriteFile(t, filepath.Join(nodePrefix, "lib", "node_modules", "@deepseek-ai", "dsh", "package.json"), `{"version":"1.4.2"}`)
+	dshSpec := defs["deepseek"]
+	_, plan = DetectInstallPlan(context.Background(), dshSpec, dshEntry, "1.4.2")
+	if plan == nil || plan.Via != "npm" || plan.Pkg != "@deepseek-ai/dsh" {
+		t.Fatalf("deepseek npm plan = %#v", plan)
+	}
+	if v := npmPackageVersion(dshEntry, dshSpec.NPM); v != "1.4.2" {
+		t.Fatalf("npmPackageVersion = %q, want 1.4.2", v)
+	}
+
+	// 4. OpenCode v1 vs v2 line routing
+	ocBin := filepath.Join(tmp, ".opencode", "bin", "opencode")
+	mustWriteFile(t, ocBin, "#!/bin/sh\n")
+	ocSpec := defs["opencode"]
+	_, planV1 := DetectInstallPlan(context.Background(), ocSpec, ocBin, "1.19.0")
+	_, planV2 := DetectInstallPlan(context.Background(), ocSpec, ocBin, "2.2.0")
+	if planV1 == nil || planV1.Pkg != "opencode-ai" {
+		t.Fatalf("opencode v1 plan = %#v, want opencode-ai", planV1)
+	}
+	if planV2 == nil || planV2.Pkg != "@opencode/cli" {
+		t.Fatalf("opencode v2 plan = %#v, want @opencode/cli", planV2)
+	}
+
+	// 5. Antigravity custom binary -> nil plan (self-managed)
+	agyBin := filepath.Join(tmp, ".local", "bin", "agy")
+	mustWriteFile(t, agyBin, "#!/bin/sh\n")
+	_, agyPlan := DetectInstallPlan(context.Background(), defs["antigravity"], agyBin, "1.5.31")
+	if agyPlan != nil {
+		t.Fatalf("antigravity plan = %#v, want nil", agyPlan)
+	}
+}
+
+func TestManagerCheckAndSingleUpgradeWithWorkingGuard(t *testing.T) {
+	var currentVer atomic.Value
+	currentVer.Store("0.177.1")
+	updatedNotified := ""
+	working := map[string][]WorkingTopicRef{
+		"codex": {{TopicID: "tp_1", Title: "额度卡片时间滑块与配速", AgentID: "codex", AgentName: "砚砚"}},
+	}
+
+	specs := []Spec{
+		{ID: "codex", Label: "Codex", Binary: "codex", InstallHint: "npm i -g @openai/codex"},
+	}
+	mgr := NewManager(Options{
+		Specs: specs,
+		WorkingTopicsFn: func(context.Context) map[string][]WorkingTopicRef {
+			return working
+		},
+		OnUpdated: func(id string) { updatedNotified = id },
+	})
+	mgr.resolveBinFn = func(sp Spec) (string, bool) { return "/fake/bin/codex", true }
+	mgr.detectPlanFn = func(_ context.Context, sp Spec, bin, _ string) (string, *InstallPlan) {
+		return bin, &InstallPlan{
+			Via:      "brew",
+			ViaLabel: "Homebrew Cask",
+			Pkg:      "codex",
+			Cask:     true,
+			Cmd:      []string{"brew", "upgrade", "--cask", "codex"},
+		}
+	}
+	mgr.probeVersionFn = func(_ context.Context, _ string, _ []string) (string, int, error) {
+		return "codex " + currentVer.Load().(string), 0, nil
+	}
+	mgr.latestFn = func(_ context.Context, _ Spec, _ *InstallPlan) (string, error) {
+		return "0.179.0", nil
+	}
+	mgr.runCmdFn = func(_ context.Context, cmd []string, _ []string) ([]byte, error) {
+		currentVer.Store("0.179.0")
+		return []byte("upgraded"), nil
+	}
+
+	snap := mgr.CheckAll(context.Background(), true)
+	if snap.UpdatableCount != 1 || len(snap.CLIs) != 1 || !snap.CLIs[0].UpdateAvailable {
+		t.Fatalf("unexpected CheckAll snapshot: %+v", snap)
+	}
+	if len(snap.CLIs[0].WorkingTopics) != 1 {
+		t.Fatalf("expected working topics attached, got %+v", snap.CLIs[0].WorkingTopics)
+	}
+
+	// Without force -> blocked by WorkingTopicsError
+	_, err := mgr.UpdateOne(context.Background(), "codex", false)
+	var wtErr *WorkingTopicsError
+	if !errors.As(err, &wtErr) || len(wtErr.Topics) != 1 {
+		t.Fatalf("expected WorkingTopicsError, got %v", err)
+	}
+
+	// With force -> succeeds and notifies OnUpdated
+	after, err := mgr.UpdateOne(context.Background(), "codex", true)
+	if err != nil {
+		t.Fatalf("forced UpdateOne failed: %v", err)
+	}
+	if after.Version != "0.179.0" || after.UpdateAvailable {
+		t.Fatalf("after upgrade = %+v", after)
+	}
+	if updatedNotified != "codex" {
+		t.Fatalf("OnUpdated got %q, want codex", updatedNotified)
+	}
+}
+
+func TestManagerUpdateAllSerialAndSkipWorking(t *testing.T) {
+	vers := map[string]string{
+		"claude":   "2.1.341",
+		"codex":    "0.177.1",
+		"deepseek": "1.4.2",
+	}
+	latests := map[string]string{
+		"claude":   "2.1.348",
+		"codex":    "0.179.0",
+		"deepseek": "1.5.0",
+	}
+	var inFlight atomic.Int32
+	var maxConcurrent atomic.Int32
+
+	specs := []Spec{
+		{ID: "claude", Label: "Claude Code", Binary: "claude", InstallHint: "claude"},
+		{ID: "codex", Label: "Codex", Binary: "codex", InstallHint: "codex"},
+		{ID: "deepseek", Label: "DeepSeek (DSH)", Binary: "dsh", InstallHint: "dsh"},
+	}
+	mgr := NewManager(Options{
+		Specs: specs,
+		WorkingTopicsFn: func(context.Context) map[string][]WorkingTopicRef {
+			return map[string][]WorkingTopicRef{
+				"codex": {{TopicID: "t1", Title: "正在跑实验"}},
+			}
+		},
+	})
+	mgr.resolveBinFn = func(sp Spec) (string, bool) { return "/fake/" + sp.ID, true }
+	mgr.detectPlanFn = func(_ context.Context, sp Spec, bin, _ string) (string, *InstallPlan) {
+		return bin, &InstallPlan{Via: "self", ViaLabel: "官方安装", Pkg: sp.ID, Cmd: []string{sp.Binary, "update"}}
+	}
+	mgr.probeVersionFn = func(_ context.Context, bin string, _ []string) (string, int, error) {
+		id := filepath.Base(bin)
+		return vers[id], 0, nil
+	}
+	mgr.latestFn = func(_ context.Context, sp Spec, _ *InstallPlan) (string, error) {
+		return latests[sp.ID], nil
+	}
+	mgr.runCmdFn = func(_ context.Context, cmd []string, _ []string) ([]byte, error) {
+		cur := inFlight.Add(1)
+		if cur > maxConcurrent.Load() {
+			maxConcurrent.Store(cur)
+		}
+		time.Sleep(15 * time.Millisecond)
+		defer inFlight.Add(-1)
+		if cmd[0] == "dsh" {
+			return []byte("npm error ETIMEDOUT\nregistry unreachable"), errors.New("exit status 1")
+		}
+		if cmd[0] == "claude" {
+			vers["claude"] = "2.1.348"
+		}
+		return []byte("ok"), nil
+	}
+
+	mgr.CheckAll(context.Background(), true)
+	snap := mgr.UpdateAll(context.Background(), false)
+
+	if maxConcurrent.Load() > 1 {
+		t.Fatalf("UpdateAll ran concurrently: max=%d", maxConcurrent.Load())
+	}
+	if snap.Batch == nil || snap.Batch.Running {
+		t.Fatalf("expected completed batch, got %+v", snap.Batch)
+	}
+	if len(snap.Batch.Changed) != 1 || !strings.Contains(snap.Batch.Changed[0], "2.1.341 → 2.1.348") {
+		t.Fatalf("batch.Changed = %+v", snap.Batch.Changed)
+	}
+	if len(snap.Batch.Skipped) != 1 || !strings.Contains(snap.Batch.Skipped[0], "Codex") {
+		t.Fatalf("batch.Skipped = %+v", snap.Batch.Skipped)
+	}
+	if len(snap.Batch.Failed) != 1 || snap.Batch.Failed[0].ID != "deepseek" {
+		t.Fatalf("batch.Failed = %+v", snap.Batch.Failed)
+	}
+}
+
+func TestManagerNPMOptionalDepAutoMend(t *testing.T) {
+	broken := true
+	mendSeen := false
+	specs := []Spec{
+		{ID: "claude", Label: "Claude Code", Binary: "claude", NPM: []string{"@anthropic-ai/claude-code"}, InstallHint: "npm"},
+	}
+	mgr := NewManager(Options{Specs: specs})
+	mgr.resolveBinFn = func(sp Spec) (string, bool) { return "/fake/claude", true }
+	mgr.detectPlanFn = func(_ context.Context, sp Spec, bin, _ string) (string, *InstallPlan) {
+		return bin, &InstallPlan{
+			Via:      "npm",
+			ViaLabel: "npm",
+			Pkg:      "@anthropic-ai/claude-code",
+			Cmd:      []string{"npm", "install", "-g", "--prefix", "/fake", "@anthropic-ai/claude-code@latest"},
+		}
+	}
+	ver := "2.1.341"
+	mgr.probeVersionFn = func(_ context.Context, _ string, _ []string) (string, int, error) {
+		if ver == "2.1.348" && broken {
+			return "claude native binary not installed", 1, errors.New("exit status 1")
+		}
+		return ver, 0, nil
+	}
+	mgr.latestFn = func(_ context.Context, _ Spec, _ *InstallPlan) (string, error) { return "2.1.348", nil }
+	mgr.runCmdFn = func(_ context.Context, cmd []string, _ []string) ([]byte, error) {
+		for _, a := range cmd {
+			if a == "--include=optional" {
+				mendSeen = true
+				broken = false
+			}
+		}
+		ver = "2.1.348"
+		return []byte("added 1 package"), nil
+	}
+
+	mgr.CheckAll(context.Background(), true)
+	after, err := mgr.UpdateOne(context.Background(), "claude", true)
+	if err != nil {
+		t.Fatalf("expected auto-mend to succeed, got %v", err)
+	}
+	if !mendSeen || after.Version != "2.1.348" {
+		t.Fatalf("mendSeen=%v after=%+v", mendSeen, after)
+	}
+}
+
+func TestRegistryFetchers(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/@openai/codex/latest":
+			_, _ = w.Write([]byte(`{"version":"0.179.0"}`))
+		case "/kimi-cli/json":
+			_, _ = w.Write([]byte(`{"info":{"version":"0.24.1"}}`))
+		case "/stable":
+			_, _ = w.Write([]byte("1.0.115\n"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	oldNPM, oldPyPI, oldGrok := npmDefaultRegistry, pypiBaseURL, grokReleaseBases
+	t.Cleanup(func() {
+		npmDefaultRegistry = oldNPM
+		pypiBaseURL = oldPyPI
+		grokReleaseBases = oldGrok
+	})
+	t.Setenv("NPM_CONFIG_REGISTRY", srv.URL)
+	pypiBaseURL = srv.URL
+	grokReleaseBases = []string{srv.URL + "/"}
+
+	v, err := fetchNPMLatest(context.Background(), srv.Client(), "@openai/codex")
+	if err != nil || v != "0.179.0" {
+		t.Fatalf("fetchNPMLatest = %q, %v", v, err)
+	}
+	v, err = fetchPyPILatest(context.Background(), srv.Client(), "kimi-cli")
+	if err != nil || v != "0.24.1" {
+		t.Fatalf("fetchPyPILatest = %q, %v", v, err)
+	}
+	v, err = fetchGrokLatest(context.Background(), srv.Client())
+	if err != nil || v != "1.0.115" {
+		t.Fatalf("fetchGrokLatest = %q, %v", v, err)
+	}
+}
+
+func mustWriteFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}

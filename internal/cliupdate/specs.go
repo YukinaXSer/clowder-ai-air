@@ -1,0 +1,973 @@
+package cliupdate
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	goruntime "runtime"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf16"
+
+	"github.com/liu-zhengdong/clowder-ai/internal/runtime"
+)
+
+// Spec defines how a built-in CLI harness is published, detected for install method,
+// checked for latest version, and upgraded in place.
+// Every ID in runtime.BuiltinSpecs() MUST have a matching Spec in BuiltinSpecs()
+// (enforced by TestAllBuiltinHarnessesCLIUpdateParity).
+type Spec struct {
+	ID          string
+	Label       string
+	Binary      string
+	Color       string
+	InstallHint string
+
+	// Package ecosystems where this CLI is published (primary first).
+	NPM     []string
+	Brew    []string
+	PyPI    string // uv tool / pipx package name (e.g. "kimi-cli")
+	Scripts bool   // npm package requires postinstall scripts to install native binary
+	Target  bool   // vendor self-updater accepts explicit target version argument
+
+	// SkipVersionProbe avoids invoking `<bin> --version` when doing so can hang or boot an agent.
+	SkipVersionProbe bool
+
+	// ResolveBinary overrides default runtime.ResolveCLIBinary lookup when needed.
+	ResolveBinary func() (string, bool)
+
+	// SelfCmd returns the vendor self-updater command when the resolved binary came from
+	// the vendor's own installer; nil when not a self-updatable installation.
+	SelfCmd func(bin, realSlash string) []string
+
+	// LinePackage picks the npm package corresponding to an installed version line
+	// (e.g. OpenCode 1.x -> opencode-ai, 2.x -> @opencode/cli).
+	LinePackage func(version string) string
+
+	// LatestFunc overrides registry lookup for self-updaters not published on npm/PyPI.
+	LatestFunc func(ctx context.Context, client *http.Client) (string, error)
+}
+
+// BuiltinSpecs returns update specs for every built-in CLI harness in canonical
+// runtime.BuiltinSpecs() order.
+func BuiltinSpecs() []Spec {
+	base := runtime.BuiltinSpecs()
+	byID := builtinSpecDefs()
+	out := make([]Spec, 0, len(base))
+	for _, b := range base {
+		sp, ok := byID[b.ID]
+		if !ok {
+			continue
+		}
+		sp.ID = b.ID
+		sp.Label = b.Label
+		sp.Binary = b.Binary
+		sp.Color = b.Color
+		sp.SkipVersionProbe = b.SkipVersionProbe
+		sp.ResolveBinary = b.ResolveBinary
+		out = append(out, sp)
+	}
+	return out
+}
+
+func builtinSpecDefs() map[string]Spec {
+	return map[string]Spec{
+		"claude": {
+			NPM:         []string{"@anthropic-ai/claude-code"},
+			Brew:        []string{"claude-code", "claude-code@latest"},
+			Scripts:     true,
+			InstallHint: "curl -fsSL https://claude.ai/install.sh | bash",
+			SelfCmd: func(bin, realSlash string) []string {
+				lower := strings.ToLower(realSlash)
+				if strings.Contains(lower, "/.local/share/claude/versions/") ||
+					strings.Contains(lower, "/.claude/local/") ||
+					strings.HasSuffix(lower, "/.local/bin/claude.exe") {
+					return []string{bin, "update"}
+				}
+				return nil
+			},
+		},
+		"codex": {
+			NPM:         []string{"@openai/codex"},
+			Brew:        []string{"codex"},
+			InstallHint: "npm install -g @openai/codex",
+			SelfCmd: func(bin, realSlash string) []string {
+				lower := strings.ToLower(realSlash)
+				if strings.Contains(lower, "/.codex/packages/standalone/") {
+					return []string{bin, "update"}
+				}
+				return nil
+			},
+		},
+		"antigravity": {
+			// Antigravity CLI manages its own binary lifecycle outside npm/brew;
+			// surface installed version honestly without offering an unverified updater.
+			InstallHint: "请通过 Antigravity 官方安装包安装 agy CLI",
+		},
+		"pi": {
+			NPM:         []string{"@earendil-works/pi-coding-agent", "@mariozechner/pi-coding-agent"},
+			Brew:        []string{"pi-coding-agent"},
+			InstallHint: "npm install -g @mariozechner/pi-coding-agent",
+		},
+		"kimi": {
+			PyPI:        "kimi-cli",
+			InstallHint: "uv tool install kimi-cli",
+		},
+		"opencode": {
+			NPM:         []string{"@opencode/cli", "opencode-ai"},
+			Brew:        []string{"opencode", "opencode-v2"},
+			Scripts:     true,
+			Target:      true,
+			InstallHint: "brew install opencode",
+			LinePackage: func(v string) string {
+				v = strings.TrimPrefix(strings.TrimSpace(v), "v")
+				if v == "" {
+					return ""
+				}
+				majorStr, _, _ := strings.Cut(v, ".")
+				n, err := strconv.Atoi(majorStr)
+				if err != nil {
+					return ""
+				}
+				if n < 2 {
+					return "opencode-ai"
+				}
+				return "@opencode/cli"
+			},
+			SelfCmd: func(bin, realSlash string) []string {
+				if strings.Contains(strings.ToLower(realSlash), "/.opencode/bin/") {
+					return []string{bin, "upgrade"}
+				}
+				return nil
+			},
+		},
+		"deepseek": {
+			NPM:         []string{"@deepseek-ai/dsh"},
+			InstallHint: "npm install -g @deepseek-ai/dsh",
+		},
+		"grok": {
+			Brew:        []string{"grok-build"},
+			InstallHint: "curl -fsSL https://x.ai/cli/install.sh | sh",
+			SelfCmd: func(bin, realSlash string) []string {
+				lower := strings.ToLower(realSlash)
+				if strings.Contains(lower, "/.grok/bin/") || strings.Contains(lower, "/.grok/downloads/") {
+					return []string{bin, "update"}
+				}
+				return nil
+			},
+			LatestFunc: fetchGrokLatest,
+		},
+		"devin": {
+			InstallHint: "curl -fsSL https://cli.devin.ai/install.sh | sh",
+			SelfCmd: func(bin, realSlash string) []string {
+				lower := strings.ToLower(realSlash)
+				if strings.Contains(lower, "/.local/share/devin/cli/") {
+					return []string{bin, "update"}
+				}
+				return nil
+			},
+		},
+		"gemini": {
+			NPM:         []string{"@google/gemini-cli"},
+			Brew:        []string{"gemini-cli"},
+			InstallHint: "npm install -g @google/gemini-cli",
+		},
+	}
+}
+
+// InstallPlan describes how an installed CLI can be checked and upgraded.
+type InstallPlan struct {
+	Via       string   // "self" | "brew" | "npm" | "bun" | "pnpm" | "uv" | "pipx"
+	ViaLabel  string   // human-readable label (e.g. "官方安装", "Homebrew Cask", "npm · mise")
+	Pkg       string   // npm / brew / pypi package name
+	Cask      bool     // Homebrew cask vs formula
+	BrewBin   string   // resolved brew binary path
+	Prefix    string   // npm global prefix
+	PathFirst string   // bin directory to prepend on PATH (e.g. matching node dir)
+	Cmd       []string // command + args to execute upgrade
+	ReshimCmd []string // optional post-upgrade reshim (mise / asdf)
+	LatestFn  func(ctx context.Context, client *http.Client) (string, error)
+}
+
+// CommandString formats the upgrade command as a user would type it.
+func (p *InstallPlan) CommandString() string {
+	if p == nil || len(p.Cmd) == 0 {
+		return ""
+	}
+	parts := make([]string, len(p.Cmd))
+	parts[0] = filepath.Base(p.Cmd[0])
+	copy(parts[1:], p.Cmd[1:])
+	for i, s := range parts {
+		if strings.ContainsAny(s, " \t") {
+			parts[i] = strconv.Quote(s)
+		}
+	}
+	cmdStr := strings.Join(parts, " ")
+	if len(p.ReshimCmd) > 0 {
+		rParts := make([]string, len(p.ReshimCmd))
+		rParts[0] = filepath.Base(p.ReshimCmd[0])
+		copy(rParts[1:], p.ReshimCmd[1:])
+		cmdStr += " && " + strings.Join(rParts, " ")
+	}
+	return cmdStr
+}
+
+var (
+	brewPathRe = regexp.MustCompile(`/(Cellar|Caskroom)/([^/]+)/`)
+	ansiRe     = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
+	versionRe  = regexp.MustCompile(`(?:^|[^\w.])v?(\d+\.\d+(?:\.\d+)*(?:-[0-9A-Za-z][0-9A-Za-z.-]*)?)`)
+)
+
+// ParseVersion extracts the first semver-like token from command output.
+func ParseVersion(out string) string {
+	clean := ansiRe.ReplaceAllString(out, " ")
+	if m := versionRe.FindStringSubmatch(clean); m != nil {
+		return strings.TrimRight(m[1], ".-")
+	}
+	return ""
+}
+
+// Newer reports whether version a is strictly newer than version b.
+func Newer(a, b string) bool {
+	a = strings.TrimPrefix(strings.TrimSpace(a), "v")
+	b = strings.TrimPrefix(strings.TrimSpace(b), "v")
+	if a == "" || b == "" || a == b {
+		return false
+	}
+	an, apre, _ := strings.Cut(a, "-")
+	bn, bpre, _ := strings.Cut(b, "-")
+	x, y := strings.Split(an, "."), strings.Split(bn, ".")
+	for i := 0; i < len(x) || i < len(y); i++ {
+		var p, q int
+		if i < len(x) {
+			p, _ = strconv.Atoi(x[i])
+		}
+		if i < len(y) {
+			q, _ = strconv.Atoi(y[i])
+		}
+		if p != q {
+			return p > q
+		}
+	}
+	switch {
+	case apre == bpre:
+		return false
+	case apre == "":
+		return true
+	case bpre == "":
+		return false
+	default:
+		return preNewer(apre, bpre)
+	}
+}
+
+func preNewer(a, b string) bool {
+	x, y := strings.Split(a, "."), strings.Split(b, ".")
+	for i := 0; i < len(x) && i < len(y); i++ {
+		p, e1 := strconv.Atoi(x[i])
+		q, e2 := strconv.Atoi(y[i])
+		switch {
+		case e1 == nil && e2 == nil:
+			if p != q {
+				return p > q
+			}
+		case x[i] != y[i]:
+			return x[i] > y[i]
+		}
+	}
+	return len(x) > len(y)
+}
+
+// ResolveSpecBinary locates a CLI binary using the Spec's override or standard runtime resolver.
+func ResolveSpecBinary(sp Spec) (string, bool) {
+	if sp.ResolveBinary != nil {
+		return sp.ResolveBinary()
+	}
+	if sp.Binary != "" {
+		return runtime.ResolveCLIBinary(sp.Binary)
+	}
+	return "", false
+}
+
+// resolveRealAndShim resolves symlinks and version-manager shims (mise / asdf) to the real binary path.
+func resolveRealAndShim(ctx context.Context, bin string) (realPath string, reshim []string, mgrTag string) {
+	slashBin := filepath.ToSlash(bin)
+	lowerBin := strings.ToLower(slashBin)
+	base := filepath.Base(bin)
+
+	// Unwrap mise / asdf shim directories when encountered.
+	if strings.Contains(lowerBin, "/mise/shims/") {
+		if miseBin, ok := runtime.ResolveCLIBinary("mise"); ok {
+			reshim = []string{miseBin, "reshim"}
+			mgrTag = "mise"
+			if out, err := runShortOutput(ctx, miseBin, "which", base); err == nil {
+				if p := strings.TrimSpace(out); p != "" && fileExists(p) {
+					bin = p
+				}
+			}
+		}
+	} else if strings.Contains(lowerBin, "/.asdf/shims/") {
+		if asdfBin, ok := runtime.ResolveCLIBinary("asdf"); ok {
+			reshim = []string{asdfBin, "reshim"}
+			mgrTag = "asdf"
+			if out, err := runShortOutput(ctx, asdfBin, "which", base); err == nil {
+				if p := strings.TrimSpace(out); p != "" && fileExists(p) {
+					bin = p
+				}
+			}
+		}
+	}
+
+	real := bin
+	if r, err := filepath.EvalSymlinks(bin); err == nil && r != "" {
+		real = r
+	}
+	if abs, err := filepath.Abs(real); err == nil && abs != "" {
+		real = abs
+	}
+
+	lowerReal := strings.ToLower(filepath.ToSlash(real))
+	if mgrTag == "" {
+		switch {
+		case strings.Contains(lowerReal, "/mise/installs/"):
+			mgrTag = "mise"
+			if miseBin, ok := runtime.ResolveCLIBinary("mise"); ok {
+				reshim = []string{miseBin, "reshim"}
+			}
+		case strings.Contains(lowerReal, "/.asdf/installs/"):
+			mgrTag = "asdf"
+			if asdfBin, ok := runtime.ResolveCLIBinary("asdf"); ok {
+				reshim = []string{asdfBin, "reshim"}
+			}
+		case strings.Contains(lowerReal, "/.nvm/versions/"):
+			mgrTag = "nvm"
+		case strings.Contains(lowerReal, "/fnm/"):
+			mgrTag = "fnm"
+		}
+	}
+	return real, reshim, mgrTag
+}
+
+// DetectInstallPlan inspects where bin actually resides and determines how to upgrade it.
+// Returns nil when the installation method cannot be safely determined.
+func DetectInstallPlan(ctx context.Context, sp Spec, bin string, installedVer string) (realPath string, plan *InstallPlan) {
+	realPath, reshim, mgrTag := resolveRealAndShim(ctx, bin)
+	realSlash := filepath.ToSlash(realPath)
+
+	// 1. Vendor self-updater (highest priority when binary lives in vendor installer directory).
+	if sp.SelfCmd != nil {
+		if cmd := sp.SelfCmd(bin, realSlash); len(cmd) > 0 {
+			pkg := ""
+			if sp.LinePackage != nil && installedVer != "" {
+				pkg = sp.LinePackage(installedVer)
+			} else if len(sp.NPM) > 0 {
+				pkg = sp.NPM[0]
+			}
+			return realPath, &InstallPlan{
+				Via:      "self",
+				ViaLabel: "官方安装",
+				Pkg:      pkg,
+				Cmd:      cmd,
+				LatestFn: sp.LatestFunc,
+			}
+		}
+	}
+
+	// 2. Homebrew Formula or Cask (must come before node_modules since brew formulae can bundle node_modules).
+	if m := brewPathRe.FindStringSubmatch(realSlash); m != nil && containsString(sp.Brew, m[2]) {
+		if p := planFromBrew(realSlash, m); p != nil {
+			return realPath, p
+		}
+	}
+
+	// 3. Node package managers (npm, bun, pnpm).
+	for _, pkg := range sp.NPM {
+		if p := planFromNodeModules(ctx, pkg, sp.Scripts, bin, realSlash, reshim, mgrTag); p != nil {
+			return realPath, p
+		}
+	}
+
+	// 4. Python tool managers (uv tool / pipx) e.g. kimi-cli.
+	if sp.PyPI != "" {
+		if p := planFromPythonTool(sp.PyPI, bin, realSlash); p != nil {
+			return realPath, p
+		}
+	}
+
+	return realPath, nil
+}
+
+func planFromBrew(realSlash string, m []string) *InstallPlan {
+	idx := strings.Index(realSlash, m[0])
+	if idx < 0 {
+		return nil
+	}
+	prefix := realSlash[:idx]
+	brewBin := filepath.FromSlash(prefix + "/bin/brew")
+	if !fileExists(brewBin) {
+		var ok bool
+		if brewBin, ok = runtime.ResolveCLIBinary("brew"); !ok {
+			return nil
+		}
+	}
+	cask := m[1] == "Caskroom"
+	cmd := []string{brewBin, "upgrade", m[2]}
+	label := "Homebrew"
+	if cask {
+		cmd = []string{brewBin, "upgrade", "--cask", m[2]}
+		label = "Homebrew Cask"
+	}
+	return &InstallPlan{
+		Via:      "brew",
+		ViaLabel: label,
+		Pkg:      m[2],
+		Cask:     cask,
+		BrewBin:  brewBin,
+		Cmd:      cmd,
+	}
+}
+
+func planFromNodeModules(ctx context.Context, pkg string, scripts bool, bin, realSlash string, reshim []string, mgrTag string) *InstallPlan {
+	mark := "/node_modules/" + pkg + "/"
+	modules := ""
+	if i := strings.Index(realSlash, mark); i >= 0 {
+		modules = realSlash[:i] + "/node_modules"
+	} else if shimNamesPackage(bin, pkg) {
+		cand := filepath.ToSlash(filepath.Join(filepath.Dir(bin), "node_modules"))
+		if dirExists(filepath.Join(filepath.FromSlash(cand), filepath.FromSlash(pkg))) {
+			modules = cand
+		}
+	} else if !bunxNamesPackage(bin, pkg) {
+		return nil
+	}
+
+	lower := strings.ToLower(realSlash + "|" + filepath.ToSlash(bin))
+	switch {
+	case strings.Contains(lower, "/.bun/") || (modules == "" && bunxNamesPackage(bin, pkg)):
+		bunBin := filepath.Join(filepath.Dir(bin), exeName("bun"))
+		if !fileExists(bunBin) {
+			var ok bool
+			if bunBin, ok = runtime.ResolveCLIBinary("bun"); !ok {
+				return nil
+			}
+		}
+		cmd := []string{bunBin, "add", "-g"}
+		if scripts {
+			cmd = append(cmd, "--trust")
+		}
+		cmd = append(cmd, pkg+"@latest")
+		return &InstallPlan{
+			Via:      "bun",
+			ViaLabel: "bun",
+			Pkg:      pkg,
+			Cmd:      cmd,
+		}
+	case strings.Contains(lower, "/pnpm/") || strings.Contains(lower, "/.pnpm/"):
+		pnpmBin, ok := runtime.ResolveCLIBinary("pnpm")
+		if !ok {
+			return nil
+		}
+		cmd := []string{pnpmBin, "add", "-g"}
+		if scripts {
+			cmd = append(cmd, "--allow-build="+pkg)
+		}
+		cmd = append(cmd, pkg+"@latest")
+		return &InstallPlan{
+			Via:      "pnpm",
+			ViaLabel: "pnpm",
+			Pkg:      pkg,
+			Cmd:      cmd,
+		}
+	case strings.Contains(lower, "/.volta/") || strings.Contains(lower, "/yarn/") || strings.Contains(lower, "/.yarn/"):
+		return nil
+	}
+
+	if modules == "" {
+		return nil
+	}
+	modDir := filepath.FromSlash(modules)
+	prefix := filepath.Dir(modDir)
+	npmBin := filepath.Join(prefix, "npm.cmd")
+	if goruntime.GOOS != "windows" {
+		if filepath.Base(prefix) != "lib" {
+			return nil
+		}
+		prefix = filepath.Dir(prefix)
+		npmBin = filepath.Join(prefix, "bin", "npm")
+	}
+	if !isDirWritable(modDir) {
+		return nil
+	}
+	pathFirst := ""
+	if fileExists(npmBin) {
+		pathFirst = filepath.Dir(npmBin)
+	} else {
+		var ok bool
+		if npmBin, ok = runtime.ResolveCLIBinary("npm"); !ok {
+			return nil
+		}
+	}
+
+	cmd := []string{npmBin, "install", "-g", "--prefix", prefix}
+	if scripts && npmSupportsAllowScripts(ctx, npmBin, pathFirst) {
+		cmd = append(cmd, "--allow-scripts="+pkg)
+	}
+	cmd = append(cmd, pkg+"@latest")
+
+	label := "npm"
+	if mgrTag != "" {
+		label = "npm · " + mgrTag
+	}
+	return &InstallPlan{
+		Via:       "npm",
+		ViaLabel:  label,
+		Pkg:       pkg,
+		Prefix:    prefix,
+		PathFirst: pathFirst,
+		Cmd:       cmd,
+		ReshimCmd: reshim,
+	}
+}
+
+func planFromPythonTool(pkg, bin, realSlash string) *InstallPlan {
+	lower := strings.ToLower(realSlash + "|" + filepath.ToSlash(bin))
+	switch {
+	case strings.Contains(lower, "/uv/tools/") || strings.Contains(lower, "/.local/share/uv/"):
+		uvBin, ok := runtime.ResolveCLIBinary("uv")
+		if !ok {
+			return nil
+		}
+		return &InstallPlan{
+			Via:      "uv",
+			ViaLabel: "uv tool",
+			Pkg:      pkg,
+			Cmd:      []string{uvBin, "tool", "upgrade", pkg},
+		}
+	case strings.Contains(lower, "/pipx/venvs/"):
+		pipxBin, ok := runtime.ResolveCLIBinary("pipx")
+		if !ok {
+			return nil
+		}
+		return &InstallPlan{
+			Via:      "pipx",
+			ViaLabel: "pipx",
+			Pkg:      pkg,
+			Cmd:      []string{pipxBin, "upgrade", pkg},
+		}
+	}
+	// Some uv tool installs put a Python script in ~/.local/bin/<name> whose shebang points into /uv/tools/<pkg>/
+	if scriptHasMarker(bin, "/uv/tools/"+pkg+"/") || scriptHasMarker(bin, "\\uv\\tools\\"+pkg+"\\") {
+		if uvBin, ok := runtime.ResolveCLIBinary("uv"); ok {
+			return &InstallPlan{
+				Via:      "uv",
+				ViaLabel: "uv tool",
+				Pkg:      pkg,
+				Cmd:      []string{uvBin, "tool", "upgrade", pkg},
+			}
+		}
+	}
+	if scriptHasMarker(bin, "/pipx/venvs/"+pkg+"/") {
+		if pipxBin, ok := runtime.ResolveCLIBinary("pipx"); ok {
+			return &InstallPlan{
+				Via:      "pipx",
+				ViaLabel: "pipx",
+				Pkg:      pkg,
+				Cmd:      []string{pipxBin, "upgrade", pkg},
+			}
+		}
+	}
+	return nil
+}
+
+// npmPackageVersion reads the version field from the enclosing package.json when realPath
+// resides inside a node_modules/<pkg>/ directory (fast and avoids invoking --version).
+func npmPackageVersion(realPath string, pkgs []string) string {
+	slash := filepath.ToSlash(realPath)
+	for _, pkg := range pkgs {
+		mark := "/node_modules/" + pkg + "/"
+		i := strings.Index(slash, mark)
+		if i < 0 {
+			continue
+		}
+		pkgJSON := filepath.FromSlash(slash[:i] + mark + "package.json")
+		raw, err := os.ReadFile(pkgJSON)
+		if err != nil {
+			continue
+		}
+		var meta struct {
+			Version string `json:"version"`
+		}
+		if json.Unmarshal(raw, &meta) == nil && meta.Version != "" {
+			if v := ParseVersion(" " + meta.Version); v != "" {
+				return v
+			}
+		}
+	}
+	return ""
+}
+
+func npmSupportsAllowScripts(ctx context.Context, npmBin, pathFirst string) bool {
+	cmd := exec.CommandContext(ctx, npmBin, "--version")
+	cmd.Env = prependPathEnv(os.Environ(), pathFirst)
+	out, err := cmd.Output()
+	if err != nil {
+		return false
+	}
+	v := ParseVersion(string(out))
+	majorStr, _, _ := strings.Cut(v, ".")
+	major, err := strconv.Atoi(majorStr)
+	return err == nil && major >= 12
+}
+
+// ---- Registry latest-version fetchers ----
+
+var (
+	grokReleaseBases = []string{
+		"https://x.ai/cli/",
+		"https://storage.googleapis.com/grok-build-public-artifacts/cli/",
+	}
+	npmDefaultRegistry = "https://registry.npmjs.org"
+	pypiBaseURL        = "https://pypi.org/pypi"
+)
+
+func fetchNPMLatest(ctx context.Context, client *http.Client, pkg string) (string, error) {
+	registry := strings.TrimRight(resolveNPMRegistry(), "/")
+	escaped := url.PathEscape(pkg)
+	// Scoped packages like @anthropic-ai/claude-code accept both %2F and raw / on npm registries;
+	// keep @ and / clean for maximum mirror compatibility.
+	escaped = strings.ReplaceAll(escaped, "%40", "@")
+	escaped = strings.ReplaceAll(escaped, "%2F", "/")
+	endpoint := fmt.Sprintf("%s/%s/latest", registry, escaped)
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", "clowder-ai")
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("npm registry returned %s", resp.Status)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
+	if err != nil {
+		return "", err
+	}
+	var payload struct {
+		Version string `json:"version"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return "", err
+	}
+	v := ParseVersion(" " + payload.Version)
+	if v == "" {
+		return "", errors.New("npm registry response missing version")
+	}
+	return v, nil
+}
+
+func resolveNPMRegistry() string {
+	for _, key := range []string{"NPM_CONFIG_REGISTRY", "npm_config_registry"} {
+		if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+			return v
+		}
+	}
+	home, err := os.UserHomeDir()
+	if err == nil && home != "" {
+		if raw, err := os.ReadFile(filepath.Join(home, ".npmrc")); err == nil {
+			for _, line := range strings.Split(string(raw), "\n") {
+				line = strings.TrimSpace(line)
+				if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
+					continue
+				}
+				k, v, ok := strings.Cut(line, "=")
+				if ok && strings.EqualFold(strings.TrimSpace(k), "registry") {
+					v = strings.Trim(strings.TrimSpace(v), `"'`)
+					if strings.HasPrefix(v, "http://") || strings.HasPrefix(v, "https://") {
+						return v
+					}
+				}
+			}
+		}
+	}
+	return npmDefaultRegistry
+}
+
+func fetchBrewLatest(ctx context.Context, brewBin, pkg string, cask bool) (string, error) {
+	args := []string{"info", "--json=v2", pkg}
+	if cask {
+		args = []string{"info", "--json=v2", "--cask", pkg}
+	}
+	cmd := exec.CommandContext(ctx, brewBin, args...)
+	cmd.Env = append(os.Environ(), "HOMEBREW_NO_AUTO_UPDATE=1", "HOMEBREW_NO_ENV_HINTS=1")
+	out, err := cmd.Output()
+	if err != nil {
+		return "", err
+	}
+	var res struct {
+		Formulae []struct {
+			Versions struct {
+				Stable string `json:"stable"`
+			} `json:"versions"`
+		} `json:"formulae"`
+		Casks []struct {
+			Version string `json:"version"`
+		} `json:"casks"`
+	}
+	if err := json.Unmarshal(out, &res); err != nil {
+		return "", err
+	}
+	raw := ""
+	if len(res.Formulae) > 0 {
+		raw = res.Formulae[0].Versions.Stable
+	} else if len(res.Casks) > 0 {
+		raw, _, _ = strings.Cut(res.Casks[0].Version, ",")
+	}
+	v := ParseVersion(" " + raw)
+	if v == "" {
+		return "", errors.New("brew info missing version")
+	}
+	return v, nil
+}
+
+func fetchPyPILatest(ctx context.Context, client *http.Client, pkg string) (string, error) {
+	endpoint := fmt.Sprintf("%s/%s/json", strings.TrimRight(pypiBaseURL, "/"), url.PathEscape(pkg))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", "clowder-ai")
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("pypi returned %s", resp.Status)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 512<<10))
+	if err != nil {
+		return "", err
+	}
+	var payload struct {
+		Info struct {
+			Version string `json:"version"`
+		} `json:"info"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return "", err
+	}
+	v := ParseVersion(" " + payload.Info.Version)
+	if v == "" {
+		return "", errors.New("pypi response missing version")
+	}
+	return v, nil
+}
+
+func fetchGrokLatest(ctx context.Context, client *http.Client) (string, error) {
+	channel := readGrokChannel()
+	var lastErr error
+	for _, base := range grokReleaseBases {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+channel, nil)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		req.Header.Set("User-Agent", "clowder-ai")
+		resp, err := client.Do(req)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 256))
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			lastErr = fmt.Errorf("grok release channel returned %s", resp.Status)
+			continue
+		}
+		if readErr != nil {
+			lastErr = readErr
+			continue
+		}
+		raw := strings.TrimSpace(string(body))
+		v := ParseVersion(" " + raw)
+		if v != "" {
+			return v, nil
+		}
+		lastErr = fmt.Errorf("grok release channel returned non-version %q", raw)
+	}
+	if lastErr == nil {
+		lastErr = errors.New("grok release channel unavailable")
+	}
+	return "", lastErr
+}
+
+func readGrokChannel() string {
+	dir := strings.TrimSpace(os.Getenv("GROK_HOME"))
+	if dir == "" {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			dir = filepath.Join(home, ".grok")
+		}
+	}
+	if dir == "" {
+		return "stable"
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "config.toml"))
+	if err != nil {
+		return "stable"
+	}
+	inCLI := false
+	for _, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "[") {
+			inCLI = strings.EqualFold(line, "[cli]")
+			continue
+		}
+		if !inCLI {
+			continue
+		}
+		k, v, ok := strings.Cut(line, "=")
+		if ok && strings.EqualFold(strings.TrimSpace(k), "channel") {
+			v = strings.Trim(strings.TrimSpace(v), `"'`)
+			if v == "alpha" || v == "enterprise" || v == "stable" {
+				return v
+			}
+		}
+	}
+	return "stable"
+}
+
+// ---- helpers ----
+
+func containsString(list []string, target string) bool {
+	for _, item := range list {
+		if item == target {
+			return true
+		}
+	}
+	return false
+}
+
+func exeName(name string) string {
+	if goruntime.GOOS == "windows" {
+		return name + ".exe"
+	}
+	return name
+}
+
+func fileExists(p string) bool {
+	st, err := os.Stat(p)
+	return err == nil && !st.IsDir()
+}
+
+func dirExists(p string) bool {
+	st, err := os.Stat(p)
+	return err == nil && st.IsDir()
+}
+
+func isDirWritable(dir string) bool {
+	f, err := os.CreateTemp(dir, ".clowder-write-check-*")
+	if err != nil {
+		return false
+	}
+	name := f.Name()
+	_ = f.Close()
+	_ = os.Remove(name)
+	return true
+}
+
+func shimNamesPackage(bin, pkg string) bool {
+	st, err := os.Stat(bin)
+	if err != nil || st.IsDir() || st.Size() > 64<<10 {
+		return false
+	}
+	b, err := os.ReadFile(bin)
+	if err != nil {
+		return false
+	}
+	return strings.Contains(strings.ReplaceAll(string(b), `\`, "/"), "node_modules/"+pkg+"/")
+}
+
+func bunxNamesPackage(bin, pkg string) bool {
+	if !strings.EqualFold(filepath.Ext(bin), ".exe") {
+		return false
+	}
+	b, err := os.ReadFile(strings.TrimSuffix(bin, filepath.Ext(bin)) + ".bunx")
+	if err != nil || len(b) > 64<<10 {
+		return false
+	}
+	u := make([]uint16, 0, len(b)/2)
+	for i := 0; i+1 < len(b); i += 2 {
+		u = append(u, uint16(b[i])|uint16(b[i+1])<<8)
+	}
+	named := strings.ReplaceAll(string(utf16.Decode(u)), `\`, "/")
+	return strings.Contains(named, "node_modules/"+pkg+"/")
+}
+
+func scriptHasMarker(bin, marker string) bool {
+	st, err := os.Stat(bin)
+	if err != nil || st.IsDir() || st.Size() > 64<<10 {
+		return false
+	}
+	b, err := os.ReadFile(bin)
+	if err != nil {
+		return false
+	}
+	return strings.Contains(string(b), marker)
+}
+
+func runShortOutput(ctx context.Context, bin string, args ...string) (string, error) {
+	cctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(cctx, bin, args...)
+	out, err := cmd.Output()
+	return string(out), err
+}
+
+func prependPathEnv(env []string, dir string) []string {
+	if dir == "" {
+		return env
+	}
+	out := make([]string, len(env))
+	copy(out, env)
+	replaced := false
+	for i, kv := range out {
+		if k, v, ok := strings.Cut(kv, "="); ok && strings.EqualFold(k, "PATH") {
+			out[i] = k + "=" + dir + string(os.PathListSeparator) + v
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		out = append(out, "PATH="+dir)
+	}
+	return out
+}
+
+func lastNonEmptyLines(out string, n int) string {
+	clean := ansiRe.ReplaceAllString(out, "")
+	lines := strings.Split(clean, "\n")
+	var keep []string
+	for i := len(lines) - 1; i >= 0 && len(keep) < n; i-- {
+		if l := strings.TrimSpace(lines[i]); l != "" {
+			keep = append([]string{l}, keep...)
+		}
+	}
+	return strings.Join(keep, "\n")
+}

@@ -1,0 +1,486 @@
+/* CLIToolsSettingsTab — Direction A: grouped CLI list with inline expand, working-topic guard & serial update-all */
+
+.cli-tab-wrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.cli-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.cli-autocheck-pill {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--ink-2);
+  background: var(--subtle);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.cli-autocheck-pill:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--ink-strong);
+}
+
+.cli-autocheck-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--dot-idle);
+  flex-shrink: 0;
+}
+
+.cli-autocheck-dot.is-on {
+  background: var(--green);
+}
+
+.cli-body {
+  flex: 1;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 13px 16px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.cli-body > * {
+  flex-shrink: 0;
+}
+
+.cli-summary-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: var(--blue-tint);
+  color: var(--ink-strong);
+  font-size: 12.5px;
+}
+
+.cli-summary-bar.is-done {
+  background: var(--green-tint);
+}
+
+.cli-summary-bar.is-err {
+  background: var(--danger-tint);
+}
+
+.cli-summary-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.cli-summary-line {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-weight: 500;
+  min-width: 0;
+}
+
+.cli-summary-line > svg {
+  flex-shrink: 0;
+}
+
+.cli-summary-line.is-blue > svg {
+  color: var(--blue);
+}
+
+.cli-summary-line.is-green > svg {
+  color: var(--green);
+}
+
+.cli-summary-line.is-danger > svg {
+  color: var(--danger);
+}
+
+.cli-progress-track {
+  height: 3px;
+  border-radius: 999px;
+  background: var(--hairline-strong);
+  overflow: hidden;
+  width: 100%;
+}
+
+.cli-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--blue);
+  transition: width 220ms ease;
+}
+
+.cli-sec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-3);
+  padding: 2px 2px 0;
+}
+
+.cli-sec-hint {
+  font-weight: 400;
+}
+
+.cli-inset-group {
+  background: var(--subtle);
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.cli-inset-group.is-missing {
+  opacity: 0.85;
+}
+
+.cli-inset-div {
+  height: 1px;
+  background: var(--hairline);
+  margin: 0 12px;
+}
+
+.cli-row-wrap {
+  display: flex;
+  flex-direction: column;
+}
+
+.cli-row {
+  min-height: 46px;
+  padding: 8px 12px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  text-align: left;
+  width: 100%;
+  transition: background 100ms ease;
+}
+
+.cli-row.is-clickable {
+  cursor: pointer;
+}
+
+.cli-row.is-clickable:hover {
+  background: var(--hover);
+}
+
+.cli-icon-box {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  background: var(--paper);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  box-shadow: 0 0 0 1px var(--hairline);
+}
+
+.cli-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.cli-name-line {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.cli-name {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink-strong);
+  white-space: nowrap;
+}
+
+.cli-via {
+  font-size: 11px;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+.cli-ava-stack {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.cli-ava-item {
+  position: relative;
+  display: inline-flex;
+  line-height: 0;
+}
+
+.cli-ava-item + .cli-ava-item {
+  margin-left: -4px;
+}
+
+.cli-ava-work-dot {
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--blue);
+  box-shadow: 0 0 0 1.5px var(--subtle);
+}
+
+.cli-ver-line {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-family: var(--font-code);
+  font-variant-numeric: tabular-nums;
+  font-size: 11.5px;
+  color: var(--ink-2);
+  min-width: 0;
+}
+
+.cli-ver-arrow {
+  color: var(--ink-3);
+}
+
+.cli-ver-new {
+  color: var(--blue);
+  font-weight: 600;
+}
+
+.cli-ver-step {
+  font-family: var(--font-body);
+  color: var(--blue);
+  font-size: 11.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cli-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.cli-btn-soft {
+  height: 25px;
+  padding: 0 9px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: var(--blue-tint);
+  color: var(--blue);
+  white-space: nowrap;
+  transition: background 120ms ease;
+}
+
+.cli-btn-soft:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--blue) 18%, transparent);
+}
+
+.cli-btn-soft:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.cli-status-ok {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11.5px;
+  color: var(--green);
+  white-space: nowrap;
+}
+
+.cli-status-muted {
+  font-size: 11.5px;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+.cli-warn-strip {
+  padding: 7px 12px 9px 46px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--amber);
+  border-top: 1px dashed var(--hairline);
+}
+
+.cli-warn-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.cli-warn-text > svg {
+  flex-shrink: 0;
+}
+
+.cli-warn-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.cli-err-strip {
+  padding: 6px 12px 10px 46px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  border-top: 1px dashed var(--hairline);
+}
+
+.cli-err-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--danger);
+  font-weight: 500;
+}
+
+.cli-err-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.cli-err-title > svg {
+  flex-shrink: 0;
+}
+
+.cli-err-log {
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--paper);
+  color: var(--ink-2);
+  font-family: var(--font-code);
+  font-size: 11px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.cli-detail {
+  padding: 5px 12px 10px 46px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--ink-2);
+}
+
+.cli-detail-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.cli-detail-lbl {
+  width: 32px;
+  flex-shrink: 0;
+  color: var(--ink-3);
+}
+
+.cli-detail-val {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--font-code);
+  font-size: 11px;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cli-missing-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-3);
+  padding: 4px 2px;
+  align-self: flex-start;
+}
+
+.cli-missing-toggle:hover {
+  color: var(--ink-2);
+}
+
+.cli-missing-chev {
+  transform: rotate(-90deg);
+  transition: transform 120ms ease;
+}
+
+.cli-missing-chev.is-open {
+  transform: rotate(0deg);
+}
+
+.cli-missing-cmd {
+  font-family: var(--font-code);
+  font-size: 11px;
+  color: var(--ink-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cli-empty-note {
+  padding: 20px 12px;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--ink-3);
+}
+
+.cli-spin {
+  animation: cliSpin 0.9s linear infinite;
+}
+
+@keyframes cliSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cli-spin {
+    animation: none;
+  }
+}
