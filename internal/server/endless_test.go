@@ -127,3 +127,66 @@ func TestHTTPEndlessModeValidationTogglePingBlockAndCancel(t *testing.T) {
 		t.Fatalf("expected endlessMode=false and idle after Cancel, got endless=%v status=%s", finalTP.EndlessMode, finalTP.Status)
 	}
 }
+
+func TestHTTPEndlessGoalManualLockAndClear(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "endless-goal-http.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	ctx := context.Background()
+	_, err = st.CreateAgent(ctx, store.Agent{
+		ID: "claude", Name: "claude", DisplayName: "Claude", Adapter: "mock", Available: true,
+	})
+	if err != nil {
+		t.Fatalf("create agent: %v", err)
+	}
+
+	reg := runtime.NewDefaultRegistry()
+	eng := engine.New(st, reg)
+	srv := New(st, eng, reg)
+	defer srv.Close()
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// 1. Create topic with manual endlessGoal.
+	resp, err := http.Post(ts.URL+"/api/v1/topics", "application/json", strings.NewReader(`{"title":"目标接口测试","leadAgentId":"claude","endlessGoal":"目标：初始人工目标"}`))
+	if err != nil || resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create topic failed: err=%v status=%v", err, resp.StatusCode)
+	}
+	var tp store.Topic
+	_ = json.NewDecoder(resp.Body).Decode(&tp)
+	_ = resp.Body.Close()
+	if tp.EndlessGoal != "目标：初始人工目标" || tp.EndlessGoalSource != store.EndlessGoalSourceManual {
+		t.Fatalf("unexpected initial goal: %+v", tp)
+	}
+
+	// 2. PATCH endlessGoal updates text and keeps manual lock.
+	req, _ := http.NewRequest(http.MethodPatch, ts.URL+"/api/v1/topics/"+tp.ID, bytes.NewBufferString(`{"endlessGoal":"目标：修订后\n红线：禁手工解法"}`))
+	req.Header.Set("Content-Type", "application/json")
+	pResp, err := http.DefaultClient.Do(req)
+	if err != nil || pResp.StatusCode != http.StatusOK {
+		t.Fatalf("patch goal failed: err=%v status=%v", err, pResp.StatusCode)
+	}
+	var updated store.Topic
+	_ = json.NewDecoder(pResp.Body).Decode(&updated)
+	_ = pResp.Body.Close()
+	if updated.EndlessGoal != "目标：修订后\n红线：禁手工解法" || updated.EndlessGoalSource != store.EndlessGoalSourceManual {
+		t.Fatalf("unexpected updated goal: %+v", updated)
+	}
+
+	// 3. Clearing endlessGoal resets both goal and source so coordinator can draft again.
+	req2, _ := http.NewRequest(http.MethodPatch, ts.URL+"/api/v1/topics/"+tp.ID, bytes.NewBufferString(`{"endlessGoal":"   "}`))
+	req2.Header.Set("Content-Type", "application/json")
+	pResp2, err := http.DefaultClient.Do(req2)
+	if err != nil || pResp2.StatusCode != http.StatusOK {
+		t.Fatalf("clear goal failed: err=%v status=%v", err, pResp2.StatusCode)
+	}
+	var cleared store.Topic
+	_ = json.NewDecoder(pResp2.Body).Decode(&cleared)
+	_ = pResp2.Body.Close()
+	if cleared.EndlessGoal != "" || cleared.EndlessGoalSource != "" {
+		t.Fatalf("expected cleared goal and source, got %+v", cleared)
+	}
+}

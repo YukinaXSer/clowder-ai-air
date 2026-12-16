@@ -1696,6 +1696,13 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 		if fresh, gErr := e.store.GetTopic(ctx, task.topicID); gErr == nil {
 			latestTP = fresh
 		}
+		if goalPrefix := formatEndlessGoalPrefix(latestTP, agent, task.trigger); goalPrefix != "" {
+			if strings.TrimSpace(res.Prompt) != "" {
+				res.Prompt = goalPrefix + "\n\n" + res.Prompt
+			} else {
+				res.Prompt = goalPrefix
+			}
+		}
 		if hint := formatTopicTitleHint(latestTP, task.trigger); hint != "" {
 			res.Prompt += "\n\n" + hint
 		}
@@ -1704,6 +1711,9 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 			fmt.Fprintf(&eb, "[无穷模式 · 第 %d 轮自动续推] 你上一轮已完成阶段输出，但当前处于人类授权的无穷死磕模式，系统不会停止。请不要向人类提问或等待指示，直接核验当前真实进展并推进下一步最高价值的工作。", task.endlessRound)
 			if task.endlessFreshSession {
 				eb.WriteString("\n[系统自动换气] 为防止超长会话窗口衰减，本轮已自动开启全新 CLI 会话，请基于上方历史记录与磁盘/共享库状态无缝接续。")
+				if strings.TrimSpace(latestTP.EndlessGoal) != "" {
+					eb.WriteString("\n[周期偏航自检] 请先对照最上方「本话题唯一目标」与红线，审视最近阶段是否滑向局部工程或偏离主线；若已偏航请直接止损切回主线。")
+				}
 			}
 			res.Prompt += "\n\n" + eb.String()
 		}
@@ -2342,6 +2352,9 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 					if act.Title != "" {
 						e.maybeApplyAgentTopicTitle(task.topicID, act.Title)
 					}
+					if act.EndlessGoal != "" {
+						e.maybeApplyAgentEndlessGoal(task.topicID, act.EndlessGoal)
+					}
 					var prevMsg store.Message
 					for i := len(allSegMsgIDs) - 1; i >= 0; i-- {
 						pid := allSegMsgIDs[i]
@@ -2565,9 +2578,40 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 	if act != nil && act.Title != "" {
 		e.maybeApplyAgentTopicTitle(task.topicID, act.Title)
 	}
+	if act != nil && act.EndlessGoal != "" {
+		e.maybeApplyAgentEndlessGoal(task.topicID, act.EndlessGoal)
+	}
 
 	// Post-completion trigger chain: explicit action -> quiet idle.
 	e.handlePostCompletion(task.topicID, agent, msg, allAgents)
+}
+
+func (e *Engine) maybeApplyAgentEndlessGoal(topicID, rawGoal string) {
+	nextGoal := sanitizeEndlessGoal(rawGoal)
+	if nextGoal == "" {
+		return
+	}
+	tp, err := e.store.GetTopic(context.Background(), topicID)
+	if err != nil || !tp.EndlessMode || strings.TrimSpace(tp.EndlessGoal) != "" || strings.TrimSpace(tp.EndlessGoalSource) != "" {
+		return
+	}
+	if updated, ok, uErr := e.store.SetTopicEndlessGoalIfEmpty(context.Background(), topicID, nextGoal, store.EndlessGoalSourceAgent); uErr == nil && ok {
+		e.publishTopicUpdated(updated)
+	}
+}
+
+func sanitizeEndlessGoal(raw string) string {
+	s := strings.ReplaceAll(raw, "\r\n", "\n")
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	const maxRunes = 2000
+	runes := []rune(s)
+	if len(runes) > maxRunes {
+		s = strings.TrimSpace(string(runes[:maxRunes]))
+	}
+	return s
 }
 
 func (e *Engine) maybeApplyAgentTopicTitle(topicID, rawTitle string) {

@@ -97,7 +97,8 @@ func parseActionIntentJSON(rawJSON, speakerAgentID string, agents []store.Agent)
 	act.Action = strings.ToLower(strings.TrimSpace(act.Action))
 	act.Title = strings.TrimSpace(act.Title)
 	act.Goal = strings.TrimSpace(act.Goal)
-	if act.Action == "" && act.Title != "" {
+	act.EndlessGoal = strings.TrimSpace(act.EndlessGoal)
+	if act.Action == "" && (act.Title != "" || act.EndlessGoal != "") {
 		act.Action = "done"
 	}
 	switch act.Action {
@@ -153,12 +154,20 @@ func mergeTurnActions(textAct, pendingAct *store.ActionIntent) *store.ActionInte
 		if cp.Title == "" && textAct.Title != "" {
 			cp.Title = textAct.Title
 		}
+		if cp.EndlessGoal == "" && textAct.EndlessGoal != "" {
+			cp.EndlessGoal = textAct.EndlessGoal
+		}
 		return &cp
 	}
-	if textAct.Title == "" && pendingAct.Title != "" {
+	if (textAct.Title == "" && pendingAct.Title != "") || (textAct.EndlessGoal == "" && pendingAct.EndlessGoal != "") {
 		cp := *textAct
 		cp.Targets = append([]string(nil), textAct.Targets...)
-		cp.Title = pendingAct.Title
+		if cp.Title == "" {
+			cp.Title = pendingAct.Title
+		}
+		if cp.EndlessGoal == "" {
+			cp.EndlessGoal = pendingAct.EndlessGoal
+		}
 		return &cp
 	}
 	return textAct

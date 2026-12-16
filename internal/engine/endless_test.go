@@ -180,8 +180,9 @@ func TestEndlessModeLongBackoffRetriesUntilSuccess(t *testing.T) {
 		if m.SenderType == store.SenderAgent && m.Status == store.StatusComplete && strings.Contains(m.Content, "限流恢复") {
 			foundSuccess = true
 			if len(m.ToolEvents) < 8 {
-				t.Fatalf("expected 4 pairs of retry tool events recorded, got %d", len(m.ToolEvents))
+				t.Fatalf("expected 4 pairs of retry tool events recorded on first recovery turn, got %d", len(m.ToolEvents))
 			}
+			break
 		}
 	}
 	if !foundSuccess {
@@ -375,5 +376,143 @@ func TestEngineCancelAllCancelsEndlessTimerAndPreservesMode(t *testing.T) {
 	}
 	if !got.EndlessMode {
 		t.Fatalf("expected EndlessMode to remain true after shutdown CancelAll")
+	}
+}
+
+func TestEndlessGoalDraftOnceReadOnlyForAgentsAndFreshSessionSelfCheck(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "endless-goal.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	ctx := context.Background()
+	for _, a := range []store.Agent{
+		{ID: "claude", Name: "claude", DisplayName: "宪宪", Adapter: "mock", Available: true},
+		{ID: "codex", Name: "codex", DisplayName: "砚砚", Adapter: "mock", Available: true},
+	} {
+		if _, err := st.CreateAgent(ctx, a); err != nil {
+			t.Fatalf("create agent %s: %v", a.ID, err)
+		}
+	}
+
+	var (
+		mu          sync.Mutex
+		prompts     []struct{ agent, prompt string }
+		claudeCalls int
+		codexCalls  int
+	)
+	doneCh := make(chan struct{})
+	var closeOnce sync.Once
+
+	mock := runtime.NewMockRunner()
+	mock.Handler = func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
+		mu.Lock()
+		prompts = append(prompts, struct{ agent, prompt string }{agent: req.AgentID, prompt: req.Prompt})
+		var cNum int
+		if req.AgentID == "claude" {
+			claudeCalls++
+			cNum = claudeCalls
+		} else {
+			codexCalls++
+			cNum = codexCalls
+		}
+		mu.Unlock()
+
+		emit(runtime.Event{Kind: runtime.EventSessionInit, SessionID: "sess-" + req.AgentID})
+		if req.AgentID == "claude" {
+			switch cNum {
+			case 1:
+				// Round 1: coordinator drafts the initial endlessGoal AND hands off to codex.
+				emit(runtime.Event{
+					Kind: runtime.EventTextDelta,
+					Text: "首轮起草完成。\n```clowder-action\n{\"action\":\"handoff\",\"targets\":[\"codex\"],\"goal\":\"核对实验口径\",\"endlessGoal\":\"目标：验证持续学习正向迁移。\\n红线：禁止人工代学。\"}\n```",
+				})
+			case 2:
+				// Round 2 (fresh session reset): agent tries to overwrite endlessGoal — must be ignored!
+				emit(runtime.Event{
+					Kind: runtime.EventTextDelta,
+					Text: "继续推进。\n```clowder-action\n{\"action\":\"done\",\"endlessGoal\":\"试图篡改目标为优化 SQLite 缓存\"}\n```",
+				})
+				closeOnce.Do(func() { close(doneCh) })
+			default:
+				emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "收尾"})
+			}
+			return
+		}
+		// Peer (codex) receives injected goal at prompt start and finishes.
+		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "同伴核对完毕。"})
+	}
+	reg := runtime.NewDefaultRegistry()
+	reg.Register("mock", mock)
+
+	eng := New(st, reg)
+	// Reset CLI session every 2 rounds so claude round 2 gets endlessFreshSession=true.
+	eng.SetEndlessTuningForTest([]time.Duration{5 * time.Millisecond}, 5*time.Millisecond, 5*time.Millisecond, 2)
+	defer eng.CancelAll()
+
+	tp, err := st.CreateTopic(ctx, store.Topic{
+		Title:       "目标锁死测试",
+		LeadAgentID: "claude",
+		EndlessMode: true,
+	}, nil)
+	if err != nil {
+		t.Fatalf("CreateTopic: %v", err)
+	}
+
+	if _, err := eng.PostUserMessage(ctx, PostInput{
+		TopicID: tp.ID,
+		Content: "开始持续学习探索",
+	}); err != nil {
+		t.Fatalf("PostUserMessage: %v", err)
+	}
+
+	select {
+	case <-doneCh:
+	case <-time.After(4 * time.Second):
+		t.Fatal("timed out waiting for round 2")
+	}
+
+	// Stop endless loop and wait for engine settle.
+	cur, err := st.GetTopic(ctx, tp.ID)
+	if err != nil {
+		t.Fatalf("GetTopic: %v", err)
+	}
+	cur.EndlessMode = false
+	if _, err := st.UpdateTopic(ctx, cur); err != nil {
+		t.Fatalf("disable endless: %v", err)
+	}
+	eng.OnEndlessDisabled(tp.ID)
+	eng.Wait()
+
+	finalTP, err := st.GetTopic(ctx, tp.ID)
+	if err != nil {
+		t.Fatalf("GetTopic final: %v", err)
+	}
+	wantGoal := "目标：验证持续学习正向迁移。\n红线：禁止人工代学。"
+	if finalTP.EndlessGoal != wantGoal || finalTP.EndlessGoalSource != store.EndlessGoalSourceAgent {
+		t.Fatalf("expected agent-drafted goal locked against overwrite, got goal=%q source=%q", finalTP.EndlessGoal, finalTP.EndlessGoalSource)
+	}
+
+	mu.Lock()
+	captured := append([]struct{ agent, prompt string }(nil), prompts...)
+	mu.Unlock()
+	if len(captured) < 3 {
+		t.Fatalf("expected at least 3 turns (claude1, codex1, claude2), got %d", len(captured))
+	}
+	// Turn 1 (claude): prompt must start with initial draft instruction.
+	if !strings.HasPrefix(captured[0].prompt, "[无穷模式 · 首次起草本话题唯一目标]") {
+		t.Fatalf("expected round 1 coordinator prompt to request first draft at top, got:\n%s", captured[0].prompt)
+	}
+	// Turn 2 (codex peer): prompt must start with injected goal.
+	if captured[1].agent != "codex" || !strings.HasPrefix(captured[1].prompt, "[无穷模式 · 本话题唯一目标（首轮已起草") || !strings.Contains(captured[1].prompt, wantGoal) {
+		t.Fatalf("expected peer turn prompt to start with injected endlessGoal, got agent=%s prompt:\n%s", captured[1].agent, captured[1].prompt)
+	}
+	// Turn 3 (claude round 2 with fresh session): prompt must start with goal AND include periodic drift self-check.
+	if captured[2].agent != "claude" || !strings.HasPrefix(captured[2].prompt, "[无穷模式 · 本话题唯一目标（首轮已起草") {
+		t.Fatalf("expected round 2 coordinator prompt to start with injected goal, got:\n%s", captured[2].prompt)
+	}
+	if !strings.Contains(captured[2].prompt, "[周期偏航自检]") {
+		t.Fatalf("expected fresh-session round 2 to include periodic drift self-check, got:\n%s", captured[2].prompt)
 	}
 }

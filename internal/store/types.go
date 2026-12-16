@@ -191,6 +191,9 @@ const (
 	TitleSourceAuto   = "auto"
 	TitleSourceAgent  = "agent"
 	TitleSourceManual = "manual"
+
+	EndlessGoalSourceAgent  = "agent"
+	EndlessGoalSourceManual = "manual"
 )
 
 type Topic struct {
@@ -207,6 +210,8 @@ type Topic struct {
 	LeadAgentID         string            `json:"leadAgentId"`
 	EndlessMode         bool              `json:"endlessMode"`
 	EndlessRounds       int               `json:"endlessRounds"`
+	EndlessGoal         string            `json:"endlessGoal,omitempty"`
+	EndlessGoalSource   string            `json:"endlessGoalSource,omitempty"`
 	Projects            []Project         `json:"projects"`
 	PreferredAgentIDs   []string          `json:"preferredAgentIds"`
 	AgentEfforts        map[string]string `json:"agentEfforts"`
@@ -292,11 +297,12 @@ type QuotaSnapshot struct {
 
 // ActionIntent captures Layer 1 structured control actions emitted by an agent.
 type ActionIntent struct {
-	Action     string   `json:"action"` // handoff | parallel | done
-	Targets    []string `json:"targets,omitempty"`
-	Goal       string   `json:"goal,omitempty"`
-	ThenNotify string   `json:"thenNotify,omitempty"` // agentId or "human"
-	Title      string   `json:"title,omitempty"`
+	Action      string   `json:"action"` // handoff | parallel | done
+	Targets     []string `json:"targets,omitempty"`
+	Goal        string   `json:"goal,omitempty"`
+	ThenNotify  string   `json:"thenNotify,omitempty"` // agentId or "human"
+	Title       string   `json:"title,omitempty"`
+	EndlessGoal string   `json:"endlessGoal,omitempty"`
 }
 
 // DecisionCard represents an inline human decision prompt attached to a message.

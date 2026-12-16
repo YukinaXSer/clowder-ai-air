@@ -1092,6 +1092,7 @@ func (s *Server) handleCreateTopic(w http.ResponseWriter, r *http.Request) {
 		Title             string            `json:"title"`
 		LeadAgentID       *string           `json:"leadAgentId"`
 		EndlessMode       bool              `json:"endlessMode"`
+		EndlessGoal       string            `json:"endlessGoal"`
 		ProjectIDs        []string          `json:"projectIds"`
 		ProjectPaths      []string          `json:"projectPaths"`
 		PreferredAgentIDs []string          `json:"preferredAgentIds"`
@@ -1128,6 +1129,11 @@ func (s *Server) handleCreateTopic(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(body.Title) != "" {
 		titleSource = store.TitleSourceManual
 	}
+	endlessGoal := strings.TrimSpace(strings.ReplaceAll(body.EndlessGoal, "\r\n", "\n"))
+	endlessGoalSource := ""
+	if endlessGoal != "" {
+		endlessGoalSource = store.EndlessGoalSourceManual
+	}
 	created, err := s.store.CreateTopic(r.Context(), store.Topic{
 		Title:             body.Title,
 		TitleSource:       titleSource,
@@ -1135,6 +1141,8 @@ func (s *Server) handleCreateTopic(w http.ResponseWriter, r *http.Request) {
 		StatusNote:        "",
 		LeadAgentID:       leadID,
 		EndlessMode:       body.EndlessMode,
+		EndlessGoal:       endlessGoal,
+		EndlessGoalSource: endlessGoalSource,
 		PreferredAgentIDs: body.PreferredAgentIDs,
 		AgentEfforts:      body.AgentEfforts,
 	}, pids)
@@ -1180,6 +1188,7 @@ func (s *Server) handleUpdateTopic(w http.ResponseWriter, r *http.Request) {
 		StatusNote        *string            `json:"statusNote"`
 		LeadAgentID       *string            `json:"leadAgentId"`
 		EndlessMode       *bool              `json:"endlessMode"`
+		EndlessGoal       *string            `json:"endlessGoal"`
 		PreferredAgentIDs []string           `json:"preferredAgentIds"`
 		AgentEfforts      map[string]string  `json:"agentEfforts"`
 		Pinned            *bool              `json:"pinned"`
@@ -1220,6 +1229,15 @@ func (s *Server) handleUpdateTopic(w http.ResponseWriter, r *http.Request) {
 		} else {
 			existing.EndlessMode = false
 			existing.EndlessRounds = 0
+		}
+	}
+	if body.EndlessGoal != nil {
+		nextGoal := strings.TrimSpace(strings.ReplaceAll(*body.EndlessGoal, "\r\n", "\n"))
+		existing.EndlessGoal = nextGoal
+		if nextGoal != "" {
+			existing.EndlessGoalSource = store.EndlessGoalSourceManual
+		} else {
+			existing.EndlessGoalSource = ""
 		}
 	}
 	if body.PreferredAgentIDs != nil {

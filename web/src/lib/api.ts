@@ -63,6 +63,8 @@ export interface Topic {
   leadAgentId: string;
   endlessMode?: boolean;
   endlessRounds?: number;
+  endlessGoal?: string;
+  endlessGoalSource?: "agent" | "manual" | "";
   projects: Project[];
   preferredAgentIds: string[];
   agentEfforts?: Record<string, string>;
@@ -937,6 +939,7 @@ export const api = {
     title?: string;
     leadAgentId?: string;
     endlessMode?: boolean;
+    endlessGoal?: string;
     projectIds?: string[];
     projectPaths?: string[];
     preferredAgentIds?: string[];

@@ -162,14 +162,254 @@
   filter: brightness(0.95);
 }
 
+.lead-endless-btn.is-on.is-open {
+  box-shadow: inset 0 0 0 1px var(--blue);
+}
+
 .lead-endless-btn.is-on.is-retrying {
   background: var(--amber-tint);
   color: var(--amber);
 }
 
+.lead-endless-btn.is-on.is-retrying.is-open {
+  box-shadow: inset 0 0 0 1px var(--amber);
+}
+
+.lead-endless-dot {
+  width: 4.5px;
+  height: 4.5px;
+  border-radius: 999px;
+  background: currentColor;
+  opacity: 0.72;
+  margin-left: 1px;
+  flex-shrink: 0;
+}
+
 .lead-endless-label {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+
+/* Variant A — Endless Goal attached popover (portaled to document.body) */
+.endless-goal-popover {
+  position: fixed;
+  z-index: var(--z-popover);
+  background: var(--elevated);
+  border-radius: 12px;
+  box-shadow: var(--shadow-pop);
+  overflow: hidden;
+  color: var(--ink);
+}
+
+.endless-goal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.endless-goal-head-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-strong);
+  font-variant-numeric: tabular-nums;
+}
+
+.endless-goal-ico {
+  color: var(--blue);
+  flex-shrink: 0;
+}
+
+.endless-goal-stop-btn {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: var(--r-sm);
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--danger);
+  background: var(--danger-tint);
+  flex-shrink: 0;
+  transition: filter 120ms ease;
+}
+
+.endless-goal-stop-btn:hover {
+  filter: brightness(0.94);
+}
+
+.endless-goal-stop-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.endless-goal-body {
+  padding: 12px 14px;
+}
+
+.endless-goal-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.endless-goal-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+
+.endless-goal-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.endless-goal-badge.is-agent {
+  background: var(--blue-tint);
+  color: var(--blue-hover);
+}
+
+.endless-goal-badge.is-human {
+  background: var(--green-tint);
+  color: var(--green);
+}
+
+.endless-goal-badge.is-empty {
+  background: var(--amber-tint);
+  color: var(--amber);
+}
+
+.endless-goal-read {
+  width: 100%;
+  text-align: left;
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: var(--subtle);
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.62;
+  white-space: pre-wrap;
+  word-break: break-word;
+  cursor: text;
+  transition: background 100ms ease;
+  max-height: min(260px, 42vh);
+  overflow-y: auto;
+  display: block;
+}
+
+.endless-goal-read:hover {
+  background: var(--hover);
+}
+
+.endless-goal-read.is-empty {
+  color: var(--ink-2);
+  font-size: 12.5px;
+}
+
+.endless-goal-read-hint {
+  display: block;
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--ink-2);
+  opacity: 0.78;
+}
+
+.endless-goal-ta {
+  width: 100%;
+  min-height: 128px;
+  max-height: min(280px, 44vh);
+  padding: 9px 11px;
+  border-radius: 8px;
+  border: none;
+  outline: none;
+  resize: vertical;
+  background: var(--subtle);
+  box-shadow: inset 0 0 0 1.5px var(--blue);
+  color: var(--ink-strong);
+  font-size: 13px;
+  line-height: 1.62;
+  display: block;
+}
+
+.endless-goal-err {
+  margin-top: 6px;
+  font-size: 11.5px;
+  color: var(--danger);
+}
+
+.endless-goal-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.endless-goal-foot {
+  font-size: 11.5px;
+  color: var(--ink-2);
+  opacity: 0.8;
+}
+
+.endless-goal-saved {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--green);
+}
+
+.endless-goal-btn-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.endless-goal-btn-ghost {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: var(--r-sm);
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.endless-goal-btn-ghost:hover {
+  background: var(--hover);
+  color: var(--ink-strong);
+}
+
+.endless-goal-btn-primary {
+  height: 26px;
+  padding: 0 11px;
+  border-radius: var(--r-sm);
+  font-size: 12px;
+  font-weight: 500;
+  background: var(--blue);
+  color: #ffffff;
+}
+
+.endless-goal-btn-primary:hover {
+  background: var(--blue-hover);
+}
+
+.endless-goal-btn-primary:disabled,
+.endless-goal-btn-ghost:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 .lead-pill:hover {

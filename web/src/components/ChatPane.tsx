@@ -87,6 +87,7 @@ interface ChatPaneProps {
   onRenameTopic: (title: string) => void;
   onSetLeadAgent: (agentId: string) => Promise<void>;
   onToggleEndless?: (enabled: boolean) => Promise<void>;
+  onSaveEndlessGoal?: (goal: string) => Promise<void>;
   onSetAgentEfforts?: (agentEfforts: Record<string, string>) => Promise<void>;
   onSend: (content: string, attachmentIds: string[]) => Promise<void>;
   onResolveDecision: (msgId: string, option: string) => Promise<void>;
@@ -206,6 +207,7 @@ export function ChatPane({
   onRenameTopic,
   onSetLeadAgent,
   onToggleEndless,
+  onSaveEndlessGoal,
   onSetAgentEfforts,
   onSend,
   onResolveDecision,
@@ -1247,14 +1249,18 @@ export function ChatPane({
 
         <div className="chat-topbar-right">
           <LeadRoster
+            topicId={topic.id}
             agents={agents}
             leadAgentId={topic.leadAgentId}
             endlessMode={Boolean(topic.endlessMode)}
             endlessRounds={topic.endlessRounds ?? 0}
             endlessRetrying={endlessRetrying}
+            endlessGoal={topic.endlessGoal ?? ""}
+            endlessGoalSource={topic.endlessGoalSource ?? ""}
             placement="topbar"
             onSelect={onSetLeadAgent}
             onToggleEndless={onToggleEndless}
+            onSaveEndlessGoal={onSaveEndlessGoal}
           />
           {(agents.some((a) => isAgentReady(a)) || Boolean(topic.leadAgentId)) &&
             (statusDismissible || showLiveCapsule || !sceneOpen) && (

@@ -115,6 +115,7 @@ func buildSystemPromptForOS(self store.Agent, topic store.Topic, allAgents []sto
 			fmt.Fprintf(&b, "- 本话题已开启**无穷模式（第 %d 轮起）**：只要人类未手动关闭，**系统绝不会停止**，你汇报之后也会立刻进入下一轮。\n", maxInt(1, topic.EndlessRounds))
 			fmt.Fprintf(&b, "- **严禁停机与提问**：禁止调用 `ping`，禁止向人类提问、请求拍板、请示确认或等待人工指示；禁止说“全部完成、请指示/随时待命”之类收工语。\n")
 			fmt.Fprintf(&b, "- **自主死磕推进**：当阶段任务完成或输出汇报后，立刻自行推进下一项最高价值的验证、深化、消融实验、巡检或修复；若后台任务仍在运行，当轮内自主检查日志与中间产物，不要停下来干等。\n")
+			fmt.Fprintf(&b, "- **锚定话题唯一目标**：严格遵循每轮开头注入的本话题唯一目标与红线；该目标仅允许统筹在为空时首次起草一次，一经设定即对 Agent 只读，之后只有人类可以查看和修改。\n")
 		}
 	}
 
@@ -594,6 +595,24 @@ func formatHistoryEntry(
 		lines = append(lines, fmt.Sprintf("[发布作品：%s（slug=%s, v%d）]", m.WorkRef.Title, m.WorkRef.Slug, m.WorkRef.Version))
 	}
 	return strings.Join(lines, "\n")
+}
+
+func formatEndlessGoalPrefix(topic store.Topic, self store.Agent, trigger store.Message) string {
+	if !topic.EndlessMode || trigger.Channel == store.ChannelDM {
+		return ""
+	}
+	goal := strings.TrimSpace(topic.EndlessGoal)
+	if goal != "" {
+		lockNote := "首轮已起草，仅人类可修改，你仅只读遵循"
+		if topic.EndlessGoalSource == store.EndlessGoalSourceManual {
+			lockNote = "人类已锁定，仅只读遵循，不可自行改写"
+		}
+		return fmt.Sprintf("[无穷模式 · 本话题唯一目标（%s）]\n%s", lockNote, goal)
+	}
+	if strings.TrimSpace(topic.LeadAgentID) != "" && self.ID == topic.LeadAgentID {
+		return "[无穷模式 · 首次起草本话题唯一目标]\n当前尚未设定持久目标。请结合上下文在本轮回复末尾 ```clowder-action 中附带 \"endlessGoal\":\"...\"（建议 3–6 行精炼写清：目标、禁止滑向的红线、检验标准）。提交后该目标将每轮开头自动注入全员且对你只读，之后仅人类可查看和修改。"
+	}
+	return ""
 }
 
 func formatTopicTitleHint(topic store.Topic, trigger store.Message) string {

@@ -1461,6 +1461,10 @@ export function App() {
                 const updated = await api.updateTopic(activeTopic.id, { endlessMode });
                 updateKnownTopic(updated);
               }}
+              onSaveEndlessGoal={async (endlessGoal) => {
+                const updated = await api.updateTopic(activeTopic.id, { endlessGoal });
+                updateKnownTopic(updated);
+              }}
               onSetAgentEfforts={async (agentEfforts) => {
                 const updated = await api.updateTopic(activeTopic.id, { agentEfforts });
                 updateKnownTopic(updated);
