@@ -1,5 +1,23 @@
 [
   {
+    "version": "2.0.6",
+    "date": "2026-12-16",
+    "items": [
+      {
+        "category": "feature",
+        "text": "「CLI 工具」支持跨独立包管理器并行升级：一键升级多个本机 AI CLI（分属 npm、Homebrew、官方安装器等不同包管理器）时并行执行，显著缩短批量升级耗时，并在界面同步展示多工具升级进度。"
+      },
+      {
+        "category": "fix",
+        "text": "修复应用内更新与 Windows 端升级体验：为 GitHub Release 检查增加 API 限流（rate-limit）降级兜底，修复 Windows 桌面端自动更新后的重启衔接问题，并改进 Windows 侧 CLI 安装方式检测。"
+      },
+      {
+        "category": "fix",
+        "text": "修复无穷模式调度竞态：原子持有轮次调度槽位直至下一轮任务入队，避免极端并发下偶发跳过轮次或重复递增计数。"
+      }
+    ]
+  },
+  {
     "version": "2.0.5",
     "date": "2026-12-16",
     "items": [
