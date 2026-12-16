@@ -10,6 +10,10 @@ on:
         description: "Release tag (e.g. v2.0.6)"
         required: true
         type: string
+      notes:
+        description: "Chinese release notes markdown (### 新功能 / ### 改进 / ### 修复)"
+        required: false
+        type: string
 
 permissions:
   contents: write
@@ -334,6 +338,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag || github.ref_name }}
+          RELEASE_NOTES: ${{ inputs.notes }}
         run: |
           set -euo pipefail
           ls -lh release-assets
@@ -343,10 +348,31 @@ jobs:
             echo "no release assets downloaded" >&2
             exit 1
           fi
+          NOTES_PATH="release-notes.md"
+          BASE_DL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}"
+          cat > "${NOTES_PATH}" <<EOF
+          ### 桌面客户端下载
+
+          | 平台 | 安装包 | 说明 |
+          | --- | --- | --- |
+          | **Windows**（推荐） | [Clowder-AI_${TAG}_windows_amd64-installer.exe](${BASE_DL}/Clowder-AI_${TAG}_windows_amd64-installer.exe) | 安装器（桌面端 + 内置 CLI） |
+          | **Windows 便携版** | [Clowder-AI_${TAG}_windows_amd64.zip](${BASE_DL}/Clowder-AI_${TAG}_windows_amd64.zip) | 解压即用，无需管理员权限 |
+          | **macOS（Apple Silicon）** | [Clowder-AI_${TAG}_darwin_arm64.dmg](${BASE_DL}/Clowder-AI_${TAG}_darwin_arm64.dmg) | M1 / M2 / M3 / M4 芯片 |
+          | **macOS（Intel）** | [Clowder-AI_${TAG}_darwin_amd64.dmg](${BASE_DL}/Clowder-AI_${TAG}_darwin_amd64.dmg) | Intel 芯片 |
+          | **Linux（amd64）** | [Clowder-AI_${TAG}_linux_amd64.deb](${BASE_DL}/Clowder-AI_${TAG}_linux_amd64.deb) / [.rpm](${BASE_DL}/Clowder-AI_${TAG}_linux_amd64.rpm) / [.tar.gz](${BASE_DL}/Clowder-AI_${TAG}_linux_amd64.tar.gz) | Ubuntu / Debian / Fedora / 通用压缩包 |
+
+          > 下方 Assets 中的 \`clowder_${TAG}_*\` 为独立命令行二进制，\`checksums.txt\` 与 \`.sha256\` 为应用内自动更新校验使用，普通桌面端用户无需手动下载。
+
+          ${RELEASE_NOTES}
+          EOF
+          sed -i 's/^          //' "${NOTES_PATH}"
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" "${files[@]}" --clobber
+            if [ -n "${RELEASE_NOTES}" ]; then
+              gh release edit "${TAG}" --title "Clowder AI ${TAG}" --notes-file "${NOTES_PATH}"
+            fi
           else
             gh release create "${TAG}" "${files[@]}" \
               --title "Clowder AI ${TAG}" \
-              --generate-notes
+              --notes-file "${NOTES_PATH}"
           fi

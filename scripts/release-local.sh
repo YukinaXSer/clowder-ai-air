@@ -15,6 +15,9 @@ Usage:
   scripts/release-local.sh <vX.Y.Z> [options]
 
 Options:
+  --notes-file <path>        Markdown file containing Chinese release notes (### 新功能 / ### 改进 / ### 修复)
+  --notes <markdown>         Inline Markdown release notes (alternative to --notes-file)
+  --render-notes-only        Render and validate the full release body (with download table) to stdout and exit
   --dry-run                  Build and verify all 19 assets locally without committing, tagging, pushing, or publishing
   --skip-tests               Skip pre-release Go & web unit tests
   --skip-bump                Skip bumping static version metadata files & committing (use current HEAD)
@@ -34,6 +37,9 @@ TAG=""
 DRY_RUN=0
 SKIP_TESTS=0
 SKIP_BUMP=0
+RENDER_NOTES_ONLY=0
+NOTES_FILE=""
+NOTES_INLINE=""
 REPO=""
 WIN_SMOKE_HOST=""
 WIN_SMOKE_JUMP=""
@@ -43,6 +49,18 @@ while [ $# -gt 0 ]; do
     -h|--help)
       usage
       exit 0
+      ;;
+    --notes-file)
+      NOTES_FILE="${2:?--notes-file requires a path}"
+      shift 2
+      ;;
+    --notes)
+      NOTES_INLINE="${2:?--notes requires markdown content}"
+      shift 2
+      ;;
+    --render-notes-only)
+      RENDER_NOTES_ONLY=1
+      shift
       ;;
     --dry-run)
       DRY_RUN=1
@@ -124,9 +142,82 @@ if [ -z "${REPO}" ]; then
   ORIGIN_URL="$(git remote get-url origin 2>/dev/null || true)"
   REPO="$(echo "${ORIGIN_URL}" | sed -E 's#^(https?://github\.com/|git@github\.com:)##; s#\.git$##')"
 fi
-if [ "${DRY_RUN}" -eq 0 ] && [ -z "${REPO}" ]; then
-  echo "Unable to derive GitHub owner/repo from origin remote; pass --repo owner/repo." >&2
-  exit 1
+if [ -z "${REPO}" ]; then
+  REPO="liu-zhengdong/clowder-ai"
+fi
+
+# Assemble and strictly validate user-facing Chinese release notes (HeiNote style:
+# desktop download table + ### 新功能 / ### 改进 / ### 修复; never bare "Full Changelog").
+RENDERED_NOTES_TMP=""
+prepare_release_notes() {
+  local raw=""
+  if [ -n "${NOTES_FILE}" ] && [ -n "${NOTES_INLINE}" ]; then
+    echo "Specify only one of --notes-file or --notes." >&2
+    exit 1
+  fi
+  if [ -n "${NOTES_FILE}" ]; then
+    if [ ! -f "${NOTES_FILE}" ]; then
+      echo "Release notes file not found: ${NOTES_FILE}" >&2
+      exit 1
+    fi
+    raw="$(cat "${NOTES_FILE}")"
+  elif [ -n "${NOTES_INLINE}" ]; then
+    raw="${NOTES_INLINE}"
+  fi
+
+  if [ -z "$(printf '%s' "${raw}" | tr -d '[:space:]')" ]; then
+    echo "Release notes are required (use --notes-file <path> or --notes <markdown>)." >&2
+    echo "Format: concrete Chinese sections under ### 新功能 / ### 改进 / ### 修复 (do not use bare Full Changelog)." >&2
+    exit 1
+  fi
+
+  if printf '%s' "${raw}" | grep -qiE 'full[[:space:]]+changelog'; then
+    echo "Refusing release notes containing 'Full Changelog'; write concrete user-facing Chinese changes instead." >&2
+    exit 1
+  fi
+
+  if ! printf '%s' "${raw}" | grep -qE '^###[[:space:]]+(新功能|改进|修复)'; then
+    echo "Release notes must include at least one section heading: '### 新功能', '### 改进', or '### 修复'." >&2
+    exit 1
+  fi
+
+  if ! printf '%s' "${raw}" | grep -qE '^[[:space:]]*-[[:space:]]+.+'; then
+    echo "Release notes must include at least one concrete bullet item ('- ...')." >&2
+    exit 1
+  fi
+
+  RENDERED_NOTES_TMP="$(mktemp "${TMPDIR:-/tmp}/clowder-release-notes-${TAG}.XXXXXX.md")"
+  local base_dl="https://github.com/${REPO}/releases/download/${TAG}"
+  if printf '%s' "${raw}" | grep -q '^### 桌面客户端下载'; then
+    printf '%s\n' "${raw}" > "${RENDERED_NOTES_TMP}"
+  else
+    cat > "${RENDERED_NOTES_TMP}" <<EOF
+### 桌面客户端下载
+
+| 平台 | 安装包 | 说明 |
+| --- | --- | --- |
+| **Windows**（推荐） | [Clowder-AI_${TAG}_windows_amd64-installer.exe](${base_dl}/Clowder-AI_${TAG}_windows_amd64-installer.exe) | 安装器（桌面端 + 内置 CLI） |
+| **Windows 便携版** | [Clowder-AI_${TAG}_windows_amd64.zip](${base_dl}/Clowder-AI_${TAG}_windows_amd64.zip) | 解压即用，无需管理员权限 |
+| **macOS（Apple Silicon）** | [Clowder-AI_${TAG}_darwin_arm64.dmg](${base_dl}/Clowder-AI_${TAG}_darwin_arm64.dmg) | M1 / M2 / M3 / M4 芯片 |
+| **macOS（Intel）** | [Clowder-AI_${TAG}_darwin_amd64.dmg](${base_dl}/Clowder-AI_${TAG}_darwin_amd64.dmg) | Intel 芯片 |
+| **Linux（amd64）** | [Clowder-AI_${TAG}_linux_amd64.deb](${base_dl}/Clowder-AI_${TAG}_linux_amd64.deb) / [.rpm](${base_dl}/Clowder-AI_${TAG}_linux_amd64.rpm) / [.tar.gz](${base_dl}/Clowder-AI_${TAG}_linux_amd64.tar.gz) | Ubuntu / Debian / Fedora / 通用压缩包 |
+
+> 下方 Assets 中的 \`clowder_${TAG}_*\` 为独立命令行二进制，\`checksums.txt\` 与 \`.sha256\` 为应用内自动更新校验使用，普通桌面端用户无需手动下载。
+
+${raw}
+EOF
+  fi
+}
+
+if [ "${RENDER_NOTES_ONLY}" -eq 1 ]; then
+  prepare_release_notes
+  cat "${RENDERED_NOTES_TMP}"
+  rm -f "${RENDERED_NOTES_TMP}"
+  exit 0
+fi
+
+if [ "${DRY_RUN}" -eq 0 ] || [ -n "${NOTES_FILE}" ] || [ -n "${NOTES_INLINE}" ]; then
+  prepare_release_notes
 fi
 
 if [ "${DRY_RUN}" -eq 0 ]; then
@@ -160,6 +251,9 @@ fi
 cleanup() {
   if [ "${HAD_WV2}" -eq 0 ] && [ -f "${WV2_BOOTSTRAPPER}" ]; then
     rm -f "${WV2_BOOTSTRAPPER}"
+  fi
+  if [ -n "${RENDERED_NOTES_TMP}" ] && [ -f "${RENDERED_NOTES_TMP}" ]; then
+    rm -f "${RENDERED_NOTES_TMP}"
   fi
 }
 trap cleanup EXIT
@@ -382,11 +476,12 @@ git push origin "${TAG}"
 
 if gh release view "${TAG}" -R "${REPO}" >/dev/null 2>&1; then
   gh release upload "${TAG}" "${ASSET_PATHS[@]}" --clobber -R "${REPO}"
+  gh release edit "${TAG}" --title "Clowder AI ${TAG}" --notes-file "${RENDERED_NOTES_TMP}" -R "${REPO}"
 else
   gh release create "${TAG}" "${ASSET_PATHS[@]}" \
     -R "${REPO}" \
     --title "Clowder AI ${TAG}" \
-    --generate-notes
+    --notes-file "${RENDERED_NOTES_TMP}"
 fi
 
 TOTAL_SEC=$(( $(date +%s) - START_TS ))

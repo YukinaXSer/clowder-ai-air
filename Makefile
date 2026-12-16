@@ -139,7 +139,7 @@ desktop-linux: $(WEB_BUILD_DEP)
 	@echo "Built bin/Clowder-AI-linux-$(LINUX_ARCH).tar.gz, .deb and .rpm"
 
 # Fast single-machine local multi-platform release (macOS + Windows + Linux + 6 CLI binaries -> GitHub Release).
-# Usage: make release-local TAG=v2.0.6 [FLAGS="--dry-run --win-smoke-host ggb"]
+# Usage: make release-local TAG=v2.0.6 NOTES_FILE=notes.md [FLAGS="--win-smoke-host ggb --win-smoke-jump shanghaigo"]
 release-local:
-	@test -n "$(TAG)" || (echo "usage: make release-local TAG=v2.0.6 [FLAGS='--dry-run']" >&2; exit 1)
-	bash scripts/release-local.sh "$(TAG)" $(FLAGS)
+	@test -n "$(TAG)" || (echo "usage: make release-local TAG=v2.0.6 NOTES_FILE=notes.md [FLAGS='--dry-run']" >&2; exit 1)
+	bash scripts/release-local.sh "$(TAG)" $(if $(NOTES_FILE),--notes-file "$(NOTES_FILE)") $(FLAGS)
