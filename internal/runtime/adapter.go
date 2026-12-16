@@ -238,7 +238,7 @@ func BuiltinSpecs() []AdapterSpec {
 			ID:             "relay",
 			Label:          "Relay Agent",
 			Binary:         "relay",
-			Color:          "#0D9488",
+			Color:          "#C9A227",
 			ResolveBinary:  resolveRelayBinaryPath,
 			FallbackModels: []string{},
 			ProbeModels:    probeRelayModels,

@@ -1,6 +1,7 @@
 import { useId } from "react";
 import codeagentIcon from "../assets/agent-icons/codeagent.png";
 import icodeIcon from "../assets/agent-icons/icode.png";
+import relayIcon from "../assets/agent-icons/relay.png";
 import type { Agent, DetectedHarness } from "../lib/api";
 import { AVATAR_GLYPH_SENTINEL, findCatCafePreset, useUIStyle } from "../lib/uiStyle";
 
@@ -87,7 +88,7 @@ export const HARNESS_LIST: HarnessInfo[] = [
   {
     id: "relay",
     label: "Relay Agent",
-    color: "#0D9488",
+    color: "#C9A227",
     models: [],
   },
   {
@@ -322,20 +323,15 @@ export function HarnessGlyph({ adapter, size = 14 }: { adapter: string; size?: n
 
   if (adapter === "relay") {
     return (
-      <svg width={size} height={size} viewBox="0 0 100 100" fill="none" aria-hidden="true">
-        <defs>
-          <linearGradient id={`${uid}-relay-l`} x1="0%" y1="0%" x2="100%" y2="0%">
-            <stop offset="0%" stopColor="#34D399" />
-            <stop offset="100%" stopColor="#10A37F" />
-          </linearGradient>
-          <linearGradient id={`${uid}-relay-r`} x1="0%" y1="0%" x2="100%" y2="0%">
-            <stop offset="0%" stopColor="#0D9488" />
-            <stop offset="100%" stopColor="#0891B2" />
-          </linearGradient>
-        </defs>
-        <path d="M 6 10 L 6 90 L 50 50 Z" fill={`url(#${uid}-relay-l)`} />
-        <path d="M 94 10 L 94 90 L 50 50 Z" fill={`url(#${uid}-relay-r)`} />
-      </svg>
+      <img
+        src={relayIcon}
+        width={size}
+        height={size}
+        alt=""
+        draggable={false}
+        aria-hidden="true"
+        style={{ display: "block", objectFit: "contain", flexShrink: 0 }}
+      />
     );
   }
 

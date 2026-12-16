@@ -13,7 +13,7 @@ import icodeIcon from "../assets/agent-icons/icode.png";
 import kimiIcon from "../assets/agent-icons/kimi.svg";
 import opencodeIcon from "../assets/agent-icons/opencode.svg";
 import piIcon from "../assets/agent-icons/pi.svg";
-import relayIcon from "../assets/agent-icons/relay.svg";
+import relayIcon from "../assets/agent-icons/relay.png";
 import workbuddyIcon from "../assets/agent-icons/workbuddy-color.svg";
 import zcodeIcon from "../assets/agent-icons/zcode.png";
 import type { LibraryTargetInfo } from "../lib/api";

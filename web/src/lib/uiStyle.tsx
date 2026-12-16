@@ -108,7 +108,7 @@ export const DEFAULT_CAT_CAFE_PRESETS: CatCafePreset[] = [
     breed: "俄罗斯蓝猫",
     minimalName: "Relay",
     avatar: "/avatars/cats/relay.jpg",
-    accentColor: "#0D9488",
+    accentColor: "#C9A227",
   },
 ];
 

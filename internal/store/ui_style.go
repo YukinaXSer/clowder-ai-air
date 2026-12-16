@@ -118,7 +118,7 @@ var catCafePresetRegistry = map[string]catCafePresetMeta{
 		Nickname:    "雷雷",
 		Breed:       "俄罗斯蓝猫",
 		Avatar:      "/avatars/cats/relay.jpg",
-		AccentColor: "#0D9488",
+		AccentColor: "#C9A227",
 	},
 }
 
