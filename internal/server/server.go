@@ -538,6 +538,9 @@ func (s *Server) getHarnesses(ctx context.Context, refresh bool) ([]runtime.Dete
 		s.harnessesInFlight = ch
 		s.harnessesMu.Unlock()
 
+		if refresh {
+			runtime.HydrateProcessPATH(true)
+		}
 		// Use an independent bounded context so one cancelled HTTP tab does not abort shared warmup.
 		probeCtx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 		detected := runtime.DetectLocalHarnesses(probeCtx)
@@ -784,6 +787,7 @@ func (s *Server) handleSyncDetectedAgents(w http.ResponseWriter, r *http.Request
 		_ = json.NewDecoder(io.LimitReader(r.Body, 64*1024)).Decode(&body)
 	}
 
+	runtime.HydrateProcessPATH(true)
 	var (
 		ready     []string
 		installed []string

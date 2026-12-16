@@ -274,6 +274,7 @@ func Start(ctx context.Context, opts Options) (*Instance, error) {
 		log.Printf("recovered %d interrupted streaming message(s) from previous run", n)
 	}
 
+	runtime.HydrateProcessPATH(false)
 	autoCtx, autoCancel := context.WithTimeout(ctx, 4*time.Second)
 	readyAdapters, _, skippedUnauth := runtime.DetectReadyAdapters(autoCtx)
 	autoCancel()

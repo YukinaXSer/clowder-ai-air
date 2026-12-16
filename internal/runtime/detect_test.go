@@ -401,3 +401,81 @@ func TestFilterACPErrorStderrStripsMCPStartupNoise(t *testing.T) {
 		t.Fatalf("expected real error line to be preserved, got %q", got)
 	}
 }
+
+func TestResolveCLIBinaryDiscoversNpmrcFnmAndMiseInstalls(t *testing.T) {
+	home := t.TempDir()
+	isolateDetectHomeEnv(t, home)
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("NPM_CONFIG_PREFIX", "")
+	t.Setenv("FNM_DIR", "")
+	t.Setenv("NVM_HOME", "")
+	t.Setenv("NVM_SYMLINK", "")
+	t.Setenv("PNPM_HOME", "")
+
+	ext := ""
+	stub := "#!/bin/sh\n"
+	if goruntime.GOOS == "windows" {
+		ext = ".cmd"
+		stub = "@echo off\r\n"
+	}
+
+	// 1. Custom ~/.npmrc prefix (e.g. D:\nodejs\node_global on Windows or ~/custom-npm on Unix)
+	customPrefix := filepath.Join(t.TempDir(), "node_global")
+	npmBinDir := filepath.Join(customPrefix, "bin")
+	if goruntime.GOOS == "windows" {
+		npmBinDir = customPrefix
+	}
+	if err := os.MkdirAll(npmBinDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(npmBinDir, "codex"+ext), []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".npmrc"), []byte("# comment\nprefix="+customPrefix+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	gotCodex, ok := ResolveCLIBinary("codex")
+	wantCodex := filepath.Join(npmBinDir, "codex"+ext)
+	if !ok || gotCodex != wantCodex {
+		t.Fatalf("expected codex from ~/.npmrc prefix %q, got %q (ok=%v)", wantCodex, gotCodex, ok)
+	}
+
+	// 2. fnm node-versions without a default alias
+	var fnmBinDir string
+	if goruntime.GOOS == "windows" {
+		fnmBinDir = filepath.Join(os.Getenv("APPDATA"), "fnm", "node-versions", "v22.14.0", "installation")
+	} else {
+		fnmBinDir = filepath.Join(home, ".local", "share", "fnm", "node-versions", "v22.14.0", "installation", "bin")
+	}
+	if err := os.MkdirAll(fnmBinDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fnmBinDir, "gemini"+ext), []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gotGemini, ok := ResolveCLIBinary("gemini")
+	wantGemini := filepath.Join(fnmBinDir, "gemini"+ext)
+	if !ok || gotGemini != wantGemini {
+		t.Fatalf("expected gemini from fnm node-versions %q, got %q (ok=%v)", wantGemini, gotGemini, ok)
+	}
+
+	// 3. mise installs/node without shims
+	var miseBinDir string
+	if goruntime.GOOS == "windows" {
+		miseBinDir = filepath.Join(os.Getenv("LOCALAPPDATA"), "mise", "installs", "node", "24.1.0")
+	} else {
+		miseBinDir = filepath.Join(home, ".local", "share", "mise", "installs", "node", "24.1.0", "bin")
+	}
+	if err := os.MkdirAll(miseBinDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(miseBinDir, "pi"+ext), []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gotPi, ok := ResolveCLIBinary("pi")
+	wantPi := filepath.Join(miseBinDir, "pi"+ext)
+	if !ok || gotPi != wantPi {
+		t.Fatalf("expected pi from mise installs/node %q, got %q (ok=%v)", wantPi, gotPi, ok)
+	}
+}

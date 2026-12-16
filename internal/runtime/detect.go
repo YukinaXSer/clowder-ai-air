@@ -12,11 +12,80 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/liu-zhengdong/clowder-ai/internal/procutil"
 )
 
+var hydratePATHMu sync.Mutex
+
+// HydrateProcessPATH merges OS-level user PATH directories (Windows registry User/Machine Path,
+// macOS/Linux login shell PATH, plus detected ~/.npmrc prefix / nvm / fnm / mise directories)
+// into the current process PATH so both CLI discovery and spawned child shims (e.g. `codex.cmd`
+// invoking `node`) work reliably from GUI apps and stale Explorer/LaunchAgent sessions.
+// Guarded by pathIncludesSystemDirs so isolated unit tests with synthetic PATHs are never touched.
+func HydrateProcessPATH(refresh bool) {
+	hydratePATHMu.Lock()
+	defer hydratePATHMu.Unlock()
+
+	cur := os.Getenv("PATH")
+	if !pathIncludesSystemDirs(cur) {
+		return
+	}
+	if refresh {
+		resetPlatformPATHCache()
+	}
+
+	home, _ := os.UserHomeDir()
+	var extras []string
+	extras = append(extras, platformExtraPATHDirs()...)
+	extras = append(extras, collectFallbackBinDirs(home)...)
+	if len(extras) == 0 {
+		return
+	}
+
+	existing := filepath.SplitList(cur)
+	seen := make(map[string]bool, len(existing))
+	merged := make([]string, 0, len(existing)+len(extras))
+	for _, seg := range existing {
+		seg = strings.TrimSpace(seg)
+		if seg == "" {
+			continue
+		}
+		key := procutil.PathKey(filepath.Clean(seg))
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		merged = append(merged, seg)
+	}
+
+	added := false
+	for _, dir := range extras {
+		dir = strings.TrimSpace(dir)
+		if dir == "" {
+			continue
+		}
+		clean := filepath.Clean(dir)
+		key := procutil.PathKey(clean)
+		if seen[key] {
+			continue
+		}
+		if st, err := os.Stat(clean); err != nil || !st.IsDir() {
+			continue
+		}
+		seen[key] = true
+		merged = append(merged, clean)
+		added = true
+	}
+	if added {
+		_ = os.Setenv("PATH", strings.Join(merged, string(os.PathListSeparator)))
+	}
+}
+
 // ResolveCLIBinary locates a CLI executable across explicit preferred directories,
-// PATH, and common user/Homebrew install locations (so background daemons with a
-// minimal LaunchAgent/systemd/Windows PATH still find user-installed CLIs).
+// PATH, live OS registry / login-shell PATH, and common package/version-manager locations
+// (so GUI apps and background daemons with a minimal LaunchAgent/systemd/Windows PATH still
+// discover user-installed CLIs).
 func ResolveCLIBinary(name string, extraDirs ...string) (string, bool) {
 	name = strings.TrimSpace(name)
 	if name == "" {
@@ -67,7 +136,18 @@ func ResolveCLIBinary(name string, extraDirs ...string) (string, bool) {
 		return p, true
 	}
 
-	// 3. Common user / package-manager / version-manager bin directories omitted in minimal daemon or GUI app PATH.
+	// 3. Live OS user/machine PATH (Windows registry Path or Unix login-shell PATH).
+	if regOrShellDirs := platformExtraPATHDirs(); len(regOrShellDirs) > 0 {
+		if p, ok := findBinaryInDirs(name, regOrShellDirs); ok {
+			return p, true
+		}
+	}
+
+	// 4. Common user / package-manager / version-manager bin directories omitted in minimal daemon or GUI app PATH.
+	return findBinaryInDirs(name, collectFallbackBinDirs(home))
+}
+
+func collectFallbackBinDirs(home string) []string {
 	var fallbackDirs []string
 	if home != "" {
 		fallbackDirs = append(fallbackDirs,
@@ -93,29 +173,189 @@ func ResolveCLIBinary(name string, extraDirs ...string) (string, bool) {
 			)
 		case "windows":
 			if appData := strings.TrimSpace(os.Getenv("APPDATA")); appData != "" {
-				fallbackDirs = append(fallbackDirs, filepath.Join(appData, "npm"))
+				fallbackDirs = append(fallbackDirs,
+					filepath.Join(appData, "npm"),
+					filepath.Join(appData, "fnm", "aliases", "default"),
+				)
 			}
 			if localAppData := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); localAppData != "" {
 				fallbackDirs = append(fallbackDirs,
 					filepath.Join(localAppData, "agy", "bin"),
 					filepath.Join(localAppData, "pnpm"),
 					filepath.Join(localAppData, "Volta", "bin"),
+					filepath.Join(localAppData, "Yarn", "bin"),
+					filepath.Join(localAppData, "mise", "shims"),
+					filepath.Join(localAppData, "fnm", "aliases", "default"),
+					filepath.Join(localAppData, "Programs", "claude"),
+					filepath.Join(localAppData, "Microsoft", "WinGet", "Links"),
 				)
+			}
+			if pnpmHome := strings.TrimSpace(os.Getenv("PNPM_HOME")); pnpmHome != "" {
+				fallbackDirs = append(fallbackDirs, pnpmHome)
 			}
 			fallbackDirs = append(fallbackDirs, filepath.Join(home, "scoop", "shims"))
 		default:
 			fallbackDirs = append(fallbackDirs, filepath.Join(home, ".local", "share", "pnpm"))
 		}
+		fallbackDirs = append(fallbackDirs, npmrcPrefixBinDirs(home)...)
 		fallbackDirs = append(fallbackDirs, nvmNodeBinDirs(home)...)
+		fallbackDirs = append(fallbackDirs, fnmNodeBinDirs(home)...)
+		fallbackDirs = append(fallbackDirs, miseNodeBinDirs(home)...)
 	}
-	if goruntime.GOOS != "windows" && pathIncludesSystemDirs(os.Getenv("PATH")) {
-		fallbackDirs = append(fallbackDirs, "/opt/homebrew/bin", "/usr/local/bin")
+	if pathIncludesSystemDirs(os.Getenv("PATH")) {
+		if goruntime.GOOS == "windows" {
+			if progFiles := strings.TrimSpace(os.Getenv("ProgramFiles")); progFiles != "" {
+				fallbackDirs = append(fallbackDirs, filepath.Join(progFiles, "nodejs"))
+			}
+			if progData := strings.TrimSpace(os.Getenv("ProgramData")); progData != "" {
+				fallbackDirs = append(fallbackDirs, filepath.Join(progData, "chocolatey", "bin"))
+			}
+			fallbackDirs = append(fallbackDirs, `C:\nvm4w\nodejs`)
+		} else {
+			fallbackDirs = append(fallbackDirs, "/opt/homebrew/bin", "/usr/local/bin")
+		}
 	}
-	return findBinaryInDirs(name, fallbackDirs)
+	return fallbackDirs
 }
 
-// nvmNodeBinDirs returns installed nvm Node version bin directories sorted newest-first.
+// npmrcPrefixBinDirs inspects NPM_CONFIG_PREFIX and ~/.npmrc for custom global npm prefix paths
+// (very common on Windows where users configure e.g. `prefix=D:\nodejs\node_global`).
+func npmrcPrefixBinDirs(home string) []string {
+	var prefixes []string
+	addPrefix := func(p string) {
+		p = strings.Trim(strings.TrimSpace(p), `"'`)
+		if p == "" {
+			return
+		}
+		if strings.HasPrefix(p, "~/") || strings.HasPrefix(p, `~\`) {
+			if home != "" {
+				p = filepath.Join(home, p[2:])
+			}
+		} else if p == "~" && home != "" {
+			p = home
+		}
+		prefixes = append(prefixes, p)
+	}
+	if envPrefix := strings.TrimSpace(os.Getenv("NPM_CONFIG_PREFIX")); envPrefix != "" {
+		addPrefix(envPrefix)
+	}
+	if home != "" {
+		if p := parseNpmrcPrefixFile(filepath.Join(home, ".npmrc")); p != "" {
+			addPrefix(p)
+		}
+	}
+	if goruntime.GOOS == "windows" {
+		if appData := strings.TrimSpace(os.Getenv("APPDATA")); appData != "" {
+			if p := parseNpmrcPrefixFile(filepath.Join(appData, "npm", "etc", "npmrc")); p != "" {
+				addPrefix(p)
+			}
+		}
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, p := range prefixes {
+		cands := []string{filepath.Join(p, "bin")}
+		if goruntime.GOOS == "windows" {
+			// On Windows npm installs global shims directly inside <prefix> (not <prefix>\bin).
+			cands = []string{p, filepath.Join(p, "bin")}
+		}
+		for _, c := range cands {
+			clean := filepath.Clean(c)
+			key := procutil.PathKey(clean)
+			if !seen[key] {
+				seen[key] = true
+				out = append(out, clean)
+			}
+		}
+	}
+	return out
+}
+
+func parseNpmrcPrefixFile(path string) string {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	for _, ln := range strings.Split(string(raw), "\n") {
+		ln = strings.TrimSpace(ln)
+		if ln == "" || strings.HasPrefix(ln, "#") || strings.HasPrefix(ln, ";") {
+			continue
+		}
+		k, v, ok := strings.Cut(ln, "=")
+		if ok && strings.EqualFold(strings.TrimSpace(k), "prefix") {
+			if val := strings.Trim(strings.TrimSpace(v), `"'`); val != "" {
+				return val
+			}
+		}
+	}
+	return ""
+}
+
+// scanVersionSubdirs lists versioned child directories under root (sorted newest-first),
+// appending optional relative subPath (e.g. "bin" or "installation/bin").
+func scanVersionSubdirs(root, subPath string) []string {
+	entries, err := os.ReadDir(root)
+	if err != nil || len(entries) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if e.IsDir() {
+			names = append(names, e.Name())
+		}
+	}
+	sort.Slice(names, func(i, j int) bool {
+		return compareVersionDesc(names[i], names[j])
+	})
+	out := make([]string, 0, len(names))
+	for _, n := range names {
+		dir := filepath.Join(root, n)
+		if subPath != "" {
+			dir = filepath.Join(dir, subPath)
+		}
+		out = append(out, dir)
+	}
+	return out
+}
+
+// nvmNodeBinDirs returns installed nvm / nvm-windows Node version bin directories sorted newest-first.
 func nvmNodeBinDirs(home string) []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(dir string) {
+		dir = strings.TrimSpace(dir)
+		if dir == "" {
+			return
+		}
+		clean := filepath.Clean(dir)
+		key := procutil.PathKey(clean)
+		if !seen[key] {
+			seen[key] = true
+			out = append(out, clean)
+		}
+	}
+
+	if goruntime.GOOS == "windows" {
+		if sym := strings.TrimSpace(os.Getenv("NVM_SYMLINK")); sym != "" {
+			add(sym)
+		}
+		var winRoots []string
+		if nvmHome := strings.TrimSpace(os.Getenv("NVM_HOME")); nvmHome != "" {
+			winRoots = append(winRoots, nvmHome)
+		}
+		if appData := strings.TrimSpace(os.Getenv("APPDATA")); appData != "" {
+			winRoots = append(winRoots, filepath.Join(appData, "nvm"))
+		}
+		if localAppData := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); localAppData != "" {
+			winRoots = append(winRoots, filepath.Join(localAppData, "nvm"))
+		}
+		for _, r := range winRoots {
+			for _, d := range scanVersionSubdirs(r, "") {
+				add(d)
+			}
+		}
+	}
+
 	var roots []string
 	if home != "" {
 		roots = append(roots, filepath.Join(home, ".nvm"))
@@ -123,29 +363,84 @@ func nvmNodeBinDirs(home string) []string {
 	if nvmDir := strings.TrimSpace(os.Getenv("NVM_DIR")); nvmDir != "" && pathIncludesSystemDirs(os.Getenv("PATH")) {
 		roots = append(roots, nvmDir)
 	}
+	for _, nvmDir := range roots {
+		for _, d := range scanVersionSubdirs(filepath.Join(nvmDir, "versions", "node"), "bin") {
+			add(d)
+		}
+	}
+	return out
+}
+
+// fnmNodeBinDirs discovers versioned Node installations managed by fnm (including when no default alias exists).
+func fnmNodeBinDirs(home string) []string {
+	var roots []string
+	sub := filepath.Join("installation", "bin")
+	if goruntime.GOOS == "windows" {
+		sub = "installation"
+		if fnmDir := strings.TrimSpace(os.Getenv("FNM_DIR")); fnmDir != "" {
+			roots = append(roots, filepath.Join(fnmDir, "node-versions"))
+		}
+		if appData := strings.TrimSpace(os.Getenv("APPDATA")); appData != "" {
+			roots = append(roots, filepath.Join(appData, "fnm", "node-versions"))
+		}
+		if localAppData := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); localAppData != "" {
+			roots = append(roots, filepath.Join(localAppData, "fnm", "node-versions"))
+		}
+	} else {
+		if fnmDir := strings.TrimSpace(os.Getenv("FNM_DIR")); fnmDir != "" && pathIncludesSystemDirs(os.Getenv("PATH")) {
+			roots = append(roots, filepath.Join(fnmDir, "node-versions"))
+		}
+		if home != "" {
+			roots = append(roots,
+				filepath.Join(home, ".fnm", "node-versions"),
+				filepath.Join(home, ".local", "share", "fnm", "node-versions"),
+			)
+			if goruntime.GOOS == "darwin" {
+				roots = append(roots, filepath.Join(home, "Library", "Application Support", "fnm", "node-versions"))
+			}
+		}
+	}
 	var out []string
 	seen := map[string]bool{}
-	for _, nvmDir := range roots {
-		versionsRoot := filepath.Join(nvmDir, "versions", "node")
-		entries, err := os.ReadDir(versionsRoot)
-		if err != nil || len(entries) == 0 {
-			continue
-		}
-		names := make([]string, 0, len(entries))
-		for _, e := range entries {
-			if e.IsDir() {
-				names = append(names, e.Name())
+	for _, r := range roots {
+		for _, d := range scanVersionSubdirs(r, sub) {
+			key := procutil.PathKey(d)
+			if !seen[key] {
+				seen[key] = true
+				out = append(out, d)
 			}
 		}
-		sort.Slice(names, func(i, j int) bool {
-			return compareVersionDesc(names[i], names[j])
-		})
-		for _, n := range names {
-			dir := filepath.Join(versionsRoot, n, "bin")
-			if !seen[dir] {
-				seen[dir] = true
-				out = append(out, dir)
+	}
+	return out
+}
+
+// miseNodeBinDirs discovers mise-managed Node installations (even when shims are not used).
+func miseNodeBinDirs(home string) []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(d string) {
+		key := procutil.PathKey(d)
+		if !seen[key] {
+			seen[key] = true
+			out = append(out, d)
+		}
+	}
+	if goruntime.GOOS == "windows" {
+		if localAppData := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); localAppData != "" {
+			for _, d := range scanVersionSubdirs(filepath.Join(localAppData, "mise", "installs", "node"), "") {
+				add(d)
 			}
+		}
+		if home != "" {
+			for _, d := range scanVersionSubdirs(filepath.Join(home, ".local", "share", "mise", "installs", "node"), "") {
+				add(d)
+			}
+		}
+		return out
+	}
+	if home != "" {
+		for _, d := range scanVersionSubdirs(filepath.Join(home, ".local", "share", "mise", "installs", "node"), "bin") {
+			add(d)
 		}
 	}
 	return out
@@ -175,12 +470,23 @@ func parseNumericVersion(s string) [3]int {
 	return out
 }
 
-// pathIncludesSystemDirs guards host-wide /opt/homebrew/bin & /usr/local/bin fallbacks
-// so minimal LaunchAgent/systemd PATHs (/usr/bin:/bin) discover Homebrew binaries while
-// synthetic isolated test PATHs never leak host binaries.
+// pathIncludesSystemDirs guards host-wide registry/login-shell/system fallbacks so real
+// LaunchAgent/systemd/Explorer processes discover user CLIs while synthetic isolated test
+// PATHs (e.g. t.Setenv("PATH", tempBinDir)) never leak host binaries.
 func pathIncludesSystemDirs(pathEnv string) bool {
 	for _, seg := range filepath.SplitList(pathEnv) {
-		switch filepath.Clean(strings.TrimSpace(seg)) {
+		trimmed := strings.TrimSpace(seg)
+		if trimmed == "" {
+			continue
+		}
+		if goruntime.GOOS == "windows" {
+			low := strings.ToLower(strings.TrimRight(strings.ReplaceAll(trimmed, "/", `\`), `\`))
+			if strings.HasSuffix(low, `\system32`) || strings.HasSuffix(low, `\windows`) {
+				return true
+			}
+			continue
+		}
+		switch filepath.Clean(trimmed) {
 		case "/usr/bin", "/bin":
 			return true
 		}
