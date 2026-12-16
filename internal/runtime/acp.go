@@ -14,7 +14,8 @@ import (
 
 // ACPRunner is an internal shared Runner for named CLIs that speak the Agent
 // Client Protocol (JSON-RPC 2.0 over stdio), such as Antigravity (`agy acp`),
-// DeepSeek DSH (`dsh --profile acp`), and Devin (`devin acp`).
+// Grok (`grok agent --no-leader stdio`), DeepSeek DSH (`dsh --profile acp`),
+// and Devin (`devin acp`).
 type ACPRunner struct {
 	Binary        string
 	Args          []string
@@ -464,6 +465,7 @@ func acpIsAuthError(err error) bool {
 	low := strings.ToLower(err.Error())
 	return strings.Contains(low, "authentication required") ||
 		strings.Contains(low, "not logged in") ||
+		strings.Contains(low, "not signed in") ||
 		strings.Contains(low, "unauthorized")
 }
 
@@ -507,27 +509,59 @@ func isACPExecutorErrorLine(line string) bool {
 		strings.HasPrefix(line, "failed to construct executor: ")
 }
 
+type acpPromptUsage struct {
+	InputTokens         int     `json:"inputTokens"`
+	OutputTokens        int     `json:"outputTokens"`
+	CachedReadTokens    int     `json:"cachedReadTokens"`
+	CacheReadTokens     int     `json:"cacheReadTokens"`
+	CachedInputTokens   int     `json:"cachedInputTokens"`
+	CachedWriteTokens   int     `json:"cachedWriteTokens"`
+	CacheWriteTokens    int     `json:"cacheWriteTokens"`
+	CacheCreationTokens int     `json:"cacheCreationTokens"`
+	ReasoningTokens     int     `json:"reasoningTokens"`
+	ThoughtTokens       int     `json:"thoughtTokens"`
+	CostUSD             float64 `json:"costUsd"`
+	Cost                float64 `json:"cost"`
+	CostUSDTicks        int64   `json:"costUsdTicks"`
+	APIDurationMS       int64   `json:"apiDurationMs"`
+	DurationMS          int64   `json:"durationMs"`
+}
+
 func emitACPPromptResultUsage(result json.RawMessage, fallbackModel string, emit func(Event)) {
 	var resp struct {
-		Model string `json:"model"`
-		Usage *struct {
-			InputTokens       int     `json:"inputTokens"`
-			OutputTokens      int     `json:"outputTokens"`
-			CachedReadTokens  int     `json:"cachedReadTokens"`
-			CacheReadTokens   int     `json:"cacheReadTokens"`
-			CachedInputTokens int     `json:"cachedInputTokens"`
-			CachedWriteTokens int     `json:"cachedWriteTokens"`
-			CacheWriteTokens  int     `json:"cacheWriteTokens"`
-			ReasoningTokens   int     `json:"reasoningTokens"`
-			ThoughtTokens     int     `json:"thoughtTokens"`
-			CostUSD           float64 `json:"costUsd"`
-			Cost              float64 `json:"cost"`
-		} `json:"usage"`
+		Model string          `json:"model"`
+		Usage *acpPromptUsage `json:"usage"`
+		Meta  *struct {
+			ModelID             string          `json:"modelId"`
+			Model               string          `json:"model"`
+			Usage               *acpPromptUsage `json:"usage"`
+			InputTokens         int             `json:"inputTokens"`
+			OutputTokens        int             `json:"outputTokens"`
+			CachedReadTokens    int             `json:"cachedReadTokens"`
+			CacheCreationTokens int             `json:"cacheCreationTokens"`
+			ReasoningTokens     int             `json:"reasoningTokens"`
+		} `json:"_meta"`
 	}
-	if err := json.Unmarshal(result, &resp); err != nil || resp.Usage == nil {
+	if err := json.Unmarshal(result, &resp); err != nil {
 		return
 	}
 	u := resp.Usage
+	if u == nil && resp.Meta != nil {
+		if resp.Meta.Usage != nil {
+			u = resp.Meta.Usage
+		} else if resp.Meta.InputTokens > 0 || resp.Meta.OutputTokens > 0 || resp.Meta.CachedReadTokens > 0 || resp.Meta.CacheCreationTokens > 0 || resp.Meta.ReasoningTokens > 0 {
+			u = &acpPromptUsage{
+				InputTokens:         resp.Meta.InputTokens,
+				OutputTokens:        resp.Meta.OutputTokens,
+				CachedReadTokens:    resp.Meta.CachedReadTokens,
+				CacheCreationTokens: resp.Meta.CacheCreationTokens,
+				ReasoningTokens:     resp.Meta.ReasoningTokens,
+			}
+		}
+	}
+	if u == nil {
+		return
+	}
 	cacheRead := u.CacheReadTokens
 	if cacheRead == 0 {
 		cacheRead = u.CachedReadTokens
@@ -539,6 +573,9 @@ func emitACPPromptResultUsage(result json.RawMessage, fallbackModel string, emit
 	if cacheWrite == 0 {
 		cacheWrite = u.CachedWriteTokens
 	}
+	if cacheWrite == 0 {
+		cacheWrite = u.CacheCreationTokens
+	}
 	reasoning := u.ReasoningTokens
 	if reasoning == 0 {
 		reasoning = u.ThoughtTokens
@@ -547,10 +584,23 @@ func emitACPPromptResultUsage(result json.RawMessage, fallbackModel string, emit
 	if cost == 0 {
 		cost = u.Cost
 	}
+	if cost == 0 && u.CostUSDTicks > 0 {
+		cost = float64(u.CostUSDTicks) / 1e10
+	}
+	durMS := u.DurationMS
+	if durMS == 0 {
+		durMS = u.APIDurationMS
+	}
 	if u.InputTokens == 0 && u.OutputTokens == 0 && cacheRead == 0 && cacheWrite == 0 && reasoning == 0 && cost == 0 {
 		return
 	}
 	model := strings.TrimSpace(resp.Model)
+	if model == "" && resp.Meta != nil {
+		model = strings.TrimSpace(resp.Meta.ModelID)
+		if model == "" {
+			model = strings.TrimSpace(resp.Meta.Model)
+		}
+	}
 	if model == "" {
 		model = fallbackModel
 	}
@@ -563,6 +613,7 @@ func emitACPPromptResultUsage(result json.RawMessage, fallbackModel string, emit
 		CacheWriteTokens: cacheWrite,
 		ReasoningTokens:  reasoning,
 		CostUSD:          cost,
+		DurationMS:       durMS,
 	})
 }
 
@@ -604,7 +655,7 @@ func applyACPSessionOptions(ctx context.Context, conn *jsonrpcConn, meta acpSess
 					"value":     model,
 				})
 			}
-		} else {
+		} else if meta.Models == nil || strings.TrimSpace(meta.Models.CurrentModelID) != model {
 			_, _ = conn.Call(ctx, "session/set_model", map[string]any{
 				"sessionId": meta.SessionID,
 				"modelId":   model,

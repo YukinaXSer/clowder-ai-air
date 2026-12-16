@@ -9,25 +9,18 @@ import (
 	"strings"
 )
 
-const maxGrokRulesFlagBytes = 64 * 1024
-
-// GrokRunner invokes Grok Build (`grok`) in headless mode using its Claude-compatible
-// `streaming-messages-json` NDJSON wire format with `--include-partial-messages`.
-// Prompt text is delivered via stdin (`-p`), while system rules are passed via `--rules`
-// (falling back to inline system prompt on oversized rules) so Grok preserves its native
-// system prompt and picks up updated Clowder context on every turn including resumes.
+// GrokRunner invokes Grok Build (`grok`) over ACP (`grok agent --no-leader --always-approve stdio`)
+// via ACPRunner, supporting session creation/resume (`session/load`), model and reasoning-effort
+// selection, streaming updates, usage reporting, and clean cancellation (`session/cancel`).
 type GrokRunner struct {
 	Binary string // defaults to "grok"
 }
 
-func buildGrokArgs(req RunRequest, inlineRules bool) []string {
+func buildGrokACPArgs(req RunRequest) []string {
 	args := []string{
-		"--output-format", "streaming-messages-json",
-		"--include-partial-messages",
+		"agent",
+		"--no-leader",
 		"--always-approve",
-	}
-	if cwd := strings.TrimSpace(req.Cwd); cwd != "" {
-		args = append(args, "--cwd", cwd)
 	}
 	if model := strings.TrimSpace(req.Model); model != "" {
 		args = append(args, "--model", model)
@@ -35,21 +28,7 @@ func buildGrokArgs(req RunRequest, inlineRules bool) []string {
 	if effort := strings.TrimSpace(req.ReasoningEffort); effort != "" {
 		args = append(args, "--reasoning-effort", effort)
 	}
-	if req.SessionID != "" {
-		args = append(args, "--resume", req.SessionID)
-	}
-	for _, dir := range req.AdditionalDirs {
-		if d := strings.TrimSpace(dir); d != "" {
-			args = append(args, "--add-dir", d)
-		}
-	}
-	if !inlineRules {
-		if sys := strings.TrimSpace(req.SystemPrompt); sys != "" {
-			args = append(args, "--rules", sys)
-		}
-	}
-	// Keep `-p` last with no positional prompt so grok always reads the prompt from stdin.
-	args = append(args, "-p")
+	args = append(args, "stdio")
 	return args
 }
 
@@ -58,21 +37,11 @@ func (r *GrokRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error)
 	if bin == "" {
 		bin = "grok"
 	}
-
-	inlineRules := len(req.SystemPrompt) > maxGrokRulesFlagBytes
-	args := buildGrokArgs(req, inlineRules)
-	fullPrompt := composePromptWithSystemAndImages(
-		req.Prompt,
-		req.SystemPrompt,
-		inlineRules && req.SessionID == "",
-		req.Attachments,
-	)
-
-	env := sanitizeEnvForRequest(req)
-	parser := newClaudeStreamParserWithDefaultErr("grok execution failed")
-	return runStreamingCLI(ctx, bin, args, req.Cwd, env, fullPrompt, nil, func(line []byte, emit func(Event)) {
-		parser.HandleLine(line, emit)
-	})
+	acp := &ACPRunner{
+		Binary:    bin,
+		BuildArgs: buildGrokACPArgs,
+	}
+	return acp.Run(ctx, req)
 }
 
 // probeGrokModels queries Grok's live model catalog and per-model reasoning effort levels.
