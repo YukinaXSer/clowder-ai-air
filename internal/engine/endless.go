@@ -247,6 +247,14 @@ func (e *Engine) continueEndlessIfActive(topicID, finishingAgentID string, reply
 	otherBusy := e.topicHasBusyLocked(topicID, finishingAgentID)
 	_, timerPending := e.endlessTimers[topicID]
 	cancelled := e.endlessCancelEpoch[topicID] != startEpoch
+	var claimID uint64
+	if !cancelled && !otherBusy && !timerPending {
+		// Atomically claim the topic's endless transition slot while holding e.mu so no
+		// concurrent settlement or dispatch can double-increment EndlessRounds.
+		e.endlessTimerSeq++
+		claimID = e.endlessTimerSeq
+		e.endlessTimers[topicID] = endlessTimerEntry{id: claimID, cancel: func() {}}
+	}
 	e.mu.Unlock()
 	if cancelled {
 		return true
@@ -255,6 +263,18 @@ func (e *Engine) continueEndlessIfActive(topicID, finishingAgentID string, reply
 		e.publishTopicUpdated(tp)
 		return true
 	}
+
+	claimed := true
+	defer func() {
+		if !claimed {
+			return
+		}
+		e.mu.Lock()
+		if cur, ok := e.endlessTimers[topicID]; ok && cur.id == claimID {
+			delete(e.endlessTimers, topicID)
+		}
+		e.mu.Unlock()
+	}()
 
 	if e.isDraining() {
 		if reply != nil && reply.ID != "" {
@@ -314,6 +334,7 @@ func (e *Engine) continueEndlessIfActive(topicID, finishingAgentID string, reply
 	}
 
 	nextRound := tp.EndlessRounds
+	claimed = false
 	e.scheduleEndlessDispatch(topicID, lead.ID, lead.DisplayName, trigger, nextRound, freshSession, cooldown, startEpoch)
 	return true
 }
@@ -328,6 +349,10 @@ func (e *Engine) scheduleEndlessDispatch(
 ) {
 	e.mu.Lock()
 	if e.endlessCancelEpoch[topicID] != expectedEpoch {
+		if prev, ok := e.endlessTimers[topicID]; ok {
+			prev.cancel()
+			delete(e.endlessTimers, topicID)
+		}
 		e.mu.Unlock()
 		return
 	}
@@ -350,29 +375,34 @@ func (e *Engine) scheduleEndlessDispatch(
 	}
 
 	dispatch := func() {
-		// Clear timer slot before settling so settleWorkingTopicIfIdle doesn't observe itself as pending.
-		clearTimer()
 		if timerCtx.Err() != nil {
+			clearTimer()
 			return
 		}
 		tp, err := e.store.GetTopic(context.Background(), topicID)
 		if err != nil || tp.Archived || !tp.EndlessMode || tp.LeadAgentID != leadID {
+			clearTimer()
 			if err == nil && !tp.Archived {
 				e.settleWorkingTopicIfIdle(topicID)
 			}
 			return
 		}
 		if e.isDraining() {
+			clearTimer()
 			return
 		}
-		if err := e.enqueue(queuedTask{
+		// Keep the timer slot occupied until enqueue marks the agent slot busy, preventing
+		// a concurrent settlement from observing an idle gap and double-incrementing EndlessRounds.
+		err = e.enqueue(queuedTask{
 			topicID:             topicID,
 			agentID:             leadID,
 			trigger:             trigger,
 			endlessRound:        round,
 			endlessFreshSession: freshSession,
 			routingNote:         fmt.Sprintf("无穷模式第 %d 轮", round),
-		}); err != nil {
+		})
+		clearTimer()
+		if err != nil {
 			e.updateTopicStatus(topicID, store.TopicError, fmt.Sprintf("%s 无穷模式入队失败：%v", leadName, err))
 		}
 	}
