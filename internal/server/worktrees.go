@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/liu-zhengdong/clowder-ai/internal/engine"
+	"github.com/liu-zhengdong/clowder-ai/internal/procutil"
 	"github.com/liu-zhengdong/clowder-ai/internal/store"
 )
 
@@ -65,16 +66,16 @@ func canonicalPath(p string) string {
 	}
 	clean := filepath.Clean(p)
 	if eval, err := filepath.EvalSymlinks(clean); err == nil && eval != "" {
-		return filepath.Clean(eval)
+		return procutil.PathKey(eval)
 	}
 	// If leaf doesn't exist (e.g., prunable or just removed), resolve parent symlinks so macOS /var -> /private/var still matches.
 	parent := filepath.Dir(clean)
 	if parent != clean {
 		if evalParent, err := filepath.EvalSymlinks(parent); err == nil && evalParent != "" {
-			return filepath.Clean(filepath.Join(evalParent, filepath.Base(clean)))
+			return procutil.PathKey(filepath.Join(evalParent, filepath.Base(clean)))
 		}
 	}
-	return clean
+	return procutil.PathKey(clean)
 }
 
 func parseGitWorktreePorcelain(raw string) []parsedWorktree {

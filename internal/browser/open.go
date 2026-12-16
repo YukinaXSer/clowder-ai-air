@@ -105,7 +105,7 @@ func RevealExtensionDir(dir string) error {
 	case "darwin":
 		return exec.Command("open", "-R", clean).Start()
 	case "windows":
-		return exec.Command("explorer", "/select,"+clean).Start()
+		return revealDirWindows(clean)
 	default:
 		return exec.Command("xdg-open", filepath.Dir(clean)).Start()
 	}

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/liu-zhengdong/clowder-ai/internal/procutil"
 	"github.com/liu-zhengdong/clowder-ai/internal/store"
 )
 
@@ -195,7 +196,7 @@ func tryLinuxDBusReveal(absPath string) bool {
 	escaped = strings.ReplaceAll(escaped, `'`, `\'`)
 	ctx, cancel := context.WithTimeout(context.Background(), linuxDBusRevealTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(
+	cmd := procutil.CommandContext(
 		ctx,
 		gdbusPath,
 		"call",

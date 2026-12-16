@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -20,6 +21,9 @@ import (
 )
 
 func main() {
+	if maybeRunBrowserInterceptShim(os.Args, os.Stderr) {
+		return
+	}
 	defaultDB := localserver.DefaultDBPath()
 	var err error
 	sub := ""
@@ -86,6 +90,29 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+}
+
+// maybeRunBrowserInterceptShim handles multi-call invocation when clowder.exe
+// is hardlinked/copied as clowder-browser-shim(.exe) and pointed to by BROWSER
+// during in-app OAuth login flows. Running as a native .exe avoids Windows
+// cmd.exe splitting unquoted OAuth URLs on '&' and '='.
+func maybeRunBrowserInterceptShim(args []string, stderr io.Writer) bool {
+	if len(args) == 0 {
+		return false
+	}
+	base := strings.TrimSuffix(strings.ToLower(filepath.Base(args[0])), ".exe")
+	if base != "clowder-browser-shim" {
+		return false
+	}
+	for _, raw := range args[1:] {
+		trimmed := strings.TrimSpace(raw)
+		lower := strings.ToLower(trimmed)
+		if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
+			_, _ = fmt.Fprintf(stderr, "\n[clowder-auth-url] %s\n", trimmed)
+			return true
+		}
+	}
+	return true
 }
 
 func printMainHelp(out io.Writer) {

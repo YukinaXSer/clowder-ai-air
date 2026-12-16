@@ -97,6 +97,7 @@ func ResolveCLIBinary(name string, extraDirs ...string) (string, bool) {
 			}
 			if localAppData := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); localAppData != "" {
 				fallbackDirs = append(fallbackDirs,
+					filepath.Join(localAppData, "agy", "bin"),
 					filepath.Join(localAppData, "pnpm"),
 					filepath.Join(localAppData, "Volta", "bin"),
 				)
@@ -358,7 +359,13 @@ func DetectLocalHarnesses(ctx context.Context) []DetectedHarness {
 }
 
 func probeBinaryVersion(ctx context.Context, binPath string) string {
-	tctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	// Windows npm .cmd shims spawn cmd.exe -> node.exe and routinely exceed 1.5s
+	// under concurrent startup warmup; give them a wider timeout window.
+	timeout := 1500 * time.Millisecond
+	if goruntime.GOOS == "windows" {
+		timeout = 5 * time.Second
+	}
+	tctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	raw, ok := runProbeCombinedOutput(tctx, binPath, "--version")
 	if !ok && len(raw) == 0 {

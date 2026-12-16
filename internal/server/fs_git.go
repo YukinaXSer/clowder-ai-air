@@ -520,7 +520,7 @@ func (s *Server) handleTopicGitDiff(w http.ResponseWriter, r *http.Request) {
 			matchedProj = &tp.Projects[i]
 			break
 		}
-		if filepath.Clean(tp.Projects[i].Path) == cleanRepo {
+		if procutil.SamePath(tp.Projects[i].Path, cleanRepo) {
 			matchedProj = &tp.Projects[i]
 			break
 		}

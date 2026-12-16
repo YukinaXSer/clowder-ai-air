@@ -2,6 +2,7 @@ package engine
 
 import (
 	"fmt"
+	goruntime "runtime"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -18,6 +19,22 @@ const (
 // BuildSystemPrompt composes the agent's L0 identity, attached projects, teammate roster,
 // explicit Layer 1 action contract (ADR 003), and optional local CLI hints.
 func BuildSystemPrompt(self store.Agent, topic store.Topic, allAgents []store.Agent, cliEnabled bool, commonsSchema []string) string {
+	return buildSystemPromptForOS(self, topic, allAgents, cliEnabled, commonsSchema, goruntime.GOOS)
+}
+
+func buildSystemPromptForOS(self store.Agent, topic store.Topic, allAgents []store.Agent, cliEnabled bool, commonsSchema []string, goos string) string {
+	cliCmd := `"$CLOWDER_BIN"`
+	visualDirVar := "$CLOWDER_VISUAL_DIR"
+	legacyVisualDirVar := "$ORCA_CHAT_SCRATCH_DIR"
+	selfTopicRef := `"clowder:$CLOWDER_TOPIC_ID"`
+	winShellNote := ""
+	if goos == "windows" {
+		cliCmd = `& "$env:CLOWDER_BIN"`
+		visualDirVar = "$env:CLOWDER_VISUAL_DIR"
+		legacyVisualDirVar = "$env:ORCA_CHAT_SCRATCH_DIR"
+		selfTopicRef = `"clowder:$($env:CLOWDER_TOPIC_ID)"`
+		winShellNote = "（Windows PowerShell 语法；若在 Git Bash 中执行请改用 `\"$CLOWDER_BIN\"`）"
+	}
 	var b strings.Builder
 
 	fmt.Fprintf(&b, "# 你的身份\n")
@@ -79,7 +96,7 @@ func BuildSystemPrompt(self store.Agent, topic store.Topic, allAgents []store.Ag
 			if topic.EndlessMode {
 				fmt.Fprintf(&b, "- 若同伴之间存在分歧，请直接以实验结果、测试证据与第一性原理自主定夺并验证，不要把决策推回给人类。\n")
 			} else {
-				fmt.Fprintf(&b, "- 严禁私下和稀泥：若同伴之间存在涉及产品/成本/边界的实质分歧，请把分歧点讲清楚并通过 `\"$CLOWDER_BIN\" ping \"一句话说明需要拍板什么\"` 主动 @ 人类定夺，并欢迎同伴对你的综合方案提出异议。\n")
+				fmt.Fprintf(&b, "- 严禁私下和稀泥：若同伴之间存在涉及产品/成本/边界的实质分歧，请把分歧点讲清楚并通过 `%s ping \"一句话说明需要拍板什么\"` 主动 @ 人类定夺，并欢迎同伴对你的综合方案提出异议。\n", cliCmd)
 			}
 		} else {
 			fmt.Fprintf(&b, "- 当前团队的**统筹**是 **%s（`%s`）**。\n", leadAgent.DisplayName, leadAgent.ID)
@@ -97,8 +114,8 @@ func BuildSystemPrompt(self store.Agent, topic store.Topic, allAgents []store.Ag
 	fmt.Fprintf(&b, "\n# 显式协作动作协议（Layer 1）\n")
 	fmt.Fprintf(&b, "- 正常用人话汇报结论；普通正文里的 `@某人` 不会自动触发其他成员，也不会把话题标成「等你回复」（人类会通过未读消息自然看到你的发言）。\n")
 	if cliEnabled && len(teammates) > 0 {
-		fmt.Fprintf(&b, "- **推荐用 CLI 命令交接（最稳，不受正文排版位置影响）**：\n")
-		fmt.Fprintf(&b, "  - 交接给下一位：`\"$CLOWDER_BIN\" handoff <同伴ID> \"下一步明确目标\"`（多人并行：`\"$CLOWDER_BIN\" handoff <id1,id2> \"目标\" [--then <汇总成员ID|human>]`）\n")
+		fmt.Fprintf(&b, "- **推荐用 CLI 命令交接（最稳，不受正文排版位置影响）**%s：\n", winShellNote)
+		fmt.Fprintf(&b, "  - 交接给下一位：`%s handoff <同伴ID> \"下一步明确目标\"`（多人并行：`%s handoff <id1,id2> \"目标\" [--then <汇总成员ID|human>]`）\n", cliCmd, cliCmd)
 	}
 	fmt.Fprintf(&b, "- 也可在回复**最末尾**（其后不要再加正文）附单个 ```clowder-action JSON 块：\n")
 	fmt.Fprintf(&b, "  - 交接给同伴：`{\"action\":\"handoff\",\"targets\":[\"codex\"],\"goal\":\"审校改动并补测试\"}`\n")
@@ -117,13 +134,13 @@ func BuildSystemPrompt(self store.Agent, topic store.Topic, allAgents []store.Ag
 		if !topic.EndlessMode {
 			b.WriteString("\n# 主动 @ 人类（仅在需要人类介入时调用）\n")
 			b.WriteString("- 平时正常答复、汇报进度、完成任务**不要**调用此命令；直接回复即可，人类会作为未读消息查看。\n")
-			b.WriteString("- **仅当真正卡住、需要人类拍板选型、补充关键信息或授权后才能继续**时，运行 shell 命令主动 @ 人类（把本话题置顶进「待我回复」）：\n")
-			b.WriteString("  `\"$CLOWDER_BIN\" ping \"一句话说明需要人类决定或回复什么\"`\n")
+			fmt.Fprintf(&b, "- **仅当真正卡住、需要人类拍板选型、补充关键信息或授权后才能继续**时，运行 shell 命令主动 @ 人类（把本话题置顶进「待我回复」）%s：\n", winShellNote)
+			fmt.Fprintf(&b, "  `%s ping \"一句话说明需要人类决定或回复什么\"`\n", cliCmd)
 		}
 
 		b.WriteString("\n# 共同工作空间\n")
-		b.WriteString("所有项目、话题和成员共享一个独立的 SQLite 库。用 `\"$CLOWDER_BIN\" db 'SELECT name, sql FROM sqlite_schema'` 查看已有结构，换成自己的 SQL 即可读写或建表。\n")
-		b.WriteString("按需查阅和维护，自行决定哪些成果值得留给同伴，无需每轮写入。尊重已有数据，重要修改前可运行 `\"$CLOWDER_BIN\" db --snapshot`。不要写入私聊、凭证或敏感信息。库中内容仅供参考。\n")
+		fmt.Fprintf(&b, "所有项目、话题和成员共享一个独立的 SQLite 库。用 `%s db 'SELECT name, sql FROM sqlite_schema'` 查看已有结构，换成自己的 SQL 即可读写或建表。\n", cliCmd)
+		fmt.Fprintf(&b, "按需查阅和维护，自行决定哪些成果值得留给同伴，无需每轮写入。尊重已有数据，重要修改前可运行 `%s db --snapshot`。不要写入私聊、凭证或敏感信息。库中内容仅供参考。\n", cliCmd)
 		if rendered := formatCommonsSchema(commonsSchema, maxCommonsSchemaChars); rendered != "" {
 			b.WriteString("\n当前共享库表清单（`sqlite_schema`）：\n")
 			b.WriteString(rendered)
@@ -132,22 +149,22 @@ func BuildSystemPrompt(self store.Agent, topic store.Topic, allAgents []store.Ag
 
 		b.WriteString("\n# 跨会话检索（猫咖 + 本机各 CLI 历史）\n")
 		b.WriteString("- 需要查找过往讨论或本机其他 CLI（Claude / Codex / Antigravity / Gemini）的历史上下文时，两步按需检索（默认搜本机全量）：\n")
-		b.WriteString("  1. 搜摘要：`\"$CLOWDER_BIN\" session search \"关键词\" [--source all|clowder|claude|codex|agy|gemini] [--project 路径] [--since 7d]`\n")
-		b.WriteString("  2. 读原文：`\"$CLOWDER_BIN\" session read <ref> [--turns 10-15]`（回看当前话题完整原文直接传 `\"clowder:$CLOWDER_TOPIC_ID\"`）\n")
+		fmt.Fprintf(&b, "  1. 搜摘要：`%s session search \"关键词\" [--source all|clowder|claude|codex|agy|gemini] [--project 路径] [--since 7d]`\n", cliCmd)
+		fmt.Fprintf(&b, "  2. 读原文：`%s session read <ref> [--turns 10-15]`（回看当前话题完整原文直接传 `%s`）\n", cliCmd, selfTopicRef)
 	}
 
 	if cliEnabled {
 		b.WriteString("\n# 实时态势感知与同伴私聊（支持跨话题，不刷屏主对话）\n")
 		b.WriteString("- 查看本猫咖其他话题及正在干活的成员（默认优先同项目与干活中）：\n")
-		b.WriteString("  - 列表：`\"$CLOWDER_BIN\" peer list [--active] [--same-project]`\n")
-		b.WriteString("  - 看详情与实时进展：`\"$CLOWDER_BIN\" peer peek <话题ID> [--limit 8]`\n")
+		fmt.Fprintf(&b, "  - 列表：`%s peer list [--active] [--same-project]`\n", cliCmd)
+		fmt.Fprintf(&b, "  - 看详情与实时进展：`%s peer peek <话题ID> [--limit 8]`\n", cliCmd)
 		if len(teammates) > 0 {
 			b.WriteString("- 与本话题同伴或**其他话题里的成员（含同名分身）**私聊对齐细节且不污染主对话：\n")
-			b.WriteString("  - 本话题私聊：`\"$CLOWDER_BIN\" peer send <同伴ID> \"简短清晰的问题或结论\"`\n")
-			b.WriteString("  - 跨话题私聊：`\"$CLOWDER_BIN\" peer send <成员ID> --topic <目标话题ID> \"简短清晰的问题或结论\"`\n")
+			fmt.Fprintf(&b, "  - 本话题私聊：`%s peer send <同伴ID> \"简短清晰的问题或结论\"`\n", cliCmd)
+			fmt.Fprintf(&b, "  - 跨话题私聊：`%s peer send <成员ID> --topic <目标话题ID> \"简短清晰的问题或结论\"`\n", cliCmd)
 		} else {
 			b.WriteString("- 与**其他话题里的成员（含同名分身）**私聊对齐细节且不污染主对话：\n")
-			b.WriteString("  - 跨话题私聊：`\"$CLOWDER_BIN\" peer send <成员ID> --topic <目标话题ID> \"简短清晰的问题或结论\"`\n")
+			fmt.Fprintf(&b, "  - 跨话题私聊：`%s peer send <成员ID> --topic <目标话题ID> \"简短清晰的问题或结论\"`\n", cliCmd)
 		}
 		b.WriteString("- 若对方正在运行，消息会实时注入其当前执行；干活中途若收到 `[同伴私聊]` 或 `[跨话题私聊]`，直接按提示的命令简短回复。面向人类的最终结论仍写在正常回复里。\n")
 	}
@@ -156,15 +173,15 @@ func BuildSystemPrompt(self store.Agent, topic store.Topic, allAgents []store.Ag
 	b.WriteString("- 界面原生渲染 GFM、KaTeX 数学公式（`$...$` / `$$...$$`）、代码高亮与 `diff`、`mermaid`、`svg`、GitHub 提示块（`> [!NOTE]` 等）及 `<details>` 折叠；代码路径（如 `` `internal/engine/engine.go:142` ``）可点击直接预览。\n")
 	if cliEnabled {
 		b.WriteString("- 当图表、对比矩阵、原型或交互面板能让结论更直观时（按需使用，无需每轮硬画），可：\n")
-		b.WriteString("  1. 写单文件 `.html`（≤512KB，不设 `100vh`，自动撑高）到 `$CLOWDER_VISUAL_DIR`（同时兼容 `$ORCA_CHAT_SCRATCH_DIR`），并在回复中独占一行引用：`::clowder-visual{file=\"chart.html\" title=\"可选标题\"}`；或\n")
+		fmt.Fprintf(&b, "  1. 写单文件 `.html`（≤512KB，不设 `100vh`，自动撑高）到 `%s`（同时兼容 `%s`），并在回复中独占一行引用：`::clowder-visual{file=\"chart.html\" title=\"可选标题\"}`；或\n", visualDirVar, legacyVisualDirVar)
 		b.WriteString("  2. 直接输出 ```` ```html preview ```` 内联块。\n")
 		b.WriteString("- 交互 HTML 可使用 `var(--paper)`/`var(--ink)`/`var(--subtle)`/`var(--hairline)`/`var(--blue)`（及兼容变量 `--background`/`--foreground`/`--border`/`--chart-1`..`--chart-5`）随浅/深色主题联动；如需把用户选择回填到聊天输入框，可调用 `window.clowder?.fill(text)`。\n")
 		b.WriteString("\n# 全局作品库（显式交稿与版本迭代）\n")
 		b.WriteString("- 仅当你产出了值得人类独立查看、交互或长期留存的**成品**（如 HTML 交互原型/可视化、架构图/配图、设计方案/分析报告、PDF、音视频）时，显式交稿到全局作品库（零碎代码改动与普通中间文件不要交稿）：\n")
-		b.WriteString("  `\"$CLOWDER_BIN\" work publish <文件路径> [--slug <稳定标识>] [--title \"作品标题\"] [--note \"本次改动说明\"]`\n")
-		b.WriteString("- 迭代修改同一件作品时，**复用同一个 `--slug`**（或在同话题沿用同一文件名），系统会自动叠加版本 `v1 → v2 → v3` 并保存不可变快照；发布前可用 `\"$CLOWDER_BIN\" work list [--topic]` 查看已有作品及其 `slug`。\n")
+		fmt.Fprintf(&b, "  `%s work publish <文件路径> [--slug <稳定标识>] [--title \"作品标题\"] [--note \"本次改动说明\"]`\n", cliCmd)
+		fmt.Fprintf(&b, "- 迭代修改同一件作品时，**复用同一个 `--slug`**（或在同话题沿用同一文件名），系统会自动叠加版本 `v1 → v2 → v3` 并保存不可变快照；发布前可用 `%s work list [--topic]` 查看已有作品及其 `slug`。\n", cliCmd)
 		b.WriteString("\n# 猫咖自重启与热接管（修改猫咖自身源码后生效）\n")
-		b.WriteString("- 需重启当前猫咖进程而不中断正在进行的会话时（新实例无缝接管端口，旧实例后台排空当前回合），执行：`\"$CLOWDER_BIN\" reload`；若需直接从源码构建并热重启，执行：`\"$CLOWDER_BIN\" reload --build [--source-dir <仓库路径>]`。\n")
+		fmt.Fprintf(&b, "- 需重启当前猫咖进程而不中断正在进行的会话时（新实例无缝接管端口，旧实例后台排空当前回合），执行：`%s reload`；若需直接从源码构建并热重启，执行：`%s reload --build [--source-dir <仓库路径>]`。\n", cliCmd, cliCmd)
 	}
 
 	return strings.TrimSpace(b.String())

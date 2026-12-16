@@ -6,11 +6,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/liu-zhengdong/clowder-ai/internal/procutil"
 )
 
 // PreparedRuntime holds the isolated environment overrides, stripped host env keys,
@@ -186,21 +190,91 @@ func (m *Manager) PrepareAccountRuntime(ctx context.Context, adapter, accountID 
 // --- Shared filesystem helpers for preserving host config/skills/MCP inside isolated profiles ---
 
 func ensureSymlinkIfMissing(src, dst string) {
+	_ = linkOrCopyIfMissing(src, dst, os.Symlink)
+}
+
+func linkOrCopyIfMissing(src, dst string, symlinkFn func(oldname, newname string) error) error {
 	if src == "" || dst == "" {
-		return
+		return nil
 	}
 	if _, err := os.Lstat(dst); err == nil {
-		return
+		return nil
 	}
-	if _, err := os.Stat(src); err != nil {
-		return
+	info, err := os.Stat(src)
+	if err != nil {
+		return err
 	}
-	_ = os.MkdirAll(filepath.Dir(dst), 0o700)
-	_ = os.Symlink(src, dst)
+	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+		return err
+	}
+	if symlinkFn != nil {
+		if err := symlinkFn(src, dst); err == nil {
+			return nil
+		}
+	}
+	// Fall back to recursive copy when symlinks are unavailable (e.g. Windows
+	// without Developer Mode or administrator privileges).
+	if info.IsDir() {
+		return copyDirFallback(src, dst)
+	}
+	return copyFileFallback(src, dst, info.Mode().Perm())
+}
+
+func copyFileFallback(src, dst string, perm fs.FileMode) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	if perm == 0 {
+		perm = 0o600
+	}
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, perm)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
+		_ = os.Remove(dst)
+		return err
+	}
+	return out.Close()
+}
+
+func copyDirFallback(src, dst string) error {
+	return filepath.WalkDir(src, func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return nil
+		}
+		rel, err := filepath.Rel(src, p)
+		if err != nil {
+			return err
+		}
+		target := dst
+		if rel != "." {
+			target = filepath.Join(dst, rel)
+		}
+		if d.IsDir() {
+			return os.MkdirAll(target, 0o700)
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			// Skip nested symlinks pointing outside or resolve regular targets safely.
+			resolved, err := os.Stat(p)
+			if err != nil || resolved.IsDir() {
+				return nil
+			}
+			return copyFileFallback(p, target, resolved.Mode().Perm())
+		}
+		info, err := d.Info()
+		if err != nil {
+			return nil
+		}
+		return copyFileFallback(p, target, info.Mode().Perm())
+	})
 }
 
 func symlinkHostItems(hostDir, profileDir string, names ...string) {
-	if hostDir == "" || profileDir == "" || filepath.Clean(hostDir) == filepath.Clean(profileDir) {
+	if hostDir == "" || profileDir == "" || procutil.SamePath(hostDir, profileDir) {
 		return
 	}
 	for _, name := range names {

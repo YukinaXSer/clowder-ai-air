@@ -71,16 +71,27 @@ function splitRelPath(relPath: string): { fileName: string; dirPart: string } {
   return { fileName: norm.slice(idx + 1), dirPart: norm.slice(0, idx) };
 }
 
+function normalizeForCompare(p: string): string {
+  const norm = p.replace(/\\/g, "/").replace(/\/+$/, "");
+  // Windows drive-letter or UNC paths are case-insensitive.
+  if (/^[A-Za-z]:\//.test(norm) || /^[A-Za-z]:$/.test(norm) || norm.startsWith("//")) {
+    return norm.toLowerCase();
+  }
+  return norm;
+}
+
 function isPathUnderRoot(targetPath: string, rootPath: string): boolean {
-  const normTarget = targetPath.replace(/\\/g, "/").replace(/\/+$/, "");
-  const normRoot = rootPath.replace(/\\/g, "/").replace(/\/+$/, "");
+  const normTarget = normalizeForCompare(targetPath);
+  const normRoot = normalizeForCompare(rootPath);
   return normTarget === normRoot || normTarget.startsWith(`${normRoot}/`);
 }
 
 function relativeToRoot(targetPath: string, rootPath: string, fallback: string): string {
   const normTarget = targetPath.replace(/\\/g, "/");
   const normRoot = rootPath.replace(/\\/g, "/").replace(/\/+$/, "");
-  if (normTarget.startsWith(`${normRoot}/`)) {
+  const cmpTarget = normalizeForCompare(targetPath);
+  const cmpRoot = normalizeForCompare(rootPath);
+  if (cmpTarget.startsWith(`${cmpRoot}/`)) {
     return normTarget.slice(normRoot.length + 1);
   }
   return fallback;

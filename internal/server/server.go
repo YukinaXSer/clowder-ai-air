@@ -1859,11 +1859,7 @@ func pickLocalFolderOS(ctx context.Context) (string, error) {
 		return filepath.Clean(picked), nil
 
 	case "windows":
-		psScript := `Add-Type -AssemblyName System.Windows.Forms; ` +
-			`$f = New-Object System.Windows.Forms.FolderBrowserDialog; ` +
-			`$f.Description = '选择本地文件夹'; ` +
-			`if ($f.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($f.SelectedPath) }`
-		cmd := exec.CommandContext(ctx, "powershell", "-NoProfile", "-STA", "-Command", psScript)
+		cmd := exec.CommandContext(ctx, "powershell", "-NoProfile", "-STA", "-Command", windowsFolderPickerScript())
 		procutil.HideWindow(cmd)
 		out, err := cmd.CombinedOutput()
 		if err != nil {
@@ -1911,6 +1907,18 @@ func pickLocalFolderOS(ctx context.Context) (string, error) {
 	default:
 		return "", errFolderPickerUnsupported
 	}
+}
+
+func windowsFolderPickerScript() string {
+	return `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; ` +
+		`Add-Type -AssemblyName System.Windows.Forms; ` +
+		`$owner = New-Object System.Windows.Forms.Form; ` +
+		`$owner.TopMost = $true; ` +
+		`$owner.StartPosition = 'CenterScreen'; ` +
+		`$f = New-Object System.Windows.Forms.FolderBrowserDialog; ` +
+		`$f.Description = '选择本地文件夹'; ` +
+		`if ($f.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($f.SelectedPath) }; ` +
+		`$owner.Dispose()`
 }
 
 // --- Static UI ---

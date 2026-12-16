@@ -1,0 +1,63 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - Clowder-L
+  pull_request:
+    branches:
+      - Clowder-L
+
+jobs:
+  go-test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          check-latest: true
+
+      - name: Run Go tests (Linux with race detector)
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          go test -race ./cmd/clowder ./internal/...
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build ./cmd/clowder ./cmd/clowder-desktop ./internal/...
+
+      - name: Run Go tests (Windows native)
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          go test ./cmd/clowder ./internal/...
+          $env:CGO_ENABLED = "0"
+          go build ./cmd/clowder ./cmd/clowder-desktop
+
+  web-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Typecheck and unit test web UI
+        run: |
+          cd web
+          pnpm install --frozen-lockfile || pnpm install
+          pnpm typecheck
+          pnpm test

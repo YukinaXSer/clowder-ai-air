@@ -1,4 +1,4 @@
-.PHONY: test build build-web install run dev desktop-macos install-desktop-macos desktop-windows desktop-linux
+.PHONY: test test-windows-compile build build-web install run dev desktop-macos install-desktop-macos desktop-windows desktop-linux
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 APP_VERSION ?= $(shell echo "$(VERSION)" | grep -Eo '^[vV]?[0-9]+\.[0-9]+\.[0-9]+' | sed 's/^[vV]//' | grep . || echo 2.0.0)
@@ -13,8 +13,11 @@ MAC_CLANG_ARCH := $(if $(filter amd64,$(MAC_ARCH)),x86_64,$(MAC_ARCH))
 WIN_ARCH ?= amd64
 LINUX_ARCH ?= amd64
 
-test:
+test: test-windows-compile
 	go test -race ./...
+
+test-windows-compile:
+	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build ./cmd/clowder ./cmd/clowder-desktop ./internal/...
 
 build-web:
 	cd web && pnpm install && pnpm build

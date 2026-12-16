@@ -214,7 +214,7 @@ function scanMaskedTokens(
 }
 
 export function formatFileChipLabel(ref: CodePathRef): string {
-  const base = ref.path.split("/").filter(Boolean).pop() ?? ref.path;
+  const base = ref.path.split(/[/\\]/).filter(Boolean).pop() ?? ref.path;
   if (ref.startLine !== undefined && ref.endLine !== undefined) {
     return `${base}:${ref.startLine}-${ref.endLine}`;
   }

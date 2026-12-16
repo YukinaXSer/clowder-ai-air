@@ -519,14 +519,16 @@ func createBrowserInterceptShim() (string, string, error) {
 		return "", "", err
 	}
 	if goruntime.GOOS == "windows" {
-		cmdScript := "@echo off\r\n" +
-			"for %%A in (%*) do (\r\n" +
-			"  echo %%~A | findstr /b /i \"http:// https://\" >nul && (\r\n" +
-			"    echo [clowder-auth-url] %%~A 1>&2\r\n" +
-			"    exit /b 0\r\n" +
-			"  )\r\n" +
-			")\r\n" +
-			"exit /b 0\r\n"
+		// Prefer a native .exe hardlink/copy of companion clowder.exe over a .cmd
+		// script: Windows CreateProcessW runs .cmd files through cmd.exe /c, which
+		// splits unquoted OAuth URLs on '&' and '=' before the script even starts.
+		if cliExe := findCompanionClowderCLIWindows(); cliExe != "" {
+			shimExe := filepath.Join(dir, "clowder-browser-shim.exe")
+			if err := hardlinkOrCopyFile(cliExe, shimExe); err == nil {
+				return dir, shimExe, nil
+			}
+		}
+		cmdScript := windowsBrowserInterceptCmdScript()
 		shimPath := filepath.Join(dir, "clowder-browser-shim.cmd")
 		if err := os.WriteFile(shimPath, []byte(cmdScript), 0o700); err != nil {
 			_ = os.RemoveAll(dir)
@@ -556,6 +558,83 @@ exit 0
 		_ = os.WriteFile(filepath.Join(dir, "xdg-open"), []byte(shimScript), 0o700)
 	}
 	return dir, shimPath, nil
+}
+
+// findCompanionClowderCLIWindows locates the console-subsystem clowder.exe
+// binary (excluding clowder-desktop.exe, which is built with -H windowsgui and
+// has no stderr).
+func findCompanionClowderCLIWindows() string {
+	isCLIBin := func(p string) bool {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			return false
+		}
+		if !strings.EqualFold(filepath.Base(p), "clowder.exe") {
+			return false
+		}
+		st, err := os.Stat(p)
+		return err == nil && !st.IsDir()
+	}
+	if envBin := strings.TrimSpace(os.Getenv("CLOWDER_BIN")); isCLIBin(envBin) {
+		return envBin
+	}
+	if exe, err := os.Executable(); err == nil && exe != "" {
+		if isCLIBin(exe) {
+			return exe
+		}
+		cand := filepath.Join(filepath.Dir(exe), "clowder.exe")
+		if isCLIBin(cand) {
+			return cand
+		}
+	}
+	if p, ok := ResolveCLIBinary("clowder"); ok && isCLIBin(p) {
+		return p
+	}
+	return ""
+}
+
+func hardlinkOrCopyFile(src, dst string) error {
+	if err := os.Link(src, dst); err == nil {
+		return nil
+	}
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
+		_ = os.Remove(dst)
+		return err
+	}
+	return out.Close()
+}
+
+// windowsBrowserInterceptCmdScript generates a fallback .cmd shim when no
+// companion clowder.exe is present (safe for quoted URL arguments).
+func windowsBrowserInterceptCmdScript() string {
+	return "@echo off\r\n" +
+		":loop\r\n" +
+		"if \"%~1\"==\"\" goto :eof\r\n" +
+		"setlocal DisableDelayedExpansion\r\n" +
+		"set \"arg=%~1\"\r\n" +
+		"setlocal EnableDelayedExpansion\r\n" +
+		"if /i \"!arg:~0,7!\"==\"http://\" (\r\n" +
+		"  echo [clowder-auth-url] !arg! 1>&2\r\n" +
+		"  endlocal & endlocal & exit /b 0\r\n" +
+		")\r\n" +
+		"if /i \"!arg:~0,8!\"==\"https://\" (\r\n" +
+		"  echo [clowder-auth-url] !arg! 1>&2\r\n" +
+		"  endlocal & endlocal & exit /b 0\r\n" +
+		")\r\n" +
+		"endlocal\r\n" +
+		"endlocal\r\n" +
+		"shift\r\n" +
+		"goto :loop\r\n"
 }
 
 func buildLoginEnv(shimDir, shimPath string) []string {

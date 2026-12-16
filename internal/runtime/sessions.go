@@ -16,6 +16,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/liu-zhengdong/clowder-ai/internal/procutil"
 )
 
 // SessionScanDirs locates native local CLI session directories.
@@ -568,12 +570,7 @@ func matchesProjectPath(cwd, filter string) bool {
 	if filter == "" {
 		return true
 	}
-	if cwd == "" {
-		return false
-	}
-	cleanCwd := filepath.Clean(cwd)
-	cleanFilter := filepath.Clean(filter)
-	return cleanCwd == cleanFilter || strings.HasPrefix(cleanCwd, cleanFilter+string(filepath.Separator))
+	return procutil.HasPathPrefix(cwd, filter)
 }
 
 func parseSessionFile(sf sessionFile, includeTools bool) (parsedSession, error) {

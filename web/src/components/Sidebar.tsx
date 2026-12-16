@@ -38,6 +38,10 @@ import {
 import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
 import "./Sidebar.css";
 
+const isMacPlatform =
+  typeof navigator !== "undefined" &&
+  /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
+
 interface SidebarProps {
   topics: Topic[];
   archivedTopics?: Topic[];
@@ -677,10 +681,10 @@ export function Sidebar({
             <button
               type="button"
               className="sb-search-kbd"
-              title="全局搜索消息（⌘K）"
+              title={`全局搜索消息（${isMacPlatform ? "⌘K" : "Ctrl+K"}）`}
               onClick={() => onOpenSearch("")}
             >
-              ⌘K
+              {isMacPlatform ? "⌘K" : "Ctrl+K"}
             </button>
           )}
         </div>
