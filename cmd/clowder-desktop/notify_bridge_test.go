@@ -395,3 +395,60 @@ func TestDesktopBridgeUpdateEndpointsAndSSE(t *testing.T) {
 		t.Fatal("timed out waiting for SSE update_state")
 	}
 }
+
+func TestDesktopBridgeOpenExternalURL(t *testing.T) {
+	fn := &fakeNotifier{perm: permGranted}
+	b, err := startDesktopBridge("http://127.0.0.1:3030", fn, nil)
+	if err != nil {
+		t.Fatalf("startDesktopBridge failed: %v", err)
+	}
+	defer b.Close()
+
+	var opened []string
+	b.SetOpenURLHandler(func(u string) error {
+		opened = append(opened, u)
+		return nil
+	})
+
+	postURL := func(token, raw string) int {
+		t.Helper()
+		payload, _ := json.Marshal(map[string]string{"url": raw})
+		req, _ := http.NewRequest(http.MethodPost, b.baseURL+"/open-url", strings.NewReader(string(payload)))
+		req.Header.Set("Origin", "http://127.0.0.1:3030")
+		req.Header.Set("Content-Type", "application/json")
+		if token != "" {
+			req.Header.Set(desktopBridgeTokenHdr, token)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("POST /open-url failed: %v", err)
+		}
+		defer resp.Body.Close()
+		return resp.StatusCode
+	}
+
+	if code := postURL("", "https://example.com"); code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without token, got %d", code)
+	}
+	if code := postURL(b.token, "https://github.com/org/repo?a=1&b=2"); code != http.StatusOK {
+		t.Fatalf("expected 200 for https URL, got %d", code)
+	}
+	if code := postURL(b.token, "mailto:hi@example.com"); code != http.StatusOK {
+		t.Fatalf("expected 200 for mailto URL, got %d", code)
+	}
+	for _, bad := range []string{
+		"javascript:alert(1)",
+		"file:///etc/passwd",
+		"data:text/html,<script>alert(1)</script>",
+		"https://",
+		"https://example.com/\r\nX-Injected: 1",
+		"",
+	} {
+		if code := postURL(b.token, bad); code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for unsafe URL %q, got %d", bad, code)
+		}
+	}
+	if len(opened) != 2 || opened[0] != "https://github.com/org/repo?a=1&b=2" || opened[1] != "mailto:hi@example.com" {
+		t.Fatalf("unexpected opened URLs: %v", opened)
+	}
+}

@@ -393,7 +393,19 @@ function createMarkdownComponents(
         );
       }
       return (
-        <a href={href} title={title} target="_blank" rel="noopener noreferrer">
+        <a
+          href={href}
+          title={title || (href ? `${href}（右键更多操作）` : undefined)}
+          target="_blank"
+          rel="noopener noreferrer"
+          onContextMenu={(e) => {
+            if (!href || !ctx.fileActions) return;
+            ctx.fileActions.openLinkContextMenu(e, {
+              url: href,
+              label: extractText(children),
+            });
+          }}
+        >
           {children}
         </a>
       );
@@ -403,6 +415,7 @@ function createMarkdownComponents(
       const ctx = ctxRef.current;
       const resolved = resolveImageSrc(src, ctx.topicId);
       if (!resolved) return null;
+      const isRemoteImg = !resolved.localFileRef && /^https?:\/\//i.test(resolved.url);
       const openLightbox = () =>
         ctx.setLightboxImg({
           src: resolved.url,
@@ -413,18 +426,29 @@ function createMarkdownComponents(
         <img
           src={resolved.url}
           alt={alt ?? ""}
-          title={title || (resolved.localFileRef ? "点击放大预览（右键更多操作）" : undefined)}
+          title={
+            title ||
+            (resolved.localFileRef || isRemoteImg ? "点击放大预览（右键更多操作）" : undefined)
+          }
           loading="lazy"
           className="md-img"
           onClick={openLightbox}
           onContextMenu={(e) => {
-            if (!resolved.localFileRef) return;
-            ctx.fileActions?.openContextMenu(e, {
-              fileRef: resolved.localFileRef,
-              label: alt || title || parseLocalFileRef(resolved.localFileRef).basename,
-              imageSrc: resolved.url,
-              onOpenLightbox: openLightbox,
-            });
+            if (resolved.localFileRef) {
+              ctx.fileActions?.openContextMenu(e, {
+                fileRef: resolved.localFileRef,
+                label: alt || title || parseLocalFileRef(resolved.localFileRef).basename,
+                imageSrc: resolved.url,
+                onOpenLightbox: openLightbox,
+              });
+            } else if (isRemoteImg) {
+              ctx.fileActions?.openLinkContextMenu(e, {
+                url: resolved.url,
+                label: alt || title,
+                imageSrc: resolved.url,
+                onOpenLightbox: openLightbox,
+              });
+            }
           }}
         />
       );

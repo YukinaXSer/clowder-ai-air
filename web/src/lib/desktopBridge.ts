@@ -297,6 +297,11 @@ export async function openDesktopReleasePage(): Promise<boolean> {
   return Boolean(res && res.ok);
 }
 
+export async function openDesktopExternalURL(url: string): Promise<boolean> {
+  const res = await bridgeFetch("/open-url", { method: "POST", body: { url } });
+  return Boolean(res && res.ok);
+}
+
 interface DesktopBridgeSub {
   onUpdateState?: (st: UpdateStatus) => void;
   onOpenModal?: () => void;

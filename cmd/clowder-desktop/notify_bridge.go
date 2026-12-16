@@ -269,6 +269,9 @@ type desktopBridge struct {
 	updateMu sync.RWMutex
 	updater  desktopUpdateHandler
 
+	openURLMu sync.RWMutex
+	openURLFn func(string) error
+
 	mu      sync.Mutex
 	clients map[chan bridgeSSEEvent]struct{}
 	closed  bool
@@ -316,6 +319,7 @@ func startDesktopBridge(backendURL string, notifier nativeNotifier, onFocus func
 	mux.HandleFunc("/update/apply", b.handleUpdateApply)
 	mux.HandleFunc("/update/restart", b.handleUpdateRestart)
 	mux.HandleFunc("/update/open-release", b.handleUpdateOpenRelease)
+	mux.HandleFunc("/open-url", b.handleOpenExternalURL)
 	mux.HandleFunc("/events", b.handleEvents)
 
 	b.server = &http.Server{
@@ -358,6 +362,19 @@ func (b *desktopBridge) SetUpdateHandler(h desktopUpdateHandler) {
 	b.updateMu.Lock()
 	b.updater = h
 	b.updateMu.Unlock()
+}
+
+func (b *desktopBridge) SetOpenURLHandler(fn func(string) error) {
+	b.openURLMu.Lock()
+	b.openURLFn = fn
+	b.openURLMu.Unlock()
+}
+
+func (b *desktopBridge) getOpenURLHandler() func(string) error {
+	b.openURLMu.RLock()
+	fn := b.openURLFn
+	b.openURLMu.RUnlock()
+	return fn
 }
 
 func (b *desktopBridge) getUpdateHandler() desktopUpdateHandler {
@@ -649,6 +666,64 @@ func (b *desktopBridge) handleUpdateOpenRelease(w http.ResponseWriter, r *http.R
 		return
 	}
 	writeBridgeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func validateDesktopExternalURL(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || len(trimmed) > 4096 || strings.ContainsAny(trimmed, "\r\n\x00") {
+		return "", fmt.Errorf("invalid URL")
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return "", fmt.Errorf("invalid URL: %w", err)
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http", "https":
+		if strings.TrimSpace(u.Host) == "" {
+			return "", fmt.Errorf("URL host is required")
+		}
+		return u.String(), nil
+	case "mailto", "tel":
+		if strings.TrimSpace(u.Opaque) == "" && strings.TrimSpace(u.Path) == "" {
+			return "", fmt.Errorf("URL target is required")
+		}
+		return u.String(), nil
+	default:
+		return "", fmt.Errorf("unsupported URL scheme %q", u.Scheme)
+	}
+}
+
+func (b *desktopBridge) handleOpenExternalURL(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !b.authorized(r, false) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	var body struct {
+		URL string `json:"url"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&body); err != nil {
+		writeBridgeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid request body"})
+		return
+	}
+	safeURL, err := validateDesktopExternalURL(body.URL)
+	if err != nil {
+		writeBridgeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	fn := b.getOpenURLHandler()
+	if fn == nil {
+		writeBridgeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "browser opener unavailable"})
+		return
+	}
+	if err := fn(safeURL); err != nil {
+		writeBridgeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeBridgeJSON(w, http.StatusOK, map[string]any{"ok": true, "url": safeURL})
 }
 
 func (b *desktopBridge) handleEvents(w http.ResponseWriter, r *http.Request) {

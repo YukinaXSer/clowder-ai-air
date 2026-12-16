@@ -201,6 +201,9 @@ func main() {
 	uiMu.Lock()
 	app = newApp
 	uiMu.Unlock()
+	if bridge != nil {
+		bridge.SetOpenURLHandler(newApp.Browser.OpenURL)
+	}
 
 	// Standard app menu ensures Cmd+C/V/X/A/Z/Q work properly inside macOS WKWebView.
 	app.Menu.Set(application.DefaultApplicationMenu())

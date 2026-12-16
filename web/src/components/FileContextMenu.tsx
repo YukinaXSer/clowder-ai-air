@@ -6,7 +6,9 @@ import {
   FileCode2,
   FolderOpen,
   FolderSearch,
+  Globe,
   Image as ImageIcon,
+  Link2,
   MessageSquareQuote,
 } from "lucide-react";
 import React, {
@@ -21,6 +23,11 @@ import React, {
 } from "react";
 import { createPortal } from "react-dom";
 import { api, topicFileDownloadUrl, type Project } from "../lib/api";
+import {
+  formatLinkHeaderLabel,
+  openExternalLink,
+  parseSafeExternalURL,
+} from "../lib/externalLink";
 import {
   classifyFileRefMediaKind,
   detectFallbackHostOS,
@@ -43,17 +50,24 @@ export interface FileContextTarget {
   onOpenLightbox?: () => void;
 }
 
-interface MenuState {
-  x: number;
-  y: number;
-  target: FileContextTarget;
+export interface LinkContextTarget {
+  url: string;
+  label?: string;
+  imageSrc?: string;
+  onOpenLightbox?: () => void;
 }
+
+type MenuState =
+  | { kind: "file"; x: number; y: number; target: FileContextTarget }
+  | { kind: "link"; x: number; y: number; target: LinkContextTarget };
 
 export interface FileActionsContextValue {
   topicId: string;
   hostOS: HostOSKind;
   revealLabel: string;
   openContextMenu: (e: React.MouseEvent, target: FileContextTarget) => void;
+  openLinkContextMenu: (e: React.MouseEvent, target: LinkContextTarget) => void;
+  openExternalURL: (url: string) => Promise<void>;
   openInTab: (fileRef: string) => void;
   revealInFileManager: (fileRef: string) => Promise<void>;
   openInDefaultApp: (fileRef: string) => Promise<void>;
@@ -223,8 +237,25 @@ export function FileActionProvider({
     if (!target.fileRef?.trim()) return;
     e.preventDefault();
     e.stopPropagation();
-    setMenu({ x: e.clientX, y: e.clientY, target });
+    setMenu({ kind: "file", x: e.clientX, y: e.clientY, target });
   }, []);
+
+  const openLinkContextMenu = useCallback((e: React.MouseEvent, target: LinkContextTarget) => {
+    if (!target.url?.trim()) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setMenu({ kind: "link", x: e.clientX, y: e.clientY, target });
+  }, []);
+
+  const openExternalURL = useCallback(
+    async (url: string) => {
+      const ok = await openExternalLink(url);
+      if (!ok) {
+        showToast("无法打开链接", true);
+      }
+    },
+    [showToast],
+  );
 
   const canRevealInFileTree = useCallback(
     (fileRef: string) => Boolean(matchProjectRelativePath(fileRef, projects)),
@@ -313,6 +344,8 @@ export function FileActionProvider({
       hostOS,
       revealLabel,
       openContextMenu,
+      openLinkContextMenu,
+      openExternalURL,
       openInTab: onOpenFileTab,
       revealInFileManager,
       openInDefaultApp,
@@ -326,6 +359,8 @@ export function FileActionProvider({
       hostOS,
       revealLabel,
       openContextMenu,
+      openLinkContextMenu,
+      openExternalURL,
       onOpenFileTab,
       revealInFileManager,
       openInDefaultApp,
@@ -338,6 +373,152 @@ export function FileActionProvider({
 
   const renderedMenu = useMemo(() => {
     if (!menu) return null;
+
+    if (menu.kind === "link") {
+      const { target } = menu;
+      const parsed = parseSafeExternalURL(target.url);
+      const isWeb = !parsed || parsed.scheme === "http" || parsed.scheme === "https";
+      const headerLabel = target.imageSrc
+        ? target.label?.trim() || formatLinkHeaderLabel(target.url)
+        : formatLinkHeaderLabel(target.url);
+      const trimmedLabel = (target.label ?? "").trim();
+      const showCopyText = Boolean(!target.imageSrc && trimmedLabel && trimmedLabel !== target.url);
+
+      return (
+        <div
+          ref={menuRef}
+          className="file-ctx-menu"
+          role="menu"
+          aria-label={headerLabel}
+          style={{
+            left: menuPos?.left ?? menu.x,
+            top: menuPos?.top ?? menu.y,
+            visibility: menuPos ? "visible" : "hidden",
+          }}
+          onContextMenu={(e) => e.preventDefault()}
+        >
+          <div className="file-ctx-head" title={target.url}>
+            {headerLabel}
+          </div>
+
+          <div className="file-ctx-group">
+            {target.onOpenLightbox && (
+              <button
+                type="button"
+                role="menuitem"
+                className="file-ctx-item"
+                onClick={() => {
+                  closeMenu();
+                  target.onOpenLightbox?.();
+                }}
+              >
+                <Eye size={14} className="file-ctx-ico" />
+                <span>放大预览</span>
+              </button>
+            )}
+
+            {parsed && (
+              <button
+                type="button"
+                role="menuitem"
+                className="file-ctx-item"
+                onClick={() => {
+                  closeMenu();
+                  void openExternalURL(parsed.url);
+                }}
+              >
+                {isWeb ? (
+                  <Globe size={14} className="file-ctx-ico" />
+                ) : (
+                  <ExternalLink size={14} className="file-ctx-ico" />
+                )}
+                <span>
+                  {target.imageSrc
+                    ? "在浏览器中打开图片"
+                    : isWeb
+                      ? "在默认浏览器中打开"
+                      : "在外部应用中打开"}
+                </span>
+              </button>
+            )}
+          </div>
+
+          <div className="file-ctx-sep" role="separator" />
+
+          <div className="file-ctx-group">
+            {target.imageSrc && typeof ClipboardItem !== "undefined" && (
+              <button
+                type="button"
+                role="menuitem"
+                className="file-ctx-item"
+                onClick={() => {
+                  const imgSrc = target.imageSrc!;
+                  closeMenu();
+                  void copyImageUrlToClipboard(imgSrc)
+                    .then((ok) => {
+                      showToast(ok ? "已复制图片" : "复制图片失败", !ok);
+                    })
+                    .catch(() => showToast("复制图片失败", true));
+                }}
+              >
+                <ImageIcon size={14} className="file-ctx-ico" />
+                <span>复制图片</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              role="menuitem"
+              className="file-ctx-item"
+              onClick={() => {
+                closeMenu();
+                void navigator.clipboard
+                  ?.writeText(target.url)
+                  .then(() => showToast(target.imageSrc ? "已复制图片链接" : "已复制链接"))
+                  .catch(() => showToast("复制失败", true));
+              }}
+            >
+              <Link2 size={14} className="file-ctx-ico" />
+              <span>{target.imageSrc ? "复制图片链接" : "复制链接"}</span>
+            </button>
+
+            {showCopyText && (
+              <button
+                type="button"
+                role="menuitem"
+                className="file-ctx-item"
+                onClick={() => {
+                  closeMenu();
+                  void navigator.clipboard
+                    ?.writeText(trimmedLabel)
+                    .then(() => showToast("已复制链接文字"))
+                    .catch(() => showToast("复制失败", true));
+                }}
+              >
+                <Copy size={14} className="file-ctx-ico" />
+                <span>复制链接文字</span>
+              </button>
+            )}
+
+            {target.imageSrc && (
+              <a
+                href={target.imageSrc}
+                download={target.label || "image"}
+                target="_blank"
+                rel="noopener noreferrer"
+                role="menuitem"
+                className="file-ctx-item"
+                onClick={() => closeMenu()}
+              >
+                <Download size={14} className="file-ctx-ico" />
+                <span>下载图片</span>
+              </a>
+            )}
+          </div>
+        </div>
+      );
+    }
+
     const { target } = menu;
     const parsed = parseLocalFileRef(target.fileRef);
     const matched = matchProjectRelativePath(target.fileRef, projects);
@@ -528,6 +709,7 @@ export function FileActionProvider({
     revealLabel,
     closeMenu,
     onOpenFileTab,
+    openExternalURL,
     onRevealInFileTree,
     revealInFileManager,
     openInDefaultApp,

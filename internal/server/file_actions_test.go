@@ -356,3 +356,75 @@ func TestTopicFileRichPreviewAndLocalActionsEndpoints(t *testing.T) {
 		t.Fatalf("expected 403 for remote reveal, got %d", rec.Code)
 	}
 }
+
+func TestLocalOpenURLEndpointAndOSCommandSpecs(t *testing.T) {
+	mac := buildOpenURLSpec("darwin", "https://example.com/a?x=1&y=2")
+	if mac.Name != "open" || len(mac.Args) != 1 || mac.Args[0] != "https://example.com/a?x=1&y=2" {
+		t.Fatalf("unexpected darwin open-url spec: %+v", mac)
+	}
+	win := buildOpenURLSpec("windows", "https://example.com/a?x=1&y=2")
+	if win.Name != "rundll32.exe" || len(win.Args) != 2 || win.Args[0] != "url.dll,FileProtocolHandler" {
+		t.Fatalf("unexpected windows open-url spec: %+v", win)
+	}
+	lin := buildOpenURLSpec("linux", "https://example.com/a?x=1&y=2")
+	if lin.Name != "xdg-open" || len(lin.Args) != 1 || lin.Args[0] != "https://example.com/a?x=1&y=2" {
+		t.Fatalf("unexpected linux open-url spec: %+v", lin)
+	}
+
+	tmp := t.TempDir()
+	st, err := store.Open(filepath.Join(tmp, "clowder.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	reg := runtime.NewDefaultRegistry()
+	eng := engine.New(st, reg)
+	srv := New(st, eng, reg)
+	defer srv.Close()
+
+	var opened []string
+	srv.openURLFn = func(u string) error {
+		opened = append(opened, u)
+		return nil
+	}
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	post := func(raw string) int {
+		t.Helper()
+		b, _ := json.Marshal(map[string]string{"url": raw})
+		resp, err := http.Post(ts.URL+"/api/v1/local/open-url", "application/json", bytes.NewReader(b))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		return resp.StatusCode
+	}
+
+	if code := post("https://github.com/org/repo"); code != http.StatusOK {
+		t.Fatalf("expected 200 for https, got %d", code)
+	}
+	if code := post("mailto:hi@example.com"); code != http.StatusOK {
+		t.Fatalf("expected 200 for mailto, got %d", code)
+	}
+	for _, bad := range []string{"javascript:alert(1)", "file:///tmp/a", "data:text/html,hi", ""} {
+		if code := post(bad); code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for %q, got %d", bad, code)
+		}
+	}
+	if len(opened) != 2 {
+		t.Fatalf("expected 2 opened URLs, got %v", opened)
+	}
+
+	// Non-loopback rejected
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/local/open-url", strings.NewReader(`{"url":"https://example.com"}`))
+	req.RemoteAddr = "10.0.0.5:12345"
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for remote open-url, got %d", rec.Code)
+	}
+}

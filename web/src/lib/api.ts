@@ -1202,6 +1202,11 @@ export const api = {
         body: JSON.stringify({ path }),
       },
     ),
+  openExternalURL: (url: string) =>
+    req<{ ok: boolean; url: string; os?: string }>("/api/v1/local/open-url", {
+      method: "POST",
+      body: JSON.stringify({ url }),
+    }),
 
   // Works (global versioned deliverable library)
   listWorks: (opts?: { topicId?: string; kind?: WorkKind | ""; q?: string; limit?: number }) => {

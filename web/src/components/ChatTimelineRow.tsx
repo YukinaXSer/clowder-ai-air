@@ -405,7 +405,13 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
               href={evUrl}
               target="_blank"
               rel="noreferrer"
-              title={evUrl}
+              title={`${evUrl}（右键更多操作）`}
+              onContextMenu={(e) => {
+                fileActions?.openLinkContextMenu(e, {
+                  url: evUrl,
+                  label: "来源链接",
+                });
+              }}
             >
               <span>来源链接</span>
               <ExternalLink size={11} />

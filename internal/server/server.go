@@ -63,6 +63,7 @@ type Server struct {
 	revealDirFn  func(dir string) error
 	revealFileFn func(path string) error
 	openFileFn   func(path string) error
+	openURLFn    func(rawURL string) error
 
 	harnessesMu       sync.Mutex
 	harnessesCache    []runtime.DetectedHarness
@@ -122,6 +123,7 @@ func New(st *store.Store, eng *engine.Engine, runners *runtime.Registry) *Server
 		revealDirFn:  browser.RevealExtensionDir,
 		revealFileFn: revealPathOS,
 		openFileFn:   openPathDefaultOS,
+		openURLFn:    openExternalURLOS,
 		sseStopCh:    make(chan struct{}),
 	}
 	runtime.SetClaudeRateLimitObserver(s.quotas.ObserveClaudeRateLimit)
@@ -411,6 +413,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/ingest/{sourceId}", s.handleIngestEvent)
 	s.mux.HandleFunc("POST /api/v1/local/events", s.handleLocalEvent)
 	s.mux.HandleFunc("POST /api/v1/local/handover", s.handleLocalHandover)
+	s.mux.HandleFunc("POST /api/v1/local/open-url", s.handleLocalOpenURL)
 	s.mux.HandleFunc("GET /api/v1/ingress/sources", s.handleListIngressSources)
 	s.mux.HandleFunc("POST /api/v1/ingress/sources", s.handleCreateIngressSource)
 	s.mux.HandleFunc("PATCH /api/v1/ingress/sources/{id}", s.handleUpdateIngressSource)

@@ -13,6 +13,7 @@ import {
 } from "./lib/draftStore";
 import { DataView } from "./components/DataView";
 import { FileActionProvider } from "./components/FileContextMenu";
+import { installDesktopExternalLinkInterceptor } from "./lib/externalLink";
 import { LibraryView } from "./components/LibraryView";
 import { SchedulesView } from "./components/SchedulesView";
 import { NewTopicDraft } from "./components/NewTopicDraft";
@@ -454,6 +455,7 @@ export function App() {
   }, []);
 
   useEffect(() => installAudioUnlocker(), []);
+  useEffect(() => installDesktopExternalLinkInterceptor(), []);
 
   useEffect(() => {
     void api

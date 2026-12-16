@@ -92,6 +92,52 @@ func buildOpenDefaultSpec(goos, absPath string, isDir bool) osCmdSpec {
 	}
 }
 
+// buildOpenURLSpec returns the OS command spec for opening an external http(s)/mailto/tel URL.
+func buildOpenURLSpec(goos, rawURL string) osCmdSpec {
+	switch goos {
+	case "darwin":
+		return osCmdSpec{Name: "open", Args: []string{rawURL}}
+	case "windows":
+		return osCmdSpec{Name: "rundll32.exe", Args: []string{"url.dll,FileProtocolHandler", rawURL}}
+	default:
+		return osCmdSpec{Name: "xdg-open", Args: []string{rawURL}}
+	}
+}
+
+func validateExternalOpenURL(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || len(trimmed) > 4096 || strings.ContainsAny(trimmed, "\r\n\x00") {
+		return "", errors.New("invalid URL")
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return "", fmt.Errorf("invalid URL: %w", err)
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http", "https":
+		if strings.TrimSpace(u.Host) == "" {
+			return "", errors.New("URL host is required")
+		}
+		return u.String(), nil
+	case "mailto", "tel":
+		if strings.TrimSpace(u.Opaque) == "" && strings.TrimSpace(u.Path) == "" {
+			return "", errors.New("URL target is required")
+		}
+		return u.String(), nil
+	default:
+		return "", fmt.Errorf("unsupported URL scheme %q", u.Scheme)
+	}
+}
+
+func openExternalURLOS(rawURL string) error {
+	safeURL, err := validateExternalOpenURL(rawURL)
+	if err != nil {
+		return err
+	}
+	spec := buildOpenURLSpec(goruntime.GOOS, safeURL)
+	return exec.Command(spec.Name, spec.Args...).Start()
+}
+
 func isWindowsDriveRoot(p string) bool {
 	trimmed := strings.TrimSpace(p)
 	if len(trimmed) < 2 || len(trimmed) > 3 {
@@ -305,6 +351,38 @@ func (s *Server) handleOpenTopicFileDefault(w http.ResponseWriter, r *http.Reque
 		"ok":   true,
 		"path": resolved,
 		"os":   goruntime.GOOS,
+	})
+}
+
+func (s *Server) handleLocalOpenURL(w http.ResponseWriter, r *http.Request) {
+	if !isLoopbackRequest(r) {
+		writeErr(w, http.StatusForbidden, errors.New("local open-url endpoint is only available on localhost"))
+		return
+	}
+	var body struct {
+		URL string `json:"url"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	safeURL, err := validateExternalOpenURL(body.URL)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	fn := s.openURLFn
+	if fn == nil {
+		fn = openExternalURLOS
+	}
+	if err := fn(safeURL); err != nil {
+		writeErr(w, http.StatusInternalServerError, fmt.Errorf("failed to open URL: %w", err))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":  true,
+		"url": safeURL,
+		"os":  goruntime.GOOS,
 	})
 }
 

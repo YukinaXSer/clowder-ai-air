@@ -1,5 +1,6 @@
 import { Check, Copy, Download, ExternalLink, FileCode2, FolderOpen, X } from "lucide-react";
 import { useEffect, useState } from "react";
+import { openExternalLink } from "../../lib/externalLink";
 import { useFileActions } from "../FileContextMenu";
 
 interface ImageLightboxProps {
@@ -99,6 +100,17 @@ export function ImageLightbox({ src, alt, fileRef, onOpenFile, onClose }: ImageL
                   <span>外部打开</span>
                 </button>
               </>
+            )}
+            {!fileRef && /^https?:\/\//i.test(src) && (
+              <button
+                type="button"
+                className="md-head-btn"
+                onClick={() => void openExternalLink(src)}
+                title="在浏览器中打开原图"
+              >
+                <ExternalLink size={12} />
+                <span>浏览器打开</span>
+              </button>
             )}
             {typeof ClipboardItem !== "undefined" && (
               <button
