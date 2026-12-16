@@ -212,18 +212,27 @@ type Topic struct {
 	UpdatedAt         time.Time   `json:"updatedAt"`
 }
 
+type ToolImage struct {
+	URL      string `json:"url"`
+	Name     string `json:"name,omitempty"`
+	Path     string `json:"path,omitempty"`
+	MimeType string `json:"mimeType,omitempty"`
+	Size     int64  `json:"size,omitempty"`
+}
+
 type ToolEvent struct {
-	ID           string    `json:"id"`
-	Type         string    `json:"type"` // thinking | tool_use | tool_result | steer
-	ToolName     string    `json:"toolName"`
-	Input        string    `json:"input,omitempty"`
-	Output       string    `json:"output,omitempty"`
-	Status       string    `json:"status,omitempty"` // ok | error | pending
-	ExitCode     *int      `json:"exitCode,omitempty"`
-	DurationMS   int64     `json:"durationMs,omitempty"`
-	TextOffset   int       `json:"textOffset,omitempty"`
-	RefMessageID string    `json:"refMessageId,omitempty"`
-	Timestamp    time.Time `json:"timestamp"`
+	ID           string      `json:"id"`
+	Type         string      `json:"type"` // thinking | tool_use | tool_result | steer
+	ToolName     string      `json:"toolName"`
+	Input        string      `json:"input,omitempty"`
+	Output       string      `json:"output,omitempty"`
+	Status       string      `json:"status,omitempty"` // ok | error | pending
+	ExitCode     *int        `json:"exitCode,omitempty"`
+	DurationMS   int64       `json:"durationMs,omitempty"`
+	TextOffset   int         `json:"textOffset,omitempty"`
+	RefMessageID string      `json:"refMessageId,omitempty"`
+	Images       []ToolImage `json:"images,omitempty"`
+	Timestamp    time.Time   `json:"timestamp"`
 }
 
 type Usage struct {

@@ -324,31 +324,16 @@ func parseClaudeLine(line []byte, emit func(Event)) {
 	p.HandleLine(line, emit)
 }
 
-func extractClaudeToolResultContent(raw json.RawMessage) string {
+func extractClaudeToolResultContent(raw json.RawMessage) (string, []ToolImage) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-		return ""
+		return "", nil
 	}
-	var s string
-	if err := json.Unmarshal(trimmed, &s); err == nil {
-		return s
+	text, imgs := extractToolResultTextAndImages(trimmed)
+	if text != "" || len(imgs) > 0 {
+		return text, imgs
 	}
-	var parts []struct {
-		Type string `json:"type"`
-		Text string `json:"text"`
-	}
-	if err := json.Unmarshal(trimmed, &parts); err == nil && len(parts) > 0 {
-		out := make([]string, 0, len(parts))
-		for _, part := range parts {
-			if part.Text != "" {
-				out = append(out, part.Text)
-			}
-		}
-		if len(out) > 0 {
-			return strings.Join(out, "\n")
-		}
-	}
-	return string(trimmed)
+	return string(trimmed), nil
 }
 
 // HandleLine parses one Claude NDJSON line and returns true if this line is a terminal "result" event.
@@ -528,9 +513,9 @@ func (p *claudeStreamParser) HandleLine(line []byte, emit func(Event)) bool {
 			if blk.Type != "tool_result" {
 				continue
 			}
-			out := extractClaudeToolResultContent(blk.Content)
-			if out == "" && len(bytes.TrimSpace(env.ToolUseResult)) > 0 {
-				out = extractClaudeToolResultContent(env.ToolUseResult)
+			out, imgs := extractClaudeToolResultContent(blk.Content)
+			if out == "" && len(imgs) == 0 && len(bytes.TrimSpace(env.ToolUseResult)) > 0 {
+				out, imgs = extractClaudeToolResultContent(env.ToolUseResult)
 			}
 			status := "ok"
 			if blk.IsError {
@@ -546,6 +531,7 @@ func (p *claudeStreamParser) HandleLine(line []byte, emit func(Event)) bool {
 				ToolName:   toolName,
 				ToolOutput: out,
 				ToolStatus: status,
+				ToolImages: imgs,
 			})
 		}
 	case "result":

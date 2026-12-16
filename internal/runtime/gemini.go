@@ -43,10 +43,11 @@ func parseGeminiLine(line []byte, emit func(Event)) {
 		Role      string `json:"role"`
 		Content   string `json:"content"`
 		Delta     bool   `json:"delta"`
-		ToolName  string `json:"tool_name"`
-		ToolID    string `json:"tool_id"`
-		Status    string `json:"status"`
-		Output    string `json:"output"`
+		ToolName   string          `json:"tool_name"`
+		ToolID     string          `json:"tool_id"`
+		Parameters json.RawMessage `json:"parameters"`
+		Status     string          `json:"status"`
+		Output     json.RawMessage `json:"output"`
 		Stats     *struct {
 			InputTokens  int   `json:"input_tokens"`
 			OutputTokens int   `json:"output_tokens"`
@@ -72,13 +73,29 @@ func parseGeminiLine(line []byte, emit func(Event)) {
 			emit(Event{Kind: EventTextDelta, Text: env.Content})
 		}
 	case "tool_use":
-		emit(Event{Kind: EventToolUse, ToolUseID: env.ToolID, ToolName: env.ToolName})
+		emit(Event{
+			Kind:      EventToolUse,
+			ToolUseID: env.ToolID,
+			ToolName:  env.ToolName,
+			ToolInput: compactJSONOrEmpty(env.Parameters),
+		})
 	case "tool_result":
 		st := "ok"
 		if env.Status == "error" || env.Status == "failed" {
 			st = "error"
 		}
-		emit(Event{Kind: EventToolResult, ToolUseID: env.ToolID, ToolName: env.ToolName, ToolOutput: env.Output, ToolStatus: st})
+		out, imgs := extractToolResultTextAndImages(env.Output)
+		if out == "" && len(imgs) == 0 {
+			out = compactJSONOrEmpty(env.Output)
+		}
+		emit(Event{
+			Kind:       EventToolResult,
+			ToolUseID:  env.ToolID,
+			ToolName:   env.ToolName,
+			ToolOutput: out,
+			ToolStatus: st,
+			ToolImages: imgs,
+		})
 	case "result":
 		if env.Stats != nil && (env.Stats.InputTokens > 0 || env.Stats.OutputTokens > 0 || env.Stats.Cached > 0) {
 			uncachedIn := env.Stats.InputTokens - env.Stats.Cached

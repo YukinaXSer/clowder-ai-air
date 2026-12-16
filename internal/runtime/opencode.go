@@ -67,10 +67,11 @@ func (p *opencodeStreamParser) HandleLine(line []byte, emit func(Event)) {
 			ModelID string  `json:"modelID"`
 			Cost    float64 `json:"cost"`
 			State   *struct {
-				Status string          `json:"status"`
-				Input  json.RawMessage `json:"input"`
-				Output string          `json:"output"`
-				Error  string          `json:"error"`
+				Status      string          `json:"status"`
+				Input       json.RawMessage `json:"input"`
+				Output      string          `json:"output"`
+				Error       string          `json:"error"`
+				Attachments json.RawMessage `json:"attachments"`
 			} `json:"state"`
 			Tokens *struct {
 				Input     int `json:"input"`
@@ -156,12 +157,21 @@ func (p *opencodeStreamParser) HandleLine(line []byte, emit func(Event)) {
 						out = env.Part.State.Error
 					}
 				}
+				var imgs []ToolImage
+				if len(env.Part.State.Attachments) > 0 {
+					_, imgs = extractToolResultTextAndImages(env.Part.State.Attachments)
+				}
+				if img, ok := parseDataURIImage(out); ok {
+					imgs = append(imgs, img)
+					out = ""
+				}
 				emit(Event{
 					Kind:       EventToolResult,
 					ToolUseID:  env.Part.CallID,
 					ToolName:   name,
 					ToolOutput: out,
 					ToolStatus: toolStatus,
+					ToolImages: imgs,
 				})
 			}
 		}

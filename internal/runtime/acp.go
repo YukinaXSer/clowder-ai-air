@@ -904,8 +904,17 @@ func (p *acpEventParser) HandleUpdate(params json.RawMessage, wantSessionID stri
 			if st == "failed" || st == "error" {
 				toolStatus = "error"
 			}
-			out := extractACPText(u.Content)
-			if out == "" {
+			out, imgs := extractToolResultTextAndImages(u.Content)
+			if len(u.RawOutput) > 0 {
+				rawOut, rawImgs := extractToolResultTextAndImages(u.RawOutput)
+				if out == "" {
+					out = rawOut
+				}
+				if len(imgs) == 0 && len(rawImgs) > 0 {
+					imgs = rawImgs
+				}
+			}
+			if out == "" && len(imgs) == 0 {
 				out = compactJSONOrEmpty(u.RawOutput)
 			}
 			emit(Event{
@@ -914,6 +923,7 @@ func (p *acpEventParser) HandleUpdate(params json.RawMessage, wantSessionID stri
 				ToolName:   name,
 				ToolOutput: out,
 				ToolStatus: toolStatus,
+				ToolImages: imgs,
 			})
 		}
 	case "usage_update":

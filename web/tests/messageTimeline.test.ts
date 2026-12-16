@@ -234,3 +234,50 @@ test("formatStepDuration formats ms, seconds, minutes, and hours without 60s rou
   assert.equal(formatStepDuration(3599500), "1h");
   assert.equal(formatStepDuration(3900000), "1h5m");
 });
+
+test("preserves tool_result images in their exact chronological step groups across text segments", () => {
+  const seg1 = "先看改前截图。";
+  const seg2 = "再看改后截图。";
+  const blocks = buildMessageTimeline(
+    makeMsg({
+      content: `${seg1}${seg2}`,
+      toolEvents: [
+        { id: "r1", type: "tool_use", toolName: "read_file", input: `{"path":"before.png"}`, textOffset: 0, timestamp: "" },
+        {
+          id: "r1",
+          type: "tool_result",
+          toolName: "read_file",
+          status: "ok",
+          textOffset: 0,
+          images: [{ url: "/api/v1/topics/t1/attachments/timg_aaa", name: "before.png", path: "before.png", mimeType: "image/png" }],
+          timestamp: "",
+        },
+        { id: "s1", type: "tool_use", toolName: "browser_screenshot", input: "{}", textOffset: seg1.length, timestamp: "" },
+        {
+          id: "s1",
+          type: "tool_result",
+          toolName: "browser_screenshot",
+          status: "ok",
+          textOffset: seg1.length,
+          images: [{ url: "/api/v1/topics/t1/attachments/timg_bbb", name: "screenshot.png", mimeType: "image/png" }],
+          timestamp: "",
+        },
+      ],
+    }),
+  );
+
+  assert.deepEqual(
+    blocks.map((b) => b.kind),
+    ["steps", "text", "steps", "text"],
+  );
+  if (blocks[0].kind === "steps") {
+    const imgs = blocks[0].events.flatMap((e) => e.images ?? []);
+    assert.equal(imgs.length, 1);
+    assert.equal(imgs[0].name, "before.png");
+  }
+  if (blocks[2].kind === "steps") {
+    const imgs = blocks[2].events.flatMap((e) => e.images ?? []);
+    assert.equal(imgs.length, 1);
+    assert.equal(imgs[0].name, "screenshot.png");
+  }
+});

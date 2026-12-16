@@ -687,6 +687,7 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
                 agents={agents}
                 drawerModelLine={drawerModelLine}
                 onOpenFile={onOpenFile}
+                onOpenLightbox={onOpenLightbox}
                 eventsOverride={block.events}
                 includeLegacyThinking={block.includeLegacyThinking}
                 streamingOverride={m.status === "streaming" && isTrailingBlock}

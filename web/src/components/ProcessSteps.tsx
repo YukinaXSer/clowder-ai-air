@@ -6,12 +6,13 @@ import {
   Copy,
   Eye,
   Globe,
+  Image as ImageIcon,
   Pencil,
   Search,
   Terminal,
   Wrench,
 } from "lucide-react";
-import type { Agent, Message, ToolEvent } from "../lib/api";
+import type { Agent, Message, ToolEvent, ToolImage } from "../lib/api";
 import { formatStepDuration } from "../lib/messageTimeline";
 import { useFileActions } from "./FileContextMenu";
 import { MarkdownContent } from "./markdown/MarkdownContent";
@@ -36,6 +37,7 @@ export type ProcessItem =
       target: string;
       rawInput: string;
       rawOutput: string;
+      images?: ToolImage[];
       status: "running" | "ok" | "error";
       exitCode?: number;
       durationMs?: number;
@@ -78,11 +80,21 @@ function classifyTool(toolName: string): { category: ToolCategory; verb: string 
     norm === "view_file" ||
     norm === "view_file_outline" ||
     norm === "view_code_item" ||
+    norm === "view_image" ||
+    norm === "image_view" ||
+    norm === "imageview" ||
+    norm === "read_image" ||
+    norm === "open_image" ||
+    norm === "inspect_image" ||
+    norm === "show_image" ||
     norm === "cat" ||
     norm === "ls" ||
     norm === "list_dir"
   ) {
     return { category: "read", verb: "Read" };
+  }
+  if (norm.includes("screenshot")) {
+    return { category: "web", verb: "Screenshot" };
   }
   if (
     norm === "edit" ||
@@ -366,6 +378,9 @@ export function buildProcessTimeline(message: Pick<Message, "thinking" | "toolEv
         const target = items[matchIdx];
         if (target.kind === "tool") {
           target.rawOutput = ev.output ?? target.rawOutput;
+          if (ev.images && ev.images.length > 0) {
+            target.images = target.images ? [...target.images, ...ev.images] : [...ev.images];
+          }
           target.status = nextStatus;
           if (ev.exitCode !== undefined) target.exitCode = ev.exitCode;
           if (ev.durationMs !== undefined && ev.durationMs > 0) target.durationMs = ev.durationMs;
@@ -387,6 +402,7 @@ export function buildProcessTimeline(message: Pick<Message, "thinking" | "toolEv
           target: ev.toolName || "工具返回",
           rawInput: "",
           rawOutput: ev.output ?? "",
+          images: ev.images && ev.images.length > 0 ? [...ev.images] : undefined,
           status: nextStatus,
           exitCode: ev.exitCode,
           durationMs: ev.durationMs,
@@ -564,6 +580,68 @@ interface ProcessStepRowProps {
   topicId: string;
   agents: Agent[];
   onOpenFile: (path: string) => void;
+  onOpenLightbox?: (img: { src: string; alt?: string; fileRef?: string }) => void;
+}
+
+function ToolImageGrid({
+  images,
+  compact = false,
+  onOpenLightbox,
+}: {
+  images: ToolImage[];
+  compact?: boolean;
+  onOpenLightbox?: (img: { src: string; alt?: string; fileRef?: string }) => void;
+}) {
+  const fileActions = useFileActions();
+  if (images.length === 0) return null;
+  const openImg = (img: ToolImage, label: string) => {
+    if (onOpenLightbox) {
+      onOpenLightbox({ src: img.url, alt: label, fileRef: img.path || undefined });
+    } else {
+      window.open(img.url, "_blank", "noopener,noreferrer");
+    }
+  };
+  return (
+    <div
+      className={`ps-media-strip${images.length === 1 ? " is-single" : ""}${compact ? " is-compact" : ""}`}
+    >
+      {images.map((img, idx) => {
+        const label = img.name || (img.path ? basenameOf(img.path) : "图片");
+        const tooltip = img.path ? `${img.path}（点击查看大图）` : `${label}（点击查看大图）`;
+        return (
+          <button
+            key={`${img.url}-${idx}`}
+            type="button"
+            className="ps-media-card"
+            title={tooltip}
+            onClick={(e) => {
+              e.stopPropagation();
+              openImg(img, label);
+            }}
+            onContextMenu={(e) => {
+              if (!img.path || !fileActions) return;
+              const downloadUrl = `${img.url}${img.url.includes("?") ? "&" : "?"}download=1`;
+              fileActions.openContextMenu(e, {
+                fileRef: img.path,
+                label,
+                imageSrc: img.url,
+                downloadUrl,
+                onOpenLightbox: () => openImg(img, label),
+              });
+            }}
+          >
+            <span className="ps-media-thumb">
+              <img src={img.url} alt={label} loading="lazy" />
+            </span>
+            <span className="ps-media-cap">
+              <ImageIcon size={11} className="ps-media-cap-ico" aria-hidden="true" />
+              <span className="ps-media-cap-text">{label}</span>
+            </span>
+          </button>
+        );
+      })}
+    </div>
+  );
 }
 
 /**
@@ -577,12 +655,15 @@ function ProcessStepRow({
   topicId,
   agents,
   onOpenFile,
+  onOpenLightbox,
 }: ProcessStepRowProps) {
   const fileActions = useFileActions();
   const hasInput = item.kind === "tool" && item.rawInput.trim().length > 0;
-  const hasOutput = item.kind === "tool" && item.rawOutput.trim().length > 0;
-  // Default to "input" so opening a step stays compact; fall back to "output" only when input is empty.
-  const defaultTab: IOTab = hasInput ? "input" : "output";
+  const itemImages = item.kind === "tool" && item.images ? item.images : [];
+  const hasTextOutput = item.kind === "tool" && item.rawOutput.trim().length > 0;
+  const hasOutput = hasTextOutput || itemImages.length > 0;
+  // Default to "output" when a step produced images; otherwise keep "input" compact.
+  const defaultTab: IOTab = hasInput && itemImages.length === 0 ? "input" : hasOutput ? "output" : "input";
   const [tab, setTab] = useState<IOTab>(defaultTab);
 
   const formattedInput = useMemo(
@@ -782,25 +863,37 @@ function ProcessStepRow({
                           ? "输出（含错误）"
                           : "输出"}
                     </span>
-                    {hasOutput && <CopyTextButton text={item.rawOutput} />}
+                    {hasTextOutput && <CopyTextButton text={item.rawOutput} />}
                   </div>
                   {!hasOutput ? (
                     <div className="ps-empty">
                       {item.status === "running" ? "正在等待工具返回…" : "暂无输出记录"}
                     </div>
-                  ) : outputDiff ? (
-                    <div className="ps-diff">
-                      {outputDiff.map((line, idx) => (
-                        <div className={`ps-diff-line is-${line.kind}`} key={idx}>
-                          {line.text}
-                        </div>
-                      ))}
-                    </div>
                   ) : (
-                    <TruncatedPre
-                      text={item.rawOutput}
-                      className={item.status === "error" ? "is-err" : ""}
-                    />
+                    <>
+                      {itemImages.length > 0 && (
+                        <ToolImageGrid
+                          images={itemImages}
+                          compact
+                          onOpenLightbox={onOpenLightbox}
+                        />
+                      )}
+                      {hasTextOutput &&
+                        (outputDiff ? (
+                          <div className="ps-diff">
+                            {outputDiff.map((line, idx) => (
+                              <div className={`ps-diff-line is-${line.kind}`} key={idx}>
+                                {line.text}
+                              </div>
+                            ))}
+                          </div>
+                        ) : (
+                          <TruncatedPre
+                            text={item.rawOutput}
+                            className={item.status === "error" ? "is-err" : ""}
+                          />
+                        ))}
+                    </>
                   )}
                 </div>
               )}
@@ -818,6 +911,7 @@ export interface ProcessStepsProps {
   agents: Agent[];
   drawerModelLine?: string;
   onOpenFile: (path: string) => void;
+  onOpenLightbox?: (img: { src: string; alt?: string; fileRef?: string }) => void;
   eventsOverride?: ToolEvent[];
   includeLegacyThinking?: boolean;
   streamingOverride?: boolean;
@@ -832,6 +926,7 @@ export const ProcessSteps = memo(function ProcessSteps({
   agents,
   drawerModelLine,
   onOpenFile,
+  onOpenLightbox,
   eventsOverride,
   includeLegacyThinking = true,
   streamingOverride,
@@ -862,6 +957,20 @@ export const ProcessSteps = memo(function ProcessSteps({
       ),
     [eventsOverride, includeLegacyThinking, effectiveStatus, message],
   );
+  const groupImages = useMemo(() => {
+    const out: ToolImage[] = [];
+    const seen = new Set<string>();
+    for (const item of items) {
+      if (item.kind !== "tool" || !item.images || item.images.length === 0) continue;
+      for (const img of item.images) {
+        if (!img.url || seen.has(img.url)) continue;
+        seen.add(img.url);
+        out.push(img);
+      }
+    }
+    return out;
+  }, [items]);
+
   if (items.length === 0) return null;
 
   const isStreaming = effectiveStatus === "streaming";
@@ -890,6 +999,10 @@ export const ProcessSteps = memo(function ProcessSteps({
         {summary.meta && <span className="ps-summary-meta">{summary.meta}</span>}
       </button>
 
+      {groupImages.length > 0 && (
+        <ToolImageGrid images={groupImages} onOpenLightbox={onOpenLightbox} />
+      )}
+
       {groupOpen && (
         <div className="ps-list">
           {items.map((item) => (
@@ -901,6 +1014,7 @@ export const ProcessSteps = memo(function ProcessSteps({
               topicId={topicId}
               agents={agents}
               onOpenFile={onOpenFile}
+              onOpenLightbox={onOpenLightbox}
             />
           ))}
           {showFooterMeta && (drawerModelLine || hasUsage) && (

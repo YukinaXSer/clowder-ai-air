@@ -1839,6 +1839,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 		var attemptUsage *store.Usage
 		seg.resetActiveThinking()
 		toolStarts := map[string]time.Time{}
+		toolUses := map[string]toolUseRecord{}
 		runReqSessID := requestedSessID
 		var runEffort string
 		runEffort, recordedLastEffort = e.resolveTurnEffort(ctx, tp, agent, runReqSessID, sessLastEffort)
@@ -1981,6 +1982,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 				}
 				if toolID != "" {
 					toolStarts[toolID] = now
+					toolUses[toolID] = toolUseRecord{name: ev.ToolName, input: ev.ToolInput}
 				}
 				te := store.ToolEvent{
 					ID:        toolID,
@@ -2014,6 +2016,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 					toolID = fmt.Sprintf("r%d-%s", attempt, toolID)
 				}
 				var durMS int64
+				var useRec toolUseRecord
 				if toolID != "" {
 					if startedAt, ok := toolStarts[toolID]; ok {
 						if d := now.Sub(startedAt).Milliseconds(); d >= 0 {
@@ -2021,15 +2024,28 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 						}
 						delete(toolStarts, toolID)
 					}
+					if rec, ok := toolUses[toolID]; ok {
+						useRec = rec
+						delete(toolUses, toolID)
+					}
+				}
+				effectiveToolName := ev.ToolName
+				if effectiveToolName == "" {
+					effectiveToolName = useRec.name
+				}
+				var toolImgs []store.ToolImage
+				if ev.ToolStatus != "error" {
+					toolImgs = e.persistToolResultImages(task.topicID, effectiveToolName, useRec.input, cwd, ev.ToolImages)
 				}
 				te := store.ToolEvent{
 					ID:         toolID,
 					Type:       "tool_result",
-					ToolName:   ev.ToolName,
+					ToolName:   effectiveToolName,
 					Output:     ev.ToolOutput,
 					Status:     ev.ToolStatus,
 					ExitCode:   ev.ToolExitCode,
 					DurationMS: durMS,
+					Images:     toolImgs,
 					Timestamp:  now,
 				}
 				evMsgID, rev, stampedTE := seg.appendToolResult(te)

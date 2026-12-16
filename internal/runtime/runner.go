@@ -38,6 +38,14 @@ const (
 	EventDone          EventKind = "done"
 )
 
+// ToolImage carries an image viewed or captured by a tool call (inline base64 or local file path).
+type ToolImage struct {
+	MimeType string // e.g. "image/png", "image/jpeg", "image/webp"
+	Data     string // base64-encoded image bytes (without data: prefix), optional when Path is set
+	Path     string // local file path (absolute or relative to Cwd), optional when Data is set
+	Name     string // optional display label (e.g. "screenshot.png")
+}
+
 type Event struct {
 	Kind             EventKind
 	SessionID        string
@@ -49,6 +57,7 @@ type Event struct {
 	ToolOutput       string
 	ToolStatus       string // ok | error
 	ToolExitCode     *int
+	ToolImages       []ToolImage
 	InputTokens      int
 	OutputTokens     int
 	CacheReadTokens  int

@@ -141,12 +141,17 @@ func (p *kimiStreamParser) HandleLine(line []byte, emit func(Event)) {
 		if env.IsError {
 			status = "error"
 		}
+		out, imgs := extractToolResultTextAndImages(env.Content)
+		if out == "" && len(imgs) == 0 {
+			out = extractKimiText(env.Content)
+		}
 		emit(Event{
 			Kind:       EventToolResult,
 			ToolUseID:  env.ToolCallID,
 			ToolName:   env.Name,
-			ToolOutput: extractKimiText(env.Content),
+			ToolOutput: out,
 			ToolStatus: status,
+			ToolImages: imgs,
 		})
 		return
 

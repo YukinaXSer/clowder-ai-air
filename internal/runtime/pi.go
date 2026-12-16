@@ -559,8 +559,8 @@ func (p *piEventParser) HandleEvent(line []byte, emit func(Event)) bool {
 		if env.IsError {
 			status = "error"
 		}
-		out := extractACPText(env.Result)
-		if out == "" {
+		out, imgs := extractToolResultTextAndImages(env.Result)
+		if out == "" && len(imgs) == 0 {
 			out = compactJSONOrEmpty(env.Result)
 		}
 		emit(Event{
@@ -569,6 +569,7 @@ func (p *piEventParser) HandleEvent(line []byte, emit func(Event)) bool {
 			ToolName:   env.ToolName,
 			ToolOutput: out,
 			ToolStatus: status,
+			ToolImages: imgs,
 		})
 
 	case "agent_end", "agent_settled":

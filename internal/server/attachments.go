@@ -248,6 +248,13 @@ func (s *Server) isAttachmentReferencedInTopic(r *http.Request, topicID, attID s
 				return true
 			}
 		}
+		for _, te := range m.ToolEvents {
+			for _, img := range te.Images {
+				if strings.HasSuffix(img.URL, "/attachments/"+url.PathEscape(attID)) {
+					return true
+				}
+			}
+		}
 	}
 	return false
 }

@@ -68,6 +68,14 @@ export interface Topic {
   updatedAt: string;
 }
 
+export interface ToolImage {
+  url: string;
+  name?: string;
+  path?: string;
+  mimeType?: string;
+  size?: number;
+}
+
 export interface ToolEvent {
   id: string;
   type: "thinking" | "tool_use" | "tool_result" | "steer";
@@ -79,6 +87,7 @@ export interface ToolEvent {
   durationMs?: number;
   textOffset?: number;
   refMessageId?: string;
+  images?: ToolImage[];
   timestamp: string;
 }
 

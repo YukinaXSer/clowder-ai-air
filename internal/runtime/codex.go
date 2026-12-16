@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -293,6 +294,7 @@ func (r *CodexRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error
 type codexAppServerParser struct {
 	emittedAgentMsg bool
 	streamedItems   map[string]bool
+	emittedToolIDs  map[string]bool
 }
 
 // HandleNotification maps one Codex app-server v2 notification into normalized Events.
@@ -300,6 +302,9 @@ type codexAppServerParser struct {
 func (p *codexAppServerParser) HandleNotification(method string, params json.RawMessage, emit func(Event)) bool {
 	if p.streamedItems == nil {
 		p.streamedItems = map[string]bool{}
+	}
+	if p.emittedToolIDs == nil {
+		p.emittedToolIDs = map[string]bool{}
 	}
 
 	switch method {
@@ -340,18 +345,54 @@ func (p *codexAppServerParser) HandleNotification(method string, params json.Raw
 	case "item/started":
 		var v struct {
 			Item struct {
-				ID      string `json:"id"`
-				Type    string `json:"type"`
-				Command string `json:"command"`
+				ID        string          `json:"id"`
+				Type      string          `json:"type"`
+				Command   string          `json:"command"`
+				Path      string          `json:"path"`
+				Server    string          `json:"server"`
+				Tool      string          `json:"tool"`
+				Arguments json.RawMessage `json:"arguments"`
 			} `json:"item"`
 		}
 		if json.Unmarshal(params, &v) == nil {
-			if v.Item.Type == "commandExecution" || v.Item.Type == "command_execution" {
+			switch v.Item.Type {
+			case "commandExecution", "command_execution":
+				if v.Item.ID != "" {
+					p.emittedToolIDs[v.Item.ID] = true
+				}
 				emit(Event{
 					Kind:      EventToolUse,
 					ToolUseID: v.Item.ID,
 					ToolName:  "shell",
 					ToolInput: v.Item.Command,
+				})
+			case "imageView", "image_view":
+				if v.Item.ID != "" {
+					p.emittedToolIDs[v.Item.ID] = true
+				}
+				inJSON, _ := json.Marshal(map[string]string{"path": v.Item.Path})
+				emit(Event{
+					Kind:      EventToolUse,
+					ToolUseID: v.Item.ID,
+					ToolName:  "view_image",
+					ToolInput: string(inJSON),
+				})
+			case "mcpToolCall", "mcp_tool_call":
+				if v.Item.ID != "" {
+					p.emittedToolIDs[v.Item.ID] = true
+				}
+				toolName := strings.TrimSpace(v.Item.Tool)
+				if srv := strings.TrimSpace(v.Item.Server); srv != "" && toolName != "" {
+					toolName = srv + ":" + toolName
+				}
+				if toolName == "" {
+					toolName = "mcp_tool"
+				}
+				emit(Event{
+					Kind:      EventToolUse,
+					ToolUseID: v.Item.ID,
+					ToolName:  toolName,
+					ToolInput: compactJSONOrEmpty(v.Item.Arguments),
 				})
 			}
 		}
@@ -359,13 +400,19 @@ func (p *codexAppServerParser) HandleNotification(method string, params json.Raw
 	case "item/completed":
 		var v struct {
 			Item struct {
-				ID               string `json:"id"`
-				Type             string `json:"type"`
-				Text             string `json:"text"`
-				Command          string `json:"command"`
-				AggregatedOutput string `json:"aggregatedOutput"`
-				ExitCode         *int   `json:"exitCode"`
-				Status           string `json:"status"`
+				ID               string          `json:"id"`
+				Type             string          `json:"type"`
+				Text             string          `json:"text"`
+				Command          string          `json:"command"`
+				Path             string          `json:"path"`
+				Server           string          `json:"server"`
+				Tool             string          `json:"tool"`
+				Arguments        json.RawMessage `json:"arguments"`
+				Result           json.RawMessage `json:"result"`
+				Error            json.RawMessage `json:"error"`
+				AggregatedOutput string          `json:"aggregatedOutput"`
+				ExitCode         *int            `json:"exitCode"`
+				Status           string          `json:"status"`
 				Changes          []struct {
 					Path string `json:"path"`
 					Kind any    `json:"kind"`
@@ -389,6 +436,74 @@ func (p *codexAppServerParser) HandleNotification(method string, params json.Raw
 				ToolOutput:   v.Item.AggregatedOutput,
 				ToolStatus:   status,
 				ToolExitCode: v.Item.ExitCode,
+			})
+		case "imageView", "image_view":
+			if v.Item.ID == "" || !p.emittedToolIDs[v.Item.ID] {
+				if v.Item.ID != "" {
+					p.emittedToolIDs[v.Item.ID] = true
+				}
+				inJSON, _ := json.Marshal(map[string]string{"path": v.Item.Path})
+				emit(Event{
+					Kind:      EventToolUse,
+					ToolUseID: v.Item.ID,
+					ToolName:  "view_image",
+					ToolInput: string(inJSON),
+				})
+			}
+			var imgs []ToolImage
+			if pth := strings.TrimSpace(v.Item.Path); pth != "" {
+				imgs = append(imgs, ToolImage{
+					Path: pth,
+					Name: filepath.Base(pth),
+				})
+			}
+			emit(Event{
+				Kind:       EventToolResult,
+				ToolUseID:  v.Item.ID,
+				ToolName:   "view_image",
+				ToolStatus: "ok",
+				ToolImages: imgs,
+			})
+		case "mcpToolCall", "mcp_tool_call":
+			toolName := strings.TrimSpace(v.Item.Tool)
+			if srv := strings.TrimSpace(v.Item.Server); srv != "" && toolName != "" {
+				toolName = srv + ":" + toolName
+			}
+			if toolName == "" {
+				toolName = "mcp_tool"
+			}
+			if v.Item.ID == "" || !p.emittedToolIDs[v.Item.ID] {
+				if v.Item.ID != "" {
+					p.emittedToolIDs[v.Item.ID] = true
+				}
+				emit(Event{
+					Kind:      EventToolUse,
+					ToolUseID: v.Item.ID,
+					ToolName:  toolName,
+					ToolInput: compactJSONOrEmpty(v.Item.Arguments),
+				})
+			}
+			status := "ok"
+			if v.Item.Status == "failed" || v.Item.Status == "declined" || v.Item.Status == "error" {
+				status = "error"
+			}
+			out, imgs := extractToolResultTextAndImages(v.Item.Result)
+			if status == "error" && out == "" {
+				out, _ = extractToolResultTextAndImages(v.Item.Error)
+				if out == "" {
+					out = compactJSONOrEmpty(v.Item.Error)
+				}
+			}
+			if out == "" && len(imgs) == 0 {
+				out = compactJSONOrEmpty(v.Item.Result)
+			}
+			emit(Event{
+				Kind:       EventToolResult,
+				ToolUseID:  v.Item.ID,
+				ToolName:   toolName,
+				ToolOutput: out,
+				ToolStatus: status,
+				ToolImages: imgs,
 			})
 		case "fileChange", "file_change":
 			paths := make([]string, 0, len(v.Item.Changes))
