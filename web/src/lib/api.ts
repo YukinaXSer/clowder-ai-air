@@ -2170,6 +2170,7 @@ export interface TopicSSEHandlers {
     text: string;
     stepId?: string;
     rev?: number;
+    timestamp?: string;
   }) => void;
   onToolEvent?: (d: { messageId: string; agentId: string; event: ToolEvent; rev?: number }) => void;
   onMessageWorksUpdated?: (d: { messageId: string; workRefs: WorkCardRef[] }) => void;

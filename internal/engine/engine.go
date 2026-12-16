@@ -1953,7 +1953,14 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 					slot.lastActivity = "正在思考"
 				}
 				e.mu.Unlock()
-				deltaData := map[string]any{"messageId": evMsgID, "agentId": agent.ID, "kind": "thinking", "text": ev.Text, "rev": rev}
+				deltaData := map[string]any{
+					"messageId": evMsgID,
+					"agentId":   agent.ID,
+					"kind":      "thinking",
+					"text":      ev.Text,
+					"rev":       rev,
+					"timestamp": now.Format(time.RFC3339Nano),
+				}
 				if thinkStepID != "" {
 					deltaData["stepId"] = thinkStepID
 				}

@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Message } from "../src/lib/api.ts";
-import { buildMessageTimeline } from "../src/lib/messageTimeline.ts";
+import {
+  buildMessageTimeline,
+  formatStepDuration,
+} from "../src/lib/messageTimeline.ts";
 
 function makeMsg(overrides: Partial<Message>): Message {
   return {
@@ -126,4 +129,108 @@ test("merges consecutive tool groups separated only by whitespace and pairs asyn
   if (blocks[3].kind === "text") {
     assert.equal(blocks[3].text, "最终完成");
   }
+});
+
+test("computes wall-clock elapsedMs for steps including model wait and without double-counting parallel tools", () => {
+  const blocks = buildMessageTimeline(
+    makeMsg({
+      createdAt: "2026-12-16T01:00:00.000Z",
+      content: "完成",
+      toolEvents: [
+        // 12s TTFT before first thinking, 3s thinking, then 15s model wait before 2 parallel tools
+        { id: "think-1", type: "thinking", toolName: "Thinking", output: "分析", status: "ok", durationMs: 3000, textOffset: 0, timestamp: "2026-12-16T01:00:12.000Z" },
+        { id: "t1", type: "tool_use", toolName: "Read", input: "a.go", status: "pending", textOffset: 0, timestamp: "2026-12-16T01:00:30.000Z" },
+        { id: "t2", type: "tool_use", toolName: "Read", input: "b.go", status: "pending", textOffset: 0, timestamp: "2026-12-16T01:00:30.000Z" },
+        { id: "t1", type: "tool_result", toolName: "Read", output: "ok", status: "ok", durationMs: 4000, textOffset: 0, timestamp: "2026-12-16T01:00:34.000Z" },
+        { id: "t2", type: "tool_result", toolName: "Read", output: "ok", status: "ok", durationMs: 5000, textOffset: 0, timestamp: "2026-12-16T01:00:35.000Z" },
+      ],
+    }),
+  );
+
+  assert.equal(blocks[0].kind, "steps");
+  if (blocks[0].kind === "steps") {
+    // Wall clock is 01:00:00 -> 01:00:35 = 35s (NOT sum(3+4+5)=12s)
+    assert.equal(blocks[0].elapsedMs, 35000);
+  }
+});
+
+test("chains multi-segment steps wall-clock elapsedMs across prose and steer boundaries", () => {
+  const seg1 = "第一阶段完成。";
+  const seg2 = "收到插话继续。";
+  const blocks = buildMessageTimeline(
+    makeMsg({
+      createdAt: "2026-12-16T01:00:00.000Z",
+      content: `${seg1}\n\n${seg2}\n\n最终完成`,
+      toolEvents: [
+        // steps-0: 01:00:00 -> 01:01:00 (60s)
+        { id: "t1", type: "tool_use", toolName: "Bash", input: "go test", status: "pending", textOffset: 0, timestamp: "2026-12-16T01:00:20.000Z" },
+        { id: "t1", type: "tool_result", toolName: "Bash", output: "ok", status: "ok", durationMs: 2000, textOffset: 0, timestamp: "2026-12-16T01:01:00.000Z" },
+        // steps-1 after seg1: model waited 25s (01:01:00 -> 01:01:25) before a 50ms tool -> 25.05s
+        { id: "t2", type: "tool_use", toolName: "Read", input: "x.ts", status: "pending", textOffset: seg1.length, timestamp: "2026-12-16T01:01:25.000Z" },
+        { id: "t2", type: "tool_result", toolName: "Read", output: "ok", status: "ok", durationMs: 50, textOffset: seg1.length, timestamp: "2026-12-16T01:01:25.050Z" },
+        // steer at 01:02:00 resets anchor for steps-2
+        { id: "s1", type: "steer", toolName: "Steer", input: "人类", output: "改一下", textOffset: seg1.length + 2 + seg2.length, timestamp: "2026-12-16T01:02:00.000Z" },
+        { id: "t3", type: "tool_use", toolName: "Edit", input: "x.ts", status: "pending", textOffset: seg1.length + 2 + seg2.length, timestamp: "2026-12-16T01:02:10.000Z" },
+        { id: "t3", type: "tool_result", toolName: "Edit", output: "ok", status: "ok", durationMs: 100, textOffset: seg1.length + 2 + seg2.length, timestamp: "2026-12-16T01:02:10.100Z" },
+      ],
+    }),
+  );
+
+  const stepBlocks = blocks.filter((b) => b.kind === "steps");
+  assert.equal(stepBlocks.length, 3);
+  assert.equal(stepBlocks[0].elapsedMs, 60000);
+  assert.equal(stepBlocks[1].elapsedMs, 25050);
+  assert.equal(stepBlocks[2].elapsedMs, 10100);
+});
+
+test("handles overlapping async tool_result without negative elapsedMs and leaves legacy empty timestamps undefined", () => {
+  const seg1 = "中间状态";
+  const blocks = buildMessageTimeline(
+    makeMsg({
+      createdAt: "2026-12-16T01:00:00.000Z",
+      content: `${seg1}\n\n完成`,
+      toolEvents: [
+        { id: "t1", type: "tool_use", toolName: "Bash", input: "long", status: "pending", textOffset: 0, timestamp: "2026-12-16T01:00:10.000Z" },
+        { id: "t2", type: "tool_use", toolName: "Read", input: "fast", status: "pending", textOffset: seg1.length, timestamp: "2026-12-16T01:00:20.000Z" },
+        { id: "t2", type: "tool_result", toolName: "Read", output: "ok", status: "ok", durationMs: 500, textOffset: seg1.length, timestamp: "2026-12-16T01:00:20.500Z" },
+        // t1 finishes AFTER t2 -> owned by steps-0, steps-1 must fall back to its own span (500ms) instead of negative
+        { id: "t1", type: "tool_result", toolName: "Bash", output: "done", status: "ok", durationMs: 25000, textOffset: seg1.length, timestamp: "2026-12-16T01:00:35.000Z" },
+      ],
+    }),
+  );
+
+  const stepBlocks = blocks.filter((b) => b.kind === "steps");
+  assert.equal(stepBlocks.length, 2);
+  assert.equal(stepBlocks[0].elapsedMs, 35000);
+  assert.equal(stepBlocks[1].elapsedMs, 500);
+
+  const legacy = buildMessageTimeline(
+    makeMsg({
+      content: "旧消息",
+      toolEvents: [
+        { id: "old1", type: "tool_use", toolName: "Read", input: "a.go", status: "pending", timestamp: "" },
+        { id: "old1", type: "tool_result", toolName: "Read", output: "ok", status: "ok", durationMs: 42, timestamp: "" },
+      ],
+    }),
+  );
+  assert.equal(legacy[0].kind, "steps");
+  if (legacy[0].kind === "steps") {
+    assert.equal(legacy[0].elapsedMs, undefined);
+  }
+});
+
+test("formatStepDuration formats ms, seconds, minutes, and hours without 60s rounding glitches", () => {
+  assert.equal(formatStepDuration(undefined), "");
+  assert.equal(formatStepDuration(0), "");
+  assert.equal(formatStepDuration(-5), "");
+  assert.equal(formatStepDuration(49), "49ms");
+  assert.equal(formatStepDuration(999), "999ms");
+  assert.equal(formatStepDuration(1000), "1.0s");
+  assert.equal(formatStepDuration(1330), "1.3s");
+  assert.equal(formatStepDuration(59949), "59.9s");
+  assert.equal(formatStepDuration(59950), "1m0s");
+  assert.equal(formatStepDuration(119600), "2m0s");
+  assert.equal(formatStepDuration(350450), "5m50s");
+  assert.equal(formatStepDuration(3599500), "1h");
+  assert.equal(formatStepDuration(3900000), "1h5m");
 });

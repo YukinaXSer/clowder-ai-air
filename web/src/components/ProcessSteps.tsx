@@ -12,6 +12,7 @@ import {
   Wrench,
 } from "lucide-react";
 import type { Agent, Message, ToolEvent } from "../lib/api";
+import { formatStepDuration } from "../lib/messageTimeline";
 import { useFileActions } from "./FileContextMenu";
 import { MarkdownContent } from "./markdown/MarkdownContent";
 import "../styles/process-steps.css";
@@ -174,12 +175,7 @@ function summarizeToolTarget(toolName: string, rawInput: string): string {
 }
 
 function formatDuration(ms?: number): string {
-  if (!ms || ms <= 0) return "";
-  if (ms < 1000) return `${Math.round(ms)}ms`;
-  if (ms < 60000) return `${(ms / 1000).toFixed(1)}s`;
-  const m = Math.floor(ms / 60000);
-  const s = Math.round((ms % 60000) / 1000);
-  return `${m}m${s}s`;
+  return formatStepDuration(ms);
 }
 
 function formatInputPayload(category: ToolCategory, rawInput: string): {
@@ -424,6 +420,7 @@ export function summarizeProcessTimeline(
   items: ProcessItem[],
   isStreaming: boolean,
   hasBodyContent: boolean,
+  elapsedMs?: number,
 ): { text: string; meta: string; live: boolean } {
   const counts: Record<ToolCategory, number> = {
     shell: 0,
@@ -433,12 +430,12 @@ export function summarizeProcessTimeline(
     web: 0,
     other: 0,
   };
-  let totalMs = 0;
+  let sumItemMs = 0;
   let runningTool: Extract<ProcessItem, { kind: "tool" }> | null = null;
   let thinkingCount = 0;
 
   for (const item of items) {
-    if (item.durationMs && item.durationMs > 0) totalMs += item.durationMs;
+    if (item.durationMs && item.durationMs > 0) sumItemMs += item.durationMs;
     if (item.kind === "thinking") {
       thinkingCount++;
     } else {
@@ -446,6 +443,7 @@ export function summarizeProcessTimeline(
       if (item.status === "running") runningTool = item;
     }
   }
+  const displayDurationMs = elapsedMs && elapsedMs > 0 ? elapsedMs : sumItemMs;
 
   const phrases: string[] = [];
   if (counts.shell > 0) phrases.push(`运行了 ${counts.shell} 个命令`);
@@ -482,14 +480,14 @@ export function summarizeProcessTimeline(
   if (joined) {
     return {
       text: joined,
-      meta: formatDuration(totalMs),
+      meta: formatDuration(displayDurationMs),
       live: false,
     };
   }
 
   return {
     text: isStreaming && !hasBodyContent ? "思考中…" : "已思考",
-    meta: formatDuration(totalMs),
+    meta: formatDuration(displayDurationMs),
     live: isStreaming && !hasBodyContent,
   };
 }
@@ -825,6 +823,7 @@ export interface ProcessStepsProps {
   streamingOverride?: boolean;
   hasBodyAfter?: boolean;
   showFooterMeta?: boolean;
+  elapsedMs?: number;
 }
 
 export const ProcessSteps = memo(function ProcessSteps({
@@ -838,6 +837,7 @@ export const ProcessSteps = memo(function ProcessSteps({
   streamingOverride,
   hasBodyAfter,
   showFooterMeta = true,
+  elapsedMs,
 }: ProcessStepsProps) {
   const [groupOpen, setGroupOpen] = useState(false);
   const [expandedSteps, setExpandedSteps] = useState<Record<string, boolean>>({});
@@ -866,7 +866,7 @@ export const ProcessSteps = memo(function ProcessSteps({
 
   const isStreaming = effectiveStatus === "streaming";
   const hasBodyContent = hasBodyAfter ?? message.content.trim().length > 0;
-  const summary = summarizeProcessTimeline(items, isStreaming, hasBodyContent);
+  const summary = summarizeProcessTimeline(items, isStreaming, hasBodyContent, elapsedMs);
 
   const inTok = message.usage?.inputTokens ?? 0;
   const outTok = message.usage?.outputTokens ?? 0;

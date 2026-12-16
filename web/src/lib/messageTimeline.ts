@@ -8,6 +8,7 @@ export type MessageTimelineBlock =
       includeLegacyThinking: boolean;
       hasTrailingContent: boolean;
       isLastSteps: boolean;
+      elapsedMs?: number;
     }
   | {
       kind: "text";
@@ -24,13 +25,84 @@ export type MessageTimelineBlock =
       timestamp: string;
     };
 
+function parseTimestampMs(raw?: string): number | null {
+  if (!raw) return null;
+  const ms = Date.parse(raw);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+/**
+ * Formats a duration in milliseconds for process step summaries and individual rows.
+ * Rounds total seconds cleanly so boundaries like 59.95s or 1m59.6s never render as "60.0s" or "1m60s".
+ */
+export function formatStepDuration(ms?: number): string {
+  if (!ms || ms <= 0 || !Number.isFinite(ms)) return "";
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  if (ms < 59950) return `${(ms / 1000).toFixed(1)}s`;
+  const totalSec = Math.round(ms / 1000);
+  if (totalSec >= 3600) {
+    const h = Math.floor(totalSec / 3600);
+    const m = Math.floor((totalSec % 3600) / 60);
+    return m > 0 ? `${h}h${m}m` : `${h}h`;
+  }
+  const m = Math.floor(totalSec / 60);
+  const s = totalSec % 60;
+  return `${m}m${s}s`;
+}
+
+/**
+ * Computes the wall-clock elapsed duration for a steps group from the preceding timeline anchor
+ * (message creation or previous phase end) through the last event completion in the group.
+ * Returns elapsedMs=undefined when no event timestamps are available so legacy callers can fall back.
+ */
+export function computeStepsElapsedMs(
+  events: ToolEvent[],
+  anchorMs: number | null,
+): { elapsedMs?: number; startMs: number | null; endMs: number | null } {
+  let minStart: number | null = null;
+  let maxEnd: number | null = null;
+
+  for (const ev of events) {
+    const ts = parseTimestampMs(ev.timestamp);
+    if (ts === null) continue;
+    const dur =
+      typeof ev.durationMs === "number" && Number.isFinite(ev.durationMs) && ev.durationMs > 0
+        ? ev.durationMs
+        : 0;
+    let evStart: number;
+    let evEnd: number;
+    if (ev.type === "tool_result") {
+      evEnd = ts;
+      evStart = ts - dur;
+    } else {
+      evStart = ts;
+      evEnd = ts + dur;
+    }
+    if (minStart === null || evStart < minStart) minStart = evStart;
+    if (maxEnd === null || evEnd > maxEnd) maxEnd = evEnd;
+  }
+
+  if (minStart === null || maxEnd === null) {
+    return { elapsedMs: undefined, startMs: null, endMs: null };
+  }
+
+  const startMs = anchorMs !== null ? Math.min(anchorMs, minStart) : minStart;
+  const span = Math.round(maxEnd - startMs);
+  return {
+    elapsedMs: span > 0 ? span : undefined,
+    startMs,
+    endMs: maxEnd,
+  };
+}
+
 /**
  * Splits a single agent message into an interleaved chronological timeline of
  * prose segments, process/tool groups, and human steer dividers.
  * Legacy messages (without textOffset metadata) degrade cleanly to [steps, text].
  */
 export function buildMessageTimeline(
-  message: Pick<Message, "content" | "thinking" | "toolEvents">,
+  message: Pick<Message, "content" | "thinking" | "toolEvents"> &
+    Partial<Pick<Message, "createdAt">>,
 ): MessageTimelineBlock[] {
   const content = message.content ?? "";
   const events = message.toolEvents ?? [];
@@ -154,6 +226,22 @@ export function buildMessageTimeline(
       if (!markedLastSteps) {
         b.isLastSteps = true;
         markedLastSteps = true;
+      }
+    }
+  }
+
+  let anchorMs = parseTimestampMs(message.createdAt);
+  for (const b of blocks) {
+    if (b.kind === "steer") {
+      const steerTs = parseTimestampMs(b.timestamp);
+      if (steerTs !== null) {
+        anchorMs = anchorMs === null ? steerTs : Math.max(anchorMs, steerTs);
+      }
+    } else if (b.kind === "steps") {
+      const span = computeStepsElapsedMs(b.events, anchorMs);
+      b.elapsedMs = span.elapsedMs;
+      if (span.endMs !== null) {
+        anchorMs = anchorMs === null ? span.endMs : Math.max(anchorMs, span.endMs);
       }
     }
   }

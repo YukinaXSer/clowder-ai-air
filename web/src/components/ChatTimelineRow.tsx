@@ -692,6 +692,7 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
                 streamingOverride={m.status === "streaming" && isTrailingBlock}
                 hasBodyAfter={block.hasTrailingContent}
                 showFooterMeta={block.isLastSteps}
+                elapsedMs={block.elapsedMs}
               />
             );
           }

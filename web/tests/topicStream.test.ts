@@ -163,3 +163,39 @@ test("applyTopicStreamEvent upserts promoted message_created seq and removes mes
     ["u1", "u2"],
   );
 });
+
+test("applyTopicStreamEvent preserves server timestamp and tracks durationMs on streaming thinking deltas", () => {
+  let items: Message[] = [
+    makeMsg({ id: "m1", seq: 1, status: "streaming", createdAt: "2026-12-16T01:00:00.000Z" }),
+  ];
+
+  items = applyTopicStreamEvent(items, {
+    type: "delta",
+    delta: {
+      messageId: "m1",
+      agentId: "antigravity",
+      kind: "thinking",
+      text: "第一步",
+      stepId: "think-1",
+      rev: 1,
+      timestamp: "2026-12-16T01:00:10.000Z",
+    },
+  });
+  items = applyTopicStreamEvent(items, {
+    type: "delta",
+    delta: {
+      messageId: "m1",
+      agentId: "antigravity",
+      kind: "thinking",
+      text: "，第二步",
+      stepId: "think-1",
+      rev: 2,
+      timestamp: "2026-12-16T01:00:14.250Z",
+    },
+  });
+
+  assert.equal(items[0].toolEvents?.length, 1);
+  assert.equal(items[0].toolEvents?.[0].timestamp, "2026-12-16T01:00:10.000Z");
+  assert.equal(items[0].toolEvents?.[0].durationMs, 4250);
+  assert.equal(items[0].toolEvents?.[0].output, "第一步，第二步");
+});

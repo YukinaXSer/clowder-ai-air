@@ -11,6 +11,7 @@ export type TopicStreamEvent =
         text: string;
         stepId?: string;
         rev?: number;
+        timestamp?: string;
       };
     }
   | {
@@ -74,11 +75,23 @@ export function applyTopicStreamEvent(items: Message[], ev: TopicStreamEvent): M
           const targetId = d.stepId;
           let nextEvents = existing;
           if (targetId) {
+            const deltaTs = d.timestamp || new Date().toISOString();
+            const deltaMs = Date.parse(deltaTs);
             const idx = existing.findIndex((x) => x.type === "thinking" && x.id === targetId);
             if (idx >= 0) {
-              nextEvents = existing.map((x, i) =>
-                i === idx ? { ...x, output: (x.output ?? "") + d.text } : x,
-              );
+              nextEvents = existing.map((x, i) => {
+                if (i !== idx) return x;
+                const startMs = Date.parse(x.timestamp);
+                const dur =
+                  Number.isFinite(startMs) && Number.isFinite(deltaMs) && deltaMs > startMs
+                    ? Math.round(deltaMs - startMs)
+                    : x.durationMs;
+                return {
+                  ...x,
+                  output: (x.output ?? "") + d.text,
+                  durationMs: dur,
+                };
+              });
             } else {
               nextEvents = [
                 ...existing,
@@ -89,7 +102,7 @@ export function applyTopicStreamEvent(items: Message[], ev: TopicStreamEvent): M
                   output: d.text,
                   status: "ok",
                   textOffset: m.content.length,
-                  timestamp: new Date().toISOString(),
+                  timestamp: deltaTs,
                 },
               ];
             }
