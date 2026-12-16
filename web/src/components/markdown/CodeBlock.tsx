@@ -274,6 +274,22 @@ export const CodeBlock = memo(function CodeBlock({
     if (isPreviewHint) setHtmlPreviewMode(true);
   }, [isPreviewHint]);
 
+  const isHtml = lang === "html" || lang === "htm";
+  const showHtmlPreview = isHtml && htmlPreviewMode && !streaming;
+  const isSpecialBlock =
+    lang === "mermaid" ||
+    lang === "svg" ||
+    lang === "diff" ||
+    lang === "patch" ||
+    showHtmlPreview;
+
+  // Keep all hooks above early returns so streaming language changes (e.g. ``` -> ```mermaid)
+  // and HTML preview/source toggles never violate React's Rules of Hooks (#300 / #310).
+  const highlighted = useMemo(
+    () => (isSpecialBlock ? "" : highlightCode(normalized, lang)),
+    [isSpecialBlock, normalized, lang],
+  );
+
   if (lang === "mermaid") {
     return <MermaidBlock code={normalized} streaming={streaming} />;
   }
@@ -286,8 +302,7 @@ export const CodeBlock = memo(function CodeBlock({
     return <DiffBlock code={normalized} />;
   }
 
-  const isHtml = lang === "html" || lang === "htm";
-  if (isHtml && htmlPreviewMode && !streaming) {
+  if (showHtmlPreview) {
     return (
       <HtmlVisualFrame
         html={normalized}
@@ -300,7 +315,6 @@ export const CodeBlock = memo(function CodeBlock({
     );
   }
 
-  const highlighted = useMemo(() => highlightCode(normalized, lang), [normalized, lang]);
   const isCollapsible = lineCount > COLLAPSE_LINE_THRESHOLD;
 
   const handleCopy = () => {
