@@ -137,6 +137,19 @@ func TestRuntimeParsersExtractToolImages(t *testing.T) {
 		if len(events) != 2 || events[1].Kind != EventToolResult || len(events[1].ToolImages) != 1 || events[1].ToolImages[0].Data != "AAAA" {
 			t.Fatalf("unexpected acp tool_call_update result: %+v", events)
 		}
+
+		// ACP read tool with localized/custom title ("File assets/app-icon-1024.png") + kind:"read" + rawInput Path.
+		var readEvents []Event
+		p2 := &acpEventParser{defaultModel: "test-model"}
+		p2.HandleUpdate(json.RawMessage(`{"sessionId":"s1","update":{"sessionUpdate":"tool_call","toolCallId":"r1","kind":"read","title":"File assets/app-icon-1024.png","rawInput":{"Path":"/repo/assets/app-icon-1024.png"}}}`), "s1", func(e Event) {
+			readEvents = append(readEvents, e)
+		})
+		p2.HandleUpdate(json.RawMessage(`{"sessionId":"s1","update":{"sessionUpdate":"tool_call_update","toolCallId":"r1","status":"completed","content":[{"type":"content","content":{"type":"text","text":"Showing binary file of type image/png"}}]}}`), "s1", func(e Event) {
+			readEvents = append(readEvents, e)
+		})
+		if len(readEvents) != 2 || readEvents[1].Kind != EventToolResult || len(readEvents[1].ToolImages) != 1 || readEvents[1].ToolImages[0].Path != "/repo/assets/app-icon-1024.png" {
+			t.Fatalf("unexpected acp read image path result: %+v", readEvents)
+		}
 	})
 
 	t.Run("pi tool_execution_end image extraction", func(t *testing.T) {

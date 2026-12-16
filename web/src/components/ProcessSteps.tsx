@@ -89,7 +89,8 @@ function classifyTool(toolName: string): { category: ToolCategory; verb: string 
     norm === "show_image" ||
     norm === "cat" ||
     norm === "ls" ||
-    norm === "list_dir"
+    norm === "list_dir" ||
+    toolName.trim().toLowerCase().startsWith("file ")
   ) {
     return { category: "read", verb: "Read" };
   }

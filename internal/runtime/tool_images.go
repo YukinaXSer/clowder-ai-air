@@ -291,3 +291,49 @@ func appendExtractedToolImage(images *[]ToolImage, img ToolImage) {
 	}
 	*images = append(*images, img)
 }
+
+var runtimeImageExts = map[string]bool{
+	".png":  true,
+	".jpg":  true,
+	".jpeg": true,
+	".gif":  true,
+	".webp": true,
+	".svg":  true,
+	".bmp":  true,
+	".avif": true,
+	".ico":  true,
+}
+
+func isImageFilePath(p string) bool {
+	ext := strings.ToLower(filepath.Ext(strings.TrimSpace(p)))
+	return runtimeImageExts[ext]
+}
+
+// extractImagePathFromRawInput checks common file-path keys in a tool's raw JSON input
+// (e.g. ACP read_file rawInput {"Path":"/abs/shot.png"}) and returns the first image path.
+func extractImagePathFromRawInput(raw json.RawMessage) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return ""
+	}
+	var s string
+	if json.Unmarshal(trimmed, &s) == nil {
+		if isImageFilePath(s) {
+			return strings.TrimSpace(s)
+		}
+		return ""
+	}
+	var obj map[string]any
+	if json.Unmarshal(trimmed, &obj) == nil {
+		for _, k := range []string{
+			"Path", "path", "file_path", "filePath", "filepath", "file",
+			"target_file", "TargetFile", "AbsolutePath", "absolute_path",
+			"image_path", "output_path", "save_path", "screenshot_path",
+		} {
+			if v, ok := obj[k].(string); ok && isImageFilePath(v) {
+				return strings.TrimSpace(v)
+			}
+		}
+	}
+	return ""
+}

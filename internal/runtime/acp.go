@@ -1,11 +1,13 @@
 package runtime
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -783,7 +785,9 @@ func buildACPPermissionAutoApprove(params json.RawMessage) map[string]any {
 }
 
 type acpEventParser struct {
-	emittedTools  map[string]string // toolCallId -> toolName
+	emittedTools  map[string]string          // toolCallId -> toolName
+	emittedKinds  map[string]string          // toolCallId -> ACP tool kind (read, edit, ...)
+	emittedInputs map[string]json.RawMessage // toolCallId -> initial rawInput
 	defaultModel  string
 	turnTextMu    sync.Mutex
 	turnAssistant strings.Builder
@@ -834,6 +838,9 @@ func (p *acpEventParser) HandleUpdate(params json.RawMessage, wantSessionID stri
 		RawInput          json.RawMessage `json:"rawInput"`
 		RawOutput         json.RawMessage `json:"rawOutput"`
 		Content           json.RawMessage `json:"content"`
+		Locations         []struct {
+			Path string `json:"path"`
+		} `json:"locations"`
 		InputTokens       int             `json:"inputTokens"`
 		OutputTokens      int             `json:"outputTokens"`
 		CachedReadTokens  int             `json:"cachedReadTokens"`
@@ -862,6 +869,15 @@ func (p *acpEventParser) HandleUpdate(params json.RawMessage, wantSessionID stri
 			emit(Event{Kind: EventThinkingDelta, Text: text})
 		}
 	case "tool_call":
+		if p.emittedTools == nil {
+			p.emittedTools = map[string]string{}
+		}
+		if p.emittedKinds == nil {
+			p.emittedKinds = map[string]string{}
+		}
+		if p.emittedInputs == nil {
+			p.emittedInputs = map[string]json.RawMessage{}
+		}
 		name := strings.TrimSpace(u.Title)
 		if name == "" {
 			name = strings.TrimSpace(u.Tool)
@@ -874,6 +890,12 @@ func (p *acpEventParser) HandleUpdate(params json.RawMessage, wantSessionID stri
 		}
 		if u.ToolCallID != "" {
 			p.emittedTools[u.ToolCallID] = name
+			if k := strings.ToLower(strings.TrimSpace(u.Kind)); k != "" {
+				p.emittedKinds[u.ToolCallID] = k
+			}
+			if len(bytes.TrimSpace(u.RawInput)) > 0 {
+				p.emittedInputs[u.ToolCallID] = append(json.RawMessage(nil), u.RawInput...)
+			}
 		}
 		emit(Event{
 			Kind:      EventToolUse,
@@ -882,9 +904,26 @@ func (p *acpEventParser) HandleUpdate(params json.RawMessage, wantSessionID stri
 			ToolInput: compactJSONOrEmpty(u.RawInput),
 		})
 	case "tool_call_update":
+		if p.emittedTools == nil {
+			p.emittedTools = map[string]string{}
+		}
+		if p.emittedKinds == nil {
+			p.emittedKinds = map[string]string{}
+		}
+		if p.emittedInputs == nil {
+			p.emittedInputs = map[string]json.RawMessage{}
+		}
 		name := strings.TrimSpace(u.Title)
 		if name == "" && u.ToolCallID != "" {
 			name = p.emittedTools[u.ToolCallID]
+		}
+		if u.ToolCallID != "" {
+			if k := strings.ToLower(strings.TrimSpace(u.Kind)); k != "" {
+				p.emittedKinds[u.ToolCallID] = k
+			}
+			if len(bytes.TrimSpace(u.RawInput)) > 0 {
+				p.emittedInputs[u.ToolCallID] = append(json.RawMessage(nil), u.RawInput...)
+			}
 		}
 		if u.ToolCallID != "" && p.emittedTools[u.ToolCallID] == "" {
 			if name == "" {
@@ -912,6 +951,33 @@ func (p *acpEventParser) HandleUpdate(params json.RawMessage, wantSessionID stri
 				}
 				if len(imgs) == 0 && len(rawImgs) > 0 {
 					imgs = rawImgs
+				}
+			}
+			if toolStatus == "ok" && len(imgs) == 0 {
+				kind := strings.ToLower(strings.TrimSpace(u.Kind))
+				if kind == "" && u.ToolCallID != "" {
+					kind = p.emittedKinds[u.ToolCallID]
+				}
+				if kind == "read" {
+					rawIn := u.RawInput
+					if len(bytes.TrimSpace(rawIn)) == 0 && u.ToolCallID != "" {
+						rawIn = p.emittedInputs[u.ToolCallID]
+					}
+					imgPath := extractImagePathFromRawInput(rawIn)
+					if imgPath == "" {
+						for _, loc := range u.Locations {
+							if isImageFilePath(loc.Path) {
+								imgPath = strings.TrimSpace(loc.Path)
+								break
+							}
+						}
+					}
+					if imgPath != "" {
+						imgs = append(imgs, ToolImage{
+							Path: imgPath,
+							Name: filepath.Base(imgPath),
+						})
+					}
 				}
 			}
 			if out == "" && len(imgs) == 0 {

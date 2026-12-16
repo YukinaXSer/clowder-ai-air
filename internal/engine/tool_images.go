@@ -177,8 +177,8 @@ func isImageViewOrScreenshotTool(toolName string) bool {
 		return true
 	}
 
-	// ACP tool_call titles occasionally embed the action + path (e.g. "Read docs/shot.png").
-	for _, prefix := range []string{"read ", "view ", "inspect ", "open "} {
+	// ACP tool_call titles occasionally embed the action + path (e.g. "Read docs/shot.png", "File assets/icon.png").
+	for _, prefix := range []string{"read ", "view ", "inspect ", "open ", "file "} {
 		if strings.HasPrefix(lower, prefix) {
 			return true
 		}
@@ -192,7 +192,7 @@ func extractImagePathFromToolCall(toolName, rawInput, cwd string) string {
 		// Check ACP-style titles like "Read path/to/img.png".
 		trimmed := strings.TrimSpace(toolName)
 		lower := strings.ToLower(trimmed)
-		for _, prefix := range []string{"read ", "view ", "inspect ", "open "} {
+		for _, prefix := range []string{"read ", "view ", "inspect ", "open ", "file "} {
 			if strings.HasPrefix(lower, prefix) {
 				rest := strings.Trim(strings.TrimSpace(trimmed[len(prefix):]), "\"'`")
 				if rest != "" {
