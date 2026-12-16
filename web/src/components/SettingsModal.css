@@ -133,21 +133,89 @@
 .member-split-list {
   width: 204px;
   flex-shrink: 0;
+  min-height: 0;
   border-right: 1px solid var(--hairline);
+  background: var(--scene-bg);
   display: flex;
   flex-direction: column;
-  padding: 10px 8px;
-  overflow: hidden;
+  overflow: visible;
 }
 
 .member-split-scroll {
   flex: 1;
+  min-height: 0;
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
+  padding: 10px 8px;
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+.settings-rail-foot {
+  position: relative;
+  min-height: 49px;
+  padding: 8px;
+  border-top: 1px solid var(--hairline);
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.settings-rail-add-btn {
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  font-size: 12.5px;
+  font-weight: 500;
+  background: var(--paper);
+  color: var(--ink-strong);
+  box-shadow:
+    0 1px 2px rgba(15, 15, 15, 0.06),
+    inset 0 0 0 1px var(--hairline);
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.settings-rail-add-btn:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.settings-rail-add-btn.is-open {
+  background: var(--selected);
+}
+
+.settings-rail-add-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+:root[data-theme="dark"] .settings-rail-add-btn {
+  background: var(--subtle);
+  box-shadow: inset 0 0 0 1px var(--hairline-strong);
+}
+
+:root[data-theme="dark"] .settings-rail-add-btn:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+:root[data-theme="dark"] .settings-rail-add-btn.is-open {
+  background: var(--selected);
+}
+
+.member-add-pop {
+  width: 236px;
+  left: 8px;
+  bottom: calc(100% + 4px);
+  max-height: 380px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .member-split-empty {
@@ -555,8 +623,7 @@ body.is-reordering-members * {
 }
 
 .member-discovered-box {
-  margin-top: 8px;
-  padding-top: 9px;
+  padding: 9px 8px 8px;
   border-top: 1px solid var(--hairline);
   display: flex;
   flex-direction: column;

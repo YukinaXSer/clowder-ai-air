@@ -697,6 +697,17 @@ export function AccountsSettingsTab({
               </>
             )}
           </div>
+          <div className="settings-rail-foot">
+            <button
+              type="button"
+              className="settings-rail-add-btn"
+              disabled={loading || addableAdapters.length === 0}
+              onClick={() => openAddModal(currentCap?.id)}
+            >
+              <Plus size={13} />
+              <span>添加账号</span>
+            </button>
+          </div>
         </aside>
 
         {/* Right CLI platform workspace */}
@@ -724,14 +735,6 @@ export function AccountsSettingsTab({
                       </div>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    className="btn sm"
-                    onClick={() => openAddModal(currentCap.id)}
-                  >
-                    <Plus size={12} />
-                    <span>添加账号</span>
-                  </button>
                 </div>
 
                 {platformAccounts.length > 0 && (

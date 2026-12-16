@@ -829,79 +829,10 @@ export function SettingsModal({
             <>
               <div className="settings-head">
                 <span>{tab === "members" ? styleCopy.membersTitle : TAB_TITLES[tab]}</span>
-                <div style={{ display: "flex", alignItems: "center", gap: 6, position: "relative" }}>
-                  {tab === "members" && (
-                    <button
-                      type="button"
-                      className="btn primary"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setOpenPop(openPop === "add" ? "none" : "add");
-                      }}
-                    >
-                      <Plus size={14} />
-                      <span>{styleCopy.addMemberLabel}</span>
-                    </button>
-                  )}
-
-              {tab === "members" && openPop === "add" && (
-                <div
-                  className="custom-pop"
-                  style={{ width: 236, top: "calc(100% + 6px)", right: 0 }}
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  <div className="custom-pop-sec">从本机已装 CLI 添加</div>
-                  {installedHarnesses.length > 0 ? (
-                    installedHarnesses.map((h) => (
-                      <button
-                        key={h.id}
-                        type="button"
-                        className="custom-pop-item"
-                        title={h.path || h.binary}
-                        onClick={() => void handleAddFromHarness(h)}
-                      >
-                        <HarnessGlyph adapter={h.id} size={15} />
-                        <span style={{ flex: 1 }}>{h.label}</span>
-                        {h.version && <span className="member-ver">{h.version}</span>}
-                      </button>
-                    ))
-                  ) : (
-                    <div className="custom-pop-empty">
-                      {scanning ? "正在扫描本机 CLI..." : "未检测到已装 CLI"}
-                    </div>
-                  )}
-
-                  {missingHarnesses.length > 0 && (
-                    <>
-                      <div className="custom-pop-div" />
-                      <div className="custom-pop-sec">未检测到</div>
-                      {missingHarnesses.map((h) => (
-                        <div key={h.id} className="custom-pop-item is-disabled">
-                          <HarnessGlyph adapter={h.id} size={15} />
-                          <span style={{ flex: 1 }}>{h.label}</span>
-                          <span className="member-ver">未安装</span>
-                        </div>
-                      ))}
-                    </>
-                  )}
-
-                  <div className="custom-pop-div" />
-                  <button
-                    type="button"
-                    className="custom-pop-item"
-                    onClick={() => void loadHarnesses(true)}
-                  >
-                    <RefreshCw size={13} className={scanning ? "is-spinning" : ""} />
-                    <span>重新扫描本机 CLI</span>
-                  </button>
-                </div>
-              )}
-
-              <button type="button" className="icon-btn" title="关闭" onClick={handleCloseModal}>
-                <X size={16} />
-              </button>
-            </div>
-          </div>
+                <button type="button" className="icon-btn" title="关闭" onClick={handleCloseModal}>
+                  <X size={16} />
+                </button>
+              </div>
 
           {tab === "members" ? (
             /* Pure Master-Detail Split */
@@ -1040,6 +971,67 @@ export function SettingsModal({
                     </div>
                   </div>
                 )}
+
+                <div className="settings-rail-foot" onClick={(e) => e.stopPropagation()}>
+                  <button
+                    type="button"
+                    className={`settings-rail-add-btn${openPop === "add" ? " is-open" : ""}`}
+                    aria-expanded={openPop === "add"}
+                    onClick={() => setOpenPop(openPop === "add" ? "none" : "add")}
+                  >
+                    <Plus size={13} />
+                    <span>{styleCopy.addMemberLabel}</span>
+                  </button>
+
+                  {openPop === "add" && (
+                    <div className="custom-pop member-add-pop">
+                      <div className="custom-pop-sec">从本机已装 CLI 添加</div>
+                      {installedHarnesses.length > 0 ? (
+                        installedHarnesses.map((h) => (
+                          <button
+                            key={h.id}
+                            type="button"
+                            className="custom-pop-item"
+                            title={h.path || h.binary}
+                            onClick={() => void handleAddFromHarness(h)}
+                          >
+                            <HarnessGlyph adapter={h.id} size={15} />
+                            <span style={{ flex: 1 }}>{h.label}</span>
+                            {h.version && <span className="member-ver">{h.version}</span>}
+                          </button>
+                        ))
+                      ) : (
+                        <div className="custom-pop-empty">
+                          {scanning ? "正在扫描本机 CLI..." : "未检测到已装 CLI"}
+                        </div>
+                      )}
+
+                      {missingHarnesses.length > 0 && (
+                        <>
+                          <div className="custom-pop-div" />
+                          <div className="custom-pop-sec">未检测到</div>
+                          {missingHarnesses.map((h) => (
+                            <div key={h.id} className="custom-pop-item is-disabled">
+                              <HarnessGlyph adapter={h.id} size={15} />
+                              <span style={{ flex: 1 }}>{h.label}</span>
+                              <span className="member-ver">未安装</span>
+                            </div>
+                          ))}
+                        </>
+                      )}
+
+                      <div className="custom-pop-div" />
+                      <button
+                        type="button"
+                        className="custom-pop-item"
+                        onClick={() => void loadHarnesses(true)}
+                      >
+                        <RefreshCw size={13} className={scanning ? "is-spinning" : ""} />
+                        <span>重新扫描本机 CLI</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
               </div>
 
               {draft ? (
