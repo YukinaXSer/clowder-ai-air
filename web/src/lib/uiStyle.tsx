@@ -92,7 +92,7 @@ export const DEFAULT_CAT_CAFE_PRESETS: CatCafePreset[] = [
     breed: "银渐层英短",
     minimalName: "iCode",
     avatar: "/avatars/cats/icode.jpg",
-    accentColor: "#0EA5E9",
+    accentColor: "#8B5CF6",
   },
   {
     adapter: "codeagent",
@@ -108,7 +108,7 @@ export const DEFAULT_CAT_CAFE_PRESETS: CatCafePreset[] = [
     breed: "俄罗斯蓝猫",
     minimalName: "Relay",
     avatar: "/avatars/cats/relay.jpg",
-    accentColor: "#6366F1",
+    accentColor: "#0D9488",
   },
 ];
 

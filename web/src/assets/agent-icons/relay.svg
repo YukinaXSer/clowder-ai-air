@@ -1,4 +1,18 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">
-  <circle cx="12" cy="12" r="8.8" stroke="#6366F1" stroke-width="2.1"/>
-  <path d="M13.2 6.8L8.8 12.6h3.5l-1.5 4.6 4.4-5.8h-3.5l1.5-4.6z" fill="#6366F1"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <defs>
+    <linearGradient id="gL" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#34d399"/>
+      <stop offset="100%" stop-color="#10a37f"/>
+    </linearGradient>
+    <linearGradient id="gR" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#0d9488"/>
+      <stop offset="100%" stop-color="#0891b2"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Left triangle: base on left, tip pointing right to center -->
+  <path d="M 6 10 L 6 90 L 50 50 Z" fill="url(#gL)"/>
+
+  <!-- Right triangle: base on right, tip pointing left to center -->
+  <path d="M 94 10 L 94 90 L 50 50 Z" fill="url(#gR)"/>
 </svg>

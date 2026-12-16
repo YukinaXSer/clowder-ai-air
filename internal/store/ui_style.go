@@ -106,7 +106,7 @@ var catCafePresetRegistry = map[string]catCafePresetMeta{
 		Nickname:    "小艾",
 		Breed:       "银渐层英短",
 		Avatar:      "/avatars/cats/icode.jpg",
-		AccentColor: "#0EA5E9",
+		AccentColor: "#8B5CF6",
 	},
 	"codeagent": {
 		Nickname:    "阿码",
@@ -118,7 +118,7 @@ var catCafePresetRegistry = map[string]catCafePresetMeta{
 		Nickname:    "雷雷",
 		Breed:       "俄罗斯蓝猫",
 		Avatar:      "/avatars/cats/relay.jpg",
-		AccentColor: "#6366F1",
+		AccentColor: "#0D9488",
 	},
 }
 

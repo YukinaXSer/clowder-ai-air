@@ -1,4 +1,6 @@
 import { useId } from "react";
+import codeagentIcon from "../assets/agent-icons/codeagent.png";
+import icodeIcon from "../assets/agent-icons/icode.png";
 import type { Agent, DetectedHarness } from "../lib/api";
 import { AVATAR_GLYPH_SENTINEL, findCatCafePreset, useUIStyle } from "../lib/uiStyle";
 
@@ -73,7 +75,7 @@ export const HARNESS_LIST: HarnessInfo[] = [
   {
     id: "icode",
     label: "iCode",
-    color: "#0EA5E9",
+    color: "#8B5CF6",
     models: [],
   },
   {
@@ -85,7 +87,7 @@ export const HARNESS_LIST: HarnessInfo[] = [
   {
     id: "relay",
     label: "Relay Agent",
-    color: "#6366F1",
+    color: "#0D9488",
     models: [],
   },
   {
@@ -292,45 +294,47 @@ export function HarnessGlyph({ adapter, size = 14 }: { adapter: string; size?: n
 
   if (adapter === "icode") {
     return (
-      <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
-        <rect x="3" y="3" width="18" height="18" rx="4.5" stroke="#0EA5E9" strokeWidth="2.1" />
-        <circle cx="8.5" cy="8.5" r="1.4" fill="#0EA5E9" />
-        <path
-          d="M8.5 11.5v5.2M12.5 9.2l3.8 2.8-3.8 2.8"
-          stroke="#0EA5E9"
-          strokeWidth="2.1"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-      </svg>
+      <img
+        src={icodeIcon}
+        width={size}
+        height={size}
+        alt=""
+        draggable={false}
+        aria-hidden="true"
+        style={{ display: "block", objectFit: "contain", flexShrink: 0 }}
+      />
     );
   }
 
   if (adapter === "codeagent") {
     return (
-      <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
-        <path
-          d="M12 2.8L4.5 6.3v5.4c0 4.6 3.2 8.7 7.5 9.8 4.3-1.1 7.5-5.2 7.5-9.8V6.3L12 2.8z"
-          stroke="#E11D48"
-          strokeWidth="2.1"
-          strokeLinejoin="round"
-        />
-        <path
-          d="M9.6 9.6L7.3 12l2.3 2.4M14.4 9.6L16.7 12l-2.3 2.4M12.7 8.8l-1.4 6.4"
-          stroke="#E11D48"
-          strokeWidth="1.9"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-      </svg>
+      <img
+        src={codeagentIcon}
+        width={size}
+        height={size}
+        alt=""
+        draggable={false}
+        aria-hidden="true"
+        style={{ display: "block", objectFit: "contain", flexShrink: 0 }}
+      />
     );
   }
 
   if (adapter === "relay") {
     return (
-      <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
-        <circle cx="12" cy="12" r="8.8" stroke="#6366F1" strokeWidth="2.1" />
-        <path d="M13.2 6.8L8.8 12.6h3.5l-1.5 4.6 4.4-5.8h-3.5l1.5-4.6z" fill="#6366F1" />
+      <svg width={size} height={size} viewBox="0 0 100 100" fill="none" aria-hidden="true">
+        <defs>
+          <linearGradient id={`${uid}-relay-l`} x1="0%" y1="0%" x2="100%" y2="0%">
+            <stop offset="0%" stopColor="#34D399" />
+            <stop offset="100%" stopColor="#10A37F" />
+          </linearGradient>
+          <linearGradient id={`${uid}-relay-r`} x1="0%" y1="0%" x2="100%" y2="0%">
+            <stop offset="0%" stopColor="#0D9488" />
+            <stop offset="100%" stopColor="#0891B2" />
+          </linearGradient>
+        </defs>
+        <path d="M 6 10 L 6 90 L 50 50 Z" fill={`url(#${uid}-relay-l)`} />
+        <path d="M 94 10 L 94 90 L 50 50 Z" fill={`url(#${uid}-relay-r)`} />
       </svg>
     );
   }
