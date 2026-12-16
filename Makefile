@@ -6,7 +6,9 @@ COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo none)
 DATE    ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 LDFLAGS := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.buildDate=$(DATE)
 INSTALL_DIR ?= $(HOME)/.local/bin
-WAILS3  := go run github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
+WAILS3  ?= go run github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
+SKIP_WEB_BUILD ?= 0
+WEB_BUILD_DEP := $(if $(filter 1 true yes,$(SKIP_WEB_BUILD)),,build-web)
 HOST_ARCH := $(shell go env GOARCH)
 MAC_ARCH ?= $(HOST_ARCH)
 MAC_CLANG_ARCH := $(if $(filter amd64,$(MAC_ARCH)),x86_64,$(MAC_ARCH))
@@ -38,7 +40,8 @@ install: build
 run:
 	go run ./cmd/clowder
 
-desktop-macos: build-web
+desktop-macos: $(WEB_BUILD_DEP)
+	@test -f internal/server/webdist/index.html || (echo "missing internal/server/webdist/index.html (run build-web first)" >&2; exit 1)
 	mkdir -p bin
 	MACOSX_DEPLOYMENT_TARGET=13.0 CGO_ENABLED=1 GOOS=darwin GOARCH=$(MAC_ARCH) \
 		CGO_CFLAGS="-mmacosx-version-min=13.0 -arch $(MAC_CLANG_ARCH)" \
@@ -69,7 +72,8 @@ install-desktop-macos: desktop-macos
 	mv "/Applications/.Clowder AI.app.new" "/Applications/Clowder AI.app"
 	@echo "Installed /Applications/Clowder AI.app"
 
-desktop-windows: build-web
+desktop-windows: $(WEB_BUILD_DEP)
+	@test -f internal/server/webdist/index.html || (echo "missing internal/server/webdist/index.html (run build-web first)" >&2; exit 1)
 	mkdir -p "bin/windows-$(WIN_ARCH)"
 	$(WAILS3) generate syso -arch $(WIN_ARCH) \
 		-icon build/desktop/windows/icon.ico \
@@ -109,7 +113,8 @@ desktop-windows: build-web
 		echo "Built bin/Clowder-AI-windows-$(WIN_ARCH).zip (install makensis to also generate NSIS installer .exe)"; \
 	fi
 
-desktop-linux: build-web
+desktop-linux: $(WEB_BUILD_DEP)
+	@test -f internal/server/webdist/index.html || (echo "missing internal/server/webdist/index.html (run build-web first)" >&2; exit 1)
 	rm -rf bin/linux
 	mkdir -p bin/linux
 	@if [ "$$(go env GOOS)" = "linux" ] && [ "$$(go env GOARCH)" = "$(LINUX_ARCH)" ]; then \

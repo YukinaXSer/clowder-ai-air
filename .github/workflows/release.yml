@@ -15,47 +15,70 @@ permissions:
   contents: write
 
 jobs:
-  release:
+  # Build the embedded React frontend once and share via artifact so downstream
+  # CLI + desktop jobs never repeat `pnpm install && pnpm build` or install Node.
+  prepare-web:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          ref: ${{ inputs.tag || github.ref }}
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
         with:
           version: 10
 
-      - name: Setup Go
-        uses: actions/setup-go@v5
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
         with:
-          go-version-file: go.mod
-          check-latest: true
+          node-version: "22"
+          cache: "pnpm"
+          cache-dependency-path: web/pnpm-lock.yaml
 
       - name: Build embedded web UI
         run: |
           cd web
           pnpm install --frozen-lockfile || pnpm install
           pnpm build
-          cd ..
-          rm -rf internal/server/webdist/*
-          cp -R web/dist/* internal/server/webdist/
+
+      - name: Upload web dist artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: webdist
+          path: web/dist
+          retention-days: 1
+
+  cli-release:
+    needs: prepare-web
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Download prebuilt web UI
+        uses: actions/download-artifact@v4
+        with:
+          name: webdist
+          path: internal/server/webdist
 
       - name: Run Go tests
         run: go test -race ./cmd/clowder ./internal/...
 
-      - name: Cross-compile and package binaries
+      - name: Cross-compile and package CLI binaries
         env:
           TAG: ${{ inputs.tag || github.ref_name }}
-          COMMIT: ${{ github.sha }}
         run: |
           set -euo pipefail
-          SHORT_SHA="${COMMIT:0:7}"
+          SHORT_SHA="$(git rev-parse --short=7 HEAD)"
           BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           LDFLAGS="-s -w -X main.version=${TAG} -X main.commit=${SHORT_SHA} -X main.buildDate=${BUILD_DATE}"
           mkdir -p dist
@@ -84,118 +107,160 @@ jobs:
           (cd dist && sha256sum clowder_*.tar.gz clowder_*.zip > checksums.txt)
           cat dist/checksums.txt
 
-      - name: Publish GitHub Release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.tag || github.ref_name }}
-        run: |
-          set -euo pipefail
-          if gh release view "${TAG}" >/dev/null 2>&1; then
-            gh release upload "${TAG}" dist/clowder_*.tar.gz dist/clowder_*.zip dist/checksums.txt --clobber
-          else
-            gh release create "${TAG}" dist/clowder_*.tar.gz dist/clowder_*.zip dist/checksums.txt \
-              --title "Clowder AI ${TAG}" \
-              --generate-notes
-          fi
+      - name: Upload CLI release assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-assets-cli
+          path: |
+            dist/clowder_*.tar.gz
+            dist/clowder_*.zip
+            dist/checksums.txt
+          retention-days: 1
 
-  desktop-release:
-    needs: release
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos-latest
-            platform: darwin
-            arch: arm64
-          - os: macos-latest
-            platform: darwin
-            arch: amd64
-          - os: windows-latest
-            platform: windows
-            arch: amd64
-          - os: ubuntu-24.04
-            platform: linux
-            arch: amd64
-    runs-on: ${{ matrix.os }}
+  # Single macOS runner builds both arm64 and amd64 (cross-compiled via clang -arch x86_64),
+  # halving macOS runner queue contention while sharing Go module/build caches.
+  desktop-macos:
+    needs: prepare-web
+    runs-on: macos-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
         with:
-          node-version: "22"
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: 10
+          ref: ${{ inputs.tag || github.ref }}
 
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-          check-latest: true
+
+      - name: Download prebuilt web UI
+        uses: actions/download-artifact@v4
+        with:
+          name: webdist
+          path: internal/server/webdist
+
+      - name: Package macOS desktop apps (arm64 + amd64)
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          SHORT_SHA="$(git rev-parse --short=7 HEAD)"
+          APP_VER="${TAG#v}"
+          for ARCH in arm64 amd64; do
+            make desktop-macos SKIP_WEB_BUILD=1 VERSION="${TAG}" APP_VERSION="${APP_VER}" COMMIT="${SHORT_SHA}" MAC_ARCH="${ARCH}"
+            OUT="Clowder-AI_${TAG}_darwin_${ARCH}.dmg"
+            mv "bin/Clowder-AI-darwin-${ARCH}.dmg" "bin/${OUT}"
+            (cd bin && shasum -a 256 "${OUT}" > "${OUT}.sha256")
+          done
+
+      - name: Upload macOS desktop assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-assets-macos
+          path: bin/Clowder-AI_*_darwin_*
+          retention-days: 1
+
+  desktop-linux:
+    needs: prepare-web
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
 
       - name: Install Linux GTK4/WebKitGTK dependencies
-        if: matrix.platform == 'linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev pkg-config
+          sudo apt-get install -y --no-install-recommends libgtk-4-dev libwebkitgtk-6.0-dev pkg-config
 
-      - name: Build embedded web UI
-        shell: bash
-        run: |
-          cd web
-          pnpm install --frozen-lockfile || pnpm install
-          pnpm build
-          cd ..
-          rm -rf internal/server/webdist/*
-          cp -R web/dist/* internal/server/webdist/
+      - name: Download prebuilt web UI
+        uses: actions/download-artifact@v4
+        with:
+          name: webdist
+          path: internal/server/webdist
 
-      - name: Package macOS desktop app (.dmg + .sha256)
-        if: matrix.platform == 'darwin'
+      - name: Package Linux desktop packages (.deb + .rpm + .tar.gz + .sha256)
         env:
           TAG: ${{ inputs.tag || github.ref_name }}
-          COMMIT: ${{ github.sha }}
         run: |
           set -euo pipefail
-          SHORT_SHA="${COMMIT:0:7}"
+          SHORT_SHA="$(git rev-parse --short=7 HEAD)"
           APP_VER="${TAG#v}"
-          make desktop-macos VERSION="${TAG}" APP_VERSION="${APP_VER}" COMMIT="${SHORT_SHA}" MAC_ARCH="${{ matrix.arch }}"
-          OUT="Clowder-AI_${TAG}_darwin_${{ matrix.arch }}.dmg"
-          mv "bin/Clowder-AI-darwin-${{ matrix.arch }}.dmg" "bin/${OUT}"
-          (cd bin && shasum -a 256 "${OUT}" > "${OUT}.sha256")
+          go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
+          export PATH="$(go env GOPATH)/bin:${PATH}"
+          make desktop-linux SKIP_WEB_BUILD=1 WAILS3=wails3 VERSION="${TAG}" APP_VERSION="${APP_VER}" COMMIT="${SHORT_SHA}" LINUX_ARCH="amd64"
+          DEB_OUT="Clowder-AI_${TAG}_linux_amd64.deb"
+          RPM_OUT="Clowder-AI_${TAG}_linux_amd64.rpm"
+          TAR_OUT="Clowder-AI_${TAG}_linux_amd64.tar.gz"
+          mv "bin/Clowder-AI-linux-amd64.deb" "bin/${DEB_OUT}"
+          mv "bin/Clowder-AI-linux-amd64.rpm" "bin/${RPM_OUT}"
+          mv "bin/Clowder-AI-linux-amd64.tar.gz" "bin/${TAR_OUT}"
+          (cd bin && sha256sum "${TAR_OUT}" > "${TAR_OUT}.sha256")
+
+      - name: Upload Linux desktop assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-assets-linux
+          path: bin/Clowder-AI_*_linux_*
+          retention-days: 1
+
+  desktop-windows:
+    needs: prepare-web
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Download prebuilt web UI
+        uses: actions/download-artifact@v4
+        with:
+          name: webdist
+          path: internal/server/webdist
 
       - name: Run native Windows Go tests before packaging
-        if: matrix.platform == 'windows'
         shell: pwsh
-        run: go test ./cmd/clowder ./internal/...
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
+          go test ./cmd/clowder ./internal/...
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Package Windows desktop installer (.exe + .zip + .sha256)
-        if: matrix.platform == 'windows'
         shell: bash
         env:
           TAG: ${{ inputs.tag || github.ref_name }}
-          COMMIT: ${{ github.sha }}
         run: |
           set -euo pipefail
-          SHORT_SHA="${COMMIT:0:7}"
+          SHORT_SHA="$(git rev-parse --short=7 HEAD)"
           APP_VER="${TAG#v}"
           export PATH="$PATH:/c/Program Files (x86)/NSIS"
           if ! command -v makensis >/dev/null 2>&1; then
             choco install nsis -y --no-progress
           fi
-          go run github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0 generate webview2bootstrapper -dir build/desktop/windows/nsis
-          make desktop-windows VERSION="${TAG}" APP_VERSION="${APP_VER}" COMMIT="${SHORT_SHA}" WIN_ARCH="${{ matrix.arch }}"
-          ZIP_OUT="Clowder-AI_${TAG}_windows_${{ matrix.arch }}.zip"
-          EXE_OUT="Clowder-AI_${TAG}_windows_${{ matrix.arch }}-installer.exe"
-          mv "bin/Clowder-AI-windows-${{ matrix.arch }}.zip" "bin/${ZIP_OUT}"
-          mv "bin/Clowder-AI-windows-${{ matrix.arch }}-installer.exe" "bin/${EXE_OUT}"
+          go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
+          export PATH="$(cygpath -u "$(go env GOPATH)")/bin:${PATH}"
+          wails3 generate webview2bootstrapper -dir build/desktop/windows/nsis
+          make desktop-windows SKIP_WEB_BUILD=1 WAILS3=wails3 VERSION="${TAG}" APP_VERSION="${APP_VER}" COMMIT="${SHORT_SHA}" WIN_ARCH="amd64"
+          ZIP_OUT="Clowder-AI_${TAG}_windows_amd64.zip"
+          EXE_OUT="Clowder-AI_${TAG}_windows_amd64-installer.exe"
+          mv "bin/Clowder-AI-windows-amd64.zip" "bin/${ZIP_OUT}"
+          mv "bin/Clowder-AI-windows-amd64-installer.exe" "bin/${EXE_OUT}"
           (cd bin && sha256sum "${ZIP_OUT}" > "${ZIP_OUT}.sha256" && sha256sum "${EXE_OUT}" > "${EXE_OUT}.sha256")
 
       - name: Smoke-test packaged Windows static UI serving
-        if: matrix.platform == 'windows'
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -203,7 +268,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path $smokeDir | Out-Null
           $db = Join-Path $smokeDir "smoke.db"
           $port = 18391
-          $proc = Start-Process -FilePath "bin\windows-${{ matrix.arch }}\clowder.exe" `
+          $proc = Start-Process -FilePath "bin\windows-amd64\clowder.exe" `
             -ArgumentList "serve", "--addr", "127.0.0.1:$port", "--data", $db `
             -PassThru -NoNewWindow
           try {
@@ -240,31 +305,48 @@ jobs:
             if ($proc -and -not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
           }
 
-      - name: Package Linux desktop packages (.deb + .rpm + .tar.gz + .sha256)
-        if: matrix.platform == 'linux'
-        env:
-          TAG: ${{ inputs.tag || github.ref_name }}
-          COMMIT: ${{ github.sha }}
-        run: |
-          set -euo pipefail
-          SHORT_SHA="${COMMIT:0:7}"
-          APP_VER="${TAG#v}"
-          make desktop-linux VERSION="${TAG}" APP_VERSION="${APP_VER}" COMMIT="${SHORT_SHA}" LINUX_ARCH="${{ matrix.arch }}"
-          DEB_OUT="Clowder-AI_${TAG}_linux_${{ matrix.arch }}.deb"
-          RPM_OUT="Clowder-AI_${TAG}_linux_${{ matrix.arch }}.rpm"
-          TAR_OUT="Clowder-AI_${TAG}_linux_${{ matrix.arch }}.tar.gz"
-          mv "bin/Clowder-AI-linux-${{ matrix.arch }}.deb" "bin/${DEB_OUT}"
-          mv "bin/Clowder-AI-linux-${{ matrix.arch }}.rpm" "bin/${RPM_OUT}"
-          mv "bin/Clowder-AI-linux-${{ matrix.arch }}.tar.gz" "bin/${TAR_OUT}"
-          (cd bin && sha256sum "${TAR_OUT}" > "${TAR_OUT}.sha256")
+      - name: Upload Windows desktop assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-assets-windows
+          path: bin/Clowder-AI_*_windows_*
+          retention-days: 1
 
-      - name: Upload desktop installers to GitHub Release
-        shell: bash
+  # Atomic release publish: only publishes after ALL 4 platform jobs succeed,
+  # preventing partial/broken releases from ever becoming public.
+  publish-release:
+    needs: [cli-release, desktop-macos, desktop-linux, desktop-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Download all release assets
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-assets-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           set -euo pipefail
+          ls -lh release-assets
           shopt -s nullglob
-          files=(bin/Clowder-AI_${TAG}_*)
-          gh release upload "${TAG}" "${files[@]}" --clobber
+          files=(release-assets/*)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "no release assets downloaded" >&2
+            exit 1
+          fi
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "${files[@]}" --clobber
+          else
+            gh release create "${TAG}" "${files[@]}" \
+              --title "Clowder AI ${TAG}" \
+              --generate-notes
+          fi
