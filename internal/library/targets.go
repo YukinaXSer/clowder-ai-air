@@ -61,6 +61,8 @@ var projectSkillsDirs = map[string]string{
 	"cursor":      ".agents/skills",
 	"opencode":    ".agents/skills",
 	"codebuddy":   ".codebuddy/skills",
+	"icode":       ".agents/skills",
+	"codeagent":   ".cac/skills",
 }
 
 var projectMCPFiles = map[string]projectMCPSpec{
@@ -75,6 +77,8 @@ var projectMCPFiles = map[string]projectMCPSpec{
 	"codebuddy":   {".mcp.json", fmtClaude},
 	"cursor":      {".cursor/mcp.json", fmtCursor},
 	"opencode":    {"opencode.json", fmtOpenCode},
+	"icode":       {".chrys/mcp.json", fmtClaude},
+	"codeagent":   {".mcp.json", fmtClaude},
 }
 
 var projectInstrNames = map[string][]string{
@@ -89,6 +93,8 @@ var projectInstrNames = map[string][]string{
 	"codebuddy": {"CODEBUDDY.md"},
 	"cursor":    {"AGENTS.md"},
 	"grok":      {"AGENTS.md"},
+	"icode":     {"AGENTS.md"},
+	"codeagent": {"CLAUDE.md", "AGENTS.md"},
 }
 
 var projectInstrLookupOrder = map[string][]string{
@@ -102,6 +108,7 @@ const cursorFrontmatter = "---\ndescription: Clowder Library instructions\nalway
 var TargetOrder = []string{
 	"claude", "codex", "agy", "antigravity", "gemini", "devin", "dsh",
 	"pi", "kimi", "grok", "zcode", "codebuddy", "workbuddy", "cursor", "opencode",
+	"icode", "codeagent",
 }
 
 // TargetIDForRuntimeSpec maps a runtime.BuiltinSpecs() ID to its canonical library Target ID.
@@ -404,6 +411,52 @@ func DetectTargets(homeDir string, usePATH bool) []*Target {
 			InstructionsPath: filepath.Join(dir, "AGENTS.md"),
 			MCPPath:          filepath.Join(dir, "opencode.json"),
 			MCPFormat:        fmtOpenCode,
+			SkillsDir:        filepath.Join(dir, "skills"),
+		})
+	}
+
+	// 15. iCode (chrys)
+	{
+		dir := filepath.Join(homeDir, ".chrys")
+		if os.PathSeparator == '\\' {
+			if usePATH {
+				if app := strings.TrimSpace(os.Getenv("APPDATA")); app != "" {
+					dir = filepath.Join(app, "chrys")
+				} else {
+					dir = filepath.Join(homeDir, "AppData", "Roaming", "chrys")
+				}
+			} else {
+				dir = filepath.Join(homeDir, "AppData", "Roaming", "chrys")
+			}
+		}
+		installed := hasDir(dir) || hasBin("icode")
+		out = append(out, &Target{
+			ID:               "icode",
+			Name:             "iCode",
+			Installed:        installed,
+			InstructionsPath: filepath.Join(dir, "AGENTS.md"),
+			MCPPath:          filepath.Join(dir, "mcp.json"),
+			MCPFormat:        fmtClaude,
+			SkillsDir:        filepath.Join(homeDir, ".agents", "skills"),
+		})
+	}
+
+	// 16. CodeAgent
+	{
+		dir := filepath.Join(homeDir, ".cac")
+		mcp := filepath.Join(homeDir, ".cac.json")
+		if env := strings.TrimSpace(os.Getenv("CODEAGENT3_CONFIG_DIR")); env != "" && usePATH {
+			dir = env
+			mcp = filepath.Join(env, ".cac.json")
+		}
+		installed := hasDir(dir) || hasFile(mcp) || hasBin("codeagent", "codeagentcli")
+		out = append(out, &Target{
+			ID:               "codeagent",
+			Name:             "CodeAgent",
+			Installed:        installed,
+			InstructionsPath: filepath.Join(dir, "CLAUDE.md"),
+			MCPPath:          mcp,
+			MCPFormat:        fmtClaude,
 			SkillsDir:        filepath.Join(dir, "skills"),
 		})
 	}

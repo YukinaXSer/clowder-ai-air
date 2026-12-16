@@ -193,6 +193,19 @@ func builtinSpecDefs() map[string]Spec {
 			Brew:        []string{"gemini-cli"},
 			InstallHint: "npm install -g @google/gemini-cli",
 		},
+		"icode": {
+			InstallHint: "请通过 iCode 官方安装器或 chrys-mgr 安装与升级 icode CLI",
+		},
+		"codeagent": {
+			InstallHint: "请通过 CodeAgentCLI 官方安装包安装，或在终端运行 codeagent update",
+			SelfCmd: func(bin, realSlash string) []string {
+				lower := strings.ToLower(realSlash)
+				if strings.Contains(lower, "codeagent") || strings.Contains(lower, "/.cac/") {
+					return []string{bin, "update", "-f"}
+				}
+				return nil
+			},
+		},
 	}
 }
 

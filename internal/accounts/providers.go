@@ -119,6 +119,10 @@ func builtinProviderTargetSyncers() map[string]providerTargetSyncer {
 			configHint: "~/.local/share/opencode/auth.json",
 			sync:       syncOpenCodeProviders,
 		},
+		AdapterICode: {
+			configHint: "~/.chrys/models/ (Windows: %APPDATA%\\chrys\\models\\)",
+			sync:       syncICodeProviders,
+		},
 	}
 }
 
@@ -1542,6 +1546,78 @@ func syncOpenCodeProviders(m *Manager, providers []APIProvider, prevOwned []stri
 	return desiredKeys, nil
 }
 
+// syncICodeProviders incrementally writes `clowder-<slug>.yaml` model profile files
+// into `<chrysConfigDir>/models/` without touching user-authored YAML profiles.
+func syncICodeProviders(m *Manager, providers []APIProvider, prevOwned []string) ([]string, error) {
+	dir := m.icodeConfigDirFn()
+	if strings.TrimSpace(dir) == "" {
+		return prevOwned, nil
+	}
+	desired := map[string]APIProvider{}
+	var desiredFiles []string
+	for _, prov := range providers {
+		if !prov.Targets[AdapterICode] {
+			continue
+		}
+		if _, ok := prov.activeKey(); !ok {
+			continue
+		}
+		fname := "clowder-" + sanitizePathSegment(prov.nativeSlug()) + ".yaml"
+		desired[fname] = prov
+		desiredFiles = append(desiredFiles, fname)
+	}
+	sort.Strings(desiredFiles)
+
+	if len(desiredFiles) == 0 && len(prevOwned) == 0 {
+		return nil, nil
+	}
+
+	modelsDir := filepath.Join(dir, "models")
+	if len(desiredFiles) > 0 {
+		if err := os.MkdirAll(modelsDir, 0o700); err != nil {
+			return prevOwned, err
+		}
+	}
+	for _, old := range prevOwned {
+		if _, keep := desired[old]; !keep && strings.HasPrefix(old, "clowder-") {
+			_ = os.Remove(filepath.Join(modelsDir, filepath.Base(old)))
+		}
+	}
+	for _, fname := range desiredFiles {
+		prov := desired[fname]
+		k, _ := prov.activeKey()
+		content := renderICodeProviderYAML(prov, k.APIKey)
+		if err := writeFileAtomic(filepath.Join(modelsDir, fname), []byte(content), 0o600); err != nil {
+			return prevOwned, err
+		}
+	}
+	return desiredFiles, nil
+}
+
+func renderICodeProviderYAML(prov APIProvider, apiKey string) string {
+	slug := sanitizePathSegment(prov.nativeSlug())
+	id := "clowder-" + slug
+	providerKind := "openai"
+	if normalizeProtocol(prov.Protocol) == ProviderProtocolAnthropic {
+		providerKind = "anthropic"
+	}
+	modelID := "default"
+	if len(prov.Models) > 0 && strings.TrimSpace(prov.Models[0]) != "" {
+		modelID = strings.TrimSpace(prov.Models[0])
+	}
+	var b strings.Builder
+	b.WriteString("# Managed by Clowder Library — do not hand-edit\n")
+	b.WriteString(fmt.Sprintf("id: %s\n", id))
+	b.WriteString(fmt.Sprintf("name: %q\n", prov.Name))
+	b.WriteString(fmt.Sprintf("provider: %s\n", providerKind))
+	b.WriteString(fmt.Sprintf("model_id: %s\n", modelID))
+	if strings.TrimSpace(prov.BaseURL) != "" {
+		b.WriteString(fmt.Sprintf("base_url: %s\n", strings.TrimSpace(prov.BaseURL)))
+	}
+	b.WriteString(fmt.Sprintf("api_key: %q\n", apiKey))
+	return b.String()
+}
+
 // prepareProviderKeyRuntime materializes an isolated runtime environment when a member
 // is independently bound to a specific API provider key (`accountId = "provkey:<providerId>:<keyId>"`).
 func (m *Manager) prepareProviderKeyRuntime(adapter, providerID, keyID string) (PreparedRuntime, error) {
@@ -1631,6 +1707,29 @@ func (m *Manager) prepareProviderKeyRuntime(adapter, providerID, keyID string) (
 			AccountAlias: alias,
 			ProfileDir:   profileDir,
 			ExtraEnv:     map[string]string{"XDG_DATA_HOME": profileDir},
+		}, nil
+
+	case AdapterICode:
+		chrysDir := filepath.Join(profileDir, ".chrys")
+		env := map[string]string{"HOME": profileDir}
+		if os.PathSeparator == '\\' {
+			chrysDir = filepath.Join(profileDir, "chrys")
+			env = map[string]string{"APPDATA": profileDir}
+		}
+		modelsDir := filepath.Join(chrysDir, "models")
+		if err := os.MkdirAll(modelsDir, 0o700); err != nil {
+			return PreparedRuntime{}, err
+		}
+		symlinkHostItems(m.icodeConfigDirFn(), chrysDir, "settings.yaml", "hooks", "mcp.json", "AGENTS.md")
+		fname := "clowder-" + sanitizePathSegment(prov.nativeSlug()) + ".yaml"
+		if err := writeFileAtomic(filepath.Join(modelsDir, fname), []byte(renderICodeProviderYAML(prov, key.APIKey)), 0o600); err != nil {
+			return PreparedRuntime{}, err
+		}
+		return PreparedRuntime{
+			AccountID:    bindingID,
+			AccountAlias: alias,
+			ProfileDir:   profileDir,
+			ExtraEnv:     env,
 		}, nil
 
 	default:

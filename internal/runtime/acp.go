@@ -182,6 +182,8 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) 
 	cwd := strings.TrimSpace(req.Cwd)
 	if cwd == "" {
 		cwd, _ = os.Getwd()
+	} else if abs, err := filepath.Abs(cwd); err == nil {
+		cwd = abs
 	}
 	strip := make([]string, 0, len(r.EnvStrip)+len(req.StripEnv))
 	strip = append(strip, r.EnvStrip...)
@@ -638,6 +640,14 @@ func applyACPSessionOptions(ctx context.Context, conn *jsonrpcConn, meta acpSess
 				"sessionId": meta.SessionID,
 				"modeId":    mode,
 			})
+		}
+	}
+
+	if model == "" && meta.Models != nil && strings.TrimSpace(meta.Models.CurrentModelID) == "" && len(meta.Models.AvailableModels) > 0 {
+		if firstID := strings.TrimSpace(meta.Models.AvailableModels[0].ModelID); firstID != "" {
+			model = firstID
+		} else if firstID := strings.TrimSpace(meta.Models.AvailableModels[0].ID); firstID != "" {
+			model = firstID
 		}
 	}
 

@@ -67,6 +67,8 @@ func BuiltinDrivers() []AccountDriver {
 		grokDriver{},
 		devinDriver{},
 		geminiDriver{},
+		icodeDriver{},
+		codeagentDriver{},
 	}
 }
 

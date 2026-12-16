@@ -86,6 +86,22 @@ export const DEFAULT_CAT_CAFE_PRESETS: CatCafePreset[] = [
     avatar: "/avatars/cats/gemini.jpg",
     accentColor: "#5B9BD5",
   },
+  {
+    adapter: "icode",
+    nickname: "小艾",
+    breed: "银渐层英短",
+    minimalName: "iCode",
+    avatar: "/avatars/cats/icode.jpg",
+    accentColor: "#0EA5E9",
+  },
+  {
+    adapter: "codeagent",
+    nickname: "阿码",
+    breed: "三花猫",
+    minimalName: "CodeAgent",
+    avatar: "/avatars/cats/codeagent.jpg",
+    accentColor: "#E11D48",
+  },
 ];
 
 export function readCachedUIStyle(): UIStyle {

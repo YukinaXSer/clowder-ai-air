@@ -124,6 +124,26 @@ func ResolveCLIBinary(name string, extraDirs ...string) (string, bool) {
 		if home != "" {
 			preferred = append(preferred, filepath.Join(home, ".kimi", "bin"))
 		}
+	case "icode":
+		if home != "" {
+			preferred = append(preferred, filepath.Join(home, "AppData", "Local", "chrys", "bin"))
+		}
+		if pathIncludesSystemDirs(os.Getenv("PATH")) {
+			if local := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); local != "" {
+				preferred = append(preferred, filepath.Join(local, "chrys", "bin"))
+			}
+		}
+	case "codeagent", "codeagentcli":
+		if pathIncludesSystemDirs(os.Getenv("PATH")) {
+			if pf := strings.TrimSpace(os.Getenv("ProgramFiles")); pf != "" {
+				preferred = append(preferred, filepath.Join(pf, "CodeAgentCLI"))
+			} else if goruntime.GOOS == "windows" {
+				preferred = append(preferred, `C:\Program Files\CodeAgentCLI`)
+			}
+			if local := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); local != "" {
+				preferred = append(preferred, filepath.Join(local, "CodeAgentCLI"))
+			}
+		}
 	}
 
 	// 1. Official / preferred installer directories first (e.g. ~/.grok/bin beats stray npm grok.cmd).

@@ -119,6 +119,17 @@ func BuiltinQuotaSpecs() []QuotaSpec {
 			DelegatedNote:       "OpenCode 是多供应商 BYOK CLI，无独立官方配额接口；具体模型额度归属其配置的上游供应商（Claude/Codex/DeepSeek/Kimi 等）",
 			InvalidateProviders: []string{"claude", "codex", "deepseek", "kimi", "zai"},
 		},
+		{
+			SpecID:              "icode",
+			Mode:                QuotaModeDelegated,
+			DelegatedNote:       "iCode 是多供应商 BYOK CLI，无独立官方配额接口；具体模型额度归属其配置的模型档案供应商",
+			InvalidateProviders: []string{"deepseek", "kimi", "zai"},
+		},
+		{
+			SpecID:        "codeagent",
+			Mode:          QuotaModeDelegated,
+			DelegatedNote: "CodeAgent 使用企业 DevUC/W3 账号额度体系，无公开个人限额接口；请在企业控制台查看额度",
+		},
 	}
 }
 

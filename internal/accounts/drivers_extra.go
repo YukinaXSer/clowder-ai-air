@@ -1777,6 +1777,411 @@ func (piDriver) ProbeQuota(_ context.Context, _ *Manager, acc Account, _ bool, n
 	return AccountQuota{Windows: []QuotaWindow{{Name: "已配提供商", Display: provs}}, ReadAt: &now}, false
 }
 
+// =========================================================================
+// 9. iCode (`icode` / chrys) — <chrysConfigDir>/models/*.yaml BYOK profiles
+// =========================================================================
+
+type icodeDriver struct{}
+
+func (icodeDriver) ID() string { return AdapterICode }
+
+func (icodeDriver) Capability(spec clowderruntime.AdapterSpec, installed bool) AdapterCapability {
+	return AdapterCapability{
+		ID:                  spec.ID,
+		Label:               spec.Label,
+		Installed:           installed,
+		Supported:           true,
+		AccountKind:         AccountKindBYOK,
+		AcceptsAPIProviders: true,
+		CanOAuthAdd:         false,
+		CanTokenAdd:         true,
+		TokenLabel:          "模型配置 YAML / JSON",
+		TokenPlaceholder:    "id: custom-openai\nprovider: openai\nmodel_id: gpt-4.1\nbase_url: https://api.openai.com/v1\napi_key: sk-...",
+		TokenHint:           "粘贴 iCode 模型配置 YAML（或文件名到 YAML 内容的 JSON 映射），或在下方「API 服务商」统一配置后同步到 iCode。",
+		SupportsQuota:       false,
+		SupportsAutoSwitch:  false,
+		ManualAddHint:       "可在终端运行 icode 配置模型档案，或在「API 服务商」中添加密钥并勾选同步到 iCode。",
+	}
+}
+
+func readICodeModelsBundle(configDir string) (map[string]string, []string) {
+	if strings.TrimSpace(configDir) == "" {
+		return nil, nil
+	}
+	modelsDir := filepath.Join(configDir, "models")
+	entries, err := os.ReadDir(modelsDir)
+	if err != nil {
+		return nil, nil
+	}
+	bundle := map[string]string{}
+	var names []string
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		lower := strings.ToLower(entry.Name())
+		if !strings.HasSuffix(lower, ".yaml") && !strings.HasSuffix(lower, ".yml") {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(modelsDir, entry.Name()))
+		if err != nil || len(bytes.TrimSpace(raw)) == 0 {
+			continue
+		}
+		bundle[entry.Name()] = string(raw)
+		names = append(names, strings.TrimSuffix(entry.Name(), filepath.Ext(entry.Name())))
+	}
+	if len(bundle) == 0 {
+		return nil, nil
+	}
+	sort.Strings(names)
+	return bundle, names
+}
+
+func summarizeICodeBundle(raw []byte) (map[string]string, string, bool) {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 {
+		return nil, "", false
+	}
+	var bundle map[string]string
+	if json.Unmarshal(raw, &bundle) == nil && len(bundle) > 0 {
+		cleaned := map[string]string{}
+		var names []string
+		for k, v := range bundle {
+			fname := filepath.Base(strings.TrimSpace(k))
+			if fname == "" || fname == "." || fname == ".." || strings.TrimSpace(v) == "" {
+				continue
+			}
+			if !strings.HasSuffix(strings.ToLower(fname), ".yaml") && !strings.HasSuffix(strings.ToLower(fname), ".yml") {
+				fname += ".yaml"
+			}
+			cleaned[fname] = v
+			names = append(names, strings.TrimSuffix(fname, filepath.Ext(fname)))
+		}
+		if len(cleaned) > 0 {
+			sort.Strings(names)
+			return cleaned, summarizeNameList(names), true
+		}
+	}
+	// Accept a single YAML model profile document.
+	text := string(raw)
+	if strings.Contains(text, ":") && (strings.Contains(text, "model_id") || strings.Contains(text, "api_key") || strings.Contains(text, "provider")) {
+		id := extractYAMLScalar(text, "id")
+		if id == "" {
+			id = "profile-" + shortHash(raw)
+		}
+		fname := sanitizePathSegment(id) + ".yaml"
+		return map[string]string{fname: text + "\n"}, id, true
+	}
+	return nil, "", false
+}
+
+func extractYAMLScalar(text, key string) string {
+	for _, ln := range strings.Split(text, "\n") {
+		if len(ln) > 0 && (ln[0] == ' ' || ln[0] == '\t') {
+			continue
+		}
+		k, v, ok := strings.Cut(strings.TrimSpace(ln), ":")
+		if !ok || strings.TrimSpace(k) != key {
+			continue
+		}
+		v = strings.TrimSpace(v)
+		v = strings.Trim(v, `"'`)
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func summarizeNameList(names []string) string {
+	if len(names) == 0 {
+		return ""
+	}
+	if len(names) <= 3 {
+		return strings.Join(names, ", ")
+	}
+	return fmt.Sprintf("%s, %s +%d", names[0], names[1], len(names)-2)
+}
+
+func (icodeDriver) ReadLive(_ context.Context, m *Manager) ([]Account, string) {
+	dir := m.icodeConfigDirFn()
+	bundle, names := readICodeModelsBundle(dir)
+	if len(bundle) == 0 {
+		return nil, ""
+	}
+	raw, err := json.Marshal(bundle)
+	if err != nil {
+		return nil, ""
+	}
+	user := "icode-" + shortHash(raw)
+	accID := stableAccountID(AdapterICode, user)
+	return []Account{{
+		ID:       accID,
+		Adapter:  AdapterICode,
+		User:     user,
+		Alias:    summarizeNameList(names),
+		Plan:     "Profile",
+		Source:   "live",
+		AuthKind: AuthKindProfile,
+		InPool:   true,
+		SeenAt:   time.Now().UTC(),
+		Auth:     raw,
+	}}, accID
+}
+
+func (icodeDriver) WriteLive(_ context.Context, m *Manager, acc Account) error {
+	dir := m.icodeConfigDirFn()
+	if strings.TrimSpace(dir) == "" {
+		return errors.New("未找到 iCode 配置目录")
+	}
+	bundle, _, ok := summarizeICodeBundle(acc.Auth)
+	if !ok {
+		return errors.New("无效的 iCode 模型配置数据")
+	}
+	modelsDir := filepath.Join(dir, "models")
+	if err := os.MkdirAll(modelsDir, 0o700); err != nil {
+		return err
+	}
+	for fname, content := range bundle {
+		if err := writeFileAtomic(filepath.Join(modelsDir, fname), []byte(content), 0o600); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (icodeDriver) PrepareIsolatedLogin(_ *Manager) (string, map[string]string, []string, error) {
+	return "", nil, nil, errors.New("iCode 请通过「API 服务商」或粘贴模型 YAML 配置添加凭据")
+}
+
+func (icodeDriver) ImportFromIsolatedDir(_ context.Context, _ *Manager, _, _ string) (Account, error) {
+	return Account{}, errors.New("iCode 请通过模型 YAML 配置或 API 服务商添加凭据")
+}
+
+func (icodeDriver) AddToken(_ context.Context, _ *Manager, token, alias string) (Account, error) {
+	bundle, label, ok := summarizeICodeBundle([]byte(token))
+	if !ok {
+		return Account{}, errors.New("请粘贴有效的 iCode 模型配置 YAML（含 provider / model_id / api_key）或 JSON 映射")
+	}
+	raw, err := json.Marshal(bundle)
+	if err != nil {
+		return Account{}, err
+	}
+	user := "icode-" + shortHash(raw)
+	return Account{
+		ID:       stableAccountID(AdapterICode, user),
+		Adapter:  AdapterICode,
+		User:     user,
+		Alias:    firstNonEmptyStr(strings.TrimSpace(alias), label),
+		Plan:     "Profile",
+		Source:   "api-key",
+		AuthKind: AuthKindProfile,
+		InPool:   true,
+		SeenAt:   time.Now().UTC(),
+		Auth:     raw,
+	}, nil
+}
+
+func (icodeDriver) ImportMagpieEntry(_ magpieSavedLogin) (Account, bool) { return Account{}, false }
+
+func (icodeDriver) ProbeQuota(_ context.Context, _ *Manager, acc Account, _ bool, now time.Time) (AccountQuota, bool) {
+	_, label, _ := summarizeICodeBundle(acc.Auth)
+	if label == "" {
+		label = "已保存"
+	}
+	return AccountQuota{Windows: []QuotaWindow{{Name: "已配模型", Display: label}}, ReadAt: &now}, false
+}
+
+// =========================================================================
+// 10. CodeAgent (`codeagent`) — CODEAGENT3_CONFIG_DIR/.credentials.json
+// =========================================================================
+
+type codeagentDriver struct{}
+
+func (codeagentDriver) ID() string { return AdapterCodeAgent }
+
+func (codeagentDriver) Capability(spec clowderruntime.AdapterSpec, installed bool) AdapterCapability {
+	methods := methodsOf(spec)
+	return AdapterCapability{
+		ID:                 spec.ID,
+		Label:              spec.Label,
+		Installed:          installed,
+		Supported:          true,
+		AccountKind:        AccountKindAccount,
+		CanOAuthAdd:        len(methods) > 0,
+		LoginMethods:       methods,
+		CanTokenAdd:        true,
+		TokenLabel:         "凭证 JSON / x-auth-token",
+		TokenPlaceholder:   `{"devUCOAuth":{"accountId":"...","accessToken":"...","refreshToken":"..."}}`,
+		TokenHint:          "支持浏览器登录新增隔离账号，或粘贴 ~/.cac/.credentials.json 内容 / x-auth-token。",
+		SupportsQuota:      false,
+		SupportsAutoSwitch: true,
+	}
+}
+
+func parseCodeAgentCredMeta(raw []byte) (user, plan, authKind string, ok bool) {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 {
+		return "", "", "", false
+	}
+	var doc struct {
+		DevUCOAuth *struct {
+			AccessToken  string `json:"accessToken"`
+			RefreshToken string `json:"refreshToken"`
+			AccountID    string `json:"accountId"`
+			Env          string `json:"env"`
+		} `json:"devUCOAuth"`
+		XAuthToken   string `json:"xAuthToken"`
+		AccessToken  string `json:"accessToken"`
+		RefreshToken string `json:"refreshToken"`
+		AccountID    string `json:"accountId"`
+	}
+	if json.Unmarshal(raw, &doc) != nil {
+		return "", "", "", false
+	}
+	if doc.DevUCOAuth != nil {
+		if strings.TrimSpace(doc.DevUCOAuth.AccessToken) == "" && strings.TrimSpace(doc.DevUCOAuth.RefreshToken) == "" {
+			return "", "", "", false
+		}
+		acct := strings.TrimSpace(doc.DevUCOAuth.AccountID)
+		if acct == "" {
+			acct = "codeagent-" + shortHash(raw)
+		}
+		planName := "DevUC"
+		if env := strings.TrimSpace(doc.DevUCOAuth.Env); env != "" {
+			planName = "DevUC · " + env
+		}
+		return acct, planName, AuthKindOAuth, true
+	}
+	if strings.TrimSpace(doc.XAuthToken) != "" || strings.TrimSpace(doc.AccessToken) != "" || strings.TrimSpace(doc.RefreshToken) != "" {
+		acct := strings.TrimSpace(doc.AccountID)
+		if acct == "" {
+			acct = "codeagent-" + shortHash(raw)
+		}
+		return acct, "Token", AuthKindAPIKey, true
+	}
+	return "", "", "", false
+}
+
+func (codeagentDriver) ReadLive(_ context.Context, m *Manager) ([]Account, string) {
+	dir := m.codeagentDirFn()
+	if strings.TrimSpace(dir) == "" {
+		return nil, ""
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, ".credentials.json"))
+	if err != nil || len(bytes.TrimSpace(raw)) == 0 {
+		return nil, ""
+	}
+	user, plan, authKind, ok := parseCodeAgentCredMeta(raw)
+	if !ok {
+		return nil, ""
+	}
+	accID := stableAccountID(AdapterCodeAgent, user)
+	return []Account{{
+		ID:       accID,
+		Adapter:  AdapterCodeAgent,
+		User:     user,
+		Email:    emailIfContainsAt(user),
+		Plan:     plan,
+		Source:   "live",
+		AuthKind: authKind,
+		InPool:   true,
+		SeenAt:   time.Now().UTC(),
+		Auth:     bytes.TrimSpace(raw),
+	}}, accID
+}
+
+func (codeagentDriver) WriteLive(_ context.Context, m *Manager, acc Account) error {
+	dir := m.codeagentDirFn()
+	if strings.TrimSpace(dir) == "" {
+		return errors.New("未找到 CodeAgent 配置目录")
+	}
+	raw := bytes.TrimSpace(acc.Auth)
+	if len(raw) == 0 {
+		return errors.New("缺少 CodeAgent 凭证")
+	}
+	return writeFileAtomic(filepath.Join(dir, ".credentials.json"), append(raw, '\n'), 0o600)
+}
+
+func (codeagentDriver) PrepareIsolatedLogin(_ *Manager) (string, map[string]string, []string, error) {
+	dir, err := os.MkdirTemp("", "clowder-codeagent-login-*")
+	if err != nil {
+		return "", nil, nil, err
+	}
+	return dir,
+		map[string]string{"CODEAGENT3_CONFIG_DIR": dir},
+		[]string{"X_AUTH_TOKEN", "DEVUC_REFRESH_TOKEN", "ENTERPRISE_API_KEY"},
+		nil
+}
+
+func (codeagentDriver) ImportFromIsolatedDir(_ context.Context, _ *Manager, dir, alias string) (Account, error) {
+	raw, err := os.ReadFile(filepath.Join(dir, ".credentials.json"))
+	if err != nil || len(bytes.TrimSpace(raw)) == 0 {
+		return Account{}, errors.New("未检测到 CodeAgent 登录凭证")
+	}
+	user, plan, authKind, ok := parseCodeAgentCredMeta(raw)
+	if !ok {
+		return Account{}, errors.New("无法解析 CodeAgent .credentials.json")
+	}
+	return Account{
+		ID:       stableAccountID(AdapterCodeAgent, user),
+		Adapter:  AdapterCodeAgent,
+		User:     user,
+		Email:    emailIfContainsAt(user),
+		Alias:    strings.TrimSpace(alias),
+		Plan:     plan,
+		Source:   "oauth",
+		AuthKind: authKind,
+		InPool:   true,
+		SeenAt:   time.Now().UTC(),
+		Auth:     bytes.TrimSpace(raw),
+	}, nil
+}
+
+func (codeagentDriver) AddToken(_ context.Context, _ *Manager, token, alias string) (Account, error) {
+	trimmed := strings.TrimSpace(token)
+	if trimmed == "" {
+		return Account{}, errors.New("凭证内容不能为空")
+	}
+	var raw []byte
+	if strings.HasPrefix(trimmed, "{") {
+		raw = []byte(trimmed)
+	} else {
+		var err error
+		raw, err = json.Marshal(map[string]any{"xAuthToken": trimmed})
+		if err != nil {
+			return Account{}, err
+		}
+	}
+	user, plan, authKind, ok := parseCodeAgentCredMeta(raw)
+	if !ok {
+		return Account{}, errors.New("请粘贴有效的 CodeAgent .credentials.json 对象或 x-auth-token")
+	}
+	return Account{
+		ID:       stableAccountID(AdapterCodeAgent, user),
+		Adapter:  AdapterCodeAgent,
+		User:     user,
+		Email:    emailIfContainsAt(user),
+		Alias:    strings.TrimSpace(alias),
+		Plan:     plan,
+		Source:   "api-key",
+		AuthKind: authKind,
+		InPool:   true,
+		SeenAt:   time.Now().UTC(),
+		Auth:     bytes.TrimSpace(raw),
+	}, nil
+}
+
+func (codeagentDriver) ImportMagpieEntry(_ magpieSavedLogin) (Account, bool) { return Account{}, false }
+
+func (codeagentDriver) ProbeQuota(_ context.Context, _ *Manager, acc Account, _ bool, now time.Time) (AccountQuota, bool) {
+	plan := strings.TrimSpace(acc.Plan)
+	if plan == "" {
+		plan = "DevUC"
+	}
+	return AccountQuota{Plan: plan, Windows: []QuotaWindow{{Name: "账号状态", Display: "已认证"}}, ReadAt: &now}, false
+}
+
 // --- Shared small helpers ---
 
 func firstNonEmptyStr(vals ...string) string {

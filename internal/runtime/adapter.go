@@ -204,5 +204,35 @@ func BuiltinSpecs() []AdapterSpec {
 			},
 			NewRunner: func() Runner { return &GeminiRunner{} },
 		},
+		{
+			ID:             "icode",
+			Label:          "iCode",
+			Binary:         "icode",
+			Color:          "#0EA5E9",
+			ResolveBinary:  resolveICodeBinaryPath,
+			FallbackModels: []string{},
+			ProbeModels:    probeICodeModels,
+			Auth: &AuthSpec{
+				ManualHint: "请在终端运行 icode 或在「设置 → 账号 → API 服务商」中配置模型档案",
+				CheckAuth:  checkICodeAuth,
+			},
+			NewRunner: func() Runner { return &ICodeRunner{} },
+		},
+		{
+			ID:             "codeagent",
+			Label:          "CodeAgent",
+			Binary:         "codeagent",
+			Color:          "#E11D48",
+			ResolveBinary:  resolveCodeAgentBinaryPath,
+			FallbackModels: []string{},
+			ProbeModels:    probeCodeAgentModels,
+			Auth: &AuthSpec{
+				Methods: []AuthMethodSpec{
+					{ID: "oauth", Label: "浏览器登录", Args: []string{"auth", "login"}},
+				},
+				CheckAuth: checkCodeAgentAuth,
+			},
+			NewRunner: func() Runner { return &CodeAgentRunner{} },
+		},
 	}
 }

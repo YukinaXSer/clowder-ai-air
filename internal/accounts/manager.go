@@ -53,6 +53,8 @@ type Manager struct {
 	dshHomeFn           func() string
 	opencodeAuthPathFn  func() string
 	piAgentDirFn        func() string
+	icodeConfigDirFn    func() string
+	codeagentDirFn      func() string
 	magpieLoginsPathFn  func() string
 	allowKeychain       bool
 	runCmdFn            func(ctx context.Context, dir string, env []string, name string, args ...string) ([]byte, []byte, error)
@@ -126,6 +128,8 @@ func NewManager(vaultPath string) *Manager {
 		dshHomeFn:          defaultDSHHome,
 		opencodeAuthPathFn: defaultOpenCodeAuthPath,
 		piAgentDirFn:       defaultPiAgentDir,
+		icodeConfigDirFn:   clowderruntime.DefaultICodeConfigDir,
+		codeagentDirFn:     clowderruntime.DefaultCodeAgentConfigDir,
 		magpieLoginsPathFn: defaultMagpieLoginsPath,
 		allowKeychain:      true,
 		runCmdFn:           runCmdDefault,

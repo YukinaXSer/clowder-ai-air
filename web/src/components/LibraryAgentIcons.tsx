@@ -1,6 +1,7 @@
 import type { CSSProperties } from "react";
 import antigravityIcon from "../assets/agent-icons/antigravity-color.svg";
 import claudeIcon from "../assets/agent-icons/claudecode-color.svg";
+import codeagentIcon from "../assets/agent-icons/codeagent.svg";
 import codebuddyIcon from "../assets/agent-icons/codebuddy-color.svg";
 import codexIcon from "../assets/agent-icons/codex-color.svg";
 import cursorIcon from "../assets/agent-icons/cursor.svg";
@@ -8,6 +9,7 @@ import deepseekIcon from "../assets/agent-icons/deepseek-color.svg";
 import devinIcon from "../assets/agent-icons/devin.svg";
 import geminiIcon from "../assets/agent-icons/geminicli-color.svg";
 import grokIcon from "../assets/agent-icons/grok.svg";
+import icodeIcon from "../assets/agent-icons/icode.svg";
 import kimiIcon from "../assets/agent-icons/kimi.svg";
 import opencodeIcon from "../assets/agent-icons/opencode.svg";
 import piIcon from "../assets/agent-icons/pi.svg";
@@ -37,6 +39,8 @@ const AGENT_BRAND_ICONS: Record<string, BrandSpec> = {
   workbuddy: { src: workbuddyIcon },
   cursor: { src: cursorIcon, mono: true },
   opencode: { src: opencodeIcon, mono: true },
+  icode: { src: icodeIcon },
+  codeagent: { src: codeagentIcon },
 };
 
 export function AgentBrandIcon({

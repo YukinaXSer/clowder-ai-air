@@ -71,6 +71,18 @@ export const HARNESS_LIST: HarnessInfo[] = [
     models: ["gemini-2.5-pro", "gemini-2.5-flash"],
   },
   {
+    id: "icode",
+    label: "iCode",
+    color: "#0EA5E9",
+    models: [],
+  },
+  {
+    id: "codeagent",
+    label: "CodeAgent",
+    color: "#E11D48",
+    models: [],
+  },
+  {
     id: "mock",
     label: "Mock",
     color: "#6b6962",
@@ -268,6 +280,42 @@ export function HarnessGlyph({ adapter, size = 14 }: { adapter: string; size?: n
             <stop offset="1" stopColor="#F94543" stopOpacity="0" />
           </linearGradient>
         </defs>
+      </svg>
+    );
+  }
+
+  if (adapter === "icode") {
+    return (
+      <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <rect x="3" y="3" width="18" height="18" rx="4.5" stroke="#0EA5E9" strokeWidth="2.1" />
+        <circle cx="8.5" cy="8.5" r="1.4" fill="#0EA5E9" />
+        <path
+          d="M8.5 11.5v5.2M12.5 9.2l3.8 2.8-3.8 2.8"
+          stroke="#0EA5E9"
+          strokeWidth="2.1"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </svg>
+    );
+  }
+
+  if (adapter === "codeagent") {
+    return (
+      <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <path
+          d="M12 2.8L4.5 6.3v5.4c0 4.6 3.2 8.7 7.5 9.8 4.3-1.1 7.5-5.2 7.5-9.8V6.3L12 2.8z"
+          stroke="#E11D48"
+          strokeWidth="2.1"
+          strokeLinejoin="round"
+        />
+        <path
+          d="M9.6 9.6L7.3 12l2.3 2.4M14.4 9.6L16.7 12l-2.3 2.4M12.7 8.8l-1.4 6.4"
+          stroke="#E11D48"
+          strokeWidth="1.9"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
       </svg>
     );
   }
