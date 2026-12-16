@@ -27,9 +27,14 @@ import {
   type TreeListing,
   type Work,
 } from "../lib/api";
+import {
+  matchProjectRelativePath,
+  parentDirOfPath,
+} from "../lib/fileRef";
 import { isImeComposing } from "../lib/ime";
 import { type CenterTab } from "./CenterTabViewer";
 import { CLOWDER_FILE_REF_MIME } from "./Composer";
+import { useFileActions } from "./FileContextMenu";
 import { FileTypeIcon } from "./FileTypeIcon";
 import { FolderPickerPopover, shortenHomePath } from "./FolderPickerPopover";
 import { WORK_KIND_LABELS, formatRelativeWorkTime } from "./WorkPreviewSurface";
@@ -59,17 +64,26 @@ function fileExtOf(name: string): string {
   return dot > 0 ? lower.slice(dot + 1) : "";
 }
 
-function parentDirOf(fullPath: string): string {
-  const trimmed = fullPath.replace(/\/+$/, "");
-  const idx = trimmed.lastIndexOf("/");
-  if (idx <= 0) return trimmed;
-  return trimmed.slice(0, idx);
+function splitRelPath(relPath: string): { fileName: string; dirPart: string } {
+  const norm = relPath.replace(/\\/g, "/");
+  const idx = norm.lastIndexOf("/");
+  if (idx < 0) return { fileName: norm, dirPart: "" };
+  return { fileName: norm.slice(idx + 1), dirPart: norm.slice(0, idx) };
 }
 
-function splitRelPath(relPath: string): { fileName: string; dirPart: string } {
-  const idx = relPath.lastIndexOf("/");
-  if (idx < 0) return { fileName: relPath, dirPart: "" };
-  return { fileName: relPath.slice(idx + 1), dirPart: relPath.slice(0, idx) };
+function isPathUnderRoot(targetPath: string, rootPath: string): boolean {
+  const normTarget = targetPath.replace(/\\/g, "/").replace(/\/+$/, "");
+  const normRoot = rootPath.replace(/\\/g, "/").replace(/\/+$/, "");
+  return normTarget === normRoot || normTarget.startsWith(`${normRoot}/`);
+}
+
+function relativeToRoot(targetPath: string, rootPath: string, fallback: string): string {
+  const normTarget = targetPath.replace(/\\/g, "/");
+  const normRoot = rootPath.replace(/\\/g, "/").replace(/\/+$/, "");
+  if (normTarget.startsWith(`${normRoot}/`)) {
+    return normTarget.slice(normRoot.length + 1);
+  }
+  return fallback;
 }
 
 function sortEntries(entries: TreeEntry[], mode: SortMode): TreeEntry[] {
@@ -101,6 +115,7 @@ interface ScenePanelProps {
   onSetPrimaryProject: (projectId: string) => Promise<void>;
   onClose: () => void;
   activeCenterTab?: CenterTab | null;
+  revealTarget?: { path: string; seq: number } | null;
   browseWorktree?: BrowsingWorktree | null;
   onResetBrowseWorktree?: () => void;
   onOpenFile: (fileRef: string) => void;
@@ -123,12 +138,14 @@ export function ScenePanel({
   onSetPrimaryProject,
   onClose,
   activeCenterTab,
+  revealTarget,
   browseWorktree,
   onResetBrowseWorktree,
   onOpenFile,
   onQuoteFile,
   onOpenWork,
 }: ScenePanelProps) {
+  const fileActions = useFileActions();
   const [activeTab, setActiveTab] = useState<PanelTab>("files");
   const [sortMode, setSortMode] = useState<SortMode>("name");
   const [sortMenuOpen, setSortMenuOpen] = useState(false);
@@ -160,6 +177,8 @@ export function ScenePanel({
   const [searchTruncated, setSearchTruncated] = useState(false);
 
   const sortMenuRef = useRef<HTMLDivElement>(null);
+  const sceneBodyRef = useRef<HTMLDivElement>(null);
+  const pendingScrollPathRef = useRef<string | null>(null);
   const treeCacheRef = useRef(treeCache);
   treeCacheRef.current = treeCache;
 
@@ -406,13 +425,54 @@ export function ScenePanel({
     }
   }, [refreshing, activeTab, watchedDirsKey, watchClientId, topic.id, applyTreeListings]);
 
+  // Reveal and highlight a requested file/folder path in the tree.
+  useEffect(() => {
+    if (!revealTarget?.path) return;
+    const matched = matchProjectRelativePath(revealTarget.path, effectiveProjects);
+    if (!matched) return;
+    setActiveTab("files");
+    setSearchQuery("");
+    setExpandedRepos((prev) => ({ ...prev, [matched.project.path]: true }));
+
+    const sep = matched.project.path.includes("\\") && !matched.project.path.includes("/") ? "\\" : "/";
+    const parts = matched.relPath.split("/").filter(Boolean);
+    const dirsToOpen: Record<string, boolean> = {};
+    let acc = matched.project.path.replace(/[\\/]+$/, "");
+    // Expand every ancestor directory along the path.
+    for (let i = 0; i < parts.length - 1; i++) {
+      acc = `${acc}${sep}${parts[i]}`;
+      dirsToOpen[acc] = true;
+    }
+    if (parts.length > 0 && parts.some((p) => p.startsWith("."))) {
+      setShowHidden(true);
+    }
+    if (Object.keys(dirsToOpen).length > 0) {
+      setExpandedDirs((prev) => ({ ...prev, ...dirsToOpen }));
+    }
+    setSelectedPath(matched.absPath);
+    setSelectedIsDir(matched.relPath === "");
+    pendingScrollPathRef.current = matched.absPath;
+  }, [revealTarget, effectiveProjects]);
+
+  useEffect(() => {
+    const target = pendingScrollPathRef.current;
+    if (!target || !sceneBodyRef.current) return;
+    const rows = sceneBodyRef.current.querySelectorAll<HTMLElement>("[data-tree-path]");
+    for (const row of rows) {
+      if (row.dataset.treePath === target) {
+        row.scrollIntoView({ block: "center", behavior: "smooth" });
+        pendingScrollPathRef.current = null;
+        break;
+      }
+    }
+  }, [treeCache, expandedDirs, selectedPath, revealTarget]);
+
   const resolveCreateParent = useCallback((): string | null => {
     if (effectiveProjects.length === 0) return null;
     if (selectedPath) {
       for (const proj of effectiveProjects) {
-        const prefix = proj.path.endsWith("/") ? proj.path : `${proj.path}/`;
-        if (selectedPath === proj.path || selectedPath.startsWith(prefix)) {
-          return selectedIsDir ? selectedPath : parentDirOf(selectedPath);
+        if (isPathUnderRoot(selectedPath, proj.path)) {
+          return selectedIsDir ? selectedPath : parentDirOfPath(selectedPath) || proj.path;
         }
       }
     }
@@ -430,9 +490,7 @@ export function ScenePanel({
       setCreating({ parentPath, isDir });
 
       // Ensure parent repo & directory are expanded so the inline input is visible.
-      const ownerRepo = effectiveProjects.find(
-        (p) => parentPath === p.path || parentPath.startsWith(`${p.path}/`),
-      );
+      const ownerRepo = effectiveProjects.find((p) => isPathUnderRoot(parentPath, p.path));
       if (ownerRepo) {
         setExpandedRepos((prev) => ({ ...prev, [ownerRepo.path]: true }));
         if (parentPath !== ownerRepo.path) {
@@ -491,16 +549,18 @@ export function ScenePanel({
     setSearchQuery("");
     setExpandedRepos((prev) => ({ ...prev, [repo.path]: true }));
 
-    const parts = hit.relPath.split("/").filter(Boolean);
+    const sep = repo.path.includes("\\") && !repo.path.includes("/") ? "\\" : "/";
+    const parts = hit.relPath.replace(/\\/g, "/").split("/").filter(Boolean);
     const dirsToOpen: Record<string, boolean> = {};
-    let acc = repo.path.replace(/\/+$/, "");
+    let acc = repo.path.replace(/[\\/]+$/, "");
     for (const part of parts) {
-      acc = `${acc}/${part}`;
+      acc = `${acc}${sep}${part}`;
       dirsToOpen[acc] = true;
     }
     setExpandedDirs((prev) => ({ ...prev, ...dirsToOpen }));
     setSelectedPath(hit.path);
     setSelectedIsDir(true);
+    pendingScrollPathRef.current = hit.path;
   };
 
   const singleRepo = effectiveProjects.length === 1;
@@ -592,17 +652,17 @@ export function ScenePanel({
       );
     }
 
-    const prefix = repo.path.endsWith("/") ? repo.path : `${repo.path}/`;
     return (
       <>
         {isCreatingHere && renderInlineCreateRow(depth)}
         {visibleEntries.map((entry) => {
-          const rel = entry.path.startsWith(prefix) ? entry.path.slice(prefix.length) : entry.name;
+          const rel = relativeToRoot(entry.path, repo.path, entry.name);
+          const normEntry = entry.path.replace(/\\/g, "/");
           const isOpenInCenter =
             !entry.isDir &&
             activeCenterTab?.kind === "file" &&
-            activeCenterTab.canonicalPath === entry.path;
-          const isSelected = isOpenInCenter || (!activeCenterTab && selectedPath === entry.path);
+            activeCenterTab.canonicalPath === normEntry;
+          const isSelected = isOpenInCenter || selectedPath === entry.path;
 
           if (entry.isDir) {
             const isOpen = Boolean(expandedDirs[entry.path]);
@@ -610,6 +670,7 @@ export function ScenePanel({
             return (
               <div key={entry.path}>
                 <div
+                  data-tree-path={entry.path}
                   className={`tree-row${isSelected ? " is-selected" : ""}${entry.hidden ? " is-hidden" : ""}`}
                   style={{ paddingLeft: indent }}
                   draggable
@@ -619,7 +680,17 @@ export function ScenePanel({
                     e.dataTransfer.effectAllowed = "copy";
                   }}
                   onClick={() => toggleDir(entry.path)}
-                  title={`${entry.path}（可拖入对话引用）`}
+                  onContextMenu={(e) => {
+                    setSelectedPath(entry.path);
+                    setSelectedIsDir(true);
+                    fileActions?.openContextMenu(e, {
+                      fileRef: entry.path,
+                      label: entry.name,
+                      isDir: true,
+                      quoteRef: dirRef,
+                    });
+                  }}
+                  title={`${entry.path}（可拖入对话引用，右键更多操作）`}
                 >
                   {isOpen ? (
                     <ChevronDown size={14} className="tree-chev" />
@@ -648,6 +719,7 @@ export function ScenePanel({
           return (
             <div
               key={entry.path}
+              data-tree-path={entry.path}
               className={`tree-row${isSelected ? " is-selected" : ""}${entry.hidden ? " is-hidden" : ""}`}
               style={{ paddingLeft: indent }}
               draggable
@@ -656,11 +728,21 @@ export function ScenePanel({
                 e.dataTransfer.setData("text/plain", fileRef);
                 e.dataTransfer.effectAllowed = "copy";
               }}
-              title={`${entry.path}（点击预览，拖入对话或点右侧按钮引用）`}
+              title={`${entry.path}（点击预览，拖入对话或右键更多操作）`}
               onClick={() => {
                 setSelectedPath(entry.path);
                 setSelectedIsDir(false);
                 onOpenFile(entry.path);
+              }}
+              onContextMenu={(e) => {
+                setSelectedPath(entry.path);
+                setSelectedIsDir(false);
+                fileActions?.openContextMenu(e, {
+                  fileRef: entry.path,
+                  label: entry.name,
+                  isDir: false,
+                  quoteRef: fileRef,
+                });
               }}
             >
               <FileTypeIcon name={entry.name} size={15} />
@@ -881,7 +963,7 @@ export function ScenePanel({
       </div>
 
       {/* Row 4: Tree / Search Results / Changes List / Topic Works */}
-      <div className="scene-body">
+      <div className="scene-body" ref={sceneBodyRef}>
         {activeTab === "works" ? (
           (() => {
             const q = searchQuery.trim().toLowerCase();
@@ -954,6 +1036,16 @@ export function ScenePanel({
                           onOpenFile(hit.path);
                         }
                       }}
+                      onContextMenu={(e) => {
+                        setSelectedPath(hit.path);
+                        setSelectedIsDir(hit.isDir);
+                        fileActions?.openContextMenu(e, {
+                          fileRef: hit.path,
+                          label: hit.name,
+                          isDir: hit.isDir,
+                          quoteRef: `\`${hit.repoName}/${hit.relPath}${hit.isDir ? "/" : ""}\``,
+                        });
+                      }}
                     >
                       {hit.isDir ? (
                         <ChevronRight size={14} className="tree-chev" />
@@ -1020,12 +1112,23 @@ export function ScenePanel({
               <div key={repo.id} className="repo-block">
                 {idx > 0 && <div className="scene-divider" />}
                 <div
+                  data-tree-path={repo.path}
                   className="repo-head"
                   title={shortenHomePath(repo.path)}
                   onClick={() => {
                     setSelectedPath(repo.path);
                     setSelectedIsDir(true);
                     setExpandedRepos((prev) => ({ ...prev, [repo.path]: !isOpen }));
+                  }}
+                  onContextMenu={(e) => {
+                    setSelectedPath(repo.path);
+                    setSelectedIsDir(true);
+                    fileActions?.openContextMenu(e, {
+                      fileRef: repo.path,
+                      label: repo.name,
+                      isDir: true,
+                      quoteRef: `\`${repo.name}/\``,
+                    });
                   }}
                 >
                   {isOpen ? (

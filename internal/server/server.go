@@ -59,6 +59,8 @@ type Server struct {
 
 	openChromeFn func(extID string) error
 	revealDirFn  func(dir string) error
+	revealFileFn func(path string) error
+	openFileFn   func(path string) error
 
 	harnessesMu       sync.Mutex
 	harnessesCache    []runtime.DetectedHarness
@@ -112,6 +114,8 @@ func New(st *store.Store, eng *engine.Engine, runners *runtime.Registry) *Server
 		pickDirFn:    pickLocalFolderOS,
 		openChromeFn: browser.OpenChromeExtensions,
 		revealDirFn:  browser.RevealExtensionDir,
+		revealFileFn: revealPathOS,
+		openFileFn:   openPathDefaultOS,
 		sseStopCh:    make(chan struct{}),
 	}
 	runtime.SetClaudeRateLimitObserver(s.quotas.ObserveClaudeRateLimit)
@@ -308,6 +312,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/topics/{id}/worktrees/remove", s.handleRemoveTopicWorktrees)
 	s.mux.HandleFunc("GET /api/v1/topics/{id}/visuals/{name}", s.handleGetTopicVisual)
 	s.mux.HandleFunc("GET /api/v1/topics/{id}/file", s.handleGetTopicFile)
+	s.mux.HandleFunc("POST /api/v1/topics/{id}/file/reveal", s.handleRevealTopicFile)
+	s.mux.HandleFunc("POST /api/v1/topics/{id}/file/open", s.handleOpenTopicFileDefault)
 	s.mux.HandleFunc("GET /api/v1/topics/{id}/files/search", s.handleSearchTopicFiles)
 
 	// Attachments (upload/staging + topic-scoped serving)
@@ -418,6 +424,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	resp := map[string]any{
 		"status":   "ok",
 		"adapters": adapters,
+		"os":       goruntime.GOOS,
 	}
 	if s.version != "" {
 		resp["version"] = s.version

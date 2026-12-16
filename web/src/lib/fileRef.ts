@@ -1,0 +1,382 @@
+import type { Project } from "./api";
+
+const SAFE_STANDARD_PROTOCOL_RE = /^(https?|ircs?|mailto|xmpp|tel):/i;
+const WINDOWS_DRIVE_RE = /^[A-Za-z]:[\\/]/;
+const WINDOWS_UNC_RE = /^\\\\[^\\]+\\[^\\]+/;
+const SAFE_DATA_IMAGE_RE = /^data:image\/(?:png|jpe?g|gif|webp|avif|bmp|x-icon);base64,/i;
+
+const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "svg", "ico"]);
+const VIDEO_EXTS = new Set(["mp4", "webm", "mov", "m4v", "ogv"]);
+const AUDIO_EXTS = new Set(["mp3", "wav", "m4a", "ogg", "flac", "aac"]);
+
+export type LocalFileMediaKind = "image" | "video" | "audio" | "pdf" | "html" | "dir" | "file";
+
+export interface ParsedLocalFileRef {
+  raw: string;
+  /** Normalized decoded file path without line/fragment suffixes. */
+  path: string;
+  /** Human-readable path with optional :start-end suffix for tooltips. */
+  displayPath: string;
+  basename: string;
+  startLine?: number;
+  endLine?: number;
+  isDirHint: boolean;
+}
+
+/**
+ * Custom URL sanitizer for react-markdown that preserves local `file://` links,
+ * Windows drive/UNC paths, relative workspace paths, and safe raster `data:image/*`
+ * URIs while still blocking `javascript:`, `vbscript:`, `data:text/html`, etc.
+ */
+export function markdownUrlTransform(value: string, key?: string): string {
+  const trimmed = String(value ?? "").trim();
+  if (!trimmed) return "";
+
+  if (WINDOWS_DRIVE_RE.test(trimmed) || WINDOWS_UNC_RE.test(trimmed)) {
+    return trimmed;
+  }
+  if (/^file:\/\//i.test(trimmed)) {
+    return trimmed;
+  }
+  if (key === "src" && SAFE_DATA_IMAGE_RE.test(trimmed)) {
+    return trimmed;
+  }
+
+  // Replicate react-markdown's defaultUrlTransform safety check for all other URLs.
+  const colon = trimmed.indexOf(":");
+  const questionMark = trimmed.indexOf("?");
+  const numberSign = trimmed.indexOf("#");
+  const slash = trimmed.indexOf("/");
+  if (
+    colon === -1 ||
+    (slash !== -1 && colon > slash) ||
+    (questionMark !== -1 && colon > questionMark) ||
+    (numberSign !== -1 && colon > numberSign) ||
+    SAFE_STANDARD_PROTOCOL_RE.test(trimmed)
+  ) {
+    return trimmed;
+  }
+  return "";
+}
+
+export type MarkdownHrefClassification =
+  | { kind: "anchor" }
+  | { kind: "external" }
+  | { kind: "file"; fileRef: string };
+
+/**
+ * Classifies a Markdown link `href` into an external URL, in-page anchor, or local file reference.
+ */
+export function classifyMarkdownHref(href: string | undefined): MarkdownHrefClassification {
+  const raw = (href ?? "").trim();
+  if (!raw || raw.startsWith("#")) {
+    return { kind: "anchor" };
+  }
+  if (raw.startsWith("//") || raw.startsWith("?")) {
+    return { kind: "external" };
+  }
+  if (SAFE_STANDARD_PROTOCOL_RE.test(raw)) {
+    return { kind: "external" };
+  }
+  if (
+    /^file:\/\//i.test(raw) ||
+    WINDOWS_DRIVE_RE.test(raw) ||
+    WINDOWS_UNC_RE.test(raw) ||
+    raw.startsWith("/") ||
+    raw.startsWith("~/") ||
+    raw.startsWith("~\\")
+  ) {
+    return { kind: "file", fileRef: raw };
+  }
+  // Reject unknown custom URI schemes (e.g. slack://, obsidian://, vscode://) as external.
+  if (/^[A-Za-z][A-Za-z0-9+.-]*:/.test(raw)) {
+    return { kind: "external" };
+  }
+  // Relative workspace file link (e.g. `DESIGN.md`, `./AGENTS.md`, `internal/engine/engine.go#L10`).
+  return { kind: "file", fileRef: raw };
+}
+
+function safeDecodeURIComponent(s: string): string {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
+}
+
+export function isAbsoluteFilePath(p: string): boolean {
+  const trimmed = p.trim();
+  return (
+    trimmed.startsWith("/") ||
+    WINDOWS_DRIVE_RE.test(trimmed) ||
+    WINDOWS_UNC_RE.test(trimmed) ||
+    trimmed.startsWith("~/") ||
+    trimmed.startsWith("~\\")
+  );
+}
+
+export function basenameOfPath(p: string): string {
+  const clean = p.replace(/[\\/]+$/, "");
+  if (!clean) return p;
+  const idx = Math.max(clean.lastIndexOf("/"), clean.lastIndexOf("\\"));
+  return idx >= 0 ? clean.slice(idx + 1) : clean;
+}
+
+export function parentDirOfPath(p: string): string {
+  const clean = p.replace(/[\\/]+$/, "");
+  if (!clean) return p;
+  const idx = Math.max(clean.lastIndexOf("/"), clean.lastIndexOf("\\"));
+  if (idx < 0) return "";
+  if (idx === 0) return "/";
+  // Preserve Windows drive root `C:\`
+  if (idx === 2 && WINDOWS_DRIVE_RE.test(clean)) {
+    return clean.slice(0, 3);
+  }
+  return clean.slice(0, idx);
+}
+
+/**
+ * Parses a local file reference (`file://...`, POSIX path, Windows path, or relative path)
+ * into a decoded path + optional line range.
+ */
+export function parseLocalFileRef(raw: string): ParsedLocalFileRef {
+  let s = raw.trim();
+  let startLine: number | undefined;
+  let endLine: number | undefined;
+
+  if (/^file:\/\//i.test(s)) {
+    let rest = s.slice("file://".length);
+    // Extract #fragment first so URL decoding doesn't eat it.
+    const hashIdx = rest.indexOf("#");
+    if (hashIdx >= 0) {
+      const frag = rest.slice(hashIdx + 1);
+      const fm = frag.match(/^L?(\d+)(?:-L?(\d+))?$/i);
+      if (fm) {
+        startLine = Number(fm[1]);
+        if (fm[2]) endLine = Number(fm[2]);
+      }
+      rest = rest.slice(0, hashIdx);
+    }
+    // Strip optional `localhost` host: file://localhost/Users/... -> /Users/...
+    if (/^localhost\//i.test(rest)) {
+      rest = rest.slice("localhost".length);
+    } else if (!rest.startsWith("/") && rest.includes("/")) {
+      // UNC host: file://server/share/file.txt -> //server/share/file.txt
+      rest = "//" + rest;
+    }
+    rest = safeDecodeURIComponent(rest);
+    // Strip leading slash before Windows drive letter: /C:/Users/... -> C:/Users/...
+    if (/^\/[A-Za-z]:[\\/]/.test(rest)) {
+      rest = rest.slice(1);
+    }
+    s = rest;
+  } else {
+    const hashIdx = s.indexOf("#");
+    if (hashIdx > 0) {
+      const frag = s.slice(hashIdx + 1);
+      const fm = frag.match(/^L?(\d+)(?:-L?(\d+))?$/i);
+      if (fm) {
+        startLine = Number(fm[1]);
+        if (fm[2]) endLine = Number(fm[2]);
+        s = s.slice(0, hashIdx);
+      }
+    }
+    // Decode percent-encoded relative markdown links like `docs/my%20note.md`.
+    if (/%[0-9A-Fa-f]{2}/.test(s)) {
+      s = safeDecodeURIComponent(s);
+    }
+  }
+
+  // Extract trailing :start-end, :line:col, or :line without breaking Windows drive letters `C:\...`.
+  const colonRange = s.match(/:(\d+)-(\d+)$/);
+  if (colonRange && (colonRange.index ?? 0) > 1) {
+    startLine = Number(colonRange[1]);
+    endLine = Number(colonRange[2]);
+    s = s.slice(0, colonRange.index);
+  } else {
+    const colonLineCol = s.match(/:(\d+):(\d+)$/);
+    if (colonLineCol && (colonLineCol.index ?? 0) > 1) {
+      startLine = Number(colonLineCol[1]);
+      s = s.slice(0, colonLineCol.index);
+    } else {
+      const colonLine = s.match(/:(\d+)$/);
+      if (colonLine && (colonLine.index ?? 0) > 1) {
+        startLine = Number(colonLine[1]);
+        s = s.slice(0, colonLine.index);
+      }
+    }
+  }
+
+  const isDirHint = s.length > 1 && (s.endsWith("/") || s.endsWith("\\"));
+  const cleanPath = isDirHint ? s.replace(/[\\/]+$/, "") : s;
+  const lineSuffix =
+    startLine && startLine > 0
+      ? endLine && endLine > startLine
+        ? `:${startLine}-${endLine}`
+        : `:${startLine}`
+      : "";
+
+  return {
+    raw,
+    path: cleanPath,
+    displayPath: `${cleanPath}${lineSuffix}`,
+    basename: basenameOfPath(cleanPath) || cleanPath || raw,
+    startLine,
+    endLine,
+    isDirHint,
+  };
+}
+
+export function classifyFileRefMediaKind(fileRef: string): LocalFileMediaKind {
+  const parsed = parseLocalFileRef(fileRef);
+  if (parsed.isDirHint) return "dir";
+  const base = parsed.basename.toLowerCase();
+  const dot = base.lastIndexOf(".");
+  if (dot <= 0 || dot === base.length - 1) return "file";
+  const ext = base.slice(dot + 1);
+  if (IMAGE_EXTS.has(ext)) return "image";
+  if (VIDEO_EXTS.has(ext)) return "video";
+  if (AUDIO_EXTS.has(ext)) return "audio";
+  if (ext === "pdf") return "pdf";
+  if (ext === "html" || ext === "htm") return "html";
+  return "file";
+}
+
+function normalizeSlashes(p: string): string {
+  return p.replace(/\\/g, "/").replace(/\/+$/, "");
+}
+
+function joinProjectPath(root: string, rel: string): string {
+  const cleanRel = rel.replace(/^\.[\\/]/, "").replace(/^[\\/]+/, "");
+  const sep = root.includes("\\") && !root.includes("/") ? "\\" : "/";
+  const cleanRoot = root.replace(/[\\/]+$/, "");
+  const normalizedRel = sep === "\\" ? cleanRel.replace(/\//g, "\\") : cleanRel.replace(/\\/g, "/");
+  return cleanRel ? `${cleanRoot}${sep}${normalizedRel}` : cleanRoot;
+}
+
+/**
+ * Resolves a fileRef into a canonical path string so tabs opened from Markdown links,
+ * inline code refs, and the file tree deduplicate cleanly across macOS/Linux/Windows.
+ */
+export function canonicalizeFileRef(fileRef: string, projects: Project[]): string {
+  const parsed = parseLocalFileRef(fileRef);
+  const base = parsed.path;
+  if (!base) return base;
+  if (isAbsoluteFilePath(base)) {
+    return normalizeSlashes(base);
+  }
+
+  const slashPath = base.replace(/\\/g, "/").replace(/^\.\//, "");
+  const slashIdx = slashPath.indexOf("/");
+  if (slashIdx > 0) {
+    const firstSeg = slashPath.slice(0, slashIdx);
+    const rest = slashPath.slice(slashIdx + 1);
+    const matched = projects.find((p) => p.name === firstSeg);
+    if (matched) {
+      return normalizeSlashes(joinProjectPath(matched.path, rest));
+    }
+  }
+
+  const primary = projects[0];
+  if (primary) {
+    return normalizeSlashes(joinProjectPath(primary.path, slashPath));
+  }
+  return normalizeSlashes(slashPath);
+}
+
+/**
+ * Checks whether a fileRef resolves inside one of the attached projects and returns
+ * the matched project and slash-separated relative path (or null if outside).
+ */
+export function matchProjectRelativePath(
+  fileRef: string,
+  projects: Project[],
+): { project: Project; absPath: string; relPath: string } | null {
+  if (projects.length === 0) return null;
+  const parsed = parseLocalFileRef(fileRef);
+  const base = parsed.path;
+  if (!base) return null;
+
+  if (isAbsoluteFilePath(base)) {
+    const normBase = normalizeSlashes(base);
+    const isWin = WINDOWS_DRIVE_RE.test(normBase) || normBase.startsWith("//");
+    const cmpBase = isWin ? normBase.toLowerCase() : normBase;
+    for (const proj of projects) {
+      const normRoot = normalizeSlashes(proj.path);
+      const cmpRoot = isWin ? normRoot.toLowerCase() : normRoot;
+      if (cmpBase === cmpRoot) {
+        return { project: proj, absPath: proj.path, relPath: "" };
+      }
+      if (cmpBase.startsWith(`${cmpRoot}/`)) {
+        const rel = normBase.slice(normRoot.length + 1);
+        return { project: proj, absPath: joinProjectPath(proj.path, rel), relPath: rel };
+      }
+    }
+    return null;
+  }
+
+  const slashPath = base.replace(/\\/g, "/").replace(/^\.\//, "");
+  if (slashPath === ".." || slashPath.startsWith("../")) {
+    return null;
+  }
+  const slashIdx = slashPath.indexOf("/");
+  if (slashIdx > 0) {
+    const firstSeg = slashPath.slice(0, slashIdx);
+    const rest = slashPath.slice(slashIdx + 1);
+    const matched = projects.find((p) => p.name === firstSeg);
+    if (matched) {
+      return {
+        project: matched,
+        absPath: joinProjectPath(matched.path, rest),
+        relPath: rest,
+      };
+    }
+  }
+
+  const primary = projects[0];
+  return {
+    project: primary,
+    absPath: joinProjectPath(primary.path, slashPath),
+    relPath: slashPath,
+  };
+}
+
+export type HostOSKind = "darwin" | "windows" | "linux";
+
+export function detectFallbackHostOS(): HostOSKind {
+  if (typeof navigator === "undefined") return "darwin";
+  const ua = `${navigator.platform || ""} ${navigator.userAgent || ""}`;
+  if (/Win/i.test(ua)) return "windows";
+  if (/Mac|iPhone|iPad/i.test(ua)) return "darwin";
+  return "linux";
+}
+
+export function normalizeHostOS(os?: string): HostOSKind {
+  const lower = (os ?? "").trim().toLowerCase();
+  if (lower === "darwin" || lower === "macos" || lower === "mac") return "darwin";
+  if (lower === "windows" || lower === "win32" || lower === "win") return "windows";
+  if (lower === "linux") return "linux";
+  return detectFallbackHostOS();
+}
+
+export function getFileManagerName(os?: string): string {
+  switch (normalizeHostOS(os)) {
+    case "darwin":
+      return "Finder";
+    case "windows":
+      return "文件资源管理器";
+    default:
+      return "文件管理器";
+  }
+}
+
+export function getRevealActionLabel(os?: string): string {
+  switch (normalizeHostOS(os)) {
+    case "darwin":
+      return "在 Finder 中显示";
+    case "windows":
+      return "在文件资源管理器中显示";
+    default:
+      return "在文件管理器中显示";
+  }
+}

@@ -582,6 +582,16 @@ export interface PickFolderResult {
   unsupported?: boolean;
 }
 
+export type TopicFilePreviewKind =
+  | "image"
+  | "pdf"
+  | "video"
+  | "audio"
+  | "html"
+  | "text"
+  | "binary"
+  | "dir";
+
 export interface TopicFilePreview {
   path: string;
   relPath: string;
@@ -595,10 +605,15 @@ export interface TopicFilePreview {
   focusEnd?: number;
   content?: string;
   truncated?: boolean;
+  isDir?: boolean;
   isImage?: boolean;
   isBinary?: boolean;
+  previewKind?: TopicFilePreviewKind;
   mimeType?: string;
   rawUrl?: string;
+  downloadUrl?: string;
+  sandboxUrl?: string;
+  entries?: TreeEntry[];
 }
 
 export function topicVisualUrl(topicId: string, fileName: string): string {
@@ -609,13 +624,21 @@ export function topicFileRawUrl(topicId: string, filePath: string): string {
   return `/api/v1/topics/${encodeURIComponent(topicId)}/file?path=${encodeURIComponent(filePath)}&raw=1`;
 }
 
+export function topicFileDownloadUrl(topicId: string, filePath: string): string {
+  return `/api/v1/topics/${encodeURIComponent(topicId)}/file?path=${encodeURIComponent(filePath)}&download=1`;
+}
+
 export class ApiError extends Error {
   readonly status: number;
+  readonly code?: string;
+  readonly path?: string;
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, code?: string, path?: string) {
     super(message);
     this.name = "ApiError";
     this.status = status;
+    this.code = code;
+    this.path = path;
   }
 }
 
@@ -629,13 +652,17 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
   });
   if (!res.ok) {
     let msg = `${res.status} ${res.statusText}`;
+    let code: string | undefined;
+    let errPath: string | undefined;
     try {
-      const data = (await res.json()) as { error?: string };
+      const data = (await res.json()) as { error?: string; code?: string; path?: string };
       if (data.error) msg = data.error;
+      if (data.code) code = data.code;
+      if (data.path) errPath = data.path;
     } catch {
       // ignore non-JSON
     }
-    throw new ApiError(res.status, msg);
+    throw new ApiError(res.status, msg, code, errPath);
   }
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
@@ -645,6 +672,7 @@ export interface HealthSnapshot {
   status: string;
   adapters: string[];
   version?: string;
+  os?: string;
 }
 
 export const api = {
@@ -1053,6 +1081,22 @@ export const api = {
       `/api/v1/topics/${encodeURIComponent(topicId)}/file?${qs.toString()}`,
     );
   },
+  revealTopicFile: (topicId: string, path: string) =>
+    req<{ ok: boolean; path: string; os?: string }>(
+      `/api/v1/topics/${encodeURIComponent(topicId)}/file/reveal`,
+      {
+        method: "POST",
+        body: JSON.stringify({ path }),
+      },
+    ),
+  openTopicFileDefault: (topicId: string, path: string) =>
+    req<{ ok: boolean; path: string; os?: string }>(
+      `/api/v1/topics/${encodeURIComponent(topicId)}/file/open`,
+      {
+        method: "POST",
+        body: JSON.stringify({ path }),
+      },
+    ),
 
   // Works (global versioned deliverable library)
   listWorks: (opts?: { topicId?: string; kind?: WorkKind | ""; q?: string; limit?: number }) => {
