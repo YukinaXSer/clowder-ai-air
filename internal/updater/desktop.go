@@ -14,6 +14,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/liu-zhengdong/clowder-ai/internal/procutil"
 )
 
 const (
@@ -397,6 +399,7 @@ func BuildAndInstallDesktopFromSource(opts DesktopSourceOptions) error {
 		}
 		desktopBin := filepath.Join(tmpDir, "clowder-desktop.exe")
 		cmd := exec.Command("go", "build", "-tags", "production", "-trimpath", "-ldflags", ldflags+" -H windowsgui", "-o", desktopBin, "./cmd/clowder-desktop")
+		procutil.HideWindow(cmd)
 		cmd.Dir = opts.RepoRoot
 		cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
 		cmd.Stdout = opts.Out
@@ -782,7 +785,9 @@ func isDesktopRunningOS() bool {
 	case "darwin", "linux":
 		return exec.Command("pgrep", "-x", "clowder-desktop").Run() == nil
 	case "windows":
-		out, err := exec.Command("tasklist", "/FI", "IMAGENAME eq clowder-desktop.exe").Output()
+		cmd := exec.Command("tasklist", "/FI", "IMAGENAME eq clowder-desktop.exe")
+		procutil.HideWindow(cmd)
+		out, err := cmd.Output()
 		return err == nil && strings.Contains(strings.ToLower(string(out)), "clowder-desktop.exe")
 	default:
 		return false
@@ -800,7 +805,9 @@ func termDesktopOS() {
 	case "darwin", "linux":
 		_ = exec.Command("pkill", "-TERM", "-x", "clowder-desktop").Run()
 	case "windows":
-		_ = exec.Command("taskkill", "/T", "/IM", "clowder-desktop.exe").Run()
+		cmd := exec.Command("taskkill", "/T", "/IM", "clowder-desktop.exe")
+		procutil.HideWindow(cmd)
+		_ = cmd.Run()
 	}
 }
 
@@ -809,7 +816,9 @@ func killDesktopOS() {
 	case "darwin", "linux":
 		_ = exec.Command("pkill", "-KILL", "-x", "clowder-desktop").Run()
 	case "windows":
-		_ = exec.Command("taskkill", "/F", "/T", "/IM", "clowder-desktop.exe").Run()
+		cmd := exec.Command("taskkill", "/F", "/T", "/IM", "clowder-desktop.exe")
+		procutil.HideWindow(cmd)
+		_ = cmd.Run()
 	}
 }
 
@@ -892,6 +901,7 @@ func ScheduleDesktopRelaunch(install *DesktopInstall, delay time.Duration) error
 	case DesktopKindWinDir:
 		cmdLine := fmt.Sprintf(`timeout /t %d /nobreak >nul & start "" "%s"`, sec, install.Path)
 		cmd := exec.Command("cmd", "/c", cmdLine)
+		procutil.HideWindow(cmd)
 		return cmd.Start()
 	default:
 		script := fmt.Sprintf("sleep %d; i=0; while pgrep -x clowder-desktop >/dev/null 2>&1 && [ $i -lt 20 ]; do sleep 0.25; i=$((i+1)); done; \"$1\" >/dev/null 2>&1 &", sec)

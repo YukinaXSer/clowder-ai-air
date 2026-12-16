@@ -16,6 +16,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/liu-zhengdong/clowder-ai/internal/procutil"
 )
 
 const (
@@ -452,6 +454,7 @@ func (m *Manager) importSkillFromSource(ctx context.Context, source string, agen
 		cloneCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 		defer cancel()
 		cmd := exec.CommandContext(cloneCtx, "git", "clone", "--depth", "1", gitURL, tmpDir)
+		procutil.HideWindow(cmd)
 		if out, err := cmd.CombinedOutput(); err != nil {
 			return nil, fmt.Errorf("git clone %s: %v (%s)", gitURL, err, strings.TrimSpace(string(out)))
 		}

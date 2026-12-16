@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/liu-zhengdong/clowder-ai/internal/procutil"
 	"github.com/liu-zhengdong/clowder-ai/internal/store"
 )
 
@@ -356,6 +357,7 @@ func runGit(ctx context.Context, dir string, args ...string) ([]byte, error) {
 	defer cancel()
 	fullArgs := append([]string{"-C", dir, "-c", "core.quotepath=false"}, args...)
 	cmd := exec.CommandContext(tctx, "git", fullArgs...)
+	procutil.HideWindow(cmd)
 	return cmd.Output()
 }
 

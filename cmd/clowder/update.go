@@ -15,6 +15,7 @@ import (
 
 	"github.com/liu-zhengdong/clowder-ai/internal/handoff"
 	"github.com/liu-zhengdong/clowder-ai/internal/localserver"
+	"github.com/liu-zhengdong/clowder-ai/internal/procutil"
 	"github.com/liu-zhengdong/clowder-ai/internal/server"
 	"github.com/liu-zhengdong/clowder-ai/internal/updater"
 )
@@ -288,6 +289,7 @@ func maybeRestartAfterUpdate(newBinPath, dataPath, newVer string, force bool, de
 		fmt.Fprintf(out, "后台服务当前未运行，随时可执行 `clowder start` 启动 %s。\n", newVer)
 	} else {
 		cmd := exec.Command(newBinPath, "restart", "--data", absData, "--force")
+		procutil.HideWindow(cmd)
 		cmd.Stdout = out
 		cmd.Stderr = out
 		if err := cmd.Run(); err != nil {
@@ -353,6 +355,7 @@ func fileExists(p string) bool {
 
 func runBuildStep(dir string, out io.Writer, name string, args ...string) error {
 	cmd := exec.Command(name, args...)
+	procutil.HideWindow(cmd)
 	cmd.Dir = dir
 	cmd.Stdout = out
 	cmd.Stderr = out
@@ -360,7 +363,9 @@ func runBuildStep(dir string, out io.Writer, name string, args ...string) error 
 }
 
 func detectGitVersion(repoRoot string) string {
-	out, err := exec.Command("git", "-C", repoRoot, "describe", "--tags", "--always", "--dirty").Output()
+	cmd := exec.Command("git", "-C", repoRoot, "describe", "--tags", "--always", "--dirty")
+	procutil.HideWindow(cmd)
+	out, err := cmd.Output()
 	if err == nil {
 		if s := strings.TrimSpace(string(out)); s != "" {
 			return s
@@ -370,7 +375,9 @@ func detectGitVersion(repoRoot string) string {
 }
 
 func detectGitCommit(repoRoot string) string {
-	out, err := exec.Command("git", "-C", repoRoot, "rev-parse", "--short", "HEAD").Output()
+	cmd := exec.Command("git", "-C", repoRoot, "rev-parse", "--short", "HEAD")
+	procutil.HideWindow(cmd)
+	out, err := cmd.Output()
 	if err == nil {
 		if s := strings.TrimSpace(string(out)); s != "" {
 			return s

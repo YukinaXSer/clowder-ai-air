@@ -14,6 +14,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/liu-zhengdong/clowder-ai/internal/procutil"
 )
 
 // CLIReleaseOptions configures updating a standalone clowder CLI binary from GitHub Releases.
@@ -138,7 +140,9 @@ func extractCLIFromTarGz(archivePath, destPath, wantName string) error {
 func SmokeTestBinary(binPath string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, binPath, "version").CombinedOutput()
+	cmd := exec.CommandContext(ctx, binPath, "version")
+	procutil.HideWindow(cmd)
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("%w (%s)", err, strings.TrimSpace(string(out)))
 	}

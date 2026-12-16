@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	goruntime "runtime"
 	"sort"
@@ -25,6 +26,7 @@ import (
 	"github.com/liu-zhengdong/clowder-ai/internal/cliupdate"
 	"github.com/liu-zhengdong/clowder-ai/internal/engine"
 	"github.com/liu-zhengdong/clowder-ai/internal/library"
+	"github.com/liu-zhengdong/clowder-ai/internal/procutil"
 	"github.com/liu-zhengdong/clowder-ai/internal/runtime"
 	"github.com/liu-zhengdong/clowder-ai/internal/scheduler"
 	"github.com/liu-zhengdong/clowder-ai/internal/store"
@@ -1862,6 +1864,7 @@ func pickLocalFolderOS(ctx context.Context) (string, error) {
 			`$f.Description = '选择本地文件夹'; ` +
 			`if ($f.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($f.SelectedPath) }`
 		cmd := exec.CommandContext(ctx, "powershell", "-NoProfile", "-STA", "-Command", psScript)
+		procutil.HideWindow(cmd)
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			return "", fmt.Errorf("open Windows folder picker: %s", strings.TrimSpace(string(out)))
@@ -1917,6 +1920,10 @@ func (s *Server) staticUIHandler() http.Handler {
 	if err != nil {
 		return http.NotFoundHandler()
 	}
+	return newStaticUIHandler(sub)
+}
+
+func newStaticUIHandler(sub fs.FS) http.Handler {
 	fileServer := http.FileServer(http.FS(sub))
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1930,15 +1937,23 @@ func (s *Server) staticUIHandler() http.Handler {
 			_, _ = w.Write([]byte("Clowder-L API is running. Run Vite dev server in web/ or `make build` to embed UI.\n"))
 			return
 		}
-		reqPath := strings.TrimPrefix(filepath.Clean(r.URL.Path), "/")
-		if reqPath == "" || reqPath == "." {
-			reqPath = "index.html"
-		}
+		reqPath := staticAssetPath(r.URL.Path)
 		if _, err := fs.Stat(sub, reqPath); err != nil {
 			r.URL.Path = "/"
 		}
 		fileServer.ServeHTTP(w, r)
 	})
+}
+
+// staticAssetPath normalizes a URL path into an io/fs-compatible POSIX relative path.
+// Must use path.Clean (not filepath.Clean) so Windows does not convert '/' to '\' and
+// break fs.Stat lookups against embed.FS.
+func staticAssetPath(urlPath string) string {
+	clean := strings.TrimPrefix(path.Clean("/"+urlPath), "/")
+	if clean == "" || clean == "." {
+		return "index.html"
+	}
+	return clean
 }
 
 // --- Helpers ---

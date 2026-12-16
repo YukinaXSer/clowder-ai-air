@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/liu-zhengdong/clowder-ai/internal/procutil"
 )
 
 const (
@@ -727,6 +729,7 @@ func buildUpgradeEnv(plan *InstallPlan) []string {
 
 func defaultRunCommand(ctx context.Context, cmdArgs []string, env []string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, cmdArgs[0], cmdArgs[1:]...)
+	procutil.HideWindow(cmd)
 	cmd.Stdin = nil
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
 		cmd.Dir = home
@@ -737,6 +740,7 @@ func defaultRunCommand(ctx context.Context, cmdArgs []string, env []string) ([]b
 
 func defaultProbeVersion(ctx context.Context, bin string, env []string) (string, int, error) {
 	cmd := exec.CommandContext(ctx, bin, "--version")
+	procutil.HideWindow(cmd)
 	cmd.Stdin = nil
 	cmd.Env = env
 	out, err := cmd.CombinedOutput()

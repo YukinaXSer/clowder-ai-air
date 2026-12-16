@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/liu-zhengdong/clowder-ai/internal/procutil"
 	clowderruntime "github.com/liu-zhengdong/clowder-ai/internal/runtime"
 )
 
@@ -79,6 +80,7 @@ func defaultMagpieLoginsPath() string {
 
 func runCmdDefault(ctx context.Context, dir string, env []string, name string, args ...string) ([]byte, []byte, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
+	procutil.HideWindow(cmd)
 	if dir != "" {
 		cmd.Dir = dir
 	}

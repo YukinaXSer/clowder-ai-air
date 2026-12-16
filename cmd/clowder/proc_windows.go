@@ -9,12 +9,13 @@ import (
 	"strconv"
 	"syscall"
 	"time"
+
+	"github.com/liu-zhengdong/clowder-ai/internal/procutil"
 )
 
 const (
 	winProcessQueryLimitedInfo = 0x1000
 	winStillActive             = 259
-	winDetachedProcess         = 0x00000008
 )
 
 func isProcessAlive(pid int) bool {
@@ -35,15 +36,13 @@ func isProcessAlive(pid int) bool {
 }
 
 func configureDetachedServer(cmd *exec.Cmd) {
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		HideWindow:    true,
-		CreationFlags: syscall.CREATE_NEW_PROCESS_GROUP | winDetachedProcess,
-	}
+	procutil.HideWindow(cmd)
+	cmd.SysProcAttr.CreationFlags |= syscall.CREATE_NEW_PROCESS_GROUP
 }
 
 func runHiddenTaskkill(args ...string) error {
 	tk := exec.Command("taskkill", args...)
-	tk.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	procutil.HideWindow(tk)
 	return tk.Run()
 }
 

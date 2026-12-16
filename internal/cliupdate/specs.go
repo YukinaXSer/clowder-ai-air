@@ -18,6 +18,7 @@ import (
 	"time"
 	"unicode/utf16"
 
+	"github.com/liu-zhengdong/clowder-ai/internal/procutil"
 	"github.com/liu-zhengdong/clowder-ai/internal/runtime"
 )
 
@@ -624,6 +625,7 @@ func npmPackageVersion(realPath string, pkgs []string) string {
 
 func npmSupportsAllowScripts(ctx context.Context, npmBin, pathFirst string) bool {
 	cmd := exec.CommandContext(ctx, npmBin, "--version")
+	procutil.HideWindow(cmd)
 	cmd.Env = prependPathEnv(os.Environ(), pathFirst)
 	out, err := cmd.Output()
 	if err != nil {
@@ -720,6 +722,7 @@ func fetchBrewLatest(ctx context.Context, brewBin, pkg string, cask bool) (strin
 		args = []string{"info", "--json=v2", "--cask", pkg}
 	}
 	cmd := exec.CommandContext(ctx, brewBin, args...)
+	procutil.HideWindow(cmd)
 	cmd.Env = append(os.Environ(), "HOMEBREW_NO_AUTO_UPDATE=1", "HOMEBREW_NO_ENV_HINTS=1")
 	out, err := cmd.Output()
 	if err != nil {
@@ -943,6 +946,7 @@ func runShortOutput(ctx context.Context, bin string, args ...string) (string, er
 	cctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(cctx, bin, args...)
+	procutil.HideWindow(cmd)
 	out, err := cmd.Output()
 	return string(out), err
 }

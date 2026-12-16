@@ -24,6 +24,7 @@ import (
 	"time"
 	_ "time/tzdata"
 
+	"github.com/liu-zhengdong/clowder-ai/internal/procutil"
 	clowderruntime "github.com/liu-zhengdong/clowder-ai/internal/runtime"
 	"github.com/liu-zhengdong/clowder-ai/internal/store"
 )
@@ -595,6 +596,7 @@ func defaultClaudeHome() string {
 
 func runCommandDefault(ctx context.Context, dir string, env []string, name string, args ...string) ([]byte, []byte, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
+	procutil.HideWindow(cmd)
 	if dir != "" {
 		cmd.Dir = dir
 	}

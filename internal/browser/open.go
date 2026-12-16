@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	goruntime "runtime"
 	"strings"
+
+	"github.com/liu-zhengdong/clowder-ai/internal/procutil"
 )
 
 // Remove safely removes an extracted Clowder Browser Extension directory.
@@ -78,7 +80,9 @@ end tell`, app, url, url)
 		return exec.Command("open", "-a", "Google Chrome").Start()
 
 	case "windows":
-		return exec.Command("cmd", "/c", "start", "", "chrome", targetURL).Start()
+		cmd := exec.Command("cmd", "/c", "start", "", "chrome", targetURL)
+		procutil.HideWindow(cmd)
+		return cmd.Start()
 
 	default:
 		for _, bin := range []string{"google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "microsoft-edge"} {
