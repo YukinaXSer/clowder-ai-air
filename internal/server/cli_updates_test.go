@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/liu-zhengdong/clowder-ai/internal/cliupdate"
 )
@@ -90,5 +91,55 @@ func TestServerCLIUpdateEndpointsAndWorkingGuard(t *testing.T) {
 	srv.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("expected 202 Accepted for upgrade-all, got %d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestCLIUpdateLoopStopCancelsInFlightCheck(t *testing.T) {
+	srv := newUpdateTestServer(t)
+
+	started := make(chan struct{}, 1)
+	srv.cliUpdateMgr = cliupdate.NewManager(cliupdate.Options{
+		Specs: []cliupdate.Spec{
+			{
+				ID:               "slow-test",
+				Label:            "Slow Test",
+				Binary:           "slow-test",
+				InstallHint:      "test",
+				SkipVersionProbe: true,
+				ResolveBinary:    func() (string, bool) { return "/usr/local/bin/slow-test", true },
+				SelfCmd:          func(_, _ string) []string { return []string{"true"} },
+				LatestFunc: func(ctx context.Context, _ *http.Client) (string, error) {
+					select {
+					case started <- struct{}{}:
+					default:
+					}
+					<-ctx.Done()
+					return "", ctx.Err()
+				},
+			},
+		},
+	})
+
+	loop := newCLIUpdateLoop(srv)
+	loop.initDelay = 5 * time.Millisecond
+	loop.tickEvery = time.Hour
+	loop.Start()
+
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("cliUpdateLoop did not start initial network check")
+	}
+
+	stopDone := make(chan struct{})
+	go func() {
+		loop.Stop()
+		close(stopDone)
+	}()
+
+	select {
+	case <-stopDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("cliUpdateLoop.Stop blocked instead of cancelling in-flight check")
 	}
 }

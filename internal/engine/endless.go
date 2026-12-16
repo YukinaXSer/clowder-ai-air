@@ -232,6 +232,10 @@ func (e *Engine) latestPublicTrigger(ctx context.Context, topicID string) (store
 func (e *Engine) continueEndlessIfActive(topicID, finishingAgentID string, reply *store.Message) bool {
 	ctx := context.Background()
 	e.mu.Lock()
+	if e.shuttingDown {
+		e.mu.Unlock()
+		return false
+	}
 	startEpoch := e.endlessCancelEpoch[topicID]
 	e.mu.Unlock()
 
@@ -348,7 +352,7 @@ func (e *Engine) scheduleEndlessDispatch(
 	expectedEpoch uint64,
 ) {
 	e.mu.Lock()
-	if e.endlessCancelEpoch[topicID] != expectedEpoch {
+	if e.shuttingDown || e.endlessCancelEpoch[topicID] != expectedEpoch {
 		if prev, ok := e.endlessTimers[topicID]; ok {
 			prev.cancel()
 			delete(e.endlessTimers, topicID)

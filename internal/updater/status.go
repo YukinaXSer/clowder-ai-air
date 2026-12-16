@@ -28,9 +28,10 @@ type UpdateReleaseNote struct {
 
 // UpdateStatus is the unified JSON payload shared by desktop bridge and server update APIs.
 type UpdateStatus struct {
-	Managed           bool                `json:"managed"`
-	RuntimeKind       string              `json:"runtimeKind"` // "desktop" | "server"
-	CurrentVersion    string              `json:"currentVersion"`
+	Managed             bool                `json:"managed"`
+	RuntimeKind         string              `json:"runtimeKind"` // "desktop" | "server"
+	SupportsHotHandover bool                `json:"supportsHotHandover"`
+	CurrentVersion      string              `json:"currentVersion"`
 	State             UpdateState         `json:"state"`
 	Available         bool                `json:"available"`
 	LatestVersion     string              `json:"latestVersion,omitempty"`

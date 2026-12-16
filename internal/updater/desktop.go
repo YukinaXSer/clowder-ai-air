@@ -918,19 +918,44 @@ func ScheduleDesktopRelaunch(install *DesktopInstall, delay time.Duration) error
 	}
 	switch install.Kind {
 	case DesktopKindMacApp:
-		script := fmt.Sprintf("sleep %d; i=0; while pgrep -x clowder-desktop >/dev/null 2>&1 && [ $i -lt 20 ]; do sleep 0.25; i=$((i+1)); done; open -a \"$1\"", sec)
+		script := fmt.Sprintf("sleep %d; i=0; while pgrep -x clowder-desktop >/dev/null 2>&1 && [ $i -lt 40 ]; do sleep 0.25; i=$((i+1)); done; open -a \"$1\"", sec)
 		cmd := exec.Command("/bin/sh", "-c", script, "relaunch", install.Path)
-		return cmd.Start()
+		if err := cmd.Start(); err != nil {
+			return err
+		}
+		_ = cmd.Process.Release()
+		return nil
 	case DesktopKindWinDir:
 		script := windowsRelaunchScript(os.Getpid(), sec, install.Path)
-		cmd := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script)
+		cmd := exec.Command(resolveWindowsPowerShell(), "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script)
 		procutil.HideWindow(cmd)
-		return cmd.Start()
+		if err := cmd.Start(); err != nil {
+			return err
+		}
+		_ = cmd.Process.Release()
+		return nil
 	default:
-		script := fmt.Sprintf("sleep %d; i=0; while pgrep -x clowder-desktop >/dev/null 2>&1 && [ $i -lt 20 ]; do sleep 0.25; i=$((i+1)); done; \"$1\" >/dev/null 2>&1 &", sec)
+		script := fmt.Sprintf("sleep %d; i=0; while pgrep -x clowder-desktop >/dev/null 2>&1 && [ $i -lt 40 ]; do sleep 0.25; i=$((i+1)); done; \"$1\" >/dev/null 2>&1 &", sec)
 		cmd := exec.Command("/bin/sh", "-c", script, "relaunch", install.Path)
-		return cmd.Start()
+		if err := cmd.Start(); err != nil {
+			return err
+		}
+		_ = cmd.Process.Release()
+		return nil
 	}
+}
+
+func resolveWindowsPowerShell() string {
+	if sysRoot := strings.TrimSpace(os.Getenv("SystemRoot")); sysRoot != "" {
+		candidate := filepath.Join(sysRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+		if fi, err := os.Stat(candidate); err == nil && !fi.IsDir() {
+			return candidate
+		}
+	}
+	if p, err := exec.LookPath("powershell.exe"); err == nil && p != "" {
+		return p
+	}
+	return "powershell"
 }
 
 // windowsRelaunchScript builds a PowerShell script that waits for the outgoing
@@ -938,10 +963,23 @@ func ScheduleDesktopRelaunch(install *DesktopInstall, delay time.Duration) error
 // launching the updated binary. Unlike cmd `timeout`, PowerShell Start-Sleep does
 // not fail when stdin is redirected or absent in a -H windowsgui desktop process.
 func windowsRelaunchScript(pid, delaySec int, exePath string) string {
-	escaped := strings.ReplaceAll(exePath, "'", "''")
+	escapedExe := strings.ReplaceAll(exePath, "'", "''")
+	workDir := exePath
+	if idx := strings.LastIndexAny(exePath, `/\`); idx >= 0 {
+		workDir = exePath[:idx]
+	} else {
+		workDir = ""
+	}
+	if workDir != "" {
+		escapedDir := strings.ReplaceAll(workDir, "'", "''")
+		return fmt.Sprintf(
+			"Start-Sleep -Seconds %d; for ($i=0; $i -lt 120; $i++) { if (-not (Get-Process -Id %d -ErrorAction SilentlyContinue)) { break }; Start-Sleep -Milliseconds 250 }; Start-Sleep -Milliseconds 300; Start-Process -FilePath '%s' -WorkingDirectory '%s'",
+			delaySec, pid, escapedExe, escapedDir,
+		)
+	}
 	return fmt.Sprintf(
-		"Start-Sleep -Seconds %d; for ($i=0; $i -lt 40; $i++) { if (-not (Get-Process -Id %d -ErrorAction SilentlyContinue)) { break }; Start-Sleep -Milliseconds 250 }; Start-Process -FilePath '%s'",
-		delaySec, pid, escaped,
+		"Start-Sleep -Seconds %d; for ($i=0; $i -lt 120; $i++) { if (-not (Get-Process -Id %d -ErrorAction SilentlyContinue)) { break }; Start-Sleep -Milliseconds 250 }; Start-Sleep -Milliseconds 300; Start-Process -FilePath '%s'",
+		delaySec, pid, escapedExe,
 	)
 }
 

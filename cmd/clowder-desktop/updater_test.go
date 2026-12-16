@@ -5,6 +5,9 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/liu-zhengdong/clowder-ai/internal/updater"
 )
 
 func TestDesktopAutoCheck(t *testing.T) {
@@ -42,5 +45,44 @@ func TestDesktopAutoCheck(t *testing.T) {
 	u.checkInBackground()
 	if u.Status().Error != "" {
 		t.Fatal("attempted check with backend offline")
+	}
+}
+
+func TestDesktopQuitForRelaunchWatchdogForcesExitOnStall(t *testing.T) {
+	var quitting atomic.Bool
+	var quitCalled atomic.Bool
+	forced := make(chan int, 1)
+
+	u := newDesktopUpdater(nil, nil, "http://127.0.0.1:0", nil, &quitting, nil, "v2.0.9")
+	u.quitWatchdogTimeout = 40 * time.Millisecond
+	u.quitAppFn = func() {
+		quitCalled.Store(true)
+		// Simulate a stalled UI teardown that never exits the process.
+	}
+	u.forceExitFn = func(code int) {
+		forced <- code
+	}
+	u.scheduleRelaunchFn = func(_ *updater.DesktopInstall, _ time.Duration) error {
+		return nil
+	}
+
+	u.tryRestartNow(&updater.DesktopInstall{
+		Kind: updater.DesktopKindWinDir,
+		Path: `C:\Users\test\ClowderAI\clowder-desktop.exe`,
+	}, "v2.0.10", true)
+
+	if !quitting.Load() {
+		t.Fatal("expected quitting flag to be set")
+	}
+	if !quitCalled.Load() {
+		t.Fatal("expected quitAppFn to be invoked")
+	}
+	select {
+	case code := <-forced:
+		if code != 0 {
+			t.Fatalf("expected watchdog exit code 0, got %d", code)
+		}
+	case <-time.After(1 * time.Second):
+		t.Fatal("expected quit watchdog to force exit when UI teardown stalls")
 	}
 }

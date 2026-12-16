@@ -414,11 +414,20 @@ func TestWindowsRelaunchScriptWaitsForPIDAndEscapesPath(t *testing.T) {
 	if !bytes.Contains([]byte(script), []byte("Get-Process -Id 12345")) {
 		t.Fatalf("script missing PID wait: %s", script)
 	}
+	if !bytes.Contains([]byte(script), []byte("-lt 120")) {
+		t.Fatalf("script should wait up to 30s (120*250ms) for graceful shutdown: %s", script)
+	}
 	if !bytes.Contains([]byte(script), []byte("Start-Sleep -Seconds 2")) {
 		t.Fatalf("script missing delay: %s", script)
 	}
-	if !bytes.Contains([]byte(script), []byte(`'C:\Users\O''Brien\Clowder AI\clowder-desktop.exe'`)) {
+	if !bytes.Contains([]byte(script), []byte("Start-Sleep -Milliseconds 300")) {
+		t.Fatalf("script missing post-exit mutex/socket settle delay: %s", script)
+	}
+	if !bytes.Contains([]byte(script), []byte(`-FilePath 'C:\Users\O''Brien\Clowder AI\clowder-desktop.exe'`)) {
 		t.Fatalf("script did not escape single quote in path: %s", script)
+	}
+	if !bytes.Contains([]byte(script), []byte(`-WorkingDirectory 'C:\Users\O''Brien\Clowder AI'`)) {
+		t.Fatalf("script missing escaped working directory: %s", script)
 	}
 	if bytes.Contains([]byte(script), []byte("timeout")) {
 		t.Fatalf("script must not rely on cmd timeout: %s", script)

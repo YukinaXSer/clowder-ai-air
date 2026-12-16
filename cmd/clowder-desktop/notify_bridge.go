@@ -442,6 +442,13 @@ func (b *desktopBridge) EmitNotificationClick(ev notificationClickEvent) {
 	b.emitSSE("notification_click", ev)
 }
 
+func (b *desktopBridge) isClosed() bool {
+	b.mu.Lock()
+	closed := b.closed
+	b.mu.Unlock()
+	return closed
+}
+
 func (b *desktopBridge) Close() error {
 	b.mu.Lock()
 	if !b.closed {
@@ -455,9 +462,12 @@ func (b *desktopBridge) Close() error {
 	if b.server == nil {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
 	defer cancel()
-	return b.server.Shutdown(ctx)
+	if err := b.server.Shutdown(ctx); err != nil {
+		return b.server.Close()
+	}
+	return nil
 }
 
 func (b *desktopBridge) withCORS(next http.Handler) http.Handler {
@@ -889,9 +899,11 @@ func (b *desktopBridge) handleEvents(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	_, _ = fmt.Fprint(w, ": connected\n\n")
-	if ctrl := b.getWindowController(); ctrl != nil {
-		if data, err := json.Marshal(ctrl.State()); err == nil {
-			_, _ = fmt.Fprintf(w, "event: window_state\ndata: %s\n\n", data)
+	if !b.isClosed() {
+		if ctrl := b.getWindowController(); ctrl != nil {
+			if data, err := json.Marshal(ctrl.State()); err == nil {
+				_, _ = fmt.Fprintf(w, "event: window_state\ndata: %s\n\n", data)
+			}
 		}
 	}
 	flusher.Flush()

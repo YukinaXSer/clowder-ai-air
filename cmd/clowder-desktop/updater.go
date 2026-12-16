@@ -22,22 +22,27 @@ import (
 )
 
 const (
-	autoCheckInitialDelay = 15 * time.Second
-	autoCheckInterval     = 1 * time.Hour
+	autoCheckInitialDelay      = 15 * time.Second
+	autoCheckInterval          = 1 * time.Hour
+	defaultQuitWatchdogTimeout = 8 * time.Second
 )
 
 type desktopUpdater struct {
-	app            *application.App
-	mainWin        *application.WebviewWindow
-	backendURL     string
-	embedded       *localserver.Instance
-	quitting       *atomic.Bool
-	menuItem       *application.MenuItem
-	repo           string
-	apiBase        string
-	currentVersion string
-	onStateChange  func(updater.UpdateStatus)
-	onOpenModal    func()
+	app                 *application.App
+	mainWin             *application.WebviewWindow
+	backendURL          string
+	embedded            *localserver.Instance
+	quitting            *atomic.Bool
+	menuItem            *application.MenuItem
+	repo                string
+	apiBase             string
+	currentVersion      string
+	onStateChange       func(updater.UpdateStatus)
+	onOpenModal         func()
+	scheduleRelaunchFn  func(*updater.DesktopInstall, time.Duration) error
+	quitAppFn           func()
+	forceExitFn         func(int)
+	quitWatchdogTimeout time.Duration
 
 	mu             sync.Mutex
 	busy           bool
@@ -59,23 +64,30 @@ func newDesktopUpdater(
 	currentVersion string,
 ) *desktopUpdater {
 	repo, apiBase := updater.ResolveRepoAndAPIBase("", "")
-	return &desktopUpdater{
-		app:            app,
-		mainWin:        mainWin,
-		backendURL:     backendURL,
-		embedded:       embedded,
-		quitting:       quitting,
-		menuItem:       menuItem,
-		repo:           repo,
-		apiBase:        apiBase,
-		currentVersion: currentVersion,
+	u := &desktopUpdater{
+		app:                 app,
+		mainWin:             mainWin,
+		backendURL:          backendURL,
+		embedded:            embedded,
+		quitting:            quitting,
+		menuItem:            menuItem,
+		repo:                repo,
+		apiBase:             apiBase,
+		currentVersion:      currentVersion,
+		scheduleRelaunchFn:  updater.ScheduleDesktopRelaunch,
+		quitWatchdogTimeout: defaultQuitWatchdogTimeout,
 		status: updater.UpdateStatus{
-			Managed:        true,
-			RuntimeKind:    "desktop",
-			CurrentVersion: currentVersion,
-			State:          updater.UpdateStateIdle,
+			Managed:             true,
+			RuntimeKind:         "desktop",
+			SupportsHotHandover: handoff.Supported(),
+			CurrentVersion:      currentVersion,
+			State:               updater.UpdateStateIdle,
 		},
 	}
+	if app != nil {
+		u.forceExitFn = os.Exit
+	}
+	return u
 }
 
 func (u *desktopUpdater) SetCallbacks(onStateChange func(updater.UpdateStatus), onOpenModal func()) {
@@ -489,19 +501,14 @@ func (u *desktopUpdater) tryRestartNow(install *updater.DesktopInstall, tag stri
 			})
 			cancel()
 		}
-		if err := updater.ScheduleDesktopRelaunch(install, 1*time.Second); err != nil {
+		if err := u.scheduleRelaunch(install, 1*time.Second); err != nil {
 			u.updateStatus(func(st *updater.UpdateStatus) {
 				st.State = updater.UpdateStateError
 				st.Error = fmt.Sprintf("已成功更新至 %s，但自动重启失败（%v），请退出后重新打开 Clowder AI。", tag, err)
 			})
 			return
 		}
-		if u.quitting != nil {
-			u.quitting.Store(true)
-		}
-		if u.app != nil {
-			u.app.Quit()
-		}
+		u.quitForRelaunch()
 		return
 	}
 
@@ -517,18 +524,65 @@ func (u *desktopUpdater) tryRestartNow(install *updater.DesktopInstall, tag stri
 		}
 	}
 
-	if err := updater.ScheduleDesktopRelaunch(install, 1*time.Second); err != nil {
+	if err := u.scheduleRelaunch(install, 1*time.Second); err != nil {
 		u.updateStatus(func(st *updater.UpdateStatus) {
 			st.State = updater.UpdateStateError
 			st.Error = fmt.Sprintf("已成功更新至 %s，但自动重启失败（%v），请退出后重新打开 Clowder AI。", tag, err)
 		})
 		return
 	}
+	u.quitForRelaunch()
+}
+
+func (u *desktopUpdater) scheduleRelaunch(install *updater.DesktopInstall, delay time.Duration) error {
+	if u.scheduleRelaunchFn != nil {
+		return u.scheduleRelaunchFn(install, delay)
+	}
+	return updater.ScheduleDesktopRelaunch(install, delay)
+}
+
+// quitForRelaunch terminates the outgoing desktop process cleanly after a
+// relauncher has been scheduled, armed with a bounded watchdog so a stalled
+// UI/WebView2/background teardown can never leave the relauncher blocked on
+// the OS single-instance lock.
+func (u *desktopUpdater) quitForRelaunch() {
 	if u.quitting != nil {
 		u.quitting.Store(true)
 	}
+	if u.forceExitFn != nil {
+		timeout := u.quitWatchdogTimeout
+		if timeout <= 0 {
+			timeout = defaultQuitWatchdogTimeout
+		}
+		exitFn := u.forceExitFn
+		embedded := u.embedded
+		go func() {
+			timer := time.NewTimer(timeout)
+			defer timer.Stop()
+			<-timer.C
+			log.Printf("warn: desktop quit exceeded %s during update relaunch; forcing exit so updated app can start", timeout)
+			releaseDesktopInstance()
+			if embedded != nil && !embedded.HandedOff() {
+				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				_ = embedded.Close(ctx)
+				cancel()
+			}
+			exitFn(0)
+		}()
+	}
+	if u.quitAppFn != nil {
+		u.quitAppFn()
+		return
+	}
 	if u.app != nil {
-		u.app.Quit()
+		win := u.mainWin
+		app := u.app
+		application.InvokeAsync(func() {
+			if win != nil {
+				win.Hide()
+			}
+			app.Quit()
+		})
 	}
 }
 

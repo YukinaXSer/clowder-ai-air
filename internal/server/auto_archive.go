@@ -20,6 +20,7 @@ type autoArchiveLoop struct {
 	mu      sync.Mutex
 	started bool
 	stopCh  chan struct{}
+	cancel  context.CancelFunc
 	wg      sync.WaitGroup
 }
 
@@ -41,13 +42,15 @@ func (l *autoArchiveLoop) Start() {
 	}
 	l.started = true
 	l.stopCh = make(chan struct{})
+	loopCtx, cancel := context.WithCancel(context.Background())
+	l.cancel = cancel
 	stopCh := l.stopCh
 	l.mu.Unlock()
 
 	l.wg.Add(1)
 	go func() {
 		defer l.wg.Done()
-		l.runOnce()
+		l.runOnce(loopCtx)
 		ticker := time.NewTicker(l.tickEvery)
 		defer ticker.Stop()
 		for {
@@ -55,7 +58,7 @@ func (l *autoArchiveLoop) Start() {
 			case <-stopCh:
 				return
 			case <-ticker.C:
-				l.runOnce()
+				l.runOnce(loopCtx)
 			}
 		}
 	}()
@@ -71,17 +74,27 @@ func (l *autoArchiveLoop) Stop() {
 		return
 	}
 	l.started = false
+	cancel := l.cancel
+	l.cancel = nil
 	close(l.stopCh)
 	l.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 	l.wg.Wait()
 }
 
-func (l *autoArchiveLoop) runOnce() {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+func (l *autoArchiveLoop) runOnce(parent context.Context) {
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
 	defer cancel()
 	res, err := l.engine.SweepAutoArchive(ctx)
 	if err != nil {
-		log.Printf("warn: topic auto-archive sweep failed: %v", err)
+		if ctx.Err() == nil {
+			log.Printf("warn: topic auto-archive sweep failed: %v", err)
+		}
 		return
 	}
 	if res.ArchivedCount > 0 {

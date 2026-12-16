@@ -37,6 +37,7 @@ export interface UpdateReleaseNote {
 export interface UpdateStatus {
   managed: boolean;
   runtimeKind: "desktop" | "server" | string;
+  supportsHotHandover?: boolean;
   currentVersion: string;
   state: DesktopUpdateState;
   available: boolean;

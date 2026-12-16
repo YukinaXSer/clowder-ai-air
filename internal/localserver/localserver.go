@@ -457,19 +457,28 @@ func (inst *Instance) HandedOff() bool { return inst != nil && inst.handedOff.Lo
 // Engine returns the underlying Engine (used in tests and host coordination).
 func (inst *Instance) Engine() *engine.Engine { return inst.eng }
 
-// Close gracefully stops HTTP serving, waits for active engine work, closes the server
-// and store, and removes server.json if owned by this process.
+// Close gracefully stops HTTP serving, cancels active engine work and background
+// loops within ctx's deadline, closes the server and store, and removes server.json
+// if owned by this process.
 func (inst *Instance) Close(ctx context.Context) error {
 	if inst == nil {
 		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	inst.closeOnce.Do(func() {
 		if inst.bridgeCancel != nil {
 			inst.bridgeCancel()
 		}
 		inst.srv.StopStreams()
-		inst.closeErr = inst.httpSrv.Shutdown(ctx)
-		inst.eng.Wait()
+		inst.srv.StopScheduler()
+		inst.eng.CancelAll()
+		if err := inst.httpSrv.Shutdown(ctx); err != nil {
+			inst.closeErr = err
+			_ = inst.httpSrv.Close()
+		}
+		_ = inst.eng.WaitContext(ctx)
 		inst.srv.Close()
 		_ = inst.st.Close()
 		RemoveStateIfOwner(inst.dataPath, inst.pid)

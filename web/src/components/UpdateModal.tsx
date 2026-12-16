@@ -16,6 +16,7 @@ import {
   openUpdateReleasePage,
   type AppUpdateViewState,
 } from "../lib/appUpdate";
+import { getDesktopPlatform } from "../lib/desktopBridge";
 import { MarkdownContent } from "./markdown/MarkdownContent";
 import "./UpdateModal.css";
 
@@ -85,6 +86,10 @@ export function UpdateModal({ update }: { update: AppUpdateViewState }) {
       : "";
 
   const isDesktop = status.runtimeKind === "desktop";
+  const supportsHotHandover =
+    typeof status.supportsHotHandover === "boolean"
+      ? status.supportsHotHandover
+      : !(isDesktop && getDesktopPlatform() === "windows");
 
   let busyLabel = "正在更新…";
   let busyBannerText = "正在准备自动更新…";
@@ -99,8 +104,12 @@ export function UpdateModal({ update }: { update: AppUpdateViewState }) {
   } else if (status.state === "restarting") {
     busyLabel = "正在切换版本…";
     busyBannerText = isDesktop
-      ? "新版本已安装完成，正在通过无中断热切换重启客户端…"
-      : "新版本已安装完成，正在热交接重启并自动刷新页面…";
+      ? supportsHotHandover
+        ? "新版本已安装完成，正在通过无中断热切换重启客户端…"
+        : "新版本已安装完成，正在重启客户端…"
+      : supportsHotHandover
+        ? "新版本已安装完成，正在热交接重启并自动刷新页面…"
+        : "新版本已安装完成，正在重启服务并自动刷新页面…";
   }
 
   const effectiveErr = actionError || (status.state === "error" ? status.error : "") || "";
@@ -225,7 +234,9 @@ export function UpdateModal({ update }: { update: AppUpdateViewState }) {
               {reloadNeeded
                 ? "服务端已切换到新版本，刷新页面即可加载最新前端资源。"
                 : status.available
-                  ? "点击下方按钮将自动下载并校验新版本，然后通过无中断热切换重启生效。"
+                  ? supportsHotHandover
+                    ? "点击下方按钮将自动下载并校验新版本，然后通过无中断热切换重启生效。"
+                    : "点击下方按钮将自动下载并校验新版本，然后重启客户端生效。"
                   : "点击下方「检查更新」可拉取最新 Release 与更新日志。"}
             </p>
           ) : null}

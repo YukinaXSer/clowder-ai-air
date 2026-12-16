@@ -316,3 +316,64 @@ func TestRecoverEndlessTopicsOnColdStart(t *testing.T) {
 		t.Fatalf("expected auth-failed topic to remain in TopicError, got %q", curAuth.Status)
 	}
 }
+
+func TestEngineCancelAllCancelsEndlessTimerAndPreservesMode(t *testing.T) {
+	ctx := context.Background()
+	started := make(chan struct{}, 1)
+	eng, st := setupTestEngine(t, func(runCtx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		<-runCtx.Done()
+	})
+	eng.SetEndlessTuningForTest([]time.Duration{10 * time.Minute}, 10*time.Minute, 10*time.Minute, 0)
+
+	tp, err := st.CreateTopic(ctx, store.Topic{
+		Title:       "关停取消无穷计时器",
+		LeadAgentID: "claude",
+		EndlessMode: true,
+	}, nil)
+	if err != nil {
+		t.Fatalf("create topic: %v", err)
+	}
+	trigger, err := st.CreateMessage(ctx, store.Message{
+		TopicID:    tp.ID,
+		SenderType: store.SenderUser,
+		Content:    "继续",
+		Status:     store.StatusComplete,
+	})
+	if err != nil {
+		t.Fatalf("create trigger: %v", err)
+	}
+
+	// Schedule a long sleeping endless cooldown timer AND a blocked running slot.
+	eng.scheduleEndlessDispatch(tp.ID, "claude", "宪宪", trigger, 2, false, 10*time.Minute, 0)
+	if _, err := eng.PostUserMessage(ctx, PostInput{
+		TopicID: tp.ID,
+		Content: "@宪宪 开始",
+	}); err != nil {
+		t.Fatalf("PostUserMessage: %v", err)
+	}
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("mock agent did not start")
+	}
+
+	eng.CancelAll()
+	waitCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if err := eng.WaitContext(waitCtx); err != nil {
+		t.Fatalf("WaitContext did not unblock after CancelAll: %v", err)
+	}
+
+	// Persisted EndlessMode must remain enabled so RecoverEndlessTopics can resume after restart.
+	got, err := st.GetTopic(ctx, tp.ID)
+	if err != nil {
+		t.Fatalf("GetTopic: %v", err)
+	}
+	if !got.EndlessMode {
+		t.Fatalf("expected EndlessMode to remain true after shutdown CancelAll")
+	}
+}

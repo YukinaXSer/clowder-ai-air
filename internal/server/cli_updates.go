@@ -33,6 +33,7 @@ type cliUpdateLoop struct {
 	mu      sync.Mutex
 	started bool
 	stopCh  chan struct{}
+	cancel  context.CancelFunc
 	wg      sync.WaitGroup
 }
 
@@ -55,6 +56,8 @@ func (l *cliUpdateLoop) Start() {
 	}
 	l.started = true
 	l.stopCh = make(chan struct{})
+	loopCtx, cancel := context.WithCancel(context.Background())
+	l.cancel = cancel
 	stopCh := l.stopCh
 	l.mu.Unlock()
 
@@ -67,7 +70,7 @@ func (l *cliUpdateLoop) Start() {
 			initTimer.Stop()
 			return
 		case <-initTimer.C:
-			l.runOnce()
+			l.runOnce(loopCtx)
 		}
 		ticker := time.NewTicker(l.tickEvery)
 		defer ticker.Stop()
@@ -76,7 +79,7 @@ func (l *cliUpdateLoop) Start() {
 			case <-stopCh:
 				return
 			case <-ticker.C:
-				l.runOnce()
+				l.runOnce(loopCtx)
 			}
 		}
 	}()
@@ -92,17 +95,27 @@ func (l *cliUpdateLoop) Stop() {
 		return
 	}
 	l.started = false
+	cancel := l.cancel
+	l.cancel = nil
 	close(l.stopCh)
 	l.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 	l.wg.Wait()
 }
 
-func (l *cliUpdateLoop) runOnce() {
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+func (l *cliUpdateLoop) runOnce(parent context.Context) {
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parent, 45*time.Second)
 	defer cancel()
 	enabled, err := l.server.cliUpdateAutoCheckEnabled(ctx)
 	if err != nil {
-		log.Printf("warn: cli update auto-check setting read failed: %v", err)
+		if ctx.Err() == nil {
+			log.Printf("warn: cli update auto-check setting read failed: %v", err)
+		}
 		return
 	}
 	if !enabled {

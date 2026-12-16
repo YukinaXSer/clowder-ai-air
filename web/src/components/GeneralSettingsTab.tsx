@@ -24,6 +24,7 @@ import {
 import { api, type TopicAutoArchiveStatus, type UIStyle } from "../lib/api";
 import {
   getDesktopBridgeInfo,
+  getDesktopPlatform,
   isDesktopApp,
   openDesktopNotificationSettings,
 } from "../lib/desktopBridge";
@@ -881,8 +882,12 @@ export function GeneralSettingsTab({
                   : updateState.status.error
                     ? `检查失败：${updateState.status.error}`
                     : desktopApp
-                      ? "桌面客户端支持应用内下载校验并无中断热切换重启"
-                      : "Web 服务支持检查更新与无中断热交接升级"
+                      ? (updateState.status.supportsHotHandover ?? getDesktopPlatform() !== "windows")
+                        ? "桌面客户端支持应用内下载校验并无中断热切换重启"
+                        : "桌面客户端支持应用内下载校验并自动重启更新"
+                      : (updateState.status.supportsHotHandover ?? true)
+                        ? "Web 服务支持检查更新与无中断热交接升级"
+                        : "Web 服务支持检查更新与自动升级"
             }
           >
             <div className="general-row-inline">
@@ -901,7 +906,10 @@ export function GeneralSettingsTab({
                     ? "已是最新版本"
                     : updateState.status.error
                       ? `检查失败：${updateState.status.error}`
-                      : "支持无中断热更新"}
+                      : (updateState.status.supportsHotHandover ??
+                          !(desktopApp && getDesktopPlatform() === "windows"))
+                        ? "支持无中断热更新"
+                        : "支持应用内自动更新"}
               </span>
             </div>
           </div>

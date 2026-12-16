@@ -149,6 +149,7 @@ type Engine struct {
 	nextUpstreamID       int
 	seenDelegates        map[string]struct{}
 	draining             bool
+	shuttingDown         bool
 	topicHooksMu         sync.RWMutex
 	topicHooks           []func(store.Topic)
 	onSlotDrained        func(topicID, agentID, msgID string)
@@ -350,6 +351,52 @@ func (e *Engine) Wait() {
 	e.wg.Wait()
 }
 
+// WaitContext waits for all in-flight engine goroutines to exit or until ctx expires.
+func (e *Engine) WaitContext(ctx context.Context) error {
+	if ctx == nil {
+		e.wg.Wait()
+		return nil
+	}
+	done := make(chan struct{})
+	go func() {
+		e.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// CancelAll stops all running local agent slots, clears pending queues, and cancels
+// pending endless-mode cooldown timers without altering persisted topic endless settings
+// (so RecoverEndlessTopics can resume them after restart).
+func (e *Engine) CancelAll() {
+	e.mu.Lock()
+	e.shuttingDown = true
+	for _, s := range e.slots {
+		for _, pending := range s.queue {
+			if pending.done != nil {
+				close(pending.done)
+			}
+		}
+		s.queue = nil
+		if s.active != nil {
+			s.active()
+		}
+	}
+	for topicID, entry := range e.endlessTimers {
+		e.endlessCancelEpoch[topicID]++
+		if entry.cancel != nil {
+			entry.cancel()
+		}
+		delete(e.endlessTimers, topicID)
+	}
+	e.mu.Unlock()
+}
+
 func (e *Engine) ActiveAgents(topicID string) []string {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -415,6 +462,10 @@ func (e *Engine) trySteerActive(topicID, agentID, steerText, seenMsgID string, s
 func (e *Engine) trySteerLocal(topicID, agentID, steerText, seenMsgID string, steerMeta *steerContext, attachments ...runtime.Attachment) (bool, error) {
 	key := slotKey{topicID: topicID, agentID: agentID}
 	e.mu.Lock()
+	if e.shuttingDown {
+		e.mu.Unlock()
+		return false, errors.New("engine is shutting down")
+	}
 	s := e.slots[key]
 	var h runtime.RunHandle
 	var seg *runSegment
@@ -1428,6 +1479,10 @@ func (e *Engine) enqueue(task queuedTask) error {
 	key := slotKey{topicID: task.topicID, agentID: task.agentID}
 
 	e.mu.Lock()
+	if e.shuttingDown {
+		e.mu.Unlock()
+		return errors.New("engine is shutting down")
+	}
 	s := e.slots[key]
 	if s == nil {
 		s = &agentSlot{}
@@ -1483,9 +1538,9 @@ func (e *Engine) drainSlot(key slotKey, s *agentSlot) {
 			onDrained := e.onSlotDrained
 			delete(e.slots, key)
 			stillBusy := e.topicHasBusyLocked(key.topicID, "")
-			draining := e.draining
+			skipSettle := e.draining || e.shuttingDown
 			e.mu.Unlock()
-			if !stillBusy && !draining {
+			if !stillBusy && !skipSettle {
 				e.settleWorkingTopicIfIdle(key.topicID)
 			}
 			if onDrained != nil {

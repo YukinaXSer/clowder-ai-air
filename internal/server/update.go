@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/liu-zhengdong/clowder-ai/internal/engine"
+	"github.com/liu-zhengdong/clowder-ai/internal/handoff"
 	"github.com/liu-zhengdong/clowder-ai/internal/updater"
 )
 
@@ -30,10 +31,11 @@ type serverUpdateManager struct {
 func newServerUpdateManager(currentVersion string) *serverUpdateManager {
 	return &serverUpdateManager{
 		status: updater.UpdateStatus{
-			Managed:        true,
-			RuntimeKind:    "server",
-			CurrentVersion: strings.TrimSpace(currentVersion),
-			State:          updater.UpdateStateIdle,
+			Managed:             true,
+			RuntimeKind:         "server",
+			SupportsHotHandover: handoff.Supported(),
+			CurrentVersion:      strings.TrimSpace(currentVersion),
+			State:               updater.UpdateStateIdle,
 		},
 		exePathFn:       os.Executable,
 		detectDesktopFn: func() (*updater.DesktopInstall, bool) { return updater.DetectDesktopInstall("") },

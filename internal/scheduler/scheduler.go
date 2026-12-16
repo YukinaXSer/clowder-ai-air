@@ -28,6 +28,7 @@ type Scheduler struct {
 	mu      sync.Mutex
 	started bool
 	stopCh  chan struct{}
+	cancel  context.CancelFunc
 	wg      sync.WaitGroup
 }
 
@@ -53,15 +54,17 @@ func (s *Scheduler) Start() {
 	}
 	s.started = true
 	s.stopCh = make(chan struct{})
+	loopCtx, cancel := context.WithCancel(context.Background())
+	s.cancel = cancel
 	stopCh := s.stopCh
 	s.mu.Unlock()
 
-	s.reconcileStaleRunning(context.Background())
+	s.reconcileStaleRunning(loopCtx)
 
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
-		s.tick(context.Background())
+		s.tick(loopCtx)
 		ticker := time.NewTicker(s.tickEvery)
 		defer ticker.Stop()
 		for {
@@ -69,7 +72,7 @@ func (s *Scheduler) Start() {
 			case <-stopCh:
 				return
 			case <-ticker.C:
-				s.tick(context.Background())
+				s.tick(loopCtx)
 			}
 		}
 	}()
@@ -82,8 +85,13 @@ func (s *Scheduler) Stop() {
 		return
 	}
 	s.started = false
+	cancel := s.cancel
+	s.cancel = nil
 	close(s.stopCh)
 	s.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 	s.wg.Wait()
 }
 
