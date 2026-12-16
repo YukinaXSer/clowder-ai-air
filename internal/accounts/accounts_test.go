@@ -67,6 +67,7 @@ func newIsolatedTestManager(t *testing.T) (*Manager, string, string, string) {
 	m.piAgentDirFn = func() string { return filepath.Join(tmp, "pi") }
 	m.icodeConfigDirFn = func() string { return filepath.Join(tmp, "icode") }
 	m.codeagentDirFn = func() string { return filepath.Join(tmp, "codeagent") }
+	m.relayHomeFn = func() string { return filepath.Join(tmp, "relay") }
 	m.magpieLoginsPathFn = func() string { return magpiePath }
 	return m, codexHome, claudeDir, magpiePath
 }

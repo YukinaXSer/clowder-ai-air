@@ -26,6 +26,11 @@ type ACPRunner struct {
 	EnvStrip      []string
 	// Mode optionally selects an ACP session mode (e.g. "bypass") when advertised.
 	Mode string
+	// ConfigOptions optionally applies extra ACP session config options by ID
+	// (e.g. {"permission": "unrestricted"} for Relay ACP) when advertised.
+	ConfigOptions map[string]string
+	// InitTimeout optionally overrides the ACP initialize/session handshake timeout (default 30s).
+	InitTimeout time.Duration
 }
 
 type acpConfigOption struct {
@@ -254,7 +259,11 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) 
 	connRef.Store(conn)
 
 	// 1. Handshake: initialize.
-	initCtx, initCancel := context.WithTimeout(ctx, 15*time.Second)
+	initTimeout := r.InitTimeout
+	if initTimeout <= 0 {
+		initTimeout = 30 * time.Second
+	}
+	initCtx, initCancel := context.WithTimeout(ctx, initTimeout)
 	initRaw, err := conn.Call(initCtx, "initialize", map[string]any{
 		"protocolVersion":    1,
 		"clientCapabilities": map[string]any{},
@@ -295,7 +304,7 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) 
 
 	// 2. Open or resume ACP session.
 	var meta acpSessionMeta
-	sessCtx, sessCancel := context.WithTimeout(ctx, 15*time.Second)
+	sessCtx, sessCancel := context.WithTimeout(ctx, initTimeout)
 	if req.SessionID != "" {
 		method := "session/load"
 		if !initResp.AgentCapabilities.LoadSession && initResp.AgentCapabilities.SessionCapabilities.Resume != nil {
@@ -353,9 +362,9 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) 
 	activeSessionID = meta.SessionID
 	sessionMu.Unlock()
 
-	// 3. Apply mode, model & reasoning effort when requested, and resolve effective session model.
+	// 3. Apply mode, config options, model & reasoning effort when requested, and resolve effective session model.
 	cfgCtx, cfgCancel := context.WithTimeout(ctx, 10*time.Second)
-	normalizedModel := applyACPSessionOptions(cfgCtx, conn, meta, r.Mode, req.Model, req.ReasoningEffort)
+	normalizedModel := applyACPSessionOptions(cfgCtx, conn, meta, r.Mode, req.Model, req.ReasoningEffort, r.ConfigOptions)
 	cfgCancel()
 
 	resolvedModel := normalizedModel
@@ -621,7 +630,7 @@ func emitACPPromptResultUsage(result json.RawMessage, fallbackModel string, emit
 	})
 }
 
-func applyACPSessionOptions(ctx context.Context, conn *jsonrpcConn, meta acpSessionMeta, mode, model, effort string) string {
+func applyACPSessionOptions(ctx context.Context, conn *jsonrpcConn, meta acpSessionMeta, mode, model, effort string, extraConfig ...map[string]string) string {
 	mode = strings.TrimSpace(mode)
 	model = strings.TrimSpace(model)
 	effort = strings.TrimSpace(effort)
@@ -640,6 +649,25 @@ func applyACPSessionOptions(ctx context.Context, conn *jsonrpcConn, meta acpSess
 				"sessionId": meta.SessionID,
 				"modeId":    mode,
 			})
+		}
+	}
+
+	if len(extraConfig) > 0 && len(extraConfig[0]) > 0 {
+		for cfgID, wantVal := range extraConfig[0] {
+			cfgID = strings.TrimSpace(cfgID)
+			wantVal = strings.TrimSpace(wantVal)
+			if cfgID == "" || wantVal == "" {
+				continue
+			}
+			if opt := findACPConfigOption(meta.ConfigOptions, strings.ToLower(cfgID)); opt != nil {
+				if opt.CurrentValue != wantVal {
+					_, _ = conn.Call(ctx, "session/set_config_option", map[string]any{
+						"sessionId": meta.SessionID,
+						"configId":  opt.ID,
+						"value":     wantVal,
+					})
+				}
+			}
 		}
 	}
 

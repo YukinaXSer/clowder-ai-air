@@ -876,3 +876,43 @@ func (codeagentDriver) PrepareRuntime(_ context.Context, m *Manager, acc Account
 		syncBack,
 		nil
 }
+
+// --- 13. Relay Agent (`relay`) ---
+
+func (relayDriver) PrepareRuntime(_ context.Context, m *Manager, acc Account, profileDir string) (
+	map[string]string, []string, func(context.Context) (json.RawMessage, json.RawMessage, bool), error,
+) {
+	rawAuth := bytes.TrimSpace(acc.Auth)
+	if len(rawAuth) == 0 {
+		return nil, nil, nil, errors.New("缺少 Relay Agent 凭证")
+	}
+	var tokenOnly struct {
+		XAuthToken string `json:"xAuthToken"`
+	}
+	if json.Unmarshal(rawAuth, &tokenOnly) == nil && strings.TrimSpace(tokenOnly.XAuthToken) != "" {
+		return map[string]string{"X_AUTH_TOKEN": strings.TrimSpace(tokenOnly.XAuthToken)}, nil, nil, nil
+	}
+	if err := os.MkdirAll(profileDir, 0o700); err != nil {
+		return nil, nil, nil, err
+	}
+	symlinkHostItems(m.relayHomeFn(), profileDir, "AGENTS.md", "skills", "mcp_configs", "memory", "tools")
+
+	cfgPath := filepath.Join(profileDir, "config.json")
+	if err := writeFileAtomic(cfgPath, append(rawAuth, '\n'), 0o600); err != nil {
+		return nil, nil, nil, err
+	}
+
+	origAuth := cloneRaw(rawAuth)
+	syncBack := func(_ context.Context) (json.RawMessage, json.RawMessage, bool) {
+		latest, ok := readFileTrimmed(cfgPath)
+		if !ok || rawEqual(latest, origAuth) {
+			return nil, nil, false
+		}
+		return latest, nil, true
+	}
+
+	return map[string]string{"RELAY_USER_HOME": profileDir},
+		[]string{"X_AUTH_TOKEN"},
+		syncBack,
+		nil
+}

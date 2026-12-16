@@ -55,6 +55,7 @@ type Manager struct {
 	piAgentDirFn        func() string
 	icodeConfigDirFn    func() string
 	codeagentDirFn      func() string
+	relayHomeFn         func() string
 	magpieLoginsPathFn  func() string
 	allowKeychain       bool
 	runCmdFn            func(ctx context.Context, dir string, env []string, name string, args ...string) ([]byte, []byte, error)
@@ -130,6 +131,7 @@ func NewManager(vaultPath string) *Manager {
 		piAgentDirFn:       defaultPiAgentDir,
 		icodeConfigDirFn:   clowderruntime.DefaultICodeConfigDir,
 		codeagentDirFn:     clowderruntime.DefaultCodeAgentConfigDir,
+		relayHomeFn:        clowderruntime.DefaultRelayUserHome,
 		magpieLoginsPathFn: defaultMagpieLoginsPath,
 		allowKeychain:      true,
 		runCmdFn:           runCmdDefault,

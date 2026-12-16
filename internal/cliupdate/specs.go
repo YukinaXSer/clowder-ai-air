@@ -206,6 +206,16 @@ func builtinSpecDefs() map[string]Spec {
 				return nil
 			},
 		},
+		"relay": {
+			InstallHint: "请在 RelayAgent 仓库同步源码并运行 uv sync，或执行 relay update --yes",
+			SelfCmd: func(bin, realSlash string) []string {
+				lower := strings.ToLower(realSlash)
+				if strings.Contains(lower, "relay") {
+					return []string{bin, "update", "--yes"}
+				}
+				return nil
+			},
+		},
 	}
 }
 

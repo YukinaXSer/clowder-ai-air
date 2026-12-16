@@ -13,6 +13,7 @@ import icodeIcon from "../assets/agent-icons/icode.svg";
 import kimiIcon from "../assets/agent-icons/kimi.svg";
 import opencodeIcon from "../assets/agent-icons/opencode.svg";
 import piIcon from "../assets/agent-icons/pi.svg";
+import relayIcon from "../assets/agent-icons/relay.svg";
 import workbuddyIcon from "../assets/agent-icons/workbuddy-color.svg";
 import zcodeIcon from "../assets/agent-icons/zcode.png";
 import type { LibraryTargetInfo } from "../lib/api";
@@ -41,6 +42,7 @@ const AGENT_BRAND_ICONS: Record<string, BrandSpec> = {
   opencode: { src: opencodeIcon, mono: true },
   icode: { src: icodeIcon },
   codeagent: { src: codeagentIcon },
+  relay: { src: relayIcon },
 };
 
 export function AgentBrandIcon({

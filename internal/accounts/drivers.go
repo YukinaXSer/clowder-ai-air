@@ -69,6 +69,7 @@ func BuiltinDrivers() []AccountDriver {
 		geminiDriver{},
 		icodeDriver{},
 		codeagentDriver{},
+		relayDriver{},
 	}
 }
 

@@ -20,6 +20,7 @@ const (
 	AdapterGemini      = "gemini"
 	AdapterICode       = "icode"
 	AdapterCodeAgent   = "codeagent"
+	AdapterRelay       = "relay"
 
 	AuthKindOAuth      = "oauth"
 	AuthKindSetupToken = "setup_token"

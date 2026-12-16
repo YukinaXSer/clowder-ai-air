@@ -234,5 +234,21 @@ func BuiltinSpecs() []AdapterSpec {
 			},
 			NewRunner: func() Runner { return &CodeAgentRunner{} },
 		},
+		{
+			ID:             "relay",
+			Label:          "Relay Agent",
+			Binary:         "relay",
+			Color:          "#6366F1",
+			ResolveBinary:  resolveRelayBinaryPath,
+			FallbackModels: []string{},
+			ProbeModels:    probeRelayModels,
+			Auth: &AuthSpec{
+				Methods: []AuthMethodSpec{
+					{ID: "oauth", Label: "账号登录", Args: []string{"login"}},
+				},
+				CheckAuth: checkRelayAuth,
+			},
+			NewRunner: func() Runner { return &RelayRunner{} },
+		},
 	}
 }

@@ -130,6 +130,11 @@ func BuiltinQuotaSpecs() []QuotaSpec {
 			Mode:          QuotaModeDelegated,
 			DelegatedNote: "CodeAgent 使用企业 DevUC/W3 账号额度体系，无公开个人限额接口；请在企业控制台查看额度",
 		},
+		{
+			SpecID:        "relay",
+			Mode:          QuotaModeDelegated,
+			DelegatedNote: "Relay Agent 复用 W3/CodeAgent 或自配模型供应商额度体系，无独立公开限额接口",
+		},
 	}
 }
 

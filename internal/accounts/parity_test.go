@@ -102,6 +102,7 @@ func TestAllExtraDriversRoundTripSwitch(t *testing.T) {
 	m.piAgentDirFn = func() string { return filepath.Join(tmp, "pi") }
 	m.icodeConfigDirFn = func() string { return filepath.Join(tmp, "icode") }
 	m.codeagentDirFn = func() string { return filepath.Join(tmp, "codeagent") }
+	m.relayHomeFn = func() string { return filepath.Join(tmp, "relay") }
 	m.magpieLoginsPathFn = func() string { return filepath.Join(tmp, "magpie-logins.json") }
 
 	// 1. Antigravity: live token + isolated import + switch
@@ -241,9 +242,24 @@ func TestAllExtraDriversRoundTripSwitch(t *testing.T) {
 		t.Fatalf("codeagent .credentials.json did not switch: %s", string(raw))
 	}
 
+	// 11. Relay Agent: live config.json + isolated import + switch
+	_ = writeFileAtomic(filepath.Join(m.relayHomeFn(), "config.json"), []byte(`{"w3Username":"r1","w3_auth":{"environment":"PRODUCTION","oauth":{"access_token":"rl-a1","refresh_token":"rl-r1"}}}`), 0o600)
+	rlIso := t.TempDir()
+	_ = writeFileAtomic(filepath.Join(rlIso, "config.json"), []byte(`{"w3Username":"r2","w3_auth":{"environment":"PRODUCTION","oauth":{"access_token":"rl-a2","refresh_token":"rl-r2"}}}`), 0o600)
+	rl2, err := m.ImportFromIsolatedDir(ctx, AdapterRelay, rlIso, "Relay 账号 2")
+	if err != nil {
+		t.Fatalf("relay import: %v", err)
+	}
+	if _, err := m.Switch(ctx, rl2.ID); err != nil {
+		t.Fatalf("relay switch: %v", err)
+	}
+	if raw, _ := os.ReadFile(filepath.Join(m.relayHomeFn(), "config.json")); !strings.Contains(string(raw), "rl-a2") {
+		t.Fatalf("relay config.json did not switch: %s", string(raw))
+	}
+
 	// Verify ZERO secret leakage across all adapters in public JSON!
 	pubJSON, _ := json.Marshal(m.List(ctx))
-	for _, secret := range []string{"agy-a2", "agy-r2", "xai-second-key-9999", "dev-tok-2", "sk-kimi-second-8888", "gem-a2", "sk-dsh-second-2222", "oc-oai-2", "pi-o2", "ic-key-2", "ca-a2", "ca-r2"} {
+	for _, secret := range []string{"agy-a2", "agy-r2", "xai-second-key-9999", "dev-tok-2", "sk-kimi-second-8888", "gem-a2", "sk-dsh-second-2222", "oc-oai-2", "pi-o2", "ic-key-2", "ca-a2", "ca-r2", "rl-a2", "rl-r2"} {
 		if strings.Contains(string(pubJSON), secret) {
 			t.Fatalf("public ListSnapshot leaked secret %q", secret)
 		}
@@ -272,6 +288,7 @@ func TestAllBuiltinHarnessesPrepareAccountRuntime(t *testing.T) {
 	m.piAgentDirFn = func() string { return filepath.Join(tmp, "pi") }
 	m.icodeConfigDirFn = func() string { return filepath.Join(tmp, "icode") }
 	m.codeagentDirFn = func() string { return filepath.Join(tmp, "codeagent") }
+	m.relayHomeFn = func() string { return filepath.Join(tmp, "relay") }
 	m.magpieLoginsPathFn = func() string { return filepath.Join(tmp, "magpie-logins.json") }
 
 	// Seed host configs to verify they are preserved in isolated profiles.
@@ -337,6 +354,10 @@ func TestAllBuiltinHarnessesPrepareAccountRuntime(t *testing.T) {
 		ID: "codeagent-a", Adapter: AdapterCodeAgent, User: "u1", Alias: "CodeAgent A", InPool: true,
 		Auth: json.RawMessage(`{"devUCOAuth":{"accountId":"u1","accessToken":"ca-tok-a","refreshToken":"ca-ref-a"}}`),
 	}
+	relayAcc := Account{
+		ID: "relay-a", Adapter: AdapterRelay, User: "r1", Alias: "Relay A", InPool: true,
+		Auth: json.RawMessage(`{"w3Username":"r1","w3_auth":{"oauth":{"access_token":"rl-tok-a","refresh_token":"rl-ref-a"}}}`),
+	}
 	lapsedAcc := Account{
 		ID: "codex-lapsed", Adapter: AdapterCodex, User: "old@codex.test", Alias: "Expired", Lapsed: "401 expired",
 		Auth: json.RawMessage(`{"tokens":{"access_token":"dead"}}`),
@@ -347,7 +368,7 @@ func TestAllBuiltinHarnessesPrepareAccountRuntime(t *testing.T) {
 		Version: 1,
 		Accounts: []Account{
 			codexA, codexB, claudeOAuth, claudeSetup, dshKey, agyAcc, grokAcc,
-			devinAcc, kimiAcc, geminiAcc, opencodeAcc, piAcc, icodeAcc, codeagentAcc, lapsedAcc,
+			devinAcc, kimiAcc, geminiAcc, opencodeAcc, piAcc, icodeAcc, codeagentAcc, relayAcc, lapsedAcc,
 		},
 	})
 	m.mu.Unlock()
@@ -366,6 +387,7 @@ func TestAllBuiltinHarnessesPrepareAccountRuntime(t *testing.T) {
 		AdapterGemini:      geminiAcc,
 		AdapterICode:       icodeAcc,
 		AdapterCodeAgent:   codeagentAcc,
+		AdapterRelay:       relayAcc,
 	}
 	for _, sp := range clowderruntime.BuiltinSpecs() {
 		acc, ok := byAdapter[sp.ID]

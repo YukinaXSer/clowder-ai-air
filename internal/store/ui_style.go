@@ -114,6 +114,12 @@ var catCafePresetRegistry = map[string]catCafePresetMeta{
 		Avatar:      "/avatars/cats/codeagent.jpg",
 		AccentColor: "#E11D48",
 	},
+	"relay": {
+		Nickname:    "雷雷",
+		Breed:       "俄罗斯蓝猫",
+		Avatar:      "/avatars/cats/relay.jpg",
+		AccentColor: "#6366F1",
+	},
 }
 
 // NormalizeUIStyle maps persisted/unknown values to a valid UIStyle (defaulting to Cat Cafe).

@@ -83,6 +83,12 @@ export const HARNESS_LIST: HarnessInfo[] = [
     models: [],
   },
   {
+    id: "relay",
+    label: "Relay Agent",
+    color: "#6366F1",
+    models: [],
+  },
+  {
     id: "mock",
     label: "Mock",
     color: "#6b6962",
@@ -316,6 +322,15 @@ export function HarnessGlyph({ adapter, size = 14 }: { adapter: string; size?: n
           strokeLinecap="round"
           strokeLinejoin="round"
         />
+      </svg>
+    );
+  }
+
+  if (adapter === "relay") {
+    return (
+      <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <circle cx="12" cy="12" r="8.8" stroke="#6366F1" strokeWidth="2.1" />
+        <path d="M13.2 6.8L8.8 12.6h3.5l-1.5 4.6 4.4-5.8h-3.5l1.5-4.6z" fill="#6366F1" />
       </svg>
     );
   }

@@ -63,6 +63,7 @@ var projectSkillsDirs = map[string]string{
 	"codebuddy":   ".codebuddy/skills",
 	"icode":       ".agents/skills",
 	"codeagent":   ".cac/skills",
+	"relay":       ".skills",
 }
 
 var projectMCPFiles = map[string]projectMCPSpec{
@@ -79,6 +80,7 @@ var projectMCPFiles = map[string]projectMCPSpec{
 	"opencode":    {"opencode.json", fmtOpenCode},
 	"icode":       {".chrys/mcp.json", fmtClaude},
 	"codeagent":   {".mcp.json", fmtClaude},
+	"relay":       {".relay/mcp_configs/clowder.json", fmtClaude},
 }
 
 var projectInstrNames = map[string][]string{
@@ -95,6 +97,7 @@ var projectInstrNames = map[string][]string{
 	"grok":      {"AGENTS.md"},
 	"icode":     {"AGENTS.md"},
 	"codeagent": {"CLAUDE.md", "AGENTS.md"},
+	"relay":     {"AGENTS.md", "CLAUDE.md"},
 }
 
 var projectInstrLookupOrder = map[string][]string{
@@ -108,7 +111,7 @@ const cursorFrontmatter = "---\ndescription: Clowder Library instructions\nalway
 var TargetOrder = []string{
 	"claude", "codex", "agy", "antigravity", "gemini", "devin", "dsh",
 	"pi", "kimi", "grok", "zcode", "codebuddy", "workbuddy", "cursor", "opencode",
-	"icode", "codeagent",
+	"icode", "codeagent", "relay",
 }
 
 // TargetIDForRuntimeSpec maps a runtime.BuiltinSpecs() ID to its canonical library Target ID.
@@ -456,6 +459,24 @@ func DetectTargets(homeDir string, usePATH bool) []*Target {
 			Installed:        installed,
 			InstructionsPath: filepath.Join(dir, "CLAUDE.md"),
 			MCPPath:          mcp,
+			MCPFormat:        fmtClaude,
+			SkillsDir:        filepath.Join(dir, "skills"),
+		})
+	}
+
+	// 17. Relay Agent
+	{
+		dir := filepath.Join(homeDir, ".relay")
+		if env := strings.TrimSpace(os.Getenv("RELAY_USER_HOME")); env != "" && usePATH {
+			dir = env
+		}
+		installed := hasDir(dir) || hasBin("relay", "relay-acp")
+		out = append(out, &Target{
+			ID:               "relay",
+			Name:             "Relay Agent",
+			Installed:        installed,
+			InstructionsPath: filepath.Join(dir, "AGENTS.md"),
+			MCPPath:          filepath.Join(dir, "mcp_configs", "clowder.json"),
 			MCPFormat:        fmtClaude,
 			SkillsDir:        filepath.Join(dir, "skills"),
 		})

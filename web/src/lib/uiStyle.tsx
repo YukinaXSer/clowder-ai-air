@@ -102,6 +102,14 @@ export const DEFAULT_CAT_CAFE_PRESETS: CatCafePreset[] = [
     avatar: "/avatars/cats/codeagent.jpg",
     accentColor: "#E11D48",
   },
+  {
+    adapter: "relay",
+    nickname: "雷雷",
+    breed: "俄罗斯蓝猫",
+    minimalName: "Relay",
+    avatar: "/avatars/cats/relay.jpg",
+    accentColor: "#6366F1",
+  },
 ];
 
 export function readCachedUIStyle(): UIStyle {

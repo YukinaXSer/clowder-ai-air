@@ -2182,6 +2182,223 @@ func (codeagentDriver) ProbeQuota(_ context.Context, _ *Manager, acc Account, _ 
 	return AccountQuota{Plan: plan, Windows: []QuotaWindow{{Name: "账号状态", Display: "已认证"}}, ReadAt: &now}, false
 }
 
+// =========================================================================
+// 11. Relay Agent (`relay`) — RELAY_USER_HOME/config.json (W3 OAuth / llm_configs)
+// =========================================================================
+
+type relayDriver struct{}
+
+func (relayDriver) ID() string { return AdapterRelay }
+
+func (relayDriver) Capability(spec clowderruntime.AdapterSpec, installed bool) AdapterCapability {
+	methods := methodsOf(spec)
+	return AdapterCapability{
+		ID:                 spec.ID,
+		Label:              spec.Label,
+		Installed:          installed,
+		Supported:          true,
+		AccountKind:        AccountKindAccount,
+		CanOAuthAdd:        len(methods) > 0,
+		LoginMethods:       methods,
+		CanTokenAdd:        true,
+		TokenLabel:         "config.json / X_AUTH_TOKEN",
+		TokenPlaceholder:   `{"w3Username":"...","w3_auth":{"oauth":{"access_token":"...","refresh_token":"..."}}}`,
+		TokenHint:          "支持通过 relay login 隔离登录新增账号，或粘贴 ~/.relay/config.json / X_AUTH_TOKEN。",
+		SupportsQuota:      false,
+		SupportsAutoSwitch: true,
+	}
+}
+
+func parseRelayConfigMeta(raw []byte) (user, plan, authKind string, ok bool) {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 {
+		return "", "", "", false
+	}
+	var doc struct {
+		W3Username string `json:"w3Username"`
+		XAuthToken string `json:"xAuthToken"`
+		W3Auth     *struct {
+			Environment string `json:"environment"`
+			Username    string `json:"username"`
+			Profile     *struct {
+				Username string `json:"username"`
+			} `json:"profile"`
+			OAuth *struct {
+				AccessToken  string `json:"access_token"`
+				RefreshToken string `json:"refresh_token"`
+				Username     string `json:"username"`
+			} `json:"oauth"`
+		} `json:"w3_auth"`
+		LLMConfigs []struct {
+			Name     string `json:"name"`
+			Provider string `json:"provider"`
+			APIKey   string `json:"apiKey"`
+			Active   bool   `json:"active"`
+		} `json:"llm_configs"`
+	}
+	if json.Unmarshal(raw, &doc) != nil {
+		return "", "", "", false
+	}
+	user = strings.TrimSpace(doc.W3Username)
+	if doc.W3Auth != nil {
+		if user == "" {
+			user = strings.TrimSpace(doc.W3Auth.Username)
+		}
+		if user == "" && doc.W3Auth.Profile != nil {
+			user = strings.TrimSpace(doc.W3Auth.Profile.Username)
+		}
+		if doc.W3Auth.OAuth != nil {
+			if user == "" {
+				user = strings.TrimSpace(doc.W3Auth.OAuth.Username)
+			}
+			if strings.TrimSpace(doc.W3Auth.OAuth.AccessToken) != "" || strings.TrimSpace(doc.W3Auth.OAuth.RefreshToken) != "" {
+				if user == "" {
+					user = "relay-" + shortHash(raw)
+				}
+				plan = "W3 OAuth"
+				if env := strings.TrimSpace(doc.W3Auth.Environment); env != "" {
+					plan = "W3 · " + env
+				}
+				return user, plan, AuthKindOAuth, true
+			}
+		}
+	}
+	if strings.TrimSpace(doc.XAuthToken) != "" {
+		if user == "" {
+			user = "relay-" + shortHash(raw)
+		}
+		return user, "Token", AuthKindAPIKey, true
+	}
+	for _, cfg := range doc.LLMConfigs {
+		if strings.TrimSpace(cfg.APIKey) != "" || (cfg.Active && strings.TrimSpace(cfg.Name) != "") {
+			if user == "" {
+				user = "relay-" + shortHash(raw)
+			}
+			return user, "Profile", AuthKindProfile, true
+		}
+	}
+	return "", "", "", false
+}
+
+func (relayDriver) ReadLive(_ context.Context, m *Manager) ([]Account, string) {
+	dir := m.relayHomeFn()
+	if strings.TrimSpace(dir) == "" {
+		return nil, ""
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "config.json"))
+	if err != nil || len(bytes.TrimSpace(raw)) == 0 {
+		return nil, ""
+	}
+	user, plan, authKind, ok := parseRelayConfigMeta(raw)
+	if !ok {
+		return nil, ""
+	}
+	accID := stableAccountID(AdapterRelay, user)
+	return []Account{{
+		ID:       accID,
+		Adapter:  AdapterRelay,
+		User:     user,
+		Email:    emailIfContainsAt(user),
+		Plan:     plan,
+		Source:   "live",
+		AuthKind: authKind,
+		InPool:   true,
+		SeenAt:   time.Now().UTC(),
+		Auth:     bytes.TrimSpace(raw),
+	}}, accID
+}
+
+func (relayDriver) WriteLive(_ context.Context, m *Manager, acc Account) error {
+	dir := m.relayHomeFn()
+	if strings.TrimSpace(dir) == "" {
+		return errors.New("未找到 Relay Agent 配置目录")
+	}
+	raw := bytes.TrimSpace(acc.Auth)
+	if len(raw) == 0 {
+		return errors.New("缺少 Relay Agent 凭证")
+	}
+	return writeFileAtomic(filepath.Join(dir, "config.json"), append(raw, '\n'), 0o600)
+}
+
+func (relayDriver) PrepareIsolatedLogin(_ *Manager) (string, map[string]string, []string, error) {
+	dir, err := os.MkdirTemp("", "clowder-relay-login-*")
+	if err != nil {
+		return "", nil, nil, err
+	}
+	return dir,
+		map[string]string{"RELAY_USER_HOME": dir},
+		[]string{"X_AUTH_TOKEN"},
+		nil
+}
+
+func (relayDriver) ImportFromIsolatedDir(_ context.Context, _ *Manager, dir, alias string) (Account, error) {
+	raw, err := os.ReadFile(filepath.Join(dir, "config.json"))
+	if err != nil || len(bytes.TrimSpace(raw)) == 0 {
+		return Account{}, errors.New("未检测到 Relay Agent 登录凭证")
+	}
+	user, plan, authKind, ok := parseRelayConfigMeta(raw)
+	if !ok {
+		return Account{}, errors.New("无法解析 Relay Agent config.json")
+	}
+	return Account{
+		ID:       stableAccountID(AdapterRelay, user),
+		Adapter:  AdapterRelay,
+		User:     user,
+		Email:    emailIfContainsAt(user),
+		Alias:    strings.TrimSpace(alias),
+		Plan:     plan,
+		Source:   "oauth",
+		AuthKind: authKind,
+		InPool:   true,
+		SeenAt:   time.Now().UTC(),
+		Auth:     bytes.TrimSpace(raw),
+	}, nil
+}
+
+func (relayDriver) AddToken(_ context.Context, _ *Manager, token, alias string) (Account, error) {
+	trimmed := strings.TrimSpace(token)
+	if trimmed == "" {
+		return Account{}, errors.New("凭证内容不能为空")
+	}
+	var raw []byte
+	if strings.HasPrefix(trimmed, "{") {
+		raw = []byte(trimmed)
+	} else {
+		var err error
+		raw, err = json.Marshal(map[string]any{"xAuthToken": trimmed})
+		if err != nil {
+			return Account{}, err
+		}
+	}
+	user, plan, authKind, ok := parseRelayConfigMeta(raw)
+	if !ok {
+		return Account{}, errors.New("请粘贴有效的 Relay Agent config.json 对象或 X_AUTH_TOKEN")
+	}
+	return Account{
+		ID:       stableAccountID(AdapterRelay, user),
+		Adapter:  AdapterRelay,
+		User:     user,
+		Email:    emailIfContainsAt(user),
+		Alias:    strings.TrimSpace(alias),
+		Plan:     plan,
+		Source:   "api-key",
+		AuthKind: authKind,
+		InPool:   true,
+		SeenAt:   time.Now().UTC(),
+		Auth:     bytes.TrimSpace(raw),
+	}, nil
+}
+
+func (relayDriver) ImportMagpieEntry(_ magpieSavedLogin) (Account, bool) { return Account{}, false }
+
+func (relayDriver) ProbeQuota(_ context.Context, _ *Manager, acc Account, _ bool, now time.Time) (AccountQuota, bool) {
+	plan := strings.TrimSpace(acc.Plan)
+	if plan == "" {
+		plan = "W3 OAuth"
+	}
+	return AccountQuota{Plan: plan, Windows: []QuotaWindow{{Name: "账号状态", Display: "已认证"}}, ReadAt: &now}, false
+}
+
 // --- Shared small helpers ---
 
 func firstNonEmptyStr(vals ...string) string {
