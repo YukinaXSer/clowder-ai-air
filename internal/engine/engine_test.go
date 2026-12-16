@@ -1959,11 +1959,16 @@ func TestConcurrentPublicInterjectionSplitsRunningAgentInPlace(t *testing.T) {
 		t.Fatalf("create topic: %v", err)
 	}
 
+	evCh, unsub := eng.Broker().Subscribe(tp.ID)
+	defer unsub()
+
 	u1, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@claude 开始长任务"})
 	if err != nil {
 		t.Fatalf("post u1: %v", err)
 	}
 	<-claudeSeg1Ready
+	// Wait until the engine has consumed Claude's pre-output delta and tool_use before posting u2.
+	waitForAgentSSE(t, evCh, "tool_event", "claude")
 
 	u2, err := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@codex 旁路问一句"})
 	if err != nil {
@@ -2050,8 +2055,13 @@ func TestConcurrentPublicInterjectionPreservesCompletedPreOutput(t *testing.T) {
 		t.Fatalf("create topic: %v", err)
 	}
 
+	evCh, unsub := eng.Broker().Subscribe(tp.ID)
+	defer unsub()
+
 	u1, _ := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@claude 先跑"})
 	<-claudePreDone
+	// Wait until the engine has consumed Claude's pre-output delta and marked seg.hasProgress before posting u2.
+	waitForAgentSSE(t, evCh, "delta", "claude")
 
 	u2, _ := eng.PostUserMessage(ctx, PostInput{TopicID: tp.ID, Content: "@codex 你来说"})
 	deadline := time.Now().Add(2 * time.Second)
@@ -2084,6 +2094,25 @@ func TestConcurrentPublicInterjectionPreservesCompletedPreOutput(t *testing.T) {
 	if msgs[0].ID != u1.Message.ID || msgs[1].AgentID != "claude" || msgs[2].ID != u2.Message.ID || msgs[3].AgentID != "codex" {
 		t.Fatalf("expected claude to stay anchored before u2, got [%s, %s, %s, %s]",
 			msgs[0].SenderType, msgs[1].AgentID, msgs[2].SenderType, msgs[3].AgentID)
+	}
+}
+
+func waitForAgentSSE(t *testing.T, evCh <-chan SSEEvent, wantType, wantAgentID string) {
+	t.Helper()
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	for {
+		select {
+		case ev := <-evCh:
+			if ev.Type != wantType {
+				continue
+			}
+			if m, ok := ev.Data.(map[string]any); ok && m["agentId"] == wantAgentID {
+				return
+			}
+		case <-timer.C:
+			t.Fatalf("timed out waiting for SSE %q from agent %q", wantType, wantAgentID)
+		}
 	}
 }
 
