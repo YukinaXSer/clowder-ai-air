@@ -33,9 +33,10 @@ type jsonrpcConn struct {
 	stdin   io.WriteCloser
 	closed  bool
 
-	pendingMu sync.Mutex
-	pending   map[int64]chan rpcResponse
-	nextID    atomic.Int64
+	pendingMu     sync.Mutex
+	pending       map[int64]chan rpcResponse
+	pendingClosed bool
+	nextID        atomic.Int64
 
 	readerDone chan struct{}
 }
@@ -164,6 +165,7 @@ func (c *jsonrpcConn) Close() {
 	c.writeMu.Unlock()
 
 	c.pendingMu.Lock()
+	c.pendingClosed = true
 	for id, ch := range c.pending {
 		select {
 		case ch <- rpcResponse{Err: ErrSteerClosed.Error()}:
@@ -182,7 +184,7 @@ func (c *jsonrpcConn) StartCall(method string, params any) (<-chan rpcResponse, 
 	ch := make(chan rpcResponse, 1)
 
 	c.pendingMu.Lock()
-	if c.closed {
+	if c.pendingClosed {
 		c.pendingMu.Unlock()
 		return nil, nil, ErrSteerClosed
 	}

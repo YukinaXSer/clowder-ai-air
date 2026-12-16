@@ -39,9 +39,10 @@ type piRunHandle struct {
 	stdin   io.WriteCloser
 	closed  bool
 
-	pendingMu sync.Mutex
-	pending   map[string]chan piRPCResponse
-	nextID    atomic.Int64
+	pendingMu     sync.Mutex
+	pending       map[string]chan piRPCResponse
+	pendingClosed bool
+	nextID        atomic.Int64
 }
 
 func (h *piRunHandle) Events() <-chan Event { return h.events }
@@ -73,6 +74,7 @@ func (h *piRunHandle) closeStdin() {
 	h.writeMu.Unlock()
 
 	h.pendingMu.Lock()
+	h.pendingClosed = true
 	for id, ch := range h.pending {
 		select {
 		case ch <- piRPCResponse{Success: false, Error: ErrSteerClosed.Error()}:
@@ -88,7 +90,7 @@ func (h *piRunHandle) request(ctx context.Context, cmdType string, fields map[st
 	ch := make(chan piRPCResponse, 1)
 
 	h.pendingMu.Lock()
-	if h.closed {
+	if h.pendingClosed {
 		h.pendingMu.Unlock()
 		return piRPCResponse{}, ErrSteerClosed
 	}
