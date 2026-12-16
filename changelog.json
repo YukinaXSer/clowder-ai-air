@@ -1,5 +1,15 @@
 [
   {
+    "version": "2.0.9",
+    "date": "2026-12-16",
+    "items": [
+      {
+        "category": "fix",
+        "text": "将 **iCode**、**CodeAgent** 与 **Relay Agent** 的界面品牌图标替换为官方 Logo，并同步校准 iCode 与 Relay Agent 的成员主题强调色，让成员头像与资源库入口辨识更清晰统一。"
+      }
+    ]
+  },
+  {
     "version": "2.0.8",
     "date": "2026-12-16",
     "items": [
