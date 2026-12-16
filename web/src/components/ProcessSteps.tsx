@@ -6,7 +6,6 @@ import {
   Copy,
   Eye,
   Globe,
-  Image as ImageIcon,
   Pencil,
   Search,
   Terminal,
@@ -584,6 +583,72 @@ interface ProcessStepRowProps {
   onOpenLightbox?: (img: { src: string; alt?: string; fileRef?: string }) => void;
 }
 
+function ToolImageTile({
+  img,
+  label,
+  onOpenLightbox,
+}: {
+  img: ToolImage;
+  label: string;
+  onOpenLightbox?: (img: { src: string; alt?: string; fileRef?: string }) => void;
+}) {
+  const fileActions = useFileActions();
+  const [isSmall, setIsSmall] = useState(false);
+
+  const openImg = () => {
+    if (onOpenLightbox) {
+      onOpenLightbox({ src: img.url, alt: label, fileRef: img.path || undefined });
+    } else {
+      window.open(img.url, "_blank", "noopener,noreferrer");
+    }
+  };
+  const tooltip = img.path ? `${img.path}（点击查看大图）` : `${label}（点击查看大图）`;
+
+  return (
+    <button
+      type="button"
+      className={`ps-media-tile${isSmall ? " is-small" : ""}`}
+      title={tooltip}
+      aria-label={`查看图片 ${label}`}
+      onClick={(e) => {
+        e.stopPropagation();
+        openImg();
+      }}
+      onContextMenu={(e) => {
+        if (!img.path || !fileActions) return;
+        const downloadUrl = `${img.url}${img.url.includes("?") ? "&" : "?"}download=1`;
+        fileActions.openContextMenu(e, {
+          fileRef: img.path,
+          label,
+          imageSrc: img.url,
+          downloadUrl,
+          onOpenLightbox: openImg,
+        });
+      }}
+    >
+      <img
+        src={img.url}
+        alt={label}
+        loading="lazy"
+        onLoad={(e) => {
+          const el = e.currentTarget;
+          if (
+            el.naturalWidth > 0 &&
+            el.naturalHeight > 0 &&
+            el.naturalWidth < 72 &&
+            el.naturalHeight < 72
+          ) {
+            setIsSmall(true);
+          }
+        }}
+      />
+      <span className="ps-media-label" aria-hidden="true">
+        {label}
+      </span>
+    </button>
+  );
+}
+
 function ToolImageGrid({
   images,
   compact = false,
@@ -593,52 +658,20 @@ function ToolImageGrid({
   compact?: boolean;
   onOpenLightbox?: (img: { src: string; alt?: string; fileRef?: string }) => void;
 }) {
-  const fileActions = useFileActions();
   if (images.length === 0) return null;
-  const openImg = (img: ToolImage, label: string) => {
-    if (onOpenLightbox) {
-      onOpenLightbox({ src: img.url, alt: label, fileRef: img.path || undefined });
-    } else {
-      window.open(img.url, "_blank", "noopener,noreferrer");
-    }
-  };
   return (
     <div
       className={`ps-media-strip${images.length === 1 ? " is-single" : ""}${compact ? " is-compact" : ""}`}
     >
       {images.map((img, idx) => {
         const label = img.name || (img.path ? basenameOf(img.path) : "图片");
-        const tooltip = img.path ? `${img.path}（点击查看大图）` : `${label}（点击查看大图）`;
         return (
-          <button
+          <ToolImageTile
             key={`${img.url}-${idx}`}
-            type="button"
-            className="ps-media-card"
-            title={tooltip}
-            onClick={(e) => {
-              e.stopPropagation();
-              openImg(img, label);
-            }}
-            onContextMenu={(e) => {
-              if (!img.path || !fileActions) return;
-              const downloadUrl = `${img.url}${img.url.includes("?") ? "&" : "?"}download=1`;
-              fileActions.openContextMenu(e, {
-                fileRef: img.path,
-                label,
-                imageSrc: img.url,
-                downloadUrl,
-                onOpenLightbox: () => openImg(img, label),
-              });
-            }}
-          >
-            <span className="ps-media-thumb">
-              <img src={img.url} alt={label} loading="lazy" />
-            </span>
-            <span className="ps-media-cap">
-              <ImageIcon size={11} className="ps-media-cap-ico" aria-hidden="true" />
-              <span className="ps-media-cap-text">{label}</span>
-            </span>
-          </button>
+            img={img}
+            label={label}
+            onOpenLightbox={onOpenLightbox}
+          />
         );
       })}
     </div>

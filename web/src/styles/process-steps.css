@@ -400,7 +400,8 @@
 .ps-media-strip {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  align-items: flex-start;
+  gap: 6px;
   margin: 2px 0 6px;
   max-width: 100%;
 }
@@ -409,88 +410,171 @@
   margin: 0 0 8px;
 }
 
-.ps-media-card {
+.ps-media-tile {
+  position: relative;
   display: inline-flex;
-  flex-direction: column;
+  align-items: center;
+  justify-content: center;
   padding: 0;
   border: 0;
   border-radius: 8px;
   overflow: hidden;
-  background: var(--paper);
-  box-shadow: 0 0 0 1px var(--hairline);
-  max-width: 224px;
+  background: var(--subtle);
   cursor: zoom-in;
-  text-align: left;
-  transition: box-shadow 0.14s ease, transform 0.14s ease;
+  flex-shrink: 0;
+  height: 76px;
+  min-width: 56px;
+  max-width: 156px;
+  transition: box-shadow 0.14s ease;
 }
 
-.ps-media-strip.is-single:not(.is-compact) .ps-media-card {
-  max-width: 320px;
+/* Subtle inner hairline so light screenshots stay distinct on paper without looking bordered */
+.ps-media-tile::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1px var(--hairline);
+  pointer-events: none;
+  transition: box-shadow 0.14s ease;
 }
 
-.ps-media-card:hover {
-  box-shadow: 0 0 0 1px var(--hairline-strong), 0 3px 10px rgba(15, 15, 15, 0.08);
+.ps-media-tile:hover {
+  box-shadow: 0 2px 8px rgba(15, 15, 15, 0.08);
 }
 
-.ps-media-card:focus-visible {
+.ps-media-tile:hover::after {
+  box-shadow: inset 0 0 0 1px var(--hairline-strong);
+}
+
+.ps-media-tile:focus-visible {
   outline: 2px solid var(--blue);
   outline-offset: 2px;
 }
 
-.ps-media-thumb {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: var(--subtle);
-  max-height: 164px;
-  overflow: hidden;
-}
-
-.ps-media-strip.is-single:not(.is-compact) .ps-media-thumb {
-  max-height: 216px;
-}
-
-.ps-media-strip.is-compact .ps-media-card {
-  max-width: 184px;
-}
-
-.ps-media-strip.is-compact .ps-media-thumb {
-  max-height: 128px;
-}
-
-.ps-media-thumb img {
+.ps-media-tile img {
   display: block;
-  max-width: 100%;
-  max-height: inherit;
-  min-width: 64px;
-  min-height: 44px;
+  height: 100%;
+  width: auto;
+  min-width: 56px;
+  max-width: 156px;
   object-fit: cover;
 }
 
-.ps-media-cap {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  padding: 4px 8px;
-  min-width: 0;
-  border-top: 1px solid var(--hairline);
-  background: var(--paper);
-  font-size: 11px;
-  line-height: 1.35;
-  color: var(--ink-3);
+/* Small icons (<72px natural): stay sharp at native size inside a matching 76x76 tile */
+.ps-media-tile.is-small {
+  width: 76px;
+  height: 76px;
 }
 
-.ps-media-cap-ico {
-  flex-shrink: 0;
-  opacity: 0.78;
+.ps-media-tile.is-small img {
+  width: auto;
+  height: auto;
+  min-width: 0;
+  max-width: 48px;
+  max-height: 48px;
+  object-fit: contain;
 }
 
-.ps-media-cap-text {
+/* Single image: relaxed natural aspect ratio, still restrained next to prose */
+.ps-media-strip.is-single:not(.is-compact) .ps-media-tile {
+  height: auto;
+  min-width: 64px;
+  max-width: 260px;
+  max-height: 140px;
+}
+
+.ps-media-strip.is-single:not(.is-compact) .ps-media-tile img {
+  height: auto;
+  width: auto;
+  min-width: 64px;
+  max-width: 260px;
+  max-height: 140px;
+  object-fit: cover;
+}
+
+.ps-media-strip.is-single:not(.is-compact) .ps-media-tile.is-small {
+  width: 68px;
+  height: 68px;
+  min-width: 68px;
+}
+
+.ps-media-strip.is-single:not(.is-compact) .ps-media-tile.is-small img {
   min-width: 0;
+  max-width: 48px;
+  max-height: 48px;
+  object-fit: contain;
+}
+
+/* Compact mode (inside expanded step output) */
+.ps-media-strip.is-compact .ps-media-tile {
+  height: 62px;
+  min-width: 48px;
+  max-width: 132px;
+}
+
+.ps-media-strip.is-compact .ps-media-tile img {
+  min-width: 48px;
+  max-width: 132px;
+}
+
+.ps-media-strip.is-compact .ps-media-tile.is-small {
+  width: 62px;
+  height: 62px;
+}
+
+.ps-media-strip.is-compact .ps-media-tile.is-small img {
+  min-width: 0;
+  max-width: 40px;
+  max-height: 40px;
+  object-fit: contain;
+}
+
+.ps-media-strip.is-compact.is-single .ps-media-tile {
+  height: auto;
+  min-width: 56px;
+  max-width: 220px;
+  max-height: 116px;
+}
+
+.ps-media-strip.is-compact.is-single .ps-media-tile img {
+  height: auto;
+  width: auto;
+  min-width: 56px;
+  max-width: 220px;
+  max-height: 116px;
+}
+
+.ps-media-strip.is-compact.is-single .ps-media-tile.is-small {
+  width: 62px;
+  height: 62px;
+  min-width: 62px;
+}
+
+/* Hover-only filename scrim: zero chrome at rest, crisp filename clue on hover */
+.ps-media-label {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 14px 6px 4px;
+  background: linear-gradient(to top, rgba(15, 15, 15, 0.72), rgba(15, 15, 15, 0));
+  color: #ffffff;
+  font-size: 10.5px;
+  line-height: 1.25;
+  font-family: var(--font-code);
+  white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
-  font-family: var(--font-code);
+  text-align: left;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s ease;
+}
+
+.ps-media-tile:hover .ps-media-label,
+.ps-media-tile:focus-visible .ps-media-label {
+  opacity: 1;
 }
 
 .ps-footer-meta {
