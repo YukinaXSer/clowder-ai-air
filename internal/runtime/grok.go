@@ -68,10 +68,7 @@ func probeGrokModelsViaACPInit(ctx context.Context, binPath string) (probedModel
 	if err != nil {
 		return probedModelsResult{}, false
 	}
-	defer func() {
-		conn.Close()
-		conn.WaitReader()
-	}()
+	defer closeJSONRPCProbe(conn, cancel)
 
 	raw, err := conn.Call(tctx, "initialize", map[string]any{
 		"protocolVersion":    1,

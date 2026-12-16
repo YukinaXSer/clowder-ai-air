@@ -287,13 +287,41 @@ func (c *jsonrpcConn) WaitReaderTimeout(d time.Duration) bool {
 	}
 }
 
+// SnapshotTree records current descendant PIDs (with creation timestamps on
+// Windows) before sending a protocol cancel request that may kill intermediate
+// shells and orphan Store/MSIX grandchildren.
+func (c *jsonrpcConn) SnapshotTree() {
+	if c == nil || c.proc == nil {
+		return
+	}
+	c.proc.snapshotTree()
+}
+
 // Kill immediately terminates the underlying child process tree (and Windows Job
-// Object when attached) without waiting for graceful shutdown.
+// Object + recorded descendants when attached) without waiting for graceful shutdown.
 func (c *jsonrpcConn) Kill() {
 	if c == nil || c.proc == nil {
 		return
 	}
 	c.proc.killNow()
+}
+
+// closeJSONRPCProbe closes a short-lived probe connection cleanly without
+// blocking on LIFO context-cancel ordering when the server lingers after stdin EOF.
+func closeJSONRPCProbe(conn *jsonrpcConn, cancel context.CancelFunc) {
+	if conn != nil {
+		conn.Close()
+		if !conn.WaitReaderTimeout(300 * time.Millisecond) {
+			if cancel != nil {
+				cancel()
+			}
+			conn.Kill()
+			conn.WaitReaderTimeout(2 * time.Second)
+		}
+	}
+	if cancel != nil {
+		cancel()
+	}
 }
 
 func (c *jsonrpcConn) StderrTail() string {

@@ -18,6 +18,8 @@ func attachProcessGuard(*exec.Cmd) *processGuard {
 	return &processGuard{}
 }
 
+func (g *processGuard) SnapshotTree(*exec.Cmd) {}
+
 func (g *processGuard) Terminate(cmd *exec.Cmd, grace time.Duration, done <-chan struct{}) {
 	terminateProcessTree(cmd, grace, done)
 }

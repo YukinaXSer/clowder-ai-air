@@ -109,10 +109,7 @@ func probeCodeAgentModels(ctx context.Context, binPath string) (probedModelsResu
 	if err != nil {
 		return probedModelsResult{}, false
 	}
-	defer func() {
-		conn.Close()
-		conn.WaitReader()
-	}()
+	defer closeJSONRPCProbe(conn, cancel)
 	if _, err := conn.Call(tctx, "initialize", map[string]any{
 		"protocolVersion":    1,
 		"clientCapabilities": map[string]any{},

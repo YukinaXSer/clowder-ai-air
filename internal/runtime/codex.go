@@ -98,13 +98,23 @@ func (r *CodexRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error
 		if ev.Kind == EventError {
 			sawError.Store(true)
 		}
-		select {
-		case eventsCh <- ev:
-		case <-ctx.Done():
+		emitEventUnlessCanceled(ctx, eventsCh, ev)
+	}
+	emitFinal := func(ev Event) {
+		if ev.Kind == EventError {
+			sawError.Store(true)
 		}
+		emitTerminalEvent(eventsCh, ev)
 	}
 
-	conn, err := startJSONRPCConn(ctx, bin, args, req.Cwd, env, nil, jsonrpcHandlers{
+	procCtx, procCancel := context.WithCancel(context.Background())
+	turnDoneCh := make(chan struct{})
+	var turnDoneOnce sync.Once
+	markTurnDone := func() { turnDoneOnce.Do(func() { close(turnDoneCh) }) }
+	var exitCloseOnce sync.Once
+	closeEventsOnce := func() { exitCloseOnce.Do(func() { close(eventsCh) }) }
+
+	conn, err := startJSONRPCConn(procCtx, bin, args, req.Cwd, env, nil, jsonrpcHandlers{
 		OnServerRequest: func(id json.RawMessage, _ string, _ json.RawMessage) {
 			if c := connRef.Load(); c != nil {
 				// Auto-accept approval fallback so headless runs never deadlock.
@@ -112,6 +122,9 @@ func (r *CodexRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error
 			}
 		},
 		OnNotification: func(method string, params json.RawMessage) bool {
+			if ctx.Err() != nil {
+				return false
+			}
 			if method == "turn/started" {
 				var ts struct {
 					ThreadID string `json:"threadId"`
@@ -135,15 +148,18 @@ func (r *CodexRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error
 				handle.stateMu.Lock()
 				handle.activeTurnID = ""
 				handle.stateMu.Unlock()
+				markTurnDone()
 				return true
 			}
 			return false
 		},
 		OnExit: func(waitErr error) {
-			defer close(eventsCh)
+			markTurnDone()
+			procCancel()
+			defer closeEventsOnce()
 			if ctx.Err() != nil {
-				emit(Event{Kind: EventError, Err: "已取消执行"})
-				emit(Event{Kind: EventDone})
+				emitFinal(Event{Kind: EventError, Err: "已取消执行"})
+				emitFinal(Event{Kind: EventDone})
 				return
 			}
 			if waitErr != nil && !sawError.Load() && !sawTurnDone.Load() {
@@ -153,16 +169,23 @@ func (r *CodexRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error
 						msg = fmt.Sprintf("%s: %s", msg, tail)
 					}
 				}
-				emit(Event{Kind: EventError, Err: msg})
+				emitFinal(Event{Kind: EventError, Err: msg})
 			}
-			emit(Event{Kind: EventDone})
+			emitFinal(Event{Kind: EventDone})
 		},
 	})
 	if err != nil {
+		procCancel()
 		return nil, err
 	}
 	connRef.Store(conn)
 	handle.conn = conn
+	abortConn := func() {
+		conn.Close()
+		procCancel()
+		conn.Kill()
+		conn.WaitReaderTimeout(2 * time.Second)
+	}
 
 	// Handshake: initialize -> initialized -> thread/resume|start -> turn/start.
 	initCtx, initCancel := context.WithTimeout(ctx, 15*time.Second)
@@ -174,13 +197,11 @@ func (r *CodexRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error
 			"version": "2.0",
 		},
 	}); err != nil {
-		conn.Close()
-		conn.WaitReader()
+		abortConn()
 		return nil, fmt.Errorf("codex initialize: %w", err)
 	}
 	if err := conn.Notify("initialized", nil); err != nil {
-		conn.Close()
-		conn.WaitReader()
+		abortConn()
 		return nil, fmt.Errorf("codex initialized: %w", err)
 	}
 
@@ -208,8 +229,7 @@ func (r *CodexRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error
 		}
 		threadRaw, err = conn.Call(initCtx, "thread/resume", resumeParams)
 		if err != nil {
-			conn.Close()
-			conn.WaitReader()
+			abortConn()
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
@@ -222,8 +242,7 @@ func (r *CodexRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error
 		threadRaw, err = conn.Call(initCtx, "thread/start", threadParams)
 	}
 	if err != nil {
-		conn.Close()
-		conn.WaitReader()
+		abortConn()
 		return nil, fmt.Errorf("codex thread start: %w", err)
 	}
 
@@ -235,13 +254,11 @@ func (r *CodexRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error
 		} `json:"thread"`
 	}
 	if err := json.Unmarshal(threadRaw, &threadResp); err != nil || threadResp.Thread.ID == "" {
-		conn.Close()
-		conn.WaitReader()
+		abortConn()
 		return nil, fmt.Errorf("codex thread start: missing thread id")
 	}
 	if req.SessionID != "" && threadResp.Thread.ID != req.SessionID {
-		conn.Close()
-		conn.WaitReader()
+		abortConn()
 		return nil, fmt.Errorf("%w: codex thread/resume returned mismatched id %s (want %s)", ErrSessionExpired, threadResp.Thread.ID, req.SessionID)
 	}
 
@@ -254,10 +271,7 @@ func (r *CodexRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error
 	handle.threadID = threadResp.Thread.ID
 	handle.stateMu.Unlock()
 
-	select {
-	case eventsCh <- Event{Kind: EventSessionInit, SessionID: threadResp.Thread.ID, Model: resolvedModel}:
-	case <-ctx.Done():
-	}
+	emit(Event{Kind: EventSessionInit, SessionID: threadResp.Thread.ID, Model: resolvedModel})
 
 	turnParams := map[string]any{
 		"threadId":       threadResp.Thread.ID,
@@ -273,8 +287,7 @@ func (r *CodexRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error
 
 	turnRaw, err := conn.Call(initCtx, "turn/start", turnParams)
 	if err != nil {
-		conn.Close()
-		conn.WaitReader()
+		abortConn()
 		return nil, fmt.Errorf("codex turn start: %w", err)
 	}
 	var turnResp struct {
@@ -287,6 +300,41 @@ func (r *CodexRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error
 		handle.activeTurnID = turnResp.Turn.ID
 		handle.stateMu.Unlock()
 	}
+
+	// Coordinate graceful turn/interrupt before killing the full process tree on cancel.
+	go func() {
+		select {
+		case <-ctx.Done():
+			conn.SnapshotTree()
+			handle.stateMu.Lock()
+			tid := handle.threadID
+			turnID := handle.activeTurnID
+			handle.stateMu.Unlock()
+			if tid != "" && turnID != "" {
+				intCtx, intCancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+				_, _ = conn.Call(intCtx, "turn/interrupt", map[string]any{
+					"threadId": tid,
+					"turnId":   turnID,
+				})
+				intCancel()
+			}
+			conn.Close()
+			procCancel()
+			conn.Kill()
+			if !conn.WaitReaderTimeout(2 * time.Second) {
+				emitFinal(Event{Kind: EventError, Err: "已取消执行"})
+				emitFinal(Event{Kind: EventDone})
+				closeEventsOnce()
+			}
+		case <-turnDoneCh:
+			if !conn.WaitReaderTimeout(500 * time.Millisecond) {
+				conn.Close()
+				procCancel()
+				conn.Kill()
+				conn.WaitReaderTimeout(2 * time.Second)
+			}
+		}
+	}()
 
 	return handle, nil
 }

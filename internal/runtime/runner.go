@@ -397,11 +397,43 @@ func startManagedProcess(
 	}, nil
 }
 
+func (p *managedProcess) snapshotTree() {
+	if p == nil {
+		return
+	}
+	p.guard.SnapshotTree(p.cmd)
+}
+
 func (p *managedProcess) killNow() {
 	if p == nil {
 		return
 	}
 	p.guard.KillNow(p.cmd)
+}
+
+// emitEventUnlessCanceled forwards streaming events while ctx is still live,
+// guaranteeing zero post-cancel event leakage (unlike an unguarded select).
+func emitEventUnlessCanceled(ctx context.Context, ch chan<- Event, ev Event) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	select {
+	case ch <- ev:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+// emitTerminalEvent delivers final cancel/error/done events reliably even after
+// ctx has been canceled, bounded so a stopped consumer cannot leak a goroutine.
+func emitTerminalEvent(ch chan<- Event, ev Event) {
+	timer := time.NewTimer(time.Second)
+	defer timer.Stop()
+	select {
+	case ch <- ev:
+	case <-timer.C:
+	}
 }
 
 func (p *managedProcess) waitAndFinish() error {
@@ -442,16 +474,16 @@ func runStreamingCLI(
 		defer close(ch)
 
 		emit := func(ev Event) {
-			select {
-			case ch <- ev:
-			case <-ctx.Done():
-			}
+			emitEventUnlessCanceled(ctx, ch, ev)
 		}
 
 		scanner := bufio.NewScanner(proc.stdout)
 		scanner.Buffer(make([]byte, 64*1024), maxLineBytes)
 		var sawError bool
 		for scanner.Scan() {
+			if ctx.Err() != nil {
+				break
+			}
 			line := bytes.TrimSpace(scanner.Bytes())
 			if len(line) == 0 {
 				continue
@@ -467,8 +499,8 @@ func runStreamingCLI(
 		waitErr := proc.waitAndFinish()
 
 		if ctx.Err() != nil {
-			emit(Event{Kind: EventError, Err: "已取消执行"})
-			emit(Event{Kind: EventDone})
+			emitTerminalEvent(ch, Event{Kind: EventError, Err: "已取消执行"})
+			emitTerminalEvent(ch, Event{Kind: EventDone})
 			return
 		}
 		if waitErr != nil && !sawError {
@@ -476,9 +508,9 @@ func runStreamingCLI(
 			if tail := proc.stderrTail.String(); tail != "" {
 				msg = fmt.Sprintf("%s: %s", msg, tail)
 			}
-			emit(Event{Kind: EventError, Err: msg})
+			emitTerminalEvent(ch, Event{Kind: EventError, Err: msg})
 		}
-		emit(Event{Kind: EventDone})
+		emitTerminalEvent(ch, Event{Kind: EventDone})
 	}()
 
 	return staticRunHandle{events: ch}, nil

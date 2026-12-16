@@ -239,16 +239,16 @@ func (r *ClaudeRunner) Run(ctx context.Context, req RunRequest) (RunHandle, erro
 		defer handle.closeStdin()
 
 		emit := func(ev Event) {
-			select {
-			case ch <- ev:
-			case <-ctx.Done():
-			}
+			emitEventUnlessCanceled(ctx, ch, ev)
 		}
 
 		scanner := bufio.NewScanner(proc.stdout)
 		scanner.Buffer(make([]byte, 64*1024), maxLineBytes)
 		var sawError bool
 		for scanner.Scan() {
+			if ctx.Err() != nil {
+				break
+			}
 			line := bytes.TrimSpace(scanner.Bytes())
 			if len(line) == 0 {
 				continue
@@ -268,8 +268,8 @@ func (r *ClaudeRunner) Run(ctx context.Context, req RunRequest) (RunHandle, erro
 		waitErr := proc.waitAndFinish()
 
 		if ctx.Err() != nil {
-			emit(Event{Kind: EventError, Err: "已取消执行"})
-			emit(Event{Kind: EventDone})
+			emitTerminalEvent(ch, Event{Kind: EventError, Err: "已取消执行"})
+			emitTerminalEvent(ch, Event{Kind: EventDone})
 			return
 		}
 		if waitErr != nil && !sawError {
@@ -277,9 +277,9 @@ func (r *ClaudeRunner) Run(ctx context.Context, req RunRequest) (RunHandle, erro
 			if tail := proc.stderrTail.String(); tail != "" {
 				msg = fmt.Sprintf("%s: %s", msg, tail)
 			}
-			emit(Event{Kind: EventError, Err: msg})
+			emitTerminalEvent(ch, Event{Kind: EventError, Err: msg})
 		}
-		emit(Event{Kind: EventDone})
+		emitTerminalEvent(ch, Event{Kind: EventDone})
 	}()
 
 	return handle, nil

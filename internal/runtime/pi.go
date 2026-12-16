@@ -224,12 +224,14 @@ func (r *PiRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) {
 
 	args := buildPiArgs(req, sessionDir, tmpPath)
 	env := sanitizeEnvForRequest(req)
-	proc, err := startManagedProcess(ctx, bin, args, req.Cwd, env, func() {
+	procCtx, procCancel := context.WithCancel(context.Background())
+	proc, err := startManagedProcess(procCtx, bin, args, req.Cwd, env, func() {
 		if tmpPath != "" {
 			_ = os.Remove(tmpPath)
 		}
 	})
 	if err != nil {
+		procCancel()
 		return nil, err
 	}
 
@@ -253,17 +255,23 @@ func (r *PiRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) {
 		if ev.Kind == EventError {
 			sawError.Store(true)
 		}
-		select {
-		case eventsCh <- ev:
-		case <-ctx.Done():
-		}
+		emitEventUnlessCanceled(ctx, eventsCh, ev)
 	}
+	emitFinal := func(ev Event) {
+		if ev.Kind == EventError {
+			sawError.Store(true)
+		}
+		emitTerminalEvent(eventsCh, ev)
+	}
+	var closeEventsOnce sync.Once
+	finishEvents := func() { closeEventsOnce.Do(func() { close(eventsCh) }) }
 
 	go func() {
 		defer close(readerDone)
-		defer close(eventsCh)
+		defer finishEvents()
 		defer handle.closeStdin()
 		defer markSettled()
+		defer procCancel()
 
 		scanner := bufio.NewScanner(proc.stdout)
 		scanner.Buffer(make([]byte, 64*1024), maxLineBytes)
@@ -299,6 +307,9 @@ func (r *PiRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) {
 				continue
 			}
 
+			if ctx.Err() != nil {
+				continue
+			}
 			if parser.HandleEvent(line, emit) {
 				sawSettled = true
 				markSettled()
@@ -309,8 +320,8 @@ func (r *PiRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) {
 
 		waitErr := proc.waitAndFinish()
 		if ctx.Err() != nil {
-			emit(Event{Kind: EventError, Err: "已取消执行"})
-			emit(Event{Kind: EventDone})
+			emitFinal(Event{Kind: EventError, Err: "已取消执行"})
+			emitFinal(Event{Kind: EventDone})
 			return
 		}
 		if waitErr != nil && !sawError.Load() && !sawSettled {
@@ -318,9 +329,9 @@ func (r *PiRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) {
 			if tail := proc.stderrTail.String(); tail != "" {
 				msg = fmt.Sprintf("%s: %s", msg, tail)
 			}
-			emit(Event{Kind: EventError, Err: msg})
+			emitFinal(Event{Kind: EventError, Err: msg})
 		}
-		emit(Event{Kind: EventDone})
+		emitFinal(Event{Kind: EventDone})
 	}()
 
 	// Query state once to capture Pi's authoritative sessionId and active model.
@@ -367,19 +378,39 @@ func (r *PiRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) {
 		case <-settledCh:
 		default:
 			handle.closeStdin()
-			<-readerDone
+			procCancel()
+			proc.killNow()
+			timer := time.NewTimer(2 * time.Second)
+			select {
+			case <-readerDone:
+				timer.Stop()
+			case <-timer.C:
+			}
 			return nil, fmt.Errorf("pi prompt: %w", promptErr)
 		}
 	}
 
-	// On cancellation, politely request abort before process-group termination escalates.
+	// On cancellation, snapshot descendants, politely request abort while stdin is
+	// still open, then force-kill the full process tree / Job Object.
 	go func() {
 		select {
 		case <-ctx.Done():
-			abortCtx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+			proc.snapshotTree()
+			abortCtx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
 			_, _ = handle.request(abortCtx, "abort", nil)
 			cancel()
 			handle.closeStdin()
+			procCancel()
+			proc.killNow()
+			timer := time.NewTimer(2 * time.Second)
+			select {
+			case <-readerDone:
+				timer.Stop()
+			case <-timer.C:
+				emitFinal(Event{Kind: EventError, Err: "已取消执行"})
+				emitFinal(Event{Kind: EventDone})
+				finishEvents()
+			}
 		case <-settledCh:
 		}
 	}()

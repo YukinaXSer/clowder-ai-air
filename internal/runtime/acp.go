@@ -265,27 +265,16 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) 
 	)
 
 	emit := func(ev Event) {
-		if ctx.Err() != nil {
-			return
-		}
 		if ev.Kind == EventError {
 			sawError.Store(true)
 		}
-		select {
-		case eventsCh <- ev:
-		case <-ctx.Done():
-		}
+		emitEventUnlessCanceled(ctx, eventsCh, ev)
 	}
 	emitFinal := func(ev Event) {
 		if ev.Kind == EventError {
 			sawError.Store(true)
 		}
-		timer := time.NewTimer(time.Second)
-		defer timer.Stop()
-		select {
-		case eventsCh <- ev:
-		case <-timer.C:
-		}
+		emitTerminalEvent(eventsCh, ev)
 	}
 
 	parser := &acpEventParser{
@@ -518,6 +507,10 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) 
 			emitFinal(Event{Kind: EventDone})
 
 		case <-ctx.Done():
+			// Snapshot the full descendant tree BEFORE sending session/cancel so
+			// Store/MSIX children (e.g. Relay's WindowsApps\pwsh.EXE -> PING.EXE)
+			// remain tracked even if the agent kills intermediate shells mid-grace.
+			conn.SnapshotTree()
 			// Send ACP session/cancel while stdin is still open so compliant CLIs can
 			// abort active turns and child tools cleanly before process tree termination.
 			_ = conn.Notify("session/cancel", map[string]any{"sessionId": meta.SessionID})
@@ -1344,10 +1337,7 @@ func probeACPModels(ctx context.Context, binary string, args []string, extraEnv 
 	if err != nil {
 		return probedModelsResult{}, false
 	}
-	defer func() {
-		conn.Close()
-		conn.WaitReader()
-	}()
+	defer closeJSONRPCProbe(conn, cancel)
 
 	if _, err := conn.Call(tctx, "initialize", map[string]any{
 		"protocolVersion":    1,
