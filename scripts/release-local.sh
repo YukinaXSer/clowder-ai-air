@@ -1,0 +1,394 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Fast single-machine multi-platform release script for Clowder AI (macOS host).
+# Builds all 19 release assets locally in ~1-2 minutes:
+#   - 6 CLI archives + checksums.txt (darwin/linux/windows x arm64/amd64)
+#   - macOS desktop .dmg + .sha256 (arm64 + amd64)
+#   - Windows desktop .zip + NSIS -installer.exe + .sha256 (amd64)
+#   - Linux desktop .tar.gz + .sha256 + .deb + .rpm (amd64, purego)
+# Never modifies or restarts the developer's locally installed clowder / .app.
+
+usage() {
+  cat <<'EOF'
+Usage:
+  scripts/release-local.sh <vX.Y.Z> [options]
+
+Options:
+  --dry-run                  Build and verify all 19 assets locally without committing, tagging, pushing, or publishing
+  --skip-tests               Skip pre-release Go & web unit tests
+  --skip-bump                Skip bumping static version metadata files & committing (use current HEAD)
+  --repo <owner/repo>        GitHub repository (default: derived from git remote 'origin')
+  --win-smoke-host <host>    Optional SSH Windows host (e.g. ggb) to run live static-UI smoke test on clowder.exe
+  --win-smoke-jump <host>    Optional SSH ProxyJump host (e.g. shanghaigo) for --win-smoke-host
+  -h, --help                 Show this help
+EOF
+}
+
+if [ $# -lt 1 ]; then
+  usage >&2
+  exit 1
+fi
+
+TAG=""
+DRY_RUN=0
+SKIP_TESTS=0
+SKIP_BUMP=0
+REPO=""
+WIN_SMOKE_HOST=""
+WIN_SMOKE_JUMP=""
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    --dry-run)
+      DRY_RUN=1
+      shift
+      ;;
+    --skip-tests)
+      SKIP_TESTS=1
+      shift
+      ;;
+    --skip-bump)
+      SKIP_BUMP=1
+      shift
+      ;;
+    --repo)
+      REPO="${2:?--repo requires owner/repo}"
+      shift 2
+      ;;
+    --win-smoke-host)
+      WIN_SMOKE_HOST="${2:?--win-smoke-host requires SSH host}"
+      shift 2
+      ;;
+    --win-smoke-jump)
+      WIN_SMOKE_JUMP="${2:?--win-smoke-jump requires jump host}"
+      shift 2
+      ;;
+    -*)
+      echo "Unknown option: $1" >&2
+      usage >&2
+      exit 1
+      ;;
+    *)
+      if [ -z "${TAG}" ]; then
+        TAG="$1"
+        shift
+      else
+        echo "Unexpected argument: $1" >&2
+        usage >&2
+        exit 1
+      fi
+      ;;
+  esac
+done
+
+if [[ ! "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]]; then
+  echo "Invalid release tag '${TAG}' (expected vX.Y.Z)" >&2
+  exit 1
+fi
+APP_VER="${TAG#v}"
+BASE_VER="$(echo "${APP_VER}" | sed -E 's/^([0-9]+\.[0-9]+\.[0-9]+).*/\1/')"
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "${ROOT}"
+
+if [ "$(uname -s)" != "Darwin" ]; then
+  echo "scripts/release-local.sh is designed to run on macOS (for native macOS .dmg + cross-compiled Windows/Linux)." >&2
+  exit 1
+fi
+
+# Resolve toolchains.
+GOPATH_BIN="$(go env GOPATH)/bin"
+export PATH="${GOPATH_BIN}:/opt/homebrew/bin:/usr/local/bin:${PATH}"
+
+for tool in go pnpm zip tar shasum makensis wails3; do
+  if ! command -v "${tool}" >/dev/null 2>&1; then
+    echo "Missing required tool '${tool}' in PATH." >&2
+    case "${tool}" in
+      makensis) echo "  Install with: brew install makensis" >&2 ;;
+      wails3)   echo "  Install with: go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0" >&2 ;;
+    esac
+    exit 1
+  fi
+done
+if [ "${DRY_RUN}" -eq 0 ] && ! command -v gh >/dev/null 2>&1; then
+  echo "Missing required tool 'gh' (GitHub CLI) for publishing release." >&2
+  exit 1
+fi
+
+if [ -z "${REPO}" ]; then
+  ORIGIN_URL="$(git remote get-url origin 2>/dev/null || true)"
+  REPO="$(echo "${ORIGIN_URL}" | sed -E 's#^(https?://github\.com/|git@github\.com:)##; s#\.git$##')"
+fi
+if [ "${DRY_RUN}" -eq 0 ] && [ -z "${REPO}" ]; then
+  echo "Unable to derive GitHub owner/repo from origin remote; pass --repo owner/repo." >&2
+  exit 1
+fi
+
+if [ "${DRY_RUN}" -eq 0 ]; then
+  if [ -n "$(git status --porcelain)" ]; then
+    echo "Working tree is not clean. Commit or stash changes before releasing." >&2
+    git status -s >&2
+    exit 1
+  fi
+  CUR_BRANCH="$(git branch --show-current)"
+  if [ "${CUR_BRANCH}" != "Clowder-L" ]; then
+    echo "Refusing to publish from branch '${CUR_BRANCH}' (expected 'Clowder-L')." >&2
+    exit 1
+  fi
+  if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+    echo "Tag '${TAG}' already exists locally." >&2
+    exit 1
+  fi
+fi
+
+START_TS="$(date +%s)"
+log_step() {
+  local elapsed=$(( $(date +%s) - START_TS ))
+  printf '\n[%02ds] ==> %s\n' "${elapsed}" "$1"
+}
+
+WV2_BOOTSTRAPPER="build/desktop/windows/nsis/MicrosoftEdgeWebview2Setup.exe"
+HAD_WV2=0
+if [ -f "${WV2_BOOTSTRAPPER}" ]; then
+  HAD_WV2=1
+fi
+cleanup() {
+  if [ "${HAD_WV2}" -eq 0 ] && [ -f "${WV2_BOOTSTRAPPER}" ]; then
+    rm -f "${WV2_BOOTSTRAPPER}"
+  fi
+}
+trap cleanup EXIT
+
+# 1. Pre-release tests
+if [ "${SKIP_TESTS}" -eq 0 ]; then
+  log_step "Running pre-release tests (Go + Windows cross-compile + Web)"
+  make test
+  (cd web && pnpm test)
+fi
+
+# 2. Bump static version metadata (5 files) and commit on Clowder-L
+if [ "${DRY_RUN}" -eq 0 ] && [ "${SKIP_BUMP}" -eq 0 ]; then
+  log_step "Bumping static version metadata to ${BASE_VER}"
+  python3 - "${BASE_VER}" <<'PY'
+import json, re, sys
+from pathlib import Path
+
+ver = sys.argv[1]
+
+# 1) build/desktop/windows/info.json
+p = Path("build/desktop/windows/info.json")
+s = p.read_text(encoding="utf-8")
+s = re.sub(r'("(?:file_version|product_version|FileVersion|ProductVersion)"\s*:\s*")[^"]+(")', rf'\g<1>{ver}\g<2>', s)
+p.write_text(s, encoding="utf-8")
+
+# 2) build/desktop/windows/nsis/project.nsi & wails_tools.nsh
+for rel in ("build/desktop/windows/nsis/project.nsi", "build/desktop/windows/nsis/wails_tools.nsh"):
+    fp = Path(rel)
+    txt = fp.read_text(encoding="utf-8")
+    txt = re.sub(r'(!define\s+INFO_PRODUCTVERSION\s+")[^"]+(")', rf'\g<1>{ver}\g<2>', txt)
+    fp.write_text(txt, encoding="utf-8")
+
+# 3) build/desktop/windows/wails.exe.manifest
+mp = Path("build/desktop/windows/wails.exe.manifest")
+mtxt = mp.read_text(encoding="utf-8")
+mtxt = re.sub(r'(name="com\.clowder-ai\.desktop"\s+version=")[^"]+(")', rf'\g<1>{ver}.0\g<2>', mtxt)
+mp.write_text(mtxt, encoding="utf-8")
+
+# 4) web/package.json
+wp = Path("web/package.json")
+wtxt = wp.read_text(encoding="utf-8")
+wtxt = re.sub(r'("version"\s*:\s*")[^"]+(")', rf'\g<1>{ver}\g<2>', wtxt, count=1)
+wp.write_text(wtxt, encoding="utf-8")
+PY
+
+  if [ -n "$(git status --porcelain)" ]; then
+    git add \
+      build/desktop/windows/info.json \
+      build/desktop/windows/nsis/project.nsi \
+      build/desktop/windows/nsis/wails_tools.nsh \
+      build/desktop/windows/wails.exe.manifest \
+      web/package.json
+    git commit -m "chore(release): bump static version metadata to ${BASE_VER}"
+  fi
+fi
+
+SHORT_SHA="$(git rev-parse --short=7 HEAD)"
+BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+LDFLAGS="-s -w -X main.version=${TAG} -X main.commit=${SHORT_SHA} -X main.buildDate=${BUILD_DATE}"
+OUT_DIR="${ROOT}/dist/release-${TAG}"
+rm -rf "${OUT_DIR}"
+mkdir -p "${OUT_DIR}"
+
+# 3. Build embedded web UI once
+log_step "Building embedded web UI"
+make build-web
+
+# 4. Build 6 CLI archives + checksums.txt
+log_step "Cross-compiling 6 CLI binaries (darwin/linux/windows x arm64/amd64)"
+for target in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64 windows/amd64 windows/arm64; do
+  GOOS="${target%/*}"
+  GOARCH="${target#*/}"
+  STAGE="${OUT_DIR}/stage_${GOOS}_${GOARCH}"
+  mkdir -p "${STAGE}"
+  if [ "${GOOS}" = "windows" ]; then
+    BIN_NAME="clowder.exe"
+  else
+    BIN_NAME="clowder"
+  fi
+  CGO_ENABLED=0 GOOS="${GOOS}" GOARCH="${GOARCH}" \
+    go build -trimpath -ldflags "${LDFLAGS}" -o "${STAGE}/${BIN_NAME}" ./cmd/clowder
+  chmod 0755 "${STAGE}/${BIN_NAME}"
+  if [ "${GOOS}" = "windows" ]; then
+    (cd "${STAGE}" && zip -q "${OUT_DIR}/clowder_${TAG}_${GOOS}_${GOARCH}.zip" "${BIN_NAME}")
+  else
+    tar -C "${STAGE}" -czf "${OUT_DIR}/clowder_${TAG}_${GOOS}_${GOARCH}.tar.gz" "${BIN_NAME}"
+  fi
+  rm -rf "${STAGE}"
+done
+(cd "${OUT_DIR}" && shasum -a 256 clowder_*.tar.gz clowder_*.zip > checksums.txt)
+
+# 5. Build macOS desktop apps (arm64 + amd64)
+log_step "Packaging macOS desktop apps (arm64 + amd64)"
+for ARCH in arm64 amd64; do
+  make desktop-macos SKIP_WEB_BUILD=1 VERSION="${TAG}" APP_VERSION="${BASE_VER}" COMMIT="${SHORT_SHA}" MAC_ARCH="${ARCH}"
+  DMG_NAME="Clowder-AI_${TAG}_darwin_${ARCH}.dmg"
+  mv "bin/Clowder-AI-darwin-${ARCH}.dmg" "${OUT_DIR}/${DMG_NAME}"
+  (cd "${OUT_DIR}" && shasum -a 256 "${DMG_NAME}" > "${DMG_NAME}.sha256")
+done
+
+# 6. Build Windows desktop (.zip + NSIS -installer.exe)
+log_step "Packaging Windows desktop app (.zip + NSIS installer .exe)"
+wails3 generate webview2bootstrapper -dir build/desktop/windows/nsis
+make desktop-windows SKIP_WEB_BUILD=1 WAILS3="$(command -v wails3)" VERSION="${TAG}" APP_VERSION="${BASE_VER}" COMMIT="${SHORT_SHA}" WIN_ARCH="amd64"
+WIN_ZIP="Clowder-AI_${TAG}_windows_amd64.zip"
+WIN_EXE="Clowder-AI_${TAG}_windows_amd64-installer.exe"
+mv "bin/Clowder-AI-windows-amd64.zip" "${OUT_DIR}/${WIN_ZIP}"
+mv "bin/Clowder-AI-windows-amd64-installer.exe" "${OUT_DIR}/${WIN_EXE}"
+(cd "${OUT_DIR}" && shasum -a 256 "${WIN_ZIP}" > "${WIN_ZIP}.sha256" && shasum -a 256 "${WIN_EXE}" > "${WIN_EXE}.sha256")
+
+# 7. Build Linux desktop (.tar.gz + .deb + .rpm, purego)
+log_step "Packaging Linux desktop app (.tar.gz + .deb + .rpm)"
+make desktop-linux SKIP_WEB_BUILD=1 WAILS3="$(command -v wails3)" VERSION="${TAG}" APP_VERSION="${BASE_VER}" COMMIT="${SHORT_SHA}" LINUX_ARCH="amd64"
+LIN_TAR="Clowder-AI_${TAG}_linux_amd64.tar.gz"
+LIN_DEB="Clowder-AI_${TAG}_linux_amd64.deb"
+LIN_RPM="Clowder-AI_${TAG}_linux_amd64.rpm"
+mv "bin/Clowder-AI-linux-amd64.tar.gz" "${OUT_DIR}/${LIN_TAR}"
+mv "bin/Clowder-AI-linux-amd64.deb" "${OUT_DIR}/${LIN_DEB}"
+mv "bin/Clowder-AI-linux-amd64.rpm" "${OUT_DIR}/${LIN_RPM}"
+(cd "${OUT_DIR}" && shasum -a 256 "${LIN_TAR}" > "${LIN_TAR}.sha256")
+
+# 8. Optional Windows live smoke test on a remote Windows host (e.g. ggb)
+if [ -n "${WIN_SMOKE_HOST}" ]; then
+  log_step "Running live Windows static-UI smoke test on ${WIN_SMOKE_HOST}"
+  SSH_ARGS=()
+  SCP_ARGS=()
+  if [ -n "${WIN_SMOKE_JUMP}" ]; then
+    SSH_ARGS+=(-J "${WIN_SMOKE_JUMP}")
+    SCP_ARGS+=(-o "ProxyJump=${WIN_SMOKE_JUMP}")
+  fi
+  REMOTE_EXE="C:/Users/CPCli/AppData/Local/Temp/clowder-smoke-${TAG}.exe"
+  scp "${SCP_ARGS[@]}" "bin/windows-amd64/clowder.exe" "${WIN_SMOKE_HOST}:${REMOTE_EXE}"
+  PS_SMOKE='
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$ErrorActionPreference = "Stop"
+$ProgressPreference = "SilentlyContinue"
+$exe = "C:\Users\CPCli\AppData\Local\Temp\clowder-smoke-'"${TAG}"'.exe"
+$smokeDir = "C:\Users\CPCli\AppData\Local\Temp\clowder-smoke-'"${TAG}"'"
+Remove-Item -Recurse -Force $smokeDir -ErrorAction SilentlyContinue
+New-Item -ItemType Directory -Force -Path $smokeDir | Out-Null
+$db = Join-Path $smokeDir "smoke.db"
+$port = 18394
+$proc = Start-Process -FilePath $exe -ArgumentList @("serve", "--addr", "127.0.0.1:$port", "--data", $db) -PassThru -WindowStyle Hidden
+try {
+  $ready = $false
+  for ($i = 0; $i -lt 30; $i++) {
+    Start-Sleep -Milliseconds 300
+    try {
+      $h = Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:$port/api/v1/health" -TimeoutSec 2
+      if ($h.StatusCode -eq 200) { $ready = $true; break }
+    } catch {}
+  }
+  if (-not $ready) { throw "clowder.exe serve failed health check on Windows" }
+  $root = Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:$port/" -TimeoutSec 5
+  if ($root.Content -notmatch "src=""(/assets/[^""]+\.js)""") { throw "index.html missing bundled JS asset tag" }
+  $jsPath = $Matches[1]
+  $js = Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:$port$jsPath" -TimeoutSec 5
+  $jsCT = [string]$js.Headers["Content-Type"]
+  if ($js.StatusCode -ne 200 -or $jsCT -match "text/html") { throw "Invalid JS Content-Type: $jsCT" }
+  Write-Output "WINDOWS_SMOKE_OK $jsPath ($jsCT)"
+} finally {
+  if ($proc -and -not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
+  Start-Sleep -Milliseconds 300
+  Remove-Item -Recurse -Force $smokeDir -ErrorAction SilentlyContinue
+  Remove-Item -Force $exe -ErrorAction SilentlyContinue
+}
+'
+  ENC="$(python3 -c 'import base64,sys; print(base64.b64encode(sys.argv[1].encode("utf-16le")).decode())' "${PS_SMOKE}")"
+  ssh "${SSH_ARGS[@]}" "${WIN_SMOKE_HOST}" "powershell -NoProfile -EncodedCommand ${ENC}"
+fi
+
+# 9. Verify all 19 release assets exist and are non-empty
+log_step "Verifying all 19 release assets in ${OUT_DIR}"
+EXPECTED_ASSETS=(
+  "checksums.txt"
+  "clowder_${TAG}_darwin_amd64.tar.gz"
+  "clowder_${TAG}_darwin_arm64.tar.gz"
+  "clowder_${TAG}_linux_amd64.tar.gz"
+  "clowder_${TAG}_linux_arm64.tar.gz"
+  "clowder_${TAG}_windows_amd64.zip"
+  "clowder_${TAG}_windows_arm64.zip"
+  "Clowder-AI_${TAG}_darwin_amd64.dmg"
+  "Clowder-AI_${TAG}_darwin_amd64.dmg.sha256"
+  "Clowder-AI_${TAG}_darwin_arm64.dmg"
+  "Clowder-AI_${TAG}_darwin_arm64.dmg.sha256"
+  "Clowder-AI_${TAG}_windows_amd64.zip"
+  "Clowder-AI_${TAG}_windows_amd64.zip.sha256"
+  "Clowder-AI_${TAG}_windows_amd64-installer.exe"
+  "Clowder-AI_${TAG}_windows_amd64-installer.exe.sha256"
+  "Clowder-AI_${TAG}_linux_amd64.tar.gz"
+  "Clowder-AI_${TAG}_linux_amd64.tar.gz.sha256"
+  "Clowder-AI_${TAG}_linux_amd64.deb"
+  "Clowder-AI_${TAG}_linux_amd64.rpm"
+)
+
+ASSET_PATHS=()
+for name in "${EXPECTED_ASSETS[@]}"; do
+  fp="${OUT_DIR}/${name}"
+  if [ ! -s "${fp}" ]; then
+    echo "Missing or empty release asset: ${fp}" >&2
+    exit 1
+  fi
+  ASSET_PATHS+=("${fp}")
+done
+ls -lh "${OUT_DIR}"
+
+if [ "${DRY_RUN}" -eq 1 ]; then
+  TOTAL_SEC=$(( $(date +%s) - START_TS ))
+  echo ""
+  echo "DRY RUN SUCCESS: built and verified all ${#ASSET_PATHS[@]} assets for ${TAG} in ${TOTAL_SEC}s (${OUT_DIR})"
+  exit 0
+fi
+
+# 10. Tag, push branch + tag, and publish GitHub Release atomically
+log_step "Tagging ${TAG}, pushing to origin, and publishing GitHub Release (${REPO})"
+git tag -a "${TAG}" -m "Release ${TAG}"
+git push origin Clowder-L
+git push origin "${TAG}"
+
+if gh release view "${TAG}" -R "${REPO}" >/dev/null 2>&1; then
+  gh release upload "${TAG}" "${ASSET_PATHS[@]}" --clobber -R "${REPO}"
+else
+  gh release create "${TAG}" "${ASSET_PATHS[@]}" \
+    -R "${REPO}" \
+    --title "Clowder AI ${TAG}" \
+    --generate-notes
+fi
+
+TOTAL_SEC=$(( $(date +%s) - START_TS ))
+echo ""
+echo "RELEASE PUBLISHED: ${TAG} (${#ASSET_PATHS[@]} assets) in ${TOTAL_SEC}s -> https://github.com/${REPO}/releases/tag/${TAG}"

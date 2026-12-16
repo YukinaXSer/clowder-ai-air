@@ -1,13 +1,13 @@
 name: Release
 
+# Releases are built & published locally via `scripts/release-local.sh` (`make release-local TAG=vX.Y.Z`)
+# in ~1-2 minutes on macOS (arm64/amd64 + Windows + Linux + all CLI binaries).
+# Keep workflow_dispatch here as a manual cloud fallback without racing local tag pushes.
 on:
-  push:
-    tags:
-      - "v*"
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v2.0.0)"
+        description: "Release tag (e.g. v2.0.6)"
         required: true
         type: string
 

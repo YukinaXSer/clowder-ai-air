@@ -1,4 +1,4 @@
-.PHONY: test test-windows-compile build build-web install run dev desktop-macos install-desktop-macos desktop-windows desktop-linux
+.PHONY: test test-windows-compile build build-web install run dev desktop-macos install-desktop-macos desktop-windows desktop-linux release-local
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 APP_VERSION ?= $(shell echo "$(VERSION)" | grep -Eo '^[vV]?[0-9]+\.[0-9]+\.[0-9]+' | sed 's/^[vV]//' | grep . || echo 2.0.0)
@@ -6,7 +6,7 @@ COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo none)
 DATE    ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 LDFLAGS := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.buildDate=$(DATE)
 INSTALL_DIR ?= $(HOME)/.local/bin
-WAILS3  ?= go run github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
+WAILS3  ?= $(or $(shell command -v wails3 2>/dev/null),$(wildcard $(shell go env GOPATH)/bin/wails3),go run github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0)
 SKIP_WEB_BUILD ?= 0
 WEB_BUILD_DEP := $(if $(filter 1 true yes,$(SKIP_WEB_BUILD)),,build-web)
 HOST_ARCH := $(shell go env GOARCH)
@@ -101,12 +101,19 @@ desktop-windows: $(WEB_BUILD_DEP)
 		SKIP_WV2=""; \
 		if [ ! -f build/desktop/windows/nsis/MicrosoftEdgeWebview2Setup.exe ]; then SKIP_WV2="-DWAILS_SKIP_WEBVIEW2"; fi; \
 		ARCH_UPPER=$$(echo "$(WIN_ARCH)" | tr 'a-z' 'A-Z'); \
-		ROOT_DIR=$$(cygpath -w "$$(pwd)" 2>/dev/null || pwd -W 2>/dev/null | tr '/' '\\' || pwd); \
+		case "$$(uname -s 2>/dev/null || echo Windows)" in \
+			MINGW*|MSYS*|CYGWIN*|Windows*) \
+				ROOT_DIR=$$(cygpath -w "$$(pwd)" 2>/dev/null || pwd -W 2>/dev/null | tr '/' '\\' || pwd); \
+				SEP="\\";; \
+			*) \
+				ROOT_DIR="$$(pwd)"; \
+				SEP="/";; \
+		esac; \
 		"$$MAKENSIS_BIN" $$SKIP_WV2 \
 			-DINFO_PRODUCTVERSION="$(APP_VERSION)" \
-			-DARG_WAILS_$${ARCH_UPPER}_BINARY="$$ROOT_DIR\\bin\\windows-$(WIN_ARCH)\\clowder-desktop.exe" \
-			-DARG_CLI_BINARY="$$ROOT_DIR\\bin\\windows-$(WIN_ARCH)\\clowder.exe" \
-			-DARG_OUTFILE="$$ROOT_DIR\\bin\\Clowder-AI-windows-$(WIN_ARCH)-installer.exe" \
+			-DARG_WAILS_$${ARCH_UPPER}_BINARY="$${ROOT_DIR}$${SEP}bin$${SEP}windows-$(WIN_ARCH)$${SEP}clowder-desktop.exe" \
+			-DARG_CLI_BINARY="$${ROOT_DIR}$${SEP}bin$${SEP}windows-$(WIN_ARCH)$${SEP}clowder.exe" \
+			-DARG_OUTFILE="$${ROOT_DIR}$${SEP}bin$${SEP}Clowder-AI-windows-$(WIN_ARCH)-installer.exe" \
 			build/desktop/windows/nsis/project.nsi && \
 		echo "Built bin/Clowder-AI-windows-$(WIN_ARCH)-installer.exe"; \
 	else \
@@ -130,3 +137,9 @@ desktop-linux: $(WEB_BUILD_DEP)
 	$(WAILS3) tool package -format deb -name "Clowder-AI-linux-$(LINUX_ARCH)" -config bin/linux/nfpm.yaml -out bin
 	$(WAILS3) tool package -format rpm -name "Clowder-AI-linux-$(LINUX_ARCH)" -config bin/linux/nfpm.yaml -out bin
 	@echo "Built bin/Clowder-AI-linux-$(LINUX_ARCH).tar.gz, .deb and .rpm"
+
+# Fast single-machine local multi-platform release (macOS + Windows + Linux + 6 CLI binaries -> GitHub Release).
+# Usage: make release-local TAG=v2.0.6 [FLAGS="--dry-run --win-smoke-host ggb"]
+release-local:
+	@test -n "$(TAG)" || (echo "usage: make release-local TAG=v2.0.6 [FLAGS='--dry-run']" >&2; exit 1)
+	bash scripts/release-local.sh "$(TAG)" $(FLAGS)
