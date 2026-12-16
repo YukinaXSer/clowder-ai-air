@@ -29,6 +29,9 @@ type ACPRunner struct {
 	// ConfigOptions optionally applies extra ACP session config options by ID
 	// (e.g. {"permission": "unrestricted"} for Relay ACP) when advertised.
 	ConfigOptions map[string]string
+	// ResolveDefaultModel optionally selects a fallback model ID when req.Model is empty
+	// (e.g. routing DeepSeek DSH to `deepseek-account` when signed into Desktop without DEEPSEEK_API_KEY).
+	ResolveDefaultModel func(meta acpSessionMeta) string
 	// InitTimeout optionally overrides the ACP initialize/session handshake timeout (default 30s).
 	InitTimeout time.Duration
 }
@@ -424,8 +427,12 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) 
 	sessionMu.Unlock()
 
 	// 3. Apply mode, config options, model & reasoning effort when requested, and resolve effective session model.
+	reqModel := strings.TrimSpace(req.Model)
+	if reqModel == "" && r.ResolveDefaultModel != nil {
+		reqModel = strings.TrimSpace(r.ResolveDefaultModel(meta))
+	}
 	cfgCtx, cfgCancel := context.WithTimeout(ctx, 10*time.Second)
-	normalizedModel := applyACPSessionOptions(cfgCtx, conn, meta, r.Mode, req.Model, req.ReasoningEffort, r.ConfigOptions)
+	normalizedModel := applyACPSessionOptions(cfgCtx, conn, meta, r.Mode, reqModel, req.ReasoningEffort, r.ConfigOptions)
 	cfgCancel()
 
 	resolvedModel := normalizedModel

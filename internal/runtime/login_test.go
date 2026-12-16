@@ -274,18 +274,28 @@ func TestCheckPiKimiOpenCodeDeepSeekGeminiAuth(t *testing.T) {
 	if st := checkDeepSeekAuth(context.Background(), ""); st.State != AuthStateLoggedOut {
 		t.Fatalf("empty dsh dir should be logged_out, got %+v", st)
 	}
-	// Browser-session and platform-grant tokens under records: do NOT provide DEEPSEEK_API_KEY
-	// for dsh's default deepseek-official route and must remain logged_out.
+	// Browser-session secret and anonymous device ID under records: do NOT represent
+	// a signed-in DeepSeek account and must remain logged_out.
 	_ = os.WriteFile(filepath.Join(dshDir, ".credentials.yaml"), []byte(
-		"version: 1\nrecords:\n  client-connection/browser-session:\n    payload:\n      secret: s\n  deepseek-account-platform/default:\n    payload:\n      token: secret-tok\nrefs:\n  MAGPIE_GATEWAY_KEY: gw-key\n",
+		"version: 1\nrecords:\n  client-connection/browser-session:\n    payload:\n      secret: s\n  deepseek-account-platform/device:\n    payload:\n      id: dev-123\n  deepseek-account-platform/default:\n    payload:\n      token: \"\"\nrefs:\n  MAGPIE_GATEWAY_KEY: gw-key\n",
 	), 0o600)
 	if st := checkDeepSeekAuth(context.Background(), ""); st.State != AuthStateLoggedOut {
-		t.Fatalf("dsh credentials.yaml without DEEPSEEK_API_KEY should be logged_out, got %+v", st)
+		t.Fatalf("dsh credentials.yaml without API key or account grant token should be logged_out, got %+v", st)
+	}
+	// Signed-in DeepSeek Harness Desktop account grant under records.deepseek-account-platform/default
+	// must be detected as logged_in (while ExtractDSHAPIKeyFromCredentialsYAML still ignores it).
+	accountGrantYAML := "version: 1\nrecords:\n  client-connection/browser-session:\n    payload:\n      secret: s\n  deepseek-account-platform/device:\n    payload:\n      id: dev-123\n  deepseek-account-platform/default:\n    kind: grant\n    payload:\n      version: 1\n      token: secret-tok\n      issuer: https://api.deepseek.com\nrefs:\n  MAGPIE_GATEWAY_KEY: gw-key\n"
+	_ = os.WriteFile(filepath.Join(dshDir, ".credentials.yaml"), []byte(accountGrantYAML), 0o600)
+	if ExtractDSHAPIKeyFromCredentialsYAML([]byte(accountGrantYAML)) != "" {
+		t.Fatalf("ExtractDSHAPIKeyFromCredentialsYAML must not treat desktop account grant as API key")
+	}
+	if st := checkDeepSeekAuth(context.Background(), ""); st.State != AuthStateLoggedIn || st.Account != "DeepSeek 账号" {
+		t.Fatalf("dsh credentials.yaml with desktop account grant should be logged_in, got %+v", st)
 	}
 	_ = os.WriteFile(filepath.Join(dshDir, ".credentials.yaml"), []byte(
 		"version: 1\nrefs:\n  DEEPSEEK_API_KEY: sk-dsh-real-key\n",
 	), 0o600)
-	if st := checkDeepSeekAuth(context.Background(), ""); st.State != AuthStateLoggedIn {
+	if st := checkDeepSeekAuth(context.Background(), ""); st.State != AuthStateLoggedIn || st.Account != "DEEPSEEK_API_KEY" {
 		t.Fatalf("dsh credentials.yaml with refs.DEEPSEEK_API_KEY should be logged_in, got %+v", st)
 	}
 

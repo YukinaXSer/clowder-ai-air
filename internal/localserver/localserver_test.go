@@ -92,13 +92,14 @@ func TestStartSkipsUnauthenticatedDeepSeekDSH(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(binDir, "dsh"+ext), []byte(stub), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// Credentials file has only platform grant + browser session, no DEEPSEEK_API_KEY.
+	// Credentials file has only browser session + anonymous device ID (no DEEPSEEK_API_KEY
+	// and no desktop account login grant token).
 	dshDir := filepath.Join(homeDir, ".dsh")
 	if err := os.MkdirAll(dshDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	_ = os.WriteFile(filepath.Join(dshDir, ".credentials.yaml"), []byte(
-		"version: 1\nrecords:\n  deepseek-account-platform/default:\n    payload:\n      token: platform-only\n",
+		"version: 1\nrecords:\n  client-connection/browser-session:\n    payload:\n      secret: s\n  deepseek-account-platform/device:\n    payload:\n      id: dev-123\n",
 	), 0o600)
 
 	t.Setenv("PATH", binDir)
