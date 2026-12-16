@@ -134,6 +134,6 @@ func printCLIToolsHelp(out io.Writer) {
 用法:
   clowder cli [status] [--json]           检测全部内置 CLI 当前版本、安装来源与最新版本
   clowder cli update <id> [--json]        按原安装方式升级指定 CLI（如 claude / codex / deepseek）
-  clowder cli update --all [--json]       串行升级全部有新版本的 CLI
+  clowder cli update --all [--json]       升级全部有新版本的 CLI（不同包管理器并行、同类排队）
 `)
 }

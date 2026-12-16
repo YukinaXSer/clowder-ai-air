@@ -86,7 +86,7 @@ type BatchFailure struct {
 	Error string `json:"error"`
 }
 
-// BatchStatus tracks an in-progress or recently completed serial "Update All" run.
+// BatchStatus tracks an in-progress or recently completed "Update All" run.
 type BatchStatus struct {
 	Running      bool           `json:"running"`
 	Total        int            `json:"total"`
@@ -136,9 +136,10 @@ type Manager struct {
 	checkedAt string
 	batch     *BatchStatus
 
-	// upgradeMu serializes actual package-manager / self-updater executions so
-	// concurrent npm/brew upgrades never collide on locks or shims.
-	upgradeMu sync.Mutex
+	// locks serializes upgrades that share the same package manager / prefix
+	// (e.g. brew, winget, or npm with the same global prefix) while allowing
+	// independent managers and vendor self-updaters to upgrade in parallel.
+	locks keyedLocker
 
 	// Test / override seams
 	resolveBinFn   func(sp Spec) (string, bool)
@@ -438,6 +439,8 @@ func (m *Manager) defaultFetchLatest(ctx context.Context, sp Spec, plan *Install
 }
 
 // UpdateOne upgrades a single built-in CLI in place using its detected package manager or self-updater.
+// Independent package managers and vendor self-updaters run in parallel; upgrades sharing the same
+// package manager / prefix queue automatically with visible status updates.
 // When force is false and topics are currently running on that CLI, it returns *WorkingTopicsError.
 func (m *Manager) UpdateOne(ctx context.Context, id string, force bool) (CLIStatus, error) {
 	sp, ok := m.specByID[id]
@@ -451,24 +454,23 @@ func (m *Manager) UpdateOne(ctx context.Context, id string, force bool) (CLIStat
 		}
 	}
 
-	// Serialize all upgrades so npm/brew/self updaters never clash.
-	m.upgradeMu.Lock()
-	defer m.upgradeMu.Unlock()
-
-	return m.runUpgradeLocked(ctx, sp)
+	return m.runUpgrade(ctx, sp)
 }
 
-// UpdateAll upgrades all currently updatable CLIs strictly one at a time.
+// UpdateAll upgrades all currently updatable CLIs concurrently across independent package managers
+// (while serializing CLIs that share the same package manager / prefix lock).
 // When force is false, CLIs currently running in active topics are skipped and reported in Batch.Skipped.
 func (m *Manager) UpdateAll(ctx context.Context, force bool) Snapshot {
-	m.upgradeMu.Lock()
-	defer m.upgradeMu.Unlock()
-
 	var targets []Spec
 	m.mu.Lock()
+	if m.batch != nil && m.batch.Running {
+		snap := m.buildSnapshotLocked(nil)
+		m.mu.Unlock()
+		return snap
+	}
 	for _, sp := range m.specs {
 		st := m.items[sp.ID]
-		if st.Installed && st.UpdateAvailable {
+		if st.Installed && st.UpdateAvailable && st.State != "updating" && st.State != "verifying" {
 			targets = append(targets, sp)
 		}
 	}
@@ -477,59 +479,65 @@ func (m *Manager) UpdateAll(ctx context.Context, force bool) Snapshot {
 		return m.Snapshot(ctx)
 	}
 	m.batch = &BatchStatus{
-		Running: true,
-		Total:   len(targets),
-		Done:    0,
+		Running:      true,
+		Total:        len(targets),
+		Done:         0,
+		CurrentID:    targets[0].ID,
+		CurrentLabel: targets[0].Label,
 	}
 	m.mu.Unlock()
 	m.emitChange(ctx)
 
+	var wg sync.WaitGroup
 	for _, sp := range targets {
-		if ctx.Err() != nil {
-			break
-		}
-		m.mu.Lock()
-		if m.batch != nil {
-			m.batch.CurrentID = sp.ID
-			m.batch.CurrentLabel = sp.Label
-		}
-		m.mu.Unlock()
-		m.emitChange(ctx)
-
-		if !force && m.workingFn != nil {
-			if wt := m.workingFn(ctx)[sp.ID]; len(wt) > 0 {
+		wg.Add(1)
+		go func(spec Spec) {
+			defer wg.Done()
+			if ctx.Err() != nil {
 				m.mu.Lock()
 				if m.batch != nil {
-					m.batch.Skipped = append(m.batch.Skipped, fmt.Sprintf("%s（%d 个话题干活中）", sp.Label, len(wt)))
 					m.batch.Done++
 				}
 				m.mu.Unlock()
-				m.emitChange(ctx)
-				continue
+				return
 			}
-		}
-
-		before := m.getItem(sp.ID).Version
-		after, err := m.runUpgradeLocked(ctx, sp)
-
-		m.mu.Lock()
-		if m.batch != nil {
-			if err != nil {
-				m.batch.Failed = append(m.batch.Failed, BatchFailure{
-					ID:    sp.ID,
-					Label: sp.Label,
-					Error: err.Error(),
-				})
-			} else if after.Version != "" && before != "" && after.Version != before {
-				m.batch.Changed = append(m.batch.Changed, fmt.Sprintf("%s %s → %s", sp.Label, before, after.Version))
-			} else {
-				m.batch.Changed = append(m.batch.Changed, sp.Label)
+			if !force && m.workingFn != nil {
+				if wt := m.workingFn(ctx)[spec.ID]; len(wt) > 0 {
+					m.mu.Lock()
+					if m.batch != nil {
+						m.batch.Skipped = append(m.batch.Skipped, fmt.Sprintf("%s（%d 个话题干活中）", spec.Label, len(wt)))
+						m.batch.Done++
+					}
+					m.mu.Unlock()
+					m.emitChange(ctx)
+					return
+				}
 			}
-			m.batch.Done++
-		}
-		m.mu.Unlock()
-		m.emitChange(ctx)
+
+			before := m.getItem(spec.ID).Version
+			after, err := m.runUpgrade(ctx, spec)
+
+			m.mu.Lock()
+			if m.batch != nil {
+				if err != nil {
+					m.batch.Failed = append(m.batch.Failed, BatchFailure{
+						ID:    spec.ID,
+						Label: spec.Label,
+						Error: err.Error(),
+					})
+				} else if after.Version != "" && before != "" && after.Version != before {
+					m.batch.Changed = append(m.batch.Changed, fmt.Sprintf("%s %s → %s", spec.Label, before, after.Version))
+				} else {
+					m.batch.Changed = append(m.batch.Changed, spec.Label)
+				}
+				m.batch.Done++
+				m.refreshBatchCurrentLocked()
+			}
+			m.mu.Unlock()
+			m.emitChange(ctx)
+		}(sp)
 	}
+	wg.Wait()
 
 	m.mu.Lock()
 	if m.batch != nil {
@@ -547,7 +555,60 @@ func (m *Manager) UpdateAll(ctx context.Context, force bool) Snapshot {
 	return snap
 }
 
-func (m *Manager) runUpgradeLocked(ctx context.Context, sp Spec) (CLIStatus, error) {
+func (m *Manager) refreshBatchCurrentLocked() {
+	if m.batch == nil {
+		return
+	}
+	for _, sp := range m.specs {
+		st := m.items[sp.ID]
+		if st.State == "updating" || st.State == "verifying" {
+			m.batch.CurrentID = sp.ID
+			m.batch.CurrentLabel = sp.Label
+			return
+		}
+	}
+	m.batch.CurrentID = ""
+	m.batch.CurrentLabel = ""
+}
+
+func upgradeLockKey(cliID string, plan *InstallPlan) string {
+	if plan == nil {
+		return "self:" + cliID
+	}
+	switch plan.Via {
+	case "self", "":
+		return "self:" + cliID
+	case "npm", "pnpm", "bun":
+		p := strings.ToLower(strings.TrimSpace(filepath.ToSlash(plan.Prefix)))
+		if p == "" {
+			return plan.Via
+		}
+		return plan.Via + ":" + p
+	case "brew", "winget", "uv", "pipx":
+		return plan.Via
+	default:
+		return plan.Via + ":" + cliID
+	}
+}
+
+func (m *Manager) runUpgrade(ctx context.Context, sp Spec) (CLIStatus, error) {
+	// Atomically claim this CLI so duplicate clicks don't launch concurrent runs,
+	// and surface immediate UI feedback before waiting on any package-manager lock.
+	m.mu.Lock()
+	cur := m.items[sp.ID]
+	if cur.State == "updating" || cur.State == "verifying" {
+		m.mu.Unlock()
+		return cur, nil
+	}
+	beforeVer := cur.Version
+	cur.State = "updating"
+	cur.Step = "准备升级…"
+	cur.Error = ""
+	cur.ErrorOutput = ""
+	m.items[sp.ID] = cur
+	m.mu.Unlock()
+	m.emitChange(ctx)
+
 	bin, ok := m.resolveBinFn(sp)
 	if !ok || strings.TrimSpace(bin) == "" {
 		err := fmt.Errorf("未检测到本机已安装的 %s", sp.Label)
@@ -556,7 +617,6 @@ func (m *Manager) runUpgradeLocked(ctx context.Context, sp Spec) (CLIStatus, err
 		return m.getItem(sp.ID), err
 	}
 
-	beforeVer := m.getItem(sp.ID).Version
 	realPath, plan := m.detectPlanFn(ctx, sp, bin, beforeVer)
 	if realPath == "" {
 		realPath = bin
@@ -581,6 +641,35 @@ func (m *Manager) runUpgradeLocked(ctx context.Context, sp Spec) (CLIStatus, err
 		}
 	}
 
+	lockKey := upgradeLockKey(sp.ID, plan)
+	unlock, acquired := m.locks.tryLock(lockKey)
+	if !acquired {
+		m.mu.Lock()
+		st := m.items[sp.ID]
+		st.Installed = true
+		st.Path = bin
+		st.RealPath = realPath
+		st.Via = plan.Via
+		st.ViaLabel = plan.ViaLabel
+		st.Command = plan.CommandString()
+		st.State = "updating"
+		st.Step = "等待同类升级完成…"
+		st.Error = ""
+		st.ErrorOutput = ""
+		m.items[sp.ID] = st
+		m.mu.Unlock()
+		m.emitChange(ctx)
+
+		var lockErr error
+		unlock, lockErr = m.locks.lock(ctx, lockKey)
+		if lockErr != nil {
+			m.setItemError(sp.ID, "升级已取消", "")
+			m.emitChange(ctx)
+			return m.getItem(sp.ID), lockErr
+		}
+	}
+	defer unlock()
+
 	m.mu.Lock()
 	st := m.items[sp.ID]
 	st.Installed = true
@@ -603,7 +692,11 @@ func (m *Manager) runUpgradeLocked(ctx context.Context, sp Spec) (CLIStatus, err
 	env := buildUpgradeEnv(plan)
 	out, err := m.runCmdFn(uctx, cmdArgs, env)
 	if err == nil && len(plan.ReshimCmd) > 0 {
-		_, _ = m.runCmdFn(uctx, plan.ReshimCmd, env)
+		reshimKey := "reshim:" + strings.ToLower(filepath.Base(plan.ReshimCmd[0]))
+		if unlockReshim, rErr := m.locks.lock(uctx, reshimKey); rErr == nil {
+			_, _ = m.runCmdFn(uctx, plan.ReshimCmd, env)
+			unlockReshim()
+		}
 	}
 
 	// Verify step
@@ -774,6 +867,47 @@ func binaryStamp(realPath string) string {
 		}
 	}
 	return fmt.Sprintf("%s|%d|%d|%s%s", realPath, st.Size(), st.ModTime().UnixNano(), goruntime.GOOS, extra)
+}
+
+// ---- keyed per-manager lock ----
+
+type keyedLocker struct {
+	mu    sync.Mutex
+	locks map[string]chan struct{}
+}
+
+func (l *keyedLocker) get(key string) chan struct{} {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.locks == nil {
+		l.locks = map[string]chan struct{}{}
+	}
+	ch := l.locks[key]
+	if ch == nil {
+		ch = make(chan struct{}, 1)
+		l.locks[key] = ch
+	}
+	return ch
+}
+
+func (l *keyedLocker) tryLock(key string) (func(), bool) {
+	ch := l.get(key)
+	select {
+	case ch <- struct{}{}:
+		return func() { <-ch }, true
+	default:
+		return nil, false
+	}
+}
+
+func (l *keyedLocker) lock(ctx context.Context, key string) (func(), error) {
+	ch := l.get(key)
+	select {
+	case ch <- struct{}{}:
+		return func() { <-ch }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 // ---- single-flight TTL memo ----

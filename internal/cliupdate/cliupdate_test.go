@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	goruntime "runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -292,23 +293,28 @@ func TestManagerCheckAndSingleUpgradeWithWorkingGuard(t *testing.T) {
 	}
 }
 
-func TestManagerUpdateAllSerialAndSkipWorking(t *testing.T) {
+func TestManagerUpdateAllParallelAcrossManagersAndSerialWithinSame(t *testing.T) {
+	var verMu sync.Mutex
 	vers := map[string]string{
 		"claude":   "2.1.341",
 		"codex":    "0.177.1",
+		"pi":       "1.9.1",
 		"deepseek": "1.4.2",
 	}
 	latests := map[string]string{
 		"claude":   "2.1.348",
 		"codex":    "0.179.0",
+		"pi":       "1.10.0",
 		"deepseek": "1.5.0",
 	}
-	var inFlight atomic.Int32
-	var maxConcurrent atomic.Int32
+	var totalInFlight, totalMax atomic.Int32
+	var npmInFlight, npmMax atomic.Int32
+	var sawWaitingStep atomic.Bool
 
 	specs := []Spec{
 		{ID: "claude", Label: "Claude Code", Binary: "claude", InstallHint: "claude"},
 		{ID: "codex", Label: "Codex", Binary: "codex", InstallHint: "codex"},
+		{ID: "pi", Label: "Pi", Binary: "pi", InstallHint: "pi"},
 		{ID: "deepseek", Label: "DeepSeek (DSH)", Binary: "dsh", InstallHint: "dsh"},
 	}
 	mgr := NewManager(Options{
@@ -318,45 +324,90 @@ func TestManagerUpdateAllSerialAndSkipWorking(t *testing.T) {
 				"codex": {{TopicID: "t1", Title: "正在跑实验"}},
 			}
 		},
+		OnChange: func(snap Snapshot) {
+			for _, c := range snap.CLIs {
+				if strings.Contains(c.Step, "等待同类升级完成") {
+					sawWaitingStep.Store(true)
+				}
+			}
+		},
 	})
 	mgr.resolveBinFn = func(sp Spec) (string, bool) { return "/fake/" + sp.ID, true }
 	mgr.detectPlanFn = func(_ context.Context, sp Spec, bin, _ string) (string, *InstallPlan) {
-		return bin, &InstallPlan{Via: "self", ViaLabel: "官方安装", Pkg: sp.ID, Cmd: []string{sp.Binary, "update"}}
+		switch sp.ID {
+		case "claude":
+			return bin, &InstallPlan{Via: "winget", ViaLabel: "WinGet", Pkg: "Anthropic.ClaudeCode", Cmd: []string{"winget", "upgrade", "claude"}}
+		case "pi", "deepseek":
+			return bin, &InstallPlan{Via: "npm", ViaLabel: "npm · mise", Pkg: sp.ID, Prefix: "/mise/node", Cmd: []string{"npm", "install", sp.ID}}
+		default:
+			return bin, &InstallPlan{Via: "self", ViaLabel: "官方安装", Pkg: sp.ID, Cmd: []string{sp.Binary, "update"}}
+		}
 	}
 	mgr.probeVersionFn = func(_ context.Context, bin string, _ []string) (string, int, error) {
 		id := filepath.Base(bin)
-		return vers[id], 0, nil
+		verMu.Lock()
+		v := vers[id]
+		verMu.Unlock()
+		return v, 0, nil
 	}
 	mgr.latestFn = func(_ context.Context, sp Spec, _ *InstallPlan) (string, error) {
 		return latests[sp.ID], nil
 	}
 	mgr.runCmdFn = func(_ context.Context, cmd []string, _ []string) ([]byte, error) {
-		cur := inFlight.Add(1)
-		if cur > maxConcurrent.Load() {
-			maxConcurrent.Store(cur)
+		cur := totalInFlight.Add(1)
+		for {
+			prev := totalMax.Load()
+			if cur <= prev || totalMax.CompareAndSwap(prev, cur) {
+				break
+			}
 		}
-		time.Sleep(15 * time.Millisecond)
-		defer inFlight.Add(-1)
-		if cmd[0] == "dsh" {
+		defer totalInFlight.Add(-1)
+
+		isNPM := cmd[0] == "npm"
+		if isNPM {
+			nc := npmInFlight.Add(1)
+			for {
+				prev := npmMax.Load()
+				if nc <= prev || npmMax.CompareAndSwap(prev, nc) {
+					break
+				}
+			}
+			defer npmInFlight.Add(-1)
+		}
+
+		time.Sleep(45 * time.Millisecond)
+
+		target := cmd[len(cmd)-1]
+		if target == "deepseek" {
 			return []byte("npm error ETIMEDOUT\nregistry unreachable"), errors.New("exit status 1")
 		}
-		if cmd[0] == "claude" {
+		verMu.Lock()
+		if target == "claude" {
 			vers["claude"] = "2.1.348"
+		} else if target == "pi" {
+			vers["pi"] = "1.10.0"
 		}
+		verMu.Unlock()
 		return []byte("ok"), nil
 	}
 
 	mgr.CheckAll(context.Background(), true)
 	snap := mgr.UpdateAll(context.Background(), false)
 
-	if maxConcurrent.Load() > 1 {
-		t.Fatalf("UpdateAll ran concurrently: max=%d", maxConcurrent.Load())
+	if totalMax.Load() < 2 {
+		t.Fatalf("expected independent package managers (winget + npm) to upgrade in parallel, maxConcurrent=%d", totalMax.Load())
+	}
+	if npmMax.Load() > 1 {
+		t.Fatalf("same npm prefix upgrades overlapped: npmMax=%d", npmMax.Load())
+	}
+	if !sawWaitingStep.Load() {
+		t.Fatalf("expected queued same-manager CLI to publish waiting step status")
 	}
 	if snap.Batch == nil || snap.Batch.Running {
 		t.Fatalf("expected completed batch, got %+v", snap.Batch)
 	}
-	if len(snap.Batch.Changed) != 1 || !strings.Contains(snap.Batch.Changed[0], "2.1.341 → 2.1.348") {
-		t.Fatalf("batch.Changed = %+v", snap.Batch.Changed)
+	if len(snap.Batch.Changed) != 2 {
+		t.Fatalf("batch.Changed = %+v, want 2 (claude + pi)", snap.Batch.Changed)
 	}
 	if len(snap.Batch.Skipped) != 1 || !strings.Contains(snap.Batch.Skipped[0], "Codex") {
 		t.Fatalf("batch.Skipped = %+v", snap.Batch.Skipped)

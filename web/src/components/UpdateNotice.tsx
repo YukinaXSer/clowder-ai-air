@@ -57,9 +57,9 @@ export function UpdateNotice({ onOpenCLISettings }: UpdateNoticeProps) {
 
   const cliSnap = cliUpdate.snapshot;
   const clis = cliSnap.clis ?? [];
-  const busyCLI = clis.find((c) => c.state === "updating" || c.state === "verifying");
+  const busyCLIs = clis.filter((c) => c.state === "updating" || c.state === "verifying");
   const batchRunning = Boolean(cliSnap.batch?.running);
-  const cliBusy = batchRunning || Boolean(busyCLI);
+  const cliBusy = batchRunning || busyCLIs.length > 0;
   const updatableCLIs = clis.filter((c) => c.installed && c.updateAvailable);
   const showCLIPill =
     cliBusy || (cliSnap.autoCheck && updatableCLIs.length > 0 && !cliUpdate.dismissed);
@@ -104,10 +104,17 @@ export function UpdateNotice({ onOpenCLISettings }: UpdateNoticeProps) {
 
   let cliLabel = "";
   if (batchRunning && cliSnap.batch) {
-    const idx = Math.min(cliSnap.batch.done + 1, Math.max(1, cliSnap.batch.total));
-    cliLabel = `正在升级 ${cliSnap.batch.currentLabel || "CLI"} (${idx}/${Math.max(1, cliSnap.batch.total)})…`;
-  } else if (busyCLI) {
-    cliLabel = `正在升级 ${busyCLI.label}…`;
+    const total = Math.max(1, cliSnap.batch.total);
+    if (busyCLIs.length > 1) {
+      cliLabel = `正在并行升级 ${busyCLIs.length} 个 CLI（${cliSnap.batch.done}/${total}）…`;
+    } else {
+      const idx = Math.min(cliSnap.batch.done + 1, total);
+      cliLabel = `正在升级 ${busyCLIs[0]?.label || cliSnap.batch.currentLabel || "CLI"} (${idx}/${total})…`;
+    }
+  } else if (busyCLIs.length > 1) {
+    cliLabel = `正在并行升级 ${busyCLIs.length} 个 CLI…`;
+  } else if (busyCLIs.length === 1) {
+    cliLabel = `正在升级 ${busyCLIs[0].label}…`;
   } else if (updatableCLIs.length === 1) {
     const only = updatableCLIs[0];
     cliLabel = only.latest ? `${only.label} 有新版本 ${only.latest}` : `${only.label} 有新版本`;

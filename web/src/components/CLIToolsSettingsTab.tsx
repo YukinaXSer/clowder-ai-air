@@ -54,9 +54,11 @@ export function CLIToolsSettingsTab({
     void fetchCLIUpdatesOnce();
   }, []);
 
-  const anyBusy =
-    Boolean(snapshot.batch?.running) ||
-    clis.some((c) => c.state === "updating" || c.state === "verifying");
+  const busyCLIs = useMemo(
+    () => clis.filter((c) => c.state === "updating" || c.state === "verifying"),
+    [clis],
+  );
+  const anyBusy = Boolean(snapshot.batch?.running) || busyCLIs.length > 0;
 
   useEffect(() => {
     if (prevBusyRef.current && !anyBusy) {
@@ -180,15 +182,26 @@ export function CLIToolsSettingsTab({
               <div className="cli-summary-line is-blue">
                 <RefreshCw size={13} className="cli-spin" />
                 <span>
-                  正在串行升级 {batch.currentLabel || "CLI"}（
-                  {Math.min(batch.done + 1, Math.max(1, batch.total))}/{Math.max(1, batch.total)}）
+                  {busyCLIs.length > 1
+                    ? `正在并行升级 ${busyCLIs.map((c) => c.label).join("、")}（已完成 ${batch.done}/${Math.max(1, batch.total)}）`
+                    : `正在升级 ${busyCLIs[0]?.label || batch.currentLabel || "CLI"}（${Math.min(batch.done + 1, Math.max(1, batch.total))}/${Math.max(1, batch.total)}）`}
                 </span>
               </div>
               <div className="cli-progress-track">
                 <div
                   className="cli-progress-fill"
                   style={{
-                    width: `${Math.max(12, Math.round(((batch.done + 0.5) / Math.max(1, batch.total)) * 100))}%`,
+                    width: `${Math.min(
+                      96,
+                      Math.max(
+                        12,
+                        Math.round(
+                          ((batch.done + Math.max(1, busyCLIs.length) * 0.5) /
+                            Math.max(1, batch.total)) *
+                            100,
+                        ),
+                      ),
+                    )}%`,
                   }}
                 />
               </div>
