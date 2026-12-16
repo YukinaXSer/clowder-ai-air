@@ -20,6 +20,7 @@ import (
 	"github.com/liu-zhengdong/clowder-ai/internal/handoff"
 	"github.com/liu-zhengdong/clowder-ai/internal/library"
 	"github.com/liu-zhengdong/clowder-ai/internal/netproxy"
+	"github.com/liu-zhengdong/clowder-ai/internal/procutil"
 	"github.com/liu-zhengdong/clowder-ai/internal/runtime"
 	"github.com/liu-zhengdong/clowder-ai/internal/server"
 	"github.com/liu-zhengdong/clowder-ai/internal/store"
@@ -155,7 +156,11 @@ func WriteState(dataPath string, st State) error {
 	if err := os.WriteFile(tmp, b, 0o644); err != nil {
 		return err
 	}
-	return os.Rename(tmp, p)
+	if err := procutil.RenameWithRetry(tmp, p); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 // RemoveStateIfOwner deletes server.json if it still belongs to pid.

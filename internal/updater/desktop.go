@@ -418,7 +418,9 @@ func BuildAndInstallDesktopFromSource(opts DesktopSourceOptions) error {
 			return fmt.Errorf("替换 %s 失败: %w", opts.Install.Path, err)
 		}
 		if opts.CLIBinPath != "" && opts.Install.CLIBinPath != "" && !sameCleanPath(opts.CLIBinPath, opts.Install.CLIBinPath) {
-			_ = ReplaceFileAtomic(opts.Install.CLIBinPath, opts.CLIBinPath)
+			if err := ReplaceFileAtomic(opts.Install.CLIBinPath, opts.CLIBinPath); err != nil {
+				return fmt.Errorf("同步更新同目录 CLI %s 失败: %w", opts.Install.CLIBinPath, err)
+			}
 		}
 		if opts.Out != nil {
 			fmt.Fprintf(opts.Out, "已同步更新桌面版至 %s（%s）\n", ver, opts.Install.Path)
@@ -449,7 +451,9 @@ func BuildAndInstallDesktopFromSource(opts DesktopSourceOptions) error {
 			return fmt.Errorf("替换 %s 失败（若需权限请检查目录写权限）: %w", opts.Install.Path, err)
 		}
 		if opts.CLIBinPath != "" && opts.Install.CLIBinPath != "" && !sameCleanPath(opts.CLIBinPath, opts.Install.CLIBinPath) {
-			_ = ReplaceFileAtomic(opts.Install.CLIBinPath, opts.CLIBinPath)
+			if err := ReplaceFileAtomic(opts.Install.CLIBinPath, opts.CLIBinPath); err != nil {
+				return fmt.Errorf("同步更新同目录 CLI %s 失败: %w", opts.Install.CLIBinPath, err)
+			}
 		}
 		if opts.Out != nil {
 			fmt.Fprintf(opts.Out, "已同步更新桌面版至 %s（%s）\n", ver, opts.Install.Path)
@@ -574,7 +578,9 @@ func installDesktopFromZip(zipPath string, install *DesktopInstall) error {
 		return err
 	}
 	if cliExtracted != "" && install.CLIBinPath != "" {
-		_ = ReplaceFileAtomic(install.CLIBinPath, cliExtracted)
+		if err := ReplaceFileAtomic(install.CLIBinPath, cliExtracted); err != nil {
+			return fmt.Errorf("同步更新同目录 CLI %s 失败: %w", install.CLIBinPath, err)
+		}
 	}
 	return nil
 }
@@ -633,7 +639,9 @@ func installDesktopFromTarGz(archivePath string, install *DesktopInstall) error 
 		return err
 	}
 	if cliExtracted != "" && install.CLIBinPath != "" {
-		_ = ReplaceFileAtomic(install.CLIBinPath, cliExtracted)
+		if err := ReplaceFileAtomic(install.CLIBinPath, cliExtracted); err != nil {
+			return fmt.Errorf("同步更新同目录 CLI %s 失败: %w", install.CLIBinPath, err)
+		}
 	}
 	return nil
 }
@@ -699,10 +707,14 @@ func ReplaceMacAppBundleAtomic(targetAppPath, newAppPath string) error {
 }
 
 // ReplaceFileAtomic writes newFilePath to a fresh inode in targetPath's directory
-// and renames it atomically (handling Windows locked .exe via .old swap).
+// and renames it atomically (handling Windows running .exe via multi-slot `.clowder-old/`
+// retirement and transient lock retry).
 func ReplaceFileAtomic(targetPath, newFilePath string) error {
 	dir := filepath.Dir(targetPath)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
+		if os.IsPermission(err) {
+			return fmt.Errorf("目录 %s 无写入权限（若安装在 Program Files 等系统目录，请以管理员身份运行或迁至用户目录）: %w", dir, err)
+		}
 		return err
 	}
 	src, err := os.Open(newFilePath)
@@ -713,6 +725,9 @@ func ReplaceFileAtomic(targetPath, newFilePath string) error {
 
 	tmp, err := os.CreateTemp(dir, ".clowder-update-*")
 	if err != nil {
+		if os.IsPermission(err) {
+			return fmt.Errorf("目录 %s 无写入权限（若安装在 Program Files 等系统目录，请以管理员身份运行或迁至用户目录）: %w", dir, err)
+		}
 		return err
 	}
 	tmpPath := tmp.Name()
@@ -740,29 +755,30 @@ func ReplaceFileAtomic(targetPath, newFilePath string) error {
 	}
 
 	if runtime.GOOS == "windows" {
-		oldPath := targetPath + ".old"
-		_ = os.Remove(oldPath)
-		hadOld := false
+		var retiredPath string
 		if _, statErr := os.Stat(targetPath); statErr == nil {
-			if err := os.Rename(targetPath, oldPath); err != nil {
+			retiredPath, err = RetireWindowsBinary(targetPath)
+			if err != nil {
 				return err
 			}
-			hadOld = true
+		} else {
+			CleanRetiredWindowsFiles(dir, filepath.Base(targetPath))
 		}
-		if err := os.Rename(tmpPath, targetPath); err != nil {
-			if hadOld {
-				_ = os.Rename(oldPath, targetPath)
+		if err := procutil.RenameWithRetry(tmpPath, targetPath); err != nil {
+			if retiredPath != "" {
+				_ = procutil.RenameWithRetry(retiredPath, targetPath)
 			}
 			return err
 		}
 		cleanup = false
-		if hadOld {
-			_ = os.Remove(oldPath)
+		if retiredPath != "" {
+			_ = os.Remove(retiredPath)
+			_ = os.Remove(filepath.Join(dir, retiredDirName)) // succeeds only when empty
 		}
 		return nil
 	}
 
-	if err := os.Rename(tmpPath, targetPath); err != nil {
+	if err := procutil.RenameWithRetry(tmpPath, targetPath); err != nil {
 		return err
 	}
 	cleanup = false
@@ -929,17 +945,17 @@ func windowsRelaunchScript(pid, delaySec int, exePath string) string {
 	)
 }
 
-// RemoveRetiredWindowsBinaries best-effort cleans `.old` files left behind when
-// ReplaceFileAtomic swapped running Windows executables in place.
+// RemoveRetiredWindowsBinaries best-effort cleans `.clowder-old/` slots and legacy
+// `.old` files left behind when ReplaceFileAtomic swapped running Windows executables.
 func RemoveRetiredWindowsBinaries(install *DesktopInstall) {
 	if install == nil || install.Kind != DesktopKindWinDir {
 		return
 	}
 	if strings.TrimSpace(install.Path) != "" {
-		_ = os.Remove(install.Path + ".old")
+		CleanRetiredWindowsFiles(filepath.Dir(install.Path), filepath.Base(install.Path))
 	}
 	if strings.TrimSpace(install.CLIBinPath) != "" {
-		_ = os.Remove(install.CLIBinPath + ".old")
+		CleanRetiredWindowsFiles(filepath.Dir(install.CLIBinPath), filepath.Base(install.CLIBinPath))
 	}
 }
 

@@ -11,6 +11,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/liu-zhengdong/clowder-ai/internal/procutil"
 )
 
 // ExtensionID is the deterministic Chromium extension ID derived from the RSA
@@ -130,7 +132,11 @@ func Write(dir, serverURL string) error {
 		if err := os.WriteFile(tmp, data, 0o644); err != nil {
 			return err
 		}
-		return os.Rename(tmp, dst)
+		if err := procutil.RenameWithRetry(tmp, dst); err != nil {
+			_ = os.Remove(tmp)
+			return err
+		}
+		return nil
 	})
 }
 

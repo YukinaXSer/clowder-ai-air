@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/liu-zhengdong/clowder-ai/internal/procutil"
 )
 
 // Manager owns all reads, writes, and synchronization for one Clowder Library directory.
@@ -1057,7 +1059,11 @@ func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
 		_ = os.Remove(tmpName)
 		return err
 	}
-	return os.Rename(tmpName, path)
+	if err := procutil.RenameWithRetry(tmpName, path); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return nil
 }
 
 func (m *Manager) backupFile(path string) error {

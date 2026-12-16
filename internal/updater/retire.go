@@ -9,7 +9,10 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"time"
+
+	"github.com/liu-zhengdong/clowder-ai/internal/procutil"
 )
 
 const (
@@ -46,6 +49,75 @@ func pickRetiredSlot(dir string) string {
 		}
 	}
 	return filepath.Join(dir, fmt.Sprintf("%d-%d", os.Getpid(), time.Now().UnixNano()))
+}
+
+// RetireWindowsBinary moves an existing Windows binary (which may still be executing)
+// into a fresh, non-colliding slot under a sibling `.clowder-old/` directory on the same
+// volume. Unlike a fixed `<exe>.old` path, multiple consecutive updates before restart
+// never collide with a still-locked previous generation, and any unlocked older slots
+// (including legacy `<exe>.old` files) are opportunistically swept away.
+func RetireWindowsBinary(targetPath string) (string, error) {
+	dir := filepath.Dir(targetPath)
+	base := filepath.Base(targetPath)
+	CleanRetiredWindowsFiles(dir, base)
+
+	retireDir := filepath.Join(dir, retiredDirName)
+	if err := os.MkdirAll(retireDir, 0o755); err != nil {
+		return "", err
+	}
+	dst := pickRetiredFileSlot(retireDir, base)
+	if err := procutil.RenameWithRetry(targetPath, dst); err != nil {
+		return "", err
+	}
+	return dst, nil
+}
+
+func pickRetiredFileSlot(retireDir, base string) string {
+	for n := range retiredSlots {
+		p := filepath.Join(retireDir, fmt.Sprintf("%s.%d.old", base, n))
+		if _, err := os.Lstat(p); errors.Is(err, os.ErrNotExist) {
+			return p
+		}
+	}
+	return filepath.Join(retireDir, fmt.Sprintf("%s.%d-%d.old", base, os.Getpid(), time.Now().UnixNano()))
+}
+
+// CleanRetiredWindowsFiles best-effort removes unlocked retired binaries from
+// `<dir>/.clowder-old/` as well as legacy `<dir>/<name>.old` files left by older
+// updaters. Locked files (still held by running processes) are silently skipped,
+// and `.clowder-old/` is removed once empty.
+func CleanRetiredWindowsFiles(dir string, legacyNames ...string) {
+	if strings.TrimSpace(dir) == "" {
+		return
+	}
+	for _, name := range legacyNames {
+		name = strings.TrimSpace(name)
+		if name != "" {
+			_ = os.Remove(filepath.Join(dir, name+".old"))
+		}
+	}
+	// Also sweep any legacy *.exe.old directly in dir when no explicit names were passed.
+	if len(legacyNames) == 0 {
+		if entries, err := os.ReadDir(dir); err == nil {
+			for _, e := range entries {
+				if !e.IsDir() && strings.HasSuffix(strings.ToLower(e.Name()), ".exe.old") {
+					_ = os.Remove(filepath.Join(dir, e.Name()))
+				}
+			}
+		}
+	}
+	retireDir := filepath.Join(dir, retiredDirName)
+	entries, err := os.ReadDir(retireDir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		_ = os.Remove(filepath.Join(retireDir, e.Name()))
+	}
+	_ = os.Remove(retireDir) // succeeds only when empty
 }
 
 // RemoveRetiredMacApps removes any bundles in `.clowder-old/` next to appPath that no
