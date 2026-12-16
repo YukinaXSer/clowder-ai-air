@@ -1,5 +1,23 @@
 [
   {
+    "version": "2.0.10",
+    "date": "2026-12-16",
+    "items": [
+      {
+        "category": "feature",
+        "text": "原生优先接入 **DeepSeek Harness 桌面版**（macOS / Windows）：直接自动发现并调用桌面版内置 ACP 运行时，无需单独安装 Node.js 或全局 `dsh` CLI；同步将桌面版 DeepSeek 账号登录态纳入鉴权检测，未配置 `DEEPSEEK_API_KEY` 时自动将默认模型路由至 `deepseek-account` 分组，并在「CLI 工具」页免冷启动展示桌面版版本号与「桌面版内置」来源标签。"
+      },
+      {
+        "category": "fix",
+        "text": "修复 ACP 协议对分组模型目录（`SessionConfigSelectGroup`）的解析遗漏，完整展示 DeepSeek Harness 等客户端按供应商分组的实时模型与思考深度档位，并支持按裸模型名或 `provider/model` 自动映射。"
+      },
+      {
+        "category": "fix",
+        "text": "修复 Windows 桌面端自动更新卡在重启阶段及后台服务退出阻塞问题：清理无热交接平台的停机阻塞路径，加固新版本拉起衔接，并按平台如实展示更新重启提示文案。"
+      }
+    ]
+  },
+  {
     "version": "2.0.9",
     "date": "2026-12-16",
     "items": [
