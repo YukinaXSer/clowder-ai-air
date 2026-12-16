@@ -349,8 +349,9 @@ jobs:
             exit 1
           fi
           NOTES_PATH="release-notes.md"
-          BASE_DL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}"
-          cat > "${NOTES_PATH}" <<EOF
+          if [ -n "${RELEASE_NOTES}" ]; then
+            BASE_DL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}"
+            cat > "${NOTES_PATH}" <<EOF
           ### 桌面客户端下载
 
           | 平台 | 安装包 | 说明 |
@@ -365,12 +366,13 @@ jobs:
 
           ${RELEASE_NOTES}
           EOF
-          sed -i 's/^          //' "${NOTES_PATH}"
+            sed -i 's/^          //' "${NOTES_PATH}"
+          else
+            node scripts/gen-changelog.mjs --release-notes "${TAG}" --repo "${GITHUB_REPOSITORY}" --strict > "${NOTES_PATH}"
+          fi
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" "${files[@]}" --clobber
-            if [ -n "${RELEASE_NOTES}" ]; then
-              gh release edit "${TAG}" --title "Clowder AI ${TAG}" --notes-file "${NOTES_PATH}"
-            fi
+            gh release edit "${TAG}" --title "Clowder AI ${TAG}" --notes-file "${NOTES_PATH}"
           else
             gh release create "${TAG}" "${files[@]}" \
               --title "Clowder AI ${TAG}" \

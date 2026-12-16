@@ -15,9 +15,9 @@ Usage:
   scripts/release-local.sh <vX.Y.Z> [options]
 
 Options:
-  --notes-file <path>        Markdown file containing Chinese release notes (### 新功能 / ### 改进 / ### 修复)
-  --notes <markdown>         Inline Markdown release notes (alternative to --notes-file)
-  --render-notes-only        Render and validate the full release body (with download table) to stdout and exit
+  --notes-file <path>        Optional Markdown override (defaults to reading <vX.Y.Z> from changelog.json)
+  --notes <markdown>         Optional inline Markdown override (defaults to changelog.json)
+  --render-notes-only        Render and validate the full release body (from changelog.json or override) to stdout and exit
   --dry-run                  Build and verify all 19 assets locally without committing, tagging, pushing, or publishing
   --skip-tests               Skip pre-release Go & web unit tests
   --skip-bump                Skip bumping static version metadata files & committing (use current HEAD)
@@ -147,27 +147,38 @@ if [ -z "${REPO}" ]; then
 fi
 
 # Assemble and strictly validate user-facing Chinese release notes (HeiNote style:
-# desktop download table + ### 新功能 / ### 改进 / ### 修复; never bare "Full Changelog").
+# reads changelog.json via scripts/gen-changelog.mjs by default, or accepts --notes-file/--notes override).
 RENDERED_NOTES_TMP=""
 prepare_release_notes() {
-  local raw=""
   if [ -n "${NOTES_FILE}" ] && [ -n "${NOTES_INLINE}" ]; then
     echo "Specify only one of --notes-file or --notes." >&2
     exit 1
   fi
+
+  RENDERED_NOTES_TMP="$(mktemp "${TMPDIR:-/tmp}/clowder-release-notes-${TAG}.XXXXXX.md")"
+
+  if [ -z "${NOTES_FILE}" ] && [ -z "${NOTES_INLINE}" ]; then
+    if ! command -v node >/dev/null 2>&1; then
+      echo "Missing required tool 'node' to render release notes from changelog.json." >&2
+      exit 1
+    fi
+    node scripts/gen-changelog.mjs --release-notes "${TAG}" --repo "${REPO}" --strict > "${RENDERED_NOTES_TMP}"
+    return 0
+  fi
+
+  local raw=""
   if [ -n "${NOTES_FILE}" ]; then
     if [ ! -f "${NOTES_FILE}" ]; then
       echo "Release notes file not found: ${NOTES_FILE}" >&2
       exit 1
     fi
     raw="$(cat "${NOTES_FILE}")"
-  elif [ -n "${NOTES_INLINE}" ]; then
+  else
     raw="${NOTES_INLINE}"
   fi
 
   if [ -z "$(printf '%s' "${raw}" | tr -d '[:space:]')" ]; then
-    echo "Release notes are required (use --notes-file <path> or --notes <markdown>)." >&2
-    echo "Format: concrete Chinese sections under ### 新功能 / ### 改进 / ### 修复 (do not use bare Full Changelog)." >&2
+    echo "Release notes cannot be empty. Update changelog.json or pass concrete Chinese notes." >&2
     exit 1
   fi
 
@@ -186,7 +197,6 @@ prepare_release_notes() {
     exit 1
   fi
 
-  RENDERED_NOTES_TMP="$(mktemp "${TMPDIR:-/tmp}/clowder-release-notes-${TAG}.XXXXXX.md")"
   local base_dl="https://github.com/${REPO}/releases/download/${TAG}"
   if printf '%s' "${raw}" | grep -q '^### 桌面客户端下载'; then
     printf '%s\n' "${raw}" > "${RENDERED_NOTES_TMP}"

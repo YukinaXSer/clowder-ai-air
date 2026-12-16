@@ -1,0 +1,60 @@
+[
+  {
+    "version": "2.0.5",
+    "date": "2026-12-16",
+    "items": [
+      {
+        "category": "feature",
+        "text": "Windows 启动与扫描本机 CLI 时实时读取注册表最新用户/系统 `Path` 及常见版本管理器环境变量（`NVM_SYMLINK`、`NVM_HOME`、`PNPM_HOME`、`VOLTA_HOME`、`FNM_DIR`、`BUN_INSTALL`、`NPM_CONFIG_PREFIX`）并合并进进程 `PATH`，无需重启系统即可扫出并运行新安装的 CLI 及 `.cmd` 垫片（零子进程、不弹黑窗）。"
+      },
+      {
+        "category": "feature",
+        "text": "macOS / Linux 桌面端同步支持登录 shell `PATH` 探测，修复双击 `.app` 启动时因未继承终端 `~/.zshrc` / `~/.zprofile` 路径而漏扫 CLI 的问题。"
+      },
+      {
+        "category": "improvement",
+        "text": "扩展全平台本机 CLI 目录发现：新增解析 `~/.npmrc` 自定义全局 `prefix`（覆盖如 `D:\\nodejs\\node_global`），并补齐 `nvm-windows`、`fnm`（含无 default alias 的 `node-versions`）、`mise`（含无 shims 的 `installs/node`）、`Program Files\\nodejs`、`Chocolatey` 与 `WinGet` 目录。"
+      }
+    ]
+  },
+  {
+    "version": "2.0.4",
+    "date": "2026-12-16",
+    "items": [
+      {
+        "category": "feature",
+        "text": "统一成员运行时就绪门禁：新用户首次安装或点击「扫描本机 CLI」时，仅自动预置已登录或已配置有效 API Key 的 AI 成员；未登录、缺 Key 或凭据失效的成员自动从默认猫栏、`@` 提及、`@所有人`、同伴交接列表、定时任务与外部事件中隐藏，但保留历史数据与配置，配好凭据后自动回归。"
+      },
+      {
+        "category": "feature",
+        "text": "「设置 → 店里的猫」与成员添加弹窗区分「已就绪」与「已安装 · 需配置凭证」，未就绪成员明确提示具体原因并提供「去配置」一键跳转账号页。"
+      },
+      {
+        "category": "fix",
+        "text": "修复 DeepSeek (DSH) 凭据误判：不再将 `.credentials.yaml` 中仅含浏览器会话或平台登录态的内容误判为已配置 `DEEPSEEK_API_KEY`，并自动清理历史遗留的无效 `dsh-cred-*` 账号记录。"
+      },
+      {
+        "category": "fix",
+        "text": "修复 Gemini CLI 缺少 `oauth_creds.json` 时因残留 `google_accounts.json` 被误判为已登录的问题。"
+      },
+      {
+        "category": "fix",
+        "text": "过滤 ACP 报错尾部附带的 `chrome-devtools-mcp` 启动声明与无关信息噪音，让真实报错原因一目了然。"
+      }
+    ]
+  },
+  {
+    "version": "2.0.3",
+    "date": "2026-12-16",
+    "items": [
+      {
+        "category": "feature",
+        "text": "桌面客户端统一升级为 36px 沉浸无顶栏窗口：Windows 与 macOS 共用透明融轨标题栏布局，窗口控件自然融入顶部工具区，整体画面更清爽克制。"
+      },
+      {
+        "category": "improvement",
+        "text": "优化发布流水线：前端静态资源仅构建一次并跨平台复用，合并 macOS 双架构打包与构建缓存以缩短构建耗时。"
+      }
+    ]
+  }
+]
