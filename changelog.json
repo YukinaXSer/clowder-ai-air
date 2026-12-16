@@ -1,5 +1,27 @@
 [
   {
+    "version": "2.0.11",
+    "date": "2026-12-16",
+    "items": [
+      {
+        "category": "feature",
+        "text": "对话输入框支持通过粘贴、拖拽与文件选择器将本机文件路径插入为行内芯片，直接引用本地文件与目录更清晰直观。"
+      },
+      {
+        "category": "fix",
+        "text": "修复资源库同步 Skills 时因父目录被旧版安装器软链至只读目录（如 Windows `Program Files\\ClowderAI\\cat-cafe-skills`）或悬空链接导致 `Access is denied` 的问题：同步前自动安全解绑不可写符号链接/联接点并重建为普通目录（绝不改动原目标目录内容，同时保留用户可写自定义软链）。"
+      },
+      {
+        "category": "fix",
+        "text": "修复 ACP 回合取消竞态并加固全部 CLI 的进程树清理：Windows 侧接入 Job Object 并在取消前快照 MSIX 派生子进程，确保中止任务时完整回收后台子进程。"
+      },
+      {
+        "category": "fix",
+        "text": "更新 **Relay Agent** 图标为官方桌面端徽章样式并校准金色强调色。"
+      }
+    ]
+  },
+  {
     "version": "2.0.10",
     "date": "2026-12-16",
     "items": [
