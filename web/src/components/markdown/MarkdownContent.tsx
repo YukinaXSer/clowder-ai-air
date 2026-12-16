@@ -3,10 +3,14 @@ import {
   AlertCircle,
   AlertTriangle,
   FileText,
+  Film,
   Flame,
+  Folder,
   Hash,
+  Image as ImageIcon,
   Info,
   Lightbulb,
+  Music,
   Users,
 } from "lucide-react";
 import React, {
@@ -33,8 +37,16 @@ import {
   MODE_DISPLAY_LABELS,
   type MentionAliasEntry,
 } from "../../lib/composerHighlight";
+import {
+  classifyFileRefMediaKind,
+  classifyMarkdownHref,
+  markdownUrlTransform,
+  parseLocalFileRef,
+  type LocalFileMediaKind,
+} from "../../lib/fileRef";
 import { useUIStyle } from "../../lib/uiStyle";
 import { AVATAR_SIZE, AgentAvatar } from "../AgentAvatar";
+import { useFileActions, type FileActionsContextValue } from "../FileContextMenu";
 import { CodeBlock } from "./CodeBlock";
 import { ImageLightbox } from "./FilePreviewModal";
 import { HtmlVisualFrame } from "./HtmlVisualFrame";
@@ -141,10 +153,13 @@ function extractGitHubAlert(children: ReactNode): { kind: AlertKind; body: React
   return { kind, body: nextNodes };
 }
 
-function resolveImageSrc(src: string | undefined, topicId?: string): string | undefined {
-  if (!src) return undefined;
+function resolveImageSrc(
+  src: string | undefined,
+  topicId?: string,
+): { url: string; localFileRef?: string } | null {
+  if (!src) return null;
   const s = src.trim();
-  if (!s) return undefined;
+  if (!s) return null;
   if (
     s.startsWith("http://") ||
     s.startsWith("https://") ||
@@ -152,12 +167,27 @@ function resolveImageSrc(src: string | undefined, topicId?: string): string | un
     s.startsWith("blob:") ||
     s.startsWith("/api/")
   ) {
-    return s;
+    return { url: s };
   }
   if (topicId) {
-    return topicFileRawUrl(topicId, s);
+    return { url: topicFileRawUrl(topicId, s), localFileRef: s };
   }
-  return s;
+  return { url: s };
+}
+
+function FileRefKindIcon({ kind }: { kind: LocalFileMediaKind }) {
+  switch (kind) {
+    case "image":
+      return <ImageIcon size={11.5} className="md-file-ref-icon" />;
+    case "video":
+      return <Film size={11.5} className="md-file-ref-icon" />;
+    case "audio":
+      return <Music size={11.5} className="md-file-ref-icon" />;
+    case "dir":
+      return <Folder size={11.5} className="md-file-ref-icon" />;
+    default:
+      return <FileText size={11.5} className="md-file-ref-icon" />;
+  }
 }
 
 function decorateMentions(node: ReactNode, aliasTable: readonly MentionAliasEntry[]): ReactNode {
@@ -222,7 +252,8 @@ interface MarkdownRenderContext {
   onOpenFile?: (fileRef: string) => void;
   onFillComposer?: (text: string) => void;
   onSendPrompt?: (text: string) => void;
-  setLightboxImg: (img: { src: string; alt?: string } | null) => void;
+  fileActions: FileActionsContextValue | null;
+  setLightboxImg: (img: { src: string; alt?: string; fileRef?: string } | null) => void;
 }
 
 const REMARK_PLUGINS = [remarkGfm, remarkMath];
@@ -267,14 +298,22 @@ function createMarkdownComponents(
       if (!className && ctx.onOpenFile && ctx.topicId && !text.includes("\n")) {
         const ref = parseCodePathRef(text);
         if (ref) {
+          const parsed = parseLocalFileRef(ref.raw);
+          const mediaKind = classifyFileRefMediaKind(ref.raw);
           return (
             <button
               type="button"
               className="md-file-ref"
-              title={`点击预览 ${ref.raw}`}
+              title={`点击打开 ${parsed.displayPath}（右键更多操作）`}
               onClick={() => ctx.onOpenFile?.(ref.raw)}
+              onContextMenu={(e) => {
+                ctx.fileActions?.openContextMenu(e, {
+                  fileRef: ref.raw,
+                  isDir: mediaKind === "dir",
+                });
+              }}
             >
-              <FileText size={11.5} className="md-file-ref-icon" />
+              <FileRefKindIcon kind={mediaKind} />
               <span>{text}</span>
             </button>
           );
@@ -322,17 +361,35 @@ function createMarkdownComponents(
 
     a({ href, children, title }) {
       const ctx = ctxRef.current;
-      if (href && href.startsWith("file://") && ctx.onOpenFile && ctx.topicId) {
+      const classified = classifyMarkdownHref(href);
+      if (classified.kind === "file" && ctx.onOpenFile && ctx.topicId) {
+        const fileRef = classified.fileRef;
+        const parsed = parseLocalFileRef(fileRef);
+        const mediaKind = classifyFileRefMediaKind(fileRef);
         return (
           <button
             type="button"
             className="md-file-ref is-link"
-            title={title || `预览 ${href}`}
-            onClick={() => ctx.onOpenFile?.(href)}
+            title={title || `点击打开 ${parsed.displayPath}（右键更多操作）`}
+            onClick={() => ctx.onOpenFile?.(fileRef)}
+            onContextMenu={(e) => {
+              ctx.fileActions?.openContextMenu(e, {
+                fileRef,
+                label: extractText(children) || parsed.basename,
+                isDir: mediaKind === "dir",
+              });
+            }}
           >
-            <FileText size={11.5} className="md-file-ref-icon" />
+            <FileRefKindIcon kind={mediaKind} />
             <span>{children}</span>
           </button>
+        );
+      }
+      if (classified.kind === "anchor") {
+        return (
+          <a href={href} title={title}>
+            {children}
+          </a>
         );
       }
       return (
@@ -346,14 +403,29 @@ function createMarkdownComponents(
       const ctx = ctxRef.current;
       const resolved = resolveImageSrc(src, ctx.topicId);
       if (!resolved) return null;
+      const openLightbox = () =>
+        ctx.setLightboxImg({
+          src: resolved.url,
+          alt: alt ?? title,
+          fileRef: resolved.localFileRef,
+        });
       return (
         <img
-          src={resolved}
+          src={resolved.url}
           alt={alt ?? ""}
-          title={title}
+          title={title || (resolved.localFileRef ? "点击放大预览（右键更多操作）" : undefined)}
           loading="lazy"
           className="md-img"
-          onClick={() => ctx.setLightboxImg({ src: resolved, alt: alt ?? title })}
+          onClick={openLightbox}
+          onContextMenu={(e) => {
+            if (!resolved.localFileRef) return;
+            ctx.fileActions?.openContextMenu(e, {
+              fileRef: resolved.localFileRef,
+              label: alt || title || parseLocalFileRef(resolved.localFileRef).basename,
+              imageSrc: resolved.url,
+              onOpenLightbox: openLightbox,
+            });
+          }}
         />
       );
     },
@@ -370,7 +442,12 @@ function MarkdownContentInner({
   onFillComposer,
   onSendPrompt,
 }: MarkdownContentProps) {
-  const [lightboxImg, setLightboxImg] = useState<{ src: string; alt?: string } | null>(null);
+  const [lightboxImg, setLightboxImg] = useState<{
+    src: string;
+    alt?: string;
+    fileRef?: string;
+  } | null>(null);
+  const fileActions = useFileActions();
 
   const { presets } = useUIStyle();
   const preprocessed = useMemo(
@@ -389,6 +466,7 @@ function MarkdownContentInner({
     onOpenFile,
     onFillComposer,
     onSendPrompt,
+    fileActions,
     setLightboxImg,
   });
   ctxRef.current = {
@@ -398,6 +476,7 @@ function MarkdownContentInner({
     onOpenFile,
     onFillComposer,
     onSendPrompt,
+    fileActions,
     setLightboxImg,
   };
 
@@ -432,6 +511,7 @@ function MarkdownContentInner({
             key={`md-${idx}`}
             remarkPlugins={REMARK_PLUGINS}
             rehypePlugins={REHYPE_PLUGINS}
+            urlTransform={markdownUrlTransform}
             components={seg.unclosedFence ? components.unclosed : components.closed}
           >
             {seg.text}
@@ -443,6 +523,8 @@ function MarkdownContentInner({
         <ImageLightbox
           src={lightboxImg.src}
           alt={lightboxImg.alt}
+          fileRef={lightboxImg.fileRef}
+          onOpenFile={onOpenFile}
           onClose={() => setLightboxImg(null)}
         />
       )}

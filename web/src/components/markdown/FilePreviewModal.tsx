@@ -1,14 +1,18 @@
-import { Check, Copy, Download, X } from "lucide-react";
+import { Check, Copy, Download, ExternalLink, FileCode2, FolderOpen, X } from "lucide-react";
 import { useEffect, useState } from "react";
+import { useFileActions } from "../FileContextMenu";
 
 interface ImageLightboxProps {
   src: string;
   alt?: string;
+  fileRef?: string;
+  onOpenFile?: (fileRef: string) => void;
   onClose: () => void;
 }
 
-export function ImageLightbox({ src, alt, onClose }: ImageLightboxProps) {
+export function ImageLightbox({ src, alt, fileRef, onOpenFile, onClose }: ImageLightboxProps) {
   const [copied, setCopied] = useState(false);
+  const fileActions = useFileActions();
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -60,6 +64,42 @@ export function ImageLightbox({ src, alt, onClose }: ImageLightboxProps) {
         <div className="md-lightbox-bar">
           <span className="md-lightbox-title">{alt || "图片预览"}</span>
           <div className="md-lightbox-controls">
+            {fileRef && onOpenFile && (
+              <button
+                type="button"
+                className="md-head-btn"
+                onClick={() => {
+                  onClose();
+                  onOpenFile(fileRef);
+                }}
+                title="在标签页中打开"
+              >
+                <FileCode2 size={12} />
+                <span>标签页</span>
+              </button>
+            )}
+            {fileRef && fileActions && (
+              <>
+                <button
+                  type="button"
+                  className="md-head-btn"
+                  onClick={() => void fileActions.revealInFileManager(fileRef)}
+                  title={fileActions.revealLabel}
+                >
+                  <FolderOpen size={12} />
+                  <span>{fileActions.revealLabel}</span>
+                </button>
+                <button
+                  type="button"
+                  className="md-head-btn"
+                  onClick={() => void fileActions.openInDefaultApp(fileRef)}
+                  title="用默认应用打开"
+                >
+                  <ExternalLink size={12} />
+                  <span>外部打开</span>
+                </button>
+              </>
+            )}
             {typeof ClipboardItem !== "undefined" && (
               <button
                 type="button"
@@ -91,7 +131,19 @@ export function ImageLightbox({ src, alt, onClose }: ImageLightboxProps) {
           </div>
         </div>
         <div className="md-lightbox-stage">
-          <img src={src} alt={alt || ""} className="md-lightbox-img" />
+          <img
+            src={src}
+            alt={alt || ""}
+            className="md-lightbox-img"
+            onContextMenu={(e) => {
+              if (!fileRef || !fileActions) return;
+              fileActions.openContextMenu(e, {
+                fileRef,
+                label: alt,
+                imageSrc: src,
+              });
+            }}
+          />
         </div>
       </div>
     </div>

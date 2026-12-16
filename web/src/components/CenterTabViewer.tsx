@@ -3,19 +3,29 @@ import {
   Check,
   Copy,
   Download,
+  ExternalLink,
   FileDiff,
   FileText,
+  Folder,
+  FolderOpen,
+  FolderSearch,
   MessageSquareQuote,
+  Music,
   WrapText,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  ApiError,
   api,
   type Agent,
   type GitDiffResult,
   type Project,
   type TopicFilePreview,
 } from "../lib/api";
+import { basenameOfPath, canonicalizeFileRef, parseLocalFileRef } from "../lib/fileRef";
+import { useFileActions } from "./FileContextMenu";
+import { FileTypeIcon } from "./FileTypeIcon";
+import { ImageLightbox } from "./markdown/FilePreviewModal";
 import { MarkdownContent } from "./markdown/MarkdownContent";
 import "./CenterTabViewer.css";
 
@@ -47,47 +57,10 @@ export const EMPTY_TOPIC_TABS: TopicCenterTabs = {
   activeTabId: "chat",
 };
 
-function stripLineSuffix(raw: string): string {
-  return raw
-    .trim()
-    .replace(/#L\d+(?:-L?\d+)?$/i, "")
-    .replace(/:\d+(?:-\d+)?$/, "");
-}
-
-function basenameOf(p: string): string {
-  const clean = p.replace(/\/+$/, "");
-  const idx = clean.lastIndexOf("/");
-  return idx >= 0 ? clean.slice(idx + 1) : clean;
-}
-
-function normalizeAbsoluteRef(basePath: string, projects: Project[]): string {
-  const trimmed = basePath.replace(/\/+$/, "");
-  if (!trimmed) return trimmed;
-  if (trimmed.startsWith("/")) return trimmed;
-
-  // Match explicit `repoName/relPath` prefix against attached projects.
-  const slashIdx = trimmed.indexOf("/");
-  if (slashIdx > 0) {
-    const firstSeg = trimmed.slice(0, slashIdx);
-    const rest = trimmed.slice(slashIdx + 1);
-    const matched = projects.find((p) => p.name === firstSeg);
-    if (matched) {
-      return `${matched.path.replace(/\/+$/, "")}/${rest}`;
-    }
-  }
-
-  // Fallback to primary project directory for relative references like `DESIGN.md`.
-  const primary = projects[0];
-  if (primary) {
-    return `${primary.path.replace(/\/+$/, "")}/${trimmed}`;
-  }
-  return trimmed;
-}
-
 export function makeFileCenterTab(fileRef: string, projects: Project[]): CenterTab {
-  const base = stripLineSuffix(fileRef);
-  const canonical = normalizeAbsoluteRef(base, projects);
-  const title = basenameOf(base) || fileRef;
+  const parsed = parseLocalFileRef(fileRef);
+  const canonical = canonicalizeFileRef(fileRef, projects);
+  const title = parsed.basename || fileRef;
   return {
     id: `file:${canonical}`,
     kind: "file",
@@ -103,9 +76,9 @@ export function makeDiffCenterTab(params: {
   relPath: string;
   status: string;
 }): CenterTab {
-  const title = basenameOf(params.relPath) || params.relPath;
+  const title = basenameOfPath(params.relPath) || params.relPath;
   return {
-    id: `diff:${params.repoPath.replace(/\/+$/, "")}::${params.relPath}`,
+    id: `diff:${params.repoPath.replace(/[\\/]+$/, "")}::${params.relPath}`,
     kind: "diff",
     title,
     ...params,
@@ -278,20 +251,27 @@ function FileTabContent({
   onOpenFile,
   onQuoteFile,
 }: FileTabContentProps) {
+  const fileActions = useFileActions();
   const [data, setData] = useState<TopicFilePreview | null>(null);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [errorInfo, setErrorInfo] = useState<{
+    message: string;
+    code?: string;
+    path?: string;
+  } | null>(null);
   const [copied, setCopied] = useState(false);
-  const [mdMode, setMdMode] = useState<"render" | "source">("render");
+  const [richMode, setRichMode] = useState<"render" | "source">("render");
+  const [lightboxOpen, setLightboxOpen] = useState(false);
   const [selRange, setSelRange] = useState<{ start: number; end: number } | null>(null);
   const focusRowRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
-    setError(null);
+    setErrorInfo(null);
     setData(null);
     setSelRange(null);
+    setLightboxOpen(false);
 
     void api
       .getTopicFile(topicId, tab.fileRef)
@@ -303,14 +283,19 @@ function FileTabContent({
           const fs = res.focusStart!;
           const fe = res.focusEnd && res.focusEnd >= fs ? res.focusEnd : fs;
           setSelRange({ start: fs, end: fe });
-          setMdMode("source");
+          setRichMode("source");
         } else {
           setSelRange(null);
-          setMdMode("render");
+          setRichMode("render");
         }
       })
       .catch((e) => {
-        if (!cancelled) setError(e instanceof Error ? e.message : String(e));
+        if (cancelled) return;
+        if (e instanceof ApiError) {
+          setErrorInfo({ message: e.message, code: e.code, path: e.path });
+        } else {
+          setErrorInfo({ message: e instanceof Error ? e.message : String(e) });
+        }
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -321,37 +306,65 @@ function FileTabContent({
     };
   }, [topicId, tab.fileRef]);
 
+  const parsedTabRef = useMemo(() => parseLocalFileRef(tab.fileRef), [tab.fileRef]);
+  const previewKind =
+    data?.previewKind ??
+    (data?.isDir
+      ? "dir"
+      : data?.isImage
+        ? "image"
+        : data?.isBinary
+          ? "binary"
+          : "text");
+
   const isMd = Boolean(
-    data && !data.isImage && !data.isBinary && isMarkdownFileName(data.name || tab.title),
+    data &&
+      previewKind === "text" &&
+      !data.isImage &&
+      !data.isBinary &&
+      !data.isDir &&
+      isMarkdownFileName(data.name || tab.title),
   );
-  const showRenderedMd = isMd && mdMode === "render";
+  const isHtmlPreviewable = Boolean(data && previewKind === "html" && data.sandboxUrl);
+  const showRenderedMd = isMd && richMode === "render";
+  const showRenderedHtml = isHtmlPreviewable && richMode === "render";
+  const isCodeView = Boolean(
+    data &&
+      (previewKind === "text" || previewKind === "html") &&
+      !showRenderedMd &&
+      !showRenderedHtml &&
+      !data.isImage &&
+      !data.isBinary &&
+      !data.isDir,
+  );
 
   useEffect(() => {
-    if (!showRenderedMd && data && focusRowRef.current) {
+    if (isCodeView && data && focusRowRef.current) {
       focusRowRef.current.scrollIntoView({ block: "center" });
     }
-  }, [data, showRenderedMd]);
+  }, [data, isCodeView]);
 
   const lines = useMemo(() => {
-    if (!data?.content || showRenderedMd) return [];
+    if (!data?.content || !isCodeView) return [];
     const lang = data.language ?? "text";
     return data.content.split("\n").map((raw) => highlightLine(raw, lang));
-  }, [data, showRenderedMd]);
+  }, [data, isCodeView]);
 
   const startLine = data?.startLine ?? 1;
   const selStart = selRange ? Math.min(selRange.start, selRange.end) : 0;
   const selEnd = selRange ? Math.max(selRange.start, selRange.end) : 0;
 
+  const actionPath = data?.path || errorInfo?.path || tab.fileRef;
   const displayRef = useMemo(() => {
-    const base = data?.relPath || tab.fileRef;
-    if (!showRenderedMd && selStart > 0) {
+    const base = data?.relPath || parsedTabRef.displayPath || tab.fileRef;
+    if (isCodeView && selStart > 0) {
       return selEnd > selStart ? `${base}:${selStart}-${selEnd}` : `${base}:${selStart}`;
     }
     return base;
-  }, [data, tab.fileRef, showRenderedMd, selStart, selEnd]);
+  }, [data, parsedTabRef.displayPath, tab.fileRef, isCodeView, selStart, selEnd]);
 
   const quoteLabel =
-    !showRenderedMd && selStart > 0
+    isCodeView && selStart > 0
       ? selEnd > selStart
         ? `引用 L${selStart}-${selEnd}`
         : `引用 L${selStart}`
@@ -374,48 +387,72 @@ function FileTabContent({
   };
 
   const downloadHref =
-    data?.rawUrl && (data.rawUrl.includes("?") ? `${data.rawUrl}&download=1` : `${data.rawUrl}?download=1`);
+    data?.downloadUrl ||
+    (data?.rawUrl &&
+      (data.rawUrl.includes("?") ? `${data.rawUrl}&download=1` : `${data.rawUrl}?download=1`));
+  const canRevealInTree = Boolean(fileActions?.canRevealInFileTree(actionPath));
+  const showDownloadBtn = Boolean(
+    downloadHref &&
+      (previewKind === "image" ||
+        previewKind === "pdf" ||
+        previewKind === "video" ||
+        previewKind === "audio" ||
+        previewKind === "binary"),
+  );
 
   return (
     <div className="center-viewer">
       <div className="center-viewer-bar">
-        <div className="center-viewer-meta">
-          <span className="center-viewer-path" title={data?.path || tab.fileRef}>
-            {data?.relPath || tab.fileRef}
+        <div
+          className="center-viewer-meta"
+          onContextMenu={(e) => {
+            fileActions?.openContextMenu(e, {
+              fileRef: actionPath,
+              label: data?.name || tab.title,
+              isDir: data?.isDir,
+              imageSrc: data?.isImage ? data.rawUrl : undefined,
+              downloadUrl: downloadHref,
+              hideOpenInTab: true,
+            });
+          }}
+        >
+          <span className="center-viewer-path" title={data?.path || parsedTabRef.displayPath}>
+            {data?.relPath || parsedTabRef.displayPath}
           </span>
           {data && (
             <span className="center-viewer-info">
-              {formatBytes(data.size)}
-              {data.totalLines ? ` · ${data.totalLines} 行` : ""}
+              {data.isDir
+                ? `${data.entries?.length ?? 0} 项`
+                : `${formatBytes(data.size)}${data.totalLines ? ` · ${data.totalLines} 行` : ""}`}
             </span>
           )}
         </div>
 
         <div className="center-viewer-actions">
-          {isMd && (
+          {(isMd || isHtmlPreviewable) && (
             <div className="center-viewer-seg" role="tablist" aria-label="视图模式">
               <button
                 type="button"
                 role="tab"
-                aria-selected={mdMode === "render"}
-                className={`center-viewer-seg-btn${mdMode === "render" ? " is-active" : ""}`}
-                onClick={() => setMdMode("render")}
+                aria-selected={richMode === "render"}
+                className={`center-viewer-seg-btn${richMode === "render" ? " is-active" : ""}`}
+                onClick={() => setRichMode("render")}
               >
-                阅读
+                {isHtmlPreviewable ? "预览" : "阅读"}
               </button>
               <button
                 type="button"
                 role="tab"
-                aria-selected={mdMode === "source"}
-                className={`center-viewer-seg-btn${mdMode === "source" ? " is-active" : ""}`}
-                onClick={() => setMdMode("source")}
+                aria-selected={richMode === "source"}
+                className={`center-viewer-seg-btn${richMode === "source" ? " is-active" : ""}`}
+                onClick={() => setRichMode("source")}
               >
                 源码
               </button>
             </div>
           )}
 
-          {data && !data.isImage && !data.isBinary && !showRenderedMd && (
+          {isCodeView && (
             <button
               type="button"
               className={`center-viewer-icon-btn${softWrap ? " is-active" : ""}`}
@@ -428,12 +465,47 @@ function FileTabContent({
             </button>
           )}
 
-          {data?.isImage && downloadHref && (
+          {fileActions && canRevealInTree && (
+            <button
+              type="button"
+              className="center-viewer-icon-btn"
+              onClick={() => fileActions.revealInFileTree(actionPath)}
+              title="在文件树中定位"
+              aria-label="在文件树中定位"
+            >
+              <FolderSearch size={13.5} />
+            </button>
+          )}
+
+          {fileActions && (
+            <>
+              <button
+                type="button"
+                className="center-viewer-icon-btn"
+                onClick={() => void fileActions.revealInFileManager(actionPath)}
+                title={fileActions.revealLabel}
+                aria-label={fileActions.revealLabel}
+              >
+                <FolderOpen size={13.5} />
+              </button>
+              <button
+                type="button"
+                className="center-viewer-icon-btn"
+                onClick={() => void fileActions.openInDefaultApp(actionPath)}
+                title="用默认应用打开"
+                aria-label="用默认应用打开"
+              >
+                <ExternalLink size={13.5} />
+              </button>
+            </>
+          )}
+
+          {showDownloadBtn && downloadHref && (
             <a
               href={downloadHref}
-              download={data.name || tab.title}
+              download={data?.name || tab.title}
               className="center-viewer-btn"
-              title="下载图片"
+              title="下载文件"
             >
               <Download size={12.5} />
               <span>下载</span>
@@ -442,7 +514,7 @@ function FileTabContent({
 
           <button
             type="button"
-            className={`center-viewer-btn${!showRenderedMd && selStart > 0 ? " is-accent" : ""}`}
+            className={`center-viewer-btn${isCodeView && selStart > 0 ? " is-accent" : ""}`}
             onClick={() => onQuoteFile(`\`${displayRef}\``)}
             title="引用到对话输入框"
           >
@@ -465,14 +537,163 @@ function FileTabContent({
       <div className={`center-viewer-body${showRenderedMd ? " is-doc" : ""}`}>
         {loading ? (
           <div className="md-file-modal-state">正在读取文件…</div>
-        ) : error ? (
-          <div className="md-file-modal-state is-error">无法预览文件：{error}</div>
-        ) : data?.isImage && data.rawUrl ? (
-          <div className="center-viewer-img-wrap">
-            <img src={data.rawUrl} alt={data.name} className="center-viewer-img" />
+        ) : errorInfo ? (
+          <div className="center-viewer-fallback">
+            <div className="center-viewer-fallback-title">
+              {errorInfo.code === "outside_workspace"
+                ? "此文件不在当前工作区目录内"
+                : errorInfo.code === "not_found"
+                  ? "找不到该文件"
+                  : "无法预览文件"}
+            </div>
+            <div className="center-viewer-fallback-sub">
+              {errorInfo.code === "outside_workspace"
+                ? "出于安全限制，未直接读取工作区外文件内容；你可以用本机应用打开或在文件管理器中查看。"
+                : errorInfo.code === "not_found"
+                  ? "文件可能已被移动、重命名或清理。"
+                  : errorInfo.message}
+            </div>
+            <div className="center-viewer-fallback-path">{errorInfo.path || parsedTabRef.displayPath}</div>
+            {fileActions && errorInfo.code === "outside_workspace" && (
+              <div className="center-viewer-fallback-actions">
+                <button
+                  type="button"
+                  className="center-viewer-action-pill is-primary"
+                  onClick={() => void fileActions.revealInFileManager(actionPath)}
+                >
+                  <FolderOpen size={13.5} />
+                  <span>{fileActions.revealLabel}</span>
+                </button>
+                <button
+                  type="button"
+                  className="center-viewer-action-pill"
+                  onClick={() => void fileActions.openInDefaultApp(actionPath)}
+                >
+                  <ExternalLink size={13.5} />
+                  <span>用默认应用打开</span>
+                </button>
+              </div>
+            )}
           </div>
+        ) : previewKind === "image" && data?.rawUrl ? (
+          <div className="center-viewer-img-wrap">
+            <img
+              src={data.rawUrl}
+              alt={data.name}
+              title="点击放大查看（右键更多操作）"
+              className="center-viewer-img"
+              onClick={() => setLightboxOpen(true)}
+              onContextMenu={(e) => {
+                fileActions?.openContextMenu(e, {
+                  fileRef: actionPath,
+                  label: data.name,
+                  imageSrc: data.rawUrl,
+                  downloadUrl: downloadHref,
+                  hideOpenInTab: true,
+                  onOpenLightbox: () => setLightboxOpen(true),
+                });
+              }}
+            />
+          </div>
+        ) : previewKind === "pdf" && data?.rawUrl ? (
+          <iframe src={data.rawUrl} title={data.name} className="center-viewer-embed" />
+        ) : previewKind === "video" && data?.rawUrl ? (
+          <div className="center-viewer-media-wrap">
+            <video controls src={data.rawUrl} className="center-viewer-video" />
+          </div>
+        ) : previewKind === "audio" && data?.rawUrl ? (
+          <div className="center-viewer-fallback">
+            <Music size={28} className="center-viewer-fallback-ico" />
+            <div className="center-viewer-fallback-title">{data.name}</div>
+            <div className="center-viewer-fallback-sub">{formatBytes(data.size)}</div>
+            <audio controls src={data.rawUrl} className="center-viewer-audio" />
+          </div>
+        ) : previewKind === "dir" && data ? (
+          <div className="center-viewer-dir">
+            <div className="center-viewer-dir-head">
+              <Folder size={15} className="center-viewer-dir-ico" />
+              <span>{data.relPath || data.name}</span>
+              <span className="center-viewer-info">{data.entries?.length ?? 0} 项</span>
+            </div>
+            {(data.entries ?? []).length === 0 ? (
+              <div className="md-file-modal-state">空目录</div>
+            ) : (
+              <div className="center-viewer-dir-list">
+                {(data.entries ?? []).map((entry) => (
+                  <button
+                    key={entry.path}
+                    type="button"
+                    className="center-viewer-dir-row"
+                    onClick={() => onOpenFile(entry.path)}
+                    onContextMenu={(e) => {
+                      fileActions?.openContextMenu(e, {
+                        fileRef: entry.path,
+                        label: entry.name,
+                        isDir: entry.isDir,
+                      });
+                    }}
+                  >
+                    {entry.isDir ? (
+                      <Folder size={15} className="center-viewer-dir-ico" />
+                    ) : (
+                      <FileTypeIcon name={entry.name} size={15} />
+                    )}
+                    <span className="center-viewer-dir-name">{entry.name}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+            {data.truncated && (
+              <div className="md-file-truncated">目录项较多，仅展示前 {data.entries?.length ?? 0} 项</div>
+            )}
+          </div>
+        ) : showRenderedHtml && data?.sandboxUrl ? (
+          <iframe
+            src={data.sandboxUrl}
+            title={data.name}
+            sandbox="allow-scripts"
+            className="center-viewer-embed"
+          />
         ) : data?.isBinary ? (
-          <div className="md-file-modal-state">二进制文件，不支持文本预览</div>
+          <div className="center-viewer-fallback">
+            <FileTypeIcon name={data.name || tab.title} size={28} />
+            <div className="center-viewer-fallback-title">{data.name}</div>
+            <div className="center-viewer-fallback-sub">
+              {formatBytes(data.size)} · 此文件不支持直接文本预览
+            </div>
+            <div className="center-viewer-fallback-actions">
+              {fileActions && (
+                <>
+                  <button
+                    type="button"
+                    className="center-viewer-action-pill is-primary"
+                    onClick={() => void fileActions.openInDefaultApp(actionPath)}
+                  >
+                    <ExternalLink size={13.5} />
+                    <span>用默认应用打开</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="center-viewer-action-pill"
+                    onClick={() => void fileActions.revealInFileManager(actionPath)}
+                  >
+                    <FolderOpen size={13.5} />
+                    <span>{fileActions.revealLabel}</span>
+                  </button>
+                </>
+              )}
+              {downloadHref && (
+                <a
+                  href={downloadHref}
+                  download={data.name || tab.title}
+                  className="center-viewer-action-pill"
+                >
+                  <Download size={13.5} />
+                  <span>下载文件</span>
+                </a>
+              )}
+            </div>
+          </div>
         ) : showRenderedMd ? (
           <div className="center-viewer-doc">
             <MarkdownContent
@@ -522,6 +743,15 @@ function FileTabContent({
           </div>
         )}
       </div>
+
+      {lightboxOpen && data?.isImage && data.rawUrl && (
+        <ImageLightbox
+          src={data.rawUrl}
+          alt={data.name}
+          fileRef={actionPath}
+          onClose={() => setLightboxOpen(false)}
+        />
+      )}
     </div>
   );
 }
@@ -543,6 +773,7 @@ function DiffTabContent({
   onOpenFile,
   onQuoteFile,
 }: DiffTabContentProps) {
+  const fileActions = useFileActions();
   const [data, setData] = useState<GitDiffResult | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -591,7 +822,16 @@ function DiffTabContent({
   return (
     <div className="center-viewer">
       <div className="center-viewer-bar">
-        <div className="center-viewer-meta">
+        <div
+          className="center-viewer-meta"
+          onContextMenu={(e) => {
+            if (!data?.fullPath) return;
+            fileActions?.openContextMenu(e, {
+              fileRef: data.fullPath,
+              label: tab.title,
+            });
+          }}
+        >
           <FileDiff size={13.5} style={{ color: "var(--ink-3)", flexShrink: 0 }} />
           <span className="center-viewer-path" title={data?.fullPath || tab.relPath}>
             {tab.relPath}
@@ -616,6 +856,38 @@ function DiffTabContent({
           >
             <WrapText size={13.5} />
           </button>
+
+          {tab.status !== "D" && data?.fullPath && fileActions && (
+            <>
+              <button
+                type="button"
+                className="center-viewer-icon-btn"
+                onClick={() => fileActions.revealInFileTree(data.fullPath)}
+                title="在文件树中定位"
+                aria-label="在文件树中定位"
+              >
+                <FolderSearch size={13.5} />
+              </button>
+              <button
+                type="button"
+                className="center-viewer-icon-btn"
+                onClick={() => void fileActions.revealInFileManager(data.fullPath)}
+                title={fileActions.revealLabel}
+                aria-label={fileActions.revealLabel}
+              >
+                <FolderOpen size={13.5} />
+              </button>
+              <button
+                type="button"
+                className="center-viewer-icon-btn"
+                onClick={() => void fileActions.openInDefaultApp(data.fullPath)}
+                title="用默认应用打开"
+                aria-label="用默认应用打开"
+              >
+                <ExternalLink size={13.5} />
+              </button>
+            </>
+          )}
 
           {tab.status !== "D" && data?.fullPath && (
             <button

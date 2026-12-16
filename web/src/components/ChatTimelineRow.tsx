@@ -19,6 +19,7 @@ import { type Agent, type Attachment, type Message, type Work } from "../lib/api
 import { buildMessageTimeline } from "../lib/messageTimeline";
 import { collectMessageWorkRefs } from "../lib/works";
 import { AVATAR_SIZE, AgentAvatar, getHarnessInfo } from "./AgentAvatar";
+import { useFileActions } from "./FileContextMenu";
 import type { HarnessLoginRequest } from "./HarnessLoginModal";
 import { MessageWorkCard } from "./MessageWorkCard";
 import { ProcessSteps } from "./ProcessSteps";
@@ -242,7 +243,7 @@ interface TimelineMessageRowProps {
   onJumpToMessage: (targetId: string) => void;
   onResolveDecision: (msgId: string, option: string) => Promise<void>;
   onOpenWork?: (workId: string, version?: number) => void;
-  onOpenLightbox: (img: { src: string; alt?: string }) => void;
+  onOpenLightbox: (img: { src: string; alt?: string; fileRef?: string }) => void;
   onRequestHarnessLogin?: (req: HarnessLoginRequest) => void;
 }
 
@@ -268,6 +269,7 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
   onOpenLightbox,
   onRequestHarnessLogin,
 }: TimelineMessageRowProps) {
+  const fileActions = useFileActions();
   if (m.senderType === "user") {
     const atts: Attachment[] = m.attachments ?? [];
     const imgAtts = atts.filter((a) => a.isImage && a.url);
@@ -287,7 +289,21 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
                   type="button"
                   className="msg-att-img-btn"
                   title={`${a.name} (${formatAttSize(a.size)})`}
-                  onClick={() => onOpenLightbox({ src: a.url!, alt: a.name })}
+                  onClick={() => onOpenLightbox({ src: a.url!, alt: a.name, fileRef: a.path })}
+                  onContextMenu={(e) => {
+                    if (!a.path || !fileActions) return;
+                    const downloadHref = a.url
+                      ? `${a.url}${a.url.includes("?") ? "&" : "?"}download=1`
+                      : undefined;
+                    fileActions.openContextMenu(e, {
+                      fileRef: a.path,
+                      label: a.name,
+                      imageSrc: a.url,
+                      downloadUrl: downloadHref,
+                      onOpenLightbox: () =>
+                        onOpenLightbox({ src: a.url!, alt: a.name, fileRef: a.path }),
+                    });
+                  }}
                 >
                   <img src={a.url} alt={a.name} loading="lazy" />
                 </button>
@@ -297,22 +313,33 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
           {fileAtts.length > 0 && (
             <div className="msg-att-files">
               {fileAtts.map((a) => {
-                const canPreviewText = Boolean(a.isText && a.path);
+                const canOpenInViewer = Boolean(a.path);
                 const downloadHref = a.url
                   ? `${a.url}${a.url.includes("?") ? "&" : "?"}download=1`
                   : undefined;
                 return (
-                  <div key={a.id} className="msg-att-chip">
+                  <div
+                    key={a.id}
+                    className="msg-att-chip"
+                    onContextMenu={(e) => {
+                      if (!a.path || !fileActions) return;
+                      fileActions.openContextMenu(e, {
+                        fileRef: a.path,
+                        label: a.name,
+                        downloadUrl: downloadHref,
+                      });
+                    }}
+                  >
                     <button
                       type="button"
                       className="msg-att-chip-main"
                       title={
-                        canPreviewText
-                          ? `点击预览 ${a.name}`
+                        canOpenInViewer
+                          ? `点击打开 ${a.name}（右键更多操作）`
                           : `${a.name} (${formatAttSize(a.size)})`
                       }
                       onClick={() => {
-                        if (canPreviewText && a.path) {
+                        if (canOpenInViewer && a.path) {
                           onOpenFile(a.path);
                         } else if (a.url) {
                           window.open(a.url, "_blank", "noopener,noreferrer");

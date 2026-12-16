@@ -205,9 +205,11 @@ const KNOWN_CODE_EXTENSIONS = new Set([
   "go", "ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts",
   "py", "rs", "rb", "java", "kt", "kts", "swift", "c", "h", "cc", "cpp", "hpp", "cs",
   "sh", "zsh", "bash", "fish", "sql", "json", "jsonc", "yaml", "yml", "toml", "ini", "env",
-  "xml", "html", "htm", "css", "scss", "less", "svg", "md", "mdx", "txt", "csv",
-  "diff", "patch", "proto", "graphql", "gql", "lua", "php", "r", "tex",
-  "png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "pdf",
+  "xml", "html", "htm", "css", "scss", "less", "svg", "md", "mdx", "txt", "csv", "log",
+  "diff", "patch", "proto", "graphql", "gql", "lua", "php", "r", "tex", "conf", "cfg",
+  "png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "ico", "pdf",
+  "mp4", "webm", "mov", "m4v", "mp3", "wav", "m4a", "ogg", "flac",
+  "zip", "tar", "gz", "xlsx", "docx", "pptx",
 ]);
 
 const KNOWN_BARE_FILENAMES = new Set([
@@ -255,32 +257,32 @@ export function parseCodePathRef(rawText: string): CodePathRef | null {
     s = s.slice(0, hashIdx);
   }
 
-  // Extract trailing :line, :start-end, or :line:col
+  // Extract trailing :line, :start-end, or :line:col (without breaking Windows drive letters like C:\foo).
   const colonRange = s.match(/:(\d+)-(\d+)$/);
-  if (colonRange) {
+  if (colonRange && (colonRange.index ?? 0) > 1) {
     startLine = Number(colonRange[1]);
     endLine = Number(colonRange[2]);
     s = s.slice(0, colonRange.index);
   } else {
     const colonLineCol = s.match(/:(\d+):(\d+)$/);
-    if (colonLineCol) {
+    if (colonLineCol && (colonLineCol.index ?? 0) > 1) {
       startLine = Number(colonLineCol[1]);
       s = s.slice(0, colonLineCol.index);
     } else {
       const colonLine = s.match(/:(\d+)$/);
-      if (colonLine) {
+      if (colonLine && (colonLine.index ?? 0) > 1) {
         startLine = Number(colonLine[1]);
         s = s.slice(0, colonLine.index);
       }
     }
   }
 
-  if (!s || s === "/" || s.endsWith("/")) return null;
+  if (!s || s === "/" || s === "\\" || s.endsWith("/") || s.endsWith("\\")) return null;
   // Avoid matching pure numbers / version tags like v2.0.1
   if (/^v?\d+(\.\d+)+$/i.test(s)) return null;
 
-  const base = s.split("/").pop() ?? s;
-  const hasSlash = s.includes("/");
+  const base = s.split(/[\\/]/).pop() ?? s;
+  const hasSlash = s.includes("/") || s.includes("\\");
 
   if (KNOWN_BARE_FILENAMES.has(base)) {
     return { raw, path: s, startLine, endLine };

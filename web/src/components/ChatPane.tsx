@@ -51,6 +51,7 @@ import {
   extractDroppedFiles,
   type ComposerHandle,
 } from "./Composer";
+import { useFileActions } from "./FileContextMenu";
 import { FileTypeIcon } from "./FileTypeIcon";
 import { FolderPickerPopover, shortenHomePath } from "./FolderPickerPopover";
 import type { HarnessLoginRequest } from "./HarnessLoginModal";
@@ -221,12 +222,17 @@ export function ChatPane({
 }: ChatPaneProps) {
   const { uiStyle } = useUIStyle();
   const styleCopy = getStyleCopy(uiStyle);
+  const fileActions = useFileActions();
   const [titleDraft, setTitleDraft] = useState(topic.title);
   const [editingTitle, setEditingTitle] = useState(false);
   const [repoMenuMode, setRepoMenuMode] = useState<"closed" | "summary" | "picker">("closed");
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
-  const [lightboxImg, setLightboxImg] = useState<{ src: string; alt?: string } | null>(null);
+  const [lightboxImg, setLightboxImg] = useState<{
+    src: string;
+    alt?: string;
+    fileRef?: string;
+  } | null>(null);
   const centerTabsRef = useRef<HTMLDivElement>(null);
   const [dragMode, setDragMode] = useState<"none" | "files" | "ref">("none");
   const [dropNotice, setDropNotice] = useState("");
@@ -983,6 +989,17 @@ export function ChatPane({
                     className={`center-tab${isActive ? " is-active" : ""}`}
                     title={fullTooltip}
                     onClick={() => onSelectCenterTab(tab.id)}
+                    onContextMenu={(e) => {
+                      const targetRef =
+                        tab.kind === "diff"
+                          ? `${tab.repoPath.replace(/[\\/]+$/, "")}/${tab.relPath}`
+                          : tab.fileRef;
+                      fileActions?.openContextMenu(e, {
+                        fileRef: targetRef,
+                        label: tab.title,
+                        hideOpenInTab: isActive && tab.kind === "file",
+                      });
+                    }}
                     onAuxClick={(e) => {
                       if (e.button === 1) {
                         e.preventDefault();
@@ -1486,6 +1503,8 @@ export function ChatPane({
         <ImageLightbox
           src={lightboxImg.src}
           alt={lightboxImg.alt}
+          fileRef={lightboxImg.fileRef}
+          onOpenFile={handleOpenFile}
           onClose={() => setLightboxImg(null)}
         />
       )}

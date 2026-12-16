@@ -12,6 +12,7 @@ import {
   Wrench,
 } from "lucide-react";
 import type { Agent, Message, ToolEvent } from "../lib/api";
+import { useFileActions } from "./FileContextMenu";
 import { MarkdownContent } from "./markdown/MarkdownContent";
 import "../styles/process-steps.css";
 
@@ -579,6 +580,7 @@ function ProcessStepRow({
   agents,
   onOpenFile,
 }: ProcessStepRowProps) {
+  const fileActions = useFileActions();
   const hasInput = item.kind === "tool" && item.rawInput.trim().length > 0;
   const hasOutput = item.kind === "tool" && item.rawOutput.trim().length > 0;
   // Default to "input" so opening a step stays compact; fall back to "output" only when input is empty.
@@ -733,7 +735,19 @@ function ProcessStepRow({
                   ) : formattedInput.diff ? (
                     <>
                       {formattedInput.diffPath && (
-                        <div className="ps-diff-meta">{formattedInput.diffPath}</div>
+                        <button
+                          type="button"
+                          className="ps-diff-meta"
+                          title={`点击打开 ${formattedInput.diffPath}（右键更多操作）`}
+                          onClick={() => onOpenFile(formattedInput.diffPath!)}
+                          onContextMenu={(e) => {
+                            fileActions?.openContextMenu(e, {
+                              fileRef: formattedInput.diffPath!,
+                            });
+                          }}
+                        >
+                          {formattedInput.diffPath}
+                        </button>
                       )}
                       <div className="ps-diff">
                         {formattedInput.diff.map((line, idx) => (

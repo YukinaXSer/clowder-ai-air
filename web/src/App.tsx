@@ -12,6 +12,7 @@ import {
   updateTopicDraft,
 } from "./lib/draftStore";
 import { DataView } from "./components/DataView";
+import { FileActionProvider } from "./components/FileContextMenu";
 import { LibraryView } from "./components/LibraryView";
 import { SchedulesView } from "./components/SchedulesView";
 import { NewTopicDraft } from "./components/NewTopicDraft";
@@ -100,6 +101,8 @@ function readInitialTheme(): ThemePref {
 
 export function App() {
   const [themePref, setThemePref] = useState<ThemePref>(readInitialTheme);
+  const [hostOS, setHostOS] = useState<string>("");
+  const [revealTreeTarget, setRevealTreeTarget] = useState<{ path: string; seq: number } | null>(null);
   const [uiStyle, setUIStyle] = useState<UIStyle>(readCachedUIStyle);
   const [catPresets, setCatPresets] = useState<CatCafePreset[]>(DEFAULT_CAT_CAFE_PRESETS);
   const [notificationPrefs, setNotificationPrefs] = useState<NotificationPrefs>(loadNotificationPrefs);
@@ -444,6 +447,17 @@ export function App() {
   }, []);
 
   useEffect(() => installAudioUnlocker(), []);
+
+  useEffect(() => {
+    void api
+      .getHealth()
+      .then((h) => {
+        if (h.os) setHostOS(h.os);
+      })
+      .catch(() => {
+        // fallback to client navigator platform
+      });
+  }, []);
 
   useEffect(() => {
     let urgentCount = 0;
@@ -1369,7 +1383,25 @@ export function App() {
             onWorkDeleted={removeWork}
           />
         ) : resolvingTopic ? null : !showDraftCanvas && activeTopic ? (
-          <>
+          <FileActionProvider
+            topicId={activeTopic.id}
+            projects={activeTopic.projects}
+            hostOS={hostOS}
+            onOpenFileTab={(fileRef) =>
+              upsertCenterTab(activeTopic.id, makeFileCenterTab(fileRef, activeTopic.projects))
+            }
+            onQuoteFile={(refText) => {
+              updateTopicDraft(activeTopic.id, (prev) => ({
+                ...prev,
+                text: `${prev.text}${prev.text && !prev.text.endsWith(" ") && !prev.text.endsWith("\n") ? " " : ""}${refText} `,
+              }));
+              selectCenterTab(activeTopic.id, "chat");
+            }}
+            onRevealInFileTree={(absPath) => {
+              setSceneOpen(true);
+              setRevealTreeTarget((prev) => ({ path: absPath, seq: (prev?.seq ?? 0) + 1 }));
+            }}
+          >
             <ChatPane
               topic={activeTopic}
               projects={projects}
@@ -1476,6 +1508,7 @@ export function App() {
                     return st.tabs.find((t) => t.id === st.activeTabId) ?? null;
                   })()
                 }
+                revealTarget={revealTreeTarget}
                 browseWorktree={browseWorktree}
                 onResetBrowseWorktree={() => setBrowseWorktree(null)}
                 onOpenFile={(fileRef) =>
@@ -1491,7 +1524,7 @@ export function App() {
                 onOpenWork={(workId, version) => openWorkView(workId, version)}
               />
             )}
-          </>
+          </FileActionProvider>
         ) : (
           <NewTopicDraft
             projects={projects}

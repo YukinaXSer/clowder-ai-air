@@ -2,9 +2,11 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"os"
@@ -16,12 +18,14 @@ import (
 )
 
 const (
-	maxVisualHTMLBytes  = 512 * 1024       // 512 KB
-	maxVisualMediaBytes = 8 * 1024 * 1024  // 8 MB
-	maxRawFileBytes     = 16 * 1024 * 1024 // 16 MB
-	maxPreviewTextBytes = 256 * 1024       // 256 KB
-	maxPreviewFullLines = 800
-	previewWindowLines  = 240
+	maxVisualHTMLBytes   = 512 * 1024       // 512 KB
+	maxVisualMediaBytes  = 8 * 1024 * 1024  // 8 MB
+	maxRawFileBytes      = 16 * 1024 * 1024 // 16 MB (images)
+	maxRichMediaBytes    = 64 * 1024 * 1024 // 64 MB (pdf/video/audio/download)
+	maxPreviewTextBytes  = 256 * 1024       // 256 KB
+	maxPreviewFullLines  = 800
+	previewWindowLines   = 240
+	maxDirPreviewEntries = 200
 )
 
 const visualHTMLCSP = "sandbox allow-scripts; default-src 'none'; " +
@@ -40,6 +44,44 @@ var safeMediaMIMEs = map[string]string{
 	".avif": "image/avif",
 	".bmp":  "image/bmp",
 	".svg":  "image/svg+xml",
+	".ico":  "image/x-icon",
+}
+
+var safePDFMIMEs = map[string]string{
+	".pdf": "application/pdf",
+}
+
+var safeVideoMIMEs = map[string]string{
+	".mp4":  "video/mp4",
+	".webm": "video/webm",
+	".mov":  "video/quicktime",
+	".m4v":  "video/x-m4v",
+	".ogv":  "video/ogg",
+}
+
+var safeAudioMIMEs = map[string]string{
+	".mp3":  "audio/mpeg",
+	".wav":  "audio/wav",
+	".m4a":  "audio/mp4",
+	".ogg":  "audio/ogg",
+	".flac": "audio/flac",
+	".aac":  "audio/aac",
+}
+
+func classifyRawPreviewMedia(ext string) (kind string, mimeType string, ok bool) {
+	if m, yes := safeMediaMIMEs[ext]; yes {
+		return "image", m, true
+	}
+	if m, yes := safePDFMIMEs[ext]; yes {
+		return "pdf", m, true
+	}
+	if m, yes := safeVideoMIMEs[ext]; yes {
+		return "video", m, true
+	}
+	if m, yes := safeAudioMIMEs[ext]; yes {
+		return "audio", m, true
+	}
+	return "", "", false
 }
 
 var extToLang = map[string]string{
@@ -173,8 +215,44 @@ func (s *Server) handleGetTopicVisual(w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(w, r, name, info.ModTime(), f)
 }
 
-// handleGetTopicFile previews a text/code file (JSON) or serves a raw image/media file (?raw=1)
-// restricted strictly to the topic's attached projects, registered projects, or visual scratch dir.
+func (s *Server) collectTopicAllowedRoots(ctx context.Context, tp store.Topic) []string {
+	allowedRoots := make([]string, 0, len(tp.Projects)+4)
+	seenRoot := map[string]bool{}
+	addRoot := func(p string) {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			return
+		}
+		if abs, err := filepath.Abs(p); err == nil {
+			p = abs
+		}
+		if !seenRoot[p] {
+			seenRoot[p] = true
+			allowedRoots = append(allowedRoots, p)
+		}
+	}
+	for _, p := range tp.Projects {
+		addRoot(p.Path)
+	}
+	for _, wtRoot := range s.topicWorktreeRoots(ctx, tp) {
+		addRoot(wtRoot)
+	}
+	if vdir, vErr := s.engine.TopicVisualDir(tp.ID); vErr == nil && vdir != "" {
+		addRoot(vdir)
+	}
+	if adir, aErr := s.engine.TopicAttachmentsDir(tp.ID); aErr == nil && adir != "" {
+		addRoot(adir)
+	}
+	if allProjects, pErr := s.store.ListProjects(ctx); pErr == nil {
+		for _, p := range allProjects {
+			addRoot(p.Path)
+		}
+	}
+	return allowedRoots
+}
+
+// handleGetTopicFile previews a text/code/dir/media file (JSON), serves raw media/sandboxed HTML (?raw=1),
+// or downloads an allowed file (?download=1), restricted strictly to the topic's allowed roots.
 func (s *Server) handleGetTopicFile(w http.ResponseWriter, r *http.Request) {
 	topicID := strings.TrimSpace(r.PathValue("id"))
 	rawPath := strings.TrimSpace(r.URL.Query().Get("path"))
@@ -200,47 +278,23 @@ func (s *Server) handleGetTopicFile(w http.ResponseWriter, r *http.Request) {
 		endLine = startLine
 	}
 
-	// Collect allowed roots in priority order: topic projects -> topic visual dir -> registered projects.
-	allowedRoots := make([]string, 0, len(tp.Projects)+4)
-	seenRoot := map[string]bool{}
-	addRoot := func(p string) {
-		p = strings.TrimSpace(p)
-		if p == "" {
-			return
-		}
-		if abs, err := filepath.Abs(p); err == nil {
-			p = abs
-		}
-		if !seenRoot[p] {
-			seenRoot[p] = true
-			allowedRoots = append(allowedRoots, p)
-		}
-	}
-	for _, p := range tp.Projects {
-		addRoot(p.Path)
-	}
-	for _, wtRoot := range s.topicWorktreeRoots(r.Context(), tp) {
-		addRoot(wtRoot)
-	}
-	if vdir, vErr := s.engine.TopicVisualDir(topicID); vErr == nil && vdir != "" {
-		addRoot(vdir)
-	}
-	if adir, aErr := s.engine.TopicAttachmentsDir(topicID); aErr == nil && adir != "" {
-		addRoot(adir)
-	}
-	if allProjects, pErr := s.store.ListProjects(r.Context()); pErr == nil {
-		for _, p := range allProjects {
-			addRoot(p.Path)
-		}
-	}
+	allowedRoots := s.collectTopicAllowedRoots(r.Context(), tp)
 
 	resolved, matchedRoot, err := resolveTopicFilePath(cleanPath, allowedRoots)
 	if err != nil {
 		switch {
 		case errors.Is(err, os.ErrNotExist):
-			writeErr(w, http.StatusNotFound, errors.New("file not found"))
+			writeJSON(w, http.StatusNotFound, map[string]any{
+				"error": "file not found",
+				"code":  "not_found",
+				"path":  cleanPath,
+			})
 		case errors.Is(err, os.ErrPermission):
-			writeErr(w, http.StatusForbidden, errors.New("path outside allowed workspace roots"))
+			writeJSON(w, http.StatusForbidden, map[string]any{
+				"error": "path outside allowed workspace roots",
+				"code":  "outside_workspace",
+				"path":  cleanPath,
+			})
 		default:
 			writeErr(w, http.StatusBadRequest, err)
 		}
@@ -249,38 +303,11 @@ func (s *Server) handleGetTopicFile(w http.ResponseWriter, r *http.Request) {
 
 	info, err := os.Stat(resolved)
 	if err != nil {
-		writeErr(w, http.StatusNotFound, errors.New("file not found"))
-		return
-	}
-	if info.IsDir() {
-		writeErr(w, http.StatusBadRequest, errors.New("path is a directory"))
-		return
-	}
-
-	ext := strings.ToLower(filepath.Ext(resolved))
-	mimeType, isImage := safeMediaMIMEs[ext]
-
-	if r.URL.Query().Get("raw") == "1" || r.URL.Query().Get("raw") == "true" {
-		if !isImage {
-			writeErr(w, http.StatusUnsupportedMediaType, errors.New("raw mode only supports image files"))
-			return
-		}
-		if info.Size() > maxRawFileBytes {
-			writeErr(w, http.StatusRequestEntityTooLarge, errors.New("file too large"))
-			return
-		}
-		f, err := os.Open(resolved)
-		if err != nil {
-			writeErr(w, http.StatusInternalServerError, err)
-			return
-		}
-		defer f.Close()
-		w.Header().Set("Content-Type", mimeType)
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		if ext == ".svg" {
-			w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline';")
-		}
-		http.ServeContent(w, r, filepath.Base(resolved), info.ModTime(), f)
+		writeJSON(w, http.StatusNotFound, map[string]any{
+			"error": "file not found",
+			"code":  "not_found",
+			"path":  cleanPath,
+		})
 		return
 	}
 
@@ -291,7 +318,11 @@ func (s *Server) handleGetTopicFile(w http.ResponseWriter, r *http.Request) {
 			matchedRoot = rootEval
 		}
 		if rel, rErr := filepath.Rel(matchedRoot, resolved); rErr == nil && !strings.HasPrefix(rel, "..") {
-			relPath = filepath.ToSlash(rel)
+			if rel == "." {
+				relPath = filepath.Base(resolved)
+			} else {
+				relPath = filepath.ToSlash(rel)
+			}
 		}
 	}
 	if adir, aErr := s.engine.TopicAttachmentsDir(topicID); aErr == nil && adir != "" {
@@ -303,16 +334,130 @@ func (s *Server) handleGetTopicFile(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	rawURL := fmt.Sprintf("/api/v1/topics/%s/file?path=%s&raw=1", url.PathEscape(topicID), url.QueryEscape(resolved))
-	if isImage {
+	isRawMode := r.URL.Query().Get("raw") == "1" || r.URL.Query().Get("raw") == "true"
+	isDownloadMode := r.URL.Query().Get("download") == "1" || r.URL.Query().Get("download") == "true"
+	isSandboxMode := r.URL.Query().Get("sandbox") == "1" || r.URL.Query().Get("sandbox") == "true"
+
+	if info.IsDir() {
+		if isRawMode || isDownloadMode {
+			writeErr(w, http.StatusBadRequest, errors.New("path is a directory"))
+			return
+		}
+		listing, listErr := readTreeListing(resolved, false)
+		entries := []treeEntry{}
+		truncatedDirs := false
+		if listErr == nil {
+			entries = listing.Entries
+			if len(entries) > maxDirPreviewEntries {
+				entries = entries[:maxDirPreviewEntries]
+				truncatedDirs = true
+			}
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"path":     resolved,
-			"relPath":  relPath,
-			"name":     displayName,
-			"size":     info.Size(),
-			"isImage":  true,
-			"mimeType": mimeType,
-			"rawUrl":   rawURL,
+			"path":        resolved,
+			"relPath":     relPath,
+			"name":        displayName,
+			"size":        info.Size(),
+			"isDir":       true,
+			"isImage":     false,
+			"isBinary":    false,
+			"previewKind": "dir",
+			"entries":     entries,
+			"truncated":   truncatedDirs,
+		})
+		return
+	}
+
+	ext := strings.ToLower(filepath.Ext(resolved))
+	mediaKind, mediaMIME, isPreviewMedia := classifyRawPreviewMedia(ext)
+	isImage := mediaKind == "image"
+	isHTML := ext == ".html" || ext == ".htm"
+
+	if isDownloadMode {
+		if info.Size() > maxRichMediaBytes {
+			writeErr(w, http.StatusRequestEntityTooLarge, errors.New("file too large"))
+			return
+		}
+		f, openErr := os.Open(resolved)
+		if openErr != nil {
+			writeErr(w, http.StatusInternalServerError, openErr)
+			return
+		}
+		defer f.Close()
+		ct := mediaMIME
+		if ct == "" {
+			ct = mime.TypeByExtension(ext)
+		}
+		if ct == "" {
+			ct = "application/octet-stream"
+		}
+		w.Header().Set("Content-Type", ct)
+		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": displayName}))
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		http.ServeContent(w, r, displayName, info.ModTime(), f)
+		return
+	}
+
+	if isRawMode {
+		if isSandboxMode && isHTML {
+			if info.Size() > maxVisualHTMLBytes {
+				writeErr(w, http.StatusRequestEntityTooLarge, errors.New("HTML file exceeds 512 KB preview limit"))
+				return
+			}
+			f, openErr := os.Open(resolved)
+			if openErr != nil {
+				writeErr(w, http.StatusInternalServerError, openErr)
+				return
+			}
+			defer f.Close()
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.Header().Set("Content-Security-Policy", visualHTMLCSP)
+			w.Header().Set("X-Content-Type-Options", "nosniff")
+			w.Header().Set("Cache-Control", "no-store")
+			http.ServeContent(w, r, displayName, info.ModTime(), f)
+			return
+		}
+		if !isPreviewMedia {
+			writeErr(w, http.StatusUnsupportedMediaType, errors.New("raw mode only supports previewable media files"))
+			return
+		}
+		sizeLimit := int64(maxRichMediaBytes)
+		if isImage {
+			sizeLimit = maxRawFileBytes
+		}
+		if info.Size() > sizeLimit {
+			writeErr(w, http.StatusRequestEntityTooLarge, errors.New("file too large"))
+			return
+		}
+		f, openErr := os.Open(resolved)
+		if openErr != nil {
+			writeErr(w, http.StatusInternalServerError, openErr)
+			return
+		}
+		defer f.Close()
+		w.Header().Set("Content-Type", mediaMIME)
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		if ext == ".svg" {
+			w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline';")
+		}
+		http.ServeContent(w, r, displayName, info.ModTime(), f)
+		return
+	}
+
+	rawURL := fmt.Sprintf("/api/v1/topics/%s/file?path=%s&raw=1", url.PathEscape(topicID), url.QueryEscape(resolved))
+	downloadURL := fmt.Sprintf("/api/v1/topics/%s/file?path=%s&download=1", url.PathEscape(topicID), url.QueryEscape(resolved))
+	if isPreviewMedia {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"path":        resolved,
+			"relPath":     relPath,
+			"name":        displayName,
+			"size":        info.Size(),
+			"isImage":     isImage,
+			"isBinary":    !isImage,
+			"previewKind": mediaKind,
+			"mimeType":    mediaMIME,
+			"rawUrl":      rawURL,
+			"downloadUrl": downloadURL,
 		})
 		return
 	}
@@ -340,11 +485,13 @@ func (s *Server) handleGetTopicFile(w http.ResponseWriter, r *http.Request) {
 	}
 	if bytes.IndexByte(data[:sampleLen], 0) >= 0 {
 		writeJSON(w, http.StatusOK, map[string]any{
-			"path":     resolved,
-			"relPath":  relPath,
-			"name":     filepath.Base(resolved),
-			"size":     info.Size(),
-			"isBinary": true,
+			"path":        resolved,
+			"relPath":     relPath,
+			"name":        displayName,
+			"size":        info.Size(),
+			"isBinary":    true,
+			"previewKind": "binary",
+			"downloadUrl": downloadURL,
 		})
 		return
 	}
@@ -404,23 +551,31 @@ func (s *Server) handleGetTopicFile(w http.ResponseWriter, r *http.Request) {
 
 	content := strings.Join(lines[sliceStart-1:sliceEnd], "\n")
 	lang := detectLanguage(resolved)
+	previewKind := "text"
+	resp := map[string]any{
+		"path":        resolved,
+		"relPath":     relPath,
+		"name":        displayName,
+		"size":        info.Size(),
+		"language":    lang,
+		"totalLines":  totalLines,
+		"startLine":   sliceStart,
+		"endLine":     sliceEnd,
+		"focusStart":  startLine,
+		"focusEnd":    endLine,
+		"content":     content,
+		"truncated":   lineTruncated,
+		"isImage":     false,
+		"isBinary":    false,
+		"downloadUrl": downloadURL,
+	}
+	if isHTML && info.Size() <= maxVisualHTMLBytes {
+		previewKind = "html"
+		resp["sandboxUrl"] = rawURL + "&sandbox=1"
+	}
+	resp["previewKind"] = previewKind
 
-	writeJSON(w, http.StatusOK, map[string]any{
-		"path":       resolved,
-		"relPath":    relPath,
-		"name":       displayName,
-		"size":       info.Size(),
-		"language":   lang,
-		"totalLines": totalLines,
-		"startLine":  sliceStart,
-		"endLine":    sliceEnd,
-		"focusStart": startLine,
-		"focusEnd":   endLine,
-		"content":    content,
-		"truncated":  lineTruncated,
-		"isImage":    false,
-		"isBinary":   false,
-	})
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func isSafeVisualFilename(name string) bool {
@@ -520,20 +675,34 @@ func isPathWithin(target, root string) bool {
 	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
+func normalizeFileURIPath(host, uPath string) string {
+	// Handle file://server/share/file.txt (Windows UNC) while ignoring file://localhost/...
+	if host != "" && !strings.EqualFold(host, "localhost") {
+		return "//" + host + uPath
+	}
+	// Handle file:///C:/Users/... -> C:/Users/...
+	if len(uPath) >= 3 && uPath[0] == '/' &&
+		((uPath[1] >= 'A' && uPath[1] <= 'Z') || (uPath[1] >= 'a' && uPath[1] <= 'z')) &&
+		uPath[2] == ':' {
+		return uPath[1:]
+	}
+	return uPath
+}
+
 func parseFileRefSpec(raw string) (cleanPath string, startLine, endLine int) {
 	s := strings.TrimSpace(raw)
-	if strings.HasPrefix(s, "file://") {
+	if len(s) >= 7 && strings.EqualFold(s[:7], "file://") {
 		if u, err := url.Parse(s); err == nil {
 			if u.Fragment != "" {
 				startLine, endLine = parseLineFragment(u.Fragment)
 			}
-			if decoded, uErr := url.PathUnescape(u.Path); uErr == nil && decoded != "" {
-				s = decoded
+			if u.Path != "" {
+				s = normalizeFileURIPath(u.Host, u.Path)
 			} else {
-				s = strings.TrimPrefix(s, "file://")
+				s = s[7:]
 			}
 		} else {
-			s = strings.TrimPrefix(s, "file://")
+			s = s[7:]
 		}
 	}
 
@@ -545,7 +714,7 @@ func parseFileRefSpec(raw string) (cleanPath string, startLine, endLine int) {
 		s = s[:idx]
 	}
 
-	// Parse trailing :line or :start-end or :line:col (without breaking Windows drive letters).
+	// Parse trailing :line or :start-end or :line:col (without breaking Windows drive letters like C:\foo).
 	if idx := strings.LastIndexByte(s, ':'); idx > 1 {
 		tail := s[idx+1:]
 		if fs, fe, ok := parseColonLineSpec(tail); ok {
@@ -559,6 +728,23 @@ func parseFileRefSpec(raw string) (cleanPath string, startLine, endLine int) {
 				}
 			}
 		}
+	}
+
+	// Expand ~/ or ~\ to the user's home directory.
+	if s == "~" || strings.HasPrefix(s, "~/") || strings.HasPrefix(s, `~\`) {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			rest := strings.TrimLeft(s[1:], `/\`)
+			if rest == "" {
+				s = home
+			} else {
+				s = filepath.Join(home, filepath.FromSlash(strings.ReplaceAll(rest, `\`, "/")))
+			}
+		}
+	}
+
+	// Normalize Windows-style backslashes in relative paths when running on POSIX.
+	if !strings.HasPrefix(s, `\\`) && !(len(s) >= 2 && ((s[0] >= 'A' && s[0] <= 'Z') || (s[0] >= 'a' && s[0] <= 'z')) && s[1] == ':') {
+		s = strings.ReplaceAll(s, `\`, "/")
 	}
 
 	return filepath.Clean(s), startLine, endLine
