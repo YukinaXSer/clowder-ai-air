@@ -783,13 +783,15 @@ func (p *acpEventParser) HandleUpdate(params json.RawMessage, wantSessionID stri
 		RawInput          json.RawMessage `json:"rawInput"`
 		RawOutput         json.RawMessage `json:"rawOutput"`
 		Content           json.RawMessage `json:"content"`
-		Used              int             `json:"used"`
 		InputTokens       int             `json:"inputTokens"`
 		OutputTokens      int             `json:"outputTokens"`
+		CachedReadTokens  int             `json:"cachedReadTokens"`
 		CachedInputTokens int             `json:"cachedInputTokens"`
 		CacheReadTokens   int             `json:"cacheReadTokens"`
+		CachedWriteTokens int             `json:"cachedWriteTokens"`
 		CacheWriteTokens  int             `json:"cacheWriteTokens"`
 		ReasoningTokens   int             `json:"reasoningTokens"`
+		ThoughtTokens     int             `json:"thoughtTokens"`
 		CostUSD           float64         `json:"costUsd"`
 		Cost              float64         `json:"cost"`
 		Meta              map[string]any  `json:"_meta"`
@@ -874,10 +876,38 @@ func (p *acpEventParser) HandleUpdate(params json.RawMessage, wantSessionID stri
 		outTok := u.OutputTokens
 		cacheRead := u.CacheReadTokens
 		if cacheRead == 0 {
+			cacheRead = u.CachedReadTokens
+		}
+		if cacheRead == 0 {
 			cacheRead = u.CachedInputTokens
 		}
 		cacheWrite := u.CacheWriteTokens
+		if cacheWrite == 0 {
+			cacheWrite = u.CachedWriteTokens
+		}
 		reasoning := u.ReasoningTokens
+		if reasoning == 0 {
+			reasoning = u.ThoughtTokens
+		}
+		// Antigravity ACP nests per-turn token counters under `_meta.antigravity.turnUsage`,
+		// while top-level `used`/`size` report context window occupancy (not consumed inputTokens).
+		if turnMeta := acpNestedMetaMap(u.Meta, "antigravity", "turnUsage"); turnMeta != nil {
+			if inTok == 0 {
+				inTok = acpMetaInt(turnMeta, "inputTokens")
+			}
+			if outTok == 0 {
+				outTok = acpMetaInt(turnMeta, "outputTokens")
+			}
+			if cacheRead == 0 {
+				cacheRead = acpMetaInt(turnMeta, "cacheReadTokens", "cachedReadTokens", "cachedInputTokens")
+			}
+			if cacheWrite == 0 {
+				cacheWrite = acpMetaInt(turnMeta, "cacheWriteTokens", "cachedWriteTokens")
+			}
+			if reasoning == 0 {
+				reasoning = acpMetaInt(turnMeta, "reasoningTokens", "thoughtTokens")
+			}
+		}
 		if u.Meta != nil {
 			if inTok == 0 {
 				inTok = acpMetaInt(u.Meta, "cognition.ai/inputTokens", "inputTokens")
@@ -886,17 +916,14 @@ func (p *acpEventParser) HandleUpdate(params json.RawMessage, wantSessionID stri
 				outTok = acpMetaInt(u.Meta, "cognition.ai/outputTokens", "outputTokens")
 			}
 			if cacheRead == 0 {
-				cacheRead = acpMetaInt(u.Meta, "cognition.ai/cacheReadTokens", "cognition.ai/cachedReadTokens", "cacheReadTokens")
+				cacheRead = acpMetaInt(u.Meta, "cognition.ai/cacheReadTokens", "cognition.ai/cachedReadTokens", "cacheReadTokens", "cachedReadTokens", "cachedInputTokens")
 			}
 			if cacheWrite == 0 {
-				cacheWrite = acpMetaInt(u.Meta, "cognition.ai/cacheWriteTokens", "cognition.ai/cachedWriteTokens", "cacheWriteTokens")
+				cacheWrite = acpMetaInt(u.Meta, "cognition.ai/cacheWriteTokens", "cognition.ai/cachedWriteTokens", "cacheWriteTokens", "cachedWriteTokens")
 			}
 			if reasoning == 0 {
-				reasoning = acpMetaInt(u.Meta, "cognition.ai/reasoningTokens", "reasoningTokens")
+				reasoning = acpMetaInt(u.Meta, "cognition.ai/reasoningTokens", "reasoningTokens", "thoughtTokens")
 			}
-		}
-		if inTok == 0 && u.Used > 0 {
-			inTok = u.Used
 		}
 		cost := u.CostUSD
 		if cost == 0 {
@@ -919,6 +946,21 @@ func (p *acpEventParser) HandleUpdate(params json.RawMessage, wantSessionID stri
 			})
 		}
 	}
+}
+
+func acpNestedMetaMap(meta map[string]any, path ...string) map[string]any {
+	cur := meta
+	for _, key := range path {
+		if cur == nil {
+			return nil
+		}
+		next, ok := cur[key].(map[string]any)
+		if !ok {
+			return nil
+		}
+		cur = next
+	}
+	return cur
 }
 
 func acpMetaInt(meta map[string]any, keys ...string) int {

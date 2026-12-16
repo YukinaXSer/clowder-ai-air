@@ -537,3 +537,72 @@ func TestCodexParserEmitsExitCodeAndFileChangeResult(t *testing.T) {
 		t.Fatalf("expected file_change tool_result with diff, got %#v", events[2])
 	}
 }
+
+func TestACPUsageUpdateIgnoresContextOccupancyAndReadsAntigravityTurnUsage(t *testing.T) {
+	p := &acpEventParser{
+		emittedTools: map[string]string{},
+		defaultModel: "gemini-4-neon",
+	}
+	var events []Event
+	emit := func(ev Event) { events = append(events, ev) }
+
+	// 1. Context window occupancy frame (only `used`/`size`, no token counters) must NOT emit EventUsage.
+	p.HandleUpdate(json.RawMessage(`{
+		"sessionId": "s1",
+		"update": {"sessionUpdate": "usage_update", "used": 436543, "size": 1048576}
+	}`), "s1", emit)
+	if len(events) != 0 {
+		t.Fatalf("expected no usage event for context-window-only frame, got %#v", events)
+	}
+
+	// 2. Antigravity ACP nests per-turn counters under _meta.antigravity.turnUsage alongside top-level `used`.
+	p.HandleUpdate(json.RawMessage(`{
+		"sessionId": "s1",
+		"update": {
+			"sessionUpdate": "usage_update",
+			"used": 17229,
+			"size": 1048576,
+			"_meta": {
+				"antigravity": {
+					"turnUsage": {
+						"inputTokens": 2306,
+						"outputTokens": 27,
+						"cachedReadTokens": 14896,
+						"cachedWriteTokens": 120,
+						"thoughtTokens": 25,
+						"totalTokens": 17229
+					}
+				}
+			}
+		}
+	}`), "s1", emit)
+	if len(events) != 1 {
+		t.Fatalf("expected 1 usage event from turnUsage, got %d: %#v", len(events), events)
+	}
+	ev := events[0]
+	if ev.Kind != EventUsage || ev.Model != "gemini-4-neon" ||
+		ev.InputTokens != 2306 || ev.OutputTokens != 27 ||
+		ev.CacheReadTokens != 14896 || ev.CacheWriteTokens != 120 || ev.ReasoningTokens != 25 {
+		t.Fatalf("unexpected antigravity turnUsage event: %#v", ev)
+	}
+
+	// 3. Top-level cachedReadTokens / cachedWriteTokens / thoughtTokens aliases also work.
+	p.HandleUpdate(json.RawMessage(`{
+		"sessionId": "s1",
+		"update": {
+			"sessionUpdate": "usage_update",
+			"inputTokens": 500,
+			"outputTokens": 40,
+			"cachedReadTokens": 3000,
+			"cachedWriteTokens": 50,
+			"thoughtTokens": 12
+		}
+	}`), "s1", emit)
+	if len(events) != 2 {
+		t.Fatalf("expected 2 usage events, got %d", len(events))
+	}
+	ev2 := events[1]
+	if ev2.InputTokens != 500 || ev2.OutputTokens != 40 || ev2.CacheReadTokens != 3000 || ev2.CacheWriteTokens != 50 || ev2.ReasoningTokens != 12 {
+		t.Fatalf("unexpected top-level usage_update event: %#v", ev2)
+	}
+}
