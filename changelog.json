@@ -1,5 +1,19 @@
 [
   {
+    "version": "2.0.7",
+    "date": "2026-12-16",
+    "items": [
+      {
+        "category": "feature",
+        "text": "新增内置 **iCode**（猫咖预设「小艾」）与 **CodeAgent**（猫咖预设「阿码」）两家 AI CLI 原生接入：基于 ACP 协议支持会话续跑、模型切换与流式工具调用，并全量打通本机自动扫描、专属猫猫头像与图标、资源库（指令 / Skills / MCP）同步、账号凭据隔离管理（iCode 接入共享「API 服务商」增量写入，CodeAgent 支持浏览器登录与 `codeagent update` 升级）。"
+      },
+      {
+        "category": "improvement",
+        "text": "优化发布流程：采用 Draft Release 原子发布并按体积并发上传安装包资产（内置失败重试），显著缩短发版上传耗时并确保用户仅看到完整可用版本。"
+      }
+    ]
+  },
+  {
     "version": "2.0.6",
     "date": "2026-12-16",
     "items": [
