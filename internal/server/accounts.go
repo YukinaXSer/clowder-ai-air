@@ -319,3 +319,150 @@ func (s *Server) handleSetAccountAutoSwitch(w http.ResponseWriter, r *http.Reque
 		"snapshot":   mgr.List(r.Context()),
 	})
 }
+
+func (s *Server) handleCreateAPIProvider(w http.ResponseWriter, r *http.Request) {
+	mgr := s.requireAccounts(w)
+	if mgr == nil {
+		return
+	}
+	var body accounts.CreateAPIProviderRequest
+	if err := decodeJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	view, err := mgr.CreateProvider(r.Context(), body)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"provider": view,
+		"snapshot": mgr.List(r.Context()),
+	})
+}
+
+func (s *Server) handleUpdateAPIProvider(w http.ResponseWriter, r *http.Request) {
+	mgr := s.requireAccounts(w)
+	if mgr == nil {
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	var body accounts.UpdateAPIProviderRequest
+	if err := decodeJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	view, err := mgr.UpdateProvider(r.Context(), id, body)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"provider": view,
+		"snapshot": mgr.List(r.Context()),
+	})
+}
+
+func (s *Server) handleDeleteAPIProvider(w http.ResponseWriter, r *http.Request) {
+	mgr := s.requireAccounts(w)
+	if mgr == nil {
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	removedBindings, err := mgr.DeleteProvider(r.Context(), id)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	for _, bID := range removedBindings {
+		_ = s.store.ClearAgentAccountID(r.Context(), bID)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":       true,
+		"snapshot": mgr.List(r.Context()),
+	})
+}
+
+func (s *Server) handleAddAPIProviderKey(w http.ResponseWriter, r *http.Request) {
+	mgr := s.requireAccounts(w)
+	if mgr == nil {
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	var body accounts.AddAPIProviderKeyRequest
+	if err := decodeJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	view, err := mgr.AddProviderKey(r.Context(), id, body)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"provider": view,
+		"snapshot": mgr.List(r.Context()),
+	})
+}
+
+func (s *Server) handleUpdateAPIProviderKey(w http.ResponseWriter, r *http.Request) {
+	mgr := s.requireAccounts(w)
+	if mgr == nil {
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	keyID := strings.TrimSpace(r.PathValue("keyId"))
+	var body accounts.UpdateAPIProviderKeyRequest
+	if err := decodeJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	view, err := mgr.UpdateProviderKey(r.Context(), id, keyID, body)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"provider": view,
+		"snapshot": mgr.List(r.Context()),
+	})
+}
+
+func (s *Server) handleDeleteAPIProviderKey(w http.ResponseWriter, r *http.Request) {
+	mgr := s.requireAccounts(w)
+	if mgr == nil {
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	keyID := strings.TrimSpace(r.PathValue("keyId"))
+	view, removedBinding, err := mgr.DeleteProviderKey(r.Context(), id, keyID)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if removedBinding != "" {
+		_ = s.store.ClearAgentAccountID(r.Context(), removedBinding)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"provider": view,
+		"snapshot": mgr.List(r.Context()),
+	})
+}
+
+func (s *Server) handleProbeAPIProviderKey(w http.ResponseWriter, r *http.Request) {
+	mgr := s.requireAccounts(w)
+	if mgr == nil {
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	keyID := strings.TrimSpace(r.PathValue("keyId"))
+	view, err := mgr.ProbeProviderKey(r.Context(), id, keyID)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"provider": view,
+		"snapshot": mgr.List(r.Context()),
+	})
+}

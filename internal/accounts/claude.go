@@ -398,6 +398,7 @@ func (claudeDriver) Capability(spec clowderruntime.AdapterSpec, installed bool) 
 		Label:              spec.Label,
 		Installed:          installed,
 		Supported:          true,
+		AccountKind:        AccountKindAccount,
 		CanOAuthAdd:        len(methods) > 0,
 		LoginMethods:       methods,
 		CanTokenAdd:        true,

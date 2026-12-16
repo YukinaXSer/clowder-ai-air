@@ -61,8 +61,8 @@ func runAccountsCLI(args []string, defaultDB string, out io.Writer) error {
 			enc.SetIndent("", "  ")
 			return enc.Encode(snap)
 		}
-		if len(snap.Accounts) == 0 {
-			fmt.Fprintln(out, "暂无已记住的账号。")
+		if len(snap.Accounts) == 0 && len(snap.Providers) == 0 {
+			fmt.Fprintln(out, "暂无已记住的账号或 API 服务商。")
 			return nil
 		}
 		for _, a := range snap.Accounts {
@@ -83,7 +83,26 @@ func runAccountsCLI(args []string, defaultDB string, out io.Writer) error {
 			if a.Lapsed != "" {
 				extra += " — 需重新登录"
 			}
-			fmt.Fprintf(out, "%s %-7s %s%s%s\n", mark, a.Adapter, a.Alias, plan, extra)
+			fmt.Fprintf(out, "%s %-11s %s%s%s\n", mark, a.Adapter, a.Alias, plan, extra)
+		}
+		if len(snap.Providers) > 0 {
+			if len(snap.Accounts) > 0 {
+				fmt.Fprintln(out, "")
+			}
+			fmt.Fprintln(out, "API 服务商:")
+			for _, p := range snap.Providers {
+				var targets []string
+				for t, on := range p.Targets {
+					if on {
+						targets = append(targets, t)
+					}
+				}
+				syncInfo := "未同步"
+				if len(targets) > 0 {
+					syncInfo = "→ " + strings.Join(targets, ",")
+				}
+				fmt.Fprintf(out, "  %-14s %d 把 Key  %s\n", p.Name, len(p.Keys), syncInfo)
+			}
 		}
 		return nil
 

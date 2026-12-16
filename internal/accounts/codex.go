@@ -386,6 +386,7 @@ func (codexDriver) Capability(spec clowderruntime.AdapterSpec, installed bool) A
 		Label:              spec.Label,
 		Installed:          installed,
 		Supported:          true,
+		AccountKind:        AccountKindAccount,
 		CanOAuthAdd:        len(methods) > 0,
 		LoginMethods:       methods,
 		CanTokenAdd:        false,

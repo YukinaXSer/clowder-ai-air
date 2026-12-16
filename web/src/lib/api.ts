@@ -102,6 +102,8 @@ export interface AdapterAccountCapability {
   label: string;
   installed: boolean;
   supported: boolean;
+  accountKind?: "account" | "byok" | string;
+  acceptsApiProviders?: boolean;
   canOAuthAdd: boolean;
   loginMethods?: AuthMethodSpec[];
   canTokenAdd: boolean;
@@ -112,6 +114,56 @@ export interface AdapterAccountCapability {
   supportsAutoSwitch: boolean;
   manualAddHint?: string;
   unsupportedReason?: string;
+}
+
+export interface APIProviderKeyProbe {
+  status?: string;
+  balance?: string;
+  error?: string;
+  invalid?: boolean;
+  latencyMs?: number;
+  readAt?: string;
+}
+
+export interface APIProviderKeyView {
+  id: string;
+  bindingId: string;
+  alias: string;
+  maskedKey: string;
+  active: boolean;
+  createdAt: string;
+  updatedAt: string;
+  probe?: APIProviderKeyProbe;
+}
+
+export interface APIProviderView {
+  id: string;
+  preset: string;
+  name: string;
+  protocol: "openai-completions" | "anthropic-messages" | string;
+  baseUrl: string;
+  models: string[];
+  targets: Record<string, boolean>;
+  keys: APIProviderKeyView[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface APIProviderPreset {
+  id: string;
+  name: string;
+  protocol: string;
+  defaultBaseUrl: string;
+  keyPlaceholder: string;
+  defaultModels?: string[];
+  supportsQuota: boolean;
+}
+
+export interface APIProviderTarget {
+  id: string;
+  label: string;
+  installed: boolean;
+  configHint?: string;
 }
 
 export interface AccountQuota {
@@ -144,6 +196,9 @@ export interface AccountView {
 export interface AccountsSnapshot {
   adapters: AdapterAccountCapability[];
   accounts: AccountView[];
+  providers?: APIProviderView[];
+  providerPresets?: APIProviderPreset[];
+  providerTargets?: APIProviderTarget[];
   autoSwitch: Record<string, boolean>;
   magpieAvailable: boolean;
   magpieImportCount: number;
@@ -1097,6 +1152,82 @@ export const api = {
         method: "POST",
         body: JSON.stringify({ adapter, enabled }),
       },
+    ),
+
+  createAPIProvider: (body: {
+    preset: string;
+    name?: string;
+    protocol?: string;
+    baseUrl?: string;
+    models?: string[];
+    targets?: Record<string, boolean>;
+    keyAlias?: string;
+    apiKey: string;
+  }) =>
+    req<{ provider: APIProviderView; snapshot: AccountsSnapshot }>("/api/v1/accounts/providers", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+
+  updateAPIProvider: (
+    id: string,
+    body: {
+      name?: string;
+      protocol?: string;
+      baseUrl?: string;
+      models?: string[];
+      targets?: Record<string, boolean>;
+    },
+  ) =>
+    req<{ provider: APIProviderView; snapshot: AccountsSnapshot }>(
+      `/api/v1/accounts/providers/${encodeURIComponent(id)}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(body),
+      },
+    ),
+
+  deleteAPIProvider: (id: string) =>
+    req<{ ok: boolean; snapshot: AccountsSnapshot }>(
+      `/api/v1/accounts/providers/${encodeURIComponent(id)}`,
+      { method: "DELETE" },
+    ),
+
+  addAPIProviderKey: (
+    providerId: string,
+    body: { alias?: string; apiKey: string; active?: boolean },
+  ) =>
+    req<{ provider: APIProviderView; snapshot: AccountsSnapshot }>(
+      `/api/v1/accounts/providers/${encodeURIComponent(providerId)}/keys`,
+      {
+        method: "POST",
+        body: JSON.stringify(body),
+      },
+    ),
+
+  updateAPIProviderKey: (
+    providerId: string,
+    keyId: string,
+    body: { alias?: string; apiKey?: string; active?: boolean },
+  ) =>
+    req<{ provider: APIProviderView; snapshot: AccountsSnapshot }>(
+      `/api/v1/accounts/providers/${encodeURIComponent(providerId)}/keys/${encodeURIComponent(keyId)}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(body),
+      },
+    ),
+
+  deleteAPIProviderKey: (providerId: string, keyId: string) =>
+    req<{ provider: APIProviderView; snapshot: AccountsSnapshot }>(
+      `/api/v1/accounts/providers/${encodeURIComponent(providerId)}/keys/${encodeURIComponent(keyId)}`,
+      { method: "DELETE" },
+    ),
+
+  probeAPIProviderKey: (providerId: string, keyId: string) =>
+    req<{ provider: APIProviderView; snapshot: AccountsSnapshot }>(
+      `/api/v1/accounts/providers/${encodeURIComponent(providerId)}/keys/${encodeURIComponent(keyId)}/probe`,
+      { method: "POST" },
     ),
 
   retryTopicAgent: (topicId: string, agentId: string) =>

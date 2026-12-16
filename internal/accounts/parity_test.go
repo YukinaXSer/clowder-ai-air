@@ -34,6 +34,14 @@ func TestAllBuiltinHarnessesAccountParity(t *testing.T) {
 		if cap.ID != sp.ID || cap.Label == "" {
 			t.Errorf("driver %q capability metadata mismatch: %+v", sp.ID, cap)
 		}
+		if cap.AccountKind != AccountKindAccount && cap.AccountKind != AccountKindBYOK {
+			t.Errorf("driver %q must declare AccountKind (%q or %q), got %q", sp.ID, AccountKindAccount, AccountKindBYOK, cap.AccountKind)
+		}
+		if cap.AcceptsAPIProviders {
+			if _, hasSyncer := builtinProviderTargetSyncers()[sp.ID]; !hasSyncer {
+				t.Errorf("driver %q declares AcceptsAPIProviders=true but has no syncer in builtinProviderTargetSyncers()", sp.ID)
+			}
+		}
 		if !cap.Supported && strings.TrimSpace(cap.UnsupportedReason) == "" {
 			t.Errorf("driver %q marks Supported=false without a concrete UnsupportedReason", sp.ID)
 		}

@@ -907,3 +907,111 @@
   gap: 8px;
   flex-shrink: 0;
 }
+
+/* Dual-section rail divider & API Provider workspace */
+.acct-rail-div {
+  height: 1px;
+  background: var(--hairline);
+  margin: 7px 8px 4px;
+}
+
+.acct-mono-sub {
+  font-family: var(--font-code);
+  font-size: 11px;
+}
+
+.acct-mono-input {
+  font-family: var(--font-code);
+  font-size: 11.5px;
+}
+
+.acct-sync-bar {
+  flex: 1;
+  flex-wrap: nowrap;
+}
+
+.acct-sync-chips {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.acct-sync-chip {
+  height: 25px;
+  padding: 0 8px 0 6px;
+  border-radius: 6px;
+  background: var(--paper);
+  color: var(--ink-2);
+  font-size: 11.5px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  opacity: 0.86;
+}
+
+.acct-sync-chip:hover {
+  opacity: 1;
+  color: var(--ink-strong);
+}
+
+.acct-sync-chip.is-uninstalled {
+  opacity: 0.56;
+}
+
+.acct-sync-chip.is-on {
+  background: var(--blue-tint);
+  color: var(--ink-strong);
+  opacity: 1;
+}
+
+.acct-sync-chk {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--blue);
+  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.acct-model-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.acct-model-tag {
+  font-family: var(--font-code);
+  font-size: 11px;
+  color: var(--ink-2);
+  background: var(--paper);
+  padding: 2px 7px;
+  border-radius: 5px;
+}
+
+.acct-inline-edit {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.acct-prov-footer {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 2px;
+}
+
+.acct-submodal-body-inner {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.acct-two-col {
+  display: grid;
+  grid-template-columns: 1fr 150px;
+  gap: 8px;
+}

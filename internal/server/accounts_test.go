@@ -200,3 +200,99 @@ func TestAgentIndependentAccountBindingEndToEnd(t *testing.T) {
 		t.Fatalf("expected deleted account binding to clear on agents, got %q and %q", reloaded1.AccountID, reloaded2.AccountID)
 	}
 }
+
+func TestAccountsAPIProvidersHTTP(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	tmp := t.TempDir()
+	t.Setenv("PI_CODING_AGENT_DIR", filepath.Join(tmp, "pi"))
+	t.Setenv("DSH_HOME", filepath.Join(tmp, "dsh"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(tmp, "xdg"))
+
+	mgr := accounts.NewManager(filepath.Join(tmp, "accounts.json"))
+	srv := New(st, nil, runtime.NewDefaultRegistry())
+	srv.SetAccountsManager(mgr)
+
+	// 1. Create API provider via POST /api/v1/accounts/providers
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/accounts/providers", bytes.NewBufferString(
+		`{"preset":"deepseek","name":"DeepSeek","apiKey":"sk-http-secret-1111","keyAlias":"主 Key","targets":{"pi":true,"deepseek":true}}`,
+	))
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 creating provider, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "sk-http-secret-1111") {
+		t.Fatalf("POST /api/v1/accounts/providers leaked raw apiKey!")
+	}
+	var created struct {
+		Provider accounts.APIProviderView `json:"provider"`
+		Snapshot accounts.ListSnapshot    `json:"snapshot"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	if created.Provider.ID == "" || len(created.Provider.Keys) != 1 || !created.Provider.Targets["pi"] {
+		t.Fatalf("unexpected created provider: %+v", created.Provider)
+	}
+
+	// 2. Add 2nd key & switch default via POST + PATCH
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/accounts/providers/"+created.Provider.ID+"/keys", bytes.NewBufferString(
+		`{"alias":"备用 Key","apiKey":"sk-http-secret-2222","active":false}`,
+	))
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 adding key, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "sk-http-secret-2222") {
+		t.Fatalf("POST key leaked raw apiKey!")
+	}
+	var added struct {
+		Provider accounts.APIProviderView `json:"provider"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &added)
+	secondKey := added.Provider.Keys[1]
+
+	// Bind a pi agent via HTTP PATCH /api/v1/agents/{id} to secondKey's BindingID!
+	ag, err := st.CreateAgent(ctx, store.Agent{
+		Name:      "pi-cat",
+		Adapter:   "pi",
+		Available: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req = httptest.NewRequest(http.MethodPatch, "/api/v1/agents/"+ag.ID, bytes.NewBufferString(`{"accountId":"`+secondKey.BindingID+`"}`))
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 binding pi agent to provkey, got %d: %s", rec.Code, rec.Body.String())
+	}
+	// Reject binding a native-only adapter (codex) to a provkey!
+	codexAg, _ := st.CreateAgent(ctx, store.Agent{Name: "cx-cat", Adapter: "codex", Available: true})
+	req = httptest.NewRequest(http.MethodPatch, "/api/v1/agents/"+codexAg.ID, bytes.NewBufferString(`{"accountId":"`+secondKey.BindingID+`"}`))
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code == http.StatusOK {
+		t.Fatalf("expected error binding codex agent to provkey, got 200")
+	}
+
+	// Deleting the provider must automatically clear accountId on bound pi agent.
+
+	req = httptest.NewRequest(http.MethodDelete, "/api/v1/accounts/providers/"+created.Provider.ID, nil)
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 deleting provider, got %d: %s", rec.Code, rec.Body.String())
+	}
+	reloaded, _ := st.GetAgent(ctx, ag.ID)
+	if reloaded.AccountID != "" {
+		t.Fatalf("expected agent binding cleared after deleting provider, got %q", reloaded.AccountID)
+	}
+}

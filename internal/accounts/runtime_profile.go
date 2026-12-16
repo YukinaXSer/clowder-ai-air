@@ -31,6 +31,33 @@ func (m *Manager) GetAccountView(ctx context.Context, accountID string) (Account
 	if accountID == "" {
 		return AccountView{}, false
 	}
+	if pid, kid, isProv := parseProviderBindingID(accountID); isProv {
+		m.mu.Lock()
+		v := m.readVaultLocked()
+		m.seedProvidersFromHostLocked(&v)
+		m.mu.Unlock()
+		for _, p := range v.Providers {
+			if p.ID != pid {
+				continue
+			}
+			for _, k := range p.Keys {
+				if k.ID == kid {
+					alias := p.Name
+					if strings.TrimSpace(k.Alias) != "" && k.Alias != "默认 Key" {
+						alias = p.Name + " · " + k.Alias
+					}
+					return AccountView{
+						ID:       accountID,
+						Alias:    alias,
+						Plan:     "API Key",
+						AuthKind: AuthKindAPIKey,
+						Active:   k.Active,
+					}, true
+				}
+			}
+		}
+		return AccountView{}, false
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	v := m.readVaultLocked()
@@ -80,6 +107,9 @@ func (m *Manager) PrepareAccountRuntime(ctx context.Context, adapter, accountID 
 	accountID = strings.TrimSpace(accountID)
 	if accountID == "" {
 		return PreparedRuntime{}, errors.New("accountID is required")
+	}
+	if pid, kid, isProv := parseProviderBindingID(accountID); isProv {
+		return m.prepareProviderKeyRuntime(adp, pid, kid)
 	}
 	drv, ok := m.Driver(adp)
 	if !ok {

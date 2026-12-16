@@ -23,6 +23,13 @@ const (
 	AuthKindSetupToken = "setup_token"
 	AuthKindAPIKey     = "api_key"
 	AuthKindProfile    = "profile"
+
+	AccountKindAccount = "account" // native subscription/account harness (Codex, Claude, Antigravity, etc.)
+	AccountKindBYOK    = "byok"    // API-key / multi-provider container harness (Pi, DeepSeek DSH, OpenCode)
+
+	ProviderProtocolOpenAI    = "openai-completions"
+	ProviderProtocolAnthropic = "anthropic-messages"
+	ProviderKeyBindingPrefix  = "provkey:"
 )
 
 // QuotaWindow represents one rate-limit or balance window for a single account.
@@ -47,11 +54,13 @@ type AccountQuota struct {
 // AdapterCapability describes one built-in CLI harness's multi-account support,
 // derived directly from runtime.BuiltinSpecs() + internal/accounts driver registry.
 type AdapterCapability struct {
-	ID                 string                          `json:"id"`
-	Label              string                          `json:"label"`
-	Installed          bool                            `json:"installed"`
-	Supported          bool                            `json:"supported"`
-	CanOAuthAdd        bool                            `json:"canOAuthAdd"`
+	ID                  string                          `json:"id"`
+	Label               string                          `json:"label"`
+	Installed           bool                            `json:"installed"`
+	Supported           bool                            `json:"supported"`
+	AccountKind         string                          `json:"accountKind"` // "account" | "byok"
+	AcceptsAPIProviders bool                            `json:"acceptsApiProviders"`
+	CanOAuthAdd         bool                            `json:"canOAuthAdd"`
 	LoginMethods       []clowderruntime.AuthMethodSpec `json:"loginMethods,omitempty"`
 	CanTokenAdd        bool                            `json:"canTokenAdd"`
 	TokenLabel         string                          `json:"tokenLabel,omitempty"`
@@ -102,17 +111,140 @@ type AccountView struct {
 	Quota     *AccountQuota `json:"quota,omitempty"`
 }
 
+// APIProviderKey stores one secret API key under an APIProvider inside accounts.json (0600).
+// APIKey is NEVER exposed in public views or HTTP responses.
+type APIProviderKey struct {
+	ID        string    `json:"id"`
+	Alias     string    `json:"alias"`
+	APIKey    string    `json:"apiKey"`
+	Active    bool      `json:"active"`
+	CreatedAt time.Time `json:"createdAt"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+// APIProviderKeyProbe holds the latest cached balance or connectivity check for a provider key.
+type APIProviderKeyProbe struct {
+	Status    string     `json:"status,omitempty"`  // e.g. "连通 · 120ms"
+	Balance   string     `json:"balance,omitempty"` // e.g. "¥42.80" / "$18.50"
+	Error     string     `json:"error,omitempty"`
+	Invalid   bool       `json:"invalid,omitempty"` // true on 401/403
+	LatencyMs int64      `json:"latencyMs,omitempty"`
+	ReadAt    *time.Time `json:"readAt,omitempty"`
+}
+
+// APIProvider represents a shared upstream API provider (e.g. DeepSeek, ZAI, OpenRouter, custom gateway)
+// stored in accounts.json and selectively synced into BYOK CLIs (Pi, DeepSeek DSH, OpenCode).
+type APIProvider struct {
+	ID           string           `json:"id"`
+	Preset       string           `json:"preset"`                  // deepseek | zai | openrouter | anthropic | openai | kimi | gemini | custom
+	Name         string           `json:"name"`
+	Protocol     string           `json:"protocol"`                // openai-completions | anthropic-messages
+	BaseURL      string           `json:"baseUrl"`
+	NativeKey    string           `json:"nativeKey,omitempty"`     // optional host auth.json key name (e.g. "zai-coding-cn")
+	Models       []string         `json:"models,omitempty"`
+	Targets      map[string]bool  `json:"targets,omitempty"`       // adapterID -> synced
+	Keys         []APIProviderKey `json:"keys"`
+	CreatedAt    time.Time        `json:"createdAt"`
+	UpdatedAt    time.Time        `json:"updatedAt"`
+}
+
+// APIProviderKeyView is the secret-free public view of an APIProviderKey.
+type APIProviderKeyView struct {
+	ID        string               `json:"id"`
+	BindingID string               `json:"bindingId"` // "provkey:<providerId>:<keyId>" for member binding
+	Alias     string               `json:"alias"`
+	MaskedKey string               `json:"maskedKey"`
+	Active    bool                 `json:"active"`
+	CreatedAt time.Time            `json:"createdAt"`
+	UpdatedAt time.Time            `json:"updatedAt"`
+	Probe     *APIProviderKeyProbe `json:"probe,omitempty"`
+}
+
+// APIProviderView is the secret-free public view of an APIProvider.
+type APIProviderView struct {
+	ID        string               `json:"id"`
+	Preset    string               `json:"preset"`
+	Name      string               `json:"name"`
+	Protocol  string               `json:"protocol"`
+	BaseURL   string               `json:"baseUrl"`
+	Models    []string             `json:"models"`
+	Targets   map[string]bool      `json:"targets"`
+	Keys      []APIProviderKeyView `json:"keys"`
+	CreatedAt time.Time            `json:"createdAt"`
+	UpdatedAt time.Time            `json:"updatedAt"`
+}
+
+// APIProviderPreset describes a built-in provider template for quick setup in UI/CLI.
+type APIProviderPreset struct {
+	ID             string   `json:"id"`
+	Name           string   `json:"name"`
+	Protocol       string   `json:"protocol"`
+	DefaultBaseURL string   `json:"defaultBaseUrl"`
+	KeyPlaceholder string   `json:"keyPlaceholder"`
+	DefaultModels  []string `json:"defaultModels,omitempty"`
+	SupportsQuota  bool     `json:"supportsQuota"`
+}
+
+// APIProviderTarget describes a built-in CLI harness that can receive synced API providers.
+type APIProviderTarget struct {
+	ID        string `json:"id"`
+	Label     string `json:"label"`
+	Installed bool   `json:"installed"`
+	ConfigHint string `json:"configHint,omitempty"`
+}
+
+// CreateAPIProviderRequest creates a new shared API provider with its initial API key.
+type CreateAPIProviderRequest struct {
+	Preset   string          `json:"preset"`
+	Name     string          `json:"name"`
+	Protocol string          `json:"protocol"`
+	BaseURL  string          `json:"baseUrl"`
+	Models   []string        `json:"models,omitempty"`
+	Targets  map[string]bool `json:"targets,omitempty"`
+	KeyAlias string          `json:"keyAlias,omitempty"`
+	APIKey   string          `json:"apiKey"`
+}
+
+// UpdateAPIProviderRequest updates metadata, endpoint, models, or sync targets of an APIProvider.
+type UpdateAPIProviderRequest struct {
+	Name     *string         `json:"name,omitempty"`
+	Protocol *string         `json:"protocol,omitempty"`
+	BaseURL  *string         `json:"baseUrl,omitempty"`
+	Models   *[]string       `json:"models,omitempty"`
+	Targets  map[string]bool `json:"targets,omitempty"`
+}
+
+// AddAPIProviderKeyRequest adds an additional API key to an existing APIProvider.
+type AddAPIProviderKeyRequest struct {
+	Alias  string `json:"alias"`
+	APIKey string `json:"apiKey"`
+	Active bool   `json:"active"`
+}
+
+// UpdateAPIProviderKeyRequest updates an API key's alias, secret, or default active status.
+type UpdateAPIProviderKeyRequest struct {
+	Alias  *string `json:"alias,omitempty"`
+	APIKey *string `json:"apiKey,omitempty"`
+	Active *bool   `json:"active,omitempty"`
+}
+
 // VaultFile is the root JSON persisted at <dataDir>/accounts.json.
 type VaultFile struct {
-	Version    int             `json:"version"`
-	AutoSwitch map[string]bool `json:"autoSwitch,omitempty"`
-	Accounts   []Account       `json:"accounts"`
+	Version         int                 `json:"version"`
+	AutoSwitch      map[string]bool     `json:"autoSwitch,omitempty"`
+	Accounts        []Account           `json:"accounts"`
+	ProvidersSeeded bool                `json:"providersSeeded,omitempty"`
+	Providers       []APIProvider       `json:"providers,omitempty"`
+	ProviderApplied map[string][]string `json:"providerApplied,omitempty"` // targetAdapter -> owned native keys/slugs
 }
 
 // ListSnapshot is the full response payload for GET /api/v1/accounts.
 type ListSnapshot struct {
 	Adapters          []AdapterCapability `json:"adapters"`
 	Accounts          []AccountView       `json:"accounts"`
+	Providers         []APIProviderView   `json:"providers"`
+	ProviderPresets   []APIProviderPreset `json:"providerPresets"`
+	ProviderTargets   []APIProviderTarget `json:"providerTargets"`
 	AutoSwitch        map[string]bool     `json:"autoSwitch"`
 	MagpieAvailable   bool                `json:"magpieAvailable"`
 	MagpieImportCount int                 `json:"magpieImportCount"`

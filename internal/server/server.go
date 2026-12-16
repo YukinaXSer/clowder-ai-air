@@ -274,6 +274,13 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("PATCH /api/v1/accounts/{id}", s.handleUpdateAccount)
 	s.mux.HandleFunc("DELETE /api/v1/accounts/{id}", s.handleDeleteAccount)
 	s.mux.HandleFunc("POST /api/v1/accounts/{id}/refresh", s.handleRefreshAccountQuota)
+	s.mux.HandleFunc("POST /api/v1/accounts/providers", s.handleCreateAPIProvider)
+	s.mux.HandleFunc("PATCH /api/v1/accounts/providers/{id}", s.handleUpdateAPIProvider)
+	s.mux.HandleFunc("DELETE /api/v1/accounts/providers/{id}", s.handleDeleteAPIProvider)
+	s.mux.HandleFunc("POST /api/v1/accounts/providers/{id}/keys", s.handleAddAPIProviderKey)
+	s.mux.HandleFunc("PATCH /api/v1/accounts/providers/{id}/keys/{keyId}", s.handleUpdateAPIProviderKey)
+	s.mux.HandleFunc("DELETE /api/v1/accounts/providers/{id}/keys/{keyId}", s.handleDeleteAPIProviderKey)
+	s.mux.HandleFunc("POST /api/v1/accounts/providers/{id}/keys/{keyId}/probe", s.handleProbeAPIProviderKey)
 
 	// UI Style (Cat Cafe default / Minimal)
 	s.mux.HandleFunc("GET /api/v1/ui-style", s.handleGetUIStyle)
@@ -931,6 +938,15 @@ func (s *Server) validateAgentAccountBinding(ctx context.Context, adapter, accou
 	acc, ok := s.accounts.GetAccountView(ctx, accountID)
 	if !ok {
 		return errors.New("所选账号不存在或已被移除")
+	}
+	if strings.HasPrefix(accountID, accounts.ProviderKeyBindingPrefix) {
+		adp := strings.ToLower(strings.TrimSpace(adapter))
+		for _, cap := range s.accounts.Capabilities() {
+			if cap.ID == adp && cap.AcceptsAPIProviders {
+				return nil
+			}
+		}
+		return errors.New("当前 CLI 不支持绑定 API 服务商密钥")
 	}
 	if !strings.EqualFold(acc.Adapter, strings.TrimSpace(adapter)) {
 		return errors.New("所选账号与当前 CLI 不匹配")

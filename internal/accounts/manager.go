@@ -26,9 +26,10 @@ import (
 type Manager struct {
 	vaultPath string
 
-	mu          sync.Mutex
-	quotas      map[string]AccountQuota
-	onSwitchFns []func(adapter string)
+	mu             sync.Mutex
+	quotas         map[string]AccountQuota
+	providerProbes map[string]APIProviderKeyProbe
+	onSwitchFns    []func(adapter string)
 
 	drivers      map[string]AccountDriver
 	adapterOrder map[string]int
@@ -104,6 +105,7 @@ func NewManager(vaultPath string) *Manager {
 	m := &Manager{
 		vaultPath:          vaultPath,
 		quotas:             map[string]AccountQuota{},
+		providerProbes:     map[string]APIProviderKeyProbe{},
 		drivers:            drivers,
 		adapterOrder:       order,
 		httpClient:         &http.Client{Timeout: 12 * time.Second},
@@ -298,6 +300,9 @@ func (m *Manager) List(ctx context.Context) ListSnapshot {
 	m.mu.Lock()
 	v := m.readVaultLocked()
 	liveIDs, changed := m.syncLiveLocked(ctx, &v)
+	if m.seedProvidersFromHostLocked(&v) {
+		changed = true
+	}
 	if changed {
 		_ = m.writeVaultLocked(v)
 	}
@@ -305,6 +310,7 @@ func (m *Manager) List(ctx context.Context) ListSnapshot {
 	for k, q := range m.quotas {
 		quotasCopy[k] = q
 	}
+	probesCopy := m.copyProviderProbesLocked()
 	m.mu.Unlock()
 
 	views := make([]AccountView, 0, len(v.Accounts))
@@ -333,6 +339,11 @@ func (m *Manager) List(ctx context.Context) ListSnapshot {
 		return strings.ToLower(views[i].Alias) < strings.ToLower(views[j].Alias)
 	})
 
+	providerViews := make([]APIProviderView, 0, len(v.Providers))
+	for _, p := range v.Providers {
+		providerViews = append(providerViews, m.toProviderView(p, probesCopy))
+	}
+
 	magpieAvail, magpieCount := m.inspectMagpieImportable(v.Accounts)
 	autoCopy := map[string]bool{}
 	for k, val := range v.AutoSwitch {
@@ -341,6 +352,9 @@ func (m *Manager) List(ctx context.Context) ListSnapshot {
 	return ListSnapshot{
 		Adapters:          m.Capabilities(),
 		Accounts:          views,
+		Providers:         providerViews,
+		ProviderPresets:   BuiltinProviderPresets(),
+		ProviderTargets:   m.ProviderTargets(),
 		AutoSwitch:        autoCopy,
 		MagpieAvailable:   magpieAvail,
 		MagpieImportCount: magpieCount,
@@ -815,6 +829,18 @@ func (m *Manager) ProbeAll(ctx context.Context) ListSnapshot {
 			defer wg.Done()
 			_, _ = m.ProbeQuota(ctx, id)
 		}(a.ID)
+	}
+	for _, p := range snap.Providers {
+		for _, k := range p.Keys {
+			if !k.Active {
+				continue
+			}
+			wg.Add(1)
+			go func(pid, kid string) {
+				defer wg.Done()
+				_, _ = m.ProbeProviderKey(ctx, pid, kid)
+			}(p.ID, k.ID)
+		}
 	}
 	wg.Wait()
 	return m.List(ctx)

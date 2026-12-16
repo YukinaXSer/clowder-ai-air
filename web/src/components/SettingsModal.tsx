@@ -1303,35 +1303,83 @@ export function SettingsModal({
 
                       {currentHarness?.installed &&
                         (() => {
+                          const adapterCap = (accountsSnap?.adapters ?? []).find(
+                            (a) => a.id === draft.adapter,
+                          );
+                          const isBYOK = Boolean(adapterCap?.acceptsApiProviders);
                           const adapterAccounts = (accountsSnap?.accounts ?? []).filter(
                             (a) => a.adapter === draft.adapter,
                           );
-                          const boundAcc = (draft.accountId ?? "").trim()
-                            ? adapterAccounts.find((a) => a.id === draft.accountId) ?? null
+                          const providerKeyOptions = isBYOK
+                            ? (accountsSnap?.providers ?? []).flatMap((p) =>
+                                p.keys.map((k) => ({
+                                  id: k.bindingId,
+                                  label:
+                                    k.alias && k.alias !== "默认 Key"
+                                      ? `${p.name} · ${k.alias}`
+                                      : p.name,
+                                  sub: [
+                                    k.maskedKey,
+                                    k.probe?.balance || k.probe?.status || "",
+                                    k.active ? "默认" : "",
+                                  ]
+                                    .filter(Boolean)
+                                    .join(" · "),
+                                  invalid: Boolean(k.probe?.invalid),
+                                  active: k.active,
+                                })),
+                              )
+                            : [];
+                          const syncedProviderCount = isBYOK
+                            ? (accountsSnap?.providers ?? []).filter(
+                                (p) => p.targets?.[draft.adapter],
+                              ).length
+                            : 0;
+
+                          const trimmedAccId = (draft.accountId ?? "").trim();
+                          const boundAcc = trimmedAccId
+                            ? adapterAccounts.find((a) => a.id === trimmedAccId) ?? null
+                            : null;
+                          const boundProvKey = trimmedAccId
+                            ? providerKeyOptions.find((k) => k.id === trimmedAccId) ?? null
                             : null;
                           const activeHostAcc = adapterAccounts.find((a) => a.active) ?? null;
-                          const hostLabel =
-                            activeHostAcc?.alias ||
-                            (currentHarness.authStatus === "logged_in"
-                              ? currentHarness.authAccount || "已登录"
-                              : "");
-                          const isBound = Boolean((draft.accountId ?? "").trim());
-                          const dotTone = boundAcc
-                            ? boundAcc.lapsed
+                          const hostLabel = isBYOK
+                            ? syncedProviderCount > 0
+                              ? `已同步 ${syncedProviderCount} 个服务商`
+                              : activeHostAcc?.alias ||
+                                (currentHarness.authStatus === "logged_in" ? "本机配置" : "")
+                            : activeHostAcc?.alias ||
+                              (currentHarness.authStatus === "logged_in"
+                                ? currentHarness.authAccount || "已登录"
+                                : "");
+                          const isBound = Boolean(trimmedAccId);
+                          const dotTone = boundProvKey
+                            ? boundProvKey.invalid
                               ? "is-danger"
                               : "is-blue"
-                            : isBound
-                              ? "is-warn"
-                              : hostLabel
-                                ? "is-ok"
-                                : "is-warn";
-                          const triggerLabel = boundAcc
-                            ? boundAcc.alias
-                            : isBound
-                              ? "绑定账号已失效"
-                              : hostLabel
-                                ? `跟随当前 · ${hostLabel}`
-                                : "未登录";
+                            : boundAcc
+                              ? boundAcc.lapsed
+                                ? "is-danger"
+                                : "is-blue"
+                              : isBound
+                                ? "is-warn"
+                                : hostLabel
+                                  ? "is-ok"
+                                  : "is-warn";
+                          const triggerLabel = boundProvKey
+                            ? boundProvKey.label
+                            : boundAcc
+                              ? boundAcc.alias
+                              : isBound
+                                ? "绑定凭据已失效"
+                                : hostLabel
+                                  ? isBYOK
+                                    ? hostLabel
+                                    : `跟随当前 · ${hostLabel}`
+                                  : isBYOK
+                                    ? "未配密钥"
+                                    : "未登录";
 
                           return (
                             <>
@@ -1340,16 +1388,18 @@ export function SettingsModal({
                                 style={{ position: "relative" }}
                                 onClick={(e) => e.stopPropagation()}
                               >
-                                <span className="inset-label">账号</span>
+                                <span className="inset-label">{isBYOK ? "密钥" : "账号"}</span>
                                 <button
                                   type="button"
                                   className={`inset-ghost-btn inset-value-btn${openPop === "account" ? " is-open" : ""}`}
                                   title={
-                                    boundAcc
-                                      ? `独立绑定账号：${boundAcc.alias}${boundAcc.email && boundAcc.email !== boundAcc.alias ? ` (${boundAcc.email})` : ""}`
-                                      : hostLabel
-                                        ? `跟随本机当前 ${currentHarness.label} 账号：${hostLabel}`
-                                        : `${currentHarness.label} 尚未登录`
+                                    boundProvKey
+                                      ? `独立绑定 API 密钥：${boundProvKey.label}`
+                                      : boundAcc
+                                        ? `独立绑定账号：${boundAcc.alias}${boundAcc.email && boundAcc.email !== boundAcc.alias ? ` (${boundAcc.email})` : ""}`
+                                        : hostLabel
+                                          ? `跟随当前 ${currentHarness.label} 配置：${hostLabel}`
+                                          : `${currentHarness.label} 尚未配置凭据`
                                   }
                                   onClick={() =>
                                     setOpenPop(openPop === "account" ? "none" : "account")
@@ -1357,7 +1407,9 @@ export function SettingsModal({
                                 >
                                   <span className={`member-acct-dot ${dotTone}`} />
                                   <span className="inset-value-txt">{triggerLabel}</span>
-                                  {boundAcc && <span className="member-acct-tag">独立</span>}
+                                  {(boundAcc || boundProvKey) && (
+                                    <span className="member-acct-tag">独立</span>
+                                  )}
                                   <ChevronDown size={13} className="custom-select-caret" />
                                 </button>
 
@@ -1383,19 +1435,71 @@ export function SettingsModal({
                                       />
                                       <span className="member-acct-opt-txt">
                                         <span className="member-acct-opt-name">
-                                          跟随本机当前账号
+                                          {isBYOK ? "跟随已同步服务商" : "跟随本机当前账号"}
                                         </span>
                                         <span className="member-acct-opt-sub">
-                                          {hostLabel ? `当前：${hostLabel}` : "当前未登录"}
+                                          {hostLabel
+                                            ? `当前：${hostLabel}`
+                                            : isBYOK
+                                              ? "尚未同步 API 服务商"
+                                              : "当前未登录"}
                                         </span>
                                       </span>
                                       {!isBound && <Check size={13} color="var(--blue)" />}
                                     </button>
 
                                     <div className="custom-pop-div" />
-                                    <div className="custom-pop-sec">独立绑定账号（可并发隔离）</div>
+                                    <div className="custom-pop-sec">
+                                      {isBYOK
+                                        ? "独立绑定 API 密钥（并发隔离）"
+                                        : "独立绑定账号（可并发隔离）"}
+                                    </div>
 
-                                    {adapterAccounts.length > 0 ? (
+                                    {isBYOK ? (
+                                      providerKeyOptions.length > 0 ? (
+                                        providerKeyOptions.map((opt) => {
+                                          const isSel = draft.accountId === opt.id;
+                                          const optDot = opt.invalid
+                                            ? "is-danger"
+                                            : opt.active
+                                              ? "is-blue"
+                                              : "is-ok";
+                                          return (
+                                            <button
+                                              key={opt.id}
+                                              type="button"
+                                              className={`custom-pop-item member-acct-opt${opt.invalid ? " is-disabled" : ""}`}
+                                              disabled={opt.invalid}
+                                              onClick={() => {
+                                                updateMemberDraft(
+                                                  { ...draft, accountId: opt.id },
+                                                  aliasesText,
+                                                  true,
+                                                );
+                                                setOpenPop("none");
+                                              }}
+                                            >
+                                              <span className={`member-acct-dot ${optDot}`} />
+                                              <span className="member-acct-opt-txt">
+                                                <span className="member-acct-opt-name">
+                                                  {opt.label}
+                                                </span>
+                                                {opt.sub && (
+                                                  <span className="member-acct-opt-sub">
+                                                    {opt.sub}
+                                                  </span>
+                                                )}
+                                              </span>
+                                              {isSel && <Check size={13} color="var(--blue)" />}
+                                            </button>
+                                          );
+                                        })
+                                      ) : (
+                                        <div className="member-acct-empty">
+                                          暂无已保存的 API 服务商密钥
+                                        </div>
+                                      )
+                                    ) : adapterAccounts.length > 0 ? (
                                       adapterAccounts.map((acc) => {
                                         const isSel = draft.accountId === acc.id;
                                         const accDot = acc.lapsed

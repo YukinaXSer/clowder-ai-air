@@ -14,6 +14,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   api,
+  type APIProviderView,
   type AccountView,
   type AccountsSnapshot,
   type AdapterAccountCapability,
@@ -22,6 +23,8 @@ import {
 } from "../lib/api";
 import { computeQuotaPace } from "../lib/quotaPace";
 import { AVATAR_SIZE, AgentAvatar, HarnessGlyph } from "./AgentAvatar";
+import { AddAPIProviderForm, APIProviderWorkspace } from "./APIProviderWorkspace";
+import { ProviderGlyph } from "./ProviderGlyph";
 import { QuotaBar, type QuotaBarTone } from "./QuotaBar";
 import "./AccountsSettingsTab.css";
 
@@ -33,6 +36,10 @@ interface AccountsSettingsTabProps {
 }
 
 type AddTabMode = "oauth" | "token" | "import";
+type AddEntityKind = "account" | "provider";
+type RailSelection =
+  | { kind: "adapter"; id: string }
+  | { kind: "provider"; id: string };
 
 function fmtResetShort(iso?: string): string {
   if (!iso) return "";
@@ -130,7 +137,9 @@ export function AccountsSettingsTab({
 }: AccountsSettingsTabProps) {
   const [snap, setSnap] = useState<AccountsSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
-  const [selectedAdapter, setSelectedAdapter] = useState<string>(() => initialAdapter || "");
+  const [selection, setSelection] = useState<RailSelection>(() =>
+    initialAdapter ? { kind: "adapter", id: initialAdapter } : { kind: "adapter", id: "" },
+  );
   const [showUnlogged, setShowUnlogged] = useState(false);
   const [expandedAccId, setExpandedAccId] = useState<string>("");
   const [aliasDraft, setAliasDraft] = useState("");
@@ -141,8 +150,10 @@ export function AccountsSettingsTab({
   const [notice, setNotice] = useState("");
   const [errMsg, setErrMsg] = useState("");
 
-  // Add account modal state — 100% driven by snap.adapters
+  // Add account / provider modal state — 100% driven by snap.adapters + snap.providerPresets
   const [addOpen, setAddOpen] = useState(false);
+  const [addEntityKind, setAddEntityKind] = useState<AddEntityKind>("account");
+  const [addKeyTargetProvider, setAddKeyTargetProvider] = useState<APIProviderView | null>(null);
   const [addAdapter, setAddAdapter] = useState<string>("codex");
   const [addMode, setAddMode] = useState<AddTabMode>("oauth");
   const [addAlias, setAddAlias] = useState("");
@@ -166,19 +177,39 @@ export function AccountsSettingsTab({
     try {
       const data = await api.listAccounts();
       setSnap(data);
-      setSelectedAdapter((prev) => {
-        const supported = data.adapters.filter((a) => a.supported);
+      setSelection((prev) => {
+        const accountAdapters = data.adapters.filter(
+          (a) => a.supported && a.accountKind !== "byok",
+        );
+        const provs = data.providers ?? [];
         const withAccounts = new Set(data.accounts.map((a) => a.adapter));
-        if (preferAdapter && supported.some((a) => a.id === preferAdapter)) {
-          return preferAdapter;
+
+        if (preferAdapter) {
+          const matchedCap = data.adapters.find((a) => a.id === preferAdapter);
+          if (matchedCap?.accountKind === "byok") {
+            const matchedProv =
+              provs.find((p) => p.targets?.[preferAdapter]) ?? provs[0];
+            if (matchedProv) return { kind: "provider", id: matchedProv.id };
+          }
+          if (accountAdapters.some((a) => a.id === preferAdapter)) {
+            return { kind: "adapter", id: preferAdapter };
+          }
         }
-        if (prev && supported.some((a) => a.id === prev)) {
+        if (prev.kind === "provider" && prev.id && provs.some((p) => p.id === prev.id)) {
           return prev;
         }
-        const firstLogged = supported.find((a) => withAccounts.has(a.id));
-        if (firstLogged) return firstLogged.id;
-        const firstInstalled = supported.find((a) => a.installed);
-        return firstInstalled?.id ?? supported[0]?.id ?? "";
+        if (
+          prev.kind === "adapter" &&
+          prev.id &&
+          accountAdapters.some((a) => a.id === prev.id)
+        ) {
+          return prev;
+        }
+        const firstLogged = accountAdapters.find((a) => withAccounts.has(a.id));
+        if (firstLogged) return { kind: "adapter", id: firstLogged.id };
+        if (provs.length > 0) return { kind: "provider", id: provs[0].id };
+        const firstInstalled = accountAdapters.find((a) => a.installed);
+        return { kind: "adapter", id: firstInstalled?.id ?? accountAdapters[0]?.id ?? "" };
       });
     } catch (e) {
       setErrMsg(e instanceof Error ? e.message : String(e));
@@ -193,6 +224,9 @@ export function AccountsSettingsTab({
 
   const adapters = snap?.adapters ?? [];
   const accounts = snap?.accounts ?? [];
+  const providers = snap?.providers ?? [];
+  const providerPresets = snap?.providerPresets ?? [];
+  const providerTargets = snap?.providerTargets ?? [];
 
   const adapterMap = useMemo(() => {
     const m = new Map<string, AdapterAccountCapability>();
@@ -210,31 +244,45 @@ export function AccountsSettingsTab({
     return m;
   }, [accounts]);
 
-  // Left CLI index: logged-in CLIs on top; installed-but-unlogged CLIs collapsed underneath.
+  // Left section 1: native-account CLIs (logged-in on top; installed-unlogged collapsed underneath).
+  const nativeAdapters = useMemo(
+    () => adapters.filter((a) => a.supported && a.accountKind !== "byok"),
+    [adapters],
+  );
+
   const loggedAdapters = useMemo(
-    () => adapters.filter((a) => a.supported && (accountsByAdapter.get(a.id)?.length ?? 0) > 0),
-    [adapters, accountsByAdapter],
+    () => nativeAdapters.filter((a) => (accountsByAdapter.get(a.id)?.length ?? 0) > 0),
+    [nativeAdapters, accountsByAdapter],
   );
 
   const unloggedAdapters = useMemo(() => {
-    const list = adapters.filter(
-      (a) => a.supported && a.installed && (accountsByAdapter.get(a.id)?.length ?? 0) === 0,
+    const list = nativeAdapters.filter(
+      (a) => a.installed && (accountsByAdapter.get(a.id)?.length ?? 0) === 0,
     );
     if (loggedAdapters.length === 0 && list.length === 0) {
-      return adapters.filter((a) => a.supported);
+      return nativeAdapters;
     }
     return list;
-  }, [adapters, accountsByAdapter, loggedAdapters.length]);
+  }, [nativeAdapters, accountsByAdapter, loggedAdapters.length]);
 
-  // Add-account picker lists all supported CLIs (installed first, then uninstalled).
+  // Add-account picker lists native-account CLIs (installed first, then uninstalled).
   const addableAdapters = useMemo(() => {
-    const sup = adapters.filter((a) => a.supported);
-    return [...sup].sort((a, b) => Number(b.installed) - Number(a.installed));
-  }, [adapters]);
+    return [...nativeAdapters].sort((a, b) => Number(b.installed) - Number(a.installed));
+  }, [nativeAdapters]);
+
+  const currentProvider = useMemo(
+    () =>
+      selection.kind === "provider"
+        ? providers.find((p) => p.id === selection.id) ?? null
+        : null,
+    [selection, providers],
+  );
 
   const currentAdapterId =
-    selectedAdapter || loggedAdapters[0]?.id || unloggedAdapters[0]?.id || "";
-  const currentCap = adapterMap.get(currentAdapterId);
+    selection.kind === "adapter"
+      ? selection.id || loggedAdapters[0]?.id || unloggedAdapters[0]?.id || ""
+      : "";
+  const currentCap = currentAdapterId ? adapterMap.get(currentAdapterId) : undefined;
   const platformAccounts = useMemo(
     () => accountsByAdapter.get(currentAdapterId) ?? [],
     [accountsByAdapter, currentAdapterId],
@@ -311,7 +359,15 @@ export function AccountsSettingsTab({
   const adapterLabel = (id: string) => adapterMap.get(id)?.label || id;
 
   const handleSelectAdapter = (id: string) => {
-    setSelectedAdapter(id);
+    setSelection({ kind: "adapter", id });
+    setExpandedAccId("");
+    setConfirmRemoveId("");
+    setNotice("");
+    setErrMsg("");
+  };
+
+  const handleSelectProvider = (id: string) => {
+    setSelection({ kind: "provider", id });
     setExpandedAccId("");
     setConfirmRemoveId("");
     setNotice("");
@@ -434,8 +490,8 @@ export function AccountsSettingsTab({
       setSnap(res.snapshot);
       if (res.result.imported > 0) {
         showNotice(`已从 Magpie 导入 ${res.result.imported} 个账号`);
-        if (res.snapshot.accounts.length > 0 && !currentAdapterId) {
-          setSelectedAdapter(res.snapshot.accounts[0].adapter);
+        if (res.snapshot.accounts.length > 0 && !currentAdapterId && !currentProvider) {
+          setSelection({ kind: "adapter", id: res.snapshot.accounts[0].adapter });
         }
         onAccountsChanged?.();
         setAddOpen(false);
@@ -487,7 +543,13 @@ export function AccountsSettingsTab({
     }
   };
 
-  const openAddModal = (adapterId?: string, mode?: AddTabMode, presetAlias = "") => {
+  const openAddModal = (
+    adapterId?: string,
+    mode?: AddTabMode,
+    presetAlias = "",
+    entityKind?: AddEntityKind,
+    keyTargetProvider?: APIProviderView | null,
+  ) => {
     const target =
       adapterId ||
       currentAdapterId ||
@@ -495,6 +557,10 @@ export function AccountsSettingsTab({
       addableAdapters[0]?.id ||
       "codex";
     setAddAlias(presetAlias);
+    setAddKeyTargetProvider(keyTargetProvider ?? null);
+    setAddEntityKind(
+      entityKind ?? (keyTargetProvider || selection.kind === "provider" ? "provider" : "account"),
+    );
     selectAddAdapter(target, mode);
     setAddOpen(true);
   };
@@ -503,6 +569,7 @@ export function AccountsSettingsTab({
     void cancelAddFlow();
     setAddOpen(false);
     setAddFlow(null);
+    setAddKeyTargetProvider(null);
   };
 
   const startIsolatedLogin = async (methodOverride?: string) => {
@@ -571,7 +638,7 @@ export function AccountsSettingsTab({
     try {
       const res = await api.addTokenAccount(addAdapter, addToken.trim(), addAlias.trim());
       setSnap(res.snapshot);
-      setSelectedAdapter(res.account.adapter);
+      setSelection({ kind: "adapter", id: res.account.adapter });
       showNotice(`已添加 ${adapterLabel(addAdapter)} 账号「${res.account.alias}」`);
       onAccountsChanged?.();
       setAddOpen(false);
@@ -609,7 +676,7 @@ export function AccountsSettingsTab({
 
   const renderRailRow = (adp: AdapterAccountCapability, dim: boolean) => {
     const items = accountsByAdapter.get(adp.id) ?? [];
-    const isSel = currentAdapterId === adp.id;
+    const isSel = selection.kind === "adapter" && currentAdapterId === adp.id;
     return (
       <button
         key={adp.id}
@@ -630,10 +697,33 @@ export function AccountsSettingsTab({
     );
   };
 
+  const renderProviderRow = (prov: APIProviderView) => {
+    const isSel = selection.kind === "provider" && selection.id === prov.id;
+    const syncedCount = Object.values(prov.targets ?? {}).filter(Boolean).length;
+    const hasInvalid = prov.keys.some((k) => k.active && k.probe?.invalid);
+    const dotCls = hasInvalid ? "is-danger" : syncedCount > 0 ? "is-green" : "is-muted";
+    return (
+      <button
+        key={prov.id}
+        type="button"
+        className={`acct-cli-row${isSel ? " is-selected" : ""}`}
+        title={`${prov.name}${prov.baseUrl ? ` (${prov.baseUrl})` : ""}`}
+        onClick={() => handleSelectProvider(prov.id)}
+      >
+        <ProviderGlyph preset={prov.preset} size={15} />
+        <span className="acct-cli-name">{prov.name}</span>
+        <span className="acct-cli-meta">
+          {syncedCount > 0 && <span className="acct-cli-cnt">{syncedCount}端</span>}
+          <span className={`acct-dot ${dotCls}`} />
+        </span>
+      </button>
+    );
+  };
+
   return (
     <div className="acct-wrap">
       <div className="settings-head">
-        <span>账号</span>
+        <span>账号与密钥</span>
         <div className="acct-head-actions">
           <button
             type="button"
@@ -651,9 +741,9 @@ export function AccountsSettingsTab({
           <button
             type="button"
             className="btn ghost sm"
-            disabled={busyRefreshAll || accounts.length === 0}
+            disabled={busyRefreshAll || (accounts.length === 0 && providers.length === 0)}
             onClick={() => void handleRefreshAll()}
-            title="并发刷新所有账号状态与额度"
+            title="并发刷新所有账号额度与 API 服务商余额"
           >
             <RefreshCw size={12} className={busyRefreshAll ? "is-spinning" : ""} />
             <span>全部刷新</span>
@@ -671,7 +761,7 @@ export function AccountsSettingsTab({
             {loggedAdapters.length > 0 && (
               <>
                 <div className="acct-rail-sec">
-                  <span>已登录</span>
+                  <span>平台账号</span>
                   <span>{loggedAdapters.length}</span>
                 </div>
                 {loggedAdapters.map((adp) => renderRailRow(adp, false))}
@@ -696,6 +786,24 @@ export function AccountsSettingsTab({
                   unloggedAdapters.map((adp) => renderRailRow(adp, true))}
               </>
             )}
+
+            <div className="acct-rail-div" />
+            <div className="acct-rail-sec">
+              <span>API 服务商</span>
+              <span>{providers.length}</span>
+            </div>
+            {providers.length > 0 ? (
+              providers.map((p) => renderProviderRow(p))
+            ) : (
+              <button
+                type="button"
+                className="acct-cli-row is-dim"
+                onClick={() => openAddModal(undefined, undefined, "", "provider")}
+              >
+                <Plus size={14} />
+                <span className="acct-cli-name">添加服务商密钥</span>
+              </button>
+            )}
           </div>
           <div className="settings-rail-foot">
             <button
@@ -705,15 +813,43 @@ export function AccountsSettingsTab({
               onClick={() => openAddModal(currentCap?.id)}
             >
               <Plus size={13} />
-              <span>添加账号</span>
+              <span>添加账号或密钥</span>
             </button>
           </div>
         </aside>
 
-        {/* Right CLI platform workspace */}
+        {/* Right Workspace — either API Provider or Native Account CLI */}
         <div className="acct-main">
           {loading ? (
             <div className="acct-empty">正在读取本机账号...</div>
+          ) : currentProvider ? (
+            <APIProviderWorkspace
+              provider={currentProvider}
+              targets={providerTargets}
+              agents={agents}
+              notice={notice}
+              errMsg={errMsg}
+              onClearNotice={() => {
+                setNotice("");
+                setErrMsg("");
+              }}
+              onNotice={showNotice}
+              onError={setErrMsg}
+              onSnapshot={setSnap}
+              onOpenAddKey={(prov) => openAddModal(undefined, undefined, "", "provider", prov)}
+              onProviderDeleted={(nextSnap) => {
+                setSnap(nextSnap);
+                const nextProvs = nextSnap.providers ?? [];
+                if (nextProvs.length > 0) {
+                  setSelection({ kind: "provider", id: nextProvs[0].id });
+                } else if (loggedAdapters.length > 0) {
+                  setSelection({ kind: "adapter", id: loggedAdapters[0].id });
+                } else {
+                  setSelection({ kind: "adapter", id: unloggedAdapters[0]?.id ?? "" });
+                }
+              }}
+              onAccountsChanged={onAccountsChanged}
+            />
           ) : !currentCap ? (
             <div className="acct-empty">
               <div className="acct-empty-title">暂无受支持的 CLI</div>
@@ -735,6 +871,14 @@ export function AccountsSettingsTab({
                       </div>
                     </div>
                   </div>
+                  <button
+                    type="button"
+                    className="btn sm"
+                    onClick={() => openAddModal(currentCap.id, undefined, "", "account")}
+                  >
+                    <Plus size={12} />
+                    <span>添加账号</span>
+                  </button>
                 </div>
 
                 {platformAccounts.length > 0 && (
@@ -1112,7 +1256,7 @@ export function AccountsSettingsTab({
         </div>
       </div>
 
-      {/* Add / Import Account Submodal — supports ALL built-in CLIs from runtime.BuiltinSpecs() */}
+      {/* Add / Import Account or API Provider Submodal */}
       {addOpen && (
         <div
           className="acct-submodal-scrim"
@@ -1120,11 +1264,24 @@ export function AccountsSettingsTab({
             if (e.target === e.currentTarget) closeAddModal();
           }}
         >
-          <div className="acct-submodal" role="dialog" aria-modal="true" aria-label="添加账号">
+          <div className="acct-submodal" role="dialog" aria-modal="true" aria-label="添加账号或密钥">
             <div className="acct-submodal-head">
               <span className="acct-submodal-title">
-                <HarnessGlyph adapter={addAdapter} size={16} />
-                <span>添加 {addCap?.label || addAdapter} 账号</span>
+                {addEntityKind === "provider" ? (
+                  addKeyTargetProvider ? (
+                    <>
+                      <ProviderGlyph preset={addKeyTargetProvider.preset} size={16} />
+                      <span>为「{addKeyTargetProvider.name}」添加 Key</span>
+                    </>
+                  ) : (
+                    <span>添加账号或密钥</span>
+                  )
+                ) : (
+                  <>
+                    <HarnessGlyph adapter={addAdapter} size={16} />
+                    <span>添加 {addCap?.label || addAdapter} 账号</span>
+                  </>
+                )}
               </span>
               <button
                 type="button"
@@ -1137,7 +1294,55 @@ export function AccountsSettingsTab({
             </div>
 
             <div className="acct-submodal-body">
-              {/* Dynamic CLI selector grid across ALL built-in harnesses */}
+              {!addKeyTargetProvider && (
+                <div className="acct-seg">
+                  <button
+                    type="button"
+                    className={`acct-seg-btn${addEntityKind === "account" ? " is-active" : ""}`}
+                    onClick={() => {
+                      setAddEntityKind("account");
+                      setAddErr("");
+                    }}
+                  >
+                    平台账号 (OAuth)
+                  </button>
+                  <button
+                    type="button"
+                    className={`acct-seg-btn${addEntityKind === "provider" ? " is-active" : ""}`}
+                    onClick={() => {
+                      void cancelAddFlow();
+                      setAddFlow(null);
+                      setAddEntityKind("provider");
+                      setAddErr("");
+                    }}
+                  >
+                    API 服务商 / 密钥
+                  </button>
+                </div>
+              )}
+
+              {addEntityKind === "provider" ? (
+                <>
+                  {addErr && <div className="acct-submodal-err">{addErr}</div>}
+                  <AddAPIProviderForm
+                    presets={providerPresets}
+                    targets={providerTargets}
+                    existingProvider={addKeyTargetProvider}
+                    busy={addBusy}
+                    onBusyChange={setAddBusy}
+                    onError={setAddErr}
+                    onSaved={(prov, nextSnap, msg) => {
+                      setSnap(nextSnap);
+                      setSelection({ kind: "provider", id: prov.id });
+                      showNotice(msg);
+                      onAccountsChanged?.();
+                      closeAddModal();
+                    }}
+                  />
+                </>
+              ) : (
+                <>
+              {/* Dynamic CLI selector grid across native-account built-in harnesses */}
               <div>
                 <div className="acct-field-label">选择 CLI</div>
                 <div className="acct-cli-grid">
@@ -1357,41 +1562,60 @@ export function AccountsSettingsTab({
               )}
 
               {addErr && <div className="acct-submodal-err">{addErr}</div>}
+                </>
+              )}
             </div>
 
             <div className="acct-submodal-foot">
               <button type="button" className="btn ghost" onClick={closeAddModal}>
                 取消
               </button>
-              {addMode === "oauth" && !addFlow && (
+              {addEntityKind === "provider" ? (
                 <button
-                  type="button"
+                  type="submit"
+                  form="acct-add-provider-form"
                   className="btn primary"
                   disabled={addBusy}
-                  onClick={() => void startIsolatedLogin()}
                 >
-                  {addBusy ? "启动中..." : "生成授权链接"}
+                  {addBusy
+                    ? "保存中..."
+                    : addKeyTargetProvider
+                      ? "保存密钥"
+                      : "保存并同步"}
                 </button>
-              )}
-              {addMode === "token" && (
-                <button
-                  type="button"
-                  className="btn primary"
-                  disabled={addBusy}
-                  onClick={() => void handleSaveTokenAccount()}
-                >
-                  {addBusy ? "保存中..." : "保存账号"}
-                </button>
-              )}
-              {addMode === "import" && (
-                <button
-                  type="button"
-                  className="btn primary"
-                  disabled={addBusy || !snap?.magpieAvailable}
-                  onClick={() => void handleImportMagpie()}
-                >
-                  {addBusy ? "导入中..." : "确认导入"}
-                </button>
+              ) : (
+                <>
+                  {addMode === "oauth" && !addFlow && (
+                    <button
+                      type="button"
+                      className="btn primary"
+                      disabled={addBusy}
+                      onClick={() => void startIsolatedLogin()}
+                    >
+                      {addBusy ? "启动中..." : "生成授权链接"}
+                    </button>
+                  )}
+                  {addMode === "token" && (
+                    <button
+                      type="button"
+                      className="btn primary"
+                      disabled={addBusy}
+                      onClick={() => void handleSaveTokenAccount()}
+                    >
+                      {addBusy ? "保存中..." : "保存账号"}
+                    </button>
+                  )}
+                  {addMode === "import" && (
+                    <button
+                      type="button"
+                      className="btn primary"
+                      disabled={addBusy || !snap?.magpieAvailable}
+                      onClick={() => void handleImportMagpie()}
+                    >
+                      {addBusy ? "导入中..." : "确认导入"}
+                    </button>
+                  )}
+                </>
               )}
             </div>
           </div>
