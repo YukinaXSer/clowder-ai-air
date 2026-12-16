@@ -22,6 +22,7 @@ Options:
   --skip-tests               Skip pre-release Go & web unit tests
   --skip-bump                Skip bumping static version metadata files & committing (use current HEAD)
   --repo <owner/repo>        GitHub repository (default: derived from git remote 'origin')
+  --upload-jobs <N>          Parallel GitHub Release asset upload concurrency (default: 6)
   --win-smoke-host <host>    Optional SSH Windows host (e.g. ggb) to run live static-UI smoke test on clowder.exe
   --win-smoke-jump <host>    Optional SSH ProxyJump host (e.g. shanghaigo) for --win-smoke-host
   -h, --help                 Show this help
@@ -41,6 +42,7 @@ RENDER_NOTES_ONLY=0
 NOTES_FILE=""
 NOTES_INLINE=""
 REPO=""
+UPLOAD_JOBS=6
 WIN_SMOKE_HOST=""
 WIN_SMOKE_JUMP=""
 
@@ -78,6 +80,10 @@ while [ $# -gt 0 ]; do
       REPO="${2:?--repo requires owner/repo}"
       shift 2
       ;;
+    --upload-jobs)
+      UPLOAD_JOBS="${2:?--upload-jobs requires a positive integer}"
+      shift 2
+      ;;
     --win-smoke-host)
       WIN_SMOKE_HOST="${2:?--win-smoke-host requires SSH host}"
       shift 2
@@ -103,6 +109,11 @@ while [ $# -gt 0 ]; do
       ;;
   esac
 done
+
+if ! [[ "${UPLOAD_JOBS}" =~ ^[1-9][0-9]*$ ]]; then
+  echo "Invalid --upload-jobs '${UPLOAD_JOBS}' (expected positive integer)" >&2
+  exit 1
+fi
 
 if [[ ! "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]]; then
   echo "Invalid release tag '${TAG}' (expected vX.Y.Z)" >&2
@@ -478,22 +489,70 @@ if [ "${DRY_RUN}" -eq 1 ]; then
   exit 0
 fi
 
-# 10. Tag, push branch + tag, and publish GitHub Release atomically
-log_step "Tagging ${TAG}, pushing to origin, and publishing GitHub Release (${REPO})"
-git tag -a "${TAG}" -m "Release ${TAG}"
+# 10. Tag, push branch + tag, and publish GitHub Release atomically via Draft + parallel upload
+log_step "Tagging ${TAG}, pushing to origin, and uploading ${#ASSET_PATHS[@]} assets (${UPLOAD_JOBS}x parallel) to ${REPO}"
+if ! git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+  git tag -a "${TAG}" -m "Release ${TAG}"
+fi
 git push origin Clowder-L
 git push origin "${TAG}"
 
+CREATED_DRAFT=0
 if gh release view "${TAG}" -R "${REPO}" >/dev/null 2>&1; then
-  gh release upload "${TAG}" "${ASSET_PATHS[@]}" --clobber -R "${REPO}"
   gh release edit "${TAG}" --title "Clowder AI ${TAG}" --notes-file "${RENDERED_NOTES_TMP}" -R "${REPO}"
 else
-  gh release create "${TAG}" "${ASSET_PATHS[@]}" \
+  gh release create "${TAG}" \
+    --draft \
     -R "${REPO}" \
     --title "Clowder AI ${TAG}" \
     --notes-file "${RENDERED_NOTES_TMP}"
+  CREATED_DRAFT=1
+fi
+
+# Sort assets largest-first so large installers/DMGs start immediately without tail stragglers.
+SORTED_ASSETS=()
+while IFS= read -r line; do
+  [ -n "${line}" ] && SORTED_ASSETS+=("${line}")
+done < <(python3 - "${ASSET_PATHS[@]}" <<'PY'
+import os, sys
+paths = sorted(sys.argv[1:], key=lambda p: os.path.getsize(p), reverse=True)
+for p in paths:
+    print(p)
+PY
+)
+
+UPLOAD_START="$(date +%s)"
+printf '%s\0' "${SORTED_ASSETS[@]}" | xargs -0 -P "${UPLOAD_JOBS}" -n 1 bash -c '
+  set -euo pipefail
+  tag="$1"
+  repo="$2"
+  fp="$3"
+  name="$(basename "$fp")"
+  for attempt in 1 2 3; do
+    if gh release upload "$tag" "$fp" --clobber -R "$repo" >/dev/null 2>&1; then
+      printf "  ✓ uploaded %s\n" "$name"
+      exit 0
+    fi
+    if [ "$attempt" -lt 3 ]; then
+      printf "  ↻ retry (%d/3) %s...\n" "$((attempt + 1))" "$name" >&2
+      sleep $((attempt * 2))
+    fi
+  done
+  printf "  ✗ failed to upload %s after 3 attempts\n" "$name" >&2
+  exit 1
+' _ "${TAG}" "${REPO}"
+
+UPLOAD_SEC=$(( $(date +%s) - UPLOAD_START ))
+REMOTE_COUNT="$(gh release view "${TAG}" -R "${REPO}" --json assets --jq '.assets | length')"
+if [ "${REMOTE_COUNT}" -lt "${#ASSET_PATHS[@]}" ]; then
+  echo "Expected at least ${#ASSET_PATHS[@]} uploaded assets on ${TAG}, found ${REMOTE_COUNT}." >&2
+  exit 1
+fi
+
+if [ "${CREATED_DRAFT}" -eq 1 ]; then
+  gh release edit "${TAG}" --draft=false -R "${REPO}"
 fi
 
 TOTAL_SEC=$(( $(date +%s) - START_TS ))
 echo ""
-echo "RELEASE PUBLISHED: ${TAG} (${#ASSET_PATHS[@]} assets) in ${TOTAL_SEC}s -> https://github.com/${REPO}/releases/tag/${TAG}"
+echo "RELEASE PUBLISHED: ${TAG} (${REMOTE_COUNT} assets, upload ${UPLOAD_SEC}s, total ${TOTAL_SEC}s) -> https://github.com/${REPO}/releases/tag/${TAG}"
