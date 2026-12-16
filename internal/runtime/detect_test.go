@@ -17,6 +17,7 @@ func isolateDetectHomeEnv(t *testing.T, home string) {
 	t.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))
 	t.Setenv("LOCALAPPDATA", filepath.Join(home, "AppData", "Local"))
 	t.Setenv("npm_config_cache", "")
+	t.Setenv("DSH_DESKTOP_ROOT", "")
 	t.Setenv("GROK_BIN_DIR", "")
 	t.Setenv("GROK_HOME", "")
 	t.Setenv("NVM_DIR", "")

@@ -22,7 +22,7 @@ type ACPRunner struct {
 	Binary        string
 	Args          []string
 	BuildArgs     func(RunRequest) []string
-	ResolveLaunch func() (binary string, args []string, err error)
+	ResolveLaunch func() (binary string, args []string, extraEnv map[string]string, err error)
 	EnvStrip      []string
 	// Mode optionally selects an ACP session mode (e.g. "bypass") when advertised.
 	Mode string
@@ -33,16 +33,60 @@ type ACPRunner struct {
 	InitTimeout time.Duration
 }
 
+type acpSelectChoice struct {
+	Value       string `json:"value"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Group       string `json:"group,omitempty"`
+	GroupName   string `json:"-"`
+}
+
+type acpConfigOptionItem struct {
+	Value       string            `json:"value"`
+	Name        string            `json:"name"`
+	Description string            `json:"description"`
+	Group       string            `json:"group"`
+	Options     []acpSelectChoice `json:"options"`
+}
+
 type acpConfigOption struct {
-	ID           string `json:"id"`
-	Name         string `json:"name"`
-	Category     string `json:"category"`
-	CurrentValue string `json:"currentValue"`
-	Options      []struct {
-		Value       string `json:"value"`
-		Name        string `json:"name"`
-		Description string `json:"description"`
-	} `json:"options"`
+	ID           string                `json:"id"`
+	Name         string                `json:"name"`
+	Category     string                `json:"category"`
+	CurrentValue string                `json:"currentValue"`
+	Options      []acpConfigOptionItem `json:"options"`
+}
+
+func (o *acpConfigOption) flatChoices() []acpSelectChoice {
+	if o == nil || len(o.Options) == 0 {
+		return nil
+	}
+	out := make([]acpSelectChoice, 0, len(o.Options))
+	for _, item := range o.Options {
+		if len(item.Options) > 0 {
+			groupName := strings.TrimSpace(item.Name)
+			if groupName == "" {
+				groupName = strings.TrimSpace(item.Group)
+			}
+			for _, sub := range item.Options {
+				if strings.TrimSpace(sub.Value) == "" {
+					continue
+				}
+				sub.Group = strings.TrimSpace(item.Group)
+				sub.GroupName = groupName
+				out = append(out, sub)
+			}
+			continue
+		}
+		if strings.TrimSpace(item.Value) != "" {
+			out = append(out, acpSelectChoice{
+				Value:       item.Value,
+				Name:        item.Name,
+				Description: item.Description,
+			})
+		}
+	}
+	return out
 }
 
 type acpSessionMeta struct {
@@ -165,21 +209,38 @@ func (h *acpRunHandle) awaitPrompt(ch <-chan rpcResponse, cleanup func()) {
 	h.mu.Unlock()
 }
 
-func (r *ACPRunner) resolveCmd(req RunRequest) (string, []string, error) {
+func (r *ACPRunner) resolveCmd(req RunRequest) (string, []string, map[string]string, error) {
 	if r.ResolveLaunch != nil {
 		return r.ResolveLaunch()
 	}
 	if strings.TrimSpace(r.Binary) == "" {
-		return "", nil, fmt.Errorf("acp runner missing binary")
+		return "", nil, nil, fmt.Errorf("acp runner missing binary")
 	}
 	if r.BuildArgs != nil {
-		return r.Binary, r.BuildArgs(req), nil
+		return r.Binary, r.BuildArgs(req), nil, nil
 	}
-	return r.Binary, append([]string{}, r.Args...), nil
+	return r.Binary, append([]string{}, r.Args...), nil, nil
+}
+
+func mergeExtraEnv(base, override map[string]string) map[string]string {
+	if len(base) == 0 {
+		return override
+	}
+	if len(override) == 0 {
+		return base
+	}
+	merged := make(map[string]string, len(base)+len(override))
+	for k, v := range base {
+		merged[k] = v
+	}
+	for k, v := range override {
+		merged[k] = v
+	}
+	return merged
 }
 
 func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) {
-	bin, args, err := r.resolveCmd(req)
+	bin, args, launchEnv, err := r.resolveCmd(req)
 	if err != nil {
 		return nil, err
 	}
@@ -193,7 +254,7 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) 
 	strip := make([]string, 0, len(r.EnvStrip)+len(req.StripEnv))
 	strip = append(strip, r.EnvStrip...)
 	strip = append(strip, req.StripEnv...)
-	env := sanitizeEnv(cwd, strip, req.Env)
+	env := sanitizeEnv(cwd, strip, mergeExtraEnv(launchEnv, req.Env))
 
 	eventsCh := make(chan Event, 64)
 	var (
@@ -718,13 +779,29 @@ func applyACPSessionOptions(ctx context.Context, conn *jsonrpcConn, meta acpSess
 }
 
 func resolveACPModelOption(opt *acpConfigOption, requested string) (model string, inferredEffort string) {
-	if opt == nil || len(opt.Options) == 0 {
+	choices := opt.flatChoices()
+	if len(choices) == 0 {
 		return requested, ""
 	}
-	for _, o := range opt.Options {
+	for _, o := range choices {
 		if o.Value == requested {
 			return requested, ""
 		}
+	}
+	// Support matching bare model IDs (or "provider/model") against JSON-tuple
+	// ACP model values such as DeepSeek DSH's `["deepseek-official","deepseek-v4-flash"]`
+	// when the match is unambiguous.
+	var tupleMatches []string
+	for _, o := range choices {
+		var pair []string
+		if json.Unmarshal([]byte(o.Value), &pair) == nil && len(pair) == 2 {
+			if pair[1] == requested || pair[0]+"/"+pair[1] == requested {
+				tupleMatches = append(tupleMatches, o.Value)
+			}
+		}
+	}
+	if len(tupleMatches) == 1 {
+		return tupleMatches[0], ""
 	}
 	// Legacy Antigravity model IDs combined model + effort (e.g. "gemini-4-hydrogen-high").
 	// When the ACP catalog exposes base models + separate thought_level, split cleanly.
@@ -732,7 +809,7 @@ func resolveACPModelOption(opt *acpConfigOption, requested string) (model string
 		dash := "-" + suffix
 		if strings.HasSuffix(requested, dash) {
 			base := strings.TrimSuffix(requested, dash)
-			for _, o := range opt.Options {
+			for _, o := range choices {
 				if o.Value == base {
 					return base, suffix
 				}
@@ -743,11 +820,12 @@ func resolveACPModelOption(opt *acpConfigOption, requested string) (model string
 }
 
 func resolveACPEffortOption(opt *acpConfigOption, requested string) string {
-	if opt == nil || len(opt.Options) == 0 {
+	choices := opt.flatChoices()
+	if len(choices) == 0 {
 		return requested
 	}
 	has := func(val string) bool {
-		for _, o := range opt.Options {
+		for _, o := range choices {
 			if o.Value == val {
 				return true
 			}
@@ -1184,9 +1262,33 @@ func compactJSONOrEmpty(raw json.RawMessage) string {
 	return s
 }
 
+func applyExtraEnv(base []string, extra map[string]string) []string {
+	if len(extra) == 0 {
+		return base
+	}
+	override := make(map[string]bool, len(extra))
+	for k := range extra {
+		override[strings.ToUpper(k)] = true
+	}
+	out := make([]string, 0, len(base)+len(extra))
+	for _, kv := range base {
+		k, _, ok := strings.Cut(kv, "=")
+		if ok && override[strings.ToUpper(k)] {
+			continue
+		}
+		out = append(out, kv)
+	}
+	for k, v := range extra {
+		if strings.TrimSpace(k) != "" {
+			out = append(out, k+"="+v)
+		}
+	}
+	return out
+}
+
 // probeACPModels connects to a stdio ACP agent, creates a disposable session,
 // and parses advertised model / effort options from session/new metadata.
-func probeACPModels(ctx context.Context, binary string, args []string) (probedModelsResult, bool) {
+func probeACPModels(ctx context.Context, binary string, args []string, extraEnv ...map[string]string) (probedModelsResult, bool) {
 	tctx, cancel := context.WithTimeout(ctx, modelProbeTimeout)
 	defer cancel()
 
@@ -1195,7 +1297,12 @@ func probeACPModels(ctx context.Context, binary string, args []string) (probedMo
 		cwd = os.TempDir()
 	}
 
-	conn, err := startJSONRPCConn(tctx, binary, args, cwd, probeEnv(), nil, jsonrpcHandlers{})
+	env := probeEnv()
+	if len(extraEnv) > 0 && len(extraEnv[0]) > 0 {
+		env = applyExtraEnv(env, extraEnv[0])
+	}
+
+	conn, err := startJSONRPCConn(tctx, binary, args, cwd, env, nil, jsonrpcHandlers{})
 	if err != nil {
 		return probedModelsResult{}, false
 	}
@@ -1233,7 +1340,7 @@ func parseACPSessionModels(raw json.RawMessage) (probedModelsResult, bool) {
 	var efforts []string
 	var defaultEffort string
 	if effOpt := findACPConfigOption(meta.ConfigOptions, "thought_level", "reasoning_effort", "effort"); effOpt != nil {
-		for _, o := range effOpt.Options {
+		for _, o := range effOpt.flatChoices() {
 			if strings.TrimSpace(o.Value) != "" {
 				efforts = append(efforts, strings.TrimSpace(o.Value))
 			}
@@ -1247,7 +1354,15 @@ func parseACPSessionModels(raw json.RawMessage) (probedModelsResult, bool) {
 	seen := map[string]bool{}
 	if modelOpt := findACPConfigOption(meta.ConfigOptions, "model"); modelOpt != nil {
 		cur := strings.TrimSpace(modelOpt.CurrentValue)
-		for _, o := range modelOpt.Options {
+		choices := modelOpt.flatChoices()
+		distinctGroups := map[string]bool{}
+		for _, o := range choices {
+			if o.GroupName != "" {
+				distinctGroups[o.GroupName] = true
+			}
+		}
+		multiGroup := len(distinctGroups) > 1
+		for _, o := range choices {
 			id := strings.TrimSpace(o.Value)
 			if id == "" || seen[id] {
 				continue
@@ -1256,6 +1371,9 @@ func parseACPSessionModels(raw json.RawMessage) (probedModelsResult, bool) {
 			label := strings.TrimSpace(o.Name)
 			if label == "" {
 				label = id
+			}
+			if multiGroup && o.GroupName != "" && !strings.HasPrefix(strings.ToLower(label), strings.ToLower(o.GroupName)) {
+				label = o.GroupName + " · " + label
 			}
 			isDef := cur != "" && id == cur
 			res.Options = append(res.Options, ModelOption{

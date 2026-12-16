@@ -736,6 +736,9 @@ func DetectLocalHarnesses(ctx context.Context) []DetectedHarness {
 }
 
 func probeBinaryVersion(ctx context.Context, binPath string) string {
+	if v := ReadDSHDesktopVersion(binPath); v != "" {
+		return v
+	}
 	// Windows npm .cmd shims spawn cmd.exe -> node.exe and routinely exceed 1.5s
 	// under concurrent startup warmup; give them a wider timeout window.
 	timeout := 1500 * time.Millisecond

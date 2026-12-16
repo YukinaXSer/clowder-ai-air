@@ -6,63 +6,285 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"sort"
 	"strings"
+
+	"github.com/liu-zhengdong/clowder-ai/internal/procutil"
 )
 
-// DeepSeekRunner invokes DeepSeek's official DSH CLI (`@deepseek-ai/dsh`) over ACP
-// (`dsh --profile acp`), automatically discovering either `dsh` on PATH or an
-// installed `@deepseek-ai/dsh` entry in the local npm npx cache.
+// DeepSeekRunner invokes DeepSeek's official DSH runtime over ACP (`--profile acp`),
+// preferring an installed DeepSeek Harness Desktop bundle (macOS / Windows) before
+// falling back to a `dsh` CLI on PATH or an installed `@deepseek-ai/dsh` entry in
+// the local npm npx cache.
 type DeepSeekRunner struct {
 	Binary string   // optional override (e.g. in tests)
 	Args   []string // optional override (defaults to ["--profile", "acp"])
 }
 
+type dshLaunchPlan struct {
+	DisplayPath string
+	Binary      string
+	Args        []string
+	Env         map[string]string
+	IsDesktop   bool
+}
+
 func (r *DeepSeekRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) {
 	acp := &ACPRunner{
-		ResolveLaunch: func() (string, []string, error) {
+		ResolveLaunch: func() (string, []string, map[string]string, error) {
 			if strings.TrimSpace(r.Binary) != "" {
 				args := r.Args
 				if len(args) == 0 {
 					args = []string{"--profile", "acp"}
 				}
-				return r.Binary, args, nil
+				return r.Binary, args, nil, nil
 			}
-			bin, args, ok := resolveDSHLaunch()
+			plan, ok := resolveDSHLaunch()
 			if !ok {
-				return "", nil, fmt.Errorf("CLI \"dsh\" (@deepseek-ai/dsh) not found in PATH or npm cache")
+				return "", nil, nil, fmt.Errorf("DeepSeek Harness Desktop or CLI \"dsh\" (@deepseek-ai/dsh) not found")
 			}
-			return bin, args, nil
+			return plan.Binary, plan.Args, plan.Env, nil
 		},
 	}
 	return acp.Run(ctx, req)
 }
 
 func resolveDSHBinaryPath() (string, bool) {
-	bin, args, ok := resolveDSHLaunch()
+	plan, ok := resolveDSHLaunch()
 	if !ok {
 		return "", false
 	}
-	// If resolved via npx cache (`node <entry>`), expose the entry script path as Path.
-	if len(args) > 0 && strings.HasSuffix(args[0], ".js") {
-		return args[0], true
+	if plan.DisplayPath != "" {
+		return plan.DisplayPath, true
 	}
-	return bin, true
+	return plan.Binary, true
 }
 
-func resolveDSHLaunch() (string, []string, bool) {
-	if p, ok := ResolveCLIBinary("dsh"); ok {
-		return p, []string{"--profile", "acp"}, true
+func resolveDSHLaunch() (dshLaunchPlan, bool) {
+	// 1. Prefer DeepSeek Harness Desktop bundle (bundles its own Electron-as-Node DSH runtime).
+	if plan, ok := findDSHDesktopLaunch(defaultDSHDesktopRoots()); ok {
+		return plan, true
 	}
+	// 2. Fall back to `dsh` CLI on PATH / common package manager directories.
+	if p, ok := ResolveCLIBinary("dsh"); ok {
+		return dshLaunchPlan{
+			DisplayPath: p,
+			Binary:      p,
+			Args:        []string{"--profile", "acp"},
+			IsDesktop:   IsDSHDesktopPath(p),
+		}, true
+	}
+	// 3. Fall back to cached `@deepseek-ai/dsh` inside local npm npx cache.
 	entry := findCachedDSHEntry(defaultNpmCaches())
 	if entry == "" {
-		return "", nil, false
+		return dshLaunchPlan{}, false
 	}
 	nodeBin, ok := ResolveCLIBinary("node")
 	if !ok {
-		return "", nil, false
+		return dshLaunchPlan{}, false
 	}
-	return nodeBin, []string{entry, "--profile", "acp"}, true
+	return dshLaunchPlan{
+		DisplayPath: entry,
+		Binary:      nodeBin,
+		Args:        []string{entry, "--profile", "acp"},
+	}, true
+}
+
+func defaultDSHDesktopRoots() []string {
+	var roots []string
+	seen := map[string]bool{}
+	add := func(dir string) {
+		dir = strings.Trim(strings.TrimSpace(dir), `"`)
+		if dir == "" {
+			return
+		}
+		clean := filepath.Clean(dir)
+		key := procutil.PathKey(clean)
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		roots = append(roots, clean)
+	}
+	if envRoot := strings.TrimSpace(os.Getenv("DSH_DESKTOP_ROOT")); envRoot != "" {
+		add(envRoot)
+	}
+	for _, r := range platformDSHDesktopRoots() {
+		add(r)
+	}
+	return roots
+}
+
+func findDSHDesktopLaunch(roots []string) (dshLaunchPlan, bool) {
+	for _, root := range roots {
+		if goruntime.GOOS == "windows" {
+			if plan, ok := resolveWindowsDSHDesktopRoot(root); ok {
+				return plan, true
+			}
+			continue
+		}
+		if plan, ok := resolveDarwinDSHDesktopRoot(root); ok {
+			return plan, true
+		}
+	}
+	return dshLaunchPlan{}, false
+}
+
+func resolveDarwinDSHDesktopRoot(root string) (dshLaunchPlan, bool) {
+	root = strings.TrimSpace(root)
+	if root == "" {
+		return dshLaunchPlan{}, false
+	}
+	resourcesDirs := []string{
+		filepath.Join(root, "Contents", "Resources"),
+		filepath.Join(root, "DeepSeek Harness.app", "Contents", "Resources"),
+		filepath.Join(root, "Resources"),
+		root,
+	}
+	for _, resDir := range resourcesDirs {
+		launcher := filepath.Join(resDir, "runtime", "cli", "bin", "dsh")
+		if isExecutableFile(launcher) {
+			return dshLaunchPlan{
+				DisplayPath: launcher,
+				Binary:      launcher,
+				Args:        []string{"--profile", "acp"},
+				IsDesktop:   true,
+			}, true
+		}
+	}
+	return dshLaunchPlan{}, false
+}
+
+func resolveWindowsDSHDesktopRoot(root string) (dshLaunchPlan, bool) {
+	root = strings.TrimSpace(root)
+	if root == "" {
+		return dshLaunchPlan{}, false
+	}
+	installRoots := []string{
+		root,
+		filepath.Join(root, "DeepSeek Harness"),
+	}
+	for _, dir := range installRoots {
+		dshCmd := filepath.Join(dir, "resources", "runtime", "cli", "bin", "dsh.cmd")
+		st, err := os.Stat(dshCmd)
+		if err != nil || st.IsDir() {
+			continue
+		}
+		exe := filepath.Join(dir, "DeepSeek Harness.exe")
+		asar := filepath.Join(dir, "resources", "app.asar")
+		if exeSt, eErr := os.Stat(exe); eErr == nil && !exeSt.IsDir() {
+			if asarSt, aErr := os.Stat(asar); aErr == nil && !asarSt.IsDir() {
+				entry := parseWindowsDSHCmdEntry(dshCmd)
+				if entry == "" {
+					entry = filepath.Join(dir, "resources", "app.asar", "dsh", "node_modules", "@deepseek-ai", "dsh-desktop-host", "lib", "cli.js")
+				}
+				return dshLaunchPlan{
+					DisplayPath: dshCmd,
+					Binary:      exe,
+					Args:        []string{"--expose-internals", entry, "--profile", "acp"},
+					Env:         map[string]string{"ELECTRON_RUN_AS_NODE": "1"},
+					IsDesktop:   true,
+				}, true
+			}
+		}
+		return dshLaunchPlan{
+			DisplayPath: dshCmd,
+			Binary:      dshCmd,
+			Args:        []string{"--profile", "acp"},
+			IsDesktop:   true,
+		}, true
+	}
+	return dshLaunchPlan{}, false
+}
+
+// parseWindowsDSHCmdEntry extracts the Electron `--expose-internals "<entry>"` script path
+// from DeepSeek Harness Desktop's bundled `dsh.cmd` wrapper so we can launch
+// `DeepSeek Harness.exe` directly without an intermediate `cmd.exe`.
+func parseWindowsDSHCmdEntry(dshCmd string) string {
+	raw, err := os.ReadFile(dshCmd)
+	if err != nil {
+		return ""
+	}
+	cmdDir := filepath.Dir(dshCmd)
+	for _, line := range strings.Split(string(raw), "\n") {
+		idx := strings.Index(strings.ToLower(line), "--expose-internals")
+		if idx < 0 {
+			continue
+		}
+		rest := strings.TrimSpace(line[idx+len("--expose-internals"):])
+		if !strings.HasPrefix(rest, `"`) {
+			continue
+		}
+		end := strings.Index(rest[1:], `"`)
+		if end <= 0 {
+			continue
+		}
+		token := rest[1 : 1+end]
+		if len(token) >= 5 && strings.EqualFold(token[:5], "%~dp0") {
+			rel := strings.ReplaceAll(token[5:], `\`, string(filepath.Separator))
+			return filepath.Clean(filepath.Join(cmdDir, rel))
+		}
+		if filepath.IsAbs(token) {
+			return filepath.Clean(token)
+		}
+	}
+	return ""
+}
+
+// IsDSHDesktopPath reports whether binPath points to the bundled DSH CLI launcher
+// inside a DeepSeek Harness Desktop installation (macOS .app or Windows Desktop).
+func IsDSHDesktopPath(binPath string) bool {
+	if strings.TrimSpace(binPath) == "" {
+		return false
+	}
+	resolved := binPath
+	if r, err := filepath.EvalSymlinks(binPath); err == nil && r != "" {
+		resolved = r
+	}
+	slash := strings.ToLower(filepath.ToSlash(filepath.Clean(resolved)))
+	if strings.HasSuffix(slash, "/runtime/cli/bin/dsh") || strings.HasSuffix(slash, "/runtime/cli/bin/dsh.cmd") {
+		if strings.Contains(slash, "deepseek harness") {
+			return true
+		}
+		runtimeDir := filepath.Dir(filepath.Dir(filepath.Dir(resolved)))
+		if _, err := os.Stat(filepath.Join(runtimeDir, "primary-runtime", "runtime.json")); err == nil {
+			return true
+		}
+		if _, err := os.Stat(filepath.Join(filepath.Dir(runtimeDir), "app.asar")); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// ReadDSHDesktopVersion reads the bundled `desktopVersion` from DeepSeek Harness Desktop's
+// `runtime/primary-runtime/runtime.json` when binPath points into a Desktop installation.
+// Returns a normalized "vX.Y.Z..." token or "" when unavailable.
+func ReadDSHDesktopVersion(binPath string) string {
+	if strings.TrimSpace(binPath) == "" {
+		return ""
+	}
+	resolved := binPath
+	if r, err := filepath.EvalSymlinks(binPath); err == nil && r != "" {
+		resolved = r
+	}
+	slash := strings.ToLower(filepath.ToSlash(filepath.Clean(resolved)))
+	if !strings.HasSuffix(slash, "/runtime/cli/bin/dsh") && !strings.HasSuffix(slash, "/runtime/cli/bin/dsh.cmd") {
+		return ""
+	}
+	runtimeDir := filepath.Dir(filepath.Dir(filepath.Dir(resolved)))
+	raw, err := os.ReadFile(filepath.Join(runtimeDir, "primary-runtime", "runtime.json"))
+	if err != nil {
+		return ""
+	}
+	var meta struct {
+		DesktopVersion string `json:"desktopVersion"`
+	}
+	if json.Unmarshal(raw, &meta) != nil || strings.TrimSpace(meta.DesktopVersion) == "" {
+		return ""
+	}
+	return parseVersionToken(meta.DesktopVersion)
 }
 
 func defaultNpmCaches() []string {
@@ -70,7 +292,15 @@ func defaultNpmCaches() []string {
 	if envCache := strings.TrimSpace(os.Getenv("npm_config_cache")); envCache != "" {
 		caches = append(caches, envCache)
 	}
+	if goruntime.GOOS == "windows" {
+		if local := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); local != "" {
+			caches = append(caches, filepath.Join(local, "npm-cache"))
+		}
+	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		if goruntime.GOOS == "windows" {
+			caches = append(caches, filepath.Join(home, "AppData", "Local", "npm-cache"))
+		}
 		caches = append(caches, filepath.Join(home, ".npm"))
 	}
 	return caches
@@ -115,7 +345,7 @@ func findCachedDSHEntry(caches []string) string {
 				continue
 			}
 			entry := filepath.Clean(filepath.Join(pkgDir, relBin))
-			if !strings.HasPrefix(entry, filepath.Clean(pkgDir)+string(filepath.Separator)) {
+			if !procutil.HasPathPrefix(entry, filepath.Clean(pkgDir)) || procutil.SamePath(entry, filepath.Clean(pkgDir)) {
 				continue
 			}
 			info, err := os.Stat(entry)
@@ -133,14 +363,12 @@ func findCachedDSHEntry(caches []string) string {
 }
 
 func probeDSHModels(ctx context.Context, binPath string) (probedModelsResult, bool) {
-	bin, args, ok := resolveDSHLaunch()
-	if !ok {
-		// Allow tests passing a fake dsh binary path directly.
-		if binPath == "" {
-			return probedModelsResult{}, false
-		}
-		bin = binPath
-		args = []string{"--profile", "acp"}
+	if plan, ok := resolveDSHLaunch(); ok {
+		return probeACPModels(ctx, plan.Binary, plan.Args, plan.Env)
 	}
-	return probeACPModels(ctx, bin, args)
+	// Allow tests passing a fake dsh binary path directly.
+	if strings.TrimSpace(binPath) == "" {
+		return probedModelsResult{}, false
+	}
+	return probeACPModels(ctx, binPath, []string{"--profile", "acp"})
 }

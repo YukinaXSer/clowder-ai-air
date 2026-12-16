@@ -163,7 +163,7 @@ func builtinSpecDefs() map[string]Spec {
 		},
 		"deepseek": {
 			NPM:         []string{"@deepseek-ai/dsh"},
-			InstallHint: "npm install -g @deepseek-ai/dsh",
+			InstallHint: "安装 DeepSeek Harness 桌面版，或运行 npm install -g @deepseek-ai/dsh",
 		},
 		"grok": {
 			Brew:        []string{"grok-build"},

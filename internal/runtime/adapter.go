@@ -151,7 +151,7 @@ func BuiltinSpecs() []AdapterSpec {
 			ResolveBinary:  resolveDSHBinaryPath,
 			ProbeModels:    probeDSHModels,
 			Auth: &AuthSpec{
-				ManualHint: "请在终端运行 dsh 完成登录，或配置 DEEPSEEK_API_KEY",
+				ManualHint: "请安装 DeepSeek Harness 桌面版（或在终端运行 dsh）完成登录，或配置 DEEPSEEK_API_KEY",
 				CheckAuth:  checkDeepSeekAuth,
 			},
 			NewRunner: func() Runner { return &DeepSeekRunner{} },

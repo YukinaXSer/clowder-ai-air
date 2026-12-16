@@ -501,6 +501,33 @@ func TestRegistryFetchers(t *testing.T) {
 	}
 }
 
+func TestDeepSeekDesktopCLIUpdateStatus(t *testing.T) {
+	root := t.TempDir()
+	launcher := filepath.Join(root, "DeepSeek Harness.app", "Contents", "Resources", "runtime", "cli", "bin", "dsh")
+	runtimeJSON := filepath.Join(root, "DeepSeek Harness.app", "Contents", "Resources", "runtime", "primary-runtime", "runtime.json")
+	mustWriteFile(t, launcher, "#!/bin/sh\necho 0.2.2-rc.5\n")
+	mustWriteFile(t, runtimeJSON, `{"desktopVersion":"0.2.2-rc.5"}`)
+
+	mgr := NewManager(Options{})
+	mgr.specs = []Spec{{ID: "deepseek", Label: "DeepSeek (DSH)", Binary: "dsh", NPM: []string{"@deepseek-ai/dsh"}}}
+	mgr.specByID = map[string]Spec{"deepseek": mgr.specs[0]}
+	mgr.items = map[string]CLIStatus{"deepseek": {ID: "deepseek", Label: "DeepSeek (DSH)", Binary: "dsh", State: "idle"}}
+	mgr.resolveBinFn = func(sp Spec) (string, bool) { return launcher, true }
+	mgr.probeVersionFn = func(_ context.Context, _ string, _ []string) (string, int, error) {
+		t.Fatalf("expected runtime.json fast path without spawning dsh --version")
+		return "", 0, nil
+	}
+
+	snap := mgr.CheckAll(context.Background(), true)
+	if len(snap.CLIs) != 1 {
+		t.Fatalf("expected 1 CLI, got %+v", snap.CLIs)
+	}
+	got := snap.CLIs[0]
+	if !got.Installed || got.Via != "desktop" || got.ViaLabel != "桌面版内置" || got.Version != "v0.2.2-rc.5" || got.Command != "" {
+		t.Fatalf("unexpected desktop DSH status: %+v", got)
+	}
+}
+
 func mustWriteFile(t *testing.T, path, content string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {

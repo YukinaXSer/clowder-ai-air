@@ -15,6 +15,7 @@ import (
 
 	"github.com/liu-zhengdong/clowder-ai/internal/netproxy"
 	"github.com/liu-zhengdong/clowder-ai/internal/procutil"
+	"github.com/liu-zhengdong/clowder-ai/internal/runtime"
 )
 
 const (
@@ -342,6 +343,11 @@ func (m *Manager) inspectOne(ctx context.Context, sp Spec, nowStr string) CLISta
 	}
 
 	if plan == nil {
+		if sp.ID == "deepseek" && (runtime.IsDSHDesktopPath(realPath) || runtime.IsDSHDesktopPath(bin)) {
+			st.Via = "desktop"
+			st.ViaLabel = "桌面版内置"
+			return st
+		}
 		st.Via = "unknown"
 		st.ViaLabel = "需手动更新"
 		return st
@@ -358,6 +364,16 @@ func (m *Manager) inspectOne(ctx context.Context, sp Spec, nowStr string) CLISta
 }
 
 func (m *Manager) readInstalledVersion(ctx context.Context, sp Spec, bin, realPath string) string {
+	// Fast path: read bundled desktopVersion from DeepSeek Harness Desktop's runtime.json
+	// without spawning Electron.
+	if sp.ID == "deepseek" {
+		if v := runtime.ReadDSHDesktopVersion(realPath); v != "" {
+			return v
+		}
+		if v := runtime.ReadDSHDesktopVersion(bin); v != "" {
+			return v
+		}
+	}
 	// Fast path: read version straight from package.json when installed in node_modules.
 	if len(sp.NPM) > 0 {
 		if v := npmPackageVersion(realPath, sp.NPM); v != "" {
