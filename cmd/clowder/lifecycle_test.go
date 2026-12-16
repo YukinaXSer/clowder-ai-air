@@ -49,15 +49,40 @@ func buildTestTarGz(t *testing.T, binBytes []byte) ([]byte, string) {
 
 func TestUpdateFromGitHubReleaseCheckVerifyAndAtomicReplace(t *testing.T) {
 	tmp := t.TempDir()
-	targetBin := filepath.Join(tmp, "clowder")
+	binName := "clowder"
+	if runtime.GOOS == "windows" {
+		binName = "clowder.exe"
+	}
+	targetBin := filepath.Join(tmp, binName)
 	oldScript := "#!/bin/sh\necho 'clowder v1.0.0'\n"
 	newScript := "#!/bin/sh\necho 'clowder v2.1.0'\n"
 	if err := os.WriteFile(targetBin, []byte(oldScript), 0o755); err != nil {
 		t.Fatal(err)
 	}
 
-	tarBytes, goodSum := buildTestTarGz(t, []byte(newScript))
-	assetName := fmt.Sprintf("clowder_v2.1.0_%s_%s.tar.gz", runtime.GOOS, runtime.GOARCH)
+	var (
+		archiveBytes []byte
+		goodSum      string
+		assetName    string
+		smokeTest    func(string) error
+	)
+	if runtime.GOOS == "windows" {
+		archiveBytes, goodSum = buildTestZip(t, binName, []byte(newScript))
+		assetName = fmt.Sprintf("clowder_v2.1.0_%s_%s.zip", runtime.GOOS, runtime.GOARCH)
+		smokeTest = func(binPath string) error {
+			got, err := os.ReadFile(binPath)
+			if err != nil {
+				return err
+			}
+			if string(got) != newScript {
+				return fmt.Errorf("unexpected extracted content: %q", string(got))
+			}
+			return nil
+		}
+	} else {
+		archiveBytes, goodSum = buildTestTarGz(t, []byte(newScript))
+		assetName = fmt.Sprintf("clowder_v2.1.0_%s_%s.tar.gz", runtime.GOOS, runtime.GOARCH)
+	}
 
 	serveBadChecksum := false
 	var apiServer *httptest.Server
@@ -73,7 +98,7 @@ func TestUpdateFromGitHubReleaseCheckVerifyAndAtomicReplace(t *testing.T) {
 				},
 			})
 		case "/download/" + assetName:
-			_, _ = w.Write(tarBytes)
+			_, _ = w.Write(archiveBytes)
 		case "/download/checksums.txt":
 			sum := goodSum
 			if serveBadChecksum {
@@ -96,6 +121,7 @@ func TestUpdateFromGitHubReleaseCheckVerifyAndAtomicReplace(t *testing.T) {
 		NoRestart: true,
 		GOOS:      runtime.GOOS,
 		GOARCH:    runtime.GOARCH,
+		SmokeTest: smokeTest,
 	}, &checkOut)
 	if err != nil {
 		t.Fatalf("check update failed: %v", err)
@@ -118,6 +144,7 @@ func TestUpdateFromGitHubReleaseCheckVerifyAndAtomicReplace(t *testing.T) {
 		NoRestart: true,
 		GOOS:      runtime.GOOS,
 		GOARCH:    runtime.GOARCH,
+		SmokeTest: smokeTest,
 	}, &badOut)
 	if err == nil || !strings.Contains(err.Error(), "SHA-256") {
 		t.Fatalf("expected SHA-256 mismatch error, got %v", err)
@@ -137,6 +164,7 @@ func TestUpdateFromGitHubReleaseCheckVerifyAndAtomicReplace(t *testing.T) {
 		NoRestart: true,
 		GOOS:      runtime.GOOS,
 		GOARCH:    runtime.GOARCH,
+		SmokeTest: smokeTest,
 	}, &okOut)
 	if err != nil {
 		t.Fatalf("valid update failed: %v (out=%s)", err, okOut.String())

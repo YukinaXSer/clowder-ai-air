@@ -412,7 +412,8 @@ func parseAntigravityModelsOutput(raw string) (probedModelsResult, bool) {
 	seen := map[string]bool{}
 
 	for _, line := range lines {
-		// Handle carriage-return spinner fragments if any landed on stdout.
+		// Strip Windows CRLF trailing \r before stripping mid-line spinner \r fragments.
+		line = strings.TrimRight(line, "\r")
 		if idx := strings.LastIndex(line, "\r"); idx >= 0 {
 			line = line[idx+1:]
 		}

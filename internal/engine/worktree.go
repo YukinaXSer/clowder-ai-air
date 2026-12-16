@@ -38,7 +38,8 @@ var (
 	reGitDashC        = regexp.MustCompile(`\bgit\s+-C\s+(?:"([^"]+)"|'([^']+)'|([^\s;&|]+))`)
 	reGitWorktreeAdd  = regexp.MustCompile(`\bgit\s+worktree\s+add\s+(?:(?:-b|-B)\s+\S+\s+)?(?:"([^"]+)"|'([^']+)'|([^\s;&|-][^\s;&|]*))`)
 	reAbsPathToken    = regexp.MustCompile(`(?:^|[\s"'(=:\x60])(/[^\s"'<>|;&,\x60\)\]]+)`)
-	reParentPathToken = regexp.MustCompile(`(?:^|[\s"'(=:\x60])(\.\./[^\s"'<>|;&,\x60\)\]]+)`)
+	reWinAbsPathToken = regexp.MustCompile(`(?:^|[\s"'(\x60=])([A-Za-z]:[\\/][^\s"'<>|;&,\x60\)\]]+)`)
+	reParentPathToken = regexp.MustCompile(`(?:^|[\s"'(=:\x60])(\.\.[\\/][^\s"'<>|;&,\x60\)\]]+)`)
 )
 
 func appendRecentPaths(existing, added []string, limit int) []string {
@@ -75,7 +76,7 @@ func resolveCandidatePath(raw, cwd string) string {
 	if filepath.IsAbs(raw) {
 		return filepath.Clean(raw)
 	}
-	if cwd != "" && (strings.HasPrefix(raw, "../") || raw == ".." || strings.HasPrefix(raw, "./")) {
+	if cwd != "" && (strings.HasPrefix(raw, "../") || strings.HasPrefix(raw, `..\`) || raw == ".." || strings.HasPrefix(raw, "./") || strings.HasPrefix(raw, `.\`)) {
 		return filepath.Clean(filepath.Join(cwd, raw))
 	}
 	return ""
@@ -106,6 +107,7 @@ func extractPathsFromCommand(cmdText, cwd string) []string {
 	extractMatches(reGitDashC)
 	extractMatches(reGitWorktreeAdd)
 	extractMatches(reParentPathToken)
+	extractMatches(reWinAbsPathToken)
 	extractMatches(reAbsPathToken)
 	return out
 }

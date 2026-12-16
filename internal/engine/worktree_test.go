@@ -1,12 +1,28 @@
 package engine
 
 import (
+	"encoding/json"
 	"path/filepath"
+	goruntime "runtime"
 	"testing"
 )
 
 func TestExtractPathsFromToolInput(t *testing.T) {
-	cwd := "/Users/dev/repos/clowder-ai"
+	root := "/Users/dev/repos"
+	if goruntime.GOOS == "windows" {
+		root = `C:\Users\dev\repos`
+	}
+	cwd := filepath.Join(root, "clowder-ai")
+	wtApp := filepath.Join(root, "clowder-ai-wt1", "web", "src", "App.tsx")
+	wtQuoted := filepath.Join(root, "clowder-ai-quoted")
+
+	jsonRaw := func(m map[string]string) string {
+		b, err := json.Marshal(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
 
 	cases := []struct {
 		name string
@@ -15,29 +31,40 @@ func TestExtractPathsFromToolInput(t *testing.T) {
 	}{
 		{
 			name: "json file_path",
-			raw:  `{"file_path":"/Users/dev/repos/clowder-ai-wt1/web/src/App.tsx"}`,
-			want: "/Users/dev/repos/clowder-ai-wt1/web/src/App.tsx",
+			raw:  jsonRaw(map[string]string{"file_path": wtApp}),
+			want: wtApp,
 		},
 		{
 			name: "shell cd relative sibling",
 			raw:  `{"command":"cd ../clowder-ai-browser && go test ./..."}`,
-			want: filepath.Clean("/Users/dev/repos/clowder-ai-browser"),
+			want: filepath.Join(root, "clowder-ai-browser"),
 		},
 		{
 			name: "shell git worktree add with -b",
 			raw:  `{"command":"git worktree add -b feat/ui ../clowder-ai-ui v2"}`,
-			want: filepath.Clean("/Users/dev/repos/clowder-ai-ui"),
+			want: filepath.Join(root, "clowder-ai-ui"),
 		},
 		{
 			name: "shell git -C quoted path",
-			raw:  `{"command":"git -C \"/Users/dev/repos/clowder-ai-quoted\" status"}`,
-			want: "/Users/dev/repos/clowder-ai-quoted",
+			raw:  jsonRaw(map[string]string{"command": `git -C "` + wtQuoted + `" status`}),
+			want: wtQuoted,
 		},
 		{
 			name: "plain non-json command",
 			raw:  `cd ../clowder-ai-plain && npm run build`,
-			want: filepath.Clean("/Users/dev/repos/clowder-ai-plain"),
+			want: filepath.Join(root, "clowder-ai-plain"),
 		},
+	}
+	if goruntime.GOOS == "windows" {
+		cases = append(cases, struct {
+			name string
+			raw  string
+			want string
+		}{
+			name: "windows backslash relative sibling",
+			raw:  `{"command":"cd ..\\clowder-ai-win && go test ./..."}`,
+			want: filepath.Join(root, "clowder-ai-win"),
+		})
 	}
 
 	for _, tc := range cases {

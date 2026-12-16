@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	goruntime "runtime"
 	"strings"
@@ -72,7 +73,7 @@ func buildRevealFallbackSpec(goos, absPath string, isDir bool) osCmdSpec {
 	default:
 		targetDir := absPath
 		if !isDir {
-			targetDir = filepath.Dir(absPath)
+			targetDir = path.Dir(absPath)
 		}
 		return osCmdSpec{Name: "xdg-open", Args: []string{targetDir}}
 	}

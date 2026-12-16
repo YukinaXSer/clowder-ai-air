@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -82,21 +83,22 @@ func DetectCurrentDesktopInstall() (*DesktopInstall, bool) {
 }
 
 func desktopInstallFromExecutable(exe, goos string) (*DesktopInstall, bool) {
-	clean := filepath.Clean(exe)
 	switch goos {
 	case "darwin":
+		clean := path.Clean(strings.ReplaceAll(exe, `\`, "/"))
 		// Inside <path>/Clowder AI.app/Contents/MacOS/clowder-desktop
-		const marker = ".app" + string(filepath.Separator) + "Contents" + string(filepath.Separator) + "MacOS" + string(filepath.Separator)
+		const marker = ".app/Contents/MacOS/"
 		if idx := strings.Index(clean, marker); idx >= 0 {
 			appPath := clean[:idx+len(".app")]
 			return &DesktopInstall{
 				Kind:       DesktopKindMacApp,
 				Path:       appPath,
-				CLIBinPath: filepath.Join(appPath, "Contents", "Resources", "bin", "clowder"),
+				CLIBinPath: path.Join(appPath, "Contents", "Resources", "bin", "clowder"),
 			}, true
 		}
 		return nil, false
 	case "windows":
+		clean := filepath.Clean(exe)
 		base := clean
 		dir := ""
 		if idx := strings.LastIndexAny(clean, `/\`); idx >= 0 {
@@ -106,7 +108,11 @@ func desktopInstallFromExecutable(exe, goos string) (*DesktopInstall, bool) {
 		if strings.EqualFold(base, "clowder-desktop.exe") {
 			cliPath := "clowder.exe"
 			if dir != "" {
-				cliPath = dir + string(filepath.Separator) + "clowder.exe"
+				sep := `\`
+				if !strings.Contains(dir, `\`) && strings.Contains(dir, "/") {
+					sep = "/"
+				}
+				cliPath = dir + sep + "clowder.exe"
 			}
 			return &DesktopInstall{
 				Kind:       DesktopKindWinDir,
@@ -116,11 +122,12 @@ func desktopInstallFromExecutable(exe, goos string) (*DesktopInstall, bool) {
 		}
 		return nil, false
 	default:
-		if filepath.Base(clean) == "clowder-desktop" {
+		clean := path.Clean(strings.ReplaceAll(exe, `\`, "/"))
+		if path.Base(clean) == "clowder-desktop" {
 			return &DesktopInstall{
 				Kind:       DesktopKindLinuxBin,
 				Path:       clean,
-				CLIBinPath: filepath.Join(filepath.Dir(clean), "clowder"),
+				CLIBinPath: path.Join(path.Dir(clean), "clowder"),
 			}, true
 		}
 		return nil, false

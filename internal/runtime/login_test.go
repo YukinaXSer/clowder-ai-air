@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -55,6 +56,9 @@ func TestParseLoginOutput(t *testing.T) {
 }
 
 func TestLoginManagerLifecycle(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("requires POSIX sh fake login CLI")
+	}
 	dir := t.TempDir()
 	fakeCLI := filepath.Join(dir, "fake-login.sh")
 	script := `#!/bin/sh
@@ -254,7 +258,7 @@ func TestCheckPiKimiOpenCodeDeepSeekGeminiAuth(t *testing.T) {
 	ocCfg := filepath.Join(t.TempDir(), "opencode.json")
 	t.Setenv("XDG_DATA_HOME", ocData)
 	t.Setenv("OPENCODE_CONFIG", ocCfg)
-	t.Setenv("HOME", t.TempDir())
+	isolateDetectHomeEnv(t, t.TempDir())
 	if st := checkOpenCodeAuth(context.Background(), ""); st.State != AuthStateLoggedOut {
 		t.Fatalf("empty opencode dir should be logged_out, got %+v", st)
 	}

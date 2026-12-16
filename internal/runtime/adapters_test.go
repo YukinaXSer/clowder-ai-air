@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"testing"
 	"time"
@@ -49,6 +50,9 @@ func TestAntigravityACPRunnerAndHelpers(t *testing.T) {
 		t.Fatalf("expected normal text not misclassified, got %q", got)
 	}
 
+	if goruntime.GOOS == "windows" {
+		t.Skip("requires POSIX sh fake agy binary; pure helper assertions passed")
+	}
 	// End-to-end fake `agy acp` binary verifying:
 	// - `_meta.antigravity.systemPrompt.append` delivered on session/new (and NOT duplicated into prompt)
 	// - legacy combined model "gemini-4-hydrogen-low" normalized to "gemini-4-hydrogen" + thought_level="low"
@@ -162,6 +166,9 @@ func TestPiRunnerRPCAndProbe(t *testing.T) {
 		t.Fatalf("expected reasoning effort levels only on reasoning model, got %+v", res.Options)
 	}
 
+	if goruntime.GOOS == "windows" {
+		t.Skip("requires POSIX sh fake pi binary; pure probe parser assertions passed")
+	}
 	// End-to-end fake pi RPC binary verifying get_state + prompt + mid-turn Steer + tool events + usage.
 	binDir := t.TempDir()
 	fakePi := filepath.Join(binDir, "pi")
@@ -335,14 +342,18 @@ func TestOpenCodeParserConfigAndSkipVersionProbe(t *testing.T) {
 	// Verify LL-055 guard: DetectLocalHarnesses must NOT run `opencode --version`.
 	binDir := t.TempDir()
 	marker := filepath.Join(binDir, "version-called")
-	fakeOC := filepath.Join(binDir, "opencode")
+	ext := ""
 	script := "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then touch " + marker + "; fi\n"
+	if goruntime.GOOS == "windows" {
+		ext = ".cmd"
+		script = "@echo off\r\nif \"%~1\"==\"--version\" type nul > \"" + marker + "\"\r\n"
+	}
+	fakeOC := filepath.Join(binDir, "opencode"+ext)
 	if err := os.WriteFile(fakeOC, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", binDir)
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("npm_config_cache", "")
+	isolateDetectHomeEnv(t, t.TempDir())
 	_ = DetectLocalHarnesses(context.Background())
 	if _, err := os.Stat(marker); err == nil {
 		t.Fatalf("expected opencode --version probe to be skipped (LL-055)")
@@ -350,6 +361,27 @@ func TestOpenCodeParserConfigAndSkipVersionProbe(t *testing.T) {
 }
 
 func TestACPAndDeepSeekDSHRunner(t *testing.T) {
+	// Verify npx cache discovery for @deepseek-ai/dsh (cross-platform, runs on Windows too).
+	cacheRoot := t.TempDir()
+	pkgDir := filepath.Join(cacheRoot, "_npx", "hash1", "node_modules", "@deepseek-ai", "dsh")
+	if err := os.MkdirAll(filepath.Join(pkgDir, "lib"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	entry := filepath.Join(pkgDir, "lib", "bin.js")
+	if err := os.WriteFile(entry, []byte("#!/usr/bin/env node\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pkgDir, "package.json"), []byte(`{"name":"@deepseek-ai/dsh","bin":{"dsh":"lib/bin.js"}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := findCachedDSHEntry([]string{cacheRoot}); got != entry {
+		t.Fatalf("findCachedDSHEntry = %q, want %q", got, entry)
+	}
+
+	if goruntime.GOOS == "windows" {
+		t.Skip("requires POSIX sh fake dsh binary; npx cache discovery assertions passed")
+	}
+
 	binDir := t.TempDir()
 	fakeDSH := filepath.Join(binDir, "dsh")
 	script := `#!/bin/sh
@@ -434,23 +466,6 @@ done
 	// 3. Stale session resume must return ErrSessionExpired so engine retries with full history.
 	if _, err := runner.Run(ctx, RunRequest{SessionID: "stale-id", Prompt: "hello"}); !errors.Is(err, ErrSessionExpired) {
 		t.Fatalf("expected ErrSessionExpired on failed ACP session/load, got %v", err)
-	}
-
-	// 4. Verify npx cache discovery for @deepseek-ai/dsh (and path-traversal rejection).
-	cacheRoot := t.TempDir()
-	pkgDir := filepath.Join(cacheRoot, "_npx", "hash1", "node_modules", "@deepseek-ai", "dsh")
-	if err := os.MkdirAll(filepath.Join(pkgDir, "lib"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	entry := filepath.Join(pkgDir, "lib", "bin.js")
-	if err := os.WriteFile(entry, []byte("#!/usr/bin/env node\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(pkgDir, "package.json"), []byte(`{"name":"@deepseek-ai/dsh","bin":{"dsh":"lib/bin.js"}}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if got := findCachedDSHEntry([]string{cacheRoot}); got != entry {
-		t.Fatalf("findCachedDSHEntry = %q, want %q", got, entry)
 	}
 }
 
@@ -626,6 +641,9 @@ func TestGrokRunnerAndProbe(t *testing.T) {
 		t.Fatalf("unexpected parseGrokModelsOutput result: ok=%v %+v", ok, cliModels)
 	}
 
+	if goruntime.GOOS == "windows" {
+		t.Skip("requires POSIX sh fake grok binary; arg/parser assertions passed")
+	}
 	// 3. End-to-end test against a fake grok ACP binary verifying:
 	//    - ACP initialize model probing
 	//    - session/new + vendor notifications + streaming updates + _meta.usage (with costUsdTicks)

@@ -37,6 +37,25 @@ func ensureDistinctCommons(dataPath, sharedPath string) error {
 	return nil
 }
 
+func sqliteFileURI(p string) string {
+	slashed := filepath.ToSlash(p)
+	// Normalize Windows drive-letter and UNC backslashes even when exercised on Unix tests.
+	if strings.HasPrefix(slashed, `\\`) || (len(slashed) >= 3 && ((slashed[0] >= 'A' && slashed[0] <= 'Z') || (slashed[0] >= 'a' && slashed[0] <= 'z')) && slashed[1] == ':' && slashed[2] == '\\') {
+		slashed = strings.ReplaceAll(slashed, `\`, "/")
+	}
+	if strings.HasPrefix(slashed, "//") {
+		rest := strings.TrimPrefix(slashed, "//")
+		host, restPath, _ := strings.Cut(rest, "/")
+		u := url.URL{Scheme: "file", Host: host, Path: "/" + restPath}
+		return u.String()
+	}
+	if !strings.HasPrefix(slashed, "/") {
+		slashed = "/" + slashed
+	}
+	u := url.URL{Scheme: "file", Path: slashed}
+	return u.String()
+}
+
 // CommonsSchema reads the table and view DDL definitions from the instance's
 // shared workspace without creating the database or triggering snapshots.
 func CommonsSchema(ctx context.Context, dataPath string) ([]string, error) {
@@ -61,8 +80,7 @@ func CommonsSchema(ctx context.Context, dataPath string) ([]string, error) {
 		return nil, nil
 	}
 
-	uri := url.URL{Scheme: "file", Path: filepath.ToSlash(path)}
-	db, err := sql.Open("sqlite", uri.String()+"?mode=ro&_pragma=busy_timeout(1000)&_pragma=query_only(ON)")
+	db, err := sql.Open("sqlite", sqliteFileURI(path)+"?mode=ro&_pragma=busy_timeout(1000)&_pragma=query_only(ON)")
 	if err != nil {
 		return nil, err
 	}
@@ -109,8 +127,7 @@ func RunCommons(ctx context.Context, dataPath, query string, snapshot bool, out 
 	if err = ensureDistinctCommons(dataPath, path); err != nil {
 		return err
 	}
-	uri := url.URL{Scheme: "file", Path: filepath.ToSlash(path)}
-	db, err := sql.Open("sqlite", uri.String()+"?_txlock=immediate&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(ON)")
+	db, err := sql.Open("sqlite", sqliteFileURI(path)+"?_txlock=immediate&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(ON)")
 	if err != nil {
 		return err
 	}

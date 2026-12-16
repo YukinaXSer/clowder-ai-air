@@ -5,9 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"net/url"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -132,8 +130,7 @@ func openCommonsReadOnly(dataPath string) (*sql.DB, string, os.FileInfo, error) 
 		return nil, path, info, nil
 	}
 
-	uri := url.URL{Scheme: "file", Path: filepath.ToSlash(path)}
-	db, err := sql.Open("sqlite", uri.String()+"?mode=ro&_pragma=busy_timeout(1500)&_pragma=query_only(ON)")
+	db, err := sql.Open("sqlite", sqliteFileURI(path)+"?mode=ro&_pragma=busy_timeout(1500)&_pragma=query_only(ON)")
 	if err != nil {
 		return nil, path, info, err
 	}

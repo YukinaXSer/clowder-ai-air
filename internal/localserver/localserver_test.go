@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"testing"
 
 	"github.com/liu-zhengdong/clowder-ai/internal/store"
@@ -14,13 +15,22 @@ import (
 func TestStartAutoProvisionsDetectedLocalCLIs(t *testing.T) {
 	binDir := t.TempDir()
 	homeDir := t.TempDir()
+	ext := ""
+	stub := "#!/bin/sh\n"
+	if goruntime.GOOS == "windows" {
+		ext = ".cmd"
+		stub = "@echo off\r\n"
+	}
 	for _, bin := range []string{"claude", "codex", "dsh"} {
-		if err := os.WriteFile(filepath.Join(binDir, bin), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		if err := os.WriteFile(filepath.Join(binDir, bin+ext), []byte(stub), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
 	t.Setenv("PATH", binDir)
 	t.Setenv("HOME", homeDir)
+	t.Setenv("USERPROFILE", homeDir)
+	t.Setenv("APPDATA", filepath.Join(homeDir, "AppData", "Roaming"))
+	t.Setenv("LOCALAPPDATA", filepath.Join(homeDir, "AppData", "Local"))
 	t.Setenv("npm_config_cache", "")
 
 	dbPath := filepath.Join(t.TempDir(), "clowder.db")
@@ -58,8 +68,12 @@ func TestStartAutoProvisionsDetectedLocalCLIs(t *testing.T) {
 }
 
 func TestStartLeavesTeamEmptyWhenNoLocalCLIsDetected(t *testing.T) {
+	homeDir := t.TempDir()
 	t.Setenv("PATH", t.TempDir())
-	t.Setenv("HOME", t.TempDir())
+	t.Setenv("HOME", homeDir)
+	t.Setenv("USERPROFILE", homeDir)
+	t.Setenv("APPDATA", filepath.Join(homeDir, "AppData", "Roaming"))
+	t.Setenv("LOCALAPPDATA", filepath.Join(homeDir, "AppData", "Local"))
 	t.Setenv("npm_config_cache", "")
 
 	dbPath := filepath.Join(t.TempDir(), "blank.db")

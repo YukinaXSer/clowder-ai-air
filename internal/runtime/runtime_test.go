@@ -343,7 +343,10 @@ for line in sys.stdin:
 func TestSanitizeEnvEnsuresLoopbackNoProxy(t *testing.T) {
 	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:7890")
 	t.Setenv("NO_PROXY", "corp.internal")
-	t.Setenv("no_proxy", "")
+	if goruntime.GOOS != "windows" {
+		// On Windows env vars are case-insensitive, so setting no_proxy="" would clobber NO_PROXY.
+		t.Setenv("no_proxy", "")
+	}
 
 	env := sanitizeEnv("", nil, nil)
 	var gotNoProxy string
@@ -456,6 +459,9 @@ func TestBuildCodexUserInputWithLocalImages(t *testing.T) {
 }
 
 func TestCodexResumeFailureReturnsErrSessionExpired(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("requires POSIX sh fake codex binary")
+	}
 	tmp := t.TempDir()
 	fakeBin := filepath.Join(tmp, "fake-codex")
 	script := `#!/bin/sh

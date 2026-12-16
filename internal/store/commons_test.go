@@ -69,3 +69,28 @@ func TestCommonsSchema(t *testing.T) {
 		t.Fatalf("CommonsSchema mismatch:\ngot:  %#v\nwant: %#v", got, want)
 	}
 }
+
+func TestSQLiteFileURI(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{
+			in:   "/Users/alice/clowder.db.commons/workspace.db",
+			want: "file:///Users/alice/clowder.db.commons/workspace.db",
+		},
+		{
+			in:   `C:\Users\alice\My Data\workspace.db`,
+			want: "file:///C:/Users/alice/My%20Data/workspace.db",
+		},
+		{
+			in:   `\\fileserver\share\clowder\workspace.db`,
+			want: "file://fileserver/share/clowder/workspace.db",
+		},
+	}
+	for _, tc := range cases {
+		if got := sqliteFileURI(tc.in); got != tc.want {
+			t.Errorf("sqliteFileURI(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}

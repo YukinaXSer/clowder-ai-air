@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -636,7 +637,11 @@ func TestFormatCommonsSchema(t *testing.T) {
 func TestSharedWorkspacePromptAndEnv(t *testing.T) {
 	self := store.Agent{ID: "solo", Available: true}
 	prompt := BuildSystemPrompt(self, store.Topic{}, []store.Agent{self}, true, nil)
-	if !strings.Contains(prompt, `"$CLOWDER_BIN" db`) || !strings.Contains(prompt, "私聊、凭证") || !strings.Contains(prompt, "peer list") || !strings.Contains(prompt, "peer send <成员ID> --topic") {
+	wantDB := `"$CLOWDER_BIN" db`
+	if goruntime.GOOS == "windows" {
+		wantDB = `& "$env:CLOWDER_BIN" db`
+	}
+	if !strings.Contains(prompt, wantDB) || !strings.Contains(prompt, "私聊、凭证") || !strings.Contains(prompt, "peer list") || !strings.Contains(prompt, "peer send <成员ID> --topic") {
 		t.Fatalf("unexpected solo CLI instructions: %s", prompt)
 	}
 	if strings.Contains(prompt, "本话题私聊") {
@@ -2249,6 +2254,9 @@ func TestSteerPreservesSealedSegmentHandoffOnEmptyTail(t *testing.T) {
 }
 
 func TestAntigravityQueuesUserAndDMWithoutPrematureSeen(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("requires POSIX sh fake agy binary")
+	}
 	dir := t.TempDir()
 	fakeAgy := filepath.Join(dir, "agy")
 	startedFile := filepath.Join(dir, "turn1.started")

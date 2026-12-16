@@ -35,9 +35,13 @@ jobs:
         if: matrix.os == 'windows-latest'
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
           go test ./cmd/clowder ./internal/...
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:CGO_ENABLED = "0"
           go build ./cmd/clowder ./cmd/clowder-desktop
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   web-test:
     runs-on: ubuntu-latest

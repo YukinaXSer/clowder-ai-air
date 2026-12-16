@@ -4,9 +4,22 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"testing"
 	"time"
 )
+
+func isolateDetectHomeEnv(t *testing.T, home string) {
+	t.Helper()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))
+	t.Setenv("LOCALAPPDATA", filepath.Join(home, "AppData", "Local"))
+	t.Setenv("npm_config_cache", "")
+	t.Setenv("GROK_BIN_DIR", "")
+	t.Setenv("GROK_HOME", "")
+	t.Setenv("NVM_DIR", "")
+}
 
 func TestParseVersionToken(t *testing.T) {
 	cases := []struct {
@@ -27,20 +40,25 @@ func TestParseVersionToken(t *testing.T) {
 
 func TestDetectLocalHarnessesSyntheticPath(t *testing.T) {
 	binDir := t.TempDir()
-	fakeClaude := filepath.Join(binDir, "claude")
-	script := "#!/bin/sh\necho \"2.9.1 (Claude Code)\"\n"
-	if err := os.WriteFile(fakeClaude, []byte(script), 0o755); err != nil {
+	ext := ""
+	claudeScript := "#!/bin/sh\necho \"2.9.1 (Claude Code)\"\n"
+	agyScript := "#!/bin/sh\necho \"1.2.3\"\n"
+	if goruntime.GOOS == "windows" {
+		ext = ".cmd"
+		claudeScript = "@echo off\r\necho 2.9.1 (Claude Code)\r\n"
+		agyScript = "@echo off\r\necho 1.2.3\r\n"
+	}
+	fakeClaude := filepath.Join(binDir, "claude"+ext)
+	if err := os.WriteFile(fakeClaude, []byte(claudeScript), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	fakeAgy := filepath.Join(binDir, "agy")
-	agyScript := "#!/bin/sh\necho \"1.2.3\"\n"
+	fakeAgy := filepath.Join(binDir, "agy"+ext)
 	if err := os.WriteFile(fakeAgy, []byte(agyScript), 0o755); err != nil {
 		t.Fatal(err)
 	}
 
 	t.Setenv("PATH", binDir)
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("npm_config_cache", "")
+	isolateDetectHomeEnv(t, t.TempDir())
 	got := DetectLocalHarnesses(context.Background())
 	if len(got) != len(BuiltinSpecs()) {
 		t.Fatalf("expected %d known harnesses, got %d", len(BuiltinSpecs()), len(got))
@@ -122,10 +140,10 @@ func TestParseCodexModelsPayload(t *testing.T) {
 }
 
 func TestParseAntigravityModelsOutput(t *testing.T) {
-	raw := "\r\x1b[32mFetching available models...\x1b[0m\n" +
-		"gemini-4-neon-high\tGemini 4 Neon (High)\n" +
-		"claude-opus-5-5-medium   Claude Opus 5.5 (Medium)\n" +
-		"1.2.3\n"
+	raw := "\r\x1b[32mFetching available models...\x1b[0m\r\n" +
+		"gemini-4-neon-high\tGemini 4 Neon (High)\r\n" +
+		"claude-opus-5-5-medium   Claude Opus 5.5 (Medium)\r\n" +
+		"1.2.3\r\n"
 	res, ok := parseAntigravityModelsOutput(raw)
 	if !ok {
 		t.Fatalf("expected antigravity models output to parse")
@@ -166,6 +184,7 @@ Claude Opus 5.5 (claude-opus-5.5)
 
 func TestDetectLocalHarnessesLiveProbeEndToEnd(t *testing.T) {
 	binDir := t.TempDir()
+	ext := ""
 	// Fake agy supporting both `--version` and `models`
 	agyScript := `#!/bin/sh
 if [ "$1" = "--version" ]; then
@@ -177,9 +196,6 @@ if [ "$1" = "models" ]; then
   exit 0
 fi
 `
-	if err := os.WriteFile(filepath.Join(binDir, "agy"), []byte(agyScript), 0o755); err != nil {
-		t.Fatal(err)
-	}
 	// Fake devin supporting both `--version` and `models`
 	devinScript := `#!/bin/sh
 if [ "$1" = "--version" ]; then
@@ -191,11 +207,20 @@ if [ "$1" = "models" ]; then
   exit 0
 fi
 `
-	if err := os.WriteFile(filepath.Join(binDir, "devin"), []byte(devinScript), 0o755); err != nil {
+	if goruntime.GOOS == "windows" {
+		ext = ".cmd"
+		agyScript = "@echo off\r\nif \"%~1\"==\"--version\" goto ver\r\nif \"%~1\"==\"models\" goto mod\r\nexit /b 0\r\n:ver\r\necho 2.0.0\r\nexit /b 0\r\n:mod\r\necho gemini-4-neon-high   Gemini 4 Neon (High)\r\nexit /b 0\r\n"
+		devinScript = "@echo off\r\nif \"%~1\"==\"--version\" goto ver\r\nif \"%~1\"==\"models\" goto mod\r\nexit /b 0\r\n:ver\r\necho 0.9.1\r\nexit /b 0\r\n:mod\r\necho Available models (1 families)\r\necho.\r\necho SWE-2.1 (swe-2.1)\r\necho   swe-2-1-high  SWE-2.1 High  [262K context, Free]\r\nexit /b 0\r\n"
+	}
+	if err := os.WriteFile(filepath.Join(binDir, "agy"+ext), []byte(agyScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(binDir, "devin"+ext), []byte(devinScript), 0o755); err != nil {
 		t.Fatal(err)
 	}
 
 	t.Setenv("PATH", binDir)
+	isolateDetectHomeEnv(t, t.TempDir())
 	got := DetectLocalHarnesses(context.Background())
 
 	var devinH, agyH DetectedHarness
@@ -218,13 +243,19 @@ fi
 func TestDetectInstalledAdaptersAndVersionManagerFallbacks(t *testing.T) {
 	home := t.TempDir()
 	emptyPath := t.TempDir()
+	ext := ""
+	stub := "#!/bin/sh\n"
+	if goruntime.GOOS == "windows" {
+		ext = ".cmd"
+		stub = "@echo off\r\n"
+	}
 
 	// Claude in ~/.local/bin
 	localBin := filepath.Join(home, ".local", "bin")
 	if err := os.MkdirAll(localBin, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(localBin, "claude"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(localBin, "claude"+ext), []byte(stub), 0o755); err != nil {
 		t.Fatal(err)
 	}
 
@@ -235,7 +266,7 @@ func TestDetectInstalledAdaptersAndVersionManagerFallbacks(t *testing.T) {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(d, "codex"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		if err := os.WriteFile(filepath.Join(d, "codex"+ext), []byte(stub), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -245,7 +276,7 @@ func TestDetectInstalledAdaptersAndVersionManagerFallbacks(t *testing.T) {
 	if err := os.MkdirAll(miseShims, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(miseShims, "node"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(miseShims, "node"+ext), []byte(stub), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	dshPkgDir := filepath.Join(home, ".npm", "_npx", "abc123", "node_modules", "@deepseek-ai", "dsh")
@@ -260,12 +291,12 @@ func TestDetectInstalledAdaptersAndVersionManagerFallbacks(t *testing.T) {
 	}
 
 	t.Setenv("PATH", emptyPath)
-	t.Setenv("HOME", home)
-	t.Setenv("npm_config_cache", "")
+	isolateDetectHomeEnv(t, home)
 
 	// Verify newest nvm version wins.
-	if gotCodex, ok := ResolveCLIBinary("codex"); !ok || gotCodex != filepath.Join(nvmNew, "codex") {
-		t.Fatalf("expected newest nvm codex %q, got %q (ok=%v)", filepath.Join(nvmNew, "codex"), gotCodex, ok)
+	wantCodex := filepath.Join(nvmNew, "codex"+ext)
+	if gotCodex, ok := ResolveCLIBinary("codex"); !ok || gotCodex != wantCodex {
+		t.Fatalf("expected newest nvm codex %q, got %q (ok=%v)", wantCodex, gotCodex, ok)
 	}
 
 	installed := DetectInstalledAdapters()
@@ -280,13 +311,16 @@ func TestDetectInstalledAdaptersAndVersionManagerFallbacks(t *testing.T) {
 	}
 
 	// Empty machine must return empty slice (no host leaks).
-	t.Setenv("HOME", t.TempDir())
+	isolateDetectHomeEnv(t, t.TempDir())
 	if none := DetectInstalledAdapters(); len(none) != 0 {
 		t.Fatalf("expected no adapters on blank machine, got %v", none)
 	}
 }
 
 func TestRunProbeOutputCancelRaceFree(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("requires POSIX sh sleep script")
+	}
 	binDir := t.TempDir()
 	slowScript := filepath.Join(binDir, "slow-probe")
 	if err := os.WriteFile(slowScript, []byte("#!/bin/sh\necho starting >&2\nsleep 5\n"), 0o755); err != nil {

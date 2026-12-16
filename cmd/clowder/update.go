@@ -35,9 +35,10 @@ type updateOptions struct {
 	NoRestart   bool
 	NoDesktop   bool
 	DesktopPath string
-	TargetBin   string // optional override for tests
-	GOOS        string // optional override for tests
-	GOARCH      string // optional override for tests
+	TargetBin   string                 // optional override for tests
+	GOOS        string                 // optional override for tests
+	GOARCH      string                 // optional override for tests
+	SmokeTest   func(binPath string) error // optional override for tests
 }
 
 func runUpdateCLI(args []string, defaultDB string, out io.Writer) error {
@@ -155,6 +156,7 @@ func updateFromGitHubRelease(opts updateOptions, targetBin string, desktopInst *
 		Force:          true,
 		DesktopInstall: desktopInst,
 		Out:            out,
+		SmokeTest:      opts.SmokeTest,
 	})
 }
 

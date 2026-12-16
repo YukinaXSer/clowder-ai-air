@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"testing"
 	"time"
@@ -679,13 +680,22 @@ func TestTopicArchiveLifecycle(t *testing.T) {
 func TestSyncDetectedAgentsAPI(t *testing.T) {
 	binDir := t.TempDir()
 	homeDir := t.TempDir()
+	ext := ""
+	stub := "#!/bin/sh\n"
+	if goruntime.GOOS == "windows" {
+		ext = ".cmd"
+		stub = "@echo off\r\n"
+	}
 	for _, bin := range []string{"claude", "codex", "dsh"} {
-		if err := os.WriteFile(filepath.Join(binDir, bin), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		if err := os.WriteFile(filepath.Join(binDir, bin+ext), []byte(stub), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
 	t.Setenv("PATH", binDir)
 	t.Setenv("HOME", homeDir)
+	t.Setenv("USERPROFILE", homeDir)
+	t.Setenv("APPDATA", filepath.Join(homeDir, "AppData", "Roaming"))
+	t.Setenv("LOCALAPPDATA", filepath.Join(homeDir, "AppData", "Local"))
 	t.Setenv("npm_config_cache", "")
 
 	st, err := store.Open(filepath.Join(t.TempDir(), "sync.db"))
@@ -737,7 +747,7 @@ func TestSyncDetectedAgentsAPI(t *testing.T) {
 	}
 
 	// 3. Install kimi later and sync selectively.
-	if err := os.WriteFile(filepath.Join(binDir, "kimi"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(binDir, "kimi"+ext), []byte(stub), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	created3, agents3, installed3 := postSync(`{"adapters":["kimi"]}`)
@@ -888,6 +898,21 @@ func TestHTTPListMessagesHydratesActiveStreamAndRev(t *testing.T) {
 		t.Fatalf("timed out waiting for mid-turn")
 	}
 
+	// Wait until the engine has processed and broadcast all 3 mid-turn events
+	// (emit writes to an async channel, so closing midTurn can race ahead of engine consumption).
+	var maxRev int64
+	revDeadline := time.After(3 * time.Second)
+	for maxRev < 3 {
+		select {
+		case r := <-lastSSERev:
+			if r > maxRev {
+				maxRev = r
+			}
+		case <-revDeadline:
+			t.Fatalf("timed out waiting for SSE rev >= 3, got %d", maxRev)
+		}
+	}
+
 	// Simulate user switching to another topic and switching back: GET /messages mid-turn.
 	msgResp, err := http.Get(ts.URL + "/api/v1/topics/" + tp.ID + "/messages")
 	if err != nil {
@@ -912,8 +937,7 @@ func TestHTTPListMessagesHydratesActiveStreamAndRev(t *testing.T) {
 		t.Fatalf("expected streamRev >= 3, got %d", live.StreamRev)
 	}
 
-	// Drain initial SSE revs and verify monotonic rev values match.
-	var maxRev int64
+	// Drain any additional SSE revs and verify monotonic rev values match.
 	for len(lastSSERev) > 0 {
 		r := <-lastSSERev
 		if r > maxRev {

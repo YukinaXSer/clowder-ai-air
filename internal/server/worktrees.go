@@ -454,6 +454,20 @@ func (s *Server) topicWorktreeRoots(ctx context.Context, tp store.Topic) []strin
 		if !isGit || err != nil {
 			continue
 		}
+		// Only inherit sibling worktrees when proj.Path itself is a git worktree root.
+		// Otherwise a non-git subfolder nested under an unrelated ancestor .git (e.g. ~/.git)
+		// would widen file-access roots to the entire ancestor directory.
+		projCanon := canonicalPath(proj.Path)
+		isWorktreeRoot := false
+		for _, w := range list {
+			if !w.Prunable && w.Path != "" && canonicalPath(w.Path) == projCanon {
+				isWorktreeRoot = true
+				break
+			}
+		}
+		if !isWorktreeRoot {
+			continue
+		}
 		for _, w := range list {
 			if w.Prunable || w.Path == "" {
 				continue
