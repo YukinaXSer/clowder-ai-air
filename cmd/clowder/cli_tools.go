@@ -60,9 +60,9 @@ func runCLIToolsCommand(args []string, out io.Writer) error {
 			case c.UpdateAvailable:
 				fmt.Fprintf(out, "↑ %-14s %-10s → %-10s [%s]  %s\n", c.Label, ver, c.Latest, c.ViaLabel, c.Command)
 			case c.Via == "unknown" || c.Via == "":
-				fmt.Fprintf(out, "· %-14s %-10s [自管理]\n", c.Label, ver)
+				fmt.Fprintf(out, "· %-14s %-10s [需手动更新]\n", c.Label, ver)
 			case c.Latest == "":
-				fmt.Fprintf(out, "· %-14s %-10s [%s]\n", c.Label, ver, c.ViaLabel)
+				fmt.Fprintf(out, "· %-14s %-10s [%s]  可执行 %s\n", c.Label, ver, c.ViaLabel, c.Command)
 			default:
 				fmt.Fprintf(out, "✓ %-14s %-10s [%s]  已最新\n", c.Label, ver, c.ViaLabel)
 			}

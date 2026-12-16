@@ -144,7 +144,15 @@ func TestDetectInstallPlan(t *testing.T) {
 		t.Fatalf("opencode v2 plan = %#v, want @opencode/cli", planV2)
 	}
 
-	// 5. Antigravity custom binary -> nil plan (self-managed)
+	// 5. Pi official managed installer layout (~/.pi/agent/bin/pi -> pi update self)
+	piBin := filepath.Join(tmp, ".pi", "agent", "bin", "pi")
+	mustWriteFile(t, piBin, "#!/bin/sh\n")
+	_, piPlan := DetectInstallPlan(context.Background(), defs["pi"], piBin, "1.8.0")
+	if piPlan == nil || piPlan.Via != "self" || piPlan.Pkg != "@earendil-works/pi-coding-agent" || piPlan.CommandString() != "pi update self" {
+		t.Fatalf("pi self plan = %#v", piPlan)
+	}
+
+	// 6. Antigravity custom binary -> nil plan (manual update only)
 	agyBin := filepath.Join(tmp, ".local", "bin", "agy")
 	mustWriteFile(t, agyBin, "#!/bin/sh\n")
 	_, agyPlan := DetectInstallPlan(context.Background(), defs["antigravity"], agyBin, "1.5.31")

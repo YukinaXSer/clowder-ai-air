@@ -339,7 +339,7 @@ func (m *Manager) inspectOne(ctx context.Context, sp Spec, nowStr string) CLISta
 
 	if plan == nil {
 		st.Via = "unknown"
-		st.ViaLabel = "自管理"
+		st.ViaLabel = "需手动更新"
 		return st
 	}
 
@@ -756,7 +756,14 @@ func binaryStamp(realPath string) string {
 	if err != nil {
 		return realPath
 	}
-	return fmt.Sprintf("%s|%d|%d|%s", realPath, st.Size(), st.ModTime().UnixNano(), goruntime.GOOS)
+	extra := ""
+	if strings.HasSuffix(strings.ToLower(filepath.ToSlash(realPath)), "/.pi/agent/bin/pi") {
+		curFile := filepath.Join(filepath.Dir(filepath.Dir(realPath)), "install", "current-version")
+		if raw, rErr := os.ReadFile(curFile); rErr == nil {
+			extra = "|" + strings.TrimSpace(string(raw))
+		}
+	}
+	return fmt.Sprintf("%s|%d|%d|%s%s", realPath, st.Size(), st.ModTime().UnixNano(), goruntime.GOOS, extra)
 }
 
 // ---- single-flight TTL memo ----

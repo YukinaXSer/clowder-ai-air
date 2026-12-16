@@ -117,6 +117,13 @@ func builtinSpecDefs() map[string]Spec {
 			NPM:         []string{"@earendil-works/pi-coding-agent", "@mariozechner/pi-coding-agent"},
 			Brew:        []string{"pi-coding-agent"},
 			InstallHint: "npm install -g @mariozechner/pi-coding-agent",
+			SelfCmd: func(bin, realSlash string) []string {
+				lower := strings.ToLower(realSlash)
+				if strings.Contains(lower, "/.pi/agent/bin/") || strings.Contains(lower, "/.pi/agent/install/") {
+					return []string{bin, "update", "self"}
+				}
+				return nil
+			},
 		},
 		"kimi": {
 			PyPI:        "kimi-cli",

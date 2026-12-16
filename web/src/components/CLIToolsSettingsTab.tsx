@@ -369,9 +369,22 @@ export function CLIToolsSettingsTab({
                               <Check size={12} />
                               <span>已最新</span>
                             </span>
+                          ) : c.command ? (
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              title={`无法提前获取最新版本号，点击将直接运行 ${c.command} 检查并升级`}
+                              onClick={() => void handleUpgradeOne(c, false)}
+                            >
+                              <RefreshCw size={11} />
+                              <span>检查并升级</span>
+                            </button>
                           ) : (
-                            <span className="cli-status-muted">
-                              {c.via === "unknown" || !c.via ? "自管理" : "本地版本"}
+                            <span
+                              className="cli-status-muted"
+                              title="未识别安装来源或无公开升级入口，请按原安装方式手动更新"
+                            >
+                              需手动更新
                             </span>
                           )}
                         </div>
