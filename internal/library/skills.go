@@ -168,6 +168,15 @@ func (m *Manager) syncSkills(lib *Library, targets []*Target, res *SyncResult) {
 			continue
 		}
 
+		if len(desired) > 0 {
+			if err := ensureWritableSkillsDir(t.SkillsDir); err != nil {
+				res.Problems = append(res.Problems, Problem{
+					Scope: t.ID, Kind: "skill", Item: t.SkillsDir, Error: err.Error(),
+				})
+				continue
+			}
+		}
+
 		// Remove skills no longer desired (only if owned by clowder or legacy magpie).
 		for name := range owned {
 			if desired[name] {
@@ -263,7 +272,7 @@ func (m *Manager) isManagedSkillEntry(dst, name string) bool {
 }
 
 func (m *Manager) placeSkill(src, dst, name string, asCopy bool) (bool, error) {
-	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+	if err := ensureWritableSkillsDir(filepath.Dir(dst)); err != nil {
 		return false, err
 	}
 	fi, err := os.Lstat(dst)
@@ -315,6 +324,51 @@ func (m *Manager) placeSkill(src, dst, name string, asCopy bool) (bool, error) {
 		return false, err
 	}
 	return true, nil
+}
+
+func readDirLink(dir string) (string, bool) {
+	fi, err := os.Lstat(dir)
+	if err != nil {
+		return "", false
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		target, _ := os.Readlink(dir)
+		return target, true
+	}
+	// Windows NTFS junctions may surface without ModeSymlink on some versions;
+	// fall back to os.Readlink to detect any reparse link cleanly.
+	if target, err := os.Readlink(dir); err == nil && target != "" {
+		return target, true
+	}
+	return "", false
+}
+
+func probeDirWritable(dir string) error {
+	f, err := os.CreateTemp(dir, ".clowder-write-probe-*")
+	if err != nil {
+		return err
+	}
+	name := f.Name()
+	_ = f.Close()
+	_ = os.Remove(name)
+	return nil
+}
+
+// ensureWritableSkillsDir ensures dir exists as a writable directory.
+// If dir itself is a symlink or junction pointing to a missing or unwritable target
+// (for example, legacy installers linking ~/.claude/skills into read-only Program Files),
+// it safely detaches only the link itself without touching the target directory and
+// recreates dir as a regular writable directory. Writable user symlinks are preserved.
+func ensureWritableSkillsDir(dir string) error {
+	if target, isLink := readDirLink(dir); isLink {
+		if err := probeDirWritable(dir); err == nil {
+			return nil
+		}
+		if err := os.Remove(dir); err != nil {
+			return fmt.Errorf("skills directory %s links to unwritable %q and could not be replaced: %w", dir, target, err)
+		}
+	}
+	return os.MkdirAll(dir, 0o755)
 }
 
 func hashDir(root string) (string, error) {
