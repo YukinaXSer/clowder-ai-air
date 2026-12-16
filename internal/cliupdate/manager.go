@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/liu-zhengdong/clowder-ai/internal/netproxy"
 	"github.com/liu-zhengdong/clowder-ai/internal/procutil"
 )
 
@@ -155,7 +156,7 @@ func NewManager(opts Options) *Manager {
 	}
 	client := opts.HTTPClient
 	if client == nil {
-		client = &http.Client{Timeout: 8 * time.Second}
+		client = netproxy.NewHTTPClient(8 * time.Second)
 	}
 	byID := make(map[string]Spec, len(specs))
 	items := make(map[string]CLIStatus, len(specs))
@@ -719,6 +720,7 @@ func (m *Manager) getItem(id string) CLIStatus {
 
 func buildUpgradeEnv(plan *InstallPlan) []string {
 	env := prependPathEnv(os.Environ(), plan.PathFirst)
+	env = netproxy.ApplyProxyEnv(env, "https://registry.npmjs.org")
 	return append(env,
 		"NONINTERACTIVE=1",
 		"HOMEBREW_NO_ENV_HINTS=1",

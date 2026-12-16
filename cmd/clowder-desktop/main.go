@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/liu-zhengdong/clowder-ai/internal/localserver"
+	"github.com/liu-zhengdong/clowder-ai/internal/netproxy"
 	"github.com/liu-zhengdong/clowder-ai/internal/server"
 	"github.com/liu-zhengdong/clowder-ai/internal/updater"
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -41,6 +42,7 @@ type backendTarget struct {
 }
 
 func main() {
+	netproxy.InstallDefaultTransport()
 	fs := flag.NewFlagSet("clowder-desktop", flag.ContinueOnError)
 	addr := fs.String("addr", localserver.DefaultListenAddr, "HTTP listen address")
 	dataPath := fs.String("data", localserver.DefaultDBPath(), "SQLite database path")

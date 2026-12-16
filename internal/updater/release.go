@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/liu-zhengdong/clowder-ai/internal/netproxy"
 )
 
 const (
@@ -68,7 +70,7 @@ func FetchReleases(apiBase, repo, currentVersion string, limit int) ([]Release, 
 	req.Header.Set("User-Agent", userAgentFor(currentVersion))
 	applyGitHubAuth(req)
 
-	client := &http.Client{Timeout: 12 * time.Second}
+	client := netproxy.NewHTTPClient(12 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
@@ -167,7 +169,7 @@ func FetchRelease(apiBase, repo, tag, currentVersion string) (*Release, error) {
 	req.Header.Set("User-Agent", userAgentFor(currentVersion))
 	applyGitHubAuth(req)
 
-	client := &http.Client{Timeout: 20 * time.Second}
+	client := netproxy.NewHTTPClient(20 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("查询 GitHub Release 失败: %w", err)
@@ -201,7 +203,7 @@ func DownloadToFile(urlStr, destPath, currentVersion string) error {
 	req.Header.Set("User-Agent", userAgentFor(currentVersion))
 	applyGitHubAuth(req)
 
-	client := &http.Client{Timeout: 180 * time.Second}
+	client := netproxy.NewHTTPClient(180 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		return err

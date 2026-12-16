@@ -18,12 +18,14 @@ import (
 	"time"
 
 	"github.com/liu-zhengdong/clowder-ai/internal/localserver"
+	"github.com/liu-zhengdong/clowder-ai/internal/netproxy"
 )
 
 func main() {
 	if maybeRunBrowserInterceptShim(os.Args, os.Stderr) {
 		return
 	}
+	netproxy.InstallDefaultTransport()
 	defaultDB := localserver.DefaultDBPath()
 	var err error
 	sub := ""

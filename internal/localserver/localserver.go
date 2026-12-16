@@ -19,6 +19,7 @@ import (
 	"github.com/liu-zhengdong/clowder-ai/internal/engine"
 	"github.com/liu-zhengdong/clowder-ai/internal/handoff"
 	"github.com/liu-zhengdong/clowder-ai/internal/library"
+	"github.com/liu-zhengdong/clowder-ai/internal/netproxy"
 	"github.com/liu-zhengdong/clowder-ai/internal/runtime"
 	"github.com/liu-zhengdong/clowder-ai/internal/server"
 	"github.com/liu-zhengdong/clowder-ai/internal/store"
@@ -210,6 +211,7 @@ func ResolveExecutablePath() (string, error) {
 // Start opens the SQLite store, wires runtime/engine/server/library, binds TCP,
 // and begins serving HTTP in a background goroutine.
 func Start(ctx context.Context, opts Options) (*Instance, error) {
+	netproxy.InstallDefaultTransport()
 	addr := strings.TrimSpace(opts.Addr)
 	if addr == "" {
 		addr = DefaultListenAddr

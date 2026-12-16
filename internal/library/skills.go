@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/liu-zhengdong/clowder-ai/internal/netproxy"
 	"github.com/liu-zhengdong/clowder-ai/internal/procutil"
 )
 
@@ -455,6 +456,7 @@ func (m *Manager) importSkillFromSource(ctx context.Context, source string, agen
 		defer cancel()
 		cmd := exec.CommandContext(cloneCtx, "git", "clone", "--depth", "1", gitURL, tmpDir)
 		procutil.HideWindow(cmd)
+		cmd.Env = netproxy.ApplyProxyEnv(os.Environ(), gitURL)
 		if out, err := cmd.CombinedOutput(); err != nil {
 			return nil, fmt.Errorf("git clone %s: %v (%s)", gitURL, err, strings.TrimSpace(string(out)))
 		}
