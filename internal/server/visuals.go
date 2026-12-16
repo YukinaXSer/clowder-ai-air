@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"mime"
 	"net/http"
 	"net/url"
@@ -23,9 +24,10 @@ const (
 	maxRawFileBytes      = 16 * 1024 * 1024 // 16 MB (images)
 	maxRichMediaBytes    = 64 * 1024 * 1024 // 64 MB (pdf/video/audio/download)
 	maxPreviewTextBytes  = 256 * 1024       // 256 KB
-	maxPreviewFullLines  = 800
-	previewWindowLines   = 240
-	maxDirPreviewEntries = 200
+	maxPreviewFullLines       = 800
+	previewWindowLines        = 240
+	maxDirPreviewEntries      = 200
+	maxResolveFallbackVisited = 12000
 )
 
 const visualHTMLCSP = "sandbox allow-scripts; default-src 'none'; " +
@@ -251,6 +253,65 @@ func (s *Server) collectTopicAllowedRoots(ctx context.Context, tp store.Topic) [
 	return allowedRoots
 }
 
+func (s *Server) collectTopicScopedRoots(ctx context.Context, tp store.Topic) []string {
+	roots := make([]string, 0, len(tp.Projects)+2)
+	seen := map[string]bool{}
+	add := func(p string) {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			return
+		}
+		if abs, err := filepath.Abs(p); err == nil {
+			p = abs
+		}
+		if !seen[p] {
+			seen[p] = true
+			roots = append(roots, p)
+		}
+	}
+	for _, p := range tp.Projects {
+		add(p.Path)
+	}
+	for _, wtRoot := range s.topicWorktreeRoots(ctx, tp) {
+		add(wtRoot)
+	}
+	return roots
+}
+
+func (s *Server) resolveTopicFile(ctx context.Context, tp store.Topic, cleanPath string) (resolved, matchedRoot string, err error) {
+	// 1. Absolute paths and direct matches against this topic's own roots first.
+	if filepath.IsAbs(cleanPath) {
+		return resolveTopicFilePath(cleanPath, s.collectTopicAllowedRoots(ctx, tp))
+	}
+
+	topicRoots := s.collectTopicScopedRoots(ctx, tp)
+	ownRoots := make([]string, 0, len(topicRoots)+2)
+	ownRoots = append(ownRoots, topicRoots...)
+	if vdir, vErr := s.engine.TopicVisualDir(tp.ID); vErr == nil && vdir != "" {
+		ownRoots = append(ownRoots, vdir)
+	}
+	if adir, aErr := s.engine.TopicAttachmentsDir(tp.ID); aErr == nil && adir != "" {
+		ownRoots = append(ownRoots, adir)
+	}
+
+	if len(ownRoots) > 0 {
+		resolved, matchedRoot, err = resolveTopicFilePath(cleanPath, ownRoots)
+		if err == nil || !errors.Is(err, os.ErrNotExist) {
+			return resolved, matchedRoot, err
+		}
+	}
+
+	// 2. Fallback: bare filename or partial relative path within this topic's own projects/worktrees.
+	if len(topicRoots) > 0 {
+		if res, root, fErr := findRelativePathInRoots(cleanPath, topicRoots); fErr == nil {
+			return res, root, nil
+		}
+	}
+
+	// 3. Finally allow exact root-relative matches in other known workspace roots.
+	return resolveTopicFilePath(cleanPath, s.collectTopicAllowedRoots(ctx, tp))
+}
+
 // handleGetTopicFile previews a text/code/dir/media file (JSON), serves raw media/sandboxed HTML (?raw=1),
 // or downloads an allowed file (?download=1), restricted strictly to the topic's allowed roots.
 func (s *Server) handleGetTopicFile(w http.ResponseWriter, r *http.Request) {
@@ -278,9 +339,7 @@ func (s *Server) handleGetTopicFile(w http.ResponseWriter, r *http.Request) {
 		endLine = startLine
 	}
 
-	allowedRoots := s.collectTopicAllowedRoots(r.Context(), tp)
-
-	resolved, matchedRoot, err := resolveTopicFilePath(cleanPath, allowedRoots)
+	resolved, matchedRoot, err := s.resolveTopicFile(r.Context(), tp, cleanPath)
 	if err != nil {
 		switch {
 		case errors.Is(err, os.ErrNotExist):
@@ -667,6 +726,89 @@ func resolveTopicFilePath(cleanPath string, allowedRoots []string) (resolved, ma
 	return "", "", os.ErrNotExist
 }
 
+// findRelativePathInRoots resolves a bare filename or partial relative path
+// (e.g. "LeadRoster.tsx" or "components/LeadRoster.tsx") inside the topic's own
+// project/worktree roots when direct root-relative lookup does not exist.
+func findRelativePathInRoots(cleanPath string, roots []string) (resolved, matchedRoot string, err error) {
+	if cleanPath == "" || filepath.IsAbs(cleanPath) {
+		return "", "", os.ErrNotExist
+	}
+	want := strings.TrimPrefix(filepath.ToSlash(filepath.Clean(cleanPath)), "./")
+	if want == "" || want == "." || want == ".." || strings.HasPrefix(want, "../") {
+		return "", "", os.ErrNotExist
+	}
+	wantLower := strings.ToLower(want)
+	wantHasHiddenSeg := false
+	for _, seg := range strings.Split(want, "/") {
+		if strings.HasPrefix(seg, ".") && seg != "." && seg != ".." {
+			wantHasHiddenSeg = true
+			break
+		}
+	}
+
+	for _, root := range roots {
+		visited := 0
+		var (
+			bestPath      string
+			bestRel       string
+			bestDepth     int
+			bestExactCase bool
+		)
+		_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return nil
+			}
+			if p == root {
+				return nil
+			}
+			visited++
+			if visited > maxResolveFallbackVisited {
+				return fs.SkipAll
+			}
+			name := d.Name()
+			if alwaysIgnoredTreeEntries[name] || ignoredTreeEntries[name] {
+				if d.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if d.IsDir() && strings.HasPrefix(name, ".") && !wantHasHiddenSeg {
+				return filepath.SkipDir
+			}
+			rel, rErr := filepath.Rel(root, p)
+			if rErr != nil {
+				return nil
+			}
+			relSlash := filepath.ToSlash(rel)
+			exactCase := relSlash == want || strings.HasSuffix(relSlash, "/"+want)
+			if !exactCase {
+				relLower := strings.ToLower(relSlash)
+				if relLower != wantLower && !strings.HasSuffix(relLower, "/"+wantLower) {
+					return nil
+				}
+			}
+			cand, cErr := resolveWithinRoot(p, root)
+			if cErr != nil {
+				return nil
+			}
+			depth := strings.Count(relSlash, "/")
+			if bestPath == "" ||
+				(exactCase && !bestExactCase) ||
+				(exactCase == bestExactCase && (depth < bestDepth || (depth == bestDepth && relSlash < bestRel))) {
+				bestPath = cand
+				bestRel = relSlash
+				bestDepth = depth
+				bestExactCase = exactCase
+			}
+			return nil
+		})
+		if bestPath != "" {
+			return bestPath, root, nil
+		}
+	}
+	return "", "", os.ErrNotExist
+}
+
 func isPathWithin(target, root string) bool {
 	rel, err := filepath.Rel(root, target)
 	if err != nil {
@@ -714,17 +856,19 @@ func parseFileRefSpec(raw string) (cleanPath string, startLine, endLine int) {
 		s = s[:idx]
 	}
 
-	// Parse trailing :line or :start-end or :line:col (without breaking Windows drive letters like C:\foo).
+	// Parse trailing :line, :Lline, :start-end, :Lstart-Lend, or :line:col (without breaking Windows drive letters like C:\foo).
 	if idx := strings.LastIndexByte(s, ':'); idx > 1 {
 		tail := s[idx+1:]
-		if fs, fe, ok := parseColonLineSpec(tail); ok {
+		if fs, fe, hasPrefix, ok := parseColonLineSpec(tail); ok {
 			startLine, endLine = fs, fe
 			s = s[:idx]
-			// Handle path:line:col by checking if another :line remains
-			if idx2 := strings.LastIndexByte(s, ':'); idx2 > 1 {
-				if fs2, fe2, ok2 := parseColonLineSpec(s[idx2+1:]); ok2 && fe == 0 {
-					startLine, endLine = fs2, fe2
-					s = s[:idx2]
+			// Handle path:line:col or path:Lline:col by checking if another :line remains
+			if !hasPrefix && fe == 0 {
+				if idx2 := strings.LastIndexByte(s, ':'); idx2 > 1 {
+					if fs2, fe2, _, ok2 := parseColonLineSpec(s[idx2+1:]); ok2 {
+						startLine, endLine = fs2, fe2
+						s = s[:idx2]
+					}
 				}
 			}
 		}
@@ -750,45 +894,72 @@ func parseFileRefSpec(raw string) (cleanPath string, startLine, endLine int) {
 	return filepath.Clean(s), startLine, endLine
 }
 
+func parseLineToken(tok string) (line int, hasLPrefix bool, ok bool) {
+	tok = strings.TrimSpace(tok)
+	if tok == "" {
+		return 0, false, false
+	}
+	if tok[0] == 'L' || tok[0] == 'l' {
+		hasLPrefix = true
+		tok = tok[1:]
+	}
+	if tok == "" {
+		return 0, hasLPrefix, false
+	}
+	// Accept optional column suffix such as L457C12 or L457:12.
+	if sep := strings.IndexAny(tok, "Cc:"); sep >= 0 {
+		colPart := tok[sep+1:]
+		if col, err := strconv.Atoi(colPart); err != nil || col <= 0 {
+			return 0, hasLPrefix, false
+		}
+		tok = tok[:sep]
+	}
+	n, err := strconv.Atoi(tok)
+	if err != nil || n <= 0 {
+		return 0, hasLPrefix, false
+	}
+	return n, hasLPrefix, true
+}
+
 func parseLineFragment(frag string) (int, int) {
 	frag = strings.TrimSpace(frag)
 	if frag == "" {
 		return 0, 0
 	}
-	frag = strings.TrimPrefix(strings.TrimPrefix(frag, "L"), "l")
-	parts := strings.SplitN(frag, "-", 2)
-	s, err := strconv.Atoi(strings.TrimSpace(parts[0]))
-	if err != nil || s <= 0 {
-		return 0, 0
-	}
-	if len(parts) == 2 {
-		eRaw := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(parts[1]), "L"), "l")
-		if e, eErr := strconv.Atoi(eRaw); eErr == nil && e >= s {
+	if strings.Contains(frag, "-") {
+		parts := strings.SplitN(frag, "-", 2)
+		s, _, ok1 := parseLineToken(parts[0])
+		e, _, ok2 := parseLineToken(parts[1])
+		if ok1 && ok2 && e >= s {
 			return s, e
 		}
+		return 0, 0
 	}
-	return s, 0
+	if s, _, ok := parseLineToken(frag); ok {
+		return s, 0
+	}
+	return 0, 0
 }
 
-func parseColonLineSpec(tail string) (int, int, bool) {
+func parseColonLineSpec(tail string) (start, end int, hasLPrefix, ok bool) {
 	tail = strings.TrimSpace(tail)
 	if tail == "" {
-		return 0, 0, false
+		return 0, 0, false, false
 	}
 	if strings.Contains(tail, "-") {
 		parts := strings.SplitN(tail, "-", 2)
-		s, err1 := strconv.Atoi(parts[0])
-		e, err2 := strconv.Atoi(parts[1])
-		if err1 == nil && err2 == nil && s > 0 && e >= s {
-			return s, e, true
+		s, p1, ok1 := parseLineToken(parts[0])
+		e, p2, ok2 := parseLineToken(parts[1])
+		if ok1 && ok2 && e >= s {
+			return s, e, p1 || p2, true
 		}
-		return 0, 0, false
+		return 0, 0, false, false
 	}
-	n, err := strconv.Atoi(tail)
-	if err == nil && n > 0 {
-		return n, 0, true
+	n, p, good := parseLineToken(tail)
+	if good {
+		return n, 0, p, true
 	}
-	return 0, 0, false
+	return 0, 0, false, false
 }
 
 func parsePositiveInt(raw string, fallback int) int {

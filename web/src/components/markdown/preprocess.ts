@@ -268,30 +268,30 @@ export function parseCodePathRef(rawText: string): CodePathRef | null {
     s = s.slice("file://".length);
   }
 
-  // Extract #L12 or #L12-L34
+  // Extract #L12, #L12-L34, #L12C5, or #L12:5
   const hashIdx = s.indexOf("#");
   if (hashIdx > 0) {
     const frag = s.slice(hashIdx + 1);
-    const fm = frag.match(/^L?(\d+)(?:-L?(\d+))?$/i);
+    const fm = frag.match(/^L?(\d+)(?:[Cc:]\d+)?(?:-L?(\d+)(?:[Cc:]\d+)?)?$/i);
     if (!fm) return null;
     startLine = Number(fm[1]);
     if (fm[2]) endLine = Number(fm[2]);
     s = s.slice(0, hashIdx);
   }
 
-  // Extract trailing :line, :start-end, or :line:col (without breaking Windows drive letters like C:\foo).
-  const colonRange = s.match(/:(\d+)-(\d+)$/);
+  // Extract trailing :line, :Lline, :start-end, :Lstart-Lend, or :line:col (without breaking Windows drive letters like C:\foo).
+  const colonRange = s.match(/:L?(\d+)(?:[Cc]\d+)?-L?(\d+)(?:[Cc]\d+)?$/i);
   if (colonRange && (colonRange.index ?? 0) > 1) {
     startLine = Number(colonRange[1]);
     endLine = Number(colonRange[2]);
     s = s.slice(0, colonRange.index);
   } else {
-    const colonLineCol = s.match(/:(\d+):(\d+)$/);
+    const colonLineCol = s.match(/:L?(\d+):(\d+)$/i);
     if (colonLineCol && (colonLineCol.index ?? 0) > 1) {
       startLine = Number(colonLineCol[1]);
       s = s.slice(0, colonLineCol.index);
     } else {
-      const colonLine = s.match(/:(\d+)$/);
+      const colonLine = s.match(/:L?(\d+)(?:[Cc]\d+)?$/i);
       if (colonLine && (colonLine.index ?? 0) > 1) {
         startLine = Number(colonLine[1]);
         s = s.slice(0, colonLine.index);

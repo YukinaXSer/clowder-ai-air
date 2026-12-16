@@ -222,3 +222,159 @@ func TestTopicVisualsAndFilePreviewEndpoints(t *testing.T) {
 		t.Fatalf("expected 415 for raw non-image, got %d", resp.StatusCode)
 	}
 }
+
+func TestResolveBareAndPartialRelativeFileFallback(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	repoDir := filepath.Join(tmp, "repo")
+	otherRepoDir := filepath.Join(tmp, "other-repo")
+	outsideDir := filepath.Join(tmp, "outside")
+
+	// Target file in nested directory + ignored duplicate in node_modules.
+	compDir := filepath.Join(repoDir, "web", "src", "components")
+	if err := os.MkdirAll(compDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(repoDir, "node_modules", "pkg"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(repoDir, "a", "b"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(repoDir, "a"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(otherRepoDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(outsideDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	var lines []string
+	for i := 1; i <= 500; i++ {
+		lines = append(lines, "const line = "+strings.Repeat("x", 1)+";")
+	}
+	lines[456] = "const target457 = 'Ctrl+Enter';"
+	if err := os.WriteFile(filepath.Join(compDir, "LeadRoster.tsx"), []byte(strings.Join(lines, "\n")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "node_modules", "pkg", "LeadRoster.tsx"), []byte("wrong node_modules copy"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Two files with same basename: shallow one must win deterministically.
+	if err := os.WriteFile(filepath.Join(repoDir, "a", "dup.ts"), []byte("shallow"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "a", "b", "dup.ts"), []byte("deep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// File nested inside an unrelated project: must NOT be matched by bare fallback.
+	if err := os.MkdirAll(filepath.Join(otherRepoDir, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(otherRepoDir, "sub", "OtherOnly.tsx"), []byte("other"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Root file with same name in unrelated project must NOT shadow this topic's own nested LeadRoster.tsx.
+	if err := os.WriteFile(filepath.Join(otherRepoDir, "LeadRoster.tsx"), []byte("wrong other project copy"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Symlink inside subdir pointing outside workspace: must be skipped/rejected.
+	secret := filepath.Join(outsideDir, "SecretLeak.tsx")
+	if err := os.WriteFile(secret, []byte("top-secret"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Symlink(secret, filepath.Join(compDir, "SecretLeak.tsx"))
+
+	dbPath := filepath.Join(tmp, "clowder.db")
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	reg := runtime.NewDefaultRegistry()
+	eng := engine.New(st, reg)
+	eng.SetCLIEnv("http://127.0.0.1:3030", "/usr/local/bin/clowder", dbPath)
+	srv := New(st, eng, reg)
+	defer srv.Close()
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	proj, err := st.EnsureProject(ctx, "repo", repoDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.EnsureProject(ctx, "other-repo", otherRepoDir); err != nil {
+		t.Fatal(err)
+	}
+	tp, err := st.CreateTopic(ctx, store.Topic{Title: "bare ref test"}, []string{proj.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	type previewResp struct {
+		RelPath    string `json:"relPath"`
+		FocusStart int    `json:"focusStart"`
+		FocusEnd   int    `json:"focusEnd"`
+		Content    string `json:"content"`
+	}
+
+	// 1. Bare filename with line number (exact repro of `LeadRoster.tsx:457`).
+	for _, ref := range []string{
+		"LeadRoster.tsx:457",
+		"LeadRoster.tsx:L457",
+		"LeadRoster.tsx#L457",
+		"components/LeadRoster.tsx:457",
+		"./LeadRoster.tsx:457",
+	} {
+		resp, err := http.Get(ts.URL + "/api/v1/topics/" + tp.ID + "/file?path=" + url.QueryEscape(ref))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var pr previewResp
+		_ = json.NewDecoder(resp.Body).Decode(&pr)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("ref %q: expected 200, got %d", ref, resp.StatusCode)
+		}
+		if pr.RelPath != "web/src/components/LeadRoster.tsx" || pr.FocusStart != 457 {
+			t.Fatalf("ref %q: unexpected preview %+v", ref, pr)
+		}
+		if !strings.Contains(pr.Content, "target457") {
+			t.Fatalf("ref %q: expected target457 in content", ref)
+		}
+	}
+
+	// 2. Duplicate basename picks shallower path deterministically.
+	resp, err := http.Get(ts.URL + "/api/v1/topics/" + tp.ID + "/file?path=" + url.QueryEscape("dup.ts:1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dupResp previewResp
+	_ = json.NewDecoder(resp.Body).Decode(&dupResp)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || dupResp.RelPath != "a/dup.ts" {
+		t.Fatalf("expected shallow a/dup.ts, got status=%d resp=%+v", resp.StatusCode, dupResp)
+	}
+
+	// 3. Bare filename in an unrelated project must NOT resolve across project boundaries.
+	resp, err = http.Get(ts.URL + "/api/v1/topics/" + tp.ID + "/file?path=" + url.QueryEscape("OtherOnly.tsx:1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 for bare file in unrelated project, got %d", resp.StatusCode)
+	}
+
+	// 4. Symlink inside subdir escaping root must NOT be returned by fallback search.
+	resp, err = http.Get(ts.URL + "/api/v1/topics/" + tp.ID + "/file?path=" + url.QueryEscape("SecretLeak.tsx:1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound && resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 404/403 for symlink escape in subdir, got %d", resp.StatusCode)
+	}
+}

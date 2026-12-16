@@ -242,8 +242,7 @@ func (s *Server) resolveTopicLocalActionPath(ctx context.Context, topicID, rawPa
 		return "", nil, errors.New("path is required")
 	}
 
-	allowedRoots := s.collectTopicAllowedRoots(ctx, tp)
-	resolved, _, resolveErr := resolveTopicFilePath(cleanPath, allowedRoots)
+	resolved, _, resolveErr := s.resolveTopicFile(ctx, tp, cleanPath)
 	if resolveErr == nil {
 		info, statErr := os.Stat(resolved)
 		if statErr != nil {

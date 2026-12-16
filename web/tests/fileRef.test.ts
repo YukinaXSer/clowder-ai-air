@@ -1,5 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import ReactMarkdown from "react-markdown";
+import rehypeRaw from "rehype-raw";
+import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
+import remarkGfm from "remark-gfm";
 import type { Project } from "../src/lib/api.ts";
 import {
   basenameOfPath,
@@ -7,9 +13,12 @@ import {
   classifyFileRefMediaKind,
   classifyMarkdownHref,
   getRevealActionLabel,
+  isBareFileWithLineRef,
   markdownUrlTransform,
   matchProjectRelativePath,
+  normalizeLocalFileHrefForSanitize,
   parseLocalFileRef,
+  rehypeNormalizeLocalFileHrefs,
 } from "../src/lib/fileRef.ts";
 import { parseCodePathRef } from "../src/components/markdown/preprocess.ts";
 
@@ -31,6 +40,9 @@ test("markdownUrlTransform preserves file://, Windows paths, relative paths, and
     "\\\\fileserver\\share\\doc.pdf",
   );
   assert.equal(markdownUrlTransform("DESIGN.md", "href"), "DESIGN.md");
+  assert.equal(markdownUrlTransform("DESIGN.md:10", "href"), "DESIGN.md:10");
+  assert.equal(markdownUrlTransform("LeadRoster.tsx:457", "href"), "LeadRoster.tsx:457");
+  assert.equal(markdownUrlTransform("LeadRoster.tsx:L457-L460", "href"), "LeadRoster.tsx:L457-L460");
   assert.equal(markdownUrlTransform("./assets/chart.png", "src"), "./assets/chart.png");
   assert.equal(markdownUrlTransform("https://example.com/a", "href"), "https://example.com/a");
   assert.equal(
@@ -40,6 +52,7 @@ test("markdownUrlTransform preserves file://, Windows paths, relative paths, and
 
   // Dangerous schemes must be stripped to empty string.
   assert.equal(markdownUrlTransform("javascript:alert(1)", "href"), "");
+  assert.equal(markdownUrlTransform("javascript:123", "href"), "");
   assert.equal(markdownUrlTransform("vbscript:msgbox(1)", "href"), "");
   assert.equal(markdownUrlTransform("data:text/html,<script>alert(1)</script>", "href"), "");
   assert.equal(markdownUrlTransform("data:image/svg+xml;base64,PHN2Zz4=", "src"), "");
@@ -64,6 +77,14 @@ test("classifyMarkdownHref distinguishes local files, anchors, and external URLs
     { kind: "file", fileRef: "DESIGN.md" },
   );
   assert.deepEqual(
+    classifyMarkdownHref("LeadRoster.tsx:457"),
+    { kind: "file", fileRef: "LeadRoster.tsx:457" },
+  );
+  assert.deepEqual(
+    classifyMarkdownHref("DESIGN.md:10-20"),
+    { kind: "file", fileRef: "DESIGN.md:10-20" },
+  );
+  assert.deepEqual(
     classifyMarkdownHref("./internal/server/visuals.go#L10-L20"),
     { kind: "file", fileRef: "./internal/server/visuals.go#L10-L20" },
   );
@@ -71,6 +92,53 @@ test("classifyMarkdownHref distinguishes local files, anchors, and external URLs
   assert.deepEqual(classifyMarkdownHref("https://github.com/org/repo"), { kind: "external" });
   assert.deepEqual(classifyMarkdownHref("mailto:hi@example.com"), { kind: "external" });
   assert.deepEqual(classifyMarkdownHref("obsidian://open?vault=notes"), { kind: "external" });
+});
+
+test("normalizeLocalFileHrefForSanitize preserves bare file:line and Windows paths without weakening XSS filtering", () => {
+  assert.equal(isBareFileWithLineRef("LeadRoster.tsx:457"), true);
+  assert.equal(isBareFileWithLineRef("LeadRoster.tsx:L457-L460"), true);
+  assert.equal(isBareFileWithLineRef("LeadRoster.tsx:457:12"), true);
+  assert.equal(isBareFileWithLineRef("javascript:alert(1)"), false);
+  assert.equal(isBareFileWithLineRef("javascript:457"), false);
+  assert.equal(isBareFileWithLineRef("obsidian://open:12"), false);
+
+  assert.equal(normalizeLocalFileHrefForSanitize("LeadRoster.tsx:457"), "./LeadRoster.tsx:457");
+  assert.equal(normalizeLocalFileHrefForSanitize("DESIGN.md:10-20"), "./DESIGN.md:10-20");
+  assert.equal(
+    normalizeLocalFileHrefForSanitize("C:\\Users\\alice\\My Docs\\LeadRoster.tsx#L457"),
+    "file:///C:/Users/alice/My%20Docs/LeadRoster.tsx#L457",
+  );
+  assert.equal(
+    normalizeLocalFileHrefForSanitize("\\\\server\\share\\my file.md#L12"),
+    "file://server/share/my%20file.md#L12",
+  );
+  assert.equal(normalizeLocalFileHrefForSanitize("javascript:alert(1)"), "javascript:alert(1)");
+  assert.equal(normalizeLocalFileHrefForSanitize("https://example.com:8080"), "https://example.com:8080");
+
+  const lColon = parseLocalFileRef("web/src/components/LeadRoster.tsx:L457-L460");
+  assert.equal(lColon.path, "web/src/components/LeadRoster.tsx");
+  assert.equal(lColon.startLine, 457);
+  assert.equal(lColon.endLine, 460);
+
+  const hashCol = parseLocalFileRef("file:///Users/alice/repo/LeadRoster.tsx#L457C12");
+  assert.equal(hashCol.path, "/Users/alice/repo/LeadRoster.tsx");
+  assert.equal(hashCol.startLine, 457);
+  assert.equal(hashCol.endLine, undefined);
+
+  const hashColRange = parseLocalFileRef("LeadRoster.tsx#L457C1-L460C20");
+  assert.equal(hashColRange.path, "LeadRoster.tsx");
+  assert.equal(hashColRange.startLine, 457);
+  assert.equal(hashColRange.endLine, 460);
+
+  const codeLRef = parseCodePathRef("LeadRoster.tsx:L457");
+  assert.ok(codeLRef);
+  assert.equal(codeLRef.path, "LeadRoster.tsx");
+  assert.equal(codeLRef.startLine, 457);
+
+  const codeHashColRef = parseCodePathRef("web/src/components/LeadRoster.tsx#L457C12");
+  assert.ok(codeHashColRef);
+  assert.equal(codeHashColRef.path, "web/src/components/LeadRoster.tsx");
+  assert.equal(codeHashColRef.startLine, 457);
 });
 
 test("parseLocalFileRef and canonicalizeFileRef deduplicate POSIX & Windows refs cleanly", () => {
@@ -162,4 +230,65 @@ test("media kind, OS file manager labels, and Windows inline code refs", () => {
   assert.equal(parseCodePathRef("/api"), null);
   assert.equal(parseCodePathRef(`/bin/sh -c "echo hi"`), null);
   assert.equal(parseCodePathRef("v2.0.1"), null);
+});
+
+test("ReactMarkdown + rehypeNormalizeLocalFileHrefs + rehypeSanitize preserves file:line and Windows links while blocking XSS", () => {
+  const schema = {
+    ...defaultSchema,
+    protocols: {
+      ...defaultSchema.protocols,
+      href: ["http", "https", "mailto", "file"],
+      src: ["http", "https", "file", "data"],
+    },
+  };
+
+  const renderHref = (md: string) => {
+    let seenHref: string | undefined;
+    renderToStaticMarkup(
+      React.createElement(
+        ReactMarkdown,
+        {
+          remarkPlugins: [remarkGfm],
+          rehypePlugins: [rehypeRaw, rehypeNormalizeLocalFileHrefs, [rehypeSanitize, schema]],
+          urlTransform: markdownUrlTransform,
+          components: {
+            a({ href, children }) {
+              seenHref = href;
+              return React.createElement("a", { href }, children);
+            },
+          },
+        },
+        md,
+      ),
+    );
+    return seenHref;
+  };
+
+  const bareRef = renderHref("[LeadRoster.tsx:457](LeadRoster.tsx:457)");
+  assert.equal(bareRef, "./LeadRoster.tsx:457");
+  assert.deepEqual(classifyMarkdownHref(bareRef), {
+    kind: "file",
+    fileRef: "./LeadRoster.tsx:457",
+  });
+
+  const mdLineRef = renderHref("[DESIGN.md](DESIGN.md:10-20)");
+  assert.equal(mdLineRef, "./DESIGN.md:10-20");
+  assert.deepEqual(classifyMarkdownHref(mdLineRef), {
+    kind: "file",
+    fileRef: "./DESIGN.md:10-20",
+  });
+
+  const winRef = renderHref("[LeadRoster](C:\\Users\\alice\\repo\\LeadRoster.tsx:457)");
+  assert.equal(winRef, "file:///C:/Users/alice/repo/LeadRoster.tsx:457");
+  assert.deepEqual(classifyMarkdownHref(winRef), {
+    kind: "file",
+    fileRef: "file:///C:/Users/alice/repo/LeadRoster.tsx:457",
+  });
+
+  const fileUriRef = renderHref("[LeadRoster](file:///Users/alice/repo/LeadRoster.tsx#L457-L460)");
+  assert.equal(fileUriRef, "file:///Users/alice/repo/LeadRoster.tsx#L457-L460");
+
+  // Dangerous schemes remain stripped by sanitize + urlTransform.
+  assert.equal(renderHref("[xss](javascript:alert(1))"), undefined);
+  assert.equal(renderHref("[xss2](javascript:457)"), undefined);
 });

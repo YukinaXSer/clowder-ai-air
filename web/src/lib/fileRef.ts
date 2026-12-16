@@ -4,6 +4,80 @@ const SAFE_STANDARD_PROTOCOL_RE = /^(https?|ircs?|mailto|xmpp|tel):/i;
 const WINDOWS_DRIVE_RE = /^[A-Za-z]:[\\/]/;
 const WINDOWS_UNC_RE = /^\\\\[^\\]+\\[^\\]+/;
 const SAFE_DATA_IMAGE_RE = /^data:image\/(?:png|jpe?g|gif|webp|avif|bmp|x-icon);base64,/i;
+// Bare filename with trailing line/col spec (e.g. `LeadRoster.tsx:457`, `DESIGN.md:10-20`, `App.tsx:L45:3`).
+// Requires a file extension dot before `:` and strictly a numeric/L-prefixed line spec after `:`,
+// so dangerous URI schemes (`javascript:alert(1)`) or custom schemes (`obsidian://...`) never match.
+const BARE_FILE_WITH_LINE_RE =
+  /^[^/\\?#:\s]+\.[A-Za-z0-9]{1,16}:L?\d+(?:(?:[Cc:]\d+)?(?:-L?\d+(?:[Cc:]\d+)?)?)$/i;
+const LINE_FRAGMENT_RE = /^L?(\d+)(?:[Cc:]\d+)?(?:-L?(\d+)(?:[Cc:]\d+)?)?$/i;
+
+export function isBareFileWithLineRef(value: string): boolean {
+  return BARE_FILE_WITH_LINE_RE.test(value.trim());
+}
+
+/**
+ * Normalizes safe local file hrefs/srcs BEFORE rehype-sanitize runs so that
+ * `hast-util-sanitize` does not mistakenly treat `LeadRoster.tsx:457` or `C:\...`
+ * as unknown URI schemes and strip the `href`/`src` attribute.
+ */
+const WINDOWS_DRIVE_ENCODED_RE = /^[A-Za-z]:(?:[\\/]|%5[Cc])/;
+const WINDOWS_UNC_ENCODED_RE = /^(?:\\\\|%5[Cc]%5[Cc])/;
+
+export function normalizeLocalFileHrefForSanitize(value: string): string {
+  const trimmed = String(value ?? "").trim();
+  if (!trimmed) return value;
+
+  if (WINDOWS_DRIVE_ENCODED_RE.test(trimmed)) {
+    const hashIdx = trimmed.indexOf("#");
+    const pathPart = (hashIdx >= 0 ? trimmed.slice(0, hashIdx) : trimmed)
+      .replace(/%5[Cc]|\\/g, "/")
+      .replace(/ /g, "%20");
+    const fragPart = hashIdx >= 0 ? trimmed.slice(hashIdx) : "";
+    return `file:///${pathPart}${fragPart}`;
+  }
+  if (WINDOWS_UNC_ENCODED_RE.test(trimmed)) {
+    const hashIdx = trimmed.indexOf("#");
+    const normalized = (hashIdx >= 0 ? trimmed.slice(0, hashIdx) : trimmed)
+      .replace(/%5[Cc]|\\/g, "/")
+      .replace(/ /g, "%20");
+    const rest = normalized.replace(/^\/+/, "");
+    const fragPart = hashIdx >= 0 ? trimmed.slice(hashIdx) : "";
+    return `file://${rest}${fragPart}`;
+  }
+  if (isBareFileWithLineRef(trimmed)) {
+    return `./${trimmed}`;
+  }
+  return value;
+}
+
+interface HastLikeNode {
+  type?: string;
+  tagName?: string;
+  properties?: Record<string, unknown>;
+  children?: HastLikeNode[];
+}
+
+function walkHastNormalizeFileHrefs(node: HastLikeNode | null | undefined): void {
+  if (!node) return;
+  if (node.type === "element" && node.properties) {
+    if (node.tagName === "a" && typeof node.properties.href === "string") {
+      node.properties.href = normalizeLocalFileHrefForSanitize(node.properties.href);
+    } else if (node.tagName === "img" && typeof node.properties.src === "string") {
+      node.properties.src = normalizeLocalFileHrefForSanitize(node.properties.src);
+    }
+  }
+  if (Array.isArray(node.children)) {
+    for (const child of node.children) {
+      walkHastNormalizeFileHrefs(child);
+    }
+  }
+}
+
+export function rehypeNormalizeLocalFileHrefs() {
+  return (tree: HastLikeNode) => {
+    walkHastNormalizeFileHrefs(tree);
+  };
+}
 
 const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "svg", "ico"]);
 const VIDEO_EXTS = new Set(["mp4", "webm", "mov", "m4v", "ogv"]);
@@ -33,6 +107,9 @@ export function markdownUrlTransform(value: string, key?: string): string {
   if (!trimmed) return "";
 
   if (WINDOWS_DRIVE_RE.test(trimmed) || WINDOWS_UNC_RE.test(trimmed)) {
+    return trimmed;
+  }
+  if (isBareFileWithLineRef(trimmed)) {
     return trimmed;
   }
   if (/^file:\/\//i.test(trimmed)) {
@@ -82,6 +159,7 @@ export function classifyMarkdownHref(href: string | undefined): MarkdownHrefClas
     /^file:\/\//i.test(raw) ||
     WINDOWS_DRIVE_RE.test(raw) ||
     WINDOWS_UNC_RE.test(raw) ||
+    isBareFileWithLineRef(raw) ||
     raw.startsWith("/") ||
     raw.startsWith("~/") ||
     raw.startsWith("~\\")
@@ -150,7 +228,7 @@ export function parseLocalFileRef(raw: string): ParsedLocalFileRef {
     const hashIdx = rest.indexOf("#");
     if (hashIdx >= 0) {
       const frag = rest.slice(hashIdx + 1);
-      const fm = frag.match(/^L?(\d+)(?:-L?(\d+))?$/i);
+      const fm = frag.match(LINE_FRAGMENT_RE);
       if (fm) {
         startLine = Number(fm[1]);
         if (fm[2]) endLine = Number(fm[2]);
@@ -174,7 +252,7 @@ export function parseLocalFileRef(raw: string): ParsedLocalFileRef {
     const hashIdx = s.indexOf("#");
     if (hashIdx > 0) {
       const frag = s.slice(hashIdx + 1);
-      const fm = frag.match(/^L?(\d+)(?:-L?(\d+))?$/i);
+      const fm = frag.match(LINE_FRAGMENT_RE);
       if (fm) {
         startLine = Number(fm[1]);
         if (fm[2]) endLine = Number(fm[2]);
@@ -187,19 +265,19 @@ export function parseLocalFileRef(raw: string): ParsedLocalFileRef {
     }
   }
 
-  // Extract trailing :start-end, :line:col, or :line without breaking Windows drive letters `C:\...`.
-  const colonRange = s.match(/:(\d+)-(\d+)$/);
+  // Extract trailing :start-end, :Lstart-Lend, :line:col, :Lline, or :line without breaking Windows drive letters `C:\...`.
+  const colonRange = s.match(/:L?(\d+)(?:[Cc]\d+)?-L?(\d+)(?:[Cc]\d+)?$/i);
   if (colonRange && (colonRange.index ?? 0) > 1) {
     startLine = Number(colonRange[1]);
     endLine = Number(colonRange[2]);
     s = s.slice(0, colonRange.index);
   } else {
-    const colonLineCol = s.match(/:(\d+):(\d+)$/);
+    const colonLineCol = s.match(/:L?(\d+):(\d+)$/i);
     if (colonLineCol && (colonLineCol.index ?? 0) > 1) {
       startLine = Number(colonLineCol[1]);
       s = s.slice(0, colonLineCol.index);
     } else {
-      const colonLine = s.match(/:(\d+)$/);
+      const colonLine = s.match(/:L?(\d+)(?:[Cc]\d+)?$/i);
       if (colonLine && (colonLine.index ?? 0) > 1) {
         startLine = Number(colonLine[1]);
         s = s.slice(0, colonLine.index);

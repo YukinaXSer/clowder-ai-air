@@ -15,8 +15,10 @@ import {
 } from "lucide-react";
 import React, {
   Children,
+  createContext,
   isValidElement,
   memo,
+  useContext,
   useMemo,
   useRef,
   useState,
@@ -42,6 +44,7 @@ import {
   classifyMarkdownHref,
   markdownUrlTransform,
   parseLocalFileRef,
+  rehypeNormalizeLocalFileHrefs,
   type LocalFileMediaKind,
 } from "../../lib/fileRef";
 import { useUIStyle } from "../../lib/uiStyle";
@@ -256,9 +259,12 @@ interface MarkdownRenderContext {
   setLightboxImg: (img: { src: string; alt?: string; fileRef?: string } | null) => void;
 }
 
+const InsideLinkContext = createContext(false);
+
 const REMARK_PLUGINS = [remarkGfm, remarkMath];
 const REHYPE_PLUGINS: React.ComponentProps<typeof ReactMarkdown>["rehypePlugins"] = [
   rehypeRaw,
+  rehypeNormalizeLocalFileHrefs,
   [rehypeSanitize, sanitizeSchema],
   [rehypeKatex, { throwOnError: false, strict: false }],
 ];
@@ -292,10 +298,13 @@ function createMarkdownComponents(
     },
 
     code({ node: _node, className, children, ...rest }) {
+      const insideLink = useContext(InsideLinkContext);
       const ctx = ctxRef.current;
       const text = extractText(children);
       // Inline code: detect workspace file paths & line numbers -> clickable chip!
-      if (!className && ctx.onOpenFile && ctx.topicId && !text.includes("\n")) {
+      // Skip when nested inside an <a> (e.g. `[`LeadRoster.tsx:457`](file:///.../LeadRoster.tsx#L457)`)
+      // to avoid invalid nested <button> elements and hijacking the outer full-path link.
+      if (!insideLink && !className && ctx.onOpenFile && ctx.topicId && !text.includes("\n")) {
         const ref = parseCodePathRef(text);
         if (ref) {
           const parsed = parseLocalFileRef(ref.raw);
@@ -367,47 +376,53 @@ function createMarkdownComponents(
         const parsed = parseLocalFileRef(fileRef);
         const mediaKind = classifyFileRefMediaKind(fileRef);
         return (
-          <button
-            type="button"
-            className="md-file-ref is-link"
-            title={title || `点击打开 ${parsed.displayPath}（右键更多操作）`}
-            onClick={() => ctx.onOpenFile?.(fileRef)}
-            onContextMenu={(e) => {
-              ctx.fileActions?.openContextMenu(e, {
-                fileRef,
-                label: extractText(children) || parsed.basename,
-                isDir: mediaKind === "dir",
-              });
-            }}
-          >
-            <FileRefKindIcon kind={mediaKind} />
-            <span>{children}</span>
-          </button>
+          <InsideLinkContext.Provider value={true}>
+            <button
+              type="button"
+              className="md-file-ref is-link"
+              title={title || `点击打开 ${parsed.displayPath}（右键更多操作）`}
+              onClick={() => ctx.onOpenFile?.(fileRef)}
+              onContextMenu={(e) => {
+                ctx.fileActions?.openContextMenu(e, {
+                  fileRef,
+                  label: extractText(children) || parsed.basename,
+                  isDir: mediaKind === "dir",
+                });
+              }}
+            >
+              <FileRefKindIcon kind={mediaKind} />
+              <span>{children}</span>
+            </button>
+          </InsideLinkContext.Provider>
         );
       }
       if (classified.kind === "anchor") {
         return (
-          <a href={href} title={title}>
-            {children}
-          </a>
+          <InsideLinkContext.Provider value={true}>
+            <a href={href} title={title}>
+              {children}
+            </a>
+          </InsideLinkContext.Provider>
         );
       }
       return (
-        <a
-          href={href}
-          title={title || (href ? `${href}（右键更多操作）` : undefined)}
-          target="_blank"
-          rel="noopener noreferrer"
-          onContextMenu={(e) => {
-            if (!href || !ctx.fileActions) return;
-            ctx.fileActions.openLinkContextMenu(e, {
-              url: href,
-              label: extractText(children),
-            });
-          }}
-        >
-          {children}
-        </a>
+        <InsideLinkContext.Provider value={true}>
+          <a
+            href={href}
+            title={title || (href ? `${href}（右键更多操作）` : undefined)}
+            target="_blank"
+            rel="noopener noreferrer"
+            onContextMenu={(e) => {
+              if (!href || !ctx.fileActions) return;
+              ctx.fileActions.openLinkContextMenu(e, {
+                url: href,
+                label: extractText(children),
+              });
+            }}
+          >
+            {children}
+          </a>
+        </InsideLinkContext.Provider>
       );
     },
 

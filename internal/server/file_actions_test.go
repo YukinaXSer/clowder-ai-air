@@ -69,6 +69,48 @@ func TestParseFileRefSpecCrossPlatform(t *testing.T) {
 			wantStart: 100,
 			wantEnd:   120,
 		},
+		{
+			name:      "bare filename with colon line",
+			raw:       "LeadRoster.tsx:457",
+			wantPath:  filepath.Clean("LeadRoster.tsx"),
+			wantStart: 457,
+			wantEnd:   0,
+		},
+		{
+			name:      "colon L-prefixed single line and range",
+			raw:       "web/src/components/LeadRoster.tsx:L457-L460",
+			wantPath:  filepath.Clean("web/src/components/LeadRoster.tsx"),
+			wantStart: 457,
+			wantEnd:   460,
+		},
+		{
+			name:      "colon L-prefixed line with column",
+			raw:       "web/src/components/LeadRoster.tsx:L457:12",
+			wantPath:  filepath.Clean("web/src/components/LeadRoster.tsx"),
+			wantStart: 457,
+			wantEnd:   0,
+		},
+		{
+			name:      "hash fragment with line and column suffix",
+			raw:       "file:///Users/alice/repo/LeadRoster.tsx#L457C12",
+			wantPath:  filepath.Clean("/Users/alice/repo/LeadRoster.tsx"),
+			wantStart: 457,
+			wantEnd:   0,
+		},
+		{
+			name:      "hash fragment range with column suffixes",
+			raw:       "file:///Users/alice/repo/LeadRoster.tsx#L457C1-L460C20",
+			wantPath:  filepath.Clean("/Users/alice/repo/LeadRoster.tsx"),
+			wantStart: 457,
+			wantEnd:   460,
+		},
+		{
+			name:      "hash fragment with colon column",
+			raw:       "web/src/components/LeadRoster.tsx#L457:12",
+			wantPath:  filepath.Clean("web/src/components/LeadRoster.tsx"),
+			wantStart: 457,
+			wantEnd:   0,
+		},
 	}
 
 	for _, tc := range tests {
