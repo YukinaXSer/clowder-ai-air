@@ -101,4 +101,18 @@ func TestLibraryHTTPWorkflow(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST sync: %d %s", rec.Code, rec.Body.String())
 	}
+
+	// 7. Delete a built-in instruction set and restore it via preset endpoint
+	rec = doReq(http.MethodDelete, "/api/v1/library/instructions/sets/"+library.UserProfileSetID, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("DELETE user-profile: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = doReq(http.MethodPost, "/api/v1/library/instructions/presets/"+library.UserProfileSetID+"/restore", nil)
+	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte("用户画像")) {
+		t.Fatalf("POST restore user-profile: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = doReq(http.MethodPost, "/api/v1/library/instructions/presets/unknown-preset/restore", nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for unknown preset, got %d %s", rec.Code, rec.Body.String())
+	}
 }

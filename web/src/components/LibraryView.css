@@ -651,6 +651,29 @@
 .lib-setadd {
   padding: 8px 14px;
   border-top: 1px solid var(--hairline);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.lib-setadd-presets {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.lib-setadd-presets-label {
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.lib-action-link.is-preset {
+  margin-left: 0;
+  font-size: 12px;
+  color: var(--ink-3);
 }
 
 .lib-action-link {

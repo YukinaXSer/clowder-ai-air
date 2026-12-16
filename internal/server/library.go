@@ -16,6 +16,9 @@ func writeLibError(w http.ResponseWriter, status int, msg string) {
 func (s *Server) SetLibraryManager(mgr *library.Manager) {
 	if mgr != nil {
 		s.library = mgr
+		if s.engine != nil {
+			s.engine.SetFallbackInstructionsResolver(mgr.FallbackInstructionsForRuntime)
+		}
 	}
 }
 
@@ -165,6 +168,26 @@ func (s *Server) handleDeleteLibraryInstrSet(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	s.writeLibraryMutationResponse(w, res)
+}
+
+func (s *Server) handleRestoreLibraryBuiltinInstrSet(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	restored, res, err := s.libMgr().RestoreBuiltinInstructionSet(id)
+	if err != nil {
+		writeLibError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	view, err := s.libMgr().View()
+	if err != nil {
+		writeLibError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	view.Problems = res.Problems
+	writeJSON(w, http.StatusOK, map[string]any{
+		"set":  restored,
+		"sync": res,
+		"view": view,
+	})
 }
 
 // ============================================================================

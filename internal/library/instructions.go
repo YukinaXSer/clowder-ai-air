@@ -19,8 +19,17 @@ func (m *Manager) setFilePath(id string) string {
 }
 
 func (m *Manager) readSetText(id string) string {
+	return m.readSetTextForState(id, false)
+}
+
+func (m *Manager) readSetTextForState(id string, allowBuiltinFallback bool) string {
 	b, err := os.ReadFile(m.setFilePath(id))
 	if err != nil {
+		if allowBuiltinFallback && os.IsNotExist(err) {
+			if tpl, ok := LookupBuiltinInstructionTemplate(id); ok {
+				return strings.TrimSpace(strings.ReplaceAll(tpl.DefaultText, "\r\n", "\n"))
+			}
+		}
 		return ""
 	}
 	return strings.TrimSpace(strings.ReplaceAll(string(b), "\r\n", "\n"))
@@ -53,6 +62,68 @@ func ensureDefaultSet(lib *Library) {
 			On:   true,
 		}}, lib.Instructions.Sets...)
 	}
+}
+
+func twinTargetIDs(targetID string) []string {
+	switch targetID {
+	case "antigravity":
+		return []string{"antigravity", "agy"}
+	case "agy":
+		return []string{"agy", "antigravity"}
+	default:
+		return []string{targetID}
+	}
+}
+
+func instrSetAppliesToAny(s InstrSet, targetIDs []string) bool {
+	for _, id := range targetIDs {
+		if s.Gives(id) {
+			return true
+		}
+	}
+	return false
+}
+
+// FallbackInstructionsForRuntime returns the composed active library instructions for a
+// runtime adapter ONLY when the library has not already synced instructions into that CLI's
+// native global file. This lets fresh Clowder installations work out of the box without
+// silently modifying external CLI config files or double-injecting instructions once synced.
+func (m *Manager) FallbackInstructionsForRuntime(adapterID string) string {
+	targetID := TargetIDForRuntimeSpec(adapterID)
+	if targetID == "" {
+		return ""
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	lib, isFresh, err := m.loadLocked()
+	if err != nil {
+		return ""
+	}
+
+	candidates := twinTargetIDs(targetID)
+	for _, id := range candidates {
+		if ap := lib.Applied[id]; ap.Instructions {
+			return ""
+		}
+	}
+
+	var parts []string
+	for _, s := range lib.Instructions.Sets {
+		if !instrSetAppliesToAny(s, candidates) {
+			continue
+		}
+		if text := m.readSetTextForState(s.ID, isFresh); text != "" {
+			parts = append(parts, text)
+		}
+	}
+	for _, id := range candidates {
+		if extra := strings.TrimSpace(lib.Instructions.Extras[id]); extra != "" {
+			parts = append(parts, extra)
+			break
+		}
+	}
+	return strings.TrimSpace(strings.Join(parts, "\n\n"))
 }
 
 func (m *Manager) composeAgentInstructions(lib *Library, agentID string) string {

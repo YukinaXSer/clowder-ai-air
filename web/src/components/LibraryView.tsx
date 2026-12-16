@@ -14,6 +14,7 @@ import {
   Plug,
   Plus,
   RefreshCw,
+  RotateCcw,
   Search,
   Sparkles,
   Terminal,
@@ -104,6 +105,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
   const [addingSet, setAddingSet] = useState(false);
   const [newSetName, setNewSetName] = useState("");
   const [confirmRemoveSetId, setConfirmRemoveSetId] = useState<string | null>(null);
+  const [confirmResetSetId, setConfirmResetSetId] = useState<string | null>(null);
 
   // Skills state
   const [skillQuery, setSkillQuery] = useState("");
@@ -607,6 +609,12 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
     return data.instrSets.filter((s) => s.on).map((s) => s.name || "默认全局指令");
   }, [data]);
 
+  const missingBuiltinTemplates = useMemo(() => {
+    if (!data?.builtinInstrTemplates?.length) return [];
+    const existingIds = new Set(data.instrSets.map((s) => s.id));
+    return data.builtinInstrTemplates.filter((tpl) => !existingIds.has(tpl.id));
+  }, [data]);
+
   const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 
   const renderProjectRow = (p: LibraryProject) => {
@@ -867,7 +875,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
               {tab === "instructions" && (
                 <>
                   <p className="lib-intro">
-                    写一次，下方开启的 Agent 都会在各自的指令文件里自动读取。数据目录：
+                    写一次，开启中的指令在猫咖对话里默认生效；下方开启的 Agent 还会同步写入各自的全局指令文件（不会重复注入）。数据目录：
                     <span className="lib-mono">{tildePath(data.dir)}</span>
                   </p>
 
@@ -904,6 +912,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                             onClick={() => {
                               setOpenSetId(isOpen ? null : s.id);
                               setConfirmRemoveSetId(null);
+                              setConfirmResetSetId(null);
                             }}
                           >
                             <div className="lib-who">
@@ -1013,6 +1022,46 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
 
                               {s.id !== "default" && (
                                 <div className="lib-detail-acts">
+                                  {s.builtin &&
+                                    (confirmResetSetId === s.id ? (
+                                      <>
+                                        <button
+                                          type="button"
+                                          className="lib-btn is-primary"
+                                          disabled={busy}
+                                          onClick={() => {
+                                            setConfirmResetSetId(null);
+                                            void runMutation(
+                                              () => api.restoreLibraryBuiltinInstrSet(s.id),
+                                              `已恢复「${s.name}」为默认模板`,
+                                              { resetDrafts: true },
+                                            );
+                                          }}
+                                        >
+                                          确认恢复默认模板
+                                        </button>
+                                        <button
+                                          type="button"
+                                          className="lib-btn is-ghost"
+                                          onClick={() => setConfirmResetSetId(null)}
+                                        >
+                                          取消
+                                        </button>
+                                      </>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        className="lib-btn is-ghost"
+                                        disabled={busy}
+                                        onClick={() => {
+                                          setConfirmRemoveSetId(null);
+                                          setConfirmResetSetId(s.id);
+                                        }}
+                                      >
+                                        <RotateCcw size={12} />
+                                        <span>恢复默认模板</span>
+                                      </button>
+                                    ))}
                                   {confirmRemoveSetId === s.id ? (
                                     <>
                                       <button
@@ -1021,6 +1070,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                                         disabled={busy}
                                         onClick={() => {
                                           setConfirmRemoveSetId(null);
+                                          setConfirmResetSetId(null);
                                           setOpenSetId(null);
                                           void runMutation(
                                             () => api.deleteLibraryInstrSet(s.id),
@@ -1044,7 +1094,10 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                                       type="button"
                                       className="lib-btn is-ghost is-danger"
                                       disabled={busy}
-                                      onClick={() => setConfirmRemoveSetId(s.id)}
+                                      onClick={() => {
+                                        setConfirmResetSetId(null);
+                                        setConfirmRemoveSetId(s.id);
+                                      }}
                                     >
                                       删除指令集
                                     </button>
@@ -1126,6 +1179,33 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                           <Plus size={13} />
                           <span>新建指令集</span>
                         </button>
+                        {missingBuiltinTemplates.length > 0 && (
+                          <div className="lib-setadd-presets">
+                            <span className="lib-setadd-presets-label">内置模板：</span>
+                            {missingBuiltinTemplates.map((tpl) => (
+                              <button
+                                key={tpl.id}
+                                type="button"
+                                className="lib-action-link is-preset"
+                                disabled={busy}
+                                title={tpl.summary}
+                                onClick={async () => {
+                                  const res = await runMutation(
+                                    () => api.restoreLibraryBuiltinInstrSet(tpl.id),
+                                    `已添加内置指令集「${tpl.name}」`,
+                                    { resetDrafts: true },
+                                  );
+                                  if (res) {
+                                    setOpenSetId(tpl.id);
+                                  }
+                                }}
+                              >
+                                <RotateCcw size={12} />
+                                <span>{tpl.name}</span>
+                              </button>
+                            ))}
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>

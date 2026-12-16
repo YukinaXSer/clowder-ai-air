@@ -11,18 +11,25 @@ import (
 )
 
 const (
-	maxHistoryRunes       = 20000
-	maxPerMsgRunes        = 4000
-	maxCommonsSchemaChars = 3000
+	maxHistoryRunes              = 20000
+	maxPerMsgRunes               = 4000
+	maxCommonsSchemaChars        = 3000
+	maxFallbackInstructionsRunes = 24000
 )
 
 // BuildSystemPrompt composes the agent's L0 identity, attached projects, teammate roster,
 // explicit Layer 1 action contract (ADR 003), and optional local CLI hints.
 func BuildSystemPrompt(self store.Agent, topic store.Topic, allAgents []store.Agent, cliEnabled bool, commonsSchema []string) string {
-	return buildSystemPromptForOS(self, topic, allAgents, cliEnabled, commonsSchema, goruntime.GOOS)
+	return buildSystemPromptForOS(self, topic, allAgents, cliEnabled, commonsSchema, "", goruntime.GOOS)
 }
 
-func buildSystemPromptForOS(self store.Agent, topic store.Topic, allAgents []store.Agent, cliEnabled bool, commonsSchema []string, goos string) string {
+// BuildSystemPromptWithFallbackInstructions is like BuildSystemPrompt and additionally
+// appends unsynced active library instructions so fresh installations work out of the box.
+func BuildSystemPromptWithFallbackInstructions(self store.Agent, topic store.Topic, allAgents []store.Agent, cliEnabled bool, commonsSchema []string, fallbackInstructions string) string {
+	return buildSystemPromptForOS(self, topic, allAgents, cliEnabled, commonsSchema, fallbackInstructions, goruntime.GOOS)
+}
+
+func buildSystemPromptForOS(self store.Agent, topic store.Topic, allAgents []store.Agent, cliEnabled bool, commonsSchema []string, fallbackInstructions string, goos string) string {
 	cliCmd := `"$CLOWDER_BIN"`
 	visualDirVar := "$CLOWDER_VISUAL_DIR"
 	legacyVisualDirVar := "$ORCA_CHAT_SCRATCH_DIR"
@@ -182,6 +189,16 @@ func buildSystemPromptForOS(self store.Agent, topic store.Topic, allAgents []sto
 		fmt.Fprintf(&b, "- 迭代修改同一件作品时，**复用同一个 `--slug`**（或在同话题沿用同一文件名），系统会自动叠加版本 `v1 → v2 → v3` 并保存不可变快照；发布前可用 `%s work list [--topic]` 查看已有作品及其 `slug`。\n", cliCmd)
 		b.WriteString("\n# 猫咖自重启与热接管（修改猫咖自身源码后生效）\n")
 		fmt.Fprintf(&b, "- 需重启当前猫咖进程而不中断正在进行的会话时（新实例无缝接管端口，旧实例后台排空当前回合），执行：`%s reload`；若需直接从源码构建并热重启，执行：`%s reload --build [--source-dir <仓库路径>]`。\n", cliCmd, cliCmd)
+	}
+
+	if trimmed := strings.TrimSpace(fallbackInstructions); trimmed != "" {
+		if utf8.RuneCountInString(trimmed) > maxFallbackInstructionsRunes {
+			trimmed = truncateRunes(trimmed, maxFallbackInstructionsRunes) + "\n\n（其余内容过长已截断，完整内容请通过 `clowder library instr` 查看）"
+		}
+		b.WriteString("\n# 资源库共享指令\n")
+		b.WriteString("以下内容来自猫咖资源库（当前 CLI 尚未开启本机文件同步，由猫咖在运行时自动注入；用户可在「资源库 → 指令集」随时编辑、开关或同步到本机 CLI）：\n\n")
+		b.WriteString(trimmed)
+		b.WriteString("\n")
 	}
 
 	return strings.TrimSpace(b.String())

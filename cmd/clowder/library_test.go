@@ -59,4 +59,16 @@ func TestLibraryCLIWorkflow(t *testing.T) {
 	if !strings.Contains(statusJSON, `"cli-skill"`) || !strings.Contains(statusJSON, `"demo"`) {
 		t.Fatalf("unexpected status JSON:\n%s", statusJSON)
 	}
+
+	// 5. Built-in user-profile update via stdin + delete + restore
+	run("# 我的画像\n偏好 Go", "instructions", "set", "-", "--set", library.UserProfileSetID)
+	instrOut := run("", "instructions")
+	if !strings.Contains(instrOut, "偏好 Go") {
+		t.Fatalf("expected updated user-profile in instructions output:\n%s", instrOut)
+	}
+	run("", "instructions", "rm", library.UserProfileSetID)
+	restoreOut := run("", "instructions", "restore", library.UserProfileSetID)
+	if !strings.Contains(restoreOut, library.UserProfileSetID) {
+		t.Fatalf("unexpected restore output:\n%s", restoreOut)
+	}
 }

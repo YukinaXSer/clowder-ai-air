@@ -73,17 +73,13 @@ func (m *Manager) targets() []*Target {
 	return DetectTargets(m.homeDir, m.usePATH)
 }
 
-func (m *Manager) loadLocked() (*Library, error) {
+func (m *Manager) loadLocked() (*Library, bool, error) {
 	lib := &Library{
 		Version:   1,
 		SkillMode: "link",
 		Instructions: Instructions{
 			Agents: []string{},
-			Sets: []InstrSet{{
-				ID:   DefaultSetID,
-				Name: "默认全局指令",
-				On:   true,
-			}},
+			Sets:   defaultFreshInstructionSets(),
 		},
 		MCP:      []MCPServer{},
 		Skills:   []Skill{},
@@ -93,15 +89,15 @@ func (m *Manager) loadLocked() (*Library, error) {
 	raw, err := os.ReadFile(m.metaPath())
 	if err != nil {
 		if os.IsNotExist(err) {
-			return lib, nil
+			return lib, true, nil
 		}
-		return nil, fmt.Errorf("read library.json: %w", err)
+		return nil, false, fmt.Errorf("read library.json: %w", err)
 	}
 	if len(strings.TrimSpace(string(raw))) == 0 {
-		return lib, nil
+		return lib, true, nil
 	}
 	if err := json.Unmarshal(raw, lib); err != nil {
-		return nil, fmt.Errorf("parse library.json: %w", err)
+		return nil, false, fmt.Errorf("parse library.json: %w", err)
 	}
 	if lib.SkillMode != "copy" {
 		lib.SkillMode = "link"
@@ -122,7 +118,25 @@ func (m *Manager) loadLocked() (*Library, error) {
 		lib.Applied = map[string]Applied{}
 	}
 	ensureDefaultSet(lib)
-	return lib, nil
+	return lib, false, nil
+}
+
+func (m *Manager) materializeFreshBuiltinsLocked(lib *Library, isFresh bool) error {
+	if !isFresh {
+		return nil
+	}
+	for _, s := range lib.Instructions.Sets {
+		tpl, ok := LookupBuiltinInstructionTemplate(s.ID)
+		if !ok {
+			continue
+		}
+		if _, err := os.Stat(m.setFilePath(s.ID)); os.IsNotExist(err) {
+			if err := m.writeSetText(s.ID, tpl.DefaultText); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func (m *Manager) saveLocked(lib *Library) error {
@@ -152,11 +166,14 @@ func (m *Manager) mutateAndSync(fn func(lib *Library) error) (SyncResult, error)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	lib, err := m.loadLocked()
+	lib, isFresh, err := m.loadLocked()
 	if err != nil {
 		return SyncResult{}, err
 	}
 	if err := fn(lib); err != nil {
+		return SyncResult{}, err
+	}
+	if err := m.materializeFreshBuiltinsLocked(lib, isFresh); err != nil {
 		return SyncResult{}, err
 	}
 	if err := m.saveLocked(lib); err != nil {
@@ -179,7 +196,7 @@ func (m *Manager) View() (View, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	lib, err := m.loadLocked()
+	lib, isFresh, err := m.loadLocked()
 	if err != nil {
 		return View{}, err
 	}
@@ -194,19 +211,21 @@ func (m *Manager) View() (View, error) {
 	// Build instruction set views
 	sets := make([]InstrSetView, 0, len(lib.Instructions.Sets))
 	for _, s := range lib.Instructions.Sets {
-		text := m.readSetText(s.ID)
+		text := m.readSetTextForState(s.ID, isFresh)
 		name := s.Name
 		if s.ID == DefaultSetID && strings.TrimSpace(name) == "" {
 			name = "默认全局指令"
 		}
+		_, isBuiltin := LookupBuiltinInstructionTemplate(s.ID)
 		sets = append(sets, InstrSetView{
-			ID:     s.ID,
-			Name:   name,
-			On:     s.On,
-			Agents: nonNilStrings(s.Agents),
-			Picked: s.Picked,
-			Text:   text,
-			Lines:  countNonEmptyLines(text),
+			ID:      s.ID,
+			Name:    name,
+			On:      s.On,
+			Agents:  nonNilStrings(s.Agents),
+			Picked:  s.Picked,
+			Text:    text,
+			Lines:   countNonEmptyLines(text),
+			Builtin: isBuiltin,
 		})
 	}
 
@@ -262,18 +281,19 @@ func (m *Manager) View() (View, error) {
 	_, magpieErr := os.Stat(filepath.Join(m.magpieDir, "library.json"))
 
 	return View{
-		Dir:            m.dir,
-		SkillMode:      lib.SkillMode,
-		Targets:        targetInfos,
-		InstrAgents:    nonNilStrings(lib.Instructions.Agents),
-		InstrExtras:    cloneStringMap(lib.Instructions.Extras),
-		InstrSets:      sets,
-		MCP:            mcpList,
-		DiscoveredMCP:  m.discoverUnmanagedMCP(lib, allTargets),
-		Skills:         skills,
-		Projects:       projects,
-		MagpieDir:      m.magpieDir,
-		MagpieDetected: magpieErr == nil,
+		Dir:                   m.dir,
+		SkillMode:             lib.SkillMode,
+		Targets:               targetInfos,
+		InstrAgents:           nonNilStrings(lib.Instructions.Agents),
+		InstrExtras:           cloneStringMap(lib.Instructions.Extras),
+		InstrSets:             sets,
+		BuiltinInstrTemplates: BuiltinInstructionTemplates(),
+		MCP:                   mcpList,
+		DiscoveredMCP:         m.discoverUnmanagedMCP(lib, allTargets),
+		Skills:                skills,
+		Projects:              projects,
+		MagpieDir:             m.magpieDir,
+		MagpieDetected:        magpieErr == nil,
 	}, nil
 }
 
@@ -390,6 +410,40 @@ func (m *Manager) DeleteInstructionSet(id string) (SyncResult, error) {
 		lib.Instructions.Sets = slices.Delete(lib.Instructions.Sets, idx, idx+1)
 		return nil
 	})
+}
+
+// RestoreBuiltinInstructionSet adds a built-in starter instruction set if missing,
+// or resets its markdown text back to the built-in template (backing up any existing content first).
+func (m *Manager) RestoreBuiltinInstructionSet(id string) (InstrSet, SyncResult, error) {
+	tpl, ok := LookupBuiltinInstructionTemplate(id)
+	if !ok {
+		return InstrSet{}, SyncResult{}, fmt.Errorf("unknown built-in instruction template %q", id)
+	}
+	var restored InstrSet
+	res, err := m.mutateAndSync(func(lib *Library) error {
+		_ = m.backupFile(m.setFilePath(tpl.ID))
+		if err := m.writeSetText(tpl.ID, tpl.DefaultText); err != nil {
+			return err
+		}
+		for i := range lib.Instructions.Sets {
+			if lib.Instructions.Sets[i].ID == tpl.ID {
+				if strings.TrimSpace(lib.Instructions.Sets[i].Name) == "" {
+					lib.Instructions.Sets[i].Name = tpl.Name
+				}
+				lib.Instructions.Sets[i].On = true
+				restored = lib.Instructions.Sets[i]
+				return nil
+			}
+		}
+		restored = InstrSet{
+			ID:   tpl.ID,
+			Name: tpl.Name,
+			On:   true,
+		}
+		lib.Instructions.Sets = append(lib.Instructions.Sets, restored)
+		return nil
+	})
+	return restored, res, err
 }
 
 // ============================================================================
@@ -631,13 +685,16 @@ func (m *Manager) RemoveProject(dir string) (SyncResult, error) {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	lib, err := m.loadLocked()
+	lib, isFresh, err := m.loadLocked()
 	if err != nil {
 		return SyncResult{}, err
 	}
 	res, err := m.removeProject(lib, abs)
 	if err != nil {
 		return SyncResult{}, err
+	}
+	if err := m.materializeFreshBuiltinsLocked(lib, isFresh); err != nil {
+		return res, err
 	}
 	if err := m.saveLocked(lib); err != nil {
 		return res, err
@@ -844,7 +901,7 @@ func (m *Manager) ImportFromMagpie(sourceDir string, dryRun, takeover bool) (Imp
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	lib, err := m.loadLocked()
+	lib, _, err := m.loadLocked()
 	if err != nil {
 		return res, err
 	}

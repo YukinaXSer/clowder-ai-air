@@ -1413,6 +1413,11 @@ export const api = {
     req<LibraryMutationResponse>(`/api/v1/library/instructions/sets/${encodeURIComponent(id)}`, {
       method: "DELETE",
     }),
+  restoreLibraryBuiltinInstrSet: (id: string) =>
+    req<LibraryMutationResponse & { set: LibraryInstrSet }>(
+      `/api/v1/library/instructions/presets/${encodeURIComponent(id)}/restore`,
+      { method: "POST" },
+    ),
   upsertLibraryMCP: (srv: LibraryMCPServer) =>
     req<LibraryMutationResponse>("/api/v1/library/mcp", {
       method: "POST",
@@ -1824,6 +1829,14 @@ export interface LibraryInstrSet {
   picked: boolean;
   text: string;
   lines: number;
+  builtin?: boolean;
+}
+
+export interface LibraryBuiltinInstrTemplate {
+  id: string;
+  name: string;
+  summary: string;
+  defaultText: string;
 }
 
 export interface LibraryMCPServer {
@@ -1898,6 +1911,7 @@ export interface LibraryViewData {
   instrAgents: string[];
   instrExtras?: Record<string, string>;
   instrSets: LibraryInstrSet[];
+  builtinInstrTemplates?: LibraryBuiltinInstrTemplate[];
   mcp: LibraryMCPServer[];
   discoveredMcp?: LibraryDiscoveredMCP[];
   skills: LibrarySkill[];

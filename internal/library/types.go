@@ -165,13 +165,14 @@ type TargetInfo struct {
 
 // InstrSetView enriches InstrSet with its markdown body and line count for UI/CLI rendering.
 type InstrSetView struct {
-	ID     string   `json:"id"`
-	Name   string   `json:"name"`
-	On     bool     `json:"on"`
-	Agents []string `json:"agents"`
-	Picked bool     `json:"picked"`
-	Text   string   `json:"text"`
-	Lines  int      `json:"lines"`
+	ID      string   `json:"id"`
+	Name    string   `json:"name"`
+	On      bool     `json:"on"`
+	Agents  []string `json:"agents"`
+	Picked  bool     `json:"picked"`
+	Text    string   `json:"text"`
+	Lines   int      `json:"lines"`
+	Builtin bool     `json:"builtin,omitempty"`
 }
 
 // SkillView enriches Skill with live description and folder metadata.
@@ -214,19 +215,20 @@ type ProjectView struct {
 
 // View is the full snapshot returned by GET /api/v1/library and `clowder library status --json`.
 type View struct {
-	Dir            string            `json:"dir"`
-	SkillMode      string            `json:"skillMode"`
-	Targets        []TargetInfo      `json:"targets"`
-	InstrAgents    []string          `json:"instrAgents"`
-	InstrExtras    map[string]string `json:"instrExtras,omitempty"`
-	InstrSets      []InstrSetView    `json:"instrSets"`
-	MCP            []MCPServer       `json:"mcp"`
-	DiscoveredMCP  []DiscoveredMCP   `json:"discoveredMcp,omitempty"`
-	Skills         []SkillView       `json:"skills"`
-	Projects       []ProjectView     `json:"projects"`
-	MagpieDir      string            `json:"magpieDir,omitempty"`
-	MagpieDetected bool              `json:"magpieDetected"`
-	Problems       []Problem         `json:"problems,omitempty"`
+	Dir                   string                 `json:"dir"`
+	SkillMode             string                 `json:"skillMode"`
+	Targets               []TargetInfo           `json:"targets"`
+	InstrAgents           []string               `json:"instrAgents"`
+	InstrExtras           map[string]string      `json:"instrExtras,omitempty"`
+	InstrSets             []InstrSetView         `json:"instrSets"`
+	BuiltinInstrTemplates []BuiltinInstrTemplate `json:"builtinInstrTemplates,omitempty"`
+	MCP                   []MCPServer            `json:"mcp"`
+	DiscoveredMCP         []DiscoveredMCP        `json:"discoveredMcp,omitempty"`
+	Skills                []SkillView            `json:"skills"`
+	Projects              []ProjectView          `json:"projects"`
+	MagpieDir             string                 `json:"magpieDir,omitempty"`
+	MagpieDetected        bool                   `json:"magpieDetected"`
+	Problems              []Problem              `json:"problems,omitempty"`
 }
 
 // ImportMagpieResult summarizes a Magpie library import / takeover run.

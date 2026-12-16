@@ -158,11 +158,12 @@ type Engine struct {
 	endlessTimers        map[string]endlessTimerEntry
 	endlessCancelEpoch   map[string]uint64
 	endlessTimerSeq      uint64
-	beforeRunHook        func(ctx context.Context, agent store.Agent) (TurnAccountBinding, error)
-	defaultEffortFn      func(ctx context.Context, adapter, model string) string
-	agentReadinessFn     func(ctx context.Context, agents []store.Agent) []store.Agent
-	onAuthFailure        func(agent store.Agent, reason string)
-	onTurnSuccess        func(agent store.Agent)
+	beforeRunHook          func(ctx context.Context, agent store.Agent) (TurnAccountBinding, error)
+	defaultEffortFn        func(ctx context.Context, adapter, model string) string
+	agentReadinessFn       func(ctx context.Context, agents []store.Agent) []store.Agent
+	fallbackInstructionsFn func(adapter string) string
+	onAuthFailure          func(agent store.Agent, reason string)
+	onTurnSuccess          func(agent store.Agent)
 	wg                   sync.WaitGroup
 
 	streamMu sync.RWMutex
@@ -193,6 +194,15 @@ func (e *Engine) SetDefaultEffortLookup(fn func(ctx context.Context, adapter, mo
 func (e *Engine) SetAgentReadinessResolver(fn func(ctx context.Context, agents []store.Agent) []store.Agent) {
 	e.mu.Lock()
 	e.agentReadinessFn = fn
+	e.mu.Unlock()
+}
+
+// SetFallbackInstructionsResolver registers an optional callback that returns active
+// library instructions for an adapter when the library has not synced into that CLI's
+// native global instructions file.
+func (e *Engine) SetFallbackInstructionsResolver(fn func(adapter string) string) {
+	e.mu.Lock()
+	e.fallbackInstructionsFn = fn
 	e.mu.Unlock()
 }
 
@@ -1588,7 +1598,14 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 		commonsSchema, _ = store.CommonsSchema(schemaCtx, dataPath)
 		cancelSchema()
 	}
-	sysPrompt := BuildSystemPrompt(agent, tp, allAgents, apiURL != "", commonsSchema)
+	e.mu.Lock()
+	fallbackInstrFn := e.fallbackInstructionsFn
+	e.mu.Unlock()
+	var fallbackInstr string
+	if fallbackInstrFn != nil {
+		fallbackInstr = fallbackInstrFn(agent.Adapter)
+	}
+	sysPrompt := BuildSystemPromptWithFallbackInstructions(agent, tp, allAgents, apiURL != "", commonsSchema, fallbackInstr)
 	var concurrentPeers []ConcurrentPeerHint
 	if apiURL != "" {
 		concurrentPeers = e.SameProjectActivePeers(ctx, tp, agentNames)

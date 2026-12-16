@@ -404,6 +404,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/library/instructions/sets", s.handleCreateLibraryInstrSet)
 	s.mux.HandleFunc("PUT /api/v1/library/instructions/sets/{id}", s.handleUpdateLibraryInstrSet)
 	s.mux.HandleFunc("DELETE /api/v1/library/instructions/sets/{id}", s.handleDeleteLibraryInstrSet)
+	s.mux.HandleFunc("POST /api/v1/library/instructions/presets/{id}/restore", s.handleRestoreLibraryBuiltinInstrSet)
 	s.mux.HandleFunc("POST /api/v1/library/mcp", s.handleUpsertLibraryMCP)
 	s.mux.HandleFunc("PUT /api/v1/library/mcp/{name}", s.handleUpsertLibraryMCP)
 	s.mux.HandleFunc("POST /api/v1/library/mcp/{name}/agents", s.handleSetLibraryMCPAgents)

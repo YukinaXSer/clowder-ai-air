@@ -350,7 +350,9 @@ func Start(ctx context.Context, opts Options) (*Instance, error) {
 	}
 
 	srv := server.New(st, eng, reg)
-	srv.SetLibraryManager(library.NewManager(library.DefaultDirForDB(absData)))
+	libMgr := library.NewManager(library.DefaultDirForDB(absData))
+	eng.SetFallbackInstructionsResolver(libMgr.FallbackInstructionsForRuntime)
+	srv.SetLibraryManager(libMgr)
 	srv.SetAccountsManager(accounts.NewManager(accounts.DefaultVaultPathForDB(absData)))
 	srv.SetBrowserEnv(baseURL, cliBin)
 	srv.SetVersion(ver)

@@ -102,6 +102,7 @@ func printLibraryHelp(w io.Writer) {
   clowder library instructions add <名称> [--file <file>|-] [--agents a,b...|all]
   clowder library instructions toggle <id> <on|off>
   clowder library instructions agents <a,b...|all|none> [--set <id>]
+  clowder library instructions restore <user-profile|commons-db>
   clowder library instructions rm <id>
 
 MCP 服务器 (mcp):
@@ -444,6 +445,16 @@ func runLibraryInstructions(mgr *library.Manager, args []string, in io.Reader, o
 		if err != nil {
 			return err
 		}
+		return printSyncResult(out, res, false)
+	case "restore":
+		if len(rest) < 1 {
+			return fmt.Errorf("usage: clowder library instructions restore <user-profile|commons-db>")
+		}
+		restored, res, err := mgr.RestoreBuiltinInstructionSet(rest[0])
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "已恢复内置指令集: %s (%s)\n", restored.Name, restored.ID)
 		return printSyncResult(out, res, false)
 	case "rm", "delete":
 		if len(rest) < 1 {
