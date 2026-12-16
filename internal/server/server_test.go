@@ -686,16 +686,27 @@ func TestSyncDetectedAgentsAPI(t *testing.T) {
 		ext = ".cmd"
 		stub = "@echo off\r\n"
 	}
-	for _, bin := range []string{"claude", "codex", "dsh"} {
+	for _, bin := range []string{"claude", "codex", "dsh", "grok"} {
 		if err := os.WriteFile(filepath.Join(binDir, bin+ext), []byte(stub), 0o755); err != nil {
 			t.Fatal(err)
 		}
+	}
+	dshDir := filepath.Join(homeDir, ".dsh")
+	if err := os.MkdirAll(dshDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dshDir, ".env"), []byte("DEEPSEEK_API_KEY=sk-sync-test\n"), 0o600); err != nil {
+		t.Fatal(err)
 	}
 	t.Setenv("PATH", binDir)
 	t.Setenv("HOME", homeDir)
 	t.Setenv("USERPROFILE", homeDir)
 	t.Setenv("APPDATA", filepath.Join(homeDir, "AppData", "Roaming"))
 	t.Setenv("LOCALAPPDATA", filepath.Join(homeDir, "AppData", "Local"))
+	t.Setenv("DSH_HOME", dshDir)
+	t.Setenv("GROK_HOME", filepath.Join(homeDir, ".grok"))
+	t.Setenv("DEEPSEEK_API_KEY", "")
+	t.Setenv("XAI_API_KEY", "")
 	t.Setenv("npm_config_cache", "")
 
 	st, err := store.Open(filepath.Join(t.TempDir(), "sync.db"))
@@ -710,7 +721,14 @@ func TestSyncDetectedAgentsAPI(t *testing.T) {
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
-	postSync := func(body string) (created []store.Agent, agents []store.Agent, installed []string) {
+	type syncResp struct {
+		Created                []store.Agent `json:"created"`
+		Agents                 []store.Agent `json:"agents"`
+		InstalledAdapters      []string      `json:"installedAdapters"`
+		ReadyAdapters          []string      `json:"readyAdapters"`
+		SkippedUnauthenticated []string      `json:"skippedUnauthenticated"`
+	}
+	postSync := func(body string) syncResp {
 		t.Helper()
 		resp, err := http.Post(ts.URL+"/api/v1/agents/sync-detected", "application/json", strings.NewReader(body))
 		if err != nil {
@@ -720,39 +738,35 @@ func TestSyncDetectedAgentsAPI(t *testing.T) {
 		if resp.StatusCode != http.StatusOK {
 			t.Fatalf("POST sync-detected status = %d", resp.StatusCode)
 		}
-		var out struct {
-			Created           []store.Agent `json:"created"`
-			Agents            []store.Agent `json:"agents"`
-			InstalledAdapters []string      `json:"installedAdapters"`
-		}
+		var out syncResp
 		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
 			t.Fatalf("decode response: %v", err)
 		}
-		return out.Created, out.Agents, out.InstalledAdapters
+		return out
 	}
 
-	// 1. Sync all detected CLIs into an empty store.
-	created, agents, installed := postSync(`{}`)
-	if len(created) != 3 || len(agents) != 3 || len(installed) != 3 {
-		t.Fatalf("expected 3 synced agents, got created=%d agents=%d installed=%v", len(created), len(agents), installed)
+	// 1. Auto-sync only provisions ready CLIs (skips unauthenticated grok).
+	r1 := postSync(`{}`)
+	if len(r1.Created) != 3 || len(r1.Agents) != 3 || len(r1.InstalledAdapters) != 4 || len(r1.SkippedUnauthenticated) != 1 || r1.SkippedUnauthenticated[0] != "grok" {
+		t.Fatalf("expected 3 ready synced agents and 1 skipped (grok), got %+v", r1)
 	}
-	if created[0].Adapter != "claude" || created[1].Adapter != "codex" || created[2].Adapter != "deepseek" {
-		t.Fatalf("unexpected adapter order: %+v", created)
+	if r1.Created[0].Adapter != "claude" || r1.Created[1].Adapter != "codex" || r1.Created[2].Adapter != "deepseek" {
+		t.Fatalf("unexpected adapter order: %+v", r1.Created)
 	}
 
 	// 2. Second sync is idempotent.
-	created2, agents2, _ := postSync(`{}`)
-	if len(created2) != 0 || len(agents2) != 3 {
-		t.Fatalf("expected idempotent sync, got created=%d agents=%d", len(created2), len(agents2))
+	r2 := postSync(`{}`)
+	if len(r2.Created) != 0 || len(r2.Agents) != 3 {
+		t.Fatalf("expected idempotent sync, got created=%d agents=%d", len(r2.Created), len(r2.Agents))
 	}
 
-	// 3. Install kimi later and sync selectively.
+	// 3. Install kimi later and sync selectively (explicit user pick is allowed even before login).
 	if err := os.WriteFile(filepath.Join(binDir, "kimi"+ext), []byte(stub), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	created3, agents3, installed3 := postSync(`{"adapters":["kimi"]}`)
-	if len(created3) != 1 || created3[0].Adapter != "kimi" || len(agents3) != 4 || len(installed3) != 4 {
-		t.Fatalf("expected selective kimi sync, got created=%+v agents=%d installed=%v", created3, len(agents3), installed3)
+	r3 := postSync(`{"adapters":["kimi"]}`)
+	if len(r3.Created) != 1 || r3.Created[0].Adapter != "kimi" || len(r3.Agents) != 4 || len(r3.InstalledAdapters) != 5 {
+		t.Fatalf("expected selective kimi sync, got created=%+v agents=%d installed=%v", r3.Created, len(r3.Agents), r3.InstalledAdapters)
 	}
 }
 

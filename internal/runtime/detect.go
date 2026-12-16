@@ -272,6 +272,57 @@ func DetectInstalledAdapters() []string {
 	return installed
 }
 
+// DetectReadyAdapters probes installed built-in CLI harnesses concurrently for auth readiness,
+// returning (ready, installed, unauthenticated) adapter IDs in canonical BuiltinSpecs() order.
+// Adapters whose auth state is explicitly logged_out are excluded from `ready`;
+// `logged_in` and `unknown` (e.g. offline/probe timeout) are conservatively retained in `ready`.
+func DetectReadyAdapters(ctx context.Context) (ready []string, installed []string, unauth []string) {
+	specs := BuiltinSpecs()
+	type probeResult struct {
+		installed bool
+		loggedOut bool
+	}
+	results := make([]probeResult, len(specs))
+	var wg sync.WaitGroup
+	for i, sp := range specs {
+		p, ok := resolveSpecBinary(sp)
+		if !ok || p == "" {
+			continue
+		}
+		results[i].installed = true
+		if sp.Auth == nil || sp.Auth.CheckAuth == nil {
+			continue
+		}
+		wg.Add(1)
+		go func(idx int, spec AdapterSpec, binPath string) {
+			defer wg.Done()
+			tctx, cancel := context.WithTimeout(ctx, authStatusCheckTimout)
+			defer cancel()
+			st := spec.Auth.CheckAuth(tctx, binPath)
+			if st.State == AuthStateLoggedOut {
+				results[idx].loggedOut = true
+			}
+		}(i, sp, p)
+	}
+	wg.Wait()
+
+	ready = make([]string, 0, len(specs))
+	installed = make([]string, 0, len(specs))
+	unauth = make([]string, 0, len(specs))
+	for i, sp := range specs {
+		if !results[i].installed {
+			continue
+		}
+		installed = append(installed, sp.ID)
+		if results[i].loggedOut {
+			unauth = append(unauth, sp.ID)
+		} else {
+			ready = append(ready, sp.ID)
+		}
+	}
+	return ready, installed, unauth
+}
+
 // DetectLocalHarnesses probes locally installed CLI harnesses concurrently,
 // collecting their versions and live available models & reasoning effort levels
 // from the single BuiltinSpecs() source of truth.

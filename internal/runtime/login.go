@@ -1262,7 +1262,79 @@ func checkOpenCodeAuth(_ context.Context, _ string) AuthStatus {
 	return AuthStatus{State: AuthStateLoggedOut, Detail: "未登录"}
 }
 
-var dshCredTokenLineRe = regexp.MustCompile(`(?m)^\s*(?:token|api_key|apiKey|access_token)\s*:\s*['"]?([^\s'"#]+)['"]?`)
+// ExtractDSHAPIKeyFromCredentialsYAML extracts a non-empty DEEPSEEK_API_KEY from
+// DSH's `.credentials.yaml` (`version: 1` nested `refs:` block or pre-release flat layout).
+// Browser session / platform grant tokens under `records:` do NOT satisfy DSH's
+// `deepseek-official` route and are intentionally ignored.
+func ExtractDSHAPIKeyFromCredentialsYAML(raw []byte) string {
+	lines := strings.Split(string(raw), "\n")
+	inRefs := false
+	refsIndent := -1
+	for _, rawLine := range lines {
+		trimmed := strings.TrimSpace(rawLine)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		indent := len(rawLine) - len(strings.TrimLeft(rawLine, " \t"))
+		if inRefs {
+			if indent <= refsIndent {
+				inRefs = false
+			} else if k, v, ok := strings.Cut(trimmed, ":"); ok && strings.TrimSpace(k) == "DEEPSEEK_API_KEY" {
+				if val := unquoteYAMLValue(v); val != "" {
+					return val
+				}
+			}
+		}
+		if indent == 0 {
+			if k, v, ok := strings.Cut(trimmed, ":"); ok {
+				key := strings.TrimSpace(k)
+				if key == "refs" && strings.TrimSpace(stripYAMLComment(v)) == "" {
+					inRefs = true
+					refsIndent = indent
+					continue
+				}
+				// Support pre-release flat `.credentials.yaml` layout.
+				if key == "DEEPSEEK_API_KEY" {
+					if val := unquoteYAMLValue(v); val != "" {
+						return val
+					}
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func stripYAMLComment(v string) string {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return ""
+	}
+	if v[0] == '"' || v[0] == '\'' {
+		quote := v[0]
+		for i := 1; i < len(v); i++ {
+			if v[i] == quote && (quote == '\'' || v[i-1] != '\\') {
+				return v[:i+1]
+			}
+		}
+		return v
+	}
+	if idx := strings.Index(v, " #"); idx >= 0 {
+		return strings.TrimSpace(v[:idx])
+	}
+	return v
+}
+
+func unquoteYAMLValue(v string) string {
+	s := strings.TrimSpace(stripYAMLComment(v))
+	if s == "" || s == "null" || s == "~" || s == `""` || s == "''" {
+		return ""
+	}
+	if len(s) >= 2 && ((s[0] == '"' && s[len(s)-1] == '"') || (s[0] == '\'' && s[len(s)-1] == '\'')) {
+		s = s[1 : len(s)-1]
+	}
+	return strings.TrimSpace(s)
+}
 
 func checkDeepSeekAuth(_ context.Context, _ string) AuthStatus {
 	if strings.TrimSpace(os.Getenv("DEEPSEEK_API_KEY")) != "" {
@@ -1277,8 +1349,8 @@ func checkDeepSeekAuth(_ context.Context, _ string) AuthStatus {
 		dshHome = filepath.Join(home, ".dsh")
 	}
 	if raw, err := os.ReadFile(filepath.Join(dshHome, ".credentials.yaml")); err == nil {
-		if m := dshCredTokenLineRe.FindStringSubmatch(string(raw)); len(m) == 2 && strings.TrimSpace(m[1]) != "" {
-			return AuthStatus{State: AuthStateLoggedIn, Account: "DeepSeek 账号"}
+		if ExtractDSHAPIKeyFromCredentialsYAML(raw) != "" {
+			return AuthStatus{State: AuthStateLoggedIn, Account: "DEEPSEEK_API_KEY"}
 		}
 	}
 	if raw, err := os.ReadFile(filepath.Join(dshHome, ".env")); err == nil {
@@ -1289,7 +1361,7 @@ func checkDeepSeekAuth(_ context.Context, _ string) AuthStatus {
 			}
 		}
 	}
-	return AuthStatus{State: AuthStateLoggedOut, Detail: "未登录"}
+	return AuthStatus{State: AuthStateLoggedOut, Detail: "未配置 DEEPSEEK_API_KEY"}
 }
 
 func checkGeminiAuth(_ context.Context, _ string) AuthStatus {
@@ -1327,9 +1399,6 @@ func checkGeminiAuth(_ context.Context, _ string) AuthStatus {
 			}
 			return AuthStatus{State: AuthStateLoggedIn, Account: acct}
 		}
-	}
-	if activeEmail != "" {
-		return AuthStatus{State: AuthStateLoggedIn, Account: activeEmail}
 	}
 	return AuthStatus{State: AuthStateLoggedOut, Detail: "未登录"}
 }

@@ -22,6 +22,7 @@ import {
 } from "react";
 import {
   api,
+  isAgentReady,
   type Agent,
   type DetectedHarness,
   type RoutingDecision,
@@ -213,7 +214,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   } | null>(null);
   const pendingComposeTimerRef = useRef<number | null>(null);
 
-  const availAgents = useMemo(() => agents.filter((a) => a.available), [agents]);
+  const availAgents = useMemo(() => agents.filter((a) => isAgentReady(a)), [agents]);
 
   useEffect(() => {
     if (variant !== "chat" || !topicId) {

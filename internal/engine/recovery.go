@@ -115,8 +115,14 @@ func ClassifyRuntimeError(err error, errText string) ClassifiedError {
 		}
 	}
 
-	// Fatal: authentication / login expired.
+	// Fatal: authentication / missing API key / login or subscription expired.
 	if containsAny(lower,
+		"no api key",
+		"missing api key",
+		"api key not found",
+		"api key is required",
+		"api_key is required",
+		"no valid api key",
 		"not logged in",
 		"not signed in",
 		"not authenticated",
@@ -136,6 +142,9 @@ func ClassifyRuntimeError(err error, errText string) ClassifiedError {
 		"try logging out and logging in again",
 		"invalid_grant",
 		"token has been expired or revoked",
+		"subscription required",
+		"subscription expired",
+		"no active subscription",
 		"http 401",
 		"status 401",
 		"code 401",
@@ -143,10 +152,19 @@ func ClassifyRuntimeError(err error, errText string) ClassifiedError {
 		"403 forbidden",
 		"permission_denied",
 	) {
+		summary := "登录或鉴权失效"
+		hint := "请重新登录对应 CLI 或检查凭证"
+		if containsAny(lower, "no api key", "missing api key", "api key not found", "api key is required", "api_key is required", "no valid api key") {
+			summary = "未配置有效 API Key"
+			hint = "请在「设置 → 账号」配置有效的 API Key 后重试"
+		} else if containsAny(lower, "subscription required", "subscription expired", "no active subscription") {
+			summary = "订阅无效或已过期"
+			hint = "请检查对应账号订阅状态或切换有效账号"
+		}
 		return ClassifiedError{
 			Kind:    ErrorKindAuth,
-			Summary: "登录或鉴权失效",
-			Hint:    "请重新登录对应 CLI 或检查凭证",
+			Summary: summary,
+			Hint:    hint,
 		}
 	}
 

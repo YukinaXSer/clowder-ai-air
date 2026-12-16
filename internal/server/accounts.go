@@ -22,6 +22,7 @@ func (s *Server) SetAccountsManager(mgr *accounts.Manager) {
 		return
 	}
 	mgr.OnSwitch(func(adapter string) {
+		s.ClearAdapterAuthFailures(adapter)
 		s.harnessesMu.Lock()
 		s.harnessesCache = nil
 		s.harnessesMu.Unlock()
@@ -29,6 +30,7 @@ func (s *Server) SetAccountsManager(mgr *accounts.Manager) {
 			s.quotas.InvalidateProvider(adapter)
 			s.quotas.TriggerBackgroundRefresh(adapter, true)
 		}
+		s.publishAgentsChanged(context.Background(), nil)
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 			defer cancel()
@@ -186,6 +188,8 @@ func (s *Server) handleAddTokenAccount(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
+	s.ClearAdapterAuthFailures(body.Adapter)
+	s.publishAgentsChanged(r.Context(), nil)
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"account":  view,
 		"snapshot": mgr.List(r.Context()),
@@ -210,6 +214,8 @@ func (s *Server) handleAddClaudeSetupToken(w http.ResponseWriter, r *http.Reques
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
+	s.ClearAdapterAuthFailures(accounts.AdapterClaude)
+	s.publishAgentsChanged(r.Context(), nil)
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"account":  view,
 		"snapshot": mgr.List(r.Context()),
@@ -226,6 +232,8 @@ func (s *Server) handleImportMagpieAccounts(w http.ResponseWriter, r *http.Reque
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
+	s.ClearAdapterAuthFailures("")
+	s.publishAgentsChanged(r.Context(), nil)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"result":   res,
 		"snapshot": mgr.List(r.Context()),
@@ -265,6 +273,7 @@ func (s *Server) handleDeleteAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = s.store.ClearAgentAccountID(r.Context(), id)
+	s.publishAgentsChanged(r.Context(), nil)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":       true,
 		"snapshot": mgr.List(r.Context()),
@@ -282,6 +291,10 @@ func (s *Server) handleRefreshAccountQuota(w http.ResponseWriter, r *http.Reques
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
+	if view.Lapsed == "" {
+		s.ClearAdapterAuthFailures(view.Adapter)
+	}
+	s.publishAgentsChanged(r.Context(), nil)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"account":  view,
 		"snapshot": mgr.List(r.Context()),
@@ -294,6 +307,7 @@ func (s *Server) handleRefreshAllAccountsQuota(w http.ResponseWriter, r *http.Re
 		return
 	}
 	snap := mgr.ProbeAll(r.Context())
+	s.publishAgentsChanged(r.Context(), nil)
 	writeJSON(w, http.StatusOK, snap)
 }
 
@@ -462,6 +476,7 @@ func (s *Server) handleProbeAPIProviderKey(w http.ResponseWriter, r *http.Reques
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
+	s.publishAgentsChanged(r.Context(), nil)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"provider": view,
 		"snapshot": mgr.List(r.Context()),

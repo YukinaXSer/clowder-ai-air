@@ -59,7 +59,7 @@ func buildSystemPromptForOS(self store.Agent, topic store.Topic, allAgents []sto
 	var leadAgent *store.Agent
 	if topic.LeadAgentID != "" {
 		for i := range allAgents {
-			if allAgents[i].ID == topic.LeadAgentID && allAgents[i].Available {
+			if allAgents[i].ID == topic.LeadAgentID && allAgents[i].IsCallable() {
 				leadAgent = &allAgents[i]
 				break
 			}
@@ -68,7 +68,7 @@ func buildSystemPromptForOS(self store.Agent, topic store.Topic, allAgents []sto
 
 	var teammates []store.Agent
 	for _, a := range allAgents {
-		if a.ID != self.ID && a.Available {
+		if a.ID != self.ID && a.IsCallable() {
 			teammates = append(teammates, a)
 		}
 	}

@@ -1,4 +1,4 @@
-import type { Agent, RoutingDecision } from "./api.ts";
+import { isAgentReady, type Agent, type RoutingDecision } from "./api.ts";
 import {
   buildMentionAliasTable,
   GROUP_MENTION_TOKENS,
@@ -49,7 +49,7 @@ export function computeDraftRoutingPreview(
   agents: Agent[],
   leadAgentId = "",
 ): RoutingDecision {
-  const availAgents = agents.filter((a) => a.available);
+  const availAgents = agents.filter((a) => isAgentReady(a));
   const availOrder = availAgents.map((a) => a.id);
   const availSet = new Set(availOrder);
   const table = buildMentionAliasTable(availAgents);
@@ -156,7 +156,7 @@ export function summarizeRoutingPreview(
     };
   }
 
-  const availAgents = agents.filter((a) => a.available);
+  const availAgents = agents.filter((a) => isAgentReady(a));
   const agentMap = new Map(agents.map((a) => [a.id, a]));
   const targets = (preview.targetAgentIds ?? [])
     .map((id) => agentMap.get(id))

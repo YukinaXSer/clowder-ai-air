@@ -418,7 +418,7 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) 
 		}
 		if promptErr != nil && !sawError.Load() {
 			msg := promptErr.Error()
-			if tail := conn.StderrTail(); tail != "" && !strings.Contains(msg, tail) {
+			if tail := filterACPErrorStderr(conn.StderrTail()); tail != "" && !strings.Contains(msg, tail) {
 				msg = fmt.Sprintf("%s: %s", msg, tail)
 			}
 			emit(Event{Kind: EventError, Err: msg})
@@ -1268,4 +1268,46 @@ func parseACPSessionModels(raw json.RawMessage) (probedModelsResult, bool) {
 		return probedModelsResult{}, false
 	}
 	return res, true
+}
+
+// filterACPErrorStderr strips noisy startup/informational lines emitted by MCP servers
+// or model-listing probes on stderr so surfaced turn errors keep the real cause front and center.
+func filterACPErrorStderr(tail string) string {
+	tail = strings.TrimSpace(tail)
+	if tail == "" {
+		return ""
+	}
+	var kept []string
+	for _, rawLine := range strings.Split(tail, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		if isNoisyACPStderrLine(line) {
+			continue
+		}
+		kept = append(kept, line)
+	}
+	return strings.TrimSpace(strings.Join(kept, "\n"))
+}
+
+func isNoisyACPStderrLine(line string) bool {
+	lower := strings.ToLower(strings.TrimSpace(line))
+	if lower == "" {
+		return true
+	}
+	noiseFragments := []string{
+		"chrome-devtools-mcp exposes content of the browser instance",
+		"debug, and modify any data in the browser or devtools",
+		"avoid sharing sensitive or personal information that you do not want to share with mcp clients",
+		"performance tools may send trace urls to the google crux api",
+		"[chrome-devtools-mcp] the connecting client did not negotiate the mcp roots capability",
+		"model listing from ",
+	}
+	for _, frag := range noiseFragments {
+		if strings.Contains(lower, frag) {
+			return true
+		}
+	}
+	return false
 }

@@ -274,8 +274,10 @@ func Start(ctx context.Context, opts Options) (*Instance, error) {
 		log.Printf("recovered %d interrupted streaming message(s) from previous run", n)
 	}
 
-	installedAdapters := runtime.DetectInstalledAdapters()
-	if seeded, err := st.AutoProvisionAgents(ctx, installedAdapters); err != nil {
+	autoCtx, autoCancel := context.WithTimeout(ctx, 4*time.Second)
+	readyAdapters, _, skippedUnauth := runtime.DetectReadyAdapters(autoCtx)
+	autoCancel()
+	if seeded, err := st.AutoProvisionAgents(ctx, readyAdapters); err != nil {
 		if taken != nil {
 			taken.Close()
 			_ = taken.Listener.Close()
@@ -287,7 +289,13 @@ func Start(ctx context.Context, opts Options) (*Instance, error) {
 		for _, a := range seeded {
 			names = append(names, a.DisplayName)
 		}
-		log.Printf("auto-provisioned %d agent(s) from detected local CLIs: %s", len(seeded), strings.Join(names, ", "))
+		if len(skippedUnauth) > 0 {
+			log.Printf("auto-provisioned %d agent(s) from ready local CLIs: %s (skipped unauthenticated: %s)", len(seeded), strings.Join(names, ", "), strings.Join(skippedUnauth, ", "))
+		} else {
+			log.Printf("auto-provisioned %d agent(s) from ready local CLIs: %s", len(seeded), strings.Join(names, ", "))
+		}
+	} else if len(skippedUnauth) > 0 {
+		log.Printf("skipped auto-provisioning %d unauthenticated local CLI(s): %s", len(skippedUnauth), strings.Join(skippedUnauth, ", "))
 	}
 
 	if opts.SeedCwdProject {

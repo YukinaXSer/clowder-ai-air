@@ -1,6 +1,6 @@
 import { Compass, Infinity as InfinityIcon, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { Agent } from "../lib/api";
+import { isAgentReady, type Agent } from "../lib/api";
 import { AVATAR_SIZE, AgentAvatar, getHarnessInfo } from "./AgentAvatar";
 import "./LeadRoster.css";
 
@@ -40,7 +40,7 @@ export function LeadRoster({
   const [moreOpen, setMoreOpen] = useState(false);
   const moreRef = useRef<HTMLDivElement>(null);
 
-  const availAgents = useMemo(() => agents.filter((a) => a.available), [agents]);
+  const availAgents = useMemo(() => agents.filter((a) => isAgentReady(a)), [agents]);
   const leadAgent = useMemo(
     () => (leadAgentId ? agents.find((a) => a.id === leadAgentId) ?? null : null),
     [agents, leadAgentId],

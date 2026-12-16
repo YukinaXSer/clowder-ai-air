@@ -471,7 +471,7 @@ func (e *Engine) handleDelegatedPostCompletion(topicID, speakerID, replyMsgID st
 	if err != nil {
 		return
 	}
-	allAgents, err := e.store.ListResolvedAgents(ctx)
+	allAgents, err := e.listResolvedAgents(ctx)
 	if err != nil {
 		return
 	}

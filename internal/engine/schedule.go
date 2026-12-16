@@ -40,7 +40,7 @@ func (e *Engine) TriggerSchedule(ctx context.Context, sched store.Schedule, manu
 		return store.Topic{}, store.Message{}, errors.New("schedule prompt is required")
 	}
 
-	agents, err := e.store.ListResolvedAgents(ctx)
+	agents, err := e.listResolvedAgents(ctx)
 	if err != nil {
 		return store.Topic{}, store.Message{}, err
 	}

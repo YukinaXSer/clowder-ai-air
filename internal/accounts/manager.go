@@ -279,6 +279,17 @@ func upsertAccount(list []Account, incoming Account) ([]Account, Account) {
 // syncLiveLocked discovers the host CLI's currently signed-in accounts across EVERY registered driver.
 func (m *Manager) syncLiveLocked(ctx context.Context, v *VaultFile) (liveIDs map[string]string, changed bool) {
 	liveIDs = map[string]string{}
+	if len(v.Accounts) > 0 {
+		filtered := v.Accounts[:0]
+		for _, a := range v.Accounts {
+			if isStaleDSHYAMLAccount(a) {
+				changed = true
+				continue
+			}
+			filtered = append(filtered, a)
+		}
+		v.Accounts = filtered
+	}
 	for _, sp := range clowderruntime.BuiltinSpecs() {
 		drv, ok := m.drivers[sp.ID]
 		if !ok {
@@ -295,6 +306,111 @@ func (m *Manager) syncLiveLocked(ctx context.Context, v *VaultFile) (liveIDs map
 		}
 	}
 	return liveIDs, changed
+}
+
+// AgentAccountReadiness summarizes whether an agent's bound or default vault credentials
+// are explicitly known to be valid or invalid (without issuing any network probes).
+type AgentAccountReadiness struct {
+	ExplicitlyInvalid bool
+	ExplicitlyValid   bool
+	Reason            string
+}
+
+// CheckAgentAccountReadiness evaluates vault-backed credentials for an agent.
+//   - When accountID is set, readiness follows that exact bound native account or provider key.
+//   - When accountID is empty, it reports ExplicitlyInvalid only if all known accounts for the
+//     adapter are explicitly lapsed and no valid synced API provider covers it.
+func (m *Manager) CheckAgentAccountReadiness(adapter, accountID string) AgentAccountReadiness {
+	if m == nil {
+		return AgentAccountReadiness{}
+	}
+	adapter = strings.ToLower(strings.TrimSpace(adapter))
+	accountID = strings.TrimSpace(accountID)
+	if adapter == "" {
+		return AgentAccountReadiness{}
+	}
+
+	m.mu.Lock()
+	v := m.readVaultLocked()
+	probes := m.copyProviderProbesLocked()
+	m.mu.Unlock()
+
+	if accountID != "" {
+		if provID, keyID, ok := parseProviderBindingID(accountID); ok {
+			for _, p := range v.Providers {
+				if p.ID != provID {
+					continue
+				}
+				for _, k := range p.Keys {
+					if k.ID != keyID {
+						continue
+					}
+					if strings.TrimSpace(k.APIKey) == "" {
+						return AgentAccountReadiness{ExplicitlyInvalid: true, Reason: "绑定的 API 密钥为空"}
+					}
+					if pr, hasProbe := probes[providerKeyProbeCacheKey(p.ID, k.ID)]; hasProbe && pr.Invalid {
+						reason := strings.TrimSpace(pr.Error)
+						if reason == "" {
+							reason = "绑定的 API 密钥无效"
+						}
+						return AgentAccountReadiness{ExplicitlyInvalid: true, Reason: reason}
+					}
+					return AgentAccountReadiness{ExplicitlyValid: true}
+				}
+			}
+			return AgentAccountReadiness{ExplicitlyInvalid: true, Reason: "绑定的 API 密钥已移除"}
+		}
+		for _, acc := range v.Accounts {
+			if acc.ID != accountID {
+				continue
+			}
+			if isStaleDSHYAMLAccount(acc) {
+				return AgentAccountReadiness{ExplicitlyInvalid: true, Reason: "未配置 DEEPSEEK_API_KEY"}
+			}
+			if reason := strings.TrimSpace(acc.Lapsed); reason != "" {
+				return AgentAccountReadiness{ExplicitlyInvalid: true, Reason: "绑定账号凭证已失效"}
+			}
+			return AgentAccountReadiness{ExplicitlyValid: true}
+		}
+		return AgentAccountReadiness{ExplicitlyInvalid: true, Reason: "绑定的账号已移除"}
+	}
+
+	// Default (unbound) agent: check whether any valid synced API provider exists for this BYOK adapter.
+	hasValidSyncedProvider := false
+	for _, p := range v.Providers {
+		if !p.Targets[adapter] {
+			continue
+		}
+		for _, k := range p.Keys {
+			if strings.TrimSpace(k.APIKey) == "" {
+				continue
+			}
+			if pr, hasProbe := probes[providerKeyProbeCacheKey(p.ID, k.ID)]; hasProbe && pr.Invalid {
+				continue
+			}
+			hasValidSyncedProvider = true
+			break
+		}
+		if hasValidSyncedProvider {
+			break
+		}
+	}
+
+	totalAccounts := 0
+	lapsedCount := 0
+	for _, acc := range v.Accounts {
+		if acc.Adapter != adapter || isStaleDSHYAMLAccount(acc) {
+			continue
+		}
+		totalAccounts++
+		if strings.TrimSpace(acc.Lapsed) != "" {
+			lapsedCount++
+		}
+	}
+	if totalAccounts > 0 && lapsedCount == totalAccounts && !hasValidSyncedProvider {
+		return AgentAccountReadiness{ExplicitlyInvalid: true, Reason: "账号凭证已失效"}
+	}
+	return AgentAccountReadiness{}
 }
 
 // List syncs live CLI accounts across all drivers and returns the secret-free snapshot.

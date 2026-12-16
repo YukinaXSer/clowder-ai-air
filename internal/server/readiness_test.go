@@ -1,0 +1,149 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/liu-zhengdong/clowder-ai/internal/accounts"
+	"github.com/liu-zhengdong/clowder-ai/internal/engine"
+	"github.com/liu-zhengdong/clowder-ai/internal/runtime"
+	"github.com/liu-zhengdong/clowder-ai/internal/store"
+)
+
+func TestEvaluateAgentsReadinessAndRoutingIsolation(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(filepath.Join(t.TempDir(), "readiness.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	// Seed 4 agents:
+	// - claude: installed + logged_in -> ready
+	// - codex: installed + unknown -> conservatively ready
+	// - deepseek: installed + logged_out (missing API key) -> runtimeUnavailable
+	// - grok: not installed -> runtimeUnavailable
+	for _, a := range []store.Agent{
+		{ID: "claude", Name: "Claude", DisplayName: "Claude", Adapter: "claude", Available: true},
+		{ID: "codex", Name: "Codex", DisplayName: "Codex", Adapter: "codex", Available: true},
+		{ID: "deepseek", Name: "DeepSeek", DisplayName: "DeepSeek", Adapter: "deepseek", Available: true},
+		{ID: "grok", Name: "Grok", DisplayName: "Grok", Adapter: "grok", Available: true},
+	} {
+		if _, err := st.CreateAgent(ctx, a); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	reg := runtime.NewDefaultRegistry()
+	eng := engine.New(st, reg)
+	srv := New(st, eng, reg)
+	defer srv.Close()
+
+	acctMgr := accounts.NewManager(filepath.Join(t.TempDir(), "accounts.json"))
+	srv.SetAccountsManager(acctMgr)
+
+	// Add an independent API key for a second DeepSeek member to verify bound-account override.
+	dshAcc, err := acctMgr.AddTokenAccount(ctx, accounts.AdapterDeepSeek, "sk-bound-dsh-valid-9999", "Bound DSH")
+	if err != nil {
+		t.Fatalf("AddTokenAccount: %v", err)
+	}
+	if _, err := st.CreateAgent(ctx, store.Agent{
+		ID: "deepseek-bound", Name: "DSHBound", DisplayName: "DSHBound",
+		Adapter: "deepseek", AccountID: dshAcc.ID, Available: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Inject deterministic harness detection snapshot.
+	srv.harnessesMu.Lock()
+	srv.harnessesCache = []runtime.DetectedHarness{
+		{ID: "claude", Installed: true, AuthStatus: runtime.AuthStateLoggedIn},
+		{ID: "codex", Installed: true, AuthStatus: runtime.AuthStateUnknown},
+		{ID: "deepseek", Installed: true, AuthStatus: runtime.AuthStateLoggedOut, AuthDetail: "未配置 DEEPSEEK_API_KEY"},
+		{ID: "grok", Installed: false},
+	}
+	srv.harnessesMu.Unlock()
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	resp, err := http.Get(ts.URL + "/api/v1/agents")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+
+	var out struct {
+		Agents []store.Agent `json:"agents"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]store.Agent{}
+	for _, a := range out.Agents {
+		byID[a.ID] = a
+	}
+
+	if byID["claude"].RuntimeUnavailable {
+		t.Fatalf("logged_in claude should be ready, got %+v", byID["claude"])
+	}
+	if byID["codex"].RuntimeUnavailable {
+		t.Fatalf("unknown codex should be conservatively ready, got %+v", byID["codex"])
+	}
+	if !byID["deepseek"].RuntimeUnavailable || !strings.Contains(byID["deepseek"].RuntimeUnavailableReason, "DEEPSEEK_API_KEY") {
+		t.Fatalf("logged_out deepseek should be runtimeUnavailable with detail, got %+v", byID["deepseek"])
+	}
+	if !byID["deepseek"].Available {
+		t.Fatalf("user Available flag must not be mutated for deepseek")
+	}
+	if !byID["grok"].RuntimeUnavailable || byID["grok"].RuntimeUnavailableReason != "CLI 未安装" {
+		t.Fatalf("uninstalled grok should be runtimeUnavailable, got %+v", byID["grok"])
+	}
+	if byID["deepseek-bound"].RuntimeUnavailable {
+		t.Fatalf("agent with valid explicit bound account should remain ready even if default host CLI is logged_out, got %+v", byID["deepseek-bound"])
+	}
+
+	// Engine routing & @all must exclude runtime-unavailable agents.
+	tp, err := st.CreateTopic(ctx, store.Topic{Title: "Readiness routing"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dec, err := eng.PreviewRouting(ctx, tp.ID, "@all 大家看一下")
+	if err != nil {
+		t.Fatalf("PreviewRouting: %v", err)
+	}
+	gotTargets := strings.Join(dec.TargetAgentIDs, ",")
+	if strings.Contains(gotTargets, "grok") || strings.Contains(","+gotTargets+",", ",deepseek,") {
+		t.Fatalf("@all must exclude runtimeUnavailable deepseek & grok, got %v", dec.TargetAgentIDs)
+	}
+	if !strings.Contains(gotTargets, "claude") || !strings.Contains(gotTargets, "codex") || !strings.Contains(gotTargets, "deepseek-bound") {
+		t.Fatalf("@all should retain ready agents, got %v", dec.TargetAgentIDs)
+	}
+
+	// Runtime auth failure hook hides an otherwise ready agent until cleared.
+	srv.ReportAgentAuthFailure(byID["claude"], "未配置有效 API Key")
+	afterFail, err := srv.listResolvedAgents(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range afterFail {
+		if a.ID == "claude" && (!a.RuntimeUnavailable || a.RuntimeUnavailableReason != "未配置有效 API Key") {
+			t.Fatalf("expected claude to be runtimeUnavailable after auth failure, got %+v", a)
+		}
+	}
+	srv.ClearAgentAuthFailure(byID["claude"])
+	afterClear, err := srv.listResolvedAgents(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range afterClear {
+		if a.ID == "claude" && a.RuntimeUnavailable {
+			t.Fatalf("expected claude to recover after ClearAgentAuthFailure, got %+v", a)
+		}
+	}
+}

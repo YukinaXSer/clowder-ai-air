@@ -155,21 +155,29 @@ const (
 )
 
 type Agent struct {
-	ID              string    `json:"id"`
-	Name            string    `json:"name"`
-	DisplayName     string    `json:"displayName"`
-	CustomName      bool      `json:"customName"`
-	Avatar          string    `json:"avatar"`
-	Color           string    `json:"color"`
-	Adapter         string    `json:"adapter"` // claude | codex | antigravity | pi | kimi | opencode | deepseek | grok | devin | gemini | mock
-	AccountID       string    `json:"accountId"`
-	Model           string    `json:"model"`
-	ReasoningEffort string    `json:"reasoningEffort"`
-	Aliases         []string  `json:"aliases"`
-	Available       bool      `json:"available"`
-	SortOrder       int       `json:"sortOrder"`
-	CreatedAt       time.Time `json:"createdAt"`
-	UpdatedAt       time.Time `json:"updatedAt"`
+	ID                       string    `json:"id"`
+	Name                     string    `json:"name"`
+	DisplayName              string    `json:"displayName"`
+	CustomName               bool      `json:"customName"`
+	Avatar                   string    `json:"avatar"`
+	Color                    string    `json:"color"`
+	Adapter                  string    `json:"adapter"` // claude | codex | antigravity | pi | kimi | opencode | deepseek | grok | devin | gemini | mock
+	AccountID                string    `json:"accountId"`
+	Model                    string    `json:"model"`
+	ReasoningEffort          string    `json:"reasoningEffort"`
+	Aliases                  []string  `json:"aliases"`
+	Available                bool      `json:"available"`
+	RuntimeUnavailable       bool      `json:"runtimeUnavailable,omitempty"`
+	RuntimeUnavailableReason string    `json:"runtimeUnavailableReason,omitempty"`
+	SortOrder                int       `json:"sortOrder"`
+	CreatedAt                time.Time `json:"createdAt"`
+	UpdatedAt                time.Time `json:"updatedAt"`
+}
+
+// IsCallable reports whether this member is both enabled by the user and ready at runtime
+// (CLI installed and credentials/subscription not known to be missing or invalid).
+func (a Agent) IsCallable() bool {
+	return a.Available && !a.RuntimeUnavailable
 }
 
 type Project struct {

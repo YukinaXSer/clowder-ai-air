@@ -151,8 +151,8 @@ func (e *Engine) StartEndlessTopic(ctx context.Context, topicID string) (bool, e
 	if tp.Archived || !tp.EndlessMode || strings.TrimSpace(tp.LeadAgentID) == "" {
 		return false, nil
 	}
-	lead, err := e.store.GetResolvedAgent(ctx, tp.LeadAgentID)
-	if err != nil || !lead.Available {
+	lead, err := e.getResolvedAgent(ctx, tp.LeadAgentID)
+	if err != nil || !lead.IsCallable() {
 		return false, fmt.Errorf("统筹成员不可用")
 	}
 
@@ -266,8 +266,8 @@ func (e *Engine) continueEndlessIfActive(topicID, finishingAgentID string, reply
 		return false
 	}
 
-	lead, err := e.store.GetResolvedAgent(ctx, tp.LeadAgentID)
-	if err != nil || !lead.Available {
+	lead, err := e.getResolvedAgent(ctx, tp.LeadAgentID)
+	if err != nil || !lead.IsCallable() {
 		return false
 	}
 

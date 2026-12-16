@@ -10,6 +10,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   api,
+  isAgentReady,
   type Agent,
   type PaseoSchedulePreview,
   type Project,
@@ -121,7 +122,7 @@ function scheduleToDraft(s: Schedule): DraftState {
 }
 
 function createEmptyDraft(agents: Agent[], projects: Project[]): DraftState {
-  const firstAvail = agents.find((a) => a.available);
+  const firstAvail = agents.find((a) => isAgentReady(a));
   return {
     isNew: true,
     id: "__new__",
@@ -161,7 +162,7 @@ export function SchedulesView({
   const debounceRef = useRef<number | null>(null);
   const savedHideRef = useRef<number | null>(null);
 
-  const availableAgents = useMemo(() => agents.filter((a) => a.available), [agents]);
+  const availableAgents = useMemo(() => agents.filter((a) => isAgentReady(a)), [agents]);
   const agentMap = useMemo(() => {
     const map = new Map<string, Agent>();
     for (const a of agents) map.set(a.id, a);

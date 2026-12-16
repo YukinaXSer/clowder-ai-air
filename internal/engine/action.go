@@ -170,7 +170,7 @@ func resolveSingleAgent(raw string, agents []store.Agent) string {
 		return ""
 	}
 	for _, a := range agents {
-		if !a.Available {
+		if !a.IsCallable() {
 			continue
 		}
 		if strings.ToLower(a.ID) == needle || strings.ToLower(a.Name) == needle || strings.ToLower(a.DisplayName) == needle {

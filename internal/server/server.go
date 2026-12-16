@@ -67,10 +67,12 @@ type Server struct {
 	openFileFn   func(path string) error
 	openURLFn    func(rawURL string) error
 
-	harnessesMu       sync.Mutex
-	harnessesCache    []runtime.DetectedHarness
-	harnessesInFlight chan struct{}
-	loginMgr          *runtime.LoginManager
+	harnessesMu         sync.Mutex
+	harnessesCache      []runtime.DetectedHarness
+	harnessesInFlight   chan struct{}
+	loginMgr            *runtime.LoginManager
+	authFailureMu       sync.RWMutex
+	runtimeAuthFailures map[agentAuthFailureKey]string
 
 	draining    atomic.Bool
 	sseStopOnce sync.Once
@@ -137,8 +139,9 @@ func New(st *store.Store, eng *engine.Engine, runners *runtime.Registry) *Server
 			})
 		})
 	}
-	s.loginMgr = runtime.NewLoginManager(func(_ string) {
+	s.loginMgr = runtime.NewLoginManager(func(adapter string) {
 		// Invalidate and asynchronously refresh cached harness auth/model info after login succeeds.
+		s.ClearAdapterAuthFailures(adapter)
 		s.harnessesMu.Lock()
 		s.harnessesCache = nil
 		s.harnessesMu.Unlock()
@@ -153,6 +156,9 @@ func New(st *store.Store, eng *engine.Engine, runners *runtime.Registry) *Server
 	s.cliUpdateLoop = newCLIUpdateLoop(s)
 	if eng != nil {
 		eng.SetDefaultEffortLookup(s.lookupDefaultEffort)
+		eng.SetAgentReadinessResolver(s.EvaluateAgentsReadiness)
+		eng.SetAuthFailureObserver(s.ReportAgentAuthFailure)
+		eng.SetTurnSuccessObserver(s.ClearAgentAuthFailure)
 		s.fsWatcher = newFSWatcher(func(topicID string, ev engine.SSEEvent) {
 			eng.Broker().Publish(topicID, ev)
 		})
@@ -542,6 +548,12 @@ func (s *Server) getHarnesses(ctx context.Context, refresh bool) ([]runtime.Dete
 		s.harnessesInFlight = nil
 		close(ch)
 		s.harnessesMu.Unlock()
+		for _, h := range detected {
+			if h.Installed && h.AuthStatus == runtime.AuthStateLoggedIn {
+				s.ClearAdapterAuthFailures(h.ID)
+			}
+		}
+		s.publishAgentsChanged(context.Background(), nil)
 		return detected, nil
 	}
 }
@@ -698,7 +710,7 @@ func (s *Server) handleSetUIStyle(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	agents, err := s.store.ListResolvedAgents(r.Context())
+	agents, err := s.listResolvedAgents(r.Context())
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
@@ -720,7 +732,7 @@ func (s *Server) handleSetUIStyle(w http.ResponseWriter, r *http.Request) {
 // --- Agents ---
 
 func (s *Server) handleListAgents(w http.ResponseWriter, r *http.Request) {
-	agents, err := s.store.ListResolvedAgents(r.Context())
+	agents, err := s.listResolvedAgents(r.Context())
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
@@ -761,7 +773,7 @@ func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	style, _ := s.store.GetUIStyle(r.Context())
 	s.publishAgentsChanged(r.Context(), nil)
-	writeJSON(w, http.StatusCreated, store.ResolveAgentForStyle(created, style))
+	writeJSON(w, http.StatusCreated, s.resolveAgentWithReadiness(r.Context(), created, style))
 }
 
 func (s *Server) handleSyncDetectedAgents(w http.ResponseWriter, r *http.Request) {
@@ -772,13 +784,20 @@ func (s *Server) handleSyncDetectedAgents(w http.ResponseWriter, r *http.Request
 		_ = json.NewDecoder(io.LimitReader(r.Body, 64*1024)).Decode(&body)
 	}
 
-	installed := runtime.DetectInstalledAdapters()
-	if installed == nil {
-		installed = []string{}
-	}
-
-	target := installed
+	var (
+		ready     []string
+		installed []string
+		unauth    []string
+		target    []string
+	)
 	if len(body.Adapters) > 0 {
+		// Explicit user pick in Settings: allow adding any locally installed adapter requested.
+		installed = runtime.DetectInstalledAdapters()
+		if installed == nil {
+			installed = []string{}
+		}
+		ready = installed
+		unauth = []string{}
 		installedSet := make(map[string]bool, len(installed))
 		for _, id := range installed {
 			installedSet[id] = true
@@ -790,6 +809,10 @@ func (s *Server) handleSyncDetectedAgents(w http.ResponseWriter, r *http.Request
 				target = append(target, id)
 			}
 		}
+	} else {
+		// Automatic scan: only provision adapters that are installed AND not explicitly logged out / missing API key.
+		ready, installed, unauth = runtime.DetectReadyAdapters(r.Context())
+		target = ready
 	}
 
 	created, err := s.store.SyncInstalledAgents(r.Context(), target)
@@ -798,8 +821,8 @@ func (s *Server) handleSyncDetectedAgents(w http.ResponseWriter, r *http.Request
 		return
 	}
 	style, _ := s.store.GetUIStyle(r.Context())
-	resolvedCreated := store.ResolveAgentsForStyle(created, style)
-	agents, err := s.store.ListResolvedAgents(r.Context())
+	resolvedCreated := s.EvaluateAgentsReadiness(r.Context(), store.ResolveAgentsForStyle(created, style))
+	agents, err := s.listResolvedAgents(r.Context())
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
@@ -815,9 +838,11 @@ func (s *Server) handleSyncDetectedAgents(w http.ResponseWriter, r *http.Request
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"created":           resolvedCreated,
-		"agents":            agents,
-		"installedAdapters": installed,
+		"created":                resolvedCreated,
+		"agents":                 agents,
+		"installedAdapters":      installed,
+		"readyAdapters":          ready,
+		"skippedUnauthenticated": unauth,
 	})
 }
 
@@ -837,7 +862,7 @@ func (s *Server) handleReorderAgents(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	agents, err := s.store.ListResolvedAgents(r.Context())
+	agents, err := s.listResolvedAgents(r.Context())
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
@@ -852,7 +877,7 @@ func (s *Server) publishAgentsChanged(ctx context.Context, resolved []store.Agen
 	}
 	if resolved == nil {
 		var err error
-		resolved, err = s.store.ListResolvedAgents(ctx)
+		resolved, err = s.listResolvedAgents(ctx)
 		if err != nil {
 			return
 		}
@@ -946,7 +971,7 @@ func (s *Server) handleUpdateAgent(w http.ResponseWriter, r *http.Request) {
 		_ = s.store.ClearAllAgentSessions(r.Context(), updated.ID)
 	}
 	s.publishAgentsChanged(r.Context(), nil)
-	writeJSON(w, http.StatusOK, store.ResolveAgentForStyle(updated, style))
+	writeJSON(w, http.StatusOK, s.resolveAgentWithReadiness(r.Context(), updated, style))
 }
 
 func (s *Server) validateAgentAccountBinding(ctx context.Context, adapter, accountID string) error {

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	goruntime "runtime"
+	"strings"
 	"testing"
 	"time"
 )
@@ -334,5 +335,69 @@ func TestRunProbeOutputCancelRaceFree(t *testing.T) {
 		if ok {
 			t.Fatalf("expected cancelled probe to return ok=false")
 		}
+	}
+}
+
+func TestDetectReadyAdaptersExcludesLoggedOut(t *testing.T) {
+	home := t.TempDir()
+	binDir := t.TempDir()
+	isolateDetectHomeEnv(t, home)
+	t.Setenv("PATH", binDir)
+	for _, k := range []string{"DEEPSEEK_API_KEY", "XAI_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"} {
+		t.Setenv(k, "")
+	}
+	t.Setenv("DSH_HOME", filepath.Join(home, ".dsh"))
+	t.Setenv("GROK_HOME", filepath.Join(home, ".grok"))
+	t.Setenv("GEMINI_CLI_HOME", filepath.Join(home, ".gemini"))
+
+	ext := ""
+	stub := "#!/bin/sh\n"
+	if goruntime.GOOS == "windows" {
+		ext = ".cmd"
+		stub = "@echo off\r\n"
+	}
+	for _, bin := range []string{"claude", "dsh", "grok", "gemini"} {
+		if err := os.WriteFile(filepath.Join(binDir, bin+ext), []byte(stub), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Only dsh gets a valid DEEPSEEK_API_KEY; claude returns unknown (conservatively kept);
+	// grok and gemini have no credentials (explicitly logged_out -> excluded).
+	dshDir := filepath.Join(home, ".dsh")
+	if err := os.MkdirAll(dshDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dshDir, ".credentials.yaml"), []byte("version: 1\nrefs:\n  DEEPSEEK_API_KEY: sk-ready\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ready, installed, unauth := DetectReadyAdapters(context.Background())
+	if strings.Join(installed, ",") != "claude,deepseek,grok,gemini" {
+		t.Fatalf("installed = %v, want [claude deepseek grok gemini]", installed)
+	}
+	if strings.Join(ready, ",") != "claude,deepseek" {
+		t.Fatalf("ready = %v, want [claude deepseek]", ready)
+	}
+	if strings.Join(unauth, ",") != "grok,gemini" {
+		t.Fatalf("unauth = %v, want [grok gemini]", unauth)
+	}
+}
+
+func TestFilterACPErrorStderrStripsMCPStartupNoise(t *testing.T) {
+	noisy := strings.Join([]string{
+		"[llm-deepseek-account] model listing from https://api.deepseek.com/models loaded 2 model(s), skipped 0 row(s)",
+		"chrome-devtools-mcp exposes content of the browser instance to the MCP clients allowing them to inspect,",
+		"debug, and modify any data in the browser or DevTools.",
+		"Avoid sharing sensitive or personal information that you do not want to share with MCP clients.",
+		"Performance tools may send trace URLs to the Google CrUX API to fetch real-user experience data. To disable, run with --no-performance-crux.",
+		"[chrome-devtools-mcp] The connecting client did not negotiate the MCP roots capability. Tools that read or write local files will be restricted to the OS temp directory.",
+	}, "\n")
+	if got := filterACPErrorStderr(noisy); got != "" {
+		t.Fatalf("expected all MCP startup noise to be stripped, got %q", got)
+	}
+	mixed := noisy + "\nfatal: actual crash line"
+	if got := filterACPErrorStderr(mixed); got != "fatal: actual crash line" {
+		t.Fatalf("expected real error line to be preserved, got %q", got)
 	}
 }

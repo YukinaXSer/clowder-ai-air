@@ -186,3 +186,35 @@ test("summarizeRoutingPreview: covers fallback reasons, steer, and explicit mode
   assert.equal(explicitAllSummary.allSelected, true);
   assert.equal(explicitAllSummary.shortTag, "并行");
 });
+
+test("computeDraftRoutingPreview: excludes runtimeUnavailable agents from @all, mentions, and fallback lead", () => {
+  const agentsWithUnready: Agent[] = [
+    ...AGENTS,
+    {
+      id: "deepseek",
+      name: "鲸鲸",
+      displayName: "鲸鲸",
+      avatar: "",
+      color: "#4D6BFE",
+      adapter: "deepseek",
+      model: "",
+      reasoningEffort: "",
+      aliases: ["ds"],
+      available: true,
+      runtimeUnavailable: true,
+      runtimeUnavailableReason: "未配置 DEEPSEEK_API_KEY",
+      createdAt: "",
+      updatedAt: "",
+    },
+  ];
+
+  const all = computeDraftRoutingPreview("@all 看看", agentsWithUnready, "");
+  assert.deepEqual(all.targetAgentIds, ["claude", "codex", "gemini"]);
+
+  const unreadyLead = computeDraftRoutingPreview("帮我看看", agentsWithUnready, "deepseek");
+  assert.deepEqual(unreadyLead.targetAgentIds, ["claude"]);
+
+  const mentionUnready = computeDraftRoutingPreview("@鲸鲸 看下", agentsWithUnready, "");
+  assert.equal(mentionUnready.explicit, false);
+  assert.deepEqual(mentionUnready.targetAgentIds, ["claude"]);
+});

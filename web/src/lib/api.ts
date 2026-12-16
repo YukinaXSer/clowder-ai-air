@@ -30,9 +30,16 @@ export interface Agent {
   reasoningEffort: string;
   aliases: string[];
   available: boolean;
+  runtimeUnavailable?: boolean;
+  runtimeUnavailableReason?: string;
   sortOrder?: number;
   createdAt: string;
   updatedAt: string;
+}
+
+/** True when an agent is both user-enabled and ready at runtime (CLI installed + valid credentials/subscription). */
+export function isAgentReady(a: Pick<Agent, "available" | "runtimeUnavailable">): boolean {
+  return Boolean(a.available) && !a.runtimeUnavailable;
 }
 
 export interface Project {
@@ -871,7 +878,13 @@ export const api = {
   createAgent: (a: Partial<Agent>) =>
     req<Agent>("/api/v1/agents", { method: "POST", body: JSON.stringify(a) }),
   syncDetectedAgents: (adapters?: string[]) =>
-    req<{ created: Agent[]; agents: Agent[]; installedAdapters: string[] }>(
+    req<{
+      created: Agent[];
+      agents: Agent[];
+      installedAdapters: string[];
+      readyAdapters?: string[];
+      skippedUnauthenticated?: string[];
+    }>(
       "/api/v1/agents/sync-detected",
       {
         method: "POST",

@@ -350,7 +350,7 @@ func (seg *runSegment) promoteIfEmptyLocked() {
 func (seg *runSegment) rotateLocked(triggerMsgID string) {
 	oldMsg := seg.msg
 	rawContent, thinking, tools, _ := seg.sb.snapshot()
-	allAgents, _ := seg.eng.store.ListResolvedAgents(context.Background())
+	allAgents, _ := seg.eng.listResolvedAgents(context.Background())
 	cleanContent, segAct := ExtractActionBlock(rawContent, seg.agentID, allAgents)
 	if segAct != nil && seg.channel == store.ChannelPublic && seg.slot != nil &&
 		(segAct.Action == "handoff" || segAct.Action == "parallel") && len(segAct.Targets) > 0 {

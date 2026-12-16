@@ -1355,47 +1355,58 @@ func (deepseekDriver) ReadLive(_ context.Context, m *Manager) ([]Account, string
 	if dir == "" {
 		return nil, ""
 	}
+	makeAPIKeyAccount := func(key string) ([]Account, string) {
+		user := "dsh-" + shortHash([]byte(key))
+		blob, _ := json.Marshal(dshStoredAuth{APIKey: key})
+		accID := stableAccountID(AdapterDeepSeek, user)
+		return []Account{{
+			ID:       accID,
+			Adapter:  AdapterDeepSeek,
+			User:     user,
+			Plan:     "API Key",
+			Source:   "live",
+			AuthKind: AuthKindAPIKey,
+			InPool:   true,
+			SeenAt:   time.Now().UTC(),
+			Auth:     blob,
+		}}, accID
+	}
 	if raw, err := os.ReadFile(filepath.Join(dir, ".env")); err == nil {
 		for _, ln := range strings.Split(string(raw), "\n") {
 			k, v, ok := strings.Cut(strings.TrimSpace(ln), "=")
 			if ok && strings.TrimSpace(k) == "DEEPSEEK_API_KEY" {
 				key := strings.Trim(strings.TrimSpace(v), `"'`)
 				if key != "" {
-					user := "dsh-" + shortHash([]byte(key))
-					blob, _ := json.Marshal(dshStoredAuth{APIKey: key})
-					accID := stableAccountID(AdapterDeepSeek, user)
-					return []Account{{
-						ID:       accID,
-						Adapter:  AdapterDeepSeek,
-						User:     user,
-						Plan:     "API Key",
-						Source:   "live",
-						AuthKind: AuthKindAPIKey,
-						InPool:   true,
-						SeenAt:   time.Now().UTC(),
-						Auth:     blob,
-					}}, accID
+					return makeAPIKeyAccount(key)
 				}
 			}
 		}
 	}
 	if raw, err := os.ReadFile(filepath.Join(dir, ".credentials.yaml")); err == nil && len(bytes.TrimSpace(raw)) > 0 {
-		user := "dsh-cred-" + shortHash(raw)
-		blob, _ := json.Marshal(dshStoredAuth{YAML: string(raw)})
-		accID := stableAccountID(AdapterDeepSeek, user)
-		return []Account{{
-			ID:       accID,
-			Adapter:  AdapterDeepSeek,
-			User:     user,
-			Plan:     "DSH",
-			Source:   "live",
-			AuthKind: AuthKindOAuth,
-			InPool:   true,
-			SeenAt:   time.Now().UTC(),
-			Auth:     blob,
-		}}, accID
+		if key := clowderruntime.ExtractDSHAPIKeyFromCredentialsYAML(raw); key != "" {
+			return makeAPIKeyAccount(key)
+		}
 	}
 	return nil, ""
+}
+
+// isStaleDSHYAMLAccount identifies legacy live DSH vault entries captured from `.credentials.yaml`
+// files that contain only browser-session / platform-grant metadata without a usable DEEPSEEK_API_KEY.
+func isStaleDSHYAMLAccount(a Account) bool {
+	if a.Adapter != AdapterDeepSeek || a.Source != "live" || a.AuthKind != AuthKindOAuth {
+		return false
+	}
+	var stored dshStoredAuth
+	if json.Unmarshal(a.Auth, &stored) != nil {
+		return false
+	}
+	if strings.TrimSpace(stored.APIKey) != "" {
+		return false
+	}
+	if strings.TrimSpace(stored.YAML) == "" {
+		return true
+	}
+	return clowderruntime.ExtractDSHAPIKeyFromCredentialsYAML([]byte(stored.YAML)) == ""
 }
 
 func (deepseekDriver) WriteLive(_ context.Context, m *Manager, acc Account) error {

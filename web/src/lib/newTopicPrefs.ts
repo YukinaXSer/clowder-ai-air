@@ -1,4 +1,4 @@
-import type { Agent, Project, Topic } from "./api";
+import { isAgentReady, type Agent, type Project, type Topic } from "./api.ts";
 
 export const NEW_TOPIC_PROJECT_PREF_KEY = "clowder-new-topic-project-id";
 export const NEW_TOPIC_LEAD_AGENT_PREF_KEY = "clowder-new-topic-lead-agent-id";
@@ -154,7 +154,7 @@ export function resolveInitialNewTopicLeadAgentId(opts: {
 }): string {
   const { agents, topics = [], storage = getDefaultStorage() } = opts;
   const isAvailable = (id: string) =>
-    agents.length === 0 || agents.some((a) => a.id === id && a.available);
+    agents.length === 0 || agents.some((a) => a.id === id && isAgentReady(a));
 
   const saved = readLastNewTopicLeadAgentId(storage);
   if (saved.hasSaved) {

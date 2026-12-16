@@ -1,5 +1,5 @@
 import { parseCodePathRef, type CodePathRef } from "../components/markdown/preprocess.ts";
-import type { Agent, CatCafePreset } from "./api.ts";
+import { isAgentReady, type Agent, type CatCafePreset } from "./api.ts";
 
 export interface MentionAliasEntry {
   aliasLower: string;
@@ -99,7 +99,7 @@ export function buildMentionAliasTable(
   options: { includeUnavailable?: boolean } = {},
 ): MentionAliasEntry[] {
   const { includeUnavailable = false } = options;
-  const scoped = includeUnavailable ? agents : agents.filter((a) => a.available);
+  const scoped = includeUnavailable ? agents : agents.filter((a) => isAgentReady(a));
   const list: MentionAliasEntry[] = [];
   const seen = new Set<string>();
   const explicitClaimed = new Set<string>();

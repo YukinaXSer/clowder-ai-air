@@ -63,7 +63,7 @@ func buildAliasTable(agents []store.Agent) []aliasEntry {
 		})
 	}
 	for _, a := range agents {
-		if !a.Available {
+		if !a.IsCallable() {
 			continue
 		}
 		candidates := append([]string{a.Name, a.DisplayName}, a.Aliases...)
@@ -77,7 +77,7 @@ func buildAliasTable(agents []store.Agent) []aliasEntry {
 		}
 	}
 	for _, a := range agents {
-		if !a.Available {
+		if !a.IsCallable() {
 			continue
 		}
 		for _, implicit := range store.ImplicitMentionAliases(a) {
@@ -148,7 +148,7 @@ func ParseUserMentions(text string, agents []store.Agent, topicParticipants []st
 	availSet := map[string]bool{}
 	availOrder := make([]string, 0, len(agents))
 	for _, a := range agents {
-		if a.Available {
+		if a.IsCallable() {
 			availSet[a.ID] = true
 			availOrder = append(availOrder, a.ID)
 		}
@@ -223,7 +223,7 @@ func ResolveExplicitOrFallback(
 	availSet := map[string]bool{}
 	var firstAvail string
 	for _, a := range agents {
-		if a.Available {
+		if a.IsCallable() {
 			availSet[a.ID] = true
 			if firstAvail == "" {
 				firstAvail = a.ID

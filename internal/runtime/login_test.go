@@ -274,9 +274,19 @@ func TestCheckPiKimiOpenCodeDeepSeekGeminiAuth(t *testing.T) {
 	if st := checkDeepSeekAuth(context.Background(), ""); st.State != AuthStateLoggedOut {
 		t.Fatalf("empty dsh dir should be logged_out, got %+v", st)
 	}
-	_ = os.WriteFile(filepath.Join(dshDir, ".credentials.yaml"), []byte("version: 1\nrecords:\n  default:\n    payload:\n      token: secret-tok\n"), 0o600)
+	// Browser-session and platform-grant tokens under records: do NOT provide DEEPSEEK_API_KEY
+	// for dsh's default deepseek-official route and must remain logged_out.
+	_ = os.WriteFile(filepath.Join(dshDir, ".credentials.yaml"), []byte(
+		"version: 1\nrecords:\n  client-connection/browser-session:\n    payload:\n      secret: s\n  deepseek-account-platform/default:\n    payload:\n      token: secret-tok\nrefs:\n  MAGPIE_GATEWAY_KEY: gw-key\n",
+	), 0o600)
+	if st := checkDeepSeekAuth(context.Background(), ""); st.State != AuthStateLoggedOut {
+		t.Fatalf("dsh credentials.yaml without DEEPSEEK_API_KEY should be logged_out, got %+v", st)
+	}
+	_ = os.WriteFile(filepath.Join(dshDir, ".credentials.yaml"), []byte(
+		"version: 1\nrefs:\n  DEEPSEEK_API_KEY: sk-dsh-real-key\n",
+	), 0o600)
 	if st := checkDeepSeekAuth(context.Background(), ""); st.State != AuthStateLoggedIn {
-		t.Fatalf("dsh credentials.yaml with token should be logged_in, got %+v", st)
+		t.Fatalf("dsh credentials.yaml with refs.DEEPSEEK_API_KEY should be logged_in, got %+v", st)
 	}
 
 	// 5. Gemini
@@ -285,7 +295,11 @@ func TestCheckPiKimiOpenCodeDeepSeekGeminiAuth(t *testing.T) {
 	if st := checkGeminiAuth(context.Background(), ""); st.State != AuthStateLoggedOut {
 		t.Fatalf("empty gemini dir should be logged_out, got %+v", st)
 	}
+	// Stale google_accounts.json without oauth_creds.json must NOT be treated as logged_in.
 	_ = os.WriteFile(filepath.Join(gemDir, "google_accounts.json"), []byte(`{"active":"g@example.com"}`), 0o600)
+	if st := checkGeminiAuth(context.Background(), ""); st.State != AuthStateLoggedOut {
+		t.Fatalf("gemini google_accounts.json without oauth_creds.json should be logged_out, got %+v", st)
+	}
 	_ = os.WriteFile(filepath.Join(gemDir, "oauth_creds.json"), []byte(`{"access_token":"ya29.test"}`), 0o600)
 	if st := checkGeminiAuth(context.Background(), ""); st.State != AuthStateLoggedIn || st.Account != "g@example.com" {
 		t.Fatalf("gemini oauth creds should be logged_in with email, got %+v", st)

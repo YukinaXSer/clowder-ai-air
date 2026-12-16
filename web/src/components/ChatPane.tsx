@@ -14,6 +14,7 @@ import {
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   STATUS_META,
+  isAgentReady,
   type Agent,
   type DetectedHarness,
   type Message,
@@ -1228,7 +1229,7 @@ export function ChatPane({
             onSelect={onSetLeadAgent}
             onToggleEndless={onToggleEndless}
           />
-          {(agents.some((a) => a.available) || Boolean(topic.leadAgentId)) &&
+          {(agents.some((a) => isAgentReady(a)) || Boolean(topic.leadAgentId)) &&
             (statusDismissible || showLiveCapsule || !sceneOpen) && (
               <span className="topbar-divider" aria-hidden="true" />
             )}
@@ -1354,7 +1355,7 @@ export function ChatPane({
               <p>
                 直接描述需求，或用{" "}
                 {agents
-                  .filter((a) => a.available)
+                  .filter((a) => isAgentReady(a))
                   .slice(0, 3)
                   .map((a, idx) => (
                     <span key={a.id}>
@@ -1471,7 +1472,7 @@ export function ChatPane({
               if (m.channel !== "dm") return `${m.id}:${m.status}:${messages.length}`;
             }
             return `0:${messages.length}`;
-          })()}|${agents.map((a) => `${a.id}:${a.available ? 1 : 0}:${a.name}`).join(",")}`}
+          })()}|${agents.map((a) => `${a.id}:${isAgentReady(a) ? 1 : 0}:${a.name}`).join(",")}`}
           hasProjects={topic.projects.length > 0}
           agents={agents}
           harnesses={harnesses}

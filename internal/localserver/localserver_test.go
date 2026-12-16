@@ -21,16 +21,29 @@ func TestStartAutoProvisionsDetectedLocalCLIs(t *testing.T) {
 		ext = ".cmd"
 		stub = "@echo off\r\n"
 	}
-	for _, bin := range []string{"claude", "codex", "dsh"} {
+	for _, bin := range []string{"claude", "codex", "dsh", "grok"} {
 		if err := os.WriteFile(filepath.Join(binDir, bin+ext), []byte(stub), 0o755); err != nil {
 			t.Fatal(err)
 		}
+	}
+	// Configure a valid DEEPSEEK_API_KEY for dsh, while leaving grok unauthenticated
+	// (no ~/.grok/auth.json, no XAI_API_KEY) to verify unauthenticated CLIs are skipped on first launch.
+	dshDir := filepath.Join(homeDir, ".dsh")
+	if err := os.MkdirAll(dshDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dshDir, ".env"), []byte("DEEPSEEK_API_KEY=sk-test-dsh-ready\n"), 0o600); err != nil {
+		t.Fatal(err)
 	}
 	t.Setenv("PATH", binDir)
 	t.Setenv("HOME", homeDir)
 	t.Setenv("USERPROFILE", homeDir)
 	t.Setenv("APPDATA", filepath.Join(homeDir, "AppData", "Roaming"))
 	t.Setenv("LOCALAPPDATA", filepath.Join(homeDir, "AppData", "Local"))
+	t.Setenv("DSH_HOME", dshDir)
+	t.Setenv("GROK_HOME", filepath.Join(homeDir, ".grok"))
+	t.Setenv("DEEPSEEK_API_KEY", "")
+	t.Setenv("XAI_API_KEY", "")
 	t.Setenv("npm_config_cache", "")
 
 	dbPath := filepath.Join(t.TempDir(), "clowder.db")
@@ -64,6 +77,64 @@ func TestStartAutoProvisionsDetectedLocalCLIs(t *testing.T) {
 		if out.Agents[i].Adapter != w {
 			t.Fatalf("agent[%d].Adapter = %q, want %q", i, out.Agents[i].Adapter, w)
 		}
+	}
+}
+
+func TestStartSkipsUnauthenticatedDeepSeekDSH(t *testing.T) {
+	binDir := t.TempDir()
+	homeDir := t.TempDir()
+	ext := ""
+	stub := "#!/bin/sh\n"
+	if goruntime.GOOS == "windows" {
+		ext = ".cmd"
+		stub = "@echo off\r\n"
+	}
+	if err := os.WriteFile(filepath.Join(binDir, "dsh"+ext), []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Credentials file has only platform grant + browser session, no DEEPSEEK_API_KEY.
+	dshDir := filepath.Join(homeDir, ".dsh")
+	if err := os.MkdirAll(dshDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(dshDir, ".credentials.yaml"), []byte(
+		"version: 1\nrecords:\n  deepseek-account-platform/default:\n    payload:\n      token: platform-only\n",
+	), 0o600)
+
+	t.Setenv("PATH", binDir)
+	t.Setenv("HOME", homeDir)
+	t.Setenv("USERPROFILE", homeDir)
+	t.Setenv("APPDATA", filepath.Join(homeDir, "AppData", "Roaming"))
+	t.Setenv("LOCALAPPDATA", filepath.Join(homeDir, "AppData", "Local"))
+	t.Setenv("DSH_HOME", dshDir)
+	t.Setenv("DEEPSEEK_API_KEY", "")
+	t.Setenv("npm_config_cache", "")
+
+	dbPath := filepath.Join(t.TempDir(), "unauth-dsh.db")
+	inst, err := Start(context.Background(), Options{
+		Addr:     "127.0.0.1:0",
+		DataPath: dbPath,
+		Version:  "test",
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() { _ = inst.Close(context.Background()) }()
+
+	resp, err := http.Get(inst.URL() + "/api/v1/agents")
+	if err != nil {
+		t.Fatalf("GET /api/v1/agents: %v", err)
+	}
+	defer resp.Body.Close()
+
+	var out struct {
+		Agents []store.Agent `json:"agents"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatalf("decode agents: %v", err)
+	}
+	if len(out.Agents) != 0 {
+		t.Fatalf("expected unauthenticated dsh to be skipped on fresh install, got %+v", out.Agents)
 	}
 }
 

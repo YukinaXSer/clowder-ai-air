@@ -14,6 +14,7 @@ import {
 import { useEffect, useMemo, useState } from "react";
 import {
   api,
+  isAgentReady,
   type Agent,
   type EventMode,
   type IngressSource,
@@ -138,7 +139,7 @@ export function IngressSettingsTab({ agents, projects, onClose }: IngressSetting
   const [freshToken, setFreshToken] = useState<{ sourceId: string; token: string } | null>(null);
   const [copiedKey, setCopiedKey] = useState("");
 
-  const availableAgents = useMemo(() => agents.filter((a) => a.available), [agents]);
+  const availableAgents = useMemo(() => agents.filter((a) => isAgentReady(a)), [agents]);
   const origin = typeof window !== "undefined" ? window.location.origin : "http://127.0.0.1:3030";
 
   const selectedSource = useMemo(

@@ -160,6 +160,9 @@ type Engine struct {
 	endlessTimerSeq      uint64
 	beforeRunHook        func(ctx context.Context, agent store.Agent) (TurnAccountBinding, error)
 	defaultEffortFn      func(ctx context.Context, adapter, model string) string
+	agentReadinessFn     func(ctx context.Context, agents []store.Agent) []store.Agent
+	onAuthFailure        func(agent store.Agent, reason string)
+	onTurnSuccess        func(agent store.Agent)
 	wg                   sync.WaitGroup
 
 	streamMu sync.RWMutex
@@ -183,6 +186,76 @@ func (e *Engine) SetDefaultEffortLookup(fn func(ctx context.Context, adapter, mo
 	e.mu.Lock()
 	e.defaultEffortFn = fn
 	e.mu.Unlock()
+}
+
+// SetAgentReadinessResolver registers an optional hook that annotates resolved agents
+// with runtime readiness (`RuntimeUnavailable` / `RuntimeUnavailableReason`).
+func (e *Engine) SetAgentReadinessResolver(fn func(ctx context.Context, agents []store.Agent) []store.Agent) {
+	e.mu.Lock()
+	e.agentReadinessFn = fn
+	e.mu.Unlock()
+}
+
+// SetAuthFailureObserver registers an optional callback notified when a turn fails with ErrorKindAuth.
+func (e *Engine) SetAuthFailureObserver(fn func(agent store.Agent, reason string)) {
+	e.mu.Lock()
+	e.onAuthFailure = fn
+	e.mu.Unlock()
+}
+
+// SetTurnSuccessObserver registers an optional callback notified when a turn completes cleanly.
+func (e *Engine) SetTurnSuccessObserver(fn func(agent store.Agent)) {
+	e.mu.Lock()
+	e.onTurnSuccess = fn
+	e.mu.Unlock()
+}
+
+func (e *Engine) listResolvedAgents(ctx context.Context) ([]store.Agent, error) {
+	agents, err := e.store.ListResolvedAgents(ctx)
+	if err != nil {
+		return nil, err
+	}
+	e.mu.Lock()
+	fn := e.agentReadinessFn
+	e.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, agents), nil
+	}
+	return agents, nil
+}
+
+func (e *Engine) getResolvedAgent(ctx context.Context, id string) (store.Agent, error) {
+	ag, err := e.store.GetResolvedAgent(ctx, id)
+	if err != nil {
+		return store.Agent{}, err
+	}
+	e.mu.Lock()
+	fn := e.agentReadinessFn
+	e.mu.Unlock()
+	if fn != nil {
+		if evaluated := fn(ctx, []store.Agent{ag}); len(evaluated) == 1 {
+			return evaluated[0], nil
+		}
+	}
+	return ag, nil
+}
+
+func (e *Engine) notifyAuthFailure(agent store.Agent, reason string) {
+	e.mu.Lock()
+	fn := e.onAuthFailure
+	e.mu.Unlock()
+	if fn != nil {
+		fn(agent, reason)
+	}
+}
+
+func (e *Engine) notifyTurnSuccess(agent store.Agent) {
+	e.mu.Lock()
+	fn := e.onTurnSuccess
+	e.mu.Unlock()
+	if fn != nil {
+		fn(agent)
+	}
 }
 
 func (e *Engine) resolveTurnEffort(ctx context.Context, tp store.Topic, agent store.Agent, cliSessID, lastEffort string) (string, string) {
@@ -407,7 +480,7 @@ func (e *Engine) PreviewRouting(ctx context.Context, topicID, content string) (R
 	if err != nil {
 		return RoutingDecision{}, err
 	}
-	agents, err := e.store.ListResolvedAgents(ctx)
+	agents, err := e.listResolvedAgents(ctx)
 	if err != nil {
 		return RoutingDecision{}, err
 	}
@@ -446,7 +519,7 @@ func (e *Engine) PostUserMessage(ctx context.Context, in PostInput) (PostResult,
 	if err != nil {
 		return PostResult{}, err
 	}
-	agents, err := e.store.ListResolvedAgents(ctx)
+	agents, err := e.listResolvedAgents(ctx)
 	if err != nil {
 		return PostResult{}, err
 	}
@@ -636,7 +709,7 @@ func (e *Engine) SendPeerDM(ctx context.Context, in PeerDMInput) (PeerDMResult, 
 		fromTopic = toTopic
 	}
 
-	agents, err := e.store.ListResolvedAgents(ctx)
+	agents, err := e.listResolvedAgents(ctx)
 	if err != nil {
 		return PeerDMResult{}, err
 	}
@@ -846,7 +919,7 @@ func (e *Engine) PingHuman(ctx context.Context, in PingHumanInput) (PingHumanRes
 	var fromID string
 	var fromLabel string
 	if strings.TrimSpace(in.FromAgentID) != "" {
-		agents, err := e.store.ListResolvedAgents(ctx)
+		agents, err := e.listResolvedAgents(ctx)
 		if err != nil {
 			return PingHumanResult{}, err
 		}
@@ -901,7 +974,7 @@ func (e *Engine) QueueHandoff(ctx context.Context, in QueueHandoffInput) (QueueH
 		return QueueHandoffResult{}, errors.New("话题已归档，无法交接")
 	}
 
-	agents, err := e.store.ListResolvedAgents(ctx)
+	agents, err := e.listResolvedAgents(ctx)
 	if err != nil {
 		return QueueHandoffResult{}, err
 	}
@@ -1498,7 +1571,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 		return
 	}
 
-	allAgents, _ := e.store.ListResolvedAgents(ctx)
+	allAgents, _ := e.listResolvedAgents(ctx)
 	agentNames := map[string]string{}
 	for _, a := range allAgents {
 		agentNames[a.ID] = a.DisplayName
@@ -2259,9 +2332,13 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 	case errText != "":
 		msg.Status = store.StatusError
 		msg.ErrorText = formatErrorForUser(finalCls, errText, transientRetries)
+		if finalCls.Kind == ErrorKindAuth {
+			e.notifyAuthFailure(agent, finalCls.Summary)
+		}
 	default:
 		msg.Status = store.StatusComplete
 		msg.ErrorText = ""
+		e.notifyTurnSuccess(agent)
 	}
 
 	if finalized, fErr := e.store.FinalizeMessage(context.Background(), msg); fErr == nil {

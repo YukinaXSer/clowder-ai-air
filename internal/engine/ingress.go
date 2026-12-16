@@ -104,7 +104,7 @@ func resolveNamedTargets(rawTargets []string, agents []store.Agent) []string {
 	}
 	avail := make([]store.Agent, 0, len(agents))
 	for _, a := range agents {
-		if a.Available {
+		if a.IsCallable() {
 			avail = append(avail, a)
 		}
 	}
@@ -316,7 +316,7 @@ func (e *Engine) IngestEvent(ctx context.Context, in EventInput) (EventResult, e
 		}
 	}
 
-	agents, err := e.store.ListResolvedAgents(ctx)
+	agents, err := e.listResolvedAgents(ctx)
 	if err != nil {
 		finalizeReceipt("recorded", false)
 		return EventResult{}, err

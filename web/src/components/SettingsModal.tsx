@@ -21,6 +21,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   api,
+  isAgentReady,
   type AccountsSnapshot,
   type Agent,
   type DetectedHarness,
@@ -565,10 +566,18 @@ export function SettingsModal({
   }, [clearMemberNoticeTimer, selectedAgent, uiStyle]);
 
   const installedHarnesses = useMemo(() => harnesses.filter((h) => h.installed), [harnesses]);
+  const readyInstalledHarnesses = useMemo(
+    () => installedHarnesses.filter((h) => h.authStatus !== "logged_out"),
+    [installedHarnesses],
+  );
+  const unauthInstalledHarnesses = useMemo(
+    () => installedHarnesses.filter((h) => h.authStatus === "logged_out"),
+    [installedHarnesses],
+  );
   const missingHarnesses = useMemo(() => harnesses.filter((h) => !h.installed), [harnesses]);
   const unaddedInstalledHarnesses = useMemo(
-    () => installedHarnesses.filter((h) => !agents.some((a) => a.adapter === h.id)),
-    [installedHarnesses, agents],
+    () => readyInstalledHarnesses.filter((h) => !agents.some((a) => a.adapter === h.id)),
+    [readyInstalledHarnesses, agents],
   );
 
   const currentHarness = useMemo(
@@ -611,15 +620,22 @@ export function SettingsModal({
     try {
       const res = await api.syncDetectedAgents(adapters);
       await onAgentsChanged();
+      const skippedCount = res.skippedUnauthenticated?.length ?? 0;
       if (res.created.length > 0) {
         if (!selectedId || agents.length === 0) {
           setSelectedId(res.created[0].id);
         }
-        setScanFeedback(`已预置 ${res.created.length} 位成员`);
+        setScanFeedback(
+          skippedCount > 0
+            ? `已预置 ${res.created.length} 位成员（跳过 ${skippedCount} 个未登录/缺凭证 CLI）`
+            : `已预置 ${res.created.length} 位成员`,
+        );
       } else if (res.installedAdapters.length === 0) {
         setScanFeedback("暂未检测到已安装的本机 AI CLI");
+      } else if (skippedCount > 0) {
+        setScanFeedback(`跳过 ${skippedCount} 个未登录或缺少 API Key 的 CLI，请先在「账号」页配置`);
       } else {
-        setScanFeedback("本机已装 CLI 均已在团队中");
+        setScanFeedback("本机已就绪 CLI 均已在团队中");
       }
       void loadHarnesses(true);
     } catch (e) {
@@ -853,8 +869,10 @@ export function SettingsModal({
                         : "";
                       const tooltipParts = [
                         a.displayName,
-                        modelText || getHarnessInfo(a.adapter).label,
-                        effortText,
+                        a.runtimeUnavailable
+                          ? `未就绪：${a.runtimeUnavailableReason || "未登录或缺少凭证"}`
+                          : modelText || getHarnessInfo(a.adapter).label,
+                        !a.runtimeUnavailable ? effortText : "",
                         displayedAgents.length > 1 ? "按住上下拖动调序" : "",
                       ].filter(Boolean);
                       const isDragging = dragState?.id === a.id;
@@ -881,7 +899,7 @@ export function SettingsModal({
                           key={a.id}
                           type="button"
                           data-member-row-id={a.id}
-                          className={`member-list-item${selectedId === a.id ? " is-active" : ""}${!a.available ? " is-dim" : ""}${isDragging ? " is-dragging" : ""}${dragState && !isDragging ? " is-reordering" : ""}${displayedAgents.length > 1 ? " is-draggable" : ""}`}
+                          className={`member-list-item${selectedId === a.id ? " is-active" : ""}${!isAgentReady(a) ? " is-dim" : ""}${isDragging ? " is-dragging" : ""}${dragState && !isDragging ? " is-reordering" : ""}${displayedAgents.length > 1 ? " is-draggable" : ""}`}
                           style={
                             translateY !== 0
                               ? { transform: `translateY(${translateY}px)` }
@@ -921,7 +939,11 @@ export function SettingsModal({
                           <AgentAvatar agent={a} size={AVATAR_SIZE.list} showHarnessCorner />
                           <div className="member-list-txt">
                             <span className="member-list-name">{a.displayName}</span>
-                            {(modelText || effortText) && (
+                            {a.runtimeUnavailable ? (
+                              <span className="member-row-meta">
+                                <span className="member-row-unready">未就绪</span>
+                              </span>
+                            ) : (modelText || effortText) ? (
                               <span className="member-row-meta">
                                 {modelText && (
                                   <span className="member-row-model">{modelText}</span>
@@ -930,7 +952,7 @@ export function SettingsModal({
                                   <span className="member-row-effort">{effortText}</span>
                                 )}
                               </span>
-                            )}
+                            ) : null}
                           </div>
                         </button>
                       );
@@ -985,9 +1007,9 @@ export function SettingsModal({
 
                   {openPop === "add" && (
                     <div className="custom-pop member-add-pop">
-                      <div className="custom-pop-sec">从本机已装 CLI 添加</div>
-                      {installedHarnesses.length > 0 ? (
-                        installedHarnesses.map((h) => (
+                      <div className="custom-pop-sec">已就绪的本机 CLI</div>
+                      {readyInstalledHarnesses.length > 0 ? (
+                        readyInstalledHarnesses.map((h) => (
                           <button
                             key={h.id}
                             type="button"
@@ -1002,8 +1024,32 @@ export function SettingsModal({
                         ))
                       ) : (
                         <div className="custom-pop-empty">
-                          {scanning ? "正在扫描本机 CLI..." : "未检测到已装 CLI"}
+                          {scanning
+                            ? "正在扫描本机 CLI..."
+                            : unauthInstalledHarnesses.length > 0
+                              ? "已装 CLI 均未完成登录或 API 配置"
+                              : "未检测到已装 CLI"}
                         </div>
+                      )}
+
+                      {unauthInstalledHarnesses.length > 0 && (
+                        <>
+                          <div className="custom-pop-div" />
+                          <div className="custom-pop-sec">已安装 · 需配置凭证</div>
+                          {unauthInstalledHarnesses.map((h) => (
+                            <button
+                              key={h.id}
+                              type="button"
+                              className="custom-pop-item"
+                              title={`${h.label}（${h.authDetail || "未登录"}）· 点击添加后可前往账号页配置`}
+                              onClick={() => void handleAddFromHarness(h)}
+                            >
+                              <HarnessGlyph adapter={h.id} size={15} />
+                              <span style={{ flex: 1, opacity: 0.72 }}>{h.label}</span>
+                              <span className="member-ver">{h.authDetail || "未登录"}</span>
+                            </button>
+                          ))}
+                        </>
                       )}
 
                       {missingHarnesses.length > 0 && (
@@ -1040,6 +1086,25 @@ export function SettingsModal({
                     {memberErr && (
                       <div className="msg-error" style={{ marginLeft: 0 }}>
                         {memberErr}
+                      </div>
+                    )}
+
+                    {draft.runtimeUnavailable && (
+                      <div className="member-unready-banner" role="status">
+                        <span className="member-unready-text">
+                          已从默认成员中隐藏：{draft.runtimeUnavailableReason || "未登录或缺少有效凭证"}
+                        </span>
+                        <button
+                          type="button"
+                          className="member-unready-action"
+                          onClick={() => {
+                            flushPendingMemberSave();
+                            setAccountsFocusAdapter(draft.adapter);
+                            setTab("accounts");
+                          }}
+                        >
+                          去配置
+                        </button>
                       </div>
                     )}
 

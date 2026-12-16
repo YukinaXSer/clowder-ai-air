@@ -8,7 +8,7 @@ import {
   Upload,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api, type Agent, type DetectedHarness, type Project, type Topic, type Work } from "../lib/api";
+import { api, isAgentReady, type Agent, type DetectedHarness, type Project, type Topic, type Work } from "../lib/api";
 import {
   resolveInitialNewTopicLeadAgentId,
   resolveInitialNewTopicProjectId,
@@ -99,8 +99,13 @@ export function NewTopicDraft({
       if (onAgentsChanged) {
         await onAgentsChanged();
       }
-      if (res.created.length === 0 && res.agents.length === 0) {
-        setCliScanNote("暂未检测到本机 CLI，安装 Claude Code / Codex / DeepSeek (dsh) 等后再试");
+      if (res.created.length === 0 && res.agents.filter((a) => isAgentReady(a)).length === 0) {
+        const skipped = res.skippedUnauthenticated ?? [];
+        if (skipped.length > 0) {
+          setCliScanNote(`检测到 ${skipped.length} 个本机 CLI 但尚未登录或缺少有效 API Key，请在「设置 → 账号」配置后再试`);
+        } else {
+          setCliScanNote("暂未检测到本机 CLI，安装并登录 Claude Code / Codex / DeepSeek (dsh) 等后再试");
+        }
       }
     } catch (e) {
       setCliScanNote(e instanceof Error ? e.message : String(e));
@@ -136,6 +141,11 @@ export function NewTopicDraft({
   const recentProjectIds = useMemo(
     () => resolveRecentProjectIds(projects, topics, 3),
     [projects, topics],
+  );
+  const readyAgents = useMemo(() => agents.filter((a) => isAgentReady(a)), [agents]);
+  const unauthInstalledCount = useMemo(
+    () => harnesses.filter((h) => h.installed && h.authStatus === "logged_out").length,
+    [harnesses],
   );
   const agentMap = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
   const recentWorks = useMemo(() => pickRecentWorks(works, 3), [works]);
@@ -179,12 +189,19 @@ export function NewTopicDraft({
         <div className="draft-stage-inner">
           <h1 className="draft-heading">{styleCopy.draftHeading}</h1>
 
-          {agents.length === 0 && (
+          {readyAgents.length === 0 && (
             <div className="draft-no-agents-bar" role="status">
               <div className="draft-no-agents-copy">
-                <div className="draft-no-agents-title">尚未检测到本机 AI CLI</div>
+                <div className="draft-no-agents-title">
+                  {unauthInstalledCount > 0 || agents.length > 0
+                    ? "尚无已就绪的 AI 成员"
+                    : "尚未检测到本机 AI CLI"}
+                </div>
                 <div className="draft-no-agents-sub">
-                  {cliScanNote || "安装 Claude Code、Codex、DeepSeek (dsh) 等任意 CLI 后，点右侧即可自动预置团队成员"}
+                  {cliScanNote ||
+                    (unauthInstalledCount > 0 || agents.length > 0
+                      ? "已检测到本机 CLI，但尚未登录或未配置有效 API Key / 订阅；完成配置后即可自动上场"
+                      : "安装并登录 Claude Code、Codex、DeepSeek (dsh) 等任意 CLI 后，点右侧即可自动预置团队成员")}
                 </div>
               </div>
               <div className="draft-no-agents-actions">
