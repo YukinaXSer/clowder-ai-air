@@ -305,6 +305,7 @@
   cursor: text;
   transition: background 100ms ease;
   max-height: min(260px, 42vh);
+  overflow-x: hidden;
   overflow-y: auto;
   display: block;
 }

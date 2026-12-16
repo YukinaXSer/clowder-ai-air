@@ -23,6 +23,9 @@ interface LeadRosterProps {
 }
 
 const MAX_INLINE_OTHERS = 5;
+const isMac =
+  typeof navigator !== "undefined" &&
+  /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 
 /**
  * Scheme B direct member-avatar roster for topic coordinator ("统筹"):
@@ -428,7 +431,15 @@ export function LeadRoster({
             <div className="endless-goal-body">
               <div className="endless-goal-label-row">
                 <span className="endless-goal-label">本话题唯一目标</span>
-                <span className={`endless-goal-badge is-${goalBadge.kind}`}>
+                <span
+                  className={
+                    goalBadge.kind === "human"
+                      ? "endless-goal-badge is-human"
+                      : goalBadge.kind === "agent"
+                        ? "endless-goal-badge is-agent"
+                        : "endless-goal-badge is-empty"
+                  }
+                >
                   {goalBadge.kind === "human" && <Lock size={10.5} strokeWidth={2.2} />}
                   {goalBadge.label}
                 </span>
@@ -454,7 +465,9 @@ export function LeadRoster({
                   {goalError && <div className="endless-goal-err">{goalError}</div>}
                   <div className="endless-goal-actions">
                     <span className="endless-goal-foot">
-                      {goalDraft.trim() ? "保存后锁定为你的口径 · ⌘↵" : "留空保存将由统筹重新起草"}
+                      {goalDraft.trim()
+                        ? `保存后锁定为你的口径 · ${isMac ? "⌘↵" : "Ctrl+↵"}`
+                        : "留空保存将由统筹重新起草"}
                     </span>
                     <div className="endless-goal-btn-row">
                       <button
