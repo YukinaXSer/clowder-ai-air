@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 type rpcResponse struct {
@@ -263,6 +264,36 @@ func (c *jsonrpcConn) ReplyError(id json.RawMessage, code int, message string) e
 
 func (c *jsonrpcConn) WaitReader() {
 	<-c.readerDone
+}
+
+// WaitReaderTimeout waits for the stdout reader loop and process wait to finish
+// up to d, returning true if it drained before the deadline.
+func (c *jsonrpcConn) WaitReaderTimeout(d time.Duration) bool {
+	if d <= 0 {
+		select {
+		case <-c.readerDone:
+			return true
+		default:
+			return false
+		}
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-c.readerDone:
+		return true
+	case <-timer.C:
+		return false
+	}
+}
+
+// Kill immediately terminates the underlying child process tree (and Windows Job
+// Object when attached) without waiting for graceful shutdown.
+func (c *jsonrpcConn) Kill() {
+	if c == nil || c.proc == nil {
+		return
+	}
+	c.proc.killNow()
 }
 
 func (c *jsonrpcConn) StderrTail() string {

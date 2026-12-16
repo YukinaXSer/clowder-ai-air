@@ -179,16 +179,10 @@ func (h *acpRunHandle) startInitialPrompt(fullPrompt string) {
 }
 
 func (h *acpRunHandle) awaitPrompt(ch <-chan rpcResponse, cleanup func()) {
-	var res rpcResponse
+	res := <-ch
 	var callErr error
-	select {
-	case res = <-ch:
-		if res.Err != "" {
-			callErr = fmt.Errorf("%s", res.Err)
-		}
-	case <-h.ctx.Done():
-		cleanup()
-		callErr = h.ctx.Err()
+	if res.Err != "" {
+		callErr = fmt.Errorf("%s", res.Err)
 	}
 
 	if callErr == nil && len(res.Result) > 0 {
@@ -210,6 +204,7 @@ func (h *acpRunHandle) awaitPrompt(ch <-chan rpcResponse, cleanup func()) {
 		close(h.allDone)
 	}
 	h.mu.Unlock()
+	_ = cleanup
 }
 
 func (r *ACPRunner) resolveCmd(req RunRequest) (string, []string, map[string]string, error) {
@@ -270,6 +265,9 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) 
 	)
 
 	emit := func(ev Event) {
+		if ctx.Err() != nil {
+			return
+		}
 		if ev.Kind == EventError {
 			sawError.Store(true)
 		}
@@ -278,12 +276,24 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) 
 		case <-ctx.Done():
 		}
 	}
+	emitFinal := func(ev Event) {
+		if ev.Kind == EventError {
+			sawError.Store(true)
+		}
+		timer := time.NewTimer(time.Second)
+		defer timer.Stop()
+		select {
+		case eventsCh <- ev:
+		case <-timer.C:
+		}
+	}
 
 	parser := &acpEventParser{
 		emittedTools: map[string]string{},
 	}
 
-	conn, err := startJSONRPCConn(ctx, bin, args, cwd, env, nil, jsonrpcHandlers{
+	procCtx, procCancel := context.WithCancel(context.Background())
+	conn, err := startJSONRPCConn(procCtx, bin, args, cwd, env, nil, jsonrpcHandlers{
 		OnServerRequest: func(id json.RawMessage, method string, params json.RawMessage) {
 			c := connRef.Load()
 			if c == nil {
@@ -303,8 +313,9 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) 
 			if method != "session/update" {
 				return false
 			}
-			if !readyForUpdates.Load() {
-				// Ignore historical replay notifications emitted during session/load before prompt starts.
+			if ctx.Err() != nil || !readyForUpdates.Load() {
+				// Ignore historical replay notifications emitted during session/load before prompt starts,
+				// and drop trailing notifications once the turn has been cancelled.
 				return false
 			}
 			sessionMu.RLock()
@@ -318,9 +329,16 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) 
 		},
 	})
 	if err != nil {
+		procCancel()
 		return nil, err
 	}
 	connRef.Store(conn)
+	abortConn := func() {
+		conn.Close()
+		procCancel()
+		conn.Kill()
+		conn.WaitReaderTimeout(2 * time.Second)
+	}
 
 	// 1. Handshake: initialize.
 	initTimeout := r.InitTimeout
@@ -338,8 +356,7 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) 
 	})
 	initCancel()
 	if err != nil {
-		conn.Close()
-		conn.WaitReader()
+		abortConn()
 		return nil, fmt.Errorf("acp initialize: %w", err)
 	}
 
@@ -385,8 +402,7 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) 
 		raw, loadErr := conn.Call(sessCtx, method, loadParams)
 		sessCancel()
 		if loadErr != nil {
-			conn.Close()
-			conn.WaitReader()
+			abortConn()
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
@@ -410,15 +426,13 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) 
 		raw, newErr := conn.Call(sessCtx, "session/new", newParams)
 		sessCancel()
 		if newErr != nil {
-			conn.Close()
-			conn.WaitReader()
+			abortConn()
 			return nil, fmt.Errorf("acp session/new: %w", newErr)
 		}
 		_ = json.Unmarshal(raw, &meta)
 	}
 	if strings.TrimSpace(meta.SessionID) == "" {
-		conn.Close()
-		conn.WaitReader()
+		abortConn()
 		return nil, fmt.Errorf("acp session missing sessionId")
 	}
 
@@ -434,6 +448,10 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) 
 	cfgCtx, cfgCancel := context.WithTimeout(ctx, 10*time.Second)
 	normalizedModel := applyACPSessionOptions(cfgCtx, conn, meta, r.Mode, reqModel, req.ReasoningEffort, r.ConfigOptions)
 	cfgCancel()
+	if ctx.Err() != nil {
+		abortConn()
+		return nil, ctx.Err()
+	}
 
 	resolvedModel := normalizedModel
 	if resolvedModel == "" && meta.Models != nil {
@@ -469,40 +487,53 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) 
 
 	go func() {
 		defer close(eventsCh)
+		defer procCancel()
 
-		cancelDone := make(chan struct{})
-		go func() {
+		select {
+		case <-handle.allDone:
+			sawPromptDone.Store(true)
+			conn.Close()
+			if !conn.WaitReaderTimeout(500 * time.Millisecond) {
+				procCancel()
+				conn.Kill()
+				conn.WaitReaderTimeout(2 * time.Second)
+			}
+
+			handle.mu.Lock()
+			promptErr := handle.firstErr
+			handle.mu.Unlock()
+
+			if ctx.Err() != nil {
+				emitFinal(Event{Kind: EventError, Err: "已取消执行"})
+				emitFinal(Event{Kind: EventDone})
+				return
+			}
+			if promptErr != nil && !sawError.Load() {
+				msg := promptErr.Error()
+				if tail := filterACPErrorStderr(conn.StderrTail()); tail != "" && !strings.Contains(msg, tail) {
+					msg = fmt.Sprintf("%s: %s", msg, tail)
+				}
+				emitFinal(Event{Kind: EventError, Err: msg})
+			}
+			emitFinal(Event{Kind: EventDone})
+
+		case <-ctx.Done():
+			// Send ACP session/cancel while stdin is still open so compliant CLIs can
+			// abort active turns and child tools cleanly before process tree termination.
+			_ = conn.Notify("session/cancel", map[string]any{"sessionId": meta.SessionID})
+
+			cancelGrace := time.NewTimer(600 * time.Millisecond)
 			select {
-			case <-ctx.Done():
-				_ = conn.Notify("session/cancel", map[string]any{"sessionId": meta.SessionID})
-				conn.Close()
-			case <-cancelDone:
+			case <-handle.allDone:
+				cancelGrace.Stop()
+			case <-cancelGrace.C:
 			}
-		}()
 
-		<-handle.allDone
-		sawPromptDone.Store(true)
-		close(cancelDone)
-		conn.Close()
-		conn.WaitReader()
-
-		handle.mu.Lock()
-		promptErr := handle.firstErr
-		handle.mu.Unlock()
-
-		if ctx.Err() != nil {
-			emit(Event{Kind: EventError, Err: "已取消执行"})
-			emit(Event{Kind: EventDone})
-			return
+			sawPromptDone.Store(true)
+			abortConn()
+			emitFinal(Event{Kind: EventError, Err: "已取消执行"})
+			emitFinal(Event{Kind: EventDone})
 		}
-		if promptErr != nil && !sawError.Load() {
-			msg := promptErr.Error()
-			if tail := filterACPErrorStderr(conn.StderrTail()); tail != "" && !strings.Contains(msg, tail) {
-				msg = fmt.Sprintf("%s: %s", msg, tail)
-			}
-			emit(Event{Kind: EventError, Err: msg})
-		}
-		emit(Event{Kind: EventDone})
 	}()
 
 	if supportsMidTurn {

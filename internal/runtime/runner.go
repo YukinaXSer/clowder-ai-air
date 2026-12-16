@@ -316,6 +316,7 @@ type lineHandler func(line []byte, emit func(Event))
 
 type managedProcess struct {
 	cmd        *exec.Cmd
+	guard      *processGuard
 	stdin      io.WriteCloser
 	stdout     io.ReadCloser
 	stderrTail *tailBuffer
@@ -374,18 +375,20 @@ func startManagedProcess(
 		return nil, fmt.Errorf("start %s: %w", binary, err)
 	}
 
+	guard := attachProcessGuard(cmd)
 	doneProc := make(chan struct{})
 	// Watch context cancellation and tear down the child process tree cleanly.
 	go func() {
 		select {
 		case <-ctx.Done():
-			terminateProcessTree(cmd, killGraceDelay, doneProc)
+			guard.Terminate(cmd, killGraceDelay, doneProc)
 		case <-doneProc:
 		}
 	}()
 
 	return &managedProcess{
 		cmd:        cmd,
+		guard:      guard,
 		stdin:      stdin,
 		stdout:     stdout,
 		stderrTail: stderrTail,
@@ -394,8 +397,16 @@ func startManagedProcess(
 	}, nil
 }
 
+func (p *managedProcess) killNow() {
+	if p == nil {
+		return
+	}
+	p.guard.KillNow(p.cmd)
+}
+
 func (p *managedProcess) waitAndFinish() error {
 	err := p.cmd.Wait()
+	p.guard.Close()
 	close(p.doneProc)
 	if p.cleanup != nil {
 		p.cleanup()

@@ -12,6 +12,22 @@ func configureProcessGroup(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 }
 
+type processGuard struct{}
+
+func attachProcessGuard(*exec.Cmd) *processGuard {
+	return &processGuard{}
+}
+
+func (g *processGuard) Terminate(cmd *exec.Cmd, grace time.Duration, done <-chan struct{}) {
+	terminateProcessTree(cmd, grace, done)
+}
+
+func (g *processGuard) KillNow(cmd *exec.Cmd) {
+	killProcessTreeNow(cmd)
+}
+
+func (g *processGuard) Close() {}
+
 func terminateProcessTree(cmd *exec.Cmd, grace time.Duration, done <-chan struct{}) {
 	if cmd == nil || cmd.Process == nil {
 		return
