@@ -60,12 +60,38 @@ type QuotaCard struct {
 }
 
 type QuotasResponse struct {
-	Cards     []QuotaCard `json:"cards"`
-	Days      int         `json:"days"`
-	FetchedAt time.Time   `json:"fetchedAt"`
+	Cards      []QuotaCard `json:"cards"`
+	Days       int         `json:"days"`
+	FetchedAt  time.Time   `json:"fetchedAt"`
+	Refreshing bool        `json:"refreshing,omitempty"`
 }
 
-// QuotaService probes local CLI subscription quotas with TTL caching and SQLite history persistence.
+const (
+	settingsKeyQuotaCache      = "usage_quotas_cache_v1"
+	defaultQuotaTTL            = 5 * time.Minute
+	defaultQuotaBgInitDelay    = 3 * time.Second
+	defaultQuotaBgInterval     = 5 * time.Minute
+	defaultQuotaBgProbeTimeout = 60 * time.Second
+)
+
+type persistedQuotaEntry struct {
+	Card     QuotaCard `json:"card"`
+	CachedAt time.Time `json:"cachedAt"`
+}
+
+type persistedQuotaCache struct {
+	Entries     map[string]persistedQuotaEntry `json:"entries"`
+	LastSweepAt time.Time                      `json:"lastSweepAt,omitempty"`
+}
+
+type quotaProbeCall struct {
+	done    chan struct{}
+	card    QuotaCard
+	present bool
+}
+
+// QuotaService probes local CLI subscription quotas with persistent SQLite caching,
+// stale-while-revalidate reads, periodic background refresh, and history persistence.
 type QuotaService struct {
 	store      *store.Store
 	httpClient *http.Client
@@ -74,9 +100,24 @@ type QuotaService struct {
 	mu              sync.Mutex
 	cached          map[string]QuotaCard
 	cachedAt        map[string]time.Time
+	lastSweepAt     time.Time
+	inFlight        map[string]*quotaProbeCall
+	bgRefreshing    bool
+	onUpdated       func(QuotasResponse)
 	claudePassive   []QuotaWindow
 	claudePassiveAt time.Time
 	claudeOverage   *bool
+
+	bgMu        sync.Mutex
+	bgStarted   bool
+	bgCancel    context.CancelFunc
+	bgInitDelay time.Duration
+	bgInterval  time.Duration
+	bgWG        sync.WaitGroup
+
+	lifeCtx    context.Context
+	lifeCancel context.CancelFunc
+	asyncWG    sync.WaitGroup
 
 	// Overridable hooks for deterministic unit tests.
 	codexBaseURL    string
@@ -103,14 +144,20 @@ type QuotaService struct {
 }
 
 func NewQuotaService(st *store.Store) *QuotaService {
-	return &QuotaService{
+	lifeCtx, lifeCancel := context.WithCancel(context.Background())
+	qs := &QuotaService{
 		store: st,
 		httpClient: &http.Client{
 			Timeout: 12 * time.Second,
 		},
-		ttl:             5 * time.Minute,
+		ttl:             defaultQuotaTTL,
 		cached:          map[string]QuotaCard{},
 		cachedAt:        map[string]time.Time{},
+		inFlight:        map[string]*quotaProbeCall{},
+		bgInitDelay:     defaultQuotaBgInitDelay,
+		bgInterval:      defaultQuotaBgInterval,
+		lifeCtx:         lifeCtx,
+		lifeCancel:      lifeCancel,
 		codexBaseURL:    "https://chatgpt.com/backend-api",
 		zaiCNBaseURL:    "https://open.bigmodel.cn",
 		zaiGlobalURL:    "https://api.z.ai",
@@ -132,6 +179,253 @@ func NewQuotaService(st *store.Store) *QuotaService {
 		runCmdFn:        runCommandDefault,
 		lookPathFn:      defaultLookPath,
 	}
+	qs.loadCacheFromStore()
+	return qs
+}
+
+// SetOnUpdated registers a callback invoked after cached quota cards are refreshed.
+func (qs *QuotaService) SetOnUpdated(fn func(QuotasResponse)) {
+	qs.mu.Lock()
+	qs.onUpdated = fn
+	qs.mu.Unlock()
+}
+
+// StartBackgroundRefresh launches the periodic background quota warmer and refresher.
+// Calling StartBackgroundRefresh more than once is a no-op until StopBackgroundRefresh is called.
+func (qs *QuotaService) StartBackgroundRefresh() {
+	if qs == nil {
+		return
+	}
+	qs.bgMu.Lock()
+	if qs.bgStarted {
+		qs.bgMu.Unlock()
+		return
+	}
+	ctx, cancel := context.WithCancel(qs.lifeCtx)
+	qs.bgStarted = true
+	qs.bgCancel = cancel
+	initDelay := qs.bgInitDelay
+	interval := qs.bgInterval
+	if interval <= 0 {
+		interval = defaultQuotaBgInterval
+	}
+	qs.bgMu.Unlock()
+
+	qs.bgWG.Add(1)
+	go func() {
+		defer qs.bgWG.Done()
+		if initDelay > 0 {
+			timer := time.NewTimer(initDelay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+		}
+		qs.runBackgroundCycle(ctx, false)
+
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				qs.runBackgroundCycle(ctx, false)
+			}
+		}
+	}()
+}
+
+// StopBackgroundRefresh halts the periodic background refresh loop (called on drain or shutdown).
+func (qs *QuotaService) StopBackgroundRefresh() {
+	if qs == nil {
+		return
+	}
+	qs.bgMu.Lock()
+	if !qs.bgStarted {
+		qs.bgMu.Unlock()
+		return
+	}
+	qs.bgStarted = false
+	cancel := qs.bgCancel
+	qs.bgCancel = nil
+	qs.bgMu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	qs.bgWG.Wait()
+}
+
+// Close stops background polling and cancels any in-flight async revalidation goroutines.
+func (qs *QuotaService) Close() {
+	if qs == nil {
+		return
+	}
+	qs.StopBackgroundRefresh()
+	if qs.lifeCancel != nil {
+		qs.lifeCancel()
+	}
+	qs.asyncWG.Wait()
+}
+
+// TriggerBackgroundRefresh kicks off a non-blocking refresh in the background for either all
+// providers (onlyProvider == "") or a specific provider/alias (e.g. after switching accounts).
+func (qs *QuotaService) TriggerBackgroundRefresh(onlyProvider string, force bool) {
+	if qs == nil {
+		return
+	}
+	onlyProvider = strings.TrimSpace(onlyProvider)
+	qs.mu.Lock()
+	if qs.lifeCtx.Err() != nil {
+		qs.mu.Unlock()
+		return
+	}
+	if qs.bgRefreshing && onlyProvider == "" && !force {
+		qs.mu.Unlock()
+		return
+	}
+	if onlyProvider == "" {
+		qs.bgRefreshing = true
+	}
+	qs.mu.Unlock()
+
+	qs.asyncWG.Add(1)
+	go func() {
+		defer qs.asyncWG.Done()
+		defer func() {
+			if onlyProvider == "" {
+				qs.mu.Lock()
+				qs.bgRefreshing = false
+				qs.mu.Unlock()
+			}
+		}()
+		ctx, cancel := context.WithTimeout(qs.lifeCtx, defaultQuotaBgProbeTimeout)
+		defer cancel()
+		qs.refreshSync(ctx, force, onlyProvider, 0)
+	}()
+}
+
+func (qs *QuotaService) runBackgroundCycle(parent context.Context, force bool) {
+	now := time.Now().UTC()
+	qs.mu.Lock()
+	if !force && !qs.needsRefreshLocked("", now) {
+		qs.mu.Unlock()
+		return
+	}
+	if qs.bgRefreshing {
+		qs.mu.Unlock()
+		return
+	}
+	qs.bgRefreshing = true
+	qs.mu.Unlock()
+
+	defer func() {
+		qs.mu.Lock()
+		qs.bgRefreshing = false
+		qs.mu.Unlock()
+	}()
+
+	ctx, cancel := context.WithTimeout(parent, defaultQuotaBgProbeTimeout)
+	defer cancel()
+	qs.refreshSync(ctx, force, "", 0)
+}
+
+func (qs *QuotaService) loadCacheFromStore() {
+	if qs.store == nil {
+		return
+	}
+	raw, err := qs.store.GetSetting(context.Background(), settingsKeyQuotaCache)
+	if err != nil || strings.TrimSpace(raw) == "" {
+		return
+	}
+	var persisted persistedQuotaCache
+	if err := json.Unmarshal([]byte(raw), &persisted); err != nil {
+		return
+	}
+	allowed := map[string]bool{}
+	for _, sp := range directQuotaSpecs() {
+		allowed[sp.ProviderID] = true
+	}
+	qs.mu.Lock()
+	defer qs.mu.Unlock()
+	for prov, entry := range persisted.Entries {
+		if !allowed[prov] || entry.Card.Provider == "" {
+			continue
+		}
+		// Never restore pure error-only cards across restarts.
+		if entry.Card.Error != "" && len(entry.Card.Windows) == 0 && entry.Card.Balance == "" {
+			continue
+		}
+		qs.cached[prov] = entry.Card
+		if !entry.CachedAt.IsZero() {
+			qs.cachedAt[prov] = entry.CachedAt.UTC()
+		} else if entry.Card.ReadAt != nil {
+			qs.cachedAt[prov] = entry.Card.ReadAt.UTC()
+		}
+	}
+	if !persisted.LastSweepAt.IsZero() {
+		qs.lastSweepAt = persisted.LastSweepAt.UTC()
+	}
+}
+
+func (qs *QuotaService) snapshotPersistLocked() persistedQuotaCache {
+	entries := make(map[string]persistedQuotaEntry, len(qs.cached))
+	for prov, card := range qs.cached {
+		// Skip pure error cards with no usable quota data.
+		if card.Error != "" && len(card.Windows) == 0 && card.Balance == "" {
+			continue
+		}
+		clean := card
+		if clean.Error != "" && (len(clean.Windows) > 0 || clean.Balance != "") {
+			// Keep usable quota readings in disk cache without persisting transient error banners.
+			clean.Error = ""
+		}
+		if len(clean.Windows) > 0 {
+			ws := make([]QuotaWindow, len(clean.Windows))
+			for i, w := range clean.Windows {
+				w.History = nil
+				ws[i] = w
+			}
+			clean.Windows = ws
+		}
+		entries[prov] = persistedQuotaEntry{
+			Card:     clean,
+			CachedAt: qs.cachedAt[prov],
+		}
+	}
+	return persistedQuotaCache{
+		Entries:     entries,
+		LastSweepAt: qs.lastSweepAt,
+	}
+}
+
+func (qs *QuotaService) persistCache(snap persistedQuotaCache) {
+	if qs.store == nil {
+		return
+	}
+	raw, err := json.Marshal(snap)
+	if err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_ = qs.store.SetSetting(ctx, settingsKeyQuotaCache, string(raw))
+}
+
+func (qs *QuotaService) emitUpdated(now time.Time) {
+	qs.mu.Lock()
+	fn := qs.onUpdated
+	if fn == nil {
+		qs.mu.Unlock()
+		return
+	}
+	resp := qs.buildCachedResponseLocked(now, 0)
+	resp.Refreshing = false
+	qs.mu.Unlock()
+	fn(resp)
 }
 
 func defaultLookPath(file string) (string, error) {
@@ -171,7 +465,8 @@ func (qs *QuotaService) ObserveClaudeRateLimit(info clowderruntime.ClaudeRateLim
 	}
 
 	qs.mu.Lock()
-	defer qs.mu.Unlock()
+	var persistSnap *persistedQuotaCache
+	updatedCard := false
 	if info.IsUsingOverage != nil {
 		v := *info.IsUsingOverage
 		qs.claudeOverage = &v
@@ -189,7 +484,18 @@ func (qs *QuotaService) ObserveClaudeRateLimit(info clowderruntime.ClaudeRateLim
 			tNow := now
 			card.ReadAt = &tNow
 			qs.cached["claude"] = card
+			qs.cachedAt["claude"] = now
+			snap := qs.snapshotPersistLocked()
+			persistSnap = &snap
+			updatedCard = true
 		}
+	}
+	qs.mu.Unlock()
+	if persistSnap != nil {
+		qs.persistCache(*persistSnap)
+	}
+	if updatedCard {
+		qs.emitUpdated(now)
 	}
 }
 
@@ -310,7 +616,11 @@ func (qs *QuotaService) InvalidateProvider(provider string) {
 		return
 	}
 	qs.mu.Lock()
+	changed := false
 	for _, prov := range targets {
+		if _, ok := qs.cached[prov]; ok {
+			changed = true
+		}
 		delete(qs.cached, prov)
 		delete(qs.cachedAt, prov)
 		if prov == "claude" {
@@ -319,36 +629,145 @@ func (qs *QuotaService) InvalidateProvider(provider string) {
 			qs.claudeOverage = nil
 		}
 	}
+	if changed {
+		qs.lastSweepAt = time.Time{}
+	}
+	snap := qs.snapshotPersistLocked()
 	qs.mu.Unlock()
+	if changed {
+		qs.persistCache(snap)
+	}
 }
 
 // GetQuotas returns all detected local subscription quota cards with history curves attached.
+// When forceRefresh is false and cached data is available, GetQuotas returns cached cards
+// immediately (stale-while-revalidate) and refreshes expired providers asynchronously.
 func (qs *QuotaService) GetQuotas(ctx context.Context, forceRefresh bool, onlyProvider string, historyDays int) QuotasResponse {
+	historyDays = clampHistoryDays(historyDays)
+	onlyProvider = strings.TrimSpace(onlyProvider)
+	now := time.Now().UTC()
+
+	if !forceRefresh {
+		qs.mu.Lock()
+		hasCached := len(qs.cached) > 0
+		stale := qs.needsRefreshLocked(onlyProvider, now)
+		recentlySweptEmpty := !hasCached && onlyProvider == "" && !qs.lastSweepAt.IsZero() && now.Sub(qs.lastSweepAt) < qs.ttl
+		if hasCached || recentlySweptEmpty {
+			resp := qs.buildCachedResponseLocked(now, historyDays)
+			if stale {
+				resp.Refreshing = true
+			}
+			qs.mu.Unlock()
+			if stale {
+				qs.TriggerBackgroundRefresh(onlyProvider, false)
+			}
+			qs.attachHistoryIfNeeded(ctx, resp.Cards, historyDays, now)
+			return resp
+		}
+		qs.mu.Unlock()
+	}
+
+	return qs.refreshSync(ctx, forceRefresh, onlyProvider, historyDays)
+}
+
+func clampHistoryDays(historyDays int) int {
 	if historyDays < 0 {
-		historyDays = 0
+		return 0
 	}
 	if historyDays > 60 {
-		historyDays = 60
+		return 60
 	}
+	return historyDays
+}
+
+func (qs *QuotaService) needsRefreshLocked(onlyProvider string, now time.Time) bool {
+	if onlyProvider != "" {
+		sp, ok := findDirectQuotaSpec(onlyProvider)
+		if !ok {
+			return false
+		}
+		at, cached := qs.cachedAt[sp.ProviderID]
+		return !cached || at.IsZero() || now.Sub(at) >= qs.ttl
+	}
+	if qs.lastSweepAt.IsZero() || now.Sub(qs.lastSweepAt) >= qs.ttl {
+		return true
+	}
+	for prov := range qs.cached {
+		at := qs.cachedAt[prov]
+		if at.IsZero() || now.Sub(at) >= qs.ttl {
+			return true
+		}
+	}
+	return false
+}
+
+func (qs *QuotaService) buildCachedResponseLocked(now time.Time, historyDays int) QuotasResponse {
+	specs := directQuotaSpecs()
+	cards := make([]QuotaCard, 0, len(qs.cached))
+	for _, sp := range specs {
+		card, ok := qs.cached[sp.ProviderID]
+		if !ok {
+			continue
+		}
+		cards = append(cards, adjustElapsedWindows(card, now))
+	}
+	return QuotasResponse{
+		Cards:      cards,
+		Days:       historyDays,
+		FetchedAt:  now,
+		Refreshing: qs.bgRefreshing,
+	}
+}
+
+func (qs *QuotaService) attachHistoryIfNeeded(ctx context.Context, cards []QuotaCard, historyDays int, now time.Time) {
+	if historyDays > 0 && qs.store != nil && len(cards) > 0 {
+		since := now.AddDate(0, 0, -historyDays)
+		if snaps, err := qs.store.ListQuotaSnapshots(ctx, since); err == nil && len(snaps) > 0 {
+			attachHistory(cards, snaps)
+		}
+	}
+}
+
+func (qs *QuotaService) refreshSync(ctx context.Context, forceRefresh bool, onlyProvider string, historyDays int) QuotasResponse {
 	now := time.Now().UTC()
+	onlyKey := strings.ToLower(strings.TrimSpace(onlyProvider))
 
 	specs := directQuotaSpecs()
 	var wg sync.WaitGroup
 	results := make([]*QuotaCard, len(specs))
+	changedFlags := make([]bool, len(specs))
 
 	for i, sp := range specs {
 		i, sp := i, sp
+		if onlyKey != "" && !matchesQuotaKey(sp, onlyKey) {
+			// Single-provider refresh: serve other providers straight from cache without blocking.
+			qs.mu.Lock()
+			if card, ok := qs.cached[sp.ProviderID]; ok {
+				adj := adjustElapsedWindows(card, now)
+				results[i] = &adj
+			}
+			qs.mu.Unlock()
+			continue
+		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			force := forceRefresh && (onlyProvider == "" || matchesQuotaKey(sp, strings.ToLower(strings.TrimSpace(onlyProvider))))
-			card, present := qs.fetchOne(ctx, sp, force, now)
+			card, present, changed := qs.fetchOne(ctx, sp, forceRefresh, now)
 			if present {
 				results[i] = &card
 			}
+			changedFlags[i] = changed
 		}()
 	}
 	wg.Wait()
+
+	anyChanged := false
+	for _, ch := range changedFlags {
+		if ch {
+			anyChanged = true
+			break
+		}
+	}
 
 	cards := make([]QuotaCard, 0, len(specs))
 	for _, c := range results {
@@ -357,12 +776,29 @@ func (qs *QuotaService) GetQuotas(ctx context.Context, forceRefresh bool, onlyPr
 		}
 	}
 
-	if historyDays > 0 && qs.store != nil && len(cards) > 0 {
-		since := now.AddDate(0, 0, -historyDays)
-		if snaps, err := qs.store.ListQuotaSnapshots(ctx, since); err == nil && len(snaps) > 0 {
-			attachHistory(cards, snaps)
+	shouldPersist := false
+	var persistSnap persistedQuotaCache
+	if ctx.Err() == nil {
+		qs.mu.Lock()
+		if onlyKey == "" {
+			qs.lastSweepAt = now
+			shouldPersist = true
+		} else if anyChanged {
+			shouldPersist = true
 		}
+		if shouldPersist {
+			persistSnap = qs.snapshotPersistLocked()
+		}
+		qs.mu.Unlock()
 	}
+	if shouldPersist {
+		qs.persistCache(persistSnap)
+	}
+	if (anyChanged || onlyKey == "") && ctx.Err() == nil {
+		qs.emitUpdated(now)
+	}
+
+	qs.attachHistoryIfNeeded(ctx, cards, historyDays, now)
 
 	return QuotasResponse{
 		Cards:     cards,
@@ -371,24 +807,84 @@ func (qs *QuotaService) GetQuotas(ctx context.Context, forceRefresh bool, onlyPr
 	}
 }
 
-func (qs *QuotaService) fetchOne(ctx context.Context, sp QuotaSpec, force bool, now time.Time) (QuotaCard, bool) {
+func (qs *QuotaService) fetchOne(ctx context.Context, sp QuotaSpec, force bool, now time.Time) (QuotaCard, bool, bool) {
 	prov := sp.ProviderID
 	if !force {
 		qs.mu.Lock()
 		card, ok := qs.cached[prov]
 		at := qs.cachedAt[prov]
 		qs.mu.Unlock()
-		if ok && now.Sub(at) < qs.ttl {
-			return adjustElapsedWindows(card, now), true
+		if ok && !at.IsZero() && now.Sub(at) < qs.ttl {
+			return adjustElapsedWindows(card, now), true, false
 		}
 	}
 
 	if sp.Probe == nil {
-		return QuotaCard{}, false
+		return QuotaCard{}, false, false
 	}
-	card, present := sp.Probe(qs, ctx, now)
+
+	// Deduplicate concurrent probes for the same provider so background refresh and UI clicks
+	// never spawn redundant CLI processes or API calls.
+	qs.mu.Lock()
+	if call, ok := qs.inFlight[prov]; ok {
+		qs.mu.Unlock()
+		select {
+		case <-call.done:
+			if !call.present {
+				return QuotaCard{}, false, false
+			}
+			return adjustElapsedWindows(call.card, now), true, false
+		case <-ctx.Done():
+			qs.mu.Lock()
+			card, had := qs.cached[prov]
+			qs.mu.Unlock()
+			if had {
+				return adjustElapsedWindows(card, now), true, false
+			}
+			return QuotaCard{}, false, false
+		}
+	}
+	call := &quotaProbeCall{done: make(chan struct{})}
+	qs.inFlight[prov] = call
+	qs.mu.Unlock()
+
+	var (
+		card    QuotaCard
+		present bool
+		changed bool
+	)
+	defer func() {
+		call.card = card
+		call.present = present
+		qs.mu.Lock()
+		delete(qs.inFlight, prov)
+		qs.mu.Unlock()
+		close(call.done)
+	}()
+
+	card, present = sp.Probe(qs, ctx, now)
+	if ctx.Err() != nil {
+		qs.mu.Lock()
+		prev, had := qs.cached[prov]
+		qs.mu.Unlock()
+		if had {
+			card = prev
+			present = true
+			return adjustElapsedWindows(prev, now), true, false
+		}
+		present = false
+		return QuotaCard{}, false, false
+	}
+
 	if !present {
-		return QuotaCard{}, false
+		qs.mu.Lock()
+		if _, had := qs.cached[prov]; had {
+			delete(qs.cached, prov)
+			delete(qs.cachedAt, prov)
+			changed = true
+		}
+		qs.mu.Unlock()
+		return QuotaCard{}, false, changed
 	}
 
 	// Keep previous good windows on transient error so UI never blanks out.
@@ -397,10 +893,13 @@ func (qs *QuotaService) fetchOne(ctx context.Context, sp QuotaSpec, force bool, 
 	if card.Error != "" && hadPrev && len(prev.Windows) > 0 && len(card.Windows) == 0 {
 		prev.Error = card.Error
 		card = prev
+		qs.cached[prov] = prev
+		qs.cachedAt[prov] = now
 	} else {
 		qs.cached[prov] = card
 		qs.cachedAt[prov] = now
 	}
+	changed = true
 	qs.mu.Unlock()
 
 	if card.Error == "" && qs.store != nil {
@@ -423,7 +922,7 @@ func (qs *QuotaService) fetchOne(ctx context.Context, sp QuotaSpec, force bool, 
 		}
 	}
 
-	return adjustElapsedWindows(card, now), true
+	return adjustElapsedWindows(card, now), true, changed
 }
 
 func attachHistory(cards []QuotaCard, snaps []store.QuotaSnapshot) {

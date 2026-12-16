@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -649,5 +651,230 @@ func TestDevinGetUserStatusQuotaProbe(t *testing.T) {
 	resp2 := qs.GetQuotas(ctx, true, "devin", 7)
 	if len(resp2.Cards) != 1 || resp2.Cards[0].Error == "" {
 		t.Fatalf("expected expired devin error card, got %+v", resp2.Cards)
+	}
+}
+
+func isolateQuotaServiceForTest(t *testing.T, st *store.Store) *QuotaService {
+	t.Helper()
+	emptyDir := t.TempDir()
+	qs := NewQuotaService(st)
+	t.Cleanup(qs.Close)
+	qs.codexHomeFn = func() string { return emptyDir }
+	qs.claudeHomeFn = func() string { return emptyDir }
+	qs.piAgentDirFn = func() string { return emptyDir }
+	qs.kimiHomeFn = func() string { return emptyDir }
+	qs.dshHomeFn = func() string { return emptyDir }
+	qs.devinCredPathFn = func() string { return filepath.Join(emptyDir, "missing.toml") }
+	qs.grokHomeFn = func() string { return emptyDir }
+	qs.geminiHomeFn = func() string { return emptyDir }
+	qs.envLookupFn = func(string) string { return "" }
+	qs.lookPathFn = func(file string) (string, error) { return "", os.ErrNotExist }
+	return qs
+}
+
+func TestQuotaPersistentCacheAndStaleWhileRevalidate(t *testing.T) {
+	st := openTestStore(t)
+	ctx := context.Background()
+
+	var usedPct atomic.Int64
+	usedPct.Store(20)
+	var hits atomic.Int64
+	var delayMs atomic.Int64
+
+	futureReset := time.Now().Add(4 * time.Hour).Unix()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if d := delayMs.Load(); d > 0 {
+			time.Sleep(time.Duration(d) * time.Millisecond)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"plan_type": "plus",
+			"rate_limit": map[string]any{
+				"primary_window": map[string]any{
+					"used_percent":         float64(usedPct.Load()),
+					"limit_window_seconds": 18000,
+					"reset_at":             futureReset,
+				},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	codexDir := t.TempDir()
+	authBytes, _ := json.Marshal(map[string]any{
+		"auth_mode": "chatgpt",
+		"tokens": map[string]any{
+			"access_token": "tok-1",
+			"account_id":   "acct-1",
+		},
+	})
+	_ = os.WriteFile(filepath.Join(codexDir, "auth.json"), authBytes, 0o600)
+
+	// 1. Initial populate persists into SQLite.
+	qs1 := isolateQuotaServiceForTest(t, st)
+	qs1.codexBaseURL = srv.URL
+	qs1.codexHomeFn = func() string { return codexDir }
+
+	resp1 := qs1.GetQuotas(ctx, false, "", 0)
+	if len(resp1.Cards) != 1 || resp1.Cards[0].Windows[0].UsedPercent != 20 {
+		t.Fatalf("unexpected initial quotas: %+v", resp1)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("expected 1 probe hit on cold start, got %d", hits.Load())
+	}
+
+	// 2. Simulate restart: a brand-new QuotaService loads the persisted snapshot from SQLite
+	// and serves it immediately without issuing any network call while within TTL.
+	qs2 := isolateQuotaServiceForTest(t, st)
+	qs2.codexBaseURL = srv.URL
+	qs2.codexHomeFn = func() string { return codexDir }
+
+	resp2 := qs2.GetQuotas(ctx, false, "", 0)
+	if len(resp2.Cards) != 1 || resp2.Cards[0].Windows[0].UsedPercent != 20 || resp2.Refreshing {
+		t.Fatalf("expected immediate fresh persisted cache after restart, got %+v", resp2)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("expected zero network probes when persisted cache is still fresh, got %d", hits.Load())
+	}
+
+	// 3. Expire cache and verify stale-while-revalidate returns cached 20% immediately
+	// while refreshing to 65% in the background and firing onUpdated.
+	usedPct.Store(65)
+	delayMs.Store(40)
+	updatedCh := make(chan QuotasResponse, 4)
+	qs2.SetOnUpdated(func(r QuotasResponse) {
+		updatedCh <- r
+	})
+	qs2.mu.Lock()
+	staleAt := time.Now().UTC().Add(-10 * time.Minute)
+	qs2.cachedAt["codex"] = staleAt
+	qs2.lastSweepAt = staleAt
+	qs2.mu.Unlock()
+
+	swrStart := time.Now()
+	resp3 := qs2.GetQuotas(ctx, false, "", 0)
+	if time.Since(swrStart) >= 35*time.Millisecond {
+		t.Fatalf("stale-while-revalidate blocked for %v instead of returning cached cards immediately", time.Since(swrStart))
+	}
+	if len(resp3.Cards) != 1 || resp3.Cards[0].Windows[0].UsedPercent != 20 || !resp3.Refreshing {
+		t.Fatalf("expected stale cached 20%% with Refreshing=true, got %+v", resp3)
+	}
+
+	select {
+	case pushed := <-updatedCh:
+		if pushed.Refreshing {
+			t.Fatalf("expected pushed SSE snapshot to have Refreshing=false, got %+v", pushed)
+		}
+		if len(pushed.Cards) != 1 || pushed.Cards[0].Windows[0].UsedPercent != 65 {
+			t.Fatalf("expected background refresh to push updated 65%%, got %+v", pushed)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for background SWR update notification")
+	}
+
+	// 4. Removing local credentials clears the obsolete card on next refresh.
+	delayMs.Store(0)
+	_ = os.Remove(filepath.Join(codexDir, "auth.json"))
+	resp4 := qs2.GetQuotas(ctx, true, "", 0)
+	if len(resp4.Cards) != 0 {
+		t.Fatalf("expected logged-out provider card to be removed, got %+v", resp4)
+	}
+}
+
+func TestQuotaBackgroundRefreshLoopAndSingleflight(t *testing.T) {
+	st := openTestStore(t)
+
+	var hits atomic.Int64
+	var inProbe atomic.Int32
+	var maxConcurrent atomic.Int32
+	futureReset := time.Now().Add(4 * time.Hour).Unix()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cur := inProbe.Add(1)
+		for {
+			prev := maxConcurrent.Load()
+			if cur <= prev || maxConcurrent.CompareAndSwap(prev, cur) {
+				break
+			}
+		}
+		time.Sleep(25 * time.Millisecond)
+		inProbe.Add(-1)
+		n := hits.Add(1)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"plan_type": "plus",
+			"rate_limit": map[string]any{
+				"primary_window": map[string]any{
+					"used_percent":         float64(10 + n*5),
+					"limit_window_seconds": 18000,
+					"reset_at":             futureReset,
+				},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	codexDir := t.TempDir()
+	authBytes, _ := json.Marshal(map[string]any{
+		"auth_mode": "chatgpt",
+		"tokens": map[string]any{
+			"access_token": "tok-1",
+			"account_id":   "acct-1",
+		},
+	})
+	_ = os.WriteFile(filepath.Join(codexDir, "auth.json"), authBytes, 0o600)
+
+	qs := isolateQuotaServiceForTest(t, st)
+	qs.codexBaseURL = srv.URL
+	qs.codexHomeFn = func() string { return codexDir }
+	qs.ttl = 20 * time.Millisecond
+	qs.bgInitDelay = 10 * time.Millisecond
+	qs.bgInterval = 30 * time.Millisecond
+
+	// Verify concurrent forced refreshes deduplicate into a single probe.
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			r := qs.GetQuotas(context.Background(), true, "codex", 0)
+			if len(r.Cards) != 1 {
+				t.Errorf("expected 1 card from concurrent refresh, got %+v", r)
+			}
+		}()
+	}
+	wg.Wait()
+	if maxConcurrent.Load() > 1 {
+		t.Fatalf("expected singleflight deduplication (max concurrency 1), got %d", maxConcurrent.Load())
+	}
+
+	// Start periodic background refresh and confirm it advances automatically without UI reads.
+	beforeBg := hits.Load()
+	pushedCh := make(chan QuotasResponse, 16)
+	qs.SetOnUpdated(func(r QuotasResponse) {
+		select {
+		case pushedCh <- r:
+		default:
+		}
+	})
+	qs.StartBackgroundRefresh()
+
+	gotUpdate := false
+	deadline := time.After(3 * time.Second)
+	for !gotUpdate {
+		select {
+		case r := <-pushedCh:
+			if len(r.Cards) == 1 && hits.Load() >= beforeBg+2 {
+				gotUpdate = true
+			}
+		case <-deadline:
+			t.Fatalf("expected background refresh loop to run periodically (before=%d now=%d)", beforeBg, hits.Load())
+		}
+	}
+
+	qs.StopBackgroundRefresh()
+	afterStop := hits.Load()
+	time.Sleep(80 * time.Millisecond)
+	if hits.Load() != afterStop {
+		t.Fatalf("expected no probes after StopBackgroundRefresh (stopped=%d now=%d)", afterStop, hits.Load())
 	}
 }

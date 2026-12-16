@@ -127,6 +127,14 @@ func New(st *store.Store, eng *engine.Engine, runners *runtime.Registry) *Server
 		sseStopCh:    make(chan struct{}),
 	}
 	runtime.SetClaudeRateLimitObserver(s.quotas.ObserveClaudeRateLimit)
+	if eng != nil {
+		s.quotas.SetOnUpdated(func(resp usage.QuotasResponse) {
+			eng.Broker().Publish(engine.GlobalTopicKey, engine.SSEEvent{
+				Type: "usage_quotas_updated",
+				Data: resp,
+			})
+		})
+	}
 	s.loginMgr = runtime.NewLoginManager(func(_ string) {
 		// Invalidate and asynchronously refresh cached harness auth/model info after login succeeds.
 		s.harnessesMu.Lock()
@@ -179,6 +187,9 @@ func (s *Server) StartScheduler() {
 	if s.cliUpdateLoop != nil {
 		s.cliUpdateLoop.Start()
 	}
+	if s.quotas != nil {
+		s.quotas.StartBackgroundRefresh()
+	}
 }
 
 // StopScheduler halts recurring schedule ticks and background auto-archive (called on handover drain or shutdown).
@@ -191,6 +202,9 @@ func (s *Server) StopScheduler() {
 	}
 	if s.cliUpdateLoop != nil {
 		s.cliUpdateLoop.Stop()
+	}
+	if s.quotas != nil {
+		s.quotas.StopBackgroundRefresh()
 	}
 }
 
@@ -216,6 +230,9 @@ func (s *Server) StopStreams() {
 
 func (s *Server) Close() error {
 	s.StopScheduler()
+	if s.quotas != nil {
+		s.quotas.Close()
+	}
 	s.StopStreams()
 	if s.browser != nil {
 		s.browser.Close()

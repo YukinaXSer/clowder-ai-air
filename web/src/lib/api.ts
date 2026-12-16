@@ -2153,6 +2153,7 @@ export interface UsageQuotasResponse {
   cards: UsageQuotaCard[];
   days: number;
   fetchedAt: string;
+  refreshing?: boolean;
 }
 
 export function workVersionRawUrl(workId: string, version: number, download = false): string {
@@ -2251,6 +2252,7 @@ export interface GlobalSSEHandlers {
   onUpdateState?: (st: UpdateStatus) => void;
   onCLIUpdateState?: (snap: CLIUpdateSnapshot) => void;
   onCLIUpdateAutoCheck?: (enabled: boolean) => void;
+  onUsageQuotasUpdated?: (q: UsageQuotasResponse) => void;
   onServerHandover?: () => void;
   onReconnect?: () => void;
 }
@@ -2314,6 +2316,7 @@ function ensureSharedGlobalES(): void {
   wireJson<UpdateStatus>("update_state", (s, d) => s.onUpdateState?.(d));
   wireJson<CLIUpdateSnapshot>("cli_update_state", (s, d) => s.onCLIUpdateState?.(d));
   wireJson<{ enabled: boolean }>("cli_update_auto_check", (s, d) => s.onCLIUpdateAutoCheck?.(d.enabled));
+  wireJson<UsageQuotasResponse>("usage_quotas_updated", (s, d) => s.onUsageQuotasUpdated?.(d));
   es.addEventListener("server_handover", () => {
     for (const sub of Array.from(globalSSESubs)) {
       try {

@@ -12,6 +12,7 @@ import {
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   api,
+  subscribeGlobalEvents,
   usageRequestsCsvUrl,
   type UsageBucket,
   type UsageHeatmapDay,
@@ -158,6 +159,16 @@ interface UsagePageProps {
   onJumpToTopic: (topicId: string, msgId?: string) => void;
 }
 
+// Keep the latest usage snapshots in module memory so reopening the Usage view
+// renders immediately with zero flicker while the server serves/refreshes fresh data.
+let cachedQuotasSnapshot: UsageQuotasResponse | null = null;
+const cachedSummaryByKey = new Map<string, UsageSummaryResponse>();
+let cachedUsageSettings: UsageSettings | null = null;
+
+function summaryCacheKey(params: { period?: string; from?: string; to?: string; tz?: string }): string {
+  return `${params.period ?? ""}|${params.from ?? ""}|${params.to ?? ""}|${params.tz ?? ""}`;
+}
+
 export function UsagePage({ onJumpToTopic }: UsagePageProps) {
   const [tab, setTab] = useState<UsageTab>("overview");
   const [period, setPeriod] = useState<PeriodPreset>("30d");
@@ -168,19 +179,33 @@ export function UsagePage({ onJumpToTopic }: UsagePageProps) {
   });
   const [customTo, setCustomTo] = useState(() => new Date().toISOString().slice(0, 10));
 
-  const [summary, setSummary] = useState<UsageSummaryResponse | null>(null);
-  const [summaryLoading, setSummaryLoading] = useState(true);
-  const [quotas, setQuotas] = useState<UsageQuotasResponse | null>(null);
-  const [quotasLoading, setQuotasLoading] = useState(false);
+  const tz = useMemo(() => browserTZ(), []);
+  const rangeParams = useMemo(() => {
+    if (period === "custom") {
+      return { from: customFrom, to: customTo, tz };
+    }
+    return { period, tz };
+  }, [period, customFrom, customTo, tz]);
+  const initialSummary = cachedSummaryByKey.get(summaryCacheKey(rangeParams)) ?? null;
+
+  const [summary, setSummary] = useState<UsageSummaryResponse | null>(initialSummary);
+  const [summaryLoading, setSummaryLoading] = useState(!initialSummary);
+  const [quotas, setQuotas] = useState<UsageQuotasResponse | null>(() => cachedQuotasSnapshot);
+  const [quotasInitialLoading, setQuotasInitialLoading] = useState(!cachedQuotasSnapshot);
+  const [refreshingAllQuotas, setRefreshingAllQuotas] = useState(false);
+  const [refreshingProviders, setRefreshingProviders] = useState<Record<string, boolean>>({});
   const [quotaShowRemaining, setQuotaShowRemaining] = useState<boolean>(true);
   const [maskAccounts, setMaskAccounts] = useState<boolean>(false);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
-  const [settings, setSettings] = useState<UsageSettings>({
-    currency: "USD",
-    usdToCny: 7.25,
-    customPrices: {},
-  });
+  const [settings, setSettings] = useState<UsageSettings>(
+    () =>
+      cachedUsageSettings ?? {
+        currency: "USD",
+        usdToCny: 7.25,
+        customPrices: {},
+      },
+  );
 
   // Breakdown UI state
   const [sortBy, setSortBy] = useState<SortKey>("tokens");
@@ -208,17 +233,10 @@ export function UsagePage({ onJumpToTopic }: UsagePageProps) {
   const [topicQ, setTopicQ] = useState("");
   const [topicSort, setTopicSort] = useState<"tokens" | "cost" | "calls">("tokens");
 
-  const tz = useMemo(() => browserTZ(), []);
-  const rangeParams = useMemo(() => {
-    if (period === "custom") {
-      return { from: customFrom, to: customTo, tz };
-    }
-    return { period, tz };
-  }, [period, customFrom, customTo, tz]);
-
   const loadSettings = useCallback(async () => {
     try {
       const cfg = await api.getUsageSettings();
+      cachedUsageSettings = cfg;
       setSettings(cfg);
     } catch {
       // ignore
@@ -226,9 +244,16 @@ export function UsagePage({ onJumpToTopic }: UsagePageProps) {
   }, []);
 
   const loadSummary = useCallback(async () => {
-    setSummaryLoading(true);
+    const cacheKey = summaryCacheKey(rangeParams);
+    const hit = cachedSummaryByKey.get(cacheKey);
+    if (hit) {
+      setSummary(hit);
+    } else {
+      setSummaryLoading(true);
+    }
     try {
       const res = await api.getUsageSummary(rangeParams);
+      cachedSummaryByKey.set(cacheKey, res);
       setSummary(res);
     } finally {
       setSummaryLoading(false);
@@ -236,15 +261,38 @@ export function UsagePage({ onJumpToTopic }: UsagePageProps) {
   }, [rangeParams]);
 
   const loadQuotas = useCallback(async (refresh = false, provider = "") => {
-    setQuotasLoading(true);
+    const cleanProv = provider.trim();
+    if (refresh) {
+      if (cleanProv) {
+        setRefreshingProviders((prev) => ({ ...prev, [cleanProv]: true }));
+      } else {
+        setRefreshingAllQuotas(true);
+      }
+    } else if (!cachedQuotasSnapshot) {
+      setQuotasInitialLoading(true);
+    }
     try {
       const res = refresh
-        ? await api.refreshUsageQuotas({ provider: provider || undefined, days: 0 })
+        ? await api.refreshUsageQuotas({ provider: cleanProv || undefined, days: 0 })
         : await api.getUsageQuotas({ days: 0 });
+      cachedQuotasSnapshot = res;
       setQuotas(res);
       setNowMs(Date.now());
     } finally {
-      setQuotasLoading(false);
+      if (refresh) {
+        if (cleanProv) {
+          setRefreshingProviders((prev) => {
+            if (!prev[cleanProv]) return prev;
+            const next = { ...prev };
+            delete next[cleanProv];
+            return next;
+          });
+        } else {
+          setRefreshingAllQuotas(false);
+        }
+      } else {
+        setQuotasInitialLoading(false);
+      }
     }
   }, []);
 
@@ -305,6 +353,16 @@ export function UsagePage({ onJumpToTopic }: UsagePageProps) {
   useEffect(() => {
     void loadQuotas(false);
   }, [loadQuotas]);
+
+  useEffect(() => {
+    return subscribeGlobalEvents({
+      onUsageQuotasUpdated: (next) => {
+        cachedQuotasSnapshot = next;
+        setQuotas(next);
+        setNowMs(Date.now());
+      },
+    });
+  }, []);
 
   useEffect(() => {
     const timer = window.setInterval(() => setNowMs(Date.now()), 30_000);
@@ -467,10 +525,10 @@ export function UsagePage({ onJumpToTopic }: UsagePageProps) {
             type="button"
             className="usage-pill-btn"
             onClick={handleRefreshAll}
-            disabled={summaryLoading || quotasLoading}
+            disabled={summaryLoading || refreshingAllQuotas}
             title="刷新用量与本机额度"
           >
-            <RefreshCw size={12.5} className={summaryLoading || quotasLoading ? "usage-spin" : ""} />
+            <RefreshCw size={12.5} className={summaryLoading || refreshingAllQuotas ? "usage-spin" : ""} />
             <span>刷新</span>
           </button>
 
@@ -489,7 +547,9 @@ export function UsagePage({ onJumpToTopic }: UsagePageProps) {
               summary={summary}
               loading={summaryLoading}
               quotas={quotas}
-              quotasLoading={quotasLoading}
+              quotasLoading={quotasInitialLoading}
+              refreshingAllQuotas={refreshingAllQuotas}
+              refreshingProviders={refreshingProviders}
               nowMs={nowMs}
               quotaShowRemaining={quotaShowRemaining}
               onToggleQuotaMode={() => setQuotaShowRemaining((v) => !v)}
@@ -618,6 +678,8 @@ interface OverviewTabProps {
   loading: boolean;
   quotas: UsageQuotasResponse | null;
   quotasLoading: boolean;
+  refreshingAllQuotas: boolean;
+  refreshingProviders: Record<string, boolean>;
   nowMs: number;
   quotaShowRemaining: boolean;
   onToggleQuotaMode: () => void;
@@ -642,6 +704,8 @@ function OverviewTab({
   loading,
   quotas,
   quotasLoading,
+  refreshingAllQuotas,
+  refreshingProviders,
   nowMs,
   quotaShowRemaining,
   onToggleQuotaMode,
@@ -703,6 +767,11 @@ function OverviewTab({
               <span className="usage-quota-legend" title="圆点滑块位置代表当前时间下按匀速消耗的预期比例">
                 圆点为匀速预期
               </span>
+              {quotas?.refreshing && cards.length > 0 && (
+                <span className="usage-quota-legend" title="正在后台静默拉取最新订阅额度">
+                  · 后台更新中…
+                </span>
+              )}
             </span>
             <div className="usage-sec-actions">
               <button
@@ -738,7 +807,7 @@ function OverviewTab({
                   nowMs={nowMs}
                   showRemaining={quotaShowRemaining}
                   maskAccountName={maskAccounts}
-                  refreshing={quotasLoading}
+                  refreshing={refreshingAllQuotas || Boolean(refreshingProviders[card.provider])}
                   onRefresh={() => onRefreshQuota(card.provider)}
                 />
               ))

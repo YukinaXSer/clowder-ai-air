@@ -27,6 +27,7 @@ func (s *Server) SetAccountsManager(mgr *accounts.Manager) {
 		s.harnessesMu.Unlock()
 		if s.quotas != nil {
 			s.quotas.InvalidateProvider(adapter)
+			s.quotas.TriggerBackgroundRefresh(adapter, true)
 		}
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
