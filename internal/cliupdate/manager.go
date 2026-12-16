@@ -1,0 +1,834 @@
+package cliupdate
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	goruntime "runtime"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	latestFreshTTL = 15 * time.Minute
+	brewFreshTTL   = time.Hour
+	errorRetryTTL  = 10 * time.Minute
+	versionTTL     = 24 * time.Hour
+	upgradeTimeout = 10 * time.Minute
+	verifyTimeout  = 25 * time.Second
+)
+
+// WorkingTopicRef identifies an active topic currently running an agent backed by a CLI.
+type WorkingTopicRef struct {
+	TopicID   string `json:"topicId"`
+	Title     string `json:"title"`
+	AgentID   string `json:"agentId,omitempty"`
+	AgentName string `json:"agentName,omitempty"`
+}
+
+// WorkingTopicsError is returned when upgrading a CLI that is actively running in one or more topics
+// and force=false.
+type WorkingTopicsError struct {
+	CLIID  string
+	Label  string
+	Topics []WorkingTopicRef
+}
+
+func (e *WorkingTopicsError) Error() string {
+	names := make([]string, 0, len(e.Topics))
+	for _, tp := range e.Topics {
+		if tp.Title != "" {
+			names = append(names, "「"+tp.Title+"」")
+		}
+	}
+	if len(names) == 0 {
+		return fmt.Sprintf("%s 当前有话题正在干活中，建议空闲后再升级", e.Label)
+	}
+	return fmt.Sprintf("%s 正在被话题 %s 使用中，建议空闲后再升级", e.Label, strings.Join(names, "、"))
+}
+
+// CLIStatus describes one built-in CLI's detected install state, versions, and upgrade progress.
+type CLIStatus struct {
+	ID              string            `json:"id"`
+	Label           string            `json:"label"`
+	Binary          string            `json:"binary"`
+	Color           string            `json:"color,omitempty"`
+	Installed       bool              `json:"installed"`
+	Path            string            `json:"path,omitempty"`
+	RealPath        string            `json:"realPath,omitempty"`
+	Version         string            `json:"version,omitempty"`
+	Latest          string            `json:"latest,omitempty"`
+	UpdateAvailable bool              `json:"updateAvailable"`
+	Via             string            `json:"via,omitempty"`
+	ViaLabel        string            `json:"viaLabel,omitempty"`
+	Command         string            `json:"command,omitempty"`
+	InstallHint     string            `json:"installHint,omitempty"`
+	State           string            `json:"state"` // "idle" | "updating" | "verifying" | "error"
+	Step            string            `json:"step,omitempty"`
+	Error           string            `json:"error,omitempty"`
+	ErrorOutput     string            `json:"errorOutput,omitempty"`
+	WorkingTopics   []WorkingTopicRef `json:"workingTopics,omitempty"`
+	CheckedAt       string            `json:"checkedAt,omitempty"`
+}
+
+// BatchFailure records a single failure during UpdateAll.
+type BatchFailure struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+	Error string `json:"error"`
+}
+
+// BatchStatus tracks an in-progress or recently completed serial "Update All" run.
+type BatchStatus struct {
+	Running      bool           `json:"running"`
+	Total        int            `json:"total"`
+	Done         int            `json:"done"`
+	CurrentID    string         `json:"currentId,omitempty"`
+	CurrentLabel string         `json:"currentLabel,omitempty"`
+	Changed      []string       `json:"changed,omitempty"`
+	Skipped      []string       `json:"skipped,omitempty"`
+	Failed       []BatchFailure `json:"failed,omitempty"`
+	FinishedAt   string         `json:"finishedAt,omitempty"`
+}
+
+// Snapshot is the complete state exposed by GET /api/v1/cli-updates and SSE events.
+type Snapshot struct {
+	CLIs           []CLIStatus  `json:"clis"`
+	Checking       bool         `json:"checking"`
+	UpdatableCount int          `json:"updatableCount"`
+	CheckedAt      string       `json:"checkedAt,omitempty"`
+	Batch          *BatchStatus `json:"batch,omitempty"`
+}
+
+// Options configures a Manager instance.
+type Options struct {
+	Specs           []Spec
+	HTTPClient      *http.Client
+	WorkingTopicsFn func(ctx context.Context) map[string][]WorkingTopicRef
+	OnChange        func(snap Snapshot)
+	OnUpdated       func(adapterID string)
+}
+
+// Manager probes local CLI versions, checks upstream registries in the background,
+// and executes safe, serialized in-place CLI upgrades.
+type Manager struct {
+	specs     []Spec
+	specByID  map[string]Spec
+	client    *http.Client
+	workingFn func(ctx context.Context) map[string][]WorkingTopicRef
+	onChange  func(snap Snapshot)
+	onUpdated func(adapterID string)
+
+	versions memo
+	latests  memo
+
+	mu        sync.Mutex
+	items     map[string]CLIStatus
+	checking  bool
+	checkedAt string
+	batch     *BatchStatus
+
+	// upgradeMu serializes actual package-manager / self-updater executions so
+	// concurrent npm/brew upgrades never collide on locks or shims.
+	upgradeMu sync.Mutex
+
+	// Test / override seams
+	resolveBinFn   func(sp Spec) (string, bool)
+	detectPlanFn   func(ctx context.Context, sp Spec, bin, ver string) (string, *InstallPlan)
+	probeVersionFn func(ctx context.Context, bin string, env []string) (string, int, error)
+	latestFn       func(ctx context.Context, sp Spec, plan *InstallPlan) (string, error)
+	runCmdFn       func(ctx context.Context, cmd []string, env []string) ([]byte, error)
+}
+
+// NewManager creates a Manager covering all runtime.BuiltinSpecs() by default.
+func NewManager(opts Options) *Manager {
+	specs := opts.Specs
+	if len(specs) == 0 {
+		specs = BuiltinSpecs()
+	}
+	client := opts.HTTPClient
+	if client == nil {
+		client = &http.Client{Timeout: 8 * time.Second}
+	}
+	byID := make(map[string]Spec, len(specs))
+	items := make(map[string]CLIStatus, len(specs))
+	for _, sp := range specs {
+		byID[sp.ID] = sp
+		items[sp.ID] = CLIStatus{
+			ID:          sp.ID,
+			Label:       sp.Label,
+			Binary:      sp.Binary,
+			Color:       sp.Color,
+			InstallHint: sp.InstallHint,
+			State:       "idle",
+		}
+	}
+	m := &Manager{
+		specs:     specs,
+		specByID:  byID,
+		client:    client,
+		workingFn: opts.WorkingTopicsFn,
+		onChange:  opts.OnChange,
+		onUpdated: opts.OnUpdated,
+		items:     items,
+	}
+	m.resolveBinFn = ResolveSpecBinary
+	m.detectPlanFn = DetectInstallPlan
+	m.probeVersionFn = defaultProbeVersion
+	m.latestFn = m.defaultFetchLatest
+	m.runCmdFn = defaultRunCommand
+	return m
+}
+
+// Snapshot returns the current state enriched with live working-topic info.
+func (m *Manager) Snapshot(ctx context.Context) Snapshot {
+	var working map[string][]WorkingTopicRef
+	if m.workingFn != nil {
+		working = m.workingFn(ctx)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.buildSnapshotLocked(working)
+}
+
+func (m *Manager) buildSnapshotLocked(working map[string][]WorkingTopicRef) Snapshot {
+	clis := make([]CLIStatus, 0, len(m.specs))
+	updatable := 0
+	for _, sp := range m.specs {
+		st := m.items[sp.ID]
+		if working != nil {
+			if wt := working[sp.ID]; len(wt) > 0 {
+				cp := make([]WorkingTopicRef, len(wt))
+				copy(cp, wt)
+				st.WorkingTopics = cp
+			} else {
+				st.WorkingTopics = nil
+			}
+		}
+		if st.Installed && st.UpdateAvailable {
+			updatable++
+		}
+		clis = append(clis, st)
+	}
+	var batchCopy *BatchStatus
+	if m.batch != nil {
+		b := *m.batch
+		if len(b.Changed) > 0 {
+			b.Changed = append([]string(nil), b.Changed...)
+		}
+		if len(b.Skipped) > 0 {
+			b.Skipped = append([]string(nil), b.Skipped...)
+		}
+		if len(b.Failed) > 0 {
+			b.Failed = append([]BatchFailure(nil), b.Failed...)
+		}
+		batchCopy = &b
+	}
+	return Snapshot{
+		CLIs:           clis,
+		Checking:       m.checking,
+		UpdatableCount: updatable,
+		CheckedAt:      m.checkedAt,
+		Batch:          batchCopy,
+	}
+}
+
+func (m *Manager) emitChange(ctx context.Context) {
+	if m.onChange == nil {
+		return
+	}
+	m.onChange(m.Snapshot(ctx))
+}
+
+// CheckAll concurrently inspects all built-in CLIs for installed versions, install methods,
+// and latest upstream versions. When force is true, cached registry responses are expired first.
+func (m *Manager) CheckAll(ctx context.Context, force bool) Snapshot {
+	m.mu.Lock()
+	if m.checking {
+		snap := m.buildSnapshotLocked(nil)
+		m.mu.Unlock()
+		return snap
+	}
+	m.checking = true
+	m.mu.Unlock()
+
+	if force {
+		m.latests.expireAll()
+		m.versions.expireAll()
+	}
+	m.emitChange(ctx)
+
+	var wg sync.WaitGroup
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+
+	for _, sp := range m.specs {
+		wg.Add(1)
+		go func(spec Spec) {
+			defer wg.Done()
+			next := m.inspectOne(ctx, spec, nowStr)
+			m.mu.Lock()
+			cur := m.items[spec.ID]
+			// Never clobber an active upgrade in progress.
+			if cur.State == "updating" || cur.State == "verifying" {
+				m.mu.Unlock()
+				return
+			}
+			// Preserve recent failure message if still on same old version unless force recheck cleared it.
+			if !force && cur.State == "error" && cur.Version == next.Version && next.UpdateAvailable {
+				next.State = cur.State
+				next.Error = cur.Error
+				next.ErrorOutput = cur.ErrorOutput
+			}
+			m.items[spec.ID] = next
+			m.mu.Unlock()
+		}(sp)
+	}
+	wg.Wait()
+
+	m.mu.Lock()
+	m.checking = false
+	m.checkedAt = nowStr
+	m.mu.Unlock()
+
+	snap := m.Snapshot(ctx)
+	if m.onChange != nil {
+		m.onChange(snap)
+	}
+	return snap
+}
+
+func (m *Manager) inspectOne(ctx context.Context, sp Spec, nowStr string) CLIStatus {
+	st := CLIStatus{
+		ID:          sp.ID,
+		Label:       sp.Label,
+		Binary:      sp.Binary,
+		Color:       sp.Color,
+		InstallHint: sp.InstallHint,
+		State:       "idle",
+		CheckedAt:   nowStr,
+	}
+
+	bin, ok := m.resolveBinFn(sp)
+	if !ok || strings.TrimSpace(bin) == "" {
+		return st
+	}
+	st.Installed = true
+	st.Path = bin
+
+	realPath, plan := m.detectPlanFn(ctx, sp, bin, "")
+	if realPath == "" {
+		realPath = bin
+	}
+	st.RealPath = realPath
+
+	ver := m.readInstalledVersion(ctx, sp, bin, realPath)
+	st.Version = ver
+
+	// Re-detect plan if spec has version-line routing (e.g. OpenCode 1.x vs 2.x).
+	if sp.LinePackage != nil && ver != "" {
+		realPath, plan = m.detectPlanFn(ctx, sp, bin, ver)
+		if realPath != "" {
+			st.RealPath = realPath
+		}
+	}
+
+	if plan == nil {
+		st.Via = "unknown"
+		st.ViaLabel = "自管理"
+		return st
+	}
+
+	st.Via = plan.Via
+	st.ViaLabel = plan.ViaLabel
+	st.Command = plan.CommandString()
+
+	latest := m.readLatestVersion(ctx, sp, plan)
+	st.Latest = latest
+	st.UpdateAvailable = st.Version != "" && st.Latest != "" && Newer(st.Latest, st.Version)
+	return st
+}
+
+func (m *Manager) readInstalledVersion(ctx context.Context, sp Spec, bin, realPath string) string {
+	// Fast path: read version straight from package.json when installed in node_modules.
+	if len(sp.NPM) > 0 {
+		if v := npmPackageVersion(realPath, sp.NPM); v != "" {
+			return v
+		}
+	}
+	if sp.SkipVersionProbe {
+		return ""
+	}
+	stamp := binaryStamp(realPath)
+	return m.versions.get(realPath, stamp, versionTTL, 5*time.Minute, func() (string, error) {
+		pctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		out, _, err := m.probeVersionFn(pctx, bin, os.Environ())
+		v := ParseVersion(out)
+		if v == "" {
+			if err != nil {
+				return "", err
+			}
+			return "", errors.New("version not found")
+		}
+		return v, nil
+	})
+}
+
+func (m *Manager) readLatestVersion(ctx context.Context, sp Spec, plan *InstallPlan) string {
+	if plan == nil {
+		return ""
+	}
+	key := plan.Via + ":" + plan.Pkg
+	if plan.LatestFn != nil {
+		key = "fn:" + sp.ID
+	}
+	if plan.Via == "self" && plan.LatestFn == nil && plan.Pkg == "" {
+		return ""
+	}
+	ttl := latestFreshTTL
+	if plan.Via == "brew" {
+		ttl = brewFreshTTL
+	}
+	return m.latests.get(key, "", ttl, errorRetryTTL, func() (string, error) {
+		return m.latestFn(ctx, sp, plan)
+	})
+}
+
+func (m *Manager) defaultFetchLatest(ctx context.Context, sp Spec, plan *InstallPlan) (string, error) {
+	if plan == nil {
+		return "", errors.New("no install plan")
+	}
+	if plan.LatestFn != nil {
+		return plan.LatestFn(ctx, m.client)
+	}
+	switch plan.Via {
+	case "brew":
+		bctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		return fetchBrewLatest(bctx, plan.BrewBin, plan.Pkg, plan.Cask)
+	case "uv", "pipx":
+		if plan.Pkg == "" {
+			return "", errors.New("missing pypi package")
+		}
+		pctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+		defer cancel()
+		return fetchPyPILatest(pctx, m.client, plan.Pkg)
+	case "npm", "bun", "pnpm", "self":
+		if plan.Pkg == "" {
+			return "", nil
+		}
+		nctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+		defer cancel()
+		return fetchNPMLatest(nctx, m.client, plan.Pkg)
+	default:
+		return "", nil
+	}
+}
+
+// UpdateOne upgrades a single built-in CLI in place using its detected package manager or self-updater.
+// When force is false and topics are currently running on that CLI, it returns *WorkingTopicsError.
+func (m *Manager) UpdateOne(ctx context.Context, id string, force bool) (CLIStatus, error) {
+	sp, ok := m.specByID[id]
+	if !ok {
+		return CLIStatus{}, fmt.Errorf("未知 CLI %q", id)
+	}
+
+	if !force && m.workingFn != nil {
+		if wt := m.workingFn(ctx)[id]; len(wt) > 0 {
+			return m.getItem(id), &WorkingTopicsError{CLIID: id, Label: sp.Label, Topics: wt}
+		}
+	}
+
+	// Serialize all upgrades so npm/brew/self updaters never clash.
+	m.upgradeMu.Lock()
+	defer m.upgradeMu.Unlock()
+
+	return m.runUpgradeLocked(ctx, sp)
+}
+
+// UpdateAll upgrades all currently updatable CLIs strictly one at a time.
+// When force is false, CLIs currently running in active topics are skipped and reported in Batch.Skipped.
+func (m *Manager) UpdateAll(ctx context.Context, force bool) Snapshot {
+	m.upgradeMu.Lock()
+	defer m.upgradeMu.Unlock()
+
+	var targets []Spec
+	m.mu.Lock()
+	for _, sp := range m.specs {
+		st := m.items[sp.ID]
+		if st.Installed && st.UpdateAvailable {
+			targets = append(targets, sp)
+		}
+	}
+	if len(targets) == 0 {
+		m.mu.Unlock()
+		return m.Snapshot(ctx)
+	}
+	m.batch = &BatchStatus{
+		Running: true,
+		Total:   len(targets),
+		Done:    0,
+	}
+	m.mu.Unlock()
+	m.emitChange(ctx)
+
+	for _, sp := range targets {
+		if ctx.Err() != nil {
+			break
+		}
+		m.mu.Lock()
+		if m.batch != nil {
+			m.batch.CurrentID = sp.ID
+			m.batch.CurrentLabel = sp.Label
+		}
+		m.mu.Unlock()
+		m.emitChange(ctx)
+
+		if !force && m.workingFn != nil {
+			if wt := m.workingFn(ctx)[sp.ID]; len(wt) > 0 {
+				m.mu.Lock()
+				if m.batch != nil {
+					m.batch.Skipped = append(m.batch.Skipped, fmt.Sprintf("%s（%d 个话题干活中）", sp.Label, len(wt)))
+					m.batch.Done++
+				}
+				m.mu.Unlock()
+				m.emitChange(ctx)
+				continue
+			}
+		}
+
+		before := m.getItem(sp.ID).Version
+		after, err := m.runUpgradeLocked(ctx, sp)
+
+		m.mu.Lock()
+		if m.batch != nil {
+			if err != nil {
+				m.batch.Failed = append(m.batch.Failed, BatchFailure{
+					ID:    sp.ID,
+					Label: sp.Label,
+					Error: err.Error(),
+				})
+			} else if after.Version != "" && before != "" && after.Version != before {
+				m.batch.Changed = append(m.batch.Changed, fmt.Sprintf("%s %s → %s", sp.Label, before, after.Version))
+			} else {
+				m.batch.Changed = append(m.batch.Changed, sp.Label)
+			}
+			m.batch.Done++
+		}
+		m.mu.Unlock()
+		m.emitChange(ctx)
+	}
+
+	m.mu.Lock()
+	if m.batch != nil {
+		m.batch.Running = false
+		m.batch.CurrentID = ""
+		m.batch.CurrentLabel = ""
+		m.batch.FinishedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	m.mu.Unlock()
+
+	snap := m.Snapshot(ctx)
+	if m.onChange != nil {
+		m.onChange(snap)
+	}
+	return snap
+}
+
+func (m *Manager) runUpgradeLocked(ctx context.Context, sp Spec) (CLIStatus, error) {
+	bin, ok := m.resolveBinFn(sp)
+	if !ok || strings.TrimSpace(bin) == "" {
+		err := fmt.Errorf("未检测到本机已安装的 %s", sp.Label)
+		m.setItemError(sp.ID, err.Error(), "")
+		m.emitChange(ctx)
+		return m.getItem(sp.ID), err
+	}
+
+	beforeVer := m.getItem(sp.ID).Version
+	realPath, plan := m.detectPlanFn(ctx, sp, bin, beforeVer)
+	if realPath == "" {
+		realPath = bin
+	}
+	if beforeVer == "" {
+		beforeVer = m.readInstalledVersion(ctx, sp, bin, realPath)
+		if sp.LinePackage != nil && beforeVer != "" {
+			realPath, plan = m.detectPlanFn(ctx, sp, bin, beforeVer)
+		}
+	}
+	if plan == nil || len(plan.Cmd) == 0 {
+		err := fmt.Errorf("无法确定 %s（%s）的安装来源，请按原安装方式手动升级", sp.Label, bin)
+		m.setItemError(sp.ID, err.Error(), "")
+		m.emitChange(ctx)
+		return m.getItem(sp.ID), err
+	}
+
+	cmdArgs := append([]string(nil), plan.Cmd...)
+	if sp.Target && plan.Via == "self" {
+		if latest := m.readLatestVersion(ctx, sp, plan); Newer(latest, beforeVer) {
+			cmdArgs = append(cmdArgs, latest)
+		}
+	}
+
+	m.mu.Lock()
+	st := m.items[sp.ID]
+	st.Installed = true
+	st.Path = bin
+	st.RealPath = realPath
+	st.Via = plan.Via
+	st.ViaLabel = plan.ViaLabel
+	st.Command = plan.CommandString()
+	st.State = "updating"
+	st.Step = "执行 " + filepath.Base(cmdArgs[0]) + "…"
+	st.Error = ""
+	st.ErrorOutput = ""
+	m.items[sp.ID] = st
+	m.mu.Unlock()
+	m.emitChange(ctx)
+
+	uctx, cancel := context.WithTimeout(ctx, upgradeTimeout)
+	defer cancel()
+
+	env := buildUpgradeEnv(plan)
+	out, err := m.runCmdFn(uctx, cmdArgs, env)
+	if err == nil && len(plan.ReshimCmd) > 0 {
+		_, _ = m.runCmdFn(uctx, plan.ReshimCmd, env)
+	}
+
+	// Verify step
+	m.mu.Lock()
+	st = m.items[sp.ID]
+	st.State = "verifying"
+	st.Step = "校验版本…"
+	m.items[sp.ID] = st
+	m.mu.Unlock()
+	m.emitChange(ctx)
+
+	m.versions.forget(realPath)
+	if plan.Via == "brew" && plan.Pkg != "" {
+		m.latests.forget("brew:" + plan.Pkg)
+	}
+
+	if err != nil {
+		tail := lastNonEmptyLines(string(out), 4)
+		msg := fmt.Sprintf("升级命令执行失败：%s", err.Error())
+		if errors.Is(uctx.Err(), context.DeadlineExceeded) {
+			msg = "升级超时，请检查网络或代理后重试"
+		}
+		m.setItemError(sp.ID, msg, tail)
+		m.emitChange(ctx)
+		return m.getItem(sp.ID), errors.New(msg)
+	}
+
+	// Re-inspect the binary after upgrade.
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+	after := m.inspectOne(ctx, sp, nowStr)
+
+	// If npm install succeeded with exit 0 but binary fails --version (missing optional native pkg),
+	// retry once with --include=optional (same mend strategy as Magpie #2128).
+	if !sp.SkipVersionProbe && plan.Via == "npm" && after.Installed && after.Path != "" {
+		if broken := m.checkBrokenBinary(ctx, after.Path, env); broken != "" {
+			mendCmd := append([]string(nil), cmdArgs...)
+			targetVer := after.Version
+			if targetVer == "" {
+				targetVer = "latest"
+			}
+			mendCmd[len(mendCmd)-1] = plan.Pkg + "@" + targetVer
+			mendCmd = append(mendCmd, "--include=optional")
+			if _, mendErr := m.runCmdFn(uctx, mendCmd, env); mendErr == nil {
+				m.versions.forget(after.RealPath)
+				after = m.inspectOne(ctx, sp, nowStr)
+				broken = m.checkBrokenBinary(ctx, after.Path, env)
+			}
+			if broken != "" {
+				msg := fmt.Sprintf("%s 升级后自检异常：%s", sp.Label, broken)
+				after.State = "error"
+				after.Error = msg
+				after.ErrorOutput = broken
+				m.mu.Lock()
+				m.items[sp.ID] = after
+				m.mu.Unlock()
+				m.emitChange(ctx)
+				return after, errors.New(msg)
+			}
+		}
+	}
+
+	if after.UpdateAvailable && beforeVer != "" && after.Version == beforeVer {
+		msg := fmt.Sprintf("执行完成但版本仍为 %s（最新 %s），请检查终端环境或镜像缓存", after.Version, after.Latest)
+		after.State = "error"
+		after.Error = msg
+		after.ErrorOutput = lastNonEmptyLines(string(out), 4)
+		m.mu.Lock()
+		m.items[sp.ID] = after
+		m.mu.Unlock()
+		m.emitChange(ctx)
+		return after, errors.New(msg)
+	}
+
+	after.State = "idle"
+	after.Step = ""
+	after.Error = ""
+	after.ErrorOutput = ""
+	m.mu.Lock()
+	m.items[sp.ID] = after
+	m.mu.Unlock()
+	m.emitChange(ctx)
+
+	if m.onUpdated != nil {
+		m.onUpdated(sp.ID)
+	}
+	return after, nil
+}
+
+func (m *Manager) checkBrokenBinary(ctx context.Context, bin string, env []string) string {
+	vctx, cancel := context.WithTimeout(ctx, verifyTimeout)
+	defer cancel()
+	out, code, err := m.probeVersionFn(vctx, bin, env)
+	if err == nil || vctx.Err() != nil || code <= 0 || code == 127 || ParseVersion(out) != "" {
+		return ""
+	}
+	if tail := lastNonEmptyLines(out, 2); tail != "" {
+		return tail
+	}
+	return fmt.Sprintf("exit status %d", code)
+}
+
+func (m *Manager) setItemError(id, msg, tail string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	st := m.items[id]
+	st.State = "error"
+	st.Step = ""
+	st.Error = msg
+	st.ErrorOutput = tail
+	m.items[id] = st
+}
+
+func (m *Manager) getItem(id string) CLIStatus {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.items[id]
+}
+
+func buildUpgradeEnv(plan *InstallPlan) []string {
+	env := prependPathEnv(os.Environ(), plan.PathFirst)
+	return append(env,
+		"NONINTERACTIVE=1",
+		"HOMEBREW_NO_ENV_HINTS=1",
+		"NO_COLOR=1",
+		"CLINE_NO_AUTO_UPDATE=1",
+	)
+}
+
+func defaultRunCommand(ctx context.Context, cmdArgs []string, env []string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, cmdArgs[0], cmdArgs[1:]...)
+	cmd.Stdin = nil
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		cmd.Dir = home
+	}
+	cmd.Env = env
+	return cmd.CombinedOutput()
+}
+
+func defaultProbeVersion(ctx context.Context, bin string, env []string) (string, int, error) {
+	cmd := exec.CommandContext(ctx, bin, "--version")
+	cmd.Stdin = nil
+	cmd.Env = env
+	out, err := cmd.CombinedOutput()
+	code := 0
+	if err != nil {
+		code = -1
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			code = ee.ExitCode()
+		}
+	}
+	return string(out), code, err
+}
+
+func binaryStamp(realPath string) string {
+	st, err := os.Stat(realPath)
+	if err != nil {
+		return realPath
+	}
+	return fmt.Sprintf("%s|%d|%d|%s", realPath, st.Size(), st.ModTime().UnixNano(), goruntime.GOOS)
+}
+
+// ---- single-flight TTL memo ----
+
+type memo struct {
+	mu sync.Mutex
+	m  map[string]*memoEntry
+}
+
+type memoEntry struct {
+	v     string
+	stamp string
+	until time.Time
+	ready chan struct{}
+}
+
+func (m *memo) get(key, stamp string, okTTL, failTTL time.Duration, ask func() (string, error)) string {
+	m.mu.Lock()
+	if m.m == nil {
+		m.m = map[string]*memoEntry{}
+	}
+	e := m.m[key]
+	if e != nil && e.stamp == stamp && (e.ready != nil || time.Now().Before(e.until)) {
+		ready := e.ready
+		m.mu.Unlock()
+		if ready != nil {
+			<-ready
+			m.mu.Lock()
+			v := e.v
+			m.mu.Unlock()
+			return v
+		}
+		return e.v
+	}
+	prev := ""
+	if e != nil && e.stamp == stamp {
+		prev = e.v
+	}
+	e = &memoEntry{v: prev, stamp: stamp, ready: make(chan struct{})}
+	m.m[key] = e
+	m.mu.Unlock()
+
+	v, err := ask()
+
+	m.mu.Lock()
+	if err == nil && v != "" {
+		e.v = v
+		e.until = time.Now().Add(okTTL)
+	} else {
+		e.until = time.Now().Add(failTTL)
+	}
+	close(e.ready)
+	e.ready = nil
+	out := e.v
+	m.mu.Unlock()
+	return out
+}
+
+func (m *memo) forget(key string) {
+	m.mu.Lock()
+	if e := m.m[key]; e != nil && e.ready == nil {
+		delete(m.m, key)
+	}
+	m.mu.Unlock()
+}
+
+func (m *memo) expireAll() {
+	m.mu.Lock()
+	for _, e := range m.m {
+		if e.ready == nil {
+			e.until = time.Time{}
+		}
+	}
+	m.mu.Unlock()
+}

@@ -22,6 +22,7 @@ import (
 
 	"github.com/liu-zhengdong/clowder-ai/internal/accounts"
 	"github.com/liu-zhengdong/clowder-ai/internal/browser"
+	"github.com/liu-zhengdong/clowder-ai/internal/cliupdate"
 	"github.com/liu-zhengdong/clowder-ai/internal/engine"
 	"github.com/liu-zhengdong/clowder-ai/internal/library"
 	"github.com/liu-zhengdong/clowder-ai/internal/runtime"
@@ -45,9 +46,10 @@ type Server struct {
 	browserURL string
 	browserBin string
 	quotas       *usage.QuotaService
-	scheduler    *scheduler.Scheduler
-	autoArchiver *autoArchiveLoop
-	mux          *http.ServeMux
+	scheduler     *scheduler.Scheduler
+	autoArchiver  *autoArchiveLoop
+	cliUpdateLoop *cliUpdateLoop
+	mux           *http.ServeMux
 	fsWatcher *fsWatcher
 	version   string
 
@@ -73,6 +75,10 @@ type Server struct {
 
 	updateMu  sync.Mutex
 	updateMgr *serverUpdateManager
+
+	cliUpdateMu              sync.Mutex
+	cliUpdateMgr             *cliupdate.Manager
+	cliWorkingTopicsOverride func(context.Context) map[string][]cliupdate.WorkingTopicRef
 
 	clientErrMu          sync.Mutex
 	clientErrWindowStart time.Time
@@ -128,6 +134,7 @@ func New(st *store.Store, eng *engine.Engine, runners *runtime.Registry) *Server
 	})
 	s.loadBrowserConfig()
 	s.loadWebSearchConfig()
+	s.cliUpdateLoop = newCLIUpdateLoop(s)
 	if eng != nil {
 		eng.SetDefaultEffortLookup(s.lookupDefaultEffort)
 		s.fsWatcher = newFSWatcher(func(topicID string, ev engine.SSEEvent) {
@@ -163,6 +170,9 @@ func (s *Server) StartScheduler() {
 	if s.autoArchiver != nil {
 		s.autoArchiver.Start()
 	}
+	if s.cliUpdateLoop != nil {
+		s.cliUpdateLoop.Start()
+	}
 }
 
 // StopScheduler halts recurring schedule ticks and background auto-archive (called on handover drain or shutdown).
@@ -172,6 +182,9 @@ func (s *Server) StopScheduler() {
 	}
 	if s.autoArchiver != nil {
 		s.autoArchiver.Stop()
+	}
+	if s.cliUpdateLoop != nil {
+		s.cliUpdateLoop.Stop()
 	}
 }
 
@@ -232,6 +245,11 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/v1/update/status", s.handleGetUpdateStatus)
 	s.mux.HandleFunc("POST /api/v1/update/check", s.handleCheckUpdate)
 	s.mux.HandleFunc("POST /api/v1/update/apply", s.handleApplyUpdate)
+	s.mux.HandleFunc("GET /api/v1/cli-updates", s.handleGetCLIUpdates)
+	s.mux.HandleFunc("PUT /api/v1/cli-updates/auto-check", s.handleSetCLIUpdateAutoCheck)
+	s.mux.HandleFunc("POST /api/v1/cli-updates/check", s.handleCheckCLIUpdates)
+	s.mux.HandleFunc("POST /api/v1/cli-updates/upgrade-all", s.handleUpgradeAllCLIs)
+	s.mux.HandleFunc("POST /api/v1/cli-updates/{id}/upgrade", s.handleUpgradeOneCLI)
 	s.mux.HandleFunc("GET /api/v1/harnesses", s.handleListHarnesses)
 	s.mux.HandleFunc("POST /api/v1/harnesses/{id}/login", s.handleStartHarnessLogin)
 	s.mux.HandleFunc("GET /api/v1/harness-logins/{flowId}", s.handleGetHarnessLogin)

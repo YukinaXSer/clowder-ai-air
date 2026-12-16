@@ -641,6 +641,67 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
   return (await res.json()) as T;
 }
 
+export interface CLIWorkingTopicRef {
+  topicId: string;
+  title: string;
+  agentId?: string;
+  agentName?: string;
+}
+
+export interface CLIUpdateStatus {
+  id: string;
+  label: string;
+  binary: string;
+  color?: string;
+  installed: boolean;
+  path?: string;
+  realPath?: string;
+  version?: string;
+  latest?: string;
+  updateAvailable: boolean;
+  via?: string;
+  viaLabel?: string;
+  command?: string;
+  installHint?: string;
+  state: "idle" | "updating" | "verifying" | "error";
+  step?: string;
+  error?: string;
+  errorOutput?: string;
+  workingTopics?: CLIWorkingTopicRef[];
+  checkedAt?: string;
+}
+
+export interface CLIUpdateBatchFailure {
+  id: string;
+  label: string;
+  error: string;
+}
+
+export interface CLIUpdateBatchStatus {
+  running: boolean;
+  total: number;
+  done: number;
+  currentId?: string;
+  currentLabel?: string;
+  changed?: string[];
+  skipped?: string[];
+  failed?: CLIUpdateBatchFailure[];
+  finishedAt?: string;
+}
+
+export interface CLIUpdateSnapshot {
+  clis: CLIUpdateStatus[];
+  checking: boolean;
+  updatableCount: number;
+  checkedAt?: string;
+  batch?: CLIUpdateBatchStatus;
+  autoCheck: boolean;
+}
+
+export type CLIUpgradeResult =
+  | { ok: true; snapshot: CLIUpdateSnapshot }
+  | { ok: false; workingTopics: CLIWorkingTopicRef[]; error: string };
+
 export interface HealthSnapshot {
   status: string;
   adapters: string[];
@@ -660,6 +721,50 @@ export const api = {
   checkUpdate: (automatic = false) =>
     req<UpdateStatus>(automatic ? "/api/v1/update/check?automatic=1" : "/api/v1/update/check", { method: "POST" }),
   applyUpdate: () => req<UpdateStatus>("/api/v1/update/apply", { method: "POST" }),
+
+  // Local CLI Updates
+  getCLIUpdates: () => req<CLIUpdateSnapshot>("/api/v1/cli-updates"),
+  setCLIUpdateAutoCheck: (enabled: boolean) =>
+    req<{ enabled: boolean }>("/api/v1/cli-updates/auto-check", {
+      method: "PUT",
+      body: JSON.stringify({ enabled }),
+    }),
+  checkCLIUpdates: (force = false) =>
+    req<CLIUpdateSnapshot>(force ? "/api/v1/cli-updates/check?force=1" : "/api/v1/cli-updates/check", {
+      method: "POST",
+    }),
+  upgradeCLI: async (id: string, force = false): Promise<CLIUpgradeResult> => {
+    const res = await fetch(`/api/v1/cli-updates/${encodeURIComponent(id)}/upgrade`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ force }),
+    });
+    const text = await res.text();
+    let parsed: Record<string, unknown> = {};
+    if (text) {
+      try {
+        parsed = JSON.parse(text) as Record<string, unknown>;
+      } catch {
+        // ignore non-json
+      }
+    }
+    if (res.status === 409 && parsed.code === "working_topics") {
+      return {
+        ok: false,
+        workingTopics: (parsed.workingTopics as CLIWorkingTopicRef[]) ?? [],
+        error: String(parsed.error || "当前有话题正在使用该 CLI"),
+      };
+    }
+    if (!res.ok) {
+      throw new Error(String(parsed.error || text || `HTTP ${res.status}`));
+    }
+    return { ok: true, snapshot: parsed as unknown as CLIUpdateSnapshot };
+  },
+  upgradeAllCLIs: (force = false) =>
+    req<CLIUpdateSnapshot>("/api/v1/cli-updates/upgrade-all", {
+      method: "POST",
+      body: JSON.stringify({ force }),
+    }),
 
   // UI Style
   getUIStyle: () => req<UIStyleSnapshot>("/api/v1/ui-style"),
@@ -1963,6 +2068,8 @@ export interface GlobalSSEHandlers {
   onUIStyleChanged?: (d: { style: UIStyle; agents?: Agent[] }) => void;
   onAutoCheck?: (enabled: boolean) => void;
   onUpdateState?: (st: UpdateStatus) => void;
+  onCLIUpdateState?: (snap: CLIUpdateSnapshot) => void;
+  onCLIUpdateAutoCheck?: (enabled: boolean) => void;
   onServerHandover?: () => void;
   onReconnect?: () => void;
 }
@@ -2024,6 +2131,8 @@ function ensureSharedGlobalES(): void {
   );
   wireJson<{ enabled: boolean }>("update_auto_check", (s, d) => s.onAutoCheck?.(d.enabled));
   wireJson<UpdateStatus>("update_state", (s, d) => s.onUpdateState?.(d));
+  wireJson<CLIUpdateSnapshot>("cli_update_state", (s, d) => s.onCLIUpdateState?.(d));
+  wireJson<{ enabled: boolean }>("cli_update_auto_check", (s, d) => s.onCLIUpdateAutoCheck?.(d.enabled));
   es.addEventListener("server_handover", () => {
     for (const sub of Array.from(globalSSESubs)) {
       try {

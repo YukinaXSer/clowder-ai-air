@@ -12,12 +12,13 @@ import {
   RefreshCw,
   RotateCcw,
   Settings,
+  Terminal,
   Trash2,
   Users,
   Webhook,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   api,
   type AccountsSnapshot,
@@ -41,8 +42,10 @@ import {
 } from "../lib/memberDraft";
 import type { NotificationPrefs } from "../lib/notifications";
 import { AccountsSettingsTab } from "./AccountsSettingsTab";
+import { CLIToolsSettingsTab } from "./CLIToolsSettingsTab";
 import { GeneralSettingsTab } from "./GeneralSettingsTab";
 import { IngressSettingsTab } from "./IngressSettingsTab";
+import { getCLIUpdateState, subscribeCLIUpdateState } from "../lib/cliUpdate";
 import type { HarnessLoginRequest } from "./HarnessLoginModal";
 import {
   AVATAR_SIZE,
@@ -61,7 +64,7 @@ import {
 import "./SettingsModal.css";
 
 export type ThemePref = "light" | "dark" | "system";
-export type SettingsTab = "general" | "members" | "accounts" | "events";
+export type SettingsTab = "general" | "members" | "accounts" | "cli" | "events";
 
 interface SettingsModalProps {
   agents: Agent[];
@@ -84,6 +87,7 @@ const TAB_TITLES: Record<SettingsTab, string> = {
   general: "通用",
   members: "团队成员",
   accounts: "账号",
+  cli: "CLI 工具",
   events: "外部事件收件口",
 };
 
@@ -110,6 +114,12 @@ export function SettingsModal({
   const styleCopy = getStyleCopy(uiStyle);
   const [switchingStyle, setSwitchingStyle] = useState(false);
   const [tab, setTab] = useState<SettingsTab>(initialTab);
+  const cliUpdateView = useSyncExternalStore(
+    subscribeCLIUpdateState,
+    getCLIUpdateState,
+    getCLIUpdateState,
+  );
+  const cliUpdatableCount = cliUpdateView.snapshot.updatableCount ?? 0;
 
   // Local CLI Harness detection & multi-account catalog
   const [harnesses, setHarnesses] = useState<DetectedHarness[]>([]);
@@ -772,6 +782,19 @@ export function SettingsModal({
           </button>
           <button
             type="button"
+            className={`settings-nav-item${tab === "cli" ? " is-active" : ""}`}
+            onClick={() => handleSelectTab("cli")}
+          >
+            <Terminal size={15} />
+            <span>CLI 工具</span>
+            {cliUpdatableCount > 0 && (
+              <span className="settings-nav-badge" aria-label={`${cliUpdatableCount} 个可升级`}>
+                {cliUpdatableCount}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
             className={`settings-nav-item${tab === "events" ? " is-active" : ""}`}
             onClick={() => handleSelectTab("events")}
           >
@@ -783,6 +806,14 @@ export function SettingsModal({
         <section className="settings-content">
           {tab === "events" ? (
             <IngressSettingsTab agents={agents} projects={projects} onClose={handleCloseModal} />
+          ) : tab === "cli" ? (
+            <CLIToolsSettingsTab
+              agents={agents}
+              onClose={handleCloseModal}
+              onUpgraded={() => {
+                void loadHarnesses(true);
+              }}
+            />
           ) : tab === "accounts" ? (
             <AccountsSettingsTab
               agents={agents}
