@@ -139,6 +139,8 @@ test("colocated component CSS and base layers do not accumulate dead classes", (
     "is-grok",
     "is-kimi",
     "is-zai",
+    // Runtime hover class added by Wails v3 native file-drop handler on [data-file-drop-target].
+    "file-drop-target-active",
   ]);
 
   const dead: string[] = [];

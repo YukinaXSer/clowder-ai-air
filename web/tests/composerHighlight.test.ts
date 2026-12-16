@@ -4,6 +4,7 @@ import type { Agent, CatCafePreset } from "../src/lib/api.ts";
 import {
   buildMentionAliasTable,
   findInlineTokensInText,
+  formatLocalPathInsertText,
   tokenizeComposerHighlights,
 } from "../src/lib/composerHighlight.ts";
 
@@ -154,4 +155,35 @@ test("tokenizeComposerHighlights: keeps active token editable while caret is ins
   const fileChip = fileSegs.find((s) => s.kind === "file");
   assert.equal(fileChip?.isChip, true);
   assert.equal(fileChip?.fileLabel, "Composer.tsx:42");
+});
+
+test("formatLocalPathInsertText and tokenizeComposerHighlights support spaces, folders, and ML extensions", () => {
+  const inserted = formatLocalPathInsertText(
+    [
+      { path: "/Users/alice/Downloads/Screen Recording 2026.mov", isDir: false },
+      { path: "/Users/alice/Obsidian笔记/AI 记忆", isDir: true },
+      { path: "C:\\Users\\Alice\\My Data\\train.parquet", isDir: false },
+    ],
+    "请帮我看下",
+    "里面的内容",
+  );
+  assert.equal(
+    inserted,
+    " `/Users/alice/Downloads/Screen Recording 2026.mov` `/Users/alice/Obsidian笔记/AI 记忆/` `C:\\Users\\Alice\\My Data\\train.parquet` ",
+  );
+
+  const full = `请帮我看下${inserted}里面的内容`;
+  const segs = tokenizeComposerHighlights(full, AGENTS, PRESETS, full.length);
+  const fileSegs = segs.filter((s) => s.kind === "file");
+  assert.equal(fileSegs.length, 3);
+  assert.equal(fileSegs[0].fileLabel, "Screen Recording 2026.mov");
+  assert.equal(fileSegs[1].fileLabel, "AI 记忆/");
+  assert.equal(fileSegs[1].fileRef?.isDir, true);
+  assert.equal(fileSegs[2].fileLabel, "train.parquet");
+
+  // Windows folder appends backslash separator cleanly.
+  assert.equal(
+    formatLocalPathInsertText([{ path: "D:\\Datasets\\Run 01", isDir: true }], "", ""),
+    "`D:\\Datasets\\Run 01\\` ",
+  );
 });

@@ -12,6 +12,8 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -19,6 +21,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/liu-zhengdong/clowder-ai/internal/procutil"
 	"github.com/liu-zhengdong/clowder-ai/internal/updater"
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/services/notifications"
@@ -281,13 +284,27 @@ type desktopBridge struct {
 	closed  bool
 }
 
+type desktopDroppedPathItem struct {
+	Path  string `json:"path"`
+	Name  string `json:"name"`
+	IsDir bool   `json:"isDir"`
+	Size  int64  `json:"size,omitempty"`
+}
+
+type desktopFilesDroppedEvent struct {
+	Items    []desktopDroppedPathItem `json:"items"`
+	TargetID string                   `json:"targetId,omitempty"`
+	Target   string                   `json:"target,omitempty"`
+}
+
 type desktopBridgeBootstrap struct {
-	BridgeURL       string `json:"bridgeUrl"`
-	Token           string `json:"token"`
-	Platform        string `json:"platform"`
-	CanOpenSettings bool   `json:"canOpenSettings"`
-	SupportsUpdate  bool   `json:"supportsUpdate"`
-	CustomTitlebar  bool   `json:"customTitlebar"`
+	BridgeURL        string `json:"bridgeUrl"`
+	Token            string `json:"token"`
+	Platform         string `json:"platform"`
+	CanOpenSettings  bool   `json:"canOpenSettings"`
+	SupportsUpdate   bool   `json:"supportsUpdate"`
+	SupportsFileDrop bool   `json:"supportsFileDrop"`
+	CustomTitlebar   bool   `json:"customTitlebar"`
 }
 
 func startDesktopBridge(backendURL string, notifier nativeNotifier, onFocus func()) (*desktopBridge, error) {
@@ -355,12 +372,13 @@ func (b *desktopBridge) WindowURL(backendURL string) string {
 		return backendURL
 	}
 	payload, err := json.Marshal(desktopBridgeBootstrap{
-		BridgeURL:       b.baseURL,
-		Token:           b.token,
-		Platform:        runtime.GOOS,
-		CanOpenSettings: b.notifier != nil && b.notifier.CanOpenSettings(),
-		SupportsUpdate:  true,
-		CustomTitlebar:  supportsCustomTitlebar(),
+		BridgeURL:        b.baseURL,
+		Token:            b.token,
+		Platform:         runtime.GOOS,
+		CanOpenSettings:  b.notifier != nil && b.notifier.CanOpenSettings(),
+		SupportsUpdate:   true,
+		SupportsFileDrop: true,
+		CustomTitlebar:   supportsCustomTitlebar(),
 	})
 	if err != nil {
 		return backendURL
@@ -410,6 +428,52 @@ func (b *desktopBridge) getWindowController() desktopWindowController {
 
 func (b *desktopBridge) EmitWindowState(st desktopWindowState) {
 	b.emitSSE("window_state", st)
+}
+
+func (b *desktopBridge) EmitFilesDropped(ev desktopFilesDroppedEvent) {
+	if len(ev.Items) == 0 {
+		return
+	}
+	b.emitSSE("files_dropped", ev)
+}
+
+func buildDesktopFilesDroppedEvent(rawPaths []string, details *application.DropTargetDetails) desktopFilesDroppedEvent {
+	items := make([]desktopDroppedPathItem, 0, len(rawPaths))
+	seen := make(map[string]bool, len(rawPaths))
+	for _, raw := range rawPaths {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" || strings.ContainsRune(trimmed, 0) {
+			continue
+		}
+		clean := filepath.Clean(trimmed)
+		if abs, err := filepath.Abs(clean); err == nil {
+			clean = abs
+		}
+		key := procutil.PathKey(clean)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		item := desktopDroppedPathItem{
+			Path: clean,
+			Name: filepath.Base(clean),
+		}
+		if info, err := os.Stat(clean); err == nil {
+			item.IsDir = info.IsDir()
+			if !info.IsDir() {
+				item.Size = info.Size()
+			}
+		}
+		items = append(items, item)
+	}
+	ev := desktopFilesDroppedEvent{Items: items}
+	if details != nil {
+		ev.TargetID = strings.TrimSpace(details.ElementID)
+		if details.Attributes != nil {
+			ev.Target = strings.TrimSpace(details.Attributes["data-file-drop-target"])
+		}
+	}
+	return ev
 }
 
 func (b *desktopBridge) emitSSE(name string, data any) {

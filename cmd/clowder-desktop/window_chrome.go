@@ -61,6 +61,7 @@ func buildMainWindowOptionsForOS(goos, windowURL string) application.WebviewWind
 		MinWidth:         960,
 		MinHeight:        620,
 		Frameless:        goos == "windows",
+		EnableFileDrop:   true,
 		BackgroundColour: application.NewRGB(245, 241, 234),
 		Mac: application.MacWindow{
 			TitleBar: application.MacTitleBar{

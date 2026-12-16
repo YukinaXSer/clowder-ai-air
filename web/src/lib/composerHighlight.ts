@@ -215,6 +215,9 @@ function scanMaskedTokens(
 
 export function formatFileChipLabel(ref: CodePathRef): string {
   const base = ref.path.split(/[/\\]/).filter(Boolean).pop() ?? ref.path;
+  if (ref.isDir) {
+    return `${base}/`;
+  }
   if (ref.startLine !== undefined && ref.endLine !== undefined) {
     return `${base}:${ref.startLine}-${ref.endLine}`;
   }
@@ -222,6 +225,39 @@ export function formatFileChipLabel(ref: CodePathRef): string {
     return `${base}:${ref.startLine}`;
   }
   return base;
+}
+
+export interface LocalPathInsertInput {
+  path: string;
+  isDir?: boolean;
+}
+
+/**
+ * Formats one or more local file/directory paths into backtick-wrapped inline reference
+ * tokens with clean boundary spacing around the insertion point so each token folds into
+ * an atomic file chip immediately.
+ */
+export function formatLocalPathInsertText(
+  items: readonly (string | LocalPathInsertInput)[],
+  beforeText: string,
+  afterText: string,
+): string {
+  const tokens: string[] = [];
+  for (const rawItem of items) {
+    const rawPath = (typeof rawItem === "string" ? rawItem : rawItem.path).trim();
+    if (!rawPath) continue;
+    const isDir = typeof rawItem === "string" ? false : Boolean(rawItem.isDir);
+    let formatted = rawPath;
+    if (isDir && !formatted.endsWith("/") && !formatted.endsWith("\\")) {
+      const sep = formatted.includes("\\") && !formatted.includes("/") ? "\\" : "/";
+      formatted += sep;
+    }
+    tokens.push(formatted.includes("`") ? formatted : `\`${formatted}\``);
+  }
+  if (tokens.length === 0) return "";
+  const needsLeadSpace = beforeText.length > 0 && !/[\s(（[【]$/.test(beforeText);
+  const needsTrailSpace = afterText.length === 0 || !/^[\s)）\]】.,，。;；:：!?！？]/.test(afterText);
+  return `${needsLeadSpace ? " " : ""}${tokens.join(" ")}${needsTrailSpace ? " " : ""}`;
 }
 
 /**

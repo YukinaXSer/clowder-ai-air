@@ -653,6 +653,24 @@ export interface PickFolderResult {
   unsupported?: boolean;
 }
 
+export interface LocalPathItem {
+  path: string;
+  name: string;
+  isDir: boolean;
+  size?: number;
+}
+
+export interface ReadClipboardPathsResult {
+  paths: LocalPathItem[];
+  unsupported?: boolean;
+}
+
+export interface PickFilesResult {
+  paths?: LocalPathItem[];
+  canceled?: boolean;
+  unsupported?: boolean;
+}
+
 export type TopicFilePreviewKind =
   | "image"
   | "pdf"
@@ -1330,6 +1348,10 @@ export const api = {
   },
   pickFolder: () =>
     req<PickFolderResult>("/api/v1/fs/pick", { method: "POST" }),
+  pickFiles: () =>
+    req<PickFilesResult>("/api/v1/fs/pick-files", { method: "POST" }),
+  readClipboardPaths: () =>
+    req<ReadClipboardPathsResult>("/api/v1/fs/clipboard-paths"),
   getTopicFile: (topicId: string, path: string, opts?: { start?: number; end?: number }) => {
     const qs = new URLSearchParams();
     qs.set("path", path);

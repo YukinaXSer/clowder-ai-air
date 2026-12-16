@@ -25,6 +25,10 @@ import {
 } from "../lib/api";
 import { updateTopicDraft } from "../lib/draftStore";
 import {
+  subscribeDesktopFilesDropped,
+  supportsDesktopFileDrop,
+} from "../lib/desktopBridge";
+import {
   HISTORY_WINDOW_INITIAL,
   HISTORY_WINDOW_STEP,
   computeExpandedWindowCount,
@@ -386,6 +390,24 @@ export function ChatPane({
     }
     window.requestAnimationFrame(() => {
       composerRef.current?.focus();
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!supportsDesktopFileDrop()) return;
+    return subscribeDesktopFilesDropped((ev) => {
+      if (ev.target && ev.target !== "chat") return;
+      if (ev.items.length === 0) return;
+      dragDepthRef.current = 0;
+      setDragMode("none");
+      setDropNotice("");
+      if (hasCenterTabsRef.current) {
+        callbacksRef.current.onSelectCenterTab("chat");
+      }
+      composerRef.current?.insertLocalPaths(ev.items);
+      window.requestAnimationFrame(() => {
+        composerRef.current?.focus();
+      });
     });
   }, []);
 
@@ -916,6 +938,7 @@ export function ChatPane({
   return (
     <section
       className="chat-col"
+      data-file-drop-target="chat"
       onDragEnter={(e) => {
         const mode = detectDragMode(e.dataTransfer);
         if (mode === "none") return;
@@ -946,9 +969,13 @@ export function ChatPane({
           if (refText) handleQuoteFile(refText);
           return;
         }
+        // In the native desktop app, Wails delivers real local paths via WindowFilesDropped.
+        if (supportsDesktopFileDrop()) {
+          return;
+        }
         const { files, skippedDirs } = extractDroppedFiles(e.dataTransfer);
         if (skippedDirs > 0) {
-          setDropNotice("暂不支持直接拖入文件夹，请点击顶部目录按钮附挂参考目录");
+          setDropNotice("浏览器无法读取拖入的文件夹路径，请复制文件夹后粘贴，或使用桌面端直接拖入");
         }
         if (files.length > 0) {
           composerRef.current?.addFiles(files);
@@ -1492,8 +1519,8 @@ export function ChatPane({
           <div className="drop-overlay-card">
             <Upload size={22} />
             <span>
-              {dragMode === "ref"
-                ? "松手引用文件路径到输入框"
+              {dragMode === "ref" || supportsDesktopFileDrop()
+                ? "松手插入文件路径到输入框"
                 : "松手添加图片或文件到消息"}
             </span>
           </div>

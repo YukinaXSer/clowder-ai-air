@@ -59,7 +59,9 @@ type Server struct {
 	commonsPathOverride string
 	commonsWatcher      *commonsWatcher
 
-	pickDirFn func(ctx context.Context) (string, error)
+	pickDirFn            func(ctx context.Context) (string, error)
+	pickFilesFn          func(ctx context.Context) ([]string, error)
+	readClipboardPathsFn func(ctx context.Context) ([]string, error)
 
 	openChromeFn func(extID string) error
 	revealDirFn  func(dir string) error
@@ -122,7 +124,9 @@ func New(st *store.Store, eng *engine.Engine, runners *runtime.Registry) *Server
 		scheduler:    scheduler.New(st, eng),
 		autoArchiver: newAutoArchiveLoop(eng),
 		mux:          http.NewServeMux(),
-		pickDirFn:    pickLocalFolderOS,
+		pickDirFn:            pickLocalFolderOS,
+		pickFilesFn:          pickLocalFilesOS,
+		readClipboardPathsFn: readClipboardPathsOS,
 		openChromeFn: browser.OpenChromeExtensions,
 		revealDirFn:  browser.RevealExtensionDir,
 		revealFileFn: revealPathOS,
@@ -467,6 +471,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/v1/fs/dirs", s.handleListDirs)
 	s.mux.HandleFunc("GET /api/v1/fs/tree", s.handleListTree)
 	s.mux.HandleFunc("POST /api/v1/fs/pick", s.handlePickFolder)
+	s.mux.HandleFunc("POST /api/v1/fs/pick-files", s.handlePickFiles)
+	s.mux.HandleFunc("GET /api/v1/fs/clipboard-paths", s.handleReadClipboardPaths)
 
 	// Embedded Web UI fallback
 	s.mux.Handle("/", s.staticUIHandler())

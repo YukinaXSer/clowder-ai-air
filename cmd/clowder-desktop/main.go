@@ -227,6 +227,14 @@ func main() {
 	if bridge != nil {
 		winCtrl := newWailsWindowController(newWin, bridge.EmitWindowState)
 		bridge.SetWindowController(winCtrl)
+		newWin.OnWindowEvent(events.Common.WindowFilesDropped, func(e *application.WindowEvent) {
+			if e == nil {
+				return
+			}
+			ctx := e.Context()
+			ev := buildDesktopFilesDroppedEvent(ctx.DroppedFiles(), ctx.DropTargetDetails())
+			bridge.EmitFilesDropped(ev)
+		})
 	}
 
 	// Closing the window hides it to the system tray so background Agents and MCP stay alive.

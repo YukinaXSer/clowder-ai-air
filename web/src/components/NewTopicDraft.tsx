@@ -18,6 +18,10 @@ import {
 } from "../lib/newTopicPrefs";
 import { getStyleCopy, useUIStyle } from "../lib/uiStyle";
 import { pickRecentWorks } from "../lib/works";
+import {
+  subscribeDesktopFilesDropped,
+  supportsDesktopFileDrop,
+} from "../lib/desktopBridge";
 import { NEW_TOPIC_DRAFT_KEY } from "../lib/draftStore";
 import {
   Composer,
@@ -123,6 +127,21 @@ export function NewTopicDraft({
     }
   }, [focusTick]);
 
+  useEffect(() => {
+    if (!supportsDesktopFileDrop()) return;
+    return subscribeDesktopFilesDropped((ev) => {
+      if (ev.target && ev.target !== "draft") return;
+      if (ev.items.length === 0) return;
+      dragDepthRef.current = 0;
+      setDragActive(false);
+      setDropNotice("");
+      composerRef.current?.insertLocalPaths(ev.items);
+      window.requestAnimationFrame(() => {
+        composerRef.current?.focus();
+      });
+    });
+  }, []);
+
   // Sync remembered or latest-topic defaults when async data loads before user picks explicitly.
   useEffect(() => {
     if (userPickedProjectRef.current) return;
@@ -155,6 +174,7 @@ export function NewTopicDraft({
   return (
     <section
       className="chat-col"
+      data-file-drop-target="draft"
       onDragEnter={(e) => {
         if (!hasFiles(e)) return;
         e.preventDefault();
@@ -176,9 +196,13 @@ export function NewTopicDraft({
         e.preventDefault();
         dragDepthRef.current = 0;
         setDragActive(false);
+        // In the native desktop app, Wails delivers real local paths via WindowFilesDropped.
+        if (supportsDesktopFileDrop()) {
+          return;
+        }
         const { files, skippedDirs } = extractDroppedFiles(e.dataTransfer);
         if (skippedDirs > 0) {
-          setDropNotice("暂不支持直接拖入文件夹，请点击下方目录按钮挂载工作目录");
+          setDropNotice("浏览器无法读取拖入的文件夹路径，请复制文件夹后粘贴，或使用桌面端直接拖入");
         }
         if (files.length > 0) {
           composerRef.current?.addFiles(files);
@@ -368,7 +392,11 @@ export function NewTopicDraft({
         <div className="drop-overlay">
           <div className="drop-overlay-card">
             <Upload size={22} />
-            <span>松手添加图片或文件到首条消息</span>
+            <span>
+              {supportsDesktopFileDrop()
+                ? "松手插入文件路径到输入框"
+                : "松手添加图片或文件到首条消息"}
+            </span>
           </div>
         </div>
       )}

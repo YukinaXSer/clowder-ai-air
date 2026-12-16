@@ -6,7 +6,21 @@ export interface DesktopBridgeInfo {
   platform: string;
   canOpenSettings: boolean;
   supportsUpdate?: boolean;
+  supportsFileDrop?: boolean;
   customTitlebar?: boolean;
+}
+
+export interface DesktopDroppedPathItem {
+  path: string;
+  name: string;
+  isDir: boolean;
+  size?: number;
+}
+
+export interface DesktopFilesDroppedEvent {
+  items: DesktopDroppedPathItem[];
+  targetId?: string;
+  target?: string;
 }
 
 export interface DesktopWindowState {
@@ -103,6 +117,9 @@ function normalizeBridgeInfo(raw: unknown): DesktopBridgeInfo | null {
   if (typeof obj.supportsUpdate === "boolean") {
     out.supportsUpdate = obj.supportsUpdate;
   }
+  if (typeof obj.supportsFileDrop === "boolean") {
+    out.supportsFileDrop = obj.supportsFileDrop;
+  }
   if (typeof obj.customTitlebar === "boolean") {
     out.customTitlebar = obj.customTitlebar;
   }
@@ -194,6 +211,10 @@ export function isDesktopApp(): boolean {
 
 export function hasCustomDesktopTitlebar(): boolean {
   return Boolean(getDesktopBridgeInfo()?.customTitlebar);
+}
+
+export function supportsDesktopFileDrop(): boolean {
+  return Boolean(getDesktopBridgeInfo()?.supportsFileDrop);
 }
 
 export function getDesktopPlatform(): string {
@@ -410,6 +431,7 @@ interface DesktopBridgeSub {
   onOpenModal?: () => void;
   onNotificationClick?: (ev: DesktopNotificationClickEvent) => void;
   onWindowState?: (st: DesktopWindowState) => void;
+  onFilesDropped?: (ev: DesktopFilesDroppedEvent) => void;
 }
 
 const desktopBridgeSubs = new Set<DesktopBridgeSub>();
@@ -494,6 +516,39 @@ function ensureSharedDesktopBridgeES(url: string): void {
       // ignore malformed payloads
     }
   });
+  es.addEventListener("files_dropped", (raw: Event) => {
+    try {
+      const parsed = JSON.parse((raw as MessageEvent<string>).data) as Partial<DesktopFilesDroppedEvent>;
+      if (parsed && typeof parsed === "object" && Array.isArray(parsed.items)) {
+        const items: DesktopDroppedPathItem[] = parsed.items
+          .filter((item): item is DesktopDroppedPathItem =>
+            Boolean(item && typeof item === "object" && typeof item.path === "string" && item.path.trim() !== ""),
+          )
+          .map((item) => ({
+            path: item.path,
+            name: typeof item.name === "string" ? item.name : "",
+            isDir: Boolean(item.isDir),
+            size: typeof item.size === "number" ? item.size : undefined,
+          }));
+        if (items.length > 0) {
+          const ev: DesktopFilesDroppedEvent = {
+            items,
+            targetId: typeof parsed.targetId === "string" ? parsed.targetId : undefined,
+            target: typeof parsed.target === "string" ? parsed.target : undefined,
+          };
+          for (const sub of Array.from(desktopBridgeSubs)) {
+            try {
+              sub.onFilesDropped?.(ev);
+            } catch {
+              // isolate subscriber errors
+            }
+          }
+        }
+      }
+    } catch {
+      // ignore malformed payloads
+    }
+  });
 }
 
 function subscribeDesktopBridge(sub: DesktopBridgeSub): () => void {
@@ -535,6 +590,14 @@ export function subscribeDesktopWindowState(
 ): () => void {
   return subscribeDesktopBridge({
     onWindowState,
+  });
+}
+
+export function subscribeDesktopFilesDropped(
+  onFilesDropped: (ev: DesktopFilesDroppedEvent) => void,
+): () => void {
+  return subscribeDesktopBridge({
+    onFilesDropped,
   });
 }
 

@@ -676,6 +676,9 @@ func (e *Engine) PostUserMessage(ctx context.Context, in PostInput) (PostResult,
 	}
 	steerPayload := steerBuilder.String()
 	rtAttachments := toRuntimeAttachments(in.Attachments)
+	if _, refImgs := extractReferencedLocalPaths(content, "", nil, rtAttachments); len(refImgs) > 0 {
+		rtAttachments = append(rtAttachments, refImgs...)
+	}
 
 	steerMeta := &steerContext{
 		senderName: senderLabel,
@@ -1784,6 +1787,17 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 		}
 	}
 
+	baseTriggerAttachments := toRuntimeAttachments(task.trigger.Attachments)
+	if task.trigger.SenderType == store.SenderUser && task.trigger.Content != "" {
+		refDirs, refImgs := extractReferencedLocalPaths(task.trigger.Content, cwd, additionalDirs, baseTriggerAttachments)
+		if len(refDirs) > 0 {
+			additionalDirs = append(additionalDirs, refDirs...)
+		}
+		if len(refImgs) > 0 {
+			baseTriggerAttachments = append(baseTriggerAttachments, refImgs...)
+		}
+	}
+
 	retryDelays := e.getTransientRetryDelays()
 	nextRetryDecision := func(cls ClassifiedError, rawErr string, resumeMidTurn bool, curRetries int) (time.Duration, string, bool) {
 		if !cls.Retryable {
@@ -1885,7 +1899,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 		retriedFresh           bool
 		transientRetries       int
 		currentPrompt          = promptRes.Prompt
-		currentAttachments     = toRuntimeAttachments(task.trigger.Attachments)
+		currentAttachments     = append([]runtime.Attachment(nil), baseTriggerAttachments...)
 		errText                string
 		errPhase               = "执行出错"
 		finalCls               ClassifiedError
@@ -2015,7 +2029,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 				retriedFresh = true
 				promptRes, seenAtStart = preparePrompt("")
 				currentPrompt = promptRes.Prompt
-				currentAttachments = toRuntimeAttachments(task.trigger.Attachments)
+				currentAttachments = append([]runtime.Attachment(nil), baseTriggerAttachments...)
 				recordRecoveryStep("session-rebuild-1", "会话重建", "历史会话不可恢复，已自动用完整上下文重建", runErr.Error(), 0)
 				attempt++
 				continue
@@ -2241,7 +2255,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 			retriedFresh = true
 			promptRes, seenAtStart = preparePrompt("")
 			currentPrompt = promptRes.Prompt
-			currentAttachments = toRuntimeAttachments(task.trigger.Attachments)
+			currentAttachments = append([]runtime.Attachment(nil), baseTriggerAttachments...)
 			recordRecoveryStep("session-rebuild-1", "会话重建", "历史会话不可恢复，已自动用完整上下文重建", errText, 0)
 			attempt++
 			continue

@@ -204,12 +204,15 @@ function convertMathInText(text: string): string {
 const KNOWN_CODE_EXTENSIONS = new Set([
   "go", "ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts",
   "py", "rs", "rb", "java", "kt", "kts", "swift", "c", "h", "cc", "cpp", "hpp", "cs",
-  "sh", "zsh", "bash", "fish", "sql", "json", "jsonc", "yaml", "yml", "toml", "ini", "env",
-  "xml", "html", "htm", "css", "scss", "less", "svg", "md", "mdx", "txt", "csv", "log",
+  "sh", "zsh", "bash", "fish", "sql", "json", "jsonc", "jsonl", "ndjson", "yaml", "yml", "toml", "ini", "env",
+  "xml", "html", "htm", "css", "scss", "less", "svg", "md", "mdx", "txt", "csv", "tsv", "log",
   "diff", "patch", "proto", "graphql", "gql", "lua", "php", "r", "tex", "conf", "cfg",
-  "png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "ico", "pdf",
-  "mp4", "webm", "mov", "m4v", "mp3", "wav", "m4a", "ogg", "flac",
-  "zip", "tar", "gz", "xlsx", "docx", "pptx",
+  "png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "ico", "heic", "heif", "tif", "tiff", "pdf",
+  "mp4", "webm", "mov", "m4v", "avi", "mkv", "mp3", "wav", "m4a", "ogg", "flac", "aac",
+  "zip", "tar", "gz", "tgz", "7z", "rar", "bz2", "xz", "zst",
+  "xlsx", "xls", "docx", "doc", "pptx", "ppt", "epub", "rtf",
+  "parquet", "db", "sqlite", "sqlite3", "npy", "npz", "pt", "pth", "ckpt", "safetensors", "gguf", "onnx",
+  "bin", "wasm", "dmg", "pkg", "apk", "ipa",
 ]);
 
 const KNOWN_BARE_FILENAMES = new Set([
@@ -218,21 +221,38 @@ const KNOWN_BARE_FILENAMES = new Set([
   "tsconfig.json", "vite.config.ts", ".gitignore",
 ]);
 
+const EXPLICIT_WIN_DRIVE_RE = /^[A-Za-z]:[\\/]/;
+const EXPLICIT_WIN_UNC_RE = /^\\\\[^\\]+\\[^\\]+/;
+const EXPLICIT_POSIX_SHELL_NOISE_RE = /["'|;&<>`]|(?:\s(?:&&|\|\||->|=>|=|-{1,2}[A-Za-z])\s?)/;
+const EXPLICIT_REGEX_LITERAL_RE = /^\/(?:[^/\s]*[\\^$*+?()[\]{}|][^/\s]*)\/[gimsuvy]*$/;
+
 export interface CodePathRef {
   raw: string;
   path: string;
   startLine?: number;
   endLine?: number;
+  isDir?: boolean;
+}
+
+function isExplicitLocalPathText(s: string, fromFileURI: boolean): boolean {
+  if (fromFileURI) return true;
+  if (s.startsWith("~/") || s.startsWith("~\\")) return true;
+  if (EXPLICIT_WIN_DRIVE_RE.test(s) || EXPLICIT_WIN_UNC_RE.test(s)) return true;
+  // POSIX absolute path (excluding `//comment`, `/* comment */`, and bare `/`).
+  if (s.startsWith("/") && !s.startsWith("//") && !s.startsWith("/*") && s.length > 1) {
+    return true;
+  }
+  return false;
 }
 
 /**
- * Detects whether an inline `code` span looks like a clickable workspace file reference
- * (e.g. `internal/engine/engine.go:142`, `web/src/App.tsx:10-42`, `DESIGN.md`, `/abs/path/a.ts`).
+ * Detects whether an inline `code` span looks like a clickable workspace or local file reference
+ * (e.g. `internal/engine/engine.go:142`, `DESIGN.md`, `/abs/path/My Video.mp4`, `/Users/me/Docs/`).
  */
 export function parseCodePathRef(rawText: string): CodePathRef | null {
   const raw = rawText.trim();
-  if (!raw || raw.length > 260) return null;
-  if (/\s/.test(raw)) return null;
+  if (!raw || raw.length > 512) return null;
+  if (/[\r\n\t]/.test(raw)) return null;
   if (raw.includes("://") && !raw.startsWith("file://")) return null;
   if (raw.startsWith("-") || raw.startsWith("@") || raw.startsWith("$") || raw.startsWith("#")) {
     return null;
@@ -241,8 +261,10 @@ export function parseCodePathRef(rawText: string): CodePathRef | null {
   let s = raw;
   let startLine: number | undefined;
   let endLine: number | undefined;
+  let fromFileURI = false;
 
   if (s.startsWith("file://")) {
+    fromFileURI = true;
     s = s.slice("file://".length);
   }
 
@@ -277,12 +299,53 @@ export function parseCodePathRef(rawText: string): CodePathRef | null {
     }
   }
 
-  if (!s || s === "/" || s === "\\" || s.endsWith("/") || s.endsWith("\\")) return null;
-  // Avoid matching pure numbers / version tags like v2.0.1
-  if (/^v?\d+(\.\d+)+$/i.test(s)) return null;
+  const explicitLocal = isExplicitLocalPathText(s, fromFileURI);
+  const trailingSlash = s.endsWith("/") || s.endsWith("\\");
+  const trimmedPath = trailingSlash ? s.replace(/[\\/]+$/, "") : s;
 
-  const base = s.split(/[\\/]/).pop() ?? s;
-  const hasSlash = s.includes("/") || s.includes("\\");
+  if (!trimmedPath || trimmedPath === "~" || /^[A-Za-z]:$/.test(trimmedPath)) {
+    return null;
+  }
+
+  if (explicitLocal) {
+    if (EXPLICIT_POSIX_SHELL_NOISE_RE.test(s) || EXPLICIT_REGEX_LITERAL_RE.test(s)) {
+      return null;
+    }
+    const base = trimmedPath.split(/[\\/]/).pop() ?? "";
+    if (!base || base === "." || base === "..") return null;
+    // Require at least two path levels for extensionless POSIX paths (e.g. `/Users/me/dir` or `/tmp/file`)
+    // unless it explicitly ends with `/` (e.g. `/tmp/`), avoiding false positives on `/api` or `/login`.
+    if (
+      !fromFileURI &&
+      !trailingSlash &&
+      s.startsWith("/") &&
+      !base.includes(".") &&
+      trimmedPath.split("/").filter(Boolean).length < 2
+    ) {
+      return null;
+    }
+    return {
+      raw,
+      path: s,
+      startLine,
+      endLine,
+      isDir: trailingSlash || undefined,
+    };
+  }
+
+  // Relative paths & bare workspace filenames: disallow whitespace to avoid matching code expressions.
+  if (/\s/.test(raw)) return null;
+  // Avoid matching pure numbers / version tags like v2.0.1
+  if (/^v?\d+(\.\d+)+$/i.test(trimmedPath)) return null;
+
+  const base = trimmedPath.split(/[\\/]/).pop() ?? trimmedPath;
+  const hasSlash = trimmedPath.includes("/") || trimmedPath.includes("\\");
+
+  if (trailingSlash) {
+    // Allow clean relative workspace directory references like `internal/server/`.
+    if (!/^[A-Za-z0-9._\u4e00-\u9fff/-]+$/.test(s)) return null;
+    return { raw, path: s, isDir: true };
+  }
 
   if (KNOWN_BARE_FILENAMES.has(base)) {
     return { raw, path: s, startLine, endLine };
@@ -297,8 +360,6 @@ export function parseCodePathRef(rawText: string): CodePathRef | null {
     return null;
   }
 
-  // Bare filename without slash: avoid matching domains/hostnames or obj.prop (like foo.md is OK,
-  // but require non-trivial base and known extension; exclude common non-file patterns like node.js? Actually node.js is fine if file exists).
   if (!hasSlash && base.split(".").length > 3) {
     return null;
   }

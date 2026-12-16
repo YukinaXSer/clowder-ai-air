@@ -35,7 +35,11 @@ import {
   type TopicDraft,
 } from "../lib/draftStore";
 import { computeDraftRoutingPreview } from "../lib/routingPreview";
-import { tokenizeComposerHighlights } from "../lib/composerHighlight";
+import {
+  formatLocalPathInsertText,
+  tokenizeComposerHighlights,
+  type LocalPathInsertInput,
+} from "../lib/composerHighlight";
 import {
   applyCompletionReplacement,
   detectCompletionTrigger,
@@ -62,6 +66,7 @@ export { EMPTY_DRAFT, type DraftAttachment, type TopicDraft };
 
 export interface ComposerHandle {
   addFiles: (files: File[]) => void;
+  insertLocalPaths: (items: readonly (string | LocalPathInsertInput)[]) => void;
   focus: () => void;
 }
 
@@ -199,8 +204,11 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   const popoverRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const pasteCounterRef = useRef(0);
+  const pickingFilesRef = useRef(false);
   const draftRef = useRef(draft);
   draftRef.current = draft;
+  const isFocusedRef = useRef(isFocused);
+  isFocusedRef.current = isFocused;
 
   const composingRef = useRef(false);
   const justEndedCompositionRef = useRef(false);
@@ -333,7 +341,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
                 isText,
                 lines,
                 status: "error",
-                error: "超过 32 MB 限制",
+                error: "超过 32 MB（本地文件请复制后粘贴或点回形针选取路径，无需上传）",
                 pastedText,
               },
             ],
@@ -398,13 +406,76 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     [topicId, onDraftChange, onClearNotice],
   );
 
+  const insertLocalPathsAtRange = useCallback(
+    (
+      items: readonly (string | LocalPathInsertInput)[],
+      explicitRange?: { start: number; end: number },
+    ) => {
+      if (items.length === 0) return;
+      setSendError("");
+      onClearNotice?.();
+
+      const cur = draftRef.current.text;
+      let start = cur.length;
+      let end = cur.length;
+      if (explicitRange) {
+        start = Math.max(0, Math.min(explicitRange.start, cur.length));
+        end = Math.max(start, Math.min(explicitRange.end, cur.length));
+      } else if (editorRef.current) {
+        const liveSel = editorRef.current.getSelection();
+        if (isFocusedRef.current || liveSel.start > 0 || liveSel.end > 0 || cur.length === 0) {
+          start = Math.max(0, Math.min(liveSel.start, cur.length));
+          end = Math.max(start, Math.min(liveSel.end, cur.length));
+        }
+      }
+
+      const inserted = formatLocalPathInsertText(items, cur.slice(0, start), cur.slice(end));
+      if (!inserted) return;
+
+      if (editorRef.current) {
+        editorRef.current.insertTextAtSelection(inserted, { start, end });
+      } else {
+        onDraftChange((prev) => ({
+          ...prev,
+          text: `${prev.text.slice(0, start)}${inserted}${prev.text.slice(end)}`,
+        }));
+      }
+    },
+    [onClearNotice, onDraftChange],
+  );
+
+  const handlePickFilesClick = useCallback(() => {
+    if (pickingFilesRef.current) return;
+    pickingFilesRef.current = true;
+    void api
+      .pickFiles()
+      .then((res) => {
+        if (res.paths && res.paths.length > 0) {
+          insertLocalPathsAtRange(res.paths);
+          return;
+        }
+        if (res.canceled) return;
+        if (res.unsupported) {
+          fileInputRef.current?.click();
+        }
+      })
+      .catch(() => {
+        fileInputRef.current?.click();
+      })
+      .finally(() => {
+        pickingFilesRef.current = false;
+      });
+  }, [insertLocalPathsAtRange]);
+
   useImperativeHandle(
     ref,
     () => ({
       addFiles: (files: File[]) => enqueueFiles(files),
+      insertLocalPaths: (items: readonly (string | LocalPathInsertInput)[]) =>
+        insertLocalPathsAtRange(items),
       focus: () => editorRef.current?.focus(),
     }),
-    [enqueueFiles],
+    [enqueueFiles, insertLocalPathsAtRange],
   );
 
   const removeAttachment = useCallback(
@@ -465,13 +536,42 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
       }
     }
 
-    if (files.length > 0) {
+    const hasFileItems =
+      files.length > 0 ||
+      Array.from(dt.items ?? []).some((item) => item.kind === "file") ||
+      Array.from(dt.types ?? []).includes("Files");
+
+    const plain = dt.getData("text/plain");
+
+    if (hasFileItems) {
       e.preventDefault();
-      enqueueFiles(files);
+      const savedSel = editorRef.current?.getSelection();
+      const fallbackToFilesOrText = () => {
+        if (files.length > 0) {
+          enqueueFiles(files);
+          return;
+        }
+        if (plain) {
+          const normalized = plain.replace(/\r\n/g, "\n");
+          editorRef.current?.insertTextAtSelection(normalized, savedSel);
+        }
+      };
+
+      void api
+        .readClipboardPaths()
+        .then((res) => {
+          if (res.paths && res.paths.length > 0) {
+            insertLocalPathsAtRange(res.paths, savedSel);
+            return;
+          }
+          fallbackToFilesOrText();
+        })
+        .catch(() => {
+          fallbackToFilesOrText();
+        });
       return true;
     }
 
-    const plain = dt.getData("text/plain");
     if (plain) {
       const lineCount = plain.split(/\r?\n/).length;
       if (lineCount >= LONG_PASTE_LINE_THRESHOLD || plain.length >= LONG_PASTE_CHAR_THRESHOLD) {
@@ -1077,9 +1177,9 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
           <button
             type="button"
             className="composer-tool-btn"
-            title="添加文件或图片（也支持直接粘贴或拖拽）"
-            aria-label="添加文件或图片"
-            onClick={() => fileInputRef.current?.click()}
+            title="引用本地文件或添加图片（支持直接粘贴文件路径、截图或拖拽）"
+            aria-label="引用本地文件或添加图片"
+            onClick={handlePickFilesClick}
           >
             <Paperclip size={14} />
           </button>

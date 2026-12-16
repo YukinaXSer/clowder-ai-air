@@ -136,4 +136,30 @@ test("media kind, OS file manager labels, and Windows inline code refs", () => {
   assert.equal(relWinRef.path, "internal\\engine\\engine.go");
   assert.equal(relWinRef.startLine, 100);
   assert.equal(relWinRef.endLine, 120);
+
+  // Explicit local paths with spaces, directories, and arbitrary data/ML extensions
+  const spacePosix = parseCodePathRef("/Users/alice/My Docs/Screen Recording 2026.mov");
+  assert.ok(spacePosix);
+  assert.equal(spacePosix.path, "/Users/alice/My Docs/Screen Recording 2026.mov");
+
+  const dirPosix = parseCodePathRef("/Users/alice/Obsidian笔记/AI 记忆/");
+  assert.ok(dirPosix);
+  assert.equal(dirPosix.isDir, true);
+
+  const mlExt = parseCodePathRef("data/checkpoints/model.safetensors");
+  assert.ok(mlExt);
+  assert.equal(mlExt.path, "data/checkpoints/model.safetensors");
+
+  const homePath = parseCodePathRef("~/Downloads/train set.parquet");
+  assert.ok(homePath);
+  assert.equal(homePath.path, "~/Downloads/train set.parquet");
+
+  // Reject code/regex/shell noise and single-segment route paths
+  assert.equal(parseCodePathRef("const x = 1"), null);
+  assert.equal(parseCodePathRef("// a comment"), null);
+  assert.equal(parseCodePathRef("/* block comment */"), null);
+  assert.equal(parseCodePathRef("/^[a-z]+$/i"), null);
+  assert.equal(parseCodePathRef("/api"), null);
+  assert.equal(parseCodePathRef(`/bin/sh -c "echo hi"`), null);
+  assert.equal(parseCodePathRef("v2.0.1"), null);
 });

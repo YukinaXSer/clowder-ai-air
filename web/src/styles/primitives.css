@@ -659,6 +659,12 @@
   font-weight: 500;
 }
 
+/* Native OS file-drop hover highlight injected by Wails on [data-file-drop-target] */
+.chat-col.file-drop-target-active {
+  outline: 1.5px dashed var(--blue);
+  outline-offset: -8px;
+}
+
 .msg-error-text {
   flex: 1 1 200px;
   min-width: 0;

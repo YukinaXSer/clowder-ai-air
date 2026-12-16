@@ -1,4 +1,4 @@
-import { FileCode2, Hash, Users } from "lucide-react";
+import { FileCode2, Folder, Hash, Users } from "lucide-react";
 import {
   forwardRef,
   useCallback,
@@ -36,7 +36,7 @@ export interface RichComposerHandle {
   readonly value: string;
   getSelection: () => { start: number; end: number };
   setSelectionRange: (start: number, end: number, options?: { focus?: boolean }) => void;
-  insertTextAtSelection: (text: string) => void;
+  insertTextAtSelection: (text: string, range?: { start: number; end: number }) => void;
 }
 
 interface PillHost {
@@ -84,7 +84,11 @@ function renderPillInner(seg: HighlightSegment) {
   if (seg.kind === "file") {
     return (
       <>
-        <FileCode2 size={12} className="composer-pill-ico" />
+        {seg.fileRef?.isDir ? (
+          <Folder size={12} className="composer-pill-ico" />
+        ) : (
+          <FileCode2 size={12} className="composer-pill-ico" />
+        )}
         <span className="composer-pill-label">{seg.fileLabel ?? seg.text.slice(1, -1)}</span>
       </>
     );
@@ -239,8 +243,8 @@ export const RichComposerInput = forwardRef<RichComposerHandle, RichComposerInpu
             setCaretTick((t) => (t + 1) & 0x7fffffff);
           }
         },
-        insertTextAtSelection: (insertText: string) => {
-          const sel = readLiveSelection();
+        insertTextAtSelection: (insertText: string, range?: { start: number; end: number }) => {
+          const sel = range ?? readLiveSelection();
           replaceTextRange(sel.start, sel.end, insertText);
         },
       }),
