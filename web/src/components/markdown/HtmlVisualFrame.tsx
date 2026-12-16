@@ -1,6 +1,7 @@
-import { Check, Code2, Copy, ExternalLink, Eye, Maximize2, RotateCw, Send, X } from "lucide-react";
+import { Check, Code2, Copy, ExternalLink, Eye, Maximize2, RotateCw, Send } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { topicFileRawUrl, topicVisualUrl } from "../../lib/api";
+import { LightboxShell } from "./MediaLightbox";
 
 interface HtmlVisualFrameProps {
   /** Inline HTML source (from ```html preview or toggled ```html block). */
@@ -414,15 +415,6 @@ export function HtmlVisualFrame({
     return () => window.removeEventListener("message", onMessage);
   }, [frameId, onFillComposer, onSendPrompt]);
 
-  useEffect(() => {
-    if (!fullscreen) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setFullscreen(false);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [fullscreen]);
-
   const srcDoc = useMemo(() => {
     if (!loadedHtml.trim()) return "";
     const rewritten = file ? rewriteLocalAssetUrls(loadedHtml, topicId) : loadedHtml;
@@ -556,43 +548,34 @@ export function HtmlVisualFrame({
       )}
 
       {fullscreen && !error && (
-        <div className="md-lightbox-backdrop" onClick={() => setFullscreen(false)}>
-          <div className="md-lightbox-panel is-wide" onClick={(e) => e.stopPropagation()}>
-            <div className="md-lightbox-bar">
-              <span className="md-lightbox-title">{displayTitle}</span>
-              <div className="md-lightbox-controls">
-                {file && topicId && (
-                  <a
-                    className="md-head-btn"
-                    href={topicVisualUrl(topicId, file)}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    <ExternalLink size={12} />
-                    <span>新标签页</span>
-                  </a>
-                )}
-                <button
-                  type="button"
-                  className="md-head-btn"
-                  onClick={() => setFullscreen(false)}
-                  title="关闭 (Esc)"
-                >
-                  <X size={14} />
-                </button>
-              </div>
-            </div>
-            <div className="md-lightbox-iframe-wrap">
-              <iframe
-                ref={modalIframeRef}
-                className="md-visual-iframe-full"
-                sandbox="allow-scripts"
-                srcDoc={srcDoc}
-                title={displayTitle}
-              />
-            </div>
+        <LightboxShell
+          title={displayTitle}
+          size="wide"
+          onClose={() => setFullscreen(false)}
+          controls={
+            file && topicId ? (
+              <a
+                className="md-head-btn"
+                href={topicVisualUrl(topicId, file)}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                <ExternalLink size={12} />
+                <span>新标签页</span>
+              </a>
+            ) : undefined
+          }
+        >
+          <div className="md-lightbox-iframe-wrap">
+            <iframe
+              ref={modalIframeRef}
+              className="md-visual-iframe-full"
+              sandbox="allow-scripts"
+              srcDoc={srcDoc}
+              title={displayTitle}
+            />
           </div>
-        </div>
+        </LightboxShell>
       )}
     </div>
   );

@@ -1,5 +1,7 @@
-import { Check, Code2, Copy, Download, Eye, Maximize2, Minus, Plus, RotateCcw, X } from "lucide-react";
-import { memo, useEffect, useId, useRef, useState } from "react";
+import { Check, Code2, Copy, Download, Eye, Maximize2 } from "lucide-react";
+import { memo, useEffect, useId, useMemo, useRef, useState } from "react";
+import { ZoomableLightbox } from "./MediaLightbox";
+import { prepareSvgForCanvas } from "./svgNormalize";
 
 interface MermaidBlockProps {
   code: string;
@@ -12,6 +14,28 @@ function loadMermaid() {
     mermaidPromise = import("mermaid");
   }
   return mermaidPromise;
+}
+
+// Mermaid mutates global singleton config and temporary DOM nodes in document.body
+// during render(), so concurrent MermaidBlock mounts must be serialized.
+let mermaidRenderQueue: Promise<unknown> = Promise.resolve();
+function enqueueMermaidRender<T>(task: () => Promise<T>): Promise<T> {
+  const run = mermaidRenderQueue.then(task, task);
+  mermaidRenderQueue = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
+
+function cleanupMermaidTempNodes(id: string) {
+  if (typeof document === "undefined") return;
+  for (const targetId of [`d${id}`, id]) {
+    const el = document.getElementById(targetId);
+    if (el && el.parentElement === document.body) {
+      el.remove();
+    }
+  }
 }
 
 function getResolvedTheme(): "dark" | "light" {
@@ -27,7 +51,6 @@ export const MermaidBlock = memo(function MermaidBlock({ code, streaming = false
   const [theme, setTheme] = useState<"dark" | "light">(getResolvedTheme);
   const [copied, setCopied] = useState(false);
   const [zoomOpen, setZoomOpen] = useState(false);
-  const [zoomScale, setZoomScale] = useState(1);
   const renderCountRef = useRef(0);
 
   // Sync with live light/dark theme changes.
@@ -43,13 +66,23 @@ export const MermaidBlock = memo(function MermaidBlock({ code, streaming = false
   }, []);
 
   useEffect(() => {
-    if (streaming || !code.trim()) return;
+    const trimmed = code.trim();
+    if (streaming) return;
+    if (!trimmed) {
+      setSvg("");
+      setError(null);
+      return;
+    }
+
     let cancelled = false;
     const seq = ++renderCountRef.current;
 
-    void (async () => {
+    void enqueueMermaidRender(async () => {
+      if (cancelled) return;
+      const id = `clowder-mmd-${reactId}-${seq}`;
       try {
         const mod = await loadMermaid();
+        if (cancelled) return;
         const mermaid = mod.default;
         mermaid.initialize({
           startOnLoad: false,
@@ -67,6 +100,8 @@ export const MermaidBlock = memo(function MermaidBlock({ code, streaming = false
                   lineColor: "#8b949e",
                   secondaryColor: "#242422",
                   tertiaryColor: "#1e1e1d",
+                  clusterBkg: "#1e2024",
+                  edgeLabelBackground: "#1b1c1f",
                 }
               : {
                   background: "transparent",
@@ -76,34 +111,34 @@ export const MermaidBlock = memo(function MermaidBlock({ code, streaming = false
                   lineColor: "#6e6c66",
                   secondaryColor: "#f7f7f5",
                   tertiaryColor: "#fbfbfa",
+                  clusterBkg: "#f7f7f5",
+                  edgeLabelBackground: "#ffffff",
                 },
         });
-        const id = `clowder-mmd-${reactId}-${seq}`;
-        const result = await mermaid.render(id, code.trim());
+        const result = await mermaid.render(id, trimmed);
+        cleanupMermaidTempNodes(id);
         if (!cancelled) {
           setSvg(result.svg);
           setError(null);
         }
       } catch (e) {
+        cleanupMermaidTempNodes(id);
         if (!cancelled) {
           setError(e instanceof Error ? e.message : String(e));
         }
       }
-    })();
+    });
 
     return () => {
       cancelled = true;
     };
   }, [code, streaming, theme, reactId]);
 
-  useEffect(() => {
-    if (!zoomOpen) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setZoomOpen(false);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [zoomOpen]);
+  const inlineSvg = useMemo(() => prepareSvgForCanvas(svg), [svg]);
+  const zoomSvg = useMemo(
+    () => (zoomOpen && svg ? prepareSvgForCanvas(svg, { idSuffix: "-zoom" }) : null),
+    [svg, zoomOpen],
+  );
 
   const handleCopy = () => {
     void navigator.clipboard?.writeText(code);
@@ -122,6 +157,12 @@ export const MermaidBlock = memo(function MermaidBlock({ code, streaming = false
     URL.revokeObjectURL(url);
   };
 
+  const handleCanvasClick = () => {
+    const sel = window.getSelection()?.toString();
+    if (sel && sel.trim().length > 0) return;
+    setZoomOpen(true);
+  };
+
   const showingPreview = !streaming && mode === "preview" && Boolean(svg) && !error;
 
   return (
@@ -131,7 +172,7 @@ export const MermaidBlock = memo(function MermaidBlock({ code, streaming = false
           Mermaid{streaming ? " · 生成中…" : error ? " · 源码回退" : ""}
         </span>
         <div className="md-block-actions">
-          {!streaming && svg && (
+          {!streaming && svg && !error && (
             <>
               <button
                 type="button"
@@ -145,10 +186,7 @@ export const MermaidBlock = memo(function MermaidBlock({ code, streaming = false
               <button
                 type="button"
                 className="md-head-btn"
-                onClick={() => {
-                  setZoomScale(1);
-                  setZoomOpen(true);
-                }}
+                onClick={() => setZoomOpen(true)}
                 title="全屏放大"
               >
                 <Maximize2 size={12} />
@@ -178,9 +216,23 @@ export const MermaidBlock = memo(function MermaidBlock({ code, streaming = false
       {showingPreview ? (
         <div
           className="md-mermaid-canvas"
-          // Mermaid runs with securityLevel: "strict"
-          dangerouslySetInnerHTML={{ __html: svg }}
-        />
+          onClick={handleCanvasClick}
+          title="点击放大查看"
+        >
+          <div
+            className="md-svg-frame"
+            style={
+              inlineSvg.width && inlineSvg.height
+                ? {
+                    width: `min(100%, ${inlineSvg.width}px)`,
+                    aspectRatio: `${inlineSvg.width} / ${inlineSvg.height}`,
+                  }
+                : undefined
+            }
+            // Mermaid runs with securityLevel: "strict"
+            dangerouslySetInnerHTML={{ __html: inlineSvg.html }}
+          />
+        </div>
       ) : (
         <pre className="md-code-pre">
           <code>{code}</code>
@@ -191,65 +243,31 @@ export const MermaidBlock = memo(function MermaidBlock({ code, streaming = false
         <div className="md-block-warn">图表语法暂无法解析，已显示源码</div>
       )}
 
-      {zoomOpen && svg && (
-        <div className="md-lightbox-backdrop" onClick={() => setZoomOpen(false)}>
-          <div className="md-lightbox-panel" onClick={(e) => e.stopPropagation()}>
-            <div className="md-lightbox-bar">
-              <span className="md-lightbox-title">Mermaid 图表</span>
-              <div className="md-lightbox-controls">
-                <button
-                  type="button"
-                  className="md-head-btn"
-                  onClick={() => setZoomScale((s) => Math.max(0.4, Number((s - 0.2).toFixed(2))))}
-                  title="缩小"
-                >
-                  <Minus size={13} />
-                </button>
-                <span className="md-zoom-pct">{Math.round(zoomScale * 100)}%</span>
-                <button
-                  type="button"
-                  className="md-head-btn"
-                  onClick={() => setZoomScale((s) => Math.min(3, Number((s + 0.2).toFixed(2))))}
-                  title="放大"
-                >
-                  <Plus size={13} />
-                </button>
-                <button
-                  type="button"
-                  className="md-head-btn"
-                  onClick={() => setZoomScale(1)}
-                  title="重置缩放"
-                >
-                  <RotateCcw size={13} />
-                </button>
-                <button
-                  type="button"
-                  className="md-head-btn"
-                  onClick={handleDownloadSvg}
-                  title="导出 SVG"
-                >
-                  <Download size={13} />
-                  <span>导出</span>
-                </button>
-                <button
-                  type="button"
-                  className="md-head-btn"
-                  onClick={() => setZoomOpen(false)}
-                  title="关闭 (Esc)"
-                >
-                  <X size={14} />
-                </button>
-              </div>
-            </div>
-            <div className="md-lightbox-stage">
-              <div
-                className="md-mermaid-zoom-inner"
-                style={{ transform: `scale(${zoomScale})` }}
-                dangerouslySetInnerHTML={{ __html: svg }}
-              />
-            </div>
-          </div>
-        </div>
+      {zoomOpen && zoomSvg && (
+        <ZoomableLightbox
+          title="Mermaid 图表"
+          naturalWidth={zoomSvg.width}
+          naturalHeight={zoomSvg.height}
+          onClose={() => setZoomOpen(false)}
+          extraControls={
+            <button
+              type="button"
+              className="md-head-btn"
+              onClick={handleDownloadSvg}
+              title="导出 SVG"
+            >
+              <Download size={13} />
+              <span>导出</span>
+            </button>
+          }
+        >
+          {({ width, height }) => (
+            <div
+              className={`md-zoom-svg${width && height ? "" : " is-unsized"}`}
+              dangerouslySetInnerHTML={{ __html: zoomSvg.html }}
+            />
+          )}
+        </ZoomableLightbox>
       )}
     </div>
   );

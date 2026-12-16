@@ -580,6 +580,11 @@
   color: var(--green);
 }
 
+.md-head-btn:disabled {
+  opacity: 0.4;
+  pointer-events: none;
+}
+
 .md-code-scroll {
   overflow-x: auto;
   position: relative;
@@ -687,21 +692,29 @@
   color: #ffa29b;
 }
 
-/* Mermaid & SVG canvas */
+/* Mermaid & SVG inline canvas: uses margin:0 auto on .md-svg-frame (never
+   flex justify-content:center on an overflow container) so wide diagrams fit
+   proportionally edge-to-edge and never clip into negative scroll space. */
 .md-mermaid-canvas,
 .md-svg-canvas {
   padding: 14px 16px;
   background: var(--paper);
-  display: flex;
-  justify-content: center;
-  align-items: center;
   overflow-x: auto;
+  cursor: zoom-in;
 }
 
+.md-svg-frame {
+  margin: 0 auto;
+  width: 100%;
+}
+
+.md-svg-frame > svg,
 .md-mermaid-canvas svg,
 .md-svg-canvas svg {
+  display: block;
+  width: 100%;
+  height: 100%;
   max-width: 100%;
-  height: auto;
 }
 
 .md-block-warn {
@@ -777,39 +790,7 @@
   background: var(--blue-hover);
 }
 
-/* Lightbox, Zoom Modal & File Preview Modal */
-.md-lightbox-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 120;
-  background: var(--scrim);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 24px;
-}
-
-.md-lightbox-panel {
-  background: var(--paper);
-  border-radius: 12px;
-  box-shadow: var(--shadow-pop);
-  width: min(92vw, 980px);
-  max-height: 88vh;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-
-.md-lightbox-panel.is-wide {
-  width: min(94vw, 1140px);
-  height: min(88vh, 840px);
-}
-
-.md-lightbox-panel.is-table-wide {
-  width: min(94vw, 1200px);
-  max-height: 88vh;
-}
-
+/* Table expanded modal inner stage (shell styles live in MediaLightbox.css) */
 .md-table-modal-ico {
   color: var(--ink-3);
   flex-shrink: 0;
@@ -839,76 +820,6 @@
 
 .md-table-modal-stage tbody tr:hover {
   background: var(--hover);
-}
-
-.md-lightbox-bar {
-  height: 40px;
-  padding: 0 12px 0 14px;
-  border-bottom: 1px solid var(--hairline);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-shrink: 0;
-}
-
-.md-lightbox-title {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--ink-strong);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.md-lightbox-controls {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  flex-shrink: 0;
-}
-
-.md-zoom-pct {
-  min-width: 40px;
-  text-align: center;
-  font-family: var(--font-code);
-  font-size: 11.5px;
-  color: var(--ink-2);
-}
-
-.md-lightbox-stage {
-  flex: 1;
-  overflow: auto;
-  overscroll-behavior: contain;
-  padding: 20px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.md-mermaid-zoom-inner {
-  transform-origin: center center;
-  transition: transform 0.12s ease;
-}
-
-.md-lightbox-img {
-  max-width: 100%;
-  max-height: 76vh;
-  object-fit: contain;
-  border-radius: 6px;
-}
-
-.md-lightbox-iframe-wrap {
-  flex: 1;
-  min-height: 0;
-  padding: 14px;
-}
-
-.md-visual-iframe-full {
-  width: 100%;
-  height: 100%;
-  border: none;
-  background: transparent;
 }
 
 /* File preview modal */

@@ -21,6 +21,7 @@ import {
 } from "../lib/api";
 import { isImeComposing } from "../lib/ime";
 import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
+import { ImageLightbox } from "./markdown/FilePreviewModal";
 import { MarkdownContent } from "./markdown/MarkdownContent";
 
 export const WORK_KIND_LABELS: Record<WorkKind, string> = {
@@ -97,6 +98,7 @@ export function WorkPreviewSurface({
   const [textContent, setTextContent] = useState<string | null>(null);
   const [textLoading, setTextLoading] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [imageZoomOpen, setImageZoomOpen] = useState(false);
 
   const agentMap = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
 
@@ -106,6 +108,7 @@ export function WorkPreviewSurface({
     setError(null);
     setConfirmDelete(false);
     setHtmlMode("preview");
+    setImageZoomOpen(false);
     void api
       .getWork(workId)
       .then((res) => {
@@ -431,7 +434,12 @@ export function WorkPreviewSurface({
 
         {work.kind === "image" && (
           <div className="work-detail-image-wrap">
-            <img src={rawUrl} alt={work.title} />
+            <img
+              src={rawUrl}
+              alt={work.title}
+              title="点击放大查看"
+              onClick={() => setImageZoomOpen(true)}
+            />
           </div>
         )}
 
@@ -495,6 +503,14 @@ export function WorkPreviewSurface({
             </div>
           )}
       </div>
+
+      {imageZoomOpen && work.kind === "image" && (
+        <ImageLightbox
+          src={rawUrl}
+          alt={work.title}
+          onClose={() => setImageZoomOpen(false)}
+        />
+      )}
     </section>
   );
 }

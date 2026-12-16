@@ -770,6 +770,7 @@
   border-radius: 8px;
   box-shadow: var(--shadow-island);
   background: var(--paper);
+  cursor: zoom-in;
 }
 
 .work-detail-media-wrap {

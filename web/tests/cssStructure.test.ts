@@ -257,3 +257,46 @@ test("process step rows truncate long tool titles without overlapping right meta
   assert.match(verbMatch[1], /overflow:\s*hidden\b/);
   assert.match(verbMatch[1], /text-overflow:\s*ellipsis\b/);
 });
+
+test("lightbox & diagram canvases avoid flex-center overflow clipping and route through portaled LightboxShell", () => {
+  const lbCss = fs.readFileSync(
+    path.join(SRC_DIR, "components/markdown/MediaLightbox.css"),
+    "utf8",
+  );
+  const stageMatch = lbCss.match(/\.md-zoom-stage\s*\{([\s\S]*?)\}/);
+  assert.ok(stageMatch, "MediaLightbox.css must define .md-zoom-stage");
+  assert.doesNotMatch(
+    stageMatch[1],
+    /\b(?:align-items|justify-content)\s*:\s*center\b/,
+    ".md-zoom-stage must not flex-center overflowing content (use margin:auto on .md-zoom-pad)",
+  );
+  const padMatch = lbCss.match(/\.md-zoom-pad\s*\{([\s\S]*?)\}/);
+  assert.ok(padMatch, "MediaLightbox.css must define .md-zoom-pad");
+  assert.match(padMatch[1], /margin:\s*auto\b/);
+
+  const mdCss = fs.readFileSync(path.join(SRC_DIR, "styles/markdown.css"), "utf8");
+  const canvasMatch = mdCss.match(/\.md-mermaid-canvas,\s*\.md-svg-canvas\s*\{([\s\S]*?)\}/);
+  assert.ok(canvasMatch, "markdown.css must define .md-mermaid-canvas, .md-svg-canvas");
+  assert.doesNotMatch(
+    canvasMatch[1],
+    /\bjustify-content\s*:\s*center\b/,
+    "inline mermaid/svg canvas must not flex justify-content:center on overflow-x:auto",
+  );
+
+  // All markdown lightboxes must go through MediaLightbox (createPortal to document.body).
+  const mdDir = path.join(SRC_DIR, "components/markdown");
+  for (const file of [
+    "MermaidBlock.tsx",
+    "CodeBlock.tsx",
+    "FilePreviewModal.tsx",
+    "HtmlVisualFrame.tsx",
+    "TableBlock.tsx",
+  ]) {
+    const src = fs.readFileSync(path.join(mdDir, file), "utf8");
+    assert.doesNotMatch(
+      src,
+      /className="md-lightbox-backdrop"/,
+      `${file} should use LightboxShell/ZoomableLightbox instead of inline md-lightbox-backdrop`,
+    );
+  }
+});

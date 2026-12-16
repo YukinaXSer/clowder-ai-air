@@ -1,9 +1,11 @@
 import DOMPurify from "dompurify";
 import hljs from "highlight.js/lib/common";
-import { Check, ChevronDown, ChevronUp, Code2, Copy, Eye, Maximize2, X } from "lucide-react";
+import { Check, ChevronDown, ChevronUp, Code2, Copy, Download, Eye, Maximize2 } from "lucide-react";
 import { memo, useEffect, useMemo, useState } from "react";
 import { HtmlVisualFrame } from "./HtmlVisualFrame";
+import { ZoomableLightbox } from "./MediaLightbox";
 import { MermaidBlock } from "./MermaidBlock";
+import { prepareSvgForCanvas } from "./svgNormalize";
 
 interface CodeBlockProps {
   className?: string;
@@ -61,19 +63,36 @@ function SvgBlock({ code, streaming }: { code: string; streaming?: boolean }) {
     });
   }, [code, streaming]);
 
-  useEffect(() => {
-    if (!zoomOpen) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setZoomOpen(false);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [zoomOpen]);
+  const inlineSvg = useMemo(() => prepareSvgForCanvas(sanitizedSvg), [sanitizedSvg]);
+  const zoomSvg = useMemo(
+    () => (zoomOpen && sanitizedSvg ? prepareSvgForCanvas(sanitizedSvg, { idSuffix: "-zoom" }) : null),
+    [sanitizedSvg, zoomOpen],
+  );
 
   const handleCopy = () => {
     void navigator.clipboard?.writeText(code);
     setCopied(true);
     window.setTimeout(() => setCopied(false), 1200);
+  };
+
+  const handleDownloadSvg = () => {
+    if (!sanitizedSvg) return;
+    const withXmlns = /\bxmlns\s*=/.test(sanitizedSvg)
+      ? sanitizedSvg
+      : sanitizedSvg.replace(/<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"');
+    const blob = new Blob([withXmlns], { type: "image/svg+xml;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "graphic.svg";
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleCanvasClick = () => {
+    const sel = window.getSelection()?.toString();
+    if (sel && sel.trim().length > 0) return;
+    setZoomOpen(true);
   };
 
   const showPreview = !streaming && mode === "preview" && Boolean(sanitizedSvg);
@@ -97,9 +116,17 @@ function SvgBlock({ code, streaming }: { code: string; streaming?: boolean }) {
                 type="button"
                 className="md-head-btn"
                 onClick={() => setZoomOpen(true)}
-                title="放大查看"
+                title="全屏放大"
               >
                 <Maximize2 size={12} />
+              </button>
+              <button
+                type="button"
+                className="md-head-btn"
+                onClick={handleDownloadSvg}
+                title="导出 SVG"
+              >
+                <Download size={12} />
               </button>
             </>
           )}
@@ -117,34 +144,53 @@ function SvgBlock({ code, streaming }: { code: string; streaming?: boolean }) {
       {showPreview ? (
         <div
           className="md-svg-canvas"
-          dangerouslySetInnerHTML={{ __html: sanitizedSvg }}
-        />
+          onClick={handleCanvasClick}
+          title="点击放大查看"
+        >
+          <div
+            className="md-svg-frame"
+            style={
+              inlineSvg.width && inlineSvg.height
+                ? {
+                    width: `min(100%, ${inlineSvg.width}px)`,
+                    aspectRatio: `${inlineSvg.width} / ${inlineSvg.height}`,
+                  }
+                : undefined
+            }
+            dangerouslySetInnerHTML={{ __html: inlineSvg.html }}
+          />
+        </div>
       ) : (
         <pre className="md-code-pre">
           <code>{code}</code>
         </pre>
       )}
 
-      {zoomOpen && sanitizedSvg && (
-        <div className="md-lightbox-backdrop" onClick={() => setZoomOpen(false)}>
-          <div className="md-lightbox-panel" onClick={(e) => e.stopPropagation()}>
-            <div className="md-lightbox-bar">
-              <span className="md-lightbox-title">SVG 预览</span>
-              <button
-                type="button"
-                className="md-head-btn"
-                onClick={() => setZoomOpen(false)}
-                title="关闭 (Esc)"
-              >
-                <X size={14} />
-              </button>
-            </div>
+      {zoomOpen && zoomSvg && (
+        <ZoomableLightbox
+          title="SVG 预览"
+          naturalWidth={zoomSvg.width}
+          naturalHeight={zoomSvg.height}
+          onClose={() => setZoomOpen(false)}
+          extraControls={
+            <button
+              type="button"
+              className="md-head-btn"
+              onClick={handleDownloadSvg}
+              title="导出 SVG"
+            >
+              <Download size={13} />
+              <span>导出</span>
+            </button>
+          }
+        >
+          {({ width, height }) => (
             <div
-              className="md-lightbox-stage md-svg-canvas"
-              dangerouslySetInnerHTML={{ __html: sanitizedSvg }}
+              className={`md-zoom-svg${width && height ? "" : " is-unsized"}`}
+              dangerouslySetInnerHTML={{ __html: zoomSvg.html }}
             />
-          </div>
-        </div>
+          )}
+        </ZoomableLightbox>
       )}
     </div>
   );

@@ -1,6 +1,6 @@
-import { Check, Copy, Maximize2, Table2, X } from "lucide-react";
+import { Check, Copy, Maximize2, Table2 } from "lucide-react";
 import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { createPortal } from "react-dom";
+import { LightboxShell } from "./MediaLightbox";
 import {
   extractTableFromElement,
   serializeTableMarkdown,
@@ -52,18 +52,6 @@ export const TableBlock = memo(function TableBlock({ children }: TableBlockProps
       }
     };
   }, []);
-
-  useEffect(() => {
-    if (!expanded) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        setExpanded(false);
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [expanded]);
 
   const handleCopy = useCallback((kind: "md" | "tsv") => {
     const tbl = tableRef.current;
@@ -133,59 +121,49 @@ export const TableBlock = memo(function TableBlock({ children }: TableBlockProps
         <table ref={tableRef}>{children}</table>
       </div>
 
-      {expanded &&
-        createPortal(
-          <div className="md-lightbox-backdrop" onClick={() => setExpanded(false)}>
-            <div
-              className="md-lightbox-panel is-table-wide"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div className="md-lightbox-bar">
-                <div className="md-file-modal-title">
-                  <Table2 size={14} className="md-table-modal-ico" />
-                  <span className="md-lightbox-title">表格预览</span>
-                  {dims.cols > 0 && (
-                    <span className="md-file-modal-meta">
-                      {dims.cols} 列 · {dims.rows} 行
-                    </span>
-                  )}
-                </div>
-                <div className="md-lightbox-controls">
-                  <button
-                    type="button"
-                    className={`md-head-btn${copiedKind === "md" ? " is-copied" : ""}`}
-                    onClick={() => handleCopy("md")}
-                    title="复制为 Markdown"
-                  >
-                    {copiedKind === "md" ? <Check size={12} /> : <Copy size={12} />}
-                    <span>{copiedKind === "md" ? "已复制" : "复制 Markdown"}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className={`md-head-btn${copiedKind === "tsv" ? " is-copied" : ""}`}
-                    onClick={() => handleCopy("tsv")}
-                    title="复制为制表符分隔文本（可直接粘贴至 Excel / Numbers）"
-                  >
-                    {copiedKind === "tsv" ? <Check size={12} /> : <Copy size={12} />}
-                    <span>{copiedKind === "tsv" ? "已复制" : "复制 TSV"}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="md-head-btn"
-                    onClick={() => setExpanded(false)}
-                    title="关闭 (Esc)"
-                  >
-                    <X size={14} />
-                  </button>
-                </div>
-              </div>
-              <div className="md-table-modal-stage md-root">
-                <table>{children}</table>
-              </div>
+      {expanded && (
+        <LightboxShell
+          size="table"
+          onClose={() => setExpanded(false)}
+          title={
+            <div className="md-file-modal-title">
+              <Table2 size={14} className="md-table-modal-ico" />
+              <span className="md-lightbox-title">表格预览</span>
+              {dims.cols > 0 && (
+                <span className="md-file-modal-meta">
+                  {dims.cols} 列 · {dims.rows} 行
+                </span>
+              )}
             </div>
-          </div>,
-          document.body,
-        )}
+          }
+          controls={
+            <>
+              <button
+                type="button"
+                className={`md-head-btn${copiedKind === "md" ? " is-copied" : ""}`}
+                onClick={() => handleCopy("md")}
+                title="复制为 Markdown"
+              >
+                {copiedKind === "md" ? <Check size={12} /> : <Copy size={12} />}
+                <span>{copiedKind === "md" ? "已复制" : "复制 Markdown"}</span>
+              </button>
+              <button
+                type="button"
+                className={`md-head-btn${copiedKind === "tsv" ? " is-copied" : ""}`}
+                onClick={() => handleCopy("tsv")}
+                title="复制为制表符分隔文本（可直接粘贴至 Excel / Numbers）"
+              >
+                {copiedKind === "tsv" ? <Check size={12} /> : <Copy size={12} />}
+                <span>{copiedKind === "tsv" ? "已复制" : "复制 TSV"}</span>
+              </button>
+            </>
+          }
+        >
+          <div className="md-table-modal-stage md-root">
+            <table>{children}</table>
+          </div>
+        </LightboxShell>
+      )}
     </div>
   );
 });
