@@ -1,5 +1,14 @@
 /* Layout A — Quiet 3-Pane Workspace shell, main island & topbar frame */
 
+.desktop-frame {
+  height: 100%;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--shell);
+  overflow: hidden;
+}
+
 .app-shell {
   height: 100%;
   width: 100%;
@@ -8,6 +17,13 @@
   padding: 10px 12px 12px;
   background: var(--shell);
   overflow: hidden;
+}
+
+.desktop-frame > .app-shell {
+  flex: 1;
+  min-height: 0;
+  height: auto;
+  padding-top: 2px;
 }
 
 .main-island {

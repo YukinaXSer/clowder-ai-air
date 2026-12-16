@@ -215,29 +215,14 @@ func main() {
 		windowURL = bridge.WindowURL(backend.URL)
 	}
 
-	newWin := app.Window.NewWithOptions(application.WebviewWindowOptions{
-		Name:             "main",
-		Title:            "Clowder AI",
-		URL:              windowURL,
-		Width:            1360,
-		Height:           860,
-		MinWidth:         960,
-		MinHeight:        620,
-		BackgroundColour: application.NewRGB(251, 251, 249),
-		Mac: application.MacWindow{
-			TitleBar: application.MacTitleBarDefault,
-		},
-		KeyBindings: map[string]func(window application.Window){
-			"CmdOrCtrl+R": func(w application.Window) {
-				if ww, ok := w.(*application.WebviewWindow); ok {
-					ww.Reload()
-				}
-			},
-		},
-	})
+	newWin := app.Window.NewWithOptions(buildMainWindowOptions(windowURL))
 	uiMu.Lock()
 	mainWin = newWin
 	uiMu.Unlock()
+	if bridge != nil {
+		winCtrl := newWailsWindowController(newWin, bridge.EmitWindowState)
+		bridge.SetWindowController(winCtrl)
+	}
 
 	// Closing the window hides it to the system tray so background Agents and MCP stay alive.
 	mainWin.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {

@@ -78,6 +78,7 @@ interface SidebarProps {
   onOpenSearch: (initialQuery?: string) => void;
   archiveToast?: { topicId: string; title: string } | null;
   onUndoArchive?: (topicId: string) => void;
+  hideTopSearchBar?: boolean;
 }
 
 const STATUS_CHIP_META: Record<
@@ -127,6 +128,7 @@ export function Sidebar({
   onOpenSearch,
   archiveToast = null,
   onUndoArchive,
+  hideTopSearchBar = false,
 }: SidebarProps) {
   const { uiStyle } = useUIStyle();
   const styleCopy = getStyleCopy(uiStyle);
@@ -652,59 +654,61 @@ export function Sidebar({
 
   return (
     <aside className="sidebar" ref={sidebarRef}>
-      <div className="sb-search-strip">
-        <div className="sb-search-box">
-          <Search size={13} className="sb-search-icon" />
-          <input
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={(e) => {
-              if (isImeComposing(e)) return;
-              if (e.key === "Enter" && query.trim()) {
-                e.preventDefault();
-                onOpenSearch(query.trim());
+      {!hideTopSearchBar && (
+        <div className="sb-search-strip">
+          <div className="sb-search-box">
+            <Search size={13} className="sb-search-icon" />
+            <input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (isImeComposing(e)) return;
+                if (e.key === "Enter" && query.trim()) {
+                  e.preventDefault();
+                  onOpenSearch(query.trim());
+                }
+              }}
+              placeholder="查找话题..."
+              aria-label="查找话题"
+            />
+            {query ? (
+              <button
+                type="button"
+                className="sb-search-clear"
+                title="清空搜索"
+                onClick={() => setQuery("")}
+              >
+                <X size={12} />
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="sb-search-kbd"
+                title={`全局搜索消息（${isMacPlatform ? "⌘K" : "Ctrl+K"}）`}
+                onClick={() => onOpenSearch("")}
+              >
+                {isMacPlatform ? "⌘K" : "Ctrl+K"}
+              </button>
+            )}
+          </div>
+          {onToggleMute && (
+            <button
+              type="button"
+              className={`icon-btn sb-mute-btn${notificationsMuted ? " is-muted" : ""}`}
+              title={
+                notificationsMuted
+                  ? "提醒已静音 · 点击恢复桌面通知与提示音"
+                  : "临时静音（暂停桌面通知与提示音）"
               }
-            }}
-            placeholder="查找话题..."
-            aria-label="查找话题"
-          />
-          {query ? (
-            <button
-              type="button"
-              className="sb-search-clear"
-              title="清空搜索"
-              onClick={() => setQuery("")}
+              aria-label={notificationsMuted ? "恢复提醒" : "临时静音"}
+              aria-pressed={notificationsMuted}
+              onClick={onToggleMute}
             >
-              <X size={12} />
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="sb-search-kbd"
-              title={`全局搜索消息（${isMacPlatform ? "⌘K" : "Ctrl+K"}）`}
-              onClick={() => onOpenSearch("")}
-            >
-              {isMacPlatform ? "⌘K" : "Ctrl+K"}
+              {notificationsMuted ? <BellOff size={15} /> : <Bell size={15} />}
             </button>
           )}
         </div>
-        {onToggleMute && (
-          <button
-            type="button"
-            className={`icon-btn sb-mute-btn${notificationsMuted ? " is-muted" : ""}`}
-            title={
-              notificationsMuted
-                ? "提醒已静音 · 点击恢复桌面通知与提示音"
-                : "临时静音（暂停桌面通知与提示音）"
-            }
-            aria-label={notificationsMuted ? "恢复提醒" : "临时静音"}
-            aria-pressed={notificationsMuted}
-            onClick={onToggleMute}
-          >
-            {notificationsMuted ? <BellOff size={15} /> : <Bell size={15} />}
-          </button>
-        )}
-      </div>
+      )}
 
       <div className="sb-nav">
         <button

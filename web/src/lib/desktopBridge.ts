@@ -6,6 +6,13 @@ export interface DesktopBridgeInfo {
   platform: string;
   canOpenSettings: boolean;
   supportsUpdate?: boolean;
+  customTitlebar?: boolean;
+}
+
+export interface DesktopWindowState {
+  maximised: boolean;
+  fullscreen: boolean;
+  focused: boolean;
 }
 
 export type DesktopUpdateState =
@@ -95,6 +102,9 @@ function normalizeBridgeInfo(raw: unknown): DesktopBridgeInfo | null {
   if (typeof obj.supportsUpdate === "boolean") {
     out.supportsUpdate = obj.supportsUpdate;
   }
+  if (typeof obj.customTitlebar === "boolean") {
+    out.customTitlebar = obj.customTitlebar;
+  }
   return out;
 }
 
@@ -159,9 +169,20 @@ function loadDesktopBridgeInfo(): DesktopBridgeInfo | null {
   }
 }
 
+function applyDesktopChromeDataset(info: DesktopBridgeInfo | null): void {
+  if (typeof document === "undefined") return;
+  const root = document.documentElement;
+  if (info?.customTitlebar && info.platform) {
+    root.dataset.desktopChrome = info.platform;
+  } else {
+    delete root.dataset.desktopChrome;
+  }
+}
+
 export function getDesktopBridgeInfo(): DesktopBridgeInfo | null {
   if (cachedBridge === undefined) {
     cachedBridge = loadDesktopBridgeInfo();
+    applyDesktopChromeDataset(cachedBridge);
   }
   return cachedBridge;
 }
@@ -170,9 +191,18 @@ export function isDesktopApp(): boolean {
   return getDesktopBridgeInfo() !== null;
 }
 
+export function hasCustomDesktopTitlebar(): boolean {
+  return Boolean(getDesktopBridgeInfo()?.customTitlebar);
+}
+
+export function getDesktopPlatform(): string {
+  return getDesktopBridgeInfo()?.platform ?? "";
+}
+
 /** Test-only override hook for simulating desktop bridge in unit tests. */
 export function setDesktopBridgeForTest(info: DesktopBridgeInfo | null): void {
   cachedBridge = info;
+  applyDesktopChromeDataset(info);
   closeSharedDesktopBridgeES();
 }
 
@@ -302,10 +332,82 @@ export async function openDesktopExternalURL(url: string): Promise<boolean> {
   return Boolean(res && res.ok);
 }
 
+export async function fetchDesktopWindowState(): Promise<DesktopWindowState | null> {
+  const res = await bridgeFetch("/window/state", { method: "GET" });
+  if (!res || !res.ok) return null;
+  try {
+    const raw = (await res.json()) as Partial<DesktopWindowState>;
+    return {
+      maximised: Boolean(raw?.maximised),
+      fullscreen: Boolean(raw?.fullscreen),
+      focused: raw?.focused !== false,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function minimiseDesktopWindow(): Promise<boolean> {
+  const res = await bridgeFetch("/window/minimise", { method: "POST" });
+  return Boolean(res && res.ok);
+}
+
+export async function toggleMaximiseDesktopWindow(): Promise<boolean> {
+  const res = await bridgeFetch("/window/toggle-maximise", { method: "POST" });
+  return Boolean(res && res.ok);
+}
+
+export async function closeDesktopWindow(): Promise<boolean> {
+  const res = await bridgeFetch("/window/close", { method: "POST" });
+  return Boolean(res && res.ok);
+}
+
+export async function syncDesktopWindowAppearance(
+  dark: boolean,
+  backgroundColor: string,
+): Promise<boolean> {
+  if (!hasCustomDesktopTitlebar()) return false;
+  const res = await bridgeFetch("/window/appearance", {
+    method: "POST",
+    body: { dark, backgroundColor },
+  });
+  return Boolean(res && res.ok);
+}
+
+function postNativeWailsMessage(message: string): boolean {
+  if (typeof window === "undefined") return false;
+  const w = window as unknown as {
+    webkit?: { messageHandlers?: { external?: { postMessage?: (m: string) => void } } };
+    chrome?: { webview?: { postMessage?: (m: string) => void } };
+  };
+  try {
+    if (typeof w.webkit?.messageHandlers?.external?.postMessage === "function") {
+      w.webkit.messageHandlers.external.postMessage(message);
+      return true;
+    }
+    if (typeof w.chrome?.webview?.postMessage === "function") {
+      w.chrome.webview.postMessage(message);
+      return true;
+    }
+  } catch {
+    // ignore native bridge errors
+  }
+  return false;
+}
+
+export function triggerNativeWindowDrag(): boolean {
+  return postNativeWailsMessage("wails:drag");
+}
+
+export function triggerNativeTitlebarDoubleClick(): boolean {
+  return postNativeWailsMessage("wails:drag:doubleclick");
+}
+
 interface DesktopBridgeSub {
   onUpdateState?: (st: UpdateStatus) => void;
   onOpenModal?: () => void;
   onNotificationClick?: (ev: DesktopNotificationClickEvent) => void;
+  onWindowState?: (st: DesktopWindowState) => void;
 }
 
 const desktopBridgeSubs = new Set<DesktopBridgeSub>();
@@ -369,6 +471,27 @@ function ensureSharedDesktopBridgeES(url: string): void {
       // ignore malformed payloads
     }
   });
+  es.addEventListener("window_state", (raw: Event) => {
+    try {
+      const parsed = JSON.parse((raw as MessageEvent<string>).data) as Partial<DesktopWindowState>;
+      if (parsed && typeof parsed === "object") {
+        const next: DesktopWindowState = {
+          maximised: Boolean(parsed.maximised),
+          fullscreen: Boolean(parsed.fullscreen),
+          focused: parsed.focused !== false,
+        };
+        for (const sub of Array.from(desktopBridgeSubs)) {
+          try {
+            sub.onWindowState?.(next);
+          } catch {
+            // isolate subscriber errors
+          }
+        }
+      }
+    } catch {
+      // ignore malformed payloads
+    }
+  });
 }
 
 function subscribeDesktopBridge(sub: DesktopBridgeSub): () => void {
@@ -402,6 +525,14 @@ export function subscribeDesktopNotificationClicks(
 ): () => void {
   return subscribeDesktopBridge({
     onNotificationClick: onClick,
+  });
+}
+
+export function subscribeDesktopWindowState(
+  onWindowState: (st: DesktopWindowState) => void,
+): () => void {
+  return subscribeDesktopBridge({
+    onWindowState,
   });
 }
 

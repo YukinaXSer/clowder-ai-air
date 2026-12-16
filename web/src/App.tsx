@@ -12,7 +12,13 @@ import {
   updateTopicDraft,
 } from "./lib/draftStore";
 import { DataView } from "./components/DataView";
+import { DesktopTitlebar } from "./components/DesktopTitlebar";
 import { FileActionProvider } from "./components/FileContextMenu";
+import {
+  getDesktopPlatform,
+  hasCustomDesktopTitlebar,
+  syncDesktopWindowAppearance,
+} from "./lib/desktopBridge";
 import { installDesktopExternalLinkInterceptor } from "./lib/externalLink";
 import { LibraryView } from "./components/LibraryView";
 import { SchedulesView } from "./components/SchedulesView";
@@ -344,13 +350,15 @@ export function App() {
             : "light"
           : themePref;
       document.documentElement.dataset.theme = resolved;
+      const shellHex = getComputedStyle(document.documentElement).getPropertyValue("--shell").trim();
+      void syncDesktopWindowAppearance(resolved === "dark", shellHex);
     };
     apply();
     if (themePref !== "system") return;
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
     mq.addEventListener("change", apply);
     return () => mq.removeEventListener("change", apply);
-  }, [themePref]);
+  }, [themePref, uiStyle]);
 
   useEffect(() => {
     writeCachedUIStyle(uiStyle);
@@ -1271,8 +1279,10 @@ export function App() {
     await refreshTopics();
   };
 
-  return (
-    <UIStyleContext.Provider value={uiStyleCtxValue}>
+  const customDesktopTitlebar = hasCustomDesktopTitlebar();
+  const desktopPlatform = getDesktopPlatform();
+
+  const shellContent = (
     <div className="app-shell">
       <Sidebar
         topics={topics}
@@ -1296,6 +1306,7 @@ export function App() {
         onToggleMute={() =>
           setNotificationPrefs((prev) => ({ ...prev, muted: !prev.muted }))
         }
+        hideTopSearchBar={customDesktopTitlebar}
         onSelectTopic={openTopicById}
         onOpenWorks={() => openWorkView(null, null)}
         onOpenLibrary={openLibraryView}
@@ -1620,6 +1631,28 @@ export function App() {
         }}
       />
     </div>
+  );
+
+  return (
+    <UIStyleContext.Provider value={uiStyleCtxValue}>
+      {customDesktopTitlebar ? (
+        <div className="desktop-frame">
+          <DesktopTitlebar
+            platform={desktopPlatform}
+            notificationsMuted={notificationPrefs.muted}
+            onToggleMute={() =>
+              setNotificationPrefs((prev) => ({ ...prev, muted: !prev.muted }))
+            }
+            onOpenSearch={() => {
+              setSearchInitialQuery("");
+              setSearchOpen(true);
+            }}
+          />
+          {shellContent}
+        </div>
+      ) : (
+        shellContent
+      )}
     </UIStyleContext.Provider>
   );
 }

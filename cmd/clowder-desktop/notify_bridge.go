@@ -272,6 +272,9 @@ type desktopBridge struct {
 	openURLMu sync.RWMutex
 	openURLFn func(string) error
 
+	windowMu   sync.RWMutex
+	windowCtrl desktopWindowController
+
 	mu      sync.Mutex
 	clients map[chan bridgeSSEEvent]struct{}
 	closed  bool
@@ -283,6 +286,7 @@ type desktopBridgeBootstrap struct {
 	Platform        string `json:"platform"`
 	CanOpenSettings bool   `json:"canOpenSettings"`
 	SupportsUpdate  bool   `json:"supportsUpdate"`
+	CustomTitlebar  bool   `json:"customTitlebar"`
 }
 
 func startDesktopBridge(backendURL string, notifier nativeNotifier, onFocus func()) (*desktopBridge, error) {
@@ -320,6 +324,11 @@ func startDesktopBridge(backendURL string, notifier nativeNotifier, onFocus func
 	mux.HandleFunc("/update/restart", b.handleUpdateRestart)
 	mux.HandleFunc("/update/open-release", b.handleUpdateOpenRelease)
 	mux.HandleFunc("/open-url", b.handleOpenExternalURL)
+	mux.HandleFunc("/window/state", b.handleWindowState)
+	mux.HandleFunc("/window/minimise", b.handleWindowMinimise)
+	mux.HandleFunc("/window/toggle-maximise", b.handleWindowToggleMaximise)
+	mux.HandleFunc("/window/close", b.handleWindowClose)
+	mux.HandleFunc("/window/appearance", b.handleWindowAppearance)
 	mux.HandleFunc("/events", b.handleEvents)
 
 	b.server = &http.Server{
@@ -350,6 +359,7 @@ func (b *desktopBridge) WindowURL(backendURL string) string {
 		Platform:        runtime.GOOS,
 		CanOpenSettings: b.notifier != nil && b.notifier.CanOpenSettings(),
 		SupportsUpdate:  true,
+		CustomTitlebar:  supportsCustomTitlebar(),
 	})
 	if err != nil {
 		return backendURL
@@ -382,6 +392,23 @@ func (b *desktopBridge) getUpdateHandler() desktopUpdateHandler {
 	h := b.updater
 	b.updateMu.RUnlock()
 	return h
+}
+
+func (b *desktopBridge) SetWindowController(ctrl desktopWindowController) {
+	b.windowMu.Lock()
+	b.windowCtrl = ctrl
+	b.windowMu.Unlock()
+}
+
+func (b *desktopBridge) getWindowController() desktopWindowController {
+	b.windowMu.RLock()
+	ctrl := b.windowCtrl
+	b.windowMu.RUnlock()
+	return ctrl
+}
+
+func (b *desktopBridge) EmitWindowState(st desktopWindowState) {
+	b.emitSSE("window_state", st)
 }
 
 func (b *desktopBridge) emitSSE(name string, data any) {
@@ -726,6 +753,103 @@ func (b *desktopBridge) handleOpenExternalURL(w http.ResponseWriter, r *http.Req
 	writeBridgeJSON(w, http.StatusOK, map[string]any{"ok": true, "url": safeURL})
 }
 
+func (b *desktopBridge) handleWindowState(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !b.authorized(r, false) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	ctrl := b.getWindowController()
+	if ctrl == nil {
+		writeBridgeJSON(w, http.StatusOK, desktopWindowState{Focused: true})
+		return
+	}
+	writeBridgeJSON(w, http.StatusOK, ctrl.State())
+}
+
+func (b *desktopBridge) handleWindowMinimise(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !b.authorized(r, false) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	ctrl := b.getWindowController()
+	if ctrl == nil {
+		writeBridgeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "window controller unavailable"})
+		return
+	}
+	ctrl.Minimise()
+	writeBridgeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (b *desktopBridge) handleWindowToggleMaximise(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !b.authorized(r, false) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	ctrl := b.getWindowController()
+	if ctrl == nil {
+		writeBridgeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "window controller unavailable"})
+		return
+	}
+	ctrl.ToggleMaximise()
+	writeBridgeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (b *desktopBridge) handleWindowClose(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !b.authorized(r, false) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	ctrl := b.getWindowController()
+	if ctrl == nil {
+		writeBridgeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "window controller unavailable"})
+		return
+	}
+	ctrl.Close()
+	writeBridgeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (b *desktopBridge) handleWindowAppearance(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !b.authorized(r, false) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	var req desktopWindowAppearance
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&req); err != nil {
+		writeBridgeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid request body"})
+		return
+	}
+	ctrl := b.getWindowController()
+	if ctrl == nil {
+		writeBridgeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		return
+	}
+	if err := ctrl.SetAppearance(req); err != nil {
+		writeBridgeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	writeBridgeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
 func (b *desktopBridge) handleEvents(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -760,6 +884,11 @@ func (b *desktopBridge) handleEvents(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	_, _ = fmt.Fprint(w, ": connected\n\n")
+	if ctrl := b.getWindowController(); ctrl != nil {
+		if data, err := json.Marshal(ctrl.State()); err == nil {
+			_, _ = fmt.Fprintf(w, "event: window_state\ndata: %s\n\n", data)
+		}
+	}
 	flusher.Flush()
 
 	keepalive := time.NewTicker(25 * time.Second)
