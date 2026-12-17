@@ -1,5 +1,43 @@
 [
   {
+    "version": "2.0.15",
+    "date": "2026-12-17",
+    "items": [
+      {
+        "category": "feature",
+        "text": "新增外置 CLI 插件体系（支持语言无关 Hook 协议、Git 远程或本地路径安装、版本检测与一键更新、启停即时生效），并将 **iCode**、**CodeAgent** 与 **Relay Agent** 拆分为独立插件仓库按需安装。"
+      },
+      {
+        "category": "feature",
+        "text": "新增基于 GitHub `topic:clowder-plugin` 的社区插件自动发现机制（配套「设置 → 插件」全新界面与 `clowder plugin discover` 命令）：首屏收起安装表单改为右上角 `+ 添加` 浮层，列表采用两行摘要 + 点击原位展开详情，并在「已安装 / 发现」提供对称的类型计数药丸与来源筛选。"
+      },
+      {
+        "category": "feature",
+        "text": "话题新增多级标签树与子话题派生能力（`clowder topic spawn` / `relations` / `tag`），支持将复杂任务拆出独立子话题并在侧栏按层级树筛选管理。"
+      },
+      {
+        "category": "feature",
+        "text": "新增轻量定额轮转日志（`clowder logs`），按体积上限自动轮转并收敛核心排障线索，兼顾问题排查与磁盘占用控制。"
+      },
+      {
+        "category": "improvement",
+        "text": "为账号实时同步增加服务端缓存，并在前端引入统一 SWR 视图缓存，切换账号、资源库、用量、数据、定时任务与作品页时优先瞬时展示并在后台静默更新。"
+      },
+      {
+        "category": "improvement",
+        "text": "向 Agent 运行环境显式声明猫咖宿主身份并将 `CLOWDER_BIN` 目录前置写入 `PATH`，成员在终端可直接运行 `clowder` 全套子命令。"
+      },
+      {
+        "category": "improvement",
+        "text": "优化侧栏置顶话题按钮的实心强调样式，使已置顶状态更直观清晰。"
+      },
+      {
+        "category": "fix",
+        "text": "修复安装 **Clowder Browser** 扩展时误弹空白 Chrome 窗口的问题，支持跨平台自动识别当前活跃浏览器并优化扩展安装引导。"
+      }
+    ]
+  },
+  {
     "version": "2.0.14",
     "date": "2026-12-17",
     "items": [
