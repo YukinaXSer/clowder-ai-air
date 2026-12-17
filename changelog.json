@@ -1,5 +1,23 @@
 [
   {
+    "version": "2.0.14",
+    "date": "2026-12-17",
+    "items": [
+      {
+        "category": "improvement",
+        "text": "应用内「版本与更新」弹窗改为直接读取远端 `changelog.json` 展示纯文字更新日志，不再夹带 GitHub Release 的下载链接表格，同时减少 GitHub API 请求并保留降级兜底。"
+      },
+      {
+        "category": "improvement",
+        "text": "优化「资源库 → 指令」内置「数据库操作约定」默认模板，进一步明确跨项目高信噪比公共沉淀与项目本地过程层的物理分层规范。"
+      },
+      {
+        "category": "fix",
+        "text": "修复 `@` 提及成员浮窗与统筹选人列表中超长模型名称撑坏行排版的问题。"
+      }
+    ]
+  },
+  {
     "version": "2.0.13",
     "date": "2026-12-17",
     "items": [
