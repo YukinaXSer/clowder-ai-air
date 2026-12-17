@@ -38,7 +38,7 @@ func TestFreshLibraryIncludesBuiltinInstructionSetsWithoutDiskSideEffects(t *tes
 	if !byID[UserProfileSetID].Builtin || !strings.Contains(byID[UserProfileSetID].Text, "# 用户画像") {
 		t.Fatalf("unexpected user-profile view: %+v", byID[UserProfileSetID])
 	}
-	if !byID[CommonsDBSetID].Builtin || !strings.Contains(byID[CommonsDBSetID].Text, "# 数据库操作约定") {
+	if !byID[CommonsDBSetID].Builtin || !strings.Contains(byID[CommonsDBSetID].Text, "# 数据库操作约定") || !strings.Contains(byID[CommonsDBSetID].Text, "过程留项目，结晶进公共库") {
 		t.Fatalf("unexpected commons-db view: %+v", byID[CommonsDBSetID])
 	}
 	if byID[DefaultSetID].Builtin {
