@@ -146,6 +146,7 @@ type Engine struct {
 	mu                   sync.Mutex
 	slots                map[slotKey]*agentSlot
 	remoteSlots          map[slotKey][]*remoteSlot
+	spawnUsed            map[string]int
 	upstreams            []*upstreamBridge
 	nextUpstreamID       int
 	seenDelegates        map[string]struct{}
@@ -608,9 +609,10 @@ func (e *Engine) PostUserMessage(ctx context.Context, in PostInput) (PostResult,
 		return PostResult{}, err
 	}
 
-	// Reset peer DM budget and active human-attention flags on every human message;
+	// Reset peer DM budget, agent spawn quota, and active human-attention flags on every human message;
 	// auto-unarchive if the user replies inside an archived topic;
 	// advance read watermark to this message and auto-title on first message.
+	e.resetSpawnQuota(in.TopicID)
 	tp.DMCountUsed = 0
 	tp.NeedsReplyNote = ""
 	if tp.Archived {
@@ -1674,7 +1676,8 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 	if fallbackInstrFn != nil {
 		fallbackInstr = fallbackInstrFn(agent.Adapter)
 	}
-	sysPrompt := BuildSystemPromptWithFallbackInstructions(agent, tp, allAgents, apiURL != "", commonsSchema, fallbackInstr)
+	lineage := e.buildTopicLineage(ctx, tp)
+	sysPrompt := BuildSystemPromptWithLineage(agent, tp, allAgents, apiURL != "", commonsSchema, fallbackInstr, lineage)
 	var concurrentPeers []ConcurrentPeerHint
 	if apiURL != "" {
 		concurrentPeers = e.SameProjectActivePeers(ctx, tp, agentNames)
@@ -1784,11 +1787,12 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 			binPath = "clowder"
 		}
 		runEnv = map[string]string{
-			"CLOWDER_API_URL":   apiURL,
-			"CLOWDER_TOPIC_ID":  task.topicID,
-			"CLOWDER_AGENT_ID":  agent.ID,
-			"CLOWDER_BIN":       binPath,
-			"CLOWDER_DATA_PATH": dataPath,
+			"CLOWDER_API_URL":    apiURL,
+			"CLOWDER_TOPIC_ID":   task.topicID,
+			"CLOWDER_MESSAGE_ID": msg.ID,
+			"CLOWDER_AGENT_ID":   agent.ID,
+			"CLOWDER_BIN":        binPath,
+			"CLOWDER_DATA_PATH":  dataPath,
 		}
 	}
 	if visualDir, vErr := TopicVisualDir(dataPath, task.topicID); vErr == nil && visualDir != "" {

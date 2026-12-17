@@ -730,3 +730,101 @@ body.is-dragging-topic * {
 .archive-toast-undo:hover {
   background: var(--blue-tint);
 }
+
+/* Refined-B multi-level tag tree (quiet, guides appear only on list hover) */
+.sb-tag-tree {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.sb-tree-guide {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: transparent;
+  pointer-events: none;
+  transition: background 140ms ease;
+}
+
+.sb-tag-tree:hover .sb-tree-guide {
+  background: var(--hairline);
+}
+
+.sb-tag-group-row {
+  position: relative;
+  height: 28px;
+  padding-right: 8px;
+  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--ink-2);
+  cursor: pointer;
+  user-select: none;
+  transition: background 100ms ease, color 100ms ease;
+}
+
+.sb-tag-group-row:hover {
+  background: var(--hover);
+  color: var(--ink-strong);
+}
+
+.sb-tag-group-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sb-tag-group-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.sb-tag-group-row:hover .sb-tag-group-meta {
+  display: none;
+}
+
+.sb-tag-group-row:hover .topic-row-actions {
+  display: inline-flex;
+}
+
+.sb-tree-twisty {
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ink-3);
+  flex-shrink: 0;
+  margin-left: -2px;
+  transition: background 100ms ease, color 100ms ease;
+}
+
+.sb-tree-twisty:hover {
+  background: var(--selected);
+  color: var(--ink-strong);
+}
+
+.sb-tree-twisty svg {
+  transition: transform 110ms ease;
+}
+
+.sb-tree-twisty.is-open svg {
+  transform: rotate(90deg);
+}
+
+.sb-tree-topic-row:hover .sb-tree-agg-dot {
+  display: none;
+}

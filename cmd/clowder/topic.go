@@ -1,0 +1,324 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/liu-zhengdong/clowder-ai/internal/engine"
+	"github.com/liu-zhengdong/clowder-ai/internal/store"
+)
+
+func runTopicCLI(args []string, defaultDB string, out io.Writer) error {
+	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
+		printTopicUsage(out)
+		return nil
+	}
+	sub := args[0]
+	rest := args[1:]
+	switch sub {
+	case "spawn", "fork", "new":
+		return runTopicSpawnCLI(rest, defaultDB, out)
+	case "relations", "rel", "children", "ls":
+		return runTopicRelationsCLI(rest, defaultDB, out)
+	case "tag", "tags":
+		return runTopicTagCLI(rest, defaultDB, out)
+	default:
+		printTopicUsage(out)
+		return fmt.Errorf("unknown topic subcommand %q (expected: spawn | relations | tag)", sub)
+	}
+}
+
+func printTopicUsage(w io.Writer) {
+	fmt.Fprintln(w, "usage:")
+	fmt.Fprintln(w, "  clowder topic spawn <title> [--tag <path>] [--to <agentIds>] [--prompt <text>] [--source-topic <id>] [--json]")
+	fmt.Fprintln(w, "  clowder topic relations [--topic <id>] [--json]")
+	fmt.Fprintln(w, "  clowder topic tag <list|add|rm|set> [paths...] [--topic <id>] [--json]")
+}
+
+type multiStringFlag []string
+
+func (m *multiStringFlag) String() string { return strings.Join(*m, ",") }
+func (m *multiStringFlag) Set(v string) error {
+	for _, p := range strings.Split(v, ",") {
+		p = strings.TrimSpace(p)
+		if p != "" {
+			*m = append(*m, p)
+		}
+	}
+	return nil
+}
+
+func runTopicSpawnCLI(args []string, defaultDB string, out io.Writer) error {
+	fs := flag.NewFlagSet("topic spawn", flag.ContinueOnError)
+	fs.SetOutput(out)
+	apiFlag := fs.String("api", "", "Clowder API base URL")
+	sourceTopic := fs.String("source-topic", os.Getenv("CLOWDER_TOPIC_ID"), "Source topic ID")
+	sourceMsg := fs.String("source-message", os.Getenv("CLOWDER_MESSAGE_ID"), "Optional source message ID")
+	var tags multiStringFlag
+	fs.Var(&tags, "tag", "Multi-level tag path (repeatable or comma-separated)")
+	var targets multiStringFlag
+	fs.Var(&targets, "to", "Agent ID(s) to wake in the spawned subtopic")
+	prompt := fs.String("prompt", "", "Initial prompt to send into the spawned subtopic")
+	asJSON := fs.Bool("json", false, "Output JSON")
+
+	reordered := reorderFlagsFirst(args, map[string]bool{
+		"-api": true, "--api": true,
+		"-source-topic": true, "--source-topic": true,
+		"-source-message": true, "--source-message": true,
+		"-tag": true, "--tag": true,
+		"-to": true, "--to": true,
+		"-prompt": true, "--prompt": true,
+	}, map[string]bool{
+		"-json": true, "--json": true,
+		"-h": true, "--help": true,
+	})
+	if err := fs.Parse(reordered); err != nil {
+		return err
+	}
+	title := strings.TrimSpace(strings.Join(fs.Args(), " "))
+	if title == "" {
+		return fmt.Errorf("missing subtopic title (usage: clowder topic spawn \"标题\" [--tag \"父/子\"] [--to <id>] [--prompt \"...\"])")
+	}
+	srcID := strings.TrimSpace(*sourceTopic)
+	if srcID == "" {
+		return fmt.Errorf("missing source topic ID (set CLOWDER_TOPIC_ID or pass --source-topic <id>)")
+	}
+	apiURL := resolvePeerAPIURL(*apiFlag, defaultDB)
+	if apiURL == "" {
+		return fmt.Errorf("missing CLOWDER_API_URL (and no running local clowder daemon found)")
+	}
+
+	agentID := strings.TrimSpace(os.Getenv("CLOWDER_AGENT_ID"))
+	payload := engine.SpawnSubtopicRequest{
+		SourceTopicID:   srcID,
+		SourceMessageID: strings.TrimSpace(*sourceMsg),
+		Title:           title,
+		Tags:            []string(tags),
+		Targets:         []string(targets),
+		Prompt:          strings.TrimSpace(*prompt),
+		FromAgent:       agentID != "",
+		FromAgentID:     agentID,
+	}
+	raw, _ := json.Marshal(payload)
+	endpoint := apiURL + "/api/v1/topics/" + url.PathEscape(srcID) + "/spawn"
+	client := &http.Client{Timeout: 15 * time.Second}
+	resp, err := client.Post(endpoint, "application/json", bytes.NewReader(raw))
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode >= 300 {
+		return fmt.Errorf("spawn subtopic failed (%d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	if *asJSON {
+		_, err = fmt.Fprintln(out, strings.TrimSpace(string(body)))
+		return err
+	}
+	var res engine.SpawnSubtopicResult
+	if err := json.Unmarshal(body, &res); err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "已创建子话题：「%s」 (id: %s)\n", res.Topic.Title, res.Topic.ID)
+	if len(res.Topic.Tags) > 0 {
+		fmt.Fprintf(out, "标签：%s\n", strings.Join(res.Topic.Tags, ", "))
+	}
+	if len(res.WokeTargets) > 0 {
+		fmt.Fprintf(out, "已唤醒：%s\n", strings.Join(res.WokeTargets, ", "))
+	}
+	return nil
+}
+
+func runTopicRelationsCLI(args []string, defaultDB string, out io.Writer) error {
+	fs := flag.NewFlagSet("topic relations", flag.ContinueOnError)
+	fs.SetOutput(out)
+	apiFlag := fs.String("api", "", "Clowder API base URL")
+	topicFlag := fs.String("topic", os.Getenv("CLOWDER_TOPIC_ID"), "Topic ID")
+	asJSON := fs.Bool("json", false, "Output JSON")
+
+	reordered := reorderFlagsFirst(args, map[string]bool{
+		"-api": true, "--api": true,
+		"-topic": true, "--topic": true,
+	}, map[string]bool{
+		"-json": true, "--json": true,
+		"-h": true, "--help": true,
+	})
+	if err := fs.Parse(reordered); err != nil {
+		return err
+	}
+	topicID := strings.TrimSpace(*topicFlag)
+	if topicID == "" && fs.NArg() > 0 {
+		topicID = strings.TrimSpace(fs.Arg(0))
+	}
+	if topicID == "" {
+		return fmt.Errorf("missing topic ID (set CLOWDER_TOPIC_ID or pass --topic <id>)")
+	}
+	apiURL := resolvePeerAPIURL(*apiFlag, defaultDB)
+	if apiURL == "" {
+		return fmt.Errorf("missing CLOWDER_API_URL (and no running local clowder daemon found)")
+	}
+	endpoint := apiURL + "/api/v1/topics/" + url.PathEscape(topicID) + "/relations"
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Get(endpoint)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode >= 300 {
+		return fmt.Errorf("list relations failed (%d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	if *asJSON {
+		_, err = fmt.Fprintln(out, strings.TrimSpace(string(body)))
+		return err
+	}
+	var res struct {
+		Relations []store.TopicRelation `json:"relations"`
+	}
+	if err := json.Unmarshal(body, &res); err != nil {
+		return err
+	}
+	if len(res.Relations) == 0 {
+		fmt.Fprintln(out, "暂无关联话题。")
+		return nil
+	}
+	for _, rel := range res.Relations {
+		tagPart := ""
+		if rel.Tag != "" {
+			tagPart = " #" + rel.Tag
+		}
+		fmt.Fprintf(out, "[%s] %s (%s, %s)%s\n", rel.Role, rel.Topic.Title, rel.Topic.ID, rel.Topic.Status, tagPart)
+	}
+	return nil
+}
+
+func runTopicTagCLI(args []string, defaultDB string, out io.Writer) error {
+	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
+		fmt.Fprintln(out, "usage: clowder topic tag <list|add|rm|set> [paths...] [--topic <id>] [--json]")
+		return nil
+	}
+	action := args[0]
+	rest := args[1:]
+	fs := flag.NewFlagSet("topic tag", flag.ContinueOnError)
+	fs.SetOutput(out)
+	apiFlag := fs.String("api", "", "Clowder API base URL")
+	topicFlag := fs.String("topic", os.Getenv("CLOWDER_TOPIC_ID"), "Topic ID")
+	asJSON := fs.Bool("json", false, "Output JSON")
+
+	reordered := reorderFlagsFirst(rest, map[string]bool{
+		"-api": true, "--api": true,
+		"-topic": true, "--topic": true,
+	}, map[string]bool{
+		"-json": true, "--json": true,
+		"-h": true, "--help": true,
+	})
+	if err := fs.Parse(reordered); err != nil {
+		return err
+	}
+	topicID := strings.TrimSpace(*topicFlag)
+	if topicID == "" {
+		return fmt.Errorf("missing topic ID (set CLOWDER_TOPIC_ID or pass --topic <id>)")
+	}
+	apiURL := resolvePeerAPIURL(*apiFlag, defaultDB)
+	if apiURL == "" {
+		return fmt.Errorf("missing CLOWDER_API_URL (and no running local clowder daemon found)")
+	}
+	client := &http.Client{Timeout: 10 * time.Second}
+	getResp, err := client.Get(apiURL + "/api/v1/topics/" + url.PathEscape(topicID))
+	if err != nil {
+		return err
+	}
+	defer getResp.Body.Close()
+	getBody, _ := io.ReadAll(getResp.Body)
+	if getResp.StatusCode >= 300 {
+		return fmt.Errorf("get topic failed (%d): %s", getResp.StatusCode, strings.TrimSpace(string(getBody)))
+	}
+	var detail struct {
+		Topic store.Topic `json:"topic"`
+	}
+	if err := json.Unmarshal(getBody, &detail); err != nil {
+		return err
+	}
+
+	nextTags := append([]string(nil), detail.Topic.Tags...)
+	switch action {
+	case "list", "ls":
+		if *asJSON {
+			b, _ := json.Marshal(nextTags)
+			fmt.Fprintln(out, string(b))
+			return nil
+		}
+		if len(nextTags) == 0 {
+			fmt.Fprintln(out, "（无标签）")
+			return nil
+		}
+		for _, tg := range nextTags {
+			fmt.Fprintf(out, "#%s\n", tg)
+		}
+		return nil
+	case "add":
+		if fs.NArg() == 0 {
+			return fmt.Errorf("usage: clowder topic tag add <path> [more...]")
+		}
+		nextTags = append(nextTags, fs.Args()...)
+	case "rm", "remove", "del":
+		if fs.NArg() == 0 {
+			return fmt.Errorf("usage: clowder topic tag rm <path> [more...]")
+		}
+		rmSet := map[string]bool{}
+		for _, a := range fs.Args() {
+			if norm := store.NormalizeTagPath(a); norm != "" {
+				rmSet[norm] = true
+			}
+		}
+		filtered := make([]string, 0, len(nextTags))
+		for _, tg := range nextTags {
+			if !rmSet[tg] {
+				filtered = append(filtered, tg)
+			}
+		}
+		nextTags = filtered
+	case "set":
+		nextTags = append([]string(nil), fs.Args()...)
+	default:
+		return fmt.Errorf("unknown tag action %q (expected: list | add | rm | set)", action)
+	}
+
+	raw, _ := json.Marshal(map[string]any{"tags": store.NormalizeTagPaths(nextTags)})
+	req, err := http.NewRequest(http.MethodPut, apiURL+"/api/v1/topics/"+url.PathEscape(topicID)+"/tags", bytes.NewReader(raw))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	putResp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer putResp.Body.Close()
+	putBody, _ := io.ReadAll(putResp.Body)
+	if putResp.StatusCode >= 300 {
+		return fmt.Errorf("update tags failed (%d): %s", putResp.StatusCode, strings.TrimSpace(string(putBody)))
+	}
+	if *asJSON {
+		_, err = fmt.Fprintln(out, strings.TrimSpace(string(putBody)))
+		return err
+	}
+	var updated store.Topic
+	if err := json.Unmarshal(putBody, &updated); err != nil {
+		return err
+	}
+	if len(updated.Tags) == 0 {
+		fmt.Fprintln(out, "已清空标签。")
+	} else {
+		fmt.Fprintf(out, "当前标签：%s\n", strings.Join(updated.Tags, ", "))
+	}
+	return nil
+}

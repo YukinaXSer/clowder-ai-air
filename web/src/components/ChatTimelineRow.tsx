@@ -10,13 +10,14 @@ import {
   Download,
   ExternalLink,
   FileText,
+  GitBranch,
   Info,
   LogIn,
   MessageSquare,
   Webhook,
 } from "lucide-react";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
-import { type Agent, type Attachment, type Message, type Work } from "../lib/api";
+import { STATUS_META, type Agent, type Attachment, type Message, type Topic, type Work } from "../lib/api";
 import {
   copyImageUrlToClipboard,
   getAttachmentCopyText,
@@ -255,6 +256,9 @@ interface TimelineMessageRowProps {
   onOpenWork?: (workId: string, version?: number) => void;
   onOpenLightbox: (img: { src: string; alt?: string; fileRef?: string }) => void;
   onRequestHarnessLogin?: (req: HarnessLoginRequest) => void;
+  spawnedTopics?: Topic[];
+  onSpawnFromMessage?: (message: Message) => void;
+  onSelectTopic?: (topicId: string) => void;
 }
 
 export const TimelineMessageRow = memo(function TimelineMessageRow({
@@ -280,6 +284,9 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
   onOpenWork,
   onOpenLightbox,
   onRequestHarnessLogin,
+  spawnedTopics,
+  onSpawnFromMessage,
+  onSelectTopic,
 }: TimelineMessageRowProps) {
   const fileActions = useFileActions();
   const [copiedAttId, setCopiedAttId] = useState<string | null>(null);
@@ -352,8 +359,19 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
         data-scroll-anchor={m.id}
       >
         <div className="msg-user-row">
-          {(copyMode !== "none" || (hasAttachments && Boolean(onReuseUserMessage))) && (
+          {(copyMode !== "none" || (hasAttachments && Boolean(onReuseUserMessage)) || Boolean(onSpawnFromMessage)) && (
             <div className={`msg-user-actions${isCopied ? " is-copied" : ""}`}>
+              {onSpawnFromMessage && (
+                <button
+                  type="button"
+                  className="msg-icon-btn"
+                  title="从此消息开子话题"
+                  aria-label="从此消息开子话题"
+                  onClick={() => onSpawnFromMessage(m)}
+                >
+                  <GitBranch size={13} />
+                </button>
+              )}
               {hasAttachments && onReuseUserMessage && (
                 <button
                   type="button"
@@ -511,6 +529,29 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
           </div>
         </div>
         {m.routingNote && <div className="msg-user-note">{m.routingNote}</div>}
+        {spawnedTopics && spawnedTopics.length > 0 && (
+          <div className="msg-spawned-links is-user">
+            {spawnedTopics.map((st) => {
+              const meta = STATUS_META[st.status] ?? STATUS_META.idle;
+              return (
+                <button
+                  key={st.id}
+                  type="button"
+                  className="msg-spawned-link"
+                  title={`进入子话题「${st.title}」`}
+                  onClick={() => onSelectTopic?.(st.id)}
+                >
+                  <CornerDownRight size={11.5} className="msg-spawned-ico" />
+                  <span
+                    className={`dot${st.status === "working" ? " is-breathing" : ""}`}
+                    style={{ background: meta.color }}
+                  />
+                  <span className="msg-spawned-title">{st.title}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
     );
   }
@@ -759,7 +800,7 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
             )}
           </div>
 
-          {(hasMetaInfo || Boolean(m.content)) && (
+          {(hasMetaInfo || Boolean(m.content) || Boolean(onSpawnFromMessage)) && (
             <div className="msg-agent-head-right">
               {hasMetaInfo && (
                 <span className="msg-info-wrap">
@@ -779,6 +820,17 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
                     )}
                   </span>
                 </span>
+              )}
+              {onSpawnFromMessage && (
+                <button
+                  type="button"
+                  className="msg-icon-btn"
+                  title="从此消息开子话题"
+                  aria-label="从此消息开子话题"
+                  onClick={() => onSpawnFromMessage(m)}
+                >
+                  <GitBranch size={13} />
+                </button>
               )}
               {m.content && (
                 <button
@@ -966,6 +1018,30 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
                   <span>去登录 {getHarnessInfo(ag.adapter).label}</span>
                 </button>
               )}
+          </div>
+        )}
+
+        {spawnedTopics && spawnedTopics.length > 0 && (
+          <div className="msg-spawned-links">
+            {spawnedTopics.map((st) => {
+              const meta = STATUS_META[st.status] ?? STATUS_META.idle;
+              return (
+                <button
+                  key={st.id}
+                  type="button"
+                  className="msg-spawned-link"
+                  title={`进入子话题「${st.title}」`}
+                  onClick={() => onSelectTopic?.(st.id)}
+                >
+                  <CornerDownRight size={11.5} className="msg-spawned-ico" />
+                  <span
+                    className={`dot${st.status === "working" ? " is-breathing" : ""}`}
+                    style={{ background: meta.color }}
+                  />
+                  <span className="msg-spawned-title">{st.title}</span>
+                </button>
+              );
+            })}
           </div>
         )}
       </div>

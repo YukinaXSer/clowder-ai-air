@@ -6,6 +6,7 @@ import {
   BellOff,
   BookMarked,
   Check,
+  ChevronRight,
   Clock,
   Database,
   Folder,
@@ -35,6 +36,11 @@ import {
   type TopicFilterState,
   type TopicStatusFilter,
 } from "../lib/topicFilter";
+import {
+  ancestorTagPathsForTopic,
+  buildSidebarTreeRows,
+  type SidebarTagRow,
+} from "../lib/topicTags";
 import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
 import "./Sidebar.css";
 
@@ -72,12 +78,15 @@ interface SidebarProps {
   onTogglePin: (t: Topic) => void;
   onReorderTopics?: (orderedMainIds: string[]) => void;
   onArchiveTopic: (t: Topic) => void;
+  onArchiveTagBranch?: (tagPath: string) => void;
   onUnarchiveTopic?: (t: Topic) => void;
+  onSpawnSubtopic?: (sourceTopic: Topic, tagPath?: string) => void;
+  onNewTopicWithTag?: (tagPath: string) => void;
   onOpenSettings: () => void;
   cliUpdatableCount?: number;
   onOpenSearch: (initialQuery?: string) => void;
-  archiveToast?: { topicId: string; title: string } | null;
-  onUndoArchive?: (topicId: string) => void;
+  archiveToast?: { topicIds: string[]; label: string } | null;
+  onUndoArchive?: (topicIds: string[]) => void;
   hideTopSearchBar?: boolean;
 }
 
@@ -122,7 +131,10 @@ export function Sidebar({
   onTogglePin,
   onReorderTopics,
   onArchiveTopic,
+  onArchiveTagBranch,
   onUnarchiveTopic,
+  onSpawnSubtopic,
+  onNewTopicWithTag,
   onOpenSettings,
   cliUpdatableCount = 0,
   onOpenSearch,
@@ -136,6 +148,26 @@ export function Sidebar({
   const [filter, setFilter] = useState<TopicFilterState>(EMPTY_TOPIC_FILTER);
   const [filterOpen, setFilterOpen] = useState(false);
   const [popPos, setPopPos] = useState<{ left: number; top: number } | null>(null);
+  const [collapsedTagPaths, setCollapsedTagPaths] = useState<Record<string, boolean>>(() => {
+    try {
+      const raw = window.localStorage.getItem("clowder.collapsedTagPaths.v1");
+      return raw ? (JSON.parse(raw) as Record<string, boolean>) : {};
+    } catch {
+      return {};
+    }
+  });
+
+  const toggleTagCollapsed = useCallback((tagPath: string) => {
+    setCollapsedTagPaths((prev) => {
+      const next = { ...prev, [tagPath]: !prev[tagPath] };
+      try {
+        window.localStorage.setItem("clowder.collapsedTagPaths.v1", JSON.stringify(next));
+      } catch {
+        // ignore storage quota errors
+      }
+      return next;
+    });
+  }, []);
 
   const sidebarRef = useRef<HTMLElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
@@ -183,11 +215,61 @@ export function Sidebar({
     return { urgentList: urgent, mainList: other };
   }, [filteredItems, filterActive]);
 
+  const useTagTree = !filterActive && !query.trim();
+  const builtTree = useMemo(() => {
+    if (!useTagTree) {
+      return { hasTaggedTopics: false, rows: [] as SidebarTagRow[], untaggedTopics: mainList };
+    }
+    // Feed all active filtered items into the tree so parent/child branches stay intact
+    // even when a nested topic is also surfaced in "待我回复" at the top.
+    const built = buildSidebarTreeRows(filteredItems, collapsedTagPaths, activeTopicId);
+    if (!built.hasTaggedTopics) {
+      return { hasTaggedTopics: false, rows: [] as SidebarTagRow[], untaggedTopics: mainList };
+    }
+    // Exclude urgent untagged topics from bottom untagged list to avoid duplicating plain urgent topics.
+    const urgentIds = new Set(urgentList.map((u) => u.id));
+    return {
+      hasTaggedTopics: true,
+      rows: built.rows,
+      untaggedTopics: built.untaggedTopics.filter((t) => !urgentIds.has(t.id)),
+    };
+  }, [useTagTree, filteredItems, mainList, urgentList, collapsedTagPaths, activeTopicId]);
+
+  useEffect(() => {
+    if (!activeTopicId || !builtTree.hasTaggedTopics) return;
+    const active = topics.find((t) => t.id === activeTopicId);
+    if (!active || !active.tags?.length) return;
+    const toExpand = ancestorTagPathsForTopic(active);
+    if (toExpand.length === 0) return;
+    setCollapsedTagPaths((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const p of toExpand) {
+        if (next[p]) {
+          next[p] = false;
+          changed = true;
+        }
+      }
+      if (!changed) return prev;
+      try {
+        window.localStorage.setItem("clowder.collapsedTagPaths.v1", JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, [activeTopicId, builtTree.hasTaggedTopics, topics]);
+
   const mainListRef = useRef<Topic[]>(mainList);
   mainListRef.current = mainList;
   const onReorderTopicsRef = useRef(onReorderTopics);
   onReorderTopicsRef.current = onReorderTopics;
-  const canReorder = !filterActive && !query.trim() && mainList.length > 1 && Boolean(onReorderTopics);
+  const canReorder =
+    !filterActive &&
+    !query.trim() &&
+    !builtTree.hasTaggedTopics &&
+    mainList.length > 1 &&
+    Boolean(onReorderTopics);
 
   const computeDropSlot = useCallback(
     (clientY: number, fromIndex: number, pinned: boolean): { slot: number | null; groupEnd: number } => {
@@ -613,6 +695,17 @@ export function Sidebar({
             </span>
           )}
           <div className="topic-row-actions" onClick={(e) => e.stopPropagation()}>
+            {!t.archived && onSpawnSubtopic && (
+              <button
+                type="button"
+                className="icon-btn sb-row-act"
+                title="在此下新建子话题"
+                aria-label="在此下新建子话题"
+                onClick={() => onSpawnSubtopic(t)}
+              >
+                <Plus size={12} />
+              </button>
+            )}
             {!t.archived && (
               <button
                 type="button"
@@ -894,7 +987,202 @@ export function Sidebar({
               </div>
             )}
 
-            {mainList.length > 0 ? (
+            {builtTree.hasTaggedTopics ? (
+              <div className="sb-tag-tree">
+                {builtTree.rows.map((row) => {
+                  const padLeft = 8 + row.visualDepth * 13;
+                  const guides: number[] = [];
+                  for (let g = 1; g <= row.visualDepth; g++) {
+                    guides.push(8 + (g - 1) * 13 + 6);
+                  }
+
+                  if (row.kind === "group") {
+                    return (
+                      <div
+                        key={row.key}
+                        className="sb-tag-group-row"
+                        style={{ paddingLeft: `${padLeft}px` }}
+                        onClick={() => toggleTagCollapsed(row.tagPath)}
+                      >
+                        {guides.map((left) => (
+                          <span
+                            key={left}
+                            className="sb-tree-guide"
+                            style={{ left: `${left}px` }}
+                            aria-hidden="true"
+                          />
+                        ))}
+                        <button
+                          type="button"
+                          className={`sb-tree-twisty${row.collapsed ? "" : " is-open"}`}
+                          aria-label={row.collapsed ? "展开分组" : "折叠分组"}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleTagCollapsed(row.tagPath);
+                          }}
+                        >
+                          <ChevronRight size={11} />
+                        </button>
+                        <span className="sb-tag-group-name" title={row.tagPath}>
+                          {row.groupName}
+                        </span>
+                        <span className="sb-tag-group-meta">
+                          {row.collapsed && row.descendantUrgent ? (
+                            <span className="dot" style={{ background: "var(--amber)" }} />
+                          ) : row.collapsed && row.descendantWorking ? (
+                            <span
+                              className="dot is-breathing"
+                              style={{ background: "var(--blue)" }}
+                            />
+                          ) : null}
+                          <span>{row.descendantCount}</span>
+                        </span>
+                        <div className="topic-row-actions" onClick={(e) => e.stopPropagation()}>
+                          {onNewTopicWithTag && (
+                            <button
+                              type="button"
+                              className="icon-btn sb-row-act"
+                              title={`在「${row.groupName}」下新建话题`}
+                              aria-label="在此分组下新建话题"
+                              onClick={() => onNewTopicWithTag(row.tagPath)}
+                            >
+                              <Plus size={12} />
+                            </button>
+                          )}
+                          {onArchiveTagBranch && (
+                            <button
+                              type="button"
+                              className="icon-btn sb-row-act"
+                              title={`归档「${row.groupName}」下的话题`}
+                              aria-label="归档整个标签分组"
+                              onClick={() => onArchiveTagBranch(row.tagPath)}
+                            >
+                              <Archive size={12} />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  }
+
+                  const t = row.topic!;
+                  const st = STATUS_META[t.status] ?? STATUS_META.idle;
+                  const isSelected = isTopicSelectionAllowed && t.id === activeTopicId;
+                  const unread = !isSelected && !t.archived && (t.unreadCount ?? 0) > 0;
+                  const isWorking = t.status === "working";
+                  const isUrgentStatus = t.status === "needs_reply" || t.status === "error";
+                  const hasActiveSchedule = Boolean(activeScheduleTopicIds?.has(t.id));
+
+                  return (
+                    <div
+                      key={row.key}
+                      className={`topic-row is-compact sb-tree-topic-row${isSelected ? " is-selected" : ""}${unread ? " is-unread" : ""}`}
+                      style={{ paddingLeft: `${padLeft}px` }}
+                      onClick={() => onSelectTopic(t.id)}
+                    >
+                      {guides.map((left) => (
+                        <span
+                          key={left}
+                          className="sb-tree-guide"
+                          style={{ left: `${left}px` }}
+                          aria-hidden="true"
+                        />
+                      ))}
+                      <div className="topic-row-top">
+                        {row.hasChildren && (
+                          <button
+                            type="button"
+                            className={`sb-tree-twisty${row.collapsed ? "" : " is-open"}`}
+                            title={row.collapsed ? "展开子话题" : "折叠子话题"}
+                            aria-label={row.collapsed ? "展开子话题" : "折叠子话题"}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleTagCollapsed(row.tagPath);
+                            }}
+                          >
+                            <ChevronRight size={11} />
+                          </button>
+                        )}
+                        {isWorking && (
+                          <span className="dot is-breathing" style={{ background: st.color }} />
+                        )}
+                        {!isWorking && isUrgentStatus && (
+                          <span className="dot" style={{ background: st.color }} />
+                        )}
+                        <span className="topic-row-title">{t.title}</span>
+                        {row.collapsed && row.descendantUrgent && !isUrgentStatus && (
+                          <span
+                            className="dot sb-tree-agg-dot"
+                            style={{ background: "var(--amber)" }}
+                            title="包含待回复子话题"
+                          />
+                        )}
+                        {row.collapsed && !row.descendantUrgent && row.descendantWorking && !isWorking && (
+                          <span
+                            className="dot is-breathing sb-tree-agg-dot"
+                            style={{ background: "var(--blue)" }}
+                            title="包含干活中子话题"
+                          />
+                        )}
+                        {t.endlessMode && !t.archived && (
+                          <InfinityIcon
+                            size={12}
+                            className="topic-row-endless"
+                            aria-label="无穷模式持续推进中"
+                          />
+                        )}
+                        {hasActiveSchedule && (
+                          <Clock size={11} className="topic-row-clock" aria-label="已开启定时任务" />
+                        )}
+                        {t.pinned && !t.archived && (
+                          <Pin size={11} className="topic-row-pin" aria-label="已置顶" />
+                        )}
+                        {unread && (
+                          <span className="topic-row-unread" title={`${t.unreadCount} 条未读消息`}>
+                            {t.unreadCount > 99 ? "99+" : t.unreadCount}
+                          </span>
+                        )}
+                        <div className="topic-row-actions" onClick={(e) => e.stopPropagation()}>
+                          {onSpawnSubtopic && (
+                            <button
+                              type="button"
+                              className="icon-btn sb-row-act"
+                              title="在此下新建子话题"
+                              aria-label="在此下新建子话题"
+                              onClick={() => onSpawnSubtopic(t, row.tagPath)}
+                            >
+                              <Plus size={12} />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="icon-btn sb-row-act"
+                            title={t.pinned ? "取消置顶" : "置顶"}
+                            onClick={() => onTogglePin(t)}
+                          >
+                            <Pin size={12} />
+                          </button>
+                          <button
+                            type="button"
+                            className="icon-btn sb-row-act"
+                            title={
+                              row.hasChildren
+                                ? "归档本话题及子话题"
+                                : "归档话题（隐藏但可搜索）"
+                            }
+                            aria-label="归档话题"
+                            onClick={() => onArchiveTopic(t)}
+                          >
+                            <Archive size={12} />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+                {builtTree.untaggedTopics.map((t) => renderTopicRow(t, false))}
+              </div>
+            ) : mainList.length > 0 ? (
               mainList.map((t, idx) =>
                 renderTopicRow(t, filterActive, filterActive || query.trim() ? undefined : idx),
               )
@@ -922,16 +1210,13 @@ export function Sidebar({
 
       {archiveToast && (
         <div className="archive-toast" role="status" aria-live="polite">
-          <span
-            className="archive-toast-text"
-            title={`已归档「${archiveToast.title}」`}
-          >
-            已归档「{archiveToast.title}」
+          <span className="archive-toast-text" title={archiveToast.label}>
+            {archiveToast.label}
           </span>
           <button
             type="button"
             className="archive-toast-undo"
-            onClick={() => onUndoArchive?.(archiveToast.topicId)}
+            onClick={() => onUndoArchive?.(archiveToast.topicIds)}
           >
             撤销
           </button>

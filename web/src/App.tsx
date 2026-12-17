@@ -147,7 +147,7 @@ export function App() {
     initialTopicSelection.creatingNewTopic,
   );
   const [newTopicFocusTick, setNewTopicFocusTick] = useState(0);
-  const [archiveToast, setArchiveToast] = useState<{ topicId: string; title: string } | null>(null);
+  const [archiveToast, setArchiveToast] = useState<{ topicIds: string[]; label: string } | null>(null);
   const archiveToastTimerRef = useRef<number | null>(null);
   const externalTopicRef = useRef<Topic | null>(null);
   externalTopicRef.current = externalTopic;
@@ -610,15 +610,15 @@ export function App() {
     [openTopicById],
   );
 
-  const showArchiveToast = useCallback((topicId: string, title: string) => {
+  const showArchiveToast = useCallback((topicIds: string[], label: string) => {
     if (archiveToastTimerRef.current !== null) {
       window.clearTimeout(archiveToastTimerRef.current);
     }
-    setArchiveToast({ topicId, title });
+    setArchiveToast({ topicIds, label });
     archiveToastTimerRef.current = window.setTimeout(() => {
       setArchiveToast(null);
       archiveToastTimerRef.current = null;
-    }, 5000);
+    }, 5500);
   }, []);
 
   useEffect(() => {
@@ -1251,24 +1251,101 @@ export function App() {
   };
 
   const handleArchiveTopic = async (topic: Topic) => {
-    const remaining = topics.filter((t) => t.id !== topic.id);
-    if (activeTopicId === topic.id) {
+    const res = await api.archiveTopicSubtree(topic.id);
+    const archivedSet = new Set(res.archivedIds.length > 0 ? res.archivedIds : [topic.id]);
+    const remaining = topics.filter((t) => !archivedSet.has(t.id));
+    if (activeTopicId && archivedSet.has(activeTopicId)) {
       setExternalTopic(null);
       setActiveTopicId(remaining[0]?.id ?? null);
     }
-    await api.updateTopic(topic.id, { archived: true });
-    showArchiveToast(topic.id, topic.title);
+    const extraCount = Math.max(0, archivedSet.size - 1);
+    const skippedCount = res.skippedIds?.length ?? 0;
+    let label = `已归档「${topic.title}」`;
+    if (extraCount > 0) {
+      label = `已归档「${topic.title}」及 ${extraCount} 个子话题`;
+    }
+    if (skippedCount > 0) {
+      label += `（保留 ${skippedCount} 个跨线话题）`;
+    }
+    showArchiveToast(Array.from(archivedSet), label);
+    await refreshTopics();
+  };
+
+  const handleArchiveTagBranch = async (tagPath: string) => {
+    const res = await api.archiveTagBranch(tagPath);
+    if (res.archivedIds.length === 0) {
+      showArchiveToast([], `「${tagPath}」下均为跨线话题，未归档`);
+      return;
+    }
+    const archivedSet = new Set(res.archivedIds);
+    const remaining = topics.filter((t) => !archivedSet.has(t.id));
+    if (activeTopicId && archivedSet.has(activeTopicId)) {
+      setExternalTopic(null);
+      setActiveTopicId(remaining[0]?.id ?? null);
+    }
+    const skippedCount = res.skippedIds?.length ?? 0;
+    let label = `已归档「${tagPath}」下 ${res.archivedIds.length} 个话题`;
+    if (skippedCount > 0) {
+      label += `（保留 ${skippedCount} 个跨线话题）`;
+    }
+    showArchiveToast(res.archivedIds, label);
     await refreshTopics();
   };
 
   const handleUnarchiveTopic = async (topicId: string, selectAfter = false) => {
     const restored = await api.updateTopic(topicId, { archived: false });
     updateKnownTopic(restored);
-    setArchiveToast((prev) => (prev?.topicId === topicId ? null : prev));
+    setArchiveToast((prev) => (prev?.topicIds.includes(topicId) ? null : prev));
     if (selectAfter) {
       openTopicById(restored.id);
     }
     await refreshTopics();
+  };
+
+  const handleUnarchiveTopicsBatch = async (topicIds: string[], selectFirst = false) => {
+    if (topicIds.length === 0) {
+      setArchiveToast(null);
+      return;
+    }
+    const restored = await api.unarchiveTopicsBatch(topicIds);
+    for (const tp of restored) {
+      updateKnownTopic(tp);
+    }
+    setArchiveToast(null);
+    if (selectFirst && restored.length > 0) {
+      openTopicById(restored[0].id);
+    }
+    await refreshTopics();
+  };
+
+  const handleSpawnSubtopic = async (
+    sourceTopic: Topic,
+    opts?: { title?: string; sourceMessageId?: string; tagPath?: string },
+  ) => {
+    const title = opts?.title?.trim() || `${sourceTopic.title.slice(0, 12)} · 子话题`;
+    const tags = opts?.tagPath ? [`${opts.tagPath}/${title.slice(0, 18)}`] : undefined;
+    const res = await api.spawnSubtopic(sourceTopic.id, {
+      title,
+      sourceMessageId: opts?.sourceMessageId,
+      tags,
+    });
+    if (res.sourceTopic) {
+      updateKnownTopic(res.sourceTopic);
+    }
+    updateKnownTopic(res.topic);
+    await refreshTopics();
+    openTopicById(res.topic.id);
+  };
+
+  const handleNewTopicWithTag = async (tagPath: string) => {
+    const seg = tagPath.split("/").pop() || tagPath;
+    const created = await api.createTopic({
+      title: `${seg} · 新话题`,
+      tags: [tagPath],
+    });
+    updateKnownTopic(created);
+    await refreshTopics();
+    openTopicById(created.id);
   };
 
   const handleDeleteTopicPermanently = async (topicId: string) => {
@@ -1340,8 +1417,17 @@ export function App() {
         onArchiveTopic={(t) => {
           void handleArchiveTopic(t);
         }}
+        onArchiveTagBranch={(tagPath) => {
+          void handleArchiveTagBranch(tagPath);
+        }}
         onUnarchiveTopic={(t) => {
           void handleUnarchiveTopic(t.id);
+        }}
+        onSpawnSubtopic={(src, tagPath) => {
+          void handleSpawnSubtopic(src, tagPath ? { tagPath } : undefined);
+        }}
+        onNewTopicWithTag={(tagPath) => {
+          void handleNewTopicWithTag(tagPath);
         }}
         onOpenSettings={() => {
           setSettingsInitialTab("general");
@@ -1353,7 +1439,7 @@ export function App() {
           setSearchOpen(true);
         }}
         archiveToast={archiveToast}
-        onUndoArchive={(topicId) => void handleUnarchiveTopic(topicId, true)}
+        onUndoArchive={(topicIds) => void handleUnarchiveTopicsBatch(topicIds, true)}
       />
 
       <main className="main-island">
@@ -1513,6 +1599,15 @@ export function App() {
               }}
               onRemoveWorktrees={handleRemoveWorktrees}
               onRequestHarnessLogin={(req) => setLoginRequest(req)}
+              allTopics={topics}
+              onSetTopicTags={async (tags) => {
+                const updated = await api.setTopicTags(activeTopic.id, tags);
+                updateKnownTopic(updated);
+                await refreshTopics();
+              }}
+              onSpawnSubtopic={async (opts) => {
+                await handleSpawnSubtopic(activeTopic, opts);
+              }}
             />
 
             {sceneOpen && (

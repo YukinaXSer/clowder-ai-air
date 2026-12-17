@@ -1,0 +1,97 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import type { Topic } from "../src/lib/api.ts";
+import {
+  buildSidebarTreeRows,
+  computeTopicRelations,
+  normalizeTagPath,
+} from "../src/lib/topicTags.ts";
+
+function makeTopic(partial: Partial<Topic> & { id: string; title: string }): Topic {
+  return {
+    status: "idle",
+    statusNote: "",
+    lastReadSeq: 0,
+    unreadCount: 0,
+    leadAgentId: "",
+    projects: [],
+    tags: [],
+    preferredAgentIds: [],
+    pinned: false,
+    archived: false,
+    createdAt: "2026-01-01T00:00:00Z",
+    updatedAt: "2026-01-01T00:00:00Z",
+    ...partial,
+  };
+}
+
+test("normalizeTagPath cleans multi-level flomo tag paths", () => {
+  assert.equal(normalizeTagPath("#账号重构 / 后端 / win路径/"), "账号重构/后端/win路径");
+  assert.equal(normalizeTagPath("a\\b\\\\c"), "a/b/c");
+  assert.equal(normalizeTagPath("  ### / "), "");
+});
+
+test("buildSidebarTreeRows auto-merges single direct topic and keeps virtual/multi-sibling groups", () => {
+  const root = makeTopic({ id: "t1", title: "重构账号系统", tags: ["账号重构"] });
+  const be = makeTopic({ id: "t2", title: "后端保险库", status: "working", tags: ["账号重构/后端"] });
+  const dual = makeTopic({
+    id: "t3",
+    title: "Windows 路径排查",
+    status: "needs_reply",
+    unreadCount: 2,
+    tags: ["账号重构/后端/win路径", "Windows治理/路径"],
+  });
+  const winRoot = makeTopic({ id: "t4", title: "Windows 跨端治理", tags: ["Windows治理"] });
+  const relA = makeTopic({ id: "t5", title: "v0.9 发版说明", tags: ["v0.9"] });
+  const relB = makeTopic({ id: "t6", title: "v0.9 交叉编译", tags: ["v0.9"] });
+  const solo = makeTopic({ id: "t7", title: "独立话题", tags: [] });
+
+  const built = buildSidebarTreeRows([root, be, dual, winRoot, relA, relB, solo], {});
+  assert.equal(built.hasTaggedTopics, true);
+  assert.deepEqual(
+    built.untaggedTopics.map((t) => t.id),
+    ["t7"],
+  );
+
+  // Root topic absorbs 账号重构 tag shell cleanly (no extra group row).
+  assert.equal(built.rows[0].kind, "topic");
+  assert.equal(built.rows[0].topic?.id, "t1");
+  assert.equal(built.rows[0].hasChildren, true);
+  assert.equal(built.rows[0].descendantWorking, true);
+  assert.equal(built.rows[0].descendantUrgent, true);
+
+  // Dual topic appears under both branches.
+  const dualRows = built.rows.filter((r) => r.topic?.id === "t3");
+  assert.equal(dualRows.length, 2);
+
+  // Multi-sibling tag "v0.9" renders a quiet group row followed by its two topics.
+  const v09Group = built.rows.find((r) => r.kind === "group" && r.tagPath === "v0.9");
+  assert.ok(v09Group);
+  assert.equal(v09Group.descendantCount, 2);
+});
+
+test("buildSidebarTreeRows caps visual depth at level 3 for deep nesting", () => {
+  const deep = makeTopic({ id: "td", title: "深层验证", tags: ["a/b/c/d/e/f"] });
+  const built = buildSidebarTreeRows([deep], {});
+  const topicRow = built.rows.find((r) => r.topic?.id === "td");
+  assert.equal(topicRow?.depth, 5);
+  assert.equal(topicRow?.visualDepth, 3);
+});
+
+test("computeTopicRelations resolves parent/child/sibling across multiple mounted tags", () => {
+  const root = makeTopic({ id: "t1", title: "账号重构", tags: ["账号重构"] });
+  const be = makeTopic({ id: "t2", title: "后端", tags: ["账号重构/后端"] });
+  const fe = makeTopic({ id: "t3", title: "前端", tags: ["账号重构/前端"] });
+  const win = makeTopic({ id: "t4", title: "Windows治理", tags: ["Windows治理"] });
+  const dual = makeTopic({
+    id: "t5",
+    title: "路径排查",
+    tags: ["账号重构/后端/win", "Windows治理/路径"],
+  });
+
+  const rels = computeTopicRelations(dual, [root, be, fe, win, dual]);
+  const roleMap = Object.fromEntries(rels.map((r) => [r.topic.id, r.role]));
+  assert.equal(roleMap.t1, "parent");
+  assert.equal(roleMap.t2, "parent");
+  assert.equal(roleMap.t4, "parent");
+});

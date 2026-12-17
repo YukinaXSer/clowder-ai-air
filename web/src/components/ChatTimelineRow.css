@@ -104,3 +104,46 @@
     padding-bottom: 0;
   }
 }
+
+/* Quiet inline links for subtopics spawned from a specific message */
+.msg-spawned-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.msg-spawned-links.is-user {
+  justify-content: flex-end;
+}
+
+.msg-spawned-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--ink-2);
+  background: transparent;
+  transition: background 120ms ease, color 120ms ease;
+  max-width: 100%;
+}
+
+.msg-spawned-link:hover {
+  background: var(--hover);
+  color: var(--ink-strong);
+}
+
+.msg-spawned-ico {
+  color: var(--ink-3);
+  flex-shrink: 0;
+}
+
+.msg-spawned-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 280px;
+}

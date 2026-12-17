@@ -15,7 +15,7 @@ func TestBuildSystemPromptOSCLISyntax(t *testing.T) {
 	peer := store.Agent{ID: "claude", Name: "claude", DisplayName: "宪宪", Adapter: "claude", Available: true}
 	topic := store.Topic{ID: "t1", LeadAgentID: "codex"}
 
-	winPrompt := buildSystemPromptForOS(self, topic, []store.Agent{self, peer}, true, nil, "", "windows")
+	winPrompt := buildSystemPromptForOS(self, topic, []store.Agent{self, peer}, true, nil, "", TopicLineageContext{}, "windows")
 	for _, want := range []string{
 		`& "$env:CLOWDER_BIN" ping`,
 		`& "$env:CLOWDER_BIN" handoff`,
@@ -30,7 +30,7 @@ func TestBuildSystemPromptOSCLISyntax(t *testing.T) {
 		}
 	}
 
-	unixPrompt := buildSystemPromptForOS(self, topic, []store.Agent{self, peer}, true, nil, "", "darwin")
+	unixPrompt := buildSystemPromptForOS(self, topic, []store.Agent{self, peer}, true, nil, "", TopicLineageContext{}, "darwin")
 	for _, want := range []string{
 		`"$CLOWDER_BIN" ping`,
 		`"$CLOWDER_BIN" handoff`,

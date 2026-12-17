@@ -20,16 +20,22 @@ const (
 // BuildSystemPrompt composes the agent's L0 identity, attached projects, teammate roster,
 // explicit Layer 1 action contract (ADR 003), and optional local CLI hints.
 func BuildSystemPrompt(self store.Agent, topic store.Topic, allAgents []store.Agent, cliEnabled bool, commonsSchema []string) string {
-	return buildSystemPromptForOS(self, topic, allAgents, cliEnabled, commonsSchema, "", goruntime.GOOS)
+	return buildSystemPromptForOS(self, topic, allAgents, cliEnabled, commonsSchema, "", TopicLineageContext{}, goruntime.GOOS)
 }
 
 // BuildSystemPromptWithFallbackInstructions is like BuildSystemPrompt and additionally
 // appends unsynced active library instructions so fresh installations work out of the box.
 func BuildSystemPromptWithFallbackInstructions(self store.Agent, topic store.Topic, allAgents []store.Agent, cliEnabled bool, commonsSchema []string, fallbackInstructions string) string {
-	return buildSystemPromptForOS(self, topic, allAgents, cliEnabled, commonsSchema, fallbackInstructions, goruntime.GOOS)
+	return buildSystemPromptForOS(self, topic, allAgents, cliEnabled, commonsSchema, fallbackInstructions, TopicLineageContext{}, goruntime.GOOS)
 }
 
-func buildSystemPromptForOS(self store.Agent, topic store.Topic, allAgents []store.Agent, cliEnabled bool, commonsSchema []string, fallbackInstructions string, goos string) string {
+// BuildSystemPromptWithLineage includes multi-level tag relations and optional spawn message
+// provenance in the L0 prompt without copying full parent history.
+func BuildSystemPromptWithLineage(self store.Agent, topic store.Topic, allAgents []store.Agent, cliEnabled bool, commonsSchema []string, fallbackInstructions string, lineage TopicLineageContext) string {
+	return buildSystemPromptForOS(self, topic, allAgents, cliEnabled, commonsSchema, fallbackInstructions, lineage, goruntime.GOOS)
+}
+
+func buildSystemPromptForOS(self store.Agent, topic store.Topic, allAgents []store.Agent, cliEnabled bool, commonsSchema []string, fallbackInstructions string, lineage TopicLineageContext, goos string) string {
 	cliCmd := `"$CLOWDER_BIN"`
 	visualDirVar := "$CLOWDER_VISUAL_DIR"
 	legacyVisualDirVar := "$ORCA_CHAT_SCRATCH_DIR"
@@ -60,6 +66,52 @@ func buildSystemPromptForOS(self store.Agent, topic store.Topic, allAgents []sto
 			} else {
 				fmt.Fprintf(&b, "- %s（附挂参考目录）：`%s`\n", p.Name, p.Path)
 			}
+		}
+	}
+
+	if len(topic.Tags) > 0 || strings.TrimSpace(topic.SourceTopicID) != "" || len(lineage.Relations) > 0 {
+		b.WriteString("\n# 话题血缘与关联（按多级标签自动聚合）\n")
+		if len(topic.Tags) > 0 {
+			formatted := make([]string, 0, len(topic.Tags))
+			for _, tg := range topic.Tags {
+				formatted = append(formatted, "`#"+tg+"`")
+			}
+			fmt.Fprintf(&b, "- 本话题归属标签：%s\n", strings.Join(formatted, "、"))
+		}
+		if strings.TrimSpace(topic.SourceTopicID) != "" {
+			if strings.TrimSpace(lineage.SourceTopicTitle) != "" {
+				fmt.Fprintf(&b, "- 派生来源话题：「%s」（ID: `%s`）\n", lineage.SourceTopicTitle, topic.SourceTopicID)
+			} else {
+				fmt.Fprintf(&b, "- 派生来源话题 ID：`%s`\n", topic.SourceTopicID)
+			}
+			if strings.TrimSpace(lineage.SourceMessage) != "" {
+				author := strings.TrimSpace(lineage.SourceAuthor)
+				if author == "" {
+					author = "来源消息"
+				}
+				fmt.Fprintf(&b, "- 起点消息摘录（%s）：\n> %s\n", author, strings.ReplaceAll(lineage.SourceMessage, "\n", "\n> "))
+			}
+		}
+		if len(lineage.Relations) > 0 {
+			b.WriteString("- 同标签体系下的其他活跃话题：\n")
+			b.WriteString("| 关系 | 话题标题 | ID | 状态 | 标签 |\n|---|---|---|---|---|\n")
+			for _, rel := range lineage.Relations {
+				roleLabel := "同级"
+				switch rel.Role {
+				case store.TopicRelParent:
+					roleLabel = "上级"
+				case store.TopicRelChild:
+					roleLabel = "下级"
+				}
+				tagLabel := ""
+				if rel.Tag != "" {
+					tagLabel = "`#" + rel.Tag + "`"
+				}
+				fmt.Fprintf(&b, "| %s | %s | `%s` | `%s` | %s |\n", roleLabel, strings.ReplaceAll(rel.Topic.Title, "|", "\\|"), rel.Topic.ID, rel.Topic.Status, tagLabel)
+			}
+		}
+		if cliEnabled {
+			fmt.Fprintf(&b, "- **按需协同**：系统不硬拷贝父话题全量历史；需要上下文时按需调用 `%s session read clowder:<话题ID>` 或 `%s peer peek <话题ID>`，有阶段结论或需对齐时自主调用 `%s peer send <成员ID> --topic <话题ID> \"...\"`。\n", cliCmd, cliCmd, cliCmd)
 		}
 	}
 
@@ -188,6 +240,10 @@ func buildSystemPromptForOS(self store.Agent, topic store.Topic, allAgents []sto
 		b.WriteString("- 仅当你产出了值得人类独立查看、交互或长期留存的**成品**（如 HTML 交互原型/可视化、架构图/配图、设计方案/分析报告、PDF、音视频）时，显式交稿到全局作品库（零碎代码改动与普通中间文件不要交稿）：\n")
 		fmt.Fprintf(&b, "  `%s work publish <文件路径> [--slug <稳定标识>] [--title \"作品标题\"] [--note \"本次改动说明\"]`\n", cliCmd)
 		fmt.Fprintf(&b, "- 迭代修改同一件作品时，**复用同一个 `--slug`**（或在同话题沿用同一文件名），系统会自动叠加版本 `v1 → v2 → v3` 并保存不可变快照；发布前可用 `%s work list [--topic]` 查看已有作品及其 `slug`。\n", cliCmd)
+		b.WriteString("\n# 子话题与多级标签（自主拆解并行支线）\n")
+		b.WriteString("- 当复杂任务适合拆出独立子话题并行推进（避免当前对话上下文过载）时，可调用本机 CLI 自主派生（自动继承当前项目、统筹与多级标签体系）：\n")
+		fmt.Fprintf(&b, "  - 派生子话题：`%s topic spawn \"简短标题\" [--tag \"父/子路径\"] [--to <成员ID>] [--prompt \"明确任务目标\"]`\n", cliCmd)
+		fmt.Fprintf(&b, "  - 查看关联话题：`%s topic relations`；增删标签：`%s topic tag add \"路径\"` / `%s topic tag rm \"路径\"`\n", cliCmd, cliCmd, cliCmd)
 		b.WriteString("\n# 猫咖自重启与热接管（修改猫咖自身源码后生效）\n")
 		fmt.Fprintf(&b, "- 需重启当前猫咖进程而不中断正在进行的会话时（新实例无缝接管端口，旧实例后台排空当前回合），执行：`%s reload`；若需直接从源码构建并热重启，执行：`%s reload --build [--source-dir <仓库路径>]`。\n", cliCmd, cliCmd)
 	}

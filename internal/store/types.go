@@ -196,6 +196,22 @@ const (
 	EndlessGoalSourceManual = "manual"
 )
 
+type TopicRelationRole string
+
+const (
+	TopicRelParent  TopicRelationRole = "parent"
+	TopicRelSibling TopicRelationRole = "sibling"
+	TopicRelChild   TopicRelationRole = "child"
+)
+
+// TopicRelation describes another active topic semantically related via multi-level tags
+// or explicit message spawn provenance.
+type TopicRelation struct {
+	Topic Topic             `json:"topic"`
+	Role  TopicRelationRole `json:"role"`
+	Tag   string            `json:"tag,omitempty"`
+}
+
 type Topic struct {
 	ID                string      `json:"id"`
 	Title             string      `json:"title"`
@@ -213,6 +229,10 @@ type Topic struct {
 	EndlessGoal         string            `json:"endlessGoal,omitempty"`
 	EndlessGoalSource   string            `json:"endlessGoalSource,omitempty"`
 	Projects            []Project         `json:"projects"`
+	Tags                []string          `json:"tags"`
+	SourceTopicID       string            `json:"sourceTopicId,omitempty"`
+	SourceMessageID     string            `json:"sourceMessageId,omitempty"`
+	SpawnDepth          int               `json:"spawnDepth,omitempty"`
 	PreferredAgentIDs   []string          `json:"preferredAgentIds"`
 	AgentEfforts        map[string]string `json:"agentEfforts"`
 	ParticipantAgentIDs []string          `json:"participantAgentIds"`

@@ -61,6 +61,14 @@ export function matchesTopicQuery(topic: Topic, rawQuery: string): boolean {
   if (topic.title.toLowerCase().includes(q)) return true;
   if ((topic.statusNote ?? "").toLowerCase().includes(q)) return true;
   if ((topic.needsReplyNote ?? "").toLowerCase().includes(q)) return true;
+  const tagNeedle = q.startsWith("#") ? q.slice(1) : q;
+  if (
+    tagNeedle &&
+    Array.isArray(topic.tags) &&
+    topic.tags.some((tg) => tg.toLowerCase().includes(tagNeedle))
+  ) {
+    return true;
+  }
   return topic.projects.some((p) => p.name.toLowerCase().includes(q));
 }
 

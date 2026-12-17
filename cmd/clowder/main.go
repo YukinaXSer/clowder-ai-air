@@ -62,6 +62,8 @@ func main() {
 		err = runSessionCLI(os.Args[2:], defaultDB, os.Stdout)
 	case "peer":
 		err = runPeerCLI(os.Args[2:], defaultDB, os.Stdin, os.Stdout)
+	case "topic":
+		err = runTopicCLI(os.Args[2:], defaultDB, os.Stdout)
 	case "handoff":
 		err = runHandoffCLI(os.Args[2:], defaultDB, os.Stdin, os.Stdout)
 	case "work":

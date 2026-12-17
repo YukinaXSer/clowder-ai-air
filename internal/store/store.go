@@ -100,6 +100,9 @@ CREATE TABLE IF NOT EXISTS topics (
 	endless_rounds INTEGER NOT NULL DEFAULT 0,
 	endless_goal TEXT NOT NULL DEFAULT '',
 	endless_goal_source TEXT NOT NULL DEFAULT '',
+	source_topic_id TEXT NOT NULL DEFAULT '',
+	source_message_id TEXT NOT NULL DEFAULT '',
+	spawn_depth INTEGER NOT NULL DEFAULT 0,
 	preferred_agent_ids_json TEXT NOT NULL DEFAULT '[]',
 	agent_efforts_json TEXT NOT NULL DEFAULT '{}',
 	pinned INTEGER NOT NULL DEFAULT 0,
@@ -283,6 +286,16 @@ CREATE TABLE IF NOT EXISTS schedules (
 	created_at TEXT NOT NULL,
 	updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS topic_tags (
+	topic_id TEXT NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
+	tag_path TEXT NOT NULL,
+	position INTEGER NOT NULL DEFAULT 0,
+	created_at TEXT NOT NULL,
+	PRIMARY KEY (topic_id, tag_path)
+);
+
+CREATE INDEX IF NOT EXISTS idx_topic_tags_path ON topic_tags(tag_path);
 `
 	if _, err := s.db.ExecContext(ctx, schema); err != nil {
 		return fmt.Errorf("migrate schema: %w", err)
@@ -305,6 +318,9 @@ CREATE TABLE IF NOT EXISTS schedules (
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN last_read_seq INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN archived_at TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN source_topic_id TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN source_message_id TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN spawn_depth INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE agents ADD COLUMN custom_name INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE agents ADD COLUMN avatar TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE agents ADD COLUMN account_id TEXT NOT NULL DEFAULT ''`)
@@ -1055,7 +1071,7 @@ const topicSelectCols = `
 	   AND m.sender_type IN ('agent', 'event', 'schedule')
 	   AND m.status = 'complete'
 	   AND m.seq > t.last_read_seq) AS unread_count,
-	t.lead_agent_id, t.endless_mode, t.endless_rounds, t.endless_goal, t.endless_goal_source, t.preferred_agent_ids_json, t.agent_efforts_json, t.pinned, t.sort_order, t.archived_at, t.dm_count_used, t.created_at, t.updated_at`
+	t.lead_agent_id, t.endless_mode, t.endless_rounds, t.endless_goal, t.endless_goal_source, t.source_topic_id, t.source_message_id, t.spawn_depth, t.preferred_agent_ids_json, t.agent_efforts_json, t.pinned, t.sort_order, t.archived_at, t.dm_count_used, t.created_at, t.updated_at`
 
 func (s *Store) ListTopics(ctx context.Context) ([]Topic, error) {
 	return s.listTopicsQuery(ctx, `WHERE t.archived_at = ''`, `ORDER BY t.pinned DESC, t.sort_order ASC, t.updated_at DESC`)
@@ -1099,12 +1115,21 @@ func (s *Store) listTopicsQuery(ctx context.Context, whereClause, orderClause st
 	if err != nil {
 		return nil, err
 	}
+	tagsByTopic, err := s.listAllTopicTags(ctx)
+	if err != nil {
+		return nil, err
+	}
 	for i := range topics {
 		projs, err := s.listTopicProjects(ctx, topics[i].ID)
 		if err != nil {
 			return nil, err
 		}
 		topics[i].Projects = projs
+		if tg := tagsByTopic[topics[i].ID]; len(tg) > 0 {
+			topics[i].Tags = tg
+		} else {
+			topics[i].Tags = []string{}
+		}
 		topics[i].ParticipantAgentIDs = mergeTopicParticipantIDs(topics[i], participantsByTopic[topics[i].ID])
 	}
 	return topics, nil
@@ -1124,6 +1149,11 @@ func (s *Store) GetTopic(ctx context.Context, id string) (Topic, error) {
 		return Topic{}, err
 	}
 	t.Projects = projs
+	tags, err := s.listTopicTags(ctx, t.ID)
+	if err != nil {
+		return Topic{}, err
+	}
+	t.Tags = tags
 	msgAgents, err := s.listTopicMessageAgents(ctx, t.ID)
 	if err != nil {
 		return Topic{}, err
@@ -1269,9 +1299,9 @@ func (s *Store) CreateTopic(ctx context.Context, t Topic, projectIDs []string) (
 
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO topics (
-			id, title, title_source, external_key, schedule_id, status, status_note, needs_reply_note, last_read_seq, lead_agent_id, endless_mode, endless_rounds, endless_goal, endless_goal_source, preferred_agent_ids_json, agent_efforts_json, pinned, sort_order, archived_at, dm_count_used, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		t.ID, t.Title, strings.TrimSpace(t.TitleSource), strings.TrimSpace(t.ExternalKey), strings.TrimSpace(t.ScheduleID), string(t.Status), t.StatusNote, t.NeedsReplyNote, t.LastReadSeq, t.LeadAgentID, boolToInt(t.EndlessMode), t.EndlessRounds, strings.TrimSpace(t.EndlessGoal), strings.TrimSpace(t.EndlessGoalSource), marshalJSON(t.PreferredAgentIDs, "[]"), marshalJSON(t.AgentEfforts, "{}"),
+			id, title, title_source, external_key, schedule_id, status, status_note, needs_reply_note, last_read_seq, lead_agent_id, endless_mode, endless_rounds, endless_goal, endless_goal_source, source_topic_id, source_message_id, spawn_depth, preferred_agent_ids_json, agent_efforts_json, pinned, sort_order, archived_at, dm_count_used, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		t.ID, t.Title, strings.TrimSpace(t.TitleSource), strings.TrimSpace(t.ExternalKey), strings.TrimSpace(t.ScheduleID), string(t.Status), t.StatusNote, t.NeedsReplyNote, t.LastReadSeq, t.LeadAgentID, boolToInt(t.EndlessMode), t.EndlessRounds, strings.TrimSpace(t.EndlessGoal), strings.TrimSpace(t.EndlessGoalSource), strings.TrimSpace(t.SourceTopicID), strings.TrimSpace(t.SourceMessageID), max(0, t.SpawnDepth), marshalJSON(t.PreferredAgentIDs, "[]"), marshalJSON(t.AgentEfforts, "{}"),
 		boolToInt(t.Pinned), t.SortOrder, archivedAtRaw, t.DMCountUsed, now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano),
 	)
 	if err != nil {
@@ -1280,6 +1310,11 @@ func (s *Store) CreateTopic(ctx context.Context, t Topic, projectIDs []string) (
 
 	if err := insertTopicProjects(ctx, tx, t.ID, projectIDs, now.Format(time.RFC3339Nano)); err != nil {
 		return Topic{}, err
+	}
+	if len(t.Tags) > 0 {
+		if err := replaceTopicTagsTx(ctx, tx, t.ID, NormalizeTagPaths(t.Tags), now.Format(time.RFC3339Nano)); err != nil {
+			return Topic{}, err
+		}
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -1315,6 +1350,16 @@ func (s *Store) UpdateTopic(ctx context.Context, t Topic) (Topic, error) {
 		t.TitleSource = existing.TitleSource
 	}
 
+	if strings.TrimSpace(t.SourceTopicID) == "" {
+		t.SourceTopicID = existing.SourceTopicID
+	}
+	if strings.TrimSpace(t.SourceMessageID) == "" {
+		t.SourceMessageID = existing.SourceMessageID
+	}
+	if t.SpawnDepth == 0 {
+		t.SpawnDepth = existing.SpawnDepth
+	}
+
 	if t.LastReadSeq < existing.LastReadSeq {
 		t.LastReadSeq = existing.LastReadSeq
 	}
@@ -1340,11 +1385,11 @@ func (s *Store) UpdateTopic(ctx context.Context, t Topic) (Topic, error) {
 	_, err = s.db.ExecContext(ctx, `
 		UPDATE topics SET
 			title = ?, title_source = ?, external_key = ?, schedule_id = ?, status = ?, status_note = ?, needs_reply_note = ?, last_read_seq = ?,
-			lead_agent_id = ?, endless_mode = ?, endless_rounds = ?, endless_goal = ?, endless_goal_source = ?, preferred_agent_ids_json = ?, agent_efforts_json = ?,
+			lead_agent_id = ?, endless_mode = ?, endless_rounds = ?, endless_goal = ?, endless_goal_source = ?, source_topic_id = ?, source_message_id = ?, spawn_depth = ?, preferred_agent_ids_json = ?, agent_efforts_json = ?,
 			pinned = ?, sort_order = ?, archived_at = ?, dm_count_used = ?, updated_at = ?
 		WHERE id = ?`,
 		t.Title, strings.TrimSpace(t.TitleSource), strings.TrimSpace(t.ExternalKey), strings.TrimSpace(t.ScheduleID), string(t.Status), t.StatusNote, t.NeedsReplyNote, t.LastReadSeq,
-		t.LeadAgentID, boolToInt(t.EndlessMode), t.EndlessRounds, strings.TrimSpace(t.EndlessGoal), strings.TrimSpace(t.EndlessGoalSource), marshalJSON(t.PreferredAgentIDs, "[]"), marshalJSON(t.AgentEfforts, "{}"),
+		t.LeadAgentID, boolToInt(t.EndlessMode), t.EndlessRounds, strings.TrimSpace(t.EndlessGoal), strings.TrimSpace(t.EndlessGoalSource), strings.TrimSpace(t.SourceTopicID), strings.TrimSpace(t.SourceMessageID), max(0, t.SpawnDepth), marshalJSON(t.PreferredAgentIDs, "[]"), marshalJSON(t.AgentEfforts, "{}"),
 		boolToInt(t.Pinned), t.SortOrder, archivedAtRaw, t.DMCountUsed, t.UpdatedAt.Format(time.RFC3339Nano), t.ID,
 	)
 	if err != nil {
@@ -2318,7 +2363,7 @@ func scanTopic(r scanner) (Topic, error) {
 	var endlessMode, pinned int
 	err := r.Scan(
 		&t.ID, &t.Title, &t.TitleSource, &t.ExternalKey, &t.ScheduleID, &statusRaw, &t.StatusNote, &t.NeedsReplyNote, &t.LastReadSeq, &t.UnreadCount,
-		&t.LeadAgentID, &endlessMode, &t.EndlessRounds, &t.EndlessGoal, &t.EndlessGoalSource, &prefRaw, &effortsRaw, &pinned, &t.SortOrder, &archivedRaw, &t.DMCountUsed, &createdRaw, &updatedRaw,
+		&t.LeadAgentID, &endlessMode, &t.EndlessRounds, &t.EndlessGoal, &t.EndlessGoalSource, &t.SourceTopicID, &t.SourceMessageID, &t.SpawnDepth, &prefRaw, &effortsRaw, &pinned, &t.SortOrder, &archivedRaw, &t.DMCountUsed, &createdRaw, &updatedRaw,
 	)
 	if err != nil {
 		return Topic{}, err
@@ -2328,6 +2373,7 @@ func scanTopic(r scanner) (Topic, error) {
 	t.PreferredAgentIDs = []string{}
 	t.AgentEfforts = map[string]string{}
 	t.Projects = []Project{}
+	t.Tags = []string{}
 	unmarshalJSON(prefRaw, &t.PreferredAgentIDs)
 	unmarshalJSON(effortsRaw, &t.AgentEfforts)
 	t.AgentEfforts = normalizeAgentEfforts(t.AgentEfforts)

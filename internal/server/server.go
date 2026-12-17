@@ -354,9 +354,15 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("PUT /api/v1/topics/auto-archive", s.handleSaveTopicAutoArchive)
 	s.mux.HandleFunc("POST /api/v1/topics/auto-archive/run", s.handleRunTopicAutoArchive)
 	s.mux.HandleFunc("PUT /api/v1/topics/reorder", s.handleReorderTopics)
+	s.mux.HandleFunc("POST /api/v1/topics/archive-tag", s.handleArchiveTagBranch)
+	s.mux.HandleFunc("POST /api/v1/topics/unarchive-batch", s.handleUnarchiveTopicsBatch)
 	s.mux.HandleFunc("GET /api/v1/topics/{id}", s.handleGetTopic)
 	s.mux.HandleFunc("PATCH /api/v1/topics/{id}", s.handleUpdateTopic)
 	s.mux.HandleFunc("PUT /api/v1/topics/{id}/projects", s.handleSetTopicProjects)
+	s.mux.HandleFunc("PUT /api/v1/topics/{id}/tags", s.handleSetTopicTags)
+	s.mux.HandleFunc("GET /api/v1/topics/{id}/relations", s.handleListTopicRelations)
+	s.mux.HandleFunc("POST /api/v1/topics/{id}/spawn", s.handleSpawnSubtopic)
+	s.mux.HandleFunc("POST /api/v1/topics/{id}/archive-subtree", s.handleArchiveTopicSubtree)
 	s.mux.HandleFunc("DELETE /api/v1/topics/{id}", s.handleDeleteTopic)
 
 	// Search (Clowder internal topics & messages)
@@ -1114,6 +1120,9 @@ func (s *Server) handleCreateTopic(w http.ResponseWriter, r *http.Request) {
 		EndlessGoal       string            `json:"endlessGoal"`
 		ProjectIDs        []string          `json:"projectIds"`
 		ProjectPaths      []string          `json:"projectPaths"`
+		Tags              []string          `json:"tags"`
+		SourceTopicID     string            `json:"sourceTopicId"`
+		SourceMessageID   string            `json:"sourceMessageId"`
 		PreferredAgentIDs []string          `json:"preferredAgentIds"`
 		AgentEfforts      map[string]string `json:"agentEfforts"`
 	}
@@ -1162,6 +1171,9 @@ func (s *Server) handleCreateTopic(w http.ResponseWriter, r *http.Request) {
 		EndlessMode:       body.EndlessMode,
 		EndlessGoal:       endlessGoal,
 		EndlessGoalSource: endlessGoalSource,
+		Tags:              body.Tags,
+		SourceTopicID:     strings.TrimSpace(body.SourceTopicID),
+		SourceMessageID:   strings.TrimSpace(body.SourceMessageID),
 		PreferredAgentIDs: body.PreferredAgentIDs,
 		AgentEfforts:      body.AgentEfforts,
 	}, pids)
@@ -1210,6 +1222,7 @@ func (s *Server) handleUpdateTopic(w http.ResponseWriter, r *http.Request) {
 		EndlessGoal       *string            `json:"endlessGoal"`
 		PreferredAgentIDs []string           `json:"preferredAgentIds"`
 		AgentEfforts      map[string]string  `json:"agentEfforts"`
+		Tags              *[]string          `json:"tags"`
 		Pinned            *bool              `json:"pinned"`
 		Archived          *bool              `json:"archived"`
 	}
@@ -1293,6 +1306,13 @@ func (s *Server) handleUpdateTopic(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
+	}
+	if body.Tags != nil {
+		updated, err = s.store.SetTopicTags(r.Context(), updated.ID, *body.Tags)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
 	}
 	ev := engine.SSEEvent{Type: "topic_updated", Data: updated}
 	s.engine.Broker().Publish(updated.ID, ev)

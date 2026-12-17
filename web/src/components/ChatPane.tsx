@@ -44,6 +44,7 @@ import {
   writeTextToClipboard,
 } from "../lib/messageCopy";
 import { sortTimelineMessages } from "../lib/topicStream";
+import { computeTopicRelations } from "../lib/topicTags";
 import { getStyleCopy, useUIStyle } from "../lib/uiStyle";
 import {
   flushTopicScrollSnapshots,
@@ -68,6 +69,7 @@ import { FileTypeIcon } from "./FileTypeIcon";
 import { FolderPickerPopover, shortenHomePath } from "./FolderPickerPopover";
 import type { HarnessLoginRequest } from "./HarnessLoginModal";
 import { LeadRoster } from "./LeadRoster";
+import { TopicTagPopover } from "./TopicTagPopover";
 import { WorktreePopover, type BrowsingWorktree } from "./WorktreePopover";
 import { ImageLightbox } from "./markdown/FilePreviewModal";
 import "./ChatPane.css";
@@ -113,6 +115,9 @@ interface ChatPaneProps {
   onBrowseWorktree: (wt: BrowsingWorktree) => void;
   onRemoveWorktrees: (projectId: string, paths: string[]) => Promise<string | null>;
   onRequestHarnessLogin?: (req: HarnessLoginRequest) => void;
+  allTopics?: Topic[];
+  onSetTopicTags?: (tags: string[]) => Promise<void>;
+  onSpawnSubtopic?: (opts?: { title?: string; sourceMessageId?: string }) => Promise<void>;
 }
 
 function groupTimelineItems(messages: Message[]): TimelineItem[] {
@@ -233,6 +238,9 @@ export function ChatPane({
   onBrowseWorktree,
   onRemoveWorktrees,
   onRequestHarnessLogin,
+  allTopics = [],
+  onSetTopicTags,
+  onSpawnSubtopic,
 }: ChatPaneProps) {
   const { uiStyle } = useUIStyle();
   const styleCopy = getStyleCopy(uiStyle);
@@ -994,6 +1002,42 @@ export function ChatPane({
     [worktreeRepos],
   );
   const showLiveCapsule = hasGitWorktrees || topic.status === "working" || workingAgents.length > 0;
+  const topicRelations = useMemo(
+    () => computeTopicRelations(topic, allTopics),
+    [topic, allTopics],
+  );
+  const parentRelation = useMemo(
+    () => topicRelations.find((r) => r.role === "parent") ?? null,
+    [topicRelations],
+  );
+  const spawnedByMessage = useMemo(() => {
+    const map = new Map<string, Topic[]>();
+    for (const t of allTopics) {
+      if (t.archived) continue;
+      if (t.sourceTopicId === topic.id && t.sourceMessageId) {
+        const arr = map.get(t.sourceMessageId);
+        if (arr) arr.push(t);
+        else map.set(t.sourceMessageId, [t]);
+      }
+    }
+    return map;
+  }, [allTopics, topic.id]);
+
+  const handleSpawnFromMessage = useCallback(
+    (msg: Message) => {
+      if (!onSpawnSubtopic) return;
+      const snippet = msg.content
+        .replace(/```[\s\S]*?```/g, " ")
+        .replace(/[#>*`[\]()]/g, " ")
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 16);
+      const title = snippet ? snippet : `${topic.title.slice(0, 10)} · 子话题`;
+      void onSpawnSubtopic({ title, sourceMessageId: msg.id });
+    },
+    [onSpawnSubtopic, topic.title],
+  );
+
   const primaryProject = topic.projects[0] ?? null;
   const extraRepoCount = Math.max(0, topic.projects.length - 1);
   const attachedPaths = useMemo(() => topic.projects.map((p) => p.path), [topic.projects]);
@@ -1271,6 +1315,20 @@ export function ChatPane({
 
             <span className="crumb-sep" aria-hidden="true">/</span>
 
+            {parentRelation && onSelectTopic && (
+              <>
+                <button
+                  type="button"
+                  className="crumb-parent-btn"
+                  title={`回到上级话题「${parentRelation.topic.title}」`}
+                  onClick={() => onSelectTopic(parentRelation.topic.id)}
+                >
+                  {parentRelation.topic.title}
+                </button>
+                <span className="crumb-sep" aria-hidden="true">/</span>
+              </>
+            )}
+
             {editingTitle ? (
               <input
                 ref={titleInputRef}
@@ -1339,6 +1397,16 @@ export function ChatPane({
               <span>{st.label}</span>
               <X size={11} className="status-tag-dismiss" />
             </button>
+          )}
+          {onSetTopicTags && onSpawnSubtopic && onSelectTopic && (
+            <TopicTagPopover
+              topic={topic}
+              allTopics={allTopics}
+              relations={topicRelations}
+              onSetTags={onSetTopicTags}
+              onSelectTopic={onSelectTopic}
+              onSpawnSubtopic={onSpawnSubtopic}
+            />
           )}
           <WorktreePopover
             topic={topic}
@@ -1534,6 +1602,9 @@ export function ChatPane({
                 onOpenWork={onOpenWork ? handleOpenWorkStable : undefined}
                 onOpenLightbox={setLightboxImg}
                 onRequestHarnessLogin={onRequestHarnessLogin ? handleRequestHarnessLoginStable : undefined}
+                spawnedTopics={spawnedByMessage.get(m.id)}
+                onSpawnFromMessage={onSpawnSubtopic ? handleSpawnFromMessage : undefined}
+                onSelectTopic={onSelectTopic}
               />
             );
           })}
