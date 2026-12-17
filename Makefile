@@ -1,4 +1,4 @@
-.PHONY: test test-windows-compile build build-web install run dev desktop-macos install-desktop-macos desktop-windows desktop-linux release-local
+.PHONY: test test-windows-compile test-windows build build-web install run dev desktop-macos install-desktop-macos desktop-windows desktop-linux release-local
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 APP_VERSION ?= $(shell echo "$(VERSION)" | grep -Eo '^[vV]?[0-9]+\.[0-9]+\.[0-9]+' | sed 's/^[vV]//' | grep . || echo 2.0.0)
@@ -20,6 +20,11 @@ test: test-windows-compile
 
 test-windows-compile:
 	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build ./cmd/clowder ./cmd/clowder-desktop ./internal/...
+
+# Run native Windows `go test` (and optional build) on a remote Windows host via SSH.
+# Usage: make test-windows [PKGS="./internal/applog"] [FLAGS="-v -count=1"] [WIN_TEST_HOST=...] [WIN_TEST_JUMP=...]
+test-windows:
+	bash scripts/test-windows.sh $(FLAGS) $(PKGS)
 
 build-web:
 	cd web && pnpm install && pnpm build
