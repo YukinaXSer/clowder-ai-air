@@ -232,9 +232,11 @@ export function FolderPickerPopover({
           size={14}
           className={isSelected ? "fp-ico-accent" : "fp-ico"}
         />
-        <span className="fp-item-name">{p.name}</span>
-        <span className="fp-item-sub" title={p.path}>
-          {shortenHomePath(p.path)}
+        <span className="fp-item-text">
+          <span className="fp-item-name">{p.name}</span>
+          <span className="fp-item-sub" title={p.path}>
+            {shortenHomePath(p.path)}
+          </span>
         </span>
         {isDisabled ? (
           <span className="fp-item-state">已挂</span>
@@ -362,8 +364,10 @@ export function FolderPickerPopover({
                     size={14}
                     className={noneSelected ? "fp-ico-accent" : "fp-ico"}
                   />
-                  <span className="fp-item-name">纯对话（不关联目录）</span>
-                  <span className="fp-item-sub">自由问答</span>
+                  <span className="fp-item-text">
+                    <span className="fp-item-name">纯对话（不关联目录）</span>
+                    <span className="fp-item-sub">自由问答</span>
+                  </span>
                   {noneSelected && (
                     <Check
                       size={14}

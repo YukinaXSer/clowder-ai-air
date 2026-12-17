@@ -967,8 +967,10 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
                 >
                   <span className="hash-file-left">
                     <FileCode2 size={13} style={{ color: "var(--ink-3)", flexShrink: 0 }} />
-                    <span className="hash-file-name">{fileName}</span>
-                    <span className="hash-file-dir">{dirPart}</span>
+                    <span className="hash-file-text">
+                      <span className="hash-file-name">{fileName}</span>
+                      <span className="hash-file-dir">{dirPart}</span>
+                    </span>
                   </span>
                   <span className="hash-file-proj">{cand.hit.projectName}</span>
                 </button>

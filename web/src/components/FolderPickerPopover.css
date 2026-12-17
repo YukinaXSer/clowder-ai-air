@@ -128,6 +128,14 @@
   flex-shrink: 0;
 }
 
+.fp-item-text {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+}
+
 .fp-item-name {
   font-size: 13px;
   font-weight: 500;
@@ -143,8 +151,7 @@
   font-size: 11px;
   color: var(--ink-3);
   text-align: right;
-  padding-left: 8px;
-  overflow: hidden;
+  overflow: clip;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
