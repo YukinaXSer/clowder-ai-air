@@ -4,8 +4,8 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/liu-zhengdong/clowder-ai/internal/engine"
-	"github.com/liu-zhengdong/clowder-ai/internal/store"
+	"github.com/meow-club/clowder-ai-air/internal/engine"
+	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
 func (s *Server) handleGetTopicQueue(w http.ResponseWriter, r *http.Request) {

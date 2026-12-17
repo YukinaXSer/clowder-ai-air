@@ -19,8 +19,8 @@ import (
 	"time"
 	"unicode/utf16"
 
-	"github.com/liu-zhengdong/clowder-ai/internal/procutil"
-	"github.com/liu-zhengdong/clowder-ai/internal/runtime"
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
+	"github.com/meow-club/clowder-ai-air/internal/runtime"
 )
 
 // Spec defines how a built-in CLI harness is published, detected for install method,

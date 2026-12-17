@@ -17,7 +17,7 @@ import (
 	"strings"
 	"time"
 
-	clowderruntime "github.com/liu-zhengdong/clowder-ai/internal/runtime"
+	clowderruntime "github.com/meow-club/clowder-ai-air/internal/runtime"
 )
 
 func defaultPiAgentDir() string {

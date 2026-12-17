@@ -17,9 +17,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/liu-zhengdong/clowder-ai/internal/applog"
-	"github.com/liu-zhengdong/clowder-ai/internal/procutil"
-	clowderruntime "github.com/liu-zhengdong/clowder-ai/internal/runtime"
+	"github.com/meow-club/clowder-ai-air/internal/applog"
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
+	clowderruntime "github.com/meow-club/clowder-ai-air/internal/runtime"
 )
 
 // Manager owns the single-holder multi-account credential vault (<dataDir>/accounts.json),

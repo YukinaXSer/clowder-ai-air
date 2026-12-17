@@ -15,7 +15,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/liu-zhengdong/clowder-ai/internal/store"
+	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
 const (

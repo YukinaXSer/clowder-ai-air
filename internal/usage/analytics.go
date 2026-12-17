@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/liu-zhengdong/clowder-ai/internal/store"
+	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
 // Period represents a query window: today | 24h | 7d | 30d | 90d | all | YYYY-MM-DD..YYYY-MM-DD.

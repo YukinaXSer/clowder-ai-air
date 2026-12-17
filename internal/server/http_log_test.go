@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/liu-zhengdong/clowder-ai/internal/applog"
+	"github.com/meow-club/clowder-ai-air/internal/applog"
 )
 
 func TestHTTPLogMiddlewareCaptures5xxAndPanicSkips2xx(t *testing.T) {

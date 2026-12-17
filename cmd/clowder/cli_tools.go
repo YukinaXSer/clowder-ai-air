@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/liu-zhengdong/clowder-ai/internal/cliupdate"
+	"github.com/meow-club/clowder-ai-air/internal/cliupdate"
 )
 
 func runCLIToolsCommand(args []string, out io.Writer) error {

@@ -12,7 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/liu-zhengdong/clowder-ai/internal/procutil"
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
 // ExtensionID is the deterministic Chromium extension ID derived from the RSA

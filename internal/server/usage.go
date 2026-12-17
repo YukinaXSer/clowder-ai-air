@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/liu-zhengdong/clowder-ai/internal/usage"
+	"github.com/meow-club/clowder-ai-air/internal/usage"
 )
 
 func (s *Server) handleUsageSummary(w http.ResponseWriter, r *http.Request) {

@@ -10,7 +10,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/liu-zhengdong/clowder-ai/internal/procutil"
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
 // DeepSeekRunner invokes DeepSeek's official DSH runtime over ACP (`--profile acp`),

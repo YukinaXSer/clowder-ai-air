@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
-	"github.com/liu-zhengdong/clowder-ai/internal/applog"
+	"github.com/meow-club/clowder-ai-air/internal/applog"
 )
 
 const (

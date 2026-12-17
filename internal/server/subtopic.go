@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/liu-zhengdong/clowder-ai/internal/engine"
-	"github.com/liu-zhengdong/clowder-ai/internal/store"
+	"github.com/meow-club/clowder-ai-air/internal/engine"
+	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
 func (s *Server) handleSpawnSubtopic(w http.ResponseWriter, r *http.Request) {

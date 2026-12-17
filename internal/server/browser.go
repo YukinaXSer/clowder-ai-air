@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/liu-zhengdong/clowder-ai/internal/browser"
-	"github.com/liu-zhengdong/clowder-ai/internal/library"
+	"github.com/meow-club/clowder-ai-air/internal/browser"
+	"github.com/meow-club/clowder-ai-air/internal/library"
 )
 
 const browserConfigSettingKey = "clowder_browser_config"

@@ -496,7 +496,7 @@ export function PluginsSettingsTab({ onClose, onChanged }: PluginsSettingsTabPro
                 className="plg-input"
                 value={sourceInput}
                 onChange={(e) => setSourceInput(e.target.value)}
-                placeholder="如 liu-zhengdong/clowder-plugins"
+                placeholder="如 meow-club/clowder-ai-air-plugin"
                 disabled={installing}
               />
               <button

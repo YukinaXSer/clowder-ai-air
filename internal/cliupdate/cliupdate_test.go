@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/liu-zhengdong/clowder-ai/internal/runtime"
+	"github.com/meow-club/clowder-ai-air/internal/runtime"
 )
 
 // TestAllBuiltinHarnessesCLIUpdateParity enforces the AGENTS.md cross-CLI parity redline:

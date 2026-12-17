@@ -17,9 +17,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/liu-zhengdong/clowder-ai/internal/applog"
-	"github.com/liu-zhengdong/clowder-ai/internal/localserver"
-	"github.com/liu-zhengdong/clowder-ai/internal/netproxy"
+	"github.com/meow-club/clowder-ai-air/internal/applog"
+	"github.com/meow-club/clowder-ai-air/internal/localserver"
+	"github.com/meow-club/clowder-ai-air/internal/netproxy"
 )
 
 func main() {

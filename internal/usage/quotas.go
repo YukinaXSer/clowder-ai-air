@@ -24,9 +24,9 @@ import (
 	"time"
 	_ "time/tzdata"
 
-	"github.com/liu-zhengdong/clowder-ai/internal/procutil"
-	clowderruntime "github.com/liu-zhengdong/clowder-ai/internal/runtime"
-	"github.com/liu-zhengdong/clowder-ai/internal/store"
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
+	clowderruntime "github.com/meow-club/clowder-ai-air/internal/runtime"
+	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
 // QuotaPoint is a single historical sample of a quota window for sparkline curves.

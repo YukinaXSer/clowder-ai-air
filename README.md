@@ -14,7 +14,7 @@
 ### 一键安装（macOS / Linux）
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/liu-zhengdong/clowder-ai/Clowder-L/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/meow-club/clowder-ai-air/main/scripts/install.sh | sh
 ```
 
 ### 服务启停与一键更新

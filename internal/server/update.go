@@ -13,9 +13,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/liu-zhengdong/clowder-ai/internal/engine"
-	"github.com/liu-zhengdong/clowder-ai/internal/handoff"
-	"github.com/liu-zhengdong/clowder-ai/internal/updater"
+	"github.com/meow-club/clowder-ai-air/internal/engine"
+	"github.com/meow-club/clowder-ai-air/internal/handoff"
+	"github.com/meow-club/clowder-ai-air/internal/updater"
 )
 
 type serverUpdateManager struct {

@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/liu-zhengdong/clowder-ai/internal/engine"
-	"github.com/liu-zhengdong/clowder-ai/internal/scheduler"
-	"github.com/liu-zhengdong/clowder-ai/internal/store"
+	"github.com/meow-club/clowder-ai-air/internal/engine"
+	"github.com/meow-club/clowder-ai-air/internal/scheduler"
+	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
 func (s *Server) registerBuiltinApprovalHandlers() {

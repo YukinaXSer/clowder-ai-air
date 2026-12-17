@@ -7,7 +7,7 @@ priority: "optional"
 maintainer: "Clowder AI <noreply@clowder-ai.local>"
 description: "Clowder AI Local Multi-Agent Collaboration Workspace"
 vendor: "Clowder AI"
-homepage: "https://github.com/liu-zhengdong/clowder-ai"
+homepage: "https://github.com/meow-club/clowder-ai-air"
 license: "MIT"
 release: "1"
 

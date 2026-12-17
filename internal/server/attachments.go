@@ -20,7 +20,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
-	"github.com/liu-zhengdong/clowder-ai/internal/store"
+	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
 const (

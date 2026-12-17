@@ -17,13 +17,13 @@ import (
 	"sync"
 	"time"
 
-	"github.com/liu-zhengdong/clowder-ai/internal/netproxy"
+	"github.com/meow-club/clowder-ai-air/internal/netproxy"
 )
 
 const (
 	// DiscoverTopic is the GitHub repository topic convention for zero-PR plugin discovery.
 	DiscoverTopic       = "clowder-plugin"
-	OfficialPluginsRepo = "liu-zhengdong/clowder-plugins"
+	OfficialPluginsRepo = "meow-club/clowder-ai-air-plugin"
 	discoverCacheFile   = "discover-cache.json"
 	discoverTTL         = 10 * time.Minute
 	discoverRawFresh    = 10 * time.Minute
@@ -33,8 +33,8 @@ const (
 // Overridable endpoints for unit tests.
 var (
 	discoverCatalogURLs = []string{
-		"https://raw.githubusercontent.com/liu-zhengdong/clowder-plugins/dist/discover.json",
-		"https://cdn.jsdelivr.net/gh/liu-zhengdong/clowder-plugins@dist/discover.json",
+		"https://raw.githubusercontent.com/meow-club/clowder-ai-air-plugin/dist/discover.json",
+		"https://cdn.jsdelivr.net/gh/meow-club/clowder-ai-air-plugin@dist/discover.json",
 	}
 	discoverGitHubAPI = "https://api.github.com"
 	discoverGitHubRaw = "https://raw.githubusercontent.com"

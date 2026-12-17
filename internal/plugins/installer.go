@@ -16,9 +16,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/liu-zhengdong/clowder-ai/internal/netproxy"
-	"github.com/liu-zhengdong/clowder-ai/internal/procutil"
-	"github.com/liu-zhengdong/clowder-ai/internal/runtime"
+	"github.com/meow-club/clowder-ai-air/internal/netproxy"
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
+	"github.com/meow-club/clowder-ai-air/internal/runtime"
 )
 
 // InstallRequest describes where and how to install one or more plugins.

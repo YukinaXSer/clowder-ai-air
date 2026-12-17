@@ -13,9 +13,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/liu-zhengdong/clowder-ai/internal/localserver"
-	"github.com/liu-zhengdong/clowder-ai/internal/server"
-	"github.com/liu-zhengdong/clowder-ai/internal/updater"
+	"github.com/meow-club/clowder-ai-air/internal/localserver"
+	"github.com/meow-club/clowder-ai-air/internal/server"
+	"github.com/meow-club/clowder-ai-air/internal/updater"
 )
 
 func runReloadCLI(args []string, defaultDB string, out io.Writer) error {

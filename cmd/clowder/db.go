@@ -8,7 +8,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/liu-zhengdong/clowder-ai/internal/store"
+	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
 func runDBCLI(args []string, defaultDB string, in io.Reader, out io.Writer) error {

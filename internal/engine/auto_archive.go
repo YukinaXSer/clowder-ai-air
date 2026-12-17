@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/liu-zhengdong/clowder-ai/internal/store"
+	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
 // AutoArchiveSweepResult reports topics archived during one auto-archive pass.

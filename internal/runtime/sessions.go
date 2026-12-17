@@ -17,7 +17,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/liu-zhengdong/clowder-ai/internal/procutil"
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
 // SessionScanDirs locates native local CLI session directories.

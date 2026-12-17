@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/liu-zhengdong/clowder-ai/internal/applog"
-	"github.com/liu-zhengdong/clowder-ai/internal/store"
+	"github.com/meow-club/clowder-ai-air/internal/applog"
+	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
 // ApprovalActionHandler defines a server-side gated side-effect executor.

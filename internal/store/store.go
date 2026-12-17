@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/liu-zhengdong/clowder-ai/internal/runtime"
+	"github.com/meow-club/clowder-ai-air/internal/runtime"
 	_ "modernc.org/sqlite"
 )
 

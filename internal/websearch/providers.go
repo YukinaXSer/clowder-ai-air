@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/liu-zhengdong/clowder-ai/internal/applog"
+	"github.com/meow-club/clowder-ai-air/internal/applog"
 )
 
 // Search executes a web search across enabled backends in user-configured priority order

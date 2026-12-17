@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/liu-zhengdong/clowder-ai/internal/browser"
-	"github.com/liu-zhengdong/clowder-ai/internal/websearch"
+	"github.com/meow-club/clowder-ai-air/internal/browser"
+	"github.com/meow-club/clowder-ai-air/internal/websearch"
 )
 
 func resolveBrowserAPIURL(explicit, defaultDB string) string {

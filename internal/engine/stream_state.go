@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/liu-zhengdong/clowder-ai/internal/store"
+	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
 // streamBuffer holds the live in-memory output of a single streaming agent message

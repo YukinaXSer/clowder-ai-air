@@ -18,10 +18,10 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/liu-zhengdong/clowder-ai/internal/applog"
-	"github.com/liu-zhengdong/clowder-ai/internal/handoff"
-	"github.com/liu-zhengdong/clowder-ai/internal/localserver"
-	"github.com/liu-zhengdong/clowder-ai/internal/server"
+	"github.com/meow-club/clowder-ai-air/internal/applog"
+	"github.com/meow-club/clowder-ai-air/internal/handoff"
+	"github.com/meow-club/clowder-ai-air/internal/localserver"
+	"github.com/meow-club/clowder-ai-air/internal/server"
 )
 
 const defaultListenAddr = localserver.DefaultListenAddr

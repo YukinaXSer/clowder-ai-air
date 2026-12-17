@@ -15,11 +15,11 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/liu-zhengdong/clowder-ai/internal/applog"
-	"github.com/liu-zhengdong/clowder-ai/internal/localserver"
-	"github.com/liu-zhengdong/clowder-ai/internal/netproxy"
-	"github.com/liu-zhengdong/clowder-ai/internal/server"
-	"github.com/liu-zhengdong/clowder-ai/internal/updater"
+	"github.com/meow-club/clowder-ai-air/internal/applog"
+	"github.com/meow-club/clowder-ai-air/internal/localserver"
+	"github.com/meow-club/clowder-ai-air/internal/netproxy"
+	"github.com/meow-club/clowder-ai-air/internal/server"
+	"github.com/meow-club/clowder-ai-air/internal/updater"
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
 )

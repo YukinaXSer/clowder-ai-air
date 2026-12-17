@@ -11,7 +11,7 @@ import (
 	goruntime "runtime"
 	"strings"
 
-	"github.com/liu-zhengdong/clowder-ai/internal/procutil"
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
 const (

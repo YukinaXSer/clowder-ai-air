@@ -13,9 +13,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/liu-zhengdong/clowder-ai/internal/engine"
-	"github.com/liu-zhengdong/clowder-ai/internal/runtime"
-	"github.com/liu-zhengdong/clowder-ai/internal/store"
+	"github.com/meow-club/clowder-ai-air/internal/engine"
+	"github.com/meow-club/clowder-ai-air/internal/runtime"
+	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
 func setupTopicServerWithRepo(t *testing.T, repoDir string) (*httptest.Server, store.Topic, func()) {

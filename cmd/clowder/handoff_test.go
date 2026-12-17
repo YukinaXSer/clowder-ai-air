@@ -9,10 +9,10 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/liu-zhengdong/clowder-ai/internal/engine"
-	"github.com/liu-zhengdong/clowder-ai/internal/runtime"
-	"github.com/liu-zhengdong/clowder-ai/internal/server"
-	"github.com/liu-zhengdong/clowder-ai/internal/store"
+	"github.com/meow-club/clowder-ai-air/internal/engine"
+	"github.com/meow-club/clowder-ai-air/internal/runtime"
+	"github.com/meow-club/clowder-ai-air/internal/server"
+	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
 func TestHandoffCLIRoundTripLoop(t *testing.T) {

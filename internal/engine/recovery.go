@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/liu-zhengdong/clowder-ai/internal/runtime"
+	"github.com/meow-club/clowder-ai-air/internal/runtime"
 )
 
 // RuntimeErrorKind categorizes CLI / upstream execution errors uniformly across

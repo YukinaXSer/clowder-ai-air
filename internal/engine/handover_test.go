@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/liu-zhengdong/clowder-ai/internal/handoff"
-	"github.com/liu-zhengdong/clowder-ai/internal/runtime"
-	"github.com/liu-zhengdong/clowder-ai/internal/store"
+	"github.com/meow-club/clowder-ai-air/internal/handoff"
+	"github.com/meow-club/clowder-ai-air/internal/runtime"
+	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
 func TestEngineDrainBridgeSteerAndSSEMirroring(t *testing.T) {

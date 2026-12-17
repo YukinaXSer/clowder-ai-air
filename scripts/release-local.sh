@@ -154,7 +154,7 @@ if [ -z "${REPO}" ]; then
   REPO="$(echo "${ORIGIN_URL}" | sed -E 's#^(https?://github\.com/|git@github\.com:)##; s#\.git$##')"
 fi
 if [ -z "${REPO}" ]; then
-  REPO="liu-zhengdong/clowder-ai"
+  REPO="meow-club/clowder-ai-air"
 fi
 
 # Assemble and strictly validate user-facing Chinese release notes (HeiNote style:
@@ -248,8 +248,8 @@ if [ "${DRY_RUN}" -eq 0 ]; then
     exit 1
   fi
   CUR_BRANCH="$(git branch --show-current)"
-  if [ "${CUR_BRANCH}" != "Clowder-L" ]; then
-    echo "Refusing to publish from branch '${CUR_BRANCH}' (expected 'Clowder-L')." >&2
+  if [ "${CUR_BRANCH}" != "main" ]; then
+    echo "Refusing to publish from branch '${CUR_BRANCH}' (expected 'main')." >&2
     exit 1
   fi
   if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
@@ -286,7 +286,7 @@ if [ "${SKIP_TESTS}" -eq 0 ]; then
   (cd web && pnpm test)
 fi
 
-# 2. Bump static version metadata (5 files) and commit on Clowder-L
+# 2. Bump static version metadata (5 files) and commit on main
 if [ "${DRY_RUN}" -eq 0 ] && [ "${SKIP_BUMP}" -eq 0 ]; then
   log_step "Bumping static version metadata to ${BASE_VER}"
   python3 - "${BASE_VER}" <<'PY'
@@ -494,7 +494,7 @@ log_step "Tagging ${TAG}, pushing to origin, and uploading ${#ASSET_PATHS[@]} as
 if ! git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
   git tag -a "${TAG}" -m "Release ${TAG}"
 fi
-git push origin Clowder-L
+git push origin main
 git push origin "${TAG}"
 
 CREATED_DRAFT=0

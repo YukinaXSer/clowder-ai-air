@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/liu-zhengdong/clowder-ai/internal/updater"
+	"github.com/meow-club/clowder-ai-air/internal/updater"
 )
 
 type fakeNotifier struct {

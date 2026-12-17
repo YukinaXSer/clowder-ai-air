@@ -10,7 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/liu-zhengdong/clowder-ai/internal/library"
+	"github.com/meow-club/clowder-ai-air/internal/library"
 )
 
 func runLibraryCLI(args []string, defaultDB string, in io.Reader, out io.Writer) error {

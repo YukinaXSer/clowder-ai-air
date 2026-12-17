@@ -7,7 +7,7 @@ import (
 	"runtime"
 	"testing"
 
-	"github.com/liu-zhengdong/clowder-ai/internal/procutil"
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
 func seedTestSkill(t *testing.T, name string) string {

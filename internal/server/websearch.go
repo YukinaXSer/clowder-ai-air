@@ -7,8 +7,8 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/liu-zhengdong/clowder-ai/internal/library"
-	"github.com/liu-zhengdong/clowder-ai/internal/websearch"
+	"github.com/meow-club/clowder-ai-air/internal/library"
+	"github.com/meow-club/clowder-ai-air/internal/websearch"
 )
 
 const webSearchConfigSettingKey = "clowder_web_search_config"

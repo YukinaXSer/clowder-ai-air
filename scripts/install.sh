@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 set -eu
 
-REPO="${CLOWDER_REPO:-liu-zhengdong/clowder-ai}"
+REPO="${CLOWDER_REPO:-meow-club/clowder-ai-air}"
 INSTALL_DIR="${CLOWDER_INSTALL_DIR:-$HOME/.local/bin}"
 VERSION="${CLOWDER_VERSION:-}"
 

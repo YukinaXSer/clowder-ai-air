@@ -8,7 +8,7 @@ import (
 )
 
 func TestParseWindowsProxyString(t *testing.T) {
-	githubURL, _ := url.Parse("https://api.github.com/repos/liu-zhengdong/clowder-ai/releases/latest")
+	githubURL, _ := url.Parse("https://api.github.com/repos/meow-club/clowder-ai-air/releases/latest")
 	corpURL, _ := url.Parse("http://notes.corp.internal:3000/")
 	intranetURL, _ := url.Parse("http://intranet:3000/")
 
@@ -103,7 +103,7 @@ func TestProxyFuncPriorityAndLoopbackBypass(t *testing.T) {
 	}
 
 	// 2. Remote URL falls back to detected system proxy when env is unset.
-	ghReq, _ := http.NewRequest(http.MethodGet, "https://api.github.com/repos/liu-zhengdong/clowder-ai/releases/latest", nil)
+	ghReq, _ := http.NewRequest(http.MethodGet, "https://api.github.com/repos/meow-club/clowder-ai-air/releases/latest", nil)
 	if got, err := proxyFuncWithDetector(ghReq, detector); err != nil || got == nil || got.String() != "http://127.0.0.1:7897" {
 		t.Fatalf("expected system proxy 7897, got %v (err=%v)", got, err)
 	}

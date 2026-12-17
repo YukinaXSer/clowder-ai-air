@@ -15,8 +15,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/liu-zhengdong/clowder-ai/internal/handoff"
-	"github.com/liu-zhengdong/clowder-ai/internal/server"
+	"github.com/meow-club/clowder-ai-air/internal/handoff"
+	"github.com/meow-club/clowder-ai-air/internal/server"
 )
 
 const defaultDrainTimeout = 4 * time.Hour

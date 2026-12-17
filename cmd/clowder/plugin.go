@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/liu-zhengdong/clowder-ai/internal/localserver"
-	"github.com/liu-zhengdong/clowder-ai/internal/plugins"
+	"github.com/meow-club/clowder-ai-air/internal/localserver"
+	"github.com/meow-club/clowder-ai-air/internal/plugins"
 )
 
 func runPluginCLI(args []string, defaultDB string, out io.Writer) error {

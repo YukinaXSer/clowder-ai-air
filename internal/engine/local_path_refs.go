@@ -7,8 +7,8 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/liu-zhengdong/clowder-ai/internal/procutil"
-	"github.com/liu-zhengdong/clowder-ai/internal/runtime"
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
+	"github.com/meow-club/clowder-ai-air/internal/runtime"
 )
 
 const (

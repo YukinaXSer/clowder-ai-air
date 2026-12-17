@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/liu-zhengdong/clowder-ai/internal/accounts"
+	"github.com/meow-club/clowder-ai-air/internal/accounts"
 )
 
 func runAccountsCLI(args []string, defaultDB string, out io.Writer) error {

@@ -6,7 +6,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/liu-zhengdong/clowder-ai/internal/runtime"
+	"github.com/meow-club/clowder-ai-air/internal/runtime"
 )
 
 // UIStyle controls the instance-wide presentation preset ("catcafe" default or "minimal").

@@ -8,7 +8,7 @@ import (
 )
 
 func TestDetectSystemProxyWindowsDoesNotPanic(t *testing.T) {
-	u, _ := url.Parse("https://api.github.com/repos/liu-zhengdong/clowder-ai/releases/latest")
+	u, _ := url.Parse("https://api.github.com/repos/meow-club/clowder-ai-air/releases/latest")
 	got, err := DetectSystemProxy(u)
 	if err != nil {
 		t.Fatalf("DetectSystemProxy returned unexpected error: %v", err)

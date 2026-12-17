@@ -8,8 +8,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/liu-zhengdong/clowder-ai/internal/runtime"
-	"github.com/liu-zhengdong/clowder-ai/internal/store"
+	"github.com/meow-club/clowder-ai-air/internal/runtime"
+	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
 func TestExtractReferencedLocalPaths(t *testing.T) {

@@ -10,7 +10,7 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/liu-zhengdong/clowder-ai/internal/procutil"
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"golang.org/x/sys/windows"
 )
 

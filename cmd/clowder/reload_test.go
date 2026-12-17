@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/liu-zhengdong/clowder-ai/internal/localserver"
+	"github.com/meow-club/clowder-ai-air/internal/localserver"
 )
 
 // TestHotReloadPreservesRunningSession verifies real multi-process zero-downtime hot

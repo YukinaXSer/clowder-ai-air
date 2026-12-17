@@ -1,4 +1,4 @@
-module github.com/liu-zhengdong/clowder-ai
+module github.com/meow-club/clowder-ai-air
 
 go 1.27.1
 

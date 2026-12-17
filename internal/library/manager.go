@@ -15,7 +15,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/liu-zhengdong/clowder-ai/internal/procutil"
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
 // Manager owns all reads, writes, and synchronization for one Clowder Library directory.

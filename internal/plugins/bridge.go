@@ -12,12 +12,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/liu-zhengdong/clowder-ai/internal/accounts"
-	"github.com/liu-zhengdong/clowder-ai/internal/cliupdate"
-	"github.com/liu-zhengdong/clowder-ai/internal/library"
-	"github.com/liu-zhengdong/clowder-ai/internal/runtime"
-	"github.com/liu-zhengdong/clowder-ai/internal/store"
-	"github.com/liu-zhengdong/clowder-ai/internal/usage"
+	"github.com/meow-club/clowder-ai-air/internal/accounts"
+	"github.com/meow-club/clowder-ai-air/internal/cliupdate"
+	"github.com/meow-club/clowder-ai-air/internal/library"
+	"github.com/meow-club/clowder-ai-air/internal/runtime"
+	"github.com/meow-club/clowder-ai-air/internal/store"
+	"github.com/meow-club/clowder-ai-air/internal/usage"
 )
 
 func pluginAssetURL(pluginID, rel string) string {

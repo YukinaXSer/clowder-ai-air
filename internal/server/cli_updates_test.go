@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/liu-zhengdong/clowder-ai/internal/cliupdate"
+	"github.com/meow-club/clowder-ai-air/internal/cliupdate"
 )
 
 func TestServerCLIUpdateEndpointsAndWorkingGuard(t *testing.T) {

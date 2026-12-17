@@ -3,10 +3,10 @@ name: CI
 on:
   push:
     branches:
-      - Clowder-L
+      - main
   pull_request:
     branches:
-      - Clowder-L
+      - main
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}

@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/liu-zhengdong/clowder-ai/internal/netproxy"
+	"github.com/meow-club/clowder-ai-air/internal/netproxy"
 )
 
 const defaultRawBase = "https://raw.githubusercontent.com"

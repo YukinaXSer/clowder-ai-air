@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
-	clowderruntime "github.com/liu-zhengdong/clowder-ai/internal/runtime"
-	"github.com/liu-zhengdong/clowder-ai/internal/store"
+	clowderruntime "github.com/meow-club/clowder-ai-air/internal/runtime"
+	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
 func openTestStore(t *testing.T) *store.Store {
