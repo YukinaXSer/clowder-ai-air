@@ -1,6 +1,7 @@
 import { Check, Code2, Copy, ExternalLink, Eye, Maximize2, RotateCw, Send } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { topicFileRawUrl, topicVisualUrl } from "../../lib/api";
+import { rewriteLocalAssetUrls } from "./htmlVisualRewrite";
 import { LightboxShell } from "./MediaLightbox";
 
 interface HtmlVisualFrameProps {
@@ -135,52 +136,6 @@ function buildThemeCss(theme: "dark" | "light"): string {
 }`;
 }
 
-/**
- * Rewrites relative image references inside file-backed HTML visuals to absolute API URLs
- * so they load cleanly inside a null-origin srcDoc sandbox iframe.
- */
-function rewriteLocalAssetUrls(html: string, topicId?: string): string {
-  if (!topicId || typeof window === "undefined") return html;
-  const origin = window.location.origin;
-
-  const resolveAsset = (raw: string): string => {
-    const trimmed = raw.trim();
-    if (
-      !trimmed ||
-      trimmed.startsWith("http://") ||
-      trimmed.startsWith("https://") ||
-      trimmed.startsWith("data:") ||
-      trimmed.startsWith("blob:") ||
-      trimmed.startsWith("#") ||
-      trimmed.startsWith("/api/")
-    ) {
-      return raw;
-    }
-    if (trimmed.startsWith("file://")) {
-      return `${origin}${topicFileRawUrl(topicId, trimmed)}`;
-    }
-    if (trimmed.startsWith("/")) {
-      return `${origin}${topicFileRawUrl(topicId, trimmed)}`;
-    }
-    const cleanRel = trimmed.replace(/^\.\//, "");
-    if (/^[A-Za-z0-9][A-Za-z0-9._-]*\.(png|jpe?g|gif|webp|avif|bmp|svg)$/i.test(cleanRel)) {
-      return `${origin}${topicVisualUrl(topicId, cleanRel)}`;
-    }
-    return `${origin}${topicFileRawUrl(topicId, trimmed)}`;
-  };
-
-  let out = html.replace(
-    /(<img\b[^>]*?\bsrc\s*=\s*)(["'])([^"']+)\2/gi,
-    (_m, prefix: string, quote: string, src: string) =>
-      `${prefix}${quote}${resolveAsset(src)}${quote}`,
-  );
-  out = out.replace(
-    /url\(\s*(["']?)([^)"']+)\1\s*\)/gi,
-    (_m, quote: string, src: string) => `url(${quote}${resolveAsset(src)}${quote})`,
-  );
-  return out;
-}
-
 function buildSandboxedSrcDoc(rawHtml: string, frameId: string, theme: "dark" | "light"): string {
   const safeId = JSON.stringify(frameId);
   const prelude = `<meta charset="utf-8">
@@ -294,10 +249,13 @@ body {
 
   const trimmed = rawHtml.trim();
   if (/<head[\s>]/i.test(trimmed)) {
-    return trimmed.replace(/<head([^>]*)>/i, `<head$1>\n${prelude}\n`);
+    return trimmed.replace(/<head([^>]*)>/i, (_m, attrs: string) => `<head${attrs}>\n${prelude}\n`);
   }
   if (/<html[\s>]/i.test(trimmed)) {
-    return trimmed.replace(/<html([^>]*)>/i, `<html$1><head>\n${prelude}\n</head>`);
+    return trimmed.replace(
+      /<html([^>]*)>/i,
+      (_m, attrs: string) => `<html${attrs}><head>\n${prelude}\n</head>`,
+    );
   }
   return `<!doctype html><html><head>\n${prelude}\n</head><body>\n${trimmed}\n</body></html>`;
 }
@@ -417,7 +375,12 @@ export function HtmlVisualFrame({
 
   const srcDoc = useMemo(() => {
     if (!loadedHtml.trim()) return "";
-    const rewritten = file ? rewriteLocalAssetUrls(loadedHtml, topicId) : loadedHtml;
+    const rewritten = file
+      ? rewriteLocalAssetUrls(loadedHtml, topicId, undefined, {
+          visualUrl: topicVisualUrl,
+          fileRawUrl: topicFileRawUrl,
+        })
+      : loadedHtml;
     return buildSandboxedSrcDoc(rewritten, frameId, theme);
   }, [loadedHtml, file, topicId, frameId, theme]);
 
