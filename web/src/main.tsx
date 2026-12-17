@@ -1,4 +1,5 @@
 import "@fontsource-variable/noto-sans-sc";
+import "@fontsource-variable/noto-sans-mono";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import "./styles/tokens.css";
