@@ -133,6 +133,7 @@ type stubBridgeHandler struct {
 	mu       sync.Mutex
 	steered  []SteerRequest
 	canceled []CancelRequest
+	handoffs []HandoffRequest
 }
 
 func (h *stubBridgeHandler) Steer(_ context.Context, req SteerRequest) SteerResponse {
@@ -146,6 +147,19 @@ func (h *stubBridgeHandler) Cancel(_ context.Context, req CancelRequest) {
 	h.mu.Lock()
 	h.canceled = append(h.canceled, req)
 	h.mu.Unlock()
+}
+
+func (h *stubBridgeHandler) QueueHandoff(_ context.Context, req HandoffRequest) HandoffResponse {
+	h.mu.Lock()
+	h.handoffs = append(h.handoffs, req)
+	h.mu.Unlock()
+	return HandoffResponse{
+		OK:          true,
+		FromAgentID: req.FromAgentID,
+		Action:      "handoff",
+		Targets:     req.Targets,
+		Goal:        req.Goal,
+	}
 }
 
 func TestDrainBridgeEventsAndControl(t *testing.T) {
@@ -197,10 +211,19 @@ func TestDrainBridgeEventsAndControl(t *testing.T) {
 		t.Fatal("timed out waiting for live event")
 	}
 
-	// Forward Steer & Cancel.
+	// Forward Steer, QueueHandoff & Cancel.
 	sResp, err := bc.Steer(context.Background(), SteerRequest{TopicID: "t1", AgentID: "claude", Text: "check this"})
 	if err != nil || !sResp.OK {
 		t.Fatalf("Steer failed: resp=%+v err=%v", sResp, err)
+	}
+	hResp, err := bc.QueueHandoff(context.Background(), HandoffRequest{
+		TopicID:     "t1",
+		FromAgentID: "claude",
+		Targets:     []string{"codex"},
+		Goal:        "review changes",
+	})
+	if err != nil || !hResp.OK || len(hResp.Targets) != 1 || hResp.Targets[0] != "codex" {
+		t.Fatalf("QueueHandoff failed: resp=%+v err=%v", hResp, err)
 	}
 	if err := bc.Cancel(context.Background(), CancelRequest{TopicID: "t1", AgentID: "claude"}); err != nil {
 		t.Fatalf("Cancel failed: %v", err)

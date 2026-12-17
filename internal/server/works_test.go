@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/liu-zhengdong/clowder-ai/internal/engine"
 	"github.com/liu-zhengdong/clowder-ai/internal/runtime"
@@ -188,5 +189,102 @@ func TestWorksPublishVersionRawAndDelete(t *testing.T) {
 	}
 	if _, err := os.Stat(workDir); !os.IsNotExist(err) {
 		t.Fatalf("expected snapshot dir removed after delete, stat err=%v", err)
+	}
+}
+
+func TestWorksPublishDuringDMTurnDoesNotPollutePublicTimeline(t *testing.T) {
+	tmp := t.TempDir()
+	dbPath := filepath.Join(tmp, "clowder.db")
+
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	ctx := context.Background()
+	_, err = st.CreateAgent(ctx, store.Agent{ID: "codex", Name: "Codex", DisplayName: "砚砚", Adapter: "mock", Available: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = st.CreateAgent(ctx, store.Agent{ID: "antigravity", Name: "Antigravity", DisplayName: "斑斑", Adapter: "mock", Available: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	proj, err := st.EnsureProject(ctx, "stream-lm", tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	topic, err := st.CreateTopic(ctx, store.Topic{Title: "DM 交稿隔离测试"}, []string{proj.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dmStarted := make(chan struct{})
+	dmRelease := make(chan struct{})
+	mock := runtime.NewMockRunner()
+	mock.Handler = func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
+		emit(runtime.Event{Kind: runtime.EventSessionInit, SessionID: "s-dm-work"})
+		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "publishing inside DM"})
+		close(dmStarted)
+		select {
+		case <-dmRelease:
+		case <-ctx.Done():
+		}
+	}
+	reg := runtime.NewDefaultRegistry()
+	reg.Register("mock", mock)
+	eng := engine.New(st, reg)
+	srv := New(st, eng, reg)
+	defer srv.Close()
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	eng.SetCLIEnv(ts.URL, "clowder", dbPath)
+
+	if _, err := eng.SendPeerDM(ctx, engine.PeerDMInput{
+		TopicID:     topic.ID,
+		FromAgentID: "codex",
+		ToAgentID:   "antigravity",
+		Content:     "please check chart",
+	}); err != nil {
+		t.Fatalf("SendPeerDM: %v", err)
+	}
+	select {
+	case <-dmStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for DM turn to start")
+	}
+
+	resp := uploadMultipartWork(t, ts.URL, map[string]string{
+		"slug":    "dm-chart",
+		"title":   "DM 产出的图表",
+		"topicId": topic.ID,
+		"agentId": "antigravity",
+	}, "chart.html", []byte("<!doctype html><h1>chart</h1>"))
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		b, _ := io.ReadAll(resp.Body)
+		t.Fatalf("publish during DM status=%d body=%s", resp.StatusCode, string(b))
+	}
+
+	close(dmRelease)
+	eng.Wait()
+
+	msgs, err := st.ListMessages(ctx, topic.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attachedToDM := false
+	for _, m := range msgs {
+		if m.Channel == store.ChannelPublic {
+			t.Fatalf("unexpected public timeline message created from DM work publish: %+v", m)
+		}
+		if m.Channel == store.ChannelDM && m.AgentID == "antigravity" && len(m.WorkRefs) == 1 && m.WorkRefs[0].Slug == "dm-chart" {
+			attachedToDM = true
+		}
+	}
+	if !attachedToDM {
+		t.Fatalf("expected work card to attach onto active DM reply message, msgs=%+v", msgs)
 	}
 }

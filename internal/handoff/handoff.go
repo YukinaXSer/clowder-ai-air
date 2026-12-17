@@ -43,6 +43,7 @@ type ActiveSlot struct {
 	TopicID   string `json:"topicId"`
 	AgentID   string `json:"agentId"`
 	MessageID string `json:"messageId,omitempty"`
+	Channel   string `json:"channel,omitempty"`
 }
 
 // UpstreamBridge identifies a draining predecessor's Unix bridge socket and the
@@ -148,6 +149,31 @@ type SteerResponse struct {
 type CancelRequest struct {
 	TopicID string `json:"topicId"`
 	AgentID string `json:"agentId,omitempty"`
+}
+
+// HandoffRequest forwards a mid-turn QueueHandoff call from successor to the draining
+// predecessor that owns the sender's active turn.
+type HandoffRequest struct {
+	TopicID     string   `json:"topicId"`
+	FromAgentID string   `json:"fromAgentId"`
+	Targets     []string `json:"targets"`
+	Goal        string   `json:"goal,omitempty"`
+	ThenNotify  string   `json:"thenNotify,omitempty"`
+	Title       string   `json:"title,omitempty"`
+	Parallel    bool     `json:"parallel,omitempty"`
+}
+
+// HandoffResponse reports the result of forwarding QueueHandoff to the predecessor.
+type HandoffResponse struct {
+	OK          bool     `json:"ok"`
+	Closed      bool     `json:"closed,omitempty"`
+	Error       string   `json:"error,omitempty"`
+	FromAgentID string   `json:"fromAgentId,omitempty"`
+	Action      string   `json:"action,omitempty"`
+	Targets     []string `json:"targets,omitempty"`
+	Goal        string   `json:"goal,omitempty"`
+	ThenNotify  string   `json:"thenNotify,omitempty"`
+	Title       string   `json:"title,omitempty"`
 }
 
 // HasOffer reports whether a fresh, live handover offer exists for dataPath in dataDir.

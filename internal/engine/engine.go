@@ -23,7 +23,28 @@ const (
 var (
 	ErrQueueFull      = errors.New("agent queue is full")
 	ErrDMQuotaReached = errors.New("peer DM limit reached for this turn")
+	errNotInActiveTurn = errors.New("当前成员不在运行回合中，无法登记交接")
 )
+
+func normalizeChannel(ch store.MessageChannel) store.MessageChannel {
+	if ch == store.ChannelDM {
+		return store.ChannelDM
+	}
+	return store.ChannelPublic
+}
+
+func formatDrainTimeout(d time.Duration) string {
+	if d <= 0 {
+		return "0s"
+	}
+	if d%time.Hour == 0 {
+		return fmt.Sprintf("%dh", int(d/time.Hour))
+	}
+	if d%time.Minute == 0 {
+		return fmt.Sprintf("%dm", int(d/time.Minute))
+	}
+	return d.String()
+}
 
 type PostInput struct {
 	TopicID     string             `json:"topicId"`
@@ -115,9 +136,11 @@ type agentSlot struct {
 	activeMsgID   string
 	activeSeg     *runSegment
 	dmSentTargets map[slotKey]bool
-	pingReason    string
-	pendingAction *store.ActionIntent
-	startedAt     time.Time
+	pingReason      string
+	pendingAction   *store.ActionIntent
+	cancelReason    string
+	cancelTopicNote string
+	startedAt       time.Time
 	lastActivity  string
 	recentTools   []string
 	recentPaths   []string
@@ -1205,8 +1228,17 @@ func (e *Engine) QueueHandoff(ctx context.Context, in QueueHandoffInput) (QueueH
 	e.mu.Lock()
 	s := e.slots[slotKey{topicID: tp.ID, agentID: fromID}]
 	if s == nil || !s.busy {
+		hasRemote := len(e.remoteSlots[slotKey{topicID: tp.ID, agentID: fromID}]) > 0
 		e.mu.Unlock()
-		return QueueHandoffResult{}, errors.New("当前成员不在运行回合中，无法登记交接")
+		if hasRemote {
+			inCopy := in
+			inCopy.TopicID = tp.ID
+			inCopy.FromAgentID = fromID
+			if res, handled, rErr := e.tryQueueHandoffRemote(ctx, inCopy, fromID); handled {
+				return res, rErr
+			}
+		}
+		return QueueHandoffResult{}, errNotInActiveTurn
 	}
 	if s.activeChannel == store.ChannelDM {
 		e.mu.Unlock()
@@ -1369,6 +1401,55 @@ func (e *Engine) cancelSlots(topicID, agentID string) {
 		}
 	}
 	e.mu.Unlock()
+}
+
+// CancelForDrainTimeout interrupts a locally running turn because a hot-handover
+// predecessor exceeded its drain budget. Unlike manual Cancel, it records an explicit
+// timeout reason, preserves EndlessMode and persisted queues (pausing pending queues
+// so follow-up items wait for confirmation), and surfaces public turns as `needs_reply`
+// instead of silently marking the topic "已手动停止".
+func (e *Engine) CancelForDrainTimeout(topicID, agentID string, timeout time.Duration) {
+	label := formatDrainTimeout(timeout)
+	msgReason := fmt.Sprintf("热重启排空超时（%s），已中断执行", label)
+	topicNote := fmt.Sprintf("热重启排空超时（%s）已中断，发「继续」可从原会话恢复", label)
+
+	e.mu.Lock()
+	var cancels []context.CancelFunc
+	hasPublic := false
+	for k, s := range e.slots {
+		if k.topicID != topicID {
+			continue
+		}
+		if agentID != "" && k.agentID != agentID {
+			continue
+		}
+		if normalizeChannel(s.activeChannel) != store.ChannelDM {
+			hasPublic = true
+		}
+		for _, pending := range s.queue {
+			if pending.done != nil {
+				close(pending.done)
+			}
+		}
+		s.queue = nil
+		s.cancelReason = msgReason
+		s.cancelTopicNote = topicNote
+		if s.active != nil {
+			cancels = append(cancels, s.active)
+		}
+	}
+	e.mu.Unlock()
+
+	if hasPublic {
+		ctx := context.Background()
+		if qs, err := e.store.GetTopicQueueState(ctx, topicID); err == nil && len(qs.Items) > 0 && !qs.Paused {
+			_, _ = e.store.SetTopicQueuePaused(ctx, topicID, true, topicNote)
+			e.publishQueueUpdated(topicID)
+		}
+	}
+	for _, cancel := range cancels {
+		cancel()
+	}
 }
 
 // Cancel stops running agent(s) and clears pending queues.
@@ -1638,18 +1719,35 @@ func (e *Engine) enqueue(task queuedTask) error {
 	return nil
 }
 
-// ActiveMessageID returns the currently active public streaming message ID for (topicID, agentID), if any.
-func (e *Engine) ActiveMessageID(topicID, agentID string) string {
+// ActiveTurnInfo returns the active streaming message ID, its channel, and whether
+// (topicID, agentID) currently owns an in-flight turn (local or draining in a predecessor).
+func (e *Engine) ActiveTurnInfo(topicID, agentID string) (string, store.MessageChannel, bool) {
 	if topicID == "" || agentID == "" {
-		return ""
+		return "", "", false
 	}
+	key := slotKey{topicID: topicID, agentID: agentID}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	s := e.slots[slotKey{topicID: topicID, agentID: agentID}]
-	if s == nil || !s.busy || s.activeChannel == store.ChannelDM {
+	if s := e.slots[key]; s != nil && s.busy {
+		return s.activeMsgID, normalizeChannel(s.activeChannel), true
+	}
+	if list := e.remoteSlots[key]; len(list) > 0 {
+		for _, rs := range list {
+			if rs != nil {
+				return rs.messageID, normalizeChannel(rs.channel), true
+			}
+		}
+	}
+	return "", "", false
+}
+
+// ActiveMessageID returns the currently active public streaming message ID for (topicID, agentID), if any.
+func (e *Engine) ActiveMessageID(topicID, agentID string) string {
+	msgID, ch, active := e.ActiveTurnInfo(topicID, agentID)
+	if !active || ch == store.ChannelDM {
 		return ""
 	}
-	return s.activeMsgID
+	return msgID
 }
 
 func (e *Engine) drainSlot(key slotKey, s *agentSlot) {
@@ -1691,6 +1789,9 @@ func (e *Engine) drainSlot(key slotKey, s *agentSlot) {
 		s.activeSeg = nil
 		s.dmSentTargets = map[slotKey]bool{}
 		s.pingReason = ""
+		s.pendingAction = nil
+		s.cancelReason = ""
+		s.cancelTopicNote = ""
 		s.startedAt = time.Now().UTC()
 		s.lastActivity = "启动中"
 		s.recentTools = nil
@@ -2464,6 +2565,10 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 	turnPingReason := slot.pingReason
 	pendingAct := slot.pendingAction
 	slot.pendingAction = nil
+	cancelReason := slot.cancelReason
+	cancelTopicNote := slot.cancelTopicNote
+	slot.cancelReason = ""
+	slot.cancelTopicNote = ""
 	e.mu.Unlock()
 	act := mergeTurnActions(textAct, pendingAct)
 
@@ -2573,13 +2678,18 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 	switch {
 	case ctx.Err() != nil:
 		msg.Status = store.StatusInterrupted
-		msg.ErrorText = errText
+		if cancelReason != "" {
+			msg.ErrorText = cancelReason
+		} else {
+			msg.ErrorText = errText
+		}
 		applog.Info("engine", "turn.interrupted",
 			"topic", applog.ShortID(task.topicID),
 			"agent", agent.ID,
 			"adapter", agent.Adapter,
 			"dur", time.Duration(wallMS)*time.Millisecond,
 			"tools", toolUseCount,
+			"reason", msg.ErrorText,
 		)
 	case errText != "":
 		msg.Status = store.StatusError
@@ -2697,6 +2807,14 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 			})
 		}
 		return
+	}
+	if msg.Status == store.StatusInterrupted && cancelTopicNote != "" && channel != store.ChannelDM {
+		ctxBg := context.Background()
+		if curTopic, tErr := e.store.GetTopic(ctxBg, task.topicID); tErr == nil && !curTopic.Archived {
+			if updated, uErr := e.store.UpdateTopicStatus(ctxBg, task.topicID, store.TopicNeedsReply, cancelTopicNote, cancelTopicNote); uErr == nil {
+				e.publishTopicUpdated(updated)
+			}
+		}
 	}
 	if msg.Status != store.StatusComplete || ctx.Err() != nil {
 		return

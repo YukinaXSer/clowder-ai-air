@@ -19,7 +19,7 @@ import (
 	"github.com/liu-zhengdong/clowder-ai/internal/server"
 )
 
-const defaultDrainTimeout = 30 * time.Minute
+const defaultDrainTimeout = 4 * time.Hour
 
 // HandoverHooks integrates host-specific lifecycle actions (CLI daemon vs Desktop app)
 // into Instance's zero-downtime hot handover.
@@ -36,7 +36,7 @@ type HandoverHooks struct {
 	OnHandedOver func(res server.HandoverResult)
 	// OnDrained runs once all in-flight turns have drained and resources are closed.
 	OnDrained func()
-	// DrainTimeout bounds how long the draining predecessor waits for in-flight turns (default 30m).
+	// DrainTimeout bounds how long the draining predecessor waits for in-flight turns (default 4h).
 	DrainTimeout time.Duration
 	// HandshakeTimeout bounds how long to wait for the successor to connect and Ack (default 30s).
 	HandshakeTimeout time.Duration
@@ -223,7 +223,7 @@ func (inst *Instance) finishHandoverDrain(
 	case <-time.After(drainTimeout):
 		log.Printf("hot handover: drain timeout (%s) reached; cancelling remaining turns before exit", drainTimeout)
 		for _, sl := range inst.eng.LocalActiveSlots() {
-			inst.eng.Cancel(sl.TopicID, sl.AgentID)
+			inst.eng.CancelForDrainTimeout(sl.TopicID, sl.AgentID, drainTimeout)
 		}
 		select {
 		case <-waitDone:

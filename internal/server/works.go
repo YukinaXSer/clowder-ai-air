@@ -386,7 +386,8 @@ func (s *Server) handlePublishWork(w http.ResponseWriter, r *http.Request) {
 			Note:     ver.Note,
 		}
 		attached := false
-		if activeMsgID := s.engine.ActiveMessageID(topicID, agentID); activeMsgID != "" {
+		activeMsgID, activeCh, turnActive := s.engine.ActiveTurnInfo(topicID, agentID)
+		if activeMsgID != "" {
 			if updatedMsg, uErr := s.store.UpsertMessageWorkRef(r.Context(), activeMsgID, cardRef); uErr == nil {
 				attached = true
 				_ = s.store.SetWorkVersionMessageID(r.Context(), ver.ID, updatedMsg.ID)
@@ -404,7 +405,8 @@ func (s *Server) handlePublishWork(w http.ResponseWriter, r *http.Request) {
 				})
 			}
 		}
-		if !attached {
+		// Never inject a bare standalone public system card from an active quiet DM turn.
+		if !attached && !(turnActive && activeCh == store.ChannelDM) {
 			msg, mErr := s.store.CreateMessage(r.Context(), store.Message{
 				TopicID:    topicID,
 				Channel:    store.ChannelPublic,

@@ -540,9 +540,9 @@ func buildTurnPromptWithLimit(
 	}
 	if trigger.Channel == store.ChannelDM {
 		if trigger.PeerTopicID != "" {
-			fmt.Fprintf(&b, "\n\n[跨话题私聊回复说明] 这是来自其他话题的私聊，你的回复仅记录在两边私聊折叠区，不会打扰主对话；请简明直接回应。")
+			fmt.Fprintf(&b, "\n\n[跨话题私聊回复说明] 这是来自其他话题的私聊，你的回复仅记录在两边私聊折叠区，不会打扰主对话，也无法在私聊回合触发公屏 handoff；请简明直接回应。")
 		} else {
-			fmt.Fprintf(&b, "\n\n[私聊回复说明] 这是同伴发来的私聊，你的回复仅记录在私聊折叠区，不会打扰主对话；请简明直接回应。")
+			fmt.Fprintf(&b, "\n\n[私聊回复说明] 这是同伴发来的私聊，你的回复仅记录在私聊折叠区，不会打扰主对话，也无法在私聊回合触发公屏 handoff 或自动唤醒对方开启新一轮主线；请简明直接回应，勿在私聊中静默吞掉公屏主线交付。")
 		}
 	}
 	result.Prompt = b.String()

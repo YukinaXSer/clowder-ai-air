@@ -19,6 +19,7 @@ import (
 type BridgeHandler interface {
 	Steer(ctx context.Context, req SteerRequest) SteerResponse
 	Cancel(ctx context.Context, req CancelRequest)
+	QueueHandoff(ctx context.Context, req HandoffRequest) HandoffResponse
 }
 
 // BridgeServer runs on a private Unix socket in the draining predecessor, streaming
@@ -81,6 +82,21 @@ func StartBridgeServer(sockPath string, handler BridgeHandler) (*BridgeServer, e
 			handler.Cancel(r.Context(), req)
 		}
 		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("POST /handoff", func(w http.ResponseWriter, r *http.Request) {
+		var req HandoffRequest
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		var resp HandoffResponse
+		if handler != nil {
+			resp = handler.QueueHandoff(r.Context(), req)
+		} else {
+			resp = HandoffResponse{Closed: true, Error: "bridge handler unavailable"}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(resp)
 	})
 
 	bs.srv = &http.Server{
@@ -366,6 +382,35 @@ func (bc *BridgeClient) Cancel(ctx context.Context, req CancelRequest) error {
 	}
 	defer resp.Body.Close()
 	return nil
+}
+
+// QueueHandoff forwards a mid-turn QueueHandoff request to the draining predecessor.
+func (bc *BridgeClient) QueueHandoff(ctx context.Context, req HandoffRequest) (HandoffResponse, error) {
+	if bc == nil || bc.sock == "" {
+		return HandoffResponse{Closed: true}, errors.New("bridge client closed")
+	}
+	b, err := json.Marshal(req)
+	if err != nil {
+		return HandoffResponse{}, err
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://predecessor/handoff", bytes.NewReader(b))
+	if err != nil {
+		return HandoffResponse{}, err
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	resp, err := bc.client.Do(httpReq)
+	if err != nil {
+		return HandoffResponse{Closed: true}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return HandoffResponse{}, fmt.Errorf("bridge handoff HTTP %d", resp.StatusCode)
+	}
+	var out HandoffResponse
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&out); err != nil {
+		return HandoffResponse{}, err
+	}
+	return out, nil
 }
 
 // SockPath returns the Unix socket path targeted by this client.

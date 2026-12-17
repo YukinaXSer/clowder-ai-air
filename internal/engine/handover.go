@@ -17,6 +17,7 @@ import (
 type remoteSlot struct {
 	upstreamID int
 	messageID  string
+	channel    store.MessageChannel
 	client     *handoff.BridgeClient
 	done       chan struct{}
 	doneOnce   sync.Once
@@ -52,6 +53,7 @@ func (e *Engine) localActiveSlotsLocked() []handoff.ActiveSlot {
 				TopicID:   k.topicID,
 				AgentID:   k.agentID,
 				MessageID: s.activeMsgID,
+				Channel:   string(normalizeChannel(s.activeChannel)),
 			})
 		}
 	}
@@ -74,6 +76,7 @@ func (e *Engine) ActiveSlots() []handoff.ActiveSlot {
 				TopicID:   k.topicID,
 				AgentID:   k.agentID,
 				MessageID: rs.messageID,
+				Channel:   string(normalizeChannel(rs.channel)),
 			})
 		}
 	}
@@ -104,6 +107,7 @@ func (e *Engine) SnapshotHandover() ([]handoff.ActiveSlot, []handoff.UpstreamBri
 				TopicID:   k.topicID,
 				AgentID:   k.agentID,
 				MessageID: rs.messageID,
+				Channel:   string(normalizeChannel(rs.channel)),
 			})
 		}
 		if len(slots) == 0 {
@@ -260,6 +264,34 @@ func (h engineBridgeHandler) Cancel(_ context.Context, req handoff.CancelRequest
 	h.eng.cancelSlots(req.TopicID, req.AgentID)
 }
 
+func (h engineBridgeHandler) QueueHandoff(ctx context.Context, req handoff.HandoffRequest) handoff.HandoffResponse {
+	res, err := h.eng.QueueHandoff(ctx, QueueHandoffInput{
+		TopicID:     req.TopicID,
+		FromAgentID: req.FromAgentID,
+		Targets:     req.Targets,
+		Goal:        req.Goal,
+		ThenNotify:  req.ThenNotify,
+		Title:       req.Title,
+		Parallel:    req.Parallel,
+	})
+	if err != nil {
+		return handoff.HandoffResponse{
+			OK:     false,
+			Closed: errors.Is(err, errNotInActiveTurn),
+			Error:  err.Error(),
+		}
+	}
+	return handoff.HandoffResponse{
+		OK:          true,
+		FromAgentID: res.FromAgentID,
+		Action:      res.Action.Action,
+		Targets:     res.Action.Targets,
+		Goal:        res.Action.Goal,
+		ThenNotify:  res.Action.ThenNotify,
+		Title:       res.Action.Title,
+	}
+}
+
 // AttachPredecessor tracks active slots still draining in a single predecessor instance
 // and streams live SSE / slot_drained / delegate events from the bridge until EOF.
 func (e *Engine) AttachPredecessor(ctx context.Context, slots []handoff.ActiveSlot, client *handoff.BridgeClient) {
@@ -304,6 +336,7 @@ func (e *Engine) attachBridge(ctx context.Context, slots []handoff.ActiveSlot, s
 		rs := &remoteSlot{
 			upstreamID: up.id,
 			messageID:  sl.MessageID,
+			channel:    normalizeChannel(store.MessageChannel(sl.Channel)),
 			client:     client,
 			done:       make(chan struct{}),
 		}
@@ -676,6 +709,64 @@ func (e *Engine) cancelRemote(topicID, agentID string) {
 		_ = bc.Cancel(ctx, handoff.CancelRequest{TopicID: topicID, AgentID: agentID})
 		cancel()
 	}
+}
+
+func (e *Engine) tryQueueHandoffRemote(ctx context.Context, in QueueHandoffInput, fromID string) (QueueHandoffResult, bool, error) {
+	key := slotKey{topicID: strings.TrimSpace(in.TopicID), agentID: fromID}
+	e.mu.Lock()
+	list := e.remoteSlots[key]
+	clients := make([]*handoff.BridgeClient, 0, len(list))
+	for _, rs := range list {
+		if rs != nil && rs.client != nil {
+			clients = append(clients, rs.client)
+		}
+	}
+	e.mu.Unlock()
+	if len(clients) == 0 {
+		return QueueHandoffResult{}, false, nil
+	}
+
+	req := handoff.HandoffRequest{
+		TopicID:     key.topicID,
+		FromAgentID: fromID,
+		Targets:     in.Targets,
+		Goal:        in.Goal,
+		ThenNotify:  in.ThenNotify,
+		Title:       in.Title,
+		Parallel:    in.Parallel,
+	}
+	var lastErr error
+	for _, bc := range clients {
+		callCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
+		resp, err := bc.QueueHandoff(callCtx, req)
+		cancel()
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if resp.OK {
+			return QueueHandoffResult{
+				FromAgentID: resp.FromAgentID,
+				Action: store.ActionIntent{
+					Action:     resp.Action,
+					Targets:    resp.Targets,
+					Goal:       resp.Goal,
+					ThenNotify: resp.ThenNotify,
+					Title:      resp.Title,
+				},
+			}, true, nil
+		}
+		if resp.Closed {
+			continue
+		}
+		if resp.Error != "" {
+			return QueueHandoffResult{}, true, errors.New(resp.Error)
+		}
+	}
+	if lastErr != nil {
+		return QueueHandoffResult{}, false, nil
+	}
+	return QueueHandoffResult{}, false, nil
 }
 
 func (e *Engine) isDraining() bool {
