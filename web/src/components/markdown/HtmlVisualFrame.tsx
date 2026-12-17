@@ -49,7 +49,7 @@ function buildThemeCss(theme: "dark" | "light"): string {
   --amber: #e6a944;
   --danger: #ff7369;
   --font-body: "Noto Sans SC Variable", "Noto Sans SC", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --font-code: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --font-code: "Noto Sans Mono Variable", "Noto Sans Mono", ui-monospace, "SF Mono", "SFMono-Regular", Menlo, "Cascadia Mono", Consolas, "Noto Sans SC Variable", "Noto Sans SC", monospace;
 
   /* Orca & shadcn compatible aliases */
   --background: #1c1c1b;
@@ -100,7 +100,7 @@ function buildThemeCss(theme: "dark" | "light"): string {
   --amber: #c47f17;
   --danger: #d94343;
   --font-body: "Noto Sans SC Variable", "Noto Sans SC", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --font-code: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --font-code: "Noto Sans Mono Variable", "Noto Sans Mono", ui-monospace, "SF Mono", "SFMono-Regular", Menlo, "Cascadia Mono", Consolas, "Noto Sans SC Variable", "Noto Sans SC", monospace;
 
   /* Orca & shadcn compatible aliases */
   --background: #ffffff;
