@@ -976,8 +976,10 @@ func TestSteerDoesNotSkipConcurrentPeerReply(t *testing.T) {
 
 	claudeStarted := make(chan struct{})
 	codexDone := make(chan struct{})
+	var codexOnce sync.Once
 	var mu sync.Mutex
 	claudeCalls := 0
+	codexCalls := 0
 	var claudeTurn2Prompt string
 
 	mock.SteerHandler = func(ctx context.Context, req runtime.RunRequest, steerCh <-chan string, emit func(runtime.Event)) {
@@ -1003,8 +1005,11 @@ func TestSteerDoesNotSkipConcurrentPeerReply(t *testing.T) {
 				emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "Claude 第二轮看到 Codex 啦"})
 			}
 		case "codex":
+			mu.Lock()
+			codexCalls++
+			mu.Unlock()
 			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "Codex 的关键方案结论"})
-			close(codexDone)
+			codexOnce.Do(func() { close(codexDone) })
 		}
 	}
 
@@ -1019,7 +1024,8 @@ func TestSteerDoesNotSkipConcurrentPeerReply(t *testing.T) {
 		t.Fatalf("post 2: %v", err)
 	}
 	<-codexDone
-	deadline := time.Now().Add(2 * time.Second)
+	codexFinished := false
+	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		msgs, _ := st.ListMessages(ctx, tp.ID, 0)
 		done := false
@@ -1029,10 +1035,14 @@ func TestSteerDoesNotSkipConcurrentPeerReply(t *testing.T) {
 				break
 			}
 		}
-		if done {
+		if done && !eng.isAgentActive(tp.ID, "codex") {
+			codexFinished = true
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+	if !codexFinished {
+		t.Fatalf("timed out waiting for codex to finalize and leave active slots (active=%v)", eng.ActiveAgents(tp.ID))
 	}
 
 	// 3. Human sends a mid-turn steer to Claude (higher seq than Codex's reply!).
@@ -1053,7 +1063,12 @@ func TestSteerDoesNotSkipConcurrentPeerReply(t *testing.T) {
 
 	mu.Lock()
 	gotPrompt := claudeTurn2Prompt
+	gotCodexCalls := codexCalls
 	mu.Unlock()
+
+	if gotCodexCalls != 1 {
+		t.Fatalf("expected codex to run exactly once, got %d", gotCodexCalls)
+	}
 
 	if !strings.Contains(gotPrompt, "Codex 的关键方案结论") {
 		t.Fatalf("expected claude turn 2 to include codex's concurrent reply (not skipped by steer), got:\n%s", gotPrompt)
