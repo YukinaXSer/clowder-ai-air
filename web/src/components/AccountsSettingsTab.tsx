@@ -22,6 +22,7 @@ import {
   type LoginFlowSnapshot,
 } from "../lib/api";
 import { computeQuotaPace } from "../lib/quotaPace";
+import { fetchCached, getCached, setCached, VIEW_CACHE_KEYS } from "../lib/viewCache";
 import { AVATAR_SIZE, AgentAvatar, HarnessGlyph } from "./AgentAvatar";
 import { AddAPIProviderForm, APIProviderWorkspace } from "./APIProviderWorkspace";
 import { ProviderGlyph } from "./ProviderGlyph";
@@ -129,17 +130,61 @@ function defaultAddModeFor(cap?: AdapterAccountCapability): AddTabMode {
   return "import";
 }
 
+const probedAccountIds = new Set<string>();
+
+function resolveRailSelection(
+  data: AccountsSnapshot,
+  prev: RailSelection,
+  preferAdapter?: string,
+): RailSelection {
+  const accountAdapters = data.adapters.filter(
+    (a) => a.supported && a.accountKind !== "byok",
+  );
+  const provs = data.providers ?? [];
+  const withAccounts = new Set(data.accounts.map((a) => a.adapter));
+
+  if (preferAdapter) {
+    const matchedCap = data.adapters.find((a) => a.id === preferAdapter);
+    if (matchedCap?.accountKind === "byok") {
+      const matchedProv = provs.find((p) => p.targets?.[preferAdapter]) ?? provs[0];
+      if (matchedProv) return { kind: "provider", id: matchedProv.id };
+    }
+    if (accountAdapters.some((a) => a.id === preferAdapter)) {
+      return { kind: "adapter", id: preferAdapter };
+    }
+  }
+  if (prev.kind === "provider" && prev.id && provs.some((p) => p.id === prev.id)) {
+    return prev;
+  }
+  if (
+    prev.kind === "adapter" &&
+    prev.id &&
+    accountAdapters.some((a) => a.id === prev.id)
+  ) {
+    return prev;
+  }
+  const firstLogged = accountAdapters.find((a) => withAccounts.has(a.id));
+  if (firstLogged) return { kind: "adapter", id: firstLogged.id };
+  if (provs.length > 0) return { kind: "provider", id: provs[0].id };
+  const firstInstalled = accountAdapters.find((a) => a.installed);
+  return { kind: "adapter", id: firstInstalled?.id ?? accountAdapters[0]?.id ?? "" };
+}
+
 export function AccountsSettingsTab({
   agents,
   initialAdapter,
   onClose,
   onAccountsChanged,
 }: AccountsSettingsTabProps) {
-  const [snap, setSnap] = useState<AccountsSnapshot | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [selection, setSelection] = useState<RailSelection>(() =>
-    initialAdapter ? { kind: "adapter", id: initialAdapter } : { kind: "adapter", id: "" },
-  );
+  const cachedSnap = getCached<AccountsSnapshot>(VIEW_CACHE_KEYS.accounts) ?? null;
+  const [snap, setSnap] = useState<AccountsSnapshot | null>(cachedSnap);
+  const [loading, setLoading] = useState(!cachedSnap);
+  const [selection, setSelection] = useState<RailSelection>(() => {
+    const base: RailSelection = initialAdapter
+      ? { kind: "adapter", id: initialAdapter }
+      : { kind: "adapter", id: "" };
+    return cachedSnap ? resolveRailSelection(cachedSnap, base, initialAdapter) : base;
+  });
   const [showUnlogged, setShowUnlogged] = useState(false);
   const [expandedAccId, setExpandedAccId] = useState<string>("");
   const [aliasDraft, setAliasDraft] = useState("");
@@ -166,57 +211,35 @@ export function AccountsSettingsTab({
   const [callbackInput, setCallbackInput] = useState("");
 
   const activeFlowIdRef = useRef("");
-  const probedOnceRef = useRef<Set<string>>(new Set());
+
+  const applySnap = useCallback((next: AccountsSnapshot) => {
+    setCached(VIEW_CACHE_KEYS.accounts, next);
+    setSnap(next);
+  }, []);
 
   const showNotice = useCallback((msg: string) => {
     setNotice(msg);
     setErrMsg("");
   }, []);
 
-  const loadAccounts = useCallback(async (preferAdapter?: string) => {
-    try {
-      const data = await api.listAccounts();
-      setSnap(data);
-      setSelection((prev) => {
-        const accountAdapters = data.adapters.filter(
-          (a) => a.supported && a.accountKind !== "byok",
+  const loadAccounts = useCallback(
+    async (preferAdapter?: string, forceRefresh = false) => {
+      try {
+        const data = await fetchCached(
+          VIEW_CACHE_KEYS.accounts,
+          () => api.listAccounts(forceRefresh),
+          { force: forceRefresh },
         );
-        const provs = data.providers ?? [];
-        const withAccounts = new Set(data.accounts.map((a) => a.adapter));
-
-        if (preferAdapter) {
-          const matchedCap = data.adapters.find((a) => a.id === preferAdapter);
-          if (matchedCap?.accountKind === "byok") {
-            const matchedProv =
-              provs.find((p) => p.targets?.[preferAdapter]) ?? provs[0];
-            if (matchedProv) return { kind: "provider", id: matchedProv.id };
-          }
-          if (accountAdapters.some((a) => a.id === preferAdapter)) {
-            return { kind: "adapter", id: preferAdapter };
-          }
-        }
-        if (prev.kind === "provider" && prev.id && provs.some((p) => p.id === prev.id)) {
-          return prev;
-        }
-        if (
-          prev.kind === "adapter" &&
-          prev.id &&
-          accountAdapters.some((a) => a.id === prev.id)
-        ) {
-          return prev;
-        }
-        const firstLogged = accountAdapters.find((a) => withAccounts.has(a.id));
-        if (firstLogged) return { kind: "adapter", id: firstLogged.id };
-        if (provs.length > 0) return { kind: "provider", id: provs[0].id };
-        const firstInstalled = accountAdapters.find((a) => a.installed);
-        return { kind: "adapter", id: firstInstalled?.id ?? accountAdapters[0]?.id ?? "" };
-      });
-    } catch (e) {
-      setErrMsg(e instanceof Error ? e.message : String(e));
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+        setSnap(data);
+        setSelection((prev) => resolveRailSelection(data, prev, preferAdapter));
+      } catch (e) {
+        setErrMsg(e instanceof Error ? e.message : String(e));
+      } finally {
+        setLoading(false);
+      }
+    },
+    [],
+  );
 
   useEffect(() => {
     void loadAccounts(initialAdapter);
@@ -309,18 +332,18 @@ export function AccountsSettingsTab({
   useEffect(() => {
     if (!currentCap?.supportsQuota || platformAccounts.length === 0) return;
     const pending = platformAccounts.filter(
-      (acc) => !acc.lapsed && !acc.quota?.readAt && !probedOnceRef.current.has(acc.id),
+      (acc) => !acc.lapsed && !acc.quota?.readAt && !probedAccountIds.has(acc.id),
     );
     if (pending.length === 0) return;
     let cancelled = false;
     (async () => {
       for (const acc of pending) {
         if (cancelled) return;
-        probedOnceRef.current.add(acc.id);
+        probedAccountIds.add(acc.id);
         setBusyRefreshId(acc.id);
         try {
           const res = await api.refreshAccountQuota(acc.id);
-          if (!cancelled) setSnap(res.snapshot);
+          if (!cancelled) applySnap(res.snapshot);
         } catch {
           // silent background probe failure; user can click Refresh manually
         } finally {
@@ -333,7 +356,7 @@ export function AccountsSettingsTab({
     return () => {
       cancelled = true;
     };
-  }, [currentCap?.supportsQuota, platformAccounts]);
+  }, [currentCap?.supportsQuota, platformAccounts, applySnap]);
 
   const followingAgents = useMemo(() => {
     if (!currentAdapterId) return [];
@@ -380,7 +403,7 @@ export function AccountsSettingsTab({
     setErrMsg("");
     try {
       const res = await api.switchAccount(id);
-      setSnap(res.snapshot);
+      applySnap(res.snapshot);
       showNotice(`${adapterLabel(res.account.adapter)} 已切换至「${res.account.alias}」`);
       onAccountsChanged?.();
     } catch (e) {
@@ -398,7 +421,7 @@ export function AccountsSettingsTab({
     }
     try {
       const res = await api.updateAccount(acc.id, { alias: next });
-      setSnap(res.snapshot);
+      applySnap(res.snapshot);
       showNotice(`备注已更新为「${res.account.alias}」`);
     } catch (e) {
       setErrMsg(e instanceof Error ? e.message : String(e));
@@ -409,7 +432,7 @@ export function AccountsSettingsTab({
   const handleToggleInPool = async (acc: AccountView) => {
     try {
       const res = await api.updateAccount(acc.id, { inPool: !acc.inPool });
-      setSnap(res.snapshot);
+      applySnap(res.snapshot);
       showNotice(
         res.account.inPool ? `「${acc.alias}」已加入可用池` : `「${acc.alias}」已移出自动切换池`,
       );
@@ -422,7 +445,7 @@ export function AccountsSettingsTab({
     const cur = Boolean(snap?.autoSwitch?.[adapter]);
     try {
       const res = await api.setAccountAutoSwitch(adapter, !cur);
-      setSnap(res.snapshot);
+      applySnap(res.snapshot);
       showNotice(
         !cur
           ? `${adapterLabel(adapter)} 已开启额度耗尽自动切换`
@@ -439,7 +462,7 @@ export function AccountsSettingsTab({
     setErrMsg("");
     try {
       const res = await api.refreshAccountQuota(id);
-      setSnap(res.snapshot);
+      applySnap(res.snapshot);
       if (res.account.quota?.error) {
         setErrMsg(res.account.quota.error);
       } else {
@@ -457,8 +480,9 @@ export function AccountsSettingsTab({
     setBusyRefreshAll(true);
     setErrMsg("");
     try {
+      probedAccountIds.clear();
       const next = await api.refreshAllAccountsQuota();
-      setSnap(next);
+      applySnap(next);
       showNotice("已刷新全部账号额度");
     } catch (e) {
       setErrMsg(e instanceof Error ? e.message : String(e));
@@ -470,7 +494,7 @@ export function AccountsSettingsTab({
   const handleDelete = async (acc: AccountView) => {
     try {
       const res = await api.deleteAccount(acc.id);
-      setSnap(res.snapshot);
+      applySnap(res.snapshot);
       setConfirmRemoveId("");
       setExpandedAccId((prev) => (prev === acc.id ? "" : prev));
       showNotice(`已从猫咖移除「${acc.alias}」`);
@@ -487,7 +511,7 @@ export function AccountsSettingsTab({
     setAddErr("");
     try {
       const res = await api.importMagpieAccounts();
-      setSnap(res.snapshot);
+      applySnap(res.snapshot);
       if (res.result.imported > 0) {
         showNotice(`已从 Magpie 导入 ${res.result.imported} 个账号`);
         if (res.snapshot.accounts.length > 0 && !currentAdapterId && !currentProvider) {
@@ -594,7 +618,7 @@ export function AccountsSettingsTab({
     if (addFlow.status !== "starting" && addFlow.status !== "waiting") {
       if (addFlow.status === "succeeded") {
         activeFlowIdRef.current = "";
-        void loadAccounts(addAdapter).then(() => {
+        void loadAccounts(addAdapter, true).then(() => {
           showNotice(
             `已添加 ${adapterLabel(addAdapter)} 账号${addFlow.account ? `「${addFlow.account}」` : ""}`,
           );
@@ -637,7 +661,7 @@ export function AccountsSettingsTab({
     setAddErr("");
     try {
       const res = await api.addTokenAccount(addAdapter, addToken.trim(), addAlias.trim());
-      setSnap(res.snapshot);
+      applySnap(res.snapshot);
       setSelection({ kind: "adapter", id: res.account.adapter });
       showNotice(`已添加 ${adapterLabel(addAdapter)} 账号「${res.account.alias}」`);
       onAccountsChanged?.();
@@ -835,10 +859,10 @@ export function AccountsSettingsTab({
               }}
               onNotice={showNotice}
               onError={setErrMsg}
-              onSnapshot={setSnap}
+              onSnapshot={applySnap}
               onOpenAddKey={(prov) => openAddModal(undefined, undefined, "", "provider", prov)}
               onProviderDeleted={(nextSnap) => {
-                setSnap(nextSnap);
+                applySnap(nextSnap);
                 const nextProvs = nextSnap.providers ?? [];
                 if (nextProvs.length > 0) {
                   setSelection({ kind: "provider", id: nextProvs[0].id });
@@ -1332,7 +1356,7 @@ export function AccountsSettingsTab({
                     onBusyChange={setAddBusy}
                     onError={setAddErr}
                     onSaved={(prov, nextSnap, msg) => {
-                      setSnap(nextSnap);
+                      applySnap(nextSnap);
                       setSelection({ kind: "provider", id: prov.id });
                       showNotice(msg);
                       onAccountsChanged?.();

@@ -28,10 +28,18 @@ import (
 type Manager struct {
 	vaultPath string
 
-	mu             sync.Mutex
-	quotas         map[string]AccountQuota
-	providerProbes map[string]APIProviderKeyProbe
-	onSwitchFns    []func(adapter string)
+	mu               sync.Mutex
+	quotas           map[string]AccountQuota
+	providerProbes   map[string]APIProviderKeyProbe
+	onSwitchFns      []func(adapter string)
+	liveSyncTTL      time.Duration
+	capsCacheTTL     time.Duration
+	liveSyncedAt     time.Time
+	liveSyncSpecSig  string
+	cachedLiveIDs    map[string]string
+	capsCachedAt     time.Time
+	capsCacheSpecSig string
+	capsCache        []AdapterCapability
 
 	drivers      map[string]AccountDriver
 	adapterOrder map[string]int
@@ -109,6 +117,8 @@ func NewManager(vaultPath string) *Manager {
 		vaultPath:          vaultPath,
 		quotas:             map[string]AccountQuota{},
 		providerProbes:     map[string]APIProviderKeyProbe{},
+		liveSyncTTL:        8 * time.Second,
+		capsCacheTTL:       15 * time.Second,
 		drivers:            drivers,
 		adapterOrder:       order,
 		httpClient:         &http.Client{Timeout: 12 * time.Second},
@@ -159,9 +169,51 @@ func (m *Manager) adapterOrderIndex(adapter string) (int, bool) {
 	return 999, false
 }
 
+func specSignature(specs []clowderruntime.AdapterSpec) string {
+	var b strings.Builder
+	for i, sp := range specs {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(sp.ID)
+	}
+	return b.String()
+}
+
+func (m *Manager) invalidateLiveCacheLocked() {
+	m.liveSyncedAt = time.Time{}
+	m.liveSyncSpecSig = ""
+	m.cachedLiveIDs = nil
+}
+
+// InvalidateCache clears the short-TTL live host sync and CLI capability caches
+// so the next List() or Capabilities() call probes the host immediately.
+func (m *Manager) InvalidateCache() {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.invalidateLiveCacheLocked()
+	m.capsCachedAt = time.Time{}
+	m.capsCacheSpecSig = ""
+	m.capsCache = nil
+	m.mu.Unlock()
+}
+
 // Capabilities returns the ordered capability catalog for EVERY CLI in runtime.AllSpecs() (built-in + plugin).
 func (m *Manager) Capabilities() []AdapterCapability {
 	specs := clowderruntime.AllSpecs()
+	sig := specSignature(specs)
+
+	m.mu.Lock()
+	if m.capsCacheTTL > 0 && !m.capsCachedAt.IsZero() && time.Since(m.capsCachedAt) < m.capsCacheTTL && m.capsCacheSpecSig == sig && len(m.capsCache) == len(specs) {
+		out := make([]AdapterCapability, len(m.capsCache))
+		copy(out, m.capsCache)
+		m.mu.Unlock()
+		return out
+	}
+	m.mu.Unlock()
+
 	out := make([]AdapterCapability, 0, len(specs))
 	for _, sp := range specs {
 		inst := isHarnessInstalled(sp)
@@ -177,6 +229,16 @@ func (m *Manager) Capabilities() []AdapterCapability {
 			})
 		}
 	}
+
+	m.mu.Lock()
+	if m.capsCacheTTL > 0 {
+		cached := make([]AdapterCapability, len(out))
+		copy(cached, out)
+		m.capsCache = cached
+		m.capsCacheSpecSig = sig
+		m.capsCachedAt = time.Now()
+	}
+	m.mu.Unlock()
 	return out
 }
 
@@ -229,6 +291,7 @@ func (m *Manager) readVaultLocked() VaultFile {
 }
 
 func (m *Manager) writeVaultLocked(v VaultFile) error {
+	m.invalidateLiveCacheLocked()
 	if m.vaultPath == "" {
 		return nil
 	}
@@ -248,7 +311,49 @@ func stableAccountID(adapter, user string) string {
 	return adapter + "-" + hex.EncodeToString(sum[:6])
 }
 
-func upsertAccount(list []Account, incoming Account) ([]Account, Account) {
+func timePtrEqual(a, b *time.Time) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return a.Equal(*b)
+}
+
+func jsonRawEqual(a, b json.RawMessage) bool {
+	ta := bytes.TrimSpace(a)
+	tb := bytes.TrimSpace(b)
+	if len(ta) == 0 && len(tb) == 0 {
+		return true
+	}
+	if bytes.Equal(ta, tb) {
+		return true
+	}
+	var ca, cb bytes.Buffer
+	if json.Compact(&ca, ta) == nil && json.Compact(&cb, tb) == nil {
+		return bytes.Equal(ca.Bytes(), cb.Bytes())
+	}
+	return false
+}
+
+func accountsSemanticallyEqual(a, b Account) bool {
+	return a.ID == b.ID &&
+		a.Adapter == b.Adapter &&
+		a.User == b.User &&
+		a.Email == b.Email &&
+		a.Alias == b.Alias &&
+		a.Plan == b.Plan &&
+		a.Source == b.Source &&
+		a.AuthKind == b.AuthKind &&
+		a.InPool == b.InPool &&
+		a.Lapsed == b.Lapsed &&
+		timePtrEqual(a.Until, b.Until) &&
+		jsonRawEqual(a.Auth, b.Auth) &&
+		jsonRawEqual(a.Profile, b.Profile)
+}
+
+func upsertAccount(list []Account, incoming Account) ([]Account, Account, bool) {
 	now := time.Now().UTC()
 	if incoming.ID == "" {
 		incoming.ID = stableAccountID(incoming.Adapter, incoming.User)
@@ -285,12 +390,15 @@ func upsertAccount(list []Account, incoming Account) ([]Account, Account) {
 			if len(incoming.Profile) == 0 {
 				incoming.Profile = existing.Profile
 			}
+			if accountsSemanticallyEqual(existing, incoming) {
+				return list, existing, false
+			}
 			list[i] = incoming
-			return list, list[i]
+			return list, list[i], true
 		}
 	}
 	list = append(list, incoming)
-	return list, incoming
+	return list, incoming, true
 }
 
 // syncLiveLocked discovers the host CLI's currently signed-in accounts across EVERY registered driver.
@@ -307,19 +415,43 @@ func (m *Manager) syncLiveLocked(ctx context.Context, v *VaultFile) (liveIDs map
 		}
 		v.Accounts = filtered
 	}
-	for _, sp := range clowderruntime.AllSpecs() {
+	specs := clowderruntime.AllSpecs()
+	type liveProbeResult struct {
+		adapter  string
+		found    []Account
+		activeID string
+	}
+	results := make([]liveProbeResult, len(specs))
+	var wg sync.WaitGroup
+	for i, sp := range specs {
 		drv, ok := m.Driver(sp.ID)
 		if !ok {
 			continue
 		}
-		found, activeID := drv.ReadLive(ctx, m)
-		for _, inc := range found {
-			var saved Account
-			v.Accounts, saved = upsertAccount(v.Accounts, inc)
-			if activeID != "" && (inc.ID == activeID || saved.ID == activeID) {
-				liveIDs[sp.ID] = saved.ID
+		wg.Add(1)
+		go func(idx int, adapter string, d AccountDriver) {
+			defer wg.Done()
+			found, activeID := d.ReadLive(ctx, m)
+			results[idx] = liveProbeResult{
+				adapter:  adapter,
+				found:    found,
+				activeID: activeID,
 			}
-			changed = true
+		}(i, sp.ID, drv)
+	}
+	wg.Wait()
+
+	for _, res := range results {
+		for _, inc := range res.found {
+			var saved Account
+			var mutated bool
+			v.Accounts, saved, mutated = upsertAccount(v.Accounts, inc)
+			if res.activeID != "" && (inc.ID == res.activeID || saved.ID == res.activeID) {
+				liveIDs[res.adapter] = saved.ID
+			}
+			if mutated {
+				changed = true
+			}
 		}
 	}
 	return liveIDs, changed
@@ -430,16 +562,53 @@ func (m *Manager) CheckAgentAccountReadiness(adapter, accountID string) AgentAcc
 	return AgentAccountReadiness{}
 }
 
-// List syncs live CLI accounts across all drivers and returns the secret-free snapshot.
+// List returns the secret-free snapshot, reusing the short-TTL live host discovery cache when fresh.
 func (m *Manager) List(ctx context.Context) ListSnapshot {
+	return m.list(ctx, false)
+}
+
+// ListFresh bypasses the short-TTL live host discovery and capability caches and rescans the host.
+func (m *Manager) ListFresh(ctx context.Context) ListSnapshot {
+	m.InvalidateCache()
+	return m.list(ctx, true)
+}
+
+func (m *Manager) list(ctx context.Context, forceRefresh bool) ListSnapshot {
+	specs := clowderruntime.AllSpecs()
+	sig := specSignature(specs)
+
 	m.mu.Lock()
 	v := m.readVaultLocked()
-	liveIDs, changed := m.syncLiveLocked(ctx, &v)
-	if m.seedProvidersFromHostLocked(&v) {
-		changed = true
-	}
-	if changed {
-		_ = m.writeVaultLocked(v)
+	var liveIDs map[string]string
+	useCached := !forceRefresh &&
+		m.liveSyncTTL > 0 &&
+		!m.liveSyncedAt.IsZero() &&
+		time.Since(m.liveSyncedAt) < m.liveSyncTTL &&
+		m.liveSyncSpecSig == sig &&
+		m.cachedLiveIDs != nil
+	if useCached {
+		liveIDs = make(map[string]string, len(m.cachedLiveIDs))
+		for k, val := range m.cachedLiveIDs {
+			liveIDs[k] = val
+		}
+	} else {
+		var changed bool
+		liveIDs, changed = m.syncLiveLocked(ctx, &v)
+		if m.seedProvidersFromHostLocked(&v) {
+			changed = true
+		}
+		if changed {
+			_ = m.writeVaultLocked(v)
+		}
+		if m.liveSyncTTL > 0 {
+			cached := make(map[string]string, len(liveIDs))
+			for k, val := range liveIDs {
+				cached[k] = val
+			}
+			m.cachedLiveIDs = cached
+			m.liveSyncSpecSig = sig
+			m.liveSyncedAt = time.Now()
+		}
 	}
 	quotasCopy := make(map[string]AccountQuota, len(m.quotas))
 	for k, q := range m.quotas {
@@ -478,12 +647,13 @@ func (m *Manager) List(ctx context.Context) ListSnapshot {
 	for k, val := range v.AutoSwitch {
 		autoCopy[k] = val
 	}
+	caps := m.Capabilities()
 	return ListSnapshot{
-		Adapters:          m.Capabilities(),
+		Adapters:          caps,
 		Accounts:          views,
 		Providers:         providerViews,
 		ProviderPresets:   BuiltinProviderPresets(),
-		ProviderTargets:   m.ProviderTargets(),
+		ProviderTargets:   m.providerTargetsFromCaps(caps),
 		AutoSwitch:        autoCopy,
 		MagpieAvailable:   magpieAvail,
 		MagpieImportCount: magpieCount,
@@ -776,7 +946,7 @@ func (m *Manager) saveImportedAccount(ctx context.Context, inc Account, alias st
 	v := m.readVaultLocked()
 	liveIDs, _ := m.syncLiveLocked(ctx, &v)
 	var saved Account
-	v.Accounts, saved = upsertAccount(v.Accounts, inc)
+	v.Accounts, saved, _ = upsertAccount(v.Accounts, inc)
 	if alias != "" {
 		for i := range v.Accounts {
 			if v.Accounts[i].ID == saved.ID {
@@ -881,7 +1051,7 @@ func (m *Manager) ImportFromMagpie(ctx context.Context) (ImportResult, error) {
 			continue
 		}
 		var saved Account
-		v.Accounts, saved = upsertAccount(v.Accounts, inc)
+		v.Accounts, saved, _ = upsertAccount(v.Accounts, inc)
 		res.Imported++
 		res.Names = append(res.Names, saved.DisplayAlias())
 	}
@@ -949,7 +1119,7 @@ func (m *Manager) ProbeQuota(ctx context.Context, id string) (AccountView, error
 
 // ProbeAll concurrently refreshes quota readings for all non-lapsed accounts.
 func (m *Manager) ProbeAll(ctx context.Context) ListSnapshot {
-	snap := m.List(ctx)
+	snap := m.ListFresh(ctx)
 	var wg sync.WaitGroup
 	for _, a := range snap.Accounts {
 		if a.Lapsed != "" {
@@ -1054,7 +1224,19 @@ func isQuotaExhausted(q AccountQuota, now time.Time) bool {
 func (m *Manager) BestCodexAuth(ctx context.Context) (accessToken, accountID, email string, ok bool) {
 	m.mu.Lock()
 	v := m.readVaultLocked()
-	liveIDs, _ := m.syncLiveLocked(ctx, &v)
+	var liveID string
+	if m.liveSyncTTL > 0 && !m.liveSyncedAt.IsZero() && time.Since(m.liveSyncedAt) < m.liveSyncTTL && m.cachedLiveIDs != nil {
+		liveID = m.cachedLiveIDs[AdapterCodex]
+	} else if drv, hasCodex := m.Driver(AdapterCodex); hasCodex {
+		found, activeID := drv.ReadLive(ctx, m)
+		for _, inc := range found {
+			var saved Account
+			v.Accounts, saved, _ = upsertAccount(v.Accounts, inc)
+			if activeID != "" && (inc.ID == activeID || saved.ID == activeID) {
+				liveID = saved.ID
+			}
+		}
+	}
 	m.mu.Unlock()
 
 	tryAcc := func(a Account) (string, string, string, bool) {
@@ -1068,7 +1250,6 @@ func (m *Manager) BestCodexAuth(ctx context.Context) (accessToken, accountID, em
 		return strings.TrimSpace(p.Tokens.AccessToken), strings.TrimSpace(id.AccountID), id.Email, true
 	}
 
-	liveID := liveIDs[AdapterCodex]
 	for _, a := range v.Accounts {
 		if a.ID == liveID {
 			if tok, aid, em, ok := tryAcc(a); ok {

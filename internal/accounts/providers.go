@@ -139,8 +139,11 @@ func allProviderTargetSyncers() map[string]providerTargetSyncer {
 // ProviderTargets returns the ordered list of CLIs (built-in + plugin) capable of receiving synced API providers,
 // derived directly from Manager.Capabilities() (which mirrors runtime.AllSpecs()).
 func (m *Manager) ProviderTargets() []APIProviderTarget {
+	return m.providerTargetsFromCaps(m.Capabilities())
+}
+
+func (m *Manager) providerTargetsFromCaps(caps []AdapterCapability) []APIProviderTarget {
 	syncers := allProviderTargetSyncers()
-	caps := m.Capabilities()
 	out := make([]APIProviderTarget, 0, len(syncers))
 	for _, cap := range caps {
 		if !cap.AcceptsAPIProviders {

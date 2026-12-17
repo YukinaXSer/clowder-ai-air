@@ -20,6 +20,7 @@ import {
   type IngressSource,
   type Project,
 } from "../lib/api";
+import { fetchCached, getCached, hasCached, setCached, VIEW_CACHE_KEYS } from "../lib/viewCache";
 import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
 import "./IngressSettingsTab.css";
 
@@ -121,8 +122,10 @@ function sameTargets(a: string[] = [], b: string[] = []): boolean {
 }
 
 export function IngressSettingsTab({ agents, projects, onClose }: IngressSettingsTabProps) {
-  const [sources, setSources] = useState<IngressSource[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [sources, setSources] = useState<IngressSource[]>(
+    () => getCached<IngressSource[]>(VIEW_CACHE_KEYS.ingressSources) ?? [],
+  );
+  const [loading, setLoading] = useState(() => !hasCached(VIEW_CACHE_KEYS.ingressSources));
   const [err, setErr] = useState("");
   const [savedNotice, setSavedNotice] = useState("");
 
@@ -147,11 +150,25 @@ export function IngressSettingsTab({ agents, projects, onClose }: IngressSetting
     [view, sources, selectedId],
   );
 
+  const updateSources = (updater: (prev: IngressSource[]) => IngressSource[]) => {
+    setSources((prev) => {
+      const next = updater(prev);
+      setCached(VIEW_CACHE_KEYS.ingressSources, next);
+      return next;
+    });
+  };
+
   const loadSources = async () => {
-    setLoading(true);
+    if (!hasCached(VIEW_CACHE_KEYS.ingressSources)) {
+      setLoading(true);
+    }
     setErr("");
     try {
-      setSources(await api.listIngressSources());
+      const list = await fetchCached(
+        VIEW_CACHE_KEYS.ingressSources,
+        () => api.listIngressSources(),
+      );
+      setSources(list);
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
     } finally {
@@ -272,7 +289,7 @@ export function IngressSettingsTab({ agents, projects, onClose }: IngressSetting
         hmacSecret: draft.hmacSecret.trim(),
         enabled: true,
       });
-      setSources((prev) => [...prev.filter((s) => s.id !== res.source.id), res.source]);
+      updateSources((prev) => [...prev.filter((s) => s.id !== res.source.id), res.source]);
       setFreshToken({ sourceId: res.source.id, token: res.token });
       setSelectedId(res.source.id);
       setDraft(draftFromSource(res.source));
@@ -309,7 +326,7 @@ export function IngressSettingsTab({ agents, projects, onClose }: IngressSetting
         payload.hmacSecret = draft.hmacSecret.trim();
       }
       const updated = await api.updateIngressSource(selectedSource.id, payload);
-      setSources((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+      updateSources((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
       setDraft(draftFromSource(updated));
       setSavedNotice("已保存");
       setTimeout(() => setSavedNotice((c) => (c === "已保存" ? "" : c)), 1800);
@@ -327,7 +344,7 @@ export function IngressSettingsTab({ agents, projects, onClose }: IngressSetting
     setErr("");
     try {
       const updated = await api.updateIngressSource(selectedSource.id, { enabled: nextEnabled });
-      setSources((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+      updateSources((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
     } catch (e) {
       setDraft((prev) => ({ ...prev, enabled: !nextEnabled }));
       setErr(e instanceof Error ? e.message : String(e));
@@ -340,7 +357,7 @@ export function IngressSettingsTab({ agents, projects, onClose }: IngressSetting
     try {
       const res = await api.rotateIngressSourceToken(src.id);
       setFreshToken({ sourceId: res.source.id, token: res.token });
-      setSources((prev) => prev.map((s) => (s.id === res.source.id ? res.source : s)));
+      updateSources((prev) => prev.map((s) => (s.id === res.source.id ? res.source : s)));
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
     }
@@ -351,7 +368,7 @@ export function IngressSettingsTab({ agents, projects, onClose }: IngressSetting
     try {
       await api.deleteIngressSource(src.id);
       if (freshToken?.sourceId === src.id) setFreshToken(null);
-      setSources((prev) => prev.filter((s) => s.id !== src.id));
+      updateSources((prev) => prev.filter((s) => s.id !== src.id));
       backToList();
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));

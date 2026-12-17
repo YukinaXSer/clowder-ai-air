@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -413,5 +414,95 @@ func TestGrokAndKimiAccountProbeQuota(t *testing.T) {
 	}
 	if len(kv.Quota.Windows) != 1 || kv.Quota.Windows[0].SpanSeconds != 5*3600 || kv.Quota.Windows[0].ResetsAt == nil {
 		t.Fatalf("expected kimi account quota with SpanSeconds and ResetsAt, got %+v", kv.Quota)
+	}
+}
+
+func TestListCachesLiveSyncSkipsUnchangedVaultWritesAndBestCodexAuthIsTargeted(t *testing.T) {
+	ctx := context.Background()
+	m, codexHome, _, _ := newIsolatedTestManager(t)
+
+	// Count any external command invocations (e.g. macOS security keychain probes).
+	var cmdCalls atomic.Int32
+	m.allowKeychain = true
+	m.runCmdFn = func(ctx context.Context, dir string, env []string, name string, args ...string) ([]byte, []byte, error) {
+		cmdCalls.Add(1)
+		return nil, nil, os.ErrNotExist
+	}
+
+	authA := makeCodexAuthJSON("cache-a@example.com", "pro", "acct-ca", "tok-ca", "ref-ca")
+	if err := os.WriteFile(filepath.Join(codexHome, "auth.json"), authA, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Cold List discovers account A and writes vault once.
+	snap1 := m.List(ctx)
+	if len(snap1.Accounts) != 1 || snap1.Accounts[0].Email != "cache-a@example.com" {
+		t.Fatalf("expected 1 codex account, got %+v", snap1.Accounts)
+	}
+	if _, err := os.Stat(m.vaultPath); err != nil {
+		t.Fatalf("expected vault file written: %v", err)
+	}
+	// Backdate vault mtime so any subsequent unnecessary rewrite is immediately detectable.
+	past := time.Now().Add(-10 * time.Second).Truncate(time.Second)
+	if err := os.Chtimes(m.vaultPath, past, past); err != nil {
+		t.Fatal(err)
+	}
+	callsAfterCold := cmdCalls.Load()
+
+	// 2. Warm List within TTL reuses cached live sync without invoking commands or rewriting vault.
+	snap2 := m.List(ctx)
+	if len(snap2.Accounts) != 1 || !snap2.Accounts[0].Active {
+		t.Fatalf("expected cached active account, got %+v", snap2.Accounts)
+	}
+	if got := cmdCalls.Load(); got != callsAfterCold {
+		t.Fatalf("expected warm List to skip live probes, got %d extra cmd calls", got-callsAfterCold)
+	}
+	fi2, _ := os.Stat(m.vaultPath)
+	if !fi2.ModTime().Equal(past) {
+		t.Fatalf("warm List unexpectedly rewrote vault file (mtime %v != %v)", fi2.ModTime(), past)
+	}
+
+	// 3. Even after TTL expiry, rescanning unchanged host credentials must NOT rewrite accounts.json.
+	m.mu.Lock()
+	m.liveSyncedAt = time.Now().Add(-time.Minute)
+	m.mu.Unlock()
+	snap3 := m.List(ctx)
+	if len(snap3.Accounts) != 1 || snap3.Accounts[0].Email != "cache-a@example.com" {
+		t.Fatalf("unexpected accounts after TTL rescan: %+v", snap3.Accounts)
+	}
+	fi3, _ := os.Stat(m.vaultPath)
+	if !fi3.ModTime().Equal(past) {
+		t.Fatalf("unchanged rescan unexpectedly rewrote vault file (mtime %v != %v)", fi3.ModTime(), past)
+	}
+
+	// 4. BestCodexAuth on cold live cache must ONLY inspect Codex (zero Claude/Antigravity keychain calls).
+	m.mu.Lock()
+	m.liveSyncedAt = time.Time{}
+	m.cachedLiveIDs = nil
+	m.mu.Unlock()
+	callsBeforeBest := cmdCalls.Load()
+	tok, aid, email, ok := m.BestCodexAuth(ctx)
+	if !ok || tok != "tok-ca" || aid != "acct-ca" || email != "cache-a@example.com" {
+		t.Fatalf("BestCodexAuth mismatch: ok=%v tok=%q aid=%q email=%q", ok, tok, aid, email)
+	}
+	if got := cmdCalls.Load(); got != callsBeforeBest {
+		t.Fatalf("BestCodexAuth triggered %d unexpected non-Codex command probes", got-callsBeforeBest)
+	}
+
+	// 5. ListFresh bypasses TTL and immediately picks up a new host credential written directly to disk.
+	_ = m.List(ctx) // warm cache again
+	authB := makeCodexAuthJSON("cache-b@example.com", "team", "acct-cb", "tok-cb", "ref-cb")
+	if err := os.WriteFile(filepath.Join(codexHome, "auth.json"), authB, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fresh := m.ListFresh(ctx)
+	foundB := false
+	for _, a := range fresh.Accounts {
+		if a.Email == "cache-b@example.com" && a.Active {
+			foundB = true
+		}
+	}
+	if !foundB {
+		t.Fatalf("expected ListFresh to immediately discover active cache-b@example.com, got %+v", fresh.Accounts)
 	}
 }

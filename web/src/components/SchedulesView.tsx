@@ -20,6 +20,7 @@ import {
   type Topic,
 } from "../lib/api";
 import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
+import { getCached, setCached, VIEW_CACHE_KEYS } from "../lib/viewCache";
 import "./SchedulesView.css";
 
 interface SchedulesViewProps {
@@ -238,11 +239,21 @@ export function SchedulesView({
       setRuns([]);
       return;
     }
+    const cacheKey = `${VIEW_CACHE_KEYS.scheduleRunsPrefix}${id}`;
+    const hit = getCached<ScheduleRunSummary[]>(cacheKey);
+    if (hit) {
+      setRuns(hit);
+    }
     try {
       const res = await api.listScheduleRuns(id);
-      setRuns(res.runs ?? []);
+      const next = res.runs ?? [];
+      setCached(cacheKey, next, {
+        bucketPrefix: VIEW_CACHE_KEYS.scheduleRunsPrefix,
+        maxBucketEntries: 24,
+      });
+      setRuns(next);
     } catch {
-      setRuns([]);
+      if (!hit) setRuns([]);
     }
   }, []);
 

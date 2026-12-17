@@ -22,6 +22,7 @@ import {
   subscribeAppUpdateState,
 } from "../lib/appUpdate";
 import { api, type TopicAutoArchiveStatus, type UIStyle } from "../lib/api";
+import { fetchCached, getCached, setCached, VIEW_CACHE_KEYS } from "../lib/viewCache";
 import {
   getDesktopBridgeInfo,
   getDesktopPlatform,
@@ -120,13 +121,19 @@ export function GeneralSettingsTab({
   const [testSent, setTestSent] = useState(false);
   const [testRingKey, setTestRingKey] = useState(0);
   const testSentTimerRef = useRef<number | null>(null);
-  const [autoArchive, setAutoArchive] = useState<TopicAutoArchiveStatus>({
-    enabled: true,
-    days: 120,
-    eligibleCount: 0,
-  });
-  const [autoArchiveLoaded, setAutoArchiveLoaded] = useState(false);
-  const [autoArchiveDaysDraft, setAutoArchiveDaysDraft] = useState("120");
+  const cachedAutoArchive = getCached<TopicAutoArchiveStatus>(VIEW_CACHE_KEYS.autoArchive);
+  const [autoArchive, setAutoArchive] = useState<TopicAutoArchiveStatus>(
+    () =>
+      cachedAutoArchive ?? {
+        enabled: true,
+        days: 120,
+        eligibleCount: 0,
+      },
+  );
+  const [autoArchiveLoaded, setAutoArchiveLoaded] = useState(Boolean(cachedAutoArchive));
+  const [autoArchiveDaysDraft, setAutoArchiveDaysDraft] = useState(() =>
+    String(cachedAutoArchive?.days ?? 120),
+  );
   const [autoArchiveSaving, setAutoArchiveSaving] = useState(false);
   const [autoArchiveRunning, setAutoArchiveRunning] = useState(false);
   const [autoArchiveFeedback, setAutoArchiveFeedback] = useState("");
@@ -163,8 +170,7 @@ export function GeneralSettingsTab({
 
   useEffect(() => {
     let cancelled = false;
-    void api
-      .getTopicAutoArchive()
+    void fetchCached(VIEW_CACHE_KEYS.autoArchive, () => api.getTopicAutoArchive())
       .then((res) => {
         if (cancelled) return;
         setAutoArchive(res);
@@ -188,6 +194,7 @@ export function GeneralSettingsTab({
         enabled: next.enabled,
         days: clampedDays,
       });
+      setCached(VIEW_CACHE_KEYS.autoArchive, saved);
       setAutoArchive(saved);
       setAutoArchiveDaysDraft(String(saved.days));
     } catch (err) {
@@ -213,7 +220,11 @@ export function GeneralSettingsTab({
     setAutoArchiveFeedback("");
     try {
       const res = await api.runTopicAutoArchive();
-      setAutoArchive((prev) => ({ ...prev, eligibleCount: res.eligibleCount }));
+      setAutoArchive((prev) => {
+        const next = { ...prev, eligibleCount: res.eligibleCount };
+        setCached(VIEW_CACHE_KEYS.autoArchive, next);
+        return next;
+      });
       setAutoArchiveFeedback(
         res.archivedCount > 0
           ? `已归档 ${res.archivedCount} 个闲置话题（可在搜索「已归档」查看）`

@@ -78,7 +78,13 @@ func (s *Server) handleListAccounts(w http.ResponseWriter, r *http.Request) {
 	if mgr == nil {
 		return
 	}
-	snap := mgr.List(r.Context())
+	q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("refresh")))
+	var snap accounts.ListSnapshot
+	if q == "1" || q == "true" {
+		snap = mgr.ListFresh(r.Context())
+	} else {
+		snap = mgr.List(r.Context())
+	}
 	writeJSON(w, http.StatusOK, snap)
 }
 

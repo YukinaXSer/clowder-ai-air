@@ -79,7 +79,7 @@ func (s *Server) cachedDetectedBrowsers() []browser.BrowserInfo {
 	}
 	s.detectedBrowsersMu.Lock()
 	defer s.detectedBrowsersMu.Unlock()
-	if time.Since(s.detectedBrowsersAt) < 3*time.Second && s.detectedBrowsersCache != nil {
+	if time.Since(s.detectedBrowsersAt) < 30*time.Second && s.detectedBrowsersCache != nil {
 		out := make([]browser.BrowserInfo, len(s.detectedBrowsersCache))
 		copy(out, s.detectedBrowsersCache)
 		return out

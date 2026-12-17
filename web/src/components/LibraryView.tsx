@@ -37,6 +37,7 @@ import {
   type WebSearchStatus,
 } from "../lib/api";
 import { isImeComposing } from "../lib/ime";
+import { fetchCached, getCached, setCached, VIEW_CACHE_KEYS } from "../lib/viewCache";
 import {
   AgentBrandIcon,
   AgentHandChips,
@@ -112,16 +113,25 @@ function firstContentLine(text: string): string {
 }
 
 export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewProps) {
+  const cachedView = getCached<LibraryViewData>(VIEW_CACHE_KEYS.library) ?? null;
+  const cachedBrowserStatus = getCached<BrowserStatus>(VIEW_CACHE_KEYS.browserStatus) ?? null;
+  const cachedWebSearchStatus = getCached<WebSearchStatus>(VIEW_CACHE_KEYS.webSearchStatus) ?? null;
   const [tab, setTab] = useState<LibraryTab>("instructions");
-  const [data, setData] = useState<LibraryViewData | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [data, setData] = useState<LibraryViewData | null>(cachedView);
+  const [loading, setLoading] = useState(!cachedView);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ kind: "ok" | "warn" | "err"; text: string } | null>(null);
 
   // Instructions state
   const [openSetId, setOpenSetId] = useState<string | null>(null);
   const [openAgentKey, setOpenAgentKey] = useState<string | null>(null);
-  const [setDrafts, setSetDrafts] = useState<Record<string, { name: string; text: string }>>({});
+  const [setDrafts, setSetDrafts] = useState<Record<string, { name: string; text: string }>>(() => {
+    const init: Record<string, { name: string; text: string }> = {};
+    for (const s of cachedView?.instrSets ?? []) {
+      init[s.id] = { name: s.name, text: s.text };
+    }
+    return init;
+  });
   const [addingSet, setAddingSet] = useState(false);
   const [newSetName, setNewSetName] = useState("");
   const [confirmRemoveSetId, setConfirmRemoveSetId] = useState<string | null>(null);
@@ -151,7 +161,13 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
   // Projects state
   const [openProjectDir, setOpenProjectDir] = useState<string | null>(null);
   const [projPathInput, setProjPathInput] = useState("");
-  const [projInstrDrafts, setProjInstrDrafts] = useState<Record<string, string>>({});
+  const [projInstrDrafts, setProjInstrDrafts] = useState<Record<string, string>>(() => {
+    const init: Record<string, string> = {};
+    for (const p of cachedView?.projects ?? []) {
+      init[p.dir] = p.instr;
+    }
+    return init;
+  });
 
   // Magpie import modal
   const [magpieModal, setMagpieModal] = useState<{
@@ -160,10 +176,14 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
   } | null>(null);
 
   // Built-in Clowder Browser MCP status, config & install/uninstall modals
-  const [browserStatus, setBrowserStatus] = useState<BrowserStatus | null>(null);
+  const [browserStatus, setBrowserStatus] = useState<BrowserStatus | null>(cachedBrowserStatus);
   const [browserOpen, setBrowserOpen] = useState(false);
-  const [idleMinDraft, setIdleMinDraft] = useState("3");
-  const [maxTabsDraft, setMaxTabsDraft] = useState("6");
+  const [idleMinDraft, setIdleMinDraft] = useState(() =>
+    String(Math.round((cachedBrowserStatus?.config?.idleTimeoutSec ?? 180) / 60)),
+  );
+  const [maxTabsDraft, setMaxTabsDraft] = useState(() =>
+    String(cachedBrowserStatus?.config?.maxTabsPerSession ?? 6),
+  );
   const [browserGuideOpen, setBrowserGuideOpen] = useState(false);
   const [browserOpenResult, setBrowserOpenResult] = useState<BrowserOpenResult | null>(null);
   const [selectedBrowserId, setSelectedBrowserId] = useState("");
@@ -174,16 +194,29 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
   } | null>(null);
 
   // Built-in Clowder Web Search MCP status & Master-Detail config modal
-  const [webSearchStatus, setWebSearchStatus] = useState<WebSearchStatus | null>(null);
+  const [webSearchStatus, setWebSearchStatus] = useState<WebSearchStatus | null>(
+    cachedWebSearchStatus,
+  );
   const [webSearchOpen, setWebSearchOpen] = useState(false);
-  const [webSearchDraft, setWebSearchDraft] = useState<WebSearchConfig>({
-    defaultCount: 5,
-    codexEnabled: true,
-    contextDevEnabled: true,
-    youFreeEnabled: true,
-    apis: [],
-    order: ["codex", "context", "you"],
-  });
+  const [webSearchDraft, setWebSearchDraft] = useState<WebSearchConfig>(() =>
+    cachedWebSearchStatus?.config
+      ? {
+          defaultCount: cachedWebSearchStatus.config.defaultCount || 5,
+          codexEnabled: cachedWebSearchStatus.config.codexEnabled,
+          contextDevEnabled: cachedWebSearchStatus.config.contextDevEnabled,
+          youFreeEnabled: cachedWebSearchStatus.config.youFreeEnabled,
+          apis: cachedWebSearchStatus.config.apis ?? [],
+          order: cachedWebSearchStatus.config.order,
+        }
+      : {
+          defaultCount: 5,
+          codexEnabled: true,
+          contextDevEnabled: true,
+          youFreeEnabled: true,
+          apis: [],
+          order: ["codex", "context", "you"],
+        },
+  );
   const [webSearchSaving, setWebSearchSaving] = useState(false);
 
   const applyView = useCallback(
@@ -202,6 +235,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
           servers: p.servers ?? {},
         })),
       };
+      setCached(VIEW_CACHE_KEYS.library, normalized);
       setData(normalized);
       const total = normalized.instrSets.length + normalized.skills.length + normalized.mcp.length;
       onSummaryChange?.(total);
@@ -228,9 +262,11 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
   );
 
   const load = useCallback(async () => {
-    setLoading(true);
+    if (!getCached<LibraryViewData>(VIEW_CACHE_KEYS.library)) {
+      setLoading(true);
+    }
     try {
-      const v = await api.getLibrary();
+      const v = await fetchCached(VIEW_CACHE_KEYS.library, () => api.getLibrary());
       applyView(v);
     } catch (e) {
       setNotice({ kind: "err", text: e instanceof Error ? e.message : String(e) });
@@ -245,7 +281,10 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
 
   const refreshBrowserStatus = useCallback(async (syncDrafts = false) => {
     try {
-      const st = await api.getBrowserStatus();
+      const st = await fetchCached(
+        VIEW_CACHE_KEYS.browserStatus,
+        () => api.getBrowserStatus(),
+      );
       setBrowserStatus(st);
       if (syncDrafts) {
         setIdleMinDraft(String(Math.round((st.config?.idleTimeoutSec ?? 180) / 60)));
@@ -258,7 +297,10 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
 
   const refreshWebSearchStatus = useCallback(async (syncDraft = false) => {
     try {
-      const st = await api.getWebSearchStatus();
+      const st = await fetchCached(
+        VIEW_CACHE_KEYS.webSearchStatus,
+        () => api.getWebSearchStatus(),
+      );
       setWebSearchStatus(st);
       if (syncDraft && st.config) {
         setWebSearchDraft({
@@ -274,6 +316,18 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
       // ignore transient status poll error
     }
   }, []);
+
+  useEffect(() => {
+    if (browserStatus) {
+      setCached(VIEW_CACHE_KEYS.browserStatus, browserStatus);
+    }
+  }, [browserStatus]);
+
+  useEffect(() => {
+    if (webSearchStatus) {
+      setCached(VIEW_CACHE_KEYS.webSearchStatus, webSearchStatus);
+    }
+  }, [webSearchStatus]);
 
   useEffect(() => {
     if (tab !== "mcp" && !browserGuideOpen) return;

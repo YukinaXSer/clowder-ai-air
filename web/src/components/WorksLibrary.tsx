@@ -88,9 +88,11 @@ export function WorksLibrary({
   }, [works, kindFilter, projectFilter, query]);
 
   if (activeWorkId) {
+    const initialWork = works.find((w) => w.id === activeWorkId) ?? null;
     return (
       <WorkPreviewSurface
         workId={activeWorkId}
+        initialWork={initialWork}
         initialVersion={activeWorkVersion}
         agents={agents}
         onBack={() => onSelectWork(null, null)}

@@ -20,6 +20,14 @@ import {
   type WorkVersion,
 } from "../lib/api";
 import { isImeComposing } from "../lib/ime";
+import {
+  deleteCached,
+  deleteCachedByPrefix,
+  fetchCached,
+  getCached,
+  setCached,
+  VIEW_CACHE_KEYS,
+} from "../lib/viewCache";
 import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
 import { ImageLightbox } from "./markdown/FilePreviewModal";
 import { MarkdownContent } from "./markdown/MarkdownContent";
@@ -70,6 +78,7 @@ function isPDFVersion(v: WorkVersion): boolean {
 
 interface WorkPreviewSurfaceProps {
   workId: string;
+  initialWork?: Work | null;
   initialVersion?: number | null;
   agents: Agent[];
   onBack: () => void;
@@ -79,8 +88,17 @@ interface WorkPreviewSurfaceProps {
   onWorkDeleted: (workId: string) => void;
 }
 
+function workDetailCacheKey(workId: string): string {
+  return `${VIEW_CACHE_KEYS.workDetailPrefix}${workId}`;
+}
+
+function workTextCacheKey(workId: string, version: number): string {
+  return `${VIEW_CACHE_KEYS.workTextPrefix}${workId}:v${version}`;
+}
+
 export function WorkPreviewSurface({
   workId,
+  initialWork = null,
   initialVersion,
   agents,
   onBack,
@@ -89,11 +107,14 @@ export function WorkPreviewSurface({
   onWorkUpdated,
   onWorkDeleted,
 }: WorkPreviewSurfaceProps) {
-  const [work, setWork] = useState<Work | null>(null);
-  const [loading, setLoading] = useState(true);
+  const seedWork = getCached<Work>(workDetailCacheKey(workId)) ?? initialWork ?? null;
+  const [work, setWork] = useState<Work | null>(seedWork);
+  const [loading, setLoading] = useState(!seedWork);
   const [error, setError] = useState<string | null>(null);
-  const [selectedVersion, setSelectedVersion] = useState<number | null>(initialVersion ?? null);
-  const [titleDraft, setTitleDraft] = useState("");
+  const [selectedVersion, setSelectedVersion] = useState<number | null>(
+    initialVersion ?? seedWork?.latestVersion ?? null,
+  );
+  const [titleDraft, setTitleDraft] = useState(seedWork?.title ?? "");
   const [htmlMode, setHtmlMode] = useState<"preview" | "source">("preview");
   const [textContent, setTextContent] = useState<string | null>(null);
   const [textLoading, setTextLoading] = useState(false);
@@ -104,13 +125,27 @@ export function WorkPreviewSurface({
 
   useEffect(() => {
     let cancelled = false;
-    setLoading(true);
+    const cached = getCached<Work>(workDetailCacheKey(workId)) ?? initialWork ?? null;
+    if (cached) {
+      setWork(cached);
+      setTitleDraft(cached.title);
+      setSelectedVersion(
+        initialVersion && cached.versions?.some((v) => v.version === initialVersion)
+          ? initialVersion
+          : cached.latestVersion,
+      );
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
     setError(null);
     setConfirmDelete(false);
     setHtmlMode("preview");
     setImageZoomOpen(false);
-    void api
-      .getWork(workId)
+    void fetchCached(workDetailCacheKey(workId), () => api.getWork(workId), {
+      bucketPrefix: VIEW_CACHE_KEYS.workDetailPrefix,
+      maxBucketEntries: 24,
+    })
       .then((res) => {
         if (cancelled) return;
         setWork(res);
@@ -133,7 +168,7 @@ export function WorkPreviewSurface({
     return () => {
       cancelled = true;
     };
-  }, [workId, initialVersion]);
+  }, [workId, initialVersion, initialWork]);
 
   const versions = work?.versions ?? (work?.latest ? [work.latest] : []);
   const activeVer: WorkVersion | null = useMemo(() => {
@@ -158,6 +193,13 @@ export function WorkPreviewSurface({
       return;
     }
     let cancelled = false;
+    const textKey = workTextCacheKey(work.id, activeVer.version);
+    const cachedText = getCached<string>(textKey);
+    if (cachedText !== undefined) {
+      setTextContent(cachedText);
+      setTextLoading(false);
+      return;
+    }
     setTextLoading(true);
     const url = workVersionRawUrl(work.id, activeVer.version);
     void fetch(url)
@@ -166,6 +208,10 @@ export function WorkPreviewSurface({
         return res.text();
       })
       .then((txt) => {
+        setCached(textKey, txt, {
+          bucketPrefix: VIEW_CACHE_KEYS.workTextPrefix,
+          maxBucketEntries: 24,
+        });
         if (!cancelled) setTextContent(txt);
       })
       .catch((e) => {
@@ -188,6 +234,10 @@ export function WorkPreviewSurface({
     }
     try {
       const updated = await api.updateWorkTitle(work.id, next);
+      setCached(workDetailCacheKey(work.id), updated, {
+        bucketPrefix: VIEW_CACHE_KEYS.workDetailPrefix,
+        maxBucketEntries: 24,
+      });
       setWork(updated);
       setTitleDraft(updated.title);
       onWorkUpdated(updated);
@@ -204,6 +254,8 @@ export function WorkPreviewSurface({
     }
     try {
       await api.deleteWork(work.id);
+      deleteCached(workDetailCacheKey(work.id));
+      deleteCachedByPrefix(`${VIEW_CACHE_KEYS.workTextPrefix}${work.id}:`);
       onWorkDeleted(work.id);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));

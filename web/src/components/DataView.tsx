@@ -22,6 +22,7 @@ import {
   type CommonsRowDetail,
   type CommonsRowsPage,
 } from "../lib/api";
+import { fetchCached, getCached, setCached, VIEW_CACHE_KEYS } from "../lib/viewCache";
 import {
   classifyDrawerFields,
   formatBytes,
@@ -229,13 +230,28 @@ function renderStructuredObject(obj: Record<string, unknown>) {
   );
 }
 
+function commonsRowsCacheKey(
+  tableName: string,
+  q: string,
+  sort: string,
+  dir: string,
+  offset: number,
+): string {
+  return `${VIEW_CACHE_KEYS.commonsRowsPrefix}${tableName}|${q}|${sort}|${dir}|${offset}`;
+}
+
 export function DataView({
   refreshRevision,
   justUpdated,
   onTableCountChange,
 }: DataViewProps) {
-  const [overview, setOverview] = useState<CommonsOverview | null>(null);
-  const [overviewLoading, setOverviewLoading] = useState(true);
+  const cachedOverview = getCached<CommonsOverview>(VIEW_CACHE_KEYS.commonsOverview) ?? null;
+  const initialTable = cachedOverview?.tables[0]?.name ?? "";
+  const initialRows = initialTable
+    ? getCached<CommonsRowsPage>(commonsRowsCacheKey(initialTable, "", "", "asc", 0)) ?? null
+    : null;
+  const [overview, setOverview] = useState<CommonsOverview | null>(cachedOverview);
+  const [overviewLoading, setOverviewLoading] = useState(!cachedOverview);
   const [overviewErr, setOverviewErr] = useState<string | null>(null);
 
   const [railOpen, setRailOpen] = useState<boolean>(() => readStoredBool(RAIL_STORAGE_KEY, true));
@@ -244,7 +260,7 @@ export function DataView({
   const [colsMenuOpen, setColsMenuOpen] = useState(false);
   const [visibleColsByTable, setVisibleColsByTable] = useState<Record<string, Set<string>>>({});
 
-  const [selectedTable, setSelectedTable] = useState<string>("");
+  const [selectedTable, setSelectedTable] = useState<string>(initialTable);
   const [tableFilter, setTableFilter] = useState("");
   const [mode, setMode] = useState<"data" | "schema">("data");
 
@@ -254,7 +270,7 @@ export function DataView({
   const [sortDir, setSortDir] = useState<"asc" | "desc">("asc");
   const [offset, setOffset] = useState(0);
 
-  const [rowsPage, setRowsPage] = useState<CommonsRowsPage | null>(null);
+  const [rowsPage, setRowsPage] = useState<CommonsRowsPage | null>(initialRows);
   const [rowsLoading, setRowsLoading] = useState(false);
   const [rowsErr, setRowsErr] = useState<string | null>(null);
 
@@ -353,9 +369,13 @@ export function DataView({
 
   const loadOverview = useCallback(
     async (silent = false) => {
-      if (!silent) setOverviewLoading(true);
+      const hasHit = Boolean(getCached<CommonsOverview>(VIEW_CACHE_KEYS.commonsOverview));
+      if (!silent && !hasHit) setOverviewLoading(true);
       try {
-        const res = await api.getCommonsOverview();
+        const res = await fetchCached(
+          VIEW_CACHE_KEYS.commonsOverview,
+          () => api.getCommonsOverview(),
+        );
         setOverview(res);
         setOverviewErr(null);
         onTableCountChange?.(res.tables.length);
@@ -379,7 +399,20 @@ export function DataView({
         return;
       }
       const seq = ++rowsReqSeqRef.current;
-      if (!silent) setRowsLoading(true);
+      const cacheKey = commonsRowsCacheKey(
+        tableName,
+        debouncedQuery,
+        sortCol,
+        sortCol ? sortDir : "asc",
+        offset,
+      );
+      const hit = getCached<CommonsRowsPage>(cacheKey);
+      if (hit) {
+        setRowsPage(hit);
+        setRowsErr(null);
+      } else if (!silent) {
+        setRowsLoading(true);
+      }
       try {
         const page = await api.getCommonsTableRows(tableName, {
           q: debouncedQuery || undefined,
@@ -387,6 +420,10 @@ export function DataView({
           dir: sortCol ? sortDir : undefined,
           limit: PAGE_SIZE,
           offset,
+        });
+        setCached(cacheKey, page, {
+          bucketPrefix: VIEW_CACHE_KEYS.commonsRowsPrefix,
+          maxBucketEntries: 24,
         });
         if (seq !== rowsReqSeqRef.current) return;
         setRowsPage(page);

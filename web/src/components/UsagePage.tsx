@@ -27,6 +27,7 @@ import {
   type UsageSummaryResponse,
 } from "../lib/api";
 import { computeQuotaPace } from "../lib/quotaPace";
+import { fetchCached, getCached, setCached, VIEW_CACHE_KEYS } from "../lib/viewCache";
 import { QuotaBar, type QuotaBarTone } from "./QuotaBar";
 import "./UsagePage.css";
 import "./UsageQuotas.css";
@@ -159,14 +160,35 @@ interface UsagePageProps {
   onJumpToTopic: (topicId: string, msgId?: string) => void;
 }
 
-// Keep the latest usage snapshots in module memory so reopening the Usage view
-// renders immediately with zero flicker while the server serves/refreshes fresh data.
-let cachedQuotasSnapshot: UsageQuotasResponse | null = null;
-const cachedSummaryByKey = new Map<string, UsageSummaryResponse>();
-let cachedUsageSettings: UsageSettings | null = null;
-
 function summaryCacheKey(params: { period?: string; from?: string; to?: string; tz?: string }): string {
-  return `${params.period ?? ""}|${params.from ?? ""}|${params.to ?? ""}|${params.tz ?? ""}`;
+  return `${VIEW_CACHE_KEYS.usageSummaryPrefix}${params.period ?? ""}|${params.from ?? ""}|${params.to ?? ""}|${params.tz ?? ""}`;
+}
+
+function ledgerCacheKey(params: {
+  period?: string;
+  from?: string;
+  to?: string;
+  tz?: string;
+  agentId?: string;
+  model?: string;
+  projectId?: string;
+  status?: string;
+  day?: string;
+  q?: string;
+  splitBy?: string;
+  offset: number;
+}): string {
+  return `${VIEW_CACHE_KEYS.usageLedgerPrefix}${params.period ?? ""}|${params.from ?? ""}|${params.to ?? ""}|${params.tz ?? ""}|${params.agentId ?? ""}|${params.model ?? ""}|${params.projectId ?? ""}|${params.status ?? ""}|${params.day ?? ""}|${params.q ?? ""}|${params.splitBy ?? ""}|${params.offset}`;
+}
+
+function heatmapCacheKey(params: {
+  tz?: string;
+  agentId?: string;
+  model?: string;
+  projectId?: string;
+  status?: string;
+}): string {
+  return `${VIEW_CACHE_KEYS.usageHeatmapPrefix}${params.tz ?? ""}|${params.agentId ?? ""}|${params.model ?? ""}|${params.projectId ?? ""}|${params.status ?? ""}`;
 }
 
 export function UsagePage({ onJumpToTopic }: UsagePageProps) {
@@ -186,12 +208,13 @@ export function UsagePage({ onJumpToTopic }: UsagePageProps) {
     }
     return { period, tz };
   }, [period, customFrom, customTo, tz]);
-  const initialSummary = cachedSummaryByKey.get(summaryCacheKey(rangeParams)) ?? null;
+  const initialSummary = getCached<UsageSummaryResponse>(summaryCacheKey(rangeParams)) ?? null;
+  const initialQuotas = getCached<UsageQuotasResponse>(VIEW_CACHE_KEYS.usageQuotas) ?? null;
 
   const [summary, setSummary] = useState<UsageSummaryResponse | null>(initialSummary);
   const [summaryLoading, setSummaryLoading] = useState(!initialSummary);
-  const [quotas, setQuotas] = useState<UsageQuotasResponse | null>(() => cachedQuotasSnapshot);
-  const [quotasInitialLoading, setQuotasInitialLoading] = useState(!cachedQuotasSnapshot);
+  const [quotas, setQuotas] = useState<UsageQuotasResponse | null>(initialQuotas);
+  const [quotasInitialLoading, setQuotasInitialLoading] = useState(!initialQuotas);
   const [refreshingAllQuotas, setRefreshingAllQuotas] = useState(false);
   const [refreshingProviders, setRefreshingProviders] = useState<Record<string, boolean>>({});
   const [quotaShowRemaining, setQuotaShowRemaining] = useState<boolean>(true);
@@ -200,7 +223,7 @@ export function UsagePage({ onJumpToTopic }: UsagePageProps) {
 
   const [settings, setSettings] = useState<UsageSettings>(
     () =>
-      cachedUsageSettings ?? {
+      getCached<UsageSettings>(VIEW_CACHE_KEYS.usageSettings) ?? {
         currency: "USD",
         usdToCny: 7.25,
         customPrices: {},
@@ -213,9 +236,16 @@ export function UsagePage({ onJumpToTopic }: UsagePageProps) {
   const [editingModel, setEditingModel] = useState<UsageModelGroup | null>(null);
 
   // Requests (Ledger) state
-  const [ledger, setLedger] = useState<UsageLedgerResponse | null>(null);
+  const [ledger, setLedger] = useState<UsageLedgerResponse | null>(
+    () =>
+      getCached<UsageLedgerResponse>(
+        ledgerCacheKey({ ...rangeParams, splitBy: "model", offset: 0 }),
+      ) ?? null,
+  );
   const [ledgerLoading, setLedgerLoading] = useState(false);
-  const [heatmap, setHeatmap] = useState<UsageHeatmapResponse | null>(null);
+  const [heatmap, setHeatmap] = useState<UsageHeatmapResponse | null>(
+    () => getCached<UsageHeatmapResponse>(heatmapCacheKey({ tz })) ?? null,
+  );
   const [heatMetric, setHeatMetric] = useState<HeatMetric>("tokens");
   const [trendMetric, setTrendMetric] = useState<TrendMetric>("tokens");
   const [trendStyle, setTrendStyle] = useState<TrendStyle>("bars");
@@ -235,8 +265,7 @@ export function UsagePage({ onJumpToTopic }: UsagePageProps) {
 
   const loadSettings = useCallback(async () => {
     try {
-      const cfg = await api.getUsageSettings();
-      cachedUsageSettings = cfg;
+      const cfg = await fetchCached(VIEW_CACHE_KEYS.usageSettings, () => api.getUsageSettings());
       setSettings(cfg);
     } catch {
       // ignore
@@ -245,15 +274,17 @@ export function UsagePage({ onJumpToTopic }: UsagePageProps) {
 
   const loadSummary = useCallback(async () => {
     const cacheKey = summaryCacheKey(rangeParams);
-    const hit = cachedSummaryByKey.get(cacheKey);
+    const hit = getCached<UsageSummaryResponse>(cacheKey);
     if (hit) {
       setSummary(hit);
     } else {
       setSummaryLoading(true);
     }
     try {
-      const res = await api.getUsageSummary(rangeParams);
-      cachedSummaryByKey.set(cacheKey, res);
+      const res = await fetchCached(cacheKey, () => api.getUsageSummary(rangeParams), {
+        bucketPrefix: VIEW_CACHE_KEYS.usageSummaryPrefix,
+        maxBucketEntries: 12,
+      });
       setSummary(res);
     } finally {
       setSummaryLoading(false);
@@ -268,14 +299,17 @@ export function UsagePage({ onJumpToTopic }: UsagePageProps) {
       } else {
         setRefreshingAllQuotas(true);
       }
-    } else if (!cachedQuotasSnapshot) {
+    } else if (!getCached<UsageQuotasResponse>(VIEW_CACHE_KEYS.usageQuotas)) {
       setQuotasInitialLoading(true);
     }
     try {
       const res = refresh
-        ? await api.refreshUsageQuotas({ provider: cleanProv || undefined, days: 0 })
-        : await api.getUsageQuotas({ days: 0 });
-      cachedQuotasSnapshot = res;
+        ? await fetchCached(
+            VIEW_CACHE_KEYS.usageQuotas,
+            () => api.refreshUsageQuotas({ provider: cleanProv || undefined, days: 0 }),
+            { force: true },
+          )
+        : await fetchCached(VIEW_CACHE_KEYS.usageQuotas, () => api.getUsageQuotas({ days: 0 }));
       setQuotas(res);
       setNowMs(Date.now());
     } finally {
@@ -297,20 +331,37 @@ export function UsagePage({ onJumpToTopic }: UsagePageProps) {
   }, []);
 
   const loadLedger = useCallback(async () => {
-    setLedgerLoading(true);
+    const query = {
+      ...rangeParams,
+      agentId: filterAgent || undefined,
+      model: filterModel || undefined,
+      projectId: filterProject || undefined,
+      status: filterStatus !== "all" ? filterStatus : undefined,
+      day: filterDay || undefined,
+      q: filterQ.trim() || undefined,
+      splitBy,
+      offset: ledgerOffset,
+    };
+    const cacheKey = ledgerCacheKey(query);
+    const hit = getCached<UsageLedgerResponse>(cacheKey);
+    if (hit) {
+      setLedger(hit);
+    } else {
+      setLedgerLoading(true);
+    }
     try {
-      const res = await api.getUsageRequests({
-        ...rangeParams,
-        agentId: filterAgent || undefined,
-        model: filterModel || undefined,
-        projectId: filterProject || undefined,
-        status: filterStatus !== "all" ? filterStatus : undefined,
-        day: filterDay || undefined,
-        q: filterQ.trim() || undefined,
-        splitBy,
-        offset: ledgerOffset,
-        limit: 50,
-      });
+      const res = await fetchCached(
+        cacheKey,
+        () =>
+          api.getUsageRequests({
+            ...query,
+            limit: 50,
+          }),
+        {
+          bucketPrefix: VIEW_CACHE_KEYS.usageLedgerPrefix,
+          maxBucketEntries: 24,
+        },
+      );
       setLedger(res);
     } finally {
       setLedgerLoading(false);
@@ -328,13 +379,22 @@ export function UsagePage({ onJumpToTopic }: UsagePageProps) {
   ]);
 
   const loadHeatmap = useCallback(async () => {
+    const query = {
+      tz,
+      agentId: filterAgent || undefined,
+      model: filterModel || undefined,
+      projectId: filterProject || undefined,
+      status: filterStatus !== "all" ? filterStatus : undefined,
+    };
+    const cacheKey = heatmapCacheKey(query);
+    const hit = getCached<UsageHeatmapResponse>(cacheKey);
+    if (hit) {
+      setHeatmap(hit);
+    }
     try {
-      const res = await api.getUsageHeatmap({
-        tz,
-        agentId: filterAgent || undefined,
-        model: filterModel || undefined,
-        projectId: filterProject || undefined,
-        status: filterStatus !== "all" ? filterStatus : undefined,
+      const res = await fetchCached(cacheKey, () => api.getUsageHeatmap(query), {
+        bucketPrefix: VIEW_CACHE_KEYS.usageHeatmapPrefix,
+        maxBucketEntries: 12,
       });
       setHeatmap(res);
     } catch {
@@ -357,7 +417,7 @@ export function UsagePage({ onJumpToTopic }: UsagePageProps) {
   useEffect(() => {
     return subscribeGlobalEvents({
       onUsageQuotasUpdated: (next) => {
-        cachedQuotasSnapshot = next;
+        setCached(VIEW_CACHE_KEYS.usageQuotas, next);
         setQuotas(next);
         setNowMs(Date.now());
       },
@@ -390,7 +450,9 @@ export function UsagePage({ onJumpToTopic }: UsagePageProps) {
       currency: currency === "USD" ? "CNY" : "USD",
     };
     setSettings(next);
+    setCached(VIEW_CACHE_KEYS.usageSettings, next);
     const saved = await api.saveUsageSettings(next);
+    setCached(VIEW_CACHE_KEYS.usageSettings, saved);
     setSettings(saved);
     void loadSummary();
     if (tab === "requests") void loadLedger();
@@ -408,6 +470,7 @@ export function UsagePage({ onJumpToTopic }: UsagePageProps) {
       ...settings,
       customPrices: nextPrices,
     });
+    setCached(VIEW_CACHE_KEYS.usageSettings, saved);
     setSettings(saved);
     setEditingModel(null);
     await loadSummary();

@@ -573,6 +573,9 @@ func (s *Server) getHarnesses(ctx context.Context, refresh bool) ([]runtime.Dete
 
 		if refresh {
 			runtime.HydrateProcessPATH(true)
+			if s.accounts != nil {
+				s.accounts.InvalidateCache()
+			}
 		}
 		// Use an independent bounded context so one cancelled HTTP tab does not abort shared warmup.
 		probeCtx, cancel := context.WithTimeout(context.Background(), 12*time.Second)

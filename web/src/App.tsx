@@ -69,6 +69,13 @@ import {
   type TopicStreamEvent,
 } from "./lib/topicStream";
 import {
+  deleteCached,
+  fetchCached,
+  getCached,
+  setCached,
+  VIEW_CACHE_KEYS,
+} from "./lib/viewCache";
+import {
   DEFAULT_CAT_CAFE_PRESETS,
   UIStyleContext,
   getStyleCopy,
@@ -248,8 +255,8 @@ export function App() {
 
   useEffect(() => {
     let cancelled = false;
-    void api
-      .listHarnesses(harnessesRefreshTick > 0)
+    const force = harnessesRefreshTick > 0;
+    void fetchCached(VIEW_CACHE_KEYS.harnesses, () => api.listHarnesses(force), { force })
       .then((list) => {
         if (cancelled) return;
         syncDetectedHarnesses(list);
@@ -413,7 +420,10 @@ export function App() {
 
   const refreshCommonsCount = useCallback(async () => {
     try {
-      const ov = await api.getCommonsOverview();
+      const ov = await fetchCached(
+        VIEW_CACHE_KEYS.commonsOverview,
+        () => api.getCommonsOverview(),
+      );
       setCommonsTableCount(ov.tables.length);
     } catch {
       // ignore transient errors
@@ -918,10 +928,16 @@ export function App() {
       events: [],
     };
 
-    setTopicMessages((prev) =>
-      prev.topicId === topicId ? prev : { topicId, items: [], loaded: false },
-    );
-    setActiveAgents([]);
+    const topicCacheKey = `${VIEW_CACHE_KEYS.topicMessagesPrefix}${topicId}`;
+    const cachedTopic = getCached<{ items: Message[]; activeAgents: string[] }>(topicCacheKey);
+    setTopicMessages((prev) => {
+      if (prev.topicId === topicId) return prev;
+      if (cachedTopic) {
+        return { topicId, items: cachedTopic.items, loaded: true };
+      }
+      return { topicId, items: [], loaded: false };
+    });
+    setActiveAgents(cachedTopic ? cachedTopic.activeAgents : []);
 
     const syncMessagesSnapshot = async (): Promise<boolean> => {
       const token = ++syncToken;
@@ -934,9 +950,15 @@ export function App() {
         if (activeSync && activeSync.token === token) {
           activeSync = null;
         }
+        const items = reconcileTopicMessagesSnapshot(msgRes.messages, buffered);
+        setCached(
+          topicCacheKey,
+          { items, activeAgents: msgRes.activeAgents },
+          { bucketPrefix: VIEW_CACHE_KEYS.topicMessagesPrefix, maxBucketEntries: 12 },
+        );
         setTopicMessages({
           topicId,
-          items: reconcileTopicMessagesSnapshot(msgRes.messages, buffered),
+          items,
           loaded: true,
         });
         setActiveAgents(msgRes.activeAgents);
@@ -955,7 +977,16 @@ export function App() {
       }
       setTopicMessages((prev) => {
         if (prev.topicId !== topicId) return prev;
-        return { ...prev, items: applyTopicStreamEvent(prev.items, ev) };
+        const nextItems = applyTopicStreamEvent(prev.items, ev);
+        if (prev.loaded) {
+          const prevCached = getCached<{ items: Message[]; activeAgents: string[] }>(topicCacheKey);
+          setCached(
+            topicCacheKey,
+            { items: nextItems, activeAgents: prevCached?.activeAgents ?? [] },
+            { bucketPrefix: VIEW_CACHE_KEYS.topicMessagesPrefix, maxBucketEntries: 12 },
+          );
+        }
+        return { ...prev, items: nextItems };
       });
     };
 
@@ -1350,6 +1381,7 @@ export function App() {
 
   const handleDeleteTopicPermanently = async (topicId: string) => {
     await api.deleteTopic(topicId);
+    deleteCached(`${VIEW_CACHE_KEYS.topicMessagesPrefix}${topicId}`);
     deleteTopicScrollSnapshot(topicId);
     deleteTopicDraft(topicId);
     setCenterTabsByTopic((prev) => {

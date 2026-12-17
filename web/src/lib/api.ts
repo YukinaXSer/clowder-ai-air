@@ -1325,7 +1325,8 @@ export const api = {
     ).then((r) => r.flow),
 
   // Multi-Account Vault
-  listAccounts: () => req<AccountsSnapshot>("/api/v1/accounts"),
+  listAccounts: (refresh = false) =>
+    req<AccountsSnapshot>(`/api/v1/accounts${refresh ? "?refresh=1" : ""}`),
 
   switchAccount: (id: string) =>
     req<{ account: AccountView; snapshot: AccountsSnapshot }>("/api/v1/accounts/switch", {

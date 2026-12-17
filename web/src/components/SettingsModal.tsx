@@ -49,6 +49,7 @@ import { GeneralSettingsTab } from "./GeneralSettingsTab";
 import { IngressSettingsTab } from "./IngressSettingsTab";
 import { PluginsSettingsTab } from "./PluginsSettingsTab";
 import { getCLIUpdateState, subscribeCLIUpdateState } from "../lib/cliUpdate";
+import { fetchCached, getCached, subscribeCached, VIEW_CACHE_KEYS } from "../lib/viewCache";
 import type { HarnessLoginRequest } from "./HarnessLoginModal";
 import {
   AVATAR_SIZE,
@@ -125,9 +126,13 @@ export function SettingsModal({
   );
   const cliUpdatableCount = cliUpdateView.snapshot.updatableCount ?? 0;
 
-  // Local CLI Harness detection & multi-account catalog
-  const [harnesses, setHarnesses] = useState<DetectedHarness[]>([]);
-  const [accountsSnap, setAccountsSnap] = useState<AccountsSnapshot | null>(null);
+  // Local CLI Harness detection & multi-account catalog (seeded from shared SWR cache)
+  const [harnesses, setHarnesses] = useState<DetectedHarness[]>(
+    () => getCached<DetectedHarness[]>(VIEW_CACHE_KEYS.harnesses) ?? [],
+  );
+  const [accountsSnap, setAccountsSnap] = useState<AccountsSnapshot | null>(
+    () => getCached<AccountsSnapshot>(VIEW_CACHE_KEYS.accounts) ?? null,
+  );
   const [accountsFocusAdapter, setAccountsFocusAdapter] = useState<string>("");
   const [scanning, setScanning] = useState(false);
   const [syncingDetected, setSyncingDetected] = useState(false);
@@ -468,9 +473,13 @@ export function SettingsModal({
     return () => window.removeEventListener("keydown", onKey);
   }, [handleCloseModal, openPop]);
 
-  const loadAccountsSnap = useCallback(async () => {
+  const loadAccountsSnap = useCallback(async (force = false) => {
     try {
-      const snap = await api.listAccounts();
+      const snap = await fetchCached(
+        VIEW_CACHE_KEYS.accounts,
+        () => api.listAccounts(force),
+        { force },
+      );
       setAccountsSnap(snap);
     } catch {
       // keep existing snapshot
@@ -480,7 +489,11 @@ export function SettingsModal({
   const loadHarnesses = async (refresh = false) => {
     setScanning(true);
     try {
-      const list = await api.listHarnesses(refresh);
+      const list = await fetchCached(
+        VIEW_CACHE_KEYS.harnesses,
+        () => api.listHarnesses(refresh),
+        { force: refresh },
+      );
       syncDetectedHarnesses(list);
       setHarnesses(list);
       onHarnessesLoaded?.(list);
@@ -492,14 +505,20 @@ export function SettingsModal({
   };
 
   useEffect(() => {
+    return subscribeCached<AccountsSnapshot>(VIEW_CACHE_KEYS.accounts, (next) => {
+      setAccountsSnap(next);
+    });
+  }, []);
+
+  useEffect(() => {
     void loadHarnesses(false);
-    void loadAccountsSnap();
+    void loadAccountsSnap(false);
   }, [loadAccountsSnap]);
 
   useEffect(() => {
     if (harnessesRefreshTick > 0) {
       void loadHarnesses(true);
-      void loadAccountsSnap();
+      void loadAccountsSnap(true);
     }
   }, [harnessesRefreshTick, loadAccountsSnap]);
 
@@ -855,7 +874,6 @@ export function SettingsModal({
               onClose={handleCloseModal}
               onAccountsChanged={() => {
                 void loadHarnesses(true);
-                void loadAccountsSnap();
                 void onAgentsChangedRef.current();
               }}
             />
