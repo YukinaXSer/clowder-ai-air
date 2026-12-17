@@ -791,14 +791,18 @@ func TestQuotaBackgroundRefreshLoopAndSingleflight(t *testing.T) {
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		cur := inProbe.Add(1)
+		defer inProbe.Add(-1)
 		for {
 			prev := maxConcurrent.Load()
 			if cur <= prev || maxConcurrent.CompareAndSwap(prev, cur) {
 				break
 			}
 		}
-		time.Sleep(25 * time.Millisecond)
-		inProbe.Add(-1)
+		select {
+		case <-time.After(25 * time.Millisecond):
+		case <-r.Context().Done():
+			return
+		}
 		n := hits.Add(1)
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"plan_type": "plus",
