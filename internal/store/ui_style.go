@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/liu-zhengdong/clowder-ai/internal/runtime"
 )
@@ -102,24 +103,6 @@ var catCafePresetRegistry = map[string]catCafePresetMeta{
 		Avatar:      "/avatars/cats/gemini.jpg",
 		AccentColor: "#5B9BD5",
 	},
-	"icode": {
-		Nickname:    "小艾",
-		Breed:       "银渐层英短",
-		Avatar:      "/avatars/cats/icode.jpg",
-		AccentColor: "#8B5CF6",
-	},
-	"codeagent": {
-		Nickname:    "阿码",
-		Breed:       "三花猫",
-		Avatar:      "/avatars/cats/codeagent.jpg",
-		AccentColor: "#E11D48",
-	},
-	"relay": {
-		Nickname:    "雷雷",
-		Breed:       "俄罗斯蓝猫",
-		Avatar:      "/avatars/cats/relay.jpg",
-		AccentColor: "#C9A227",
-	},
 }
 
 // NormalizeUIStyle maps persisted/unknown values to a valid UIStyle (defaulting to Cat Cafe).
@@ -144,10 +127,37 @@ func ParseUIStyle(raw string) (UIStyle, bool) {
 	}
 }
 
-// MinimalAdapterName returns the canonical short name for a built-in CLI adapter (e.g. "Claude").
+var (
+	pluginPresetsMu sync.RWMutex
+	pluginPresets   []CatCafePreset
+)
+
+// RegisterPluginCatCafePresets replaces the active plugin Cat Cafe presets.
+// Built-in presets cannot be shadowed by plugins.
+func RegisterPluginCatCafePresets(presets []CatCafePreset) {
+	seen := map[string]bool{}
+	cleaned := make([]CatCafePreset, 0, len(presets))
+	for _, p := range presets {
+		id := strings.ToLower(strings.TrimSpace(p.Adapter))
+		if id == "" || seen[id] {
+			continue
+		}
+		if _, isBuiltin := catCafePresetRegistry[id]; isBuiltin {
+			continue
+		}
+		seen[id] = true
+		p.Adapter = id
+		cleaned = append(cleaned, p)
+	}
+	pluginPresetsMu.Lock()
+	pluginPresets = cleaned
+	pluginPresetsMu.Unlock()
+}
+
+// MinimalAdapterName returns the canonical short name for a CLI adapter (built-in or plugin).
 func MinimalAdapterName(adapter string) string {
 	id := strings.ToLower(strings.TrimSpace(adapter))
-	for _, sp := range runtime.BuiltinSpecs() {
+	for _, sp := range runtime.AllSpecs() {
 		if sp.ID == id {
 			if parts := strings.Fields(sp.Label); len(parts) > 0 {
 				return parts[0]
@@ -158,7 +168,7 @@ func MinimalAdapterName(adapter string) string {
 	return ""
 }
 
-// BuiltinCatCafePresets returns all Cat Cafe presets in canonical runtime.BuiltinSpecs() order.
+// BuiltinCatCafePresets returns all built-in Cat Cafe presets in canonical runtime.BuiltinSpecs() order.
 func BuiltinCatCafePresets() []CatCafePreset {
 	specs := runtime.BuiltinSpecs()
 	out := make([]CatCafePreset, 0, len(specs))
@@ -183,25 +193,69 @@ func BuiltinCatCafePresets() []CatCafePreset {
 	return out
 }
 
-// CatCafePresetFor looks up the built-in Cat Cafe preset for an adapter ID.
+// AllCatCafePresets returns all built-in presets followed by registered plugin presets.
+func AllCatCafePresets() []CatCafePreset {
+	builtins := BuiltinCatCafePresets()
+	pluginPresetsMu.RLock()
+	extra := make([]CatCafePreset, len(pluginPresets))
+	copy(extra, pluginPresets)
+	pluginPresetsMu.RUnlock()
+	if len(extra) == 0 {
+		return builtins
+	}
+	out := make([]CatCafePreset, 0, len(builtins)+len(extra))
+	out = append(out, builtins...)
+	for _, p := range extra {
+		if p.MinimalName == "" {
+			if minName := MinimalAdapterName(p.Adapter); minName != "" {
+				p.MinimalName = minName
+			} else {
+				p.MinimalName = p.Adapter
+			}
+		}
+		if p.Nickname == "" {
+			p.Nickname = p.MinimalName
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+// CatCafePresetFor looks up the Cat Cafe preset for an adapter ID across built-in and plugin registries.
 func CatCafePresetFor(adapter string) (CatCafePreset, bool) {
 	id := strings.ToLower(strings.TrimSpace(adapter))
-	meta, ok := catCafePresetRegistry[id]
-	if !ok {
-		return CatCafePreset{}, false
+	if meta, ok := catCafePresetRegistry[id]; ok {
+		minName := MinimalAdapterName(id)
+		if minName == "" {
+			return CatCafePreset{}, false
+		}
+		return CatCafePreset{
+			Adapter:     id,
+			Nickname:    meta.Nickname,
+			Breed:       meta.Breed,
+			MinimalName: minName,
+			Avatar:      meta.Avatar,
+			AccentColor: meta.AccentColor,
+		}, true
 	}
-	minName := MinimalAdapterName(id)
-	if minName == "" {
-		return CatCafePreset{}, false
+	pluginPresetsMu.RLock()
+	defer pluginPresetsMu.RUnlock()
+	for _, p := range pluginPresets {
+		if p.Adapter == id {
+			if p.MinimalName == "" {
+				if minName := MinimalAdapterName(id); minName != "" {
+					p.MinimalName = minName
+				} else {
+					p.MinimalName = id
+				}
+			}
+			if p.Nickname == "" {
+				p.Nickname = p.MinimalName
+			}
+			return p, true
+		}
 	}
-	return CatCafePreset{
-		Adapter:     id,
-		Nickname:    meta.Nickname,
-		Breed:       meta.Breed,
-		MinimalName: minName,
-		Avatar:      meta.Avatar,
-		AccentColor: meta.AccentColor,
-	}, true
+	return CatCafePreset{}, false
 }
 
 // ResolveAgentForStyle returns a copy of a with DisplayName and Name dynamically resolved

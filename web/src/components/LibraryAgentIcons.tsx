@@ -1,7 +1,6 @@
 import type { CSSProperties } from "react";
 import antigravityIcon from "../assets/agent-icons/antigravity-color.svg";
 import claudeIcon from "../assets/agent-icons/claudecode-color.svg";
-import codeagentIcon from "../assets/agent-icons/codeagent.png";
 import codebuddyIcon from "../assets/agent-icons/codebuddy-color.svg";
 import codexIcon from "../assets/agent-icons/codex-color.svg";
 import cursorIcon from "../assets/agent-icons/cursor.svg";
@@ -9,14 +8,13 @@ import deepseekIcon from "../assets/agent-icons/deepseek-color.svg";
 import devinIcon from "../assets/agent-icons/devin.svg";
 import geminiIcon from "../assets/agent-icons/geminicli-color.svg";
 import grokIcon from "../assets/agent-icons/grok.svg";
-import icodeIcon from "../assets/agent-icons/icode.png";
 import kimiIcon from "../assets/agent-icons/kimi.svg";
 import opencodeIcon from "../assets/agent-icons/opencode.svg";
 import piIcon from "../assets/agent-icons/pi.svg";
-import relayIcon from "../assets/agent-icons/relay.png";
 import workbuddyIcon from "../assets/agent-icons/workbuddy-color.svg";
 import zcodeIcon from "../assets/agent-icons/zcode.png";
 import type { LibraryTargetInfo } from "../lib/api";
+import { getHarnessInfo } from "./AgentAvatar";
 import "./LibraryAgentIcons.css";
 
 interface BrandSpec {
@@ -40,23 +38,34 @@ const AGENT_BRAND_ICONS: Record<string, BrandSpec> = {
   workbuddy: { src: workbuddyIcon },
   cursor: { src: cursorIcon, mono: true },
   opencode: { src: opencodeIcon, mono: true },
-  icode: { src: icodeIcon },
-  codeagent: { src: codeagentIcon },
-  relay: { src: relayIcon },
 };
 
 export function AgentBrandIcon({
   id,
   name,
+  iconUrl,
   size = 16,
   className = "",
 }: {
   id: string;
   name?: string;
+  iconUrl?: string;
   size?: number;
   className?: string;
 }) {
   const spec = AGENT_BRAND_ICONS[id];
+  const dynamicSrc = iconUrl || getHarnessInfo(id).iconUrl;
+  if (!spec && dynamicSrc) {
+    return (
+      <span
+        className={`lib-ic ${className}`}
+        style={{ width: size, height: size }}
+        aria-hidden="true"
+      >
+        <img src={dynamicSrc} alt="" width={size} height={size} draggable={false} />
+      </span>
+    );
+  }
   if (!spec) {
     const label = (name || id).slice(0, 1).toUpperCase();
     return (
@@ -261,7 +270,12 @@ export function AgentHandChips({
             className={`lib-ag${on ? " is-on" : ""}${g.overrideExists ? " is-warn" : ""}`}
             onClick={(e) => handleToggleGroup(e, g)}
           >
-            <AgentBrandIcon id={g.primary.id} name={g.primary.name} size={variant === "hand" ? 14 : 15} />
+            <AgentBrandIcon
+              id={g.primary.id}
+              name={g.primary.name}
+              iconUrl={g.primary.iconUrl}
+              size={variant === "hand" ? 14 : 15}
+            />
             {variant === "bar" && <span className="lib-ag-name">{g.primary.name}</span>}
           </button>
         );

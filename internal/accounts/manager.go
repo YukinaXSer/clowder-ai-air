@@ -54,9 +54,6 @@ type Manager struct {
 	dshHomeFn           func() string
 	opencodeAuthPathFn  func() string
 	piAgentDirFn        func() string
-	icodeConfigDirFn    func() string
-	codeagentDirFn      func() string
-	relayHomeFn         func() string
 	magpieLoginsPathFn  func() string
 	allowKeychain       bool
 	runCmdFn            func(ctx context.Context, dir string, env []string, name string, args ...string) ([]byte, []byte, error)
@@ -130,9 +127,6 @@ func NewManager(vaultPath string) *Manager {
 		dshHomeFn:          defaultDSHHome,
 		opencodeAuthPathFn: defaultOpenCodeAuthPath,
 		piAgentDirFn:       defaultPiAgentDir,
-		icodeConfigDirFn:   clowderruntime.DefaultICodeConfigDir,
-		codeagentDirFn:     clowderruntime.DefaultCodeAgentConfigDir,
-		relayHomeFn:        clowderruntime.DefaultRelayUserHome,
 		magpieLoginsPathFn: defaultMagpieLoginsPath,
 		allowKeychain:      true,
 		runCmdFn:           runCmdDefault,
@@ -143,19 +137,35 @@ func NewManager(vaultPath string) *Manager {
 	return m
 }
 
-// Driver returns the registered AccountDriver for an adapter ID.
+// Driver returns the registered AccountDriver for an adapter ID (built-in or plugin).
 func (m *Manager) Driver(adapter string) (AccountDriver, bool) {
-	d, ok := m.drivers[strings.ToLower(strings.TrimSpace(adapter))]
-	return d, ok
+	id := strings.ToLower(strings.TrimSpace(adapter))
+	if d, ok := m.drivers[id]; ok {
+		return d, true
+	}
+	return lookupPluginDriver(id)
 }
 
-// Capabilities returns the ordered capability catalog for EVERY built-in CLI in runtime.BuiltinSpecs().
+func (m *Manager) adapterOrderIndex(adapter string) (int, bool) {
+	id := strings.ToLower(strings.TrimSpace(adapter))
+	if idx, ok := m.adapterOrder[id]; ok {
+		return idx, true
+	}
+	for idx, sp := range clowderruntime.AllSpecs() {
+		if sp.ID == id {
+			return idx, true
+		}
+	}
+	return 999, false
+}
+
+// Capabilities returns the ordered capability catalog for EVERY CLI in runtime.AllSpecs() (built-in + plugin).
 func (m *Manager) Capabilities() []AdapterCapability {
-	specs := clowderruntime.BuiltinSpecs()
+	specs := clowderruntime.AllSpecs()
 	out := make([]AdapterCapability, 0, len(specs))
 	for _, sp := range specs {
 		inst := isHarnessInstalled(sp)
-		if d, ok := m.drivers[sp.ID]; ok {
+		if d, ok := m.Driver(sp.ID); ok {
 			out = append(out, d.Capability(sp, inst))
 		} else {
 			out = append(out, AdapterCapability{
@@ -194,7 +204,7 @@ func (m *Manager) readVaultLocked() VaultFile {
 		AutoSwitch: map[string]bool{},
 		Accounts:   []Account{},
 	}
-	for _, sp := range clowderruntime.BuiltinSpecs() {
+	for _, sp := range clowderruntime.AllSpecs() {
 		v.AutoSwitch[sp.ID] = false
 	}
 	raw, err := os.ReadFile(m.vaultPath)
@@ -210,7 +220,7 @@ func (m *Manager) readVaultLocked() VaultFile {
 	if v.AutoSwitch == nil {
 		v.AutoSwitch = map[string]bool{}
 	}
-	for _, sp := range clowderruntime.BuiltinSpecs() {
+	for _, sp := range clowderruntime.AllSpecs() {
 		if _, ok := v.AutoSwitch[sp.ID]; !ok {
 			v.AutoSwitch[sp.ID] = false
 		}
@@ -297,8 +307,8 @@ func (m *Manager) syncLiveLocked(ctx context.Context, v *VaultFile) (liveIDs map
 		}
 		v.Accounts = filtered
 	}
-	for _, sp := range clowderruntime.BuiltinSpecs() {
-		drv, ok := m.drivers[sp.ID]
+	for _, sp := range clowderruntime.AllSpecs() {
+		drv, ok := m.Driver(sp.ID)
 		if !ok {
 			continue
 		}
@@ -444,14 +454,8 @@ func (m *Manager) List(ctx context.Context) ListSnapshot {
 		views = append(views, av)
 	}
 	sort.SliceStable(views, func(i, j int) bool {
-		oi, okI := m.adapterOrder[views[i].Adapter]
-		if !okI {
-			oi = 999
-		}
-		oj, okJ := m.adapterOrder[views[j].Adapter]
-		if !okJ {
-			oj = 999
-		}
+		oi, _ := m.adapterOrderIndex(views[i].Adapter)
+		oj, _ := m.adapterOrderIndex(views[j].Adapter)
 		if oi != oj {
 			return oi < oj
 		}
@@ -552,7 +556,7 @@ func (m *Manager) Switch(ctx context.Context, idOrQuery string) (AccountView, er
 		return AccountView{}, fmt.Errorf("未找到账号 %q", idOrQuery)
 	}
 	target := v.Accounts[idx]
-	drv, ok := m.drivers[target.Adapter]
+	drv, ok := m.Driver(target.Adapter)
 	if !ok {
 		m.mu.Unlock()
 		return AccountView{}, fmt.Errorf("暂不支持切换 %s 账号", target.Adapter)
@@ -709,7 +713,7 @@ func (m *Manager) Remove(ctx context.Context, id string) error {
 // SetAutoSwitch toggles automatic failover switching on quota exhaustion for any registered adapter.
 func (m *Manager) SetAutoSwitch(adapter string, enabled bool) (map[string]bool, error) {
 	adp := strings.ToLower(strings.TrimSpace(adapter))
-	if _, ok := m.drivers[adp]; !ok {
+	if _, ok := m.Driver(adp); !ok {
 		return nil, fmt.Errorf("不支持的适配器 %q", adapter)
 	}
 	m.mu.Lock()
@@ -808,8 +812,8 @@ func (m *Manager) matchMagpieEntry(e magpieSavedLogin) (Account, bool) {
 	if e.Hidden != "" || len(bytes.TrimSpace(e.Auth)) == 0 || string(bytes.TrimSpace(e.Auth)) == "null" {
 		return Account{}, false
 	}
-	for _, sp := range clowderruntime.BuiltinSpecs() {
-		drv, ok := m.drivers[sp.ID]
+	for _, sp := range clowderruntime.AllSpecs() {
+		drv, ok := m.Driver(sp.ID)
 		if !ok {
 			continue
 		}
@@ -905,7 +909,7 @@ func (m *Manager) ProbeQuota(ctx context.Context, id string) (AccountView, error
 	}
 	acc := v.Accounts[idx]
 	isActive := liveIDs[acc.Adapter] == acc.ID
-	drv, ok := m.drivers[acc.Adapter]
+	drv, ok := m.Driver(acc.Adapter)
 	m.mu.Unlock()
 	if !ok {
 		return AccountView{}, fmt.Errorf("暂不支持查询 %s 额度", acc.Adapter)
@@ -977,7 +981,7 @@ func (m *Manager) ProbeAll(ctx context.Context) ListSnapshot {
 // account's quota is exhausted (>= 100%). If so, atomically switches to the next in-pool account with headroom.
 func (m *Manager) MaybeAutoSwitch(ctx context.Context, adapter string) (switchedTo *AccountView, switched bool) {
 	adp := strings.ToLower(strings.TrimSpace(adapter))
-	if _, ok := m.drivers[adp]; !ok {
+	if _, ok := m.Driver(adp); !ok {
 		return nil, false
 	}
 

@@ -496,6 +496,10 @@ export interface DetectedHarness {
   label: string;
   binary: string;
   color?: string;
+  iconUrl?: string;
+  source?: "builtin" | "plugin" | string;
+  pluginId?: string;
+  pluginVersion?: string;
   supportsSteer?: boolean;
   installed: boolean;
   path?: string;
@@ -513,6 +517,58 @@ export interface DetectedHarness {
   canLogin?: boolean;
   loginMethods?: AuthMethodSpec[];
   loginManualHint?: string;
+}
+
+export interface PluginInfo {
+  id: string;
+  name: string;
+  version: string;
+  description?: string;
+  author?: string;
+  homepage?: string;
+  kind: string;
+  color?: string;
+  iconUrl?: string;
+  avatarUrl?: string;
+  enabled: boolean;
+  status: "active" | "disabled" | "error" | string;
+  error?: string;
+  sourceType: "git" | "archive" | "local" | "manual" | string;
+  source?: string;
+  subpath?: string;
+  ref?: string;
+  commit?: string;
+  installedAt?: string;
+  updatedAt?: string;
+  dir: string;
+  hasHook: boolean;
+  hookActions?: string[];
+  capabilities?: string[];
+}
+
+export interface PluginInstallRequest {
+  source: string;
+  subpath?: string;
+  ref?: string;
+  only?: string[];
+}
+
+export interface PluginInstallResult {
+  installed: PluginInfo[];
+  skipped?: string[];
+  plugins: PluginInfo[];
+}
+
+export interface PluginUpdateCheckItem {
+  id: string;
+  currentVersion: string;
+  currentCommit?: string;
+  latestVersion?: string;
+  latestCommit?: string;
+  updateAvailable: boolean;
+  sourceType: string;
+  source?: string;
+  error?: string;
 }
 
 export interface TopicSearchHit {
@@ -884,6 +940,39 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ force }),
     }),
+
+  // External CLI Plugins
+  listPlugins: () => req<{ plugins: PluginInfo[]; dir: string }>("/api/v1/plugins"),
+  installPlugin: (body: PluginInstallRequest) =>
+    req<PluginInstallResult>("/api/v1/plugins/install", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  checkPluginUpdates: () =>
+    req<{ updates: PluginUpdateCheckItem[] }>("/api/v1/plugins/check-updates", {
+      method: "POST",
+    }),
+  updatePlugin: (id: string) =>
+    req<{ plugin: PluginInfo; plugins: PluginInfo[] }>(
+      `/api/v1/plugins/${encodeURIComponent(id)}/update`,
+      { method: "POST" },
+    ),
+  updateAllPlugins: () =>
+    req<{ updated: PluginInfo[]; errors?: string[]; plugins: PluginInfo[] }>(
+      "/api/v1/plugins/update-all",
+      { method: "POST" },
+    ),
+  togglePlugin: (id: string, enabled: boolean) =>
+    req<{ plugin: PluginInfo; plugins: PluginInfo[] }>(
+      `/api/v1/plugins/${encodeURIComponent(id)}`,
+      { method: "PATCH", body: JSON.stringify({ enabled }) },
+    ),
+  removePlugin: (id: string) =>
+    req<{ removed: string; plugins: PluginInfo[] }>(`/api/v1/plugins/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+  reloadPlugins: () =>
+    req<{ plugins: PluginInfo[] }>("/api/v1/plugins/reload", { method: "POST" }),
 
   // UI Style
   getUIStyle: () => req<UIStyleSnapshot>("/api/v1/ui-style"),
@@ -1870,6 +1959,7 @@ export interface WebSearchTestResult {
 export interface LibraryTargetInfo {
   id: string;
   name: string;
+  iconUrl?: string;
   installed: boolean;
   instructionsPath?: string;
   overridePath?: string;
@@ -2356,6 +2446,7 @@ export interface GlobalSSEHandlers {
   onCLIUpdateState?: (snap: CLIUpdateSnapshot) => void;
   onCLIUpdateAutoCheck?: (enabled: boolean) => void;
   onUsageQuotasUpdated?: (q: UsageQuotasResponse) => void;
+  onPluginsUpdated?: (d: { plugins: PluginInfo[]; presets?: CatCafePreset[] }) => void;
   onServerHandover?: () => void;
   onReconnect?: () => void;
 }
@@ -2420,6 +2511,9 @@ function ensureSharedGlobalES(): void {
   wireJson<CLIUpdateSnapshot>("cli_update_state", (s, d) => s.onCLIUpdateState?.(d));
   wireJson<{ enabled: boolean }>("cli_update_auto_check", (s, d) => s.onCLIUpdateAutoCheck?.(d.enabled));
   wireJson<UsageQuotasResponse>("usage_quotas_updated", (s, d) => s.onUsageQuotasUpdated?.(d));
+  wireJson<{ plugins: PluginInfo[]; presets?: CatCafePreset[] }>("plugins_updated", (s, d) =>
+    s.onPluginsUpdated?.(d),
+  );
   es.addEventListener("server_handover", () => {
     for (const sub of Array.from(globalSSESubs)) {
       try {

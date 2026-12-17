@@ -119,17 +119,27 @@ func builtinProviderTargetSyncers() map[string]providerTargetSyncer {
 			configHint: "~/.local/share/opencode/auth.json",
 			sync:       syncOpenCodeProviders,
 		},
-		AdapterICode: {
-			configHint: "~/.chrys/models/ (Windows: %APPDATA%\\chrys\\models\\)",
-			sync:       syncICodeProviders,
-		},
 	}
 }
 
-// ProviderTargets returns the ordered list of built-in CLIs capable of receiving synced API providers,
-// derived directly from Manager.Capabilities() (which mirrors runtime.BuiltinSpecs()).
-func (m *Manager) ProviderTargets() []APIProviderTarget {
+func allProviderTargetSyncers() map[string]providerTargetSyncer {
 	syncers := builtinProviderTargetSyncers()
+	for id, ps := range snapshotPluginProviderSyncers() {
+		psCopy := ps
+		syncers[id] = providerTargetSyncer{
+			configHint: psCopy.ConfigHint,
+			sync: func(_ *Manager, providers []APIProvider, prevOwned []string) ([]string, error) {
+				return psCopy.Sync(providers, prevOwned)
+			},
+		}
+	}
+	return syncers
+}
+
+// ProviderTargets returns the ordered list of CLIs (built-in + plugin) capable of receiving synced API providers,
+// derived directly from Manager.Capabilities() (which mirrors runtime.AllSpecs()).
+func (m *Manager) ProviderTargets() []APIProviderTarget {
+	syncers := allProviderTargetSyncers()
 	caps := m.Capabilities()
 	out := make([]APIProviderTarget, 0, len(syncers))
 	for _, cap := range caps {
@@ -233,7 +243,7 @@ func normalizeProtocol(p string) string {
 }
 
 func normalizeTargetsMap(in map[string]bool) map[string]bool {
-	syncers := builtinProviderTargetSyncers()
+	syncers := allProviderTargetSyncers()
 	out := make(map[string]bool, len(syncers))
 	for id := range syncers {
 		if in != nil && in[id] {
@@ -1123,7 +1133,7 @@ func (m *Manager) syncAPIProvidersLocked(v *VaultFile) error {
 	if v.ProviderApplied == nil {
 		v.ProviderApplied = map[string][]string{}
 	}
-	syncers := builtinProviderTargetSyncers()
+	syncers := allProviderTargetSyncers()
 	// Deterministic target order
 	ids := make([]string, 0, len(syncers))
 	for id := range syncers {
@@ -1546,78 +1556,6 @@ func syncOpenCodeProviders(m *Manager, providers []APIProvider, prevOwned []stri
 	return desiredKeys, nil
 }
 
-// syncICodeProviders incrementally writes `clowder-<slug>.yaml` model profile files
-// into `<chrysConfigDir>/models/` without touching user-authored YAML profiles.
-func syncICodeProviders(m *Manager, providers []APIProvider, prevOwned []string) ([]string, error) {
-	dir := m.icodeConfigDirFn()
-	if strings.TrimSpace(dir) == "" {
-		return prevOwned, nil
-	}
-	desired := map[string]APIProvider{}
-	var desiredFiles []string
-	for _, prov := range providers {
-		if !prov.Targets[AdapterICode] {
-			continue
-		}
-		if _, ok := prov.activeKey(); !ok {
-			continue
-		}
-		fname := "clowder-" + sanitizePathSegment(prov.nativeSlug()) + ".yaml"
-		desired[fname] = prov
-		desiredFiles = append(desiredFiles, fname)
-	}
-	sort.Strings(desiredFiles)
-
-	if len(desiredFiles) == 0 && len(prevOwned) == 0 {
-		return nil, nil
-	}
-
-	modelsDir := filepath.Join(dir, "models")
-	if len(desiredFiles) > 0 {
-		if err := os.MkdirAll(modelsDir, 0o700); err != nil {
-			return prevOwned, err
-		}
-	}
-	for _, old := range prevOwned {
-		if _, keep := desired[old]; !keep && strings.HasPrefix(old, "clowder-") {
-			_ = os.Remove(filepath.Join(modelsDir, filepath.Base(old)))
-		}
-	}
-	for _, fname := range desiredFiles {
-		prov := desired[fname]
-		k, _ := prov.activeKey()
-		content := renderICodeProviderYAML(prov, k.APIKey)
-		if err := writeFileAtomic(filepath.Join(modelsDir, fname), []byte(content), 0o600); err != nil {
-			return prevOwned, err
-		}
-	}
-	return desiredFiles, nil
-}
-
-func renderICodeProviderYAML(prov APIProvider, apiKey string) string {
-	slug := sanitizePathSegment(prov.nativeSlug())
-	id := "clowder-" + slug
-	providerKind := "openai"
-	if normalizeProtocol(prov.Protocol) == ProviderProtocolAnthropic {
-		providerKind = "anthropic"
-	}
-	modelID := "default"
-	if len(prov.Models) > 0 && strings.TrimSpace(prov.Models[0]) != "" {
-		modelID = strings.TrimSpace(prov.Models[0])
-	}
-	var b strings.Builder
-	b.WriteString("# Managed by Clowder Library — do not hand-edit\n")
-	b.WriteString(fmt.Sprintf("id: %s\n", id))
-	b.WriteString(fmt.Sprintf("name: %q\n", prov.Name))
-	b.WriteString(fmt.Sprintf("provider: %s\n", providerKind))
-	b.WriteString(fmt.Sprintf("model_id: %s\n", modelID))
-	if strings.TrimSpace(prov.BaseURL) != "" {
-		b.WriteString(fmt.Sprintf("base_url: %s\n", strings.TrimSpace(prov.BaseURL)))
-	}
-	b.WriteString(fmt.Sprintf("api_key: %q\n", apiKey))
-	return b.String()
-}
-
 // prepareProviderKeyRuntime materializes an isolated runtime environment when a member
 // is independently bound to a specific API provider key (`accountId = "provkey:<providerId>:<keyId>"`).
 func (m *Manager) prepareProviderKeyRuntime(adapter, providerID, keyID string) (PreparedRuntime, error) {
@@ -1709,30 +1647,20 @@ func (m *Manager) prepareProviderKeyRuntime(adapter, providerID, keyID string) (
 			ExtraEnv:     map[string]string{"XDG_DATA_HOME": profileDir},
 		}, nil
 
-	case AdapterICode:
-		chrysDir := filepath.Join(profileDir, ".chrys")
-		env := map[string]string{"HOME": profileDir}
-		if os.PathSeparator == '\\' {
-			chrysDir = filepath.Join(profileDir, "chrys")
-			env = map[string]string{"APPDATA": profileDir}
-		}
-		modelsDir := filepath.Join(chrysDir, "models")
-		if err := os.MkdirAll(modelsDir, 0o700); err != nil {
-			return PreparedRuntime{}, err
-		}
-		symlinkHostItems(m.icodeConfigDirFn(), chrysDir, "settings.yaml", "hooks", "mcp.json", "AGENTS.md")
-		fname := "clowder-" + sanitizePathSegment(prov.nativeSlug()) + ".yaml"
-		if err := writeFileAtomic(filepath.Join(modelsDir, fname), []byte(renderICodeProviderYAML(prov, key.APIKey)), 0o600); err != nil {
-			return PreparedRuntime{}, err
-		}
-		return PreparedRuntime{
-			AccountID:    bindingID,
-			AccountAlias: alias,
-			ProfileDir:   profileDir,
-			ExtraEnv:     env,
-		}, nil
-
 	default:
+		if ps, ok := snapshotPluginProviderSyncers()[strings.ToLower(strings.TrimSpace(adapter))]; ok && ps.PrepareProviderKeyRuntime != nil {
+			env, strip, err := ps.PrepareProviderKeyRuntime(prov, key, profileDir)
+			if err != nil {
+				return PreparedRuntime{}, err
+			}
+			return PreparedRuntime{
+				AccountID:    bindingID,
+				AccountAlias: alias,
+				ProfileDir:   profileDir,
+				ExtraEnv:     env,
+				StripEnv:     strip,
+			}, nil
+		}
 		return PreparedRuntime{}, fmt.Errorf("CLI %q 暂不支持绑定 API 服务商密钥", adapter)
 	}
 }

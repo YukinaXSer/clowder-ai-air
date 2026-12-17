@@ -62,6 +62,7 @@ type CLIStatus struct {
 	Label           string            `json:"label"`
 	Binary          string            `json:"binary"`
 	Color           string            `json:"color,omitempty"`
+	IconURL         string            `json:"iconUrl,omitempty"`
 	Installed       bool              `json:"installed"`
 	Path            string            `json:"path,omitempty"`
 	RealPath        string            `json:"realPath,omitempty"`
@@ -121,8 +122,9 @@ type Options struct {
 // Manager probes local CLI versions, checks upstream registries in the background,
 // and executes safe, serialized in-place CLI upgrades.
 type Manager struct {
-	specs     []Spec
-	specByID  map[string]Spec
+	customSpecs bool
+	specs       []Spec
+	specByID    map[string]Spec
 	client    *http.Client
 	workingFn func(ctx context.Context) map[string][]WorkingTopicRef
 	onChange  func(snap Snapshot)
@@ -152,9 +154,10 @@ type Manager struct {
 
 // NewManager creates a Manager covering all runtime.BuiltinSpecs() by default.
 func NewManager(opts Options) *Manager {
+	customSpecs := len(opts.Specs) > 0
 	specs := opts.Specs
-	if len(specs) == 0 {
-		specs = BuiltinSpecs()
+	if !customSpecs {
+		specs = AllSpecs()
 	}
 	client := opts.HTTPClient
 	if client == nil {
@@ -169,18 +172,20 @@ func NewManager(opts Options) *Manager {
 			Label:       sp.Label,
 			Binary:      sp.Binary,
 			Color:       sp.Color,
+			IconURL:     sp.IconURL,
 			InstallHint: sp.InstallHint,
 			State:       "idle",
 		}
 	}
 	m := &Manager{
-		specs:     specs,
-		specByID:  byID,
-		client:    client,
-		workingFn: opts.WorkingTopicsFn,
-		onChange:  opts.OnChange,
-		onUpdated: opts.OnUpdated,
-		items:     items,
+		customSpecs: customSpecs,
+		specs:       specs,
+		specByID:    byID,
+		client:      client,
+		workingFn:   opts.WorkingTopicsFn,
+		onChange:    opts.OnChange,
+		onUpdated:   opts.OnUpdated,
+		items:       items,
 	}
 	m.resolveBinFn = ResolveSpecBinary
 	m.detectPlanFn = DetectInstallPlan
@@ -188,6 +193,43 @@ func NewManager(opts Options) *Manager {
 	m.latestFn = m.defaultFetchLatest
 	m.runCmdFn = defaultRunCommand
 	return m
+}
+
+// ReloadSpecs refreshes dynamic specs (built-in + active plugins) while preserving cached status
+// for unchanged CLIs. No-op when Manager was constructed with explicit custom Specs.
+func (m *Manager) ReloadSpecs() {
+	if m == nil || m.customSpecs {
+		return
+	}
+	next := AllSpecs()
+	m.mu.Lock()
+	nextByID := make(map[string]Spec, len(next))
+	nextItems := make(map[string]CLIStatus, len(next))
+	for _, sp := range next {
+		nextByID[sp.ID] = sp
+		if prev, ok := m.items[sp.ID]; ok {
+			prev.Label = sp.Label
+			prev.Binary = sp.Binary
+			prev.Color = sp.Color
+			prev.IconURL = sp.IconURL
+			prev.InstallHint = sp.InstallHint
+			nextItems[sp.ID] = prev
+		} else {
+			nextItems[sp.ID] = CLIStatus{
+				ID:          sp.ID,
+				Label:       sp.Label,
+				Binary:      sp.Binary,
+				Color:       sp.Color,
+				IconURL:     sp.IconURL,
+				InstallHint: sp.InstallHint,
+				State:       "idle",
+			}
+		}
+	}
+	m.specs = next
+	m.specByID = nextByID
+	m.items = nextItems
+	m.mu.Unlock()
 }
 
 // Snapshot returns the current state enriched with live working-topic info.

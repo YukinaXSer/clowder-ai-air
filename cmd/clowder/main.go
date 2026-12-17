@@ -72,6 +72,8 @@ func main() {
 		err = runAccountsCLI(os.Args[2:], defaultDB, os.Stdout)
 	case "cli":
 		err = runCLIToolsCommand(os.Args[2:], os.Stdout)
+	case "plugin", "plugins":
+		err = runPluginCLI(os.Args[2:], defaultDB, os.Stdout)
 	case "mcp":
 		err = runMCPCLI(os.Args[2:], defaultDB, os.Stdin, os.Stdout)
 	case "browser":
@@ -134,7 +136,7 @@ func printMainHelp(out io.Writer) {
   clowder version                                           查看当前版本
 
 内部/协作子命令:
-  clowder library / accounts / cli / browser / search / mcp / db / session / peer / handoff / work / emit / ping
+  clowder library / accounts / cli / plugin / browser / search / mcp / db / session / peer / handoff / work / emit / ping
 `, formatVersionString())
 }
 

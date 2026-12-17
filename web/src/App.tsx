@@ -742,6 +742,15 @@ export function App() {
           void refreshAgents();
         }
       },
+      onPluginsUpdated: ({ presets }) => {
+        if (presets && presets.length > 0) {
+          setCatPresets(presets);
+        } else {
+          void refreshUIStyle();
+        }
+        setHarnessesRefreshTick((n) => n + 1);
+        void refreshAgents();
+      },
       onTopicUpdated: (updated) => {
         if (initialTopicsSeededRef.current) {
           const prev = knownTopicsRef.current.get(updated.id);

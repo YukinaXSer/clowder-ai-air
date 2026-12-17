@@ -473,7 +473,7 @@ func (m *LoginManager) resolveAdapter(adapterID string) (AdapterSpec, string, bo
 	if m.resolveSpecForTest != nil {
 		return m.resolveSpecForTest(adapterID)
 	}
-	for _, sp := range BuiltinSpecs() {
+	for _, sp := range AllSpecs() {
 		if sp.ID != adapterID {
 			continue
 		}

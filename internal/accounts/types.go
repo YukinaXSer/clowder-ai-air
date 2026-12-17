@@ -18,9 +18,6 @@ const (
 	AdapterGrok        = "grok"
 	AdapterDevin       = "devin"
 	AdapterGemini      = "gemini"
-	AdapterICode       = "icode"
-	AdapterCodeAgent   = "codeagent"
-	AdapterRelay       = "relay"
 
 	AuthKindOAuth      = "oauth"
 	AuthKindSetupToken = "setup_token"

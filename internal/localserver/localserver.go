@@ -21,6 +21,7 @@ import (
 	"github.com/liu-zhengdong/clowder-ai/internal/handoff"
 	"github.com/liu-zhengdong/clowder-ai/internal/library"
 	"github.com/liu-zhengdong/clowder-ai/internal/netproxy"
+	"github.com/liu-zhengdong/clowder-ai/internal/plugins"
 	"github.com/liu-zhengdong/clowder-ai/internal/procutil"
 	"github.com/liu-zhengdong/clowder-ai/internal/runtime"
 	"github.com/liu-zhengdong/clowder-ai/internal/server"
@@ -292,6 +293,12 @@ func Start(ctx context.Context, opts Options) (*Instance, error) {
 	}
 
 	runtime.HydrateProcessPATH(false)
+	reg := runtime.NewDefaultRegistry()
+	pluginMgr := plugins.NewManager(plugins.DefaultPluginsDir(absData), reg)
+	if loadedPlugins := pluginMgr.Reload(); len(loadedPlugins) > 0 {
+		log.Printf("loaded %d external plugin(s) from %s", len(loadedPlugins), pluginMgr.Dir())
+	}
+
 	autoCtx, autoCancel := context.WithTimeout(ctx, 4*time.Second)
 	readyAdapters, _, skippedUnauth := runtime.DetectReadyAdapters(autoCtx)
 	autoCancel()
@@ -352,7 +359,6 @@ func Start(ctx context.Context, opts Options) (*Instance, error) {
 		cliBin, _ = ResolveExecutablePath()
 	}
 
-	reg := runtime.NewDefaultRegistry()
 	eng := engine.New(st, reg)
 	eng.SetCLIEnv(baseURL, cliBin, absData)
 
@@ -364,6 +370,7 @@ func Start(ctx context.Context, opts Options) (*Instance, error) {
 	}
 
 	srv := server.New(st, eng, reg)
+	srv.SetPluginsManager(pluginMgr)
 	libMgr := library.NewManager(library.DefaultDirForDB(absData))
 	eng.SetFallbackInstructionsResolver(libMgr.FallbackInstructionsForRuntime)
 	srv.SetLibraryManager(libMgr)

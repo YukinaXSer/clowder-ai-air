@@ -145,6 +145,7 @@ type SyncResult struct {
 type TargetInfo struct {
 	ID               string   `json:"id"`
 	Name             string   `json:"name"`
+	IconURL          string   `json:"iconUrl,omitempty"`
 	Installed        bool     `json:"installed"`
 	InstructionsPath string   `json:"instructionsPath,omitempty"`
 	OverridePath     string   `json:"overridePath,omitempty"`

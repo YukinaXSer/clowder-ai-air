@@ -3,8 +3,10 @@ package library
 import (
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/liu-zhengdong/clowder-ai/internal/runtime"
 )
@@ -30,6 +32,7 @@ const (
 type Target struct {
 	ID               string
 	Name             string
+	IconURL          string
 	Installed        bool
 	InstructionsPath string
 	OverridePath     string
@@ -40,6 +43,155 @@ type Target struct {
 	MCPFormat        mcpFormat
 	SkillsDir        string
 	SameAs           []string // twin targets sharing the exact same files (e.g. agy <-> antigravity)
+}
+
+// PluginTargetSpec declares a library sync target contributed by an external CLI plugin.
+type PluginTargetSpec struct {
+	ID               string
+	Name             string
+	IconURL          string
+	Binaries         []string
+	ConfigDirEnv     string
+	ConfigDirUnix    string // e.g. "~/.chrys"
+	ConfigDirWindows string // e.g. "%APPDATA%/chrys"
+	InstructionsPath string // relative to configDir unless starting with "~/" or absolute
+	MCPPath          string // relative to configDir unless starting with "~/" or absolute
+	MCPPathWhenEnv   string // optional override when ConfigDirEnv is set (e.g. ".cac.json" inside env dir)
+	MCPFormat        string // "claude" | "codex" | "gemini" | "antigravity" | "devin" | "kimi" | "dsh" | "pi" | "grok" | "zcode" | "cursor" | "opencode"
+	SkillsDir        string // relative to configDir unless starting with "~/" or absolute
+
+	ProjectSkillsDir  string
+	ProjectMCPPath    string
+	ProjectMCPFormat  string
+	ProjectInstrNames []string
+}
+
+var (
+	pluginTargetsMu sync.RWMutex
+	pluginTargets   []PluginTargetSpec
+)
+
+// RegisterPluginTargets replaces the active set of plugin-provided library targets.
+// Built-in targets cannot be shadowed by plugins.
+func RegisterPluginTargets(specs []PluginTargetSpec) {
+	builtins := map[string]bool{}
+	for _, id := range TargetOrder {
+		builtins[id] = true
+	}
+	seen := map[string]bool{}
+	cleaned := make([]PluginTargetSpec, 0, len(specs))
+	for _, sp := range specs {
+		id := strings.ToLower(strings.TrimSpace(sp.ID))
+		if id == "" || builtins[id] || seen[id] {
+			continue
+		}
+		seen[id] = true
+		sp.ID = id
+		cleaned = append(cleaned, sp)
+	}
+	pluginTargetsMu.Lock()
+	pluginTargets = cleaned
+	pluginTargetsMu.Unlock()
+}
+
+func snapshotPluginTargets() []PluginTargetSpec {
+	pluginTargetsMu.RLock()
+	defer pluginTargetsMu.RUnlock()
+	if len(pluginTargets) == 0 {
+		return nil
+	}
+	out := make([]PluginTargetSpec, len(pluginTargets))
+	copy(out, pluginTargets)
+	return out
+}
+
+func lookupProjectSkillsDir(agentID string) string {
+	if rel, ok := projectSkillsDirs[agentID]; ok {
+		return rel
+	}
+	for _, sp := range snapshotPluginTargets() {
+		if sp.ID == agentID && strings.TrimSpace(sp.ProjectSkillsDir) != "" {
+			return strings.TrimSpace(sp.ProjectSkillsDir)
+		}
+	}
+	return ""
+}
+
+func lookupProjectMCPFile(agentID string) (projectMCPSpec, bool) {
+	if spec, ok := projectMCPFiles[agentID]; ok {
+		return spec, true
+	}
+	for _, sp := range snapshotPluginTargets() {
+		if sp.ID == agentID && strings.TrimSpace(sp.ProjectMCPPath) != "" {
+			fmtName := mcpFormat(strings.TrimSpace(sp.ProjectMCPFormat))
+			if fmtName == "" {
+				fmtName = mcpFormat(strings.TrimSpace(sp.MCPFormat))
+			}
+			if fmtName == "" {
+				fmtName = fmtClaude
+			}
+			return projectMCPSpec{Rel: strings.TrimSpace(sp.ProjectMCPPath), Format: fmtName}, true
+		}
+	}
+	return projectMCPSpec{}, false
+}
+
+func lookupProjectInstrNames(agentID string) []string {
+	if names := projectInstrNames[agentID]; len(names) > 0 {
+		return names
+	}
+	for _, sp := range snapshotPluginTargets() {
+		if sp.ID == agentID && len(sp.ProjectInstrNames) > 0 {
+			return sp.ProjectInstrNames
+		}
+	}
+	return nil
+}
+
+func resolvePluginTargetPath(homeDir, configDir, raw string, usePATH bool) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	expanded := expandPluginPathVars(homeDir, raw, usePATH)
+	if filepath.IsAbs(expanded) {
+		return filepath.Clean(expanded)
+	}
+	if configDir == "" {
+		return filepath.Clean(filepath.Join(homeDir, filepath.FromSlash(expanded)))
+	}
+	return filepath.Clean(filepath.Join(configDir, filepath.FromSlash(expanded)))
+}
+
+func expandPluginPathVars(homeDir, raw string, usePATH bool) string {
+	s := strings.TrimSpace(raw)
+	if s == "~" {
+		return homeDir
+	}
+	if strings.HasPrefix(s, "~/") || strings.HasPrefix(s, `~\`) {
+		return filepath.Join(homeDir, filepath.FromSlash(s[2:]))
+	}
+	// Expand Windows-style %VAR% placeholders.
+	if strings.Contains(s, "%") {
+		repl := func(token, fallback string) {
+			if !strings.Contains(s, token) {
+				return
+			}
+			val := ""
+			if usePATH {
+				val = strings.TrimSpace(os.Getenv(strings.Trim(token, "%")))
+			}
+			if val == "" {
+				val = fallback
+			}
+			s = strings.ReplaceAll(s, token, val)
+		}
+		repl("%APPDATA%", filepath.Join(homeDir, "AppData", "Roaming"))
+		repl("%LOCALAPPDATA%", filepath.Join(homeDir, "AppData", "Local"))
+		repl("%USERPROFILE%", homeDir)
+		repl("%HOME%", homeDir)
+	}
+	return filepath.FromSlash(s)
 }
 
 type projectMCPSpec struct {
@@ -61,9 +213,6 @@ var projectSkillsDirs = map[string]string{
 	"cursor":      ".agents/skills",
 	"opencode":    ".agents/skills",
 	"codebuddy":   ".codebuddy/skills",
-	"icode":       ".agents/skills",
-	"codeagent":   ".cac/skills",
-	"relay":       ".skills",
 }
 
 var projectMCPFiles = map[string]projectMCPSpec{
@@ -78,9 +227,6 @@ var projectMCPFiles = map[string]projectMCPSpec{
 	"codebuddy":   {".mcp.json", fmtClaude},
 	"cursor":      {".cursor/mcp.json", fmtCursor},
 	"opencode":    {"opencode.json", fmtOpenCode},
-	"icode":       {".chrys/mcp.json", fmtClaude},
-	"codeagent":   {".mcp.json", fmtClaude},
-	"relay":       {".relay/mcp_configs/clowder.json", fmtClaude},
 }
 
 var projectInstrNames = map[string][]string{
@@ -95,9 +241,6 @@ var projectInstrNames = map[string][]string{
 	"codebuddy": {"CODEBUDDY.md"},
 	"cursor":    {"AGENTS.md"},
 	"grok":      {"AGENTS.md"},
-	"icode":     {"AGENTS.md"},
-	"codeagent": {"CLAUDE.md", "AGENTS.md"},
-	"relay":     {"AGENTS.md", "CLAUDE.md"},
 }
 
 var projectInstrLookupOrder = map[string][]string{
@@ -111,7 +254,6 @@ const cursorFrontmatter = "---\ndescription: Clowder Library instructions\nalway
 var TargetOrder = []string{
 	"claude", "codex", "agy", "antigravity", "gemini", "devin", "dsh",
 	"pi", "kimi", "grok", "zcode", "codebuddy", "workbuddy", "cursor", "opencode",
-	"icode", "codeagent", "relay",
 }
 
 // TargetIDForRuntimeSpec maps a runtime.BuiltinSpecs() ID to its canonical library Target ID.
@@ -418,67 +560,50 @@ func DetectTargets(homeDir string, usePATH bool) []*Target {
 		})
 	}
 
-	// 15. iCode (chrys)
-	{
-		dir := filepath.Join(homeDir, ".chrys")
-		if os.PathSeparator == '\\' {
-			if usePATH {
-				if app := strings.TrimSpace(os.Getenv("APPDATA")); app != "" {
-					dir = filepath.Join(app, "chrys")
-				} else {
-					dir = filepath.Join(homeDir, "AppData", "Roaming", "chrys")
-				}
-			} else {
-				dir = filepath.Join(homeDir, "AppData", "Roaming", "chrys")
+	// Dynamic external plugin targets
+	for _, sp := range snapshotPluginTargets() {
+		envOverridden := false
+		var dir string
+		if sp.ConfigDirEnv != "" && usePATH {
+			if env := strings.TrimSpace(os.Getenv(sp.ConfigDirEnv)); env != "" {
+				dir = env
+				envOverridden = true
 			}
 		}
-		installed := hasDir(dir) || hasBin("icode")
-		out = append(out, &Target{
-			ID:               "icode",
-			Name:             "iCode",
-			Installed:        installed,
-			InstructionsPath: filepath.Join(dir, "AGENTS.md"),
-			MCPPath:          filepath.Join(dir, "mcp.json"),
-			MCPFormat:        fmtClaude,
-			SkillsDir:        filepath.Join(homeDir, ".agents", "skills"),
-		})
-	}
-
-	// 16. CodeAgent
-	{
-		dir := filepath.Join(homeDir, ".cac")
-		mcp := filepath.Join(homeDir, ".cac.json")
-		if env := strings.TrimSpace(os.Getenv("CODEAGENT3_CONFIG_DIR")); env != "" && usePATH {
-			dir = env
-			mcp = filepath.Join(env, ".cac.json")
+		if dir == "" {
+			rawDir := sp.ConfigDirUnix
+			if goruntime.GOOS == "windows" && strings.TrimSpace(sp.ConfigDirWindows) != "" {
+				rawDir = sp.ConfigDirWindows
+			}
+			if strings.TrimSpace(rawDir) != "" {
+				dir = expandPluginPathVars(homeDir, rawDir, usePATH)
+			}
 		}
-		installed := hasDir(dir) || hasFile(mcp) || hasBin("codeagent", "codeagentcli")
-		out = append(out, &Target{
-			ID:               "codeagent",
-			Name:             "CodeAgent",
-			Installed:        installed,
-			InstructionsPath: filepath.Join(dir, "CLAUDE.md"),
-			MCPPath:          mcp,
-			MCPFormat:        fmtClaude,
-			SkillsDir:        filepath.Join(dir, "skills"),
-		})
-	}
-
-	// 17. Relay Agent
-	{
-		dir := filepath.Join(homeDir, ".relay")
-		if env := strings.TrimSpace(os.Getenv("RELAY_USER_HOME")); env != "" && usePATH {
-			dir = env
+		mcpRaw := sp.MCPPath
+		if envOverridden && strings.TrimSpace(sp.MCPPathWhenEnv) != "" {
+			mcpRaw = sp.MCPPathWhenEnv
 		}
-		installed := hasDir(dir) || hasBin("relay", "relay-acp")
+		instrPath := resolvePluginTargetPath(homeDir, dir, sp.InstructionsPath, usePATH)
+		mcpPath := resolvePluginTargetPath(homeDir, dir, mcpRaw, usePATH)
+		skillsDir := resolvePluginTargetPath(homeDir, dir, sp.SkillsDir, usePATH)
+		installed := (dir != "" && hasDir(dir)) || (mcpPath != "" && hasFile(mcpPath)) || hasBin(sp.Binaries...)
+		fmtKind := mcpFormat(strings.TrimSpace(sp.MCPFormat))
+		if fmtKind == "" && mcpPath != "" {
+			fmtKind = fmtClaude
+		}
+		name := strings.TrimSpace(sp.Name)
+		if name == "" {
+			name = sp.ID
+		}
 		out = append(out, &Target{
-			ID:               "relay",
-			Name:             "Relay Agent",
+			ID:               sp.ID,
+			Name:             name,
+			IconURL:          sp.IconURL,
 			Installed:        installed,
-			InstructionsPath: filepath.Join(dir, "AGENTS.md"),
-			MCPPath:          filepath.Join(dir, "mcp_configs", "clowder.json"),
-			MCPFormat:        fmtClaude,
-			SkillsDir:        filepath.Join(dir, "skills"),
+			InstructionsPath: instrPath,
+			MCPPath:          mcpPath,
+			MCPFormat:        fmtKind,
+			SkillsDir:        skillsDir,
 		})
 	}
 
@@ -538,6 +663,7 @@ func (t *Target) ToInfo() TargetInfo {
 	info := TargetInfo{
 		ID:               t.ID,
 		Name:             t.Name,
+		IconURL:          t.IconURL,
 		Installed:        t.Installed,
 		InstructionsPath: t.InstructionsPath,
 		OverridePath:     t.OverridePath,
@@ -545,15 +671,15 @@ func (t *Target) ToInfo() TargetInfo {
 		MCPFormat:        string(t.MCPFormat),
 		SkillsDir:        t.SkillsDir,
 		SameAs:           t.SameAs,
-		ProjectSkills:    projectSkillsDirs[t.ID],
+		ProjectSkills:    lookupProjectSkillsDir(t.ID),
 		CanInstructions:  t.InstructionsPath != "",
 		CanMCP:           t.MCPPath != "",
 		CanSkills:        t.SkillsDir != "",
 	}
-	if spec, ok := projectMCPFiles[t.ID]; ok {
+	if spec, ok := lookupProjectMCPFile(t.ID); ok {
 		info.ProjectMCP = spec.Rel
 	}
-	if names := projectInstrNames[t.ID]; len(names) > 0 {
+	if names := lookupProjectInstrNames(t.ID); len(names) > 0 {
 		info.ProjectInstr = names[0]
 	}
 	if t.OverridePath != "" {

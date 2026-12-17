@@ -1,0 +1,383 @@
+package plugins
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	goruntime "runtime"
+	"strings"
+
+	"github.com/liu-zhengdong/clowder-ai/internal/procutil"
+)
+
+const (
+	ManifestFileName   = "clowder-plugin.json"
+	CollectionFileName = "clowder-plugins.json"
+	RegistryFileName   = "registry.json"
+	CurrentSchemaVer   = 1
+)
+
+var validPluginIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
+
+// Manifest is the declarative schema for `clowder-plugin.json` (v1).
+// A CLI harness plugin with standard ACP support can be defined with zero code;
+// non-standard auth/model/account/BYOK behaviors opt into the language-agnostic Hook protocol.
+type Manifest struct {
+	SchemaVersion int    `json:"schemaVersion"`
+	ID            string `json:"id"`
+	Version       string `json:"version"`
+	Name          string `json:"name"`
+	Description   string `json:"description,omitempty"`
+	Author        string `json:"author,omitempty"`
+	Homepage      string `json:"homepage,omitempty"`
+	Kind          string `json:"kind,omitempty"` // defaults to "cli-harness"
+	Color         string `json:"color,omitempty"`
+	Icon          string `json:"icon,omitempty"` // relative path inside plugin dir, e.g. "assets/icon.png"
+
+	CatCafe   *CatCafeSpec   `json:"catCafe,omitempty"`
+	Binary    BinarySpec     `json:"binary"`
+	Runtime   RuntimeSpec    `json:"runtime"`
+	Auth      *AuthManifest  `json:"auth,omitempty"`
+	Library   *LibrarySpec   `json:"library,omitempty"`
+	Accounts  *AccountsSpec  `json:"accounts,omitempty"`
+	Usage     *UsageSpec     `json:"usage,omitempty"`
+	CLIUpdate *CLIUpdateSpec `json:"cliUpdate,omitempty"`
+	Hook      *HookSpec      `json:"hook,omitempty"`
+}
+
+type CatCafeSpec struct {
+	Nickname    string `json:"nickname"`
+	Breed       string `json:"breed,omitempty"`
+	Avatar      string `json:"avatar,omitempty"` // relative path inside plugin dir, e.g. "assets/cat-avatar.jpg"
+	AccentColor string `json:"accentColor,omitempty"`
+}
+
+type BinarySpec struct {
+	Name             string           `json:"name"`
+	Aliases          []string         `json:"aliases,omitempty"`
+	ExtraDirs        OSPathListSpec   `json:"extraDirs,omitempty"`
+	SkipVersionProbe bool             `json:"skipVersionProbe,omitempty"`
+}
+
+type OSPathListSpec struct {
+	Unix    []string `json:"unix,omitempty"`
+	Windows []string `json:"windows,omitempty"`
+}
+
+type RuntimeSpec struct {
+	Protocol            string      `json:"protocol,omitempty"` // "acp" (default)
+	Binary              string      `json:"binary,omitempty"`   // optional override binary for running (e.g. "relay-acp")
+	SiblingOfBinary     bool        `json:"siblingOfBinary,omitempty"`
+	Args                []string    `json:"args,omitempty"`
+	ACP                 *ACPConfig  `json:"acp,omitempty"`
+	SupportsSteer       bool        `json:"supportsSteer,omitempty"`
+	FallbackModels      []string    `json:"fallbackModels,omitempty"`
+	DefaultEffortLevels []string    `json:"defaultEffortLevels,omitempty"`
+	DefaultEffort       string      `json:"defaultEffort,omitempty"`
+}
+
+type ACPConfig struct {
+	Mode               string            `json:"mode,omitempty"`
+	ConfigOptions      map[string]string `json:"configOptions,omitempty"`
+	InitTimeoutSeconds int               `json:"initTimeoutSeconds,omitempty"`
+}
+
+type AuthManifest struct {
+	Methods    []AuthMethodManifest `json:"methods,omitempty"`
+	ManualHint string               `json:"manualHint,omitempty"`
+	EnvVars    []string             `json:"envVars,omitempty"`
+}
+
+type AuthMethodManifest struct {
+	ID    string   `json:"id"`
+	Label string   `json:"label"`
+	Args  []string `json:"args"`
+}
+
+type ConfigDirSpec struct {
+	Env     string `json:"env,omitempty"`
+	Unix    string `json:"unix,omitempty"`
+	Windows string `json:"windows,omitempty"`
+}
+
+type LibrarySpec struct {
+	ConfigDir    ConfigDirSpec      `json:"configDir,omitempty"`
+	Instructions string             `json:"instructions,omitempty"`
+	MCPPath      string             `json:"mcpPath,omitempty"`
+	MCPPathOnEnv string             `json:"mcpPathWhenEnv,omitempty"`
+	MCPFormat    string             `json:"mcpFormat,omitempty"`
+	SkillsDir    string             `json:"skillsDir,omitempty"`
+	Project      *ProjectLibrarySpec `json:"project,omitempty"`
+}
+
+type ProjectLibrarySpec struct {
+	Instructions []string `json:"instructions,omitempty"`
+	MCPPath      string   `json:"mcpPath,omitempty"`
+	MCPFormat    string   `json:"mcpFormat,omitempty"`
+	SkillsDir    string   `json:"skillsDir,omitempty"`
+}
+
+type AccountsSpec struct {
+	Kind                string        `json:"kind,omitempty"` // "account" | "byok"
+	AcceptsAPIProviders bool          `json:"acceptsApiProviders,omitempty"`
+	ProviderConfigHint  string        `json:"providerConfigHint,omitempty"`
+	CanOAuthAdd         bool          `json:"canOAuthAdd,omitempty"`
+	CanTokenAdd         bool          `json:"canTokenAdd,omitempty"`
+	TokenLabel          string        `json:"tokenLabel,omitempty"`
+	TokenPlaceholder    string        `json:"tokenPlaceholder,omitempty"`
+	TokenHint           string        `json:"tokenHint,omitempty"`
+	ManualAddHint       string        `json:"manualAddHint,omitempty"`
+	SupportsQuota       bool          `json:"supportsQuota,omitempty"`
+	SupportsAutoSwitch  bool          `json:"supportsAutoSwitch,omitempty"`
+	ConfigDir           ConfigDirSpec `json:"configDir,omitempty"`
+	ConfigDirEnv        string        `json:"configDirEnv,omitempty"`
+	CredentialFile      string        `json:"credentialFile,omitempty"`
+	TokenEnv            string        `json:"tokenEnv,omitempty"`
+	TokenJSONField      string        `json:"tokenJsonField,omitempty"`
+	StripEnv            []string      `json:"stripEnv,omitempty"`
+	SymlinkHostItems    []string      `json:"symlinkHostItems,omitempty"`
+}
+
+type UsageSpec struct {
+	Mode                string   `json:"mode,omitempty"` // "delegated" (default) | "direct"
+	DelegatedNote       string   `json:"delegatedNote,omitempty"`
+	InvalidateProviders []string `json:"invalidateProviders,omitempty"`
+}
+
+type CLIUpdateSpec struct {
+	InstallHint string               `json:"installHint,omitempty"`
+	NPM         []string             `json:"npm,omitempty"`
+	Brew        []string             `json:"brew,omitempty"`
+	WinGet      []string             `json:"winget,omitempty"`
+	PyPI        string               `json:"pypi,omitempty"`
+	Scripts     bool                 `json:"scripts,omitempty"`
+	Target      bool                 `json:"target,omitempty"`
+	SelfUpdate  *SelfUpdateMatchSpec `json:"selfUpdate,omitempty"`
+}
+
+type SelfUpdateMatchSpec struct {
+	PathContains []string `json:"pathContains,omitempty"`
+	Args         []string `json:"args,omitempty"`
+}
+
+// HookSpec configures an optional language-agnostic executable hook invoked via stdin/stdout JSON.
+type HookSpec struct {
+	Command        []string            `json:"command,omitempty"`
+	CommandByOS    map[string][]string `json:"commandByOs,omitempty"`
+	TimeoutSeconds int                 `json:"timeoutSeconds,omitempty"`
+	Actions        []string            `json:"actions,omitempty"`
+}
+
+// CollectionManifest is an optional root index file (`clowder-plugins.json`) for multi-plugin repositories.
+type CollectionManifest struct {
+	SchemaVersion int                    `json:"schemaVersion,omitempty"`
+	Name          string                 `json:"name,omitempty"`
+	Description   string                 `json:"description,omitempty"`
+	Plugins       []CollectionPluginItem `json:"plugins"`
+}
+
+type CollectionPluginItem struct {
+	ID          string `json:"id"`
+	Path        string `json:"path"`
+	Name        string `json:"name,omitempty"`
+	Description string `json:"description,omitempty"`
+}
+
+// ParseManifest reads and validates `clowder-plugin.json` from pluginDir.
+func ParseManifest(pluginDir string) (Manifest, error) {
+	p := filepath.Join(pluginDir, ManifestFileName)
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		return Manifest{}, err
+	}
+	var m Manifest
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return Manifest{}, fmt.Errorf("解析 %s 失败: %w", ManifestFileName, err)
+	}
+	if err := m.Validate(); err != nil {
+		return Manifest{}, err
+	}
+	return m, nil
+}
+
+// Validate normalizes and validates required Manifest fields and security constraints.
+func (m *Manifest) Validate() error {
+	if m.SchemaVersion == 0 {
+		m.SchemaVersion = CurrentSchemaVer
+	}
+	if m.SchemaVersion != CurrentSchemaVer {
+		return fmt.Errorf("不支持的插件 schemaVersion=%d（当前仅支持 %d）", m.SchemaVersion, CurrentSchemaVer)
+	}
+	m.ID = strings.ToLower(strings.TrimSpace(m.ID))
+	if !validPluginIDRe.MatchString(m.ID) {
+		return fmt.Errorf("无效的插件 id %q（须为小写字母/数字开头，1-32 位 a-z/0-9/-/_）", m.ID)
+	}
+	m.Name = strings.TrimSpace(m.Name)
+	if m.Name == "" {
+		return fmt.Errorf("插件 %q 缺少 name", m.ID)
+	}
+	m.Version = strings.TrimSpace(m.Version)
+	if m.Version == "" {
+		m.Version = "0.0.0"
+	}
+	m.Kind = strings.ToLower(strings.TrimSpace(m.Kind))
+	if m.Kind == "" {
+		m.Kind = "cli-harness"
+	}
+	if m.Kind != "cli-harness" {
+		return fmt.Errorf("插件 %q 使用了暂不支持的 kind %q（当前仅支持 cli-harness）", m.ID, m.Kind)
+	}
+	m.Binary.Name = strings.TrimSpace(m.Binary.Name)
+	if m.Binary.Name == "" {
+		return fmt.Errorf("插件 %q 缺少 binary.name", m.ID)
+	}
+	m.Runtime.Protocol = strings.ToLower(strings.TrimSpace(m.Runtime.Protocol))
+	if m.Runtime.Protocol == "" {
+		m.Runtime.Protocol = "acp"
+	}
+	if m.Runtime.Protocol != "acp" {
+		return fmt.Errorf("插件 %q 使用了暂不支持的 runtime.protocol %q（当前支持 acp）", m.ID, m.Runtime.Protocol)
+	}
+	if m.Icon != "" {
+		if _, err := sanitizeAssetRelPath(m.Icon); err != nil {
+			return fmt.Errorf("插件 %q icon 路径无效: %w", m.ID, err)
+		}
+	}
+	if m.CatCafe != nil && m.CatCafe.Avatar != "" {
+		if _, err := sanitizeAssetRelPath(m.CatCafe.Avatar); err != nil {
+			return fmt.Errorf("插件 %q catCafe.avatar 路径无效: %w", m.ID, err)
+		}
+	}
+	return nil
+}
+
+// sanitizeAssetRelPath validates a URL-style relative asset path inside a plugin directory
+// using the slash-based `path` package to prevent directory traversal.
+func sanitizeAssetRelPath(rel string) (string, error) {
+	rel = strings.TrimSpace(strings.ReplaceAll(rel, `\`, "/"))
+	if rel == "" {
+		return "", errors.New("empty asset path")
+	}
+	if strings.HasPrefix(rel, "/") || strings.Contains(rel, ":") {
+		return "", errors.New("asset path must be relative")
+	}
+	cleaned := path.Clean("/" + rel)
+	cleaned = strings.TrimPrefix(cleaned, "/")
+	if cleaned == "" || cleaned == "." || strings.HasPrefix(cleaned, "..") {
+		return "", errors.New("asset path escapes plugin directory")
+	}
+	// Restrict served static assets to assets/ or top-level image files (never serve hook scripts/manifest).
+	ext := strings.ToLower(path.Ext(cleaned))
+	switch ext {
+	case ".png", ".jpg", ".jpeg", ".webp", ".svg", ".gif", ".ico":
+	default:
+		return "", fmt.Errorf("unsupported asset extension %q", ext)
+	}
+	return cleaned, nil
+}
+
+// resolveAssetFile maps a validated relative asset URL path to an absolute OS path inside pluginDir.
+// It accepts both "icon.png" (mapped to assets/icon.png if present, else icon.png) and "assets/icon.png".
+func resolveAssetFile(pluginDir, rel string) (string, error) {
+	cleaned, err := sanitizeAssetRelPath(rel)
+	if err != nil {
+		return "", err
+	}
+	absRoot, err := filepath.Abs(pluginDir)
+	if err != nil {
+		return "", err
+	}
+	candidates := []string{cleaned}
+	if !strings.HasPrefix(cleaned, "assets/") {
+		candidates = []string{path.Join("assets", cleaned), cleaned}
+	}
+	for _, cand := range candidates {
+		target := filepath.Join(absRoot, filepath.FromSlash(cand))
+		absTarget, err := filepath.Abs(target)
+		if err != nil || !procutil.HasPathPrefix(absTarget, absRoot) {
+			return "", errors.New("asset path escapes plugin directory")
+		}
+		if st, err := os.Stat(absTarget); err == nil && !st.IsDir() {
+			if realRoot, err := filepath.EvalSymlinks(absRoot); err == nil {
+				if realTarget, err := filepath.EvalSymlinks(absTarget); err == nil {
+					if !procutil.HasPathPrefix(realTarget, realRoot) {
+						return "", errors.New("asset symlink escapes plugin directory")
+					}
+					return realTarget, nil
+				}
+			}
+			return absTarget, nil
+		}
+	}
+	return "", os.ErrNotExist
+}
+
+// resolveConfigDir expands a ConfigDirSpec to a host OS directory path.
+func resolveConfigDir(spec ConfigDirSpec) string {
+	if env := strings.TrimSpace(spec.Env); env != "" {
+		if v := strings.TrimSpace(os.Getenv(env)); v != "" {
+			return v
+		}
+	}
+	raw := spec.Unix
+	if goruntime.GOOS == "windows" && strings.TrimSpace(spec.Windows) != "" {
+		raw = spec.Windows
+	}
+	return expandOSPath(raw)
+}
+
+func expandOSPath(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	home, _ := os.UserHomeDir()
+	if s == "~" {
+		return home
+	}
+	if strings.HasPrefix(s, "~/") || strings.HasPrefix(s, `~\`) {
+		if home == "" {
+			return ""
+		}
+		return filepath.Join(home, filepath.FromSlash(s[2:]))
+	}
+	// Expand Windows-style %VAR% placeholders cross-platform safely.
+	if strings.Contains(s, "%") {
+		repl := func(token, envName, fallback string) {
+			if !strings.Contains(s, token) {
+				return
+			}
+			val := strings.TrimSpace(os.Getenv(envName))
+			if val == "" {
+				val = fallback
+			}
+			s = strings.ReplaceAll(s, token, val)
+		}
+		repl("%APPDATA%", "APPDATA", filepath.Join(home, "AppData", "Roaming"))
+		repl("%LOCALAPPDATA%", "LOCALAPPDATA", filepath.Join(home, "AppData", "Local"))
+		repl("%ProgramFiles%", "ProgramFiles", `C:\Program Files`)
+		repl("%USERPROFILE%", "USERPROFILE", home)
+		repl("%HOME%", "HOME", home)
+	}
+	return filepath.Clean(filepath.FromSlash(s))
+}
+
+func (h *HookSpec) SupportsAction(action string) bool {
+	if h == nil || len(h.resolveCommand("")) == 0 {
+		return false
+	}
+	want := strings.ToLower(strings.TrimSpace(action))
+	if want == "" {
+		return false
+	}
+	for _, a := range h.Actions {
+		if strings.ToLower(strings.TrimSpace(a)) == want {
+			return true
+		}
+	}
+	return false
+}

@@ -26,6 +26,7 @@ import (
 	"github.com/liu-zhengdong/clowder-ai/internal/cliupdate"
 	"github.com/liu-zhengdong/clowder-ai/internal/engine"
 	"github.com/liu-zhengdong/clowder-ai/internal/library"
+	"github.com/liu-zhengdong/clowder-ai/internal/plugins"
 	"github.com/liu-zhengdong/clowder-ai/internal/procutil"
 	"github.com/liu-zhengdong/clowder-ai/internal/runtime"
 	"github.com/liu-zhengdong/clowder-ai/internal/scheduler"
@@ -43,6 +44,7 @@ type Server struct {
 	runners   *runtime.Registry
 	library   *library.Manager
 	accounts  *accounts.Manager
+	plugins   *plugins.Manager
 	browser   *browser.Relay
 	webSearch  *websearch.Service
 	browserURL string
@@ -296,6 +298,17 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/v1/harness-logins/{flowId}", s.handleGetHarnessLogin)
 	s.mux.HandleFunc("POST /api/v1/harness-logins/{flowId}/input", s.handleHarnessLoginInput)
 	s.mux.HandleFunc("DELETE /api/v1/harness-logins/{flowId}", s.handleCancelHarnessLogin)
+
+	// External CLI Plugins (manifest + language-agnostic hook + remote install/update)
+	s.mux.HandleFunc("GET /api/v1/plugins", s.handleListPlugins)
+	s.mux.HandleFunc("POST /api/v1/plugins/install", s.handleInstallPlugin)
+	s.mux.HandleFunc("POST /api/v1/plugins/check-updates", s.handleCheckPluginUpdates)
+	s.mux.HandleFunc("POST /api/v1/plugins/update-all", s.handleUpdateAllPlugins)
+	s.mux.HandleFunc("POST /api/v1/plugins/reload", s.handleReloadPlugins)
+	s.mux.HandleFunc("PATCH /api/v1/plugins/{id}", s.handleTogglePlugin)
+	s.mux.HandleFunc("POST /api/v1/plugins/{id}/update", s.handleUpdatePlugin)
+	s.mux.HandleFunc("DELETE /api/v1/plugins/{id}", s.handleRemovePlugin)
+	s.mux.HandleFunc("GET /api/v1/plugins/{id}/assets/{path...}", s.handlePluginAsset)
 
 	// Multi-Account Vault (Magpie-style single-holder credential handoff + per-account quotas)
 	s.mux.HandleFunc("GET /api/v1/accounts", s.handleListAccounts)
@@ -614,7 +627,7 @@ func (s *Server) lookupDefaultEffort(ctx context.Context, adapter, model string)
 			return strings.TrimSpace(h.DefaultEffort)
 		}
 	}
-	for _, spec := range runtime.BuiltinSpecs() {
+	for _, spec := range runtime.AllSpecs() {
 		if strings.EqualFold(spec.ID, adapter) {
 			return strings.TrimSpace(spec.DefaultEffort)
 		}
@@ -705,7 +718,7 @@ func (s *Server) handleGetUIStyle(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"style":   style,
-		"presets": store.BuiltinCatCafePresets(),
+		"presets": store.AllCatCafePresets(),
 	})
 }
 
@@ -740,7 +753,7 @@ func (s *Server) handleSetUIStyle(w http.ResponseWriter, r *http.Request) {
 	})
 	writeJSON(w, http.StatusOK, map[string]any{
 		"style":   parsed,
-		"presets": store.BuiltinCatCafePresets(),
+		"presets": store.AllCatCafePresets(),
 		"agents":  agents,
 	})
 }

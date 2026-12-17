@@ -231,7 +231,7 @@ func (m *Manager) syncProject(lib *Library, p *Project, res *SyncResult) {
 func projectInstrFileForAgent(projectDir, agentID string) string {
 	order := projectInstrLookupOrder[agentID]
 	if len(order) == 0 {
-		order = projectInstrNames[agentID]
+		order = lookupProjectInstrNames(agentID)
 	}
 	if len(order) == 0 {
 		return ""
@@ -241,7 +241,11 @@ func projectInstrFileForAgent(projectDir, agentID string) string {
 			return rel
 		}
 	}
-	return projectInstrNames[agentID][0]
+	names := lookupProjectInstrNames(agentID)
+	if len(names) == 0 {
+		return order[0]
+	}
+	return names[0]
 }
 
 func (m *Manager) syncProjectInstructions(p *Project, res *SyncResult) {
@@ -344,7 +348,7 @@ func (m *Manager) syncProjectSkills(lib *Library, p *Project, res *SyncResult) {
 	wanted := map[string]wantSkill{}
 	for skillName, agentIDs := range p.Skills {
 		for _, agentID := range agentIDs {
-			dirRel := projectSkillsDirs[agentID]
+			dirRel := lookupProjectSkillsDir(agentID)
 			if dirRel == "" {
 				continue
 			}
@@ -467,7 +471,7 @@ func (m *Manager) syncProjectMCP(lib *Library, p *Project, res *SyncResult) {
 			continue
 		}
 		for _, agentID := range agentIDs {
-			spec, ok := projectMCPFiles[agentID]
+			spec, ok := lookupProjectMCPFile(agentID)
 			if !ok {
 				continue
 			}
@@ -556,6 +560,17 @@ func inferProjectMCPFormat(rel string) mcpFormat {
 	for _, spec := range projectMCPFiles {
 		if spec.Rel == rel {
 			return spec.Format
+		}
+	}
+	for _, sp := range snapshotPluginTargets() {
+		if strings.TrimSpace(sp.ProjectMCPPath) == rel {
+			if f := mcpFormat(strings.TrimSpace(sp.ProjectMCPFormat)); f != "" {
+				return f
+			}
+			if f := mcpFormat(strings.TrimSpace(sp.MCPFormat)); f != "" {
+				return f
+			}
+			return fmtClaude
 		}
 	}
 	if strings.HasSuffix(rel, ".toml") {

@@ -15,6 +15,7 @@ import (
 	goruntime "runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf16"
 
@@ -31,6 +32,7 @@ type Spec struct {
 	Label       string
 	Binary      string
 	Color       string
+	IconURL     string
 	InstallHint string
 
 	// Package ecosystems where this CLI is published (primary first).
@@ -78,6 +80,50 @@ func BuiltinSpecs() []Spec {
 		sp.ResolveBinary = b.ResolveBinary
 		out = append(out, sp)
 	}
+	return out
+}
+
+var (
+	pluginSpecsMu sync.RWMutex
+	pluginSpecs   []Spec
+)
+
+// RegisterPluginSpecs replaces externally registered plugin CLI update specs.
+// Built-in CLI IDs cannot be shadowed.
+func RegisterPluginSpecs(specs []Spec) {
+	builtins := map[string]bool{}
+	for _, b := range runtime.BuiltinSpecs() {
+		builtins[strings.ToLower(strings.TrimSpace(b.ID))] = true
+	}
+	seen := map[string]bool{}
+	cleaned := make([]Spec, 0, len(specs))
+	for _, sp := range specs {
+		id := strings.ToLower(strings.TrimSpace(sp.ID))
+		if id == "" || builtins[id] || seen[id] {
+			continue
+		}
+		seen[id] = true
+		sp.ID = id
+		cleaned = append(cleaned, sp)
+	}
+	pluginSpecsMu.Lock()
+	pluginSpecs = cleaned
+	pluginSpecsMu.Unlock()
+}
+
+// AllSpecs returns built-in CLI update specs followed by active plugin CLI update specs.
+func AllSpecs() []Spec {
+	builtins := BuiltinSpecs()
+	pluginSpecsMu.RLock()
+	extra := make([]Spec, len(pluginSpecs))
+	copy(extra, pluginSpecs)
+	pluginSpecsMu.RUnlock()
+	if len(extra) == 0 {
+		return builtins
+	}
+	out := make([]Spec, 0, len(builtins)+len(extra))
+	out = append(out, builtins...)
+	out = append(out, extra...)
 	return out
 }
 
@@ -192,29 +238,6 @@ func builtinSpecDefs() map[string]Spec {
 			NPM:         []string{"@google/gemini-cli"},
 			Brew:        []string{"gemini-cli"},
 			InstallHint: "npm install -g @google/gemini-cli",
-		},
-		"icode": {
-			InstallHint: "请通过 iCode 官方安装器或 chrys-mgr 安装与升级 icode CLI",
-		},
-		"codeagent": {
-			InstallHint: "请通过 CodeAgentCLI 官方安装包安装，或在终端运行 codeagent update",
-			SelfCmd: func(bin, realSlash string) []string {
-				lower := strings.ToLower(realSlash)
-				if strings.Contains(lower, "codeagent") || strings.Contains(lower, "/.cac/") {
-					return []string{bin, "update", "-f"}
-				}
-				return nil
-			},
-		},
-		"relay": {
-			InstallHint: "请在 RelayAgent 仓库同步源码并运行 uv sync，或执行 relay update --yes",
-			SelfCmd: func(bin, realSlash string) []string {
-				lower := strings.ToLower(realSlash)
-				if strings.Contains(lower, "relay") {
-					return []string{bin, "update", "--yes"}
-				}
-				return nil
-			},
 		},
 	}
 }

@@ -9,6 +9,7 @@ import {
   KeyRound,
   LogIn,
   Plus,
+  Puzzle,
   RefreshCw,
   RotateCcw,
   Settings,
@@ -46,6 +47,7 @@ import { AccountsSettingsTab } from "./AccountsSettingsTab";
 import { CLIToolsSettingsTab } from "./CLIToolsSettingsTab";
 import { GeneralSettingsTab } from "./GeneralSettingsTab";
 import { IngressSettingsTab } from "./IngressSettingsTab";
+import { PluginsSettingsTab } from "./PluginsSettingsTab";
 import { getCLIUpdateState, subscribeCLIUpdateState } from "../lib/cliUpdate";
 import type { HarnessLoginRequest } from "./HarnessLoginModal";
 import {
@@ -65,7 +67,7 @@ import {
 import "./SettingsModal.css";
 
 export type ThemePref = "light" | "dark" | "system";
-export type SettingsTab = "general" | "members" | "accounts" | "cli" | "events";
+export type SettingsTab = "general" | "members" | "accounts" | "cli" | "plugins" | "events";
 
 interface SettingsModalProps {
   agents: Agent[];
@@ -89,6 +91,7 @@ const TAB_TITLES: Record<SettingsTab, string> = {
   members: "团队成员",
   accounts: "账号",
   cli: "CLI 工具",
+  plugins: "插件",
   events: "外部事件收件口",
 };
 
@@ -811,6 +814,14 @@ export function SettingsModal({
           </button>
           <button
             type="button"
+            className={`settings-nav-item${tab === "plugins" ? " is-active" : ""}`}
+            onClick={() => handleSelectTab("plugins")}
+          >
+            <Puzzle size={15} />
+            <span>插件</span>
+          </button>
+          <button
+            type="button"
             className={`settings-nav-item${tab === "events" ? " is-active" : ""}`}
             onClick={() => handleSelectTab("events")}
           >
@@ -822,6 +833,13 @@ export function SettingsModal({
         <section className="settings-content">
           {tab === "events" ? (
             <IngressSettingsTab agents={agents} projects={projects} onClose={handleCloseModal} />
+          ) : tab === "plugins" ? (
+            <PluginsSettingsTab
+              onClose={handleCloseModal}
+              onChanged={() => {
+                void loadHarnesses(true);
+              }}
+            />
           ) : tab === "cli" ? (
             <CLIToolsSettingsTab
               agents={agents}

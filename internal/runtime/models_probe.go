@@ -30,12 +30,85 @@ type ModelOption struct {
 	DefaultEffort string   `json:"defaultEffort,omitempty"`
 }
 
+// ProbedModelsResult is the exported model probing result returned by built-in and plugin harnesses.
+type ProbedModelsResult = probedModelsResult
+
 type probedModelsResult struct {
 	Options             []ModelOption
 	DefaultModel        string
 	DefaultModelLabel   string
 	DefaultEffortLevels []string
 	DefaultEffort       string
+}
+
+// ProbeACPModels queries a standard ACP stdio CLI via `initialize` + `session/new` to discover
+// available models and the active default model. Used as the zero-code fallback for ACP plugins.
+func ProbeACPModels(ctx context.Context, binPath string, args []string, initTimeout time.Duration) (ProbedModelsResult, bool) {
+	if strings.TrimSpace(binPath) == "" {
+		return ProbedModelsResult{}, false
+	}
+	timeout := initTimeout
+	if timeout <= 0 {
+		timeout = modelProbeTimeout
+	}
+	tctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	cwd, _ := os.Getwd()
+	if cwd == "" {
+		cwd = os.TempDir()
+	}
+	conn, err := startJSONRPCConn(tctx, binPath, args, cwd, probeEnv(), nil, jsonrpcHandlers{})
+	if err != nil {
+		return ProbedModelsResult{}, false
+	}
+	defer closeJSONRPCProbe(conn, cancel)
+	if _, err := conn.Call(tctx, "initialize", map[string]any{
+		"protocolVersion":    1,
+		"clientCapabilities": map[string]any{},
+		"clientInfo":         map[string]any{"name": "clowder-probe", "version": "2.0"},
+	}); err != nil {
+		return ProbedModelsResult{}, false
+	}
+	raw, err := conn.Call(tctx, "session/new", map[string]any{
+		"cwd":        cwd,
+		"mcpServers": []any{},
+	})
+	if err != nil {
+		return ProbedModelsResult{}, false
+	}
+	var meta acpSessionMeta
+	if json.Unmarshal(raw, &meta) != nil || meta.Models == nil || len(meta.Models.AvailableModels) == 0 {
+		return ProbedModelsResult{}, false
+	}
+	cur := strings.TrimSpace(meta.Models.CurrentModelID)
+	var res ProbedModelsResult
+	seen := map[string]bool{}
+	for _, m := range meta.Models.AvailableModels {
+		id := strings.TrimSpace(m.ModelID)
+		if id == "" {
+			id = strings.TrimSpace(m.ID)
+		}
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		label := strings.TrimSpace(m.Name)
+		if label == "" {
+			label = id
+		}
+		isDef := cur != "" && id == cur
+		res.Options = append(res.Options, ModelOption{
+			ID:          id,
+			Label:       label,
+			Description: strings.TrimSpace(m.Description),
+			IsDefault:   isDef,
+		})
+		if isDef {
+			res.DefaultModel = id
+			res.DefaultModelLabel = label
+		}
+	}
+	return res, len(res.Options) > 0
 }
 
 var (

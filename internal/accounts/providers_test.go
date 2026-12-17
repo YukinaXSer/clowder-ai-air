@@ -27,9 +27,6 @@ func newIsolatedProviderManager(t *testing.T) (*Manager, string) {
 	m.dshHomeFn = func() string { return filepath.Join(tmp, "dsh") }
 	m.opencodeAuthPathFn = func() string { return filepath.Join(tmp, "opencode", "auth.json") }
 	m.piAgentDirFn = func() string { return filepath.Join(tmp, "pi") }
-	m.icodeConfigDirFn = func() string { return filepath.Join(tmp, "icode") }
-	m.codeagentDirFn = func() string { return filepath.Join(tmp, "codeagent") }
-	m.relayHomeFn = func() string { return filepath.Join(tmp, "relay") }
 	m.magpieLoginsPathFn = func() string { return filepath.Join(tmp, "magpie-logins.json") }
 	return m, tmp
 }

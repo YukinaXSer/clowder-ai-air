@@ -1,0 +1,455 @@
+package plugins
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/liu-zhengdong/clowder-ai/internal/accounts"
+	"github.com/liu-zhengdong/clowder-ai/internal/cliupdate"
+	"github.com/liu-zhengdong/clowder-ai/internal/library"
+	"github.com/liu-zhengdong/clowder-ai/internal/procutil"
+	"github.com/liu-zhengdong/clowder-ai/internal/runtime"
+	"github.com/liu-zhengdong/clowder-ai/internal/store"
+	"github.com/liu-zhengdong/clowder-ai/internal/usage"
+)
+
+func resetPluginRegistries(t *testing.T, runners *runtime.Registry) {
+	t.Helper()
+	t.Cleanup(func() {
+		runtime.RegisterPluginSpecs(nil)
+		if runners != nil {
+			runners.SyncPluginRunners(nil)
+		}
+		store.RegisterPluginCatCafePresets(nil)
+		library.RegisterPluginTargets(nil)
+		accounts.RegisterPluginDrivers(nil)
+		accounts.RegisterPluginProviderSyncers(nil)
+		usage.RegisterPluginQuotaSpecs(nil)
+		cliupdate.RegisterPluginSpecs(nil)
+	})
+}
+
+func TestDeclarativePluginFullPipelineAndAssetSafety(t *testing.T) {
+	pluginsDir := t.TempDir()
+	runners := runtime.NewDefaultRegistry()
+	resetPluginRegistries(t, runners)
+
+	pdir := filepath.Join(pluginsDir, "demoacp")
+	if err := os.MkdirAll(filepath.Join(pdir, "assets"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pdir, "assets", "icon.png"), []byte("pngdata"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pdir, "assets", "cat.jpg"), []byte("jpgdata"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pdir, "secret.txt"), []byte("nope"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	mf := Manifest{
+		SchemaVersion: 1,
+		ID:            "demoacp",
+		Version:       "1.2.3",
+		Name:          "Demo ACP",
+		Description:   "Pure declarative ACP harness",
+		Color:         "#123456",
+		Icon:          "assets/icon.png",
+		CatCafe: &CatCafeSpec{
+			Nickname:    "小试",
+			Breed:       "测试猫",
+			Avatar:      "assets/cat.jpg",
+			AccentColor: "#123456",
+		},
+		Binary: BinarySpec{Name: "demoacp-cli"},
+		Runtime: RuntimeSpec{
+			Protocol:       "acp",
+			Args:           []string{"--acp"},
+			FallbackModels: []string{"demo-pro"},
+			ACP:            &ACPConfig{Mode: "bypass"},
+		},
+		Library: &LibrarySpec{
+			ConfigDir:    ConfigDirSpec{Unix: "~/.demoacp", Windows: "%APPDATA%/demoacp"},
+			Instructions: "AGENTS.md",
+			MCPPath:      "mcp.json",
+			MCPFormat:    "claude",
+			SkillsDir:    "skills",
+			Project: &ProjectLibrarySpec{
+				Instructions: []string{"AGENTS.md"},
+				MCPPath:      ".demoacp/mcp.json",
+				MCPFormat:    "claude",
+				SkillsDir:    ".demoacp/skills",
+			},
+		},
+		Accounts: &AccountsSpec{
+			Kind:             "account",
+			CanTokenAdd:      true,
+			ConfigDirEnv:     "DEMOACP_HOME",
+			CredentialFile:   "cred.json",
+			SymlinkHostItems: []string{"settings.json"},
+		},
+		Usage: &UsageSpec{
+			Mode:          "delegated",
+			DelegatedNote: "Demo delegated quota",
+		},
+		CLIUpdate: &CLIUpdateSpec{
+			InstallHint: "npm install -g demoacp-cli",
+			NPM:         []string{"demoacp-cli"},
+		},
+	}
+	raw, _ := json.MarshalIndent(mf, "", "  ")
+	if err := os.WriteFile(filepath.Join(pdir, ManifestFileName), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Add a broken plugin alongside to ensure isolation.
+	brokenDir := filepath.Join(pluginsDir, "brokenone")
+	if err := os.MkdirAll(brokenDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(brokenDir, ManifestFileName), []byte("{invalid"), 0o644)
+
+	mgr := NewManager(pluginsDir, runners)
+	reloads := 0
+	mgr.OnReload(func() { reloads++ })
+	list := mgr.Reload()
+	if reloads != 1 {
+		t.Fatalf("expected 1 reload callback, got %d", reloads)
+	}
+	if len(list) != 2 {
+		t.Fatalf("expected 2 plugins listed (1 active + 1 error), got %d", len(list))
+	}
+
+	// Verify 6 subsystems received demoacp.
+	if sp, ok := runtime.FindSpec("demoacp"); !ok || sp.IconURL != "/api/v1/plugins/demoacp/assets/icon.png" {
+		t.Fatalf("runtime spec missing or wrong iconURL: ok=%v spec=%+v", ok, sp)
+	}
+	if _, err := runners.Get("demoacp"); err != nil {
+		t.Fatalf("runner not registered: %v", err)
+	}
+	if pr, ok := store.CatCafePresetFor("demoacp"); !ok || pr.Nickname != "小试" || pr.Avatar != "/api/v1/plugins/demoacp/assets/cat.jpg" {
+		t.Fatalf("cat cafe preset mismatch: ok=%v preset=%+v", ok, pr)
+	}
+	targets := library.DetectTargets(t.TempDir(), false)
+	foundLib := false
+	for _, tg := range targets {
+		if tg.ID == "demoacp" {
+			foundLib = true
+			if tg.IconURL != "/api/v1/plugins/demoacp/assets/icon.png" {
+				t.Fatalf("library target iconUrl mismatch: %q", tg.IconURL)
+			}
+			info := tg.ToInfo()
+			if info.ProjectMCP != ".demoacp/mcp.json" || info.ProjectSkills != ".demoacp/skills" || info.ProjectInstr != "AGENTS.md" {
+				t.Fatalf("library project info mismatch: %+v", info)
+			}
+		}
+	}
+	if !foundLib {
+		t.Fatalf("demoacp missing from library.DetectTargets")
+	}
+
+	accMgr := accounts.NewManager(filepath.Join(t.TempDir(), "accounts.json"))
+	drv, ok := accMgr.Driver("demoacp")
+	if !ok {
+		t.Fatalf("demoacp account driver not registered")
+	}
+	acc, err := drv.AddToken(context.Background(), accMgr, `{"email":"tester@demo.dev","token":"tok-1"}`, "测试账号")
+	if err != nil {
+		t.Fatalf("declarative AddToken failed: %v", err)
+	}
+	if acc.User != "tester@demo.dev" {
+		t.Fatalf("unexpected user: %q", acc.User)
+	}
+	profDir := filepath.Join(t.TempDir(), "prof")
+	env, _, syncBack, err := drv.PrepareRuntime(context.Background(), accMgr, acc, profDir)
+	if err != nil {
+		t.Fatalf("declarative PrepareRuntime failed: %v", err)
+	}
+	if env["DEMOACP_HOME"] != profDir || syncBack == nil {
+		t.Fatalf("unexpected PrepareRuntime env=%v syncBack=%v", env, syncBack != nil)
+	}
+
+	foundQuota := false
+	for _, qs := range usage.AllQuotaSpecs() {
+		if qs.SpecID == "demoacp" {
+			foundQuota = true
+		}
+	}
+	if !foundQuota {
+		t.Fatalf("demoacp missing from usage.AllQuotaSpecs")
+	}
+
+	foundUpd := false
+	for _, cs := range cliupdate.AllSpecs() {
+		if cs.ID == "demoacp" && cs.InstallHint == "npm install -g demoacp-cli" {
+			foundUpd = true
+		}
+	}
+	if !foundUpd {
+		t.Fatalf("demoacp missing from cliupdate.AllSpecs")
+	}
+
+	// Verify asset path safety.
+	if got, err := mgr.ResolveAssetPath("demoacp", "assets/icon.png"); err != nil || !strings.HasSuffix(got, "icon.png") {
+		t.Fatalf("ResolveAssetPath valid asset failed: path=%q err=%v", got, err)
+	}
+	if _, err := mgr.ResolveAssetPath("demoacp", "../secret.txt"); err == nil {
+		t.Fatalf("expected traversal rejection")
+	}
+	if _, err := mgr.ResolveAssetPath("demoacp", "clowder-plugin.json"); err == nil {
+		t.Fatalf("expected non-image file rejection")
+	}
+
+	// Disable -> removed from active registries.
+	if info, err := mgr.SetEnabled("demoacp", false); err != nil || info.Status != "disabled" {
+		t.Fatalf("SetEnabled(false) failed: info=%+v err=%v", info, err)
+	}
+	if _, ok := runtime.FindSpec("demoacp"); ok {
+		t.Fatalf("disabled plugin should not remain in runtime.AllSpecs")
+	}
+	if _, err := runners.Get("demoacp"); err == nil {
+		t.Fatalf("disabled plugin runner should be unregistered")
+	}
+
+	// Re-enable and remove.
+	if _, err := mgr.SetEnabled("demoacp", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.Remove("demoacp"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := runtime.FindSpec("demoacp"); ok {
+		t.Fatalf("removed plugin still in runtime.AllSpecs")
+	}
+}
+
+func TestLanguageAgnosticHookProtocol(t *testing.T) {
+	nodePath, err := exec.LookPath("node")
+	if err != nil || nodePath == "" {
+		t.Skip("node not available in PATH")
+	}
+
+	pluginsDir := t.TempDir()
+	runners := runtime.NewDefaultRegistry()
+	resetPluginRegistries(t, runners)
+
+	pdir := filepath.Join(pluginsDir, "hookedcli")
+	if err := os.MkdirAll(pdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hookScript := `
+import fs from "node:fs";
+import path from "node:path";
+
+const chunks = [];
+for await (const c of process.stdin) chunks.push(c);
+const req = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+
+if (req.action === "check_auth") {
+  console.log(JSON.stringify({ ok: true, result: { state: "logged_in", account: "hook-user" } }));
+} else if (req.action === "probe_models") {
+  console.log(JSON.stringify({ ok: true, result: {
+    defaultModel: "m1",
+    defaultModelLabel: "Model One",
+    options: [{ id: "m1", label: "Model One", isDefault: true }]
+  }}));
+} else if (req.action === "sync_providers") {
+  const dir = req.configDir;
+  fs.mkdirSync(dir, { recursive: true });
+  const owned = [];
+  for (const p of (req.payload.providers || [])) {
+    if (p.targets && p.targets[req.payload.targetId]) {
+      const f = "clowder-" + p.id + ".txt";
+      fs.writeFileSync(path.join(dir, f), "synced");
+      owned.push(f);
+    }
+  }
+  console.log(JSON.stringify({ ok: true, result: { owned } }));
+} else {
+  console.log(JSON.stringify({ ok: false, error: "unsupported action " + req.action }));
+}
+`
+	if err := os.WriteFile(filepath.Join(pdir, "hook.mjs"), []byte(hookScript), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfgDir := filepath.Join(t.TempDir(), "hooked-cfg")
+	t.Setenv("HOOKEDCLI_DIR", cfgDir)
+
+	mf := Manifest{
+		SchemaVersion: 1,
+		ID:            "hookedcli",
+		Version:       "0.1.0",
+		Name:          "Hooked CLI",
+		Binary:        BinarySpec{Name: "hookedcli"},
+		Runtime:       RuntimeSpec{Protocol: "acp"},
+		Accounts: &AccountsSpec{
+			Kind:                "byok",
+			AcceptsAPIProviders: true,
+			ProviderConfigHint:  "~/.hookedcli/",
+			ConfigDir:           ConfigDirSpec{Env: "HOOKEDCLI_DIR"},
+		},
+		Hook: &HookSpec{
+			Command: []string{"node", "hook.mjs"},
+			Actions: []string{"check_auth", "probe_models", "sync_providers"},
+		},
+	}
+	raw, _ := json.MarshalIndent(mf, "", "  ")
+	if err := os.WriteFile(filepath.Join(pdir, ManifestFileName), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := NewManager(pluginsDir, runners)
+	mgr.Reload()
+
+	sp, ok := runtime.FindSpec("hookedcli")
+	if !ok {
+		t.Fatal("hookedcli spec not found")
+	}
+	authSt := sp.Auth.CheckAuth(context.Background(), "")
+	if authSt.State != runtime.AuthStateLoggedIn || authSt.Account != "hook-user" {
+		t.Fatalf("unexpected hook check_auth result: %+v", authSt)
+	}
+	probed, ok := sp.ProbeModels(context.Background(), "")
+	if !ok || len(probed.Options) != 1 || probed.DefaultModel != "m1" {
+		t.Fatalf("unexpected hook probe_models result: ok=%v res=%+v", ok, probed)
+	}
+
+	accMgr := accounts.NewManager(filepath.Join(t.TempDir(), "accounts.json"))
+	targets := accMgr.ProviderTargets()
+	foundTarget := false
+	for _, tg := range targets {
+		if tg.ID == "hookedcli" {
+			foundTarget = true
+		}
+	}
+	if !foundTarget {
+		t.Fatalf("hookedcli missing from accounts.ProviderTargets()")
+	}
+	created, err := accMgr.CreateProvider(context.Background(), accounts.CreateAPIProviderRequest{
+		Preset:   "custom",
+		Name:     "Custom Test",
+		Protocol: accounts.ProviderProtocolOpenAI,
+		BaseURL:  "https://api.example.com/v1",
+		APIKey:   "sk-test-1234567890",
+		Targets:  map[string]bool{"hookedcli": true},
+	})
+	if err != nil {
+		t.Fatalf("CreateProvider targeting hookedcli failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(cfgDir, "clowder-"+created.ID+".txt")); err != nil {
+		t.Fatalf("expected hook sync_providers to create file: %v", err)
+	}
+}
+
+func TestGitCollectionInstallCheckAndUpdate(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+
+	runGit := func(dir string, args ...string) {
+		t.Helper()
+		cmd := procutil.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Test",
+			"GIT_AUTHOR_EMAIL=test@example.com",
+			"GIT_COMMITTER_NAME=Test",
+			"GIT_COMMITTER_EMAIL=test@example.com",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+		}
+	}
+
+	// Build a real local git repository containing 2 plugins + 1 colliding builtin ID ("claude").
+	repoDir := t.TempDir()
+	runGit(repoDir, "init")
+	writePlugin := func(subdir, id, version string) {
+		p := filepath.Join(repoDir, subdir)
+		if err := os.MkdirAll(p, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		mf := Manifest{
+			SchemaVersion: 1,
+			ID:            id,
+			Version:       version,
+			Name:          strings.ToUpper(id),
+			Binary:        BinarySpec{Name: id},
+			Runtime:       RuntimeSpec{Protocol: "acp"},
+		}
+		b, _ := json.MarshalIndent(mf, "", "  ")
+		if err := os.WriteFile(filepath.Join(p, ManifestFileName), b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writePlugin("plugins/alpha", "alpha", "1.0.0")
+	writePlugin("plugins/beta", "beta", "1.0.0")
+	writePlugin("plugins/claude", "claude", "1.0.0") // must be skipped!
+
+	col := CollectionManifest{
+		SchemaVersion: 1,
+		Name:          "Test Collection",
+		Plugins: []CollectionPluginItem{
+			{ID: "alpha", Path: "plugins/alpha"},
+			{ID: "beta", Path: "plugins/beta"},
+			{ID: "claude", Path: "plugins/claude"},
+		},
+	}
+	colBytes, _ := json.MarshalIndent(col, "", "  ")
+	if err := os.WriteFile(filepath.Join(repoDir, CollectionFileName), colBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(repoDir, "add", ".")
+	runGit(repoDir, "commit", "-m", "initial v1.0.0")
+
+	pluginsDir := t.TempDir()
+	runners := runtime.NewDefaultRegistry()
+	resetPluginRegistries(t, runners)
+	mgr := NewManager(pluginsDir, runners)
+
+	repoURL := "file://" + filepath.ToSlash(repoDir)
+	res, err := mgr.Install(context.Background(), InstallRequest{Source: repoURL})
+	if err != nil {
+		t.Fatalf("Install from git collection failed: %v", err)
+	}
+	if len(res.Installed) != 2 || len(res.Skipped) != 1 {
+		t.Fatalf("expected 2 installed & 1 skipped (builtin collision), got installed=%d skipped=%v", len(res.Installed), res.Skipped)
+	}
+
+	checks := mgr.CheckUpdates(context.Background())
+	for _, c := range checks {
+		if c.UpdateAvailable {
+			t.Fatalf("expected no update immediately after install, got %+v", c)
+		}
+	}
+
+	// Push v1.1.0 to the git repo and verify CheckUpdates + Update.
+	writePlugin("plugins/alpha", "alpha", "1.1.0")
+	runGit(repoDir, "add", ".")
+	runGit(repoDir, "commit", "-m", "bump alpha to v1.1.0")
+
+	checks = mgr.CheckUpdates(context.Background())
+	foundUpd := false
+	for _, c := range checks {
+		if c.ID == "alpha" && c.UpdateAvailable {
+			foundUpd = true
+		}
+	}
+	if !foundUpd {
+		t.Fatalf("expected alpha UpdateAvailable=true, got %+v", checks)
+	}
+
+	updated, err := mgr.Update(context.Background(), "alpha")
+	if err != nil {
+		t.Fatalf("Update alpha failed: %v", err)
+	}
+	if updated.Version != "1.1.0" {
+		t.Fatalf("expected alpha version 1.1.0 after update, got %q", updated.Version)
+	}
+}

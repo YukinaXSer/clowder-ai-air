@@ -1,8 +1,12 @@
 package runtime
 
-import "context"
+import (
+	"context"
+	"strings"
+	"sync"
+)
 
-// AdapterSpec is the single source of truth for a built-in CLI harness:
+// AdapterSpec is the single source of truth for a CLI harness (built-in or plugin):
 // runtime Runner registration, local availability detection, live model probing,
 // starter agent seeding, and frontend harness metadata all derive from it.
 type AdapterSpec struct {
@@ -10,6 +14,10 @@ type AdapterSpec struct {
 	Label               string
 	Binary              string
 	Color               string
+	IconURL             string
+	Source              string // "" | "builtin" | "plugin"
+	PluginID            string
+	PluginVersion       string
 	SupportsSteer       bool
 	SkipVersionProbe    bool
 	FallbackModels      []string
@@ -30,13 +38,84 @@ type AdapterSpec struct {
 	NewRunner func() Runner
 }
 
-// AdapterSupportsSteer reports whether a built-in CLI adapter supports native
+var (
+	pluginSpecsMu sync.RWMutex
+	pluginSpecs   []AdapterSpec
+)
+
+// RegisterPluginSpecs replaces the active set of externally loaded plugin CLI harness specs.
+// Any plugin ID colliding with a built-in spec ID is ignored so built-ins cannot be shadowed.
+func RegisterPluginSpecs(specs []AdapterSpec) {
+	builtins := map[string]bool{}
+	for _, b := range BuiltinSpecs() {
+		builtins[strings.ToLower(strings.TrimSpace(b.ID))] = true
+	}
+	seen := map[string]bool{}
+	cleaned := make([]AdapterSpec, 0, len(specs))
+	for _, sp := range specs {
+		id := strings.ToLower(strings.TrimSpace(sp.ID))
+		if id == "" || builtins[id] || seen[id] {
+			continue
+		}
+		seen[id] = true
+		sp.ID = id
+		if sp.Source == "" {
+			sp.Source = "plugin"
+		}
+		if sp.PluginID == "" {
+			sp.PluginID = id
+		}
+		cleaned = append(cleaned, sp)
+	}
+	pluginSpecsMu.Lock()
+	pluginSpecs = cleaned
+	pluginSpecsMu.Unlock()
+}
+
+// PluginSpecs returns a snapshot of currently registered external plugin CLI harness specs.
+func PluginSpecs() []AdapterSpec {
+	pluginSpecsMu.RLock()
+	defer pluginSpecsMu.RUnlock()
+	if len(pluginSpecs) == 0 {
+		return nil
+	}
+	out := make([]AdapterSpec, len(pluginSpecs))
+	copy(out, pluginSpecs)
+	return out
+}
+
+// AllSpecs returns all built-in CLI harness specs followed by active plugin harness specs.
+func AllSpecs() []AdapterSpec {
+	builtins := BuiltinSpecs()
+	plugins := PluginSpecs()
+	if len(plugins) == 0 {
+		return builtins
+	}
+	out := make([]AdapterSpec, 0, len(builtins)+len(plugins))
+	out = append(out, builtins...)
+	out = append(out, plugins...)
+	return out
+}
+
+// FindSpec looks up a CLI harness spec by ID across both built-in and plugin registries.
+func FindSpec(id string) (AdapterSpec, bool) {
+	want := strings.ToLower(strings.TrimSpace(id))
+	if want == "" {
+		return AdapterSpec{}, false
+	}
+	for _, sp := range AllSpecs() {
+		if sp.ID == want {
+			return sp, true
+		}
+	}
+	return AdapterSpec{}, false
+}
+
+// AdapterSupportsSteer reports whether a CLI adapter (built-in or plugin) supports native
 // mid-turn Steer() injection without interrupting the active turn.
 func AdapterSupportsSteer(adapterID string) bool {
-	for _, spec := range BuiltinSpecs() {
-		if spec.ID == adapterID {
-			return spec.SupportsSteer
-		}
+	if spec, ok := FindSpec(adapterID); ok {
+		return spec.SupportsSteer
 	}
 	return false
 }
@@ -203,52 +282,6 @@ func BuiltinSpecs() []AdapterSpec {
 				CheckAuth:  checkGeminiAuth,
 			},
 			NewRunner: func() Runner { return &GeminiRunner{} },
-		},
-		{
-			ID:             "icode",
-			Label:          "iCode",
-			Binary:         "icode",
-			Color:          "#8B5CF6",
-			ResolveBinary:  resolveICodeBinaryPath,
-			FallbackModels: []string{},
-			ProbeModels:    probeICodeModels,
-			Auth: &AuthSpec{
-				ManualHint: "请在终端运行 icode 或在「设置 → 账号 → API 服务商」中配置模型档案",
-				CheckAuth:  checkICodeAuth,
-			},
-			NewRunner: func() Runner { return &ICodeRunner{} },
-		},
-		{
-			ID:             "codeagent",
-			Label:          "CodeAgent",
-			Binary:         "codeagent",
-			Color:          "#E11D48",
-			ResolveBinary:  resolveCodeAgentBinaryPath,
-			FallbackModels: []string{},
-			ProbeModels:    probeCodeAgentModels,
-			Auth: &AuthSpec{
-				Methods: []AuthMethodSpec{
-					{ID: "oauth", Label: "浏览器登录", Args: []string{"auth", "login"}},
-				},
-				CheckAuth: checkCodeAgentAuth,
-			},
-			NewRunner: func() Runner { return &CodeAgentRunner{} },
-		},
-		{
-			ID:             "relay",
-			Label:          "Relay Agent",
-			Binary:         "relay",
-			Color:          "#C9A227",
-			ResolveBinary:  resolveRelayBinaryPath,
-			FallbackModels: []string{},
-			ProbeModels:    probeRelayModels,
-			Auth: &AuthSpec{
-				Methods: []AuthMethodSpec{
-					{ID: "oauth", Label: "账号登录", Args: []string{"login"}},
-				},
-				CheckAuth: checkRelayAuth,
-			},
-			NewRunner: func() Runner { return &RelayRunner{} },
 		},
 	}
 }

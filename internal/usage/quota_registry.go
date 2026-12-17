@@ -3,6 +3,7 @@ package usage
 import (
 	"context"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -119,27 +120,57 @@ func BuiltinQuotaSpecs() []QuotaSpec {
 			DelegatedNote:       "OpenCode 是多供应商 BYOK CLI，无独立官方配额接口；具体模型额度归属其配置的上游供应商（Claude/Codex/DeepSeek/Kimi 等）",
 			InvalidateProviders: []string{"claude", "codex", "deepseek", "kimi", "zai"},
 		},
-		{
-			SpecID:              "icode",
-			Mode:                QuotaModeDelegated,
-			DelegatedNote:       "iCode 是多供应商 BYOK CLI，无独立官方配额接口；具体模型额度归属其配置的模型档案供应商",
-			InvalidateProviders: []string{"deepseek", "kimi", "zai"},
-		},
-		{
-			SpecID:        "codeagent",
-			Mode:          QuotaModeDelegated,
-			DelegatedNote: "CodeAgent 使用企业 DevUC/W3 账号额度体系，无公开个人限额接口；请在企业控制台查看额度",
-		},
-		{
-			SpecID:        "relay",
-			Mode:          QuotaModeDelegated,
-			DelegatedNote: "Relay Agent 复用 W3/CodeAgent 或自配模型供应商额度体系，无独立公开限额接口",
-		},
 	}
 }
 
+var (
+	pluginQuotasMu sync.RWMutex
+	pluginQuotas   []QuotaSpec
+)
+
+// RegisterPluginQuotaSpecs replaces externally registered plugin quota specs.
+// Built-in quota specs cannot be shadowed.
+func RegisterPluginQuotaSpecs(specs []QuotaSpec) {
+	builtins := map[string]bool{}
+	for _, b := range BuiltinQuotaSpecs() {
+		if b.SpecID != "" {
+			builtins[strings.ToLower(strings.TrimSpace(b.SpecID))] = true
+		}
+	}
+	seen := map[string]bool{}
+	cleaned := make([]QuotaSpec, 0, len(specs))
+	for _, sp := range specs {
+		id := strings.ToLower(strings.TrimSpace(sp.SpecID))
+		if id == "" || builtins[id] || seen[id] {
+			continue
+		}
+		seen[id] = true
+		sp.SpecID = id
+		cleaned = append(cleaned, sp)
+	}
+	pluginQuotasMu.Lock()
+	pluginQuotas = cleaned
+	pluginQuotasMu.Unlock()
+}
+
+// AllQuotaSpecs returns built-in quota specs followed by externally registered plugin specs.
+func AllQuotaSpecs() []QuotaSpec {
+	builtins := BuiltinQuotaSpecs()
+	pluginQuotasMu.RLock()
+	extra := make([]QuotaSpec, len(pluginQuotas))
+	copy(extra, pluginQuotas)
+	pluginQuotasMu.RUnlock()
+	if len(extra) == 0 {
+		return builtins
+	}
+	out := make([]QuotaSpec, 0, len(builtins)+len(extra))
+	out = append(out, builtins...)
+	out = append(out, extra...)
+	return out
+}
+
 func directQuotaSpecs() []QuotaSpec {
-	all := BuiltinQuotaSpecs()
+	all := AllQuotaSpecs()
 	out := make([]QuotaSpec, 0, len(all))
 	for _, sp := range all {
 		if sp.Mode == QuotaModeDirect && sp.ProviderID != "" && sp.Probe != nil {
@@ -154,7 +185,7 @@ func findDirectQuotaSpec(providerOrAlias string) (QuotaSpec, bool) {
 	if key == "" {
 		return QuotaSpec{}, false
 	}
-	for _, sp := range BuiltinQuotaSpecs() {
+	for _, sp := range AllQuotaSpecs() {
 		if sp.Mode != QuotaModeDirect {
 			continue
 		}
@@ -194,7 +225,7 @@ func ResolveInvalidateTargets(id string) []string {
 		}
 	}
 	matched := false
-	for _, sp := range BuiltinQuotaSpecs() {
+	for _, sp := range AllQuotaSpecs() {
 		if matchesQuotaKey(sp, key) {
 			matched = true
 			if sp.ProviderID != "" {

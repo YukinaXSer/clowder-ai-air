@@ -21,16 +21,8 @@ func makeAuthFailureKey(adapter, accountID string) agentAuthFailureKey {
 }
 
 func isBuiltinAdapter(adapter string) bool {
-	needle := strings.ToLower(strings.TrimSpace(adapter))
-	if needle == "" {
-		return false
-	}
-	for _, sp := range runtime.BuiltinSpecs() {
-		if sp.ID == needle {
-			return true
-		}
-	}
-	return false
+	_, ok := runtime.FindSpec(adapter)
+	return ok
 }
 
 // EvaluateAgentsReadiness annotates resolved agents with runtime readiness metadata

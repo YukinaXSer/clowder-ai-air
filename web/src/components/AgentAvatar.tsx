@@ -1,7 +1,4 @@
 import { useId } from "react";
-import codeagentIcon from "../assets/agent-icons/codeagent.png";
-import icodeIcon from "../assets/agent-icons/icode.png";
-import relayIcon from "../assets/agent-icons/relay.png";
 import type { Agent, DetectedHarness } from "../lib/api";
 import { AVATAR_GLYPH_SENTINEL, findCatCafePreset, useUIStyle } from "../lib/uiStyle";
 
@@ -10,6 +7,8 @@ export interface HarnessInfo {
   label: string;
   color: string;
   models: string[];
+  iconUrl?: string;
+  source?: string;
 }
 
 export const HARNESS_LIST: HarnessInfo[] = [
@@ -74,24 +73,6 @@ export const HARNESS_LIST: HarnessInfo[] = [
     models: ["gemini-2.5-pro", "gemini-2.5-flash"],
   },
   {
-    id: "icode",
-    label: "iCode",
-    color: "#8B5CF6",
-    models: [],
-  },
-  {
-    id: "codeagent",
-    label: "CodeAgent",
-    color: "#E11D48",
-    models: [],
-  },
-  {
-    id: "relay",
-    label: "Relay Agent",
-    color: "#C9A227",
-    models: [],
-  },
-  {
     id: "mock",
     label: "Mock",
     color: "#6b6962",
@@ -103,7 +84,7 @@ const HARNESS_MAP: Record<string, HarnessInfo> = Object.fromEntries(
   HARNESS_LIST.map((h) => [h.id, h]),
 );
 
-/** Sync server-reported harness metadata (single source of truth from BuiltinSpecs). */
+/** Sync server-reported harness metadata (single source of truth from BuiltinSpecs + Plugins). */
 export function syncDetectedHarnesses(harnesses: DetectedHarness[]): void {
   for (const h of harnesses) {
     if (!h.id) continue;
@@ -113,6 +94,8 @@ export function syncDetectedHarnesses(harnesses: DetectedHarness[]): void {
       label: h.label || prev?.label || h.id,
       color: h.color || prev?.color || "#6b6962",
       models: h.models?.length ? h.models : (prev?.models ?? []),
+      iconUrl: h.iconUrl || prev?.iconUrl,
+      source: h.source || prev?.source,
     };
   }
 }
@@ -134,8 +117,16 @@ export function formatHarnessModel(adapter: string, model?: string): string {
   return m ? `${h.label} × ${m}` : `${h.label} · 默认模型`;
 }
 
-/** Exact official brand SVGs (Claude, OpenAI Codex, Devin, Antigravity, Gemini, DeepSeek). */
-export function HarnessGlyph({ adapter, size = 14 }: { adapter: string; size?: number }) {
+/** Exact official brand SVGs (built-in) plus dynamic plugin iconUrl support. */
+export function HarnessGlyph({
+  adapter,
+  size = 14,
+  iconUrl,
+}: {
+  adapter: string;
+  size?: number;
+  iconUrl?: string;
+}) {
   const uid = useId().replace(/:/g, "");
 
   if (adapter === "claude") {
@@ -293,38 +284,11 @@ export function HarnessGlyph({ adapter, size = 14 }: { adapter: string; size?: n
     );
   }
 
-  if (adapter === "icode") {
+  const dynamicIcon = iconUrl || HARNESS_MAP[adapter]?.iconUrl;
+  if (dynamicIcon) {
     return (
       <img
-        src={icodeIcon}
-        width={size}
-        height={size}
-        alt=""
-        draggable={false}
-        aria-hidden="true"
-        style={{ display: "block", objectFit: "contain", flexShrink: 0 }}
-      />
-    );
-  }
-
-  if (adapter === "codeagent") {
-    return (
-      <img
-        src={codeagentIcon}
-        width={size}
-        height={size}
-        alt=""
-        draggable={false}
-        aria-hidden="true"
-        style={{ display: "block", objectFit: "contain", flexShrink: 0 }}
-      />
-    );
-  }
-
-  if (adapter === "relay") {
-    return (
-      <img
-        src={relayIcon}
+        src={dynamicIcon}
         width={size}
         height={size}
         alt=""

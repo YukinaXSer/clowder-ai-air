@@ -124,26 +124,6 @@ func ResolveCLIBinary(name string, extraDirs ...string) (string, bool) {
 		if home != "" {
 			preferred = append(preferred, filepath.Join(home, ".kimi", "bin"))
 		}
-	case "icode":
-		if home != "" {
-			preferred = append(preferred, filepath.Join(home, "AppData", "Local", "chrys", "bin"))
-		}
-		if pathIncludesSystemDirs(os.Getenv("PATH")) {
-			if local := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); local != "" {
-				preferred = append(preferred, filepath.Join(local, "chrys", "bin"))
-			}
-		}
-	case "codeagent", "codeagentcli":
-		if pathIncludesSystemDirs(os.Getenv("PATH")) {
-			if pf := strings.TrimSpace(os.Getenv("ProgramFiles")); pf != "" {
-				preferred = append(preferred, filepath.Join(pf, "CodeAgentCLI"))
-			} else if goruntime.GOOS == "windows" {
-				preferred = append(preferred, `C:\Program Files\CodeAgentCLI`)
-			}
-			if local := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); local != "" {
-				preferred = append(preferred, filepath.Join(local, "CodeAgentCLI"))
-			}
-		}
 	}
 
 	// 1. Official / preferred installer directories first (e.g. ~/.grok/bin beats stray npm grok.cmd).
@@ -554,6 +534,10 @@ type DetectedHarness struct {
 	Label               string        `json:"label"`
 	Binary              string        `json:"binary"`
 	Color               string        `json:"color,omitempty"`
+	IconURL             string        `json:"iconUrl,omitempty"`
+	Source              string        `json:"source,omitempty"` // "builtin" | "plugin"
+	PluginID            string        `json:"pluginId,omitempty"`
+	PluginVersion       string        `json:"pluginVersion,omitempty"`
 	SupportsSteer       bool          `json:"supportsSteer,omitempty"`
 	Installed           bool          `json:"installed"`
 	Path                string        `json:"path,omitempty"`
@@ -588,7 +572,7 @@ func resolveSpecBinary(sp AdapterSpec) (string, bool) {
 // DetectInstalledAdapters quickly scans local executables (no subprocess probes)
 // and returns installed built-in adapter IDs in canonical BuiltinSpecs() order.
 func DetectInstalledAdapters() []string {
-	specs := BuiltinSpecs()
+	specs := AllSpecs()
 	installed := make([]string, 0, len(specs))
 	for _, sp := range specs {
 		if p, ok := resolveSpecBinary(sp); ok && p != "" {
@@ -603,7 +587,7 @@ func DetectInstalledAdapters() []string {
 // Adapters whose auth state is explicitly logged_out are excluded from `ready`;
 // `logged_in` and `unknown` (e.g. offline/probe timeout) are conservatively retained in `ready`.
 func DetectReadyAdapters(ctx context.Context) (ready []string, installed []string, unauth []string) {
-	specs := BuiltinSpecs()
+	specs := AllSpecs()
 	type probeResult struct {
 		installed bool
 		loggedOut bool
@@ -653,16 +637,24 @@ func DetectReadyAdapters(ctx context.Context) (ready []string, installed []strin
 // collecting their versions and live available models & reasoning effort levels
 // from the single BuiltinSpecs() source of truth.
 func DetectLocalHarnesses(ctx context.Context) []DetectedHarness {
-	specs := BuiltinSpecs()
+	specs := AllSpecs()
 	out := make([]DetectedHarness, len(specs))
 	var wg sync.WaitGroup
 
 	for i, spec := range specs {
+		src := spec.Source
+		if src == "" {
+			src = "builtin"
+		}
 		out[i] = DetectedHarness{
 			ID:                  spec.ID,
 			Label:               spec.Label,
 			Binary:              spec.Binary,
 			Color:               spec.Color,
+			IconURL:             spec.IconURL,
+			Source:              src,
+			PluginID:            spec.PluginID,
+			PluginVersion:       spec.PluginVersion,
 			SupportsSteer:       spec.SupportsSteer,
 			Models:              append([]string{}, spec.FallbackModels...),
 			ModelOptions:        fallbackModelOptions(spec.FallbackModels, spec.DefaultEffortLevels),

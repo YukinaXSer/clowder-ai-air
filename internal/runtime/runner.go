@@ -116,19 +116,50 @@ type Runner interface {
 
 // Registry is the single list of supported CLI adapters.
 type Registry struct {
-	mu      sync.RWMutex
-	runners map[string]Runner
+	mu        sync.RWMutex
+	runners   map[string]Runner
+	pluginIDs map[string]bool
 }
 
 func NewDefaultRegistry() *Registry {
-	r := &Registry{runners: map[string]Runner{}}
+	r := &Registry{
+		runners:   map[string]Runner{},
+		pluginIDs: map[string]bool{},
+	}
 	for _, spec := range BuiltinSpecs() {
 		if spec.NewRunner != nil {
 			r.Register(spec.ID, spec.NewRunner())
 		}
 	}
 	r.Register("mock", NewMockRunner())
+	r.SyncPluginRunners(PluginSpecs())
 	return r
+}
+
+// SyncPluginRunners atomically replaces externally loaded plugin runners without disturbing
+// built-in or mock runners.
+func (r *Registry) SyncPluginRunners(specs []AdapterSpec) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.pluginIDs == nil {
+		r.pluginIDs = map[string]bool{}
+	}
+	for oldID := range r.pluginIDs {
+		delete(r.runners, oldID)
+	}
+	r.pluginIDs = map[string]bool{}
+	for _, sp := range specs {
+		id := strings.ToLower(strings.TrimSpace(sp.ID))
+		if id == "" || sp.NewRunner == nil {
+			continue
+		}
+		// Never overwrite a built-in or mock runner.
+		if _, exists := r.runners[id]; exists {
+			continue
+		}
+		r.runners[id] = sp.NewRunner()
+		r.pluginIDs[id] = true
+	}
 }
 
 func (r *Registry) Register(name string, runner Runner) {

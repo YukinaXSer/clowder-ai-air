@@ -604,7 +604,7 @@ func placeholders(n int) string {
 const settingAgentsAutoSeeded = "agents_auto_seeded"
 
 func starterAgentCatalog() []Agent {
-	specs := runtime.BuiltinSpecs()
+	specs := runtime.AllSpecs()
 	catalog := make([]Agent, 0, len(specs))
 	for _, sp := range specs {
 		shortName := sp.Label
