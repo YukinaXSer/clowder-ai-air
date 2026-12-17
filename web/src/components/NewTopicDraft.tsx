@@ -299,17 +299,19 @@ export function NewTopicDraft({
                 ) : (
                   <MessageSquare size={13.5} className="draft-dir-ico" />
                 )}
-                <span className="draft-dir-prefix">
-                  {selectedProject ? "工作目录" : "模式"}
-                </span>
-                <span className="draft-dir-name">
-                  {selectedProject ? selectedProject.name : "纯对话（不关联目录）"}
-                </span>
-                {selectedProject && (
-                  <span className="draft-dir-path">
-                    {shortenHomePath(selectedProject.path)}
+                <span className="draft-dir-text">
+                  <span className="draft-dir-prefix">
+                    {selectedProject ? "工作目录" : "模式"}
                   </span>
-                )}
+                  <span className="draft-dir-name">
+                    {selectedProject ? selectedProject.name : "纯对话（不关联目录）"}
+                  </span>
+                  {selectedProject && (
+                    <span className="draft-dir-path">
+                      {shortenHomePath(selectedProject.path)}
+                    </span>
+                  )}
+                </span>
                 <ChevronDown size={13} className="draft-dir-chev" />
               </button>
 
