@@ -2,10 +2,10 @@ package scheduler
 
 import (
 	"context"
-	"log"
 	"sync"
 	"time"
 
+	"github.com/liu-zhengdong/clowder-ai/internal/applog"
 	"github.com/liu-zhengdong/clowder-ai/internal/engine"
 	"github.com/liu-zhengdong/clowder-ai/internal/store"
 )
@@ -218,7 +218,7 @@ func (s *Scheduler) tick(ctx context.Context) {
 
 		// User policy: skip missed runs (e.g. machine slept past trigger window) and wait for next slot.
 		if now.Sub(dueAt) > s.missedGrace {
-			log.Printf("scheduler: skipped missed run for %q (was due %s)", sc.Name, dueAt.Format(time.RFC3339))
+			applog.Warn("scheduler", "run.skipped", "id", applog.ShortID(sc.ID), "name", sc.Name, "due", dueAt.Format(time.RFC3339))
 			continue
 		}
 
@@ -246,10 +246,12 @@ func (s *Scheduler) fireSchedule(ctx context.Context, sc store.Schedule, manual 
 
 	tp, msg, err := s.engine.TriggerSchedule(ctx, sc, manual, triggerAt)
 	if err != nil {
+		applog.Error("scheduler", "run.fail", "id", applog.ShortID(sc.ID), "name", sc.Name, "manual", manual, "err", err)
 		_ = s.store.UpdateScheduleRunState(ctx, sc.ID, &runAt, "error", err.Error(), tp.ID, "")
 		s.publishChanged()
 		return tp, msg, err
 	}
+	applog.Info("scheduler", "run.fired", "id", applog.ShortID(sc.ID), "name", sc.Name, "topic", applog.ShortID(tp.ID), "manual", manual)
 
 	boundTopicID := ""
 	if sc.TopicMode == store.ScheduleTopicReuse {

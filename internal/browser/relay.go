@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"net"
 	"net/http"
 	"os"
@@ -17,6 +16,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/liu-zhengdong/clowder-ai/internal/applog"
 )
 
 const (
@@ -268,16 +268,20 @@ func (r *Relay) ServeWS(w http.ResponseWriter, req *http.Request) {
 	r.mu.Lock()
 	r.conns = append(r.conns, ec)
 	r.mu.Unlock()
+	applog.Info("browser", "ext.connected", "conn", ec.id)
 
+	var disconnectErr error
 	defer func() {
 		r.removeConn(ec)
 		_ = ws.Close(websocket.StatusNormalClosure, "")
+		applog.Info("browser", "ext.disconnected", "conn", ec.id, "err", disconnectErr)
 	}()
 
 	ctx := req.Context()
 	for {
 		_, data, err := ws.Read(ctx)
 		if err != nil {
+			disconnectErr = err
 			return
 		}
 		var msg wsInbound
@@ -698,7 +702,7 @@ func (r *Relay) reapIdleSessions(now time.Time) int {
 		}
 	}
 	if closed > 0 {
-		log.Printf("[browser] idle-reaped %d agent tab(s) from %d idle session(s)", closed, len(expired))
+		applog.Info("browser", "tabs.reaped", "tabs", closed, "sessions", len(expired))
 	}
 	return closed
 }

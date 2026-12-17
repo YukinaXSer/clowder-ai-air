@@ -11,6 +11,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/liu-zhengdong/clowder-ai/internal/applog"
 )
 
 // Search executes a web search across enabled backends in user-configured priority order
@@ -129,7 +131,9 @@ func (s *Service) Search(ctx context.Context, req SearchRequest) (SearchResponse
 	if len(errs) == 0 {
 		return SearchResponse{}, errors.New("no web search backend is enabled")
 	}
-	return SearchResponse{}, fmt.Errorf("all web search backends failed: %s", strings.Join(errs, "; "))
+	combined := strings.Join(errs, "; ")
+	applog.Warn("websearch", "search.failed", "query", applog.Clip(req.Query, 80), "dur", time.Since(start), "err", combined)
+	return SearchResponse{}, fmt.Errorf("all web search backends failed: %s", combined)
 }
 
 func (s *Service) searchSingleSource(

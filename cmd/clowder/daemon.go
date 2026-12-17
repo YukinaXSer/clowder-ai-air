@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/liu-zhengdong/clowder-ai/internal/applog"
 	"github.com/liu-zhengdong/clowder-ai/internal/handoff"
 	"github.com/liu-zhengdong/clowder-ai/internal/localserver"
 	"github.com/liu-zhengdong/clowder-ai/internal/server"
@@ -388,7 +389,9 @@ func runLogsCLI(args []string, defaultDB string, out io.Writer) error {
 	fs.SetOutput(out)
 	dataPath := fs.String("data", defaultDB, "SQLite database path")
 	lines := fs.Int("n", 80, "Number of recent log lines to show")
-	follow := fs.Bool("f", false, "Follow log output")
+	follow := fs.Bool("f", false, "Follow log output (rotation-aware)")
+	level := fs.String("level", "", "Minimum log level filter: debug, info, warn, error")
+	grep := fs.String("grep", "", "Case-insensitive substring filter")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -397,6 +400,11 @@ func runLogsCLI(args []string, defaultDB string, out io.Writer) error {
 		return err
 	}
 	logPath := serverLogPath(absData)
+	filter := logLineFilter{
+		minLevel: parseOptionalLogLevel(*level),
+		hasLevel: strings.TrimSpace(*level) != "",
+		grepLow:  strings.ToLower(strings.TrimSpace(*grep)),
+	}
 	f, err := os.Open(logPath)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -405,9 +413,13 @@ func runLogsCLI(args []string, defaultDB string, out io.Writer) error {
 		}
 		return err
 	}
-	defer f.Close()
+	defer func() {
+		if f != nil {
+			_ = f.Close()
+		}
+	}()
 
-	if err := printLastLines(f, *lines, out); err != nil {
+	if err := printLastLinesFiltered(f, *lines, filter, out); err != nil {
 		return err
 	}
 	if !*follow {
@@ -418,14 +430,33 @@ func runLogsCLI(args []string, defaultDB string, out io.Writer) error {
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 	defer signal.Stop(sigCh)
 
+	curInfo, _ := f.Stat()
+	offset, _ := f.Seek(0, io.SeekCurrent)
+	var pending string
 	buf := make([]byte, 8192)
 	for {
 		n, readErr := f.Read(buf)
 		if n > 0 {
-			_, _ = out.Write(buf[:n])
+			offset += int64(n)
+			pending = flushFilteredChunk(pending+string(buf[:n]), filter, out)
 		}
 		if readErr != nil && !errors.Is(readErr, io.EOF) {
 			return readErr
+		}
+		if n == 0 {
+			if diskInfo, statErr := os.Stat(logPath); statErr == nil {
+				rotated := (curInfo != nil && !os.SameFile(curInfo, diskInfo)) || diskInfo.Size() < offset
+				if rotated {
+					if nextF, openErr := os.Open(logPath); openErr == nil {
+						_ = f.Close()
+						f = nextF
+						curInfo, _ = f.Stat()
+						offset = 0
+						pending = ""
+						continue
+					}
+				}
+			}
 		}
 		select {
 		case <-sigCh:
@@ -435,7 +466,77 @@ func runLogsCLI(args []string, defaultDB string, out io.Writer) error {
 	}
 }
 
+type logLineFilter struct {
+	hasLevel bool
+	minLevel applog.Level
+	grepLow  string
+}
+
+func parseOptionalLogLevel(raw string) applog.Level {
+	if strings.TrimSpace(raw) == "" {
+		return applog.LevelDebug
+	}
+	return applog.ParseLevel(raw)
+}
+
+func (lf logLineFilter) matches(line string) bool {
+	if lf.hasLevel {
+		lv, ok := extractLineLevel(line)
+		if !ok || lv < lf.minLevel {
+			return false
+		}
+	}
+	if lf.grepLow != "" && !strings.Contains(strings.ToLower(line), lf.grepLow) {
+		return false
+	}
+	return true
+}
+
+func extractLineLevel(line string) (applog.Level, bool) {
+	// Structured applog format: "2006-01-02 15:04:05.000 INF [comp] ..."
+	if len(line) >= 27 && line[23] == ' ' && line[27] == ' ' {
+		switch line[24:27] {
+		case "DBG":
+			return applog.LevelDebug, true
+		case "INF":
+			return applog.LevelInfo, true
+		case "WRN":
+			return applog.LevelWarn, true
+		case "ERR":
+			return applog.LevelError, true
+		}
+	}
+	// Legacy lines fallback
+	lower := strings.ToLower(line)
+	switch {
+	case strings.Contains(lower, "client error") || strings.Contains(lower, " err "):
+		return applog.LevelError, true
+	case strings.Contains(lower, "warn:"):
+		return applog.LevelWarn, true
+	default:
+		return applog.LevelInfo, true
+	}
+}
+
+func flushFilteredChunk(chunk string, filter logLineFilter, out io.Writer) string {
+	for {
+		idx := strings.IndexByte(chunk, '\n')
+		if idx < 0 {
+			return chunk
+		}
+		line := strings.TrimRight(chunk[:idx], "\r")
+		chunk = chunk[idx+1:]
+		if filter.matches(line) {
+			_, _ = fmt.Fprintln(out, line)
+		}
+	}
+}
+
 func printLastLines(r io.Reader, limit int, out io.Writer) error {
+	return printLastLinesFiltered(r, limit, logLineFilter{}, out)
+}
+
+func printLastLinesFiltered(r io.Reader, limit int, filter logLineFilter, out io.Writer) error {
 	if limit <= 0 {
 		limit = 80
 	}
@@ -443,11 +544,15 @@ func printLastLines(r io.Reader, limit int, out io.Writer) error {
 	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	ring := make([]string, 0, limit)
 	for scanner.Scan() {
+		line := scanner.Text()
+		if !filter.matches(line) {
+			continue
+		}
 		if len(ring) < limit {
-			ring = append(ring, scanner.Text())
+			ring = append(ring, line)
 		} else {
 			copy(ring, ring[1:])
-			ring[len(ring)-1] = scanner.Text()
+			ring[len(ring)-1] = line
 		}
 	}
 	if err := scanner.Err(); err != nil {

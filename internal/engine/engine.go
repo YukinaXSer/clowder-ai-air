@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/liu-zhengdong/clowder-ai/internal/applog"
 	"github.com/liu-zhengdong/clowder-ai/internal/runtime"
 	"github.com/liu-zhengdong/clowder-ai/internal/store"
 )
@@ -506,8 +507,14 @@ func (e *Engine) trySteerLocal(topicID, agentID, steerText, seenMsgID string, st
 		if steerTok != 0 {
 			seg.cancelSteer(steerTok)
 		}
+		if errors.Is(err, runtime.ErrSteerUnsupported) {
+			applog.Debug("engine", "steer.unsupported", "topic", applog.ShortID(topicID), "agent", agentID)
+		} else {
+			applog.Warn("engine", "steer.fail", "topic", applog.ShortID(topicID), "agent", agentID, "err", err)
+		}
 		return false, err
 	}
+	applog.Info("engine", "steer.sent", "topic", applog.ShortID(topicID), "agent", agentID)
 	if strings.TrimSpace(seenMsgID) != "" {
 		_ = e.store.MarkMessagesSeen(context.Background(), topicID, agentID, []string{seenMsgID})
 	}
@@ -1023,6 +1030,7 @@ func (e *Engine) PingHuman(ctx context.Context, in PingHumanInput) (PingHumanRes
 		return PingHumanResult{}, err
 	}
 	e.publishTopicUpdated(updated)
+	applog.Info("engine", "human.ping", "topic", applog.ShortID(in.TopicID), "agent", fromID, "reason", applog.Clip(reason, 120))
 	return PingHumanResult{Topic: updated, Reason: reason}, nil
 }
 
@@ -1227,6 +1235,9 @@ func (e *Engine) interruptSlotForReplace(topicID, agentID string) bool {
 	if e.hasRemoteSlot(topicID, agentID) {
 		e.cancelRemote(topicID, agentID)
 		interrupted = true
+	}
+	if interrupted {
+		applog.Info("engine", "turn.replace", "topic", applog.ShortID(topicID), "agent", agentID)
 	}
 	return interrupted
 }
@@ -1998,6 +2009,17 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 		return true
 	}
 
+	applog.Info("engine", "turn.start",
+		"topic", applog.ShortID(task.topicID),
+		"agent", agent.ID,
+		"adapter", agent.Adapter,
+		"model", agent.Model,
+		"trigger", task.trigger.SenderType,
+		"channel", channel,
+		"resume", requestedSessID != "",
+		"account", executedAccount,
+	)
+
 	for {
 		if accountBindErr != nil {
 			errText = accountBindErr.Error()
@@ -2041,6 +2063,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 				currentPrompt = promptRes.Prompt
 				currentAttachments = append([]runtime.Attachment(nil), baseTriggerAttachments...)
 				recordRecoveryStep("session-rebuild-1", "会话重建", "历史会话不可恢复，已自动用完整上下文重建", runErr.Error(), 0)
+				applog.Warn("engine", "session.rebuild", "topic", applog.ShortID(task.topicID), "agent", agent.ID, "adapter", agent.Adapter, "phase", "start", "err", runErr)
 				attempt++
 				continue
 			}
@@ -2048,6 +2071,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 			if !hasModelProgress || newSessID != "" || e.isTopicEndlessActive(ctx, task.topicID) {
 				if delay, stepInput, ok := nextRetryDecision(cls, runErr.Error(), resumeMidTurn, transientRetries); ok {
 					transientRetries++
+					applog.Warn("engine", "turn.retry", "topic", applog.ShortID(task.topicID), "agent", agent.ID, "adapter", agent.Adapter, "attempt", transientRetries, "kind", cls.Kind, "delay", delay, "resumeMid", resumeMidTurn, "err", runErr)
 					if !recordRecoveryStep(fmt.Sprintf("retry-%d", transientRetries), "自动重试", stepInput, runErr.Error(), delay) {
 						break
 					}
@@ -2267,6 +2291,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 			currentPrompt = promptRes.Prompt
 			currentAttachments = append([]runtime.Attachment(nil), baseTriggerAttachments...)
 			recordRecoveryStep("session-rebuild-1", "会话重建", "历史会话不可恢复，已自动用完整上下文重建", errText, 0)
+			applog.Warn("engine", "session.rebuild", "topic", applog.ShortID(task.topicID), "agent", agent.ID, "adapter", agent.Adapter, "phase", "stream", "err", errText)
 			attempt++
 			continue
 		}
@@ -2278,6 +2303,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 		if !hasModelProgress {
 			if delay, stepInput, ok := nextRetryDecision(cls, errText, false, transientRetries); ok {
 				transientRetries++
+				applog.Warn("engine", "turn.retry", "topic", applog.ShortID(task.topicID), "agent", agent.ID, "adapter", agent.Adapter, "attempt", transientRetries, "kind", cls.Kind, "delay", delay, "resumeMid", false, "err", errText)
 				if !recordRecoveryStep(fmt.Sprintf("retry-%d", transientRetries), "自动重试", stepInput, errText, delay) {
 					break
 				}
@@ -2291,6 +2317,7 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 			resumeMidTurn := newSessID != ""
 			if delay, stepInput, ok := nextRetryDecision(cls, errText, resumeMidTurn, transientRetries); ok {
 				transientRetries++
+				applog.Warn("engine", "turn.retry", "topic", applog.ShortID(task.topicID), "agent", agent.ID, "adapter", agent.Adapter, "attempt", transientRetries, "kind", cls.Kind, "delay", delay, "resumeMid", resumeMidTurn, "err", errText)
 				if !recordRecoveryStep(fmt.Sprintf("retry-%d", transientRetries), "自动重试", stepInput, errText, delay) {
 					break
 				}
@@ -2428,16 +2455,51 @@ func (e *Engine) executeTask(ctx context.Context, slot *agentSlot, task queuedTa
 	case ctx.Err() != nil:
 		msg.Status = store.StatusInterrupted
 		msg.ErrorText = errText
+		applog.Info("engine", "turn.interrupted",
+			"topic", applog.ShortID(task.topicID),
+			"agent", agent.ID,
+			"adapter", agent.Adapter,
+			"dur", time.Duration(wallMS)*time.Millisecond,
+			"tools", toolUseCount,
+		)
 	case errText != "":
 		msg.Status = store.StatusError
 		msg.ErrorText = formatErrorForUser(finalCls, errText, transientRetries)
 		if finalCls.Kind == ErrorKindAuth {
 			e.notifyAuthFailure(agent, finalCls.Summary)
 		}
+		applog.Error("engine", "turn.fail",
+			"topic", applog.ShortID(task.topicID),
+			"agent", agent.ID,
+			"adapter", agent.Adapter,
+			"model", resolvedModel,
+			"phase", errPhase,
+			"kind", finalCls.Kind,
+			"retries", transientRetries,
+			"dur", time.Duration(wallMS)*time.Millisecond,
+			"tools", toolUseCount,
+			"err", errText,
+		)
 	default:
 		msg.Status = store.StatusComplete
 		msg.ErrorText = ""
 		e.notifyTurnSuccess(agent)
+		actName := ""
+		if act != nil {
+			actName = act.Action
+		}
+		applog.Info("engine", "turn.done",
+			"topic", applog.ShortID(task.topicID),
+			"agent", agent.ID,
+			"adapter", agent.Adapter,
+			"model", resolvedModel,
+			"dur", time.Duration(wallMS)*time.Millisecond,
+			"ttft", time.Duration(ttftMS)*time.Millisecond,
+			"tools", toolUseCount,
+			"retries", transientRetries,
+			"action", actName,
+			"ping", turnPingReason != "",
+		)
 	}
 
 	if finalized, fErr := e.store.FinalizeMessage(context.Background(), msg); fErr == nil {
@@ -2680,6 +2742,7 @@ func (e *Engine) handlePostCompletion(topicID string, speaker store.Agent, reply
 					return
 				}
 			}
+			applog.Info("engine", "handoff", "topic", applog.ShortID(topicID), "from", speaker.ID, "to", reply.Action.Targets[0], "mode", "handoff", "hop", reply.HopDepth+1)
 			_ = e.dispatchTargets(topicID, reply.Action.Targets[:1], ModeExecute, reply, false, reply.Action.Goal, "", reply.HopDepth+1, "")
 			return
 		case "parallel":
@@ -2697,6 +2760,7 @@ func (e *Engine) handlePostCompletion(topicID string, speaker store.Agent, reply
 			if then == "" {
 				then = "human"
 			}
+			applog.Info("engine", "handoff", "topic", applog.ShortID(topicID), "from", speaker.ID, "to", strings.Join(reply.Action.Targets, ","), "mode", "parallel", "hop", reply.HopDepth+1)
 			_ = e.dispatchTargets(topicID, reply.Action.Targets, ModeIdeate, reply, false, reply.Action.Goal, "", reply.HopDepth+1, then)
 			return
 		}

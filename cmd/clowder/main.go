@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/liu-zhengdong/clowder-ai/internal/applog"
 	"github.com/liu-zhengdong/clowder-ai/internal/localserver"
 	"github.com/liu-zhengdong/clowder-ai/internal/netproxy"
 )
@@ -127,7 +128,7 @@ func printMainHelp(out io.Writer) {
   clowder restart [--addr ...] [--data ...] [--force] [--cold] 重启后台服务（默认无中断热交接）
   clowder reload  [--data ...] [--build] [--source-dir ...]    热重启猫咖（不断开当前会话，适合自改源码）
   clowder status  [--data ...]                              查看运行状态与版本
-  clowder logs    [--data ...] [-n 80] [-f]                 查看后台日志
+  clowder logs    [--data ...] [-n 80] [-f] [--level warn|err] [--grep 词] 查看后台日志
   clowder service <install|uninstall|status>                管理开机自启（launchd / systemd）
   clowder update  [--check] [--version vX.Y.Z] [--from-source] [--force] [--no-restart]
   clowder version                                           查看当前版本
@@ -143,6 +144,9 @@ func runServer(args []string, defaultDB string) error {
 	dataPath := fs.String("data", defaultDB, "SQLite database path")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if closeLog, logErr := applog.InitFile(localserver.LogPath(*dataPath)); logErr == nil {
+		defer closeLog()
 	}
 
 	startExe, _ := resolveExecutablePath()

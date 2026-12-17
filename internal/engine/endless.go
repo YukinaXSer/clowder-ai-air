@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/liu-zhengdong/clowder-ai/internal/applog"
 	"github.com/liu-zhengdong/clowder-ai/internal/store"
 )
 
@@ -339,6 +340,7 @@ func (e *Engine) continueEndlessIfActive(topicID, finishingAgentID string, reply
 
 	nextRound := tp.EndlessRounds
 	claimed = false
+	applog.Info("engine", "endless.next", "topic", applog.ShortID(topicID), "lead", lead.ID, "round", nextRound, "fresh", freshSession, "delay", cooldown)
 	e.scheduleEndlessDispatch(topicID, lead.ID, lead.DisplayName, trigger, nextRound, freshSession, cooldown, startEpoch)
 	return true
 }

@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/liu-zhengdong/clowder-ai/internal/applog"
 	"github.com/liu-zhengdong/clowder-ai/internal/procutil"
 	clowderruntime "github.com/liu-zhengdong/clowder-ai/internal/runtime"
 )
@@ -580,6 +581,7 @@ func (m *Manager) Switch(ctx context.Context, idOrQuery string) (AccountView, er
 
 	if err := drv.WriteLive(ctx, m, target); err != nil {
 		m.mu.Unlock()
+		applog.Error("accounts", "switch.fail", "adapter", target.Adapter, "account", target.DisplayAlias(), "err", err)
 		return AccountView{}, err
 	}
 
@@ -593,6 +595,7 @@ func (m *Manager) Switch(ctx context.Context, idOrQuery string) (AccountView, er
 	m.mu.Unlock()
 
 	m.notifySwitch(adapter)
+	applog.Info("accounts", "switch.ok", "adapter", adapter, "account", target.DisplayAlias())
 	return out, nil
 }
 
@@ -1016,6 +1019,7 @@ func (m *Manager) MaybeAutoSwitch(ctx context.Context, adapter string) (switched
 		}
 		if q != nil && !isQuotaExhausted(*q, now) && q.Error == "" {
 			if target, err := m.Switch(ctx, cand.ID); err == nil {
+				applog.Warn("accounts", "autoswitch.ok", "adapter", adp, "from", applog.ShortID(activeID), "to", target.Alias)
 				return &target, true
 			}
 		}

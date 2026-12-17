@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/liu-zhengdong/clowder-ai/internal/accounts"
+	"github.com/liu-zhengdong/clowder-ai/internal/applog"
 	"github.com/liu-zhengdong/clowder-ai/internal/engine"
 	"github.com/liu-zhengdong/clowder-ai/internal/handoff"
 	"github.com/liu-zhengdong/clowder-ai/internal/library"
@@ -76,6 +77,7 @@ type Instance struct {
 	tookOver       bool
 
 	bridgeCancel context.CancelFunc
+	logCloser    func() error
 
 	handoverHooks  *HandoverHooks
 	handoverMu     sync.Mutex
@@ -229,6 +231,15 @@ func Start(ctx context.Context, opts Options) (*Instance, error) {
 	if err != nil {
 		return nil, err
 	}
+	logCloser, logErr := applog.InitFile(LogPath(absData))
+	if logErr != nil {
+		logCloser = nil
+	}
+	closeLogOnErr := func() {
+		if logCloser != nil {
+			_ = logCloser()
+		}
+	}
 	ver := strings.TrimSpace(opts.Version)
 	if ver == "" {
 		ver = "dev"
@@ -253,6 +264,7 @@ func Start(ctx context.Context, opts Options) (*Instance, error) {
 			taken.Close()
 			_ = taken.Listener.Close()
 		}
+		closeLogOnErr()
 		return nil, fmt.Errorf("open store: %w", err)
 	}
 
@@ -289,6 +301,7 @@ func Start(ctx context.Context, opts Options) (*Instance, error) {
 			_ = taken.Listener.Close()
 		}
 		_ = st.Close()
+		closeLogOnErr()
 		return nil, fmt.Errorf("auto-provision agents: %w", err)
 	} else if len(seeded) > 0 {
 		names := make([]string, 0, len(seeded))
@@ -325,6 +338,7 @@ func Start(ctx context.Context, opts Options) (*Instance, error) {
 		ln, err = net.Listen("tcp", addr)
 		if err != nil {
 			_ = st.Close()
+			closeLogOnErr()
 			return nil, fmt.Errorf("listen %s: %w", addr, err)
 		}
 		if strings.HasSuffix(addr, ":0") {
@@ -391,6 +405,7 @@ func Start(ctx context.Context, opts Options) (*Instance, error) {
 		serveCh:       serveCh,
 		drainedCh:     make(chan struct{}),
 		bridgeCancel:  bridgeCancel,
+		logCloser:     logCloser,
 		handoverHooks: opts.Handover,
 	}
 	if taken != nil {
@@ -482,6 +497,9 @@ func (inst *Instance) Close(ctx context.Context) error {
 		inst.srv.Close()
 		_ = inst.st.Close()
 		RemoveStateIfOwner(inst.dataPath, inst.pid)
+		if inst.logCloser != nil {
+			_ = inst.logCloser()
+		}
 	})
 	return inst.closeErr
 }

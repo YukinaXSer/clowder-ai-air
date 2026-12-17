@@ -79,8 +79,8 @@ func (s *Server) handleClientError(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
-	stack := sanitizeClientErrorField(p.Stack, 2000)
-	compStack := sanitizeClientErrorField(p.ComponentStack, 1500)
+	stack := sanitizeClientErrorField(p.Stack, 1200)
+	compStack := sanitizeClientErrorField(p.ComponentStack, 800)
 	pageURL := sanitizeClientErrorField(p.URL, 300)
 	ua := sanitizeClientErrorField(p.UserAgent, 200)
 	if ua == "" {

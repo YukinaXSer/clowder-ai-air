@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/liu-zhengdong/clowder-ai/internal/applog"
 	"github.com/liu-zhengdong/clowder-ai/internal/localserver"
 	"github.com/liu-zhengdong/clowder-ai/internal/netproxy"
 	"github.com/liu-zhengdong/clowder-ai/internal/server"
@@ -48,6 +49,9 @@ func main() {
 	dataPath := fs.String("data", localserver.DefaultDBPath(), "SQLite database path")
 	// Ignore OS-injected launcher args (e.g. macOS -psn_0_...) without failing startup.
 	_ = fs.Parse(filterDesktopArgs(os.Args[1:]))
+	if closeLog, logErr := applog.InitFile(localserver.LogPath(*dataPath)); logErr == nil {
+		defer closeLog()
+	}
 
 	// Capture executable & bundle path before any in-place update retires the bundle aside.
 	startExe, _ := localserver.ResolveExecutablePath()
@@ -63,6 +67,7 @@ func main() {
 	}
 
 	takingOver := localserver.HasHandoverOffer(*dataPath)
+	applog.Info("desktop", "start", "version", version, "pid", os.Getpid(), "takingOver", takingOver)
 	if !useWailsSingleInstance() && !takingOver {
 		if !acquireDesktopInstanceWithWait(*dataPath, 1500*time.Millisecond) {
 			log.Println("another Clowder AI desktop instance is already running; exiting duplicate launch")
@@ -122,8 +127,10 @@ func main() {
 
 	backend, err := resolveOrStartBackend(*addr, *dataPath, version, handoverHooks)
 	if err != nil {
+		applog.Error("desktop", "startup.failed", "err", err)
 		log.Fatalf("clowder desktop startup failed: %v", err)
 	}
+	applog.Info("desktop", "backend.ready", "url", backend.URL, "attached", backend.Attached)
 	if !useWailsSingleInstance() && takingOver {
 		_ = acquireDesktopInstanceWithWait(*dataPath, 5*time.Second)
 	}
