@@ -346,7 +346,7 @@ export function MemberMentionPicker({
                   <span className="member-pop-left">
                     <AgentAvatar agent={a} size={AVATAR_SIZE.control} showHarnessCorner />
                     <span className="member-pop-name">{a.displayName}</span>
-                    <span className="member-pop-sub">{spec}</span>
+                    <span className="member-pop-sub" title={spec}>{spec}</span>
                   </span>
                   {sel ? (
                     <Check size={13} className="member-pop-check" />

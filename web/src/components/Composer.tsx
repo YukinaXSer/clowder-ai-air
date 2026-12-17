@@ -926,26 +926,22 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
                 applyMentionCandidate(item);
               }}
             >
-              <span style={{ display: "flex", alignItems: "center", gap: 7, minWidth: 0 }}>
+              <span className="mention-item-main">
                 {item.agent ? (
                   <AgentAvatar agent={item.agent} size={AVATAR_SIZE.control} showHarnessCorner />
                 ) : (
                   <span className="dot" style={{ background: "var(--blue)" }} />
                 )}
-                <strong>@{item.handle}</strong>
+                <strong className="mention-item-handle">@{item.handle}</strong>
                 {item.label !== item.handle && (
-                  <span style={{ color: "var(--ink-2)" }}>{item.label}</span>
+                  <span className="mention-item-label">{item.label}</span>
                 )}
               </span>
-              <span
-                style={{
-                  fontSize: 11.5,
-                  color: "var(--ink-3)",
-                  whiteSpace: "nowrap",
-                }}
-              >
-                {item.sub}
-              </span>
+              {item.sub && (
+                <span className="mention-item-sub" title={item.sub}>
+                  {item.sub}
+                </span>
+              )}
             </button>
           ))}
         </div>
@@ -989,14 +985,16 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
                   applyHashCandidate(cand);
                 }}
               >
-                <span style={{ display: "flex", alignItems: "center", gap: 7, minWidth: 0 }}>
+                <span className="mention-item-main">
                   <Hash size={13} style={{ color: "var(--blue)", flexShrink: 0 }} />
-                  <strong>#{cand.tag}</strong>
-                  <span style={{ color: "var(--ink-2)" }}>{cand.label}</span>
+                  <strong className="mention-item-handle">#{cand.tag}</strong>
+                  <span className="mention-item-label">{cand.label}</span>
                 </span>
-                <span style={{ fontSize: 11, color: "var(--ink-3)", whiteSpace: "nowrap" }}>
-                  {cand.sub}
-                </span>
+                {cand.sub && (
+                  <span className="mention-item-sub is-hash" title={cand.sub}>
+                    {cand.sub}
+                  </span>
+                )}
               </button>
             );
           })}

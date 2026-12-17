@@ -377,12 +377,22 @@ export function LeadRoster({
                       className="proj-pop-item"
                       onClick={() => void handlePick(a.id)}
                     >
-                      <span style={{ display: "flex", alignItems: "center", gap: 7, minWidth: 0 }}>
+                      <span style={{ display: "flex", alignItems: "center", gap: 7, minWidth: 0, flex: 1 }}>
                         <AgentAvatar agent={a} size={AVATAR_SIZE.control} showHarnessCorner />
-                        <span style={{ fontWeight: 500, color: "var(--ink-strong)" }}>
+                        <span style={{ fontWeight: 500, color: "var(--ink-strong)", whiteSpace: "nowrap", flexShrink: 0 }}>
                           {a.displayName}
                         </span>
-                        <span style={{ fontSize: 11, color: "var(--ink-3)", overflow: "hidden", textOverflow: "ellipsis" }}>
+                        <span
+                          style={{
+                            fontSize: 11,
+                            color: "var(--ink-3)",
+                            whiteSpace: "nowrap",
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                            minWidth: 0,
+                          }}
+                          title={a.model || getHarnessInfo(a.adapter).label}
+                        >
                           {a.model || getHarnessInfo(a.adapter).label}
                         </span>
                       </span>
