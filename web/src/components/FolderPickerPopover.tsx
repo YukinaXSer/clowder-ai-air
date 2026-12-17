@@ -37,7 +37,7 @@ type FlatOption =
  * Layered folder picker popover:
  * - Top: quiet filter input with ↑↓ ↵ keyboard navigation
  * - Middle: optional "纯对话（不关联目录）" row + "最近常用" / "全部已挂目录" grouping + right-aligned paths
- * - Bottom: full-width native Finder picker (gracefully falls back to 2-view dir browser if unsupported)
+ * - Bottom: full-width native OS folder picker (gracefully falls back to 2-view dir browser if unsupported)
  */
 export function FolderPickerPopover({
   projects,
@@ -384,8 +384,8 @@ export function FolderPickerPopover({
             {filteredProjects.length === 0 ? (
               <div className="fp-empty">
                 {projects.length === 0
-                  ? "暂无已挂载项目，点下方从访达选择"
-                  : "没有匹配的目录，可从下方访达添加"}
+                  ? "暂无已挂载项目，点下方选择本地目录"
+                  : "没有匹配的目录，可从下方添加本地目录"}
               </div>
             ) : hasRecentSplit ? (
               <>
@@ -415,10 +415,10 @@ export function FolderPickerPopover({
               <FolderOpen size={13} />
               <span>
                 {picking
-                  ? "正在打开访达…"
+                  ? "正在打开目录选择器…"
                   : showNoneRow
-                    ? "从访达添加其他目录…"
-                    : "从访达选择…"}
+                    ? "添加其他本地目录…"
+                    : "选择本地目录…"}
               </span>
             </button>
           </div>
