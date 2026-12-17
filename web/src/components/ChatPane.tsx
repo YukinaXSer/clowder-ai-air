@@ -36,6 +36,13 @@ import {
   findTimelineItemIndex,
 } from "../lib/historyWindow";
 import { isImeComposing } from "../lib/ime";
+import {
+  copyImageUrlToClipboard,
+  fetchAttachmentsAsFiles,
+  formatUserMessageCopyText,
+  getUserPrimaryCopyMode,
+  writeTextToClipboard,
+} from "../lib/messageCopy";
 import { sortTimelineMessages } from "../lib/topicStream";
 import { getStyleCopy, useUIStyle } from "../lib/uiStyle";
 import {
@@ -499,14 +506,68 @@ export function ChatPane({
     setEditingTitle(false);
   };
 
-  const handleCopyContent = useCallback((msgId: string, text: string) => {
-    void navigator.clipboard?.writeText(text);
+  const flashCopiedMsg = useCallback((msgId: string) => {
     setCopiedMsgId(msgId);
     if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
     copyTimerRef.current = window.setTimeout(() => {
       setCopiedMsgId((curr) => (curr === msgId ? null : curr));
     }, 1200);
   }, []);
+
+  const handleCopyContent = useCallback(
+    (msgId: string, text: string) => {
+      void writeTextToClipboard(text).then((ok) => {
+        if (ok) flashCopiedMsg(msgId);
+      });
+    },
+    [flashCopiedMsg],
+  );
+
+  const handleCopyUserMessage = useCallback(
+    (m: Message) => {
+      const mode = getUserPrimaryCopyMode(m.content, m.attachments);
+      if (mode === "none") return;
+      void (async () => {
+        let ok = false;
+        if (mode === "single-image" && m.attachments?.[0]?.url) {
+          try {
+            ok = await copyImageUrlToClipboard(m.attachments[0].url);
+          } catch {
+            ok = false;
+          }
+        }
+        if (!ok) {
+          const text = formatUserMessageCopyText(m.content, m.attachments);
+          ok = await writeTextToClipboard(text);
+        }
+        if (ok) flashCopiedMsg(m.id);
+      })();
+    },
+    [flashCopiedMsg],
+  );
+
+  const handleReuseUserMessage = useCallback(
+    (m: Message) => {
+      if (m.content.trim()) {
+        handleFillComposer(m.content);
+      }
+      const atts = m.attachments ?? [];
+      if (atts.length > 0) {
+        void fetchAttachmentsAsFiles(atts).then(({ files, fallbackPaths }) => {
+          if (files.length > 0) {
+            composerRef.current?.addFiles(files);
+          }
+          if (fallbackPaths.length > 0) {
+            composerRef.current?.insertLocalPaths(fallbackPaths);
+          }
+          composerRef.current?.focus();
+        });
+      } else {
+        composerRef.current?.focus();
+      }
+    },
+    [handleFillComposer],
+  );
 
   const orderedMessages = useMemo(() => sortTimelineMessages(messages), [messages]);
   const lastOrderedMessage = orderedMessages[orderedMessages.length - 1];
@@ -1466,6 +1527,8 @@ export function ChatPane({
                 onFillComposer={handleFillComposer}
                 onSendFromVisual={handleSendFromVisual}
                 onCopyContent={handleCopyContent}
+                onCopyUserMessage={handleCopyUserMessage}
+                onReuseUserMessage={handleReuseUserMessage}
                 onJumpToMessage={handleJumpToMessage}
                 onResolveDecision={handleResolveDecisionStable}
                 onOpenWork={onOpenWork ? handleOpenWorkStable : undefined}

@@ -23,6 +23,7 @@ import React, {
 } from "react";
 import { createPortal } from "react-dom";
 import { api, topicFileDownloadUrl, type Project } from "../lib/api";
+import { copyImageUrlToClipboard } from "../lib/messageCopy";
 import {
   formatLinkHeaderLabel,
   openExternalLink,
@@ -91,47 +92,6 @@ interface FileActionProviderProps {
   onQuoteFile: (refText: string) => void;
   onRevealInFileTree: (absPath: string) => void;
   children: React.ReactNode;
-}
-
-async function copyImageUrlToClipboard(src: string): Promise<boolean> {
-  if (typeof ClipboardItem === "undefined" || !navigator.clipboard?.write) return false;
-  const resp = await fetch(src);
-  if (!resp.ok) return false;
-  const blob = await resp.blob();
-  const pngBlob =
-    blob.type === "image/png"
-      ? blob
-      : await new Promise<Blob>((resolve, reject) => {
-          const img = new Image();
-          img.crossOrigin = "anonymous";
-          const objectUrl = URL.createObjectURL(blob);
-          img.onload = () => {
-            try {
-              const canvas = document.createElement("canvas");
-              canvas.width = img.naturalWidth;
-              canvas.height = img.naturalHeight;
-              const ctx = canvas.getContext("2d");
-              if (!ctx) {
-                reject(new Error("canvas unavailable"));
-                return;
-              }
-              ctx.drawImage(img, 0, 0);
-              canvas.toBlob(
-                (out) => (out ? resolve(out) : reject(new Error("toBlob failed"))),
-                "image/png",
-              );
-            } finally {
-              URL.revokeObjectURL(objectUrl);
-            }
-          };
-          img.onerror = () => {
-            URL.revokeObjectURL(objectUrl);
-            reject(new Error("image load failed"));
-          };
-          img.src = objectUrl;
-        });
-  await navigator.clipboard.write([new ClipboardItem({ "image/png": pngBlob })]);
-  return true;
 }
 
 function formatActionError(err: unknown, fallback: string): string {

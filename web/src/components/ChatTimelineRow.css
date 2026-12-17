@@ -1,0 +1,106 @@
+/* ChatTimelineRow — human message side-ear actions and in-place attachment copy controls */
+
+.msg-user-row {
+  width: 100%;
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-end;
+  gap: 6px;
+  min-width: 0;
+}
+
+.msg-user-row > .msg-user {
+  align-self: auto;
+}
+
+.msg-user-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding-bottom: 4px;
+  flex-shrink: 0;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s ease;
+}
+
+.msg-user-row:hover .msg-user-actions,
+.msg-user-row:focus-within .msg-user-actions,
+.msg-user-actions.is-copied {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.msg-att-img-wrap {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+}
+
+.msg-att-img-copy {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--paper) 90%, transparent);
+  backdrop-filter: blur(6px);
+  color: var(--ink-2);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.14), 0 0 0 1px var(--hairline);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s ease, color 0.12s ease, background-color 0.12s ease;
+}
+
+.msg-att-img-wrap:hover .msg-att-img-copy,
+.msg-att-img-wrap:focus-within .msg-att-img-copy,
+.msg-att-img-copy.is-copied {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.msg-att-img-copy:hover {
+  background: var(--paper);
+  color: var(--ink-strong);
+}
+
+.msg-att-img-copy.is-copied {
+  background: var(--paper);
+  color: var(--green);
+}
+
+.msg-att-chip-copy {
+  width: 26px;
+  height: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ink-3);
+  border-left: 1px solid var(--hairline);
+  flex-shrink: 0;
+}
+
+.msg-att-chip-copy:hover {
+  background: var(--hover);
+  color: var(--ink-strong);
+}
+
+.msg-att-chip-copy.is-copied {
+  color: var(--green);
+}
+
+@media (max-width: 560px) {
+  .msg-user-row {
+    flex-direction: column-reverse;
+    align-items: flex-end;
+    gap: 4px;
+  }
+
+  .msg-user-actions {
+    padding-bottom: 0;
+  }
+}

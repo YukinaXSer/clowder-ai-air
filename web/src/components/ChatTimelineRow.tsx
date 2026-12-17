@@ -6,6 +6,7 @@ import {
   Compass,
   Copy,
   CornerDownRight,
+  CornerUpLeft,
   Download,
   ExternalLink,
   FileText,
@@ -14,11 +15,18 @@ import {
   MessageSquare,
   Webhook,
 } from "lucide-react";
-import { memo } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { type Agent, type Attachment, type Message, type Work } from "../lib/api";
+import {
+  copyImageUrlToClipboard,
+  getAttachmentCopyText,
+  getUserPrimaryCopyMode,
+  writeTextToClipboard,
+} from "../lib/messageCopy";
 import { buildMessageTimeline } from "../lib/messageTimeline";
 import { collectMessageWorkRefs } from "../lib/works";
 import { AVATAR_SIZE, AgentAvatar, getHarnessInfo } from "./AgentAvatar";
+import "./ChatTimelineRow.css";
 import { useFileActions } from "./FileContextMenu";
 import type { HarnessLoginRequest } from "./HarnessLoginModal";
 import { MessageWorkCard } from "./MessageWorkCard";
@@ -240,6 +248,8 @@ interface TimelineMessageRowProps {
   onFillComposer: (text: string) => void;
   onSendFromVisual: (text: string) => void;
   onCopyContent: (msgId: string, text: string) => void;
+  onCopyUserMessage?: (message: Message) => void;
+  onReuseUserMessage?: (message: Message) => void;
   onJumpToMessage: (targetId: string) => void;
   onResolveDecision: (msgId: string, option: string) => Promise<void>;
   onOpenWork?: (workId: string, version?: number) => void;
@@ -263,6 +273,8 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
   onFillComposer,
   onSendFromVisual,
   onCopyContent,
+  onCopyUserMessage,
+  onReuseUserMessage,
   onJumpToMessage,
   onResolveDecision,
   onOpenWork,
@@ -270,112 +282,233 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
   onRequestHarnessLogin,
 }: TimelineMessageRowProps) {
   const fileActions = useFileActions();
+  const [copiedAttId, setCopiedAttId] = useState<string | null>(null);
+  const attCopyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (attCopyTimerRef.current !== null) {
+        window.clearTimeout(attCopyTimerRef.current);
+      }
+    };
+  }, []);
+
+  const flashAttachmentCopied = useCallback((attId: string) => {
+    setCopiedAttId(attId);
+    if (attCopyTimerRef.current !== null) {
+      window.clearTimeout(attCopyTimerRef.current);
+    }
+    attCopyTimerRef.current = window.setTimeout(() => {
+      setCopiedAttId((curr) => (curr === attId ? null : curr));
+    }, 1200);
+  }, []);
+
+  const handleCopyImageAttachment = useCallback(
+    async (att: Attachment) => {
+      let copied = false;
+      if (att.url) {
+        try {
+          copied = await copyImageUrlToClipboard(att.url);
+        } catch {
+          copied = false;
+        }
+      }
+      if (!copied) {
+        copied = await writeTextToClipboard(getAttachmentCopyText(att));
+      }
+      if (copied) {
+        flashAttachmentCopied(att.id);
+      }
+    },
+    [flashAttachmentCopied],
+  );
+
+  const handleCopyFileAttachment = useCallback(
+    async (att: Attachment) => {
+      const copied = await writeTextToClipboard(getAttachmentCopyText(att));
+      if (copied) {
+        flashAttachmentCopied(att.id);
+      }
+    },
+    [flashAttachmentCopied],
+  );
+
   if (m.senderType === "user") {
     const atts: Attachment[] = m.attachments ?? [];
     const imgAtts = atts.filter((a) => a.isImage && a.url);
     const fileAtts = atts.filter((a) => !a.isImage || !a.url);
+    const copyMode = getUserPrimaryCopyMode(m.content, atts);
+    const hasAttachments = atts.length > 0;
+    const primaryCopyTitle =
+      copyMode === "single-image"
+        ? "复制图片"
+        : copyMode === "composite"
+          ? "复制文字与附件路径"
+          : "复制消息";
     return (
       <div
         className={`msg-block${isHighlighted ? " is-jump-highlight" : ""}`}
         id={`msg-${m.id}`}
         data-scroll-anchor={m.id}
       >
-        <div className="msg-user">
-          {imgAtts.length > 0 && (
-            <div className={`msg-att-imgs${imgAtts.length === 1 ? " is-single" : ""}`}>
-              {imgAtts.map((a) => (
+        <div className="msg-user-row">
+          {(copyMode !== "none" || (hasAttachments && Boolean(onReuseUserMessage))) && (
+            <div className={`msg-user-actions${isCopied ? " is-copied" : ""}`}>
+              {hasAttachments && onReuseUserMessage && (
                 <button
-                  key={a.id}
                   type="button"
-                  className="msg-att-img-btn"
-                  title={`${a.name} (${formatAttSize(a.size)})`}
-                  onClick={() => onOpenLightbox({ src: a.url!, alt: a.name, fileRef: a.path })}
-                  onContextMenu={(e) => {
-                    if (!a.path || !fileActions) return;
-                    const downloadHref = a.url
-                      ? `${a.url}${a.url.includes("?") ? "&" : "?"}download=1`
-                      : undefined;
-                    fileActions.openContextMenu(e, {
-                      fileRef: a.path,
-                      label: a.name,
-                      imageSrc: a.url,
-                      downloadUrl: downloadHref,
-                      onOpenLightbox: () =>
-                        onOpenLightbox({ src: a.url!, alt: a.name, fileRef: a.path }),
-                    });
+                  className="msg-icon-btn"
+                  title="带附件装入输入框"
+                  aria-label="带附件装入输入框"
+                  onClick={() => onReuseUserMessage(m)}
+                >
+                  <CornerUpLeft size={13} />
+                </button>
+              )}
+              {copyMode !== "none" && (
+                <button
+                  type="button"
+                  className={`msg-icon-btn${isCopied ? " is-copied" : ""}`}
+                  title={isCopied ? "已复制" : primaryCopyTitle}
+                  aria-label={isCopied ? "已复制" : primaryCopyTitle}
+                  onClick={() => {
+                    if (onCopyUserMessage) {
+                      onCopyUserMessage(m);
+                    } else {
+                      onCopyContent(m.id, m.content);
+                    }
                   }}
                 >
-                  <img src={a.url} alt={a.name} loading="lazy" />
+                  {isCopied ? <Check size={13} /> : <Copy size={13} />}
                 </button>
-              ))}
+              )}
             </div>
           )}
-          {fileAtts.length > 0 && (
-            <div className="msg-att-files">
-              {fileAtts.map((a) => {
-                const canOpenInViewer = Boolean(a.path);
-                const downloadHref = a.url
-                  ? `${a.url}${a.url.includes("?") ? "&" : "?"}download=1`
-                  : undefined;
-                return (
-                  <div
-                    key={a.id}
-                    className="msg-att-chip"
-                    onContextMenu={(e) => {
-                      if (!a.path || !fileActions) return;
-                      fileActions.openContextMenu(e, {
-                        fileRef: a.path,
-                        label: a.name,
-                        downloadUrl: downloadHref,
-                      });
-                    }}
-                  >
-                    <button
-                      type="button"
-                      className="msg-att-chip-main"
-                      title={
-                        canOpenInViewer
-                          ? `点击打开 ${a.name}（右键更多操作）`
-                          : `${a.name} (${formatAttSize(a.size)})`
-                      }
-                      onClick={() => {
-                        if (canOpenInViewer && a.path) {
-                          onOpenFile(a.path);
-                        } else if (a.url) {
-                          window.open(a.url, "_blank", "noopener,noreferrer");
-                        }
+          <div className="msg-user">
+            {imgAtts.length > 0 && (
+              <div className={`msg-att-imgs${imgAtts.length === 1 ? " is-single" : ""}`}>
+                {imgAtts.map((a) => {
+                  const isAttCopied = copiedAttId === a.id;
+                  return (
+                    <div key={a.id} className="msg-att-img-wrap">
+                      <button
+                        type="button"
+                        className="msg-att-img-btn"
+                        title={`${a.name} (${formatAttSize(a.size)})`}
+                        onClick={() => onOpenLightbox({ src: a.url!, alt: a.name, fileRef: a.path })}
+                        onContextMenu={(e) => {
+                          if (!a.path || !fileActions) return;
+                          const downloadHref = a.url
+                            ? `${a.url}${a.url.includes("?") ? "&" : "?"}download=1`
+                            : undefined;
+                          fileActions.openContextMenu(e, {
+                            fileRef: a.path,
+                            label: a.name,
+                            imageSrc: a.url,
+                            downloadUrl: downloadHref,
+                            onOpenLightbox: () =>
+                              onOpenLightbox({ src: a.url!, alt: a.name, fileRef: a.path }),
+                          });
+                        }}
+                      >
+                        <img src={a.url} alt={a.name} loading="lazy" />
+                      </button>
+                      <button
+                        type="button"
+                        className={`msg-att-img-copy${isAttCopied ? " is-copied" : ""}`}
+                        title={isAttCopied ? "已复制图片" : `复制图片 ${a.name}`}
+                        aria-label={isAttCopied ? "已复制图片" : `复制图片 ${a.name}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleCopyImageAttachment(a);
+                        }}
+                      >
+                        {isAttCopied ? <Check size={12.5} /> : <Copy size={12.5} />}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+            {fileAtts.length > 0 && (
+              <div className="msg-att-files">
+                {fileAtts.map((a) => {
+                  const canOpenInViewer = Boolean(a.path);
+                  const isAttCopied = copiedAttId === a.id;
+                  const downloadHref = a.url
+                    ? `${a.url}${a.url.includes("?") ? "&" : "?"}download=1`
+                    : undefined;
+                  return (
+                    <div
+                      key={a.id}
+                      className="msg-att-chip"
+                      onContextMenu={(e) => {
+                        if (!a.path || !fileActions) return;
+                        fileActions.openContextMenu(e, {
+                          fileRef: a.path,
+                          label: a.name,
+                          downloadUrl: downloadHref,
+                        });
                       }}
                     >
-                      <FileText size={13} className="msg-att-chip-ico" />
-                      <span className="msg-att-chip-name">{a.name}</span>
-                      <span className="msg-att-chip-meta">
-                        {a.lines && a.lines > 0 ? `${a.lines} 行` : formatAttSize(a.size)}
-                      </span>
-                    </button>
-                    {downloadHref && (
-                      <a
-                        href={downloadHref}
-                        download={a.name}
-                        className="msg-att-chip-dl"
-                        title="下载文件"
+                      <button
+                        type="button"
+                        className="msg-att-chip-main"
+                        title={
+                          canOpenInViewer
+                            ? `点击打开 ${a.name}（右键更多操作）`
+                            : `${a.name} (${formatAttSize(a.size)})`
+                        }
+                        onClick={() => {
+                          if (canOpenInViewer && a.path) {
+                            onOpenFile(a.path);
+                          } else if (a.url) {
+                            window.open(a.url, "_blank", "noopener,noreferrer");
+                          }
+                        }}
                       >
-                        <Download size={12} />
-                      </a>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-          {m.content && (
-            <MarkdownContent
-              content={m.content}
-              topicId={topicId}
-              agents={agents}
-              compact
-              onOpenFile={onOpenFile}
-            />
-          )}
+                        <FileText size={13} className="msg-att-chip-ico" />
+                        <span className="msg-att-chip-name">{a.name}</span>
+                        <span className="msg-att-chip-meta">
+                          {a.lines && a.lines > 0 ? `${a.lines} 行` : formatAttSize(a.size)}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        className={`msg-att-chip-copy${isAttCopied ? " is-copied" : ""}`}
+                        title={isAttCopied ? "已复制路径" : a.path ? "复制文件路径" : "复制文件名"}
+                        aria-label={
+                          isAttCopied ? "已复制路径" : a.path ? "复制文件路径" : "复制文件名"
+                        }
+                        onClick={() => void handleCopyFileAttachment(a)}
+                      >
+                        {isAttCopied ? <Check size={12} /> : <Copy size={12} />}
+                      </button>
+                      {downloadHref && (
+                        <a
+                          href={downloadHref}
+                          download={a.name}
+                          className="msg-att-chip-dl"
+                          title="下载文件"
+                        >
+                          <Download size={12} />
+                        </a>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+            {m.content && (
+              <MarkdownContent
+                content={m.content}
+                topicId={topicId}
+                agents={agents}
+                compact
+                onOpenFile={onOpenFile}
+              />
+            )}
+          </div>
         </div>
         {m.routingNote && <div className="msg-user-note">{m.routingNote}</div>}
       </div>
