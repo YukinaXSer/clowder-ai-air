@@ -1,0 +1,269 @@
+/* Inline structured approval & decision card rendered inside topic timeline */
+
+.inline-apr-card {
+  background: var(--subtle);
+  border-radius: 10px;
+  padding: 13px 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-width: 680px;
+}
+
+.inline-apr-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.inline-apr-head-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.inline-apr-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink-strong);
+  line-height: 1.4;
+}
+
+.inline-apr-summary {
+  font-size: 13px;
+  color: var(--ink-2);
+  line-height: 1.5;
+}
+
+.inline-apr-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 5px;
+  font-size: 11.5px;
+  font-weight: 550;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.inline-apr-chip.is-action {
+  background: var(--blue-tint);
+  color: var(--blue);
+}
+
+.inline-apr-chip.is-decision {
+  background: rgba(14, 124, 134, 0.11);
+  color: #0b6670;
+}
+
+:root[data-theme="dark"] .inline-apr-chip.is-decision {
+  background: rgba(56, 178, 172, 0.16);
+  color: #63d2c8;
+}
+
+.inline-apr-chip.is-approved {
+  background: var(--green-tint);
+  color: var(--green);
+}
+
+.inline-apr-chip.is-rejected {
+  background: var(--selected);
+  color: var(--ink-2);
+}
+
+.inline-apr-chip.is-failed {
+  background: var(--danger-tint);
+  color: var(--danger);
+}
+
+/* Key-value preview surface (zero zebra striping, quiet hairline separators) */
+.inline-apr-kv {
+  background: var(--paper);
+  border-radius: 8px;
+  padding: 2px 12px;
+}
+
+.inline-apr-kv-row {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--hairline);
+  font-size: 12.5px;
+}
+
+.inline-apr-kv-row:last-child {
+  border-bottom: none;
+}
+
+.inline-apr-kv-k {
+  width: 78px;
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.inline-apr-kv-v {
+  flex: 1;
+  min-width: 0;
+  color: var(--ink-strong);
+  word-break: break-word;
+}
+
+.inline-apr-mono {
+  font-family: var(--font-code);
+  font-size: 11.5px;
+  background: var(--subtle);
+  padding: 1px 6px;
+  border-radius: 4px;
+}
+
+/* Decision options */
+.inline-apr-opts {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.inline-apr-opt {
+  width: 100%;
+  text-align: left;
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: var(--paper);
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  border: none;
+  cursor: pointer;
+}
+
+.inline-apr-opt:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.inline-apr-opt.is-picked {
+  background: var(--blue-tint);
+}
+
+.inline-apr-opt:disabled {
+  cursor: default;
+}
+
+.inline-apr-radio {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 1.5px solid var(--ink-3);
+  margin-top: 3px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.inline-apr-opt.is-picked .inline-apr-radio {
+  border-color: var(--blue);
+  background: var(--blue);
+}
+
+.inline-apr-opt.is-picked .inline-apr-radio::after {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #fff;
+}
+
+.inline-apr-opt-label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink-strong);
+  line-height: 1.4;
+}
+
+.inline-apr-opt-desc {
+  font-size: 12px;
+  color: var(--ink-2);
+  margin-top: 2px;
+  line-height: 1.45;
+}
+
+/* Actions & inputs */
+.inline-apr-input-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.inline-apr-input {
+  flex: 1;
+  min-width: 170px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 7px;
+  background: var(--paper);
+  border: 1px solid var(--hairline-strong);
+  font-size: 12.5px;
+  color: var(--ink-strong);
+}
+
+.inline-apr-input:focus {
+  border-color: var(--blue);
+  outline: none;
+}
+
+.inline-apr-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.inline-apr-gate-hint {
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+
+.inline-apr-btns {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+/* Settled flat summary bar */
+.inline-apr-settled {
+  background: var(--paper);
+  border-radius: 8px;
+  padding: 9px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.inline-apr-settled-main {
+  font-size: 12.5px;
+  font-weight: 550;
+  color: var(--ink-strong);
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.inline-apr-settled-sub {
+  font-size: 12px;
+  color: var(--ink-2);
+  line-height: 1.45;
+}
+
+.inline-apr-settled-err {
+  font-size: 12px;
+  color: var(--danger);
+  line-height: 1.45;
+}

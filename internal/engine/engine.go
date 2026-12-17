@@ -173,6 +173,8 @@ type Engine struct {
 	mu                   sync.Mutex
 	slots                map[slotKey]*agentSlot
 	remoteSlots          map[slotKey][]*remoteSlot
+	approvalHandlersMu   sync.RWMutex
+	approvalHandlers     map[string]ApprovalActionHandler
 	spawnUsed            map[string]int
 	upstreams            []*upstreamBridge
 	nextUpstreamID       int

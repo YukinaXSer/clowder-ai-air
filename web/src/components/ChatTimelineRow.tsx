@@ -17,7 +17,7 @@ import {
   Webhook,
 } from "lucide-react";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
-import { STATUS_META, type Agent, type Attachment, type Message, type Topic, type Work } from "../lib/api";
+import { STATUS_META, type Agent, type Approval, type Attachment, type Message, type Topic, type Work } from "../lib/api";
 import {
   copyImageUrlToClipboard,
   getAttachmentCopyText,
@@ -30,6 +30,7 @@ import { AVATAR_SIZE, AgentAvatar, getHarnessInfo } from "./AgentAvatar";
 import "./ChatTimelineRow.css";
 import { useFileActions } from "./FileContextMenu";
 import type { HarnessLoginRequest } from "./HarnessLoginModal";
+import { InlineApprovalCard } from "./InlineApprovalCard";
 import { MessageWorkCard } from "./MessageWorkCard";
 import { ProcessSteps } from "./ProcessSteps";
 import { MarkdownContent } from "./markdown/MarkdownContent";
@@ -253,6 +254,11 @@ interface TimelineMessageRowProps {
   onReuseUserMessage?: (message: Message) => void;
   onJumpToMessage: (targetId: string) => void;
   onResolveDecision: (msgId: string, option: string) => Promise<void>;
+  approval?: Approval;
+  onResolveApproval?: (
+    approvalId: string,
+    body: { decision: "approve" | "reject" | "choose"; option?: string; reason?: string },
+  ) => Promise<void>;
   onOpenWork?: (workId: string, version?: number) => void;
   onOpenLightbox: (img: { src: string; alt?: string; fileRef?: string }) => void;
   onRequestHarnessLogin?: (req: HarnessLoginRequest) => void;
@@ -281,6 +287,8 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
   onReuseUserMessage,
   onJumpToMessage,
   onResolveDecision,
+  approval,
+  onResolveApproval,
   onOpenWork,
   onOpenLightbox,
   onRequestHarnessLogin,
@@ -670,6 +678,9 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
             ))}
           </div>
         )}
+        {approval && onResolveApproval && (
+          <InlineApprovalCard approval={approval} agents={agents} onResolve={onResolveApproval} />
+        )}
         {m.decision && (
           <div
             className={`decision-box${m.decision.resolved ? " is-done" : ""}`}
@@ -952,6 +963,9 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
           </div>
         )}
 
+        {approval && onResolveApproval && (
+          <InlineApprovalCard approval={approval} agents={agents} onResolve={onResolveApproval} />
+        )}
         {m.decision && (
           <div className={`decision-box${m.decision.resolved ? " is-done" : ""}`}>
             <div className="decision-q">

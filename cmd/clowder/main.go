@@ -84,6 +84,12 @@ func main() {
 		err = runSearchCLI(os.Args[2:], defaultDB, os.Stdout)
 	case "emit":
 		err = runEmitCLI(os.Args[2:], defaultDB, os.Stdin, os.Stdout)
+	case "ask":
+		err = runAskCLI(os.Args[2:], defaultDB, os.Stdout)
+	case "approve", "approval", "approvals":
+		err = runApproveCLI(os.Args[2:], defaultDB, os.Stdout)
+	case "schedule", "schedules":
+		err = runScheduleCLI(os.Args[2:], defaultDB, os.Stdout)
 	case "ping":
 		err = runPingCLI(os.Args[2:])
 	default:
@@ -138,7 +144,7 @@ func printMainHelp(out io.Writer) {
   clowder version                                           查看当前版本
 
 内部/协作子命令:
-  clowder library / accounts / cli / plugin / browser / search / mcp / db / session / peer / topic / handoff / work / emit / ping
+  clowder library / accounts / cli / plugin / browser / search / mcp / db / session / peer / topic / handoff / work / ask / approve / schedule / emit / ping
 `, formatVersionString())
 }
 

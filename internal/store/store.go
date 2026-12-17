@@ -140,6 +140,7 @@ CREATE TABLE IF NOT EXISTS messages (
 	tool_events_json TEXT NOT NULL DEFAULT '[]',
 	action_json TEXT NOT NULL DEFAULT '',
 	decision_json TEXT NOT NULL DEFAULT '',
+	approval_id TEXT NOT NULL DEFAULT '',
 	work_ref_json TEXT NOT NULL DEFAULT '',
 	work_refs_json TEXT NOT NULL DEFAULT '[]',
 	event_meta_json TEXT NOT NULL DEFAULT '',
@@ -318,6 +319,39 @@ CREATE TABLE IF NOT EXISTS queue_entries (
 );
 
 CREATE INDEX IF NOT EXISTS idx_queue_entries_topic ON queue_entries(topic_id, created_at);
+
+CREATE TABLE IF NOT EXISTS approvals (
+	id TEXT PRIMARY KEY,
+	topic_id TEXT NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
+	source_message_id TEXT NOT NULL DEFAULT '',
+	card_message_id TEXT NOT NULL DEFAULT '',
+	agent_id TEXT NOT NULL DEFAULT '',
+	agent_name TEXT NOT NULL DEFAULT '',
+	kind TEXT NOT NULL,
+	action_type TEXT NOT NULL,
+	action_label TEXT NOT NULL DEFAULT '',
+	title TEXT NOT NULL,
+	summary TEXT NOT NULL DEFAULT '',
+	payload_json TEXT NOT NULL DEFAULT '{}',
+	preview_json TEXT NOT NULL DEFAULT '[]',
+	options_json TEXT NOT NULL DEFAULT '[]',
+	allow_note INTEGER NOT NULL DEFAULT 1,
+	status TEXT NOT NULL DEFAULT 'pending',
+	chosen_option TEXT NOT NULL DEFAULT '',
+	decision_reason TEXT NOT NULL DEFAULT '',
+	decided_by TEXT NOT NULL DEFAULT '',
+	decided_at TEXT NOT NULL DEFAULT '',
+	exec_status TEXT NOT NULL DEFAULT 'none',
+	exec_result_json TEXT NOT NULL DEFAULT '',
+	exec_summary TEXT NOT NULL DEFAULT '',
+	exec_error TEXT NOT NULL DEFAULT '',
+	wake_policy TEXT NOT NULL DEFAULT 'always',
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_approvals_status_created ON approvals(status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_approvals_topic_created ON approvals(topic_id, created_at DESC);
 `
 	if _, err := s.db.ExecContext(ctx, schema); err != nil {
 		return fmt.Errorf("migrate schema: %w", err)
@@ -362,6 +396,7 @@ CREATE INDEX IF NOT EXISTS idx_queue_entries_topic ON queue_entries(topic_id, cr
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE messages ADD COLUMN work_ref_json TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE messages ADD COLUMN work_refs_json TEXT NOT NULL DEFAULT '[]'`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE messages ADD COLUMN event_meta_json TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.ExecContext(ctx, `ALTER TABLE messages ADD COLUMN approval_id TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topic_projects ADD COLUMN position INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE agents DROP COLUMN restrictions_json`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE agents DROP COLUMN role`)
@@ -1658,7 +1693,7 @@ func (s *Store) DeleteTopic(ctx context.Context, id string) error {
 const messageSelectCols = `
 	id, topic_id, seq, channel, sender_type, sender_name, agent_id, recipient_agent_id,
 	peer_topic_id, peer_topic_title, peer_direction, content, attachments_json, thinking,
-	tool_events_json, action_json, decision_json, work_ref_json, work_refs_json, event_meta_json, schedule_meta_json, routing_note, ping_reason, status,
+	tool_events_json, action_json, decision_json, approval_id, work_ref_json, work_refs_json, event_meta_json, schedule_meta_json, routing_note, ping_reason, status,
 	trigger_message_id, hop_depth, usage_json, error_text, created_at`
 
 func (s *Store) CreateMessage(ctx context.Context, m Message) (Message, error) {
@@ -1719,12 +1754,12 @@ func (s *Store) CreateMessage(ctx context.Context, m Message) (Message, error) {
 		INSERT INTO messages (
 			id, topic_id, seq, channel, sender_type, sender_name, agent_id, recipient_agent_id,
 			peer_topic_id, peer_topic_title, peer_direction, content, attachments_json, thinking,
-			tool_events_json, action_json, decision_json, work_ref_json, work_refs_json, event_meta_json, schedule_meta_json, routing_note, ping_reason, status,
+			tool_events_json, action_json, decision_json, approval_id, work_ref_json, work_refs_json, event_meta_json, schedule_meta_json, routing_note, ping_reason, status,
 			trigger_message_id, hop_depth, usage_json, error_text, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		m.ID, m.TopicID, m.Seq, string(m.Channel), string(m.SenderType), m.SenderName, m.AgentID, m.RecipientAgentID,
 		m.PeerTopicID, m.PeerTopicTitle, string(m.PeerDirection), m.Content, marshalJSON(m.Attachments, "[]"), m.Thinking,
-		marshalJSON(m.ToolEvents, "[]"), actionJSON, decisionJSON, workRefJSON, marshalJSON(m.WorkRefs, "[]"), eventMetaJSON, scheduleMetaJSON, m.RoutingNote, m.PingReason, string(m.Status),
+		marshalJSON(m.ToolEvents, "[]"), actionJSON, decisionJSON, m.ApprovalID, workRefJSON, marshalJSON(m.WorkRefs, "[]"), eventMetaJSON, scheduleMetaJSON, m.RoutingNote, m.PingReason, string(m.Status),
 		m.TriggerMessageID, m.HopDepth, usageJSON, m.ErrorText, now.Format(time.RFC3339Nano),
 	)
 	if err != nil {
@@ -2420,7 +2455,7 @@ func scanMessage(r scanner) (Message, error) {
 	err := r.Scan(
 		&m.ID, &m.TopicID, &m.Seq, &channelRaw, &senderRaw, &m.SenderName, &m.AgentID, &m.RecipientAgentID,
 		&m.PeerTopicID, &m.PeerTopicTitle, &peerDirRaw, &m.Content, &attachmentsRaw, &m.Thinking,
-		&toolsRaw, &actionRaw, &decisionRaw, &workRefRaw, &workRefsRaw, &eventMetaRaw, &scheduleMetaRaw, &m.RoutingNote, &m.PingReason, &statusRaw,
+		&toolsRaw, &actionRaw, &decisionRaw, &m.ApprovalID, &workRefRaw, &workRefsRaw, &eventMetaRaw, &scheduleMetaRaw, &m.RoutingNote, &m.PingReason, &statusRaw,
 		&m.TriggerMessageID, &m.HopDepth, &usageRaw, &m.ErrorText, &createdRaw,
 	)
 	if err != nil {

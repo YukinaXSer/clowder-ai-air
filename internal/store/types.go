@@ -474,6 +474,7 @@ type Message struct {
 	ToolEvents       []ToolEvent    `json:"toolEvents,omitempty"`
 	Action           *ActionIntent  `json:"action,omitempty"`
 	Decision         *DecisionCard  `json:"decision,omitempty"`
+	ApprovalID       string         `json:"approvalId,omitempty"`
 	WorkRef          *WorkCardRef   `json:"workRef,omitempty"`
 	WorkRefs         []WorkCardRef  `json:"workRefs,omitempty"`
 	EventMeta        *EventMeta     `json:"eventMeta,omitempty"`
@@ -497,6 +498,96 @@ type AgentSession struct {
 	LastSeenSeq  int64     `json:"lastSeenSeq"`
 	LastEffort   string    `json:"lastEffort,omitempty"`
 	UpdatedAt    time.Time `json:"updatedAt"`
+}
+
+// --- Structured Approvals & Inbox ---
+
+type ApprovalKind string
+
+const (
+	ApprovalKindDecision ApprovalKind = "decision"
+	ApprovalKindAction   ApprovalKind = "action"
+)
+
+type ApprovalStatus string
+
+const (
+	ApprovalPending  ApprovalStatus = "pending"
+	ApprovalApproved ApprovalStatus = "approved"
+	ApprovalRejected ApprovalStatus = "rejected"
+	ApprovalCanceled ApprovalStatus = "canceled"
+)
+
+type ApprovalExecStatus string
+
+const (
+	ApprovalExecNone      ApprovalExecStatus = "none"
+	ApprovalExecSucceeded ApprovalExecStatus = "succeeded"
+	ApprovalExecFailed    ApprovalExecStatus = "failed"
+)
+
+type ApprovalWakePolicy string
+
+const (
+	ApprovalWakeAlways   ApprovalWakePolicy = "always"
+	ApprovalWakeOnReject ApprovalWakePolicy = "on_reject"
+	ApprovalWakeNever    ApprovalWakePolicy = "never"
+)
+
+// ApprovalPreviewRow is one structured key-value row rendered inside an approval card.
+type ApprovalPreviewRow struct {
+	Label string `json:"label"`
+	Value string `json:"value"`
+	Mono  bool   `json:"mono,omitempty"`
+}
+
+// ApprovalOption is one selectable choice on a decision approval card.
+type ApprovalOption struct {
+	ID          string `json:"id"`
+	Label       string `json:"label"`
+	Description string `json:"description,omitempty"`
+	Recommended bool   `json:"recommended,omitempty"`
+}
+
+// Approval is the single source of truth for both structured human decisions (`decision`)
+// and server-gated side-effect proposals (`action`).
+type Approval struct {
+	ID              string               `json:"id"`
+	TopicID         string               `json:"topicId"`
+	TopicTitle      string               `json:"topicTitle,omitempty"`
+	SourceMessageID string               `json:"sourceMessageId,omitempty"`
+	CardMessageID   string               `json:"cardMessageId,omitempty"`
+	AgentID         string               `json:"agentId,omitempty"`
+	AgentName       string               `json:"agentName,omitempty"`
+	Kind            ApprovalKind         `json:"kind"`
+	ActionType      string               `json:"actionType"`
+	ActionLabel     string               `json:"actionLabel,omitempty"`
+	Title           string               `json:"title"`
+	Summary         string               `json:"summary,omitempty"`
+	PayloadJSON     string               `json:"payloadJson,omitempty"`
+	Preview         []ApprovalPreviewRow `json:"preview,omitempty"`
+	Options         []ApprovalOption     `json:"options,omitempty"`
+	AllowNote       bool                 `json:"allowNote"`
+	Status          ApprovalStatus       `json:"status"`
+	ChosenOption    string               `json:"chosenOption,omitempty"`
+	DecisionReason  string               `json:"decisionReason,omitempty"`
+	DecidedBy       string               `json:"decidedBy,omitempty"`
+	DecidedAt       *time.Time           `json:"decidedAt,omitempty"`
+	ExecStatus      ApprovalExecStatus   `json:"execStatus"`
+	ExecResultJSON  string               `json:"execResultJson,omitempty"`
+	ExecSummary     string               `json:"execSummary,omitempty"`
+	ExecError       string               `json:"execError,omitempty"`
+	WakePolicy      ApprovalWakePolicy   `json:"wakePolicy"`
+	CreatedAt       time.Time            `json:"createdAt"`
+	UpdatedAt       time.Time            `json:"updatedAt"`
+}
+
+// ApprovalFilter constrains ListApprovals queries.
+type ApprovalFilter struct {
+	TopicID string
+	Status  string // "", "pending", "handled", or an exact ApprovalStatus
+	Kind    ApprovalKind
+	Limit   int
 }
 
 func marshalJSON(v any, fallback string) string {

@@ -15,7 +15,7 @@
 
 ## 2. 界面布局（已定稿：布局 A · 三栏左聊右看）
 
-- **左栏（暖灰底 `#f4f4f1`）**：顶部搜索条与新建/设置按钮 + 独立 `作品` 与 `资源库` 入口（分别直达全局作品库与本机 Agent 指令集/Skills/MCP/项目级配置台）+ 顶置跨项目 `待我回复` 筛选 + 全部话题列表。
+- **左栏（暖灰底 `#f4f4f1`）**：顶部搜索条与新建/设置按钮 + 顶部常驻 `收件箱`（汇总待审批、方案拍板、`@ 我` 与报错，点击在主岛左侧推出轻抽屉并直跳原话题原位审批卡）+ `作品` / `资源库` / `用量` / `数据` / `定时任务` 入口 + 全部话题列表。
 - **中栏（白纸主岛 `#ffffff`）**：46px 顶栏（左侧 `工作目录 / 话题标题` 面包屑与原地重命名、点击目录前缀弹窗管理参考仓 + 右侧成员头像直选统筹（罗盘图标标示，新话题位于标题同行右侧）+ 非空闲状态胶囊（`等你回复`/`出错了` 可一键标记已知晓）+ 文件面板开关）+ 安静对话流（工具步骤与同伴私聊原地折叠成一行、显式发布作品渲染轻量作品卡、支持主动 `@你` 提示与透明路由说明）+ 底部输入框（快速 `@` 点名、成员干活中自动切换为实时插话）。切换至左栏 `作品` 时，主岛整片铺开全局作品库（画廊/清单切换、按类型与项目筛选、沉浸大预览、版本切换、`回原话题` 与 `引用续聊`）。
 - **可选「统筹」上下文注入（ADR 005）**：不在界面新增硬编撮合按钮或固定阶段状态机；人类点击成员头像设为统筹后，系统自动将角色与协作规则注入所有成员的 L0 上下文，使团队在方案设计、多成员协同等场景下自然收敛为唯一方案并保留同伴异议权。
 - **右栏（可折叠「文件 / 更改 / 作品」面板）**：展示主工作目录（`主 · cwd`）与附挂参考目录的本地文件树、Git 工作区更改与本话题已发布作品，支持一键引用文件/目录路径到输入框或直达作品沉浸预览，底部可随时附挂或卸载参考目录。
@@ -31,7 +31,7 @@
    - 人类显式 `@成员`（支持 `@all`/`@全体`/`@本话题` 与 `#execute`/`#ideate`/`#critique` 标签）或点击拍板卡；
    - 未写 `@` 时：若有成员正在干活，优先实时插话（`Steer`）；否则走本地确定性回退（话题统筹 → 上次 `@` → 最近回复 → 话题偏好 → 首个可用成员）；
    - Agent 显式协作动作：`"$CLOWDER_BIN" handoff` CLI 命令或回复末尾 `clowder-action` 块（`handoff(to, goal)`、`parallel(tasks, then)`、`done`，未调任何动作默认 `done` 安静落回 `空闲` + 人类未读，零客套 ping-pong）；
-   - Agent 真正需要人类拍板、选型或补充关键信息时，调用内置命令 `"$CLOWDER_BIN" ping "<简短原因>"` 主动 `@` 人类，将话题置顶进「待我回复」（看一眼不消，回复或点已知晓才消）。
+   - Agent 遇到明确选项需要人类拍板或要执行持久/外部副作用（如新建/修改/删除定时任务、未来插件与长期记忆写入）时，调用 `"$CLOWDER_BIN" ask` / `"$CLOWDER_BIN" schedule propose` / `"$CLOWDER_BIN" approve propose` 异步提交结构化审批单（统一落入 `approvals` 单表、进入常驻「收件箱」并在本话题流原位展示审批卡，人类批准后经服务端门禁执行并双通道写回回执）；需要人类自由回复时再调用 `"$CLOWDER_BIN" ping "<简短原因>"` 主动 `@` 人类。
 2. **运行中实时插话（`Steer`）、打断顶替、跨话题感知与同伴私聊（`dm` 通道）**：
    - `internal/runtime` 的 `RunHandle` 暴露 `Steer(ctx, text)`：凡 CLI 支持 ACP 时优先接入共享 `ACPRunner`（如 Antigravity `agy acp`、Grok `grok agent --no-leader stdio`、Devin `devin acp`、DeepSeek `dsh --profile acp`）；Claude 通过双向 `stream-json`、Codex 通过 `codex app-server --stdio`（`turn/steer`）、Pi 通过 RPC、Devin ACP 通过 `midTurnPrompts` 原生支持运行中途注入消息；不支持运行中注入的适配器返回 `ErrSteerUnsupported`，人类发言时由引擎自动打断当前回合并立刻以新消息顶替执行（`dm` 私聊仍自动降级为轮末排队）；
    - 人类在成员干活中途发消息优先走 `Steer` 实时纠偏；
@@ -65,7 +65,7 @@ web/                         # React 19 + Vite + TypeScript + 原生语义 CSS T
 
 同一实例的所有可信成员共享 `<data>.commons/workspace.db`。本机 `clowder db` 直接操作该文件。引擎在系统提示词中传递实例的绝对路径、使用提示与当前 `sqlite_schema` 表结构清单（受字数上限约束），不向共享库写入聊天，也不把表内行数据自动注入其他会话。共享库初始为空，表结构由成员自行维护。
 
-业务 SQLite 核心表：`agents`、`topics`（含可选唯一 `external_key`、`schedule_id` 及 `topic_projects` M:N 关联）、`messages`（单调 `seq` + `channel`（`public`/`dm`）+ `sender_type`（`user`/`agent`/`system`/`event`/`schedule`）+ `event_meta_json` + `schedule_meta_json` + `recipient_agent_id` + 跨话题关联 `peer_topic_id`/`peer_topic_title`/`peer_direction` + 折叠步骤 + 拍板卡 + 作品卡引用 `work_ref_json` + 路由追踪）、`agent_sessions`（`cli_session_id` + 跨成员增量上下文水位线 `last_seen_seq`）、`works` / `work_versions`（全局显式作品元数据与不可变版本快照，快照落盘于 `<data>.works/`）、`schedules`、`ingress_sources`、`event_receipts`、`settings`。
+业务 SQLite 核心表：`agents`、`topics`（含可选唯一 `external_key`、`schedule_id` 及 `topic_projects` M:N 关联）、`messages`（单调 `seq` + `channel`（`public`/`dm`）+ `sender_type`（`user`/`agent`/`system`/`event`/`schedule`）+ `event_meta_json` + `schedule_meta_json` + `recipient_agent_id` + 跨话题关联 `peer_topic_id`/`peer_topic_title`/`peer_direction` + 折叠步骤 + 结构化审批卡引用 `approval_id` + 作品卡引用 `work_ref_json` + 路由追踪）、`approvals`（结构化拍板与服务端副作用门禁唯一真源）、`queue_entries`（话题持久化待派发队列）、`agent_sessions`（`cli_session_id` + 跨成员增量上下文水位线 `last_seen_seq`）、`works` / `work_versions`（全局显式作品元数据与不可变版本快照，快照落盘于 `<data>.works/`）、`schedules`、`ingress_sources`、`event_receipts`、`settings`。
 
 ---
 

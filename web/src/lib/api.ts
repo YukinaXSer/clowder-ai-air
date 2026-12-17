@@ -440,6 +440,7 @@ export interface Message {
   toolEvents?: ToolEvent[];
   action?: ActionIntent;
   decision?: DecisionCard;
+  approvalId?: string;
   workRef?: WorkCardRef;
   workRefs?: WorkCardRef[];
   eventMeta?: EventMeta;
@@ -453,6 +454,56 @@ export interface Message {
   usage?: Usage;
   errorText?: string;
   createdAt: string;
+}
+
+export interface ApprovalPreviewRow {
+  label: string;
+  value: string;
+  mono?: boolean;
+}
+
+export interface ApprovalOption {
+  id: string;
+  label: string;
+  description?: string;
+  recommended?: boolean;
+}
+
+export interface Approval {
+  id: string;
+  topicId: string;
+  topicTitle?: string;
+  sourceMessageId?: string;
+  cardMessageId?: string;
+  agentId?: string;
+  agentName?: string;
+  kind: "decision" | "action";
+  actionType: string;
+  actionLabel?: string;
+  title: string;
+  summary?: string;
+  payloadJson?: string;
+  preview?: ApprovalPreviewRow[];
+  options?: ApprovalOption[];
+  allowNote: boolean;
+  status: "pending" | "approved" | "rejected" | "canceled";
+  chosenOption?: string;
+  decisionReason?: string;
+  decidedBy?: string;
+  decidedAt?: string;
+  execStatus: "none" | "succeeded" | "failed";
+  execResultJson?: string;
+  execSummary?: string;
+  execError?: string;
+  wakePolicy: "always" | "on_reject" | "never";
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface InboxSnapshot {
+  pendingApprovals: Approval[];
+  handledApprovals: Approval[];
+  attentionTopics: Topic[];
 }
 
 export interface TopicAutoArchiveStatus {
@@ -1475,6 +1526,33 @@ export const api = {
         body: JSON.stringify(body),
       },
     ),
+
+  getInbox: () => req<InboxSnapshot>("/api/v1/inbox"),
+
+  listApprovals: (params?: { topicId?: string; status?: string; kind?: string; limit?: number }) => {
+    const q = new URLSearchParams();
+    if (params?.topicId) q.set("topicId", params.topicId);
+    if (params?.status) q.set("status", params.status);
+    if (params?.kind) q.set("kind", params.kind);
+    if (params?.limit) q.set("limit", String(params.limit));
+    const qs = q.toString();
+    return req<{ approvals: Approval[] }>(`/api/v1/approvals${qs ? `?${qs}` : ""}`);
+  },
+
+  resolveApproval: (
+    approvalId: string,
+    body: { decision: "approve" | "reject" | "choose"; option?: string; reason?: string; decidedBy?: string },
+  ) =>
+    req<Approval>(`/api/v1/approvals/${encodeURIComponent(approvalId)}/resolve`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+
+  cancelApproval: (approvalId: string, reason?: string) =>
+    req<Approval>(`/api/v1/approvals/${encodeURIComponent(approvalId)}/cancel`, {
+      method: "POST",
+      body: JSON.stringify({ reason: reason ?? "" }),
+    }),
 
   deleteAPIProvider: (id: string) =>
     req<{ ok: boolean; snapshot: AccountsSnapshot }>(
@@ -2588,6 +2666,7 @@ export interface TopicSSEHandlers {
   onTopicDeleted?: (d: { topicId: string }) => void;
   onAgentStatus?: (d: { agentId: string; status: "working" | "idle"; messageId?: string }) => void;
   onQueueUpdated?: (q: TopicQueueSnapshot) => void;
+  onApprovalUpdated?: (a: Approval) => void;
   onAuthRequired?: (d: AuthRequiredEvent) => void;
   onFSTreeUpdated?: (listing: TreeListing) => void;
   onReconnect?: () => void;
@@ -2639,6 +2718,7 @@ export function subscribeTopicEvents(
     h.onAgentStatus,
   );
   onJson<TopicQueueSnapshot>("queue_updated", h.onQueueUpdated);
+  onJson<Approval>("approval_updated", h.onApprovalUpdated);
   onJson<AuthRequiredEvent>("auth_required", h.onAuthRequired);
   onJson<TreeListing>("fs_tree_updated", h.onFSTreeUpdated);
 
@@ -2655,6 +2735,7 @@ export interface GlobalSSEHandlers {
   onWorkDeleted?: (d: { id: string; slug?: string; topicId?: string }) => void;
   onCommonsChanged?: (d: { updatedAt: string }) => void;
   onSchedulesChanged?: (d: { updatedAt: string }) => void;
+  onApprovalUpdated?: (a: Approval) => void;
   onAgentsChanged?: (d: { agents?: Agent[] }) => void;
   onUIStyleChanged?: (d: { style: UIStyle; agents?: Agent[] }) => void;
   onAutoCheck?: (enabled: boolean) => void;
@@ -2718,6 +2799,7 @@ function ensureSharedGlobalES(): void {
   );
   wireJson<{ updatedAt: string }>("commons_changed", (s, d) => s.onCommonsChanged?.(d));
   wireJson<{ updatedAt: string }>("schedules_changed", (s, d) => s.onSchedulesChanged?.(d));
+  wireJson<Approval>("approval_updated", (s, d) => s.onApprovalUpdated?.(d));
   wireJson<{ agents?: Agent[] }>("agents_changed", (s, d) => s.onAgentsChanged?.(d));
   wireJson<{ style: UIStyle; agents?: Agent[] }>("ui_style_changed", (s, d) =>
     s.onUIStyleChanged?.(d),

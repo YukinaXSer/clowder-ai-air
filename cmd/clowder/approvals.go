@@ -1,0 +1,582 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/liu-zhengdong/clowder-ai/internal/store"
+)
+
+type stringSliceFlag []string
+
+func (s *stringSliceFlag) String() string { return strings.Join(*s, ",") }
+func (s *stringSliceFlag) Set(v string) error {
+	*s = append(*s, v)
+	return nil
+}
+
+// runAskCLI submits a structured human decision card (`clowder ask`).
+func runAskCLI(args []string, defaultDB string, out io.Writer) error {
+	fs := flag.NewFlagSet("ask", flag.ContinueOnError)
+	fs.SetOutput(out)
+	apiFlag := fs.String("api", "", "Clowder API base URL")
+	topicID := fs.String("topic", os.Getenv("CLOWDER_TOPIC_ID"), "Topic ID")
+	fromAgent := fs.String("from", os.Getenv("CLOWDER_AGENT_ID"), "Proposing agent ID")
+	summary := fs.String("summary", "", "Optional context summary")
+	noNote := fs.Bool("no-note", false, "Disallow optional free-text note")
+	asJSON := fs.Bool("json", false, "Output JSON")
+	var rawOpts stringSliceFlag
+	fs.Var(&rawOpts, "option", `Selectable option (repeatable; use "Label::Description" for details)`)
+	fs.Var(&rawOpts, "opt", "Alias for --option")
+
+	reordered := reorderFlagsFirst(args, map[string]bool{
+		"-api": true, "--api": true,
+		"-topic": true, "--topic": true,
+		"-from": true, "--from": true,
+		"-summary": true, "--summary": true,
+		"-option": true, "--option": true,
+		"-opt": true, "--opt": true,
+	}, map[string]bool{
+		"-no-note": true, "--no-note": true,
+		"-json": true, "--json": true,
+	})
+	if err := fs.Parse(reordered); err != nil {
+		return err
+	}
+	title := strings.TrimSpace(strings.Join(fs.Args(), " "))
+	if title == "" {
+		fmt.Fprintln(out, `usage: clowder ask "<question>" --option "选项一（推荐）" --option "选项二::补充说明" [--summary "..."] [--no-note] [--json]`)
+		return fmt.Errorf("missing question title")
+	}
+
+	apiBase := resolvePeerAPIURL(*apiFlag, defaultDB)
+	if apiBase == "" || strings.TrimSpace(*topicID) == "" {
+		return fmt.Errorf("missing CLOWDER_API_URL or CLOWDER_TOPIC_ID environment variables")
+	}
+
+	opts := make([]store.ApprovalOption, 0, len(rawOpts))
+	for i, raw := range rawOpts {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		label, desc, _ := strings.Cut(raw, "::")
+		label = strings.TrimSpace(label)
+		desc = strings.TrimSpace(desc)
+		rec := strings.Contains(label, "推荐") || strings.Contains(strings.ToLower(label), "recommended")
+		opts = append(opts, store.ApprovalOption{
+			ID:          fmt.Sprintf("opt-%d", i+1),
+			Label:       label,
+			Description: desc,
+			Recommended: rec,
+		})
+	}
+	allowNote := !*noNote
+	body := map[string]any{
+		"topicId":     strings.TrimSpace(*topicID),
+		"fromAgentId": strings.TrimSpace(*fromAgent),
+		"kind":        store.ApprovalKindDecision,
+		"actionType":  "decision.choice",
+		"title":       title,
+		"summary":     strings.TrimSpace(*summary),
+		"options":     opts,
+		"allowNote":   allowNote,
+	}
+	created, err := postApprovalRequest(apiBase, body)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		enc := json.NewEncoder(out)
+		enc.SetIndent("", "  ")
+		return enc.Encode(created)
+	}
+	fmt.Fprintf(out, "已发出结构化拍板卡（id=%s）：%s（已进入收件箱与当前话题，等待人类确认）\n", created.ID, created.Title)
+	return nil
+}
+
+// runApproveCLI manages generic structured approval proposals (`clowder approve`).
+func runApproveCLI(args []string, defaultDB string, out io.Writer) error {
+	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
+		printApproveUsage(out)
+		return nil
+	}
+	sub := args[0]
+	rest := args[1:]
+	switch sub {
+	case "propose", "request", "create":
+		return runApproveProposeCLI(rest, defaultDB, out)
+	case "list", "ls":
+		return runApproveListCLI(rest, defaultDB, out)
+	case "resolve", "decide":
+		return runApproveResolveCLI(rest, defaultDB, out)
+	case "cancel":
+		return runApproveCancelCLI(rest, defaultDB, out)
+	default:
+		printApproveUsage(out)
+		return fmt.Errorf("unknown approve subcommand %q (expected: propose | list | resolve | cancel)", sub)
+	}
+}
+
+func printApproveUsage(w io.Writer) {
+	fmt.Fprintln(w, "usage:")
+	fmt.Fprintln(w, `  clowder approve propose --action <actionType> --title "<title>" [--summary "..."] [--payload '{...}'] [--preview "键=值"] [--wake always|on_reject|never] [--json]`)
+	fmt.Fprintln(w, `  clowder approve list [--status pending|handled] [--topic <id>] [--json]`)
+	fmt.Fprintln(w, `  clowder approve resolve <id> [--approve | --reject | --option "<opt>"] [--reason "..."] [--json]`)
+	fmt.Fprintln(w, `  clowder approve cancel <id> [--reason "..."]`)
+}
+
+func runApproveProposeCLI(args []string, defaultDB string, out io.Writer) error {
+	fs := flag.NewFlagSet("approve propose", flag.ContinueOnError)
+	fs.SetOutput(out)
+	apiFlag := fs.String("api", "", "Clowder API base URL")
+	topicID := fs.String("topic", os.Getenv("CLOWDER_TOPIC_ID"), "Topic ID")
+	fromAgent := fs.String("from", os.Getenv("CLOWDER_AGENT_ID"), "Proposing agent ID")
+	actionType := fs.String("action", "", "Action type (e.g. schedule.create, memory.write, plugin.xxx)")
+	actionLabel := fs.String("label", "", "Short Chinese label for UI badge")
+	title := fs.String("title", "", "Approval title")
+	summary := fs.String("summary", "", "Approval summary")
+	payloadRaw := fs.String("payload", "{}", "JSON payload passed to server handler")
+	wake := fs.String("wake", "", "Wake policy after resolve: always | on_reject | never")
+	asJSON := fs.Bool("json", false, "Output JSON")
+	var previewFlags stringSliceFlag
+	fs.Var(&previewFlags, "preview", `Structured preview row in "Label=Value" form (repeatable)`)
+
+	reordered := reorderFlagsFirst(args, map[string]bool{
+		"-api": true, "--api": true,
+		"-topic": true, "--topic": true,
+		"-from": true, "--from": true,
+		"-action": true, "--action": true,
+		"-label": true, "--label": true,
+		"-title": true, "--title": true,
+		"-summary": true, "--summary": true,
+		"-payload": true, "--payload": true,
+		"-wake": true, "--wake": true,
+		"-preview": true, "--preview": true,
+	}, map[string]bool{"-json": true, "--json": true})
+	if err := fs.Parse(reordered); err != nil {
+		return err
+	}
+	apiBase := resolvePeerAPIURL(*apiFlag, defaultDB)
+	if apiBase == "" || strings.TrimSpace(*topicID) == "" {
+		return fmt.Errorf("missing CLOWDER_API_URL or CLOWDER_TOPIC_ID environment variables")
+	}
+	if strings.TrimSpace(*actionType) == "" {
+		return fmt.Errorf("missing --action")
+	}
+	payloadTrim := strings.TrimSpace(*payloadRaw)
+	if payloadTrim == "" {
+		payloadTrim = "{}"
+	}
+	if !json.Valid([]byte(payloadTrim)) {
+		return fmt.Errorf("--payload must be valid JSON")
+	}
+	previews := make([]store.ApprovalPreviewRow, 0, len(previewFlags))
+	for _, raw := range previewFlags {
+		k, v, ok := strings.Cut(raw, "=")
+		if !ok {
+			continue
+		}
+		previews = append(previews, store.ApprovalPreviewRow{
+			Label: strings.TrimSpace(k),
+			Value: strings.TrimSpace(v),
+		})
+	}
+	body := map[string]any{
+		"topicId":     strings.TrimSpace(*topicID),
+		"fromAgentId": strings.TrimSpace(*fromAgent),
+		"kind":        store.ApprovalKindAction,
+		"actionType":  strings.TrimSpace(*actionType),
+		"actionLabel": strings.TrimSpace(*actionLabel),
+		"title":       strings.TrimSpace(*title),
+		"summary":     strings.TrimSpace(*summary),
+		"payload":     json.RawMessage(payloadTrim),
+		"preview":     previews,
+		"wakePolicy":  strings.TrimSpace(*wake),
+	}
+	created, err := postApprovalRequest(apiBase, body)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		enc := json.NewEncoder(out)
+		enc.SetIndent("", "  ")
+		return enc.Encode(created)
+	}
+	fmt.Fprintf(out, "已提交审批提案（id=%s, action=%s, status=pending）：%s（批准后由服务端执行）\n", created.ID, created.ActionType, created.Title)
+	return nil
+}
+
+func runApproveListCLI(args []string, defaultDB string, out io.Writer) error {
+	fs := flag.NewFlagSet("approve list", flag.ContinueOnError)
+	fs.SetOutput(out)
+	apiFlag := fs.String("api", "", "Clowder API base URL")
+	status := fs.String("status", "pending", "Filter status: pending | handled | all")
+	topicID := fs.String("topic", "", "Filter by topic ID")
+	asJSON := fs.Bool("json", false, "Output JSON")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	apiBase := resolvePeerAPIURL(*apiFlag, defaultDB)
+	if apiBase == "" {
+		return fmt.Errorf("cannot locate running Clowder server")
+	}
+	q := url.Values{}
+	if strings.TrimSpace(*status) != "" && *status != "all" {
+		q.Set("status", strings.TrimSpace(*status))
+	}
+	if strings.TrimSpace(*topicID) != "" {
+		q.Set("topicId", strings.TrimSpace(*topicID))
+	}
+	endpoint := strings.TrimRight(apiBase, "/") + "/api/v1/approvals"
+	if enc := q.Encode(); enc != "" {
+		endpoint += "?" + enc
+	}
+	resp, err := (&http.Client{Timeout: 10 * time.Second}).Get(endpoint)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return parseAPIError(resp.StatusCode, body)
+	}
+	var payload struct {
+		Approvals []store.Approval `json:"approvals"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return err
+	}
+	if *asJSON {
+		enc := json.NewEncoder(out)
+		enc.SetIndent("", "  ")
+		return enc.Encode(payload.Approvals)
+	}
+	if len(payload.Approvals) == 0 {
+		fmt.Fprintln(out, "暂无符合条件的审批记录")
+		return nil
+	}
+	for _, a := range payload.Approvals {
+		fmt.Fprintf(out, "%s  [%s/%s]  %s  (%s)\n", a.ID, a.Status, a.ActionType, a.Title, a.TopicTitle)
+	}
+	return nil
+}
+
+func runApproveResolveCLI(args []string, defaultDB string, out io.Writer) error {
+	fs := flag.NewFlagSet("approve resolve", flag.ContinueOnError)
+	fs.SetOutput(out)
+	apiFlag := fs.String("api", "", "Clowder API base URL")
+	approve := fs.Bool("approve", false, "Approve the proposal")
+	reject := fs.Bool("reject", false, "Reject the proposal")
+	option := fs.String("option", "", "Chosen option (for decision approvals)")
+	reason := fs.String("reason", "", "Rejection reason or human note")
+	asJSON := fs.Bool("json", false, "Output JSON")
+
+	reordered := reorderFlagsFirst(args, map[string]bool{
+		"-api": true, "--api": true,
+		"-option": true, "--option": true,
+		"-reason": true, "--reason": true,
+	}, map[string]bool{
+		"-approve": true, "--approve": true,
+		"-reject": true, "--reject": true,
+		"-json": true, "--json": true,
+	})
+	if err := fs.Parse(reordered); err != nil {
+		return err
+	}
+	if fs.NArg() < 1 {
+		return fmt.Errorf("missing approval ID")
+	}
+	id := strings.TrimSpace(fs.Arg(0))
+	decision := "approve"
+	if *reject {
+		decision = "reject"
+	} else if strings.TrimSpace(*option) != "" {
+		decision = "choose"
+	} else if !*approve {
+		return fmt.Errorf("specify --approve, --reject, or --option")
+	}
+	apiBase := resolvePeerAPIURL(*apiFlag, defaultDB)
+	if apiBase == "" {
+		return fmt.Errorf("cannot locate running Clowder server")
+	}
+	raw, _ := json.Marshal(map[string]any{
+		"decision": decision,
+		"option":   strings.TrimSpace(*option),
+		"reason":   strings.TrimSpace(*reason),
+	})
+	endpoint := strings.TrimRight(apiBase, "/") + "/api/v1/approvals/" + url.PathEscape(id) + "/resolve"
+	resp, err := (&http.Client{Timeout: 15 * time.Second}).Post(endpoint, "application/json", bytes.NewReader(raw))
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return parseAPIError(resp.StatusCode, body)
+	}
+	var settled store.Approval
+	_ = json.Unmarshal(body, &settled)
+	if *asJSON {
+		enc := json.NewEncoder(out)
+		enc.SetIndent("", "  ")
+		return enc.Encode(settled)
+	}
+	fmt.Fprintf(out, "已处理审批 %s -> %s\n", settled.ID, settled.Status)
+	return nil
+}
+
+func runApproveCancelCLI(args []string, defaultDB string, out io.Writer) error {
+	fs := flag.NewFlagSet("approve cancel", flag.ContinueOnError)
+	fs.SetOutput(out)
+	apiFlag := fs.String("api", "", "Clowder API base URL")
+	reason := fs.String("reason", "", "Cancel reason")
+	reordered := reorderFlagsFirst(args, map[string]bool{
+		"-api": true, "--api": true,
+		"-reason": true, "--reason": true,
+	}, nil)
+	if err := fs.Parse(reordered); err != nil {
+		return err
+	}
+	if fs.NArg() < 1 {
+		return fmt.Errorf("missing approval ID")
+	}
+	id := strings.TrimSpace(fs.Arg(0))
+	apiBase := resolvePeerAPIURL(*apiFlag, defaultDB)
+	if apiBase == "" {
+		return fmt.Errorf("cannot locate running Clowder server")
+	}
+	raw, _ := json.Marshal(map[string]string{"reason": strings.TrimSpace(*reason)})
+	endpoint := strings.TrimRight(apiBase, "/") + "/api/v1/approvals/" + url.PathEscape(id) + "/cancel"
+	resp, err := (&http.Client{Timeout: 10 * time.Second}).Post(endpoint, "application/json", bytes.NewReader(raw))
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return parseAPIError(resp.StatusCode, body)
+	}
+	fmt.Fprintf(out, "已撤回审批提案 %s\n", id)
+	return nil
+}
+
+// runScheduleCLI provides agent-safe gated schedule proposals (`clowder schedule propose|list`).
+func runScheduleCLI(args []string, defaultDB string, out io.Writer) error {
+	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
+		printScheduleCLIUsage(out)
+		return nil
+	}
+	sub := args[0]
+	rest := args[1:]
+	switch sub {
+	case "propose":
+		return runScheduleProposeCLI(rest, defaultDB, out)
+	case "list", "ls":
+		return runScheduleListCLI(rest, defaultDB, out)
+	default:
+		printScheduleCLIUsage(out)
+		return fmt.Errorf("unknown schedule subcommand %q (expected: propose | list)", sub)
+	}
+}
+
+func printScheduleCLIUsage(w io.Writer) {
+	fmt.Fprintln(w, "usage:")
+	fmt.Fprintln(w, `  clowder schedule list [--json]`)
+	fmt.Fprintln(w, `  clowder schedule propose --name "<名称>" --cron "30 8 * * 1-5" --prompt "<指令>" [--timezone "Asia/Shanghai"] [--mode reuse|new] [--disabled] [--json]`)
+	fmt.Fprintln(w, `  clowder schedule propose --update <scheduleId> [--name "..."] [--cron "..."] [--prompt "..."] [--enabled|--disabled] [--json]`)
+	fmt.Fprintln(w, `  clowder schedule propose --delete <scheduleId> [--json]`)
+}
+
+func runScheduleListCLI(args []string, defaultDB string, out io.Writer) error {
+	fs := flag.NewFlagSet("schedule list", flag.ContinueOnError)
+	fs.SetOutput(out)
+	apiFlag := fs.String("api", "", "Clowder API base URL")
+	asJSON := fs.Bool("json", false, "Output JSON")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	apiBase := resolvePeerAPIURL(*apiFlag, defaultDB)
+	if apiBase == "" {
+		return fmt.Errorf("cannot locate running Clowder server")
+	}
+	resp, err := (&http.Client{Timeout: 10 * time.Second}).Get(strings.TrimRight(apiBase, "/") + "/api/v1/schedules")
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return parseAPIError(resp.StatusCode, body)
+	}
+	var payload struct {
+		Schedules []store.Schedule `json:"schedules"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return err
+	}
+	if *asJSON {
+		enc := json.NewEncoder(out)
+		enc.SetIndent("", "  ")
+		return enc.Encode(payload.Schedules)
+	}
+	if len(payload.Schedules) == 0 {
+		fmt.Fprintln(out, "当前暂无定时任务")
+		return nil
+	}
+	for _, sc := range payload.Schedules {
+		state := "启用"
+		if !sc.Enabled {
+			state = "暂停"
+		}
+		fmt.Fprintf(out, "%s  [%s]  %s  (%s · %s)\n", sc.ID, state, sc.Name, sc.CronExpr, sc.Timezone)
+	}
+	return nil
+}
+
+func runScheduleProposeCLI(args []string, defaultDB string, out io.Writer) error {
+	fs := flag.NewFlagSet("schedule propose", flag.ContinueOnError)
+	fs.SetOutput(out)
+	apiFlag := fs.String("api", "", "Clowder API base URL")
+	topicID := fs.String("topic", os.Getenv("CLOWDER_TOPIC_ID"), "Originating topic ID")
+	fromAgent := fs.String("from", os.Getenv("CLOWDER_AGENT_ID"), "Proposing agent ID")
+	updateID := fs.String("update", "", "Existing schedule ID to update")
+	deleteID := fs.String("delete", "", "Existing schedule ID to delete")
+	name := fs.String("name", "", "Schedule name")
+	cronExpr := fs.String("cron", "", "5-field cron expression")
+	tz := fs.String("timezone", "", "IANA timezone (default Asia/Shanghai)")
+	prompt := fs.String("prompt", "", "Prompt text sent on each trigger")
+	mode := fs.String("mode", "reuse", "Topic mode: reuse | new")
+	targetTopic := fs.String("target-topic", "", "Target topic ID when mode=reuse")
+	enableFlag := fs.Bool("enabled", false, "Explicitly enable schedule")
+	disableFlag := fs.Bool("disabled", false, "Explicitly disable schedule")
+	asJSON := fs.Bool("json", false, "Output JSON")
+
+	reordered := reorderFlagsFirst(args, map[string]bool{
+		"-api": true, "--api": true,
+		"-topic": true, "--topic": true,
+		"-from": true, "--from": true,
+		"-update": true, "--update": true,
+		"-delete": true, "--delete": true,
+		"-name": true, "--name": true,
+		"-cron": true, "--cron": true,
+		"-timezone": true, "--timezone": true,
+		"-prompt": true, "--prompt": true,
+		"-mode": true, "--mode": true,
+		"-target-topic": true, "--target-topic": true,
+	}, map[string]bool{
+		"-enabled": true, "--enabled": true,
+		"-disabled": true, "--disabled": true,
+		"-json": true, "--json": true,
+	})
+	if err := fs.Parse(reordered); err != nil {
+		return err
+	}
+	apiBase := resolvePeerAPIURL(*apiFlag, defaultDB)
+	if apiBase == "" || strings.TrimSpace(*topicID) == "" {
+		return fmt.Errorf("missing CLOWDER_API_URL or CLOWDER_TOPIC_ID environment variables")
+	}
+
+	var actionType string
+	var payloadMap map[string]any
+
+	switch {
+	case strings.TrimSpace(*deleteID) != "":
+		actionType = "schedule.delete"
+		payloadMap = map[string]any{"scheduleId": strings.TrimSpace(*deleteID)}
+	case strings.TrimSpace(*updateID) != "":
+		actionType = "schedule.update"
+		payloadMap = map[string]any{"scheduleId": strings.TrimSpace(*updateID)}
+		if strings.TrimSpace(*name) != "" {
+			payloadMap["name"] = strings.TrimSpace(*name)
+		}
+		if strings.TrimSpace(*cronExpr) != "" {
+			payloadMap["cronExpr"] = strings.TrimSpace(*cronExpr)
+		}
+		if strings.TrimSpace(*tz) != "" {
+			payloadMap["timezone"] = strings.TrimSpace(*tz)
+		}
+		if strings.TrimSpace(*prompt) != "" {
+			payloadMap["prompt"] = strings.TrimSpace(*prompt)
+		}
+		if *enableFlag {
+			payloadMap["enabled"] = true
+		} else if *disableFlag {
+			payloadMap["enabled"] = false
+		}
+	default:
+		actionType = "schedule.create"
+		enabled := !*disableFlag
+		payloadMap = map[string]any{
+			"name":      strings.TrimSpace(*name),
+			"cronExpr":  strings.TrimSpace(*cronExpr),
+			"timezone":  strings.TrimSpace(*tz),
+			"prompt":    strings.TrimSpace(*prompt),
+			"topicMode": strings.TrimSpace(*mode),
+			"topicId":   strings.TrimSpace(*targetTopic),
+			"enabled":   enabled,
+		}
+		if strings.TrimSpace(*fromAgent) != "" {
+			payloadMap["agentIds"] = []string{strings.TrimSpace(*fromAgent)}
+		}
+	}
+
+	payloadJSON, _ := json.Marshal(payloadMap)
+	created, err := postApprovalRequest(apiBase, map[string]any{
+		"topicId":     strings.TrimSpace(*topicID),
+		"fromAgentId": strings.TrimSpace(*fromAgent),
+		"kind":        store.ApprovalKindAction,
+		"actionType":  actionType,
+		"payload":     json.RawMessage(payloadJSON),
+	})
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		enc := json.NewEncoder(out)
+		enc.SetIndent("", "  ")
+		return enc.Encode(created)
+	}
+	fmt.Fprintf(out, "已提交定时任务审批提案（id=%s, action=%s, status=pending）：%s（等待人类批准后生效）\n", created.ID, created.ActionType, created.Title)
+	return nil
+}
+
+func postApprovalRequest(apiBase string, body map[string]any) (store.Approval, error) {
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return store.Approval{}, err
+	}
+	endpoint := strings.TrimRight(strings.TrimSpace(apiBase), "/") + "/api/v1/approvals"
+	resp, err := (&http.Client{Timeout: 10 * time.Second}).Post(endpoint, "application/json", bytes.NewReader(raw))
+	if err != nil {
+		return store.Approval{}, fmt.Errorf("submit approval: %w", err)
+	}
+	defer resp.Body.Close()
+	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return store.Approval{}, parseAPIError(resp.StatusCode, respBody)
+	}
+	var created store.Approval
+	if err := json.Unmarshal(respBody, &created); err != nil {
+		return store.Approval{}, err
+	}
+	return created, nil
+}
+
+func parseAPIError(status int, body []byte) error {
+	var errResp struct {
+		Error string `json:"error"`
+	}
+	if json.Unmarshal(body, &errResp) == nil && strings.TrimSpace(errResp.Error) != "" {
+		return fmt.Errorf("%s", errResp.Error)
+	}
+	return fmt.Errorf("HTTP %d: %s", status, strings.TrimSpace(string(body)))
+}

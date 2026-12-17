@@ -12,6 +12,8 @@ import {
   updateTopicDraft,
 } from "./lib/draftStore";
 import { DataView } from "./components/DataView";
+import { InboxDrawer } from "./components/InboxDrawer";
+import { buildInboxPendingEntries } from "./lib/inbox";
 import { DesktopTitlebar } from "./components/DesktopTitlebar";
 import { FileActionProvider } from "./components/FileContextMenu";
 import {
@@ -55,6 +57,7 @@ import {
   subscribeGlobalEvents,
   subscribeTopicEvents,
   type Agent,
+  type Approval,
   type CatCafePreset,
   type DeliveryMode,
   type DetectedHarness,
@@ -157,6 +160,11 @@ export function App() {
   const [usageOpen, setUsageOpen] = useState(false);
   const [dataOpen, setDataOpen] = useState(false);
   const [schedulesOpen, setSchedulesOpen] = useState(false);
+  const [inboxOpen, setInboxOpen] = useState(false);
+  const [activeInboxKey, setActiveInboxKey] = useState<string | null>(null);
+  const [pendingApprovals, setPendingApprovals] = useState<Approval[]>([]);
+  const [handledApprovals, setHandledApprovals] = useState<Approval[]>([]);
+  const [topicApprovals, setTopicApprovals] = useState<Approval[]>([]);
   const [schedules, setSchedules] = useState<Schedule[]>([]);
   const [paseoAvailable, setPaseoAvailable] = useState<PaseoSchedulePreview[]>([]);
   const [schedulesRevision, setSchedulesRevision] = useState(0);
@@ -481,6 +489,49 @@ export function App() {
     }
   }, []);
 
+  const refreshInbox = useCallback(async () => {
+    try {
+      const snap = await api.getInbox();
+      setPendingApprovals(snap.pendingApprovals ?? []);
+      setHandledApprovals(snap.handledApprovals ?? []);
+    } catch {
+      // ignore transient errors
+    }
+  }, []);
+
+  const upsertApproval = useCallback((a: Approval) => {
+    if (a.status === "pending") {
+      setPendingApprovals((prev) => [a, ...prev.filter((item) => item.id !== a.id)]);
+      setHandledApprovals((prev) => prev.filter((item) => item.id !== a.id));
+    } else {
+      setPendingApprovals((prev) => prev.filter((item) => item.id !== a.id));
+      setHandledApprovals((prev) => [a, ...prev.filter((item) => item.id !== a.id)].slice(0, 100));
+    }
+  }, []);
+
+  const approvalsById = useMemo(() => {
+    const map = new Map<string, Approval>();
+    for (const a of topicApprovals) map.set(a.id, a);
+    for (const a of handledApprovals) map.set(a.id, a);
+    for (const a of pendingApprovals) map.set(a.id, a);
+    return map;
+  }, [topicApprovals, pendingApprovals, handledApprovals]);
+
+  const inboxPendingCount = useMemo(
+    () => buildInboxPendingEntries(pendingApprovals, topics).length,
+    [pendingApprovals, topics],
+  );
+
+  const topicPendingCounts = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const a of pendingApprovals) {
+      if (a.status === "pending") {
+        map.set(a.topicId, (map.get(a.topicId) ?? 0) + 1);
+      }
+    }
+    return map;
+  }, [pendingApprovals]);
+
   const upsertWork = useCallback((w: Work) => {
     setWorks((prev) => {
       const rest = prev.filter((item) => item.id !== w.id);
@@ -636,6 +687,38 @@ export function App() {
     void refreshSchedules();
   }, [refreshSchedules]);
 
+  const toggleInboxDrawer = useCallback(() => {
+    const overlayOpen = worksOpen || libraryOpen || usageOpen || dataOpen || schedulesOpen;
+    if (overlayOpen) {
+      setWorksOpen(false);
+      setLibraryOpen(false);
+      setUsageOpen(false);
+      setDataOpen(false);
+      setSchedulesOpen(false);
+      setInboxOpen(true);
+      void refreshInbox();
+      return;
+    }
+    setInboxOpen((prev) => {
+      const next = !prev;
+      if (next) {
+        void refreshInbox();
+        if (!activeTopicIdRef.current || creatingNewTopicRef.current) {
+          const entries = buildInboxPendingEntries(pendingApprovals, topicsRef.current);
+          if (entries.length > 0) {
+            setCreatingNewTopic(false);
+            setActiveTopicId(entries[0].topicId);
+            setActiveInboxKey(entries[0].key);
+            if (entries[0].focusMessageId) {
+              setFocusMessageId(entries[0].focusMessageId);
+            }
+          }
+        }
+      }
+      return next;
+    });
+  }, [worksOpen, libraryOpen, usageOpen, dataOpen, schedulesOpen, refreshInbox, pendingApprovals]);
+
   const handleQuoteWork = useCallback(
     (w: Work, ver: WorkVersion) => {
       const refText = `关于作品「${w.title}」（slug: \`${w.slug}\`, v${ver.version}）：`;
@@ -688,7 +771,8 @@ export function App() {
     void refreshWorks();
     void refreshCommonsCount();
     void refreshSchedules();
-  }, [refreshUIStyle, refreshAgents, refreshProjects, refreshTopics, refreshWorks, refreshCommonsCount, refreshSchedules]);
+    void refreshInbox();
+  }, [refreshUIStyle, refreshAgents, refreshProjects, refreshTopics, refreshWorks, refreshCommonsCount, refreshSchedules, refreshInbox]);
 
   useEffect(() => {
     return () => {
@@ -776,6 +860,7 @@ export function App() {
         void refreshWorks();
         void refreshCommonsCount();
         void refreshSchedules();
+        void refreshInbox();
         setCommonsRevision((n) => n + 1);
       },
       onUIStyleChanged: ({ style, agents: nextAgents }) => {
@@ -902,8 +987,11 @@ export function App() {
         setSchedulesRevision((n) => n + 1);
         void refreshSchedules();
       },
+      onApprovalUpdated: (a) => {
+        upsertApproval(a);
+      },
     });
-  }, [refreshUIStyle, refreshAgents, refreshTopics, refreshWorks, refreshCommonsCount, refreshSchedules, upsertWork, removeWork, scheduleWorktreeRefresh, getCurrentFocusContext]);
+  }, [refreshUIStyle, refreshAgents, refreshTopics, refreshWorks, refreshCommonsCount, refreshSchedules, refreshInbox, upsertWork, removeWork, upsertApproval, scheduleWorktreeRefresh, getCurrentFocusContext]);
 
   // Load topic metadata directly when viewing an archived topic (not in active sidebar list).
   useEffect(() => {
@@ -1007,6 +1095,18 @@ export function App() {
         setActiveAgents(msgRes.activeAgents);
         if (msgRes.queue) {
           setTopicQueue(msgRes.queue);
+        }
+        if (items.some((m) => Boolean(m.approvalId))) {
+          void api
+            .listApprovals({ topicId })
+            .then((res) => {
+              if (!cancelled && activeTopicIdRef.current === topicId) {
+                setTopicApprovals(res.approvals ?? []);
+              }
+            })
+            .catch(() => {});
+        } else {
+          setTopicApprovals([]);
         }
         return true;
       } catch {
@@ -1458,6 +1558,9 @@ export function App() {
         agents={agents}
         activeTopicId={activeTopicId}
         newTopicActive={showDraftCanvas}
+        inboxActive={inboxOpen && !worksOpen && !libraryOpen && !usageOpen && !dataOpen && !schedulesOpen}
+        inboxPendingCount={inboxPendingCount}
+        topicPendingCounts={topicPendingCounts}
         worksActive={worksOpen}
         worksCount={works.length}
         libraryActive={libraryOpen}
@@ -1476,6 +1579,7 @@ export function App() {
         }
         hideTopSearchBar={customDesktopTitlebar}
         onSelectTopic={openTopicById}
+        onToggleInbox={toggleInboxDrawer}
         onOpenWorks={() => openWorkView(null, null)}
         onOpenLibrary={openLibraryView}
         onOpenUsage={openUsageView}
@@ -1546,6 +1650,29 @@ export function App() {
       />
 
       <main className="main-island">
+        {inboxOpen && !schedulesOpen && !dataOpen && !usageOpen && !libraryOpen && !worksOpen && (
+          <InboxDrawer
+            pendingApprovals={pendingApprovals}
+            handledApprovals={handledApprovals}
+            topics={topics}
+            agents={agents}
+            activeTopicId={activeTopicId}
+            activeApprovalKey={activeInboxKey}
+            onSelectEntry={(entry) => {
+              setActiveInboxKey(entry.key);
+              openTopicById(entry.topicId);
+              selectCenterTab(entry.topicId, "chat");
+              if (entry.focusMessageId) {
+                setFocusMessageId(entry.focusMessageId);
+              }
+            }}
+            onDismissTopicAttention={async (topicId) => {
+              const updated = await api.dismissNeedsReply(topicId);
+              updateKnownTopic(updated);
+            }}
+            onClose={() => setInboxOpen(false)}
+          />
+        )}
         {schedulesOpen ? (
           <SchedulesView
             agents={agents}
@@ -1678,6 +1805,11 @@ export function App() {
               }}
               onResolveDecision={async (msgId, option) => {
                 await api.resolveDecision(activeTopic.id, msgId, option);
+              }}
+              approvalsById={approvalsById}
+              onResolveApproval={async (approvalId, body) => {
+                const settled = await api.resolveApproval(approvalId, body);
+                upsertApproval(settled);
               }}
               onCancel={async (keepQueue = false) => {
                 suppressedStopUntilRef.current.set(activeTopic.id, Date.now() + 8000);

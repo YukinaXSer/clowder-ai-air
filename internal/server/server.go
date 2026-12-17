@@ -144,6 +144,7 @@ func New(st *store.Store, eng *engine.Engine, runners *runtime.Registry) *Server
 	}
 	runtime.SetClaudeRateLimitObserver(s.quotas.ObserveClaudeRateLimit)
 	if eng != nil {
+		s.registerBuiltinApprovalHandlers()
 		s.quotas.SetOnUpdated(func(resp usage.QuotasResponse) {
 			eng.Broker().Publish(engine.GlobalTopicKey, engine.SSEEvent{
 				Type: "usage_quotas_updated",
@@ -381,6 +382,12 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/topics/{id}/read", s.handleMarkTopicRead)
 	s.mux.HandleFunc("POST /api/v1/topics/{id}/dismiss", s.handleDismissNeedsReply)
 	s.mux.HandleFunc("POST /api/v1/topics/{id}/decisions/{msgId}/resolve", s.handleResolveDecision)
+	// Unified Inbox & Structured Approvals
+	s.mux.HandleFunc("GET /api/v1/inbox", s.handleGetInbox)
+	s.mux.HandleFunc("GET /api/v1/approvals", s.handleListApprovals)
+	s.mux.HandleFunc("POST /api/v1/approvals", s.handleCreateApproval)
+	s.mux.HandleFunc("POST /api/v1/approvals/{id}/resolve", s.handleResolveApproval)
+	s.mux.HandleFunc("POST /api/v1/approvals/{id}/cancel", s.handleCancelApproval)
 	s.mux.HandleFunc("POST /api/v1/topics/{id}/routing/preview", s.handlePreviewRouting)
 	s.mux.HandleFunc("GET /api/v1/topics/{id}/queue", s.handleGetTopicQueue)
 	s.mux.HandleFunc("PATCH /api/v1/topics/{id}/queue/order", s.handleReorderTopicQueue)

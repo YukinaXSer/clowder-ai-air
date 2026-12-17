@@ -75,7 +75,7 @@ func buildSystemPromptForOS(self store.Agent, topic store.Topic, allAgents []sto
 		if topic.EndlessMode {
 			b.WriteString("  - 协作与记忆：`handoff`（交接）、`peer`（同/跨话题态势与私聊）、`topic`（派生子话题与标签）、`db`（共享 SQLite）、`session`（跨会话检索）、`work`（作品库交稿）\n")
 		} else {
-			b.WriteString("  - 协作与记忆：`handoff`（交接）、`ping`（主动 @ 人类）、`peer`（同/跨话题态势与私聊）、`topic`（派生子话题与标签）、`db`（共享 SQLite）、`session`（跨会话检索）、`work`（作品库交稿）\n")
+			b.WriteString("  - 协作与记忆：`handoff`（交接）、`ask`（结构化拍板）、`approve`（结构化审批提案）、`ping`（主动 @ 人类）、`peer`（同/跨话题态势与私聊）、`topic`（派生子话题与标签）、`schedule`（定时任务提案）、`db`（共享 SQLite）、`session`（跨会话检索）、`work`（作品库交稿）\n")
 		}
 		b.WriteString("  - 宿主与诊断：`status`（运行状态与版本）、`logs`（后台日志）、`reload` / `restart`（无中断热重启）、`update`（版本更新）、`emit`（发送外部事件）\n")
 		b.WriteString("  - 资源库与工具：`library`（指令集/Skills/MCP）、`accounts`（多账号与 API 服务商）、`cli`（内置 CLI 检测与升级）、`plugin`（插件管理）、`browser`（浏览器扩展）、`search`（内置联网检索）\n")
@@ -215,9 +215,13 @@ func buildSystemPromptForOS(self store.Agent, topic store.Topic, allAgents []sto
 
 	if cliEnabled {
 		if !topic.EndlessMode {
-			b.WriteString("\n# 主动 @ 人类（仅在需要人类介入时调用）\n")
-			b.WriteString("- 平时正常答复、汇报进度、完成任务**不要**调用此命令；直接回复即可，人类会作为未读消息查看。\n")
-			fmt.Fprintf(&b, "- **仅当真正卡住、需要人类拍板选型、补充关键信息或授权后才能继续**时，运行 shell 命令主动 @ 人类（把本话题置顶进「待我回复」）%s：\n", winShellNote)
+			b.WriteString("\n# 结构化拍板、审批与主动 @ 人类（仅在需要人类介入时调用）\n")
+			b.WriteString("- 平时正常答复、汇报进度、完成任务**不要**调用以下命令；直接回复即可，人类会作为未读消息查看。\n")
+			fmt.Fprintf(&b, "- **有明确选项要人类拍板时**，优先发结构化拍板卡（进入常驻「收件箱」并在本话题流原位展示，点完自动回执）%s：\n", winShellNote)
+			fmt.Fprintf(&b, "  `%s ask \"简短问题标题\" --option \"选项一（推荐）\" --option \"选项二\" [--summary \"补充说明\"]`\n", cliCmd)
+			fmt.Fprintf(&b, "- **要新建/修改/删除定时任务或提交带副作用的结构化提案**时，一律走服务端门禁提案（人类批准后才生效）：\n")
+			fmt.Fprintf(&b, "  `%s schedule propose --name \"名称\" --cron \"0 9 * * *\" --prompt \"指令\"` 或 `%s approve propose --action \"<类型>\" --title \"标题\" --payload '{...}'`\n", cliCmd, cliCmd)
+			fmt.Fprintf(&b, "- **需要人类自由回复或补充关键信息**时，再调用主动 @ 人类（进入「收件箱」）：\n")
 			fmt.Fprintf(&b, "  `%s ping \"一句话说明需要人类决定或回复什么\"`\n", cliCmd)
 		}
 

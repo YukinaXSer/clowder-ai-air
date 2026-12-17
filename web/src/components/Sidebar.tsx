@@ -54,6 +54,9 @@ interface SidebarProps {
   agents?: Agent[];
   activeTopicId: string | null;
   newTopicActive?: boolean;
+  inboxActive?: boolean;
+  inboxPendingCount?: number;
+  topicPendingCounts?: Map<string, number>;
   worksActive?: boolean;
   worksCount?: number;
   libraryActive?: boolean;
@@ -69,6 +72,7 @@ interface SidebarProps {
   notificationsMuted?: boolean;
   onToggleMute?: () => void;
   onSelectTopic: (id: string) => void;
+  onToggleInbox: () => void;
   onOpenWorks: () => void;
   onOpenLibrary: () => void;
   onOpenUsage: () => void;
@@ -108,6 +112,9 @@ export function Sidebar({
   agents = [],
   activeTopicId,
   newTopicActive = false,
+  inboxActive = false,
+  inboxPendingCount = 0,
+  topicPendingCounts,
   worksActive = false,
   worksCount = 0,
   libraryActive = false,
@@ -123,6 +130,7 @@ export function Sidebar({
   notificationsMuted = false,
   onToggleMute,
   onSelectTopic,
+  onToggleInbox,
   onOpenWorks,
   onOpenLibrary,
   onOpenUsage,
@@ -201,41 +209,23 @@ export function Sidebar({
     [topics, archivedTopics, query, filter],
   );
 
-  const { urgentList, mainList } = useMemo(() => {
-    if (filterActive) {
-      return { urgentList: [] as Topic[], mainList: filteredItems };
-    }
-    const urgent: Topic[] = [];
-    const other: Topic[] = [];
-    for (const t of filteredItems) {
-      if (t.status === "needs_reply" || t.status === "error") {
-        urgent.push(t);
-      } else {
-        other.push(t);
-      }
-    }
-    return { urgentList: urgent, mainList: other };
-  }, [filteredItems, filterActive]);
+  const mainList = filteredItems;
 
   const useTagTree = !filterActive && !query.trim();
   const builtTree = useMemo(() => {
     if (!useTagTree) {
       return { hasTaggedTopics: false, rows: [] as SidebarTagRow[], untaggedTopics: mainList };
     }
-    // Feed all active filtered items into the tree so parent/child branches stay intact
-    // even when a nested topic is also surfaced in "待我回复" at the top.
     const built = buildSidebarTreeRows(filteredItems, collapsedTagPaths, activeTopicId);
     if (!built.hasTaggedTopics) {
       return { hasTaggedTopics: false, rows: [] as SidebarTagRow[], untaggedTopics: mainList };
     }
-    // Exclude urgent untagged topics from bottom untagged list to avoid duplicating plain urgent topics.
-    const urgentIds = new Set(urgentList.map((u) => u.id));
     return {
       hasTaggedTopics: true,
       rows: built.rows,
-      untaggedTopics: built.untaggedTopics.filter((t) => !urgentIds.has(t.id)),
+      untaggedTopics: built.untaggedTopics,
     };
-  }, [useTagTree, filteredItems, mainList, urgentList, collapsedTagPaths, activeTopicId]);
+  }, [useTagTree, filteredItems, mainList, collapsedTagPaths, activeTopicId]);
 
   useEffect(() => {
     if (!activeTopicId || !builtTree.hasTaggedTopics) return;
@@ -691,6 +681,14 @@ export function Sidebar({
           {t.pinned && !t.archived && (
             <Pin size={11} fill="currentColor" className="topic-row-pin" aria-label="已置顶" />
           )}
+          {!t.archived && (topicPendingCounts?.get(t.id) ?? 0) > 0 && (
+            <span
+              className="topic-row-pending"
+              title={`${topicPendingCounts?.get(t.id)} 项待审批/拍板`}
+            >
+              {topicPendingCounts?.get(t.id)}
+            </span>
+          )}
           {unread && (
             <span className="topic-row-unread" title={`${t.unreadCount} 条未读消息`}>
               {t.unreadCount > 99 ? "99+" : t.unreadCount}
@@ -820,6 +818,18 @@ export function Sidebar({
       <div className="sb-nav">
         <button
           type="button"
+          className={`sb-nav-item${inboxActive ? " is-selected" : ""}`}
+          onClick={onToggleInbox}
+          title="收件箱（待审批 · 方案拍板 · @ 我 · 报错）"
+        >
+          <Inbox size={15} strokeWidth={1.8} />
+          <span>收件箱</span>
+          <span className={`sb-inbox-badge${inboxPendingCount === 0 ? " is-zero" : ""}`}>
+            {inboxPendingCount > 99 ? "99+" : inboxPendingCount}
+          </span>
+        </button>
+        <button
+          type="button"
           className={`sb-nav-item${worksActive ? " is-selected" : ""}`}
           onClick={onOpenWorks}
           title="全局作品库"
@@ -876,16 +886,6 @@ export function Sidebar({
         {!hasAnyTopicsInWorkspace && !filterActive && (
           <div className="sb-empty">
             {query.trim() ? "没有匹配的话题" : styleCopy.emptyTopicsLabel}
-          </div>
-        )}
-
-        {urgentList.length > 0 && (
-          <div className="sb-section">
-            <div className="sb-section-head">
-              <span>待我回复</span>
-              <span>{urgentList.length}</span>
-            </div>
-            {urgentList.map((t) => renderTopicRow(t, true))}
           </div>
         )}
 
@@ -1205,11 +1205,11 @@ export function Sidebar({
                   </button>
                 )}
               </div>
-            ) : urgentList.length === 0 ? (
+            ) : (
               <div className="sb-empty">
                 <span>暂无活跃话题</span>
               </div>
-            ) : null}
+            )}
           </div>
         )}
       </div>

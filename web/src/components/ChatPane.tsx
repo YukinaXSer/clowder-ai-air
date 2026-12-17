@@ -16,6 +16,7 @@ import {
   STATUS_META,
   isAgentReady,
   type Agent,
+  type Approval,
   type DeliveryMode,
   type DetectedHarness,
   type Message,
@@ -104,6 +105,11 @@ interface ChatPaneProps {
   onSetAgentEfforts?: (agentEfforts: Record<string, string>) => Promise<void>;
   onSend: (content: string, attachmentIds: string[], delivery?: DeliveryMode) => Promise<void>;
   onResolveDecision: (msgId: string, option: string) => Promise<void>;
+  approvalsById?: Map<string, Approval>;
+  onResolveApproval?: (
+    approvalId: string,
+    body: { decision: "approve" | "reject" | "choose"; option?: string; reason?: string },
+  ) => Promise<void>;
   onCancel: (keepQueue?: boolean) => Promise<void>;
   onDismissStatus: () => Promise<void>;
   onUnarchiveTopic?: () => Promise<void>;
@@ -229,6 +235,8 @@ export function ChatPane({
   onSetAgentEfforts,
   onSend,
   onResolveDecision,
+  approvalsById,
+  onResolveApproval,
   onCancel,
   onDismissStatus,
   onUnarchiveTopic,
@@ -314,6 +322,7 @@ export function ChatPane({
     onSelectCenterTab,
     onSend,
     onResolveDecision,
+    onResolveApproval,
     onOpenWork,
     onSelectTopic,
     onRequestHarnessLogin,
@@ -323,6 +332,7 @@ export function ChatPane({
     onSelectCenterTab,
     onSend,
     onResolveDecision,
+    onResolveApproval,
     onOpenWork,
     onSelectTopic,
     onRequestHarnessLogin,
@@ -469,6 +479,16 @@ export function ChatPane({
   const handleResolveDecisionStable = useCallback((msgId: string, option: string) => {
     return callbacksRef.current.onResolveDecision(msgId, option);
   }, []);
+
+  const handleResolveApprovalStable = useCallback(
+    (
+      approvalId: string,
+      body: { decision: "approve" | "reject" | "choose"; option?: string; reason?: string },
+    ) => {
+      return callbacksRef.current.onResolveApproval?.(approvalId, body) ?? Promise.resolve();
+    },
+    [],
+  );
 
   const handleOpenWorkStable = useCallback((workId: string, version?: number) => {
     callbacksRef.current.onOpenWork?.(workId, version);
@@ -1605,6 +1625,8 @@ export function ChatPane({
                 onReuseUserMessage={handleReuseUserMessage}
                 onJumpToMessage={handleJumpToMessage}
                 onResolveDecision={handleResolveDecisionStable}
+                approval={m.approvalId ? approvalsById?.get(m.approvalId) : undefined}
+                onResolveApproval={onResolveApproval ? handleResolveApprovalStable : undefined}
                 onOpenWork={onOpenWork ? handleOpenWorkStable : undefined}
                 onOpenLightbox={setLightboxImg}
                 onRequestHarnessLogin={onRequestHarnessLogin ? handleRequestHarnessLoginStable : undefined}
