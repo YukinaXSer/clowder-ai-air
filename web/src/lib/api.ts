@@ -600,6 +600,42 @@ export interface PluginUpdateCheckItem {
   error?: string;
 }
 
+export interface DiscoveredPlugin {
+  id: string;
+  name: string;
+  version: string;
+  description?: string;
+  author?: string;
+  kind: string;
+  color?: string;
+  iconUrl?: string;
+  repo: string;
+  repoUrl: string;
+  source: string;
+  subpath?: string;
+  defaultBranch?: string;
+  owner?: string;
+  ownerAvatar?: string;
+  stars: number;
+  license?: string;
+  pushedAt?: string;
+  official?: boolean;
+  hasHook?: boolean;
+  hookActions?: string[];
+  capabilities?: string[];
+  installed?: boolean;
+  installedVersion?: string;
+}
+
+export interface PluginDiscoverResponse {
+  topic: string;
+  source: "catalog" | "github" | "cache" | string;
+  updatedAt?: string;
+  stale?: boolean;
+  error?: string;
+  plugins: DiscoveredPlugin[];
+}
+
 export interface TopicSearchHit {
   topicId: string;
   title: string;
@@ -972,6 +1008,13 @@ export const api = {
 
   // External CLI Plugins
   listPlugins: () => req<{ plugins: PluginInfo[]; dir: string }>("/api/v1/plugins"),
+  discoverPlugins: (opts?: { refresh?: boolean; direct?: boolean }) => {
+    const params = new URLSearchParams();
+    if (opts?.refresh) params.set("refresh", "1");
+    if (opts?.direct) params.set("direct", "1");
+    const qs = params.toString();
+    return req<PluginDiscoverResponse>(`/api/v1/plugins/discover${qs ? `?${qs}` : ""}`);
+  },
   installPlugin: (body: PluginInstallRequest) =>
     req<PluginInstallResult>("/api/v1/plugins/install", {
       method: "POST",

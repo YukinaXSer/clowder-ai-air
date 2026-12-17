@@ -66,6 +66,21 @@ func (s *Server) handleListPlugins(w http.ResponseWriter, _ *http.Request) {
 	})
 }
 
+func (s *Server) handleDiscoverPlugins(w http.ResponseWriter, r *http.Request) {
+	pm := s.requirePlugins(w)
+	if pm == nil {
+		return
+	}
+	q := r.URL.Query()
+	refresh := q.Get("refresh") == "1" || strings.EqualFold(q.Get("refresh"), "true")
+	direct := q.Get("direct") == "1" || strings.EqualFold(q.Get("direct"), "true")
+	resp := pm.Discover(r.Context(), plugins.DiscoverOptions{
+		Refresh: refresh,
+		Direct:  direct,
+	})
+	writeJSON(w, http.StatusOK, resp)
+}
+
 func (s *Server) handleInstallPlugin(w http.ResponseWriter, r *http.Request) {
 	pm := s.requirePlugins(w)
 	if pm == nil {

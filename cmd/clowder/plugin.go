@@ -27,6 +27,8 @@ func runPluginCLI(args []string, defaultDB string, out io.Writer) error {
 	switch sub {
 	case "list", "ls":
 		return runPluginListCLI(rest, defaultDB, out)
+	case "discover", "search":
+		return runPluginDiscoverCLI(rest, defaultDB, out)
 	case "install", "add":
 		return runPluginInstallCLI(rest, defaultDB, out)
 	case "check", "check-updates":
@@ -51,6 +53,7 @@ func printPluginHelp(out io.Writer) {
 
 用法:
   clowder plugin list     [--json] [--data ...]
+  clowder plugin discover [--refresh] [--direct] [--query 关键词] [--json]  扫描 GitHub topic:clowder-plugin 发现社区插件
   clowder plugin install  <git-url|owner/repo|archive-url|local-dir> [--path <子目录>] [--ref <分支/标签>] [--only id1,id2] [--json]
   clowder plugin check    [--json]                     检查已安装插件是否有远程更新
   clowder plugin update   [id | --all] [--json]        更新指定插件或全部远程插件
@@ -415,5 +418,77 @@ func runPluginReloadCLI(args []string, defaultDB string, out io.Writer) error {
 	pm := plugins.NewManager(plugins.DefaultPluginsDir(*dataPath), nil)
 	list := pm.Reload()
 	fmt.Fprintf(out, "✓ 已校验 %d 个本地插件（服务当前未运行）\n", len(list))
+	return nil
+}
+
+func runPluginDiscoverCLI(args []string, defaultDB string, out io.Writer) error {
+	fs := flag.NewFlagSet("plugin discover", flag.ContinueOnError)
+	dataPath := fs.String("data", defaultDB, "SQLite database path")
+	refresh := fs.Bool("refresh", false, "bypass local 10m cache")
+	direct := fs.Bool("direct", false, "query GitHub Search API directly")
+	query := fs.String("query", "", "filter by keyword")
+	asJSON := fs.Bool("json", false, "output JSON")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	var resp plugins.DiscoverResponse
+	if base := runningPluginServerBase(*dataPath); base != "" {
+		u := base + "/api/v1/plugins/discover"
+		var qs []string
+		if *refresh {
+			qs = append(qs, "refresh=1")
+		}
+		if *direct {
+			qs = append(qs, "direct=1")
+		}
+		if len(qs) > 0 {
+			u += "?" + strings.Join(qs, "&")
+		}
+		if err := pluginHTTPJSON(http.MethodGet, u, nil, &resp); err != nil {
+			return err
+		}
+	} else {
+		pm := plugins.NewManager(plugins.DefaultPluginsDir(*dataPath), nil)
+		pm.Reload()
+		resp = pm.Discover(context.Background(), plugins.DiscoverOptions{
+			Refresh: *refresh,
+			Direct:  *direct,
+		})
+	}
+	needle := strings.ToLower(strings.TrimSpace(*query))
+	if needle != "" {
+		filtered := make([]plugins.DiscoveredPlugin, 0, len(resp.Plugins))
+		for _, p := range resp.Plugins {
+			hay := strings.ToLower(p.ID + " " + p.Name + " " + p.Description + " " + p.Repo + " " + p.Author)
+			if strings.Contains(hay, needle) {
+				filtered = append(filtered, p)
+			}
+		}
+		resp.Plugins = filtered
+	}
+	if *asJSON {
+		b, _ := json.MarshalIndent(resp, "", "  ")
+		fmt.Fprintln(out, string(b))
+		return nil
+	}
+	if resp.Error != "" {
+		fmt.Fprintf(out, "! 警告：%s\n", resp.Error)
+	}
+	if len(resp.Plugins) == 0 {
+		fmt.Fprintf(out, "未发现带有 GitHub Topic `%s` 的插件\n", resp.Topic)
+		return nil
+	}
+	fmt.Fprintf(out, "来源：%s（topic:%s，共 %d 个插件）\n", resp.Source, resp.Topic, len(resp.Plugins))
+	for _, p := range resp.Plugins {
+		badge := "社区"
+		if p.Official {
+			badge = "官方"
+		}
+		state := ""
+		if p.Installed {
+			state = " [已安装]"
+		}
+		fmt.Fprintf(out, "%-14s v%-8s [%-2s ★%-4d] %-16s %s%s\n", p.ID, p.Version, badge, p.Stars, p.Name, p.Repo, state)
+	}
 	return nil
 }

@@ -82,6 +82,7 @@ type Manager struct {
 	loaded    map[string]*loadedPlugin
 	order     []string
 	onReload  []func()
+	discover  *discoverState
 }
 
 // DefaultPluginsDir returns `<dataDir>/plugins` next to the SQLite database path.

@@ -299,8 +299,9 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/harness-logins/{flowId}/input", s.handleHarnessLoginInput)
 	s.mux.HandleFunc("DELETE /api/v1/harness-logins/{flowId}", s.handleCancelHarnessLogin)
 
-	// External CLI Plugins (manifest + language-agnostic hook + remote install/update)
+	// External CLI Plugins (manifest + language-agnostic hook + remote install/update + GitHub topic discovery)
 	s.mux.HandleFunc("GET /api/v1/plugins", s.handleListPlugins)
+	s.mux.HandleFunc("GET /api/v1/plugins/discover", s.handleDiscoverPlugins)
 	s.mux.HandleFunc("POST /api/v1/plugins/install", s.handleInstallPlugin)
 	s.mux.HandleFunc("POST /api/v1/plugins/check-updates", s.handleCheckPluginUpdates)
 	s.mux.HandleFunc("POST /api/v1/plugins/update-all", s.handleUpdateAllPlugins)
