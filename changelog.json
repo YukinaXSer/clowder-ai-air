@@ -1,5 +1,31 @@
 [
   {
+    "version": "2.0.16",
+    "date": "2026-12-17",
+    "items": [
+      {
+        "category": "feature",
+        "text": "新增持久化话题待发队列与分段发送能力：成员干活中途可按需选择立即插话或排队发送；输入框上方提供队列胶囊抽屉，支持拖拽重排、暂停/恢复自动派发、撤回编辑、立即派发与清空队列。"
+      },
+      {
+        "category": "feature",
+        "text": "新增统一结构化审批体系与常驻「收件箱」抽屉：支持成员通过 `clowder ask` 发起结构化拍板卡、通过 `clowder schedule propose` 与 `clowder approve propose` 提交定时任务及带副作用操作提案，可在话题流原位卡片或左侧常驻收件箱集中审批并自动回执。"
+      },
+      {
+        "category": "feature",
+        "text": "支持拖拽调整左侧栏与右侧文件面板宽度并自动记忆布局偏好，双击分割线可一键恢复默认宽度。"
+      },
+      {
+        "category": "improvement",
+        "text": "将应用内更新检查、安装脚本、发版配置与官方插件仓库地址统一切换至 `meow-club/clowder-ai-air` 与 `meow-club/clowder-ai-air-plugin`。"
+      },
+      {
+        "category": "fix",
+        "text": "修复零中断热交接（`clowder reload`）在排空超时、跨桥接交接下一跳及私聊场景发布作品卡时的边界异常，提升长会话热重启稳定性。"
+      }
+    ]
+  },
+  {
     "version": "2.0.15",
     "date": "2026-12-17",
     "items": [
