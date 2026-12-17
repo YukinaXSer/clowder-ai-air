@@ -124,3 +124,45 @@ func TestEngineFallbackInstructionsInjection(t *testing.T) {
 		t.Fatalf("expected synced adapter to skip runtime fallback injection:\n%s", second)
 	}
 }
+
+func TestBuildSystemPromptHostEnvironmentAndCLIOverview(t *testing.T) {
+	self := store.Agent{ID: "antigravity", Name: "斑斑", DisplayName: "斑斑", Adapter: "antigravity", Model: "gemini-4-neon", Available: true}
+	topic := store.Topic{ID: "topic-abc", Title: "猫咖 CLI 感知"}
+
+	withCLI := buildSystemPromptForOS(self, topic, []store.Agent{self}, true, nil, "", TopicLineageContext{}, "darwin")
+	for _, want := range []string{
+		"# 你的身份与运行环境",
+		"猫咖（Clowder）",
+		"成员 ID：`antigravity`",
+		"当前话题：「猫咖 CLI 感知」（ID: `topic-abc`）",
+		"`clowder help`",
+		"`library`",
+		"`accounts`",
+		"`logs`",
+		"`status`",
+		"`plugin`",
+		"`topic`",
+		"`ping`",
+	} {
+		if !strings.Contains(withCLI, want) {
+			t.Errorf("system prompt with CLI missing %q:\n%s", want, withCLI)
+		}
+	}
+
+	withoutCLI := buildSystemPromptForOS(self, topic, []store.Agent{self}, false, nil, "", TopicLineageContext{}, "darwin")
+	if !strings.Contains(withoutCLI, "猫咖（Clowder）") {
+		t.Fatalf("expected host environment notice even when cliEnabled=false")
+	}
+	if strings.Contains(withoutCLI, "`clowder` 能力速览") {
+		t.Fatalf("expected CLI overview omitted when cliEnabled=false")
+	}
+
+	endlessTopic := store.Topic{ID: "topic-endless", Title: "无穷任务", LeadAgentID: "antigravity", EndlessMode: true}
+	endlessPrompt := buildSystemPromptForOS(self, endlessTopic, []store.Agent{self}, true, nil, "", TopicLineageContext{}, "darwin")
+	if strings.Contains(endlessPrompt, "`ping`（主动 @ 人类）") || strings.Contains(endlessPrompt, "主动 @ 人类") {
+		t.Fatalf("expected endless mode CLI overview to omit ping:\n%s", endlessPrompt)
+	}
+	if !strings.Contains(endlessPrompt, "`handoff`") || !strings.Contains(endlessPrompt, "`library`") {
+		t.Fatalf("expected endless mode CLI overview to retain other commands:\n%s", endlessPrompt)
+	}
+}

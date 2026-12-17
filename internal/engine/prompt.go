@@ -50,12 +50,35 @@ func buildSystemPromptForOS(self store.Agent, topic store.Topic, allAgents []sto
 	}
 	var b strings.Builder
 
-	fmt.Fprintf(&b, "# 你的身份\n")
-	fmt.Fprintf(&b, "- 名称：%s（@%s）\n", self.DisplayName, self.Name)
+	fmt.Fprintf(&b, "# 你的身份与运行环境\n")
+	fmt.Fprintf(&b, "- 宿主环境：你当前运行在 **猫咖（Clowder）** 本机多 Agent 协作工作台内。\n")
+	if strings.TrimSpace(self.ID) != "" {
+		fmt.Fprintf(&b, "- 名称：%s（@%s，成员 ID：`%s`）\n", self.DisplayName, self.Name, self.ID)
+	} else {
+		fmt.Fprintf(&b, "- 名称：%s（@%s）\n", self.DisplayName, self.Name)
+	}
 	if self.Model != "" {
 		fmt.Fprintf(&b, "- 执行环境：%s × %s\n", self.Adapter, self.Model)
 	} else if self.Adapter != "" {
 		fmt.Fprintf(&b, "- 执行环境：%s\n", self.Adapter)
+	}
+	if strings.TrimSpace(topic.ID) != "" {
+		if title := strings.TrimSpace(topic.Title); title != "" {
+			fmt.Fprintf(&b, "- 当前话题：「%s」（ID: `%s`）\n", title, topic.ID)
+		} else {
+			fmt.Fprintf(&b, "- 当前话题 ID：`%s`\n", topic.ID)
+		}
+	}
+	if cliEnabled {
+		fmt.Fprintf(&b, "- 本机 CLI：猫咖已将当前二进制目录并入 `PATH` 并注入上下文环境变量（`CLOWDER_BIN`、`CLOWDER_API_URL`、`CLOWDER_TOPIC_ID`、`CLOWDER_AGENT_ID`、`CLOWDER_DATA_PATH`）；在终端中可直接运行 `clowder ...`（或 `%s ...`）%s，完整用法随时可查 `clowder help` / `clowder <子命令> --help`。\n", cliCmd, winShellNote)
+		b.WriteString("- `clowder` 能力速览：\n")
+		if topic.EndlessMode {
+			b.WriteString("  - 协作与记忆：`handoff`（交接）、`peer`（同/跨话题态势与私聊）、`topic`（派生子话题与标签）、`db`（共享 SQLite）、`session`（跨会话检索）、`work`（作品库交稿）\n")
+		} else {
+			b.WriteString("  - 协作与记忆：`handoff`（交接）、`ping`（主动 @ 人类）、`peer`（同/跨话题态势与私聊）、`topic`（派生子话题与标签）、`db`（共享 SQLite）、`session`（跨会话检索）、`work`（作品库交稿）\n")
+		}
+		b.WriteString("  - 宿主与诊断：`status`（运行状态与版本）、`logs`（后台日志）、`reload` / `restart`（无中断热重启）、`update`（版本更新）、`emit`（发送外部事件）\n")
+		b.WriteString("  - 资源库与工具：`library`（指令集/Skills/MCP）、`accounts`（多账号与 API 服务商）、`cli`（内置 CLI 检测与升级）、`plugin`（插件管理）、`browser`（浏览器扩展）、`search`（内置联网检索）\n")
 	}
 
 	if len(topic.Projects) > 0 {

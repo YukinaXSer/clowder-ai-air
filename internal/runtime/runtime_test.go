@@ -362,6 +362,114 @@ func TestSanitizeEnvEnsuresLoopbackNoProxy(t *testing.T) {
 	}
 }
 
+func TestSanitizeEnvPrependsClowderBinDirToPath(t *testing.T) {
+	findEnv := func(env []string, key string, fold bool) (string, string, int) {
+		count := 0
+		var foundK, foundV string
+		for _, kv := range env {
+			k, v, ok := strings.Cut(kv, "=")
+			if !ok {
+				continue
+			}
+			match := k == key
+			if fold {
+				match = strings.EqualFold(k, key)
+			}
+			if match {
+				count++
+				foundK, foundV = k, v
+			}
+		}
+		return foundK, foundV, count
+	}
+
+	// 1. Unix: prepends bundled app bin dir when missing from PATH.
+	env := sanitizeEnvForOS(
+		[]string{"PATH=/usr/bin:/bin"},
+		"",
+		nil,
+		map[string]string{"CLOWDER_BIN": "/Applications/Clowder.app/Contents/Resources/bin/clowder"},
+		"darwin",
+	)
+	if _, got, cnt := findEnv(env, "PATH", false); cnt != 1 || got != "/Applications/Clowder.app/Contents/Resources/bin:/usr/bin:/bin" {
+		t.Fatalf("unexpected darwin PATH (cnt=%d): %q", cnt, got)
+	}
+
+	// 2. Unix: deduplicates when already present with trailing slash.
+	env = sanitizeEnvForOS(
+		[]string{"PATH=/Users/alice/.local/bin/:/usr/bin"},
+		"",
+		nil,
+		map[string]string{"CLOWDER_BIN": "/Users/alice/.local/bin/clowder"},
+		"darwin",
+	)
+	if _, got, cnt := findEnv(env, "PATH", false); cnt != 1 || got != "/Users/alice/.local/bin/:/usr/bin" {
+		t.Fatalf("expected existing PATH unchanged (cnt=%d), got %q", cnt, got)
+	}
+
+	// 3. Unix: bare or relative CLOWDER_BIN never injects "." into PATH.
+	for _, rel := range []string{"clowder", "./clowder", "bin/clowder", ""} {
+		env = sanitizeEnvForOS(
+			[]string{"PATH=/usr/bin:/bin"},
+			"",
+			nil,
+			map[string]string{"CLOWDER_BIN": rel},
+			"linux",
+		)
+		if _, got, _ := findEnv(env, "PATH", false); got != "/usr/bin:/bin" {
+			t.Fatalf("relative/bare CLOWDER_BIN %q should not modify PATH, got %q", rel, got)
+		}
+	}
+
+	// 4. Unix: creates PATH if absent.
+	env = sanitizeEnvForOS(
+		nil,
+		"",
+		nil,
+		map[string]string{"CLOWDER_BIN": "/opt/clowder/bin/clowder"},
+		"linux",
+	)
+	if _, got, cnt := findEnv(env, "PATH", false); cnt != 1 || got != "/opt/clowder/bin" {
+		t.Fatalf("expected new PATH=/opt/clowder/bin (cnt=%d), got %q", cnt, got)
+	}
+
+	// 5. Windows: preserves original Path key casing, uses ';', normalizes '/' -> '\'.
+	env = sanitizeEnvForOS(
+		[]string{`Path=C:\Windows\System32`},
+		"",
+		nil,
+		map[string]string{"CLOWDER_BIN": `C:/Program Files/Clowder/clowder.exe`},
+		"windows",
+	)
+	if key, got, cnt := findEnv(env, "PATH", true); cnt != 1 || key != "Path" || got != `C:\Program Files\Clowder;C:\Windows\System32` {
+		t.Fatalf("unexpected windows Path (cnt=%d, key=%q): %q", cnt, key, got)
+	}
+
+	// 6. Windows: case-insensitive, quoted, trailing-backslash deduplication.
+	env = sanitizeEnvForOS(
+		[]string{`Path=C:\Windows\System32;"c:\program files\clowder\"`},
+		"",
+		nil,
+		map[string]string{"CLOWDER_BIN": `C:\Program Files\Clowder\clowder.exe`},
+		"windows",
+	)
+	if _, got, cnt := findEnv(env, "PATH", true); cnt != 1 || got != `C:\Windows\System32;"c:\program files\clowder\"` {
+		t.Fatalf("expected windows Path unchanged on case-insensitive match (cnt=%d), got %q", cnt, got)
+	}
+
+	// 7. Windows: bare clowder.exe does not touch Path.
+	env = sanitizeEnvForOS(
+		[]string{`Path=C:\Windows\System32`},
+		"",
+		nil,
+		map[string]string{"CLOWDER_BIN": `clowder.exe`},
+		"windows",
+	)
+	if _, got, cnt := findEnv(env, "PATH", true); cnt != 1 || got != `C:\Windows\System32` {
+		t.Fatalf("bare windows CLOWDER_BIN should not modify Path (cnt=%d), got %q", cnt, got)
+	}
+}
+
 func TestResolveCLIBinaryPreferredDirs(t *testing.T) {
 	if goruntime.GOOS == "windows" {
 		t.Skip("executable bit test requires POSIX")

@@ -205,9 +205,14 @@ func sanitizeEnvForRequest(req RunRequest, defaultStrip ...string) []string {
 	return sanitizeEnv(req.Cwd, strip, req.Env)
 }
 
-// sanitizeEnv copies os.Environ, strips unwanted vars, and syncs PWD/INIT_CWD when cwd is set.
+// sanitizeEnv copies os.Environ, strips unwanted vars, syncs PWD/INIT_CWD when cwd is set,
+// and ensures the directory containing CLOWDER_BIN is on PATH so agents can run `clowder` directly.
 func sanitizeEnv(cwd string, stripKeys []string, extra map[string]string) []string {
-	caseInsensitive := goruntime.GOOS == "windows"
+	return sanitizeEnvForOS(os.Environ(), cwd, stripKeys, extra, goruntime.GOOS)
+}
+
+func sanitizeEnvForOS(baseEnv []string, cwd string, stripKeys []string, extra map[string]string, goos string) []string {
+	caseInsensitive := goos == "windows"
 	normKey := func(k string) string {
 		if caseInsensitive {
 			return strings.ToUpper(k)
@@ -231,9 +236,10 @@ func sanitizeEnv(cwd string, stripKeys []string, extra map[string]string) []stri
 		hasProxy    bool
 		noProxyVal  string
 		noProxySeen bool
+		clowderBin  string
 	)
-	env := make([]string, 0, len(os.Environ())+len(extra)+4)
-	for _, kv := range os.Environ() {
+	env := make([]string, 0, len(baseEnv)+len(extra)+5)
+	for _, kv := range baseEnv {
 		k, v, ok := strings.Cut(kv, "=")
 		if !ok {
 			continue
@@ -261,6 +267,8 @@ func sanitizeEnv(cwd string, stripKeys []string, extra map[string]string) []stri
 				noProxyVal = noProxyVal + "," + v
 			}
 			continue
+		case "CLOWDER_BIN":
+			clowderBin = v
 		}
 		env = append(env, kv)
 	}
@@ -281,6 +289,8 @@ func sanitizeEnv(cwd string, stripKeys []string, extra map[string]string) []stri
 				noProxyVal = noProxyVal + "," + v
 			}
 			continue
+		case "CLOWDER_BIN":
+			clowderBin = v
 		}
 		env = append(env, k+"="+v)
 	}
@@ -292,7 +302,111 @@ func sanitizeEnv(cwd string, stripKeys []string, extra map[string]string) []stri
 			env = append(env, "no_proxy="+merged)
 		}
 	}
+	if binDir := clowderBinDirForOS(clowderBin, goos); binDir != "" {
+		env = ensureDirOnPathForOS(env, binDir, goos)
+	}
 	return env
+}
+
+func clowderBinDirForOS(binPath, goos string) string {
+	binPath = strings.TrimSpace(binPath)
+	if binPath == "" {
+		return ""
+	}
+	if goos == "windows" {
+		isDriveAbs := len(binPath) >= 3 &&
+			((binPath[0] >= 'a' && binPath[0] <= 'z') || (binPath[0] >= 'A' && binPath[0] <= 'Z')) &&
+			binPath[1] == ':' && (binPath[2] == '\\' || binPath[2] == '/')
+		isUNC := strings.HasPrefix(binPath, `\\`) || strings.HasPrefix(binPath, "//")
+		if !isDriveAbs && !isUNC {
+			return ""
+		}
+		idx := strings.LastIndexAny(binPath, `/\`)
+		if idx < 0 {
+			return ""
+		}
+		if isDriveAbs && idx == 2 {
+			return strings.ReplaceAll(binPath[:3], "/", `\`)
+		}
+		dir := strings.TrimRight(binPath[:idx], `/\`)
+		if dir == "" {
+			return ""
+		}
+		dir = strings.ReplaceAll(dir, "/", `\`)
+		if len(dir) == 2 && dir[1] == ':' {
+			dir += `\`
+		}
+		return dir
+	}
+	if !strings.HasPrefix(binPath, "/") {
+		return ""
+	}
+	idx := strings.LastIndexByte(binPath, '/')
+	if idx <= 0 {
+		return "/"
+	}
+	dir := strings.TrimRight(binPath[:idx], "/")
+	if dir == "" {
+		return "/"
+	}
+	return dir
+}
+
+func normalizePathEntryForOS(entry, goos string) string {
+	s := strings.TrimSpace(entry)
+	if goos == "windows" {
+		s = strings.Trim(s, `"`)
+		s = strings.TrimSpace(s)
+		s = strings.ReplaceAll(s, "/", `\`)
+		if len(s) > 3 || (len(s) > 1 && s[1] != ':') {
+			s = strings.TrimRight(s, `\`)
+		}
+		if len(s) == 2 && s[1] == ':' {
+			s += `\`
+		}
+		return strings.ToLower(s)
+	}
+	if len(s) > 1 {
+		s = strings.TrimRight(s, "/")
+		if s == "" {
+			return "/"
+		}
+	}
+	return s
+}
+
+func ensureDirOnPathForOS(env []string, dir, goos string) []string {
+	caseInsensitive := goos == "windows"
+	listSep := ":"
+	if caseInsensitive {
+		listSep = ";"
+	}
+	normDir := normalizePathEntryForOS(dir, goos)
+	for i, kv := range env {
+		k, v, ok := strings.Cut(kv, "=")
+		if !ok {
+			continue
+		}
+		isPathKey := k == "PATH"
+		if caseInsensitive {
+			isPathKey = strings.EqualFold(k, "PATH")
+		}
+		if !isPathKey {
+			continue
+		}
+		for _, elem := range strings.Split(v, listSep) {
+			if normalizePathEntryForOS(elem, goos) == normDir {
+				return env
+			}
+		}
+		if strings.TrimSpace(v) == "" {
+			env[i] = k + "=" + dir
+		} else {
+			env[i] = k + "=" + dir + listSep + v
+		}
+		return env
+	}
+	return append(env, "PATH="+dir)
 }
 
 func ensureLoopbackNoProxy(existing string) string {
