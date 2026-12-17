@@ -59,7 +59,7 @@ interface SidebarProps {
   schedulesActive?: boolean;
   schedulesCount?: number;
   schedulesRunning?: boolean;
-  boundScheduleTopicIds?: Set<string>;
+  activeScheduleTopicIds?: Set<string>;
   notificationsMuted?: boolean;
   onToggleMute?: () => void;
   onSelectTopic: (id: string) => void;
@@ -109,7 +109,7 @@ export function Sidebar({
   schedulesActive = false,
   schedulesCount = 0,
   schedulesRunning = false,
-  boundScheduleTopicIds,
+  activeScheduleTopicIds,
   notificationsMuted = false,
   onToggleMute,
   onSelectTopic,
@@ -500,7 +500,7 @@ export function Sidebar({
     const isWorking = t.status === "working";
     const isUrgentStatus = t.status === "needs_reply" || t.status === "error";
 
-    const isScheduledTopic = Boolean(t.scheduleId) || Boolean(boundScheduleTopicIds?.has(t.id));
+    const hasActiveSchedule = Boolean(activeScheduleTopicIds?.has(t.id));
     const isMainDraggable = mainIndex !== undefined && canReorder;
     const isDragging = isMainDraggable && draggingId === t.id;
     const dragCur = dragStateRef.current;
@@ -532,7 +532,9 @@ export function Sidebar({
             {t.endlessMode && !t.archived && (
               <InfinityIcon size={12} className="topic-row-endless" aria-label="无穷模式" />
             )}
-            {isScheduledTopic && <Clock size={11} className="topic-row-clock" aria-label="定时任务话题" />}
+            {hasActiveSchedule && (
+              <Clock size={11} className="topic-row-clock" aria-label="已开启定时任务" />
+            )}
             {t.pinned && <Pin size={11} className="topic-row-pin" aria-label="已置顶" />}
             <div className="topic-row-actions" onClick={(e) => e.stopPropagation()}>
               <button
@@ -592,8 +594,8 @@ export function Sidebar({
               aria-label="无穷模式持续推进中"
             />
           )}
-          {isScheduledTopic && (
-            <Clock size={11} className="topic-row-clock" aria-label="定时任务话题" />
+          {hasActiveSchedule && (
+            <Clock size={11} className="topic-row-clock" aria-label="已开启定时任务" />
           )}
           {t.archived && (
             <Archive size={11} className="topic-row-archived-ico" aria-label="已归档" />

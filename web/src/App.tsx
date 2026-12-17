@@ -24,6 +24,7 @@ import { LibraryView } from "./components/LibraryView";
 import { SchedulesView } from "./components/SchedulesView";
 import { NewTopicDraft } from "./components/NewTopicDraft";
 import { writeLastNewTopicLeadAgentId } from "./lib/newTopicPrefs";
+import { collectActiveScheduleTopicIds } from "./lib/scheduleTopics";
 import { ScenePanel } from "./components/ScenePanel";
 import { SearchModal } from "./components/SearchModal";
 import {
@@ -1112,13 +1113,10 @@ export function App() {
     () => schedules.some((s) => s.lastStatus === "running"),
     [schedules],
   );
-  const boundScheduleTopicIds = useMemo(() => {
-    const set = new Set<string>();
-    for (const s of schedules) {
-      if (s.topicId) set.add(s.topicId);
-    }
-    return set;
-  }, [schedules]);
+  const activeScheduleTopicIds = useMemo(
+    () => collectActiveScheduleTopicIds(schedules),
+    [schedules],
+  );
   const activeTopicWorks = useMemo(
     () => (activeTopic ? works.filter((w) => w.topicId === activeTopic.id) : []),
     [works, activeTopic],
@@ -1301,7 +1299,7 @@ export function App() {
         schedulesActive={schedulesOpen}
         schedulesCount={schedulesActiveCount}
         schedulesRunning={schedulesRunning}
-        boundScheduleTopicIds={boundScheduleTopicIds}
+        activeScheduleTopicIds={activeScheduleTopicIds}
         notificationsMuted={notificationPrefs.muted}
         onToggleMute={() =>
           setNotificationPrefs((prev) => ({ ...prev, muted: !prev.muted }))
