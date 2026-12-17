@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -59,16 +60,28 @@ func TestRotatingWriterDetectsExternalRotation(t *testing.T) {
 		t.Fatalf("write before: %v", err)
 	}
 
-	// Simulate another process rotating server.log -> server.log.1
-	if err := os.Rename(logPath, logPath+".1"); err != nil {
-		t.Fatalf("external rename: %v", err)
+	// Simulate another process rotating server.log -> server.log.1.
+	// On Windows, open handles without FILE_SHARE_DELETE reject Rename, so
+	// rotateLocked falls back to copyFile + Truncate.
+	if runtime.GOOS == "windows" {
+		if err := copyFile(logPath, logPath+".1"); err != nil {
+			t.Fatalf("external copy: %v", err)
+		}
+		if err := os.Truncate(logPath, 0); err != nil {
+			t.Fatalf("external truncate: %v", err)
+		}
+	} else {
+		if err := os.Rename(logPath, logPath+".1"); err != nil {
+			t.Fatalf("external rename: %v", err)
+		}
 	}
 	// Force next Write to re-stat immediately.
 	rw.mu.Lock()
 	rw.lastStatAt = time.Time{}
 	rw.mu.Unlock()
 
-	if _, err := rw.Write([]byte("after-external-rotate\n")); err != nil {
+	postLine := "after-external-rotate\n"
+	if _, err := rw.Write([]byte(postLine)); err != nil {
 		t.Fatalf("write after: %v", err)
 	}
 
@@ -76,8 +89,60 @@ func TestRotatingWriterDetectsExternalRotation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read active log: %v", err)
 	}
-	if !strings.Contains(string(active), "after-external-rotate") {
-		t.Fatalf("expected new active log to contain post-rotation line, got %q", string(active))
+	if string(active) != postLine {
+		t.Fatalf("expected active log %q, got %q", postLine, string(active))
+	}
+	backup, err := os.ReadFile(logPath + ".1")
+	if err != nil {
+		t.Fatalf("read backup log: %v", err)
+	}
+	if !strings.Contains(string(backup), "before-external-rotate") {
+		t.Fatalf("expected backup log to keep pre-rotation line, got %q", string(backup))
+	}
+	rw.mu.Lock()
+	gotSize := rw.size
+	rw.mu.Unlock()
+	if gotSize != int64(len(postLine)) {
+		t.Fatalf("expected tracked size %d after external rotation, got %d", len(postLine), gotSize)
+	}
+}
+
+func TestRotatingWriterDetectsExternalTruncate(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "server.log")
+
+	rw, err := NewRotatingWriter(logPath, 1024, 2)
+	if err != nil {
+		t.Fatalf("NewRotatingWriter: %v", err)
+	}
+	defer rw.Close()
+
+	if _, err := rw.Write([]byte("before-truncate\n")); err != nil {
+		t.Fatalf("write before: %v", err)
+	}
+	if err := os.Truncate(logPath, 0); err != nil {
+		t.Fatalf("external truncate: %v", err)
+	}
+	rw.mu.Lock()
+	rw.lastStatAt = time.Time{}
+	rw.mu.Unlock()
+
+	postLine := "after-truncate\n"
+	if _, err := rw.Write([]byte(postLine)); err != nil {
+		t.Fatalf("write after: %v", err)
+	}
+	active, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("read active log: %v", err)
+	}
+	if string(active) != postLine {
+		t.Fatalf("expected active log %q, got %q", postLine, string(active))
+	}
+	rw.mu.Lock()
+	gotSize := rw.size
+	rw.mu.Unlock()
+	if gotSize != int64(len(postLine)) {
+		t.Fatalf("expected tracked size %d after truncate, got %d", len(postLine), gotSize)
 	}
 }
 
