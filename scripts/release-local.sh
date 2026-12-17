@@ -208,7 +208,26 @@ prepare_release_notes() {
     exit 1
   fi
 
-  printf '%s\n' "${raw}" > "${RENDERED_NOTES_TMP}"
+  local base_dl="https://github.com/${REPO}/releases/download/${TAG}"
+  if printf '%s' "${raw}" | grep -q '^### 桌面客户端下载'; then
+    printf '%s\n' "${raw}" > "${RENDERED_NOTES_TMP}"
+  else
+    cat > "${RENDERED_NOTES_TMP}" <<EOF
+### 桌面客户端下载
+
+| 平台 | 安装包 | 说明 |
+| --- | --- | --- |
+| **Windows**（推荐） | [Clowder-AI_${TAG}_windows_amd64-installer.exe](${base_dl}/Clowder-AI_${TAG}_windows_amd64-installer.exe) | 安装器（桌面端 + 内置 CLI） |
+| **Windows 便携版** | [Clowder-AI_${TAG}_windows_amd64.zip](${base_dl}/Clowder-AI_${TAG}_windows_amd64.zip) | 解压即用，无需管理员权限 |
+| **macOS（Apple Silicon）** | [Clowder-AI_${TAG}_darwin_arm64.dmg](${base_dl}/Clowder-AI_${TAG}_darwin_arm64.dmg) | M1 / M2 / M3 / M4 芯片 |
+| **macOS（Intel）** | [Clowder-AI_${TAG}_darwin_amd64.dmg](${base_dl}/Clowder-AI_${TAG}_darwin_amd64.dmg) | Intel 芯片 |
+| **Linux（amd64）** | [Clowder-AI_${TAG}_linux_amd64.deb](${base_dl}/Clowder-AI_${TAG}_linux_amd64.deb) / [.rpm](${base_dl}/Clowder-AI_${TAG}_linux_amd64.rpm) / [.tar.gz](${base_dl}/Clowder-AI_${TAG}_linux_amd64.tar.gz) | Ubuntu / Debian / Fedora / 通用压缩包 |
+
+> 下方 Assets 中的 \`clowder_${TAG}_*\` 为独立命令行二进制，\`checksums.txt\` 与 \`.sha256\` 为应用内自动更新校验使用，普通桌面端用户无需手动下载。
+
+${raw}
+EOF
+  fi
 }
 
 if [ "${RENDER_NOTES_ONLY}" -eq 1 ]; then

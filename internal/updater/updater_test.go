@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -431,5 +432,130 @@ func TestWindowsRelaunchScriptWaitsForPIDAndEscapesPath(t *testing.T) {
 	}
 	if bytes.Contains([]byte(script), []byte("timeout")) {
 		t.Fatalf("script must not rely on cmd timeout: %s", script)
+	}
+}
+
+func TestResolveUIReleaseNotesPrefersChangelogJSON(t *testing.T) {
+	origRaw := githubRawBase
+	origWeb := githubWebBase
+	t.Cleanup(func() {
+		githubRawBase = origRaw
+		githubWebBase = origWeb
+	})
+
+	apiHits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/test/clowder/v2.0.13/changelog.json":
+			_, _ = w.Write([]byte(`[
+				{
+					"version": "2.0.14",
+					"date": "2026-12-18",
+					"items": [{"category": "feature", "text": "未来未发布条目"}]
+				},
+				{
+					"version": "2.0.13",
+					"date": "2026-12-17",
+					"items": [
+						{"category": "fix", "text": "修复问题 A"},
+						{"category": "feature", "text": "新增功能 B"},
+						{"category": "improvement", "text": "改进体验 C"}
+					]
+				},
+				{
+					"version": "2.0.12",
+					"date": "2026-12-16",
+					"items": [
+						{"category": "feature", "text": "无穷模式目标"}
+					]
+				},
+				{
+					"version": "2.0.11",
+					"date": "2026-12-15",
+					"items": [
+						{"category": "fix", "text": "已安装旧版本"}
+					]
+				}
+			]`))
+		case "/repos/test/clowder/releases":
+			apiHits++
+			http.Error(w, "should not query GitHub releases list when changelog.json succeeds", http.StatusInternalServerError)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	githubRawBase = srv.URL
+	githubWebBase = "https://github.com"
+
+	latest := &Release{
+		TagName:     "v2.0.13",
+		Name:        "Clowder AI v2.0.13",
+		HTMLURL:     "https://github.com/test/clowder/releases/tag/v2.0.13",
+		Body:        "### 桌面客户端下载\n\n| 平台 | 安装包 |\n| --- | --- |\n\n### 新功能\n- old fallback",
+		PublishedAt: "2026-12-17T02:00:00Z",
+	}
+
+	// 1. Intermediate history between v2.0.11 and v2.0.13 -> [v2.0.13, v2.0.12], no download table.
+	body, notes := ResolveUIReleaseNotes(srv.URL, "test/clowder", "v2.0.11", latest, true)
+	if apiHits != 0 {
+		t.Fatalf("expected zero GitHub API history calls when changelog.json succeeds, got %d", apiHits)
+	}
+	if len(notes) != 2 || notes[0].Tag != "v2.0.13" || notes[1].Tag != "v2.0.12" {
+		t.Fatalf("expected [v2.0.13, v2.0.12], got %+v", notes)
+	}
+	if strings.Contains(body, "桌面客户端下载") || strings.Contains(notes[0].Body, "桌面客户端下载") {
+		t.Fatalf("UI release body should not contain download table: %q", body)
+	}
+	wantTop := "### 新功能\n\n- 新增功能 B\n\n### 改进\n\n- 改进体验 C\n\n### 修复\n\n- 修复问题 A"
+	if body != wantTop || notes[0].Body != wantTop {
+		t.Fatalf("unexpected formatted markdown:\ngot:  %q\nwant: %q", body, wantTop)
+	}
+	if notes[1].HTMLURL != "https://github.com/test/clowder/releases/tag/v2.0.12" || notes[1].PublishedAt != "2026-12-16" {
+		t.Fatalf("unexpected intermediate release metadata: %+v", notes[1])
+	}
+
+	// 2. Up-to-date modal (includeHistory=false) -> only v2.0.13 from changelog.json.
+	bodyUpToDate, notesUpToDate := ResolveUIReleaseNotes(srv.URL, "test/clowder", "v2.0.13", latest, false)
+	if len(notesUpToDate) != 1 || notesUpToDate[0].Tag != "v2.0.13" || bodyUpToDate != wantTop {
+		t.Fatalf("unexpected up-to-date notes: body=%q notes=%+v", bodyUpToDate, notesUpToDate)
+	}
+
+	// 3. Dev build (non-semver) -> only target release.
+	_, notesDev := ResolveUIReleaseNotes(srv.URL, "test/clowder", "dev", latest, true)
+	if len(notesDev) != 1 || notesDev[0].Tag != "v2.0.13" {
+		t.Fatalf("expected single target note for dev build, got %+v", notesDev)
+	}
+}
+
+func TestResolveUIReleaseNotesFallsBackWhenChangelogMissing(t *testing.T) {
+	origRaw := githubRawBase
+	t.Cleanup(func() { githubRawBase = origRaw })
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/test/clowder/v2.0.1/changelog.json":
+			http.NotFound(w, r)
+		case "/repos/test/clowder/releases":
+			_ = json.NewEncoder(w).Encode([]Release{
+				{TagName: "v2.0.1", Name: "Clowder AI v2.0.1", Body: "## 本版亮点\n- 旧版本正文"},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	githubRawBase = srv.URL
+	latest := &Release{
+		TagName: "v2.0.1",
+		Name:    "Clowder AI v2.0.1",
+		Body:    "## 本版亮点\n- 旧版本正文",
+	}
+
+	body, notes := ResolveUIReleaseNotes(srv.URL, "test/clowder", "v2.0.0", latest, true)
+	if body != latest.Body || len(notes) != 1 || notes[0].Body != latest.Body {
+		t.Fatalf("expected fallback to GitHub Release body, got body=%q notes=%+v", body, notes)
 	}
 }

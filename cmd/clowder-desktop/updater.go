@@ -286,16 +286,17 @@ func (u *desktopUpdater) CheckSync(interactive bool) updater.UpdateStatus {
 	}
 
 	if !hasUpdate {
+		releaseBody, releaseNotes := updater.ResolveUIReleaseNotes(u.apiBase, u.repo, u.currentVersion, rel, false)
 		snap := u.updateStatus(func(st *updater.UpdateStatus) {
 			st.CheckedAt = nowStr
 			st.State = updater.UpdateStateUpToDate
 			st.Available = false
 			st.LatestVersion = rel.TagName
 			st.ReleaseName = strings.TrimSpace(rel.Name)
-			st.ReleaseBody = strings.TrimSpace(rel.Body)
+			st.ReleaseBody = releaseBody
 			st.ReleaseURL = strings.TrimSpace(rel.HTMLURL)
 			st.PublishedAt = strings.TrimSpace(rel.PublishedAt)
-			st.Releases = updater.ReleaseNotesFromHistory([]updater.Release{*rel})
+			st.Releases = releaseNotes
 			st.CanSelfUpdate = false
 			st.UnsupportedReason = ""
 			st.WorkingTopics = nil
@@ -307,13 +308,7 @@ func (u *desktopUpdater) CheckSync(interactive bool) updater.UpdateStatus {
 		return snap
 	}
 
-	history, histErr := updater.FetchReleases(u.apiBase, u.repo, u.currentVersion, 15)
-	var collected []updater.Release
-	if histErr == nil {
-		collected = updater.CollectIntermediateReleases(u.currentVersion, rel.TagName, rel, history)
-	} else {
-		collected = []updater.Release{*rel}
-	}
+	releaseBody, releaseNotes := updater.ResolveUIReleaseNotes(u.apiBase, u.repo, u.currentVersion, rel, true)
 
 	install, canSelfUpdate := updater.DetectCurrentDesktopInstall()
 	unsupportedReason := ""
@@ -341,10 +336,10 @@ func (u *desktopUpdater) CheckSync(interactive bool) updater.UpdateStatus {
 		st.Available = true
 		st.LatestVersion = rel.TagName
 		st.ReleaseName = strings.TrimSpace(rel.Name)
-		st.ReleaseBody = strings.TrimSpace(rel.Body)
+		st.ReleaseBody = releaseBody
 		st.ReleaseURL = strings.TrimSpace(rel.HTMLURL)
 		st.PublishedAt = strings.TrimSpace(rel.PublishedAt)
-		st.Releases = updater.ReleaseNotesFromHistory(collected)
+		st.Releases = releaseNotes
 		st.CanSelfUpdate = canSelfUpdate
 		st.UnsupportedReason = unsupportedReason
 		st.WorkingTopics = nil

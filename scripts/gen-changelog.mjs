@@ -6,7 +6,7 @@
  *   node scripts/gen-changelog.mjs --check                         Validate changelog.json schema
  *   node scripts/gen-changelog.mjs --release-notes TAG [--repo URL] [--strict]
  *                                                                  Print Markdown release notes for TAG
- *                                                                  (Chinese sections only: 新功能 / 改进 / 修复).
+ *                                                                  (with desktop download table + Chinese sections).
  *                                                                  With --strict, exits non-zero if TAG is missing
  *                                                                  from changelog.json or has no items.
  */
@@ -16,6 +16,7 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const SOURCE_PATH = join(ROOT, "changelog.json");
+const DEFAULT_REPO_URL = "https://github.com/liu-zhengdong/clowder-ai";
 const VALID_CATEGORIES = new Set(["feature", "improvement", "fix"]);
 
 function normalizeVersion(raw) {
@@ -39,6 +40,19 @@ function compareVersionsDesc(a, b) {
   if (!pa.pre) return -1;
   if (!pb.pre) return 1;
   return pb.pre.localeCompare(pa.pre);
+}
+
+function cleanRepoUrl(raw) {
+  const s = String(raw ?? "").trim();
+  if (!s) return "";
+  if (/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(s)) {
+    return `https://github.com/${s}`;
+  }
+  return s
+    .replace(/^git\+/, "")
+    .replace(/\/+$/, "")
+    .replace(/\.git$/i, "")
+    .replace(/\/+$/, "");
 }
 
 function loadReleases() {
@@ -79,6 +93,24 @@ function loadReleases() {
   return Array.from(byVersion.values()).sort((a, b) => compareVersionsDesc(a.version, b.version));
 }
 
+function formatDesktopDownloadSection(version, repoUrl) {
+  const tag = `v${normalizeVersion(version)}`;
+  const base = `${repoUrl}/releases/download/${tag}`;
+  return [
+    "### 桌面客户端下载",
+    "",
+    "| 平台 | 安装包 | 说明 |",
+    "| --- | --- | --- |",
+    `| **Windows**（推荐） | [Clowder-AI_${tag}_windows_amd64-installer.exe](${base}/Clowder-AI_${tag}_windows_amd64-installer.exe) | 安装器（桌面端 + 内置 CLI） |`,
+    `| **Windows 便携版** | [Clowder-AI_${tag}_windows_amd64.zip](${base}/Clowder-AI_${tag}_windows_amd64.zip) | 解压即用，无需管理员权限 |`,
+    `| **macOS（Apple Silicon）** | [Clowder-AI_${tag}_darwin_arm64.dmg](${base}/Clowder-AI_${tag}_darwin_arm64.dmg) | M1 / M2 / M3 / M4 芯片 |`,
+    `| **macOS（Intel）** | [Clowder-AI_${tag}_darwin_amd64.dmg](${base}/Clowder-AI_${tag}_darwin_amd64.dmg) | Intel 芯片 |`,
+    `| **Linux（amd64）** | [Clowder-AI_${tag}_linux_amd64.deb](${base}/Clowder-AI_${tag}_linux_amd64.deb) / [.rpm](${base}/Clowder-AI_${tag}_linux_amd64.rpm) / [.tar.gz](${base}/Clowder-AI_${tag}_linux_amd64.tar.gz) | Ubuntu / Debian / Fedora / 通用压缩包 |`,
+    "",
+    `> 下方 Assets 中的 \`clowder_${tag}_*\` 为独立命令行二进制，\`checksums.txt\` 与 \`.sha256\` 为应用内自动更新校验使用，普通桌面端用户无需手动下载。`,
+  ].join("\n");
+}
+
 function formatReleaseMarkdown(release) {
   const labels = { feature: "新功能", improvement: "改进", fix: "修复" };
   const groups = { feature: [], improvement: [], fix: [] };
@@ -108,6 +140,9 @@ if (args.includes("--check")) {
 const notesIdx = args.indexOf("--release-notes");
 if (notesIdx !== -1) {
   const strict = args.includes("--strict");
+  const repoIdx = args.indexOf("--repo");
+  const repoOverride =
+    repoIdx !== -1 && args[repoIdx + 1] && !args[repoIdx + 1].startsWith("--") ? args[repoIdx + 1] : "";
   const rawTagArg =
     args[notesIdx + 1] && !args[notesIdx + 1].startsWith("--") ? args[notesIdx + 1] : "";
   const requested = normalizeVersion(rawTagArg);
@@ -123,9 +158,12 @@ if (notesIdx !== -1) {
       );
       process.exit(1);
     }
+    process.stdout.write(`${formatDesktopDownloadSection(requested, cleanRepoUrl(repoOverride) || DEFAULT_REPO_URL)}\n`);
     process.exit(0);
   }
-  process.stdout.write(`${formatReleaseMarkdown(match)}\n`);
+  const repoUrl = cleanRepoUrl(repoOverride) || DEFAULT_REPO_URL;
+  const body = [formatDesktopDownloadSection(requested, repoUrl), formatReleaseMarkdown(match)].join("\n\n");
+  process.stdout.write(`${body}\n`);
   process.exit(0);
 }
 

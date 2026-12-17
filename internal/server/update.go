@@ -198,16 +198,17 @@ func (s *Server) handleCheckUpdate(w http.ResponseWriter, r *http.Request) {
 
 	hasUpdate := updater.IsNewerVersion(curVer, rel.TagName)
 	if !hasUpdate {
+		releaseBody, releaseNotes := updater.ResolveUIReleaseNotes(apiBase, repo, curVer, rel, false)
 		mgr.mu.Lock()
 		mgr.status.CheckedAt = nowStr
 		mgr.status.State = updater.UpdateStateUpToDate
 		mgr.status.Available = false
 		mgr.status.LatestVersion = rel.TagName
 		mgr.status.ReleaseName = strings.TrimSpace(rel.Name)
-		mgr.status.ReleaseBody = strings.TrimSpace(rel.Body)
+		mgr.status.ReleaseBody = releaseBody
 		mgr.status.ReleaseURL = strings.TrimSpace(rel.HTMLURL)
 		mgr.status.PublishedAt = strings.TrimSpace(rel.PublishedAt)
-		mgr.status.Releases = updater.ReleaseNotesFromHistory([]updater.Release{*rel})
+		mgr.status.Releases = releaseNotes
 		mgr.status.CanSelfUpdate = false
 		mgr.status.UnsupportedReason = ""
 		mgr.status.Error = ""
@@ -218,13 +219,7 @@ func (s *Server) handleCheckUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	history, histErr := updater.FetchReleases(apiBase, repo, curVer, 15)
-	var collected []updater.Release
-	if histErr == nil {
-		collected = updater.CollectIntermediateReleases(curVer, rel.TagName, rel, history)
-	} else {
-		collected = []updater.Release{*rel}
-	}
+	releaseBody, releaseNotes := updater.ResolveUIReleaseNotes(apiBase, repo, curVer, rel, true)
 
 	assetName := updater.ReleaseAssetName(rel.TagName, goruntime.GOOS, goruntime.GOARCH)
 	hasAsset := rel.FindAsset(assetName) != nil && rel.FindAsset("checksums.txt") != nil
@@ -251,10 +246,10 @@ func (s *Server) handleCheckUpdate(w http.ResponseWriter, r *http.Request) {
 	mgr.status.Available = true
 	mgr.status.LatestVersion = rel.TagName
 	mgr.status.ReleaseName = strings.TrimSpace(rel.Name)
-	mgr.status.ReleaseBody = strings.TrimSpace(rel.Body)
+	mgr.status.ReleaseBody = releaseBody
 	mgr.status.ReleaseURL = strings.TrimSpace(rel.HTMLURL)
 	mgr.status.PublishedAt = strings.TrimSpace(rel.PublishedAt)
-	mgr.status.Releases = updater.ReleaseNotesFromHistory(collected)
+	mgr.status.Releases = releaseNotes
 	mgr.status.CanSelfUpdate = canSelfUpdate
 	mgr.status.UnsupportedReason = unsupportedReason
 	mgr.status.Error = ""
