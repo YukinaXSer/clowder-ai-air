@@ -535,15 +535,19 @@ export function Sidebar({
             {hasActiveSchedule && (
               <Clock size={11} className="topic-row-clock" aria-label="已开启定时任务" />
             )}
-            {t.pinned && <Pin size={11} className="topic-row-pin" aria-label="已置顶" />}
+            {t.pinned && (
+              <Pin size={11} fill="currentColor" className="topic-row-pin" aria-label="已置顶" />
+            )}
             <div className="topic-row-actions" onClick={(e) => e.stopPropagation()}>
               <button
                 type="button"
-                className="icon-btn sb-row-act"
+                className={`icon-btn sb-row-act sb-row-pin${t.pinned ? " is-pinned" : ""}`}
                 title={t.pinned ? "取消置顶" : "置顶"}
+                aria-label={t.pinned ? "取消置顶" : "置顶"}
+                aria-pressed={t.pinned}
                 onClick={() => onTogglePin(t)}
               >
-                <Pin size={12} />
+                <Pin size={12} fill={t.pinned ? "currentColor" : "none"} />
               </button>
               <button
                 type="button"
@@ -601,7 +605,7 @@ export function Sidebar({
             <Archive size={11} className="topic-row-archived-ico" aria-label="已归档" />
           )}
           {t.pinned && !t.archived && (
-            <Pin size={11} className="topic-row-pin" aria-label="已置顶" />
+            <Pin size={11} fill="currentColor" className="topic-row-pin" aria-label="已置顶" />
           )}
           {unread && (
             <span className="topic-row-unread" title={`${t.unreadCount} 条未读消息`}>
@@ -612,11 +616,13 @@ export function Sidebar({
             {!t.archived && (
               <button
                 type="button"
-                className="icon-btn sb-row-act"
+                className={`icon-btn sb-row-act sb-row-pin${t.pinned ? " is-pinned" : ""}`}
                 title={t.pinned ? "取消置顶" : "置顶"}
+                aria-label={t.pinned ? "取消置顶" : "置顶"}
+                aria-pressed={t.pinned}
                 onClick={() => onTogglePin(t)}
               >
-                <Pin size={12} />
+                <Pin size={12} fill={t.pinned ? "currentColor" : "none"} />
               </button>
             )}
             {t.archived ? (

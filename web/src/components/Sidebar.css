@@ -595,6 +595,21 @@ body.is-dragging-topic * {
 .sb-row-act {
   width: 22px;
   height: 22px;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.sb-row-pin.is-pinned {
+  color: var(--blue);
+  background: var(--blue-tint);
+}
+
+.sb-row-pin.is-pinned:hover {
+  color: var(--blue-hover);
+  background: color-mix(in srgb, var(--blue) 18%, transparent);
+}
+
+:root[data-theme="dark"] .sb-row-pin.is-pinned:hover {
+  background: color-mix(in srgb, var(--blue) 26%, transparent);
 }
 
 .topic-row-sub {
