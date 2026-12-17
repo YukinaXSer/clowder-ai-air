@@ -23,7 +23,17 @@ import { installDesktopExternalLinkInterceptor } from "./lib/externalLink";
 import { LibraryView } from "./components/LibraryView";
 import { SchedulesView } from "./components/SchedulesView";
 import { NewTopicDraft } from "./components/NewTopicDraft";
+import { PaneResizer } from "./components/PaneResizer";
 import { writeLastNewTopicLeadAgentId } from "./lib/newTopicPrefs";
+import {
+  SCENE_WIDTH_SPEC,
+  SIDEBAR_WIDTH_SPEC,
+  clampPaneWidth,
+  getEffectiveSceneMaxWidth,
+  getEffectiveSidebarMaxWidth,
+  readSavedPaneWidth,
+  writeSavedPaneWidth,
+} from "./lib/paneWidth";
 import { collectActiveScheduleTopicIds } from "./lib/scheduleTopics";
 import { ScenePanel } from "./components/ScenePanel";
 import { SearchModal } from "./components/SearchModal";
@@ -119,6 +129,15 @@ function readInitialTheme(): ThemePref {
 
 export function App() {
   const [themePref, setThemePref] = useState<ThemePref>(readInitialTheme);
+  const [viewportWidth, setViewportWidth] = useState<number>(() =>
+    typeof window !== "undefined" ? window.innerWidth : 1440,
+  );
+  const [sidebarWidthPref, setSidebarWidthPref] = useState<number>(() =>
+    readSavedPaneWidth(SIDEBAR_WIDTH_SPEC),
+  );
+  const [sceneWidthPref, setSceneWidthPref] = useState<number>(() =>
+    readSavedPaneWidth(SCENE_WIDTH_SPEC),
+  );
   const [hostOS, setHostOS] = useState<string>("");
   const [revealTreeTarget, setRevealTreeTarget] = useState<{ path: string; seq: number } | null>(null);
   const [uiStyle, setUIStyle] = useState<UIStyle>(readCachedUIStyle);
@@ -338,6 +357,25 @@ export function App() {
       }
     };
   }, []);
+
+  useEffect(() => {
+    const onResize = () => setViewportWidth(window.innerWidth);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  const sidebarMaxWidth = getEffectiveSidebarMaxWidth(viewportWidth);
+  const effectiveSidebarWidth = clampPaneWidth(
+    sidebarWidthPref,
+    SIDEBAR_WIDTH_SPEC,
+    sidebarMaxWidth,
+  );
+  const sceneMaxWidth = getEffectiveSceneMaxWidth(viewportWidth, effectiveSidebarWidth);
+  const effectiveSceneWidth = clampPaneWidth(
+    sceneWidthPref,
+    SCENE_WIDTH_SPEC,
+    sceneMaxWidth,
+  );
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1414,6 +1452,7 @@ export function App() {
   const shellContent = (
     <div className="app-shell">
       <Sidebar
+        width={effectiveSidebarWidth}
         topics={topics}
         archivedTopics={archivedTopics}
         agents={agents}
@@ -1485,6 +1524,25 @@ export function App() {
         }}
         archiveToast={archiveToast}
         onUndoArchive={(topicIds) => void handleUnarchiveTopicsBatch(topicIds, true)}
+      />
+
+      <PaneResizer
+        side="left"
+        variant="gutter"
+        width={effectiveSidebarWidth}
+        defaultWidth={SIDEBAR_WIDTH_SPEC.defaultWidth}
+        minWidth={SIDEBAR_WIDTH_SPEC.minWidth}
+        maxWidth={sidebarMaxWidth}
+        label="调整侧边栏宽度"
+        onChange={(next) => setSidebarWidthPref(next)}
+        onCommit={(finalWidth) => {
+          const saved = writeSavedPaneWidth(SIDEBAR_WIDTH_SPEC, finalWidth);
+          setSidebarWidthPref(saved);
+        }}
+        onReset={() => {
+          const saved = writeSavedPaneWidth(SIDEBAR_WIDTH_SPEC, SIDEBAR_WIDTH_SPEC.defaultWidth);
+          setSidebarWidthPref(saved);
+        }}
       />
 
       <main className="main-island">
@@ -1668,6 +1726,27 @@ export function App() {
 
             {sceneOpen && (
               <ScenePanel
+                width={effectiveSceneWidth}
+                resizer={
+                  <PaneResizer
+                    side="right"
+                    variant="edge"
+                    width={effectiveSceneWidth}
+                    defaultWidth={SCENE_WIDTH_SPEC.defaultWidth}
+                    minWidth={SCENE_WIDTH_SPEC.minWidth}
+                    maxWidth={sceneMaxWidth}
+                    label="调整右侧面板宽度"
+                    onChange={(next) => setSceneWidthPref(next)}
+                    onCommit={(finalWidth) => {
+                      const saved = writeSavedPaneWidth(SCENE_WIDTH_SPEC, finalWidth);
+                      setSceneWidthPref(saved);
+                    }}
+                    onReset={() => {
+                      const saved = writeSavedPaneWidth(SCENE_WIDTH_SPEC, SCENE_WIDTH_SPEC.defaultWidth);
+                      setSceneWidthPref(saved);
+                    }}
+                  />
+                }
                 topic={activeTopic}
                 projects={projects}
                 topicWorks={activeTopicWorks}

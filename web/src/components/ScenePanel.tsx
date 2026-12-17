@@ -17,7 +17,7 @@ import {
   Search,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   api,
   type FSSearchHit,
@@ -132,6 +132,8 @@ interface ScenePanelProps {
   onOpenFile: (fileRef: string) => void;
   onQuoteFile: (refText: string) => void;
   onOpenWork: (workId: string, version?: number) => void;
+  width?: number;
+  resizer?: ReactNode;
 }
 
 export function ScenePanel({
@@ -155,6 +157,8 @@ export function ScenePanel({
   onOpenFile,
   onQuoteFile,
   onOpenWork,
+  width,
+  resizer,
 }: ScenePanelProps) {
   const fileActions = useFileActions();
   const [activeTab, setActiveTab] = useState<PanelTab>("files");
@@ -777,7 +781,11 @@ export function ScenePanel({
   };
 
   return (
-    <aside className="scene-col">
+    <aside
+      className="scene-col"
+      style={width !== undefined ? { width } : undefined}
+    >
+      {resizer}
       {/* Row 1: Top Tabs (文件 / 作品 / +) + Collapse */}
       <div className="scene-head">
         <div className="scene-tabs" role="tablist" aria-label="右侧面板">

@@ -88,6 +88,7 @@ interface SidebarProps {
   archiveToast?: { topicIds: string[]; label: string } | null;
   onUndoArchive?: (topicIds: string[]) => void;
   hideTopSearchBar?: boolean;
+  width?: number;
 }
 
 const STATUS_CHIP_META: Record<
@@ -141,6 +142,7 @@ export function Sidebar({
   archiveToast = null,
   onUndoArchive,
   hideTopSearchBar = false,
+  width,
 }: SidebarProps) {
   const { uiStyle } = useUIStyle();
   const styleCopy = getStyleCopy(uiStyle);
@@ -754,7 +756,11 @@ export function Sidebar({
   const showAgentSection = agents.length > 0;
 
   return (
-    <aside className="sidebar" ref={sidebarRef}>
+    <aside
+      className="sidebar"
+      ref={sidebarRef}
+      style={width !== undefined ? { width } : undefined}
+    >
       {!hideTopSearchBar && (
         <div className="sb-search-strip">
           <div className="sb-search-box">
