@@ -140,6 +140,112 @@
   color: var(--ink-strong);
 }
 
+.lib-guide-browsers {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.lib-guide-browsers-label {
+  font-size: 12px;
+  color: var(--ink-2);
+  flex: none;
+}
+
+.lib-guide-browsers-list {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.lib-guide-browser-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--hairline);
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.lib-guide-browser-btn:hover {
+  background: var(--subtle);
+  color: var(--ink-strong);
+}
+
+.lib-guide-browser-btn.is-active {
+  background: var(--subtle);
+  border-color: var(--ink-2);
+  color: var(--ink-strong);
+  font-weight: 500;
+}
+
+.lib-guide-running-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--green);
+  flex: none;
+}
+
+.lib-guide-browser-meta {
+  font-size: 11px;
+  color: var(--green);
+}
+
+.lib-guide-inline-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.lib-guide-copy-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  border: none;
+  background: var(--subtle);
+  color: var(--ink-2);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.lib-guide-copy-link:hover {
+  color: var(--ink-strong);
+}
+
+.lib-guide-url-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 4px 0 6px;
+  padding: 5px 6px 5px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--hairline);
+  background: var(--subtle);
+}
+
+.lib-guide-url-text {
+  font-size: 12.5px;
+  color: var(--ink-strong);
+  user-select: all;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 @media (max-width: 720px) {
   .lib-form-grid {
     grid-template-columns: 1fr;

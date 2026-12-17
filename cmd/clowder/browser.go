@@ -124,11 +124,17 @@ func runBrowserCLI(args []string, defaultDB string, out io.Writer) error {
 		if err := browser.Write(*dir, base); err != nil {
 			return err
 		}
+		var openNote string
 		if *openUI {
-			_ = browser.OpenChromeExtensions("")
+			res, oerr := browser.OpenExtensions(browser.OpenOptions{ActivateOnFallback: true})
 			_ = browser.RevealExtensionDir(*dir)
+			if oerr == nil && res.OpenedExtensionsPage {
+				openNote = fmt.Sprintf("\n已在 %s 打开 %s 并弹出扩展文件夹。\n", res.BrowserName, res.ExtensionsURL)
+			} else if oerr == nil && res.CopiedURL {
+				openNote = fmt.Sprintf("\n已复制 %s 到剪贴板并切到 %s（粘贴回车即可打开扩展页），同时已弹出扩展文件夹。\n", res.ExtensionsURL, res.BrowserName)
+			}
 		}
-		fmt.Fprintf(out, "已释放 Clowder Browser 扩展（v%s）到：\n  %s\n\n加载步骤：\n  1. Chrome 打开 chrome://extensions\n  2. 开启右上角「开发者模式」\n  3. 直接将上方文件夹拖进 Chrome，或点「加载已解压的扩展程序」选择该文件夹\n", browser.ExtensionVersion(), *dir)
+		fmt.Fprintf(out, "已释放 Clowder Browser 扩展（v%s）到：\n  %s%s\n加载步骤：\n  1. 在浏览器打开 chrome://extensions（Brave/Edge 等对应 brave://extensions / edge://extensions）\n  2. 开启右上角「开发者模式」\n  3. 直接将上方文件夹拖进浏览器，或点「加载已解压的扩展程序」选择该文件夹\n", browser.ExtensionVersion(), *dir, openNote)
 		return nil
 
 	case "uninstall":

@@ -33,11 +33,24 @@ func TestBrowserHTTPConfigOriginAndEnableMCP(t *testing.T) {
 	srv := New(st, nil, runtime.NewDefaultRegistry())
 	srv.SetLibraryManager(mgr)
 	srv.SetBrowserEnv("http://127.0.0.1:3030", "/usr/local/bin/clowder")
-	var openedExtIDs []string
+	var openedOpts []browser.OpenOptions
 	var revealedDirs []string
-	srv.openChromeFn = func(extID string) error {
-		openedExtIDs = append(openedExtIDs, extID)
-		return nil
+	nextOpenResult := browser.OpenResult{
+		BrowserID:            "brave",
+		BrowserName:          "Brave Browser",
+		ExtensionsURL:        "brave://extensions",
+		OpenedExtensionsPage: true,
+		ActivatedBrowser:     true,
+	}
+	srv.detectBrowsersFn = func() []browser.BrowserInfo {
+		return []browser.BrowserInfo{
+			{ID: "brave", Name: "Brave Browser", ExtensionsURL: "brave://extensions", Running: true, IsDefault: true},
+			{ID: "chrome", Name: "Google Chrome", ExtensionsURL: "chrome://extensions", Running: false, IsDefault: false},
+		}
+	}
+	srv.openExtensionsFn = func(opts browser.OpenOptions) (browser.OpenResult, error) {
+		openedOpts = append(openedOpts, opts)
+		return nextOpenResult, nil
 	}
 	srv.revealDirFn = func(dir string) error {
 		revealedDirs = append(revealedDirs, dir)
@@ -66,14 +79,18 @@ func TestBrowserHTTPConfigOriginAndEnableMCP(t *testing.T) {
 		t.Fatalf("GET status: %d %s", rec.Code, rec.Body.String())
 	}
 	var stResp struct {
-		ExtensionID string         `json:"extensionId"`
-		Config      browser.Config `json:"config"`
+		ExtensionID      string                `json:"extensionId"`
+		Config           browser.Config        `json:"config"`
+		DetectedBrowsers []browser.BrowserInfo `json:"detectedBrowsers"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &stResp); err != nil {
 		t.Fatal(err)
 	}
 	if stResp.ExtensionID != browser.ExtensionID {
 		t.Fatalf("unexpected extensionId: %q", stResp.ExtensionID)
+	}
+	if len(stResp.DetectedBrowsers) != 2 || stResp.DetectedBrowsers[0].ID != "brave" {
+		t.Fatalf("unexpected detectedBrowsers: %+v", stResp.DetectedBrowsers)
 	}
 	if stResp.Config.IdleTimeoutSec != 180 || stResp.Config.MaxTabsPerSession != 6 {
 		t.Fatalf("unexpected default config: %+v", stResp.Config)
@@ -119,8 +136,45 @@ func TestBrowserHTTPConfigOriginAndEnableMCP(t *testing.T) {
 	if !found {
 		t.Fatalf("clowder-browser not found in library MCP: %+v", view.MCP)
 	}
-	if len(openedExtIDs) != 1 || openedExtIDs[0] != "" || len(revealedDirs) != 1 {
-		t.Fatalf("expected Chrome + Finder launch on enable-mcp, got opened=%v revealed=%v", openedExtIDs, revealedDirs)
+	if len(openedOpts) != 1 || openedOpts[0].ExtensionID != "" || openedOpts[0].ActivateOnFallback || len(revealedDirs) != 1 {
+		t.Fatalf("expected Brave + Finder launch on enable-mcp, got opened=%+v revealed=%v", openedOpts, revealedDirs)
+	}
+
+	// 4b. When direct extensions-page navigation falls back to clipboard, enable-mcp does not steal focus to Finder
+	nextOpenResult = browser.OpenResult{
+		BrowserID:            "brave",
+		BrowserName:          "Brave Browser",
+		ExtensionsURL:        "brave://extensions",
+		OpenedExtensionsPage: false,
+		CopiedURL:            true,
+		FallbackReason:       "apple_events_denied",
+	}
+	rec = doReq(http.MethodPost, "/api/v1/browser/enable-mcp", map[string]any{"openGuide": true, "browserHint": "brave"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST enable-mcp fallback: %d %s", rec.Code, rec.Body.String())
+	}
+	if len(revealedDirs) != 1 {
+		t.Fatalf("fallback enable-mcp should not auto-reveal Finder and steal focus, got revealed=%v", revealedDirs)
+	}
+
+	// 4c. open-chrome with openBrowser=false only reveals folder without invoking browser opener
+	rec = doReq(http.MethodPost, "/api/v1/browser/open-chrome", map[string]any{
+		"openBrowser":  false,
+		"revealFolder": true,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST open-chrome folder-only: %d %s", rec.Code, rec.Body.String())
+	}
+	if len(openedOpts) != 2 || len(revealedDirs) != 2 {
+		t.Fatalf("expected folder-only reveal without extra openExtensions call; opened=%d revealed=%d", len(openedOpts), len(revealedDirs))
+	}
+
+	nextOpenResult = browser.OpenResult{
+		BrowserID:            "brave",
+		BrowserName:          "Brave Browser",
+		ExtensionsURL:        "brave://extensions/?id=" + browser.ExtensionID,
+		OpenedExtensionsPage: true,
+		ActivatedBrowser:     true,
 	}
 
 	// 5. Uninstall removes clowder-browser from Library, deletes target extension dir, and opens extension detail page
@@ -141,8 +195,8 @@ func TestBrowserHTTPConfigOriginAndEnableMCP(t *testing.T) {
 			t.Fatalf("clowder-browser still present after uninstall")
 		}
 	}
-	if len(openedExtIDs) != 2 || openedExtIDs[1] != browser.ExtensionID {
-		t.Fatalf("expected uninstall to open Chrome extension details for %q, got %v", browser.ExtensionID, openedExtIDs)
+	if len(openedOpts) != 3 || openedOpts[2].ExtensionID != browser.ExtensionID || !openedOpts[2].ActivateOnFallback {
+		t.Fatalf("expected uninstall to open browser extension details for %q, got %+v", browser.ExtensionID, openedOpts)
 	}
 
 	// 6. WebSocket rejects foreign Origin

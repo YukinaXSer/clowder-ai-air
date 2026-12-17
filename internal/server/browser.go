@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/liu-zhengdong/clowder-ai/internal/browser"
 	"github.com/liu-zhengdong/clowder-ai/internal/library"
@@ -72,11 +73,34 @@ func (s *Server) handleBrowserStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.browserStatusPayload())
 }
 
+func (s *Server) cachedDetectedBrowsers() []browser.BrowserInfo {
+	if s.detectBrowsersFn == nil {
+		return []browser.BrowserInfo{}
+	}
+	s.detectedBrowsersMu.Lock()
+	defer s.detectedBrowsersMu.Unlock()
+	if time.Since(s.detectedBrowsersAt) < 3*time.Second && s.detectedBrowsersCache != nil {
+		out := make([]browser.BrowserInfo, len(s.detectedBrowsersCache))
+		copy(out, s.detectedBrowsersCache)
+		return out
+	}
+	detected := s.detectBrowsersFn()
+	if detected == nil {
+		detected = []browser.BrowserInfo{}
+	}
+	s.detectedBrowsersCache = detected
+	s.detectedBrowsersAt = time.Now()
+	out := make([]browser.BrowserInfo, len(detected))
+	copy(out, detected)
+	return out
+}
+
 func (s *Server) browserStatusPayload() map[string]any {
 	st := s.browser.Status()
 	return map[string]any{
 		"connected":        st.Connected,
 		"browsers":         st.Browsers,
+		"detectedBrowsers": s.cachedDetectedBrowsers(),
 		"managedCount":     st.ManagedCount,
 		"activeSessions":   st.ActiveSessions,
 		"extensionId":      st.ExtensionID,
@@ -133,7 +157,9 @@ func (s *Server) handleBrowserConfig(w http.ResponseWriter, r *http.Request) {
 // agents, and optionally launches Chrome + Finder when the extension isn't connected yet.
 func (s *Server) handleBrowserEnableMCP(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		OpenGuide bool `json:"openGuide"`
+		OpenGuide   bool   `json:"openGuide"`
+		BrowserID   string `json:"browserId"`
+		BrowserHint string `json:"browserHint"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
 
@@ -185,15 +211,29 @@ func (s *Server) handleBrowserEnableMCP(w http.ResponseWriter, r *http.Request) 
 	}
 	updatedView.Problems = res.Problems
 
-	// Step 3: if extension is not connected yet and caller asked for guided install, launch Chrome & Finder
+	// Step 3: if extension is not connected yet and caller asked for guided install,
+	// open the extensions page in the user's active/preferred Chromium browser.
+	// Only pop Finder automatically when direct navigation succeeded; otherwise keep
+	// focus on the Clowder guide modal with the exact URL already copied to clipboard.
 	st := s.browser.Status()
+	var openRes browser.OpenResult
 	launchedChrome := false
 	if body.OpenGuide && !st.Connected {
-		if s.openChromeFn != nil && s.openChromeFn("") == nil {
-			launchedChrome = true
+		if s.openExtensionsFn != nil {
+			resOpen, oerr := s.openExtensionsFn(browser.OpenOptions{
+				BrowserID:          body.BrowserID,
+				BrowserHint:        body.BrowserHint,
+				ActivateOnFallback: false,
+			})
+			openRes = resOpen
+			if oerr == nil && (resOpen.OpenedExtensionsPage || resOpen.ActivatedBrowser) {
+				launchedChrome = true
+			}
 		}
-		if s.revealDirFn != nil {
-			_ = s.revealDirFn(extDir)
+		if openRes.OpenedExtensionsPage && s.revealDirFn != nil {
+			if s.revealDirFn(extDir) == nil {
+				openRes.RevealedFolder = true
+			}
 		}
 	}
 
@@ -202,6 +242,7 @@ func (s *Server) handleBrowserEnableMCP(w http.ResponseWriter, r *http.Request) 
 		"view":           updatedView,
 		"status":         s.browserStatusPayload(),
 		"launchedChrome": launchedChrome,
+		"openResult":     openRes,
 	})
 }
 
@@ -210,9 +251,11 @@ func (s *Server) handleBrowserEnableMCP(w http.ResponseWriter, r *http.Request) 
 // the extracted extension folder, and optionally opens Chrome's extension page.
 func (s *Server) handleBrowserUninstall(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		RemoveFolder bool `json:"removeFolder"`
-		OpenChrome   bool `json:"openChrome"`
+		RemoveFolder bool   `json:"removeFolder"`
+		OpenChrome   bool   `json:"openChrome"`
 		Dir          string `json:"dir"`
+		BrowserID    string `json:"browserId"`
+		BrowserHint  string `json:"browserHint"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
 
@@ -243,9 +286,16 @@ func (s *Server) handleBrowserUninstall(w http.ResponseWriter, r *http.Request) 
 	}
 
 	launchedChrome := false
-	if body.OpenChrome && s.openChromeFn != nil {
-		if s.openChromeFn(browser.ExtensionID) == nil {
-			launchedChrome = true
+	var openRes browser.OpenResult
+	if body.OpenChrome && s.openExtensionsFn != nil {
+		if resOpen, oerr := s.openExtensionsFn(browser.OpenOptions{
+			BrowserID:          body.BrowserID,
+			BrowserHint:        body.BrowserHint,
+			ExtensionID:        browser.ExtensionID,
+			ActivateOnFallback: true,
+		}); oerr == nil {
+			openRes = resOpen
+			launchedChrome = resOpen.OpenedExtensionsPage || resOpen.ActivatedBrowser
 		}
 	}
 
@@ -259,6 +309,7 @@ func (s *Server) handleBrowserUninstall(w http.ResponseWriter, r *http.Request) 
 		"closedTabs":     closedTabs,
 		"folderRemoved":  folderRemoved,
 		"launchedChrome": launchedChrome,
+		"openResult":     openRes,
 		"sync":           syncRes,
 		"view":           updatedView,
 		"status":         s.browserStatusPayload(),
@@ -267,30 +318,59 @@ func (s *Server) handleBrowserUninstall(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) handleBrowserOpenChrome(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		FocusExtension bool `json:"focusExtension"`
-		RevealFolder   bool `json:"revealFolder"`
+		FocusExtension     bool   `json:"focusExtension"`
+		RevealFolder       bool   `json:"revealFolder"`
+		OpenBrowser        *bool  `json:"openBrowser"`
+		ActivateOnFallback *bool  `json:"activateOnFallback"`
+		BrowserID          string `json:"browserId"`
+		BrowserHint        string `json:"browserHint"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
 
-	extDir := browser.DefaultDir()
-	if body.RevealFolder {
-		_ = browser.Write(extDir, s.browserServerURL())
-		if s.revealDirFn != nil {
-			_ = s.revealDirFn(extDir)
-		}
+	wantBrowser := true
+	if body.OpenBrowser != nil {
+		wantBrowser = *body.OpenBrowser
+	}
+	activateOnFallback := true
+	if body.ActivateOnFallback != nil {
+		activateOnFallback = *body.ActivateOnFallback
 	}
 
+	extDir := browser.DefaultDir()
 	extID := ""
 	if body.FocusExtension {
 		extID = browser.ExtensionID
 	}
-	var openErr error
-	if s.openChromeFn != nil {
-		openErr = s.openChromeFn(extID)
+
+	var (
+		openRes browser.OpenResult
+		openErr error
+	)
+	if wantBrowser && s.openExtensionsFn != nil {
+		openRes, openErr = s.openExtensionsFn(browser.OpenOptions{
+			BrowserID:          body.BrowserID,
+			BrowserHint:        body.BrowserHint,
+			ExtensionID:        extID,
+			ActivateOnFallback: activateOnFallback,
+		})
 	}
-	if openErr != nil {
+
+	if body.RevealFolder {
+		_ = browser.Write(extDir, s.browserServerURL())
+		if s.revealDirFn != nil && (openRes.OpenedExtensionsPage || activateOnFallback || !wantBrowser) {
+			if s.revealDirFn(extDir) == nil {
+				openRes.RevealedFolder = true
+			}
+		}
+	}
+
+	if openErr != nil && !openRes.RevealedFolder {
 		writeErr(w, http.StatusInternalServerError, openErr)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "status": s.browserStatusPayload()})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":         openErr == nil,
+		"openResult": openRes,
+		"status":     s.browserStatusPayload(),
+	})
 }

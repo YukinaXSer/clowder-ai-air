@@ -3,6 +3,7 @@ import {
   BookOpen,
   Check,
   ChevronRight,
+  Copy,
   Download,
   ExternalLink,
   FileText,
@@ -24,6 +25,7 @@ import {
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   api,
+  type BrowserOpenResult,
   type BrowserStatus,
   type LibraryDiscoveredMCP,
   type LibraryImportMagpieResult,
@@ -53,6 +55,24 @@ type LibraryTab = "instructions" | "skills" | "mcp" | "projects";
 interface LibraryViewProps {
   workspaceProjects: Project[];
   onSummaryChange?: (count: number) => void;
+}
+
+function isMacPlatform(): boolean {
+  if (typeof navigator === "undefined") return false;
+  return /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent || "");
+}
+
+function detectClientBrowserHint(): string | undefined {
+  if (typeof navigator === "undefined") return undefined;
+  const nav = navigator as Navigator & { brave?: unknown };
+  const ua = nav.userAgent || "";
+  if (ua.includes("Edg/")) return "edge";
+  if (nav.brave || ua.includes("Brave")) return "brave";
+  if (ua.includes("Vivaldi")) return "vivaldi";
+  if (ua.includes("OPR/")) return "opera";
+  if (ua.includes("Arc/")) return "arc";
+  if (ua.includes("Chrome/")) return "chrome";
+  return undefined;
 }
 
 function parseKVLines(raw: string): Record<string, string> {
@@ -145,6 +165,9 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
   const [idleMinDraft, setIdleMinDraft] = useState("3");
   const [maxTabsDraft, setMaxTabsDraft] = useState("6");
   const [browserGuideOpen, setBrowserGuideOpen] = useState(false);
+  const [browserOpenResult, setBrowserOpenResult] = useState<BrowserOpenResult | null>(null);
+  const [selectedBrowserId, setSelectedBrowserId] = useState("");
+  const [guideCopiedKey, setGuideCopiedKey] = useState<"url" | "dir" | null>(null);
   const [browserUninstallModal, setBrowserUninstallModal] = useState<{
     removeFolder: boolean;
     openChrome: boolean;
@@ -323,13 +346,35 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
     }
   };
 
+  const copyGuideText = useCallback(async (text: string, key: "url" | "dir") => {
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      // Clipboard API may be unavailable in non-secure contexts; backend pbcopy/clip handles fallback
+    }
+    setGuideCopiedKey(key);
+    window.setTimeout(() => {
+      setGuideCopiedKey((curr) => (curr === key ? null : curr));
+    }, 1800);
+  }, []);
+
   const handleAddBuiltInBrowser = async () => {
     setBusy(true);
     setNotice(null);
     try {
-      const res = await api.enableBrowserMCP(true);
+      const res = await api.enableBrowserMCP(true, {
+        browserId: selectedBrowserId || undefined,
+        browserHint: detectClientBrowserHint(),
+      });
       applyView(res.view);
       setBrowserStatus(res.status);
+      setBrowserOpenResult(res.openResult ?? null);
+      if (res.openResult?.browserId) {
+        setSelectedBrowserId(res.openResult.browserId);
+      } else if (!selectedBrowserId && res.status.detectedBrowsers?.[0]?.id) {
+        setSelectedBrowserId(res.status.detectedBrowsers[0].id);
+      }
       if (res.status.connected) {
         setNotice({ kind: "ok", text: "已启用 Clowder Browser 并同步给所有 Agent" });
       } else {
@@ -345,10 +390,21 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
   const handleOpenBrowserGuide = async () => {
     setBrowserGuideOpen(true);
     try {
-      const res = await api.openBrowserChrome({ revealFolder: true });
+      const res = await api.openBrowserChrome({
+        revealFolder: true,
+        activateOnFallback: false,
+        browserId: selectedBrowserId || undefined,
+        browserHint: detectClientBrowserHint(),
+      });
       setBrowserStatus(res.status);
+      setBrowserOpenResult(res.openResult ?? null);
+      if (res.openResult?.browserId) {
+        setSelectedBrowserId(res.openResult.browserId);
+      } else if (!selectedBrowserId && res.status.detectedBrowsers?.[0]?.id) {
+        setSelectedBrowserId(res.status.detectedBrowsers[0].id);
+      }
     } catch {
-      // Guide modal still gives manual path and retry button
+      // Guide modal still gives manual URL, copy button and folder reveal
     }
   };
 
@@ -359,7 +415,11 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
     setBusy(true);
     setNotice(null);
     try {
-      const res = await api.uninstallBrowserMCP(opts);
+      const res = await api.uninstallBrowserMCP({
+        ...opts,
+        browserId: selectedBrowserId || undefined,
+        browserHint: detectClientBrowserHint(),
+      });
       applyView(res.view);
       setBrowserStatus(res.status);
       setBrowserOpen(false);
@@ -1619,7 +1679,9 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                                   <span
                                     className={`lib-tag${browserStatus.connected ? " is-green" : " is-warn"}`}
                                   >
-                                    {browserStatus.connected ? "已连接 Chrome" : "等待扩展连接"}
+                                    {browserStatus.connected
+                                      ? `已连接 ${(browserStatus.browsers ?? []).map((b) => b.browser).join(" / ") || "浏览器"}`
+                                      : "等待扩展连接"}
                                   </span>
                                 )}
                                 {isBuiltInSearch && webSearchStatus && (
@@ -1795,7 +1857,7 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                                 )}
                               </div>
                               <div className="lib-sub">
-                                复用日常 Chrome 登录态 ·{" "}
+                                复用日常浏览器登录态 ·{" "}
                                 {idleMins > 0 ? `空闲 ${idleMins} 分钟自动关闭` : "已关闭空闲回收"}
                                 {maxTabs > 0 ? ` · 单会话上限 ${maxTabs} 页` : ""}
                               </div>
@@ -1889,20 +1951,13 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
                                     type="button"
                                     className="lib-btn is-ghost"
                                     disabled={busy}
-                                    onClick={() =>
-                                      void api
-                                        .openBrowserChrome({ revealFolder: true })
-                                        .then((r) => setBrowserStatus(r.status))
-                                        .catch((e) =>
-                                          setNotice({
-                                            kind: "err",
-                                            text: e instanceof Error ? e.message : String(e),
-                                          }),
-                                        )
-                                    }
+                                    onClick={() => void handleOpenBrowserGuide()}
                                   >
                                     <FolderOpen size={12} />
-                                    <span>打开 Chrome 与文件夹</span>
+                                    <span>
+                                      安装 / 打开{" "}
+                                      {browserStatus.detectedBrowsers?.[0]?.name || "浏览器"}
+                                    </span>
                                   </button>
                                 </div>
                               </div>
@@ -2301,88 +2356,251 @@ export function LibraryView({ workspaceProjects, onSummaryChange }: LibraryViewP
       )}
 
       {/* Clowder Browser Guided Install Modal */}
-      {browserGuideOpen && (
-        <div className="lib-modal-scrim" onClick={() => setBrowserGuideOpen(false)}>
-          <div
-            className="lib-modal"
-            style={{ width: "min(490px, 100%)" }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="lib-modal-head">
-              <span className="lib-modal-title">安装 Clowder Browser 扩展</span>
-              <button type="button" className="lib-icon-btn" onClick={() => setBrowserGuideOpen(false)}>
-                <X size={15} />
-              </button>
-            </div>
-            <div className="lib-modal-body lib-guide-steps">
-              <div className="lib-guide-step is-done">
-                <span className="lib-step-badge is-done">
-                  <Check size={12} />
-                </span>
-                <div className="lib-guide-step-body">
-                  <div className="lib-guide-step-title">已释放扩展并写入各 Agent 的 MCP 配置</div>
-                  <div className="lib-aside">
-                    目录：<span className="lib-mono">{tildePath(browserStatus?.extensionDir)}</span>
-                  </div>
-                </div>
-              </div>
+      {browserGuideOpen &&
+        (() => {
+          const isMac = isMacPlatform();
+          const fileMgrName = isMac ? "访达" : "文件夹";
+          const shortcutOpenUrl = isMac ? "⌘L → ⌘V → 回车" : "Ctrl+L → Ctrl+V → 回车";
+          const detected = browserStatus?.detectedBrowsers ?? [];
+          const activeBrowser =
+            detected.find((b) => b.id === selectedBrowserId) ?? detected[0] ?? null;
+          const targetId = activeBrowser?.id || browserOpenResult?.browserId || "";
+          const targetName = activeBrowser?.name || browserOpenResult?.browserName || "浏览器";
+          const targetUrl =
+            activeBrowser?.extensionsUrl ||
+            browserOpenResult?.extensionsUrl ||
+            "chrome://extensions";
+          const matchedOpenRes =
+            browserOpenResult &&
+            (!targetId || !browserOpenResult.browserId || browserOpenResult.browserId === targetId)
+              ? browserOpenResult
+              : null;
+          const openedDirectly = Boolean(matchedOpenRes?.openedExtensionsPage);
+          const copiedAutomatically = Boolean(matchedOpenRes?.copiedUrl);
 
-              <div className={`lib-guide-step${browserStatus?.connected ? " is-done" : ""}`}>
-                <span className={`lib-step-badge${browserStatus?.connected ? " is-done" : ""}`}>
-                  {browserStatus?.connected ? <Check size={12} /> : "2"}
-                </span>
-                <div className="lib-guide-step-body">
-                  <div className="lib-guide-step-title">在 Chrome 扩展页拖入文件夹</div>
-                  <div className="lib-aside">
-                    已在 Chrome 打开 <span className="lib-mono">chrome://extensions</span> 并弹出访达。
-                    打开右上角「开发者模式」，将 <span className="lib-mono">Clowder Browser Extension</span>{" "}
-                    文件夹直接拖进 Chrome 窗口即可。
-                  </div>
-                  <div className="lib-detail-acts" style={{ marginTop: 6 }}>
-                    <button
-                      type="button"
-                      className="lib-btn"
-                      onClick={() =>
-                        void api.openBrowserChrome({ revealFolder: true }).catch(() => {})
-                      }
-                    >
-                      <ExternalLink size={12} />
-                      <span>再次打开 Chrome 与访达</span>
-                    </button>
-                  </div>
-                </div>
-              </div>
+          const openTargetBrowserAndFolder = async () => {
+            try {
+              await navigator.clipboard.writeText(targetUrl);
+            } catch {
+              // Backend also copies via pbcopy / clip when needed
+            }
+            try {
+              const res = await api.openBrowserChrome({
+                revealFolder: true,
+                activateOnFallback: true,
+                browserId: targetId || undefined,
+                browserHint: detectClientBrowserHint(),
+              });
+              setBrowserStatus(res.status);
+              setBrowserOpenResult(res.openResult ?? null);
+            } catch (e) {
+              setNotice({
+                kind: "err",
+                text: e instanceof Error ? e.message : String(e),
+              });
+            }
+          };
 
-              <div className={`lib-guide-step${browserStatus?.connected ? " is-done" : ""}`}>
-                <span className={`lib-step-badge${browserStatus?.connected ? " is-done" : ""}`}>
-                  {browserStatus?.connected ? <Check size={12} /> : "3"}
-                </span>
-                <div className="lib-guide-step-body">
-                  <div className="lib-guide-step-title">
-                    {browserStatus?.connected
-                      ? `已连接 ${(browserStatus.browsers ?? []).map((b) => b.browser).join(" / ")}，可以开始使用了`
-                      : "正在自动检测 Chrome 扩展连接…"}
-                  </div>
-                  <div className="lib-aside">
-                    {browserStatus?.connected
-                      ? "Agent 打开的页面会自动归入 Clowder 标签组并在空闲或退出时自动关闭。"
-                      : "拖入完成后无需刷新，这里会自动亮绿灯。"}
-                  </div>
-                </div>
-              </div>
-            </div>
-            <div className="lib-modal-foot">
-              <button
-                type="button"
-                className={`lib-btn${browserStatus?.connected ? " is-primary" : ""}`}
-                onClick={() => setBrowserGuideOpen(false)}
+          const revealFolderOnly = async () => {
+            try {
+              const res = await api.openBrowserChrome({
+                openBrowser: false,
+                revealFolder: true,
+              });
+              setBrowserStatus(res.status);
+            } catch (e) {
+              setNotice({
+                kind: "err",
+                text: e instanceof Error ? e.message : String(e),
+              });
+            }
+          };
+
+          return (
+            <div className="lib-modal-scrim" onClick={() => setBrowserGuideOpen(false)}>
+              <div
+                className="lib-modal"
+                style={{ width: "min(520px, 100%)" }}
+                onClick={(e) => e.stopPropagation()}
               >
-                {browserStatus?.connected ? "完成" : "稍后再装"}
-              </button>
+                <div className="lib-modal-head">
+                  <span className="lib-modal-title">安装 Clowder Browser 扩展</span>
+                  <button
+                    type="button"
+                    className="lib-icon-btn"
+                    onClick={() => setBrowserGuideOpen(false)}
+                  >
+                    <X size={15} />
+                  </button>
+                </div>
+                <div className="lib-modal-body lib-guide-steps">
+                  {detected.length > 0 && (
+                    <div className="lib-guide-browsers">
+                      <span className="lib-guide-browsers-label">目标浏览器</span>
+                      <div className="lib-guide-browsers-list">
+                        {detected.map((b) => {
+                          const isSelected = activeBrowser?.id === b.id;
+                          return (
+                            <button
+                              key={b.id}
+                              type="button"
+                              className={`lib-guide-browser-btn${isSelected ? " is-active" : ""}`}
+                              onClick={() => {
+                                setSelectedBrowserId(b.id);
+                                if (browserOpenResult?.browserId !== b.id) {
+                                  setBrowserOpenResult(null);
+                                }
+                              }}
+                            >
+                              {b.running && <span className="lib-guide-running-dot" />}
+                              <span>{b.name}</span>
+                              {b.running && <span className="lib-guide-browser-meta">运行中</span>}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="lib-guide-step is-done">
+                    <span className="lib-step-badge is-done">
+                      <Check size={12} />
+                    </span>
+                    <div className="lib-guide-step-body">
+                      <div className="lib-guide-step-title">已释放扩展并写入各 Agent 的 MCP 配置</div>
+                      <div className="lib-guide-inline-row">
+                        <span className="lib-aside">
+                          目录：
+                          <span className="lib-mono">{tildePath(browserStatus?.extensionDir)}</span>
+                        </span>
+                        {browserStatus?.extensionDir && (
+                          <button
+                            type="button"
+                            className="lib-guide-copy-link"
+                            onClick={() => void copyGuideText(browserStatus.extensionDir, "dir")}
+                          >
+                            {guideCopiedKey === "dir" ? (
+                              <>
+                                <Check size={11} />
+                                <span>已复制路径</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy size={11} />
+                                <span>复制路径</span>
+                              </>
+                            )}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className={`lib-guide-step${browserStatus?.connected ? " is-done" : ""}`}>
+                    <span className={`lib-step-badge${browserStatus?.connected ? " is-done" : ""}`}>
+                      {browserStatus?.connected ? <Check size={12} /> : "2"}
+                    </span>
+                    <div className="lib-guide-step-body">
+                      <div className="lib-guide-step-title">
+                        {openedDirectly
+                          ? `在 ${targetName} 扩展页拖入文件夹`
+                          : `在 ${targetName} 打开扩展页并拖入文件夹`}
+                      </div>
+                      {openedDirectly ? (
+                        <div className="lib-aside">
+                          已在 {targetName} 打开{" "}
+                          <span className="lib-mono">{targetUrl}</span> 并弹出{fileMgrName}。
+                          开启右上角「开发者模式」，将{" "}
+                          <span className="lib-mono">Clowder Browser Extension</span>{" "}
+                          文件夹直接拖进浏览器窗口即可。
+                        </div>
+                      ) : (
+                        <>
+                          <div className="lib-guide-url-bar">
+                            <span className="lib-mono lib-guide-url-text">{targetUrl}</span>
+                            <button
+                              type="button"
+                              className="lib-btn"
+                              onClick={() => void copyGuideText(targetUrl, "url")}
+                            >
+                              {guideCopiedKey === "url" || copiedAutomatically ? (
+                                <>
+                                  <Check size={12} />
+                                  <span>{guideCopiedKey === "url" ? "已复制" : "已自动复制"}</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Copy size={12} />
+                                  <span>复制地址</span>
+                                </>
+                              )}
+                            </button>
+                          </div>
+                          <div className="lib-aside">
+                            点下方按钮打开文件夹并切到 {targetName}，地址栏粘贴回车（
+                            <span className="lib-mono">{shortcutOpenUrl}</span>
+                            ），开启右上角「开发者模式」，再把{" "}
+                            <span className="lib-mono">Clowder Browser Extension</span>{" "}
+                            文件夹拖进去即可。
+                          </div>
+                        </>
+                      )}
+                      <div className="lib-detail-acts" style={{ marginTop: 8 }}>
+                        <button
+                          type="button"
+                          className={`lib-btn${openedDirectly ? "" : " is-primary"}`}
+                          onClick={() => void openTargetBrowserAndFolder()}
+                        >
+                          <ExternalLink size={12} />
+                          <span>
+                            {openedDirectly
+                              ? `再次打开 ${targetName} 与${fileMgrName}`
+                              : `切到 ${targetName} 并打开${fileMgrName}`}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          className="lib-btn is-ghost"
+                          onClick={() => void revealFolderOnly()}
+                        >
+                          <FolderOpen size={12} />
+                          <span>仅打开文件夹</span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className={`lib-guide-step${browserStatus?.connected ? " is-done" : ""}`}>
+                    <span className={`lib-step-badge${browserStatus?.connected ? " is-done" : ""}`}>
+                      {browserStatus?.connected ? <Check size={12} /> : "3"}
+                    </span>
+                    <div className="lib-guide-step-body">
+                      <div className="lib-guide-step-title">
+                        {browserStatus?.connected
+                          ? `已连接 ${(browserStatus.browsers ?? []).map((b) => b.browser).join(" / ")}，可以开始使用了`
+                          : "正在自动检测浏览器扩展连接…"}
+                      </div>
+                      <div className="lib-aside">
+                        {browserStatus?.connected
+                          ? "Agent 打开的页面会自动归入 Clowder 标签组并在空闲或退出时自动关闭。"
+                          : "拖入完成后无需刷新，这里会自动亮绿灯。"}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+                <div className="lib-modal-foot">
+                  <button
+                    type="button"
+                    className={`lib-btn${browserStatus?.connected ? " is-primary" : ""}`}
+                    onClick={() => setBrowserGuideOpen(false)}
+                  >
+                    {browserStatus?.connected ? "完成" : "稍后再装"}
+                  </button>
+                </div>
+              </div>
             </div>
-          </div>
-        </div>
-      )}
+          );
+        })()}
 
       {/* Clowder Browser Uninstall Modal */}
       {browserUninstallModal && (

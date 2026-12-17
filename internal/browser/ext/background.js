@@ -40,9 +40,14 @@ const focusTimers = new Map(); // tabId -> timeoutId
 
 function browserName() {
   const ua = navigator.userAgent || "";
-  if (ua.includes("Edg/")) return "Edge";
-  if (ua.includes("Brave")) return "Brave";
-  if (ua.includes("Arc/")) return "Arc";
+  const brands = (navigator.userAgentData && Array.isArray(navigator.userAgentData.brands))
+    ? navigator.userAgentData.brands.map((b) => String(b.brand || "")).join(" ")
+    : "";
+  if (ua.includes("Edg/") || brands.includes("Edge")) return "Edge";
+  if (ua.includes("Brave") || brands.includes("Brave") || (typeof navigator.brave !== "undefined")) return "Brave";
+  if (ua.includes("Vivaldi") || brands.includes("Vivaldi")) return "Vivaldi";
+  if (ua.includes("OPR/") || brands.includes("Opera")) return "Opera";
+  if (ua.includes("Arc/") || brands.includes("Arc")) return "Arc";
   return "Chrome";
 }
 

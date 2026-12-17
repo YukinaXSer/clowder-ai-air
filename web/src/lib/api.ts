@@ -1521,31 +1521,53 @@ export const api = {
       method: "PUT",
       body: JSON.stringify(cfg),
     }),
-  enableBrowserMCP: (openGuide = true) =>
-    req<LibraryMutationResponse & { status: BrowserStatus; launchedChrome?: boolean }>(
-      "/api/v1/browser/enable-mcp",
-      {
-        method: "POST",
-        body: JSON.stringify({ openGuide }),
-      },
-    ),
-  uninstallBrowserMCP: (opts: { removeFolder: boolean; openChrome: boolean }) =>
+  enableBrowserMCP: (
+    openGuide = true,
+    opts?: { browserId?: string; browserHint?: string },
+  ) =>
+    req<
+      LibraryMutationResponse & {
+        status: BrowserStatus;
+        launchedChrome?: boolean;
+        openResult?: BrowserOpenResult;
+      }
+    >("/api/v1/browser/enable-mcp", {
+      method: "POST",
+      body: JSON.stringify({ openGuide, ...(opts ?? {}) }),
+    }),
+  uninstallBrowserMCP: (opts: {
+    removeFolder: boolean;
+    openChrome: boolean;
+    browserId?: string;
+    browserHint?: string;
+  }) =>
     req<
       LibraryMutationResponse & {
         status: BrowserStatus;
         closedTabs: number;
         folderRemoved: boolean;
         launchedChrome: boolean;
+        openResult?: BrowserOpenResult;
       }
     >("/api/v1/browser/uninstall", {
       method: "POST",
       body: JSON.stringify(opts),
     }),
-  openBrowserChrome: (opts: { focusExtension?: boolean; revealFolder?: boolean }) =>
-    req<{ ok: boolean; status: BrowserStatus }>("/api/v1/browser/open-chrome", {
-      method: "POST",
-      body: JSON.stringify(opts),
-    }),
+  openBrowserChrome: (opts: {
+    focusExtension?: boolean;
+    revealFolder?: boolean;
+    openBrowser?: boolean;
+    activateOnFallback?: boolean;
+    browserId?: string;
+    browserHint?: string;
+  }) =>
+    req<{ ok: boolean; status: BrowserStatus; openResult?: BrowserOpenResult }>(
+      "/api/v1/browser/open-chrome",
+      {
+        method: "POST",
+        body: JSON.stringify(opts),
+      },
+    ),
 
   // Built-in Clowder Web Search MCP (keyless Codex + Context.dev / You.com)
   getWebSearchStatus: () => req<WebSearchStatus>("/api/v1/web-search/status"),
@@ -1768,6 +1790,25 @@ export interface CommonsRowDetail {
   cells: CommonsCell[];
 }
 
+export interface DetectedBrowserInfo {
+  id: string;
+  name: string;
+  extensionsUrl: string;
+  running: boolean;
+  isDefault: boolean;
+}
+
+export interface BrowserOpenResult {
+  browserId?: string;
+  browserName?: string;
+  extensionsUrl?: string;
+  openedExtensionsPage: boolean;
+  activatedBrowser: boolean;
+  copiedUrl: boolean;
+  revealedFolder: boolean;
+  fallbackReason?: string;
+}
+
 export interface BrowserStatus {
   connected: boolean;
   browsers: {
@@ -1777,6 +1818,7 @@ export interface BrowserStatus {
     managedCount: number;
     connectedAt: string;
   }[];
+  detectedBrowsers?: DetectedBrowserInfo[];
   managedCount: number;
   activeSessions: number;
   extensionId: string;
