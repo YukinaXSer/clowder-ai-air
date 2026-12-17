@@ -30,11 +30,15 @@ type PostInput struct {
 	SenderName  string             `json:"senderName,omitempty"`
 	Content     string             `json:"content"`
 	Attachments []store.Attachment `json:"attachments,omitempty"`
+	Delivery    DeliveryMode       `json:"delivery,omitempty"` // auto (default) | queue | steer | interrupt
 }
 
 type PostResult struct {
-	Message store.Message   `json:"message"`
-	Routing RoutingDecision `json:"routing"`
+	Message     store.Message       `json:"message"`
+	Routing     RoutingDecision     `json:"routing"`
+	Queued      bool                `json:"queued,omitempty"`
+	QueuedEntry *store.QueueEntry   `json:"queuedEntry,omitempty"`
+	Queue       *TopicQueueSnapshot `json:"queue,omitempty"`
 }
 
 type PeerDMInput struct {
@@ -172,6 +176,9 @@ type Engine struct {
 	streamMu sync.RWMutex
 	streams  map[string]*streamBuffer
 
+	topicDrainMu    sync.Mutex
+	topicDrainLocks map[string]*sync.Mutex
+
 	autoArchiveMu sync.Mutex
 }
 
@@ -304,6 +311,7 @@ func New(st *store.Store, runners *runtime.Registry) *Engine {
 		endlessTimers:        map[string]endlessTimerEntry{},
 		endlessCancelEpoch:   map[string]uint64{},
 		streams:              map[string]*streamBuffer{},
+		topicDrainLocks:      map[string]*sync.Mutex{},
 	}
 }
 
@@ -597,6 +605,88 @@ func (e *Engine) PostUserMessage(ctx context.Context, in PostInput) (PostResult,
 		return PostResult{}, err
 	}
 
+	delivery := normalizeDeliveryMode(in.Delivery)
+
+	// Layer 1: explicit @mention, implicit targeting of active agent(s), or local fallback.
+	active := e.ActiveAgents(in.TopicID)
+	routing := ResolveExplicitOrFallback(content, tp, agents, history, true)
+	if !routing.Explicit && len(active) > 0 {
+		reason := "实时插话给正在干活的成员"
+		layer := "layer1_steer"
+		if delivery == DeliveryQueue {
+			reason = "排入待发队列，不打断当前回合"
+			layer = "layer1_queue"
+		} else if delivery == DeliveryInterrupt {
+			reason = "打断当前回合并立刻执行"
+			layer = "layer1_interrupt"
+		}
+		routing = RoutingDecision{
+			TargetAgentIDs: active,
+			Mode:           ModeIdeate,
+			Critique:       hasTag(content, "critique"),
+			Explicit:       false,
+			Layer:          layer,
+			Reason:         reason,
+		}
+	}
+
+	// Explicit queue delivery: keep message deferred in SQLite queue_entries whenever the
+	// queue is paused, any target is currently busy, or an earlier queued item already
+	// blocks any target. This keeps the chat timeline clean (no seq inversion / zero ghost
+	// messages on recall) until the first target actually starts running.
+	if delivery == DeliveryQueue && len(routing.TargetAgentIDs) > 0 {
+		qs, qErr := e.store.GetTopicQueueState(ctx, in.TopicID)
+		shouldDefer := false
+		if qErr == nil && qs.Paused {
+			shouldDefer = true
+		}
+		if !shouldDefer {
+			for _, id := range routing.TargetAgentIDs {
+				if e.isAgentActive(in.TopicID, id) {
+					shouldDefer = true
+					break
+				}
+			}
+		}
+		if !shouldDefer && qErr == nil && len(qs.Items) > 0 {
+			queuedSet := map[string]bool{}
+			for _, it := range qs.Items {
+				for _, tid := range it.PendingTargets {
+					queuedSet[tid] = true
+				}
+			}
+			for _, id := range routing.TargetAgentIDs {
+				if queuedSet[id] {
+					shouldDefer = true
+					break
+				}
+			}
+		}
+		if shouldDefer {
+			entry, enqErr := e.enqueuePersistentEntry(ctx, store.QueueEntry{
+				TopicID:        in.TopicID,
+				SourceType:     store.QueueSourceUser,
+				SenderName:     strings.TrimSpace(in.SenderName),
+				Content:        content,
+				Attachments:    in.Attachments,
+				PendingTargets: routing.TargetAgentIDs,
+				Mode:           string(routing.Mode),
+				Critique:       routing.Critique,
+				Priority:       0,
+			})
+			if enqErr != nil {
+				return PostResult{}, enqErr
+			}
+			snap, _ := e.buildQueueSnapshot(ctx, in.TopicID)
+			return PostResult{
+				Routing:     routing,
+				Queued:      true,
+				QueuedEntry: &entry,
+				Queue:       &snap,
+			}, nil
+		}
+	}
+
 	userMsg, err := e.store.CreateMessage(ctx, store.Message{
 		TopicID:     in.TopicID,
 		SenderType:  store.SenderUser,
@@ -641,20 +731,6 @@ func (e *Engine) PostUserMessage(ctx context.Context, in PostInput) (PostResult,
 
 	e.broker.Publish(in.TopicID, SSEEvent{Type: "message_created", Data: userMsg})
 
-	// Layer 1: explicit @mention, implicit live steer toward currently active agent(s), or local fallback.
-	active := e.ActiveAgents(in.TopicID)
-	routing := ResolveExplicitOrFallback(content, tp, agents, history, true)
-	if !routing.Explicit && len(active) > 0 {
-		routing = RoutingDecision{
-			TargetAgentIDs: active,
-			Mode:           ModeIdeate,
-			Critique:       hasTag(content, "critique"),
-			Explicit:       false,
-			Layer:          "layer1_steer",
-			Reason:         "实时插话给正在干活的成员",
-		}
-	}
-
 	if len(routing.TargetAgentIDs) == 0 {
 		e.updateTopicStatus(in.TopicID, store.TopicIdle, "暂无可用成员")
 		return PostResult{Message: userMsg, Routing: routing}, nil
@@ -662,9 +738,6 @@ func (e *Engine) PostUserMessage(ctx context.Context, in PostInput) (PostResult,
 
 	routingNote := ""
 
-	// Attempt live mid-turn Steer for any target agent that is currently running.
-	// If a running adapter cannot steer mid-turn (e.g. Antigravity ACP), interrupt
-	// the active turn cleanly and replace it immediately with the human message.
 	agentNames := map[string]string{}
 	agentAdapters := map[string]string{}
 	for _, a := range agents {
@@ -675,46 +748,50 @@ func (e *Engine) PostUserMessage(ctx context.Context, in PostInput) (PostResult,
 	if senderLabel == "" {
 		senderLabel = "用户"
 	}
-	var steerBuilder strings.Builder
-	fmt.Fprintf(&steerBuilder, "[人类中途补充 · 来自 %s]", senderLabel)
-	if content != "" {
-		fmt.Fprintf(&steerBuilder, "\n%s", content)
-	}
-	if attBlock := formatAttachmentBlock(in.Attachments); attBlock != "" {
-		fmt.Fprintf(&steerBuilder, "\n\n%s", attBlock)
-	}
-	steerPayload := steerBuilder.String()
-	rtAttachments := toRuntimeAttachments(in.Attachments)
-	if _, refImgs := extractReferencedLocalPaths(content, "", nil, rtAttachments); len(refImgs) > 0 {
-		rtAttachments = append(rtAttachments, refImgs...)
-	}
+	steerPayload, rtAttachments, steerMeta := buildSteerArgs(senderLabel, content, in.Attachments)
 
-	steerMeta := &steerContext{
-		senderName: senderLabel,
-		preview:    summarizeSteerPreview(content, in.Attachments),
-	}
 	var steeredIDs []string
 	var interruptedIDs []string
-	var queuedTargets []string
+	var immediateTargets []string
+	var persistentQueueTargets []string
 	prioritizeTargets := map[string]bool{}
 	for _, targetID := range routing.TargetAgentIDs {
 		if e.isAgentActive(in.TopicID, targetID) {
-			ok, steerErr := e.trySteerActive(in.TopicID, targetID, steerPayload, userMsg.ID, steerMeta, rtAttachments...)
-			if ok {
-				steeredIDs = append(steeredIDs, targetID)
+			switch delivery {
+			case DeliveryInterrupt:
+				if e.interruptSlotForReplace(in.TopicID, targetID) {
+					interruptedIDs = append(interruptedIDs, targetID)
+					prioritizeTargets[targetID] = true
+				}
+				immediateTargets = append(immediateTargets, targetID)
 				continue
-			}
-			shouldInterrupt := errors.Is(steerErr, runtime.ErrSteerUnsupported) ||
-				(errors.Is(steerErr, runtime.ErrSteerClosed) && !runtime.AdapterSupportsSteer(agentAdapters[targetID]) && e.isAgentActive(in.TopicID, targetID))
-			if shouldInterrupt && e.interruptSlotForReplace(in.TopicID, targetID) {
-				interruptedIDs = append(interruptedIDs, targetID)
-				prioritizeTargets[targetID] = true
+			case DeliverySteer:
+				// Explicit steer never silently escalates to a destructive interrupt;
+				// unsupported adapters fall back cleanly into the visible persistent queue.
+				if ok, _ := e.trySteerActive(in.TopicID, targetID, steerPayload, userMsg.ID, steerMeta, rtAttachments...); ok {
+					steeredIDs = append(steeredIDs, targetID)
+					continue
+				}
+				persistentQueueTargets = append(persistentQueueTargets, targetID)
+				continue
+			default: // DeliveryAuto
+				ok, steerErr := e.trySteerActive(in.TopicID, targetID, steerPayload, userMsg.ID, steerMeta, rtAttachments...)
+				if ok {
+					steeredIDs = append(steeredIDs, targetID)
+					continue
+				}
+				shouldInterrupt := errors.Is(steerErr, runtime.ErrSteerUnsupported) ||
+					(errors.Is(steerErr, runtime.ErrSteerClosed) && !runtime.AdapterSupportsSteer(agentAdapters[targetID]) && e.isAgentActive(in.TopicID, targetID))
+				if shouldInterrupt && e.interruptSlotForReplace(in.TopicID, targetID) {
+					interruptedIDs = append(interruptedIDs, targetID)
+					prioritizeTargets[targetID] = true
+				}
 			}
 		}
-		queuedTargets = append(queuedTargets, targetID)
+		immediateTargets = append(immediateTargets, targetID)
 	}
 
-	if len(steeredIDs) > 0 || len(interruptedIDs) > 0 {
+	if len(steeredIDs) > 0 || len(interruptedIDs) > 0 || len(persistentQueueTargets) > 0 {
 		routing.SteeredAgentIDs = steeredIDs
 		routing.InterruptedAgentIDs = interruptedIDs
 		formatNames := func(ids []string) string {
@@ -735,17 +812,44 @@ func (e *Engine) PostUserMessage(ctx context.Context, in PostInput) (PostResult,
 		if len(interruptedIDs) > 0 {
 			noteParts = append(noteParts, fmt.Sprintf("已打断 %s 当前回合并转入新消息", formatNames(interruptedIDs)))
 		}
+		if len(persistentQueueTargets) > 0 {
+			noteParts = append(noteParts, fmt.Sprintf("%s 不支持回合中引导，已自动排入队列", formatNames(persistentQueueTargets)))
+		}
 		userMsg.RoutingNote = strings.Join(noteParts, "；")
 		_ = e.store.UpdateMessage(context.Background(), userMsg)
 		e.broker.Publish(in.TopicID, SSEEvent{Type: "message_done", Data: userMsg})
 	}
 
-	if len(queuedTargets) > 0 {
-		if err := e.dispatchTargetsWithPriority(in.TopicID, queuedTargets, routing.Mode, userMsg, routing.Critique, "", routingNote, 0, "", prioritizeTargets); err != nil {
+	var queuedEntry *store.QueueEntry
+	if len(persistentQueueTargets) > 0 {
+		if entry, enqErr := e.enqueuePersistentEntry(ctx, store.QueueEntry{
+			TopicID:         in.TopicID,
+			SourceType:      store.QueueSourceUser,
+			SourceMessageID: userMsg.ID,
+			SenderName:      strings.TrimSpace(in.SenderName),
+			Content:         content,
+			Attachments:     in.Attachments,
+			PendingTargets:  persistentQueueTargets,
+			Mode:            string(routing.Mode),
+			Critique:        routing.Critique,
+			Priority:        0,
+		}); enqErr == nil {
+			queuedEntry = &entry
+		}
+	}
+
+	if len(immediateTargets) > 0 {
+		if err := e.dispatchTargetsWithPriority(in.TopicID, immediateTargets, routing.Mode, userMsg, routing.Critique, "", routingNote, 0, "", prioritizeTargets); err != nil {
 			return PostResult{}, err
 		}
 	}
-	return PostResult{Message: userMsg, Routing: routing}, nil
+	res := PostResult{Message: userMsg, Routing: routing, QueuedEntry: queuedEntry}
+	if queuedEntry != nil {
+		if snap, err := e.buildQueueSnapshot(ctx, in.TopicID); err == nil {
+			res.Queue = &snap
+		}
+	}
+	return res, nil
 }
 
 // SendPeerDM delivers a private agent-to-agent message inside the topic's DM channel,
@@ -1271,6 +1375,11 @@ func (e *Engine) cancelSlots(topicID, agentID string) {
 func (e *Engine) Cancel(topicID, agentID string) {
 	e.cancelSlots(topicID, agentID)
 	e.cancelRemote(topicID, agentID)
+	if agentID == "" {
+		_, _, _ = e.store.ClearTopicQueue(context.Background(), topicID)
+		_, _ = e.store.SetTopicQueuePaused(context.Background(), topicID, false, "")
+		e.publishQueueUpdated(topicID)
+	}
 	if tp, err := e.store.GetTopic(context.Background(), topicID); err == nil {
 		if tp.Archived {
 			return
@@ -1336,6 +1445,9 @@ func (e *Engine) ArchiveTopic(ctx context.Context, topicID string) (store.Topic,
 		return store.Topic{}, err
 	}
 	e.cancelSlots(topicID, "")
+	_, _, _ = e.store.ClearTopicQueue(ctx, topicID)
+	_, _ = e.store.SetTopicQueuePaused(ctx, topicID, false, "")
+	e.publishQueueUpdated(topicID)
 	e.CancelEndlessTimer(topicID)
 	tp, err := e.store.MarkTopicRead(ctx, topicID, 0)
 	if err != nil {
@@ -1561,6 +1673,9 @@ func (e *Engine) drainSlot(key slotKey, s *agentSlot) {
 			}
 			if onDrained != nil {
 				onDrained(key.topicID, key.agentID, lastMsgID)
+			}
+			if !skipSettle {
+				e.tryDrainTopic(key.topicID)
 			}
 			return
 		}
@@ -2747,6 +2862,26 @@ func (e *Engine) handlePostCompletion(topicID string, speaker store.Agent, reply
 				}
 			}
 			applog.Info("engine", "handoff", "topic", applog.ShortID(topicID), "from", speaker.ID, "to", reply.Action.Targets[0], "mode", "handoff", "hop", reply.HopDepth+1)
+			handoffTarget := reply.Action.Targets[0]
+			qs, qErr := e.store.GetTopicQueueState(context.Background(), topicID)
+			if e.isAgentActive(topicID, handoffTarget) || (qErr == nil && qs.Paused) {
+				summary := strings.TrimSpace(reply.Action.Goal)
+				if summary == "" {
+					summary = summarizeSteerPreview(reply.Content, nil)
+				}
+				_, _ = e.enqueuePersistentEntry(context.Background(), store.QueueEntry{
+					TopicID:         topicID,
+					SourceType:      store.QueueSourceHandoff,
+					SourceMessageID: reply.ID,
+					SenderName:      speaker.DisplayName,
+					Content:         summary,
+					PendingTargets:  []string{handoffTarget},
+					Mode:            string(ModeExecute),
+					HandoffGoal:     reply.Action.Goal,
+					HopDepth:        reply.HopDepth + 1,
+				})
+				return
+			}
 			_ = e.dispatchTargets(topicID, reply.Action.Targets[:1], ModeExecute, reply, false, reply.Action.Goal, "", reply.HopDepth+1, "")
 			return
 		case "parallel":

@@ -16,11 +16,13 @@ import {
   STATUS_META,
   isAgentReady,
   type Agent,
+  type DeliveryMode,
   type DetectedHarness,
   type Message,
   type Project,
   type ProjectWorktrees,
   type Topic,
+  type TopicQueueSnapshot,
   type Work,
 } from "../lib/api";
 import { updateTopicDraft } from "../lib/draftStore";
@@ -82,6 +84,8 @@ interface ChatPaneProps {
   agents: Agent[];
   harnesses?: DetectedHarness[];
   activeAgents: string[];
+  queue?: TopicQueueSnapshot | null;
+  onQueueChange?: (next: TopicQueueSnapshot) => void;
   sceneOpen: boolean;
   centerTabs: TopicCenterTabs;
   onSelectCenterTab: (tabId: string) => void;
@@ -98,9 +102,9 @@ interface ChatPaneProps {
   onToggleEndless?: (enabled: boolean) => Promise<void>;
   onSaveEndlessGoal?: (goal: string) => Promise<void>;
   onSetAgentEfforts?: (agentEfforts: Record<string, string>) => Promise<void>;
-  onSend: (content: string, attachmentIds: string[]) => Promise<void>;
+  onSend: (content: string, attachmentIds: string[], delivery?: DeliveryMode) => Promise<void>;
   onResolveDecision: (msgId: string, option: string) => Promise<void>;
-  onCancel: () => Promise<void>;
+  onCancel: (keepQueue?: boolean) => Promise<void>;
   onDismissStatus: () => Promise<void>;
   onUnarchiveTopic?: () => Promise<void>;
   onDeleteTopicPermanently?: () => Promise<void>;
@@ -205,6 +209,8 @@ export function ChatPane({
   agents,
   harnesses = [],
   activeAgents,
+  queue = null,
+  onQueueChange,
   sceneOpen,
   centerTabs,
   onSelectCenterTab,
@@ -436,7 +442,7 @@ export function ChatPane({
   }, []);
 
   const handleSendWithScroll = useCallback(
-    async (content: string, attachmentIds: string[]) => {
+    async (content: string, attachmentIds: string[], delivery?: DeliveryMode) => {
       const tid = topicIdRef.current;
       pendingAnchorRef.current = null;
       isPinnedBottomRef.current = true;
@@ -448,7 +454,7 @@ export function ChatPane({
         { atBottom: true, scrollTop: timelineRef.current?.scrollHeight ?? 0 },
         true,
       );
-      await callbacksRef.current.onSend(content, attachmentIds);
+      await callbacksRef.current.onSend(content, attachmentIds, delivery);
     },
     [pinToBottomInstant],
   );
@@ -1647,6 +1653,8 @@ export function ChatPane({
           onChangeAgentEfforts={onSetAgentEfforts}
           activeAgents={activeAgents}
           endlessMode={Boolean(topic.endlessMode && topic.status === "working")}
+          queue={queue}
+          onQueueChange={onQueueChange}
           onSend={handleSendWithScroll}
           onCancel={onCancel}
           notice={dropNotice}

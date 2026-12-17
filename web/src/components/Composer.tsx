@@ -1,12 +1,13 @@
 import {
   ArrowUp,
+  ChevronDown,
   FileCode2,
   FileText,
   Hash,
   Loader2,
   Maximize2,
   Paperclip,
-  Pause,
+  Square,
   X,
 } from "lucide-react";
 import {
@@ -24,9 +25,12 @@ import {
   api,
   isAgentReady,
   type Agent,
+  type Attachment,
+  type DeliveryMode,
   type DetectedHarness,
   type RoutingDecision,
   type TopicFileSearchHit,
+  type TopicQueueSnapshot,
 } from "../lib/api";
 import {
   EMPTY_DRAFT,
@@ -52,6 +56,7 @@ import { AVATAR_SIZE, AgentAvatar, formatHarnessModel } from "./AgentAvatar";
 import { RichComposerInput, type RichComposerHandle } from "./RichComposerInput";
 import { ImageLightbox } from "./markdown/FilePreviewModal";
 import { MemberMentionPicker } from "./MemberMentionPicker";
+import { QueueDrawerPill } from "./QueueDrawerPill";
 import { TopicEffortPicker } from "./TopicEffortPicker";
 import "./Composer.css";
 
@@ -152,13 +157,20 @@ interface ComposerProps {
   onChangeAgentEfforts?: (next: Record<string, string>) => void | Promise<void>;
   activeAgents?: string[];
   endlessMode?: boolean;
-  onSend: (content: string, attachmentIds: string[]) => Promise<void>;
-  onCancel?: () => Promise<void>;
+  queue?: TopicQueueSnapshot | null;
+  onQueueChange?: (next: TopicQueueSnapshot) => void;
+  onSend: (content: string, attachmentIds: string[], delivery?: DeliveryMode) => Promise<void>;
+  onCancel?: (keepQueue?: boolean) => Promise<void>;
   leftSlot?: ReactNode;
   autoFocus?: boolean;
   notice?: string;
   onClearNotice?: () => void;
 }
+
+const isMacPlatform =
+  typeof navigator !== "undefined" &&
+  /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
+const steerShortcutLabel = isMacPlatform ? "⌘↵" : "Ctrl+↵";
 
 export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
   {
@@ -174,6 +186,8 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     onChangeAgentEfforts,
     activeAgents = [],
     endlessMode = false,
+    queue = null,
+    onQueueChange,
     onSend,
     onCancel,
     leftSlot,
@@ -195,6 +209,70 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   const [fileHits, setFileHits] = useState<TopicFileSearchHit[]>([]);
   const [lightboxImg, setLightboxImg] = useState<{ src: string; alt?: string } | null>(null);
   const [remoteRoutingPreview, setRemoteRoutingPreview] = useState<RoutingDecision | null>(null);
+  const [splitMenuOpen, setSplitMenuOpen] = useState(false);
+  const [queueNotice, setQueueNotice] = useState("");
+  const splitMenuRef = useRef<HTMLDivElement>(null);
+  const queueNoticeTimerRef = useRef<number | null>(null);
+
+  const showQueueNotice = useCallback((msg: string) => {
+    setQueueNotice(msg);
+    if (queueNoticeTimerRef.current !== null) {
+      window.clearTimeout(queueNoticeTimerRef.current);
+    }
+    queueNoticeTimerRef.current = window.setTimeout(() => {
+      setQueueNotice("");
+      queueNoticeTimerRef.current = null;
+    }, 2600);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (queueNoticeTimerRef.current !== null) {
+        window.clearTimeout(queueNoticeTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!splitMenuOpen) return;
+    const onDocDown = (e: MouseEvent) => {
+      if (splitMenuRef.current && !splitMenuRef.current.contains(e.target as Node)) {
+        setSplitMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setSplitMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onDocDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDocDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [splitMenuOpen]);
+
+  const handleRecallDraft = useCallback(
+    (recalled: { content: string; attachments?: Attachment[] }) => {
+      const restoredAtts: DraftAttachment[] = (recalled.attachments ?? []).map((att) => ({
+        localId: makeLocalId(),
+        name: att.name,
+        size: att.size,
+        mimeType: att.mimeType,
+        isImage: Boolean(att.isImage),
+        isText: Boolean(att.isText),
+        lines: att.lines,
+        status: "ready",
+        previewUrl: att.isImage ? att.url : undefined,
+        server: att,
+      }));
+      onDraftChange((prev) => ({
+        text: prev.text ? `${prev.text}\n${recalled.content}` : recalled.content,
+        attachments: [...prev.attachments, ...restoredAtts],
+      }));
+      window.setTimeout(() => editorRef.current?.focus(), 0);
+    },
+    [onDraftChange],
+  );
 
   const previewSeqRef = useRef(0);
   const lastPreviewTopicRef = useRef<string | undefined>(undefined);
@@ -850,16 +928,24 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     !hasErrorAttachment &&
     (draft.text.trim().length > 0 || readyAttachments.length > 0);
 
-  const handleSubmit = async () => {
+  const queueAwareBusy = variant === "chat" && (activeAgents.length > 0 || Boolean(queue?.paused));
+
+  const handleSubmit = async (explicitDelivery?: DeliveryMode) => {
     if (!canSend) return;
     const trimmed = draft.text.trim();
     const attIds = readyAttachments.map((a) => a.server!.id);
+    const delivery: DeliveryMode | undefined =
+      explicitDelivery ?? (queueAwareBusy ? "queue" : undefined);
+    setSplitMenuOpen(false);
     setSending(true);
     setSendError("");
     try {
-      await onSend(trimmed, attIds);
+      await onSend(trimmed, attIds, delivery);
       // Clear draft only after server confirms success so failed sends never lose content.
       onDraftChange({ text: "", attachments: [] });
+      if (delivery === "queue") {
+        showQueueNotice("已排入队列，不打断当前回合");
+      }
     } catch (e) {
       setSendError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -872,15 +958,15 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
       ? sending
         ? "创建中…"
         : "发送"
-      : activeAgents.length > 0
-        ? "实时插话"
+      : queueAwareBusy
+        ? "排入队列"
         : "发送";
 
   const placeholder =
     variant === "draft"
       ? styleCopy.composerDraftPlaceholder
-      : activeAgents.length > 0
-        ? styleCopy.composerWorkingPlaceholder
+      : queueAwareBusy
+        ? `回车默认排入队列（不打断当前回合），${steerShortcutLabel} 立即引导…`
         : hasProjects
           ? styleCopy.composerProjectPlaceholder
           : styleCopy.composerDefaultPlaceholder;
@@ -1134,6 +1220,11 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
             if (triggerKey) setDismissedKey(triggerKey);
             return;
           }
+          if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && variant === "chat" && activeAgents.length > 0) {
+            e.preventDefault();
+            void handleSubmit("steer");
+            return;
+          }
           if (e.key === "Enter" && !e.shiftKey) {
             e.preventDefault();
             void handleSubmit();
@@ -1183,45 +1274,124 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
           >
             <Paperclip size={14} />
           </button>
+          {variant === "chat" && topicId && onQueueChange && (
+            <QueueDrawerPill
+              topicId={topicId}
+              queue={queue}
+              agents={agents}
+              activeAgents={activeAgents}
+              onQueueChange={onQueueChange}
+              onRecallDraft={handleRecallDraft}
+              onNotice={showQueueNotice}
+            />
+          )}
         </div>
 
         <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
           {variant === "chat" && (activeAgents.length > 0 || endlessMode) && onCancel && (
             <button
               type="button"
-              className="btn danger btn-icon"
-              onClick={() => void onCancel()}
-              title={endlessMode ? "停止并关闭无穷模式" : `停止 (${activeAgents.length})`}
-              aria-label={endlessMode ? "停止并关闭无穷模式" : `停止 (${activeAgents.length})`}
+              className="composer-stop-btn"
+              onClick={() => void onCancel(true)}
+              title={
+                endlessMode
+                  ? "停止并关闭无穷模式（保留待发队列）"
+                  : `仅停止当前运行回合 (${activeAgents.length})，保留待发队列`
+              }
+              aria-label={endlessMode ? "停止并关闭无穷模式" : `停当前 (${activeAgents.length})`}
             >
-              <Pause size={14} fill="currentColor" strokeWidth={0} />
+              <Square size={10.5} fill="currentColor" strokeWidth={0} />
+              <span>停当前</span>
             </button>
           )}
-          <button
-            type="button"
-            className="btn primary btn-icon"
-            disabled={!canSend}
-            onClick={() => void handleSubmit()}
-            title={hasUploading ? "附件上传中…" : sendLabel}
-            aria-label={hasUploading ? "附件上传中…" : sendLabel}
-          >
-            {sending || hasUploading ? (
-              <Loader2 size={14} className="spin" />
-            ) : (
-              <ArrowUp size={15} strokeWidth={2.2} />
-            )}
-          </button>
+          {queueAwareBusy ? (
+            <div ref={splitMenuRef} className="split-send-wrap">
+              <button
+                type="button"
+                className="split-send-main"
+                disabled={!canSend}
+                onClick={() => void handleSubmit("queue")}
+                title={hasUploading ? "附件上传中…" : "回车默认排入队列，不打断当前回合"}
+              >
+                {sending || hasUploading ? (
+                  <Loader2 size={13.5} className="spin" />
+                ) : (
+                  <>
+                    <span>排入队列</span>
+                    <span className="split-send-kbd">↵</span>
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                className="split-send-caret"
+                disabled={!canSend}
+                aria-label="选择发送方式"
+                aria-expanded={splitMenuOpen}
+                onClick={() => setSplitMenuOpen((v) => !v)}
+              >
+                <ChevronDown size={13} />
+              </button>
+              {splitMenuOpen && (
+                <div className="split-send-menu" role="menu">
+                  <button
+                    type="button"
+                    className="split-send-item"
+                    role="menuitem"
+                    onClick={() => void handleSubmit("queue")}
+                  >
+                    <strong>排入队列（默认 ↵）</strong>
+                    <span>等当前回合结束后自动执行</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="split-send-item"
+                    role="menuitem"
+                    onClick={() => void handleSubmit("steer")}
+                  >
+                    <strong>立即引导当前回合（{steerShortcutLabel}）</strong>
+                    <span>不打断手头工作，实时注入补充要求</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="split-send-item"
+                    role="menuitem"
+                    onClick={() => void handleSubmit("interrupt")}
+                  >
+                    <strong>打断当前回合并立刻做</strong>
+                    <span>终止正在跑的回合，马上切换处理这条</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          ) : (
+            <button
+              type="button"
+              className="btn primary btn-icon"
+              disabled={!canSend}
+              onClick={() => void handleSubmit()}
+              title={hasUploading ? "附件上传中…" : sendLabel}
+              aria-label={hasUploading ? "附件上传中…" : sendLabel}
+            >
+              {sending || hasUploading ? (
+                <Loader2 size={14} className="spin" />
+              ) : (
+                <ArrowUp size={15} strokeWidth={2.2} />
+              )}
+            </button>
+          )}
         </div>
       </div>
 
-      {(sendError || notice) && (
+      {(sendError || notice || queueNotice) && (
         <div className="composer-feedback">
-          <span>{sendError || notice}</span>
+          <span>{sendError || notice || queueNotice}</span>
           <button
             type="button"
             className="composer-feedback-close"
             onClick={() => {
               setSendError("");
+              setQueueNotice("");
               onClearNotice?.();
             }}
           >

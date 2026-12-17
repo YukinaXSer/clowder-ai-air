@@ -382,6 +382,12 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/topics/{id}/dismiss", s.handleDismissNeedsReply)
 	s.mux.HandleFunc("POST /api/v1/topics/{id}/decisions/{msgId}/resolve", s.handleResolveDecision)
 	s.mux.HandleFunc("POST /api/v1/topics/{id}/routing/preview", s.handlePreviewRouting)
+	s.mux.HandleFunc("GET /api/v1/topics/{id}/queue", s.handleGetTopicQueue)
+	s.mux.HandleFunc("PATCH /api/v1/topics/{id}/queue/order", s.handleReorderTopicQueue)
+	s.mux.HandleFunc("PATCH /api/v1/topics/{id}/queue/pause", s.handleSetTopicQueuePaused)
+	s.mux.HandleFunc("DELETE /api/v1/topics/{id}/queue", s.handleClearTopicQueue)
+	s.mux.HandleFunc("DELETE /api/v1/topics/{id}/queue/{entryId}", s.handleDeleteTopicQueueEntry)
+	s.mux.HandleFunc("POST /api/v1/topics/{id}/queue/{entryId}/dispatch", s.handleDispatchTopicQueueEntry)
 	s.mux.HandleFunc("POST /api/v1/topics/{id}/cancel", s.handleCancel)
 	s.mux.HandleFunc("POST /api/v1/topics/{id}/retry", s.handleRetryAgent)
 	s.mux.HandleFunc("GET /api/v1/topics/{id}/events", s.handleTopicEvents)
@@ -1435,18 +1441,21 @@ func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.engine.HydrateStreamingMessages(topicID, msgs)
+	queueSnap, _ := s.engine.GetTopicQueue(r.Context(), topicID)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"messages":     msgs,
 		"activeAgents": s.engine.ActiveAgents(topicID),
+		"queue":        queueSnap,
 	})
 }
 
 func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 	topicID := r.PathValue("id")
 	var body struct {
-		SenderName    string   `json:"senderName"`
-		Content       string   `json:"content"`
-		AttachmentIDs []string `json:"attachmentIds"`
+		SenderName    string              `json:"senderName"`
+		Content       string              `json:"content"`
+		AttachmentIDs []string            `json:"attachmentIds"`
+		Delivery      engine.DeliveryMode `json:"delivery"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
@@ -1474,6 +1483,7 @@ func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 		SenderName:  body.SenderName,
 		Content:     body.Content,
 		Attachments: attachments,
+		Delivery:    body.Delivery,
 	})
 	if errors.Is(err, store.ErrNotFound) {
 		writeErr(w, http.StatusNotFound, err)
@@ -1721,11 +1731,17 @@ func (s *Server) handlePreviewRouting(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
 	topicID := r.PathValue("id")
 	var body struct {
-		AgentID string `json:"agentId"`
+		AgentID   string `json:"agentId"`
+		KeepQueue bool   `json:"keepQueue"`
 	}
 	_ = decodeJSON(r, &body)
-	s.engine.Cancel(topicID, body.AgentID)
-	writeJSON(w, http.StatusOK, map[string]any{"canceled": true})
+	if body.KeepQueue {
+		s.engine.CancelRunningKeepQueue(topicID, body.AgentID)
+	} else {
+		s.engine.Cancel(topicID, body.AgentID)
+	}
+	queueSnap, _ := s.engine.GetTopicQueue(r.Context(), topicID)
+	writeJSON(w, http.StatusOK, map[string]any{"canceled": true, "queue": queueSnap})
 }
 
 func (s *Server) handleTopicEvents(w http.ResponseWriter, r *http.Request) {

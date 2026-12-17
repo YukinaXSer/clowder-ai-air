@@ -241,8 +241,58 @@ type Topic struct {
 	Archived            bool        `json:"archived"`
 	ArchivedAt        *time.Time  `json:"archivedAt,omitempty"`
 	DMCountUsed       int         `json:"dmCountUsed"`
+	QueuePaused       bool        `json:"queuePaused,omitempty"`
+	QueuePauseReason  string      `json:"queuePauseReason,omitempty"`
+	QueueRevision     int64       `json:"queueRevision,omitempty"`
 	CreatedAt         time.Time   `json:"createdAt"`
 	UpdatedAt         time.Time   `json:"updatedAt"`
+}
+
+type QueueSourceType string
+
+const (
+	QueueSourceUser     QueueSourceType = "user"
+	QueueSourceEvent    QueueSourceType = "event"
+	QueueSourceSchedule QueueSourceType = "schedule"
+	QueueSourceHandoff  QueueSourceType = "handoff"
+	QueueSourceSystem   QueueSourceType = "system"
+)
+
+// QueueEntry represents one pending (not-yet-dispatched) delivery intent in SQLite.
+// Once all PendingTargets have been dispatched to active slots, the row is deleted.
+type QueueEntry struct {
+	ID              string          `json:"id"`
+	TopicID         string          `json:"topicId"`
+	SourceType      QueueSourceType `json:"sourceType"`
+	SourceMessageID string          `json:"sourceMessageId,omitempty"`
+	SenderName      string          `json:"senderName,omitempty"`
+	Content         string          `json:"content"`
+	Attachments     []Attachment    `json:"attachments,omitempty"`
+	PendingTargets  []string        `json:"pendingTargets"`
+	Mode            string          `json:"mode,omitempty"`
+	Critique        bool            `json:"critique,omitempty"`
+	HandoffGoal     string          `json:"handoffGoal,omitempty"`
+	RoutingNote     string          `json:"routingNote,omitempty"`
+	HopDepth        int             `json:"hopDepth,omitempty"`
+	ThenNotify      string          `json:"thenNotify,omitempty"`
+	Priority        int             `json:"priority"` // 0 = normal, 1 = urgent
+	ManualPosition  *int            `json:"manualPosition,omitempty"`
+	CreatedAt       time.Time       `json:"createdAt"`
+}
+
+// CanRecall reports whether the entry has not yet been materialized into the public
+// message timeline and can therefore be cleanly recalled back into the composer.
+func (e QueueEntry) CanRecall() bool {
+	return e.SourceType == QueueSourceUser && e.SourceMessageID == ""
+}
+
+// TopicQueueState is the authoritative snapshot of a topic's pending queue.
+type TopicQueueState struct {
+	TopicID     string       `json:"topicId"`
+	Revision    int64        `json:"revision"`
+	Paused      bool         `json:"paused"`
+	PauseReason string       `json:"pauseReason,omitempty"`
+	Items       []QueueEntry `json:"items"`
 }
 
 type ToolImage struct {

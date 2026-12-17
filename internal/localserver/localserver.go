@@ -367,6 +367,11 @@ func Start(ctx context.Context, opts Options) (*Instance, error) {
 		if bridges := taken.Meta.AllBridges(); len(bridges) > 0 {
 			eng.AttachUpstreams(bridgeCtx, bridges)
 		}
+		eng.ResumePersistedQueues(ctx)
+	} else {
+		if pausedIDs := eng.PausePendingQueuesOnStartup(ctx); len(pausedIDs) > 0 {
+			log.Printf("paused leftover pending queue(s) on %d topic(s) after restart", len(pausedIDs))
+		}
 	}
 
 	srv := server.New(st, eng, reg)

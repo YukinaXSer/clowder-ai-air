@@ -1174,17 +1174,24 @@ export const api = {
 
   // Messages, Decisions & Routing
   listMessages: (topicId: string) =>
-    req<{ messages: Message[]; activeAgents: string[] }>(
+    req<{ messages: Message[]; activeAgents: string[]; queue?: TopicQueueSnapshot }>(
       `/api/v1/topics/${encodeURIComponent(topicId)}/messages`,
     ),
   postMessage: (
     topicId: string,
     content: string,
-    opts?: string | { senderName?: string; attachmentIds?: string[] },
+    opts?: string | { senderName?: string; attachmentIds?: string[]; delivery?: DeliveryMode },
   ) => {
     const senderName = typeof opts === "string" ? opts : opts?.senderName ?? "";
     const attachmentIds = typeof opts === "string" ? undefined : opts?.attachmentIds;
-    return req<{ message: Message; routing: RoutingDecision }>(
+    const delivery = typeof opts === "string" ? undefined : opts?.delivery;
+    return req<{
+      message: Message;
+      routing: RoutingDecision;
+      queued?: boolean;
+      queuedEntry?: QueueEntry;
+      queue?: TopicQueueSnapshot;
+    }>(
       `/api/v1/topics/${encodeURIComponent(topicId)}/messages`,
       {
         method: "POST",
@@ -1192,6 +1199,7 @@ export const api = {
           content,
           senderName,
           ...(attachmentIds && attachmentIds.length > 0 ? { attachmentIds } : {}),
+          ...(delivery ? { delivery } : {}),
         }),
       },
     );
@@ -1240,11 +1248,55 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ content }),
     }),
-  cancelTopic: (topicId: string, agentId?: string) =>
-    req<{ canceled: boolean }>(`/api/v1/topics/${encodeURIComponent(topicId)}/cancel`, {
-      method: "POST",
-      body: JSON.stringify({ agentId: agentId ?? "" }),
+  cancelTopic: (
+    topicId: string,
+    opts?: string | { agentId?: string; keepQueue?: boolean },
+  ) => {
+    const agentId = typeof opts === "string" ? opts : opts?.agentId ?? "";
+    const keepQueue = typeof opts === "string" ? false : Boolean(opts?.keepQueue);
+    return req<{ canceled: boolean; queue?: TopicQueueSnapshot }>(
+      `/api/v1/topics/${encodeURIComponent(topicId)}/cancel`,
+      {
+        method: "POST",
+        body: JSON.stringify({ agentId, keepQueue }),
+      },
+    );
+  },
+
+  // Persistent Topic Queue Control
+  getTopicQueue: (topicId: string) =>
+    req<TopicQueueSnapshot>(`/api/v1/topics/${encodeURIComponent(topicId)}/queue`),
+  reorderTopicQueue: (topicId: string, expectedRevision: number, orderedIds: string[]) =>
+    req<TopicQueueSnapshot>(`/api/v1/topics/${encodeURIComponent(topicId)}/queue/order`, {
+      method: "PATCH",
+      body: JSON.stringify({ expectedRevision, orderedIds }),
     }),
+  setTopicQueuePaused: (topicId: string, paused: boolean, reason = "") =>
+    req<TopicQueueSnapshot>(`/api/v1/topics/${encodeURIComponent(topicId)}/queue/pause`, {
+      method: "PATCH",
+      body: JSON.stringify({ paused, reason }),
+    }),
+  clearTopicQueue: (topicId: string) =>
+    req<TopicQueueSnapshot>(`/api/v1/topics/${encodeURIComponent(topicId)}/queue`, {
+      method: "DELETE",
+    }),
+  deleteTopicQueueEntry: (topicId: string, entryId: string, recall = false) =>
+    req<DeleteQueueResult>(
+      `/api/v1/topics/${encodeURIComponent(topicId)}/queue/${encodeURIComponent(entryId)}${recall ? "?recall=1" : ""}`,
+      { method: "DELETE" },
+    ),
+  dispatchTopicQueueEntry: (
+    topicId: string,
+    entryId: string,
+    targets: DispatchTargetAction[],
+  ) =>
+    req<DispatchQueueResult>(
+      `/api/v1/topics/${encodeURIComponent(topicId)}/queue/${encodeURIComponent(entryId)}/dispatch`,
+      {
+        method: "POST",
+        body: JSON.stringify({ targets }),
+      },
+    ),
 
   listIngressSources: () =>
     req<{ sources: IngressSource[] }>("/api/v1/ingress/sources").then((r) => r.sources),
@@ -2459,6 +2511,63 @@ export function workVersionRawUrl(workId: string, version: number, download = fa
   return download ? `${base}?download=1` : base;
 }
 
+export type DeliveryMode = "auto" | "queue" | "steer" | "interrupt";
+export type QueueSourceType = "user" | "event" | "schedule" | "handoff" | "system";
+export type DispatchTargetMode = "steer" | "interrupt" | "keep";
+
+export interface QueueEntry {
+  id: string;
+  topicId: string;
+  sourceType: QueueSourceType;
+  sourceMessageId?: string;
+  senderName?: string;
+  content: string;
+  attachments?: Attachment[];
+  pendingTargets: string[];
+  mode?: string;
+  critique?: boolean;
+  handoffGoal?: string;
+  routingNote?: string;
+  hopDepth?: number;
+  thenNotify?: string;
+  priority: number;
+  manualPosition?: number;
+  createdAt: string;
+  canRecall: boolean;
+}
+
+export interface TopicQueueSnapshot {
+  topicId: string;
+  revision: number;
+  paused: boolean;
+  pauseReason?: string;
+  items: QueueEntry[];
+  activeAgentIds: string[];
+  steerableAgents?: Record<string, boolean>;
+}
+
+export interface DispatchTargetAction {
+  agentId: string;
+  mode: DispatchTargetMode;
+}
+
+export interface DispatchQueueResult {
+  queue: TopicQueueSnapshot;
+  message?: Message;
+  steeredAgentIds?: string[];
+  interruptedAgentIds?: string[];
+  startedAgentIds?: string[];
+  skippedAgentIds?: string[];
+}
+
+export interface DeleteQueueResult {
+  queue: TopicQueueSnapshot;
+  recalled?: {
+    content: string;
+    attachments?: Attachment[];
+  };
+}
+
 export interface TopicSSEHandlers {
   onReady?: () => void;
   onMessageCreated?: (m: Message) => void;
@@ -2478,6 +2587,7 @@ export interface TopicSSEHandlers {
   onTopicUpdated?: (t: Topic) => void;
   onTopicDeleted?: (d: { topicId: string }) => void;
   onAgentStatus?: (d: { agentId: string; status: "working" | "idle"; messageId?: string }) => void;
+  onQueueUpdated?: (q: TopicQueueSnapshot) => void;
   onAuthRequired?: (d: AuthRequiredEvent) => void;
   onFSTreeUpdated?: (listing: TreeListing) => void;
   onReconnect?: () => void;
@@ -2528,6 +2638,7 @@ export function subscribeTopicEvents(
     "agent_status",
     h.onAgentStatus,
   );
+  onJson<TopicQueueSnapshot>("queue_updated", h.onQueueUpdated);
   onJson<AuthRequiredEvent>("auth_required", h.onAuthRequired);
   onJson<TreeListing>("fs_tree_updated", h.onFSTreeUpdated);
 

@@ -296,6 +296,28 @@ CREATE TABLE IF NOT EXISTS topic_tags (
 );
 
 CREATE INDEX IF NOT EXISTS idx_topic_tags_path ON topic_tags(tag_path);
+
+CREATE TABLE IF NOT EXISTS queue_entries (
+	id TEXT PRIMARY KEY,
+	topic_id TEXT NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
+	source_type TEXT NOT NULL DEFAULT 'user',
+	source_message_id TEXT NOT NULL DEFAULT '',
+	sender_name TEXT NOT NULL DEFAULT '',
+	content TEXT NOT NULL DEFAULT '',
+	attachments_json TEXT NOT NULL DEFAULT '[]',
+	pending_targets_json TEXT NOT NULL DEFAULT '[]',
+	mode TEXT NOT NULL DEFAULT 'execute',
+	critique INTEGER NOT NULL DEFAULT 0,
+	handoff_goal TEXT NOT NULL DEFAULT '',
+	routing_note TEXT NOT NULL DEFAULT '',
+	hop_depth INTEGER NOT NULL DEFAULT 0,
+	then_notify TEXT NOT NULL DEFAULT '',
+	priority INTEGER NOT NULL DEFAULT 0,
+	manual_position INTEGER,
+	created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_queue_entries_topic ON queue_entries(topic_id, created_at);
 `
 	if _, err := s.db.ExecContext(ctx, schema); err != nil {
 		return fmt.Errorf("migrate schema: %w", err)
@@ -314,6 +336,9 @@ CREATE INDEX IF NOT EXISTS idx_topic_tags_path ON topic_tags(tag_path);
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN endless_goal_source TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN agent_efforts_json TEXT NOT NULL DEFAULT '{}'`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN dm_count_used INTEGER NOT NULL DEFAULT 0`)
+	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN queue_paused INTEGER NOT NULL DEFAULT 0`)
+	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN queue_pause_reason TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN queue_revision INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN needs_reply_note TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN last_read_seq INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE topics ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0`)

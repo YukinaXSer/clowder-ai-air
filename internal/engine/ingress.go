@@ -399,9 +399,39 @@ func (e *Engine) IngestEvent(ctx context.Context, in EventInput) (EventResult, e
 	}
 
 	if len(queuedIDs) > 0 {
-		if err := e.dispatchTargets(tp.ID, queuedIDs, routingMode, eventMsg, false, "", routingNote, 0, ""); err != nil {
-			finalizeReceipt("recorded", false)
-			return EventResult{}, err
+		var idleIDs, busyIDs []string
+		qs, qErr := e.store.GetTopicQueueState(ctx, tp.ID)
+		queuePaused := qErr == nil && qs.Paused
+		for _, id := range queuedIDs {
+			if queuePaused || e.isAgentActive(tp.ID, id) {
+				busyIDs = append(busyIDs, id)
+			} else {
+				idleIDs = append(idleIDs, id)
+			}
+		}
+		if len(busyIDs) > 0 {
+			summary := strings.TrimSpace(eventMsg.Content)
+			if eventMsg.EventMeta != nil && strings.TrimSpace(eventMsg.EventMeta.Title) != "" {
+				summary = fmt.Sprintf("[%s] %s", strings.TrimSpace(eventMsg.EventMeta.EventType), strings.TrimSpace(eventMsg.EventMeta.Title))
+				summary = strings.TrimPrefix(summary, "[] ")
+			}
+			_, _ = e.enqueuePersistentEntry(ctx, store.QueueEntry{
+				TopicID:         tp.ID,
+				SourceType:      store.QueueSourceEvent,
+				SourceMessageID: eventMsg.ID,
+				SenderName:      eventMsg.SenderName,
+				Content:         summary,
+				PendingTargets:  busyIDs,
+				Mode:            string(routingMode),
+				RoutingNote:     routingNote,
+				Priority:        1,
+			})
+		}
+		if len(idleIDs) > 0 {
+			if err := e.dispatchTargets(tp.ID, idleIDs, routingMode, eventMsg, false, "", routingNote, 0, ""); err != nil {
+				finalizeReceipt("recorded", false)
+				return EventResult{}, err
+			}
 		}
 	}
 

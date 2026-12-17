@@ -72,4 +72,4 @@ web/                         # React 19 + Vite + TypeScript + 原生语义 CSS T
 ## 5. 推进与协作真源
 
 - 事项推进唯一真源：小黑笔记项目 **Clowder-L（猫咖）** → `工作台`（首个主线条目 `001`）。
-- 架构决策与红线：仓库 [AGENTS.md](AGENTS.md)（ADR 001–014）。
+- 架构决策与红线：仓库 [AGENTS.md](AGENTS.md)（ADR 001–017）。

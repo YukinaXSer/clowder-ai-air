@@ -202,8 +202,33 @@ func (e *Engine) TriggerSchedule(ctx context.Context, sched store.Schedule, manu
 	e.broker.Publish(tp.ID, SSEEvent{Type: "message_done", Data: schedMsg})
 
 	if len(queuedIDs) > 0 {
-		if err := e.dispatchTargets(tp.ID, queuedIDs, routingMode, schedMsg, false, "", routingNote, 0, ""); err != nil {
-			return tp, schedMsg, err
+		var idleIDs, busyIDs []string
+		qs, qErr := e.store.GetTopicQueueState(ctx, tp.ID)
+		queuePaused := qErr == nil && qs.Paused
+		for _, id := range queuedIDs {
+			if queuePaused || e.isAgentActive(tp.ID, id) {
+				busyIDs = append(busyIDs, id)
+			} else {
+				idleIDs = append(idleIDs, id)
+			}
+		}
+		if len(busyIDs) > 0 {
+			_, _ = e.enqueuePersistentEntry(ctx, store.QueueEntry{
+				TopicID:         tp.ID,
+				SourceType:      store.QueueSourceSchedule,
+				SourceMessageID: schedMsg.ID,
+				SenderName:      "定时任务 · " + name,
+				Content:         fmt.Sprintf("[%s] %s", name, prompt),
+				PendingTargets:  busyIDs,
+				Mode:            string(routingMode),
+				RoutingNote:     routingNote,
+				Priority:        0,
+			})
+		}
+		if len(idleIDs) > 0 {
+			if err := e.dispatchTargets(tp.ID, idleIDs, routingMode, schedMsg, false, "", routingNote, 0, ""); err != nil {
+				return tp, schedMsg, err
+			}
 		}
 	}
 

@@ -46,6 +46,7 @@ import {
   subscribeTopicEvents,
   type Agent,
   type CatCafePreset,
+  type DeliveryMode,
   type DetectedHarness,
   type Message,
   type Project,
@@ -53,6 +54,7 @@ import {
   type PaseoSchedulePreview,
   type Schedule,
   type Topic,
+  type TopicQueueSnapshot,
   type TreeListing,
   type UIStyle,
   type Work,
@@ -187,6 +189,7 @@ export function App() {
     loaded: boolean;
   }>({ topicId: null, items: [], loaded: false });
   const [activeAgents, setActiveAgents] = useState<string[]>([]);
+  const [topicQueue, setTopicQueue] = useState<TopicQueueSnapshot | null>(null);
   const [sceneOpen, setSceneOpen] = useState(false);
   const [refPickerOpen, setRefPickerOpen] = useState(false);
   const [centerTabsByTopic, setCenterTabsByTopic] = useState<Record<string, TopicCenterTabs>>({});
@@ -917,6 +920,7 @@ export function App() {
     if (!activeTopicId) {
       setTopicMessages({ topicId: null, items: [], loaded: false });
       setActiveAgents([]);
+      setTopicQueue(null);
       return;
     }
     const topicId = activeTopicId;
@@ -938,6 +942,7 @@ export function App() {
       return { topicId, items: [], loaded: false };
     });
     setActiveAgents(cachedTopic ? cachedTopic.activeAgents : []);
+    setTopicQueue((prev) => (prev?.topicId === topicId ? prev : null));
 
     const syncMessagesSnapshot = async (): Promise<boolean> => {
       const token = ++syncToken;
@@ -962,6 +967,9 @@ export function App() {
           loaded: true,
         });
         setActiveAgents(msgRes.activeAgents);
+        if (msgRes.queue) {
+          setTopicQueue(msgRes.queue);
+        }
         return true;
       } catch {
         if (activeSync && activeSync.token === token) {
@@ -1089,6 +1097,11 @@ export function App() {
             return Array.from(set);
           });
           scheduleWorktreeRefresh(topicId);
+        },
+        onQueueUpdated: (q) => {
+          if (!cancelled && q.topicId === topicId) {
+            setTopicQueue(q);
+          }
         },
         onAuthRequired: (ev) => {
           if (cancelled || creatingNewTopicRef.current) return;
@@ -1556,6 +1569,8 @@ export function App() {
               agents={agents}
               harnesses={harnesses}
               activeAgents={activeAgents}
+              queue={topicQueue}
+              onQueueChange={(next) => setTopicQueue(next)}
               sceneOpen={sceneOpen}
               centerTabs={centerTabsByTopic[activeTopic.id] ?? EMPTY_TOPIC_TABS}
               onSelectCenterTab={(tabId) => selectCenterTab(activeTopic.id, tabId)}
@@ -1594,15 +1609,24 @@ export function App() {
                 const updated = await api.updateTopic(activeTopic.id, { agentEfforts });
                 updateKnownTopic(updated);
               }}
-              onSend={async (content, attachmentIds) => {
-                await api.postMessage(activeTopic.id, content, { attachmentIds });
+              onSend={async (content, attachmentIds, delivery?: DeliveryMode) => {
+                const res = await api.postMessage(activeTopic.id, content, {
+                  attachmentIds,
+                  delivery,
+                });
+                if (res.queue) {
+                  setTopicQueue(res.queue);
+                }
               }}
               onResolveDecision={async (msgId, option) => {
                 await api.resolveDecision(activeTopic.id, msgId, option);
               }}
-              onCancel={async () => {
+              onCancel={async (keepQueue = false) => {
                 suppressedStopUntilRef.current.set(activeTopic.id, Date.now() + 8000);
-                await api.cancelTopic(activeTopic.id);
+                const res = await api.cancelTopic(activeTopic.id, { keepQueue });
+                if (res.queue) {
+                  setTopicQueue(res.queue);
+                }
               }}
               onDismissStatus={async () => {
                 const updated = await api.dismissNeedsReply(activeTopic.id);
