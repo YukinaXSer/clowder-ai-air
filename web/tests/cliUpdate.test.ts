@@ -5,6 +5,7 @@ import {
   dismissCLIUpdateNotice,
   fetchCLIUpdatesOnce,
   getCLIUpdateState,
+  installOneCLI,
   resetCLIUpdateForTest,
   setCLIAutoCheck,
   upgradeOneCLI,
@@ -108,6 +109,36 @@ test("cliUpdate fetches, dismisses by version signature, and re-surfaces on newe
         { status: 202, headers: { "Content-Type": "application/json" } },
       );
     }
+    if (url.includes("/api/v1/cli-updates/gemini/install") && init?.method === "POST") {
+      return new Response(
+        JSON.stringify({
+          autoCheck: true,
+          checking: false,
+          updatableCount: 0,
+          clis: [
+            {
+              id: "gemini",
+              label: "Gemini CLI",
+              binary: "gemini",
+              installed: false,
+              updateAvailable: false,
+              state: "installing",
+              step: "正在运行 npm…",
+              progress: 20,
+              install: {
+                canInstall: true,
+                method: "npm",
+                methodLabel: "npm",
+                source: "npmjs.org",
+                command: "npm install -g @google/gemini-cli",
+                terminalLabel: "终端",
+              },
+            },
+          ],
+        }),
+        { status: 202, headers: { "Content-Type": "application/json" } },
+      );
+    }
     return new Response("not found", { status: 404 });
   }) as typeof fetch);
 
@@ -141,6 +172,11 @@ test("cliUpdate fetches, dismisses by version signature, and re-surfaces on newe
 
     await setCLIAutoCheck(false);
     assert.equal(getCLIUpdateState().snapshot.autoCheck, false);
+
+    const instRes = await installOneCLI("gemini");
+    assert.equal(instRes.ok, true);
+    assert.equal(getCLIUpdateState().snapshot.clis[0]?.state, "installing");
+    assert.equal(getCLIUpdateState().snapshot.clis[0]?.progress, 20);
   } finally {
     resetCLIUpdateForTest();
     cleanup();

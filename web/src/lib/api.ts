@@ -938,11 +938,26 @@ export interface CLIWorkingTopicRef {
   agentName?: string;
 }
 
+export interface CLIInstallCapability {
+  canInstall: boolean;
+  method?: string;
+  methodLabel?: string;
+  source?: string;
+  command?: string;
+  terminalLabel?: string;
+  url?: string;
+  urlLabel?: string;
+  missingPrereq?: string;
+  prereqUrl?: string;
+  note?: string;
+}
+
 export interface CLIUpdateStatus {
   id: string;
   label: string;
   binary: string;
   color?: string;
+  iconUrl?: string;
   installed: boolean;
   path?: string;
   realPath?: string;
@@ -953,8 +968,10 @@ export interface CLIUpdateStatus {
   viaLabel?: string;
   command?: string;
   installHint?: string;
-  state: "idle" | "updating" | "verifying" | "error";
+  install?: CLIInstallCapability;
+  state: "idle" | "installing" | "updating" | "verifying" | "error";
   step?: string;
+  progress?: number;
   error?: string;
   errorOutput?: string;
   workingTopics?: CLIWorkingTopicRef[];
@@ -1055,6 +1072,11 @@ export const api = {
     req<CLIUpdateSnapshot>("/api/v1/cli-updates/upgrade-all", {
       method: "POST",
       body: JSON.stringify({ force }),
+    }),
+  installCLI: (id: string) =>
+    req<CLIUpdateSnapshot>(`/api/v1/cli-updates/${encodeURIComponent(id)}/install`, {
+      method: "POST",
+      body: JSON.stringify({}),
     }),
 
   // External CLI Plugins

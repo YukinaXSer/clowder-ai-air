@@ -346,6 +346,59 @@ func (s *Server) handleUpgradeOneCLI(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) handleInstallOneCLI(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		writeErr(w, http.StatusBadRequest, errors.New("missing cli id"))
+		return
+	}
+
+	mgr := s.ensureCLIUpdateMgr()
+	snap := mgr.Snapshot(r.Context())
+	var target *cliupdate.CLIStatus
+	for i := range snap.CLIs {
+		if snap.CLIs[i].ID == id {
+			target = &snap.CLIs[i]
+			break
+		}
+	}
+	if target == nil {
+		writeErr(w, http.StatusNotFound, errors.New("未知 CLI "+id))
+		return
+	}
+	if target.Installed {
+		autoCheck, _ := s.cliUpdateAutoCheckEnabled(r.Context())
+		writeJSON(w, http.StatusOK, cliUpdateSnapshotResponse{
+			Snapshot:  snap,
+			AutoCheck: autoCheck,
+		})
+		return
+	}
+	if target.Install != nil && !target.Install.CanInstall {
+		msg := target.Install.Note
+		if target.Install.MissingPrereq != "" {
+			msg = "需要先安装 " + target.Install.MissingPrereq
+		}
+		if strings.TrimSpace(msg) == "" {
+			msg = target.Label + " 暂不支持自动安装，请按官方页面手动安装"
+		}
+		writeErr(w, http.StatusBadRequest, errors.New(msg))
+		return
+	}
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Minute)
+		defer cancel()
+		_, _ = mgr.InstallOne(ctx, id)
+	}()
+
+	autoCheck, _ := s.cliUpdateAutoCheckEnabled(r.Context())
+	writeJSON(w, http.StatusAccepted, cliUpdateSnapshotResponse{
+		Snapshot:  mgr.Snapshot(r.Context()),
+		AutoCheck: autoCheck,
+	})
+}
+
 func (s *Server) handleUpgradeAllCLIs(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Force bool `json:"force"`

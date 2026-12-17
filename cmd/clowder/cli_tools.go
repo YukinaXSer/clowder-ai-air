@@ -72,6 +72,46 @@ func runCLIToolsCommand(args []string, out io.Writer) error {
 		}
 		return nil
 
+	case "install", "add":
+		if len(rest) == 0 {
+			return errors.New("用法: clowder cli install <id>")
+		}
+		targetID := strings.ToLower(strings.TrimSpace(rest[0]))
+		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Minute)
+		defer cancel()
+		if !asJSON {
+			var lastStep string
+			mgr = cliupdate.NewManager(cliupdate.Options{
+				OnChange: func(snap cliupdate.Snapshot) {
+					for _, c := range snap.CLIs {
+						if c.ID == targetID && c.Step != "" && c.Step != lastStep {
+							lastStep = c.Step
+							fmt.Fprintf(out, "  %s: %s\n", c.Label, c.Step)
+						}
+					}
+				},
+			})
+		}
+		after, err := mgr.InstallOne(ctx, targetID)
+		if asJSON {
+			enc := json.NewEncoder(out)
+			enc.SetIndent("", "  ")
+			_ = enc.Encode(after)
+			return err
+		}
+		if err != nil {
+			if after.ErrorOutput != "" {
+				fmt.Fprintf(out, "%s\n", after.ErrorOutput)
+			}
+			return err
+		}
+		ver := after.Version
+		if ver == "" {
+			ver = after.Path
+		}
+		fmt.Fprintf(out, "✓ %s 已安装（%s）\n", after.Label, ver)
+		return nil
+
 	case "update", "upgrade":
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 		defer cancel()
@@ -129,10 +169,11 @@ func runCLIToolsCommand(args []string, out io.Writer) error {
 }
 
 func printCLIToolsHelp(out io.Writer) {
-	fmt.Fprint(out, `clowder cli — 检测本机内置 Agent CLI 版本并一键升级
+	fmt.Fprint(out, `clowder cli — 检测本机内置 Agent CLI 版本并一键安装/升级
 
 用法:
   clowder cli [status] [--json]           检测全部内置 CLI 当前版本、安装来源与最新版本
+  clowder cli install <id> [--json]       自动下载并安装指定 CLI（如 claude / codex / gemini）
   clowder cli update <id> [--json]        按原安装方式升级指定 CLI（如 claude / codex / deepseek）
   clowder cli update --all [--json]       升级全部有新版本的 CLI（不同包管理器并行、同类排队）
 `)

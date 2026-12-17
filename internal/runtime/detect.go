@@ -124,6 +124,15 @@ func ResolveCLIBinary(name string, extraDirs ...string) (string, bool) {
 		if home != "" {
 			preferred = append(preferred, filepath.Join(home, ".kimi", "bin"))
 		}
+	case "devin":
+		if home != "" {
+			preferred = append(preferred, filepath.Join(home, ".local", "share", "devin", "cli", "bin"))
+		}
+		if goruntime.GOOS == "windows" {
+			if localAppData := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); localAppData != "" {
+				preferred = append(preferred, filepath.Join(localAppData, "devin", "cli", "bin"))
+			}
+		}
 	}
 
 	// 1. Official / preferred installer directories first (e.g. ~/.grok/bin beats stray npm grok.cmd).

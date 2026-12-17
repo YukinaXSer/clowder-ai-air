@@ -4,6 +4,8 @@ import {
   Check,
   ChevronDown,
   Copy,
+  Download,
+  ExternalLink,
   RefreshCw,
   X,
 } from "lucide-react";
@@ -13,11 +15,13 @@ import {
   checkCLIUpdatesNow,
   fetchCLIUpdatesOnce,
   getCLIUpdateState,
+  installOneCLI,
   setCLIAutoCheck,
   subscribeCLIUpdateState,
   upgradeAllCLIsNow,
   upgradeOneCLI,
 } from "../lib/cliUpdate";
+import { openExternalLink } from "../lib/externalLink";
 import { AVATAR_SIZE, AgentAvatar, HarnessGlyph } from "./AgentAvatar";
 import "./CLIToolsSettingsTab.css";
 
@@ -44,6 +48,7 @@ export function CLIToolsSettingsTab({
   const [showMissing, setShowMissing] = useState(false);
   const [savingAuto, setSavingAuto] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [installConfirmId, setInstallConfirmId] = useState<string | null>(null);
   const [warnConfirm, setWarnConfirm] = useState<{
     id: string;
     topics: CLIWorkingTopicRef[];
@@ -55,7 +60,10 @@ export function CLIToolsSettingsTab({
   }, []);
 
   const busyCLIs = useMemo(
-    () => clis.filter((c) => c.state === "updating" || c.state === "verifying"),
+    () =>
+      clis.filter(
+        (c) => c.state === "installing" || c.state === "updating" || c.state === "verifying",
+      ),
     [clis],
   );
   const anyBusy = Boolean(snapshot.batch?.running) || busyCLIs.length > 0;
@@ -79,8 +87,20 @@ export function CLIToolsSettingsTab({
 
   const installed = useMemo(() => clis.filter((c) => c.installed), [clis]);
   const missing = useMemo(() => clis.filter((c) => !c.installed), [clis]);
+  const anyMissingActive = useMemo(
+    () => missing.some((c) => c.state === "installing" || c.state === "verifying" || c.state === "error"),
+    [missing],
+  );
+  const isMissingExpanded = showMissing || installed.length === 0 || anyMissingActive;
   const updatable = useMemo(
-    () => installed.filter((c) => c.updateAvailable && c.state !== "updating" && c.state !== "verifying"),
+    () =>
+      installed.filter(
+        (c) =>
+          c.updateAvailable &&
+          c.state !== "installing" &&
+          c.state !== "updating" &&
+          c.state !== "verifying",
+      ),
     [installed],
   );
 
@@ -112,6 +132,12 @@ export function CLIToolsSettingsTab({
     window.setTimeout(() => {
       setCopiedId((cur) => (cur === id ? null : cur));
     }, 1500);
+  };
+
+  const handleInstallOne = async (id: string) => {
+    setInstallConfirmId(null);
+    setShowMissing(true);
+    await installOneCLI(id);
   };
 
   const batch = snapshot.batch;
@@ -508,46 +534,263 @@ export function CLIToolsSettingsTab({
                 <button
                   type="button"
                   className="cli-missing-toggle"
-                  aria-expanded={showMissing}
+                  aria-expanded={isMissingExpanded}
                   onClick={() => setShowMissing((v) => !v)}
                 >
                   <ChevronDown
                     size={12}
-                    className={`cli-missing-chev${showMissing ? " is-open" : ""}`}
+                    className={`cli-missing-chev${isMissingExpanded ? " is-open" : ""}`}
                   />
                   <span>未安装（{missing.length}）</span>
                 </button>
 
-                {showMissing && (
+                {isMissingExpanded && (
                   <div className="cli-inset-group is-missing">
-                    {missing.map((c, idx) => (
-                      <div key={c.id} className="cli-row-wrap">
-                        {idx > 0 && <div className="cli-inset-div" />}
-                        <div className="cli-row">
-                          <span className="cli-icon-box">
-                            <HarnessGlyph adapter={c.id} size={16} />
-                          </span>
-                          <div className="cli-main">
-                            <span className="cli-name">{c.label}</span>
-                            {c.installHint && (
-                              <span className="cli-missing-cmd" title={c.installHint}>
-                                {c.installHint}
-                              </span>
-                            )}
+                    {missing.map((c, idx) => {
+                      const inst = c.install;
+                      const isInstalling = c.state === "installing" || c.state === "verifying";
+                      const isConfirming = installConfirmId === c.id && !isInstalling;
+                      const copyCmd = inst?.command || "";
+                      const terminalLabel = inst?.terminalLabel || "";
+                      const noteText = inst?.note || (!copyCmd ? c.installHint || "" : "");
+                      const pct = typeof c.progress === "number" && c.progress > 0 ? Math.min(100, c.progress) : 0;
+
+                      return (
+                        <div key={c.id} className="cli-row-wrap">
+                          {idx > 0 && <div className="cli-inset-div" />}
+                          <div className="cli-row">
+                            <span className="cli-icon-box">
+                              <HarnessGlyph adapter={c.id} size={16} />
+                            </span>
+                            <div className="cli-main">
+                              <div className="cli-name-line">
+                                <span className="cli-name">{c.label}</span>
+                                {inst?.methodLabel && (
+                                  <span
+                                    className={`cli-via${inst.missingPrereq ? " is-warn" : ""}`}
+                                  >
+                                    {inst.methodLabel}
+                                  </span>
+                                )}
+                              </div>
+
+                              {isInstalling ? (
+                                <div className="cli-install-progress">
+                                  <span className="cli-ver-step">
+                                    {c.step || (c.state === "verifying" ? "校验安装结果…" : "正在安装…")}
+                                  </span>
+                                  <div className="cli-progress-track">
+                                    <div
+                                      className={`cli-progress-fill${pct === 0 ? " is-indeterminate" : ""}`}
+                                      style={pct > 0 ? { width: `${pct}%` } : undefined}
+                                    />
+                                  </div>
+                                </div>
+                              ) : copyCmd ? (
+                                <div className="cli-missing-sub">
+                                  {terminalLabel && (
+                                    <span className="cli-term-tag">{terminalLabel}</span>
+                                  )}
+                                  <span className="cli-missing-cmd" title={copyCmd}>
+                                    {copyCmd}
+                                  </span>
+                                </div>
+                              ) : noteText ? (
+                                <span className="cli-missing-note" title={noteText}>
+                                  {noteText}
+                                </span>
+                              ) : null}
+                            </div>
+
+                            <div className="cli-right">
+                              {isInstalling ? (
+                                <button type="button" className="cli-btn-soft" disabled>
+                                  <RefreshCw size={12} className="cli-spin" />
+                                  <span>{c.state === "verifying" ? "校验中" : "安装中"}</span>
+                                </button>
+                              ) : inst?.canInstall ? (
+                                <>
+                                  {copyCmd && (
+                                    <button
+                                      type="button"
+                                      className="btn ghost btn-sm cli-copy-icon-btn"
+                                      title={
+                                        copiedId === c.id
+                                          ? "已复制安装命令"
+                                          : `复制${terminalLabel ? ` ${terminalLabel} ` : ""}安装命令`
+                                      }
+                                      aria-label={`复制 ${c.label} 安装命令`}
+                                      onClick={() => handleCopy(c.id, copyCmd)}
+                                    >
+                                      {copiedId === c.id ? (
+                                        <Check size={12} />
+                                      ) : (
+                                        <Copy size={12} />
+                                      )}
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    className={isConfirming ? "cli-btn-soft" : "btn primary btn-sm"}
+                                    onClick={() =>
+                                      setInstallConfirmId(isConfirming ? null : c.id)
+                                    }
+                                  >
+                                    <Download size={12} />
+                                    <span>下载安装</span>
+                                  </button>
+                                </>
+                              ) : inst?.missingPrereq ? (
+                                <>
+                                  {copyCmd && (
+                                    <button
+                                      type="button"
+                                      className="btn ghost btn-sm cli-copy-icon-btn"
+                                      title={
+                                        copiedId === c.id
+                                          ? "已复制安装命令"
+                                          : `复制${terminalLabel ? ` ${terminalLabel} ` : ""}命令`
+                                      }
+                                      aria-label={`复制 ${c.label} 命令`}
+                                      onClick={() => handleCopy(c.id, copyCmd)}
+                                    >
+                                      {copiedId === c.id ? (
+                                        <Check size={12} />
+                                      ) : (
+                                        <Copy size={12} />
+                                      )}
+                                    </button>
+                                  )}
+                                  {inst.prereqUrl ? (
+                                    <button
+                                      type="button"
+                                      className="btn btn-sm"
+                                      title={`需先安装 ${inst.missingPrereq}，点击打开官方下载页`}
+                                      onClick={() => void openExternalLink(inst.prereqUrl!)}
+                                    >
+                                      <ExternalLink size={11} />
+                                      <span>安装 {inst.missingPrereq}</span>
+                                    </button>
+                                  ) : (
+                                    <span className="cli-status-muted">
+                                      缺少 {inst.missingPrereq}
+                                    </span>
+                                  )}
+                                </>
+                              ) : (
+                                <>
+                                  {copyCmd && (
+                                    <button
+                                      type="button"
+                                      className="btn btn-sm"
+                                      title={`复制${terminalLabel ? ` ${terminalLabel} ` : ""}命令`}
+                                      onClick={() => handleCopy(c.id, copyCmd)}
+                                    >
+                                      {copiedId === c.id ? (
+                                        <Check size={11} />
+                                      ) : (
+                                        <Copy size={11} />
+                                      )}
+                                      <span>{copiedId === c.id ? "已复制" : "复制命令"}</span>
+                                    </button>
+                                  )}
+                                  {inst?.url ? (
+                                    <button
+                                      type="button"
+                                      className="btn btn-sm"
+                                      title={`打开 ${c.label} 官方下载页`}
+                                      onClick={() => void openExternalLink(inst.url!)}
+                                    >
+                                      <ExternalLink size={11} />
+                                      <span>{inst.urlLabel || "官方下载页"}</span>
+                                    </button>
+                                  ) : !copyCmd ? (
+                                    <span className="cli-status-muted">需手动安装</span>
+                                  ) : null}
+                                </>
+                              )}
+                            </div>
                           </div>
-                          {c.installHint && (
-                            <button
-                              type="button"
-                              className="btn btn-sm"
-                              onClick={() => handleCopy(c.id, c.installHint || "")}
-                            >
-                              <Copy size={11} />
-                              <span>{copiedId === c.id ? "已复制" : "复制命令"}</span>
-                            </button>
+
+                          {isConfirming && inst?.canInstall && (
+                            <div className="cli-confirm-strip" role="region" aria-label="确认安装来源">
+                              <div className="cli-confirm-copy">
+                                <span className="cli-confirm-title">
+                                  通过 {inst.methodLabel || "官方方式"} 安装 {c.label}
+                                  {inst.source ? `（来源：${inst.source}）` : ""}
+                                </span>
+                                {copyCmd && (
+                                  <span className="cli-confirm-cmd" title={copyCmd}>
+                                    {terminalLabel ? `${terminalLabel} · ` : ""}
+                                    {copyCmd}
+                                  </span>
+                                )}
+                              </div>
+                              <span className="cli-warn-actions">
+                                <button
+                                  type="button"
+                                  className="btn btn-sm"
+                                  onClick={() => setInstallConfirmId(null)}
+                                >
+                                  取消
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn primary btn-sm"
+                                  onClick={() => void handleInstallOne(c.id)}
+                                >
+                                  确认安装
+                                </button>
+                              </span>
+                            </div>
+                          )}
+
+                          {c.state === "error" && c.error && (
+                            <div className="cli-err-strip" role="alert">
+                              <div className="cli-err-head">
+                                <span className="cli-err-title">
+                                  <AlertTriangle size={12} />
+                                  <span>{c.error}</span>
+                                </span>
+                                <span className="cli-warn-actions">
+                                  {copyCmd && (
+                                    <button
+                                      type="button"
+                                      className="btn btn-sm"
+                                      onClick={() => handleCopy(c.id, copyCmd)}
+                                    >
+                                      <Copy size={11} />
+                                      <span>{copiedId === c.id ? "已复制" : "复制命令"}</span>
+                                    </button>
+                                  )}
+                                  {inst?.canInstall ? (
+                                    <button
+                                      type="button"
+                                      className="btn primary btn-sm"
+                                      onClick={() => void handleInstallOne(c.id)}
+                                    >
+                                      重试
+                                    </button>
+                                  ) : inst?.url ? (
+                                    <button
+                                      type="button"
+                                      className="btn btn-sm"
+                                      onClick={() => void openExternalLink(inst.url!)}
+                                    >
+                                      <ExternalLink size={11} />
+                                      <span>{inst.urlLabel || "官方下载页"}</span>
+                                    </button>
+                                  ) : null}
+                                </span>
+                              </div>
+                              {c.errorOutput && (
+                                <pre className="cli-err-log">{c.errorOutput}</pre>
+                              )}
+                            </div>
                           )}
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </>

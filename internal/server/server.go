@@ -294,6 +294,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/cli-updates/check", s.handleCheckCLIUpdates)
 	s.mux.HandleFunc("POST /api/v1/cli-updates/upgrade-all", s.handleUpgradeAllCLIs)
 	s.mux.HandleFunc("POST /api/v1/cli-updates/{id}/upgrade", s.handleUpgradeOneCLI)
+	s.mux.HandleFunc("POST /api/v1/cli-updates/{id}/install", s.handleInstallOneCLI)
 	s.mux.HandleFunc("GET /api/v1/harnesses", s.handleListHarnesses)
 	s.mux.HandleFunc("POST /api/v1/harnesses/{id}/login", s.handleStartHarnessLogin)
 	s.mux.HandleFunc("GET /api/v1/harness-logins/{flowId}", s.handleGetHarnessLogin)

@@ -646,14 +646,26 @@ func (p *loadedPlugin) toCLIUpdateSpec() cliupdate.Spec {
 		Binary:           m.Binary.Name,
 		Color:            m.Color,
 		IconURL:          p.iconURL(),
+		InstallURL:       m.Homepage,
 		SkipVersionProbe: m.Binary.SkipVersionProbe,
 		ResolveBinary:    p.resolvePrimaryBinary,
 	}
 	if m.CLIUpdate != nil {
 		cu := m.CLIUpdate
 		sp.InstallHint = cu.InstallHint
+		sp.InstallURL = firstNonEmpty(cu.InstallURL, m.Homepage)
+		sp.InstallNote = cu.InstallNote
+		if cu.InstallScript != nil && (strings.TrimSpace(cu.InstallScript.Unix) != "" || strings.TrimSpace(cu.InstallScript.Windows) != "") {
+			sp.InstallScript = &cliupdate.InstallScript{
+				Unix:          cu.InstallScript.Unix,
+				Windows:       cu.InstallScript.Windows,
+				Source:        cu.InstallScript.Source,
+				EndsWithSetup: cu.InstallScript.EndsWithSetup,
+			}
+		}
 		sp.NPM = append([]string(nil), cu.NPM...)
 		sp.Brew = append([]string(nil), cu.Brew...)
+		sp.BrewCask = cu.BrewCask
 		sp.WinGet = append([]string(nil), cu.WinGet...)
 		sp.PyPI = cu.PyPI
 		sp.Scripts = cu.Scripts

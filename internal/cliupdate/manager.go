@@ -71,14 +71,16 @@ type CLIStatus struct {
 	UpdateAvailable bool              `json:"updateAvailable"`
 	Via             string            `json:"via,omitempty"`
 	ViaLabel        string            `json:"viaLabel,omitempty"`
-	Command         string            `json:"command,omitempty"`
-	InstallHint     string            `json:"installHint,omitempty"`
-	State           string            `json:"state"` // "idle" | "updating" | "verifying" | "error"
-	Step            string            `json:"step,omitempty"`
-	Error           string            `json:"error,omitempty"`
-	ErrorOutput     string            `json:"errorOutput,omitempty"`
-	WorkingTopics   []WorkingTopicRef `json:"workingTopics,omitempty"`
-	CheckedAt       string            `json:"checkedAt,omitempty"`
+	Command         string             `json:"command,omitempty"`
+	InstallHint     string             `json:"installHint,omitempty"`
+	Install         *InstallCapability `json:"install,omitempty"`
+	State           string             `json:"state"` // "idle" | "installing" | "updating" | "verifying" | "error"
+	Step            string             `json:"step,omitempty"`
+	Progress        int                `json:"progress,omitempty"`
+	Error           string             `json:"error,omitempty"`
+	ErrorOutput     string             `json:"errorOutput,omitempty"`
+	WorkingTopics   []WorkingTopicRef  `json:"workingTopics,omitempty"`
+	CheckedAt       string             `json:"checkedAt,omitempty"`
 }
 
 // BatchFailure records a single failure during UpdateAll.
@@ -122,13 +124,14 @@ type Options struct {
 // Manager probes local CLI versions, checks upstream registries in the background,
 // and executes safe, serialized in-place CLI upgrades.
 type Manager struct {
-	customSpecs bool
-	specs       []Spec
-	specByID    map[string]Spec
-	client    *http.Client
-	workingFn func(ctx context.Context) map[string][]WorkingTopicRef
-	onChange  func(snap Snapshot)
-	onUpdated func(adapterID string)
+	customSpecs    bool
+	specs          []Spec
+	specByID       map[string]Spec
+	client         *http.Client
+	downloadClient *http.Client
+	workingFn      func(ctx context.Context) map[string][]WorkingTopicRef
+	onChange       func(snap Snapshot)
+	onUpdated      func(adapterID string)
 
 	versions memo
 	latests  memo
@@ -139,9 +142,9 @@ type Manager struct {
 	checkedAt string
 	batch     *BatchStatus
 
-	// locks serializes upgrades that share the same package manager / prefix
+	// locks serializes upgrades/installs that share the same package manager / prefix
 	// (e.g. brew, winget, or npm with the same global prefix) while allowing
-	// independent managers and vendor self-updaters to upgrade in parallel.
+	// independent managers and vendor installers to run in parallel.
 	locks keyedLocker
 
 	// Test / override seams
@@ -150,6 +153,9 @@ type Manager struct {
 	probeVersionFn func(ctx context.Context, bin string, env []string) (string, int, error)
 	latestFn       func(ctx context.Context, sp Spec, plan *InstallPlan) (string, error)
 	runCmdFn       func(ctx context.Context, cmd []string, env []string) ([]byte, error)
+	installEnvFn   func() installEnv
+	runScriptFn    func(ctx context.Context, kind, shellBin, script string, endsWithSetup bool, env []string) ([]byte, error)
+	hydratePathFn  func(refresh bool)
 }
 
 // NewManager creates a Manager covering all runtime.BuiltinSpecs() by default.
@@ -163,35 +169,47 @@ func NewManager(opts Options) *Manager {
 	if client == nil {
 		client = netproxy.NewHTTPClient(8 * time.Second)
 	}
+	downloadClient := &http.Client{
+		Transport: netproxy.NewTransport(),
+	}
+	if opts.HTTPClient != nil {
+		downloadClient = opts.HTTPClient
+	}
 	byID := make(map[string]Spec, len(specs))
 	items := make(map[string]CLIStatus, len(specs))
+	env := defaultInstallEnv()
 	for _, sp := range specs {
 		byID[sp.ID] = sp
+		cap := resolveInstallCap(sp, env)
 		items[sp.ID] = CLIStatus{
 			ID:          sp.ID,
 			Label:       sp.Label,
 			Binary:      sp.Binary,
 			Color:       sp.Color,
 			IconURL:     sp.IconURL,
-			InstallHint: sp.InstallHint,
+			InstallHint: effectiveInstallHint(sp, cap),
+			Install:     cap,
 			State:       "idle",
 		}
 	}
 	m := &Manager{
-		customSpecs: customSpecs,
-		specs:       specs,
-		specByID:    byID,
-		client:      client,
-		workingFn:   opts.WorkingTopicsFn,
-		onChange:    opts.OnChange,
-		onUpdated:   opts.OnUpdated,
-		items:       items,
+		customSpecs:    customSpecs,
+		specs:          specs,
+		specByID:       byID,
+		client:         client,
+		downloadClient: downloadClient,
+		workingFn:      opts.WorkingTopicsFn,
+		onChange:       opts.OnChange,
+		onUpdated:      opts.OnUpdated,
+		items:          items,
 	}
 	m.resolveBinFn = ResolveSpecBinary
 	m.detectPlanFn = DetectInstallPlan
 	m.probeVersionFn = defaultProbeVersion
 	m.latestFn = m.defaultFetchLatest
 	m.runCmdFn = defaultRunCommand
+	m.installEnvFn = defaultInstallEnv
+	m.hydratePathFn = runtime.HydrateProcessPATH
 	return m
 }
 
@@ -205,14 +223,17 @@ func (m *Manager) ReloadSpecs() {
 	m.mu.Lock()
 	nextByID := make(map[string]Spec, len(next))
 	nextItems := make(map[string]CLIStatus, len(next))
+	env := m.getInstallEnv()
 	for _, sp := range next {
 		nextByID[sp.ID] = sp
+		cap := resolveInstallCap(sp, env)
 		if prev, ok := m.items[sp.ID]; ok {
 			prev.Label = sp.Label
 			prev.Binary = sp.Binary
 			prev.Color = sp.Color
 			prev.IconURL = sp.IconURL
-			prev.InstallHint = sp.InstallHint
+			prev.InstallHint = effectiveInstallHint(sp, cap)
+			prev.Install = cap
 			nextItems[sp.ID] = prev
 		} else {
 			nextItems[sp.ID] = CLIStatus{
@@ -221,7 +242,8 @@ func (m *Manager) ReloadSpecs() {
 				Binary:      sp.Binary,
 				Color:       sp.Color,
 				IconURL:     sp.IconURL,
-				InstallHint: sp.InstallHint,
+				InstallHint: effectiveInstallHint(sp, cap),
+				Install:     cap,
 				State:       "idle",
 			}
 		}
@@ -320,13 +342,13 @@ func (m *Manager) CheckAll(ctx context.Context, force bool) Snapshot {
 			next := m.inspectOne(ctx, spec, nowStr)
 			m.mu.Lock()
 			cur := m.items[spec.ID]
-			// Never clobber an active upgrade in progress.
-			if cur.State == "updating" || cur.State == "verifying" {
+			// Never clobber an active install or upgrade in progress.
+			if cur.State == "installing" || cur.State == "updating" || cur.State == "verifying" {
 				m.mu.Unlock()
 				return
 			}
-			// Preserve recent failure message if still on same old version unless force recheck cleared it.
-			if !force && cur.State == "error" && cur.Version == next.Version && next.UpdateAvailable {
+			// Preserve recent failure message if still in same state unless force recheck cleared it.
+			if !force && cur.State == "error" && ((cur.Installed && cur.Version == next.Version && next.UpdateAvailable) || (!cur.Installed && !next.Installed)) {
 				next.State = cur.State
 				next.Error = cur.Error
 				next.ErrorOutput = cur.ErrorOutput
@@ -350,12 +372,15 @@ func (m *Manager) CheckAll(ctx context.Context, force bool) Snapshot {
 }
 
 func (m *Manager) inspectOne(ctx context.Context, sp Spec, nowStr string) CLIStatus {
+	cap := resolveInstallCap(sp, m.getInstallEnv())
 	st := CLIStatus{
 		ID:          sp.ID,
 		Label:       sp.Label,
 		Binary:      sp.Binary,
 		Color:       sp.Color,
-		InstallHint: sp.InstallHint,
+		IconURL:     sp.IconURL,
+		InstallHint: effectiveInstallHint(sp, cap),
+		Install:     cap,
 		State:       "idle",
 		CheckedAt:   nowStr,
 	}
@@ -494,6 +519,175 @@ func (m *Manager) defaultFetchLatest(ctx context.Context, sp Spec, plan *Install
 	default:
 		return "", nil
 	}
+}
+
+// InstallOne downloads and installs a missing CLI using the host-OS-appropriate official installer
+// or local package manager, emitting progress updates over OnChange and refreshing detection afterwards.
+func (m *Manager) InstallOne(ctx context.Context, id string) (CLIStatus, error) {
+	m.mu.Lock()
+	sp, ok := m.specByID[id]
+	if !ok {
+		m.mu.Unlock()
+		return CLIStatus{}, fmt.Errorf("未知 CLI %q", id)
+	}
+	cur := m.items[id]
+	if cur.State == "installing" || cur.State == "updating" || cur.State == "verifying" {
+		m.mu.Unlock()
+		return cur, nil
+	}
+	m.mu.Unlock()
+
+	plan := resolveFreshInstallPlan(sp, m.getInstallEnv())
+	if plan == nil || !plan.Cap.CanInstall {
+		msg := fmt.Sprintf("%s 暂不支持自动安装，请按官方说明手动安装", sp.Label)
+		if plan != nil && plan.Cap.MissingPrereq != "" {
+			msg = fmt.Sprintf("安装 %s 需要先安装 %s", sp.Label, plan.Cap.MissingPrereq)
+		} else if plan != nil && plan.Cap.Note != "" {
+			msg = plan.Cap.Note
+		}
+		m.setItemError(id, msg, "")
+		m.emitChange(ctx)
+		return m.getItem(id), errors.New(msg)
+	}
+
+	m.mu.Lock()
+	cur = m.items[sp.ID]
+	if cur.State == "installing" || cur.State == "updating" || cur.State == "verifying" {
+		m.mu.Unlock()
+		return cur, nil
+	}
+	capCopy := plan.Cap
+	cur.Install = &capCopy
+	cur.InstallHint = effectiveInstallHint(sp, &capCopy)
+	cur.State = "installing"
+	cur.Step = "准备安装…"
+	cur.Progress = 0
+	cur.Error = ""
+	cur.ErrorOutput = ""
+	m.items[sp.ID] = cur
+	m.mu.Unlock()
+	m.emitChange(ctx)
+
+	lockKey := plan.LockKey
+	if lockKey == "" {
+		lockKey = "install:" + sp.ID
+	}
+	unlock, acquired := m.locks.tryLock(lockKey)
+	if !acquired {
+		m.mu.Lock()
+		st := m.items[sp.ID]
+		st.State = "installing"
+		st.Step = "等待同类安装完成…"
+		st.Progress = 0
+		m.items[sp.ID] = st
+		m.mu.Unlock()
+		m.emitChange(ctx)
+
+		var lockErr error
+		unlock, lockErr = m.locks.lock(ctx, lockKey)
+		if lockErr != nil {
+			m.setItemError(sp.ID, "安装已取消", "")
+			m.emitChange(ctx)
+			return m.getItem(sp.ID), lockErr
+		}
+	}
+	defer unlock()
+
+	report := func(step string, pct int) {
+		m.mu.Lock()
+		st := m.items[sp.ID]
+		if st.State != "installing" {
+			m.mu.Unlock()
+			return
+		}
+		st.Step = step
+		st.Progress = pct
+		m.items[sp.ID] = st
+		m.mu.Unlock()
+		m.emitChange(ctx)
+	}
+
+	ictx, cancel := context.WithTimeout(ctx, upgradeTimeout)
+	defer cancel()
+
+	out, err := m.executeFreshInstall(ictx, sp, plan, report)
+
+	// Verify installation
+	m.mu.Lock()
+	st := m.items[sp.ID]
+	st.State = "verifying"
+	st.Step = "检测已安装版本…"
+	st.Progress = 95
+	m.items[sp.ID] = st
+	m.mu.Unlock()
+	m.emitChange(ctx)
+
+	if m.hydratePathFn != nil {
+		m.hydratePathFn(true)
+	}
+
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+	after := m.inspectOne(ctx, sp, nowStr)
+
+	// Even when a vendor installer script exits non-zero during trailing setup/PATH tweaks,
+	// treat the install as succeeded if the CLI binary is now genuinely detected.
+	if after.Installed {
+		after.State = "idle"
+		after.Step = ""
+		after.Progress = 0
+		after.Error = ""
+		after.ErrorOutput = ""
+		m.mu.Lock()
+		m.items[sp.ID] = after
+		m.mu.Unlock()
+		m.emitChange(ctx)
+		if m.onUpdated != nil {
+			m.onUpdated(sp.ID)
+		}
+		return after, nil
+	}
+
+	tail := lastNonEmptyLines(string(out), 6)
+	var msg string
+	switch {
+	case errors.Is(ictx.Err(), context.DeadlineExceeded):
+		msg = "安装超时，请检查网络或代理后重试"
+	case err != nil:
+		msg = fmt.Sprintf("安装失败：%s", err.Error())
+	default:
+		msg = fmt.Sprintf("安装程序已结束，但仍未检测到 %s 可执行文件，请检查终端环境或重试", sp.Label)
+	}
+	m.setItemError(sp.ID, msg, tail)
+	m.emitChange(ctx)
+	return m.getItem(sp.ID), errors.New(msg)
+}
+
+func (m *Manager) getInstallEnv() installEnv {
+	if m.installEnvFn != nil {
+		return m.installEnvFn()
+	}
+	return defaultInstallEnv()
+}
+
+func resolveInstallCap(sp Spec, env installEnv) *InstallCapability {
+	plan := resolveFreshInstallPlan(sp, env)
+	if plan == nil {
+		return nil
+	}
+	cp := plan.Cap
+	return &cp
+}
+
+func effectiveInstallHint(sp Spec, cap *InstallCapability) string {
+	if cap != nil {
+		if strings.TrimSpace(cap.Command) != "" {
+			return cap.Command
+		}
+		if strings.TrimSpace(cap.Note) != "" {
+			return cap.Note
+		}
+	}
+	return sp.InstallHint
 }
 
 // UpdateOne upgrades a single built-in CLI in place using its detected package manager or self-updater.
@@ -654,7 +848,7 @@ func (m *Manager) runUpgrade(ctx context.Context, sp Spec) (CLIStatus, error) {
 	// and surface immediate UI feedback before waiting on any package-manager lock.
 	m.mu.Lock()
 	cur := m.items[sp.ID]
-	if cur.State == "updating" || cur.State == "verifying" {
+	if cur.State == "installing" || cur.State == "updating" || cur.State == "verifying" {
 		m.mu.Unlock()
 		return cur, nil
 	}
@@ -862,6 +1056,7 @@ func (m *Manager) setItemError(id, msg, tail string) {
 	st := m.items[id]
 	st.State = "error"
 	st.Step = ""
+	st.Progress = 0
 	st.Error = msg
 	st.ErrorOutput = tail
 	m.items[id] = st

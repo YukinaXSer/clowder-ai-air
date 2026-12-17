@@ -74,7 +74,9 @@ function applySnapshot(next: CLIUpdateSnapshot): void {
   const dismissedSig = loadDismissedSig();
   const anyBusy =
     Boolean(next.batch?.running) ||
-    (next.clis || []).some((c) => c.state === "updating" || c.state === "verifying");
+    (next.clis || []).some(
+      (c) => c.state === "installing" || c.state === "updating" || c.state === "verifying",
+    );
   const dismissed = Boolean(!anyBusy && sig && dismissedSig && dismissedSig === sig);
   setState({
     snapshot: next,
@@ -151,6 +153,21 @@ export async function upgradeAllCLIsNow(force = false): Promise<void> {
     applySnapshot(snap);
   } catch (err) {
     setState({ actionError: err instanceof Error ? err.message : String(err) });
+  }
+}
+
+export async function installOneCLI(
+  id: string,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  setState({ actionError: "", dismissed: false });
+  try {
+    const snap = await api.installCLI(id);
+    applySnapshot(snap);
+    return { ok: true };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    setState({ actionError: msg });
+    return { ok: false, error: msg };
   }
 }
 

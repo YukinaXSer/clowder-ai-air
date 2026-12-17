@@ -92,6 +92,46 @@ func TestServerCLIUpdateEndpointsAndWorkingGuard(t *testing.T) {
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("expected 202 Accepted for upgrade-all, got %d body=%s", rec.Code, rec.Body.String())
 	}
+
+	// 6. Install unknown CLI -> 404 Not Found.
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/cli-updates/nonexistent/install", strings.NewReader(`{}`))
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown CLI install, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 7. Install manual-only CLI -> 400 Bad Request with readable error.
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/cli-updates/claude/install", strings.NewReader(`{}`))
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for manual-only mock CLI install, got %d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestServerInstallOneCLIAccepted(t *testing.T) {
+	srv := newUpdateTestServer(t)
+	srv.cliUpdateMgr = cliupdate.NewManager(cliupdate.Options{
+		Specs: []cliupdate.Spec{
+			{
+				ID:            "claude",
+				Label:         "Claude Code",
+				Binary:        "claude",
+				InstallHint:   "curl -fsSL https://claude.ai/install.sh | bash",
+				NativeSource:  "downloads.claude.ai",
+				NativeInstall: func(context.Context, *http.Client, func(string, int)) error { return nil },
+			},
+		},
+		OnChange: srv.publishCLIUpdateState,
+	})
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/cli-updates/claude/install", strings.NewReader(`{}`))
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 Accepted for installable CLI, got %d body=%s", rec.Code, rec.Body.String())
+	}
 }
 
 func TestCLIUpdateLoopStopCancelsInFlightCheck(t *testing.T) {

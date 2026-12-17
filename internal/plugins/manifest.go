@@ -149,14 +149,25 @@ type UsageSpec struct {
 }
 
 type CLIUpdateSpec struct {
-	InstallHint string               `json:"installHint,omitempty"`
-	NPM         []string             `json:"npm,omitempty"`
-	Brew        []string             `json:"brew,omitempty"`
-	WinGet      []string             `json:"winget,omitempty"`
-	PyPI        string               `json:"pypi,omitempty"`
-	Scripts     bool                 `json:"scripts,omitempty"`
-	Target      bool                 `json:"target,omitempty"`
-	SelfUpdate  *SelfUpdateMatchSpec `json:"selfUpdate,omitempty"`
+	InstallHint   string                 `json:"installHint,omitempty"`
+	InstallURL    string                 `json:"installUrl,omitempty"`
+	InstallNote   string                 `json:"installNote,omitempty"`
+	InstallScript *PluginInstallScript   `json:"installScript,omitempty"`
+	NPM           []string               `json:"npm,omitempty"`
+	Brew          []string               `json:"brew,omitempty"`
+	BrewCask      bool                   `json:"brewCask,omitempty"`
+	WinGet        []string               `json:"winget,omitempty"`
+	PyPI          string                 `json:"pypi,omitempty"`
+	Scripts       bool                   `json:"scripts,omitempty"`
+	Target        bool                   `json:"target,omitempty"`
+	SelfUpdate    *SelfUpdateMatchSpec   `json:"selfUpdate,omitempty"`
+}
+
+type PluginInstallScript struct {
+	Unix          string `json:"unix,omitempty"`
+	Windows       string `json:"windows,omitempty"`
+	Source        string `json:"source,omitempty"`
+	EndsWithSetup bool   `json:"endsWithSetup,omitempty"`
 }
 
 type SelfUpdateMatchSpec struct {
