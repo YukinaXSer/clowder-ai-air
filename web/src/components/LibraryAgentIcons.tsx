@@ -8,13 +8,11 @@ import deepseekIcon from "../assets/agent-icons/deepseek-color.svg";
 import devinIcon from "../assets/agent-icons/devin.svg";
 import geminiIcon from "../assets/agent-icons/geminicli-color.svg";
 import grokIcon from "../assets/agent-icons/grok.svg";
-import kimiIcon from "../assets/agent-icons/kimi.svg";
-import opencodeIcon from "../assets/agent-icons/opencode.svg";
 import piIcon from "../assets/agent-icons/pi.svg";
 import workbuddyIcon from "../assets/agent-icons/workbuddy-color.svg";
 import zcodeIcon from "../assets/agent-icons/zcode.png";
 import type { LibraryTargetInfo } from "../lib/api";
-import { getHarnessInfo } from "./AgentAvatar";
+import { HarnessGlyph, getHarnessInfo } from "./AgentAvatar";
 import "./LibraryAgentIcons.css";
 
 interface BrandSpec {
@@ -31,13 +29,11 @@ const AGENT_BRAND_ICONS: Record<string, BrandSpec> = {
   devin: { src: devinIcon, mono: true },
   dsh: { src: deepseekIcon },
   pi: { src: piIcon, mono: true },
-  kimi: { src: kimiIcon },
   grok: { src: grokIcon, mono: true },
   zcode: { src: zcodeIcon },
   codebuddy: { src: codebuddyIcon },
   workbuddy: { src: workbuddyIcon },
   cursor: { src: cursorIcon, mono: true },
-  opencode: { src: opencodeIcon, mono: true },
 };
 
 export function AgentBrandIcon({
@@ -53,6 +49,17 @@ export function AgentBrandIcon({
   size?: number;
   className?: string;
 }) {
+  if (id === "kimi" || id === "opencode") {
+    return (
+      <span
+        className={`lib-ic ${className}`}
+        style={{ width: size, height: size }}
+        aria-hidden="true"
+      >
+        <HarnessGlyph adapter={id} size={size} />
+      </span>
+    );
+  }
   const spec = AGENT_BRAND_ICONS[id];
   const dynamicSrc = iconUrl || getHarnessInfo(id).iconUrl;
   if (!spec && dynamicSrc) {
