@@ -294,6 +294,17 @@ func (s *Server) stopSuggestions() {
 		t.cancel()
 	}
 }
+
+func (s *Server) cancelProjectSuggestion(projectID string) {
+	s.suggestMu.Lock()
+	t := s.suggestTasks[projectID]
+	if t != nil {
+		t.cancel()
+		delete(s.suggestTasks, projectID)
+		s.publishSuggestion(suggestProgress{ProjectID: projectID, RunID: t.RunID, Status: "idle"})
+	}
+	s.suggestMu.Unlock()
+}
 func (s *Server) publishSuggestion(p suggestProgress) {
 	if s.engine != nil {
 		s.engine.Broker().Publish(engine.GlobalTopicKey, engine.SSEEvent{Type: "topic_group_suggest_updated", Data: p})

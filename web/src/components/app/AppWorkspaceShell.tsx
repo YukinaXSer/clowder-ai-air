@@ -222,6 +222,7 @@ export function AppWorkspaceShell({
         onSpawnSubtopic={(src) => void actions.handleSpawnSubtopic(src)}
         onDetachTopic={(t) => void actions.handleDetachTopic(t)}
         onNewTopicWithProject={(projectId) => nav.startNewTopic(projectId)}
+        onDeleteProject={actions.handleDeleteProject}
         onOpenSearch={(q = "") => modals.openSearch(q)}
         archiveToast={actions.archiveToast}
         onUndoArchive={(topicIds) => void actions.handleUnarchiveTopicsBatch(topicIds, true)}
@@ -384,6 +385,7 @@ export function AppWorkspaceShell({
             focusTick={nav.newTopicFocusTick}
             presetProject={nav.newTopicPresetProject}
             onRegisterProjectPath={actions.handleRegisterProjectPath}
+            onDeleteProject={actions.handleDeleteProject}
             onAgentsChanged={workspace.refreshAgents}
             onOpenMemberSettings={() => {
               modals.setSettingsFocusMemberAdd(false);

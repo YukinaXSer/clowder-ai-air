@@ -23,13 +23,144 @@ import "./TopicGroups.css";
 
 type Panel = {
   project: Project;
-  mode: "actions" | "edit" | "move" | "remove";
+  mode: "actions" | "edit" | "move" | "remove" | "deleteProject";
   name?: string;
   topics?: Topic[];
   x: number;
   y: number;
 };
 type Batch = { project: Project; target?: string; ids: string[] };
+
+interface TopicGroupPanelPopupProps {
+  panel: Panel;
+  project: Project;
+  linkedTopicCount: number;
+  hasProjectTopics: boolean;
+  canDeleteProject: boolean;
+  busy: boolean;
+  error: string;
+  onOpen: (next?: Panel) => void;
+  onOrganize: (project: Project) => void;
+  onOpenSmart: (project: Project) => void;
+  onDeleteProject: (project: Project) => void;
+  onDissolveGroup: (project: Project, name: string) => void;
+  onMove: (project: Project, topics: Topic[], name: string) => void;
+  renderNameForm: (p: Panel) => React.ReactNode;
+}
+
+function TopicGroupPanelPopup(props: TopicGroupPanelPopupProps) {
+  const { panel: p, project, linkedTopicCount, hasProjectTopics, canDeleteProject, busy, error } = props;
+  const { onOpen, onOrganize, onOpenSmart, onDeleteProject, onDissolveGroup, onMove, renderNameForm } = props;
+  const { L } = useI18n();
+  const { name, mode, topics = [] } = p;
+  const button = (label: string, click: () => void, checked = false, danger = false) => (
+    <button
+      type="button"
+      key={label}
+      className="topic-ctx-item"
+      data-danger={danger || undefined}
+      disabled={busy || checked}
+      onClick={click}
+    >
+      {checked && <Check size={14} />}
+      <span>{label}</span>
+    </button>
+  );
+  const deleteCopy =
+    linkedTopicCount > 0
+      ? L(
+          `移除项目「${project.name}」登记？将解绑关联的 ${linkedTopicCount} 个话题，本地目录与历史话题均会保留。`,
+          `Remove "${project.name}"? ${linkedTopicCount} linked ${linkedTopicCount === 1 ? "topic" : "topics"} will be detached. Local files and topic history stay intact.`,
+        )
+      : L(
+          `移除项目「${project.name}」登记？仅从列表移除，本地目录与历史话题均会保留。`,
+          `Remove "${project.name}" from the project list? Local files and topic history stay intact.`,
+        );
+  return createPortal(
+    <div
+      className="tg-mask"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onOpen();
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Escape") onOpen();
+      }}
+    >
+      <div
+        className="topic-ctx-menu tg-panel"
+        ref={(el) => {
+          if (el && !el.contains(document.activeElement)) el.focus();
+        }}
+        tabIndex={-1}
+        style={{
+          left: Math.max(6, Math.min(p.x, innerWidth - 254)),
+          top: Math.max(6, Math.min(p.y, innerHeight - 320)),
+        }}
+      >
+        {mode === "actions" && (
+          <>
+            {button(name ? L("重命名", "Rename") : L("新建分组", "New group"), () =>
+              onOpen({ ...p, mode: "edit" }),
+            )}
+            {name
+              ? button(L("解散分组", "Dissolve group"), () => onOpen({ ...p, mode: "remove" }))
+              : button(
+                  hasProjectTopics ? L("整理会话", "Organize topics") : L("新建话题", "New topic"),
+                  () => onOrganize(project),
+                )}
+            {!name &&
+              button(L("智能分组", "Smart groups"), () => {
+                onOpen();
+                onOpenSmart(project);
+              })}
+            {!name && canDeleteProject && (
+              <>
+                <div className="topic-ctx-sep" />
+                {button(
+                  L("移除项目登记", "Remove project"),
+                  () => onOpen({ ...p, mode: "deleteProject" }),
+                  false,
+                  true,
+                )}
+              </>
+            )}
+          </>
+        )}
+        {mode === "deleteProject" && (
+          <>
+            <p>{deleteCopy}</p>
+            {button(L("确认移除", "Remove"), () => onDeleteProject(project), false, true)}
+            {button(L("取消", "Cancel"), () => onOpen())}
+          </>
+        )}
+        {mode === "remove" && (
+          <>
+            <p>
+              {L(
+                "解散「" + name + "」？所有会话（含已归档）都会保留。",
+                "Dissolve " + name + "? All topics, including archived ones, will stay.",
+              )}
+            </p>
+            {button(L("确认解散", "Dissolve"), () => onDissolveGroup(project, name!), false, true)}
+            {button(L("取消", "Cancel"), () => onOpen())}
+          </>
+        )}
+        {mode === "move" && (
+          <>
+            {project.topicGroups?.map((n) =>
+              button(n, () => onMove(project, topics, n), topics.every((t) => t.groupName === n)),
+            )}
+            {topics.some((t) => t.groupName) &&
+              button(L("移出分组", "Remove from group"), () => onMove(project, topics, ""))}
+          </>
+        )}
+        {(mode === "edit" || mode === "move") && renderNameForm(p)}
+        {error && <small role="alert">{error}</small>}
+      </div>
+    </div>,
+    document.body,
+  );
+}
 
 export function useTopicGroups(
   items: Topic[],
@@ -39,6 +170,7 @@ export function useTopicGroups(
   sync: (result: Project | import("../lib/api").GroupResult) => void,
   newTopic: (id: string) => void,
   expand: (id: string, name: string) => void,
+  onDeleteProject?: (project: Project) => Promise<void>,
 ) {
   const { L } = useI18n();
   const [smart, setSmart] = useState<Project>();
@@ -127,6 +259,29 @@ export function useTopicGroups(
     window.addEventListener("keydown", cancel);
     return () => window.removeEventListener("keydown", cancel);
   }, [panel]);
+  async function deleteProject(project: Project) {
+    if (busy || !onDeleteProject) return;
+    setBusy(true);
+    setError("");
+    setToast(undefined);
+    try {
+      await onDeleteProject(project);
+      open();
+      if (smart?.id === project.id) setSmart(undefined);
+      if (batch?.project.id === project.id) setBatch(undefined);
+      update(project.id);
+      setToast({
+        text: L(
+          `已移除项目「${project.name}」登记`,
+          `Removed "${project.name}" from project list`,
+        ),
+      });
+    } catch {
+      setError(L("移除失败，请重试", "Remove failed. Retry."));
+    } finally {
+      setBusy(false);
+    }
+  }
   function organize(project: Project, target?: string, ids: string[] = []) {
     open();
     setToast(undefined);
@@ -437,112 +592,6 @@ export function useTopicGroups(
     setBatch(undefined);
     open();
   }
-  function popup(p: Panel) {
-    const { name, mode, topics = [] } = p;
-    const project = latest(p.project);
-    const button = (
-      label: string,
-      click: () => void,
-      checked = false,
-      danger = false,
-    ) => (
-      <button
-        type="button"
-        key={label}
-        className="topic-ctx-item"
-        data-danger={danger || undefined}
-        disabled={busy || checked}
-        onClick={click}
-      >
-        {checked && <Check size={14} />}
-        <span>{label}</span>
-      </button>
-    );
-    return createPortal(
-      <div
-        className="tg-mask"
-        onMouseDown={(e) => {
-          if (e.target === e.currentTarget) open();
-        }}
-        onKeyDown={(e) => {
-          if (e.key === "Escape") open();
-        }}
-      >
-        <div
-          className="topic-ctx-menu tg-panel"
-          ref={(el) => {
-            if (el && !el.contains(document.activeElement)) el.focus();
-          }}
-          tabIndex={-1}
-          style={{
-            left: Math.max(6, Math.min(p.x, innerWidth - 254)),
-            top: Math.max(6, Math.min(p.y, innerHeight - 320)),
-          }}
-        >
-          {mode === "actions" && (
-            <>
-              {button(
-                name ? L("重命名", "Rename") : L("新建分组", "New group"),
-                () => open({ ...p, mode: "edit" }),
-              )}
-              {name
-                ? button(L("解散分组", "Dissolve group"), () =>
-                    open({ ...p, mode: "remove" }),
-                  )
-                : button(
-                    hasTopics(project)
-                      ? L("整理会话", "Organize topics")
-                      : L("新建话题", "New topic"),
-                    () => organize(project),
-                  )}
-              {!name &&
-                button(L("智能分组", "Smart groups"), () => {
-                  open();
-                  void openSmart(project);
-                })}
-            </>
-          )}
-          {mode === "remove" && (
-            <>
-              <p>
-                {L(
-                  "解散「" + name + "」？所有会话（含已归档）都会保留。",
-                  "Dissolve " +
-                    name +
-                    "? All topics, including archived ones, will stay.",
-                )}
-              </p>
-              {button(
-                L("确认解散", "Dissolve"),
-                () => save(project, "DELETE", { name: name! }),
-                false,
-                true,
-              )}
-              {button(L("取消", "Cancel"), () => open())}
-            </>
-          )}
-          {mode === "move" && (
-            <>
-              {project.topicGroups?.map((n) =>
-                button(
-                  n,
-                  () => move(project, topics, n),
-                  topics.every((t) => t.groupName === n),
-                ),
-              )}
-              {topics.some((t) => t.groupName) &&
-                button(L("移出分组", "Remove from group"), () =>
-                  move(project, topics, ""),
-                )}
-            </>
-          )}
-          {(mode === "edit" || mode === "move") && nameForm(p)}
-          {error && <small role="alert">{error}</small>}
-        </div>
-      </div>,
-      document.body,
-    );
-  }
   return {
     progress(project: Project) {
       const v = tasks[project.id];
@@ -612,7 +661,30 @@ export function useTopicGroups(
             }
           />
         )}
-        {panel && !(panel.mode === "edit" && panel.name) && popup(panel)}
+        {panel && !(panel.mode === "edit" && panel.name) && (
+          <TopicGroupPanelPopup
+            panel={panel}
+            project={latest(panel.project)}
+            linkedTopicCount={
+              pool.filter((t) =>
+                t.projects.some((pr) => pr.id === panel.project.id),
+              ).length
+            }
+            hasProjectTopics={hasTopics(latest(panel.project))}
+            canDeleteProject={Boolean(onDeleteProject)}
+            busy={busy}
+            error={error}
+            onOpen={open}
+            onOrganize={organize}
+            onOpenSmart={(proj) => void openSmart(proj)}
+            onDeleteProject={(proj) => void deleteProject(proj)}
+            onDissolveGroup={(proj, groupName) =>
+              void save(proj, "DELETE", { name: groupName })
+            }
+            onMove={move}
+            renderNameForm={nameForm}
+          />
+        )}
         {toast && (
           <div className="archive-toast" role="status">
             {toast.text}

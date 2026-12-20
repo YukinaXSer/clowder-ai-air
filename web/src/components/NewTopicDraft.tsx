@@ -47,6 +47,7 @@ interface NewTopicDraftProps {
   focusTick?: number;
   presetProject?: { projectId: string | null; tick: number } | null;
   onRegisterProjectPath: (dirPath: string) => Promise<Project>;
+  onDeleteProject?: (project: Project) => Promise<void>;
   onAgentsChanged?: () => Promise<void>;
   onOpenMemberSettings?: () => void;
   onOpenWork: (workId: string, version?: number | null) => void;
@@ -79,6 +80,7 @@ export function NewTopicDraft({
   focusTick = 0,
   presetProject = null,
   onRegisterProjectPath,
+  onDeleteProject,
   onAgentsChanged,
   onMigrationStarted,
   onOpenMemberSettings,
@@ -390,6 +392,17 @@ export function NewTopicDraft({
                     setSelectedProjectId(null);
                     writeLastNewTopicProjectId(null);
                   }}
+                  onDeleteProject={
+                    onDeleteProject
+                      ? async (p) => {
+                          await onDeleteProject(p);
+                          if (selectedProjectId === p.id) {
+                            setSelectedProjectId(null);
+                            writeLastNewTopicProjectId(null);
+                          }
+                        }
+                      : undefined
+                  }
                   onClose={() => setPickerOpen(false)}
                 />
               )}

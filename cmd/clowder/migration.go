@@ -74,21 +74,6 @@ func writeAPIResult(db, apiFlag string, out io.Writer, method, path string, body
 	return encodeIndentedJSON(out, result)
 }
 
-func addProjectCLI(args []string, db string, out io.Writer) error {
-	if len(args) < 1 || len(args) > 2 || args[0] == "" {
-		return fmt.Errorf("usage: clowder project add <dir> [name]")
-	}
-	dir, err := filepath.Abs(args[0])
-	if err != nil {
-		return err
-	}
-	name := filepath.Base(dir)
-	if len(args) == 2 {
-		name = args[1]
-	}
-	return writeAPIResult(db, "", out, "POST", "projects", map[string]string{"name": name, "path": dir})
-}
-
 func parseAgentWriteArgs(args []string, in io.Reader) (id string, body map[string]any, apiFlag string, err error) {
 	isUpdate := args[0] == "update"
 	flags, pos, apiFlag, err := parseAgentWriteFlags(args[1:])

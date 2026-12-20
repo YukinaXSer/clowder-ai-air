@@ -96,6 +96,9 @@ func (s *Store) DeleteProject(ctx context.Context, id string) error {
 	if _, err = tx.ExecContext(ctx, `UPDATE topics SET group_name='' WHERE group_name<>'' AND `+primaryProject+`=?`, id); err != nil {
 		return err
 	}
+	if _, err = tx.ExecContext(ctx, `UPDATE ingress_sources SET default_project_id = '' WHERE default_project_id = ?`, id); err != nil {
+		return err
+	}
 	res, err := tx.ExecContext(ctx, `DELETE FROM projects WHERE id = ?`, id)
 	if err != nil {
 		return err

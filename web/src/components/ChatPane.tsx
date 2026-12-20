@@ -75,6 +75,7 @@ interface ChatPaneProps {
   onAttachRefProject: (projectId: string) => Promise<void>;
   onAttachRefPath: (dirPath: string) => Promise<void>;
   onRemoveProject: (projectId: string) => Promise<void>;
+  onDeleteProject?: (project: Project) => Promise<void>;
   onSetPrimaryProject: (projectId: string) => Promise<void>;
   onRenameTopic: (title: string) => void;
   onTogglePin?: () => Promise<void>;
@@ -137,6 +138,7 @@ export function ChatPane({
   onAttachRefProject,
   onAttachRefPath,
   onRemoveProject,
+  onDeleteProject,
   onSetPrimaryProject,
   onRenameTopic,
   onTogglePin,
@@ -444,6 +446,7 @@ export function ChatPane({
         onAttachRefProject={onAttachRefProject}
         onAttachRefPath={onAttachRefPath}
         onRemoveProject={onRemoveProject}
+        onDeleteProject={onDeleteProject}
         onSetPrimaryProject={onSetPrimaryProject}
         onRenameTopic={onRenameTopic}
         onTogglePin={onTogglePin}

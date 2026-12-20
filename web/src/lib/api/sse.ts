@@ -15,6 +15,7 @@ import type {
   CatCafePreset,
   GroupResult,
   Message,
+  Project,
   SuggestTask,
   ToolEvent,
   Topic,
@@ -187,6 +188,7 @@ export interface GlobalSSEHandlers {
   onCompanionUpdated?: (snap: CompanionSnapshot) => void;
   onApprovalUpdated?: (a: Approval) => void;
   onGroupsChanged?: (d: GroupResult) => void;
+  onProjectsChanged?: (d: { projects?: Project[]; deletedProjectId?: string }) => void;
   onAgentsChanged?: (d: { agents?: Agent[] }) => void;
   onUIStyleChanged?: (d: UIStyleSnapshot) => void;
   onAutoCheck?: (enabled: boolean) => void;
@@ -291,6 +293,12 @@ function handleGlobalSSEEvent(eventName: string, rawData: string): void {
     case "topic_groups_changed":
       dispatchGlobal((s,d)=>s.onGroupsChanged?.(d), val as GroupResult);
       break;
+    case "projects_changed":
+      dispatchGlobal(
+        (s, d) => s.onProjectsChanged?.(d),
+        val as { projects?: Project[]; deletedProjectId?: string },
+      );
+      break;
     case "agents_changed":
       dispatchGlobal((s, d) => s.onAgentsChanged?.(d), val as { agents?: Agent[] });
       break;
@@ -389,6 +397,7 @@ function ensureSharedGlobalES(preserveOpenedOnce = false): void {
     "companion_updated",
     "approval_updated",
     "topic_groups_changed",
+    "projects_changed",
     "agents_changed",
     "ui_style_changed",
     "update_auto_check",

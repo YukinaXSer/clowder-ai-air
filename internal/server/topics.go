@@ -21,6 +21,24 @@ func (s *Server) handleListProjects(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"projects": projects})
 }
 
+func (s *Server) publishProjectsChanged(ctx context.Context, deletedProjectID string) {
+	if s.engine == nil {
+		return
+	}
+	projects, err := s.store.ListProjects(ctx)
+	if err != nil {
+		return
+	}
+	payload := map[string]any{"projects": projects}
+	if deletedProjectID != "" {
+		payload["deletedProjectId"] = deletedProjectID
+	}
+	s.engine.Broker().Publish(engine.GlobalTopicKey, engine.SSEEvent{
+		Type: "projects_changed",
+		Data: payload,
+	})
+}
+
 func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Name string `json:"name"`
@@ -35,11 +53,13 @@ func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
+	s.publishProjectsChanged(r.Context(), "")
 	writeJSON(w, http.StatusCreated, p)
 }
 
 func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
-	err := s.store.DeleteProject(r.Context(), r.PathValue("id"))
+	id := r.PathValue("id")
+	err := s.store.DeleteProject(r.Context(), id)
 	if errors.Is(err, store.ErrNotFound) {
 		writeErr(w, http.StatusNotFound, err)
 		return
@@ -48,7 +68,8 @@ func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	s.publishAgentsChanged(r.Context(), nil)
+	s.cancelProjectSuggestion(id)
+	s.publishProjectsChanged(r.Context(), id)
 	w.WriteHeader(http.StatusNoContent)
 }
 

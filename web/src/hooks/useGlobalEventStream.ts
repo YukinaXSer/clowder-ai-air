@@ -62,6 +62,7 @@ export function useGlobalEventStream({
     refreshInbox,
     applyGroups,
     setAgents,
+    setProjects,
     setTopics,
     setArchivedTopics,
     setExternalTopic,
@@ -190,6 +191,11 @@ export function useGlobalEventStream({
       onCompanionUpdated: (snap) => setCompanion(snap),
       onFriendsUpdated: (snap) => setFriendsSnapshot(snap),
       onGroupsChanged: applyGroups,
+      onProjectsChanged: ({ projects: nextProjects, deletedProjectId }) => {
+        if (Array.isArray(nextProjects)) setProjects(nextProjects);
+        else void refreshProjects();
+        if (deletedProjectId) void refreshTopics();
+      },
       onAgentsChanged: ({ agents: nextAgents }) => {
         if (nextAgents) setAgents(nextAgents);
         else void refreshAgents();
@@ -313,6 +319,7 @@ export function useGlobalEventStream({
     lastPingNoteByTopicRef,
     worktreeTopicRef,
     setAgents,
+    setProjects,
     setCatPresets,
     setCompanion,
     setFriendsSnapshot,

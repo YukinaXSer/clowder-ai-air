@@ -195,3 +195,32 @@ test("desktopBridge shares a single EventSource across update and notification s
     restore();
   }
 });
+
+test("subscribeGlobalEvents dispatches projects_changed with projects list and deletedProjectId", () => {
+  const restore = installFakeEventSource();
+  try {
+    resetGlobalEventsForTest();
+    let seenCount = -1;
+    let deletedId = "";
+    const unsub = subscribeGlobalEvents({
+      onProjectsChanged: ({ projects, deletedProjectId }) => {
+        seenCount = projects?.length ?? -1;
+        deletedId = deletedProjectId ?? "";
+      },
+    });
+    const es = FakeEventSource.instances[0];
+    es.emit(
+      "projects_changed",
+      JSON.stringify({
+        projects: [{ id: "p1", name: "demo", path: "/tmp/demo", createdAt: "2026-01-01T00:00:00Z" }],
+        deletedProjectId: "p2",
+      }),
+    );
+    assert.equal(seenCount, 1);
+    assert.equal(deletedId, "p2");
+    unsub();
+  } finally {
+    resetGlobalEventsForTest();
+    restore();
+  }
+});

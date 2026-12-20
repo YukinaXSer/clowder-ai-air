@@ -39,6 +39,7 @@ interface ScenePanelProps {
   onAttachRefProject: (projectId: string) => Promise<void>;
   onAttachRefPath: (dirPath: string) => Promise<void>;
   onRemoveProject: (projectId: string) => Promise<void>;
+  onDeleteProject?: (project: Project) => Promise<void>;
   onSetPrimaryProject: (projectId: string) => Promise<void>;
   onClose: () => void;
   workbenchTabs: WorkbenchTab[];
@@ -73,6 +74,7 @@ export function ScenePanel({
   onAttachRefProject,
   onAttachRefPath,
   onRemoveProject,
+  onDeleteProject,
   onSetPrimaryProject,
   onClose,
   workbenchTabs,
@@ -274,6 +276,7 @@ export function ScenePanel({
         onRefPickerOpenChange={onRefPickerOpenChange}
         onAttachRefProject={onAttachRefProject}
         onAttachRefPath={onAttachRefPath}
+        onDeleteProject={onDeleteProject}
         onToggleExpanded={onToggleExpanded}
         onClose={onClose}
       />

@@ -287,6 +287,18 @@ export function useMobileHostSync({
         if (!isCurrentHost()) return;
         void refreshAllHostsInbox();
       },
+      onProjectsChanged: ({ projects: next, deletedProjectId }) => {
+        if (!isCurrentHost()) return;
+        if (Array.isArray(next)) setProjects(next);
+        if (deletedProjectId) {
+          void api
+            .listTopics()
+            .then((list) => {
+              if (isCurrentHost()) setTopics(list);
+            })
+            .catch(() => {});
+        }
+      },
       onAgentsChanged: ({ agents: next }) => {
         if (!isCurrentHost()) return;
         if (next) setAgents(next);

@@ -332,6 +332,7 @@ export function useWorkspaceData({
     setAgents,
     refreshAgents,
     projects,
+    setProjects,
     refreshProjects,
     applyGroups,
     topics,

@@ -42,6 +42,7 @@ interface SceneWorkbenchHeaderProps {
   onRefPickerOpenChange: (open: boolean) => void;
   onAttachRefProject: (projectId: string) => Promise<void>;
   onAttachRefPath: (dirPath: string) => Promise<void>;
+  onDeleteProject?: (project: Project) => Promise<void>;
   onToggleExpanded?: () => void;
   onClose: () => void;
 }
@@ -68,6 +69,7 @@ export function SceneWorkbenchHeader({
   onRefPickerOpenChange,
   onAttachRefProject,
   onAttachRefPath,
+  onDeleteProject,
   onToggleExpanded,
   onClose,
 }: SceneWorkbenchHeaderProps) {
@@ -456,6 +458,7 @@ export function SceneWorkbenchHeader({
           onSelectPath={async (dirPath) => {
             await onAttachRefPath(dirPath);
           }}
+          onDeleteProject={onDeleteProject}
           onClose={() => onRefPickerOpenChange(false)}
         />
       )}

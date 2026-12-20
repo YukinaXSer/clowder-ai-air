@@ -44,6 +44,7 @@ interface ChatTopbarProps {
   onAttachRefProject: (projectId: string) => Promise<void>;
   onAttachRefPath: (dirPath: string) => Promise<void>;
   onRemoveProject: (projectId: string) => Promise<void>;
+  onDeleteProject?: (project: Project) => Promise<void>;
   onSetPrimaryProject: (projectId: string) => Promise<void>;
   onRenameTopic: (title: string) => void;
   onTogglePin?: () => Promise<void>;
@@ -84,6 +85,7 @@ export function ChatTopbar({
   onAttachRefProject,
   onAttachRefPath,
   onRemoveProject,
+  onDeleteProject,
   onSetPrimaryProject,
   onRenameTopic,
   onTogglePin,
@@ -236,6 +238,7 @@ export function ChatTopbar({
               onAttachRefProject={onAttachRefProject}
               onAttachRefPath={onAttachRefPath}
               onRemoveProject={onRemoveProject}
+              onDeleteProject={onDeleteProject}
               onSetPrimaryProject={onSetPrimaryProject}
             />
 

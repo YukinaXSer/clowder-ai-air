@@ -11,6 +11,7 @@ export function ChatTopbarRepoMenu({
   onAttachRefProject,
   onAttachRefPath,
   onRemoveProject,
+  onDeleteProject,
   onSetPrimaryProject,
 }: {
   topic: Topic;
@@ -19,6 +20,7 @@ export function ChatTopbarRepoMenu({
   onAttachRefProject: (projectId: string) => Promise<void>;
   onAttachRefPath: (dirPath: string) => Promise<void>;
   onRemoveProject: (projectId: string) => Promise<void>;
+  onDeleteProject?: (project: Project) => Promise<void>;
   onSetPrimaryProject: (projectId: string) => Promise<void>;
 }) {
   const { L } = useI18n();
@@ -193,6 +195,7 @@ export function ChatTopbarRepoMenu({
           onSelectPath={async (dirPath) => {
             await onAttachRefPath(dirPath);
           }}
+          onDeleteProject={onDeleteProject}
           onClose={() => setRepoMenuMode("closed")}
         />
       )}

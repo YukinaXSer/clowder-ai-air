@@ -160,6 +160,14 @@ export function useTopicActions({
     [refreshProjects],
   );
 
+  const handleDeleteProject = useCallback(
+    async (project: Project): Promise<void> => {
+      await api.deleteProject(project.id);
+      await Promise.all([refreshProjects(), refreshTopics()]);
+    },
+    [refreshProjects, refreshTopics],
+  );
+
   const handleAttachRefProject = async (projectId: string) => {
     if (!activeTopic) return;
     if (activeTopic.projects.some((p) => p.id === projectId)) return;
@@ -284,6 +292,7 @@ export function useTopicActions({
     handleFeedbackCreateAnalysisTopic,
     handleReorderTopics,
     handleRegisterProjectPath,
+    handleDeleteProject,
     handleAttachRefProject,
     handleAttachRefPath,
     handleRemoveProject,

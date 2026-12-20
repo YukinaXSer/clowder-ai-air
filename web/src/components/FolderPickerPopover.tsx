@@ -6,6 +6,7 @@ import {
   FolderOpen,
   MessageSquare,
   Search,
+  Trash2,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, type DirListing, type Project } from "../lib/api";
@@ -27,7 +28,105 @@ interface FolderPickerPopoverProps {
   onSelectProject: (project: Project) => void | Promise<void>;
   onSelectPath: (dirPath: string) => void | Promise<void>;
   onSelectNone?: () => void;
+  onDeleteProject?: (project: Project) => void | Promise<void>;
   onClose: () => void;
+}
+
+interface ProjectRowProps {
+  project: Project;
+  isSelected: boolean;
+  isDisabled: boolean;
+  isKb: boolean;
+  idx: number;
+  confirming: boolean;
+  deleting: boolean;
+  canDelete: boolean;
+  onSelect: () => void;
+  onRequestDelete: () => void;
+  onConfirmDelete: () => void;
+  onCancelDelete: () => void;
+}
+
+function FolderPickerProjectRow({
+  project: p,
+  isSelected,
+  isDisabled,
+  isKb,
+  idx,
+  confirming,
+  deleting,
+  canDelete,
+  onSelect,
+  onRequestDelete,
+  onConfirmDelete,
+  onCancelDelete,
+}: ProjectRowProps) {
+  const { L } = useI18n();
+  if (confirming) {
+    return (
+      <div className="fp-menu-row is-confirm" role="group" aria-label={L("确认移除项目登记", "Confirm project removal")}>
+        <span className="fp-confirm-text" title={p.path}>
+          {L(`移除「${p.name}」登记？（不删本地文件）`, `Remove "${p.name}"? (Files stay)`)}
+        </span>
+        <div className="fp-confirm-acts">
+          <button
+            type="button"
+            className="fp-confirm-btn"
+            disabled={deleting}
+            onClick={onCancelDelete}
+          >
+            {L("取消", "Cancel")}
+          </button>
+          <button
+            type="button"
+            className="fp-confirm-btn is-danger"
+            disabled={deleting}
+            onClick={onConfirmDelete}
+          >
+            {deleting ? L("移除中…", "Removing…") : L("移除", "Remove")}
+          </button>
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div className={`fp-menu-row${isSelected ? " is-selected" : ""}${isKb ? " is-kb" : ""}${isDisabled ? " is-disabled" : ""}`}>
+      <button
+        type="button"
+        data-fp-idx={idx}
+        className={`fp-menu-item${isSelected ? " is-selected" : ""}${isKb ? " is-kb" : ""}${isDisabled ? " is-disabled" : ""}`}
+        disabled={isDisabled}
+        onClick={onSelect}
+      >
+        <Folder size={14} className={isSelected ? "fp-ico-accent" : "fp-ico"} />
+        <span className="fp-item-text">
+          <span className="fp-item-name">{p.name}</span>
+          <span className="fp-item-sub" title={p.path}>
+            {shortenHomePath(p.path)}
+          </span>
+        </span>
+        {isDisabled ? (
+          <span className="fp-item-state">{L("已挂", "Attached")}</span>
+        ) : isSelected ? (
+          <Check size={14} color="var(--blue)" strokeWidth={2.2} style={{ flexShrink: 0 }} />
+        ) : null}
+      </button>
+      {canDelete && (
+        <button
+          type="button"
+          className="fp-item-rm"
+          title={L("移除项目登记（不删本地文件）", "Remove project entry (keeps local files)")}
+          aria-label={L(`移除项目 ${p.name}`, `Remove project ${p.name}`)}
+          onClick={(e) => {
+            e.stopPropagation();
+            onRequestDelete();
+          }}
+        >
+          <Trash2 size={12} />
+        </button>
+      )}
+    </div>
+  );
 }
 
 type FlatOption =
@@ -50,6 +149,7 @@ export function FolderPickerPopover({
   onSelectProject,
   onSelectPath,
   onSelectNone,
+  onDeleteProject,
   onClose,
 }: FolderPickerPopoverProps) {
   const { L } = useI18n();
@@ -57,6 +157,8 @@ export function FolderPickerPopover({
   const [picking, setPicking] = useState(false);
   const [errMsg, setErrMsg] = useState("");
   const [kbIndex, setKbIndex] = useState(-1);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
 
   // Fallback in-app directory browser (only used when native OS picker is unavailable, e.g. headless/Linux)
   const [browseMode, setBrowseMode] = useState(false);
@@ -76,6 +178,10 @@ export function FolderPickerPopover({
       if (isImeComposing(e)) return;
       if (e.key === "Escape") {
         e.stopPropagation();
+        if (confirmDeleteId) {
+          setConfirmDeleteId(null);
+          return;
+        }
         if (browseMode) {
           setBrowseMode(false);
           return;
@@ -89,7 +195,7 @@ export function FolderPickerPopover({
       document.removeEventListener("mousedown", onPointerDown);
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [browseMode, onClose]);
+  }, [browseMode, confirmDeleteId, onClose]);
 
   const disabledSet = useMemo(() => new Set(disabledPaths), [disabledPaths]);
   const selectedSet = useMemo(() => new Set(selectedPaths), [selectedPaths]);
@@ -216,36 +322,44 @@ export function FolderPickerPopover({
     return map;
   }, [flatOptions]);
 
+  const handleConfirmDelete = async (p: Project) => {
+    if (!onDeleteProject || deletingId) return;
+    setDeletingId(p.id);
+    setErrMsg("");
+    try {
+      await onDeleteProject(p);
+      setConfirmDeleteId(null);
+    } catch (e) {
+      setErrMsg(e instanceof Error ? e.message : String(e));
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
   const renderProjectRow = (p: Project) => {
     const isSelected = selectedSet.has(p.path);
     const isDisabled = disabledSet.has(p.path);
     const idx = indexMap.get(p.id) ?? -1;
     const isKb = idx >= 0 && idx === kbIndex;
     return (
-      <button
+      <FolderPickerProjectRow
         key={p.id}
-        type="button"
-        data-fp-idx={idx}
-        className={`fp-menu-item${isSelected ? " is-selected" : ""}${isKb ? " is-kb" : ""}${isDisabled ? " is-disabled" : ""}`}
-        disabled={isDisabled}
-        onClick={() => void activateOption({ kind: "project", project: p, disabled: isDisabled })}
-      >
-        <Folder
-          size={14}
-          className={isSelected ? "fp-ico-accent" : "fp-ico"}
-        />
-        <span className="fp-item-text">
-          <span className="fp-item-name">{p.name}</span>
-          <span className="fp-item-sub" title={p.path}>
-            {shortenHomePath(p.path)}
-          </span>
-        </span>
-        {isDisabled ? (
-          <span className="fp-item-state">{L("已挂", "Attached")}</span>
-        ) : isSelected ? (
-          <Check size={14} color="var(--blue)" strokeWidth={2.2} style={{ flexShrink: 0 }} />
-        ) : null}
-      </button>
+        project={p}
+        isSelected={isSelected}
+        isDisabled={isDisabled}
+        isKb={isKb}
+        idx={idx}
+        confirming={confirmDeleteId === p.id}
+        deleting={deletingId === p.id}
+        canDelete={Boolean(onDeleteProject)}
+        onSelect={() => void activateOption({ kind: "project", project: p, disabled: isDisabled })}
+        onRequestDelete={() => {
+          setErrMsg("");
+          setConfirmDeleteId(p.id);
+        }}
+        onConfirmDelete={() => void handleConfirmDelete(p)}
+        onCancelDelete={() => setConfirmDeleteId(null)}
+      />
     );
   };
 

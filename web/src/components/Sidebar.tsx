@@ -61,6 +61,7 @@ interface SidebarProps {
   onSpawnSubtopic?: (sourceTopic: Topic) => void;
   onDetachTopic?: (topic: Topic) => void;
   onNewTopicWithProject?: (projectId: string | null) => void;
+  onDeleteProject?: (project: Project) => Promise<void>;
   onOpenSearch: (initialQuery?: string) => void;
   archiveToast?: { topicIds: string[]; label: string } | null;
   onUndoArchive?: (topicIds: string[]) => void;
@@ -105,6 +106,7 @@ export function Sidebar({
   onSpawnSubtopic,
   onDetachTopic,
   onNewTopicWithProject,
+  onDeleteProject,
   onOpenSearch,
   archiveToast = null,
   onUndoArchive,
@@ -258,6 +260,7 @@ export function Sidebar({
     onGroupsChanged,
     (id) => (onNewTopicWithProject ? onNewTopicWithProject(id) : onNewTopic()),
     state.expandProjectSection,
+    onDeleteProject,
   );
 
   const showMainSection =

@@ -164,6 +164,116 @@
   flex-shrink: 0;
 }
 
+.fp-menu-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  border-radius: 7px;
+  flex-shrink: 0;
+}
+
+.fp-menu-row > .fp-menu-item {
+  flex: 1;
+  min-width: 0;
+}
+
+.fp-menu-row:hover:not(.is-disabled):not(.is-selected),
+.fp-menu-row.is-kb:not(.is-disabled):not(.is-selected) {
+  background: var(--hover);
+}
+
+.fp-menu-row.is-selected {
+  background: var(--blue-tint);
+}
+
+.fp-menu-row > .fp-menu-item:hover:not(:disabled),
+.fp-menu-row > .fp-menu-item.is-kb:not(:disabled),
+.fp-menu-row > .fp-menu-item.is-selected {
+  background: transparent;
+}
+
+.fp-item-rm {
+  width: 24px;
+  height: 24px;
+  margin-right: 4px;
+  border-radius: 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ink-3);
+  opacity: 0;
+  flex-shrink: 0;
+  transition: opacity 0.12s ease, background 0.12s ease, color 0.12s ease;
+}
+
+.fp-menu-row:hover .fp-item-rm,
+.fp-menu-row:focus-within .fp-item-rm {
+  opacity: 1;
+}
+
+.fp-item-rm:hover {
+  background: var(--danger-tint);
+  color: var(--danger);
+}
+
+.fp-menu-row.is-confirm {
+  min-height: 33px;
+  padding: 4px 7px 4px 9px;
+  gap: 8px;
+  background: var(--danger-tint);
+  justify-content: space-between;
+}
+
+.fp-confirm-text {
+  flex: 1;
+  min-width: 0;
+  font-size: 0.82143rem;
+  color: var(--ink-strong);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fp-confirm-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.fp-confirm-btn {
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 5px;
+  font-size: 0.78571rem;
+  font-weight: 500;
+  color: var(--ink-2);
+  background: var(--elevated);
+  border: 1px solid var(--hairline);
+}
+
+.fp-confirm-btn:hover:not(:disabled) {
+  color: var(--ink-strong);
+  background: var(--paper);
+}
+
+.fp-confirm-btn.is-danger {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 30%, transparent);
+}
+
+.fp-confirm-btn.is-danger:hover:not(:disabled) {
+  background: var(--danger);
+  color: #fff;
+  border-color: var(--danger);
+}
+
+.fp-confirm-btn:disabled {
+  opacity: 0.5;
+  cursor: wait;
+}
+
 .fp-foot {
   padding: 5px;
   border-top: 1px solid var(--hairline);

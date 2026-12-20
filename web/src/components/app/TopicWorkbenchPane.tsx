@@ -135,6 +135,7 @@ export function TopicWorkbenchPane({
               onAttachRefProject={actions.handleAttachRefProject}
               onAttachRefPath={actions.handleAttachRefPath}
               onRemoveProject={actions.handleRemoveProject}
+              onDeleteProject={actions.handleDeleteProject}
               onSetPrimaryProject={actions.handleSetPrimaryProject}
               onRenameTopic={async (title) => {
                 const updated = await api.updateTopic(activeTopic.id, { title });
@@ -407,6 +408,7 @@ export function TopicWorkbenchPane({
               onAttachRefProject={actions.handleAttachRefProject}
               onAttachRefPath={actions.handleAttachRefPath}
               onRemoveProject={actions.handleRemoveProject}
+              onDeleteProject={actions.handleDeleteProject}
               onSetPrimaryProject={actions.handleSetPrimaryProject}
               onClose={() => {
                 workbench.setSceneExpanded(false);
