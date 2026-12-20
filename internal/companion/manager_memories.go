@@ -157,6 +157,10 @@ func applyMemoryUpdate(cur *Memory, in UpdateMemoryInput, now time.Time) bool {
 
 // DeleteMemory deletes a living memory item and removes any synced Library block.
 func (m *Manager) DeleteMemory(ctx context.Context, id string) error {
+	return m.DeleteMemoryByActor(ctx, id, false)
+}
+
+func (m *Manager) DeleteMemoryByActor(ctx context.Context, id string, byAgent bool) error {
 	id = strings.TrimSpace(id)
 	m.mu.Lock()
 	if err := m.loadLocked(); err != nil {
@@ -175,6 +179,10 @@ func (m *Manager) DeleteMemory(ctx context.Context, id string) error {
 	if idx < 0 {
 		m.mu.Unlock()
 		return ErrMemoryNotFound
+	}
+	if byAgent && !removed.AutoUpdate {
+		m.mu.Unlock()
+		return ErrMemoryLocked
 	}
 	m.memories = slices.Delete(m.memories, idx, idx+1)
 	err := m.saveMemoriesLocked()

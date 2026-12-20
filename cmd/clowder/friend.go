@@ -32,11 +32,13 @@ func runFriendCLI(args []string, defaultDB string, stdin io.Reader, out io.Write
 		return runFriendInviteCLI(rest, defaultDB, out)
 	case "add":
 		return runFriendAddCLI(rest, defaultDB, out)
+	case "rm", "remove", "delete", "del":
+		return runFriendRemoveCLI(rest, defaultDB, out)
 	case "probe", "ping":
 		return runFriendProbeCLI(rest, defaultDB, out)
 	default:
 		printFriendUsage(out)
-		return fmt.Errorf("unknown friend subcommand %q (expected: list | send | invite | add | probe)", sub)
+		return fmt.Errorf("unknown friend subcommand %q (expected: list | send | invite | add | rm | probe)", sub)
 	}
 }
 
@@ -46,6 +48,7 @@ func printFriendUsage(w io.Writer) {
 	fmt.Fprintln(w, "  clowder friend send <friendNameOrId> [--cat <catName>] [--thread <id>] <message>")
 	fmt.Fprintln(w, "  clowder friend invite [--json]")
 	fmt.Fprintln(w, "  clowder friend add <inviteCode> [--alias <name>] [--json]")
+	fmt.Fprintln(w, "  clowder friend rm <friendNameOrId>... [--api <url>] [--json]")
 	fmt.Fprintln(w, "  clowder friend probe <friendNameOrId> [--json]")
 }
 
@@ -400,4 +403,107 @@ func runFriendProbeCLI(args []string, defaultDB string, out io.Writer) error {
 	}
 	fmt.Fprintf(out, "%s：%s（%dms）\n", payload.Friend.Name, payload.Friend.Status, payload.Friend.LatencyMS)
 	return nil
+}
+
+func runFriendRemoveCLI(args []string, defaultDB string, out io.Writer) error {
+	fs := flag.NewFlagSet("friend rm", flag.ContinueOnError)
+	fs.SetOutput(out)
+	apiFlag := fs.String("api", "", "Clowder API base URL")
+	asJSON := fs.Bool("json", false, "Output JSON")
+	reordered := reorderFlagsFirst(args, map[string]bool{
+		"-api": true, "--api": true,
+	}, map[string]bool{
+		"-json": true, "--json": true, "-h": true, "--help": true,
+	})
+	if err := fs.Parse(reordered); err != nil {
+		return err
+	}
+	targets := fs.Args()
+	if len(targets) == 0 {
+		return errors.New("usage: clowder friend rm <friendNameOrId>... [--api <url>] [--json]")
+	}
+	apiURL := resolvePeerAPIURL(*apiFlag, defaultDB)
+	if apiURL == "" {
+		return errors.New("clowder server is not running (missing CLOWDER_API_URL)")
+	}
+	var snap friends.SnapshotView
+	if err := companionDoJSON(http.MethodGet, apiURL+"/api/v1/friends", nil, nil, &snap); err != nil {
+		return err
+	}
+	resolved, err := resolveFriendTargets(snap.Friends, targets)
+	if err != nil {
+		return err
+	}
+	removed := make([]friends.FriendView, 0, len(resolved))
+	for _, f := range resolved {
+		if err := companionDoJSON(http.MethodDelete, apiURL+"/api/v1/friends/"+url.PathEscape(f.DeviceID), nil, nil, nil); err != nil {
+			return fmt.Errorf("remove friend %q (%s) failed: %w", f.Name, f.DeviceID, err)
+		}
+		removed = append(removed, f)
+	}
+	if *asJSON {
+		return encodeIndentedJSON(out, map[string]any{"removed": removed})
+	}
+	for _, f := range removed {
+		fmt.Fprintf(out, cliT("已删除猫猫好友：%s (%s)\n", "Removed friend: %s (%s)\n"), f.Name, f.DeviceID)
+	}
+	return nil
+}
+
+func resolveFriendTargets(list []friends.FriendView, queries []string) ([]friends.FriendView, error) {
+	seen := make(map[string]bool, len(queries))
+	out := make([]friends.FriendView, 0, len(queries))
+	for _, q := range queries {
+		f, err := resolveFriendTarget(list, q)
+		if err != nil {
+			return nil, err
+		}
+		if seen[f.DeviceID] {
+			continue
+		}
+		seen[f.DeviceID] = true
+		out = append(out, f)
+	}
+	return out, nil
+}
+
+func resolveFriendTarget(list []friends.FriendView, raw string) (friends.FriendView, error) {
+	q := strings.TrimSpace(raw)
+	if q == "" {
+		return friends.FriendView{}, errors.New("friend selector is required")
+	}
+	for _, f := range list {
+		if f.DeviceID == q || f.Fingerprint == q {
+			return f, nil
+		}
+	}
+	var exact, fold []friends.FriendView
+	for _, f := range list {
+		if f.Name == q || (f.DeviceName != "" && f.DeviceName == q) {
+			exact = append(exact, f)
+		} else if strings.EqualFold(f.DeviceID, q) || strings.EqualFold(f.Name, q) || (f.DeviceName != "" && strings.EqualFold(f.DeviceName, q)) {
+			fold = append(fold, f)
+		}
+	}
+	if len(exact) == 1 {
+		return exact[0], nil
+	}
+	if len(exact) > 1 {
+		return friends.FriendView{}, ambiguousFriendError(q, exact)
+	}
+	if len(fold) == 1 {
+		return fold[0], nil
+	}
+	if len(fold) > 1 {
+		return friends.FriendView{}, ambiguousFriendError(q, fold)
+	}
+	return friends.FriendView{}, fmt.Errorf("friend %q not found", q)
+}
+
+func ambiguousFriendError(query string, matches []friends.FriendView) error {
+	parts := make([]string, 0, len(matches))
+	for _, f := range matches {
+		parts = append(parts, fmt.Sprintf("%s (%s)", f.DeviceID, f.Name))
+	}
+	return fmt.Errorf("friend %q matches multiple friends: %s (specify device ID)", query, strings.Join(parts, ", "))
 }

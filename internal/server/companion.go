@@ -141,12 +141,16 @@ func (s *Server) handlePatchCompanionMemory(w http.ResponseWriter, r *http.Reque
 
 func (s *Server) handleDeleteCompanionMemory(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSpace(r.PathValue("id"))
-	if err := s.companionMgr().DeleteMemory(r.Context(), id); err != nil {
-		if errors.Is(err, companion.ErrMemoryNotFound) {
+	byAgent := strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Clowder-Actor")), "agent")
+	if err := s.companionMgr().DeleteMemoryByActor(r.Context(), id, byAgent); err != nil {
+		switch {
+		case errors.Is(err, companion.ErrMemoryNotFound):
 			writeErr(w, http.StatusNotFound, err)
-			return
+		case errors.Is(err, companion.ErrMemoryLocked):
+			writeErr(w, http.StatusLocked, err)
+		default:
+			writeErr(w, http.StatusBadRequest, err)
 		}
-		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "id": id})

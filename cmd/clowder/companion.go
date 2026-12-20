@@ -64,10 +64,12 @@ func printCompanionUsage(w io.Writer) {
 	fmt.Fprintln(w, "  clowder companion organize [--json]")
 	fmt.Fprintln(w, "  clowder companion memory set <id> --content <text> [--sources <a,b>] [--json]")
 	fmt.Fprintln(w, "  clowder companion memory clear <id> [--json]")
+	fmt.Fprintln(w, "  clowder companion memory rm <id>... [--api <url>] [--json]")
 	fmt.Fprintln(w, "  clowder companion loop add <title> --due <RFC3339|2h|1d|3d|1w> [--when <note>] [--desc <text>] [--topic <topicId>] [--memory <id>] [--json]")
 	fmt.Fprintln(w, "  clowder companion loop update <id> [--title <text>] [--desc <text>] [--due <RFC3339|2h|1d|3d|1w>] [--when <note>] [--topic <topicId>] [--json]")
 	fmt.Fprintln(w, "  clowder companion loop done <id> [--json]")
 	fmt.Fprintln(w, "  clowder companion loop snooze <id> --due <RFC3339|2h|1d|2d|1w> [--when <note>] [--json]")
+	fmt.Fprintln(w, "  clowder companion loop rm <id>... [--api <url>] [--json]")
 	fmt.Fprintln(w, "  clowder companion say <text> [--cue <label>] [--json]")
 }
 
@@ -266,15 +268,48 @@ func runCompanionMemoryCLI(args []string, defaultDB string, out io.Writer) error
 		fmt.Fprintf(out, "已清空记忆 %s（%s）\n", mem.ID, mem.Title)
 		return nil
 
+	case "rm", "remove", "delete", "del":
+		return runCompanionMemoryRemoveCLI(rest, defaultDB, out)
+
 	default:
-		return fmt.Errorf("unknown memory subcommand %q (expected: set | clear)", sub)
+		return fmt.Errorf("unknown memory subcommand %q (expected: set | clear | rm)", sub)
 	}
+}
+
+func runCompanionMemoryRemoveCLI(rest []string, defaultDB string, out io.Writer) error {
+	fs := flag.NewFlagSet("companion memory rm", flag.ContinueOnError)
+	fs.SetOutput(out)
+	apiFlag := fs.String("api", "", "Clowder API base URL")
+	asJSON := fs.Bool("json", false, "Output JSON")
+	reordered := reorderFlagsFirst(rest, map[string]bool{"-api": true, "--api": true}, map[string]bool{"-json": true, "--json": true, "-h": true, "--help": true})
+	if err := fs.Parse(reordered); err != nil {
+		return err
+	}
+	ids := dedupeNonEmptyStrings(fs.Args())
+	if len(ids) == 0 {
+		return fmt.Errorf("usage: clowder companion memory rm <id>... [--api <url>] [--json]")
+	}
+	base := resolvePeerAPIURL(*apiFlag, defaultDB)
+	removed := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if err := companionDoJSON(http.MethodDelete, base+"/api/v1/companion/memories/"+url.PathEscape(id), nil, map[string]string{"X-Clowder-Actor": "agent"}, nil); err != nil {
+			return err
+		}
+		removed = append(removed, id)
+	}
+	if *asJSON {
+		return encodeIndentedJSON(out, map[string]any{"removed": removed})
+	}
+	for _, id := range removed {
+		fmt.Fprintf(out, cliT("已删除记忆 %s\n", "Deleted memory %s\n"), id)
+	}
+	return nil
 }
 
 func runCompanionLoopCLI(args []string, defaultDB string, out io.Writer) error {
 	if len(args) == 0 {
 		printCompanionUsage(out)
-		return fmt.Errorf("missing loop subcommand (expected: add | update | done | snooze)")
+		return fmt.Errorf("missing loop subcommand (expected: add | update | done | snooze | rm)")
 	}
 	switch sub, rest := args[0], args[1:]; sub {
 	case "add":
@@ -285,9 +320,55 @@ func runCompanionLoopCLI(args []string, defaultDB string, out io.Writer) error {
 		return runCompanionLoopDoneCLI(rest, defaultDB, out)
 	case "snooze":
 		return runCompanionLoopSnoozeCLI(rest, defaultDB, out)
+	case "rm", "remove", "delete", "del":
+		return runCompanionLoopRemoveCLI(rest, defaultDB, out)
 	default:
-		return fmt.Errorf("unknown loop subcommand %q (expected: add | update | done | snooze)", sub)
+		return fmt.Errorf("unknown loop subcommand %q (expected: add | update | done | snooze | rm)", sub)
 	}
+}
+
+func runCompanionLoopRemoveCLI(rest []string, defaultDB string, out io.Writer) error {
+	fs := flag.NewFlagSet("companion loop rm", flag.ContinueOnError)
+	fs.SetOutput(out)
+	apiFlag := fs.String("api", "", "Clowder API base URL")
+	asJSON := fs.Bool("json", false, "Output JSON")
+	reordered := reorderFlagsFirst(rest, map[string]bool{"-api": true, "--api": true}, map[string]bool{"-json": true, "--json": true, "-h": true, "--help": true})
+	if err := fs.Parse(reordered); err != nil {
+		return err
+	}
+	ids := dedupeNonEmptyStrings(fs.Args())
+	if len(ids) == 0 {
+		return fmt.Errorf("usage: clowder companion loop rm <id>... [--api <url>] [--json]")
+	}
+	base := resolvePeerAPIURL(*apiFlag, defaultDB)
+	removed := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if err := companionDoJSON(http.MethodDelete, base+"/api/v1/companion/loops/"+url.PathEscape(id), nil, nil, nil); err != nil {
+			return err
+		}
+		removed = append(removed, id)
+	}
+	if *asJSON {
+		return encodeIndentedJSON(out, map[string]any{"removed": removed})
+	}
+	for _, id := range removed {
+		fmt.Fprintf(out, cliT("已删除挂念 %s\n", "Deleted open loop %s\n"), id)
+	}
+	return nil
+}
+
+func dedupeNonEmptyStrings(in []string) []string {
+	seen := make(map[string]bool, len(in))
+	out := make([]string, 0, len(in))
+	for _, raw := range in {
+		s := strings.TrimSpace(raw)
+		if s == "" || seen[s] {
+			continue
+		}
+		seen[s] = true
+		out = append(out, s)
+	}
+	return out
 }
 
 func runCompanionLoopAddCLI(rest []string, defaultDB string, out io.Writer) error {

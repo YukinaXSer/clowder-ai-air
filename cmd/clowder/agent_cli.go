@@ -29,11 +29,13 @@ func runAgentCLI(args []string, defaultDB string, in io.Reader, out io.Writer) e
 		return runAgentProfileListCLI(args[1:], defaultDB, out)
 	case "create", "update":
 		return writeAgentCLI(args, defaultDB, in, out)
+	case "rm", "remove", "delete", "del":
+		return runAgentRemoveCLI(args[1:], defaultDB, out)
 	case "profile", "profiles":
 		return runAgentProfileCLI(args[1:], defaultDB, out)
 	default:
 		printAgentUsage(out)
-		return fmt.Errorf("unknown agent subcommand %q (expected: list | create | update | profile)", args[0])
+		return fmt.Errorf("unknown agent subcommand %q (expected: list | create | update | rm | profile)", args[0])
 	}
 }
 
@@ -42,6 +44,7 @@ func printAgentUsage(w io.Writer) {
   clowder agent list [--json]
   clowder agent create [--name <name>] [--display-name <text>] [--adapter <id>] [--model <m>] [--effort <e>] [--codex-service-tier inherit|default|priority] [--color <hex>] [--avatar <v>] [--account <id>] [--available=<bool>] [--custom-name=<bool>] [<json>|-]
   clowder agent update <id> [--name <name>] [--display-name <text>] [--adapter <id>] [--model <m>] [--effort <e>] [--codex-service-tier inherit|default|priority] [--color <hex>] [--avatar <v>] [--account <id>] [--available=<bool>] [--custom-name=<bool>] [<json>|-]
+  clowder agent rm <id|名称>... [--api <url>] [--json]
   clowder agent profile list [--json]
   clowder agent profile set <id|名称> [--summary <text>] [--strengths <text>] [--cautions <text>] [--personality <text>] [--moments <text>] [--sources <a,b>] [--json]
   clowder agent profile clear <id|名称> [--json]
@@ -49,6 +52,7 @@ func printAgentUsage(w io.Writer) {
   clowder agent list [--json]
   clowder agent create [--name <name>] [--display-name <text>] [--adapter <id>] [--model <m>] [--effort <e>] [--codex-service-tier inherit|default|priority] [--color <hex>] [--avatar <v>] [--account <id>] [--available=<bool>] [--custom-name=<bool>] [<json>|-]
   clowder agent update <id> [--name <name>] [--display-name <text>] [--adapter <id>] [--model <m>] [--effort <e>] [--codex-service-tier inherit|default|priority] [--color <hex>] [--avatar <v>] [--account <id>] [--available=<bool>] [--custom-name=<bool>] [<json>|-]
+  clowder agent rm <id|name>... [--api <url>] [--json]
   clowder agent profile list [--json]
   clowder agent profile set <id|name> [--summary <text>] [--strengths <text>] [--cautions <text>] [--personality <text>] [--moments <text>] [--sources <a,b>] [--json]
   clowder agent profile clear <id|name> [--json]
@@ -100,6 +104,133 @@ func resolveAgentIDByRef(base, ref string) (string, error) {
 		}
 	}
 	return ref, nil
+}
+
+func runAgentRemoveCLI(args []string, defaultDB string, out io.Writer) error {
+	fs := flag.NewFlagSet("agent rm", flag.ContinueOnError)
+	fs.SetOutput(out)
+	apiFlag := fs.String("api", "", "Clowder API base URL")
+	asJSON := fs.Bool("json", false, "Output JSON")
+	reordered := reorderFlagsFirst(args, map[string]bool{
+		"-api": true, "--api": true,
+	}, map[string]bool{
+		"-json": true, "--json": true, "-h": true, "--help": true,
+	})
+	if err := fs.Parse(reordered); err != nil {
+		return err
+	}
+	targets := fs.Args()
+	if len(targets) == 0 {
+		return fmt.Errorf("usage: clowder agent rm <id|name>... [--api <url>] [--json]")
+	}
+	base := resolvePeerAPIURL(*apiFlag, defaultDB)
+	if base == "" {
+		return fmt.Errorf("missing CLOWDER_API_URL (and no running local clowder daemon found)")
+	}
+	var resp struct {
+		Agents []store.Agent `json:"agents"`
+	}
+	if err := companionDoJSON(http.MethodGet, base+"/api/v1/agents", nil, nil, &resp); err != nil {
+		return err
+	}
+	resolved, err := resolveAgentTargets(resp.Agents, targets)
+	if err != nil {
+		return err
+	}
+	removed := make([]store.Agent, 0, len(resolved))
+	for _, a := range resolved {
+		if err := companionDoJSON(http.MethodDelete, base+"/api/v1/agents/"+url.PathEscape(a.ID), nil, nil, nil); err != nil {
+			return fmt.Errorf("remove agent %q (%s) failed: %w", a.DisplayName, a.ID, err)
+		}
+		removed = append(removed, a)
+	}
+	if *asJSON {
+		return encodeIndentedJSON(out, map[string]any{"removed": removed})
+	}
+	for _, a := range removed {
+		label := a.DisplayName
+		if label == "" {
+			label = a.Name
+		}
+		fmt.Fprintf(out, cliT("已删除成员：%s (%s)\n", "Deleted agent: %s (%s)\n"), label, a.ID)
+	}
+	return nil
+}
+
+func resolveAgentTargets(agents []store.Agent, queries []string) ([]store.Agent, error) {
+	seen := make(map[string]bool, len(queries))
+	out := make([]store.Agent, 0, len(queries))
+	for _, q := range queries {
+		a, err := resolveAgentTargetStrict(agents, q)
+		if err != nil {
+			return nil, err
+		}
+		if seen[a.ID] {
+			continue
+		}
+		seen[a.ID] = true
+		out = append(out, a)
+	}
+	return out, nil
+}
+
+func resolveAgentTargetStrict(agents []store.Agent, raw string) (store.Agent, error) {
+	q := strings.TrimSpace(strings.TrimPrefix(raw, "@"))
+	if q == "" {
+		return store.Agent{}, fmt.Errorf("agent selector is required")
+	}
+	for _, a := range agents {
+		if a.ID == q {
+			return a, nil
+		}
+	}
+	var exact, fold []store.Agent
+	for _, a := range agents {
+		if a.DisplayName == q || a.Name == q || sliceContainsExact(a.Aliases, q) {
+			exact = append(exact, a)
+		} else if strings.EqualFold(a.ID, q) || strings.EqualFold(a.DisplayName, q) || strings.EqualFold(a.Name, q) || sliceContainsFold(a.Aliases, q) {
+			fold = append(fold, a)
+		}
+	}
+	if len(exact) == 1 {
+		return exact[0], nil
+	}
+	if len(exact) > 1 {
+		return store.Agent{}, ambiguousAgentError(q, exact)
+	}
+	if len(fold) == 1 {
+		return fold[0], nil
+	}
+	if len(fold) > 1 {
+		return store.Agent{}, ambiguousAgentError(q, fold)
+	}
+	return store.Agent{}, fmt.Errorf("agent %q not found", q)
+}
+
+func sliceContainsExact(list []string, target string) bool {
+	for _, s := range list {
+		if s == target {
+			return true
+		}
+	}
+	return false
+}
+
+func sliceContainsFold(list []string, target string) bool {
+	for _, s := range list {
+		if strings.EqualFold(s, target) {
+			return true
+		}
+	}
+	return false
+}
+
+func ambiguousAgentError(query string, matches []store.Agent) error {
+	parts := make([]string, 0, len(matches))
+	for _, a := range matches {
+		parts = append(parts, fmt.Sprintf("%s (%s)", a.ID, a.DisplayName))
+	}
+	return fmt.Errorf("agent %q matches multiple agents: %s (specify agent ID)", query, strings.Join(parts, ", "))
 }
 
 func runAgentProfileListCLI(args []string, defaultDB string, out io.Writer) error {

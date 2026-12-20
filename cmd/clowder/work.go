@@ -30,9 +30,11 @@ func runWorkCLI(args []string, defaultDB string, out io.Writer) error {
 		return runWorkPublishCLI(rest, defaultDB, out)
 	case "list", "ls":
 		return runWorkListCLI(rest, defaultDB, out)
+	case "rm", "remove", "delete", "del":
+		return runWorkRemoveCLI(rest, defaultDB, out)
 	default:
 		printWorkUsage(out)
-		return fmt.Errorf("unknown work subcommand %q (expected: publish | list)", sub)
+		return fmt.Errorf("unknown work subcommand %q (expected: publish | list | rm)", sub)
 	}
 }
 
@@ -40,6 +42,7 @@ func printWorkUsage(w io.Writer) {
 	fmt.Fprintln(w, "usage:")
 	fmt.Fprintln(w, "  clowder work publish <file> [--slug <id>] [--title \"...\"] [--note \"...\"] [--topic <id>] [--agent <id>] [--silent] [--json]")
 	fmt.Fprintln(w, "  clowder work list [--topic <id> | --current] [--kind html|image|doc|media] [--q <query>] [--limit 30] [--json]")
+	fmt.Fprintln(w, "  clowder work rm <id|slug>... [--api <url>] [--json]")
 }
 
 func runWorkPublishCLI(args []string, defaultDB string, out io.Writer) error {
@@ -280,4 +283,66 @@ func runWorkListCLI(args []string, defaultDB string, out io.Writer) error {
 		fmt.Fprintf(out, "- [%s] %s  (slug=%s, v%d, 来源=%s)\n", w.Kind, w.Title, w.Slug, w.LatestVersion, origin)
 	}
 	return nil
+}
+
+func runWorkRemoveCLI(args []string, defaultDB string, out io.Writer) error {
+	fs := flag.NewFlagSet("work rm", flag.ContinueOnError)
+	fs.SetOutput(out)
+	apiFlag := fs.String("api", "", "Clowder API base URL")
+	asJSON := fs.Bool("json", false, "Output JSON")
+	reordered := reorderFlagsFirst(args, map[string]bool{
+		"-api": true, "--api": true,
+	}, map[string]bool{
+		"-json": true, "--json": true, "-h": true, "--help": true,
+	})
+	if err := fs.Parse(reordered); err != nil {
+		return err
+	}
+	targets := fs.Args()
+	if len(targets) == 0 {
+		return fmt.Errorf("usage: clowder work rm <id|slug>... [--api <url>] [--json]")
+	}
+	apiURL := resolvePeerAPIURL(*apiFlag, defaultDB)
+	if apiURL == "" {
+		return fmt.Errorf("missing CLOWDER_API_URL (and no running local clowder daemon found)")
+	}
+	resolved, err := resolveWorkTargets(apiURL, targets)
+	if err != nil {
+		return err
+	}
+	removed := make([]store.Work, 0, len(resolved))
+	for _, w := range resolved {
+		if err := companionDoJSON(http.MethodDelete, apiURL+"/api/v1/works/"+url.PathEscape(w.ID), nil, nil, nil); err != nil {
+			return fmt.Errorf("remove work %q (%s) failed: %w", w.Title, w.ID, err)
+		}
+		removed = append(removed, w)
+	}
+	if *asJSON {
+		return encodeIndentedJSON(out, map[string]any{"removed": removed})
+	}
+	for _, w := range removed {
+		fmt.Fprintf(out, cliT("已删除作品：%s (slug=%s, id=%s)\n", "Deleted work: %s (slug=%s, id=%s)\n"), w.Title, w.Slug, w.ID)
+	}
+	return nil
+}
+
+func resolveWorkTargets(apiURL string, queries []string) ([]store.Work, error) {
+	seen := make(map[string]bool, len(queries))
+	out := make([]store.Work, 0, len(queries))
+	for _, raw := range queries {
+		q := strings.TrimSpace(raw)
+		if q == "" {
+			return nil, fmt.Errorf("work selector is required")
+		}
+		var w store.Work
+		if err := companionDoJSON(http.MethodGet, apiURL+"/api/v1/works/"+url.PathEscape(q), nil, nil, &w); err != nil {
+			return nil, fmt.Errorf("work %q not found: %w", q, err)
+		}
+		if seen[w.ID] {
+			continue
+		}
+		seen[w.ID] = true
+		out = append(out, w)
+	}
+	return out, nil
 }
