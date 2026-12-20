@@ -322,7 +322,7 @@ func UpdateDesktopFromGitHubRelease(opts DesktopReleaseOptions) (string, error) 
 
 	switch opts.Install.Kind {
 	case DesktopKindMacApp:
-		if err := installMacAppFromDMG(pkgPath, opts.Install.Path); err != nil {
+		if err := installMacAppFromDMG(pkgPath, opts.Install.Path, opts.Out); err != nil {
 			return "", err
 		}
 	case DesktopKindWinDir:
@@ -405,7 +405,7 @@ func buildMacDesktopFromSource(opts DesktopSourceOptions, tmpDir, ver, ldflags s
 	}
 
 	stagedApp := filepath.Join(tmpDir, MacAppName)
-	if err := assembleMacAppBundle(stagedApp, opts.RepoRoot, desktopBin, opts.CLIBinPath, ver); err != nil {
+	if err := assembleMacAppBundle(stagedApp, opts.RepoRoot, desktopBin, opts.CLIBinPath, ver, opts.Out); err != nil {
 		return err
 	}
 	if err := ReplaceMacAppBundleAtomic(opts.Install.Path, stagedApp); err != nil {
@@ -477,7 +477,7 @@ func buildLinuxDesktopFromSource(opts DesktopSourceOptions, tmpDir, ver, ldflags
 	return nil
 }
 
-func assembleMacAppBundle(appPath, repoRoot, desktopBin, cliBin, ver string) error {
+func assembleMacAppBundle(appPath, repoRoot, desktopBin, cliBin, ver string, out io.Writer) error {
 	macOSDir := filepath.Join(appPath, "Contents", "MacOS")
 	resBinDir := filepath.Join(appPath, "Contents", "Resources", "bin")
 	if err := os.MkdirAll(macOSDir, 0o755); err != nil {
@@ -510,14 +510,10 @@ func assembleMacAppBundle(appPath, repoRoot, desktopBin, cliBin, ver string) err
 		}
 	}
 
-	_ = exec.Command("xattr", "-cr", appPath).Run()
-	if out, err := exec.Command("codesign", "--force", "--deep", "--sign", "-", appPath).CombinedOutput(); err != nil {
-		return fmt.Errorf("codesign app bundle: %w (%s)", err, strings.TrimSpace(string(out)))
-	}
-	return nil
+	return SignMacAppBundle(appPath, out)
 }
 
-func installMacAppFromDMG(dmgPath, targetAppPath string) error {
+func installMacAppFromDMG(dmgPath, targetAppPath string, out io.Writer) error {
 	mountDir, err := os.MkdirTemp("", "clowder-dmg-mount-*")
 	if err != nil {
 		return err
@@ -546,7 +542,7 @@ func installMacAppFromDMG(dmgPath, targetAppPath string) error {
 			return errors.New("DMG 中未找到 Clowder AI.app")
 		}
 	}
-	return ReplaceMacAppBundleAtomic(targetAppPath, mountedApp)
+	return replaceMacAppBundleAtomic(targetAppPath, mountedApp, true, out)
 }
 
 func installDesktopFromZip(zipPath string, install *DesktopInstall) error {
@@ -655,6 +651,10 @@ func installDesktopFromTarGz(archivePath string, install *DesktopInstall) error 
 // (keeping it in `.clowder-old/` while a running instance still executes from it so macOS
 // syspolicyd does not block child processes during hot handover).
 func ReplaceMacAppBundleAtomic(targetAppPath, newAppPath string) error {
+	return replaceMacAppBundleAtomic(targetAppPath, newAppPath, false, nil)
+}
+
+func replaceMacAppBundleAtomic(targetAppPath, newAppPath string, resignAdHoc bool, out io.Writer) error {
 	parent := filepath.Dir(targetAppPath)
 	if err := os.MkdirAll(parent, 0o755); err != nil {
 		return err
@@ -673,6 +673,11 @@ func ReplaceMacAppBundleAtomic(targetAppPath, newAppPath string) error {
 	}
 	if runtime.GOOS == "darwin" {
 		_ = exec.Command("xattr", "-cr", stagedNew).Run()
+		if resignAdHoc {
+			if err := MaybeResignAdHocMacAppBundle(stagedNew, out); err != nil {
+				return fmt.Errorf("resign staged app bundle: %w", err)
+			}
+		}
 	}
 
 	var retiredOld string

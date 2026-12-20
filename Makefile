@@ -12,6 +12,7 @@ WEB_BUILD_DEP := $(if $(filter 1 true yes,$(SKIP_WEB_BUILD)),,build-web)
 HOST_ARCH := $(shell go env GOARCH)
 MAC_ARCH ?= $(HOST_ARCH)
 MAC_CLANG_ARCH := $(if $(filter amd64,$(MAC_ARCH)),x86_64,$(MAC_ARCH))
+CODESIGN_IDENTITY ?= $(CLOWDER_CODESIGN_IDENTITY)
 WIN_ARCH ?= amd64
 LINUX_ARCH ?= amd64
 
@@ -62,7 +63,14 @@ desktop-macos: $(WEB_BUILD_DEP)
 	cp "bin/clowder" "bin/Clowder AI.app/Contents/Resources/bin/clowder"
 	chmod 0755 "bin/Clowder AI.app/Contents/MacOS/clowder-desktop" "bin/Clowder AI.app/Contents/Resources/bin/clowder"
 	xattr -cr "bin/Clowder AI.app"
-	codesign --force --deep --sign - "bin/Clowder AI.app"
+	@SIGN_ID="$(CODESIGN_IDENTITY)"; \
+	if [ -z "$$SIGN_ID" ]; then \
+		SIGN_ID=$$(security find-identity -p codesigning 2>/dev/null | awk '/Valid identities only/{exit} /"Clowder AI Local"/{if ($$0 !~ /EXPIRED|REVOKED|NOT_VALID_YET/) {if ($$0 !~ /\(CSSMERR_/) {best=$$2; exit} if (!fb) fb=$$2}} END{print (best ? best : fb)}'); \
+	fi; \
+	if [ -z "$$SIGN_ID" ]; then SIGN_ID="-"; fi; \
+	echo "Signing bin/Clowder AI.app with identity: $$SIGN_ID"; \
+	codesign --force --sign "$$SIGN_ID" --identifier "com.clowder-ai.cli" "bin/Clowder AI.app/Contents/Resources/bin/clowder" && \
+	codesign --force --sign "$$SIGN_ID" "bin/Clowder AI.app"
 	mkdir -p "bin/dmg-stage"
 	cp -R "bin/Clowder AI.app" "bin/dmg-stage/"
 	ln -s /Applications "bin/dmg-stage/Applications"

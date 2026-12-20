@@ -380,7 +380,7 @@ done
 # 5. Build macOS desktop apps (arm64 + amd64)
 log_step "Packaging macOS desktop apps (arm64 + amd64)"
 for ARCH in arm64 amd64; do
-  make desktop-macos SKIP_WEB_BUILD=1 VERSION="${TAG}" APP_VERSION="${BASE_VER}" COMMIT="${SHORT_SHA}" MAC_ARCH="${ARCH}"
+  make desktop-macos SKIP_WEB_BUILD=1 VERSION="${TAG}" APP_VERSION="${BASE_VER}" COMMIT="${SHORT_SHA}" MAC_ARCH="${ARCH}" CODESIGN_IDENTITY="${CLOWDER_CODESIGN_IDENTITY:--}"
   DMG_NAME="Clowder-AI_${TAG}_darwin_${ARCH}.dmg"
   mv "bin/Clowder-AI-darwin-${ARCH}.dmg" "${OUT_DIR}/${DMG_NAME}"
   (cd "${OUT_DIR}" && shasum -a 256 "${DMG_NAME}" > "${DMG_NAME}.sha256")
