@@ -78,7 +78,11 @@ func TestSchedulerMissedRunSkippedAndDueRunFires(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	evCh, unsub := eng.Broker().Subscribe(engine.GlobalTopicKey)
+	defer unsub()
+
 	sched.tick(ctx)
+	sched.waitPendingFires()
 	eng.Wait()
 
 	// Verify stale was skipped (LastRunAt still nil, NextRunAt advanced to tomorrow 07:00)
@@ -95,15 +99,7 @@ func TestSchedulerMissedRunSkippedAndDueRunFires(t *testing.T) {
 	}
 
 	// Verify fresh fired into a bound topic and produced a SenderSchedule message + agent reply
-	deadline := time.Now().Add(3 * time.Second)
-	var gotFresh store.Schedule
-	for time.Now().Before(deadline) {
-		gotFresh, _ = st.GetSchedule(ctx, fresh.ID)
-		if gotFresh.LastTopicID != "" && gotFresh.LastStatus == "ok" {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	gotFresh := waitForScheduleStatus(t, ctx, st, evCh, fresh.ID, "ok", 3*time.Second)
 	if gotFresh.LastTopicID == "" || gotFresh.TopicID == "" {
 		t.Fatalf("expected fresh schedule to bind a topic, got %+v", gotFresh)
 	}
@@ -230,5 +226,215 @@ func TestSchedulerTickReconcilesStaleRunningStatus(t *testing.T) {
 	}
 	if got.LastStatus != "ok" {
 		t.Fatalf("expected stale running schedule to reconcile to ok on tick, got %q", got.LastStatus)
+	}
+}
+
+func TestSchedulerObserveTopicUpdateIgnoresStaleIdleSnapshotWhileWorking(t *testing.T) {
+	st, _, sched := setupSchedulerTest(t)
+	ctx := context.Background()
+
+	tp, err := st.CreateTopic(ctx, store.Topic{
+		Title:  "执行中的定时任务话题",
+		Status: store.TopicWorking,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	future := time.Now().UTC().Add(time.Hour)
+	sc, err := st.CreateSchedule(ctx, store.Schedule{
+		Name:        "防陈旧快照误判完成",
+		CronExpr:    "0 3 * * *",
+		Timezone:    "UTC",
+		Prompt:      "巡检",
+		AgentIDs:    []string{"mock"},
+		TopicMode:   store.ScheduleTopicReuse,
+		TopicID:     tp.ID,
+		LastTopicID: tp.ID,
+		LastStatus:  "running",
+		Enabled:     true,
+		NextRunAt:   &future,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate an out-of-order pre-dispatch TopicIdle snapshot arriving while the topic is working.
+	staleIdle := tp
+	staleIdle.Status = store.TopicIdle
+	sched.ObserveTopicUpdate(staleIdle)
+
+	got, err := st.GetSchedule(ctx, sc.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.LastStatus != "running" {
+		t.Fatalf("expected running schedule to ignore stale idle snapshot, got %q", got.LastStatus)
+	}
+
+	// Once the persisted topic actually settles to error, ObserveTopicUpdate must record error.
+	updated, err := st.UpdateTopicStatus(ctx, tp.ID, store.TopicError, "执行失败", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sched.ObserveTopicUpdate(updated)
+
+	got, err = st.GetSchedule(ctx, sc.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.LastStatus != "error" || got.LastError != "执行失败" {
+		t.Fatalf("expected settled error state, got status=%q err=%q", got.LastStatus, got.LastError)
+	}
+}
+
+func TestSchedulerTickStaysRunningWhileTurnBlockedAndSettlesAfterCompletion(t *testing.T) {
+	st, _, _ := setupSchedulerTest(t)
+	ctx := context.Background()
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	mock := runtime.NewMockRunner()
+	mock.Handler = func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
+		close(started)
+		<-release
+		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "blocked turn finished"})
+	}
+	reg := runtime.NewDefaultRegistry()
+	reg.Register("mock", mock)
+	eng := engine.New(st, reg)
+	sched := New(st, eng)
+
+	evCh, unsub := eng.Broker().Subscribe(engine.GlobalTopicKey)
+	defer unsub()
+
+	now := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+	sched.setNowFn(func() time.Time { return now })
+	due := now.Add(-10 * time.Second)
+	sc, err := st.CreateSchedule(ctx, store.Schedule{
+		Name:         "blocked-turn-check",
+		CronExpr:     "0 10 * * *",
+		Timezone:     "UTC",
+		Prompt:       "run blocked check",
+		AgentIDs:     []string{"mock"},
+		TopicMode:    store.ScheduleTopicReuse,
+		FreshSession: true,
+		Enabled:      true,
+		NextRunAt:    &due,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sched.tick(ctx)
+	sched.waitPendingFires()
+	<-started
+
+	mid, err := st.GetSchedule(ctx, sc.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mid.LastTopicID == "" || mid.LastStatus != "running" {
+		close(release)
+		eng.Wait()
+		t.Fatalf("expected schedule to remain running while turn is active, got %+v", mid)
+	}
+
+	// Delivering a delayed pre-dispatch TopicIdle snapshot while the turn is active
+	// must NOT flip the schedule to ok.
+	sched.ObserveTopicUpdate(store.Topic{ID: mid.LastTopicID, Status: store.TopicIdle})
+	afterStale, err := st.GetSchedule(ctx, sc.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterStale.LastStatus != "running" {
+		close(release)
+		eng.Wait()
+		t.Fatalf("expected schedule to stay running after stale idle update, got %+v", afterStale)
+	}
+
+	close(release)
+	eng.Wait()
+
+	done := waitForScheduleStatus(t, ctx, st, evCh, sc.ID, "ok", 3*time.Second)
+	msgs, err := st.ListMessages(ctx, done.LastTopicID, 0)
+	if err != nil || len(msgs) < 2 {
+		t.Fatalf("expected trigger + agent reply messages after completion, got %d (err=%v)", len(msgs), err)
+	}
+}
+
+func TestSchedulerReconcileRunningListIgnoresStaleUnboundSnapshot(t *testing.T) {
+	st, _, sched := setupSchedulerTest(t)
+	ctx := context.Background()
+
+	tp, err := st.CreateTopic(ctx, store.Topic{
+		Title:  "刚绑定执行中的话题",
+		Status: store.TopicWorking,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	future := time.Now().UTC().Add(time.Hour)
+	sc, err := st.CreateSchedule(ctx, store.Schedule{
+		Name:        "防未绑定旧快照覆盖",
+		CronExpr:    "0 3 * * *",
+		Timezone:    "UTC",
+		Prompt:      "巡检",
+		AgentIDs:    []string{"mock"},
+		TopicMode:   store.ScheduleTopicReuse,
+		TopicID:     tp.ID,
+		LastTopicID: tp.ID,
+		LastStatus:  "running",
+		Enabled:     true,
+		NextRunAt:   &future,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Pass a stale pre-bind snapshot (LastTopicID == "") into reconcileRunningList
+	// after the schedule in SQLite has already bound LastTopicID == tp.ID.
+	stale := sc
+	stale.LastTopicID = ""
+	if changed := sched.reconcileRunningList(ctx, []store.Schedule{stale}); changed {
+		t.Fatal("expected stale unbound snapshot not to modify already-bound running schedule")
+	}
+
+	got, err := st.GetSchedule(ctx, sc.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.LastStatus != "running" || got.LastTopicID != tp.ID {
+		t.Fatalf("expected schedule to remain running on %s, got status=%q lastTopic=%q", tp.ID, got.LastStatus, got.LastTopicID)
+	}
+}
+
+func waitForScheduleStatus(t *testing.T, ctx context.Context, st *store.Store, evCh <-chan engine.SSEEvent, scheduleID, wantStatus string, timeout time.Duration) store.Schedule {
+	t.Helper()
+	got, err := st.GetSchedule(ctx, scheduleID)
+	if err != nil {
+		t.Fatalf("GetSchedule(%s): %v", scheduleID, err)
+	}
+	if got.LastTopicID != "" && got.LastStatus == wantStatus {
+		return got
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	for {
+		select {
+		case ev := <-evCh:
+			if ev.Type != "schedules_changed" {
+				continue
+			}
+			got, err = st.GetSchedule(ctx, scheduleID)
+			if err != nil {
+				t.Fatalf("GetSchedule(%s): %v", scheduleID, err)
+			}
+			if got.LastTopicID != "" && got.LastStatus == wantStatus {
+				return got
+			}
+		case <-timer.C:
+			got, _ = st.GetSchedule(ctx, scheduleID)
+			t.Fatalf("timed out waiting for schedule %s status=%q, got %+v", scheduleID, wantStatus, got)
+		}
 	}
 }

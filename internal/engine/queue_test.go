@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -463,5 +464,259 @@ func TestQueueDispatchNowAutoSteerOrInterrupt(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for antigravity replacement turn")
+	}
+}
+
+func TestTryDrainTopicDoesNotLoseQueueEntryOnStop(t *testing.T) {
+	ctx := context.Background()
+	eng, st := setupTestEngine(t, nil)
+
+	tp, err := st.CreateTopic(ctx, store.Topic{Title: "停机队列保活"}, nil)
+	if err != nil {
+		t.Fatalf("CreateTopic: %v", err)
+	}
+	if _, _, err := st.EnqueueTopicEntry(ctx, store.QueueEntry{
+		TopicID:        tp.ID,
+		SourceType:     store.QueueSourceUser,
+		Content:        "停机前排队不应丢失",
+		PendingTargets: []string{"claude"},
+		Mode:           "execute",
+	}); err != nil {
+		t.Fatalf("EnqueueTopicEntry: %v", err)
+	}
+
+	// Hold the topic drain lock so the background ResumePersistedQueues goroutine
+	// passes the initial stopping check and blocks waiting for the lock.
+	mu := eng.topicDrainLock(tp.ID)
+	mu.Lock()
+	eng.ResumePersistedQueues(ctx)
+
+	deadline := time.Now().Add(3 * time.Second)
+	buf := make([]byte, 1<<20)
+	for {
+		stack := string(buf[:goruntime.Stack(buf, true)])
+		if strings.Contains(stack, ".(*Engine).tryDrainTopic(") && strings.Contains(stack, "Mutex.Lock") {
+			break
+		}
+		if time.Now().After(deadline) {
+			mu.Unlock()
+			eng.Wait()
+			t.Fatal("timed out waiting for tryDrainTopic to block on topic drain lock")
+		}
+		goruntime.Gosched()
+	}
+
+	eng.CancelAll()
+	mu.Unlock()
+	eng.Wait()
+
+	qs, err := st.GetTopicQueueState(ctx, tp.ID)
+	if err != nil {
+		t.Fatalf("GetTopicQueueState: %v", err)
+	}
+	if len(qs.Items) != 1 {
+		t.Fatalf("expected queued item preserved after CancelAll during drain lock wait, got %+v", qs)
+	}
+	gotTopic, err := st.GetTopic(ctx, tp.ID)
+	if err != nil {
+		t.Fatalf("GetTopic: %v", err)
+	}
+	if gotTopic.Status == store.TopicWorking {
+		t.Fatalf("expected topic not marked working after rejected shutdown drain, got %+v", gotTopic)
+	}
+}
+
+func TestLaunchQueueTargetsPreservesSerialOrderAndSingleMessageOnStop(t *testing.T) {
+	ctx := context.Background()
+	eng, st := setupTestEngine(t, func(_ context.Context, _ runtime.RunRequest, emit func(runtime.Event)) {
+		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "ok"})
+	})
+
+	tp, err := st.CreateTopic(ctx, store.Topic{Title: "串行排队保序防重"}, nil)
+	if err != nil {
+		t.Fatalf("CreateTopic: %v", err)
+	}
+	entry, _, err := st.EnqueueTopicEntry(ctx, store.QueueEntry{
+		TopicID:        tp.ID,
+		SourceType:     store.QueueSourceUser,
+		Content:        "先 claude 再 codex",
+		PendingTargets: []string{"claude", "codex"},
+		Mode:           string(ModeExecute),
+	})
+	if err != nil {
+		t.Fatalf("EnqueueTopicEntry: %v", err)
+	}
+
+	// Simulate shutdown landing after materializeQueueMessage created the user message
+	// (so enqueue rejects "claude"): the original row must keep ["claude","codex"] in
+	// order, bind source_message_id so restart does not duplicate the user message,
+	// and never leave the topic stuck in working.
+	eng.CancelAll()
+	triggerMsg, err := eng.materializeQueueMessage(ctx, entry)
+	if err != nil {
+		t.Fatalf("materializeQueueMessage: %v", err)
+	}
+	if _, _, _, err := st.ClaimQueueEntryTargets(ctx, tp.ID, entry.ID, nil, triggerMsg.ID); err != nil {
+		t.Fatalf("bind source message: %v", err)
+	}
+
+	// Also exercise the full launchQueueTargets path when enqueue rejects every target
+	// (e.g. slot queue full before shutdown): topic must settle back to idle and row stays intact.
+	reg := runtime.NewDefaultRegistry()
+	orderMu := sync.Mutex{}
+	var startedOrder []string
+	var maxConcurrent int
+	var curConcurrent int
+	claudeStarted := make(chan struct{})
+	releaseClaude := make(chan struct{})
+	mock := runtime.NewMockRunner()
+	mock.Handler = func(_ context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
+		orderMu.Lock()
+		startedOrder = append(startedOrder, req.AgentID)
+		curConcurrent++
+		if curConcurrent > maxConcurrent {
+			maxConcurrent = curConcurrent
+		}
+		orderMu.Unlock()
+		if req.AgentID == "claude" {
+			close(claudeStarted)
+			<-releaseClaude
+		}
+		orderMu.Lock()
+		curConcurrent--
+		orderMu.Unlock()
+		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "done-" + req.AgentID})
+	}
+	reg.Register("mock", mock)
+	eng2 := New(st, reg)
+
+	// Fill claude's slot queue to force enqueue failure inside launchQueueTargets.
+	eng2.mu.Lock()
+	eng2.slots[slotKey{topicID: tp.ID, agentID: "claude"}] = &agentSlot{
+		busy:  true,
+		queue: make([]queuedTask, MaxQueueDepth),
+	}
+	eng2.mu.Unlock()
+
+	qsBefore, err := st.GetTopicQueueState(ctx, tp.ID)
+	if err != nil || len(qsBefore.Items) != 1 {
+		t.Fatalf("expected 1 queued item before rejected launch, got %+v err=%v", qsBefore, err)
+	}
+	_, _ = eng2.launchQueueTargets(ctx, tp.ID, 0, qsBefore.Items[0], []string{"claude"}, map[string]bool{})
+
+	eng2.mu.Lock()
+	delete(eng2.slots, slotKey{topicID: tp.ID, agentID: "claude"})
+	eng2.mu.Unlock()
+	eng2.settleWorkingTopicIfIdle(tp.ID)
+
+	qsAfterReject, err := st.GetTopicQueueState(ctx, tp.ID)
+	if err != nil || len(qsAfterReject.Items) != 1 {
+		t.Fatalf("expected single intact queue item after rejected enqueue, got %+v err=%v", qsAfterReject, err)
+	}
+	if strings.Join(qsAfterReject.Items[0].PendingTargets, ",") != "claude,codex" {
+		t.Fatalf("expected serial targets preserved [claude,codex], got %v", qsAfterReject.Items[0].PendingTargets)
+	}
+	if qsAfterReject.Items[0].SourceMessageID != triggerMsg.ID {
+		t.Fatalf("expected bound sourceMessageID %q, got %q", triggerMsg.ID, qsAfterReject.Items[0].SourceMessageID)
+	}
+
+	// Now resume on a clean engine: must reuse the single user message and run claude then codex serially.
+	eng2.ResumePersistedQueues(ctx)
+	<-claudeStarted
+	if active := eng2.ActiveAgents(tp.ID); strings.Join(active, ",") != "claude" {
+		close(releaseClaude)
+		eng2.Wait()
+		t.Fatalf("expected only claude active while serial execute is in progress, got %v", active)
+	}
+	close(releaseClaude)
+	eng2.Wait()
+
+	msgs, err := st.ListMessages(ctx, tp.ID, 0)
+	if err != nil {
+		t.Fatalf("ListMessages: %v", err)
+	}
+	userCount := 0
+	for _, m := range msgs {
+		if m.SenderType == store.SenderUser {
+			userCount++
+		}
+	}
+	if userCount != 1 {
+		t.Fatalf("expected exactly 1 materialized user message after resume, got %d (%+v)", userCount, msgs)
+	}
+	if strings.Join(startedOrder, ",") != "claude,codex" || maxConcurrent != 1 {
+		t.Fatalf("expected strict serial execution [claude,codex] with maxConcurrent=1, got order=%v maxConcurrent=%d", startedOrder, maxConcurrent)
+	}
+	finalTP, err := st.GetTopic(ctx, tp.ID)
+	if err != nil {
+		t.Fatalf("GetTopic final: %v", err)
+	}
+	if finalTP.Status != store.TopicIdle {
+		t.Fatalf("expected topic idle after fast completion, got %q", finalTP.Status)
+	}
+}
+
+func TestTryDrainTopicHonorsCancelDuringMaterialize(t *testing.T) {
+	ctx := context.Background()
+	calls := make(chan string, 4)
+	eng, st := setupTestEngine(t, func(_ context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
+		calls <- req.AgentID
+		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "done"})
+	})
+
+	tp, err := st.CreateTopic(ctx, store.Topic{Title: "取消清空不重拉"}, nil)
+	if err != nil {
+		t.Fatalf("CreateTopic: %v", err)
+	}
+	if _, _, err := st.EnqueueTopicEntry(ctx, store.QueueEntry{
+		TopicID:        tp.ID,
+		SourceType:     store.QueueSourceUser,
+		Content:        "应被取消的排队消息",
+		PendingTargets: []string{"claude"},
+		Mode:           string(ModeExecute),
+	}); err != nil {
+		t.Fatalf("EnqueueTopicEntry: %v", err)
+	}
+
+	created := make(chan struct{})
+	stopDone := make(chan struct{})
+	drainDone := make(chan struct{})
+	var once sync.Once
+	eng.Broker().SetTap(func(id string, ev SSEEvent) {
+		if id == tp.ID && ev.Type == "message_created" {
+			once.Do(func() {
+				close(created)
+				<-stopDone
+			})
+		}
+	})
+
+	go func() {
+		defer close(drainDone)
+		eng.tryDrainTopic(tp.ID)
+	}()
+
+	<-created
+	eng.Cancel(tp.ID, "")
+	close(stopDone)
+	<-drainDone
+	eng.Wait()
+
+	if len(calls) > 0 {
+		t.Fatalf("expected no agent to start after Cancel returned, got %q", <-calls)
+	}
+	qs, err := st.GetTopicQueueState(ctx, tp.ID)
+	if err != nil {
+		t.Fatalf("GetTopicQueueState: %v", err)
+	}
+	if len(qs.Items) != 0 {
+		t.Fatalf("expected queue empty after Cancel, got %+v", qs)
+	}
+	gotTP, err := st.GetTopic(ctx, tp.ID)
+	if err != nil {
+		t.Fatalf("GetTopic: %v", err)
+	}
+	if gotTP.Status == store.TopicWorking {
+		t.Fatalf("expected topic not working after Cancel, got %+v", gotTP)
 	}
 }

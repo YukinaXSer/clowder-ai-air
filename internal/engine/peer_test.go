@@ -56,11 +56,15 @@ func TestCrossTopicPeerDMSteerAndSameAgentClone(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	evCh, unsub := eng.Broker().Subscribe(topicB.ID)
+	defer unsub()
+
 	// Start Claude working in Topic B.
 	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: topicB.ID, Content: "@claude 启动话题B"}); err != nil {
 		t.Fatal(err)
 	}
 	<-startedB
+	waitForTopicSSEEvent(t, evCh, "delta", 3*time.Second)
 
 	// Peek Topic B while Claude is mid-turn: should expose live tool activity and live tail.
 	peek, err := eng.PeekTopic(ctx, topicB.ID, "claude", topicA.ID, 8)
@@ -250,11 +254,15 @@ func TestSameProjectConcurrentHintAndPeerTopicOrdering(t *testing.T) {
 	topicD, _ := st.CreateTopic(ctx, store.Topic{Title: "D-异仓空闲"}, []string{proj2.ID})
 	_, _ = st.CreateMessage(ctx, store.Message{TopicID: topicC.ID, SenderType: store.SenderUser, Content: "空闲测试消息"})
 
+	evCh, unsub := eng.Broker().Subscribe(topicB.ID)
+	defer unsub()
+
 	// Start Topic B running.
 	if _, err := eng.PostUserMessage(ctx, PostInput{TopicID: topicB.ID, Content: "@codex hold-topic-b"}); err != nil {
 		t.Fatal(err)
 	}
 	<-startedB
+	waitForTopicSSEEvent(t, evCh, "tool_event", 3*time.Second)
 
 	// ListPeerTopics from Topic A's perspective: B (same+active) must rank before C (same+idle) and D (other+idle).
 	list, err := eng.ListPeerTopics(ctx, ListPeerTopicsOptions{CurrentTopicID: topicA.ID})
@@ -341,5 +349,21 @@ func TestCrossTopicHopFuseStopsPingPong(t *testing.T) {
 	})
 	if !errors.Is(err, ErrDMQuotaReached) {
 		t.Fatalf("expected ErrDMQuotaReached at hop limit, got %v", err)
+	}
+}
+
+func waitForTopicSSEEvent(t *testing.T, ch <-chan SSEEvent, wantType string, timeout time.Duration) SSEEvent {
+	t.Helper()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	for {
+		select {
+		case ev := <-ch:
+			if ev.Type == wantType {
+				return ev
+			}
+		case <-timer.C:
+			t.Fatalf("timed out waiting for SSE event %q", wantType)
+		}
 	}
 }
