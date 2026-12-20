@@ -257,6 +257,9 @@ func updateFromSource(opts updateOptions, targetBin string, desktopInst *updater
 	if err := smokeTestBinary(newBinPath); err != nil {
 		return "", targetBin, "", false, fmt.Errorf("新二进制自检失败: %w", err)
 	}
+	if err := updater.MaybeSignStandaloneMacCLI(newBinPath, out); err != nil {
+		return "", targetBin, "", false, err
+	}
 	backupBin, berr := backupBinaryForRollback(targetBin)
 	if berr != nil {
 		fmt.Fprintf(out, "警告：备份旧版二进制失败（将继续更新）: %v\n", berr)

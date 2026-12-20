@@ -186,6 +186,9 @@ func UpdateCLIFromGitHubRelease(opts CLIReleaseOptions) (string, bool, error) {
 	if err != nil {
 		return "", false, err
 	}
+	if err := MaybeSignStandaloneMacCLI(newBinPath, opts.Out); err != nil {
+		return "", false, err
+	}
 	if err := ReplaceFileAtomic(opts.TargetBin, newBinPath); err != nil {
 		return "", false, fmt.Errorf("替换可执行文件 %s 失败（若需权限请检查目录写权限）: %w", opts.TargetBin, err)
 	}
