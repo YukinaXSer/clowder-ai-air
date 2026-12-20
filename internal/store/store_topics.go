@@ -233,7 +233,7 @@ func (s *Store) listTopicMessageAgentsByIDs(ctx context.Context, topicIDs []stri
 			SELECT topic_id, agent_id
 			FROM messages
 			WHERE topic_id IN (`+placeholders(len(chunk))+`)
-			  AND sender_type = 'agent' AND agent_id != ''
+			  AND +sender_type = 'agent' AND agent_id != ''
 			GROUP BY topic_id, agent_id
 			ORDER BY topic_id ASC, MIN(seq) ASC`, args...)
 		if err != nil {
@@ -300,7 +300,7 @@ func (s *Store) listTopicMessageAgents(ctx context.Context, topicID string) ([]s
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT agent_id
 		FROM messages
-		WHERE topic_id = ? AND sender_type = 'agent' AND agent_id != ''
+		WHERE topic_id = ? AND +sender_type = 'agent' AND agent_id != ''
 		GROUP BY agent_id
 		ORDER BY MIN(seq) ASC`, topicID)
 	if err != nil {

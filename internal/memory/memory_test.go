@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
@@ -520,31 +521,43 @@ func TestWorkerIdlePollBudgetAndPromptShutdown(t *testing.T) {
 	must(t, defaultWorkerTickInterval >= 30*time.Second && defaultWorkerTickInterval <= 60*time.Second,
 		"defaultWorkerTickInterval=%v must stay in [30s, 60s]", defaultWorkerTickInterval)
 
-	var nowCalls atomic.Int32
-	svc, err := NewService(t.TempDir(), WithNow(func() time.Time {
-		nowCalls.Add(1)
-		return time.Now()
-	}))
-	must(t, err == nil, "NewService: %v", err)
+	dir := t.TempDir()
+	synctest.Test(t, func(t *testing.T) {
+		var nowCalls atomic.Int32
+		svc, err := NewService(dir, WithNow(func() time.Time {
+			nowCalls.Add(1)
+			return time.Now()
+		}))
+		must(t, err == nil, "NewService: %v", err)
+		defer func() { _ = svc.Close() }()
 
-	_, err = svc.SetConfig(context.Background(), Config{
-		DreamEnabled:         true,
-		DreamIntervalMinutes: 60,
-		AgentID:              "agent-a",
+		_, err = svc.SetConfig(context.Background(), Config{
+			DreamEnabled:         true,
+			DreamIntervalMinutes: 60,
+			AgentID:              "agent-a",
+		})
+		must(t, err == nil && svc.WorkerRunning(), "enable dream worker: %v", err)
+
+		// Wait until the worker goroutine settles in its select loop.
+		synctest.Wait()
+		baseline := nowCalls.Load()
+
+		// Over 29 virtual seconds, default 30-60s tick must fire 0 times (catches regression back to 1s).
+		time.Sleep(29 * time.Second)
+		synctest.Wait()
+		delta29 := nowCalls.Load() - baseline
+		must(t, delta29 == 0, "worker polled %d times within 29s (default interval %v)", delta29, defaultWorkerTickInterval)
+
+		// Over 60 virtual seconds total, default 30-60s tick must fire 1..2 times (30s -> 2, 60s -> 1).
+		time.Sleep(31 * time.Second)
+		synctest.Wait()
+		delta60 := nowCalls.Load() - baseline
+		must(t, delta60 >= 1 && delta60 <= 2, "worker polled %d times over 60s (expected 1..2 for 30-60s interval)", delta60)
+
+		// Closing must wake ctx.Done() immediately in virtual time without waiting for the next tick.
+		start := time.Now()
+		must(t, svc.Close() == nil, "close service")
+		elapsed := time.Since(start)
+		must(t, !svc.WorkerRunning() && elapsed < 100*time.Millisecond, "slow shutdown: running=%v elapsed=%v", svc.WorkerRunning(), elapsed)
 	})
-	must(t, err == nil && svc.WorkerRunning(), "enable dream worker: %v", err)
-
-	// Wait briefly for worker goroutine to enter its select loop, then verify zero idle polls
-	// over a 350ms window (old 1s/aggressive polling would burn queries continuously).
-	time.Sleep(50 * time.Millisecond)
-	baseline := nowCalls.Load()
-	time.Sleep(350 * time.Millisecond)
-	delta := nowCalls.Load() - baseline
-	must(t, delta == 0, "worker polled %d times during 350ms idle window with default %v interval", delta, defaultWorkerTickInterval)
-
-	// Closing must wake ctx.Done() promptly without waiting for the 30-60s ticker.
-	start := time.Now()
-	must(t, svc.Close() == nil, "close service")
-	elapsed := time.Since(start)
-	must(t, !svc.WorkerRunning() && elapsed < 500*time.Millisecond, "slow shutdown: running=%v elapsed=%v", svc.WorkerRunning(), elapsed)
 }

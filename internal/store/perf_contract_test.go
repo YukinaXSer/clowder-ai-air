@@ -205,6 +205,31 @@ func TestListTopicsAndAttentionTopicsNoNPlusOneAndIndexPlan(t *testing.T) {
 		t.Fatalf("expected ListMessagesPage to avoid temp B-tree sort, got:\n%s", pagePlan)
 	}
 
+	// Verify actual participant lookup queries (both batched 1/2/3/200/500 IDs and single-topic)
+	// use topic_id index and NEVER fall back to idx_messages_sender_created full agent-message scan.
+	singleAgentPlan := explainQueryPlan(
+		t, st,
+		`SELECT agent_id FROM messages WHERE topic_id = ? AND +sender_type = 'agent' AND agent_id != '' GROUP BY agent_id ORDER BY MIN(seq) ASC`,
+		attentionIDs[0],
+	)
+	if !strings.Contains(singleAgentPlan, "topic_id=?") || strings.Contains(singleAgentPlan, "idx_messages_sender_created") {
+		t.Fatalf("single-topic participant query must use topic_id index, got:\n%s", singleAgentPlan)
+	}
+	for _, n := range []int{2, 3, 200, 500} {
+		args := make([]any, n)
+		for i := 0; i < n; i++ {
+			args[i] = fmt.Sprintf("topic-%03d", i)
+		}
+		batchPlan := explainQueryPlan(
+			t, st,
+			`SELECT topic_id, agent_id FROM messages WHERE topic_id IN (`+placeholders(n)+`) AND +sender_type = 'agent' AND agent_id != '' GROUP BY topic_id, agent_id ORDER BY topic_id ASC, MIN(seq) ASC`,
+			args...,
+		)
+		if !strings.Contains(batchPlan, "topic_id=?") || strings.Contains(batchPlan, "idx_messages_sender_created") {
+			t.Fatalf("batch(%d) participant query must use topic_id index instead of sender_type scan, got:\n%s", n, batchPlan)
+		}
+	}
+
 	// Switch to counting DB wrapper to verify exact SQL counts (no N+1).
 	qlog := wrapStoreWithQueryCounter(t, st)
 
@@ -446,4 +471,67 @@ func TestListMessagesPageContract(t *testing.T) {
 	if empty.Messages == nil || len(empty.Messages) != 0 || empty.HasMore {
 		t.Fatalf("empty range unexpected: %#v", empty)
 	}
+}
+
+func TestLegacyDBWithoutArchivedAtColumnUpgradesCleanly(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "legacy-no-archived-at.db")
+
+	// 1. Fresh DB must create idx_topics_archived_status cleanly.
+	st, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("open fresh store: %v", err)
+	}
+	created, err := st.CreateTopic(ctx, Topic{Title: "Legacy Topic", Status: TopicNeedsReply, NeedsReplyNote: "请确认"}, nil)
+	if err != nil {
+		t.Fatalf("create topic: %v", err)
+	}
+	assertIndexExists := func(s *Store, name string) {
+		t.Helper()
+		var cnt int
+		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?`, name).Scan(&cnt); err != nil {
+			t.Fatalf("check index %s: %v", name, err)
+		}
+		if cnt != 1 {
+			t.Fatalf("expected index %s to exist, count=%d", name, cnt)
+		}
+	}
+	assertIndexExists(st, "idx_topics_archived_status")
+
+	// 2. Simulate pre-archived_at legacy database by dropping index and archived_at column.
+	if _, err := st.db.ExecContext(ctx, `DROP INDEX IF EXISTS idx_topics_archived_status`); err != nil {
+		t.Fatalf("drop index: %v", err)
+	}
+	if _, err := st.db.ExecContext(ctx, `ALTER TABLE topics DROP COLUMN archived_at`); err != nil {
+		t.Fatalf("drop archived_at: %v", err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatalf("close legacy db: %v", err)
+	}
+
+	// 3. Reopening legacy DB must migrate archived_at before creating idx_topics_archived_status and preserve existing topic.
+	upgraded, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("reopen legacy DB without archived_at failed: %v", err)
+	}
+	assertIndexExists(upgraded, "idx_topics_archived_status")
+	got, err := upgraded.GetTopic(ctx, created.ID)
+	if err != nil || got.Title != "Legacy Topic" || got.Archived {
+		t.Fatalf("read legacy topic after upgrade: got=%+v err=%v", got, err)
+	}
+	att, err := upgraded.ListAttentionTopics(ctx)
+	if err != nil || len(att) != 1 || att[0].ID != created.ID {
+		t.Fatalf("ListAttentionTopics after upgrade: att=%+v err=%v", att, err)
+	}
+	if err := upgraded.Close(); err != nil {
+		t.Fatalf("close upgraded db: %v", err)
+	}
+
+	// 4. Second reopen must remain idempotent.
+	reopened, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("reopen upgraded DB: %v", err)
+	}
+	defer reopened.Close()
+	assertIndexExists(reopened, "idx_topics_archived_status")
 }

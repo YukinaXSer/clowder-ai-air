@@ -243,6 +243,22 @@ func TestInspectGitRepoStatusRealGitEdgeCases(t *testing.T) {
 		t.Fatalf("unexpected untracked UTF-8/space entry: %+v", untracked)
 	}
 
+	// B2. Rename-then-delete (`2 RD ...`): must report Status="D" while keeping OrigPath and both staged/unstaged flags.
+	if err := os.Remove(filepath.Join(repo, "新 目录 空格", "新 名字.txt")); err != nil {
+		t.Fatal(err)
+	}
+	stRD := inspectGitRepoStatus(ctx, proj)
+	var foundRD *gitChangeFile
+	for i := range stRD.Files {
+		if stRD.Files[i].RelPath == "新 目录 空格/新 名字.txt" {
+			foundRD = &stRD.Files[i]
+			break
+		}
+	}
+	if foundRD == nil || foundRD.Status != "D" || foundRD.OrigPath != "中文 目录/旧 名字.txt" || !foundRD.Staged || !foundRD.Unstaged {
+		t.Fatalf("rename-then-delete (RD) must report Status=D with OrigPath and staged+unstaged=true, got %+v (all=%+v)", foundRD, stRD.Files)
+	}
+
 	// Clean working tree before detached HEAD & merge conflict checks.
 	runTestGit(t, repo, "reset", "--hard", "HEAD")
 	_ = os.Remove(filepath.Join(repo, "未跟踪 笔记.md"))
@@ -298,6 +314,8 @@ func TestParseGitPorcelainV2ZCopyAndDoubleNULConsumption(t *testing.T) {
 		"# branch.ab +4 -2",
 		"2 C. N... 100644 100644 100644 1111111 2222222 C100 复制 目录/目标 文件.txt",
 		"? 伪装原路径.txt", // origPath for the `2` entry above; MUST be consumed, NOT treated as untracked!
+		"2 CD N... 100644 100644 000000 1111111 2222222 C100 复制后删/目标.txt",
+		"源 文件.txt",
 		"1 .M N... 100644 100644 100644 1111111 2222222 普通 空格.go",
 		"u UU N... 100644 100644 100644 100644 111 222 333 冲突 文件.go",
 	}
@@ -310,8 +328,8 @@ func TestParseGitPorcelainV2ZCopyAndDoubleNULConsumption(t *testing.T) {
 	if parsed.branch != "0123456" || parsed.upstream != "origin/main" || parsed.ahead != 4 || parsed.behind != 2 {
 		t.Fatalf("unexpected branch header parse: %+v", parsed)
 	}
-	if len(parsed.files) != 3 {
-		t.Fatalf("expected exactly 3 files (origPath must be consumed), got %d: %+v", len(parsed.files), parsed.files)
+	if len(parsed.files) != 4 {
+		t.Fatalf("expected exactly 4 files (origPath must be consumed), got %d: %+v", len(parsed.files), parsed.files)
 	}
 	byRel := map[string]gitChangeFile{}
 	for _, f := range parsed.files {
@@ -320,6 +338,10 @@ func TestParseGitPorcelainV2ZCopyAndDoubleNULConsumption(t *testing.T) {
 	cp, ok := byRel["复制 目录/目标 文件.txt"]
 	if !ok || cp.Status != "C" || cp.OrigPath != "? 伪装原路径.txt" || !cp.Staged || cp.Unstaged {
 		t.Fatalf("unexpected copy entry: %+v", cp)
+	}
+	cd, ok := byRel["复制后删/目标.txt"]
+	if !ok || cd.Status != "D" || cd.OrigPath != "源 文件.txt" || !cd.Staged || !cd.Unstaged {
+		t.Fatalf("unexpected copy-then-delete (CD) entry: %+v", cd)
 	}
 	if _, leaked := byRel["伪装原路径.txt"]; leaked {
 		t.Fatalf("origPath leaked as standalone untracked entry: %+v", parsed.files)

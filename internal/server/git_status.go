@@ -253,12 +253,12 @@ func resolvePorcelainBranch(branchHead, branchOID string) string {
 
 func mapPorcelainXYStatus(x, y byte) string {
 	switch {
+	case x == 'D' || y == 'D':
+		return "D"
 	case x == 'R' || y == 'R':
 		return "R"
 	case x == 'C' || y == 'C':
 		return "C"
-	case x == 'D' || y == 'D':
-		return "D"
 	case x == 'A' || y == 'A':
 		return "A"
 	default:

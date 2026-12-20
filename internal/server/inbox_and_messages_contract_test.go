@@ -193,4 +193,11 @@ func TestHTTPListMessagesSQLPaginationAndDMFiltering(t *testing.T) {
 	if len(msgsAny) != len(channels) {
 		t.Fatalf("expected %d messages for full list, got %d", len(channels), len(msgsAny))
 	}
+
+	// Non-existent topic must still return 404.
+	rec404 := httptest.NewRecorder()
+	h.ServeHTTP(rec404, httptest.NewRequest(http.MethodGet, "/api/v1/topics/nonexistent-topic-id/messages?limit=10", nil))
+	if rec404.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for nonexistent topic, got %d %s", rec404.Code, rec404.Body.String())
+	}
 }

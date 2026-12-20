@@ -48,7 +48,8 @@ func compactMessagesForMobile(msgs []store.Message) []store.Message {
 
 func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
 	topicID := r.PathValue("id")
-	if _, err := s.store.GetTopic(r.Context(), topicID); err != nil {
+	queueSnap, err := s.engine.GetTopicQueue(r.Context(), topicID)
+	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeErr(w, http.StatusNotFound, err)
 			return
@@ -89,7 +90,6 @@ func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
 	if len(msgs) > 0 {
 		oldestSeq = msgs[0].Seq
 	}
-	queueSnap, _ := s.engine.GetTopicQueue(r.Context(), topicID)
 	resp := map[string]any{
 		"messages":          msgs,
 		"activeAgents":      s.engine.ActiveAgents(topicID),
