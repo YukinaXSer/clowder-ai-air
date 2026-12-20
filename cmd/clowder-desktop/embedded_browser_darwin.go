@@ -410,6 +410,9 @@ func (h *browserHost) hide() {
 		t.suspend.Stop()
 	}
 	t.suspend = time.AfterFunc(4*time.Second, func() {
+		if application.Get() == nil {
+			return
+		}
 		application.InvokeAsync(func() {
 			if !t.live() || h.closed || h.active == t || t.Loading || h.native == nil {
 				return

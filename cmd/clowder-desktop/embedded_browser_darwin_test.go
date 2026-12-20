@@ -143,6 +143,7 @@ func TestDarwinBrowserStopDuringStartup(t *testing.T) {
 func TestDarwinBrowserViewportOrderAndLayout(t *testing.T) {
 	fn := newFakeDarwinBrowserNative()
 	h := &browserHost{tabs: map[string]*browserTab{}, native: fn}
+	defer h.resetSessionTabs()
 	if _, err := h.command(browserCommand{Action: "create", TabID: "t1", URL: "https://example.org/"}); err != nil {
 		t.Fatal(err)
 	}
@@ -174,6 +175,7 @@ func TestDarwinBrowserCapacity(t *testing.T) {
 	for _, pinned := range []bool{false, true} {
 		fn := newFakeDarwinBrowserNative()
 		h := &browserHost{tabs: map[string]*browserTab{}, native: fn, started: true}
+		defer h.resetSessionTabs()
 		for i, id := range []string{"current", "pinned", "other"} {
 			h.tabs[id] = &browserTab{
 				host:         h,
