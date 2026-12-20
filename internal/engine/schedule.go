@@ -99,6 +99,9 @@ func (e *Engine) TriggerSchedule(ctx context.Context, sched store.Schedule, manu
 	e.broker.Publish(tp.ID, SSEEvent{Type: "message_created", Data: schedMsg})
 
 	schedMsg, err = e.deliverScheduleMessage(ctx, tp, schedMsg, name, prompt, attachedCheckOut, targetIDs, agents, manual, loc)
+	if fresh, fErr := e.store.GetTopic(ctx, tp.ID); fErr == nil {
+		tp = fresh
+	}
 	return tp, schedMsg, err
 }
 

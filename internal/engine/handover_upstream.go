@@ -189,7 +189,7 @@ func (e *Engine) removeUpstreamSlot(up *upstreamBridge, key slotKey, msgID strin
 
 	if target != nil {
 		target.closeDone()
-		go e.tryDrainTopic(key.topicID)
+		e.scheduleDrainTopic(key.topicID)
 		return true
 	}
 	return false

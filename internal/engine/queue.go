@@ -159,7 +159,7 @@ func (e *Engine) ReorderTopicQueue(ctx context.Context, topicID string, expected
 		return TopicQueueSnapshot{}, err
 	}
 	e.publishQueueUpdated(topicID)
-	go e.tryDrainTopic(topicID)
+	e.scheduleDrainTopic(topicID)
 	return e.buildQueueSnapshot(ctx, topicID)
 }
 
@@ -179,7 +179,7 @@ func (e *Engine) DeleteTopicQueueEntry(ctx context.Context, topicID, entryID str
 		}
 	}
 	e.publishQueueUpdated(topicID)
-	go e.tryDrainTopic(topicID)
+	e.scheduleDrainTopic(topicID)
 	snap, err := e.buildQueueSnapshot(ctx, topicID)
 	if err != nil {
 		return DeleteQueueResult{}, err
@@ -210,7 +210,7 @@ func (e *Engine) SetTopicQueuePaused(ctx context.Context, topicID string, paused
 	}
 	e.publishQueueUpdated(topicID)
 	if !paused {
-		go e.tryDrainTopic(topicID)
+		e.scheduleDrainTopic(topicID)
 	}
 	return e.buildQueueSnapshot(ctx, topicID)
 }
@@ -236,8 +236,27 @@ func (e *Engine) ResumePersistedQueues(ctx context.Context) {
 		return
 	}
 	for _, id := range ids {
-		go e.tryDrainTopic(id)
+		e.scheduleDrainTopic(id)
 	}
+}
+
+// scheduleDrainTopic asynchronously drains topicID while tracking the goroutine
+// in e.wg so Engine.Wait / shutdown completes before the store closes.
+func (e *Engine) scheduleDrainTopic(topicID string) {
+	if topicID == "" {
+		return
+	}
+	e.mu.Lock()
+	if e.shuttingDown || e.draining {
+		e.mu.Unlock()
+		return
+	}
+	e.wg.Add(1)
+	e.mu.Unlock()
+	go func() {
+		defer e.wg.Done()
+		e.tryDrainTopic(topicID)
+	}()
 }
 
 // enqueuePersistentEntry persists a queue entry to SQLite, broadcasts queue_updated,
@@ -248,7 +267,7 @@ func (e *Engine) enqueuePersistentEntry(ctx context.Context, entry store.QueueEn
 		return store.QueueEntry{}, err
 	}
 	e.publishQueueUpdated(entry.TopicID)
-	go e.tryDrainTopic(entry.TopicID)
+	e.scheduleDrainTopic(entry.TopicID)
 	return created, nil
 }
 
@@ -535,22 +554,38 @@ func (e *Engine) finalizeDispatchedQueueEntry(
 	return nil
 }
 
-// tryDrainTopic scans persisted queue_entries for topicID in canonical order and launches
-// any target agent that is currently idle and not blocked by an earlier entry for the same agent.
-func (e *Engine) tryDrainTopic(topicID string) {
-	if topicID == "" {
-		return
-	}
+func (e *Engine) isStopping() bool {
 	e.mu.Lock()
 	stopping := e.shuttingDown || e.draining
 	e.mu.Unlock()
-	if stopping {
+	return stopping
+}
+
+func (e *Engine) topicDrainStopped(topicID string, stopEpoch uint64) bool {
+	e.mu.Lock()
+	stopped := e.shuttingDown || e.draining || e.topicStopEpoch[topicID] != stopEpoch
+	e.mu.Unlock()
+	return stopped
+}
+
+// tryDrainTopic scans persisted queue_entries for topicID in canonical order and launches
+// any target agent that is currently idle and not blocked by an earlier entry for the same agent.
+func (e *Engine) tryDrainTopic(topicID string) {
+	if topicID == "" || e.isStopping() {
 		return
 	}
 
 	mu := e.topicDrainLock(topicID)
 	mu.Lock()
 	defer mu.Unlock()
+
+	e.mu.Lock()
+	stopping := e.shuttingDown || e.draining
+	stopEpoch := e.topicStopEpoch[topicID]
+	e.mu.Unlock()
+	if stopping {
+		return
+	}
 
 	ctx := context.Background()
 	qs, err := e.store.GetTopicQueueState(ctx, topicID)
@@ -602,37 +637,92 @@ func (e *Engine) tryDrainTopic(topicID string) {
 			}
 		}
 
-		triggerMsg, mErr := e.materializeQueueMessage(ctx, item)
-		if mErr != nil {
-			continue
+		itemChanged, keepGoing := e.launchQueueTargets(ctx, topicID, stopEpoch, item, ready, blocked)
+		if itemChanged {
+			changed = true
 		}
-		if _, _, _, cErr := e.store.ClaimQueueEntryTargets(ctx, topicID, item.ID, ready, triggerMsg.ID); cErr != nil {
-			continue
-		}
-		changed = true
-		for _, id := range ready {
-			blocked[id] = true
-		}
-		e.updateTopicStatus(topicID, store.TopicWorking, fmt.Sprintf("%s 干活中", strings.Join(ready, "、")))
-		for _, agentID := range ready {
-			effortOv, returnTo := handoffMetaFromTrigger(item.SourceType, triggerMsg, agentID)
-			_ = e.enqueue(queuedTask{
-				topicID:         topicID,
-				agentID:         agentID,
-				trigger:         triggerMsg,
-				critique:        item.Critique,
-				handoffGoal:     item.HandoffGoal,
-				effortOverride:  effortOv,
-				returnToAgentID: returnTo,
-				routingNote:     item.RoutingNote,
-				hopDepth:        item.HopDepth,
-			})
+		if !keepGoing {
+			break
 		}
 	}
 
 	if changed {
 		e.publishQueueUpdated(topicID)
 	}
+}
+
+func (e *Engine) launchQueueTargets(
+	ctx context.Context,
+	topicID string,
+	stopEpoch uint64,
+	item store.QueueEntry,
+	ready []string,
+	blocked map[string]bool,
+) (changed bool, keepGoing bool) {
+	if e.topicDrainStopped(topicID, stopEpoch) {
+		return false, false
+	}
+	triggerMsg, mErr := e.materializeQueueMessage(ctx, item)
+	if mErr != nil {
+		return false, true
+	}
+	// If stopping or topic was canceled right after materializing a fresh message,
+	// bind triggerMsg.ID onto the existing queue entry (no-op if Cancel cleared it)
+	// without deducting any target so restarts reuse it instead of duplicating.
+	if e.topicDrainStopped(topicID, stopEpoch) {
+		if item.SourceMessageID == "" && triggerMsg.ID != "" {
+			if _, _, _, err := e.store.ClaimQueueEntryTargets(ctx, topicID, item.ID, nil, triggerMsg.ID); err == nil {
+				changed = true
+			}
+		}
+		return changed, false
+	}
+
+	// Mark topic working strictly BEFORE spawning slot workers so a fast-completing
+	// turn cannot settle to idle and then be overwritten by a late TopicWorking write.
+	e.updateTopicStatus(topicID, store.TopicWorking, fmt.Sprintf("%s 干活中", strings.Join(ready, "、")))
+
+	var launched []string
+	for _, agentID := range ready {
+		effortOv, returnTo := handoffMetaFromTrigger(item.SourceType, triggerMsg, agentID)
+		if err := e.enqueue(queuedTask{
+			topicID:          topicID,
+			agentID:          agentID,
+			trigger:          triggerMsg,
+			critique:         item.Critique,
+			handoffGoal:      item.HandoffGoal,
+			effortOverride:   effortOv,
+			returnToAgentID:  returnTo,
+			routingNote:      item.RoutingNote,
+			hopDepth:         item.HopDepth,
+			requireStopEpoch: true,
+			stopEpoch:        stopEpoch,
+		}); err != nil {
+			continue
+		}
+		launched = append(launched, agentID)
+		blocked[agentID] = true
+	}
+
+	if len(launched) == 0 {
+		// Every target failed to enqueue (e.g. concurrent Cancel / CancelAll): revert
+		// TopicWorking when no other slot is busy and bind source_message_id on the
+		// original row without deducting targets or splitting serial entries.
+		e.settleWorkingTopicIfIdle(topicID)
+		if item.SourceMessageID == "" && triggerMsg.ID != "" {
+			if _, _, _, err := e.store.ClaimQueueEntryTargets(ctx, topicID, item.ID, nil, triggerMsg.ID); err == nil {
+				changed = true
+			}
+		}
+		return changed, !e.topicDrainStopped(topicID, stopEpoch)
+	}
+
+	// Deduct only the targets that actually entered a slot (while still holding
+	// topicDrainLock so any trailing tryDrainTopic from a fast turn waits for this commit).
+	if _, _, _, cErr := e.store.ClaimQueueEntryTargets(ctx, topicID, item.ID, launched, triggerMsg.ID); cErr == nil {
+		changed = true
+	}
+	return changed, !e.topicDrainStopped(topicID, stopEpoch)
 }
 
 func handoffMetaFromTrigger(sourceType store.QueueSourceType, trigger store.Message, targetAgentID string) (effortOverride, returnTo string) {

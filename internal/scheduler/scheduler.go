@@ -40,6 +40,7 @@ type Scheduler struct {
 	cancel        context.CancelFunc
 	runningChecks map[string]bool
 	wg            sync.WaitGroup
+	fireWg        sync.WaitGroup
 }
 
 func New(st *store.Store, eng *engine.Engine) *Scheduler {
@@ -134,24 +135,22 @@ func (s *Scheduler) publishChanged() {
 
 func (s *Scheduler) reconcileRunningList(ctx context.Context, list []store.Schedule) bool {
 	changed := false
+	seenTopics := map[string]bool{}
 	for _, sc := range list {
 		if sc.LastStatus != "running" {
 			continue
 		}
-		status := "ok"
-		errText := ""
 		if sc.LastTopicID != "" {
-			if tp, tErr := s.store.GetTopic(ctx, sc.LastTopicID); tErr == nil {
-				if tp.Status == store.TopicWorking {
-					continue
-				}
-				if tp.Status == store.TopicError {
-					status = "error"
-					errText = tp.StatusNote
-				}
+			if seenTopics[sc.LastTopicID] {
+				continue
 			}
+			seenTopics[sc.LastTopicID] = true
+			if n, err := s.store.SettleRunningScheduleByTopic(ctx, sc.LastTopicID); err == nil && n > 0 {
+				changed = true
+			}
+			continue
 		}
-		if uErr := s.store.UpdateScheduleRunState(ctx, sc.ID, nil, status, errText, "", ""); uErr == nil {
+		if n, err := s.store.SettleUnboundRunningSchedule(ctx, sc.ID); err == nil && n > 0 {
 			changed = true
 		}
 	}
@@ -169,32 +168,14 @@ func (s *Scheduler) reconcileStaleRunning(ctx context.Context) {
 }
 
 // ObserveTopicUpdate transitions any schedule waiting on tp.ID from running -> ok/error
-// as soon as the topic settles.
+// as soon as the topic settles. Because topic hooks run asynchronously and may arrive
+// out of order, the check-and-update executes atomically inside SQLite against the
+// latest persisted topic status.
 func (s *Scheduler) ObserveTopicUpdate(tp store.Topic) {
-	if tp.Status == store.TopicWorking {
+	if tp.Status == store.TopicWorking || strings.TrimSpace(tp.ID) == "" {
 		return
 	}
-	ctx := context.Background()
-	list, err := s.store.ListSchedules(ctx)
-	if err != nil {
-		return
-	}
-	changed := false
-	for _, sc := range list {
-		if sc.LastStatus != "running" || sc.LastTopicID != tp.ID {
-			continue
-		}
-		status := "ok"
-		errText := ""
-		if tp.Status == store.TopicError {
-			status = "error"
-			errText = tp.StatusNote
-		}
-		if uErr := s.store.UpdateScheduleRunState(ctx, sc.ID, nil, status, errText, "", ""); uErr == nil {
-			changed = true
-		}
-	}
-	if changed {
+	if n, err := s.store.SettleRunningScheduleByTopic(context.Background(), tp.ID); err == nil && n > 0 {
 		s.publishChanged()
 	}
 }
@@ -249,7 +230,9 @@ func (s *Scheduler) tick(ctx context.Context) {
 			continue
 		}
 
+		s.fireWg.Add(1)
 		go func(sched store.Schedule, triggerAt time.Time) {
+			defer s.fireWg.Done()
 			_, _ = s.fireSchedule(context.Background(), sched, false, false, triggerAt)
 		}(sc, now)
 	}
@@ -257,6 +240,10 @@ func (s *Scheduler) tick(ctx context.Context) {
 	if changed {
 		s.publishChanged()
 	}
+}
+
+func (s *Scheduler) waitPendingFires() {
+	s.fireWg.Wait()
 }
 
 // RunNow triggers a schedule immediately without altering its recurring nextRunAt.
@@ -365,15 +352,11 @@ func (s *Scheduler) fireSchedule(ctx context.Context, sc store.Schedule, manual 
 	if sc.TopicMode == store.ScheduleTopicReuse {
 		boundTopicID = tp.ID
 	}
-	status := "running"
-	if tp.Status != store.TopicWorking && len(s.engine.ActiveAgents(tp.ID)) == 0 {
-		if tp.Status == store.TopicError {
-			status = "error"
-		} else {
-			status = "ok"
-		}
-	}
-	_ = s.store.UpdateScheduleRunState(ctx, sc.ID, &runAt, status, "", tp.ID, boundTopicID)
+	// Persist the bound topic as "running" first so ObserveTopicUpdate cannot miss
+	// a concurrent completion, then atomically settle once in case the turn already
+	// finished before this write landed.
+	_ = s.store.UpdateScheduleRunState(ctx, sc.ID, &runAt, "running", "", tp.ID, boundTopicID)
+	_, _ = s.store.SettleRunningScheduleByTopic(ctx, tp.ID)
 	s.publishChanged()
 	return RunOutcome{Triggered: true, CheckResult: checkResPtr, Topic: tp, Message: msg}, nil
 }

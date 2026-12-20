@@ -248,7 +248,19 @@ func TestPlannedRestartEndpointAndStartupQueueResumeVsCrashPause(t *testing.T) {
 		t.Fatalf("expected planned restart setting consumed on startup, got %q", raw)
 	}
 
-	// Re-enqueue a pending item and simulate an unplanned crash/close WITHOUT planned restart.
+	// Wait for the startup planned-restart queue resume to drain before seeding a fresh
+	// pending entry for the unplanned-restart check; otherwise inst2's in-flight drain
+	// goroutine can consume the newly seeded entry before inst2.Close runs.
+	inst2.eng.Wait()
+	qsAfterResume, err := inst2.st.GetTopicQueueState(ctx, tp.ID)
+	if err != nil {
+		t.Fatalf("GetTopicQueueState after planned resume: %v", err)
+	}
+	if len(qsAfterResume.Items) != 0 {
+		t.Fatalf("expected planned restart resume to drain initial queued item, got %+v", qsAfterResume)
+	}
+
+	// Re-enqueue a pending item while inst2 is quiescent and simulate an unplanned crash/close WITHOUT planned restart.
 	if _, _, err := inst2.st.EnqueueTopicEntry(ctx, store.QueueEntry{
 		TopicID:        tp.ID,
 		SourceType:     store.QueueSourceUser,
@@ -276,7 +288,7 @@ func TestPlannedRestartEndpointAndStartupQueueResumeVsCrashPause(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetTopicQueueState after crash: %v", err)
 	}
-	if !qs3.Paused {
-		t.Fatalf("expected leftover queue to be paused after unplanned restart, got %+v", qs3)
+	if !qs3.Paused || len(qs3.Items) != 1 {
+		t.Fatalf("expected leftover queue to be paused with 1 item after unplanned restart, got %+v", qs3)
 	}
 }

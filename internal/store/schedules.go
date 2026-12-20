@@ -314,6 +314,68 @@ func (s *Store) UpdateScheduleRunState(ctx context.Context, id string, lastRunAt
 	return err
 }
 
+// SettleRunningScheduleByTopic atomically transitions schedules currently in
+// last_status = 'running' for topicID to 'ok' or 'error' only when the topic's
+// persisted status in the topics table is no longer 'working'.
+func (s *Store) SettleRunningScheduleByTopic(ctx context.Context, topicID string) (int64, error) {
+	topicID = strings.TrimSpace(topicID)
+	if topicID == "" {
+		return 0, nil
+	}
+	now := formatSortableTimestamp(time.Now())
+	res, err := s.db.ExecContext(ctx, `
+		UPDATE schedules
+		SET last_status = CASE
+				WHEN (SELECT status FROM topics WHERE id = schedules.last_topic_id) = ? THEN 'error'
+				ELSE 'ok'
+			END,
+			last_error = CASE
+				WHEN (SELECT status FROM topics WHERE id = schedules.last_topic_id) = ? THEN COALESCE((SELECT status_note FROM topics WHERE id = schedules.last_topic_id), '')
+				ELSE ''
+			END,
+			updated_at = ?
+		WHERE last_status = 'running'
+		  AND last_topic_id = ?
+		  AND NOT EXISTS (
+				SELECT 1 FROM topics t
+				WHERE t.id = schedules.last_topic_id
+				  AND t.status = ?
+		  )`,
+		string(TopicError),
+		string(TopicError),
+		now,
+		topicID,
+		string(TopicWorking),
+	)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// SettleUnboundRunningSchedule atomically settles an orphaned running schedule
+// only when it is still in last_status = 'running' with an empty last_topic_id,
+// preventing a stale pre-bind snapshot from overwriting an actively bound run.
+func (s *Store) SettleUnboundRunningSchedule(ctx context.Context, id string) (int64, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return 0, nil
+	}
+	now := formatSortableTimestamp(time.Now())
+	res, err := s.db.ExecContext(ctx, `
+		UPDATE schedules
+		SET last_status = 'ok', last_error = '', updated_at = ?
+		WHERE id = ?
+		  AND last_status = 'running'
+		  AND COALESCE(last_topic_id, '') = ''`,
+		now, id,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
 func (s *Store) UpdateScheduleCheckState(ctx context.Context, id string, checkAt time.Time, status, summary string) error {
 	now := formatSortableTimestamp(time.Now())
 	t := checkAt.UTC()
