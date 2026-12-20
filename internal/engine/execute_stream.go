@@ -10,10 +10,15 @@ import (
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
+type activeToolSpan struct {
+	startedAt  time.Time
+	modelMoved bool
+}
+
 type attemptStreamState struct {
 	attempt               int
 	attemptUsage          *store.Usage
-	toolStarts            map[string]time.Time
+	toolSpans             map[string]*activeToolSpan
 	toolUses              map[string]toolUseRecord
 	progressEmitter       *toolProgressEmitter
 	lastEmptyProgressEmit map[string]time.Time
@@ -22,11 +27,17 @@ type attemptStreamState struct {
 	cliRetrySeq           int
 }
 
+func (st *attemptStreamState) markOpenToolsModelMoved() {
+	for _, span := range st.toolSpans {
+		span.modelMoved = true
+	}
+}
+
 func (tr *turnRunner) consumeAttemptEvents(handle runtime.RunHandle, attempt int) *store.Usage {
 	st := &attemptStreamState{
-		attempt:    attempt,
-		toolStarts: map[string]time.Time{},
-		toolUses:   map[string]toolUseRecord{},
+		attempt:   attempt,
+		toolSpans: map[string]*activeToolSpan{},
+		toolUses:  map[string]toolUseRecord{},
 		progressEmitter: newToolProgressEmitter(toolProgressSSEThrottle, func(payload map[string]any) {
 			tr.e.broker.Publish(tr.task.topicID, SSEEvent{
 				Type: "tool_progress",
@@ -64,9 +75,9 @@ func (tr *turnRunner) consumeAttemptEvents(handle runtime.RunHandle, attempt int
 	st.progressEmitter.Stop()
 	if st.activeCLIRetryID != "" {
 		if tr.errText != "" {
-			tr.closeActiveCLIRetry(st, time.Now().UTC(), false, tr.errText)
+			tr.closeActiveCLIRetry(st, time.Now(), false, tr.errText)
 		} else {
-			tr.closeActiveCLIRetry(st, time.Now().UTC(), true, "重试结束")
+			tr.closeActiveCLIRetry(st, time.Now(), true, "重试结束")
 		}
 	}
 	tr.seg.closeThinking(time.Now().UTC())
@@ -92,7 +103,7 @@ func (tr *turnRunner) closeActiveCLIRetry(st *attemptStreamState, now time.Time,
 		Output:     detail,
 		Status:     status,
 		DurationMS: durMS,
-		Timestamp:  now,
+		Timestamp:  now.UTC(),
 	}
 	resMsgID, resRev, stampedRes := tr.seg.appendToolResult(resEv)
 	tr.e.broker.Publish(tr.task.topicID, SSEEvent{
@@ -174,11 +185,13 @@ func (tr *turnRunner) handleModelUpdate(st *attemptStreamState, ev runtime.Event
 }
 
 func (tr *turnRunner) handleTextDelta(st *attemptStreamState, ev runtime.Event) {
-	now := time.Now().UTC()
+	now := time.Now()
+	nowUTC := now.UTC()
 	tr.closeActiveCLIRetry(st, now, true, "已恢复响应")
 	if ev.Text != "" {
+		st.markOpenToolsModelMoved()
 		if tr.firstContentAt.IsZero() {
-			tr.firstContentAt = time.Now()
+			tr.firstContentAt = now
 		}
 		if strings.TrimSpace(ev.Text) != "" {
 			tr.hasModelProgress = true
@@ -189,35 +202,37 @@ func (tr *turnRunner) handleTextDelta(st *attemptStreamState, ev runtime.Event) 
 	if sepRev > 0 {
 		tr.e.broker.Publish(tr.task.topicID, SSEEvent{
 			Type: "delta",
-			Data: map[string]any{"messageId": evMsgID, "agentId": tr.agent.ID, "kind": "text", "text": "\n\n", "rev": sepRev, "timestamp": now.Format(time.RFC3339Nano)},
+			Data: map[string]any{"messageId": evMsgID, "agentId": tr.agent.ID, "kind": "text", "text": "\n\n", "rev": sepRev, "timestamp": nowUTC.Format(time.RFC3339Nano)},
 		})
 	}
 	tr.e.mu.Lock()
-	tr.slot.lastEventAt = now
+	tr.slot.lastEventAt = nowUTC
 	tr.slot.lastActivity = "正在输出回复"
 	tr.slot.liveTail = tail
 	tr.e.mu.Unlock()
 	tr.e.broker.Publish(tr.task.topicID, SSEEvent{
 		Type: "delta",
-		Data: map[string]any{"messageId": evMsgID, "agentId": tr.agent.ID, "kind": "text", "text": ev.Text, "rev": rev, "timestamp": now.Format(time.RFC3339Nano)},
+		Data: map[string]any{"messageId": evMsgID, "agentId": tr.agent.ID, "kind": "text", "text": ev.Text, "rev": rev, "timestamp": nowUTC.Format(time.RFC3339Nano)},
 	})
 }
 
 func (tr *turnRunner) handleThinkingDelta(st *attemptStreamState, ev runtime.Event) {
-	now := time.Now().UTC()
+	now := time.Now()
+	nowUTC := now.UTC()
 	tr.closeActiveCLIRetry(st, now, true, "已恢复响应")
 	if ev.Text != "" {
+		st.markOpenToolsModelMoved()
 		if tr.firstContentAt.IsZero() {
-			tr.firstContentAt = time.Now()
+			tr.firstContentAt = now
 		}
 		tr.hasModelProgress = true
 		if strings.TrimSpace(ev.Text) != "" {
 			tr.hasThinking = true
 		}
 	}
-	evMsgID, thinkStepID, rev := tr.seg.appendThinking(ev.Text, now)
+	evMsgID, thinkStepID, rev := tr.seg.appendThinking(ev.Text, nowUTC)
 	tr.e.mu.Lock()
-	tr.slot.lastEventAt = now
+	tr.slot.lastEventAt = nowUTC
 	if tr.slot.lastActivity == "" || tr.slot.lastActivity == "启动中" {
 		tr.slot.lastActivity = "正在思考"
 	}
@@ -228,7 +243,7 @@ func (tr *turnRunner) handleThinkingDelta(st *attemptStreamState, ev runtime.Eve
 		"kind":      "thinking",
 		"text":      ev.Text,
 		"rev":       rev,
-		"timestamp": now.Format(time.RFC3339Nano),
+		"timestamp": nowUTC.Format(time.RFC3339Nano),
 	}
 	if thinkStepID != "" {
 		deltaData["stepId"] = thinkStepID
@@ -240,7 +255,8 @@ func (tr *turnRunner) handleThinkingDelta(st *attemptStreamState, ev runtime.Eve
 }
 
 func (tr *turnRunner) handleToolUse(st *attemptStreamState, ev runtime.Event) {
-	now := time.Now().UTC()
+	now := time.Now()
+	nowUTC := now.UTC()
 	tr.closeActiveCLIRetry(st, now, true, "已恢复响应")
 	if tr.firstContentAt.IsZero() {
 		tr.firstContentAt = now
@@ -252,8 +268,8 @@ func (tr *turnRunner) handleToolUse(st *attemptStreamState, ev runtime.Event) {
 		toolID = fmt.Sprintf("r%d-%s", st.attempt, toolID)
 	}
 	if toolID != "" {
-		if _, exists := st.toolStarts[toolID]; !exists {
-			st.toolStarts[toolID] = now
+		if _, exists := st.toolSpans[toolID]; !exists {
+			st.toolSpans[toolID] = &activeToolSpan{startedAt: now}
 		}
 		st.toolUses[toolID] = toolUseRecord{name: ev.ToolName, input: ev.ToolInput}
 	}
@@ -263,13 +279,13 @@ func (tr *turnRunner) handleToolUse(st *attemptStreamState, ev runtime.Event) {
 		ToolName:  ev.ToolName,
 		Input:     ev.ToolInput,
 		Status:    "pending",
-		Timestamp: now,
+		Timestamp: nowUTC,
 	}
 	evMsgID, rev, stampedTE := tr.seg.appendToolUse(te)
 	actSummary := summarizeToolActivity(ev.ToolName, ev.ToolInput)
 	toolPaths := extractPathsFromToolInput(ev.ToolName, ev.ToolInput, tr.cwd)
 	tr.e.mu.Lock()
-	tr.slot.lastEventAt = now
+	tr.slot.lastEventAt = nowUTC
 	tr.slot.lastActivity = "调用 " + actSummary
 	tr.slot.recentTools = append(tr.slot.recentTools, actSummary)
 	if len(tr.slot.recentTools) > maxRecentToolsPerSlot {
@@ -329,7 +345,8 @@ func (tr *turnRunner) handleToolProgress(st *attemptStreamState, ev runtime.Even
 }
 
 func (tr *turnRunner) handleToolResult(st *attemptStreamState, ev runtime.Event) {
-	now := time.Now().UTC()
+	now := time.Now()
+	nowUTC := now.UTC()
 	toolID := ev.ToolUseID
 	if st.attempt > 0 && toolID != "" {
 		toolID = fmt.Sprintf("r%d-%s", st.attempt, toolID)
@@ -339,12 +356,16 @@ func (tr *turnRunner) handleToolResult(st *attemptStreamState, ev runtime.Event)
 	var durMS int64
 	var useRec toolUseRecord
 	if toolID != "" {
-		if startedAt, ok := st.toolStarts[toolID]; ok {
-			if d := now.Sub(startedAt).Milliseconds(); d >= 0 {
+		if span, ok := st.toolSpans[toolID]; ok {
+			if d := now.Sub(span.startedAt).Milliseconds(); d >= 0 {
 				durMS = d
 			}
-			tr.recordToolInterval(startedAt, now)
-			delete(st.toolStarts, toolID)
+			// Only count spans during which the model did not emit text/thinking/new token usage;
+			// background commands/subagents that overlap with active model generation must not be subtracted.
+			if !span.modelMoved {
+				tr.recordToolInterval(span.startedAt, now)
+			}
+			delete(st.toolSpans, toolID)
 		}
 		if rec, ok := st.toolUses[toolID]; ok {
 			useRec = rec
@@ -368,11 +389,11 @@ func (tr *turnRunner) handleToolResult(st *attemptStreamState, ev runtime.Event)
 		ExitCode:   ev.ToolExitCode,
 		DurationMS: durMS,
 		Images:     toolImgs,
-		Timestamp:  now,
+		Timestamp:  nowUTC,
 	}
 	evMsgID, rev, stampedTE := tr.seg.appendToolResult(te)
 	tr.e.mu.Lock()
-	tr.slot.lastEventAt = now
+	tr.slot.lastEventAt = nowUTC
 	tr.e.mu.Unlock()
 	tr.e.broker.Publish(tr.task.topicID, SSEEvent{
 		Type: "tool_event",
@@ -381,7 +402,8 @@ func (tr *turnRunner) handleToolResult(st *attemptStreamState, ev runtime.Event)
 }
 
 func (tr *turnRunner) handleRetryEvent(st *attemptStreamState, ev runtime.Event) {
-	now := time.Now().UTC()
+	now := time.Now()
+	nowUTC := now.UTC()
 	phase := strings.ToLower(strings.TrimSpace(ev.RetryPhase))
 	if phase == "end" {
 		detail := strings.TrimSpace(ev.Err)
@@ -394,7 +416,7 @@ func (tr *turnRunner) handleRetryEvent(st *attemptStreamState, ev runtime.Event)
 		}
 		tr.closeActiveCLIRetry(st, now, ev.RetrySuccess, detail)
 		tr.e.mu.Lock()
-		tr.slot.lastEventAt = now
+		tr.slot.lastEventAt = nowUTC
 		if ev.RetrySuccess {
 			tr.slot.lastActivity = "重试完成，继续执行"
 		} else {
@@ -412,7 +434,7 @@ func (tr *turnRunner) handleRetryEvent(st *attemptStreamState, ev runtime.Event)
 			detail = retryLabel
 		}
 		tr.e.mu.Lock()
-		tr.slot.lastEventAt = now
+		tr.slot.lastEventAt = nowUTC
 		tr.slot.lastActivity = retryLabel
 		tr.e.mu.Unlock()
 		if evMsgID, rev, preview, updated := tr.seg.updateToolProgress(st.activeCLIRetryID, detail, true); updated {
@@ -424,7 +446,7 @@ func (tr *turnRunner) handleRetryEvent(st *attemptStreamState, ev runtime.Event)
 					"toolUseId": st.activeCLIRetryID,
 					"output":    preview,
 					"rev":       rev,
-					"timestamp": now.Format(time.RFC3339Nano),
+					"timestamp": nowUTC.Format(time.RFC3339Nano),
 				},
 			})
 		}
@@ -444,11 +466,11 @@ func (tr *turnRunner) handleRetryEvent(st *attemptStreamState, ev runtime.Event)
 		Input:     retryLabel,
 		Output:    clipToolProgressTail(strings.TrimSpace(ev.Err), maxToolProgressPreviewBytes, maxToolProgressPreviewLines),
 		Status:    "pending",
-		Timestamp: now,
+		Timestamp: nowUTC,
 	}
 	evMsgID, rev, stampedTE := tr.seg.appendToolUse(useEv)
 	tr.e.mu.Lock()
-	tr.slot.lastEventAt = now
+	tr.slot.lastEventAt = nowUTC
 	tr.slot.lastActivity = retryLabel
 	tr.e.mu.Unlock()
 	tr.e.broker.Publish(tr.task.topicID, SSEEvent{
@@ -457,8 +479,18 @@ func (tr *turnRunner) handleRetryEvent(st *attemptStreamState, ev runtime.Event)
 	})
 }
 
+func usageAdvanced(prev *store.Usage, ev runtime.Event) bool {
+	if prev == nil {
+		return ev.OutputTokens > 0 || ev.ReasoningTokens > 0 || ev.InputTokens > 0
+	}
+	return ev.OutputTokens > prev.OutputTokens || ev.ReasoningTokens > prev.ReasoningTokens || ev.InputTokens > prev.InputTokens
+}
+
 func (tr *turnRunner) handleUsageEvent(st *attemptStreamState, ev runtime.Event) {
-	now := time.Now().UTC()
+	nowUTC := time.Now().UTC()
+	if usageAdvanced(st.attemptUsage, ev) {
+		st.markOpenToolsModelMoved()
+	}
 	usageModel := strings.TrimSpace(ev.Model)
 	if usageModel != "" && !tr.modelRerouted {
 		tr.observedModel = usageModel
@@ -478,9 +510,13 @@ func (tr *turnRunner) handleUsageEvent(st *attemptStreamState, ev runtime.Event)
 		APIDurationMS:    ev.APIDurationMS,
 	}
 	tr.e.mu.Lock()
-	tr.slot.lastEventAt = now
+	tr.slot.lastEventAt = nowUTC
 	tr.e.mu.Unlock()
 	tr.publishLiveUsage(st.attemptUsage)
+}
+
+func usageHasActivity(u *store.Usage) bool {
+	return u != nil && (u.InputTokens > 0 || u.OutputTokens > 0 || u.CacheReadTokens > 0 || u.CacheWriteTokens > 0 || u.ReasoningTokens > 0 || u.CostUSD > 0)
 }
 
 func (tr *turnRunner) mergeUsage(src *store.Usage) {
@@ -494,8 +530,22 @@ func (tr *turnRunner) mergeUsage(src *store.Usage) {
 	tr.accUsage.CacheWriteTokens += src.CacheWriteTokens
 	tr.accUsage.ReasoningTokens += src.ReasoningTokens
 	tr.accUsage.CostUSD += src.CostUSD
-	tr.accUsage.DurationMS += src.DurationMS
-	tr.accUsage.APIDurationMS += src.APIDurationMS
+	if usageHasActivity(src) && src.DurationMS <= 0 {
+		tr.durationIncomplete = true
+	}
+	if tr.durationIncomplete {
+		tr.accUsage.DurationMS = 0
+	} else {
+		tr.accUsage.DurationMS += src.DurationMS
+	}
+	if src.OutputTokens > 0 && src.APIDurationMS <= 0 {
+		tr.apiDurationIncomplete = true
+	}
+	if tr.apiDurationIncomplete {
+		tr.accUsage.APIDurationMS = 0
+	} else {
+		tr.accUsage.APIDurationMS += src.APIDurationMS
+	}
 	if strings.TrimSpace(src.Model) != "" {
 		tr.accUsage.Model = strings.TrimSpace(src.Model)
 	}

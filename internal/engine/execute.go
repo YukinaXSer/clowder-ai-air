@@ -65,16 +65,18 @@ type turnRunner struct {
 	sessLastContextHash    string
 	recordedLastEffort     string
 
-	accUsage           store.Usage
-	hasAccUsage        bool
-	requestedModel     string
-	reroutedFromModel  string
-	modelRerouted      bool
-	observedModel      string
-	observedEffort     string
-	effectiveEffort    string
-	effortSource       string
-	lastPublishedUsage store.Usage
+	accUsage              store.Usage
+	hasAccUsage           bool
+	durationIncomplete    bool
+	apiDurationIncomplete bool
+	requestedModel        string
+	reroutedFromModel     string
+	modelRerouted         bool
+	observedModel         string
+	observedEffort        string
+	effectiveEffort       string
+	effortSource          string
+	lastPublishedUsage    store.Usage
 
 	turnStart            time.Time
 	firstContentAt       time.Time

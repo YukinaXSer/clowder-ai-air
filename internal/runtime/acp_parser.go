@@ -103,14 +103,10 @@ func extractACPPromptUsage(result json.RawMessage, fallbackModel string) (*acpPr
 		Model string          `json:"model"`
 		Usage *acpPromptUsage `json:"usage"`
 		Meta  *struct {
-			ModelID             string          `json:"modelId"`
-			Model               string          `json:"model"`
-			Usage               *acpPromptUsage `json:"usage"`
-			InputTokens         int             `json:"inputTokens"`
-			OutputTokens        int             `json:"outputTokens"`
-			CachedReadTokens    int             `json:"cachedReadTokens"`
-			CacheCreationTokens int             `json:"cacheCreationTokens"`
-			ReasoningTokens     int             `json:"reasoningTokens"`
+			ModelID string          `json:"modelId"`
+			Model   string          `json:"model"`
+			Usage   *acpPromptUsage `json:"usage"`
+			acpPromptUsage
 		} `json:"_meta"`
 	}
 	if err := json.Unmarshal(result, &resp); err != nil {
@@ -120,13 +116,14 @@ func extractACPPromptUsage(result json.RawMessage, fallbackModel string) (*acpPr
 	if u == nil && resp.Meta != nil {
 		if resp.Meta.Usage != nil {
 			u = resp.Meta.Usage
-		} else if resp.Meta.InputTokens > 0 || resp.Meta.OutputTokens > 0 || resp.Meta.CachedReadTokens > 0 || resp.Meta.CacheCreationTokens > 0 || resp.Meta.ReasoningTokens > 0 {
-			u = &acpPromptUsage{
-				InputTokens:         resp.Meta.InputTokens,
-				OutputTokens:        resp.Meta.OutputTokens,
-				CachedReadTokens:    resp.Meta.CachedReadTokens,
-				CacheCreationTokens: resp.Meta.CacheCreationTokens,
-				ReasoningTokens:     resp.Meta.ReasoningTokens,
+		} else {
+			flat := resp.Meta.acpPromptUsage
+			if flat.InputTokens > 0 || flat.OutputTokens > 0 ||
+				firstPositiveInt(flat.CacheReadTokens, flat.CachedReadTokens, flat.CachedInputTokens) > 0 ||
+				firstPositiveInt(flat.CacheWriteTokens, flat.CachedWriteTokens, flat.CacheCreationTokens) > 0 ||
+				firstPositiveInt(flat.ReasoningTokens, flat.ThoughtTokens) > 0 ||
+				flat.CostUSD > 0 || flat.Cost > 0 || flat.CostUSDTicks > 0 {
+				u = &flat
 			}
 		}
 	}

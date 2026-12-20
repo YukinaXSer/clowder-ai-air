@@ -1033,6 +1033,22 @@ func TestACPUsagePreservesDurationAndAPIDurationSeparately(t *testing.T) {
 		}
 	})
 
+	t.Run("prompt result with flat _meta preserves durationMs and apiDurationMs", func(t *testing.T) {
+		var got *Event
+		emitACPPromptResultUsage(json.RawMessage(`{"_meta":{"modelId":"grok-4.7","outputTokens":100,"durationMs":10000,"apiDurationMs":1000}}`), "", func(ev Event) {
+			if ev.Kind == EventUsage {
+				c := ev
+				got = &c
+			}
+		})
+		if got == nil {
+			t.Fatal("expected EventUsage from flat _meta")
+		}
+		if got.Model != "grok-4.7" || got.OutputTokens != 100 || got.DurationMS != 10000 || got.APIDurationMS != 1000 {
+			t.Fatalf("got %+v, want model=grok-4.7 out=100 dur=10000 apiDur=1000", *got)
+		}
+	})
+
 	t.Run("usage_update notification parses apiDurationMs from _meta", func(t *testing.T) {
 		p := &acpEventParser{defaultModel: "gemini-4-neon"}
 		var got *Event
@@ -1061,11 +1077,76 @@ func TestACPUsagePreservesDurationAndAPIDurationSeparately(t *testing.T) {
 			},
 		}
 		h.update(Event{Kind: EventUsage, OutputTokens: 100, DurationMS: 10000, APIDurationMS: 1500})
-		h.completedUsage = h.totalUsage()
-		h.activePromptUsage = Event{}
+		h.commitActivePromptUsage()
 		h.update(Event{Kind: EventUsage, OutputTokens: 200, DurationMS: 12000, APIDurationMS: 2500})
 		if last.OutputTokens != 300 || last.DurationMS != 22000 || last.APIDurationMS != 4000 {
 			t.Fatalf("segmented totalUsage = %+v, want out=300 dur=22000 apiDur=4000", last)
+		}
+	})
+
+	t.Run("segmented acpRunHandle drops partial APIDurationMS or DurationMS in both orders", func(t *testing.T) {
+		cases := []struct {
+			name       string
+			seg1       Event
+			seg2       Event
+			wantOut    int
+			wantDurMS  int64
+			wantAPIDur int64
+		}{
+			{
+				name:       "api duration present then missing",
+				seg1:       Event{Kind: EventUsage, OutputTokens: 100, DurationMS: 10000, APIDurationMS: 1000},
+				seg2:       Event{Kind: EventUsage, OutputTokens: 900, DurationMS: 9000},
+				wantOut:    1000,
+				wantDurMS:  19000,
+				wantAPIDur: 0,
+			},
+			{
+				name:       "api duration missing then present",
+				seg1:       Event{Kind: EventUsage, OutputTokens: 900, DurationMS: 9000},
+				seg2:       Event{Kind: EventUsage, OutputTokens: 100, DurationMS: 10000, APIDurationMS: 1000},
+				wantOut:    1000,
+				wantDurMS:  19000,
+				wantAPIDur: 0,
+			},
+			{
+				name:       "total duration present then missing",
+				seg1:       Event{Kind: EventUsage, OutputTokens: 100, DurationMS: 10000, APIDurationMS: 1000},
+				seg2:       Event{Kind: EventUsage, OutputTokens: 900, APIDurationMS: 4000},
+				wantOut:    1000,
+				wantDurMS:  0,
+				wantAPIDur: 5000,
+			},
+			{
+				name:       "total duration missing then present",
+				seg1:       Event{Kind: EventUsage, OutputTokens: 900, APIDurationMS: 4000},
+				seg2:       Event{Kind: EventUsage, OutputTokens: 100, DurationMS: 10000, APIDurationMS: 1000},
+				wantOut:    1000,
+				wantDurMS:  0,
+				wantAPIDur: 5000,
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				var last Event
+				h := &acpRunHandle{
+					segmented: true,
+					emit: func(e Event) {
+						if e.Kind == EventUsage {
+							last = e
+						}
+					},
+				}
+				h.update(tc.seg1)
+				h.commitActivePromptUsage()
+				h.update(tc.seg2)
+				h.commitActivePromptUsage()
+				if last.OutputTokens != tc.wantOut || last.DurationMS != tc.wantDurMS || last.APIDurationMS != tc.wantAPIDur {
+					t.Fatalf("got out=%d dur=%d apiDur=%d, want out=%d dur=%d apiDur=%d",
+						last.OutputTokens, last.DurationMS, last.APIDurationMS,
+						tc.wantOut, tc.wantDurMS, tc.wantAPIDur)
+				}
+			})
 		}
 	})
 }

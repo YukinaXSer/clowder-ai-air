@@ -136,17 +136,42 @@ func acpBlocks(text, system string, include bool, atts []Attachment, images bool
 	return blocks
 }
 
+func acpUsageHasActivity(e Event) bool {
+	return e.InputTokens > 0 || e.OutputTokens > 0 || e.CacheReadTokens > 0 || e.CacheWriteTokens > 0 || e.ReasoningTokens > 0 || e.CostUSD > 0
+}
+
 func (h *acpRunHandle) totalUsage() Event {
 	e, c := h.activePromptUsage, h.completedUsage
+	missingDur := h.completedMissingDuration || (acpUsageHasActivity(e) && e.DurationMS <= 0)
+	missingAPI := h.completedMissingAPIDuration || (e.OutputTokens > 0 && e.APIDurationMS <= 0)
 	e.InputTokens += c.InputTokens
 	e.OutputTokens += c.OutputTokens
 	e.CacheReadTokens += c.CacheReadTokens
 	e.CacheWriteTokens += c.CacheWriteTokens
 	e.ReasoningTokens += c.ReasoningTokens
 	e.CostUSD += c.CostUSD
-	e.DurationMS += c.DurationMS
-	e.APIDurationMS += c.APIDurationMS
+	if missingDur {
+		e.DurationMS = 0
+	} else {
+		e.DurationMS += c.DurationMS
+	}
+	if missingAPI {
+		e.APIDurationMS = 0
+	} else {
+		e.APIDurationMS += c.APIDurationMS
+	}
 	return e
+}
+
+func (h *acpRunHandle) commitActivePromptUsage() {
+	if acpUsageHasActivity(h.activePromptUsage) && h.activePromptUsage.DurationMS <= 0 {
+		h.completedMissingDuration = true
+	}
+	if h.activePromptUsage.OutputTokens > 0 && h.activePromptUsage.APIDurationMS <= 0 {
+		h.completedMissingAPIDuration = true
+	}
+	h.completedUsage = h.totalUsage()
+	h.activePromptUsage = Event{}
 }
 
 // Both paths run on the JSON-RPC reader. Each AGY prompt starts a new counter.
@@ -165,8 +190,7 @@ func (h *acpRunHandle) observeResult(res *rpcResponse) {
 	emitACPPromptResultUsage(res.Result, h.resolvedModel, h.update)
 	// AGY may report tokens only via usage_update before an empty result.
 	if h.segmented {
-		h.completedUsage = h.totalUsage()
-		h.activePromptUsage = Event{}
+		h.commitActivePromptUsage()
 	}
 	if h.parser != nil {
 		res.Err = extractACPExecutorError(h.parser.takeTurnAssistantText())

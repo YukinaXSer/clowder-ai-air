@@ -1,6 +1,9 @@
 import type { Agent, Locale, ProviderFocus } from "../../lib/api";
 import { tr } from "../../lib/i18n";
+import { fmtDuration, formatLedgerTimingDetail } from "../../lib/usageTrend";
 import { VIEW_CACHE_KEYS } from "../../lib/viewCache";
+
+export { fmtDuration, formatLedgerTimingDetail };
 
 export type UsageTab = "overview" | "requests" | "topics";
 export type PeriodPreset = "today" | "24h" | "7d" | "30d" | "all" | "custom";
@@ -64,18 +67,6 @@ export function fmtMoney(usd: number, currency: "USD" | "CNY", rate: number): st
   if (v < 0.01) return `${sym}${v.toFixed(4)}`;
   if (v < 100) return `${sym}${v.toFixed(2)}`;
   return `${sym}${v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-}
-
-export function fmtDuration(ms: number): string {
-  if (!ms || ms <= 0) return "—";
-  if (ms < 1000) return `${ms}ms`;
-  const s = ms / 1000;
-  if (s < 60) return `${s.toFixed(1)}s`;
-  const m = Math.floor(s / 60);
-  const rem = Math.round(s % 60);
-  if (m < 60) return `${m}m ${rem}s`;
-  const h = Math.floor(m / 60);
-  return `${h}h ${m % 60}m`;
 }
 
 export function fmtResetCountdown(iso?: string, nowMs = Date.now(), locale?: Locale): string {

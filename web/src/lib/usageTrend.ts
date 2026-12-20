@@ -1,4 +1,5 @@
-import type { UsageBucket, UsageSplitSeries } from "./api";
+import type { Locale, UsageBucket, UsageSplitSeries } from "./api.ts";
+import { tr } from "./i18n.ts";
 
 export type TrendMetric = "tokens" | "cost" | "calls";
 
@@ -30,6 +31,33 @@ export function bucketTotal(bucket: Pick<UsageBucket, "totalTokens" | "costUsd" 
 
 export function bucketTime(key: string) {
   return key.includes("T") ? key.replace("T", " ") + ":00" : key;
+}
+
+export function fmtDuration(ms: number): string {
+  if (!ms || ms <= 0) return "—";
+  if (ms < 1000) return `${ms}ms`;
+  const s = ms / 1000;
+  if (s < 60) return `${s.toFixed(1)}s`;
+  const m = Math.floor(s / 60);
+  const rem = Math.round(s % 60);
+  if (m < 60) return `${m}m ${rem}s`;
+  const h = Math.floor(m / 60);
+  return `${h}h ${m % 60}m`;
+}
+
+export function formatLedgerTimingDetail(
+  row: { ttftMs: number; toolCalls: number; apiDurationMs?: number; toolDurationMs?: number },
+  locale?: Locale,
+): string {
+  const base = `${fmtDuration(row.ttftMs)} / ${tr(`${row.toolCalls} 次`, `${row.toolCalls}`, locale)}`;
+  const parts = [base];
+  if (row.apiDurationMs && row.apiDurationMs > 0) {
+    parts.push(`${tr("API", "API", locale)} ${fmtDuration(row.apiDurationMs)}`);
+  }
+  if (row.toolDurationMs && row.toolDurationMs > 0) {
+    parts.push(`${tr("工具", "Tools", locale)} ${fmtDuration(row.toolDurationMs)}`);
+  }
+  return parts.join(" · ");
 }
 
 export function trendTicks(totals: number[], lines: number[][], integer: boolean) {

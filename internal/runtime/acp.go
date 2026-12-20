@@ -109,6 +109,8 @@ type acpRunHandle struct {
 	mode                              acpSteerMode
 	images, segmented                 bool
 	completedUsage, activePromptUsage Event
+	completedMissingDuration          bool
+	completedMissingAPIDuration       bool
 	delivery                          atomic.Uint64
 	ctx                               context.Context
 	events                            <-chan Event
