@@ -409,6 +409,7 @@ function SettingsTabContent(c: SettingsTabContentProps) {
   if (tab === "storage") {
     return (
       <StorageSettingsTab
+        hasProjects={projects.length > 0}
         agents={props.agents}
         onRegisterProject={props.onRegisterProject}
         onClose={handleCloseModal}

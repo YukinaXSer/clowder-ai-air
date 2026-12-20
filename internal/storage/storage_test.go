@@ -90,7 +90,7 @@ func TestCleaning(t *testing.T) {
 	}
 	db := filepath.Join(dir, "clowder.db")
 	idle := false
-	s := Sources{DataPath: db, DSHIdle: func(context.Context) bool { return idle }, Orphan: func(context.Context, string, string) bool { return idle }, RemoveWorktree: func(context.Context, Entry) error {
+	s := Sources{DataPath: db, DSHIdle: func(context.Context) bool { return idle }, Orphan: func(context.Context, string, string) bool { return idle }, RemoveWorktree: func(context.Context, Entry, *BranchResult) error {
 		if !idle {
 			return ErrUnsafe
 		}
@@ -138,7 +138,7 @@ func TestCleaning(t *testing.T) {
 
 func TestCancel(t *testing.T) {
 	started := make(chan struct{}, 10)
-	m := New(func(ctx context.Context, _ func(Snapshot)) (Snapshot, error) {
+	m := New(func(ctx context.Context, _ string, _ bool, _ func(Snapshot)) (Snapshot, error) {
 		started <- struct{}{}
 		<-ctx.Done()
 		return Snapshot{}, ctx.Err()
@@ -148,7 +148,7 @@ func TestCancel(t *testing.T) {
 	}
 	var wg sync.WaitGroup
 	for range 10 {
-		wg.Go(func() { m.StartScan() })
+		wg.Go(func() { m.StartScan("", false) })
 	}
 	wg.Wait()
 	select {
@@ -247,7 +247,7 @@ func TestWorktreeLinksAndNonblockingClean(t *testing.T) {
 	target := Target{Kind: entry.CleanKind, TargetID: v.Entries[0].CleanTargetID}
 	m := &Manager{last: v, current: v}
 	m.notify = func(Snapshot) { m.Snapshot() }
-	s := Sources{DataPath: filepath.Join(root, "clowder.db"), RemoveWorktree: func(context.Context, Entry) error {
+	s := Sources{DataPath: filepath.Join(root, "clowder.db"), RemoveWorktree: func(context.Context, Entry, *BranchResult) error {
 		if m.Snapshot().Bytes == 0 {
 			t.Error("snapshot lost during delete")
 		}
@@ -286,7 +286,7 @@ func TestCleanWorktreesPartialSnapshot(t *testing.T) {
 	}
 	var published Snapshot
 	m := &Manager{last: v, current: v, notify: func(s Snapshot) { published = s }}
-	s := Sources{DataPath: filepath.Join(t.TempDir(), "db"), RemoveWorktree: func(_ context.Context, e Entry) error {
+	s := Sources{DataPath: filepath.Join(t.TempDir(), "db"), RemoveWorktree: func(_ context.Context, e Entry, _ *BranchResult) error {
 		if _, err := m.CleanWorktrees(ctx, Sources{}, targets); !errors.Is(err, ErrUnsafe) {
 			t.Fatal("parallel cleanup accepted")
 		}
@@ -319,5 +319,227 @@ func TestAntigravityRoots(t *testing.T) {
 	v := scanRoots(t.Context(), Sources{}, entries, 100, nil)
 	if v.SkippedCount != 0 || v.Files != 1 {
 		t.Fatal(v)
+	}
+}
+
+func TestInventorySurvivesBudget(t *testing.T) {
+	log := filepath.Join(t.TempDir(), "server.log.1")
+	file(t, log)
+	cli, tree := t.TempDir(), t.TempDir()
+	for _, p := range []string{cli, tree} {
+		file(t, filepath.Join(p, "a"))
+		file(t, filepath.Join(p, "b"))
+	}
+	entries := []Entry{{Group: "worktrees", Path: tree, CleanKind: "merged_worktree"}, {Group: "cli", Path: cli}, {Group: "clowder", Path: log, CleanKind: "rotated_log"}}
+	v := scanRoots(t.Context(), Sources{PriorityPath: t.TempDir()}, entries, 2, nil)
+	if !v.Truncated || len(v.Entries) != 3 || v.Entries[0].CleanTargetID == "" || v.Entries[1].SizeState != SizePartial || v.Entries[2].SizeState != SizeUnmeasured || v.Entries[2].CleanTargetID != "" {
+		t.Fatal(v)
+	}
+	alias := filepath.Join(t.TempDir(), "alias")
+	directoryLink(t, tree, alias)
+	m := Manager{current: v}
+	if err := m.Reveal(alias, func(path string) error {
+		if path != v.Entries[2].Path {
+			t.Fatalf("revealed %q instead of snapshot path", path)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	v = scanRoots(t.Context(), Sources{PriorityPath: alias}, entries, 1, nil)
+	if v.Entries[0].Group != "worktrees" || v.Entries[0].Files != 1 {
+		t.Fatal(v)
+	}
+}
+
+func TestProgressKeepsInventory(t *testing.T) {
+	ready := make(chan struct{})
+	m := New(func(ctx context.Context, _ string, _ bool, emit func(Snapshot)) (Snapshot, error) {
+		emit(Snapshot{Status: "scanning", Entries: []Entry{{Path: "repo"}}})
+		emit(Snapshot{Status: "scanning", Counts: Counts{Files: 1}})
+		close(ready)
+		<-ctx.Done()
+		return Snapshot{}, ctx.Err()
+	}, func(Snapshot) {})
+	m.StartScan("", false)
+	defer m.Close()
+	<-ready
+	if v := m.Snapshot(); v.Files != 1 || len(v.Entries) != 1 {
+		t.Fatal(v)
+	}
+}
+
+func TestOrphanSizeAndCleanupEligibility(t *testing.T) {
+	for _, cat := range []string{"works", "attachments", "visuals"} {
+		t.Run(cat, func(t *testing.T) {
+			root := filepath.Join(t.TempDir(), "clowder.db."+cat)
+			id := "a7634eaa-1234-1234-1234-123456789abc"
+			if cat == "works" {
+				id = "wk_1180bc0d-0"
+			}
+			for _, name := range []string{"a", "b"} {
+				file(t, filepath.Join(root, id, name))
+			}
+			src := Sources{Orphan: func(context.Context, string, string) bool { return true }}
+			for _, limit := range []int{10, 1} {
+				v := scanRoots(t.Context(), src, []Entry{{Group: "clowder", Category: cat, Path: root}}, limit, nil)
+				if len(v.Entries) != 2 {
+					t.Fatal(v)
+				}
+				child := v.Entries[0]
+				if !child.Orphan || v.Entries[1].Orphan {
+					t.Fatal(v.Entries)
+				}
+				if limit == 1 {
+					if child.SizeState != SizePartial || child.CleanKind != "" || child.CleanTargetID != "" {
+						t.Fatal(child)
+					}
+				} else if child.SizeState != SizeComplete || child.CleanTargetID == "" || child.CleanKind != "orphan_topic_dir" {
+					t.Fatal(child)
+				}
+			}
+		})
+	}
+}
+
+func TestWorktreePRScanAndRecheck(t *testing.T) {
+	ctx := t.Context()
+	home := t.TempDir()
+	for _, key := range []string{"CLOWDER_HOST_HOME", "HOME", "USERPROFILE", "LOCALAPPDATA", "XDG_CACHE_HOME"} {
+		t.Setenv(key, home)
+	}
+	tree := t.TempDir()
+	file(t, filepath.Join(tree, "content"))
+	key := PRKey{Repo: "repo", Owner: "meow-club/clowder-ai-air", Base: "main", Head: "ab6c32a30b1537a1b982d8bfe12970737d8935b4"}
+	src := Sources{DataPath: filepath.Join(t.TempDir(), "db"), Worktrees: func(context.Context) ([]Entry, error) {
+		return []Entry{{Path: tree, Group: "worktrees", ProjectID: "p", PRKey: key, Lifecycle: "unmerged"}}, nil
+	}}
+	scan := func() Snapshot {
+		v, err := src.Scan(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	find := func(v Snapshot) Entry {
+		for _, e := range v.Entries {
+			if e.Group == "worktrees" {
+				return e
+			}
+		}
+		t.Fatal(v)
+		return Entry{}
+	}
+	if e := find(scan()); e.CleanTargetID != "" || e.Lifecycle != "unmerged" {
+		t.Fatal(e)
+	}
+	src.Verify = func(context.Context, []PRKey) Verification {
+		return Verification{Proofs: map[PRKey]Proof{key: {129, "06abeaf23d40e826f86a007d78f5e54a2b51a4bc"}}}
+	}
+	v := scan()
+	e := find(v)
+	if e.PRNumber != 129 || e.CleanTargetID == "" || e.Lifecycle != "merged" {
+		t.Fatal(e)
+	}
+	target := Target{Kind: e.CleanKind, TargetID: e.CleanTargetID, ProjectID: "p"}
+	src.RemoveWorktree = func(_ context.Context, _ Entry, b *BranchResult) error {
+		b.BranchStatus = "kept"
+		b.BranchReason = "in_use"
+		return nil
+	}
+	clean := func() WorktreeResult {
+		m := Manager{last: v, current: v, notify: func(Snapshot) {}}
+		result, err := m.CleanWorktrees(ctx, src, []Target{target})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result.Results[0]
+	}
+	if r := clean(); !r.Removed || r.BranchStatus != "kept" || r.BranchReason != "in_use" {
+		t.Fatal(r)
+	}
+	src.Verify = func(context.Context, []PRKey) Verification { return Verification{} }
+	if r := clean(); r.Removed {
+		t.Fatal(r)
+	}
+}
+
+func TestStorageReadOnlyVisibility(t *testing.T) {
+	dir := t.TempDir()
+	for _, n := range []string{"memory.db", "memory.db-wal", "memory.db-shm", "feedback.json", "friends.json", "relay.json", "server.json"} {
+		file(t, filepath.Join(dir, n))
+	}
+	cache := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", cache)
+	file(t, filepath.Join(cache, "opencode", "sample"))
+	sources := Sources{DataPath: filepath.Join(dir, "clowder.db")}
+	items, err := sources.dataEntries(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var roots []Entry
+	for _, e := range append(items, cliEntries()...) {
+		if e.Category == "memory" || e.Category == "config" || filepath.Dir(e.Path) == cache {
+			roots = append(roots, e)
+		}
+	}
+	v := scanRoots(t.Context(), sources, roots, 100, nil)
+	counts := map[string]int{}
+	for _, e := range v.Entries {
+		counts[e.Category]++
+		if e.CleanTargetID != "" || e.original == nil {
+			t.Fatal(e)
+		}
+	}
+	if counts["memory"] != 3 || counts["config"] != 4 || counts["opencode"] != 1 {
+		t.Fatal(counts)
+	}
+	if err := os.Rename(filepath.Join(cache, "opencode"), filepath.Join(cache, "gone")); err != nil {
+		t.Fatal(err)
+	}
+	if len(scanRoots(t.Context(), sources, roots, 100, nil).Entries) != 7 {
+		t.Fatal("missing cache listed")
+	}
+}
+
+func TestStorageUntrackedLinkAndBudget(t *testing.T) {
+	parent := t.TempDir()
+	dir := filepath.Join(parent, "worktrees")
+	file(t, filepath.Join(dir, "left", "file"))
+	target := t.TempDir()
+	file(t, filepath.Join(target, "secret"))
+	directoryLink(t, target, filepath.Join(dir, "shell"))
+	file(t, filepath.Join(dir, "independent", ".git", "HEAD"))
+	file(t, filepath.Join(dir, "external", ".git"))
+	roots := Untracked(parent, nil)
+	v := scanRoots(t.Context(), Sources{}, roots, 100, nil)
+	if len(v.Entries) != 2 || v.Files != 1 || v.CleanBytes != 0 {
+		t.Fatal(v)
+	}
+	m := Manager{current: v}
+	for _, e := range v.Entries {
+		if e.CleanTargetID != "" {
+			t.Fatal(e)
+		}
+		if e.Name == "shell" {
+			if e.Bytes != 0 || e.SizeState != SizeComplete {
+				t.Fatal(e)
+			}
+			if err := m.Reveal(e.Path, func(p string) error {
+				if RootKey(dir) != procutil.PathKey(p) {
+					t.Fatal(p)
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	roots = append(roots, Entry{Group: "worktrees", Path: target})
+	v = scanRoots(t.Context(), Sources{}, roots, 1, nil)
+	for _, e := range v.Entries {
+		if e.Name == "left" && e.SizeState != SizeUnmeasured {
+			t.Fatal(v)
+		}
 	}
 }

@@ -1,5 +1,5 @@
 import { Inbox, Plus } from "lucide-react";
-import { type RefObject, useCallback, useMemo, useRef, useState } from "react";
+import { type MutableRefObject, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Agent, CompanionSnapshot, GroupResult, Project, Topic } from "../lib/api";
 import { useI18n } from "../lib/i18n";
 import {
@@ -9,24 +9,23 @@ import {
 import { getStyleCopy, useUIStyle } from "../lib/uiStyle";
 import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
 import { SidebarSearchStrip } from "./sidebar/SidebarFilterChips";
+import type { SidebarRowContext } from "./sidebar/SidebarTopicRows";
 import { useSidebarDrag } from "./sidebar/useSidebarDrag";
+import { useSidebarFeedback } from "./sidebar/useSidebarFeedback";
 import { useSidebarState } from "./sidebar/useSidebarState";
-import { useSidebarViewMenu } from "./sidebar/useSidebarViewMenu";
+import { useSidebarScrollGutter, useSidebarViewMenu } from "./sidebar/useSidebarViewMenu";
 import {
-  buildSidebarRowContext,
-  SidebarArchiveToast,
-  SidebarMainSection,
+  SidebarNewTopicAction,
   SidebarOverlays,
-  useScrollActiveTopicIntoView,
-  useSidebarContextToast,
-  useSidebarTopicRename,
+  SidebarTopicListArea,
 } from "./SidebarParts";
+import { getSortLabel } from "./SidebarViewMenu";
 import type { TopicContextMenuState } from "./TopicContextMenu";
 import { useTopicGroups } from "./TopicGroups";
 import { WorkingIndicator } from "./WorkingIndicator";
 import "./Sidebar.css";
 
-export interface SidebarProps {
+interface SidebarProps {
   onOpenMemberSettings: (id?: string) => void;
   onGroupsChanged: (result: Project | GroupResult) => void;
   projects?: Project[];
@@ -49,13 +48,13 @@ export interface SidebarProps {
   onSelectTopic: (id: string) => void;
   onToggleInbox: () => void;
   onNewTopic: () => void;
-  onTogglePin: (t: Topic) => void;
+  onTogglePin: (t: Topic) => void | Promise<void>;
   onRenameTopic?: (t: Topic, nextTitle: string) => void | Promise<void>;
   onInsertTopicRef?: (t: Topic) => void;
   onMarkTopicUnread?: (t: Topic) => void;
   onMarkTopicRead?: (t: Topic) => void;
   manuallyUnreadTopicId?: string | null;
-  onReorderTopics?: (orderedMainIds: string[]) => void;
+  onReorderTopics?: (orderedMainIds: string[]) => void | Promise<boolean | void>;
   onArchiveTopic: (t: Topic) => void;
   onUnarchiveTopic?: (t: Topic) => void;
   onDeleteTopic?: (t: Topic) => void;
@@ -71,73 +70,21 @@ export interface SidebarProps {
   width?: number;
 }
 
-function SidebarCompanionItem({
-  agent,
-  companion,
-  companionTopic,
-  active,
-  onOpenCompanion,
-}: {
-  agent: Agent;
-  companion: CompanionSnapshot | null;
-  companionTopic: Topic | null;
-  active: boolean;
-  onOpenCompanion: () => void;
-}) {
-  const { isEn, L } = useI18n();
-  const unread = Boolean((companionTopic?.unreadCount ?? 0) > 0 && !active);
-  const pendingLoops = companion ? companion.loops.filter((l) => l.status !== "done").length : 0;
-  const subText = companion?.organizing
-    ? L("正在整理记忆…", "Organizing memories…")
-    : pendingLoops > 0
-      ? L(`${pendingLoops} 条挂念待跟进`, `${pendingLoops} follow-ups pending`)
-      : companion?.config.lastOrganizeSummary || L("平时聊聊天，我来记住你", "Chat anytime — I'll remember");
-
-  return (
-    <button
-      type="button"
-      className={`sb-companion-item${active ? " is-selected" : ""}`}
-      onClick={onOpenCompanion}
-      title={
-        isEn
-          ? `${agent.displayName} · Daily (Main Cat living memory & follow-ups)`
-          : `${agent.displayName} · 日常（主猫活记忆与主动挂念）`
-      }
-    >
-      <span className="sb-companion-ava-wrap">
-        <AgentAvatar agent={agent} size={AVATAR_SIZE.control} />
-        {(unread || companion?.organizing) && (
-          <span
-            className={`sb-companion-dot${companion?.organizing ? " is-breathing" : ""}`}
-            aria-hidden="true"
-          />
-        )}
-      </span>
-      <span className="sb-companion-body">
-        <span className="sb-companion-top">
-          <span className="sb-companion-name">
-            {agent.displayName} · {isEn ? "Daily" : "日常"}
-          </span>
-          {companionTopic?.status === "working" && <WorkingIndicator size={11} />}
-        </span>
-        <span className="sb-companion-sub">{subText}</span>
-      </span>
-    </button>
-  );
-}
-
-function SidebarNav({
+function SidebarTopNav({
   agents,
   companion,
   companionTopic,
   companionTopicId,
   activeTopicId,
   isTopicSelectionAllowed,
-  onOpenCompanion,
-  inboxButtonRef,
   inboxActive,
   inboxPendingCount,
+  inboxButtonRef,
+  onOpenCompanion,
   onToggleInbox,
+  isEn,
+  t,
+  L,
 }: {
   agents: Agent[];
   companion: CompanionSnapshot | null;
@@ -145,13 +92,15 @@ function SidebarNav({
   companionTopicId: string;
   activeTopicId: string | null;
   isTopicSelectionAllowed: boolean;
-  onOpenCompanion?: () => void;
-  inboxButtonRef?: RefObject<HTMLButtonElement | null>;
   inboxActive: boolean;
   inboxPendingCount: number;
+  inboxButtonRef?: RefObject<HTMLButtonElement | null>;
+  onOpenCompanion?: () => void;
   onToggleInbox: () => void;
+  isEn: boolean;
+  t: (k: "nav.inbox") => string;
+  L: (zh: string, en: string) => string;
 }) {
-  const { isEn, t } = useI18n();
   const companionMainAgent = useMemo(
     () =>
       agents.find((a) => a.id === companion?.config.mainAgentId) ??
@@ -163,17 +112,48 @@ function SidebarNav({
   const companionActive = Boolean(
     isTopicSelectionAllowed && companionTopicId && activeTopicId === companionTopicId,
   );
+  const companionUnread = Boolean((companionTopic?.unreadCount ?? 0) > 0 && !companionActive);
+  const companionPendingLoops = companion
+    ? companion.loops.filter((l) => l.status !== "done").length
+    : 0;
+  const companionSubText = companion?.organizing
+    ? L("正在整理记忆…", "Organizing memories…")
+    : companionPendingLoops > 0
+      ? L(`${companionPendingLoops} 条挂念待跟进`, `${companionPendingLoops} follow-ups pending`)
+      : companion?.config.lastOrganizeSummary || L("平时聊聊天，我来记住你", "Chat anytime — I'll remember");
 
   return (
     <div className="sb-nav">
       {onOpenCompanion && companionMainAgent && (
-        <SidebarCompanionItem
-          agent={companionMainAgent}
-          companion={companion}
-          companionTopic={companionTopic}
-          active={companionActive}
-          onOpenCompanion={onOpenCompanion}
-        />
+        <button
+          type="button"
+          className={`sb-companion-item${companionActive ? " is-selected" : ""}`}
+          onClick={onOpenCompanion}
+          title={
+            isEn
+              ? `${companionMainAgent.displayName} · Daily (Main Cat living memory & follow-ups)`
+              : `${companionMainAgent.displayName} · 日常（主猫活记忆与主动挂念）`
+          }
+        >
+          <span className="sb-companion-ava-wrap">
+            <AgentAvatar agent={companionMainAgent} size={AVATAR_SIZE.control} />
+            {(companionUnread || companion?.organizing) && (
+              <span
+                className={`sb-companion-dot${companion?.organizing ? " is-breathing" : ""}`}
+                aria-hidden="true"
+              />
+            )}
+          </span>
+          <span className="sb-companion-body">
+            <span className="sb-companion-top">
+              <span className="sb-companion-name">
+                {companionMainAgent.displayName} · {isEn ? "Daily" : "日常"}
+              </span>
+              {companionTopic?.status === "working" && <WorkingIndicator size={11} />}
+            </span>
+            <span className="sb-companion-sub">{companionSubText}</span>
+          </span>
+        </button>
       )}
       <button
         ref={inboxButtonRef}
@@ -190,77 +170,250 @@ function SidebarNav({
       >
         <Inbox size={15} strokeWidth={1.8} />
         <span>{t("nav.inbox")}</span>
-        <span className={`sb-inbox-badge${inboxPendingCount === 0 ? " is-zero" : ""}`}>
-          {inboxPendingCount > 99 ? "99+" : inboxPendingCount}
+        <span className="sb-inbox-right">
+          <span className={`sb-inbox-badge${inboxPendingCount === 0 ? " is-zero" : ""}`}>
+            {inboxPendingCount > 99 ? "99+" : inboxPendingCount}
+          </span>
+          <span className="sb-right-slot" aria-hidden="true" />
         </span>
       </button>
     </div>
   );
 }
 
-function SidebarNewTopicButton({
-  newTopicActive,
-  onNewTopic,
-}: {
-  newTopicActive: boolean;
-  onNewTopic: () => void;
-}) {
-  const { t } = useI18n();
-  return (
-    <button
-      type="button"
-      className={`sb-new-topic-btn${newTopicActive ? " is-active" : ""}`}
-      title={t("nav.newTopic")}
-      onClick={onNewTopic}
-    >
-      <Plus size={15} strokeWidth={2} />
-      <span>{t("nav.newTopic")}</span>
-    </button>
+function useSidebarRename(onRenameTopic?: (t: Topic, nextTitle: string) => void | Promise<void>) {
+  const [renamingTopicId, setRenamingTopicId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
+  const renameInputRef = useRef<HTMLInputElement>(null);
+  const renameCommittedRef = useRef(false);
+
+  useEffect(() => {
+    if (!renamingTopicId) return;
+    const el = renameInputRef.current;
+    if (el) {
+      el.focus();
+      el.select();
+    }
+  }, [renamingTopicId]);
+
+  const startRenameTopic = useCallback((topic: Topic) => {
+    renameCommittedRef.current = false;
+    setRenamingTopicId(topic.id);
+    setRenameDraft(topic.title);
+  }, []);
+
+  const cancelRenameTopic = useCallback(() => {
+    renameCommittedRef.current = true;
+    setRenamingTopicId(null);
+  }, []);
+
+  const commitRenameTopic = useCallback(
+    (topic: Topic) => {
+      if (renameCommittedRef.current) return;
+      renameCommittedRef.current = true;
+      const next = renameDraft.trim();
+      setRenamingTopicId(null);
+      if (next && next !== topic.title && onRenameTopic) {
+        void onRenameTopic(topic, next);
+      }
+    },
+    [renameDraft, onRenameTopic],
   );
+
+  return {
+    renamingTopicId,
+    renameDraft,
+    setRenameDraft,
+    renameInputRef,
+    startRenameTopic,
+    cancelRenameTopic,
+    commitRenameTopic,
+  };
+}
+
+function useScrollActiveTopicIntoView({
+  listRef,
+  activeTopicId,
+  isTopicSelectionAllowed,
+  useProjectGroups,
+  activePinned,
+  collapsedProjectIds,
+  collapsedParentIds,
+}: {
+  listRef: RefObject<HTMLDivElement | null>;
+  activeTopicId: string | null;
+  isTopicSelectionAllowed: boolean;
+  useProjectGroups: boolean;
+  activePinned: boolean;
+  collapsedProjectIds: Record<string, boolean>;
+  collapsedParentIds: Record<string, boolean>;
+}) {
+  const pendingScrollRef = useRef(false);
+
+  useEffect(() => {
+    pendingScrollRef.current = Boolean(isTopicSelectionAllowed && activeTopicId);
+  }, [activeTopicId, isTopicSelectionAllowed, useProjectGroups, activePinned]);
+
+  useEffect(() => {
+    if (!pendingScrollRef.current || !isTopicSelectionAllowed || !activeTopicId) return;
+    const raf = window.requestAnimationFrame(() => {
+      const container = listRef.current;
+      if (!container) return;
+      const selected = container.querySelector<HTMLElement>(".topic-row.is-selected");
+      if (selected && typeof selected.scrollIntoView === "function") {
+        selected.scrollIntoView({ block: "nearest", behavior: "auto" });
+        pendingScrollRef.current = false;
+      }
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [
+    listRef,
+    activeTopicId,
+    isTopicSelectionAllowed,
+    useProjectGroups,
+    activePinned,
+    collapsedProjectIds,
+    collapsedParentIds,
+  ]);
+}
+
+function buildSidebarRowContext({
+  activeTopicId,
+  isTopicSelectionAllowed,
+  manuallyUnreadTopicId,
+  ctxMenuTopicId,
+  activeScheduleTopicIds,
+  topicPendingCounts,
+  rename,
+  drag,
+  onReorderTopics,
+  onReorderTopicsRef,
+  onMoveTopicToGroup,
+  onNotifyManualSortNeeded,
+  state,
+  onSelectTopic,
+  onOpenContextMenu,
+  onTogglePin,
+  onArchiveTopic,
+  onUnarchiveTopic,
+  onSpawnSubtopic,
+}: {
+  activeTopicId: string | null;
+  isTopicSelectionAllowed: boolean;
+  manuallyUnreadTopicId: string | null;
+  ctxMenuTopicId: string | null;
+  activeScheduleTopicIds?: Set<string>;
+  topicPendingCounts?: Map<string, number>;
+  rename: ReturnType<typeof useSidebarRename>;
+  drag: ReturnType<typeof useSidebarDrag>;
+  onReorderTopics?: (orderedMainIds: string[]) => void;
+  onReorderTopicsRef: MutableRefObject<((orderedMainIds: string[]) => void) | undefined>;
+  onMoveTopicToGroup: (project: Project, topic: Topic, targetGroup: string) => void;
+  onNotifyManualSortNeeded: () => void;
+  state: ReturnType<typeof useSidebarState>;
+  onSelectTopic: (id: string) => void;
+  onOpenContextMenu: (e: React.MouseEvent, topic: Topic) => void;
+  onTogglePin: (t: Topic) => void;
+  onArchiveTopic: (t: Topic) => void;
+  onUnarchiveTopic?: (t: Topic) => void;
+  onSpawnSubtopic?: (sourceTopic: Topic) => void;
+}): SidebarRowContext {
+  return {
+    activeTopicId,
+    isTopicSelectionAllowed,
+    manuallyUnreadTopicId,
+    ctxMenuTopicId,
+    activeScheduleTopicIds,
+    topicPendingCounts,
+    renamingTopicId: rename.renamingTopicId,
+    renameDraft: rename.renameDraft,
+    renameInputRef: rename.renameInputRef,
+    onRenameDraftChange: rename.setRenameDraft,
+    onCommitRename: rename.commitRenameTopic,
+    onCancelRename: rename.cancelRenameTopic,
+    draggingKey: drag.draggingKey,
+    draggingZone: drag.draggingZone,
+    draggingProjectId: drag.draggingProjectId,
+    draggingSourceGroup: drag.draggingSourceGroup,
+    dropSlot: drag.dropSlot,
+    dropTargetGroup: drag.dropTargetGroup,
+    dragStateRef: drag.dragStateRef,
+    suppressClickRef: drag.suppressClickRef,
+    startZonePointerDrag: drag.startZonePointerDrag,
+    onReorderTopics,
+    onReorderTopicsRef,
+    onMoveTopicToGroup,
+    onNotifyManualSortNeeded,
+    viewPrefs: state.viewPrefs,
+    dragGuard: state.dragGuard,
+    onSelectTopic,
+    onOpenContextMenu,
+    onTogglePin,
+    onArchiveTopic,
+    onUnarchiveTopic,
+    onSpawnSubtopic,
+    onToggleParentCollapsed: state.toggleParentCollapsed,
+  };
 }
 
 function useSidebarController(props: SidebarProps) {
-  const {
-    projects = [],
-    topics,
-    archivedTopics = [],
-    agents = [],
-    activeTopicId,
-    chatViewActive = true,
-    newTopicActive = false,
-    companion = null,
-    companionTopic = null,
-    width,
-  } = props;
+  const projects = props.projects ?? [];
+  const archivedTopics = props.archivedTopics ?? [];
+  const agents = props.agents ?? [];
+  const chatViewActive = props.chatViewActive ?? true;
+  const newTopicActive = props.newTopicActive ?? false;
+  const manuallyUnreadTopicId = props.manuallyUnreadTopicId ?? null;
+  const { resolvedLocale, L } = useI18n();
 
   const [ctxMenu, setCtxMenu] = useState<TopicContextMenuState | null>(null);
-  const { ctxToast, showCtxToast } = useSidebarContextToast();
-  const rename = useSidebarTopicRename(props.onRenameTopic);
-
   const sidebarRef = useRef<HTMLElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
+  const pinnedSectionRef = useRef<HTMLDivElement | null>(null);
   const filterBtnRef = useRef<HTMLButtonElement | null>(null);
   const popRef = useRef<HTMLDivElement | null>(null);
-  const onReorderTopicsRef = useRef(props.onReorderTopics);
-  onReorderTopicsRef.current = props.onReorderTopics;
+  const onReorderTopicsRef = useRef<((orderedMainIds: string[]) => void) | undefined>(undefined);
 
   const isTopicSelectionAllowed = !newTopicActive && chatViewActive;
-  const companionTopicId = companion?.config.topicId || companionTopic?.id || "";
+  const companionTopicId = props.companion?.config.topicId || props.companionTopic?.id || "";
 
-  const state = useSidebarState({ projects, topics, archivedTopics, agents, activeTopicId, companionTopicId });
+  const state = useSidebarState({
+    projects,
+    topics: props.topics,
+    archivedTopics,
+    agents,
+    activeTopicId: props.activeTopicId,
+    companionTopicId,
+  });
   const drag = useSidebarDrag(listRef);
+  const rename = useSidebarRename(props.onRenameTopic);
   const { filterOpen, setFilterOpen, popPos } = useSidebarViewMenu({
     sidebarRef,
     listRef,
     filterBtnRef,
     popRef,
-    width,
+    width: props.width,
     filter: state.filter,
     filterProjectsCount: state.filterProjects.length,
     agentsCount: agents.length,
   });
+  const feedback = useSidebarFeedback({
+    onTogglePin: props.onTogglePin,
+    onReorderTopics: props.onReorderTopics,
+    listRef,
+    pinnedSectionRef,
+    L,
+  });
+  onReorderTopicsRef.current = props.onReorderTopics ? feedback.handleReorderSafe : undefined;
 
-  useScrollActiveTopicIntoView(listRef, activeTopicId, isTopicSelectionAllowed, state.useProjectGroups);
+  useScrollActiveTopicIntoView({
+    listRef,
+    activeTopicId: props.activeTopicId,
+    isTopicSelectionAllowed,
+    useProjectGroups: state.useProjectGroups,
+    activePinned: state.activePinned,
+    collapsedProjectIds: state.collapsedProjectIds,
+    collapsedParentIds: state.collapsedParentIds,
+  });
 
   const openTopicContextMenu = useCallback((e: React.MouseEvent, topic: Topic) => {
     e.preventDefault();
@@ -273,122 +426,186 @@ function useSidebarController(props: SidebarProps) {
     state.mainList,
     state.pool,
     projects,
-    { agents, topics: topics.filter((x) => x.id !== companionTopicId), onOpenMemberSettings: props.onOpenMemberSettings },
+    {
+      agents,
+      topics: props.topics.filter((x) => x.id !== companionTopicId),
+      onOpenMemberSettings: props.onOpenMemberSettings,
+    },
     props.onGroupsChanged,
     (id) => (props.onNewTopicWithProject ? props.onNewTopicWithProject(id) : props.onNewTopic()),
     state.expandProjectSection,
     props.onDeleteProject,
   );
+  useSidebarScrollGutter(sidebarRef, listRef, props.width, !manual.batchList);
+
+  const handleNotifyManualSortNeeded = useCallback(() => {
+    const label = getSortLabel(state.viewPrefs.sortBy, resolvedLocale);
+    feedback.showCtxToast(
+      L(`当前按「${label}」排序，切为手动排序可调组内顺序`, `Sorted by "${label}". Switch to manual order to reorder.`),
+      false,
+      { label: L("切到手动排序", "Use manual order"), onClick: () => state.handleChangeSortBy("manual") },
+    );
+  }, [state.viewPrefs.sortBy, state.handleChangeSortBy, resolvedLocale, feedback.showCtxToast, L]);
 
   const rowCtx = buildSidebarRowContext({
-    props,
-    state,
-    drag,
-    rename,
+    activeTopicId: props.activeTopicId,
     isTopicSelectionAllowed,
+    manuallyUnreadTopicId,
     ctxMenuTopicId: ctxMenu?.topic.id ?? null,
+    activeScheduleTopicIds: props.activeScheduleTopicIds,
+    topicPendingCounts: props.topicPendingCounts,
+    rename,
+    drag,
+    onReorderTopics: props.onReorderTopics ? feedback.handleReorderSafe : undefined,
     onReorderTopicsRef,
+    onMoveTopicToGroup: manual.moveTopicToGroup,
+    onNotifyManualSortNeeded: handleNotifyManualSortNeeded,
+    state,
+    onSelectTopic: props.onSelectTopic,
     onOpenContextMenu: openTopicContextMenu,
+    onTogglePin: feedback.handleTogglePinSafe,
+    onArchiveTopic: props.onArchiveTopic,
+    onUnarchiveTopic: props.onUnarchiveTopic,
+    onSpawnSubtopic: props.onSpawnSubtopic,
   });
 
   return {
-    sidebarRef, listRef, filterBtnRef, popRef, isTopicSelectionAllowed, companionTopicId,
-    state, manual, rowCtx, filterOpen, setFilterOpen, popPos, ctxMenu, ctxToast,
-    showCtxToast, closeTopicContextMenu, startRenameTopic: rename.startRenameTopic,
+    sidebarRef,
+    listRef,
+    pinnedSectionRef,
+    filterBtnRef,
+    popRef,
+    isTopicSelectionAllowed,
+    companionTopicId,
+    state,
+    rename,
+    filterOpen,
+    setFilterOpen,
+    popPos,
+    feedback,
+    ctxMenu,
+    closeTopicContextMenu,
+    manual,
+    rowCtx,
   };
 }
 
 export function Sidebar(props: SidebarProps) {
-  const {
-    topics,
-    archivedTopics = [],
-    agents = [],
-    newTopicActive = false,
-    hideTopSearchBar = false,
-    newTopicButtonPosition = DEFAULT_NEW_TOPIC_BUTTON_POSITION,
-    width,
-  } = props;
   const { uiStyle } = useUIStyle();
-  const { resolvedLocale, L } = useI18n();
+  const { resolvedLocale, isEn, t, L } = useI18n();
   const styleCopy = getStyleCopy(uiStyle, resolvedLocale);
   const ctrl = useSidebarController(props);
-  const { state, manual } = ctrl;
 
-  const hasAnyTopics = state.projectGroups.length > 0 || topics.length > 0 || archivedTopics.length > 0;
-  const showMainSection = state.filterActive || state.mainList.length > 0 || hasAnyTopics;
+  const archivedTopics = props.archivedTopics ?? [];
+  const agents = props.agents ?? [];
+  const chatViewActive = props.chatViewActive ?? true;
+  const newTopicActive = props.newTopicActive ?? false;
+  const inboxActive = props.inboxActive ?? false;
+  const inboxPendingCount = props.inboxPendingCount ?? 0;
+  const companion = props.companion ?? null;
+  const companionTopic = props.companionTopic ?? null;
+  const notificationsMuted = props.notificationsMuted ?? false;
+  const manuallyUnreadTopicId = props.manuallyUnreadTopicId ?? null;
+  const archiveToast = props.archiveToast ?? null;
+  const hideTopSearchBar = props.hideTopSearchBar ?? false;
+  const newTopicButtonPosition =
+    props.newTopicButtonPosition ?? DEFAULT_NEW_TOPIC_BUTTON_POSITION;
 
   return (
-    <aside className="sidebar" ref={ctrl.sidebarRef} style={width !== undefined ? { width } : undefined}>
+    <aside
+      className="sidebar"
+      ref={ctrl.sidebarRef}
+      style={props.width !== undefined ? { width: props.width } : undefined}
+    >
       {!hideTopSearchBar && (
         <SidebarSearchStrip
-          query={state.query}
-          onQueryChange={state.setQuery}
+          query={ctrl.state.query}
+          onQueryChange={ctrl.state.setQuery}
           onOpenSearch={props.onOpenSearch}
-          notificationsMuted={props.notificationsMuted ?? false}
+          notificationsMuted={notificationsMuted}
           onToggleMute={props.onToggleMute}
         />
       )}
       {newTopicButtonPosition === "top" && (
-        <div className="sb-top-action">
-          <SidebarNewTopicButton newTopicActive={newTopicActive} onNewTopic={props.onNewTopic} />
-        </div>
+        <SidebarNewTopicAction
+          wrapperClassName="sb-top-action"
+          newTopicActive={newTopicActive}
+          label={t("nav.newTopic")}
+          onNewTopic={props.onNewTopic}
+        />
       )}
-      <SidebarNav
+      <SidebarTopNav
         agents={agents}
-        companion={props.companion ?? null}
-        companionTopic={props.companionTopic ?? null}
+        companion={companion}
+        companionTopic={companionTopic}
         companionTopicId={ctrl.companionTopicId}
         activeTopicId={props.activeTopicId}
         isTopicSelectionAllowed={ctrl.isTopicSelectionAllowed}
-        onOpenCompanion={props.onOpenCompanion}
+        inboxActive={inboxActive}
+        inboxPendingCount={inboxPendingCount}
         inboxButtonRef={props.inboxButtonRef}
-        inboxActive={props.inboxActive ?? false}
-        inboxPendingCount={props.inboxPendingCount ?? 0}
+        onOpenCompanion={props.onOpenCompanion}
         onToggleInbox={props.onToggleInbox}
+        isEn={isEn}
+        t={t}
+        L={L}
       />
-      <div className="sb-topic-list-wrap">
-        {manual.overlay}
-        {manual.batchList || (
-          <div className="topic-list" ref={ctrl.listRef}>
-            {!hasAnyTopics && !state.filterActive && (
-              <div className="sb-empty">
-                {state.query.trim() ? L("没有匹配的话题", "No matching topics") : styleCopy.emptyTopicsLabel}
-              </div>
-            )}
-            {showMainSection && (
-              <SidebarMainSection
-                state={state}
-                manual={manual}
-                rowCtx={ctrl.rowCtx}
-                filterBtnRef={ctrl.filterBtnRef}
-                filterOpen={ctrl.filterOpen}
-                onToggleFilterOpen={() => ctrl.setFilterOpen((v) => !v)}
-                onNewTopicWithProject={props.onNewTopicWithProject}
-              />
-            )}
-          </div>
-        )}
-        {props.archiveToast && (
-          <SidebarArchiveToast archiveToast={props.archiveToast} onUndoArchive={props.onUndoArchive} />
-        )}
-      </div>
+      <SidebarTopicListArea
+        state={ctrl.state}
+        topicsCount={props.topics.length}
+        archivedTopicsCount={archivedTopics.length}
+        emptyTopicsLabel={styleCopy.emptyTopicsLabel}
+        canReorderTopics={Boolean(props.onReorderTopics)}
+        listRef={ctrl.listRef}
+        pinnedSectionRef={ctrl.pinnedSectionRef}
+        filterBtnRef={ctrl.filterBtnRef}
+        filterOpen={ctrl.filterOpen}
+        setFilterOpen={ctrl.setFilterOpen}
+        onNewTopicWithProject={props.onNewTopicWithProject}
+        onJumpToPinned={ctrl.feedback.scrollToPinnedTopic}
+        manual={ctrl.manual}
+        rowCtx={ctrl.rowCtx}
+        archiveToast={archiveToast}
+        onUndoArchive={props.onUndoArchive}
+      />
       {newTopicButtonPosition === "bottom" && (
         <div className="sb-footer">
-          <SidebarNewTopicButton newTopicActive={newTopicActive} onNewTopic={props.onNewTopic} />
+          <button
+            type="button"
+            className={`sb-new-topic-btn${newTopicActive ? " is-active" : ""}`}
+            title={t("nav.newTopic")}
+            onClick={props.onNewTopic}
+          >
+            <Plus size={15} strokeWidth={2} />
+            <span>{t("nav.newTopic")}</span>
+          </button>
         </div>
       )}
       <SidebarOverlays
-        props={props}
-        state={state}
-        manual={manual}
         filterOpen={ctrl.filterOpen}
         popRef={ctrl.popRef}
         popPos={ctrl.popPos}
+        state={ctrl.state}
+        agents={agents}
+        manualContext={ctrl.manual.context}
         ctxMenu={ctrl.ctxMenu}
-        ctxToast={ctrl.ctxToast}
-        closeTopicContextMenu={ctrl.closeTopicContextMenu}
-        startRenameTopic={ctrl.startRenameTopic}
-        showCtxToast={ctrl.showCtxToast}
+        ctxToast={ctrl.feedback.ctxToast}
+        activeTopicId={props.activeTopicId}
+        chatViewActive={chatViewActive}
+        newTopicActive={newTopicActive}
+        manuallyUnreadTopicId={manuallyUnreadTopicId}
+        onInsertTopicRef={props.onInsertTopicRef}
+        onCloseContextMenu={ctrl.closeTopicContextMenu}
+        onTogglePin={ctrl.feedback.handleTogglePinSafe}
+        onStartRename={ctrl.rename.startRenameTopic}
+        onSpawnSubtopic={props.onSpawnSubtopic}
+        onDetachTopic={props.onDetachTopic}
+        onMarkTopicUnread={props.onMarkTopicUnread}
+        onMarkTopicRead={props.onMarkTopicRead}
+        onArchiveTopic={props.onArchiveTopic}
+        onUnarchiveTopic={props.onUnarchiveTopic}
+        onDeleteTopic={props.onDeleteTopic}
+        onNotify={ctrl.feedback.showCtxToast}
       />
     </aside>
   );

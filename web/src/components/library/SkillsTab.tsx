@@ -1,54 +1,123 @@
 import {
   FileText,
-  FolderPlus,
   Plus,
   Sparkles,
   Trash2,
   X,
 } from "lucide-react";
 import { useMemo, useState } from "react";
-import {
-  api,
-  type LibrarySkill,
-  type LibraryTargetInfo,
-  type LibraryViewData,
-} from "../../lib/api";
+import { ApiError, api, type LibrarySkill, type LibraryTargetInfo, type LibraryViewData } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
 import { AgentHandChips } from "../LibraryAgentIcons";
 import { SearchField } from "../SearchField";
 import { SelectField } from "../SelectField";
-import type { LibraryNotice, RunLibraryMutation } from "./helpers";
+import { SkillImportPanel } from "./SkillImportPanel";
+import {
+  ERR_CODE_SKILL_EXISTS,
+  libraryBackupHint,
+  type LibraryNotice,
+  type RunLibraryMutation,
+} from "./helpers";
 
 interface SkillsTabProps {
   data: LibraryViewData;
   busy: boolean;
+  setBusy: (busy: boolean) => void;
   setNotice: (notice: LibraryNotice | null) => void;
+  applyView: (view: LibraryViewData, resetDrafts?: boolean) => void;
   runMutation: RunLibraryMutation;
 }
 
-interface SkillsToolbarProps {
-  skillQuery: string;
-  setSkillQuery: (val: string) => void;
-  skillAgentFilter: string;
-  setSkillAgentFilter: (val: string) => void;
-  skillTargets: LibraryTargetInfo[];
-  skillMode: LibraryViewData["skillMode"];
-  busy: boolean;
-  onToggleAdd: () => void;
-  runMutation: RunLibraryMutation;
+async function submitSkillImport(
+  source: string,
+  replaceNames: string[] | undefined,
+  deps: {
+    setBusy: (busy: boolean) => void;
+    setNotice: (notice: LibraryNotice | null) => void;
+    applyView: (view: LibraryViewData, resetDrafts?: boolean) => void;
+    setPendingReplace: (v: { source: string; existing: string[] } | null) => void;
+    setSkillSource: (v: string) => void;
+    setAddingSkill: (v: boolean) => void;
+    L: <T>(zh: T, en: T) => T;
+  },
+) {
+  const trimmed = source.trim();
+  if (!trimmed) return;
+  deps.setBusy(true);
+  deps.setNotice(null);
+  try {
+    const res = await api.importLibrarySkills(trimmed, [], true, replaceNames);
+    const problems = res.view.problems?.length ? res.view.problems : res.sync?.problems;
+    deps.applyView({ ...res.view, problems });
+    deps.setPendingReplace(null);
+    deps.setSkillSource("");
+    deps.setAddingSkill(false);
+    if ((problems?.length ?? 0) === 0) {
+      deps.setNotice({
+        kind: "ok",
+        text:
+          replaceNames && replaceNames.length > 0
+            ? deps.L(
+                `库内 ${replaceNames.join("、")} 已备份并更新，分发范围未变。`,
+                `Backed up and updated ${replaceNames.join(", ")}. Distribution scope unchanged.`,
+              )
+            : deps.L("技能导入并同步完成", "Skill imported and synced"),
+      });
+    }
+  } catch (e) {
+    if (
+      e instanceof ApiError &&
+      e.status === 409 &&
+      e.code === ERR_CODE_SKILL_EXISTS &&
+      e.existing &&
+      e.existing.length > 0
+    ) {
+      deps.setPendingReplace({ source: trimmed, existing: e.existing });
+    } else {
+      deps.setNotice({ kind: "err", text: e instanceof Error ? e.message : String(e) });
+    }
+  } finally {
+    deps.setBusy(false);
+  }
+}
+
+function describeExistingSkillScope(
+  skills: LibrarySkill[],
+  targetById: Map<string, LibraryTargetInfo>,
+  names: string[],
+  L: <T>(zh: T, en: T) => T,
+) {
+  const parts = names.map((name) => {
+    const sk = skills.find((s) => s.name === name);
+    if (!sk) return L("默认", "default");
+    if (sk.allAgents) return L("全部", "All");
+    if (!sk.agents?.length) return L("无", "None");
+    return sk.agents.map((id) => targetById.get(id)?.name ?? id).join("、");
+  });
+  return [...new Set(parts)].join("；");
 }
 
 function SkillsToolbar({
   skillQuery,
-  setSkillQuery,
   skillAgentFilter,
-  setSkillAgentFilter,
   skillTargets,
   skillMode,
   busy,
-  onToggleAdd,
-  runMutation,
-}: SkillsToolbarProps) {
+  onQueryChange,
+  onAgentFilterChange,
+  onSetSkillMode,
+  onToggleAdding,
+}: {
+  skillQuery: string;
+  skillAgentFilter: string;
+  skillTargets: LibraryTargetInfo[];
+  skillMode: LibraryViewData["skillMode"];
+  busy: boolean;
+  onQueryChange: (value: string) => void;
+  onAgentFilterChange: (value: string) => void;
+  onSetSkillMode: (mode: "link" | "copy") => void;
+  onToggleAdding: () => void;
+}) {
   const { L } = useI18n();
   return (
     <div className="lib-toolbar">
@@ -58,7 +127,7 @@ function SkillsToolbar({
           size="sm"
           className="lib-search"
           value={skillQuery}
-          onChange={setSkillQuery}
+          onChange={onQueryChange}
           placeholder={L("筛选技能...", "Filter skills...")}
         />
         <SelectField
@@ -73,7 +142,7 @@ function SkillsToolbar({
               label: L(`已分配给 ${t.name}`, `Assigned to ${t.name}`),
             })),
           ]}
-          onChange={setSkillAgentFilter}
+          onChange={onAgentFilterChange}
         />
       </div>
 
@@ -83,9 +152,7 @@ function SkillsToolbar({
             type="button"
             className={`lib-tab${skillMode !== "copy" ? " is-active" : ""}`}
             disabled={busy}
-            onClick={() =>
-              void runMutation(() => api.setLibrarySkillMode("link"), L("已切换为软链分发", "Switched to symlink distribution"))
-            }
+            onClick={() => onSetSkillMode("link")}
           >
             {L("软链", "Symlink")}
           </button>
@@ -93,14 +160,12 @@ function SkillsToolbar({
             type="button"
             className={`lib-tab${skillMode === "copy" ? " is-active" : ""}`}
             disabled={busy}
-            onClick={() =>
-              void runMutation(() => api.setLibrarySkillMode("copy"), L("已切换为复制分发", "Switched to copy distribution"))
-            }
+            onClick={() => onSetSkillMode("copy")}
           >
             {L("复制", "Copy")}
           </button>
         </div>
-        <button type="button" className="btn btn-sm" onClick={onToggleAdd}>
+        <button type="button" className="btn btn-sm" onClick={onToggleAdding}>
           <Plus size={13} />
           <span>{L("导入技能", "Import skill")}</span>
         </button>
@@ -109,75 +174,21 @@ function SkillsToolbar({
   );
 }
 
-interface SkillImportCardProps {
-  skillSource: string;
-  setSkillSource: (val: string) => void;
-  busy: boolean;
-  onImported: () => void;
-  runMutation: RunLibraryMutation;
-}
-
-function SkillImportCard({
-  skillSource,
-  setSkillSource,
+function SkillRow({
+  skill: sk,
+  skillTargets,
   busy,
-  onImported,
-  runMutation,
-}: SkillImportCardProps) {
-  const { L } = useI18n();
-  return (
-    <div className="lib-card">
-      <div className="lib-find-row">
-        <input
-          className="lib-find-input"
-          autoFocus
-          value={skillSource}
-          onChange={(e) => setSkillSource(e.target.value)}
-          placeholder={L("输入本地技能目录路径 或 GitHub 仓库（如 owner/repo）...", "Enter a local skill directory or GitHub repo (e.g. owner/repo)...")}
-        />
-        <button
-          type="button"
-          className="btn ghost btn-sm"
-          onClick={async () => {
-            try {
-              const r = await api.pickFolder();
-              if (r.path) setSkillSource(r.path);
-            } catch {
-              // user cancelled
-            }
-          }}
-        >
-          <FolderPlus size={13} />
-          <span>{L("选目录", "Browse")}</span>
-        </button>
-        <button
-          type="button"
-          className="btn primary btn-sm"
-          disabled={busy || !skillSource.trim()}
-          onClick={async () => {
-            const res = await runMutation(
-              () => api.importLibrarySkills(skillSource.trim(), [], true),
-              L("技能导入并同步完成", "Skill imported and synced"),
-            );
-            if (res) onImported();
-          }}
-        >
-          {L("导入", "Import")}
-        </button>
-      </div>
-    </div>
-  );
-}
-
-interface SkillRowProps {
+  onPreview,
+  onDelete,
+  onChangeAgents,
+}: {
   skill: LibrarySkill;
   skillTargets: LibraryTargetInfo[];
   busy: boolean;
   onPreview: (name: string) => void;
-  runMutation: RunLibraryMutation;
-}
-
-function SkillRow({ skill: sk, skillTargets, busy, onPreview, runMutation }: SkillRowProps) {
+  onDelete: (name: string) => void;
+  onChangeAgents: (name: string, next: string[], all?: boolean) => void;
+}) {
   const { L } = useI18n();
   return (
     <div className="lib-row is-stacked lib-skill-row">
@@ -217,12 +228,7 @@ function SkillRow({ skill: sk, skillTargets, busy, onPreview, runMutation }: Ski
               title={L("删除技能（自动备份）", "Delete skill (auto-backed up)")}
               aria-label={L(`删除技能 ${sk.name}`, `Delete skill ${sk.name}`)}
               disabled={busy}
-              onClick={() =>
-                void runMutation(
-                  () => api.deleteLibrarySkill(sk.name),
-                  L(`已删除技能「${sk.name}」`, `Deleted skill "${sk.name}"`),
-                )
-              }
+              onClick={() => onDelete(sk.name)}
             >
               <Trash2 size={13} />
             </button>
@@ -236,9 +242,7 @@ function SkillRow({ skill: sk, skillTargets, busy, onPreview, runMutation }: Ski
           selected={sk.agents}
           allAgents={Boolean(sk.allAgents)}
           disabled={busy}
-          onChange={(next, all) =>
-            void runMutation(() => api.setLibrarySkillAgents(sk.name, next, all))
-          }
+          onChange={(next, all) => onChangeAgents(sk.name, next, all)}
         />
       </div>
     </div>
@@ -246,39 +250,109 @@ function SkillRow({ skill: sk, skillTargets, busy, onPreview, runMutation }: Ski
 }
 
 function SkillPreviewModal({
-  preview,
+  skillPreview,
   onClose,
 }: {
-  preview: { name: string; content: string } | null;
+  skillPreview: { name: string; content: string } | null;
   onClose: () => void;
 }) {
-  if (!preview) return null;
+  if (!skillPreview) return null;
   return (
     <div className="lib-modal-scrim" onClick={onClose}>
       <div className="lib-modal" onClick={(e) => e.stopPropagation()}>
         <div className="lib-modal-head">
-          <span className="lib-modal-title">{preview.name} · SKILL.md</span>
+          <span className="lib-modal-title">{skillPreview.name} · SKILL.md</span>
           <button type="button" className="lib-icon-btn" onClick={onClose}>
             <X size={15} />
           </button>
         </div>
         <div className="lib-modal-body">
-          <pre className="lib-pre">{preview.content}</pre>
+          <pre className="lib-pre">{skillPreview.content}</pre>
         </div>
       </div>
     </div>
   );
 }
 
-export function SkillsTab({ data, busy, setNotice, runMutation }: SkillsTabProps) {
+function SkillListSection({
+  totalSkills,
+  filteredSkills,
+  skillTargets,
+  busy,
+  onPreview,
+  onDelete,
+  onChangeAgents,
+}: {
+  totalSkills: number;
+  filteredSkills: LibrarySkill[];
+  skillTargets: LibraryTargetInfo[];
+  busy: boolean;
+  onPreview: (name: string) => void;
+  onDelete: (name: string) => void;
+  onChangeAgents: (name: string, next: string[], all?: boolean) => void;
+}) {
+  const { L } = useI18n();
+  if (filteredSkills.length === 0) {
+    return (
+      <div className="lib-empty">
+        <b>{totalSkills === 0 ? L("还没有技能", "No skills yet") : L("没有匹配的技能", "No matching skills")}</b>
+        <p>
+          {totalSkills === 0
+            ? L("点击上方「导入技能」添加本地或 GitHub 技能，或直接从 Magpie 导入。", "Click \"Import skill\" above to add local or GitHub skills, or import from Magpie.")
+            : L("换个关键词或清空 Agent 筛选试试。", "Try another keyword or clear the agent filter.")}
+        </p>
+      </div>
+    );
+  }
+  return (
+    <div className="lib-card">
+      {filteredSkills.map((sk) => (
+        <SkillRow
+          key={sk.name}
+          skill={sk}
+          skillTargets={skillTargets}
+          busy={busy}
+          onPreview={onPreview}
+          onDelete={onDelete}
+          onChangeAgents={onChangeAgents}
+        />
+      ))}
+    </div>
+  );
+}
+
+export function SkillsTab({
+  data,
+  busy,
+  setBusy,
+  setNotice,
+  applyView,
+  runMutation,
+}: SkillsTabProps) {
   const { L } = useI18n();
   const [skillQuery, setSkillQuery] = useState("");
   const [skillAgentFilter, setSkillAgentFilter] = useState<string>("all");
   const [addingSkill, setAddingSkill] = useState(false);
   const [skillSource, setSkillSource] = useState("");
+  const [pendingReplace, setPendingReplace] = useState<{ source: string; existing: string[] } | null>(null);
   const [skillPreview, setSkillPreview] = useState<{ name: string; content: string } | null>(null);
 
   const skillTargets = useMemo(() => data.targets.filter((t) => t.canSkills), [data]);
+  const targetById = useMemo(() => new Map(data.targets.map((t) => [t.id, t])), [data.targets]);
+  const backupPath = libraryBackupHint(data.dir);
+
+  const handleImportSkills = (source: string, replaceNames?: string[]) =>
+    submitSkillImport(source, replaceNames, {
+      setBusy, setNotice, applyView, setPendingReplace, setSkillSource, setAddingSkill, L,
+    });
+
+  const handlePreviewSkill = async (name: string) => {
+    try {
+      setSkillPreview(await api.getLibrarySkillContent(name));
+    } catch {
+      setNotice({ kind: "warn", text: L(`技能 ${name} 没有 SKILL.md`, `Skill ${name} has no SKILL.md`) });
+    }
+  };
 
   const filteredSkills = useMemo(() => {
     const q = skillQuery.trim().toLowerCase();
@@ -291,14 +365,6 @@ export function SkillsTab({ data, busy, setNotice, runMutation }: SkillsTabProps
     });
   }, [data, skillQuery, skillAgentFilter]);
 
-  const handlePreviewSkill = async (name: string) => {
-    try {
-      setSkillPreview(await api.getLibrarySkillContent(name));
-    } catch {
-      setNotice({ kind: "warn", text: L(`技能 ${name} 没有 SKILL.md`, `Skill ${name} has no SKILL.md`) });
-    }
-  };
-
   return (
     <>
       <p className="lib-intro">
@@ -307,54 +373,64 @@ export function SkillsTab({ data, busy, setNotice, runMutation }: SkillsTabProps
 
       <SkillsToolbar
         skillQuery={skillQuery}
-        setSkillQuery={setSkillQuery}
         skillAgentFilter={skillAgentFilter}
-        setSkillAgentFilter={setSkillAgentFilter}
         skillTargets={skillTargets}
         skillMode={data.skillMode}
         busy={busy}
-        onToggleAdd={() => setAddingSkill((v) => !v)}
-        runMutation={runMutation}
+        onQueryChange={setSkillQuery}
+        onAgentFilterChange={setSkillAgentFilter}
+        onSetSkillMode={(mode) =>
+          void runMutation(
+            () => api.setLibrarySkillMode(mode),
+            mode === "link"
+              ? L("已切换为软链分发", "Switched to symlink distribution")
+              : L("已切换为复制分发", "Switched to copy distribution"),
+          )
+        }
+        onToggleAdding={() => {
+          setAddingSkill((v) => !v);
+          setPendingReplace(null);
+        }}
       />
 
       {addingSkill && (
-        <SkillImportCard
+        <SkillImportPanel
           skillSource={skillSource}
-          setSkillSource={setSkillSource}
+          pendingReplace={pendingReplace}
+          backupPath={backupPath}
           busy={busy}
-          onImported={() => {
-            setSkillSource("");
+          existingScopeText={pendingReplace ? describeExistingSkillScope(data.skills, targetById, pendingReplace.existing, L) : ""}
+          onSourceChange={(value) => {
+            setSkillSource(value);
+            if (pendingReplace) setPendingReplace(null);
+          }}
+          onImport={(source, replaceNames) => void handleImportSkills(source, replaceNames)}
+          onCancelPending={() => setPendingReplace(null)}
+          onClose={() => {
+            setPendingReplace(null);
             setAddingSkill(false);
           }}
-          runMutation={runMutation}
         />
       )}
 
-      {filteredSkills.length === 0 ? (
-        <div className="lib-empty">
-          <b>{data.skills.length === 0 ? L("还没有技能", "No skills yet") : L("没有匹配的技能", "No matching skills")}</b>
-          <p>
-            {data.skills.length === 0
-              ? L("点击上方「导入技能」添加本地或 GitHub 技能，或直接从 Magpie 导入。", "Click \"Import skill\" above to add local or GitHub skills, or import from Magpie.")
-              : L("换个关键词或清空 Agent 筛选试试。", "Try another keyword or clear the agent filter.")}
-          </p>
-        </div>
-      ) : (
-        <div className="lib-card">
-          {filteredSkills.map((sk) => (
-            <SkillRow
-              key={sk.name}
-              skill={sk}
-              skillTargets={skillTargets}
-              busy={busy}
-              onPreview={(name) => void handlePreviewSkill(name)}
-              runMutation={runMutation}
-            />
-          ))}
-        </div>
-      )}
+      <SkillListSection
+        totalSkills={data.skills.length}
+        filteredSkills={filteredSkills}
+        skillTargets={skillTargets}
+        busy={busy}
+        onPreview={(name) => void handlePreviewSkill(name)}
+        onDelete={(name) =>
+          void runMutation(
+            () => api.deleteLibrarySkill(name),
+            L(`已删除技能「${name}」`, `Deleted skill "${name}"`),
+          )
+        }
+        onChangeAgents={(name, next, all) =>
+          void runMutation(() => api.setLibrarySkillAgents(name, next, all))
+        }
+      />
 
-      <SkillPreviewModal preview={skillPreview} onClose={() => setSkillPreview(null)} />
+      <SkillPreviewModal skillPreview={skillPreview} onClose={() => setSkillPreview(null)} />
     </>
   );
 }

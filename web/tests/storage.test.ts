@@ -2,8 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { mergedWorktrees, storageRows, storageSize } from "../src/lib/storage.ts";
-import type { StorageEntry } from "../src/lib/api.ts";
+import { aggregateStorage, canRevealStorage, storageRepos, canPrioritize, mergedWorktrees, storageRows, storageSize } from "../src/lib/storage.ts";
+import { verifiedHeads, selectedRepository, canBrowseWorktree } from "../src/lib/worktree.ts";
+import type { WorktreeEntry, ProjectWorktrees, StorageEntry } from "../src/lib/api.ts";
 
 test("batch cleanup includes only visible worktrees with scan credentials", () => {
   const row = { group: "worktrees", cleanKind: "merged_worktree", projectId: "project", cleanTargetId: "a",
@@ -39,4 +40,66 @@ test("storage filter bar uses shared SearchField and height-matches the category
   const selectMatch = css.match(/\.storage-filter-select\.sf-trigger\.is-filter\s*\{([\s\S]*?)\}/);
   assert.ok(selectMatch, "StorageSettingsTab.css must define .storage-filter-select.sf-trigger.is-filter");
   assert.match(selectMatch[1], /\bheight\s*:\s*32px\b/);
+});
+
+test("same-project repositories stay separate and incomplete roots can be prioritized", () => {
+  const rows = ["partial", "complete", "unmeasured"].map((sizeState, i) => ({
+    projectId: "parent", repoPath: i === 1 ? "/b" : "/a", sizeState,
+  })) as StorageEntry[];
+  const repos = storageRepos(rows);
+  assert.deepEqual(repos.get("/a"), [rows[0], rows[2]]);
+  assert.deepEqual(rows.filter(canPrioritize), repos.get("/a"));
+});
+
+test("storage actions share a grid with aligned sizes", () => {
+  const component = (file: string) => fs.readFileSync(path.resolve(import.meta.dirname, "../src/components", file), "utf8");
+  const css = component("StorageSettingsTab.css");
+  assert.match(css, /\.storage-main\s*\{[^}]*grid-template-columns:/);
+  assert.match(css, /\.storage-row > b\s*\{[^}]*font-variant-numeric:\s*tabular-nums/);
+});
+
+test("switching siblings uses repository paths and respects file access", () => {
+  const repos = ["/a", "/b"].map(repoPath => ({ projectId: "parent", repoPath })) as ProjectWorktrees[];
+  assert.equal(selectedRepository(repos, "/b"), repos[1]);
+  assert.equal(selectedRepository(repos, "/gone"), repos[0]);
+  assert.equal(canBrowseWorktree({ browsable: false }), false);
+  assert.equal(canBrowseWorktree({ browsable: true, prunable: true }), false);
+  assert.equal(canBrowseWorktree({}), true);
+});
+
+test("truncated orphan folders cannot be prioritized independently of their scan root", () => {
+  for (const category of ["works", "attachments", "visuals"]) {
+    const root = { group: "clowder", category, sizeState: "partial", cleanKind: "", cleanTargetId: "" } as StorageEntry;
+    assert.equal(canPrioritize(root), true);
+    assert.equal(canPrioritize({ ...root, orphan: true }), false);
+  }
+});
+
+test("only PR-confirmed worktrees carry an expected HEAD to removal", () => {
+  const rows = [{ path: "/a", head: "abc", prNumber: 129 }, { path: "/b", head: "def" }] as WorktreeEntry[];
+  assert.deepEqual(verifiedHeads(rows), { "/a": "abc" });
+});
+
+test("memory and config aggregate real paths without hiding searchable files or granting cleanup", () => {
+  const entries = ["memory.db", "memory.db-wal", "memory.db-shm", "feedback.json", "friends.json", "relay.json", "server.json"]
+    .map((file, i) => ({ path: "/data/" + file, group: "clowder", category: i < 3 ? "memory" : "config",
+      name: "data", bytes: 2, files: 1, skippedCount: 0, unreadableCount: 0 } as StorageEntry));
+  const rows = aggregateStorage(entries);
+  assert.deepEqual(rows.map(r => [r.bytes, r.files, r.path]), [[6, 3, entries[0].path], [8, 4, entries[3].path]]);
+  assert.deepEqual(storageRows(rows, "", "server.json", false), [rows[1]]);
+  const shell = { ...entries[0], group: "untracked", bytes: 0, sizeState: "unmeasured" } as StorageEntry;
+  assert.deepEqual(storageRows([...rows, shell], "", "", true), []);
+  assert.equal(canPrioritize(shell), false);
+});
+
+test("aggregate reveal selects a usable member and disables unavailable groups", () => {
+  const skipped = { group: "clowder", category: "config", path: "/data/feedback.json",
+    skippedCount: 1, unreadableCount: 0, files: 0, bytes: 0 } as StorageEntry;
+  const valid = { ...skipped, path: "/data/relay.json", skippedCount: 0 };
+  const denied = { ...valid, path: "/data/server.json", unreadableCount: 1, sizeState: "partial" as const };
+  const [row] = aggregateStorage([skipped, valid, denied]);
+  assert.equal(row.path, valid.path);
+  assert.equal(canRevealStorage(row), true);
+  assert.equal(canRevealStorage(aggregateStorage([skipped, denied])[0]), false);
+  assert.equal(canRevealStorage(aggregateStorage([skipped])[0]), false);
 });

@@ -5,13 +5,17 @@ import {
   MessageSquareQuote,
   Trash2,
 } from "lucide-react";
-import type { Agent, ProjectWorktrees, WorktreeAgent, WorktreeEntry } from "../lib/api";
+import type {
+  Agent,
+  ProjectWorktrees,
+  WorktreeAgent,
+  WorktreeEntry,
+} from "../lib/api";
 import { useI18n } from "../lib/i18n";
+import { canBrowseWorktree } from "../lib/worktree";
 import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
 import { shortenHomePath } from "./FolderPickerPopover";
 import { RefreshSpinner, WaitingDots, WorkingIndicator } from "./WorkingIndicator";
-
-export type WorktreeFilter = "all" | "active" | "removable";
 
 export interface BrowsingWorktree {
   projectId: string;
@@ -19,6 +23,8 @@ export interface BrowsingWorktree {
   branch: string;
   dirName: string;
 }
+
+export type WorktreeFilter = "all" | "active" | "removable";
 
 export function resolveWorktreeAgent(agents: Agent[], wa: WorktreeAgent): Agent {
   const existing = agents.find((a) => a.id === wa.agentId);
@@ -56,7 +62,7 @@ export function WorktreeFallbackPill({
 
   if (!isTopicWorking) return null;
   if (visibleWorkingAgents.length > 0) {
-    const inner = (
+    const content = (
       <>
         <WorkingIndicator size={12} />
         <span className="working-avatar-stack">
@@ -80,7 +86,7 @@ export function WorktreeFallbackPill({
           aria-label={L(`${workingNamesLabel} 正在处理`, `${workingNamesLabel} working`)}
           onClick={onJumpStreaming}
         >
-          {inner}
+          {content}
         </button>
       );
     }
@@ -90,7 +96,7 @@ export function WorktreeFallbackPill({
         title={L(`${workingNamesLabel} 正在处理`, `${workingNamesLabel} working`)}
         aria-label={L(`${workingNamesLabel} 正在处理`, `${workingNamesLabel} working`)}
       >
-        {inner}
+        {content}
       </span>
     );
   }
@@ -107,24 +113,24 @@ export function WorktreeFallbackPill({
 }
 
 interface WorktreePillTriggerProps {
-  activeRepo: ProjectWorktrees;
-  currentTopicWt?: WorktreeEntry;
-  derivedCount: number;
+  open: boolean;
   isTopicWorking: boolean;
   workingAgents: Agent[];
+  activeRepo: ProjectWorktrees;
+  currentTopicWt: WorktreeEntry | undefined;
+  derivedCount: number;
   peerWorkingAgents: { agent: Agent; branch: string }[];
-  open: boolean;
   onToggle: () => void;
 }
 
 export function WorktreePillTrigger({
+  open,
+  isTopicWorking,
+  workingAgents,
   activeRepo,
   currentTopicWt,
   derivedCount,
-  isTopicWorking,
-  workingAgents,
   peerWorkingAgents,
-  open,
   onToggle,
 }: WorktreePillTriggerProps) {
   const { L } = useI18n();
@@ -141,8 +147,14 @@ export function WorktreePillTrigger({
       aria-haspopup="dialog"
       title={
         isTopicWorking
-          ? L(`${workingNamesLabel || "成员"}活跃中 · 点击查看 Worktree`, `${workingNamesLabel || "Members"} active · View worktrees`)
-          : L(`查看 ${activeRepo.projectName} 的 Worktree 与成员分布`, `View worktrees and active members for ${activeRepo.projectName}`)
+          ? L(
+              `${workingNamesLabel || "成员"}活跃中 · 点击查看 Worktree`,
+              `${workingNamesLabel || "Members"} active · View worktrees`,
+            )
+          : L(
+              `查看 ${activeRepo.repoName} 的 Worktree 与成员分布`,
+              `View worktrees and active members for ${activeRepo.repoName}`,
+            )
       }
       onClick={onToggle}
     >
@@ -160,7 +172,9 @@ export function WorktreePillTrigger({
           ) : (
             <WaitingDots />
           )}
-          {extraWorkingCount > 0 && <span className="working-avatar-more">+{extraWorkingCount}</span>}
+          {extraWorkingCount > 0 && (
+            <span className="working-avatar-more">+{extraWorkingCount}</span>
+          )}
           <span className="live-wt-sep" aria-hidden="true" />
           <span className="live-wt-ico is-blue" aria-hidden="true">
             <GitFork size={13} strokeWidth={1.9} />
@@ -186,7 +200,10 @@ export function WorktreePillTrigger({
                     <span
                       key={`${p.agent.id}:${p.branch}`}
                       className="wt-pill-peer-av"
-                      title={L(`${p.agent.displayName} 活跃于 ${p.branch}`, `${p.agent.displayName} active on ${p.branch}`)}
+                      title={L(
+                        `${p.agent.displayName} 活跃于 ${p.branch}`,
+                        `${p.agent.displayName} active on ${p.branch}`,
+                      )}
                     >
                       <AgentAvatar agent={p.agent} size={AVATAR_SIZE.compact} />
                       <span className="wt-agent-working-dot is-sm" />
@@ -203,36 +220,78 @@ export function WorktreePillTrigger({
   );
 }
 
+function WorktreeRowTag({ wt }: { wt: WorktreeEntry }) {
+  const { L } = useI18n();
+  if (wt.isMain) {
+    return <span className="wt-tag is-main">{L("主仓", "Main")}</span>;
+  }
+  if (wt.lifecycle === "merged") {
+    return (
+      <span className="wt-tag is-merged">
+        {wt.prNumber ? L("已合入 #", "Merged #") + wt.prNumber : L("已合并", "Merged")}
+      </span>
+    );
+  }
+  if (wt.lifecycle === "locked" || wt.lifecycle === "check_failed") {
+    return (
+      <span className="wt-tag is-pending">
+        {wt.lifecycle === "locked" ? L("Git 已锁定", "Git locked") : L("无法核实状态", "Check failed")}
+      </span>
+    );
+  }
+  if (["pending", "dirty", "unmerged"].includes(wt.lifecycle)) {
+    return (
+      <span className="wt-tag is-pending">
+        {wt.lifecycle === "dirty" ? L("有改动", "Changed") : L("待合并", "Pending")}
+      </span>
+    );
+  }
+  return null;
+}
+
 interface WorktreeRowRightControlsProps {
   wt: WorktreeEntry;
+  projectId: string;
   agents: Agent[];
   isConfirming: boolean;
   isBusy: boolean;
-  onBrowse: () => void;
-  onQuote: () => void;
-  onRequestConfirm: (toggle: boolean) => void;
+  onClose: () => void;
+  onBrowseWorktree: (wt: BrowsingWorktree) => void;
+  onQuotePath: (refText: string) => void;
+  onToggleConfirm: (path: string | null) => void;
 }
 
 function WorktreeRowRightControls({
   wt,
+  projectId,
   agents,
   isConfirming,
   isBusy,
-  onBrowse,
-  onQuote,
-  onRequestConfirm,
+  onClose,
+  onBrowseWorktree,
+  onQuotePath,
+  onToggleConfirm,
 }: WorktreeRowRightControlsProps) {
   const { L } = useI18n();
   return (
     <span className="wt-item-right">
       <span className="wt-item-acts">
-        {!wt.prunable && (
+        {canBrowseWorktree(wt) && (
           <button
             type="button"
             className="wt-ico-btn"
             title={L("在右侧文件树查看此目录", "Browse folder in files panel")}
             aria-label={L(`在文件树查看 ${wt.branch}`, `Browse ${wt.branch}`)}
-            onClick={(e) => { e.stopPropagation(); onBrowse(); }}
+            onClick={(e) => {
+              e.stopPropagation();
+              onClose();
+              onBrowseWorktree({
+                projectId,
+                path: wt.path,
+                branch: wt.branch,
+                dirName: wt.dirName,
+              });
+            }}
           >
             <FolderOpen size={13} strokeWidth={1.85} />
           </button>
@@ -242,7 +301,14 @@ function WorktreeRowRightControls({
           className="wt-ico-btn"
           title={L("引用路径到输入框", "Quote path in composer")}
           aria-label={L(`引用 ${wt.branch} 路径`, `Quote ${wt.branch} path`)}
-          onClick={(e) => { e.stopPropagation(); onQuote(); }}
+          onClick={(e) => {
+            e.stopPropagation();
+            onClose();
+            const shortPath = shortenHomePath(wt.path);
+            const sep = shortPath.includes("\\") && !shortPath.includes("/") ? "\\" : "/";
+            const dirPath = shortPath.endsWith("/") || shortPath.endsWith("\\") ? shortPath : `${shortPath}${sep}`;
+            onQuotePath(`\`${dirPath}\``);
+          }}
         >
           <MessageSquareQuote size={13} strokeWidth={1.85} />
         </button>
@@ -253,12 +319,16 @@ function WorktreeRowRightControls({
             disabled={isBusy}
             title={L("移除已合并的 worktree", "Remove merged worktree")}
             aria-label={L(`移除 ${wt.branch}`, `Remove ${wt.branch}`)}
-            onClick={(e) => { e.stopPropagation(); onRequestConfirm(true); }}
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleConfirm(isConfirming ? null : wt.path);
+            }}
           >
             <Trash2 size={13} strokeWidth={1.85} />
           </button>
         )}
       </span>
+
       {wt.removable && !isConfirming && (
         <button
           type="button"
@@ -266,17 +336,24 @@ function WorktreeRowRightControls({
           disabled={isBusy}
           title={L("移除已合并的 worktree", "Remove merged worktree")}
           aria-label={L(`移除 ${wt.branch}`, `Remove ${wt.branch}`)}
-          onClick={(e) => { e.stopPropagation(); onRequestConfirm(false); }}
+          onClick={(e) => {
+            e.stopPropagation();
+            onToggleConfirm(wt.path);
+          }}
         >
           <Trash2 size={13} strokeWidth={1.85} />
         </button>
       )}
+
       {wt.agents.length > 0 && (
         <span className="wt-agents">
           {wt.agents.slice(0, 3).map((wa) => {
             const ag = resolveWorktreeAgent(agents, wa);
             const tip = wa.working
-              ? L(`${ag.displayName}（活跃）${wa.activity ? ` · ${wa.activity}` : ""}`, `${ag.displayName} (active)${wa.activity ? ` · ${wa.activity}` : ""}`)
+              ? L(
+                  `${ag.displayName}（活跃）${wa.activity ? ` · ${wa.activity}` : ""}`,
+                  `${ag.displayName} (active)${wa.activity ? ` · ${wa.activity}` : ""}`,
+                )
               : ag.displayName;
             return (
               <span key={wa.agentId} className="wt-agent-av" title={tip}>
@@ -291,63 +368,14 @@ function WorktreeRowRightControls({
   );
 }
 
-function WorktreeRowTag({ wt }: { wt: WorktreeEntry }) {
-  const { L } = useI18n();
-  if (wt.isMain) return <span className="wt-tag is-main">{L("主仓", "Main")}</span>;
-  if (wt.lifecycle === "merged") return <span className="wt-tag is-merged">{L("已合并", "Merged")}</span>;
-  if (wt.lifecycle === "locked" || wt.lifecycle === "check_failed") {
-    return (
-      <span className="wt-tag is-pending">
-        {wt.lifecycle === "locked" ? L("Git 已锁定", "Git locked") : L("无法核实状态", "Check failed")}
-      </span>
-    );
-  }
-  if (wt.lifecycle === "pending") return <span className="wt-tag is-pending">{L("待合并", "Pending")}</span>;
-  return null;
-}
-
-function WorktreeRowConfirm({
-  dirName,
-  isBusy,
-  onConfirm,
-  onCancel,
-}: {
-  dirName: string;
-  isBusy: boolean;
-  onConfirm: () => void;
-  onCancel: () => void;
-}) {
-  const { L } = useI18n();
-  return (
-    <div className="wt-confirm-row" onClick={(e) => e.stopPropagation()}>
-      <span className="wt-confirm-text">
-        {L("移除 ", "Remove ")}
-        <code>{dirName}</code>
-        {L("？", "?")}
-      </span>
-      <span className="wt-confirm-btns">
-        <button
-          type="button"
-          className="wt-mini-btn is-danger"
-          disabled={isBusy}
-          onClick={onConfirm}
-        >
-          {isBusy ? L("移除中…", "Removing…") : L("移除", "Remove")}
-        </button>
-        <button type="button" className="wt-mini-btn" disabled={isBusy} onClick={onCancel}>
-          {L("取消", "Cancel")}
-        </button>
-      </span>
-    </div>
-  );
-}
-
 function WorktreeRowSubline({ wt, isCurrent }: { wt: WorktreeEntry; isCurrent: boolean }) {
   const { L } = useI18n();
   return (
     <div className="wt-item-sub">
       {wt.isMain ? (
-        <span className="wt-sub-main is-muted is-mono">{shortenHomePath(wt.path)}</span>
+        <span className="wt-sub-main is-muted is-mono">
+          {shortenHomePath(wt.path)}
+        </span>
       ) : wt.activity ? (
         <>
           <WorkingIndicator size={11} />
@@ -360,7 +388,9 @@ function WorktreeRowSubline({ wt, isCurrent }: { wt: WorktreeEntry; isCurrent: b
         </>
       ) : (
         <>
-          <span className="wt-sub-main is-muted">{wt.topicTitle || wt.dirName}</span>
+          <span className="wt-sub-main is-muted">
+            {wt.topicTitle || wt.dirName}
+          </span>
           {isCurrent && <span className="wt-sub-where is-here">{L("当前话题", "This topic")}</span>}
         </>
       )}
@@ -368,10 +398,51 @@ function WorktreeRowSubline({ wt, isCurrent }: { wt: WorktreeEntry; isCurrent: b
   );
 }
 
+function WorktreeRowConfirm({
+  wt,
+  isBusy,
+  onConfirm,
+  onCancel,
+}: {
+  wt: WorktreeEntry;
+  isBusy: boolean;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  const { L } = useI18n();
+  return (
+    <div className="wt-confirm-row" onClick={(e) => e.stopPropagation()}>
+      <span className="wt-confirm-text">
+        {L("移除 ", "Remove ")}
+        <code>{wt.dirName}</code>
+        {L("？", "?")}
+      </span>
+      <span className="wt-confirm-btns">
+        <button
+          type="button"
+          className="wt-mini-btn is-danger"
+          disabled={isBusy}
+          onClick={onConfirm}
+        >
+          {isBusy ? L("移除中…", "Removing…") : L("移除", "Remove")}
+        </button>
+        <button
+          type="button"
+          className="wt-mini-btn"
+          disabled={isBusy}
+          onClick={onCancel}
+        >
+          {L("取消", "Cancel")}
+        </button>
+      </span>
+    </div>
+  );
+}
+
 interface WorktreeRowProps {
   wt: WorktreeEntry;
+  topicId: string;
   projectId: string;
-  currentTopicId: string;
   agents: Agent[];
   confirmPath: string | null;
   busyPath: string | null;
@@ -379,31 +450,45 @@ interface WorktreeRowProps {
   onSelectTopic: (topicId: string) => void;
   onBrowseWorktree: (wt: BrowsingWorktree) => void;
   onQuotePath: (refText: string) => void;
-  onSetConfirmPath: (path: string | null) => void;
-  onCancelCleanAll: () => void;
-  onRemove: (paths: string[]) => void;
+  onToggleConfirm: (path: string | null) => void;
+  onRemove: (path: string) => void;
 }
 
-export function WorktreeRow(props: WorktreeRowProps) {
-  const { wt, projectId, currentTopicId, agents, confirmPath, busyPath, onClose } = props;
+export function WorktreeRow({
+  wt,
+  topicId,
+  projectId,
+  agents,
+  confirmPath,
+  busyPath,
+  onClose,
+  onSelectTopic,
+  onBrowseWorktree,
+  onQuotePath,
+  onToggleConfirm,
+  onRemove,
+}: WorktreeRowProps) {
   const isWorking = wt.agents.some((a) => a.working);
   const isCurrent = !wt.isMain && Boolean(wt.isCurrentTopic);
   const isConfirming = confirmPath === wt.path;
   const isBusy = busyPath === wt.path || busyPath === "__all__";
 
-  const openBrowse = () => {
-    onClose();
-    props.onBrowseWorktree({ projectId, path: wt.path, branch: wt.branch, dirName: wt.dirName });
-  };
-
   const handleRowClick = () => {
     if (isConfirming) return;
-    if (wt.topicId && wt.topicId !== currentTopicId) {
+    if (wt.topicId && wt.topicId !== topicId) {
       onClose();
-      props.onSelectTopic(wt.topicId);
+      onSelectTopic(wt.topicId);
       return;
     }
-    if (!wt.prunable) openBrowse();
+    if (canBrowseWorktree(wt)) {
+      onClose();
+      onBrowseWorktree({
+        projectId,
+        path: wt.path,
+        branch: wt.branch,
+        dirName: wt.dirName,
+      });
+    }
   };
 
   return (
@@ -428,22 +513,14 @@ export function WorktreeRow(props: WorktreeRowProps) {
         <WorktreeRowTag wt={wt} />
         <WorktreeRowRightControls
           wt={wt}
+          projectId={projectId}
           agents={agents}
           isConfirming={isConfirming}
           isBusy={isBusy}
-          onBrowse={openBrowse}
-          onQuote={() => {
-            onClose();
-            const shortPath = shortenHomePath(wt.path);
-            const sep = shortPath.includes("\\") && !shortPath.includes("/") ? "\\" : "/";
-            const dirPath =
-              shortPath.endsWith("/") || shortPath.endsWith("\\") ? shortPath : `${shortPath}${sep}`;
-            props.onQuotePath(`\`${dirPath}\``);
-          }}
-          onRequestConfirm={(toggle) => {
-            props.onCancelCleanAll();
-            props.onSetConfirmPath(toggle && isConfirming ? null : wt.path);
-          }}
+          onClose={onClose}
+          onBrowseWorktree={onBrowseWorktree}
+          onQuotePath={onQuotePath}
+          onToggleConfirm={onToggleConfirm}
         />
       </div>
 
@@ -451,10 +528,10 @@ export function WorktreeRow(props: WorktreeRowProps) {
 
       {isConfirming && (
         <WorktreeRowConfirm
-          dirName={wt.dirName}
+          wt={wt}
           isBusy={isBusy}
-          onConfirm={() => props.onRemove([wt.path])}
-          onCancel={() => props.onSetConfirmPath(null)}
+          onConfirm={() => onRemove(wt.path)}
+          onCancel={() => onToggleConfirm(null)}
         />
       )}
     </div>
@@ -462,22 +539,22 @@ export function WorktreeRow(props: WorktreeRowProps) {
 }
 
 export function WorktreePopoverHeader({
-  activeRepo,
+  repoName,
   derivedCount,
   activeCount,
   removableCount,
   filter,
   loading,
-  onSetFilter,
+  onFilterChange,
   onRefresh,
 }: {
-  activeRepo: ProjectWorktrees;
+  repoName: string;
   derivedCount: number;
   activeCount: number;
   removableCount: number;
   filter: WorktreeFilter;
   loading: boolean;
-  onSetFilter: (f: WorktreeFilter) => void;
+  onFilterChange: (next: WorktreeFilter) => void;
   onRefresh: () => void;
 }) {
   const { L } = useI18n();
@@ -485,7 +562,7 @@ export function WorktreePopoverHeader({
     <div className="wt-pop-head">
       <span className="wt-pop-title">
         <GitFork size={13.5} strokeWidth={1.9} />
-        <span className="wt-pop-repo-name">{activeRepo.projectName}</span>
+        <span className="wt-pop-repo-name">{repoName}</span>
         <span className="wt-pop-dot">·</span>
         <span>Worktree</span>
       </span>
@@ -497,7 +574,7 @@ export function WorktreePopoverHeader({
               role="tab"
               aria-selected={filter === "all"}
               className={`wt-filter-btn${filter === "all" ? " is-active" : ""}`}
-              onClick={() => onSetFilter("all")}
+              onClick={() => onFilterChange("all")}
             >
               {L("全部", "All")} {derivedCount}
             </button>
@@ -506,20 +583,18 @@ export function WorktreePopoverHeader({
               role="tab"
               aria-selected={filter === "active"}
               className={`wt-filter-btn${filter === "active" ? " is-active" : ""}`}
-              onClick={() => onSetFilter("active")}
+              onClick={() => onFilterChange("active")}
             >
-              {L("活跃", "Active")}
-              {activeCount > 0 ? ` ${activeCount}` : ""}
+              {L("活跃", "Active")}{activeCount > 0 ? ` ${activeCount}` : ""}
             </button>
             <button
               type="button"
               role="tab"
               aria-selected={filter === "removable"}
               className={`wt-filter-btn${filter === "removable" ? " is-active" : ""}`}
-              onClick={() => onSetFilter("removable")}
+              onClick={() => onFilterChange("removable")}
             >
-              {L("可清理", "Removable")}
-              {removableCount > 0 ? ` ${removableCount}` : ""}
+              {L("可清理", "Removable")}{removableCount > 0 ? ` ${removableCount}` : ""}
             </button>
           </div>
         )}
@@ -538,14 +613,14 @@ export function WorktreePopoverHeader({
 }
 
 export function WorktreePopoverFooter({
-  removableList,
+  removableCount,
   confirmCleanAll,
   busyPath,
   onStartCleanAll,
   onCancelCleanAll,
   onConfirmCleanAll,
 }: {
-  removableList: WorktreeEntry[];
+  removableCount: number;
   confirmCleanAll: boolean;
   busyPath: string | null;
   onStartCleanAll: () => void;
@@ -553,7 +628,7 @@ export function WorktreePopoverFooter({
   onConfirmCleanAll: () => void;
 }) {
   const { L } = useI18n();
-  const removableCount = removableList.length;
+  if (removableCount <= 0) return null;
   return (
     <div className="wt-pop-foot">
       {confirmCleanAll ? (

@@ -2,6 +2,7 @@ import { Infinity as InfinityIcon, Pin, Plus, X } from "lucide-react";
 import { useMemo, useState } from "react";
 import type { Agent, Topic } from "../../lib/api";
 import { relayClient, type RelayHostState } from "../../lib/relayClient";
+import { splitPinnedTopics } from "../../lib/sidebarView";
 import { AVATAR_SIZE, AgentAvatar } from "../AgentAvatar";
 import { MobileBottomSheet } from "../MobileBottomSheet";
 import { SearchField } from "../SearchField";
@@ -54,65 +55,66 @@ function filterMobileTopics(
 }
 
 function MobileTopicRow({
-  topic,
-  showDivider,
+  topic: t,
+  index,
   isSelected,
-  topicLead,
+  agentById,
   L,
   onSelectTopic,
 }: {
   topic: Topic;
-  showDivider: boolean;
+  index: number;
   isSelected: boolean;
-  topicLead: Agent | undefined;
+  agentById: Map<string, Agent>;
   L: (zh: string, en: string) => string;
   onSelectTopic: (tid: string) => void;
 }) {
-  const primaryProj = topic.projects[0];
+  const topicLead = t.leadAgentId ? agentById.get(t.leadAgentId) : undefined;
+  const primaryProj = t.projects[0];
   return (
     <div>
-      {showDivider && <div className="m-bs-div" />}
+      {index > 0 && <div className="m-bs-div" />}
       <button
         type="button"
-        className={`m-bs-row${isSelected ? " is-selected" : ""}${topic.unreadCount > 0 ? " is-unread" : ""}`}
-        onClick={() => onSelectTopic(topic.id)}
+        className={`m-bs-row${isSelected ? " is-selected" : ""}${t.unreadCount > 0 ? " is-unread" : ""}`}
+        onClick={() => onSelectTopic(t.id)}
       >
         {topicLead ? (
           <AgentAvatar agent={topicLead} size={AVATAR_SIZE.compact} />
         ) : (
           <span className="m-bs-row-dotwrap">
-            {topic.status === "working" ? (
+            {t.status === "working" ? (
               <WorkingIndicator size={12} />
             ) : (
-              <span className={`m-dot ${topicStatusClass(topic.status)}`} />
+              <span className={`m-dot ${topicStatusClass(t.status)}`} />
             )}
           </span>
         )}
         <span className="m-bs-row-main">
           <span className="m-bs-row-title-line">
-            {topic.pinned && <Pin size={11} className="m-topic-pin-ico" />}
-            <span className="m-bs-row-title">{topic.title || L("未命名话题", "Untitled topic")}</span>
-            {topic.endlessMode && <InfinityIcon size={12} className="m-topic-endless-ico" />}
+            {t.pinned && <Pin size={11} className="m-topic-pin-ico" />}
+            <span className="m-bs-row-title">{t.title || L("未命名话题", "Untitled topic")}</span>
+            {t.endlessMode && <InfinityIcon size={12} className="m-topic-endless-ico" />}
           </span>
-          <span className={`m-bs-row-sub${topic.status === "error" ? " is-err" : ""}`}>
+          <span className={`m-bs-row-sub${t.status === "error" ? " is-err" : ""}`}>
             {primaryProj
-              ? `${primaryProj.name}${topic.needsReplyNote || topic.statusNote ? ` · ${topic.needsReplyNote || topic.statusNote}` : ""}`
-              : topic.needsReplyNote || topic.statusNote || L("纯讨论", "General")}
+              ? `${primaryProj.name}${t.needsReplyNote || t.statusNote ? ` · ${t.needsReplyNote || t.statusNote}` : ""}`
+              : t.needsReplyNote || t.statusNote || L("纯讨论", "General")}
           </span>
         </span>
-        {topic.unreadCount > 0 ? (
-          <span className="m-topic-unread">{topic.unreadCount}</span>
-        ) : topic.status === "working" ? (
+        {t.unreadCount > 0 ? (
+          <span className="m-topic-unread">{t.unreadCount}</span>
+        ) : t.status === "working" ? (
           <WorkingIndicator size={12} />
         ) : (
-          <span className={`m-dot ${topicStatusClass(topic.status)}`} />
+          <span className={`m-dot ${topicStatusClass(t.status)}`} />
         )}
       </button>
     </div>
   );
 }
 
-function MobileTopicsSection({
+function MobileTopicSection({
   title,
   topics,
   activeTopicId,
@@ -120,7 +122,7 @@ function MobileTopicsSection({
   L,
   onSelectTopic,
 }: {
-  title: string;
+  title?: string;
   topics: Topic[];
   activeTopicId: string | undefined;
   agentById: Map<string, Agent>;
@@ -130,18 +132,20 @@ function MobileTopicsSection({
   if (topics.length === 0) return null;
   return (
     <>
-      <div className="m-bs-sec">
-        <span>{title}</span>
-        <span>{topics.length}</span>
-      </div>
+      {title && (
+        <div className="m-bs-sec">
+          <span>{title}</span>
+          <span>{topics.length}</span>
+        </div>
+      )}
       <div className="m-bs-group">
         {topics.map((t, idx) => (
           <MobileTopicRow
             key={t.id}
             topic={t}
-            showDivider={idx > 0}
+            index={idx}
             isSelected={t.id === activeTopicId}
-            topicLead={t.leadAgentId ? agentById.get(t.leadAgentId) : undefined}
+            agentById={agentById}
             L={L}
             onSelectTopic={onSelectTopic}
           />
@@ -192,27 +196,27 @@ function MobileTopicsHostBar({
 function MobileTopicsFilterPills({
   topicFilter,
   L,
-  onSelectFilter,
+  onChange,
 }: {
   topicFilter: TopicQuickFilter;
   L: (zh: string, en: string) => string;
-  onSelectFilter: (filter: TopicQuickFilter) => void;
+  onChange: (next: TopicQuickFilter) => void;
 }) {
-  const filterOptions = [
+  const filters: { id: TopicQuickFilter; label: string }[] = [
     { id: "all", label: L("全部", "All") },
     { id: "active", label: L("干活中", "Working") },
     { id: "unread", label: L("未读", "Unread") },
     { id: "needs_reply", label: L("待处理", "Needs attention") },
     { id: "pinned", label: L("置顶", "Pinned") },
-  ] as const;
+  ];
   return (
     <div className="m-filter-pills">
-      {filterOptions.map((f) => (
+      {filters.map((f) => (
         <button
           key={f.id}
           type="button"
           className={`m-filter-pill${topicFilter === f.id ? " is-active" : ""}`}
-          onClick={() => onSelectFilter(f.id)}
+          onClick={() => onChange(f.id)}
         >
           {f.label}
         </button>
@@ -242,13 +246,17 @@ export function MobileTopicsSheet({
     () => filterMobileTopics(topics, searchQuery, topicFilter),
     [topics, searchQuery, topicFilter],
   );
-  const activeAttentionTopics = useMemo(
-    () => filteredTopics.filter((t) => t.status !== "idle"),
+  const { pinnedItems: pinnedTopics, regularItems: regularTopics } = useMemo(
+    () => splitPinnedTopics(filteredTopics, "activity"),
     [filteredTopics],
   );
+  const activeAttentionTopics = useMemo(
+    () => regularTopics.filter((t) => t.status !== "idle"),
+    [regularTopics],
+  );
   const recentIdleTopics = useMemo(
-    () => filteredTopics.filter((t) => t.status === "idle"),
-    [filteredTopics],
+    () => regularTopics.filter((t) => t.status === "idle"),
+    [regularTopics],
   );
 
   return (
@@ -294,25 +302,44 @@ export function MobileTopicsSheet({
         onChange={setSearchQuery}
       />
 
-      <MobileTopicsFilterPills topicFilter={topicFilter} L={L} onSelectFilter={setTopicFilter} />
+      <MobileTopicsFilterPills topicFilter={topicFilter} L={L} onChange={setTopicFilter} />
 
-      <MobileTopicsSection
-        title={L("进行中与待处理", "Active & Needs Attention")}
-        topics={activeAttentionTopics}
-        activeTopicId={activeTopic?.id}
-        agentById={agentById}
-        L={L}
-        onSelectTopic={onSelectTopic}
-      />
-
-      <MobileTopicsSection
-        title={L("最近话题", "Recent Topics")}
-        topics={recentIdleTopics}
-        activeTopicId={activeTopic?.id}
-        agentById={agentById}
-        L={L}
-        onSelectTopic={onSelectTopic}
-      />
+      {topicFilter === "pinned" ? (
+        <MobileTopicSection
+          topics={pinnedTopics}
+          activeTopicId={activeTopic?.id}
+          agentById={agentById}
+          L={L}
+          onSelectTopic={onSelectTopic}
+        />
+      ) : (
+        <>
+          <MobileTopicSection
+            title={L("置顶", "Pinned")}
+            topics={pinnedTopics}
+            activeTopicId={activeTopic?.id}
+            agentById={agentById}
+            L={L}
+            onSelectTopic={onSelectTopic}
+          />
+          <MobileTopicSection
+            title={L("进行中与待处理", "Active & Needs Attention")}
+            topics={activeAttentionTopics}
+            activeTopicId={activeTopic?.id}
+            agentById={agentById}
+            L={L}
+            onSelectTopic={onSelectTopic}
+          />
+          <MobileTopicSection
+            title={L("最近话题", "Recent Topics")}
+            topics={recentIdleTopics}
+            activeTopicId={activeTopic?.id}
+            agentById={agentById}
+            L={L}
+            onSelectTopic={onSelectTopic}
+          />
+        </>
+      )}
 
       {filteredTopics.length === 0 && (
         <div className="m-bs-empty">{L("没有匹配的话题", "No matching topics")}</div>

@@ -1,14 +1,14 @@
-import { SlidersHorizontal } from "lucide-react";
-import { type MutableRefObject, type RefObject, useCallback, useEffect, useRef, useState } from "react";
-import type { Topic } from "../lib/api";
+import { Plus, SlidersHorizontal } from "lucide-react";
+import type { ComponentProps, RefObject } from "react";
+import type { Agent, Topic } from "../lib/api";
 import { useI18n } from "../lib/i18n";
+import { canDragUnitInZone } from "../lib/sidebarView";
 import { SidebarFilterChips } from "./sidebar/SidebarFilterChips";
+import { SidebarPinnedSection } from "./sidebar/SidebarPinnedSection";
 import { SidebarProjectGroups } from "./sidebar/SidebarProjectGroups";
 import { SidebarTopicRow, type SidebarRowContext } from "./sidebar/SidebarTopicRows";
 import { SidebarUnitsList } from "./sidebar/SidebarUnitsList";
-import type { useSidebarDrag } from "./sidebar/useSidebarDrag";
 import type { useSidebarState } from "./sidebar/useSidebarState";
-import type { useSidebarViewMenu } from "./sidebar/useSidebarViewMenu";
 import { SidebarViewMenu, getSortLabel } from "./SidebarViewMenu";
 import {
   TopicContextMenu,
@@ -16,168 +16,99 @@ import {
   type TopicContextMenuState,
 } from "./TopicContextMenu";
 import type { useTopicGroups } from "./TopicGroups";
-import type { SidebarProps } from "./Sidebar";
 
-export function useSidebarContextToast() {
-  const [ctxToast, setCtxToast] = useState<{ text: string; isError?: boolean } | null>(null);
-  const ctxToastTimerRef = useRef<number | null>(null);
+type SidebarStateResult = ReturnType<typeof useSidebarState>;
+type TopicGroupsManual = ReturnType<typeof useTopicGroups>;
 
-  const showCtxToast = useCallback((text: string, isError = false) => {
-    if (ctxToastTimerRef.current !== null) {
-      window.clearTimeout(ctxToastTimerRef.current);
-    }
-    setCtxToast({ text, isError });
-    ctxToastTimerRef.current = window.setTimeout(() => {
-      setCtxToast(null);
-      ctxToastTimerRef.current = null;
-    }, 2200);
-  }, []);
-
-  useEffect(() => {
-    return () => {
-      if (ctxToastTimerRef.current !== null) window.clearTimeout(ctxToastTimerRef.current);
-    };
-  }, []);
-
-  return { ctxToast, showCtxToast };
-}
-
-export function useSidebarTopicRename(
-  onRenameTopic?: (t: Topic, nextTitle: string) => void | Promise<void>,
-) {
-  const [renamingTopicId, setRenamingTopicId] = useState<string | null>(null);
-  const [renameDraft, setRenameDraft] = useState("");
-  const renameInputRef = useRef<HTMLInputElement>(null);
-  const renameCommittedRef = useRef(false);
-
-  useEffect(() => {
-    if (!renamingTopicId) return;
-    const el = renameInputRef.current;
-    if (el) {
-      el.focus();
-      el.select();
-    }
-  }, [renamingTopicId]);
-
-  const startRenameTopic = useCallback((topic: Topic) => {
-    renameCommittedRef.current = false;
-    setRenamingTopicId(topic.id);
-    setRenameDraft(topic.title);
-  }, []);
-
-  const cancelRenameTopic = useCallback(() => {
-    renameCommittedRef.current = true;
-    setRenamingTopicId(null);
-  }, []);
-
-  const commitRenameTopic = useCallback(
-    (topic: Topic) => {
-      if (renameCommittedRef.current) return;
-      renameCommittedRef.current = true;
-      const next = renameDraft.trim();
-      setRenamingTopicId(null);
-      if (next && next !== topic.title && onRenameTopic) {
-        void onRenameTopic(topic, next);
-      }
-    },
-    [renameDraft, onRenameTopic],
+export function SidebarNewTopicAction({
+  wrapperClassName,
+  newTopicActive,
+  label,
+  onNewTopic,
+}: {
+  wrapperClassName: "sb-top-action" | "sb-footer";
+  newTopicActive: boolean;
+  label: string;
+  onNewTopic: () => void;
+}) {
+  return (
+    <div className={wrapperClassName}>
+      <button
+        type="button"
+        className={`sb-new-topic-btn${newTopicActive ? " is-active" : ""}`}
+        title={label}
+        onClick={onNewTopic}
+      >
+        <Plus size={15} strokeWidth={2} />
+        <span>{label}</span>
+      </button>
+    </div>
   );
-
-  return {
-    renamingTopicId,
-    renameDraft,
-    setRenameDraft,
-    renameInputRef,
-    startRenameTopic,
-    cancelRenameTopic,
-    commitRenameTopic,
-  };
 }
 
-export function useScrollActiveTopicIntoView(
-  listRef: RefObject<HTMLDivElement | null>,
-  activeTopicId: string | null,
-  isTopicSelectionAllowed: boolean,
-  useProjectGroups: boolean,
-) {
-  useEffect(() => {
-    if (!isTopicSelectionAllowed || !activeTopicId) return;
-    const raf = window.requestAnimationFrame(() => {
-      const container = listRef.current;
-      if (!container) return;
-      const selected = container.querySelector<HTMLElement>(".topic-row.is-selected");
-      if (selected && typeof selected.scrollIntoView === "function") {
-        selected.scrollIntoView({ block: "nearest", behavior: "auto" });
-      }
-    });
-    return () => window.cancelAnimationFrame(raf);
-  }, [listRef, activeTopicId, isTopicSelectionAllowed, useProjectGroups]);
-}
-
-export function buildSidebarRowContext({
-  props,
-  state,
-  drag,
-  rename,
-  isTopicSelectionAllowed,
-  ctxMenuTopicId,
-  onReorderTopicsRef,
-  onOpenContextMenu,
+export function SidebarArchiveToast({
+  archiveToast,
+  onUndoArchive,
 }: {
-  props: SidebarProps;
-  state: ReturnType<typeof useSidebarState>;
-  drag: ReturnType<typeof useSidebarDrag>;
-  rename: ReturnType<typeof useSidebarTopicRename>;
-  isTopicSelectionAllowed: boolean;
-  ctxMenuTopicId: string | null;
-  onReorderTopicsRef: MutableRefObject<((orderedMainIds: string[]) => void) | undefined>;
-  onOpenContextMenu: (e: React.MouseEvent, topic: Topic) => void;
-}): SidebarRowContext {
-  return {
-    activeTopicId: props.activeTopicId,
-    isTopicSelectionAllowed,
-    manuallyUnreadTopicId: props.manuallyUnreadTopicId ?? null,
-    ctxMenuTopicId,
-    activeScheduleTopicIds: props.activeScheduleTopicIds,
-    topicPendingCounts: props.topicPendingCounts,
-    renamingTopicId: rename.renamingTopicId,
-    renameDraft: rename.renameDraft,
-    renameInputRef: rename.renameInputRef,
-    onRenameDraftChange: rename.setRenameDraft,
-    onCommitRename: rename.commitRenameTopic,
-    onCancelRename: rename.cancelRenameTopic,
-    draggingKey: drag.draggingKey,
-    draggingZone: drag.draggingZone,
-    dropSlot: drag.dropSlot,
-    dragStateRef: drag.dragStateRef,
-    suppressClickRef: drag.suppressClickRef,
-    startZonePointerDrag: drag.startZonePointerDrag,
-    onReorderTopics: props.onReorderTopics,
-    onReorderTopicsRef,
-    viewPrefs: state.viewPrefs,
-    dragGuard: state.dragGuard,
-    onSelectTopic: props.onSelectTopic,
-    onOpenContextMenu,
-    onTogglePin: props.onTogglePin,
-    onArchiveTopic: props.onArchiveTopic,
-    onUnarchiveTopic: props.onUnarchiveTopic,
-    onSpawnSubtopic: props.onSpawnSubtopic,
-    onToggleParentCollapsed: state.toggleParentCollapsed,
-  };
-}
-
-function SidebarMainSectionBody({
-  state,
-  manual,
-  rowCtx,
-  onNewTopicWithProject,
-}: {
-  state: ReturnType<typeof useSidebarState>;
-  manual: ReturnType<typeof useTopicGroups>;
-  rowCtx: SidebarRowContext;
-  onNewTopicWithProject?: (projectId: string | null) => void;
+  archiveToast: { topicIds: string[]; label: string } | null;
+  onUndoArchive?: (topicIds: string[]) => void;
 }) {
   const { L } = useI18n();
+  if (!archiveToast) return null;
+  return (
+    <div className="archive-toast" role="status" aria-live="polite">
+      <span className="archive-toast-text" title={archiveToast.label}>
+        {archiveToast.label}
+      </span>
+      <button
+        type="button"
+        className="archive-toast-undo"
+        onClick={() => onUndoArchive?.(archiveToast.topicIds)}
+      >
+        {L("撤销", "Undo")}
+      </button>
+    </div>
+  );
+}
+
+function SidebarMainBody({
+  state,
+  pinnedSectionRef,
+  onNewTopicWithProject,
+  onJumpToPinned,
+  manual,
+  rowCtx,
+}: {
+  state: SidebarStateResult;
+  pinnedSectionRef: RefObject<HTMLDivElement | null>;
+  onNewTopicWithProject?: (projectId: string | null) => void;
+  onJumpToPinned: (targetTopicId?: string) => void;
+  manual: TopicGroupsManual;
+  rowCtx: SidebarRowContext;
+}) {
+  const { L } = useI18n();
+
+  if (state.pinnedOnly) {
+    return state.pinnedItems.length > 0 ? (
+      <SidebarPinnedSection
+        pinnedItems={state.pinnedItems}
+        showOriginSubtitle={state.showPinnedOrigin}
+        urgentStyle
+        enableDrag={false}
+        hideHeader
+        sectionRef={pinnedSectionRef}
+        rowCtx={rowCtx}
+      />
+    ) : (
+      <div className="sb-empty">
+        <span>{L("当前条件下没有匹配的置顶话题", "No pinned topics match current filters")}</span>
+        <button type="button" className="sb-empty-reset" onClick={state.resetFilters}>
+          {L("清空筛选", "Clear filters")}
+        </button>
+      </div>
+    );
+  }
+
   if (state.useProjectGroups && state.projectGroups.length > 0) {
     return (
       <SidebarProjectGroups
@@ -190,11 +121,13 @@ function SidebarMainSectionBody({
         onToggleProjectCollapsed={state.toggleProjectCollapsed}
         onReorderProjectOrder={state.setProjectOrder}
         onNewTopicWithProject={onNewTopicWithProject}
+        onJumpToPinned={onJumpToPinned}
         manual={manual}
         rowCtx={rowCtx}
       />
     );
   }
+
   if (state.useTopicTree && state.builtTree.units.length > 0) {
     return (
       <SidebarUnitsList
@@ -206,10 +139,11 @@ function SidebarMainSectionBody({
       />
     );
   }
-  if (state.mainList.length > 0) {
+
+  if (state.regularItems.length > 0) {
     return (
       <>
-        {state.mainList.map((topic) => (
+        {state.regularItems.map((topic) => (
           <SidebarTopicRow
             key={topic.id}
             topic={topic}
@@ -220,6 +154,9 @@ function SidebarMainSectionBody({
       </>
     );
   }
+
+  if (state.mainList.length > 0) return null;
+
   if (state.filterActive || state.query.trim()) {
     return (
       <div className="sb-empty">
@@ -232,6 +169,7 @@ function SidebarMainSectionBody({
       </div>
     );
   }
+
   return (
     <div className="sb-empty">
       <span>{L("暂无活跃话题", "No active topics")}</span>
@@ -241,20 +179,26 @@ function SidebarMainSectionBody({
 
 export function SidebarMainSection({
   state,
+  showPinnedSection,
+  filterOpen,
+  setFilterOpen,
+  filterBtnRef,
+  pinnedSectionRef,
+  onNewTopicWithProject,
+  onJumpToPinned,
   manual,
   rowCtx,
-  filterBtnRef,
-  filterOpen,
-  onToggleFilterOpen,
-  onNewTopicWithProject,
 }: {
-  state: ReturnType<typeof useSidebarState>;
-  manual: ReturnType<typeof useTopicGroups>;
-  rowCtx: SidebarRowContext;
-  filterBtnRef: RefObject<HTMLButtonElement | null>;
+  state: SidebarStateResult;
+  showPinnedSection: boolean;
   filterOpen: boolean;
-  onToggleFilterOpen: () => void;
+  setFilterOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  filterBtnRef: RefObject<HTMLButtonElement | null>;
+  pinnedSectionRef: RefObject<HTMLDivElement | null>;
   onNewTopicWithProject?: (projectId: string | null) => void;
+  onJumpToPinned: (targetTopicId?: string) => void;
+  manual: TopicGroupsManual;
+  rowCtx: SidebarRowContext;
 }) {
   const { resolvedLocale, L } = useI18n();
   const mainSectionTitle = state.archivedOnly
@@ -266,7 +210,7 @@ export function SidebarMainSection({
         : L("全部话题", "All topics");
   const mainSectionCount = state.filterActive
     ? `${state.mainList.length}/${state.pool.length}`
-    : `${state.mainList.length}`;
+    : `${state.regularItems.length}`;
 
   return (
     <div className="sb-section">
@@ -280,7 +224,7 @@ export function SidebarMainSection({
           )}
         </span>
         <span className="sb-section-head-right">
-          <span>{mainSectionCount}</span>
+          <span className="sb-count">{mainSectionCount}</span>
           <button
             ref={filterBtnRef}
             type="button"
@@ -289,7 +233,7 @@ export function SidebarMainSection({
             aria-label={L("分组、排序与筛选", "Group, sort & filter")}
             aria-expanded={filterOpen}
             aria-haspopup="dialog"
-            onClick={onToggleFilterOpen}
+            onClick={() => setFilterOpen((v) => !v)}
           >
             <SlidersHorizontal size={13} />
           </button>
@@ -308,66 +252,172 @@ export function SidebarMainSection({
         />
       )}
 
-      <SidebarMainSectionBody
+      {state.filterActive && !state.archivedOnly && showPinnedSection && (
+        <SidebarPinnedSection
+          pinnedItems={state.pinnedItems}
+          showOriginSubtitle={state.showPinnedOrigin}
+          urgentStyle
+          enableDrag={false}
+          inFilter
+          sectionRef={pinnedSectionRef}
+          rowCtx={rowCtx}
+        />
+      )}
+
+      <SidebarMainBody
         state={state}
+        pinnedSectionRef={pinnedSectionRef}
+        onNewTopicWithProject={onNewTopicWithProject}
+        onJumpToPinned={onJumpToPinned}
         manual={manual}
         rowCtx={rowCtx}
-        onNewTopicWithProject={onNewTopicWithProject}
       />
     </div>
   );
 }
 
-export function SidebarArchiveToast({
+export function SidebarTopicListArea({
+  state,
+  topicsCount,
+  archivedTopicsCount,
+  emptyTopicsLabel,
+  canReorderTopics,
+  listRef,
+  pinnedSectionRef,
+  filterBtnRef,
+  filterOpen,
+  setFilterOpen,
+  onNewTopicWithProject,
+  onJumpToPinned,
+  manual,
+  rowCtx,
   archiveToast,
   onUndoArchive,
 }: {
-  archiveToast: { topicIds: string[]; label: string };
+  state: SidebarStateResult;
+  topicsCount: number;
+  archivedTopicsCount: number;
+  emptyTopicsLabel: string;
+  canReorderTopics: boolean;
+  listRef: RefObject<HTMLDivElement | null>;
+  pinnedSectionRef: RefObject<HTMLDivElement | null>;
+  filterBtnRef: RefObject<HTMLButtonElement | null>;
+  filterOpen: boolean;
+  setFilterOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  onNewTopicWithProject?: (projectId: string | null) => void;
+  onJumpToPinned: (targetTopicId?: string) => void;
+  manual: TopicGroupsManual;
+  rowCtx: SidebarRowContext;
+  archiveToast: { topicIds: string[]; label: string } | null;
   onUndoArchive?: (topicIds: string[]) => void;
 }) {
   const { L } = useI18n();
+  const hasAnyTopicsInWorkspace =
+    state.projectGroups.length > 0 || topicsCount > 0 || archivedTopicsCount > 0;
+  const showMainSection =
+    state.filterActive || state.mainList.length > 0 || hasAnyTopicsInWorkspace;
+  const showPinnedSection = !state.archivedOnly && !state.pinnedOnly && state.pinnedItems.length > 0;
+  const canDragGlobalPinned =
+    canDragUnitInZone(true, state.viewPrefs, state.dragGuard) &&
+    state.pinnedItems.length > 1 &&
+    canReorderTopics;
+
   return (
-    <div className="archive-toast" role="status" aria-live="polite">
-      <span className="archive-toast-text" title={archiveToast.label}>
-        {archiveToast.label}
-      </span>
-      <button
-        type="button"
-        className="archive-toast-undo"
-        onClick={() => onUndoArchive?.(archiveToast.topicIds)}
-      >
-        {L("撤销", "Undo")}
-      </button>
+    <div className="sb-topic-list-wrap">
+      {manual.overlay}
+      {manual.batchList || (
+        <div className="topic-list" ref={listRef}>
+          {!hasAnyTopicsInWorkspace && !state.filterActive && (
+            <div className="sb-empty">
+              {state.query.trim() ? L("没有匹配的话题", "No matching topics") : emptyTopicsLabel}
+            </div>
+          )}
+          {!state.filterActive && !state.archivedOnly && showPinnedSection && (
+            <SidebarPinnedSection
+              pinnedItems={state.pinnedItems}
+              showOriginSubtitle={state.showPinnedOrigin}
+              urgentStyle={false}
+              enableDrag={canDragGlobalPinned}
+              sectionRef={pinnedSectionRef}
+              rowCtx={rowCtx}
+            />
+          )}
+          {showMainSection && (
+            <SidebarMainSection
+              state={state}
+              showPinnedSection={showPinnedSection}
+              filterOpen={filterOpen}
+              setFilterOpen={setFilterOpen}
+              filterBtnRef={filterBtnRef}
+              pinnedSectionRef={pinnedSectionRef}
+              onNewTopicWithProject={onNewTopicWithProject}
+              onJumpToPinned={onJumpToPinned}
+              manual={manual}
+              rowCtx={rowCtx}
+            />
+          )}
+        </div>
+      )}
+      <SidebarArchiveToast archiveToast={archiveToast} onUndoArchive={onUndoArchive} />
     </div>
   );
 }
 
 export function SidebarOverlays({
-  props,
-  state,
-  manual,
   filterOpen,
   popRef,
   popPos,
+  state,
+  agents,
+  manualContext,
   ctxMenu,
   ctxToast,
-  closeTopicContextMenu,
-  startRenameTopic,
-  showCtxToast,
+  activeTopicId,
+  chatViewActive,
+  newTopicActive,
+  manuallyUnreadTopicId,
+  onInsertTopicRef,
+  onCloseContextMenu,
+  onTogglePin,
+  onStartRename,
+  onSpawnSubtopic,
+  onDetachTopic,
+  onMarkTopicUnread,
+  onMarkTopicRead,
+  onArchiveTopic,
+  onUnarchiveTopic,
+  onDeleteTopic,
+  onNotify,
 }: {
-  props: SidebarProps;
-  state: ReturnType<typeof useSidebarState>;
-  manual: ReturnType<typeof useTopicGroups>;
   filterOpen: boolean;
   popRef: RefObject<HTMLDivElement | null>;
-  popPos: ReturnType<typeof useSidebarViewMenu>["popPos"];
+  popPos: ComponentProps<typeof SidebarViewMenu>["popPos"];
+  state: SidebarStateResult;
+  agents: Agent[];
+  manualContext: (t: Topic, organizeAll: boolean) => void;
   ctxMenu: TopicContextMenuState | null;
-  ctxToast: { text: string; isError?: boolean } | null;
-  closeTopicContextMenu: () => void;
-  startRenameTopic: (t: Topic) => void;
-  showCtxToast: (text: string, isError?: boolean) => void;
+  ctxToast: ComponentProps<typeof TopicContextToast>["toast"];
+  activeTopicId: string | null;
+  chatViewActive: boolean;
+  newTopicActive: boolean;
+  manuallyUnreadTopicId: string | null;
+  onInsertTopicRef?: (t: Topic) => void;
+  onCloseContextMenu: () => void;
+  onTogglePin: (t: Topic) => void;
+  onStartRename: (t: Topic) => void;
+  onSpawnSubtopic?: (sourceTopic: Topic) => void;
+  onDetachTopic?: (topic: Topic) => void;
+  onMarkTopicUnread?: (t: Topic) => void;
+  onMarkTopicRead?: (t: Topic) => void;
+  onArchiveTopic: (t: Topic) => void;
+  onUnarchiveTopic?: (t: Topic) => void;
+  onDeleteTopic?: (t: Topic) => void;
+  onNotify: (
+    text: string,
+    isError?: boolean,
+    action?: { label: string; onClick: () => void },
+  ) => void;
 }) {
-  const { activeTopicId, chatViewActive = true, newTopicActive = false } = props;
   return (
     <>
       {filterOpen && (
@@ -383,35 +433,37 @@ export function SidebarOverlays({
           statusCounts={state.statusCounts}
           filterProjects={state.filterProjects}
           unassignedCount={state.unassignedCount}
-          agents={props.agents ?? []}
+          agents={agents}
           onToggleStatus={state.toggleStatus}
           onToggleProject={state.toggleProject}
           onToggleAgent={state.toggleAgent}
           onResetFilters={state.resetFilters}
+          hasCustomProjectOrder={state.hasCustomProjectOrder}
+          onResetProjectOrder={state.resetProjectOrder}
         />
       )}
       <TopicContextMenu
-        onGroup={manual.context}
+        onGroup={manualContext}
         menu={ctxMenu}
         canInsertToComposer={Boolean(
-          props.onInsertTopicRef &&
+          onInsertTopicRef &&
             ctxMenu &&
             (newTopicActive ||
               (chatViewActive && activeTopicId && ctxMenu.topic.id !== activeTopicId)),
         )}
-        isManuallyUnread={Boolean(ctxMenu && ctxMenu.topic.id === (props.manuallyUnreadTopicId ?? null))}
-        onClose={closeTopicContextMenu}
-        onTogglePin={props.onTogglePin}
-        onStartRename={startRenameTopic}
-        onSpawnSubtopic={props.onSpawnSubtopic}
-        onDetachTopic={props.onDetachTopic}
-        onInsertTopicRef={props.onInsertTopicRef}
-        onMarkTopicUnread={props.onMarkTopicUnread}
-        onMarkTopicRead={props.onMarkTopicRead}
-        onArchiveTopic={props.onArchiveTopic}
-        onUnarchiveTopic={props.onUnarchiveTopic}
-        onDeleteTopic={props.onDeleteTopic}
-        onNotify={showCtxToast}
+        isManuallyUnread={Boolean(ctxMenu && ctxMenu.topic.id === manuallyUnreadTopicId)}
+        onClose={onCloseContextMenu}
+        onTogglePin={onTogglePin}
+        onStartRename={onStartRename}
+        onSpawnSubtopic={onSpawnSubtopic}
+        onDetachTopic={onDetachTopic}
+        onInsertTopicRef={onInsertTopicRef}
+        onMarkTopicUnread={onMarkTopicUnread}
+        onMarkTopicRead={onMarkTopicRead}
+        onArchiveTopic={onArchiveTopic}
+        onUnarchiveTopic={onUnarchiveTopic}
+        onDeleteTopic={onDeleteTopic}
+        onNotify={onNotify}
       />
       <TopicContextToast toast={ctxToast} />
     </>

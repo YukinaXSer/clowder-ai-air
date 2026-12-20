@@ -168,10 +168,21 @@ export function getPrimaryProjectId(topic: Topic): string {
     : NO_PROJECT_GROUP_ID;
 }
 
+export interface SidebarProjectSection {
+  name: string;
+  topics: Topic[];
+  pinnedCount: number;
+  firstPinnedTopicId?: string;
+}
+
 export interface SidebarProjectGroup {
   id: string;
   name: string;
   count: number;
+  pinnedCount: number;
+  ungroupedPinnedCount: number;
+  firstPinnedTopicId?: string;
+  firstUngroupedPinnedTopicId?: string;
   hasWorking: boolean;
   hasUrgent: boolean;
   hasActiveTopic: boolean;
@@ -180,7 +191,7 @@ export interface SidebarProjectGroup {
   latestCreatedAt: string;
   collapsed: boolean;
   project?: Topic["projects"][number];
-  sections: {name: string; topics: Topic[]}[];
+  sections: SidebarProjectSection[];
   tree: BuiltSidebarTree;
 }
 
@@ -188,61 +199,156 @@ export interface BuildProjectGroupsOptions {
   sortBy: TopicSortBy;
   projectOrder: string[];
   projects?: Topic["projects"];
+  pinnedTopics?: Topic[];
   hideEmpty?: boolean;
   collapsedProjectIds: Record<string, boolean>;
   collapsedParentIds: Record<string, boolean>;
   activeTopicId?: string | null;
 }
 
-function summarizeProjectBucket(
-  id: string,
-  bucket: { name: string; topics: Topic[] },
-  opts: BuildProjectGroupsOptions,
-): SidebarProjectGroup {
-  let hasWorking = false;
-  let hasUrgent = false;
-  let hasActiveTopic = false;
-  let unreadCount = 0;
-  let latestActivity = "";
-  let latestCreatedAt = "";
-
-  for (const t of bucket.topics) {
-    if (t.status === "working") hasWorking = true;
-    if (t.status === "needs_reply" || t.status === "error") hasUrgent = true;
-    if (opts.activeTopicId && t.id === opts.activeTopicId) hasActiveTopic = true;
-    if (!t.archived && t.id !== opts.activeTopicId) unreadCount += t.unreadCount ?? 0;
-    const act = getTopicActivityTimestamp(t);
-    if (!latestActivity || compareActivityTimestampsDesc(act, latestActivity) < 0) latestActivity = act;
-    const cr = t.createdAt || "";
-    if (!latestCreatedAt || compareActivityTimestampsDesc(cr, latestCreatedAt) < 0) latestCreatedAt = cr;
+/**
+ * Splits a topic list into globally pinned (non-archived, ordered by sortOrder ASC)
+ * and remaining topics without mutating the input array.
+ */
+export function splitPinnedTopics(
+  topics: Topic[],
+  sortBy: TopicSortBy = "activity",
+  opts?: { alreadySorted?: boolean },
+): { pinnedItems: Topic[]; regularItems: Topic[] } {
+  const pinnedItems: Topic[] = [];
+  const regularItems: Topic[] = [];
+  for (const t of topics) {
+    if (t.pinned && !t.archived) pinnedItems.push(t);
+    else regularItems.push(t);
   }
+  if (!opts?.alreadySorted) {
+    pinnedItems.sort((a, b) => compareTopicsBySort(a, b, sortBy));
+  }
+  return { pinnedItems, regularItems };
+}
 
-  const project = opts.projects?.find((p) => p.id === id) ?? bucket.topics[0]?.projects[0];
-  const names = project?.topicGroups ?? [];
-  const sections = names
-    .map((name) => ({
-      name,
-      topics: bucket.topics.filter((t) => t.groupName === name).sort((a, b) => compareTopicsBySort(a, b, opts.sortBy)),
-    }))
-    .filter((section) => !opts.hideEmpty || section.topics.length);
-  const tree = buildSidebarTreeRows(
-    bucket.topics.filter((t) => !t.groupName || !names.includes(t.groupName)),
-    opts.collapsedParentIds,
-    opts.activeTopicId,
-    { sortBy: opts.sortBy, maxVisualDepth: PROJECT_GROUP_MAX_NEST_DEPTH },
-  );
+/**
+ * Restores only `sortOrder` from a prior snapshot while preserving concurrent SSE updates
+ * to title, status, unread counts, and other fields.
+ */
+export function restoreTopicSortOrders(
+  topics: Topic[],
+  prevSortOrderById: Map<string, number>,
+): Topic[] {
+  return [...topics]
+    .map((t) =>
+      prevSortOrderById.has(t.id) ? { ...t, sortOrder: prevSortOrderById.get(t.id)! } : t,
+    )
+    .sort((a, b) => compareTopicsBySort(a, b, "activity"));
+}
 
-  return {
-    id, name: bucket.name, project, sections, count: bucket.topics.length,
-    hasWorking, hasUrgent, hasActiveTopic, unreadCount, latestActivity, latestCreatedAt,
-    collapsed: Boolean(opts.collapsedProjectIds[id]), tree,
-  };
+export interface ReorderRollbackTracker {
+  latestSeq: number;
+  confirmedSeq: number;
+  baseline: Map<string, number> | null;
+}
+
+export function createReorderRollbackTracker(): ReorderRollbackTracker {
+  return { latestSeq: 0, confirmedSeq: 0, baseline: null };
+}
+
+export function beginReorderAttempt(
+  tracker: ReorderRollbackTracker,
+  currentTopics: Topic[],
+): number {
+  const seq = ++tracker.latestSeq;
+  if (!tracker.baseline) {
+    tracker.baseline = new Map(currentTopics.map((t) => [t.id, t.sortOrder ?? 0]));
+  } else {
+    for (const t of currentTopics) {
+      if (!tracker.baseline.has(t.id)) {
+        tracker.baseline.set(t.id, t.sortOrder ?? 0);
+      }
+    }
+  }
+  return seq;
+}
+
+export function settleReorderSuccess(
+  tracker: ReorderRollbackTracker,
+  seq: number,
+  savedTopics: Topic[],
+): boolean {
+  if (seq <= tracker.confirmedSeq) {
+    return false;
+  }
+  tracker.confirmedSeq = seq;
+  if (seq === tracker.latestSeq) {
+    tracker.baseline = null;
+    return true;
+  }
+  if (tracker.baseline) {
+    for (const t of savedTopics) {
+      tracker.baseline.set(t.id, t.sortOrder ?? 0);
+    }
+  }
+  return false;
+}
+
+export function settleReorderFailure(
+  tracker: ReorderRollbackTracker,
+  seq: number,
+): Map<string, number> | null {
+  if (seq !== tracker.latestSeq) {
+    return null;
+  }
+  const rollback = tracker.baseline;
+  tracker.baseline = null;
+  return rollback;
+}
+
+/**
+ * Smart on-demand origin hint policy for the global Pinned section:
+ * - Stay quiet single-line when every pinned topic belongs to the same primary project
+ *   and all titles are unique.
+ * - Show compact origin subtitle once pinned topics span multiple projects, contain an
+ *   unassigned topic, or share duplicate titles.
+ */
+export function shouldShowPinnedOriginHint(pinnedTopics: Topic[]): boolean {
+  if (pinnedTopics.length === 0) return false;
+  const projectIds = new Set<string>();
+  const titles = new Set<string>();
+  for (const t of pinnedTopics) {
+    const pid = getPrimaryProjectId(t);
+    if (pid === NO_PROJECT_GROUP_ID) return true;
+    projectIds.add(pid);
+    if (projectIds.size > 1) return true;
+    const normTitle = t.title.trim().toLowerCase();
+    if (normTitle && titles.has(normTitle)) return true;
+    titles.add(normTitle);
+  }
+  return false;
+}
+
+export function formatPinnedOriginInfo(topic: Topic): {
+  label: string;
+  extraCount: number;
+  tooltip: string;
+} {
+  const hasProject = topic.projects.length > 0 && Boolean(topic.projects[0]?.id);
+  const baseName = hasProject
+    ? topic.projects[0].name || topic.projects[0].id
+    : tr("未关联项目", "No Project");
+  const extraCount = hasProject ? Math.max(0, topic.projects.length - 1) : 0;
+  const groupName = topic.groupName?.trim() || "";
+  const label = groupName ? `${baseName} · ${groupName}` : baseName;
+  const fullProjects = hasProject
+    ? topic.projects.map((p) => p.name || p.id).join(" + ")
+    : tr("未关联项目", "No Project");
+  const tooltip = groupName ? `${fullProjects} · ${groupName}` : fullProjects;
+  return { label, extraCount, tooltip };
 }
 
 /**
  * Pure pipeline stage: Group -> Bucket 1-level Tree -> Sort.
  * - Topics are placed strictly under their primary project (projects[0]).
- * - Pinned topics remain anchored at the top of their own project group.
+ * - Pinned topics are passed separately via `opts.pinnedTopics` so counts reflect
+ *   only remaining unpinned topics while keeping all-pinned projects/groups reachable.
  * - Within each project group, tag/subtopic trees remain enabled with visual depth capped at 1.
  * - Unassigned topics gather in a quiet trailing "未关联项目" bucket.
  */
@@ -251,42 +357,145 @@ export function buildSidebarProjectGroups(
   opts: BuildProjectGroupsOptions,
 ): SidebarProjectGroup[] {
   const buckets = new Map<string, { name: string; topics: Topic[] }>();
+  const pinnedByProjectList = new Map<string, Topic[]>();
+  const pinnedBySectionList = new Map<string, Topic[]>();
+
+  for (const t of opts.pinnedTopics ?? []) {
+    if (t.archived) continue;
+    const pid = getPrimaryProjectId(t);
+    const pList = pinnedByProjectList.get(pid);
+    if (pList) pList.push(t);
+    else pinnedByProjectList.set(pid, [t]);
+    const gname = t.groupName?.trim() || "";
+    if (gname) {
+      const skey = `${pid}::${gname}`;
+      const sList = pinnedBySectionList.get(skey);
+      if (sList) sList.push(t);
+      else pinnedBySectionList.set(skey, [t]);
+    }
+  }
+
   for (const t of topics) {
     const pid = getPrimaryProjectId(t);
     const existing = buckets.get(pid);
-    if (existing) existing.topics.push(t);
-    else {
-      const name = pid === NO_PROJECT_GROUP_ID ? tr("未关联项目", "No Project") : (t.projects[0]?.name || pid);
+    if (existing) {
+      existing.topics.push(t);
+    } else {
+      const name =
+        pid === NO_PROJECT_GROUP_ID
+          ? tr("未关联项目", "No Project")
+          : (t.projects[0]?.name || pid);
       buckets.set(pid, { name, topics: [t] });
     }
   }
+
   if (!opts.hideEmpty) {
     for (const p of opts.projects ?? []) {
-      if (p.topicGroups?.length && !buckets.has(p.id)) buckets.set(p.id, { name: p.name, topics: [] });
+      const hasPinned = (pinnedByProjectList.get(p.id)?.length ?? 0) > 0;
+      if ((p.topicGroups?.length || hasPinned) && !buckets.has(p.id)) {
+        buckets.set(p.id, { name: p.name, topics: [] });
+      }
     }
   }
-
   const orderRank = new Map<string, number>();
-  opts.projectOrder.forEach((id, idx) => { if (!orderRank.has(id)) orderRank.set(id, idx); });
+  opts.projectOrder.forEach((id, idx) => {
+    if (!orderRank.has(id)) orderRank.set(id, idx);
+  });
 
-  const groups = Array.from(buckets.entries(), ([id, bucket]) => summarizeProjectBucket(id, bucket, opts));
+  const groups: SidebarProjectGroup[] = [];
+  for (const [id, bucket] of buckets.entries()) {
+    let hasWorking = false;
+    let hasUrgent = false;
+    let hasActiveTopic = false;
+    let unreadCount = 0;
+    let latestActivity = "";
+    let latestCreatedAt = "";
+
+    for (const t of bucket.topics) {
+      if (t.status === "working") hasWorking = true;
+      if (t.status === "needs_reply" || t.status === "error") hasUrgent = true;
+      if (opts.activeTopicId && t.id === opts.activeTopicId) hasActiveTopic = true;
+      if (!t.archived && t.id !== opts.activeTopicId) {
+        unreadCount += t.unreadCount ?? 0;
+      }
+      const act = getTopicActivityTimestamp(t);
+      if (!latestActivity || compareActivityTimestampsDesc(act, latestActivity) < 0) {
+        latestActivity = act;
+      }
+      const cr = t.createdAt || "";
+      if (!latestCreatedAt || compareActivityTimestampsDesc(cr, latestCreatedAt) < 0) {
+        latestCreatedAt = cr;
+      }
+    }
+
+    const project = opts.projects?.find((p) => p.id === id) ?? bucket.topics[0]?.projects[0];
+    const names = project?.topicGroups ?? [];
+    const projPinned = pinnedByProjectList.get(id) ?? [];
+    const ungroupedPinned = projPinned.filter((t) => !t.groupName || !names.includes(t.groupName));
+    const sections = names
+      .map((name) => {
+        const sPinned = pinnedBySectionList.get(`${id}::${name}`) ?? [];
+        return {
+          name,
+          topics: bucket.topics
+            .filter((t) => t.groupName === name)
+            .sort((a, b) => compareTopicsBySort(a, b, opts.sortBy)),
+          pinnedCount: sPinned.length,
+          firstPinnedTopicId: sPinned[0]?.id,
+        };
+      })
+      .filter((section) => !opts.hideEmpty || section.topics.length);
+    const tree = buildSidebarTreeRows(
+      bucket.topics.filter((t) => !t.groupName || !names.includes(t.groupName)),
+      opts.collapsedParentIds,
+      opts.activeTopicId,
+      {
+        sortBy: opts.sortBy,
+        maxVisualDepth: PROJECT_GROUP_MAX_NEST_DEPTH,
+      },
+    );
+
+    groups.push({
+      id,
+      name: bucket.name,
+      project,
+      sections,
+      count: bucket.topics.length,
+      pinnedCount: projPinned.length,
+      ungroupedPinnedCount: ungroupedPinned.length,
+      firstPinnedTopicId: projPinned[0]?.id,
+      firstUngroupedPinnedTopicId: ungroupedPinned[0]?.id,
+      hasWorking,
+      hasUrgent,
+      hasActiveTopic,
+      unreadCount,
+      latestActivity,
+      latestCreatedAt,
+      collapsed: Boolean(opts.collapsedProjectIds[id]),
+      tree,
+    });
+  }
+
   groups.sort((a, b) => {
     if (a.id === NO_PROJECT_GROUP_ID && b.id !== NO_PROJECT_GROUP_ID) return 1;
     if (b.id === NO_PROJECT_GROUP_ID && a.id !== NO_PROJECT_GROUP_ID) return -1;
-    if (opts.sortBy === "manual") {
-      const ra = orderRank.get(a.id);
-      const rb = orderRank.get(b.id);
-      if (ra !== undefined && rb !== undefined && ra !== rb) return ra - rb;
-      if (ra !== undefined && rb === undefined) return -1;
-      if (ra === undefined && rb !== undefined) return 1;
-    }
+
+    const ra = orderRank.get(a.id);
+    const rb = orderRank.get(b.id);
+    if (ra !== undefined && rb !== undefined && ra !== rb) return ra - rb;
+    if (ra !== undefined && rb === undefined) return -1;
+    if (ra === undefined && rb !== undefined) return 1;
+
     if (opts.sortBy === "created") {
       const crCmp = compareActivityTimestampsDesc(a.latestCreatedAt, b.latestCreatedAt);
       if (crCmp !== 0) return crCmp;
     }
+
     const actCmp = compareActivityTimestampsDesc(a.latestActivity, b.latestActivity);
-    return actCmp !== 0 ? actCmp : a.name.localeCompare(b.name, formatLocaleTag());
+    if (actCmp !== 0) return actCmp;
+    return a.name.localeCompare(b.name, formatLocaleTag());
   });
+
   return groups;
 }
 
@@ -295,8 +504,10 @@ export function canDragProjectGroups(
   opts: { filterActive: boolean; query: string; archivedOnly: boolean },
 ): boolean {
   if (opts.filterActive || opts.archivedOnly || opts.query.trim() !== "") return false;
-  return view.groupBy === "project" && view.sortBy === "manual";
+  return view.groupBy === "project";
 }
+
+export const canDragCrossGroupInProject = canDragProjectGroups;
 
 export function canDragUnitInZone(
   pinned: boolean,
@@ -358,6 +569,68 @@ export function mergeReorderedProjectOrder(
   return out;
 }
 
-export function selectedGroupTopics(pool: Topic[], projectId: string, ids: string[]) {
-  return pool.filter(t => t.projects[0]?.id === projectId && ids.includes(t.id));
+export function selectedGroupTopics(
+  pool: Topic[],
+  projectId: string,
+  ids: string[] | Set<string>,
+  targetGroup?: string,
+) {
+  const idSet = ids instanceof Set ? ids : new Set(ids);
+  return pool.filter(
+    (t) =>
+      t.projects[0]?.id === projectId &&
+      idSet.has(t.id) &&
+      (targetGroup === undefined || t.groupName !== targetGroup),
+  );
+}
+
+export interface BatchTopicSection {
+  key: string;
+  label: string;
+  isUngrouped: boolean;
+  topics: Topic[];
+}
+
+/**
+ * Single-pass bucketing for the Organize Topics batch list.
+ * Matches `buildSidebarProjectGroups`: topics with empty or unknown `groupName`
+ * fall into the leading ungrouped section; remaining topics follow `groupOrder`.
+ */
+export function buildBatchTopicSections(
+  rows: Topic[],
+  groupOrder: string[],
+  ungroupedLabel: string,
+): { sections: BatchTopicSection[]; hasMixed: boolean; ungroupedCount: number; groupedCount: number } {
+  const validGroups = new Set(groupOrder);
+  const ungrouped: Topic[] = [];
+  const byGroup = new Map<string, Topic[]>();
+  for (const name of groupOrder) byGroup.set(name, []);
+
+  for (const t of rows) {
+    const g = t.groupName;
+    if (!g || !validGroups.has(g)) {
+      ungrouped.push(t);
+    } else {
+      byGroup.get(g)!.push(t);
+    }
+  }
+
+  const sections: BatchTopicSection[] = [];
+  if (ungrouped.length > 0) {
+    sections.push({ key: "", label: ungroupedLabel, isUngrouped: true, topics: ungrouped });
+  }
+  let groupedCount = 0;
+  for (const name of groupOrder) {
+    const list = byGroup.get(name)!;
+    if (list.length > 0) {
+      groupedCount += list.length;
+      sections.push({ key: name, label: name, isUngrouped: false, topics: list });
+    }
+  }
+  return {
+    sections,
+    hasMixed: ungrouped.length > 0 && groupedCount > 0,
+    ungroupedCount: ungrouped.length,
+    groupedCount,
+  };
 }

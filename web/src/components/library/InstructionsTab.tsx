@@ -77,11 +77,9 @@ function useInstructionDrafts({
         probCount = res.view.problems?.length ?? res.sync?.problems?.length ?? 0;
       }
       if (lastView) applyView(lastView, true);
-      setNotice(
-        probCount > 0
-          ? { kind: "warn", text: L(`已保存，但有 ${probCount} 项同步提示`, `Saved with ${probCount} sync warning(s)`) }
-          : { kind: "ok", text: L("指令集已保存并同步", "Instruction sets saved and synced") },
-      );
+      if (probCount === 0) {
+        setNotice({ kind: "ok", text: L("指令集已保存并同步", "Instruction sets saved and synced") });
+      }
     } catch (e) {
       setNotice({ kind: "err", text: e instanceof Error ? e.message : String(e) });
     } finally {

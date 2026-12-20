@@ -363,7 +363,15 @@ export interface StartLegacyMigrationResponse {
   source: LegacySource;
 }
 
-export interface WorktreeCleanupResult {
+export interface BranchResult {
+  branchStatus?: "kept" | "deleted";
+  branchReason?: "in_use" | "protected" | "changed_or_failed";
+}
+export interface PRHint {
+  prVerifyHint?: "gh_missing" | "auth_required" | "unavailable";
+  prUnverifiedCount?: number;
+}
+export interface WorktreeCleanupResult extends BranchResult {
   targetId: string;
   removed: boolean;
   reason?: string;
@@ -375,8 +383,14 @@ export interface WorktreeCleanupResult {
   agentIds?: string[];
 }
 
+export type StorageSizeState = "complete" | "partial" | "unmeasured";
 export interface StorageEntry {
-  group: "clowder" | "worktrees" | "cli";
+  prNumber?: number;
+  sizeState?: StorageSizeState;
+  orphan?: boolean;
+  repoName?: string;
+  repoPath?: string;
+  group: "clowder" | "worktrees" | "cli" | "untracked";
   path: string;
   category: string;
   name: string;
@@ -391,10 +405,11 @@ export interface StorageEntry {
   lifecycle: string;
   topicId: string;
   agentIds: string[] | null;
-  topChildren: { name: string; bytes: number }[] | null;
+  topChildren: { name: string; bytes: number; sizeState?: StorageSizeState }[] | null;
 }
 
-export interface StorageSnapshot {
+export interface StorageSnapshot extends PRHint {
+  worktreeCheckFailed?: boolean;
   status: "idle" | "scanning" | "done" | "canceled" | "error";
   current: string;
   error: string;

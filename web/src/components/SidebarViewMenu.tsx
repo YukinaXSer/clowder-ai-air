@@ -72,6 +72,8 @@ interface SidebarViewMenuProps {
   onToggleProject: (projectId: string) => void;
   onToggleAgent: (agentId: string) => void;
   onResetFilters: () => void;
+  hasCustomProjectOrder?: boolean;
+  onResetProjectOrder?: () => void;
 }
 
 function SidebarViewSubmenuRow<T extends string>({
@@ -302,6 +304,8 @@ function SidebarViewMenuMainRows({
   onChangeGroupBy,
   onChangeSortBy,
   onToggleArchived,
+  hasCustomProjectOrder = false,
+  onResetProjectOrder,
 }: {
   viewPrefs: SidebarViewPrefs;
   archivedOnly: boolean;
@@ -312,6 +316,8 @@ function SidebarViewMenuMainRows({
   onChangeGroupBy: (next: TopicGroupBy) => void;
   onChangeSortBy: (next: TopicSortBy) => void;
   onToggleArchived: () => void;
+  hasCustomProjectOrder?: boolean;
+  onResetProjectOrder?: () => void;
 }) {
   const { L, resolvedLocale } = useI18n();
   return (
@@ -364,6 +370,17 @@ function SidebarViewMenuMainRows({
           <span className={`sb-view-switch${archivedOnly ? " is-on" : ""}`} aria-hidden="true" />
         </span>
       </button>
+
+      {hasCustomProjectOrder && onResetProjectOrder && viewPrefs.groupBy === "project" && (
+        <button
+          type="button"
+          className="sb-view-row"
+          onMouseEnter={() => setOpenSub(null)}
+          onClick={onResetProjectOrder}
+        >
+          <span>{L("恢复默认项目顺序", "Reset project order")}</span>
+        </button>
+      )}
     </>
   );
 }
@@ -454,6 +471,8 @@ export function SidebarViewMenu(props: SidebarViewMenuProps) {
         onChangeGroupBy={props.onChangeGroupBy}
         onChangeSortBy={props.onChangeSortBy}
         onToggleArchived={() => props.onToggleStatus("archived")}
+        hasCustomProjectOrder={props.hasCustomProjectOrder}
+        onResetProjectOrder={props.onResetProjectOrder}
       />
 
       <div className="custom-pop-div" />

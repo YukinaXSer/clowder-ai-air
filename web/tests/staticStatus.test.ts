@@ -15,7 +15,7 @@ const WINDOWS_EXEMPT = new Set([".working-paw-pad", ".working-paw-toe"]);
 
 // Explicit function-level allowlist for intentional self-looping requestAnimationFrame callbacks.
 // One-shot rAF calls (focus, scroll, single-frame coalescing) are not self-looping and need no entry.
-const SELF_LOOP_RAF_ALLOWLIST = new Set(["components/sidebar/useSidebarDrag.ts#step"]);
+const SELF_LOOP_RAF_ALLOWLIST = new Set(["components/sidebar/useSidebarDrag.ts#stepAutoScroll"]);
 
 const SVG_SMIL_TAGS = new Set(["animate", "animateTransform", "animateMotion", "set"]);
 
