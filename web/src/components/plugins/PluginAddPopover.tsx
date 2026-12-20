@@ -16,7 +16,6 @@ export interface PluginAddPopoverProps {
   addBtnRef: RefObject<HTMLButtonElement | null>;
   view: "installed" | "discover";
   installing: boolean;
-  updateBusy: boolean;
   onClose: () => void;
   onGoDiscover: () => void;
   onSubmit: (req: { source: string; subpath?: string; ref?: string }) => Promise<boolean>;
@@ -28,7 +27,6 @@ export function PluginAddPopover({
   addBtnRef,
   view,
   installing,
-  updateBusy,
   onClose,
   onGoDiscover,
   onSubmit,
@@ -133,7 +131,7 @@ export function PluginAddPopover({
           <button
             type="submit"
             className="btn primary btn-sm"
-            disabled={updateBusy || !sourceInput.trim()}
+            disabled={installing || !sourceInput.trim()}
           >
             <Download size={12} />
             <span>{installing ? L("安装中…", "Installing…") : L("安装", "Install")}</span>

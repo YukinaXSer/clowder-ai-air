@@ -184,7 +184,6 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
         addBtnRef={addBtnRef}
         view={view}
         installing={actions.installing}
-        updateBusy={actions.updateBusy}
         onClose={handleCloseAddPopover}
         onGoDiscover={() => {
           setAddOpen(false);
@@ -255,8 +254,7 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
             discoverQuery={discoverQuery}
             installedByID={installedByID}
             installedIDSet={installedIDSet}
-            installingDiscoverKey={actions.installingDiscoverKey}
-            updateBusy={actions.updateBusy}
+            installingDiscover={actions.installingDiscover}
             onQueryChange={setDiscoverQuery}
             onInstall={(item) => void actions.handleInstallDiscovered(item)}
           />

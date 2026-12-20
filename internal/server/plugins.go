@@ -35,11 +35,13 @@ func (s *Server) SetPluginsManager(pm *plugins.Manager) {
 
 		if s.engine != nil {
 			loc := s.store.GetResolvedLocale(context.Background())
+			list, rev := pm.ListSnapshot()
 			s.engine.Broker().Publish(engine.GlobalTopicKey, engine.SSEEvent{
 				Type: "plugins_updated",
 				Data: map[string]any{
-					"plugins": pm.List(),
-					"presets": store.AllCatCafePresetsForLocale(loc),
+					"plugins":  list,
+					"revision": rev,
+					"presets":  store.AllCatCafePresetsForLocale(loc),
 				},
 			})
 		}
@@ -61,9 +63,11 @@ func (s *Server) handleListPlugins(w http.ResponseWriter, _ *http.Request) {
 	if pm == nil {
 		return
 	}
+	list, rev := pm.ListSnapshot()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"plugins": pm.List(),
-		"dir":     pm.Dir(),
+		"plugins":  list,
+		"revision": rev,
+		"dir":      pm.Dir(),
 	})
 }
 
@@ -97,10 +101,12 @@ func (s *Server) handleInstallPlugin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
+	list, rev := pm.ListSnapshot()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"installed": res.Installed,
 		"skipped":   res.Skipped,
-		"plugins":   pm.List(),
+		"plugins":   list,
+		"revision":  rev,
 	})
 }
 
@@ -133,10 +139,12 @@ func (s *Server) handleUpdatePlugin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
+	list, rev := pm.ListSnapshot()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"result":  result,
-		"plugin":  info,
-		"plugins": pm.List(),
+		"result":   result,
+		"plugin":   info,
+		"plugins":  list,
+		"revision": rev,
 	})
 }
 
@@ -153,11 +161,13 @@ func (s *Server) handleUpdateAllPlugins(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	updated, errs, results := pm.UpdateAll(r.Context(), body.IDs...)
+	list, rev := pm.ListSnapshot()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"results": results,
-		"updated": updated,
-		"errors":  errs,
-		"plugins": pm.List(),
+		"results":  results,
+		"updated":  updated,
+		"errors":   errs,
+		"plugins":  list,
+		"revision": rev,
 	})
 }
 
@@ -179,9 +189,11 @@ func (s *Server) handleTogglePlugin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
+	list, rev := pm.ListSnapshot()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"plugin":  info,
-		"plugins": pm.List(),
+		"plugin":   info,
+		"plugins":  list,
+		"revision": rev,
 	})
 }
 
@@ -195,9 +207,11 @@ func (s *Server) handleRemovePlugin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
+	list, rev := pm.ListSnapshot()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"removed": id,
-		"plugins": pm.List(),
+		"removed":  id,
+		"plugins":  list,
+		"revision": rev,
 	})
 }
 
@@ -206,9 +220,11 @@ func (s *Server) handleReloadPlugins(w http.ResponseWriter, _ *http.Request) {
 	if pm == nil {
 		return
 	}
-	list := pm.Reload()
+	pm.Reload()
+	list, rev := pm.ListSnapshot()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"plugins": list,
+		"plugins":  list,
+		"revision": rev,
 	})
 }
 

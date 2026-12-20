@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { syncActivePlugins } from "../../lib/activePlugins";
 import {
   api,
@@ -6,9 +6,17 @@ import {
   type PluginDiscoverResponse,
   type PluginInfo,
   type PluginUpdateCheckItem,
+  type PluginUpdateResult,
 } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
-import { availablePluginIds, checkNotice, updateNotice } from "../../lib/pluginUpdates";
+import {
+  availablePluginIds,
+  checkNotice,
+  discoverInstallNotice,
+  shouldApplyPluginRevision,
+  updateNotice,
+  type DiscoverInstallBatch,
+} from "../../lib/pluginUpdates";
 
 export type PluginNotice = { kind: "ok" | "err"; text: string; target?: string };
 
@@ -18,6 +26,93 @@ export interface UsePluginsActionsArgs {
   onChanged?: () => void;
   onAfterInstall?: (firstInstalledId?: string) => void;
   onAfterRemove?: (removedId: string) => void;
+}
+
+interface UseDiscoverInstallArgs {
+  mountedRef: RefObject<boolean>;
+  applyPlugins: (list: PluginInfo[], revision?: number) => void;
+  clearInstalledUpdates: (installed: PluginInfo[]) => void;
+  onNotice: (notice: PluginNotice | null) => void;
+  onChanged?: () => void;
+}
+
+function useDiscoverInstall({
+  mountedRef,
+  applyPlugins,
+  clearInstalledUpdates,
+  onNotice,
+  onChanged,
+}: UseDiscoverInstallArgs) {
+  const { L } = useI18n();
+  const [installingDiscover, setInstallingDiscover] = useState<ReadonlyMap<string, string>>(() => new Map());
+  const inFlightRef = useRef<Map<string, string>>(new Map());
+  const batchRef = useRef<Omit<DiscoverInstallBatch, "pending">>({ succeeded: [], failed: [] });
+
+  const handleInstallDiscovered = useCallback(
+    async (item: DiscoveredPlugin) => {
+      const key = `${item.repo}:${item.id}`;
+      const inFlight = inFlightRef.current;
+      if (inFlight.has(key)) return;
+      for (const id of inFlight.values()) {
+        if (id === item.id) return;
+      }
+      if (inFlight.size === 0) {
+        batchRef.current = { succeeded: [], failed: [] };
+        onNotice(null);
+      }
+      inFlight.set(key, item.id);
+      setInstallingDiscover(new Map(inFlight));
+      try {
+        const res = await api.installPlugin({
+          source: item.source,
+          subpath: item.subpath || undefined,
+          only: [item.id],
+        });
+        applyPlugins(res.plugins ?? [], res.revision);
+        if (mountedRef.current) clearInstalledUpdates(res.installed);
+        batchRef.current.succeeded.push({ name: item.name, version: item.version });
+        onChanged?.();
+      } catch (err) {
+        const error = err instanceof Error ? err.message : L("安装失败", "Installation failed");
+        batchRef.current.failed.push({ name: item.name, error });
+      } finally {
+        inFlight.delete(key);
+        if (mountedRef.current) {
+          setInstallingDiscover(new Map(inFlight));
+          onNotice(discoverInstallNotice({ ...batchRef.current, pending: inFlight.size }, L));
+        }
+      }
+    },
+    [L, applyPlugins, clearInstalledUpdates, mountedRef, onChanged, onNotice],
+  );
+
+  return { installingDiscover, handleInstallDiscovered };
+}
+
+function applyUpdateResults(
+  prev: Record<string, PluginUpdateCheckItem>,
+  results: PluginUpdateResult[],
+  plugins: PluginInfo[],
+): Record<string, PluginUpdateCheckItem> {
+  const next = { ...prev };
+  for (const r of results) {
+    if (r.status === "failed") {
+      next[r.id] = {
+        ...(prev[r.id] ?? {
+          checkable: true,
+          sourceType: plugins.find((p) => p.id === r.id)?.sourceType ?? "",
+          changeType: r.changeType ?? "none",
+          updateAvailable: false,
+        }),
+        id: r.id,
+        currentVersion: r.currentVersion,
+        error: r.error,
+      };
+    } else {
+      delete next[r.id];
+    }
+  }
+  return next;
 }
 
 export function usePluginsActions({
@@ -39,14 +134,24 @@ export function usePluginsActions({
   const [updates, setUpdates] = useState<Record<string, PluginUpdateCheckItem>>({});
   const [discoverData, setDiscoverData] = useState<PluginDiscoverResponse | null>(null);
   const [discoverLoading, setDiscoverLoading] = useState(false);
-  const [installingDiscoverKey, setInstallingDiscoverKey] = useState<string | null>(null);
 
   const listSeqRef = useRef(0);
   const discoverSeqRef = useRef(0);
+  const pluginsRevRef = useRef(0);
+  const mountedRef = useRef(true);
 
-  const applyPlugins = useCallback((list: PluginInfo[]) => {
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const applyPlugins = useCallback((list: PluginInfo[], revision?: number) => {
+    if (!shouldApplyPluginRevision(pluginsRevRef.current, revision)) return;
+    if (typeof revision === "number") pluginsRevRef.current = revision;
     syncActivePlugins(list);
-    setPlugins(list);
+    if (mountedRef.current) setPlugins(list);
   }, []);
 
   const clearInstalledUpdates = useCallback((installed: PluginInfo[]) => {
@@ -57,13 +162,21 @@ export function usePluginsActions({
     });
   }, []);
 
+  const { installingDiscover, handleInstallDiscovered } = useDiscoverInstall({
+    mountedRef,
+    applyPlugins,
+    clearInstalledUpdates,
+    onNotice,
+    onChanged,
+  });
+
   const loadList = useCallback(async () => {
     const seq = ++listSeqRef.current;
     setLoading(true);
     try {
       const res = await api.listPlugins();
       if (seq !== listSeqRef.current) return;
-      applyPlugins(res.plugins ?? []);
+      applyPlugins(res.plugins ?? [], res.revision);
       setPluginsDir(res.dir ?? "");
     } catch (e) {
       if (seq === listSeqRef.current) {
@@ -110,7 +223,7 @@ export function usePluginsActions({
   }, [view, discoverData, discoverLoading, loadDiscover]);
 
   const updatableIds = useMemo(() => availablePluginIds(updates), [updates]);
-  const updateBusy = checking || updatingId !== null || installing || !!installingDiscoverKey;
+  const updateBusy = checking || updatingId !== null;
 
   const handleInstall = useCallback(
     async (req: { source: string; subpath?: string; ref?: string }): Promise<boolean> => {
@@ -119,7 +232,7 @@ export function usePluginsActions({
       onNotice(null);
       try {
         const res = await api.installPlugin(req);
-        applyPlugins(res.plugins ?? []);
+        applyPlugins(res.plugins ?? [], res.revision);
         clearInstalledUpdates(res.installed);
         onAfterInstall?.(res.installed?.[0]?.id);
         const namesZh = (res.installed ?? []).map((p) => p.name).join("、");
@@ -144,34 +257,6 @@ export function usePluginsActions({
     [L, applyPlugins, clearInstalledUpdates, installing, onAfterInstall, onChanged, onNotice],
   );
 
-  const handleInstallDiscovered = useCallback(
-    async (item: DiscoveredPlugin) => {
-      const key = `${item.repo}:${item.id}`;
-      if (installingDiscoverKey) return;
-      setInstallingDiscoverKey(key);
-      onNotice(null);
-      try {
-        const res = await api.installPlugin({
-          source: item.source,
-          subpath: item.subpath || undefined,
-          only: [item.id],
-        });
-        applyPlugins(res.plugins ?? []);
-        clearInstalledUpdates(res.installed);
-        onNotice({
-          kind: "ok",
-          text: L(`已安装 ${item.name} (v${item.version})`, `Installed ${item.name} (v${item.version})`),
-        });
-        onChanged?.();
-      } catch (err) {
-        onNotice({ kind: "err", text: err instanceof Error ? err.message : L("安装失败", "Installation failed") });
-      } finally {
-        setInstallingDiscoverKey(null);
-      }
-    },
-    [L, applyPlugins, clearInstalledUpdates, installingDiscoverKey, onChanged, onNotice],
-  );
-
   const handleRefreshInstalled = useCallback(
     async (id?: string) => {
       if (updateBusy) return;
@@ -180,7 +265,7 @@ export function usePluginsActions({
       try {
         if (!id) {
           const reloaded = await api.reloadPlugins();
-          applyPlugins(reloaded.plugins ?? []);
+          applyPlugins(reloaded.plugins ?? [], reloaded.revision);
           setUpdates({});
           if (!reloaded.plugins?.length) return;
         }
@@ -211,29 +296,9 @@ export function usePluginsActions({
       onNotice(null);
       try {
         const res = id ? await api.updatePlugin(id) : await api.updateAllPlugins(updatableIds);
-        applyPlugins(res.plugins);
+        applyPlugins(res.plugins, res.revision);
         const results = "result" in res ? [res.result] : res.results;
-        setUpdates((prev) => {
-          const next = { ...prev };
-          for (const r of results) {
-            if (r.status === "failed") {
-              next[r.id] = {
-                ...(prev[r.id] ?? {
-                  checkable: true,
-                  sourceType: res.plugins.find((p) => p.id === r.id)?.sourceType ?? "",
-                  changeType: r.changeType ?? "none",
-                  updateAvailable: false,
-                }),
-                id: r.id,
-                currentVersion: r.currentVersion,
-                error: r.error,
-              };
-            } else {
-              delete next[r.id];
-            }
-          }
-          return next;
-        });
+        setUpdates((prev) => applyUpdateResults(prev, results, res.plugins));
         onNotice(updateNotice(results, L));
         if (results.some((r) => r.status === "updated")) onChanged?.();
       } catch (err) {
@@ -256,7 +321,7 @@ export function usePluginsActions({
       onNotice(null);
       try {
         const res = await api.togglePlugin(p.id, !p.enabled);
-        applyPlugins(res.plugins ?? []);
+        applyPlugins(res.plugins ?? [], res.revision);
         onChanged?.();
       } catch (err) {
         onNotice({
@@ -277,7 +342,7 @@ export function usePluginsActions({
       onNotice(null);
       try {
         const res = await api.removePlugin(p.id);
-        applyPlugins(res.plugins ?? []);
+        applyPlugins(res.plugins ?? [], res.revision);
         onAfterRemove?.(p.id);
         setUpdates((prev) => {
           const next = { ...prev };
@@ -309,7 +374,7 @@ export function usePluginsActions({
     updateBusy,
     discoverData,
     discoverLoading,
-    installingDiscoverKey,
+    installingDiscover,
     loadDiscover,
     handleInstall,
     handleInstallDiscovered,

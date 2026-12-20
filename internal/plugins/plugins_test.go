@@ -3,11 +3,14 @@ package plugins
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
@@ -521,5 +524,113 @@ func TestLocalContentAndUnsupportedUpdates(t *testing.T) {
 		if _, _, err := mgr.Update(ctx, "sample"); err == nil || !strings.Contains(err.Error(), "重新安装") {
 			t.Fatalf("%v", err)
 		}
+	}
+}
+
+func TestConcurrentInstallPreservesAllPluginsAndRegistrySync(t *testing.T) {
+	ctx := context.Background()
+	pluginsDir := t.TempDir()
+	runners := runtime.NewDefaultRegistry()
+	resetPluginRegistries(t, runners)
+
+	mgr := NewManager(pluginsDir, runners)
+	var syncMu sync.Mutex
+	var lastSynced []string
+	mgr.SetRegistrySyncer(func(active []ActiveCLIPlugin) {
+		// Slow down registry sync so any unserialized concurrent Reload would risk overwriting newer snapshots.
+		time.Sleep(15 * time.Millisecond)
+		ids := make([]string, 0, len(active))
+		for _, item := range active {
+			ids = append(ids, item.ID)
+		}
+		syncMu.Lock()
+		lastSynced = ids
+		syncMu.Unlock()
+	})
+
+	const count = 4
+	sources := make([]string, count)
+	for i := 0; i < count; i++ {
+		id := fmt.Sprintf("paracli%d", i+1)
+		src := filepath.Join(t.TempDir(), id)
+		if err := os.MkdirAll(src, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		mf := fmt.Sprintf(`{"schemaVersion":1,"id":%q,"binary":{"name":%q},"runtime":{"protocol":"acp"},"version":"1.0.%d","name":"Para %d"}`, id, id, i, i+1)
+		if err := os.WriteFile(filepath.Join(src, ManifestFileName), []byte(mf), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		sources[i] = src
+	}
+
+	var wg sync.WaitGroup
+	errs := make(chan error, count)
+	for _, src := range sources {
+		wg.Add(1)
+		go func(s string) {
+			defer wg.Done()
+			_, err := mgr.Install(ctx, InstallRequest{Source: s})
+			if err != nil {
+				errs <- err
+			}
+		}(src)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent install failed: %v", err)
+	}
+
+	list, rev := mgr.ListSnapshot()
+	if len(list) != count {
+		t.Fatalf("expected %d installed plugins, got %d: %+v", count, len(list), list)
+	}
+	if rev < count {
+		t.Fatalf("expected revision >= %d, got %d", count, rev)
+	}
+	syncMu.Lock()
+	synced := append([]string(nil), lastSynced...)
+	syncMu.Unlock()
+	if len(synced) != count {
+		t.Fatalf("final registry sync lost plugins: got %v (want %d)", synced, count)
+	}
+	reg := mgr.readRegistryLocked()
+	if len(reg.Plugins) != count {
+		t.Fatalf("expected %d registry entries on disk, got %d", count, len(reg.Plugins))
+	}
+}
+
+func TestConcurrentInstallSamePluginID(t *testing.T) {
+	ctx := context.Background()
+	src := filepath.Join(t.TempDir(), "dupcli")
+	if err := os.MkdirAll(src, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mf := `{"schemaVersion":1,"id":"dupcli","binary":{"name":"dupcli"},"runtime":{"protocol":"acp"},"version":"1.0.0","name":"Dup CLI"}`
+	if err := os.WriteFile(filepath.Join(src, ManifestFileName), []byte(mf), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := NewManager(t.TempDir(), nil)
+	resetPluginRegistries(t, mgr.runners)
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 3)
+	for i := 0; i < 3; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := mgr.Install(ctx, InstallRequest{Source: src}); err != nil {
+				errs <- err
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent same-id install failed: %v", err)
+	}
+	if list := mgr.List(); len(list) != 1 || list[0].ID != "dupcli" || list[0].Status != "active" {
+		t.Fatalf("unexpected plugin state after same-id concurrent install: %+v", list)
 	}
 }

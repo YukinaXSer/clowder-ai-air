@@ -36,3 +36,47 @@ export function updateNotice(results: PluginUpdateResult[], L: Translate) {
     target: failed[0]?.id,
   };
 }
+
+export interface DiscoverInstallBatch {
+  succeeded: { name: string; version: string }[];
+  failed: { name: string; error: string }[];
+  pending: number;
+}
+
+export function shouldApplyPluginRevision(currentRev: number, nextRev?: number): boolean {
+  return typeof nextRev !== "number" || nextRev >= currentRev;
+}
+
+export function discoverInstallNotice(batch: DiscoverInstallBatch, L: Translate) {
+  const { succeeded, failed, pending } = batch;
+  const suffix = pending > 0
+    ? L(`（还有 ${pending} 个安装中…）`, ` (${pending} still installing…)`)
+    : "";
+
+  if (failed.length === 0) {
+    if (succeeded.length === 1) {
+      const only = succeeded[0];
+      return {
+        kind: "ok" as const,
+        text: L(`已安装 ${only.name} (v${only.version})`, `Installed ${only.name} (v${only.version})`) + suffix,
+      };
+    }
+    const namesZh = succeeded.map((s) => s.name).join("、");
+    const namesEn = succeeded.map((s) => s.name).join(", ");
+    return {
+      kind: "ok" as const,
+      text: L(`已安装 ${succeeded.length} 个插件：${namesZh}`, `Installed ${succeeded.length} plugins: ${namesEn}`) + suffix,
+    };
+  }
+
+  const failDetail = failed.map((f) => L(`${f.name}（${f.error}）`, `${f.name} (${f.error})`)).join(L("；", "; "));
+  const okNames = succeeded.map((s) => s.name).join(L("、", ", "));
+  const failHead = failed.length === 1 && succeeded.length === 0
+    ? L("安装失败：", "Install failed: ")
+    : L(`${failed.length} 个安装失败：`, `${failed.length} failed: `);
+  const prefix = succeeded.length > 0 ? L(`已安装 ${okNames}；`, `Installed ${okNames}; `) : "";
+  return {
+    kind: "err" as const,
+    text: `${prefix}${failHead}${failDetail}${suffix}`,
+  };
+}

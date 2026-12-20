@@ -189,6 +189,7 @@ export interface PluginInstallResult {
   installed: PluginInfo[];
   skipped?: string[];
   plugins: PluginInfo[];
+  revision?: number;
 }
 
 export interface PluginUpdateResult {
@@ -606,7 +607,7 @@ export const systemApi = {
     }),
 
   // External CLI Plugins
-  listPlugins: () => req<{ plugins: PluginInfo[]; dir: string }>("/api/v1/plugins"),
+  listPlugins: () => req<{ plugins: PluginInfo[]; revision?: number; dir: string }>("/api/v1/plugins"),
   discoverPlugins: (opts?: { refresh?: boolean; direct?: boolean }) => {
     const params = new URLSearchParams();
     if (opts?.refresh) params.set("refresh", "1");
@@ -625,26 +626,26 @@ export const systemApi = {
       method: "POST",
     }),
   updatePlugin: (id: string) =>
-    req<{ result: PluginUpdateResult; plugin: PluginInfo; plugins: PluginInfo[] }>(
+    req<{ result: PluginUpdateResult; plugin: PluginInfo; plugins: PluginInfo[]; revision?: number }>(
       `/api/v1/plugins/${encodeURIComponent(id)}/update`,
       { method: "POST" },
     ),
   updateAllPlugins: (ids: string[]) =>
-    req<{ results: PluginUpdateResult[]; updated: PluginInfo[]; errors?: string[]; plugins: PluginInfo[] }>(
+    req<{ results: PluginUpdateResult[]; updated: PluginInfo[]; errors?: string[]; plugins: PluginInfo[]; revision?: number }>(
       "/api/v1/plugins/update-all",
       { method: "POST", body: JSON.stringify({ ids }) },
     ),
   togglePlugin: (id: string, enabled: boolean) =>
-    req<{ plugin: PluginInfo; plugins: PluginInfo[] }>(
+    req<{ plugin: PluginInfo; plugins: PluginInfo[]; revision?: number }>(
       `/api/v1/plugins/${encodeURIComponent(id)}`,
       { method: "PATCH", body: JSON.stringify({ enabled }) },
     ),
   removePlugin: (id: string) =>
-    req<{ removed: string; plugins: PluginInfo[] }>(`/api/v1/plugins/${encodeURIComponent(id)}`, {
+    req<{ removed: string; plugins: PluginInfo[]; revision?: number }>(`/api/v1/plugins/${encodeURIComponent(id)}`, {
       method: "DELETE",
     }),
   reloadPlugins: () =>
-    req<{ plugins: PluginInfo[] }>("/api/v1/plugins/reload", { method: "POST" }),
+    req<{ plugins: PluginInfo[]; revision?: number }>("/api/v1/plugins/reload", { method: "POST" }),
 
   getCompanion: () => req<CompanionSnapshot>("/api/v1/companion"),
   updateCompanionConfig: (body: {

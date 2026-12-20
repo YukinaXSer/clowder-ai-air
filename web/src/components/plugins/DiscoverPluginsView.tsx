@@ -13,8 +13,7 @@ export interface DiscoverPluginsViewProps {
   discoverQuery: string;
   installedByID: Map<string, PluginInfo>;
   installedIDSet: Set<string>;
-  installingDiscoverKey: string | null;
-  updateBusy: boolean;
+  installingDiscover: ReadonlyMap<string, string>;
   onQueryChange: (q: string) => void;
   onInstall: (item: DiscoveredPlugin) => void;
 }
@@ -25,8 +24,7 @@ export function DiscoverPluginsView({
   discoverQuery,
   installedByID,
   installedIDSet,
-  installingDiscoverKey,
-  updateBusy,
+  installingDiscover,
   onQueryChange,
   onInstall,
 }: DiscoverPluginsViewProps) {
@@ -34,6 +32,8 @@ export function DiscoverPluginsView({
   const [discoverKind, setDiscoverKind] = useState("");
   const [discoverOrigin, setDiscoverOrigin] = useState<"all" | "official" | "community">("all");
   const [discoverUninstalledOnly, setDiscoverUninstalledOnly] = useState(false);
+
+  const installingIDSet = useMemo(() => new Set(installingDiscover.values()), [installingDiscover]);
 
   const discoverOriginOptions = useMemo<SelectOption<"all" | "official" | "community">[]>(
     () => [
@@ -155,7 +155,7 @@ export function DiscoverPluginsView({
             {discoveredFiltered.items.map((item) => {
               const key = `${item.repo}:${item.id}`;
               const isInstalled = installedByID.has(item.id) || Boolean(item.installed);
-              const isInstalling = installingDiscoverKey === key;
+              const isInstalling = installingDiscover.has(key) || installingIDSet.has(item.id);
 
               return (
                 <div key={key} className="plg-row-wrap">
@@ -207,7 +207,7 @@ export function DiscoverPluginsView({
                         <button
                           type="button"
                           className="btn primary btn-sm"
-                          disabled={updateBusy}
+                          disabled={isInstalling}
                           onClick={() => onInstall(item)}
                         >
                           <Download size={12} />

@@ -3,10 +3,12 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/meow-club/clowder-ai-air/internal/accounts"
@@ -130,5 +132,92 @@ func TestPluginHTTPEndpointsAndAssetServing(t *testing.T) {
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "/api/v1/plugins/samplecli", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("remove failed: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestPluginHTTPConcurrentInstallRevision(t *testing.T) {
+	t.Cleanup(func() {
+		runtime.RegisterPluginSpecs(nil)
+		store.RegisterPluginCatCafePresets(nil)
+		library.RegisterPluginTargets(nil)
+		accounts.RegisterPluginDrivers(nil)
+		accounts.RegisterPluginProviderSyncers(nil)
+		usage.RegisterPluginQuotaSpecs(nil)
+		cliupdate.RegisterPluginSpecs(nil)
+	})
+
+	dbPath := filepath.Join(t.TempDir(), "clowder.db")
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	reg := runtime.NewDefaultRegistry()
+	eng := engine.New(st, reg)
+	srv := New(st, eng, reg)
+	defer srv.Close()
+
+	pm := plugins.NewManager(filepath.Join(t.TempDir(), "plugins"), reg)
+	srv.SetPluginsManager(pm)
+	h := srv.Handler()
+
+	const count = 3
+	sources := make([]string, count)
+	for i := 0; i < count; i++ {
+		id := fmt.Sprintf("httpcli%d", i+1)
+		dir := filepath.Join(t.TempDir(), id)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		mf := fmt.Sprintf(`{"schemaVersion":1,"id":%q,"version":"1.0.0","name":"HTTP %d","binary":{"name":%q},"runtime":{"protocol":"acp"}}`, id, i+1, id)
+		if err := os.WriteFile(filepath.Join(dir, "clowder-plugin.json"), []byte(mf), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		sources[i] = dir
+	}
+
+	type installResp struct {
+		Plugins  []plugins.PluginInfo `json:"plugins"`
+		Revision uint64               `json:"revision"`
+	}
+	resps := make([]installResp, count)
+	var wg sync.WaitGroup
+	errs := make(chan error, count)
+	for i, src := range sources {
+		wg.Add(1)
+		go func(idx int, s string) {
+			defer wg.Done()
+			body, _ := json.Marshal(map[string]any{"source": s})
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/plugins/install", bytes.NewReader(body)))
+			if rec.Code != http.StatusOK {
+				errs <- fmt.Errorf("install %d returned %d: %s", idx, rec.Code, rec.Body.String())
+				return
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &resps[idx]); err != nil {
+				errs <- err
+			}
+		}(i, src)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+
+	var maxRev uint64
+	var latestCount int
+	for _, r := range resps {
+		if r.Revision == 0 {
+			t.Fatalf("expected non-zero revision in install response: %+v", r)
+		}
+		if r.Revision > maxRev {
+			maxRev = r.Revision
+			latestCount = len(r.Plugins)
+		}
+	}
+	if latestCount != count {
+		t.Fatalf("expected latest revision (%d) to contain %d plugins, got %d", maxRev, count, latestCount)
 	}
 }

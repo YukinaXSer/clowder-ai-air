@@ -74,10 +74,12 @@ type loadedPlugin struct {
 // Manager owns external plugin discovery, lifecycle, asset serving, and synchronization
 // into Clowder's 6 core harness registries (runtime, accounts, library, usage, cliupdate, store).
 type Manager struct {
-	opMu           sync.Mutex // Serialize update snapshots and installation without blocking List.
+	opMu           sync.Mutex // Serialize update snapshots without blocking List or concurrent installs.
+	reloadMu       sync.Mutex // Serialize Reload scan + registry sync + callbacks so stale snapshots cannot overwrite newer state.
 	dir            string
 	runners        *runtime.Registry
 	mu             sync.RWMutex
+	rev            uint64
 	loaded         map[string]*loadedPlugin
 	order          []string
 	registrySyncer func([]ActiveCLIPlugin)
@@ -156,11 +158,15 @@ type pluginRegistryBundle struct {
 // Reload scans pluginsDir on disk, validates each plugin, atomically updates runtime and
 // host-bridged registries, and notifies listeners (e.g. HTTP server cache invalidation + SSE broadcast).
 func (m *Manager) Reload() []PluginInfo {
+	m.reloadMu.Lock()
+	defer m.reloadMu.Unlock()
+
 	m.mu.Lock()
 	reg := m.readRegistryLocked()
 	nextLoaded, order, bundle := scanInstalledPlugins(m.dir, reg)
 	m.loaded = nextLoaded
 	m.order = order
+	m.rev++
 	syncer := m.registrySyncer
 	callbacks := append([]func(){}, m.onReload...)
 	m.mu.Unlock()
@@ -246,6 +252,13 @@ func (m *Manager) syncPluginRegistries(bundle pluginRegistryBundle, syncer func(
 
 // List returns public views of all installed plugins in sorted order.
 func (m *Manager) List() []PluginInfo {
+	list, _ := m.ListSnapshot()
+	return list
+}
+
+// ListSnapshot returns public views of all installed plugins alongside the
+// monotonically increasing reload revision so clients can drop out-of-order responses.
+func (m *Manager) ListSnapshot() ([]PluginInfo, uint64) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	out := make([]PluginInfo, 0, len(m.order))
@@ -254,7 +267,7 @@ func (m *Manager) List() []PluginInfo {
 			out = append(out, lp.toInfo())
 		}
 	}
-	return out
+	return out, m.rev
 }
 
 // SetEnabled enables or disables an installed plugin and reloads registries.
