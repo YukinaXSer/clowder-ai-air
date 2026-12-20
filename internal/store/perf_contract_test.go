@@ -205,33 +205,34 @@ func TestListTopicsAndAttentionTopicsNoNPlusOneAndIndexPlan(t *testing.T) {
 		t.Fatalf("expected ListMessagesPage to avoid temp B-tree sort, got:\n%s", pagePlan)
 	}
 
-	// Verify actual participant lookup queries (both batched 1/2/3/200/500 IDs and single-topic)
-	// use topic_id index and NEVER fall back to idx_messages_sender_created full agent-message scan.
-	singleAgentPlan := explainQueryPlan(
-		t, st,
-		`SELECT agent_id FROM messages WHERE topic_id = ? AND +sender_type = 'agent' AND agent_id != '' GROUP BY agent_id ORDER BY MIN(seq) ASC`,
-		attentionIDs[0],
-	)
-	if !strings.Contains(singleAgentPlan, "topic_id=?") || strings.Contains(singleAgentPlan, "idx_messages_sender_created") {
-		t.Fatalf("single-topic participant query must use topic_id index, got:\n%s", singleAgentPlan)
-	}
-	for _, n := range []int{2, 3, 200, 500} {
-		args := make([]any, n)
-		for i := 0; i < n; i++ {
-			args[i] = fmt.Sprintf("topic-%03d", i)
-		}
-		batchPlan := explainQueryPlan(
-			t, st,
-			`SELECT topic_id, agent_id FROM messages WHERE topic_id IN (`+placeholders(n)+`) AND +sender_type = 'agent' AND agent_id != '' GROUP BY topic_id, agent_id ORDER BY topic_id ASC, MIN(seq) ASC`,
-			args...,
-		)
-		if !strings.Contains(batchPlan, "topic_id=?") || strings.Contains(batchPlan, "idx_messages_sender_created") {
-			t.Fatalf("batch(%d) participant query must use topic_id index instead of sender_type scan, got:\n%s", n, batchPlan)
-		}
-	}
-
-	// Switch to counting DB wrapper to verify exact SQL counts (no N+1).
+	// Explain the statements emitted by the production methods, including the single-ID batch.
 	qlog := wrapStoreWithQueryCounter(t, st)
+	checkParticipantPlan := func(err error, ids []string) {
+		t.Helper()
+		queries := qlog.snapshot()
+		if err != nil || len(queries) != 1 {
+			t.Fatalf("participant lookup for %d IDs: queries=%v err=%v", len(ids), queries, err)
+		}
+		args := make([]any, len(ids))
+		for i, id := range ids {
+			args[i] = id
+		}
+		plan := explainQueryPlan(t, st, queries[0], args...)
+		if !strings.Contains(plan, "topic_id=?") || strings.Contains(plan, "idx_messages_sender_created") {
+			t.Errorf("participant lookup for %d IDs must use topic_id index:\n%s\n%s", len(ids), queries[0], plan)
+		}
+	}
+	_, err = st.listTopicMessageAgents(ctx, attentionIDs[0])
+	checkParticipantPlan(err, attentionIDs[:1])
+	for _, n := range []int{1, 2, 3, 200, 500} {
+		ids := make([]string, n)
+		for i := range ids {
+			ids[i] = fmt.Sprintf("topic-%03d", i)
+		}
+		qlog.reset()
+		_, err = st.listTopicMessageAgentsByIDs(ctx, ids)
+		checkParticipantPlan(err, ids)
+	}
 
 	// 1. ListTopics at 200-topic scale must execute constant O(1) queries (3 queries total, 1 topic_projects query).
 	qlog.reset()
