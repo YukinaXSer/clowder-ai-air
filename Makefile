@@ -123,7 +123,18 @@ desktop-windows: $(WEB_BUILD_DEP)
 				ROOT_DIR="$$(pwd)"; \
 				SEP="/";; \
 		esac; \
-		"$$MAKENSIS_BIN" $$SKIP_WV2 \
+		NSIS_ENV=""; \
+		case "$${LC_ALL:-$${LC_CTYPE:-$${LANG:-}}}" in \
+			*[Uu][Tt][Ff]-8*|*[Uu][Tt][Ff]8*) ;; \
+			*) \
+				for loc in C.UTF-8 en_US.UTF-8 UTF-8; do \
+					if locale -a 2>/dev/null | grep -qx "$$loc"; then \
+						NSIS_ENV="LC_ALL=$$loc LANG=$$loc"; \
+						break; \
+					fi; \
+				done ;; \
+		esac; \
+		env $$NSIS_ENV "$$MAKENSIS_BIN" $$SKIP_WV2 \
 			-DINFO_PRODUCTVERSION="$(APP_VERSION)" \
 			-DARG_WAILS_$${ARCH_UPPER}_BINARY="$${ROOT_DIR}$${SEP}bin$${SEP}windows-$(WIN_ARCH)$${SEP}clowder-desktop.exe" \
 			-DARG_CLI_BINARY="$${ROOT_DIR}$${SEP}bin$${SEP}windows-$(WIN_ARCH)$${SEP}clowder.exe" \

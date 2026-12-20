@@ -1,6 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Ensure a UTF-8 locale in non-interactive shells (e.g. makensis rejects UTF-8 .nsi files under LC_CTYPE=C).
+case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
+  *[Uu][Tt][Ff]-8*|*[Uu][Tt][Ff]8*) ;;
+  *)
+    for _loc in C.UTF-8 en_US.UTF-8 UTF-8; do
+      if locale -a 2>/dev/null | grep -qx "${_loc}"; then
+        export LC_ALL="${_loc}" LANG="${_loc}"
+        break
+      fi
+    done
+    unset _loc
+    ;;
+esac
+
 # Fast single-machine multi-platform release script for Clowder AI (macOS host).
 # Builds all 19 release assets locally in ~1-2 minutes:
 #   - 6 CLI archives + checksums.txt (darwin/linux/windows x arm64/amd64)
