@@ -34,6 +34,13 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_ROOT = path.resolve(__dirname, "../..");
 const DEFAULT_RATCHET_PATH = path.join(__dirname, "ratchet.json");
 
+export const HARD_GO_PERF_RULES = new Set([
+  "loop-regexp-compile",
+  "ticker-no-stop",
+  "loop-sql-query",
+  "loop-subprocess",
+]);
+
 export const DEFAULT_LIMITS = {
   newFileMaxLoc: 800,
   fileBuffer: 50,
@@ -62,6 +69,7 @@ export function scanWorkspace(rootDir = DEFAULT_ROOT, opts = {}) {
   const bizFiles = new Map(); // path -> { loc, bytes, kind }
   const goFuncs = new Map();  // key -> { key, path, name, displayName, line, endLine, loc, branches }
   const webFuncs = new Map(); // key -> { key, path, name, displayName, line, endLine, loc, branches }
+  const goPerfIssues = [];    // { path, rule, line, detail }
   const webComponents = new Map(); // path -> { path, states, effects, loc }
   const webImportsByFile = new Map(); // path -> string[]
   const knownWebFiles = new Set();
@@ -131,6 +139,9 @@ export function scanWorkspace(rootDir = DEFAULT_ROOT, opts = {}) {
 
     for (const fn of info.goFuncDetails) {
       goFuncs.set(fn.key, { ...fn, path: rel });
+    }
+    for (const issue of info.goPerfIssues || []) {
+      goPerfIssues.push(issue);
     }
     for (const fn of info.webFuncDetails) {
       webFuncs.set(fn.key, { ...fn, path: rel });
@@ -214,6 +225,8 @@ export function scanWorkspace(rootDir = DEFAULT_ROOT, opts = {}) {
     .sort((a, b) => b.fanIn - a.fanIn || b.total - a.total);
 
   const dupSummary = dupTracker.getSummary();
+  const goHardPerfIssues = goPerfIssues.filter((i) => HARD_GO_PERF_RULES.has(i.rule));
+  const goLoopStringConcat = goPerfIssues.filter((i) => i.rule === "loop-string-concat").length;
 
   return {
     summary: {
@@ -233,6 +246,8 @@ export function scanWorkspace(rootDir = DEFAULT_ROOT, opts = {}) {
       bootKB,
       agentsKB,
       debtMarkers,
+      goHardPerfIssues: goHardPerfIssues.length,
+      goLoopStringConcat,
       bizFileCount: bizFiles.size,
       bizLoc: locSum,
       dupRate: dupSummary.dupRate,
@@ -241,6 +256,7 @@ export function scanWorkspace(rootDir = DEFAULT_ROOT, opts = {}) {
     bizFiles,
     goFuncs,
     webFuncs,
+    goPerfIssues,
     webComponents,
     edgeSet,
     netCouplingEdges: couplingGraph.netEdges,
@@ -289,6 +305,7 @@ export function buildInitialRatchet(scan, limits = DEFAULT_LIMITS) {
       maxWebCouplingEdges: scan.summary.webCouplingEdges ?? 0,
       maxWebCycleNodes: scan.summary.webCycleNodes ?? 0,
       maxDebtMarkers: scan.summary.debtMarkers,
+      maxGoLoopStringConcat: scan.summary.goLoopStringConcat ?? 0,
     },
     files,
     goFuncs,
@@ -527,6 +544,36 @@ export function evaluateRatchet(scan, ratchet) {
     improvements.push(`放水/债务标记减少 ${lim.maxDebtMarkers} -> ${scan.summary.debtMarkers}`);
   }
 
+  // 5. Go AST static performance anti-pattern gates
+  for (const issue of scan.goPerfIssues || []) {
+    if (!HARD_GO_PERF_RULES.has(issue.rule)) continue;
+    violations.push({
+      rule: `go-perf:${issue.rule}`,
+      target: `${issue.path}:${issue.line}`,
+      actual: 1,
+      limit: 0,
+      message: `${issue.path}:${issue.line} 命中性能红线 [${issue.rule}]：${issue.detail}`,
+    });
+  }
+
+  const loopConcatCount = scan.summary.goLoopStringConcat ?? 0;
+  if (typeof lim.maxGoLoopStringConcat === "number" && loopConcatCount > lim.maxGoLoopStringConcat) {
+    const locs = (scan.goPerfIssues || [])
+      .filter((i) => i.rule === "loop-string-concat")
+      .slice(0, 5)
+      .map((i) => `${i.path}:${i.line}`)
+      .join(", ");
+    violations.push({
+      rule: "go-perf:loop-string-concat",
+      target: locs || "internal/, cmd/",
+      actual: loopConcatCount,
+      limit: lim.maxGoLoopStringConcat,
+      message: `Go 循环内 string += 拼接增至 ${loopConcatCount} 处（水位上限 ${lim.maxGoLoopStringConcat} 处；请改用 strings.Builder）：${locs}`,
+    });
+  } else if (typeof lim.maxGoLoopStringConcat === "number" && loopConcatCount < lim.maxGoLoopStringConcat) {
+    improvements.push(`Go 循环内 string += 拼接减少 ${lim.maxGoLoopStringConcat} -> ${loopConcatCount}`);
+  }
+
   return {
     passed: violations.length === 0,
     violations,
@@ -563,6 +610,10 @@ export function computeRatcheted(scan, ratchet) {
         typeof lim.maxDebtMarkers === "number"
           ? Math.min(lim.maxDebtMarkers, scan.summary.debtMarkers)
           : scan.summary.debtMarkers,
+      maxGoLoopStringConcat:
+        typeof lim.maxGoLoopStringConcat === "number"
+          ? Math.min(lim.maxGoLoopStringConcat, scan.summary.goLoopStringConcat ?? 0)
+          : (scan.summary.goLoopStringConcat ?? 0),
     },
     files: {},
     goFuncs: {},
@@ -577,6 +628,7 @@ export function computeRatcheted(scan, ratchet) {
   if (typeof lim.maxWebCouplingEdges === "number" && next.limits.maxWebCouplingEdges < lim.maxWebCouplingEdges) tightened++;
   if (typeof lim.maxWebCycleNodes === "number" && next.limits.maxWebCycleNodes < lim.maxWebCycleNodes) tightened++;
   if (next.limits.maxDebtMarkers < lim.maxDebtMarkers) tightened++;
+  if (typeof lim.maxGoLoopStringConcat === "number" && next.limits.maxGoLoopStringConcat < lim.maxGoLoopStringConcat) tightened++;
 
   for (const [p, base] of Object.entries(ratchet.files || {}).sort((a, b) => a[0].localeCompare(b[0]))) {
     const cur = scan.bizFiles.get(p);
@@ -737,7 +789,7 @@ function formatGithubSummary(scan, result, ratchet) {
     "",
     `- Gate status: **${result.passed ? "PASS" : "FAIL"}**`,
     `- System complexity: \`${s.complexity.toFixed(2)}x\` (weighted file \`${s.wFileLoc} LOC\`, ≥${LONG_FUNC_MIN_LOC}-line funcs \`${s.longFuncs}\` [Go \`${s.goLongFuncs ?? 0}\` + Web \`${s.webLongFuncs ?? 0}\`], Go net coupling \`${s.couplingEdges}/${lim.maxCouplingEdges}\` [total \`${s.totalCouplingEdges}\`, depth \`${s.maxChainDepth}/${lim.maxChainDepth ?? s.maxChainDepth}\`], Web net coupling \`${s.webCouplingEdges ?? 0}/${lim.maxWebCouplingEdges ?? s.webCouplingEdges ?? 0}\` [total \`${s.webTotalCouplingEdges ?? 0}\`, cycle modules \`${s.webCycleNodes ?? 0}/${lim.maxWebCycleNodes ?? s.webCycleNodes ?? 0}\`], \`AGENTS.md\` \`${s.agentsKB}/${lim.agentsMdMaxKB} KB\`, boot docs \`${s.bootKB}/${lim.bootDocsMaxKB ?? DEFAULT_LIMITS.bootDocsMaxKB} KB\`)`,
-    `- Monolith files (≥1,000 LOC): \`${s.bigFiles}\` · Cross-file duplication: \`${(s.dupRate ?? 0).toFixed(1)}%\` (\`${s.dupLines ?? 0}\` norm lines) · Debt markers: \`${s.debtMarkers}/${lim.maxDebtMarkers}\``,
+    `- Monolith files (≥1,000 LOC): \`${s.bigFiles}\` · Cross-file duplication: \`${(s.dupRate ?? 0).toFixed(1)}%\` (\`${s.dupLines ?? 0}\` norm lines) · Debt markers: \`${s.debtMarkers}/${lim.maxDebtMarkers}\` · Go perf: hard \`${s.goHardPerfIssues ?? 0}/0\`, loop-concat \`${s.goLoopStringConcat ?? 0}/${lim.maxGoLoopStringConcat ?? s.goLoopStringConcat ?? 0}\``,
   ];
   if (result.violations.length > 0) {
     lines.push("", "### Violations", "");
@@ -902,7 +954,7 @@ function runCli() {
   const ms = Date.now() - t0;
   if (result.passed) {
     console.log(
-      `[health-guard] PASS (${ms}ms) · 复杂度 ${s.complexity.toFixed(2)}x | 加权文件 ${s.wFileLoc} 行 | 长函数 ${s.longFuncs}(Go ${s.goLongFuncs ?? 0}+Web ${s.webLongFuncs ?? 0}) | 巨石 ${s.bigFiles} | Go耦合 ${s.couplingEdges}/${ratchet.limits.maxCouplingEdges}(深${s.maxChainDepth}/${ratchet.limits.maxChainDepth ?? s.maxChainDepth}) | Web耦合 ${s.webCouplingEdges ?? 0}/${ratchet.limits.maxWebCouplingEdges ?? s.webCouplingEdges ?? 0}(环${s.webCycleNodes ?? 0}/${ratchet.limits.maxWebCycleNodes ?? s.webCycleNodes ?? 0}) | 重复 ${(s.dupRate ?? 0).toFixed(1)}% | AGENTS.md ${s.agentsKB}/${ratchet.limits.agentsMdMaxKB}KB | 开机文档 ${s.bootKB}/${ratchet.limits.bootDocsMaxKB ?? DEFAULT_LIMITS.bootDocsMaxKB}KB | 债务标记 ${s.debtMarkers}/${ratchet.limits.maxDebtMarkers}`
+      `[health-guard] PASS (${ms}ms) · 复杂度 ${s.complexity.toFixed(2)}x | 加权文件 ${s.wFileLoc} 行 | 长函数 ${s.longFuncs}(Go ${s.goLongFuncs ?? 0}+Web ${s.webLongFuncs ?? 0}) | 巨石 ${s.bigFiles} | Go耦合 ${s.couplingEdges}/${ratchet.limits.maxCouplingEdges}(深${s.maxChainDepth}/${ratchet.limits.maxChainDepth ?? s.maxChainDepth}) | Web耦合 ${s.webCouplingEdges ?? 0}/${ratchet.limits.maxWebCouplingEdges ?? s.webCouplingEdges ?? 0}(环${s.webCycleNodes ?? 0}/${ratchet.limits.maxWebCycleNodes ?? s.webCycleNodes ?? 0}) | 重复 ${(s.dupRate ?? 0).toFixed(1)}% | AGENTS.md ${s.agentsKB}/${ratchet.limits.agentsMdMaxKB}KB | 开机文档 ${s.bootKB}/${ratchet.limits.bootDocsMaxKB ?? DEFAULT_LIMITS.bootDocsMaxKB}KB | 债务标记 ${s.debtMarkers}/${ratchet.limits.maxDebtMarkers} | Go性能红线 ${s.goHardPerfIssues ?? 0}/0(循环拼接 ${s.goLoopStringConcat ?? 0}/${ratchet.limits.maxGoLoopStringConcat ?? s.goLoopStringConcat ?? 0})`
     );
     if (result.improvements.length > 0) {
       console.log(`[health-guard] 检测到 ${result.improvements.length} 项瘦身进展，可运行 \`make health-ratchet\` 单向锁死新水位：`);

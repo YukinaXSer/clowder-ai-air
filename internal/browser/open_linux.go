@@ -120,6 +120,7 @@ func copyClipboardOS(text string) bool {
 			continue
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		// perf:allow fallback across at most 3 clipboard utilities, returns on first success
 		cmd := exec.CommandContext(ctx, args[0], args[1:]...)
 		cmd.Stdin = strings.NewReader(text)
 		err := cmd.Run()

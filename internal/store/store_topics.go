@@ -229,6 +229,7 @@ func (s *Store) listTopicMessageAgentsByIDs(ctx context.Context, topicIDs []stri
 		for i, id := range chunk {
 			args[i] = id
 		}
+		// perf:allow chunked IN-clause batch query (max topicBatchQueryChunkSize IDs per query)
 		rows, err := s.db.QueryContext(ctx, `
 			SELECT topic_id, agent_id
 			FROM messages
@@ -268,6 +269,7 @@ func (s *Store) listProjectsForTopicIDs(ctx context.Context, topicIDs []string) 
 		for i, id := range chunk {
 			args[i] = id
 		}
+		// perf:allow chunked IN-clause batch query (max topicBatchQueryChunkSize IDs per query)
 		rows, err := s.db.QueryContext(ctx, `
 			SELECT tp.topic_id, p.id, p.name, p.path, p.created_at, p.topic_groups_json
 			FROM topic_projects tp

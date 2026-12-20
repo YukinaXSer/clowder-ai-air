@@ -633,6 +633,7 @@ export function analyzeSourceBuffer(filePath, buf, go) {
       debtCount: 0,
       goFuncDetails: [],
       webFuncDetails: [],
+      goPerfIssues: [],
       dup: null,
     };
   }
@@ -646,6 +647,7 @@ export function analyzeSourceBuffer(filePath, buf, go) {
   let webImports = [];
   const goFuncDetails = [];
   const webFuncDetails = [];
+  const goPerfIssues = [];
   let states = 0;
   let effects = 0;
   const debtCount = isDebtTracked(filePath) ? countDebtMarkers(text) : 0;
@@ -663,6 +665,9 @@ export function analyzeSourceBuffer(filePath, buf, go) {
       });
     }
     goLongFuncs = goFuncDetails.length;
+    for (const issue of go.PerfIssues ?? []) {
+      goPerfIssues.push({ path: filePath, rule: issue.rule, line: issue.line, detail: issue.detail });
+    }
     if (filePath.startsWith("internal/")) {
       const src = topModule(filePath);
       for (const dst of new Set(go.Imports)) {
@@ -707,6 +712,7 @@ export function analyzeSourceBuffer(filePath, buf, go) {
     debtCount,
     goFuncDetails,
     webFuncDetails,
+    goPerfIssues,
     dup,
   };
 }

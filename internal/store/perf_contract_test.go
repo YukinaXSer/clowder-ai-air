@@ -536,3 +536,326 @@ func TestLegacyDBWithoutArchivedAtColumnUpgradesCleanly(t *testing.T) {
 	defer reopened.Close()
 	assertIndexExists(reopened, "idx_topics_archived_status")
 }
+
+type scaleFixture struct {
+	store          *Store
+	qlog           *sqlQueryLog
+	hotTopicID     string
+	hotProjectID   string
+	expectedTopics int
+}
+
+func seedScaleFixture(t *testing.T, count int) scaleFixture {
+	t.Helper()
+	ctx := context.Background()
+	st, err := Open(filepath.Join(t.TempDir(), fmt.Sprintf("scale-%d.db", count)))
+	if err != nil {
+		t.Fatalf("open store (n=%d): %v", count, err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	projs := make([]Project, 4)
+	for i := range projs {
+		p, err := st.EnsureProject(ctx, fmt.Sprintf("proj-%d", i), filepath.Join(t.TempDir(), fmt.Sprintf("p%d", i)))
+		if err != nil {
+			t.Fatalf("ensure project %d: %v", i, err)
+		}
+		projs[i] = p
+	}
+
+	var hotTopicID string
+	for i := 0; i < count; i++ {
+		status := TopicIdle
+		if i%20 == 0 {
+			status = TopicNeedsReply
+		}
+		archived := i%10 == 9
+		tp, err := st.CreateTopic(ctx, Topic{
+			Title:       fmt.Sprintf("Scale Topic %03d needle", i),
+			Status:      status,
+			Archived:    archived,
+			LeadAgentID: "antigravity",
+		}, []string{projs[i%len(projs)].ID})
+		if err != nil {
+			t.Fatalf("create topic %d: %v", i, err)
+		}
+		if i == 0 {
+			hotTopicID = tp.ID
+		}
+		if _, err := st.CreateMessage(ctx, Message{
+			TopicID:    tp.ID,
+			Channel:    ChannelPublic,
+			SenderType: SenderAgent,
+			AgentID:    "antigravity",
+			Content:    fmt.Sprintf("scale_token body for topic %d", i),
+			Status:     StatusComplete,
+		}); err != nil {
+			t.Fatalf("create msg %d: %v", i, err)
+		}
+		if _, _, err := st.PublishWork(ctx, PublishWorkParams{
+			Slug:        fmt.Sprintf("work-%03d", i),
+			Title:       fmt.Sprintf("Work %03d", i),
+			Kind:        WorkKindHTML,
+			TopicID:     tp.ID,
+			TopicTitle:  tp.Title,
+			ProjectName: projs[i%len(projs)].Name,
+			AgentID:     "antigravity",
+			AgentName:   "Banban",
+			FileName:    "index.html",
+			MimeType:    "text/html; charset=utf-8",
+		}, func(workID string, version int) (string, int64, error) {
+			return fmt.Sprintf("%s/v%d/index.html", workID, version), 64, nil
+		}); err != nil {
+			t.Fatalf("publish work %d: %v", i, err)
+		}
+		aprStatus := ApprovalPending
+		if i%2 == 1 {
+			aprStatus = ApprovalApproved
+		}
+		if _, err := st.CreateApproval(ctx, Approval{
+			TopicID:    tp.ID,
+			TopicTitle: tp.Title,
+			AgentID:    "antigravity",
+			AgentName:  "Banban",
+			Title:      fmt.Sprintf("Approval %03d", i),
+			Status:     aprStatus,
+		}); err != nil {
+			t.Fatalf("create approval %d: %v", i, err)
+		}
+		if _, err := st.CreateSchedule(ctx, Schedule{
+			Name:     fmt.Sprintf("Sched %03d", i),
+			CronExpr: "0 9 * * *",
+			Prompt:   "ping",
+			TopicID:  tp.ID,
+			Enabled:  true,
+		}); err != nil {
+			t.Fatalf("create schedule %d: %v", i, err)
+		}
+		if i%5 == 0 {
+			if _, _, err := st.EnqueueTopicEntry(ctx, QueueEntry{
+				TopicID:        tp.ID,
+				Content:        fmt.Sprintf("queued %d", i),
+				SourceType:     QueueSourceUser,
+				SenderName:     "human",
+				PendingTargets: []string{"antigravity"},
+			}); err != nil {
+				t.Fatalf("enqueue %d: %v", i, err)
+			}
+		}
+	}
+
+	// Add extra messages to hotTopicID so paginated reads exercise a multi-page topic.
+	for i := 0; i < count; i++ {
+		if _, err := st.CreateMessage(ctx, Message{
+			TopicID:    hotTopicID,
+			Channel:    ChannelPublic,
+			SenderType: SenderAgent,
+			AgentID:    "codex",
+			Content:    fmt.Sprintf("scale_token hot msg %d", i),
+			Status:     StatusComplete,
+		}); err != nil {
+			t.Fatalf("create hot msg %d: %v", i, err)
+		}
+	}
+
+	return scaleFixture{
+		store:          st,
+		qlog:           wrapStoreWithQueryCounter(t, st),
+		hotTopicID:     hotTopicID,
+		hotProjectID:   projs[0].ID,
+		expectedTopics: count,
+	}
+}
+
+// TestCoreReadPathsScaleInvarianceO1Queries enforces that core read paths execute
+// the exact same O(1) SQL query count at 20x vs 200x data scale (zero N+1 regressions)
+// and that indexed filters avoid unintended full-table scans.
+func TestCoreReadPathsScaleInvarianceO1Queries(t *testing.T) {
+	ctx := context.Background()
+	small := seedScaleFixture(t, 20)
+	large := seedScaleFixture(t, 200)
+
+	type probe struct {
+		name      string
+		maxBudget int
+		run       func(f scaleFixture) error
+	}
+	probes := []probe{
+		{
+			name:      "ListTopics",
+			maxBudget: 4,
+			run: func(f scaleFixture) error {
+				_, err := f.store.ListTopics(ctx)
+				return err
+			},
+		},
+		{
+			name:      "ListAttentionTopics",
+			maxBudget: 4,
+			run: func(f scaleFixture) error {
+				_, err := f.store.ListAttentionTopics(ctx)
+				return err
+			},
+		},
+		{
+			name:      "ListArchivedTopics",
+			maxBudget: 4,
+			run: func(f scaleFixture) error {
+				_, err := f.store.ListArchivedTopics(ctx)
+				return err
+			},
+		},
+		{
+			name:      "ListProjects",
+			maxBudget: 2,
+			run: func(f scaleFixture) error {
+				_, err := f.store.ListProjects(ctx)
+				return err
+			},
+		},
+		{
+			name:      "ListAgents",
+			maxBudget: 2,
+			run: func(f scaleFixture) error {
+				_, err := f.store.ListAgents(ctx)
+				return err
+			},
+		},
+		{
+			name:      "ListMessagesPage",
+			maxBudget: 2,
+			run: func(f scaleFixture) error {
+				page, err := f.store.ListMessagesPage(ctx, f.hotTopicID, MessagePageOptions{Limit: 20, ExcludeDM: true})
+				if err == nil && len(page.Messages) != 20 {
+					return fmt.Errorf("expected 20 messages, got %d", len(page.Messages))
+				}
+				return err
+			},
+		},
+		{
+			name:      "ListRecentMessages",
+			maxBudget: 2,
+			run: func(f scaleFixture) error {
+				msgs, err := f.store.ListRecentMessages(ctx, f.hotTopicID, 20)
+				if err == nil && len(msgs) != 20 {
+					return fmt.Errorf("expected 20 recent messages, got %d", len(msgs))
+				}
+				return err
+			},
+		},
+		{
+			name:      "ListWorks(limit=20)",
+			maxBudget: 2,
+			run: func(f scaleFixture) error {
+				works, err := f.store.ListWorks(ctx, ListWorksFilter{Limit: 20})
+				if err == nil && len(works) != 20 {
+					return fmt.Errorf("expected 20 works, got %d", len(works))
+				}
+				return err
+			},
+		},
+		{
+			name:      "ListWorks(byTopic)",
+			maxBudget: 2,
+			run: func(f scaleFixture) error {
+				_, err := f.store.ListWorks(ctx, ListWorksFilter{TopicID: f.hotTopicID, Limit: 20})
+				return err
+			},
+		},
+		{
+			name:      "ListApprovals(pending)",
+			maxBudget: 2,
+			run: func(f scaleFixture) error {
+				_, err := f.store.ListApprovals(ctx, ApprovalFilter{Status: string(ApprovalPending), Limit: 20})
+				return err
+			},
+		},
+		{
+			name:      "ListSchedules",
+			maxBudget: 2,
+			run: func(f scaleFixture) error {
+				_, err := f.store.ListSchedules(ctx)
+				return err
+			},
+		},
+		{
+			name:      "ListTopicsWithActivePendingQueue",
+			maxBudget: 2,
+			run: func(f scaleFixture) error {
+				_, err := f.store.ListTopicsWithActivePendingQueue(ctx)
+				return err
+			},
+		},
+		{
+			name:      "Search(FTS5,limit=20)",
+			maxBudget: 8,
+			run: func(f scaleFixture) error {
+				res, err := f.store.Search(ctx, SearchOptions{Query: "scale_token", Limit: 20})
+				if err == nil && len(res.Messages) > 20 {
+					return fmt.Errorf("expected <= 20 search hits, got %d", len(res.Messages))
+				}
+				return err
+			},
+		},
+	}
+
+	for _, p := range probes {
+		t.Run(p.name, func(t *testing.T) {
+			small.qlog.reset()
+			if err := p.run(small); err != nil {
+				t.Fatalf("small (n=20) failed: %v", err)
+			}
+			smallCount := len(small.qlog.snapshot())
+
+			large.qlog.reset()
+			if err := p.run(large); err != nil {
+				t.Fatalf("large (n=200) failed: %v", err)
+			}
+			largeQueries := large.qlog.snapshot()
+			largeCount := len(largeQueries)
+
+			if smallCount == 0 || largeCount == 0 {
+				t.Fatalf("query counter recorded 0 queries (small=%d, large=%d)", smallCount, largeCount)
+			}
+			if largeCount != smallCount {
+				t.Fatalf("scale-invariance violated (possible N+1): n=20 ran %d SQL queries, n=200 ran %d SQL queries", smallCount, largeCount)
+			}
+			if largeCount > p.maxBudget {
+				t.Fatalf("query budget exceeded: ran %d SQL queries (budget <= %d)", largeCount, p.maxBudget)
+			}
+		})
+	}
+
+	// Verify key indexed filters avoid full-table scans on large fixture.
+	indexedPlans := []struct {
+		name      string
+		query     string
+		args      []any
+		mustMatch string
+	}{
+		{
+			name:      "works_by_topic",
+			query:     `SELECT w.id FROM works w WHERE w.topic_id = ? ORDER BY w.updated_at DESC LIMIT 20`,
+			args:      []any{large.hotTopicID},
+			mustMatch: "idx_works_topic",
+		},
+		{
+			name:      "approvals_by_status",
+			query:     `SELECT id FROM approvals WHERE status = ? ORDER BY created_at DESC LIMIT 20`,
+			args:      []any{string(ApprovalPending)},
+			mustMatch: "idx_approvals_status_created",
+		},
+		{
+			name:      "messages_recent_by_topic",
+			query:     `SELECT id FROM messages WHERE topic_id = ? ORDER BY seq DESC LIMIT 20`,
+			args:      []any{large.hotTopicID},
+			mustMatch: "idx_messages_topic_seq",
+		},
+	}
+	for _, ip := range indexedPlans {
+		plan := explainQueryPlan(t, large.store, ip.query, ip.args...)
+		if !strings.Contains(plan, ip.mustMatch) {
+			t.Errorf("query plan %s expected index %s, got:\n%s", ip.name, ip.mustMatch, plan)
+		}
+	}
+}

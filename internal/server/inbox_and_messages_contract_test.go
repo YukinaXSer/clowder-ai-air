@@ -201,3 +201,122 @@ func TestHTTPListMessagesSQLPaginationAndDMFiltering(t *testing.T) {
 		t.Fatalf("expected 404 for nonexistent topic, got %d %s", rec404.Code, rec404.Body.String())
 	}
 }
+
+// TestHTTPListEndpointsLimitAndPaginationBudget ensures paginated/capped HTTP list
+// endpoints strictly enforce limit parameters under larger datasets rather than returning full tables.
+func TestHTTPListEndpointsLimitAndPaginationBudget(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(filepath.Join(t.TempDir(), "http-list-budget.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	reg := runtime.NewDefaultRegistry()
+	eng := engine.New(st, reg)
+	srv := New(st, eng, reg)
+	defer srv.Close()
+	h := srv.Handler()
+
+	proj, err := st.EnsureProject(ctx, "budget-proj", t.TempDir())
+	if err != nil {
+		t.Fatalf("ensure project: %v", err)
+	}
+	tp, err := st.CreateTopic(ctx, store.Topic{Title: "Budget Topic"}, []string{proj.ID})
+	if err != nil {
+		t.Fatalf("create topic: %v", err)
+	}
+
+	const totalMessages = 120
+	for i := 0; i < totalMessages; i++ {
+		if _, err := st.CreateMessage(ctx, store.Message{
+			TopicID:    tp.ID,
+			Channel:    store.ChannelPublic,
+			SenderType: store.SenderAgent,
+			AgentID:    "antigravity",
+			Content:    fmt.Sprintf("budget_needle message #%03d", i),
+			Status:     store.StatusComplete,
+		}); err != nil {
+			t.Fatalf("create msg %d: %v", i, err)
+		}
+	}
+
+	const totalWorks = 60
+	for i := 0; i < totalWorks; i++ {
+		if _, _, err := st.PublishWork(ctx, store.PublishWorkParams{
+			Slug:        fmt.Sprintf("budget-work-%03d", i),
+			Title:       fmt.Sprintf("Budget Work %03d", i),
+			Kind:        store.WorkKindHTML,
+			TopicID:     tp.ID,
+			TopicTitle:  tp.Title,
+			ProjectName: proj.Name,
+			AgentID:     "antigravity",
+			AgentName:   "Banban",
+			FileName:    "index.html",
+			MimeType:    "text/html; charset=utf-8",
+		}, func(workID string, version int) (string, int64, error) {
+			return fmt.Sprintf("%s/v%d/index.html", workID, version), 32, nil
+		}); err != nil {
+			t.Fatalf("publish work %d: %v", i, err)
+		}
+	}
+
+	// 1. Messages endpoint honors limit=15 and sets hasMore=true.
+	recMsgs := httptest.NewRecorder()
+	h.ServeHTTP(recMsgs, httptest.NewRequest(http.MethodGet, "/api/v1/topics/"+tp.ID+"/messages?compact=1&limit=15", nil))
+	if recMsgs.Code != http.StatusOK {
+		t.Fatalf("GET messages: %d %s", recMsgs.Code, recMsgs.Body.String())
+	}
+	var msgResp struct {
+		Messages []store.Message `json:"messages"`
+		HasMore  bool            `json:"hasMore"`
+	}
+	if err := json.Unmarshal(recMsgs.Body.Bytes(), &msgResp); err != nil {
+		t.Fatalf("decode messages: %v", err)
+	}
+	if len(msgResp.Messages) != 15 || !msgResp.HasMore {
+		t.Fatalf("expected 15 messages with hasMore=true, got len=%d hasMore=%v", len(msgResp.Messages), msgResp.HasMore)
+	}
+
+	// 2. Works endpoint honors limit=10.
+	recWorks := httptest.NewRecorder()
+	h.ServeHTTP(recWorks, httptest.NewRequest(http.MethodGet, "/api/v1/works?limit=10", nil))
+	if recWorks.Code != http.StatusOK {
+		t.Fatalf("GET works: %d %s", recWorks.Code, recWorks.Body.String())
+	}
+	var worksResp struct {
+		Works []store.Work `json:"works"`
+	}
+	if err := json.Unmarshal(recWorks.Body.Bytes(), &worksResp); err != nil {
+		t.Fatalf("decode works: %v", err)
+	}
+	if len(worksResp.Works) != 10 {
+		t.Fatalf("expected 10 works for limit=10, got %d", len(worksResp.Works))
+	}
+
+	// 3. Search endpoint honors limit=12 (and defaults to <=30 when omitted).
+	recSearch := httptest.NewRecorder()
+	h.ServeHTTP(recSearch, httptest.NewRequest(http.MethodGet, "/api/v1/search?q=budget_needle&limit=12", nil))
+	if recSearch.Code != http.StatusOK {
+		t.Fatalf("GET search: %d %s", recSearch.Code, recSearch.Body.String())
+	}
+	var searchResp store.SearchResult
+	if err := json.Unmarshal(recSearch.Body.Bytes(), &searchResp); err != nil {
+		t.Fatalf("decode search: %v", err)
+	}
+	if len(searchResp.Messages) != 12 {
+		t.Fatalf("expected 12 search hits for limit=12, got %d", len(searchResp.Messages))
+	}
+
+	recSearchDefault := httptest.NewRecorder()
+	h.ServeHTTP(recSearchDefault, httptest.NewRequest(http.MethodGet, "/api/v1/search?q=budget_needle", nil))
+	if recSearchDefault.Code != http.StatusOK {
+		t.Fatalf("GET search default: %d %s", recSearchDefault.Code, recSearchDefault.Body.String())
+	}
+	var searchDefResp store.SearchResult
+	if err := json.Unmarshal(recSearchDefault.Body.Bytes(), &searchDefResp); err != nil {
+		t.Fatalf("decode search default: %v", err)
+	}
+	if len(searchDefResp.Messages) > 30 || len(searchDefResp.Messages) == 0 {
+		t.Fatalf("expected default search limit in (0, 30], got %d", len(searchDefResp.Messages))
+	}
+}

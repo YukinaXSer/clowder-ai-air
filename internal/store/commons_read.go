@@ -275,6 +275,7 @@ func ReadCommonsOverview(ctx context.Context, dataPath string) (*CommonsOverview
 		summary.HasRowID = tableHasRowID(ctx, db, o.name, o.typ)
 
 		var count int64
+		// perf:allow per-table COUNT(*) over dynamic user-created commons tables
 		if countErr := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+quoteIdent(o.name)).Scan(&count); countErr != nil {
 			summary.RowCount = -1
 			summary.Error = countErr.Error()

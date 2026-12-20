@@ -69,6 +69,7 @@ func migrate(db *sql.DB) error {
 }
 func normalizeProjectOwners(tx *sql.Tx) error {
 	for _, table := range []string{"memories", "dream_runs"} {
+		// perf:allow one-time schema migration over 2 fixed tables
 		rows, err := tx.Query("SELECT id, owner FROM " + table + " WHERE scope='project'")
 		if err != nil {
 			return err

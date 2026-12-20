@@ -12,8 +12,11 @@
     "maxCouplingEdges": 7,
     "maxChainDepth": 7,
     "maxDebtMarkers": 40,
+    "maxGoLoopStringConcat": 22,
     "maxWebCouplingEdges": 39,
-    "maxWebCycleNodes": 20
+    "maxWebCycleNodes": 20,
+    "maxEntryJsGzipKB": 960,
+    "maxEntryCssGzipKB": 145
   },
   "files": {
     "cmd/clowder-desktop/notify_bridge.go": 1172,

@@ -20,6 +20,7 @@ func probeUsage(ctx context.Context, paths []string, r *WorktreeResult) {
 	for len(paths) > 0 && ctx.Err() == nil {
 		n := min(len(paths), 128)
 		args := append([]string{"-nP", "-Fpcn", "--"}, paths[:n]...)
+		// perf:allow batched lsof invocation in chunks of 128 paths to respect argv limits
 		out, _ := procutil.CommandContext(ctx, "lsof", args...).Output()
 		var pid int
 		var process string

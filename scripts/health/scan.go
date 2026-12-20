@@ -10,6 +10,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"path"
 	"strconv"
 	"strings"
 )
@@ -21,58 +22,375 @@ type function struct {
 	Line, EndLine, Branches int
 }
 
+type perfIssue struct {
+	Rule   string `json:"rule"`
+	Line   int    `json:"line"`
+	Detail string `json:"detail"`
+}
+
 type analysis struct {
 	ParseError string `json:",omitempty"`
 	Imports    []string
 	Functions  []function
+	PerfIssues []perfIssue `json:",omitempty"`
+}
+
+type importAliases struct {
+	regexpNames map[string]bool
+	timeNames   map[string]bool
+	execNames   map[string]bool
+}
+
+func collectImportAliases(file *ast.File) ([]string, importAliases) {
+	var internalImports []string
+	aliases := importAliases{
+		regexpNames: map[string]bool{},
+		timeNames:   map[string]bool{},
+		execNames:   map[string]bool{},
+	}
+	for _, spec := range file.Imports {
+		impPath, err := strconv.Unquote(spec.Path.Value)
+		if err != nil {
+			continue
+		}
+		// The module path changed over time. Keep the internal/<package> boundary.
+		if _, pkg, ok := strings.Cut(impPath, "/internal/"); ok {
+			internalImports = append(internalImports, "internal/"+strings.SplitN(pkg, "/", 2)[0])
+		}
+		name := path.Base(impPath)
+		if spec.Name != nil {
+			if spec.Name.Name == "_" || spec.Name.Name == "." {
+				continue
+			}
+			name = spec.Name.Name
+		}
+		switch {
+		case impPath == "regexp":
+			aliases.regexpNames[name] = true
+		case impPath == "time":
+			aliases.timeNames[name] = true
+		case impPath == "os/exec" || strings.HasSuffix(impPath, "/internal/procutil"):
+			aliases.execNames[name] = true
+		}
+	}
+	return internalImports, aliases
+}
+
+func collectPerfAllowLines(file *ast.File, set *token.FileSet) map[int]bool {
+	allowed := map[int]bool{}
+	for _, cg := range file.Comments {
+		for _, c := range cg.List {
+			if _, rest, ok := strings.Cut(c.Text, "perf:allow"); ok {
+				rest = strings.TrimSpace(strings.TrimSuffix(rest, "*/"))
+				if rest != "" {
+					startLine := set.PositionFor(c.Pos(), false).Line
+					endLine := set.PositionFor(c.End(), false).Line
+					for ln := startLine; ln <= endLine; ln++ {
+						allowed[ln] = true
+					}
+				}
+			}
+		}
+	}
+	return allowed
+}
+
+func isAllowedLine(allowed map[int]bool, ln int) bool {
+	return allowed[ln] || allowed[ln-1]
+}
+
+func isStringExpr(e ast.Expr, strVars map[string]bool) bool {
+	switch v := e.(type) {
+	case *ast.BasicLit:
+		return v.Kind == token.STRING
+	case *ast.Ident:
+		return strVars[v.Name]
+	case *ast.BinaryExpr:
+		if v.Op == token.ADD {
+			return isStringExpr(v.X, strVars) || isStringExpr(v.Y, strVars)
+		}
+	case *ast.CallExpr:
+		if id, ok := v.Fun.(*ast.Ident); ok && id.Name == "string" {
+			return true
+		}
+		if sel, ok := v.Fun.(*ast.SelectorExpr); ok {
+			if x, ok := sel.X.(*ast.Ident); ok {
+				if x.Name == "fmt" && strings.HasPrefix(sel.Sel.Name, "Sprint") {
+					return true
+				}
+				if x.Name == "strings" && (sel.Sel.Name == "TrimSpace" || sel.Sel.Name == "Join" ||
+					sel.Sel.Name == "Repeat" || sel.Sel.Name == "Replace" || sel.Sel.Name == "ReplaceAll") {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func collectStrVars(fn ast.Node) map[string]bool {
+	m := map[string]bool{}
+	var params *ast.FieldList
+	switch f := fn.(type) {
+	case *ast.FuncDecl:
+		params = f.Type.Params
+	case *ast.FuncLit:
+		params = f.Type.Params
+	}
+	if params != nil {
+		for _, fl := range params.List {
+			if id, ok := fl.Type.(*ast.Ident); ok && id.Name == "string" {
+				for _, n := range fl.Names {
+					m[n.Name] = true
+				}
+			}
+		}
+	}
+	ast.Inspect(fn, func(n ast.Node) bool {
+		switch s := n.(type) {
+		case *ast.ValueSpec:
+			isStrType := false
+			if id, ok := s.Type.(*ast.Ident); ok && id.Name == "string" {
+				isStrType = true
+			}
+			for i, name := range s.Names {
+				if isStrType || (i < len(s.Values) && isStringExpr(s.Values[i], m)) {
+					m[name.Name] = true
+				}
+			}
+		case *ast.AssignStmt:
+			if s.Tok == token.DEFINE {
+				for i, lhs := range s.Lhs {
+					if id, ok := lhs.(*ast.Ident); ok && i < len(s.Rhs) && isStringExpr(s.Rhs[i], m) {
+						m[id.Name] = true
+					}
+				}
+			}
+		}
+		return true
+	})
+	return m
+}
+
+func blockExitsAfter(block *ast.BlockStmt, stmt ast.Stmt) bool {
+	if block == nil || len(block.List) == 0 {
+		return false
+	}
+	idx := -1
+	for i, s := range block.List {
+		if s == stmt {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return false
+	}
+	last := block.List[len(block.List)-1]
+	switch b := last.(type) {
+	case *ast.ReturnStmt:
+		return true
+	case *ast.BranchStmt:
+		return b.Tok == token.BREAK
+	}
+	return false
+}
+
+func returnsTimeTicker(results *ast.FieldList, timeNames map[string]bool) bool {
+	if results == nil {
+		return false
+	}
+	for _, r := range results.List {
+		star, ok := r.Type.(*ast.StarExpr)
+		if !ok {
+			continue
+		}
+		sel, ok := star.X.(*ast.SelectorExpr)
+		if !ok || sel.Sel.Name != "Ticker" {
+			continue
+		}
+		if x, ok := sel.X.(*ast.Ident); ok && timeNames[x.Name] {
+			return true
+		}
+	}
+	return false
+}
+
+func scanFuncPerf(fnNode ast.Node, body *ast.BlockStmt, results *ast.FieldList, aliases importAliases, allowed map[int]bool, line func(token.Pos) int) []perfIssue {
+	var issues []perfIssue
+
+	// 1. time.NewTicker without Stop() in the same function scope (unless returning *time.Ticker).
+	if len(aliases.timeNames) > 0 && !returnsTimeTicker(results, aliases.timeNames) {
+		var tickerLines []int
+		hasStop := false
+		ast.Inspect(body, func(cn ast.Node) bool {
+			call, ok := cn.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			sel, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok {
+				return true
+			}
+			if x, ok := sel.X.(*ast.Ident); ok && aliases.timeNames[x.Name] && sel.Sel.Name == "NewTicker" {
+				tickerLines = append(tickerLines, line(call.Pos()))
+			}
+			if sel.Sel.Name == "Stop" {
+				hasStop = true
+			}
+			return true
+		})
+		if len(tickerLines) > 0 && !hasStop {
+			for _, ln := range tickerLines {
+				if !isAllowedLine(allowed, ln) {
+					issues = append(issues, perfIssue{
+						Rule:   "ticker-no-stop",
+						Line:   ln,
+						Detail: "time.NewTicker without Stop() in function scope",
+					})
+				}
+			}
+		}
+	}
+
+	// 2. Loop-body checks: regexp compile, SQL query, subprocess launch, string += concat.
+	strVars := collectStrVars(fnNode)
+	var walk func(node ast.Node, loopDepth int, parentBlock *ast.BlockStmt)
+	walk = func(node ast.Node, loopDepth int, parentBlock *ast.BlockStmt) {
+		if node == nil {
+			return
+		}
+		switch cur := node.(type) {
+		case *ast.FuncLit:
+			if cur != fnNode {
+				return
+			}
+		case *ast.BlockStmt:
+			for _, st := range cur.List {
+				walk(st, loopDepth, cur)
+			}
+			return
+		case *ast.ForStmt:
+			walk(cur.Init, loopDepth, parentBlock)
+			walk(cur.Cond, loopDepth, parentBlock)
+			walk(cur.Post, loopDepth, parentBlock)
+			walk(cur.Body, loopDepth+1, nil)
+			return
+		case *ast.RangeStmt:
+			walk(cur.X, loopDepth, parentBlock)
+			walk(cur.Body, loopDepth+1, nil)
+			return
+		case *ast.AssignStmt:
+			if loopDepth > 0 && cur.Tok == token.ADD_ASSIGN && len(cur.Lhs) == 1 && len(cur.Rhs) == 1 {
+				lhsId, isId := cur.Lhs[0].(*ast.Ident)
+				if ((isId && strVars[lhsId.Name]) || isStringExpr(cur.Rhs[0], strVars)) && !blockExitsAfter(parentBlock, cur) {
+					ln := line(cur.Pos())
+					if !isAllowedLine(allowed, ln) {
+						issues = append(issues, perfIssue{
+							Rule:   "loop-string-concat",
+							Line:   ln,
+							Detail: "string += inside loop (use strings.Builder)",
+						})
+					}
+				}
+			}
+		case *ast.CallExpr:
+			if loopDepth > 0 {
+				if sel, ok := cur.Fun.(*ast.SelectorExpr); ok {
+					ln := line(cur.Pos())
+					if x, ok := sel.X.(*ast.Ident); ok {
+						if aliases.regexpNames[x.Name] && (sel.Sel.Name == "Compile" || sel.Sel.Name == "MustCompile" ||
+							sel.Sel.Name == "CompilePOSIX" || sel.Sel.Name == "MustCompilePOSIX") {
+							if !isAllowedLine(allowed, ln) {
+								issues = append(issues, perfIssue{
+									Rule:   "loop-regexp-compile",
+									Line:   ln,
+									Detail: x.Name + "." + sel.Sel.Name + " inside loop (hoist to package var)",
+								})
+							}
+						}
+						if aliases.execNames[x.Name] && (sel.Sel.Name == "Command" || sel.Sel.Name == "CommandContext") {
+							if !isAllowedLine(allowed, ln) {
+								issues = append(issues, perfIssue{
+									Rule:   "loop-subprocess",
+									Line:   ln,
+									Detail: x.Name + "." + sel.Sel.Name + " inside loop (batch or annotate // perf:allow <reason>)",
+								})
+							}
+						}
+					}
+					if len(cur.Args) >= 1 && (sel.Sel.Name == "Query" || sel.Sel.Name == "QueryContext" ||
+						sel.Sel.Name == "QueryRow" || sel.Sel.Name == "QueryRowContext") {
+						if !isAllowedLine(allowed, ln) {
+							issues = append(issues, perfIssue{
+								Rule:   "loop-sql-query",
+								Line:   ln,
+								Detail: "." + sel.Sel.Name + "() inside loop (batch IN query or annotate // perf:allow <reason>)",
+							})
+						}
+					}
+				}
+			}
+		}
+		ast.Inspect(node, func(child ast.Node) bool {
+			if child == node {
+				return true
+			}
+			walk(child, loopDepth, parentBlock)
+			return false
+		})
+	}
+	walk(body, 0, nil)
+	return issues
 }
 
 func analyze(src string) analysis {
 	var result analysis
 	set := token.NewFileSet()
 	// Historical revisions can be incomplete. Return the partial AST and diagnostic.
-	file, err := parser.ParseFile(set, "", src, parser.SkipObjectResolution)
+	file, err := parser.ParseFile(set, "", src, parser.SkipObjectResolution|parser.ParseComments)
 	if err != nil {
 		result.ParseError = err.Error()
 	}
 	if file == nil {
 		return result
 	}
-	for _, spec := range file.Imports {
-		path, err := strconv.Unquote(spec.Path.Value)
-		// The module path changed over time. Keep the internal/<package> boundary.
-		if _, pkg, ok := strings.Cut(path, "/internal/"); ok && err == nil {
-			result.Imports = append(result.Imports, "internal/"+strings.SplitN(pkg, "/", 2)[0])
-		}
-	}
+	internalImports, aliases := collectImportAliases(file)
+	result.Imports = internalImports
+	allowed := collectPerfAllowLines(file, set)
 	line := func(p token.Pos) int { return set.PositionFor(p, false).Line }
+
 	ast.Inspect(file, func(n ast.Node) bool {
 		var body *ast.BlockStmt
+		var results *ast.FieldList
 		var name, display string
 		switch f := n.(type) {
 		case *ast.FuncDecl:
-			body, name, display = f.Body, f.Name.Name, f.Name.Name
+			body, results, name, display = f.Body, f.Type.Results, f.Name.Name, f.Name.Name
 			if f.Recv != nil && len(f.Recv.List) > 0 {
 				recv := strings.TrimPrefix(types.ExprString(f.Recv.List[0].Type), "*")
 				display = recv + "." + name
 			}
 		case *ast.FuncLit:
-			body, name, display = f.Body, "func", "func@"+strconv.Itoa(line(f.Pos()))
+			body, results, name, display = f.Body, f.Type.Results, "func", "func@"+strconv.Itoa(line(f.Pos()))
 		default:
 			return true
 		}
-		if body == nil || line(body.End())-line(n.Pos())+1 < minFuncLines {
+		if body == nil {
 			return false
 		}
-		fn := function{Name: name, DisplayName: display, Line: line(n.Pos()), EndLine: line(body.End())}
-		ast.Inspect(body, func(stmt ast.Node) bool {
-			switch stmt.(type) {
-			case *ast.IfStmt, *ast.ForStmt, *ast.RangeStmt, *ast.CaseClause, *ast.SwitchStmt, *ast.TypeSwitchStmt:
-				fn.Branches++
-			}
-			return true
-		})
-		result.Functions = append(result.Functions, fn)
+		result.PerfIssues = append(result.PerfIssues, scanFuncPerf(n, body, results, aliases, allowed, line)...)
+		if line(body.End())-line(n.Pos())+1 >= minFuncLines {
+			fn := function{Name: name, DisplayName: display, Line: line(n.Pos()), EndLine: line(body.End())}
+			ast.Inspect(body, func(stmt ast.Node) bool {
+				switch stmt.(type) {
+				case *ast.IfStmt, *ast.ForStmt, *ast.RangeStmt, *ast.CaseClause, *ast.SwitchStmt, *ast.TypeSwitchStmt:
+					fn.Branches++
+				}
+				return true
+			})
+			result.Functions = append(result.Functions, fn)
+		}
 		return true
 	})
 	return result

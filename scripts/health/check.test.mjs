@@ -12,6 +12,10 @@ import {
   analyzeGoSources,
 } from "./analyzer.mjs";
 import {
+  evaluateBundleBudget,
+  measureEntryBundle,
+} from "./bundle_budget.mjs";
+import {
   DEFAULT_LIMITS,
   buildHotspotReport,
   buildInitialRatchet,
@@ -672,4 +676,112 @@ test("web module coupling gate separates healthy assembly/foundation edges from 
   assert.ok(tightened >= 2);
   assert.equal(next.limits.maxWebCouplingEdges, 0);
   assert.equal(next.limits.maxWebCycleNodes, 0);
+});
+
+test("Go AST performance gate catches loop anti-patterns, leaked tickers, import aliases, and respects perf:allow with reason", (t) => {
+  const repo = makeTempRepo({
+    "AGENTS.md": "# ok\n",
+    "internal/perfcase/bad.go": [
+      "package perfcase",
+      "import (",
+      '\t"context"',
+      '\t"database/sql"',
+      '\t"net/url"',
+      '\tex "os/exec"',
+      '\tre "regexp"',
+      '\ttm "time"',
+      ")",
+      "func Bad(ctx context.Context, db *sql.DB, items []string, u *url.URL) string {",
+      "\t_ = tm.NewTicker(tm.Second)",
+      "\tout := \"\"",
+      "\tfor _, it := range items {",
+      "\t\t_ = u.Query()", // 0-arg url.Query() must NOT trigger loop-sql-query
+      "\t\t_ = re.MustCompile(it)",
+      "\t\t_, _ = db.QueryContext(ctx, \"SELECT 1\")",
+      "\t\t_ = ex.Command(it)",
+      "\t\tout += it",
+      "\t}",
+      "\treturn out",
+      "}",
+      "func SafeFactory() *tm.Ticker { return tm.NewTicker(tm.Second) }",
+      "func SafeStopAndEarlyReturn(items []string, delta string) string {",
+      "\tt := tm.NewTicker(tm.Second)",
+      "\tdefer t.Stop()",
+      "\tvar acc string",
+      "\tfor _, it := range items {",
+      "\t\tif it == \"hit\" {",
+      "\t\t\tacc += delta",
+      "\t\t\treturn acc",
+      "\t\t}",
+      "\t}",
+      "\treturn acc",
+      "}",
+      "func SafeWithAllow(ctx context.Context, db *sql.DB, items []string) {",
+      "\tfor _, it := range items {",
+      "\t\t// perf:allow", // empty reason must NOT exempt
+      "\t\t_, _ = db.QueryRowContext(ctx, \"SELECT 1\"), it",
+      "\t}",
+      "\tfor _, it := range items {",
+      "\t\t// perf:allow chunked batch query",
+      "\t\t_, _ = db.QueryRowContext(ctx, \"SELECT 1\"), it",
+      "\t}",
+      "}",
+      "",
+    ].join("\n"),
+  });
+  t.after(repo.cleanup);
+
+  const scan = scanWorkspace(repo.dir, { files: repo.files });
+  const rules = scan.goPerfIssues.map((i) => i.rule).sort();
+  assert.deepEqual(rules, [
+    "loop-regexp-compile",
+    "loop-sql-query",
+    "loop-sql-query",
+    "loop-string-concat",
+    "loop-subprocess",
+    "ticker-no-stop",
+  ]);
+
+  const res = evaluateRatchet(scan, { limits: { maxGoLoopStringConcat: 0 } });
+  assert.equal(res.passed, false);
+  const vRules = new Set(res.violations.map((v) => v.rule));
+  assert.ok(vRules.has("go-perf:ticker-no-stop"));
+  assert.ok(vRules.has("go-perf:loop-regexp-compile"));
+  assert.ok(vRules.has("go-perf:loop-sql-query"));
+  assert.ok(vRules.has("go-perf:loop-subprocess"));
+  assert.ok(vRules.has("go-perf:loop-string-concat"));
+
+  // Tightening ratchet lowers maxGoLoopStringConcat when fixed
+  const badRatchet = buildInitialRatchet(scan, DEFAULT_LIMITS);
+  assert.equal(badRatchet.limits.maxGoLoopStringConcat, 1);
+  fs.writeFileSync(path.join(repo.dir, "internal/perfcase/bad.go"), "package perfcase\nfunc Clean() {}\n");
+  const cleanScan = scanWorkspace(repo.dir, { files: repo.files });
+  assert.equal(cleanScan.summary.goHardPerfIssues, 0);
+  assert.equal(cleanScan.summary.goLoopStringConcat, 0);
+  const { next, tightened } = computeRatcheted(cleanScan, badRatchet);
+  assert.ok(tightened >= 1);
+  assert.equal(next.limits.maxGoLoopStringConcat, 0);
+});
+
+test("entry bundle budget measures only index.html entry assets and blocks over-budget gzip growth", (t) => {
+  const repo = makeTempRepo({
+    "web/dist/index.html": [
+      "<!doctype html><html><head>",
+      '<script type="module" src="/assets/index-abc.js"></script>',
+      '<link rel="stylesheet" href="/assets/index-abc.css">',
+      "</head></html>",
+    ].join("\n"),
+    "web/dist/assets/index-abc.js": "console.log('entry');\n",
+    "web/dist/assets/index-abc.css": "body{color:#111}\n",
+    "web/dist/assets/lazy-huge.js": "x".repeat(200_000),
+  });
+  t.after(repo.cleanup);
+
+  const metrics = measureEntryBundle(path.join(repo.dir, "web/dist"));
+  assert.equal(metrics.entryFiles.length, 2, "lazy chunk not referenced by index.html must be ignored");
+  assert.equal(evaluateBundleBudget(metrics, { maxEntryJsGzipKB: 10, maxEntryCssGzipKB: 10 }).passed, true);
+
+  const over = evaluateBundleBudget(metrics, { maxEntryJsGzipKB: 0.001, maxEntryCssGzipKB: 10 });
+  assert.equal(over.passed, false);
+  assert.equal(over.violations.length, 1);
 });

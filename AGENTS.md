@@ -16,7 +16,7 @@
 - **CLI 优先接入 ACP + 真机闭环**：支持原生 ACP 的 CLI 一律优先接入共享 `ACPRunner`（`internal/runtime/acp.go`），不用 `--print`；仅 Claude 双向 `stream-json`、Codex `app-server` 等官方专有双向协议例外。凡改动 `internal/accounts` / `internal/runtime` 的凭证路径、环境变量或调用参数，须用本机真实 CLI 在隔离临时 `HOME` 下实测最小闭环，严禁只靠 mock。
 - **Windows 跨端兼容**：后台子进程一律用 `procutil.Command`/`CommandContext` 或 `procutil.HideWindow`；URL / `io/fs` 只用 `path` 不用 `filepath`；路径比较用 `procutil.SamePath`/`HasPathPrefix`/`PathKey`；`os.Symlink` 失败须回退复制；PowerShell 强制 UTF-8；前端禁硬编码裸 `⌘`。由 `TestWindowsCompat*`、`web/tests/windowsCompat.test.ts` 与 `make test` 硬拦。
 - **成员展示一律用头像**：前端展示、单选或多选团队成员统一复用 `<AgentAvatar />`，以透明度/角标/tooltip 区分状态，禁止纯文字胶囊或仅色点。
-- **流式与 SQLite 热路径预算**：SSE 仅在传输层短窗口合并 Flush（禁后端合并正文 delta 或改写 `streamRev`），Broker 满队须发 `resync` 拉齐快照；SQLite 流式进度刷盘禁触发 `messages_fts` 写入，流式热路径禁 $O(N^2)$ 全量字符串/rune 拷贝。
+- **流式与 SQLite 热路径预算**：SSE 仅在传输层短窗口合并 Flush（禁后端合并正文 delta 或改写 `streamRev`），Broker 满队须发 `resync` 拉齐快照；SQLite 流式进度刷盘禁触发 `messages_fts` 写入，流式热路径禁 $O(N^2)$ 全量字符串/rune 拷贝；新增高频读接口须保持 $O(1)$ 查询数与分页上限，新增前后端代码须过 `health-check` Go AST 性能红线、`perfGuard.test.ts` 与首屏体积预算（`bundle_budget.mjs`）。
 
 ## 底座架构决策（ADR 001–007）
 

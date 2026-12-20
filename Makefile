@@ -1,4 +1,4 @@
-.PHONY: test test-windows-compile test-windows build build-web install run dev desktop-macos install-desktop-macos desktop-windows desktop-linux release-local deploy-relay health-check health-hotspots health-ratchet health-report
+.PHONY: test test-web test-windows-compile test-windows build build-web install run dev desktop-macos install-desktop-macos desktop-windows desktop-linux release-local deploy-relay health-check health-hotspots health-ratchet health-report
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 APP_VERSION ?= $(shell echo "$(VERSION)" | grep -Eo '^[vV]?[0-9]+\.[0-9]+\.[0-9]+' | sed 's/^[vV]//' | grep . || echo 2.0.0)
@@ -16,9 +16,13 @@ CODESIGN_IDENTITY ?= $(CLOWDER_CODESIGN_IDENTITY)
 WIN_ARCH ?= amd64
 LINUX_ARCH ?= amd64
 
-test: health-check test-windows-compile
+test: health-check test-web test-windows-compile
+	node --test scripts/health/check.test.mjs
 	go vet ./cmd/clowder ./internal/...
 	go test -race ./...
+
+test-web:
+	cd web && pnpm typecheck && pnpm test
 
 test-windows-compile:
 	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build ./cmd/clowder ./cmd/clowder-desktop ./internal/...

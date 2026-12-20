@@ -15,9 +15,10 @@ import (
 )
 
 var (
-	ansiEscapeRe     = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
-	devinModelLineRe = regexp.MustCompile(`^\s{2,}(\S+)\s{2,}(.+?)(?:\s{2,}\[(.+)\])?\s*$`)
-	devinFamilyRe    = regexp.MustCompile(`^(.+?)\s*\(([^()]+)\)\s*$`)
+	ansiEscapeRe      = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
+	devinModelLineRe  = regexp.MustCompile(`^\s{2,}(\S+)\s{2,}(.+?)(?:\s{2,}\[(.+)\])?\s*$`)
+	devinFamilyRe     = regexp.MustCompile(`^(.+?)\s*\(([^()]+)\)\s*$`)
+	multiSpaceSplitRe = regexp.MustCompile(`\s{2,}`)
 )
 
 type codexModelPayload struct {
@@ -203,7 +204,7 @@ func parseAntigravityModelsOutput(raw string) (probedModelsResult, bool) {
 		if parts := strings.SplitN(line, "\t", 2); len(parts) == 2 {
 			id = strings.TrimSpace(parts[0])
 			label = strings.TrimSpace(parts[1])
-		} else if fields := regexp.MustCompile(`\s{2,}`).Split(line, 2); len(fields) == 2 {
+		} else if fields := multiSpaceSplitRe.Split(line, 2); len(fields) == 2 {
 			id = strings.TrimSpace(fields[0])
 			label = strings.TrimSpace(fields[1])
 		} else {
