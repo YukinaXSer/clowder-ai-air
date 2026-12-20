@@ -378,10 +378,19 @@ func (s *Store) searchTopics(ctx context.Context, terms []string, opts SearchOpt
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	for i := range hits {
-		projs, err := s.listTopicProjects(ctx, hits[i].TopicID)
-		if err == nil {
-			hits[i].Projects = projs
+	if len(hits) > 0 {
+		ids := make([]string, len(hits))
+		for i := range hits {
+			ids[i] = hits[i].TopicID
+		}
+		if projsByTopic, err := s.listProjectsForTopicIDs(ctx, ids); err == nil {
+			for i := range hits {
+				if projs := projsByTopic[hits[i].TopicID]; len(projs) > 0 {
+					hits[i].Projects = projs
+				} else {
+					hits[i].Projects = []Project{}
+				}
+			}
 		}
 	}
 	return hits, nil
@@ -577,17 +586,28 @@ func formatSearchSnippetSource(content, attRaw string) string {
 }
 
 func (s *Store) hydrateSearchHitProjects(ctx context.Context, hits []MessageSearchHit) {
-	projectCache := make(map[string][]Project)
+	if len(hits) == 0 {
+		return
+	}
+	seen := make(map[string]struct{}, len(hits))
+	ids := make([]string, 0, len(hits))
 	for i := range hits {
 		tid := hits[i].TopicID
-		projs, ok := projectCache[tid]
-		if !ok {
-			if p, err := s.listTopicProjects(ctx, tid); err == nil {
-				projs = p
-			}
-			projectCache[tid] = projs
+		if _, ok := seen[tid]; !ok {
+			seen[tid] = struct{}{}
+			ids = append(ids, tid)
 		}
-		hits[i].Projects = projs
+	}
+	projsByTopic, err := s.listProjectsForTopicIDs(ctx, ids)
+	if err != nil {
+		return
+	}
+	for i := range hits {
+		if projs := projsByTopic[hits[i].TopicID]; len(projs) > 0 {
+			hits[i].Projects = projs
+		} else {
+			hits[i].Projects = []Project{}
+		}
 	}
 }
 

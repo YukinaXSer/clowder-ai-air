@@ -8,7 +8,10 @@ import (
 	"time"
 )
 
-const maxEventFieldRunes = 16000
+const (
+	maxEventFieldRunes        = 16000
+	defaultWorkerTickInterval = 30 * time.Second
+)
 
 func sanitizeEvent(ev Event) Event {
 	ev.TopicID, ev.MessageID = strings.TrimSpace(ev.TopicID), strings.TrimSpace(ev.MessageID)
@@ -27,9 +30,12 @@ func sanitizeEvent(ev Event) Event {
 	}
 	return ev
 }
-func (s *Service) runWorker(ctx context.Context, done chan struct{}, st *Store, events <-chan Event, comp Completer, nowFn func() time.Time) {
+func (s *Service) runWorker(ctx context.Context, done chan struct{}, st *Store, events <-chan Event, comp Completer, nowFn func() time.Time, tickInterval time.Duration) {
 	defer close(done)
-	ticker := time.NewTicker(time.Second)
+	if tickInterval <= 0 {
+		tickInterval = defaultWorkerTickInterval
+	}
+	ticker := time.NewTicker(tickInterval)
 	defer ticker.Stop()
 	lastDream := nowFn()
 	for {

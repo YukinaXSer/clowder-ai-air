@@ -48,8 +48,12 @@ func compactMessagesForMobile(msgs []store.Message) []store.Message {
 
 func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
 	topicID := r.PathValue("id")
-	if _, err := s.store.GetTopic(r.Context(), topicID); errors.Is(err, store.ErrNotFound) {
-		writeErr(w, http.StatusNotFound, err)
+	if _, err := s.store.GetTopic(r.Context(), topicID); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeErr(w, http.StatusNotFound, err)
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
 	q := r.URL.Query()
@@ -66,28 +70,20 @@ func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
 	}
 	compact := q.Get("compact") == "1" || q.Get("compact") == "true"
 
-	msgs, err := s.store.ListMessages(r.Context(), topicID, afterSeq)
+	page, err := s.store.ListMessagesPage(r.Context(), topicID, store.MessagePageOptions{
+		AfterSeq:  afterSeq,
+		BeforeSeq: beforeSeq,
+		Limit:     limit,
+		ExcludeDM: compact,
+	})
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
+	msgs := page.Messages
 	s.engine.HydrateStreamingMessages(topicID, msgs)
 	if compact {
 		msgs = compactMessagesForMobile(msgs)
-	}
-	if beforeSeq > 0 {
-		filtered := make([]store.Message, 0, len(msgs))
-		for _, m := range msgs {
-			if m.Seq < beforeSeq {
-				filtered = append(filtered, m)
-			}
-		}
-		msgs = filtered
-	}
-	hasMore := false
-	if limit > 0 && len(msgs) > limit {
-		hasMore = true
-		msgs = msgs[len(msgs)-limit:]
 	}
 	var oldestSeq int64
 	if len(msgs) > 0 {
@@ -101,7 +97,7 @@ func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
 		"queue":             queueSnap,
 	}
 	if limit > 0 || beforeSeq > 0 || compact {
-		resp["hasMore"] = hasMore
+		resp["hasMore"] = page.HasMore
 		resp["oldestSeq"] = oldestSeq
 	}
 	writeJSON(w, http.StatusOK, resp)

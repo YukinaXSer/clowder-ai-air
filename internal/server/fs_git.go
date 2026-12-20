@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -38,13 +37,15 @@ type fsSearchHit struct {
 }
 
 type gitChangeFile struct {
-	Path      string `json:"path"`
-	RelPath   string `json:"relPath"`
-	Status    string `json:"status"` // M, A, D, R, U
-	Staged    bool   `json:"staged"`
-	Unstaged  bool   `json:"unstaged"`
-	Additions int    `json:"additions"`
-	Deletions int    `json:"deletions"`
+	Path       string `json:"path"`
+	RelPath    string `json:"relPath"`
+	OrigPath   string `json:"origPath,omitempty"`
+	Status     string `json:"status"` // M, A, D, R, C, U
+	Staged     bool   `json:"staged"`
+	Unstaged   bool   `json:"unstaged"`
+	Conflicted bool   `json:"conflicted,omitempty"`
+	Additions  int    `json:"additions"`
+	Deletions  int    `json:"deletions"`
 }
 
 type gitRepoStatus struct {
@@ -53,6 +54,9 @@ type gitRepoStatus struct {
 	ProjectPath string          `json:"projectPath"`
 	IsGitRepo   bool            `json:"isGitRepo"`
 	Branch      string          `json:"branch,omitempty"`
+	Upstream    string          `json:"upstream,omitempty"`
+	Ahead       int             `json:"ahead,omitempty"`
+	Behind      int             `json:"behind,omitempty"`
 	Files       []gitChangeFile `json:"files"`
 	Error       string          `json:"error,omitempty"`
 }
@@ -343,116 +347,6 @@ func (s *Server) handleTopicGitStatus(w http.ResponseWriter, r *http.Request) {
 		repos = append(repos, inspectGitRepoStatus(r.Context(), proj))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"repos": repos})
-}
-
-func runGit(ctx context.Context, dir string, args ...string) ([]byte, error) {
-	tctx, cancel := context.WithTimeout(ctx, gitCmdTimeout)
-	defer cancel()
-	fullArgs := append([]string{"-C", dir, "-c", "core.quotepath=false"}, args...)
-	cmd := procutil.CommandContext(tctx, "git", fullArgs...)
-	return cmd.Output()
-}
-
-func inspectGitRepoStatus(ctx context.Context, proj store.Project) gitRepoStatus {
-	res := gitRepoStatus{
-		ProjectID:   proj.ID,
-		ProjectName: proj.Name,
-		ProjectPath: proj.Path,
-		Files:       []gitChangeFile{},
-	}
-	if out, err := runGit(ctx, proj.Path, "rev-parse", "--is-inside-work-tree"); err != nil || strings.TrimSpace(string(out)) != "true" {
-		return res
-	}
-	res.IsGitRepo = true
-	if bOut, err := runGit(ctx, proj.Path, "symbolic-ref", "--short", "HEAD"); err == nil {
-		res.Branch = strings.TrimSpace(string(bOut))
-	} else if hOut, err2 := runGit(ctx, proj.Path, "rev-parse", "--short", "HEAD"); err2 == nil {
-		res.Branch = strings.TrimSpace(string(hOut))
-	}
-
-	porcelain, err := runGit(ctx, proj.Path, "status", "--porcelain=v1", "-uall")
-	if err != nil {
-		res.Error = "无法读取 Git 状态"
-		return res
-	}
-	stats := collectGitNumstats(ctx, proj.Path)
-	res.Files = parseGitPorcelainFiles(proj.Path, string(porcelain), stats)
-	return res
-}
-
-type gitNumstatPair struct{ add, del int }
-
-func collectGitNumstats(ctx context.Context, repoPath string) map[string]gitNumstatPair {
-	stats := map[string]gitNumstatPair{}
-	parse := func(out []byte) {
-		for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-			if line == "" {
-				continue
-			}
-			parts := strings.SplitN(line, "\t", 3)
-			if len(parts) != 3 {
-				continue
-			}
-			add, _ := strconv.Atoi(parts[0])
-			del, _ := strconv.Atoi(parts[1])
-			p := filepath.ToSlash(strings.TrimSpace(parts[2]))
-			cur := stats[p]
-			cur.add += add
-			cur.del += del
-			stats[p] = cur
-		}
-	}
-	if out, err := runGit(ctx, repoPath, "diff", "--numstat"); err == nil {
-		parse(out)
-	}
-	if out, err := runGit(ctx, repoPath, "diff", "--cached", "--numstat"); err == nil {
-		parse(out)
-	}
-	return stats
-}
-
-func parseGitPorcelainFiles(repoPath, porcelain string, stats map[string]gitNumstatPair) []gitChangeFile {
-	files := []gitChangeFile{}
-	for _, rawLine := range strings.Split(porcelain, "\n") {
-		if len(rawLine) < 4 {
-			continue
-		}
-		x, y := rawLine[0], rawLine[1]
-		rel := strings.TrimSpace(rawLine[3:])
-		if idx := strings.Index(rel, " -> "); idx >= 0 && (x == 'R' || x == 'C' || y == 'R' || y == 'C') {
-			rel = rel[idx+4:]
-		}
-		relSlash := filepath.ToSlash(strings.Trim(rel, `"`))
-		if relSlash == "" {
-			continue
-		}
-		status := "M"
-		staged := x != ' ' && x != '?'
-		unstaged := y != ' ' && y != '?'
-		switch {
-		case x == '?' && y == '?':
-			status, unstaged = "U", true
-		case x == 'D' || y == 'D':
-			status = "D"
-		case x == 'R' || y == 'R':
-			status = "R"
-		case x == 'A' || y == 'A':
-			status = "A"
-		}
-		st := stats[relSlash]
-		fullPath := filepath.Join(repoPath, filepath.FromSlash(relSlash))
-		if status == "U" && st.add == 0 {
-			st.add = countSmallTextLines(fullPath)
-		}
-		files = append(files, gitChangeFile{
-			Path: fullPath, RelPath: relSlash, Status: status,
-			Staged: staged, Unstaged: unstaged, Additions: st.add, Deletions: st.del,
-		})
-	}
-	sort.Slice(files, func(i, j int) bool {
-		return strings.ToLower(files[i].RelPath) < strings.ToLower(files[j].RelPath)
-	})
-	return files
 }
 
 func countSmallTextLines(path string) int {

@@ -63,6 +63,8 @@ CREATE TABLE IF NOT EXISTS topics (
 	last_activity_at TEXT NOT NULL DEFAULT ''
 );
 
+CREATE INDEX IF NOT EXISTS idx_topics_archived_status ON topics(archived_at, status);
+
 CREATE TABLE IF NOT EXISTS topic_projects (
 	topic_id TEXT NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
 	project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,

@@ -142,7 +142,7 @@ func TestAutoExtractionDreamRollbackAndFence(t *testing.T) {
 		lastAgent, lastUser, lastSystem = agentID, user, system
 		return `{"summary":"整理摘要","facts":[{"text":"项目使用独立 memory.db","kind":"fact"},{"text":"api key: ` + leak + `"}]}`, nil
 	}
-	svc := openSvc(t, dir, WithNotifier(func(ch chan<- Event) { events = ch }), WithCompleter(comp), WithNow(func() time.Time { return time.UnixMilli(nowMs.Load()) }))
+	svc := openSvc(t, dir, WithNotifier(func(ch chan<- Event) { events = ch }), WithCompleter(comp), WithNow(func() time.Time { return time.UnixMilli(nowMs.Load()) }), withTickInterval(50*time.Millisecond))
 	lst := func(q string) []ItemView {
 		l, _ := svc.ListItems(ctx, q, ScopeProject)
 		return l
@@ -201,9 +201,11 @@ func TestAutoExtractionDreamRollbackAndFence(t *testing.T) {
 	_, err = svc.SetConfig(ctx, Config{DreamEnabled: true, DreamIntervalMinutes: 1, AgentID: "agent-a"})
 	must(t, err == nil && svc.WorkerRunning(), "dream worker %v", err)
 	time.Sleep(100 * time.Millisecond)
-	nowMs.Add((2 * time.Minute).Milliseconds())
+	// Advance clock slightly so new entries have updated > lastDreamAt without tripping the 1m auto-dream interval yet.
+	nowMs.Add((10 * time.Second).Milliseconds())
 	save(t, svc, actor, Input{Text: "自动整理 alpha 词条", Scope: ScopeProject})
 	save(t, svc, actor, Input{Text: "自动整理 alpha词条", Scope: ScopeProject})
+	nowMs.Add((2 * time.Minute).Milliseconds())
 	waitFor(t, func() bool { return len(lst("alpha")) == 1 })
 	must(t, len(lst("alpha")) == 1, "auto dream %+v", lst("alpha"))
 }
@@ -512,4 +514,37 @@ func TestSummarySubscription(t *testing.T) {
 			t.Fatal("missing fresh turn")
 		}
 	}
+}
+
+func TestWorkerIdlePollBudgetAndPromptShutdown(t *testing.T) {
+	must(t, defaultWorkerTickInterval >= 30*time.Second && defaultWorkerTickInterval <= 60*time.Second,
+		"defaultWorkerTickInterval=%v must stay in [30s, 60s]", defaultWorkerTickInterval)
+
+	var nowCalls atomic.Int32
+	svc, err := NewService(t.TempDir(), WithNow(func() time.Time {
+		nowCalls.Add(1)
+		return time.Now()
+	}))
+	must(t, err == nil, "NewService: %v", err)
+
+	_, err = svc.SetConfig(context.Background(), Config{
+		DreamEnabled:         true,
+		DreamIntervalMinutes: 60,
+		AgentID:              "agent-a",
+	})
+	must(t, err == nil && svc.WorkerRunning(), "enable dream worker: %v", err)
+
+	// Wait briefly for worker goroutine to enter its select loop, then verify zero idle polls
+	// over a 350ms window (old 1s/aggressive polling would burn queries continuously).
+	time.Sleep(50 * time.Millisecond)
+	baseline := nowCalls.Load()
+	time.Sleep(350 * time.Millisecond)
+	delta := nowCalls.Load() - baseline
+	must(t, delta == 0, "worker polled %d times during 350ms idle window with default %v interval", delta, defaultWorkerTickInterval)
+
+	// Closing must wake ctx.Done() promptly without waiting for the 30-60s ticker.
+	start := time.Now()
+	must(t, svc.Close() == nil, "close service")
+	elapsed := time.Since(start)
+	must(t, !svc.WorkerRunning() && elapsed < 500*time.Millisecond, "slow shutdown: running=%v elapsed=%v", svc.WorkerRunning(), elapsed)
 }

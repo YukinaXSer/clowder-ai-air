@@ -116,6 +116,17 @@ func (s *Store) ListTopics(ctx context.Context) ([]Topic, error) {
 	return s.listTopicsQuery(ctx, `WHERE t.archived_at = ''`, topicActiveOrderClause)
 }
 
+// ListAttentionTopics returns active (non-archived) topics that need user attention
+// (`needs_reply` or `error`), using an indexed filter so inbox refreshes do not scan
+// all topics or full-table message history.
+func (s *Store) ListAttentionTopics(ctx context.Context) ([]Topic, error) {
+	return s.listTopicsQuery(
+		ctx,
+		`WHERE t.archived_at = '' AND t.status IN ('needs_reply', 'error')`,
+		topicActiveOrderClause,
+	)
+}
+
 func (s *Store) ListArchivedTopics(ctx context.Context) ([]Topic, error) {
 	return s.listTopicsQuery(ctx, `WHERE t.archived_at != ''`, `ORDER BY t.archived_at DESC, t.updated_at DESC`)
 }
@@ -149,20 +160,39 @@ func (s *Store) listTopicsQuery(ctx context.Context, whereClause, orderClause st
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-
-	participantsByTopic, err := s.listAllTopicMessageAgents(ctx)
-	if err != nil {
+	if err := s.hydrateTopicsMeta(ctx, topics); err != nil {
 		return nil, err
 	}
+	return topics, nil
+}
+
+const topicBatchQueryChunkSize = 500
+
+func (s *Store) hydrateTopicsMeta(ctx context.Context, topics []Topic) error {
+	if len(topics) == 0 {
+		return nil
+	}
+	topicIDs := make([]string, len(topics))
 	for i := range topics {
-		projs, err := s.listTopicProjects(ctx, topics[i].ID)
-		if err != nil {
-			return nil, err
+		topicIDs[i] = topics[i].ID
+	}
+	projectsByTopic, err := s.listProjectsForTopicIDs(ctx, topicIDs)
+	if err != nil {
+		return err
+	}
+	participantsByTopic, err := s.listTopicMessageAgentsByIDs(ctx, topicIDs)
+	if err != nil {
+		return err
+	}
+	for i := range topics {
+		if projs := projectsByTopic[topics[i].ID]; len(projs) > 0 {
+			topics[i].Projects = projs
+		} else {
+			topics[i].Projects = []Project{}
 		}
-		topics[i].Projects = projs
 		topics[i].ParticipantAgentIDs = mergeTopicParticipantIDs(topics[i], participantsByTopic[topics[i].ID])
 	}
-	return topics, nil
+	return nil
 }
 
 func (s *Store) GetTopic(ctx context.Context, id string) (Topic, error) {
@@ -187,26 +217,83 @@ func (s *Store) GetTopic(ctx context.Context, id string) (Topic, error) {
 	return t, nil
 }
 
-func (s *Store) listAllTopicMessageAgents(ctx context.Context) (map[string][]string, error) {
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT topic_id, agent_id
-		FROM messages
-		WHERE sender_type = 'agent' AND agent_id != ''
-		GROUP BY topic_id, agent_id
-		ORDER BY topic_id ASC, MIN(seq) ASC`)
-	if err != nil {
-		return nil, err
+func (s *Store) listTopicMessageAgentsByIDs(ctx context.Context, topicIDs []string) (map[string][]string, error) {
+	out := make(map[string][]string, len(topicIDs))
+	if len(topicIDs) == 0 {
+		return out, nil
 	}
-	defer rows.Close()
-	out := make(map[string][]string)
-	for rows.Next() {
-		var topicID, agentID string
-		if err := rows.Scan(&topicID, &agentID); err != nil {
+	for start := 0; start < len(topicIDs); start += topicBatchQueryChunkSize {
+		end := min(start+topicBatchQueryChunkSize, len(topicIDs))
+		chunk := topicIDs[start:end]
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			args[i] = id
+		}
+		rows, err := s.db.QueryContext(ctx, `
+			SELECT topic_id, agent_id
+			FROM messages
+			WHERE topic_id IN (`+placeholders(len(chunk))+`)
+			  AND sender_type = 'agent' AND agent_id != ''
+			GROUP BY topic_id, agent_id
+			ORDER BY topic_id ASC, MIN(seq) ASC`, args...)
+		if err != nil {
 			return nil, err
 		}
-		out[topicID] = append(out[topicID], agentID)
+		for rows.Next() {
+			var topicID, agentID string
+			if err := rows.Scan(&topicID, &agentID); err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			out[topicID] = append(out[topicID], agentID)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		_ = rows.Close()
 	}
-	return out, rows.Err()
+	return out, nil
+}
+
+func (s *Store) listProjectsForTopicIDs(ctx context.Context, topicIDs []string) (map[string][]Project, error) {
+	out := make(map[string][]Project, len(topicIDs))
+	if len(topicIDs) == 0 {
+		return out, nil
+	}
+	for start := 0; start < len(topicIDs); start += topicBatchQueryChunkSize {
+		end := min(start+topicBatchQueryChunkSize, len(topicIDs))
+		chunk := topicIDs[start:end]
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			args[i] = id
+		}
+		rows, err := s.db.QueryContext(ctx, `
+			SELECT tp.topic_id, p.id, p.name, p.path, p.created_at, p.topic_groups_json
+			FROM topic_projects tp
+			JOIN projects p ON p.id = tp.project_id
+			WHERE tp.topic_id IN (`+placeholders(len(chunk))+`)
+			ORDER BY tp.topic_id ASC, tp.position ASC, tp.added_at ASC, p.name ASC`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var topicID, createdRaw string
+			var p Project
+			if err := rows.Scan(&topicID, &p.ID, &p.Name, &p.Path, &createdRaw, groupList{&p.TopicGroups}); err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			p.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdRaw)
+			out[topicID] = append(out[topicID], p)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		_ = rows.Close()
+	}
+	return out, nil
 }
 
 func (s *Store) listTopicMessageAgents(ctx context.Context, topicID string) ([]string, error) {

@@ -66,19 +66,10 @@ func (s *Server) handleGetInbox(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	topics, err := s.store.ListTopics(ctx)
+	attention, err := s.store.ListAttentionTopics(ctx)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
-	}
-	attention := make([]store.Topic, 0)
-	for _, tp := range topics {
-		if tp.Archived {
-			continue
-		}
-		if tp.Status == store.TopicNeedsReply || tp.Status == store.TopicError {
-			attention = append(attention, tp)
-		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"pendingApprovals": pending,

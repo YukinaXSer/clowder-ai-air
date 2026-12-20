@@ -32,6 +32,7 @@ var columnMigrationStatements = []string{
 	`ALTER TABLE topics ADD COLUMN manual_unread INTEGER NOT NULL DEFAULT 0`,
 	`ALTER TABLE topics ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0`,
 	`ALTER TABLE topics ADD COLUMN archived_at TEXT NOT NULL DEFAULT ''`,
+	`CREATE INDEX IF NOT EXISTS idx_topics_archived_status ON topics(archived_at, status)`,
 	`ALTER TABLE topics ADD COLUMN last_activity_at TEXT NOT NULL DEFAULT ''`,
 	`UPDATE topics
 		SET last_activity_at = COALESCE(

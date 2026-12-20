@@ -16,23 +16,25 @@ type Option func(*Service)
 func WithCompleter(c Completer) Option           { return func(s *Service) { s.comp = c } }
 func WithNotifier(set func(chan<- Event)) Option { return func(s *Service) { s.notify = set } }
 func WithNow(fn func() time.Time) Option         { return func(s *Service) { s.nowFn = fn } }
+func withTickInterval(d time.Duration) Option    { return func(s *Service) { s.tickInterval = d } }
 
 type Service struct {
 	*Store
-	mu       sync.Mutex
-	openErr  error
-	closed   bool
-	closeErr error
-	cfg      Config
-	comp     Completer
-	notify   func(chan<- Event)
-	nowFn    func() time.Time
-	cancel   context.CancelFunc
-	done     chan struct{}
+	mu           sync.Mutex
+	openErr      error
+	closed       bool
+	closeErr     error
+	cfg          Config
+	comp         Completer
+	notify       func(chan<- Event)
+	nowFn        func() time.Time
+	tickInterval time.Duration
+	cancel       context.CancelFunc
+	done         chan struct{}
 }
 
 func NewService(dir string, opts ...Option) (*Service, error) {
-	s := &Service{cfg: DefaultConfig(), nowFn: time.Now}
+	s := &Service{cfg: DefaultConfig(), nowFn: time.Now, tickInterval: defaultWorkerTickInterval}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(s)
@@ -40,6 +42,9 @@ func NewService(dir string, opts ...Option) (*Service, error) {
 	}
 	if s.nowFn == nil {
 		s.nowFn = time.Now
+	}
+	if s.tickInterval <= 0 {
+		s.tickInterval = defaultWorkerTickInterval
 	}
 	st, err := openStore(strings.TrimSpace(dir))
 	if err != nil {
@@ -71,7 +76,7 @@ func (s *Service) startWorkerLocked() {
 		events = make(chan Event, 64)
 		s.notify(events)
 	}
-	go s.runWorker(ctx, s.done, s.Store, events, s.comp, s.nowFn)
+	go s.runWorker(ctx, s.done, s.Store, events, s.comp, s.nowFn, s.tickInterval)
 }
 func (s *Service) stopWorkerLocked() {
 	if s.cancel == nil {

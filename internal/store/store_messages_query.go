@@ -25,6 +25,20 @@ type RecentCrossTopicMessage struct {
 
 const publicMessageEffectiveTSExpr = `COALESCE(NULLIF(m.updated_at, ''), m.created_at)`
 
+// MessagePageOptions configures SQL-level pagination and channel filtering for topic messages.
+type MessagePageOptions struct {
+	AfterSeq  int64
+	BeforeSeq int64
+	Limit     int
+	ExcludeDM bool
+}
+
+// MessagePage holds a chronological (seq ASC) page of messages and whether older matching rows exist.
+type MessagePage struct {
+	Messages []Message
+	HasMore  bool
+}
+
 func (s *Store) ListMessages(ctx context.Context, topicID string, afterSeq int64) ([]Message, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+s.messageSelectSQL()+` FROM messages WHERE topic_id = ? AND seq > ? ORDER BY seq ASC`, topicID, afterSeq)
 	if err != nil {
@@ -41,6 +55,64 @@ func (s *Store) ListMessages(ctx context.Context, topicID string, afterSeq int64
 		out = append(out, m)
 	}
 	return out, rows.Err()
+}
+
+// ListMessagesPage queries a topic's messages with SQL-level channel filtering and DESC LIMIT N+1 pagination.
+// Channel/DM filtering is applied in SQL BEFORE LIMIT so filtered rows never shrink the page or skew HasMore.
+// When opts.Limit <= 0, all matching messages are returned in ascending seq order with HasMore=false.
+func (s *Store) ListMessagesPage(ctx context.Context, topicID string, opts MessagePageOptions) (MessagePage, error) {
+	where := []string{"topic_id = ?"}
+	args := []any{topicID}
+	if opts.AfterSeq > 0 {
+		where = append(where, "seq > ?")
+		args = append(args, opts.AfterSeq)
+	}
+	if opts.BeforeSeq > 0 {
+		where = append(where, "seq < ?")
+		args = append(args, opts.BeforeSeq)
+	}
+	if opts.ExcludeDM {
+		where = append(where, "channel != ?")
+		args = append(args, string(ChannelDM))
+	}
+
+	query := `SELECT ` + s.messageSelectSQL() + ` FROM messages WHERE ` + strings.Join(where, " AND ")
+	if opts.Limit > 0 {
+		query += ` ORDER BY seq DESC LIMIT ?`
+		args = append(args, int64(opts.Limit)+1)
+	} else {
+		query += ` ORDER BY seq ASC`
+	}
+
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return MessagePage{}, err
+	}
+	defer rows.Close()
+
+	out := []Message{}
+	for rows.Next() {
+		m, err := scanMessage(rows)
+		if err != nil {
+			return MessagePage{}, err
+		}
+		out = append(out, m)
+	}
+	if err := rows.Err(); err != nil {
+		return MessagePage{}, err
+	}
+
+	hasMore := false
+	if opts.Limit > 0 {
+		if len(out) > opts.Limit {
+			hasMore = true
+			out = out[:opts.Limit]
+		}
+		for l, r := 0, len(out)-1; l < r; l, r = l+1, r-1 {
+			out[l], out[r] = out[r], out[l]
+		}
+	}
+	return MessagePage{Messages: out, HasMore: hasMore}, nil
 }
 
 // ListRecentMessages returns up to `limit` latest messages of a topic in ascending seq order.
