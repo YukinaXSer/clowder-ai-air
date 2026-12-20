@@ -215,3 +215,119 @@ export function computeTooltipPosition(
 
   return { x, y, placement };
 }
+
+function isAnchorHiddenByStyle(anchor: Element): boolean {
+  if (typeof window === "undefined" || typeof window.getComputedStyle !== "function") {
+    return false;
+  }
+  try {
+    const cs = window.getComputedStyle(anchor);
+    return cs.visibility === "hidden" || cs.display === "none";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Updates tooltip CSS variables only when coordinates actually change, avoiding
+ * redundant style invalidations during stationary hover or unrelated DOM mutations.
+ */
+export function repositionTooltipElement(
+  tipEl: HTMLElement | null,
+  anchor: Element | null,
+): boolean {
+  if (!tipEl || !anchor || !anchor.isConnected) return false;
+  if (isAnchorHiddenByStyle(anchor)) return false;
+  const anchorRect = anchor.getBoundingClientRect();
+  if (anchorRect.width === 0 && anchorRect.height === 0) return false;
+  const tipRect = tipEl.getBoundingClientRect();
+  if (tipRect.width === 0 && tipRect.height === 0) return false;
+  const pos = computeTooltipPosition(
+    {
+      top: anchorRect.top,
+      left: anchorRect.left,
+      width: anchorRect.width,
+      height: anchorRect.height,
+      bottom: anchorRect.bottom,
+    },
+    { width: tipRect.width, height: tipRect.height },
+    { width: window.innerWidth, height: window.innerHeight },
+  );
+  const nextX = `${pos.x}px`;
+  const nextY = `${pos.y}px`;
+  if (tipEl.style.getPropertyValue("--tip-x") !== nextX) {
+    tipEl.style.setProperty("--tip-x", nextX);
+  }
+  if (tipEl.style.getPropertyValue("--tip-y") !== nextY) {
+    tipEl.style.setProperty("--tip-y", nextY);
+  }
+  return true;
+}
+
+function observeAnchorAncestorAttributes(mo: MutationObserver, anchor: Element): void {
+  const attrOpts: MutationObserverInit = {
+    attributes: true,
+    attributeFilter: ["style", "class", "hidden"],
+  };
+  let cur: Element | null = anchor;
+  while (cur) {
+    mo.observe(cur, attrOpts);
+    if (typeof document !== "undefined" && cur === document.body) break;
+    cur = cur.parentElement;
+  }
+}
+
+/**
+ * Observes a visible tooltip's anchor via ResizeObserver + targeted MutationObserver and schedules
+ * at most one non-recursive animation frame on actual layout/DOM/style changes (zero idle rAF).
+ */
+export function observeVisibleTooltipAnchor(
+  tipEl: HTMLElement | null,
+  anchor: Element | null,
+  onInvalidAnchor: () => void,
+): () => void {
+  if (!anchor) return () => {};
+  let rafId = 0;
+  let disposed = false;
+
+  const syncNow = () => {
+    rafId = 0;
+    if (disposed) return;
+    if (!repositionTooltipElement(tipEl, anchor)) {
+      onInvalidAnchor();
+    }
+  };
+
+  const scheduleSync = () => {
+    if (disposed || rafId !== 0) return;
+    rafId = window.requestAnimationFrame(syncNow);
+  };
+
+  const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(scheduleSync) : null;
+  ro?.observe(anchor);
+  if (tipEl) ro?.observe(tipEl);
+
+  const body = typeof document !== "undefined" ? document.body : null;
+  const mo =
+    typeof MutationObserver !== "undefined"
+      ? new MutationObserver(() => {
+          if (disposed) return;
+          if (!anchor.isConnected) {
+            onInvalidAnchor();
+            return;
+          }
+          scheduleSync();
+        })
+      : null;
+  if (mo) {
+    if (body) mo.observe(body, { childList: true, subtree: true });
+    observeAnchorAncestorAttributes(mo, anchor);
+  }
+
+  return () => {
+    disposed = true;
+    if (rafId !== 0) window.cancelAnimationFrame(rafId);
+    ro?.disconnect();
+    mo?.disconnect();
+  };
+}

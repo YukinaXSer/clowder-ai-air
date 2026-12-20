@@ -23,6 +23,7 @@ import { markdownUrlTransform, rehypeNormalizeLocalFileHrefs } from "../../lib/f
 import { useI18n } from "../../lib/i18n";
 import type { LightboxImageItem } from "../../lib/topicImages";
 import { extractReferencedTopicIdsFromText } from "../../lib/topicLink";
+import { resolveStreamingMarkdownThrottleMs } from "../../lib/topicStreamBatcher";
 import { useUIStyle } from "../../lib/uiStyle";
 import { useFileActions } from "../FileContextMenu";
 import type { OpenWork } from "../MessageWorkCard";
@@ -305,13 +306,117 @@ function useMarkdownRenderContext({
   const ctxRef = useRef<MarkdownRenderContext>(currentCtx);
   ctxRef.current = currentCtx;
 
-  return useMemo(
+  const renderContextToken = useMemo(
+    () => ({}),
+    [
+      topicId,
+      basePath,
+      streaming,
+      disableMentions,
+      resolvedLocale,
+      mentionAliasTable,
+      worksBySlug,
+      topicLinkCtx.topicTitles,
+      topicLinkCtx.loopTitles,
+    ],
+  );
+
+  const components = useMemo(
     () => ({
       closed: createMarkdownComponents(ctxRef, false),
       unclosed: createMarkdownComponents(ctxRef, true),
     }),
     [resolvedLocale],
   );
+
+  return { components, renderContextToken };
+}
+
+const MemoizedMarkdownSegment = memo(function MarkdownSegment({
+  text,
+  components,
+  renderContextToken: _renderContextToken,
+}: {
+  text: string;
+  components: Components;
+  renderContextToken: object;
+}) {
+  return (
+    <ReactMarkdown
+      remarkPlugins={REMARK_PLUGINS}
+      rehypePlugins={REHYPE_PLUGINS}
+      urlTransform={markdownUrlTransform}
+      components={components}
+    >
+      {text}
+    </ReactMarkdown>
+  );
+});
+
+function useThrottledStreamingContent(content: string, streaming: boolean): string {
+  // `null` means pass-through mode so short or completed replies never trigger a duplicate render.
+  const [throttledContent, setThrottledContent] = useState<string | null>(null);
+  const latestRef = useRef(content);
+  const renderedRef = useRef(content);
+  const lastCommitAtRef = useRef(0);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  latestRef.current = content;
+
+  const delayMs = streaming ? resolveStreamingMarkdownThrottleMs(content.length) : 0;
+  const passThrough = !streaming || delayMs === 0 || renderedRef.current.length === 0;
+  const activeContent = passThrough ? content : (throttledContent ?? renderedRef.current);
+
+  if (passThrough) {
+    renderedRef.current = content;
+  }
+
+  useEffect(() => {
+    if (passThrough) {
+      if (timerRef.current !== null) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+      lastCommitAtRef.current = performance.now();
+      setThrottledContent((prev) => (prev === null ? null : null));
+      return;
+    }
+
+    if (content === renderedRef.current) return;
+
+    const elapsed = performance.now() - lastCommitAtRef.current;
+    if (elapsed >= delayMs) {
+      if (timerRef.current !== null) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+      renderedRef.current = content;
+      lastCommitAtRef.current = performance.now();
+      setThrottledContent((prev) => (prev === content ? prev : content));
+      return;
+    }
+
+    if (timerRef.current === null) {
+      timerRef.current = setTimeout(() => {
+        timerRef.current = null;
+        const latest = latestRef.current;
+        renderedRef.current = latest;
+        lastCommitAtRef.current = performance.now();
+        setThrottledContent((prev) => (prev === latest ? prev : latest));
+      }, Math.max(1, Math.ceil(delayMs - elapsed)));
+    }
+  }, [content, delayMs, passThrough]);
+
+  useEffect(
+    () => () => {
+      if (timerRef.current !== null) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+    },
+    [],
+  );
+
+  return activeContent;
 }
 
 function MarkdownContentInner(props: MarkdownContentProps) {
@@ -327,9 +432,14 @@ function MarkdownContentInner(props: MarkdownContentProps) {
   } = props;
   const [lightboxImg, setLightboxImg] = useState<LightboxImageItem | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
-  const preprocessed = useMemo(() => preprocessMarkdown(content, streaming), [content, streaming]);
-  const components = useMarkdownRenderContext({
+  const renderContent = useThrottledStreamingContent(content, streaming);
+  const preprocessed = useMemo(
+    () => preprocessMarkdown(renderContent, streaming),
+    [renderContent, streaming],
+  );
+  const { components, renderContextToken } = useMarkdownRenderContext({
     ...props,
+    content: renderContent,
     streaming,
     disableMentions,
     setLightboxImg,
@@ -358,15 +468,12 @@ function MarkdownContentInner(props: MarkdownContentProps) {
           );
         }
         return (
-          <ReactMarkdown
+          <MemoizedMarkdownSegment
             key={`md-${idx}`}
-            remarkPlugins={REMARK_PLUGINS}
-            rehypePlugins={REHYPE_PLUGINS}
-            urlTransform={markdownUrlTransform}
+            text={seg.text}
             components={seg.unclosedFence ? components.unclosed : components.closed}
-          >
-            {seg.text}
-          </ReactMarkdown>
+            renderContextToken={renderContextToken}
+          />
         );
       })}
 

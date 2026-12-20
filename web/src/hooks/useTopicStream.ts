@@ -20,6 +20,10 @@ import {
   reconcileTopicMessagesSnapshot,
   type TopicStreamEvent,
 } from "../lib/topicStream";
+import {
+  createTopicStreamBatcher,
+  type StreamAgentTouch,
+} from "../lib/topicStreamBatcher";
 import { VIEW_CACHE_KEYS, deleteCached, getCached, setCached } from "../lib/viewCache";
 
 const EMPTY_MESSAGES: Message[] = [];
@@ -113,6 +117,53 @@ function applyAgentStatusChange(
   return { topicId, agents: nextAgents, states: nextStates };
 }
 
+function applyBatchedTopicStreamFlush(params: {
+  topicId: string;
+  topicCacheKey: string;
+  isCancelled: () => boolean;
+  setTopicMessages: React.Dispatch<React.SetStateAction<TopicMessagesState>>;
+  setTopicActive: React.Dispatch<React.SetStateAction<TopicActiveState>>;
+  events: TopicStreamEvent[];
+  touches: StreamAgentTouch[];
+}) {
+  const { topicId, topicCacheKey, isCancelled, setTopicMessages, setTopicActive, events, touches } =
+    params;
+  if (isCancelled()) return;
+  if (events.length > 0) {
+    setTopicMessages((prev) => {
+      if (prev.topicId !== topicId) return prev;
+      let nextItems = prev.items;
+      for (const ev of events) {
+        nextItems = applyTopicStreamEvent(nextItems, ev);
+      }
+      if (nextItems === prev.items) return prev;
+      if (prev.loaded) {
+        const prevCached = getCached<CachedTopicData>(topicCacheKey);
+        setCached(
+          topicCacheKey,
+          {
+            items: nextItems,
+            activeAgents: prevCached?.activeAgents ?? [],
+            activeAgentStates: prevCached?.activeAgentStates,
+          },
+          { bucketPrefix: VIEW_CACHE_KEYS.topicMessagesPrefix, maxBucketEntries: 12 },
+        );
+      }
+      return { ...prev, items: nextItems };
+    });
+  }
+  if (touches.length > 0) {
+    setTopicActive((prev) => {
+      if (prev.topicId !== topicId) return prev;
+      let nextStates = prev.states;
+      for (const t of touches) {
+        nextStates = touchActiveAgentEvent(nextStates, t.agentId, t.timestamp, t.messageId);
+      }
+      return nextStates === prev.states ? prev : { ...prev, states: nextStates };
+    });
+  }
+}
+
 function createTopicStreamController(params: {
   topicId: string;
   topicCacheKey: string;
@@ -130,15 +181,28 @@ function createTopicStreamController(params: {
   let syncToken = 0;
   let activeSync: { token: number; events: TopicStreamEvent[] } | null = { token: 0, events: [] };
 
+  const batcher = createTopicStreamBatcher({
+    onFlush: (events, touches) =>
+      applyBatchedTopicStreamFlush({
+        topicId, topicCacheKey, isCancelled, setTopicMessages, setTopicActive, events, touches,
+      }),
+  });
+
   const syncMessagesSnapshot = async (): Promise<boolean> => {
+    batcher.flush();
     const token = ++syncToken;
     const priorEvents = activeSync && activeSync.token === 0 ? activeSync.events : [];
     activeSync = { token, events: priorEvents };
     try {
       const msgRes = await api.listMessages(topicId);
-      if (isCancelled() || activeTopicIdRef.current !== topicId) return false;
+      if (isCancelled() || activeTopicIdRef.current !== topicId || token !== syncToken) {
+        return false;
+      }
       const buffered = activeSync && activeSync.token === token ? activeSync.events : [];
-      if (activeSync && activeSync.token === token) activeSync = null;
+      if (activeSync && activeSync.token === token) {
+        activeSync = null;
+        batcher.clearPending();
+      }
       const items = reconcileTopicMessagesSnapshot(msgRes.messages, buffered);
       const nextStates = msgRes.activeAgentStates ?? {};
       setCached(
@@ -168,24 +232,12 @@ function createTopicStreamController(params: {
     }
   };
 
-  const dispatchStreamEvent = (ev: TopicStreamEvent) => {
+  const dispatchStreamEvent = (ev: TopicStreamEvent, touch?: StreamAgentTouch) => {
     if (activeSync) activeSync.events.push(ev);
-    setTopicMessages((prev) => {
-      if (prev.topicId !== topicId) return prev;
-      const nextItems = applyTopicStreamEvent(prev.items, ev);
-      if (prev.loaded) {
-        const prevCached = getCached<CachedTopicData>(topicCacheKey);
-        setCached(
-          topicCacheKey,
-          { items: nextItems, activeAgents: prevCached?.activeAgents ?? [], activeAgentStates: prevCached?.activeAgentStates },
-          { bucketPrefix: VIEW_CACHE_KEYS.topicMessagesPrefix, maxBucketEntries: 12 },
-        );
-      }
-      return { ...prev, items: nextItems };
-    });
+    batcher.enqueue(ev, touch);
   };
 
-  return { syncMessagesSnapshot, dispatchStreamEvent };
+  return { syncMessagesSnapshot, dispatchStreamEvent, disposeStream: () => batcher.dispose() };
 }
 
 interface TopicEventHandlersParams {
@@ -195,7 +247,7 @@ interface TopicEventHandlersParams {
   fallbackTimer: number;
   fetchAndMarkRead: () => void;
   syncMessagesSnapshot: () => Promise<boolean>;
-  dispatchStreamEvent: (ev: TopicStreamEvent) => void;
+  dispatchStreamEvent: (ev: TopicStreamEvent, touch?: StreamAgentTouch) => void;
   creatingNewTopicRef: React.RefObject<boolean>;
   promptedAuthMsgIdsRef: React.RefObject<Set<string>>;
   fsTreeListenerRef: React.RefObject<((listing: TreeListing) => void) | null>;
@@ -274,16 +326,8 @@ function buildTopicEventHandlers(
   const {
     topicId, isCancelled, fallbackTimer, fetchAndMarkRead, syncMessagesSnapshot,
     dispatchStreamEvent, creatingNewTopicRef, markReadIfVisible, refreshTopics,
-    scheduleWorktreeRefresh, setTopicActive, setFsReconnectTick,
+    scheduleWorktreeRefresh, setFsReconnectTick,
   } = params;
-
-  const touchAgent = (agentId: string, timestamp: string | undefined, messageId: string) => {
-    setTopicActive((prev) => {
-      if (prev.topicId !== topicId) return prev;
-      const nextStates = touchActiveAgentEvent(prev.states, agentId, timestamp, messageId);
-      return nextStates === prev.states ? prev : { ...prev, states: nextStates };
-    });
-  };
 
   return {
     onReady: () => {
@@ -304,17 +348,23 @@ function buildTopicEventHandlers(
       void refreshTopics();
     },
     onDelta: (d) => {
-      dispatchStreamEvent({ type: "delta", delta: d });
-      touchAgent(d.agentId, d.timestamp, d.messageId);
+      dispatchStreamEvent(
+        { type: "delta", delta: d },
+        { agentId: d.agentId, timestamp: d.timestamp, messageId: d.messageId },
+      );
     },
     onToolEvent: (d) => {
-      dispatchStreamEvent({ type: "tool_event", data: d });
-      touchAgent(d.agentId, d.event.timestamp, d.messageId);
+      dispatchStreamEvent(
+        { type: "tool_event", data: d },
+        { agentId: d.agentId, timestamp: d.event.timestamp, messageId: d.messageId },
+      );
       if (d.event.type === "tool_use") scheduleWorktreeRefresh(topicId);
     },
     onToolProgress: (d) => {
-      dispatchStreamEvent({ type: "tool_progress", data: d });
-      touchAgent(d.agentId, d.timestamp, d.messageId);
+      dispatchStreamEvent(
+        { type: "tool_progress", data: d },
+        { agentId: d.agentId, timestamp: d.timestamp, messageId: d.messageId },
+      );
     },
     onMessageWorksUpdated: ({ messageId, workRefs }) =>
       dispatchStreamEvent({ type: "message_works_updated", data: { messageId, workRefs } }),
@@ -466,7 +516,7 @@ export function useTopicStream(options: UseTopicStreamOptions) {
       setTopicMessages, setTopicActive, setTopicQueue,
     });
 
-    const { syncMessagesSnapshot, dispatchStreamEvent } = createTopicStreamController({
+    const { syncMessagesSnapshot, dispatchStreamEvent, disposeStream } = createTopicStreamController({
       topicId, topicCacheKey, isCancelled: () => cancelled, activeTopicIdRef,
       setTopicMessages, setTopicActive, setTopicQueue, setTopicApprovals,
     });
@@ -495,6 +545,7 @@ export function useTopicStream(options: UseTopicStreamOptions) {
     return () => {
       cancelled = true;
       window.clearTimeout(fallbackTimer);
+      disposeStream();
       unsub();
     };
   }, [

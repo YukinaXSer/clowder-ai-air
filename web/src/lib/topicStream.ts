@@ -54,13 +54,20 @@ function isEmptyStreaming(m: Message): boolean {
   );
 }
 
+function compareTimelineMessages(a: Message, b: Message): number {
+  const aWait = isEmptyStreaming(a) ? 1 : 0;
+  const bWait = isEmptyStreaming(b) ? 1 : 0;
+  if (aWait !== bWait) return aWait - bWait;
+  return a.seq - b.seq;
+}
+
 export function sortTimelineMessages(list: Message[]): Message[] {
-  return [...list].sort((a, b) => {
-    const aWait = isEmptyStreaming(a) ? 1 : 0;
-    const bWait = isEmptyStreaming(b) ? 1 : 0;
-    if (aWait !== bWait) return aWait - bWait;
-    return a.seq - b.seq;
-  });
+  for (let i = 1; i < list.length; i += 1) {
+    if (compareTimelineMessages(list[i - 1], list[i]) > 0) {
+      return [...list].sort(compareTimelineMessages);
+    }
+  }
+  return list;
 }
 
 function applyDeltaEvent(

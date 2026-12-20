@@ -295,12 +295,25 @@ function MessageInfo({ className, children }: { className: string; children: Rea
     const timeline = wrap?.closest(".timeline");
     if (!open || !wrap || !pop || !timeline) return;
     const position = () => {
+      // Read all layout geometry before mutating styles to avoid forced synchronous reflow on scroll.
       const bounds = timeline.getBoundingClientRect();
       const anchor = wrap.getBoundingClientRect();
-      pop.style.maxWidth = Math.max(120, Math.min(380, bounds.width - 40)) + "px";
-      const left = Math.max(bounds.left + 20, Math.min(anchor.left, bounds.right - 20 - pop.offsetWidth));
-      pop.style.left = left - anchor.left + "px";
-      pop.classList.toggle("is-below", anchor.top - bounds.top < pop.offsetHeight + 10);
+      const popWidth = pop.offsetWidth;
+      const popHeight = pop.offsetHeight;
+
+      const maxWidthPx = Math.max(120, Math.min(380, bounds.width - 40));
+      const nextMaxWidth = maxWidthPx + "px";
+      const effectivePopWidth = Math.min(popWidth, maxWidthPx);
+      const left = Math.max(
+        bounds.left + 20,
+        Math.min(anchor.left, bounds.right - 20 - effectivePopWidth),
+      );
+      const nextLeft = left - anchor.left + "px";
+      const nextBelow = anchor.top - bounds.top < popHeight + 10;
+
+      if (pop.style.maxWidth !== nextMaxWidth) pop.style.maxWidth = nextMaxWidth;
+      if (pop.style.left !== nextLeft) pop.style.left = nextLeft;
+      pop.classList.toggle("is-below", nextBelow);
     };
     position();
     const observer = new ResizeObserver(position);

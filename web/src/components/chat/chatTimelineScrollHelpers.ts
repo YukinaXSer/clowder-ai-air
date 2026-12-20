@@ -1,8 +1,8 @@
 import type { Dispatch, MutableRefObject, SetStateAction } from "react";
-import type { Message } from "../../lib/api";
-import type { TopicScrollSnapshot } from "../../lib/scrollMemory";
-import { collectTimelineWorkRefs } from "../../lib/works";
-import type { TimelineItem } from "../ChatTimelineRow";
+import type { Message } from "../../lib/api.ts";
+import type { TopicScrollSnapshot } from "../../lib/scrollMemory.ts";
+import { collectTimelineWorkRefs } from "../../lib/works.ts";
+import type { TimelineItem } from "../ChatTimelineRow.tsx";
 
 export const BOTTOM_PIN_THRESHOLD = 48;
 export const JUMP_BTN_THRESHOLD = 160;
@@ -73,14 +73,36 @@ export function captureTimelineSnapshot(
   }
   let anchorId: string | undefined;
   let anchorOffset: number | undefined;
-  if (inner) {
+  if (inner && inner.children.length > 0) {
     const containerTop = el.getBoundingClientRect().top;
-    for (let i = 0; i < inner.children.length; i += 1) {
-      const child = inner.children[i] as HTMLElement;
+    const threshold = containerTop + 4;
+    const children = inner.children;
+    let lo = 0;
+    let hi = children.length;
+    let matchedIdx = -1;
+    let matchedTop = 0;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      const rect = (children[mid] as HTMLElement).getBoundingClientRect();
+      if (rect.bottom > threshold) {
+        matchedIdx = mid;
+        matchedTop = rect.top;
+        hi = mid;
+      } else {
+        lo = mid + 1;
+      }
+    }
+    for (let i = lo; i < children.length; i += 1) {
+      const child = children[i] as HTMLElement;
       const id = child.dataset.scrollAnchor;
       if (!id) continue;
+      if (i === matchedIdx) {
+        anchorId = id;
+        anchorOffset = Math.round(matchedTop - containerTop);
+        break;
+      }
       const rect = child.getBoundingClientRect();
-      if (rect.bottom > containerTop + 4) {
+      if (rect.bottom > threshold) {
         anchorId = id;
         anchorOffset = Math.round(rect.top - containerTop);
         break;

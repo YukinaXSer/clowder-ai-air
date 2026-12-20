@@ -4,14 +4,14 @@ import { FileText, Film, Globe, Music } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { workVersionRawUrl, type Agent, type Work } from "../lib/api";
 import { useI18n } from "../lib/i18n";
-import { computeHtmlThumbLayout } from "../lib/workThumbScale";
+import { computeHtmlThumbLayout, observeHtmlThumbVisibility } from "../lib/workThumbScale";
 import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
 import { RelayImage, useRelayMediaUrl } from "./RelayImage";
 import { formatRelativeWorkTime, formatWorkSize } from "./WorkPreviewSurface";
 
 const AUDIO_WAVE_HEIGHTS = [16, 30, 42, 22, 38, 28, 18, 36, 44, 26, 20, 34, 24, 14];
 
-/** Lazy scaled static preview for HTML works — mounts iframe only when scrolled into view. */
+/** Lazy scaled preview for HTML works — mounts iframe near viewport and unmounts off-screen. */
 function LazyHtmlThumb({ src, title }: { src: string; title: string }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const [visible, setVisible] = useState(false);
@@ -21,23 +21,11 @@ function LazyHtmlThumb({ src, title }: { src: string; title: string }) {
 
   useEffect(() => {
     const el = hostRef.current;
-    if (!el || visible) return;
-    if (typeof IntersectionObserver === "undefined") {
-      setVisible(true);
-      return;
-    }
-    const obs = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((e) => e.isIntersecting)) {
-          setVisible(true);
-          obs.disconnect();
-        }
-      },
-      { rootMargin: "120px" },
-    );
-    obs.observe(el);
-    return () => obs.disconnect();
-  }, [visible]);
+    if (!el) return;
+    return observeHtmlThumbVisibility(el, (nextVisible) => {
+      setVisible((prev) => (prev === nextVisible ? prev : nextVisible));
+    });
+  }, []);
 
   useLayoutEffect(() => {
     const el = hostRef.current;

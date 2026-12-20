@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   api,
   subscribeGlobalEvents,
@@ -10,6 +10,10 @@ import {
 } from "../lib/api";
 import { useI18n } from "../lib/i18n";
 import { selectedGroupTopics } from "../lib/sidebarView";
+import {
+  createSuggestTaskRefreshController,
+  type SuggestTaskRefreshController,
+} from "../lib/smartGroups";
 import type { SmartContext } from "./SmartGroups";
 import {
   TopicGroupActionsButton,
@@ -23,33 +27,55 @@ import {
 } from "./TopicGroupsViews";
 import "./TopicGroups.css";
 
+function applySuggestTaskState(
+  prev: Record<string, SuggestTask>,
+  id: string,
+  v?: SuggestTask,
+): Record<string, SuggestTask> {
+  const next = { ...prev };
+  if (!v || v.status === "canceled" || v.status === "idle") delete next[id];
+  else next[id] = v;
+  return next;
+}
+
 function useSuggestTaskTracker(onError: (msg: string) => void) {
   const [smart, setSmart] = useState<Project>();
   const [tasks, setTasks] = useState<Record<string, SuggestTask>>({});
-  const versions = useRef(new Map<string, number>()).current;
-
-  function advance(id: string) {
-    const n = (versions.get(id) ?? 0) + 1;
-    versions.set(id, n);
-    return n;
+  const controllerRef = useRef<SuggestTaskRefreshController<SuggestTask> | null>(null);
+  if (controllerRef.current === null) {
+    controllerRef.current = createSuggestTaskRefreshController(
+      (id) => api.getSuggestGroupsStatus(id),
+      (id, v) => setTasks((prev) => applySuggestTaskState(prev, id, v)),
+    );
   }
+  const controller = controllerRef.current;
 
-  function update(id: string, v?: SuggestTask) {
-    advance(id);
-    setTasks((prev) => {
-      const next = { ...prev };
-      if (!v || v.status === "canceled" || v.status === "idle") delete next[id];
-      else next[id] = v;
-      return next;
+  useEffect(() => {
+    controller.activate();
+    const off = subscribeGlobalEvents({
+      onSuggestUpdated: (v) => {
+        void controller.refresh(v.projectId).catch(() => {});
+      },
     });
-  }
+    return () => {
+      off();
+      controller.dispose();
+    };
+  }, [controller]);
+
+  const advance = useCallback((id: string) => controller.markMutation(id), [controller]);
+
+  const update = useCallback(
+    (id: string, v?: SuggestTask) => {
+      controller.markMutation(id);
+      setTasks((prev) => applySuggestTaskState(prev, id, v));
+    },
+    [controller],
+  );
 
   async function openSmart(project: Project) {
-    const id = project.id;
-    const n = advance(id);
     try {
-      const v = await api.getSuggestGroupsStatus(id);
-      if (versions.get(id) === n) update(id, v);
+      await controller.refresh(project.id);
       setSmart(project);
     } catch (e) {
       onError(String(e));
@@ -61,29 +87,9 @@ function useSuggestTaskTracker(onError: (msg: string) => void) {
     .join(",");
 
   useEffect(() => {
-    let live = true;
-    function refresh(id: string) {
-      const n = advance(id);
-      api
-        .getSuggestGroupsStatus(id)
-        .then((v) => {
-          if (live && versions.get(id) === n) update(id, v);
-        })
-        .catch(() => {
-          /* reconnect on the next event or poll */
-        });
-    }
-    const off = subscribeGlobalEvents({
-      onSuggestUpdated: (v) => refresh(v.projectId),
-    });
-    if (active) active.split(",").forEach(refresh);
-    const timer = active ? setInterval(() => active.split(",").forEach(refresh), 3000) : undefined;
-    return () => {
-      live = false;
-      off();
-      clearInterval(timer);
-    };
-  }, [active]);
+    const ids = active ? active.split(",") : [];
+    controller.syncPolling(ids, 3000);
+  }, [active, controller]);
 
   return { smart, setSmart, tasks, advance, update, openSmart };
 }

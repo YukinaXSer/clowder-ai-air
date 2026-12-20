@@ -5,8 +5,9 @@ import {
   TOOLTIP_COOLDOWN_MS,
   TOOLTIP_SHOW_DELAY_MS,
   TOOLTIP_WARM_DELAY_MS,
-  computeTooltipPosition,
+  observeVisibleTooltipAnchor,
   parseTooltipContent,
+  repositionTooltipElement,
   shouldInterceptTooltipElement,
 } from "../lib/tooltip";
 import "./GlobalTooltip.css";
@@ -14,6 +15,7 @@ import "./GlobalTooltip.css";
 interface ActiveTooltipState {
   text: string;
   visible: boolean;
+  anchor: Element | null;
 }
 
 function renderTooltipKbd(kbd: string) {
@@ -80,28 +82,6 @@ function findTooltipTarget(
   return null;
 }
 
-function repositionTooltipElement(tipEl: HTMLDivElement | null, anchor: Element | null): boolean {
-  if (!tipEl || !anchor || !anchor.isConnected) return false;
-  const anchorRect = anchor.getBoundingClientRect();
-  if (anchorRect.width === 0 && anchorRect.height === 0) return false;
-  const tipRect = tipEl.getBoundingClientRect();
-  if (tipRect.width === 0 && tipRect.height === 0) return false;
-  const pos = computeTooltipPosition(
-    {
-      top: anchorRect.top,
-      left: anchorRect.left,
-      width: anchorRect.width,
-      height: anchorRect.height,
-      bottom: anchorRect.bottom,
-    },
-    { width: tipRect.width, height: tipRect.height },
-    { width: window.innerWidth, height: window.innerHeight },
-  );
-  tipEl.style.setProperty("--tip-x", `${pos.x}px`);
-  tipEl.style.setProperty("--tip-y", `${pos.y}px`);
-  return true;
-}
-
 function createTooltipTimers(refs: TooltipControllerRefs) {
   return {
     clearShowTimer: () => {
@@ -148,7 +128,7 @@ function observeActiveTitleAttr(
     }
     stashedTitles.set(el, next);
     el.setAttribute("title", "");
-    if (refs.visibleRef.current) setTipState({ text: next, visible: true });
+    if (refs.visibleRef.current) setTipState({ text: next, visible: true, anchor: el });
   });
   obs.observe(el, { attributes: true, attributeFilter: ["title"] });
   refs.observerRef.current = obs;
@@ -166,7 +146,9 @@ function createTooltipLifecycle(
     disconnectObserver();
     restoreNativeTitle(refs.activeElRef.current, stashedTitles);
     refs.activeElRef.current = null;
-    setTipState((prev) => (prev.visible ? { ...prev, visible: false } : prev));
+    setTipState((prev) =>
+      prev.visible || prev.anchor ? { ...prev, visible: false, anchor: null } : prev,
+    );
     clearCoolTimer();
     if (immediateCooldown) {
       refs.isWarmRef.current = false;
@@ -187,7 +169,7 @@ function createTooltipLifecycle(
     }
     clearCoolTimer();
     refs.isWarmRef.current = true;
-    setTipState({ text, visible: true });
+    setTipState({ text, visible: true, anchor: el });
   };
 
   const activateTarget = (target: Element, instant: boolean) => {
@@ -223,7 +205,9 @@ function createTooltipLifecycle(
     clearShowTimer();
     clearCoolTimer();
     refs.isWarmRef.current = false;
-    setTipState((prev) => (prev.visible ? { ...prev, visible: false } : prev));
+    setTipState((prev) =>
+      prev.visible || prev.anchor ? { ...prev, visible: false, anchor: null } : prev,
+    );
   };
 
   const cleanup = () => {
@@ -325,6 +309,7 @@ export function GlobalTooltip() {
   const [tipState, setTipState] = useState<ActiveTooltipState>({
     text: "",
     visible: false,
+    anchor: null,
   });
 
   const tipRef = useRef<HTMLDivElement | null>(null);
@@ -344,8 +329,8 @@ export function GlobalTooltip() {
 
   useLayoutEffect(() => {
     if (!tipState.visible || !parsed.main) return;
-    repositionTooltipElement(tipRef.current, activeElRef.current);
-  }, [tipState.visible, tipState.text, parsed.main]);
+    repositionTooltipElement(tipRef.current, tipState.anchor ?? activeElRef.current);
+  }, [tipState.visible, tipState.text, tipState.anchor, parsed.main]);
 
   useEffect(
     () =>
@@ -364,24 +349,22 @@ export function GlobalTooltip() {
     [],
   );
 
-  // Guard while visible: hide immediately if anchor unmounts or becomes hidden (e.g. archiving a row).
+  // Guard while visible: react only to DOM/layout changes instead of running a continuous rAF loop.
   useEffect(() => {
     if (!tipState.visible) return;
-    let rafId = 0;
-    const tick = () => {
-      const ok = repositionTooltipElement(tipRef.current, activeElRef.current);
-      if (!ok) {
-        restoreNativeTitle(activeElRef.current, stashedTitlesRef.current);
+    const anchor = tipState.anchor ?? activeElRef.current;
+    return observeVisibleTooltipAnchor(tipRef.current, anchor, () => {
+      // Only clear activeElRef if we have not already switched to a different warm target.
+      if (activeElRef.current === anchor) {
+        restoreNativeTitle(anchor, stashedTitlesRef.current);
         activeElRef.current = null;
         isWarmRef.current = false;
-        setTipState((prev) => (prev.visible ? { ...prev, visible: false } : prev));
-        return;
       }
-      rafId = window.requestAnimationFrame(tick);
-    };
-    rafId = window.requestAnimationFrame(tick);
-    return () => window.cancelAnimationFrame(rafId);
-  }, [tipState.visible]);
+      setTipState((prev) =>
+        prev.anchor === anchor ? { ...prev, visible: false, anchor: null } : prev,
+      );
+    });
+  }, [tipState.visible, tipState.anchor]);
 
   const show = tipState.visible && parsed.main.length > 0;
 
