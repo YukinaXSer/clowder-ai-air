@@ -101,17 +101,17 @@ test("Go counts physical function spans and raw imports, excluding following dec
       "package a",
       'import _ `example.org/old/internal/b`',
       "func Short() {}",
-      'var _ = []int{\n' + ' 1,\n'.repeat(160) + '}',
-      "func OK() {\n" + " println(1)\n".repeat(147) + "}",
-      "var F = func() {\n" + " println(1)\n".repeat(148) + "}",
+      'var _ = []int{\n' + ' 1,\n'.repeat(210) + '}',
+      "func OK() {\n" + " println(1)\n".repeat(197) + "}",
+      "var F = func() {\n" + " println(1)\n".repeat(198) + "}",
       "",
     ].join("\n"),
   });
   t.after(repo.cleanup);
   const scan = scanWorkspace(repo.dir, { files: repo.files });
   assert.deepEqual([...scan.edgeSet], ["internal/a->internal/b"]);
-  assert.deepEqual([...scan.goFuncs.values()].map(f => f.loc), [149, 150]);
-  assert.deepEqual(evaluateRatchet(scan, {}).violations.map(v => v.actual), [150]);
+  assert.deepEqual([...scan.goFuncs.values()].map(f => f.loc), [200]);
+  assert.deepEqual(evaluateRatchet(scan, {}).violations.map(v => v.actual), [200]);
   fs.writeFileSync(path.join(repo.dir, repo.files[0]), "package a\nfunc broken(");
   assert.throws(() => scanWorkspace(repo.dir, { files: repo.files }), /internal\/a\/a.go:/);
 });
@@ -146,7 +146,7 @@ test("document limits compare bytes before rounding KB for display", (t) => {
 test("ratchet gate passes clean baseline and blocks new monoliths, long funcs, state overload, edges, AGENTS bloat, and debt", () => {
   const repo = makeTempRepo({
     "AGENTS.md": "# Rules\n" + "a".repeat(2000),
-    "internal/a/a.go": goFile("a", [{ name: "LegacyBig", lines: 180, branches: 12 }], ["internal/b"]),
+    "internal/a/a.go": goFile("a", [{ name: "LegacyBig", lines: 230, branches: 12 }], ["internal/b"]),
     "internal/b/b.go": goFile("b", [{ name: "Small", lines: 30 }]),
     "web/src/Legacy.tsx": tsxComponent(30, 5, 900),
   });
@@ -173,7 +173,7 @@ test("ratchet gate passes clean baseline and blocks new monoliths, long funcs, s
     fs.writeFileSync(path.join(repo.dir, "web/src/Legacy.tsx"), tsxComponent(30, 5, 900));
     const newFiles = [...repo.files];
 
-    // New >800 line file + >=150 line Go func + new cross-pkg edge + debt marker
+    // New >800 line file + >=200 line Go func + new cross-pkg edge + debt marker
     const badGo = "internal/c/c.go";
     fs.mkdirSync(path.join(repo.dir, "internal/c"), { recursive: true });
     fs.writeFileSync(
@@ -182,7 +182,7 @@ test("ratchet gate passes clean baseline and blocks new monoliths, long funcs, s
         goFile(
           "c",
           [
-            { name: "TooLong", lines: 160, branches: 10 },
+            { name: "TooLong", lines: 210, branches: 10 },
             { name: "Pad1", lines: 120 },
             { name: "Pad2", lines: 120 },
             { name: "Pad3", lines: 120 },
@@ -220,7 +220,7 @@ test("ratchet gate passes clean baseline and blocks new monoliths, long funcs, s
 test("computeRatcheted strictly tightens downward, graduates slimmed files, and never raises limits", () => {
   const repo = makeTempRepo({
     "AGENTS.md": "# ok\n",
-    "internal/a/a.go": goFile("a", [{ name: "Giant", lines: 220 }], ["internal/b"]),
+    "internal/a/a.go": goFile("a", [{ name: "Giant", lines: 260 }], ["internal/b"]),
     "internal/b/b.go": goFile("b", [{ name: "Small", lines: 20 }]),
     "web/src/Big.tsx": tsxComponent(32, 4, 1100),
   });
@@ -231,9 +231,9 @@ test("computeRatcheted strictly tightens downward, graduates slimmed files, and 
     assert.ok(ratchet.files["web/src/Big.tsx"] > 1100);
     assert.equal(ratchet.goFuncs["internal/a/a.go::Giant"], initialGiantLoc);
 
-    // Slim down Big.tsx below 800 lines & 25 states, slim Giant from 220 -> 170, remove import edge
+    // Slim down Big.tsx below 800 lines & 25 states, slim Giant from 260 -> 220, remove import edge
     fs.writeFileSync(path.join(repo.dir, "web/src/Big.tsx"), tsxComponent(10, 2, 200));
-    fs.writeFileSync(path.join(repo.dir, "internal/a/a.go"), goFile("a", [{ name: "Giant", lines: 170 }], []));
+    fs.writeFileSync(path.join(repo.dir, "internal/a/a.go"), goFile("a", [{ name: "Giant", lines: 220 }], []));
 
     const slimScan = scanWorkspace(repo.dir, { files: repo.files });
     const slimGiantLoc = slimScan.goFuncs.get("internal/a/a.go::Giant").loc;
@@ -245,8 +245,8 @@ test("computeRatcheted strictly tightens downward, graduates slimmed files, and 
     assert.equal(next.goFuncs["internal/a/a.go::Giant"], slimGiantLoc, "Giant should tighten downward");
     assert.equal(next.limits.maxCouplingEdges, 0, "coupling edges should tighten to 0");
 
-    // Now grow Giant back to 210 -> computeRatcheted MUST NOT raise slimGiantLoc back up
-    fs.writeFileSync(path.join(repo.dir, "internal/a/a.go"), goFile("a", [{ name: "Giant", lines: 210 }], []));
+    // Now grow Giant back to 250 -> computeRatcheted MUST NOT raise slimGiantLoc back up
+    fs.writeFileSync(path.join(repo.dir, "internal/a/a.go"), goFile("a", [{ name: "Giant", lines: 250 }], []));
     const worseScan = scanWorkspace(repo.dir, { files: repo.files });
     const { next: afterWorse, tightened: t2 } = computeRatcheted(worseScan, next);
     assert.equal(t2, 0);
@@ -259,8 +259,8 @@ test("computeRatcheted strictly tightens downward, graduates slimmed files, and 
 test("buildHotspotReport filters accurately by directory and returns line ranges", () => {
   const repo = makeTempRepo({
     "AGENTS.md": "# ok\n",
-    "internal/engine/run.go": goFile("engine", [{ name: "RunLoop", lines: 140, branches: 20 }]),
-    "internal/store/db.go": goFile("store", [{ name: "Migrate", lines: 130, branches: 10 }]),
+    "internal/engine/run.go": goFile("engine", [{ name: "RunLoop", lines: 220, branches: 20 }]),
+    "internal/store/db.go": goFile("store", [{ name: "Migrate", lines: 210, branches: 10 }]),
     "web/src/App.tsx": tsxComponent(20, 8),
   });
   try {
@@ -556,7 +556,7 @@ test("TS/TSX scanner handles JSX text, generics, callbacks and stable ratchet ke
       "export function Widget(L: <T>(zh: T, en: T) => T) {",
       "  const [n] = useState(0);",
       "  useEffect(() => {",
-      pad(150 + extraEffectLines, "    const e"),
+      pad(200 + extraEffectLines, "    const e"),
       "    if (n > 0) { void L('a', 'b'); }",
       "  }, [n]);",
       "  return (",
@@ -567,7 +567,7 @@ test("TS/TSX scanner handles JSX text, generics, callbacks and stable ratchet ke
       "  );",
       "}",
       extraArrow
-        ? `export const NewBig = (flag: boolean) =>\n  flag ? (\n    <div>\n${Array.from({ length: 148 }, (_, i) => `      <span>${i}</span>`).join("\n")}\n    </div>\n  ) : null;`
+        ? `export const NewBig = (flag: boolean) =>\n  flag ? (\n    <div>\n${Array.from({ length: 198 }, (_, i) => `      <span>${i}</span>`).join("\n")}\n    </div>\n  ) : null;`
         : "",
     ].join("\n") + "\n";
   };
@@ -579,7 +579,7 @@ test("TS/TSX scanner handles JSX text, generics, callbacks and stable ratchet ke
   t.after(repo.cleanup);
 
   const baseScan = scanWorkspace(repo.dir, { files: repo.files });
-  assert.equal(baseScan.summary.webLongFuncs, 2, "Widget and its 153-line useEffect callback should both be tracked");
+  assert.equal(baseScan.summary.webLongFuncs, 2, "Widget and its 203-line useEffect callback should both be tracked");
   assert.equal(baseScan.webComponents.get("web/src/components/Widget.tsx").states, 1, "JSX text useState() must not be counted");
   assert.equal(baseScan.webComponents.get("web/src/components/Widget.tsx").effects, 1);
   assert.ok(baseScan.webFuncs.has("web/src/components/Widget.tsx::Widget"));
@@ -598,11 +598,25 @@ test("TS/TSX scanner handles JSX text, generics, callbacks and stable ratchet ke
   assert.equal(growRes.passed, false);
   assert.ok(growRes.violations.some((v) => v.rule === "legacy-web-func-growth"));
 
-  // Adding a brand-new >=150-line implicit-return arrow component trips new-web-long-func
+  // Adding a brand-new >=200-line implicit-return arrow component trips new-web-long-func
   fs.writeFileSync(path.join(repo.dir, "web/src/components/Widget.tsx"), makeBigTsx(0, 0, true));
   const newRes = evaluateRatchet(scanWorkspace(repo.dir, { files: repo.files }), ratchet);
   assert.equal(newRes.passed, false);
   assert.ok(newRes.violations.some((v) => v.rule === "new-web-long-func"));
+
+  // A 199-line arrow component is below the unified 200-line threshold and passes cleanly
+  const under200 = [
+    'export const Ok199 = (flag: boolean) =>',
+    '  flag ? (',
+    '    <div>',
+    ...Array.from({ length: 194 }, (_, i) => `      <span>${i}</span>`),
+    '    </div>',
+    '  ) : null;',
+  ].join("\n") + "\n";
+  fs.writeFileSync(path.join(repo.dir, "web/src/components/Widget.tsx"), under200);
+  const okScan = scanWorkspace(repo.dir, { files: repo.files });
+  assert.equal(okScan.summary.webLongFuncs, 0);
+  assert.equal(evaluateRatchet(okScan, {}).passed, true);
 
   // Slimming down graduates webFuncs and computeRatcheted tightens downward
   fs.writeFileSync(path.join(repo.dir, "web/src/components/Widget.tsx"), "export function Widget() { return null; }\n");

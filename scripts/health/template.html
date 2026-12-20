@@ -1127,9 +1127,9 @@ const COMPLEXITY_FACTORS = [
   {
     key: "longFuncs",
     short: "超长函数",
-    name: "全仓超长函数数（≥100 行）",
+    name: "全仓超长函数数（≥200 行）",
     color: "#bd3b1a",
-    desc: "单作用域 ≥100 行的 Go 与前端 TS/TSX 业务函数总数，越长越消耗模型状态推演预算（基线 80）",
+    desc: "单作用域 ≥200 行的 Go 与前端 TS/TSX 业务函数总数，越长越消耗模型状态推演预算（基线 80）",
     threshold: 80,
     thresholdLabel: "80 个基线",
     higherIsWorse: true,

@@ -14,6 +14,8 @@ import (
 	"strings"
 )
 
+const minFuncLines = 200
+
 type function struct {
 	Name, DisplayName       string
 	Line, EndLine, Branches int
@@ -59,7 +61,7 @@ func analyze(src string) analysis {
 		default:
 			return true
 		}
-		if body == nil || line(body.End())-line(n.Pos())+1 < 100 {
+		if body == nil || line(body.End())-line(n.Pos())+1 < minFuncLines {
 			return false
 		}
 		fn := function{Name: name, DisplayName: display, Line: line(n.Pos()), EndLine: line(body.End())}

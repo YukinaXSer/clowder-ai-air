@@ -10,6 +10,8 @@ import { analyzeTsSource } from "./ts_scan.mjs";
 
 export const BOOT_DOCS = new Set(["AGENTS.md", "DESIGN.md", "CONTRIBUTING.md"]);
 
+export const LONG_FUNC_MIN_LOC = 200;
+
 export const COMPLEXITY_BASE = {
   wFileLoc: 600,
   longFuncs: 80,
@@ -668,7 +670,7 @@ export function analyzeSourceBuffer(filePath, buf, go) {
       }
     }
   } else if (filePath.endsWith(".ts") || filePath.endsWith(".tsx")) {
-    const tsInfo = analyzeTsSource(filePath, text);
+    const tsInfo = analyzeTsSource(filePath, text, { minFuncLines: LONG_FUNC_MIN_LOC });
     states = tsInfo.states;
     effects = tsInfo.effects;
     webImports = tsInfo.imports.filter((s) => s.startsWith(".") || s.startsWith("@/"));

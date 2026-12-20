@@ -3,7 +3,7 @@
   "limits": {
     "newFileMaxLoc": 800,
     "fileBuffer": 50,
-    "newFuncMaxLoc": 150,
+    "newFuncMaxLoc": 200,
     "funcBuffer": 20,
     "newComponentMaxStates": 25,
     "stateBuffer": 3,

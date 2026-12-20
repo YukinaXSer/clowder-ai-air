@@ -6,7 +6,7 @@
  * - Size & Test shield: LOC (Go/Web biz & test), test count, real CI test durations
  * - System Complexity (AI Cognitive Load):
  *     1) Weighted mean file LOC = sum(L^2)/sum(L) (baseline 600 LOC)
- *     2) Go + Web (TS/TSX) long functions >= 100 LOC (baseline 80)
+ *     2) Go + Web (TS/TSX) long functions >= 200 LOC (baseline 80)
  *     3) Go internal/* + Web web/src/* net cross-module coupling edges (excluding composition roots & shared foundations, baseline 16)
  *     4) Boot context docs AGENTS.md + DESIGN.md + CONTRIBUTING.md KB (baseline 24 KB)
  *   Combined via geometric mean -> dimensionless multiplier (1.00x baseline),

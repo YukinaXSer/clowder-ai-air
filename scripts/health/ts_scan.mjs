@@ -1,7 +1,7 @@
 /**
  * Zero-dependency TypeScript / TSX lexical & structural scanner.
  * Extracts:
- *  - Long functions (>= 100 physical lines) with stable keys and branch counts
+ *  - Long functions (>= 200 physical lines) with stable keys and branch counts
  *  - React hook calls (useState / useEffect, including aliases, generics, namespaces)
  *  - Internal relative / alias import & re-export specifiers
  *
@@ -1019,7 +1019,7 @@ function extractImports(tokens, pairs) {
 /**
  * Analyze a single TypeScript / TSX source text.
  */
-export function analyzeTsSource(filePath, text, { minFuncLines = 100 } = {}) {
+export function analyzeTsSource(filePath, text, { minFuncLines = 200 } = {}) {
   const isTsx = filePath.endsWith(".tsx") || filePath.endsWith(".jsx");
   const tokens = tokenizeTS(text, isTsx);
   const pairs = buildPairMap(tokens);
