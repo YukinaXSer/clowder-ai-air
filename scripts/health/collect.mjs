@@ -313,6 +313,45 @@ function median(arr) {
   return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
 }
 
+function buildFallbackEmblemSvg() {
+  return (
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">` +
+    `<circle cx="32" cy="32" r="31" fill="#171918" stroke="#d88d5d" stroke-opacity="0.72" stroke-width="2"/>` +
+    `<circle cx="32" cy="32" r="27" stroke="#4dab9a" stroke-opacity="0.48" stroke-width="1.2" stroke-dasharray="3 3"/>` +
+    `<path d="M18 36.5h4.5l3.2-12.5 5.3 8.5 5.3-8.5 3.2 12.5H46" stroke="#e8a26b" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>` +
+    `<circle cx="46" cy="36.5" r="3.2" fill="#4dab9a"/>` +
+    `</svg>`
+  );
+}
+
+function writeBrandAssets(repoRoot, outDir) {
+  const pubDir = path.join(repoRoot, "web/public");
+  const copyList = ["favicon.ico", "favicon-32x32.png", "apple-touch-icon.png", "icon-192.png"];
+  for (const name of copyList) {
+    const src = path.join(pubDir, name);
+    if (fs.existsSync(src)) {
+      fs.copyFileSync(src, path.join(outDir, name));
+    }
+  }
+
+  // Generate self-contained observatory emblem favicon.svg (embeds 32x32 PNG data URI when available).
+  const favPngPath = path.join(pubDir, "favicon-32x32.png");
+  let faviconSvg;
+  if (fs.existsSync(favPngPath)) {
+    const b64 = fs.readFileSync(favPngPath).toString("base64");
+    faviconSvg =
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">` +
+      `<defs><clipPath id="emblemClip"><circle cx="32" cy="32" r="26"/></clipPath></defs>` +
+      `<circle cx="32" cy="32" r="31" fill="#171918" stroke="#d88d5d" stroke-opacity="0.72" stroke-width="2"/>` +
+      `<circle cx="32" cy="32" r="28" fill="none" stroke="#4dab9a" stroke-opacity="0.45" stroke-width="1" stroke-dasharray="3 3"/>` +
+      `<image href="data:image/png;base64,${b64}" x="5" y="5" width="54" height="54" clip-path="url(#emblemClip)"/>` +
+      `</svg>`;
+  } else {
+    faviconSvg = buildFallbackEmblemSvg();
+  }
+  fs.writeFileSync(path.join(outDir, "favicon.svg"), faviconSvg, "utf8");
+}
+
 async function main() {
   const t0 = Date.now();
   const args = parseArgs(process.argv);
@@ -690,6 +729,7 @@ async function main() {
   };
 
   fs.mkdirSync(args.outDir, { recursive: true });
+  writeBrandAssets(REPO_ROOT, args.outDir);
   const metricsPath = path.join(args.outDir, "metrics.json");
   fs.writeFileSync(metricsPath, JSON.stringify(payload), "utf8");
 

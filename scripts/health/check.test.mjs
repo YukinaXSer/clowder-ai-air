@@ -88,7 +88,11 @@ test("real Git paths survive quoting, renames and dashboard embedding", (t) => {
   assert.ok(!metrics.includes("fixture@example.invalid"));
   const data = JSON.parse(metrics);
   assert.deepEqual(data.commits.map(c => [c.maxFile, c.webBiz]), [[src, 801], [dst, 801]]);
-  assert.deepEqual(JSON.parse(read("index.html").match(/const INLINE_DATA = (.*);/)[1]), data);
+  const html = read("index.html");
+  assert.deepEqual(JSON.parse(html.match(/const INLINE_DATA = (.*);/)[1]), data);
+  assert.ok(html.includes('href="./favicon.svg"'), "index.html should reference generated favicon.svg");
+  assert.ok(!html.includes("var(--border)"), "index.html must not reference undefined var(--border)");
+  assert.ok(read("favicon.svg").includes("<svg"), "collect.mjs should emit favicon.svg asset");
 });
 
 test("Go counts physical function spans and raw imports, excluding following declarations", (t) => {

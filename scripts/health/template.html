@@ -4,28 +4,37 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>猫咖防腐化监控 · clowder-ai-air</title>
+<meta name="description" content="猫咖（clowder-ai-air）工程防腐化监控：实时追踪 AI 认知税、代码规模、测试防线、CI 耗时与结构瘦身趋势。" />
+<meta name="theme-color" content="#1b1917" id="themeColorMeta" />
+<meta property="og:title" content="猫咖防腐化监控 · clowder-ai-air" />
+<meta property="og:description" content="实时追踪 AI 认知税、代码总量、测试总数、CI 实测耗时与结构病灶的工程防腐化监控台。" />
+<meta property="og:type" content="website" />
+<meta property="og:image" content="./icon-192.png" />
+<link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+<link rel="icon" type="image/png" sizes="32x32" href="./favicon-32x32.png" />
+<link rel="icon" href="./favicon.ico" sizes="any" />
+<link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png" />
 <style>
 :root {
   color-scheme: light;
   --font-body: "Noto Sans SC", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", Helvetica, Arial, sans-serif;
   --font-mono: "SF Mono", "SFMono-Regular", ui-monospace, Menlo, Consolas, monospace;
 
-  --canvas: #f5f5f3;
+  --canvas: #f4f3ef;
   --card: #ffffff;
-  --topbar-bg: rgba(245, 245, 243, 0.92);
-  --seg-bg: rgba(55, 53, 47, 0.055);
-  --hover: rgba(55, 53, 47, 0.048);
-  --selected: rgba(55, 53, 47, 0.075);
-  --tile-selected: #eef3f9;
-  --tile-compare: #edf6f3;
-  --tile-hover: #fafaf8;
+  --seg-bg: rgba(48, 44, 38, 0.055);
+  --hover: rgba(48, 44, 38, 0.048);
+  --selected: rgba(48, 44, 38, 0.075);
+  --tile-selected: #eff3f8;
+  --tile-compare: #eaf5f1;
+  --tile-hover: #fcfcfa;
 
   --ink-strong: #171715;
   --ink: #37352f;
   --ink-2: rgba(55, 53, 47, 0.65);
   --ink-3: rgba(55, 53, 47, 0.45);
-  --hairline: rgba(55, 53, 47, 0.085);
-  --grid-line: rgba(55, 53, 47, 0.075);
+  --hairline: rgba(48, 44, 38, 0.085);
+  --grid-line: rgba(48, 44, 38, 0.072);
   --axis-ink: rgba(55, 53, 47, 0.48);
   --crosshair: rgba(23, 23, 21, 0.30);
   --pin-bg: #ffffff;
@@ -46,52 +55,53 @@
   --purple: #84259c;
   --purple-tint: rgba(132, 37, 156, 0.10);
 
-  --card-shadow: 0 1px 2px rgba(15, 15, 15, 0.036), 0 0 0 1px rgba(25, 25, 23, 0.06);
+  --card-shadow: 0 2px 8px rgba(18, 16, 13, 0.05), 0 0 0 1px rgba(25, 23, 20, 0.055);
+  --kpi-shadow: 0 8px 20px rgba(18, 16, 13, 0.08), 0 1px 3px rgba(18, 16, 13, 0.05), 0 0 0 1px rgba(25, 23, 20, 0.055);
   --shadow-pop: 0 10px 26px rgba(15, 15, 15, 0.10), 0 2px 6px rgba(15, 15, 15, 0.05), 0 0 0 1px rgba(15, 15, 15, 0.06);
   --r-sm: 6px;
-  --r-md: 10px;
-  --r-lg: 14px;
+  --r-md: 12px;
+  --r-lg: 16px;
 }
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --canvas: #191918;
-  --card: #222220;
-  --topbar-bg: rgba(25, 25, 24, 0.90);
+  --canvas: #161614;
+  --card: #201f1d;
   --seg-bg: rgba(255, 255, 255, 0.065);
   --hover: rgba(255, 255, 255, 0.055);
   --selected: rgba(255, 255, 255, 0.09);
   --tile-selected: rgba(59, 147, 236, 0.16);
   --tile-compare: rgba(77, 171, 154, 0.16);
-  --tile-hover: #282826;
+  --tile-hover: #272523;
 
   --ink-strong: #f4f3ef;
   --ink: #dcdad6;
   --ink-2: #b0ada7;
   --ink-3: #83807a;
-  --hairline: rgba(255, 255, 255, 0.09);
+  --hairline: rgba(255, 255, 255, 0.085);
   --grid-line: rgba(255, 255, 255, 0.08);
   --axis-ink: rgba(244, 243, 239, 0.45);
   --crosshair: rgba(244, 243, 239, 0.34);
-  --pin-bg: #2a2a28;
+  --pin-bg: #2a2826;
   --pin-border: rgba(255, 255, 255, 0.13);
 
-  --blue: #3b93ec;
-  --blue-ink: #6bb0f5;
-  --blue-tint: rgba(59, 147, 236, 0.18);
+  --blue: #4a9df0;
+  --blue-ink: #79b8f7;
+  --blue-tint: rgba(74, 157, 240, 0.18);
   --green: #4dab9a;
-  --green-ink: #69c5b4;
+  --green-ink: #6ecab9;
   --green-tint: rgba(77, 171, 154, 0.16);
   --amber: #e6a944;
   --amber-ink: #f0bc64;
   --amber-tint: rgba(230, 169, 68, 0.16);
   --danger: #ff7369;
-  --danger-ink: #ff8e86;
+  --danger-ink: #ff948d;
   --danger-tint: rgba(255, 115, 105, 0.17);
   --purple: #c584d8;
   --purple-tint: rgba(197, 132, 216, 0.16);
 
-  --card-shadow: 0 1px 2px rgba(0, 0, 0, 0.25), 0 0 0 1px rgba(255, 255, 255, 0.065);
+  --card-shadow: 0 4px 14px rgba(0, 0, 0, 0.36), 0 0 0 1px rgba(255, 255, 255, 0.065);
+  --kpi-shadow: 0 10px 24px rgba(0, 0, 0, 0.42), 0 0 0 1px rgba(255, 255, 255, 0.08);
   --shadow-pop: 0 12px 30px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.09);
 }
 
@@ -123,61 +133,177 @@ a:hover { text-decoration: underline; }
   font-variant-numeric: tabular-nums;
 }
 
-/* Topbar */
-.topbar {
-  position: sticky;
-  top: 0;
-  z-index: 40;
-  min-height: 52px;
-  background: var(--topbar-bg);
-  backdrop-filter: blur(12px);
-  border-bottom: 1px solid var(--hairline);
+/* Page ambient backdrop */
+.page-shell {
+  position: relative;
+  min-height: 100vh;
+  overflow-x: clip;
+}
+.bg-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  overflow: hidden;
+}
+.bg-layer::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image: radial-gradient(rgba(55, 50, 42, 0.06) 1px, transparent 1px);
+  background-size: 28px 28px;
+  -webkit-mask-image: linear-gradient(to bottom, transparent 140px, rgba(0, 0, 0, 0.52) 260px, rgba(0, 0, 0, 0) 760px);
+  mask-image: linear-gradient(to bottom, transparent 140px, rgba(0, 0, 0, 0.52) 260px, rgba(0, 0, 0, 0) 760px);
+}
+:root[data-theme="dark"] .bg-layer::before {
+  background-image: radial-gradient(rgba(255, 245, 230, 0.055) 1px, transparent 1px);
+}
+
+/* Observatory Contour Hero Banner */
+.hero-banner {
+  position: relative;
+  z-index: 5;
+  background: linear-gradient(135deg, #1b1917 0%, #22201d 48%, #192222 100%);
+  color: #f4f2ed;
+  padding: 20px 20px 64px;
+  overflow: hidden;
+  border-bottom: 1px solid rgba(255, 245, 230, 0.08);
+}
+:root[data-theme="dark"] .hero-banner {
+  background: linear-gradient(135deg, #100f0e 0%, #171614 50%, #121a1a 100%);
+}
+.hero-art {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+.hero-watermark {
+  position: absolute;
+  right: 3%;
+  top: -26px;
+  width: 210px;
+  height: 210px;
+  opacity: 0.055;
+  filter: grayscale(0.15);
+  pointer-events: none;
+}
+.hero-inner {
+  position: relative;
+  z-index: 2;
+  max-width: 1300px;
+  margin: 0 auto;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 8px 20px;
+  gap: 16px;
+  flex-wrap: wrap;
 }
 .brand {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 14px;
   min-width: 0;
 }
-.brand-mark {
-  width: 24px;
-  height: 24px;
-  border-radius: 7px;
-  background: var(--ink-strong);
-  color: var(--canvas);
+.brand-emblem {
+  width: 48px;
+  height: 48px;
+  border-radius: 999px;
+  padding: 3px;
+  background: linear-gradient(145deg, rgba(224, 152, 102, 0.58), rgba(77, 171, 154, 0.36));
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.38);
+  flex-shrink: 0;
+}
+.brand-emblem-in {
+  width: 100%;
+  height: 100%;
+  border-radius: 999px;
+  overflow: hidden;
+  background: #1b1a18;
   display: flex;
   align-items: center;
   justify-content: center;
-  flex-shrink: 0;
+}
+.brand-emblem-in img {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: cover;
+}
+.brand-title-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
 }
 .brand-title {
-  font-size: 14.5px;
-  font-weight: 600;
-  color: var(--ink-strong);
-  letter-spacing: -0.01em;
+  font-size: 19px;
+  font-weight: 660;
+  color: #f8f5ef;
+  letter-spacing: -0.015em;
   white-space: nowrap;
 }
-.brand-meta {
-  font-size: 12px;
-  color: var(--ink-3);
-  white-space: nowrap;
+.health-chip {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 550;
+  background: rgba(77, 171, 154, 0.20);
+  color: #82dfd0;
+  border: 1px solid rgba(77, 171, 154, 0.28);
+  white-space: nowrap;
 }
-.brand-meta a:hover { color: var(--ink); }
+.health-chip.is-warn {
+  background: rgba(255, 115, 105, 0.20);
+  color: #ffaaa3;
+  border-color: rgba(255, 115, 105, 0.30);
+}
+.health-chip-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: currentColor;
+}
+.brand-meta {
+  margin-top: 4px;
+  font-size: 12px;
+  color: rgba(244, 240, 232, 0.62);
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.brand-meta a:hover { color: #ffffff; }
 
 .topbar-right {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   flex-shrink: 0;
+  flex-wrap: wrap;
 }
+.hero-banner .seg {
+  background: rgba(255, 255, 255, 0.09);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+.hero-banner .seg-btn { color: rgba(244, 240, 232, 0.72); }
+.hero-banner .seg-btn:hover { color: #ffffff; }
+.hero-banner .seg-btn.is-active {
+  background: rgba(255, 255, 255, 0.94);
+  color: #171614;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);
+}
+.hero-banner .avatar-group {
+  background: rgba(255, 255, 255, 0.10);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.10);
+}
+.hero-banner .avatar-btn .av-dot { border-color: #242320; }
+.hero-banner .icon-btn { color: rgba(244, 240, 232, 0.75); }
+.hero-banner .icon-btn:hover { background: rgba(255, 255, 255, 0.12); color: #ffffff; }
 
 /* Segmented control */
 .seg {
@@ -280,11 +406,13 @@ a:hover { text-decoration: underline; }
 .icon-btn:hover { background: var(--hover); color: var(--ink-strong); }
 .icon-btn:disabled { opacity: 0.3; cursor: default; }
 
-/* Main container */
+/* Main container — overlaps hero banner edge to form floating KPI islands */
 .wrap {
+  position: relative;
+  z-index: 20;
   max-width: 1340px;
-  margin: 0 auto;
-  padding: 18px 20px 44px;
+  margin: -34px auto 0;
+  padding: 0 20px 44px;
 }
 
 .card {
@@ -339,7 +467,7 @@ a:hover { text-decoration: underline; }
 .kpi-tile {
   background: var(--card);
   border-radius: var(--r-md);
-  box-shadow: var(--card-shadow);
+  box-shadow: var(--kpi-shadow);
   padding: 12px 13px;
   text-align: left;
   display: flex;
@@ -370,6 +498,23 @@ a:hover { text-decoration: underline; }
   height: 7px;
   border-radius: 999px;
   flex-shrink: 0;
+}
+.kpi-ico {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  opacity: 0.85;
+}
+.kpi-rail {
+  margin-top: 4px;
+  height: 3px;
+  border-radius: 999px;
+  background: var(--seg-bg);
+  overflow: hidden;
+}
+.kpi-rail-fill {
+  height: 100%;
+  border-radius: 999px;
 }
 .kpi-val-row {
   display: flex;
@@ -682,17 +827,42 @@ a:hover { text-decoration: underline; }
 .stat-col .sv { font-size: 13px; font-weight: 600; color: var(--ink-strong); }
 .stat-col .sk { font-size: 11px; color: var(--ink-3); }
 
+/* Quiet colophon footer */
+.site-footer {
+  margin-top: 22px;
+  padding-top: 14px;
+  border-top: 1px solid var(--hairline);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--ink-3);
+}
+.footer-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.footer-brand img {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+}
+
 @media (max-width: 1080px) {
   .kpi-strip { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .grid-2 { grid-template-columns: 1fr; }
 }
 @media (max-width: 720px) {
-  .topbar { padding: 10px 14px; flex-wrap: wrap; gap: 8px; }
-  .topbar-right { flex-wrap: wrap; gap: 6px; width: 100%; }
+  .hero-banner { padding: 16px 14px 52px; }
+  .hero-inner, .brand { max-width: 100%; min-width: 0; }
+  .topbar-right { width: 100%; max-width: 100%; gap: 6px; }
   .seg { max-width: 100%; overflow-x: auto; }
-  .brand-meta { display: none; }
   .kpi-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .wrap { padding: 14px 12px 36px; }
+  .wrap { margin-top: -32px; padding: 0 12px 36px; max-width: 100vw; overflow-x: hidden; }
+  .insp-title { min-width: 0; width: 100%; flex-basis: 100%; }
   .bar-track { display: none; }
   .file-sym { display: none; }
 }
@@ -700,27 +870,64 @@ a:hover { text-decoration: underline; }
 </head>
 <body>
 
-<header class="topbar">
-  <div class="brand">
-    <div class="brand-mark" aria-hidden="true">
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
-    </div>
-    <span class="brand-title">猫咖防腐化监控</span>
-    <span class="brand-meta mono" id="brandMeta"></span>
+<div class="page-shell">
+<div class="bg-layer" aria-hidden="true"></div>
+
+<header class="hero-banner">
+  <div class="hero-art" aria-hidden="true">
+    <svg width="100%" height="100%" viewBox="0 0 1440 220" preserveAspectRatio="none" fill="none">
+      <defs>
+        <radialGradient id="heroGlow1" cx="12%" cy="10%" r="55%">
+          <stop offset="0%" stop-color="#d4845a" stop-opacity="0.22" />
+          <stop offset="100%" stop-color="#d4845a" stop-opacity="0" />
+        </radialGradient>
+        <radialGradient id="heroGlow2" cx="84%" cy="18%" r="48%">
+          <stop offset="0%" stop-color="#4dab9a" stop-opacity="0.18" />
+          <stop offset="100%" stop-color="#4dab9a" stop-opacity="0" />
+        </radialGradient>
+      </defs>
+      <rect width="1440" height="220" fill="url(#heroGlow1)" />
+      <rect width="1440" height="220" fill="url(#heroGlow2)" />
+      <path d="M-40 165 C 210 110, 420 195, 710 132 C 980 74, 1210 156, 1490 96" stroke="#e4a474" stroke-opacity="0.16" stroke-width="1.2" />
+      <path d="M-40 190 C 260 132, 470 212, 740 156 C 1010 100, 1220 174, 1490 124" stroke="#e4a474" stroke-opacity="0.11" stroke-width="1" />
+      <path d="M-40 134 C 190 88, 390 164, 690 104 C 960 50, 1180 128, 1490 66" stroke="#68c9b8" stroke-opacity="0.13" stroke-width="1" stroke-dasharray="4 5" />
+      <path d="M-40 96 C 240 52, 450 126, 750 72 C 1020 24, 1230 92, 1490 38" stroke="#ffffff" stroke-opacity="0.06" stroke-width="1" />
+    </svg>
+    <img class="hero-watermark" src="./icon-192.png" alt="" onerror="this.remove()" />
   </div>
 
-  <div class="topbar-right">
-    <div class="seg" role="group" aria-label="横轴模式">
-      <button class="seg-btn is-active" data-axis="commit">Commit 序</button>
-      <button class="seg-btn" data-axis="time">时间轴</button>
+  <div class="hero-inner">
+    <div class="brand">
+      <div class="brand-emblem">
+        <div class="brand-emblem-in">
+          <img src="./icon-192.png" alt="猫咖三猫守望圆章" onerror="this.src='./favicon.svg';this.onerror=null;" />
+        </div>
+      </div>
+      <div>
+        <div class="brand-title-row">
+          <span class="brand-title">猫咖防腐化监控</span>
+          <span class="health-chip" id="healthChip"></span>
+        </div>
+        <div class="brand-meta mono" id="brandMeta"></div>
+      </div>
     </div>
-    <div class="seg" role="group" aria-label="显示范围">
-      <button class="seg-btn" data-range="60">近 60</button>
-      <button class="seg-btn is-active" data-range="180">近 180</button>
-      <button class="seg-btn" data-range="all">全量</button>
+
+    <div class="topbar-right">
+      <div class="seg" role="group" aria-label="横轴模式">
+        <button class="seg-btn is-active" data-axis="commit">Commit 序</button>
+        <button class="seg-btn" data-axis="time">时间轴</button>
+      </div>
+      <div class="seg" role="group" aria-label="显示范围">
+        <button class="seg-btn" data-range="60">近 60</button>
+        <button class="seg-btn is-active" data-range="180">近 180</button>
+        <button class="seg-btn" data-range="all">全量</button>
+      </div>
+      <div class="avatar-group" id="globalAuthors" title="点击头像筛选或高亮提交人"></div>
+      <a class="icon-btn" id="repoLinkBtn" target="_blank" rel="noopener" title="前往 GitHub 仓库" aria-label="前往 GitHub 仓库">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M15 22v-4a4.8 4.8 0 0 0-1-3.5c3 0 6-2 6-5.5.08-1.25-.27-2.48-1-3.5.28-1.15.28-2.35 0-3.5 0 0-1 0-3 1.5-2.64-.5-5.36-.5-8 0C6 2 5 2 5 2c-.3 1.15-.3 2.35 0 3.5A5.403 5.403 0 0 0 4 9c0 3.5 3 5.5 6 5.5-.39.49-.68 1.05-.85 1.65-.17.6-.22 1.23-.15 1.85v4"/><path d="M9 18c-4.51 2-5-2-7-2"/></svg>
+      </a>
+      <button class="icon-btn" id="themeBtn" title="切换浅色 / 深色主题" aria-label="切换主题"></button>
     </div>
-    <div class="avatar-group" id="globalAuthors" title="点击头像筛选或高亮提交人"></div>
-    <button class="icon-btn" id="themeBtn" title="切换浅色 / 深色主题" aria-label="切换主题"></button>
   </div>
 </header>
 
@@ -777,10 +984,22 @@ a:hover { text-decoration: underline; }
       <div class="clean-list" id="authorLedger"></div>
     </div>
   </div>
+
+  <footer class="site-footer" id="siteFooter"></footer>
 </main>
+</div>
 
 <script>
 const INLINE_DATA = __INLINE_METRICS__;
+
+const KPI_ICONS = {
+  complexity: `<svg class="kpi-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/></svg>`,
+  total: `<svg class="kpi-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>`,
+  tests: `<svg class="kpi-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"/><path d="m9 12 2 2 4-4"/></svg>`,
+  testSec: `<svg class="kpi-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2.5"/><path d="M10 2h4"/></svg>`,
+  bigFiles: `<svg class="kpi-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/></svg>`,
+  fixRate: `<svg class="kpi-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>`,
+};
 
 let DATA = INLINE_DATA;
 let AUTHOR_MAP = {};
@@ -1204,7 +1423,29 @@ function layoutAvatarPins(pins, ptByLocal, m, authorMap, padL, W, padR, measureF
 function renderHeader() {
   const meta = document.getElementById("brandMeta");
   const repoUrl = `https://github.com/${DATA.repo}`;
-  meta.innerHTML = `<a href="${repoUrl}" target="_blank" rel="noopener">${escapeHtml(DATA.repo)}</a> · ${DATA.commits.length} commits · 更新于 ${fmtDate(DATA.generatedAt, true)}`;
+  const latest = DATA.commits[DATA.commits.length - 1];
+  meta.innerHTML = `<a href="${repoUrl}" target="_blank" rel="noopener">${escapeHtml(DATA.repo)}</a><span>·</span><span>${DATA.commits.length} commits</span><span>·</span><span>更新于 ${fmtDate(DATA.generatedAt, true)}</span>`;
+
+  const repoBtn = document.getElementById("repoLinkBtn");
+  if (repoBtn) repoBtn.href = repoUrl;
+
+  const chip = document.getElementById("healthChip");
+  if (chip && latest) {
+    const isOver = latest.complexity >= 1.8;
+    chip.classList.toggle("is-warn", isOver);
+    chip.innerHTML = `<span class="health-chip-dot"></span>${isOver ? `警戒 · ${latest.complexity.toFixed(2)}x` : `状态健康 · ${latest.complexity.toFixed(2)}x / 1.80x`}`;
+  }
+
+  const footer = document.getElementById("siteFooter");
+  if (footer && latest) {
+    footer.innerHTML = `
+      <div class="footer-brand">
+        <img src="./icon-192.png" alt="" onerror="this.src='./favicon.svg';this.onerror=null;" />
+        <span>猫咖防腐化监控 · 每次提交自动采样与棘轮守门</span>
+      </div>
+      <div class="mono">main @ ${latest.h} · ${DATA.commits.length} commits · ${DATA.ciMeasuredCount} CI 实测</div>
+    `;
+  }
 
   const el = document.getElementById("globalAuthors");
   el.innerHTML = DATA.authors.map(a => {
@@ -1225,6 +1466,8 @@ function renderHeader() {
   });
 
   const isDark = document.documentElement.dataset.theme === "dark";
+  const themeMeta = document.getElementById("themeColorMeta");
+  if (themeMeta) themeMeta.setAttribute("content", isDark ? "#100f0e" : "#1b1917");
   document.getElementById("themeBtn").innerHTML = isDark
     ? `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>`
     : `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>`;
@@ -1262,17 +1505,26 @@ function renderAll() {
     const isSel = state.metric === m.key || (m.key === "complexity" && FACTOR_KEYS.has(state.metric));
     const isCmp = state.compare === m.key;
     const warn = m.threshold && curVal !== null && curVal >= m.threshold;
+    let railHtml = "";
+    if (m.threshold && curVal !== null) {
+      const pct = Math.min(100, Math.max(4, Math.round((curVal / m.threshold) * 100)));
+      const col = warn ? "var(--danger)" : pct >= 78 ? "var(--amber)" : m.color;
+      railHtml = `<div class="kpi-rail" title="相对红线 ${m.thresholdLabel}：${pct}%"><div class="kpi-rail-fill" style="width:${pct}%;background:${col};opacity:0.78"></div></div>`;
+    } else {
+      railHtml = `<div class="kpi-rail" style="opacity:0.45"><div class="kpi-rail-fill" style="width:100%;background:${m.color};opacity:0.25"></div></div>`;
+    }
     return `
       <button class="kpi-tile ${isSel ? "is-selected" : ""} ${isCmp ? "is-compare" : ""}" data-metric="${m.key}">
         <div class="kpi-head">
           <span class="kpi-label">${m.name}</span>
-          <span class="kpi-dot" style="background:${warn ? "var(--danger)" : m.color}"></span>
+          <span style="color:${warn ? "var(--danger)" : m.color};display:inline-flex;">${KPI_ICONS[m.key] || `<span class="kpi-dot" style="background:${warn ? "var(--danger)" : m.color}"></span>`}</span>
         </div>
         <div class="kpi-val-row">
           <span class="kpi-val num">${m.fmt(curVal)}</span>
           ${deltaBadge(m, diff)}
         </div>
         <div class="kpi-sub">${m.sub(latest, latestMeasured)}</div>
+        ${railHtml}
       </button>
     `;
   }).join("");
@@ -1689,7 +1941,7 @@ function drawHeroChart(list, m1, m2) {
     }
 
     const runSummaryRow = pinEl && pinEl.dataset.runSummary
-      ? `<div style="margin-top:6px;padding-top:6px;border-top:1px solid var(--border);font-size:11.5px;color:var(--ink-2);">${escapeHtml(pinEl.dataset.runSummary)}</div>`
+      ? `<div style="margin-top:6px;padding-top:6px;border-top:1px solid var(--hairline);font-size:11.5px;color:var(--ink-2);">${escapeHtml(pinEl.dataset.runSummary)}</div>`
       : "";
 
     tooltip.innerHTML = `
