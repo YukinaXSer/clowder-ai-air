@@ -26,6 +26,153 @@ function roleLabel(role: TopicRelation["role"] | "current"): string {
   }
 }
 
+type LineageFamilyItem = {
+  topic: Topic;
+  role: TopicRelation["role"] | "current";
+  current: boolean;
+};
+
+function buildLineageFamilyItems(
+  topic: Topic,
+  parentRel: TopicRelation | null,
+  siblingRels: TopicRelation[],
+  childRels: TopicRelation[],
+): LineageFamilyItem[] {
+  const items: LineageFamilyItem[] = [];
+  if (parentRel) {
+    items.push({ topic: parentRel.topic, role: "parent", current: false });
+    items.push({ topic, role: "current", current: true });
+    for (const s of siblingRels) {
+      items.push({ topic: s.topic, role: "sibling", current: false });
+    }
+  }
+  for (const c of childRels) {
+    items.push({ topic: c.topic, role: "child", current: false });
+  }
+  return items;
+}
+
+function TopicLineageMenu({
+  familyItems,
+  isParentView,
+  parentRel,
+  hasParentLink,
+  busy,
+  onSelect,
+  onSpawn,
+  onDetach,
+}: {
+  familyItems: LineageFamilyItem[];
+  isParentView: boolean;
+  parentRel: TopicRelation | null;
+  hasParentLink: boolean;
+  busy: boolean;
+  onSelect: (topicId: string, current: boolean) => void;
+  onSpawn?: (parentOverride?: Topic) => void;
+  onDetach?: () => void;
+}) {
+  const { L } = useI18n();
+  return (
+    <div
+      className="lineage-popover"
+      role="dialog"
+      aria-label={L("同族话题与子话题", "Related topics and subtopics")}
+    >
+      {familyItems.length > 0 && (
+        <div className="lineage-sec">
+          <div className="lineage-sec-head">
+            <span>
+              {isParentView
+                ? L("下属子话题 · 猫已互通", "Subtopics · auto-shared")
+                : L("同族话题 · 猫已互通", "Related topics · auto-shared")}
+            </span>
+            <span>{familyItems.length}</span>
+          </div>
+          <div className="lineage-list">
+            {familyItems.map((item) => {
+              const st = STATUS_META[item.topic.status] ?? STATUS_META.idle;
+              const isWorking = item.topic.status === "working";
+              return (
+                <button
+                  key={item.topic.id}
+                  type="button"
+                  className={`lineage-item${item.current ? " is-current" : ""}`}
+                  title={item.topic.title}
+                  onClick={() => onSelect(item.topic.id, item.current)}
+                >
+                  {isWorking ? (
+                    <WorkingIndicator size={12} />
+                  ) : (
+                    <span className="dot" style={{ background: st.color }} />
+                  )}
+                  <span className="lineage-item-title">{item.topic.title}</span>
+                  <span className="lineage-item-role">{roleLabel(item.role)}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {(onSpawn || (hasParentLink && onDetach)) && (
+        <>
+          {familyItems.length > 0 && <div className="lineage-divider" />}
+          <div className="lineage-actions">
+            {onSpawn && (
+              <button
+                type="button"
+                className="lineage-act-btn"
+                disabled={busy}
+                onClick={() => onSpawn(parentRel?.topic)}
+              >
+                <Plus size={13} />
+                <span>
+                  {parentRel
+                    ? L("在同级新建子话题", "New sibling subtopic")
+                    : L("新建子话题", "New subtopic")}
+                </span>
+              </button>
+            )}
+            {hasParentLink && onDetach && (
+              <button
+                type="button"
+                className="lineage-act-btn"
+                disabled={busy}
+                onClick={onDetach}
+              >
+                <Unlink size={12.5} />
+                <span>{L("脱离为独立话题", "Detach as standalone topic")}</span>
+              </button>
+            )}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+function usePopoverDismiss(
+  open: boolean,
+  wrapRef: React.RefObject<HTMLDivElement | null>,
+  onClose: () => void,
+) {
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) onClose();
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open, wrapRef, onClose]);
+}
+
 /**
  * Plan A inline breadcrumb lineage popover:
  * - Standalone topics (no parent and no children) render nothing at all (zero topbar noise).
@@ -45,18 +192,9 @@ export function TopicLineagePopover({
   const [busy, setBusy] = useState(false);
   const wrapRef = useRef<HTMLDivElement | null>(null);
 
-  const parentRel = useMemo(
-    () => relations.find((r) => r.role === "parent") ?? null,
-    [relations],
-  );
-  const childRels = useMemo(
-    () => relations.filter((r) => r.role === "child"),
-    [relations],
-  );
-  const siblingRels = useMemo(
-    () => relations.filter((r) => r.role === "sibling"),
-    [relations],
-  );
+  const parentRel = useMemo(() => relations.find((r) => r.role === "parent") ?? null, [relations]);
+  const childRels = useMemo(() => relations.filter((r) => r.role === "child"), [relations]);
+  const siblingRels = useMemo(() => relations.filter((r) => r.role === "sibling"), [relations]);
 
   const hasParentLink = Boolean(topic.sourceTopicId?.trim());
   const visible = relations.length > 0 || hasParentLink;
@@ -65,23 +203,7 @@ export function TopicLineagePopover({
     setOpen(false);
   }, [topic.id]);
 
-  useEffect(() => {
-    if (!open) return;
-    const onPointerDown = (e: MouseEvent) => {
-      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
-        setOpen(false);
-      }
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
-    };
-    window.addEventListener("mousedown", onPointerDown);
-    window.addEventListener("keydown", onKeyDown);
-    return () => {
-      window.removeEventListener("mousedown", onPointerDown);
-      window.removeEventListener("keydown", onKeyDown);
-    };
-  }, [open]);
+  usePopoverDismiss(open, wrapRef, () => setOpen(false));
 
   if (!visible) return null;
 
@@ -90,44 +212,18 @@ export function TopicLineagePopover({
     ? L(`${childRels.length} 个子话题`, `${childRels.length} ${childRels.length === 1 ? "subtopic" : "subtopics"}`)
     : `${relations.length || 1}`;
   const triggerCompactText = isParentView ? `${childRels.length}` : `${relations.length || 1}`;
-
   const triggerTitle = isParentView
     ? L(`查看或新建子话题（共 ${childRels.length} 个）`, `View or create subtopics (${childRels.length})`)
     : L("切换同族话题、新建子话题或脱离为独立话题", "Switch related topics, create subtopic, or detach");
 
-  const familyItems: { topic: Topic; role: TopicRelation["role"] | "current"; current: boolean }[] = [];
-  if (parentRel) {
-    familyItems.push({ topic: parentRel.topic, role: "parent", current: false });
-    familyItems.push({ topic, role: "current", current: true });
-    for (const s of siblingRels) {
-      familyItems.push({ topic: s.topic, role: "sibling", current: false });
-    }
-    for (const c of childRels) {
-      familyItems.push({ topic: c.topic, role: "child", current: false });
-    }
-  } else {
-    for (const c of childRels) {
-      familyItems.push({ topic: c.topic, role: "child", current: false });
-    }
-  }
+  const familyItems = buildLineageFamilyItems(topic, parentRel, siblingRels, childRels);
 
-  const handleSpawn = async (parentOverride?: Topic) => {
-    if (!onSpawnSubtopic || busy) return;
+  const runAction = async (fn: () => Promise<void>) => {
+    if (busy) return;
     setBusy(true);
     setOpen(false);
     try {
-      await onSpawnSubtopic(parentOverride ? { parentTopic: parentOverride } : undefined);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleDetach = async () => {
-    if (!onDetachTopic || busy) return;
-    setBusy(true);
-    setOpen(false);
-    try {
-      await onDetachTopic();
+      await fn();
     } finally {
       setBusy(false);
     }
@@ -150,84 +246,26 @@ export function TopicLineagePopover({
       </button>
 
       {open && (
-        <div
-          className="lineage-popover"
-          role="dialog"
-          aria-label={L("同族话题与子话题", "Related topics and subtopics")}
-        >
-          {familyItems.length > 0 && (
-            <div className="lineage-sec">
-              <div className="lineage-sec-head">
-                <span>
-                  {isParentView
-                    ? L("下属子话题 · 猫已互通", "Subtopics · auto-shared")
-                    : L("同族话题 · 猫已互通", "Related topics · auto-shared")}
-                </span>
-                <span>{familyItems.length}</span>
-              </div>
-              <div className="lineage-list">
-                {familyItems.map((item) => {
-                  const st = STATUS_META[item.topic.status] ?? STATUS_META.idle;
-                  const isWorking = item.topic.status === "working";
-                  return (
-                    <button
-                      key={item.topic.id}
-                      type="button"
-                      className={`lineage-item${item.current ? " is-current" : ""}`}
-                      title={item.topic.title}
-                      onClick={() => {
-                        setOpen(false);
-                        if (!item.current) onSelectTopic(item.topic.id);
-                      }}
-                    >
-                      {isWorking ? (
-                        <WorkingIndicator size={12} />
-                      ) : (
-                        <span className="dot" style={{ background: st.color }} />
-                      )}
-                      <span className="lineage-item-title">{item.topic.title}</span>
-                      <span className="lineage-item-role">{roleLabel(item.role)}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
-          {(onSpawnSubtopic || (hasParentLink && onDetachTopic)) && (
-            <>
-              {familyItems.length > 0 && <div className="lineage-divider" />}
-              <div className="lineage-actions">
-                {onSpawnSubtopic && (
-                  <button
-                    type="button"
-                    className="lineage-act-btn"
-                    disabled={busy}
-                    onClick={() => void handleSpawn(parentRel?.topic)}
-                  >
-                    <Plus size={13} />
-                    <span>
-                      {parentRel
-                        ? L("在同级新建子话题", "New sibling subtopic")
-                        : L("新建子话题", "New subtopic")}
-                    </span>
-                  </button>
-                )}
-                {hasParentLink && onDetachTopic && (
-                  <button
-                    type="button"
-                    className="lineage-act-btn"
-                    disabled={busy}
-                    onClick={() => void handleDetach()}
-                  >
-                    <Unlink size={12.5} />
-                    <span>{L("脱离为独立话题", "Detach as standalone topic")}</span>
-                  </button>
-                )}
-              </div>
-            </>
-          )}
-        </div>
+        <TopicLineageMenu
+          familyItems={familyItems}
+          isParentView={isParentView}
+          parentRel={parentRel}
+          hasParentLink={hasParentLink}
+          busy={busy}
+          onSelect={(topicId, current) => {
+            setOpen(false);
+            if (!current) onSelectTopic(topicId);
+          }}
+          onSpawn={
+            onSpawnSubtopic
+              ? (parentOverride) =>
+                  void runAction(() =>
+                    onSpawnSubtopic(parentOverride ? { parentTopic: parentOverride } : undefined),
+                  )
+              : undefined
+          }
+          onDetach={onDetachTopic ? () => void runAction(() => onDetachTopic()) : undefined}
+        />
       )}
     </div>
   );

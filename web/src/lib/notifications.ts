@@ -616,23 +616,40 @@ export class NotificationDispatcher {
     }
   }
 
+  private showDesktopPopup(alert: DetectedAlert): void {
+    if (isDesktopApp()) {
+      if (getDesktopPermissionState() === "granted") {
+        void sendDesktopNativeNotification({
+          id: alert.tag || alert.dedupeKey, title: alert.title, body: alert.body, tag: alert.tag,
+          silent: true, kind: alert.kind, topicId: alert.topicId, workId: alert.workId, workVersion: alert.workVersion,
+        });
+      }
+      return;
+    }
+    if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
+    try {
+      const n = new Notification(alert.title, {
+        body: alert.body, tag: alert.tag, icon: "/favicon-32x32.png", silent: true,
+      });
+      this.activePopups.set(alert.tag, n);
+      n.onclick = () => { window.focus(); this.onNavigate(alert); n.close(); };
+      n.onclose = () => { if (this.activePopups.get(alert.tag) === n) this.activePopups.delete(alert.tag); };
+    } catch {
+      // ignore browser notification failures
+    }
+  }
+
   dispatch(alert: DetectedAlert, prefs: NotificationPrefs, focus: FocusContext): void {
     const now = Date.now();
     this.pruneOldKeys(now);
-
     if (this.recentKeys.has(alert.dedupeKey)) return;
     this.recentKeys.set(alert.dedupeKey, now);
 
     const prevTopicAlert = alert.topicId ? this.recentTopicAlerts.get(alert.topicId) : undefined;
-    if (shouldCoalesceTopicAlert(alert, prevTopicAlert, now)) {
-      return;
-    }
+    if (shouldCoalesceTopicAlert(alert, prevTopicAlert, now)) return;
 
-    const perm = getDesktopPermissionState();
-    const delivery = evaluateAlertDelivery(alert, prefs, focus, perm);
-
+    const delivery = evaluateAlertDelivery(alert, prefs, focus, getDesktopPermissionState());
     if (delivery.suppressedByFocus) {
-      // Let sibling background tabs know the user is actively reading this topic here.
       this.suppressedKeys.add(alert.dedupeKey);
       this.channel?.postMessage({ type: "suppress", key: alert.dedupeKey });
       const claims = readClaims(now).filter((c) => c.key !== alert.dedupeKey);
@@ -640,17 +657,9 @@ export class NotificationDispatcher {
       writeClaims(claims);
       return;
     }
+    if (!delivery.shouldDesktop && !delivery.shouldSound) return;
+    if (readClaims(now).some((c) => c.key === alert.dedupeKey)) return;
 
-    if (!delivery.shouldDesktop && !delivery.shouldSound) {
-      return;
-    }
-
-    // Multi-tab election: claim this dedupeKey in localStorage and verify ownership after a brief 45ms settle window
-    // so two open tabs receiving the same SSE event never double-ring or double-pop.
-    const existing = readClaims(now).find((c) => c.key === alert.dedupeKey);
-    if (existing) {
-      return;
-    }
     const nextClaims = readClaims(now);
     nextClaims.push({ key: alert.dedupeKey, tabId: this.tabId, at: now });
     writeClaims(nextClaims);
@@ -659,64 +668,19 @@ export class NotificationDispatcher {
       if (this.suppressedKeys.has(alert.dedupeKey)) return;
       const latest = readClaims(Date.now()).filter((c) => c.key === alert.dedupeKey);
       if (latest.some((c) => c.suppressed)) return;
-      const winner = latest[0];
-      if (winner && winner.tabId !== this.tabId) return;
+      if (latest[0] && latest[0].tabId !== this.tabId) return;
 
       const fireTime = Date.now();
-      if (alert.topicId) {
-        this.recentTopicAlerts.set(alert.topicId, { kind: alert.kind, at: fireTime });
-      }
-
+      if (alert.topicId) this.recentTopicAlerts.set(alert.topicId, { kind: alert.kind, at: fireTime });
       if (delivery.shouldSound) {
-        const group: "urgent" | "soft" =
-          alert.kind === "ping" || alert.kind === "error" ? "urgent" : "soft";
+        const group: "urgent" | "soft" = alert.kind === "ping" || alert.kind === "error" ? "urgent" : "soft";
         const cooldown = group === "urgent" ? 900 : 2200;
-        const lastAt = this.lastSoundByGroup.get(group) ?? 0;
-        if (fireTime - lastAt >= cooldown) {
+        if (fireTime - (this.lastSoundByGroup.get(group) ?? 0) >= cooldown) {
           this.lastSoundByGroup.set(group, fireTime);
           playAlertSound(alert.kind, prefs.soundVolume);
         }
       }
-
-      if (delivery.shouldDesktop) {
-        if (isDesktopApp()) {
-          if (getDesktopPermissionState() === "granted") {
-            void sendDesktopNativeNotification({
-              id: alert.tag || alert.dedupeKey,
-              title: alert.title,
-              body: alert.body,
-              tag: alert.tag,
-              silent: true, // We play our own curated Web Audio chime (or stay silent if sound is off).
-              kind: alert.kind,
-              topicId: alert.topicId,
-              workId: alert.workId,
-              workVersion: alert.workVersion,
-            });
-          }
-        } else if (typeof Notification !== "undefined" && Notification.permission === "granted") {
-          try {
-            const n = new Notification(alert.title, {
-              body: alert.body,
-              tag: alert.tag,
-              icon: "/favicon-32x32.png",
-              silent: true, // We play our own curated Web Audio chime (or stay silent if sound is off).
-            });
-            this.activePopups.set(alert.tag, n);
-            n.onclick = () => {
-              window.focus();
-              this.onNavigate(alert);
-              n.close();
-            };
-            n.onclose = () => {
-              if (this.activePopups.get(alert.tag) === n) {
-                this.activePopups.delete(alert.tag);
-              }
-            };
-          } catch {
-            // ignore browser notification failures
-          }
-        }
-      }
+      if (delivery.shouldDesktop) this.showDesktopPopup(alert);
     }, 45);
   }
 

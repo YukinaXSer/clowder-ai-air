@@ -65,43 +65,32 @@ export interface UseAppPreferencesOptions {
   onAgentsSnapshot: (agents: Agent[]) => void;
 }
 
-export function useAppPreferences({ onAgentsSnapshot }: UseAppPreferencesOptions) {
-  const [themePref, setThemePref] = useState<ThemePref>(readInitialTheme);
-  const [newTopicButtonPosition, setNewTopicButtonPosition] = useState<NewTopicButtonPosition>(
-    () => readNewTopicButtonPosition(),
-  );
-  const [replyFoldMode, setReplyFoldMode] = useState<ReplyFoldMode>(() => readReplyFoldMode());
-  const [viewportWidth, setViewportWidth] = useState<number>(() =>
-    typeof window !== "undefined" ? window.innerWidth : 1440,
-  );
-  const [sidebarWidthPref, setSidebarWidthPref] = useState<number>(() =>
-    readSavedPaneWidth(SIDEBAR_WIDTH_SPEC),
-  );
-  const [defaultSceneWidthPref] = useState<number>(() =>
-    readSavedPaneWidth(SCENE_WIDTH_SPEC),
-  );
-  const [readingWidth, setReadingWidth] = useState(() => readSavedPaneWidth(CHAT_WIDTH_SPEC));
-  const [hostOS, setHostOS] = useState<string>("");
-
-  const initialLocaleCache = useMemo(() => readCachedLocale("local"), []);
-  const [uiStyle, setUIStyle] = useState<UIStyle>(readCachedUIStyle);
-  const [localePref, setLocalePref] = useState<LocalePref>(initialLocaleCache.locale);
-  const [resolvedLocale, setResolvedLocale] = useState<Locale>(initialLocaleCache.resolvedLocale);
-  const [catPresets, setCatPresets] = useState<CatCafePreset[]>(() =>
-    localizeCatCafePresets(DEFAULT_CAT_CAFE_PRESETS, initialLocaleCache.resolvedLocale),
-  );
-  const [notificationPrefs, setNotificationPrefs] = useState<NotificationPrefs>(loadNotificationPrefs);
-  const notificationPrefsRef = useRef<NotificationPrefs>(notificationPrefs);
-  notificationPrefsRef.current = notificationPrefs;
-
-  const onAgentsSnapshotRef = useRef(onAgentsSnapshot);
-  onAgentsSnapshotRef.current = onAgentsSnapshot;
+function useAppPreferenceEffects(params: {
+  themePref: ThemePref;
+  uiStyle: UIStyle;
+  localePref: LocalePref;
+  resolvedLocale: Locale;
+  notificationPrefs: NotificationPrefs;
+  setViewportWidth: (w: number) => void;
+  setNotificationPrefs: (p: NotificationPrefs) => void;
+  setHostOS: (os: string) => void;
+}) {
+  const {
+    themePref,
+    uiStyle,
+    localePref,
+    resolvedLocale,
+    notificationPrefs,
+    setViewportWidth,
+    setNotificationPrefs,
+    setHostOS,
+  } = params;
 
   useEffect(() => {
     const onResize = () => setViewportWidth(window.innerWidth);
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
-  }, []);
+  }, [setViewportWidth]);
 
   useEffect(() => {
     localStorage.setItem("clowder-theme", themePref);
@@ -148,7 +137,7 @@ export function useAppPreferences({ onAgentsSnapshot }: UseAppPreferencesOptions
     };
     window.addEventListener("storage", onStorage);
     return () => window.removeEventListener("storage", onStorage);
-  }, []);
+  }, [setNotificationPrefs]);
 
   useEffect(() => installAudioUnlocker(), []);
   useEffect(() => installDesktopExternalLinkInterceptor(tryQuickBrowser), []);
@@ -162,50 +151,90 @@ export function useAppPreferences({ onAgentsSnapshot }: UseAppPreferencesOptions
       .catch(() => {
         // fallback to client navigator platform
       });
-  }, []);
+  }, [setHostOS]);
+}
+
+function useUIStyleAndLocale(onAgentsSnapshot: (agents: Agent[]) => void) {
+  const initialLocaleCache = useMemo(() => readCachedLocale("local"), []);
+  const [uiStyle, setUIStyle] = useState<UIStyle>(readCachedUIStyle);
+  const [localePref, setLocalePref] = useState<LocalePref>(initialLocaleCache.locale);
+  const [resolvedLocale, setResolvedLocale] = useState<Locale>(initialLocaleCache.resolvedLocale);
+  const [catPresets, setCatPresets] = useState<CatCafePreset[]>(() =>
+    localizeCatCafePresets(DEFAULT_CAT_CAFE_PRESETS, initialLocaleCache.resolvedLocale),
+  );
+  const onAgentsSnapshotRef = useRef(onAgentsSnapshot);
+  onAgentsSnapshotRef.current = onAgentsSnapshot;
 
   const applyUIStyleSnapshot = useCallback((snap: UIStyleSnapshot) => {
-    if (snap.style) {
-      setUIStyle(snap.style);
-    }
-    if (snap.locale !== undefined) {
-      setLocalePref(normalizeLocalePref(snap.locale));
-    }
-    if (snap.resolvedLocale !== undefined) {
-      setResolvedLocale(normalizeResolvedLocale(snap.resolvedLocale));
-    }
-    if (snap.presets?.length) {
-      setCatPresets(snap.presets);
-    }
-    if (snap.agents) {
-      onAgentsSnapshotRef.current(snap.agents);
-    }
+    if (snap.style) setUIStyle(snap.style);
+    if (snap.locale !== undefined) setLocalePref(normalizeLocalePref(snap.locale));
+    if (snap.resolvedLocale !== undefined) setResolvedLocale(normalizeResolvedLocale(snap.resolvedLocale));
+    if (snap.presets?.length) setCatPresets(snap.presets);
+    if (snap.agents) onAgentsSnapshotRef.current(snap.agents);
   }, []);
 
   const refreshUIStyle = useCallback(async () => {
     try {
-      const snap = await api.getUIStyle();
-      applyUIStyleSnapshot(snap);
+      applyUIStyleSnapshot(await api.getUIStyle());
     } catch {
       // keep cached fallback
     }
   }, [applyUIStyleSnapshot]);
 
   const handleChangeUIStyle = useCallback(
-    async (next: UIStyle) => {
-      const snap = await api.setUIStyle(next);
-      applyUIStyleSnapshot(snap);
-    },
+    async (next: UIStyle) => applyUIStyleSnapshot(await api.setUIStyle(next)),
     [applyUIStyleSnapshot],
   );
 
   const handleChangeLocale = useCallback(
-    async (next: LocalePref) => {
-      const snap = await api.setLocale(next);
-      applyUIStyleSnapshot(snap);
-    },
+    async (next: LocalePref) => applyUIStyleSnapshot(await api.setLocale(next)),
     [applyUIStyleSnapshot],
   );
+
+  const uiStyleCtxValue = useMemo(() => ({ uiStyle, presets: catPresets }), [uiStyle, catPresets]);
+  const i18nCtxValue = useMemo(
+    () => createI18nContextValue(localePref, resolvedLocale),
+    [localePref, resolvedLocale],
+  );
+
+  return {
+    uiStyle, localePref, resolvedLocale, catPresets, setCatPresets,
+    applyUIStyleSnapshot, refreshUIStyle, handleChangeUIStyle, handleChangeLocale,
+    uiStyleCtxValue, i18nCtxValue,
+  };
+}
+
+export function useAppPreferences({ onAgentsSnapshot }: UseAppPreferencesOptions) {
+  const [themePref, setThemePref] = useState<ThemePref>(readInitialTheme);
+  const [newTopicButtonPosition, setNewTopicButtonPosition] = useState<NewTopicButtonPosition>(
+    () => readNewTopicButtonPosition(),
+  );
+  const [replyFoldMode, setReplyFoldMode] = useState<ReplyFoldMode>(() => readReplyFoldMode());
+  const [viewportWidth, setViewportWidth] = useState<number>(() =>
+    typeof window !== "undefined" ? window.innerWidth : 1440,
+  );
+  const [sidebarWidthPref, setSidebarWidthPref] = useState<number>(() =>
+    readSavedPaneWidth(SIDEBAR_WIDTH_SPEC),
+  );
+  const [defaultSceneWidthPref] = useState<number>(() => readSavedPaneWidth(SCENE_WIDTH_SPEC));
+  const [readingWidth, setReadingWidth] = useState(() => readSavedPaneWidth(CHAT_WIDTH_SPEC));
+  const [hostOS, setHostOS] = useState<string>("");
+  const [notificationPrefs, setNotificationPrefs] = useState<NotificationPrefs>(loadNotificationPrefs);
+  const notificationPrefsRef = useRef<NotificationPrefs>(notificationPrefs);
+  notificationPrefsRef.current = notificationPrefs;
+
+  const styleLocale = useUIStyleAndLocale(onAgentsSnapshot);
+
+  useAppPreferenceEffects({
+    themePref,
+    uiStyle: styleLocale.uiStyle,
+    localePref: styleLocale.localePref,
+    resolvedLocale: styleLocale.resolvedLocale,
+    notificationPrefs,
+    setViewportWidth,
+    setNotificationPrefs,
+    setHostOS,
+  });
 
   const handleChangeNewTopicButtonPosition = useCallback((next: NewTopicButtonPosition) => {
     setNewTopicButtonPosition(next);
@@ -222,59 +251,16 @@ export function useAppPreferences({ onAgentsSnapshot }: UseAppPreferencesOptions
     [replyFoldMode],
   );
 
-  const uiStyleCtxValue = useMemo(
-    () => ({ uiStyle, presets: catPresets }),
-    [uiStyle, catPresets],
-  );
-
-  const i18nCtxValue = useMemo(
-    () => createI18nContextValue(localePref, resolvedLocale),
-    [localePref, resolvedLocale],
-  );
-
   const sidebarMaxWidth = getEffectiveSidebarMaxWidth(viewportWidth);
-  const effectiveSidebarWidth = clampPaneWidth(
-    sidebarWidthPref,
-    SIDEBAR_WIDTH_SPEC,
-    sidebarMaxWidth,
-  );
+  const effectiveSidebarWidth = clampPaneWidth(sidebarWidthPref, SIDEBAR_WIDTH_SPEC, sidebarMaxWidth);
   const sceneMaxWidth = getEffectiveSceneMaxWidth(viewportWidth, effectiveSidebarWidth);
-  const comfortableReaderWidth = Math.min(
-    sceneMaxWidth,
-    Math.max(480, Math.round(viewportWidth * 0.44)),
-  );
+  const comfortableReaderWidth = Math.min(sceneMaxWidth, Math.max(480, Math.round(viewportWidth * 0.44)));
 
   return {
-    themePref,
-    setThemePref,
-    newTopicButtonPosition,
-    handleChangeNewTopicButtonPosition,
-    replyFoldMode,
-    handleChangeReplyFoldMode,
-    viewportWidth,
-    sidebarWidthPref,
-    setSidebarWidthPref,
-    defaultSceneWidthPref,
-    readingWidth,
-    setReadingWidth,
-    hostOS,
-    uiStyle,
-    localePref,
-    resolvedLocale,
-    catPresets,
-    setCatPresets,
-    notificationPrefs,
-    setNotificationPrefs,
-    notificationPrefsRef,
-    applyUIStyleSnapshot,
-    refreshUIStyle,
-    handleChangeUIStyle,
-    handleChangeLocale,
-    uiStyleCtxValue,
-    i18nCtxValue,
-    sidebarMaxWidth,
-    effectiveSidebarWidth,
-    sceneMaxWidth,
-    comfortableReaderWidth,
+    themePref, setThemePref, newTopicButtonPosition, handleChangeNewTopicButtonPosition,
+    replyFoldMode, handleChangeReplyFoldMode, viewportWidth, sidebarWidthPref, setSidebarWidthPref,
+    defaultSceneWidthPref, readingWidth, setReadingWidth, hostOS,
+    notificationPrefs, setNotificationPrefs, notificationPrefsRef,
+    ...styleLocale, sidebarMaxWidth, effectiveSidebarWidth, sceneMaxWidth, comfortableReaderWidth,
   };
 }

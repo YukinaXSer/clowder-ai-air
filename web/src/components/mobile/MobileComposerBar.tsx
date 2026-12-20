@@ -183,7 +183,7 @@ interface MobileComposerToolbarProps {
   onSend: (delivery?: DeliveryMode) => void;
 }
 
-export function MobileComposerToolbar({
+function MobileComposerLeftControls({
   hasExplicitMention,
   mentionedAll,
   stackAgents,
@@ -193,6 +193,133 @@ export function MobileComposerToolbar({
   primaryEffortDisplay,
   onOpenEffortSheet,
   onPickFiles,
+}: Pick<
+  MobileComposerToolbarProps,
+  | "hasExplicitMention"
+  | "mentionedAll"
+  | "stackAgents"
+  | "stackOverflow"
+  | "routingShortLabel"
+  | "onOpenMentionSheet"
+  | "primaryEffortDisplay"
+  | "onOpenEffortSheet"
+  | "onPickFiles"
+>) {
+  const { L } = useI18n();
+  return (
+    <div className="m-composer-left">
+      <button
+        type="button"
+        className={`m-mention-trigger${hasExplicitMention ? " is-explicit" : ""}`}
+        onClick={onOpenMentionSheet}
+        title={L("选择呼叫成员", "Choose members to call")}
+        aria-label={L("选择呼叫成员", "Choose members to call")}
+      >
+        {hasExplicitMention &&
+          (mentionedAll ? (
+            <Users size={12} className="m-mention-ico" />
+          ) : (
+            <AtSign size={12} className="m-mention-ico" />
+          ))}
+        <span className="m-av-stack">
+          {stackAgents.map((a) => (
+            <span key={a.id} className="m-av-stack-item">
+              <AgentAvatar agent={a} size={AVATAR_SIZE.compact} />
+            </span>
+          ))}
+          {stackOverflow > 0 && <span className="m-av-stack-more">+{stackOverflow}</span>}
+        </span>
+        {routingShortLabel && (
+          <span className={`m-mention-tag${hasExplicitMention ? " is-explicit" : ""}`}>
+            {routingShortLabel}
+          </span>
+        )}
+      </button>
+
+      {primaryEffortDisplay && (
+        <button
+          type="button"
+          className={`m-effort-trigger${primaryEffortDisplay.overridden ? " is-overridden" : ""}`}
+          data-effort-tier={primaryEffortDisplay.tier ?? undefined}
+          onClick={onOpenEffortSheet}
+          title={L("调整本话题思考强度", "Adjust reasoning effort for this topic")}
+          aria-label={L(
+            `本话题思考强度：${primaryEffortDisplay.label}`,
+            `Topic reasoning effort: ${primaryEffortDisplay.label}`,
+          )}
+        >
+          {primaryEffortDisplay.isPersistent && <InfinityIcon size={12} />}
+          <span>{primaryEffortDisplay.label}</span>
+          {primaryEffortDisplay.overridden && <span className="m-effort-dot" />}
+          <ChevronDown size={10.5} className="m-effort-chev" />
+        </button>
+      )}
+
+      <button
+        type="button"
+        className="m-tool-btn"
+        onClick={onPickFiles}
+        title={L("上传图片或文件", "Upload image or file")}
+        aria-label={L("上传图片或文件", "Upload image or file")}
+      >
+        <Paperclip size={15} />
+      </button>
+    </div>
+  );
+}
+
+type MobileComposerRightActionsProps = Pick<
+  MobileComposerToolbarProps,
+  | "queueAwareBusy"
+  | "hasContent"
+  | "canSend"
+  | "busySpinner"
+  | "isSendingOrUploading"
+  | "activeAgentCount"
+  | "endlessMode"
+  | "onStopClick"
+  | "onSend"
+>;
+
+function MobileComposerStopButton({
+  ghost,
+  activeAgentCount,
+  endlessMode,
+  onClick,
+}: {
+  ghost?: boolean;
+  activeAgentCount: number;
+  endlessMode: boolean;
+  onClick: () => void;
+}) {
+  const { L } = useI18n();
+  const title = ghost
+    ? activeAgentCount > 1
+      ? L("选择停止成员", "Choose member to stop")
+      : L("停止当前运行（保留队列）", "Stop current run (keep queue)")
+    : endlessMode
+      ? L("停止并关闭无穷模式（保留队列）", "Stop & disable endless mode (keep queue)")
+      : activeAgentCount > 1
+        ? L("点选单停或全部停止", "Stop one or all members")
+        : L("停止当前运行（保留队列）", "Stop current run (keep queue)");
+  const cls = ["m-stop-btn", ghost ? "is-ghost" : "", activeAgentCount > 1 ? "is-multi" : ""]
+    .filter(Boolean)
+    .join(" ");
+  return (
+    <button
+      type="button"
+      className={cls}
+      onClick={onClick}
+      title={title}
+      aria-label={L("停止当前运行", "Stop current run")}
+    >
+      <Square size={ghost ? 10 : 11} fill="currentColor" />
+      {activeAgentCount > 1 && <span className="m-stop-cnt">{activeAgentCount}</span>}
+    </button>
+  );
+}
+
+function MobileComposerRightActions({
   queueAwareBusy,
   hasContent,
   canSend,
@@ -202,139 +329,94 @@ export function MobileComposerToolbar({
   endlessMode,
   onStopClick,
   onSend,
-}: MobileComposerToolbarProps) {
+}: MobileComposerRightActionsProps) {
   const { L } = useI18n();
+  if (!queueAwareBusy) {
+    return (
+      <div className="m-composer-right">
+        <button
+          type="button"
+          className="m-send-btn"
+          disabled={!canSend}
+          onClick={() => onSend()}
+          title={L("发送", "Send")}
+          aria-label={L("发送", "Send")}
+        >
+          {isSendingOrUploading ? busySpinner : <ArrowUp size={16} />}
+        </button>
+      </div>
+    );
+  }
+
+  if (!hasContent) {
+    return (
+      <div className="m-composer-right">
+        <MobileComposerStopButton
+          activeAgentCount={activeAgentCount}
+          endlessMode={endlessMode}
+          onClick={onStopClick}
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div className="m-composer-right">
+      <MobileComposerStopButton
+        ghost
+        activeAgentCount={activeAgentCount}
+        endlessMode={endlessMode}
+        onClick={onStopClick}
+      />
+      <button
+        type="button"
+        className="m-queue-btn"
+        disabled={!canSend}
+        onClick={() => onSend("queue")}
+        title={L("排入队列", "Add to queue")}
+        aria-label={L("排入队列", "Add to queue")}
+      >
+        <ListPlus size={15} />
+      </button>
+      <button
+        type="button"
+        className="m-send-btn"
+        disabled={!canSend}
+        onClick={() => onSend("steer")}
+        title={L("立刻插话发送", "Steer immediately")}
+        aria-label={L("立刻插话发送", "Steer immediately")}
+      >
+        {isSendingOrUploading ? busySpinner : <ArrowUp size={16} />}
+      </button>
+    </div>
+  );
+}
+
+export function MobileComposerToolbar(props: MobileComposerToolbarProps) {
   return (
     <div className="m-composer-bar">
-      <div className="m-composer-left">
-        <button
-          type="button"
-          className={`m-mention-trigger${hasExplicitMention ? " is-explicit" : ""}`}
-          onClick={onOpenMentionSheet}
-          title={L("选择呼叫成员", "Choose members to call")}
-          aria-label={L("选择呼叫成员", "Choose members to call")}
-        >
-          {hasExplicitMention &&
-            (mentionedAll ? (
-              <Users size={12} className="m-mention-ico" />
-            ) : (
-              <AtSign size={12} className="m-mention-ico" />
-            ))}
-          <span className="m-av-stack">
-            {stackAgents.map((a) => (
-              <span key={a.id} className="m-av-stack-item">
-                <AgentAvatar agent={a} size={AVATAR_SIZE.compact} />
-              </span>
-            ))}
-            {stackOverflow > 0 && <span className="m-av-stack-more">+{stackOverflow}</span>}
-          </span>
-          {routingShortLabel && (
-            <span className={`m-mention-tag${hasExplicitMention ? " is-explicit" : ""}`}>
-              {routingShortLabel}
-            </span>
-          )}
-        </button>
-
-        {primaryEffortDisplay && (
-          <button
-            type="button"
-            className={`m-effort-trigger${primaryEffortDisplay.overridden ? " is-overridden" : ""}`}
-            data-effort-tier={primaryEffortDisplay.tier ?? undefined}
-            onClick={onOpenEffortSheet}
-            title={L("调整本话题思考强度", "Adjust reasoning effort for this topic")}
-            aria-label={L(
-              `本话题思考强度：${primaryEffortDisplay.label}`,
-              `Topic reasoning effort: ${primaryEffortDisplay.label}`,
-            )}
-          >
-            {primaryEffortDisplay.isPersistent && <InfinityIcon size={12} />}
-            <span>{primaryEffortDisplay.label}</span>
-            {primaryEffortDisplay.overridden && <span className="m-effort-dot" />}
-            <ChevronDown size={10.5} className="m-effort-chev" />
-          </button>
-        )}
-
-        <button
-          type="button"
-          className="m-tool-btn"
-          onClick={onPickFiles}
-          title={L("上传图片或文件", "Upload image or file")}
-          aria-label={L("上传图片或文件", "Upload image or file")}
-        >
-          <Paperclip size={15} />
-        </button>
-      </div>
-
-      <div className="m-composer-right">
-        {queueAwareBusy ? (
-          hasContent ? (
-            <>
-              <button
-                type="button"
-                className={`m-stop-btn is-ghost${activeAgentCount > 1 ? " is-multi" : ""}`}
-                onClick={onStopClick}
-                title={
-                  activeAgentCount > 1
-                    ? L("选择停止成员", "Choose member to stop")
-                    : L("停止当前运行（保留队列）", "Stop current run (keep queue)")
-                }
-                aria-label={L("停止当前运行", "Stop current run")}
-              >
-                <Square size={10} fill="currentColor" />
-                {activeAgentCount > 1 && <span className="m-stop-cnt">{activeAgentCount}</span>}
-              </button>
-              <button
-                type="button"
-                className="m-queue-btn"
-                disabled={!canSend}
-                onClick={() => onSend("queue")}
-                title={L("排入队列", "Add to queue")}
-                aria-label={L("排入队列", "Add to queue")}
-              >
-                <ListPlus size={15} />
-              </button>
-              <button
-                type="button"
-                className="m-send-btn"
-                disabled={!canSend}
-                onClick={() => onSend("steer")}
-                title={L("立刻插话发送", "Steer immediately")}
-                aria-label={L("立刻插话发送", "Steer immediately")}
-              >
-                {isSendingOrUploading ? busySpinner : <ArrowUp size={16} />}
-              </button>
-            </>
-          ) : (
-            <button
-              type="button"
-              className={`m-stop-btn${activeAgentCount > 1 ? " is-multi" : ""}`}
-              onClick={onStopClick}
-              title={
-                endlessMode
-                  ? L("停止并关闭无穷模式（保留队列）", "Stop & disable endless mode (keep queue)")
-                  : activeAgentCount > 1
-                    ? L("点选单停或全部停止", "Stop one or all members")
-                    : L("停止当前运行（保留队列）", "Stop current run (keep queue)")
-              }
-              aria-label={L("停止当前运行", "Stop current run")}
-            >
-              <Square size={11} fill="currentColor" />
-              {activeAgentCount > 1 && <span className="m-stop-cnt">{activeAgentCount}</span>}
-            </button>
-          )
-        ) : (
-          <button
-            type="button"
-            className="m-send-btn"
-            disabled={!canSend}
-            onClick={() => onSend()}
-            title={L("发送", "Send")}
-            aria-label={L("发送", "Send")}
-          >
-            {isSendingOrUploading ? busySpinner : <ArrowUp size={16} />}
-          </button>
-        )}
-      </div>
+      <MobileComposerLeftControls
+        hasExplicitMention={props.hasExplicitMention}
+        mentionedAll={props.mentionedAll}
+        stackAgents={props.stackAgents}
+        stackOverflow={props.stackOverflow}
+        routingShortLabel={props.routingShortLabel}
+        onOpenMentionSheet={props.onOpenMentionSheet}
+        primaryEffortDisplay={props.primaryEffortDisplay}
+        onOpenEffortSheet={props.onOpenEffortSheet}
+        onPickFiles={props.onPickFiles}
+      />
+      <MobileComposerRightActions
+        queueAwareBusy={props.queueAwareBusy}
+        hasContent={props.hasContent}
+        canSend={props.canSend}
+        busySpinner={props.busySpinner}
+        isSendingOrUploading={props.isSendingOrUploading}
+        activeAgentCount={props.activeAgentCount}
+        endlessMode={props.endlessMode}
+        onStopClick={props.onStopClick}
+        onSend={props.onSend}
+      />
     </div>
   );
 }

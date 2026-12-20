@@ -20,6 +20,58 @@ export interface DataRowsGridProps {
   onChangeOffset: (updater: (prev: number) => number) => void;
 }
 
+function DataGridFooter({
+  rowsPage,
+  debouncedQuery,
+  offset,
+  onChangeOffset,
+}: {
+  rowsPage: CommonsRowsPage | null;
+  debouncedQuery: string;
+  offset: number;
+  onChangeOffset: (updater: (prev: number) => number) => void;
+}) {
+  const { L } = useI18n();
+  const totalRows = rowsPage?.totalRows ?? 0;
+  const currentPage = Math.floor(offset / PAGE_SIZE) + 1;
+  const totalPages = Math.max(1, Math.ceil(totalRows / PAGE_SIZE));
+  const rangeStart = totalRows === 0 ? 0 : offset + 1;
+  const rangeEnd = Math.min(offset + (rowsPage?.rows.length ?? 0), totalRows);
+
+  return (
+    <div className="data-footer">
+      <span>
+        {totalRows === 0
+          ? L("共 0 行", "0 rows")
+          : L(`显示 ${rangeStart}–${rangeEnd} / 共 ${totalRows} 行`, `Showing ${rangeStart}–${rangeEnd} of ${totalRows} rows`)}
+        {debouncedQuery && rowsPage ? L(`（全表 ${rowsPage.tableRows} 行）`, ` (${rowsPage.tableRows} total)`) : ""}
+        {L(" · 首列冻结 · 点击行展开底部详情", " · First column pinned · Click row for details")}
+      </span>
+      <div className="data-pager">
+        <button
+          type="button"
+          className="data-pager-btn"
+          disabled={offset <= 0}
+          onClick={() => onChangeOffset((o) => Math.max(0, o - PAGE_SIZE))}
+        >
+          {L("上一页", "Previous")}
+        </button>
+        <span>
+          {currentPage} / {totalPages}
+        </span>
+        <button
+          type="button"
+          className="data-pager-btn"
+          disabled={offset + PAGE_SIZE >= totalRows}
+          onClick={() => onChangeOffset((o) => o + PAGE_SIZE)}
+        >
+          {L("下一页", "Next")}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export function DataRowsGrid({
   displayedColumns,
   colIndexByName,
@@ -37,12 +89,6 @@ export function DataRowsGrid({
   onChangeOffset,
 }: DataRowsGridProps) {
   const { L, resolvedLocale } = useI18n();
-
-  const totalRows = rowsPage?.totalRows ?? 0;
-  const currentPage = Math.floor(offset / PAGE_SIZE) + 1;
-  const totalPages = Math.max(1, Math.ceil(totalRows / PAGE_SIZE));
-  const rangeStart = totalRows === 0 ? 0 : offset + 1;
-  const rangeEnd = Math.min(offset + (rowsPage?.rows.length ?? 0), totalRows);
 
   return (
     <>
@@ -116,36 +162,12 @@ export function DataRowsGrid({
         </table>
       </div>
 
-      <div className="data-footer">
-        <span>
-          {totalRows === 0
-            ? L("共 0 行", "0 rows")
-            : L(`显示 ${rangeStart}–${rangeEnd} / 共 ${totalRows} 行`, `Showing ${rangeStart}–${rangeEnd} of ${totalRows} rows`)}
-          {debouncedQuery && rowsPage ? L(`（全表 ${rowsPage.tableRows} 行）`, ` (${rowsPage.tableRows} total)`) : ""}
-          {L(" · 首列冻结 · 点击行展开底部详情", " · First column pinned · Click row for details")}
-        </span>
-        <div className="data-pager">
-          <button
-            type="button"
-            className="data-pager-btn"
-            disabled={offset <= 0}
-            onClick={() => onChangeOffset((o) => Math.max(0, o - PAGE_SIZE))}
-          >
-            {L("上一页", "Previous")}
-          </button>
-          <span>
-            {currentPage} / {totalPages}
-          </span>
-          <button
-            type="button"
-            className="data-pager-btn"
-            disabled={offset + PAGE_SIZE >= totalRows}
-            onClick={() => onChangeOffset((o) => o + PAGE_SIZE)}
-          >
-            {L("下一页", "Next")}
-          </button>
-        </div>
-      </div>
+      <DataGridFooter
+        rowsPage={rowsPage}
+        debouncedQuery={debouncedQuery}
+        offset={offset}
+        onChangeOffset={onChangeOffset}
+      />
     </>
   );
 }

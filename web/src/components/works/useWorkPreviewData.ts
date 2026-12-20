@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { hasPinnedWork } from "../../lib/approvalCard";
 import {
   api,
@@ -42,39 +42,33 @@ interface UseWorkPreviewDataArgs {
   onWorkDeleted?: (workId: string) => void;
 }
 
-export function useWorkPreviewData({
-  workId,
-  initialWork,
-  initialVersion,
-  hostId,
-  fallbackRef,
-  htmlMode,
-  onWorkResolved,
-  onWorkUpdated,
-  onWorkDeleted,
-}: UseWorkPreviewDataArgs) {
+interface UseWorkDetailLoaderArgs {
+  workId: string;
+  initialWork: Work | null;
+  initialVersion?: number | null;
+  hostId?: string;
+  fallbackRef?: WorkCardRef;
+  retry: number;
+  fallbackRefRef: RefObject<WorkCardRef | undefined>;
+}
+
+function readSeedWork(workId: string, hostId: string | undefined, fallback: Work | null, pinned?: WorkCardRef): Work | null {
+  return pinned ? null : getCached<Work>(workDetailCacheKey(workId, hostId)) ?? fallback ?? null;
+}
+
+function useWorkDetailLoader(a: UseWorkDetailLoaderArgs) {
+  const { workId, initialWork, initialVersion, hostId, fallbackRef, retry, fallbackRefRef } = a;
   const initialWorkRef = useRef<Work | null>(initialWork);
   initialWorkRef.current = initialWork;
-  const fallbackRefRef = useRef<WorkCardRef | undefined>(fallbackRef);
-  fallbackRefRef.current = fallbackRef;
 
-  const seedWork = fallbackRef
-    ? null
-    : getCached<Work>(workDetailCacheKey(workId, hostId)) ?? initialWork ?? null;
+  const seedWork = readSeedWork(workId, hostId, initialWork, fallbackRef);
   const [work, setWork] = useState<Work | null>(seedWork);
   const [loading, setLoading] = useState(true);
-  const [retry, setRetry] = useState(0);
   const [error, setError] = useState<string | null>(null);
-  const [selectedVersion, setSelectedVersion] = useState<number | null>(
-    initialVersion ?? seedWork?.latestVersion ?? null,
-  );
+  const [selectedVersion, setSelectedVersion] = useState<number | null>(initialVersion ?? seedWork?.latestVersion ?? null);
   const [titleDraft, setTitleDraft] = useState(seedWork?.title ?? "");
-  const [textContent, setTextContent] = useState<string | null>(null);
-  const [textLoading, setTextLoading] = useState(false);
-  const [downloadState, setDownloadState] = useState<WorkDownloadState | null>(null);
-  const downloadControllerRef = useRef<ReturnType<typeof createWorkDownloadController> | null>(null);
+
   const loadEpochRef = useRef(0);
-  const textEpochRef = useRef(0);
   const prevScopeKeyRef = useRef("");
   const workRef = useRef<Work | null>(work);
   workRef.current = work;
@@ -94,15 +88,11 @@ export function useWorkPreviewData({
     prevScopeKeyRef.current = scopeKey;
 
     if (isScopeChange) {
-      const cached = pinned
-        ? null
-        : getCached<Work>(workDetailCacheKey(workId, hostId)) ?? initialWorkRef.current ?? null;
+      const cached = readSeedWork(workId, hostId, initialWorkRef.current, pinned);
+      setWork(cached);
       if (cached) {
-        setWork(cached);
         setTitleDraft(cached.title);
         setSelectedVersion(initialVersion ?? cached.latestVersion);
-      } else {
-        setWork(null);
       }
       setLoading(true);
       setError(null);
@@ -141,46 +131,19 @@ export function useWorkPreviewData({
         }
       })
       .finally(() => {
-        if (!cancelled && loadEpochRef.current === epoch) {
-          setLoading(false);
-        }
+        if (!cancelled && loadEpochRef.current === epoch) setLoading(false);
       });
     return () => {
       cancelled = true;
     };
-  }, [workId, initialVersion, retry, hostId, scopeKey, initialWorkSyncKey]);
+  }, [workId, initialVersion, retry, hostId, scopeKey, initialWorkSyncKey, fallbackRefRef]);
 
-  const versions = fallbackRef
-    ? work?.versions?.filter((v) => v.version === initialVersion) ?? []
-    : work?.versions ?? (work?.latest ? [work.latest] : []);
+  return { work, setWork, loading, error, setError, selectedVersion, setSelectedVersion, titleDraft, setTitleDraft };
+}
 
-  const activeVer: WorkVersion | null = useMemo(() => {
-    if (!versions.length) return null;
-    if (selectedVersion != null) {
-      const hit = versions.find((v) => v.version === selectedVersion);
-      if (hit || initialVersion) return hit ?? null;
-    }
-    return versions[0];
-  }, [versions, selectedVersion, initialVersion]);
-
-  useEffect(() => {
-    if (!loading && !error && work?.id === workId && activeVer) {
-      onWorkResolved?.(work, activeVer.version);
-    }
-  }, [loading, error, work, workId, activeVer, onWorkResolved]);
-
-  const media = useRelayMediaUrl(
-    work && activeVer
-      ? work.kind === "html" && htmlMode === "preview"
-        ? workHTMLPreviewUrl(work.id, activeVer.version)
-        : workVersionRawUrl(work.id, activeVer.version)
-      : null,
-    hostId,
-    retry,
-  );
-
-  const activeWorkId = work?.id ?? "";
-  const activeVersionNum = activeVer?.version ?? 0;
+function useWorkDownloadState(activeWorkId: string, activeVersionNum: number) {
+  const [downloadState, setDownloadState] = useState<WorkDownloadState | null>(null);
+  const downloadControllerRef = useRef<ReturnType<typeof createWorkDownloadController> | null>(null);
   const downloadScopeKey =
     activeWorkId && activeVersionNum > 0 ? workDownloadKey(activeWorkId, activeVersionNum) : "";
 
@@ -208,29 +171,42 @@ export function useWorkPreviewData({
     };
   }, [downloadScopeKey, activeWorkId, activeVersionNum]);
 
-  const provider = useContentProvider(activeVer?.fileName);
-  const docKind =
-    work && work.kind === "doc" && activeVer
-      ? resolveWorkFileKind(activeVer.fileName, activeVer.mimeType, Boolean(provider))
-      : null;
+  return {
+    downloadState,
+    handleDownloadClick: () => void downloadControllerRef.current?.download(),
+    handleRevealClick: () => void downloadControllerRef.current?.reveal(),
+  };
+}
 
-  const shouldProbeHtml = Boolean(
-    work &&
-      activeVer &&
-      work.kind === "html" &&
-      htmlMode === "preview" &&
-      activeVer.sizeBytes <= HTML_PROBE_MAX_BYTES,
-  );
-  const needsTextFetch = Boolean(
-    work &&
-      activeVer &&
-      (docKind === "text" ||
-        docKind === "markdown" ||
-        (work.kind === "html" && (htmlMode === "source" || shouldProbeHtml))),
-  );
+function useWorkTextContent({
+  work,
+  activeVer,
+  needsTextFetch,
+  resolvedUrl,
+  hostId,
+  retry,
+  htmlMode,
+  fallbackRef,
+  fallbackRefRef,
+  setError,
+}: {
+  work: Work | null;
+  activeVer: WorkVersion | null;
+  needsTextFetch: boolean;
+  resolvedUrl: string;
+  hostId?: string;
+  retry: number;
+  htmlMode: "preview" | "source";
+  fallbackRef?: WorkCardRef;
+  fallbackRefRef: RefObject<WorkCardRef | undefined>;
+  setError: (err: string | null) => void;
+}) {
+  const [textContent, setTextContent] = useState<string | null>(null);
+  const [textLoading, setTextLoading] = useState(false);
+  const textEpochRef = useRef(0);
 
   useEffect(() => {
-    if (!work || !activeVer || !needsTextFetch || !media.resolvedUrl) {
+    if (!work || !activeVer || !needsTextFetch || !resolvedUrl) {
       setTextContent(null);
       return;
     }
@@ -244,9 +220,8 @@ export function useWorkPreviewData({
       return;
     }
     setTextLoading(true);
-    const url = media.resolvedUrl;
     const pinned = fallbackRefRef.current;
-    void fetch(url)
+    void fetch(resolvedUrl)
       .then(async (res) => {
         if (!res.ok) throw new Error(tr(`加载失败 (${res.status})`, `Failed to load (${res.status})`));
         return res.text();
@@ -282,13 +257,36 @@ export function useWorkPreviewData({
     work?.id,
     activeVer?.version,
     needsTextFetch,
-    media.resolvedUrl,
+    resolvedUrl,
     hostId,
     retry,
     fallbackRef?.workId,
     fallbackRef?.version,
+    fallbackRefRef,
+    htmlMode,
+    setError,
   ]);
 
+  return { textContent, textLoading };
+}
+
+function useWorkPreviewMutations({
+  work,
+  titleDraft,
+  setWork,
+  setTitleDraft,
+  setError,
+  onWorkUpdated,
+  onWorkDeleted,
+}: {
+  work: Work | null;
+  titleDraft: string;
+  setWork: (w: Work | null) => void;
+  setTitleDraft: (title: string) => void;
+  setError: (err: string | null) => void;
+  onWorkUpdated?: (work: Work) => void;
+  onWorkDeleted?: (workId: string) => void;
+}) {
   const commitTitle = async () => {
     if (!work) return;
     const next = titleDraft.trim();
@@ -322,37 +320,77 @@ export function useWorkPreviewData({
     }
   };
 
-  const handleDownloadClick = () => {
-    void downloadControllerRef.current?.download();
-  };
+  return { commitTitle, deleteCurrentWork };
+}
 
-  const handleRevealClick = () => {
-    void downloadControllerRef.current?.reveal();
-  };
+export function useWorkPreviewData(args: UseWorkPreviewDataArgs) {
+  const { workId, initialWork, initialVersion, hostId, fallbackRef, htmlMode, onWorkResolved, onWorkUpdated, onWorkDeleted } = args;
+  const [retry, setRetry] = useState(0);
+  const fallbackRefRef = useRef<WorkCardRef | undefined>(fallbackRef);
+  fallbackRefRef.current = fallbackRef;
+
+  const detail = useWorkDetailLoader({ workId, initialWork, initialVersion, hostId, fallbackRef, retry, fallbackRefRef });
+  const { work, loading, error } = detail;
+
+  const versions = fallbackRef
+    ? work?.versions?.filter((v) => v.version === initialVersion) ?? []
+    : work?.versions ?? (work?.latest ? [work.latest] : []);
+
+  const activeVer: WorkVersion | null = useMemo(() => {
+    if (!versions.length) return null;
+    if (detail.selectedVersion != null) {
+      const hit = versions.find((v) => v.version === detail.selectedVersion);
+      if (hit || initialVersion) return hit ?? null;
+    }
+    return versions[0];
+  }, [versions, detail.selectedVersion, initialVersion]);
+
+  useEffect(() => {
+    if (!loading && !error && work?.id === workId && activeVer) onWorkResolved?.(work, activeVer.version);
+  }, [loading, error, work, workId, activeVer, onWorkResolved]);
+
+  const mediaUrl =
+    work && activeVer
+      ? work.kind === "html" && htmlMode === "preview"
+        ? workHTMLPreviewUrl(work.id, activeVer.version)
+        : workVersionRawUrl(work.id, activeVer.version)
+      : null;
+  const media = useRelayMediaUrl(mediaUrl, hostId, retry);
+  const download = useWorkDownloadState(work?.id ?? "", activeVer?.version ?? 0);
+  const provider = useContentProvider(activeVer?.fileName);
+  const docKind =
+    work && work.kind === "doc" && activeVer
+      ? resolveWorkFileKind(activeVer.fileName, activeVer.mimeType, Boolean(provider))
+      : null;
+
+  const shouldProbeHtml = Boolean(
+    work && activeVer && work.kind === "html" && htmlMode === "preview" && activeVer.sizeBytes <= HTML_PROBE_MAX_BYTES,
+  );
+  const needsTextFetch = Boolean(
+    work &&
+      activeVer &&
+      (docKind === "text" || docKind === "markdown" || (work.kind === "html" && (htmlMode === "source" || shouldProbeHtml))),
+  );
+
+  const { textContent, textLoading } = useWorkTextContent({
+    work, activeVer, needsTextFetch, resolvedUrl: media.resolvedUrl,
+    hostId, retry, htmlMode, fallbackRef, fallbackRefRef, setError: detail.setError,
+  });
+
+  const { commitTitle, deleteCurrentWork } = useWorkPreviewMutations({
+    work, titleDraft: detail.titleDraft, setWork: detail.setWork, setTitleDraft: detail.setTitleDraft,
+    setError: detail.setError, onWorkUpdated, onWorkDeleted,
+  });
 
   return {
-    work,
-    loading,
-    error,
-    setError,
-    retry,
+    work, loading, error, setError: detail.setError, retry,
     triggerRetry: () => setRetry((n) => n + 1),
-    selectedVersion,
-    setSelectedVersion,
-    versions,
-    activeVer,
-    titleDraft,
-    setTitleDraft,
-    commitTitle,
-    deleteCurrentWork,
-    media,
-    downloadState,
-    handleDownloadClick,
-    handleRevealClick,
-    provider,
-    docKind,
-    shouldProbeHtml,
-    textContent,
-    textLoading,
+    selectedVersion: detail.selectedVersion, setSelectedVersion: detail.setSelectedVersion,
+    versions, activeVer, titleDraft: detail.titleDraft, setTitleDraft: detail.setTitleDraft,
+    commitTitle, deleteCurrentWork, media,
+    downloadState: download.downloadState,
+    handleDownloadClick: download.handleDownloadClick,
+    handleRevealClick: download.handleRevealClick,
+    provider, docKind, shouldProbeHtml, textContent, textLoading,
   };
 }

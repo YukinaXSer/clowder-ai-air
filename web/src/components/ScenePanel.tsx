@@ -1,5 +1,5 @@
 import { GitBranch } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import {
   api,
   type GitRepoStatus,
@@ -14,11 +14,7 @@ import type { CenterTab } from "./CenterTabViewer";
 import { shortenHomePath } from "./FolderPickerPopover";
 import { SceneFilesSubbar } from "./scene/SceneFilesSubbar";
 import { SceneFilesBody } from "./scene/SceneFilesTab";
-import {
-  readInitialShowHidden,
-  type PanelTab,
-  type SortMode,
-} from "./scene/sceneUtils";
+import { readInitialShowHidden, type PanelTab, type SortMode } from "./scene/sceneUtils";
 import { SceneWorkbenchHeader } from "./scene/SceneWorkbenchHeader";
 import { SceneChangesList, SceneWorksList } from "./scene/SceneWorksAndChanges";
 import { useSceneFiles } from "./scene/useSceneFiles";
@@ -62,46 +58,7 @@ interface ScenePanelProps {
   resizer?: ReactNode;
 }
 
-export function ScenePanel({
-  topic,
-  projects,
-  topicWorks,
-  watchClientId,
-  fsReconnectTick,
-  subscribeFSTree,
-  refPickerOpen,
-  onRefPickerOpenChange,
-  onAttachRefProject,
-  onAttachRefPath,
-  onRemoveProject,
-  onDeleteProject,
-  onSetPrimaryProject,
-  onClose,
-  workbenchTabs,
-  activeWorkbenchTabId,
-  activeTabContent,
-  onSelectWorkbenchTab,
-  onNewBrowser,
-  onCloseWorkbenchTab,
-  onPinWorkbenchTab,
-  expanded = false,
-  onToggleExpanded,
-  revealTarget,
-  browseWorktree,
-  onResetBrowseWorktree,
-  onOpenFile,
-  onOpenDiff,
-  onQuoteFile,
-  onOpenWork,
-  width,
-  resizer,
-}: ScenePanelProps) {
-  const { L } = useI18n();
-  const [panelTab, setPanelTab] = useState<PanelTab>("files");
-  const [sortMode, setSortMode] = useState<SortMode>("name");
-  const [showHidden, setShowHidden] = useState<boolean>(readInitialShowHidden);
-  const [searchQuery, setSearchQuery] = useState("");
-  const [refreshing, setRefreshing] = useState(false);
+function useSceneGitChanges(topicId: string, fsReconnectTick: number) {
   const [gitState, setGitState] = useState<{
     topicId: string;
     repos: GitRepoStatus[];
@@ -109,9 +66,247 @@ export function ScenePanel({
     loaded: boolean;
     error: string | null;
   }>({ topicId: "", repos: [], loading: false, loaded: false, error: null });
-
-  const sceneBodyRef = useRef<HTMLDivElement>(null);
   const gitRequestSeqRef = useRef(0);
+
+  const loadChanges = useCallback(async () => {
+    const seq = ++gitRequestSeqRef.current;
+    setGitState((prev) =>
+      prev.topicId === topicId
+        ? { ...prev, loading: true, error: null }
+        : { topicId, repos: [], loading: true, loaded: false, error: null },
+    );
+    try {
+      const repos = await api.getTopicGitStatus(topicId);
+      if (seq !== gitRequestSeqRef.current) return;
+      setGitState({ topicId, repos, loading: false, loaded: true, error: null });
+    } catch (e) {
+      if (seq !== gitRequestSeqRef.current) return;
+      setGitState({
+        topicId,
+        repos: [],
+        loading: false,
+        loaded: false,
+        error: e instanceof Error ? e.message : String(e),
+      });
+    }
+  }, [topicId]);
+
+  useEffect(() => {
+    void loadChanges();
+  }, [loadChanges, fsReconnectTick]);
+
+  useEffect(() => {
+    return () => {
+      gitRequestSeqRef.current += 1;
+    };
+  }, []);
+
+  const gitReady = gitState.topicId === topicId;
+  const gitRepos = gitReady ? gitState.repos : [];
+  const gitLoading = gitReady ? gitState.loading : true;
+  const gitLoaded = gitReady && gitState.loaded;
+  const gitError = gitReady ? gitState.error : null;
+  const changeRepos = gitRepos.filter(
+    (repo) => repo.isGitRepo && (repo.files.length > 0 || Boolean(repo.error)),
+  );
+  const changeCount = changeRepos.reduce((sum, repo) => sum + repo.files.length, 0);
+
+  return { loadChanges, gitLoading, gitLoaded, gitError, changeRepos, changeCount };
+}
+
+function ScenePanelSubbar({
+  activeTab,
+  sortMode,
+  onSortModeChange,
+  showHidden,
+  onToggleShowHidden,
+  hasProjects,
+  refreshing,
+  gitLoading,
+  browseWorktree,
+  onResetBrowseWorktree,
+  onStartInlineCreate,
+  onRefresh,
+}: {
+  activeTab: PanelTab | "viewer";
+  sortMode: SortMode;
+  onSortModeChange: (mode: SortMode) => void;
+  showHidden: boolean;
+  onToggleShowHidden: () => void;
+  hasProjects: boolean;
+  refreshing: boolean;
+  gitLoading: boolean;
+  browseWorktree?: BrowsingWorktree | null;
+  onResetBrowseWorktree?: () => void;
+  onStartInlineCreate: (isDir: boolean) => void;
+  onRefresh: () => void;
+}) {
+  const { L } = useI18n();
+  return (
+    <>
+      {activeTab === "works" ? null : activeTab === "files" ? (
+        <SceneFilesSubbar
+          sortMode={sortMode}
+          onSortModeChange={onSortModeChange}
+          showHidden={showHidden}
+          onToggleShowHidden={onToggleShowHidden}
+          hasProjects={hasProjects}
+          refreshing={refreshing}
+          onStartInlineCreate={onStartInlineCreate}
+          onRefresh={onRefresh}
+        />
+      ) : activeTab === "changes" ? (
+        <div className="scene-subbar">
+          <span className="scene-subbar-title">{L("工作区更改", "Workspace changes")}</span>
+          <div className="scene-actions">
+            <button
+              type="button"
+              className="scene-act-btn"
+              title={L("刷新更改", "Refresh changes")}
+              aria-label={L("刷新更改", "Refresh changes")}
+              onClick={onRefresh}
+            >
+              <RefreshSpinner active={refreshing || gitLoading} size={14} strokeWidth={1.7} />
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {activeTab === "files" && browseWorktree && (
+        <div className="scene-wt-banner" title={shortenHomePath(browseWorktree.path)}>
+          <span className="scene-wt-banner-branch">
+            <GitBranch size={12.5} strokeWidth={1.9} />
+            <span>{browseWorktree.branch}</span>
+          </span>
+          <button
+            type="button"
+            className="scene-wt-banner-reset"
+            onClick={() => onResetBrowseWorktree?.()}
+          >
+            {L("回主仓", "Main repo")}
+          </button>
+        </div>
+      )}
+    </>
+  );
+}
+
+interface ScenePanelBodyProps {
+  activeTab: PanelTab | "viewer";
+  sceneBodyRef: RefObject<HTMLDivElement | null>;
+  searchQuery: string;
+  onSearchQueryChange: (q: string) => void;
+  topicWorks: Work[];
+  changeRepos: GitRepoStatus[];
+  gitLoading: boolean;
+  gitLoaded: boolean;
+  gitError: string | null;
+  openTabIds: Set<string>;
+  effectiveProjects: Project[];
+  showHidden: boolean;
+  sortMode: SortMode;
+  openFilePaths: Set<string>;
+  files: ReturnType<typeof useSceneFiles>;
+  onOpenWork: (workId: string, version?: number) => void;
+  onOpenDiff: (tab: CenterTab) => void;
+  onOpenFile: (fileRef: string) => void;
+  onQuoteFile: (refText: string) => void;
+  onOpenRefPicker: () => void;
+  onSetPrimaryProject: (projectId: string) => Promise<void>;
+  onRemoveProject: (projectId: string) => Promise<void>;
+}
+
+function ScenePanelBody(p: ScenePanelBodyProps) {
+  const { L } = useI18n();
+  const searchPlaceholder =
+    p.activeTab === "files"
+      ? L("搜索文件", "Search files")
+      : p.activeTab === "changes"
+        ? L("搜索更改", "Search changes")
+        : L("搜索本话题作品", "Search topic works");
+
+  return (
+    <>
+      <div className="scene-search-wrap">
+        <SearchField
+          variant="subtle"
+          size="md"
+          fullWidth
+          value={p.searchQuery}
+          onChange={p.onSearchQueryChange}
+          placeholder={searchPlaceholder}
+          ariaLabel={searchPlaceholder}
+        />
+      </div>
+
+      <div className="scene-body" ref={p.sceneBodyRef}>
+        {p.activeTab === "works" ? (
+          <SceneWorksList topicWorks={p.topicWorks} searchQuery={p.searchQuery} onOpenWork={p.onOpenWork} onQuoteFile={p.onQuoteFile} />
+        ) : p.activeTab === "changes" ? (
+          <SceneChangesList
+            changeRepos={p.changeRepos}
+            gitLoading={p.gitLoading}
+            gitLoaded={p.gitLoaded}
+            gitError={p.gitError}
+            searchQuery={p.searchQuery}
+            openTabIds={p.openTabIds}
+            onOpenDiff={p.onOpenDiff}
+            onQuoteFile={p.onQuoteFile}
+          />
+        ) : (
+          <SceneFilesBody
+            effectiveProjects={p.effectiveProjects}
+            searchQuery={p.searchQuery}
+            searchResults={p.files.searchResults}
+            searchLoading={p.files.searchLoading}
+            searchTruncated={p.files.searchTruncated}
+            showHidden={p.showHidden}
+            sortMode={p.sortMode}
+            openFilePaths={p.openFilePaths}
+            selectedPath={p.files.selectedPath}
+            expandedRepos={p.files.expandedRepos}
+            expandedDirs={p.files.expandedDirs}
+            treeCache={p.files.treeCache}
+            loadingPaths={p.files.loadingPaths}
+            treeErrors={p.files.treeErrors}
+            creating={p.files.creating}
+            createInputRef={p.files.createInputRef}
+            onCreatingChange={p.files.setCreating}
+            onSubmitInlineCreate={() => void p.files.submitInlineCreate()}
+            onSelectPath={p.files.selectPath}
+            onToggleDir={p.files.toggleDir}
+            onToggleRepo={p.files.toggleRepo}
+            onRevealDirInTree={p.files.revealDirInTree}
+            onOpenFile={p.onOpenFile}
+            onQuoteFile={p.onQuoteFile}
+            onOpenRefPicker={p.onOpenRefPicker}
+            onSetPrimaryProject={p.onSetPrimaryProject}
+            onRemoveProject={p.onRemoveProject}
+          />
+        )}
+      </div>
+    </>
+  );
+}
+
+function useScenePanelState({
+  topic,
+  workbenchTabs,
+  activeWorkbenchTabId,
+  browseWorktree,
+  onSelectWorkbenchTab,
+}: {
+  topic: Topic;
+  workbenchTabs: WorkbenchTab[];
+  activeWorkbenchTabId?: string;
+  browseWorktree?: BrowsingWorktree | null;
+  onSelectWorkbenchTab: (id?: string) => void;
+}) {
+  const [panelTab, setPanelTab] = useState<PanelTab>("files");
+  const [sortMode, setSortMode] = useState<SortMode>("name");
+  const [showHidden, setShowHidden] = useState<boolean>(readInitialShowHidden);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [refreshing, setRefreshing] = useState(false);
 
   const openTabIds = useMemo(() => new Set(workbenchTabs.map((t) => t.id)), [workbenchTabs]);
   const openFilePaths = useMemo(() => {
@@ -124,12 +319,10 @@ export function ScenePanel({
 
   const activeWorkbenchTab = useMemo(
     () =>
-      activeWorkbenchTabId
-        ? workbenchTabs.find((t) => t.id === activeWorkbenchTabId) ?? null
-        : null,
+      activeWorkbenchTabId ? workbenchTabs.find((t) => t.id === activeWorkbenchTabId) ?? null : null,
     [workbenchTabs, activeWorkbenchTabId],
   );
-  const activeTab = activeWorkbenchTab ? "viewer" : panelTab;
+  const activeTab: PanelTab | "viewer" = activeWorkbenchTab ? "viewer" : panelTab;
   const setActiveTab = (tab: PanelTab) => {
     if (activeWorkbenchTab) onSelectWorkbenchTab();
     setPanelTab(tab);
@@ -161,238 +354,159 @@ export function ScenePanel({
   const clearSearch = useCallback(() => setSearchQuery(""), []);
   const enableShowHidden = useCallback(() => setShowHidden(true), []);
 
-  const files = useSceneFiles({
-    topicId: topic.id,
-    effectiveProjects,
-    activeTab,
-    searchQuery,
+  return {
+    sortMode,
+    setSortMode,
     showHidden,
-    watchClientId,
-    fsReconnectTick,
-    subscribeFSTree,
-    revealTarget,
-    browseWorktree,
-    sceneBodyRef,
-    onSwitchToFiles: switchToFiles,
-    onClearSearch: clearSearch,
-    onEnableShowHidden: enableShowHidden,
-    onOpenFile,
+    setShowHidden,
+    searchQuery,
+    setSearchQuery,
+    refreshing,
+    setRefreshing,
+    openTabIds,
+    openFilePaths,
+    activeWorkbenchTab,
+    activeTab,
+    setActiveTab,
+    effectiveProjects,
+    switchToFiles,
+    clearSearch,
+    enableShowHidden,
+  };
+}
+
+function ScenePanelContent(p: {
+  props: ScenePanelProps;
+  st: ReturnType<typeof useScenePanelState>;
+  files: ReturnType<typeof useSceneFiles>;
+  git: ReturnType<typeof useSceneGitChanges>;
+  sceneBodyRef: RefObject<HTMLDivElement | null>;
+  onRefresh: () => void;
+}) {
+  const { props, st, files, git, sceneBodyRef, onRefresh } = p;
+  return (
+    <>
+      <ScenePanelSubbar
+        activeTab={st.activeTab}
+        sortMode={st.sortMode}
+        onSortModeChange={st.setSortMode}
+        showHidden={st.showHidden}
+        onToggleShowHidden={() => st.setShowHidden((v) => !v)}
+        hasProjects={props.topic.projects.length > 0}
+        refreshing={st.refreshing}
+        gitLoading={git.gitLoading}
+        browseWorktree={props.browseWorktree}
+        onResetBrowseWorktree={props.onResetBrowseWorktree}
+        onStartInlineCreate={files.startInlineCreate}
+        onRefresh={onRefresh}
+      />
+      <ScenePanelBody
+        activeTab={st.activeTab}
+        sceneBodyRef={sceneBodyRef}
+        searchQuery={st.searchQuery}
+        onSearchQueryChange={st.setSearchQuery}
+        topicWorks={props.topicWorks}
+        changeRepos={git.changeRepos}
+        gitLoading={git.gitLoading}
+        gitLoaded={git.gitLoaded}
+        gitError={git.gitError}
+        openTabIds={st.openTabIds}
+        effectiveProjects={st.effectiveProjects}
+        showHidden={st.showHidden}
+        sortMode={st.sortMode}
+        openFilePaths={st.openFilePaths}
+        files={files}
+        onOpenWork={props.onOpenWork}
+        onOpenDiff={props.onOpenDiff}
+        onOpenFile={props.onOpenFile}
+        onQuoteFile={props.onQuoteFile}
+        onOpenRefPicker={() => props.onRefPickerOpenChange(true)}
+        onSetPrimaryProject={props.onSetPrimaryProject}
+        onRemoveProject={props.onRemoveProject}
+      />
+    </>
+  );
+}
+
+export function ScenePanel(props: ScenePanelProps) {
+  const expanded = props.expanded ?? false;
+  const sceneBodyRef = useRef<HTMLDivElement>(null);
+  const st = useScenePanelState({
+    topic: props.topic,
+    workbenchTabs: props.workbenchTabs,
+    activeWorkbenchTabId: props.activeWorkbenchTabId,
+    browseWorktree: props.browseWorktree,
+    onSelectWorkbenchTab: props.onSelectWorkbenchTab,
   });
 
-  const loadChanges = useCallback(async () => {
-    const topicId = topic.id;
-    const seq = ++gitRequestSeqRef.current;
-    setGitState((prev) =>
-      prev.topicId === topicId
-        ? { ...prev, loading: true, error: null }
-        : { topicId, repos: [], loading: true, loaded: false, error: null },
-    );
-    try {
-      const repos = await api.getTopicGitStatus(topicId);
-      if (seq !== gitRequestSeqRef.current) return;
-      setGitState({ topicId, repos, loading: false, loaded: true, error: null });
-    } catch (e) {
-      if (seq !== gitRequestSeqRef.current) return;
-      setGitState({
-        topicId,
-        repos: [],
-        loading: false,
-        loaded: false,
-        error: e instanceof Error ? e.message : String(e),
-      });
-    }
-  }, [topic.id]);
-
-  useEffect(() => {
-    void loadChanges();
-  }, [loadChanges, fsReconnectTick]);
-
-  useEffect(() => {
-    return () => {
-      gitRequestSeqRef.current += 1;
-    };
-  }, []);
+  const files = useSceneFiles({
+    topicId: props.topic.id,
+    effectiveProjects: st.effectiveProjects,
+    activeTab: st.activeTab,
+    searchQuery: st.searchQuery,
+    showHidden: st.showHidden,
+    watchClientId: props.watchClientId,
+    fsReconnectTick: props.fsReconnectTick,
+    subscribeFSTree: props.subscribeFSTree,
+    revealTarget: props.revealTarget,
+    browseWorktree: props.browseWorktree,
+    sceneBodyRef,
+    onSwitchToFiles: st.switchToFiles,
+    onClearSearch: st.clearSearch,
+    onEnableShowHidden: st.enableShowHidden,
+    onOpenFile: props.onOpenFile,
+  });
+  const git = useSceneGitChanges(props.topic.id, props.fsReconnectTick);
 
   const handleRefresh = useCallback(async () => {
-    if (refreshing) return;
-    setRefreshing(true);
+    if (st.refreshing) return;
+    st.setRefreshing(true);
     try {
-      if (activeTab === "files") {
-        await files.refreshFiles();
-      } else if (activeTab === "changes") {
-        await loadChanges();
-      }
+      if (st.activeTab === "files") await files.refreshFiles();
+      else if (st.activeTab === "changes") await git.loadChanges();
     } finally {
-      window.setTimeout(() => setRefreshing(false), 260);
+      window.setTimeout(() => st.setRefreshing(false), 260);
     }
-  }, [refreshing, activeTab, files.refreshFiles, loadChanges]);
+  }, [st.refreshing, st.setRefreshing, st.activeTab, files.refreshFiles, git.loadChanges]);
 
-  const attachedPaths = topic.projects.map((p) => p.path);
-  const gitReady = gitState.topicId === topic.id;
-  const gitRepos = gitReady ? gitState.repos : [];
-  const gitLoading = gitReady ? gitState.loading : true;
-  const gitLoaded = gitReady && gitState.loaded;
-  const gitError = gitReady ? gitState.error : null;
-  const changeRepos = gitRepos.filter(
-    (repo) => repo.isGitRepo && (repo.files.length > 0 || Boolean(repo.error)),
-  );
-  const changeCount = changeRepos.reduce((sum, repo) => sum + repo.files.length, 0);
-  const searchPlaceholder =
-    activeTab === "files"
-      ? L("搜索文件", "Search files")
-      : activeTab === "changes"
-        ? L("搜索更改", "Search changes")
-        : L("搜索本话题作品", "Search topic works");
-
-  const hasWorkbenchTabs = workbenchTabs.length > 0;
-  const isViewingTab = Boolean(activeWorkbenchTab && activeTabContent);
+  const isViewingTab = Boolean(st.activeWorkbenchTab && props.activeTabContent);
 
   return (
     <aside
-      className={`scene-col${hasWorkbenchTabs ? " has-wb-tabs" : ""}${expanded && isViewingTab ? " is-expanded" : ""}`}
-      style={expanded && isViewingTab ? undefined : width !== undefined ? { width } : undefined}
+      className={`scene-col${props.workbenchTabs.length > 0 ? " has-wb-tabs" : ""}${expanded && isViewingTab ? " is-expanded" : ""}`}
+      style={expanded && isViewingTab ? undefined : props.width !== undefined ? { width: props.width } : undefined}
     >
-      {!(expanded && isViewingTab) && resizer}
-
+      {!(expanded && isViewingTab) && props.resizer}
       <SceneWorkbenchHeader
-        topic={topic}
-        projects={projects}
-        attachedPaths={attachedPaths}
-        workbenchTabs={workbenchTabs}
-        activeWorkbenchTabId={activeWorkbenchTabId}
-        activeWorkbenchTab={activeWorkbenchTab}
-        activeTab={activeTab}
+        topic={props.topic}
+        projects={props.projects}
+        attachedPaths={props.topic.projects.map((p) => p.path)}
+        workbenchTabs={props.workbenchTabs}
+        activeWorkbenchTabId={props.activeWorkbenchTabId}
+        activeWorkbenchTab={st.activeWorkbenchTab}
+        activeTab={st.activeTab}
         isViewingTab={isViewingTab}
-        topicWorksCount={topicWorks.length}
-        changeCount={changeCount}
-        refPickerOpen={refPickerOpen}
+        topicWorksCount={props.topicWorks.length}
+        changeCount={git.changeCount}
+        refPickerOpen={props.refPickerOpen}
         expanded={expanded}
-        onSelectWorkbenchTab={onSelectWorkbenchTab}
-        onNewBrowser={onNewBrowser}
-        onCloseWorkbenchTab={onCloseWorkbenchTab}
-        onPinWorkbenchTab={onPinWorkbenchTab}
-        onSelectPanelTab={setActiveTab}
-        onLoadChanges={() => void loadChanges()}
-        onRefPickerOpenChange={onRefPickerOpenChange}
-        onAttachRefProject={onAttachRefProject}
-        onAttachRefPath={onAttachRefPath}
-        onDeleteProject={onDeleteProject}
-        onToggleExpanded={onToggleExpanded}
-        onClose={onClose}
+        onSelectWorkbenchTab={props.onSelectWorkbenchTab}
+        onNewBrowser={props.onNewBrowser}
+        onCloseWorkbenchTab={props.onCloseWorkbenchTab}
+        onPinWorkbenchTab={props.onPinWorkbenchTab}
+        onSelectPanelTab={st.setActiveTab}
+        onLoadChanges={() => void git.loadChanges()}
+        onRefPickerOpenChange={props.onRefPickerOpenChange}
+        onAttachRefProject={props.onAttachRefProject}
+        onAttachRefPath={props.onAttachRefPath}
+        onDeleteProject={props.onDeleteProject}
+        onToggleExpanded={props.onToggleExpanded}
+        onClose={props.onClose}
       />
-
       {isViewingTab ? (
-        activeTabContent
+        props.activeTabContent
       ) : (
-        <>
-          {activeTab === "works" ? null : activeTab === "files" ? (
-            <SceneFilesSubbar
-              sortMode={sortMode}
-              onSortModeChange={setSortMode}
-              showHidden={showHidden}
-              onToggleShowHidden={() => setShowHidden((v) => !v)}
-              hasProjects={topic.projects.length > 0}
-              refreshing={refreshing}
-              onStartInlineCreate={files.startInlineCreate}
-              onRefresh={() => void handleRefresh()}
-            />
-          ) : activeTab === "changes" ? (
-            <div className="scene-subbar">
-              <span className="scene-subbar-title">{L("工作区更改", "Workspace changes")}</span>
-              <div className="scene-actions">
-                <button
-                  type="button"
-                  className="scene-act-btn"
-                  title={L("刷新更改", "Refresh changes")}
-                  aria-label={L("刷新更改", "Refresh changes")}
-                  onClick={() => void handleRefresh()}
-                >
-                  <RefreshSpinner active={refreshing || gitLoading} size={14} strokeWidth={1.7} />
-                </button>
-              </div>
-            </div>
-          ) : null}
-
-          {activeTab === "files" && browseWorktree && (
-            <div className="scene-wt-banner" title={shortenHomePath(browseWorktree.path)}>
-              <span className="scene-wt-banner-branch">
-                <GitBranch size={12.5} strokeWidth={1.9} />
-                <span>{browseWorktree.branch}</span>
-              </span>
-              <button
-                type="button"
-                className="scene-wt-banner-reset"
-                onClick={() => onResetBrowseWorktree?.()}
-              >
-                {L("回主仓", "Main repo")}
-              </button>
-            </div>
-          )}
-
-          <div className="scene-search-wrap">
-            <SearchField
-              variant="subtle"
-              size="md"
-              fullWidth
-              value={searchQuery}
-              onChange={setSearchQuery}
-              placeholder={searchPlaceholder}
-              ariaLabel={searchPlaceholder}
-            />
-          </div>
-
-          <div className="scene-body" ref={sceneBodyRef}>
-            {activeTab === "works" ? (
-              <SceneWorksList
-                topicWorks={topicWorks}
-                searchQuery={searchQuery}
-                onOpenWork={onOpenWork}
-                onQuoteFile={onQuoteFile}
-              />
-            ) : activeTab === "changes" ? (
-              <SceneChangesList
-                changeRepos={changeRepos}
-                gitLoading={gitLoading}
-                gitLoaded={gitLoaded}
-                gitError={gitError}
-                searchQuery={searchQuery}
-                openTabIds={openTabIds}
-                onOpenDiff={onOpenDiff}
-                onQuoteFile={onQuoteFile}
-              />
-            ) : (
-              <SceneFilesBody
-                effectiveProjects={effectiveProjects}
-                searchQuery={searchQuery}
-                searchResults={files.searchResults}
-                searchLoading={files.searchLoading}
-                searchTruncated={files.searchTruncated}
-                showHidden={showHidden}
-                sortMode={sortMode}
-                openFilePaths={openFilePaths}
-                selectedPath={files.selectedPath}
-                expandedRepos={files.expandedRepos}
-                expandedDirs={files.expandedDirs}
-                treeCache={files.treeCache}
-                loadingPaths={files.loadingPaths}
-                treeErrors={files.treeErrors}
-                creating={files.creating}
-                createInputRef={files.createInputRef}
-                onCreatingChange={files.setCreating}
-                onSubmitInlineCreate={() => void files.submitInlineCreate()}
-                onSelectPath={files.selectPath}
-                onToggleDir={files.toggleDir}
-                onToggleRepo={files.toggleRepo}
-                onRevealDirInTree={files.revealDirInTree}
-                onOpenFile={onOpenFile}
-                onQuoteFile={onQuoteFile}
-                onOpenRefPicker={() => onRefPickerOpenChange(true)}
-                onSetPrimaryProject={onSetPrimaryProject}
-                onRemoveProject={onRemoveProject}
-              />
-            )}
-          </div>
-        </>
+        <ScenePanelContent props={props} st={st} files={files} git={git} sceneBodyRef={sceneBodyRef} onRefresh={() => void handleRefresh()} />
       )}
     </aside>
   );

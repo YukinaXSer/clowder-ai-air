@@ -505,28 +505,14 @@ function isExplicitLocalPathText(s: string, fromFileURI: boolean): boolean {
   return false;
 }
 
-/**
- * Detects whether an inline `code` span looks like a clickable workspace or local file reference
- * (e.g. `internal/engine/engine.go:142`, `DESIGN.md`, `/abs/path/My Video.mp4`, `/Users/me/Docs/`).
- */
-export function parseCodePathRef(rawText: string): CodePathRef | null {
-  const raw = rawText.trim();
-  if (!raw || raw.length > 512) return null;
-  if (/[\r\n\t]/.test(raw)) return null;
-  if (raw.includes("://") && !raw.startsWith("file://")) return null;
-  if (raw.startsWith("-") || raw.startsWith("@") || raw.startsWith("$") || raw.startsWith("#")) {
-    return null;
-  }
-
-  let s = raw;
+function stripCodePathLineSuffix(rawPath: string): {
+  path: string;
+  startLine?: number;
+  endLine?: number;
+} | null {
+  let s = rawPath;
   let startLine: number | undefined;
   let endLine: number | undefined;
-  let fromFileURI = false;
-
-  if (s.startsWith("file://")) {
-    fromFileURI = true;
-    s = s.slice("file://".length);
-  }
 
   // Extract #L12, #L12-L34, #L12C5, or #L12:5
   const hashIdx = s.indexOf("#");
@@ -558,58 +544,72 @@ export function parseCodePathRef(rawText: string): CodePathRef | null {
       }
     }
   }
+  return { path: s, startLine, endLine };
+}
 
-  const explicitLocal = isExplicitLocalPathText(s, fromFileURI);
-  const trailingSlash = s.endsWith("/") || s.endsWith("\\");
-  const trimmedPath = trailingSlash ? s.replace(/[\\/]+$/, "") : s;
+function validateExplicitLocalCodePath(
+  raw: string,
+  s: string,
+  trimmedPath: string,
+  fromFileURI: boolean,
+  trailingSlash: boolean,
+  startLine?: number,
+  endLine?: number,
+): CodePathRef | null {
+  if (EXPLICIT_POSIX_SHELL_NOISE_RE.test(s) || EXPLICIT_REGEX_LITERAL_RE.test(s)) {
+    return null;
+  }
+  const base = trimmedPath.split(/[\\/]/).pop() ?? "";
+  if (!base || base === "." || base === "..") return null;
 
-  if (!trimmedPath || trimmedPath === "~" || /^[A-Za-z]:$/.test(trimmedPath)) {
+  if (!fromFileURI && s.startsWith("/")) {
+    if (EXPLICIT_ROUTE_SYNTAX_RE.test(s)) return null;
+    const segments = trimmedPath.split("/").filter(Boolean);
+    const firstSeg = segments[0] ?? "";
+    if (EXPLICIT_API_ROOT_RE.test(firstSeg)) return null;
+    if (KNOWN_POSIX_ROOT_DIRS.has(firstSeg)) {
+      // Require at least 2 segments unless explicitly marked as a directory (e.g. `/tmp/`),
+      // avoiding false positives on bare `/home` or `/tmp`.
+      if (!trailingSlash && segments.length < 2) return null;
+    } else {
+      // Non-standard root (e.g. `/auth/callback`, `/users/profile`, `/repo/a.ts`):
+      // require >=2 segments AND strong file evidence (known extension/filename or explicit line ref),
+      // preventing HTTP routes and single-segment web root URLs from becoming clickable file chips.
+      if (trailingSlash || segments.length < 2) return null;
+      const hasLineRef = startLine !== undefined;
+      if (!hasKnownFileBasename(base) && !(hasLineRef && !/\s/.test(s))) return null;
+    }
+  }
+
+  return { raw, path: s, startLine, endLine, isDir: trailingSlash || undefined };
+}
+
+/**
+ * Detects whether an inline `code` span looks like a clickable workspace or local file reference
+ * (e.g. `internal/engine/engine.go:142`, `DESIGN.md`, `/abs/path/My Video.mp4`, `/Users/me/Docs/`).
+ */
+export function parseCodePathRef(rawText: string): CodePathRef | null {
+  const raw = rawText.trim();
+  if (!raw || raw.length > 512) return null;
+  if (/[\r\n\t]/.test(raw)) return null;
+  if (raw.includes("://") && !raw.startsWith("file://")) return null;
+  if (raw.startsWith("-") || raw.startsWith("@") || raw.startsWith("$") || raw.startsWith("#")) {
     return null;
   }
 
-  if (explicitLocal) {
-    if (EXPLICIT_POSIX_SHELL_NOISE_RE.test(s) || EXPLICIT_REGEX_LITERAL_RE.test(s)) {
-      return null;
-    }
-    const base = trimmedPath.split(/[\\/]/).pop() ?? "";
-    if (!base || base === "." || base === "..") return null;
+  const fromFileURI = raw.startsWith("file://");
+  const stripped = stripCodePathLineSuffix(fromFileURI ? raw.slice("file://".length) : raw);
+  if (!stripped) return null;
 
-    if (!fromFileURI && s.startsWith("/")) {
-      if (EXPLICIT_ROUTE_SYNTAX_RE.test(s)) {
-        return null;
-      }
-      const segments = trimmedPath.split("/").filter(Boolean);
-      const firstSeg = segments[0] ?? "";
-      if (EXPLICIT_API_ROOT_RE.test(firstSeg)) {
-        return null;
-      }
-      if (KNOWN_POSIX_ROOT_DIRS.has(firstSeg)) {
-        // Require at least 2 segments unless explicitly marked as a directory (e.g. `/tmp/`),
-        // avoiding false positives on bare `/home` or `/tmp`.
-        if (!trailingSlash && segments.length < 2) {
-          return null;
-        }
-      } else {
-        // Non-standard root (e.g. `/auth/callback`, `/users/profile`, `/repo/a.ts`):
-        // require >=2 segments AND strong file evidence (known extension/filename or explicit line ref),
-        // preventing HTTP routes and single-segment web root URLs from becoming clickable file chips.
-        if (trailingSlash || segments.length < 2) {
-          return null;
-        }
-        const hasLineRef = startLine !== undefined;
-        if (!hasKnownFileBasename(base) && !(hasLineRef && !/\s/.test(s))) {
-          return null;
-        }
-      }
-    }
+  const { path: s, startLine, endLine } = stripped;
+  const trailingSlash = s.endsWith("/") || s.endsWith("\\");
+  const trimmedPath = trailingSlash ? s.replace(/[\\/]+$/, "") : s;
+  if (!trimmedPath || trimmedPath === "~" || /^[A-Za-z]:$/.test(trimmedPath)) return null;
 
-    return {
-      raw,
-      path: s,
-      startLine,
-      endLine,
-      isDir: trailingSlash || undefined,
-    };
+  if (isExplicitLocalPathText(s, fromFileURI)) {
+    return validateExplicitLocalCodePath(
+      raw, s, trimmedPath, fromFileURI, trailingSlash, startLine, endLine,
+    );
   }
 
   // Relative paths & bare workspace filenames: disallow whitespace to avoid matching code expressions.
@@ -631,17 +631,10 @@ export function parseCodePathRef(rawText: string): CodePathRef | null {
   }
 
   const dotIdx = base.lastIndexOf(".");
-  if (dotIdx <= 0 || dotIdx === base.length - 1) {
-    return null;
-  }
+  if (dotIdx <= 0 || dotIdx === base.length - 1) return null;
   const ext = base.slice(dotIdx + 1).toLowerCase();
-  if (!KNOWN_CODE_EXTENSIONS.has(ext)) {
-    return null;
-  }
-
-  if (!hasSlash && base.split(".").length > 3) {
-    return null;
-  }
+  if (!KNOWN_CODE_EXTENSIONS.has(ext)) return null;
+  if (!hasSlash && base.split(".").length > 3) return null;
 
   return { raw, path: s, startLine, endLine };
 }

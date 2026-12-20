@@ -32,21 +32,136 @@ export interface MemberHeroHeaderProps {
   onResetDefaultName: () => void;
 }
 
+interface MemberAvatarPopoverProps {
+  draft: Agent;
+  presets: CatCafePreset[];
+  uiStyle: UIStyle;
+  resolvedLocale: Locale;
+  avatarGroup: AvatarGroupId;
+  setAvatarGroup: (g: AvatarGroupId) => void;
+  onSelectAvatar: (nextAvatar: string) => void;
+  onClose: () => void;
+  onRequestUpload: () => void;
+}
+
+function MemberFamilyAvatarGrid({
+  currentAvatar, resolvedLocale, onSelectAvatar,
+}: {
+  currentAvatar: string;
+  resolvedLocale: Locale;
+  onSelectAvatar: (nextAvatar: string) => void;
+}) {
+  return (
+    <>
+      {FAMILY_AVATAR_SUBGROUPS.map((group) => {
+        const groupTitle = localizeFamilySubgroupTitle(group, resolvedLocale);
+        return (
+          <div key={group.id} className="member-avatar-group">
+            <div className="member-avatar-subsec">{groupTitle}</div>
+            <div className="member-cat-grid">
+              {group.items.map((item) => {
+                const label = localizeFamilyAvatarLabel(item, resolvedLocale);
+                const active = currentAvatar === item.src;
+                return (
+                  <button
+                    key={item.id} type="button"
+                    className={`member-cat-pick${active ? " is-active" : ""}`}
+                    title={`${label} · ${groupTitle}`}
+                    aria-label={label} aria-pressed={active}
+                    onClick={() => onSelectAvatar(item.src)}
+                  >
+                    <img src={item.src} alt={label} loading="lazy" decoding="async" />
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        );
+      })}
+    </>
+  );
+}
+
+function MemberAvatarPopover({
+  draft, presets, uiStyle, resolvedLocale, avatarGroup, setAvatarGroup,
+  onSelectAvatar, onClose, onRequestUpload,
+}: MemberAvatarPopoverProps) {
+  const { L } = useI18n();
+  return (
+    <div className="custom-pop member-avatar-pop" style={{ top: "calc(100% + 6px)", left: 0 }}>
+      <div className="member-avatar-tabs" role="tablist" aria-label={L("头像分组", "Avatar groups")}>
+        <button
+          type="button" role="tab" aria-selected={avatarGroup === "builtin"}
+          className={`member-avatar-tab${avatarGroup === "builtin" ? " is-active" : ""}`}
+          onClick={() => setAvatarGroup("builtin")}
+        >
+          <span>{L("内置猫咪", "Classic")}</span>
+          <span className="member-avatar-tab-count">{presets.length}</span>
+        </button>
+        <button
+          type="button" role="tab" aria-selected={avatarGroup === "family"}
+          className={`member-avatar-tab${avatarGroup === "family" ? " is-active" : ""}`}
+          onClick={() => setAvatarGroup("family")}
+        >
+          <span>{L("定制家族", "Family")}</span>
+          <span className="member-avatar-tab-count">{FAMILY_AVATARS.length}</span>
+        </button>
+      </div>
+
+      <div className="member-avatar-body thin-scroll" role="tabpanel">
+        {avatarGroup === "builtin" ? (
+          <div className="member-cat-grid">
+            {presets.map((p) => {
+              const active =
+                draft.avatar === p.avatar ||
+                (!draft.avatar && uiStyle === "catcafe" && draft.adapter === p.adapter);
+              return (
+                <button
+                  key={p.adapter} type="button"
+                  className={`member-cat-pick${active ? " is-active" : ""}`}
+                  title={`${p.nickname} · ${p.breed} (${p.minimalName})`}
+                  aria-label={`${p.nickname} · ${p.breed}`}
+                  aria-pressed={active}
+                  onClick={() => onSelectAvatar(uiStyle === "catcafe" && draft.adapter === p.adapter ? "" : p.avatar)}
+                >
+                  <img src={p.avatar} alt={p.nickname} />
+                </button>
+              );
+            })}
+          </div>
+        ) : (
+          <MemberFamilyAvatarGrid
+            currentAvatar={draft.avatar}
+            resolvedLocale={resolvedLocale}
+            onSelectAvatar={onSelectAvatar}
+          />
+        )}
+      </div>
+      <div className="custom-pop-div" />
+      <button type="button" className="custom-pop-item" onClick={() => { onClose(); onRequestUpload(); }}>
+        <ImagePlus size={14} />
+        <span className="custom-pop-label">{L("上传自定义图片…", "Upload custom image…")}</span>
+      </button>
+      {draft.avatar.trim() !== "" && (
+        <button type="button" className="custom-pop-item" onClick={() => onSelectAvatar("")}>
+          <RotateCcw size={13} />
+          <span className="custom-pop-label">{L("恢复风格默认头像", "Restore default style avatar")}</span>
+        </button>
+      )}
+      {uiStyle === "catcafe" && draft.avatar !== AVATAR_GLYPH_SENTINEL && (
+        <button type="button" className="custom-pop-item" onClick={() => onSelectAvatar(AVATAR_GLYPH_SENTINEL)}>
+          <HarnessGlyph adapter={draft.adapter} size={14} />
+          <span className="custom-pop-label">{L("固定使用官方图标", "Always use official icon")}</span>
+        </button>
+      )}
+    </div>
+  );
+}
+
 export function MemberHeroHeader({
-  draft,
-  aliasesText,
-  presets,
-  uiStyle,
-  resolvedLocale,
-  openPop,
-  setOpenPop,
-  avatarGroup,
-  setAvatarGroup,
-  isComposingRef,
-  updateMemberDraft,
-  flushPendingMemberSave,
-  onUploadAvatar,
-  onResetDefaultName,
+  draft, aliasesText, presets, uiStyle, resolvedLocale, openPop, setOpenPop,
+  avatarGroup, setAvatarGroup, isComposingRef, updateMemberDraft,
+  flushPendingMemberSave, onUploadAvatar, onResetDefaultName,
 }: MemberHeroHeaderProps) {
   const { L } = useI18n();
   const avatarFileInputRef = useRef<HTMLInputElement>(null);
@@ -56,11 +171,7 @@ export function MemberHeroHeader({
     const shouldSyncName =
       !draft.name.trim() || draft.name.toLowerCase() === prevAutoHandle.toLowerCase();
     updateMemberDraft(
-      {
-        ...draft,
-        displayName: nextDisplayName,
-        name: shouldSyncName ? deriveMentionHandle(nextDisplayName) : draft.name,
-      },
+      { ...draft, displayName: nextDisplayName, name: shouldSyncName ? deriveMentionHandle(nextDisplayName) : draft.name },
       aliasesText,
     );
   };
@@ -69,10 +180,7 @@ export function MemberHeroHeader({
     <div className="member-hero-b">
       <div className="member-avatar-box" onClick={(e) => e.stopPropagation()}>
         <input
-          ref={avatarFileInputRef}
-          type="file"
-          accept="image/*"
-          style={{ display: "none" }}
+          ref={avatarFileInputRef} type="file" accept="image/*" style={{ display: "none" }}
           onChange={(e) => {
             const f = e.target.files?.[0];
             if (f) onUploadAvatar(f);
@@ -80,12 +188,8 @@ export function MemberHeroHeader({
           }}
         />
         <button
-          type="button"
-          className="member-avatar-edit"
-          title={L(
-            "点击选择猫咪头像、上传图片或还原默认",
-            "Pick a cat avatar, upload an image, or reset to default",
-          )}
+          type="button" className="member-avatar-edit"
+          title={L("点击选择猫咪头像、上传图片或还原默认", "Pick a cat avatar, upload an image, or reset to default")}
           onClick={() => {
             if (openPop === "avatar") {
               setOpenPop("none");
@@ -102,131 +206,13 @@ export function MemberHeroHeader({
         </button>
 
         {openPop === "avatar" && (
-          <div className="custom-pop member-avatar-pop" style={{ top: "calc(100% + 6px)", left: 0 }}>
-            <div className="member-avatar-tabs" role="tablist" aria-label={L("头像分组", "Avatar groups")}>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={avatarGroup === "builtin"}
-                className={`member-avatar-tab${avatarGroup === "builtin" ? " is-active" : ""}`}
-                onClick={() => setAvatarGroup("builtin")}
-              >
-                <span>{L("内置猫咪", "Classic")}</span>
-                <span className="member-avatar-tab-count">{presets.length}</span>
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={avatarGroup === "family"}
-                className={`member-avatar-tab${avatarGroup === "family" ? " is-active" : ""}`}
-                onClick={() => setAvatarGroup("family")}
-              >
-                <span>{L("定制家族", "Family")}</span>
-                <span className="member-avatar-tab-count">{FAMILY_AVATARS.length}</span>
-              </button>
-            </div>
-
-            <div className="member-avatar-body thin-scroll" role="tabpanel">
-              {avatarGroup === "builtin" ? (
-                <div className="member-cat-grid">
-                  {presets.map((p) => {
-                    const active =
-                      draft.avatar === p.avatar ||
-                      (!draft.avatar && uiStyle === "catcafe" && draft.adapter === p.adapter);
-                    return (
-                      <button
-                        key={p.adapter}
-                        type="button"
-                        className={`member-cat-pick${active ? " is-active" : ""}`}
-                        title={`${p.nickname} · ${p.breed} (${p.minimalName})`}
-                        aria-label={`${p.nickname} · ${p.breed}`}
-                        aria-pressed={active}
-                        onClick={() => {
-                          const nextAvatar =
-                            uiStyle === "catcafe" && draft.adapter === p.adapter ? "" : p.avatar;
-                          updateMemberDraft({ ...draft, avatar: nextAvatar }, aliasesText, true);
-                          setOpenPop("none");
-                        }}
-                      >
-                        <img src={p.avatar} alt={p.nickname} />
-                      </button>
-                    );
-                  })}
-                </div>
-              ) : (
-                FAMILY_AVATAR_SUBGROUPS.map((group) => {
-                  const groupTitle = localizeFamilySubgroupTitle(group, resolvedLocale);
-                  return (
-                    <div key={group.id} className="member-avatar-group">
-                      <div className="member-avatar-subsec">{groupTitle}</div>
-                      <div className="member-cat-grid">
-                        {group.items.map((item) => {
-                          const label = localizeFamilyAvatarLabel(item, resolvedLocale);
-                          const active = draft.avatar === item.src;
-                          return (
-                            <button
-                              key={item.id}
-                              type="button"
-                              className={`member-cat-pick${active ? " is-active" : ""}`}
-                              title={`${label} · ${groupTitle}`}
-                              aria-label={label}
-                              aria-pressed={active}
-                              onClick={() => {
-                                updateMemberDraft({ ...draft, avatar: item.src }, aliasesText, true);
-                                setOpenPop("none");
-                              }}
-                            >
-                              <img src={item.src} alt={label} loading="lazy" decoding="async" />
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  );
-                })
-              )}
-            </div>
-            <div className="custom-pop-div" />
-            <button
-              type="button"
-              className="custom-pop-item"
-              onClick={() => {
-                setOpenPop("none");
-                avatarFileInputRef.current?.click();
-              }}
-            >
-              <ImagePlus size={14} />
-              <span className="custom-pop-label">{L("上传自定义图片…", "Upload custom image…")}</span>
-            </button>
-            {draft.avatar.trim() !== "" && (
-              <button
-                type="button"
-                className="custom-pop-item"
-                onClick={() => {
-                  updateMemberDraft({ ...draft, avatar: "" }, aliasesText, true);
-                  setOpenPop("none");
-                }}
-              >
-                <RotateCcw size={13} />
-                <span className="custom-pop-label">
-                  {L("恢复风格默认头像", "Restore default style avatar")}
-                </span>
-              </button>
-            )}
-            {uiStyle === "catcafe" && draft.avatar !== AVATAR_GLYPH_SENTINEL && (
-              <button
-                type="button"
-                className="custom-pop-item"
-                onClick={() => {
-                  updateMemberDraft({ ...draft, avatar: AVATAR_GLYPH_SENTINEL }, aliasesText, true);
-                  setOpenPop("none");
-                }}
-              >
-                <HarnessGlyph adapter={draft.adapter} size={14} />
-                <span className="custom-pop-label">{L("固定使用官方图标", "Always use official icon")}</span>
-              </button>
-            )}
-          </div>
+          <MemberAvatarPopover
+            draft={draft} presets={presets} uiStyle={uiStyle} resolvedLocale={resolvedLocale}
+            avatarGroup={avatarGroup} setAvatarGroup={setAvatarGroup}
+            onSelectAvatar={(nextAvatar) => { updateMemberDraft({ ...draft, avatar: nextAvatar }, aliasesText, true); setOpenPop("none"); }}
+            onClose={() => setOpenPop("none")}
+            onRequestUpload={() => avatarFileInputRef.current?.click()}
+          />
         )}
       </div>
 
@@ -234,20 +220,11 @@ export function MemberHeroHeader({
         <input
           className="member-name-seamless"
           value={draft.displayName}
-          onCompositionStart={() => {
-            isComposingRef.current = true;
-          }}
-          onCompositionEnd={(e) => {
-            isComposingRef.current = false;
-            handleDisplayNameChange(e.currentTarget.value);
-          }}
+          onCompositionStart={() => { isComposingRef.current = true; }}
+          onCompositionEnd={(e) => { isComposingRef.current = false; handleDisplayNameChange(e.currentTarget.value); }}
           onChange={(e) => handleDisplayNameChange(e.target.value)}
           onBlur={() => flushPendingMemberSave()}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !isComposingRef.current) {
-              e.currentTarget.blur();
-            }
-          }}
+          onKeyDown={(e) => { if (e.key === "Enter" && !isComposingRef.current) e.currentTarget.blur(); }}
           placeholder={L("未命名成员", "Unnamed member")}
           aria-label={L("成员名称", "Member name")}
         />
@@ -255,12 +232,8 @@ export function MemberHeroHeader({
           <div className="member-hero-b-handle">@{draft.name || "member"}</div>
           {draft.customName && findCatCafePreset(presets, draft.adapter) && (
             <button
-              type="button"
-              className="member-reset-name-btn"
-              title={L(
-                "恢复跟随当前风格默认名称（猫咖/简约自动切换）",
-                "Restore default style name (switches automatically with style)",
-              )}
+              type="button" className="member-reset-name-btn"
+              title={L("恢复跟随当前风格默认名称（猫咖/简约自动切换）", "Restore default style name (switches automatically with style)")}
               onClick={onResetDefaultName}
             >
               <RotateCcw size={11} />

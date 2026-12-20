@@ -592,6 +592,45 @@ function closeSharedDesktopBridgeES(): void {
   sharedDesktopBridgeUrl = "";
 }
 
+function emitDesktopBridge(fn: (sub: DesktopBridgeSub) => void): void {
+  for (const sub of Array.from(desktopBridgeSubs)) {
+    try {
+      fn(sub);
+    } catch {
+      // isolate subscriber errors
+    }
+  }
+}
+
+function parseDesktopJsonEvent<T>(raw: Event): T | null {
+  try {
+    const parsed = JSON.parse((raw as MessageEvent<string>).data);
+    return parsed && typeof parsed === "object" ? (parsed as T) : null;
+  } catch {
+    return null;
+  }
+}
+
+function normalizeFilesDroppedEvent(parsed: Partial<DesktopFilesDroppedEvent>): DesktopFilesDroppedEvent | null {
+  if (!Array.isArray(parsed.items)) return null;
+  const items: DesktopDroppedPathItem[] = parsed.items
+    .filter((item): item is DesktopDroppedPathItem =>
+      Boolean(item && typeof item === "object" && typeof item.path === "string" && item.path.trim() !== ""),
+    )
+    .map((item) => ({
+      path: item.path,
+      name: typeof item.name === "string" ? item.name : "",
+      isDir: Boolean(item.isDir),
+      size: typeof item.size === "number" ? item.size : undefined,
+    }));
+  if (items.length === 0) return null;
+  return {
+    items,
+    targetId: typeof parsed.targetId === "string" ? parsed.targetId : undefined,
+    target: typeof parsed.target === "string" ? parsed.target : undefined,
+  };
+}
+
 function ensureSharedDesktopBridgeES(url: string): void {
   if (typeof EventSource === "undefined") return;
   if (sharedDesktopBridgeES && sharedDesktopBridgeUrl === url) return;
@@ -613,121 +652,40 @@ function ensureSharedDesktopBridgeES(url: string): void {
       }
     });
   }
-
   es.addEventListener("update_state", (raw: Event) => {
-    try {
-      const parsed = JSON.parse((raw as MessageEvent<string>).data) as UpdateStatus;
-      if (parsed && typeof parsed === "object") {
-        for (const sub of Array.from(desktopBridgeSubs)) {
-          try {
-            sub.onUpdateState?.(parsed);
-          } catch {
-            // isolate subscriber errors
-          }
-        }
-      }
-    } catch {
-      // ignore malformed payloads
-    }
+    const parsed = parseDesktopJsonEvent<UpdateStatus>(raw);
+    if (parsed) emitDesktopBridge((sub) => sub.onUpdateState?.(parsed));
   });
   es.addEventListener("open_update_modal", () => {
-    for (const sub of Array.from(desktopBridgeSubs)) {
-      try {
-        sub.onOpenModal?.();
-      } catch {
-        // isolate subscriber errors
-      }
-    }
+    emitDesktopBridge((sub) => sub.onOpenModal?.());
   });
   es.addEventListener("notification_click", (raw: Event) => {
-    try {
-      const parsed = JSON.parse((raw as MessageEvent<string>).data) as DesktopNotificationClickEvent;
-      if (parsed && typeof parsed === "object") {
-        for (const sub of Array.from(desktopBridgeSubs)) {
-          try {
-            sub.onNotificationClick?.(parsed);
-          } catch {
-            // isolate subscriber errors
-          }
-        }
-      }
-    } catch {
-      // ignore malformed payloads
-    }
+    const parsed = parseDesktopJsonEvent<DesktopNotificationClickEvent>(raw);
+    if (parsed) emitDesktopBridge((sub) => sub.onNotificationClick?.(parsed));
   });
   es.addEventListener("window_state", (raw: Event) => {
-    try {
-      const parsed = JSON.parse((raw as MessageEvent<string>).data) as Partial<DesktopWindowState>;
-      if (parsed && typeof parsed === "object") {
-        const next: DesktopWindowState = {
-          maximised: Boolean(parsed.maximised),
-          fullscreen: Boolean(parsed.fullscreen),
-          focused: parsed.focused !== false,
-        };
-        for (const sub of Array.from(desktopBridgeSubs)) {
-          try {
-            sub.onWindowState?.(next);
-          } catch {
-            // isolate subscriber errors
-          }
-        }
-      }
-    } catch {
-      // ignore malformed payloads
-    }
+    const parsed = parseDesktopJsonEvent<Partial<DesktopWindowState>>(raw);
+    if (!parsed) return;
+    const next: DesktopWindowState = {
+      maximised: Boolean(parsed.maximised),
+      fullscreen: Boolean(parsed.fullscreen),
+      focused: parsed.focused !== false,
+    };
+    emitDesktopBridge((sub) => sub.onWindowState?.(next));
   });
   es.addEventListener("files_dropped", (raw: Event) => {
-    try {
-      const parsed = JSON.parse((raw as MessageEvent<string>).data) as Partial<DesktopFilesDroppedEvent>;
-      if (parsed && typeof parsed === "object" && Array.isArray(parsed.items)) {
-        const items: DesktopDroppedPathItem[] = parsed.items
-          .filter((item): item is DesktopDroppedPathItem =>
-            Boolean(item && typeof item === "object" && typeof item.path === "string" && item.path.trim() !== ""),
-          )
-          .map((item) => ({
-            path: item.path,
-            name: typeof item.name === "string" ? item.name : "",
-            isDir: Boolean(item.isDir),
-            size: typeof item.size === "number" ? item.size : undefined,
-          }));
-        if (items.length > 0) {
-          const ev: DesktopFilesDroppedEvent = {
-            items,
-            targetId: typeof parsed.targetId === "string" ? parsed.targetId : undefined,
-            target: typeof parsed.target === "string" ? parsed.target : undefined,
-          };
-          for (const sub of Array.from(desktopBridgeSubs)) {
-            try {
-              sub.onFilesDropped?.(ev);
-            } catch {
-              // isolate subscriber errors
-            }
-          }
-        }
-      }
-    } catch {
-      // ignore malformed payloads
-    }
+    const parsed = parseDesktopJsonEvent<Partial<DesktopFilesDroppedEvent>>(raw);
+    const ev = parsed ? normalizeFilesDroppedEvent(parsed) : null;
+    if (ev) emitDesktopBridge((sub) => sub.onFilesDropped?.(ev));
   });
   es.addEventListener("quick_browser_quote", (raw: Event) => {
-    try {
-      const parsed = JSON.parse((raw as MessageEvent<string>).data) as Partial<DesktopQuickBrowserQuoteEvent>;
-      if (parsed && typeof parsed === "object" && typeof parsed.url === "string" && parsed.url.trim() !== "") {
-        const ev: DesktopQuickBrowserQuoteEvent = {
-          url: parsed.url.trim(),
-          title: typeof parsed.title === "string" && parsed.title.trim() ? parsed.title.trim() : undefined,
-        };
-        for (const sub of Array.from(desktopBridgeSubs)) {
-          try {
-            sub.onQuickBrowserQuote?.(ev);
-          } catch {
-            // isolate subscriber errors
-          }
-        }
-      }
-    } catch {
-      // ignore malformed payloads
-    }
+    const parsed = parseDesktopJsonEvent<Partial<DesktopQuickBrowserQuoteEvent>>(raw);
+    if (!parsed || typeof parsed.url !== "string" || !parsed.url.trim()) return;
+    const ev: DesktopQuickBrowserQuoteEvent = {
+      url: parsed.url.trim(),
+      title: typeof parsed.title === "string" && parsed.title.trim() ? parsed.title.trim() : undefined,
+    };
+    emitDesktopBridge((sub) => sub.onQuickBrowserQuote?.(ev));
   });
 }
 

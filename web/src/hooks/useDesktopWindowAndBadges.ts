@@ -27,16 +27,7 @@ export interface UseDesktopWindowAndBadgesOptions {
   onToggleSearch: () => void;
 }
 
-export function useDesktopWindowAndBadges({
-  topics,
-  pendingApprovals,
-  activeTopicId,
-  viewingActiveChat,
-  notificationPrefs,
-  uiStyle,
-  resolvedLocale,
-  onToggleSearch,
-}: UseDesktopWindowAndBadgesOptions) {
+function useWindowFocusAndShortcuts(onToggleSearch: () => void) {
   const [windowFixed, setWindowFixed] = useState(false);
   const [windowFocused, setWindowFocused] = useState<boolean>(() => {
     if (typeof document === "undefined") return true;
@@ -45,9 +36,6 @@ export function useDesktopWindowAndBadges({
   });
   const windowFocusedRef = useRef<boolean>(windowFocused);
   windowFocusedRef.current = windowFocused;
-
-  const [badgeFailed, setBadgeFailed] = useState(false);
-  const [badgeRetry, setBadgeRetry] = useState(0);
 
   const onToggleSearchRef = useRef(onToggleSearch);
   onToggleSearchRef.current = onToggleSearch;
@@ -110,19 +98,19 @@ export function useDesktopWindowAndBadges({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
-  const inboxPendingCount = useMemo(
-    () => buildInboxPendingEntries(pendingApprovals, topics).length,
-    [pendingApprovals, topics],
-  );
+  return { windowFixed, windowFocused, windowFocusedRef };
+}
 
-  const activeViewedTopicId = windowFocused && viewingActiveChat ? activeTopicId : null;
-
-  const unreadBadgeCount = useMemo(
-    () => countUnreadBadgeTopics(pendingApprovals, topics, { activeViewedTopicId }),
-    [pendingApprovals, topics, activeViewedTopicId],
-  );
-
-  const desktopBadgeCount = notificationPrefs.desktopBadgeEnabled ? unreadBadgeCount : 0;
+function useBadgeSyncEffects(params: {
+  topics: Topic[];
+  unreadBadgeCount: number;
+  desktopBadgeCount: number;
+  uiStyle: UIStyle;
+  resolvedLocale: Locale;
+}) {
+  const { topics, unreadBadgeCount, desktopBadgeCount, uiStyle, resolvedLocale } = params;
+  const [badgeFailed, setBadgeFailed] = useState(false);
+  const [badgeRetry, setBadgeRetry] = useState(0);
 
   useEffect(() => {
     if (!isDesktopApp()) return;
@@ -142,11 +130,8 @@ export function useDesktopWindowAndBadges({
       setAppBadge?: (count?: number) => Promise<void>;
       clearAppBadge?: () => Promise<void>;
     };
-    if (unreadBadgeCount > 0) {
-      void nav.setAppBadge?.(unreadBadgeCount)?.catch(() => {});
-    } else {
-      void nav.clearAppBadge?.()?.catch(() => {});
-    }
+    if (unreadBadgeCount > 0) void nav.setAppBadge?.(unreadBadgeCount)?.catch(() => {});
+    else void nav.clearAppBadge?.()?.catch(() => {});
   }, [unreadBadgeCount]);
 
   useEffect(() => {
@@ -166,12 +151,44 @@ export function useDesktopWindowAndBadges({
     );
   }, [topics, uiStyle, resolvedLocale]);
 
+  return { badgeFailed, retryBadge: () => setBadgeRetry((value) => value + 1) };
+}
+
+export function useDesktopWindowAndBadges({
+  topics,
+  pendingApprovals,
+  activeTopicId,
+  viewingActiveChat,
+  notificationPrefs,
+  uiStyle,
+  resolvedLocale,
+  onToggleSearch,
+}: UseDesktopWindowAndBadgesOptions) {
+  const { windowFixed, windowFocused, windowFocusedRef } = useWindowFocusAndShortcuts(onToggleSearch);
+
+  const inboxPendingCount = useMemo(
+    () => buildInboxPendingEntries(pendingApprovals, topics).length,
+    [pendingApprovals, topics],
+  );
+  const activeViewedTopicId = windowFocused && viewingActiveChat ? activeTopicId : null;
+  const unreadBadgeCount = useMemo(
+    () => countUnreadBadgeTopics(pendingApprovals, topics, { activeViewedTopicId }),
+    [pendingApprovals, topics, activeViewedTopicId],
+  );
+  const desktopBadgeCount = notificationPrefs.desktopBadgeEnabled ? unreadBadgeCount : 0;
+
+  const { badgeFailed, retryBadge } = useBadgeSyncEffects({
+    topics,
+    unreadBadgeCount,
+    desktopBadgeCount,
+    uiStyle,
+    resolvedLocale,
+  });
+
   const topicPendingCounts = useMemo(() => {
     const map = new Map<string, number>();
     for (const a of pendingApprovals) {
-      if (a.status === "pending") {
-        map.set(a.topicId, (map.get(a.topicId) ?? 0) + 1);
-      }
+      if (a.status === "pending") map.set(a.topicId, (map.get(a.topicId) ?? 0) + 1);
     }
     return map;
   }, [pendingApprovals]);
@@ -185,6 +202,6 @@ export function useDesktopWindowAndBadges({
     unreadBadgeCount,
     topicPendingCounts,
     badgeFailed,
-    retryBadge: () => setBadgeRetry((value) => value + 1),
+    retryBadge,
   };
 }

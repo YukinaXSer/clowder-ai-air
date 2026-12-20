@@ -7,6 +7,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type KeyboardEvent,
   type ReactNode,
 } from "react";
 import {
@@ -15,11 +16,13 @@ import {
   type DeliveryMode,
   type DetectedHarness,
   type Message,
+  type RoutingDecision,
   type TopicQueueSnapshot,
   type Work,
 } from "../lib/api";
 import {
   tokenizeComposerHighlights,
+  type HighlightSegment,
   type LocalPathInsertInput,
 } from "../lib/composerHighlight";
 import {
@@ -32,7 +35,7 @@ import { useI18n } from "../lib/i18n";
 import { isImeComposing } from "../lib/ime";
 import type { LightboxOpenRequest } from "../lib/topicImages";
 import { extractReferencedTopicIdsFromText } from "../lib/topicLink";
-import { getStyleCopy, useUIStyle } from "../lib/uiStyle";
+import { getStyleCopy, useUIStyle, type StyleCopy } from "../lib/uiStyle";
 import { ComposerActionBar } from "./composer/ComposerActionBar";
 import { ComposerAttachmentsStrip } from "./composer/ComposerAttachmentsStrip";
 import { ComposerCompletionPopover } from "./composer/ComposerCompletionPopover";
@@ -96,195 +99,27 @@ interface ComposerProps {
   onClearNotice?: () => void;
 }
 
-export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
-  {
-    variant = "chat",
-    draftKey,
-    topicId,
-    leadAgentId = "",
-    preferredAgentIds = [],
-    participantAgentIds = [],
-    messages = [],
-    routingRefreshKey = "",
-    hasProjects = false,
-    agents,
-    works = [],
-    topicTitles,
-    onEnsureTopicTitles,
-    harnesses = [],
-    agentEfforts,
-    onChangeAgentEfforts,
-    activeAgents = [],
-    endlessMode = false,
-    queue = null,
-    onQueueChange,
-    onSend,
-    onCancel,
-    leftSlot,
-    autoFocus = false,
-    notice,
-    onClearNotice,
-  },
-  ref,
-) {
-  const [draft, onDraftChange] = useTopicDraft(draftKey);
-  const { uiStyle, presets } = useUIStyle();
-  const { resolvedLocale, L } = useI18n();
-  const topicLinkCtx = useTopicLinkContext();
-  const effectiveTopicTitles = topicTitles ?? topicLinkCtx.topicTitles;
-  const effectiveEnsureTopicTitles = onEnsureTopicTitles ?? topicLinkCtx.onEnsureTopicTitles;
-  const styleCopy = getStyleCopy(uiStyle, resolvedLocale);
-
-  const [sending, setSending] = useState(false);
-  const [sendError, setSendError] = useState("");
-  const [selection, setSelection] = useState<{ start: number; end: number }>({ start: 0, end: 0 });
-  const [isFocused, setIsFocused] = useState(false);
-  const [lightboxImg, setLightboxImg] = useState<LightboxOpenRequest | null>(null);
-
-  const editorRef = useRef<RichComposerHandle>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
-  const draftRef = useRef(draft);
-  draftRef.current = draft;
-  const isFocusedRef = useRef(isFocused);
-  isFocusedRef.current = isFocused;
-  const composingRef = useRef(false);
-  const justEndedCompositionRef = useRef(false);
-
-  const availAgents = useMemo(() => agents.filter((a) => isAgentReady(a)), [agents]);
-
-  const { activeAgentItems, effectiveRoutingPreview } = useComposerRoutingPreview({
-    variant,
-    topicId,
-    draftText: draft.text,
-    leadAgentId,
-    preferredAgentIds,
-    participantAgentIds,
-    messages,
-    routingRefreshKey,
-    agents,
-    availAgents,
-    activeAgents,
-  });
-
-  useEffect(() => {
-    setSendError("");
-  }, [topicId]);
-
-  const clearSendError = useCallback(() => setSendError(""), []);
-
-  const setText = useCallback(
-    (nextText: string) => {
-      setSendError("");
-      onDraftChange((prev) => ({ ...prev, text: nextText }));
-    },
-    [onDraftChange],
-  );
-
-  const handleSelectionChange = useCallback((nextSel: { start: number; end: number }) => {
-    setSelection((prev) =>
-      prev.start === nextSel.start && prev.end === nextSel.end ? prev : nextSel,
-    );
-  }, []);
-
-  const attachments = useComposerAttachments({
-    draftKey,
-    topicId,
-    draftRef,
-    isFocusedRef,
-    editorRef,
-    fileInputRef,
-    onDraftChange,
-    onSetSendError: setSendError,
-    onClearNotice,
-  });
-
-  const completion = useComposerCompletion({
-    variant,
-    topicId,
-    hasProjects,
-    draftText: draft.text,
-    draftRef,
-    selection,
-    setSelection,
-    isFocused,
-    setIsFocused,
-    availAgents,
-    harnesses,
-    agentEfforts,
-    works,
-    editorRef,
-    composingRef,
-    onDraftChange,
-    onClearSendError: clearSendError,
-  });
-
-  useImperativeHandle(
-    ref,
-    () => ({
-      addFiles: (files: File[]) => attachments.enqueueFiles(files),
-      insertLocalPaths: (items: readonly (string | LocalPathInsertInput)[]) =>
-        attachments.insertLocalPathsAtRange(items),
-      insertInlineTokens: (tokens: readonly string[]) =>
-        attachments.insertInlineTokensAtRange(tokens),
-      focus: () => editorRef.current?.focus(),
-    }),
-    [attachments],
-  );
-
-  const highlightSegments = useMemo(
-    () =>
-      tokenizeComposerHighlights(
-        draft.text,
-        availAgents,
-        presets,
-        undefined,
-        works,
-        effectiveTopicTitles,
-        topicLinkCtx.loopTitles,
-      ),
-    [draft.text, availAgents, presets, works, effectiveTopicTitles, topicLinkCtx.loopTitles],
-  );
-
-  useEffect(() => {
-    if (!effectiveEnsureTopicTitles || !draft.text) return;
-    const ids = extractReferencedTopicIdsFromText(draft.text);
-    if (ids.length === 0) return;
-    const missing = effectiveTopicTitles ? ids.filter((id) => !effectiveTopicTitles.has(id)) : ids;
-    if (missing.length > 0) {
-      effectiveEnsureTopicTitles(missing);
-    }
-  }, [draft.text, effectiveTopicTitles, effectiveEnsureTopicTitles]);
-
-  const readyAttachments = useMemo(
-    () => draft.attachments.filter((a) => a.status === "ready" && a.server?.id),
-    [draft.attachments],
-  );
-  const hasUploading = draft.attachments.some((a) => a.status === "uploading");
-  const hasErrorAttachment = draft.attachments.some((a) => a.status === "error");
-  const canSend =
-    !sending &&
-    !hasUploading &&
-    !hasErrorAttachment &&
-    (draft.text.trim().length > 0 || readyAttachments.length > 0);
-  const queueAwareBusy = variant === "chat" && (activeAgents.length > 0 || Boolean(queue?.paused));
-
-  const handleSubmit = async (explicitDelivery?: DeliveryMode) => {
-    if (!canSend) return;
-    const trimmed = draft.text.trim();
-    const attIds = readyAttachments.map((a) => a.server!.id);
-    const delivery: DeliveryMode | undefined = explicitDelivery ?? "auto";
-    setSending(true);
-    setSendError("");
-    try {
-      await onSend(trimmed, attIds, delivery);
-      onDraftChange({ text: "", attachments: [] });
-    } catch (e) {
-      setSendError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setSending(false);
-    }
-  };
-
+function resolveComposerPresentation({
+  variant,
+  sending,
+  queueAwareBusy,
+  hasProjects,
+  styleCopy,
+  highlightSegments,
+  effectiveRoutingPreview,
+  activeAgents,
+  L,
+}: {
+  variant: "chat" | "draft";
+  sending: boolean;
+  queueAwareBusy: boolean;
+  hasProjects: boolean;
+  styleCopy: StyleCopy;
+  highlightSegments: HighlightSegment[];
+  effectiveRoutingPreview: RoutingDecision | null;
+  activeAgents: string[];
+  L: (zh: string, en: string) => string;
+}) {
   const sendLabel =
     variant === "draft"
       ? sending
@@ -340,8 +175,169 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     .filter(Boolean)
     .join(" ");
 
-  const inner = (
-    <div className={boxClassName}>
+  return { sendLabel, placeholder, placeholderContent, boxClassName };
+}
+
+function handleComposerEditorKeyDown(
+  e: KeyboardEvent<HTMLDivElement>,
+  {
+    composing,
+    justEnded,
+    completion,
+    queueAwareBusy,
+    onSubmit,
+  }: {
+    composing: boolean;
+    justEnded: boolean;
+    completion: ReturnType<typeof useComposerCompletion>;
+    queueAwareBusy: boolean;
+    onSubmit: (explicitDelivery?: DeliveryMode) => Promise<void>;
+  },
+) {
+  if (isImeComposing(e, composing, justEnded)) return;
+  if (completion.activeKind && completion.activeCount > 0) {
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      completion.setActiveIdx((i) => (i + 1) % completion.activeCount);
+      return;
+    }
+    if (e.key === "ArrowUp") {
+      e.preventDefault();
+      completion.setActiveIdx((i) => (i - 1 + completion.activeCount) % completion.activeCount);
+      return;
+    }
+    if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
+      e.preventDefault();
+      if (completion.activeKind === "mention") {
+        const picked = completion.mentionCandidates[completion.safeActiveIdx];
+        if (picked) completion.applyMentionCandidate(picked);
+      } else {
+        const picked = completion.hashCandidates[completion.safeActiveIdx];
+        if (picked) completion.applyHashCandidate(picked);
+      }
+      return;
+    }
+    if (e.key === "Escape") {
+      e.preventDefault();
+      if (completion.triggerKey) completion.setDismissedKey(completion.triggerKey);
+      return;
+    }
+  } else if (completion.showUnmatchedMentionHint && e.key === "Escape") {
+    e.preventDefault();
+    if (completion.triggerKey) completion.setDismissedKey(completion.triggerKey);
+    return;
+  }
+  if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && queueAwareBusy) {
+    e.preventDefault();
+    void onSubmit("queue");
+    return;
+  }
+  if (e.key === "Enter" && !e.shiftKey) {
+    e.preventDefault();
+    void onSubmit();
+  }
+}
+
+function useComposerTopicTitleLookup(
+  draftText: string,
+  effectiveTopicTitles?: ReadonlyMap<string, string>,
+  effectiveEnsureTopicTitles?: (topicIds: readonly string[]) => void,
+) {
+  useEffect(() => {
+    if (!effectiveEnsureTopicTitles || !draftText) return;
+    const ids = extractReferencedTopicIdsFromText(draftText);
+    if (ids.length === 0) return;
+    const missing = effectiveTopicTitles ? ids.filter((id) => !effectiveTopicTitles.has(id)) : ids;
+    if (missing.length > 0) {
+      effectiveEnsureTopicTitles(missing);
+    }
+  }, [draftText, effectiveTopicTitles, effectiveEnsureTopicTitles]);
+}
+
+interface ComposerBoxContentProps {
+  props: ComposerProps;
+  draft: TopicDraft;
+  availAgents: Agent[];
+  presets: ReturnType<typeof useUIStyle>["presets"];
+  effectiveTopicTitles?: ReadonlyMap<string, string>;
+  loopTitles?: ReadonlyMap<string, string>;
+  editorRef: React.RefObject<RichComposerHandle | null>;
+  fileInputRef: React.RefObject<HTMLInputElement | null>;
+  composingRef: React.MutableRefObject<boolean>;
+  justEndedCompositionRef: React.MutableRefObject<boolean>;
+  attachments: ReturnType<typeof useComposerAttachments>;
+  completion: ReturnType<typeof useComposerCompletion>;
+  activeAgentItems: Agent[];
+  effectiveRoutingPreview: RoutingDecision | null;
+  queueAwareBusy: boolean;
+  canSend: boolean;
+  sending: boolean;
+  hasUploading: boolean;
+  sendError: string;
+  lightboxImg: LightboxOpenRequest | null;
+  presentation: ReturnType<typeof resolveComposerPresentation>;
+  onTextChange: (next: string) => void;
+  onSelectionChange: (sel: { start: number; end: number }) => void;
+  onFocusChange: (focused: boolean) => void;
+  onSubmit: (explicitDelivery?: DeliveryMode) => Promise<void>;
+  onClearFeedback: () => void;
+  onOpenLightbox: (img: LightboxOpenRequest | null) => void;
+  onCloseLightbox: () => void;
+}
+
+function ComposerFeedbackAndLightbox({
+  fileInputRef,
+  onEnqueueFiles,
+  feedbackText,
+  lightboxImg,
+  onClearFeedback,
+  onCloseLightbox,
+}: {
+  fileInputRef: React.RefObject<HTMLInputElement | null>;
+  onEnqueueFiles: (files: File[]) => void;
+  feedbackText: string;
+  lightboxImg: LightboxOpenRequest | null;
+  onClearFeedback: () => void;
+  onCloseLightbox: () => void;
+}) {
+  return (
+    <>
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        style={{ display: "none" }}
+        onChange={(e) => {
+          const picked = e.target.files ? Array.from(e.target.files) : [];
+          if (picked.length > 0) onEnqueueFiles(picked);
+          e.target.value = "";
+        }}
+      />
+      {feedbackText && (
+        <div className="composer-feedback">
+          <span>{feedbackText}</span>
+          <button type="button" className="composer-feedback-close" onClick={onClearFeedback}>
+            <X size={12} />
+          </button>
+        </div>
+      )}
+      {lightboxImg && (
+        <ImageLightbox
+          src={lightboxImg.src}
+          alt={lightboxImg.alt}
+          items={lightboxImg.items}
+          initialIndex={lightboxImg.initialIndex}
+          onClose={onCloseLightbox}
+        />
+      )}
+    </>
+  );
+}
+
+function ComposerBoxContent(c: ComposerBoxContentProps) {
+  const { props, draft, attachments, completion, presentation } = c;
+  return (
+    <div className={presentation.boxClassName}>
       <ComposerCompletionPopover
         popoverRef={completion.popoverRef}
         showUnmatchedMentionHint={completion.showUnmatchedMentionHint}
@@ -356,148 +352,311 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
 
       <ComposerAttachmentsStrip
         attachments={draft.attachments}
-        onOpenLightbox={setLightboxImg}
+        onOpenLightbox={c.onOpenLightbox}
         onRemove={attachments.removeAttachment}
         onExpandPasted={attachments.expandPastedAttachment}
       />
 
       <RichComposerInput
-        ref={editorRef}
-        autoFocus={autoFocus}
+        ref={c.editorRef}
+        autoFocus={props.autoFocus ?? false}
         className="composer-editor"
         value={draft.text}
-        placeholder={placeholder}
-        placeholderContent={placeholderContent}
-        agents={availAgents}
-        presets={presets}
-        works={works}
-        topicTitles={effectiveTopicTitles}
-        loopTitles={topicLinkCtx.loopTitles}
-        onChange={setText}
-        onSelectionChange={handleSelectionChange}
-        onFocusChange={setIsFocused}
+        placeholder={presentation.placeholder}
+        placeholderContent={presentation.placeholderContent}
+        agents={c.availAgents}
+        presets={c.presets}
+        works={props.works ?? []}
+        topicTitles={c.effectiveTopicTitles}
+        loopTitles={c.loopTitles}
+        onChange={c.onTextChange}
+        onSelectionChange={c.onSelectionChange}
+        onFocusChange={c.onFocusChange}
         onCompositionStateChange={(composing, justEnded) => {
-          composingRef.current = composing;
-          justEndedCompositionRef.current = justEnded;
+          c.composingRef.current = composing;
+          c.justEndedCompositionRef.current = justEnded;
         }}
         onPasteFilesOrLongText={attachments.handlePasteFilesOrLongText}
-        onKeyDown={(e) => {
-          if (isImeComposing(e, composingRef.current, justEndedCompositionRef.current)) {
-            return;
-          }
-          if (completion.activeKind && completion.activeCount > 0) {
-            if (e.key === "ArrowDown") {
-              e.preventDefault();
-              completion.setActiveIdx((i) => (i + 1) % completion.activeCount);
-              return;
-            }
-            if (e.key === "ArrowUp") {
-              e.preventDefault();
-              completion.setActiveIdx((i) => (i - 1 + completion.activeCount) % completion.activeCount);
-              return;
-            }
-            if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
-              e.preventDefault();
-              if (completion.activeKind === "mention") {
-                const picked = completion.mentionCandidates[completion.safeActiveIdx];
-                if (picked) completion.applyMentionCandidate(picked);
-              } else {
-                const picked = completion.hashCandidates[completion.safeActiveIdx];
-                if (picked) completion.applyHashCandidate(picked);
-              }
-              return;
-            }
-            if (e.key === "Escape") {
-              e.preventDefault();
-              if (completion.triggerKey) completion.setDismissedKey(completion.triggerKey);
-              return;
-            }
-          } else if (completion.showUnmatchedMentionHint && e.key === "Escape") {
-            e.preventDefault();
-            if (completion.triggerKey) completion.setDismissedKey(completion.triggerKey);
-            return;
-          }
-          if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && queueAwareBusy) {
-            e.preventDefault();
-            void handleSubmit("queue");
-            return;
-          }
-          if (e.key === "Enter" && !e.shiftKey) {
-            e.preventDefault();
-            void handleSubmit();
-          }
-        }}
-      />
-
-      <input
-        ref={fileInputRef}
-        type="file"
-        multiple
-        style={{ display: "none" }}
-        onChange={(e) => {
-          const picked = e.target.files ? Array.from(e.target.files) : [];
-          if (picked.length > 0) attachments.enqueueFiles(picked);
-          e.target.value = "";
-        }}
+        onKeyDown={(e) =>
+          handleComposerEditorKeyDown(e, {
+            composing: c.composingRef.current,
+            justEnded: c.justEndedCompositionRef.current,
+            completion,
+            queueAwareBusy: c.queueAwareBusy,
+            onSubmit: c.onSubmit,
+          })
+        }
       />
 
       <ComposerActionBar
-        variant={variant}
-        draftKey={draftKey}
-        topicId={topicId}
-        leftSlot={leftSlot}
-        availAgents={availAgents}
-        harnesses={harnesses}
-        agentEfforts={agentEfforts}
-        onChangeAgentEfforts={onChangeAgentEfforts}
+        variant={props.variant ?? "chat"}
+        draftKey={props.draftKey}
+        topicId={props.topicId}
+        leftSlot={props.leftSlot}
+        availAgents={c.availAgents}
+        harnesses={props.harnesses ?? []}
+        agentEfforts={props.agentEfforts}
+        onChangeAgentEfforts={props.onChangeAgentEfforts}
         draftText={draft.text}
-        onDraftTextChange={setText}
-        effectiveRoutingPreview={effectiveRoutingPreview}
-        activeAgentItems={activeAgentItems}
-        endlessMode={endlessMode}
-        queueAwareBusy={queueAwareBusy}
-        canSend={canSend}
-        sending={sending}
-        hasUploading={hasUploading}
-        sendLabel={sendLabel}
-        onFocusInput={() => editorRef.current?.focus()}
-        onInsertText={(text) => editorRef.current?.insertTextAtSelection(text)}
+        onDraftTextChange={c.onTextChange}
+        effectiveRoutingPreview={c.effectiveRoutingPreview}
+        activeAgentItems={c.activeAgentItems}
+        endlessMode={props.endlessMode ?? false}
+        queueAwareBusy={c.queueAwareBusy}
+        canSend={c.canSend}
+        sending={c.sending}
+        hasUploading={c.hasUploading}
+        sendLabel={presentation.sendLabel}
+        onFocusInput={() => c.editorRef.current?.focus()}
+        onInsertText={(text) => c.editorRef.current?.insertTextAtSelection(text)}
         onPickFilesClick={attachments.handlePickFilesClick}
-        onCancel={onCancel}
-        onSubmit={(delivery) => void handleSubmit(delivery)}
+        onCancel={props.onCancel}
+        onSubmit={(delivery) => void c.onSubmit(delivery)}
       />
 
-      {(sendError || notice) && (
-        <div className="composer-feedback">
-          <span>{sendError || notice}</span>
-          <button
-            type="button"
-            className="composer-feedback-close"
-            onClick={() => {
-              setSendError("");
-              onClearNotice?.();
-            }}
-          >
-            <X size={12} />
-          </button>
-        </div>
-      )}
-
-      {lightboxImg && (
-        <ImageLightbox
-          src={lightboxImg.src}
-          alt={lightboxImg.alt}
-          items={lightboxImg.items}
-          initialIndex={lightboxImg.initialIndex}
-          onClose={() => setLightboxImg(null)}
-        />
-      )}
+      <ComposerFeedbackAndLightbox
+        fileInputRef={c.fileInputRef}
+        onEnqueueFiles={attachments.enqueueFiles}
+        feedbackText={c.sendError || props.notice || ""}
+        lightboxImg={c.lightboxImg}
+        onClearFeedback={c.onClearFeedback}
+        onCloseLightbox={c.onCloseLightbox}
+      />
     </div>
   );
+}
 
-  if (variant === "draft") {
-    return inner;
-  }
+function useComposerSubmitState({
+  props,
+  draft,
+  availAgents,
+  presets,
+  effectiveTopicTitles,
+  loopTitles,
+  effectiveRoutingPreview,
+  sending,
+  setSending,
+  setSendError,
+  onDraftChange,
+}: {
+  props: ComposerProps;
+  draft: TopicDraft;
+  availAgents: Agent[];
+  presets: ReturnType<typeof useUIStyle>["presets"];
+  effectiveTopicTitles?: ReadonlyMap<string, string>;
+  loopTitles?: ReadonlyMap<string, string>;
+  effectiveRoutingPreview: RoutingDecision | null;
+  sending: boolean;
+  setSending: (v: boolean) => void;
+  setSendError: (v: string) => void;
+  onDraftChange: (next: TopicDraft | ((prev: TopicDraft) => TopicDraft)) => void;
+}) {
+  const { uiStyle } = useUIStyle();
+  const { resolvedLocale, L } = useI18n();
+  const { variant = "chat", hasProjects = false, works = [], activeAgents = [], queue = null, onSend } = props;
+
+  const highlightSegments = useMemo(
+    () =>
+      tokenizeComposerHighlights(
+        draft.text,
+        availAgents,
+        presets,
+        undefined,
+        works,
+        effectiveTopicTitles,
+        loopTitles,
+      ),
+    [draft.text, availAgents, presets, works, effectiveTopicTitles, loopTitles],
+  );
+  const readyAttachments = useMemo(
+    () => draft.attachments.filter((a) => a.status === "ready" && a.server?.id),
+    [draft.attachments],
+  );
+  const hasUploading = draft.attachments.some((a) => a.status === "uploading");
+  const hasErrorAttachment = draft.attachments.some((a) => a.status === "error");
+  const canSend =
+    !sending &&
+    !hasUploading &&
+    !hasErrorAttachment &&
+    (draft.text.trim().length > 0 || readyAttachments.length > 0);
+  const queueAwareBusy = variant === "chat" && (activeAgents.length > 0 || Boolean(queue?.paused));
+
+  const handleSubmit = async (explicitDelivery?: DeliveryMode) => {
+    if (!canSend) return;
+    setSending(true);
+    setSendError("");
+    try {
+      await onSend(
+        draft.text.trim(),
+        readyAttachments.map((a) => a.server!.id),
+        explicitDelivery ?? "auto",
+      );
+      onDraftChange({ text: "", attachments: [] });
+    } catch (e) {
+      setSendError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const presentation = resolveComposerPresentation({
+    variant,
+    sending,
+    queueAwareBusy,
+    hasProjects,
+    styleCopy: getStyleCopy(uiStyle, resolvedLocale),
+    highlightSegments,
+    effectiveRoutingPreview,
+    activeAgents,
+    L,
+  });
+
+  return { hasUploading, canSend, queueAwareBusy, handleSubmit, presentation };
+}
+
+function useComposerEditorState(draftKey: string, topicId?: string) {
+  const [draft, onDraftChange] = useTopicDraft(draftKey);
+  const [sending, setSending] = useState(false);
+  const [sendError, setSendError] = useState("");
+  const [selection, setSelection] = useState<{ start: number; end: number }>({ start: 0, end: 0 });
+  const [isFocused, setIsFocused] = useState(false);
+  const [lightboxImg, setLightboxImg] = useState<LightboxOpenRequest | null>(null);
+
+  const editorRef = useRef<RichComposerHandle>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+  const isFocusedRef = useRef(isFocused);
+  isFocusedRef.current = isFocused;
+  const composingRef = useRef(false);
+  const justEndedCompositionRef = useRef(false);
+
+  useEffect(() => setSendError(""), [topicId]);
+
+  const clearSendError = useCallback(() => setSendError(""), []);
+  const setText = useCallback(
+    (nextText: string) => {
+      setSendError("");
+      onDraftChange((prev) => ({ ...prev, text: nextText }));
+    },
+    [onDraftChange],
+  );
+  const handleSelectionChange = useCallback((nextSel: { start: number; end: number }) => {
+    setSelection((prev) =>
+      prev.start === nextSel.start && prev.end === nextSel.end ? prev : nextSel,
+    );
+  }, []);
+
+  return {
+    draft, onDraftChange, sending, setSending, sendError, setSendError, clearSendError,
+    selection, setSelection, isFocused, setIsFocused, lightboxImg, setLightboxImg,
+    editorRef, fileInputRef, draftRef, isFocusedRef, composingRef, justEndedCompositionRef,
+    setText, handleSelectionChange,
+  };
+}
+
+function useComposerController(props: ComposerProps) {
+  const { variant = "chat", draftKey, topicId, agents, works = [], harnesses = [], activeAgents = [] } = props;
+  const ed = useComposerEditorState(draftKey, topicId);
+  const { presets } = useUIStyle();
+  const topicLinkCtx = useTopicLinkContext();
+  const effectiveTopicTitles = props.topicTitles ?? topicLinkCtx.topicTitles;
+  const effectiveEnsureTopicTitles = props.onEnsureTopicTitles ?? topicLinkCtx.onEnsureTopicTitles;
+
+  const availAgents = useMemo(() => agents.filter((a) => isAgentReady(a)), [agents]);
+  const { activeAgentItems, effectiveRoutingPreview } = useComposerRoutingPreview({
+    variant, topicId, draftText: ed.draft.text, leadAgentId: props.leadAgentId ?? "",
+    preferredAgentIds: props.preferredAgentIds ?? [], participantAgentIds: props.participantAgentIds ?? [],
+    messages: props.messages ?? [], routingRefreshKey: props.routingRefreshKey ?? "",
+    agents, availAgents, activeAgents,
+  });
+
+  const attachments = useComposerAttachments({
+    draftKey, topicId, draftRef: ed.draftRef, isFocusedRef: ed.isFocusedRef,
+    editorRef: ed.editorRef, fileInputRef: ed.fileInputRef, onDraftChange: ed.onDraftChange,
+    onSetSendError: ed.setSendError, onClearNotice: props.onClearNotice,
+  });
+  const completion = useComposerCompletion({
+    variant, topicId, hasProjects: props.hasProjects ?? false, draftText: ed.draft.text,
+    draftRef: ed.draftRef, selection: ed.selection, setSelection: ed.setSelection,
+    isFocused: ed.isFocused, setIsFocused: ed.setIsFocused, availAgents, harnesses,
+    agentEfforts: props.agentEfforts, works, editorRef: ed.editorRef,
+    composingRef: ed.composingRef, onDraftChange: ed.onDraftChange,
+    onClearSendError: ed.clearSendError,
+  });
+  useComposerTopicTitleLookup(ed.draft.text, effectiveTopicTitles, effectiveEnsureTopicTitles);
+
+  const submitState = useComposerSubmitState({
+    props, draft: ed.draft, availAgents, presets, effectiveTopicTitles,
+    loopTitles: topicLinkCtx.loopTitles, effectiveRoutingPreview, sending: ed.sending,
+    setSending: ed.setSending, setSendError: ed.setSendError, onDraftChange: ed.onDraftChange,
+  });
+
+  return {
+    draft: ed.draft, availAgents, presets, effectiveTopicTitles, loopTitles: topicLinkCtx.loopTitles,
+    editorRef: ed.editorRef, fileInputRef: ed.fileInputRef, composingRef: ed.composingRef,
+    justEndedCompositionRef: ed.justEndedCompositionRef, attachments, completion,
+    activeAgentItems, effectiveRoutingPreview, sending: ed.sending, sendError: ed.sendError,
+    setSendError: ed.setSendError, lightboxImg: ed.lightboxImg, setLightboxImg: ed.setLightboxImg,
+    setText: ed.setText, handleSelectionChange: ed.handleSelectionChange,
+    setIsFocused: ed.setIsFocused, ...submitState,
+  };
+}
+
+export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(props, ref) {
+  const { variant = "chat", topicId, agents, activeAgents = [], queue = null, onQueueChange } = props;
+  const ctrl = useComposerController(props);
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      addFiles: (files: File[]) => ctrl.attachments.enqueueFiles(files),
+      insertLocalPaths: (items: readonly (string | LocalPathInsertInput)[]) =>
+        ctrl.attachments.insertLocalPathsAtRange(items),
+      insertInlineTokens: (tokens: readonly string[]) =>
+        ctrl.attachments.insertInlineTokensAtRange(tokens),
+      focus: () => ctrl.editorRef.current?.focus(),
+    }),
+    [ctrl.attachments, ctrl.editorRef],
+  );
+
+  const inner = (
+    <ComposerBoxContent
+      props={props}
+      draft={ctrl.draft}
+      availAgents={ctrl.availAgents}
+      presets={ctrl.presets}
+      effectiveTopicTitles={ctrl.effectiveTopicTitles}
+      loopTitles={ctrl.loopTitles}
+      editorRef={ctrl.editorRef}
+      fileInputRef={ctrl.fileInputRef}
+      composingRef={ctrl.composingRef}
+      justEndedCompositionRef={ctrl.justEndedCompositionRef}
+      attachments={ctrl.attachments}
+      completion={ctrl.completion}
+      activeAgentItems={ctrl.activeAgentItems}
+      effectiveRoutingPreview={ctrl.effectiveRoutingPreview}
+      queueAwareBusy={ctrl.queueAwareBusy}
+      canSend={ctrl.canSend}
+      sending={ctrl.sending}
+      hasUploading={ctrl.hasUploading}
+      sendError={ctrl.sendError}
+      lightboxImg={ctrl.lightboxImg}
+      presentation={ctrl.presentation}
+      onTextChange={ctrl.setText}
+      onSelectionChange={ctrl.handleSelectionChange}
+      onFocusChange={ctrl.setIsFocused}
+      onSubmit={ctrl.handleSubmit}
+      onClearFeedback={() => {
+        ctrl.setSendError("");
+        props.onClearNotice?.();
+      }}
+      onOpenLightbox={ctrl.setLightboxImg}
+      onCloseLightbox={() => ctrl.setLightboxImg(null)}
+    />
+  );
+
+  if (variant === "draft") return inner;
   return (
     <div className="composer-wrap">
       <div className="composer-stack">
@@ -508,8 +667,8 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
             agents={agents}
             activeAgents={activeAgents}
             onQueueChange={onQueueChange}
-            onRecallDraft={attachments.handleRecallDraft}
-            onError={setSendError}
+            onRecallDraft={ctrl.attachments.handleRecallDraft}
+            onError={ctrl.setSendError}
           />
         )}
         {inner}

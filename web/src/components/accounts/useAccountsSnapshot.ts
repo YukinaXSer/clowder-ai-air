@@ -24,135 +24,68 @@ export interface UseAccountsSnapshotArgs {
   onRequestAddModal: (req: AddModalRequest) => void;
 }
 
-export function useAccountsSnapshot({
-  initialProvider,
-  initialAdapter,
-  onAccountsChanged,
-  onRequestAddModal,
-}: UseAccountsSnapshotArgs) {
+function applyInitialAccountFocus(
+  data: AccountsSnapshot,
+  focus: ProviderFocus | undefined,
+  preferAdapter: string | undefined,
+  setSelection: React.Dispatch<React.SetStateAction<RailSelection>>,
+  onRequestAddModal: (req: AddModalRequest) => void,
+) {
+  if (focus?.kind === "add") {
+    const nativeList = platformAdapters(data.adapters, data.accounts);
+    const defaultAdapter = nativeList.find((a) => a.installed)?.id ?? nativeList[0]?.id ?? "codex";
+    onRequestAddModal({
+      adapterId: defaultAdapter,
+      presetAlias: "",
+      entityKind: "account",
+      keyTargetProvider: null,
+      lockAdapter: false,
+    });
+    return;
+  }
+  if (focus?.kind === "account") {
+    const account = data.accounts.find((a) => a.id === focus.id);
+    if (account) setSelection({ kind: "adapter", id: account.adapter });
+    return;
+  }
+  const provider =
+    focus &&
+    (data.providers?.find((p) => p.id === focus.id) ??
+      data.providers?.find((p) => p.preset === focus.preset));
+  if (provider) {
+    setSelection({ kind: "provider", id: provider.id });
+    return;
+  }
+  setSelection((prev) => resolveRailSelection(data, prev, preferAdapter));
+  if (focus) {
+    const nativeList = platformAdapters(data.adapters, data.accounts);
+    const defaultAdapter = nativeList.find((a) => a.installed)?.id ?? nativeList[0]?.id ?? "codex";
+    onRequestAddModal({
+      adapterId: defaultAdapter,
+      presetAlias: "",
+      entityKind: "provider",
+      keyTargetProvider: null,
+      lockAdapter: false,
+      initialPreset: focus.preset,
+    });
+  }
+}
+
+interface AccountMutationDeps {
+  snap: AccountsSnapshot | null;
+  applySnap: (next: AccountsSnapshot) => void;
+  showNotice: (msg: string) => void;
+  setErrMsg: (msg: string) => void;
+  adapterLabel: (id: string) => string;
+  onAccountsChanged?: () => void;
+}
+
+function useAccountSwitchAction({
+  applySnap, showNotice, setErrMsg, adapterLabel, onAccountsChanged,
+}: Omit<AccountMutationDeps, "snap">) {
   const { L } = useI18n();
-  const cachedSnap = getCached<AccountsSnapshot>(VIEW_CACHE_KEYS.accounts) ?? null;
-  const [snap, setSnap] = useState<AccountsSnapshot | null>(cachedSnap);
-  const [loading, setLoading] = useState(!cachedSnap);
-  const [selection, setSelection] = useState<RailSelection>(() => {
-    const base: RailSelection = initialAdapter
-      ? { kind: "adapter", id: initialAdapter }
-      : { kind: "adapter", id: "" };
-    return cachedSnap ? resolveRailSelection(cachedSnap, base, initialAdapter) : base;
-  });
   const [busySwitchId, setBusySwitchId] = useState<string>("");
   const [switchTick, setSwitchTick] = useState(0);
-  const [busyRefreshIds, setBusyRefreshIds] = useState<Set<string>>(() => new Set());
-  const [busyRefreshAll, setBusyRefreshAll] = useState(false);
-  const [busyRediscover, setBusyRediscover] = useState(false);
-  const [busyImport, setBusyImport] = useState(false);
-  const [notice, setNotice] = useState("");
-  const [errMsg, setErrMsg] = useState("");
-
-  const snapshotRequest = useRef(0);
-  const latestSnap = useRef(cachedSnap);
-  const pendingProvider = useRef(initialProvider);
-
-  const applySnap = useCallback((incoming: AccountsSnapshot) => {
-    const next = mergeAccountReadings(latestSnap.current, incoming);
-    latestSnap.current = next;
-    setCached(VIEW_CACHE_KEYS.accounts, next);
-    setSnap(next);
-  }, []);
-
-  const showNotice = useCallback((msg: string) => {
-    setNotice(msg);
-    setErrMsg("");
-  }, []);
-
-  const loadAccounts = useCallback(
-    async (preferAdapter?: string, forceRefresh = false) => {
-      try {
-        const request = ++snapshotRequest.current;
-        const data = await api.listAccounts(forceRefresh);
-        if (request === snapshotRequest.current) applySnap(data);
-        const focus = pendingProvider.current;
-        pendingProvider.current = undefined;
-        if (focus?.kind === "add") {
-          const nativeList = platformAdapters(data.adapters, data.accounts);
-          const defaultAdapter = nativeList.find((a) => a.installed)?.id ?? nativeList[0]?.id ?? "codex";
-          onRequestAddModal({
-            adapterId: defaultAdapter,
-            presetAlias: "",
-            entityKind: "account",
-            keyTargetProvider: null,
-            lockAdapter: false,
-          });
-          return;
-        }
-        if (focus?.kind === "account") {
-          const account = data.accounts.find((a) => a.id === focus.id);
-          if (account) setSelection({ kind: "adapter", id: account.adapter });
-          return;
-        }
-        const provider =
-          focus &&
-          (data.providers?.find((p) => p.id === focus.id) ??
-            data.providers?.find((p) => p.preset === focus.preset));
-        if (provider) {
-          setSelection({ kind: "provider", id: provider.id });
-        } else {
-          setSelection((prev) => resolveRailSelection(data, prev, preferAdapter));
-          if (focus) {
-            const nativeList = platformAdapters(data.adapters, data.accounts);
-            const defaultAdapter = nativeList.find((a) => a.installed)?.id ?? nativeList[0]?.id ?? "codex";
-            onRequestAddModal({
-              adapterId: defaultAdapter,
-              presetAlias: "",
-              entityKind: "provider",
-              keyTargetProvider: null,
-              lockAdapter: false,
-              initialPreset: focus.preset,
-            });
-          }
-        }
-      } catch (e) {
-        setErrMsg(e instanceof Error ? e.message : String(e));
-      } finally {
-        setLoading(false);
-      }
-    },
-    [applySnap, onRequestAddModal],
-  );
-
-  useEffect(() => {
-    void loadAccounts(initialAdapter);
-  }, [loadAccounts, initialAdapter]);
-
-  useEffect(() => {
-    const unsubscribe = subscribeGlobalEvents({
-      onUsageQuotasUpdated: async () => {
-        const current = ++snapshotRequest.current;
-        try {
-          const next = await api.listAccounts(false, true);
-          if (current === snapshotRequest.current) applySnap(next);
-        } catch (error) {
-          if (current === snapshotRequest.current) setErrMsg(String(error));
-        }
-      },
-    });
-    return () => {
-      snapshotRequest.current++;
-      unsubscribe();
-    };
-  }, [applySnap]);
-
-  const adapters = snap?.adapters ?? [];
-  const accounts = snap?.accounts ?? [];
-  const providers = snap?.providers ?? [];
-
-  const adapterMap = useMemo(() => {
-    const m = new Map<string, AdapterAccountCapability>();
-    for (const a of adapters) m.set(a.id, a);
-    return m;
-  }, [adapters]);
-
-  const adapterLabel = useCallback((id: string) => adapterMap.get(id)?.label || id, [adapterMap]);
 
   const handleSwitch = useCallback(
     async (id: string) => {
@@ -176,8 +109,16 @@ export function useAccountsSnapshot({
         setBusySwitchId("");
       }
     },
-    [busySwitchId, applySnap, showNotice, adapterLabel, onAccountsChanged, L],
+    [busySwitchId, applySnap, showNotice, setErrMsg, adapterLabel, onAccountsChanged, L],
   );
+
+  return { busySwitchId, switchTick, handleSwitch };
+}
+
+function useAccountMetaActions({
+  snap, applySnap, showNotice, setErrMsg, adapterLabel, onAccountsChanged,
+}: AccountMutationDeps) {
+  const { L } = useI18n();
 
   const handleCommitAlias = useCallback(
     async (acc: AccountView, nextAlias: string): Promise<boolean> => {
@@ -191,7 +132,7 @@ export function useAccountsSnapshot({
         return false;
       }
     },
-    [applySnap, showNotice, L],
+    [applySnap, showNotice, setErrMsg, L],
   );
 
   const handleToggleInPool = useCallback(
@@ -208,7 +149,7 @@ export function useAccountsSnapshot({
         setErrMsg(e instanceof Error ? e.message : String(e));
       }
     },
-    [applySnap, showNotice, L],
+    [applySnap, showNotice, setErrMsg, L],
   );
 
   const handleToggleAutoSwitch = useCallback(
@@ -219,52 +160,69 @@ export function useAccountsSnapshot({
         applySnap(res.snapshot);
         showNotice(
           !cur
-            ? L(
-                `${adapterLabel(adapter)} 已开启额度耗尽自动切换`,
-                `Auto-switch on exhaustion enabled for ${adapterLabel(adapter)}`,
-              )
-            : L(
-                `${adapterLabel(adapter)} 已切回纯手动切号`,
-                `Switched ${adapterLabel(adapter)} back to manual switching`,
-              ),
+            ? L(`${adapterLabel(adapter)} 已开启额度耗尽自动切换`, `Auto-switch on exhaustion enabled for ${adapterLabel(adapter)}`)
+            : L(`${adapterLabel(adapter)} 已切回纯手动切号`, `Switched ${adapterLabel(adapter)} back to manual switching`),
         );
       } catch (e) {
         setErrMsg(e instanceof Error ? e.message : String(e));
       }
     },
-    [snap?.autoSwitch, applySnap, showNotice, adapterLabel, L],
+    [snap?.autoSwitch, applySnap, showNotice, setErrMsg, adapterLabel, L],
   );
+
+  const handleDelete = useCallback(
+    async (acc: AccountView): Promise<boolean> => {
+      setErrMsg("");
+      try {
+        const res = await api.deleteAccount(acc.id);
+        applySnap(res.snapshot);
+        showNotice(L(`已从猫咖移除「${acc.alias}」`, `Removed "${acc.alias}" from Clowder`));
+        onAccountsChanged?.();
+        return true;
+      } catch (e) {
+        setErrMsg(e instanceof Error ? e.message : String(e));
+        return false;
+      }
+    },
+    [applySnap, showNotice, setErrMsg, onAccountsChanged, L],
+  );
+
+  return { handleCommitAlias, handleToggleInPool, handleToggleAutoSwitch, handleDelete };
+}
+
+function useAccountQuotaRefreshActions({
+  snapshotRequest, applySnap, showNotice, setErrMsg,
+}: {
+  snapshotRequest: React.RefObject<number>;
+  applySnap: (next: AccountsSnapshot) => void;
+  showNotice: (msg: string) => void;
+  setErrMsg: (msg: string) => void;
+}) {
+  const { L } = useI18n();
+  const [busyRefreshIds, setBusyRefreshIds] = useState<Set<string>>(() => new Set());
+  const [busyRefreshAll, setBusyRefreshAll] = useState(false);
 
   const handleRefreshOne = useCallback(
     async (id: string) => {
       if (busyRefreshIds.has(id)) return;
-      setBusyRefreshIds((prev) => {
-        const next = new Set(prev);
-        next.add(id);
-        return next;
-      });
+      setBusyRefreshIds((prev) => { const next = new Set(prev); next.add(id); return next; });
       setErrMsg("");
       try {
         const request = ++snapshotRequest.current;
         const res = await api.refreshAccountQuota(id);
         if (request === snapshotRequest.current) applySnap(res.snapshot);
-        if (res.account.quota?.error) {
-          setErrMsg(res.account.quota.error);
-        } else {
-          showNotice(L(`已刷新「${res.account.alias}」状态`, `Refreshed "${res.account.alias}"`));
-        }
+        if (res.account.quota?.error) setErrMsg(res.account.quota.error);
+        else showNotice(L(`已刷新「${res.account.alias}」状态`, `Refreshed "${res.account.alias}"`));
       } catch (e) {
         setErrMsg(e instanceof Error ? e.message : String(e));
       } finally {
         setBusyRefreshIds((prev) => {
           if (!prev.has(id)) return prev;
-          const next = new Set(prev);
-          next.delete(id);
-          return next;
+          const next = new Set(prev); next.delete(id); return next;
         });
       }
     },
-    [busyRefreshIds, applySnap, showNotice, L],
+    [busyRefreshIds, snapshotRequest, applySnap, showNotice, setErrMsg, L],
   );
 
   const handleRefreshAll = useCallback(async () => {
@@ -281,24 +239,24 @@ export function useAccountsSnapshot({
     } finally {
       setBusyRefreshAll(false);
     }
-  }, [busyRefreshAll, applySnap, showNotice, L]);
+  }, [busyRefreshAll, snapshotRequest, applySnap, showNotice, setErrMsg, L]);
 
-  const handleDelete = useCallback(
-    async (acc: AccountView): Promise<boolean> => {
-      setErrMsg("");
-      try {
-        const res = await api.deleteAccount(acc.id);
-        applySnap(res.snapshot);
-        showNotice(L(`已从猫咖移除「${acc.alias}」`, `Removed "${acc.alias}" from Clowder`));
-        onAccountsChanged?.();
-        return true;
-      } catch (e) {
-        setErrMsg(e instanceof Error ? e.message : String(e));
-        return false;
-      }
-    },
-    [applySnap, showNotice, onAccountsChanged, L],
-  );
+  return { busyRefreshIds, busyRefreshAll, handleRefreshOne, handleRefreshAll };
+}
+
+function useAccountImportActions({
+  selection, setSelection, applySnap, showNotice, setErrMsg, onAccountsChanged,
+}: {
+  selection: RailSelection;
+  setSelection: React.Dispatch<React.SetStateAction<RailSelection>>;
+  applySnap: (next: AccountsSnapshot) => void;
+  showNotice: (msg: string) => void;
+  setErrMsg: (msg: string) => void;
+  onAccountsChanged?: () => void;
+}) {
+  const { L } = useI18n();
+  const [busyRediscover, setBusyRediscover] = useState(false);
+  const [busyImport, setBusyImport] = useState(false);
 
   const handleRediscoverLive = useCallback(
     async (adapter: string) => {
@@ -308,9 +266,7 @@ export function useAccountsSnapshot({
         const res = await api.rediscoverAccounts(adapter);
         applySnap(res.snapshot);
         if (res.result.imported > 0) {
-          const names =
-            res.result.names?.join(L("、", ", ")) ||
-            L(`${res.result.imported} 个账号`, `${res.result.imported} account(s)`);
+          const names = res.result.names?.join(L("、", ", ")) || L(`${res.result.imported} 个账号`, `${res.result.imported} account(s)`);
           showNotice(L(`已重新导入本机账号：${names}`, `Re-imported local account(s): ${names}`));
           onAccountsChanged?.();
         } else {
@@ -322,22 +278,17 @@ export function useAccountsSnapshot({
         setBusyRediscover(false);
       }
     },
-    [applySnap, showNotice, onAccountsChanged, L],
+    [applySnap, showNotice, setErrMsg, onAccountsChanged, L],
   );
 
   const importMagpie = useCallback(
     async (fromModal = false): Promise<{ imported: number; message?: string }> => {
-      if (!fromModal) {
-        setBusyImport(true);
-        setErrMsg("");
-      }
+      if (!fromModal) { setBusyImport(true); setErrMsg(""); }
       try {
         const res = await api.importMagpieAccounts();
         applySnap(res.snapshot);
         if (res.result.imported > 0) {
-          showNotice(
-            L(`已从 Magpie 导入 ${res.result.imported} 个账号`, `Imported ${res.result.imported} account(s) from Magpie`),
-          );
+          showNotice(L(`已从 Magpie 导入 ${res.result.imported} 个账号`, `Imported ${res.result.imported} account(s) from Magpie`));
           if (res.snapshot.accounts.length > 0 && !selection.id) {
             setSelection({ kind: "adapter", id: res.snapshot.accounts[0].adapter });
           }
@@ -355,39 +306,131 @@ export function useAccountsSnapshot({
         if (!fromModal) setBusyImport(false);
       }
     },
-    [applySnap, showNotice, selection.id, onAccountsChanged, L],
+    [applySnap, showNotice, setErrMsg, selection.id, setSelection, onAccountsChanged, L],
   );
 
+  return { busyRediscover, busyImport, handleRediscoverLive, importMagpie };
+}
+
+function useAccountsLoader({
+  initialAdapter, snapshotRequest, pendingProvider, applySnap, setSelection, setErrMsg, setLoading, onRequestAddModal,
+}: {
+  initialAdapter?: string;
+  snapshotRequest: React.RefObject<number>;
+  pendingProvider: React.RefObject<ProviderFocus | undefined>;
+  applySnap: (incoming: AccountsSnapshot) => void;
+  setSelection: React.Dispatch<React.SetStateAction<RailSelection>>;
+  setErrMsg: (msg: string) => void;
+  setLoading: (v: boolean) => void;
+  onRequestAddModal: (req: AddModalRequest) => void;
+}) {
+  const loadAccounts = useCallback(
+    async (preferAdapter?: string, forceRefresh = false) => {
+      try {
+        const request = ++snapshotRequest.current;
+        const data = await api.listAccounts(forceRefresh);
+        if (request === snapshotRequest.current) applySnap(data);
+        const focus = pendingProvider.current;
+        pendingProvider.current = undefined;
+        applyInitialAccountFocus(data, focus, preferAdapter, setSelection, onRequestAddModal);
+      } catch (e) {
+        setErrMsg(e instanceof Error ? e.message : String(e));
+      } finally {
+        setLoading(false);
+      }
+    },
+    [applySnap, onRequestAddModal, pendingProvider, setErrMsg, setLoading, setSelection, snapshotRequest],
+  );
+
+  useEffect(() => { void loadAccounts(initialAdapter); }, [loadAccounts, initialAdapter]);
+
+  useEffect(() => {
+    const unsubscribe = subscribeGlobalEvents({
+      onUsageQuotasUpdated: async () => {
+        const current = ++snapshotRequest.current;
+        try {
+          const next = await api.listAccounts(false, true);
+          if (current === snapshotRequest.current) applySnap(next);
+        } catch (error) {
+          if (current === snapshotRequest.current) setErrMsg(String(error));
+        }
+      },
+    });
+    return () => { snapshotRequest.current++; unsubscribe(); };
+  }, [applySnap, setErrMsg, snapshotRequest]);
+
+  return loadAccounts;
+}
+
+export function useAccountsSnapshot({
+  initialProvider,
+  initialAdapter,
+  onAccountsChanged,
+  onRequestAddModal,
+}: UseAccountsSnapshotArgs) {
+  const cachedSnap = getCached<AccountsSnapshot>(VIEW_CACHE_KEYS.accounts) ?? null;
+  const [snap, setSnap] = useState<AccountsSnapshot | null>(cachedSnap);
+  const [loading, setLoading] = useState(!cachedSnap);
+  const [selection, setSelection] = useState<RailSelection>(() => {
+    const base: RailSelection = initialAdapter
+      ? { kind: "adapter", id: initialAdapter }
+      : { kind: "adapter", id: "" };
+    return cachedSnap ? resolveRailSelection(cachedSnap, base, initialAdapter) : base;
+  });
+  const [notice, setNotice] = useState("");
+  const [errMsg, setErrMsg] = useState("");
+
+  const snapshotRequest = useRef(0);
+  const latestSnap = useRef(cachedSnap);
+  const pendingProvider = useRef(initialProvider);
+
+  const applySnap = useCallback((incoming: AccountsSnapshot) => {
+    const next = mergeAccountReadings(latestSnap.current, incoming);
+    latestSnap.current = next;
+    setCached(VIEW_CACHE_KEYS.accounts, next);
+    setSnap(next);
+  }, []);
+
+  const showNotice = useCallback((msg: string) => {
+    setNotice(msg);
+    setErrMsg("");
+  }, []);
+
+  const loadAccounts = useAccountsLoader({
+    initialAdapter, snapshotRequest, pendingProvider, applySnap, setSelection, setErrMsg, setLoading, onRequestAddModal,
+  });
+
+  const adapters = snap?.adapters ?? [];
+  const accounts = snap?.accounts ?? [];
+  const providers = snap?.providers ?? [];
+
+  const adapterMap = useMemo(() => {
+    const m = new Map<string, AdapterAccountCapability>();
+    for (const a of adapters) m.set(a.id, a);
+    return m;
+  }, [adapters]);
+
+  const adapterLabel = useCallback((id: string) => adapterMap.get(id)?.label || id, [adapterMap]);
+
+  const switchAction = useAccountSwitchAction({
+    applySnap, showNotice, setErrMsg, adapterLabel, onAccountsChanged,
+  });
+  const metaActions = useAccountMetaActions({
+    snap, applySnap, showNotice, setErrMsg, adapterLabel, onAccountsChanged,
+  });
+  const refreshActions = useAccountQuotaRefreshActions({
+    snapshotRequest, applySnap, showNotice, setErrMsg,
+  });
+  const importActions = useAccountImportActions({
+    selection, setSelection, applySnap, showNotice, setErrMsg, onAccountsChanged,
+  });
+
   return {
-    snap,
-    loading,
-    selection,
-    setSelection,
-    adapters,
-    accounts,
-    providers,
-    adapterMap,
-    busySwitchId,
-    switchTick,
-    busyRefreshIds,
-    busyRefreshAll,
-    busyRediscover,
-    busyImport,
-    notice,
-    setNotice,
-    errMsg,
-    setErrMsg,
-    applySnap,
-    showNotice,
-    loadAccounts,
-    handleSwitch,
-    handleCommitAlias,
-    handleToggleInPool,
-    handleToggleAutoSwitch,
-    handleRefreshOne,
-    handleRefreshAll,
-    handleDelete,
-    handleRediscoverLive,
-    importMagpie,
+    snap, loading, selection, setSelection, adapters, accounts, providers, adapterMap,
+    notice, setNotice, errMsg, setErrMsg, applySnap, showNotice, loadAccounts,
+    ...switchAction,
+    ...metaActions,
+    ...refreshActions,
+    ...importActions,
   };
 }

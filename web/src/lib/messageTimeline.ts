@@ -96,6 +96,50 @@ export function computeStepsElapsedMs(
   };
 }
 
+function annotateTimelineBlocks(
+  blocks: MessageTimelineBlock[],
+  createdAt?: string,
+): void {
+  let seenTrailingContent = false;
+  let markedLastSteps = false;
+  let markedLastText = false;
+  for (let i = blocks.length - 1; i >= 0; i--) {
+    const b = blocks[i];
+    if (b.kind === "text") {
+      if (!markedLastText) {
+        b.isLastText = true;
+        markedLastText = true;
+      }
+      seenTrailingContent = true;
+    } else if (b.kind === "steer") {
+      seenTrailingContent = true;
+    } else if (b.kind === "steps") {
+      b.hasTrailingContent = seenTrailingContent;
+      b.hasPendingTools = stepsBlockHasPendingTools(b.events);
+      if (!markedLastSteps) {
+        b.isLastSteps = true;
+        markedLastSteps = true;
+      }
+    }
+  }
+
+  let anchorMs = parseTimestampMs(createdAt);
+  for (const b of blocks) {
+    if (b.kind === "steer") {
+      const steerTs = parseTimestampMs(b.timestamp);
+      if (steerTs !== null) {
+        anchorMs = anchorMs === null ? steerTs : Math.max(anchorMs, steerTs);
+      }
+    } else if (b.kind === "steps") {
+      const span = computeStepsElapsedMs(b.events, anchorMs);
+      b.elapsedMs = span.elapsedMs;
+      if (span.endMs !== null) {
+        anchorMs = anchorMs === null ? span.endMs : Math.max(anchorMs, span.endMs);
+      }
+    }
+  }
+}
+
 /**
  * Splits a single agent message into an interleaved chronological timeline of
  * prose segments, process/tool groups, and human steer dividers.
@@ -123,9 +167,7 @@ export function buildMessageTimeline(
 
   const flushSteps = () => {
     const includeLegacy = stepsCounter === 0 && hasLegacyThinking;
-    if (pendingSteps.length === 0 && !includeLegacy) {
-      return;
-    }
+    if (pendingSteps.length === 0 && !includeLegacy) return;
     const block: Extract<MessageTimelineBlock, { kind: "steps" }> = {
       kind: "steps",
       id: `steps-${stepsCounter++}`,
@@ -135,9 +177,7 @@ export function buildMessageTimeline(
       hasPendingTools: false,
       isLastSteps: false,
     };
-    for (const id of pendingToolIds) {
-      toolOwnerBlock.set(id, block);
-    }
+    for (const id of pendingToolIds) toolOwnerBlock.set(id, block);
     pendingToolIds.clear();
     pendingSteps = [];
     blocks.push(block);
@@ -151,16 +191,10 @@ export function buildMessageTimeline(
     const trimmed = slice.trim();
     if (!trimmed) return;
     flushSteps();
-    blocks.push({
-      kind: "text",
-      id: `text-${textCounter++}`,
-      text: trimmed,
-      isLastText: false,
-    });
+    blocks.push({ kind: "text", id: `text-${textCounter++}`, text: trimmed, isLastText: false });
   };
 
-  for (let i = 0; i < events.length; i++) {
-    const ev = events[i];
+  for (const ev of events) {
     if (ev.type === "tool_result" && ev.id) {
       const owner = toolOwnerBlock.get(ev.id);
       if (owner) {
@@ -172,11 +206,9 @@ export function buildMessageTimeline(
         continue;
       }
     }
-
     if (typeof ev.textOffset === "number" && ev.textOffset > cursor) {
       emitTextSlice(ev.textOffset);
     }
-
     if (ev.type === "steer") {
       flushSteps();
       blocks.push({
@@ -189,66 +221,19 @@ export function buildMessageTimeline(
       });
       continue;
     }
-
-    if (ev.type === "tool_use" && ev.id) {
-      pendingToolIds.add(ev.id);
-    }
+    if (ev.type === "tool_use" && ev.id) pendingToolIds.add(ev.id);
     pendingSteps.push(ev);
   }
 
   flushSteps();
-
   if (cursor < content.length) {
     const tail = content.slice(cursor).trim();
     if (tail.length > 0) {
-      blocks.push({
-        kind: "text",
-        id: `text-${textCounter++}`,
-        text: tail,
-        isLastText: false,
-      });
+      blocks.push({ kind: "text", id: `text-${textCounter++}`, text: tail, isLastText: false });
     }
   }
 
-  let seenTrailingContent = false;
-  let markedLastSteps = false;
-  let markedLastText = false;
-  for (let i = blocks.length - 1; i >= 0; i--) {
-    const b = blocks[i];
-    if (b.kind === "text") {
-      if (!markedLastText) {
-        b.isLastText = true;
-        markedLastText = true;
-      }
-      seenTrailingContent = true;
-    } else if (b.kind === "steer") {
-      seenTrailingContent = true;
-    } else if (b.kind === "steps") {
-      b.hasTrailingContent = seenTrailingContent;
-      b.hasPendingTools = stepsBlockHasPendingTools(b.events);
-      if (!markedLastSteps) {
-        b.isLastSteps = true;
-        markedLastSteps = true;
-      }
-    }
-  }
-
-  let anchorMs = parseTimestampMs(message.createdAt);
-  for (const b of blocks) {
-    if (b.kind === "steer") {
-      const steerTs = parseTimestampMs(b.timestamp);
-      if (steerTs !== null) {
-        anchorMs = anchorMs === null ? steerTs : Math.max(anchorMs, steerTs);
-      }
-    } else if (b.kind === "steps") {
-      const span = computeStepsElapsedMs(b.events, anchorMs);
-      b.elapsedMs = span.elapsedMs;
-      if (span.endMs !== null) {
-        anchorMs = anchorMs === null ? span.endMs : Math.max(anchorMs, span.endMs);
-      }
-    }
-  }
-
+  annotateTimelineBlocks(blocks, message.createdAt);
   return blocks;
 }
 

@@ -41,91 +41,143 @@ export interface WorkbenchTabContentProps {
   quoteInChat: (text: string) => void;
 }
 
-export function WorkbenchTabContent({
-  activeTopic,
-  activeWorkbenchTab,
-  agents,
-  works,
+type WorkTab = Extract<WorkbenchTab, { kind: "work" }>;
+type BrowserTab = Extract<WorkbenchTab, { kind: "browser" }>;
+
+function BrowserTabContent({
+  tab,
   windowFixed,
-  approvalPin,
-  sourceApproval,
   workbenchByTopicRef,
   applyTopicWorkbench,
-  openWorkbenchTab,
+  quoteInlineInChatRef,
+}: {
+  tab: BrowserTab;
+  windowFixed: boolean;
+  workbenchByTopicRef: WorkbenchTabContentProps["workbenchByTopicRef"];
+  applyTopicWorkbench: WorkbenchTabContentProps["applyTopicWorkbench"];
+  quoteInlineInChatRef: WorkbenchTabContentProps["quoteInlineInChatRef"];
+}) {
+  return (
+    <BrowserTabView
+      key={tab.id}
+      tab={tab}
+      windowFixed={windowFixed}
+      onReleased={(id) => {
+        for (const [topic, state] of Object.entries(workbenchByTopicRef.current)) {
+          const matched = state.tabs.find((t) => t.id === id);
+          if (matched?.kind === "browser") {
+            applyTopicWorkbench(topic, (curr) =>
+              closeTab(matched.pinned ? toggleTabPinned(curr, id) : curr, id),
+            );
+            break;
+          }
+        }
+      }}
+      onQuote={(url, title) =>
+        quoteInlineInChatRef.current(formatQuickBrowserQuote(url, title))
+      }
+    />
+  );
+}
+
+function WorkTabContent({
+  activeTopic,
+  tab,
+  agents,
+  works,
+  approvalPin,
+  sourceApproval,
+  applyTopicWorkbench,
   openWorkView,
   openWorkLibrary,
   openPreviewPlugins,
   focusApproval,
   quoteInlineInChat,
-  quoteInlineInChatRef,
-  quoteInChat,
-}: WorkbenchTabContentProps) {
+}: {
+  activeTopic: Topic;
+  tab: WorkTab;
+  agents: Agent[];
+  works: Work[];
+  approvalPin: WorkApprovalPin;
+  sourceApproval: Approval | undefined;
+  applyTopicWorkbench: WorkbenchTabContentProps["applyTopicWorkbench"];
+  openWorkView: OpenWork;
+  openWorkLibrary: WorkbenchTabContentProps["openWorkLibrary"];
+  openPreviewPlugins: WorkbenchTabContentProps["openPreviewPlugins"];
+  focusApproval: WorkbenchTabContentProps["focusApproval"];
+  quoteInlineInChat: WorkbenchTabContentProps["quoteInlineInChat"];
+}) {
+  return (
+    <WorkPreviewSurface
+      embedded
+      key={tab.id}
+      workId={tab.workId}
+      initialVersion={tab.version}
+      initialWork={approvalPin ? undefined : works.find((w) => w.id === tab.workId)}
+      fallbackRef={approvalPin?.ref}
+      onReturn={sourceApproval ? () => focusApproval(false) : undefined}
+      onFeedback={
+        sourceApproval?.status === "pending" && sourceApproval.allowNote
+          ? () => focusApproval(true)
+          : undefined
+      }
+      agents={agents}
+      onVersionChange={(version) =>
+        applyTopicWorkbench(activeTopic.id, (curr) => upsertTab(curr, { ...tab, version }))
+      }
+      onOpenPreviewPlugins={openPreviewPlugins}
+      onWorkResolved={
+        tab.slug !== undefined
+          ? undefined
+          : (work, version) =>
+              applyTopicWorkbench(activeTopic.id, (curr) =>
+                curr.activeTabId === tab.id
+                  ? upsertTab(curr, makeWorkCenterTab(work, version, tab.approvalPin))
+                  : curr,
+              )
+      }
+      onOpenLibrary={openWorkLibrary}
+      onOpenWork={openWorkView}
+      onQuoteWork={(work, ver) => quoteInlineInChat(workQuote(work, ver.version))}
+    />
+  );
+}
+
+export function WorkbenchTabContent(props: WorkbenchTabContentProps) {
+  const {
+    activeTopic, activeWorkbenchTab, agents, works, windowFixed, approvalPin, sourceApproval,
+    workbenchByTopicRef, applyTopicWorkbench, openWorkbenchTab, openWorkView, openWorkLibrary,
+    openPreviewPlugins, focusApproval, quoteInlineInChat, quoteInlineInChatRef, quoteInChat,
+  } = props;
   if (!activeWorkbenchTab) return null;
 
   if (activeWorkbenchTab.kind === "browser") {
     return (
-      <BrowserTabView
-        key={activeWorkbenchTab.id}
+      <BrowserTabContent
         tab={activeWorkbenchTab}
         windowFixed={windowFixed}
-        onReleased={(id) => {
-          for (const [topic, state] of Object.entries(workbenchByTopicRef.current)) {
-            const tab = state.tabs.find((t) => t.id === id);
-            if (tab?.kind === "browser") {
-              applyTopicWorkbench(topic, (curr) =>
-                closeTab(tab.pinned ? toggleTabPinned(curr, id) : curr, id),
-              );
-              break;
-            }
-          }
-        }}
-        onQuote={(url, title) =>
-          quoteInlineInChatRef.current(formatQuickBrowserQuote(url, title))
-        }
+        workbenchByTopicRef={workbenchByTopicRef}
+        applyTopicWorkbench={applyTopicWorkbench}
+        quoteInlineInChatRef={quoteInlineInChatRef}
       />
     );
   }
 
   if (activeWorkbenchTab.kind === "work") {
     return (
-      <WorkPreviewSurface
-        embedded
-        key={activeWorkbenchTab.id}
-        workId={activeWorkbenchTab.workId}
-        initialVersion={activeWorkbenchTab.version}
-        initialWork={
-          approvalPin ? undefined : works.find((w) => w.id === activeWorkbenchTab.workId)
-        }
-        fallbackRef={approvalPin?.ref}
-        onReturn={sourceApproval ? () => focusApproval(false) : undefined}
-        onFeedback={
-          sourceApproval?.status === "pending" && sourceApproval.allowNote
-            ? () => focusApproval(true)
-            : undefined
-        }
+      <WorkTabContent
+        activeTopic={activeTopic}
+        tab={activeWorkbenchTab}
         agents={agents}
-        onVersionChange={(version) =>
-          applyTopicWorkbench(activeTopic.id, (curr) =>
-            upsertTab(curr, { ...activeWorkbenchTab, version }),
-          )
-        }
-        onOpenPreviewPlugins={openPreviewPlugins}
-        onWorkResolved={
-          activeWorkbenchTab.slug !== undefined
-            ? undefined
-            : (work, version) =>
-                applyTopicWorkbench(activeTopic.id, (curr) =>
-                  curr.activeTabId === activeWorkbenchTab.id
-                    ? upsertTab(
-                        curr,
-                        makeWorkCenterTab(work, version, activeWorkbenchTab.approvalPin),
-                      )
-                    : curr,
-                )
-        }
-        onOpenLibrary={openWorkLibrary}
-        onOpenWork={openWorkView}
-        onQuoteWork={(work, ver) => quoteInlineInChat(workQuote(work, ver.version))}
+        works={works}
+        approvalPin={approvalPin}
+        sourceApproval={sourceApproval}
+        applyTopicWorkbench={applyTopicWorkbench}
+        openWorkView={openWorkView}
+        openWorkLibrary={openWorkLibrary}
+        openPreviewPlugins={openPreviewPlugins}
+        focusApproval={focusApproval}
+        quoteInlineInChat={quoteInlineInChat}
       />
     );
   }

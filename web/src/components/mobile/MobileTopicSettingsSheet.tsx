@@ -18,6 +18,46 @@ export interface MobileNewTopicSheetProps {
   showToast: (msg: string) => void;
 }
 
+function MobileNewTopicProjectPicker({
+  projects,
+  selectedProjectId,
+  L,
+  onSelectProject,
+}: {
+  projects: Project[];
+  selectedProjectId: string;
+  L: (zh: string, en: string) => string;
+  onSelectProject: (id: string) => void;
+}) {
+  return (
+    <div className="m-form-field">
+      <span className="m-form-label">{L("关联工作目录", "Project directory")}</span>
+      <div className="m-proj-pick-list">
+        <button
+          type="button"
+          className={`m-proj-pick-item${selectedProjectId === "" ? " is-selected" : ""}`}
+          onClick={() => onSelectProject("")}
+        >
+          <span className="m-proj-name">{L("纯讨论（不挂目录）", "General (no directory)")}</span>
+          {selectedProjectId === "" && <Check size={14} className="m-check-ico" />}
+        </button>
+        {projects.map((p) => (
+          <button
+            key={p.id}
+            type="button"
+            className={`m-proj-pick-item${selectedProjectId === p.id ? " is-selected" : ""}`}
+            onClick={() => onSelectProject(p.id)}
+          >
+            <Folder size={13.5} className="m-proj-ico" />
+            <span className="m-proj-name">{p.name}</span>
+            {selectedProjectId === p.id && <Check size={14} className="m-check-ico" />}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export function MobileNewTopicSheet({
   open,
   activeHost,
@@ -90,31 +130,12 @@ export function MobileNewTopicSheet({
           />
         </label>
 
-        <div className="m-form-field">
-          <span className="m-form-label">{L("关联工作目录", "Project directory")}</span>
-          <div className="m-proj-pick-list">
-            <button
-              type="button"
-              className={`m-proj-pick-item${newTopicProjectId === "" ? " is-selected" : ""}`}
-              onClick={() => setNewTopicProjectId("")}
-            >
-              <span className="m-proj-name">{L("纯讨论（不挂目录）", "General (no directory)")}</span>
-              {newTopicProjectId === "" && <Check size={14} className="m-check-ico" />}
-            </button>
-            {projects.map((p) => (
-              <button
-                key={p.id}
-                type="button"
-                className={`m-proj-pick-item${newTopicProjectId === p.id ? " is-selected" : ""}`}
-                onClick={() => setNewTopicProjectId(p.id)}
-              >
-                <Folder size={13.5} className="m-proj-ico" />
-                <span className="m-proj-name">{p.name}</span>
-                {newTopicProjectId === p.id && <Check size={14} className="m-check-ico" />}
-              </button>
-            ))}
-          </div>
-        </div>
+        <MobileNewTopicProjectPicker
+          projects={projects}
+          selectedProjectId={newTopicProjectId}
+          L={L}
+          onSelectProject={setNewTopicProjectId}
+        />
 
         <button
           type="button"
@@ -144,22 +165,262 @@ export interface MobileTopicSettingsSheetProps {
   showToast: (msg: string) => void;
 }
 
-export function MobileTopicSettingsSheet({
-  open,
+function TopicLeadSection({
   activeTopic,
-  topics,
   leadAgent,
   readyAgents,
   harnesses,
+  busy,
   L,
-  onClose,
-  setTopics,
-  onArchivedFallback,
-  showToast,
-}: MobileTopicSettingsSheetProps) {
+  onSetLeadAgent,
+}: {
+  activeTopic: Topic;
+  leadAgent: Agent | undefined;
+  readyAgents: Agent[];
+  harnesses: DetectedHarness[];
+  busy: boolean;
+  L: (zh: string, en: string) => string;
+  onSetLeadAgent: (agentId: string) => void;
+}) {
+  return (
+    <>
+      <div className="m-bs-sec">
+        <span>{L("本话题统筹（点头像切换或取消）", "Topic Lead (tap avatar to set or clear)")}</span>
+        {leadAgent && (
+          <span>{L(`当前：${leadAgent.displayName}`, `Current: ${leadAgent.displayName}`)}</span>
+        )}
+      </div>
+      <div className="m-bs-group m-lead-picker-card">
+        <div className="m-lead-avatar-grid">
+          {readyAgents.map((a) => {
+            const isPicked = activeTopic.leadAgentId === a.id;
+            const spec = resolveFormattedAgentRuntime(a, harnesses, activeTopic.agentEfforts?.[a.id]);
+            return (
+              <button
+                key={a.id}
+                type="button"
+                className={`m-lead-avatar-cell${isPicked ? " is-picked" : ""}`}
+                disabled={busy}
+                onClick={() => onSetLeadAgent(a.id)}
+                title={spec.fullText}
+              >
+                <span className="m-lead-avatar-wrap">
+                  <AgentAvatar agent={a} size={AVATAR_SIZE.control} showHarnessCorner />
+                  {isPicked && (
+                    <span className="m-lead-compass">
+                      <Compass size={10} />
+                    </span>
+                  )}
+                </span>
+                <span className="m-lead-avatar-name">{a.displayName}</span>
+                {spec.effortPart && (
+                  <span
+                    className="runtime-effort-kbd is-compact"
+                    data-effort-tier={spec.effortTier ?? undefined}
+                  >
+                    {spec.effortPart}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    </>
+  );
+}
+
+function TopicEndlessSection({
+  activeTopic,
+  endlessGoalDraft,
+  busy,
+  L,
+  onChangeGoal,
+  onToggleEndless,
+  onSaveEndlessGoal,
+}: {
+  activeTopic: Topic;
+  endlessGoalDraft: string;
+  busy: boolean;
+  L: (zh: string, en: string) => string;
+  onChangeGoal: (v: string) => void;
+  onToggleEndless: () => void;
+  onSaveEndlessGoal: () => void;
+}) {
+  return (
+    <>
+      <div className="m-bs-sec">
+        <span>{L("无穷模式", "Endless Mode")}</span>
+        {activeTopic.endlessMode && (
+          <span>
+            {L(
+              `已跑 ${activeTopic.endlessRounds ?? 0} 轮`,
+              `${activeTopic.endlessRounds ?? 0} ${(activeTopic.endlessRounds ?? 0) === 1 ? "round" : "rounds"}`,
+            )}
+          </span>
+        )}
+      </div>
+      <div className="m-bs-group">
+        <div className="m-dev-row">
+          <div className="m-bs-row-main">
+            <span className="m-dev-label">{L("持续自主推进", "Autonomous continuation")}</span>
+            <span className="m-bs-row-sub">
+              {L(
+                "成员完成一轮后自动继续，直到达成目标",
+                "Members keep iterating automatically until the goal is reached",
+              )}
+            </span>
+          </div>
+          <button
+            type="button"
+            className={`btn btn-sm${activeTopic.endlessMode ? " primary" : " subtle"}`}
+            disabled={busy}
+            onClick={onToggleEndless}
+          >
+            <InfinityIcon size={13} />
+            <span>{activeTopic.endlessMode ? L("已开启", "On") : L("开启", "Enable")}</span>
+          </button>
+        </div>
+        {activeTopic.endlessMode && (
+          <>
+            <div className="m-bs-div" />
+            <div className="m-goal-box">
+              <textarea
+                rows={2}
+                className="m-goal-input"
+                placeholder={L(
+                  "写明本话题的终态验收目标…",
+                  "Describe the final acceptance goal for this topic…",
+                )}
+                value={endlessGoalDraft}
+                onChange={(e) => onChangeGoal(e.target.value)}
+              />
+              <button
+                type="button"
+                className="btn subtle btn-sm"
+                disabled={busy}
+                onClick={onSaveEndlessGoal}
+              >
+                {L("保存目标", "Save goal")}
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+    </>
+  );
+}
+
+function TopicProjectsSection({
+  projects,
+  L,
+}: {
+  projects: Topic["projects"];
+  L: (zh: string, en: string) => string;
+}) {
+  if (projects.length === 0) return null;
+  return (
+    <>
+      <div className="m-bs-sec">
+        <span>{L("关联工作目录", "Linked directories")}</span>
+        <span>{projects.length}</span>
+      </div>
+      <div className="m-bs-group">
+        {projects.map((p, idx) => (
+          <div key={p.id}>
+            {idx > 0 && <div className="m-bs-div" />}
+            <div className="m-dev-row">
+              <Folder size={14} className="m-proj-ico" />
+              <div className="m-bs-row-main">
+                <span className="m-bs-row-title">{p.name}</span>
+                <span className="m-bs-row-sub">{p.path}</span>
+              </div>
+              {idx === 0 && <span className="m-role-pill">{L("主目录", "Primary")}</span>}
+            </div>
+          </div>
+        ))}
+      </div>
+    </>
+  );
+}
+
+function TopicManageSection({
+  activeTopic,
+  titleDraft,
+  busy,
+  L,
+  onChangeTitle,
+  onSaveTitle,
+  onTogglePin,
+  onArchive,
+}: {
+  activeTopic: Topic;
+  titleDraft: string;
+  busy: boolean;
+  L: (zh: string, en: string) => string;
+  onChangeTitle: (v: string) => void;
+  onSaveTitle: () => void;
+  onTogglePin: () => void;
+  onArchive: () => void;
+}) {
+  return (
+    <>
+      <div className="m-bs-sec">
+        <span>{L("标题与管理", "Title & Management")}</span>
+      </div>
+      <div className="m-bs-group">
+        <div className="m-rename-row">
+          <input
+            type="text"
+            className="m-form-input"
+            value={titleDraft}
+            onChange={(e) => onChangeTitle(e.target.value)}
+            placeholder={L("输入话题标题…", "Enter topic title…")}
+          />
+          <button
+            type="button"
+            className="btn subtle btn-sm"
+            disabled={busy || !titleDraft.trim() || titleDraft.trim() === activeTopic.title}
+            onClick={onSaveTitle}
+          >
+            {L("保存", "Save")}
+          </button>
+        </div>
+        <div className="m-bs-div" />
+        <button type="button" className="m-bs-row" disabled={busy} onClick={onTogglePin}>
+          <Pin size={14} />
+          <span className="m-bs-row-main">
+            <span className="m-bs-row-title">
+              {activeTopic.pinned ? L("取消置顶", "Unpin topic") : L("置顶此话题", "Pin topic")}
+            </span>
+          </span>
+        </button>
+        <div className="m-bs-div" />
+        <button
+          type="button"
+          className="m-bs-row m-stop-all-row"
+          disabled={busy}
+          onClick={onArchive}
+        >
+          <Archive size={14} />
+          <span className="m-bs-row-main">
+            <span className="m-bs-row-title">{L("归档话题", "Archive topic")}</span>
+            <span className="m-bs-row-sub">
+              {L(
+                "隐藏于默认列表，可随时在电脑端恢复",
+                "Hides from the main list; can be restored anytime on desktop",
+              )}
+            </span>
+          </span>
+        </button>
+      </div>
+    </>
+  );
+}
+
+function useTopicSettingsDrafts(open: boolean, activeTopic: Topic | undefined) {
   const [titleDraft, setTitleDraft] = useState("");
   const [endlessGoalDraft, setEndlessGoalDraft] = useState("");
-  const [busy, setBusy] = useState(false);
   const initializedTopicIdRef = useRef("");
 
   useEffect(() => {
@@ -174,82 +435,142 @@ export function MobileTopicSettingsSheet({
     }
   }, [open, activeTopic]);
 
-  const runUpdate = async (fn: () => Promise<void>, fallbackErr: string) => {
-    if (busy) return;
+  return { titleDraft, setTitleDraft, endlessGoalDraft, setEndlessGoalDraft };
+}
+
+interface UseTopicSettingsActionsOptions {
+  activeTopic: Topic | undefined;
+  topics: Topic[];
+  titleDraft: string;
+  endlessGoalDraft: string;
+  L: (zh: string, en: string) => string;
+  onClose: () => void;
+  setTopics: React.Dispatch<React.SetStateAction<Topic[]>>;
+  onArchivedFallback: (nextTopicId: string) => void;
+  showToast: (msg: string) => void;
+}
+
+function useTopicPatcher(
+  activeTopic: Topic | undefined,
+  setTopics: React.Dispatch<React.SetStateAction<Topic[]>>,
+  showToast: (msg: string) => void,
+) {
+  const [busy, setBusy] = useState(false);
+
+  const patchTopic = (
+    patch: Parameters<typeof api.updateTopic>[1],
+    successMsg: (updated: Topic) => string,
+    fallbackErr: string,
+    afterUpdate?: (updated: Topic) => void,
+  ) => {
+    if (busy || !activeTopic) return;
     setBusy(true);
-    try {
-      await fn();
-    } catch (e) {
-      showToast(e instanceof Error ? e.message : fallbackErr);
-    } finally {
-      setBusy(false);
-    }
+    void api
+      .updateTopic(activeTopic.id, patch)
+      .then((updated) => {
+        setTopics((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+        afterUpdate?.(updated);
+        showToast(successMsg(updated));
+      })
+      .catch((e) => showToast(e instanceof Error ? e.message : fallbackErr))
+      .finally(() => setBusy(false));
   };
 
-  const handleSetLeadAgent = (agentId: string) =>
-    runUpdate(async () => {
+  return { busy, patchTopic };
+}
+
+function useTopicSettingsActions({
+  activeTopic,
+  topics,
+  titleDraft,
+  endlessGoalDraft,
+  L,
+  onClose,
+  setTopics,
+  onArchivedFallback,
+  showToast,
+}: UseTopicSettingsActionsOptions) {
+  const { busy, patchTopic } = useTopicPatcher(activeTopic, setTopics, showToast);
+
+  return {
+    busy,
+    onSetLeadAgent: (agentId: string) => {
       if (!activeTopic) return;
       const nextLead = activeTopic.leadAgentId === agentId ? "" : agentId;
-      const updated = await api.updateTopic(activeTopic.id, { leadAgentId: nextLead });
-      setTopics((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
-      showToast(
-        nextLead
-          ? L("已更新本话题统筹", "Topic lead updated")
-          : L("已取消本话题统筹", "Topic lead cleared"),
+      patchTopic(
+        { leadAgentId: nextLead },
+        () => (nextLead ? L("已更新本话题统筹", "Topic lead updated") : L("已取消本话题统筹", "Topic lead cleared")),
+        L("设置失败", "Failed to update"),
       );
-    }, L("设置失败", "Failed to update"));
-
-  const handleToggleEndless = () =>
-    runUpdate(async () => {
+    },
+    onToggleEndless: () => {
       if (!activeTopic) return;
       const nextEnabled = !activeTopic.endlessMode;
-      const updated = await api.updateTopic(activeTopic.id, { endlessMode: nextEnabled });
-      setTopics((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
-      showToast(
-        nextEnabled
-          ? L("已开启无穷模式", "Endless mode enabled")
-          : L("已关闭无穷模式", "Endless mode disabled"),
+      patchTopic(
+        { endlessMode: nextEnabled },
+        () => (nextEnabled ? L("已开启无穷模式", "Endless mode enabled") : L("已关闭无穷模式", "Endless mode disabled")),
+        L("切换失败", "Failed to toggle"),
       );
-    }, L("切换失败", "Failed to toggle"));
-
-  const handleSaveEndlessGoal = () =>
-    runUpdate(async () => {
+    },
+    onSaveEndlessGoal: () =>
+      patchTopic(
+        { endlessGoal: endlessGoalDraft.trim() },
+        () => L("已保存无穷目标", "Endless goal saved"),
+        L("保存失败", "Failed to save"),
+      ),
+    onSaveTitle: () => {
       if (!activeTopic) return;
-      const updated = await api.updateTopic(activeTopic.id, {
-        endlessGoal: endlessGoalDraft.trim(),
-      });
-      setTopics((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
-      showToast(L("已保存无穷目标", "Endless goal saved"));
-    }, L("保存失败", "Failed to save"));
-
-  const handleSaveTopicTitle = () => {
-    const clean = titleDraft.trim();
-    if (!activeTopic || !clean || clean === activeTopic.title) return;
-    void runUpdate(async () => {
-      const updated = await api.updateTopic(activeTopic.id, { title: clean });
-      setTopics((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
-      showToast(L("已更新标题", "Title updated"));
-    }, L("更新标题失败", "Failed to update title"));
+      const clean = titleDraft.trim();
+      if (!clean || clean === activeTopic.title) return;
+      patchTopic(
+        { title: clean },
+        () => L("已更新标题", "Title updated"),
+        L("更新标题失败", "Failed to update title"),
+      );
+    },
+    onTogglePin: () => {
+      if (!activeTopic) return;
+      patchTopic(
+        { pinned: !activeTopic.pinned },
+        (u) => (u.pinned ? L("已置顶话题", "Topic pinned") : L("已取消置顶", "Topic unpinned")),
+        L("操作失败", "Action failed"),
+      );
+    },
+    onArchive: () => {
+      if (!activeTopic) return;
+      patchTopic(
+        { archived: true },
+        () => L("已归档话题", "Topic archived"),
+        L("归档失败", "Failed to archive"),
+        () => {
+          const nextVisible = topics.find((t) => t.id !== activeTopic.id && !t.archived);
+          onClose();
+          onArchivedFallback(nextVisible?.id ?? "");
+        },
+      );
+    },
   };
+}
 
-  const handleTogglePinTopic = () =>
-    runUpdate(async () => {
-      if (!activeTopic) return;
-      const updated = await api.updateTopic(activeTopic.id, { pinned: !activeTopic.pinned });
-      setTopics((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
-      showToast(updated.pinned ? L("已置顶话题", "Topic pinned") : L("已取消置顶", "Topic unpinned"));
-    }, L("操作失败", "Action failed"));
-
-  const handleArchiveActiveTopic = () =>
-    runUpdate(async () => {
-      if (!activeTopic) return;
-      const updated = await api.updateTopic(activeTopic.id, { archived: true });
-      setTopics((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
-      const nextVisible = topics.find((t) => t.id !== activeTopic.id && !t.archived);
-      onClose();
-      onArchivedFallback(nextVisible?.id ?? "");
-      showToast(L("已归档话题", "Topic archived"));
-    }, L("归档失败", "Failed to archive"));
+export function MobileTopicSettingsSheet({
+  open,
+  activeTopic,
+  topics,
+  leadAgent,
+  readyAgents,
+  harnesses,
+  L,
+  onClose,
+  setTopics,
+  onArchivedFallback,
+  showToast,
+}: MobileTopicSettingsSheetProps) {
+  const { titleDraft, setTitleDraft, endlessGoalDraft, setEndlessGoalDraft } =
+    useTopicSettingsDrafts(open, activeTopic);
+  const actions = useTopicSettingsActions({
+    activeTopic, topics, titleDraft, endlessGoalDraft, L, onClose,
+    setTopics, onArchivedFallback, showToast,
+  });
 
   return (
     <MobileBottomSheet
@@ -267,186 +588,24 @@ export function MobileTopicSettingsSheet({
     >
       {activeTopic && (
         <>
-          <div className="m-bs-sec">
-            <span>{L("本话题统筹（点头像切换或取消）", "Topic Lead (tap avatar to set or clear)")}</span>
-            {leadAgent && (
-              <span>{L(`当前：${leadAgent.displayName}`, `Current: ${leadAgent.displayName}`)}</span>
-            )}
-          </div>
-          <div className="m-bs-group m-lead-picker-card">
-            <div className="m-lead-avatar-grid">
-              {readyAgents.map((a) => {
-                const isPicked = activeTopic.leadAgentId === a.id;
-                const spec = resolveFormattedAgentRuntime(a, harnesses, activeTopic.agentEfforts?.[a.id]);
-                return (
-                  <button
-                    key={a.id}
-                    type="button"
-                    className={`m-lead-avatar-cell${isPicked ? " is-picked" : ""}`}
-                    disabled={busy}
-                    onClick={() => void handleSetLeadAgent(a.id)}
-                    title={spec.fullText}
-                  >
-                    <span className="m-lead-avatar-wrap">
-                      <AgentAvatar agent={a} size={AVATAR_SIZE.control} showHarnessCorner />
-                      {isPicked && (
-                        <span className="m-lead-compass">
-                          <Compass size={10} />
-                        </span>
-                      )}
-                    </span>
-                    <span className="m-lead-avatar-name">{a.displayName}</span>
-                    {spec.effortPart && (
-                      <span
-                        className="runtime-effort-kbd is-compact"
-                        data-effort-tier={spec.effortTier ?? undefined}
-                      >
-                        {spec.effortPart}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="m-bs-sec">
-            <span>{L("无穷模式", "Endless Mode")}</span>
-            {activeTopic.endlessMode && (
-              <span>
-                {L(
-                  `已跑 ${activeTopic.endlessRounds ?? 0} 轮`,
-                  `${activeTopic.endlessRounds ?? 0} ${(activeTopic.endlessRounds ?? 0) === 1 ? "round" : "rounds"}`,
-                )}
-              </span>
-            )}
-          </div>
-          <div className="m-bs-group">
-            <div className="m-dev-row">
-              <div className="m-bs-row-main">
-                <span className="m-dev-label">{L("持续自主推进", "Autonomous continuation")}</span>
-                <span className="m-bs-row-sub">
-                  {L(
-                    "成员完成一轮后自动继续，直到达成目标",
-                    "Members keep iterating automatically until the goal is reached",
-                  )}
-                </span>
-              </div>
-              <button
-                type="button"
-                className={`btn btn-sm${activeTopic.endlessMode ? " primary" : " subtle"}`}
-                disabled={busy}
-                onClick={() => void handleToggleEndless()}
-              >
-                <InfinityIcon size={13} />
-                <span>{activeTopic.endlessMode ? L("已开启", "On") : L("开启", "Enable")}</span>
-              </button>
-            </div>
-            {activeTopic.endlessMode && (
-              <>
-                <div className="m-bs-div" />
-                <div className="m-goal-box">
-                  <textarea
-                    rows={2}
-                    className="m-goal-input"
-                    placeholder={L(
-                      "写明本话题的终态验收目标…",
-                      "Describe the final acceptance goal for this topic…",
-                    )}
-                    value={endlessGoalDraft}
-                    onChange={(e) => setEndlessGoalDraft(e.target.value)}
-                  />
-                  <button
-                    type="button"
-                    className="btn subtle btn-sm"
-                    disabled={busy}
-                    onClick={() => void handleSaveEndlessGoal()}
-                  >
-                    {L("保存目标", "Save goal")}
-                  </button>
-                </div>
-              </>
-            )}
-          </div>
-
-          {activeTopic.projects.length > 0 && (
-            <>
-              <div className="m-bs-sec">
-                <span>{L("关联工作目录", "Linked directories")}</span>
-                <span>{activeTopic.projects.length}</span>
-              </div>
-              <div className="m-bs-group">
-                {activeTopic.projects.map((p, idx) => (
-                  <div key={p.id}>
-                    {idx > 0 && <div className="m-bs-div" />}
-                    <div className="m-dev-row">
-                      <Folder size={14} className="m-proj-ico" />
-                      <div className="m-bs-row-main">
-                        <span className="m-bs-row-title">{p.name}</span>
-                        <span className="m-bs-row-sub">{p.path}</span>
-                      </div>
-                      {idx === 0 && <span className="m-role-pill">{L("主目录", "Primary")}</span>}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </>
-          )}
-
-          <div className="m-bs-sec">
-            <span>{L("标题与管理", "Title & Management")}</span>
-          </div>
-          <div className="m-bs-group">
-            <div className="m-rename-row">
-              <input
-                type="text"
-                className="m-form-input"
-                value={titleDraft}
-                onChange={(e) => setTitleDraft(e.target.value)}
-                placeholder={L("输入话题标题…", "Enter topic title…")}
-              />
-              <button
-                type="button"
-                className="btn subtle btn-sm"
-                disabled={busy || !titleDraft.trim() || titleDraft.trim() === activeTopic.title}
-                onClick={handleSaveTopicTitle}
-              >
-                {L("保存", "Save")}
-              </button>
-            </div>
-            <div className="m-bs-div" />
-            <button
-              type="button"
-              className="m-bs-row"
-              disabled={busy}
-              onClick={() => void handleTogglePinTopic()}
-            >
-              <Pin size={14} />
-              <span className="m-bs-row-main">
-                <span className="m-bs-row-title">
-                  {activeTopic.pinned ? L("取消置顶", "Unpin topic") : L("置顶此话题", "Pin topic")}
-                </span>
-              </span>
-            </button>
-            <div className="m-bs-div" />
-            <button
-              type="button"
-              className="m-bs-row m-stop-all-row"
-              disabled={busy}
-              onClick={() => void handleArchiveActiveTopic()}
-            >
-              <Archive size={14} />
-              <span className="m-bs-row-main">
-                <span className="m-bs-row-title">{L("归档话题", "Archive topic")}</span>
-                <span className="m-bs-row-sub">
-                  {L(
-                    "隐藏于默认列表，可随时在电脑端恢复",
-                    "Hides from the main list; can be restored anytime on desktop",
-                  )}
-                </span>
-              </span>
-            </button>
-          </div>
+          <TopicLeadSection
+            activeTopic={activeTopic} leadAgent={leadAgent} readyAgents={readyAgents}
+            harnesses={harnesses} busy={actions.busy} L={L}
+            onSetLeadAgent={actions.onSetLeadAgent}
+          />
+          <TopicEndlessSection
+            activeTopic={activeTopic} endlessGoalDraft={endlessGoalDraft}
+            busy={actions.busy} L={L} onChangeGoal={setEndlessGoalDraft}
+            onToggleEndless={actions.onToggleEndless}
+            onSaveEndlessGoal={actions.onSaveEndlessGoal}
+          />
+          <TopicProjectsSection projects={activeTopic.projects} L={L} />
+          <TopicManageSection
+            activeTopic={activeTopic} titleDraft={titleDraft}
+            busy={actions.busy} L={L} onChangeTitle={setTitleDraft}
+            onSaveTitle={actions.onSaveTitle} onTogglePin={actions.onTogglePin}
+            onArchive={actions.onArchive}
+          />
         </>
       )}
     </MobileBottomSheet>

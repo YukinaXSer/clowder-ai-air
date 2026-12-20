@@ -201,6 +201,31 @@ export function summarizeToolTarget(toolName: string, rawInput: string, locale?:
   return toolName || tr("工具", "Tool", locale);
 }
 
+function formatEditInputPayload(obj: Record<string, unknown>, rawInput: string, locale?: Locale) {
+  const filePath = String(obj.file_path ?? obj.path ?? obj.filepath ?? obj.Path ?? obj.TargetFile ?? "").trim();
+  const oldStr = typeof obj.old_string === "string" ? obj.old_string : typeof obj.Target === "string" ? obj.Target : typeof obj.TargetContent === "string" ? obj.TargetContent : null;
+  const newStr = typeof obj.new_string === "string" ? obj.new_string : typeof obj.Replacement === "string" ? obj.Replacement : typeof obj.ReplacementContent === "string" ? obj.ReplacementContent : null;
+  if (oldStr !== null && newStr !== null) {
+    const diff: DiffLine[] = [];
+    for (const l of oldStr.split("\n")) diff.push({ kind: "del", text: `- ${l}` });
+    for (const l of newStr.split("\n")) diff.push({ kind: "add", text: `+ ${l}` });
+    return { label: tr("编辑内容", "Changes", locale), text: rawInput, diff, diffPath: filePath || undefined };
+  }
+  if (Array.isArray(obj.Edits) || Array.isArray(obj.edits)) {
+    const edits = (obj.Edits ?? obj.edits) as Array<Record<string, unknown>>;
+    const diff: DiffLine[] = [];
+    edits.forEach((ed, idx) => {
+      if (idx > 0) diff.push({ kind: "ctx", text: "···" });
+      const o = typeof ed.Target === "string" ? ed.Target : typeof ed.old_string === "string" ? ed.old_string : "";
+      const n = typeof ed.Replacement === "string" ? ed.Replacement : typeof ed.new_string === "string" ? ed.new_string : "";
+      if (o) for (const l of o.split("\n")) diff.push({ kind: "del", text: `- ${l}` });
+      if (n) for (const l of n.split("\n")) diff.push({ kind: "add", text: `+ ${l}` });
+    });
+    if (diff.length > 0) return { label: tr("编辑内容", "Changes", locale), text: rawInput, diff, diffPath: filePath || undefined };
+  }
+  return null;
+}
+
 export function formatInputPayload(category: ToolCategory, rawInput: string, locale?: Locale): {
   label: string;
   text: string;
@@ -215,10 +240,7 @@ export function formatInputPayload(category: ToolCategory, rawInput: string, loc
       const addField = (label: string, ...keys: string[]) => {
         for (const k of keys) {
           const v = obj[k];
-          if (typeof v === "string" && v.trim()) {
-            lines.push(`${label}: ${v.trim()}`);
-            return;
-          }
+          if (typeof v === "string" && v.trim()) { lines.push(`${label}: ${v.trim()}`); return; }
         }
       };
       addField(tr("角色", "Role", locale), "Role", "role", "agentPath");
@@ -226,93 +248,26 @@ export function formatInputPayload(category: ToolCategory, rawInput: string, loc
       addField(tr("模型", "Model", locale), "Model", "model");
       addField(tr("强度", "Effort", locale), "reasoningEffort");
       addField(tr("说明", "Description", locale), "description");
-      const prompt =
-        typeof obj.Prompt === "string"
-          ? obj.Prompt.trim()
-          : typeof obj.prompt === "string"
-            ? obj.prompt.trim()
-            : "";
-      if (prompt) {
-        if (lines.length > 0) lines.push("");
-        lines.push(prompt);
-      }
-      if (lines.length > 0) {
-        return { label: tr("子代理任务", "Subagent task", locale), text: lines.join("\n") };
-      }
+      const prompt = typeof obj.Prompt === "string" ? obj.Prompt.trim() : typeof obj.prompt === "string" ? obj.prompt.trim() : "";
+      if (prompt) { if (lines.length > 0) lines.push(""); lines.push(prompt); }
+      if (lines.length > 0) return { label: tr("子代理任务", "Subagent task", locale), text: lines.join("\n") };
     }
-
     if (category === "shell") {
       const cmd = obj.command ?? obj.cmd ?? obj.CommandLine;
-      if (typeof cmd === "string" && cmd.trim()) {
-        return { label: tr("命令", "Command", locale), text: cmd.trim(), isCmd: true };
-      }
+      if (typeof cmd === "string" && cmd.trim()) return { label: tr("命令", "Command", locale), text: cmd.trim(), isCmd: true };
     }
-
     if (category === "edit") {
-      const filePath = String(
-        obj.file_path ?? obj.path ?? obj.filepath ?? obj.Path ?? obj.TargetFile ?? "",
-      ).trim();
-      const oldStr = typeof obj.old_string === "string"
-        ? obj.old_string
-        : typeof obj.Target === "string"
-          ? obj.Target
-          : typeof obj.TargetContent === "string"
-            ? obj.TargetContent
-            : null;
-      const newStr = typeof obj.new_string === "string"
-        ? obj.new_string
-        : typeof obj.Replacement === "string"
-          ? obj.Replacement
-          : typeof obj.ReplacementContent === "string"
-            ? obj.ReplacementContent
-            : null;
-      if (oldStr !== null && newStr !== null) {
-        const diff: DiffLine[] = [];
-        for (const l of oldStr.split("\n")) diff.push({ kind: "del", text: `- ${l}` });
-        for (const l of newStr.split("\n")) diff.push({ kind: "add", text: `+ ${l}` });
-        return {
-          label: tr("编辑内容", "Changes", locale),
-          text: rawInput,
-          diff,
-          diffPath: filePath || undefined,
-        };
-      }
-      if (Array.isArray(obj.Edits) || Array.isArray(obj.edits)) {
-        const edits = (obj.Edits ?? obj.edits) as Array<Record<string, unknown>>;
-        const diff: DiffLine[] = [];
-        edits.forEach((ed, idx) => {
-          if (idx > 0) diff.push({ kind: "ctx", text: "···" });
-          const o = typeof ed.Target === "string" ? ed.Target : typeof ed.old_string === "string" ? ed.old_string : "";
-          const n = typeof ed.Replacement === "string" ? ed.Replacement : typeof ed.new_string === "string" ? ed.new_string : "";
-          if (o) for (const l of o.split("\n")) diff.push({ kind: "del", text: `- ${l}` });
-          if (n) for (const l of n.split("\n")) diff.push({ kind: "add", text: `+ ${l}` });
-        });
-        if (diff.length > 0) {
-          return {
-            label: tr("编辑内容", "Changes", locale),
-            text: rawInput,
-            diff,
-            diffPath: filePath || undefined,
-          };
-        }
-      }
+      const formatted = formatEditInputPayload(obj, rawInput, locale);
+      if (formatted) return formatted;
     }
-
     if (category === "read") {
-      const lines: string[] = [];
-      for (const [k, v] of Object.entries(obj)) {
-        if (v !== undefined && v !== null && v !== "") {
-          lines.push(`${k}: ${typeof v === "string" ? v : JSON.stringify(v)}`);
-        }
-      }
-      if (lines.length > 0) {
-        return { label: tr("读取参数", "Read parameters", locale), text: lines.join("\n") };
-      }
+      const lines = Object.entries(obj)
+        .filter(([, v]) => v !== undefined && v !== null && v !== "")
+        .map(([k, v]) => `${k}: ${typeof v === "string" ? v : JSON.stringify(v)}`);
+      if (lines.length > 0) return { label: tr("读取参数", "Read parameters", locale), text: lines.join("\n") };
     }
-
     return { label: tr("输入参数", "Input", locale), text: JSON.stringify(obj, null, 2) };
   }
-
   return {
     label: category === "shell" ? tr("命令", "Command", locale) : tr("输入", "Input", locale),
     text: rawInput.trim(),
@@ -336,13 +291,58 @@ export function tryParseUnifiedDiff(rawOutput: string): DiffLine[] | null {
       delCount++;
     }
   }
-  if (!hasHeader && (addCount === 0 || delCount === 0)) {
-    return null;
-  }
+  if (!hasHeader && (addCount === 0 || delCount === 0)) return null;
   return lines.map((line) => {
     if (line.startsWith("+") && !line.startsWith("+++")) return { kind: "add", text: line };
     if (line.startsWith("-") && !line.startsWith("---")) return { kind: "del", text: line };
     return { kind: "ctx", text: line };
+  });
+}
+
+function mergeToolResultIntoTimeline(
+  items: ProcessItem[],
+  toolIndexById: Map<string, number>,
+  ev: ToolEvent,
+  index: number,
+  locale?: Locale,
+): void {
+  let matchIdx: number | undefined = ev.id ? toolIndexById.get(ev.id) : undefined;
+  if (matchIdx === undefined) {
+    for (let j = items.length - 1; j >= 0; j--) {
+      const cand = items[j];
+      if (cand.kind === "tool" && (cand.status === "running" || cand.rawOutput === "") && (!ev.toolName || cand.toolName === ev.toolName)) {
+        matchIdx = j;
+        break;
+      }
+    }
+  }
+  const nextStatus: "ok" | "error" =
+    ev.status === "error" || (typeof ev.exitCode === "number" && ev.exitCode !== 0) ? "error" : "ok";
+  if (matchIdx !== undefined) {
+    const target = items[matchIdx];
+    if (target.kind === "tool") {
+      target.rawOutput = ev.output ?? "";
+      if (ev.images && ev.images.length > 0) target.images = target.images ? [...target.images, ...ev.images] : [...ev.images];
+      target.status = nextStatus;
+      if (ev.exitCode !== undefined) target.exitCode = ev.exitCode;
+      if (ev.durationMs !== undefined && ev.durationMs > 0) target.durationMs = ev.durationMs;
+      if (!target.toolName && ev.toolName) {
+        const cls = classifyTool(ev.toolName, locale);
+        target.toolName = ev.toolName;
+        target.category = cls.category;
+        target.verb = cls.verb;
+      }
+    }
+    return;
+  }
+  const fallbackTool = tr("工具", "Tool", locale);
+  const { category, verb } = classifyTool(ev.toolName || fallbackTool, locale);
+  items.push({
+    id: ev.id || `result-${index}`, kind: "tool", toolName: ev.toolName || fallbackTool,
+    category, verb, target: ev.toolName || tr("工具返回", "Tool result", locale),
+    rawInput: "", rawOutput: ev.output ?? "",
+    images: ev.images && ev.images.length > 0 ? [...ev.images] : undefined,
+    status: nextStatus, exitCode: ev.exitCode, durationMs: ev.durationMs,
   });
 }
 
@@ -367,115 +367,89 @@ export function buildProcessTimeline(
       const text = (ev.output ?? ev.input ?? "").trim();
       if (!text && !isStreaming) continue;
       hasInlineThinking = true;
-      items.push({
-        id: ev.id || `think-${i}`,
-        kind: "thinking",
-        text: ev.output ?? ev.input ?? "",
-        durationMs: ev.durationMs,
-        running: false,
-      });
-      continue;
-    }
-
-    if (ev.type === "tool_use") {
+      items.push({ id: ev.id || `think-${i}`, kind: "thinking", text: ev.output ?? ev.input ?? "", durationMs: ev.durationMs, running: false });
+    } else if (ev.type === "tool_use") {
       const { category, verb } = classifyTool(ev.toolName, locale);
       const id = ev.id || `tool-${i}`;
       const idx = items.length;
       items.push({
-        id,
-        kind: "tool",
-        toolName: ev.toolName,
-        category,
-        verb,
+        id, kind: "tool", toolName: ev.toolName, category, verb,
         target: summarizeToolTarget(ev.toolName, ev.input ?? "", locale),
-        rawInput: ev.input ?? "",
-        rawOutput: ev.output ?? "",
+        rawInput: ev.input ?? "", rawOutput: ev.output ?? "",
         status: isStreaming ? "running" : ev.status === "error" ? "error" : "ok",
-        exitCode: ev.exitCode,
-        durationMs: ev.durationMs,
+        exitCode: ev.exitCode, durationMs: ev.durationMs,
       });
-      if (ev.id) {
-        toolIndexById.set(ev.id, idx);
-      }
-      continue;
-    }
-
-    if (ev.type === "tool_result") {
-      let matchIdx: number | undefined = ev.id ? toolIndexById.get(ev.id) : undefined;
-      if (matchIdx === undefined) {
-        for (let j = items.length - 1; j >= 0; j--) {
-          const cand = items[j];
-          if (
-            cand.kind === "tool" &&
-            (cand.status === "running" || cand.rawOutput === "") &&
-            (!ev.toolName || cand.toolName === ev.toolName)
-          ) {
-            matchIdx = j;
-            break;
-          }
-        }
-      }
-      const nextStatus: "ok" | "error" =
-        ev.status === "error" || (typeof ev.exitCode === "number" && ev.exitCode !== 0)
-          ? "error"
-          : "ok";
-      if (matchIdx !== undefined) {
-        const target = items[matchIdx];
-        if (target.kind === "tool") {
-          target.rawOutput = ev.output ?? "";
-          if (ev.images && ev.images.length > 0) {
-            target.images = target.images ? [...target.images, ...ev.images] : [...ev.images];
-          }
-          target.status = nextStatus;
-          if (ev.exitCode !== undefined) target.exitCode = ev.exitCode;
-          if (ev.durationMs !== undefined && ev.durationMs > 0) target.durationMs = ev.durationMs;
-          if (!target.toolName && ev.toolName) {
-            const cls = classifyTool(ev.toolName, locale);
-            target.toolName = ev.toolName;
-            target.category = cls.category;
-            target.verb = cls.verb;
-          }
-        }
-      } else {
-        const fallbackTool = tr("工具", "Tool", locale);
-        const { category, verb } = classifyTool(ev.toolName || fallbackTool, locale);
-        items.push({
-          id: ev.id || `result-${i}`,
-          kind: "tool",
-          toolName: ev.toolName || fallbackTool,
-          category,
-          verb,
-          target: ev.toolName || tr("工具返回", "Tool result", locale),
-          rawInput: "",
-          rawOutput: ev.output ?? "",
-          images: ev.images && ev.images.length > 0 ? [...ev.images] : undefined,
-          status: nextStatus,
-          exitCode: ev.exitCode,
-          durationMs: ev.durationMs,
-        });
-      }
+      if (ev.id) toolIndexById.set(ev.id, idx);
+    } else if (ev.type === "tool_result") {
+      mergeToolResultIntoTimeline(items, toolIndexById, ev, i, locale);
     }
   }
 
-  // Legacy messages (or streams where thinking arrived without stepId): prepend thinking block.
   if (!hasInlineThinking && message.thinking && message.thinking.trim().length > 0) {
-    items.unshift({
-      id: "think-legacy",
-      kind: "thinking",
-      text: message.thinking,
-      running: false,
-    });
+    items.unshift({ id: "think-legacy", kind: "thinking", text: message.thinking, running: false });
   }
-
-  // Mark the trailing thinking item as live when streaming and no active tool is running.
-  if (isStreaming && items.length > 0) {
-    const last = items[items.length - 1];
-    if (last.kind === "thinking") {
-      last.running = true;
-    }
+  if (isStreaming && items.length > 0 && items[items.length - 1].kind === "thinking") {
+    (items[items.length - 1] as Extract<ProcessItem, { kind: "thinking" }>).running = true;
   }
-
   return items;
+}
+
+function buildCategoryPhrases(counts: Record<ToolCategory, number>, locale?: Locale): string[] {
+  const phrases: string[] = [];
+  if (counts.subagent > 0) {
+    phrases.push(tr(`委派了 ${counts.subagent} 个子代理`, `Delegated ${counts.subagent} ${counts.subagent === 1 ? "subagent" : "subagents"}`, locale));
+  }
+  if (counts.shell > 0) {
+    phrases.push(tr(`运行了 ${counts.shell} 个命令`, `Ran ${counts.shell} ${counts.shell === 1 ? "command" : "commands"}`, locale));
+  }
+  if (counts.read > 0) {
+    phrases.push(tr(`读取了 ${counts.read} 个文件`, `Read ${counts.read} ${counts.read === 1 ? "file" : "files"}`, locale));
+  }
+  if (counts.edit > 0) {
+    phrases.push(tr(`编辑了 ${counts.edit} 个文件`, `Edited ${counts.edit} ${counts.edit === 1 ? "file" : "files"}`, locale));
+  }
+  if (counts.search > 0) {
+    phrases.push(tr(`搜索了 ${counts.search} 次`, `${counts.search} ${counts.search === 1 ? "search" : "searches"}`, locale));
+  }
+  if (counts.web > 0) {
+    phrases.push(tr(`检索了 ${counts.web} 次网页`, `${counts.web} web ${counts.web === 1 ? "lookup" : "lookups"}`, locale));
+  }
+  if (counts.other > 0) {
+    phrases.push(tr(`调用了 ${counts.other} 次工具`, `Called ${counts.other} ${counts.other === 1 ? "tool" : "tools"}`, locale));
+  }
+  return phrases;
+}
+
+function summarizeLiveSubagents(
+  runningSubagents: Array<Extract<ProcessItem, { kind: "tool" }>>,
+  totalSubagents: number,
+  phrases: string[],
+  locale?: Locale,
+): { text: string; meta: string; live: boolean } {
+  const doneSubagents = Math.max(0, totalSubagents - runningSubagents.length);
+  const meta = phrases.length > 1 ? phrases.slice(1).join(" · ") : "";
+  if (runningSubagents.length >= 2) {
+    const text =
+      doneSubagents > 0
+        ? tr(
+            `${runningSubagents.length} 个子代理执行中（已完成 ${doneSubagents}/${totalSubagents}）`,
+            `${runningSubagents.length} subagents running (${doneSubagents}/${totalSubagents} done)`,
+            locale,
+          )
+        : tr(`${runningSubagents.length} 个子代理执行中`, `${runningSubagents.length} subagents running`, locale);
+    return { text, meta, live: true };
+  }
+  const only = runningSubagents[0];
+  const clipped = only.target.length > 40 ? `${only.target.slice(0, 39)}…` : only.target;
+  const text =
+    totalSubagents > 1
+      ? tr(
+          `子代理执行中（已完成 ${doneSubagents}/${totalSubagents}）· ${clipped}`,
+          `Subagent running (${doneSubagents}/${totalSubagents} done) · ${clipped}`,
+          locale,
+        )
+      : tr(`子代理执行中 · ${clipped}`, `Subagent running · ${clipped}`, locale);
+  return { text, meta, live: true };
 }
 
 export function summarizeProcessTimeline(
@@ -486,13 +460,7 @@ export function summarizeProcessTimeline(
   locale?: Locale,
 ): { text: string; meta: string; live: boolean } {
   const counts: Record<ToolCategory, number> = {
-    shell: 0,
-    read: 0,
-    edit: 0,
-    search: 0,
-    web: 0,
-    subagent: 0,
-    other: 0,
+    shell: 0, read: 0, edit: 0, search: 0, web: 0, subagent: 0, other: 0,
   };
   let sumItemMs = 0;
   let runningTool: Extract<ProcessItem, { kind: "tool" }> | null = null;
@@ -507,79 +475,12 @@ export function summarizeProcessTimeline(
       counts[item.category]++;
       if (item.status === "running") {
         runningTool = item;
-        if (item.category === "subagent") {
-          runningSubagents.push(item);
-        }
+        if (item.category === "subagent") runningSubagents.push(item);
       }
     }
   }
   const displayDurationMs = elapsedMs && elapsedMs > 0 ? elapsedMs : sumItemMs;
-
-  const phrases: string[] = [];
-  if (counts.subagent > 0) {
-    phrases.push(
-      tr(
-        `委派了 ${counts.subagent} 个子代理`,
-        `Delegated ${counts.subagent} ${counts.subagent === 1 ? "subagent" : "subagents"}`,
-        locale,
-      ),
-    );
-  }
-  if (counts.shell > 0) {
-    phrases.push(
-      tr(
-        `运行了 ${counts.shell} 个命令`,
-        `Ran ${counts.shell} ${counts.shell === 1 ? "command" : "commands"}`,
-        locale,
-      ),
-    );
-  }
-  if (counts.read > 0) {
-    phrases.push(
-      tr(
-        `读取了 ${counts.read} 个文件`,
-        `Read ${counts.read} ${counts.read === 1 ? "file" : "files"}`,
-        locale,
-      ),
-    );
-  }
-  if (counts.edit > 0) {
-    phrases.push(
-      tr(
-        `编辑了 ${counts.edit} 个文件`,
-        `Edited ${counts.edit} ${counts.edit === 1 ? "file" : "files"}`,
-        locale,
-      ),
-    );
-  }
-  if (counts.search > 0) {
-    phrases.push(
-      tr(
-        `搜索了 ${counts.search} 次`,
-        `${counts.search} ${counts.search === 1 ? "search" : "searches"}`,
-        locale,
-      ),
-    );
-  }
-  if (counts.web > 0) {
-    phrases.push(
-      tr(
-        `检索了 ${counts.web} 次网页`,
-        `${counts.web} web ${counts.web === 1 ? "lookup" : "lookups"}`,
-        locale,
-      ),
-    );
-  }
-  if (counts.other > 0) {
-    phrases.push(
-      tr(
-        `调用了 ${counts.other} 次工具`,
-        `Called ${counts.other} ${counts.other === 1 ? "tool" : "tools"}`,
-        locale,
-      ),
-    );
-  }
-
+  const phrases = buildCategoryPhrases(counts, locale);
   const joined =
     phrases.length > 1
       ? tr(
@@ -590,38 +491,9 @@ export function summarizeProcessTimeline(
       : phrases[0] ?? "";
 
   const live = isStreaming && (!hasBodyContent || Boolean(runningTool));
-
   if (live && runningSubagents.length > 0) {
-    const doneSubagents = Math.max(0, counts.subagent - runningSubagents.length);
-    const meta = phrases.length > 1 ? phrases.slice(1).join(" · ") : "";
-    if (runningSubagents.length >= 2) {
-      const text =
-        doneSubagents > 0
-          ? tr(
-              `${runningSubagents.length} 个子代理执行中（已完成 ${doneSubagents}/${counts.subagent}）`,
-              `${runningSubagents.length} subagents running (${doneSubagents}/${counts.subagent} done)`,
-              locale,
-            )
-          : tr(
-              `${runningSubagents.length} 个子代理执行中`,
-              `${runningSubagents.length} subagents running`,
-              locale,
-            );
-      return { text, meta, live: true };
-    }
-    const only = runningSubagents[0];
-    const clipped = only.target.length > 40 ? `${only.target.slice(0, 39)}…` : only.target;
-    const text =
-      counts.subagent > 1
-        ? tr(
-            `子代理执行中（已完成 ${doneSubagents}/${counts.subagent}）· ${clipped}`,
-            `Subagent running (${doneSubagents}/${counts.subagent} done) · ${clipped}`,
-            locale,
-          )
-        : tr(`子代理执行中 · ${clipped}`, `Subagent running · ${clipped}`, locale);
-    return { text, meta, live: true };
+    return summarizeLiveSubagents(runningSubagents, counts.subagent, phrases, locale);
   }
-
   if (live && runningTool) {
     const shortTarget =
       runningTool.category === "read" || runningTool.category === "edit"
@@ -638,24 +510,14 @@ export function summarizeProcessTimeline(
       live: true,
     };
   }
-
   if (live && thinkingCount > 0 && phrases.length === 0) {
     return { text: tr("思考中…", "Thinking…", locale), meta: "", live: true };
   }
-
   if (joined) {
-    return {
-      text: joined,
-      meta: formatStepDuration(displayDurationMs),
-      live: false,
-    };
+    return { text: joined, meta: formatStepDuration(displayDurationMs), live: false };
   }
-
   return {
-    text:
-      isStreaming && !hasBodyContent
-        ? tr("思考中…", "Thinking…", locale)
-        : tr("已思考", "Thought", locale),
+    text: isStreaming && !hasBodyContent ? tr("思考中…", "Thinking…", locale) : tr("已思考", "Thought", locale),
     meta: formatStepDuration(displayDurationMs),
     live: isStreaming && !hasBodyContent,
   };

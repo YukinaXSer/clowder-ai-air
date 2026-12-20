@@ -194,6 +194,51 @@ export interface BuildProjectGroupsOptions {
   activeTopicId?: string | null;
 }
 
+function summarizeProjectBucket(
+  id: string,
+  bucket: { name: string; topics: Topic[] },
+  opts: BuildProjectGroupsOptions,
+): SidebarProjectGroup {
+  let hasWorking = false;
+  let hasUrgent = false;
+  let hasActiveTopic = false;
+  let unreadCount = 0;
+  let latestActivity = "";
+  let latestCreatedAt = "";
+
+  for (const t of bucket.topics) {
+    if (t.status === "working") hasWorking = true;
+    if (t.status === "needs_reply" || t.status === "error") hasUrgent = true;
+    if (opts.activeTopicId && t.id === opts.activeTopicId) hasActiveTopic = true;
+    if (!t.archived && t.id !== opts.activeTopicId) unreadCount += t.unreadCount ?? 0;
+    const act = getTopicActivityTimestamp(t);
+    if (!latestActivity || compareActivityTimestampsDesc(act, latestActivity) < 0) latestActivity = act;
+    const cr = t.createdAt || "";
+    if (!latestCreatedAt || compareActivityTimestampsDesc(cr, latestCreatedAt) < 0) latestCreatedAt = cr;
+  }
+
+  const project = opts.projects?.find((p) => p.id === id) ?? bucket.topics[0]?.projects[0];
+  const names = project?.topicGroups ?? [];
+  const sections = names
+    .map((name) => ({
+      name,
+      topics: bucket.topics.filter((t) => t.groupName === name).sort((a, b) => compareTopicsBySort(a, b, opts.sortBy)),
+    }))
+    .filter((section) => !opts.hideEmpty || section.topics.length);
+  const tree = buildSidebarTreeRows(
+    bucket.topics.filter((t) => !t.groupName || !names.includes(t.groupName)),
+    opts.collapsedParentIds,
+    opts.activeTopicId,
+    { sortBy: opts.sortBy, maxVisualDepth: PROJECT_GROUP_MAX_NEST_DEPTH },
+  );
+
+  return {
+    id, name: bucket.name, project, sections, count: bucket.topics.length,
+    hasWorking, hasUrgent, hasActiveTopic, unreadCount, latestActivity, latestCreatedAt,
+    collapsed: Boolean(opts.collapsedProjectIds[id]), tree,
+  };
+}
+
 /**
  * Pure pipeline stage: Group -> Bucket 1-level Tree -> Sort.
  * - Topics are placed strictly under their primary project (projects[0]).
@@ -206,92 +251,28 @@ export function buildSidebarProjectGroups(
   opts: BuildProjectGroupsOptions,
 ): SidebarProjectGroup[] {
   const buckets = new Map<string, { name: string; topics: Topic[] }>();
-
   for (const t of topics) {
     const pid = getPrimaryProjectId(t);
     const existing = buckets.get(pid);
-    if (existing) {
-      existing.topics.push(t);
-    } else {
-      const name =
-        pid === NO_PROJECT_GROUP_ID
-          ? tr("未关联项目", "No Project")
-          : (t.projects[0]?.name || pid);
+    if (existing) existing.topics.push(t);
+    else {
+      const name = pid === NO_PROJECT_GROUP_ID ? tr("未关联项目", "No Project") : (t.projects[0]?.name || pid);
       buckets.set(pid, { name, topics: [t] });
     }
   }
-
   if (!opts.hideEmpty) {
     for (const p of opts.projects ?? []) {
-      if (p.topicGroups?.length && !buckets.has(p.id)) buckets.set(p.id, {name:p.name,topics:[]});
+      if (p.topicGroups?.length && !buckets.has(p.id)) buckets.set(p.id, { name: p.name, topics: [] });
     }
   }
+
   const orderRank = new Map<string, number>();
-  opts.projectOrder.forEach((id, idx) => {
-    if (!orderRank.has(id)) orderRank.set(id, idx);
-  });
+  opts.projectOrder.forEach((id, idx) => { if (!orderRank.has(id)) orderRank.set(id, idx); });
 
-  const groups: SidebarProjectGroup[] = [];
-  for (const [id, bucket] of buckets.entries()) {
-    let hasWorking = false;
-    let hasUrgent = false;
-    let hasActiveTopic = false;
-    let unreadCount = 0;
-    let latestActivity = "";
-    let latestCreatedAt = "";
-
-    for (const t of bucket.topics) {
-      if (t.status === "working") hasWorking = true;
-      if (t.status === "needs_reply" || t.status === "error") hasUrgent = true;
-      if (opts.activeTopicId && t.id === opts.activeTopicId) hasActiveTopic = true;
-      if (!t.archived && t.id !== opts.activeTopicId) {
-        unreadCount += t.unreadCount ?? 0;
-      }
-      const act = getTopicActivityTimestamp(t);
-      if (!latestActivity || compareActivityTimestampsDesc(act, latestActivity) < 0) {
-        latestActivity = act;
-      }
-      const cr = t.createdAt || "";
-      if (!latestCreatedAt || compareActivityTimestampsDesc(cr, latestCreatedAt) < 0) {
-        latestCreatedAt = cr;
-      }
-    }
-
-    const project = opts.projects?.find(p=>p.id===id) ?? bucket.topics[0]?.projects[0];
-    const names = project?.topicGroups ?? [];
-    const sections = names.map(name => ({
-      name, topics: bucket.topics.filter(t => t.groupName === name).sort((a,b) => compareTopicsBySort(a,b,opts.sortBy)),
-    })).filter(section => !opts.hideEmpty || section.topics.length);
-    const tree = buildSidebarTreeRows(
-      bucket.topics.filter(t => !t.groupName || !names.includes(t.groupName)),
-      opts.collapsedParentIds,
-      opts.activeTopicId,
-      {
-        sortBy: opts.sortBy,
-        maxVisualDepth: PROJECT_GROUP_MAX_NEST_DEPTH,
-      },
-    );
-
-    groups.push({
-      id,
-      name: bucket.name,
-      project, sections,
-      count: bucket.topics.length,
-      hasWorking,
-      hasUrgent,
-      hasActiveTopic,
-      unreadCount,
-      latestActivity,
-      latestCreatedAt,
-      collapsed: Boolean(opts.collapsedProjectIds[id]),
-      tree,
-    });
-  }
-
+  const groups = Array.from(buckets.entries(), ([id, bucket]) => summarizeProjectBucket(id, bucket, opts));
   groups.sort((a, b) => {
     if (a.id === NO_PROJECT_GROUP_ID && b.id !== NO_PROJECT_GROUP_ID) return 1;
     if (b.id === NO_PROJECT_GROUP_ID && a.id !== NO_PROJECT_GROUP_ID) return -1;
-
     if (opts.sortBy === "manual") {
       const ra = orderRank.get(a.id);
       const rb = orderRank.get(b.id);
@@ -299,17 +280,13 @@ export function buildSidebarProjectGroups(
       if (ra !== undefined && rb === undefined) return -1;
       if (ra === undefined && rb !== undefined) return 1;
     }
-
     if (opts.sortBy === "created") {
       const crCmp = compareActivityTimestampsDesc(a.latestCreatedAt, b.latestCreatedAt);
       if (crCmp !== 0) return crCmp;
     }
-
     const actCmp = compareActivityTimestampsDesc(a.latestActivity, b.latestActivity);
-    if (actCmp !== 0) return actCmp;
-    return a.name.localeCompare(b.name, formatLocaleTag());
+    return actCmp !== 0 ? actCmp : a.name.localeCompare(b.name, formatLocaleTag());
   });
-
   return groups;
 }
 

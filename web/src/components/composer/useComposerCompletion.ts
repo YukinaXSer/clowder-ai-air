@@ -11,6 +11,7 @@ import {
 import {
   api,
   type Agent,
+  type CatCafePreset,
   type DetectedHarness,
   type TopicFileSearchHit,
   type Work,
@@ -20,6 +21,7 @@ import {
   detectCompletionTrigger,
   filterAndRankMentions,
   type CompletionKind,
+  type CompletionTrigger,
 } from "../../lib/composerCompletion";
 import type { TopicDraft } from "../../lib/draftStore";
 import { useI18n } from "../../lib/i18n";
@@ -67,149 +69,140 @@ interface UseComposerCompletionArgs {
   onClearSendError: () => void;
 }
 
-export function useComposerCompletion({
-  variant,
-  topicId,
-  hasProjects,
-  draftText,
-  draftRef,
-  selection,
-  setSelection,
-  isFocused,
-  setIsFocused,
+function buildMentionCandidates({
+  mentionQuery,
   availAgents,
+  variant,
+  presets,
   harnesses,
   agentEfforts,
-  works,
-  editorRef,
-  composingRef,
-  onDraftChange,
-  onClearSendError,
-}: UseComposerCompletionArgs) {
-  const { presets } = useUIStyle();
-  const { L } = useI18n();
-  const [activeIdx, setActiveIdx] = useState(0);
-  const [dismissedKey, setDismissedKey] = useState<string | null>(null);
-  const [fileHits, setFileHits] = useState<TopicFileSearchHit[]>([]);
-
-  const popoverRef = useRef<HTMLDivElement>(null);
-  const fileSearchSeqRef = useRef(0);
-  const pendingCaretRef = useRef<{ expectedText: string; caret: number } | null>(null);
-  const pendingComposeCommitRef = useRef<{
-    kind: CompletionKind;
-    triggerStart: number;
-    needsLeadingSpace: boolean;
-    replacement: string;
-    matchStrings: string[];
-  } | null>(null);
-  const pendingComposeTimerRef = useRef<number | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (pendingComposeTimerRef.current !== null) {
-        window.clearTimeout(pendingComposeTimerRef.current);
-      }
-    };
-  }, []);
-
-  useLayoutEffect(() => {
-    const pending = pendingCaretRef.current;
-    if (!pending) return;
-    pendingCaretRef.current = null;
-    const el = editorRef.current;
-    if (!el || el.value !== pending.expectedText) return;
-    const clamped = Math.max(0, Math.min(pending.caret, el.value.length));
-    el.setSelectionRange(clamped, clamped, { focus: true });
-    setSelection({ start: clamped, end: clamped });
-    setIsFocused(true);
-  }, [draftText, editorRef, setSelection, setIsFocused]);
-
-  const activeTrigger = useMemo(() => {
-    if (!isFocused) return null;
-    return detectCompletionTrigger(draftText, selection.start, selection.end);
-  }, [isFocused, draftText, selection.start, selection.end]);
-
-  const triggerKey = activeTrigger ? `${activeTrigger.kind}:${activeTrigger.start}` : null;
-  const effectiveTrigger = activeTrigger && triggerKey !== dismissedKey ? activeTrigger : null;
-
-  useEffect(() => {
-    if (triggerKey === null || (dismissedKey !== null && dismissedKey !== triggerKey)) {
-      setDismissedKey(null);
-    }
-  }, [triggerKey, dismissedKey]);
-
-  const mentionQuery = effectiveTrigger?.kind === "mention" ? effectiveTrigger.query : null;
-  const hashQuery = effectiveTrigger?.kind === "hash" ? effectiveTrigger.query : null;
-
-  const mentionCandidates = useMemo<MentionCandidate[]>(() => {
-    if (mentionQuery === null) return [];
-    const specials =
-      variant === "chat"
-        ? [
-            {
-              id: "__all__",
-              handle: "all",
-              label: L("全体可用成员", "All available members"),
-              sub: L("并行响应", "Parallel reply"),
-              agent: undefined as Agent | undefined,
-            },
-            {
-              id: "__topic__",
-              handle: "topic",
-              label: L("本话题参与者", "Topic participants"),
-              sub: L("帖内协作", "In-topic collaboration"),
-              agent: undefined as Agent | undefined,
-            },
-          ]
-        : [
-            {
-              id: "__all__",
-              handle: "all",
-              label: L("全体可用成员", "All available members"),
-              sub: L("并行响应", "Parallel reply"),
-              agent: undefined as Agent | undefined,
-            },
-          ];
-    const items: MentionCandidate[] = [
-      ...availAgents.map((a) => {
-        const extraAliases: string[] = [];
-        if (!a.customName) {
-          const preset = findCatCafePreset(presets, a.adapter);
-          if (preset) {
-            extraAliases.push(
-              preset.nickname,
-              ...(preset.nicknameZh ? [preset.nicknameZh] : []),
-              ...(preset.nicknameEn ? [preset.nicknameEn] : []),
-              preset.minimalName,
-              preset.adapter,
-            );
-          }
+  L,
+}: {
+  mentionQuery: string | null;
+  availAgents: Agent[];
+  variant: "chat" | "draft";
+  presets: CatCafePreset[];
+  harnesses: DetectedHarness[];
+  agentEfforts?: Record<string, string>;
+  L: (zh: string, en: string) => string;
+}): MentionCandidate[] {
+  if (mentionQuery === null) return [];
+  const specials = [
+    {
+      id: "__all__",
+      handle: "all",
+      label: L("全体可用成员", "All available members"),
+      sub: L("并行响应", "Parallel reply"),
+      agent: undefined as Agent | undefined,
+    },
+    ...(variant === "chat"
+      ? [
+          {
+            id: "__topic__",
+            handle: "topic",
+            label: L("本话题参与者", "Topic participants"),
+            sub: L("帖内协作", "In-topic collaboration"),
+            agent: undefined as Agent | undefined,
+          },
+        ]
+      : []),
+  ];
+  const items: MentionCandidate[] = [
+    ...availAgents.map((a) => {
+      const extraAliases: string[] = [];
+      if (!a.customName) {
+        const preset = findCatCafePreset(presets, a.adapter);
+        if (preset) {
+          extraAliases.push(
+            preset.nickname,
+            ...(preset.nicknameZh ? [preset.nicknameZh] : []),
+            ...(preset.nicknameEn ? [preset.nicknameEn] : []),
+            preset.minimalName,
+            preset.adapter,
+          );
         }
-        const spec = resolveFormattedAgentRuntime(a, harnesses, agentEfforts?.[a.id]);
-        return {
-          id: a.id,
-          handle: a.name,
-          label: a.displayName,
-          aliases: [...(a.aliases ?? []), ...extraAliases],
-          sub: spec.fullText,
-          subModel: spec.shortModelPart,
-          subEffort: spec.effortPart,
-          subEffortTier: spec.effortTier,
-          subEffortOverridden: spec.effortSource === "topic",
-          agent: a,
-        };
-      }),
-      ...specials.map((s) => ({
-        ...s,
-        aliases: [] as string[],
-        subModel: s.sub,
-        subEffort: "",
-        subEffortTier: null,
-        subEffortOverridden: false,
-      })),
+      }
+      const spec = resolveFormattedAgentRuntime(a, harnesses, agentEfforts?.[a.id]);
+      return {
+        id: a.id,
+        handle: a.name,
+        label: a.displayName,
+        aliases: [...(a.aliases ?? []), ...extraAliases],
+        sub: spec.fullText,
+        subModel: spec.shortModelPart,
+        subEffort: spec.effortPart,
+        subEffortTier: spec.effortTier,
+        subEffortOverridden: spec.effortSource === "topic",
+        agent: a,
+      };
+    }),
+    ...specials.map((s) => ({
+      ...s,
+      aliases: [] as string[],
+      subModel: s.sub,
+      subEffort: "",
+      subEffortTier: null,
+      subEffortOverridden: false,
+    })),
+  ];
+  return filterAndRankMentions(items, mentionQuery);
+}
+
+function buildHashCandidates({
+  hashQuery,
+  fileHits,
+  works,
+  topicId,
+  L,
+}: {
+  hashQuery: string | null;
+  fileHits: TopicFileSearchHit[];
+  works: readonly Work[];
+  topicId?: string;
+  L: <T>(zh: T, en: T) => T;
+}): HashCandidate[] {
+  if (hashQuery === null) return [];
+  const qLower = hashQuery.trim().toLowerCase();
+  const out: HashCandidate[] = [];
+
+  if (works.length > 0) {
+    const topicWorks = topicId ? works.filter((w) => w.topicId === topicId) : [];
+    const otherWorks = topicId ? works.filter((w) => w.topicId !== topicId) : works;
+    const ordered = [
+      ...pickRecentWorks(topicWorks, topicWorks.length),
+      ...pickRecentWorks(otherWorks, otherWorks.length),
     ];
-    return filterAndRankMentions(items, mentionQuery);
-  }, [mentionQuery, availAgents, variant, presets, harnesses, agentEfforts, L]);
+    const matchedWorks = qLower
+      ? ordered
+          .filter(
+            (w) =>
+              w.title.toLowerCase().includes(qLower) ||
+              w.slug.toLowerCase().includes(qLower) ||
+              (w.latest?.fileName ?? "").toLowerCase().includes(qLower),
+          )
+          .slice(0, 6)
+      : topicWorks.length > 0
+        ? pickRecentWorks(topicWorks, 4)
+        : pickRecentWorks(ordered, 3);
+    for (const work of matchedWorks) {
+      out.push({ kind: "work", id: `w:${work.id}`, work });
+    }
+  }
+
+  for (const hit of fileHits) {
+    out.push({ kind: "file", id: `f:${hit.path}`, hit });
+  }
+  for (const t of getModeTags(L)) {
+    if (!qLower || t.tag.includes(qLower) || t.label.toLowerCase().includes(qLower)) {
+      out.push({ kind: "tag", id: `t:${t.tag}`, ...t });
+    }
+  }
+  return out;
+}
+
+function useTopicFileSearch(hashQuery: string | null, topicId?: string, hasProjects?: boolean) {
+  const [fileHits, setFileHits] = useState<TopicFileSearchHit[]>([]);
+  const fileSearchSeqRef = useRef(0);
 
   useEffect(() => {
     if (hashQuery === null || !topicId || !hasProjects) {
@@ -234,106 +227,115 @@ export function useComposerCompletion({
     };
   }, [hashQuery, topicId, hasProjects]);
 
-  const hashCandidates = useMemo<HashCandidate[]>(() => {
-    if (hashQuery === null) return [];
-    const qLower = hashQuery.trim().toLowerCase();
-    const out: HashCandidate[] = [];
+  return fileHits;
+}
 
-    if (works.length > 0) {
-      const topicWorks = topicId ? works.filter((w) => w.topicId === topicId) : [];
-      const otherWorks = topicId ? works.filter((w) => w.topicId !== topicId) : works;
-      const ordered = [
-        ...pickRecentWorks(topicWorks, topicWorks.length),
-        ...pickRecentWorks(otherWorks, otherWorks.length),
-      ];
-      const matchedWorks = qLower
-        ? ordered
-            .filter(
-              (w) =>
-                w.title.toLowerCase().includes(qLower) ||
-                w.slug.toLowerCase().includes(qLower) ||
-                (w.latest?.fileName ?? "").toLowerCase().includes(qLower),
-            )
-            .slice(0, 6)
-        : topicWorks.length > 0
-          ? pickRecentWorks(topicWorks, 4)
-          : pickRecentWorks(ordered, 3);
-      for (const work of matchedWorks) {
-        out.push({ kind: "work", id: `w:${work.id}`, work });
-      }
-    }
+interface PendingCompletionCommit {
+  kind: CompletionKind;
+  triggerStart: number;
+  needsLeadingSpace: boolean;
+  replacement: string;
+  matchStrings: string[];
+}
 
-    for (const hit of fileHits) {
-      out.push({ kind: "file", id: `f:${hit.path}`, hit });
-    }
-    for (const t of getModeTags(L)) {
-      if (!qLower || t.tag.includes(qLower) || t.label.toLowerCase().includes(qLower)) {
-        out.push({ kind: "tag", id: `t:${t.tag}`, ...t });
-      }
-    }
-    return out;
-  }, [hashQuery, fileHits, works, topicId, L]);
+function resolveCommitTrigger(
+  liveText: string,
+  liveStart: number,
+  liveEnd: number,
+  opts: PendingCompletionCommit,
+): CompletionTrigger | null {
+  const detected = detectCompletionTrigger(liveText, liveStart, liveEnd);
+  if (detected && detected.kind === opts.kind) return detected;
+  const triggerChar = opts.kind === "mention" ? "@" : "#";
+  if (
+    opts.triggerStart >= 0 &&
+    opts.triggerStart < liveText.length &&
+    liveText[opts.triggerStart] === triggerChar &&
+    liveStart >= opts.triggerStart + 1
+  ) {
+    return {
+      kind: opts.kind,
+      start: opts.triggerStart,
+      end: liveStart,
+      query: liveText.slice(opts.triggerStart + 1, liveStart),
+      tail: "",
+      needsLeadingSpace: opts.needsLeadingSpace,
+    };
+  }
+  return null;
+}
 
-  const activeKind: CompletionKind | null =
-    mentionCandidates.length > 0 ? "mention" : hashCandidates.length > 0 ? "hash" : null;
-  const activeCount =
-    activeKind === "mention"
-      ? mentionCandidates.length
-      : activeKind === "hash"
-        ? hashCandidates.length
-        : 0;
-  const safeActiveIdx = activeCount > 0 ? Math.min(activeIdx, activeCount - 1) : 0;
-  const showUnmatchedMentionHint =
-    effectiveTrigger?.kind === "mention" &&
-    mentionQuery !== null &&
-    mentionQuery.trim().length > 0 &&
-    mentionCandidates.length === 0;
+function resolveHashCandidateCommit(
+  cand: HashCandidate,
+): { replacement: string; matchStrings: string[] } | null {
+  if (cand.kind === "work") {
+    const token = formatWorkToken(cand.work.slug, cand.work.latestVersion);
+    if (!token) return null;
+    return {
+      replacement: token,
+      matchStrings: [cand.work.slug, cand.work.title, cand.work.latest?.fileName ?? ""],
+    };
+  }
+  if (cand.kind === "file") {
+    const parts = cand.hit.relPath.split("/");
+    const fileName = parts[parts.length - 1] ?? cand.hit.relPath;
+    return {
+      replacement: `\`${cand.hit.projectName}/${cand.hit.relPath}\``,
+      matchStrings: [cand.hit.relPath, fileName, `${cand.hit.projectName}/${cand.hit.relPath}`],
+    };
+  }
+  return { replacement: `#${cand.tag}`, matchStrings: [cand.tag, cand.label] };
+}
+
+function useCompletionCommit({
+  draftText,
+  draftRef,
+  selection,
+  setSelection,
+  setIsFocused,
+  effectiveTrigger,
+  editorRef,
+  composingRef,
+  onDraftChange,
+  onClearSendError,
+}: {
+  draftText: string;
+  draftRef: MutableRefObject<TopicDraft>;
+  selection: { start: number; end: number };
+  setSelection: (next: { start: number; end: number }) => void;
+  setIsFocused: (focused: boolean) => void;
+  effectiveTrigger: CompletionTrigger | null;
+  editorRef: RefObject<RichComposerHandle | null>;
+  composingRef: MutableRefObject<boolean>;
+  onDraftChange: (next: TopicDraft | ((prev: TopicDraft) => TopicDraft)) => void;
+  onClearSendError: () => void;
+}) {
+  const pendingCaretRef = useRef<{ expectedText: string; caret: number } | null>(null);
+  const pendingComposeCommitRef = useRef<PendingCompletionCommit | null>(null);
+  const pendingComposeTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
-    setActiveIdx(0);
-  }, [effectiveTrigger?.kind, effectiveTrigger?.start, effectiveTrigger?.query]);
+    return () => {
+      if (pendingComposeTimerRef.current !== null) window.clearTimeout(pendingComposeTimerRef.current);
+    };
+  }, []);
 
-  useEffect(() => {
-    const pop = popoverRef.current;
-    if (!pop || !activeKind) return;
-    const selected = pop.querySelector<HTMLElement>(".mention-item.is-selected");
-    selected?.scrollIntoView({ block: "nearest" });
-  }, [safeActiveIdx, activeKind]);
+  useLayoutEffect(() => {
+    const pending = pendingCaretRef.current;
+    if (!pending) return;
+    pendingCaretRef.current = null;
+    const el = editorRef.current;
+    if (!el || el.value !== pending.expectedText) return;
+    const clamped = Math.max(0, Math.min(pending.caret, el.value.length));
+    el.setSelectionRange(clamped, clamped, { focus: true });
+    setSelection({ start: clamped, end: clamped });
+    setIsFocused(true);
+  }, [draftText, editorRef, setSelection, setIsFocused]);
 
   const applyReplacementToText = useCallback(
-    (
-      liveText: string,
-      liveStart: number,
-      liveEnd: number,
-      opts: {
-        kind: CompletionKind;
-        triggerStart: number;
-        needsLeadingSpace: boolean;
-        replacement: string;
-        matchStrings: string[];
-      },
-    ) => {
-      let trig = detectCompletionTrigger(liveText, liveStart, liveEnd);
-      if (!trig || trig.kind !== opts.kind) {
-        const triggerChar = opts.kind === "mention" ? "@" : "#";
-        if (
-          opts.triggerStart >= 0 &&
-          opts.triggerStart < liveText.length &&
-          liveText[opts.triggerStart] === triggerChar &&
-          liveStart >= opts.triggerStart + 1
-        ) {
-          trig = {
-            kind: opts.kind,
-            start: opts.triggerStart,
-            end: liveStart,
-            query: liveText.slice(opts.triggerStart + 1, liveStart),
-            tail: "",
-            needsLeadingSpace: opts.needsLeadingSpace,
-          };
-        }
-      }
+    (liveText: string, liveStart: number, liveEnd: number, opts: PendingCompletionCommit) => {
+      const trig = resolveCommitTrigger(liveText, liveStart, liveEnd, opts);
       if (!trig) return;
-
       const { text: nextText, caret: nextCaret } = applyCompletionReplacement(
         liveText,
         trig,
@@ -347,10 +349,10 @@ export function useComposerCompletion({
     [onDraftChange, onClearSendError],
   );
 
-  const commitCompletion = useCallback(
+  return useCallback(
     (kind: CompletionKind, replacement: string, matchStrings: string[]) => {
       if (!effectiveTrigger || effectiveTrigger.kind !== kind) return;
-      const opts = {
+      const opts: PendingCompletionCommit = {
         kind,
         triggerStart: effectiveTrigger.start,
         needsLeadingSpace: effectiveTrigger.needsLeadingSpace,
@@ -362,9 +364,7 @@ export function useComposerCompletion({
       if (composingRef.current && el) {
         pendingComposeCommitRef.current = opts;
         el.blur();
-        if (pendingComposeTimerRef.current !== null) {
-          window.clearTimeout(pendingComposeTimerRef.current);
-        }
+        if (pendingComposeTimerRef.current !== null) window.clearTimeout(pendingComposeTimerRef.current);
         pendingComposeTimerRef.current = window.setTimeout(() => {
           pendingComposeTimerRef.current = null;
           const pending = pendingComposeCommitRef.current;
@@ -385,6 +385,85 @@ export function useComposerCompletion({
     },
     [effectiveTrigger, selection, applyReplacementToText, editorRef, composingRef, draftRef],
   );
+}
+
+function useCompletionTriggerState(
+  isFocused: boolean,
+  draftText: string,
+  selection: { start: number; end: number },
+) {
+  const [dismissedKey, setDismissedKey] = useState<string | null>(null);
+  const activeTrigger = useMemo(
+    () => (isFocused ? detectCompletionTrigger(draftText, selection.start, selection.end) : null),
+    [isFocused, draftText, selection.start, selection.end],
+  );
+  const triggerKey = activeTrigger ? `${activeTrigger.kind}:${activeTrigger.start}` : null;
+  const effectiveTrigger = activeTrigger && triggerKey !== dismissedKey ? activeTrigger : null;
+
+  useEffect(() => {
+    if (triggerKey === null || (dismissedKey !== null && dismissedKey !== triggerKey)) {
+      setDismissedKey(null);
+    }
+  }, [triggerKey, dismissedKey]);
+
+  return { triggerKey, effectiveTrigger, setDismissedKey };
+}
+
+export function useComposerCompletion(args: UseComposerCompletionArgs) {
+  const {
+    variant, topicId, hasProjects, draftText, selection, isFocused,
+    availAgents, harnesses, agentEfforts, works,
+  } = args;
+  const { presets } = useUIStyle();
+  const { L } = useI18n();
+  const [activeIdx, setActiveIdx] = useState(0);
+  const popoverRef = useRef<HTMLDivElement>(null);
+
+  const { triggerKey, effectiveTrigger, setDismissedKey } = useCompletionTriggerState(
+    isFocused,
+    draftText,
+    selection,
+  );
+  const mentionQuery = effectiveTrigger?.kind === "mention" ? effectiveTrigger.query : null;
+  const hashQuery = effectiveTrigger?.kind === "hash" ? effectiveTrigger.query : null;
+
+  const mentionCandidates = useMemo(
+    () => buildMentionCandidates({ mentionQuery, availAgents, variant, presets, harnesses, agentEfforts, L }),
+    [mentionQuery, availAgents, variant, presets, harnesses, agentEfforts, L],
+  );
+  const fileHits = useTopicFileSearch(hashQuery, topicId, hasProjects);
+  const hashCandidates = useMemo(
+    () => buildHashCandidates({ hashQuery, fileHits, works, topicId, L }),
+    [hashQuery, fileHits, works, topicId, L],
+  );
+
+  const activeKind: CompletionKind | null =
+    mentionCandidates.length > 0 ? "mention" : hashCandidates.length > 0 ? "hash" : null;
+  const activeCount =
+    activeKind === "mention" ? mentionCandidates.length : activeKind === "hash" ? hashCandidates.length : 0;
+  const safeActiveIdx = activeCount > 0 ? Math.min(activeIdx, activeCount - 1) : 0;
+  const showUnmatchedMentionHint =
+    effectiveTrigger?.kind === "mention" &&
+    mentionQuery !== null &&
+    mentionQuery.trim().length > 0 &&
+    mentionCandidates.length === 0;
+
+  useEffect(() => {
+    setActiveIdx(0);
+  }, [effectiveTrigger?.kind, effectiveTrigger?.start, effectiveTrigger?.query]);
+
+  useEffect(() => {
+    const pop = popoverRef.current;
+    if (!pop || !activeKind) return;
+    pop.querySelector<HTMLElement>(".mention-item.is-selected")?.scrollIntoView({ block: "nearest" });
+  }, [safeActiveIdx, activeKind]);
+
+  const commitCompletion = useCompletionCommit({
+    draftText, draftRef: args.draftRef, selection, setSelection: args.setSelection,
+    setIsFocused: args.setIsFocused, effectiveTrigger, editorRef: args.editorRef,
+    composingRef: args.composingRef, onDraftChange: args.onDraftChange,
+    onClearSendError: args.onClearSendError,
+  });
 
   const applyMentionCandidate = useCallback(
     (item: MentionCandidate) => {
@@ -392,44 +471,17 @@ export function useComposerCompletion({
     },
     [commitCompletion],
   );
-
   const applyHashCandidate = useCallback(
     (cand: HashCandidate) => {
-      if (cand.kind === "work") {
-        const token = formatWorkToken(cand.work.slug, cand.work.latestVersion);
-        if (!token) return;
-        commitCompletion("hash", token, [
-          cand.work.slug,
-          cand.work.title,
-          cand.work.latest?.fileName ?? "",
-        ]);
-      } else if (cand.kind === "file") {
-        const parts = cand.hit.relPath.split("/");
-        const fileName = parts[parts.length - 1] ?? cand.hit.relPath;
-        commitCompletion("hash", `\`${cand.hit.projectName}/${cand.hit.relPath}\``, [
-          cand.hit.relPath,
-          fileName,
-          `${cand.hit.projectName}/${cand.hit.relPath}`,
-        ]);
-      } else {
-        commitCompletion("hash", `#${cand.tag}`, [cand.tag, cand.label]);
-      }
+      const payload = resolveHashCandidateCommit(cand);
+      if (payload) commitCompletion("hash", payload.replacement, payload.matchStrings);
     },
     [commitCompletion],
   );
 
   return {
-    popoverRef,
-    triggerKey,
-    setDismissedKey,
-    activeKind,
-    activeCount,
-    safeActiveIdx,
-    setActiveIdx,
-    mentionCandidates,
-    hashCandidates,
-    showUnmatchedMentionHint,
-    applyMentionCandidate,
-    applyHashCandidate,
+    popoverRef, triggerKey, setDismissedKey, activeKind, activeCount, safeActiveIdx,
+    setActiveIdx, mentionCandidates, hashCandidates, showUnmatchedMentionHint,
+    applyMentionCandidate, applyHashCandidate,
   };
 }

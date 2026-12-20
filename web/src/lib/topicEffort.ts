@@ -429,86 +429,22 @@ export interface ResolvedMessageRuntimeMeta {
   effortOverridden: boolean;
 }
 
-/**
- * Resolves the displayed model and reasoning effort for a single message bubble.
- * Prefers the message's own recorded runtime snapshot (`usage.model`, `usage.requestedModel`,
- * `usage.reasoningEffort`) over the agent's live config so server-side reroutes (e.g. Codex
- * `model/rerouted`) and historical model/effort snapshots stay accurate per message.
- */
-export function resolveMessageRuntimeMeta(params: {
-  usage?: Usage;
-  agent?: Pick<Agent, "adapter" | "model" | "reasoningEffort">;
-  harnesses: readonly DetectedHarness[];
-  harnessLabel?: string;
-  fallback?: MessageRuntimeFallback | null;
-}): ResolvedMessageRuntimeMeta {
-  const { usage, agent, harnesses, harnessLabel = "", fallback } = params;
-  const adapter = (usage?.adapter ?? agent?.adapter ?? "").trim();
-  const harness = harnesses.find((h) => h.id === adapter);
-
-  const actualModelId = (usage?.model ?? "").trim();
-  const requestedModelId = (usage?.requestedModel ?? "").trim();
-  const hasMessageModel = actualModelId !== "";
-
-  const worker = isOrchestratorWorker(adapter, requestedModelId, actualModelId);
-  const actualResolved = hasMessageModel
-    ? resolveModelLabel(adapter, worker ? requestedModelId : actualModelId, harness)
-    : null;
-  const isRerouted = Boolean(
-    actualModelId && requestedModelId && !areSameModelId(requestedModelId, actualModelId, { adapter, harness }),
-  );
-  const requestedResolved = isRerouted
-    ? resolveModelLabel(adapter, requestedModelId, harness)
-    : null;
-
-  const configuredId = requestedModelId || agent?.model || harness?.defaultModel || "";
-  const modelBadge = hasMessageModel
-    ? actualResolved!.shortLabel || actualModelId
-    : fallback?.modelBadge && fallback.modelBadge !== configuredId
-      ? fallback.modelBadge
-      : resolveModelLabel(adapter, configuredId, harness).shortLabel;
-  const actualModelLabel = hasMessageModel
-    ? actualResolved!.label || actualModelId
-    : modelBadge;
-  const requestedModelLabel = requestedResolved
-    ? requestedResolved.shortLabel || requestedModelId
-    : "";
-
-  const messageEffort = (usage?.reasoningEffort ?? "").trim();
-  const hasMessageEffort = messageEffort !== "";
-  let effortBadge = fallback?.effortBadge ?? "";
-  let effortTier = fallback?.effortTier ?? null;
-  let effortOverridden = Boolean(fallback?.effortOverridden);
-
-  if (hasMessageEffort) {
-    const optForEffort = resolveModelOptionById(worker ? requestedModelId : actualModelId || requestedModelId, harness);
-    const availableEfforts =
-      optForEffort?.effortLevels && optForEffort.effortLevels.length > 0
-        ? optForEffort.effortLevels
-        : harness?.defaultEffortLevels;
-    effortBadge = formatEffortShort(messageEffort);
-    effortTier = resolveEffortTier(messageEffort, availableEfforts);
-    const src = (usage?.effortSource ?? "").trim().toLowerCase();
-    effortOverridden = src === "topic" || src === "turn";
-  }
-
-  let line = fallback?.line ?? "";
-  if (hasMessageModel || hasMessageEffort) {
-    const cleanHarness = harnessLabel.trim();
-    const modelLabelForLine = hasMessageModel ? actualModelLabel : modelBadge;
-    const modelPart = modelLabelForLine
-      ? cleanHarness
-        ? `${cleanHarness} × ${modelLabelForLine}`
-        : modelLabelForLine
-      : cleanHarness
-        ? `${cleanHarness} · ${tr("默认模型", "Default model")}`
-        : "";
-    line = effortBadge ? (modelPart ? `${modelPart} · ${effortBadge}` : effortBadge) : modelPart;
-  }
-
-  const modelProvider = modelParts(actualModelId).provider ||
-    modelParts(hasMessageModel ? requestedModelId : configuredId).provider;
-  const summary = [harnessLabel || harness?.label || adapter, modelBadge].filter(Boolean).join(" · ");
+function buildModelDetailsLines(params: {
+  isRerouted: boolean;
+  worker: boolean;
+  hasMessageModel: boolean;
+  requestedModelId: string;
+  actualModelId: string;
+  configuredId: string;
+  modelBadge: string;
+  modelProvider: string;
+  summary: string;
+  effortBadge: string;
+}): { modelTitle: string; modelDetails: string[] } {
+  const {
+    isRerouted, worker, hasMessageModel, requestedModelId, actualModelId,
+    configuredId, modelBadge, modelProvider, summary, effortBadge,
+  } = params;
   const modelDetails: string[] = [];
   if (isRerouted) {
     modelDetails.push(
@@ -533,20 +469,82 @@ export function resolveMessageRuntimeMeta(params: {
   }
   const modelTitle = modelDetails.join("\n");
   if (effortBadge) modelDetails.push(tr("思考档位：", "Effort: ") + effortBadge);
+  return { modelTitle, modelDetails };
+}
+
+/**
+ * Resolves the displayed model and reasoning effort for a single message bubble.
+ * Prefers the message's own recorded runtime snapshot (`usage.model`, `usage.requestedModel`,
+ * `usage.reasoningEffort`) over the agent's live config so server-side reroutes (e.g. Codex
+ * `model/rerouted`) and historical model/effort snapshots stay accurate per message.
+ */
+export function resolveMessageRuntimeMeta(params: {
+  usage?: Usage;
+  agent?: Pick<Agent, "adapter" | "model" | "reasoningEffort">;
+  harnesses: readonly DetectedHarness[];
+  harnessLabel?: string;
+  fallback?: MessageRuntimeFallback | null;
+}): ResolvedMessageRuntimeMeta {
+  const { usage, agent, harnesses, harnessLabel = "", fallback } = params;
+  const adapter = (usage?.adapter ?? agent?.adapter ?? "").trim();
+  const harness = harnesses.find((h) => h.id === adapter);
+
+  const actualModelId = (usage?.model ?? "").trim();
+  const requestedModelId = (usage?.requestedModel ?? "").trim();
+  const hasMessageModel = actualModelId !== "";
+  const worker = isOrchestratorWorker(adapter, requestedModelId, actualModelId);
+  const actualResolved = hasMessageModel
+    ? resolveModelLabel(adapter, worker ? requestedModelId : actualModelId, harness)
+    : null;
+  const isRerouted = Boolean(
+    actualModelId && requestedModelId && !areSameModelId(requestedModelId, actualModelId, { adapter, harness }),
+  );
+  const requestedResolved = isRerouted ? resolveModelLabel(adapter, requestedModelId, harness) : null;
+
+  const configuredId = requestedModelId || agent?.model || harness?.defaultModel || "";
+  const modelBadge = hasMessageModel
+    ? actualResolved!.shortLabel || actualModelId
+    : fallback?.modelBadge && fallback.modelBadge !== configuredId
+      ? fallback.modelBadge
+      : resolveModelLabel(adapter, configuredId, harness).shortLabel;
+  const actualModelLabel = hasMessageModel ? actualResolved!.label || actualModelId : modelBadge;
+  const requestedModelLabel = requestedResolved ? requestedResolved.shortLabel || requestedModelId : "";
+
+  const messageEffort = (usage?.reasoningEffort ?? "").trim();
+  const hasMessageEffort = messageEffort !== "";
+  let effortBadge = fallback?.effortBadge ?? "";
+  let effortTier = fallback?.effortTier ?? null;
+  let effortOverridden = Boolean(fallback?.effortOverridden);
+
+  if (hasMessageEffort) {
+    const optForEffort = resolveModelOptionById(worker ? requestedModelId : actualModelId || requestedModelId, harness);
+    const availableEfforts = optForEffort?.effortLevels?.length ? optForEffort.effortLevels : harness?.defaultEffortLevels;
+    effortBadge = formatEffortShort(messageEffort);
+    effortTier = resolveEffortTier(messageEffort, availableEfforts);
+    const src = (usage?.effortSource ?? "").trim().toLowerCase();
+    effortOverridden = src === "topic" || src === "turn";
+  }
+
+  let line = fallback?.line ?? "";
+  if (hasMessageModel || hasMessageEffort) {
+    const cleanHarness = harnessLabel.trim();
+    const modelLabelForLine = hasMessageModel ? actualModelLabel : modelBadge;
+    const modelPart = modelLabelForLine
+      ? (cleanHarness ? `${cleanHarness} × ${modelLabelForLine}` : modelLabelForLine)
+      : (cleanHarness ? `${cleanHarness} · ${tr("默认模型", "Default model")}` : "");
+    line = effortBadge ? (modelPart ? `${modelPart} · ${effortBadge}` : effortBadge) : modelPart;
+  }
+
+  const modelProvider = modelParts(actualModelId).provider || modelParts(hasMessageModel ? requestedModelId : configuredId).provider;
+  const summary = [harnessLabel || harness?.label || adapter, modelBadge].filter(Boolean).join(" · ");
+  const { modelTitle, modelDetails } = buildModelDetailsLines({
+    isRerouted, worker, hasMessageModel, requestedModelId, actualModelId,
+    configuredId, modelBadge, modelProvider, summary, effortBadge,
+  });
 
   return {
-    line,
-    modelBadge,
-    modelTitle,
-    modelDetails,
-    modelProvider,
-    requestedModelId,
-    actualModelId,
-    isRerouted,
-    requestedModelLabel,
-    actualModelLabel: modelBadge,
-    effortBadge,
-    effortTier,
-    effortOverridden,
+    line, modelBadge, modelTitle, modelDetails, modelProvider, requestedModelId,
+    actualModelId, isRerouted, requestedModelLabel, actualModelLabel: modelBadge,
+    effortBadge, effortTier, effortOverridden,
   };
 }

@@ -67,54 +67,45 @@ export interface HeatmapSectionProps {
   usdToCny: number;
 }
 
-export function HeatmapSection({
-  heatmap,
-  metric,
-  onChangeMetric,
-  selectedDay,
-  onSelectDay,
-  currency,
-  usdToCny,
-}: HeatmapSectionProps) {
-  const { L, resolvedLocale } = useI18n();
-  const [tip, setTip] = useState<{ day: UsageHeatmapDay; label: string; el: HTMLElement } | null>(
-    null,
-  );
-  const tipRef = useRef<HTMLDivElement>(null);
-
-  const heatAxis = useMemo(() => getHeatAxis(resolvedLocale), [resolvedLocale]);
-
-  const layout = useMemo(() => {
-    const points = heatmap.days.flatMap((day) => {
-      const meta = heatDayMeta(day.date, resolvedLocale);
-      return meta ? [{ day, meta }] : [];
+function buildHeatmapLayout(days: UsageHeatmapDay[], locale: Locale) {
+  const points = days.flatMap((day) => {
+    const meta = heatDayMeta(day.date, locale);
+    return meta ? [{ day, meta }] : [];
+  });
+  points.sort((a, b) => a.meta.dayNum - b.meta.dayNum);
+  if (points.length === 0) return { colCount: 0, cells: [], months: [] };
+  const baseDay = points[0].meta.dayNum - points[0].meta.weekday;
+  const colCount = Math.floor((points[points.length - 1].meta.dayNum - baseDay) / 7) + 1;
+  const months: { key: string; col: number; label: string }[] = [];
+  for (const { day, meta } of points) {
+    const key = day.date.slice(0, 7);
+    if (months.length > 0 && months[months.length - 1].key === key) continue;
+    months.push({
+      key,
+      col: Math.floor((meta.dayNum - baseDay) / 7),
+      label: tr(`${meta.month}月`, HEAT_MONTHS_EN[meta.month - 1], locale),
     });
-    points.sort((a, b) => a.meta.dayNum - b.meta.dayNum);
-    if (points.length === 0) return { colCount: 0, cells: [], months: [] };
-    const baseDay = points[0].meta.dayNum - points[0].meta.weekday;
-    const colCount = Math.floor((points[points.length - 1].meta.dayNum - baseDay) / 7) + 1;
-    const months: { key: string; col: number; label: string }[] = [];
-    for (const { day, meta } of points) {
-      const key = day.date.slice(0, 7);
-      if (months.length > 0 && months[months.length - 1].key === key) continue;
-      months.push({
-        key,
-        col: Math.floor((meta.dayNum - baseDay) / 7),
-        label: tr(`${meta.month}月`, HEAT_MONTHS_EN[meta.month - 1], resolvedLocale),
-      });
-    }
-    if (months.length > 1 && months[1].col - months[0].col < 3) months.shift();
-    return {
-      colCount,
-      months,
-      cells: points.map(({ day, meta }) => ({
-        day,
-        label: meta.label,
-        col: Math.floor((meta.dayNum - baseDay) / 7),
-        row: meta.weekday,
-      })),
-    };
-  }, [heatmap.days, resolvedLocale]);
+  }
+  if (months.length > 1 && months[1].col - months[0].col < 3) months.shift();
+  return {
+    colCount,
+    months,
+    cells: points.map(({ day, meta }) => ({
+      day,
+      label: meta.label,
+      col: Math.floor((meta.dayNum - baseDay) / 7),
+      row: meta.weekday,
+    })),
+  };
+}
+
+function useHeatmapTooltipPosition(
+  tip: { day: UsageHeatmapDay; label: string; el: HTMLElement } | null,
+  setTip: (next: null) => void,
+  currency: "USD" | "CNY",
+  usdToCny: number,
+) {
+  const tipRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const hide = () => setTip(null);
@@ -126,7 +117,7 @@ export function HeatmapSection({
       window.removeEventListener("resize", hide);
       window.removeEventListener("blur", hide);
     };
-  }, []);
+  }, [setTip]);
 
   useLayoutEffect(() => {
     const tipEl = tipRef.current;
@@ -146,19 +137,35 @@ export function HeatmapSection({
     tipEl.style.top = `${Math.round(top)}px`;
   }, [tip, currency, usdToCny]);
 
-  const valOf = (d: UsageHeatmapDay) =>
-    metric === "calls" ? d.calls : metric === "cost" ? d.costUsd : d.tokens;
-  const maxV =
-    metric === "calls" ? heatmap.maxCalls : metric === "cost" ? heatmap.maxCost : heatmap.maxTokens;
+  return tipRef;
+}
 
-  const levelOf = (v: number): string => {
-    if (v <= 0 || maxV <= 0) return "";
-    const ratio = v / maxV;
-    if (ratio >= 0.72) return "l4";
-    if (ratio >= 0.42) return "l3";
-    if (ratio >= 0.16) return "l2";
-    return "l1";
-  };
+function heatCellLevel(v: number, maxV: number): string {
+  if (v <= 0 || maxV <= 0) return "";
+  const ratio = v / maxV;
+  if (ratio >= 0.72) return "l4";
+  if (ratio >= 0.42) return "l3";
+  if (ratio >= 0.16) return "l2";
+  return "l1";
+}
+
+export function HeatmapSection({
+  heatmap,
+  metric,
+  onChangeMetric,
+  selectedDay,
+  onSelectDay,
+  currency,
+  usdToCny,
+}: HeatmapSectionProps) {
+  const { L, resolvedLocale } = useI18n();
+  const [tip, setTip] = useState<{ day: UsageHeatmapDay; label: string; el: HTMLElement } | null>(null);
+  const tipRef = useHeatmapTooltipPosition(tip, setTip, currency, usdToCny);
+  const heatAxis = useMemo(() => getHeatAxis(resolvedLocale), [resolvedLocale]);
+  const layout = useMemo(() => buildHeatmapLayout(heatmap.days, resolvedLocale), [heatmap.days, resolvedLocale]);
+
+  const valOf = (d: UsageHeatmapDay) => (metric === "calls" ? d.calls : metric === "cost" ? d.costUsd : d.tokens);
+  const maxV = metric === "calls" ? heatmap.maxCalls : metric === "cost" ? heatmap.maxCost : heatmap.maxTokens;
 
   return (
     <section className="usage-card">
@@ -166,26 +173,12 @@ export function HeatmapSection({
         <div>
           <span className="usage-chart-title">{L("用量热力图", "Activity Heatmap")}</span>
           <span className="usage-chart-sub">
-            {L(
-              "过去 53 周每日记录 · 点击某天过滤明细",
-              "Past 53 weeks · Click a day to filter requests",
-            )}
+            {L("过去 53 周每日记录 · 点击某天过滤明细", "Past 53 weeks · Click a day to filter requests")}
           </span>
         </div>
         <div className="usage-segs">
-          {(
-            [
-              ["tokens", L("Token", "Tokens")],
-              ["calls", L("调用", "Calls")],
-              ["cost", L("花费", "Cost")],
-            ] as const
-          ).map(([id, lbl]) => (
-            <button
-              key={id}
-              type="button"
-              className={`usage-seg${metric === id ? " is-active" : ""}`}
-              onClick={() => onChangeMetric(id)}
-            >
+          {([["tokens", L("Token", "Tokens")], ["calls", L("调用", "Calls")], ["cost", L("花费", "Cost")]] as const).map(([id, lbl]) => (
+            <button key={id} type="button" className={`usage-seg${metric === id ? " is-active" : ""}`} onClick={() => onChangeMetric(id)}>
               {lbl}
             </button>
           ))}
@@ -204,75 +197,54 @@ export function HeatmapSection({
           <div className="usage-heat-inner">
             <div className="usage-heat-months" aria-hidden="true">
               {layout.months.map((m) => (
-                <span key={m.key} className="usage-heat-month" style={{ left: m.col * 14 }}>
-                  {m.label}
-                </span>
+                <span key={m.key} className="usage-heat-month" style={{ left: m.col * 14 }}>{m.label}</span>
               ))}
             </div>
-            <div
-              className="usage-heat-grid"
-              style={{ gridTemplateColumns: `repeat(${Math.max(1, layout.colCount)}, 11px)` }}
-            >
-              {layout.cells.map(({ day, label, col, row }) => {
-                const lvl = levelOf(valOf(day));
-                return (
-                  <button
-                    key={day.date}
-                    type="button"
-                    className={`usage-heat-cell ${lvl}${selectedDay === day.date ? " is-selected" : ""}`}
-                    style={{ gridColumn: col + 1, gridRow: row + 1 }}
-                    onMouseEnter={(e) => setTip({ day, label, el: e.currentTarget })}
-                    onMouseLeave={() => setTip(null)}
-                    onFocus={(e) => setTip({ day, label, el: e.currentTarget })}
-                    onBlur={() => setTip(null)}
-                    onClick={() => onSelectDay(day.date)}
-                    aria-label={L(
-                      `${label}：${fmtNum(day.tokens)} token · ${day.calls} 次调用 · ${fmtMoney(day.costUsd, currency, usdToCny)}`,
-                      `${label}: ${fmtNum(day.tokens)} tokens · ${day.calls} calls · ${fmtMoney(day.costUsd, currency, usdToCny)}`,
-                    )}
-                    aria-pressed={selectedDay === day.date}
-                    aria-describedby={tip?.day.date === day.date ? "usage-heat-tooltip" : undefined}
-                  />
-                );
-              })}
+            <div className="usage-heat-grid" style={{ gridTemplateColumns: `repeat(${Math.max(1, layout.colCount)}, 11px)` }}>
+              {layout.cells.map(({ day, label, col, row }) => (
+                <button
+                  key={day.date} type="button"
+                  className={`usage-heat-cell ${heatCellLevel(valOf(day), maxV)}${selectedDay === day.date ? " is-selected" : ""}`}
+                  style={{ gridColumn: col + 1, gridRow: row + 1 }}
+                  onMouseEnter={(e) => setTip({ day, label, el: e.currentTarget })}
+                  onMouseLeave={() => setTip(null)}
+                  onFocus={(e) => setTip({ day, label, el: e.currentTarget })}
+                  onBlur={() => setTip(null)}
+                  onClick={() => onSelectDay(day.date)}
+                  aria-label={L(
+                    `${label}：${fmtNum(day.tokens)} token · ${day.calls} 次调用 · ${fmtMoney(day.costUsd, currency, usdToCny)}`,
+                    `${label}: ${fmtNum(day.tokens)} tokens · ${day.calls} calls · ${fmtMoney(day.costUsd, currency, usdToCny)}`,
+                  )}
+                  aria-pressed={selectedDay === day.date}
+                  aria-describedby={tip?.day.date === day.date ? "usage-heat-tooltip" : undefined}
+                />
+              ))}
             </div>
           </div>
         </div>
       </div>
 
       <div className="usage-heat-foot">
-        <span>
-          {L(`${heatmap.startDate} 至 ${heatmap.endDate}`, `${heatmap.startDate} to ${heatmap.endDate}`)}
-        </span>
+        <span>{L(`${heatmap.startDate} 至 ${heatmap.endDate}`, `${heatmap.startDate} to ${heatmap.endDate}`)}</span>
         <span className="usage-heat-scale">
           <span>{L("少", "Less")}</span>
-          <span className="usage-heat-cell" />
-          <span className="usage-heat-cell l1" />
-          <span className="usage-heat-cell l2" />
-          <span className="usage-heat-cell l3" />
-          <span className="usage-heat-cell l4" />
+          <span className="usage-heat-cell" /><span className="usage-heat-cell l1" /><span className="usage-heat-cell l2" /><span className="usage-heat-cell l3" /><span className="usage-heat-cell l4" />
           <span>{L("多", "More")}</span>
         </span>
       </div>
 
-      {tip &&
-        createPortal(
-          <div
-            ref={tipRef}
-            id="usage-heat-tooltip"
-            role="tooltip"
-            className="clowder-tooltip-box usage-heat-tooltip"
-          >
-            <div className="clowder-tooltip-main usage-heat-tooltip-line">{tip.label}</div>
-            <div className="clowder-tooltip-sub usage-heat-tooltip-line">
-              {L(
-                `${fmtNum(tip.day.tokens)} token · ${tip.day.calls} 次调用 · ${fmtMoney(tip.day.costUsd, currency, usdToCny)}`,
-                `${fmtNum(tip.day.tokens)} tokens · ${tip.day.calls} calls · ${fmtMoney(tip.day.costUsd, currency, usdToCny)}`,
-              )}
-            </div>
-          </div>,
-          document.body,
-        )}
+      {tip && createPortal(
+        <div ref={tipRef} id="usage-heat-tooltip" role="tooltip" className="clowder-tooltip-box usage-heat-tooltip">
+          <div className="clowder-tooltip-main usage-heat-tooltip-line">{tip.label}</div>
+          <div className="clowder-tooltip-sub usage-heat-tooltip-line">
+            {L(
+              `${fmtNum(tip.day.tokens)} token · ${tip.day.calls} 次调用 · ${fmtMoney(tip.day.costUsd, currency, usdToCny)}`,
+              `${fmtNum(tip.day.tokens)} tokens · ${tip.day.calls} calls · ${fmtMoney(tip.day.costUsd, currency, usdToCny)}`,
+            )}
+          </div>
+        </div>,
+        document.body,
+      )}
     </section>
   );
 }

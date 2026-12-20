@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type MouseEvent, type PointerEvent } from "react";
 import { useI18n } from "../lib/i18n";
 import { paneDragWidth } from "../lib/paneWidth";
 import "./PaneResizer.css";
@@ -24,20 +24,23 @@ interface PaneResizerProps {
 const KEYBOARD_STEP_PX = 16;
 const KEYBOARD_FAST_STEP_PX = 32;
 
-export function PaneResizer({
+function usePaneResizerDrag({
   side,
-  variant,
+  reading,
   width,
-  defaultWidth,
-  minWidth,
-  maxWidth,
-  label,
-  tooltip,
+  clamp,
   onChange,
   onCommit,
   onReset,
-}: PaneResizerProps) {
-  const { L } = useI18n();
+}: {
+  side: "left" | "right";
+  reading: boolean;
+  width: number;
+  clamp: (v: number) => number;
+  onChange: (nextWidth: number) => void;
+  onCommit: (finalWidth: number) => void;
+  onReset: () => void;
+}) {
   const [dragging, setDragging] = useState(false);
   const dragRef = useRef<{
     pointerId: number;
@@ -46,9 +49,6 @@ export function PaneResizer({
     latestWidth: number;
     moved: boolean;
   } | null>(null);
-
-  const clamp = (value: number) =>
-    Math.max(minWidth, Math.min(Math.max(minWidth, maxWidth), Math.round(value)));
 
   useEffect(() => {
     if (!dragging) return;
@@ -71,13 +71,70 @@ export function PaneResizer({
         // Ignore if capture was already lost
       }
     }
-    if (st.moved) {
-      onCommit(st.latestWidth);
-    }
+    if (st.moved) onCommit(st.latestWidth);
   };
 
+  return {
+    dragging,
+    pointerHandlers: {
+      onPointerDown: (e: PointerEvent<HTMLDivElement>) => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        e.currentTarget.setPointerCapture(e.pointerId);
+        dragRef.current = {
+          pointerId: e.pointerId,
+          startX: e.clientX,
+          startWidth: width,
+          latestWidth: width,
+          moved: false,
+        };
+        setDragging(true);
+      },
+      onPointerMove: (e: PointerEvent<HTMLDivElement>) => {
+        const st = dragRef.current;
+        if (!st || st.pointerId !== e.pointerId) return;
+        const next = clamp(paneDragWidth(st.startWidth, e.clientX - st.startX, side, reading));
+        if (next !== st.latestWidth) {
+          st.latestWidth = next;
+          st.moved = true;
+          onChange(next);
+        }
+      },
+      onPointerUp: (e: PointerEvent<HTMLDivElement>) => finishDrag(e.currentTarget, e.pointerId),
+      onPointerCancel: (e: PointerEvent<HTMLDivElement>) => finishDrag(e.currentTarget, e.pointerId),
+      onLostPointerCapture: (e: PointerEvent<HTMLDivElement>) => finishDrag(e.currentTarget),
+      onDoubleClick: (e: MouseEvent<HTMLDivElement>) => {
+        e.preventDefault();
+        dragRef.current = null;
+        setDragging(false);
+        onReset();
+      },
+    },
+  };
+}
+
+export function PaneResizer({
+  side,
+  variant,
+  width,
+  defaultWidth,
+  minWidth,
+  maxWidth,
+  label,
+  tooltip,
+  onChange,
+  onCommit,
+  onReset,
+}: PaneResizerProps) {
+  const { L } = useI18n();
   const reading = variant === "reading";
   const variantClass = reading ? "is-reading" : variant === "gutter" ? "is-gutter" : "is-edge";
+  const clamp = (value: number) =>
+    Math.max(minWidth, Math.min(Math.max(minWidth, maxWidth), Math.round(value)));
+
+  const { dragging, pointerHandlers } = usePaneResizerDrag({
+    side, reading, width, clamp, onChange, onCommit, onReset,
+  });
 
   return (
     <div
@@ -90,45 +147,7 @@ export function PaneResizer({
       tabIndex={0}
       title={tooltip ?? L(`${label}（双击恢复默认）`, `${label} (double-click to reset)`)}
       className={`pane-resizer ${variantClass}${dragging ? " is-dragging" : ""}`}
-      onPointerDown={(e) => {
-        if (e.button !== 0) return;
-        e.preventDefault();
-        e.currentTarget.setPointerCapture(e.pointerId);
-        dragRef.current = {
-          pointerId: e.pointerId,
-          startX: e.clientX,
-          startWidth: width,
-          latestWidth: width,
-          moved: false,
-        };
-        setDragging(true);
-      }}
-      onPointerMove={(e) => {
-        const st = dragRef.current;
-        if (!st || st.pointerId !== e.pointerId) return;
-        const delta = e.clientX - st.startX;
-        const next = clamp(paneDragWidth(st.startWidth, delta, side, reading));
-        if (next !== st.latestWidth) {
-          st.latestWidth = next;
-          st.moved = true;
-          onChange(next);
-        }
-      }}
-      onPointerUp={(e) => {
-        finishDrag(e.currentTarget, e.pointerId);
-      }}
-      onPointerCancel={(e) => {
-        finishDrag(e.currentTarget, e.pointerId);
-      }}
-      onLostPointerCapture={(e) => {
-        finishDrag(e.currentTarget);
-      }}
-      onDoubleClick={(e) => {
-        e.preventDefault();
-        dragRef.current = null;
-        setDragging(false);
-        onReset();
-      }}
+      {...pointerHandlers}
       onKeyDown={(e) => {
         const step = e.shiftKey ? KEYBOARD_FAST_STEP_PX : KEYBOARD_STEP_PX;
         if (e.key === "ArrowLeft" || e.key === "ArrowRight") {

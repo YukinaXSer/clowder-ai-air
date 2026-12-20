@@ -21,35 +21,107 @@ export interface PluginAddPopoverProps {
   onSubmit: (req: { source: string; subpath?: string; ref?: string }) => Promise<boolean>;
 }
 
-export function PluginAddPopover({
-  open,
-  prefill,
-  addBtnRef,
+interface PluginAddFormProps {
+  sourceInputRef: RefObject<HTMLInputElement | null>;
+  sourceInput: string;
+  setSourceInput: (v: string) => void;
+  showAdvanced: boolean;
+  setShowAdvanced: (fn: (v: boolean) => boolean) => void;
+  subpathInput: string;
+  setSubpathInput: (v: string) => void;
+  refInput: string;
+  setRefInput: (v: string) => void;
+  view: "installed" | "discover";
+  installing: boolean;
+  onGoDiscover: () => void;
+  onSubmit: (e: FormEvent) => void;
+}
+
+function PluginAddForm({
+  sourceInputRef,
+  sourceInput,
+  setSourceInput,
+  showAdvanced,
+  setShowAdvanced,
+  subpathInput,
+  setSubpathInput,
+  refInput,
+  setRefInput,
   view,
   installing,
-  onClose,
   onGoDiscover,
   onSubmit,
-}: PluginAddPopoverProps) {
+}: PluginAddFormProps) {
   const { L } = useI18n();
-  const [sourceInput, setSourceInput] = useState("");
-  const [showAdvanced, setShowAdvanced] = useState(false);
-  const [subpathInput, setSubpathInput] = useState("");
-  const [refInput, setRefInput] = useState("");
+  return (
+    <form className="plg-pop-form" onSubmit={onSubmit}>
+      <div className="plg-pop-row">
+        <input
+          ref={sourceInputRef}
+          type="text"
+          className="plg-input"
+          value={sourceInput}
+          onChange={(e) => setSourceInput(e.target.value)}
+          placeholder={L("如 meow-club/clowder-ai-air-plugin", "e.g., meow-club/clowder-ai-air-plugin")}
+          disabled={installing}
+        />
+        <button
+          type="submit"
+          className="btn primary btn-sm"
+          disabled={installing || !sourceInput.trim()}
+        >
+          <Download size={12} />
+          <span>{installing ? L("安装中…", "Installing…") : L("安装", "Install")}</span>
+        </button>
+      </div>
+      <div className="plg-pop-foot">
+        <button
+          type="button"
+          className="plg-adv-toggle"
+          onClick={() => setShowAdvanced((v) => !v)}
+        >
+          <ChevronDown size={12} className={showAdvanced ? "is-open" : undefined} />
+          <span>{L("指定子目录或分支", "Subpath or git ref")}</span>
+        </button>
+        {view !== "discover" && (
+          <button type="button" className="plg-pop-link" onClick={onGoDiscover}>
+            {L("去发现页浏览 →", "Browse Discover →")}
+          </button>
+        )}
+      </div>
+      {showAdvanced && (
+        <div className="plg-adv-fields">
+          <input
+            type="text"
+            className="plg-input is-sm"
+            value={subpathInput}
+            onChange={(e) => setSubpathInput(e.target.value)}
+            placeholder={L("子目录（如 plugins/icode）", "Subpath (e.g., plugins/icode)")}
+            disabled={installing}
+          />
+          <input
+            type="text"
+            className="plg-input is-sm"
+            value={refInput}
+            onChange={(e) => setRefInput(e.target.value)}
+            placeholder={L("分支 / Tag / Commit", "Branch / Tag / Commit")}
+            disabled={installing}
+          />
+        </div>
+      )}
+    </form>
+  );
+}
+
+function usePluginAddPopoverLifecycle(
+  open: boolean,
+  addBtnRef: RefObject<HTMLButtonElement | null>,
+  onClose: () => void,
+) {
   const popoverRef = useRef<HTMLDivElement>(null);
   const sourceInputRef = useRef<HTMLInputElement>(null);
-  const appliedPrefillKeyRef = useRef(0);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
-
-  useEffect(() => {
-    if (!prefill || prefill.key === appliedPrefillKeyRef.current) return;
-    appliedPrefillKeyRef.current = prefill.key;
-    setSourceInput(prefill.source);
-    setSubpathInput(prefill.subpath);
-    setRefInput(prefill.ref);
-    setShowAdvanced(prefill.showAdvanced);
-  }, [prefill]);
 
   useEffect(() => {
     if (!open) return;
@@ -78,6 +150,36 @@ export function PluginAddPopover({
       document.removeEventListener("keydown", onKeyDown, true);
     };
   }, [open, addBtnRef]);
+
+  return { popoverRef, sourceInputRef };
+}
+
+export function PluginAddPopover({
+  open,
+  prefill,
+  addBtnRef,
+  view,
+  installing,
+  onClose,
+  onGoDiscover,
+  onSubmit,
+}: PluginAddPopoverProps) {
+  const { L } = useI18n();
+  const [sourceInput, setSourceInput] = useState("");
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [subpathInput, setSubpathInput] = useState("");
+  const [refInput, setRefInput] = useState("");
+  const appliedPrefillKeyRef = useRef(0);
+  const { popoverRef, sourceInputRef } = usePluginAddPopoverLifecycle(open, addBtnRef, onClose);
+
+  useEffect(() => {
+    if (!prefill || prefill.key === appliedPrefillKeyRef.current) return;
+    appliedPrefillKeyRef.current = prefill.key;
+    setSourceInput(prefill.source);
+    setSubpathInput(prefill.subpath);
+    setRefInput(prefill.ref);
+    setShowAdvanced(prefill.showAdvanced);
+  }, [prefill]);
 
   if (!open) return null;
 
@@ -117,62 +219,21 @@ export function PluginAddPopover({
           "Supports GitHub shorthand, Git URLs, archive URLs, or local paths (monorepos expand automatically).",
         )}
       </div>
-      <form className="plg-pop-form" onSubmit={(e) => void handleSubmit(e)}>
-        <div className="plg-pop-row">
-          <input
-            ref={sourceInputRef}
-            type="text"
-            className="plg-input"
-            value={sourceInput}
-            onChange={(e) => setSourceInput(e.target.value)}
-            placeholder={L("如 meow-club/clowder-ai-air-plugin", "e.g., meow-club/clowder-ai-air-plugin")}
-            disabled={installing}
-          />
-          <button
-            type="submit"
-            className="btn primary btn-sm"
-            disabled={installing || !sourceInput.trim()}
-          >
-            <Download size={12} />
-            <span>{installing ? L("安装中…", "Installing…") : L("安装", "Install")}</span>
-          </button>
-        </div>
-        <div className="plg-pop-foot">
-          <button
-            type="button"
-            className="plg-adv-toggle"
-            onClick={() => setShowAdvanced((v) => !v)}
-          >
-            <ChevronDown size={12} className={showAdvanced ? "is-open" : undefined} />
-            <span>{L("指定子目录或分支", "Subpath or git ref")}</span>
-          </button>
-          {view !== "discover" && (
-            <button type="button" className="plg-pop-link" onClick={onGoDiscover}>
-              {L("去发现页浏览 →", "Browse Discover →")}
-            </button>
-          )}
-        </div>
-        {showAdvanced && (
-          <div className="plg-adv-fields">
-            <input
-              type="text"
-              className="plg-input is-sm"
-              value={subpathInput}
-              onChange={(e) => setSubpathInput(e.target.value)}
-              placeholder={L("子目录（如 plugins/icode）", "Subpath (e.g., plugins/icode)")}
-              disabled={installing}
-            />
-            <input
-              type="text"
-              className="plg-input is-sm"
-              value={refInput}
-              onChange={(e) => setRefInput(e.target.value)}
-              placeholder={L("分支 / Tag / Commit", "Branch / Tag / Commit")}
-              disabled={installing}
-            />
-          </div>
-        )}
-      </form>
+      <PluginAddForm
+        sourceInputRef={sourceInputRef}
+        sourceInput={sourceInput}
+        setSourceInput={setSourceInput}
+        showAdvanced={showAdvanced}
+        setShowAdvanced={setShowAdvanced}
+        subpathInput={subpathInput}
+        setSubpathInput={setSubpathInput}
+        refInput={refInput}
+        setRefInput={setRefInput}
+        view={view}
+        installing={installing}
+        onGoDiscover={onGoDiscover}
+        onSubmit={(e) => void handleSubmit(e)}
+      />
     </div>
   );
 }

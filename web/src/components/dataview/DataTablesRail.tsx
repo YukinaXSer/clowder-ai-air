@@ -11,6 +11,53 @@ export interface DataTablesRailProps {
   onSelectTable: (name: string) => void;
 }
 
+function DataRailGroup({
+  label,
+  kind,
+  items,
+  selectedTable,
+  onSelectTable,
+}: {
+  label: string;
+  kind: "table" | "view";
+  items: CommonsOverview["tables"];
+  selectedTable: string;
+  onSelectTable: (name: string) => void;
+}) {
+  const { L } = useI18n();
+  if (items.length === 0) return null;
+  const Icon = kind === "table" ? Table2 : Eye;
+  return (
+    <>
+      <div className="data-group-label">
+        <span>{label}</span>
+        <span>{items.length}</span>
+      </div>
+      {items.map((t) => (
+        <button
+          key={t.name}
+          type="button"
+          className={`data-table-item${t.name === selectedTable ? " is-selected" : ""}`}
+          onClick={() => onSelectTable(t.name)}
+          title={
+            t.error
+              ? kind === "table"
+                ? L(`${t.name}（读取异常：${t.error}）`, `${t.name} (Read error: ${t.error})`)
+                : L(`${t.name}（视图异常：${t.error}）`, `${t.name} (View error: ${t.error})`)
+              : L(`${t.name}（${t.rowCount} 行）`, `${t.name} (${t.rowCount} rows)`)
+          }
+        >
+          <Icon size={14} strokeWidth={1.8} />
+          <span className="data-table-name">{t.name}</span>
+          <span className={`data-table-count${t.rowCount < 0 ? " is-err" : ""}`}>
+            {t.rowCount < 0 ? "!" : t.rowCount}
+          </span>
+        </button>
+      ))}
+    </>
+  );
+}
+
 export function DataTablesRail({ overview, selectedTable, onSelectTable }: DataTablesRailProps) {
   const { L } = useI18n();
   const [tableFilter, setTableFilter] = useState("");
@@ -45,62 +92,20 @@ export function DataTablesRail({ overview, selectedTable, onSelectTable }: DataT
       </div>
 
       <div className="data-rail-list">
-        {filteredTables.length > 0 && (
-          <>
-            <div className="data-group-label">
-              <span>{L("表", "Tables")}</span>
-              <span>{filteredTables.length}</span>
-            </div>
-            {filteredTables.map((t) => (
-              <button
-                key={t.name}
-                type="button"
-                className={`data-table-item${t.name === selectedTable ? " is-selected" : ""}`}
-                onClick={() => onSelectTable(t.name)}
-                title={
-                  t.error
-                    ? L(`${t.name}（读取异常：${t.error}）`, `${t.name} (Read error: ${t.error})`)
-                    : L(`${t.name}（${t.rowCount} 行）`, `${t.name} (${t.rowCount} rows)`)
-                }
-              >
-                <Table2 size={14} strokeWidth={1.8} />
-                <span className="data-table-name">{t.name}</span>
-                <span className={`data-table-count${t.rowCount < 0 ? " is-err" : ""}`}>
-                  {t.rowCount < 0 ? "!" : t.rowCount}
-                </span>
-              </button>
-            ))}
-          </>
-        )}
-
-        {filteredViews.length > 0 && (
-          <>
-            <div className="data-group-label">
-              <span>{L("视图", "Views")}</span>
-              <span>{filteredViews.length}</span>
-            </div>
-            {filteredViews.map((t) => (
-              <button
-                key={t.name}
-                type="button"
-                className={`data-table-item${t.name === selectedTable ? " is-selected" : ""}`}
-                onClick={() => onSelectTable(t.name)}
-                title={
-                  t.error
-                    ? L(`${t.name}（视图异常：${t.error}）`, `${t.name} (View error: ${t.error})`)
-                    : L(`${t.name}（${t.rowCount} 行）`, `${t.name} (${t.rowCount} rows)`)
-                }
-              >
-                <Eye size={14} strokeWidth={1.8} />
-                <span className="data-table-name">{t.name}</span>
-                <span className={`data-table-count${t.rowCount < 0 ? " is-err" : ""}`}>
-                  {t.rowCount < 0 ? "!" : t.rowCount}
-                </span>
-              </button>
-            ))}
-          </>
-        )}
-
+        <DataRailGroup
+          label={L("表", "Tables")}
+          kind="table"
+          items={filteredTables}
+          selectedTable={selectedTable}
+          onSelectTable={onSelectTable}
+        />
+        <DataRailGroup
+          label={L("视图", "Views")}
+          kind="view"
+          items={filteredViews}
+          selectedTable={selectedTable}
+          onSelectTable={onSelectTable}
+        />
         {filteredTables.length === 0 && filteredViews.length === 0 && (
           <div className="data-rail-empty">{L("无匹配的数据表", "No matching tables")}</div>
         )}

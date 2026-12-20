@@ -48,20 +48,387 @@ export interface UseMobileTopicSessionOptions {
   onCloseSheet: () => void;
 }
 
-export function useMobileTopicSession({
+interface TopicViewSetters {
+  setMessages: React.Dispatch<React.SetStateAction<Message[]>>;
+  setMessagesTopicId: React.Dispatch<React.SetStateAction<string>>;
+  setTopicApprovals: React.Dispatch<React.SetStateAction<Record<string, Approval>>>;
+  setActiveAgents: React.Dispatch<React.SetStateAction<string[]>>;
+  setActiveAgentStates: React.Dispatch<React.SetStateAction<Record<string, ActiveAgentState>>>;
+  setTopicQueue: React.Dispatch<React.SetStateAction<TopicQueueSnapshot | null>>;
+  setTopicWorks: React.Dispatch<React.SetStateAction<Work[]>>;
+  setPageMeta: React.Dispatch<React.SetStateAction<PageMetaState>>;
+  setTopics: React.Dispatch<React.SetStateAction<Topic[]>>;
+}
+
+function restoreOrResetTopicView(
+  tid: string,
+  cached: CachedTopicView | undefined,
+  loadingIfEmpty: boolean,
+  setters: TopicViewSetters,
+) {
+  if (cached) {
+    setters.setMessages(cached.messages);
+    setters.setMessagesTopicId(tid);
+    setters.setTopicApprovals(cached.approvals);
+    setters.setActiveAgents(cached.activeAgents);
+    setters.setActiveAgentStates({});
+    setters.setTopicQueue(cached.queue);
+    setters.setTopicWorks(cached.works);
+    setters.setPageMeta({
+      hasMore: cached.hasMore,
+      oldestSeq: cached.oldestSeq,
+      loadingOlder: false,
+      messagesLoading: false,
+    });
+    return;
+  }
+  setters.setMessages([]);
+  setters.setMessagesTopicId("");
+  setters.setActiveAgents([]);
+  setters.setActiveAgentStates({});
+  setters.setTopicQueue(null);
+  setters.setTopicWorks([]);
+  setters.setPageMeta({ ...EMPTY_PAGE_META, messagesLoading: loadingIfEmpty });
+}
+
+function createTopicStreamHandlers(
+  tid: string,
+  isAlive: () => boolean,
+  setters: TopicViewSetters,
+  refreshAllHostsInbox: () => Promise<void>,
+): Parameters<typeof subscribeTopicEvents>[1] {
+  return {
+    onMessageCreated: (m) => {
+      setters.setMessagesTopicId(tid);
+      setters.setMessages((prev) => applyTopicStreamEvent(prev, { type: "message_created", message: m }));
+    },
+    onDelta: (d) => {
+      setters.setMessages((prev) => applyTopicStreamEvent(prev, { type: "delta", delta: d }));
+      setters.setActiveAgentStates((prev) =>
+        touchActiveAgentEvent(prev, d.agentId, d.timestamp, d.messageId),
+      );
+    },
+    onToolEvent: (ev) => {
+      setters.setMessages((prev) => applyTopicStreamEvent(prev, { type: "tool_event", data: ev }));
+      setters.setActiveAgentStates((prev) =>
+        touchActiveAgentEvent(prev, ev.agentId, ev.event.timestamp, ev.messageId),
+      );
+    },
+    onToolProgress: (ev) => {
+      setters.setMessages((prev) => applyTopicStreamEvent(prev, { type: "tool_progress", data: ev }));
+      setters.setActiveAgentStates((prev) =>
+        touchActiveAgentEvent(prev, ev.agentId, ev.timestamp, ev.messageId),
+      );
+    },
+    onMessageWorksUpdated: (d) => {
+      setters.setMessages((prev) =>
+        applyTopicStreamEvent(prev, { type: "message_works_updated", data: d }),
+      );
+      void api
+        .listWorks({ topicId: tid, limit: 30 })
+        .then((r) => {
+          if (isAlive()) setters.setTopicWorks(r.works ?? []);
+        })
+        .catch(() => {});
+    },
+    onMessageUsageUpdated: (d) => {
+      setters.setMessages((prev) =>
+        applyTopicStreamEvent(prev, { type: "message_usage_updated", data: d }),
+      );
+    },
+    onMessageDone: (m) => {
+      setters.setMessages((prev) => applyTopicStreamEvent(prev, { type: "message_done", message: m }));
+      if (m.seq > 0) void api.markTopicRead(tid, m.seq).catch(() => {});
+    },
+    onMessageDeleted: ({ messageId }) => {
+      setters.setMessages((prev) => prev.filter((m) => m.id !== messageId));
+    },
+    onAgentStatus: (st) => {
+      const { agentId, status } = st;
+      setters.setActiveAgents((prev) =>
+        status === "working"
+          ? prev.includes(agentId) ? prev : [...prev, agentId]
+          : prev.filter((id) => id !== agentId),
+      );
+      setters.setActiveAgentStates((prev) => {
+        if (status !== "working") {
+          if (!(agentId in prev)) return prev;
+          const next = { ...prev };
+          delete next[agentId];
+          return next;
+        }
+        const cur = prev[agentId];
+        return {
+          ...prev,
+          [agentId]: {
+            agentId,
+            messageId: st.messageId ?? cur?.messageId,
+            activity: cur?.activity,
+            startedAt: st.startedAt ?? cur?.startedAt,
+            lastEventAt: st.lastEventAt ?? cur?.lastEventAt,
+          },
+        };
+      });
+    },
+    onQueueUpdated: (nextQueue) => setters.setTopicQueue(nextQueue),
+    onTopicUpdated: (tp) => setters.setTopics((prev) => prev.map((t) => (t.id === tp.id ? tp : t))),
+    onApprovalUpdated: (apr) => {
+      setters.setTopicApprovals((prev) => ({ ...prev, [apr.id]: apr }));
+      void refreshAllHostsInbox();
+    },
+  };
+}
+
+function fetchInitialTopicSnapshot(
+  tid: string,
+  cacheKey: string,
+  isAlive: () => boolean,
+  setters: TopicViewSetters,
+  saveTopicCache: (key: string, view: CachedTopicView) => void,
+) {
+  void Promise.all([
+    api.listMessages(tid, { compact: true, limit: MOBILE_PAGE_LIMIT }),
+    api.listApprovals({ topicId: tid, limit: 50 }).catch(() => ({ approvals: [] as Approval[] })),
+    api.listWorks({ topicId: tid, limit: 30 }).catch(() => ({ works: [] as Work[] })),
+  ])
+    .then(([res, aprRes, worksRes]) => {
+      if (!isAlive()) return;
+      const list = res.messages ?? [];
+      const aprMap: Record<string, Approval> = {};
+      for (const a of aprRes.approvals ?? []) aprMap[a.id] = a;
+      const nextActive = res.activeAgents ?? [];
+      const nextStates = res.activeAgentStates ?? {};
+      const nextQueue = res.queue ?? null;
+      const nextWorks = worksRes.works ?? [];
+      const nextHasMore = Boolean(res.hasMore);
+      const nextOldest = res.oldestSeq ?? list[0]?.seq ?? 0;
+      setters.setMessages(list);
+      setters.setMessagesTopicId(tid);
+      setters.setTopicApprovals(aprMap);
+      setters.setActiveAgents(nextActive);
+      setters.setActiveAgentStates(nextStates);
+      setters.setTopicQueue(nextQueue);
+      setters.setTopicWorks(nextWorks);
+      setters.setPageMeta({
+        hasMore: nextHasMore,
+        oldestSeq: nextOldest,
+        loadingOlder: false,
+        messagesLoading: false,
+      });
+      saveTopicCache(cacheKey, {
+        messages: list,
+        approvals: aprMap,
+        activeAgents: nextActive,
+        queue: nextQueue,
+        works: nextWorks,
+        hasMore: nextHasMore,
+        oldestSeq: nextOldest,
+      });
+      const lastSeq = list[list.length - 1]?.seq ?? 0;
+      if (lastSeq > 0) void api.markTopicRead(tid, lastSeq).catch(() => {});
+    })
+    .catch(() => {})
+    .finally(() => {
+      if (isAlive()) setters.setPageMeta((prev) => ({ ...prev, messagesLoading: false }));
+    });
+}
+
+function useTopicSessionSubscription({
+  activeTopicId,
   activeHostId,
   activeHostSessionReady,
-  topics,
-  setTopics,
+  topicCacheRef,
+  sessionEpochRef,
+  activeSessionKeyRef,
+  loadingOlderEpochRef,
+  setters,
+  saveTopicCache,
   refreshAllHostsInbox,
+}: {
+  activeTopicId: string | undefined;
+  activeHostId: string;
+  activeHostSessionReady: boolean;
+  topicCacheRef: React.MutableRefObject<Map<string, CachedTopicView>>;
+  sessionEpochRef: React.MutableRefObject<number>;
+  activeSessionKeyRef: React.MutableRefObject<string>;
+  loadingOlderEpochRef: React.MutableRefObject<number | null>;
+  setters: TopicViewSetters;
+  saveTopicCache: (cacheKey: string, view: CachedTopicView) => void;
+  refreshAllHostsInbox: () => Promise<void>;
+}) {
+  useEffect(() => {
+    const tid = activeTopicId;
+    const epoch = sessionEpochRef.current + 1;
+    sessionEpochRef.current = epoch;
+    loadingOlderEpochRef.current = null;
+    if (!tid || !activeHostId) {
+      activeSessionKeyRef.current = "";
+      restoreOrResetTopicView("", undefined, false, setters);
+      return;
+    }
+    const cacheKey = `${activeHostId}:${tid}`;
+    activeSessionKeyRef.current = cacheKey;
+    let cancelled = false;
+    const isAlive = () =>
+      !cancelled && sessionEpochRef.current === epoch && activeSessionKeyRef.current === cacheKey;
+
+    const cached = topicCacheRef.current.get(cacheKey);
+    restoreOrResetTopicView(tid, cached, activeHostSessionReady, setters);
+    if (!activeHostSessionReady) return;
+
+    setters.setPageMeta((prev) => ({ ...prev, messagesLoading: !cached }));
+    fetchInitialTopicSnapshot(tid, cacheKey, isAlive, setters, saveTopicCache);
+    const unsub = subscribeTopicEvents(
+      tid,
+      createTopicStreamHandlers(tid, isAlive, setters, refreshAllHostsInbox),
+    );
+    return () => {
+      cancelled = true;
+      sessionEpochRef.current += 1;
+      loadingOlderEpochRef.current = null;
+      unsub();
+    };
+  }, [
+    activeTopicId, activeHostId, activeHostSessionReady, topicCacheRef, sessionEpochRef,
+    activeSessionKeyRef, loadingOlderEpochRef, setters, saveTopicCache, refreshAllHostsInbox,
+  ]);
+}
+
+function useTopicSessionDerived(
+  topicWorks: Work[],
+  activeAgents: string[],
+  messages: Message[],
+  preferredAgentIds: string[] | undefined,
+) {
+  const worksById = useMemo(() => new Map(topicWorks.map((w) => [w.id, w])), [topicWorks]);
+  const effectiveActiveAgents = useMemo(() => {
+    const ids = new Set<string>(activeAgents);
+    for (const m of messages) {
+      if (m.status === "streaming" && m.agentId) ids.add(m.agentId);
+    }
+    return Array.from(ids);
+  }, [activeAgents, messages]);
+  const recentResponderId = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const m = messages[i];
+      if (m.channel !== "dm" && m.senderType === "agent" && m.agentId) return m.agentId;
+    }
+    return preferredAgentIds?.[0] ?? "";
+  }, [messages, preferredAgentIds]);
+  return { worksById, effectiveActiveAgents, recentResponderId };
+}
+
+function upsertTopicCache(
+  cache: Map<string, CachedTopicView>,
+  cacheKey: string,
+  view: CachedTopicView,
+) {
+  cache.delete(cacheKey);
+  cache.set(cacheKey, view);
+  if (cache.size > TOPIC_CACHE_MAX) {
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey) cache.delete(oldestKey);
+  }
+}
+
+interface UseLoadOlderMessagesOptions {
+  activeTopicId: string | undefined;
+  activeHostId: string;
+  pageMeta: PageMetaState;
+  sessionEpochRef: React.MutableRefObject<number>;
+  activeSessionKeyRef: React.MutableRefObject<string>;
+  loadingOlderEpochRef: React.MutableRefObject<number | null>;
+  topicApprovals: Record<string, Approval>;
+  activeAgents: string[];
+  topicQueue: TopicQueueSnapshot | null;
+  topicWorks: Work[];
+  setMessages: React.Dispatch<React.SetStateAction<Message[]>>;
+  setPageMeta: React.Dispatch<React.SetStateAction<PageMetaState>>;
+  saveTopicCache: (cacheKey: string, view: CachedTopicView) => void;
+  showToast: (msg: string) => void;
+  L: (zh: string, en: string) => string;
+  onCapturePrependAnchor: () => void;
+  onClearPrependAnchor: () => void;
+}
+
+function useLoadOlderTopicMessages({
+  activeTopicId,
+  activeHostId,
+  pageMeta,
+  sessionEpochRef,
+  activeSessionKeyRef,
+  loadingOlderEpochRef,
+  topicApprovals,
+  activeAgents,
+  topicQueue,
+  topicWorks,
+  setMessages,
+  setPageMeta,
+  saveTopicCache,
   showToast,
   L,
   onCapturePrependAnchor,
   onClearPrependAnchor,
-  onPinToBottomNext,
-  onResetScrollForTopic,
-  onCloseSheet,
-}: UseMobileTopicSessionOptions) {
+}: UseLoadOlderMessagesOptions) {
+  const handleLoadOlderMessages = useCallback(async () => {
+    const tid = activeTopicId;
+    const reqEpoch = sessionEpochRef.current;
+    const reqKey = tid && activeHostId ? `${activeHostId}:${tid}` : "";
+    if (
+      !tid || !activeHostId || !pageMeta.hasMore || pageMeta.loadingOlder ||
+      pageMeta.oldestSeq <= 0 || activeSessionKeyRef.current !== reqKey ||
+      loadingOlderEpochRef.current === reqEpoch
+    ) {
+      return;
+    }
+    const isStale = () =>
+      sessionEpochRef.current !== reqEpoch || activeSessionKeyRef.current !== reqKey;
+    loadingOlderEpochRef.current = reqEpoch;
+    setPageMeta((prev) => ({ ...prev, loadingOlder: true }));
+    try {
+      const res = await api.listMessages(tid, {
+        compact: true, limit: MOBILE_PAGE_LIMIT, beforeSeq: pageMeta.oldestSeq,
+      });
+      if (isStale()) return;
+      const older = res.messages ?? [];
+      const nextHasMore = Boolean(res.hasMore);
+      const nextOldest = res.oldestSeq ?? older[0]?.seq ?? pageMeta.oldestSeq;
+      onCapturePrependAnchor();
+      setMessages((prev) => {
+        if (isStale()) return prev;
+        const seen = new Set(prev.map((m) => m.id));
+        const merged = [...older.filter((m) => !seen.has(m.id)), ...prev];
+        saveTopicCache(reqKey, {
+          messages: merged, approvals: topicApprovals, activeAgents, queue: topicQueue,
+          works: topicWorks, hasMore: nextHasMore, oldestSeq: nextOldest,
+        });
+        return merged;
+      });
+      if (isStale()) return;
+      setPageMeta((prev) => ({ ...prev, hasMore: nextHasMore, oldestSeq: nextOldest }));
+    } catch {
+      if (isStale()) return;
+      onClearPrependAnchor();
+      showToast(L("加载更早消息失败", "Failed to load earlier messages"));
+    } finally {
+      if (loadingOlderEpochRef.current === reqEpoch) loadingOlderEpochRef.current = null;
+      if (!isStale()) setPageMeta((prev) => ({ ...prev, loadingOlder: false }));
+    }
+  }, [
+    activeTopicId, activeHostId, pageMeta.hasMore, pageMeta.loadingOlder, pageMeta.oldestSeq,
+    sessionEpochRef, activeSessionKeyRef, loadingOlderEpochRef, saveTopicCache, topicApprovals,
+    activeAgents, topicQueue, topicWorks, setMessages, setPageMeta, showToast, L,
+    onCapturePrependAnchor, onClearPrependAnchor,
+  ]);
+  return handleLoadOlderMessages;
+}
+
+export function useMobileTopicSession(opts: UseMobileTopicSessionOptions) {
+  const {
+    activeHostId, activeHostSessionReady, topics, setTopics, refreshAllHostsInbox,
+    showToast, L, onCapturePrependAnchor, onClearPrependAnchor, onPinToBottomNext,
+    onResetScrollForTopic, onCloseSheet,
+  } = opts;
   const [activeTopicId, setActiveTopicId] = useState("");
   const [messages, setMessages] = useState<Message[]>([]);
   const [messagesTopicId, setMessagesTopicId] = useState("");
@@ -77,21 +444,21 @@ export function useMobileTopicSession({
   const activeSessionKeyRef = useRef("");
   const loadingOlderEpochRef = useRef<number | null>(null);
 
-  const activeTopic: Topic | undefined = useMemo(
+  const setters = useMemo<TopicViewSetters>(
+    () => ({
+      setMessages, setMessagesTopicId, setTopicApprovals, setActiveAgents,
+      setActiveAgentStates, setTopicQueue, setTopicWorks, setPageMeta, setTopics,
+    }),
+    [setTopics],
+  );
+  const activeTopic = useMemo(
     () => topics.find((t) => t.id === activeTopicId) ?? topics[0],
     [topics, activeTopicId],
   );
-
-  const saveTopicCache = useCallback((cacheKey: string, view: CachedTopicView) => {
-    const m = topicCacheRef.current;
-    m.delete(cacheKey);
-    m.set(cacheKey, view);
-    if (m.size > TOPIC_CACHE_MAX) {
-      const oldestKey = m.keys().next().value;
-      if (oldestKey) m.delete(oldestKey);
-    }
-  }, []);
-
+  const saveTopicCache = useCallback(
+    (cacheKey: string, view: CachedTopicView) => upsertTopicCache(topicCacheRef.current, cacheKey, view),
+    [],
+  );
   const resetForEmptyHost = useCallback(() => {
     sessionEpochRef.current += 1;
     activeSessionKeyRef.current = "";
@@ -100,319 +467,125 @@ export function useMobileTopicSession({
     setActiveTopicId("");
     setPageMeta(EMPTY_PAGE_META);
   }, []);
-
   const ensureDefaultTopic = useCallback((tpList: Topic[]) => {
-    setActiveTopicId((prev) => {
-      if (prev && tpList.some((t) => t.id === prev)) return prev;
-      return tpList[0]?.id ?? "";
-    });
+    setActiveTopicId((prev) => (prev && tpList.some((t) => t.id === prev) ? prev : (tpList[0]?.id ?? "")));
   }, []);
 
-  useEffect(() => {
-    const tid = activeTopic?.id;
-    const epoch = sessionEpochRef.current + 1;
-    sessionEpochRef.current = epoch;
-    loadingOlderEpochRef.current = null;
-    if (!tid || !activeHostId) {
-      activeSessionKeyRef.current = "";
-      setMessages([]);
-      setMessagesTopicId("");
-      setActiveAgents([]);
-      setActiveAgentStates({});
-      setTopicQueue(null);
-      setTopicWorks([]);
-      setPageMeta(EMPTY_PAGE_META);
-      return;
-    }
-    const cacheKey = `${activeHostId}:${tid}`;
-    activeSessionKeyRef.current = cacheKey;
-    const isCurrentSession = () =>
-      sessionEpochRef.current === epoch && activeSessionKeyRef.current === cacheKey;
-    const cached = topicCacheRef.current.get(cacheKey);
-    if (cached) {
-      setMessages(cached.messages);
-      setMessagesTopicId(tid);
-      setTopicApprovals(cached.approvals);
-      setActiveAgents(cached.activeAgents);
-      setActiveAgentStates({});
-      setTopicQueue(cached.queue);
-      setTopicWorks(cached.works);
-      setPageMeta({
-        hasMore: cached.hasMore,
-        oldestSeq: cached.oldestSeq,
-        loadingOlder: false,
-        messagesLoading: false,
-      });
-    } else {
-      setMessages([]);
-      setMessagesTopicId("");
-      setActiveAgents([]);
-      setActiveAgentStates({});
-      setTopicQueue(null);
-      setTopicWorks([]);
-      setPageMeta({ ...EMPTY_PAGE_META, messagesLoading: activeHostSessionReady });
-    }
-    if (!activeHostSessionReady) return;
+  useTopicSessionSubscription({
+    activeTopicId: activeTopic?.id, activeHostId, activeHostSessionReady, topicCacheRef,
+    sessionEpochRef, activeSessionKeyRef, loadingOlderEpochRef, setters, saveTopicCache,
+    refreshAllHostsInbox,
+  });
 
-    let cancelled = false;
-    setPageMeta((prev) => ({ ...prev, messagesLoading: !cached }));
-    void Promise.all([
-      api.listMessages(tid, { compact: true, limit: MOBILE_PAGE_LIMIT }),
-      api.listApprovals({ topicId: tid, limit: 50 }).catch(() => ({ approvals: [] as Approval[] })),
-      api.listWorks({ topicId: tid, limit: 30 }).catch(() => ({ works: [] as Work[] })),
-    ])
-      .then(([res, aprRes, worksRes]) => {
-        if (cancelled || !isCurrentSession()) return;
-        const list = res.messages ?? [];
-        const aprMap: Record<string, Approval> = {};
-        for (const a of aprRes.approvals ?? []) aprMap[a.id] = a;
-        const nextActive = res.activeAgents ?? [];
-        const nextStates = res.activeAgentStates ?? {};
-        const nextQueue = res.queue ?? null;
-        const nextWorks = worksRes.works ?? [];
-        const nextHasMore = Boolean(res.hasMore);
-        const nextOldest = res.oldestSeq ?? list[0]?.seq ?? 0;
-        setMessages(list);
-        setMessagesTopicId(tid);
-        setTopicApprovals(aprMap);
-        setActiveAgents(nextActive);
-        setActiveAgentStates(nextStates);
-        setTopicQueue(nextQueue);
-        setTopicWorks(nextWorks);
-        setPageMeta({
-          hasMore: nextHasMore,
-          oldestSeq: nextOldest,
-          loadingOlder: false,
-          messagesLoading: false,
-        });
-        saveTopicCache(cacheKey, {
-          messages: list,
-          approvals: aprMap,
-          activeAgents: nextActive,
-          queue: nextQueue,
-          works: nextWorks,
-          hasMore: nextHasMore,
-          oldestSeq: nextOldest,
-        });
-        const lastSeq = list[list.length - 1]?.seq ?? 0;
-        if (lastSeq > 0) void api.markTopicRead(tid, lastSeq).catch(() => {});
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (!cancelled && isCurrentSession()) {
-          setPageMeta((prev) => ({ ...prev, messagesLoading: false }));
-        }
-      });
-
-    const unsub = subscribeTopicEvents(tid, {
-      onMessageCreated: (m) => {
-        setMessagesTopicId(tid);
-        setMessages((prev) => applyTopicStreamEvent(prev, { type: "message_created", message: m }));
-      },
-      onDelta: (d) => {
-        setMessages((prev) => applyTopicStreamEvent(prev, { type: "delta", delta: d }));
-        setActiveAgentStates((prev) =>
-          touchActiveAgentEvent(prev, d.agentId, d.timestamp, d.messageId),
-        );
-      },
-      onToolEvent: (ev) => {
-        setMessages((prev) => applyTopicStreamEvent(prev, { type: "tool_event", data: ev }));
-        setActiveAgentStates((prev) =>
-          touchActiveAgentEvent(prev, ev.agentId, ev.event.timestamp, ev.messageId),
-        );
-      },
-      onToolProgress: (ev) => {
-        setMessages((prev) => applyTopicStreamEvent(prev, { type: "tool_progress", data: ev }));
-        setActiveAgentStates((prev) =>
-          touchActiveAgentEvent(prev, ev.agentId, ev.timestamp, ev.messageId),
-        );
-      },
-      onMessageWorksUpdated: (d) => {
-        setMessages((prev) =>
-          applyTopicStreamEvent(prev, { type: "message_works_updated", data: d }),
-        );
-        void api
-          .listWorks({ topicId: tid, limit: 30 })
-          .then((r) => {
-            if (!cancelled && isCurrentSession()) setTopicWorks(r.works ?? []);
-          })
-          .catch(() => {});
-      },
-      onMessageUsageUpdated: (d) => {
-        setMessages((prev) =>
-          applyTopicStreamEvent(prev, { type: "message_usage_updated", data: d }),
-        );
-      },
-      onMessageDone: (m) => {
-        setMessages((prev) => applyTopicStreamEvent(prev, { type: "message_done", message: m }));
-        if (m.seq > 0) void api.markTopicRead(tid, m.seq).catch(() => {});
-      },
-      onMessageDeleted: ({ messageId }) => {
-        setMessages((prev) => prev.filter((m) => m.id !== messageId));
-      },
-      onAgentStatus: (st) => {
-        const { agentId, status } = st;
-        setActiveAgents((prev) => {
-          if (status === "working") return prev.includes(agentId) ? prev : [...prev, agentId];
-          return prev.filter((id) => id !== agentId);
-        });
-        setActiveAgentStates((prev) => {
-          if (status !== "working") {
-            if (!(agentId in prev)) return prev;
-            const next = { ...prev };
-            delete next[agentId];
-            return next;
-          }
-          const cur = prev[agentId];
-          return {
-            ...prev,
-            [agentId]: {
-              agentId,
-              messageId: st.messageId ?? cur?.messageId,
-              activity: cur?.activity,
-              startedAt: st.startedAt ?? cur?.startedAt,
-              lastEventAt: st.lastEventAt ?? cur?.lastEventAt,
-            },
-          };
-        });
-      },
-      onQueueUpdated: (nextQueue) => setTopicQueue(nextQueue),
-      onTopicUpdated: (tp) => setTopics((prev) => prev.map((t) => (t.id === tp.id ? tp : t))),
-      onApprovalUpdated: (apr) => {
-        setTopicApprovals((prev) => ({ ...prev, [apr.id]: apr }));
-        void refreshAllHostsInbox();
-      },
-    });
-
-    return () => {
-      cancelled = true;
-      sessionEpochRef.current += 1;
-      loadingOlderEpochRef.current = null;
-      unsub();
-    };
-  }, [activeTopic?.id, activeHostId, activeHostSessionReady, refreshAllHostsInbox, saveTopicCache, setTopics]);
-
-  const handleLoadOlderMessages = useCallback(async () => {
-    const tid = activeTopic?.id;
-    const reqEpoch = sessionEpochRef.current;
-    const reqKey = tid && activeHostId ? `${activeHostId}:${tid}` : "";
-    if (
-      !tid ||
-      !activeHostId ||
-      !pageMeta.hasMore ||
-      pageMeta.loadingOlder ||
-      pageMeta.oldestSeq <= 0 ||
-      activeSessionKeyRef.current !== reqKey ||
-      loadingOlderEpochRef.current === reqEpoch
-    ) {
-      return;
-    }
-    const isStale = () =>
-      sessionEpochRef.current !== reqEpoch || activeSessionKeyRef.current !== reqKey;
-    loadingOlderEpochRef.current = reqEpoch;
-    setPageMeta((prev) => ({ ...prev, loadingOlder: true }));
-    try {
-      const res = await api.listMessages(tid, {
-        compact: true,
-        limit: MOBILE_PAGE_LIMIT,
-        beforeSeq: pageMeta.oldestSeq,
-      });
-      if (isStale()) return;
-      const older = res.messages ?? [];
-      const nextHasMore = Boolean(res.hasMore);
-      const nextOldest = res.oldestSeq ?? older[0]?.seq ?? pageMeta.oldestSeq;
-      onCapturePrependAnchor();
-      setMessages((prev) => {
-        if (isStale()) return prev;
-        const seen = new Set(prev.map((m) => m.id));
-        const merged = [...older.filter((m) => !seen.has(m.id)), ...prev];
-        saveTopicCache(reqKey, {
-          messages: merged,
-          approvals: topicApprovals,
-          activeAgents,
-          queue: topicQueue,
-          works: topicWorks,
-          hasMore: nextHasMore,
-          oldestSeq: nextOldest,
-        });
-        return merged;
-      });
-      if (isStale()) return;
-      setPageMeta((prev) => ({
-        ...prev,
-        hasMore: nextHasMore,
-        oldestSeq: nextOldest,
-      }));
-    } catch {
-      if (isStale()) return;
-      onClearPrependAnchor();
-      showToast(L("加载更早消息失败", "Failed to load earlier messages"));
-    } finally {
-      if (loadingOlderEpochRef.current === reqEpoch) {
-        loadingOlderEpochRef.current = null;
-      }
-      if (!isStale()) {
-        setPageMeta((prev) => ({ ...prev, loadingOlder: false }));
-      }
-    }
-  }, [
-    activeTopic?.id,
-    activeHostId,
-    pageMeta.hasMore,
-    pageMeta.loadingOlder,
-    pageMeta.oldestSeq,
-    saveTopicCache,
-    topicApprovals,
-    activeAgents,
-    topicQueue,
-    topicWorks,
-    showToast,
-    L,
-    onCapturePrependAnchor,
-    onClearPrependAnchor,
-  ]);
+  const loadOlderMessages = useLoadOlderTopicMessages({
+    activeTopicId: activeTopic?.id, activeHostId, pageMeta, sessionEpochRef,
+    activeSessionKeyRef, loadingOlderEpochRef, topicApprovals, activeAgents, topicQueue,
+    topicWorks, setMessages, setPageMeta, saveTopicCache, showToast, L,
+    onCapturePrependAnchor, onClearPrependAnchor,
+  });
 
   const selectTopic = useCallback(
     (tid: string, targetHostId?: string) => {
       const nextHostId = targetHostId || activeHostId;
-      if (targetHostId && targetHostId !== activeHostId) {
-        relayClient.setActiveHost(targetHostId);
-      }
+      if (targetHostId && targetHostId !== activeHostId) relayClient.setActiveHost(targetHostId);
       if (tid !== activeTopicId || (targetHostId && targetHostId !== activeHostId)) {
         sessionEpochRef.current += 1;
         activeSessionKeyRef.current = nextHostId && tid ? `${nextHostId}:${tid}` : "";
         loadingOlderEpochRef.current = null;
         onResetScrollForTopic();
         const cached = nextHostId ? topicCacheRef.current.get(`${nextHostId}:${tid}`) : undefined;
-        if (cached) {
-          setMessages(cached.messages);
-          setMessagesTopicId(tid);
-          setTopicApprovals(cached.approvals);
-          setActiveAgents(cached.activeAgents);
-          setActiveAgentStates({});
-          setTopicQueue(cached.queue);
-          setTopicWorks(cached.works);
-          setPageMeta({
-            hasMore: cached.hasMore,
-            oldestSeq: cached.oldestSeq,
-            loadingOlder: false,
-            messagesLoading: false,
-          });
-        } else {
-          setMessages([]);
-          setMessagesTopicId("");
-          setActiveAgents([]);
-          setActiveAgentStates({});
-          setTopicQueue(null);
-          setTopicWorks([]);
-          setPageMeta({ ...EMPTY_PAGE_META, messagesLoading: true });
-        }
+        restoreOrResetTopicView(tid, cached, true, setters);
         setActiveTopicId(tid);
       }
       onCloseSheet();
     },
-    [activeHostId, activeTopicId, onResetScrollForTopic, onCloseSheet],
+    [activeHostId, activeTopicId, onResetScrollForTopic, onCloseSheet, setters],
   );
+
+  const actions = useMobileTopicActions({
+    activeTopic, setTopics, setMessages, setTopicQueue, setTopicApprovals,
+    refreshAllHostsInbox, showToast, L, onPinToBottomNext,
+  });
+  const derived = useTopicSessionDerived(topicWorks, activeAgents, messages, activeTopic?.preferredAgentIds);
+  const markTopicCreatedOpen = useCallback((tid: string) => {
+    setMessagesTopicId(tid);
+    setPageMeta((prev) => ({ ...prev, messagesLoading: false }));
+  }, []);
+
+  return {
+    activeTopic, activeTopicId, setActiveTopicId, messages, messagesTopicId, activeAgentStates,
+    topicQueue, setTopicQueue, topicApprovals, setTopicApprovals, ...derived,
+    hasMoreMessages: pageMeta.hasMore, loadingOlder: pageMeta.loadingOlder,
+    messagesLoading: pageMeta.messagesLoading, resetForEmptyHost, ensureDefaultTopic,
+    markTopicCreatedOpen, handleLoadOlderMessages: loadOlderMessages, selectTopic, ...actions,
+  };
+}
+
+interface UseMobileTopicActionsOptions {
+  activeTopic: Topic | undefined;
+  setTopics: React.Dispatch<React.SetStateAction<Topic[]>>;
+  setMessages: React.Dispatch<React.SetStateAction<Message[]>>;
+  setTopicQueue: React.Dispatch<React.SetStateAction<TopicQueueSnapshot | null>>;
+  setTopicApprovals: React.Dispatch<React.SetStateAction<Record<string, Approval>>>;
+  refreshAllHostsInbox: () => Promise<void>;
+  showToast: (msg: string) => void;
+  L: (zh: string, en: string) => string;
+  onPinToBottomNext: () => void;
+}
+
+function useTopicResolutionActions({
+  activeTopic,
+  setMessages,
+  setTopicApprovals,
+  refreshAllHostsInbox,
+  showToast,
+  L,
+}: Pick<
+  UseMobileTopicActionsOptions,
+  "activeTopic" | "setMessages" | "setTopicApprovals" | "refreshAllHostsInbox" | "showToast" | "L"
+>) {
+  const handleResolveApproval = useCallback(
+    async (
+      approvalId: string,
+      body: { decision: "approve" | "reject" | "choose"; option?: string; reason?: string },
+    ) => {
+      const updated = await api.resolveApproval(approvalId, {
+        ...body,
+        decidedBy: L("手机端", "Mobile"),
+      });
+      setTopicApprovals((prev) => ({ ...prev, [updated.id]: updated }));
+      showToast(L("已回执", "Submitted"));
+      void refreshAllHostsInbox();
+    },
+    [refreshAllHostsInbox, showToast, L, setTopicApprovals],
+  );
+
+  const handleResolveDecision = useCallback(
+    async (msgId: string, option: string) => {
+      if (!activeTopic) return;
+      try {
+        const updated = await api.resolveDecision(
+          activeTopic.id,
+          msgId,
+          option,
+          L("手机端", "Mobile"),
+        );
+        setMessages((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
+        showToast(L(`已拍板：${option}`, `Decided: ${option}`));
+      } catch (e) {
+        showToast(e instanceof Error ? e.message : L("拍板失败", "Decision failed"));
+      }
+    },
+    [activeTopic, showToast, L, setMessages],
+  );
+
+  return { handleResolveApproval, handleResolveDecision };
+}
+
+function useMobileTopicActions(opts: UseMobileTopicActionsOptions) {
+  const {
+    activeTopic, setTopics, setTopicQueue, refreshAllHostsInbox, showToast, L, onPinToBottomNext,
+  } = opts;
 
   const handleSendMessage = useCallback(
     async (content: string, attachmentIds: string[], delivery?: DeliveryMode) => {
@@ -425,7 +598,7 @@ export function useMobileTopicSession({
       if (res.queue) setTopicQueue(res.queue);
       return { queued: Boolean(res.queued) };
     },
-    [activeTopic, L, onPinToBottomNext],
+    [activeTopic, L, onPinToBottomNext, setTopicQueue],
   );
 
   const handleCancelTopic = useCallback(
@@ -439,7 +612,7 @@ export function useMobileTopicSession({
         showToast(e instanceof Error ? e.message : L("停止失败", "Failed to stop"));
       }
     },
-    [activeTopic, showToast, L],
+    [activeTopic, showToast, L, setTopicQueue],
   );
 
   const handleDismissStatus = useCallback(async () => {
@@ -469,95 +642,13 @@ export function useMobileTopicSession({
     [activeTopic, setTopics, showToast, L],
   );
 
-  const handleResolveApproval = useCallback(
-    async (
-      approvalId: string,
-      body: { decision: "approve" | "reject" | "choose"; option?: string; reason?: string },
-    ) => {
-      const updated = await api.resolveApproval(approvalId, {
-        ...body,
-        decidedBy: L("手机端", "Mobile"),
-      });
-      setTopicApprovals((prev) => ({ ...prev, [updated.id]: updated }));
-      showToast(L("已回执", "Submitted"));
-      void refreshAllHostsInbox();
-    },
-    [refreshAllHostsInbox, showToast, L],
-  );
-
-  const handleResolveDecision = useCallback(
-    async (msgId: string, option: string) => {
-      if (!activeTopic) return;
-      try {
-        const updated = await api.resolveDecision(
-          activeTopic.id,
-          msgId,
-          option,
-          L("手机端", "Mobile"),
-        );
-        setMessages((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
-        showToast(L(`已拍板：${option}`, `Decided: ${option}`));
-      } catch (e) {
-        showToast(e instanceof Error ? e.message : L("拍板失败", "Decision failed"));
-      }
-    },
-    [activeTopic, showToast, L],
-  );
-
-  const worksById = useMemo(() => {
-    const map = new Map<string, Work>();
-    for (const w of topicWorks) map.set(w.id, w);
-    return map;
-  }, [topicWorks]);
-
-  const effectiveActiveAgents = useMemo(() => {
-    const ids = new Set<string>(activeAgents);
-    for (const m of messages) {
-      if (m.status === "streaming" && m.agentId) ids.add(m.agentId);
-    }
-    return Array.from(ids);
-  }, [activeAgents, messages]);
-
-  const recentResponderId = useMemo(() => {
-    for (let i = messages.length - 1; i >= 0; i -= 1) {
-      const m = messages[i];
-      if (m.channel !== "dm" && m.senderType === "agent" && m.agentId) return m.agentId;
-    }
-    return activeTopic?.preferredAgentIds?.[0] ?? "";
-  }, [messages, activeTopic?.preferredAgentIds]);
-
-  const markTopicCreatedOpen = useCallback((tid: string) => {
-    setMessagesTopicId(tid);
-    setPageMeta((prev) => ({ ...prev, messagesLoading: false }));
-  }, []);
+  const resolutionActions = useTopicResolutionActions(opts);
 
   return {
-    activeTopic,
-    activeTopicId,
-    setActiveTopicId,
-    messages,
-    messagesTopicId,
-    activeAgentStates,
-    topicQueue,
-    setTopicQueue,
-    topicApprovals,
-    setTopicApprovals,
-    worksById,
-    effectiveActiveAgents,
-    recentResponderId,
-    hasMoreMessages: pageMeta.hasMore,
-    loadingOlder: pageMeta.loadingOlder,
-    messagesLoading: pageMeta.messagesLoading,
-    resetForEmptyHost,
-    ensureDefaultTopic,
-    markTopicCreatedOpen,
-    handleLoadOlderMessages,
-    selectTopic,
     handleSendMessage,
     handleCancelTopic,
     handleDismissStatus,
     handleChangeAgentEfforts,
-    handleResolveApproval,
-    handleResolveDecision,
+    ...resolutionActions,
   };
 }

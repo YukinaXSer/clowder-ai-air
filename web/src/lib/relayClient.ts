@@ -2,250 +2,46 @@
 // Multiplexes encrypted HTTP & SSE tunnels across paired Clowder daemons over the blind relay hub.
 
 import {
-  BrowserSessionCipher,
-  b64StdDecode,
-  b64StdEncode,
   b64uDecode,
-  b64uEncode,
-  buildHandshakeInitTranscript,
-  buildHandshakeRespTranscript,
-  computePairProof,
   deletePairedHost,
   formatFingerprint,
-  generateEphemeralECDH,
   loadOrCreateClientIdentity,
   loadPairedHosts,
   parsePairingInput,
   savePairedHost,
-  signRawECDSA,
-  verifyRawECDSA,
   type ClientIdentity,
   type PairedHost,
 } from "./relayCrypto.ts";
 import { tr } from "./i18n.ts";
+import {
+  ACTIVE_HOST_STORAGE_KEY,
+  buildHandshakeInitBundle,
+  decodeTunneledHttpResponse,
+  encodeTunnelRequestPayload,
+  formatRelayHandshakeError,
+  parseSSEChunks,
+  randomId,
+  toPairedHostRecord,
+  toRelayClientWSURL,
+  verifyHandshakeRespAndDerive,
+  type HandshakeResp,
+  type LiveSession,
+  type PendingHandshake,
+  type RelayClientSnapshot,
+  type RelayHostState,
+  type TunnelFrame,
+  type TunneledResponse,
+  type WireEnvelope,
+} from "./relayClientHelpers.ts";
 
-export interface RelayHostState extends PairedHost {
-  online: boolean;
-  statusKnown: boolean;
-  sessionReady: boolean;
-  lastError?: string;
-  daemonVersion?: string;
-}
-
-export interface RelayClientSnapshot {
-  remoteMode: boolean;
-  hosts: RelayHostState[];
-  activeHostId: string;
-  relayConnected: boolean;
-  relayState: "idle" | "connecting" | "connected" | "reconnecting";
-}
-
-interface WireEnvelope {
-  op: string;
-  deviceId?: string;
-  sessionId?: string;
-  deviceIds?: string[];
-  deviceName?: string;
-  online?: boolean;
-  payload?: unknown;
-  seq?: number;
-  ct?: string;
-  error?: string;
-}
-
-interface HandshakeResp {
-  deviceId: string;
-  deviceName: string;
-  daemonVersion?: string;
-  daemonEphPub: string;
-  daemonNonce: string;
-  paired?: boolean;
-  sig: string;
-}
-
-interface TunnelFrame {
-  t: "http_req" | "http_res" | "sse_open" | "sse_chunk" | "sse_close" | "ping" | "pong";
-  id?: string;
-  method?: string;
-  path?: string;
-  status?: number;
-  headers?: Record<string, string>;
-  bodyB64?: string;
-  bodyEnc?: string;
-  chunk?: string;
-  error?: string;
-}
-
-interface PendingHTTP {
-  resolve: (res: TunneledResponse) => void;
-  reject: (err: Error) => void;
-  timer: ReturnType<typeof setTimeout>;
-}
-
-interface ActiveSSE {
-  id: string;
-  path: string;
-  buffer: string;
-  onEvent: (eventName: string, data: string) => void;
-  onClose?: () => void;
-}
-
-export interface TunneledResponse {
-  ok: boolean;
-  status: number;
-  statusText: string;
-  headers: Record<string, string>;
-  bytes: Uint8Array;
-  text: () => string;
-  json: <T = unknown>() => T;
-}
-
-interface LiveSession {
-  deviceId: string;
-  sessionId: string;
-  cipher: BrowserSessionCipher;
-  pendingHttp: Map<string, PendingHTTP>;
-  sseStreams: Map<string, ActiveSSE>;
-}
-
-interface PendingHandshake {
-  deviceId: string;
-  sessionId: string;
-  clientEphPriv: CryptoKey;
-  clientEphPubB64: string;
-  clientNonceB64: string;
-  daemonSignPub: Uint8Array;
-  resolve: (sess: LiveSession, resp: HandshakeResp) => void;
-  reject: (err: Error) => void;
-  timer: ReturnType<typeof setTimeout>;
-}
-
-const ACTIVE_HOST_STORAGE_KEY = "clowder.relay.activeHostId";
-const td = new TextDecoder();
-const te = new TextEncoder();
-const SUPPORTS_GZIP_STREAM = typeof DecompressionStream !== "undefined";
-
-async function gunzipBytes(compressed: Uint8Array): Promise<Uint8Array> {
-  const ds = new DecompressionStream("gzip");
-  const writer = ds.writable.getWriter();
-  void writer.write(compressed as BufferSource).then(() => writer.close());
-  const chunks: Uint8Array[] = [];
-  const reader = ds.readable.getReader();
-  let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    chunks.push(value);
-    total += value.byteLength;
-  }
-  const out = new Uint8Array(total);
-  let offset = 0;
-  for (const c of chunks) {
-    out.set(c, offset);
-    offset += c.byteLength;
-  }
-  return out;
-}
-
-function randomId(prefix: string): string {
-  const b = new Uint8Array(8);
-  crypto.getRandomValues(b);
-  return `${prefix}-${b64uEncode(b)}`;
-}
-
-export interface PhoneNameNavigatorLike {
-  userAgent?: string;
-  userAgentData?: {
-    platform?: string;
-    mobile?: boolean;
-    getHighEntropyValues?: (hints: string[]) => Promise<{ model?: string }>;
-  };
-}
-
-const IGNORED_ANDROID_UA_TOKENS = new Set(["k", "wv", "mobile", "tablet", "u", "linux", "android"]);
-
-function cleanAndroidModelCandidate(raw: string): string {
-  const cleaned = raw.replace(/\s*Build\/.*$/i, "").trim();
-  if (!cleaned || cleaned.length <= 1) return "";
-  if (IGNORED_ANDROID_UA_TOKENS.has(cleaned.toLowerCase())) return "";
-  if (/^[a-z]{2}(?:-[a-z]{2}|-[A-Z]{2}|-Hans|-Hant)$/.test(cleaned)) return "";
-  return cleaned;
-}
-
-export function guessPhoneNameFromUA(ua: string, highEntropyModel?: string): string {
-  const modelHint = cleanAndroidModelCandidate(highEntropyModel || "");
-  if (/iPhone/i.test(ua)) return "iPhone Safari";
-  if (/iPad/i.test(ua)) return "iPad";
-  if (/Android/i.test(ua)) {
-    if (modelHint) return modelHint;
-    const m = ua.match(/Android [^;)]*;\s*([^)]+)\)/i);
-    if (m && m[1]) {
-      for (const part of m[1].split(";")) {
-        const candidate = cleanAndroidModelCandidate(part);
-        if (candidate) return candidate;
-      }
-    }
-    return tr("Android 手机", "Android phone");
-  }
-  if (modelHint) return modelHint;
-  return tr("远程浏览器", "Remote browser");
-}
-
-export async function resolvePhoneName(nav?: PhoneNameNavigatorLike): Promise<string> {
-  const source =
-    nav ?? (typeof navigator !== "undefined" ? (navigator as PhoneNameNavigatorLike) : undefined);
-  if (!source) return tr("手机浏览器", "Mobile browser");
-  const ua = source.userAgent || "";
-  let modelHint = "";
-  if (typeof source.userAgentData?.getHighEntropyValues === "function") {
-    try {
-      const hints = await source.userAgentData.getHighEntropyValues(["model"]);
-      if (typeof hints?.model === "string") {
-        modelHint = hints.model;
-      }
-    } catch {
-      // Ignore client-hints permission/browser errors and fall back to UA parsing.
-    }
-  }
-  return guessPhoneNameFromUA(ua, modelHint);
-}
-
-function toRelayClientWSURL(relayHttpBase: string, token?: string): string {
-  const u = new URL(relayHttpBase);
-  u.protocol = u.protocol === "https:" ? "wss:" : "ws:";
-  u.pathname = `${u.pathname.replace(/\/+$/, "")}/relay/client`;
-  if (token) {
-    u.searchParams.set("token", token);
-  }
-  return u.toString();
-}
-
-function parseSSEChunks(
-  stream: ActiveSSE,
-  chunk: string,
-): void {
-  stream.buffer += chunk.replace(/\r\n/g, "\n");
-  let sep = stream.buffer.indexOf("\n\n");
-  while (sep >= 0) {
-    const block = stream.buffer.slice(0, sep);
-    stream.buffer = stream.buffer.slice(sep + 2);
-    let eventName = "message";
-    const dataLines: string[] = [];
-    for (const line of block.split("\n")) {
-      if (!line || line.startsWith(":")) continue;
-      const colon = line.indexOf(":");
-      const field = colon >= 0 ? line.slice(0, colon) : line;
-      let val = colon >= 0 ? line.slice(colon + 1) : "";
-      if (val.startsWith(" ")) val = val.slice(1);
-      if (field === "event") eventName = val || "message";
-      else if (field === "data") dataLines.push(val);
-    }
-    if (dataLines.length > 0 || eventName !== "message") {
-      stream.onEvent(eventName, dataLines.join("\n"));
-    }
-    sep = stream.buffer.indexOf("\n\n");
-  }
-}
+export {
+  guessPhoneNameFromUA,
+  resolvePhoneName,
+  type PhoneNameNavigatorLike,
+  type RelayClientSnapshot,
+  type RelayHostState,
+  type TunneledResponse,
+} from "./relayClientHelpers.ts";
 
 class RelayClientManager {
   private remoteMode = false;
@@ -707,30 +503,11 @@ class RelayClientManager {
     if (!this.identity) {
       this.identity = await loadOrCreateClientIdentity();
     }
-    const sessionId = randomId("s");
-    const eph = await generateEphemeralECDH();
-    const nonce = new Uint8Array(16);
-    crypto.getRandomValues(nonce);
-    const nonceB64 = b64uEncode(nonce);
-
-    const t1 = buildHandshakeInitTranscript(
+    const { sessionId, ephPriv, ephPubB64, nonceB64, payload } = await buildHandshakeInitBundle(
+      this.identity,
       host.deviceId,
-      this.identity.clientId,
-      eph.publicRawB64,
-      nonceB64,
+      pairSecret,
     );
-    const sig = await signRawECDSA(this.identity.privateKey, t1);
-    const payload: Record<string, string> = {
-      clientId: this.identity.clientId,
-      clientSignPub: this.identity.signPubB64,
-      clientEphPub: eph.publicRawB64,
-      clientNonce: nonceB64,
-      clientName: await resolvePhoneName(),
-      sig: b64uEncode(sig),
-    };
-    if (pairSecret && pairSecret.length > 0) {
-      payload.pairProof = b64uEncode(await computePairProof(pairSecret, t1));
-    }
 
     return new Promise<LiveSession>((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -741,8 +518,8 @@ class RelayClientManager {
       this.handshakes.set(sessionId, {
         deviceId: host.deviceId,
         sessionId,
-        clientEphPriv: eph.privateKey,
-        clientEphPubB64: eph.publicRawB64,
+        clientEphPriv: ephPriv,
+        clientEphPubB64: ephPubB64,
         clientNonceB64: nonceB64,
         daemonSignPub: b64uDecode(host.signPubB64),
         resolve: (sess, resp) => {
@@ -753,16 +530,7 @@ class RelayClientManager {
           host.sessionReady = true;
           host.lastError = undefined;
           host.lastConnectedAt = new Date().toISOString();
-          void savePairedHost({
-            deviceId: host.deviceId,
-            deviceName: host.deviceName,
-            relayUrl: host.relayUrl,
-            token: host.token,
-            signPubB64: host.signPubB64,
-            fingerprint: host.fingerprint,
-            pairedAt: host.pairedAt,
-            lastConnectedAt: host.lastConnectedAt,
-          });
+          void savePairedHost(toPairedHostRecord(host));
           this.emit();
           resolve(sess);
         },
@@ -833,6 +601,50 @@ class RelayClientManager {
     }
   }
 
+  private async handleHandshakeResp(sessionId: string, resp: HandshakeResp): Promise<void> {
+    const hs = this.handshakes.get(sessionId);
+    if (!hs) return;
+    this.handshakes.delete(sessionId);
+    clearTimeout(hs.timer);
+    try {
+      if (!this.identity) throw new Error("missing client identity");
+      hs.resolve(await verifyHandshakeRespAndDerive(this.identity, hs, resp), resp);
+    } catch (err) {
+      hs.reject(err instanceof Error ? err : new Error(String(err)));
+    }
+  }
+
+  private async handleTunnelFrame(sess: LiveSession, seq: number, ct: string): Promise<void> {
+    let tf: TunnelFrame;
+    try {
+      tf = await sess.cipher.openJson<TunnelFrame>(seq, ct);
+    } catch {
+      this.dropSession(sess.deviceId, "decryption_failed");
+      this.emit();
+      return;
+    }
+    if (tf.t === "pong" && tf.id) {
+      const p = this.pendingPings.get(tf.id);
+      if (p) { this.pendingPings.delete(tf.id); p.resolve(); }
+    } else if (tf.t === "http_res" && tf.id) {
+      const pending = sess.pendingHttp.get(tf.id);
+      if (!pending) return;
+      sess.pendingHttp.delete(tf.id);
+      clearTimeout(pending.timer);
+      try {
+        pending.resolve(await decodeTunneledHttpResponse(tf));
+      } catch (err) {
+        pending.reject(err instanceof Error ? err : new Error(String(err)));
+      }
+    } else if (tf.t === "sse_chunk" && tf.id && typeof tf.chunk === "string") {
+      const stream = sess.sseStreams.get(tf.id);
+      if (stream) parseSSEChunks(stream, tf.chunk);
+    } else if (tf.t === "sse_close" && tf.id) {
+      const stream = sess.sseStreams.get(tf.id);
+      if (stream) { sess.sseStreams.delete(tf.id); stream.onClose?.(); }
+    }
+  }
+
   private async handleEnvelope(env: WireEnvelope): Promise<void> {
     if (env.op === "device_status" && env.deviceId) {
       const h = this.hosts.get(env.deviceId);
@@ -841,139 +653,33 @@ class RelayClientManager {
         h.online = Boolean(env.online);
         h.statusKnown = true;
         if (env.deviceName) h.deviceName = env.deviceName;
-        if (!h.online) {
-          this.dropSession(h.deviceId, "device_offline");
-        } else if (!wasReady && h.deviceId === this.activeHostId) {
-          void this.ensureSession(h.deviceId).catch(() => {});
-        }
+        if (!h.online) this.dropSession(h.deviceId, "device_offline");
+        else if (!wasReady && h.deviceId === this.activeHostId) void this.ensureSession(h.deviceId).catch(() => {});
         this.emit();
       }
       return;
     }
-
     if (env.op === "hs_resp" && env.sessionId) {
-      const hs = this.handshakes.get(env.sessionId);
-      if (!hs) return;
-      this.handshakes.delete(env.sessionId);
-      clearTimeout(hs.timer);
-      try {
-        const resp = env.payload as HandshakeResp;
-        if (!this.identity) throw new Error("missing client identity");
-        const t2 = buildHandshakeRespTranscript(
-          hs.deviceId,
-          this.identity.clientId,
-          hs.clientEphPubB64,
-          hs.clientNonceB64,
-          resp.daemonEphPub,
-          resp.daemonNonce,
-        );
-        const ok = await verifyRawECDSA(hs.daemonSignPub, t2, b64uDecode(resp.sig));
-        if (!ok) {
-          throw new Error(
-            tr(
-              "设备公钥签名校验失败（疑似中间人攻击，已中止连接）",
-              "Host public key signature verification failed (possible MITM attack — connection aborted)",
-            ),
-          );
-        }
-        const cipher = await BrowserSessionCipher.derive(
-          hs.sessionId,
-          hs.clientEphPriv,
-          b64uDecode(resp.daemonEphPub),
-          t2,
-        );
-        const sess: LiveSession = {
-          deviceId: hs.deviceId,
-          sessionId: hs.sessionId,
-          cipher,
-          pendingHttp: new Map(),
-          sseStreams: new Map(),
-        };
-        hs.resolve(sess, resp);
-      } catch (err) {
-        hs.reject(err instanceof Error ? err : new Error(String(err)));
-      }
+      await this.handleHandshakeResp(env.sessionId, env.payload as HandshakeResp);
       return;
     }
-
     if (env.op === "error" && env.sessionId) {
       const hs = this.handshakes.get(env.sessionId);
       if (hs) {
         this.handshakes.delete(env.sessionId);
         clearTimeout(hs.timer);
-        const msg =
-          env.error === "device_offline"
-            ? tr("目标电脑当前离线", "Target computer is currently offline")
-            : env.error === "client not paired"
-              ? tr("配对已失效，请重新扫码配对", "Pairing expired — please scan QR code again")
-              : env.error || tr("连接失败", "Connection failed");
-        hs.reject(new Error(msg));
+        hs.reject(new Error(formatRelayHandshakeError(env.error)));
       }
       return;
     }
-
     if (env.op === "session_close" && env.sessionId) {
       const sess = this.sessionById.get(env.sessionId);
-      if (sess) {
-        this.dropSession(sess.deviceId, env.error || "session_closed");
-        this.emit();
-      }
+      if (sess) { this.dropSession(sess.deviceId, env.error || "session_closed"); this.emit(); }
       return;
     }
-
     if (env.op === "frame" && env.sessionId && typeof env.seq === "number" && env.ct) {
       const sess = this.sessionById.get(env.sessionId);
-      if (!sess) return;
-      let tf: TunnelFrame;
-      try {
-        tf = await sess.cipher.openJson<TunnelFrame>(env.seq, env.ct);
-      } catch {
-        this.dropSession(sess.deviceId, "decryption_failed");
-        this.emit();
-        return;
-      }
-      if (tf.t === "pong" && tf.id) {
-        const p = this.pendingPings.get(tf.id);
-        if (p) {
-          this.pendingPings.delete(tf.id);
-          p.resolve();
-        }
-      } else if (tf.t === "http_res" && tf.id) {
-        const pending = sess.pendingHttp.get(tf.id);
-        if (!pending) return;
-        sess.pendingHttp.delete(tf.id);
-        clearTimeout(pending.timer);
-        let bytes = tf.bodyB64 ? b64StdDecode(tf.bodyB64) : new Uint8Array(0);
-        if (tf.bodyEnc === "gzip" && bytes.byteLength > 0) {
-          try {
-            bytes = await gunzipBytes(bytes);
-          } catch {
-            pending.reject(new Error(tr("响应解压失败", "Failed to decompress response")));
-            return;
-          }
-        }
-        const status = tf.status ?? 200;
-        pending.resolve({
-          ok: status >= 200 && status < 300,
-          status,
-          statusText: status >= 200 && status < 300 ? "OK" : "Error",
-          headers: tf.headers ?? {},
-          bytes,
-          text: () => td.decode(bytes),
-          json: <T = unknown>() => JSON.parse(td.decode(bytes)) as T,
-        });
-      } else if (tf.t === "sse_chunk" && tf.id && typeof tf.chunk === "string") {
-        const stream = sess.sseStreams.get(tf.id);
-        if (stream) {
-          parseSSEChunks(stream, tf.chunk);
-        }
-      } else if (tf.t === "sse_close" && tf.id) {
-        const stream = sess.sseStreams.get(tf.id);
-        if (stream) {
-          sess.sseStreams.delete(tf.id);
-          stream.onClose?.();
-        }
-      }
+      if (sess) await this.handleTunnelFrame(sess, env.seq, env.ct);
     }
   }
 
@@ -1000,42 +706,7 @@ class RelayClientManager {
   ): Promise<TunneledResponse> {
     const sess = await this.ensureSession(deviceId);
     const reqId = randomId("r");
-    const method = (init?.method ?? "GET").toUpperCase();
-    const headers: Record<string, string> = {};
-    if (SUPPORTS_GZIP_STREAM) {
-      headers["X-Clowder-Accept-Gzip"] = "1";
-    }
-    if (init?.headers) {
-      if (init.headers instanceof Headers) {
-        init.headers.forEach((v, k) => {
-          headers[k] = v;
-        });
-      } else if (Array.isArray(init.headers)) {
-        for (const [k, v] of init.headers) headers[k] = v;
-      } else {
-        Object.assign(headers, init.headers);
-      }
-    }
-
-    let bodyB64: string | undefined;
-    if (init?.body != null) {
-      if (typeof init.body === "string") {
-        bodyB64 = b64StdEncode(te.encode(init.body));
-      } else if (init.body instanceof Uint8Array) {
-        bodyB64 = b64StdEncode(init.body);
-      } else if (init.body instanceof ArrayBuffer) {
-        bodyB64 = b64StdEncode(new Uint8Array(init.body));
-      } else if (typeof Blob !== "undefined" && init.body instanceof Blob) {
-        bodyB64 = b64StdEncode(new Uint8Array(await init.body.arrayBuffer()));
-      } else if (typeof FormData !== "undefined" && init.body instanceof FormData) {
-        // Encode multipart FormData via synthetic Response for full attachment upload compatibility!
-        const res = new Response(init.body);
-        const ct = res.headers.get("Content-Type");
-        if (ct) headers["Content-Type"] = ct;
-        bodyB64 = b64StdEncode(new Uint8Array(await res.arrayBuffer()));
-      }
-    }
-
+    const { method, headers, bodyB64 } = await encodeTunnelRequestPayload(init);
     const timeoutMs = init?.timeoutMs && init.timeoutMs > 0 ? init.timeoutMs : 25000;
 
     return new Promise<TunneledResponse>((resolve, reject) => {

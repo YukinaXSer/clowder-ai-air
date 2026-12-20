@@ -118,94 +118,23 @@ const TAB_TITLE_KEYS: Record<SettingsTab, StaticMessageKey> = {
   feedback: "settings.tab.feedback",
 };
 
-export function SettingsModal({
-  onMigrationStarted,
-  agents,
-  projects = [],
-  companion = null,
-  themePref,
-  uiStyle,
-  localePref,
-  resolvedLocale,
-  newTopicButtonPosition,
-  replyFoldMode,
-  onRetryBadge,
-  notificationPrefs,
-  onOpenTrend,
-  initialProvider,
-  initialTab = "general",
-  initialPluginId,
-  initialMemberId,
-  initialFocusMemberAdd = false,
-  harnessesRefreshTick = 0,
-  onChangeTheme,
-  onChangeUIStyle,
-  onChangeLocale,
-  onChangeNewTopicButtonPosition,
-  onChangeReplyFoldMode,
-  onChangeNotificationPrefs,
-  onAgentsChanged,
-  onHarnessesLoaded,
-  onRequestHarnessLogin,
-  onOrganizeCompanion,
-  onEnableCompanionAutoOrganize,
-  onOpenCompanionSettings,
-  onRegisterProject,
-  onOpenWorks,
-  onFeedbackOpenTopic,
-  onFeedbackCreateAnalysisTopic,
-  onClose,
-}: SettingsModalProps) {
-  const { presets } = useUIStyle();
-  const { t, L } = useI18n();
-  const styleCopy = getStyleCopy(uiStyle, resolvedLocale);
+interface UIStyleErrorState {
+  message: string;
+  retryStyle?: UIStyle;
+  retryLocale?: LocalePref;
+}
 
-  const [tab, setTab] = useState<SettingsTab>(initialTab);
-  const [switchingStyle, setSwitchingStyle] = useState(false);
-  const [uiStyleError, setUIStyleError] = useState<{
-    message: string;
-    retryStyle?: UIStyle;
-    retryLocale?: LocalePref;
-  } | null>(null);
+function useSettingsModalData(
+  harnessesRefreshTick: number,
+  onHarnessesLoaded?: (harnesses: DetectedHarness[]) => void,
+) {
   const [harnesses, setHarnesses] = useState<DetectedHarness[]>(
     () => getCached<DetectedHarness[]>(VIEW_CACHE_KEYS.harnesses) ?? [],
   );
   const [accountsSnap, setAccountsSnap] = useState<AccountsSnapshot | null>(
     () => getCached<AccountsSnapshot>(VIEW_CACHE_KEYS.accounts) ?? null,
   );
-  const [cliFocusAdapter, setCliFocusAdapter] = useState<string>();
-  const [accountsFocusAdapter, setAccountsFocusAdapter] = useState<string>("");
   const [scanning, setScanning] = useState(false);
-
-  const mountedRef = useRef(true);
-  const memberAddRef = useRef<HTMLButtonElement>(null);
-  const onAgentsChangedRef = useRef(onAgentsChanged);
-  onAgentsChangedRef.current = onAgentsChanged;
-
-  const cliUpdateView = useSyncExternalStore(
-    subscribeCLIUpdateState,
-    getCLIUpdateState,
-    getCLIUpdateState,
-  );
-  const cliUpdatableCount = getCLIUpdateBadgeCount(cliUpdateView);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    if (uiStyleError?.retryStyle && uiStyle === uiStyleError.retryStyle) setUIStyleError(null);
-    if (uiStyleError?.retryLocale && localePref === uiStyleError.retryLocale) setUIStyleError(null);
-  }, [uiStyle, localePref, uiStyleError]);
-
-  useEffect(() => {
-    if (initialTab === "members" && initialFocusMemberAdd) {
-      memberAddRef.current?.focus();
-    }
-  }, [initialTab, initialFocusMemberAdd]);
 
   const loadAccountsSnap = useCallback(async (force = false) => {
     try {
@@ -256,53 +185,32 @@ export function SettingsModal({
     }
   }, [harnessesRefreshTick, loadHarnesses, loadAccountsSnap]);
 
-  const members = useMembersDraft({
-    agents,
-    harnesses,
-    presets,
-    uiStyle,
-    initialMemberId,
-    onAgentsChanged,
-    loadHarnesses,
-    L,
-  });
+  return { harnesses, accountsSnap, scanning, loadHarnesses };
+}
 
-  const handleCloseModal = useCallback(() => {
-    members.flushPendingMemberSave();
-    onClose();
-  }, [members, onClose]);
-
-  const handleSelectTab = useCallback(
-    (nextTab: SettingsTab, focusAdapter?: string) => {
-      if (nextTab === "cli") {
-        setCliFocusAdapter(focusAdapter);
-      } else if (focusAdapter !== undefined) {
-        setAccountsFocusAdapter(focusAdapter);
-      } else if (nextTab === "accounts") {
-        setAccountsFocusAdapter("");
-      }
-      if (nextTab === tab) return;
-      members.flushPendingMemberSave();
-      members.setOpenPop("none");
-      setTab(nextTab);
-    },
-    [members, tab],
-  );
+function useSettingsStyleSwitch(params: {
+  uiStyle: UIStyle;
+  localePref: LocalePref;
+  onChangeUIStyle: (style: UIStyle) => Promise<void> | void;
+  onChangeLocale: (locale: LocalePref) => Promise<void> | void;
+  members: ReturnType<typeof useMembersDraft>;
+}) {
+  const { uiStyle, localePref, onChangeUIStyle, onChangeLocale, members } = params;
+  const [switchingStyle, setSwitchingStyle] = useState(false);
+  const [uiStyleError, setUIStyleError] = useState<UIStyleErrorState | null>(null);
+  const mountedRef = useRef(true);
 
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented) return;
-      if (e.key === "Escape") {
-        if (members.openPop !== "none") {
-          members.setOpenPop("none");
-          return;
-        }
-        handleCloseModal();
-      }
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [handleCloseModal, members]);
+  }, []);
+
+  useEffect(() => {
+    if (uiStyleError?.retryStyle && uiStyle === uiStyleError.retryStyle) setUIStyleError(null);
+    if (uiStyleError?.retryLocale && localePref === uiStyleError.retryLocale) setUIStyleError(null);
+  }, [uiStyle, localePref, uiStyleError]);
 
   const handleSelectUIStyle = async (next: UIStyle) => {
     if (switchingStyle) return;
@@ -348,163 +256,371 @@ export function SettingsModal({
     }
   };
 
+  return { switchingStyle, uiStyleError, setUIStyleError, handleSelectUIStyle, handleSelectLocale };
+}
+
+function SettingsNav({
+  tab,
+  uiStyle,
+  membersNavLabel,
+  cliUpdatableCount,
+  onSelectTab,
+}: {
+  tab: SettingsTab;
+  uiStyle: UIStyle;
+  membersNavLabel: string;
+  cliUpdatableCount: number;
+  onSelectTab: (nextTab: SettingsTab) => void;
+}) {
+  const { t } = useI18n();
+  const items = [
+    ["general", <Settings size={15} />, t("settings.tab.general")],
+    ["members", uiStyle === "catcafe" ? <Cat size={15} /> : <Users size={15} />, membersNavLabel],
+    ["accounts", <KeyRound size={15} />, t("settings.tab.accounts")],
+    ["cli", <Terminal size={15} />, t("settings.tab.cli")],
+    ["plugins", <Puzzle size={15} />, t("settings.tab.plugins")],
+    ["events", <Webhook size={15} />, t("settings.tab.events")],
+    ["devices", <Smartphone size={15} />, t("settings.tab.devices")],
+    ["storage", <HardDrive size={15} />, t("settings.tab.storage")],
+    ["feedback", <Send size={15} />, t("settings.tab.feedback")],
+  ] as const;
+
+  return (
+    <nav className="settings-nav" aria-label={t("settings.title")}>
+      <div className="settings-nav-title">{t("settings.title")}</div>
+      {items.map(([id, icon, label]) => (
+        <button
+          key={id}
+          type="button"
+          className={`settings-nav-item${tab === id ? " is-active" : ""}`}
+          onClick={() => onSelectTab(id)}
+        >
+          {icon}
+          <span>{label}</span>
+          {id === "cli" && cliUpdatableCount > 0 && (
+            <span className="settings-nav-badge" aria-label={`${cliUpdatableCount}`}>
+              {cliUpdatableCount}
+            </span>
+          )}
+        </button>
+      ))}
+    </nav>
+  );
+}
+
+interface SettingsTabContentProps {
+  tab: SettingsTab;
+  props: SettingsModalProps;
+  styleCopy: ReturnType<typeof getStyleCopy>;
+  presets: ReturnType<typeof useUIStyle>["presets"];
+  members: ReturnType<typeof useMembersDraft>;
+  harnesses: DetectedHarness[];
+  accountsSnap: AccountsSnapshot | null;
+  scanning: boolean;
+  cliFocusAdapter?: string;
+  accountsFocusAdapter: string;
+  switchingStyle: boolean;
+  uiStyleError: UIStyleErrorState | null;
+  memberAddRef: React.RefObject<HTMLButtonElement | null>;
+  onAgentsChangedRef: React.RefObject<SettingsModalProps["onAgentsChanged"]>;
+  loadHarnesses: (refresh?: boolean) => Promise<boolean>;
+  handleCloseModal: () => void;
+  handleSelectTab: (nextTab: SettingsTab, focusAdapter?: string) => void;
+  handleSelectUIStyle: (next: UIStyle) => Promise<void>;
+  handleSelectLocale: (next: LocalePref) => Promise<void>;
+  onDismissUIStyleError: () => void;
+}
+
+function SettingsFramedTabContent(c: SettingsTabContentProps) {
+  const { t } = useI18n();
+  const { tab, props, styleCopy, presets, members, harnesses, accountsSnap, scanning } = c;
+  const companion = props.companion ?? null;
+  return (
+    <>
+      <SettingsHeader
+        title={tab === "members" ? styleCopy.membersTitle : t(TAB_TITLE_KEYS[tab])}
+        onClose={c.handleCloseModal}
+      />
+
+      {tab === "members" ? (
+        <MembersPane
+          members={members}
+          agents={props.agents}
+          companion={companion}
+          harnesses={harnesses}
+          accountsSnap={accountsSnap}
+          presets={presets}
+          uiStyle={props.uiStyle}
+          resolvedLocale={props.resolvedLocale}
+          initialMemberId={props.initialMemberId}
+          scanning={scanning}
+          memberAddRef={c.memberAddRef}
+          emptyMembersLabel={styleCopy.emptyMembersLabel}
+          addMemberLabel={styleCopy.addMemberLabel}
+          memberProfileTabLabel={styleCopy.memberProfileTabLabel}
+          loadHarnesses={c.loadHarnesses}
+          onAgentsChanged={() => c.onAgentsChangedRef.current()}
+          onSelectTab={c.handleSelectTab}
+          onRequestHarnessLogin={props.onRequestHarnessLogin}
+          onOrganizeCompanion={props.onOrganizeCompanion}
+          onEnableCompanionAutoOrganize={props.onEnableCompanionAutoOrganize}
+          onOpenCompanionSettings={props.onOpenCompanionSettings}
+        />
+      ) : tab === "feedback" ? (
+        <FeedbackView
+          agents={props.agents}
+          onOpenTopic={props.onFeedbackOpenTopic}
+          onOpenMemberSettings={() => c.handleSelectTab("members")}
+          onCreateAnalysisTopic={props.onFeedbackCreateAnalysisTopic}
+        />
+      ) : (
+        <GeneralSettingsTab
+          migrationAgents={props.agents}
+          onMigrationStarted={props.onMigrationStarted}
+          onOpenMigrationTopic={props.onFeedbackOpenTopic}
+          onConfigureMembers={() => c.handleSelectTab("members")}
+          themePref={props.themePref}
+          uiStyle={props.uiStyle}
+          localePref={props.localePref}
+          resolvedLocale={props.resolvedLocale}
+          newTopicButtonPosition={props.newTopicButtonPosition}
+          replyFoldMode={props.replyFoldMode}
+          switchingStyle={c.switchingStyle}
+          uiStyleError={c.uiStyleError}
+          onRetryBadge={props.onRetryBadge}
+          notificationPrefs={props.notificationPrefs}
+          onChangeTheme={props.onChangeTheme}
+          onSelectUIStyle={c.handleSelectUIStyle}
+          onSelectLocale={c.handleSelectLocale}
+          onChangeNewTopicButtonPosition={props.onChangeNewTopicButtonPosition}
+          onChangeReplyFoldMode={props.onChangeReplyFoldMode}
+          onDismissUIStyleError={c.onDismissUIStyleError}
+          onChangeNotificationPrefs={props.onChangeNotificationPrefs}
+        />
+      )}
+    </>
+  );
+}
+
+function SettingsTabContent(c: SettingsTabContentProps) {
+  const { tab, props, cliFocusAdapter, accountsFocusAdapter, onAgentsChangedRef, loadHarnesses, handleCloseModal, handleSelectTab } = c;
+  const projects = props.projects ?? [];
+
+  if (tab === "storage") {
+    return (
+      <StorageSettingsTab
+        agents={props.agents}
+        onRegisterProject={props.onRegisterProject}
+        onClose={handleCloseModal}
+        onWorks={props.onOpenWorks}
+        onPlugins={() => handleSelectTab("plugins")}
+        onTopic={props.onFeedbackOpenTopic}
+      />
+    );
+  }
+  if (tab === "devices") return <DevicesSettingsTab onClose={handleCloseModal} />;
+  if (tab === "events") {
+    return <IngressSettingsTab agents={props.agents} projects={projects} onClose={handleCloseModal} />;
+  }
+  if (tab === "plugins") {
+    return (
+      <PluginsSettingsTab
+        initialPluginId={props.initialPluginId}
+        onClose={handleCloseModal}
+        onChanged={() => void loadHarnesses(true)}
+      />
+    );
+  }
+  if (tab === "cli") {
+    return (
+      <CLIToolsSettingsTab
+        focusAdapter={cliFocusAdapter}
+        agents={props.agents}
+        onClose={handleCloseModal}
+        onUpgraded={() => void loadHarnesses(true)}
+      />
+    );
+  }
+  if (tab === "accounts") {
+    return (
+      <AccountsSettingsTab
+        onOpenTrend={props.onOpenTrend}
+        onOpenCLITools={(id) => handleSelectTab("cli", id)}
+        agents={props.agents}
+        initialProvider={accountsFocusAdapter ? undefined : props.initialProvider}
+        initialAdapter={accountsFocusAdapter || undefined}
+        onClose={handleCloseModal}
+        onAccountsChanged={() => {
+          void loadHarnesses(true);
+          void onAgentsChangedRef.current();
+        }}
+      />
+    );
+  }
+
+  return <SettingsFramedTabContent {...c} />;
+}
+
+function useSettingsModalNavigation({
+  initialTab,
+  members,
+  onClose,
+}: {
+  initialTab: SettingsTab;
+  members: ReturnType<typeof useMembersDraft>;
+  onClose: () => void;
+}) {
+  const [tab, setTab] = useState<SettingsTab>(initialTab);
+  const [cliFocusAdapter, setCliFocusAdapter] = useState<string>();
+  const [accountsFocusAdapter, setAccountsFocusAdapter] = useState<string>("");
+  const { flushPendingMemberSave, openPop, setOpenPop } = members;
+
+  const handleCloseModal = useCallback(() => {
+    flushPendingMemberSave();
+    onClose();
+  }, [flushPendingMemberSave, onClose]);
+
+  const handleSelectTab = useCallback(
+    (nextTab: SettingsTab, focusAdapter?: string) => {
+      if (nextTab === "cli") {
+        setCliFocusAdapter(focusAdapter);
+      } else if (focusAdapter !== undefined) {
+        setAccountsFocusAdapter(focusAdapter);
+      } else if (nextTab === "accounts") {
+        setAccountsFocusAdapter("");
+      }
+      if (nextTab === tab) return;
+      flushPendingMemberSave();
+      setOpenPop("none");
+      setTab(nextTab);
+    },
+    [flushPendingMemberSave, setOpenPop, tab],
+  );
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
+      if (e.key === "Escape") {
+        if (openPop !== "none") {
+          setOpenPop("none");
+          return;
+        }
+        handleCloseModal();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [handleCloseModal, openPop, setOpenPop]);
+
+  return {
+    tab,
+    cliFocusAdapter,
+    accountsFocusAdapter,
+    handleCloseModal,
+    handleSelectTab,
+  };
+}
+
+function useSettingsModalController(props: SettingsModalProps) {
+  const {
+    agents, uiStyle, localePref, resolvedLocale, initialTab = "general",
+    initialMemberId, initialFocusMemberAdd = false, harnessesRefreshTick = 0,
+    onChangeUIStyle, onChangeLocale, onAgentsChanged, onHarnessesLoaded, onClose,
+  } = props;
+  const { presets } = useUIStyle();
+  const { L } = useI18n();
+  const styleCopy = getStyleCopy(uiStyle, resolvedLocale);
+
+  const memberAddRef = useRef<HTMLButtonElement>(null);
+  const onAgentsChangedRef = useRef(onAgentsChanged);
+  onAgentsChangedRef.current = onAgentsChanged;
+
+  const cliUpdateView = useSyncExternalStore(
+    subscribeCLIUpdateState, getCLIUpdateState, getCLIUpdateState,
+  );
+  const cliUpdatableCount = getCLIUpdateBadgeCount(cliUpdateView);
+
+  const { harnesses, accountsSnap, scanning, loadHarnesses } = useSettingsModalData(
+    harnessesRefreshTick, onHarnessesLoaded,
+  );
+
+  useEffect(() => {
+    if (initialTab === "members" && initialFocusMemberAdd) {
+      memberAddRef.current?.focus();
+    }
+  }, [initialTab, initialFocusMemberAdd]);
+
+  const members = useMembersDraft({
+    agents, harnesses, presets, uiStyle, initialMemberId, onAgentsChanged, loadHarnesses, L,
+  });
+
+  const styleSwitch = useSettingsStyleSwitch({
+    uiStyle, localePref, onChangeUIStyle, onChangeLocale, members,
+  });
+
+  const nav = useSettingsModalNavigation({ initialTab, members, onClose });
+
+  return {
+    presets, styleCopy, memberAddRef, onAgentsChangedRef, cliUpdatableCount,
+    harnesses, accountsSnap, scanning, loadHarnesses, members, styleSwitch, nav,
+  };
+}
+
+export function SettingsModal(props: SettingsModalProps) {
+  const { t } = useI18n();
+  const c = useSettingsModalController(props);
+
   return (
     <div
       className="settings-backdrop"
       onClick={() => {
-        if (members.openPop !== "none") {
-          members.setOpenPop("none");
+        if (c.members.openPop !== "none") {
+          c.members.setOpenPop("none");
           return;
         }
-        handleCloseModal();
+        c.nav.handleCloseModal();
       }}
     >
       <div
-        className={`settings-modal${tab === "feedback" ? " is-feedback" : ""}`}
+        className={`settings-modal${c.nav.tab === "feedback" ? " is-feedback" : ""}`}
         onClick={(e) => {
           e.stopPropagation();
-          if (members.openPop !== "none") members.setOpenPop("none");
+          if (c.members.openPop !== "none") c.members.setOpenPop("none");
         }}
         role="dialog"
         aria-label={t("settings.title")}
       >
-        <nav className="settings-nav" aria-label={t("settings.title")}>
-          <div className="settings-nav-title">{t("settings.title")}</div>
-          {(
-            [
-              ["general", <Settings size={15} />, t("settings.tab.general")],
-              ["members", uiStyle === "catcafe" ? <Cat size={15} /> : <Users size={15} />, styleCopy.membersNavLabel],
-              ["accounts", <KeyRound size={15} />, t("settings.tab.accounts")],
-              ["cli", <Terminal size={15} />, t("settings.tab.cli")],
-              ["plugins", <Puzzle size={15} />, t("settings.tab.plugins")],
-              ["events", <Webhook size={15} />, t("settings.tab.events")],
-              ["devices", <Smartphone size={15} />, t("settings.tab.devices")],
-              ["storage", <HardDrive size={15} />, t("settings.tab.storage")],
-              ["feedback", <Send size={15} />, t("settings.tab.feedback")],
-            ] as const
-          ).map(([id, icon, label]) => (
-            <button
-              key={id}
-              type="button"
-              className={`settings-nav-item${tab === id ? " is-active" : ""}`}
-              onClick={() => handleSelectTab(id)}
-            >
-              {icon}
-              <span>{label}</span>
-              {id === "cli" && cliUpdatableCount > 0 && (
-                <span className="settings-nav-badge" aria-label={`${cliUpdatableCount}`}>
-                  {cliUpdatableCount}
-                </span>
-              )}
-            </button>
-          ))}
-        </nav>
+        <SettingsNav
+          tab={c.nav.tab}
+          uiStyle={props.uiStyle}
+          membersNavLabel={c.styleCopy.membersNavLabel}
+          cliUpdatableCount={c.cliUpdatableCount}
+          onSelectTab={c.nav.handleSelectTab}
+        />
 
         <section className="settings-content">
-          {tab === "storage" ? (
-            <StorageSettingsTab
-              agents={agents}
-              onRegisterProject={onRegisterProject}
-              onClose={handleCloseModal}
-              onWorks={onOpenWorks}
-              onPlugins={() => handleSelectTab("plugins")}
-              onTopic={onFeedbackOpenTopic}
-            />
-          ) : tab === "devices" ? (
-            <DevicesSettingsTab onClose={handleCloseModal} />
-          ) : tab === "events" ? (
-            <IngressSettingsTab agents={agents} projects={projects} onClose={handleCloseModal} />
-          ) : tab === "plugins" ? (
-            <PluginsSettingsTab
-              initialPluginId={initialPluginId}
-              onClose={handleCloseModal}
-              onChanged={() => void loadHarnesses(true)}
-            />
-          ) : tab === "cli" ? (
-            <CLIToolsSettingsTab
-              focusAdapter={cliFocusAdapter}
-              agents={agents}
-              onClose={handleCloseModal}
-              onUpgraded={() => void loadHarnesses(true)}
-            />
-          ) : tab === "accounts" ? (
-            <AccountsSettingsTab
-              onOpenTrend={onOpenTrend}
-              onOpenCLITools={(id) => handleSelectTab("cli", id)}
-              agents={agents}
-              initialProvider={accountsFocusAdapter ? undefined : initialProvider}
-              initialAdapter={accountsFocusAdapter || undefined}
-              onClose={handleCloseModal}
-              onAccountsChanged={() => {
-                void loadHarnesses(true);
-                void onAgentsChangedRef.current();
-              }}
-            />
-          ) : (
-            <>
-              <SettingsHeader
-                title={tab === "members" ? styleCopy.membersTitle : t(TAB_TITLE_KEYS[tab])}
-                onClose={handleCloseModal}
-              />
-
-              {tab === "members" ? (
-                <MembersPane
-                  members={members}
-                  agents={agents}
-                  companion={companion}
-                  harnesses={harnesses}
-                  accountsSnap={accountsSnap}
-                  presets={presets}
-                  uiStyle={uiStyle}
-                  resolvedLocale={resolvedLocale}
-                  initialMemberId={initialMemberId}
-                  scanning={scanning}
-                  memberAddRef={memberAddRef}
-                  emptyMembersLabel={styleCopy.emptyMembersLabel}
-                  addMemberLabel={styleCopy.addMemberLabel}
-                  memberProfileTabLabel={styleCopy.memberProfileTabLabel}
-                  loadHarnesses={loadHarnesses}
-                  onAgentsChanged={() => onAgentsChangedRef.current()}
-                  onSelectTab={handleSelectTab}
-                  onRequestHarnessLogin={onRequestHarnessLogin}
-                  onOrganizeCompanion={onOrganizeCompanion}
-                  onEnableCompanionAutoOrganize={onEnableCompanionAutoOrganize}
-                  onOpenCompanionSettings={onOpenCompanionSettings}
-                />
-              ) : tab === "feedback" ? (
-                <FeedbackView
-                  agents={agents}
-                  onOpenTopic={onFeedbackOpenTopic}
-                  onOpenMemberSettings={() => handleSelectTab("members")}
-                  onCreateAnalysisTopic={onFeedbackCreateAnalysisTopic}
-                />
-              ) : (
-                <GeneralSettingsTab
-                  migrationAgents={agents}
-                  onMigrationStarted={onMigrationStarted}
-                  onOpenMigrationTopic={onFeedbackOpenTopic}
-                  onConfigureMembers={() => handleSelectTab("members")}
-                  themePref={themePref}
-                  uiStyle={uiStyle}
-                  localePref={localePref}
-                  resolvedLocale={resolvedLocale}
-                  newTopicButtonPosition={newTopicButtonPosition}
-                  replyFoldMode={replyFoldMode}
-                  switchingStyle={switchingStyle}
-                  uiStyleError={uiStyleError}
-                  onRetryBadge={onRetryBadge}
-                  notificationPrefs={notificationPrefs}
-                  onChangeTheme={onChangeTheme}
-                  onSelectUIStyle={handleSelectUIStyle}
-                  onSelectLocale={handleSelectLocale}
-                  onChangeNewTopicButtonPosition={onChangeNewTopicButtonPosition}
-                  onChangeReplyFoldMode={onChangeReplyFoldMode}
-                  onDismissUIStyleError={() => setUIStyleError(null)}
-                  onChangeNotificationPrefs={onChangeNotificationPrefs}
-                />
-              )}
-            </>
-          )}
+          <SettingsTabContent
+            tab={c.nav.tab}
+            props={props}
+            styleCopy={c.styleCopy}
+            presets={c.presets}
+            members={c.members}
+            harnesses={c.harnesses}
+            accountsSnap={c.accountsSnap}
+            scanning={c.scanning}
+            cliFocusAdapter={c.nav.cliFocusAdapter}
+            accountsFocusAdapter={c.nav.accountsFocusAdapter}
+            switchingStyle={c.styleSwitch.switchingStyle}
+            uiStyleError={c.styleSwitch.uiStyleError}
+            memberAddRef={c.memberAddRef}
+            onAgentsChangedRef={c.onAgentsChangedRef}
+            loadHarnesses={c.loadHarnesses}
+            handleCloseModal={c.nav.handleCloseModal}
+            handleSelectTab={c.nav.handleSelectTab}
+            handleSelectUIStyle={c.styleSwitch.handleSelectUIStyle}
+            handleSelectLocale={c.styleSwitch.handleSelectLocale}
+            onDismissUIStyleError={() => c.styleSwitch.setUIStyleError(null)}
+          />
         </section>
       </div>
     </div>

@@ -1,56 +1,54 @@
 import {
-  ArrowLeftRight,
   Check,
   ChevronRight,
-  Clock,
-  Compass,
   Copy,
-  CornerDownRight,
-  CornerUpLeft,
-  Download,
-  ExternalLink,
-  FileText,
   GitBranch,
   Info,
-  LogIn,
   MessageSquare,
   Users,
-  Webhook,
 } from "lucide-react";
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { api, STATUS_META, type ActiveAgentState, type Agent, type Approval, type Attachment, type Message, type Topic, type Work, type WorkCardRef } from "../lib/api";
-import { formatLocaleTag, tr, useI18n } from "../lib/i18n";
-import { openWebLink } from "../lib/openRouter";
+import { memo, useLayoutEffect, useRef, useState } from "react";
+import type {
+  ActiveAgentState,
+  Agent,
+  Approval,
+  Message,
+  Topic,
+  Work,
+  WorkCardRef,
+} from "../lib/api";
 import { resolveAgentLastEventMs } from "../lib/agentSilence";
-import { useAgentSilenceHint } from "../lib/useAgentSilenceHint";
-import { WorkingIndicator, WaitingDots } from "./WorkingIndicator";
-import {
-  copyImageUrlToClipboard,
-  getAttachmentCopyText,
-  getUserPrimaryCopyMode,
-  rememberCopiedUserMessage,
-  writeTextToClipboard,
-} from "../lib/messageCopy";
+import { useI18n } from "../lib/i18n";
+import { DEFAULT_REPLY_FOLD_MODE, type ReplyFoldMode } from "../lib/messageFold";
 import { buildMessageTimeline } from "../lib/messageTimeline";
 import type { EffortTier } from "../lib/topicEffort";
+import { useAgentSilenceHint } from "../lib/useAgentSilenceHint";
 import {
   AVATAR_SIZE,
   AgentAvatar,
-  getHarnessInfo,
   resolveFormattedAgentRuntime,
   resolveMessageRuntime,
 } from "./AgentAvatar";
+import {
+  AgentMessageAttachmentsAndErrors,
+  AgentMessageHeader,
+  AgentMessageReplyAndNotes,
+  AgentTimelineBlocks,
+  EventMessageRow,
+  ScheduleMessageRow,
+  SystemMessageRow,
+} from "./ChatTimelineAgentParts";
 import "./ChatTimelineRow.css";
-import { useFileActions } from "./FileContextMenu";
+import {
+  formatTime,
+  resolveReplyRefInfo,
+  summarizeDMPreview,
+  UserMessageRow,
+} from "./ChatTimelineRowParts";
 import type { HarnessLoginRequest } from "./HarnessLoginModal";
-import { InlineApprovalCard } from "./InlineApprovalCard";
-import { MessageWorkCard, type OpenWork } from "./MessageWorkCard";
-import { ProcessSteps } from "./ProcessSteps";
-import { DEFAULT_REPLY_FOLD_MODE, isSettled, type ReplyFoldMode } from "../lib/messageFold";
-import { CollapsibleMessageBody } from "./CollapsibleMessageBody";
-import { HandoffNotice } from "./HandoffNotice";
 import { MarkdownContent } from "./markdown/MarkdownContent";
-import { isRichSystemMessageContent, RichSystemNotice } from "./RichSystemNotice";
+import type { OpenWork } from "./MessageWorkCard";
+import { WaitingDots } from "./WorkingIndicator";
 
 export type TimelineItem =
   | { kind: "message"; message: Message; workRefs?: WorkCardRef[] }
@@ -68,39 +66,6 @@ function isAuthErrorText(text: string): boolean {
     lower.includes("auth token is invalid") ||
     lower.includes("unauthorized")
   );
-}
-
-function formatTime(iso: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "";
-  return d.toLocaleTimeString(formatLocaleTag(), { hour: "2-digit", minute: "2-digit" });
-}
-
-function summarizeDMPreview(text: string): string {
-  const first = text.replace(/\s+/g, " ").trim();
-  if (first.length <= 36) return first;
-  return `${first.slice(0, 36)}…`;
-}
-
-function summarizeReplySnippet(m: Message): string {
-  const compact = m.content.replace(/\s+/g, " ").trim();
-  if (compact) {
-    if (compact.length <= 44) return compact;
-    return `${compact.slice(0, 44)}…`;
-  }
-  const atts = m.attachments ?? [];
-  if (atts.length > 0) {
-    const names = atts.map((a) => a.name).join(tr("、", ", "));
-    const label = tr(`[附件: ${names}]`, `[Attachments: ${names}]`);
-    return label.length <= 44 ? label : `${label.slice(0, 44)}…`;
-  }
-  return "";
-}
-
-function formatAttSize(n: number): string {
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 interface TimelineDmGroupRowProps {
@@ -126,65 +91,156 @@ function areDmMessagesEqual(a: readonly Message[], b: readonly Message[]): boole
   return true;
 }
 
-export const TimelineDmGroupRow = memo(
-  function TimelineDmGroupRow({
-    groupId,
-    messages,
-    topicId,
-    agents,
-    agentMap,
-    works,
-    highlightedDmId,
-    onOpenFile,
-    onOpenWork,
-    onFillComposer,
-    onSelectTopic,
-  }: TimelineDmGroupRowProps) {
-    const { L } = useI18n();
-    const pairNames: string[] = [];
-    const seenIds = new Set<string>();
-    const peerTopicLabels: string[] = [];
-    const seenPeerTopics = new Set<string>();
-    for (const dm of messages) {
-      for (const id of [dm.agentId, dm.recipientAgentId]) {
-        if (id && !seenIds.has(id)) {
-          seenIds.add(id);
-          pairNames.push(agentMap.get(id)?.displayName ?? id);
-        }
-      }
-      if (dm.peerTopicId && !seenPeerTopics.has(dm.peerTopicId)) {
-        seenPeerTopics.add(dm.peerTopicId);
-        peerTopicLabels.push(dm.peerTopicTitle || dm.peerTopicId);
+function resolveDmGroupSummary(
+  messages: Message[],
+  agentMap: Map<string, Agent>,
+  L: (zh: string, en: string) => string,
+) {
+  const pairNames: string[] = [];
+  const seenIds = new Set<string>();
+  const peerTopicLabels: string[] = [];
+  const seenPeerTopics = new Set<string>();
+  for (const dm of messages) {
+    for (const id of [dm.agentId, dm.recipientAgentId]) {
+      if (id && !seenIds.has(id)) {
+        seenIds.add(id);
+        pairNames.push(agentMap.get(id)?.displayName ?? id);
       }
     }
-    const streaming = messages.some((dm) => dm.status === "streaming");
-    const lastDM = messages[messages.length - 1];
-    const preview = lastDM?.content ? summarizeDMPreview(lastDM.content) : "";
-    const hasCrossTopic = peerTopicLabels.length > 0;
-    const isFriendGroup = messages.some(
-      (dm) => dm.peerTopicId?.startsWith("friend:") || dm.eventMeta?.eventType === "friend_message",
-    );
-    const foldTitle = isFriendGroup
+    if (dm.peerTopicId && !seenPeerTopics.has(dm.peerTopicId)) {
+      seenPeerTopics.add(dm.peerTopicId);
+      peerTopicLabels.push(dm.peerTopicTitle || dm.peerTopicId);
+    }
+  }
+  const streaming = messages.some((dm) => dm.status === "streaming");
+  const lastDM = messages[messages.length - 1];
+  const preview = lastDM?.content ? summarizeDMPreview(lastDM.content) : "";
+  const hasCrossTopic = peerTopicLabels.length > 0;
+  const isFriendGroup = messages.some(
+    (dm) => dm.peerTopicId?.startsWith("friend:") || dm.eventMeta?.eventType === "friend_message",
+  );
+  const foldTitle = isFriendGroup
+    ? peerTopicLabels.length === 1
+      ? L(
+          `猫猫好友串门 · ${peerTopicLabels[0]} · ${messages.length} 条`,
+          `Cat Friend · ${peerTopicLabels[0]} · ${messages.length}`,
+        )
+      : L(`猫猫好友串门 · ${messages.length} 条`, `Cat Friends · ${messages.length}`)
+    : hasCrossTopic
       ? peerTopicLabels.length === 1
         ? L(
-            `猫猫好友串门 · ${peerTopicLabels[0]} · ${messages.length} 条`,
-            `Cat Friend · ${peerTopicLabels[0]} · ${messages.length}`,
+            `跨话题私聊 · ${peerTopicLabels[0]} · ${messages.length} 条`,
+            `Cross-topic DM · ${peerTopicLabels[0]} · ${messages.length}`,
           )
-        : L(`猫猫好友串门 · ${messages.length} 条`, `Cat Friends · ${messages.length}`)
-      : hasCrossTopic
-        ? peerTopicLabels.length === 1
-          ? L(
-              `跨话题私聊 · ${peerTopicLabels[0]} · ${messages.length} 条`,
-              `Cross-topic DM · ${peerTopicLabels[0]} · ${messages.length}`,
-            )
-          : L(`跨话题私聊了 ${messages.length} 条`, `${messages.length} cross-topic DMs`)
-        : L(
-            `${pairNames.length > 0 ? pairNames.join(" ↔ ") : "同伴"} 私聊了 ${messages.length} 条`,
-            `${pairNames.length > 0 ? pairNames.join(" ↔ ") : "Peers"} · ${messages.length} DMs`,
-          );
+        : L(`跨话题私聊了 ${messages.length} 条`, `${messages.length} cross-topic DMs`)
+      : L(
+          `${pairNames.length > 0 ? pairNames.join(" ↔ ") : "同伴"} 私聊了 ${messages.length} 条`,
+          `${pairNames.length > 0 ? pairNames.join(" ↔ ") : "Peers"} · ${messages.length} DMs`,
+        );
+  return { streaming, preview, isFriendGroup, foldTitle };
+}
+
+function TimelineDmItem({
+  dm,
+  topicId,
+  agents,
+  agentMap,
+  works,
+  highlightedDmId,
+  onOpenFile,
+  onOpenWork,
+  onFillComposer,
+  onSelectTopic,
+}: {
+  dm: Message;
+  topicId: string;
+  agents: Agent[];
+  agentMap: Map<string, Agent>;
+  works?: readonly Work[];
+  highlightedDmId: string | null;
+  onOpenFile: (fileRef: string) => void;
+  onOpenWork?: OpenWork;
+  onFillComposer: (text: string) => void;
+  onSelectTopic?: (topicId: string) => void;
+}) {
+  const { L } = useI18n();
+  const fromName =
+    (dm.agentId ? agentMap.get(dm.agentId)?.displayName : undefined) ??
+    dm.senderName ??
+    dm.agentId ??
+    L("成员", "Member");
+  const toName = dm.recipientAgentId
+    ? agentMap.get(dm.recipientAgentId)?.displayName ?? dm.recipientAgentId
+    : "";
+  const peerLabel = dm.peerTopicTitle || dm.peerTopicId || "";
+  const isFriendDM = dm.peerTopicId?.startsWith("friend:") || dm.eventMeta?.eventType === "friend_message";
+  const peerChip =
+    dm.peerTopicId && peerLabel ? (
+      onSelectTopic && !isFriendDM ? (
+        <button
+          type="button"
+          className="dm-peer-topic"
+          title={L(`跳转到话题「${peerLabel}」`, `Open topic "${peerLabel}"`)}
+          onClick={() => onSelectTopic(dm.peerTopicId!)}
+        >
+          {peerLabel}
+        </button>
+      ) : (
+        <span className="dm-peer-topic">{peerLabel}</span>
+      )
+    ) : null;
+
+  return (
+    <div
+      className={`dm-item${highlightedDmId === dm.id ? " is-jump-highlight" : ""}`}
+      id={`msg-${dm.id}`}
+    >
+      <div className="dm-item-head">
+        <span className="dm-item-who">
+          {dm.peerDirection === "in" && peerChip}
+          {fromName}
+          {toName ? " → " : ""}
+          {dm.peerDirection === "out" && peerChip}
+          {toName}
+        </span>
+        <span className="msg-meta">{formatTime(dm.createdAt)}</span>
+        {dm.status === "streaming" && (
+          <span className="msg-meta" style={{ color: "var(--blue)" }}>
+            {L("回复中…", "Replying…")}
+          </span>
+        )}
+      </div>
+      {dm.content && (
+        <div className="dm-item-body">
+          <MarkdownContent
+            content={dm.content}
+            topicId={topicId}
+            agents={agents}
+            works={works}
+            streaming={dm.status === "streaming"}
+            compact
+            onOpenFile={onOpenFile}
+            onOpenWork={onOpenWork}
+            onFillComposer={onFillComposer}
+          />
+        </div>
+      )}
+      {dm.errorText && <div className="msg-error">{dm.errorText}</div>}
+    </div>
+  );
+}
+
+export const TimelineDmGroupRow = memo(
+  function TimelineDmGroupRow(props: TimelineDmGroupRowProps) {
+    const { L } = useI18n();
+    const { streaming, preview, isFriendGroup, foldTitle } = resolveDmGroupSummary(
+      props.messages,
+      props.agentMap,
+      L,
+    );
 
     return (
-      <details className="dm-fold" data-scroll-anchor={groupId}>
+      <details className="dm-fold" data-scroll-anchor={props.groupId}>
         <summary>
           <ChevronRight size={13} className="dm-chevron" />
           {isFriendGroup ? (
@@ -197,72 +253,21 @@ export const TimelineDmGroupRow = memo(
           {preview && <span className="dm-preview">· {preview}</span>}
         </summary>
         <div className="dm-list">
-          {messages.map((dm) => {
-            const fromName =
-              (dm.agentId ? agentMap.get(dm.agentId)?.displayName : undefined) ??
-              dm.senderName ??
-              dm.agentId ??
-              L("成员", "Member");
-            const toName = dm.recipientAgentId
-              ? agentMap.get(dm.recipientAgentId)?.displayName ?? dm.recipientAgentId
-              : "";
-            const peerLabel = dm.peerTopicTitle || dm.peerTopicId || "";
-            const isFriendDM = dm.peerTopicId?.startsWith("friend:") || dm.eventMeta?.eventType === "friend_message";
-            const peerChip =
-              dm.peerTopicId && peerLabel ? (
-                onSelectTopic && !isFriendDM ? (
-                  <button
-                    type="button"
-                    className="dm-peer-topic"
-                    title={L(`跳转到话题「${peerLabel}」`, `Open topic "${peerLabel}"`)}
-                    onClick={() => onSelectTopic(dm.peerTopicId!)}
-                  >
-                    {peerLabel}
-                  </button>
-                ) : (
-                  <span className="dm-peer-topic">{peerLabel}</span>
-                )
-              ) : null;
-            return (
-              <div
-                className={`dm-item${highlightedDmId === dm.id ? " is-jump-highlight" : ""}`}
-                id={`msg-${dm.id}`}
-                key={dm.id}
-              >
-                <div className="dm-item-head">
-                  <span className="dm-item-who">
-                    {dm.peerDirection === "in" && peerChip}
-                    {fromName}
-                    {toName ? " → " : ""}
-                    {dm.peerDirection === "out" && peerChip}
-                    {toName}
-                  </span>
-                  <span className="msg-meta">{formatTime(dm.createdAt)}</span>
-                  {dm.status === "streaming" && (
-                    <span className="msg-meta" style={{ color: "var(--blue)" }}>
-                      {L("回复中…", "Replying…")}
-                    </span>
-                  )}
-                </div>
-                {dm.content && (
-                  <div className="dm-item-body">
-                    <MarkdownContent
-                      content={dm.content}
-                      topicId={topicId}
-                      agents={agents}
-                      works={works}
-                      streaming={dm.status === "streaming"}
-                      compact
-                      onOpenFile={onOpenFile}
-                      onOpenWork={onOpenWork}
-                      onFillComposer={onFillComposer}
-                    />
-                  </div>
-                )}
-                {dm.errorText && <div className="msg-error">{dm.errorText}</div>}
-              </div>
-            );
-          })}
+          {props.messages.map((dm) => (
+            <TimelineDmItem
+              key={dm.id}
+              dm={dm}
+              topicId={props.topicId}
+              agents={props.agents}
+              agentMap={props.agentMap}
+              works={props.works}
+              highlightedDmId={props.highlightedDmId}
+              onOpenFile={props.onOpenFile}
+              onOpenWork={props.onOpenWork}
+              onFillComposer={props.onFillComposer}
+              onSelectTopic={props.onSelectTopic}
+            />
+          ))}
         </div>
       </details>
     );
@@ -322,6 +327,84 @@ function MessageInfo({ className, children }: { className: string; children: Rea
   );
 }
 
+function AgentMessageFooter({
+  m,
+  isCopied,
+  hasMetaInfo,
+  modelDetails,
+  hasUsage,
+  inTok,
+  outTok,
+  onCopyContent,
+  onSpawnFromMessage,
+}: {
+  m: Message;
+  isCopied: boolean;
+  hasMetaInfo: boolean;
+  modelDetails: string[];
+  hasUsage: boolean;
+  inTok: number;
+  outTok: number;
+  onCopyContent: (msgId: string, text: string) => void;
+  onSpawnFromMessage?: (message: Message) => void;
+}) {
+  const { L } = useI18n();
+  const hasFooterActions =
+    m.status !== "streaming" && (hasMetaInfo || Boolean(m.content) || Boolean(onSpawnFromMessage));
+  if (!hasFooterActions) return null;
+
+  return (
+    <div className="msg-footer">
+      <div className="msg-footer-actions">
+        {m.content && (
+          <button
+            type="button"
+            className={`msg-icon-btn${isCopied ? " is-copied" : ""}`}
+            title={isCopied ? L("已复制", "Copied") : L("复制回复", "Copy reply")}
+            aria-label={isCopied ? L("已复制", "Copied") : L("复制回复", "Copy reply")}
+            onClick={() => onCopyContent(m.id, m.content)}
+          >
+            {isCopied ? <Check size={13} /> : <Copy size={13} />}
+          </button>
+        )}
+        {onSpawnFromMessage && (
+          <button
+            type="button"
+            className="msg-icon-btn"
+            title={L("从此消息开子话题", "Spawn subtopic from this message")}
+            aria-label={L("从此消息开子话题", "Spawn subtopic from this message")}
+            onClick={() => onSpawnFromMessage(m)}
+          >
+            <GitBranch size={13} />
+          </button>
+        )}
+        {hasMetaInfo && (
+          <MessageInfo className="msg-info-wrap">
+            <button
+              type="button"
+              className="msg-icon-btn"
+              aria-label={L("查看模型与用量", "Model & usage info")}
+            >
+              <Info size={13} />
+            </button>
+            <span className="msg-info-pop" role="tooltip">
+              {modelDetails.map((detail) => <span key={detail}>{detail}</span>)}
+              {hasUsage && (
+                <span>
+                  {L(
+                    `输入 ${inTok.toLocaleString()} · 输出 ${outTok.toLocaleString()} tokens`,
+                    `In ${inTok.toLocaleString()} · Out ${outTok.toLocaleString()} tokens`,
+                  )}
+                </span>
+              )}
+            </span>
+          </MessageInfo>
+        )}
+      </div>
+    </div>
+  );
+}
+
 interface TimelineMessageRowProps {
   replyFoldMode?: ReplyFoldMode;
   searchHit: boolean;
@@ -368,516 +451,12 @@ interface TimelineMessageRowProps {
   onSelectTopic?: (topicId: string) => void;
 }
 
-export const TimelineMessageRow = memo(function TimelineMessageRow({
-  replyFoldMode = DEFAULT_REPLY_FOLD_MODE,
-  searchHit,
-  currentTurn,
-  firstUnreadView = false,
-  onToggleBody,
-  message: m,
-  workRefs = [],
-  topicId,
-  agents,
-  agentMap,
-  runtimeModelLine,
-  runtimeModelBadge,
-  runtimeEffortBadge,
-  runtimeEffortTier,
-  runtimeEffortOverridden = false,
-  agentRuntimeState,
-  works,
-  worksById,
-  triggerMsg,
-  directlyFollowsTrigger,
-  isLead,
-  isHighlighted,
-  isCopied,
-  canRequestLogin,
-  onOpenFile,
-  onFillComposer,
-  onSendFromVisual,
-  onCopyContent,
-  onCopyUserMessage,
-  onReuseUserMessage,
-  onJumpToMessage,
-  onResolveDecision,
-  approval,
-  onResolveApproval,
-  onOpenWork,
-  onOpenLightbox,
-  onRequestHarnessLogin,
-  spawnedTopics,
-  onSpawnFromMessage,
-  onSelectTopic,
-}: TimelineMessageRowProps) {
-  const { L } = useI18n();
-  const fileActions = useFileActions();
-  const [copiedAttId, setCopiedAttId] = useState<string | null>(null);
-  const attCopyTimerRef = useRef<number | null>(null);
-  const isAgentStreaming = m.senderType === "agent" && m.status === "streaming";
-  const agentLastEventMs = isAgentStreaming
-    ? resolveAgentLastEventMs(agentRuntimeState, m)
-    : null;
-  const silentHint = useAgentSilenceHint(isAgentStreaming, agentLastEventMs);
-
-  useEffect(() => {
-    return () => {
-      if (attCopyTimerRef.current !== null) {
-        window.clearTimeout(attCopyTimerRef.current);
-      }
-    };
-  }, []);
-
-  const flashAttachmentCopied = useCallback((attId: string) => {
-    setCopiedAttId(attId);
-    if (attCopyTimerRef.current !== null) {
-      window.clearTimeout(attCopyTimerRef.current);
-    }
-    attCopyTimerRef.current = window.setTimeout(() => {
-      setCopiedAttId((curr) => (curr === attId ? null : curr));
-    }, 1200);
-  }, []);
-
-  const handleCopyImageAttachment = useCallback(
-    async (att: Attachment) => {
-      let copied = false;
-      if (att.url) {
-        try {
-          copied = await copyImageUrlToClipboard(att.url, api.fetchAttachment);
-        } catch {
-          copied = false;
-        }
-      }
-      if (!copied) {
-        const fallbackText = getAttachmentCopyText(att);
-        copied = await writeTextToClipboard(fallbackText);
-        if (copied) {
-          rememberCopiedUserMessage(fallbackText, "", [att]);
-        }
-      }
-      if (copied) {
-        flashAttachmentCopied(att.id);
-      }
-    },
-    [flashAttachmentCopied],
-  );
-
-  const handleCopyFileAttachment = useCallback(
-    async (att: Attachment) => {
-      const copied = await writeTextToClipboard(getAttachmentCopyText(att));
-      if (copied) {
-        flashAttachmentCopied(att.id);
-      }
-    },
-    [flashAttachmentCopied],
-  );
-
-  if (m.senderType === "user") {
-    const atts: Attachment[] = m.attachments ?? [];
-    const imgAtts = atts.filter((a) => a.isImage && a.url);
-    const fileAtts = atts.filter((a) => !a.isImage || !a.url);
-    const copyMode = getUserPrimaryCopyMode(m.content, atts);
-    const hasAttachments = atts.length > 0;
-    const primaryCopyTitle =
-      copyMode === "single-image"
-        ? L("复制图片", "Copy image")
-        : copyMode === "composite"
-          ? L("复制消息（含附件）", "Copy message & attachments")
-          : L("复制消息", "Copy message");
-    return (
-      <div
-        className={`msg-block${isHighlighted ? " is-jump-highlight" : ""}`}
-        id={`msg-${m.id}`}
-        data-scroll-anchor={m.id}
-      >
-        <div className="msg-user-row">
-          {(copyMode !== "none" || (hasAttachments && Boolean(onReuseUserMessage)) || Boolean(onSpawnFromMessage)) && (
-            <div className={`msg-user-actions${isCopied ? " is-copied" : ""}`}>
-              {onSpawnFromMessage && (
-                <button
-                  type="button"
-                  className="msg-icon-btn"
-                  title={L("从此消息开子话题", "Spawn subtopic from this message")}
-                  aria-label={L("从此消息开子话题", "Spawn subtopic from this message")}
-                  onClick={() => onSpawnFromMessage(m)}
-                >
-                  <GitBranch size={13} />
-                </button>
-              )}
-              {hasAttachments && onReuseUserMessage && (
-                <button
-                  type="button"
-                  className="msg-icon-btn"
-                  title={L("带附件装入输入框", "Load message & attachments into composer")}
-                  aria-label={L("带附件装入输入框", "Load message & attachments into composer")}
-                  onClick={() => onReuseUserMessage(m)}
-                >
-                  <CornerUpLeft size={13} />
-                </button>
-              )}
-              {copyMode !== "none" && (
-                <button
-                  type="button"
-                  className={`msg-icon-btn${isCopied ? " is-copied" : ""}`}
-                  title={isCopied ? L("已复制", "Copied") : primaryCopyTitle}
-                  aria-label={isCopied ? L("已复制", "Copied") : primaryCopyTitle}
-                  onClick={() => {
-                    if (onCopyUserMessage) {
-                      onCopyUserMessage(m);
-                    } else {
-                      onCopyContent(m.id, m.content);
-                    }
-                  }}
-                >
-                  {isCopied ? <Check size={13} /> : <Copy size={13} />}
-                </button>
-              )}
-            </div>
-          )}
-          <div className="msg-user">
-            {imgAtts.length > 0 && (
-              <div className={`msg-att-imgs${imgAtts.length === 1 ? " is-single" : ""}`}>
-                {imgAtts.map((a) => {
-                  const isAttCopied = copiedAttId === a.id;
-                  return (
-                    <div key={a.id} className="msg-att-img-wrap">
-                      <button
-                        type="button"
-                        className="msg-att-img-btn"
-                        title={`${a.name} (${formatAttSize(a.size)})`}
-                        onClick={() => onOpenLightbox({ src: a.url!, alt: a.name, fileRef: a.path })}
-                        onContextMenu={(e) => {
-                          if (!a.path || !fileActions) return;
-                          const downloadHref = a.url
-                            ? `${a.url}${a.url.includes("?") ? "&" : "?"}download=1`
-                            : undefined;
-                          fileActions.openContextMenu(e, {
-                            fileRef: a.path,
-                            label: a.name,
-                            imageSrc: a.url,
-                            downloadUrl: downloadHref,
-                            onOpenLightbox: () =>
-                              onOpenLightbox({ src: a.url!, alt: a.name, fileRef: a.path }),
-                          });
-                        }}
-                      >
-                        <img src={a.url} alt={a.name} loading="lazy" />
-                      </button>
-                      <button
-                        type="button"
-                        className={`msg-att-img-copy${isAttCopied ? " is-copied" : ""}`}
-                        title={isAttCopied ? L("已复制图片", "Image copied") : L(`复制图片 ${a.name}`, `Copy image ${a.name}`)}
-                        aria-label={isAttCopied ? L("已复制图片", "Image copied") : L(`复制图片 ${a.name}`, `Copy image ${a.name}`)}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void handleCopyImageAttachment(a);
-                        }}
-                      >
-                        {isAttCopied ? <Check size={12.5} /> : <Copy size={12.5} />}
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-            {fileAtts.length > 0 && (
-              <div className="msg-att-files">
-                {fileAtts.map((a) => {
-                  const canOpenInViewer = Boolean(a.path);
-                  const isAttCopied = copiedAttId === a.id;
-                  const downloadHref = a.url
-                    ? `${a.url}${a.url.includes("?") ? "&" : "?"}download=1`
-                    : undefined;
-                  return (
-                    <div
-                      key={a.id}
-                      className="msg-att-chip"
-                      onContextMenu={(e) => {
-                        if (!a.path || !fileActions) return;
-                        fileActions.openContextMenu(e, {
-                          fileRef: a.path,
-                          label: a.name,
-                          downloadUrl: downloadHref,
-                        });
-                      }}
-                    >
-                      <button
-                        type="button"
-                        className="msg-att-chip-main"
-                        title={
-                          canOpenInViewer
-                            ? L(`点击打开 ${a.name}（右键更多操作）`, `Open ${a.name} (right-click for more)`)
-                            : `${a.name} (${formatAttSize(a.size)})`
-                        }
-                        onClick={() => {
-                          if (canOpenInViewer && a.path) {
-                            onOpenFile(a.path);
-                          } else if (a.url) {
-                            void openWebLink(a.url, { allowLocalPath: true });
-                          }
-                        }}
-                      >
-                        <FileText size={13} className="msg-att-chip-ico" />
-                        <span className="msg-att-chip-name">{a.name}</span>
-                        <span className="msg-att-chip-meta">
-                          {a.lines && a.lines > 0 ? L(`${a.lines} 行`, `${a.lines} lines`) : formatAttSize(a.size)}
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        className={`msg-att-chip-copy${isAttCopied ? " is-copied" : ""}`}
-                        title={
-                          isAttCopied
-                            ? L("已复制路径", "Path copied")
-                            : a.path
-                              ? L("复制文件路径", "Copy file path")
-                              : L("复制文件名", "Copy file name")
-                        }
-                        aria-label={
-                          isAttCopied
-                            ? L("已复制路径", "Path copied")
-                            : a.path
-                              ? L("复制文件路径", "Copy file path")
-                              : L("复制文件名", "Copy file name")
-                        }
-                        onClick={() => void handleCopyFileAttachment(a)}
-                      >
-                        {isAttCopied ? <Check size={12} /> : <Copy size={12} />}
-                      </button>
-                      {downloadHref && (
-                        <a
-                          href={downloadHref}
-                          download={a.name}
-                          className="msg-att-chip-dl"
-                          title={L("下载文件", "Download file")}
-                        >
-                          <Download size={12} />
-                        </a>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-            {m.content && (
-              <MarkdownContent
-                content={m.content}
-                topicId={topicId}
-                agents={agents}
-                works={works}
-                compact
-                onOpenFile={onOpenFile}
-                onOpenWork={onOpenWork}
-                onOpenLightbox={onOpenLightbox}
-              />
-            )}
-          </div>
-        </div>
-        {m.routingNote && <div className="msg-user-note">{m.routingNote}</div>}
-        {spawnedTopics && spawnedTopics.length > 0 && (
-          <div className="msg-spawned-links is-user">
-            {spawnedTopics.map((st) => {
-              const meta = STATUS_META[st.status] ?? STATUS_META.idle;
-              return (
-                <button
-                  key={st.id}
-                  type="button"
-                  className="msg-spawned-link"
-                  title={L(`进入子话题「${st.title}」`, `Open subtopic "${st.title}"`)}
-                  onClick={() => onSelectTopic?.(st.id)}
-                >
-                  <CornerDownRight size={11.5} className="msg-spawned-ico" />
-                  {st.status === "working" ? (
-                    <WorkingIndicator size={11} />
-                  ) : (
-                    <span className="dot" style={{ background: meta.color }} />
-                  )}
-                  <span className="msg-spawned-title">{st.title}</span>
-                </button>
-              );
-            })}
-          </div>
-        )}
-      </div>
-    );
-  }
-
-  if (m.senderType === "event") {
-    const isFriendMsg = m.eventMeta?.eventType === "friend_message";
-    const srcLabel = m.eventMeta?.sourceName || m.eventMeta?.sourceId || m.senderName || L("外部事件", "External Event");
-    const evType = isFriendMsg ? L("外部好友猫", "Cat Friend") : m.eventMeta?.eventType;
-    const evUrl = m.eventMeta?.url;
-    return (
-      <article
-        className={`msg-event${isHighlighted ? " is-jump-highlight" : ""}`}
-        id={`msg-${m.id}`}
-        data-scroll-anchor={m.id}
-      >
-        <div className="msg-event-head">
-          <span className="msg-event-badge">
-            {isFriendMsg ? <Users size={12} /> : <Webhook size={12} />}
-            <span>{srcLabel}</span>
-          </span>
-          {evType && <span className="msg-event-type">{evType}</span>}
-          {m.eventMeta?.local && <span className="msg-event-tag">{L("本机", "Local")}</span>}
-          {evUrl && (
-            <a
-              className="msg-event-link"
-              href={evUrl}
-              target="_blank"
-              rel="noreferrer"
-              title={L(`${evUrl}（右键更多操作）`, `${evUrl} (right-click for more)`)}
-              onContextMenu={(e) => {
-                fileActions?.openLinkContextMenu(e, {
-                  url: evUrl,
-                  label: L("来源链接", "Source link"),
-                });
-              }}
-            >
-              <span>{L("来源链接", "Source link")}</span>
-              <ExternalLink size={11} />
-            </a>
-          )}
-          <span className="msg-event-time">{formatTime(m.createdAt)}</span>
-        </div>
-        {m.content && (
-          <div className="msg-event-body">
-            <MarkdownContent
-              content={m.content}
-              topicId={topicId}
-              agents={agents}
-              works={works}
-              compact
-              onOpenFile={onOpenFile}
-              onOpenWork={onOpenWork}
-              onOpenLightbox={onOpenLightbox}
-            />
-          </div>
-        )}
-        {m.routingNote && <div className="msg-event-note">{m.routingNote}</div>}
-      </article>
-    );
-  }
-
-  if (m.senderType === "schedule") {
-    const schedName = m.scheduleMeta?.scheduleName || m.senderName || L("定时任务", "Schedule");
-    return (
-      <article
-        className={`msg-event${isHighlighted ? " is-jump-highlight" : ""}`}
-        id={`msg-${m.id}`}
-        data-scroll-anchor={m.id}
-      >
-        <div className="msg-event-head">
-          <span className="msg-event-badge">
-            <Clock size={12} />
-            <span>{L("定时任务", "Schedule")} · {schedName}</span>
-          </span>
-          {m.scheduleMeta?.cronExpr && (
-            <span className="msg-event-type">{m.scheduleMeta.cronExpr}</span>
-          )}
-          {m.scheduleMeta?.manual && <span className="msg-event-tag">{L("手动触发", "Manual")}</span>}
-          <span className="msg-event-time">{formatTime(m.createdAt)}</span>
-        </div>
-        {m.content && (
-          <div className="msg-event-body">
-            <MarkdownContent
-              content={m.content}
-              topicId={topicId}
-              agents={agents}
-              works={works}
-              compact
-              onOpenFile={onOpenFile}
-              onOpenWork={onOpenWork}
-              onOpenLightbox={onOpenLightbox}
-            />
-          </div>
-        )}
-        {m.scheduleMeta?.checkOutput && (
-          <details className="msg-sched-check">
-            <summary>
-              {L(
-                `前置检查输出（${m.scheduleMeta.checkOutput.split("\n").length} 行）`,
-                `Pre-check output (${m.scheduleMeta.checkOutput.split("\n").length} lines)`,
-              )}
-            </summary>
-            <pre className="msg-sched-check-pre">{m.scheduleMeta.checkOutput}</pre>
-          </details>
-        )}
-        {m.routingNote && <div className="msg-event-note">{m.routingNote}</div>}
-      </article>
-    );
-  }
-
-  if (m.senderType === "system") {
-    const publisherName =
-      (m.agentId ? agentMap.get(m.agentId)?.displayName : undefined) || m.senderName || "";
-    return (
-      <div
-        className={`msg-block${isHighlighted ? " is-jump-highlight" : ""}`}
-        id={`msg-${m.id}`}
-        data-scroll-anchor={m.id}
-      >
-        {m.content &&
-          (isRichSystemMessageContent(m.content) ? (
-            <RichSystemNotice
-              content={m.content}
-              label={m.senderName || L("系统通知", "System")}
-              timeText={formatTime(m.createdAt)}
-              topicId={topicId}
-              agents={agents}
-              works={works}
-              onOpenFile={onOpenFile}
-              onOpenWork={onOpenWork}
-              onOpenLightbox={onOpenLightbox}
-            />
-          ) : (
-            <div className="msg-system">{m.content}</div>
-          ))}
-        {workRefs.length > 0 && (
-          <div className="msg-work-list">
-            {workRefs.map((wr) => (
-              <MessageWorkCard
-                key={wr.workId}
-                workRef={wr}
-                work={worksById?.get(wr.workId)}
-                publisherName={publisherName}
-                onOpenWork={onOpenWork}
-              />
-            ))}
-          </div>
-        )}
-        {approval && onResolveApproval && (
-          <InlineApprovalCard onOpenWork={onOpenWork} onFillComposer={onFillComposer} approval={approval} agents={agents} onResolve={onResolveApproval} />
-        )}
-        {m.decision && (
-          <div
-            className={`decision-box${m.decision.resolved ? " is-done" : ""}`}
-            style={{ marginLeft: 0 }}
-          >
-            <div className="decision-q">
-              {m.decision.resolved ? L(`已拍板：${m.decision.resolved}`, `Decided: ${m.decision.resolved}`) : m.decision.question}
-            </div>
-            {!m.decision.resolved && (
-              <div className="decision-opts">
-                {m.decision.options.map((opt, idx) => (
-                  <button
-                    key={opt}
-                    type="button"
-                    className={`btn${idx === 0 ? " primary" : ""}`}
-                    onClick={() => void onResolveDecision(m.id, opt)}
-                  >
-                    {opt}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-      </div>
-    );
-  }
-
-  const ag = m.agentId ? agentMap.get(m.agentId) : undefined;
+function resolveAgentMessageDisplay(
+  props: TimelineMessageRowProps,
+  L: (zh: string, en: string) => string,
+) {
+  const m = props.message;
+  const ag = m.agentId ? props.agentMap.get(m.agentId) : undefined;
   const timelineBlocks = buildMessageTimeline(m);
   const isWaitingFirstToken = m.status === "streaming" && timelineBlocks.length === 0;
   const trailingBlock = timelineBlocks.length > 0 ? timelineBlocks[timelineBlocks.length - 1] : null;
@@ -889,448 +468,250 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
   const hasUsage = Boolean(m.usage && (inTok || outTok));
   const fallbackRuntime = ag ? resolveFormattedAgentRuntime(ag) : null;
   const msgRuntime = resolveMessageRuntime(m.usage, ag, undefined, {
-    line: runtimeModelLine ?? fallbackRuntime?.fullText ?? "",
-    modelBadge: runtimeModelBadge ?? fallbackRuntime?.modelShortLabel ?? (ag?.model?.trim() ?? ""),
-    effortBadge: runtimeEffortBadge ?? fallbackRuntime?.effortPart ?? "",
+    line: props.runtimeModelLine ?? fallbackRuntime?.fullText ?? "",
+    modelBadge: props.runtimeModelBadge ?? fallbackRuntime?.modelShortLabel ?? (ag?.model?.trim() ?? ""),
+    effortBadge: props.runtimeEffortBadge ?? fallbackRuntime?.effortPart ?? "",
     effortTier:
-      runtimeEffortTier !== undefined ? runtimeEffortTier : (fallbackRuntime?.effortTier ?? null),
-    effortOverridden: Boolean(runtimeEffortOverridden),
+      props.runtimeEffortTier !== undefined ? props.runtimeEffortTier : (fallbackRuntime?.effortTier ?? null),
+    effortOverridden: Boolean(props.runtimeEffortOverridden),
   });
-  const resolvedModelBadge = msgRuntime.modelBadge;
-  const resolvedEffortBadge = msgRuntime.effortBadge;
-  const resolvedEffortTier = msgRuntime.effortTier;
-  const resolvedEffortOverridden = msgRuntime.effortOverridden;
-  const modelLine = msgRuntime.line;
   const drawerModelLine = msgRuntime.isRerouted
     ? L(
         `${msgRuntime.line}（原请求 ${msgRuntime.requestedModelLabel}）`,
         `${msgRuntime.line} (requested ${msgRuntime.requestedModelLabel})`,
       )
     : msgRuntime.line;
-  const hasMetaInfo = Boolean(msgRuntime.modelDetails.length || hasUsage);
-  const isSelfContinuation = Boolean(
-    triggerMsg &&
-      triggerMsg.senderType === "agent" &&
-      m.agentId &&
-      triggerMsg.agentId === m.agentId,
+  const { showReplyRef, replyRefLabel } = resolveReplyRefInfo(
+    m,
+    props.triggerMsg,
+    props.directlyFollowsTrigger,
+    props.agentMap,
+    L,
   );
-  const showReplyRef = Boolean(
-    triggerMsg &&
-      !directlyFollowsTrigger &&
-      triggerMsg.channel !== "dm" &&
-      (triggerMsg.senderType === "user" ||
-        triggerMsg.senderType === "agent" ||
-        triggerMsg.senderType === "event" ||
-        triggerMsg.senderType === "schedule") &&
-      (isSelfContinuation ||
-        triggerMsg.content.trim().length > 0 ||
-        (triggerMsg.attachments?.length ?? 0) > 0),
+  return {
+    ag,
+    timelineBlocks,
+    isWaitingFirstToken,
+    hasLiveTrailingSteps,
+    inTok,
+    outTok,
+    hasUsage,
+    msgRuntime,
+    drawerModelLine,
+    showReplyRef,
+    replyRefLabel,
+  };
+}
+
+function buildFallbackAgentAvatar(m: Message) {
+  return {
+    displayName: m.senderName ?? m.agentId ?? "Agent",
+    name: m.agentId ?? "agent",
+    avatar: "",
+    color: "#2383e2",
+    adapter: "claude" as const,
+  };
+}
+
+function AgentMessageTail({
+  props,
+  view,
+  silentHint,
+}: {
+  props: TimelineMessageRowProps;
+  view: ReturnType<typeof resolveAgentMessageDisplay>;
+  silentHint?: string;
+}) {
+  const { L } = useI18n();
+  const m = props.message;
+  return (
+    <>
+      <AgentMessageFooter
+        m={m}
+        isCopied={props.isCopied}
+        hasMetaInfo={Boolean(view.msgRuntime.modelDetails.length || view.hasUsage)}
+        modelDetails={view.msgRuntime.modelDetails}
+        hasUsage={view.hasUsage}
+        inTok={view.inTok}
+        outTok={view.outTok}
+        onCopyContent={props.onCopyContent}
+        onSpawnFromMessage={props.onSpawnFromMessage}
+      />
+      {view.isWaitingFirstToken && (
+        <WaitingDots label={L("正在生成回复", "Generating reply")}>
+          {silentHint && <span className="msg-wait-silent">{silentHint}</span>}
+        </WaitingDots>
+      )}
+      <AgentMessageAttachmentsAndErrors
+        m={m}
+        ag={view.ag}
+        workRefs={props.workRefs ?? []}
+        topicId={props.topicId}
+        agents={props.agents}
+        agentMap={props.agentMap}
+        works={props.works}
+        worksById={props.worksById}
+        approval={props.approval}
+        canRequestLogin={props.canRequestLogin}
+        isAuthError={Boolean(m.errorText && isAuthErrorText(m.errorText))}
+        spawnedTopics={props.spawnedTopics}
+        onOpenFile={props.onOpenFile}
+        onOpenWork={props.onOpenWork}
+        onFillComposer={props.onFillComposer}
+        onSendFromVisual={props.onSendFromVisual}
+        onOpenLightbox={props.onOpenLightbox}
+        onToggleBody={props.onToggleBody}
+        onResolveDecision={props.onResolveDecision}
+        onResolveApproval={props.onResolveApproval}
+        onRequestHarnessLogin={props.onRequestHarnessLogin}
+        onSelectTopic={props.onSelectTopic}
+      />
+    </>
   );
-  const replyRefPrefix =
-    triggerMsg?.senderType === "agent"
-      ? isSelfContinuation
-        ? L("接续前段", "Continuing")
-        : L(
-            `回复 ${
-              (triggerMsg.agentId ? agentMap.get(triggerMsg.agentId)?.displayName : undefined) ??
-              triggerMsg.senderName ??
-              triggerMsg.agentId ??
-              "成员"
-            }`,
-            `Replying to ${
-              (triggerMsg.agentId ? agentMap.get(triggerMsg.agentId)?.displayName : undefined) ??
-              triggerMsg.senderName ??
-              triggerMsg.agentId ??
-              "Member"
-            }`,
-          )
-      : triggerMsg?.senderType === "event"
-        ? L(
-            `响应 ${
-              triggerMsg.eventMeta?.sourceName ||
-              triggerMsg.eventMeta?.sourceId ||
-              triggerMsg.senderName ||
-              "外部事件"
-            }`,
-            `Responding to ${
-              triggerMsg.eventMeta?.sourceName ||
-              triggerMsg.eventMeta?.sourceId ||
-              triggerMsg.senderName ||
-              "External Event"
-            }`,
-          )
-        : triggerMsg?.senderType === "schedule"
-          ? L(
-              `执行 ${triggerMsg.scheduleMeta?.scheduleName || triggerMsg.senderName || "定时任务"}`,
-              `Running ${triggerMsg.scheduleMeta?.scheduleName || triggerMsg.senderName || "Schedule"}`,
-            )
-          : L("回复", "Replying to");
-  const replyRefSnippet = triggerMsg ? summarizeReplySnippet(triggerMsg) : "";
-  const replyRefLabel = replyRefSnippet
-    ? L(`${replyRefPrefix}「${replyRefSnippet}」`, `${replyRefPrefix} "${replyRefSnippet}"`)
-    : isSelfContinuation && triggerMsg
-      ? L(`接续 ${formatTime(triggerMsg.createdAt)} 的执行`, `Continuing run from ${formatTime(triggerMsg.createdAt)}`)
-      : replyRefPrefix;
-  const hasFooterActions =
-    m.status !== "streaming" && (hasMetaInfo || Boolean(m.content) || Boolean(onSpawnFromMessage));
-  const footerActions = hasFooterActions ? (
-    <div className="msg-footer-actions">
-      {m.content && (
-        <button
-          type="button"
-          className={`msg-icon-btn${isCopied ? " is-copied" : ""}`}
-          title={isCopied ? L("已复制", "Copied") : L("复制回复", "Copy reply")}
-          aria-label={isCopied ? L("已复制", "Copied") : L("复制回复", "Copy reply")}
-          onClick={() => onCopyContent(m.id, m.content)}
-        >
-          {isCopied ? <Check size={13} /> : <Copy size={13} />}
-        </button>
-      )}
-      {onSpawnFromMessage && (
-        <button
-          type="button"
-          className="msg-icon-btn"
-          title={L("从此消息开子话题", "Spawn subtopic from this message")}
-          aria-label={L("从此消息开子话题", "Spawn subtopic from this message")}
-          onClick={() => onSpawnFromMessage(m)}
-        >
-          <GitBranch size={13} />
-        </button>
-      )}
-      {hasMetaInfo && (
-        <MessageInfo className="msg-info-wrap">
-          <button
-            type="button"
-            className="msg-icon-btn"
-            aria-label={L("查看模型与用量", "Model & usage info")}
-          >
-            <Info size={13} />
-          </button>
-          <span className="msg-info-pop" role="tooltip">
-            {msgRuntime.modelDetails.map((detail) => <span key={detail}>{detail}</span>)}
-            {hasUsage && (
-              <span>
-                {L(
-                  `输入 ${inTok.toLocaleString()} · 输出 ${outTok.toLocaleString()} tokens`,
-                  `In ${inTok.toLocaleString()} · Out ${outTok.toLocaleString()} tokens`,
-                )}
-              </span>
-            )}
-          </span>
-        </MessageInfo>
-      )}
-    </div>
-  ) : null;
+}
+
+function AgentMessageRow({
+  props,
+  silentHint,
+}: {
+  props: TimelineMessageRowProps;
+  silentHint?: string;
+}) {
+  const { L } = useI18n();
+  const m = props.message;
+  const view = resolveAgentMessageDisplay(props, L);
 
   return (
     <article
-      className={`msg-agent-row${isHighlighted ? " is-jump-highlight" : ""}`}
+      className={`msg-agent-row${props.isHighlighted ? " is-jump-highlight" : ""}`}
       id={`msg-${m.id}`}
       data-scroll-anchor={m.id}
     >
       <AgentAvatar
-        agent={
-          ag ?? {
-            displayName: m.senderName ?? m.agentId ?? "Agent",
-            name: m.agentId ?? "agent",
-            avatar: "",
-            color: "#2383e2",
-            adapter: "claude",
-          }
-        }
+        agent={view.ag ?? buildFallbackAgentAvatar(m)}
         size={AVATAR_SIZE.message}
         showHarnessCorner
       />
-
       <div className="msg-agent-col">
-        <div className="msg-agent-head">
-          <div className="msg-agent-head-left">
-            <span className="msg-author-group">
-              <span className="msg-sender">{ag?.displayName ?? m.senderName ?? m.agentId}</span>
-              {isLead && (
-                <span className="msg-lead-icon" title={L("本话题统筹", "Topic Lead")} aria-label={L("本话题统筹", "Topic Lead")}>
-                  <Compass size={12} />
-                </span>
-              )}
-            </span>
-            <span className="msg-runtime-group">
-              {resolvedModelBadge && (
-                <span
-                  className={`runtime-model-kbd${msgRuntime.isRerouted ? " is-rerouted" : ""}`}
-                  title={msgRuntime.modelTitle || resolvedModelBadge}
-                >
-                  {msgRuntime.isRerouted && <ArrowLeftRight size={11} aria-hidden="true" />}
-                  <span>{resolvedModelBadge}</span>
-                </span>
-              )}
-              {resolvedEffortBadge && (
-                <span
-                  className={`runtime-effort-kbd is-compact${resolvedEffortOverridden ? " is-overridden" : ""}`}
-                  data-effort-tier={resolvedEffortTier ?? undefined}
-                  title={modelLine || resolvedEffortBadge}
-                >
-                  {resolvedEffortBadge}
-                </span>
-              )}
-            </span>
-            <span className="msg-meta">{formatTime(m.createdAt)}</span>
-            {m.status === "streaming" &&
-              !isWaitingFirstToken &&
-              !hasLiveTrailingSteps &&
-              silentHint && <span className="msg-meta msg-silent-meta">{silentHint}</span>}
-            {m.routingNote?.startsWith("proactive") && (
-              <span className="msg-proactive-pill">{L("主动", "Proactive")}</span>
-            )}
-            {m.status === "interrupted" && (
-              <span className="msg-meta" style={{ color: "var(--amber)" }}>
-                {L("已中断", "Interrupted")}
-              </span>
-            )}
-          </div>
-        </div>
-
-        {showReplyRef && triggerMsg && (
-          <button
-            type="button"
-            className="msg-reply-ref"
-            title={triggerMsg.content}
-            onClick={() => onJumpToMessage(triggerMsg.id)}
-          >
-            <CornerDownRight size={11.5} className="msg-reply-ref-icon" />
-            <span className="msg-reply-ref-text">{replyRefLabel}</span>
-          </button>
-        )}
-
-        {m.routingNote && !m.routingNote.startsWith("proactive") && (
-          <div className="msg-route-note">{m.routingNote}</div>
-        )}
-        {m.routingNote?.startsWith("proactive:") &&
-          m.routingNote.slice("proactive:".length).trim() && (
-            <div className="msg-proactive-cue">
-              {L("来自：", "From: ")}{m.routingNote.slice("proactive:".length).trim()}
-            </div>
-          )}
-
-        {timelineBlocks.map((block, blockIdx) => {
-          const isTrailingBlock = blockIdx === timelineBlocks.length - 1;
-          if (block.kind === "steps") {
-            const blockLive = m.status === "streaming" && (isTrailingBlock || block.hasPendingTools);
-            return (
-              <ProcessSteps
-                key={block.id}
-                message={m}
-                topicId={topicId}
-                agents={agents}
-                drawerModelLine={drawerModelLine}
-                onOpenFile={onOpenFile}
-                onOpenLightbox={onOpenLightbox}
-                eventsOverride={block.events}
-                includeLegacyThinking={block.includeLegacyThinking}
-                streamingOverride={blockLive}
-                hasBodyAfter={block.hasTrailingContent}
-                showFooterMeta={block.isLastSteps}
-                elapsedMs={block.elapsedMs}
-                silentHint={blockLive ? silentHint : undefined}
-              />
-            );
-          }
-          if (block.kind === "steer") {
-            const steerLabel = block.senderName
-              ? L(`${block.senderName} 插话`, `${block.senderName} steered`)
-              : L("中途插话", "Mid-turn steer");
-            return (
-              <div key={block.id} className="msg-steer-break">
-                <span className="msg-steer-rule" aria-hidden="true" />
-                {block.refMessageId ? (
-                  <button
-                    type="button"
-                    className="msg-steer-chip is-clickable"
-                    title={block.preview || steerLabel}
-                    onClick={() => onJumpToMessage(block.refMessageId!)}
-                  >
-                    <CornerDownRight size={11.5} className="msg-steer-ico" />
-                    <span className="msg-steer-label">{steerLabel}</span>
-                    {block.preview && (
-                      <span className="msg-steer-preview">
-                        {L(`「${block.preview}」`, `"${block.preview}"`)}
-                      </span>
-                    )}
-                  </button>
-                ) : (
-                  <span className="msg-steer-chip" title={block.preview || steerLabel}>
-                    <CornerDownRight size={11.5} className="msg-steer-ico" />
-                    <span className="msg-steer-label">{steerLabel}</span>
-                    {block.preview && (
-                      <span className="msg-steer-preview">
-                        {L(`「${block.preview}」`, `"${block.preview}"`)}
-                      </span>
-                    )}
-                  </span>
-                )}
-                <span className="msg-steer-rule" aria-hidden="true" />
-              </div>
-            );
-          }
-          const showCaret = m.status === "streaming" && isTrailingBlock;
-          const body = (
-            <div key={block.id} className={`msg-body${showCaret ? " is-streaming" : ""}`}>
-              <MarkdownContent
-                content={block.text}
-                topicId={topicId}
-                agents={agents}
-                works={works}
-                streaming={showCaret}
-                onOpenFile={onOpenFile}
-                onOpenWork={onOpenWork}
-                onFillComposer={onFillComposer}
-                onSendPrompt={onSendFromVisual}
-                onOpenLightbox={onOpenLightbox}
-              />
-            </div>
-          );
-          if (m.senderType !== "agent") return body;
-          return (
-            <CollapsibleMessageBody
-              key={block.id}
-              blockKey={m.id + ":" + block.id}
-              foldMode={replyFoldMode}
-              settled={isSettled(m.status)}
-              streaming={m.status === "streaming"}
-              currentTurn={currentTurn}
-              firstView={firstUnreadView}
-              searchHit={searchHit}
-              onToggle={onToggleBody}
-            >
-              {body}
-            </CollapsibleMessageBody>
-          );
-        })}
-
-        {hasFooterActions && <div className="msg-footer">{footerActions}</div>}
-
-        {isWaitingFirstToken && (
-          <WaitingDots label={L("正在生成回复", "Generating reply")}>
-            {silentHint && <span className="msg-wait-silent">{silentHint}</span>}
-          </WaitingDots>
-        )}
-
-        {workRefs.length > 0 && (
-          <div className="msg-work-list">
-            {workRefs.map((wr) => (
-              <MessageWorkCard
-                key={wr.workId}
-                workRef={wr}
-                work={worksById?.get(wr.workId)}
-                onOpenWork={onOpenWork}
-              />
-            ))}
-          </div>
-        )}
-
-        {approval && onResolveApproval && (
-          <InlineApprovalCard onOpenWork={onOpenWork} onFillComposer={onFillComposer} approval={approval} agents={agents} onResolve={onResolveApproval} />
-        )}
-        {m.decision && (
-          <div className={`decision-box${m.decision.resolved ? " is-done" : ""}`}>
-            <div className="decision-q">
-              {m.decision.resolved
-                ? L(`已拍板：${m.decision.resolved}`, `Decided: ${m.decision.resolved}`)
-                : m.decision.question}
-            </div>
-            {!m.decision.resolved && (
-              <div className="decision-opts">
-                {m.decision.options.map((opt, idx) => (
-                  <button
-                    key={opt}
-                    type="button"
-                    className={`btn${idx === 0 ? " primary" : ""}`}
-                    onClick={() => void onResolveDecision(m.id, opt)}
-                  >
-                    {opt}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-
-        {m.pingReason && (
-          <div className="ping-note">
-            <span>{L(`@了你：${m.pingReason}`, `Pinged you: ${m.pingReason}`)}</span>
-          </div>
-        )}
-
-        {m.action && (
-          <HandoffNotice
-            action={m.action}
-            agentMap={agentMap}
-            topicId={topicId}
-            agents={agents}
-            works={works}
-            onOpenFile={onOpenFile}
-            onOpenWork={onOpenWork}
-            onFillComposer={onFillComposer}
-            onSendPrompt={onSendFromVisual}
-            onOpenLightbox={onOpenLightbox}
-            onToggle={onToggleBody}
-          />
-        )}
-
-        {m.errorText && (
-          <div className="msg-error">
-            <span className="msg-error-text">{m.errorText}</span>
-            {canRequestLogin &&
-              onRequestHarnessLogin &&
-              ag &&
-              isAuthErrorText(m.errorText) && (
-                <button
-                  type="button"
-                  className="msg-error-login-btn"
-                  onClick={() =>
-                    onRequestHarnessLogin({
-                      adapter: ag.adapter,
-                      topicId,
-                      agentId: ag.id,
-                      agentName: ag.displayName,
-                      reason: L(
-                        `${ag.displayName} 未登录或登录已过期`,
-                        `${ag.displayName} is not signed in or credentials expired`,
-                      ),
-                    })
-                  }
-                >
-                  <LogIn size={12} />
-                  <span>{L(`去登录 ${getHarnessInfo(ag.adapter).label}`, `Sign in to ${getHarnessInfo(ag.adapter).label}`)}</span>
-                </button>
-              )}
-          </div>
-        )}
-
-        {spawnedTopics && spawnedTopics.length > 0 && (
-          <div className="msg-spawned-links">
-            {spawnedTopics.map((st) => {
-              const meta = STATUS_META[st.status] ?? STATUS_META.idle;
-              return (
-                <button
-                  key={st.id}
-                  type="button"
-                  className="msg-spawned-link"
-                  title={L(`进入子话题「${st.title}」`, `Open subtopic "${st.title}"`)}
-                  onClick={() => onSelectTopic?.(st.id)}
-                >
-                  <CornerDownRight size={11.5} className="msg-spawned-ico" />
-                  {st.status === "working" ? (
-                    <WorkingIndicator size={11} />
-                  ) : (
-                    <span className="dot" style={{ background: meta.color }} />
-                  )}
-                  <span className="msg-spawned-title">{st.title}</span>
-                </button>
-              );
-            })}
-          </div>
-        )}
+        <AgentMessageHeader
+          m={m}
+          ag={view.ag}
+          isLead={props.isLead}
+          msgRuntime={view.msgRuntime}
+          isWaitingFirstToken={view.isWaitingFirstToken}
+          hasLiveTrailingSteps={view.hasLiveTrailingSteps}
+          silentHint={silentHint}
+        />
+        <AgentMessageReplyAndNotes
+          m={m}
+          showReplyRef={view.showReplyRef}
+          triggerMsg={props.triggerMsg}
+          replyRefLabel={view.replyRefLabel}
+          onJumpToMessage={props.onJumpToMessage}
+        />
+        <AgentTimelineBlocks
+          m={m}
+          timelineBlocks={view.timelineBlocks}
+          topicId={props.topicId}
+          agents={props.agents}
+          works={props.works}
+          drawerModelLine={view.drawerModelLine}
+          silentHint={silentHint}
+          replyFoldMode={props.replyFoldMode ?? DEFAULT_REPLY_FOLD_MODE}
+          currentTurn={props.currentTurn}
+          firstUnreadView={Boolean(props.firstUnreadView)}
+          searchHit={props.searchHit}
+          onToggleBody={props.onToggleBody}
+          onOpenFile={props.onOpenFile}
+          onOpenWork={props.onOpenWork}
+          onFillComposer={props.onFillComposer}
+          onSendFromVisual={props.onSendFromVisual}
+          onOpenLightbox={props.onOpenLightbox}
+          onJumpToMessage={props.onJumpToMessage}
+        />
+        <AgentMessageTail props={props} view={view} silentHint={silentHint} />
       </div>
     </article>
   );
+}
+
+export const TimelineMessageRow = memo(function TimelineMessageRow(props: TimelineMessageRowProps) {
+  const m = props.message;
+  const isAgentStreaming = m.senderType === "agent" && m.status === "streaming";
+  const agentLastEventMs = isAgentStreaming
+    ? resolveAgentLastEventMs(props.agentRuntimeState, m)
+    : null;
+  const silentHint = useAgentSilenceHint(isAgentStreaming, agentLastEventMs);
+
+  if (m.senderType === "user") {
+    return (
+      <UserMessageRow
+        m={m}
+        topicId={props.topicId}
+        agents={props.agents}
+        works={props.works}
+        isHighlighted={props.isHighlighted}
+        isCopied={props.isCopied}
+        onOpenFile={props.onOpenFile}
+        onOpenWork={props.onOpenWork}
+        onOpenLightbox={props.onOpenLightbox}
+        onCopyContent={props.onCopyContent}
+        onCopyUserMessage={props.onCopyUserMessage}
+        onReuseUserMessage={props.onReuseUserMessage}
+        spawnedTopics={props.spawnedTopics}
+        onSpawnFromMessage={props.onSpawnFromMessage}
+        onSelectTopic={props.onSelectTopic}
+      />
+    );
+  }
+  if (m.senderType === "event") {
+    return (
+      <EventMessageRow
+        m={m}
+        topicId={props.topicId}
+        agents={props.agents}
+        works={props.works}
+        isHighlighted={props.isHighlighted}
+        onOpenFile={props.onOpenFile}
+        onOpenWork={props.onOpenWork}
+        onOpenLightbox={props.onOpenLightbox}
+      />
+    );
+  }
+  if (m.senderType === "schedule") {
+    return (
+      <ScheduleMessageRow
+        m={m}
+        topicId={props.topicId}
+        agents={props.agents}
+        works={props.works}
+        isHighlighted={props.isHighlighted}
+        onOpenFile={props.onOpenFile}
+        onOpenWork={props.onOpenWork}
+        onOpenLightbox={props.onOpenLightbox}
+      />
+    );
+  }
+  if (m.senderType === "system") {
+    return (
+      <SystemMessageRow
+        m={m}
+        workRefs={props.workRefs ?? []}
+        topicId={props.topicId}
+        agents={props.agents}
+        agentMap={props.agentMap}
+        works={props.works}
+        worksById={props.worksById}
+        isHighlighted={props.isHighlighted}
+        onOpenFile={props.onOpenFile}
+        onFillComposer={props.onFillComposer}
+        onOpenWork={props.onOpenWork}
+        onOpenLightbox={props.onOpenLightbox}
+        onResolveDecision={props.onResolveDecision}
+        approval={props.approval}
+        onResolveApproval={props.onResolveApproval}
+      />
+    );
+  }
+  return <AgentMessageRow props={props} silentHint={silentHint} />;
 });

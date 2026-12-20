@@ -97,116 +97,62 @@ export function mergeDetectedWideWidth(
   return prev;
 }
 
-export function resolveWorkPreviewFit(input: WorkPreviewFitInput): WorkPreviewFitLayout {
-  const {
-    mode,
-    stageWidth,
-    stageHeight,
-    windowExpanded,
-    detectedWideWidth,
-    measuredHeight,
-  } = input;
+function unscaledFitLayout(
+  isOverflowing: boolean,
+  showQuietHint: WorkPreviewFitLayout["showQuietHint"] = null,
+): WorkPreviewFitLayout {
+  return {
+    scaled: false, scale: 1, virtualWidth: null, virtualHeight: null,
+    scaledWidth: null, scaledHeight: null, isOverflowing,
+    autoApplied: false, label: "100%", showQuietHint,
+  };
+}
 
-  if (!isPositiveFinite(stageWidth)) {
-    return {
-      scaled: false,
-      scale: 1,
-      virtualWidth: null,
-      virtualHeight: null,
-      scaledWidth: null,
-      scaledHeight: null,
-      isOverflowing: false,
-      autoApplied: false,
-      label: "100%",
-      showQuietHint: null,
-    };
-  }
+export function resolveWorkPreviewFit(input: WorkPreviewFitInput): WorkPreviewFitLayout {
+  const { mode, stageWidth, stageHeight, windowExpanded, detectedWideWidth, measuredHeight } = input;
+  if (!isPositiveFinite(stageWidth)) return unscaledFitLayout(false);
 
   const detectedTarget =
     detectedWideWidth !== null && Number.isFinite(detectedWideWidth)
       ? clamp(Math.ceil(detectedWideWidth), WORK_FIT_MIN_DETECTED_WIDTH, WORK_FIT_MAX_DETECTED_WIDTH)
       : null;
-
-  const isOverflowing =
-    detectedTarget !== null && detectedTarget > stageWidth + WORK_FIT_OVERFLOW_TOLERANCE_PX;
+  const isOverflowing = detectedTarget !== null && detectedTarget > stageWidth + WORK_FIT_OVERFLOW_TOLERANCE_PX;
 
   let targetWidth: number | null = null;
   let autoApplied = false;
-
-  if (mode === "fit1280") {
-    targetWidth = WORK_FIT_DESKTOP_WIDTH;
-  } else if (mode === "fit1024") {
-    targetWidth = WORK_FIT_MEDIUM_WIDTH;
-  } else if (mode === "auto" && isOverflowing && detectedTarget !== null) {
+  if (mode === "fit1280") targetWidth = WORK_FIT_DESKTOP_WIDTH;
+  else if (mode === "fit1024") targetWidth = WORK_FIT_MEDIUM_WIDTH;
+  else if (mode === "auto" && isOverflowing && detectedTarget !== null) {
     targetWidth = detectedTarget;
     autoApplied = true;
   }
 
-  // If the current container (e.g. after window fullscreen or dragging wide) already fits
-  // the target width cleanly at 1:1, automatically show crisp 100%.
   if (targetWidth === null || stageWidth >= targetWidth) {
-    const showQuietHint =
-      mode === "actual" && isOverflowing && !windowExpanded ? "overflow-actual" : null;
-    return {
-      scaled: false,
-      scale: 1,
-      virtualWidth: null,
-      virtualHeight: null,
-      scaledWidth: null,
-      scaledHeight: null,
-      isOverflowing,
-      autoApplied: false,
-      label: "100%",
-      showQuietHint,
-    };
+    return unscaledFitLayout(isOverflowing, mode === "actual" && isOverflowing && !windowExpanded ? "overflow-actual" : null);
   }
 
   const usableWidth = Math.max(200, stageWidth - WORK_FIT_STAGE_PAD_PX);
   const scale = clamp(usableWidth / targetWidth, WORK_FIT_MIN_SCALE, 1);
-  if (scale >= 0.99) {
-    return {
-      scaled: false,
-      scale: 1,
-      virtualWidth: null,
-      virtualHeight: null,
-      scaledWidth: null,
-      scaledHeight: null,
-      isOverflowing,
-      autoApplied: false,
-      label: "100%",
-      showQuietHint: null,
-    };
-  }
+  if (scale >= 0.99) return unscaledFitLayout(isOverflowing);
 
   const pct = Math.round(scale * 100);
-  const usableHeight = isPositiveFinite(stageHeight)
-    ? Math.max(240, stageHeight - WORK_FIT_STAGE_PAD_PX)
-    : 520;
+  const usableHeight = isPositiveFinite(stageHeight) ? Math.max(240, stageHeight - WORK_FIT_STAGE_PAD_PX) : 520;
   const minVirtualH = Math.ceil(usableHeight / scale);
   const contentH = isPositiveFinite(measuredHeight)
     ? clamp(Math.ceil(measuredHeight), 240, WORK_FIT_MAX_VIRTUAL_HEIGHT)
     : minVirtualH;
   const virtualHeight = Math.max(minVirtualH, contentH);
-  const scaledWidth = Math.max(1, Math.round(targetWidth * scale));
-  const scaledHeight = Math.max(1, Math.round(virtualHeight * scale));
-
-  const label =
-    mode === "fit1024" ? `1024 · ${pct}%` : tr(`适配 ${pct}%`, `Fit ${pct}%`);
-
-  const showQuietHint =
-    autoApplied && !windowExpanded ? "auto-scaled" : null;
-
   return {
     scaled: true,
     scale,
     virtualWidth: targetWidth,
     virtualHeight,
-    scaledWidth,
-    scaledHeight,
+    scaledWidth: Math.max(1, Math.round(targetWidth * scale)),
+    scaledHeight: Math.max(1, Math.round(virtualHeight * scale)),
     isOverflowing: true,
     autoApplied,
-    label,
-    showQuietHint,
+    label: mode === "fit1024" ? `1024 · ${pct}%` : tr(`适配 ${pct}%`, `Fit ${pct}%`),
+    showQuietHint: autoApplied && !windowExpanded ? "auto-scaled" : null,
   };
 }
 

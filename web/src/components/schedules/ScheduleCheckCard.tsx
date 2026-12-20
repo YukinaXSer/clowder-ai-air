@@ -20,6 +20,75 @@ export interface ScheduleCheckCardProps {
   onDismissResult: () => void;
 }
 
+function ScheduleCheckResultBox({
+  testResult,
+  testResultFromRun,
+  isNewDraft,
+  runningNow,
+  onSkipCheckAndRun,
+  onDismissResult,
+}: {
+  testResult: ScheduleCheckResult;
+  testResultFromRun: boolean;
+  isNewDraft: boolean;
+  runningNow: boolean;
+  onSkipCheckAndRun: () => void;
+  onDismissResult: () => void;
+}) {
+  const { L } = useI18n();
+  return (
+    <>
+      <div className="sched-inset-div" />
+      <div className="sched-check-result">
+        <div className="sched-check-result-head">
+          <span
+            className={`sched-dot${
+              testResult.status === "matched"
+                ? " is-enabled"
+                : testResult.status === "error"
+                  ? " is-error"
+                  : ""
+            }`}
+          />
+          <span className={`sched-check-result-status${testResult.status === "error" ? " is-error" : ""}`}>
+            {testResult.status === "matched"
+              ? L("命中条件（将唤醒成员）", "Condition matched (will trigger)")
+              : testResult.status === "skipped"
+                ? L("未命中条件（静默跳过）", "Not matched (skipped silently)")
+                : testResult.timedOut
+                  ? L("检查超时（不唤醒）", "Check timed out (not triggered)")
+                  : L("脚本异常（不唤醒）", "Script error (not triggered)")}
+          </span>
+          <span className="sched-check-result-meta">
+            exit {testResult.exitCode} · {testResult.durationMs}ms
+            {testResult.workingDir ? ` · ${tildePath(testResult.workingDir)}` : ""}
+          </span>
+          <div className="sched-check-result-actions">
+            {testResultFromRun && !isNewDraft && testResult.status !== "matched" && (
+              <button type="button" className="sched-link" disabled={runningNow} onClick={onSkipCheckAndRun}>
+                {L("跳过条件直接唤醒", "Skip check & run")}
+              </button>
+            )}
+            <button
+              type="button"
+              className="sched-path-del"
+              aria-label={L("关闭试跑结果", "Dismiss check result")}
+              onClick={onDismissResult}
+            >
+              <X size={13} />
+            </button>
+          </div>
+        </div>
+        {testResult.stdout && <pre className="sched-check-out">{testResult.stdout}</pre>}
+        {testResult.stderr && <pre className="sched-check-out is-stderr">{testResult.stderr}</pre>}
+        {!testResult.stdout && !testResult.stderr && testResult.summary && (
+          <div className="sched-inset-hint">{testResult.summary}</div>
+        )}
+      </div>
+    </>
+  );
+}
+
 export function ScheduleCheckCard({
   draft,
   testingCheck,
@@ -102,55 +171,14 @@ export function ScheduleCheckCard({
       </div>
 
       {testResult && (
-        <>
-          <div className="sched-inset-div" />
-          <div className="sched-check-result">
-            <div className="sched-check-result-head">
-              <span
-                className={`sched-dot${
-                  testResult.status === "matched"
-                    ? " is-enabled"
-                    : testResult.status === "error"
-                      ? " is-error"
-                      : ""
-                }`}
-              />
-              <span className={`sched-check-result-status${testResult.status === "error" ? " is-error" : ""}`}>
-                {testResult.status === "matched"
-                  ? L("命中条件（将唤醒成员）", "Condition matched (will trigger)")
-                  : testResult.status === "skipped"
-                    ? L("未命中条件（静默跳过）", "Not matched (skipped silently)")
-                    : testResult.timedOut
-                      ? L("检查超时（不唤醒）", "Check timed out (not triggered)")
-                      : L("脚本异常（不唤醒）", "Script error (not triggered)")}
-              </span>
-              <span className="sched-check-result-meta">
-                exit {testResult.exitCode} · {testResult.durationMs}ms
-                {testResult.workingDir ? ` · ${tildePath(testResult.workingDir)}` : ""}
-              </span>
-              <div className="sched-check-result-actions">
-                {testResultFromRun && !draft.isNew && testResult.status !== "matched" && (
-                  <button type="button" className="sched-link" disabled={runningNow} onClick={onSkipCheckAndRun}>
-                    {L("跳过条件直接唤醒", "Skip check & run")}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="sched-path-del"
-                  aria-label={L("关闭试跑结果", "Dismiss check result")}
-                  onClick={onDismissResult}
-                >
-                  <X size={13} />
-                </button>
-              </div>
-            </div>
-            {testResult.stdout && <pre className="sched-check-out">{testResult.stdout}</pre>}
-            {testResult.stderr && <pre className="sched-check-out is-stderr">{testResult.stderr}</pre>}
-            {!testResult.stdout && !testResult.stderr && testResult.summary && (
-              <div className="sched-inset-hint">{testResult.summary}</div>
-            )}
-          </div>
-        </>
+        <ScheduleCheckResultBox
+          testResult={testResult}
+          testResultFromRun={testResultFromRun}
+          isNewDraft={draft.isNew}
+          runningNow={runningNow}
+          onSkipCheckAndRun={onSkipCheckAndRun}
+          onDismissResult={onDismissResult}
+        />
       )}
     </div>
   );

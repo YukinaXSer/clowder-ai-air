@@ -1,5 +1,5 @@
-import { Inbox, Plus, SlidersHorizontal } from "lucide-react";
-import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Inbox, Plus } from "lucide-react";
+import { type RefObject, useCallback, useMemo, useRef, useState } from "react";
 import type { Agent, CompanionSnapshot, GroupResult, Project, Topic } from "../lib/api";
 import { useI18n } from "../lib/i18n";
 import {
@@ -8,24 +8,25 @@ import {
 } from "../lib/newTopicPrefs";
 import { getStyleCopy, useUIStyle } from "../lib/uiStyle";
 import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
-import { SidebarFilterChips, SidebarSearchStrip } from "./sidebar/SidebarFilterChips";
-import { SidebarProjectGroups } from "./sidebar/SidebarProjectGroups";
-import { SidebarTopicRow, type SidebarRowContext } from "./sidebar/SidebarTopicRows";
-import { SidebarUnitsList } from "./sidebar/SidebarUnitsList";
+import { SidebarSearchStrip } from "./sidebar/SidebarFilterChips";
 import { useSidebarDrag } from "./sidebar/useSidebarDrag";
 import { useSidebarState } from "./sidebar/useSidebarState";
 import { useSidebarViewMenu } from "./sidebar/useSidebarViewMenu";
-import { SidebarViewMenu, getSortLabel } from "./SidebarViewMenu";
 import {
-  TopicContextMenu,
-  TopicContextToast,
-  type TopicContextMenuState,
-} from "./TopicContextMenu";
+  buildSidebarRowContext,
+  SidebarArchiveToast,
+  SidebarMainSection,
+  SidebarOverlays,
+  useScrollActiveTopicIntoView,
+  useSidebarContextToast,
+  useSidebarTopicRename,
+} from "./SidebarParts";
+import type { TopicContextMenuState } from "./TopicContextMenu";
 import { useTopicGroups } from "./TopicGroups";
 import { WorkingIndicator } from "./WorkingIndicator";
 import "./Sidebar.css";
 
-interface SidebarProps {
+export interface SidebarProps {
   onOpenMemberSettings: (id?: string) => void;
   onGroupsChanged: (result: Project | GroupResult) => void;
   projects?: Project[];
@@ -70,167 +71,87 @@ interface SidebarProps {
   width?: number;
 }
 
-export function Sidebar({
-  onOpenMemberSettings,
-  onGroupsChanged,
-  projects = [],
-  topics,
-  archivedTopics = [],
-  agents = [],
-  activeTopicId,
-  chatViewActive = true,
-  newTopicActive = false,
-  inboxActive = false,
-  inboxPendingCount = 0,
-  inboxButtonRef,
-  companion = null,
-  companionTopic = null,
+function SidebarCompanionItem({
+  agent,
+  companion,
+  companionTopic,
+  active,
   onOpenCompanion,
-  topicPendingCounts,
-  activeScheduleTopicIds,
-  notificationsMuted = false,
-  onToggleMute,
-  onSelectTopic,
-  onToggleInbox,
-  onNewTopic,
-  onTogglePin,
-  onRenameTopic,
-  onInsertTopicRef,
-  onMarkTopicUnread,
-  onMarkTopicRead,
-  manuallyUnreadTopicId = null,
-  onReorderTopics,
-  onArchiveTopic,
-  onUnarchiveTopic,
-  onDeleteTopic,
-  onSpawnSubtopic,
-  onDetachTopic,
-  onNewTopicWithProject,
-  onDeleteProject,
-  onOpenSearch,
-  archiveToast = null,
-  onUndoArchive,
-  hideTopSearchBar = false,
-  newTopicButtonPosition = DEFAULT_NEW_TOPIC_BUTTON_POSITION,
-  width,
-}: SidebarProps) {
-  const { uiStyle } = useUIStyle();
-  const { resolvedLocale, isEn, t, L } = useI18n();
-  const styleCopy = getStyleCopy(uiStyle, resolvedLocale);
+}: {
+  agent: Agent;
+  companion: CompanionSnapshot | null;
+  companionTopic: Topic | null;
+  active: boolean;
+  onOpenCompanion: () => void;
+}) {
+  const { isEn, L } = useI18n();
+  const unread = Boolean((companionTopic?.unreadCount ?? 0) > 0 && !active);
+  const pendingLoops = companion ? companion.loops.filter((l) => l.status !== "done").length : 0;
+  const subText = companion?.organizing
+    ? L("正在整理记忆…", "Organizing memories…")
+    : pendingLoops > 0
+      ? L(`${pendingLoops} 条挂念待跟进`, `${pendingLoops} follow-ups pending`)
+      : companion?.config.lastOrganizeSummary || L("平时聊聊天，我来记住你", "Chat anytime — I'll remember");
 
-  const [ctxMenu, setCtxMenu] = useState<TopicContextMenuState | null>(null);
-  const [ctxToast, setCtxToast] = useState<{ text: string; isError?: boolean } | null>(null);
-  const [renamingTopicId, setRenamingTopicId] = useState<string | null>(null);
-  const [renameDraft, setRenameDraft] = useState("");
-
-  const ctxToastTimerRef = useRef<number | null>(null);
-  const renameInputRef = useRef<HTMLInputElement>(null);
-  const renameCommittedRef = useRef(false);
-  const sidebarRef = useRef<HTMLElement | null>(null);
-  const listRef = useRef<HTMLDivElement | null>(null);
-  const filterBtnRef = useRef<HTMLButtonElement | null>(null);
-  const popRef = useRef<HTMLDivElement | null>(null);
-  const onReorderTopicsRef = useRef(onReorderTopics);
-  onReorderTopicsRef.current = onReorderTopics;
-
-  const isTopicSelectionAllowed = !newTopicActive && chatViewActive;
-  const companionTopicId = companion?.config.topicId || companionTopic?.id || "";
-
-  const state = useSidebarState({
-    projects,
-    topics,
-    archivedTopics,
-    agents,
-    activeTopicId,
-    companionTopicId,
-  });
-
-  const drag = useSidebarDrag(listRef);
-
-  const { filterOpen, setFilterOpen, popPos } = useSidebarViewMenu({
-    sidebarRef,
-    listRef,
-    filterBtnRef,
-    popRef,
-    width,
-    filter: state.filter,
-    filterProjectsCount: state.filterProjects.length,
-    agentsCount: agents.length,
-  });
-
-  const showCtxToast = useCallback((text: string, isError = false) => {
-    if (ctxToastTimerRef.current !== null) {
-      window.clearTimeout(ctxToastTimerRef.current);
-    }
-    setCtxToast({ text, isError });
-    ctxToastTimerRef.current = window.setTimeout(() => {
-      setCtxToast(null);
-      ctxToastTimerRef.current = null;
-    }, 2200);
-  }, []);
-
-  useEffect(() => {
-    return () => {
-      if (ctxToastTimerRef.current !== null) {
-        window.clearTimeout(ctxToastTimerRef.current);
+  return (
+    <button
+      type="button"
+      className={`sb-companion-item${active ? " is-selected" : ""}`}
+      onClick={onOpenCompanion}
+      title={
+        isEn
+          ? `${agent.displayName} · Daily (Main Cat living memory & follow-ups)`
+          : `${agent.displayName} · 日常（主猫活记忆与主动挂念）`
       }
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!renamingTopicId) return;
-    const el = renameInputRef.current;
-    if (el) {
-      el.focus();
-      el.select();
-    }
-  }, [renamingTopicId]);
-
-  useEffect(() => {
-    if (!isTopicSelectionAllowed || !activeTopicId) return;
-    const raf = window.requestAnimationFrame(() => {
-      const container = listRef.current;
-      if (!container) return;
-      const selected = container.querySelector<HTMLElement>(".topic-row.is-selected");
-      if (selected && typeof selected.scrollIntoView === "function") {
-        selected.scrollIntoView({ block: "nearest", behavior: "auto" });
-      }
-    });
-    return () => window.cancelAnimationFrame(raf);
-  }, [activeTopicId, isTopicSelectionAllowed, state.useProjectGroups]);
-
-  const openTopicContextMenu = useCallback((e: React.MouseEvent, topic: Topic) => {
-    e.preventDefault();
-    e.stopPropagation();
-    setCtxMenu({ topic, x: e.clientX, y: e.clientY });
-  }, []);
-
-  const closeTopicContextMenu = useCallback(() => setCtxMenu(null), []);
-
-  const startRenameTopic = useCallback((topic: Topic) => {
-    renameCommittedRef.current = false;
-    setRenamingTopicId(topic.id);
-    setRenameDraft(topic.title);
-  }, []);
-
-  const cancelRenameTopic = useCallback(() => {
-    renameCommittedRef.current = true;
-    setRenamingTopicId(null);
-  }, []);
-
-  const commitRenameTopic = useCallback(
-    (topic: Topic) => {
-      if (renameCommittedRef.current) return;
-      renameCommittedRef.current = true;
-      const next = renameDraft.trim();
-      setRenamingTopicId(null);
-      if (next && next !== topic.title && onRenameTopic) {
-        void onRenameTopic(topic, next);
-      }
-    },
-    [renameDraft, onRenameTopic],
+    >
+      <span className="sb-companion-ava-wrap">
+        <AgentAvatar agent={agent} size={AVATAR_SIZE.control} />
+        {(unread || companion?.organizing) && (
+          <span
+            className={`sb-companion-dot${companion?.organizing ? " is-breathing" : ""}`}
+            aria-hidden="true"
+          />
+        )}
+      </span>
+      <span className="sb-companion-body">
+        <span className="sb-companion-top">
+          <span className="sb-companion-name">
+            {agent.displayName} · {isEn ? "Daily" : "日常"}
+          </span>
+          {companionTopic?.status === "working" && <WorkingIndicator size={11} />}
+        </span>
+        <span className="sb-companion-sub">{subText}</span>
+      </span>
+    </button>
   );
+}
 
+function SidebarNav({
+  agents,
+  companion,
+  companionTopic,
+  companionTopicId,
+  activeTopicId,
+  isTopicSelectionAllowed,
+  onOpenCompanion,
+  inboxButtonRef,
+  inboxActive,
+  inboxPendingCount,
+  onToggleInbox,
+}: {
+  agents: Agent[];
+  companion: CompanionSnapshot | null;
+  companionTopic: Topic | null;
+  companionTopicId: string;
+  activeTopicId: string | null;
+  isTopicSelectionAllowed: boolean;
+  onOpenCompanion?: () => void;
+  inboxButtonRef?: RefObject<HTMLButtonElement | null>;
+  inboxActive: boolean;
+  inboxPendingCount: number;
+  onToggleInbox: () => void;
+}) {
+  const { isEn, t } = useI18n();
   const companionMainAgent = useMemo(
     () =>
       agents.find((a) => a.id === companion?.config.mainAgentId) ??
@@ -242,336 +163,233 @@ export function Sidebar({
   const companionActive = Boolean(
     isTopicSelectionAllowed && companionTopicId && activeTopicId === companionTopicId,
   );
-  const companionUnread = Boolean((companionTopic?.unreadCount ?? 0) > 0 && !companionActive);
-  const companionPendingLoops = companion
-    ? companion.loops.filter((l) => l.status !== "done").length
-    : 0;
-  const companionSubText = companion?.organizing
-    ? L("正在整理记忆…", "Organizing memories…")
-    : companionPendingLoops > 0
-      ? L(`${companionPendingLoops} 条挂念待跟进`, `${companionPendingLoops} follow-ups pending`)
-      : companion?.config.lastOrganizeSummary || L("平时聊聊天，我来记住你", "Chat anytime — I'll remember");
+
+  return (
+    <div className="sb-nav">
+      {onOpenCompanion && companionMainAgent && (
+        <SidebarCompanionItem
+          agent={companionMainAgent}
+          companion={companion}
+          companionTopic={companionTopic}
+          active={companionActive}
+          onOpenCompanion={onOpenCompanion}
+        />
+      )}
+      <button
+        ref={inboxButtonRef}
+        type="button"
+        className={`sb-nav-item${inboxActive ? " is-selected" : ""}`}
+        onClick={onToggleInbox}
+        aria-expanded={inboxActive}
+        aria-haspopup="dialog"
+        title={
+          isEn
+            ? "Inbox (approvals · decisions · @mentions · errors)"
+            : "收件箱（待审批 · 方案拍板 · @ 我 · 报错）"
+        }
+      >
+        <Inbox size={15} strokeWidth={1.8} />
+        <span>{t("nav.inbox")}</span>
+        <span className={`sb-inbox-badge${inboxPendingCount === 0 ? " is-zero" : ""}`}>
+          {inboxPendingCount > 99 ? "99+" : inboxPendingCount}
+        </span>
+      </button>
+    </div>
+  );
+}
+
+function SidebarNewTopicButton({
+  newTopicActive,
+  onNewTopic,
+}: {
+  newTopicActive: boolean;
+  onNewTopic: () => void;
+}) {
+  const { t } = useI18n();
+  return (
+    <button
+      type="button"
+      className={`sb-new-topic-btn${newTopicActive ? " is-active" : ""}`}
+      title={t("nav.newTopic")}
+      onClick={onNewTopic}
+    >
+      <Plus size={15} strokeWidth={2} />
+      <span>{t("nav.newTopic")}</span>
+    </button>
+  );
+}
+
+function useSidebarController(props: SidebarProps) {
+  const {
+    projects = [],
+    topics,
+    archivedTopics = [],
+    agents = [],
+    activeTopicId,
+    chatViewActive = true,
+    newTopicActive = false,
+    companion = null,
+    companionTopic = null,
+    width,
+  } = props;
+
+  const [ctxMenu, setCtxMenu] = useState<TopicContextMenuState | null>(null);
+  const { ctxToast, showCtxToast } = useSidebarContextToast();
+  const rename = useSidebarTopicRename(props.onRenameTopic);
+
+  const sidebarRef = useRef<HTMLElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const filterBtnRef = useRef<HTMLButtonElement | null>(null);
+  const popRef = useRef<HTMLDivElement | null>(null);
+  const onReorderTopicsRef = useRef(props.onReorderTopics);
+  onReorderTopicsRef.current = props.onReorderTopics;
+
+  const isTopicSelectionAllowed = !newTopicActive && chatViewActive;
+  const companionTopicId = companion?.config.topicId || companionTopic?.id || "";
+
+  const state = useSidebarState({ projects, topics, archivedTopics, agents, activeTopicId, companionTopicId });
+  const drag = useSidebarDrag(listRef);
+  const { filterOpen, setFilterOpen, popPos } = useSidebarViewMenu({
+    sidebarRef,
+    listRef,
+    filterBtnRef,
+    popRef,
+    width,
+    filter: state.filter,
+    filterProjectsCount: state.filterProjects.length,
+    agentsCount: agents.length,
+  });
+
+  useScrollActiveTopicIntoView(listRef, activeTopicId, isTopicSelectionAllowed, state.useProjectGroups);
+
+  const openTopicContextMenu = useCallback((e: React.MouseEvent, topic: Topic) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setCtxMenu({ topic, x: e.clientX, y: e.clientY });
+  }, []);
+  const closeTopicContextMenu = useCallback(() => setCtxMenu(null), []);
 
   const manual = useTopicGroups(
     state.mainList,
     state.pool,
     projects,
-    { agents, topics: topics.filter((x) => x.id !== companionTopicId), onOpenMemberSettings },
-    onGroupsChanged,
-    (id) => (onNewTopicWithProject ? onNewTopicWithProject(id) : onNewTopic()),
+    { agents, topics: topics.filter((x) => x.id !== companionTopicId), onOpenMemberSettings: props.onOpenMemberSettings },
+    props.onGroupsChanged,
+    (id) => (props.onNewTopicWithProject ? props.onNewTopicWithProject(id) : props.onNewTopic()),
     state.expandProjectSection,
-    onDeleteProject,
+    props.onDeleteProject,
   );
 
-  const showMainSection =
-    state.filterActive ||
-    state.projectGroups.length > 0 ||
-    state.mainList.length > 0 ||
-    topics.length > 0 ||
-    archivedTopics.length > 0;
-  const hasAnyTopicsInWorkspace =
-    state.projectGroups.length > 0 || topics.length > 0 || archivedTopics.length > 0;
-
-  const mainSectionTitle = state.archivedOnly
-    ? L("已归档话题", "Archived topics")
-    : state.filterActive
-      ? L("筛选结果", "Filtered")
-      : state.useProjectGroups
-        ? L("项目", "Projects")
-        : L("全部话题", "All topics");
-  const mainSectionCount = state.filterActive
-    ? `${state.mainList.length}/${state.pool.length}`
-    : `${state.mainList.length}`;
-
-  const rowCtx: SidebarRowContext = {
-    activeTopicId,
+  const rowCtx = buildSidebarRowContext({
+    props,
+    state,
+    drag,
+    rename,
     isTopicSelectionAllowed,
-    manuallyUnreadTopicId,
     ctxMenuTopicId: ctxMenu?.topic.id ?? null,
-    activeScheduleTopicIds,
-    topicPendingCounts,
-    renamingTopicId,
-    renameDraft,
-    renameInputRef,
-    onRenameDraftChange: setRenameDraft,
-    onCommitRename: commitRenameTopic,
-    onCancelRename: cancelRenameTopic,
-    draggingKey: drag.draggingKey,
-    draggingZone: drag.draggingZone,
-    dropSlot: drag.dropSlot,
-    dragStateRef: drag.dragStateRef,
-    suppressClickRef: drag.suppressClickRef,
-    startZonePointerDrag: drag.startZonePointerDrag,
-    onReorderTopics,
     onReorderTopicsRef,
-    viewPrefs: state.viewPrefs,
-    dragGuard: state.dragGuard,
-    onSelectTopic,
     onOpenContextMenu: openTopicContextMenu,
-    onTogglePin,
-    onArchiveTopic,
-    onUnarchiveTopic,
-    onSpawnSubtopic,
-    onToggleParentCollapsed: state.toggleParentCollapsed,
+  });
+
+  return {
+    sidebarRef, listRef, filterBtnRef, popRef, isTopicSelectionAllowed, companionTopicId,
+    state, manual, rowCtx, filterOpen, setFilterOpen, popPos, ctxMenu, ctxToast,
+    showCtxToast, closeTopicContextMenu, startRenameTopic: rename.startRenameTopic,
   };
+}
+
+export function Sidebar(props: SidebarProps) {
+  const {
+    topics,
+    archivedTopics = [],
+    agents = [],
+    newTopicActive = false,
+    hideTopSearchBar = false,
+    newTopicButtonPosition = DEFAULT_NEW_TOPIC_BUTTON_POSITION,
+    width,
+  } = props;
+  const { uiStyle } = useUIStyle();
+  const { resolvedLocale, L } = useI18n();
+  const styleCopy = getStyleCopy(uiStyle, resolvedLocale);
+  const ctrl = useSidebarController(props);
+  const { state, manual } = ctrl;
+
+  const hasAnyTopics = state.projectGroups.length > 0 || topics.length > 0 || archivedTopics.length > 0;
+  const showMainSection = state.filterActive || state.mainList.length > 0 || hasAnyTopics;
 
   return (
-    <aside
-      className="sidebar"
-      ref={sidebarRef}
-      style={width !== undefined ? { width } : undefined}
-    >
+    <aside className="sidebar" ref={ctrl.sidebarRef} style={width !== undefined ? { width } : undefined}>
       {!hideTopSearchBar && (
         <SidebarSearchStrip
           query={state.query}
           onQueryChange={state.setQuery}
-          onOpenSearch={onOpenSearch}
-          notificationsMuted={notificationsMuted}
-          onToggleMute={onToggleMute}
+          onOpenSearch={props.onOpenSearch}
+          notificationsMuted={props.notificationsMuted ?? false}
+          onToggleMute={props.onToggleMute}
         />
       )}
-
       {newTopicButtonPosition === "top" && (
         <div className="sb-top-action">
-          <button
-            type="button"
-            className={`sb-new-topic-btn${newTopicActive ? " is-active" : ""}`}
-            title={t("nav.newTopic")}
-            onClick={onNewTopic}
-          >
-            <Plus size={15} strokeWidth={2} />
-            <span>{t("nav.newTopic")}</span>
-          </button>
+          <SidebarNewTopicButton newTopicActive={newTopicActive} onNewTopic={props.onNewTopic} />
         </div>
       )}
-
-      <div className="sb-nav">
-        {onOpenCompanion && companionMainAgent && (
-          <button
-            type="button"
-            className={`sb-companion-item${companionActive ? " is-selected" : ""}`}
-            onClick={onOpenCompanion}
-            title={
-              isEn
-                ? `${companionMainAgent.displayName} · Daily (Main Cat living memory & follow-ups)`
-                : `${companionMainAgent.displayName} · 日常（主猫活记忆与主动挂念）`
-            }
-          >
-            <span className="sb-companion-ava-wrap">
-              <AgentAvatar agent={companionMainAgent} size={AVATAR_SIZE.control} />
-              {(companionUnread || companion?.organizing) && (
-                <span
-                  className={`sb-companion-dot${companion?.organizing ? " is-breathing" : ""}`}
-                  aria-hidden="true"
-                />
-              )}
-            </span>
-            <span className="sb-companion-body">
-              <span className="sb-companion-top">
-                <span className="sb-companion-name">
-                  {companionMainAgent.displayName} · {isEn ? "Daily" : "日常"}
-                </span>
-                {companionTopic?.status === "working" && <WorkingIndicator size={11} />}
-              </span>
-              <span className="sb-companion-sub">{companionSubText}</span>
-            </span>
-          </button>
-        )}
-        <button
-          ref={inboxButtonRef}
-          type="button"
-          className={`sb-nav-item${inboxActive ? " is-selected" : ""}`}
-          onClick={onToggleInbox}
-          aria-expanded={inboxActive}
-          aria-haspopup="dialog"
-          title={
-            isEn
-              ? "Inbox (approvals · decisions · @mentions · errors)"
-              : "收件箱（待审批 · 方案拍板 · @ 我 · 报错）"
-          }
-        >
-          <Inbox size={15} strokeWidth={1.8} />
-          <span>{t("nav.inbox")}</span>
-          <span className={`sb-inbox-badge${inboxPendingCount === 0 ? " is-zero" : ""}`}>
-            {inboxPendingCount > 99 ? "99+" : inboxPendingCount}
-          </span>
-        </button>
-      </div>
-
+      <SidebarNav
+        agents={agents}
+        companion={props.companion ?? null}
+        companionTopic={props.companionTopic ?? null}
+        companionTopicId={ctrl.companionTopicId}
+        activeTopicId={props.activeTopicId}
+        isTopicSelectionAllowed={ctrl.isTopicSelectionAllowed}
+        onOpenCompanion={props.onOpenCompanion}
+        inboxButtonRef={props.inboxButtonRef}
+        inboxActive={props.inboxActive ?? false}
+        inboxPendingCount={props.inboxPendingCount ?? 0}
+        onToggleInbox={props.onToggleInbox}
+      />
       <div className="sb-topic-list-wrap">
         {manual.overlay}
         {manual.batchList || (
-          <div className="topic-list" ref={listRef}>
-            {!hasAnyTopicsInWorkspace && !state.filterActive && (
+          <div className="topic-list" ref={ctrl.listRef}>
+            {!hasAnyTopics && !state.filterActive && (
               <div className="sb-empty">
                 {state.query.trim() ? L("没有匹配的话题", "No matching topics") : styleCopy.emptyTopicsLabel}
               </div>
             )}
-
             {showMainSection && (
-              <div className="sb-section">
-                <div className="sb-section-head">
-                  <span className="sb-section-head-left">
-                    <span>{mainSectionTitle}</span>
-                    {state.viewPrefs.sortBy !== "activity" && (
-                      <span className="sb-sort-hint">
-                        {getSortLabel(state.viewPrefs.sortBy, resolvedLocale)}
-                      </span>
-                    )}
-                  </span>
-                  <span className="sb-section-head-right">
-                    <span>{mainSectionCount}</span>
-                    <button
-                      ref={filterBtnRef}
-                      type="button"
-                      className={`sb-filter-btn${filterOpen ? " is-open" : ""}${state.filterActive ? " has-filter" : ""}`}
-                      title={filterOpen ? undefined : L("分组、排序与筛选", "Group, sort & filter")}
-                      aria-label={L("分组、排序与筛选", "Group, sort & filter")}
-                      aria-expanded={filterOpen}
-                      aria-haspopup="dialog"
-                      onClick={() => setFilterOpen((v) => !v)}
-                    >
-                      <SlidersHorizontal size={13} />
-                    </button>
-                  </span>
-                </div>
-
-                {state.filterActive && (
-                  <SidebarFilterChips
-                    filter={state.filter}
-                    projectNameById={state.projectNameById}
-                    agentById={state.agentById}
-                    onToggleStatus={state.toggleStatus}
-                    onToggleProject={state.toggleProject}
-                    onToggleAgent={state.toggleAgent}
-                    onResetFilters={state.resetFilters}
-                  />
-                )}
-
-                {state.useProjectGroups && state.projectGroups.length > 0 ? (
-                  <SidebarProjectGroups
-                    projectGroups={state.projectGroups}
-                    draggableProjectIds={state.draggableProjectIds}
-                    canDragProjectsNow={state.canDragProjectsNow}
-                    archivedOnly={state.archivedOnly}
-                    filterActive={state.filterActive}
-                    collapsedProjectIds={state.collapsedProjectIds}
-                    onToggleProjectCollapsed={state.toggleProjectCollapsed}
-                    onReorderProjectOrder={state.setProjectOrder}
-                    onNewTopicWithProject={onNewTopicWithProject}
-                    manual={manual}
-                    rowCtx={rowCtx}
-                  />
-                ) : state.useTopicTree && state.builtTree.units.length > 0 ? (
-                  <SidebarUnitsList
-                    units={state.builtTree.units}
-                    hasTreeBranches={state.builtTree.hasTreeBranches}
-                    groupId="__all__"
-                    showMultiProjectHint={false}
-                    ctx={rowCtx}
-                  />
-                ) : state.mainList.length > 0 ? (
-                  state.mainList.map((topic) => (
-                    <SidebarTopicRow
-                      key={topic.id}
-                      topic={topic}
-                      urgentStyle={state.filterActive}
-                      ctx={rowCtx}
-                    />
-                  ))
-                ) : state.filterActive || state.query.trim() ? (
-                  <div className="sb-empty">
-                    <span>{L("当前条件下没有匹配的话题", "No topics match current filters")}</span>
-                    {state.filterActive && (
-                      <button type="button" className="sb-empty-reset" onClick={state.resetFilters}>
-                        {L("清空筛选", "Clear filters")}
-                      </button>
-                    )}
-                  </div>
-                ) : (
-                  <div className="sb-empty">
-                    <span>{L("暂无活跃话题", "No active topics")}</span>
-                  </div>
-                )}
-              </div>
+              <SidebarMainSection
+                state={state}
+                manual={manual}
+                rowCtx={ctrl.rowCtx}
+                filterBtnRef={ctrl.filterBtnRef}
+                filterOpen={ctrl.filterOpen}
+                onToggleFilterOpen={() => ctrl.setFilterOpen((v) => !v)}
+                onNewTopicWithProject={props.onNewTopicWithProject}
+              />
             )}
           </div>
         )}
-
-        {archiveToast && (
-          <div className="archive-toast" role="status" aria-live="polite">
-            <span className="archive-toast-text" title={archiveToast.label}>
-              {archiveToast.label}
-            </span>
-            <button
-              type="button"
-              className="archive-toast-undo"
-              onClick={() => onUndoArchive?.(archiveToast.topicIds)}
-            >
-              {L("撤销", "Undo")}
-            </button>
-          </div>
+        {props.archiveToast && (
+          <SidebarArchiveToast archiveToast={props.archiveToast} onUndoArchive={props.onUndoArchive} />
         )}
       </div>
-
       {newTopicButtonPosition === "bottom" && (
         <div className="sb-footer">
-          <button
-            type="button"
-            className={`sb-new-topic-btn${newTopicActive ? " is-active" : ""}`}
-            title={t("nav.newTopic")}
-            onClick={onNewTopic}
-          >
-            <Plus size={15} strokeWidth={2} />
-            <span>{t("nav.newTopic")}</span>
-          </button>
+          <SidebarNewTopicButton newTopicActive={newTopicActive} onNewTopic={props.onNewTopic} />
         </div>
       )}
-
-      {filterOpen && (
-        <SidebarViewMenu
-          popRef={popRef}
-          popPos={popPos}
-          viewPrefs={state.viewPrefs}
-          onChangeGroupBy={state.handleChangeGroupBy}
-          onChangeSortBy={state.handleChangeSortBy}
-          filter={state.filter}
-          filterActive={state.filterActive}
-          matchedCount={state.mainList.length}
-          statusCounts={state.statusCounts}
-          filterProjects={state.filterProjects}
-          unassignedCount={state.unassignedCount}
-          agents={agents}
-          onToggleStatus={state.toggleStatus}
-          onToggleProject={state.toggleProject}
-          onToggleAgent={state.toggleAgent}
-          onResetFilters={state.resetFilters}
-        />
-      )}
-      <TopicContextMenu
-        onGroup={manual.context}
-        menu={ctxMenu}
-        canInsertToComposer={Boolean(
-          onInsertTopicRef &&
-            ctxMenu &&
-            (newTopicActive ||
-              (chatViewActive && activeTopicId && ctxMenu.topic.id !== activeTopicId)),
-        )}
-        isManuallyUnread={Boolean(ctxMenu && ctxMenu.topic.id === manuallyUnreadTopicId)}
-        onClose={closeTopicContextMenu}
-        onTogglePin={onTogglePin}
-        onStartRename={startRenameTopic}
-        onSpawnSubtopic={onSpawnSubtopic}
-        onDetachTopic={onDetachTopic}
-        onInsertTopicRef={onInsertTopicRef}
-        onMarkTopicUnread={onMarkTopicUnread}
-        onMarkTopicRead={onMarkTopicRead}
-        onArchiveTopic={onArchiveTopic}
-        onUnarchiveTopic={onUnarchiveTopic}
-        onDeleteTopic={onDeleteTopic}
-        onNotify={showCtxToast}
+      <SidebarOverlays
+        props={props}
+        state={state}
+        manual={manual}
+        filterOpen={ctrl.filterOpen}
+        popRef={ctrl.popRef}
+        popPos={ctrl.popPos}
+        ctxMenu={ctrl.ctxMenu}
+        ctxToast={ctrl.ctxToast}
+        closeTopicContextMenu={ctrl.closeTopicContextMenu}
+        startRenameTopic={ctrl.startRenameTopic}
+        showCtxToast={ctrl.showCtxToast}
       />
-      <TopicContextToast toast={ctxToast} />
     </aside>
   );
 }

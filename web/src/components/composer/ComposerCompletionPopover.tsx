@@ -26,6 +26,161 @@ interface ComposerCompletionPopoverProps {
   onSelectHash: (cand: HashCandidate) => void;
 }
 
+function MentionCandidateRow({
+  item,
+  selected,
+  onHover,
+  onSelect,
+}: {
+  item: MentionCandidate;
+  selected: boolean;
+  onHover: () => void;
+  onSelect: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      className={`mention-item${item.agent ? " is-member" : ""}${selected ? " is-selected" : ""}`}
+      title={item.sub || undefined}
+      onMouseEnter={onHover}
+      onMouseDown={(e) => {
+        e.preventDefault();
+        onSelect();
+      }}
+    >
+      {item.agent ? (
+        <>
+          <span className="mention-member-left">
+            <AgentAvatar agent={item.agent} size={AVATAR_SIZE.control} showHarnessCorner />
+            <span className="mention-member-stack">
+              <span className="mention-member-top">
+                <strong className="mention-item-handle">@{item.handle}</strong>
+                {item.label !== item.handle && (
+                  <span className="mention-item-label">{item.label}</span>
+                )}
+              </span>
+              {item.subModel && <span className="mention-member-model">{item.subModel}</span>}
+            </span>
+          </span>
+          {item.subEffort && (
+            <span
+              className={`runtime-effort-kbd is-compact${item.subEffortOverridden ? " is-overridden" : ""}`}
+              data-effort-tier={item.subEffortTier ?? undefined}
+            >
+              {item.subEffort}
+            </span>
+          )}
+        </>
+      ) : (
+        <>
+          <span className="mention-item-main">
+            <span className="dot" style={{ background: "var(--blue)" }} />
+            <strong className="mention-item-handle">@{item.handle}</strong>
+            {item.label !== item.handle && <span className="mention-item-label">{item.label}</span>}
+          </span>
+          {item.sub && (
+            <span className="mention-item-sub" title={item.sub}>
+              <span className="mention-item-sub-model">{item.subModel}</span>
+            </span>
+          )}
+        </>
+      )}
+    </button>
+  );
+}
+
+function resolveWorkIcon(work: Extract<HashCandidate, { kind: "work" }>["work"]) {
+  if (work.kind === "html") return Globe;
+  if (work.kind === "image") return ImageIcon;
+  if (work.kind === "doc") return FileText;
+  if (work.kind === "media") return work.latest?.mimeType.startsWith("audio/") ? Music : Film;
+  return Layers;
+}
+
+function HashCandidateRow({
+  cand,
+  selected,
+  onHover,
+  onSelect,
+}: {
+  cand: HashCandidate;
+  selected: boolean;
+  onHover: () => void;
+  onSelect: () => void;
+}) {
+  const { L } = useI18n();
+  const handleMouseDown = (e: React.MouseEvent) => {
+    e.preventDefault();
+    onSelect();
+  };
+
+  if (cand.kind === "work") {
+    const WorkIco = resolveWorkIcon(cand.work);
+    return (
+      <button
+        type="button"
+        className={`mention-item${selected ? " is-selected" : ""}`}
+        onMouseEnter={onHover}
+        onMouseDown={handleMouseDown}
+      >
+        <span className="hash-file-left">
+          <WorkIco size={13} style={{ color: "var(--green)", flexShrink: 0 }} />
+          <span className="hash-file-text">
+            <span className="hash-file-name">{cand.work.title}</span>
+            <span className="hash-file-dir">{cand.work.slug}</span>
+          </span>
+        </span>
+        <span className="hash-work-badge">
+          {L(`作品 · v${cand.work.latestVersion}`, `Work · v${cand.work.latestVersion}`)}
+        </span>
+      </button>
+    );
+  }
+
+  if (cand.kind === "file") {
+    const parts = cand.hit.relPath.split("/");
+    const fileName = parts[parts.length - 1] ?? cand.hit.relPath;
+    const dirPart = parts.length > 1 ? parts.slice(0, -1).join("/") : cand.hit.projectName;
+    return (
+      <button
+        type="button"
+        className={`mention-item${selected ? " is-selected" : ""}`}
+        onMouseEnter={onHover}
+        onMouseDown={handleMouseDown}
+      >
+        <span className="hash-file-left">
+          <FileCode2 size={13} style={{ color: "var(--ink-3)", flexShrink: 0 }} />
+          <span className="hash-file-text">
+            <span className="hash-file-name">{fileName}</span>
+            <span className="hash-file-dir">{dirPart}</span>
+          </span>
+        </span>
+        <span className="hash-file-proj">{cand.hit.projectName}</span>
+      </button>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      className={`mention-item${selected ? " is-selected" : ""}`}
+      onMouseEnter={onHover}
+      onMouseDown={handleMouseDown}
+    >
+      <span className="mention-item-main">
+        <Hash size={13} style={{ color: "var(--blue)", flexShrink: 0 }} />
+        <strong className="mention-item-handle">#{cand.tag}</strong>
+        <span className="mention-item-label">{cand.label}</span>
+      </span>
+      {cand.sub && (
+        <span className="mention-item-sub is-hash" title={cand.sub}>
+          {cand.sub}
+        </span>
+      )}
+    </button>
+  );
+}
+
 export function ComposerCompletionPopover({
   popoverRef,
   showUnmatchedMentionHint,
@@ -54,153 +209,28 @@ export function ComposerCompletionPopover({
       {activeKind === "mention" && (
         <div ref={popoverRef} className={popClass}>
           {mentionCandidates.map((item, idx) => (
-            <button
+            <MentionCandidateRow
               key={item.id}
-              type="button"
-              className={`mention-item${item.agent ? " is-member" : ""}${idx === safeActiveIdx ? " is-selected" : ""}`}
-              title={item.sub || undefined}
-              onMouseEnter={() => onHoverIdx(idx)}
-              onMouseDown={(e) => {
-                e.preventDefault();
-                onSelectMention(item);
-              }}
-            >
-              {item.agent ? (
-                <>
-                  <span className="mention-member-left">
-                    <AgentAvatar agent={item.agent} size={AVATAR_SIZE.control} showHarnessCorner />
-                    <span className="mention-member-stack">
-                      <span className="mention-member-top">
-                        <strong className="mention-item-handle">@{item.handle}</strong>
-                        {item.label !== item.handle && (
-                          <span className="mention-item-label">{item.label}</span>
-                        )}
-                      </span>
-                      {item.subModel && (
-                        <span className="mention-member-model">{item.subModel}</span>
-                      )}
-                    </span>
-                  </span>
-                  {item.subEffort && (
-                    <span
-                      className={`runtime-effort-kbd is-compact${item.subEffortOverridden ? " is-overridden" : ""}`}
-                      data-effort-tier={item.subEffortTier ?? undefined}
-                    >
-                      {item.subEffort}
-                    </span>
-                  )}
-                </>
-              ) : (
-                <>
-                  <span className="mention-item-main">
-                    <span className="dot" style={{ background: "var(--blue)" }} />
-                    <strong className="mention-item-handle">@{item.handle}</strong>
-                    {item.label !== item.handle && (
-                      <span className="mention-item-label">{item.label}</span>
-                    )}
-                  </span>
-                  {item.sub && (
-                    <span className="mention-item-sub" title={item.sub}>
-                      <span className="mention-item-sub-model">{item.subModel}</span>
-                    </span>
-                  )}
-                </>
-              )}
-            </button>
+              item={item}
+              selected={idx === safeActiveIdx}
+              onHover={() => onHoverIdx(idx)}
+              onSelect={() => onSelectMention(item)}
+            />
           ))}
         </div>
       )}
 
       {activeKind === "hash" && (
         <div ref={popoverRef} className={`${popClass} is-wide`}>
-          {hashCandidates.map((cand, idx) => {
-            if (cand.kind === "work") {
-              const WorkIco =
-                cand.work.kind === "html"
-                  ? Globe
-                  : cand.work.kind === "image"
-                    ? ImageIcon
-                    : cand.work.kind === "doc"
-                      ? FileText
-                      : cand.work.kind === "media"
-                        ? cand.work.latest?.mimeType.startsWith("audio/")
-                          ? Music
-                          : Film
-                        : Layers;
-              return (
-                <button
-                  key={cand.id}
-                  type="button"
-                  className={`mention-item${idx === safeActiveIdx ? " is-selected" : ""}`}
-                  onMouseEnter={() => onHoverIdx(idx)}
-                  onMouseDown={(e) => {
-                    e.preventDefault();
-                    onSelectHash(cand);
-                  }}
-                >
-                  <span className="hash-file-left">
-                    <WorkIco size={13} style={{ color: "var(--green)", flexShrink: 0 }} />
-                    <span className="hash-file-text">
-                      <span className="hash-file-name">{cand.work.title}</span>
-                      <span className="hash-file-dir">{cand.work.slug}</span>
-                    </span>
-                  </span>
-                  <span className="hash-work-badge">
-                    {L(`作品 · v${cand.work.latestVersion}`, `Work · v${cand.work.latestVersion}`)}
-                  </span>
-                </button>
-              );
-            }
-            if (cand.kind === "file") {
-              const parts = cand.hit.relPath.split("/");
-              const fileName = parts[parts.length - 1] ?? cand.hit.relPath;
-              const dirPart = parts.length > 1 ? parts.slice(0, -1).join("/") : cand.hit.projectName;
-              return (
-                <button
-                  key={cand.id}
-                  type="button"
-                  className={`mention-item${idx === safeActiveIdx ? " is-selected" : ""}`}
-                  onMouseEnter={() => onHoverIdx(idx)}
-                  onMouseDown={(e) => {
-                    e.preventDefault();
-                    onSelectHash(cand);
-                  }}
-                >
-                  <span className="hash-file-left">
-                    <FileCode2 size={13} style={{ color: "var(--ink-3)", flexShrink: 0 }} />
-                    <span className="hash-file-text">
-                      <span className="hash-file-name">{fileName}</span>
-                      <span className="hash-file-dir">{dirPart}</span>
-                    </span>
-                  </span>
-                  <span className="hash-file-proj">{cand.hit.projectName}</span>
-                </button>
-              );
-            }
-            return (
-              <button
-                key={cand.id}
-                type="button"
-                className={`mention-item${idx === safeActiveIdx ? " is-selected" : ""}`}
-                onMouseEnter={() => onHoverIdx(idx)}
-                onMouseDown={(e) => {
-                  e.preventDefault();
-                  onSelectHash(cand);
-                }}
-              >
-                <span className="mention-item-main">
-                  <Hash size={13} style={{ color: "var(--blue)", flexShrink: 0 }} />
-                  <strong className="mention-item-handle">#{cand.tag}</strong>
-                  <span className="mention-item-label">{cand.label}</span>
-                </span>
-                {cand.sub && (
-                  <span className="mention-item-sub is-hash" title={cand.sub}>
-                    {cand.sub}
-                  </span>
-                )}
-              </button>
-            );
-          })}
+          {hashCandidates.map((cand, idx) => (
+            <HashCandidateRow
+              key={cand.id}
+              cand={cand}
+              selected={idx === safeActiveIdx}
+              onHover={() => onHoverIdx(idx)}
+              onSelect={() => onSelectHash(cand)}
+            />
+          ))}
         </div>
       )}
     </>

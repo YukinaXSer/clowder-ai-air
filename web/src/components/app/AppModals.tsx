@@ -36,15 +36,7 @@ export interface AppModalsProps {
   windowState: ReturnType<typeof useDesktopWindowAndBadges>;
 }
 
-export function AppModals({
-  inboxOpen,
-  onCloseInbox,
-  activeTopicId,
-  activeInboxKey,
-  onSetActiveInboxKey,
-  inboxButtonRef,
-  customDesktopTitlebar,
-  openTopicById,
+function AppSettingsModalSlot({
   openUsageView,
   openWorkLibrary,
   onMigrationStarted,
@@ -52,10 +44,91 @@ export function AppModals({
   prefs,
   modals,
   extras,
-  workbench,
   actions,
   windowState,
-}: AppModalsProps) {
+}: Pick<
+  AppModalsProps,
+  | "openUsageView"
+  | "openWorkLibrary"
+  | "onMigrationStarted"
+  | "workspace"
+  | "prefs"
+  | "modals"
+  | "extras"
+  | "actions"
+  | "windowState"
+>) {
+  return (
+    <SettingsModal
+      onRegisterProject={actions.handleRegisterProjectPath}
+      onOpenTrend={(id) => {
+        modals.setSettingsOpen(false);
+        modals.setSettingsProvider(undefined);
+        modals.setQuotaTarget(id);
+        openUsageView();
+      }}
+      onOpenWorks={() => {
+        modals.setSettingsOpen(false);
+        openWorkLibrary();
+      }}
+      onMigrationStarted={onMigrationStarted}
+      agents={workspace.agents}
+      projects={workspace.projects}
+      companion={extras.companion}
+      themePref={prefs.themePref}
+      uiStyle={prefs.uiStyle}
+      localePref={prefs.localePref}
+      resolvedLocale={prefs.resolvedLocale}
+      newTopicButtonPosition={prefs.newTopicButtonPosition}
+      replyFoldMode={prefs.replyFoldMode}
+      onRetryBadge={windowState.badgeFailed ? windowState.retryBadge : undefined}
+      notificationPrefs={prefs.notificationPrefs}
+      initialTab={modals.settingsInitialTab}
+      initialProvider={
+        modals.settingsInitialTab === "accounts" ? modals.settingsProvider : undefined
+      }
+      initialPluginId={
+        modals.settingsInitialTab === "plugins" ? modals.settingsPluginId : undefined
+      }
+      initialMemberId={modals.settingsMemberId}
+      initialFocusMemberAdd={modals.settingsFocusMemberAdd}
+      harnessesRefreshTick={extras.harnessesRefreshTick}
+      onChangeTheme={prefs.setThemePref}
+      onChangeUIStyle={prefs.handleChangeUIStyle}
+      onChangeLocale={prefs.handleChangeLocale}
+      onChangeNewTopicButtonPosition={prefs.handleChangeNewTopicButtonPosition}
+      onChangeReplyFoldMode={prefs.handleChangeReplyFoldMode}
+      onChangeNotificationPrefs={prefs.setNotificationPrefs}
+      onAgentsChanged={workspace.refreshAgents}
+      onHarnessesLoaded={extras.setHarnesses}
+      onRequestHarnessLogin={(req) => modals.setLoginRequest(req)}
+      onOrganizeCompanion={extras.handleOrganizeCompanion}
+      onEnableCompanionAutoOrganize={extras.handleEnableCompanionAutoOrganize}
+      onOpenCompanionSettings={extras.handleOpenCompanionSettings}
+      onFeedbackOpenTopic={actions.handleFeedbackOpenTopic}
+      onFeedbackCreateAnalysisTopic={actions.handleFeedbackCreateAnalysisTopic}
+      onClose={modals.closeSettings}
+    />
+  );
+}
+
+export function AppModals(props: AppModalsProps) {
+  const {
+    inboxOpen,
+    onCloseInbox,
+    activeTopicId,
+    activeInboxKey,
+    onSetActiveInboxKey,
+    inboxButtonRef,
+    customDesktopTitlebar,
+    openTopicById,
+    workspace,
+    prefs,
+    modals,
+    extras,
+    workbench,
+  } = props;
+
   return (
     <>
       {inboxOpen && (
@@ -86,58 +159,7 @@ export function AppModals({
         />
       )}
 
-      {modals.settingsOpen && (
-        <SettingsModal
-          onRegisterProject={actions.handleRegisterProjectPath}
-          onOpenTrend={(id) => {
-            modals.setSettingsOpen(false);
-            modals.setSettingsProvider(undefined);
-            modals.setQuotaTarget(id);
-            openUsageView();
-          }}
-          onOpenWorks={() => {
-            modals.setSettingsOpen(false);
-            openWorkLibrary();
-          }}
-          onMigrationStarted={onMigrationStarted}
-          agents={workspace.agents}
-          projects={workspace.projects}
-          companion={extras.companion}
-          themePref={prefs.themePref}
-          uiStyle={prefs.uiStyle}
-          localePref={prefs.localePref}
-          resolvedLocale={prefs.resolvedLocale}
-          newTopicButtonPosition={prefs.newTopicButtonPosition}
-          replyFoldMode={prefs.replyFoldMode}
-          onRetryBadge={windowState.badgeFailed ? windowState.retryBadge : undefined}
-          notificationPrefs={prefs.notificationPrefs}
-          initialTab={modals.settingsInitialTab}
-          initialProvider={
-            modals.settingsInitialTab === "accounts" ? modals.settingsProvider : undefined
-          }
-          initialPluginId={
-            modals.settingsInitialTab === "plugins" ? modals.settingsPluginId : undefined
-          }
-          initialMemberId={modals.settingsMemberId}
-          initialFocusMemberAdd={modals.settingsFocusMemberAdd}
-          harnessesRefreshTick={extras.harnessesRefreshTick}
-          onChangeTheme={prefs.setThemePref}
-          onChangeUIStyle={prefs.handleChangeUIStyle}
-          onChangeLocale={prefs.handleChangeLocale}
-          onChangeNewTopicButtonPosition={prefs.handleChangeNewTopicButtonPosition}
-          onChangeReplyFoldMode={prefs.handleChangeReplyFoldMode}
-          onChangeNotificationPrefs={prefs.setNotificationPrefs}
-          onAgentsChanged={workspace.refreshAgents}
-          onHarnessesLoaded={extras.setHarnesses}
-          onRequestHarnessLogin={(req) => modals.setLoginRequest(req)}
-          onOrganizeCompanion={extras.handleOrganizeCompanion}
-          onEnableCompanionAutoOrganize={extras.handleEnableCompanionAutoOrganize}
-          onOpenCompanionSettings={extras.handleOpenCompanionSettings}
-          onFeedbackOpenTopic={actions.handleFeedbackOpenTopic}
-          onFeedbackCreateAnalysisTopic={actions.handleFeedbackCreateAnalysisTopic}
-          onClose={modals.closeSettings}
-        />
-      )}
+      {modals.settingsOpen && <AppSettingsModalSlot {...props} />}
 
       {modals.loginRequest && (
         <HarnessLoginModal

@@ -1,3 +1,4 @@
+import type React from "react";
 import {
   useCallback,
   useEffect,
@@ -44,7 +45,127 @@ import { persistTopicSelection, readInitialTopicSelection } from "./lib/scrollMe
 import { UIStyleContext } from "./lib/uiStyle";
 import { VIEW_CACHE_KEYS, deleteCachedByPrefix } from "./lib/viewCache";
 
-export function App() {
+interface AppNavigationActionsParams {
+  activeTopicIdRef: React.RefObject<string | null>;
+  creatingNewTopicRef: React.RefObject<boolean>;
+  navFlagsRef: React.RefObject<{
+    worksOpen: boolean;
+    libraryOpen: boolean;
+    usageOpen: boolean;
+    dataOpen: boolean;
+    schedulesOpen: boolean;
+    friendsOpen: boolean;
+    pluginNavKey: string | null;
+  }>;
+  windowFocusedRef: React.RefObject<boolean>;
+  closeRefPickerRef: React.RefObject<() => void>;
+  setWorksOpen: (v: boolean) => void;
+  setLibraryOpen: (v: boolean) => void;
+  setUsageOpen: (v: boolean) => void;
+  setDataOpen: (v: boolean) => void;
+  setSchedulesOpen: (v: boolean) => void;
+  setFriendsOpen: (v: boolean) => void;
+  setPluginNavKey: (v: string | null) => void;
+  setInboxOpen: (v: boolean) => void;
+  setCreatingNewTopic: (v: boolean) => void;
+  setActiveWorkId: (v: string | null) => void;
+  setActiveWorkVersion: (v: number | null) => void;
+  setNewTopicPresetProject: React.Dispatch<
+    React.SetStateAction<{ projectId: string | null; tick: number } | null>
+  >;
+  setNewTopicFocusTick: React.Dispatch<React.SetStateAction<number>>;
+}
+
+function useAppNavigationActions(params: AppNavigationActionsParams) {
+  const {
+    activeTopicIdRef, creatingNewTopicRef, navFlagsRef, windowFocusedRef, closeRefPickerRef,
+    setWorksOpen, setLibraryOpen, setUsageOpen, setDataOpen, setSchedulesOpen, setFriendsOpen,
+    setPluginNavKey, setInboxOpen, setCreatingNewTopic, setActiveWorkId, setActiveWorkVersion,
+    setNewTopicPresetProject, setNewTopicFocusTick,
+  } = params;
+
+  const getCurrentFocusContext = useCallback((): FocusContext => {
+    const windowFocusedNow = isDesktopApp()
+      ? windowFocusedRef.current
+      : typeof document !== "undefined" && document.visibilityState === "visible" && document.hasFocus();
+    const f = navFlagsRef.current;
+    const viewingChat =
+      !f.worksOpen && !f.libraryOpen && !f.usageOpen && !f.dataOpen &&
+      !f.schedulesOpen && !f.friendsOpen && !f.pluginNavKey && !creatingNewTopicRef.current;
+    return { windowFocused: windowFocusedNow, viewedTopicId: viewingChat ? activeTopicIdRef.current : null };
+  }, [activeTopicIdRef, creatingNewTopicRef, navFlagsRef, windowFocusedRef]);
+
+  const resetSecondaryViews = useCallback(() => {
+    setWorksOpen(false);
+    setLibraryOpen(false);
+    setUsageOpen(false);
+    setDataOpen(false);
+    setSchedulesOpen(false);
+    setFriendsOpen(false);
+    setPluginNavKey(null);
+    closeRefPickerRef.current();
+  }, [closeRefPickerRef, setDataOpen, setFriendsOpen, setLibraryOpen, setPluginNavKey, setSchedulesOpen, setUsageOpen, setWorksOpen]);
+
+  const openWorkLibrary = useCallback(
+    (workId?: string | null, version?: number | null) => {
+      setInboxOpen(false);
+      setCreatingNewTopic(false);
+      resetSecondaryViews();
+      setWorksOpen(true);
+      setActiveWorkId(workId ?? null);
+      setActiveWorkVersion(version ?? null);
+    },
+    [resetSecondaryViews, setActiveWorkId, setActiveWorkVersion, setCreatingNewTopic, setInboxOpen, setWorksOpen],
+  );
+
+  const openSimpleView = useCallback(
+    (setter: (v: boolean) => void) => {
+      setInboxOpen(false);
+      setCreatingNewTopic(false);
+      resetSecondaryViews();
+      setter(true);
+    },
+    [resetSecondaryViews, setCreatingNewTopic, setInboxOpen],
+  );
+
+  const openLibraryView = useCallback(() => openSimpleView(setLibraryOpen), [openSimpleView, setLibraryOpen]);
+  const openUsageView = useCallback(() => openSimpleView(setUsageOpen), [openSimpleView, setUsageOpen]);
+  const openDataView = useCallback(() => openSimpleView(setDataOpen), [openSimpleView, setDataOpen]);
+  const returnToChatView = useCallback(() => {
+    setInboxOpen(false);
+    resetSecondaryViews();
+  }, [resetSecondaryViews, setInboxOpen]);
+
+  const openPluginSlot = useCallback(
+    (slotKey: string) => {
+      setInboxOpen(false);
+      setCreatingNewTopic(false);
+      resetSecondaryViews();
+      setPluginNavKey(slotKey);
+    },
+    [resetSecondaryViews, setCreatingNewTopic, setInboxOpen, setPluginNavKey],
+  );
+
+  const startNewTopic = useCallback(
+    (projectId?: string | null) => {
+      setInboxOpen(false);
+      resetSecondaryViews();
+      setCreatingNewTopic(true);
+      if (projectId !== undefined) {
+        setNewTopicPresetProject((prev) => ({ projectId, tick: (prev?.tick ?? 0) + 1 }));
+      }
+      setNewTopicFocusTick((t) => t + 1);
+    },
+    [resetSecondaryViews, setCreatingNewTopic, setInboxOpen, setNewTopicFocusTick, setNewTopicPresetProject],
+  );
+
+  return {
+    getCurrentFocusContext, resetSecondaryViews, openSimpleView, openWorkLibrary,
+    openLibraryView, openUsageView, openDataView, returnToChatView, openPluginSlot, startNewTopic,
+  };
+}
+
+function useAppNavigationState() {
   const [worksOpen, setWorksOpen] = useState(false);
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [libraryCount, setLibraryCount] = useState(0);
@@ -63,12 +184,8 @@ export function App() {
   const [activeWorkVersion, setActiveWorkVersion] = useState<number | null>(null);
 
   const [initialTopicSelection] = useState(readInitialTopicSelection);
-  const [activeTopicId, setActiveTopicId] = useState<string | null>(
-    initialTopicSelection.activeTopicId,
-  );
-  const [creatingNewTopic, setCreatingNewTopic] = useState(
-    initialTopicSelection.creatingNewTopic,
-  );
+  const [activeTopicId, setActiveTopicId] = useState<string | null>(initialTopicSelection.activeTopicId);
+  const [creatingNewTopic, setCreatingNewTopic] = useState(initialTopicSelection.creatingNewTopic);
   const [newTopicFocusTick, setNewTopicFocusTick] = useState(0);
   const [newTopicPresetProject, setNewTopicPresetProject] = useState<{
     projectId: string | null;
@@ -79,210 +196,24 @@ export function App() {
   activeTopicIdRef.current = activeTopicId;
   const creatingNewTopicRef = useRef<boolean>(creatingNewTopic);
   creatingNewTopicRef.current = creatingNewTopic;
-  const worksOpenRef = useRef<boolean>(worksOpen);
-  worksOpenRef.current = worksOpen;
-  const libraryOpenRef = useRef<boolean>(libraryOpen);
-  libraryOpenRef.current = libraryOpen;
-  const usageOpenRef = useRef<boolean>(usageOpen);
-  usageOpenRef.current = usageOpen;
-  const dataOpenRef = useRef<boolean>(dataOpen);
-  dataOpenRef.current = dataOpen;
-  const schedulesOpenRef = useRef<boolean>(schedulesOpen);
-  schedulesOpenRef.current = schedulesOpen;
-  const friendsOpenRef = useRef<boolean>(friendsOpen);
-  friendsOpenRef.current = friendsOpen;
-  const pluginNavKeyRef = useRef<string | null>(null);
-  pluginNavKeyRef.current = pluginNavKey;
+  const navFlagsRef = useRef({
+    worksOpen, libraryOpen, usageOpen, dataOpen, schedulesOpen, friendsOpen, pluginNavKey,
+  });
+  navFlagsRef.current = {
+    worksOpen, libraryOpen, usageOpen, dataOpen, schedulesOpen, friendsOpen, pluginNavKey,
+  };
   const windowFocusedRef = useRef<boolean>(true);
   const closeRefPickerRef = useRef<() => void>(() => {});
-  const scheduleWorktreeRefreshRef = useRef<(topicId: string | null) => void>(() => {});
 
-  const getCurrentFocusContext = useCallback((): FocusContext => {
-    const windowFocusedNow = isDesktopApp()
-      ? windowFocusedRef.current
-      : typeof document !== "undefined" &&
-        document.visibilityState === "visible" &&
-        document.hasFocus();
-    const viewingChat =
-      !worksOpenRef.current &&
-      !libraryOpenRef.current &&
-      !usageOpenRef.current &&
-      !dataOpenRef.current &&
-      !schedulesOpenRef.current &&
-      !friendsOpenRef.current &&
-      !pluginNavKeyRef.current &&
-      !creatingNewTopicRef.current;
-    return {
-      windowFocused: windowFocusedNow,
-      viewedTopicId: viewingChat ? activeTopicIdRef.current : null,
-    };
-  }, []);
-
-  const workspace = useWorkspaceData({
-    activeTopicId,
-    creatingNewTopic,
-    activeTopicIdRef,
-    creatingNewTopicRef,
-    setActiveTopicId,
-    setActiveWorkId,
-    getCurrentFocusContext,
+  const actions = useAppNavigationActions({
+    activeTopicIdRef, creatingNewTopicRef, navFlagsRef, windowFocusedRef, closeRefPickerRef,
+    setWorksOpen, setLibraryOpen, setUsageOpen, setDataOpen, setSchedulesOpen, setFriendsOpen,
+    setPluginNavKey, setInboxOpen, setCreatingNewTopic, setActiveWorkId, setActiveWorkVersion,
+    setNewTopicPresetProject, setNewTopicFocusTick,
   });
-
-  const prefs = useAppPreferences({ onAgentsSnapshot: workspace.setAgents });
-  const modals = useAppModals();
-
-  const cliUpdateView = useSyncExternalStore(
-    subscribeCLIUpdateState,
-    getCLIUpdateState,
-    getCLIUpdateState,
-  );
-  const cliUpdatableCount = getCLIUpdateBadgeCount(cliUpdateView);
-
-  const { clearManualUnread, refreshSchedules, refreshInbox } = workspace;
-
-  const resetSecondaryViews = useCallback(() => {
-    setWorksOpen(false);
-    setLibraryOpen(false);
-    setUsageOpen(false);
-    setDataOpen(false);
-    setSchedulesOpen(false);
-    setFriendsOpen(false);
-    setPluginNavKey(null);
-    closeRefPickerRef.current();
-  }, []);
-
-  const openTopicById = useCallback(
-    (id: string) => {
-      clearManualUnread();
-      setInboxOpen(false);
-      resetSecondaryViews();
-      setCreatingNewTopic(false);
-      setActiveTopicId(id);
-    },
-    [clearManualUnread, resetSecondaryViews],
-  );
-
-  const openWorkLibrary = useCallback(
-    (workId?: string | null, version?: number | null) => {
-      setInboxOpen(false);
-      setCreatingNewTopic(false);
-      resetSecondaryViews();
-      setWorksOpen(true);
-      setActiveWorkId(workId ?? null);
-      setActiveWorkVersion(version ?? null);
-    },
-    [resetSecondaryViews],
-  );
-
-  const openLibraryView = useCallback(() => {
-    setInboxOpen(false);
-    setCreatingNewTopic(false);
-    resetSecondaryViews();
-    setLibraryOpen(true);
-  }, [resetSecondaryViews]);
-
-  const openUsageView = useCallback(() => {
-    setInboxOpen(false);
-    setCreatingNewTopic(false);
-    resetSecondaryViews();
-    setUsageOpen(true);
-  }, [resetSecondaryViews]);
-
-  const openDataView = useCallback(() => {
-    setInboxOpen(false);
-    setCreatingNewTopic(false);
-    resetSecondaryViews();
-    setDataOpen(true);
-  }, [resetSecondaryViews]);
-
-  const openSchedulesView = useCallback(() => {
-    setInboxOpen(false);
-    setCreatingNewTopic(false);
-    resetSecondaryViews();
-    setSchedulesOpen(true);
-    void refreshSchedules();
-  }, [refreshSchedules, resetSecondaryViews]);
-
-  const returnToChatView = useCallback(() => {
-    setInboxOpen(false);
-    resetSecondaryViews();
-  }, [resetSecondaryViews]);
-
-  const extras = useCompanionAndExtras({
-    activeTopicIdRef,
-    topicsRef: workspace.topicsRef,
-    openTopicById,
-    refreshTopics: workspace.refreshTopics,
-    closeSettings: modals.closeSettings,
-  });
-
-  const { refreshFriends, refreshCommonsCount, triggerCommonsUpdatedPulse } = extras;
-
-  const openFriendsView = useCallback(() => {
-    setInboxOpen(false);
-    setCreatingNewTopic(false);
-    resetSecondaryViews();
-    setFriendsOpen(true);
-    void refreshFriends();
-  }, [refreshFriends, resetSecondaryViews]);
-
-  const openPluginSlot = useCallback(
-    (slotKey: string) => {
-      setInboxOpen(false);
-      setCreatingNewTopic(false);
-      resetSecondaryViews();
-      setPluginNavKey(slotKey);
-    },
-    [resetSecondaryViews],
-  );
-
-  const openLibraryMemory = useCallback(() => {
-    extras.setMemoryFocusTick((n) => n + 1);
-    openDataView();
-  }, [extras, openDataView]);
-
-  const toggleInboxDrawer = useCallback(() => {
-    setInboxOpen((prev) => {
-      const next = !prev;
-      if (next) void refreshInbox();
-      return next;
-    });
-  }, [refreshInbox]);
-
-  const startNewTopic = useCallback(
-    (projectId?: string | null) => {
-      setInboxOpen(false);
-      resetSecondaryViews();
-      setCreatingNewTopic(true);
-      if (projectId !== undefined) {
-        setNewTopicPresetProject((prev) => ({ projectId, tick: (prev?.tick ?? 0) + 1 }));
-      }
-      setNewTopicFocusTick((t) => t + 1);
-    },
-    [resetSecondaryViews],
-  );
 
   const chatViewActive =
-    !worksOpen &&
-    !libraryOpen &&
-    !usageOpen &&
-    !dataOpen &&
-    !schedulesOpen &&
-    !friendsOpen &&
-    !activeSidebarSlot;
-  const viewingActiveChat = Boolean(activeTopicId && !creatingNewTopic && chatViewActive);
-
-  const windowState = useDesktopWindowAndBadges({
-    topics: workspace.topics,
-    pendingApprovals: workspace.pendingApprovals,
-    activeTopicId,
-    viewingActiveChat,
-    notificationPrefs: prefs.notificationPrefs,
-    uiStyle: prefs.uiStyle,
-    resolvedLocale: prefs.resolvedLocale,
-    onToggleSearch: modals.toggleSearch,
-  });
-  windowFocusedRef.current = windowState.windowFocused;
+    !worksOpen && !libraryOpen && !usageOpen && !dataOpen && !schedulesOpen && !friendsOpen && !activeSidebarSlot;
 
   useEffect(() => {
     persistTopicSelection({ activeTopicId, creatingNewTopic });
@@ -293,49 +224,54 @@ export function App() {
   }, [pluginNavKey, activeSidebarSlot]);
 
   useLayoutEffect(() => {
-    if (
-      pluginNavKey &&
-      (worksOpen || libraryOpen || usageOpen || dataOpen || schedulesOpen || friendsOpen || creatingNewTopic)
-    ) {
+    if (pluginNavKey && (worksOpen || libraryOpen || usageOpen || dataOpen || schedulesOpen || friendsOpen || creatingNewTopic)) {
       setPluginNavKey(null);
     }
   }, [pluginNavKey, worksOpen, libraryOpen, usageOpen, dataOpen, schedulesOpen, friendsOpen, creatingNewTopic]);
 
-  useEffect(() => {
-    if (modals.searchOpen || modals.settingsOpen) setInboxOpen(false);
-  }, [modals.searchOpen, modals.settingsOpen]);
+  return {
+    worksOpen, libraryOpen, libraryCount, setLibraryCount, usageOpen, dataOpen,
+    schedulesOpen, setSchedulesOpen, friendsOpen, setFriendsOpen, activeSidebarSlot,
+    clearPluginNav: () => setPluginNavKey(null),
+    inboxOpen, setInboxOpen, inboxButtonRef, activeInboxKey, setActiveInboxKey,
+    activeWorkId, setActiveWorkId, activeWorkVersion, setActiveWorkVersion,
+    activeTopicId, setActiveTopicId, creatingNewTopic, setCreatingNewTopic,
+    newTopicFocusTick, newTopicPresetProject,
+    activeTopicIdRef, creatingNewTopicRef, windowFocusedRef, closeRefPickerRef,
+    ...actions, chatViewActive,
+  };
+}
 
-  const activeTopic =
-    workspace.topics.find((t) => t.id === activeTopicId) ??
-    (workspace.externalTopic?.id === activeTopicId ? workspace.externalTopic : null);
-
+function useAppTopicCoordination(params: {
+  nav: ReturnType<typeof useAppNavigationState>;
+  workspace: ReturnType<typeof useWorkspaceData>;
+  prefs: ReturnType<typeof useAppPreferences>;
+  modals: ReturnType<typeof useAppModals>;
+  extras: ReturnType<typeof useCompanionAndExtras>;
+  windowState: ReturnType<typeof useDesktopWindowAndBadges>;
+  activeTopic: Topic | null;
+  viewingActiveChat: boolean;
+  openTopicById: (id: string) => void;
+}) {
+  const { nav, workspace, prefs, modals, extras, windowState, activeTopic, viewingActiveChat, openTopicById } = params;
+  const scheduleWorktreeRefreshRef = useRef<(topicId: string | null) => void>(() => {});
   const scheduleWorktreeRefreshProxy = useCallback((topicId: string | null) => {
     scheduleWorktreeRefreshRef.current(topicId);
   }, []);
 
   const stream = useTopicStream({
-    activeTopic,
-    activeTopicId,
-    activeTopicIdRef,
-    creatingNewTopicRef,
-    topicsRef: workspace.topicsRef,
-    externalTopicRef: workspace.externalTopicRef,
-    activeViewedTopicId: windowState.activeViewedTopicId,
-    topics: workspace.topics,
-    setTopics: workspace.setTopics,
-    setExternalTopic: workspace.setExternalTopic,
-    setActiveTopicId,
-    setLoginRequest: modals.setLoginRequest,
-    markReadIfVisible: workspace.markReadIfVisible,
-    refreshTopics: workspace.refreshTopics,
+    activeTopic, activeTopicId: nav.activeTopicId, activeTopicIdRef: nav.activeTopicIdRef,
+    creatingNewTopicRef: nav.creatingNewTopicRef, topicsRef: workspace.topicsRef,
+    externalTopicRef: workspace.externalTopicRef, activeViewedTopicId: windowState.activeViewedTopicId,
+    topics: workspace.topics, setTopics: workspace.setTopics, setExternalTopic: workspace.setExternalTopic,
+    setActiveTopicId: nav.setActiveTopicId, setLoginRequest: modals.setLoginRequest,
+    markReadIfVisible: workspace.markReadIfVisible, refreshTopics: workspace.refreshTopics,
     scheduleWorktreeRefresh: scheduleWorktreeRefreshProxy,
   });
 
   const worktrees = useTopicWorktrees({
-    activeTopic,
-    activeTopicId,
-    creatingNewTopic,
-    fsReconnectTick: stream.fsReconnectTick,
+    activeTopic, activeTopicId: nav.activeTopicId,
+    creatingNewTopic: nav.creatingNewTopic, fsReconnectTick: stream.fsReconnectTick,
   });
   scheduleWorktreeRefreshRef.current = worktrees.scheduleWorktreeRefresh;
 
@@ -348,187 +284,260 @@ export function App() {
   }, [stream.topicApprovals, workspace.pendingApprovals, workspace.handledApprovals]);
 
   const workbench = useTopicWorkbench({
-    activeTopic,
-    activeTopicId,
-    works: workspace.works,
-    approvalsById,
-    companion: extras.companion,
-    viewportWidth: prefs.viewportWidth,
-    sceneMaxWidth: prefs.sceneMaxWidth,
-    comfortableReaderWidth: prefs.comfortableReaderWidth,
-    defaultSceneWidthPref: prefs.defaultSceneWidthPref,
+    activeTopic, activeTopicId: nav.activeTopicId, works: workspace.works, approvalsById,
+    companion: extras.companion, viewportWidth: prefs.viewportWidth, sceneMaxWidth: prefs.sceneMaxWidth,
+    comfortableReaderWidth: prefs.comfortableReaderWidth, defaultSceneWidthPref: prefs.defaultSceneWidthPref,
     onOpenSearch: () => modals.openSearch(""),
   });
-  closeRefPickerRef.current = () => workbench.setRefPickerOpen(false);
+  nav.closeRefPickerRef.current = () => workbench.setRefPickerOpen(false);
 
-  const handleFocusComposer = useCallback(() => {
-    workbench.setFocusComposerTick((t) => t + 1);
-  }, [workbench]);
-
+  const { setFocusComposerTick } = workbench;
+  const { setInboxOpen } = nav;
+  const { setSettingsOpen } = modals;
+  const handleFocusComposer = useCallback(() => setFocusComposerTick((t) => t + 1), [setFocusComposerTick]);
   const handleCloseInboxAndSettings = useCallback(() => {
     setInboxOpen(false);
-    modals.setSettingsOpen(false);
-  }, [modals]);
+    setSettingsOpen(false);
+  }, [setSettingsOpen, setInboxOpen]);
 
   const actions = useTopicActions({
-    activeTopic,
-    activeTopicId,
-    topics: workspace.topics,
-    topicsRef: workspace.topicsRef,
-    knownTopicsRef: workspace.knownTopicsRef,
-    setTopics: workspace.setTopics,
-    setExternalTopic: workspace.setExternalTopic,
-    setActiveTopicId,
-    updateKnownTopic: workspace.updateKnownTopic,
-    refreshTopics: workspace.refreshTopics,
-    refreshProjects: workspace.refreshProjects,
-    openTopicById,
-    removeTopicWorkbenchState: workbench.removeTopicWorkbenchState,
-    onFocusComposer: handleFocusComposer,
-    onStartNewTopicDraft: () => startNewTopic(),
+    activeTopic, activeTopicId: nav.activeTopicId, topics: workspace.topics,
+    topicsRef: workspace.topicsRef, knownTopicsRef: workspace.knownTopicsRef,
+    setTopics: workspace.setTopics, setExternalTopic: workspace.setExternalTopic,
+    setActiveTopicId: nav.setActiveTopicId, updateKnownTopic: workspace.updateKnownTopic,
+    refreshTopics: workspace.refreshTopics, refreshProjects: workspace.refreshProjects,
+    openTopicById, removeTopicWorkbenchState: workbench.removeTopicWorkbenchState,
+    onFocusComposer: handleFocusComposer, onStartNewTopicDraft: () => nav.startNewTopic(),
     onCloseInboxAndSettings: handleCloseInboxAndSettings,
   });
 
   useGlobalEventStream({
-    activeTopicId,
-    viewingActiveChat,
-    openTopicById,
-    openWorkLibrary,
-    setSceneExpanded: workbench.setSceneExpanded,
-    setActiveTopicId,
-    getCurrentFocusContext,
-    workspace,
-    prefs,
-    extras,
-    worktrees,
+    activeTopicId: nav.activeTopicId, viewingActiveChat, openTopicById,
+    openWorkLibrary: nav.openWorkLibrary, setSceneExpanded: workbench.setSceneExpanded,
+    setActiveTopicId: nav.setActiveTopicId, getCurrentFocusContext: nav.getCurrentFocusContext,
+    workspace, prefs, extras, worktrees,
     onCommonsChanged: () => {
       deleteCachedByPrefix(VIEW_CACHE_KEYS.commonsRowsPrefix);
-      triggerCommonsUpdatedPulse();
-      void refreshCommonsCount(true);
+      extras.triggerCommonsUpdatedPulse();
+      void extras.refreshCommonsCount(true);
     },
   });
 
+  return { stream, worktrees, approvalsById, workbench, actions };
+}
+
+function useAppRuntimeState(nav: ReturnType<typeof useAppNavigationState>) {
+  const workspace = useWorkspaceData({
+    activeTopicId: nav.activeTopicId,
+    creatingNewTopic: nav.creatingNewTopic,
+    activeTopicIdRef: nav.activeTopicIdRef,
+    creatingNewTopicRef: nav.creatingNewTopicRef,
+    setActiveTopicId: nav.setActiveTopicId,
+    setActiveWorkId: nav.setActiveWorkId,
+    getCurrentFocusContext: nav.getCurrentFocusContext,
+  });
+
+  const prefs = useAppPreferences({ onAgentsSnapshot: workspace.setAgents });
+  const modals = useAppModals();
+
+  const { clearManualUnread, refreshSchedules, refreshInbox } = workspace;
+  const { resetSecondaryViews, openSimpleView, setInboxOpen, setCreatingNewTopic, setActiveTopicId } = nav;
+
+  const openTopicById = useCallback(
+    (id: string) => {
+      clearManualUnread();
+      setInboxOpen(false);
+      resetSecondaryViews();
+      setCreatingNewTopic(false);
+      setActiveTopicId(id);
+    },
+    [clearManualUnread, resetSecondaryViews, setInboxOpen, setCreatingNewTopic, setActiveTopicId],
+  );
+
+  const openSchedulesView = useCallback(() => {
+    setInboxOpen(false);
+    openSimpleView(nav.setSchedulesOpen);
+    void refreshSchedules();
+  }, [setInboxOpen, openSimpleView, nav.setSchedulesOpen, refreshSchedules]);
+
+  const extras = useCompanionAndExtras({
+    activeTopicIdRef: nav.activeTopicIdRef,
+    topicsRef: workspace.topicsRef,
+    openTopicById,
+    refreshTopics: workspace.refreshTopics,
+    closeSettings: modals.closeSettings,
+  });
+
+  const openFriendsView = useCallback(() => {
+    openSimpleView(nav.setFriendsOpen);
+    void extras.refreshFriends();
+  }, [openSimpleView, nav.setFriendsOpen, extras.refreshFriends]);
+
+  const { setMemoryFocusTick } = extras;
+  const { openDataView } = nav;
+  const openLibraryMemory = useCallback(() => {
+    setMemoryFocusTick((n) => n + 1);
+    openDataView();
+  }, [setMemoryFocusTick, openDataView]);
+
+  const toggleInboxDrawer = useCallback(() => {
+    setInboxOpen((prev) => {
+      const next = !prev;
+      if (next) void refreshInbox();
+      return next;
+    });
+  }, [refreshInbox, setInboxOpen]);
+
+  const viewingActiveChat = Boolean(nav.activeTopicId && !nav.creatingNewTopic && nav.chatViewActive);
+  const windowState = useDesktopWindowAndBadges({
+    topics: workspace.topics,
+    pendingApprovals: workspace.pendingApprovals,
+    activeTopicId: nav.activeTopicId,
+    viewingActiveChat,
+    notificationPrefs: prefs.notificationPrefs,
+    uiStyle: prefs.uiStyle,
+    resolvedLocale: prefs.resolvedLocale,
+    onToggleSearch: modals.toggleSearch,
+  });
+  nav.windowFocusedRef.current = windowState.windowFocused;
+
+  useEffect(() => {
+    if (modals.searchOpen || modals.settingsOpen) setInboxOpen(false);
+  }, [modals.searchOpen, modals.settingsOpen, setInboxOpen]);
+
+  const activeTopic =
+    workspace.topics.find((t) => t.id === nav.activeTopicId) ??
+    (workspace.externalTopic?.id === nav.activeTopicId ? workspace.externalTopic : null);
+
+  const coord = useAppTopicCoordination({
+    nav, workspace, prefs, modals, extras, windowState, activeTopic, viewingActiveChat, openTopicById,
+  });
+
+  return {
+    workspace, prefs, modals, extras, windowState, ...coord,
+    activeTopic, openTopicById, openSchedulesView, openFriendsView,
+    openLibraryMemory, toggleInboxDrawer,
+  };
+}
+
+function buildAppShellNavProp(params: {
+  nav: ReturnType<typeof useAppNavigationState>;
+  rt: ReturnType<typeof useAppRuntimeState>;
+  resolvingTopic: boolean;
+  showDraftCanvas: boolean;
+  cliUpdatableCount: number;
+  customDesktopTitlebar: boolean;
+}) {
+  const { nav, rt, resolvingTopic, showDraftCanvas, cliUpdatableCount, customDesktopTitlebar } = params;
+  return {
+    chatViewActive: nav.chatViewActive, worksOpen: nav.worksOpen, libraryOpen: nav.libraryOpen,
+    libraryCount: nav.libraryCount, setLibraryCount: nav.setLibraryCount,
+    usageOpen: nav.usageOpen, dataOpen: nav.dataOpen, schedulesOpen: nav.schedulesOpen,
+    friendsOpen: nav.friendsOpen, activeSidebarSlot: nav.activeSidebarSlot,
+    clearPluginNav: nav.clearPluginNav, inboxOpen: nav.inboxOpen, setInboxOpen: nav.setInboxOpen,
+    inboxButtonRef: nav.inboxButtonRef, activeInboxKey: nav.activeInboxKey,
+    setActiveInboxKey: nav.setActiveInboxKey, activeWorkId: nav.activeWorkId,
+    activeWorkVersion: nav.activeWorkVersion,
+    setActiveWork: (id: string | null, version?: number | null) => {
+      nav.setActiveWorkId(id);
+      nav.setActiveWorkVersion(version ?? null);
+    },
+    activeTopicId: nav.activeTopicId, setActiveTopicId: nav.setActiveTopicId,
+    setCreatingNewTopic: nav.setCreatingNewTopic, newTopicFocusTick: nav.newTopicFocusTick,
+    newTopicPresetProject: nav.newTopicPresetProject, resolvingTopic, showDraftCanvas,
+    cliUpdatableCount, customDesktopTitlebar, openTopicById: rt.openTopicById,
+    openWorkLibrary: nav.openWorkLibrary, openLibraryView: nav.openLibraryView,
+    openUsageView: nav.openUsageView, openDataView: nav.openDataView,
+    openLibraryMemory: rt.openLibraryMemory, openSchedulesView: rt.openSchedulesView,
+    openFriendsView: rt.openFriendsView, openPluginSlot: nav.openPluginSlot,
+    returnToChatView: nav.returnToChatView, toggleInboxDrawer: rt.toggleInboxDrawer,
+    startNewTopic: nav.startNewTopic,
+  };
+}
+
+export function App() {
+  const nav = useAppNavigationState();
+  const rt = useAppRuntimeState(nav);
+  const cliUpdateView = useSyncExternalStore(
+    subscribeCLIUpdateState,
+    getCLIUpdateState,
+    getCLIUpdateState,
+  );
+  const cliUpdatableCount = getCLIUpdateBadgeCount(cliUpdateView);
+
   function handleMigrationStarted(topic: Topic) {
-    workspace.updateKnownTopic(topic);
-    modals.setSettingsOpen(false);
-    openTopicById(topic.id);
-    void workspace.refreshTopics();
+    rt.workspace.updateKnownTopic(topic);
+    rt.modals.setSettingsOpen(false);
+    rt.openTopicById(topic.id);
+    void rt.workspace.refreshTopics();
   }
 
   const topicLinkCtxValue = useMemo(
     () => ({
-      topicTitles: workspace.topicTitles,
-      onSelectTopic: openTopicById,
-      onEnsureTopicTitles: workspace.ensureTopicTitles,
-      loopTitles: extras.loopTitles,
-      onSelectLoop: extras.companion ? extras.handleSelectCompanionLoop : undefined,
+      topicTitles: rt.workspace.topicTitles,
+      onSelectTopic: rt.openTopicById,
+      onEnsureTopicTitles: rt.workspace.ensureTopicTitles,
+      loopTitles: rt.extras.loopTitles,
+      onSelectLoop: rt.extras.companion ? rt.extras.handleSelectCompanionLoop : undefined,
     }),
     [
-      workspace.topicTitles,
-      openTopicById,
-      workspace.ensureTopicTitles,
-      extras.loopTitles,
-      extras.companion,
-      extras.handleSelectCompanionLoop,
+      rt.workspace.topicTitles, rt.openTopicById, rt.workspace.ensureTopicTitles,
+      rt.extras.loopTitles, rt.extras.companion, rt.extras.handleSelectCompanionLoop,
     ],
   );
 
   const activeTopicWorks = useMemo(
-    () => (activeTopic ? workspace.works.filter((w) => w.topicId === activeTopic.id) : []),
-    [workspace.works, activeTopic],
+    () => (rt.activeTopic ? rt.workspace.works.filter((w) => w.topicId === rt.activeTopic!.id) : []),
+    [rt.workspace.works, rt.activeTopic],
   );
   const resolvingTopic =
-    !creatingNewTopic && !activeTopic && (!workspace.topicsLoaded || Boolean(activeTopicId));
-  const showDraftCanvas =
-    chatViewActive && !resolvingTopic && (creatingNewTopic || !activeTopic);
-
+    !nav.creatingNewTopic && !rt.activeTopic && (!rt.workspace.topicsLoaded || Boolean(nav.activeTopicId));
+  const showDraftCanvas = nav.chatViewActive && !resolvingTopic && (nav.creatingNewTopic || !rt.activeTopic);
   const customDesktopTitlebar = hasCustomDesktopTitlebar();
   const desktopPlatform = getDesktopPlatform();
 
   const shellContent = (
     <AppWorkspaceShell
-      nav={{
-        chatViewActive,
-        worksOpen,
-        libraryOpen,
-        libraryCount,
-        setLibraryCount,
-        usageOpen,
-        dataOpen,
-        schedulesOpen,
-        friendsOpen,
-        activeSidebarSlot,
-        clearPluginNav: () => setPluginNavKey(null),
-        inboxOpen,
-        setInboxOpen,
-        inboxButtonRef,
-        activeInboxKey,
-        setActiveInboxKey,
-        activeWorkId,
-        activeWorkVersion,
-        setActiveWork: (id, version) => {
-          setActiveWorkId(id);
-          setActiveWorkVersion(version ?? null);
-        },
-        activeTopicId,
-        setActiveTopicId,
-        setCreatingNewTopic,
-        newTopicFocusTick,
-        newTopicPresetProject,
-        resolvingTopic,
-        showDraftCanvas,
-        cliUpdatableCount,
-        customDesktopTitlebar,
-        openTopicById,
-        openWorkLibrary,
-        openLibraryView,
-        openUsageView,
-        openDataView,
-        openLibraryMemory,
-        openSchedulesView,
-        openFriendsView,
-        openPluginSlot,
-        returnToChatView,
-        toggleInboxDrawer,
-        startNewTopic,
-      }}
-      activeTopic={activeTopic}
+      nav={buildAppShellNavProp({
+        nav, rt, resolvingTopic, showDraftCanvas, cliUpdatableCount, customDesktopTitlebar,
+      })}
+      activeTopic={rt.activeTopic}
       activeTopicWorks={activeTopicWorks}
-      approvalsById={approvalsById}
+      approvalsById={rt.approvalsById}
       onMigrationStarted={handleMigrationStarted}
       onOpenTopic={(topicId) => {
-        openTopicById(topicId);
-        if (prefs.viewportWidth <= SCENE_OVERLAY_BREAKPOINT_PX) {
-          extras.setCompanionPanelOpen(false);
+        rt.openTopicById(topicId);
+        if (rt.prefs.viewportWidth <= SCENE_OVERLAY_BREAKPOINT_PX) {
+          rt.extras.setCompanionPanelOpen(false);
         }
       }}
-      workspace={workspace}
-      prefs={prefs}
-      modals={modals}
-      extras={extras}
-      workbench={workbench}
-      stream={stream}
-      worktrees={worktrees}
-      actions={actions}
-      windowState={windowState}
+      workspace={rt.workspace}
+      prefs={rt.prefs}
+      modals={rt.modals}
+      extras={rt.extras}
+      workbench={rt.workbench}
+      stream={rt.stream}
+      worktrees={rt.worktrees}
+      actions={rt.actions}
+      windowState={rt.windowState}
     />
   );
 
   return (
-    <I18nContext.Provider value={prefs.i18nCtxValue}>
-      <UIStyleContext.Provider value={prefs.uiStyleCtxValue}>
+    <I18nContext.Provider value={rt.prefs.i18nCtxValue}>
+      <UIStyleContext.Provider value={rt.prefs.uiStyleCtxValue}>
         <TopicLinkProvider value={topicLinkCtxValue}>
           {customDesktopTitlebar ? (
             <div className="desktop-frame">
               <DesktopTitlebar
                 platform={desktopPlatform}
-                notificationsMuted={prefs.notificationPrefs.muted}
+                notificationsMuted={rt.prefs.notificationPrefs.muted}
                 onToggleMute={() =>
-                  prefs.setNotificationPrefs((prev) => ({ ...prev, muted: !prev.muted }))
+                  rt.prefs.setNotificationPrefs((prev) => ({ ...prev, muted: !prev.muted }))
                 }
-                onOpenSearch={() => modals.openSearch("")}
+                onOpenSearch={() => rt.modals.openSearch("")}
                 onOpenQuickBrowser={
-                  supportsDesktopQuickBrowser() && (!supportsEmbeddedBrowser() || activeTopic)
+                  supportsDesktopQuickBrowser() && (!supportsEmbeddedBrowser() || rt.activeTopic)
                     ? () => void openQuickBrowserLink()
                     : undefined
                 }

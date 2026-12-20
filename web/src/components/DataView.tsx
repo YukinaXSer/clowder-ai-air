@@ -1,7 +1,7 @@
 import { Copy, Database, HardDrive, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
-import type { Agent, CommonsColumn, CommonsRow, Project } from "../lib/api";
+import type { Agent, CommonsColumn, CommonsOverview, CommonsRow, Project } from "../lib/api";
 import { useI18n } from "../lib/i18n";
 import { MemoryView } from "./MemoryView";
 import { RefreshSpinner } from "./WorkingIndicator";
@@ -18,7 +18,12 @@ import {
   writeStoredVisibleCols,
 } from "./dataview/dataCellRenderers";
 import { useCommonsData } from "./dataview/useCommonsData";
-import { identifyKeyColumns, orderColumnsForDisplay, pickDefaultVisibleCols, tildePath } from "./dataViewUtils";
+import {
+  identifyKeyColumns,
+  orderColumnsForDisplay,
+  pickDefaultVisibleCols,
+  tildePath,
+} from "./dataViewUtils";
 import "./DataView.css";
 
 interface DataViewProps {
@@ -49,7 +54,11 @@ function DataScopeTabs({ tab, onChange }: { tab: DataScope; onChange: (tab: Data
     const idx = DATA_SCOPE_TABS.findIndex((item) => item.id === tab);
     const len = DATA_SCOPE_TABS.length;
     const nextIdx =
-      e.key === "Home" ? 0 : e.key === "End" ? len - 1 : (idx + (e.key === "ArrowRight" ? 1 : -1) + len) % len;
+      e.key === "Home"
+        ? 0
+        : e.key === "End"
+          ? len - 1
+          : (idx + (e.key === "ArrowRight" ? 1 : -1) + len) % len;
     const next = DATA_SCOPE_TABS[nextIdx];
     onChange(next.id);
     document.getElementById(`data-tab-${next.id}`)?.focus();
@@ -152,21 +161,157 @@ export function DataView({
   );
 }
 
-function CommonsDataView({
-  refreshRevision,
-  justUpdated,
-  onTableCountChange,
-  scopeTabs,
-}: Omit<DataViewProps, "onOpenStorage"> & { scopeTabs: ReactNode }) {
+function useCommonsColumnVisibility(selectedTable: string, rawColumns: CommonsColumn[]) {
+  const [visibleColsByTable, setVisibleColsByTable] = useState<Record<string, Set<string>>>({});
+  const orderedColumns = useMemo(() => orderColumnsForDisplay(rawColumns), [rawColumns]);
+  const keyCols = useMemo(() => identifyKeyColumns(rawColumns), [rawColumns]);
+
+  const colIndexByName = useMemo(() => {
+    const map = new Map<string, number>();
+    rawColumns.forEach((c, idx) => map.set(c.name, idx));
+    return map;
+  }, [rawColumns]);
+
+  const visibleColSet = useMemo(() => {
+    if (!selectedTable || orderedColumns.length === 0) return new Set<string>();
+    const existing = visibleColsByTable[selectedTable];
+    if (existing) {
+      const valid = new Set([...existing].filter((name) => colIndexByName.has(name)));
+      if (valid.size > 0) return valid;
+    }
+    return readStoredVisibleCols(selectedTable, orderedColumns);
+  }, [selectedTable, orderedColumns, visibleColsByTable, colIndexByName]);
+
+  const displayedColumns = useMemo(() => {
+    const list = orderedColumns.filter((c) => visibleColSet.has(c.name));
+    return list.length > 0 ? list : orderedColumns.slice(0, 1);
+  }, [orderedColumns, visibleColSet]);
+
+  const handleToggleColumn = (colName: string) => {
+    if (!selectedTable) return;
+    const next = new Set(visibleColSet);
+    if (next.has(colName)) {
+      if (next.size <= 1) return;
+      next.delete(colName);
+    } else {
+      next.add(colName);
+    }
+    writeStoredVisibleCols(selectedTable, next);
+    setVisibleColsByTable((prev) => ({ ...prev, [selectedTable]: next }));
+  };
+
+  const handleSelectAllCols = () => {
+    if (!selectedTable) return;
+    const next = new Set(orderedColumns.map((c) => c.name));
+    writeStoredVisibleCols(selectedTable, next);
+    setVisibleColsByTable((prev) => ({ ...prev, [selectedTable]: next }));
+  };
+
+  const handleResetDefaultCols = () => {
+    if (!selectedTable) return;
+    const next = pickDefaultVisibleCols(orderedColumns);
+    writeStoredVisibleCols(selectedTable, next);
+    setVisibleColsByTable((prev) => ({ ...prev, [selectedTable]: next }));
+  };
+
+  return {
+    orderedColumns,
+    keyCols,
+    colIndexByName,
+    visibleColSet,
+    displayedColumns,
+    handleToggleColumn,
+    handleSelectAllCols,
+    handleResetDefaultCols,
+  };
+}
+
+interface CommonsEmptyOrErrorViewProps {
+  scopeTabs: ReactNode;
+  overview: CommonsOverview | null;
+  overviewLoading: boolean;
+  overviewErr: string | null;
+  livePillText: string;
+  livePillActive: boolean;
+  manualSpinning: boolean;
+  copiedKey: string | null;
+  onRetry: () => void;
+  onManualRefresh: () => void;
+  onCopy: (key: string, text: string) => void;
+}
+
+function CommonsEmptyOrErrorView(p: CommonsEmptyOrErrorViewProps) {
   const { L } = useI18n();
+  if (p.overviewLoading && !p.overview) {
+    return (
+      <div className="data-island">
+        <div className="data-topbar">
+          <div className="data-topbar-left">
+            {p.scopeTabs}
+            <span className="data-meta">{L("正在读取共享 SQLite…", "Loading shared SQLite…")}</span>
+          </div>
+        </div>
+      </div>
+    );
+  }
+  if (p.overviewErr && !p.overview) {
+    return (
+      <div className="data-island">
+        <div className="data-topbar">
+          <div className="data-topbar-left">{p.scopeTabs}</div>
+          <div className="data-topbar-right">
+            <button type="button" className="icon-btn" title={L("重试", "Retry")} onClick={p.onRetry}>
+              <RefreshCw size={14} />
+            </button>
+          </div>
+        </div>
+        <div className="data-error-banner">
+          {L(`读取共享库失败：${p.overviewErr}`, `Failed to load Shared DB: ${p.overviewErr}`)}
+        </div>
+      </div>
+    );
+  }
+  const displayPath = tildePath(p.overview?.path) || "~/.clowder-l/clowder.db.commons/workspace.db";
+  return (
+    <div className="data-island">
+      <div className="data-topbar">
+        <div className="data-topbar-left">
+          {p.scopeTabs}
+          <span className="data-meta">{L("共享 SQLite · 只读", "Shared SQLite · Read-only")}</span>
+        </div>
+        <div className="data-topbar-right">
+          <span className={`data-live-pill${p.livePillActive ? " is-updated" : ""}`} title={L("自动监听共享库文件变化", "Automatically watches Shared DB file changes")}>
+            <span className="data-live-dot" />
+            <span>{p.livePillText}</span>
+          </span>
+          <button type="button" className="icon-btn data-refresh-btn" title={L("立即刷新", "Refresh now")} aria-label={L("立即刷新", "Refresh now")} onClick={p.onManualRefresh}>
+            <RefreshSpinner active={p.manualSpinning} size={14} />
+          </button>
+        </div>
+      </div>
+      <div className="data-empty-state">
+        <div className="data-empty-icon"><Database size={20} strokeWidth={1.8} /></div>
+        <h3 className="data-empty-title">{L("猫猫们还没有写入共享数据", "No shared data yet")}</h3>
+        <p className="data-empty-desc">
+          {L("这是所有项目与成员共用的空白 SQLite 空间。只要有成员通过 ", "A shared SQLite workspace for all projects and members. Tables and rows created via ")}
+          <code>clowder db</code>
+          {L(" 建表或写入记录，这里会自动同步出现。", " will appear here automatically.")}
+        </p>
+        <button type="button" className="data-empty-path" title={L("点击复制数据库文件路径", "Click to copy database file path")} onClick={() => p.onCopy("db-path", p.overview?.path || displayPath)}>
+          <span>{displayPath}</span>
+          <Copy size={12} />
+          {p.copiedKey === "db-path" && <span style={{ color: "var(--green)" }}>{L("已复制", "Copied")}</span>}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function useCommonsUiPrefs() {
   const [railOpen, setRailOpen] = useState<boolean>(() => readStoredBool(RAIL_STORAGE_KEY, true));
   const [wrapRows, setWrapRows] = useState<boolean>(() => readStoredBool(WRAP_STORAGE_KEY, true));
-  const [visibleColsByTable, setVisibleColsByTable] = useState<Record<string, Set<string>>>({});
-  const [mode, setMode] = useState<"data" | "schema">("data");
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
-  const [manualSpinning, setManualSpinning] = useState(false);
   const [localUpdatedLabel, setLocalUpdatedLabel] = useState<string | null>(null);
-
   const copyTimerRef = useRef<number | null>(null);
   const labelTimerRef = useRef<number | null>(null);
 
@@ -196,88 +341,8 @@ function CommonsDataView({
   const flashLabel = useCallback((text: string) => {
     setLocalUpdatedLabel(text);
     if (labelTimerRef.current !== null) window.clearTimeout(labelTimerRef.current);
-    labelTimerRef.current = window.setTimeout(() => {
-      setLocalUpdatedLabel(null);
-    }, 2400);
+    labelTimerRef.current = window.setTimeout(() => setLocalUpdatedLabel(null), 2400);
   }, []);
-
-  const data = useCommonsData({
-    mode,
-    refreshRevision,
-    onTableCountChange,
-    onFlashLabel: flashLabel,
-  });
-
-  const activeTableSummary = useMemo(
-    () => data.overview?.tables.find((t) => t.name === data.selectedTable) ?? null,
-    [data.overview, data.selectedTable],
-  );
-
-  const rawColumns: CommonsColumn[] = useMemo(
-    () => data.rowsPage?.columns ?? activeTableSummary?.columns ?? [],
-    [data.rowsPage, activeTableSummary],
-  );
-
-  const orderedColumns: CommonsColumn[] = useMemo(() => orderColumnsForDisplay(rawColumns), [rawColumns]);
-  const keyCols = useMemo(() => identifyKeyColumns(rawColumns), [rawColumns]);
-
-  const colIndexByName = useMemo(() => {
-    const map = new Map<string, number>();
-    rawColumns.forEach((c, idx) => map.set(c.name, idx));
-    return map;
-  }, [rawColumns]);
-
-  const visibleColSet = useMemo(() => {
-    if (!data.selectedTable || orderedColumns.length === 0) return new Set<string>();
-    const existing = visibleColsByTable[data.selectedTable];
-    if (existing) {
-      const valid = new Set([...existing].filter((name) => colIndexByName.has(name)));
-      if (valid.size > 0) return valid;
-    }
-    return readStoredVisibleCols(data.selectedTable, orderedColumns);
-  }, [data.selectedTable, orderedColumns, visibleColsByTable, colIndexByName]);
-
-  const displayedColumns = useMemo(() => {
-    const list = orderedColumns.filter((c) => visibleColSet.has(c.name));
-    return list.length > 0 ? list : orderedColumns.slice(0, 1);
-  }, [orderedColumns, visibleColSet]);
-
-  const selectedRowIndex = useMemo(() => {
-    if (!data.selectedRowKey || !data.rowsPage) return -1;
-    return data.rowsPage.rows.findIndex((r) => r.rowKey === data.selectedRowKey);
-  }, [data.selectedRowKey, data.rowsPage]);
-
-  const selectedRowFromPage: CommonsRow | null = useMemo(() => {
-    if (selectedRowIndex < 0 || !data.rowsPage) return null;
-    return data.rowsPage.rows[selectedRowIndex] ?? null;
-  }, [selectedRowIndex, data.rowsPage]);
-
-  const handleToggleColumn = (colName: string) => {
-    if (!data.selectedTable) return;
-    const next = new Set(visibleColSet);
-    if (next.has(colName)) {
-      if (next.size <= 1) return;
-      next.delete(colName);
-    } else {
-      next.add(colName);
-    }
-    writeStoredVisibleCols(data.selectedTable, next);
-    setVisibleColsByTable((prev) => ({ ...prev, [data.selectedTable]: next }));
-  };
-
-  const handleSelectAllCols = () => {
-    if (!data.selectedTable) return;
-    const next = new Set(orderedColumns.map((c) => c.name));
-    writeStoredVisibleCols(data.selectedTable, next);
-    setVisibleColsByTable((prev) => ({ ...prev, [data.selectedTable]: next }));
-  };
-
-  const handleResetDefaultCols = () => {
-    if (!data.selectedTable) return;
-    const next = pickDefaultVisibleCols(orderedColumns);
-    writeStoredVisibleCols(data.selectedTable, next);
-    setVisibleColsByTable((prev) => ({ ...prev, [data.selectedTable]: next }));
-  };
 
   const handleCopy = (key: string, text: string) => {
     navigator.clipboard?.writeText(text).catch(() => {});
@@ -288,145 +353,182 @@ function CommonsDataView({
     }, 1200);
   };
 
+  return { railOpen, setRailOpen, wrapRows, setWrapRows, copiedKey, localUpdatedLabel, flashLabel, handleCopy };
+}
+
+function CommonsDataContentArea({
+  mode,
+  activeTableSummary,
+  data,
+  cols,
+  wrapRows,
+  copiedKey,
+  selectedRowIndex,
+  selectedRowFromPage,
+  onCopy,
+}: {
+  mode: "data" | "schema";
+  activeTableSummary: CommonsOverview["tables"][number] | null;
+  data: ReturnType<typeof useCommonsData>;
+  cols: ReturnType<typeof useCommonsColumnVisibility>;
+  wrapRows: boolean;
+  copiedKey: string | null;
+  selectedRowIndex: number;
+  selectedRowFromPage: CommonsRow | null;
+  onCopy: (key: string, text: string) => void;
+}) {
+  const { L } = useI18n();
+  if (mode === "schema" && activeTableSummary) {
+    return <DataSchemaPanel tableSummary={activeTableSummary} copiedKey={copiedKey} onCopy={onCopy} />;
+  }
+  if (data.rowsErr) {
+    return (
+      <div className="data-error-banner">
+        {L(
+          `读取表「${data.selectedTable}」失败：${data.rowsErr}`,
+          `Failed to load table “${data.selectedTable}”: ${data.rowsErr}`,
+        )}
+      </div>
+    );
+  }
+  const drawerOpen = Boolean(data.selectedRowKey && (data.rowDetail || selectedRowFromPage));
+  return (
+    <>
+      <DataRowsGrid
+        displayedColumns={cols.displayedColumns}
+        colIndexByName={cols.colIndexByName}
+        keyCols={cols.keyCols}
+        rowsPage={data.rowsPage}
+        rowsLoading={data.rowsLoading}
+        debouncedQuery={data.debouncedQuery}
+        sortCol={data.sortCol}
+        sortDir={data.sortDir}
+        wrapRows={wrapRows}
+        selectedRowKey={data.selectedRowKey}
+        offset={data.offset}
+        onSort={data.toggleSort}
+        onSelectRow={data.selectRow}
+        onChangeOffset={data.setOffset}
+      />
+      {drawerOpen && data.selectedRowKey && (
+        <DataRowDrawer
+          selectedTable={data.selectedTable}
+          selectedRowKey={data.selectedRowKey}
+          selectedRowIndex={selectedRowIndex}
+          selectedRowFromPage={selectedRowFromPage}
+          rowsPage={data.rowsPage}
+          fallbackColumns={activeTableSummary?.columns ?? []}
+          rowDetail={data.rowDetail}
+          rowDetailLoading={data.rowDetailLoading}
+          keyCols={cols.keyCols}
+          copiedKey={copiedKey}
+          onSelectRowKey={(key) => data.selectRow(key)}
+          onClose={() => data.selectRow(null)}
+          onCopy={onCopy}
+        />
+      )}
+    </>
+  );
+}
+
+function useCommonsViewDerived(data: ReturnType<typeof useCommonsData>, mode: "data" | "schema", flashLabel: (t: string) => void) {
+  const { L } = useI18n();
+  const [manualSpinning, setManualSpinning] = useState(false);
+
+  const activeTableSummary = useMemo(
+    () => data.overview?.tables.find((t) => t.name === data.selectedTable) ?? null,
+    [data.overview, data.selectedTable],
+  );
+  const rawColumns: CommonsColumn[] = useMemo(
+    () => data.rowsPage?.columns ?? activeTableSummary?.columns ?? [],
+    [data.rowsPage, activeTableSummary],
+  );
+  const cols = useCommonsColumnVisibility(data.selectedTable, rawColumns);
+  const selectedRowIndex = useMemo(
+    () => (!data.selectedRowKey || !data.rowsPage ? -1 : data.rowsPage.rows.findIndex((r) => r.rowKey === data.selectedRowKey)),
+    [data.selectedRowKey, data.rowsPage],
+  );
+  const selectedRowFromPage: CommonsRow | null = useMemo(
+    () => (selectedRowIndex < 0 || !data.rowsPage ? null : data.rowsPage.rows[selectedRowIndex] ?? null),
+    [selectedRowIndex, data.rowsPage],
+  );
+
   const handleManualRefresh = async () => {
     setManualSpinning(true);
     try {
       await data.loadOverview(true, true);
-      if (data.selectedTable && mode === "data") {
-        await data.loadRows(data.selectedTable, true);
-      }
+      if (data.selectedTable && mode === "data") await data.loadRows(data.selectedTable, true);
       flashLabel(L("已同步最新", "Up to date"));
     } finally {
       window.setTimeout(() => setManualSpinning(false), 320);
     }
   };
 
-  const livePillText =
-    localUpdatedLabel ?? (justUpdated ? L("刚更新", "Updated") : L("自动同步中", "Live sync"));
-  const livePillActive = Boolean(localUpdatedLabel || justUpdated);
+  return { activeTableSummary, cols, selectedRowIndex, selectedRowFromPage, manualSpinning, handleManualRefresh };
+}
 
-  if (data.overviewLoading && !data.overview) {
+function CommonsDataView({
+  refreshRevision,
+  justUpdated,
+  onTableCountChange,
+  scopeTabs,
+}: Omit<DataViewProps, "onOpenStorage"> & { scopeTabs: ReactNode }) {
+  const { L } = useI18n();
+  const [mode, setMode] = useState<"data" | "schema">("data");
+  const prefs = useCommonsUiPrefs();
+  const data = useCommonsData({ mode, refreshRevision, onTableCountChange, onFlashLabel: prefs.flashLabel });
+  const view = useCommonsViewDerived(data, mode, prefs.flashLabel);
+
+  const livePillText = prefs.localUpdatedLabel ?? (justUpdated ? L("刚更新", "Updated") : L("自动同步中", "Live sync"));
+  const livePillActive = Boolean(prefs.localUpdatedLabel || justUpdated);
+
+  if (
+    (data.overviewLoading && !data.overview) ||
+    (data.overviewErr && !data.overview) ||
+    !data.overview ||
+    !data.overview.exists ||
+    data.overview.tables.length === 0
+  ) {
     return (
-      <div className="data-island">
-        <div className="data-topbar">
-          <div className="data-topbar-left">
-            {scopeTabs}
-            <span className="data-meta">{L("正在读取共享 SQLite…", "Loading shared SQLite…")}</span>
-          </div>
-        </div>
-      </div>
+      <CommonsEmptyOrErrorView
+        scopeTabs={scopeTabs}
+        overview={data.overview}
+        overviewLoading={data.overviewLoading}
+        overviewErr={data.overviewErr}
+        livePillText={livePillText}
+        livePillActive={livePillActive}
+        manualSpinning={view.manualSpinning}
+        copiedKey={prefs.copiedKey}
+        onRetry={() => void data.loadOverview(false)}
+        onManualRefresh={() => void view.handleManualRefresh()}
+        onCopy={prefs.handleCopy}
+      />
     );
   }
-
-  if (data.overviewErr && !data.overview) {
-    return (
-      <div className="data-island">
-        <div className="data-topbar">
-          <div className="data-topbar-left">{scopeTabs}</div>
-          <div className="data-topbar-right">
-            <button
-              type="button"
-              className="icon-btn"
-              title={L("重试", "Retry")}
-              onClick={() => void data.loadOverview(false)}
-            >
-              <RefreshCw size={14} />
-            </button>
-          </div>
-        </div>
-        <div className="data-error-banner">
-          {L(`读取共享库失败：${data.overviewErr}`, `Failed to load Shared DB: ${data.overviewErr}`)}
-        </div>
-      </div>
-    );
-  }
-
-  if (!data.overview || !data.overview.exists || data.overview.tables.length === 0) {
-    const displayPath = tildePath(data.overview?.path) || "~/.clowder-l/clowder.db.commons/workspace.db";
-    return (
-      <div className="data-island">
-        <div className="data-topbar">
-          <div className="data-topbar-left">
-            {scopeTabs}
-            <span className="data-meta">{L("共享 SQLite · 只读", "Shared SQLite · Read-only")}</span>
-          </div>
-          <div className="data-topbar-right">
-            <span
-              className={`data-live-pill${livePillActive ? " is-updated" : ""}`}
-              title={L("自动监听共享库文件变化", "Automatically watches Shared DB file changes")}
-            >
-              <span className="data-live-dot" />
-              <span>{livePillText}</span>
-            </span>
-            <button
-              type="button"
-              className="icon-btn data-refresh-btn"
-              title={L("立即刷新", "Refresh now")}
-              aria-label={L("立即刷新", "Refresh now")}
-              onClick={() => void handleManualRefresh()}
-            >
-              <RefreshSpinner active={manualSpinning} size={14} />
-            </button>
-          </div>
-        </div>
-        <div className="data-empty-state">
-          <div className="data-empty-icon">
-            <Database size={20} strokeWidth={1.8} />
-          </div>
-          <h3 className="data-empty-title">{L("猫猫们还没有写入共享数据", "No shared data yet")}</h3>
-          <p className="data-empty-desc">
-            {L(
-              "这是所有项目与成员共用的空白 SQLite 空间。只要有成员通过 ",
-              "A shared SQLite workspace for all projects and members. Tables and rows created via ",
-            )}
-            <code>clowder db</code>
-            {L(" 建表或写入记录，这里会自动同步出现。", " will appear here automatically.")}
-          </p>
-          <button
-            type="button"
-            className="data-empty-path"
-            title={L("点击复制数据库文件路径", "Click to copy database file path")}
-            onClick={() => handleCopy("db-path", data.overview?.path || displayPath)}
-          >
-            <span>{displayPath}</span>
-            <Copy size={12} />
-            {copiedKey === "db-path" && <span style={{ color: "var(--green)" }}>{L("已复制", "Copied")}</span>}
-          </button>
-        </div>
-      </div>
-    );
-  }
-
-  const drawerOpen = mode === "data" && Boolean(data.selectedRowKey && (data.rowDetail || selectedRowFromPage));
 
   return (
     <div className="data-island">
       <div className="data-layout">
-        {railOpen && (
-          <DataTablesRail
-            overview={data.overview}
-            selectedTable={data.selectedTable}
-            onSelectTable={data.selectTable}
-          />
+        {prefs.railOpen && (
+          <DataTablesRail overview={data.overview} selectedTable={data.selectedTable} onSelectTable={data.selectTable} />
         )}
-
         <section className="data-main" aria-label={L("数据内容", "Table content")}>
           <DataToolbar
             scopeTabs={scopeTabs}
             overview={data.overview}
             selectedTable={data.selectedTable}
-            activeTableSummary={activeTableSummary}
-            railOpen={railOpen}
+            activeTableSummary={view.activeTableSummary}
+            railOpen={prefs.railOpen}
             mode={mode}
             searchInput={data.searchInput}
-            wrapRows={wrapRows}
-            orderedColumns={orderedColumns}
-            displayedColumns={displayedColumns}
-            visibleColSet={visibleColSet}
+            wrapRows={prefs.wrapRows}
+            orderedColumns={view.cols.orderedColumns}
+            displayedColumns={view.cols.displayedColumns}
+            visibleColSet={view.cols.visibleColSet}
             livePillText={livePillText}
             livePillActive={livePillActive}
-            manualSpinning={manualSpinning}
-            onToggleRail={() => setRailOpen((v) => !v)}
+            manualSpinning={view.manualSpinning}
+            onToggleRail={() => prefs.setRailOpen((v) => !v)}
             onSelectTable={data.selectTable}
             onChangeMode={setMode}
             onChangeSearch={data.setSearchInput}
@@ -434,60 +536,23 @@ function CommonsDataView({
               data.setDebouncedQuery("");
               data.setOffset(0);
             }}
-            onChangeWrapRows={setWrapRows}
-            onToggleColumn={handleToggleColumn}
-            onResetDefaultCols={handleResetDefaultCols}
-            onSelectAllCols={handleSelectAllCols}
-            onManualRefresh={() => void handleManualRefresh()}
+            onChangeWrapRows={prefs.setWrapRows}
+            onToggleColumn={view.cols.handleToggleColumn}
+            onResetDefaultCols={view.cols.handleResetDefaultCols}
+            onSelectAllCols={view.cols.handleSelectAllCols}
+            onManualRefresh={() => void view.handleManualRefresh()}
           />
-
-          {mode === "schema" && activeTableSummary ? (
-            <DataSchemaPanel tableSummary={activeTableSummary} copiedKey={copiedKey} onCopy={handleCopy} />
-          ) : data.rowsErr ? (
-            <div className="data-error-banner">
-              {L(
-                `读取表「${data.selectedTable}」失败：${data.rowsErr}`,
-                `Failed to load table “${data.selectedTable}”: ${data.rowsErr}`,
-              )}
-            </div>
-          ) : (
-            <>
-              <DataRowsGrid
-                displayedColumns={displayedColumns}
-                colIndexByName={colIndexByName}
-                keyCols={keyCols}
-                rowsPage={data.rowsPage}
-                rowsLoading={data.rowsLoading}
-                debouncedQuery={data.debouncedQuery}
-                sortCol={data.sortCol}
-                sortDir={data.sortDir}
-                wrapRows={wrapRows}
-                selectedRowKey={data.selectedRowKey}
-                offset={data.offset}
-                onSort={data.toggleSort}
-                onSelectRow={data.selectRow}
-                onChangeOffset={data.setOffset}
-              />
-
-              {drawerOpen && data.selectedRowKey && (
-                <DataRowDrawer
-                  selectedTable={data.selectedTable}
-                  selectedRowKey={data.selectedRowKey}
-                  selectedRowIndex={selectedRowIndex}
-                  selectedRowFromPage={selectedRowFromPage}
-                  rowsPage={data.rowsPage}
-                  fallbackColumns={activeTableSummary?.columns ?? []}
-                  rowDetail={data.rowDetail}
-                  rowDetailLoading={data.rowDetailLoading}
-                  keyCols={keyCols}
-                  copiedKey={copiedKey}
-                  onSelectRowKey={(key) => data.selectRow(key)}
-                  onClose={() => data.selectRow(null)}
-                  onCopy={handleCopy}
-                />
-              )}
-            </>
-          )}
+          <CommonsDataContentArea
+            mode={mode}
+            activeTableSummary={view.activeTableSummary}
+            data={data}
+            cols={view.cols}
+            wrapRows={prefs.wrapRows}
+            copiedKey={prefs.copiedKey}
+            selectedRowIndex={view.selectedRowIndex}
+            selectedRowFromPage={view.selectedRowFromPage}
+            onCopy={prefs.handleCopy}
+          />
         </section>
       </div>
     </div>

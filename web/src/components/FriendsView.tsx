@@ -16,100 +16,34 @@ interface FriendsViewProps {
   onOpenFriendTopic: (deviceId: string) => void | Promise<void>;
 }
 
-export function FriendsView({
-  agents,
-  snapshot,
-  onSnapshotChange,
-  onOpenFriendTopic,
-}: FriendsViewProps) {
+function formatFriendProbeNotice(
+  friend: FriendView,
+  L: ReturnType<typeof useI18n>["L"],
+): { text: string; isError: boolean } {
+  if (friend.status === "lan") {
+    return {
+      text: L(`${friend.name}：内网直连通（${friend.latencyMs ?? 0}ms）`, `${friend.name}: LAN direct (${friend.latencyMs ?? 0}ms)`),
+      isError: false,
+    };
+  }
+  if (friend.status === "relay") {
+    return {
+      text: L(`${friend.name}：中继在线（${friend.latencyMs ?? 0}ms）`, `${friend.name}: Relay online (${friend.latencyMs ?? 0}ms)`),
+      isError: false,
+    };
+  }
+  return { text: L(`${friend.name}：当前离线`, `${friend.name}: Offline`), isError: true };
+}
+
+function useFriendsInviteAndCopy(flashNotice: (text: string, isError?: boolean) => void) {
   const { L } = useI18n();
-  const [selectedId, setSelectedId] = useState<string>(ME_SELECTION);
-  const [loading, setLoading] = useState(!snapshot);
-  const [notice, setNotice] = useState<{ text: string; isError?: boolean } | null>(null);
-  const [probingId, setProbingId] = useState<string | null>(null);
-  const [openingTopicId, setOpeningTopicId] = useState<string | null>(null);
   const [inviteModal, setInviteModal] = useState<FriendActiveInvite | null>(null);
   const [creatingInvite, setCreatingInvite] = useState(false);
-  const [addModalOpen, setAddModalOpen] = useState(false);
-
-  const refreshSeqRef = useRef(0);
-
-  const flashNotice = useCallback((text: string, isError = false) => {
-    setNotice({ text, isError });
-  }, []);
-
-  useEffect(() => {
-    if (!notice) return;
-    const timer = window.setTimeout(() => setNotice(null), 3200);
-    return () => window.clearTimeout(timer);
-  }, [notice]);
-
-  const refresh = useCallback(async () => {
-    const seq = ++refreshSeqRef.current;
-    try {
-      const next = await api.getFriends();
-      if (seq !== refreshSeqRef.current) return;
-      onSnapshotChange(next);
-    } catch (err) {
-      if (seq === refreshSeqRef.current) {
-        flashNotice(err instanceof Error ? err.message : L("加载好友清单失败", "Failed to load friends"), true);
-      }
-    } finally {
-      if (seq === refreshSeqRef.current) setLoading(false);
-    }
-  }, [onSnapshotChange, flashNotice, L]);
-
-  useEffect(() => {
-    void refresh();
-  }, [refresh]);
-
-  useEffect(() => {
-    if (!snapshot) return;
-    if (selectedId !== ME_SELECTION && !snapshot.friends.some((f) => f.deviceId === selectedId)) {
-      setSelectedId(snapshot.friends[0]?.deviceId ?? ME_SELECTION);
-    }
-  }, [snapshot, selectedId]);
-
-  const selectedFriend: FriendView | null = useMemo(() => {
-    if (!snapshot || selectedId === ME_SELECTION) return null;
-    return snapshot.friends.find((f) => f.deviceId === selectedId) ?? null;
-  }, [snapshot, selectedId]);
-
-  const onlineFriendsCount = useMemo(
-    () => (snapshot?.friends ?? []).filter((f) => f.status !== "offline").length,
-    [snapshot],
-  );
-
-  const localExposedAgents = useMemo(() => {
-    const ids = new Set(snapshot?.profile.exposedCatIds ?? []);
-    const matched = agents.filter((a) => ids.has(a.id));
-    if (matched.length > 0) return matched;
-    return agents.slice(0, 1);
-  }, [agents, snapshot]);
-
-  const defaultLocalAgent = useMemo(() => {
-    const defId = snapshot?.profile.defaultCatId;
-    return agents.find((a) => a.id === defId) ?? localExposedAgents[0] ?? agents[0] ?? null;
-  }, [agents, localExposedAgents, snapshot]);
-
-  const saveProfile = useCallback(
-    async (patch: Parameters<typeof api.updateFriendsProfile>[0], successText?: string) => {
-      try {
-        const next = await api.updateFriendsProfile(patch);
-        onSnapshotChange(next);
-        if (successText) flashNotice(successText);
-      } catch (err) {
-        flashNotice(err instanceof Error ? err.message : L("保存失败", "Save failed"), true);
-      }
-    },
-    [onSnapshotChange, flashNotice, L],
-  );
 
   const handleOpenInvite = useCallback(async () => {
     setCreatingInvite(true);
     try {
-      const inv = await api.createFriendInvite();
-      setInviteModal(inv);
+      setInviteModal(await api.createFriendInvite());
     } catch (err) {
       flashNotice(err instanceof Error ? err.message : L("生成邀请码失败", "Failed to create invite"), true);
     } finally {
@@ -129,29 +63,63 @@ export function FriendsView({
     [flashNotice, L],
   );
 
+  return { inviteModal, setInviteModal, creatingInvite, handleOpenInvite, handleCopyText };
+}
+
+function useFriendsActions({
+  snapshot,
+  onSnapshotChange,
+  onOpenFriendTopic,
+  flashNotice,
+}: {
+  snapshot: FriendsSnapshot | null;
+  onSnapshotChange: (next: FriendsSnapshot) => void;
+  onOpenFriendTopic: (deviceId: string) => void | Promise<void>;
+  flashNotice: (text: string, isError?: boolean) => void;
+}) {
+  const { L } = useI18n();
+  const [loading, setLoading] = useState(!snapshot);
+  const [probingId, setProbingId] = useState<string | null>(null);
+  const [openingTopicId, setOpeningTopicId] = useState<string | null>(null);
+  const refreshSeqRef = useRef(0);
+  const inviteAndCopy = useFriendsInviteAndCopy(flashNotice);
+
+  const refresh = useCallback(async () => {
+    const seq = ++refreshSeqRef.current;
+    try {
+      const next = await api.getFriends();
+      if (seq === refreshSeqRef.current) onSnapshotChange(next);
+    } catch (err) {
+      if (seq === refreshSeqRef.current) {
+        flashNotice(err instanceof Error ? err.message : L("加载好友清单失败", "Failed to load friends"), true);
+      }
+    } finally {
+      if (seq === refreshSeqRef.current) setLoading(false);
+    }
+  }, [onSnapshotChange, flashNotice, L]);
+
+  useEffect(() => { void refresh(); }, [refresh]);
+
+  const saveProfile = useCallback(
+    async (patch: Parameters<typeof api.updateFriendsProfile>[0], successText?: string) => {
+      try {
+        onSnapshotChange(await api.updateFriendsProfile(patch));
+        if (successText) flashNotice(successText);
+      } catch (err) {
+        flashNotice(err instanceof Error ? err.message : L("保存失败", "Save failed"), true);
+      }
+    },
+    [onSnapshotChange, flashNotice, L],
+  );
+
   const handleProbe = useCallback(
     async (deviceId: string) => {
       setProbingId(deviceId);
       try {
         const res = await api.probeFriend(deviceId);
         onSnapshotChange(res.snapshot);
-        if (res.friend.status === "lan") {
-          flashNotice(
-            L(
-              `${res.friend.name}：内网直连通（${res.friend.latencyMs ?? 0}ms）`,
-              `${res.friend.name}: LAN direct (${res.friend.latencyMs ?? 0}ms)`,
-            ),
-          );
-        } else if (res.friend.status === "relay") {
-          flashNotice(
-            L(
-              `${res.friend.name}：中继在线（${res.friend.latencyMs ?? 0}ms）`,
-              `${res.friend.name}: Relay online (${res.friend.latencyMs ?? 0}ms)`,
-            ),
-          );
-        } else {
-          flashNotice(L(`${res.friend.name}：当前离线`, `${res.friend.name}: Offline`), true);
-        }
+        const msg = formatFriendProbeNotice(res.friend, L);
+        flashNotice(msg.text, msg.isError);
       } catch (err) {
         flashNotice(err instanceof Error ? err.message : L("测通失败", "Probe failed"), true);
       } finally {
@@ -164,91 +132,103 @@ export function FriendsView({
   const handleOpenTopic = useCallback(
     async (deviceId: string) => {
       setOpeningTopicId(deviceId);
-      try {
-        await onOpenFriendTopic(deviceId);
-      } finally {
-        setOpeningTopicId(null);
-      }
+      try { await onOpenFriendTopic(deviceId); } finally { setOpeningTopicId(null); }
     },
     [onOpenFriendTopic],
   );
 
+  return {
+    loading, probingId, openingTopicId, ...inviteAndCopy,
+    refresh, saveProfile, handleProbe, handleOpenTopic,
+  };
+}
+
+export function FriendsView({ agents, snapshot, onSnapshotChange, onOpenFriendTopic }: FriendsViewProps) {
+  const { L } = useI18n();
+  const [selectedId, setSelectedId] = useState<string>(ME_SELECTION);
+  const [notice, setNotice] = useState<{ text: string; isError?: boolean } | null>(null);
+  const [addModalOpen, setAddModalOpen] = useState(false);
+
+  const flashNotice = useCallback((text: string, isError = false) => setNotice({ text, isError }), []);
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(null), 3200);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
+
+  const actions = useFriendsActions({ snapshot, onSnapshotChange, onOpenFriendTopic, flashNotice });
+
+  useEffect(() => {
+    if (!snapshot) return;
+    if (selectedId !== ME_SELECTION && !snapshot.friends.some((f) => f.deviceId === selectedId)) {
+      setSelectedId(snapshot.friends[0]?.deviceId ?? ME_SELECTION);
+    }
+  }, [snapshot, selectedId]);
+
+  const selectedFriend: FriendView | null = useMemo(
+    () => (!snapshot || selectedId === ME_SELECTION ? null : snapshot.friends.find((f) => f.deviceId === selectedId) ?? null),
+    [snapshot, selectedId],
+  );
+  const onlineFriendsCount = useMemo(
+    () => (snapshot?.friends ?? []).filter((f) => f.status !== "offline").length,
+    [snapshot],
+  );
+  const localExposedAgents = useMemo(() => {
+    const ids = new Set(snapshot?.profile.exposedCatIds ?? []);
+    const matched = agents.filter((a) => ids.has(a.id));
+    return matched.length > 0 ? matched : agents.slice(0, 1);
+  }, [agents, snapshot]);
+  const defaultLocalAgent = useMemo(() => {
+    const defId = snapshot?.profile.defaultCatId;
+    return agents.find((a) => a.id === defId) ?? localExposedAgents[0] ?? agents[0] ?? null;
+  }, [agents, localExposedAgents, snapshot]);
   const myInitial = (snapshot?.profile.displayName || L("我", "M")).slice(0, 1);
 
   return (
     <div className="friends-view">
       <FriendsListPane
-        snapshot={snapshot}
-        loading={loading}
-        selectedId={selectedId}
-        myInitial={myInitial}
-        localExposedAgents={localExposedAgents}
-        onlineFriendsCount={onlineFriendsCount}
-        creatingInvite={creatingInvite}
-        onSelect={setSelectedId}
-        onOpenInvite={() => void handleOpenInvite()}
-        onOpenAdd={() => setAddModalOpen(true)}
+        snapshot={snapshot} loading={actions.loading} selectedId={selectedId} myInitial={myInitial}
+        localExposedAgents={localExposedAgents} onlineFriendsCount={onlineFriendsCount}
+        creatingInvite={actions.creatingInvite} onSelect={setSelectedId}
+        onOpenInvite={() => void actions.handleOpenInvite()} onOpenAdd={() => setAddModalOpen(true)}
       />
-
       <section className="friends-detail-pane">
         <div className="friends-detail-inner">
-          {notice && (
-            <div className={`friends-notice${notice.isError ? " is-error" : ""}`}>
-              <span>{notice.text}</span>
-            </div>
-          )}
-
+          {notice && <div className={`friends-notice${notice.isError ? " is-error" : ""}`}><span>{notice.text}</span></div>}
           {selectedId === ME_SELECTION || !selectedFriend ? (
             <MyProfilePane
-              agents={agents}
-              snapshot={snapshot}
-              myInitial={myInitial}
-              localExposedAgents={localExposedAgents}
-              defaultLocalAgent={defaultLocalAgent}
-              creatingInvite={creatingInvite}
-              onOpenInvite={() => void handleOpenInvite()}
-              onRefresh={() => void refresh()}
-              onSaveProfile={saveProfile}
-              onFlashNotice={flashNotice}
+              agents={agents} snapshot={snapshot} myInitial={myInitial}
+              localExposedAgents={localExposedAgents} defaultLocalAgent={defaultLocalAgent}
+              creatingInvite={actions.creatingInvite} onOpenInvite={() => void actions.handleOpenInvite()}
+              onRefresh={() => void actions.refresh()} onSaveProfile={actions.saveProfile} onFlashNotice={flashNotice}
             />
           ) : (
             <FriendDetailPane
-              friend={selectedFriend}
-              fallbackRelayUrl={snapshot?.relayUrl}
-              probing={probingId === selectedFriend.deviceId}
-              openingTopic={openingTopicId === selectedFriend.deviceId}
-              onProbe={(id) => void handleProbe(id)}
-              onOpenTopic={(id) => void handleOpenTopic(id)}
-              onCopyText={(text, ok) => void handleCopyText(text, ok)}
+              friend={selectedFriend} fallbackRelayUrl={snapshot?.relayUrl}
+              probing={actions.probingId === selectedFriend.deviceId}
+              openingTopic={actions.openingTopicId === selectedFriend.deviceId}
+              onProbe={(id) => void actions.handleProbe(id)}
+              onOpenTopic={(id) => void actions.handleOpenTopic(id)}
+              onCopyText={(text, ok) => void actions.handleCopyText(text, ok)}
               onSnapshotChange={onSnapshotChange}
-              onAfterRemove={(next) => {
-                onSnapshotChange(next);
-                setSelectedId(next.friends[0]?.deviceId ?? ME_SELECTION);
-              }}
+              onAfterRemove={(next) => { onSnapshotChange(next); setSelectedId(next.friends[0]?.deviceId ?? ME_SELECTION); }}
               onFlashNotice={flashNotice}
             />
           )}
         </div>
       </section>
-
-      {inviteModal && (
+      {actions.inviteModal && (
         <FriendInviteModal
-          invite={inviteModal}
-          creatingInvite={creatingInvite}
-          onRotate={() => void handleOpenInvite()}
-          onCopyText={(text, ok) => void handleCopyText(text, ok)}
-          onClose={() => setInviteModal(null)}
+          invite={actions.inviteModal} creatingInvite={actions.creatingInvite}
+          onRotate={() => void actions.handleOpenInvite()}
+          onCopyText={(text, ok) => void actions.handleCopyText(text, ok)}
+          onClose={() => actions.setInviteModal(null)}
         />
       )}
-
       {addModalOpen && (
         <AddFriendModal
           onClose={() => setAddModalOpen(false)}
-          onAdded={(deviceId, next) => {
-            onSnapshotChange(next);
-            setSelectedId(deviceId);
-            setAddModalOpen(false);
-          }}
+          onAdded={(deviceId, next) => { onSnapshotChange(next); setSelectedId(deviceId); setAddModalOpen(false); }}
           onFlashNotice={flashNotice}
         />
       )}

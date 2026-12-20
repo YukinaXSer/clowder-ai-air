@@ -82,6 +82,50 @@ function parseExplicitMentions(
   return { matched, ideateTag, executeTag, critiqueTag };
 }
 
+function resolveFallbackRoutingTarget(params: {
+  ideateTag: boolean;
+  leadAgentId: string;
+  validPreferred: string[];
+  participantAgentIds: readonly string[];
+  messages: readonly Pick<Message, "channel" | "senderType" | "content" | "status" | "agentId">[];
+  table: ReturnType<typeof buildMentionAliasTable>;
+  availSet: Set<string>;
+  availOrder: string[];
+  participants: string[];
+}): { targetAgentIds: string[]; reason: string } {
+  const { ideateTag, leadAgentId, validPreferred, participantAgentIds, messages, table, availSet, availOrder, participants } = params;
+
+  if (ideateTag && validPreferred.length > 1) {
+    return { targetAgentIds: validPreferred, reason: "按 #ideate 并行交给偏好成员" };
+  }
+  const trimmedLead = leadAgentId.trim();
+  if (trimmedLead && availSet.has(trimmedLead)) {
+    return { targetAgentIds: [trimmedLead], reason: "默认交给话题统筹" };
+  }
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m.channel === "dm" || m.senderType !== "user") continue;
+    const prev = parseExplicitMentions(m.content, table, availSet, availOrder, participants).matched;
+    if (prev.length > 0) return { targetAgentIds: [prev[0]], reason: "沿用上次 @ 的首位成员" };
+  }
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m.channel === "dm") continue;
+    if (m.senderType === "agent" && m.status === "complete" && m.agentId && availSet.has(m.agentId)) {
+      return { targetAgentIds: [m.agentId], reason: "沿用最近回复的成员" };
+    }
+  }
+  if (messages.length === 0) {
+    for (let i = participantAgentIds.length - 1; i >= 0; i--) {
+      const id = participantAgentIds[i]?.trim();
+      if (id && availSet.has(id)) return { targetAgentIds: [id], reason: "沿用最近回复的成员" };
+    }
+  }
+  if (validPreferred.length > 0) return { targetAgentIds: [validPreferred[0]], reason: "默认交给话题偏好成员" };
+  if (availOrder.length > 0) return { targetAgentIds: [availOrder[0]], reason: "默认交给可用成员" };
+  return { targetAgentIds: [], reason: "" };
+}
+
 /**
  * Mirrors internal/engine/engine.go PreviewRouting + ResolveExplicitOrFallback synchronously
  * so switching topics renders the exact target on frame 1 with zero empty-pill flicker.
@@ -125,20 +169,14 @@ export function computeTopicRoutingPreview(
   };
   for (const id of validPreferred) addPart(id);
   for (const m of messages) {
-    if (m.channel !== "dm" && m.senderType === "agent" && m.agentId) {
-      addPart(m.agentId);
-    }
+    if (m.channel !== "dm" && m.senderType === "agent" && m.agentId) addPart(m.agentId);
   }
   if (messages.length === 0) {
     for (const id of participantAgentIds) addPart(id);
   }
 
   const { matched, ideateTag, executeTag, critiqueTag } = parseExplicitMentions(
-    text,
-    table,
-    availSet,
-    availOrder,
-    participants,
+    text, table, availSet, availOrder, participants,
   );
 
   const activeOrdered: string[] = [];
@@ -163,82 +201,21 @@ export function computeTopicRoutingPreview(
       reason = "将实时插话给正在干活的成员";
     } else {
       layer = "fallback";
-      if (ideateTag && validPreferred.length > 1) {
-        targetAgentIds = validPreferred;
-        reason = "按 #ideate 并行交给偏好成员";
-      }
-      if (targetAgentIds.length === 0) {
-        const trimmedLead = leadAgentId.trim();
-        if (trimmedLead && availSet.has(trimmedLead)) {
-          targetAgentIds = [trimmedLead];
-          reason = "默认交给话题统筹";
-        }
-      }
-      if (targetAgentIds.length === 0) {
-        for (let i = messages.length - 1; i >= 0; i--) {
-          const m = messages[i];
-          if (m.channel === "dm") continue;
-          if (m.senderType === "user") {
-            const prev = parseExplicitMentions(
-              m.content,
-              table,
-              availSet,
-              availOrder,
-              participants,
-            ).matched;
-            if (prev.length > 0) {
-              targetAgentIds = [prev[0]];
-              reason = "沿用上次 @ 的首位成员";
-              break;
-            }
-          }
-        }
-      }
-      if (targetAgentIds.length === 0) {
-        for (let i = messages.length - 1; i >= 0; i--) {
-          const m = messages[i];
-          if (m.channel === "dm") continue;
-          if (m.senderType === "agent" && m.status === "complete" && m.agentId && availSet.has(m.agentId)) {
-            targetAgentIds = [m.agentId];
-            reason = "沿用最近回复的成员";
-            break;
-          }
-        }
-      }
-      if (targetAgentIds.length === 0 && messages.length === 0) {
-        for (let i = participantAgentIds.length - 1; i >= 0; i--) {
-          const id = participantAgentIds[i]?.trim();
-          if (id && availSet.has(id)) {
-            targetAgentIds = [id];
-            reason = "沿用最近回复的成员";
-            break;
-          }
-        }
-      }
-      if (targetAgentIds.length === 0 && validPreferred.length > 0) {
-        targetAgentIds = [validPreferred[0]];
-        reason = "默认交给话题偏好成员";
-      }
-      if (targetAgentIds.length === 0 && availOrder.length > 0) {
-        targetAgentIds = [availOrder[0]];
-        reason = "默认交给可用成员";
-      }
+      const fb = resolveFallbackRoutingTarget({
+        ideateTag, leadAgentId, validPreferred, participantAgentIds,
+        messages, table, availSet, availOrder, participants,
+      });
+      targetAgentIds = fb.targetAgentIds;
+      reason = fb.reason;
     }
   }
 
   let mode: "execute" | "ideate" = "execute";
-  if (layer === "layer1_steer") {
-    mode = "ideate";
-  } else if (ideateTag) {
-    mode = "ideate";
-  } else if (executeTag) {
-    mode = "execute";
-  } else if (targetAgentIds.length >= 2) {
+  if (layer === "layer1_steer" || ideateTag || (!executeTag && targetAgentIds.length >= 2)) {
     mode = "ideate";
   }
 
   const steeredAgentIds = targetAgentIds.filter((id) => activeSet.has(id));
-
   return {
     targetAgentIds,
     steeredAgentIds: steeredAgentIds.length > 0 ? steeredAgentIds : undefined,

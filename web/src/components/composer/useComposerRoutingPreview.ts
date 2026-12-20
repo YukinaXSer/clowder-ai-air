@@ -8,73 +8,63 @@ import {
 import { useUIStyle } from "../../lib/uiStyle";
 import { getCached, setCached, VIEW_CACHE_KEYS } from "../../lib/viewCache";
 
-export function useComposerRoutingPreview({
+interface RemoteRoutingSnapshot {
+  topicId: string;
+  draftText: string;
+  refreshKey: string;
+  decision: RoutingDecision;
+}
+
+function resolveActiveAgentItems(activeAgents: string[], agents: Agent[]): Agent[] {
+  const byId = new Map(agents.map((a) => [a.id, a]));
+  const seen = new Set<string>();
+  const list: Agent[] = [];
+  for (const rawId of activeAgents) {
+    const id = rawId.trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const found = byId.get(id);
+    if (found) {
+      list.push(found);
+    } else {
+      list.push({
+        id,
+        displayName: id,
+        name: id,
+        avatar: "",
+        color: "#2383e2",
+        adapter: "claude",
+        model: "",
+        reasoningEffort: "",
+        aliases: [],
+        available: true,
+        createdAt: "",
+        updatedAt: "",
+      });
+    }
+  }
+  return list;
+}
+
+function useRemoteRoutingPreview({
   variant,
   topicId,
   draftText,
   leadAgentId,
-  preferredAgentIds,
-  participantAgentIds,
-  messages,
   routingRefreshKey,
-  agents,
-  availAgents,
-  activeAgents,
 }: {
   variant: "chat" | "draft";
   topicId?: string;
   draftText: string;
   leadAgentId: string;
-  preferredAgentIds: readonly string[];
-  participantAgentIds: readonly string[];
-  messages: readonly Message[];
   routingRefreshKey: string;
-  agents: Agent[];
-  availAgents: Agent[];
-  activeAgents: string[];
-}) {
-  const { presets } = useUIStyle();
-  const [remoteRoutingPreview, setRemoteRoutingPreview] = useState<{
-    topicId: string;
-    draftText: string;
-    refreshKey: string;
-    decision: RoutingDecision;
-  } | null>(null);
-
+}): RemoteRoutingSnapshot | null {
+  const [remoteRoutingPreview, setRemoteRoutingPreview] = useState<RemoteRoutingSnapshot | null>(
+    null,
+  );
   const previewSeqRef = useRef(0);
   const lastPreviewTopicRef = useRef<string | undefined>(undefined);
   const lastPreviewRefreshKeyRef = useRef<string>("");
-
-  const activeAgentItems = useMemo<Agent[]>(() => {
-    const byId = new Map(agents.map((a) => [a.id, a]));
-    const seen = new Set<string>();
-    const list: Agent[] = [];
-    for (const rawId of activeAgents) {
-      const id = rawId.trim();
-      if (!id || seen.has(id)) continue;
-      seen.add(id);
-      const found = byId.get(id);
-      if (found) {
-        list.push(found);
-      } else {
-        list.push({
-          id,
-          displayName: id,
-          name: id,
-          avatar: "",
-          color: "#2383e2",
-          adapter: "claude",
-          model: "",
-          reasoningEffort: "",
-          aliases: [],
-          available: true,
-          createdAt: "",
-          updatedAt: "",
-        });
-      }
-    }
-    return list;
-  }, [activeAgents, agents]);
 
   useEffect(() => {
     if (variant !== "chat" || !topicId) {
@@ -127,6 +117,89 @@ export function useComposerRoutingPreview({
     };
   }, [variant, topicId, draftText, leadAgentId, routingRefreshKey]);
 
+  return remoteRoutingPreview;
+}
+
+function resolveEffectiveTopicRouting({
+  topicId,
+  draftText,
+  leadAgentId,
+  routingRefreshKey,
+  activeAgentsCount,
+  messagesCount,
+  remoteRoutingPreview,
+  localTopicRoutingPreview,
+}: {
+  topicId?: string;
+  draftText: string;
+  leadAgentId: string;
+  routingRefreshKey: string;
+  activeAgentsCount: number;
+  messagesCount: number;
+  remoteRoutingPreview: RemoteRoutingSnapshot | null;
+  localTopicRoutingPreview: RoutingDecision | null;
+}): RoutingDecision | null {
+  if (
+    remoteRoutingPreview &&
+    remoteRoutingPreview.topicId === topicId &&
+    remoteRoutingPreview.draftText === draftText &&
+    remoteRoutingPreview.refreshKey === routingRefreshKey
+  ) {
+    return remoteRoutingPreview.decision;
+  }
+  const cached = topicId
+    ? getCached<{ draftText: string; leadAgentId: string; decision: RoutingDecision }>(
+        `${VIEW_CACHE_KEYS.topicRoutingPreviewPrefix}${topicId}`,
+      )
+    : undefined;
+  if (
+    activeAgentsCount === 0 &&
+    draftText.trim() === "" &&
+    messagesCount === 0 &&
+    cached &&
+    cached.draftText === draftText &&
+    cached.leadAgentId === leadAgentId &&
+    cached.decision.layer !== "layer1_steer"
+  ) {
+    return cached.decision;
+  }
+  return localTopicRoutingPreview;
+}
+
+export function useComposerRoutingPreview({
+  variant,
+  topicId,
+  draftText,
+  leadAgentId,
+  preferredAgentIds,
+  participantAgentIds,
+  messages,
+  routingRefreshKey,
+  agents,
+  availAgents,
+  activeAgents,
+}: {
+  variant: "chat" | "draft";
+  topicId?: string;
+  draftText: string;
+  leadAgentId: string;
+  preferredAgentIds: readonly string[];
+  participantAgentIds: readonly string[];
+  messages: readonly Message[];
+  routingRefreshKey: string;
+  agents: Agent[];
+  availAgents: Agent[];
+  activeAgents: string[];
+}) {
+  const { presets } = useUIStyle();
+  const activeAgentItems = useMemo(
+    () => resolveActiveAgentItems(activeAgents, agents),
+    [activeAgents, agents],
+  );
+  const remoteRoutingPreview = useRemoteRoutingPreview({
+    variant, topicId, draftText, leadAgentId, routingRefreshKey,
+  });
+
   const draftRoutingPreview = useMemo(
     () =>
       variant === "draft"
@@ -138,57 +211,23 @@ export function useComposerRoutingPreview({
     () =>
       variant === "chat"
         ? computeTopicRoutingPreview({
-            text: draftText,
-            agents: availAgents,
-            leadAgentId,
-            preferredAgentIds,
-            participantAgentIds,
-            messages,
-            activeAgents,
-            presets,
+            text: draftText, agents: availAgents, leadAgentId,
+            preferredAgentIds, participantAgentIds, messages, activeAgents, presets,
           })
         : null,
     [
-      variant,
-      draftText,
-      availAgents,
-      leadAgentId,
-      preferredAgentIds,
-      participantAgentIds,
-      messages,
-      activeAgents,
-      presets,
+      variant, draftText, availAgents, leadAgentId,
+      preferredAgentIds, participantAgentIds, messages, activeAgents, presets,
     ],
   );
-  const cachedTopicRoutingPreview =
-    variant === "chat" && topicId
-      ? getCached<{ draftText: string; leadAgentId: string; decision: RoutingDecision }>(
-          `${VIEW_CACHE_KEYS.topicRoutingPreviewPrefix}${topicId}`,
-        )
-      : undefined;
-  const matchedRemoteRoutingPreview =
-    remoteRoutingPreview &&
-    remoteRoutingPreview.topicId === topicId &&
-    remoteRoutingPreview.draftText === draftText &&
-    remoteRoutingPreview.refreshKey === routingRefreshKey
-      ? remoteRoutingPreview.decision
-      : null;
   const effectiveRoutingPreview =
     variant === "draft"
       ? draftRoutingPreview
-      : matchedRemoteRoutingPreview ??
-        (activeAgents.length === 0 &&
-        draftText.trim() === "" &&
-        messages.length === 0 &&
-        cachedTopicRoutingPreview &&
-        cachedTopicRoutingPreview.draftText === draftText &&
-        cachedTopicRoutingPreview.leadAgentId === leadAgentId &&
-        cachedTopicRoutingPreview.decision.layer !== "layer1_steer"
-          ? cachedTopicRoutingPreview.decision
-          : localTopicRoutingPreview);
+      : resolveEffectiveTopicRouting({
+          topicId, draftText, leadAgentId, routingRefreshKey,
+          activeAgentsCount: activeAgents.length, messagesCount: messages.length,
+          remoteRoutingPreview, localTopicRoutingPreview,
+        });
 
-  return {
-    activeAgentItems,
-    effectiveRoutingPreview,
-  };
+  return { activeAgentItems, effectiveRoutingPreview };
 }

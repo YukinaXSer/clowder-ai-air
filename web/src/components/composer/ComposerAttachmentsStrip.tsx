@@ -5,6 +5,112 @@ import type { LightboxOpenRequest } from "../../lib/topicImages";
 import { WorkingIndicator } from "../WorkingIndicator";
 import { formatSizeShort } from "./composerUtils";
 
+function ImageAttachmentThumb({
+  att,
+  attachments,
+  onOpenLightbox,
+  onRemove,
+}: {
+  att: DraftAttachment;
+  attachments: DraftAttachment[];
+  onOpenLightbox: (req: LightboxOpenRequest) => void;
+  onRemove: (att: DraftAttachment) => void;
+}) {
+  const { L } = useI18n();
+  return (
+    <div
+      className={`att-thumb${att.status === "error" ? " is-error" : ""}`}
+      title={att.error ? `${att.name}：${att.error}` : `${att.name} (${formatSizeShort(att.size)})`}
+    >
+      {att.previewUrl ? (
+        <button
+          type="button"
+          className="att-thumb-btn"
+          onClick={() => {
+            const imgItems = attachments
+              .filter((a) => a.isImage && a.previewUrl)
+              .map((a) => ({ src: a.previewUrl!, alt: a.name }));
+            const idx = Math.max(0, imgItems.findIndex((it) => it.src === att.previewUrl));
+            onOpenLightbox({
+              src: att.previewUrl!,
+              alt: att.name,
+              items: imgItems,
+              initialIndex: idx,
+            });
+          }}
+        >
+          <img src={att.previewUrl} alt={att.name} />
+        </button>
+      ) : (
+        <div className="att-thumb-fallback">IMG</div>
+      )}
+      {att.status === "uploading" && (
+        <span className="att-thumb-busy">
+          <WorkingIndicator tone="inherit" size={14} />
+        </span>
+      )}
+      <button
+        type="button"
+        className="att-remove-btn"
+        title={L("移除图片", "Remove image")}
+        onClick={() => onRemove(att)}
+      >
+        <X size={11} />
+      </button>
+    </div>
+  );
+}
+
+function FileAttachmentChip({
+  att,
+  onRemove,
+  onExpandPasted,
+}: {
+  att: DraftAttachment;
+  onRemove: (att: DraftAttachment) => void;
+  onExpandPasted: (att: DraftAttachment) => void;
+}) {
+  const { L } = useI18n();
+  return (
+    <div
+      className={`att-chip${att.status === "error" ? " is-error" : ""}`}
+      title={att.error ? `${att.name}: ${att.error}` : `${att.name} (${formatSizeShort(att.size)})`}
+    >
+      {att.status === "uploading" ? (
+        <WorkingIndicator tone="inherit" size={13} className="att-chip-ico" />
+      ) : (
+        <FileText size={13} className="att-chip-ico" />
+      )}
+      <span className="att-chip-name">{att.name}</span>
+      <span className="att-chip-meta">
+        {att.error
+          ? att.error
+          : att.lines && att.lines > 0
+            ? L(`${att.lines} 行`, `${att.lines} lines`)
+            : formatSizeShort(att.size)}
+      </span>
+      {att.pastedText && (
+        <button
+          type="button"
+          className="att-chip-act"
+          title={L("展开为正文", "Expand to text")}
+          onClick={() => onExpandPasted(att)}
+        >
+          <Maximize2 size={11} />
+        </button>
+      )}
+      <button
+        type="button"
+        className="att-chip-act"
+        title={L("移除附件", "Remove attachment")}
+        onClick={() => onRemove(att)}
+      >
+        <X size={11} />
+      </button>
+    </div>
+  );
+}
+
 export function ComposerAttachmentsStrip({
   attachments,
   onOpenLightbox,
@@ -16,92 +122,26 @@ export function ComposerAttachmentsStrip({
   onRemove: (att: DraftAttachment) => void;
   onExpandPasted: (att: DraftAttachment) => void;
 }) {
-  const { L } = useI18n();
   if (attachments.length === 0) return null;
 
   return (
     <div className="composer-attachments">
       {attachments.map((att) =>
         att.isImage ? (
-          <div
+          <ImageAttachmentThumb
             key={att.localId}
-            className={`att-thumb${att.status === "error" ? " is-error" : ""}`}
-            title={att.error ? `${att.name}：${att.error}` : `${att.name} (${formatSizeShort(att.size)})`}
-          >
-            {att.previewUrl ? (
-              <button
-                type="button"
-                className="att-thumb-btn"
-                onClick={() => {
-                  const imgItems = attachments
-                    .filter((a) => a.isImage && a.previewUrl)
-                    .map((a) => ({ src: a.previewUrl!, alt: a.name }));
-                  const idx = Math.max(0, imgItems.findIndex((it) => it.src === att.previewUrl));
-                  onOpenLightbox({
-                    src: att.previewUrl!,
-                    alt: att.name,
-                    items: imgItems,
-                    initialIndex: idx,
-                  });
-                }}
-              >
-                <img src={att.previewUrl} alt={att.name} />
-              </button>
-            ) : (
-              <div className="att-thumb-fallback">IMG</div>
-            )}
-            {att.status === "uploading" && (
-              <span className="att-thumb-busy">
-                <WorkingIndicator tone="inherit" size={14} />
-              </span>
-            )}
-            <button
-              type="button"
-              className="att-remove-btn"
-              title={L("移除图片", "Remove image")}
-              onClick={() => onRemove(att)}
-            >
-              <X size={11} />
-            </button>
-          </div>
+            att={att}
+            attachments={attachments}
+            onOpenLightbox={onOpenLightbox}
+            onRemove={onRemove}
+          />
         ) : (
-          <div
+          <FileAttachmentChip
             key={att.localId}
-            className={`att-chip${att.status === "error" ? " is-error" : ""}`}
-            title={att.error ? `${att.name}: ${att.error}` : `${att.name} (${formatSizeShort(att.size)})`}
-          >
-            {att.status === "uploading" ? (
-              <WorkingIndicator tone="inherit" size={13} className="att-chip-ico" />
-            ) : (
-              <FileText size={13} className="att-chip-ico" />
-            )}
-            <span className="att-chip-name">{att.name}</span>
-            <span className="att-chip-meta">
-              {att.error
-                ? att.error
-                : att.lines && att.lines > 0
-                  ? L(`${att.lines} 行`, `${att.lines} lines`)
-                  : formatSizeShort(att.size)}
-            </span>
-            {att.pastedText && (
-              <button
-                type="button"
-                className="att-chip-act"
-                title={L("展开为正文", "Expand to text")}
-                onClick={() => onExpandPasted(att)}
-              >
-                <Maximize2 size={11} />
-              </button>
-            )}
-            <button
-              type="button"
-              className="att-chip-act"
-              title={L("移除附件", "Remove attachment")}
-              onClick={() => onRemove(att)}
-            >
-              <X size={11} />
-            </button>
-          </div>
+            att={att}
+            onRemove={onRemove}
+            onExpandPasted={onExpandPasted}
+          />
         ),
       )}
     </div>

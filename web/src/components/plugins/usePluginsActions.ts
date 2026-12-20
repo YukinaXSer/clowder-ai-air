@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from "react";
 import { syncActivePlugins } from "../../lib/activePlugins";
 import {
   api,
@@ -115,60 +115,18 @@ function applyUpdateResults(
   return next;
 }
 
-export function usePluginsActions({
-  view,
-  onNotice,
-  onChanged,
-  onAfterInstall,
-  onAfterRemove,
-}: UsePluginsActionsArgs) {
+function usePluginCatalogLoaders(
+  view: "installed" | "discover",
+  applyPlugins: (list: PluginInfo[], revision?: number) => void,
+  onNotice: (notice: PluginNotice | null) => void,
+) {
   const { L } = useI18n();
-  const [plugins, setPlugins] = useState<PluginInfo[]>([]);
   const [pluginsDir, setPluginsDir] = useState("");
   const [loading, setLoading] = useState(true);
-  const [installing, setInstalling] = useState(false);
-  const [checking, setChecking] = useState(false);
-  const [updatingId, setUpdatingId] = useState<string | null>(null);
-  const [togglingId, setTogglingId] = useState<string | null>(null);
-  const [removingId, setRemovingId] = useState<string | null>(null);
-  const [updates, setUpdates] = useState<Record<string, PluginUpdateCheckItem>>({});
   const [discoverData, setDiscoverData] = useState<PluginDiscoverResponse | null>(null);
   const [discoverLoading, setDiscoverLoading] = useState(false);
-
   const listSeqRef = useRef(0);
   const discoverSeqRef = useRef(0);
-  const pluginsRevRef = useRef(0);
-  const mountedRef = useRef(true);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-
-  const applyPlugins = useCallback((list: PluginInfo[], revision?: number) => {
-    if (!shouldApplyPluginRevision(pluginsRevRef.current, revision)) return;
-    if (typeof revision === "number") pluginsRevRef.current = revision;
-    syncActivePlugins(list);
-    if (mountedRef.current) setPlugins(list);
-  }, []);
-
-  const clearInstalledUpdates = useCallback((installed: PluginInfo[]) => {
-    setUpdates((prev) => {
-      const next = { ...prev };
-      for (const p of installed) delete next[p.id];
-      return next;
-    });
-  }, []);
-
-  const { installingDiscover, handleInstallDiscovered } = useDiscoverInstall({
-    mountedRef,
-    applyPlugins,
-    clearInstalledUpdates,
-    onNotice,
-    onChanged,
-  });
 
   const loadList = useCallback(async () => {
     const seq = ++listSeqRef.current;
@@ -180,10 +138,7 @@ export function usePluginsActions({
       setPluginsDir(res.dir ?? "");
     } catch (e) {
       if (seq === listSeqRef.current) {
-        onNotice({
-          kind: "err",
-          text: e instanceof Error ? e.message : L("加载插件列表失败", "Failed to load plugins"),
-        });
+        onNotice({ kind: "err", text: e instanceof Error ? e.message : L("加载插件列表失败", "Failed to load plugins") });
       }
     } finally {
       if (seq === listSeqRef.current) setLoading(false);
@@ -200,10 +155,7 @@ export function usePluginsActions({
         setDiscoverData(res);
       } catch (e) {
         if (seq === discoverSeqRef.current) {
-          onNotice({
-            kind: "err",
-            text: e instanceof Error ? e.message : L("扫描 GitHub 插件失败", "Failed to scan GitHub plugins"),
-          });
+          onNotice({ kind: "err", text: e instanceof Error ? e.message : L("扫描 GitHub 插件失败", "Failed to scan GitHub plugins") });
         }
       } finally {
         if (seq === discoverSeqRef.current) setDiscoverLoading(false);
@@ -217,13 +169,107 @@ export function usePluginsActions({
   }, [loadList]);
 
   useEffect(() => {
-    if (view === "discover" && !discoverData && !discoverLoading) {
-      void loadDiscover();
-    }
+    if (view === "discover" && !discoverData && !discoverLoading) void loadDiscover();
   }, [view, discoverData, discoverLoading, loadDiscover]);
 
-  const updatableIds = useMemo(() => availablePluginIds(updates), [updates]);
+  return { pluginsDir, loading, discoverData, discoverLoading, loadDiscover };
+}
+
+interface UsePluginUpdateActionsArgs {
+  applyPlugins: (list: PluginInfo[], revision?: number) => void;
+  setUpdates: Dispatch<SetStateAction<Record<string, PluginUpdateCheckItem>>>;
+  updatableIds: string[];
+  onNotice: (notice: PluginNotice | null) => void;
+  onChanged?: () => void;
+}
+
+function usePluginUpdateActions({
+  applyPlugins,
+  setUpdates,
+  updatableIds,
+  onNotice,
+  onChanged,
+}: UsePluginUpdateActionsArgs) {
+  const { L } = useI18n();
+  const [checking, setChecking] = useState(false);
+  const [updatingId, setUpdatingId] = useState<string | null>(null);
   const updateBusy = checking || updatingId !== null;
+
+  const handleRefreshInstalled = useCallback(
+    async (id?: string) => {
+      if (updateBusy) return;
+      setChecking(true);
+      onNotice(null);
+      try {
+        if (!id) {
+          const reloaded = await api.reloadPlugins();
+          applyPlugins(reloaded.plugins ?? [], reloaded.revision);
+          setUpdates({});
+          if (!reloaded.plugins?.length) return;
+        }
+        const { updates: items } = await api.checkPluginUpdates(id);
+        setUpdates((prev) => {
+          const next: Record<string, PluginUpdateCheckItem> = id ? { ...prev } : {};
+          for (const item of items) next[item.id] = item;
+          return next;
+        });
+        if (items.length) onNotice(checkNotice(items, L));
+      } catch (err) {
+        onNotice({ kind: "err", target: id, text: err instanceof Error ? err.message : L("检查更新失败", "Update check failed") });
+      } finally {
+        setChecking(false);
+      }
+    },
+    [L, applyPlugins, onNotice, setUpdates, updateBusy],
+  );
+
+  const handleUpdate = useCallback(
+    async (id?: string) => {
+      if (updateBusy) return;
+      setUpdatingId(id ?? "__all__");
+      onNotice(null);
+      try {
+        const res = id ? await api.updatePlugin(id) : await api.updateAllPlugins(updatableIds);
+        applyPlugins(res.plugins, res.revision);
+        const results = "result" in res ? [res.result] : res.results;
+        setUpdates((prev) => applyUpdateResults(prev, results, res.plugins));
+        onNotice(updateNotice(results, L));
+        if (results.some((r) => r.status === "updated")) onChanged?.();
+      } catch (err) {
+        onNotice({ kind: "err", target: id, text: err instanceof Error ? err.message : L("更新失败", "Update failed") });
+      } finally {
+        setUpdatingId(null);
+      }
+    },
+    [L, applyPlugins, onChanged, onNotice, setUpdates, updatableIds, updateBusy],
+  );
+
+  return { checking, updatingId, updateBusy, handleRefreshInstalled, handleUpdate };
+}
+
+interface UsePluginInstallAndToggleArgs {
+  applyPlugins: (list: PluginInfo[], revision?: number) => void;
+  clearInstalledUpdates: (installed: PluginInfo[]) => void;
+  setUpdates: Dispatch<SetStateAction<Record<string, PluginUpdateCheckItem>>>;
+  onNotice: (notice: PluginNotice | null) => void;
+  onChanged?: () => void;
+  onAfterInstall?: (firstInstalledId?: string) => void;
+  onAfterRemove?: (removedId: string) => void;
+}
+
+function usePluginInstallAndToggle({
+  applyPlugins,
+  clearInstalledUpdates,
+  setUpdates,
+  onNotice,
+  onChanged,
+  onAfterInstall,
+  onAfterRemove,
+}: UsePluginInstallAndToggleArgs) {
+  const { L } = useI18n();
+  const [installing, setInstalling] = useState(false);
+  const [togglingId, setTogglingId] = useState<string | null>(null);
+  const [removingId, setRemovingId] = useState<string | null>(null);
 
   const handleInstall = useCallback(
     async (req: { source: string; subpath?: string; ref?: string }): Promise<boolean> => {
@@ -257,63 +303,6 @@ export function usePluginsActions({
     [L, applyPlugins, clearInstalledUpdates, installing, onAfterInstall, onChanged, onNotice],
   );
 
-  const handleRefreshInstalled = useCallback(
-    async (id?: string) => {
-      if (updateBusy) return;
-      setChecking(true);
-      onNotice(null);
-      try {
-        if (!id) {
-          const reloaded = await api.reloadPlugins();
-          applyPlugins(reloaded.plugins ?? [], reloaded.revision);
-          setUpdates({});
-          if (!reloaded.plugins?.length) return;
-        }
-        const { updates: items } = await api.checkPluginUpdates(id);
-        setUpdates((prev) => {
-          const next: Record<string, PluginUpdateCheckItem> = id ? { ...prev } : {};
-          for (const item of items) next[item.id] = item;
-          return next;
-        });
-        if (items.length) onNotice(checkNotice(items, L));
-      } catch (err) {
-        onNotice({
-          kind: "err",
-          target: id,
-          text: err instanceof Error ? err.message : L("检查更新失败", "Update check failed"),
-        });
-      } finally {
-        setChecking(false);
-      }
-    },
-    [L, applyPlugins, onNotice, updateBusy],
-  );
-
-  const handleUpdate = useCallback(
-    async (id?: string) => {
-      if (updateBusy) return;
-      setUpdatingId(id ?? "__all__");
-      onNotice(null);
-      try {
-        const res = id ? await api.updatePlugin(id) : await api.updateAllPlugins(updatableIds);
-        applyPlugins(res.plugins, res.revision);
-        const results = "result" in res ? [res.result] : res.results;
-        setUpdates((prev) => applyUpdateResults(prev, results, res.plugins));
-        onNotice(updateNotice(results, L));
-        if (results.some((r) => r.status === "updated")) onChanged?.();
-      } catch (err) {
-        onNotice({
-          kind: "err",
-          target: id,
-          text: err instanceof Error ? err.message : L("更新失败", "Update failed"),
-        });
-      } finally {
-        setUpdatingId(null);
-      }
-    },
-    [L, applyPlugins, onChanged, onNotice, updatableIds, updateBusy],
-  );
-
   const handleToggle = useCallback(
     async (p: PluginInfo) => {
       if (togglingId) return;
@@ -324,10 +313,7 @@ export function usePluginsActions({
         applyPlugins(res.plugins ?? [], res.revision);
         onChanged?.();
       } catch (err) {
-        onNotice({
-          kind: "err",
-          text: err instanceof Error ? err.message : L("切换状态失败", "Failed to toggle plugin"),
-        });
+        onNotice({ kind: "err", text: err instanceof Error ? err.message : L("切换状态失败", "Failed to toggle plugin") });
       } finally {
         setTogglingId(null);
       }
@@ -357,30 +343,77 @@ export function usePluginsActions({
         setRemovingId(null);
       }
     },
-    [L, applyPlugins, onAfterRemove, onChanged, onNotice, removingId],
+    [L, applyPlugins, onAfterRemove, onChanged, onNotice, removingId, setUpdates],
   );
+
+  return { installing, togglingId, removingId, handleInstall, handleToggle, handleRemove };
+}
+
+export function usePluginsActions({
+  view,
+  onNotice,
+  onChanged,
+  onAfterInstall,
+  onAfterRemove,
+}: UsePluginsActionsArgs) {
+  const [plugins, setPlugins] = useState<PluginInfo[]>([]);
+  const [updates, setUpdates] = useState<Record<string, PluginUpdateCheckItem>>({});
+  const pluginsRevRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const applyPlugins = useCallback((list: PluginInfo[], revision?: number) => {
+    if (!shouldApplyPluginRevision(pluginsRevRef.current, revision)) return;
+    if (typeof revision === "number") pluginsRevRef.current = revision;
+    syncActivePlugins(list);
+    if (mountedRef.current) setPlugins(list);
+  }, []);
+
+  const clearInstalledUpdates = useCallback((installed: PluginInfo[]) => {
+    setUpdates((prev) => {
+      const next = { ...prev };
+      for (const p of installed) delete next[p.id];
+      return next;
+    });
+  }, []);
+
+  const { installingDiscover, handleInstallDiscovered } = useDiscoverInstall({
+    mountedRef, applyPlugins, clearInstalledUpdates, onNotice, onChanged,
+  });
+  const catalog = usePluginCatalogLoaders(view, applyPlugins, onNotice);
+  const updatableIds = useMemo(() => availablePluginIds(updates), [updates]);
+  const upd = usePluginUpdateActions({ applyPlugins, setUpdates, updatableIds, onNotice, onChanged });
+  const lifecycle = usePluginInstallAndToggle({
+    applyPlugins, clearInstalledUpdates, setUpdates, onNotice, onChanged, onAfterInstall, onAfterRemove,
+  });
 
   return {
     plugins,
-    pluginsDir,
-    loading,
-    installing,
-    checking,
-    updatingId,
-    togglingId,
-    removingId,
+    pluginsDir: catalog.pluginsDir,
+    loading: catalog.loading,
+    installing: lifecycle.installing,
+    checking: upd.checking,
+    updatingId: upd.updatingId,
+    togglingId: lifecycle.togglingId,
+    removingId: lifecycle.removingId,
     updates,
     updatableIds,
-    updateBusy,
-    discoverData,
-    discoverLoading,
+    updateBusy: upd.updateBusy,
+    discoverData: catalog.discoverData,
+    discoverLoading: catalog.discoverLoading,
     installingDiscover,
-    loadDiscover,
-    handleInstall,
+    loadDiscover: catalog.loadDiscover,
+    handleInstall: lifecycle.handleInstall,
     handleInstallDiscovered,
-    handleRefreshInstalled,
-    handleUpdate,
-    handleToggle,
-    handleRemove,
+    handleRefreshInstalled: upd.handleRefreshInstalled,
+    handleUpdate: upd.handleUpdate,
+    handleToggle: lifecycle.handleToggle,
+    handleRemove: lifecycle.handleRemove,
   };
 }

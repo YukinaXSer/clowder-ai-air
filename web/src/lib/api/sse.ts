@@ -68,6 +68,31 @@ export interface TopicSSEHandlers {
   onReconnect?: () => void;
 }
 
+const TOPIC_SSE_EVENT_NAMES = [
+  "ready", "message_created", "delta", "tool_event", "tool_progress",
+  "message_works_updated", "message_usage_updated", "message_done", "message_deleted",
+  "topic_updated", "topic_deleted", "agent_status", "queue_updated",
+  "approval_updated", "auth_required", "fs_tree_updated",
+] as const;
+
+const TOPIC_SSE_DISPATCHERS: Record<string, (h: TopicSSEHandlers, val: unknown) => void> = {
+  message_created: (h, v) => h.onMessageCreated?.(v as Message),
+  delta: (h, v) => h.onDelta?.(v as Parameters<NonNullable<TopicSSEHandlers["onDelta"]>>[0]),
+  tool_event: (h, v) => h.onToolEvent?.(v as Parameters<NonNullable<TopicSSEHandlers["onToolEvent"]>>[0]),
+  tool_progress: (h, v) => h.onToolProgress?.(v as Parameters<NonNullable<TopicSSEHandlers["onToolProgress"]>>[0]),
+  message_works_updated: (h, v) => h.onMessageWorksUpdated?.(v as Parameters<NonNullable<TopicSSEHandlers["onMessageWorksUpdated"]>>[0]),
+  message_usage_updated: (h, v) => h.onMessageUsageUpdated?.(v as Parameters<NonNullable<TopicSSEHandlers["onMessageUsageUpdated"]>>[0]),
+  message_done: (h, v) => h.onMessageDone?.(v as Message),
+  message_deleted: (h, v) => h.onMessageDeleted?.(v as { messageId: string }),
+  topic_updated: (h, v) => h.onTopicUpdated?.(v as Topic),
+  topic_deleted: (h, v) => h.onTopicDeleted?.(v as { topicId: string }),
+  agent_status: (h, v) => h.onAgentStatus?.(v as Parameters<NonNullable<TopicSSEHandlers["onAgentStatus"]>>[0]),
+  queue_updated: (h, v) => h.onQueueUpdated?.(v as TopicQueueSnapshot),
+  approval_updated: (h, v) => h.onApprovalUpdated?.(v as Approval),
+  auth_required: (h, v) => h.onAuthRequired?.(v as AuthRequiredEvent),
+  fs_tree_updated: (h, v) => h.onFSTreeUpdated?.(v as TreeListing),
+};
+
 export function subscribeTopicEvents(
   topicId: string,
   h: TopicSSEHandlers,
@@ -84,94 +109,20 @@ export function subscribeTopicEvents(
       openedOnce = true;
       return;
     }
+    const handler = TOPIC_SSE_DISPATCHERS[eventName];
+    if (!handler) return;
     let val: unknown;
-    try {
-      val = JSON.parse(rawData);
-    } catch {
-      return;
-    }
-    switch (eventName) {
-      case "message_created":
-        h.onMessageCreated?.(val as Message);
-        break;
-      case "delta":
-        h.onDelta?.(val as Parameters<NonNullable<TopicSSEHandlers["onDelta"]>>[0]);
-        break;
-      case "tool_event":
-        h.onToolEvent?.(val as Parameters<NonNullable<TopicSSEHandlers["onToolEvent"]>>[0]);
-        break;
-      case "tool_progress":
-        h.onToolProgress?.(val as Parameters<NonNullable<TopicSSEHandlers["onToolProgress"]>>[0]);
-        break;
-      case "message_works_updated":
-        h.onMessageWorksUpdated?.(
-          val as Parameters<NonNullable<TopicSSEHandlers["onMessageWorksUpdated"]>>[0],
-        );
-        break;
-      case "message_usage_updated":
-        h.onMessageUsageUpdated?.(
-          val as Parameters<NonNullable<TopicSSEHandlers["onMessageUsageUpdated"]>>[0],
-        );
-        break;
-      case "message_done":
-        h.onMessageDone?.(val as Message);
-        break;
-      case "message_deleted":
-        h.onMessageDeleted?.(val as { messageId: string });
-        break;
-      case "topic_updated":
-        h.onTopicUpdated?.(val as Topic);
-        break;
-      case "topic_deleted":
-        h.onTopicDeleted?.(val as { topicId: string });
-        break;
-      case "agent_status":
-        h.onAgentStatus?.(val as Parameters<NonNullable<TopicSSEHandlers["onAgentStatus"]>>[0]);
-        break;
-      case "queue_updated":
-        h.onQueueUpdated?.(val as TopicQueueSnapshot);
-        break;
-      case "approval_updated":
-        h.onApprovalUpdated?.(val as Approval);
-        break;
-      case "auth_required":
-        h.onAuthRequired?.(val as AuthRequiredEvent);
-        break;
-      case "fs_tree_updated":
-        h.onFSTreeUpdated?.(val as TreeListing);
-        break;
-    }
+    try { val = JSON.parse(rawData); } catch { return; }
+    handler(h, val);
   };
 
   if (relayClient.isRemoteMode()) {
     return relayClient.openSSE(streamPath, dispatchEvent);
   }
-
   const es = new EventSource(streamPath);
-  const events = [
-    "ready",
-    "message_created",
-    "delta",
-    "tool_event",
-    "tool_progress",
-    "message_works_updated",
-    "message_usage_updated",
-    "message_done",
-    "message_deleted",
-    "topic_updated",
-    "topic_deleted",
-    "agent_status",
-    "queue_updated",
-    "approval_updated",
-    "auth_required",
-    "fs_tree_updated",
-  ];
-  for (const name of events) {
-    es.addEventListener(name, (e) => {
-      dispatchEvent(name, (e as MessageEvent).data ?? "");
-    });
+  for (const name of TOPIC_SSE_EVENT_NAMES) {
+    es.addEventListener(name, (e) => dispatchEvent(name, (e as MessageEvent).data ?? ""));
   }
-
   return () => es.close();
 }
 
@@ -226,6 +177,36 @@ function dispatchGlobal<T>(fn: (sub: GlobalSSEHandlers, data: T) => void, data: 
   }
 }
 
+const GLOBAL_SSE_DISPATCHERS: Record<string, (val: unknown) => void> = {
+  topic_updated: (v) => dispatchGlobal((s, d) => s.onTopicUpdated?.(d), v as Topic),
+  topics_reordered: (v) => dispatchGlobal((s, d) => s.onTopicsReordered?.(d), v as { topics: Topic[] }),
+  topic_deleted: (v) => dispatchGlobal((s, d) => s.onTopicDeleted?.(d), v as { topicId: string }),
+  work_published: (v) => dispatchGlobal((s, d) => s.onWorkPublished?.(d), v as Work),
+  work_updated: (v) => dispatchGlobal((s, d) => s.onWorkUpdated?.(d), v as Work),
+  work_deleted: (v) => dispatchGlobal((s, d) => s.onWorkDeleted?.(d), v as { id: string; slug?: string; topicId?: string }),
+  commons_changed: (v) => dispatchGlobal((s, d) => s.onCommonsChanged?.(d), v as { updatedAt: string }),
+  schedules_changed: (v) => dispatchGlobal((s, d) => s.onSchedulesChanged?.(d), v as { updatedAt: string }),
+  companion_updated: (v) => dispatchGlobal((s, d) => s.onCompanionUpdated?.(d), v as CompanionSnapshot),
+  approval_updated: (v) => dispatchGlobal((s, d) => s.onApprovalUpdated?.(d), v as Approval),
+  topic_groups_changed: (v) => dispatchGlobal((s, d) => s.onGroupsChanged?.(d), v as GroupResult),
+  projects_changed: (v) => dispatchGlobal((s, d) => s.onProjectsChanged?.(d), v as { projects?: Project[]; deletedProjectId?: string }),
+  agents_changed: (v) => dispatchGlobal((s, d) => s.onAgentsChanged?.(d), v as { agents?: Agent[] }),
+  ui_style_changed: (v) => dispatchGlobal((s, d) => s.onUIStyleChanged?.(d), v as UIStyleSnapshot),
+  update_auto_check: (v) => dispatchGlobal((s, d) => s.onAutoCheck?.(d), (v as { enabled: boolean }).enabled),
+  update_channel: (v) => dispatchGlobal((s, d) => s.onUpdateChannel?.(d), (v as { channel: UpdateChannel }).channel),
+  update_state: (v) => dispatchGlobal((s, d) => s.onUpdateState?.(d), v as UpdateStatus),
+  library_changed: (v) => dispatchGlobal((s, d) => s.onLibraryChanged?.(d), v as { targets: string[] | null; problems: number }),
+  cli_update_state: (v) => dispatchGlobal((s, d) => s.onCLIUpdateState?.(d), v as CLIUpdateSnapshot),
+  cli_update_auto_check: (v) => dispatchGlobal((s, d) => s.onCLIUpdateAutoCheck?.(d), (v as { enabled: boolean }).enabled),
+  topic_group_suggest_updated: (v) => dispatchGlobal((s, d) => s.onSuggestUpdated?.(d), v as SuggestTask),
+  storage_scan_updated: (v) => dispatchGlobal((s, d) => s.onStorageScanUpdated?.(d), v as StorageSnapshot),
+  usage_quotas_updated: (v) => dispatchGlobal((s, d) => s.onUsageQuotasUpdated?.(d), v as UsageQuotasResponse),
+  plugins_updated: (v) => dispatchGlobal((s, d) => s.onPluginsUpdated?.(d), v as { plugins: PluginInfo[]; presets?: CatCafePreset[] }),
+  relay_status_updated: (v) => dispatchGlobal((s, d) => s.onRelayStatusUpdated?.(d), v as RelayStatusView),
+  relay_client_paired: (v) => dispatchGlobal((s, d) => s.onRelayClientPaired?.(d), v as RelayPairedClient),
+  friends_updated: (v) => dispatchGlobal((s, d) => s.onFriendsUpdated?.(d), v as FriendsSnapshot),
+};
+
 function handleGlobalSSEEvent(eventName: string, rawData: string): void {
   if (eventName === "ready") {
     const isReconnect = sharedGlobalOpenedOnce;
@@ -242,118 +223,15 @@ function handleGlobalSSEEvent(eventName: string, rawData: string): void {
   }
   if (eventName === "server_handover") {
     for (const sub of Array.from(globalSSESubs)) {
-      try {
-        sub.onServerHandover?.();
-      } catch {
-        // isolate
-      }
+      try { sub.onServerHandover?.(); } catch { /* isolate */ }
     }
     return;
   }
+  const handler = GLOBAL_SSE_DISPATCHERS[eventName];
+  if (!handler) return;
   let val: unknown;
-  try {
-    val = JSON.parse(rawData);
-  } catch {
-    return;
-  }
-  switch (eventName) {
-    case "topic_updated":
-      dispatchGlobal((s, d) => s.onTopicUpdated?.(d), val as Topic);
-      break;
-    case "topics_reordered":
-      dispatchGlobal((s, d) => s.onTopicsReordered?.(d), val as { topics: Topic[] });
-      break;
-    case "topic_deleted":
-      dispatchGlobal((s, d) => s.onTopicDeleted?.(d), val as { topicId: string });
-      break;
-    case "work_published":
-      dispatchGlobal((s, d) => s.onWorkPublished?.(d), val as Work);
-      break;
-    case "work_updated":
-      dispatchGlobal((s, d) => s.onWorkUpdated?.(d), val as Work);
-      break;
-    case "work_deleted":
-      dispatchGlobal(
-        (s, d) => s.onWorkDeleted?.(d),
-        val as { id: string; slug?: string; topicId?: string },
-      );
-      break;
-    case "commons_changed":
-      dispatchGlobal((s, d) => s.onCommonsChanged?.(d), val as { updatedAt: string });
-      break;
-    case "schedules_changed":
-      dispatchGlobal((s, d) => s.onSchedulesChanged?.(d), val as { updatedAt: string });
-      break;
-    case "companion_updated":
-      dispatchGlobal((s, d) => s.onCompanionUpdated?.(d), val as CompanionSnapshot);
-      break;
-    case "approval_updated":
-      dispatchGlobal((s, d) => s.onApprovalUpdated?.(d), val as Approval);
-      break;
-    case "topic_groups_changed":
-      dispatchGlobal((s,d)=>s.onGroupsChanged?.(d), val as GroupResult);
-      break;
-    case "projects_changed":
-      dispatchGlobal(
-        (s, d) => s.onProjectsChanged?.(d),
-        val as { projects?: Project[]; deletedProjectId?: string },
-      );
-      break;
-    case "agents_changed":
-      dispatchGlobal((s, d) => s.onAgentsChanged?.(d), val as { agents?: Agent[] });
-      break;
-    case "ui_style_changed":
-      dispatchGlobal((s, d) => s.onUIStyleChanged?.(d), val as UIStyleSnapshot);
-      break;
-    case "update_auto_check":
-      dispatchGlobal((s, d) => s.onAutoCheck?.(d), (val as { enabled: boolean }).enabled);
-      break;
-    case "update_channel":
-      dispatchGlobal(
-        (s, d) => s.onUpdateChannel?.(d),
-        (val as { channel: UpdateChannel }).channel,
-      );
-      break;
-    case "update_state":
-      dispatchGlobal((s, d) => s.onUpdateState?.(d), val as UpdateStatus);
-      break;
-    case "library_changed":
-      dispatchGlobal((s, d) => s.onLibraryChanged?.(d), val as { targets: string[] | null; problems: number });
-      break;
-    case "cli_update_state":
-      dispatchGlobal((s, d) => s.onCLIUpdateState?.(d), val as CLIUpdateSnapshot);
-      break;
-    case "cli_update_auto_check":
-      dispatchGlobal(
-        (s, d) => s.onCLIUpdateAutoCheck?.(d),
-        (val as { enabled: boolean }).enabled,
-      );
-      break;
-    case "topic_group_suggest_updated":
-      dispatchGlobal((s, d) => s.onSuggestUpdated?.(d), val as SuggestTask);
-      break;
-    case "storage_scan_updated":
-      dispatchGlobal((s, d) => s.onStorageScanUpdated?.(d), val as StorageSnapshot);
-      break;
-    case "usage_quotas_updated":
-      dispatchGlobal((s, d) => s.onUsageQuotasUpdated?.(d), val as UsageQuotasResponse);
-      break;
-    case "plugins_updated":
-      dispatchGlobal(
-        (s, d) => s.onPluginsUpdated?.(d),
-        val as { plugins: PluginInfo[]; presets?: CatCafePreset[] },
-      );
-      break;
-    case "relay_status_updated":
-      dispatchGlobal((s, d) => s.onRelayStatusUpdated?.(d), val as RelayStatusView);
-      break;
-    case "relay_client_paired":
-      dispatchGlobal((s, d) => s.onRelayClientPaired?.(d), val as RelayPairedClient);
-      break;
-    case "friends_updated":
-      dispatchGlobal((s, d) => s.onFriendsUpdated?.(d), val as FriendsSnapshot);
-      break;
-  }
+  try { val = JSON.parse(rawData); } catch { return; }
+  handler(val);
 }
 
 function ensureSharedGlobalES(preserveOpenedOnce = false): void {

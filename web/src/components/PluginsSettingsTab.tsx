@@ -1,5 +1,5 @@
 import { AlertTriangle, ArrowUp, Check, Compass, Plus, X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type { PluginInfo } from "../lib/api";
 import { useI18n } from "../lib/i18n";
 import { SettingsHeader } from "./SettingsHeader";
@@ -20,6 +20,231 @@ interface PluginsSettingsTabProps {
 
 type PluginsSubView = "installed" | "discover";
 
+interface PluginsHeaderActionsProps {
+  view: PluginsSubView;
+  updatableCount: number;
+  updateBusy: boolean;
+  updatingId: string | null;
+  checking: boolean;
+  discoverLoading: boolean;
+  addOpen: boolean;
+  addBtnRef: RefObject<HTMLButtonElement | null>;
+  onUpdateAll: () => void;
+  onRefresh: () => void;
+  onToggleAdd: () => void;
+}
+
+function PluginsHeaderActions({
+  view,
+  updatableCount,
+  updateBusy,
+  updatingId,
+  checking,
+  discoverLoading,
+  addOpen,
+  addBtnRef,
+  onUpdateAll,
+  onRefresh,
+  onToggleAdd,
+}: PluginsHeaderActionsProps) {
+  const { L } = useI18n();
+  const refreshTitle =
+    view === "installed"
+      ? L("重载目录并检查更新", "Reload directory and check updates")
+      : L("重新扫描 GitHub 仓库", "Rescan GitHub repositories");
+
+  return (
+    <>
+      {view === "installed" && updatableCount > 0 && (
+        <button type="button" className="btn primary btn-sm" disabled={updateBusy} onClick={onUpdateAll}>
+          <ArrowUp size={13} />
+          <span>
+            {updatingId === "__all__"
+              ? L("更新中…", "Updating…")
+              : L(`全部更新 (${updatableCount})`, `Update all (${updatableCount})`)}
+          </span>
+        </button>
+      )}
+      <button
+        type="button"
+        className="icon-btn"
+        title={refreshTitle}
+        aria-label={refreshTitle}
+        disabled={view === "installed" ? updateBusy : discoverLoading}
+        onClick={onRefresh}
+      >
+        <RefreshSpinner
+          active={(view === "installed" && checking) || (view === "discover" && discoverLoading)}
+          size={14}
+        />
+      </button>
+      <button
+        ref={addBtnRef}
+        type="button"
+        className="btn primary btn-sm"
+        aria-expanded={addOpen}
+        onClick={onToggleAdd}
+      >
+        <Plus size={13} />
+        <span>{L("添加", "Add")}</span>
+      </button>
+    </>
+  );
+}
+
+interface PluginsNoticeBarProps {
+  notice: PluginNotice;
+  onViewTarget: (targetId: string) => void;
+  onDismiss: () => void;
+}
+
+function PluginsNoticeBar({ notice, onViewTarget, onDismiss }: PluginsNoticeBarProps) {
+  const { L } = useI18n();
+  return (
+    <div className={`plg-notice ${notice.kind === "err" ? "is-err" : "is-ok"}`} role="status">
+      {notice.kind === "err" ? <AlertTriangle size={13} /> : <Check size={13} />}
+      <span>{notice.text}</span>
+      {notice.target && (
+        <button type="button" className="btn ghost btn-sm" onClick={() => onViewTarget(notice.target!)}>
+          {L("查看", "View")}
+        </button>
+      )}
+      <button
+        type="button"
+        className="plg-notice-dismiss"
+        aria-label={L("关闭提示", "Dismiss notice")}
+        onClick={onDismiss}
+      >
+        <X size={12} />
+      </button>
+    </div>
+  );
+}
+
+function PluginsViewTabs({
+  view,
+  installedCount,
+  onSelect,
+}: {
+  view: PluginsSubView;
+  installedCount: number;
+  onSelect: (next: PluginsSubView) => void;
+}) {
+  const { L } = useI18n();
+  return (
+    <div className="seg" role="tablist" aria-label={L("插件视图切换", "Plugins view")}>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={view === "installed"}
+        className={`seg-btn${view === "installed" ? " is-active" : ""}`}
+        onClick={() => onSelect("installed")}
+      >
+        <span>{L("已安装", "Installed")}</span>
+        {installedCount > 0 && <span className="plg-seg-count">{installedCount}</span>}
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={view === "discover"}
+        className={`seg-btn${view === "discover" ? " is-active" : ""}`}
+        onClick={() => onSelect("discover")}
+      >
+        <Compass size={12} />
+        <span>{L("发现", "Discover")}</span>
+      </button>
+    </div>
+  );
+}
+
+function useInitialPluginLocate(
+  initialPluginId: string | undefined,
+  loading: boolean,
+  notice: PluginNotice | null,
+  targetSwitch: RefObject<HTMLButtonElement | null>,
+  setExpandedId: (id: string | null) => void,
+  setDiscoverQuery: (q: string) => void,
+  setView: (v: PluginsSubView) => void,
+) {
+  const located = useRef(false);
+  useEffect(() => {
+    if (!initialPluginId || located.current || loading || notice?.kind === "err") return;
+    located.current = true;
+    if (targetSwitch.current) {
+      setExpandedId(initialPluginId);
+      targetSwitch.current.focus();
+      targetSwitch.current.scrollIntoView({ block: "center" });
+    } else {
+      setDiscoverQuery(initialPluginId);
+      setView("discover");
+    }
+  }, [initialPluginId, loading, notice, targetSwitch, setExpandedId, setDiscoverQuery, setView]);
+}
+
+function PluginsSettingsBody({
+  view,
+  notice,
+  actions,
+  expandedId,
+  initialPluginId,
+  targetSwitch,
+  resetFilterTick,
+  discoverQuery,
+  installedByID,
+  installedIDSet,
+  setExpandedId,
+  setView,
+  setNotice,
+  setDiscoverQuery,
+  handleReinstall,
+  handleViewNoticeTarget,
+}: {
+  view: PluginsSubView;
+  notice: PluginNotice | null;
+  actions: ReturnType<typeof usePluginsActions>;
+  expandedId: string | null;
+  initialPluginId?: string;
+  targetSwitch: RefObject<HTMLButtonElement | null>;
+  resetFilterTick: number;
+  discoverQuery: string;
+  installedByID: Map<string, PluginInfo>;
+  installedIDSet: Set<string>;
+  setExpandedId: (id: string | null) => void;
+  setView: (v: PluginsSubView) => void;
+  setNotice: (n: PluginNotice | null) => void;
+  setDiscoverQuery: (q: string) => void;
+  handleReinstall: (p: PluginInfo) => void;
+  handleViewNoticeTarget: (targetId: string) => void;
+}) {
+  return (
+    <div className="plg-body">
+      {notice && (
+        <PluginsNoticeBar notice={notice} onViewTarget={handleViewNoticeTarget} onDismiss={() => setNotice(null)} />
+      )}
+
+      {view === "installed" ? (
+        <InstalledPluginsView
+          plugins={actions.plugins} pluginsDir={actions.pluginsDir} loading={actions.loading}
+          expandedId={expandedId} initialPluginId={initialPluginId} targetSwitchRef={targetSwitch}
+          updates={actions.updates} updateBusy={actions.updateBusy} checking={actions.checking}
+          updatingId={actions.updatingId} togglingId={actions.togglingId} removingId={actions.removingId}
+          resetFilterTick={resetFilterTick} onToggleExpand={setExpandedId}
+          onGoDiscover={() => setView("discover")} onUpdate={(id) => void actions.handleUpdate(id)}
+          onToggle={(p) => void actions.handleToggle(p)} onRefreshOne={(id) => void actions.handleRefreshInstalled(id)}
+          onReinstall={handleReinstall} onRemove={(p) => void actions.handleRemove(p)}
+        />
+      ) : (
+        <DiscoverPluginsView
+          discoverData={actions.discoverData} discoverLoading={actions.discoverLoading}
+          discoverQuery={discoverQuery} installedByID={installedByID} installedIDSet={installedIDSet}
+          installingDiscover={actions.installingDiscover}
+          onQueryChange={setDiscoverQuery} onInstall={(item) => void actions.handleInstallDiscovered(item)}
+        />
+      )}
+    </div>
+  );
+}
+
 export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: PluginsSettingsTabProps) {
   const { L } = useI18n();
   const [view, setView] = useState<PluginsSubView>("installed");
@@ -32,7 +257,6 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
 
   const addBtnRef = useRef<HTMLButtonElement>(null);
   const targetSwitch = useRef<HTMLButtonElement>(null);
-  const located = useRef(false);
   const prefillSeq = useRef(0);
 
   const handleAfterInstall = useCallback((firstInstalledId?: string) => {
@@ -53,25 +277,11 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
     onAfterRemove: handleAfterRemove,
   });
 
-  useEffect(() => {
-    if (!initialPluginId || located.current || actions.loading || notice?.kind === "err") return;
-    located.current = true;
-    if (targetSwitch.current) {
-      setExpandedId(initialPluginId);
-      targetSwitch.current.focus();
-      targetSwitch.current.scrollIntoView({ block: "center" });
-    } else {
-      setDiscoverQuery(initialPluginId);
-      setView("discover");
-    }
-  }, [initialPluginId, actions.loading, notice]);
+  useInitialPluginLocate(
+    initialPluginId, actions.loading, notice, targetSwitch, setExpandedId, setDiscoverQuery, setView,
+  );
 
-  const installedByID = useMemo(() => {
-    const map = new Map<string, PluginInfo>();
-    for (const p of actions.plugins) map.set(p.id, p);
-    return map;
-  }, [actions.plugins]);
-
+  const installedByID = useMemo(() => new Map(actions.plugins.map((p) => [p.id, p])), [actions.plugins]);
   const installedIDSet = useMemo(() => new Set(installedByID.keys()), [installedByID]);
 
   const handleReinstall = useCallback((p: PluginInfo) => {
@@ -86,180 +296,49 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
   }, []);
 
   const handleCloseAddPopover = useCallback(() => setAddOpen(false), []);
+  const handleSelectView = (next: PluginsSubView) => { setView(next); setAddOpen(false); };
+  const handleViewNoticeTarget = (targetId: string) => {
+    setView("installed");
+    setResetFilterTick((t) => t + 1);
+    setExpandedId(targetId);
+    requestAnimationFrame(() =>
+      document.getElementById(`plugin-row-${targetId}`)?.scrollIntoView({ block: "center" }),
+    );
+  };
 
   return (
     <div className="plg-tab-wrap">
       <SettingsHeader
         title={L("插件", "Plugins")}
         onClose={onClose}
-        extra={
-          <div className="seg" role="tablist" aria-label={L("插件视图切换", "Plugins view")}>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={view === "installed"}
-              className={`seg-btn${view === "installed" ? " is-active" : ""}`}
-              onClick={() => {
-                setView("installed");
-                setAddOpen(false);
-              }}
-            >
-              <span>{L("已安装", "Installed")}</span>
-              {actions.plugins.length > 0 && <span className="plg-seg-count">{actions.plugins.length}</span>}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={view === "discover"}
-              className={`seg-btn${view === "discover" ? " is-active" : ""}`}
-              onClick={() => {
-                setView("discover");
-                setAddOpen(false);
-              }}
-            >
-              <Compass size={12} />
-              <span>{L("发现", "Discover")}</span>
-            </button>
-          </div>
-        }
+        extra={<PluginsViewTabs view={view} installedCount={actions.plugins.length} onSelect={handleSelectView} />}
         actions={
-          <>
-            {view === "installed" && actions.updatableIds.length > 0 && (
-              <button
-                type="button"
-                className="btn primary btn-sm"
-                disabled={actions.updateBusy}
-                onClick={() => void actions.handleUpdate()}
-              >
-                <ArrowUp size={13} />
-                <span>
-                  {actions.updatingId === "__all__"
-                    ? L("更新中…", "Updating…")
-                    : L(`全部更新 (${actions.updatableIds.length})`, `Update all (${actions.updatableIds.length})`)}
-                </span>
-              </button>
-            )}
-            <button
-              type="button"
-              className="icon-btn"
-              title={
-                view === "installed"
-                  ? L("重载目录并检查更新", "Reload directory and check updates")
-                  : L("重新扫描 GitHub 仓库", "Rescan GitHub repositories")
-              }
-              aria-label={
-                view === "installed"
-                  ? L("重载目录并检查更新", "Reload directory and check updates")
-                  : L("重新扫描 GitHub 仓库", "Rescan GitHub repositories")
-              }
-              disabled={view === "installed" ? actions.updateBusy : actions.discoverLoading}
-              onClick={() =>
-                view === "installed"
-                  ? void actions.handleRefreshInstalled()
-                  : void actions.loadDiscover({ refresh: true })
-              }
-            >
-              <RefreshSpinner
-                active={(view === "installed" && actions.checking) || (view === "discover" && actions.discoverLoading)}
-                size={14}
-              />
-            </button>
-            <button
-              ref={addBtnRef}
-              type="button"
-              className="btn primary btn-sm"
-              aria-expanded={addOpen}
-              onClick={() => setAddOpen((v) => !v)}
-            >
-              <Plus size={13} />
-              <span>{L("添加", "Add")}</span>
-            </button>
-          </>
+          <PluginsHeaderActions
+            view={view} updatableCount={actions.updatableIds.length} updateBusy={actions.updateBusy}
+            updatingId={actions.updatingId} checking={actions.checking} discoverLoading={actions.discoverLoading}
+            addOpen={addOpen} addBtnRef={addBtnRef} onUpdateAll={() => void actions.handleUpdate()}
+            onRefresh={() => view === "installed" ? void actions.handleRefreshInstalled() : void actions.loadDiscover({ refresh: true })}
+            onToggleAdd={() => setAddOpen((v) => !v)}
+          />
         }
       />
 
       <PluginAddPopover
-        open={addOpen}
-        prefill={addPrefill}
-        addBtnRef={addBtnRef}
-        view={view}
+        open={addOpen} prefill={addPrefill} addBtnRef={addBtnRef} view={view}
         installing={actions.installing}
-        onClose={handleCloseAddPopover}
-        onGoDiscover={() => {
-          setAddOpen(false);
-          setView("discover");
-        }}
+        onClose={handleCloseAddPopover} onGoDiscover={() => handleSelectView("discover")}
         onSubmit={actions.handleInstall}
       />
 
-      <div className="plg-body">
-        {notice && (
-          <div className={`plg-notice ${notice.kind === "err" ? "is-err" : "is-ok"}`} role="status">
-            {notice.kind === "err" ? <AlertTriangle size={13} /> : <Check size={13} />}
-            <span>{notice.text}</span>
-            {notice.target && (
-              <button
-                type="button"
-                className="btn ghost btn-sm"
-                onClick={() => {
-                  setView("installed");
-                  setResetFilterTick((t) => t + 1);
-                  setExpandedId(notice.target!);
-                  requestAnimationFrame(() =>
-                    document.getElementById(`plugin-row-${notice.target}`)?.scrollIntoView({ block: "center" }),
-                  );
-                }}
-              >
-                {L("查看", "View")}
-              </button>
-            )}
-            <button
-              type="button"
-              className="plg-notice-dismiss"
-              aria-label={L("关闭提示", "Dismiss notice")}
-              onClick={() => setNotice(null)}
-            >
-              <X size={12} />
-            </button>
-          </div>
-        )}
-
-        {view === "installed" ? (
-          <InstalledPluginsView
-            plugins={actions.plugins}
-            pluginsDir={actions.pluginsDir}
-            loading={actions.loading}
-            expandedId={expandedId}
-            initialPluginId={initialPluginId}
-            targetSwitchRef={targetSwitch}
-            updates={actions.updates}
-            updateBusy={actions.updateBusy}
-            checking={actions.checking}
-            updatingId={actions.updatingId}
-            togglingId={actions.togglingId}
-            removingId={actions.removingId}
-            resetFilterTick={resetFilterTick}
-            onToggleExpand={setExpandedId}
-            onGoDiscover={() => setView("discover")}
-            onUpdate={(id) => void actions.handleUpdate(id)}
-            onToggle={(p) => void actions.handleToggle(p)}
-            onRefreshOne={(id) => void actions.handleRefreshInstalled(id)}
-            onReinstall={handleReinstall}
-            onRemove={(p) => void actions.handleRemove(p)}
-          />
-        ) : (
-          <DiscoverPluginsView
-            discoverData={actions.discoverData}
-            discoverLoading={actions.discoverLoading}
-            discoverQuery={discoverQuery}
-            installedByID={installedByID}
-            installedIDSet={installedIDSet}
-            installingDiscover={actions.installingDiscover}
-            onQueryChange={setDiscoverQuery}
-            onInstall={(item) => void actions.handleInstallDiscovered(item)}
-          />
-        )}
-      </div>
+      <PluginsSettingsBody
+        view={view} notice={notice} actions={actions} expandedId={expandedId}
+        initialPluginId={initialPluginId} targetSwitch={targetSwitch}
+        resetFilterTick={resetFilterTick} discoverQuery={discoverQuery}
+        installedByID={installedByID} installedIDSet={installedIDSet}
+        setExpandedId={setExpandedId} setView={setView} setNotice={setNotice}
+        setDiscoverQuery={setDiscoverQuery} handleReinstall={handleReinstall}
+        handleViewNoticeTarget={handleViewNoticeTarget}
+      />
     </div>
   );
 }

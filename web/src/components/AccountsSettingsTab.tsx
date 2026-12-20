@@ -29,33 +29,8 @@ interface AccountsSettingsTabProps {
   onAccountsChanged?: () => void;
 }
 
-export function AccountsSettingsTab({
-  agents,
-  onOpenTrend,
-  initialProvider,
-  initialAdapter,
-  onOpenCLITools,
-  onClose,
-  onAccountsChanged,
-}: AccountsSettingsTabProps) {
-  const { L } = useI18n();
-  const remaining = useQuotaDisplay();
-  const [addModal, setAddModal] = useState<AddModalRequest | null>(null);
-
-  const handleRequestAddModal = useCallback((req: AddModalRequest) => {
-    setAddModal(req);
-  }, []);
-
-  const state = useAccountsSnapshot({
-    initialProvider,
-    initialAdapter,
-    onAccountsChanged,
-    onRequestAddModal: handleRequestAddModal,
-  });
-
-  const { snap, loading, selection, setSelection, adapters, accounts, providers, adapterMap } = state;
-  const providerPresets = snap?.providerPresets ?? [];
-  const providerTargets = snap?.providerTargets ?? [];
+function useAccountsViewModel(state: ReturnType<typeof useAccountsSnapshot>) {
+  const { adapters, accounts, providers, adapterMap, selection } = state;
 
   const accountsByAdapter = useMemo(() => {
     const m = new Map<string, AccountView[]>();
@@ -104,6 +79,187 @@ export function AccountsSettingsTab({
     [accountsByAdapter, currentAdapterId],
   );
 
+  return {
+    accountsByAdapter,
+    loggedAdapters,
+    unloggedAdapters,
+    addableAdapters,
+    currentProvider,
+    currentAdapterId,
+    currentCap,
+    platformAccounts,
+  };
+}
+
+function AccountsHeaderActions({
+  remaining,
+  magpieImportCount,
+  busyImport,
+  busyRefreshAll,
+  refreshDisabled,
+  onImport,
+  onRefreshAll,
+}: {
+  remaining: boolean;
+  magpieImportCount: number;
+  busyImport: boolean;
+  busyRefreshAll: boolean;
+  refreshDisabled: boolean;
+  onImport: () => void;
+  onRefreshAll: () => void;
+}) {
+  const { L } = useI18n();
+  return (
+    <>
+      <button type="button" className="btn ghost btn-sm" onClick={toggleQuotaDisplay}>
+        {remaining ? L("显示剩余", "Remaining") : L("显示已用", "Used")}
+      </button>
+      <button
+        type="button"
+        className="btn ghost btn-sm"
+        disabled={busyImport}
+        onClick={onImport}
+        title={L(
+          "从本机 ~/.config/magpie/logins.json 导入所有受支持 CLI 账号",
+          "Import all supported CLI accounts from ~/.config/magpie/logins.json",
+        )}
+      >
+        <Download size={12} />
+        <span>
+          {L("导入", "Import")}
+          {magpieImportCount > 0 ? ` (${magpieImportCount})` : ""}
+        </span>
+      </button>
+      <button
+        type="button"
+        className="btn ghost btn-sm"
+        disabled={busyRefreshAll || refreshDisabled}
+        onClick={onRefreshAll}
+        title={L(
+          "并发刷新所有账号额度与 API 服务商余额",
+          "Refresh all account quotas and API provider balances",
+        )}
+      >
+        <RefreshSpinner active={busyRefreshAll} size={12} />
+        <span>{L("全部刷新", "Refresh all")}</span>
+      </button>
+    </>
+  );
+}
+
+interface AccountsMainWorkspaceProps {
+  state: ReturnType<typeof useAccountsSnapshot>;
+  vm: ReturnType<typeof useAccountsViewModel>;
+  agents: Agent[];
+  initialProvider?: ProviderFocus;
+  onOpenTrend?: (id: string) => void;
+  onOpenCLITools: (id: string) => void;
+  onAccountsChanged?: () => void;
+  openAddModal: (
+    adapterId?: string,
+    mode?: AddTabMode,
+    presetAlias?: string,
+    entityKind?: AddEntityKind,
+    keyTargetProvider?: APIProviderView | null,
+    lockAdapter?: boolean,
+  ) => void;
+}
+
+function AccountsMainWorkspace({
+  state,
+  vm,
+  agents,
+  initialProvider,
+  onOpenTrend,
+  onOpenCLITools,
+  onAccountsChanged,
+  openAddModal,
+}: AccountsMainWorkspaceProps) {
+  const { L } = useI18n();
+  const providerTargets = state.snap?.providerTargets ?? [];
+  const clearBanner = () => {
+    state.setNotice("");
+    state.setErrMsg("");
+  };
+
+  if (state.loading) {
+    return <div className="acct-empty">{L("正在读取本机账号...", "Loading local accounts...")}</div>;
+  }
+  if (vm.currentProvider) {
+    return (
+      <APIProviderWorkspace
+        onOpenCLITools={onOpenCLITools}
+        provider={vm.currentProvider}
+        targets={providerTargets}
+        agents={agents}
+        notice={state.notice}
+        errMsg={state.errMsg}
+        onClearNotice={clearBanner}
+        onNotice={state.showNotice}
+        onError={state.setErrMsg}
+        onSnapshot={state.applySnap}
+        onOpenAddKey={(prov) => openAddModal(undefined, undefined, "", "provider", prov)}
+        onProviderDeleted={(nextSnap) => {
+          state.applySnap(nextSnap);
+          const nextProvs = nextSnap.providers ?? [];
+          if (nextProvs.length > 0) {
+            state.setSelection({ kind: "provider", id: nextProvs[0].id });
+          } else if (vm.loggedAdapters.length > 0) {
+            state.setSelection({ kind: "adapter", id: vm.loggedAdapters[0].id });
+          } else {
+            state.setSelection({ kind: "adapter", id: vm.unloggedAdapters[0]?.id ?? "" });
+          }
+        }}
+        onAccountsChanged={onAccountsChanged}
+      />
+    );
+  }
+  if (!vm.currentCap) {
+    return (
+      <div className="acct-empty">
+        <div className="acct-empty-title">{L("暂无受支持的 CLI", "No supported CLIs")}</div>
+      </div>
+    );
+  }
+  return (
+    <PlatformAccountsWorkspace
+      snap={state.snap}
+      cap={vm.currentCap}
+      platformAccounts={vm.platformAccounts}
+      agents={agents}
+      initialFocusAccountId={initialProvider?.kind === "account" ? initialProvider.id : undefined}
+      switchTick={state.switchTick}
+      notice={state.notice}
+      errMsg={state.errMsg}
+      busySwitchId={state.busySwitchId}
+      busyRefreshAll={state.busyRefreshAll}
+      busyRefreshIds={state.busyRefreshIds}
+      busyRediscover={state.busyRediscover}
+      busyImport={state.busyImport}
+      onClearBanner={clearBanner}
+      onOpenAdd={(adapterId, mode, alias) =>
+        openAddModal(adapterId, mode, alias ?? "", "account", null, true)
+      }
+      onToggleAutoSwitch={(adapter) => void state.handleToggleAutoSwitch(adapter)}
+      onRediscoverLive={(adapter) => void state.handleRediscoverLive(adapter)}
+      onImportMagpie={() => void state.importMagpie(false).catch(() => {})}
+      onSwitch={(id) => void state.handleSwitch(id)}
+      onRefreshOne={(id) => void state.handleRefreshOne(id)}
+      onOpenTrend={onOpenTrend}
+      onCommitAlias={state.handleCommitAlias}
+      onToggleInPool={state.handleToggleInPool}
+      onDelete={state.handleDelete}
+    />
+  );
+}
+
+function useAccountsRailHandlers(
+  state: ReturnType<typeof useAccountsSnapshot>,
+  vm: ReturnType<typeof useAccountsViewModel>,
+  setAddModal: React.Dispatch<React.SetStateAction<AddModalRequest | null>>,
+) {
+  const { selection, setSelection, setNotice, setErrMsg } = state;
+
   const openAddModal = useCallback(
     (
       adapterId?: string,
@@ -115,9 +271,9 @@ export function AccountsSettingsTab({
     ) => {
       const target =
         adapterId ||
-        currentAdapterId ||
-        loggedAdapters[0]?.id ||
-        addableAdapters[0]?.id ||
+        vm.currentAdapterId ||
+        vm.loggedAdapters[0]?.id ||
+        vm.addableAdapters[0]?.id ||
         "codex";
       setAddModal({
         adapterId: target,
@@ -128,28 +284,56 @@ export function AccountsSettingsTab({
         lockAdapter: lockAdapter && !keyTargetProvider,
       });
     },
-    [currentAdapterId, loggedAdapters, addableAdapters, selection.kind],
+    [vm.currentAdapterId, vm.loggedAdapters, vm.addableAdapters, selection.kind, setAddModal],
   );
 
   const handleSelectAdapter = useCallback(
     (id: string) => {
       setSelection({ kind: "adapter", id });
-      state.setNotice("");
-      state.setErrMsg("");
+      setNotice("");
+      setErrMsg("");
     },
-    [setSelection, state.setNotice, state.setErrMsg],
+    [setSelection, setNotice, setErrMsg],
   );
 
   const handleSelectProvider = useCallback(
     (id: string) => {
       setSelection({ kind: "provider", id });
-      state.setNotice("");
-      state.setErrMsg("");
+      setNotice("");
+      setErrMsg("");
     },
-    [setSelection, state.setNotice, state.setErrMsg],
+    [setSelection, setNotice, setErrMsg],
   );
 
-  const handleCloseAddModal = useCallback(() => setAddModal(null), []);
+  const handleCloseAddModal = useCallback(() => setAddModal(null), [setAddModal]);
+
+  return { openAddModal, handleSelectAdapter, handleSelectProvider, handleCloseAddModal };
+}
+
+export function AccountsSettingsTab({
+  agents,
+  onOpenTrend,
+  initialProvider,
+  initialAdapter,
+  onOpenCLITools,
+  onClose,
+  onAccountsChanged,
+}: AccountsSettingsTabProps) {
+  const { L } = useI18n();
+  const remaining = useQuotaDisplay();
+  const [addModal, setAddModal] = useState<AddModalRequest | null>(null);
+  const handleRequestAddModal = useCallback((req: AddModalRequest) => setAddModal(req), []);
+
+  const state = useAccountsSnapshot({
+    initialProvider,
+    initialAdapter,
+    onAccountsChanged,
+    onRequestAddModal: handleRequestAddModal,
+  });
+  const vm = useAccountsViewModel(state);
+  const { snap, loading, selection, setSelection, accounts, providers, adapterMap } = state;
+  const { openAddModal, handleSelectAdapter, handleSelectProvider, handleCloseAddModal } =
+    useAccountsRailHandlers(state, vm, setAddModal);
 
   return (
     <div className="acct-wrap">
@@ -157,40 +341,15 @@ export function AccountsSettingsTab({
         title={L("账号与密钥", "Accounts & API Keys")}
         onClose={onClose}
         actions={
-          <>
-            <button type="button" className="btn ghost btn-sm" onClick={toggleQuotaDisplay}>
-              {remaining ? L("显示剩余", "Remaining") : L("显示已用", "Used")}
-            </button>
-            <button
-              type="button"
-              className="btn ghost btn-sm"
-              disabled={state.busyImport}
-              onClick={() => void state.importMagpie(false).catch(() => {})}
-              title={L(
-                "从本机 ~/.config/magpie/logins.json 导入所有受支持 CLI 账号",
-                "Import all supported CLI accounts from ~/.config/magpie/logins.json",
-              )}
-            >
-              <Download size={12} />
-              <span>
-                {L("导入", "Import")}
-                {snap && snap.magpieImportCount > 0 ? ` (${snap.magpieImportCount})` : ""}
-              </span>
-            </button>
-            <button
-              type="button"
-              className="btn ghost btn-sm"
-              disabled={state.busyRefreshAll || (accounts.length === 0 && providers.length === 0)}
-              onClick={() => void state.handleRefreshAll()}
-              title={L(
-                "并发刷新所有账号额度与 API 服务商余额",
-                "Refresh all account quotas and API provider balances",
-              )}
-            >
-              <RefreshSpinner active={state.busyRefreshAll} size={12} />
-              <span>{L("全部刷新", "Refresh all")}</span>
-            </button>
-          </>
+          <AccountsHeaderActions
+            remaining={remaining}
+            magpieImportCount={snap?.magpieImportCount ?? 0}
+            busyImport={state.busyImport}
+            busyRefreshAll={state.busyRefreshAll}
+            refreshDisabled={accounts.length === 0 && providers.length === 0}
+            onImport={() => void state.importMagpie(false).catch(() => {})}
+            onRefreshAll={() => void state.handleRefreshAll()}
+          />
         }
       />
 
@@ -198,87 +357,29 @@ export function AccountsSettingsTab({
         <AccountsRail
           loading={loading}
           selection={selection}
-          currentAdapterId={currentAdapterId}
-          loggedAdapters={loggedAdapters}
-          unloggedAdapters={unloggedAdapters}
-          accountsByAdapter={accountsByAdapter}
+          currentAdapterId={vm.currentAdapterId}
+          loggedAdapters={vm.loggedAdapters}
+          unloggedAdapters={vm.unloggedAdapters}
+          accountsByAdapter={vm.accountsByAdapter}
           providers={providers}
-          addDisabled={addableAdapters.length === 0}
+          addDisabled={vm.addableAdapters.length === 0}
           onSelectAdapter={handleSelectAdapter}
           onSelectProvider={handleSelectProvider}
           onAddProviderKey={() => openAddModal(undefined, undefined, "", "provider")}
-          onAddAny={() => openAddModal(currentCap?.id)}
+          onAddAny={() => openAddModal(vm.currentCap?.id)}
         />
 
-        <div className={currentProvider ? "acct-main" : "acct-main acct-platform"}>
-          {loading ? (
-            <div className="acct-empty">{L("正在读取本机账号...", "Loading local accounts...")}</div>
-          ) : currentProvider ? (
-            <APIProviderWorkspace
-              onOpenCLITools={onOpenCLITools}
-              provider={currentProvider}
-              targets={providerTargets}
-              agents={agents}
-              notice={state.notice}
-              errMsg={state.errMsg}
-              onClearNotice={() => {
-                state.setNotice("");
-                state.setErrMsg("");
-              }}
-              onNotice={state.showNotice}
-              onError={state.setErrMsg}
-              onSnapshot={state.applySnap}
-              onOpenAddKey={(prov) => openAddModal(undefined, undefined, "", "provider", prov)}
-              onProviderDeleted={(nextSnap) => {
-                state.applySnap(nextSnap);
-                const nextProvs = nextSnap.providers ?? [];
-                if (nextProvs.length > 0) {
-                  setSelection({ kind: "provider", id: nextProvs[0].id });
-                } else if (loggedAdapters.length > 0) {
-                  setSelection({ kind: "adapter", id: loggedAdapters[0].id });
-                } else {
-                  setSelection({ kind: "adapter", id: unloggedAdapters[0]?.id ?? "" });
-                }
-              }}
-              onAccountsChanged={onAccountsChanged}
-            />
-          ) : !currentCap ? (
-            <div className="acct-empty">
-              <div className="acct-empty-title">{L("暂无受支持的 CLI", "No supported CLIs")}</div>
-            </div>
-          ) : (
-            <PlatformAccountsWorkspace
-              snap={snap}
-              cap={currentCap}
-              platformAccounts={platformAccounts}
-              agents={agents}
-              initialFocusAccountId={initialProvider?.kind === "account" ? initialProvider.id : undefined}
-              switchTick={state.switchTick}
-              notice={state.notice}
-              errMsg={state.errMsg}
-              busySwitchId={state.busySwitchId}
-              busyRefreshAll={state.busyRefreshAll}
-              busyRefreshIds={state.busyRefreshIds}
-              busyRediscover={state.busyRediscover}
-              busyImport={state.busyImport}
-              onClearBanner={() => {
-                state.setNotice("");
-                state.setErrMsg("");
-              }}
-              onOpenAdd={(adapterId, mode, alias) =>
-                openAddModal(adapterId, mode, alias ?? "", "account", null, true)
-              }
-              onToggleAutoSwitch={(adapter) => void state.handleToggleAutoSwitch(adapter)}
-              onRediscoverLive={(adapter) => void state.handleRediscoverLive(adapter)}
-              onImportMagpie={() => void state.importMagpie(false).catch(() => {})}
-              onSwitch={(id) => void state.handleSwitch(id)}
-              onRefreshOne={(id) => void state.handleRefreshOne(id)}
-              onOpenTrend={onOpenTrend}
-              onCommitAlias={state.handleCommitAlias}
-              onToggleInPool={state.handleToggleInPool}
-              onDelete={state.handleDelete}
-            />
-          )}
+        <div className={vm.currentProvider ? "acct-main" : "acct-main acct-platform"}>
+          <AccountsMainWorkspace
+            state={state}
+            vm={vm}
+            agents={agents}
+            initialProvider={initialProvider}
+            onOpenTrend={onOpenTrend}
+            onOpenCLITools={onOpenCLITools}
+            onAccountsChanged={onAccountsChanged}
+            openAddModal={openAddModal}
+          />
         </div>
       </div>
 
@@ -287,9 +388,9 @@ export function AccountsSettingsTab({
           request={addModal}
           snap={snap}
           adapterMap={adapterMap}
-          addableAdapters={addableAdapters}
-          providerPresets={providerPresets}
-          providerTargets={providerTargets}
+          addableAdapters={vm.addableAdapters}
+          providerPresets={snap?.providerPresets ?? []}
+          providerTargets={snap?.providerTargets ?? []}
           onClose={handleCloseAddModal}
           onOpenCLITools={onOpenCLITools}
           onApplySnap={state.applySnap}

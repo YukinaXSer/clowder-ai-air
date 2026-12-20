@@ -59,6 +59,258 @@ export interface SidebarRowContext {
   onToggleParentCollapsed: (parentId: string) => void;
 }
 
+export function SidebarTopicTitle({ topic, ctx }: { topic: Topic; ctx: SidebarRowContext }) {
+  const { L } = useI18n();
+  if (ctx.renamingTopicId === topic.id) {
+    return (
+      <input
+        ref={ctx.renameInputRef}
+        type="text"
+        className="topic-row-rename-input"
+        value={ctx.renameDraft}
+        aria-label={L("重命名话题", "Rename topic")}
+        onClick={(e) => e.stopPropagation()}
+        onPointerDown={(e) => e.stopPropagation()}
+        onContextMenu={(e) => e.stopPropagation()}
+        onChange={(e) => ctx.onRenameDraftChange(e.target.value)}
+        onBlur={() => ctx.onCommitRename(topic)}
+        onKeyDown={(e) => {
+          if (isImeComposing(e)) return;
+          if (e.key === "Enter") {
+            e.preventDefault();
+            ctx.onCommitRename(topic);
+          } else if (e.key === "Escape") {
+            e.preventDefault();
+            ctx.onCancelRename();
+          }
+        }}
+      />
+    );
+  }
+  return <span className="topic-row-title">{topic.title}</span>;
+}
+
+export function SidebarTopicRowActions({
+  topic: t,
+  ctx,
+  archiveTitle,
+}: {
+  topic: Topic;
+  ctx: SidebarRowContext;
+  archiveTitle?: string;
+}) {
+  const { L } = useI18n();
+  return (
+    <div className="topic-row-actions" onClick={(e) => e.stopPropagation()}>
+      {!t.archived && ctx.onSpawnSubtopic && (
+        <button
+          type="button"
+          className="icon-btn sb-row-act"
+          title={L("在此下新建子话题", "New subtopic here")}
+          aria-label={L("在此下新建子话题", "New subtopic here")}
+          onClick={() => ctx.onSpawnSubtopic?.(t)}
+        >
+          <Plus size={12} />
+        </button>
+      )}
+      {!t.archived && (
+        <button
+          type="button"
+          className={`icon-btn sb-row-act sb-row-pin${t.pinned ? " is-pinned" : ""}`}
+          title={t.pinned ? L("取消置顶", "Unpin") : L("置顶", "Pin")}
+          aria-label={t.pinned ? L("取消置顶", "Unpin") : L("置顶", "Pin")}
+          aria-pressed={t.pinned}
+          onClick={() => ctx.onTogglePin(t)}
+        >
+          <Pin size={12} fill={t.pinned ? "currentColor" : "none"} />
+        </button>
+      )}
+      {t.archived ? (
+        ctx.onUnarchiveTopic && (
+          <button
+            type="button"
+            className="icon-btn sb-row-act"
+            title={L("恢复到活跃话题", "Restore to active topics")}
+            aria-label={L("取消归档", "Unarchive")}
+            onClick={() => ctx.onUnarchiveTopic?.(t)}
+          >
+            <ArchiveRestore size={12} />
+          </button>
+        )
+      ) : (
+        <button
+          type="button"
+          className="icon-btn sb-row-act"
+          title={archiveTitle ?? L("归档话题（隐藏但可搜索）", "Archive topic (hidden but searchable)")}
+          aria-label={L("归档话题", "Archive topic")}
+          onClick={() => ctx.onArchiveTopic(t)}
+        >
+          <Archive size={12} />
+        </button>
+      )}
+    </div>
+  );
+}
+
+export function SidebarTopicBadges({
+  topic: t,
+  hasActiveSchedule,
+  unread,
+  ctx,
+}: {
+  topic: Topic;
+  hasActiveSchedule: boolean;
+  unread: boolean;
+  ctx: SidebarRowContext;
+}) {
+  const { L } = useI18n();
+  const pendingCount = ctx.topicPendingCounts?.get(t.id) ?? 0;
+  return (
+    <>
+      {t.endlessMode && !t.archived && (
+        <InfinityIcon
+          size={12}
+          className="topic-row-endless"
+          aria-label={L("无穷模式持续推进中", "Endless mode active")}
+        />
+      )}
+      {hasActiveSchedule && (
+        <Clock size={11} className="topic-row-clock" aria-label={L("已开启定时任务", "Scheduled task active")} />
+      )}
+      {t.archived && (
+        <Archive size={11} className="topic-row-archived-ico" aria-label={L("已归档", "Archived")} />
+      )}
+      {t.pinned && !t.archived && (
+        <Pin size={11} fill="currentColor" className="topic-row-pin" aria-label={L("已置顶", "Pinned")} />
+      )}
+      {!t.archived && pendingCount > 0 && (
+        <span
+          className="topic-row-pending"
+          title={L(
+            `${pendingCount} 项待审批/拍板`,
+            `${pendingCount} pending approvals/decisions`,
+          )}
+        >
+          {pendingCount}
+        </span>
+      )}
+      {unread && (
+        <span className="topic-row-unread" title={L(`${t.unreadCount} 条未读消息`, `${t.unreadCount} unread messages`)}>
+          {t.unreadCount > 99 ? "99+" : t.unreadCount}
+        </span>
+      )}
+    </>
+  );
+}
+
+function SidebarUrgentTopicRow({
+  topic: t,
+  st,
+  isSelected,
+  isCtxOpen,
+  unread,
+  hasActiveSchedule,
+  ctx,
+}: {
+  topic: Topic;
+  st: { color: string; label: string };
+  isSelected: boolean;
+  isCtxOpen: boolean;
+  unread: boolean;
+  hasActiveSchedule: boolean;
+  ctx: SidebarRowContext;
+}) {
+  const { L } = useI18n();
+  return (
+    <div
+      className={`topic-row${isSelected ? " is-selected" : ""}${isCtxOpen ? " is-ctx-open" : ""}`}
+      onClick={() => ctx.onSelectTopic(t.id)}
+      onContextMenu={(e) => ctx.onOpenContextMenu(e, t)}
+    >
+      <div className="topic-row-top">
+        <span className="dot" style={{ background: st.color }} />
+        <SidebarTopicTitle topic={t} ctx={ctx} />
+        {t.endlessMode && !t.archived && (
+          <InfinityIcon size={12} className="topic-row-endless" aria-label={L("无穷模式", "Endless mode")} />
+        )}
+        {hasActiveSchedule && (
+          <Clock size={11} className="topic-row-clock" aria-label={L("已开启定时任务", "Scheduled task active")} />
+        )}
+        {t.pinned && (
+          <Pin size={11} fill="currentColor" className="topic-row-pin" aria-label={L("已置顶", "Pinned")} />
+        )}
+        {unread && (
+          <span className="topic-row-unread" title={L(`${t.unreadCount} 条未读消息`, `${t.unreadCount} unread messages`)}>
+            {t.unreadCount > 99 ? "99+" : t.unreadCount}
+          </span>
+        )}
+        <div className="topic-row-actions" onClick={(e) => e.stopPropagation()}>
+          <button
+            type="button"
+            className={`icon-btn sb-row-act sb-row-pin${t.pinned ? " is-pinned" : ""}`}
+            title={t.pinned ? L("取消置顶", "Unpin") : L("置顶", "Pin")}
+            aria-label={t.pinned ? L("取消置顶", "Unpin") : L("置顶", "Pin")}
+            aria-pressed={t.pinned}
+            onClick={() => ctx.onTogglePin(t)}
+          >
+            <Pin size={12} fill={t.pinned ? "currentColor" : "none"} />
+          </button>
+          <button
+            type="button"
+            className="icon-btn sb-row-act"
+            title={L("归档话题（隐藏但可搜索）", "Archive topic (hidden but searchable)")}
+            aria-label={L("归档话题", "Archive topic")}
+            onClick={() => ctx.onArchiveTopic(t)}
+          >
+            <Archive size={12} />
+          </button>
+        </div>
+      </div>
+      <div className={`topic-row-sub${t.status === "error" ? " is-error" : " is-urgent"}`}>
+        {t.needsReplyNote || t.statusNote || st.label}
+      </div>
+    </div>
+  );
+}
+
+function getUnitDragFlags(unitDrag: UnitDragMeta | undefined, ctx: SidebarRowContext) {
+  if (!unitDrag) {
+    return { isDragging: false, showDropBefore: false, showDropAfter: false };
+  }
+  const dragCur = ctx.dragStateRef.current;
+  const inActiveZone = ctx.draggingZone === unitDrag.zoneId && dragCur !== null;
+  return {
+    isDragging: inActiveZone && ctx.draggingKey === unitDrag.key,
+    showDropBefore:
+      inActiveZone &&
+      ctx.dropSlot !== null &&
+      ctx.dropSlot <= dragCur.groupEnd &&
+      ctx.dropSlot === unitDrag.index,
+    showDropAfter:
+      inActiveZone &&
+      ctx.dropSlot !== null &&
+      ctx.dropSlot === dragCur.groupEnd + 1 &&
+      unitDrag.index === dragCur.groupEnd,
+  };
+}
+
+function createUnitDragPointerDown(unitDrag: UnitDragMeta, ctx: SidebarRowContext) {
+  return (e: React.PointerEvent<HTMLElement>) =>
+    ctx.startZonePointerDrag(e, {
+      kind: "unit",
+      zoneId: unitDrag.zoneId,
+      key: unitDrag.key,
+      fromIndex: unitDrag.index,
+      totalInZone: unitDrag.zoneUnits.length,
+      onCommit: (slot) => {
+        const reordered = movePinnedUnit(unitDrag.zoneUnits, unitDrag.index, slot);
+        if (!reordered) return;
+        const orderedIds = collectReorderedTopicIdsForZone(reordered, unitDrag.pinnedZone);
+        if (orderedIds.length > 0) ctx.onReorderTopicsRef.current?.(orderedIds);
+      },
+    });
+}
+
 export function SidebarTopicRow({
   topic: t,
   urgentStyle,
@@ -73,37 +325,7 @@ export function SidebarTopicRow({
   ctx: SidebarRowContext;
 }) {
   const { L } = useI18n();
-
-  const renderTopicTitleContent = (topic: Topic) => {
-    if (ctx.renamingTopicId === topic.id) {
-      return (
-        <input
-          ref={ctx.renameInputRef}
-          type="text"
-          className="topic-row-rename-input"
-          value={ctx.renameDraft}
-          aria-label={L("重命名话题", "Rename topic")}
-          onClick={(e) => e.stopPropagation()}
-          onPointerDown={(e) => e.stopPropagation()}
-          onContextMenu={(e) => e.stopPropagation()}
-          onChange={(e) => ctx.onRenameDraftChange(e.target.value)}
-          onBlur={() => ctx.onCommitRename(topic)}
-          onKeyDown={(e) => {
-            if (isImeComposing(e)) return;
-            if (e.key === "Enter") {
-              e.preventDefault();
-              ctx.onCommitRename(topic);
-            } else if (e.key === "Escape") {
-              e.preventDefault();
-              ctx.onCancelRename();
-            }
-          }}
-        />
-      );
-    }
-    return <span className="topic-row-title">{topic.title}</span>;
-  };
-
+  const renderTopicTitleContent = (topic: Topic) => <SidebarTopicTitle topic={topic} ctx={ctx} />;
   const st = STATUS_META[t.status] ?? (urgentStyle ? STATUS_META.needs_reply : STATUS_META.idle);
   const isSelected = ctx.isTopicSelectionAllowed && t.id === ctx.activeTopicId;
   const unread =
@@ -113,100 +335,28 @@ export function SidebarTopicRow({
   const isUrgentStatus = t.status === "needs_reply" || t.status === "error";
   const hasActiveSchedule = Boolean(ctx.activeScheduleTopicIds?.has(t.id));
 
-  const isDraggable = Boolean(unitDrag);
-  const isDragging =
-    isDraggable && ctx.draggingZone === unitDrag!.zoneId && ctx.draggingKey === unitDrag!.key;
-  const dragCur = ctx.dragStateRef.current;
-  const inActiveZone = isDraggable && ctx.draggingZone === unitDrag!.zoneId && dragCur !== null;
-  const showDropBefore =
-    inActiveZone && ctx.dropSlot !== null && ctx.dropSlot <= dragCur.groupEnd && ctx.dropSlot === unitDrag!.index;
-  const showDropAfter =
-    inActiveZone &&
-    ctx.dropSlot !== null &&
-    ctx.dropSlot === dragCur.groupEnd + 1 &&
-    unitDrag!.index === dragCur.groupEnd;
-  const extraProjectCount = showMultiProjectHint && t.projects.length > 1 ? t.projects.length - 1 : 0;
-
   if (urgentStyle && isUrgentStatus) {
     return (
-      <div
-        className={`topic-row${isSelected ? " is-selected" : ""}${isCtxOpen ? " is-ctx-open" : ""}`}
-        onClick={() => ctx.onSelectTopic(t.id)}
-        onContextMenu={(e) => ctx.onOpenContextMenu(e, t)}
-      >
-        <div className="topic-row-top">
-          <span className="dot" style={{ background: st.color }} />
-          {renderTopicTitleContent(t)}
-          {t.endlessMode && !t.archived && (
-            <InfinityIcon size={12} className="topic-row-endless" aria-label={L("无穷模式", "Endless mode")} />
-          )}
-          {hasActiveSchedule && (
-            <Clock size={11} className="topic-row-clock" aria-label={L("已开启定时任务", "Scheduled task active")} />
-          )}
-          {t.pinned && (
-            <Pin size={11} fill="currentColor" className="topic-row-pin" aria-label={L("已置顶", "Pinned")} />
-          )}
-          {unread && (
-            <span className="topic-row-unread" title={L(`${t.unreadCount} 条未读消息`, `${t.unreadCount} unread messages`)}>
-              {t.unreadCount > 99 ? "99+" : t.unreadCount}
-            </span>
-          )}
-          <div className="topic-row-actions" onClick={(e) => e.stopPropagation()}>
-            <button
-              type="button"
-              className={`icon-btn sb-row-act sb-row-pin${t.pinned ? " is-pinned" : ""}`}
-              title={t.pinned ? L("取消置顶", "Unpin") : L("置顶", "Pin")}
-              aria-label={t.pinned ? L("取消置顶", "Unpin") : L("置顶", "Pin")}
-              aria-pressed={t.pinned}
-              onClick={() => ctx.onTogglePin(t)}
-            >
-              <Pin size={12} fill={t.pinned ? "currentColor" : "none"} />
-            </button>
-            <button
-              type="button"
-              className="icon-btn sb-row-act"
-              title={L("归档话题（隐藏但可搜索）", "Archive topic (hidden but searchable)")}
-              aria-label={L("归档话题", "Archive topic")}
-              onClick={() => ctx.onArchiveTopic(t)}
-            >
-              <Archive size={12} />
-            </button>
-          </div>
-        </div>
-        <div className={`topic-row-sub${t.status === "error" ? " is-error" : " is-urgent"}`}>
-          {t.needsReplyNote || t.statusNote || st.label}
-        </div>
-      </div>
+      <SidebarUrgentTopicRow
+        topic={t}
+        st={st}
+        isSelected={isSelected}
+        isCtxOpen={isCtxOpen}
+        unread={unread}
+        hasActiveSchedule={hasActiveSchedule}
+        ctx={ctx}
+      />
     );
   }
 
+  const { isDragging, showDropBefore, showDropAfter } = getUnitDragFlags(unitDrag, ctx);
+  const extraProjectCount = showMultiProjectHint && t.projects.length > 1 ? t.projects.length - 1 : 0;
+
   return (
     <div
-      data-drag-zone={isDraggable ? unitDrag!.zoneId : undefined}
+      data-drag-zone={unitDrag?.zoneId}
       className={`topic-row is-compact${isSelected ? " is-selected" : ""}${isCtxOpen ? " is-ctx-open" : ""}${unread ? " is-unread" : ""}${t.archived ? " is-archived" : ""}${isDragging ? " is-dragging" : ""}${showDropBefore ? " is-drop-before" : ""}${showDropAfter ? " is-drop-after" : ""}`}
-      onPointerDown={
-        isDraggable
-          ? (e) =>
-              ctx.startZonePointerDrag(e, {
-                kind: "unit",
-                zoneId: unitDrag!.zoneId,
-                key: unitDrag!.key,
-                fromIndex: unitDrag!.index,
-                totalInZone: unitDrag!.zoneUnits.length,
-                onCommit: (slot) => {
-                  const reordered = movePinnedUnit(unitDrag!.zoneUnits, unitDrag!.index, slot);
-                  if (!reordered) return;
-                  const orderedIds = collectReorderedTopicIdsForZone(
-                    reordered,
-                    unitDrag!.pinnedZone,
-                  );
-                  if (orderedIds.length > 0) {
-                    ctx.onReorderTopicsRef.current?.(orderedIds);
-                  }
-                },
-              })
-          : undefined
-      }
+      onPointerDown={unitDrag ? createUnitDragPointerDown(unitDrag, ctx) : undefined}
       onClick={() => {
         if (ctx.suppressClickRef.current) {
           ctx.suppressClickRef.current = false;
@@ -233,86 +383,13 @@ export function SidebarTopicRow({
             +{extraProjectCount}
           </span>
         )}
-        {t.endlessMode && !t.archived && (
-          <InfinityIcon
-            size={12}
-            className="topic-row-endless"
-            aria-label={L("无穷模式持续推进中", "Endless mode active")}
-          />
-        )}
-        {hasActiveSchedule && (
-          <Clock size={11} className="topic-row-clock" aria-label={L("已开启定时任务", "Scheduled task active")} />
-        )}
-        {t.archived && (
-          <Archive size={11} className="topic-row-archived-ico" aria-label={L("已归档", "Archived")} />
-        )}
-        {t.pinned && !t.archived && (
-          <Pin size={11} fill="currentColor" className="topic-row-pin" aria-label={L("已置顶", "Pinned")} />
-        )}
-        {!t.archived && (ctx.topicPendingCounts?.get(t.id) ?? 0) > 0 && (
-          <span
-            className="topic-row-pending"
-            title={L(
-              `${ctx.topicPendingCounts?.get(t.id)} 项待审批/拍板`,
-              `${ctx.topicPendingCounts?.get(t.id)} pending approvals/decisions`,
-            )}
-          >
-            {ctx.topicPendingCounts?.get(t.id)}
-          </span>
-        )}
-        {unread && (
-          <span className="topic-row-unread" title={L(`${t.unreadCount} 条未读消息`, `${t.unreadCount} unread messages`)}>
-            {t.unreadCount > 99 ? "99+" : t.unreadCount}
-          </span>
-        )}
-        <div className="topic-row-actions" onClick={(e) => e.stopPropagation()}>
-          {!t.archived && ctx.onSpawnSubtopic && (
-            <button
-              type="button"
-              className="icon-btn sb-row-act"
-              title={L("在此下新建子话题", "New subtopic here")}
-              aria-label={L("在此下新建子话题", "New subtopic here")}
-              onClick={() => ctx.onSpawnSubtopic?.(t)}
-            >
-              <Plus size={12} />
-            </button>
-          )}
-          {!t.archived && (
-            <button
-              type="button"
-              className={`icon-btn sb-row-act sb-row-pin${t.pinned ? " is-pinned" : ""}`}
-              title={t.pinned ? L("取消置顶", "Unpin") : L("置顶", "Pin")}
-              aria-label={t.pinned ? L("取消置顶", "Unpin") : L("置顶", "Pin")}
-              aria-pressed={t.pinned}
-              onClick={() => ctx.onTogglePin(t)}
-            >
-              <Pin size={12} fill={t.pinned ? "currentColor" : "none"} />
-            </button>
-          )}
-          {t.archived ? (
-            ctx.onUnarchiveTopic && (
-              <button
-                type="button"
-                className="icon-btn sb-row-act"
-                title={L("恢复到活跃话题", "Restore to active topics")}
-                aria-label={L("取消归档", "Unarchive")}
-                onClick={() => ctx.onUnarchiveTopic?.(t)}
-              >
-                <ArchiveRestore size={12} />
-              </button>
-            )
-          ) : (
-            <button
-              type="button"
-              className="icon-btn sb-row-act"
-              title={L("归档话题（隐藏但可搜索）", "Archive topic (hidden but searchable)")}
-              aria-label={L("归档话题", "Archive topic")}
-              onClick={() => ctx.onArchiveTopic(t)}
-            >
-              <Archive size={12} />
-            </button>
-          )}
-        </div>
+        <SidebarTopicBadges
+          topic={t}
+          hasActiveSchedule={hasActiveSchedule}
+          unread={unread}
+          ctx={ctx}
+        />
+        <SidebarTopicRowActions topic={t} ctx={ctx} />
       </div>
     </div>
   );

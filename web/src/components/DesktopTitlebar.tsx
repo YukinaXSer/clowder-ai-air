@@ -34,20 +34,125 @@ const UPDATE_ICON: Record<TitlebarUpdateTone, typeof ArrowUp | null> = {
   update: ArrowUp, busy: null, ready: CheckCircle2, reload: RefreshCw, error: AlertCircle,
 };
 
-export function DesktopTitlebar({
-  platform,
-  notificationsMuted,
-  onToggleMute,
-  onOpenSearch,
-  onOpenQuickBrowser,
-}: DesktopTitlebarProps) {
+function DesktopWindowControls({ maximised }: { maximised: boolean }) {
   const { L } = useI18n();
-  const isMac = platform === "darwin";
-  const isWindows = platform === "windows";
-  const update = useSyncExternalStore(subscribeAppUpdateState, getAppUpdateState, getAppUpdateState);
-  const view = projectTitlebarUpdate(update);
-  const Glyph = UPDATE_ICON[view?.tone ?? "update"];
-  const applyingRef = useRef(false);
+  return (
+    <div
+      className="dt-win-controls"
+      data-no-drag="true"
+      role="group"
+      aria-label={L("窗口控制", "Window controls")}
+    >
+      <button
+        type="button"
+        className="dt-win-btn"
+        title={L("最小化", "Minimize")}
+        aria-label={L("最小化", "Minimize")}
+        onClick={() => void minimiseDesktopWindow()}
+      >
+        <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+          <path d="M1 5h8" stroke="currentColor" strokeWidth="1" />
+        </svg>
+      </button>
+      <button
+        type="button"
+        className="dt-win-btn"
+        title={maximised ? L("还原", "Restore") : L("最大化", "Maximize")}
+        aria-label={maximised ? L("还原", "Restore") : L("最大化", "Maximize")}
+        onClick={() => void toggleMaximiseDesktopWindow()}
+      >
+        {maximised ? (
+          <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+            <path d="M3 2.5h4.5a1 1 0 0 1 1 1V8" fill="none" stroke="currentColor" strokeWidth="1" />
+            <rect
+              x="1.5"
+              y="3.5"
+              width="5.5"
+              height="5.5"
+              rx="0.8"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1"
+            />
+          </svg>
+        ) : (
+          <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+            <rect
+              x="1.5"
+              y="1.5"
+              width="7"
+              height="7"
+              rx="0.9"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1"
+            />
+          </svg>
+        )}
+      </button>
+      <button
+        type="button"
+        className="dt-win-btn is-close"
+        title={L("关闭窗口（隐藏到系统托盘）", "Close window (minimize to tray)")}
+        aria-label={L("关闭窗口", "Close window")}
+        onClick={() => void closeDesktopWindow()}
+      >
+        <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+          <path d="M1.5 1.5l7 7M8.5 1.5l-7 7" stroke="currentColor" strokeWidth="1.05" />
+        </svg>
+      </button>
+    </div>
+  );
+}
+
+function DesktopTitlebarUpdatePill({
+  view,
+  onHandleUpdate,
+}: {
+  view: NonNullable<ReturnType<typeof projectTitlebarUpdate>>;
+  onHandleUpdate: () => void;
+}) {
+  const { L } = useI18n();
+  const Glyph = UPDATE_ICON[view.tone];
+  return (
+    <div
+      className="dt-update"
+      data-tone={view.tone}
+      data-no-drag="true"
+      role="group"
+      aria-label={L("应用更新", "App updates")}
+    >
+      <button
+        type="button"
+        className="dt-update-main"
+        title={view.hint}
+        aria-label={view.hint}
+        onClick={onHandleUpdate}
+      >
+        {Glyph ? (
+          <Glyph size={12.5} strokeWidth={2} aria-hidden="true" />
+        ) : (
+          <WorkingIndicator tone="inherit" size={12.5} />
+        )}
+        <span className="dt-update-label">{view.label}</span>
+        <span className="dt-update-label-compact">{view.short}</span>
+      </button>
+      {view.tone === "update" && view.apply && (
+        <button
+          type="button"
+          className="dt-update-details"
+          title={L("查看更新日志", "View release notes")}
+          aria-label={L("查看更新日志", "View release notes")}
+          onClick={() => openUpdateModal()}
+        >
+          <FileText size={11.5} strokeWidth={2} aria-hidden="true" />
+        </button>
+      )}
+    </div>
+  );
+}
+
+function useDesktopWindowState() {
   const [winState, setWinState] = useState<DesktopWindowState>({
     maximised: false,
     fullscreen: false,
@@ -68,27 +173,117 @@ export function DesktopTitlebar({
     };
   }, []);
 
-  const isInteractiveTarget = (target: EventTarget | null): boolean => {
-    if (!(target instanceof Element)) return false;
-    return target.closest(INTERACTIVE_SELECTOR) !== null;
-  };
+  return winState;
+}
+
+function DesktopTitlebarLeft({ isMac }: { isMac: boolean }) {
+  return (
+    <div className="dt-left">
+      {isMac ? (
+        <div className="dt-mac-traffic-spacer" aria-hidden="true" />
+      ) : (
+        <div className="dt-brand">
+          <img
+            className="dt-brand-icon"
+            src="/favicon-32x32.png"
+            alt=""
+            width={16}
+            height={16}
+            draggable={false}
+          />
+          <span className="dt-brand-name">Clowder AI</span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function DesktopTitlebarRightActions({
+  view,
+  quickBrowserShortcutLabel,
+  notificationsMuted,
+  isWindows,
+  maximised,
+  onHandleUpdate,
+  onOpenQuickBrowser,
+  onToggleMute,
+}: {
+  view: ReturnType<typeof projectTitlebarUpdate>;
+  quickBrowserShortcutLabel: string;
+  notificationsMuted: boolean;
+  isWindows: boolean;
+  maximised: boolean;
+  onHandleUpdate: () => void;
+  onOpenQuickBrowser?: () => void;
+  onToggleMute: () => void;
+}) {
+  const { L } = useI18n();
+  return (
+    <div className="dt-right">
+      {view && <DesktopTitlebarUpdatePill view={view} onHandleUpdate={onHandleUpdate} />}
+
+      {onOpenQuickBrowser && (
+        <button
+          type="button"
+          className="dt-tool-btn"
+          data-no-drag="true"
+          title={L(`随手看网页（${quickBrowserShortcutLabel}）`, `Quick browser (${quickBrowserShortcutLabel})`)}
+          aria-label={L(`随手看网页（${quickBrowserShortcutLabel}）`, `Quick browser (${quickBrowserShortcutLabel})`)}
+          onClick={onOpenQuickBrowser}
+        >
+          <Globe size={14} />
+        </button>
+      )}
+
+      <button
+        type="button"
+        className={`dt-tool-btn${notificationsMuted ? " is-muted" : ""}`}
+        data-no-drag="true"
+        title={
+          notificationsMuted
+            ? L("提醒已静音 · 点击恢复桌面通知与提示音", "Notifications muted · Click to unmute")
+            : L("临时静音（暂停桌面通知与提示音）", "Mute notifications and alert sound")
+        }
+        aria-label={notificationsMuted ? L("恢复提醒", "Unmute notifications") : L("临时静音", "Mute notifications")}
+        aria-pressed={notificationsMuted}
+        onClick={onToggleMute}
+      >
+        {notificationsMuted ? <BellOff size={14} /> : <Bell size={14} />}
+      </button>
+
+      {isWindows && <DesktopWindowControls maximised={maximised} />}
+    </div>
+  );
+}
+
+export function DesktopTitlebar({
+  platform,
+  notificationsMuted,
+  onToggleMute,
+  onOpenSearch,
+  onOpenQuickBrowser,
+}: DesktopTitlebarProps) {
+  const { L } = useI18n();
+  const isMac = platform === "darwin";
+  const isWindows = platform === "windows";
+  const update = useSyncExternalStore(subscribeAppUpdateState, getAppUpdateState, getAppUpdateState);
+  const view = projectTitlebarUpdate(update);
+  const applyingRef = useRef(false);
+  const winState = useDesktopWindowState();
+
+  const isInteractiveTarget = (target: EventTarget | null): boolean =>
+    target instanceof Element && target.closest(INTERACTIVE_SELECTOR) !== null;
 
   const handleMouseDown = (e: MouseEvent<HTMLElement>) => {
-    if (e.button !== 0 || e.detail !== 1) return;
-    if (isInteractiveTarget(e.target)) return;
+    if (e.button !== 0 || e.detail !== 1 || isInteractiveTarget(e.target)) return;
     // Windows relies on native WebView2 app-region: drag (NonClientRegionSupport).
     // macOS WKWebView triggers native NSWindow drag through Wails' message bridge.
-    if (isMac) {
-      triggerNativeWindowDrag();
-    }
+    if (isMac) triggerNativeWindowDrag();
   };
 
   const handleDoubleClick = (e: MouseEvent<HTMLElement>) => {
-    if (e.button !== 0) return;
-    if (isInteractiveTarget(e.target)) return;
-    if (isMac) {
-      triggerNativeTitlebarDoubleClick();
-    }
+    if (e.button !== 0 || isInteractiveTarget(e.target)) return;
+    if (isMac) triggerNativeTitlebarDoubleClick();
   };
 
   const shortcutLabel = isMac ? "⌘K" : "Ctrl+K";
@@ -103,7 +298,9 @@ export function DesktopTitlebar({
     }
     if (applyingRef.current) return;
     applyingRef.current = true;
-    void applyAppUpdate().finally(() => { applyingRef.current = false; });
+    void applyAppUpdate().finally(() => {
+      applyingRef.current = false;
+    });
   };
 
   return (
@@ -112,23 +309,7 @@ export function DesktopTitlebar({
       onMouseDown={handleMouseDown}
       onDoubleClick={handleDoubleClick}
     >
-      <div className="dt-left">
-        {isMac ? (
-          <div className="dt-mac-traffic-spacer" aria-hidden="true" />
-        ) : (
-          <div className="dt-brand">
-            <img
-              className="dt-brand-icon"
-              src="/favicon-32x32.png"
-              alt=""
-              width={16}
-              height={16}
-              draggable={false}
-            />
-            <span className="dt-brand-name">Clowder AI</span>
-          </div>
-        )}
-      </div>
+      <DesktopTitlebarLeft isMac={isMac} />
 
       <button
         type="button"
@@ -145,131 +326,16 @@ export function DesktopTitlebar({
         <kbd className="dt-search-kbd">{shortcutLabel}</kbd>
       </button>
 
-      <div className="dt-right">
-        {view && (
-          <div className="dt-update" data-tone={view.tone} data-no-drag="true" role="group" aria-label={L("应用更新", "App updates")}>
-            <button
-              type="button"
-              className="dt-update-main"
-              title={view.hint}
-              aria-label={view.hint}
-              onClick={handleUpdate}
-            >
-              {Glyph ? <Glyph size={12.5} strokeWidth={2} aria-hidden="true" /> : <WorkingIndicator tone="inherit" size={12.5} />}
-              <span className="dt-update-label">{view.label}</span>
-              <span className="dt-update-label-compact">{view.short}</span>
-            </button>
-            {view.tone === "update" && view.apply && (
-              <button
-                type="button"
-                className="dt-update-details"
-                title={L("查看更新日志", "View release notes")}
-                aria-label={L("查看更新日志", "View release notes")}
-                onClick={() => openUpdateModal()}
-              >
-                <FileText size={11.5} strokeWidth={2} aria-hidden="true" />
-              </button>
-            )}
-          </div>
-        )}
-
-        {onOpenQuickBrowser && (
-          <button
-            type="button"
-            className="dt-tool-btn"
-            data-no-drag="true"
-            title={L(`随手看网页（${quickBrowserShortcutLabel}）`, `Quick browser (${quickBrowserShortcutLabel})`)}
-            aria-label={L(`随手看网页（${quickBrowserShortcutLabel}）`, `Quick browser (${quickBrowserShortcutLabel})`)}
-            onClick={onOpenQuickBrowser}
-          >
-            <Globe size={14} />
-          </button>
-        )}
-
-        <button
-          type="button"
-          className={`dt-tool-btn${notificationsMuted ? " is-muted" : ""}`}
-          data-no-drag="true"
-          title={
-            notificationsMuted
-              ? L("提醒已静音 · 点击恢复桌面通知与提示音", "Notifications muted · Click to unmute")
-              : L("临时静音（暂停桌面通知与提示音）", "Mute notifications and alert sound")
-          }
-          aria-label={notificationsMuted ? L("恢复提醒", "Unmute notifications") : L("临时静音", "Mute notifications")}
-          aria-pressed={notificationsMuted}
-          onClick={onToggleMute}
-        >
-          {notificationsMuted ? <BellOff size={14} /> : <Bell size={14} />}
-        </button>
-
-        {isWindows && (
-          <div className="dt-win-controls" data-no-drag="true" role="group" aria-label={L("窗口控制", "Window controls")}>
-            <button
-              type="button"
-              className="dt-win-btn"
-              title={L("最小化", "Minimize")}
-              aria-label={L("最小化", "Minimize")}
-              onClick={() => void minimiseDesktopWindow()}
-            >
-              <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
-                <path d="M1 5h8" stroke="currentColor" strokeWidth="1" />
-              </svg>
-            </button>
-            <button
-              type="button"
-              className="dt-win-btn"
-              title={winState.maximised ? L("还原", "Restore") : L("最大化", "Maximize")}
-              aria-label={winState.maximised ? L("还原", "Restore") : L("最大化", "Maximize")}
-              onClick={() => void toggleMaximiseDesktopWindow()}
-            >
-              {winState.maximised ? (
-                <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
-                  <path
-                    d="M3 2.5h4.5a1 1 0 0 1 1 1V8"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1"
-                  />
-                  <rect
-                    x="1.5"
-                    y="3.5"
-                    width="5.5"
-                    height="5.5"
-                    rx="0.8"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1"
-                  />
-                </svg>
-              ) : (
-                <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
-                  <rect
-                    x="1.5"
-                    y="1.5"
-                    width="7"
-                    height="7"
-                    rx="0.9"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1"
-                  />
-                </svg>
-              )}
-            </button>
-            <button
-              type="button"
-              className="dt-win-btn is-close"
-              title={L("关闭窗口（隐藏到系统托盘）", "Close window (minimize to tray)")}
-              aria-label={L("关闭窗口", "Close window")}
-              onClick={() => void closeDesktopWindow()}
-            >
-              <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
-                <path d="M1.5 1.5l7 7M8.5 1.5l-7 7" stroke="currentColor" strokeWidth="1.05" />
-              </svg>
-            </button>
-          </div>
-        )}
-      </div>
+      <DesktopTitlebarRightActions
+        view={view}
+        quickBrowserShortcutLabel={quickBrowserShortcutLabel}
+        notificationsMuted={notificationsMuted}
+        isWindows={isWindows}
+        maximised={winState.maximised}
+        onHandleUpdate={handleUpdate}
+        onOpenQuickBrowser={onOpenQuickBrowser}
+        onToggleMute={onToggleMute}
+      />
     </header>
   );
 }

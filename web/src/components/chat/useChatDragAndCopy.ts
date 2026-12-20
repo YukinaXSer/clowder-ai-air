@@ -25,21 +25,11 @@ function detectDragMode(dt: DataTransfer): "none" | "files" | "ref" {
   return "none";
 }
 
-export function useChatDragAndCopy({
-  topicId,
-  topicIdRef,
-  composerRef,
-}: {
-  topicId: string;
-  topicIdRef: MutableRefObject<string>;
-  composerRef: RefObject<ComposerHandle | null>;
-}) {
-  const { L } = useI18n();
-  const [dragMode, setDragMode] = useState<"none" | "files" | "ref">("none");
-  const [dropNotice, setDropNotice] = useState("");
+function useChatCopyAndReuse(
+  topicIdRef: MutableRefObject<string>,
+  composerRef: RefObject<ComposerHandle | null>,
+) {
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
-
-  const dragDepthRef = useRef(0);
   const copyTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -47,27 +37,6 @@ export function useChatDragAndCopy({
       if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
     };
   }, []);
-
-  useEffect(() => {
-    setDropNotice("");
-    setDragMode("none");
-    dragDepthRef.current = 0;
-  }, [topicId]);
-
-  useEffect(() => {
-    if (!supportsDesktopFileDrop()) return;
-    return subscribeDesktopFilesDropped((ev) => {
-      if (ev.target && ev.target !== "chat") return;
-      if (ev.items.length === 0) return;
-      dragDepthRef.current = 0;
-      setDragMode("none");
-      setDropNotice("");
-      composerRef.current?.insertLocalPaths(ev.items);
-      window.requestAnimationFrame(() => {
-        composerRef.current?.focus();
-      });
-    });
-  }, [composerRef]);
 
   const handleFillComposer = useCallback(
     (text: string) => {
@@ -131,12 +100,8 @@ export function useChatDragAndCopy({
       const atts = m.attachments ?? [];
       if (atts.length > 0) {
         void fetchAttachmentsAsFiles(atts, api.fetchAttachment).then(({ files, fallbackPaths }) => {
-          if (files.length > 0) {
-            composerRef.current?.addFiles(files);
-          }
-          if (fallbackPaths.length > 0) {
-            composerRef.current?.insertLocalPaths(fallbackPaths);
-          }
+          if (files.length > 0) composerRef.current?.addFiles(files);
+          if (fallbackPaths.length > 0) composerRef.current?.insertLocalPaths(fallbackPaths);
           composerRef.current?.focus();
         });
       } else {
@@ -145,6 +110,47 @@ export function useChatDragAndCopy({
     },
     [handleFillComposer, composerRef],
   );
+
+  return {
+    copiedMsgId,
+    handleFillComposer,
+    handleQuoteFile,
+    handleCopyContent,
+    handleCopyUserMessage,
+    handleReuseUserMessage,
+  };
+}
+
+function useChatFileDrag(
+  topicId: string,
+  composerRef: RefObject<ComposerHandle | null>,
+  handleQuoteFile: (refText: string) => void,
+) {
+  const { L } = useI18n();
+  const [dragMode, setDragMode] = useState<"none" | "files" | "ref">("none");
+  const [dropNotice, setDropNotice] = useState("");
+  const dragDepthRef = useRef(0);
+
+  useEffect(() => {
+    setDropNotice("");
+    setDragMode("none");
+    dragDepthRef.current = 0;
+  }, [topicId]);
+
+  useEffect(() => {
+    if (!supportsDesktopFileDrop()) return;
+    return subscribeDesktopFilesDropped((ev) => {
+      if (ev.target && ev.target !== "chat") return;
+      if (ev.items.length === 0) return;
+      dragDepthRef.current = 0;
+      setDragMode("none");
+      setDropNotice("");
+      composerRef.current?.insertLocalPaths(ev.items);
+      window.requestAnimationFrame(() => {
+        composerRef.current?.focus();
+      });
+    });
+  }, [composerRef]);
 
   const dragHandlers = {
     onDragEnter: (e: DragEvent<HTMLElement>) => {
@@ -177,9 +183,7 @@ export function useChatDragAndCopy({
         if (refText) handleQuoteFile(refText);
         return;
       }
-      if (supportsDesktopFileDrop()) {
-        return;
-      }
+      if (supportsDesktopFileDrop()) return;
       const { files, skippedDirs } = extractDroppedFiles(e.dataTransfer);
       if (skippedDirs > 0) {
         setDropNotice(
@@ -189,22 +193,23 @@ export function useChatDragAndCopy({
           ),
         );
       }
-      if (files.length > 0) {
-        composerRef.current?.addFiles(files);
-      }
+      if (files.length > 0) composerRef.current?.addFiles(files);
     },
   };
 
-  return {
-    dragMode,
-    dropNotice,
-    setDropNotice,
-    copiedMsgId,
-    handleFillComposer,
-    handleQuoteFile,
-    handleCopyContent,
-    handleCopyUserMessage,
-    handleReuseUserMessage,
-    dragHandlers,
-  };
+  return { dragMode, dropNotice, setDropNotice, dragHandlers };
+}
+
+export function useChatDragAndCopy({
+  topicId,
+  topicIdRef,
+  composerRef,
+}: {
+  topicId: string;
+  topicIdRef: MutableRefObject<string>;
+  composerRef: RefObject<ComposerHandle | null>;
+}) {
+  const copyState = useChatCopyAndReuse(topicIdRef, composerRef);
+  const dragState = useChatFileDrag(topicId, composerRef, copyState.handleQuoteFile);
+  return { ...dragState, ...copyState };
 }

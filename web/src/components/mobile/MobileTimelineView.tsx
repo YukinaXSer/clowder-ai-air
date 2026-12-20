@@ -92,46 +92,150 @@ export interface MobileTimelineViewProps {
   onComposerFocusChange: (focused: boolean) => void;
 }
 
-export function MobileTimelineView({
+interface MobileTimelineEmptyStateProps {
+  activeHost: RelayHostState | undefined;
+  activeTopic: Topic | undefined;
+  hasLoadedContent: boolean;
+  hostConnecting: boolean;
+  hostConfirmedOffline: boolean;
+  hostLoadError: string;
+  messagesLoading: boolean;
+  timelineCount: number;
+  L: (zh: string, en: string) => string;
+  onOpenDevices: () => void;
+  onRetryConnection: () => void;
+  onOpenNewTopic: () => void;
+}
+
+function MobileTimelineEmptyState({
   activeHost,
   activeTopic,
-  topics,
+  hasLoadedContent,
+  hostConnecting,
+  hostConfirmedOffline,
+  hostLoadError,
+  messagesLoading,
+  timelineCount,
+  L,
+  onOpenDevices,
+  onRetryConnection,
+  onOpenNewTopic,
+}: MobileTimelineEmptyStateProps) {
+  if (!activeHost) {
+    return (
+      <div className="m-empty-center">
+        <div className="m-empty-ico"><QrCode size={24} /></div>
+        <h2>{L("连接你的电脑猫咖", "Connect to your desktop Clowder")}</h2>
+        <p>
+          {L(
+            "所有通信经由端到端加密隧道直达本机，中继服务器仅盲转密文。",
+            "All traffic flows through an end-to-end encrypted tunnel directly to your computer; the relay server only forwards ciphertext.",
+          )}
+        </p>
+        <button type="button" className="btn primary" onClick={onOpenDevices}>
+          <QrCode size={14} />
+          <span>{L("扫码配对电脑", "Scan QR to pair")}</span>
+        </button>
+      </div>
+    );
+  }
+  if (!hasLoadedContent && hostConnecting) {
+    return (
+      <div className="m-empty-center">
+        <div className="m-empty-ico"><Lock size={22} /></div>
+        <h2>{L(`正在连接 ${activeHost.deviceName}…`, `Connecting to ${activeHost.deviceName}…`)}</h2>
+        <p>{L("端到端加密通道握手中，请稍候。", "Completing end-to-end encrypted handshake…")}</p>
+      </div>
+    );
+  }
+  if (!hasLoadedContent && (hostConfirmedOffline || hostLoadError)) {
+    return (
+      <div className="m-empty-center">
+        <div className="m-empty-ico"><Lock size={22} /></div>
+        <h2>
+          {hostConfirmedOffline
+            ? L(`${activeHost.deviceName} 当前离线`, `${activeHost.deviceName} is offline`)
+            : L("连接暂时中断", "Connection interrupted")}
+        </h2>
+        <p>
+          {hostLoadError ||
+            L(
+              "确认目标电脑上的猫咖正在运行且已开启远程互联。",
+              "Make sure Clowder is running on your computer with remote access enabled.",
+            )}
+        </p>
+        <div className="m-empty-btns">
+          <button type="button" className="btn subtle" onClick={onRetryConnection}>
+            <RefreshCw size={14} />
+            <span>{L("重试连接", "Retry")}</span>
+          </button>
+          <button type="button" className="btn primary" onClick={onOpenDevices}>
+            {L("管理设备", "Manage devices")}
+          </button>
+        </div>
+      </div>
+    );
+  }
+  if (messagesLoading && timelineCount === 0) {
+    return (
+      <div className="m-empty-center">
+        <p>{L("正在解密同步话题…", "Decrypting and syncing topic…")}</p>
+      </div>
+    );
+  }
+  if (!activeTopic) {
+    return (
+      <div className="m-empty-center">
+        <p>{L("这台电脑还没有话题", "No topics on this computer yet")}</p>
+        <button type="button" className="btn primary" onClick={onOpenNewTopic}>
+          <Plus size={14} />
+          <span>{L("新建话题", "New Topic")}</span>
+        </button>
+      </div>
+    );
+  }
+  return null;
+}
+
+interface MobileTimelineMessagesProps {
+  activeTopic: Topic;
+  agents: Agent[];
+  agentById: Map<string, Agent>;
+  worksById: Map<string, Work>;
+  agentRuntimeMetaById: Map<string, AgentRuntimeBadgeMeta>;
+  activeAgentStates: Record<string, ActiveAgentState>;
+  topicApprovals: Record<string, Approval>;
+  timelineItems: MobileTimelineEntry[];
+  hasMoreMessages: boolean;
+  loadingOlder: boolean;
+  timelineInnerRef: React.RefObject<HTMLDivElement | null>;
+  topSentinelRef: React.RefObject<HTMLDivElement | null>;
+  L: (zh: string, en: string) => string;
+  onLoadOlder: () => void;
+  onSelectTopic: (tid: string) => void;
+  onResolveApproval: MobileTimelineViewProps["onResolveApproval"];
+  onResolveDecision: MobileTimelineViewProps["onResolveDecision"];
+  onOpenFile: (rawRef: string) => void;
+  onFillComposer: (text: string) => void;
+  onOpenLightbox: (req: LightboxOpenRequest) => void;
+  onToast: (msg: string) => void;
+}
+
+function MobileTimelineMessages({
+  activeTopic,
   agents,
-  harnesses,
   agentById,
   worksById,
   agentRuntimeMetaById,
   activeAgentStates,
   topicApprovals,
   timelineItems,
-  hasLoadedContent,
-  hostConnecting,
-  hostConfirmedOffline,
-  hostLoadError,
-  messagesLoading,
   hasMoreMessages,
   loadingOlder,
-  showJumpToBottom,
-  hasUnreadBelow,
-  composerFocused,
-  totalPendingCount,
-  effectiveActiveAgents,
-  recentResponderId,
-  isWorking,
-  topicQueue,
-  externalFillRequest,
-  timelineRef,
   timelineInnerRef,
   topSentinelRef,
   L,
-  onScroll,
-  onJumpToBottom,
   onLoadOlder,
-  onOpenDevices,
-  onOpenTopics,
-  onOpenInbox,
-  onOpenNewTopic,
-  onRetryConnection,
   onSelectTopic,
   onResolveApproval,
   onResolveDecision,
@@ -139,225 +243,242 @@ export function MobileTimelineView({
   onFillComposer,
   onOpenLightbox,
   onToast,
-  onChangeAgentEfforts,
-  onQueueChange,
-  onSend,
-  onCancel,
-  onComposerFocusChange,
-}: MobileTimelineViewProps) {
+}: MobileTimelineMessagesProps) {
+  return (
+    <div className="m-timeline-inner" ref={timelineInnerRef}>
+      {hasMoreMessages && (
+        <div ref={topSentinelRef} className="m-load-more-wrap">
+          <button type="button" className="m-load-more-btn" disabled={loadingOlder} onClick={onLoadOlder}>
+            {loadingOlder
+              ? L("正在加载更早消息…", "Loading earlier messages…")
+              : L("加载更早消息", "Load earlier messages")}
+          </button>
+        </div>
+      )}
+
+      {timelineItems.length === 0 && (
+        <div className="m-empty-topic-hint">
+          {L(
+            "直接输入需求，或点左下角头像呼叫成员开始对话。",
+            "Type a message below, or tap the avatar at bottom-left to call a member.",
+          )}
+        </div>
+      )}
+
+      {timelineItems.map((item) => {
+        if (item.kind === "dm_group") {
+          return (
+            <MobileDmGroupRow
+              key={item.id}
+              messages={item.messages}
+              topicId={activeTopic.id}
+              agents={agents}
+              agentById={agentById}
+              onOpenFile={onOpenFile}
+              onFillComposer={onFillComposer}
+              onSelectTopic={onSelectTopic}
+            />
+          );
+        }
+        const msg = item.message;
+        const ag = msg.agentId ? agentById.get(msg.agentId) : undefined;
+        const isLead = Boolean(
+          msg.agentId && activeTopic.leadAgentId && msg.agentId === activeTopic.leadAgentId,
+        );
+        return (
+          <MobileMessageItem
+            key={msg.id}
+            msg={msg}
+            agent={ag}
+            isLead={isLead}
+            runtimeMeta={msg.agentId ? agentRuntimeMetaById.get(msg.agentId) : undefined}
+            agentRuntimeState={msg.agentId ? activeAgentStates[msg.agentId] : undefined}
+            topicId={activeTopic.id}
+            agents={agents}
+            agentById={agentById}
+            worksById={worksById}
+            approval={msg.approvalId ? topicApprovals[msg.approvalId] : undefined}
+            onResolveApproval={onResolveApproval}
+            onResolveDecision={onResolveDecision}
+            onOpenFile={onOpenFile}
+            onFillComposer={onFillComposer}
+            onOpenLightbox={onOpenLightbox}
+            onToast={onToast}
+          />
+        );
+      })}
+    </div>
+  );
+}
+
+type MobileTimelineFooterProps = Pick<
+  MobileTimelineViewProps,
+  | "activeHost"
+  | "activeTopic"
+  | "topics"
+  | "agents"
+  | "harnesses"
+  | "composerFocused"
+  | "totalPendingCount"
+  | "effectiveActiveAgents"
+  | "recentResponderId"
+  | "isWorking"
+  | "topicQueue"
+  | "externalFillRequest"
+  | "L"
+  | "onOpenTopics"
+  | "onOpenDevices"
+  | "onOpenInbox"
+  | "onChangeAgentEfforts"
+  | "onQueueChange"
+  | "onSend"
+  | "onCancel"
+  | "onComposerFocusChange"
+  | "onToast"
+  | "onOpenLightbox"
+>;
+
+function MobileTimelineFooter(props: MobileTimelineFooterProps) {
+  const { activeHost, activeTopic, topics, composerFocused, totalPendingCount, L } = props;
+  if (!activeHost) return null;
+  const activeTopicCount = topics.filter((t) => !t.archived).length;
+  return (
+    <footer className="m-bottom">
+      {!composerFocused && (
+        <div className="m-thumb-strip">
+          <button type="button" className="m-chip" onClick={props.onOpenTopics}>
+            <List size={13} />
+            <span>{L("话题", "Topics")}</span>
+            {activeTopicCount > 0 && <span className="m-chip-cnt">{activeTopicCount}</span>}
+          </button>
+          <button type="button" className="m-chip" onClick={props.onOpenDevices}>
+            <span className={`m-dot ${activeHost.online ? "is-on" : "is-idle"}`} />
+            <span className="m-chip-label">{activeHost.deviceName}</span>
+            <ChevronDown size={12} />
+          </button>
+          <button type="button" className="m-chip" onClick={props.onOpenInbox}>
+            <Inbox size={13} />
+            <span>{L("收件箱", "Inbox")}</span>
+            {totalPendingCount > 0 && (
+              <span className="m-chip-cnt is-warn">{totalPendingCount}</span>
+            )}
+          </button>
+        </div>
+      )}
+
+      {activeHost.online && activeTopic && (
+        <MobileComposer
+          draftKey={`mobile:${activeHost.deviceId}:${activeTopic.id}`}
+          topicId={activeTopic.id}
+          leadAgentId={activeTopic.leadAgentId}
+          fallbackAgentId={props.recentResponderId}
+          agents={props.agents}
+          harnesses={props.harnesses}
+          agentEfforts={activeTopic.agentEfforts ?? {}}
+          onChangeAgentEfforts={props.onChangeAgentEfforts}
+          activeAgents={props.effectiveActiveAgents}
+          isWorking={props.isWorking}
+          endlessMode={Boolean(activeTopic.endlessMode)}
+          queue={props.topicQueue}
+          onQueueChange={props.onQueueChange}
+          onSend={props.onSend}
+          onCancel={props.onCancel}
+          onFocusChange={props.onComposerFocusChange}
+          onToast={props.onToast}
+          onOpenLightbox={props.onOpenLightbox}
+          externalFillRequest={props.externalFillRequest}
+        />
+      )}
+    </footer>
+  );
+}
+
+function MobileJumpToBottomButton({
+  hasUnreadBelow,
+  L,
+  onClick,
+}: {
+  hasUnreadBelow: boolean;
+  L: (zh: string, en: string) => string;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      className={`m-jump-bottom${hasUnreadBelow ? " has-new" : ""}`}
+      onClick={onClick}
+      aria-label={
+        hasUnreadBelow
+          ? L("有新消息，点击回到底部", "New messages — jump to bottom")
+          : L("回到底部", "Jump to bottom")
+      }
+    >
+      {hasUnreadBelow && <span className="m-jump-dot" />}
+      <ArrowDown size={14} />
+      {hasUnreadBelow && <span>{L("新消息", "New")}</span>}
+    </button>
+  );
+}
+
+export function MobileTimelineView(props: MobileTimelineViewProps) {
+  const showEmpty =
+    !props.activeHost ||
+    (!props.hasLoadedContent &&
+      (props.hostConnecting || props.hostConfirmedOffline || Boolean(props.hostLoadError))) ||
+    (props.messagesLoading && props.timelineItems.length === 0) ||
+    !props.activeTopic;
+
   return (
     <>
       <div className="m-timeline-stage">
-        <main className="m-timeline" ref={timelineRef} onScroll={onScroll}>
-          {!activeHost ? (
-            <div className="m-empty-center">
-              <div className="m-empty-ico">
-                <QrCode size={24} />
-              </div>
-              <h2>{L("连接你的电脑猫咖", "Connect to your desktop Clowder")}</h2>
-              <p>
-                {L(
-                  "所有通信经由端到端加密隧道直达本机，中继服务器仅盲转密文。",
-                  "All traffic flows through an end-to-end encrypted tunnel directly to your computer; the relay server only forwards ciphertext.",
-                )}
-              </p>
-              <button type="button" className="btn primary" onClick={onOpenDevices}>
-                <QrCode size={14} />
-                <span>{L("扫码配对电脑", "Scan QR to pair")}</span>
-              </button>
-            </div>
-          ) : !hasLoadedContent && hostConnecting ? (
-            <div className="m-empty-center">
-              <div className="m-empty-ico">
-                <Lock size={22} />
-              </div>
-              <h2>
-                {L(`正在连接 ${activeHost.deviceName}…`, `Connecting to ${activeHost.deviceName}…`)}
-              </h2>
-              <p>
-                {L("端到端加密通道握手中，请稍候。", "Completing end-to-end encrypted handshake…")}
-              </p>
-            </div>
-          ) : !hasLoadedContent && (hostConfirmedOffline || hostLoadError) ? (
-            <div className="m-empty-center">
-              <div className="m-empty-ico">
-                <Lock size={22} />
-              </div>
-              <h2>
-                {hostConfirmedOffline
-                  ? L(`${activeHost.deviceName} 当前离线`, `${activeHost.deviceName} is offline`)
-                  : L("连接暂时中断", "Connection interrupted")}
-              </h2>
-              <p>
-                {hostLoadError ||
-                  L(
-                    "确认目标电脑上的猫咖正在运行且已开启远程互联。",
-                    "Make sure Clowder is running on your computer with remote access enabled.",
-                  )}
-              </p>
-              <div className="m-empty-btns">
-                <button type="button" className="btn subtle" onClick={onRetryConnection}>
-                  <RefreshCw size={14} />
-                  <span>{L("重试连接", "Retry")}</span>
-                </button>
-                <button type="button" className="btn primary" onClick={onOpenDevices}>
-                  {L("管理设备", "Manage devices")}
-                </button>
-              </div>
-            </div>
-          ) : messagesLoading && timelineItems.length === 0 ? (
-            <div className="m-empty-center">
-              <p>{L("正在解密同步话题…", "Decrypting and syncing topic…")}</p>
-            </div>
-          ) : !activeTopic ? (
-            <div className="m-empty-center">
-              <p>{L("这台电脑还没有话题", "No topics on this computer yet")}</p>
-              <button type="button" className="btn primary" onClick={onOpenNewTopic}>
-                <Plus size={14} />
-                <span>{L("新建话题", "New Topic")}</span>
-              </button>
-            </div>
+        <main className="m-timeline" ref={props.timelineRef} onScroll={props.onScroll}>
+          {showEmpty ? (
+            <MobileTimelineEmptyState
+              activeHost={props.activeHost} activeTopic={props.activeTopic}
+              hasLoadedContent={props.hasLoadedContent} hostConnecting={props.hostConnecting}
+              hostConfirmedOffline={props.hostConfirmedOffline} hostLoadError={props.hostLoadError}
+              messagesLoading={props.messagesLoading} timelineCount={props.timelineItems.length}
+              L={props.L} onOpenDevices={props.onOpenDevices}
+              onRetryConnection={props.onRetryConnection} onOpenNewTopic={props.onOpenNewTopic}
+            />
           ) : (
-            <div className="m-timeline-inner" ref={timelineInnerRef}>
-              {hasMoreMessages && (
-                <div ref={topSentinelRef} className="m-load-more-wrap">
-                  <button
-                    type="button"
-                    className="m-load-more-btn"
-                    disabled={loadingOlder}
-                    onClick={onLoadOlder}
-                  >
-                    {loadingOlder
-                      ? L("正在加载更早消息…", "Loading earlier messages…")
-                      : L("加载更早消息", "Load earlier messages")}
-                  </button>
-                </div>
-              )}
-
-              {timelineItems.length === 0 && (
-                <div className="m-empty-topic-hint">
-                  {L(
-                    "直接输入需求，或点左下角头像呼叫成员开始对话。",
-                    "Type a message below, or tap the avatar at bottom-left to call a member.",
-                  )}
-                </div>
-              )}
-
-              {timelineItems.map((item) => {
-                if (item.kind === "dm_group") {
-                  return (
-                    <MobileDmGroupRow
-                      key={item.id}
-                      messages={item.messages}
-                      topicId={activeTopic.id}
-                      agents={agents}
-                      agentById={agentById}
-                      onOpenFile={onOpenFile}
-                      onFillComposer={onFillComposer}
-                      onSelectTopic={onSelectTopic}
-                    />
-                  );
-                }
-                const msg = item.message;
-                const ag = msg.agentId ? agentById.get(msg.agentId) : undefined;
-                const isLead = Boolean(
-                  msg.agentId && activeTopic.leadAgentId && msg.agentId === activeTopic.leadAgentId,
-                );
-                return (
-                  <MobileMessageItem
-                    key={msg.id}
-                    msg={msg}
-                    agent={ag}
-                    isLead={isLead}
-                    runtimeMeta={msg.agentId ? agentRuntimeMetaById.get(msg.agentId) : undefined}
-                    agentRuntimeState={msg.agentId ? activeAgentStates[msg.agentId] : undefined}
-                    topicId={activeTopic.id}
-                    agents={agents}
-                    agentById={agentById}
-                    worksById={worksById}
-                    approval={msg.approvalId ? topicApprovals[msg.approvalId] : undefined}
-                    onResolveApproval={onResolveApproval}
-                    onResolveDecision={onResolveDecision}
-                    onOpenFile={onOpenFile}
-                    onFillComposer={onFillComposer}
-                    onOpenLightbox={onOpenLightbox}
-                    onToast={onToast}
-                  />
-                );
-              })}
-            </div>
+            <MobileTimelineMessages
+              activeTopic={props.activeTopic!} agents={props.agents} agentById={props.agentById}
+              worksById={props.worksById} agentRuntimeMetaById={props.agentRuntimeMetaById}
+              activeAgentStates={props.activeAgentStates} topicApprovals={props.topicApprovals}
+              timelineItems={props.timelineItems} hasMoreMessages={props.hasMoreMessages}
+              loadingOlder={props.loadingOlder} timelineInnerRef={props.timelineInnerRef}
+              topSentinelRef={props.topSentinelRef} L={props.L} onLoadOlder={props.onLoadOlder}
+              onSelectTopic={props.onSelectTopic} onResolveApproval={props.onResolveApproval}
+              onResolveDecision={props.onResolveDecision} onOpenFile={props.onOpenFile}
+              onFillComposer={props.onFillComposer} onOpenLightbox={props.onOpenLightbox}
+              onToast={props.onToast}
+            />
           )}
         </main>
 
-        {(showJumpToBottom || hasUnreadBelow) && (
-          <button
-            type="button"
-            className={`m-jump-bottom${hasUnreadBelow ? " has-new" : ""}`}
-            onClick={onJumpToBottom}
-            aria-label={
-              hasUnreadBelow
-                ? L("有新消息，点击回到底部", "New messages — jump to bottom")
-                : L("回到底部", "Jump to bottom")
-            }
-          >
-            {hasUnreadBelow && <span className="m-jump-dot" />}
-            <ArrowDown size={14} />
-            {hasUnreadBelow && <span>{L("新消息", "New")}</span>}
-          </button>
+        {(props.showJumpToBottom || props.hasUnreadBelow) && (
+          <MobileJumpToBottomButton
+            hasUnreadBelow={props.hasUnreadBelow}
+            L={props.L}
+            onClick={props.onJumpToBottom}
+          />
         )}
       </div>
 
-      {activeHost && (
-        <footer className="m-bottom">
-          {!composerFocused && (
-            <div className="m-thumb-strip">
-              <button type="button" className="m-chip" onClick={onOpenTopics}>
-                <List size={13} />
-                <span>{L("话题", "Topics")}</span>
-                {topics.filter((t) => !t.archived).length > 0 && (
-                  <span className="m-chip-cnt">{topics.filter((t) => !t.archived).length}</span>
-                )}
-              </button>
-              <button type="button" className="m-chip" onClick={onOpenDevices}>
-                <span className={`m-dot ${activeHost.online ? "is-on" : "is-idle"}`} />
-                <span className="m-chip-label">{activeHost.deviceName}</span>
-                <ChevronDown size={12} />
-              </button>
-              <button type="button" className="m-chip" onClick={onOpenInbox}>
-                <Inbox size={13} />
-                <span>{L("收件箱", "Inbox")}</span>
-                {totalPendingCount > 0 && (
-                  <span className="m-chip-cnt is-warn">{totalPendingCount}</span>
-                )}
-              </button>
-            </div>
-          )}
-
-          {activeHost.online && activeTopic && (
-            <MobileComposer
-              draftKey={`mobile:${activeHost.deviceId}:${activeTopic.id}`}
-              topicId={activeTopic.id}
-              leadAgentId={activeTopic.leadAgentId}
-              fallbackAgentId={recentResponderId}
-              agents={agents}
-              harnesses={harnesses}
-              agentEfforts={activeTopic.agentEfforts ?? {}}
-              onChangeAgentEfforts={onChangeAgentEfforts}
-              activeAgents={effectiveActiveAgents}
-              isWorking={isWorking}
-              endlessMode={Boolean(activeTopic.endlessMode)}
-              queue={topicQueue}
-              onQueueChange={onQueueChange}
-              onSend={onSend}
-              onCancel={onCancel}
-              onFocusChange={onComposerFocusChange}
-              onToast={onToast}
-              onOpenLightbox={onOpenLightbox}
-              externalFillRequest={externalFillRequest}
-            />
-          )}
-        </footer>
-      )}
+      <MobileTimelineFooter
+        activeHost={props.activeHost} activeTopic={props.activeTopic} topics={props.topics}
+        agents={props.agents} harnesses={props.harnesses} composerFocused={props.composerFocused}
+        totalPendingCount={props.totalPendingCount}
+        effectiveActiveAgents={props.effectiveActiveAgents}
+        recentResponderId={props.recentResponderId} isWorking={props.isWorking}
+        topicQueue={props.topicQueue} externalFillRequest={props.externalFillRequest} L={props.L}
+        onOpenTopics={props.onOpenTopics} onOpenDevices={props.onOpenDevices}
+        onOpenInbox={props.onOpenInbox} onChangeAgentEfforts={props.onChangeAgentEfforts}
+        onQueueChange={props.onQueueChange} onSend={props.onSend} onCancel={props.onCancel}
+        onComposerFocusChange={props.onComposerFocusChange} onToast={props.onToast}
+        onOpenLightbox={props.onOpenLightbox}
+      />
     </>
   );
 }

@@ -17,25 +17,12 @@ export interface UseCompanionAndExtrasOptions {
   closeSettings: () => void;
 }
 
-export function useCompanionAndExtras({
-  activeTopicIdRef,
-  topicsRef,
-  openTopicById,
-  refreshTopics,
-  closeSettings,
-}: UseCompanionAndExtrasOptions) {
-  const [companion, setCompanion] = useState<CompanionSnapshot | null>(null);
-  const [companionPanelOpen, setCompanionPanelOpen] = useState<boolean>(true);
-  const [focusCompanionLoopId, setFocusCompanionLoopId] = useState<string | null>(null);
-  const [focusCompanionRhythm, setFocusCompanionRhythm] = useState<boolean>(false);
-  const [friendsSnapshot, setFriendsSnapshot] = useState<FriendsSnapshot | null>(null);
+function useHarnessesAndCommons() {
   const [harnessesRefreshTick, setHarnessesRefreshTick] = useState(0);
   const [harnesses, setHarnesses] = useState<DetectedHarness[]>([]);
   const [commonsTableCount, setCommonsTableCount] = useState(0);
   const [commonsRevision, setCommonsRevision] = useState(0);
   const [commonsJustUpdated, setCommonsJustUpdated] = useState(false);
-  const [memorySettingsTick, setMemorySettingsTick] = useState(0);
-  const [memoryFocusTick, setMemoryFocusTick] = useState(0);
 
   const commonsPulseTimerRef = useRef<number | null>(null);
   const commonsCountReqSeqRef = useRef(0);
@@ -92,27 +79,40 @@ export function useCompanionAndExtras({
     }, 2600);
   }, []);
 
+  return {
+    harnesses,
+    setHarnesses,
+    harnessesRefreshTick,
+    setHarnessesRefreshTick,
+    commonsTableCount,
+    setCommonsTableCount,
+    commonsRevision,
+    setCommonsRevision,
+    commonsJustUpdated,
+    refreshCommonsCount,
+    triggerCommonsUpdatedPulse,
+  };
+}
+
+function useCompanionState({
+  activeTopicIdRef,
+  topicsRef,
+  openTopicById,
+  refreshTopics,
+  closeSettings,
+}: UseCompanionAndExtrasOptions) {
+  const [companion, setCompanion] = useState<CompanionSnapshot | null>(null);
+  const [companionPanelOpen, setCompanionPanelOpen] = useState<boolean>(true);
+  const [focusCompanionLoopId, setFocusCompanionLoopId] = useState<string | null>(null);
+  const [focusCompanionRhythm, setFocusCompanionRhythm] = useState<boolean>(false);
+
   const refreshCompanion = useCallback(async () => {
     try {
-      const snap = await api.getCompanion();
-      setCompanion(snap);
+      setCompanion(await api.getCompanion());
     } catch {
       // keep previous companion state if unavailable
     }
   }, []);
-
-  const refreshFriends = useCallback(async () => {
-    try {
-      const snap = await api.getFriends();
-      setFriendsSnapshot(snap);
-    } catch {
-      // keep previous friends state if unavailable
-    }
-  }, []);
-
-  useEffect(() => {
-    void refreshFriends();
-  }, [refreshFriends]);
 
   const loopTitles = useMemo(() => {
     const map = new Map<string, string>();
@@ -126,9 +126,7 @@ export function useCompanionAndExtras({
   const handleSelectCompanionLoop = useCallback(
     (loopId: string) => {
       const dailyTopicId = companion?.config.topicId;
-      if (dailyTopicId && activeTopicIdRef.current !== dailyTopicId) {
-        openTopicById(dailyTopicId);
-      }
+      if (dailyTopicId && activeTopicIdRef.current !== dailyTopicId) openTopicById(dailyTopicId);
       setCompanionPanelOpen(true);
       setFocusCompanionLoopId(loopId);
     },
@@ -151,9 +149,7 @@ export function useCompanionAndExtras({
       }
       const tid = snap.config.topicId;
       if (!tid) return;
-      if (!topicsRef.current.some((t) => t.id === tid)) {
-        await refreshTopics();
-      }
+      if (!topicsRef.current.some((t) => t.id === tid)) await refreshTopics();
       openTopicById(tid);
     })();
   }, [companion, refreshTopics, openTopicById, closeSettings, topicsRef]);
@@ -164,56 +160,55 @@ export function useCompanionAndExtras({
     try {
       await api.organizeCompanion(true);
     } catch (e) {
-      api
-        .getCompanion()
-        .then((next) => setCompanion(next))
-        .catch(() => {});
+      api.getCompanion().then((next) => setCompanion(next)).catch(() => {});
       throw e;
     }
   }, [companion?.organizing]);
 
   const handleEnableCompanionAutoOrganize = useCallback(async () => {
-    const next = await api.updateCompanionConfig({ autoOrganize: true });
-    setCompanion(next);
+    setCompanion(await api.updateCompanionConfig({ autoOrganize: true }));
   }, []);
+
+  return {
+    companion, setCompanion, companionPanelOpen, setCompanionPanelOpen,
+    focusCompanionLoopId, setFocusCompanionLoopId, focusCompanionRhythm, setFocusCompanionRhythm,
+    refreshCompanion, loopTitles, handleSelectCompanionLoop, handleOpenCompanionSettings,
+    handleOrganizeCompanion, handleEnableCompanionAutoOrganize,
+  };
+}
+
+export function useCompanionAndExtras(options: UseCompanionAndExtrasOptions) {
+  const companionState = useCompanionState(options);
+  const harnessesAndCommons = useHarnessesAndCommons();
+  const [friendsSnapshot, setFriendsSnapshot] = useState<FriendsSnapshot | null>(null);
+  const [memorySettingsTick, setMemorySettingsTick] = useState(0);
+  const [memoryFocusTick, setMemoryFocusTick] = useState(0);
+
+  const refreshFriends = useCallback(async () => {
+    try {
+      setFriendsSnapshot(await api.getFriends());
+    } catch {
+      // keep previous friends state if unavailable
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshFriends();
+  }, [refreshFriends]);
 
   const friendsOnlineCount = useMemo(
     () => (friendsSnapshot?.friends ?? []).filter((f) => f.status !== "offline").length,
     [friendsSnapshot],
   );
-
   const consumeMemoryFocus = useCallback(() => setMemoryFocusTick(0), []);
 
   return {
-    companion,
-    setCompanion,
-    companionPanelOpen,
-    setCompanionPanelOpen,
-    focusCompanionLoopId,
-    setFocusCompanionLoopId,
-    focusCompanionRhythm,
-    setFocusCompanionRhythm,
-    refreshCompanion,
-    loopTitles,
-    handleSelectCompanionLoop,
-    handleOpenCompanionSettings,
-    handleOrganizeCompanion,
-    handleEnableCompanionAutoOrganize,
+    ...companionState,
+    ...harnessesAndCommons,
     friendsSnapshot,
     setFriendsSnapshot,
     refreshFriends,
     friendsOnlineCount,
-    harnesses,
-    setHarnesses,
-    harnessesRefreshTick,
-    setHarnessesRefreshTick,
-    commonsTableCount,
-    setCommonsTableCount,
-    commonsRevision,
-    setCommonsRevision,
-    commonsJustUpdated,
-    refreshCommonsCount,
-    triggerCommonsUpdatedPulse,
     memorySettingsTick,
     setMemorySettingsTick,
     memoryFocusTick,

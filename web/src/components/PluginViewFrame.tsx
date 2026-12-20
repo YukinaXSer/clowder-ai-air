@@ -68,6 +68,92 @@ async function fetchSource(src: ContentSource): Promise<{ bytes: ArrayBuffer; sh
   return { bytes, sha256: await digestHex(bytes) };
 }
 interface PluginViewFrameProps { mode: "composer_toolbar" | "sidebar_nav" | "content_provider"; pluginId: string; entry: string; title: string; className?: string; source?: ContentSource | null; onInsertText?: (text: string) => void; onClose?: () => void; onOpenWork?: (workId: string, version?: number) => void }
+interface PluginFrameLatestProps {
+  mode: PluginViewFrameProps["mode"];
+  source: ContentSource | null;
+  onInsertText?: (text: string) => void;
+  onClose?: () => void;
+  onOpenWork?: (workId: string, version?: number) => void;
+}
+
+async function handlePluginOpenWorkIntent(
+  data: Record<string, unknown>,
+  props: PluginFrameLatestProps,
+  alive: () => boolean,
+  reply: (ok: boolean, result: unknown) => void,
+  onOpenWorkLatest: () => ((workId: string, version?: number) => void) | undefined,
+) {
+  const s = props.source;
+  if (props.mode !== "content_provider" || !s?.url || !s.name.toLowerCase().endsWith(".docx")) {
+    return reply(false, tr("仅支持正在查看的 DOCX 文档", "Only supported for the currently viewed DOCX document"));
+  }
+  const { sha256, bytes } = data;
+  if (typeof sha256 !== "string" || !/^[a-f0-9]{64}$/.test(sha256) || !(bytes instanceof ArrayBuffer) || bytes.byteLength === 0 || bytes.byteLength > MAX_BYTES) {
+    return reply(false, tr("修订文件无效或超过 32 MiB", "Revised file is invalid or exceeds 32 MiB"));
+  }
+  if (!alive()) return;
+  const current = await fetchSource(s);
+  if (!alive()) return;
+  if (current.sha256 !== sha256) return reply(false, tr("原件已变化，请重新打开文档", "Original file changed — please reopen the document"));
+  if (!window.confirm(tr(`将「${s.name}」的修订副本存入作品库？原文件不会被修改。`, `Save a revised copy of “${s.name}” to Works? The original file will not be modified.`))) {
+    return reply(false, tr("已取消", "Cancelled"));
+  }
+  if (!alive()) return;
+  const stem = s.name.replace(/\.[^.]+$/, "") || "document";
+  const form = new FormData();
+  form.append("file", new Blob([bytes], { type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" }), tr(`${stem}-修订.docx`, `${stem}-revised.docx`));
+  form.append("slug", `doc-${sha256.slice(0, 12)}-${stem}`);
+  form.append("title", tr(`${stem}（修订）`, `${stem} (Revised)`));
+  form.append("note", tr("插件导出修订副本", "Revised copy exported by plugin"));
+  const res = await fetch("/api/v1/works", { method: "POST", body: form });
+  if (!res.ok) throw new Error(tr(`保存作品失败 (${res.status})`, `Failed to save work (${res.status})`));
+  const out = (await res.json()) as { work?: { id?: string }; version?: { version?: number } };
+  const workId = out.work?.id;
+  if (typeof workId !== "string" || !workId) throw new Error(tr("没有收到作品编号", "Missing work ID in response"));
+  if (!alive()) return;
+  reply(true, { workId });
+  window.setTimeout(() => { if (alive()) onOpenWorkLatest()?.(workId, out.version?.version); }, 1000);
+}
+
+async function dispatchPluginFrameIntent(
+  data: Record<string, unknown>,
+  pluginId: string,
+  latest: { current: PluginFrameLatestProps },
+  alive: () => boolean,
+  reply: (ok: boolean, result: unknown) => void,
+) {
+  const { intent } = data;
+  const props = latest.current;
+  const s = props.source;
+  if (intent === "insertComposerText") {
+    if (props.mode !== "composer_toolbar") return reply(false, tr("当前挂点不支持该操作", "This action isn't supported in this slot"));
+    if (typeof data.text !== "string" || !data.text || data.text.length > 8000) return reply(false, tr("文本无效或过长", "Invalid or overly long text"));
+    reply(true, null); props.onInsertText?.(data.text); props.onClose?.(); return;
+  }
+  if (intent === "readPluginState" || intent === "writePluginState") {
+    return handlePluginState(data, props.mode, pluginId, reply);
+  }
+  if (intent === "copyText") return handlePluginCopyText(data, reply);
+  if (intent === "readScopedContext") {
+    if (props.mode === "sidebar_nav") {
+      const h = await api.getHealth({ timeoutMs: 3000 }).catch(() => ({} as { version?: string; os?: string }));
+      if (!alive()) return;
+      return reply(true, { hostVersion: String(h.version ?? "").trim().slice(0, 64), os: String(h.os ?? "").trim().slice(0, 32) });
+    }
+    if (props.mode === "content_provider") {
+      if (!s?.url || !s.name) return reply(false, tr("未选择可读取的文件", "No readable file selected"));
+      const file = await fetchSource(s);
+      if (!alive()) return;
+      return reply(true, { file: { name: s.name, sha256: file.sha256, bytes: file.bytes } });
+    }
+    return reply(false, tr("当前挂点不支持该操作", "This action isn't supported in this slot"));
+  }
+  if (intent === "openWork") {
+    return handlePluginOpenWorkIntent(data, props, alive, reply, () => latest.current.onOpenWork);
+  }
+  reply(false, tr("不支持的操作", "Unsupported action"));
+}
+
 export function PluginViewFrame({ mode, pluginId, entry, title, className, source = null, onInsertText, onClose, onOpenWork }: PluginViewFrameProps) {
   const { L } = useI18n();
   const { uiStyle } = useUIStyle();
@@ -78,7 +164,7 @@ export function PluginViewFrame({ mode, pluginId, entry, title, className, sourc
     return () => obs.disconnect();
   }, []);
   const frameRef = useRef<HTMLIFrameElement>(null);
-  const latest = useRef({ mode, source, onInsertText, onClose, onOpenWork });
+  const latest = useRef<PluginFrameLatestProps>({ mode, source, onInsertText, onClose, onOpenWork });
   latest.current = { mode, source, onInsertText, onClose, onOpenWork };
   const entryPath = entry.split("/").filter((seg) => seg && seg !== "." && seg !== "..").map(encodeURIComponent).join("/");
   const src = entryPath ? `/api/v1/plugins/${encodeURIComponent(pluginId)}/view/${entryPath}?theme=${theme}&uiStyle=${encodeURIComponent(uiStyle)}` : "";
@@ -89,68 +175,16 @@ export function PluginViewFrame({ mode, pluginId, entry, title, className, sourc
       if (!frame || !win || event.source !== win || event.origin !== "null") return;
       const data = event.data;
       if (!data || typeof data !== "object" || Array.isArray(data)) return;
-      const { requestId, intent } = data as Record<string, unknown>;
+      const { requestId } = data as Record<string, unknown>;
       if (typeof requestId !== "string" || !requestId || requestId.length > 128 || /\s/.test(requestId)) return;
       const alive = () => frameRef.current === frame && frame.isConnected && frame.contentWindow === win;
       const reply = (ok: boolean, result: unknown) => { if (alive()) win.postMessage({ requestId, ok, result }, "*"); };
-      const run = async () => {
-        const props = latest.current, s = props.source;
-        if (intent === "insertComposerText") {
-          if (props.mode !== "composer_toolbar") return reply(false, tr("当前挂点不支持该操作", "This action isn't supported in this slot"));
-          if (typeof data.text !== "string" || !data.text || data.text.length > 8000) return reply(false, tr("文本无效或过长", "Invalid or overly long text"));
-          reply(true, null); props.onInsertText?.(data.text); props.onClose?.(); return;
-        }
-        if (intent === "readPluginState" || intent === "writePluginState") {
-          return handlePluginState(data as Record<string, unknown>, props.mode, pluginId, reply);
-        }
-        if (intent === "copyText") {
-          return handlePluginCopyText(data as Record<string, unknown>, reply);
-        }
-        if (intent === "readScopedContext") {
-          if (props.mode === "sidebar_nav") {
-            const h = await api.getHealth({ timeoutMs: 3000 }).catch(() => ({} as { version?: string; os?: string }));
-            if (!alive()) return;
-            return reply(true, { hostVersion: String(h.version ?? "").trim().slice(0, 64), os: String(h.os ?? "").trim().slice(0, 32) });
-          }
-          if (props.mode === "content_provider") {
-            if (!s?.url || !s.name) return reply(false, tr("未选择可读取的文件", "No readable file selected"));
-            const file = await fetchSource(s);
-            if (!alive()) return;
-            return reply(true, { file: { name: s.name, sha256: file.sha256, bytes: file.bytes } });
-          }
-          return reply(false, tr("当前挂点不支持该操作", "This action isn't supported in this slot"));
-        }
-        if (intent === "openWork") {
-          if (props.mode !== "content_provider" || !s?.url || !s.name.toLowerCase().endsWith(".docx")) return reply(false, tr("仅支持正在查看的 DOCX 文档", "Only supported for the currently viewed DOCX document"));
-          const { sha256, bytes } = data;
-          if (typeof sha256 !== "string" || !/^[a-f0-9]{64}$/.test(sha256) || !(bytes instanceof ArrayBuffer) || bytes.byteLength === 0 || bytes.byteLength > MAX_BYTES) return reply(false, tr("修订文件无效或超过 32 MiB", "Revised file is invalid or exceeds 32 MiB"));
-          if (!alive()) return;
-          const current = await fetchSource(s);
-          if (!alive()) return;
-          if (current.sha256 !== sha256) return reply(false, tr("原件已变化，请重新打开文档", "Original file changed — please reopen the document"));
-          if (!window.confirm(tr(`将「${s.name}」的修订副本存入作品库？原文件不会被修改。`, `Save a revised copy of “${s.name}” to Works? The original file will not be modified.`))) return reply(false, tr("已取消", "Cancelled"));
-          if (!alive()) return;
-          const stem = s.name.replace(/\.[^.]+$/, "") || "document", form = new FormData();
-          form.append("file", new Blob([bytes], { type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" }), tr(`${stem}-修订.docx`, `${stem}-revised.docx`));
-          form.append("slug", `doc-${sha256.slice(0, 12)}-${stem}`);
-          form.append("title", tr(`${stem}（修订）`, `${stem} (Revised)`)); form.append("note", tr("插件导出修订副本", "Revised copy exported by plugin"));
-          const res = await fetch("/api/v1/works", { method: "POST", body: form });
-          if (!res.ok) throw new Error(tr(`保存作品失败 (${res.status})`, `Failed to save work (${res.status})`));
-          const out = (await res.json()) as { work?: { id?: string }; version?: { version?: number } };
-          const workId = out.work?.id;
-          if (typeof workId !== "string" || !workId) throw new Error(tr("没有收到作品编号", "Missing work ID in response"));
-          if (!alive()) return;
-          reply(true, { workId });
-          window.setTimeout(() => { if (alive()) latest.current.onOpenWork?.(workId, out.version?.version); }, 1000);
-          return;
-        }
-        reply(false, tr("不支持的操作", "Unsupported action"));
-      };
-      void run().catch((err) => reply(false, err instanceof Error ? err.message : tr("操作失败，请稍后重试", "Action failed. Please try again.")));
+      void dispatchPluginFrameIntent(data as Record<string, unknown>, pluginId, latest, alive, reply)
+        .catch((err) => reply(false, err instanceof Error ? err.message : tr("操作失败，请稍后重试", "Action failed. Please try again.")));
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [src]);
+  }, [src, pluginId]);
   if (!src) return null;
   const contentProvider = mode === "content_provider";
   const frame = (

@@ -377,155 +377,76 @@ export function formatLocalPathInsertText(
   return formatInlineTokensInsertText(tokens, beforeText, afterText);
 }
 
-/**
- * Splits composer draft text into character-exact segments.
- * When `activeCaret` is provided and falls within `[start, end]` of a token,
- * that token stays plain text so the user can continue editing (e.g. `@砚砚` -> `@砚砚2`)
- * before it folds into an atomic pill once the caret moves away or a delimiter is typed.
- */
-export function tokenizeComposerHighlights(
+interface HighlightSpan {
+  start: number;
+  end: number;
+  kind: Exclude<HighlightKind, "plain">;
+  agent?: Agent;
+  fileRef?: CodePathRef;
+  workRef?: WorkTokenRef;
+  work?: Work;
+  topicRef?: TopicLinkRef;
+  loopRef?: LoopLinkRef;
+}
+
+function maskHighlightPattern(
+  utf16Chars: string[],
+  re: RegExp,
+  onMatch?: (start: number, end: number, raw: string) => void,
+): void {
+  re.lastIndex = 0;
+  const snapshot = utf16Chars.join("");
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(snapshot)) !== null) {
+    const start = m.index;
+    const end = start + m[0].length;
+    onMatch?.(start, end, m[0]);
+    maskRange(utf16Chars, start, end);
+  }
+}
+
+function collectDeepLinkSpans(
   text: string,
-  agents: readonly Agent[],
-  presets: readonly CatCafePreset[] = [],
-  activeCaret?: number,
-  works: readonly Work[] = [],
+  utf16Chars: string[],
+  spans: HighlightSpan[],
+): void {
+  const lower = text.toLowerCase();
+  if (lower.includes("clowder://topic/")) {
+    maskHighlightPattern(utf16Chars, RE_MD_TOPIC_LINK, (start, end, raw) => {
+      const topicRef = parseTopicDeepLink(raw);
+      if (topicRef) spans.push({ start, end, kind: "topic", topicRef });
+    });
+    maskHighlightPattern(utf16Chars, RE_BARE_TOPIC_LINK, (start, _end, raw) => {
+      const cleanedRaw = raw.replace(/\.+$/, "");
+      const topicRef = parseTopicDeepLink(cleanedRaw);
+      if (topicRef) spans.push({ start, end: start + cleanedRaw.length, kind: "topic", topicRef });
+    });
+  }
+  if (lower.includes("clowder://loop/")) {
+    maskHighlightPattern(utf16Chars, RE_MD_LOOP_LINK, (start, end, raw) => {
+      const loopRef = parseLoopDeepLink(raw);
+      if (loopRef) spans.push({ start, end, kind: "loop", loopRef });
+    });
+    maskHighlightPattern(utf16Chars, RE_BARE_LOOP_LINK, (start, _end, raw) => {
+      const cleanedRaw = raw.replace(/\.+$/, "");
+      const loopRef = parseLoopDeepLink(cleanedRaw);
+      if (loopRef) spans.push({ start, end: start + cleanedRaw.length, kind: "loop", loopRef });
+    });
+  }
+}
+
+function buildHighlightSegments(
+  text: string,
+  activeSpans: HighlightSpan[],
   topicTitles?: ReadonlyMap<string, string>,
   loopTitles?: ReadonlyMap<string, string>,
 ): HighlightSegment[] {
-  if (!text) return [];
-
-  const aliasTable = buildMentionAliasTable(agents, presets, { includeUnavailable: false });
-  const workBySlug = new Map<string, Work>();
-  for (const w of works) {
-    if (w.slug) workBySlug.set(w.slug, w);
-  }
-  // Use UTF-16 code-unit array so regex match.index and slice() indices match verbatim.
-  const utf16Chars = text.split("");
-
-  interface Span {
-    start: number;
-    end: number;
-    kind: Exclude<HighlightKind, "plain">;
-    agent?: Agent;
-    fileRef?: CodePathRef;
-    workRef?: WorkTokenRef;
-    work?: Work;
-    topicRef?: TopicLinkRef;
-    loopRef?: LoopLinkRef;
-  }
-  const spans: Span[] = [];
-
-  const maskPattern = (re: RegExp, onMatch?: (start: number, end: number, raw: string) => void) => {
-    re.lastIndex = 0;
-    const snapshot = utf16Chars.join("");
-    let m: RegExpExecArray | null;
-    while ((m = re.exec(snapshot)) !== null) {
-      const start = m.index;
-      const end = start + m[0].length;
-      onMatch?.(start, end, m[0]);
-      maskRange(utf16Chars, start, end);
-    }
-  };
-
-  maskPattern(RE_FENCED_CODE);
-  maskPattern(RE_INLINE_CODE, (start, end, raw) => {
-    const inner = raw.slice(1, -1);
-    const workRef = parseWorkTokenRef(inner);
-    if (workRef) {
-      spans.push({
-        start,
-        end,
-        kind: "work",
-        workRef,
-        work: workBySlug.get(workRef.slug),
-      });
-      return;
-    }
-    const ref = parseCodePathRef(inner);
-    if (ref) {
-      spans.push({ start, end, kind: "file", fileRef: ref });
-    }
-  });
-  if (text.toLowerCase().includes("clowder://topic/")) {
-    maskPattern(RE_MD_TOPIC_LINK, (start, end, raw) => {
-      const topicRef = parseTopicDeepLink(raw);
-      if (topicRef) {
-        spans.push({ start, end, kind: "topic", topicRef });
-      }
-    });
-    maskPattern(RE_BARE_TOPIC_LINK, (start, end, raw) => {
-      const cleanedRaw = raw.replace(/\.+$/, "");
-      const topicRef = parseTopicDeepLink(cleanedRaw);
-      if (topicRef) {
-        spans.push({
-          start,
-          end: start + cleanedRaw.length,
-          kind: "topic",
-          topicRef,
-        });
-      }
-    });
-  }
-  if (text.toLowerCase().includes("clowder://loop/")) {
-    maskPattern(RE_MD_LOOP_LINK, (start, end, raw) => {
-      const loopRef = parseLoopDeepLink(raw);
-      if (loopRef) {
-        spans.push({ start, end, kind: "loop", loopRef });
-      }
-    });
-    maskPattern(RE_BARE_LOOP_LINK, (start, end, raw) => {
-      const cleanedRaw = raw.replace(/\.+$/, "");
-      const loopRef = parseLoopDeepLink(cleanedRaw);
-      if (loopRef) {
-        spans.push({
-          start,
-          end: start + cleanedRaw.length,
-          kind: "loop",
-          loopRef,
-        });
-      }
-    });
-  }
-  maskPattern(RE_URL);
-  maskPattern(RE_EMAIL);
-
-  const maskedLower = utf16Chars.join("").toLowerCase();
-  for (const tok of scanMaskedTokens(maskedLower, aliasTable)) {
-    spans.push({
-      start: tok.start,
-      end: tok.end,
-      kind: tok.kind,
-      agent: tok.agent,
-    });
-  }
-
-  const activeSpans = spans.filter((sp) => {
-    if (activeCaret === undefined) return true;
-    if (sp.kind === "topic" || sp.kind === "loop") {
-      // Pasted/inserted deep links fold immediately even when the caret sits right at the boundary.
-      return activeCaret <= sp.start || activeCaret >= sp.end;
-    }
-    return activeCaret < sp.start || activeCaret > sp.end;
-  });
-
-  if (activeSpans.length === 0) {
-    return [{ text, kind: "plain", start: 0, end: text.length, isChip: false }];
-  }
-
-  activeSpans.sort((a, b) => a.start - b.start);
-
   const out: HighlightSegment[] = [];
   let cursor = 0;
   for (const sp of activeSpans) {
     if (sp.start < cursor) continue;
     if (sp.start > cursor) {
-      out.push({
-        text: text.slice(cursor, sp.start),
-        kind: "plain",
-        start: cursor,
-        end: sp.start,
-        isChip: false,
-      });
+      out.push({ text: text.slice(cursor, sp.start), kind: "plain", start: cursor, end: sp.start, isChip: false });
     }
     const resolvedTopicTitle = sp.topicRef
       ? topicTitles?.get(sp.topicRef.topicId)?.trim() ||
@@ -558,15 +479,72 @@ export function tokenizeComposerHighlights(
     cursor = sp.end;
   }
   if (cursor < text.length) {
-    out.push({
-      text: text.slice(cursor),
-      kind: "plain",
-      start: cursor,
-      end: text.length,
-      isChip: false,
-    });
+    out.push({ text: text.slice(cursor), kind: "plain", start: cursor, end: text.length, isChip: false });
   }
   return out;
+}
+
+/**
+ * Splits composer draft text into character-exact segments.
+ * When `activeCaret` is provided and falls within `[start, end]` of a token,
+ * that token stays plain text so the user can continue editing (e.g. `@砚砚` -> `@砚砚2`)
+ * before it folds into an atomic pill once the caret moves away or a delimiter is typed.
+ */
+export function tokenizeComposerHighlights(
+  text: string,
+  agents: readonly Agent[],
+  presets: readonly CatCafePreset[] = [],
+  activeCaret?: number,
+  works: readonly Work[] = [],
+  topicTitles?: ReadonlyMap<string, string>,
+  loopTitles?: ReadonlyMap<string, string>,
+): HighlightSegment[] {
+  if (!text) return [];
+
+  const aliasTable = buildMentionAliasTable(agents, presets, { includeUnavailable: false });
+  const workBySlug = new Map<string, Work>();
+  for (const w of works) {
+    if (w.slug) workBySlug.set(w.slug, w);
+  }
+  // Use UTF-16 code-unit array so regex match.index and slice() indices match verbatim.
+  const utf16Chars = text.split("");
+  const spans: HighlightSpan[] = [];
+
+  maskHighlightPattern(utf16Chars, RE_FENCED_CODE);
+  maskHighlightPattern(utf16Chars, RE_INLINE_CODE, (start, end, raw) => {
+    const inner = raw.slice(1, -1);
+    const workRef = parseWorkTokenRef(inner);
+    if (workRef) {
+      spans.push({ start, end, kind: "work", workRef, work: workBySlug.get(workRef.slug) });
+      return;
+    }
+    const ref = parseCodePathRef(inner);
+    if (ref) spans.push({ start, end, kind: "file", fileRef: ref });
+  });
+  collectDeepLinkSpans(text, utf16Chars, spans);
+  maskHighlightPattern(utf16Chars, RE_URL);
+  maskHighlightPattern(utf16Chars, RE_EMAIL);
+
+  const maskedLower = utf16Chars.join("").toLowerCase();
+  for (const tok of scanMaskedTokens(maskedLower, aliasTable)) {
+    spans.push({ start: tok.start, end: tok.end, kind: tok.kind, agent: tok.agent });
+  }
+
+  const activeSpans = spans.filter((sp) => {
+    if (activeCaret === undefined) return true;
+    if (sp.kind === "topic" || sp.kind === "loop") {
+      // Pasted/inserted deep links fold immediately even when the caret sits right at the boundary.
+      return activeCaret <= sp.start || activeCaret >= sp.end;
+    }
+    return activeCaret < sp.start || activeCaret > sp.end;
+  });
+
+  if (activeSpans.length === 0) {
+    return [{ text, kind: "plain", start: 0, end: text.length, isChip: false }];
+  }
+
+  activeSpans.sort((a, b) => a.start - b.start);
+  return buildHighlightSegments(text, activeSpans, topicTitles, loopTitles);
 }
 
 /**

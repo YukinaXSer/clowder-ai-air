@@ -90,6 +90,104 @@ export interface ZoomableLightboxProps {
   }) => ReactNode;
 }
 
+function useZoomKeyboardShortcuts({
+  handleZoomIn,
+  handleZoomOut,
+  handleFit,
+  zoomTo,
+}: {
+  handleZoomIn: () => void;
+  handleZoomOut: () => void;
+  handleFit: () => void;
+  zoomTo: (scale: number) => void;
+}) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key === "+" || e.key === "=") {
+        e.preventDefault();
+        handleZoomIn();
+      } else if (e.key === "-") {
+        e.preventDefault();
+        handleZoomOut();
+      } else if (e.key === "0") {
+        e.preventDefault();
+        handleFit();
+      } else if (e.key === "1") {
+        e.preventDefault();
+        zoomTo(1);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [handleZoomIn, handleZoomOut, handleFit, zoomTo]);
+}
+
+function ZoomLightboxControls({
+  effectiveScale,
+  pct,
+  isAtFit,
+  extraControls,
+  onZoomOut,
+  onZoomIn,
+  onToggleFitOrActual,
+  onFit,
+}: {
+  effectiveScale: number;
+  pct: number;
+  isAtFit: boolean;
+  extraControls?: ReactNode;
+  onZoomOut: () => void;
+  onZoomIn: () => void;
+  onToggleFitOrActual: () => void;
+  onFit: () => void;
+}) {
+  const { L } = useI18n();
+  return (
+    <>
+      <button
+        type="button"
+        className="md-head-btn"
+        onClick={onZoomOut}
+        disabled={effectiveScale <= MIN_STAGE_ZOOM + 0.001}
+        title={L("缩小 (-)", "Zoom out (-)")}
+      >
+        <Minus size={13} />
+      </button>
+      <button
+        type="button"
+        className="md-head-btn md-zoom-pct-btn"
+        onClick={onToggleFitOrActual}
+        title={L(
+          "点击切换 100% 原始尺寸 / 适应窗口 (双击画布也可切换)",
+          "Toggle 100% actual size / fit window (or double-click canvas)",
+        )}
+      >
+        {pct}%
+      </button>
+      <button
+        type="button"
+        className="md-head-btn"
+        onClick={onZoomIn}
+        disabled={effectiveScale >= MAX_STAGE_ZOOM - 0.001}
+        title={L("放大 (+)", "Zoom in (+)")}
+      >
+        <Plus size={13} />
+      </button>
+      <button
+        type="button"
+        className={`md-head-btn${isAtFit ? " is-active" : ""}`}
+        onClick={onFit}
+        title={L("适应窗口 (0)", "Fit to window (0)")}
+      >
+        <Maximize2 size={12} />
+        <span>{L("适应", "Fit")}</span>
+      </button>
+      {extraControls}
+    </>
+  );
+}
+
 /**
  * Portaled zoomable + pannable lightbox stage shared by Mermaid, SVG, and Images.
  * Scales by layout dimensions (never CSS `transform: scale`) inside a `margin: auto`
@@ -112,56 +210,19 @@ export function ZoomableLightbox({
     [],
   );
 
-  const {
-    stageRef,
-    effectiveScale,
-    scaledWidth,
-    scaledHeight,
-    canPan,
-    dragging,
-    isAtFit,
-    pct,
-    zoomTo,
-    handleZoomIn,
-    handleZoomOut,
-    handleFit,
-    handleToggleFitOrActual,
-    handlePointerDown,
-    handlePointerMove,
-    endDrag,
-  } = useZoomPanStage({
+  const stage = useZoomPanStage({
     naturalWidth,
     naturalHeight,
     computeAvailableSize,
     wheelRequiresModifier: true,
   });
 
-  // Keyboard zoom shortcuts (+, -, 0 fit, 1 actual size)
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
-      if (e.key === "+" || e.key === "=") {
-        e.preventDefault();
-        handleZoomIn();
-      } else if (e.key === "-") {
-        e.preventDefault();
-        handleZoomOut();
-      } else if (e.key === "0") {
-        e.preventDefault();
-        handleFit();
-      } else if (e.key === "1") {
-        e.preventDefault();
-        zoomTo(1);
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [handleZoomIn, handleZoomOut, handleFit, zoomTo]);
+  useZoomKeyboardShortcuts(stage);
 
   const stageClass = [
     "md-zoom-stage",
-    canPan ? "is-pannable" : "",
-    dragging ? "is-dragging" : "",
+    stage.canPan ? "is-pannable" : "",
+    stage.dragging ? "is-dragging" : "",
   ]
     .filter(Boolean)
     .join(" ");
@@ -172,59 +233,28 @@ export function ZoomableLightbox({
       size="wide"
       onClose={onClose}
       controls={
-        <>
-          <button
-            type="button"
-            className="md-head-btn"
-            onClick={handleZoomOut}
-            disabled={effectiveScale <= MIN_STAGE_ZOOM + 0.001}
-            title={L("缩小 (-)", "Zoom out (-)")}
-          >
-            <Minus size={13} />
-          </button>
-          <button
-            type="button"
-            className="md-head-btn md-zoom-pct-btn"
-            onClick={handleToggleFitOrActual}
-            title={L(
-              "点击切换 100% 原始尺寸 / 适应窗口 (双击画布也可切换)",
-              "Toggle 100% actual size / fit window (or double-click canvas)",
-            )}
-          >
-            {pct}%
-          </button>
-          <button
-            type="button"
-            className="md-head-btn"
-            onClick={handleZoomIn}
-            disabled={effectiveScale >= MAX_STAGE_ZOOM - 0.001}
-            title={L("放大 (+)", "Zoom in (+)")}
-          >
-            <Plus size={13} />
-          </button>
-          <button
-            type="button"
-            className={`md-head-btn${isAtFit ? " is-active" : ""}`}
-            onClick={handleFit}
-            title={L("适应窗口 (0)", "Fit to window (0)")}
-          >
-            <Maximize2 size={12} />
-            <span>{L("适应", "Fit")}</span>
-          </button>
-          {extraControls}
-        </>
+        <ZoomLightboxControls
+          effectiveScale={stage.effectiveScale}
+          pct={stage.pct}
+          isAtFit={stage.isAtFit}
+          extraControls={extraControls}
+          onZoomOut={stage.handleZoomOut}
+          onZoomIn={stage.handleZoomIn}
+          onToggleFitOrActual={stage.handleToggleFitOrActual}
+          onFit={stage.handleFit}
+        />
       }
     >
       <div
-        ref={stageRef}
+        ref={stage.stageRef}
         className={stageClass}
-        onPointerDown={handlePointerDown}
-        onPointerMove={handlePointerMove}
-        onPointerUp={endDrag}
-        onPointerCancel={endDrag}
-        onDoubleClick={handleToggleFitOrActual}
+        onPointerDown={stage.handlePointerDown}
+        onPointerMove={stage.handlePointerMove}
+        onPointerUp={stage.endDrag}
+        onPointerCancel={stage.endDrag}
+        onDoubleClick={stage.handleToggleFitOrActual}
         title={
-          canPan
+          stage.canPan
             ? L(
                 "按住拖拽平移，Ctrl/Cmd + 滚轮缩放，双击切换尺寸",
                 "Drag to pan, Ctrl/Cmd + scroll to zoom, double-click to toggle size",
@@ -239,12 +269,16 @@ export function ZoomableLightbox({
           <div
             className="md-zoom-surface"
             style={
-              scaledWidth && scaledHeight
-                ? { width: `${scaledWidth}px`, height: `${scaledHeight}px` }
+              stage.scaledWidth && stage.scaledHeight
+                ? { width: `${stage.scaledWidth}px`, height: `${stage.scaledHeight}px` }
                 : undefined
             }
           >
-            {children({ width: scaledWidth, height: scaledHeight, scale: effectiveScale })}
+            {children({
+              width: stage.scaledWidth,
+              height: stage.scaledHeight,
+              scale: stage.effectiveScale,
+            })}
           </div>
         </div>
       </div>

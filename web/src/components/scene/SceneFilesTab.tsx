@@ -6,7 +6,7 @@ import {
   MessageSquareQuote,
   X,
 } from "lucide-react";
-import type { ReactNode, RefObject } from "react";
+import type { RefObject } from "react";
 import type { FSSearchHit, Project, TreeEntry } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
 import { isImeComposing } from "../../lib/ime";
@@ -34,7 +34,9 @@ interface SceneFilesBodyProps {
   treeErrors: Record<string, string>;
   creating: InlineCreateState | null;
   createInputRef: RefObject<HTMLInputElement | null>;
-  onCreatingChange: (next: InlineCreateState | null | ((prev: InlineCreateState | null) => InlineCreateState | null)) => void;
+  onCreatingChange: (
+    next: InlineCreateState | null | ((prev: InlineCreateState | null) => InlineCreateState | null),
+  ) => void;
   onSubmitInlineCreate: () => void;
   onSelectPath: (path: string, isDir: boolean) => void;
   onToggleDir: (dirPath: string) => void;
@@ -47,343 +49,381 @@ interface SceneFilesBodyProps {
   onRemoveProject: (projectId: string) => Promise<void>;
 }
 
-export function SceneFilesBody({
-  effectiveProjects,
-  searchQuery,
-  searchResults,
-  searchLoading,
-  searchTruncated,
-  showHidden,
-  sortMode,
-  openFilePaths,
-  selectedPath,
-  expandedRepos,
-  expandedDirs,
-  treeCache,
-  loadingPaths,
-  treeErrors,
+function SceneInlineCreateRow({
   creating,
+  singleRepo,
+  depth,
   createInputRef,
   onCreatingChange,
   onSubmitInlineCreate,
+}: {
+  creating: InlineCreateState;
+  singleRepo: boolean;
+  depth: number;
+  createInputRef: RefObject<HTMLInputElement | null>;
+  onCreatingChange: SceneFilesBodyProps["onCreatingChange"];
+  onSubmitInlineCreate: () => void;
+}) {
+  const { L } = useI18n();
+  const indent = (singleRepo ? 10 : 14) + depth * 16;
+  return (
+    <div className="tree-create-wrap">
+      <div className="tree-create-row" style={{ paddingLeft: indent }}>
+        {creating.isDir ? (
+          <ChevronRight size={14} className="tree-chev" />
+        ) : (
+          <FileTypeIcon name={creating.name || "file.txt"} size={15} />
+        )}
+        <input
+          ref={createInputRef}
+          className="tree-create-input"
+          value={creating.name}
+          disabled={creating.busy}
+          placeholder={
+            creating.isDir ? L("输入文件夹名…", "Folder name…") : L("输入文件名…", "File name…")
+          }
+          onChange={(e) => {
+            const val = e.target.value;
+            onCreatingChange((prev) => (prev ? { ...prev, name: val, error: "" } : null));
+          }}
+          onKeyDown={(e) => {
+            if (isImeComposing(e)) return;
+            if (e.key === "Enter") {
+              e.preventDefault();
+              onSubmitInlineCreate();
+            } else if (e.key === "Escape") {
+              e.preventDefault();
+              onCreatingChange(null);
+            }
+          }}
+          onBlur={() => {
+            if (!creating.name.trim() && !creating.busy) {
+              onCreatingChange(null);
+            }
+          }}
+        />
+      </div>
+      {creating.error && (
+        <div className="tree-create-err" style={{ paddingLeft: indent + 20 }}>
+          {creating.error}
+        </div>
+      )}
+    </div>
+  );
+}
+
+interface SceneTreeSharedProps {
+  singleRepo: boolean;
+  showHidden: boolean;
+  sortMode: SortMode;
+  openFilePaths: Set<string>;
+  selectedPath: string | null;
+  expandedDirs: Record<string, boolean>;
+  treeCache: Record<string, TreeEntry[]>;
+  loadingPaths: Record<string, boolean>;
+  treeErrors: Record<string, string>;
+  creating: InlineCreateState | null;
+  createInputRef: RefObject<HTMLInputElement | null>;
+  onCreatingChange: SceneFilesBodyProps["onCreatingChange"];
+  onSubmitInlineCreate: () => void;
+  onSelectPath: (path: string, isDir: boolean) => void;
+  onToggleDir: (dirPath: string) => void;
+  onOpenFile: (fileRef: string) => void;
+  onQuoteFile: (refText: string) => void;
+}
+
+function SceneTreeEntryRow({
+  repo,
+  entry,
+  depth,
+  indent,
+  shared,
+}: {
+  repo: Project;
+  entry: TreeEntry;
+  depth: number;
+  indent: number;
+  shared: SceneTreeSharedProps;
+}) {
+  const { L } = useI18n();
+  const fileActions = useFileActions();
+  const rel = relativeToRoot(entry.path, repo.path, entry.name);
+  const normEntry = entry.path.replace(/\\/g, "/");
+  const isOpenInWorkbench = !entry.isDir && shared.openFilePaths.has(normEntry);
+  const isSelected = isOpenInWorkbench || shared.selectedPath === entry.path;
+  const quoteRef = entry.isDir ? `\`${repo.name}/${rel}/\`` : `\`${repo.name}/${rel}\``;
+  const isOpen = entry.isDir && Boolean(shared.expandedDirs[entry.path]);
+
+  const row = (
+    <div
+      data-tree-path={entry.path}
+      className={`tree-row${isSelected ? " is-selected" : ""}${entry.hidden ? " is-hidden" : ""}`}
+      style={{ paddingLeft: indent }}
+      draggable
+      onDragStart={(e) => {
+        e.dataTransfer.setData(CLOWDER_FILE_REF_MIME, quoteRef);
+        e.dataTransfer.setData("text/plain", quoteRef);
+        e.dataTransfer.effectAllowed = "copy";
+      }}
+      title={
+        entry.isDir
+          ? L(
+              `${entry.path}（可拖入对话引用，右键更多操作）`,
+              `${entry.path} (drag to quote, right-click for more)`,
+            )
+          : L(
+              `${entry.path}（点击预览，拖入对话或右键更多操作）`,
+              `${entry.path} (click to preview, drag to quote, right-click for more)`,
+            )
+      }
+      onClick={() => {
+        if (entry.isDir) {
+          shared.onToggleDir(entry.path);
+        } else {
+          shared.onSelectPath(entry.path, false);
+          shared.onOpenFile(entry.path);
+        }
+      }}
+      onContextMenu={(e) => {
+        shared.onSelectPath(entry.path, entry.isDir);
+        fileActions?.openContextMenu(e, {
+          fileRef: entry.path,
+          label: entry.name,
+          isDir: entry.isDir,
+          quoteRef,
+        });
+      }}
+    >
+      {entry.isDir ? (
+        isOpen ? (
+          <ChevronDown size={14} className="tree-chev" />
+        ) : (
+          <ChevronRight size={14} className="tree-chev" />
+        )
+      ) : (
+        <FileTypeIcon name={entry.name} size={15} />
+      )}
+      <span className="tree-row-name">{entry.name}</span>
+      <button
+        type="button"
+        className="tree-quote-btn"
+        title={
+          entry.isDir
+            ? L("引用目录路径到输入框", "Quote folder path in composer")
+            : L("引用文件路径到输入框", "Quote file path in composer")
+        }
+        onClick={(e) => {
+          e.stopPropagation();
+          shared.onQuoteFile(quoteRef);
+        }}
+      >
+        <MessageSquareQuote size={13} />
+      </button>
+    </div>
+  );
+
+  if (!entry.isDir) return row;
+
+  return (
+    <div>
+      {row}
+      {isOpen && <SceneTreeNodes repo={repo} dirPath={entry.path} depth={depth + 1} shared={shared} />}
+    </div>
+  );
+}
+
+function SceneTreeNodes({
+  repo,
+  dirPath,
+  depth,
+  shared,
+}: {
+  repo: Project;
+  dirPath: string;
+  depth: number;
+  shared: SceneTreeSharedProps;
+}) {
+  const { L } = useI18n();
+  const indent = (shared.singleRepo ? 10 : 14) + depth * 16;
+  const isCreatingHere = shared.creating?.parentPath === dirPath;
+
+  const createRow =
+    isCreatingHere && shared.creating ? (
+      <SceneInlineCreateRow
+        creating={shared.creating}
+        singleRepo={shared.singleRepo}
+        depth={depth}
+        createInputRef={shared.createInputRef}
+        onCreatingChange={shared.onCreatingChange}
+        onSubmitInlineCreate={shared.onSubmitInlineCreate}
+      />
+    ) : null;
+
+  if (shared.loadingPaths[dirPath] && !shared.treeCache[dirPath]) {
+    return (
+      <>
+        {createRow}
+        <div className="tree-meta" style={{ paddingLeft: indent + 6 }}>
+          {L("读取中…", "Loading…")}
+        </div>
+      </>
+    );
+  }
+  if (shared.treeErrors[dirPath]) {
+    return (
+      <div className="tree-meta" style={{ paddingLeft: indent + 6, color: "var(--danger)" }}>
+        {L("无法读取目录", "Unable to read folder")}
+      </div>
+    );
+  }
+
+  const rawEntries = shared.treeCache[dirPath] ?? [];
+  const visibleEntries = sortEntries(
+    shared.showHidden ? rawEntries : rawEntries.filter((e) => !e.hidden),
+    shared.sortMode,
+  );
+
+  if (visibleEntries.length === 0 && !isCreatingHere) {
+    return (
+      <div className="tree-meta" style={{ paddingLeft: indent + 6 }}>
+        {L("空目录", "Empty folder")}
+      </div>
+    );
+  }
+
+  return (
+    <>
+      {createRow}
+      {visibleEntries.map((entry) => (
+        <SceneTreeEntryRow
+          key={entry.path}
+          repo={repo}
+          entry={entry}
+          depth={depth}
+          indent={indent}
+          shared={shared}
+        />
+      ))}
+    </>
+  );
+}
+
+function SceneSearchResultsList({
+  searchResults,
+  searchLoading,
+  searchTruncated,
+  singleRepo,
+  selectedPath,
   onSelectPath,
-  onToggleDir,
-  onToggleRepo,
   onRevealDirInTree,
   onOpenFile,
   onQuoteFile,
-  onOpenRefPicker,
-  onSetPrimaryProject,
-  onRemoveProject,
-}: SceneFilesBodyProps) {
+}: {
+  searchResults: FSSearchHit[];
+  searchLoading: boolean;
+  searchTruncated: boolean;
+  singleRepo: boolean;
+  selectedPath: string | null;
+  onSelectPath: (path: string, isDir: boolean) => void;
+  onRevealDirInTree: (hit: FSSearchHit) => void;
+  onOpenFile: (fileRef: string) => void;
+  onQuoteFile: (refText: string) => void;
+}) {
   const { L } = useI18n();
   const fileActions = useFileActions();
-  const singleRepo = effectiveProjects.length === 1;
-
-  const renderInlineCreateRow = (depth: number) => {
-    if (!creating) return null;
-    const indent = (singleRepo ? 10 : 14) + depth * 16;
-    return (
-      <div className="tree-create-wrap">
-        <div className="tree-create-row" style={{ paddingLeft: indent }}>
-          {creating.isDir ? (
-            <ChevronRight size={14} className="tree-chev" />
-          ) : (
-            <FileTypeIcon name={creating.name || "file.txt"} size={15} />
-          )}
-          <input
-            ref={createInputRef}
-            className="tree-create-input"
-            value={creating.name}
-            disabled={creating.busy}
-            placeholder={
-              creating.isDir ? L("输入文件夹名…", "Folder name…") : L("输入文件名…", "File name…")
-            }
-            onChange={(e) => {
-              const val = e.target.value;
-              onCreatingChange((prev) => (prev ? { ...prev, name: val, error: "" } : null));
-            }}
-            onKeyDown={(e) => {
-              if (isImeComposing(e)) return;
-              if (e.key === "Enter") {
-                e.preventDefault();
-                onSubmitInlineCreate();
-              } else if (e.key === "Escape") {
-                e.preventDefault();
-                onCreatingChange(null);
-              }
-            }}
-            onBlur={() => {
-              if (!creating.name.trim() && !creating.busy) {
-                onCreatingChange(null);
-              }
-            }}
-          />
-        </div>
-        {creating.error && (
-          <div className="tree-create-err" style={{ paddingLeft: indent + 20 }}>
-            {creating.error}
-          </div>
-        )}
-      </div>
-    );
-  };
-
-  const renderTreeNodes = (repo: Project, dirPath: string, depth: number): ReactNode => {
-    const baseIndent = singleRepo ? 10 : 14;
-    const indent = baseIndent + depth * 16;
-    const isCreatingHere = creating?.parentPath === dirPath;
-
-    if (loadingPaths[dirPath] && !treeCache[dirPath]) {
-      return (
+  return (
+    <div className="scene-search-results">
+      {searchLoading ? (
+        <div className="scene-empty-note">{L("正在搜索…", "Searching…")}</div>
+      ) : searchResults.length === 0 ? (
+        <div className="scene-empty-note">{L("未找到匹配文件", "No matching files")}</div>
+      ) : (
         <>
-          {isCreatingHere && renderInlineCreateRow(depth)}
-          <div className="tree-meta" style={{ paddingLeft: indent + 6 }}>
-            {L("读取中…", "Loading…")}
-          </div>
-        </>
-      );
-    }
-    if (treeErrors[dirPath]) {
-      return (
-        <div className="tree-meta" style={{ paddingLeft: indent + 6, color: "var(--danger)" }}>
-          {L("无法读取目录", "Unable to read folder")}
-        </div>
-      );
-    }
-
-    const rawEntries = treeCache[dirPath] ?? [];
-    const visibleEntries = sortEntries(
-      showHidden ? rawEntries : rawEntries.filter((e) => !e.hidden),
-      sortMode,
-    );
-
-    if (visibleEntries.length === 0 && !isCreatingHere) {
-      return (
-        <div className="tree-meta" style={{ paddingLeft: indent + 6 }}>
-          {L("空目录", "Empty folder")}
-        </div>
-      );
-    }
-
-    return (
-      <>
-        {isCreatingHere && renderInlineCreateRow(depth)}
-        {visibleEntries.map((entry) => {
-          const rel = relativeToRoot(entry.path, repo.path, entry.name);
-          const normEntry = entry.path.replace(/\\/g, "/");
-          const isOpenInWorkbench = !entry.isDir && openFilePaths.has(normEntry);
-          const isSelected = isOpenInWorkbench || selectedPath === entry.path;
-
-          if (entry.isDir) {
-            const isOpen = Boolean(expandedDirs[entry.path]);
-            const dirRef = `\`${repo.name}/${rel}/\``;
+          {searchResults.map((hit) => {
+            const { dirPart } = splitRelPath(hit.relPath);
+            const isSelected = selectedPath === hit.path;
+            const quoteRef = `\`${hit.repoName}/${hit.relPath}${hit.isDir ? "/" : ""}\``;
             return (
-              <div key={entry.path}>
-                <div
-                  data-tree-path={entry.path}
-                  className={`tree-row${isSelected ? " is-selected" : ""}${entry.hidden ? " is-hidden" : ""}`}
-                  style={{ paddingLeft: indent }}
-                  draggable
-                  onDragStart={(e) => {
-                    e.dataTransfer.setData(CLOWDER_FILE_REF_MIME, dirRef);
-                    e.dataTransfer.setData("text/plain", dirRef);
-                    e.dataTransfer.effectAllowed = "copy";
-                  }}
-                  onClick={() => onToggleDir(entry.path)}
-                  onContextMenu={(e) => {
-                    onSelectPath(entry.path, true);
-                    fileActions?.openContextMenu(e, {
-                      fileRef: entry.path,
-                      label: entry.name,
-                      isDir: true,
-                      quoteRef: dirRef,
-                    });
-                  }}
-                  title={L(
-                    `${entry.path}（可拖入对话引用，右键更多操作）`,
-                    `${entry.path} (drag to quote, right-click for more)`,
-                  )}
-                >
-                  {isOpen ? (
-                    <ChevronDown size={14} className="tree-chev" />
-                  ) : (
-                    <ChevronRight size={14} className="tree-chev" />
-                  )}
-                  <span className="tree-row-name">{entry.name}</span>
-                  <button
-                    type="button"
-                    className="tree-quote-btn"
-                    title={L("引用目录路径到输入框", "Quote folder path in composer")}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onQuoteFile(dirRef);
-                    }}
-                  >
-                    <MessageSquareQuote size={13} />
-                  </button>
-                </div>
-                {isOpen && renderTreeNodes(repo, entry.path, depth + 1)}
-              </div>
-            );
-          }
-
-          const fileRef = `\`${repo.name}/${rel}\``;
-          return (
-            <div
-              key={entry.path}
-              data-tree-path={entry.path}
-              className={`tree-row${isSelected ? " is-selected" : ""}${entry.hidden ? " is-hidden" : ""}`}
-              style={{ paddingLeft: indent }}
-              draggable
-              onDragStart={(e) => {
-                e.dataTransfer.setData(CLOWDER_FILE_REF_MIME, fileRef);
-                e.dataTransfer.setData("text/plain", fileRef);
-                e.dataTransfer.effectAllowed = "copy";
-              }}
-              title={L(
-                `${entry.path}（点击预览，拖入对话或右键更多操作）`,
-                `${entry.path} (click to preview, drag to quote, right-click for more)`,
-              )}
-              onClick={() => {
-                onSelectPath(entry.path, false);
-                onOpenFile(entry.path);
-              }}
-              onContextMenu={(e) => {
-                onSelectPath(entry.path, false);
-                fileActions?.openContextMenu(e, {
-                  fileRef: entry.path,
-                  label: entry.name,
-                  isDir: false,
-                  quoteRef: fileRef,
-                });
-              }}
-            >
-              <FileTypeIcon name={entry.name} size={15} />
-              <span className="tree-row-name">{entry.name}</span>
-              <button
-                type="button"
-                className="tree-quote-btn"
-                title={L("引用文件路径到输入框", "Quote file path in composer")}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onQuoteFile(fileRef);
+              <div
+                key={hit.path}
+                className={`tree-row is-search-hit${isSelected ? " is-selected" : ""}${hit.hidden ? " is-hidden" : ""}`}
+                title={hit.path}
+                onClick={() => {
+                  if (hit.isDir) {
+                    onRevealDirInTree(hit);
+                  } else {
+                    onSelectPath(hit.path, false);
+                    onOpenFile(hit.path);
+                  }
+                }}
+                onContextMenu={(e) => {
+                  onSelectPath(hit.path, hit.isDir);
+                  fileActions?.openContextMenu(e, {
+                    fileRef: hit.path,
+                    label: hit.name,
+                    isDir: hit.isDir,
+                    quoteRef,
+                  });
                 }}
               >
-                <MessageSquareQuote size={13} />
-              </button>
-            </div>
-          );
-        })}
-      </>
-    );
-  };
-
-  if (searchQuery.trim()) {
-    return (
-      <div className="scene-search-results">
-        {searchLoading ? (
-          <div className="scene-empty-note">{L("正在搜索…", "Searching…")}</div>
-        ) : searchResults.length === 0 ? (
-          <div className="scene-empty-note">{L("未找到匹配文件", "No matching files")}</div>
-        ) : (
-          <>
-            {searchResults.map((hit) => {
-              const { dirPart } = splitRelPath(hit.relPath);
-              const isSelected = selectedPath === hit.path;
-              return (
-                <div
-                  key={hit.path}
-                  className={`tree-row is-search-hit${isSelected ? " is-selected" : ""}${hit.hidden ? " is-hidden" : ""}`}
-                  title={hit.path}
-                  onClick={() => {
-                    if (hit.isDir) {
-                      onRevealDirInTree(hit);
-                    } else {
-                      onSelectPath(hit.path, false);
-                      onOpenFile(hit.path);
-                    }
-                  }}
-                  onContextMenu={(e) => {
-                    onSelectPath(hit.path, hit.isDir);
-                    fileActions?.openContextMenu(e, {
-                      fileRef: hit.path,
-                      label: hit.name,
-                      isDir: hit.isDir,
-                      quoteRef: `\`${hit.repoName}/${hit.relPath}${hit.isDir ? "/" : ""}\``,
-                    });
+                {hit.isDir ? (
+                  <ChevronRight size={14} className="tree-chev" />
+                ) : (
+                  <FileTypeIcon name={hit.name} size={15} />
+                )}
+                <span className="tree-hit-main">
+                  <span className="tree-row-name">{hit.name}</span>
+                  {(dirPart || !singleRepo) && (
+                    <span className="tree-hit-sub">
+                      {!singleRepo ? (dirPart ? `${hit.repoName}/${dirPart}` : hit.repoName) : dirPart}
+                    </span>
+                  )}
+                </span>
+                <button
+                  type="button"
+                  className="tree-quote-btn"
+                  title={L("引用路径到输入框", "Quote path in composer")}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onQuoteFile(quoteRef);
                   }}
                 >
-                  {hit.isDir ? (
-                    <ChevronRight size={14} className="tree-chev" />
-                  ) : (
-                    <FileTypeIcon name={hit.name} size={15} />
-                  )}
-                  <span className="tree-hit-main">
-                    <span className="tree-row-name">{hit.name}</span>
-                    {(dirPart || !singleRepo) && (
-                      <span className="tree-hit-sub">
-                        {!singleRepo
-                          ? dirPart
-                            ? `${hit.repoName}/${dirPart}`
-                            : hit.repoName
-                          : dirPart}
-                      </span>
-                    )}
-                  </span>
-                  <button
-                    type="button"
-                    className="tree-quote-btn"
-                    title={L("引用路径到输入框", "Quote path in composer")}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onQuoteFile(`\`${hit.repoName}/${hit.relPath}${hit.isDir ? "/" : ""}\``);
-                    }}
-                  >
-                    <MessageSquareQuote size={13} />
-                  </button>
-                </div>
-              );
-            })}
-            {searchTruncated && (
-              <div className="tree-meta" style={{ paddingLeft: 10 }}>
-                {L(
-                  `结果较多，仅展示前 ${searchResults.length} 项`,
-                  `Showing first ${searchResults.length} results`,
-                )}
+                  <MessageSquareQuote size={13} />
+                </button>
               </div>
-            )}
-          </>
-        )}
-      </div>
-    );
-  }
-
-  if (effectiveProjects.length === 0) {
-    return (
-      <div className="scene-empty">
-        <p>
-          {L(
-            "当前为纯讨论话题，尚未关联本地文件夹。",
-            "This is a chat-only topic with no folder attached yet.",
+            );
+          })}
+          {searchTruncated && (
+            <div className="tree-meta" style={{ paddingLeft: 10 }}>
+              {L(
+                `结果较多，仅展示前 ${searchResults.length} 项`,
+                `Showing first ${searchResults.length} results`,
+              )}
+            </div>
           )}
-        </p>
-        <button type="button" className="scene-empty-btn" onClick={onOpenRefPicker}>
-          <FolderPlus size={14} />
-          <span>{L("挂载工作目录", "Attach workspace folder")}</span>
-        </button>
-      </div>
-    );
-  }
+        </>
+      )}
+    </div>
+  );
+}
 
-  if (singleRepo) {
-    return (
-      <div className="repo-block">
-        {renderTreeNodes(effectiveProjects[0], effectiveProjects[0].path, 0)}
-      </div>
-    );
-  }
-
+function SceneMultiRepoList({
+  effectiveProjects,
+  expandedRepos,
+  shared,
+  onToggleRepo,
+  onSetPrimaryProject,
+  onRemoveProject,
+}: {
+  effectiveProjects: Project[];
+  expandedRepos: Record<string, boolean>;
+  shared: SceneTreeSharedProps;
+  onToggleRepo: (repoPath: string, currentlyOpen: boolean) => void;
+  onSetPrimaryProject: (projectId: string) => Promise<void>;
+  onRemoveProject: (projectId: string) => Promise<void>;
+}) {
+  const { L } = useI18n();
+  const fileActions = useFileActions();
   return (
     <>
       {effectiveProjects.map((repo, idx) => {
@@ -398,7 +438,7 @@ export function SceneFilesBody({
               title={shortenHomePath(repo.path)}
               onClick={() => onToggleRepo(repo.path, isOpen)}
               onContextMenu={(e) => {
-                onSelectPath(repo.path, true);
+                shared.onSelectPath(repo.path, true);
                 fileActions?.openContextMenu(e, {
                   fileRef: repo.path,
                   label: repo.name,
@@ -452,10 +492,92 @@ export function SceneFilesBody({
                 </button>
               )}
             </div>
-            {isOpen && renderTreeNodes(repo, repo.path, 0)}
+            {isOpen && <SceneTreeNodes repo={repo} dirPath={repo.path} depth={0} shared={shared} />}
           </div>
         );
       })}
     </>
+  );
+}
+
+export function SceneFilesBody(props: SceneFilesBodyProps) {
+  const { L } = useI18n();
+  const singleRepo = props.effectiveProjects.length === 1;
+
+  if (props.searchQuery.trim()) {
+    return (
+      <SceneSearchResultsList
+        searchResults={props.searchResults}
+        searchLoading={props.searchLoading}
+        searchTruncated={props.searchTruncated}
+        singleRepo={singleRepo}
+        selectedPath={props.selectedPath}
+        onSelectPath={props.onSelectPath}
+        onRevealDirInTree={props.onRevealDirInTree}
+        onOpenFile={props.onOpenFile}
+        onQuoteFile={props.onQuoteFile}
+      />
+    );
+  }
+
+  if (props.effectiveProjects.length === 0) {
+    return (
+      <div className="scene-empty">
+        <p>
+          {L(
+            "当前为纯讨论话题，尚未关联本地文件夹。",
+            "This is a chat-only topic with no folder attached yet.",
+          )}
+        </p>
+        <button type="button" className="scene-empty-btn" onClick={props.onOpenRefPicker}>
+          <FolderPlus size={14} />
+          <span>{L("挂载工作目录", "Attach workspace folder")}</span>
+        </button>
+      </div>
+    );
+  }
+
+  const shared: SceneTreeSharedProps = {
+    singleRepo,
+    showHidden: props.showHidden,
+    sortMode: props.sortMode,
+    openFilePaths: props.openFilePaths,
+    selectedPath: props.selectedPath,
+    expandedDirs: props.expandedDirs,
+    treeCache: props.treeCache,
+    loadingPaths: props.loadingPaths,
+    treeErrors: props.treeErrors,
+    creating: props.creating,
+    createInputRef: props.createInputRef,
+    onCreatingChange: props.onCreatingChange,
+    onSubmitInlineCreate: props.onSubmitInlineCreate,
+    onSelectPath: props.onSelectPath,
+    onToggleDir: props.onToggleDir,
+    onOpenFile: props.onOpenFile,
+    onQuoteFile: props.onQuoteFile,
+  };
+
+  if (singleRepo) {
+    return (
+      <div className="repo-block">
+        <SceneTreeNodes
+          repo={props.effectiveProjects[0]}
+          dirPath={props.effectiveProjects[0].path}
+          depth={0}
+          shared={shared}
+        />
+      </div>
+    );
+  }
+
+  return (
+    <SceneMultiRepoList
+      effectiveProjects={props.effectiveProjects}
+      expandedRepos={props.expandedRepos}
+      shared={shared}
+      onToggleRepo={props.onToggleRepo}
+      onSetPrimaryProject={props.onSetPrimaryProject}
+      onRemoveProject={props.onRemoveProject}
+    />
   );
 }

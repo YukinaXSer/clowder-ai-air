@@ -1,9 +1,4 @@
-import {
-  ChevronDown,
-  PanelRight,
-  Pin,
-  X,
-} from "lucide-react";
+import { ChevronDown, PanelRight, Pin, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   STATUS_META,
@@ -66,75 +61,26 @@ interface ChatTopbarProps {
   onJumpStreaming?: () => void;
 }
 
-export function ChatTopbar({
-  topic,
-  projects,
+function CompanionTopbarLeft({
+  topicId,
   agents,
-  harnesses,
-  workingAgents,
-  endlessRetrying,
-  isCompanionTopic,
   companionSnapshot,
   companionMainAgent,
   onSwitchCompanionMainCat,
-  sceneOpen,
-  chatRightInset,
-  openWorkbenchTabCount,
-  onToggleScene,
-  onOpenFilesPanel,
-  onAttachRefProject,
-  onAttachRefPath,
-  onRemoveProject,
-  onDeleteProject,
-  onSetPrimaryProject,
-  onRenameTopic,
-  onTogglePin,
-  onSetLeadAgent,
-  onToggleEndless,
-  onSaveEndlessGoal,
-  onDismissStatus,
-  topicRelations,
-  parentRelation,
-  onSpawnSubtopic,
-  onDetachTopic,
-  onSelectTopic,
-  worktreeRepos,
-  worktreesLoading,
-  onRefreshWorktrees,
-  onBrowseWorktree,
-  onQuoteFile,
-  onRemoveWorktrees,
-  onJumpStreaming,
-}: ChatTopbarProps) {
+}: {
+  topicId: string;
+  agents: Agent[];
+  companionSnapshot: CompanionSnapshot | null;
+  companionMainAgent: Agent;
+  onSwitchCompanionMainCat?: (agentId: string) => Promise<void>;
+}) {
   const { L } = useI18n();
   const [mainCatPopOpen, setMainCatPopOpen] = useState(false);
-  const [titleDraft, setTitleDraft] = useState(topic.title);
-  const [editingTitle, setEditingTitle] = useState(false);
-  const [pinBusy, setPinBusy] = useState(false);
-
   const mainCatPopRef = useRef<HTMLDivElement>(null);
-  const titleInputRef = useRef<HTMLInputElement>(null);
-  const initializedTopicIdRef = useRef(topic.id);
 
   useEffect(() => {
-    if (initializedTopicIdRef.current !== topic.id) {
-      initializedTopicIdRef.current = topic.id;
-      setEditingTitle(false);
-      setMainCatPopOpen(false);
-      setTitleDraft(topic.title);
-      return;
-    }
-    if (!editingTitle) {
-      setTitleDraft(topic.title);
-    }
-  }, [topic.id, topic.title, editingTitle]);
-
-  useEffect(() => {
-    if (editingTitle) {
-      titleInputRef.current?.focus();
-      titleInputRef.current?.select();
-    }
-  }, [editingTitle]);
+    setMainCatPopOpen(false);
+  }, [topicId]);
 
   useEffect(() => {
     if (!mainCatPopOpen) return;
@@ -147,16 +93,267 @@ export function ChatTopbar({
     return () => window.removeEventListener("mousedown", onDown);
   }, [mainCatPopOpen]);
 
+  return (
+    <div className="comp-topbar-left" ref={mainCatPopRef}>
+      <button
+        type="button"
+        className="comp-maincat-btn"
+        title={L("点击切换日常主猫", "Switch daily Main Cat")}
+        onClick={() => setMainCatPopOpen((v) => !v)}
+      >
+        <AgentAvatar agent={companionMainAgent} size={AVATAR_SIZE.control} />
+        <span className="comp-maincat-title">
+          {companionMainAgent.displayName} · {L("日常", "Daily")}
+        </span>
+        <ChevronDown size={13} />
+      </button>
+      <span className="comp-topbar-status">
+        {companionSnapshot?.organizing ? (
+          <WorkingIndicator size={11} />
+        ) : (
+          <span className="comp-topbar-dot" aria-hidden="true" />
+        )}
+        <span>
+          {companionSnapshot?.organizing
+            ? L("正在整理…", "Organizing…")
+            : companionSnapshot?.config.lastOrganizedAt
+              ? L("已整理", "Organized")
+              : L("自动整理已开启", "Auto-organize on")}
+        </span>
+      </span>
+      {mainCatPopOpen && onSwitchCompanionMainCat && (
+        <div
+          className="comp-maincat-pop"
+          role="menu"
+          aria-label={L("选择日常主猫", "Choose Main Cat")}
+        >
+          <div className="comp-maincat-pop-title">{L("选择日常主猫", "Choose Main Cat")}</div>
+          {agents.map((ag) => {
+            const active = ag.id === companionMainAgent.id;
+            return (
+              <button
+                key={ag.id}
+                type="button"
+                className={`comp-maincat-pop-row${active ? " is-active" : ""}`}
+                onClick={() => {
+                  setMainCatPopOpen(false);
+                  if (!active) void onSwitchCompanionMainCat(ag.id);
+                }}
+              >
+                <AgentAvatar agent={ag} size={AVATAR_SIZE.control} />
+                <span>{ag.displayName}</span>
+                <span className="comp-maincat-pop-role">
+                  {active ? L("当前主猫", "Active") : ag.adapter}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function TopicTitleEditor({
+  topicId,
+  title,
+  editing,
+  onEditingChange,
+  onRenameTopic,
+}: {
+  topicId: string;
+  title: string;
+  editing: boolean;
+  onEditingChange: (editing: boolean) => void;
+  onRenameTopic: (title: string) => void;
+}) {
+  const { L } = useI18n();
+  const [titleDraft, setTitleDraft] = useState(title);
+  const titleInputRef = useRef<HTMLInputElement>(null);
+  const initializedTopicIdRef = useRef(topicId);
+
+  useEffect(() => {
+    if (initializedTopicIdRef.current !== topicId) {
+      initializedTopicIdRef.current = topicId;
+      onEditingChange(false);
+      setTitleDraft(title);
+      return;
+    }
+    if (!editing) setTitleDraft(title);
+  }, [topicId, title, editing, onEditingChange]);
+
+  useEffect(() => {
+    if (editing) {
+      titleInputRef.current?.focus();
+      titleInputRef.current?.select();
+    }
+  }, [editing]);
+
   const commitTitle = () => {
     const trimmed = titleDraft.trim();
-    if (trimmed && trimmed !== topic.title) {
-      onRenameTopic(trimmed);
-    } else {
-      setTitleDraft(topic.title);
-    }
-    setEditingTitle(false);
+    if (trimmed && trimmed !== title) onRenameTopic(trimmed);
+    else setTitleDraft(title);
+    onEditingChange(false);
   };
 
+  if (editing) {
+    return (
+      <input
+        ref={titleInputRef}
+        className="title-input is-editing"
+        value={titleDraft}
+        aria-label={L("话题标题", "Topic title")}
+        onChange={(e) => setTitleDraft(e.target.value)}
+        onBlur={commitTitle}
+        onKeyDown={(e) => {
+          if (isImeComposing(e)) return;
+          if (e.key === "Enter") {
+            e.preventDefault();
+            commitTitle();
+          } else if (e.key === "Escape") {
+            e.preventDefault();
+            setTitleDraft(title);
+            onEditingChange(false);
+          }
+        }}
+      />
+    );
+  }
+  return (
+    <button
+      type="button"
+      className="title-btn"
+      title={L("点击重命名话题", "Click to rename topic")}
+      onClick={() => {
+        setTitleDraft(title);
+        onEditingChange(true);
+      }}
+    >
+      {title}
+    </button>
+  );
+}
+
+function TopicBreadcrumbTitle({
+  topic,
+  projects,
+  topicRelations,
+  parentRelation,
+  onOpenFilesPanel,
+  onAttachRefProject,
+  onAttachRefPath,
+  onRemoveProject,
+  onDeleteProject,
+  onSetPrimaryProject,
+  onRenameTopic,
+  onSpawnSubtopic,
+  onDetachTopic,
+  onSelectTopic,
+}: Pick<
+  ChatTopbarProps,
+  | "topic"
+  | "projects"
+  | "topicRelations"
+  | "parentRelation"
+  | "onOpenFilesPanel"
+  | "onAttachRefProject"
+  | "onAttachRefPath"
+  | "onRemoveProject"
+  | "onDeleteProject"
+  | "onSetPrimaryProject"
+  | "onRenameTopic"
+  | "onSpawnSubtopic"
+  | "onDetachTopic"
+  | "onSelectTopic"
+>) {
+  const { L } = useI18n();
+  const [editingTitle, setEditingTitle] = useState(false);
+
+  return (
+    <div className="crumb-wrap">
+      <ChatTopbarRepoMenu
+        topic={topic}
+        projects={projects}
+        onOpenFilesPanel={onOpenFilesPanel}
+        onAttachRefProject={onAttachRefProject}
+        onAttachRefPath={onAttachRefPath}
+        onRemoveProject={onRemoveProject}
+        onDeleteProject={onDeleteProject}
+        onSetPrimaryProject={onSetPrimaryProject}
+      />
+      <span className="crumb-sep" aria-hidden="true">/</span>
+      {parentRelation && onSelectTopic && (
+        <>
+          <button
+            type="button"
+            className="crumb-parent-btn"
+            title={L(
+              `回到上级话题「${parentRelation.topic.title}」`,
+              `Back to parent topic "${parentRelation.topic.title}"`,
+            )}
+            onClick={() => onSelectTopic(parentRelation.topic.id)}
+          >
+            {parentRelation.topic.title}
+          </button>
+          <span className="crumb-sep" aria-hidden="true">/</span>
+        </>
+      )}
+      <TopicTitleEditor
+        topicId={topic.id}
+        title={topic.title}
+        editing={editingTitle}
+        onEditingChange={setEditingTitle}
+        onRenameTopic={onRenameTopic}
+      />
+      {!editingTitle && onSelectTopic && (
+        <TopicLineagePopover
+          topic={topic}
+          relations={topicRelations}
+          onSelectTopic={onSelectTopic}
+          onSpawnSubtopic={onSpawnSubtopic}
+          onDetachTopic={onDetachTopic}
+        />
+      )}
+    </div>
+  );
+}
+
+function TopicPinButton({
+  pinned,
+  onTogglePin,
+}: {
+  pinned: boolean;
+  onTogglePin: () => Promise<void>;
+}) {
+  const { L } = useI18n();
+  const [pinBusy, setPinBusy] = useState(false);
+  const label = pinned ? L("取消置顶此话题", "Unpin topic") : L("置顶此话题", "Pin topic");
+  return (
+    <button
+      type="button"
+      className={`chat-pin-btn${pinned ? " is-pinned" : ""}`}
+      title={label}
+      aria-label={label}
+      aria-pressed={pinned}
+      disabled={pinBusy}
+      onClick={async () => {
+        if (pinBusy) return;
+        setPinBusy(true);
+        try {
+          await onTogglePin();
+        } finally {
+          setPinBusy(false);
+        }
+      }}
+    >
+      <Pin size={13.5} strokeWidth={1.8} fill={pinned ? "currentColor" : "none"} />
+    </button>
+  );
+}
+
+function ChatTopbarActions(props: ChatTopbarProps) {
+  const { L } = useI18n();
+  const { topic, agents, workingAgents, worktreeRepos, sceneOpen, openWorkbenchTabCount } = props;
   const st = STATUS_META[topic.status] ?? STATUS_META.idle;
   const statusDismissible = topic.status === "needs_reply" || topic.status === "error";
   const hasGitWorktrees = useMemo(
@@ -164,6 +361,96 @@ export function ChatTopbar({
     [worktreeRepos],
   );
   const showLiveCapsule = hasGitWorktrees || topic.status === "working" || workingAgents.length > 0;
+  const showDivider =
+    (agents.some((a) => isAgentReady(a)) || Boolean(topic.leadAgentId)) &&
+    (statusDismissible ||
+      showLiveCapsule ||
+      Boolean(props.onTogglePin && !topic.archived) ||
+      !sceneOpen);
+  const workbenchToggleLabel =
+    openWorkbenchTabCount > 0
+      ? L(
+          `展开工作台（${openWorkbenchTabCount} 个已打开标签）`,
+          `Open workbench (${openWorkbenchTabCount} open tabs)`,
+        )
+      : L("展开右侧工作台", "Open right workbench");
+
+  return (
+    <>
+      <LeadRoster
+        topicId={topic.id}
+        agents={agents}
+        harnesses={props.harnesses}
+        agentEfforts={topic.agentEfforts}
+        leadAgentId={topic.leadAgentId}
+        endlessMode={Boolean(topic.endlessMode)}
+        endlessRounds={topic.endlessRounds ?? 0}
+        endlessRetrying={props.endlessRetrying}
+        endlessGoal={topic.endlessGoal ?? ""}
+        endlessGoalSource={topic.endlessGoalSource ?? ""}
+        placement="topbar"
+        onSelect={props.onSetLeadAgent}
+        onToggleEndless={props.onToggleEndless}
+        onSaveEndlessGoal={props.onSaveEndlessGoal}
+      />
+      {showDivider && <span className="topbar-divider" aria-hidden="true" />}
+      {statusDismissible && (
+        <button
+          type="button"
+          className="status-tag is-dismissible"
+          style={{ background: st.tint, color: st.ink }}
+          title={L(
+            `${topic.needsReplyNote || topic.statusNote || st.label}（点击标记已知晓，移出待我回复）`,
+            `${topic.needsReplyNote || topic.statusNote || st.label} (click to mark acknowledged)`,
+          )}
+          onClick={() => void props.onDismissStatus()}
+        >
+          <span className="dot" style={{ background: st.color }} />
+          <span>{st.label}</span>
+          <X size={11} className="status-tag-dismiss" />
+        </button>
+      )}
+      {props.onTogglePin && !topic.archived && (
+        <TopicPinButton pinned={Boolean(topic.pinned)} onTogglePin={props.onTogglePin} />
+      )}
+      <WorktreePopover
+        topic={topic}
+        agents={agents}
+        workingAgents={workingAgents}
+        isRouting={topic.status === "working" && workingAgents.length === 0}
+        repos={worktreeRepos}
+        loading={props.worktreesLoading}
+        onRefresh={props.onRefreshWorktrees}
+        onSelectTopic={(tid) => props.onSelectTopic?.(tid)}
+        onBrowseWorktree={props.onBrowseWorktree}
+        onQuotePath={props.onQuoteFile}
+        onRemoveWorktrees={props.onRemoveWorktrees}
+        onJumpStreaming={props.onJumpStreaming}
+      />
+      {!sceneOpen && (
+        <button
+          type="button"
+          className={`icon-btn${openWorkbenchTabCount > 0 ? " has-wb-badge" : ""}`}
+          title={workbenchToggleLabel}
+          aria-label={workbenchToggleLabel}
+          onClick={props.onToggleScene}
+        >
+          <PanelRight size={15} strokeWidth={1.7} />
+          {openWorkbenchTabCount > 0 && (
+            <span className="chat-wb-toggle-count">{openWorkbenchTabCount}</span>
+          )}
+        </button>
+      )}
+    </>
+  );
+}
+
+export function ChatTopbar(props: ChatTopbarProps) {
+  const { L } = useI18n();
+  const { sceneOpen, chatRightInset, isCompanionTopic, companionMainAgent } = props;
+  const companionToggleLabel = sceneOpen
+    ? L("收起右侧记忆与挂念", "Hide memory & follow-ups")
+    : L("展开右侧记忆与挂念", "Show memory & follow-ups");
 
   return (
     <header
@@ -172,143 +459,30 @@ export function ChatTopbar({
     >
       <div className="chat-topbar-left">
         {isCompanionTopic && companionMainAgent ? (
-          <div className="comp-topbar-left" ref={mainCatPopRef}>
-            <button
-              type="button"
-              className="comp-maincat-btn"
-              title={L("点击切换日常主猫", "Switch daily Main Cat")}
-              onClick={() => setMainCatPopOpen((v) => !v)}
-            >
-              <AgentAvatar agent={companionMainAgent} size={AVATAR_SIZE.control} />
-              <span className="comp-maincat-title">
-                {companionMainAgent.displayName} · {L("日常", "Daily")}
-              </span>
-              <ChevronDown size={13} />
-            </button>
-            <span className="comp-topbar-status">
-              {companionSnapshot?.organizing ? (
-                <WorkingIndicator size={11} />
-              ) : (
-                <span className="comp-topbar-dot" aria-hidden="true" />
-              )}
-              <span>
-                {companionSnapshot?.organizing
-                  ? L("正在整理…", "Organizing…")
-                  : companionSnapshot?.config.lastOrganizedAt
-                    ? L("已整理", "Organized")
-                    : L("自动整理已开启", "Auto-organize on")}
-              </span>
-            </span>
-            {mainCatPopOpen && onSwitchCompanionMainCat && (
-              <div
-                className="comp-maincat-pop"
-                role="menu"
-                aria-label={L("选择日常主猫", "Choose Main Cat")}
-              >
-                <div className="comp-maincat-pop-title">{L("选择日常主猫", "Choose Main Cat")}</div>
-                {agents.map((ag) => {
-                  const active = ag.id === companionMainAgent.id;
-                  return (
-                    <button
-                      key={ag.id}
-                      type="button"
-                      className={`comp-maincat-pop-row${active ? " is-active" : ""}`}
-                      onClick={() => {
-                        setMainCatPopOpen(false);
-                        if (!active) void onSwitchCompanionMainCat(ag.id);
-                      }}
-                    >
-                      <AgentAvatar agent={ag} size={AVATAR_SIZE.control} />
-                      <span>{ag.displayName}</span>
-                      <span className="comp-maincat-pop-role">
-                        {active ? L("当前主猫", "Active") : ag.adapter}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
+          <CompanionTopbarLeft
+            topicId={props.topic.id}
+            agents={props.agents}
+            companionSnapshot={props.companionSnapshot}
+            companionMainAgent={companionMainAgent}
+            onSwitchCompanionMainCat={props.onSwitchCompanionMainCat}
+          />
         ) : (
-          <div className="crumb-wrap">
-            <ChatTopbarRepoMenu
-              topic={topic}
-              projects={projects}
-              onOpenFilesPanel={onOpenFilesPanel}
-              onAttachRefProject={onAttachRefProject}
-              onAttachRefPath={onAttachRefPath}
-              onRemoveProject={onRemoveProject}
-              onDeleteProject={onDeleteProject}
-              onSetPrimaryProject={onSetPrimaryProject}
-            />
-
-            <span className="crumb-sep" aria-hidden="true">
-              /
-            </span>
-
-            {parentRelation && onSelectTopic && (
-              <>
-                <button
-                  type="button"
-                  className="crumb-parent-btn"
-                  title={L(
-                    `回到上级话题「${parentRelation.topic.title}」`,
-                    `Back to parent topic "${parentRelation.topic.title}"`,
-                  )}
-                  onClick={() => onSelectTopic(parentRelation.topic.id)}
-                >
-                  {parentRelation.topic.title}
-                </button>
-                <span className="crumb-sep" aria-hidden="true">
-                  /
-                </span>
-              </>
-            )}
-
-            {editingTitle ? (
-              <input
-                ref={titleInputRef}
-                className="title-input is-editing"
-                value={titleDraft}
-                aria-label={L("话题标题", "Topic title")}
-                onChange={(e) => setTitleDraft(e.target.value)}
-                onBlur={commitTitle}
-                onKeyDown={(e) => {
-                  if (isImeComposing(e)) return;
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    commitTitle();
-                  } else if (e.key === "Escape") {
-                    e.preventDefault();
-                    setTitleDraft(topic.title);
-                    setEditingTitle(false);
-                  }
-                }}
-              />
-            ) : (
-              <button
-                type="button"
-                className="title-btn"
-                title={L("点击重命名话题", "Click to rename topic")}
-                onClick={() => {
-                  setTitleDraft(topic.title);
-                  setEditingTitle(true);
-                }}
-              >
-                {topic.title}
-              </button>
-            )}
-
-            {!editingTitle && onSelectTopic && (
-              <TopicLineagePopover
-                topic={topic}
-                relations={topicRelations}
-                onSelectTopic={onSelectTopic}
-                onSpawnSubtopic={onSpawnSubtopic}
-                onDetachTopic={onDetachTopic}
-              />
-            )}
-          </div>
+          <TopicBreadcrumbTitle
+            topic={props.topic}
+            projects={props.projects}
+            topicRelations={props.topicRelations}
+            parentRelation={props.parentRelation}
+            onOpenFilesPanel={props.onOpenFilesPanel}
+            onAttachRefProject={props.onAttachRefProject}
+            onAttachRefPath={props.onAttachRefPath}
+            onRemoveProject={props.onRemoveProject}
+            onDeleteProject={props.onDeleteProject}
+            onSetPrimaryProject={props.onSetPrimaryProject}
+            onRenameTopic={props.onRenameTopic}
+            onSpawnSubtopic={props.onSpawnSubtopic}
+            onDetachTopic={props.onDetachTopic}
+            onSelectTopic={props.onSelectTopic}
+          />
         )}
       </div>
 
@@ -317,123 +491,14 @@ export function ChatTopbar({
           <button
             type="button"
             className={`icon-btn${sceneOpen ? " is-active" : ""}`}
-            title={
-              sceneOpen
-                ? L("收起右侧记忆与挂念", "Hide memory & follow-ups")
-                : L("展开右侧记忆与挂念", "Show memory & follow-ups")
-            }
-            aria-label={
-              sceneOpen
-                ? L("收起右侧记忆与挂念", "Hide memory & follow-ups")
-                : L("展开右侧记忆与挂念", "Show memory & follow-ups")
-            }
-            onClick={onToggleScene}
+            title={companionToggleLabel}
+            aria-label={companionToggleLabel}
+            onClick={props.onToggleScene}
           >
             <PanelRight size={15} strokeWidth={1.7} />
           </button>
         ) : (
-          <>
-            <LeadRoster
-              topicId={topic.id}
-              agents={agents}
-              harnesses={harnesses}
-              agentEfforts={topic.agentEfforts}
-              leadAgentId={topic.leadAgentId}
-              endlessMode={Boolean(topic.endlessMode)}
-              endlessRounds={topic.endlessRounds ?? 0}
-              endlessRetrying={endlessRetrying}
-              endlessGoal={topic.endlessGoal ?? ""}
-              endlessGoalSource={topic.endlessGoalSource ?? ""}
-              placement="topbar"
-              onSelect={onSetLeadAgent}
-              onToggleEndless={onToggleEndless}
-              onSaveEndlessGoal={onSaveEndlessGoal}
-            />
-            {(agents.some((a) => isAgentReady(a)) || Boolean(topic.leadAgentId)) &&
-              (statusDismissible ||
-                showLiveCapsule ||
-                Boolean(onTogglePin && !topic.archived) ||
-                !sceneOpen) && <span className="topbar-divider" aria-hidden="true" />}
-            {statusDismissible && (
-              <button
-                type="button"
-                className="status-tag is-dismissible"
-                style={{ background: st.tint, color: st.ink }}
-                title={L(
-                  `${topic.needsReplyNote || topic.statusNote || st.label}（点击标记已知晓，移出待我回复）`,
-                  `${topic.needsReplyNote || topic.statusNote || st.label} (click to mark acknowledged)`,
-                )}
-                onClick={() => void onDismissStatus()}
-              >
-                <span className="dot" style={{ background: st.color }} />
-                <span>{st.label}</span>
-                <X size={11} className="status-tag-dismiss" />
-              </button>
-            )}
-            {onTogglePin && !topic.archived && (
-              <button
-                type="button"
-                className={`chat-pin-btn${topic.pinned ? " is-pinned" : ""}`}
-                title={topic.pinned ? L("取消置顶此话题", "Unpin topic") : L("置顶此话题", "Pin topic")}
-                aria-label={topic.pinned ? L("取消置顶此话题", "Unpin topic") : L("置顶此话题", "Pin topic")}
-                aria-pressed={Boolean(topic.pinned)}
-                disabled={pinBusy}
-                onClick={async () => {
-                  if (pinBusy) return;
-                  setPinBusy(true);
-                  try {
-                    await onTogglePin();
-                  } finally {
-                    setPinBusy(false);
-                  }
-                }}
-              >
-                <Pin size={13.5} strokeWidth={1.8} fill={topic.pinned ? "currentColor" : "none"} />
-              </button>
-            )}
-            <WorktreePopover
-              topic={topic}
-              agents={agents}
-              workingAgents={workingAgents}
-              isRouting={topic.status === "working" && workingAgents.length === 0}
-              repos={worktreeRepos}
-              loading={worktreesLoading}
-              onRefresh={onRefreshWorktrees}
-              onSelectTopic={(tid) => onSelectTopic?.(tid)}
-              onBrowseWorktree={onBrowseWorktree}
-              onQuotePath={onQuoteFile}
-              onRemoveWorktrees={onRemoveWorktrees}
-              onJumpStreaming={onJumpStreaming}
-            />
-            {!sceneOpen && (
-              <button
-                type="button"
-                className={`icon-btn${openWorkbenchTabCount > 0 ? " has-wb-badge" : ""}`}
-                title={
-                  openWorkbenchTabCount > 0
-                    ? L(
-                        `展开工作台（${openWorkbenchTabCount} 个已打开标签）`,
-                        `Open workbench (${openWorkbenchTabCount} open tabs)`,
-                      )
-                    : L("展开右侧工作台", "Open right workbench")
-                }
-                aria-label={
-                  openWorkbenchTabCount > 0
-                    ? L(
-                        `展开工作台（${openWorkbenchTabCount} 个已打开标签）`,
-                        `Open workbench (${openWorkbenchTabCount} open tabs)`,
-                      )
-                    : L("展开右侧工作台", "Open right workbench")
-                }
-                onClick={onToggleScene}
-              >
-                <PanelRight size={15} strokeWidth={1.7} />
-                {openWorkbenchTabCount > 0 && (
-                  <span className="chat-wb-toggle-count">{openWorkbenchTabCount}</span>
-                )}
-              </button>
-            )}
-          </>
+          <ChatTopbarActions {...props} />
         )}
       </div>
     </header>

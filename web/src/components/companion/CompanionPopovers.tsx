@@ -171,6 +171,93 @@ export function CompanionVisibilityPopover({
   );
 }
 
+function CompanionNewMemoryFields({
+  agents,
+  nmTitle,
+  nmPrompt,
+  nmMax,
+  nmCats,
+  memoryMaxCharsPresets,
+  onTitleChange,
+  onPromptChange,
+  onMaxChange,
+  onToggleCat,
+}: {
+  agents: Agent[];
+  nmTitle: string;
+  nmPrompt: string;
+  nmMax: number;
+  nmCats: string[];
+  memoryMaxCharsPresets: ReturnType<typeof getMemoryMaxCharsPresets>;
+  onTitleChange: (next: string) => void;
+  onPromptChange: (next: string) => void;
+  onMaxChange: (next: number) => void;
+  onToggleCat: (agentId: string) => void;
+}) {
+  const { L } = useI18n();
+  return (
+    <>
+      <div>
+        <div className="comp-field-label">
+          <span>{L("名称", "Name")}</span>
+        </div>
+        <input
+          className="comp-input"
+          autoFocus
+          value={nmTitle}
+          placeholder={L(
+            "例如：消费与财务观 / 亲子陪伴 / 咖啡习惯",
+            "e.g. Spending habits / Family time / Coffee preferences",
+          )}
+          onChange={(e) => onTitleChange(e.target.value)}
+        />
+      </div>
+      <div>
+        <div className="comp-field-label">
+          <span>{L("整理要求", "Organize prompt")}</span>
+        </div>
+        <textarea
+          className="comp-textarea"
+          style={{ minHeight: 68 }}
+          value={nmPrompt}
+          placeholder={L(
+            "告诉主猫平时聊天里重点帮你沉淀什么，无依据时留空。",
+            "Tell Main Cat what to distill from everyday chats; leave blank when there's no evidence.",
+          )}
+          onChange={(e) => onPromptChange(e.target.value)}
+        />
+      </div>
+      <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 12 }}>
+        <div>
+          <div className="comp-field-label">
+            <span>{L("哪些猫可见", "Visible to")}</span>
+          </div>
+          <CompanionAvatarPicker agents={agents} selectedIds={nmCats} onToggle={onToggleCat} />
+        </div>
+        <div>
+          <div className="comp-field-label">
+            <span>{L("字数上限", "Character limit")}</span>
+          </div>
+          <NumberField
+            value={nmMax}
+            min={60}
+            max={1200}
+            step={20}
+            unit={L("字", "chars")}
+            variant="card"
+            popTitle={L("常用字数上限", "Common length limits")}
+            rangeHint={L("60 – 1200 字", "60 – 1200 chars")}
+            presets={memoryMaxCharsPresets}
+            slider={{ min: 60, max: 800, step: 20 }}
+            ariaLabel={L("字数上限", "Character limit")}
+            onChange={onMaxChange}
+          />
+        </div>
+      </div>
+    </>
+  );
+}
+
 export function CompanionNewMemoryModal({
   open,
   agents,
@@ -222,87 +309,24 @@ export function CompanionNewMemoryModal({
       <div className="comp-modal" role="dialog" aria-label={L("新增记忆主题", "New memory topic")}>
         <div className="comp-modal-head">
           <span>{L("新增记忆主题", "New Memory Topic")}</span>
-          <button
-            type="button"
-            className="icon-btn"
-            aria-label={L("关闭", "Close")}
-            onClick={onClose}
-          >
+          <button type="button" className="icon-btn" aria-label={L("关闭", "Close")} onClick={onClose}>
             <X size={15} />
           </button>
         </div>
-        <div>
-          <div className="comp-field-label">
-            <span>{L("名称", "Name")}</span>
-          </div>
-          <input
-            className="comp-input"
-            autoFocus
-            value={nmTitle}
-            placeholder={L(
-              "例如：消费与财务观 / 亲子陪伴 / 咖啡习惯",
-              "e.g. Spending habits / Family time / Coffee preferences",
-            )}
-            onChange={(e) => setNmTitle(e.target.value)}
-          />
-        </div>
-        <div>
-          <div className="comp-field-label">
-            <span>{L("整理要求", "Organize prompt")}</span>
-          </div>
-          <textarea
-            className="comp-textarea"
-            style={{ minHeight: 68 }}
-            value={nmPrompt}
-            placeholder={L(
-              "告诉主猫平时聊天里重点帮你沉淀什么，无依据时留空。",
-              "Tell Main Cat what to distill from everyday chats; leave blank when there's no evidence.",
-            )}
-            onChange={(e) => setNmPrompt(e.target.value)}
-          />
-        </div>
-        <div
-          style={{
-            display: "flex",
-            alignItems: "flex-start",
-            justifyContent: "space-between",
-            gap: 12,
-          }}
-        >
-          <div>
-            <div className="comp-field-label">
-              <span>{L("哪些猫可见", "Visible to")}</span>
-            </div>
-            <CompanionAvatarPicker
-              agents={agents}
-              selectedIds={nmCats}
-              onToggle={(aid) =>
-                setNmCats((prev) =>
-                  prev.includes(aid) ? prev.filter((x) => x !== aid) : [...prev, aid],
-                )
-              }
-            />
-          </div>
-          <div>
-            <div className="comp-field-label">
-              <span>{L("字数上限", "Character limit")}</span>
-            </div>
-            <NumberField
-              value={nmMax}
-              min={60}
-              max={1200}
-              step={20}
-              unit={L("字", "chars")}
-              variant="card"
-              popTitle={L("常用字数上限", "Common length limits")}
-              rangeHint={L("60 – 1200 字", "60 – 1200 chars")}
-              presets={memoryMaxCharsPresets}
-              slider={{ min: 60, max: 800, step: 20 }}
-              ariaLabel={L("字数上限", "Character limit")}
-              onChange={setNmMax}
-            />
-          </div>
-        </div>
+        <CompanionNewMemoryFields
+          agents={agents}
+          nmTitle={nmTitle}
+          nmPrompt={nmPrompt}
+          nmMax={nmMax}
+          nmCats={nmCats}
+          memoryMaxCharsPresets={memoryMaxCharsPresets}
+          onTitleChange={setNmTitle}
+          onPromptChange={setNmPrompt}
+          onMaxChange={setNmMax}
+          onToggleCat={(aid) =>
+            setNmCats((prev) => (prev.includes(aid) ? prev.filter((x) => x !== aid) : [...prev, aid]))
+          }
+        />
         <div className="comp-modal-foot">
           <button type="button" className="btn subtle" onClick={onClose}>
             {L("取消", "Cancel")}

@@ -48,36 +48,8 @@ export interface UseMobileHostSyncOptions {
   onResetEmptyHost: () => void;
 }
 
-export function useMobileHostSync({
-  onSelectDefaultTopic,
-  onResetEmptyHost,
-}: UseMobileHostSyncOptions) {
-  const snap = useSyncExternalStore(
-    (cb) => relayClient.subscribe(cb),
-    () => relayClient.getSnapshot(),
-  );
-
-  const [uiStyle, setUiStyle] = useState<UIStyle>(() => readCachedUIStyle());
-  const [localePref, setLocalePref] = useState<LocalePref>("auto");
-  const [resolvedLocale, setResolvedLocale] = useState<Locale>(() => detectBrowserLocale());
-  const [catPresets, setCatPresets] = useState<CatCafePreset[]>(() =>
-    localizeCatCafePresets(DEFAULT_CAT_CAFE_PRESETS, detectBrowserLocale()),
-  );
-  const [themeChoice, setThemeChoice] = useState<ThemeChoice>(() => readThemeChoice());
+function useMobileAppearanceSync(uiStyle: UIStyle, themeChoice: ThemeChoice) {
   const [viewportStyle, setViewportStyle] = useState<CSSProperties | undefined>(undefined);
-
-  const [agents, setAgents] = useState<Agent[]>([]);
-  const [harnesses, setHarnesses] = useState<DetectedHarness[]>([]);
-  const [projects, setProjects] = useState<Project[]>([]);
-  const [topics, setTopics] = useState<Topic[]>([]);
-  const [hostLoadError, setHostLoadError] = useState("");
-  const [pendingByHost, setPendingByHost] = useState<Record<string, MultiHostInboxEntry[]>>({});
-  const [handledApprovals, setHandledApprovals] = useState<Approval[]>([]);
-
-  const onSelectDefaultTopicRef = useRef(onSelectDefaultTopic);
-  onSelectDefaultTopicRef.current = onSelectDefaultTopic;
-  const onResetEmptyHostRef = useRef(onResetEmptyHost);
-  onResetEmptyHostRef.current = onResetEmptyHost;
 
   useEffect(() => {
     document.documentElement.dataset.uiStyle = uiStyle;
@@ -124,149 +96,66 @@ export function useMobileHostSync({
     };
   }, []);
 
-  const activeHost: RelayHostState | undefined = useMemo(
-    () => snap.hosts.find((h) => h.deviceId === snap.activeHostId) ?? snap.hosts[0],
-    [snap.hosts, snap.activeHostId],
-  );
+  return viewportStyle;
+}
 
-  const activeHostId = activeHost?.deviceId ?? "";
-  const activeHostName = activeHost?.deviceName ?? "";
-  const activeHostOnline = Boolean(activeHost?.online);
-  const activeHostStatusKnown = Boolean(activeHost?.statusKnown);
-  const activeHostSessionReady = Boolean(activeHost?.sessionReady);
-
-  const activeHostIdRef = useRef(activeHostId);
-  activeHostIdRef.current = activeHostId;
-  const hostLoadSeqRef = useRef(0);
-
-  const applyHostStyleSnapshot = useCallback((styleSnap: UIStyleSnapshot, hostId: string) => {
-    if (styleSnap.style) setUiStyle(styleSnap.style);
-    const nextPref = normalizeLocalePref(styleSnap.locale);
-    const nextResolved = normalizeResolvedLocale(styleSnap.resolvedLocale, detectBrowserLocale());
-    setLocalePref(nextPref);
-    setResolvedLocale(nextResolved);
-    if (hostId) writeCachedLocale(nextPref, nextResolved, hostId);
-    if (styleSnap.presets?.length) setCatPresets(styleSnap.presets);
-    if (styleSnap.agents) setAgents(styleSnap.agents);
-  }, []);
-
-  useEffect(() => {
-    syncDocumentLang(resolvedLocale);
-  }, [resolvedLocale]);
-
-  useEffect(() => {
-    hostLoadSeqRef.current += 1;
-    if (!activeHostId) {
-      const browserLoc = detectBrowserLocale();
-      setLocalePref("auto");
-      setResolvedLocale(browserLoc);
-      setCatPresets(localizeCatCafePresets(DEFAULT_CAT_CAFE_PRESETS, browserLoc));
-      return;
-    }
-    const cached = readCachedLocale(activeHostId);
-    setLocalePref(cached.locale);
-    setResolvedLocale(cached.resolvedLocale);
-    setCatPresets(localizeCatCafePresets(DEFAULT_CAT_CAFE_PRESETS, cached.resolvedLocale));
-  }, [activeHostId]);
-
-  const refreshAllHostsInbox = useCallback(async () => {
-    const onlineHosts = relayClient.getSnapshot().hosts.filter((h) => h.online);
-    const nextMap: Record<string, MultiHostInboxEntry[]> = {};
-    await Promise.all(
-      onlineHosts.map(async (host) => {
-        try {
-          const res = await relayClient.request("/api/v1/inbox", { method: "GET" }, host.deviceId);
-          if (!res.ok) return;
-          const inbox = res.json<InboxSnapshot>();
-          const topicsRes = await relayClient.request("/api/v1/topics", { method: "GET" }, host.deviceId);
-          const hostTopics = topicsRes.ok ? (topicsRes.json<{ topics: Topic[] }>().topics ?? []) : [];
-          const entries = buildInboxPendingEntries(inbox.pendingApprovals ?? [], hostTopics);
-          nextMap[host.deviceId] = entries.map((e) => ({
-            ...e,
-            hostId: host.deviceId,
-            hostName: host.deviceName,
-          }));
-          if (host.deviceId === relayClient.getActiveHostId()) {
-            setHandledApprovals(inbox.handledApprovals ?? []);
-          }
-        } catch {
-          // ignore offline/transient host errors
-        }
-      }),
-    );
-    setPendingByHost(nextMap);
-  }, []);
-
-  const loadActiveHostData = useCallback(async () => {
-    const reqHostId = activeHostId;
-    const reqSeq = ++hostLoadSeqRef.current;
-    const isStale = () =>
-      reqSeq !== hostLoadSeqRef.current || activeHostIdRef.current !== reqHostId;
-
-    if (!reqHostId) {
-      setAgents([]);
-      setHarnesses([]);
-      setProjects([]);
-      setTopics([]);
-      onResetEmptyHostRef.current();
-      return;
-    }
-    if (activeHostStatusKnown && !activeHostOnline) {
-      return;
-    }
-    setHostLoadError("");
-    try {
-      await relayClient.ensureSession(reqHostId);
-      if (isStale()) return;
-      const [styleSnap, agList, harnessRes, projList, tpList, inboxSnap] = await Promise.all([
-        api.getUIStyle().catch(() => null),
-        api.listAgents(),
-        api.listHarnesses(false).catch(() => null),
-        api.listProjects().catch(() => [] as Project[]),
-        api.listTopics(),
-        api.getInbox().catch(() => null),
-      ]);
-      if (isStale()) return;
-      if (styleSnap) applyHostStyleSnapshot(styleSnap, reqHostId);
-      if (!styleSnap?.agents) setAgents(agList);
-      if (harnessRes && harnessRes.length > 0) {
-        syncDetectedHarnesses(harnessRes);
-        setHarnesses(harnessRes);
-      }
-      setProjects(projList);
-      setTopics(tpList);
-      if (inboxSnap) {
-        setHandledApprovals(inboxSnap.handledApprovals ?? []);
-        const entries = buildInboxPendingEntries(inboxSnap.pendingApprovals ?? [], tpList);
-        const displayName =
-          relayClient.getSnapshot().hosts.find((h) => h.deviceId === reqHostId)?.deviceName ??
-          activeHostName;
-        setPendingByHost((prev) => ({
-          ...prev,
-          [reqHostId]: entries.map((e) => ({
-            ...e,
-            hostId: reqHostId,
-            hostName: displayName,
-          })),
+async function fetchAllOnlineHostsInbox(): Promise<{
+  nextMap: Record<string, MultiHostInboxEntry[]>;
+  activeHandled: Approval[] | null;
+}> {
+  const onlineHosts = relayClient.getSnapshot().hosts.filter((h) => h.online);
+  const nextMap: Record<string, MultiHostInboxEntry[]> = {};
+  let activeHandled: Approval[] | null = null;
+  await Promise.all(
+    onlineHosts.map(async (host) => {
+      try {
+        const res = await relayClient.request("/api/v1/inbox", { method: "GET" }, host.deviceId);
+        if (!res.ok) return;
+        const inbox = res.json<InboxSnapshot>();
+        const topicsRes = await relayClient.request("/api/v1/topics", { method: "GET" }, host.deviceId);
+        const hostTopics = topicsRes.ok ? (topicsRes.json<{ topics: Topic[] }>().topics ?? []) : [];
+        const entries = buildInboxPendingEntries(inbox.pendingApprovals ?? [], hostTopics);
+        nextMap[host.deviceId] = entries.map((e) => ({
+          ...e,
+          hostId: host.deviceId,
+          hostName: host.deviceName,
         }));
+        if (host.deviceId === relayClient.getActiveHostId()) {
+          activeHandled = inbox.handledApprovals ?? [];
+        }
+      } catch {
+        // ignore offline/transient host errors
       }
-      onSelectDefaultTopicRef.current(tpList);
-      reconnectGlobalEvents();
-    } catch (e) {
-      if (isStale()) return;
-      setHostLoadError(e instanceof Error ? e.message : String(e));
-    }
-  }, [activeHostId, activeHostName, activeHostOnline, activeHostStatusKnown, applyHostStyleSnapshot]);
+    }),
+  );
+  return { nextMap, activeHandled };
+}
 
+function useMobileHostGlobalEvents({
+  subscribedHostId,
+  sessionReady,
+  activeHostIdRef,
+  setTopics,
+  setProjects,
+  setAgents,
+  setHarnesses,
+  setCatPresets,
+  applyHostStyleSnapshot,
+  refreshAllHostsInbox,
+}: {
+  subscribedHostId: string;
+  sessionReady: boolean;
+  activeHostIdRef: React.MutableRefObject<string>;
+  setTopics: React.Dispatch<React.SetStateAction<Topic[]>>;
+  setProjects: React.Dispatch<React.SetStateAction<Project[]>>;
+  setAgents: React.Dispatch<React.SetStateAction<Agent[]>>;
+  setHarnesses: React.Dispatch<React.SetStateAction<DetectedHarness[]>>;
+  setCatPresets: React.Dispatch<React.SetStateAction<CatCafePreset[]>>;
+  applyHostStyleSnapshot: (styleSnap: UIStyleSnapshot, hostId: string) => void;
+  refreshAllHostsInbox: () => Promise<void>;
+}) {
   useEffect(() => {
-    if (!activeHostId) return;
-    if (activeHostStatusKnown && !activeHostOnline) return;
-    void loadActiveHostData();
-  }, [activeHostId, activeHostOnline, activeHostStatusKnown, activeHostSessionReady, loadActiveHostData]);
-
-  useEffect(() => {
-    const subscribedHostId = activeHost?.deviceId ?? "";
-    if (!subscribedHostId || !activeHost?.sessionReady) return;
+    if (!subscribedHostId || !sessionReady) return;
     const isCurrentHost = () => activeHostIdRef.current === subscribedHostId;
     return subscribeGlobalEvents({
       onTopicUpdated: (updated) => {
@@ -322,47 +211,262 @@ export function useMobileHostSync({
         if (presets && presets.length > 0) setCatPresets(presets);
       },
     });
-  }, [activeHost?.deviceId, activeHost?.sessionReady, applyHostStyleSnapshot, refreshAllHostsInbox]);
+  }, [
+    subscribedHostId,
+    sessionReady,
+    activeHostIdRef,
+    setTopics,
+    setProjects,
+    setAgents,
+    setHarnesses,
+    setCatPresets,
+    applyHostStyleSnapshot,
+    refreshAllHostsInbox,
+  ]);
+}
+
+interface UseActiveHostLoaderOptions {
+  activeHostId: string;
+  activeHostName: string;
+  activeHostOnline: boolean;
+  activeHostStatusKnown: boolean;
+  activeHostSessionReady: boolean;
+  activeHostIdRef: React.MutableRefObject<string>;
+  hostLoadSeqRef: React.MutableRefObject<number>;
+  onSelectDefaultTopicRef: React.MutableRefObject<(topics: Topic[]) => void>;
+  onResetEmptyHostRef: React.MutableRefObject<() => void>;
+  applyHostStyleSnapshot: (styleSnap: UIStyleSnapshot, hostId: string) => void;
+  setAgents: React.Dispatch<React.SetStateAction<Agent[]>>;
+  setHarnesses: React.Dispatch<React.SetStateAction<DetectedHarness[]>>;
+  setProjects: React.Dispatch<React.SetStateAction<Project[]>>;
+  setTopics: React.Dispatch<React.SetStateAction<Topic[]>>;
+  setHostLoadError: React.Dispatch<React.SetStateAction<string>>;
+  setHandledApprovals: React.Dispatch<React.SetStateAction<Approval[]>>;
+  setPendingByHost: React.Dispatch<React.SetStateAction<Record<string, MultiHostInboxEntry[]>>>;
+}
+
+async function fetchActiveHostDataBundle() {
+  return Promise.all([
+    api.getUIStyle().catch(() => null),
+    api.listAgents(),
+    api.listHarnesses(false).catch(() => null),
+    api.listProjects().catch(() => [] as Project[]),
+    api.listTopics(),
+    api.getInbox().catch(() => null),
+  ]);
+}
+
+function useActiveHostLoader({
+  activeHostId,
+  activeHostName,
+  activeHostOnline,
+  activeHostStatusKnown,
+  activeHostSessionReady,
+  activeHostIdRef,
+  hostLoadSeqRef,
+  onSelectDefaultTopicRef,
+  onResetEmptyHostRef,
+  applyHostStyleSnapshot,
+  setAgents,
+  setHarnesses,
+  setProjects,
+  setTopics,
+  setHostLoadError,
+  setHandledApprovals,
+  setPendingByHost,
+}: UseActiveHostLoaderOptions) {
+  const loadActiveHostData = useCallback(async () => {
+    const reqHostId = activeHostId;
+    const reqSeq = ++hostLoadSeqRef.current;
+    const isStale = () =>
+      reqSeq !== hostLoadSeqRef.current || activeHostIdRef.current !== reqHostId;
+
+    if (!reqHostId) {
+      setAgents([]);
+      setHarnesses([]);
+      setProjects([]);
+      setTopics([]);
+      onResetEmptyHostRef.current();
+      return;
+    }
+    if (activeHostStatusKnown && !activeHostOnline) return;
+    setHostLoadError("");
+    try {
+      await relayClient.ensureSession(reqHostId);
+      if (isStale()) return;
+      const [styleSnap, agList, harnessRes, projList, tpList, inboxSnap] =
+        await fetchActiveHostDataBundle();
+      if (isStale()) return;
+      if (styleSnap) applyHostStyleSnapshot(styleSnap, reqHostId);
+      if (!styleSnap?.agents) setAgents(agList);
+      if (harnessRes && harnessRes.length > 0) {
+        syncDetectedHarnesses(harnessRes);
+        setHarnesses(harnessRes);
+      }
+      setProjects(projList);
+      setTopics(tpList);
+      if (inboxSnap) {
+        setHandledApprovals(inboxSnap.handledApprovals ?? []);
+        const entries = buildInboxPendingEntries(inboxSnap.pendingApprovals ?? [], tpList);
+        const displayName =
+          relayClient.getSnapshot().hosts.find((h) => h.deviceId === reqHostId)?.deviceName ??
+          activeHostName;
+        setPendingByHost((prev) => ({
+          ...prev,
+          [reqHostId]: entries.map((e) => ({ ...e, hostId: reqHostId, hostName: displayName })),
+        }));
+      }
+      onSelectDefaultTopicRef.current(tpList);
+      reconnectGlobalEvents();
+    } catch (e) {
+      if (isStale()) return;
+      setHostLoadError(e instanceof Error ? e.message : String(e));
+    }
+  }, [
+    activeHostId, activeHostName, activeHostOnline, activeHostStatusKnown,
+    activeHostIdRef, hostLoadSeqRef, onSelectDefaultTopicRef, onResetEmptyHostRef,
+    applyHostStyleSnapshot, setAgents, setHarnesses, setProjects, setTopics,
+    setHostLoadError, setHandledApprovals, setPendingByHost,
+  ]);
+
+  useEffect(() => {
+    if (!activeHostId || (activeHostStatusKnown && !activeHostOnline)) return;
+    void loadActiveHostData();
+  }, [activeHostId, activeHostOnline, activeHostStatusKnown, activeHostSessionReady, loadActiveHostData]);
+
+  return loadActiveHostData;
+}
+
+function useMobileHostAppearance(
+  activeHostId: string,
+  hostLoadSeqRef: React.MutableRefObject<number>,
+  setAgents: React.Dispatch<React.SetStateAction<Agent[]>>,
+) {
+  const [uiStyle, setUiStyle] = useState<UIStyle>(() => readCachedUIStyle());
+  const [localePref, setLocalePref] = useState<LocalePref>("auto");
+  const [resolvedLocale, setResolvedLocale] = useState<Locale>(() => detectBrowserLocale());
+  const [catPresets, setCatPresets] = useState<CatCafePreset[]>(() =>
+    localizeCatCafePresets(DEFAULT_CAT_CAFE_PRESETS, detectBrowserLocale()),
+  );
+  const [themeChoice, setThemeChoice] = useState<ThemeChoice>(() => readThemeChoice());
+  const viewportStyle = useMobileAppearanceSync(uiStyle, themeChoice);
+
+  const applyHostStyleSnapshot = useCallback(
+    (styleSnap: UIStyleSnapshot, hostId: string) => {
+      if (styleSnap.style) setUiStyle(styleSnap.style);
+      const nextPref = normalizeLocalePref(styleSnap.locale);
+      const nextResolved = normalizeResolvedLocale(styleSnap.resolvedLocale, detectBrowserLocale());
+      setLocalePref(nextPref);
+      setResolvedLocale(nextResolved);
+      if (hostId) writeCachedLocale(nextPref, nextResolved, hostId);
+      if (styleSnap.presets?.length) setCatPresets(styleSnap.presets);
+      if (styleSnap.agents) setAgents(styleSnap.agents);
+    },
+    [setAgents],
+  );
+
+  useEffect(() => {
+    syncDocumentLang(resolvedLocale);
+  }, [resolvedLocale]);
+
+  useEffect(() => {
+    hostLoadSeqRef.current += 1;
+    if (!activeHostId) {
+      const browserLoc = detectBrowserLocale();
+      setLocalePref("auto");
+      setResolvedLocale(browserLoc);
+      setCatPresets(localizeCatCafePresets(DEFAULT_CAT_CAFE_PRESETS, browserLoc));
+      return;
+    }
+    const cached = readCachedLocale(activeHostId);
+    setLocalePref(cached.locale);
+    setResolvedLocale(cached.resolvedLocale);
+    setCatPresets(localizeCatCafePresets(DEFAULT_CAT_CAFE_PRESETS, cached.resolvedLocale));
+  }, [activeHostId, hostLoadSeqRef]);
 
   const i18nCtxValue = useMemo(
     () => createI18nContextValue(localePref, resolvedLocale),
     [localePref, resolvedLocale],
   );
   const styleCtxVal = useMemo(() => ({ uiStyle, presets: catPresets }), [uiStyle, catPresets]);
+
+  return {
+    themeChoice, setThemeChoice, viewportStyle, resolvedLocale,
+    i18nCtxValue, styleCtxVal, setCatPresets, applyHostStyleSnapshot,
+  };
+}
+
+export function useMobileHostSync({
+  onSelectDefaultTopic,
+  onResetEmptyHost,
+}: UseMobileHostSyncOptions) {
+  const snap = useSyncExternalStore(
+    (cb) => relayClient.subscribe(cb),
+    () => relayClient.getSnapshot(),
+  );
+
+  const [agents, setAgents] = useState<Agent[]>([]);
+  const [harnesses, setHarnesses] = useState<DetectedHarness[]>([]);
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [topics, setTopics] = useState<Topic[]>([]);
+  const [hostLoadError, setHostLoadError] = useState("");
+  const [pendingByHost, setPendingByHost] = useState<Record<string, MultiHostInboxEntry[]>>({});
+  const [handledApprovals, setHandledApprovals] = useState<Approval[]>([]);
+
+  const onSelectDefaultTopicRef = useRef(onSelectDefaultTopic);
+  onSelectDefaultTopicRef.current = onSelectDefaultTopic;
+  const onResetEmptyHostRef = useRef(onResetEmptyHost);
+  onResetEmptyHostRef.current = onResetEmptyHost;
+
+  const activeHost: RelayHostState | undefined = useMemo(
+    () => snap.hosts.find((h) => h.deviceId === snap.activeHostId) ?? snap.hosts[0],
+    [snap.hosts, snap.activeHostId],
+  );
+  const activeHostId = activeHost?.deviceId ?? "";
+  const activeHostName = activeHost?.deviceName ?? "";
+  const activeHostOnline = Boolean(activeHost?.online);
+  const activeHostStatusKnown = Boolean(activeHost?.statusKnown);
+  const activeHostSessionReady = Boolean(activeHost?.sessionReady);
+
+  const activeHostIdRef = useRef(activeHostId);
+  activeHostIdRef.current = activeHostId;
+  const hostLoadSeqRef = useRef(0);
+
+  const appearance = useMobileHostAppearance(activeHostId, hostLoadSeqRef, setAgents);
+
+  const refreshAllHostsInbox = useCallback(async () => {
+    const { nextMap, activeHandled } = await fetchAllOnlineHostsInbox();
+    if (activeHandled) setHandledApprovals(activeHandled);
+    setPendingByHost(nextMap);
+  }, []);
+
+  const loadActiveHostData = useActiveHostLoader({
+    activeHostId, activeHostName, activeHostOnline, activeHostStatusKnown, activeHostSessionReady,
+    activeHostIdRef, hostLoadSeqRef, onSelectDefaultTopicRef, onResetEmptyHostRef,
+    applyHostStyleSnapshot: appearance.applyHostStyleSnapshot, setAgents, setHarnesses,
+    setProjects, setTopics, setHostLoadError, setHandledApprovals, setPendingByHost,
+  });
+
+  useMobileHostGlobalEvents({
+    subscribedHostId: activeHostId, sessionReady: activeHostSessionReady, activeHostIdRef,
+    setTopics, setProjects, setAgents, setHarnesses, setCatPresets: appearance.setCatPresets,
+    applyHostStyleSnapshot: appearance.applyHostStyleSnapshot, refreshAllHostsInbox,
+  });
+
   const readyAgents = useMemo(() => agents.filter((a) => isAgentReady(a)), [agents]);
-  const agentById = useMemo(() => {
-    const map = new Map<string, Agent>();
-    for (const a of agents) map.set(a.id, a);
-    return map;
-  }, [agents]);
+  const agentById = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
   const totalPendingCount = useMemo(
     () => Object.values(pendingByHost).reduce((acc, arr) => acc + arr.length, 0),
     [pendingByHost],
   );
 
   return {
-    snap,
-    activeHost,
-    activeHostId,
-    activeHostSessionReady,
-    themeChoice,
-    setThemeChoice,
-    viewportStyle,
-    resolvedLocale,
-    i18nCtxValue,
-    styleCtxVal,
-    agents,
-    readyAgents,
-    agentById,
-    harnesses,
-    projects,
-    topics,
-    setTopics,
-    hostLoadError,
-    pendingByHost,
-    handledApprovals,
-    totalPendingCount,
-    refreshAllHostsInbox,
-    loadActiveHostData,
+    snap, activeHost, activeHostId, activeHostSessionReady,
+    themeChoice: appearance.themeChoice, setThemeChoice: appearance.setThemeChoice,
+    viewportStyle: appearance.viewportStyle, resolvedLocale: appearance.resolvedLocale,
+    i18nCtxValue: appearance.i18nCtxValue, styleCtxVal: appearance.styleCtxVal,
+    agents, readyAgents, agentById, harnesses, projects, topics, setTopics,
+    hostLoadError, pendingByHost, handledApprovals, totalPendingCount,
+    refreshAllHostsInbox, loadActiveHostData,
   };
 }

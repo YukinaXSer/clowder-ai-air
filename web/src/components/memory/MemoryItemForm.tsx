@@ -18,6 +18,98 @@ export interface MemoryItemFormProps {
   onCancel: () => void;
 }
 
+function MemoryAgentPicker({
+  agents,
+  agentId,
+  busy,
+  missingMembers,
+  onAgentChange,
+  onOpenMemberSettings,
+}: {
+  agents: Agent[];
+  agentId: string;
+  busy: boolean;
+  missingMembers: boolean;
+  onAgentChange: (v: string) => void;
+  onOpenMemberSettings?: () => void;
+}) {
+  const { L } = useI18n();
+  return (
+    <div className="mem-avatar-pick" role="group" aria-label={L("选择成员", "Choose a member")}>
+      {missingMembers ? (
+        <>
+          <span className="mem-note">{L("暂无成员可选", "No members available")}</span>
+          <button type="button" className="btn btn-sm" onClick={onOpenMemberSettings}>
+            {L("前往设置 → 团队成员", "Open Settings → Team members")}
+          </button>
+        </>
+      ) : (
+        agents.map((agent) => (
+          <button
+            key={agent.id}
+            type="button"
+            disabled={busy}
+            title={agentName(agent)}
+            className={`mem-avatar-btn${agentId === agent.id ? " is-selected" : ""}`}
+            aria-label={agentName(agent)}
+            aria-pressed={agentId === agent.id}
+            onClick={() => onAgentChange(agent.id)}
+          >
+            <AgentAvatar agent={agent} size={AVATAR_SIZE.control} />
+          </button>
+        ))
+      )}
+    </div>
+  );
+}
+
+interface MemoryFormMetaFieldsProps {
+  editing: boolean;
+  busy: boolean;
+  kind: MemoryKind;
+  scope: MemoryScope;
+  projectId: string;
+  agentId: string;
+  agents: Agent[];
+  projects: Project[];
+  missingMembers: boolean;
+  onKindChange: (v: MemoryKind) => void;
+  onScopeChange: (v: MemoryScope) => void;
+  onProjectChange: (v: string) => void;
+  onAgentChange: (v: string) => void;
+  onOpenMemberSettings?: () => void;
+}
+
+function MemoryFormMetaFields({
+  editing, busy, kind, scope, projectId, agentId, agents, projects, missingMembers,
+  onKindChange, onScopeChange, onProjectChange, onAgentChange, onOpenMemberSettings,
+}: MemoryFormMetaFieldsProps) {
+  const { L } = useI18n();
+  return (
+    <>
+      <div className="mem-form-grid">
+        <SelectField variant="field" fullWidth disabled={busy} ariaLabel={L("记忆类型", "Memory type")} value={kind} onChange={onKindChange} options={MEMORY_KINDS} />
+        {!editing && (
+          <SelectField variant="field" fullWidth disabled={busy} ariaLabel={L("记忆范围", "Memory scope")} value={scope} onChange={onScopeChange} options={MEMORY_SCOPES} />
+        )}
+        {!editing && scope === "project" && (
+          <SelectField
+            variant="field" fullWidth disabled={busy} ariaLabel={L("选择项目", "Choose a project")}
+            value={projectId} onChange={onProjectChange}
+            options={[{ value: "", label: L("选择项目…", "Choose a project…") }, ...projects.map((p) => ({ value: p.path, label: p.name }))]}
+          />
+        )}
+      </div>
+      {!editing && scope === "agent" && (
+        <MemoryAgentPicker
+          agents={agents} agentId={agentId} busy={busy} missingMembers={missingMembers}
+          onAgentChange={onAgentChange} onOpenMemberSettings={onOpenMemberSettings}
+        />
+      )}
+    </>
+  );
+}
+
 export function MemoryItemForm({
   onOpenMemberSettings,
   item,
@@ -85,69 +177,22 @@ export function MemoryItemForm({
           }
         }}
       />
-      <div className="mem-form-grid">
-        <SelectField
-          variant="field"
-          fullWidth
-          disabled={busy}
-          ariaLabel={L("记忆类型", "Memory type")}
-          value={kind}
-          onChange={setKind}
-          options={MEMORY_KINDS}
-        />
-        {!editing && (
-          <SelectField
-            variant="field"
-            fullWidth
-            disabled={busy}
-            ariaLabel={L("记忆范围", "Memory scope")}
-            value={scope}
-            onChange={setScope}
-            options={MEMORY_SCOPES}
-          />
-        )}
-        {!editing && scope === "project" && (
-          <SelectField
-            variant="field"
-            fullWidth
-            disabled={busy}
-            ariaLabel={L("选择项目", "Choose a project")}
-            value={projectId}
-            onChange={setProjectId}
-            options={[
-              { value: "", label: L("选择项目…", "Choose a project…") },
-              ...projects.map((p) => ({ value: p.path, label: p.name })),
-            ]}
-          />
-        )}
-      </div>
-      {!editing && scope === "agent" && (
-        <div className="mem-avatar-pick" role="group" aria-label={L("选择成员", "Choose a member")}>
-          {missingMembers ? (
-            <>
-              <span className="mem-note">{L("暂无成员可选", "No members available")}</span>
-              <button type="button" className="btn btn-sm" onClick={onOpenMemberSettings}>
-                {L("前往设置 → 团队成员", "Open Settings → Team members")}
-              </button>
-            </>
-          ) : (
-            agents.map((agent) => (
-              <button
-                key={agent.id}
-                type="button"
-                disabled={busy}
-                title={agentName(agent)}
-                className={`mem-avatar-btn${agentId === agent.id ? " is-selected" : ""}`}
-                aria-label={agentName(agent)}
-                aria-pressed={agentId === agent.id}
-                onClick={() => setAgentId(agent.id)}
-              >
-                <AgentAvatar agent={agent} size={AVATAR_SIZE.control} />
-              </button>
-            ))
-          )}
-        </div>
-      )}
+      <MemoryFormMetaFields
+        editing={editing}
+        busy={busy}
+        kind={kind}
+        scope={scope}
+        projectId={projectId}
+        agentId={agentId}
+        agents={agents}
+        projects={projects}
+        missingMembers={missingMembers}
+        onKindChange={setKind}
+        onScopeChange={setScope}
+        onProjectChange={setProjectId}
+        onAgentChange={setAgentId}
+        onOpenMemberSettings={onOpenMemberSettings}
+      />
       {err && <div className="mem-note is-err" role="alert">{err}</div>}
       <div className="mem-form-actions">
         <button type="button" className="btn btn-sm" disabled={busy} onClick={onCancel}>

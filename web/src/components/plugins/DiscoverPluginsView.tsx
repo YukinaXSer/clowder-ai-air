@@ -18,6 +18,215 @@ export interface DiscoverPluginsViewProps {
   onInstall: (item: DiscoveredPlugin) => void;
 }
 
+interface DiscoverControlsProps {
+  discoverQuery: string;
+  onQueryChange: (q: string) => void;
+  kindChips: Array<{ kind: string; label: string; count: number }>;
+  discoverKind: string;
+  setDiscoverKind: (k: string) => void;
+  discoverUninstalledOnly: boolean;
+  setDiscoverUninstalledOnly: (fn: (v: boolean) => boolean) => void;
+  discoverOrigin: "all" | "official" | "community";
+  setDiscoverOrigin: (o: "all" | "official" | "community") => void;
+  originOptions: SelectOption<"all" | "official" | "community">[];
+}
+
+function DiscoverControls({
+  discoverQuery,
+  onQueryChange,
+  kindChips,
+  discoverKind,
+  setDiscoverKind,
+  discoverUninstalledOnly,
+  setDiscoverUninstalledOnly,
+  discoverOrigin,
+  setDiscoverOrigin,
+  originOptions,
+}: DiscoverControlsProps) {
+  const { L } = useI18n();
+  return (
+    <div className="plg-discover-controls">
+      <SearchField
+        variant="card"
+        size="md"
+        fullWidth
+        value={discoverQuery}
+        onChange={onQueryChange}
+        placeholder={L(
+          "搜索插件名称、ID、描述或 GitHub 仓库…",
+          "Search plugins by name, ID, description, or GitHub repo…",
+        )}
+      />
+
+      <div className="plg-filter-bar" aria-label={L("发现页筛选", "Filter discovered plugins")}>
+        <div className="plg-kind-strip" role="group" aria-label={L("按类型筛选", "Filter by kind")}>
+          {kindChips.map((chip) => (
+            <button
+              key={chip.kind || "__all__"}
+              type="button"
+              className={`plg-chip${discoverKind === chip.kind ? " is-on" : ""}`}
+              aria-pressed={discoverKind === chip.kind}
+              onClick={() => setDiscoverKind(chip.kind)}
+            >
+              <span>{chip.label}</span>
+              <span className="plg-chip-cnt">{chip.count}</span>
+            </button>
+          ))}
+        </div>
+        <div className="plg-filter-right">
+          <button
+            type="button"
+            className={`plg-chip${discoverUninstalledOnly ? " is-on" : ""}`}
+            aria-pressed={discoverUninstalledOnly}
+            onClick={() => setDiscoverUninstalledOnly((v) => !v)}
+          >
+            <span>{L("未安装", "Not installed")}</span>
+          </button>
+          <SelectField
+            variant="filter"
+            align="right"
+            defaultValue="all"
+            ariaLabel={L("按来源筛选", "Filter by source")}
+            value={discoverOrigin}
+            options={originOptions}
+            onChange={setDiscoverOrigin}
+          />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+interface DiscoverPluginRowProps {
+  item: DiscoveredPlugin;
+  isInstalled: boolean;
+  isInstalling: boolean;
+  onInstall: (item: DiscoveredPlugin) => void;
+}
+
+function DiscoverPluginRow({
+  item,
+  isInstalled,
+  isInstalling,
+  onInstall,
+}: DiscoverPluginRowProps) {
+  const { L } = useI18n();
+  return (
+    <div className="plg-row-wrap">
+      <div className="plg-row is-static">
+        <PluginIcon plugin={item} />
+
+        <div className="plg-main">
+          <div className="plg-title-line">
+            <span className="plg-name">{item.name}</span>
+            <span className="plg-ver">v{item.version}</span>
+            {item.official ? (
+              <span className="plg-tag is-accent">{L("官方", "Official")}</span>
+            ) : (
+              <span className="plg-tag">{L("社区", "Community")}</span>
+            )}
+            {item.hasHook && (
+              <span
+                className="plg-tag"
+                title={L(
+                  `包含可执行 Hook 脚本：${(item.hookActions ?? []).join(", ") || "自定义逻辑"}`,
+                  `Includes executable hook scripts: ${(item.hookActions ?? []).join(", ") || "custom logic"}`,
+                )}
+              >
+                <Terminal size={10} />
+                <span>Hook</span>
+              </span>
+            )}
+          </div>
+          <div className="plg-desc">{item.description || formatPluginKindLabel(item.kind)}</div>
+          <div className="plg-disc-meta">
+            <a className="plg-repo-link" href={item.repoUrl} target="_blank" rel="noreferrer">
+              <span>{item.repo}</span>
+              <ExternalLink size={10} />
+            </a>
+            <span className="plg-stars" title="GitHub Stars">
+              <Star size={10} />
+              <span>{item.stars}</span>
+            </span>
+          </div>
+        </div>
+
+        <div className="plg-actions">
+          {isInstalled ? (
+            <span className="plg-installed-pill">
+              <Check size={12} />
+              <span>{L("已安装", "Installed")}</span>
+            </span>
+          ) : (
+            <button
+              type="button"
+              className="btn primary btn-sm"
+              disabled={isInstalling}
+              onClick={() => onInstall(item)}
+            >
+              <Download size={12} />
+              <span>{isInstalling ? L("安装中…", "Installing…") : L("安装", "Install")}</span>
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function DiscoverEmptyState({
+  hasActiveFilter,
+  onReset,
+}: {
+  hasActiveFilter: boolean;
+  onReset: () => void;
+}) {
+  const { L } = useI18n();
+  return (
+    <div className="plg-empty is-compact">
+      <Compass size={20} />
+      <div className="plg-empty-title">
+        {hasActiveFilter
+          ? L("没有符合条件的插件", "No matching plugins")
+          : L("暂未发现外部插件", "No plugins discovered yet")}
+      </div>
+      {hasActiveFilter ? (
+        <button type="button" className="btn ghost btn-sm plg-empty-cta" onClick={onReset}>
+          {L("显示全部", "Show all")}
+        </button>
+      ) : (
+        <div className="plg-empty-sub">
+          {L("在 GitHub 仓库添加", "Add the")} <code>clowder-plugin</code>{" "}
+          {L("topic 并包含", "topic and a")} <code>clowder-plugin.json</code>{" "}
+          {L("，即可免提交自动收录。", "manifest to a GitHub repo for automatic discovery.")}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function DiscoverFootNote({ discoverData }: { discoverData: PluginDiscoverResponse | null }) {
+  const { L } = useI18n();
+  return (
+    <div className="plg-foot-note">
+      <span>
+        {L("自动收录 GitHub", "Automatically indexed from GitHub")}{" "}
+        <code>topic:{discoverData?.topic || "clowder-plugin"}</code>{" "}
+        {L("仓库（免 PR）；社区插件未经审核。", "repos (no PR needed); community plugins are unreviewed.")}
+      </span>
+      {discoverData && (
+        <span>
+          {discoverData.source === "catalog"
+            ? L("预聚合索引", "Catalog index")
+            : discoverData.source === "github"
+              ? L("GitHub 实时", "Live GitHub")
+              : L("本地缓存", "Local cache")}
+        </span>
+      )}
+    </div>
+  );
+}
+
 export function DiscoverPluginsView({
   discoverData,
   discoverLoading,
@@ -70,55 +279,18 @@ export function DiscoverPluginsView({
 
   return (
     <>
-      <div className="plg-discover-controls">
-        <SearchField
-          variant="card"
-          size="md"
-          fullWidth
-          value={discoverQuery}
-          onChange={onQueryChange}
-          placeholder={L(
-            "搜索插件名称、ID、描述或 GitHub 仓库…",
-            "Search plugins by name, ID, description, or GitHub repo…",
-          )}
-        />
-
-        <div className="plg-filter-bar" aria-label={L("发现页筛选", "Filter discovered plugins")}>
-          <div className="plg-kind-strip" role="group" aria-label={L("按类型筛选", "Filter by kind")}>
-            {discoveredFiltered.kindChips.map((chip) => (
-              <button
-                key={chip.kind || "__all__"}
-                type="button"
-                className={`plg-chip${discoverKind === chip.kind ? " is-on" : ""}`}
-                aria-pressed={discoverKind === chip.kind}
-                onClick={() => setDiscoverKind(chip.kind)}
-              >
-                <span>{chip.label}</span>
-                <span className="plg-chip-cnt">{chip.count}</span>
-              </button>
-            ))}
-          </div>
-          <div className="plg-filter-right">
-            <button
-              type="button"
-              className={`plg-chip${discoverUninstalledOnly ? " is-on" : ""}`}
-              aria-pressed={discoverUninstalledOnly}
-              onClick={() => setDiscoverUninstalledOnly((v) => !v)}
-            >
-              <span>{L("未安装", "Not installed")}</span>
-            </button>
-            <SelectField
-              variant="filter"
-              align="right"
-              defaultValue="all"
-              ariaLabel={L("按来源筛选", "Filter by source")}
-              value={discoverOrigin}
-              options={discoverOriginOptions}
-              onChange={setDiscoverOrigin}
-            />
-          </div>
-        </div>
-      </div>
+      <DiscoverControls
+        discoverQuery={discoverQuery}
+        onQueryChange={onQueryChange}
+        kindChips={discoveredFiltered.kindChips}
+        discoverKind={discoverKind}
+        setDiscoverKind={setDiscoverKind}
+        discoverUninstalledOnly={discoverUninstalledOnly}
+        setDiscoverUninstalledOnly={setDiscoverUninstalledOnly}
+        discoverOrigin={discoverOrigin}
+        setDiscoverOrigin={setDiscoverOrigin}
+        originOptions={discoverOriginOptions}
+      />
 
       {discoverData?.error && (
         <div className="plg-notice is-err" role="status">
@@ -130,113 +302,24 @@ export function DiscoverPluginsView({
       {discoverLoading && !discoverData ? (
         <div className="plg-empty">{L("正在扫描 GitHub 仓库…", "Scanning GitHub repositories…")}</div>
       ) : discoveredFiltered.items.length === 0 ? (
-        <div className="plg-empty is-compact">
-          <Compass size={20} />
-          <div className="plg-empty-title">
-            {hasActiveDiscoverFilter
-              ? L("没有符合条件的插件", "No matching plugins")
-              : L("暂未发现外部插件", "No plugins discovered yet")}
-          </div>
-          {hasActiveDiscoverFilter ? (
-            <button type="button" className="btn ghost btn-sm plg-empty-cta" onClick={resetDiscoverFilters}>
-              {L("显示全部", "Show all")}
-            </button>
-          ) : (
-            <div className="plg-empty-sub">
-              {L("在 GitHub 仓库添加", "Add the")} <code>clowder-plugin</code>{" "}
-              {L("topic 并包含", "topic and a")} <code>clowder-plugin.json</code>{" "}
-              {L("，即可免提交自动收录。", "manifest to a GitHub repo for automatic discovery.")}
-            </div>
-          )}
-        </div>
+        <DiscoverEmptyState hasActiveFilter={hasActiveDiscoverFilter} onReset={resetDiscoverFilters} />
       ) : (
         <>
           <div className="plg-list">
             {discoveredFiltered.items.map((item) => {
               const key = `${item.repo}:${item.id}`;
-              const isInstalled = installedByID.has(item.id) || Boolean(item.installed);
-              const isInstalling = installingDiscover.has(key) || installingIDSet.has(item.id);
-
               return (
-                <div key={key} className="plg-row-wrap">
-                  <div className="plg-row is-static">
-                    <PluginIcon plugin={item} />
-
-                    <div className="plg-main">
-                      <div className="plg-title-line">
-                        <span className="plg-name">{item.name}</span>
-                        <span className="plg-ver">v{item.version}</span>
-                        {item.official ? (
-                          <span className="plg-tag is-accent">{L("官方", "Official")}</span>
-                        ) : (
-                          <span className="plg-tag">{L("社区", "Community")}</span>
-                        )}
-                        {item.hasHook && (
-                          <span
-                            className="plg-tag"
-                            title={L(
-                              `包含可执行 Hook 脚本：${(item.hookActions ?? []).join(", ") || "自定义逻辑"}`,
-                              `Includes executable hook scripts: ${(item.hookActions ?? []).join(", ") || "custom logic"}`,
-                            )}
-                          >
-                            <Terminal size={10} />
-                            <span>Hook</span>
-                          </span>
-                        )}
-                      </div>
-                      <div className="plg-desc">{item.description || formatPluginKindLabel(item.kind)}</div>
-                      <div className="plg-disc-meta">
-                        <a className="plg-repo-link" href={item.repoUrl} target="_blank" rel="noreferrer">
-                          <span>{item.repo}</span>
-                          <ExternalLink size={10} />
-                        </a>
-                        <span className="plg-stars" title="GitHub Stars">
-                          <Star size={10} />
-                          <span>{item.stars}</span>
-                        </span>
-                      </div>
-                    </div>
-
-                    <div className="plg-actions">
-                      {isInstalled ? (
-                        <span className="plg-installed-pill">
-                          <Check size={12} />
-                          <span>{L("已安装", "Installed")}</span>
-                        </span>
-                      ) : (
-                        <button
-                          type="button"
-                          className="btn primary btn-sm"
-                          disabled={isInstalling}
-                          onClick={() => onInstall(item)}
-                        >
-                          <Download size={12} />
-                          <span>{isInstalling ? L("安装中…", "Installing…") : L("安装", "Install")}</span>
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                </div>
+                <DiscoverPluginRow
+                  key={key}
+                  item={item}
+                  isInstalled={installedByID.has(item.id) || Boolean(item.installed)}
+                  isInstalling={installingDiscover.has(key) || installingIDSet.has(item.id)}
+                  onInstall={onInstall}
+                />
               );
             })}
           </div>
-
-          <div className="plg-foot-note">
-            <span>
-              {L("自动收录 GitHub", "Automatically indexed from GitHub")}{" "}
-              <code>topic:{discoverData?.topic || "clowder-plugin"}</code>{" "}
-              {L("仓库（免 PR）；社区插件未经审核。", "repos (no PR needed); community plugins are unreviewed.")}
-            </span>
-            {discoverData && (
-              <span>
-                {discoverData.source === "catalog"
-                  ? L("预聚合索引", "Catalog index")
-                  : discoverData.source === "github"
-                    ? L("GitHub 实时", "Live GitHub")
-                    : L("本地缓存", "Local cache")}
-              </span>
-            )}
-          </div>
+          <DiscoverFootNote discoverData={discoverData} />
         </>
       )}
     </>

@@ -73,25 +73,52 @@ async function copyPlainText(text: string): Promise<boolean> {
   }
 }
 
-export function TopicContextMenu({
-  onGroup,
-  menu,
-  canInsertToComposer,
-  isManuallyUnread = false,
-  onClose,
-  onTogglePin,
-  onStartRename,
-  onSpawnSubtopic,
-  onDetachTopic,
-  onInsertTopicRef,
-  onMarkTopicUnread,
-  onMarkTopicRead,
-  onArchiveTopic,
-  onUnarchiveTopic,
-  onDeleteTopic,
-  onNotify,
-}: TopicContextMenuProps) {
-  const { L } = useI18n();
+function clampMenuPosition(x: number, y: number, el: HTMLDivElement) {
+  const rect = el.getBoundingClientRect();
+  const pad = 8;
+  return {
+    left: Math.min(Math.max(x, pad), Math.max(pad, window.innerWidth - rect.width - pad)),
+    top: Math.min(Math.max(y, pad), Math.max(pad, window.innerHeight - rect.height - pad)),
+  };
+}
+
+function useTopicContextDismiss(
+  menu: TopicContextMenuState | null,
+  menuRef: React.RefObject<HTMLDivElement | null>,
+  subRef: React.RefObject<HTMLDivElement | null>,
+  onClose: () => void,
+) {
+  useEffect(() => {
+    if (!menu) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (target && (menuRef.current?.contains(target) || subRef.current?.contains(target))) return;
+      onClose();
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    const onDismiss = () => onClose();
+    window.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("scroll", onDismiss, true);
+    window.addEventListener("resize", onDismiss);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("scroll", onDismiss, true);
+      window.removeEventListener("resize", onDismiss);
+    };
+  }, [menu, menuRef, subRef, onClose]);
+}
+
+function useTopicContextMenuState(
+  menu: TopicContextMenuState | null,
+  onClose: () => void,
+) {
   const menuRef = useRef<HTMLDivElement>(null);
   const subRef = useRef<HTMLDivElement>(null);
   const copyTriggerRef = useRef<HTMLButtonElement>(null);
@@ -116,30 +143,13 @@ export function TopicContextMenu({
     setSubPos(null);
     setConfirmDelete(false);
     clearSubTimer();
-    if (!menu || !menuRef.current) {
-      setMenuPos(null);
-      return;
-    }
-    const rect = menuRef.current.getBoundingClientRect();
-    const pad = 8;
-    const maxLeft = Math.max(pad, window.innerWidth - rect.width - pad);
-    const maxTop = Math.max(pad, window.innerHeight - rect.height - pad);
-    setMenuPos({
-      left: Math.min(Math.max(menu.x, pad), maxLeft),
-      top: Math.min(Math.max(menu.y, pad), maxTop),
-    });
+    setMenuPos(menu && menuRef.current ? clampMenuPosition(menu.x, menu.y, menuRef.current) : null);
   }, [menu, clearSubTimer]);
 
   useLayoutEffect(() => {
-    if (!confirmDelete || !menu || !menuRef.current) return;
-    const rect = menuRef.current.getBoundingClientRect();
-    const pad = 8;
-    const maxLeft = Math.max(pad, window.innerWidth - rect.width - pad);
-    const maxTop = Math.max(pad, window.innerHeight - rect.height - pad);
-    setMenuPos({
-      left: Math.min(Math.max(menu.x, pad), maxLeft),
-      top: Math.min(Math.max(menu.y, pad), maxTop),
-    });
+    if (confirmDelete && menu && menuRef.current) {
+      setMenuPos(clampMenuPosition(menu.x, menu.y, menuRef.current));
+    }
   }, [confirmDelete, menu]);
 
   useLayoutEffect(() => {
@@ -154,56 +164,381 @@ export function TopicContextMenu({
       left = Math.max(pad, menuRect.left - subRect.width - gap);
     }
     const maxTop = Math.max(pad, window.innerHeight - subRect.height - pad);
-    const top = Math.min(Math.max(triggerRect.top - 5, pad), maxTop);
-    setSubPos({ left, top });
+    setSubPos({ left, top: Math.min(Math.max(triggerRect.top - 5, pad), maxTop) });
   }, [subOpen, menuPos]);
 
-  useEffect(() => {
-    if (!menu) return;
-    const onPointerDown = (e: PointerEvent) => {
-      const target = e.target as Node | null;
-      if (target && (menuRef.current?.contains(target) || subRef.current?.contains(target))) {
-        return;
-      }
-      onClose();
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        onClose();
-      }
-    };
-    const onDismiss = () => onClose();
+  useTopicContextDismiss(menu, menuRef, subRef, onClose);
 
-    window.addEventListener("pointerdown", onPointerDown, true);
-    window.addEventListener("keydown", onKeyDown);
-    window.addEventListener("scroll", onDismiss, true);
-    window.addEventListener("resize", onDismiss);
-    return () => {
-      window.removeEventListener("pointerdown", onPointerDown, true);
-      window.removeEventListener("keydown", onKeyDown);
-      window.removeEventListener("scroll", onDismiss, true);
-      window.removeEventListener("resize", onDismiss);
-    };
-  }, [menu, onClose]);
+  const scheduleCloseSub = () => {
+    clearSubTimer();
+    subCloseTimerRef.current = window.setTimeout(() => setSubOpen(false), 120);
+  };
+  const openSubImmediate = () => {
+    clearSubTimer();
+    setSubOpen(true);
+  };
+
+  return {
+    menuRef, subRef, copyTriggerRef, menuPos, subOpen, setSubOpen,
+    subPos, confirmDelete, setConfirmDelete, clearSubTimer, scheduleCloseSub, openSubImmediate,
+  };
+}
+
+interface TopicContextPrimaryActionsProps {
+  topic: Topic;
+  onClose: () => void;
+  onGroup: (topic: Topic, organize: boolean) => void;
+  onTogglePin: (t: Topic) => void;
+  onStartRename: (t: Topic) => void;
+  onSpawnSubtopic?: (t: Topic) => void;
+  onDetachTopic?: (t: Topic) => void;
+  onNotify: (text: string, isError?: boolean) => void;
+  scheduleCloseSub: () => void;
+}
+
+function TopicContextPrimaryActions({
+  topic,
+  onClose,
+  onGroup,
+  onTogglePin,
+  onStartRename,
+  onSpawnSubtopic,
+  onDetachTopic,
+  onNotify,
+  scheduleCloseSub,
+}: TopicContextPrimaryActionsProps) {
+  const { L } = useI18n();
+  return (
+    <div className="topic-ctx-group">
+      {topic.projects.length > 0 && (
+        <>
+          <button role="menuitem" className="topic-ctx-item" onClick={() => { onClose(); onGroup(topic, false); }}>
+            {L("移动到分组", "Move to group")}
+          </button>
+          <button role="menuitem" className="topic-ctx-item" onClick={() => { onClose(); onGroup(topic, true); }}>
+            {L("整理会话", "Organize topics")}
+          </button>
+        </>
+      )}
+      {!topic.archived && (
+        <button
+          type="button"
+          role="menuitem"
+          className="topic-ctx-item"
+          onMouseEnter={scheduleCloseSub}
+          onClick={() => { onClose(); onTogglePin(topic); }}
+        >
+          <Pin size={14} fill={topic.pinned ? "currentColor" : "none"} className="topic-ctx-ico" />
+          <span className="topic-ctx-label">
+            {topic.pinned ? L("取消置顶", "Unpin") : L("置顶", "Pin")}
+          </span>
+        </button>
+      )}
+      <button
+        type="button"
+        role="menuitem"
+        className="topic-ctx-item"
+        onMouseEnter={scheduleCloseSub}
+        onClick={() => { onClose(); onStartRename(topic); }}
+      >
+        <Pencil size={14} className="topic-ctx-ico" />
+        <span className="topic-ctx-label">{L("重命名", "Rename")}</span>
+      </button>
+      {!topic.archived && onSpawnSubtopic && (
+        <button
+          type="button"
+          role="menuitem"
+          className="topic-ctx-item"
+          onMouseEnter={scheduleCloseSub}
+          onClick={() => { onClose(); onSpawnSubtopic(topic); }}
+        >
+          <Plus size={14} className="topic-ctx-ico" />
+          <span className="topic-ctx-label">{L("在此下新建子话题", "New subtopic")}</span>
+        </button>
+      )}
+      {!topic.archived && topic.sourceTopicId && onDetachTopic && (
+        <button
+          type="button"
+          role="menuitem"
+          className="topic-ctx-item"
+          onMouseEnter={scheduleCloseSub}
+          onClick={() => {
+            onClose();
+            onDetachTopic(topic);
+            onNotify(L("已脱离为独立话题", "Detached as standalone topic"));
+          }}
+        >
+          <Unlink size={14} className="topic-ctx-ico" />
+          <span className="topic-ctx-label">{L("脱离为独立话题", "Detach as standalone")}</span>
+        </button>
+      )}
+    </div>
+  );
+}
+
+interface TopicContextLifecycleActionsProps {
+  topic: Topic;
+  isUnread: boolean;
+  confirmDelete: boolean;
+  onSetConfirmDelete: (v: boolean) => void;
+  onClose: () => void;
+  onMarkTopicUnread?: (t: Topic) => void;
+  onMarkTopicRead?: (t: Topic) => void;
+  onArchiveTopic: (t: Topic) => void;
+  onUnarchiveTopic?: (t: Topic) => void;
+  onDeleteTopic?: (t: Topic) => void;
+  onNotify: (text: string, isError?: boolean) => void;
+  scheduleCloseSub: () => void;
+}
+
+function TopicContextLifecycleActions({
+  topic,
+  isUnread,
+  confirmDelete,
+  onSetConfirmDelete,
+  onClose,
+  onMarkTopicUnread,
+  onMarkTopicRead,
+  onArchiveTopic,
+  onUnarchiveTopic,
+  onDeleteTopic,
+  onNotify,
+  scheduleCloseSub,
+}: TopicContextLifecycleActionsProps) {
+  const { L } = useI18n();
+  return (
+    <div className="topic-ctx-group">
+      {!topic.archived && (isUnread ? onMarkTopicRead : onMarkTopicUnread) && (
+        <button
+          type="button"
+          role="menuitem"
+          className="topic-ctx-item"
+          onMouseEnter={scheduleCloseSub}
+          onClick={() => {
+            onClose();
+            if (isUnread) {
+              onMarkTopicRead?.(topic);
+              onNotify(L("已标记为已读", "Marked as read"));
+            } else {
+              onMarkTopicUnread?.(topic);
+              onNotify(L("已标记为未读", "Marked as unread"));
+            }
+          }}
+        >
+          {isUnread ? <Eye size={14} className="topic-ctx-ico" /> : <EyeOff size={14} className="topic-ctx-ico" />}
+          <span className="topic-ctx-label">
+            {isUnread ? L("标记为已读", "Mark as read") : L("标记为未读", "Mark as unread")}
+          </span>
+        </button>
+      )}
+      {topic.archived ? (
+        onUnarchiveTopic && (
+          <button
+            type="button"
+            role="menuitem"
+            className="topic-ctx-item"
+            onMouseEnter={scheduleCloseSub}
+            onClick={() => { onClose(); onUnarchiveTopic(topic); }}
+          >
+            <ArchiveRestore size={14} className="topic-ctx-ico" />
+            <span className="topic-ctx-label">{L("恢复到活跃话题", "Restore topic")}</span>
+          </button>
+        )
+      ) : (
+        <button
+          type="button"
+          role="menuitem"
+          className="topic-ctx-item"
+          onMouseEnter={scheduleCloseSub}
+          onClick={() => { onClose(); onArchiveTopic(topic); }}
+        >
+          <Archive size={14} className="topic-ctx-ico" />
+          <span className="topic-ctx-label">{L("归档话题", "Archive topic")}</span>
+        </button>
+      )}
+      {topic.archived && onDeleteTopic && (
+        <button
+          type="button"
+          role="menuitem"
+          className="topic-ctx-item is-danger"
+          onMouseEnter={scheduleCloseSub}
+          onClick={() => {
+            if (!confirmDelete) {
+              onSetConfirmDelete(true);
+              return;
+            }
+            onClose();
+            onDeleteTopic(topic);
+          }}
+        >
+          <Trash2 size={14} className="topic-ctx-ico" />
+          <span className="topic-ctx-label">
+            {confirmDelete
+              ? L("再次点击确认彻底删除", "Click again to delete permanently")
+              : L("彻底删除", "Delete permanently")}
+          </span>
+        </button>
+      )}
+    </div>
+  );
+}
+
+function TopicContextCopySubmenu({
+  subRef,
+  subPos,
+  fallbackX,
+  fallbackY,
+  topic,
+  primaryProjectPath,
+  openSubImmediate,
+  scheduleCloseSub,
+  onCopy,
+}: {
+  subRef: React.RefObject<HTMLDivElement | null>;
+  subPos: { left: number; top: number } | null;
+  fallbackX: number;
+  fallbackY: number;
+  topic: Topic;
+  primaryProjectPath: string;
+  openSubImmediate: () => void;
+  scheduleCloseSub: () => void;
+  onCopy: (text: string, okLabel: string) => void;
+}) {
+  const { L } = useI18n();
+  return (
+    <div
+      ref={subRef}
+      className="topic-ctx-submenu"
+      role="menu"
+      aria-label={L("复制子菜单", "Copy submenu")}
+      style={{
+        left: subPos?.left ?? fallbackX + 190,
+        top: subPos?.top ?? fallbackY,
+        visibility: subPos ? "visible" : "hidden",
+      }}
+      onMouseEnter={openSubImmediate}
+      onMouseLeave={scheduleCloseSub}
+      onContextMenu={(e) => e.preventDefault()}
+    >
+      <div className="topic-ctx-group">
+        <button
+          type="button"
+          role="menuitem"
+          className="topic-ctx-item"
+          onClick={() => onCopy(buildTopicDeepLink(topic.id), L("已复制话题链接", "Topic link copied"))}
+        >
+          <Link2 size={14} className="topic-ctx-ico" />
+          <span className="topic-ctx-label">{L("复制话题链接", "Copy topic link")}</span>
+        </button>
+
+        <button
+          type="button"
+          role="menuitem"
+          className="topic-ctx-item"
+          onClick={() =>
+            onCopy(
+              buildTopicMarkdownLink(topic.id, topic.title),
+              L("已复制 Markdown 链接", "Markdown link copied"),
+            )
+          }
+        >
+          <FileCode2 size={14} className="topic-ctx-ico" />
+          <span className="topic-ctx-label">{L("复制为 Markdown", "Copy as Markdown")}</span>
+        </button>
+
+        {primaryProjectPath && (
+          <button
+            type="button"
+            role="menuitem"
+            className="topic-ctx-item"
+            title={primaryProjectPath}
+            onClick={() => onCopy(primaryProjectPath, L("已复制工作目录", "Working directory copied"))}
+          >
+            <Folder size={14} className="topic-ctx-ico" />
+            <span className="topic-ctx-label">{L("复制工作目录", "Copy directory path")}</span>
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function TopicContextCopyTriggerGroup({
+  topic,
+  canInsertToComposer,
+  onInsertTopicRef,
+  onClose,
+  onNotify,
+  copyTriggerRef,
+  subOpen,
+  setSubOpen,
+  clearSubTimer,
+  openSubImmediate,
+  scheduleCloseSub,
+}: {
+  topic: Topic;
+  canInsertToComposer: boolean;
+  onInsertTopicRef?: (t: Topic) => void;
+  onClose: () => void;
+  onNotify: (text: string, isError?: boolean) => void;
+  copyTriggerRef: React.RefObject<HTMLButtonElement | null>;
+  subOpen: boolean;
+  setSubOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  clearSubTimer: () => void;
+  openSubImmediate: () => void;
+  scheduleCloseSub: () => void;
+}) {
+  const { L } = useI18n();
+  return (
+    <div className="topic-ctx-group">
+      {canInsertToComposer && onInsertTopicRef && (
+        <button
+          type="button"
+          role="menuitem"
+          className="topic-ctx-item"
+          onMouseEnter={scheduleCloseSub}
+          onClick={() => {
+            onClose();
+            onInsertTopicRef(topic);
+            onNotify(L("已引用到当前输入框", "Referenced in composer"));
+          }}
+        >
+          <MessageSquarePlus size={14} className="topic-ctx-ico" />
+          <span className="topic-ctx-label">{L("引用到当前输入", "Reference in composer")}</span>
+        </button>
+      )}
+      <button
+        ref={copyTriggerRef}
+        type="button"
+        role="menuitem"
+        aria-haspopup="menu"
+        aria-expanded={subOpen}
+        className={`topic-ctx-item${subOpen ? " is-sub-open" : ""}`}
+        onMouseEnter={openSubImmediate}
+        onMouseLeave={scheduleCloseSub}
+        onClick={() => {
+          clearSubTimer();
+          setSubOpen((v) => !v);
+        }}
+      >
+        <Copy size={14} className="topic-ctx-ico" />
+        <span className="topic-ctx-label">{L("复制", "Copy")}</span>
+        <ChevronRight size={13} className="topic-ctx-chevron" />
+      </button>
+    </div>
+  );
+}
+
+export function TopicContextMenu(props: TopicContextMenuProps) {
+  const { menu, isManuallyUnread = false, onClose, onNotify } = props;
+  const { L } = useI18n();
+  const s = useTopicContextMenuState(menu, onClose);
 
   if (!menu) return null;
 
   const { topic } = menu;
   const primaryProjectPath = topic.projects[0]?.path?.trim() || "";
   const isUnread = (topic.unreadCount ?? 0) > 0 || isManuallyUnread;
-
-  const scheduleCloseSub = () => {
-    clearSubTimer();
-    subCloseTimerRef.current = window.setTimeout(() => {
-      setSubOpen(false);
-    }, 120);
-  };
-
-  const openSubImmediate = () => {
-    clearSubTimer();
-    setSubOpen(true);
-  };
 
   const handleCopy = (text: string, okLabel: string) => {
     onClose();
@@ -215,274 +550,71 @@ export function TopicContextMenu({
   const portalContent = (
     <>
       <div
-        ref={menuRef}
+        ref={s.menuRef}
         className="topic-ctx-menu"
         role="menu"
         aria-label={L(`话题「${topic.title}」操作菜单`, `Actions for topic "${topic.title}"`)}
         style={{
-          left: menuPos?.left ?? menu.x,
-          top: menuPos?.top ?? menu.y,
-          visibility: menuPos ? "visible" : "hidden",
+          left: s.menuPos?.left ?? menu.x,
+          top: s.menuPos?.top ?? menu.y,
+          visibility: s.menuPos ? "visible" : "hidden",
         }}
         onContextMenu={(e) => e.preventDefault()}
       >
-        <div className="topic-ctx-group">
-          {topic.projects.length > 0 && <>
-            <button role="menuitem" className="topic-ctx-item" onClick={() => { onClose(); onGroup(topic,false); }}>{L("移动到分组", "Move to group")}</button>
-            <button role="menuitem" className="topic-ctx-item" onClick={() => { onClose(); onGroup(topic,true); }}>{L("整理会话", "Organize topics")}</button>
-          </>}
-          {!topic.archived && (
-            <button
-              type="button"
-              role="menuitem"
-              className="topic-ctx-item"
-              onMouseEnter={scheduleCloseSub}
-              onClick={() => {
-                onClose();
-                onTogglePin(topic);
-              }}
-            >
-              <Pin
-                size={14}
-                fill={topic.pinned ? "currentColor" : "none"}
-                className="topic-ctx-ico"
-              />
-              <span className="topic-ctx-label">
-                {topic.pinned ? L("取消置顶", "Unpin") : L("置顶", "Pin")}
-              </span>
-            </button>
-          )}
-
-          <button
-            type="button"
-            role="menuitem"
-            className="topic-ctx-item"
-            onMouseEnter={scheduleCloseSub}
-            onClick={() => {
-              onClose();
-              onStartRename(topic);
-            }}
-          >
-            <Pencil size={14} className="topic-ctx-ico" />
-            <span className="topic-ctx-label">{L("重命名", "Rename")}</span>
-          </button>
-
-          {!topic.archived && onSpawnSubtopic && (
-            <button
-              type="button"
-              role="menuitem"
-              className="topic-ctx-item"
-              onMouseEnter={scheduleCloseSub}
-              onClick={() => {
-                onClose();
-                onSpawnSubtopic(topic);
-              }}
-            >
-              <Plus size={14} className="topic-ctx-ico" />
-              <span className="topic-ctx-label">{L("在此下新建子话题", "New subtopic")}</span>
-            </button>
-          )}
-
-          {!topic.archived && topic.sourceTopicId && onDetachTopic && (
-            <button
-              type="button"
-              role="menuitem"
-              className="topic-ctx-item"
-              onMouseEnter={scheduleCloseSub}
-              onClick={() => {
-                onClose();
-                onDetachTopic(topic);
-                onNotify(L("已脱离为独立话题", "Detached as standalone topic"));
-              }}
-            >
-              <Unlink size={14} className="topic-ctx-ico" />
-              <span className="topic-ctx-label">{L("脱离为独立话题", "Detach as standalone")}</span>
-            </button>
-          )}
-        </div>
-
+        <TopicContextPrimaryActions
+          topic={topic}
+          onClose={onClose}
+          onGroup={props.onGroup}
+          onTogglePin={props.onTogglePin}
+          onStartRename={props.onStartRename}
+          onSpawnSubtopic={props.onSpawnSubtopic}
+          onDetachTopic={props.onDetachTopic}
+          onNotify={onNotify}
+          scheduleCloseSub={s.scheduleCloseSub}
+        />
         <div className="topic-ctx-sep" role="separator" />
-
-        <div className="topic-ctx-group">
-          {canInsertToComposer && onInsertTopicRef && (
-            <button
-              type="button"
-              role="menuitem"
-              className="topic-ctx-item"
-              onMouseEnter={scheduleCloseSub}
-              onClick={() => {
-                onClose();
-                onInsertTopicRef(topic);
-                onNotify(L("已引用到当前输入框", "Referenced in composer"));
-              }}
-            >
-              <MessageSquarePlus size={14} className="topic-ctx-ico" />
-              <span className="topic-ctx-label">{L("引用到当前输入", "Reference in composer")}</span>
-            </button>
-          )}
-
-          <button
-            ref={copyTriggerRef}
-            type="button"
-            role="menuitem"
-            aria-haspopup="menu"
-            aria-expanded={subOpen}
-            className={`topic-ctx-item${subOpen ? " is-sub-open" : ""}`}
-            onMouseEnter={openSubImmediate}
-            onMouseLeave={scheduleCloseSub}
-            onClick={() => {
-              clearSubTimer();
-              setSubOpen((v) => !v);
-            }}
-          >
-            <Copy size={14} className="topic-ctx-ico" />
-            <span className="topic-ctx-label">{L("复制", "Copy")}</span>
-            <ChevronRight size={13} className="topic-ctx-chevron" />
-          </button>
-        </div>
-
+        <TopicContextCopyTriggerGroup
+          topic={topic}
+          canInsertToComposer={props.canInsertToComposer}
+          onInsertTopicRef={props.onInsertTopicRef}
+          onClose={onClose}
+          onNotify={onNotify}
+          copyTriggerRef={s.copyTriggerRef}
+          subOpen={s.subOpen}
+          setSubOpen={s.setSubOpen}
+          clearSubTimer={s.clearSubTimer}
+          openSubImmediate={s.openSubImmediate}
+          scheduleCloseSub={s.scheduleCloseSub}
+        />
         <div className="topic-ctx-sep" role="separator" />
-
-        <div className="topic-ctx-group">
-          {!topic.archived && (isUnread ? onMarkTopicRead : onMarkTopicUnread) && (
-            <button
-              type="button"
-              role="menuitem"
-              className="topic-ctx-item"
-              onMouseEnter={scheduleCloseSub}
-              onClick={() => {
-                onClose();
-                if (isUnread) {
-                  onMarkTopicRead?.(topic);
-                  onNotify(L("已标记为已读", "Marked as read"));
-                } else {
-                  onMarkTopicUnread?.(topic);
-                  onNotify(L("已标记为未读", "Marked as unread"));
-                }
-              }}
-            >
-              {isUnread ? (
-                <Eye size={14} className="topic-ctx-ico" />
-              ) : (
-                <EyeOff size={14} className="topic-ctx-ico" />
-              )}
-              <span className="topic-ctx-label">
-                {isUnread ? L("标记为已读", "Mark as read") : L("标记为未读", "Mark as unread")}
-              </span>
-            </button>
-          )}
-
-          {topic.archived ? (
-            onUnarchiveTopic && (
-              <button
-                type="button"
-                role="menuitem"
-                className="topic-ctx-item"
-                onMouseEnter={scheduleCloseSub}
-                onClick={() => {
-                  onClose();
-                  onUnarchiveTopic(topic);
-                }}
-              >
-                <ArchiveRestore size={14} className="topic-ctx-ico" />
-                <span className="topic-ctx-label">{L("恢复到活跃话题", "Restore topic")}</span>
-              </button>
-            )
-          ) : (
-            <button
-              type="button"
-              role="menuitem"
-              className="topic-ctx-item"
-              onMouseEnter={scheduleCloseSub}
-              onClick={() => {
-                onClose();
-                onArchiveTopic(topic);
-              }}
-            >
-              <Archive size={14} className="topic-ctx-ico" />
-              <span className="topic-ctx-label">{L("归档话题", "Archive topic")}</span>
-            </button>
-          )}
-
-          {topic.archived && onDeleteTopic && (
-            <button
-              type="button"
-              role="menuitem"
-              className="topic-ctx-item is-danger"
-              onMouseEnter={scheduleCloseSub}
-              onClick={() => {
-                if (!confirmDelete) {
-                  setConfirmDelete(true);
-                  return;
-                }
-                onClose();
-                onDeleteTopic(topic);
-              }}
-            >
-              <Trash2 size={14} className="topic-ctx-ico" />
-              <span className="topic-ctx-label">
-                {confirmDelete ? L("再次点击确认彻底删除", "Click again to delete permanently") : L("彻底删除", "Delete permanently")}
-              </span>
-            </button>
-          )}
-        </div>
+        <TopicContextLifecycleActions
+          topic={topic}
+          isUnread={isUnread}
+          confirmDelete={s.confirmDelete}
+          onSetConfirmDelete={s.setConfirmDelete}
+          onClose={onClose}
+          onMarkTopicUnread={props.onMarkTopicUnread}
+          onMarkTopicRead={props.onMarkTopicRead}
+          onArchiveTopic={props.onArchiveTopic}
+          onUnarchiveTopic={props.onUnarchiveTopic}
+          onDeleteTopic={props.onDeleteTopic}
+          onNotify={onNotify}
+          scheduleCloseSub={s.scheduleCloseSub}
+        />
       </div>
 
-      {subOpen && (
-        <div
-          ref={subRef}
-          className="topic-ctx-submenu"
-          role="menu"
-          aria-label={L("复制子菜单", "Copy submenu")}
-          style={{
-            left: subPos?.left ?? menu.x + 190,
-            top: subPos?.top ?? menu.y,
-            visibility: subPos ? "visible" : "hidden",
-          }}
-          onMouseEnter={openSubImmediate}
-          onMouseLeave={scheduleCloseSub}
-          onContextMenu={(e) => e.preventDefault()}
-        >
-          <div className="topic-ctx-group">
-            <button
-              type="button"
-              role="menuitem"
-              className="topic-ctx-item"
-              onClick={() => handleCopy(buildTopicDeepLink(topic.id), L("已复制话题链接", "Topic link copied"))}
-            >
-              <Link2 size={14} className="topic-ctx-ico" />
-              <span className="topic-ctx-label">{L("复制话题链接", "Copy topic link")}</span>
-            </button>
-
-            <button
-              type="button"
-              role="menuitem"
-              className="topic-ctx-item"
-              onClick={() =>
-                handleCopy(
-                  buildTopicMarkdownLink(topic.id, topic.title),
-                  L("已复制 Markdown 链接", "Markdown link copied"),
-                )
-              }
-            >
-              <FileCode2 size={14} className="topic-ctx-ico" />
-              <span className="topic-ctx-label">{L("复制为 Markdown", "Copy as Markdown")}</span>
-            </button>
-
-            {primaryProjectPath && (
-              <button
-                type="button"
-                role="menuitem"
-                className="topic-ctx-item"
-                title={primaryProjectPath}
-                onClick={() => handleCopy(primaryProjectPath, L("已复制工作目录", "Working directory copied"))}
-              >
-                <Folder size={14} className="topic-ctx-ico" />
-                <span className="topic-ctx-label">{L("复制工作目录", "Copy directory path")}</span>
-              </button>
-            )}
-          </div>
-        </div>
+      {s.subOpen && (
+        <TopicContextCopySubmenu
+          subRef={s.subRef}
+          subPos={s.subPos}
+          fallbackX={menu.x}
+          fallbackY={menu.y}
+          topic={topic}
+          primaryProjectPath={primaryProjectPath}
+          openSubImmediate={s.openSubImmediate}
+          scheduleCloseSub={s.scheduleCloseSub}
+          onCopy={handleCopy}
+        />
       )}
     </>
   );

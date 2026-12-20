@@ -10,6 +10,47 @@ export interface AddFriendModalProps {
   onFlashNotice: (text: string, isError?: boolean) => void;
 }
 
+function InviteDetectHint({ detected }: { detected: ReturnType<typeof detectInviteInput> }) {
+  const { L } = useI18n();
+  const isRecognized =
+    detected.kind === "short" || detected.kind === "compact" || detected.kind === "legacy";
+  return (
+    <div className={`friends-add-detect${isRecognized ? " is-ok" : ""}`}>
+      {detected.kind === "short" && (
+        <>
+          <Check size={12} strokeWidth={2.2} />
+          <span>
+            {L(
+              `已识别猫咖短码：${detected.normalized}`,
+              `Detected short code: ${detected.normalized}`,
+            )}
+          </span>
+        </>
+      )}
+      {detected.kind === "compact" && (
+        <>
+          <Check size={12} strokeWidth={2.2} />
+          <span>{L("已识别精简离线邀请码", "Detected compact offline invite")}</span>
+        </>
+      )}
+      {detected.kind === "legacy" && (
+        <>
+          <Check size={12} strokeWidth={2.2} />
+          <span>{L("已兼容旧版邀请码", "Detected legacy invite code")}</span>
+        </>
+      )}
+      {!isRecognized && (
+        <span>
+          {L(
+            "支持短码（CAT-XXXX-XXXX）、离线码及整段微信/飞书消息自动提取",
+            "Supports CAT-XXXX-XXXX short codes, offline codes, or pasted chat messages",
+          )}
+        </span>
+      )}
+    </div>
+  );
+}
+
 export function AddFriendModal({ onClose, onAdded, onFlashNotice }: AddFriendModalProps) {
   const { L } = useI18n();
   const [addCode, setAddCode] = useState("");
@@ -62,47 +103,7 @@ export function AddFriendModal({ onClose, onAdded, onFlashNotice }: AddFriendMod
               placeholder={L("CAT-7K9P-X3M2，或粘贴整段邀请消息", "CAT-7K9P-X3M2 or paste invite message")}
               spellCheck={false}
             />
-            <div
-              className={`friends-add-detect${
-                detectedAddInvite.kind === "short" ||
-                detectedAddInvite.kind === "compact" ||
-                detectedAddInvite.kind === "legacy"
-                  ? " is-ok"
-                  : ""
-              }`}
-            >
-              {detectedAddInvite.kind === "short" && (
-                <>
-                  <Check size={12} strokeWidth={2.2} />
-                  <span>
-                    {L(
-                      `已识别猫咖短码：${detectedAddInvite.normalized}`,
-                      `Detected short code: ${detectedAddInvite.normalized}`,
-                    )}
-                  </span>
-                </>
-              )}
-              {detectedAddInvite.kind === "compact" && (
-                <>
-                  <Check size={12} strokeWidth={2.2} />
-                  <span>{L("已识别精简离线邀请码", "Detected compact offline invite")}</span>
-                </>
-              )}
-              {detectedAddInvite.kind === "legacy" && (
-                <>
-                  <Check size={12} strokeWidth={2.2} />
-                  <span>{L("已兼容旧版邀请码", "Detected legacy invite code")}</span>
-                </>
-              )}
-              {(detectedAddInvite.kind === "empty" || detectedAddInvite.kind === "unknown") && (
-                <span>
-                  {L(
-                    "支持短码（CAT-XXXX-XXXX）、离线码及整段微信/飞书消息自动提取",
-                    "Supports CAT-XXXX-XXXX short codes, offline codes, or pasted chat messages",
-                  )}
-                </span>
-              )}
-            </div>
+            <InviteDetectHint detected={detectedAddInvite} />
           </div>
           <input
             className="friends-alias-input"

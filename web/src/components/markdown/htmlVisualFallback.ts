@@ -92,18 +92,7 @@ export function formatVisualResourceNotice(
       );
 }
 
-/**
- * Builds the sandboxed preview prelude script: height measurement, clowder bridge,
- * theme sync, and the passive resource guard for external scripts/styles.
- *
- * The guard only observes events/DOM inside its own iframe and `navigator.onLine`;
- * it never probes the network and never reads cross-origin DOM.
- */
-export function buildVisualBridgeScript(frameId: string): string {
-  const safeId = JSON.stringify(frameId).replace(/</g, "\\u003c");
-  return `(function () {
-  var FRAME_ID = ${safeId};
-  function post(type, payload) {
+const VISUAL_MEASURE_BRIDGE_SNIPPET = `  function post(type, payload) {
     try {
       window.parent.postMessage(Object.assign({ __clowderVisual: true, id: FRAME_ID, type: type }, payload || {}), "*");
     } catch (e) {}
@@ -185,12 +174,9 @@ export function buildVisualBridgeScript(frameId: string): string {
   window.addEventListener("load", function () {
     measure();
     setTimeout(measure, 250);
-  });
+  });`;
 
-  /* Passive offline/failure guard for external scripts and stylesheets. */
-  (function () {
-    var TIMEOUT_MS = ${VISUAL_RESOURCE_TIMEOUT_MS};
-    var reported = false;
+const VISUAL_RESOURCE_GUARD_BODY = `    var reported = false;
     var pending = [];
     var started = false;
 
@@ -346,7 +332,25 @@ export function buildVisualBridgeScript(frameId: string): string {
     window.addEventListener("securitypolicyviolation", onPolicyViolation, true);
 
     startObserver();
-    scanNode(document);
+    scanNode(document);`;
+
+/**
+ * Builds the sandboxed preview prelude script: height measurement, clowder bridge,
+ * theme sync, and the passive resource guard for external scripts/styles.
+ *
+ * The guard only observes events/DOM inside its own iframe and `navigator.onLine`;
+ * it never probes the network and never reads cross-origin DOM.
+ */
+export function buildVisualBridgeScript(frameId: string): string {
+  const safeId = JSON.stringify(frameId).replace(/</g, "\\u003c");
+  return `(function () {
+  var FRAME_ID = ${safeId};
+${VISUAL_MEASURE_BRIDGE_SNIPPET}
+
+  /* Passive offline/failure guard for external scripts and stylesheets. */
+  (function () {
+    var TIMEOUT_MS = ${VISUAL_RESOURCE_TIMEOUT_MS};
+${VISUAL_RESOURCE_GUARD_BODY}
   })();
 })()`;
 }

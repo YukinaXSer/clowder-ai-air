@@ -1,197 +1,39 @@
-import { SmartGroups, type SmartContext } from "./SmartGroups";
-import { selectedGroupTopics } from "../lib/sidebarView";
 import { useEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
 import {
-  Check,
-  ChevronRight,
-  Ellipsis,
-  FolderOpen,
-  Plus,
-  X,
-} from "lucide-react";
-import {
-  subscribeGlobalEvents,
-  type SuggestTask,
   api,
-  type Project,
-  type Topic,
+  subscribeGlobalEvents,
   type GroupChanges,
+  type GroupResult,
+  type Project,
+  type SuggestTask,
+  type Topic,
 } from "../lib/api";
 import { useI18n } from "../lib/i18n";
+import { selectedGroupTopics } from "../lib/sidebarView";
+import type { SmartContext } from "./SmartGroups";
+import {
+  TopicGroupActionsButton,
+  TopicGroupBatchList,
+  TopicGroupNameForm,
+  TopicGroupProgressButton,
+  TopicGroupSectionView,
+  TopicGroupsOverlay,
+  type TopicGroupBatch,
+  type TopicGroupPanel,
+} from "./TopicGroupsViews";
 import "./TopicGroups.css";
 
-type Panel = {
-  project: Project;
-  mode: "actions" | "edit" | "move" | "remove" | "deleteProject";
-  name?: string;
-  topics?: Topic[];
-  x: number;
-  y: number;
-};
-type Batch = { project: Project; target?: string; ids: string[] };
-
-interface TopicGroupPanelPopupProps {
-  panel: Panel;
-  project: Project;
-  linkedTopicCount: number;
-  hasProjectTopics: boolean;
-  canDeleteProject: boolean;
-  busy: boolean;
-  error: string;
-  onOpen: (next?: Panel) => void;
-  onOrganize: (project: Project) => void;
-  onOpenSmart: (project: Project) => void;
-  onDeleteProject: (project: Project) => void;
-  onDissolveGroup: (project: Project, name: string) => void;
-  onMove: (project: Project, topics: Topic[], name: string) => void;
-  renderNameForm: (p: Panel) => React.ReactNode;
-}
-
-function TopicGroupPanelPopup(props: TopicGroupPanelPopupProps) {
-  const { panel: p, project, linkedTopicCount, hasProjectTopics, canDeleteProject, busy, error } = props;
-  const { onOpen, onOrganize, onOpenSmart, onDeleteProject, onDissolveGroup, onMove, renderNameForm } = props;
-  const { L } = useI18n();
-  const { name, mode, topics = [] } = p;
-  const button = (label: string, click: () => void, checked = false, danger = false) => (
-    <button
-      type="button"
-      key={label}
-      className="topic-ctx-item"
-      data-danger={danger || undefined}
-      disabled={busy || checked}
-      onClick={click}
-    >
-      {checked && <Check size={14} />}
-      <span>{label}</span>
-    </button>
-  );
-  const deleteCopy =
-    linkedTopicCount > 0
-      ? L(
-          `移除项目「${project.name}」登记？将解绑关联的 ${linkedTopicCount} 个话题，本地目录与历史话题均会保留。`,
-          `Remove "${project.name}"? ${linkedTopicCount} linked ${linkedTopicCount === 1 ? "topic" : "topics"} will be detached. Local files and topic history stay intact.`,
-        )
-      : L(
-          `移除项目「${project.name}」登记？仅从列表移除，本地目录与历史话题均会保留。`,
-          `Remove "${project.name}" from the project list? Local files and topic history stay intact.`,
-        );
-  return createPortal(
-    <div
-      className="tg-mask"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onOpen();
-      }}
-      onKeyDown={(e) => {
-        if (e.key === "Escape") onOpen();
-      }}
-    >
-      <div
-        className="topic-ctx-menu tg-panel"
-        ref={(el) => {
-          if (el && !el.contains(document.activeElement)) el.focus();
-        }}
-        tabIndex={-1}
-        style={{
-          left: Math.max(6, Math.min(p.x, innerWidth - 254)),
-          top: Math.max(6, Math.min(p.y, innerHeight - 320)),
-        }}
-      >
-        {mode === "actions" && (
-          <>
-            {button(name ? L("重命名", "Rename") : L("新建分组", "New group"), () =>
-              onOpen({ ...p, mode: "edit" }),
-            )}
-            {name
-              ? button(L("解散分组", "Dissolve group"), () => onOpen({ ...p, mode: "remove" }))
-              : button(
-                  hasProjectTopics ? L("整理会话", "Organize topics") : L("新建话题", "New topic"),
-                  () => onOrganize(project),
-                )}
-            {!name &&
-              button(L("智能分组", "Smart groups"), () => {
-                onOpen();
-                onOpenSmart(project);
-              })}
-            {!name && canDeleteProject && (
-              <>
-                <div className="topic-ctx-sep" />
-                {button(
-                  L("移除项目登记", "Remove project"),
-                  () => onOpen({ ...p, mode: "deleteProject" }),
-                  false,
-                  true,
-                )}
-              </>
-            )}
-          </>
-        )}
-        {mode === "deleteProject" && (
-          <>
-            <p>{deleteCopy}</p>
-            {button(L("确认移除", "Remove"), () => onDeleteProject(project), false, true)}
-            {button(L("取消", "Cancel"), () => onOpen())}
-          </>
-        )}
-        {mode === "remove" && (
-          <>
-            <p>
-              {L(
-                "解散「" + name + "」？所有会话（含已归档）都会保留。",
-                "Dissolve " + name + "? All topics, including archived ones, will stay.",
-              )}
-            </p>
-            {button(L("确认解散", "Dissolve"), () => onDissolveGroup(project, name!), false, true)}
-            {button(L("取消", "Cancel"), () => onOpen())}
-          </>
-        )}
-        {mode === "move" && (
-          <>
-            {project.topicGroups?.map((n) =>
-              button(n, () => onMove(project, topics, n), topics.every((t) => t.groupName === n)),
-            )}
-            {topics.some((t) => t.groupName) &&
-              button(L("移出分组", "Remove from group"), () => onMove(project, topics, ""))}
-          </>
-        )}
-        {(mode === "edit" || mode === "move") && renderNameForm(p)}
-        {error && <small role="alert">{error}</small>}
-      </div>
-    </div>,
-    document.body,
-  );
-}
-
-export function useTopicGroups(
-  items: Topic[],
-  pool: Topic[],
-  projects: Project[],
-  context: SmartContext,
-  sync: (result: Project | import("../lib/api").GroupResult) => void,
-  newTopic: (id: string) => void,
-  expand: (id: string, name: string) => void,
-  onDeleteProject?: (project: Project) => Promise<void>,
-) {
-  const { L } = useI18n();
+function useSuggestTaskTracker(onError: (msg: string) => void) {
   const [smart, setSmart] = useState<Project>();
   const [tasks, setTasks] = useState<Record<string, SuggestTask>>({});
   const versions = useRef(new Map<string, number>()).current;
+
   function advance(id: string) {
     const n = (versions.get(id) ?? 0) + 1;
     versions.set(id, n);
     return n;
   }
-  async function openSmart(project: Project) {
-    const id = project.id;
-    const n = advance(id);
-    try {
-      const v = await api.getSuggestGroupsStatus(id);
-      if (versions.get(id) === n) update(id, v);
-      setSmart(project);
-    } catch (e) {
-      setToast({ text: String(e) });
-    }
-  }
+
   function update(id: string, v?: SuggestTask) {
     advance(id);
     setTasks((prev) => {
@@ -201,12 +43,25 @@ export function useTopicGroups(
       return next;
     });
   }
+
+  async function openSmart(project: Project) {
+    const id = project.id;
+    const n = advance(id);
+    try {
+      const v = await api.getSuggestGroupsStatus(id);
+      if (versions.get(id) === n) update(id, v);
+      setSmart(project);
+    } catch (e) {
+      onError(String(e));
+    }
+  }
+
   const active = Object.keys(tasks)
     .filter((id) => tasks[id].status === "running")
     .join(",");
+
   useEffect(() => {
     let live = true;
-
     function refresh(id: string) {
       const n = advance(id);
       api
@@ -222,43 +77,36 @@ export function useTopicGroups(
       onSuggestUpdated: (v) => refresh(v.projectId),
     });
     if (active) active.split(",").forEach(refresh);
-    const timer = active
-      ? setInterval(() => active.split(",").forEach(refresh), 3000)
-      : undefined;
+    const timer = active ? setInterval(() => active.split(",").forEach(refresh), 3000) : undefined;
     return () => {
       live = false;
       off();
       clearInterval(timer);
     };
   }, [active]);
-  const [panel, setPanel] = useState<Panel>();
-  const [batch, setBatch] = useState<Batch>();
-  const [toast, setToast] = useState<{ text: string; undo?: () => void }>();
-  const [error, setError] = useState("");
+
+  return { smart, setSmart, tasks, advance, update, openSmart };
+}
+
+interface TopicGroupsMutationDeps {
+  smart?: Project;
+  setSmart: (p?: Project) => void;
+  batch?: TopicGroupBatch;
+  setBatch: (b?: TopicGroupBatch) => void;
+  open: (next?: TopicGroupPanel) => void;
+  updateTask: (id: string, v?: SuggestTask) => void;
+  sync: (result: Project | GroupResult) => void;
+  expand: (id: string, name: string) => void;
+  onDeleteProject?: (project: Project) => Promise<void>;
+  setToast: (t?: { text: string; undo?: () => void }) => void;
+  setError: (e: string) => void;
+}
+
+function useTopicGroupsMutations(deps: TopicGroupsMutationDeps) {
+  const { smart, setSmart, batch, setBatch, open, updateTask, sync, expand, onDeleteProject, setToast, setError } = deps;
+  const { L } = useI18n();
   const [busy, setBusy] = useState(false);
-  useEffect(() => {
-    if (!toast) return;
-    const timer = setTimeout(() => setToast(undefined), 8000);
-    return () => clearTimeout(timer);
-  }, [toast]);
-  function open(next?: Panel) {
-    setPanel(next);
-    setError("");
-  }
-  function latest(project: Project) {
-    return projects.find((p) => p.id === project.id) ?? project;
-  }
-  function hasTopics(project: Project) {
-    return pool.some((t) => t.projects[0]?.id === project.id);
-  }
-  useEffect(() => {
-    if (panel?.mode !== "edit" || !panel.name) return;
-    const cancel = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setPanel(undefined);
-    };
-    window.addEventListener("keydown", cancel);
-    return () => window.removeEventListener("keydown", cancel);
-  }, [panel]);
+
   async function deleteProject(project: Project) {
     if (busy || !onDeleteProject) return;
     setBusy(true);
@@ -269,12 +117,9 @@ export function useTopicGroups(
       open();
       if (smart?.id === project.id) setSmart(undefined);
       if (batch?.project.id === project.id) setBatch(undefined);
-      update(project.id);
+      updateTask(project.id);
       setToast({
-        text: L(
-          `已移除项目「${project.name}」登记`,
-          `Removed "${project.name}" from project list`,
-        ),
+        text: L(`已移除项目「${project.name}」登记`, `Removed "${project.name}" from project list`),
       });
     } catch {
       setError(L("移除失败，请重试", "Remove failed. Retry."));
@@ -282,20 +127,11 @@ export function useTopicGroups(
       setBusy(false);
     }
   }
-  function organize(project: Project, target?: string, ids: string[] = []) {
-    open();
-    setToast(undefined);
-    if (!hasTopics(project)) {
-      newTopic(project.id);
-      return;
-    }
-    setBatch({ project, target, ids });
-  }
+
   async function save(
     project: Project,
     method: string,
-    data:
-      GroupChanges | { name: string } | { fromName: string; toName: string },
+    data: GroupChanges | { name: string } | { fromName: string; toName: string },
     target = "",
     undo = false,
   ) {
@@ -308,7 +144,7 @@ export function useTopicGroups(
       sync(result);
       if (!undo) {
         open();
-        if (smart) update(smart.id);
+        if (smart) updateTask(smart.id);
         setSmart(undefined);
         setBatch(undefined);
         expand(project.id, target);
@@ -316,18 +152,13 @@ export function useTopicGroups(
       setToast({
         text: undo ? L("已撤销", "Undone") : L("已更新分组", "Groups updated"),
         undo:
-          !undo &&
-          "previous" in result &&
-          Object.keys(result.previous).length > 0
+          !undo && "previous" in result && Object.keys(result.previous).length > 0
             ? () => save(project, "apply", result.previous, "", true)
             : undefined,
       });
     } catch (e) {
       const message = String(e).includes("Group changed")
-        ? L(
-            "分组重名或归属已变化，请检查后重试",
-            "Name taken or membership changed. Check and retry.",
-          )
+        ? L("分组重名或归属已变化，请检查后重试", "Name taken or membership changed. Check and retry.")
         : L("保存失败，请重试", "Save failed. Retry.");
       if (undo) setToast({ text: message });
       else setError(message);
@@ -335,12 +166,8 @@ export function useTopicGroups(
       setBusy(false);
     }
   }
-  function move(
-    project: Project,
-    topics: Topic[],
-    name: string,
-    create = false,
-  ) {
+
+  function move(project: Project, topics: Topic[], name: string, create = false) {
     void save(
       project,
       "apply",
@@ -355,351 +182,232 @@ export function useTopicGroups(
       name,
     );
   }
-  const rows = items.filter((t) => t.projects[0]?.id === batch?.project.id);
-  const selected = batch
-    ? selectedGroupTopics(pool, batch.project.id, batch.ids)
-    : [];
-  const allVisible =
-    rows.length > 0 && rows.every((t) => batch?.ids.includes(t.id));
-  function actions(project: Project, name?: string) {
-    function show(e: React.MouseEvent) {
-      e.preventDefault();
-      e.stopPropagation();
-      const rect = e.currentTarget.getBoundingClientRect();
-      const keyboard = !e.clientX && !e.clientY;
-      open({
-        project,
-        name,
-        mode: "actions",
-        x: keyboard ? rect.left : e.clientX,
-        y: keyboard ? rect.bottom : e.clientY,
-      });
-    }
-    return (
-      <button
-        type="button"
-        className="tg-more"
-        aria-label={L("分组操作", "Group actions")}
-        onPointerDown={(e) => e.stopPropagation()}
-        onClick={show}
-        onContextMenu={show}
-      >
-        <Ellipsis size={15} />
-      </button>
-    );
+
+  return { busy, deleteProject, save, move };
+}
+
+function useTopicGroupsPanelEffects() {
+  const [panel, setPanel] = useState<TopicGroupPanel>();
+  const [batch, setBatch] = useState<TopicGroupBatch>();
+  const [toast, setToast] = useState<{ text: string; undo?: () => void }>();
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = setTimeout(() => setToast(undefined), 8000);
+    return () => clearTimeout(timer);
+  }, [toast]);
+
+  function open(next?: TopicGroupPanel) {
+    setPanel(next);
+    setError("");
   }
-  function nameForm({ project, name, topics = [], mode }: Panel) {
-    return (
-      <form
-        onKeyDown={(e) => {
-          if (e.key === "Escape") {
-            e.stopPropagation();
-            open();
-          }
-        }}
-        onSubmit={(e) => {
-          e.preventDefault();
-          const n = String(new FormData(e.currentTarget).get("name")).trim();
-          if (!n) return;
-          if (name === n) {
-            open();
-            return;
-          }
-          if (mode === "move") move(project, topics, n, true);
-          else if (name)
-            void save(project, "PATCH", { fromName: name, toName: n }, n);
-          else void save(project, "POST", { name: n }, n);
-        }}
-      >
-        <input
-          name="name"
-          autoFocus
-          onFocus={(e) => e.target.select()}
-          required
-          maxLength={60}
-          defaultValue={name}
-          placeholder={L("分组名称", "Group name")}
-        />
-        {name && (
-          <button type="button" onClick={() => open()}>
-            {L("取消", "Cancel")}
-          </button>
-        )}
-        <button type="submit" disabled={busy}>
-          {mode === "move"
-            ? L("新建并移入", "Create & move")
-            : L("保存", "Save")}
-        </button>
-      </form>
-    );
-  }
-  function section(
+
+  useEffect(() => {
+    if (panel?.mode !== "edit" || !panel.name) return;
+    const cancel = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setPanel(undefined);
+    };
+    window.addEventListener("keydown", cancel);
+    return () => window.removeEventListener("keydown", cancel);
+  }, [panel]);
+
+  return { panel, open, batch, setBatch, toast, setToast, error, setError };
+}
+
+interface TopicGroupRendererDeps {
+  items: Topic[];
+  pool: Topic[];
+  projects: Project[];
+  context: SmartContext;
+  newTopic: (id: string) => void;
+  onDeleteProject?: (project: Project) => Promise<void>;
+  ui: ReturnType<typeof useTopicGroupsPanelEffects>;
+  tracker: ReturnType<typeof useSuggestTaskTracker>;
+  busy: boolean;
+  deleteProject: (project: Project) => Promise<void>;
+  save: (
     project: Project,
-    name: string,
-    topics: Topic[],
-    closed: boolean,
-    toggle: () => void,
-    children: React.ReactNode,
-  ) {
-    return (
-      <div key={name} className="tg-section">
-        {panel?.mode === "edit" &&
-        panel.name === name &&
-        panel.project.id === project.id ? (
-          <div className="tg-inline">
-            {nameForm(panel)}
-            {error && <small role="alert">{error}</small>}
-          </div>
-        ) : (
-          <div
-            className="tg-head"
-            onContextMenu={(e) => {
-              e.preventDefault();
-              open({
-                project,
-                name,
-                mode: "actions",
-                x: e.clientX,
-                y: e.clientY,
-              });
-            }}
-          >
-            <button type="button" onClick={toggle} aria-expanded={!closed}>
-              <ChevronRight
-                size={13}
-                style={{ transform: closed ? "" : "rotate(90deg)" }}
-              />
-              <FolderOpen size={14} />
-              <span title={name}>{name}</span>
-              {topics.length}
-            </button>
-            {actions(project, name)}
-          </div>
-        )}
-        {!closed &&
-          (topics.length ? (
-            <div className="tg-members">{children}</div>
-          ) : (
-            <button
-              type="button"
-              className="tg-empty"
-              onClick={() => organize(project, name)}
-            >
-              <Plus size={13} />
-              {hasTopics(project)
-                ? L("选择会话移入", "Choose topics")
-                : L("新建话题", "New topic")}
-            </button>
-          ))}
-      </div>
-    );
-  }
-  const batchList = batch && (
-    <>
-      <div className="tg-tip">
-        <span>
-          {batch.target
-            ? L(
-                "移入「" + batch.target + "」· 勾选下方会话",
-                "Move to " + batch.target,
-              )
-            : batch.project.name}
-        </span>
-        <button type="button" onClick={() => organizeEnd()}>
-          <X size={14} />
-        </button>
-      </div>
-      <div className="topic-list tg-rows">
-        {rows.map((t) => (
-          <label key={t.id}>
-            <input
-              type="checkbox"
-              checked={batch.ids.includes(t.id)}
-              onChange={(e) =>
-                setBatch({
-                  ...batch,
-                  ids: e.target.checked
-                    ? [...batch.ids, t.id]
-                    : batch.ids.filter((id) => id !== t.id),
-                })
-              }
-            />
-            <span>{t.title}</span>
-          </label>
-        ))}
-        {!rows.length && L("当前没有可选会话", "No topics available")}
-      </div>
-      <div className="tg-bar">
-        {!panel && error && <small role="alert">{error}</small>}
-        <div>
-          <strong>
-            {L(
-              "已选 " + selected.length + " 项",
-              selected.length + " selected",
-            )}
-          </strong>
-          <button
-            type="button"
-            onClick={() =>
-              setBatch({
-                ...batch,
-                ids: allVisible
-                  ? batch.ids.filter((id) => !rows.some((t) => t.id === id))
-                  : [...new Set([...batch.ids, ...rows.map((t) => t.id)])],
-              })
-            }
-          >
-            {allVisible ? L("清空", "Clear") : L("全选", "All")}
-          </button>
-          <button type="button" onClick={organizeEnd}>
-            {L("取消", "Cancel")}
-          </button>
-        </div>
-        <div>
-          <button
-            type="button"
-            disabled={!selected.length || busy}
-            onClick={(e) =>
-              batch.target
-                ? move(batch.project, selected, batch.target)
-                : open({
-                    project: batch.project,
-                    topics: selected,
-                    mode: "move",
-                    x: e.clientX,
-                    y: e.clientY,
-                  })
-            }
-          >
-            {batch.target
-              ? L("确认移入", "Move") + " (" + selected.length + ")"
-              : L("移动到分组…", "Move to…")}
-          </button>
-          {!batch.target && (
-            <button
-              type="button"
-              disabled={busy || !selected.some((t) => t.groupName)}
-              onClick={() => move(batch.project, selected, "")}
-            >
-              {L("移出", "Remove")}
-            </button>
-          )}
-        </div>
-      </div>
-    </>
+    method: string,
+    data: GroupChanges | { name: string } | { fromName: string; toName: string },
+    target?: string,
+    undo?: boolean,
+  ) => Promise<void>;
+  move: (project: Project, topics: Topic[], name: string, create?: boolean) => void;
+}
+
+function buildTopicGroupOverlay(
+  deps: TopicGroupRendererDeps,
+  latest: (p: Project) => Project,
+  hasTopics: (p: Project) => boolean,
+  organize: (p: Project, target?: string, ids?: string[]) => void,
+  renderNameForm: (p: TopicGroupPanel) => React.ReactNode,
+) {
+  const { pool, context, newTopic, onDeleteProject, ui, tracker, busy, deleteProject, save, move } = deps;
+  return (
+    <TopicGroupsOverlay
+      smart={tracker.smart}
+      tasks={tracker.tasks}
+      context={context}
+      panel={ui.panel}
+      pool={pool}
+      busy={busy}
+      error={ui.error}
+      toast={ui.toast}
+      canDeleteProject={Boolean(onDeleteProject)}
+      latest={latest}
+      hasTopics={hasTopics}
+      advance={tracker.advance}
+      updateTask={tracker.update}
+      clearError={() => ui.setError("")}
+      closeSmart={() => {
+        tracker.setSmart(undefined);
+        ui.setError("");
+      }}
+      newTopic={newTopic}
+      onApplySmart={(proj, changes) =>
+        save(proj, "apply", changes, changes.assignments?.[0]?.groupName)
+      }
+      onOpenPanel={ui.open}
+      onOrganize={organize}
+      onOpenSmart={(proj) => void tracker.openSmart(proj)}
+      onDeleteProject={(proj) => void deleteProject(proj)}
+      onDissolveGroup={(proj, groupName) => void save(proj, "DELETE", { name: groupName })}
+      onMove={move}
+      renderNameForm={renderNameForm}
+    />
   );
-  function organizeEnd() {
-    setBatch(undefined);
-    open();
+}
+
+function buildTopicGroupRenderers(deps: TopicGroupRendererDeps) {
+  const { items, pool, projects, newTopic, ui, tracker, busy, save, move } = deps;
+  const latest = (project: Project) => projects.find((p) => p.id === project.id) ?? project;
+  const hasTopics = (project: Project) => pool.some((t) => t.projects[0]?.id === project.id);
+
+  function organize(project: Project, target?: string, ids: string[] = []) {
+    ui.open();
+    ui.setToast(undefined);
+    if (!hasTopics(project)) {
+      newTopic(project.id);
+      return;
+    }
+    ui.setBatch({ project, target, ids });
   }
+
+  const rows = items.filter((t) => t.projects[0]?.id === ui.batch?.project.id);
+  const selected = ui.batch ? selectedGroupTopics(pool, ui.batch.project.id, ui.batch.ids) : [];
+  const allVisible = rows.length > 0 && rows.every((t) => ui.batch?.ids.includes(t.id));
+
+  const renderNameForm = (p: TopicGroupPanel) => (
+    <TopicGroupNameForm
+      panel={p}
+      busy={busy}
+      onClose={() => ui.open()}
+      onMoveCreate={(proj, topics, n) => move(proj, topics, n, true)}
+      onRename={(proj, fromName, toName) => void save(proj, "PATCH", { fromName, toName }, toName)}
+      onCreate={(proj, n) => void save(proj, "POST", { name: n }, n)}
+    />
+  );
+
   return {
-    progress(project: Project) {
-      const v = tasks[project.id];
-      if (!v) return null;
-      return (
-        <button
-          type="button"
-          className="sg-reopen"
-          onClick={() => void openSmart(project)}
-        >
-          <span
-            className={v.status === "running" ? "dot is-breathing" : "dot"}
-            style={{
-              background:
-                v.status === "done"
-                  ? "var(--green)"
-                  : v.status === "running"
-                    ? "var(--blue)"
-                    : "var(--amber)",
-            }}
-          />
-          {v.status === "running"
-            ? L("智能分组中", "Grouping") +
-              " " +
-              v.processedTopics +
-              "/" +
-              v.totalTopics
-            : v.status === "done"
-              ? L("分组建议已就绪", "Suggestions ready")
-              : L("智能分组 · 查看进度", "Review grouping")}
-        </button>
-      );
+    progress: (project: Project) => {
+      const task = tracker.tasks[project.id];
+      return task ? (
+        <TopicGroupProgressButton task={task} onOpen={() => void tracker.openSmart(project)} />
+      ) : null;
     },
-    actions,
-    section,
-    batchList,
+    actions: (project: Project, name?: string) => (
+      <TopicGroupActionsButton project={project} name={name} onOpen={ui.open} />
+    ),
+    section: (
+      project: Project,
+      name: string,
+      topics: Topic[],
+      closed: boolean,
+      toggle: () => void,
+      children: React.ReactNode,
+    ) => (
+      <TopicGroupSectionView
+        key={name}
+        project={project}
+        name={name}
+        topics={topics}
+        closed={closed}
+        toggle={toggle}
+        panel={ui.panel}
+        error={ui.error}
+        hasProjectTopics={hasTopics(project)}
+        renderNameForm={renderNameForm}
+        onOpen={ui.open}
+        onOrganize={(proj, target) => organize(proj, target)}
+      >
+        {children}
+      </TopicGroupSectionView>
+    ),
+    batchList: ui.batch && (
+      <TopicGroupBatchList
+        batch={ui.batch}
+        rows={rows}
+        selected={selected}
+        allVisible={allVisible}
+        panel={ui.panel}
+        error={ui.error}
+        busy={busy}
+        setBatch={ui.setBatch}
+        onEnd={() => {
+          ui.setBatch(undefined);
+          ui.open();
+        }}
+        onMove={(proj, topics, name) => move(proj, topics, name)}
+        onOpenMovePanel={(x, y) =>
+          ui.open({ project: ui.batch!.project, topics: selected, mode: "move", x, y })
+        }
+      />
+    ),
     context: (t: Topic, organizeAll: boolean) => {
       const project = latest(t.projects[0]);
       if (organizeAll) organize(project, undefined, [t.id]);
-      else
-        open({ project, topics: [t], mode: "move", x: 16, y: innerHeight / 3 });
+      else ui.open({ project, topics: [t], mode: "move", x: 16, y: innerHeight / 3 });
     },
-    overlay: (
-      <>
-        {smart && (
-          <SmartGroups
-            {...context}
-            project={latest(smart)}
-            task={tasks[smart.id]}
-            beginTask={() => advance(smart.id)}
-            updateTask={(v) => update(smart.id, v)}
-            busy={busy}
-            error={error}
-            clearError={() => setError("")}
-            close={() => {
-              setSmart(undefined);
-              setError("");
-            }}
-            newTopic={() => newTopic(smart.id)}
-            apply={(changes) =>
-              save(
-                latest(smart),
-                "apply",
-                changes,
-                changes.assignments?.[0]?.groupName,
-              )
-            }
-          />
-        )}
-        {panel && !(panel.mode === "edit" && panel.name) && (
-          <TopicGroupPanelPopup
-            panel={panel}
-            project={latest(panel.project)}
-            linkedTopicCount={
-              pool.filter((t) =>
-                t.projects.some((pr) => pr.id === panel.project.id),
-              ).length
-            }
-            hasProjectTopics={hasTopics(latest(panel.project))}
-            canDeleteProject={Boolean(onDeleteProject)}
-            busy={busy}
-            error={error}
-            onOpen={open}
-            onOrganize={organize}
-            onOpenSmart={(proj) => void openSmart(proj)}
-            onDeleteProject={(proj) => void deleteProject(proj)}
-            onDissolveGroup={(proj, groupName) =>
-              void save(proj, "DELETE", { name: groupName })
-            }
-            onMove={move}
-            renderNameForm={nameForm}
-          />
-        )}
-        {toast && (
-          <div className="archive-toast" role="status">
-            {toast.text}
-            {toast.undo && (
-              <button
-                type="button"
-                className="archive-toast-undo"
-                onClick={toast.undo}
-              >
-                {L("撤销", "Undo")}
-              </button>
-            )}
-          </div>
-        )}
-      </>
-    ),
+    overlay: buildTopicGroupOverlay(deps, latest, hasTopics, organize, renderNameForm),
   };
+}
+
+export function useTopicGroups(
+  items: Topic[],
+  pool: Topic[],
+  projects: Project[],
+  context: SmartContext,
+  sync: (result: Project | GroupResult) => void,
+  newTopic: (id: string) => void,
+  expand: (id: string, name: string) => void,
+  onDeleteProject?: (project: Project) => Promise<void>,
+) {
+  const ui = useTopicGroupsPanelEffects();
+  const tracker = useSuggestTaskTracker((text) => ui.setToast({ text }));
+  const mutations = useTopicGroupsMutations({
+    smart: tracker.smart,
+    setSmart: tracker.setSmart,
+    batch: ui.batch,
+    setBatch: ui.setBatch,
+    open: ui.open,
+    updateTask: tracker.update,
+    sync,
+    expand,
+    onDeleteProject,
+    setToast: ui.setToast,
+    setError: ui.setError,
+  });
+
+  return buildTopicGroupRenderers({
+    items,
+    pool,
+    projects,
+    context,
+    newTopic,
+    onDeleteProject,
+    ui,
+    tracker,
+    ...mutations,
+  });
 }

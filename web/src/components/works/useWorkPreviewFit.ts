@@ -1,4 +1,14 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type Dispatch,
+  type RefObject,
+  type SetStateAction,
+} from "react";
 import type { WorkKind } from "../../lib/api";
 import {
   buildWorkPreviewSrcDoc,
@@ -19,48 +29,13 @@ interface UseWorkPreviewFitArgs {
   resetKey: string;
 }
 
-export function useWorkPreviewFit({
-  workId,
-  workKind,
-  activeWorkId,
-  activeVersion,
-  htmlMode,
-  shouldProbeHtml,
-  textContent,
-  resetKey,
-}: UseWorkPreviewFitArgs) {
-  const htmlFrameId = useId();
-  const stageRef = useRef<HTMLDivElement>(null);
-  const htmlIframeRef = useRef<HTMLIFrameElement>(null);
-  const fitBtnRef = useRef<HTMLButtonElement>(null);
-  const fitMenuRef = useRef<HTMLDivElement>(null);
-
-  const [windowExpanded, setWindowExpanded] = useState(false);
+function useWindowExpandedShell(
+  windowExpanded: boolean,
+  fitMenuOpen: boolean,
+  setFitMenuOpen: Dispatch<SetStateAction<boolean>>,
+  setWindowExpanded: Dispatch<SetStateAction<boolean>>,
+) {
   const [desktopTopInset, setDesktopTopInset] = useState(0);
-  const [stageSize, setStageSize] = useState<{ width: number; height: number }>({
-    width: 0,
-    height: 0,
-  });
-  const [fitMode, setFitMode] = useState<WorkPreviewFitMode>("auto");
-  const [fitMenuOpen, setFitMenuOpen] = useState(false);
-  const [fitMenuPos, setFitMenuPos] = useState<{ top: number; left: number } | null>(null);
-  const [detectedWideWidth, setDetectedWideWidth] = useState<number | null>(null);
-  const [measuredHeight, setMeasuredHeight] = useState<number>(0);
-  const [fitHintDismissed, setFitHintDismissed] = useState(false);
-
-  useEffect(() => {
-    setFitMode("auto");
-    setFitMenuOpen(false);
-    setDetectedWideWidth(null);
-    setMeasuredHeight(0);
-    setFitHintDismissed(false);
-  }, [workId, resetKey]);
-
-  useEffect(() => {
-    setDetectedWideWidth(null);
-    setMeasuredHeight(0);
-    setFitHintDismissed(false);
-  }, [activeWorkId, activeVersion]);
 
   useLayoutEffect(() => {
     if (!windowExpanded) return;
@@ -98,7 +73,22 @@ export function useWorkPreviewFit({
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [windowExpanded, fitMenuOpen]);
+  }, [windowExpanded, fitMenuOpen, setFitMenuOpen, setWindowExpanded]);
+
+  return desktopTopInset;
+}
+
+function useStageDimensions(
+  stageRef: RefObject<HTMLDivElement | null>,
+  windowExpanded: boolean,
+  activeWorkId?: string,
+  activeVersion?: number,
+  htmlMode?: "preview" | "source",
+) {
+  const [stageSize, setStageSize] = useState<{ width: number; height: number }>({
+    width: 0,
+    height: 0,
+  });
 
   useEffect(() => {
     const el = stageRef.current;
@@ -117,41 +107,18 @@ export function useWorkPreviewFit({
     const ro = new ResizeObserver(sync);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [windowExpanded, activeWorkId, activeVersion, htmlMode]);
+  }, [stageRef, windowExpanded, activeWorkId, activeVersion, htmlMode]);
 
-  const htmlFit = useMemo(
-    () =>
-      resolveWorkPreviewFit({
-        mode: fitMode,
-        stageWidth: stageSize.width,
-        stageHeight: stageSize.height,
-        windowExpanded,
-        detectedWideWidth,
-        measuredHeight,
-      }),
-    [fitMode, stageSize.width, stageSize.height, windowExpanded, detectedWideWidth, measuredHeight],
-  );
-  const htmlScaledRef = useRef(htmlFit.scaled);
-  htmlScaledRef.current = htmlFit.scaled;
+  return stageSize;
+}
 
-  useEffect(() => {
-    if (workKind !== "html" || htmlMode !== "preview") return;
-    const onMessage = (ev: MessageEvent) => {
-      if (!htmlIframeRef.current || ev.source !== htmlIframeRef.current.contentWindow) return;
-      const metrics = parseWorkPreviewMetrics(ev.data, htmlFrameId);
-      if (!metrics) return;
-      if (metrics.naturalHeight > 0) {
-        setMeasuredHeight((prev) =>
-          Math.abs(prev - metrics.naturalHeight) > 8 ? metrics.naturalHeight : prev,
-        );
-      }
-      setDetectedWideWidth((prev) =>
-        mergeDetectedWideWidth(prev, metrics, htmlScaledRef.current),
-      );
-    };
-    window.addEventListener("message", onMessage);
-    return () => window.removeEventListener("message", onMessage);
-  }, [workKind, htmlMode, htmlFrameId]);
+function useFitMenuPopover(
+  fitMenuOpen: boolean,
+  fitBtnRef: RefObject<HTMLButtonElement | null>,
+  fitMenuRef: RefObject<HTMLDivElement | null>,
+  setFitMenuOpen: Dispatch<SetStateAction<boolean>>,
+) {
+  const [fitMenuPos, setFitMenuPos] = useState<{ top: number; left: number } | null>(null);
 
   useLayoutEffect(() => {
     if (!fitMenuOpen) {
@@ -170,7 +137,7 @@ export function useWorkPreviewFit({
     position();
     window.addEventListener("resize", position);
     return () => window.removeEventListener("resize", position);
-  }, [fitMenuOpen]);
+  }, [fitMenuOpen, fitBtnRef]);
 
   useEffect(() => {
     if (!fitMenuOpen) return;
@@ -181,9 +148,7 @@ export function useWorkPreviewFit({
       setFitMenuOpen(false);
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setFitMenuOpen(false);
-      }
+      if (e.key === "Escape") setFitMenuOpen(false);
     };
     document.addEventListener("mousedown", onDown);
     window.addEventListener("keydown", onKey);
@@ -191,7 +156,84 @@ export function useWorkPreviewFit({
       document.removeEventListener("mousedown", onDown);
       window.removeEventListener("keydown", onKey);
     };
-  }, [fitMenuOpen]);
+  }, [fitMenuOpen, fitBtnRef, fitMenuRef, setFitMenuOpen]);
+
+  return fitMenuPos;
+}
+
+function useHtmlMetricsListener(
+  workKind: WorkKind | undefined,
+  htmlMode: "preview" | "source",
+  htmlFrameId: string,
+  htmlIframeRef: RefObject<HTMLIFrameElement | null>,
+  htmlScaledRef: RefObject<boolean>,
+  setMeasuredHeight: Dispatch<SetStateAction<number>>,
+  setDetectedWideWidth: Dispatch<SetStateAction<number | null>>,
+) {
+  useEffect(() => {
+    if (workKind !== "html" || htmlMode !== "preview") return;
+    const onMessage = (ev: MessageEvent) => {
+      if (!htmlIframeRef.current || ev.source !== htmlIframeRef.current.contentWindow) return;
+      const metrics = parseWorkPreviewMetrics(ev.data, htmlFrameId);
+      if (!metrics) return;
+      if (metrics.naturalHeight > 0) {
+        setMeasuredHeight((prev) => (Math.abs(prev - metrics.naturalHeight) > 8 ? metrics.naturalHeight : prev));
+      }
+      setDetectedWideWidth((prev) => mergeDetectedWideWidth(prev, metrics, htmlScaledRef.current));
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [workKind, htmlMode, htmlFrameId, htmlIframeRef, htmlScaledRef, setMeasuredHeight, setDetectedWideWidth]);
+}
+
+export function useWorkPreviewFit(args: UseWorkPreviewFitArgs) {
+  const { workId, workKind, activeWorkId, activeVersion, htmlMode, shouldProbeHtml, textContent, resetKey } = args;
+  const htmlFrameId = useId();
+  const stageRef = useRef<HTMLDivElement>(null);
+  const htmlIframeRef = useRef<HTMLIFrameElement>(null);
+  const fitBtnRef = useRef<HTMLButtonElement>(null);
+  const fitMenuRef = useRef<HTMLDivElement>(null);
+
+  const [windowExpanded, setWindowExpanded] = useState(false);
+  const [fitMode, setFitMode] = useState<WorkPreviewFitMode>("auto");
+  const [fitMenuOpen, setFitMenuOpen] = useState(false);
+  const [detectedWideWidth, setDetectedWideWidth] = useState<number | null>(null);
+  const [measuredHeight, setMeasuredHeight] = useState<number>(0);
+  const [fitHintDismissed, setFitHintDismissed] = useState(false);
+
+  useEffect(() => {
+    setFitMode("auto");
+    setFitMenuOpen(false);
+    setDetectedWideWidth(null);
+    setMeasuredHeight(0);
+    setFitHintDismissed(false);
+  }, [workId, resetKey]);
+
+  useEffect(() => {
+    setDetectedWideWidth(null);
+    setMeasuredHeight(0);
+    setFitHintDismissed(false);
+  }, [activeWorkId, activeVersion]);
+
+  const desktopTopInset = useWindowExpandedShell(windowExpanded, fitMenuOpen, setFitMenuOpen, setWindowExpanded);
+  const stageSize = useStageDimensions(stageRef, windowExpanded, activeWorkId, activeVersion, htmlMode);
+  const fitMenuPos = useFitMenuPopover(fitMenuOpen, fitBtnRef, fitMenuRef, setFitMenuOpen);
+
+  const htmlFit = useMemo(
+    () =>
+      resolveWorkPreviewFit({
+        mode: fitMode,
+        stageWidth: stageSize.width,
+        stageHeight: stageSize.height,
+        windowExpanded,
+        detectedWideWidth,
+        measuredHeight,
+      }),
+    [fitMode, stageSize.width, stageSize.height, windowExpanded, detectedWideWidth, measuredHeight],
+  );
+  const htmlScaledRef = useRef(htmlFit.scaled);
+  htmlScaledRef.current = htmlFit.scaled;
+  useHtmlMetricsListener(workKind, htmlMode, htmlFrameId, htmlIframeRef, htmlScaledRef, setMeasuredHeight, setDetectedWideWidth);
 
   const htmlPreviewSrcDoc = useMemo(() => {
     if (!shouldProbeHtml || textContent === null) return null;
@@ -203,7 +245,6 @@ export function useWorkPreviewFit({
     setFitMenuOpen(false);
     setWindowExpanded((prev) => !prev);
   };
-
   const selectFitMode = (next: WorkPreviewFitMode) => {
     setFitMode(next);
     setFitMenuOpen(false);
@@ -211,22 +252,10 @@ export function useWorkPreviewFit({
   };
 
   return {
-    stageRef,
-    htmlIframeRef,
-    fitBtnRef,
-    fitMenuRef,
-    windowExpanded,
-    setWindowExpanded,
-    desktopTopInset,
-    fitMode,
-    fitMenuOpen,
-    setFitMenuOpen,
-    fitMenuPos,
-    fitHintDismissed,
-    setFitHintDismissed,
-    htmlFit,
-    htmlPreviewSrcDoc,
-    toggleWindowExpanded,
-    selectFitMode,
+    stageRef, htmlIframeRef, fitBtnRef, fitMenuRef,
+    windowExpanded, setWindowExpanded, desktopTopInset,
+    fitMode, fitMenuOpen, setFitMenuOpen, fitMenuPos,
+    fitHintDismissed, setFitHintDismissed,
+    htmlFit, htmlPreviewSrcDoc, toggleWindowExpanded, selectFitMode,
   };
 }

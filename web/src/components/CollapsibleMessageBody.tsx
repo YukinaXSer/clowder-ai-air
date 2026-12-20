@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { ChevronDown, ChevronUp } from "lucide-react";
 import { useI18n } from "../lib/i18n";
 import {
@@ -23,6 +23,46 @@ interface Props {
   children: ReactNode;
 }
 
+function useMeasuredContentHeight(
+  contentRef: RefObject<HTMLDivElement | null>,
+  settled: boolean,
+): number {
+  const [height, setHeight] = useState(0);
+
+  useLayoutEffect(() => {
+    if (!settled) return;
+    const el = contentRef.current;
+    if (!el) return;
+    let timer: number | undefined;
+    const measure = () => {
+      window.clearTimeout(timer);
+      if (document.body.classList.contains("is-col-resizing")) {
+        timer = window.setTimeout(measure, 100);
+        return;
+      }
+      setHeight(el.offsetHeight);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => {
+      observer.disconnect();
+      window.clearTimeout(timer);
+    };
+  }, [contentRef, settled]);
+
+  return height;
+}
+
+function keepCollapsedRowVisible(el: HTMLDivElement | null) {
+  if (!el) return;
+  const row = el.closest("[data-scroll-anchor]") ?? el;
+  const timeline = el.closest(".timeline");
+  if (!timeline) return;
+  const offset = row.getBoundingClientRect().top - timeline.getBoundingClientRect().top - 12;
+  if (offset < 0) timeline.scrollTop += offset;
+}
+
 export function CollapsibleMessageBody({
   blockKey,
   foldMode = DEFAULT_REPLY_FOLD_MODE,
@@ -37,16 +77,13 @@ export function CollapsibleMessageBody({
   const { L } = useI18n();
   const id = useId();
   const content = useRef<HTMLDivElement>(null);
-  const [height, setHeight] = useState(0);
+  const height = useMeasuredContentHeight(content, settled);
   const [override, setOverride] = useState(() => getSessionFoldOverride(blockKey));
   const [keepOpen, setKeepOpen] = useState(streaming || firstView);
 
   const prevSyncRef = useRef({ blockKey, foldMode });
   useLayoutEffect(() => {
-    if (
-      prevSyncRef.current.blockKey === blockKey &&
-      prevSyncRef.current.foldMode === foldMode
-    ) {
+    if (prevSyncRef.current.blockKey === blockKey && prevSyncRef.current.foldMode === foldMode) {
       return;
     }
     prevSyncRef.current = { blockKey, foldMode };
@@ -65,28 +102,6 @@ export function CollapsibleMessageBody({
     }
   }, [searchHit, blockKey]);
 
-  useLayoutEffect(() => {
-    if (!settled) return;
-    const el = content.current;
-    if (!el) return;
-    let timer: number | undefined;
-    const measure = () => {
-      window.clearTimeout(timer);
-      if (document.body.classList.contains("is-col-resizing")) {
-        timer = window.setTimeout(measure, 100);
-        return;
-      }
-      setHeight(el.offsetHeight);
-    };
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(el);
-    return () => {
-      observer.disconnect();
-      window.clearTimeout(timer);
-    };
-  }, [settled]);
-
   const effectiveOverride = override ?? (searchHit ? true : undefined);
   const mode = messageFold(height, settled, keepOpen && currentTurn, effectiveOverride, foldMode);
   const folded = mode === "collapsed";
@@ -95,26 +110,27 @@ export function CollapsibleMessageBody({
     onToggle();
     setSessionFoldOverride(blockKey, folded);
     setOverride(folded);
-    if (folded) return;
-    const el = content.current;
-    if (!el) return;
-    const row = el.closest("[data-scroll-anchor]") ?? el;
-    const timeline = el.closest(".timeline");
-    if (timeline) {
-      const offset = row.getBoundingClientRect().top - timeline.getBoundingClientRect().top - 12;
-      if (offset < 0) timeline.scrollTop += offset;
-    }
+    if (!folded) keepCollapsedRowVisible(content.current);
   };
 
   return (
     <div className="reply-fold">
-      <div id={id} className={folded ? "reply-clipped" : undefined}
+      <div
+        id={id}
+        className={folded ? "reply-clipped" : undefined}
         style={folded ? { maxHeight: FOLD_HEIGHT } : undefined}
         onFocusCapture={(event) => {
           // Reveal clipped links and controls reached by keyboard navigation.
-          if (folded && event.target.matches(":focus-visible") && event.target.getBoundingClientRect().bottom >
-            event.currentTarget.getBoundingClientRect().bottom - 44) toggle();
-        }}>
+          if (
+            folded &&
+            event.target.matches(":focus-visible") &&
+            event.target.getBoundingClientRect().bottom >
+              event.currentTarget.getBoundingClientRect().bottom - 44
+          ) {
+            toggle();
+          }
+        }}
+      >
         <div ref={content} className="reply-natural">{children}</div>
       </div>
       {(folded || expanded) && (

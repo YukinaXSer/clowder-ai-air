@@ -17,6 +17,108 @@ export interface FriendsListPaneProps {
   onOpenAdd: () => void;
 }
 
+function FriendsMeCard({
+  snapshot,
+  selected,
+  myInitial,
+  localExposedAgents,
+  onSelect,
+}: {
+  snapshot: FriendsSnapshot | null;
+  selected: boolean;
+  myInitial: string;
+  localExposedAgents: Agent[];
+  onSelect: () => void;
+}) {
+  const { L } = useI18n();
+  const statusClass = snapshot?.lanListening
+    ? "is-lan"
+    : snapshot?.relayConnected
+      ? "is-relay"
+      : "is-offline";
+  const lanPort = snapshot?.profile.lanEnabled && snapshot.effectiveLanPort
+    ? snapshot.effectiveLanPort
+    : null;
+
+  return (
+    <button
+      type="button"
+      className={`friends-me-card${selected ? " is-selected" : ""}`}
+      onClick={onSelect}
+    >
+      <span className="friends-host-badge is-sm">
+        {myInitial}
+        <span className={`friends-status-dot ${statusClass}`} />
+      </span>
+      <span className="friends-me-meta">
+        <span className="friends-me-name" style={{ display: "block" }}>
+          {snapshot?.profile.displayName || L("本机名片", "My Card")}
+        </span>
+        <span className="friends-me-sub" style={{ display: "block" }}>
+          {L(
+            `开放 ${localExposedAgents.length} 只猫 · 内网 ${lanPort ?? "关"}`,
+            `${localExposedAgents.length} exposed · LAN ${lanPort ?? "off"}`,
+          )}
+        </span>
+      </span>
+      <span className="friends-cat-stack">
+        {localExposedAgents.slice(0, 3).map((a) => (
+          <span key={a.id}>
+            <AgentAvatar agent={a} size={AVATAR_SIZE.compact} />
+          </span>
+        ))}
+      </span>
+    </button>
+  );
+}
+
+function FriendsContactRow({
+  friend: f,
+  selected,
+  onSelect,
+}: {
+  friend: FriendView;
+  selected: boolean;
+  onSelect: () => void;
+}) {
+  const { L } = useI18n();
+  const statusSub =
+    f.status === "lan"
+      ? `${L("内网直连", "LAN")}${f.latencyMs ? ` · ${f.latencyMs}ms` : ""}`
+      : f.status === "relay"
+        ? `${L("中继在线", "Relay")}${f.latencyMs ? ` · ${f.latencyMs}ms` : ""}`
+        : L("离线", "Offline");
+
+  return (
+    <button
+      type="button"
+      className={`friends-row${selected ? " is-selected" : ""}`}
+      onClick={onSelect}
+    >
+      <span className="friends-host-badge">
+        {(f.name || "?").slice(0, 1)}
+        <span className={`friends-status-dot is-${f.status}`} />
+      </span>
+      <span className="friends-row-meta">
+        <span className="friends-row-name" style={{ display: "block" }}>
+          {f.name}
+        </span>
+        <span className="friends-row-sub" style={{ display: "block" }}>
+          {statusSub}
+          {f.deviceName ? ` · ${f.deviceName}` : ""}
+        </span>
+      </span>
+      <span className="friends-cat-stack">
+        {(f.cats || []).slice(0, 3).map((c) => (
+          <span key={c.id || c.name} title={`${f.name} · ${c.name}`}>
+            <AgentAvatar agent={friendCatToAgent(c)} size={AVATAR_SIZE.compact} />
+          </span>
+        ))}
+      </span>
+    </button>
+  );
+}
+
 export function FriendsListPane({
   snapshot,
   loading,
@@ -30,17 +132,6 @@ export function FriendsListPane({
   onOpenAdd,
 }: FriendsListPaneProps) {
   const { L } = useI18n();
-
-  const renderStatusSub = (f: FriendView) => {
-    if (f.status === "lan") {
-      return `${L("内网直连", "LAN")}${f.latencyMs ? ` · ${f.latencyMs}ms` : ""}`;
-    }
-    if (f.status === "relay") {
-      return `${L("中继在线", "Relay")}${f.latencyMs ? ` · ${f.latencyMs}ms` : ""}`;
-    }
-    return L("离线", "Offline");
-  };
-
   return (
     <aside className="friends-list-pane">
       <div className="friends-list-head">
@@ -62,50 +153,13 @@ export function FriendsListPane({
         </div>
       </div>
 
-      <button
-        type="button"
-        className={`friends-me-card${selectedId === ME_SELECTION ? " is-selected" : ""}`}
-        onClick={() => onSelect(ME_SELECTION)}
-      >
-        <span className="friends-host-badge is-sm">
-          {myInitial}
-          <span
-            className={`friends-status-dot ${
-              snapshot?.lanListening
-                ? "is-lan"
-                : snapshot?.relayConnected
-                  ? "is-relay"
-                  : "is-offline"
-            }`}
-          />
-        </span>
-        <span className="friends-me-meta">
-          <span className="friends-me-name" style={{ display: "block" }}>
-            {snapshot?.profile.displayName || L("本机名片", "My Card")}
-          </span>
-          <span className="friends-me-sub" style={{ display: "block" }}>
-            {L(
-              `开放 ${localExposedAgents.length} 只猫 · 内网 ${
-                snapshot?.profile.lanEnabled && snapshot.effectiveLanPort
-                  ? snapshot.effectiveLanPort
-                  : "关"
-              }`,
-              `${localExposedAgents.length} exposed · LAN ${
-                snapshot?.profile.lanEnabled && snapshot.effectiveLanPort
-                  ? snapshot.effectiveLanPort
-                  : "off"
-              }`,
-            )}
-          </span>
-        </span>
-        <span className="friends-cat-stack">
-          {localExposedAgents.slice(0, 3).map((a) => (
-            <span key={a.id}>
-              <AgentAvatar agent={a} size={AVATAR_SIZE.compact} />
-            </span>
-          ))}
-        </span>
-      </button>
+      <FriendsMeCard
+        snapshot={snapshot}
+        selected={selectedId === ME_SELECTION}
+        myInitial={myInitial}
+        localExposedAgents={localExposedAgents}
+        onSelect={() => onSelect(ME_SELECTION)}
+      />
 
       <div className="friends-list-sec">
         <span>{L("联系人清单", "Contacts")}</span>
@@ -125,38 +179,14 @@ export function FriendsListPane({
             )}
           </div>
         ) : (
-          snapshot!.friends.map((f) => {
-            const selected = selectedId === f.deviceId;
-            return (
-              <button
-                key={f.deviceId}
-                type="button"
-                className={`friends-row${selected ? " is-selected" : ""}`}
-                onClick={() => onSelect(f.deviceId)}
-              >
-                <span className="friends-host-badge">
-                  {(f.name || "?").slice(0, 1)}
-                  <span className={`friends-status-dot is-${f.status}`} />
-                </span>
-                <span className="friends-row-meta">
-                  <span className="friends-row-name" style={{ display: "block" }}>
-                    {f.name}
-                  </span>
-                  <span className="friends-row-sub" style={{ display: "block" }}>
-                    {renderStatusSub(f)}
-                    {f.deviceName ? ` · ${f.deviceName}` : ""}
-                  </span>
-                </span>
-                <span className="friends-cat-stack">
-                  {(f.cats || []).slice(0, 3).map((c) => (
-                    <span key={c.id || c.name} title={`${f.name} · ${c.name}`}>
-                      <AgentAvatar agent={friendCatToAgent(c)} size={AVATAR_SIZE.compact} />
-                    </span>
-                  ))}
-                </span>
-              </button>
-            );
-          })
+          snapshot!.friends.map((f) => (
+            <FriendsContactRow
+              key={f.deviceId}
+              friend={f}
+              selected={selectedId === f.deviceId}
+              onSelect={() => onSelect(f.deviceId)}
+            />
+          ))
         )}
       </div>
     </aside>

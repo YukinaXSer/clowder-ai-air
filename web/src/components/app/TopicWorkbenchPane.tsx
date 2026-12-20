@@ -6,6 +6,7 @@ import { FileActionProvider } from "../FileContextMenu";
 import { PaneResizer } from "../PaneResizer";
 import { SaveWorkProvider } from "../SaveWork";
 import { ScenePanel } from "../ScenePanel";
+import type { BrowsingWorktree } from "../WorktreePopover";
 import { OpenVisualContext } from "../markdown/HtmlVisualFrame";
 import { WorkbenchTabContent } from "./WorkbenchTabContent";
 import type { useAppModals } from "../../hooks/useAppModals";
@@ -49,10 +50,200 @@ export interface TopicWorkbenchPaneProps {
   onOpenTopic: (topicId: string) => void;
 }
 
-export function TopicWorkbenchPane({
+type TopicChatSlotProps = Omit<
+  TopicWorkbenchPaneProps,
+  "activeTopicWorks" | "windowState" | "openWorkLibrary" | "onOpenTopic"
+>;
+
+function buildTopicChatHandlers(props: TopicChatSlotProps) {
+  const { activeTopic, workspace, modals, extras, workbench, stream, worktrees } = props;
+  return {
+    onToggleScene: () => {
+      if (workbench.showCompanion) {
+        extras.setCompanionPanelOpen((v) => !v);
+        return;
+      }
+      workbench.setSceneExpanded(false);
+      workbench.applyTopicWorkbench(activeTopic.id, (curr) => setWorkbenchSceneOpen(curr, !curr.sceneOpen));
+    },
+    onOpenFilesPanel: (openAttachPicker = false) => {
+      workbench.setSceneExpanded(false);
+      workbench.applyTopicWorkbench(activeTopic.id, (curr) => setWorkbenchSceneOpen(selectTab(curr), true));
+      if (openAttachPicker) workbench.setRefPickerOpen(true);
+    },
+    onRenameTopic: async (title: string) => {
+      workspace.updateKnownTopic(await api.updateTopic(activeTopic.id, { title }));
+      await workspace.refreshTopics();
+    },
+    onTogglePin: async () => {
+      workspace.updateKnownTopic(await api.updateTopic(activeTopic.id, { pinned: !activeTopic.pinned }));
+      await workspace.refreshTopics();
+    },
+    onSetLeadAgent: async (leadAgentId: string) => {
+      writeLastNewTopicLeadAgentId(leadAgentId);
+      workspace.updateKnownTopic(await api.updateTopic(activeTopic.id, { leadAgentId }));
+    },
+    onToggleEndless: async (endlessMode: boolean) => {
+      workspace.updateKnownTopic(await api.updateTopic(activeTopic.id, { endlessMode }));
+    },
+    onSaveEndlessGoal: async (endlessGoal: string) => {
+      workspace.updateKnownTopic(await api.updateTopic(activeTopic.id, { endlessGoal }));
+    },
+    onSetAgentEfforts: async (agentEfforts: Record<string, string>) => {
+      workspace.updateKnownTopic(await api.updateTopic(activeTopic.id, { agentEfforts }));
+    },
+    onSend: async (content: string, attachmentIds?: string[], delivery?: DeliveryMode) => {
+      const res = await api.postMessage(activeTopic.id, content, { attachmentIds, delivery });
+      if (res.queue) stream.setTopicQueue(res.queue);
+    },
+    onCancel: async (keepQueue = false, agentId?: string) => {
+      const targetAgentId = (agentId ?? "").trim();
+      const remaining = targetAgentId ? stream.resolvedActiveAgents.filter((id) => id !== targetAgentId) : [];
+      if (!targetAgentId || remaining.length === 0) {
+        workspace.suppressedStopUntilRef.current.set(activeTopic.id, Date.now() + 8000);
+      }
+      const res = await api.cancelTopic(activeTopic.id, { keepQueue, agentId: targetAgentId || undefined });
+      if (res.queue) stream.setTopicQueue(res.queue);
+    },
+    onBrowseWorktree: (wt: BrowsingWorktree) => {
+      const isMain = worktrees.worktreeRepos.some((r) => r.worktrees.some((w) => w.isMain && w.path === wt.path));
+      worktrees.setBrowseWorktree(isMain ? null : wt);
+      workbench.setSceneExpanded(false);
+      workbench.applyTopicWorkbench(activeTopic.id, (curr) => setWorkbenchSceneOpen(selectTab(curr), true));
+    },
+    onSwitchCompanionMainCat: async (agentId: string) => {
+      extras.setCompanion(await api.updateCompanionConfig({ mainAgentId: agentId }));
+      await workspace.refreshTopics();
+    },
+    onOpenMemberSettings: (tab: Parameters<typeof modals.setSettingsInitialTab>[0] = "members") => {
+      modals.setSettingsInitialTab(tab);
+      modals.setSettingsOpen(true);
+    },
+    onFocusMessageHandled: () => {
+      modals.setSearchTarget(null);
+      workbench.setFocusMessageId(null);
+    },
+  };
+}
+
+function TopicChatSlot(props: TopicChatSlotProps) {
+  const {
+    activeTopic, approvalsById, workspace, prefs, modals, extras, workbench, stream, worktrees,
+    actions, openTopicById, onMigrationStarted,
+  } = props;
+  const h = buildTopicChatHandlers(props);
+
+  return (
+    <ChatPane
+      readingWidth={prefs.readingWidth}
+      onReadingWidth={prefs.setReadingWidth}
+      replyFoldMode={prefs.replyFoldMode}
+      focusComposerTick={workbench.focusComposerTick}
+      topic={activeTopic}
+      projects={workspace.projects}
+      messages={stream.resolvedTopicMessages}
+      messagesLoaded={stream.resolvedTopicMessagesLoaded}
+      agents={workspace.agents}
+      harnesses={extras.harnesses}
+      activeAgents={stream.resolvedActiveAgents}
+      activeAgentStates={stream.resolvedActiveAgentStates}
+      queue={stream.topicQueue}
+      onQueueChange={stream.setTopicQueue}
+      sceneOpen={workbench.showCompanion ? extras.companionPanelOpen : workbench.sceneOpen}
+      openWorkbenchTabCount={workbench.showCompanion ? 0 : workbench.workbenchTabs.length}
+      onOpenFileTab={(fileRef) =>
+        workbench.openWorkbenchTab(activeTopic.id, makeFileCenterTab(fileRef, activeTopic.projects))
+      }
+      onToggleScene={h.onToggleScene}
+      onOpenFilesPanel={h.onOpenFilesPanel}
+      onAttachRefProject={actions.handleAttachRefProject}
+      onAttachRefPath={actions.handleAttachRefPath}
+      onRemoveProject={actions.handleRemoveProject}
+      onDeleteProject={actions.handleDeleteProject}
+      onSetPrimaryProject={actions.handleSetPrimaryProject}
+      onRenameTopic={h.onRenameTopic}
+      onTogglePin={h.onTogglePin}
+      onSetLeadAgent={h.onSetLeadAgent}
+      onToggleEndless={h.onToggleEndless}
+      onSaveEndlessGoal={h.onSaveEndlessGoal}
+      onSetAgentEfforts={h.onSetAgentEfforts}
+      onSend={h.onSend}
+      onResolveDecision={async (msgId, option) => {
+        await api.resolveDecision(activeTopic.id, msgId, option);
+      }}
+      approvalsById={approvalsById}
+      onResolveApproval={async (approvalId, body) => {
+        workspace.upsertApproval(await api.resolveApproval(approvalId, body));
+      }}
+      onCancel={h.onCancel}
+      onDismissStatus={async () => {
+        workspace.updateKnownTopic(await api.dismissNeedsReply(activeTopic.id));
+      }}
+      onMigrationStarted={onMigrationStarted}
+      onOpenMemberSettings={h.onOpenMemberSettings}
+      onUnarchiveTopic={async () => actions.handleUnarchiveTopic(activeTopic.id)}
+      onDeleteTopicPermanently={async () => actions.handleDeleteTopicPermanently(activeTopic.id)}
+      focusMessageId={workbench.focusMessageId}
+      searchTarget={modals.searchTarget}
+      onFocusMessageHandled={h.onFocusMessageHandled}
+      onSelectTopic={openTopicById}
+      works={workspace.works}
+      onOpenWork={workbench.openWorkView}
+      worktreeRepos={worktrees.worktreeRepos}
+      worktreesLoading={worktrees.worktreesLoading}
+      onRefreshWorktrees={() => worktrees.loadWorktrees(activeTopic.id, false)}
+      onBrowseWorktree={h.onBrowseWorktree}
+      onRemoveWorktrees={worktrees.handleRemoveWorktrees}
+      onRequestHarnessLogin={(req) => modals.setLoginRequest(req)}
+      allTopics={workspace.topics}
+      onSpawnSubtopic={async (opts) => actions.handleSpawnSubtopic(activeTopic, opts)}
+      onDetachTopic={async () => actions.handleDetachTopic(activeTopic)}
+      companionSnapshot={extras.companion?.config.topicId === activeTopic.id ? extras.companion : null}
+      onSwitchCompanionMainCat={h.onSwitchCompanionMainCat}
+    />
+  );
+}
+
+function TopicSceneResizer({
+  activeTopicId,
+  prefs,
+  workbench,
+}: {
+  activeTopicId: string;
+  prefs: TopicWorkbenchPaneProps["prefs"];
+  workbench: TopicWorkbenchPaneProps["workbench"];
+}) {
+  const { L } = prefs.i18nCtxValue;
+  const defaultWidth = workbench.isViewingWorkbenchTab
+    ? prefs.comfortableReaderWidth
+    : SCENE_WIDTH_SPEC.defaultWidth;
+  const applyWidth = (px: number, persist: boolean) => {
+    const ratio = sceneWidthRatioFromWidth(px, prefs.viewportWidth);
+    workbench.applyTopicWorkbench(
+      activeTopicId,
+      (curr) => (workbench.isViewingWorkbenchTab ? setSceneWidthRatio(curr, ratio) : setBrowseWidthRatio(curr, ratio)),
+      persist,
+    );
+  };
+  return (
+    <PaneResizer
+      side="right"
+      variant="edge"
+      width={workbench.effectiveSceneWidth}
+      defaultWidth={defaultWidth}
+      minWidth={SCENE_WIDTH_SPEC.minWidth}
+      maxWidth={prefs.sceneMaxWidth}
+      label={L("调整右侧工作台宽度", "Resize workbench panel")}
+      onChange={(next) => applyWidth(next, false)}
+      onCommit={(finalWidth) => applyWidth(finalWidth, true)}
+      onReset={() => applyWidth(defaultWidth, true)}
+    />
+  );
+}
+
+function TopicSceneSlot({
   activeTopic,
   activeTopicWorks,
-  approvalsById,
   workspace,
   prefs,
   modals,
@@ -62,11 +253,78 @@ export function TopicWorkbenchPane({
   worktrees,
   actions,
   windowState,
-  openTopicById,
   openWorkLibrary,
-  onMigrationStarted,
-  onOpenTopic,
-}: TopicWorkbenchPaneProps) {
+}: Omit<TopicWorkbenchPaneProps, "approvalsById" | "openTopicById" | "onMigrationStarted" | "onOpenTopic">) {
+  return (
+    <ScenePanel
+      onNewBrowser={supportsEmbeddedBrowser() ? () => workbench.openBrowserTab("") : undefined}
+      workbenchTabs={workbench.workbenchTabs}
+      activeWorkbenchTabId={workbench.activeWorkbenchTab?.id}
+      onSelectWorkbenchTab={(id) => {
+        if (!id) workbench.setSceneExpanded(false);
+        workbench.selectWorkbenchTab(activeTopic.id, id);
+      }}
+      onPinWorkbenchTab={(id) => workbench.toggleWorkbenchTabPin(activeTopic.id, id)}
+      onCloseWorkbenchTab={(id) => workbench.closeWorkbenchTab(activeTopic.id, id)}
+      expanded={workbench.sceneExpanded}
+      onToggleExpanded={() => workbench.setSceneExpanded((v) => !v)}
+      activeTabContent={
+        <WorkbenchTabContent
+          activeTopic={activeTopic}
+          activeWorkbenchTab={workbench.activeWorkbenchTab}
+          agents={workspace.agents}
+          works={workspace.works}
+          windowFixed={windowState.windowFixed}
+          approvalPin={workbench.approvalPin}
+          sourceApproval={workbench.sourceApproval}
+          workbenchByTopicRef={workbench.workbenchByTopicRef}
+          applyTopicWorkbench={workbench.applyTopicWorkbench}
+          openWorkbenchTab={workbench.openWorkbenchTab}
+          openWorkView={workbench.openWorkView}
+          openWorkLibrary={openWorkLibrary}
+          openPreviewPlugins={modals.openPreviewPlugins}
+          focusApproval={workbench.focusApproval}
+          quoteInlineInChat={workbench.quoteInlineInChat}
+          quoteInlineInChatRef={workbench.quoteInlineInChatRef}
+          quoteInChat={workbench.quoteInChat}
+        />
+      }
+      width={workbench.effectiveSceneWidth}
+      resizer={<TopicSceneResizer activeTopicId={activeTopic.id} prefs={prefs} workbench={workbench} />}
+      topic={activeTopic}
+      projects={workspace.projects}
+      topicWorks={activeTopicWorks}
+      watchClientId={stream.watchClientId}
+      fsReconnectTick={stream.fsReconnectTick}
+      subscribeFSTree={stream.subscribeFSTree}
+      refPickerOpen={workbench.refPickerOpen}
+      onRefPickerOpenChange={workbench.setRefPickerOpen}
+      onAttachRefProject={actions.handleAttachRefProject}
+      onAttachRefPath={actions.handleAttachRefPath}
+      onRemoveProject={actions.handleRemoveProject}
+      onDeleteProject={actions.handleDeleteProject}
+      onSetPrimaryProject={actions.handleSetPrimaryProject}
+      onClose={() => {
+        workbench.setSceneExpanded(false);
+        if (extras.companion?.config.topicId === activeTopic.id) extras.setCompanionPanelOpen(false);
+        workbench.applyTopicWorkbench(activeTopic.id, (curr) => setWorkbenchSceneOpen(curr, false));
+        workbench.setRefPickerOpen(false);
+      }}
+      revealTarget={workbench.revealTreeTarget}
+      browseWorktree={worktrees.browseWorktree}
+      onResetBrowseWorktree={() => worktrees.setBrowseWorktree(null)}
+      onOpenFile={(fileRef) =>
+        workbench.openWorkbenchTab(activeTopic.id, makeFileCenterTab(fileRef, activeTopic.projects))
+      }
+      onOpenDiff={(tab) => workbench.openWorkbenchTab(activeTopic.id, tab)}
+      onQuoteFile={workbench.quoteInlineInChat}
+      onOpenWork={workbench.openWorkView}
+    />
+  );
+}
+
+export function TopicWorkbenchPane(props: TopicWorkbenchPaneProps) {
+  const { activeTopic, workspace, prefs, modals, extras, workbench, openWorkLibrary, onOpenTopic } = props;
   const { L } = prefs.i18nCtxValue;
 
   return (
@@ -81,181 +339,13 @@ export function TopicWorkbenchPane({
         onQuoteFile={workbench.quoteInlineInChat}
         onRevealInFileTree={(absPath) => {
           workbench.setSceneExpanded(false);
-          workbench.applyTopicWorkbench(activeTopic.id, (curr) =>
-            setWorkbenchSceneOpen(selectTab(curr), true),
-          );
-          workbench.setRevealTreeTarget((prev) => ({
-            path: absPath,
-            seq: (prev?.seq ?? 0) + 1,
-          }));
+          workbench.applyTopicWorkbench(activeTopic.id, (curr) => setWorkbenchSceneOpen(selectTab(curr), true));
+          workbench.setRevealTreeTarget((prev) => ({ path: absPath, seq: (prev?.seq ?? 0) + 1 }));
         }}
       >
         <OpenVisualContext.Provider value={workbench.openVisualTab}>
           <InboxFeedback.Provider value={workbench.feedback}>
-            <ChatPane
-              readingWidth={prefs.readingWidth}
-              onReadingWidth={prefs.setReadingWidth}
-              replyFoldMode={prefs.replyFoldMode}
-              focusComposerTick={workbench.focusComposerTick}
-              topic={activeTopic}
-              projects={workspace.projects}
-              messages={stream.resolvedTopicMessages}
-              messagesLoaded={stream.resolvedTopicMessagesLoaded}
-              agents={workspace.agents}
-              harnesses={extras.harnesses}
-              activeAgents={stream.resolvedActiveAgents}
-              activeAgentStates={stream.resolvedActiveAgentStates}
-              queue={stream.topicQueue}
-              onQueueChange={stream.setTopicQueue}
-              sceneOpen={workbench.showCompanion ? extras.companionPanelOpen : workbench.sceneOpen}
-              openWorkbenchTabCount={workbench.showCompanion ? 0 : workbench.workbenchTabs.length}
-              onOpenFileTab={(fileRef) =>
-                workbench.openWorkbenchTab(
-                  activeTopic.id,
-                  makeFileCenterTab(fileRef, activeTopic.projects),
-                )
-              }
-              onToggleScene={() => {
-                if (workbench.showCompanion) {
-                  extras.setCompanionPanelOpen((v) => !v);
-                  return;
-                }
-                workbench.setSceneExpanded(false);
-                workbench.applyTopicWorkbench(activeTopic.id, (curr) =>
-                  setWorkbenchSceneOpen(curr, !curr.sceneOpen),
-                );
-              }}
-              onOpenFilesPanel={(openAttachPicker = false) => {
-                workbench.setSceneExpanded(false);
-                workbench.applyTopicWorkbench(activeTopic.id, (curr) =>
-                  setWorkbenchSceneOpen(selectTab(curr), true),
-                );
-                if (openAttachPicker) workbench.setRefPickerOpen(true);
-              }}
-              onAttachRefProject={actions.handleAttachRefProject}
-              onAttachRefPath={actions.handleAttachRefPath}
-              onRemoveProject={actions.handleRemoveProject}
-              onDeleteProject={actions.handleDeleteProject}
-              onSetPrimaryProject={actions.handleSetPrimaryProject}
-              onRenameTopic={async (title) => {
-                const updated = await api.updateTopic(activeTopic.id, { title });
-                workspace.updateKnownTopic(updated);
-                await workspace.refreshTopics();
-              }}
-              onTogglePin={async () => {
-                const updated = await api.updateTopic(activeTopic.id, {
-                  pinned: !activeTopic.pinned,
-                });
-                workspace.updateKnownTopic(updated);
-                await workspace.refreshTopics();
-              }}
-              onSetLeadAgent={async (leadAgentId) => {
-                writeLastNewTopicLeadAgentId(leadAgentId);
-                const updated = await api.updateTopic(activeTopic.id, { leadAgentId });
-                workspace.updateKnownTopic(updated);
-              }}
-              onToggleEndless={async (endlessMode) => {
-                const updated = await api.updateTopic(activeTopic.id, { endlessMode });
-                workspace.updateKnownTopic(updated);
-              }}
-              onSaveEndlessGoal={async (endlessGoal) => {
-                const updated = await api.updateTopic(activeTopic.id, { endlessGoal });
-                workspace.updateKnownTopic(updated);
-              }}
-              onSetAgentEfforts={async (agentEfforts) => {
-                const updated = await api.updateTopic(activeTopic.id, { agentEfforts });
-                workspace.updateKnownTopic(updated);
-              }}
-              onSend={async (content, attachmentIds, delivery?: DeliveryMode) => {
-                const res = await api.postMessage(activeTopic.id, content, {
-                  attachmentIds,
-                  delivery,
-                });
-                if (res.queue) {
-                  stream.setTopicQueue(res.queue);
-                }
-              }}
-              onResolveDecision={async (msgId, option) => {
-                await api.resolveDecision(activeTopic.id, msgId, option);
-              }}
-              approvalsById={approvalsById}
-              onResolveApproval={async (approvalId, body) => {
-                const settled = await api.resolveApproval(approvalId, body);
-                workspace.upsertApproval(settled);
-              }}
-              onCancel={async (keepQueue = false, agentId?: string) => {
-                const targetAgentId = (agentId ?? "").trim();
-                const remaining = targetAgentId
-                  ? stream.resolvedActiveAgents.filter((id) => id !== targetAgentId)
-                  : [];
-                if (!targetAgentId || remaining.length === 0) {
-                  workspace.suppressedStopUntilRef.current.set(activeTopic.id, Date.now() + 8000);
-                }
-                const res = await api.cancelTopic(activeTopic.id, {
-                  keepQueue,
-                  agentId: targetAgentId || undefined,
-                });
-                if (res.queue) {
-                  stream.setTopicQueue(res.queue);
-                }
-              }}
-              onDismissStatus={async () => {
-                const updated = await api.dismissNeedsReply(activeTopic.id);
-                workspace.updateKnownTopic(updated);
-              }}
-              onMigrationStarted={onMigrationStarted}
-              onOpenMemberSettings={(tab = "members") => {
-                modals.setSettingsInitialTab(tab);
-                modals.setSettingsOpen(true);
-              }}
-              onUnarchiveTopic={async () => {
-                await actions.handleUnarchiveTopic(activeTopic.id);
-              }}
-              onDeleteTopicPermanently={async () => {
-                await actions.handleDeleteTopicPermanently(activeTopic.id);
-              }}
-              focusMessageId={workbench.focusMessageId}
-              searchTarget={modals.searchTarget}
-              onFocusMessageHandled={() => {
-                modals.setSearchTarget(null);
-                workbench.setFocusMessageId(null);
-              }}
-              onSelectTopic={openTopicById}
-              works={workspace.works}
-              onOpenWork={workbench.openWorkView}
-              worktreeRepos={worktrees.worktreeRepos}
-              worktreesLoading={worktrees.worktreesLoading}
-              onRefreshWorktrees={() => worktrees.loadWorktrees(activeTopic.id, false)}
-              onBrowseWorktree={(wt) => {
-                const isMain = worktrees.worktreeRepos.some((r) =>
-                  r.worktrees.some((w) => w.isMain && w.path === wt.path),
-                );
-                worktrees.setBrowseWorktree(isMain ? null : wt);
-                workbench.setSceneExpanded(false);
-                workbench.applyTopicWorkbench(activeTopic.id, (curr) =>
-                  setWorkbenchSceneOpen(selectTab(curr), true),
-                );
-              }}
-              onRemoveWorktrees={worktrees.handleRemoveWorktrees}
-              onRequestHarnessLogin={(req) => modals.setLoginRequest(req)}
-              allTopics={workspace.topics}
-              onSpawnSubtopic={async (opts) => {
-                await actions.handleSpawnSubtopic(activeTopic, opts);
-              }}
-              onDetachTopic={async () => {
-                await actions.handleDetachTopic(activeTopic);
-              }}
-              companionSnapshot={
-                extras.companion && extras.companion.config.topicId === activeTopic.id
-                  ? extras.companion
-                  : null
-              }
-              onSwitchCompanionMainCat={async (agentId) => {
-                const updated = await api.updateCompanionConfig({ mainAgentId: agentId });
-                extras.setCompanion(updated);
-                await workspace.refreshTopics();
-              }}
-            />
+            <TopicChatSlot {...props} />
           </InboxFeedback.Provider>
         </OpenVisualContext.Provider>
         {workbench.showCompanion && extras.companion ? (
@@ -275,26 +365,15 @@ export function TopicWorkbenchPane({
                   label={L("调整右侧记忆与挂念面板宽度", "Resize memory & follow-ups panel")}
                   onChange={(next) => {
                     const ratio = sceneWidthRatioFromWidth(next, prefs.viewportWidth);
-                    workbench.applyTopicWorkbench(
-                      activeTopic.id,
-                      (curr) => setBrowseWidthRatio(curr, ratio),
-                      false,
-                    );
+                    workbench.applyTopicWorkbench(activeTopic.id, (curr) => setBrowseWidthRatio(curr, ratio), false);
                   }}
                   onCommit={(finalWidth) => {
                     const ratio = sceneWidthRatioFromWidth(finalWidth, prefs.viewportWidth);
-                    workbench.applyTopicWorkbench(activeTopic.id, (curr) =>
-                      setBrowseWidthRatio(curr, ratio),
-                    );
+                    workbench.applyTopicWorkbench(activeTopic.id, (curr) => setBrowseWidthRatio(curr, ratio));
                   }}
                   onReset={() => {
-                    const ratio = sceneWidthRatioFromWidth(
-                      SCENE_WIDTH_SPEC.defaultWidth,
-                      prefs.viewportWidth,
-                    );
-                    workbench.applyTopicWorkbench(activeTopic.id, (curr) =>
-                      setBrowseWidthRatio(curr, ratio),
-                    );
+                    const ratio = sceneWidthRatioFromWidth(SCENE_WIDTH_SPEC.defaultWidth, prefs.viewportWidth);
+                    workbench.applyTopicWorkbench(activeTopic.id, (curr) => setBrowseWidthRatio(curr, ratio));
                   }}
                 />
               }
@@ -307,133 +386,13 @@ export function TopicWorkbenchPane({
               onSnapshotChange={(next) => extras.setCompanion(next)}
               onQuoteLoop={(lp) => {
                 workbench.quoteInlineInChat(buildLoopMarkdownLink(lp.id, lp.title));
-                if (prefs.viewportWidth <= SCENE_OVERLAY_BREAKPOINT_PX) {
-                  extras.setCompanionPanelOpen(false);
-                }
+                if (prefs.viewportWidth <= SCENE_OVERLAY_BREAKPOINT_PX) extras.setCompanionPanelOpen(false);
               }}
               onOpenTopic={onOpenTopic}
             />
           )
         ) : (
-          workbench.sceneOpen && (
-            <ScenePanel
-              onNewBrowser={
-                supportsEmbeddedBrowser() ? () => workbench.openBrowserTab("") : undefined
-              }
-              workbenchTabs={workbench.workbenchTabs}
-              activeWorkbenchTabId={workbench.activeWorkbenchTab?.id}
-              onSelectWorkbenchTab={(id) => {
-                if (!id) workbench.setSceneExpanded(false);
-                workbench.selectWorkbenchTab(activeTopic.id, id);
-              }}
-              onPinWorkbenchTab={(id) => workbench.toggleWorkbenchTabPin(activeTopic.id, id)}
-              onCloseWorkbenchTab={(id) => workbench.closeWorkbenchTab(activeTopic.id, id)}
-              expanded={workbench.sceneExpanded}
-              onToggleExpanded={() => workbench.setSceneExpanded((v) => !v)}
-              activeTabContent={
-                <WorkbenchTabContent
-                  activeTopic={activeTopic}
-                  activeWorkbenchTab={workbench.activeWorkbenchTab}
-                  agents={workspace.agents}
-                  works={workspace.works}
-                  windowFixed={windowState.windowFixed}
-                  approvalPin={workbench.approvalPin}
-                  sourceApproval={workbench.sourceApproval}
-                  workbenchByTopicRef={workbench.workbenchByTopicRef}
-                  applyTopicWorkbench={workbench.applyTopicWorkbench}
-                  openWorkbenchTab={workbench.openWorkbenchTab}
-                  openWorkView={workbench.openWorkView}
-                  openWorkLibrary={openWorkLibrary}
-                  openPreviewPlugins={modals.openPreviewPlugins}
-                  focusApproval={workbench.focusApproval}
-                  quoteInlineInChat={workbench.quoteInlineInChat}
-                  quoteInlineInChatRef={workbench.quoteInlineInChatRef}
-                  quoteInChat={workbench.quoteInChat}
-                />
-              }
-              width={workbench.effectiveSceneWidth}
-              resizer={
-                <PaneResizer
-                  side="right"
-                  variant="edge"
-                  width={workbench.effectiveSceneWidth}
-                  defaultWidth={
-                    workbench.isViewingWorkbenchTab
-                      ? prefs.comfortableReaderWidth
-                      : SCENE_WIDTH_SPEC.defaultWidth
-                  }
-                  minWidth={SCENE_WIDTH_SPEC.minWidth}
-                  maxWidth={prefs.sceneMaxWidth}
-                  label={L("调整右侧工作台宽度", "Resize workbench panel")}
-                  onChange={(next) => {
-                    const ratio = sceneWidthRatioFromWidth(next, prefs.viewportWidth);
-                    workbench.applyTopicWorkbench(
-                      activeTopic.id,
-                      (curr) =>
-                        workbench.isViewingWorkbenchTab
-                          ? setSceneWidthRatio(curr, ratio)
-                          : setBrowseWidthRatio(curr, ratio),
-                      false,
-                    );
-                  }}
-                  onCommit={(finalWidth) => {
-                    const ratio = sceneWidthRatioFromWidth(finalWidth, prefs.viewportWidth);
-                    workbench.applyTopicWorkbench(activeTopic.id, (curr) =>
-                      workbench.isViewingWorkbenchTab
-                        ? setSceneWidthRatio(curr, ratio)
-                        : setBrowseWidthRatio(curr, ratio),
-                    );
-                  }}
-                  onReset={() => {
-                    const resetWidth = workbench.isViewingWorkbenchTab
-                      ? prefs.comfortableReaderWidth
-                      : SCENE_WIDTH_SPEC.defaultWidth;
-                    const ratio = sceneWidthRatioFromWidth(resetWidth, prefs.viewportWidth);
-                    workbench.applyTopicWorkbench(activeTopic.id, (curr) =>
-                      workbench.isViewingWorkbenchTab
-                        ? setSceneWidthRatio(curr, ratio)
-                        : setBrowseWidthRatio(curr, ratio),
-                    );
-                  }}
-                />
-              }
-              topic={activeTopic}
-              projects={workspace.projects}
-              topicWorks={activeTopicWorks}
-              watchClientId={stream.watchClientId}
-              fsReconnectTick={stream.fsReconnectTick}
-              subscribeFSTree={stream.subscribeFSTree}
-              refPickerOpen={workbench.refPickerOpen}
-              onRefPickerOpenChange={workbench.setRefPickerOpen}
-              onAttachRefProject={actions.handleAttachRefProject}
-              onAttachRefPath={actions.handleAttachRefPath}
-              onRemoveProject={actions.handleRemoveProject}
-              onDeleteProject={actions.handleDeleteProject}
-              onSetPrimaryProject={actions.handleSetPrimaryProject}
-              onClose={() => {
-                workbench.setSceneExpanded(false);
-                if (extras.companion && extras.companion.config.topicId === activeTopic.id) {
-                  extras.setCompanionPanelOpen(false);
-                }
-                workbench.applyTopicWorkbench(activeTopic.id, (curr) =>
-                  setWorkbenchSceneOpen(curr, false),
-                );
-                workbench.setRefPickerOpen(false);
-              }}
-              revealTarget={workbench.revealTreeTarget}
-              browseWorktree={worktrees.browseWorktree}
-              onResetBrowseWorktree={() => worktrees.setBrowseWorktree(null)}
-              onOpenFile={(fileRef) =>
-                workbench.openWorkbenchTab(
-                  activeTopic.id,
-                  makeFileCenterTab(fileRef, activeTopic.projects),
-                )
-              }
-              onOpenDiff={(tab) => workbench.openWorkbenchTab(activeTopic.id, tab)}
-              onQuoteFile={workbench.quoteInlineInChat}
-              onOpenWork={workbench.openWorkView}
-            />
-          )
+          workbench.sceneOpen && <TopicSceneSlot {...props} />
         )}
       </FileActionProvider>
     </SaveWorkProvider>

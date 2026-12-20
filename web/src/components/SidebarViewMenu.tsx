@@ -74,15 +74,302 @@ interface SidebarViewMenuProps {
   onResetFilters: () => void;
 }
 
-export function SidebarViewMenu({
-  popRef,
-  popPos,
+function SidebarViewSubmenuRow<T extends string>({
+  label,
+  currentLabel,
+  menuLabel,
+  values,
+  currentValue,
+  getLabel,
+  isOpen,
+  flipSubLeft,
+  onOpen,
+  onToggle,
+  onSelect,
+}: {
+  label: string;
+  currentLabel: string;
+  menuLabel: string;
+  values: readonly T[];
+  currentValue: T;
+  getLabel: (value: T) => string;
+  isOpen: boolean;
+  flipSubLeft: boolean;
+  onOpen: () => void;
+  onToggle: () => void;
+  onSelect: (value: T) => void;
+}) {
+  return (
+    <div
+      className={`sb-view-row${isOpen ? " is-active-sub" : ""}`}
+      onMouseEnter={onOpen}
+      onClick={onToggle}
+    >
+      <span>{label}</span>
+      <span className="sb-view-row-val">
+        <span>{currentLabel}</span>
+        <ChevronRight size={12} className="sb-view-chev" />
+      </span>
+      {isOpen && (
+        <div
+          className={`custom-pop sb-view-submenu${flipSubLeft ? " is-flip-left" : ""}`}
+          role="menu"
+          aria-label={menuLabel}
+          onClick={(e) => e.stopPropagation()}
+        >
+          {values.map((val) => {
+            const selected = currentValue === val;
+            return (
+              <button
+                key={val}
+                type="button"
+                role="menuitemradio"
+                aria-checked={selected}
+                className={`sb-view-sub-opt${selected ? " is-selected" : ""}`}
+                onClick={() => onSelect(val)}
+              >
+                <span>{getLabel(val)}</span>
+                <span className="sb-view-sub-check">
+                  {selected && <Check size={13} />}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function SidebarFilterStatusSection({
+  status,
+  statusCounts,
+  onToggleStatus,
+}: {
+  status: TopicFilterState["status"];
+  statusCounts: SidebarViewMenuProps["statusCounts"];
+  onToggleStatus: SidebarViewMenuProps["onToggleStatus"];
+}) {
+  const { L } = useI18n();
+  return (
+    <>
+      <div className="custom-pop-sec">{L("状态", "Status")}</div>
+      <div className="sb-filter-status-grid">
+        <button
+          type="button"
+          className={`sb-filter-status-opt${status === "working" ? " is-active" : ""}`}
+          onClick={() => onToggleStatus("working")}
+        >
+          <span className="dot" style={{ background: "var(--blue)" }} />
+          <span>{L("干活中", "Working")}</span>
+          <span className="sb-filter-cnt">{statusCounts.working}</span>
+        </button>
+        <button
+          type="button"
+          className={`sb-filter-status-opt${status === "unread" ? " is-active" : ""}`}
+          onClick={() => onToggleStatus("unread")}
+        >
+          <span className="dot" style={{ background: "var(--blue)", opacity: 0.55 }} />
+          <span>{L("未读", "Unread")}</span>
+          <span className="sb-filter-cnt">{statusCounts.unread}</span>
+        </button>
+        <button
+          type="button"
+          className={`sb-filter-status-opt${status === "needs_reply" ? " is-active" : ""}`}
+          onClick={() => onToggleStatus("needs_reply")}
+        >
+          <span className="dot" style={{ background: "var(--amber)" }} />
+          <span>{L("待回复", "Needs Reply")}</span>
+          <span className="sb-filter-cnt">{statusCounts.needsReply}</span>
+        </button>
+        <button
+          type="button"
+          className={`sb-filter-status-opt${status === "pinned" ? " is-active" : ""}`}
+          onClick={() => onToggleStatus("pinned")}
+        >
+          <Pin size={11} />
+          <span>{L("已置顶", "Pinned")}</span>
+          <span className="sb-filter-cnt">{statusCounts.pinned}</span>
+        </button>
+      </div>
+    </>
+  );
+}
+
+function SidebarFilterProjectSection({
+  projectIds,
+  filterProjects,
+  unassignedCount,
+  onToggleProject,
+}: {
+  projectIds: string[];
+  filterProjects: FilterProjectOption[];
+  unassignedCount: number;
+  onToggleProject: (projectId: string) => void;
+}) {
+  const { L } = useI18n();
+  return (
+    <>
+      <div className="custom-pop-div" />
+      <div className="custom-pop-sec">{L("项目", "Project")}</div>
+      <div className="sb-filter-proj-list thin-scroll">
+        {filterProjects.map((p) => {
+          const active = projectIds.includes(p.id);
+          return (
+            <button
+              key={p.id}
+              type="button"
+              className={`custom-pop-item sb-filter-proj-row${active ? " is-active" : ""}`}
+              onClick={() => onToggleProject(p.id)}
+            >
+              <Folder size={13} className="sb-filter-row-ico" />
+              <span className="sb-filter-row-label">{p.name}</span>
+              <span className="sb-filter-cnt">{p.count}</span>
+              <span className="sb-filter-check">
+                {active && <Check size={12} />}
+              </span>
+            </button>
+          );
+        })}
+        {(unassignedCount > 0 || projectIds.includes(NO_PROJECT_FILTER)) && (
+          <button
+            type="button"
+            className={`custom-pop-item sb-filter-proj-row${projectIds.includes(NO_PROJECT_FILTER) ? " is-active" : ""}`}
+            onClick={() => onToggleProject(NO_PROJECT_FILTER)}
+          >
+            <Inbox size={13} className="sb-filter-row-ico" />
+            <span className="sb-filter-row-label">{L("未关联项目", "No project")}</span>
+            <span className="sb-filter-cnt">{unassignedCount}</span>
+            <span className="sb-filter-check">
+              {projectIds.includes(NO_PROJECT_FILTER) && <Check size={12} />}
+            </span>
+          </button>
+        )}
+      </div>
+    </>
+  );
+}
+
+function SidebarFilterAgentSection({
+  agentIds,
+  agents,
+  onToggleAgent,
+}: {
+  agentIds: string[];
+  agents: Agent[];
+  onToggleAgent: (agentId: string) => void;
+}) {
+  const { L } = useI18n();
+  return (
+    <>
+      <div className="custom-pop-div" />
+      <div className="custom-pop-sec">{L("成员 / 统筹", "Member / Lead")}</div>
+      <div className="sb-filter-avatar-row">
+        {agents.map((ag) => {
+          const active = agentIds.includes(ag.id);
+          const name = ag.displayName || ag.name;
+          return (
+            <button
+              key={ag.id}
+              type="button"
+              className={`sb-filter-avatar-btn${active ? " is-active" : ""}`}
+              title={active ? L(`取消筛选 ${name}`, `Remove ${name} filter`) : L(`按 ${name} 筛选`, `Filter by ${name}`)}
+              aria-label={name}
+              aria-pressed={active}
+              onClick={() => onToggleAgent(ag.id)}
+            >
+              <AgentAvatar agent={ag} size={AVATAR_SIZE.control} />
+              {active && (
+                <span className="sb-filter-avatar-badge" aria-hidden="true">
+                  <Check size={8} strokeWidth={2.8} />
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+    </>
+  );
+}
+
+function SidebarViewMenuMainRows({
   viewPrefs,
+  archivedOnly,
+  archivedCount,
+  openSub,
+  flipSubLeft,
+  setOpenSub,
   onChangeGroupBy,
   onChangeSortBy,
+  onToggleArchived,
+}: {
+  viewPrefs: SidebarViewPrefs;
+  archivedOnly: boolean;
+  archivedCount: number;
+  openSub: "group" | "sort" | null;
+  flipSubLeft: boolean;
+  setOpenSub: React.Dispatch<React.SetStateAction<"group" | "sort" | null>>;
+  onChangeGroupBy: (next: TopicGroupBy) => void;
+  onChangeSortBy: (next: TopicSortBy) => void;
+  onToggleArchived: () => void;
+}) {
+  const { L, resolvedLocale } = useI18n();
+  return (
+    <>
+      <SidebarViewSubmenuRow
+        label={L("分组方式", "Group by")}
+        currentLabel={getGroupLabel(viewPrefs.groupBy, resolvedLocale)}
+        menuLabel={L("选择分组方式", "Choose grouping")}
+        values={GROUP_VALUES}
+        currentValue={viewPrefs.groupBy}
+        getLabel={(val) => getGroupLabel(val, resolvedLocale)}
+        isOpen={openSub === "group"}
+        flipSubLeft={flipSubLeft}
+        onOpen={() => setOpenSub("group")}
+        onToggle={() => setOpenSub((cur) => (cur === "group" ? null : "group"))}
+        onSelect={(val) => {
+          onChangeGroupBy(val);
+          setOpenSub(null);
+        }}
+      />
+
+      <SidebarViewSubmenuRow
+        label={L("排序方式", "Sort by")}
+        currentLabel={getSortLabel(viewPrefs.sortBy, resolvedLocale)}
+        menuLabel={L("选择排序方式", "Choose sort order")}
+        values={SORT_VALUES}
+        currentValue={viewPrefs.sortBy}
+        getLabel={(val) => getSortLabel(val, resolvedLocale)}
+        isOpen={openSub === "sort"}
+        flipSubLeft={flipSubLeft}
+        onOpen={() => setOpenSub("sort")}
+        onToggle={() => setOpenSub((cur) => (cur === "sort" ? null : "sort"))}
+        onSelect={(val) => {
+          onChangeSortBy(val);
+          setOpenSub(null);
+        }}
+      />
+
+      <button
+        type="button"
+        role="switch"
+        aria-checked={archivedOnly}
+        className="sb-view-row"
+        onMouseEnter={() => setOpenSub(null)}
+        onClick={onToggleArchived}
+      >
+        <span>{L("只看已归档", "Archived only")}</span>
+        <span className="sb-view-row-val">
+          {archivedCount > 0 && <span className="sb-filter-cnt">{archivedCount}</span>}
+          <span className={`sb-view-switch${archivedOnly ? " is-on" : ""}`} aria-hidden="true" />
+        </span>
+      </button>
+    </>
+  );
+}
+
+function SidebarFilterDrawerContent({
   filter,
-  filterActive,
-  matchedCount,
   statusCounts,
   filterProjects,
   unassignedCount,
@@ -90,26 +377,58 @@ export function SidebarViewMenu({
   onToggleStatus,
   onToggleProject,
   onToggleAgent,
-  onResetFilters,
-}: SidebarViewMenuProps) {
-  const { L, resolvedLocale } = useI18n();
+}: Pick<
+  SidebarViewMenuProps,
+  | "filter"
+  | "statusCounts"
+  | "filterProjects"
+  | "unassignedCount"
+  | "agents"
+  | "onToggleStatus"
+  | "onToggleProject"
+  | "onToggleAgent"
+>) {
+  const showProjectSection =
+    filterProjects.length > 0 || unassignedCount > 0 || filter.projectIds.length > 0;
+  return (
+    <div className="sb-filter-drawer">
+      <SidebarFilterStatusSection
+        status={filter.status}
+        statusCounts={statusCounts}
+        onToggleStatus={onToggleStatus}
+      />
+      {showProjectSection && (
+        <SidebarFilterProjectSection
+          projectIds={filter.projectIds}
+          filterProjects={filterProjects}
+          unassignedCount={unassignedCount}
+          onToggleProject={onToggleProject}
+        />
+      )}
+      {agents.length > 0 && (
+        <SidebarFilterAgentSection
+          agentIds={filter.agentIds}
+          agents={agents}
+          onToggleAgent={onToggleAgent}
+        />
+      )}
+    </div>
+  );
+}
+
+export function SidebarViewMenu(props: SidebarViewMenuProps) {
+  const { popRef, popPos, viewPrefs, filter, filterActive, matchedCount, statusCounts } = props;
+  const { L } = useI18n();
   const [openSub, setOpenSub] = useState<"group" | "sort" | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(() => {
     const nonArchivedStatus = filter.status !== "" && filter.status !== "archived";
     return nonArchivedStatus || filter.projectIds.length > 0 || filter.agentIds.length > 0;
   });
 
-  const archivedOnly = filter.status === "archived";
   const nonArchivedFilterCount =
     (filter.status !== "" && filter.status !== "archived" ? 1 : 0) +
     filter.projectIds.length +
     filter.agentIds.length;
-
-  const flipSubLeft = popPos?.flipSubLeft ?? false;
-
-  const showProjectSection =
-    filterProjects.length > 0 || unassignedCount > 0 || filter.projectIds.length > 0;
-  const showAgentSection = agents.length > 0;
 
   return createPortal(
     <div
@@ -125,113 +444,20 @@ export function SidebarViewMenu({
       }
       onMouseLeave={() => setOpenSub(null)}
     >
-      {/* Group By */}
-      <div
-        className={`sb-view-row${openSub === "group" ? " is-active-sub" : ""}`}
-        onMouseEnter={() => setOpenSub("group")}
-        onClick={() => setOpenSub((cur) => (cur === "group" ? null : "group"))}
-      >
-        <span>{L("分组方式", "Group by")}</span>
-        <span className="sb-view-row-val">
-          <span>{getGroupLabel(viewPrefs.groupBy, resolvedLocale)}</span>
-          <ChevronRight size={12} className="sb-view-chev" />
-        </span>
-        {openSub === "group" && (
-          <div
-            className={`custom-pop sb-view-submenu${flipSubLeft ? " is-flip-left" : ""}`}
-            role="menu"
-            aria-label={L("选择分组方式", "Choose grouping")}
-            onClick={(e) => e.stopPropagation()}
-          >
-            {GROUP_VALUES.map((val) => {
-              const selected = viewPrefs.groupBy === val;
-              return (
-                <button
-                  key={val}
-                  type="button"
-                  role="menuitemradio"
-                  aria-checked={selected}
-                  className={`sb-view-sub-opt${selected ? " is-selected" : ""}`}
-                  onClick={() => {
-                    onChangeGroupBy(val);
-                    setOpenSub(null);
-                  }}
-                >
-                  <span>{getGroupLabel(val, resolvedLocale)}</span>
-                  <span className="sb-view-sub-check">
-                    {selected && <Check size={13} />}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        )}
-      </div>
-
-      {/* Sort By */}
-      <div
-        className={`sb-view-row${openSub === "sort" ? " is-active-sub" : ""}`}
-        onMouseEnter={() => setOpenSub("sort")}
-        onClick={() => setOpenSub((cur) => (cur === "sort" ? null : "sort"))}
-      >
-        <span>{L("排序方式", "Sort by")}</span>
-        <span className="sb-view-row-val">
-          <span>{getSortLabel(viewPrefs.sortBy, resolvedLocale)}</span>
-          <ChevronRight size={12} className="sb-view-chev" />
-        </span>
-        {openSub === "sort" && (
-          <div
-            className={`custom-pop sb-view-submenu${flipSubLeft ? " is-flip-left" : ""}`}
-            role="menu"
-            aria-label={L("选择排序方式", "Choose sort order")}
-            onClick={(e) => e.stopPropagation()}
-          >
-            {SORT_VALUES.map((val) => {
-              const selected = viewPrefs.sortBy === val;
-              return (
-                <button
-                  key={val}
-                  type="button"
-                  role="menuitemradio"
-                  aria-checked={selected}
-                  className={`sb-view-sub-opt${selected ? " is-selected" : ""}`}
-                  onClick={() => {
-                    onChangeSortBy(val);
-                    setOpenSub(null);
-                  }}
-                >
-                  <span>{getSortLabel(val, resolvedLocale)}</span>
-                  <span className="sb-view-sub-check">
-                    {selected && <Check size={13} />}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        )}
-      </div>
-
-      {/* Archived Only Toggle */}
-      <button
-        type="button"
-        role="switch"
-        aria-checked={archivedOnly}
-        className="sb-view-row"
-        onMouseEnter={() => setOpenSub(null)}
-        onClick={() => onToggleStatus("archived")}
-      >
-        <span>{L("只看已归档", "Archived only")}</span>
-        <span className="sb-view-row-val">
-          {statusCounts.archived > 0 && (
-            <span className="sb-filter-cnt">{statusCounts.archived}</span>
-          )}
-          <span className={`sb-view-switch${archivedOnly ? " is-on" : ""}`} aria-hidden="true" />
-        </span>
-      </button>
+      <SidebarViewMenuMainRows
+        viewPrefs={viewPrefs}
+        archivedOnly={filter.status === "archived"}
+        archivedCount={statusCounts.archived}
+        openSub={openSub}
+        flipSubLeft={popPos?.flipSubLeft ?? false}
+        setOpenSub={setOpenSub}
+        onChangeGroupBy={props.onChangeGroupBy}
+        onChangeSortBy={props.onChangeSortBy}
+        onToggleArchived={() => props.onToggleStatus("archived")}
+      />
 
       <div className="custom-pop-div" />
 
-      {/* Collapsible Filter Drawer */}
       <button
         type="button"
         className="sb-view-row"
@@ -249,119 +475,16 @@ export function SidebarViewMenu({
       </button>
 
       {drawerOpen && (
-        <div className="sb-filter-drawer">
-          <div className="custom-pop-sec">{L("状态", "Status")}</div>
-          <div className="sb-filter-status-grid">
-            <button
-              type="button"
-              className={`sb-filter-status-opt${filter.status === "working" ? " is-active" : ""}`}
-              onClick={() => onToggleStatus("working")}
-            >
-              <span className="dot" style={{ background: "var(--blue)" }} />
-              <span>{L("干活中", "Working")}</span>
-              <span className="sb-filter-cnt">{statusCounts.working}</span>
-            </button>
-            <button
-              type="button"
-              className={`sb-filter-status-opt${filter.status === "unread" ? " is-active" : ""}`}
-              onClick={() => onToggleStatus("unread")}
-            >
-              <span className="dot" style={{ background: "var(--blue)", opacity: 0.55 }} />
-              <span>{L("未读", "Unread")}</span>
-              <span className="sb-filter-cnt">{statusCounts.unread}</span>
-            </button>
-            <button
-              type="button"
-              className={`sb-filter-status-opt${filter.status === "needs_reply" ? " is-active" : ""}`}
-              onClick={() => onToggleStatus("needs_reply")}
-            >
-              <span className="dot" style={{ background: "var(--amber)" }} />
-              <span>{L("待回复", "Needs Reply")}</span>
-              <span className="sb-filter-cnt">{statusCounts.needsReply}</span>
-            </button>
-            <button
-              type="button"
-              className={`sb-filter-status-opt${filter.status === "pinned" ? " is-active" : ""}`}
-              onClick={() => onToggleStatus("pinned")}
-            >
-              <Pin size={11} />
-              <span>{L("已置顶", "Pinned")}</span>
-              <span className="sb-filter-cnt">{statusCounts.pinned}</span>
-            </button>
-          </div>
-
-          {showProjectSection && (
-            <>
-              <div className="custom-pop-div" />
-              <div className="custom-pop-sec">{L("项目", "Project")}</div>
-              <div className="sb-filter-proj-list thin-scroll">
-                {filterProjects.map((p) => {
-                  const active = filter.projectIds.includes(p.id);
-                  return (
-                    <button
-                      key={p.id}
-                      type="button"
-                      className={`custom-pop-item sb-filter-proj-row${active ? " is-active" : ""}`}
-                      onClick={() => onToggleProject(p.id)}
-                    >
-                      <Folder size={13} className="sb-filter-row-ico" />
-                      <span className="sb-filter-row-label">{p.name}</span>
-                      <span className="sb-filter-cnt">{p.count}</span>
-                      <span className="sb-filter-check">
-                        {active && <Check size={12} />}
-                      </span>
-                    </button>
-                  );
-                })}
-                {(unassignedCount > 0 || filter.projectIds.includes(NO_PROJECT_FILTER)) && (
-                  <button
-                    type="button"
-                    className={`custom-pop-item sb-filter-proj-row${filter.projectIds.includes(NO_PROJECT_FILTER) ? " is-active" : ""}`}
-                    onClick={() => onToggleProject(NO_PROJECT_FILTER)}
-                  >
-                    <Inbox size={13} className="sb-filter-row-ico" />
-                    <span className="sb-filter-row-label">{L("未关联项目", "No project")}</span>
-                    <span className="sb-filter-cnt">{unassignedCount}</span>
-                    <span className="sb-filter-check">
-                      {filter.projectIds.includes(NO_PROJECT_FILTER) && <Check size={12} />}
-                    </span>
-                  </button>
-                )}
-              </div>
-            </>
-          )}
-
-          {showAgentSection && (
-            <>
-              <div className="custom-pop-div" />
-              <div className="custom-pop-sec">{L("成员 / 统筹", "Member / Lead")}</div>
-              <div className="sb-filter-avatar-row">
-                {agents.map((ag) => {
-                  const active = filter.agentIds.includes(ag.id);
-                  const name = ag.displayName || ag.name;
-                  return (
-                    <button
-                      key={ag.id}
-                      type="button"
-                      className={`sb-filter-avatar-btn${active ? " is-active" : ""}`}
-                      title={active ? L(`取消筛选 ${name}`, `Remove ${name} filter`) : L(`按 ${name} 筛选`, `Filter by ${name}`)}
-                      aria-label={name}
-                      aria-pressed={active}
-                      onClick={() => onToggleAgent(ag.id)}
-                    >
-                      <AgentAvatar agent={ag} size={AVATAR_SIZE.control} />
-                      {active && (
-                        <span className="sb-filter-avatar-badge" aria-hidden="true">
-                          <Check size={8} strokeWidth={2.8} />
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-            </>
-          )}
-        </div>
+        <SidebarFilterDrawerContent
+          filter={filter}
+          statusCounts={statusCounts}
+          filterProjects={props.filterProjects}
+          unassignedCount={props.unassignedCount}
+          agents={props.agents}
+          onToggleStatus={props.onToggleStatus}
+          onToggleProject={props.onToggleProject}
+          onToggleAgent={props.onToggleAgent}
+        />
       )}
 
       {filterActive && (
@@ -369,11 +492,7 @@ export function SidebarViewMenu({
           <div className="custom-pop-div" />
           <div className="sb-filter-pop-foot">
             <span>{L(`匹配 ${matchedCount} 个话题`, `${matchedCount} ${matchedCount === 1 ? "topic" : "topics"} matched`)}</span>
-            <button
-              type="button"
-              className="sb-filter-reset-link"
-              onClick={onResetFilters}
-            >
+            <button type="button" className="sb-filter-reset-link" onClick={props.onResetFilters}>
               {L("重置筛选", "Reset")}
             </button>
           </div>

@@ -12,19 +12,84 @@ interface TableBlockProps {
   children: ReactNode;
 }
 
-export const TableBlock = memo(function TableBlock({ children }: TableBlockProps) {
+function TableExpandedModal({
+  dims,
+  copiedKind,
+  onCopy,
+  onClose,
+  children,
+}: {
+  dims: { cols: number; rows: number };
+  copiedKind: "md" | "tsv" | null;
+  onCopy: (kind: "md" | "tsv") => void;
+  onClose: () => void;
+  children: ReactNode;
+}) {
   const { L } = useI18n();
-  const wrapRef = useRef<HTMLDivElement>(null);
-  const tableRef = useRef<HTMLTableElement>(null);
-  const copyTimerRef = useRef<number | null>(null);
+  return (
+    <LightboxShell
+      size="table"
+      onClose={onClose}
+      title={
+        <div className="md-file-modal-title">
+          <Table2 size={14} className="md-table-modal-ico" />
+          <span className="md-lightbox-title">{L("表格预览", "Table Preview")}</span>
+          {dims.cols > 0 && (
+            <span className="md-file-modal-meta">
+              {L(
+                `${dims.cols} 列 · ${dims.rows} 行`,
+                `${dims.cols} ${dims.cols === 1 ? "col" : "cols"} · ${dims.rows} ${dims.rows === 1 ? "row" : "rows"}`,
+              )}
+            </span>
+          )}
+        </div>
+      }
+      controls={
+        <>
+          <button
+            type="button"
+            className={`md-head-btn${copiedKind === "md" ? " is-copied" : ""}`}
+            onClick={() => onCopy("md")}
+            title={L("复制为 Markdown", "Copy as Markdown")}
+          >
+            {copiedKind === "md" ? <Check size={12} /> : <Copy size={12} />}
+            <span>
+              {copiedKind === "md" ? L("已复制", "Copied") : L("复制 Markdown", "Copy Markdown")}
+            </span>
+          </button>
+          <button
+            type="button"
+            className={`md-head-btn${copiedKind === "tsv" ? " is-copied" : ""}`}
+            onClick={() => onCopy("tsv")}
+            title={L(
+              "复制为制表符分隔文本（可直接粘贴至 Excel / Numbers）",
+              "Copy as tab-separated values (paste into Excel / Numbers)",
+            )}
+          >
+            {copiedKind === "tsv" ? <Check size={12} /> : <Copy size={12} />}
+            <span>
+              {copiedKind === "tsv" ? L("已复制", "Copied") : L("复制 TSV", "Copy TSV")}
+            </span>
+          </button>
+        </>
+      }
+    >
+      <div className="md-table-modal-stage md-root">
+        <table>{children}</table>
+      </div>
+    </LightboxShell>
+  );
+}
 
+function useTableScrollShadows(
+  wrapRef: React.RefObject<HTMLDivElement | null>,
+  tableRef: React.RefObject<HTMLTableElement | null>,
+  children: ReactNode,
+) {
   const [scrollState, setScrollState] = useState<{ left: boolean; right: boolean }>({
     left: false,
     right: false,
   });
-  const [copiedKind, setCopiedKind] = useState<"md" | "tsv" | null>(null);
-  const [expanded, setExpanded] = useState(false);
-  const [dims, setDims] = useState<{ cols: number; rows: number }>({ cols: 0, rows: 0 });
 
   const updateScrollState = useCallback(() => {
     const el = wrapRef.current;
@@ -34,7 +99,7 @@ export const TableBlock = memo(function TableBlock({ children }: TableBlockProps
     setScrollState((prev) =>
       prev.left === left && prev.right === right ? prev : { left, right },
     );
-  }, []);
+  }, [wrapRef]);
 
   useEffect(() => {
     const wrap = wrapRef.current;
@@ -45,13 +110,25 @@ export const TableBlock = memo(function TableBlock({ children }: TableBlockProps
     ro.observe(wrap);
     if (tbl) ro.observe(tbl);
     return () => ro.disconnect();
-  }, [updateScrollState, children]);
+  }, [wrapRef, tableRef, updateScrollState, children]);
+
+  return { scrollState, updateScrollState };
+}
+
+export const TableBlock = memo(function TableBlock({ children }: TableBlockProps) {
+  const { L } = useI18n();
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const tableRef = useRef<HTMLTableElement>(null);
+  const copyTimerRef = useRef<number | null>(null);
+
+  const { scrollState, updateScrollState } = useTableScrollShadows(wrapRef, tableRef, children);
+  const [copiedKind, setCopiedKind] = useState<"md" | "tsv" | null>(null);
+  const [expanded, setExpanded] = useState(false);
+  const [dims, setDims] = useState<{ cols: number; rows: number }>({ cols: 0, rows: 0 });
 
   useEffect(() => {
     return () => {
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
-      }
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
     };
   }, []);
 
@@ -60,15 +137,11 @@ export const TableBlock = memo(function TableBlock({ children }: TableBlockProps
     if (!tbl) return;
     const extracted = extractTableFromElement(tbl);
     const text =
-      kind === "tsv"
-        ? serializeTableTsv(extracted)
-        : serializeTableMarkdown(extracted);
+      kind === "tsv" ? serializeTableTsv(extracted) : serializeTableMarkdown(extracted);
     if (!text) return;
     void navigator.clipboard?.writeText(text);
     setCopiedKind(kind);
-    if (copyTimerRef.current !== null) {
-      window.clearTimeout(copyTimerRef.current);
-    }
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
     copyTimerRef.current = window.setTimeout(() => {
       setCopiedKind(null);
       copyTimerRef.current = null;
@@ -124,57 +197,14 @@ export const TableBlock = memo(function TableBlock({ children }: TableBlockProps
       </div>
 
       {expanded && (
-        <LightboxShell
-          size="table"
+        <TableExpandedModal
+          dims={dims}
+          copiedKind={copiedKind}
+          onCopy={handleCopy}
           onClose={() => setExpanded(false)}
-          title={
-            <div className="md-file-modal-title">
-              <Table2 size={14} className="md-table-modal-ico" />
-              <span className="md-lightbox-title">{L("表格预览", "Table Preview")}</span>
-              {dims.cols > 0 && (
-                <span className="md-file-modal-meta">
-                  {L(
-                    `${dims.cols} 列 · ${dims.rows} 行`,
-                    `${dims.cols} ${dims.cols === 1 ? "col" : "cols"} · ${dims.rows} ${dims.rows === 1 ? "row" : "rows"}`,
-                  )}
-                </span>
-              )}
-            </div>
-          }
-          controls={
-            <>
-              <button
-                type="button"
-                className={`md-head-btn${copiedKind === "md" ? " is-copied" : ""}`}
-                onClick={() => handleCopy("md")}
-                title={L("复制为 Markdown", "Copy as Markdown")}
-              >
-                {copiedKind === "md" ? <Check size={12} /> : <Copy size={12} />}
-                <span>
-                  {copiedKind === "md" ? L("已复制", "Copied") : L("复制 Markdown", "Copy Markdown")}
-                </span>
-              </button>
-              <button
-                type="button"
-                className={`md-head-btn${copiedKind === "tsv" ? " is-copied" : ""}`}
-                onClick={() => handleCopy("tsv")}
-                title={L(
-                  "复制为制表符分隔文本（可直接粘贴至 Excel / Numbers）",
-                  "Copy as tab-separated values (paste into Excel / Numbers)",
-                )}
-              >
-                {copiedKind === "tsv" ? <Check size={12} /> : <Copy size={12} />}
-                <span>
-                  {copiedKind === "tsv" ? L("已复制", "Copied") : L("复制 TSV", "Copy TSV")}
-                </span>
-              </button>
-            </>
-          }
         >
-          <div className="md-table-modal-stage md-root">
-            <table>{children}</table>
-          </div>
-        </LightboxShell>
+          {children}
+        </TableExpandedModal>
       )}
     </div>
   );

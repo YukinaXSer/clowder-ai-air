@@ -31,78 +31,15 @@ export interface UseGlobalEventStreamOptions {
   onCommonsChanged: () => void;
 }
 
-export function useGlobalEventStream({
-  activeTopicId,
-  viewingActiveChat,
-  openTopicById,
-  openWorkLibrary,
-  setSceneExpanded,
-  setActiveTopicId,
-  getCurrentFocusContext,
-  workspace,
-  prefs,
-  extras,
-  worktrees,
-  onCommonsChanged,
-}: UseGlobalEventStreamOptions) {
+function useNotificationDispatcherLifecycle(params: {
+  activeTopicId: string | null;
+  viewingActiveChat: boolean;
+  openTopicById: (id: string) => void;
+  openWorkLibrary: (workId?: string | null, version?: number | null) => void;
+  setSceneExpanded: (v: boolean) => void;
+}) {
+  const { activeTopicId, viewingActiveChat, openTopicById, openWorkLibrary, setSceneExpanded } = params;
   const dispatcherRef = useRef<NotificationDispatcher | null>(null);
-  const onCommonsChangedRef = useRef(onCommonsChanged);
-  onCommonsChangedRef.current = onCommonsChanged;
-
-  const {
-    knownTopicsRef,
-    initialTopicsSeededRef,
-    suppressedStopUntilRef,
-    lastPingNoteByTopicRef,
-    refreshAgents,
-    refreshProjects,
-    refreshTopics,
-    refreshWorks,
-    refreshSchedules,
-    refreshInbox,
-    applyGroups,
-    setAgents,
-    setProjects,
-    setTopics,
-    setArchivedTopics,
-    setExternalTopic,
-    setSchedulesRevision,
-    upsertWork,
-    removeWork,
-    upsertApproval,
-  } = workspace;
-  const { applyUIStyleSnapshot, refreshUIStyle, setCatPresets, notificationPrefsRef } = prefs;
-  const {
-    refreshCommonsCount,
-    refreshCompanion,
-    setCompanion,
-    setFriendsSnapshot,
-    setHarnessesRefreshTick,
-    setCommonsRevision,
-  } = extras;
-  const { worktreeTopicRef, scheduleWorktreeRefresh } = worktrees;
-
-  useEffect(() => {
-    void refreshUIStyle();
-    void refreshAgents();
-    void refreshProjects();
-    void refreshTopics();
-    void refreshWorks();
-    void refreshCommonsCount();
-    void refreshSchedules();
-    void refreshInbox();
-    void refreshCompanion();
-  }, [
-    refreshUIStyle,
-    refreshAgents,
-    refreshProjects,
-    refreshTopics,
-    refreshWorks,
-    refreshCommonsCount,
-    refreshSchedules,
-    refreshInbox,
-    refreshCompanion,
-  ]);
 
   useEffect(() => {
     const dispatcher = new NotificationDispatcher((alert) => {
@@ -118,17 +55,13 @@ export function useGlobalEventStream({
     dispatcherRef.current = dispatcher;
     return () => {
       dispatcher.destroy();
-      if (dispatcherRef.current === dispatcher) {
-        dispatcherRef.current = null;
-      }
+      if (dispatcherRef.current === dispatcher) dispatcherRef.current = null;
     };
   }, [openTopicById, openWorkLibrary, setSceneExpanded]);
 
   useEffect(() => {
     const syncNativePerm = () => {
-      if (document.visibilityState === "visible") {
-        void refreshDesktopPermissionState();
-      }
+      if (document.visibilityState === "visible") void refreshDesktopPermissionState();
     };
     window.addEventListener("focus", syncNativePerm);
     document.addEventListener("visibilitychange", syncNativePerm);
@@ -142,9 +75,7 @@ export function useGlobalEventStream({
     if (!activeTopicId || !viewingActiveChat) return;
     dispatcherRef.current?.clearTopicPopup(activeTopicId);
     const onFocus = () => {
-      if (document.visibilityState === "visible") {
-        dispatcherRef.current?.clearTopicPopup(activeTopicId);
-      }
+      if (document.visibilityState === "visible") dispatcherRef.current?.clearTopicPopup(activeTopicId);
     };
     window.addEventListener("focus", onFocus);
     document.addEventListener("visibilitychange", onFocus);
@@ -154,181 +85,231 @@ export function useGlobalEventStream({
     };
   }, [activeTopicId, viewingActiveChat]);
 
-  useEffect(() => {
-    let sawDisconnectBeforeFirstReady = false;
-    const syncAfterReconnect = () => {
-      void refreshUIStyle();
-      void refreshAgents();
-      void refreshProjects();
-      void refreshTopics();
-      void refreshWorks();
-      deleteCachedByPrefix(VIEW_CACHE_KEYS.commonsRowsPrefix);
-      void refreshCommonsCount(true);
-      void refreshSchedules();
-      void refreshInbox();
-      void refreshCompanion();
-      setCommonsRevision((n) => n + 1);
-    };
-    return subscribeGlobalEvents({
-      onReady: () => {
-        if (sawDisconnectBeforeFirstReady) {
-          sawDisconnectBeforeFirstReady = false;
-          syncAfterReconnect();
-        }
-      },
-      onDisconnect: () => {
-        sawDisconnectBeforeFirstReady = true;
-      },
-      onReconnect: () => {
+  return dispatcherRef;
+}
+
+function handleTopicUpdatedEvent(
+  updated: Parameters<NonNullable<Parameters<typeof subscribeGlobalEvents>[0]["onTopicUpdated"]>>[0],
+  ctx: {
+    workspace: ReturnType<typeof useWorkspaceData>;
+    prefs: ReturnType<typeof useAppPreferences>;
+    worktrees: ReturnType<typeof useTopicWorktrees>;
+    dispatcherRef: React.RefObject<NotificationDispatcher | null>;
+    getCurrentFocusContext: () => FocusContext;
+  },
+) {
+  const { workspace, prefs, worktrees, dispatcherRef, getCurrentFocusContext } = ctx;
+  if (workspace.initialTopicsSeededRef.current) {
+    const prev = workspace.knownTopicsRef.current.get(updated.id);
+    const stopUntil = workspace.suppressedStopUntilRef.current.get(updated.id) ?? 0;
+    const suppressedStop = stopUntil > Date.now();
+    if (!suppressedStop && stopUntil > 0) workspace.suppressedStopUntilRef.current.delete(updated.id);
+    const alert = detectTopicAlert(prev, updated, {
+      suppressedStop,
+      lastPingNote: workspace.lastPingNoteByTopicRef.current.get(updated.id),
+    });
+    const trimmedPingNote = (updated.needsReplyNote ?? "").trim();
+    if (trimmedPingNote) workspace.lastPingNoteByTopicRef.current.set(updated.id, trimmedPingNote);
+    else workspace.lastPingNoteByTopicRef.current.delete(updated.id);
+    if (alert) {
+      dispatcherRef.current?.dispatch(alert, prefs.notificationPrefsRef.current, getCurrentFocusContext());
+    }
+  }
+  workspace.knownTopicsRef.current.set(updated.id, updated);
+
+  if (updated.archived) {
+    workspace.setTopics((prev) => prev.filter((t) => t.id !== updated.id));
+    workspace.setArchivedTopics((prev) => {
+      const exists = prev.some((t) => t.id === updated.id);
+      return exists ? prev.map((t) => (t.id === updated.id ? updated : t)) : [updated, ...prev];
+    });
+    workspace.setExternalTopic((prev) => (prev?.id === updated.id ? updated : prev));
+  } else {
+    workspace.setArchivedTopics((prev) => prev.filter((t) => t.id !== updated.id));
+    workspace.setTopics((prev) => upsertActiveTopic(prev, updated));
+    workspace.setExternalTopic((prev) => (prev?.id === updated.id ? null : prev));
+  }
+  if (worktrees.worktreeTopicRef.current) {
+    worktrees.scheduleWorktreeRefresh(worktrees.worktreeTopicRef.current);
+  }
+}
+
+function buildGlobalEventHandlers(params: {
+  workspace: ReturnType<typeof useWorkspaceData>;
+  prefs: ReturnType<typeof useAppPreferences>;
+  extras: ReturnType<typeof useCompanionAndExtras>;
+  worktrees: ReturnType<typeof useTopicWorktrees>;
+  dispatcherRef: React.RefObject<NotificationDispatcher | null>;
+  onCommonsChangedRef: React.RefObject<() => void>;
+  setActiveTopicId: React.Dispatch<React.SetStateAction<string | null>>;
+  getCurrentFocusContext: () => FocusContext;
+}) {
+  const { workspace, prefs, extras, worktrees, dispatcherRef, onCommonsChangedRef, setActiveTopicId, getCurrentFocusContext } = params;
+  let sawDisconnectBeforeFirstReady = false;
+  const syncAfterReconnect = () => {
+    void prefs.refreshUIStyle();
+    void workspace.refreshAgents();
+    void workspace.refreshProjects();
+    void workspace.refreshTopics();
+    void workspace.refreshWorks();
+    deleteCachedByPrefix(VIEW_CACHE_KEYS.commonsRowsPrefix);
+    void extras.refreshCommonsCount(true);
+    void workspace.refreshSchedules();
+    void workspace.refreshInbox();
+    void extras.refreshCompanion();
+    extras.setCommonsRevision((n) => n + 1);
+  };
+  return {
+    onReady: () => {
+      if (sawDisconnectBeforeFirstReady) {
         sawDisconnectBeforeFirstReady = false;
         syncAfterReconnect();
-      },
-      onUIStyleChanged: (snap) => {
-        applyUIStyleSnapshot(snap);
-        if (!snap.agents) void refreshAgents();
-        if (!snap.presets?.length) void refreshUIStyle();
-      },
-      onCompanionUpdated: (snap) => setCompanion(snap),
-      onFriendsUpdated: (snap) => setFriendsSnapshot(snap),
-      onGroupsChanged: applyGroups,
-      onProjectsChanged: ({ projects: nextProjects, deletedProjectId }) => {
-        if (Array.isArray(nextProjects)) setProjects(nextProjects);
-        else void refreshProjects();
-        if (deletedProjectId) void refreshTopics();
-      },
-      onAgentsChanged: ({ agents: nextAgents }) => {
-        if (nextAgents) setAgents(nextAgents);
-        else void refreshAgents();
-      },
-      onPluginsUpdated: ({ presets }) => {
-        if (presets && presets.length > 0) setCatPresets(presets);
-        else void refreshUIStyle();
-        setHarnessesRefreshTick((n) => n + 1);
-        void refreshAgents();
-      },
-      onTopicUpdated: (updated) => {
-        if (initialTopicsSeededRef.current) {
-          const prev = knownTopicsRef.current.get(updated.id);
-          const stopUntil = suppressedStopUntilRef.current.get(updated.id) ?? 0;
-          const suppressedStop = stopUntil > Date.now();
-          if (!suppressedStop && stopUntil > 0) {
-            suppressedStopUntilRef.current.delete(updated.id);
-          }
-          const alert = detectTopicAlert(prev, updated, {
-            suppressedStop,
-            lastPingNote: lastPingNoteByTopicRef.current.get(updated.id),
-          });
-          const trimmedPingNote = (updated.needsReplyNote ?? "").trim();
-          if (trimmedPingNote) {
-            lastPingNoteByTopicRef.current.set(updated.id, trimmedPingNote);
-          } else {
-            lastPingNoteByTopicRef.current.delete(updated.id);
-          }
-          if (alert) {
-            dispatcherRef.current?.dispatch(
-              alert,
-              notificationPrefsRef.current,
-              getCurrentFocusContext(),
-            );
-          }
-        }
-        knownTopicsRef.current.set(updated.id, updated);
+      }
+    },
+    onDisconnect: () => { sawDisconnectBeforeFirstReady = true; },
+    onReconnect: () => {
+      sawDisconnectBeforeFirstReady = false;
+      syncAfterReconnect();
+    },
+    onUIStyleChanged: (snap: Parameters<typeof prefs.applyUIStyleSnapshot>[0]) => {
+      prefs.applyUIStyleSnapshot(snap);
+      if (!snap.agents) void workspace.refreshAgents();
+      if (!snap.presets?.length) void prefs.refreshUIStyle();
+    },
+    onCompanionUpdated: extras.setCompanion,
+    onFriendsUpdated: extras.setFriendsSnapshot,
+    onGroupsChanged: workspace.applyGroups,
+    onProjectsChanged: ({ projects: nextProjects, deletedProjectId }: { projects?: Parameters<typeof workspace.setProjects>[0]; deletedProjectId?: string }) => {
+      if (Array.isArray(nextProjects)) workspace.setProjects(nextProjects);
+      else void workspace.refreshProjects();
+      if (deletedProjectId) void workspace.refreshTopics();
+    },
+    onAgentsChanged: ({ agents: nextAgents }: { agents?: Parameters<typeof workspace.setAgents>[0] }) => {
+      if (nextAgents) workspace.setAgents(nextAgents);
+      else void workspace.refreshAgents();
+    },
+    onPluginsUpdated: ({ presets }: { presets?: Parameters<typeof prefs.setCatPresets>[0] }) => {
+      if (presets && presets.length > 0) prefs.setCatPresets(presets);
+      else void prefs.refreshUIStyle();
+      extras.setHarnessesRefreshTick((n) => n + 1);
+      void workspace.refreshAgents();
+    },
+    onTopicUpdated: (updated: Parameters<typeof handleTopicUpdatedEvent>[0]) =>
+      handleTopicUpdatedEvent(updated, { workspace, prefs, worktrees, dispatcherRef, getCurrentFocusContext }),
+    onTopicsReordered: ({ topics: reordered }: { topics?: Parameters<typeof workspace.setTopics>[0] }) => {
+      if (!Array.isArray(reordered)) return;
+      for (const t of reordered) workspace.knownTopicsRef.current.set(t.id, t);
+      workspace.setTopics(reordered);
+    },
+    onTopicDeleted: ({ topicId }: { topicId: string }) => {
+      workspace.knownTopicsRef.current.delete(topicId);
+      workspace.lastPingNoteByTopicRef.current.delete(topicId);
+      workspace.suppressedStopUntilRef.current.delete(topicId);
+      deleteTopicScrollSnapshot(topicId);
+      deleteTopicDraft(topicId);
+      workspace.setTopics((prev) => {
+        const next = prev.filter((t) => t.id !== topicId);
+        setActiveTopicId((curr) => (curr === topicId ? next[0]?.id ?? null : curr));
+        return next;
+      });
+      workspace.setArchivedTopics((prev) => prev.filter((t) => t.id !== topicId));
+      workspace.setExternalTopic((prev) => (prev?.id === topicId ? null : prev));
+    },
+    onWorkPublished: (work: Parameters<typeof workspace.upsertWork>[0]) => {
+      workspace.upsertWork(work);
+      if (workspace.initialTopicsSeededRef.current) {
+        const topicTitle = work.topicId ? workspace.knownTopicsRef.current.get(work.topicId)?.title : undefined;
+        const alert = detectWorkAlert(work, topicTitle);
+        dispatcherRef.current?.dispatch(alert, prefs.notificationPrefsRef.current, getCurrentFocusContext());
+      }
+    },
+    onWorkUpdated: workspace.upsertWork,
+    onWorkDeleted: ({ id }: { id: string }) => workspace.removeWork(id),
+    onCommonsChanged: () => onCommonsChangedRef.current(),
+    onSchedulesChanged: () => {
+      workspace.setSchedulesRevision((n) => n + 1);
+      void workspace.refreshSchedules();
+    },
+    onApprovalUpdated: workspace.upsertApproval,
+  };
+}
 
-        if (updated.archived) {
-          setTopics((prev) => prev.filter((t) => t.id !== updated.id));
-          setArchivedTopics((prev) => {
-            const exists = prev.some((t) => t.id === updated.id);
-            if (!exists) return [updated, ...prev];
-            return prev.map((t) => (t.id === updated.id ? updated : t));
-          });
-          setExternalTopic((prev) => (prev?.id === updated.id ? updated : prev));
-        } else {
-          setArchivedTopics((prev) => prev.filter((t) => t.id !== updated.id));
-          setTopics((prev) => upsertActiveTopic(prev, updated));
-          setExternalTopic((prev) => (prev?.id === updated.id ? null : prev));
-        }
-        if (worktreeTopicRef.current) {
-          scheduleWorktreeRefresh(worktreeTopicRef.current);
-        }
-      },
-      onTopicsReordered: ({ topics: reordered }) => {
-        if (!Array.isArray(reordered)) return;
-        for (const t of reordered) {
-          knownTopicsRef.current.set(t.id, t);
-        }
-        setTopics(reordered);
-      },
-      onTopicDeleted: ({ topicId }) => {
-        knownTopicsRef.current.delete(topicId);
-        lastPingNoteByTopicRef.current.delete(topicId);
-        suppressedStopUntilRef.current.delete(topicId);
-        deleteTopicScrollSnapshot(topicId);
-        deleteTopicDraft(topicId);
-        setTopics((prev) => {
-          const next = prev.filter((t) => t.id !== topicId);
-          setActiveTopicId((curr) => (curr === topicId ? next[0]?.id ?? null : curr));
-          return next;
-        });
-        setArchivedTopics((prev) => prev.filter((t) => t.id !== topicId));
-        setExternalTopic((prev) => (prev?.id === topicId ? null : prev));
-      },
-      onWorkPublished: (work) => {
-        upsertWork(work);
-        if (initialTopicsSeededRef.current) {
-          const topicTitle = work.topicId
-            ? knownTopicsRef.current.get(work.topicId)?.title
-            : undefined;
-          const alert = detectWorkAlert(work, topicTitle);
-          dispatcherRef.current?.dispatch(
-            alert,
-            notificationPrefsRef.current,
-            getCurrentFocusContext(),
-          );
-        }
-      },
-      onWorkUpdated: (work) => upsertWork(work),
-      onWorkDeleted: ({ id }) => removeWork(id),
-      onCommonsChanged: () => onCommonsChangedRef.current(),
-      onSchedulesChanged: () => {
-        setSchedulesRevision((n) => n + 1);
-        void refreshSchedules();
-      },
-      onApprovalUpdated: (a) => upsertApproval(a),
-    });
+export function useGlobalEventStream({
+  activeTopicId,
+  viewingActiveChat,
+  openTopicById,
+  openWorkLibrary,
+  setSceneExpanded,
+  setActiveTopicId,
+  getCurrentFocusContext,
+  workspace,
+  prefs,
+  extras,
+  worktrees,
+  onCommonsChanged,
+}: UseGlobalEventStreamOptions) {
+  const onCommonsChangedRef = useRef(onCommonsChanged);
+  onCommonsChangedRef.current = onCommonsChanged;
+
+  const dispatcherRef = useNotificationDispatcherLifecycle({
+    activeTopicId,
+    viewingActiveChat,
+    openTopicById,
+    openWorkLibrary,
+    setSceneExpanded,
+  });
+
+  useEffect(() => {
+    void prefs.refreshUIStyle();
+    void workspace.refreshAgents();
+    void workspace.refreshProjects();
+    void workspace.refreshTopics();
+    void workspace.refreshWorks();
+    void extras.refreshCommonsCount();
+    void workspace.refreshSchedules();
+    void workspace.refreshInbox();
+    void extras.refreshCompanion();
   }, [
-    applyUIStyleSnapshot,
-    applyGroups,
-    refreshUIStyle,
-    refreshAgents,
-    refreshProjects,
-    refreshTopics,
-    refreshWorks,
-    refreshCommonsCount,
-    refreshSchedules,
-    refreshInbox,
-    refreshCompanion,
-    upsertWork,
-    removeWork,
-    upsertApproval,
-    scheduleWorktreeRefresh,
+    prefs.refreshUIStyle,
+    workspace.refreshAgents,
+    workspace.refreshProjects,
+    workspace.refreshTopics,
+    workspace.refreshWorks,
+    extras.refreshCommonsCount,
+    workspace.refreshSchedules,
+    workspace.refreshInbox,
+    extras.refreshCompanion,
+  ]);
+
+  const latestRef = useRef({ workspace, prefs, extras, worktrees, setActiveTopicId, getCurrentFocusContext });
+  latestRef.current = { workspace, prefs, extras, worktrees, setActiveTopicId, getCurrentFocusContext };
+
+  useEffect(() => {
+    const cur = latestRef.current;
+    return subscribeGlobalEvents(
+      buildGlobalEventHandlers({
+        ...cur,
+        dispatcherRef,
+        onCommonsChangedRef,
+      }),
+    );
+  }, [
+    prefs.applyUIStyleSnapshot,
+    workspace.applyGroups,
+    prefs.refreshUIStyle,
+    workspace.refreshAgents,
+    workspace.refreshProjects,
+    workspace.refreshTopics,
+    workspace.refreshWorks,
+    extras.refreshCommonsCount,
+    workspace.refreshSchedules,
+    workspace.refreshInbox,
+    extras.refreshCompanion,
+    workspace.upsertWork,
+    workspace.removeWork,
+    workspace.upsertApproval,
+    worktrees.scheduleWorktreeRefresh,
     getCurrentFocusContext,
-    notificationPrefsRef,
-    knownTopicsRef,
-    initialTopicsSeededRef,
-    suppressedStopUntilRef,
-    lastPingNoteByTopicRef,
-    worktreeTopicRef,
-    setAgents,
-    setProjects,
-    setCatPresets,
-    setCompanion,
-    setFriendsSnapshot,
-    setTopics,
-    setArchivedTopics,
-    setExternalTopic,
-    setActiveTopicId,
-    setHarnessesRefreshTick,
-    setCommonsRevision,
-    setSchedulesRevision,
+    dispatcherRef,
   ]);
 }

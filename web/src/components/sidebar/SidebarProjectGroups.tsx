@@ -29,6 +29,225 @@ interface ManualGroupRenderer {
   ) => ReactNode;
 }
 
+function createProjectGroupPointerDown(
+  groupId: string,
+  projDragIdx: number,
+  draggableProjectIds: string[],
+  rowCtx: SidebarRowContext,
+  onReorderProjectOrder: (updater: (prev: string[]) => string[]) => void,
+) {
+  return (e: React.PointerEvent<HTMLElement>) =>
+    rowCtx.startZonePointerDrag(e, {
+      kind: "project",
+      zoneId: "projects",
+      key: groupId,
+      fromIndex: projDragIdx,
+      totalInZone: draggableProjectIds.length,
+      onCommit: (slot) => {
+        const reordered = movePinnedUnit(draggableProjectIds, projDragIdx, slot);
+        if (!reordered) return;
+        onReorderProjectOrder((prev) => {
+          const next = mergeReorderedProjectOrder(prev, reordered);
+          writeSidebarProjectOrder(next);
+          return next;
+        });
+      },
+    });
+}
+
+function SidebarProjectGroupRow({
+  group,
+  isUnassigned,
+  projDragIdx,
+  draggableProjectIds,
+  archivedOnly,
+  onToggleProjectCollapsed,
+  onReorderProjectOrder,
+  onNewTopicWithProject,
+  manual,
+  rowCtx,
+}: {
+  group: SidebarProjectGroup;
+  isUnassigned: boolean;
+  projDragIdx: number;
+  draggableProjectIds: string[];
+  archivedOnly: boolean;
+  onToggleProjectCollapsed: (projectId: string) => void;
+  onReorderProjectOrder: (updater: (prev: string[]) => string[]) => void;
+  onNewTopicWithProject?: (projectId: string | null) => void;
+  manual: ManualGroupRenderer;
+  rowCtx: SidebarRowContext;
+}) {
+  const { L } = useI18n();
+  const projDraggable = projDragIdx >= 0;
+  const projHasActiveCollapsed =
+    group.collapsed && rowCtx.isTopicSelectionAllowed && group.hasActiveTopic;
+
+  return (
+    <div
+      className={`sb-proj-group-row${projHasActiveCollapsed ? " has-active-collapsed" : ""}`}
+      onPointerDown={
+        projDraggable
+          ? createProjectGroupPointerDown(
+              group.id,
+              projDragIdx,
+              draggableProjectIds,
+              rowCtx,
+              onReorderProjectOrder,
+            )
+          : undefined
+      }
+      onClick={() => {
+        if (rowCtx.suppressClickRef.current) {
+          rowCtx.suppressClickRef.current = false;
+          return;
+        }
+        onToggleProjectCollapsed(group.id);
+      }}
+    >
+      <button
+        type="button"
+        className={`sb-tree-twisty${group.collapsed ? "" : " is-open"}`}
+        aria-label={group.collapsed ? L("展开项目", "Expand project") : L("折叠项目", "Collapse project")}
+        onClick={(e) => {
+          e.stopPropagation();
+          onToggleProjectCollapsed(group.id);
+        }}
+      >
+        <ChevronRight size={11} />
+      </button>
+      {isUnassigned ? (
+        <Inbox size={13} className="sb-proj-group-ico" />
+      ) : (
+        <Folder size={13} className="sb-proj-group-ico" />
+      )}
+      <span className="sb-proj-group-name" title={group.name}>
+        {group.name}
+      </span>
+      <span className="sb-proj-group-meta">
+        {group.collapsed && group.hasUrgent ? (
+          <span className="dot" style={{ background: "var(--amber)" }} />
+        ) : group.collapsed && group.hasWorking ? (
+          <WorkingIndicator size={11} title={L("包含干活中话题", "Contains working topics")} />
+        ) : null}
+        <span>{group.count}</span>
+      </span>
+      {!archivedOnly && onNewTopicWithProject && (
+        <div className="topic-row-actions" onClick={(e) => e.stopPropagation()}>
+          <button
+            type="button"
+            className="icon-btn sb-row-act"
+            title={
+              isUnassigned
+                ? L("新建无项目话题", "New topic without project")
+                : L(`在「${group.name}」下新建话题`, `New topic under "${group.name}"`)
+            }
+            aria-label={L("在此项目下新建话题", "New topic in this project")}
+            onClick={() => onNewTopicWithProject(isUnassigned ? null : group.id)}
+          >
+            <Plus size={12} />
+          </button>
+        </div>
+      )}
+      {group.project && manual.actions(group.project)}
+    </div>
+  );
+}
+
+function SidebarProjectGroupItem({
+  group,
+  draggableProjectIds,
+  canDragProjectsNow,
+  archivedOnly,
+  filterActive,
+  collapsedProjectIds,
+  onToggleProjectCollapsed,
+  onReorderProjectOrder,
+  onNewTopicWithProject,
+  manual,
+  rowCtx,
+}: {
+  group: SidebarProjectGroup;
+  draggableProjectIds: string[];
+  canDragProjectsNow: boolean;
+  archivedOnly: boolean;
+  filterActive: boolean;
+  collapsedProjectIds: Record<string, boolean>;
+  onToggleProjectCollapsed: (projectId: string) => void;
+  onReorderProjectOrder: (updater: (prev: string[]) => string[]) => void;
+  onNewTopicWithProject?: (projectId: string | null) => void;
+  manual: ManualGroupRenderer;
+  rowCtx: SidebarRowContext;
+}) {
+  const isUnassigned = group.id === NO_PROJECT_GROUP_ID;
+  const projDragIdx =
+    canDragProjectsNow && !isUnassigned ? draggableProjectIds.indexOf(group.id) : -1;
+  const projDraggable = projDragIdx >= 0;
+  const dragCur = rowCtx.dragStateRef.current;
+  const inProjZone = projDraggable && rowCtx.draggingZone === "projects" && dragCur !== null;
+  const isProjDragging = inProjZone && rowCtx.draggingKey === group.id;
+  const showProjDropBefore =
+    inProjZone &&
+    rowCtx.dropSlot !== null &&
+    rowCtx.dropSlot <= dragCur.groupEnd &&
+    rowCtx.dropSlot === projDragIdx;
+  const showProjDropAfter =
+    inProjZone &&
+    rowCtx.dropSlot !== null &&
+    rowCtx.dropSlot === dragCur.groupEnd + 1 &&
+    projDragIdx === dragCur.groupEnd;
+
+  return (
+    <div
+      data-drag-zone={projDraggable ? "projects" : undefined}
+      className={`sb-proj-group${isProjDragging ? " is-dragging" : ""}${showProjDropBefore ? " is-drop-before" : ""}${showProjDropAfter ? " is-drop-after" : ""}`}
+    >
+      <SidebarProjectGroupRow
+        group={group}
+        isUnassigned={isUnassigned}
+        projDragIdx={projDragIdx}
+        draggableProjectIds={draggableProjectIds}
+        archivedOnly={archivedOnly}
+        onToggleProjectCollapsed={onToggleProjectCollapsed}
+        onReorderProjectOrder={onReorderProjectOrder}
+        onNewTopicWithProject={onNewTopicWithProject}
+        manual={manual}
+        rowCtx={rowCtx}
+      />
+      {group.project && manual.progress(group.project)}
+      {!group.collapsed && (
+        <div className="sb-proj-group-body">
+          {group.sections.map(({ name, topics }) => {
+            const key = group.id + "::" + name;
+            return manual.section(
+              group.project!,
+              name,
+              topics,
+              !!collapsedProjectIds[key],
+              () => onToggleProjectCollapsed(key),
+              topics.map((t) => (
+                <SidebarTopicRow
+                  key={t.id}
+                  topic={t}
+                  urgentStyle={filterActive}
+                  ctx={rowCtx}
+                />
+              )),
+            );
+          })}
+          <SidebarUnitsList
+            units={group.tree.units}
+            hasTreeBranches={group.tree.hasTreeBranches}
+            groupId={group.id}
+            showMultiProjectHint
+            ctx={rowCtx}
+          />
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function SidebarProjectGroups({
   projectGroups,
   draggableProjectIds,
@@ -54,148 +273,24 @@ export function SidebarProjectGroups({
   manual: ManualGroupRenderer;
   rowCtx: SidebarRowContext;
 }) {
-  const { L } = useI18n();
-
   return (
     <div className="sb-proj-list">
-      {projectGroups.map((group) => {
-        const isUnassigned = group.id === NO_PROJECT_GROUP_ID;
-        const projDragIdx =
-          canDragProjectsNow && !isUnassigned ? draggableProjectIds.indexOf(group.id) : -1;
-        const projDraggable = projDragIdx >= 0;
-        const dragCur = rowCtx.dragStateRef.current;
-        const inProjZone = projDraggable && rowCtx.draggingZone === "projects" && dragCur !== null;
-        const isProjDragging = inProjZone && rowCtx.draggingKey === group.id;
-        const showProjDropBefore =
-          inProjZone &&
-          rowCtx.dropSlot !== null &&
-          rowCtx.dropSlot <= dragCur.groupEnd &&
-          rowCtx.dropSlot === projDragIdx;
-        const showProjDropAfter =
-          inProjZone &&
-          rowCtx.dropSlot !== null &&
-          rowCtx.dropSlot === dragCur.groupEnd + 1 &&
-          projDragIdx === dragCur.groupEnd;
-
-        const projHasActiveCollapsed =
-          group.collapsed && rowCtx.isTopicSelectionAllowed && group.hasActiveTopic;
-
-        return (
-          <div
-            key={group.id}
-            data-drag-zone={projDraggable ? "projects" : undefined}
-            className={`sb-proj-group${isProjDragging ? " is-dragging" : ""}${showProjDropBefore ? " is-drop-before" : ""}${showProjDropAfter ? " is-drop-after" : ""}`}
-          >
-            <div
-              className={`sb-proj-group-row${projHasActiveCollapsed ? " has-active-collapsed" : ""}`}
-              onPointerDown={
-                projDraggable
-                  ? (e) =>
-                      rowCtx.startZonePointerDrag(e, {
-                        kind: "project",
-                        zoneId: "projects",
-                        key: group.id,
-                        fromIndex: projDragIdx,
-                        totalInZone: draggableProjectIds.length,
-                        onCommit: (slot) => {
-                          const reordered = movePinnedUnit(draggableProjectIds, projDragIdx, slot);
-                          if (!reordered) return;
-                          onReorderProjectOrder((prev) => {
-                            const next = mergeReorderedProjectOrder(prev, reordered);
-                            writeSidebarProjectOrder(next);
-                            return next;
-                          });
-                        },
-                      })
-                  : undefined
-              }
-              onClick={() => {
-                if (rowCtx.suppressClickRef.current) {
-                  rowCtx.suppressClickRef.current = false;
-                  return;
-                }
-                onToggleProjectCollapsed(group.id);
-              }}
-            >
-              <button
-                type="button"
-                className={`sb-tree-twisty${group.collapsed ? "" : " is-open"}`}
-                aria-label={group.collapsed ? L("展开项目", "Expand project") : L("折叠项目", "Collapse project")}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onToggleProjectCollapsed(group.id);
-                }}
-              >
-                <ChevronRight size={11} />
-              </button>
-              {isUnassigned ? (
-                <Inbox size={13} className="sb-proj-group-ico" />
-              ) : (
-                <Folder size={13} className="sb-proj-group-ico" />
-              )}
-              <span className="sb-proj-group-name" title={group.name}>
-                {group.name}
-              </span>
-              <span className="sb-proj-group-meta">
-                {group.collapsed && group.hasUrgent ? (
-                  <span className="dot" style={{ background: "var(--amber)" }} />
-                ) : group.collapsed && group.hasWorking ? (
-                  <WorkingIndicator size={11} title={L("包含干活中话题", "Contains working topics")} />
-                ) : null}
-                <span>{group.count}</span>
-              </span>
-              {!archivedOnly && onNewTopicWithProject && (
-                <div className="topic-row-actions" onClick={(e) => e.stopPropagation()}>
-                  <button
-                    type="button"
-                    className="icon-btn sb-row-act"
-                    title={
-                      isUnassigned
-                        ? L("新建无项目话题", "New topic without project")
-                        : L(`在「${group.name}」下新建话题`, `New topic under "${group.name}"`)
-                    }
-                    aria-label={L("在此项目下新建话题", "New topic in this project")}
-                    onClick={() => onNewTopicWithProject(isUnassigned ? null : group.id)}
-                  >
-                    <Plus size={12} />
-                  </button>
-                </div>
-              )}
-              {group.project && manual.actions(group.project)}
-            </div>
-            {group.project && manual.progress(group.project)}
-            {!group.collapsed && (
-              <div className="sb-proj-group-body">
-                {group.sections.map(({ name, topics }) => {
-                  const key = group.id + "::" + name;
-                  return manual.section(
-                    group.project!,
-                    name,
-                    topics,
-                    !!collapsedProjectIds[key],
-                    () => onToggleProjectCollapsed(key),
-                    topics.map((t) => (
-                      <SidebarTopicRow
-                        key={t.id}
-                        topic={t}
-                        urgentStyle={filterActive}
-                        ctx={rowCtx}
-                      />
-                    )),
-                  );
-                })}
-                <SidebarUnitsList
-                  units={group.tree.units}
-                  hasTreeBranches={group.tree.hasTreeBranches}
-                  groupId={group.id}
-                  showMultiProjectHint
-                  ctx={rowCtx}
-                />
-              </div>
-            )}
-          </div>
-        );
-      })}
+      {projectGroups.map((group) => (
+        <SidebarProjectGroupItem
+          key={group.id}
+          group={group}
+          draggableProjectIds={draggableProjectIds}
+          canDragProjectsNow={canDragProjectsNow}
+          archivedOnly={archivedOnly}
+          filterActive={filterActive}
+          collapsedProjectIds={collapsedProjectIds}
+          onToggleProjectCollapsed={onToggleProjectCollapsed}
+          onReorderProjectOrder={onReorderProjectOrder}
+          onNewTopicWithProject={onNewTopicWithProject}
+          manual={manual}
+          rowCtx={rowCtx}
+        />
+      ))}
     </div>
   );
 }

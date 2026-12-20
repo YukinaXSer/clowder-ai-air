@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { api, type MemoryCreateRequest, type MemoryDreamRun, type MemoryItem, type MemoryScope, type MemoryStatus } from "../../lib/api";
 import { errorText } from "../memoryViewUtils";
 
@@ -6,6 +6,84 @@ export interface UseMemoryDataArgs {
   debouncedQuery: string;
   scopeFilter: MemoryScope | "";
   view: "items" | "dreams";
+}
+
+function useMemoryMutations({
+  debouncedQuery,
+  scopeFilter,
+  view,
+  loadStatus,
+  loadItems,
+  loadDreams,
+  setItems,
+}: {
+  debouncedQuery: string;
+  scopeFilter: MemoryScope | "";
+  view: "items" | "dreams";
+  loadStatus: () => Promise<void>;
+  loadItems: (q: string, scope: MemoryScope | "") => Promise<void>;
+  loadDreams: () => Promise<void>;
+  setItems: Dispatch<SetStateAction<MemoryItem[]>>;
+}) {
+  const [runningDream, setRunningDream] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+
+  const reload = useCallback(async () => {
+    await Promise.all([loadDreams(), loadItems(debouncedQuery, scopeFilter)]);
+  }, [debouncedQuery, scopeFilter, loadDreams, loadItems]);
+
+  const refreshAll = useCallback(async () => {
+    if (refreshing) return;
+    setRefreshing(true);
+    try {
+      await Promise.all([
+        loadStatus(),
+        loadItems(debouncedQuery, scopeFilter),
+        view === "dreams" ? loadDreams() : Promise.resolve(),
+      ]);
+    } finally {
+      setRefreshing(false);
+    }
+  }, [refreshing, loadStatus, loadItems, loadDreams, debouncedQuery, scopeFilter, view]);
+
+  const createItem = useCallback(async (body: MemoryCreateRequest) => {
+    await api.createMemoryItem(body);
+    await loadItems(debouncedQuery, scopeFilter);
+  }, [loadItems, debouncedQuery, scopeFilter]);
+
+  const updateItem = useCallback(async (item: MemoryItem, body: MemoryCreateRequest) => {
+    await api.updateMemoryItem(item.id, { text: body.text, kind: body.kind });
+    let found = false;
+    setItems((prev) => {
+      found = prev.some((entry) => entry.id === item.id);
+      return prev.map((entry) => (
+        entry.id === item.id ? { ...entry, text: body.text, kind: body.kind } : entry
+      ));
+    });
+    if (!found) void loadItems(debouncedQuery, scopeFilter);
+  }, [loadItems, debouncedQuery, scopeFilter, setItems]);
+
+  const deleteItem = useCallback(async (item: MemoryItem) => {
+    await api.deleteMemoryItem(item.id);
+    setItems((prev) => prev.filter((entry) => entry.id !== item.id));
+  }, [setItems]);
+
+  const runDream = useCallback(async () => {
+    setRunningDream(true);
+    try {
+      await api.runMemoryDream();
+      await reload();
+    } finally {
+      setRunningDream(false);
+    }
+  }, [reload]);
+
+  const rollbackDream = useCallback(async (run: MemoryDreamRun) => {
+    await api.rollbackMemoryDream(run.id);
+    await reload();
+  }, [reload]);
+
+  return { runningDream, refreshing, refreshAll, createItem, updateItem, deleteItem, runDream, rollbackDream };
 }
 
 export function useMemoryData({ debouncedQuery, scopeFilter, view }: UseMemoryDataArgs) {
@@ -17,8 +95,6 @@ export function useMemoryData({ debouncedQuery, scopeFilter, view }: UseMemoryDa
   const [dreams, setDreams] = useState<MemoryDreamRun[]>([]);
   const [dreamsLoading, setDreamsLoading] = useState(false);
   const [dreamsErr, setDreamsErr] = useState<string | null>(null);
-  const [runningDream, setRunningDream] = useState(false);
-  const [refreshing, setRefreshing] = useState(false);
 
   const statusSeq = useRef(0);
   const itemsSeq = useRef(0);
@@ -70,82 +146,15 @@ export function useMemoryData({ debouncedQuery, scopeFilter, view }: UseMemoryDa
   useEffect(() => { void loadItems(debouncedQuery, scopeFilter); }, [debouncedQuery, scopeFilter, loadItems]);
   useEffect(() => { if (view === "dreams") void loadDreams(); }, [view, loadDreams]);
 
-  const reload = useCallback(async () => {
-    await Promise.all([loadDreams(), loadItems(debouncedQuery, scopeFilter)]);
-  }, [debouncedQuery, scopeFilter, loadDreams, loadItems]);
-
-  const refreshAll = useCallback(async () => {
-    if (refreshing) return;
-    setRefreshing(true);
-    try {
-      await Promise.all([
-        loadStatus(),
-        loadItems(debouncedQuery, scopeFilter),
-        view === "dreams" ? loadDreams() : Promise.resolve(),
-      ]);
-    } finally {
-      setRefreshing(false);
-    }
-  }, [refreshing, loadStatus, loadItems, loadDreams, debouncedQuery, scopeFilter, view]);
-
-  const createItem = useCallback(async (body: MemoryCreateRequest) => {
-    await api.createMemoryItem(body);
-    await loadItems(debouncedQuery, scopeFilter);
-  }, [loadItems, debouncedQuery, scopeFilter]);
-
-  const updateItem = useCallback(async (item: MemoryItem, body: MemoryCreateRequest) => {
-    await api.updateMemoryItem(item.id, { text: body.text, kind: body.kind });
-    let found = false;
-    setItems((prev) => {
-      found = prev.some((entry) => entry.id === item.id);
-      return prev.map((entry) => (
-        entry.id === item.id ? { ...entry, text: body.text, kind: body.kind } : entry
-      ));
-    });
-    if (!found) void loadItems(debouncedQuery, scopeFilter);
-  }, [loadItems, debouncedQuery, scopeFilter]);
-
-  const deleteItem = useCallback(async (item: MemoryItem) => {
-    await api.deleteMemoryItem(item.id);
-    setItems((prev) => prev.filter((entry) => entry.id !== item.id));
-  }, []);
-
-  const runDream = useCallback(async () => {
-    setRunningDream(true);
-    try {
-      await api.runMemoryDream();
-      await reload();
-    } finally {
-      setRunningDream(false);
-    }
-  }, [reload]);
-
-  const rollbackDream = useCallback(async (run: MemoryDreamRun) => {
-    await api.rollbackMemoryDream(run.id);
-    await reload();
-  }, [reload]);
+  const mutations = useMemoryMutations({
+    debouncedQuery, scopeFilter, view, loadStatus, loadItems, loadDreams, setItems,
+  });
 
   return {
-    status,
-    setStatus,
-    statusErr,
-    setStatusErr,
-    items,
-    itemsLoading,
-    itemsErr,
-    dreams,
-    dreamsLoading,
-    dreamsErr,
-    runningDream,
-    refreshing,
-    loadStatus,
-    loadItems,
-    loadDreams,
-    refreshAll,
-    createItem,
-    updateItem,
-    deleteItem,
-    runDream,
-    rollbackDream,
+    status, setStatus, statusErr, setStatusErr,
+    items, itemsLoading, itemsErr,
+    dreams, dreamsLoading, dreamsErr,
+    loadStatus, loadItems, loadDreams,
+    ...mutations,
   };
 }

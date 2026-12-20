@@ -36,9 +36,221 @@ interface UseComposerAttachmentsArgs {
   onClearNotice?: () => void;
 }
 
-export function useComposerAttachments({
-  draftKey,
+function enqueueSingleAttachment({
+  rawFile,
+  pastedText,
   topicId,
+  onDraftChange,
+  L,
+}: {
+  rawFile: File;
+  pastedText?: string;
+  topicId?: string;
+  onDraftChange: UseComposerAttachmentsArgs["onDraftChange"];
+  L: (zh: string, en: string) => string;
+}) {
+  const file = pastedText ? rawFile : normalizePastedFile(rawFile);
+  const localId = makeLocalId();
+  const isImage = file.type.startsWith("image/");
+  const isText = Boolean(pastedText) || file.type.startsWith("text/");
+  const lines = pastedText ? pastedText.split(/\r?\n/).length : undefined;
+
+  if (file.size > MAX_ATTACHMENT_BYTES) {
+    onDraftChange((prev) => ({
+      ...prev,
+      attachments: [
+        ...prev.attachments,
+        {
+          localId,
+          name: file.name || L("文件", "File"),
+          size: file.size,
+          mimeType: file.type || "application/octet-stream",
+          isImage,
+          isText,
+          lines,
+          status: "error",
+          error: L(
+            "超过 32 MB（本地文件请复制后粘贴或点回形针选取路径，无需上传）",
+            "Exceeds 32 MB (for local files, paste their path or use the paperclip button instead of uploading)",
+          ),
+          pastedText,
+        },
+      ],
+    }));
+    return;
+  }
+
+  const localPreviewUrl = isImage ? URL.createObjectURL(file) : undefined;
+  onDraftChange((prev) => ({
+    ...prev,
+    attachments: [
+      ...prev.attachments,
+      {
+        localId,
+        name: file.name || L("文件", "File"),
+        size: file.size,
+        mimeType: file.type || "application/octet-stream",
+        isImage,
+        isText,
+        lines,
+        status: "uploading",
+        previewUrl: localPreviewUrl,
+        pastedText,
+      },
+    ],
+  }));
+
+  void api
+    .uploadAttachment(file, topicId)
+    .then((serverAtt) => {
+      onDraftChange((prev) => ({
+        ...prev,
+        attachments: prev.attachments.map((item) => {
+          if (item.localId !== localId) return item;
+          if (localPreviewUrl) URL.revokeObjectURL(localPreviewUrl);
+          return {
+            ...item,
+            name: serverAtt.name,
+            size: serverAtt.size,
+            mimeType: serverAtt.mimeType,
+            isImage: Boolean(serverAtt.isImage),
+            isText: Boolean(serverAtt.isText),
+            lines: serverAtt.lines || item.lines,
+            status: "ready",
+            previewUrl: serverAtt.isImage ? serverAtt.url : undefined,
+            server: serverAtt,
+          };
+        }),
+      }));
+    })
+    .catch((e) => {
+      const msg = e instanceof Error ? e.message : String(e);
+      onDraftChange((prev) => ({
+        ...prev,
+        attachments: prev.attachments.map((item) =>
+          item.localId === localId ? { ...item, status: "error", error: msg } : item,
+        ),
+      }));
+    });
+}
+
+function collectClipboardFiles(dt: DataTransfer): { files: File[]; hasFileItems: boolean } {
+  const files: File[] = [];
+  if (dt.files && dt.files.length > 0) {
+    for (let i = 0; i < dt.files.length; i++) {
+      const f = dt.files[i];
+      if (f) files.push(f);
+    }
+  } else if (dt.items && dt.items.length > 0) {
+    for (let i = 0; i < dt.items.length; i++) {
+      if (dt.items[i].kind === "file") {
+        const f = dt.items[i].getAsFile();
+        if (f) files.push(f);
+      }
+    }
+  }
+  const hasFileItems =
+    files.length > 0 ||
+    Array.from(dt.items ?? []).some((item) => item.kind === "file") ||
+    Array.from(dt.types ?? []).includes("Files");
+  return { files, hasFileItems };
+}
+
+function handlePlainClipboardText({
+  e,
+  plain,
+  editorRef,
+  pasteCounterRef,
+  onDraftChange,
+  enqueueFiles,
+  insertLocalPathsAtRange,
+  insertInlineTokensAtRange,
+}: {
+  e: React.ClipboardEvent<HTMLDivElement>;
+  plain: string;
+  editorRef: RefObject<RichComposerHandle | null>;
+  pasteCounterRef: MutableRefObject<number>;
+  onDraftChange: UseComposerAttachmentsArgs["onDraftChange"];
+  enqueueFiles: (files: File[], pastedTextMap?: Map<File, string>) => void;
+  insertLocalPathsAtRange: (
+    items: readonly (string | LocalPathInsertInput)[],
+    explicitRange?: { start: number; end: number },
+  ) => void;
+  insertInlineTokensAtRange: (
+    tokens: readonly string[],
+    explicitRange?: { start: number; end: number },
+  ) => void;
+}): boolean {
+  const pastedMessage = resolvePastedUserMessage(plain);
+  if (pastedMessage) {
+    e.preventDefault();
+    const savedSel = editorRef.current?.getSelection();
+    if (pastedMessage.content) {
+      if (editorRef.current) {
+        editorRef.current.insertTextAtSelection(pastedMessage.content, savedSel);
+      } else {
+        onDraftChange((prev) => ({
+          ...prev,
+          text: prev.text ? `${prev.text}${pastedMessage.content}` : pastedMessage.content,
+        }));
+      }
+    }
+    void fetchAttachmentsAsFiles(pastedMessage.attachments, api.fetchAttachment).then(
+      ({ files, fallbackPaths }) => {
+        if (files.length > 0) enqueueFiles(files);
+        if (fallbackPaths.length > 0) insertLocalPathsAtRange(fallbackPaths);
+      },
+    );
+    return true;
+  }
+
+  const pastedTopicLinks = extractPastedTopicLinks(plain);
+  if (pastedTopicLinks && pastedTopicLinks.length > 0) {
+    e.preventDefault();
+    insertInlineTokensAtRange(pastedTopicLinks, editorRef.current?.getSelection());
+    return true;
+  }
+
+  const pastedLoopLinks = extractPastedLoopLinks(plain);
+  if (pastedLoopLinks && pastedLoopLinks.length > 0) {
+    e.preventDefault();
+    insertInlineTokensAtRange(pastedLoopLinks, editorRef.current?.getSelection());
+    return true;
+  }
+
+  const lineCount = plain.split(/\r?\n/).length;
+  if (lineCount >= LONG_PASTE_LINE_THRESHOLD || plain.length >= LONG_PASTE_CHAR_THRESHOLD) {
+    e.preventDefault();
+    pasteCounterRef.current += 1;
+    const f = new File([plain], `pasted-${pasteCounterRef.current}.txt`, { type: "text/plain" });
+    enqueueFiles([f], new Map<File, string>([[f, plain]]));
+    return true;
+  }
+  return false;
+}
+
+function resolveComposerInsertRange(
+  cur: string,
+  editor: RichComposerHandle | null,
+  isFocused: boolean,
+  explicitRange?: { start: number; end: number },
+): { start: number; end: number } {
+  if (explicitRange) {
+    const start = Math.max(0, Math.min(explicitRange.start, cur.length));
+    return { start, end: Math.max(start, Math.min(explicitRange.end, cur.length)) };
+  }
+  if (editor) {
+    const liveSel = editor.getSelection();
+    if (isFocused || liveSel.start > 0 || liveSel.end > 0 || cur.length === 0) {
+      const start = Math.max(0, Math.min(liveSel.start, cur.length));
+      return { start, end: Math.max(start, Math.min(liveSel.end, cur.length)) };
+    }
+  }
+  return { start: cur.length, end: cur.length };
+}
+
+function useComposerTextInserters({
+  draftKey,
   draftRef,
   isFocusedRef,
   editorRef,
@@ -46,128 +258,18 @@ export function useComposerAttachments({
   onDraftChange,
   onSetSendError,
   onClearNotice,
-}: UseComposerAttachmentsArgs) {
-  const { L } = useI18n();
-  const pasteCounterRef = useRef(0);
+}: Pick<
+  UseComposerAttachmentsArgs,
+  | "draftKey"
+  | "draftRef"
+  | "isFocusedRef"
+  | "editorRef"
+  | "fileInputRef"
+  | "onDraftChange"
+  | "onSetSendError"
+  | "onClearNotice"
+>) {
   const pickingFilesRef = useRef(false);
-
-  const enqueueFiles = useCallback(
-    (rawFiles: File[], pastedTextMap?: Map<File, string>) => {
-      if (rawFiles.length === 0) return;
-      onSetSendError("");
-      onClearNotice?.();
-
-      const existingCount = draftRef.current.attachments.length;
-      const room = Math.max(0, MAX_ATTACHMENTS_PER_MSG - existingCount);
-      if (room === 0) {
-        onSetSendError(
-          L(
-            `单条消息最多附加 ${MAX_ATTACHMENTS_PER_MSG} 个文件`,
-            `Up to ${MAX_ATTACHMENTS_PER_MSG} files per message`,
-          ),
-        );
-        return;
-      }
-
-      const accepted = rawFiles.slice(0, room);
-      if (rawFiles.length > room) {
-        onSetSendError(
-          L(
-            `已截取前 ${room} 个文件（单条消息上限 ${MAX_ATTACHMENTS_PER_MSG} 个）`,
-            `Kept first ${room} files (limit ${MAX_ATTACHMENTS_PER_MSG} per message)`,
-          ),
-        );
-      }
-
-      for (const rawFile of accepted) {
-        const pastedText = pastedTextMap?.get(rawFile);
-        const file = pastedText ? rawFile : normalizePastedFile(rawFile);
-        const localId = makeLocalId();
-        const isImage = file.type.startsWith("image/");
-        const isText = Boolean(pastedText) || file.type.startsWith("text/");
-        const lines = pastedText ? pastedText.split(/\r?\n/).length : undefined;
-
-        if (file.size > MAX_ATTACHMENT_BYTES) {
-          onDraftChange((prev) => ({
-            ...prev,
-            attachments: [
-              ...prev.attachments,
-              {
-                localId,
-                name: file.name || L("文件", "File"),
-                size: file.size,
-                mimeType: file.type || "application/octet-stream",
-                isImage,
-                isText,
-                lines,
-                status: "error",
-                error: L(
-                  "超过 32 MB（本地文件请复制后粘贴或点回形针选取路径，无需上传）",
-                  "Exceeds 32 MB (for local files, paste their path or use the paperclip button instead of uploading)",
-                ),
-                pastedText,
-              },
-            ],
-          }));
-          continue;
-        }
-
-        const localPreviewUrl = isImage ? URL.createObjectURL(file) : undefined;
-        onDraftChange((prev) => ({
-          ...prev,
-          attachments: [
-            ...prev.attachments,
-            {
-              localId,
-              name: file.name || L("文件", "File"),
-              size: file.size,
-              mimeType: file.type || "application/octet-stream",
-              isImage,
-              isText,
-              lines,
-              status: "uploading",
-              previewUrl: localPreviewUrl,
-              pastedText,
-            },
-          ],
-        }));
-
-        void api
-          .uploadAttachment(file, topicId)
-          .then((serverAtt) => {
-            onDraftChange((prev) => ({
-              ...prev,
-              attachments: prev.attachments.map((item) => {
-                if (item.localId !== localId) return item;
-                if (localPreviewUrl) URL.revokeObjectURL(localPreviewUrl);
-                return {
-                  ...item,
-                  name: serverAtt.name,
-                  size: serverAtt.size,
-                  mimeType: serverAtt.mimeType,
-                  isImage: Boolean(serverAtt.isImage),
-                  isText: Boolean(serverAtt.isText),
-                  lines: serverAtt.lines || item.lines,
-                  status: "ready",
-                  previewUrl: serverAtt.isImage ? serverAtt.url : undefined,
-                  server: serverAtt,
-                };
-              }),
-            }));
-          })
-          .catch((e) => {
-            const msg = e instanceof Error ? e.message : String(e);
-            onDraftChange((prev) => ({
-              ...prev,
-              attachments: prev.attachments.map((item) =>
-                item.localId === localId ? { ...item, status: "error", error: msg } : item,
-              ),
-            }));
-          });
-      }
-    },
-    [topicId, draftRef, onDraftChange, onSetSendError, onClearNotice, L],
-  );
 
   const insertFormattedAtRange = useCallback(
     (
@@ -176,24 +278,15 @@ export function useComposerAttachments({
     ) => {
       onSetSendError("");
       onClearNotice?.();
-
       const cur = draftRef.current.text;
-      let start = cur.length;
-      let end = cur.length;
-      if (explicitRange) {
-        start = Math.max(0, Math.min(explicitRange.start, cur.length));
-        end = Math.max(start, Math.min(explicitRange.end, cur.length));
-      } else if (editorRef.current) {
-        const liveSel = editorRef.current.getSelection();
-        if (isFocusedRef.current || liveSel.start > 0 || liveSel.end > 0 || cur.length === 0) {
-          start = Math.max(0, Math.min(liveSel.start, cur.length));
-          end = Math.max(start, Math.min(liveSel.end, cur.length));
-        }
-      }
-
+      const { start, end } = resolveComposerInsertRange(
+        cur,
+        editorRef.current,
+        isFocusedRef.current,
+        explicitRange,
+      );
       const inserted = buildInserted(cur.slice(0, start), cur.slice(end));
       if (!inserted) return;
-
       if (editorRef.current) {
         editorRef.current.insertTextAtSelection(inserted, { start, end });
       } else {
@@ -232,9 +325,7 @@ export function useComposerAttachments({
   );
 
   useEffect(() => {
-    return registerDraftInlineInserter(draftKey, (tokens) => {
-      insertInlineTokensAtRange(tokens);
-    });
+    return registerDraftInlineInserter(draftKey, (tokens) => insertInlineTokensAtRange(tokens));
   }, [draftKey, insertInlineTokensAtRange]);
 
   const handlePickFilesClick = useCallback(() => {
@@ -243,28 +334,26 @@ export function useComposerAttachments({
     void api
       .pickFiles()
       .then((res) => {
-        if (res.paths && res.paths.length > 0) {
-          insertLocalPathsAtRange(res.paths);
-          return;
-        }
-        if (res.canceled) return;
-        if (res.unsupported) {
-          fileInputRef.current?.click();
-        }
+        if (res.paths && res.paths.length > 0) insertLocalPathsAtRange(res.paths);
+        else if (!res.canceled && res.unsupported) fileInputRef.current?.click();
       })
-      .catch(() => {
-        fileInputRef.current?.click();
-      })
+      .catch(() => fileInputRef.current?.click())
       .finally(() => {
         pickingFilesRef.current = false;
       });
   }, [insertLocalPathsAtRange, fileInputRef]);
 
+  return { insertInlineTokensAtRange, insertLocalPathsAtRange, handlePickFilesClick };
+}
+
+function useComposerAttachmentMutations({
+  topicId,
+  editorRef,
+  onDraftChange,
+}: Pick<UseComposerAttachmentsArgs, "topicId" | "editorRef" | "onDraftChange">) {
   const removeAttachment = useCallback(
     (att: DraftAttachment) => {
-      if (att.previewUrl?.startsWith("blob:")) {
-        URL.revokeObjectURL(att.previewUrl);
-      }
+      if (att.previewUrl?.startsWith("blob:")) URL.revokeObjectURL(att.previewUrl);
       onDraftChange((prev) => ({
         ...prev,
         attachments: prev.attachments.filter((x) => x.localId !== att.localId),
@@ -318,30 +407,57 @@ export function useComposerAttachments({
     [onDraftChange, editorRef],
   );
 
+  return { removeAttachment, expandPastedAttachment, handleRecallDraft };
+}
+
+export function useComposerAttachments(args: UseComposerAttachmentsArgs) {
+  const { topicId, draftRef, editorRef, onDraftChange, onSetSendError, onClearNotice } = args;
+  const { L } = useI18n();
+  const pasteCounterRef = useRef(0);
+
+  const enqueueFiles = useCallback(
+    (rawFiles: File[], pastedTextMap?: Map<File, string>) => {
+      if (rawFiles.length === 0) return;
+      onSetSendError("");
+      onClearNotice?.();
+      const room = Math.max(0, MAX_ATTACHMENTS_PER_MSG - draftRef.current.attachments.length);
+      if (room === 0) {
+        onSetSendError(
+          L(
+            `单条消息最多附加 ${MAX_ATTACHMENTS_PER_MSG} 个文件`,
+            `Up to ${MAX_ATTACHMENTS_PER_MSG} files per message`,
+          ),
+        );
+        return;
+      }
+      if (rawFiles.length > room) {
+        onSetSendError(
+          L(
+            `已截取前 ${room} 个文件（单条消息上限 ${MAX_ATTACHMENTS_PER_MSG} 个）`,
+            `Kept first ${room} files (limit ${MAX_ATTACHMENTS_PER_MSG} per message)`,
+          ),
+        );
+      }
+      for (const rawFile of rawFiles.slice(0, room)) {
+        enqueueSingleAttachment({
+          rawFile,
+          pastedText: pastedTextMap?.get(rawFile),
+          topicId,
+          onDraftChange,
+          L,
+        });
+      }
+    },
+    [topicId, draftRef, onDraftChange, onSetSendError, onClearNotice, L],
+  );
+
+  const inserters = useComposerTextInserters(args);
+  const mutations = useComposerAttachmentMutations(args);
+
   const handlePasteFilesOrLongText = (e: React.ClipboardEvent<HTMLDivElement>): boolean => {
     const dt = e.clipboardData;
     if (!dt) return false;
-
-    const files: File[] = [];
-    if (dt.files && dt.files.length > 0) {
-      for (let i = 0; i < dt.files.length; i++) {
-        const f = dt.files[i];
-        if (f) files.push(f);
-      }
-    } else if (dt.items && dt.items.length > 0) {
-      for (let i = 0; i < dt.items.length; i++) {
-        if (dt.items[i].kind === "file") {
-          const f = dt.items[i].getAsFile();
-          if (f) files.push(f);
-        }
-      }
-    }
-
-    const hasFileItems =
-      files.length > 0 ||
-      Array.from(dt.items ?? []).some((item) => item.kind === "file") ||
-      Array.from(dt.types ?? []).includes("Files");
-
+    const { files, hasFileItems } = collectClipboardFiles(dt);
     const plain = dt.getData("text/plain");
 
     if (hasFileItems) {
@@ -353,90 +469,41 @@ export function useComposerAttachments({
           return;
         }
         if (plain) {
-          const normalized = plain.replace(/\r\n/g, "\n");
-          editorRef.current?.insertTextAtSelection(normalized, savedSel);
+          editorRef.current?.insertTextAtSelection(plain.replace(/\r\n/g, "\n"), savedSel);
         }
       };
-
       void api
         .readClipboardPaths()
         .then((res) => {
           if (res.paths && res.paths.length > 0) {
-            insertLocalPathsAtRange(res.paths, savedSel);
+            inserters.insertLocalPathsAtRange(res.paths, savedSel);
             return;
           }
           fallbackToFilesOrText();
         })
-        .catch(() => {
-          fallbackToFilesOrText();
-        });
+        .catch(fallbackToFilesOrText);
       return true;
     }
 
     if (plain) {
-      const pastedMessage = resolvePastedUserMessage(plain);
-      if (pastedMessage) {
-        e.preventDefault();
-        const savedSel = editorRef.current?.getSelection();
-        if (pastedMessage.content) {
-          if (editorRef.current) {
-            editorRef.current.insertTextAtSelection(pastedMessage.content, savedSel);
-          } else {
-            onDraftChange((prev) => ({
-              ...prev,
-              text: prev.text ? `${prev.text}${pastedMessage.content}` : pastedMessage.content,
-            }));
-          }
-        }
-        void fetchAttachmentsAsFiles(pastedMessage.attachments, api.fetchAttachment).then(
-          ({ files, fallbackPaths }) => {
-            if (files.length > 0) {
-              enqueueFiles(files);
-            }
-            if (fallbackPaths.length > 0) {
-              insertLocalPathsAtRange(fallbackPaths);
-            }
-          },
-        );
-        return true;
-      }
-      const pastedTopicLinks = extractPastedTopicLinks(plain);
-      if (pastedTopicLinks && pastedTopicLinks.length > 0) {
-        e.preventDefault();
-        const savedSel = editorRef.current?.getSelection();
-        insertInlineTokensAtRange(pastedTopicLinks, savedSel);
-        return true;
-      }
-      const pastedLoopLinks = extractPastedLoopLinks(plain);
-      if (pastedLoopLinks && pastedLoopLinks.length > 0) {
-        e.preventDefault();
-        const savedSel = editorRef.current?.getSelection();
-        insertInlineTokensAtRange(pastedLoopLinks, savedSel);
-        return true;
-      }
-      const lineCount = plain.split(/\r?\n/).length;
-      if (lineCount >= LONG_PASTE_LINE_THRESHOLD || plain.length >= LONG_PASTE_CHAR_THRESHOLD) {
-        e.preventDefault();
-        pasteCounterRef.current += 1;
-        const f = new File([plain], `pasted-${pasteCounterRef.current}.txt`, {
-          type: "text/plain",
-        });
-        const map = new Map<File, string>([[f, plain]]);
-        enqueueFiles([f], map);
-        return true;
-      }
+      return handlePlainClipboardText({
+        e,
+        plain,
+        editorRef,
+        pasteCounterRef,
+        onDraftChange,
+        enqueueFiles,
+        insertLocalPathsAtRange: inserters.insertLocalPathsAtRange,
+        insertInlineTokensAtRange: inserters.insertInlineTokensAtRange,
+      });
     }
     return false;
   };
 
   return {
     enqueueFiles,
-    insertInlineTokensAtRange,
-    insertLocalPathsAtRange,
-    handlePickFilesClick,
-    removeAttachment,
-    expandPastedAttachment,
-    handleRecallDraft,
+    ...inserters,
+    ...mutations,
     handlePasteFilesOrLongText,
   };
 }

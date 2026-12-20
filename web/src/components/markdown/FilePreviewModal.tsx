@@ -1,37 +1,17 @@
-import { api } from "../../lib/api";
-import { isToolSnapshot } from "../../lib/topicImages";
-import {
-  Check,
-  ChevronLeft,
-  ChevronRight,
-  Copy,
-  Download,
-  ExternalLink,
-  FileCode2,
-  FolderOpen,
-  Maximize2,
-  Minus,
-  Plus,
-  X,
-} from "lucide-react";
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  type TouchEvent as ReactTouchEvent,
-} from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { openExternalLink } from "../../lib/openRouter";
+import { api } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
 import { buildSafeDownloadHref } from "../../lib/mobileSheet";
-import type { LightboxImageItem } from "../../lib/topicImages";
-import { SaveWorkButton } from "../SaveWork";
+import { isToolSnapshot, type LightboxImageItem } from "../../lib/topicImages";
 import { useFileActions } from "../FileContextMenu";
 import { RelayImage, useRelayMediaUrl } from "../RelayImage";
-import { MAX_STAGE_ZOOM, MIN_STAGE_ZOOM, useZoomPanStage } from "./useZoomPanStage";
+import {
+  ImageLightboxStage,
+  ImageLightboxTopBar,
+  copyImageUrlAsPng,
+} from "./ImageLightboxParts";
+import { useZoomPanStage } from "./useZoomPanStage";
 import "./ImageLightbox.css";
 
 export interface ImageLightboxProps {
@@ -47,28 +27,216 @@ export interface ImageLightboxProps {
   onClose: () => void;
 }
 
-export function ImageLightbox({
+function useResolvedToolImagePath(imageSrc: string, original?: string): string | undefined {
+  const [resolved, setResolved] = useState<{ src: string; path: string }>();
+  useEffect(() => {
+    if (!isToolSnapshot(imageSrc)) return;
+    let cancelled = false;
+    api.resolveToolImage(imageSrc, original).then(
+      ({ path }) => {
+        if (!cancelled) setResolved({ src: imageSrc, path });
+      },
+      () => {
+        if (!cancelled) setResolved(undefined);
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [imageSrc, original]);
+  return isToolSnapshot(imageSrc)
+    ? resolved?.src === imageSrc
+      ? resolved.path
+      : original
+    : original;
+}
+
+function useImageLightboxKeyboard({
+  isMulti,
+  onClose,
+  onPrev,
+  onNext,
+  onZoomIn,
+  onZoomOut,
+  onFit,
+  onZoomToActual,
+}: {
+  isMulti: boolean;
+  onClose: () => void;
+  onPrev: () => void;
+  onNext: () => void;
+  onZoomIn: () => void;
+  onZoomOut: () => void;
+  onFit: () => void;
+  onZoomToActual: () => void;
+}) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+        return;
+      }
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key === "ArrowLeft" && isMulti) {
+        e.preventDefault();
+        e.stopPropagation();
+        onPrev();
+      } else if (e.key === "ArrowRight" && isMulti) {
+        e.preventDefault();
+        e.stopPropagation();
+        onNext();
+      } else if (e.key === "+" || e.key === "=") {
+        e.preventDefault();
+        onZoomIn();
+      } else if (e.key === "-") {
+        e.preventDefault();
+        onZoomOut();
+      } else if (e.key === "0") {
+        e.preventDefault();
+        onFit();
+      } else if (e.key === "1") {
+        e.preventDefault();
+        onZoomToActual();
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [onClose, isMulti, onPrev, onNext, onZoomIn, onZoomOut, onFit, onZoomToActual]);
+}
+
+function useDesktopTitlebarInset(): number {
+  const [inset, setInset] = useState(0);
+  useLayoutEffect(() => {
+    const measure = () => {
+      const bar = document.querySelector<HTMLElement>(".desktop-titlebar");
+      const h = bar ? Math.round(bar.getBoundingClientRect().height) : 0;
+      setInset((prev) => (prev === h ? prev : h));
+    };
+    measure();
+    window.addEventListener("resize", measure);
+    return () => window.removeEventListener("resize", measure);
+  }, []);
+  return inset;
+}
+
+function useLightboxGallerySync({
+  isMulti,
+  galleryItems,
+  safeIndex,
+  stripRef,
+  imgRef,
+  effectiveSrc,
+  setNaturalSize,
+}: {
+  isMulti: boolean;
+  galleryItems: LightboxImageItem[];
+  safeIndex: number;
+  stripRef: React.RefObject<HTMLDivElement | null>;
+  imgRef: React.RefObject<HTMLImageElement | null>;
+  effectiveSrc: string;
+  setNaturalSize: React.Dispatch<React.SetStateAction<{ width: number; height: number } | null>>;
+}) {
+  useLayoutEffect(() => {
+    const img = imgRef.current;
+    if (img && img.complete && img.naturalWidth > 0 && img.naturalHeight > 0) {
+      setNaturalSize((prev) =>
+        prev && prev.width === img.naturalWidth && prev.height === img.naturalHeight
+          ? prev
+          : { width: img.naturalWidth, height: img.naturalHeight },
+      );
+    }
+  }, [effectiveSrc, imgRef, setNaturalSize]);
+
+  useEffect(() => {
+    if (!isMulti) return;
+    const activeBtn = stripRef.current?.querySelector<HTMLElement>('[data-active="true"]');
+    if (activeBtn && typeof activeBtn.scrollIntoView === "function") {
+      activeBtn.scrollIntoView({ inline: "center", block: "nearest", behavior: "smooth" });
+    }
+    if (typeof Image === "undefined") return;
+    for (const item of [galleryItems[safeIndex - 1], galleryItems[safeIndex + 1]]) {
+      if (
+        item?.src &&
+        (item.src.startsWith("http") || item.src.startsWith("/api/") || item.src.startsWith("blob:"))
+      ) {
+        const pre = new Image();
+        pre.src = item.src;
+      }
+    }
+  }, [galleryItems, isMulti, safeIndex, stripRef]);
+}
+
+function ImageLightboxFilmstrip({
+  galleryItems,
+  safeIndex,
+  stripRef,
+  onSelect,
+}: {
+  galleryItems: LightboxImageItem[];
+  safeIndex: number;
+  stripRef: React.RefObject<HTMLDivElement | null>;
+  onSelect: (idx: number) => void;
+}) {
+  const { L } = useI18n();
+  if (galleryItems.length <= 1) return null;
+  return (
+    <div className="img-lb-strip-wrap">
+      <div
+        ref={stripRef}
+        className="img-lb-strip"
+        role="tablist"
+        aria-label={L("图片缩略图列表", "Image thumbnails")}
+        onClick={(e) => e.stopPropagation()}
+        onWheel={(e) => {
+          const el = stripRef.current;
+          if (!el || Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
+          e.preventDefault();
+          el.scrollLeft += e.deltaY;
+        }}
+      >
+        {galleryItems.map((item, idx) => {
+          const isActive = idx === safeIndex;
+          const label = item.alt || L(`图片 ${idx + 1}`, `Image ${idx + 1}`);
+          return (
+            <button
+              key={`${item.src}-${idx}`}
+              type="button"
+              role="tab"
+              aria-selected={isActive}
+              data-active={isActive ? "true" : undefined}
+              className={`img-lb-thumb${isActive ? " is-active" : ""}`}
+              title={label}
+              aria-label={L(
+                `切换到 ${label} (${idx + 1}/${galleryItems.length})`,
+                `Switch to ${label} (${idx + 1}/${galleryItems.length})`,
+              )}
+              onClick={() => onSelect(idx)}
+            >
+              <RelayImage src={item.src} alt={label} loading="lazy" />
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function useImageLightboxController({
   src,
   alt,
   fileRef,
   items,
   initialIndex,
-  hideSaveWork,
-  onOpenFile,
   onClose,
-}: ImageLightboxProps) {
-  const { L } = useI18n();
-  const galleryItems = useMemo<LightboxImageItem[]>(() => {
-    if (items && items.length > 0) return items;
-    return [{ src, alt, fileRef }];
-  }, [items, src, alt, fileRef]);
-
+}: Pick<ImageLightboxProps, "src" | "alt" | "fileRef" | "items" | "initialIndex" | "onClose">) {
+  const galleryItems = useMemo<LightboxImageItem[]>(
+    () => (items && items.length > 0 ? items : [{ src, alt, fileRef }]),
+    [items, src, alt, fileRef],
+  );
   const resolvedInitialIndex = useMemo(() => {
-    if (
-      typeof initialIndex === "number" &&
-      initialIndex >= 0 &&
-      initialIndex < galleryItems.length
-    ) {
+    if (typeof initialIndex === "number" && initialIndex >= 0 && initialIndex < galleryItems.length) {
       return initialIndex;
     }
     const matched = galleryItems.findIndex((it) => it.src === src);
@@ -78,34 +246,24 @@ export function ImageLightbox({
   const [activeIndex, setActiveIndex] = useState(resolvedInitialIndex);
   const [copied, setCopied] = useState(false);
   const [naturalSize, setNaturalSize] = useState<{ width: number; height: number } | null>(null);
-  const [desktopTopInset, setDesktopTopInset] = useState(0);
-
   const imgRef = useRef<HTMLImageElement>(null);
   const stripRef = useRef<HTMLDivElement>(null);
   const suppressCloseClickRef = useRef(false);
 
-  const touchSwipeRef = useRef<{
-    startX: number;
-    startY: number;
-    multiTouch: boolean;
-  } | null>(null);
-
   const safeIndex = Math.max(0, Math.min(activeIndex, galleryItems.length - 1));
   const activeItem = galleryItems[safeIndex] ?? { src, alt, fileRef };
   const isMulti = galleryItems.length > 1;
-  const hasPrev = safeIndex > 0;
-  const hasNext = safeIndex < galleryItems.length - 1;
 
   const computeAvailableSize = useCallback(
-    (stage: HTMLDivElement) => {
-      const narrow = stage.clientWidth <= 640;
+    (stageEl: HTMLDivElement) => {
+      const narrow = stageEl.clientWidth <= 640;
       const padX = narrow ? 32 : isMulti ? 156 : 72;
       const padY = narrow ? 20 : 36;
       return {
         width: narrow
-          ? Math.max(120, stage.clientWidth - padX)
-          : Math.max(120, Math.min(stage.clientWidth - padX, 1140)),
-        height: Math.max(120, stage.clientHeight - padY),
+          ? Math.max(120, stageEl.clientWidth - padX)
+          : Math.max(120, Math.min(stageEl.clientWidth - padX, 1140)),
+        height: Math.max(120, stageEl.clientHeight - padY),
       };
     },
     [isMulti],
@@ -118,24 +276,7 @@ export function ImageLightbox({
     }, 0);
   }, []);
 
-  const {
-    stageRef,
-    effectiveScale,
-    scaledWidth,
-    scaledHeight,
-    canPan,
-    dragging,
-    isAtFit,
-    pct,
-    zoomTo,
-    handleZoomIn,
-    handleZoomOut,
-    handleFit,
-    handleToggleFitOrActual,
-    handlePointerDown,
-    handlePointerMove,
-    endDrag,
-  } = useZoomPanStage({
+  const stage = useZoomPanStage({
     naturalWidth: naturalSize?.width ?? null,
     naturalHeight: naturalSize?.height ?? null,
     computeAvailableSize,
@@ -143,210 +284,65 @@ export function ImageLightbox({
     onDragMovedEnd: handleDragMovedEnd,
   });
 
-  // Keep the desktop titlebar (macOS traffic lights / Windows caption buttons / drag region)
-  // unobstructed by starting the lightbox overlay cleanly beneath `.desktop-titlebar`.
-  useLayoutEffect(() => {
-    const measure = () => {
-      const bar = document.querySelector<HTMLElement>(".desktop-titlebar");
-      const h = bar ? Math.round(bar.getBoundingClientRect().height) : 0;
-      setDesktopTopInset((prev) => (prev === h ? prev : h));
-    };
-    measure();
-    window.addEventListener("resize", measure);
-    return () => window.removeEventListener("resize", measure);
-  }, []);
-
-  // Sync activeIndex when caller switches opening target
-  useEffect(() => {
-    setActiveIndex(resolvedInitialIndex);
-    handleFit();
-    setCopied(false);
-  }, [handleFit, resolvedInitialIndex, src]);
-
-  const fileActions = useFileActions();
   const { resolvedUrl } = useRelayMediaUrl(activeItem.src);
   const effectiveSrc = resolvedUrl || activeItem.src;
 
   useEffect(() => {
-    setNaturalSize(null);
-    handleFit();
+    setActiveIndex(resolvedInitialIndex);
+    stage.handleFit();
     setCopied(false);
-  }, [effectiveSrc, handleFit]);
+  }, [stage.handleFit, resolvedInitialIndex, src]);
 
-  // Recover dimensions immediately if image was already browser-cached before onLoad fires.
-  useLayoutEffect(() => {
-    const img = imgRef.current;
-    if (img && img.complete && img.naturalWidth > 0 && img.naturalHeight > 0) {
-      setNaturalSize((prev) =>
-        prev && prev.width === img.naturalWidth && prev.height === img.naturalHeight
-          ? prev
-          : { width: img.naturalWidth, height: img.naturalHeight },
-      );
-    }
-  }, [effectiveSrc]);
-
-  // Keep active thumbnail centered inside the bottom filmstrip.
   useEffect(() => {
-    if (!isMulti) return;
-    const strip = stripRef.current;
-    if (!strip) return;
-    const activeBtn = strip.querySelector<HTMLElement>('[data-active="true"]');
-    if (activeBtn && typeof activeBtn.scrollIntoView === "function") {
-      activeBtn.scrollIntoView({ inline: "center", block: "nearest", behavior: "smooth" });
-    }
-  }, [isMulti, safeIndex]);
+    setNaturalSize(null);
+    stage.handleFit();
+    setCopied(false);
+  }, [effectiveSrc, stage.handleFit]);
 
-  // Lightly warm browser cache for immediate neighbors (direct non-relay URLs).
-  useEffect(() => {
-    if (!isMulti || typeof Image === "undefined") return;
-    const neighbors = [galleryItems[safeIndex - 1], galleryItems[safeIndex + 1]];
-    for (const item of neighbors) {
-      if (!item?.src) continue;
-      if (item.src.startsWith("http") || item.src.startsWith("/api/") || item.src.startsWith("blob:")) {
-        const pre = new Image();
-        pre.src = item.src;
-      }
-    }
-  }, [galleryItems, isMulti, safeIndex]);
+  useLightboxGallerySync({
+    isMulti, galleryItems, safeIndex, stripRef, imgRef, effectiveSrc, setNaturalSize,
+  });
 
-  const handlePrev = useCallback(() => {
-    setActiveIndex((prev) => (prev > 0 ? prev - 1 : prev));
-  }, []);
+  const handlePrev = useCallback(() => setActiveIndex((prev) => (prev > 0 ? prev - 1 : prev)), []);
+  const handleNext = useCallback(
+    () => setActiveIndex((prev) => (prev < galleryItems.length - 1 ? prev + 1 : prev)),
+    [galleryItems.length],
+  );
+  const handleZoomToActual = useCallback(() => stage.zoomTo(1), [stage.zoomTo]);
 
-  const handleNext = useCallback(() => {
-    setActiveIndex((prev) => (prev < galleryItems.length - 1 ? prev + 1 : prev));
-  }, [galleryItems.length]);
+  useImageLightboxKeyboard({
+    isMulti, onClose, onPrev: handlePrev, onNext: handleNext,
+    onZoomIn: stage.handleZoomIn, onZoomOut: stage.handleZoomOut,
+    onFit: stage.handleFit, onZoomToActual: handleZoomToActual,
+  });
 
-  // Unified keyboard navigation: Esc, ArrowLeft/Right, +, -, 0, 1
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        onClose();
-        return;
-      }
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
-      if (e.key === "ArrowLeft") {
-        if (isMulti) {
-          e.preventDefault();
-          e.stopPropagation();
-          handlePrev();
-        }
-      } else if (e.key === "ArrowRight") {
-        if (isMulti) {
-          e.preventDefault();
-          e.stopPropagation();
-          handleNext();
-        }
-      } else if (e.key === "+" || e.key === "=") {
-        e.preventDefault();
-        handleZoomIn();
-      } else if (e.key === "-") {
-        e.preventDefault();
-        handleZoomOut();
-      } else if (e.key === "0") {
-        e.preventDefault();
-        handleFit();
-      } else if (e.key === "1") {
-        e.preventDefault();
-        zoomTo(1);
-      }
-    };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, [onClose, isMulti, handlePrev, handleNext, handleZoomIn, handleZoomOut, handleFit, zoomTo]);
-
-  const handleTouchStart = (e: ReactTouchEvent<HTMLDivElement>) => {
-    if (!isMulti || canPan) {
-      touchSwipeRef.current = null;
-      return;
-    }
-    if (e.touches.length !== 1) {
-      touchSwipeRef.current = { startX: 0, startY: 0, multiTouch: true };
-      return;
-    }
-    const t = e.touches[0];
-    touchSwipeRef.current = { startX: t.clientX, startY: t.clientY, multiTouch: false };
+  return {
+    galleryItems, safeIndex, activeItem, isMulti, copied, setCopied, setActiveIndex,
+    setNaturalSize, imgRef, stripRef, suppressCloseClickRef, stage, effectiveSrc,
+    handlePrev, handleNext,
   };
+}
 
-  const handleTouchEnd = (e: ReactTouchEvent<HTMLDivElement>) => {
-    const swipe = touchSwipeRef.current;
-    touchSwipeRef.current = null;
-    if (!swipe || swipe.multiTouch || !isMulti || canPan) return;
-    const t = e.changedTouches[0];
-    if (!t) return;
-    const dx = t.clientX - swipe.startX;
-    const dy = t.clientY - swipe.startY;
-    if (Math.abs(dx) >= 48 && Math.abs(dx) > Math.abs(dy) * 1.3) {
-      if (dx < 0) handleNext();
-      else handlePrev();
-    }
-  };
-
-  const handleBackdropClick = () => {
-    if (suppressCloseClickRef.current) return;
-    onClose();
-  };
-
-  const handleCopyImage = async () => {
-    try {
-      if (typeof ClipboardItem === "undefined" || !navigator.clipboard?.write) return;
-      const resp = await fetch(effectiveSrc);
-      const blob = await resp.blob();
-      const pngBlob =
-        blob.type === "image/png"
-          ? blob
-          : await new Promise<Blob>((resolve, reject) => {
-              const img = new Image();
-              img.crossOrigin = "anonymous";
-              img.onload = () => {
-                const canvas = document.createElement("canvas");
-                canvas.width = img.naturalWidth;
-                canvas.height = img.naturalHeight;
-                const ctx = canvas.getContext("2d");
-                if (!ctx) {
-                  reject(new Error("canvas unavailable"));
-                  return;
-                }
-                ctx.drawImage(img, 0, 0);
-                canvas.toBlob(
-                  (out) => (out ? resolve(out) : reject(new Error("toBlob failed"))),
-                  "image/png",
-                );
-              };
-              img.onerror = () => reject(new Error("image load failed"));
-              img.src = URL.createObjectURL(blob);
-            });
-      await navigator.clipboard.write([new ClipboardItem({ "image/png": pngBlob })]);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1200);
-    } catch {
-      // Clipboard write unavailable or blocked
-    }
-  };
-
-  const [resolved, setResolved] = useState<{ src: string; path: string }>();
-  const { src: imageSrc, fileRef: original } = activeItem;
-  useEffect(() => {
-    if (!isToolSnapshot(imageSrc)) return;
-    let cancelled = false;
-    api.resolveToolImage(imageSrc, original).then(
-      ({ path }) => { if (!cancelled) setResolved({ src: imageSrc, path }); },
-      () => { if (!cancelled) setResolved(undefined); },
-    );
-    return () => { cancelled = true; };
-  }, [imageSrc, original]);
-  const activeFileRef = isToolSnapshot(imageSrc)
-    ? (resolved?.src === imageSrc ? resolved.path : original)
-    : original;
-  const displayTitle = activeItem.alt || L("图片预览", "Image preview");
-  const downloadHref = buildSafeDownloadHref(effectiveSrc);
-
+export function ImageLightbox({
+  src,
+  alt,
+  fileRef,
+  items,
+  initialIndex,
+  hideSaveWork,
+  onOpenFile,
+  onClose,
+}: ImageLightboxProps) {
+  const { L } = useI18n();
+  const desktopTopInset = useDesktopTitlebarInset();
+  const fileActions = useFileActions();
+  const ctrl = useImageLightboxController({ src, alt, fileRef, items, initialIndex, onClose });
+  const activeFileRef = useResolvedToolImagePath(ctrl.activeItem.src, ctrl.activeItem.fileRef);
+  const displayTitle = ctrl.activeItem.alt || L("图片预览", "Image preview");
   const stageClass = [
     "img-lb-stage",
-    canPan ? "is-pannable" : "",
-    dragging ? "is-dragging" : "",
+    ctrl.stage.canPan ? "is-pannable" : "",
+    ctrl.stage.dragging ? "is-dragging" : "",
   ]
     .filter(Boolean)
     .join(" ");
@@ -358,274 +354,38 @@ export function ImageLightbox({
       role="dialog"
       aria-modal="true"
       aria-label={displayTitle}
-      onClick={handleBackdropClick}
+      onClick={() => { if (!ctrl.suppressCloseClickRef.current) onClose(); }}
     >
-      {/* Top Floating Meta + Actions (no heavy solid modal bar) */}
-      <div className="img-lb-top">
-        <div className="img-lb-meta" onClick={(e) => e.stopPropagation()}>
-          <span className="img-lb-name" title={displayTitle}>
-            {displayTitle}
-          </span>
-          {isMulti && (
-            <span className="img-lb-counter">
-              {safeIndex + 1} / {galleryItems.length}
-            </span>
-          )}
-        </div>
-
-        <div className="img-lb-actions" onClick={(e) => e.stopPropagation()}>
-          <button
-            type="button"
-            className="img-lb-btn img-lb-hide-mobile"
-            onClick={handleZoomOut}
-            disabled={effectiveScale <= MIN_STAGE_ZOOM + 0.001}
-            title={L("缩小 (-)", "Zoom out (-)")}
-            aria-label={L("缩小", "Zoom out")}
-          >
-            <Minus size={14} />
-          </button>
-          <button
-            type="button"
-            className="img-lb-btn img-lb-pct img-lb-hide-mobile"
-            onClick={handleToggleFitOrActual}
-            title={L("切换 100% 原始尺寸 / 适应窗口", "Toggle 100% actual size / fit window")}
-            aria-label={L(`当前缩放 ${pct}%`, `Current zoom ${pct}%`)}
-          >
-            {pct}%
-          </button>
-          <button
-            type="button"
-            className="img-lb-btn img-lb-hide-mobile"
-            onClick={handleZoomIn}
-            disabled={effectiveScale >= MAX_STAGE_ZOOM - 0.001}
-            title={L("放大 (+)", "Zoom in (+)")}
-            aria-label={L("放大", "Zoom in")}
-          >
-            <Plus size={14} />
-          </button>
-          <button
-            type="button"
-            className={`img-lb-btn img-lb-hide-mobile${isAtFit ? " is-active" : ""}`}
-            onClick={handleFit}
-            title={L("适应窗口 (0)", "Fit to window (0)")}
-            aria-label={L("适应窗口", "Fit to window")}
-          >
-            <Maximize2 size={13} />
-          </button>
-
-          <span className="img-lb-sep img-lb-hide-mobile" aria-hidden="true" />
-
-          {typeof ClipboardItem !== "undefined" && (
-            <button
-              type="button"
-              className={`img-lb-btn${copied ? " is-copied" : ""}`}
-              onClick={() => void handleCopyImage()}
-              title={copied ? L("已复制图片", "Image copied") : L("复制图片", "Copy image")}
-              aria-label={copied ? L("已复制图片", "Image copied") : L("复制图片", "Copy image")}
-            >
-              {copied ? <Check size={14} /> : <Copy size={14} />}
-            </button>
-          )}
-          <a
-            href={downloadHref}
-            download={activeItem.alt || "image"}
-            className="img-lb-btn"
-            title={L("下载图片", "Download image")}
-            aria-label={L("下载图片", "Download image")}
-          >
-            <Download size={14} />
-          </a>
-          {!hideSaveWork && <SaveWorkButton className="img-lb-btn" source={{ src: activeItem.src, name: activeItem.alt || L("图片", "Image") }} />}
-          {activeFileRef && fileActions && (
-            <>
-              <button
-                type="button"
-                className="img-lb-btn img-lb-hide-mobile"
-                onClick={() => void fileActions.revealInFileManager(activeFileRef)}
-                title={fileActions.revealLabel}
-                aria-label={fileActions.revealLabel}
-              >
-                <FolderOpen size={14} />
-              </button>
-              <button
-                type="button"
-                className="img-lb-btn img-lb-hide-mobile"
-                onClick={() => void fileActions.openInDefaultApp(activeFileRef)}
-                title={L("用默认应用打开", "Open in default app")}
-                aria-label={L("用默认应用打开", "Open in default app")}
-              >
-                <ExternalLink size={14} />
-              </button>
-            </>
-          )}
-          {activeFileRef && onOpenFile && (
-            <button
-              type="button"
-              className="img-lb-btn img-lb-hide-mobile"
-              onClick={() => {
-                onClose();
-                onOpenFile(activeFileRef);
-              }}
-              title={L("在标签页中打开", "Open in tab")}
-              aria-label={L("在标签页中打开", "Open in tab")}
-            >
-              <FileCode2 size={14} />
-            </button>
-          )}
-          {!activeFileRef && /^https?:\/\//i.test(activeItem.src) && (
-            <button
-              type="button"
-              className="img-lb-btn img-lb-hide-mobile"
-              onClick={() => void openExternalLink(activeItem.src)}
-              title={L("在浏览器中打开原图", "Open original in browser")}
-              aria-label={L("在浏览器中打开原图", "Open original in browser")}
-            >
-              <ExternalLink size={14} />
-            </button>
-          )}
-
-          <span className="img-lb-sep" aria-hidden="true" />
-
-          <button
-            type="button"
-            className="img-lb-btn"
-            onClick={onClose}
-            title={L("关闭 (Esc)", "Close (Esc)")}
-            aria-label={L("关闭图片预览", "Close image preview")}
-          >
-            <X size={15} />
-          </button>
-        </div>
-      </div>
-
-      {/* Main Frameless Image Stage + Left/Right Navigation */}
-      <div
-        className="img-lb-stage-wrap"
-        onTouchStart={handleTouchStart}
-        onTouchEnd={handleTouchEnd}
-      >
-        {isMulti && (
-          <button
-            type="button"
-            className="img-lb-nav is-prev"
-            disabled={!hasPrev}
-            onClick={(e) => {
-              e.stopPropagation();
-              handlePrev();
-            }}
-            title={L("上一张 (←)", "Previous (←)")}
-            aria-label={L("上一张图片", "Previous image")}
-          >
-            <ChevronLeft size={20} />
-          </button>
-        )}
-
-        <div
-          ref={stageRef}
-          className={stageClass}
-          onPointerDown={handlePointerDown}
-          onPointerMove={handlePointerMove}
-          onPointerUp={endDrag}
-          onPointerCancel={endDrag}
-        >
-          <div className="img-lb-pad">
-            <div
-              className="img-lb-surface"
-              style={
-                scaledWidth && scaledHeight
-                  ? { width: `${scaledWidth}px`, height: `${scaledHeight}px` }
-                  : undefined
-              }
-            >
-              <img
-                ref={imgRef}
-                key={effectiveSrc}
-                src={effectiveSrc}
-                alt={activeItem.alt || ""}
-                draggable={false}
-                className={`img-lb-img${scaledWidth && scaledHeight ? " is-sized" : ""}`}
-                onClick={(e) => e.stopPropagation()}
-                onDoubleClick={(e) => {
-                  e.stopPropagation();
-                  handleToggleFitOrActual();
-                }}
-                onLoad={(e) => {
-                  const img = e.currentTarget;
-                  if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-                    setNaturalSize({ width: img.naturalWidth, height: img.naturalHeight });
-                  }
-                }}
-                onContextMenu={(e) => {
-                  if (!activeFileRef || !fileActions) return;
-                  fileActions.openContextMenu(e, {
-                    fileRef: activeFileRef,
-                    label: activeItem.alt,
-                    imageSrc: activeItem.src,
-                  });
-                }}
-              />
-            </div>
-          </div>
-        </div>
-
-        {isMulti && (
-          <button
-            type="button"
-            className="img-lb-nav is-next"
-            disabled={!hasNext}
-            onClick={(e) => {
-              e.stopPropagation();
-              handleNext();
-            }}
-            title={L("下一张 (→)", "Next (→)")}
-            aria-label={L("下一张图片", "Next image")}
-          >
-            <ChevronRight size={20} />
-          </button>
-        )}
-      </div>
-
-      {/* Bottom Multi-Image Filmstrip Rail (auto-hidden for single images) */}
-      {isMulti && (
-        <div className="img-lb-strip-wrap">
-          <div
-            ref={stripRef}
-            className="img-lb-strip"
-            role="tablist"
-            aria-label={L("图片缩略图列表", "Image thumbnails")}
-            onClick={(e) => e.stopPropagation()}
-            onWheel={(e) => {
-              const el = stripRef.current;
-              if (!el || Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
-              e.preventDefault();
-              el.scrollLeft += e.deltaY;
-            }}
-          >
-            {galleryItems.map((item, idx) => {
-              const isActive = idx === safeIndex;
-              const label = item.alt || L(`图片 ${idx + 1}`, `Image ${idx + 1}`);
-              return (
-                <button
-                  key={`${item.src}-${idx}`}
-                  type="button"
-                  role="tab"
-                  aria-selected={isActive}
-                  data-active={isActive ? "true" : undefined}
-                  className={`img-lb-thumb${isActive ? " is-active" : ""}`}
-                  title={label}
-                  aria-label={L(
-                    `切换到 ${label} (${idx + 1}/${galleryItems.length})`,
-                    `Switch to ${label} (${idx + 1}/${galleryItems.length})`,
-                  )}
-                  onClick={() => setActiveIndex(idx)}
-                >
-                  <RelayImage src={item.src} alt={label} loading="lazy" />
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      )}
+      <ImageLightboxTopBar
+        displayTitle={displayTitle} isMulti={ctrl.isMulti} safeIndex={ctrl.safeIndex}
+        totalCount={ctrl.galleryItems.length} effectiveScale={ctrl.stage.effectiveScale}
+        pct={ctrl.stage.pct} isAtFit={ctrl.stage.isAtFit} copied={ctrl.copied}
+        downloadHref={buildSafeDownloadHref(ctrl.effectiveSrc)}
+        activeItem={ctrl.activeItem} activeFileRef={activeFileRef} hideSaveWork={hideSaveWork}
+        fileActions={fileActions} onZoomOut={ctrl.stage.handleZoomOut}
+        onToggleFitOrActual={ctrl.stage.handleToggleFitOrActual} onZoomIn={ctrl.stage.handleZoomIn}
+        onFit={ctrl.stage.handleFit}
+        onCopyImage={() => {
+          void copyImageUrlAsPng(ctrl.effectiveSrc).then((ok) => {
+            if (!ok) return;
+            ctrl.setCopied(true);
+            window.setTimeout(() => ctrl.setCopied(false), 1200);
+          });
+        }}
+        onOpenFile={onOpenFile} onClose={onClose}
+      />
+      <ImageLightboxStage
+        isMulti={ctrl.isMulti} hasPrev={ctrl.safeIndex > 0}
+        hasNext={ctrl.safeIndex < ctrl.galleryItems.length - 1}
+        stageClass={stageClass} stage={ctrl.stage} imgRef={ctrl.imgRef}
+        effectiveSrc={ctrl.effectiveSrc} activeItem={ctrl.activeItem}
+        activeFileRef={activeFileRef} fileActions={fileActions}
+        onPrev={ctrl.handlePrev} onNext={ctrl.handleNext} onNaturalSize={ctrl.setNaturalSize}
+      />
+      <ImageLightboxFilmstrip
+        galleryItems={ctrl.galleryItems} safeIndex={ctrl.safeIndex}
+        stripRef={ctrl.stripRef} onSelect={ctrl.setActiveIndex}
+      />
     </div>
   );
 

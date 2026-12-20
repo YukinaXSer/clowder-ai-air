@@ -27,6 +27,300 @@ function renderTooltipKbd(kbd: string) {
   ));
 }
 
+interface TooltipControllerRefs {
+  activeElRef: React.MutableRefObject<Element | null>;
+  stashedTitlesRef: React.MutableRefObject<WeakMap<Element, string>>;
+  showTimerRef: React.MutableRefObject<number | null>;
+  coolTimerRef: React.MutableRefObject<number | null>;
+  isWarmRef: React.MutableRefObject<boolean>;
+  observerRef: React.MutableRefObject<MutationObserver | null>;
+  visibleRef: React.MutableRefObject<boolean>;
+}
+
+function suppressNativeTitle(el: Element, stashedTitles: WeakMap<Element, string>): string {
+  const raw = el.getAttribute("title");
+  if (raw !== null && raw.trim().length > 0) {
+    stashedTitles.set(el, raw);
+    el.setAttribute("title", "");
+    return raw;
+  }
+  return stashedTitles.get(el) ?? "";
+}
+
+function restoreNativeTitle(el: Element | null, stashedTitles: WeakMap<Element, string>) {
+  if (!el) return;
+  const orig = stashedTitles.get(el);
+  if (orig === undefined) return;
+  stashedTitles.delete(el);
+  // Only restore if our empty suppression marker is still intact.
+  if (el.isConnected && el.hasAttribute("title") && el.getAttribute("title") === "") {
+    el.setAttribute("title", orig);
+  }
+}
+
+function findTooltipTarget(
+  node: EventTarget | null,
+  stashedTitles: WeakMap<Element, string>,
+): Element | null {
+  let cur = node instanceof Element ? node : null;
+  while (cur) {
+    const hasOptOut = !!cur.closest("[data-native-tooltip]");
+    if (cur.hasAttribute("title") || stashedTitles.has(cur)) {
+      if (!shouldInterceptTooltipElement(cur.tagName, hasOptOut)) return null;
+      const stashed = stashedTitles.get(cur);
+      if (stashed && stashed.trim().length > 0) return cur;
+      const attr = cur.getAttribute("title");
+      if (attr !== null) {
+        // An explicit empty title="" blocks ancestor tooltips per HTML semantics.
+        return attr.trim().length > 0 ? cur : null;
+      }
+    }
+    cur = cur.parentElement;
+  }
+  return null;
+}
+
+function repositionTooltipElement(tipEl: HTMLDivElement | null, anchor: Element | null): boolean {
+  if (!tipEl || !anchor || !anchor.isConnected) return false;
+  const anchorRect = anchor.getBoundingClientRect();
+  if (anchorRect.width === 0 && anchorRect.height === 0) return false;
+  const tipRect = tipEl.getBoundingClientRect();
+  if (tipRect.width === 0 && tipRect.height === 0) return false;
+  const pos = computeTooltipPosition(
+    {
+      top: anchorRect.top,
+      left: anchorRect.left,
+      width: anchorRect.width,
+      height: anchorRect.height,
+      bottom: anchorRect.bottom,
+    },
+    { width: tipRect.width, height: tipRect.height },
+    { width: window.innerWidth, height: window.innerHeight },
+  );
+  tipEl.style.setProperty("--tip-x", `${pos.x}px`);
+  tipEl.style.setProperty("--tip-y", `${pos.y}px`);
+  return true;
+}
+
+function createTooltipTimers(refs: TooltipControllerRefs) {
+  return {
+    clearShowTimer: () => {
+      if (refs.showTimerRef.current !== null) {
+        window.clearTimeout(refs.showTimerRef.current);
+        refs.showTimerRef.current = null;
+      }
+    },
+    clearCoolTimer: () => {
+      if (refs.coolTimerRef.current !== null) {
+        window.clearTimeout(refs.coolTimerRef.current);
+        refs.coolTimerRef.current = null;
+      }
+    },
+    disconnectObserver: () => {
+      if (refs.observerRef.current) {
+        refs.observerRef.current.disconnect();
+        refs.observerRef.current = null;
+      }
+    },
+  };
+}
+
+function observeActiveTitleAttr(
+  el: Element,
+  refs: TooltipControllerRefs,
+  hideTooltip: (immediateCooldown: boolean) => void,
+  setTipState: React.Dispatch<React.SetStateAction<ActiveTooltipState>>,
+) {
+  const stashedTitles = refs.stashedTitlesRef.current;
+  const obs = new MutationObserver(() => {
+    if (refs.activeElRef.current !== el) return;
+    if (!el.hasAttribute("title")) {
+      stashedTitles.delete(el);
+      hideTooltip(false);
+      return;
+    }
+    const next = el.getAttribute("title");
+    if (next === null || next === "") return;
+    if (next.trim().length === 0) {
+      stashedTitles.delete(el);
+      hideTooltip(false);
+      return;
+    }
+    stashedTitles.set(el, next);
+    el.setAttribute("title", "");
+    if (refs.visibleRef.current) setTipState({ text: next, visible: true });
+  });
+  obs.observe(el, { attributes: true, attributeFilter: ["title"] });
+  refs.observerRef.current = obs;
+}
+
+function createTooltipLifecycle(
+  refs: TooltipControllerRefs,
+  setTipState: React.Dispatch<React.SetStateAction<ActiveTooltipState>>,
+) {
+  const stashedTitles = refs.stashedTitlesRef.current;
+  const { clearShowTimer, clearCoolTimer, disconnectObserver } = createTooltipTimers(refs);
+
+  const hideTooltip = (immediateCooldown: boolean) => {
+    clearShowTimer();
+    disconnectObserver();
+    restoreNativeTitle(refs.activeElRef.current, stashedTitles);
+    refs.activeElRef.current = null;
+    setTipState((prev) => (prev.visible ? { ...prev, visible: false } : prev));
+    clearCoolTimer();
+    if (immediateCooldown) {
+      refs.isWarmRef.current = false;
+    } else if (refs.isWarmRef.current) {
+      refs.coolTimerRef.current = window.setTimeout(() => {
+        refs.isWarmRef.current = false;
+        refs.coolTimerRef.current = null;
+      }, TOOLTIP_COOLDOWN_MS);
+    }
+  };
+
+  const revealTarget = (el: Element) => {
+    if (refs.activeElRef.current !== el || !el.isConnected) return;
+    const text = suppressNativeTitle(el, stashedTitles);
+    if (!text.trim()) {
+      hideTooltip(false);
+      return;
+    }
+    clearCoolTimer();
+    refs.isWarmRef.current = true;
+    setTipState({ text, visible: true });
+  };
+
+  const activateTarget = (target: Element, instant: boolean) => {
+    if (target === refs.activeElRef.current) return;
+    clearShowTimer();
+    disconnectObserver();
+    restoreNativeTitle(refs.activeElRef.current, stashedTitles);
+
+    refs.activeElRef.current = target;
+    const text = suppressNativeTitle(target, stashedTitles);
+    if (!text.trim()) {
+      refs.activeElRef.current = null;
+      return;
+    }
+    observeActiveTitleAttr(target, refs, hideTooltip, setTipState);
+
+    const delay = instant
+      ? 0
+      : refs.isWarmRef.current
+        ? TOOLTIP_WARM_DELAY_MS
+        : TOOLTIP_SHOW_DELAY_MS;
+    if (delay === 0) {
+      revealTarget(target);
+    } else {
+      refs.showTimerRef.current = window.setTimeout(() => {
+        refs.showTimerRef.current = null;
+        revealTarget(target);
+      }, delay);
+    }
+  };
+
+  const dismissVisibleOnly = () => {
+    clearShowTimer();
+    clearCoolTimer();
+    refs.isWarmRef.current = false;
+    setTipState((prev) => (prev.visible ? { ...prev, visible: false } : prev));
+  };
+
+  const cleanup = () => {
+    clearShowTimer();
+    clearCoolTimer();
+    disconnectObserver();
+    restoreNativeTitle(refs.activeElRef.current, stashedTitles);
+    refs.activeElRef.current = null;
+  };
+
+  return { stashedTitles, hideTooltip, activateTarget, dismissVisibleOnly, cleanup };
+}
+
+function attachGlobalTooltipListeners(
+  refs: TooltipControllerRefs,
+  setTipState: React.Dispatch<React.SetStateAction<ActiveTooltipState>>,
+) {
+  const { stashedTitles, hideTooltip, activateTarget, dismissVisibleOnly, cleanup } =
+    createTooltipLifecycle(refs, setTipState);
+
+  const onPointerOver = (e: PointerEvent) => {
+    if (e.pointerType === "touch") return;
+    const target = findTooltipTarget(e.target, stashedTitles);
+    if (!target) {
+      if (refs.activeElRef.current) hideTooltip(false);
+      return;
+    }
+    activateTarget(target, false);
+  };
+
+  const onPointerOut = (e: PointerEvent) => {
+    if (!refs.activeElRef.current) return;
+    const next = findTooltipTarget(e.relatedTarget, stashedTitles);
+    if (next === refs.activeElRef.current) return;
+    if (!next) hideTooltip(false);
+  };
+
+  const onFocusIn = (e: FocusEvent) => {
+    const target = findTooltipTarget(e.target, stashedTitles);
+    if (!target) return;
+    // Only show tooltip on keyboard focus-visible, not regular mouse clicks.
+    try {
+      if (!target.matches(":focus-visible")) return;
+    } catch {
+      return;
+    }
+    activateTarget(target, true);
+  };
+
+  const onFocusOut = () => {
+    if (refs.activeElRef.current) hideTooltip(true);
+  };
+
+  const onPointerDown = () => {
+    // Keep native title suppressed while the pointer remains over the clicked
+    // element so the browser won't pop a native tooltip after clicking.
+    if (refs.activeElRef.current || refs.visibleRef.current) dismissVisibleOnly();
+  };
+
+  const onScroll = () => {
+    if (refs.activeElRef.current || refs.visibleRef.current) hideTooltip(true);
+  };
+
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (e.key === "Escape" && (refs.activeElRef.current || refs.visibleRef.current)) {
+      hideTooltip(true);
+    }
+  };
+
+  const onBlurOrResize = () => {
+    if (refs.activeElRef.current || refs.visibleRef.current) hideTooltip(true);
+  };
+
+  document.addEventListener("pointerover", onPointerOver, true);
+  document.addEventListener("pointerout", onPointerOut, true);
+  document.addEventListener("pointerdown", onPointerDown, true);
+  document.addEventListener("focusin", onFocusIn, true);
+  document.addEventListener("focusout", onFocusOut, true);
+  document.addEventListener("keydown", onKeyDown, true);
+  window.addEventListener("scroll", onScroll, true);
+  window.addEventListener("resize", onBlurOrResize);
+  window.addEventListener("blur", onBlurOrResize);
+
+  return () => {
+    cleanup();
+    document.removeEventListener("pointerover", onPointerOver, true);
+    document.removeEventListener("pointerout", onPointerOut, true);
+    document.removeEventListener("pointerdown", onPointerDown, true);
+    document.removeEventListener("focusin", onFocusIn, true);
+    document.removeEventListener("focusout", onFocusOut, true);
+    document.removeEventListener("keydown", onKeyDown, true);
+    window.removeEventListener("scroll", onScroll, true);
+    window.removeEventListener("resize", onBlurOrResize);
+    window.removeEventListener("blur", onBlurOrResize);
+  };
+}
+
 export function GlobalTooltip() {
   const [tipState, setTipState] = useState<ActiveTooltipState>({
     text: "",
@@ -48,296 +342,36 @@ export function GlobalTooltip() {
     visibleRef.current = tipState.visible;
   }, [tipState.visible]);
 
-  const reposition = () => {
-    const tipEl = tipRef.current;
-    const anchor = activeElRef.current;
-    if (!tipEl || !anchor || !anchor.isConnected) return false;
-    const anchorRect = anchor.getBoundingClientRect();
-    if (anchorRect.width === 0 && anchorRect.height === 0) return false;
-    const tipRect = tipEl.getBoundingClientRect();
-    if (tipRect.width === 0 && tipRect.height === 0) return false;
-    const pos = computeTooltipPosition(
-      {
-        top: anchorRect.top,
-        left: anchorRect.left,
-        width: anchorRect.width,
-        height: anchorRect.height,
-        bottom: anchorRect.bottom,
-      },
-      { width: tipRect.width, height: tipRect.height },
-      { width: window.innerWidth, height: window.innerHeight },
-    );
-    tipEl.style.setProperty("--tip-x", `${pos.x}px`);
-    tipEl.style.setProperty("--tip-y", `${pos.y}px`);
-    return true;
-  };
-
   useLayoutEffect(() => {
     if (!tipState.visible || !parsed.main) return;
-    reposition();
+    repositionTooltipElement(tipRef.current, activeElRef.current);
   }, [tipState.visible, tipState.text, parsed.main]);
 
-  useEffect(() => {
-    const stashedTitles = stashedTitlesRef.current;
-
-    const clearShowTimer = () => {
-      if (showTimerRef.current !== null) {
-        window.clearTimeout(showTimerRef.current);
-        showTimerRef.current = null;
-      }
-    };
-
-    const clearCoolTimer = () => {
-      if (coolTimerRef.current !== null) {
-        window.clearTimeout(coolTimerRef.current);
-        coolTimerRef.current = null;
-      }
-    };
-
-    const disconnectObserver = () => {
-      if (observerRef.current) {
-        observerRef.current.disconnect();
-        observerRef.current = null;
-      }
-    };
-
-    const suppressNativeTitle = (el: Element): string => {
-      const raw = el.getAttribute("title");
-      if (raw !== null && raw.trim().length > 0) {
-        stashedTitles.set(el, raw);
-        el.setAttribute("title", "");
-        return raw;
-      }
-      return stashedTitles.get(el) ?? "";
-    };
-
-    const restoreNativeTitle = (el: Element | null) => {
-      if (!el) return;
-      const orig = stashedTitles.get(el);
-      if (orig === undefined) return;
-      stashedTitles.delete(el);
-      // Only restore if our empty suppression marker is still intact.
-      if (el.isConnected && el.hasAttribute("title") && el.getAttribute("title") === "") {
-        el.setAttribute("title", orig);
-      }
-    };
-
-    const hideTooltip = (immediateCooldown: boolean) => {
-      clearShowTimer();
-      disconnectObserver();
-      restoreNativeTitle(activeElRef.current);
-      activeElRef.current = null;
-      setTipState((prev) => (prev.visible ? { ...prev, visible: false } : prev));
-      clearCoolTimer();
-      if (immediateCooldown) {
-        isWarmRef.current = false;
-      } else if (isWarmRef.current) {
-        coolTimerRef.current = window.setTimeout(() => {
-          isWarmRef.current = false;
-          coolTimerRef.current = null;
-        }, TOOLTIP_COOLDOWN_MS);
-      }
-    };
-
-    const findTooltipTarget = (node: EventTarget | null): Element | null => {
-      let cur = node instanceof Element ? node : null;
-      while (cur) {
-        const hasOptOut = !!cur.closest("[data-native-tooltip]");
-        if (cur.hasAttribute("title") || stashedTitles.has(cur)) {
-          if (!shouldInterceptTooltipElement(cur.tagName, hasOptOut)) {
-            return null;
-          }
-          const stashed = stashedTitles.get(cur);
-          if (stashed && stashed.trim().length > 0) {
-            return cur;
-          }
-          const attr = cur.getAttribute("title");
-          if (attr !== null) {
-            // An explicit empty title="" blocks ancestor tooltips per HTML semantics.
-            return attr.trim().length > 0 ? cur : null;
-          }
-        }
-        cur = cur.parentElement;
-      }
-      return null;
-    };
-
-    const watchActiveTitle = (el: Element) => {
-      disconnectObserver();
-      const obs = new MutationObserver(() => {
-        if (activeElRef.current !== el) return;
-        if (!el.hasAttribute("title")) {
-          // React explicitly removed the title prop while hovered.
-          stashedTitles.delete(el);
-          hideTooltip(false);
-          return;
-        }
-        const next = el.getAttribute("title");
-        if (next === null || next === "") return;
-        if (next.trim().length === 0) {
-          stashedTitles.delete(el);
-          hideTooltip(false);
-          return;
-        }
-        stashedTitles.set(el, next);
-        el.setAttribute("title", "");
-        if (visibleRef.current) {
-          setTipState({ text: next, visible: true });
-        }
-      });
-      obs.observe(el, { attributes: true, attributeFilter: ["title"] });
-      observerRef.current = obs;
-    };
-
-    const revealTarget = (el: Element) => {
-      if (activeElRef.current !== el || !el.isConnected) return;
-      const text = suppressNativeTitle(el);
-      if (!text.trim()) {
-        hideTooltip(false);
-        return;
-      }
-      clearCoolTimer();
-      isWarmRef.current = true;
-      setTipState({ text, visible: true });
-    };
-
-    const activateTarget = (target: Element, instant: boolean) => {
-      if (target === activeElRef.current) return;
-      clearShowTimer();
-      disconnectObserver();
-      restoreNativeTitle(activeElRef.current);
-
-      activeElRef.current = target;
-      const text = suppressNativeTitle(target);
-      if (!text.trim()) {
-        activeElRef.current = null;
-        return;
-      }
-      watchActiveTitle(target);
-
-      const delay = instant
-        ? 0
-        : isWarmRef.current
-          ? TOOLTIP_WARM_DELAY_MS
-          : TOOLTIP_SHOW_DELAY_MS;
-
-      if (delay === 0) {
-        revealTarget(target);
-      } else {
-        showTimerRef.current = window.setTimeout(() => {
-          showTimerRef.current = null;
-          revealTarget(target);
-        }, delay);
-      }
-    };
-
-    const onPointerOver = (e: PointerEvent) => {
-      if (e.pointerType === "touch") return;
-      const target = findTooltipTarget(e.target);
-      if (!target) {
-        if (activeElRef.current) hideTooltip(false);
-        return;
-      }
-      activateTarget(target, false);
-    };
-
-    const onPointerOut = (e: PointerEvent) => {
-      if (!activeElRef.current) return;
-      const next = findTooltipTarget(e.relatedTarget);
-      if (next === activeElRef.current) return;
-      if (!next) {
-        hideTooltip(false);
-      }
-    };
-
-    const onFocusIn = (e: FocusEvent) => {
-      const target = findTooltipTarget(e.target);
-      if (!target) return;
-      // Only show tooltip on keyboard focus-visible, not regular mouse clicks.
-      try {
-        if (!target.matches(":focus-visible")) return;
-      } catch {
-        return;
-      }
-      activateTarget(target, true);
-    };
-
-    const onFocusOut = () => {
-      if (activeElRef.current) hideTooltip(true);
-    };
-
-    const dismissVisibleOnly = () => {
-      clearShowTimer();
-      clearCoolTimer();
-      isWarmRef.current = false;
-      setTipState((prev) => (prev.visible ? { ...prev, visible: false } : prev));
-    };
-
-    const onPointerDown = () => {
-      // Keep native title suppressed while the pointer remains over the clicked
-      // element so the browser won't pop a native tooltip after clicking.
-      if (activeElRef.current || visibleRef.current) dismissVisibleOnly();
-    };
-
-    const onScroll = () => {
-      if (activeElRef.current || visibleRef.current) hideTooltip(true);
-    };
-
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && (activeElRef.current || visibleRef.current)) {
-        hideTooltip(true);
-      }
-    };
-
-    const onBlurOrResize = () => {
-      if (activeElRef.current || visibleRef.current) hideTooltip(true);
-    };
-
-    document.addEventListener("pointerover", onPointerOver, true);
-    document.addEventListener("pointerout", onPointerOut, true);
-    document.addEventListener("pointerdown", onPointerDown, true);
-    document.addEventListener("focusin", onFocusIn, true);
-    document.addEventListener("focusout", onFocusOut, true);
-    document.addEventListener("keydown", onKeyDown, true);
-    window.addEventListener("scroll", onScroll, true);
-    window.addEventListener("resize", onBlurOrResize);
-    window.addEventListener("blur", onBlurOrResize);
-
-    return () => {
-      clearShowTimer();
-      clearCoolTimer();
-      disconnectObserver();
-      restoreNativeTitle(activeElRef.current);
-      activeElRef.current = null;
-      document.removeEventListener("pointerover", onPointerOver, true);
-      document.removeEventListener("pointerout", onPointerOut, true);
-      document.removeEventListener("pointerdown", onPointerDown, true);
-      document.removeEventListener("focusin", onFocusIn, true);
-      document.removeEventListener("focusout", onFocusOut, true);
-      document.removeEventListener("keydown", onKeyDown, true);
-      window.removeEventListener("scroll", onScroll, true);
-      window.removeEventListener("resize", onBlurOrResize);
-      window.removeEventListener("blur", onBlurOrResize);
-    };
-  }, []);
+  useEffect(
+    () =>
+      attachGlobalTooltipListeners(
+        {
+          activeElRef,
+          stashedTitlesRef,
+          showTimerRef,
+          coolTimerRef,
+          isWarmRef,
+          observerRef,
+          visibleRef,
+        },
+        setTipState,
+      ),
+    [],
+  );
 
   // Guard while visible: hide immediately if anchor unmounts or becomes hidden (e.g. archiving a row).
   useEffect(() => {
     if (!tipState.visible) return;
     let rafId = 0;
     const tick = () => {
-      const ok = reposition();
+      const ok = repositionTooltipElement(tipRef.current, activeElRef.current);
       if (!ok) {
-        const el = activeElRef.current;
-        if (el) {
-          const orig = stashedTitlesRef.current.get(el);
-          if (orig !== undefined) {
-            stashedTitlesRef.current.delete(el);
-            if (el.isConnected && el.hasAttribute("title") && el.getAttribute("title") === "") {
-              el.setAttribute("title", orig);
-            }
-          }
-        }
+        restoreNativeTitle(activeElRef.current, stashedTitlesRef.current);
         activeElRef.current = null;
         isWarmRef.current = false;
         setTipState((prev) => (prev.visible ? { ...prev, visible: false } : prev));

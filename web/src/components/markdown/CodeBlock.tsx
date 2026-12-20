@@ -72,6 +72,73 @@ function highlightCode(code: string, lang: string): string {
     .replace(/>/g, "&gt;");
 }
 
+function SvgBlockHeader({
+  streaming,
+  hasSvg,
+  mode,
+  copied,
+  onToggleMode,
+  onZoom,
+  onDownload,
+  onCopy,
+}: {
+  streaming?: boolean;
+  hasSvg: boolean;
+  mode: "preview" | "source";
+  copied: boolean;
+  onToggleMode: () => void;
+  onZoom: () => void;
+  onDownload: () => void;
+  onCopy: () => void;
+}) {
+  const { L } = useI18n();
+  return (
+    <div className="md-block-head">
+      <span className="md-block-lang">
+        SVG{streaming ? L(" · 生成中…", " · Generating…") : ""}
+      </span>
+      <div className="md-block-actions">
+        {!streaming && hasSvg && (
+          <>
+            <button
+              type="button"
+              className={`md-head-btn${mode === "preview" ? " is-active" : ""}`}
+              onClick={onToggleMode}
+            >
+              {mode === "preview" ? <Code2 size={12} /> : <Eye size={12} />}
+              <span>{mode === "preview" ? L("源码", "Source") : L("预览", "Preview")}</span>
+            </button>
+            <button
+              type="button"
+              className="md-head-btn"
+              onClick={onZoom}
+              title={L("全屏放大", "Fullscreen")}
+            >
+              <Maximize2 size={12} />
+            </button>
+            <button
+              type="button"
+              className="md-head-btn"
+              onClick={onDownload}
+              title={L("导出 SVG", "Export SVG")}
+            >
+              <Download size={12} />
+            </button>
+          </>
+        )}
+        <button
+          type="button"
+          className={`md-head-btn${copied ? " is-copied" : ""}`}
+          onClick={onCopy}
+        >
+          {copied ? <Check size={12} /> : <Copy size={12} />}
+          <span>{copied ? L("已复制", "Copied") : L("复制", "Copy")}</span>
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function SvgBlock({ code, streaming }: { code: string; streaming?: boolean }) {
   const { L } = useI18n();
   const [mode, setMode] = useState<"preview" | "source">("preview");
@@ -112,49 +179,16 @@ function SvgBlock({ code, streaming }: { code: string; streaming?: boolean }) {
 
   return (
     <div className="md-rich-block">
-      <div className="md-block-head">
-        <span className="md-block-lang">
-          SVG{streaming ? L(" · 生成中…", " · Generating…") : ""}
-        </span>
-        <div className="md-block-actions">
-          {!streaming && sanitizedSvg && (
-            <>
-              <button
-                type="button"
-                className={`md-head-btn${mode === "preview" ? " is-active" : ""}`}
-                onClick={() => setMode((m) => (m === "preview" ? "source" : "preview"))}
-              >
-                {mode === "preview" ? <Code2 size={12} /> : <Eye size={12} />}
-                <span>{mode === "preview" ? L("源码", "Source") : L("预览", "Preview")}</span>
-              </button>
-              <button
-                type="button"
-                className="md-head-btn"
-                onClick={() => setZoomOpen(true)}
-                title={L("全屏放大", "Fullscreen")}
-              >
-                <Maximize2 size={12} />
-              </button>
-              <button
-                type="button"
-                className="md-head-btn"
-                onClick={handleDownloadSvg}
-                title={L("导出 SVG", "Export SVG")}
-              >
-                <Download size={12} />
-              </button>
-            </>
-          )}
-          <button
-            type="button"
-            className={`md-head-btn${copied ? " is-copied" : ""}`}
-            onClick={handleCopy}
-          >
-            {copied ? <Check size={12} /> : <Copy size={12} />}
-            <span>{copied ? L("已复制", "Copied") : L("复制", "Copy")}</span>
-          </button>
-        </div>
-      </div>
+      <SvgBlockHeader
+        streaming={streaming}
+        hasSvg={Boolean(sanitizedSvg)}
+        mode={mode}
+        copied={copied}
+        onToggleMode={() => setMode((m) => (m === "preview" ? "source" : "preview"))}
+        onZoom={() => setZoomOpen(true)}
+        onDownload={handleDownloadSvg}
+        onCopy={handleCopy}
+      />
 
       {showPreview ? (
         <SvgInlineFrame
@@ -249,6 +283,100 @@ function DiffBlock({ code }: { code: string }) {
   );
 }
 
+function CodeBlockFoldButton({
+  expanded,
+  lineCount,
+  onToggle,
+}: {
+  expanded: boolean;
+  lineCount: number;
+  onToggle: () => void;
+}) {
+  const { L } = useI18n();
+  return (
+    <button type="button" className="md-code-fold-btn" onClick={onToggle}>
+      {expanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+      <span>
+        {expanded
+          ? L("收起代码", "Collapse code")
+          : L(`展开全部 ${lineCount} 行`, `Show all ${lineCount} lines`)}
+      </span>
+    </button>
+  );
+}
+
+function CodeBlockSourceView({
+  lang,
+  isHtml,
+  isPreviewHint,
+  streaming,
+  copied,
+  isCollapsible,
+  expanded,
+  lineCount,
+  highlighted,
+  onPreviewHtml,
+  onCopy,
+  onToggleExpand,
+}: {
+  lang: string;
+  isHtml: boolean;
+  isPreviewHint: boolean;
+  streaming: boolean;
+  copied: boolean;
+  isCollapsible: boolean;
+  expanded: boolean;
+  lineCount: number;
+  highlighted: string;
+  onPreviewHtml: () => void;
+  onCopy: () => void;
+  onToggleExpand: () => void;
+}) {
+  const { L } = useI18n();
+  return (
+    <div className="md-code-block">
+      <div className="md-block-head">
+        <span className="md-block-lang">
+          {lang || "text"}
+          {isHtml && isPreviewHint && streaming ? L(" · 生成交互视图中…", " · Generating preview…") : ""}
+        </span>
+        <div className="md-block-actions">
+          {isHtml && !streaming && (
+            <button
+              type="button"
+              className="md-head-btn"
+              onClick={onPreviewHtml}
+              title={L("在沙箱中交互预览", "Interactive sandbox preview")}
+            >
+              <Eye size={12} />
+              <span>{L("预览", "Preview")}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            className={`md-head-btn${copied ? " is-copied" : ""}`}
+            onClick={onCopy}
+          >
+            {copied ? <Check size={12} /> : <Copy size={12} />}
+            <span>{copied ? L("已复制", "Copied") : L("复制", "Copy")}</span>
+          </button>
+        </div>
+      </div>
+      <div className={`md-code-scroll${isCollapsible && !expanded ? " is-collapsed" : ""}`}>
+        <pre className="md-code-pre">
+          <code
+            className={lang ? `hljs language-${lang}` : "hljs"}
+            dangerouslySetInnerHTML={{ __html: highlighted }}
+          />
+        </pre>
+      </div>
+      {isCollapsible && (
+        <CodeBlockFoldButton expanded={expanded} lineCount={lineCount} onToggle={onToggleExpand} />
+      )}
+    </div>
+  );
+}
+
 export const CodeBlock = memo(function CodeBlock({
   className,
   meta,
@@ -287,17 +415,9 @@ export const CodeBlock = memo(function CodeBlock({
     [isSpecialBlock, normalized, lang],
   );
 
-  if (lang === "mermaid") {
-    return <MermaidBlock code={normalized} streaming={streaming} />;
-  }
-
-  if (lang === "svg") {
-    return <SvgBlock code={normalized} streaming={streaming} />;
-  }
-
-  if (lang === "diff" || lang === "patch") {
-    return <DiffBlock code={normalized} />;
-  }
+  if (lang === "mermaid") return <MermaidBlock code={normalized} streaming={streaming} />;
+  if (lang === "svg") return <SvgBlock code={normalized} streaming={streaming} />;
+  if (lang === "diff" || lang === "patch") return <DiffBlock code={normalized} />;
 
   if (showHtmlPreview) {
     return (
@@ -312,8 +432,6 @@ export const CodeBlock = memo(function CodeBlock({
     );
   }
 
-  const isCollapsible = lineCount > COLLAPSE_LINE_THRESHOLD;
-
   const handleCopy = () => {
     void navigator.clipboard?.writeText(normalized);
     setCopied(true);
@@ -321,56 +439,19 @@ export const CodeBlock = memo(function CodeBlock({
   };
 
   return (
-    <div className="md-code-block">
-      <div className="md-block-head">
-        <span className="md-block-lang">
-          {lang || "text"}
-          {isHtml && isPreviewHint && streaming ? L(" · 生成交互视图中…", " · Generating preview…") : ""}
-        </span>
-        <div className="md-block-actions">
-          {isHtml && !streaming && (
-            <button
-              type="button"
-              className="md-head-btn"
-              onClick={() => setHtmlPreviewMode(true)}
-              title={L("在沙箱中交互预览", "Interactive sandbox preview")}
-            >
-              <Eye size={12} />
-              <span>{L("预览", "Preview")}</span>
-            </button>
-          )}
-          <button
-            type="button"
-            className={`md-head-btn${copied ? " is-copied" : ""}`}
-            onClick={handleCopy}
-          >
-            {copied ? <Check size={12} /> : <Copy size={12} />}
-            <span>{copied ? L("已复制", "Copied") : L("复制", "Copy")}</span>
-          </button>
-        </div>
-      </div>
-      <div className={`md-code-scroll${isCollapsible && !expanded ? " is-collapsed" : ""}`}>
-        <pre className="md-code-pre">
-          <code
-            className={lang ? `hljs language-${lang}` : "hljs"}
-            dangerouslySetInnerHTML={{ __html: highlighted }}
-          />
-        </pre>
-      </div>
-      {isCollapsible && (
-        <button
-          type="button"
-          className="md-code-fold-btn"
-          onClick={() => setExpanded((v) => !v)}
-        >
-          {expanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
-          <span>
-            {expanded
-              ? L("收起代码", "Collapse code")
-              : L(`展开全部 ${lineCount} 行`, `Show all ${lineCount} lines`)}
-          </span>
-        </button>
-      )}
-    </div>
+    <CodeBlockSourceView
+      lang={lang}
+      isHtml={isHtml}
+      isPreviewHint={isPreviewHint}
+      streaming={streaming}
+      copied={copied}
+      isCollapsible={lineCount > COLLAPSE_LINE_THRESHOLD}
+      expanded={expanded}
+      lineCount={lineCount}
+      highlighted={highlighted}
+      onPreviewHtml={() => setHtmlPreviewMode(true)}
+      onCopy={handleCopy}
+      onToggleExpand={() => setExpanded((v) => !v)}
+    />
   );
 });

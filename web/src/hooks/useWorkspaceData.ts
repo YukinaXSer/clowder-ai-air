@@ -25,76 +25,173 @@ export interface UseWorkspaceDataOptions {
   getCurrentFocusContext: () => FocusContext;
 }
 
-export function useWorkspaceData({
-  activeTopicId,
-  creatingNewTopic,
-  activeTopicIdRef,
-  creatingNewTopicRef,
-  setActiveTopicId,
-  setActiveWorkId,
-  getCurrentFocusContext,
-}: UseWorkspaceDataOptions) {
-  const [agents, setAgents] = useState<Agent[]>([]);
-  const [projects, setProjects] = useState<Project[]>([]);
-  const [topics, setTopics] = useState<Topic[]>([]);
-  const [archivedTopics, setArchivedTopics] = useState<Topic[]>([]);
-  const [topicsLoaded, setTopicsLoaded] = useState(false);
-  const [externalTopic, setExternalTopic] = useState<Topic | null>(null);
+function useTopicReadState(params: {
+  activeTopicIdRef: React.RefObject<string | null>;
+  setTopics: React.Dispatch<React.SetStateAction<Topic[]>>;
+  getCurrentFocusContext: () => FocusContext;
+}) {
+  const { activeTopicIdRef, setTopics, getCurrentFocusContext } = params;
+  const [manuallyUnreadTopicId, setManuallyUnreadTopicId] = useState<string | null>(null);
+  const manuallyUnreadTopicIdRef = useRef<string | null>(null);
+
+  const handleMarkTopicUnread = useCallback(
+    async (t: Topic) => {
+      if (t.id === activeTopicIdRef.current) {
+        manuallyUnreadTopicIdRef.current = t.id;
+        setManuallyUnreadTopicId(t.id);
+      }
+      try {
+        const updated = await api.markTopicUnread(t.id);
+        setTopics((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+      } catch {
+        if (manuallyUnreadTopicIdRef.current === t.id) {
+          manuallyUnreadTopicIdRef.current = null;
+          setManuallyUnreadTopicId(null);
+        }
+      }
+    },
+    [activeTopicIdRef, setTopics],
+  );
+
+  const handleMarkTopicRead = useCallback(async (t: Topic) => {
+    if (manuallyUnreadTopicIdRef.current === t.id) {
+      manuallyUnreadTopicIdRef.current = null;
+      setManuallyUnreadTopicId(null);
+    }
+    try {
+      const updated = await api.markTopicRead(t.id);
+      setTopics((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+    } catch {
+      // ignore transient read-sync errors
+    }
+  }, [setTopics]);
+
+  const markReadIfVisible = useCallback(
+    (topicId: string, upToSeq?: number) => {
+      if (manuallyUnreadTopicIdRef.current === topicId) return;
+      const ctx = getCurrentFocusContext();
+      if (!ctx.windowFocused || ctx.viewedTopicId !== topicId) return;
+      void api
+        .markTopicRead(topicId, upToSeq)
+        .then((updated) => {
+          setTopics((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+        })
+        .catch(() => {
+          // ignore transient read-sync errors
+        });
+    },
+    [getCurrentFocusContext, setTopics],
+  );
+
+  const clearManualUnread = useCallback(() => {
+    if (manuallyUnreadTopicIdRef.current !== null) {
+      manuallyUnreadTopicIdRef.current = null;
+      setManuallyUnreadTopicId(null);
+    }
+  }, []);
+
+  return {
+    manuallyUnreadTopicId,
+    clearManualUnread,
+    handleMarkTopicUnread,
+    handleMarkTopicRead,
+    markReadIfVisible,
+  };
+}
+
+function useExternalTopicAndTitles(params: {
+  activeTopicId: string | null;
+  creatingNewTopic: boolean;
+  topics: Topic[];
+  archivedTopics: Topic[];
+  topicsLoaded: boolean;
+  topicsRef: React.RefObject<Topic[]>;
+  externalTopic: Topic | null;
+  externalTopicRef: React.RefObject<Topic | null>;
+  setTopics: React.Dispatch<React.SetStateAction<Topic[]>>;
+  setExternalTopic: React.Dispatch<React.SetStateAction<Topic | null>>;
+  setActiveTopicId: React.Dispatch<React.SetStateAction<string | null>>;
+}) {
+  const {
+    activeTopicId, creatingNewTopic, topics, archivedTopics, topicsLoaded,
+    topicsRef, externalTopic, externalTopicRef, setTopics, setExternalTopic, setActiveTopicId,
+  } = params;
+  const [extraTopicTitles, setExtraTopicTitles] = useState<Record<string, string>>({});
+  const fetchedTopicTitleIdsRef = useRef<Set<string>>(new Set());
+
+  // Load topic metadata directly when viewing an archived topic (not in active sidebar list).
+  useEffect(() => {
+    if (!activeTopicId || creatingNewTopic || !topicsLoaded) return;
+    if (topics.some((t) => t.id === activeTopicId)) {
+      setExternalTopic((prev) => (prev?.id === activeTopicId ? null : prev));
+      return;
+    }
+    if (externalTopicRef.current?.id === activeTopicId) return;
+    let cancelled = false;
+    void api
+      .getTopic(activeTopicId)
+      .then((res) => {
+        if (cancelled) return;
+        if (res.topic.archived) {
+          setExternalTopic(res.topic);
+        } else {
+          setExternalTopic(null);
+          setTopics((prev) => upsertActiveTopic(prev, res.topic));
+        }
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        if (err instanceof ApiError && err.status === 404) {
+          setExternalTopic((prev) => (prev?.id === activeTopicId ? null : prev));
+          setActiveTopicId((curr) =>
+            curr !== activeTopicId ? curr : (topicsRef.current.find((t) => t.id !== activeTopicId)?.id ?? null),
+          );
+        }
+      });
+    return () => { cancelled = true; };
+  }, [activeTopicId, creatingNewTopic, topics, topicsLoaded, setActiveTopicId, setExternalTopic, setTopics, externalTopicRef, topicsRef]);
+
+  const topicTitles = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const [id, title] of Object.entries(extraTopicTitles)) if (title) map.set(id, title);
+    for (const t of archivedTopics) if (t.title) map.set(t.id, t.title);
+    for (const t of topics) if (t.title) map.set(t.id, t.title);
+    if (externalTopic?.title) map.set(externalTopic.id, externalTopic.title);
+    return map;
+  }, [extraTopicTitles, archivedTopics, topics, externalTopic]);
+
+  const ensureTopicTitles = useCallback((ids: readonly string[]) => {
+    for (const rawId of ids) {
+      const id = rawId.trim();
+      if (!id || fetchedTopicTitleIdsRef.current.has(id)) continue;
+      fetchedTopicTitleIdsRef.current.add(id);
+      void api
+        .getTopic(id)
+        .then((res) => {
+          const title = res.topic?.title?.trim();
+          if (title) setExtraTopicTitles((prev) => (prev[id] === title ? prev : { ...prev, [id]: title }));
+        })
+        .catch(() => {
+          // keep marked as attempted so missing/deleted topic IDs never refetch in a loop
+        });
+    }
+  }, []);
+
+  return { topicTitles, ensureTopicTitles };
+}
+
+function useWorkspaceSecondaryResources(
+  setActiveWorkId: React.Dispatch<React.SetStateAction<string | null>>,
+) {
   const [works, setWorks] = useState<Work[]>([]);
   const [pendingApprovals, setPendingApprovals] = useState<Approval[]>([]);
   const [handledApprovals, setHandledApprovals] = useState<Approval[]>([]);
   const [schedules, setSchedules] = useState<Schedule[]>([]);
   const [paseoAvailable, setPaseoAvailable] = useState<PaseoSchedulePreview[]>([]);
   const [schedulesRevision, setSchedulesRevision] = useState(0);
-  const [manuallyUnreadTopicId, setManuallyUnreadTopicId] = useState<string | null>(null);
-  const [extraTopicTitles, setExtraTopicTitles] = useState<Record<string, string>>({});
-
-  const externalTopicRef = useRef<Topic | null>(externalTopic);
-  externalTopicRef.current = externalTopic;
-  const topicsRef = useRef<Topic[]>(topics);
-  topicsRef.current = topics;
-  const knownTopicsRef = useRef<Map<string, Topic>>(new Map());
-  const initialTopicsSeededRef = useRef(false);
-  const suppressedStopUntilRef = useRef<Map<string, number>>(new Map());
-  const lastPingNoteByTopicRef = useRef<Map<string, string>>(new Map());
-  const manuallyUnreadTopicIdRef = useRef<string | null>(null);
-  const fetchedTopicTitleIdsRef = useRef<Set<string>>(new Set());
-
-  const refreshAgents = useCallback(async (nextAgents?: Agent[]) => {
-    if (nextAgents) {
-      setAgents(nextAgents);
-      return;
-    }
-    setAgents(await api.listAgents());
-  }, []);
-
-  const applyGroups = useCallback((result: Project | GroupResult) => {
-    const project = "project" in result ? result.project : result;
-    const changes = new Map(
-      ("updatedTopics" in result ? result.updatedTopics : []).map((t) => [t.topicId, t.groupName]),
-    );
-    setProjects((prev) => prev.map((p) => (p.id === project.id ? project : p)));
-    const update = (list: Topic[]) =>
-      list.map((t) =>
-        t.projects[0]?.id === project.id
-          ? {
-              ...t,
-              projects: [project, ...t.projects.slice(1)],
-              groupName: changes.get(t.id) ?? t.groupName,
-            }
-          : t,
-      );
-    setTopics(update);
-    setArchivedTopics(update);
-  }, []);
-
-  const refreshProjects = useCallback(async () => {
-    setProjects(await api.listProjects());
-  }, []);
 
   const refreshWorks = useCallback(async () => {
-    const res = await api.listWorks();
-    setWorks(res.works ?? []);
+    setWorks((await api.listWorks()).works ?? []);
   }, []);
 
   const refreshSchedules = useCallback(async () => {
@@ -128,10 +225,7 @@ export function useWorkspaceData({
   }, []);
 
   const upsertWork = useCallback((w: Work) => {
-    setWorks((prev) => {
-      const rest = prev.filter((item) => item.id !== w.id);
-      return [w, ...rest];
-    });
+    setWorks((prev) => [w, ...prev.filter((item) => item.id !== w.id)]);
   }, []);
 
   const removeWork = useCallback(
@@ -142,42 +236,106 @@ export function useWorkspaceData({
     [setActiveWorkId],
   );
 
+  const schedulesActiveCount = useMemo(() => schedules.filter((s) => s.enabled).length, [schedules]);
+  const schedulesRunning = useMemo(() => schedules.some((s) => s.lastStatus === "running"), [schedules]);
+  const activeScheduleTopicIds = useMemo(() => collectActiveScheduleTopicIds(schedules), [schedules]);
+
+  return {
+    works, refreshWorks, upsertWork, removeWork,
+    pendingApprovals, handledApprovals, refreshInbox, upsertApproval,
+    schedules, paseoAvailable, schedulesRevision, setSchedulesRevision,
+    refreshSchedules, schedulesActiveCount, schedulesRunning, activeScheduleTopicIds,
+  };
+}
+
+function applyProjectGroupToTopics(
+  list: Topic[],
+  project: Project,
+  changes: Map<string, string | undefined>,
+): Topic[] {
+  return list.map((t) =>
+    t.projects[0]?.id === project.id
+      ? { ...t, projects: [project, ...t.projects.slice(1)], groupName: changes.get(t.id) ?? t.groupName }
+      : t,
+  );
+}
+
+function indexKnownTopicsAndPingNotes(
+  list: Topic[],
+  lastPingNoteByTopic: Map<string, string>,
+): Map<string, Topic> {
+  const map = new Map<string, Topic>();
+  for (const t of list) {
+    map.set(t.id, t);
+    if (t.needsReplyNote) lastPingNoteByTopic.set(t.id, t.needsReplyNote.trim());
+    else lastPingNoteByTopic.delete(t.id);
+  }
+  return map;
+}
+
+export function useWorkspaceData({
+  activeTopicId,
+  creatingNewTopic,
+  activeTopicIdRef,
+  creatingNewTopicRef,
+  setActiveTopicId,
+  setActiveWorkId,
+  getCurrentFocusContext,
+}: UseWorkspaceDataOptions) {
+  const [agents, setAgents] = useState<Agent[]>([]);
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [topics, setTopics] = useState<Topic[]>([]);
+  const [archivedTopics, setArchivedTopics] = useState<Topic[]>([]);
+  const [topicsLoaded, setTopicsLoaded] = useState(false);
+  const [externalTopic, setExternalTopic] = useState<Topic | null>(null);
+
+  const externalTopicRef = useRef<Topic | null>(externalTopic);
+  externalTopicRef.current = externalTopic;
+  const topicsRef = useRef<Topic[]>(topics);
+  topicsRef.current = topics;
+  const knownTopicsRef = useRef<Map<string, Topic>>(new Map());
+  const initialTopicsSeededRef = useRef(false);
+  const suppressedStopUntilRef = useRef<Map<string, number>>(new Map());
+  const lastPingNoteByTopicRef = useRef<Map<string, string>>(new Map());
+
+  const refreshAgents = useCallback(async (nextAgents?: Agent[]) => {
+    setAgents(nextAgents ?? (await api.listAgents()));
+  }, []);
+
+  const applyGroups = useCallback((result: Project | GroupResult) => {
+    const project = "project" in result ? result.project : result;
+    const changes = new Map(
+      ("updatedTopics" in result ? result.updatedTopics : []).map((t) => [t.topicId, t.groupName]),
+    );
+    setProjects((prev) => prev.map((p) => (p.id === project.id ? project : p)));
+    setTopics((prev) => applyProjectGroupToTopics(prev, project, changes));
+    setArchivedTopics((prev) => applyProjectGroupToTopics(prev, project, changes));
+  }, []);
+
+  const refreshProjects = useCallback(async () => {
+    setProjects(await api.listProjects());
+  }, []);
+
   const refreshTopics = useCallback(async () => {
     try {
       const [list, archivedList] = await Promise.all([
         api.listTopics(),
         api.listTopics({ archived: "only" }).catch(() => [] as Topic[]),
       ]);
-      const map = new Map<string, Topic>();
-      for (const t of list) {
-        map.set(t.id, t);
-        if (t.needsReplyNote) {
-          lastPingNoteByTopicRef.current.set(t.id, t.needsReplyNote.trim());
-        } else {
-          lastPingNoteByTopicRef.current.delete(t.id);
-        }
-      }
-      knownTopicsRef.current = map;
+      knownTopicsRef.current = indexKnownTopicsAndPingNotes(list, lastPingNoteByTopicRef.current);
       initialTopicsSeededRef.current = true;
       setTopics(list);
       setArchivedTopics(archivedList);
-      setActiveTopicId((prev) => {
-        if (prev) return prev;
-        if (creatingNewTopicRef.current) return null;
-        return list[0]?.id ?? null;
-      });
+      setActiveTopicId((prev) => (prev || creatingNewTopicRef.current ? prev : (list[0]?.id ?? null)));
       setTopicsLoaded(true);
     } catch {
-      // Keep topicsLoaded unchanged on transient startup/restart errors so we never
-      // discard a restored activeTopicId before the backend finishes coming up.
+      // Keep topicsLoaded unchanged on transient startup/restart errors.
     }
   }, [creatingNewTopicRef, setActiveTopicId]);
 
   const updateKnownTopic = useCallback((updated: Topic) => {
     knownTopicsRef.current.set(updated.id, updated);
-    if (!(updated.needsReplyNote ?? "").trim()) {
-      lastPingNoteByTopicRef.current.delete(updated.id);
-    }
+    if (!(updated.needsReplyNote ?? "").trim()) lastPingNoteByTopicRef.current.delete(updated.id);
     if (updated.archived) {
       setTopics((prev) => prev.filter((t) => t.id !== updated.id));
       setExternalTopic((prev) => (prev?.id === updated.id ? updated : prev));
@@ -187,191 +345,18 @@ export function useWorkspaceData({
     }
   }, []);
 
-  // Load topic metadata directly when viewing an archived topic (not in active sidebar list).
-  useEffect(() => {
-    if (!activeTopicId || creatingNewTopic || !topicsLoaded) return;
-    if (topics.some((t) => t.id === activeTopicId)) {
-      setExternalTopic((prev) => (prev?.id === activeTopicId ? null : prev));
-      return;
-    }
-    if (externalTopicRef.current?.id === activeTopicId) return;
-    let cancelled = false;
-    void api
-      .getTopic(activeTopicId)
-      .then((res) => {
-        if (cancelled) return;
-        if (res.topic.archived) {
-          setExternalTopic(res.topic);
-        } else {
-          setExternalTopic(null);
-          setTopics((prev) => upsertActiveTopic(prev, res.topic));
-        }
-      })
-      .catch((err) => {
-        if (cancelled) return;
-        if (err instanceof ApiError && err.status === 404) {
-          setExternalTopic((prev) => (prev?.id === activeTopicId ? null : prev));
-          setActiveTopicId((curr) => {
-            if (curr !== activeTopicId) return curr;
-            return topicsRef.current.find((t) => t.id !== activeTopicId)?.id ?? null;
-          });
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [activeTopicId, creatingNewTopic, topics, topicsLoaded, setActiveTopicId]);
-
-  const topicTitles = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const [id, title] of Object.entries(extraTopicTitles)) {
-      if (title) map.set(id, title);
-    }
-    for (const t of archivedTopics) {
-      if (t.title) map.set(t.id, t.title);
-    }
-    for (const t of topics) {
-      if (t.title) map.set(t.id, t.title);
-    }
-    if (externalTopic?.title) {
-      map.set(externalTopic.id, externalTopic.title);
-    }
-    return map;
-  }, [extraTopicTitles, archivedTopics, topics, externalTopic]);
-
-  const ensureTopicTitles = useCallback((ids: readonly string[]) => {
-    for (const rawId of ids) {
-      const id = rawId.trim();
-      if (!id || fetchedTopicTitleIdsRef.current.has(id)) continue;
-      fetchedTopicTitleIdsRef.current.add(id);
-      void api
-        .getTopic(id)
-        .then((res) => {
-          const title = res.topic?.title?.trim();
-          if (title) {
-            setExtraTopicTitles((prev) => (prev[id] === title ? prev : { ...prev, [id]: title }));
-          }
-        })
-        .catch(() => {
-          // keep marked as attempted so missing/deleted topic IDs never refetch in a loop
-        });
-    }
-  }, []);
-
-  const handleMarkTopicUnread = useCallback(
-    async (t: Topic) => {
-      if (t.id === activeTopicIdRef.current) {
-        manuallyUnreadTopicIdRef.current = t.id;
-        setManuallyUnreadTopicId(t.id);
-      }
-      try {
-        const updated = await api.markTopicUnread(t.id);
-        setTopics((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
-      } catch {
-        if (manuallyUnreadTopicIdRef.current === t.id) {
-          manuallyUnreadTopicIdRef.current = null;
-          setManuallyUnreadTopicId(null);
-        }
-      }
-    },
-    [activeTopicIdRef],
-  );
-
-  const handleMarkTopicRead = useCallback(async (t: Topic) => {
-    if (manuallyUnreadTopicIdRef.current === t.id) {
-      manuallyUnreadTopicIdRef.current = null;
-      setManuallyUnreadTopicId(null);
-    }
-    try {
-      const updated = await api.markTopicRead(t.id);
-      setTopics((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
-    } catch {
-      // ignore transient read-sync errors
-    }
-  }, []);
-
-  const markReadIfVisible = useCallback(
-    (topicId: string, upToSeq?: number) => {
-      if (manuallyUnreadTopicIdRef.current === topicId) return;
-      const ctx = getCurrentFocusContext();
-      if (!ctx.windowFocused || ctx.viewedTopicId !== topicId) return;
-      void api
-        .markTopicRead(topicId, upToSeq)
-        .then((updated) => {
-          setTopics((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
-        })
-        .catch(() => {
-          // ignore transient read-sync errors
-        });
-    },
-    [getCurrentFocusContext],
-  );
-
-  const clearManualUnread = useCallback(() => {
-    if (manuallyUnreadTopicIdRef.current !== null) {
-      manuallyUnreadTopicIdRef.current = null;
-      setManuallyUnreadTopicId(null);
-    }
-  }, []);
-
-  const schedulesActiveCount = useMemo(
-    () => schedules.filter((s) => s.enabled).length,
-    [schedules],
-  );
-  const schedulesRunning = useMemo(
-    () => schedules.some((s) => s.lastStatus === "running"),
-    [schedules],
-  );
-  const activeScheduleTopicIds = useMemo(
-    () => collectActiveScheduleTopicIds(schedules),
-    [schedules],
-  );
+  const secondary = useWorkspaceSecondaryResources(setActiveWorkId);
+  const { topicTitles, ensureTopicTitles } = useExternalTopicAndTitles({
+    activeTopicId, creatingNewTopic, topics, archivedTopics, topicsLoaded,
+    topicsRef, externalTopic, externalTopicRef, setTopics, setExternalTopic, setActiveTopicId,
+  });
+  const readState = useTopicReadState({ activeTopicIdRef, setTopics, getCurrentFocusContext });
 
   return {
-    agents,
-    setAgents,
-    refreshAgents,
-    projects,
-    setProjects,
-    refreshProjects,
-    applyGroups,
-    topics,
-    setTopics,
-    archivedTopics,
-    setArchivedTopics,
-    topicsLoaded,
-    externalTopic,
-    setExternalTopic,
-    externalTopicRef,
-    topicsRef,
-    knownTopicsRef,
-    initialTopicsSeededRef,
-    suppressedStopUntilRef,
-    lastPingNoteByTopicRef,
-    refreshTopics,
-    updateKnownTopic,
-    works,
-    refreshWorks,
-    upsertWork,
-    removeWork,
-    pendingApprovals,
-    handledApprovals,
-    refreshInbox,
-    upsertApproval,
-    schedules,
-    paseoAvailable,
-    schedulesRevision,
-    setSchedulesRevision,
-    refreshSchedules,
-    schedulesActiveCount,
-    schedulesRunning,
-    activeScheduleTopicIds,
-    topicTitles,
-    ensureTopicTitles,
-    manuallyUnreadTopicId,
-    clearManualUnread,
-    handleMarkTopicUnread,
-    handleMarkTopicRead,
-    markReadIfVisible,
+    agents, setAgents, refreshAgents, projects, setProjects, refreshProjects, applyGroups,
+    topics, setTopics, archivedTopics, setArchivedTopics, topicsLoaded, externalTopic,
+    setExternalTopic, externalTopicRef, topicsRef, knownTopicsRef, initialTopicsSeededRef,
+    suppressedStopUntilRef, lastPingNoteByTopicRef, refreshTopics, updateKnownTopic,
+    ...secondary, topicTitles, ensureTopicTitles, ...readState,
   };
 }

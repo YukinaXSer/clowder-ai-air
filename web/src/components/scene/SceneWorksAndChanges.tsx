@@ -100,6 +100,89 @@ export function SceneWorksList({
   );
 }
 
+function SceneChangeFileRow({
+  repo,
+  file,
+  openTabIds,
+  onOpenDiff,
+  onQuoteFile,
+}: {
+  repo: GitRepoStatus;
+  file: GitRepoStatus["files"][number];
+  openTabIds: Set<string>;
+  onOpenDiff: (tab: CenterTab) => void;
+  onQuoteFile: (refText: string) => void;
+}) {
+  const { L } = useI18n();
+  const fileActions = useFileActions();
+  const { fileName, dirPart } = splitRelPath(file.relPath);
+  const tab = makeDiffCenterTab({
+    repoPath: repo.projectPath,
+    repoName: repo.projectName,
+    relPath: file.relPath,
+    status: file.status,
+  });
+  const isSelected = openTabIds.has(tab.id);
+  const fileRef = `\`${repo.projectName}/${file.relPath}\``;
+
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      draggable
+      className={`tree-row scene-change-row${isSelected ? " is-selected" : ""}`}
+      title={L(
+        `${file.path}（可拖入对话引用，右键更多操作）`,
+        `${file.path} (drag to quote, right-click for more)`,
+      )}
+      onClick={() => onOpenDiff(tab)}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onOpenDiff(tab);
+        }
+      }}
+      onDragStart={(e) => {
+        e.dataTransfer.setData(CLOWDER_FILE_REF_MIME, fileRef);
+        e.dataTransfer.setData("text/plain", fileRef);
+        e.dataTransfer.effectAllowed = "copy";
+      }}
+      onContextMenu={(e) => {
+        fileActions?.openContextMenu(e, {
+          fileRef: file.path,
+          label: fileName,
+          isDir: false,
+          quoteRef: fileRef,
+        });
+      }}
+    >
+      <span className={`git-status-badge is-${file.status.toLowerCase()}`}>{file.status}</span>
+      <span className="tree-hit-main">
+        <span className="tree-row-name">{fileName}</span>
+        {dirPart && <span className="tree-hit-sub">{dirPart}</span>}
+      </span>
+      {(file.additions > 0 || file.deletions > 0) && (
+        <span className="git-diff-stat">
+          {file.additions > 0 && <span className="is-add">+{file.additions}</span>}
+          {file.deletions > 0 && <span className="is-del">-{file.deletions}</span>}
+        </span>
+      )}
+      <button
+        type="button"
+        className="tree-quote-btn"
+        title={L("引用文件路径到输入框", "Quote file path in composer")}
+        aria-label={L(`引用 ${fileName} 路径`, `Quote ${fileName}`)}
+        onClick={(e) => {
+          e.stopPropagation();
+          onQuoteFile(fileRef);
+        }}
+      >
+        <MessageSquareQuote size={13} />
+      </button>
+    </div>
+  );
+}
+
 export function SceneChangesList({
   changeRepos,
   gitLoading,
@@ -120,7 +203,6 @@ export function SceneChangesList({
   onQuoteFile: (refText: string) => void;
 }) {
   const { L } = useI18n();
-  const fileActions = useFileActions();
   const q = searchQuery.trim().toLowerCase();
 
   if (gitLoading && !gitLoaded) {
@@ -142,8 +224,7 @@ export function SceneChangesList({
       repo,
       files: q
         ? repo.files.filter(
-            (file) =>
-              file.relPath.toLowerCase().includes(q) || file.path.toLowerCase().includes(q),
+            (file) => file.relPath.toLowerCase().includes(q) || file.path.toLowerCase().includes(q),
           )
         : repo.files,
     }))
@@ -165,76 +246,16 @@ export function SceneChangesList({
             </div>
           )}
           {repo.error && <div className="scene-empty-note">{repo.error}</div>}
-          {files.map((file) => {
-            const { fileName, dirPart } = splitRelPath(file.relPath);
-            const tab = makeDiffCenterTab({
-              repoPath: repo.projectPath,
-              repoName: repo.projectName,
-              relPath: file.relPath,
-              status: file.status,
-            });
-            const isSelected = openTabIds.has(tab.id);
-            const fileRef = `\`${repo.projectName}/${file.relPath}\``;
-            return (
-              <div
-                key={file.path}
-                role="button"
-                tabIndex={0}
-                draggable
-                className={`tree-row scene-change-row${isSelected ? " is-selected" : ""}`}
-                title={L(
-                  `${file.path}（可拖入对话引用，右键更多操作）`,
-                  `${file.path} (drag to quote, right-click for more)`,
-                )}
-                onClick={() => onOpenDiff(tab)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" || e.key === " ") {
-                    e.preventDefault();
-                    onOpenDiff(tab);
-                  }
-                }}
-                onDragStart={(e) => {
-                  e.dataTransfer.setData(CLOWDER_FILE_REF_MIME, fileRef);
-                  e.dataTransfer.setData("text/plain", fileRef);
-                  e.dataTransfer.effectAllowed = "copy";
-                }}
-                onContextMenu={(e) => {
-                  fileActions?.openContextMenu(e, {
-                    fileRef: file.path,
-                    label: fileName,
-                    isDir: false,
-                    quoteRef: fileRef,
-                  });
-                }}
-              >
-                <span className={`git-status-badge is-${file.status.toLowerCase()}`}>
-                  {file.status}
-                </span>
-                <span className="tree-hit-main">
-                  <span className="tree-row-name">{fileName}</span>
-                  {dirPart && <span className="tree-hit-sub">{dirPart}</span>}
-                </span>
-                {(file.additions > 0 || file.deletions > 0) && (
-                  <span className="git-diff-stat">
-                    {file.additions > 0 && <span className="is-add">+{file.additions}</span>}
-                    {file.deletions > 0 && <span className="is-del">-{file.deletions}</span>}
-                  </span>
-                )}
-                <button
-                  type="button"
-                  className="tree-quote-btn"
-                  title={L("引用文件路径到输入框", "Quote file path in composer")}
-                  aria-label={L(`引用 ${fileName} 路径`, `Quote ${fileName}`)}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onQuoteFile(fileRef);
-                  }}
-                >
-                  <MessageSquareQuote size={13} />
-                </button>
-              </div>
-            );
-          })}
+          {files.map((file) => (
+            <SceneChangeFileRow
+              key={file.path}
+              repo={repo}
+              file={file}
+              openTabIds={openTabIds}
+              onOpenDiff={onOpenDiff}
+              onQuoteFile={onQuoteFile}
+            />
+          ))}
         </div>
       ))}
     </>
