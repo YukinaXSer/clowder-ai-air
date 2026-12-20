@@ -31,6 +31,7 @@ import (
 	"github.com/meow-club/clowder-ai-air/internal/scheduler"
 	"github.com/meow-club/clowder-ai-air/internal/storage"
 	"github.com/meow-club/clowder-ai-air/internal/store"
+	"github.com/meow-club/clowder-ai-air/internal/term"
 	"github.com/meow-club/clowder-ai-air/internal/usage"
 	"github.com/meow-club/clowder-ai-air/internal/websearch"
 )
@@ -51,6 +52,7 @@ type Server struct {
 	plugins       *plugins.Manager
 	browser       *browser.Relay
 	webSearch     *websearch.Service
+	terms         *term.Manager
 	memoryMu      sync.RWMutex
 	memoryPaused  bool
 	memory        *memory.Service
@@ -167,6 +169,7 @@ func New(st *store.Store, eng *engine.Engine, runners *runtime.Registry) *Server
 		runners:              runners,
 		browser:              browser.NewRelay(),
 		webSearch:            websearch.NewService(),
+		terms:                term.NewManager(),
 		quotas:               usage.NewQuotaService(st),
 		scheduler:            scheduler.New(st, eng),
 		autoArchiver:         newAutoArchiveLoop(eng),
@@ -326,6 +329,9 @@ func (s *Server) SetDraining() {
 	if s.browser != nil {
 		s.browser.Close()
 	}
+	if s.terms != nil {
+		s.terms.Close()
+	}
 	s.closeMCPRouter()
 	if s.friends != nil {
 		s.friends.Close()
@@ -367,6 +373,9 @@ func (s *Server) Close() error {
 	s.StopStreams()
 	if s.browser != nil {
 		s.browser.Close()
+	}
+	if s.terms != nil {
+		s.terms.Close()
 	}
 	s.closeMCPRouter()
 	if s.friends != nil {

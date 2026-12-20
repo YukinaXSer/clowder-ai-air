@@ -1,10 +1,13 @@
 import type React from "react";
+import { Suspense, lazy } from "react";
 import { BrowserTabView } from "../BrowserTabView";
 import { CenterTabViewer, makeFileCenterTab, makeWorkCenterTab } from "../CenterTabViewer";
 import type { OpenWork } from "../MessageWorkCard";
 import { WorkPreviewSurface } from "../WorkPreviewSurface";
 import { HtmlVisualFrame } from "../markdown/HtmlVisualFrame";
-import type { Agent, Approval, Topic, Work } from "../../lib/api";
+import type { Agent, Approval, ProjectWorktrees, Topic, Work } from "../../lib/api";
+
+const TerminalTabView = lazy(() => import("../terminal/TerminalTabView"));
 import { formatQuickBrowserQuote } from "../../lib/externalLink";
 import {
   closeTab,
@@ -22,6 +25,7 @@ export interface WorkbenchTabContentProps {
   activeWorkbenchTab: WorkbenchTab | null;
   agents: Agent[];
   works: Work[];
+  worktreeRepos?: ProjectWorktrees[];
   windowFixed: boolean;
   approvalPin: WorkApprovalPin;
   sourceApproval: Approval | undefined;
@@ -43,6 +47,47 @@ export interface WorkbenchTabContentProps {
 
 type WorkTab = Extract<WorkbenchTab, { kind: "work" }>;
 type BrowserTab = Extract<WorkbenchTab, { kind: "browser" }>;
+type TerminalTab = Extract<WorkbenchTab, { kind: "terminal" }>;
+
+function TerminalTabContent({
+  activeTopic,
+  tab,
+  worktreeRepos,
+  applyTopicWorkbench,
+  quoteInChat,
+}: {
+  activeTopic: Topic;
+  tab: TerminalTab;
+  worktreeRepos: ProjectWorktrees[];
+  applyTopicWorkbench: WorkbenchTabContentProps["applyTopicWorkbench"];
+  quoteInChat: WorkbenchTabContentProps["quoteInChat"];
+}) {
+  return (
+    <Suspense fallback={null}>
+      <TerminalTabView
+        key={tab.id}
+        tab={tab}
+        topic={activeTopic}
+        worktreeRepos={worktreeRepos}
+        onUpdateTab={(patch) =>
+          applyTopicWorkbench(activeTopic.id, (curr) => {
+            const target = curr.tabs.find((t) => t.id === tab.id && t.kind === "terminal");
+            if (!target || target.kind !== "terminal") return curr;
+            const changed = (Object.keys(patch) as Array<keyof typeof patch>).some(
+              (k) => target[k] !== patch[k],
+            );
+            if (!changed) return curr;
+            return {
+              ...curr,
+              tabs: curr.tabs.map((t) => (t.id === target.id ? { ...target, ...patch } : t)),
+            };
+          })
+        }
+        onQuoteToChat={quoteInChat}
+      />
+    </Suspense>
+  );
+}
 
 function BrowserTabContent({
   tab,
@@ -145,11 +190,23 @@ function WorkTabContent({
 
 export function WorkbenchTabContent(props: WorkbenchTabContentProps) {
   const {
-    activeTopic, activeWorkbenchTab, agents, works, windowFixed, approvalPin, sourceApproval,
+    activeTopic, activeWorkbenchTab, agents, works, worktreeRepos = [], windowFixed, approvalPin, sourceApproval,
     workbenchByTopicRef, applyTopicWorkbench, openWorkbenchTab, openWorkView, openWorkLibrary,
     openPreviewPlugins, focusApproval, quoteInlineInChat, quoteInlineInChatRef, quoteInChat,
   } = props;
   if (!activeWorkbenchTab) return null;
+
+  if (activeWorkbenchTab.kind === "terminal") {
+    return (
+      <TerminalTabContent
+        activeTopic={activeTopic}
+        tab={activeWorkbenchTab}
+        worktreeRepos={worktreeRepos}
+        applyTopicWorkbench={applyTopicWorkbench}
+        quoteInChat={quoteInChat}
+      />
+    );
+  }
 
   if (activeWorkbenchTab.kind === "browser") {
     return (

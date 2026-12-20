@@ -257,6 +257,7 @@ function TopicSceneSlot({
 }: Omit<TopicWorkbenchPaneProps, "approvalsById" | "openTopicById" | "onMigrationStarted" | "onOpenTopic">) {
   return (
     <ScenePanel
+      onNewTerminal={() => workbench.openTerminalTab(worktrees.browseWorktree?.path)}
       onNewBrowser={supportsEmbeddedBrowser() ? () => workbench.openBrowserTab("") : undefined}
       workbenchTabs={workbench.workbenchTabs}
       activeWorkbenchTabId={workbench.activeWorkbenchTab?.id}
@@ -274,6 +275,7 @@ function TopicSceneSlot({
           activeWorkbenchTab={workbench.activeWorkbenchTab}
           agents={workspace.agents}
           works={workspace.works}
+          worktreeRepos={worktrees.worktreeRepos}
           windowFixed={windowState.windowFixed}
           approvalPin={workbench.approvalPin}
           sourceApproval={workbench.sourceApproval}

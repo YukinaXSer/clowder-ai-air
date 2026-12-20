@@ -26,8 +26,22 @@ export type PreviewTab =
 
 export type BrowserTab = { id: string; kind: "browser"; url: string; title: string; pinned?: boolean };
 
+export type TerminalTabStatus = "connecting" | "running" | "exited" | "error";
+
+export type TerminalTab = {
+  id: string;
+  kind: "terminal";
+  title: string;
+  cwd: string;
+  sessionId?: string;
+  shell?: string;
+  status?: TerminalTabStatus;
+  pinned?: boolean;
+};
+
 export type WorkbenchTab =
   | BrowserTab
+  | TerminalTab
   | PreviewTab
   | {
       id: string;
@@ -48,7 +62,7 @@ export type WorkbenchTab =
       pinned?: boolean;
     };
 
-export type DocumentTab = Exclude<WorkbenchTab, PreviewTab | BrowserTab>;
+export type DocumentTab = Exclude<WorkbenchTab, PreviewTab | BrowserTab | TerminalTab>;
 
 export function makeWorkCenterTab(
   work: Pick<Work, "id" | "title" | "slug" | "kind" | "latestVersion"> | string,
@@ -146,6 +160,18 @@ function sanitizeTab(raw: unknown): WorkbenchTab | null {
       title,
       fileRef: raw.fileRef,
       ...(isNonEmptyString(raw.canonicalPath) ? { canonicalPath: raw.canonicalPath } : {}),
+      ...pinned,
+    };
+  }
+  if (kind === "terminal") {
+    if (typeof raw.cwd !== "string") return null;
+    return {
+      id,
+      kind,
+      title,
+      cwd: raw.cwd,
+      ...(isNonEmptyString(raw.sessionId) ? { sessionId: raw.sessionId } : {}),
+      ...(isNonEmptyString(raw.shell) ? { shell: raw.shell } : {}),
       ...pinned,
     };
   }

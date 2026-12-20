@@ -42,6 +42,7 @@ interface ScenePanelProps {
   activeWorkbenchTabId?: string;
   activeTabContent: ReactNode;
   onSelectWorkbenchTab: (id?: string) => void;
+  onNewTerminal?: () => void;
   onNewBrowser?: () => void;
   onCloseWorkbenchTab: (id: string) => void;
   onPinWorkbenchTab: (id: string) => void;
@@ -491,6 +492,7 @@ export function ScenePanel(props: ScenePanelProps) {
         refPickerOpen={props.refPickerOpen}
         expanded={expanded}
         onSelectWorkbenchTab={props.onSelectWorkbenchTab}
+        onNewTerminal={props.onNewTerminal}
         onNewBrowser={props.onNewBrowser}
         onCloseWorkbenchTab={props.onCloseWorkbenchTab}
         onPinWorkbenchTab={props.onPinWorkbenchTab}

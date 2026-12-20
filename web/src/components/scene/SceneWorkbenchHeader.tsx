@@ -9,6 +9,7 @@ import {
   PanelRight,
   Pin,
   Plus,
+  Terminal,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, type KeyboardEvent, type RefObject } from "react";
@@ -34,6 +35,7 @@ interface SceneWorkbenchHeaderProps {
   refPickerOpen: boolean;
   expanded: boolean;
   onSelectWorkbenchTab: (id?: string) => void;
+  onNewTerminal?: () => void;
   onNewBrowser?: () => void;
   onCloseWorkbenchTab: (id: string) => void;
   onPinWorkbenchTab: (id: string) => void;
@@ -53,6 +55,7 @@ function getWorkbenchTabTooltip(tab: WorkbenchTab, L: ReturnType<typeof useI18n>
     return L(`${tab.repoName}/${tab.relPath}（Git 更改）`, `${tab.repoName}/${tab.relPath} (Git changes)`);
   }
   if (tab.kind === "file") return tab.fileRef;
+  if (tab.kind === "terminal") return L(`终端 · ${tab.cwd || "~"}`, `Terminal · ${tab.cwd || "~"}`);
   if (tab.kind === "work") {
     return L(
       `作品 · ${tab.title}${tab.version ? ` v${tab.version}` : ""}`,
@@ -64,6 +67,7 @@ function getWorkbenchTabTooltip(tab: WorkbenchTab, L: ReturnType<typeof useI18n>
 
 function WorkbenchTabIcon({ tab }: { tab: WorkbenchTab }) {
   if (tab.kind === "browser") return <Globe size={14} className="wb-tab-ico" />;
+  if (tab.kind === "terminal") return <Terminal size={13.5} strokeWidth={1.85} className="wb-tab-ico is-term" />;
   if (tab.kind === "diff") return <FileDiff size={13.5} strokeWidth={1.85} className="wb-tab-ico is-diff" />;
   if (tab.kind === "work") return <Layers size={13.5} strokeWidth={1.85} className="wb-tab-ico is-work" />;
   if (tab.kind === "visual") return <AppWindow size={13.5} strokeWidth={1.85} className="wb-tab-ico is-visual" />;
@@ -118,6 +122,9 @@ function WorkbenchTabItem({
     >
       <WorkbenchTabIcon tab={tab} />
       <span className="wb-tab-name">{tab.title}</span>
+      {tab.kind === "terminal" && (
+        <span className="wb-tab-term-dot" data-status={tab.status || "running"} aria-hidden="true" />
+      )}
       <button
         type="button"
         className={`wb-tab-btn${pinned ? " is-pinned" : ""}`}
@@ -255,6 +262,7 @@ function SceneFullPanelTabs({
   onSelectPanelTab,
   onLoadChanges,
   onToggleRefPicker,
+  onNewTerminal,
 }: {
   sceneTabsRef: RefObject<HTMLDivElement | null>;
   activeTab: PanelTab | "viewer";
@@ -265,6 +273,7 @@ function SceneFullPanelTabs({
   onSelectPanelTab: (tab: PanelTab) => void;
   onLoadChanges: () => void;
   onToggleRefPicker: () => void;
+  onNewTerminal?: () => void;
 }) {
   const { L } = useI18n();
   const attachLabel = !hasProjects
@@ -317,6 +326,17 @@ function SceneFullPanelTabs({
       >
         <Plus size={15} strokeWidth={1.8} />
       </button>
+      {onNewTerminal && (
+        <button
+          type="button"
+          className="scene-nav-btn"
+          onClick={onNewTerminal}
+          title={L("新建终端", "New terminal")}
+          aria-label={L("新建终端", "New terminal")}
+        >
+          <Terminal size={14} strokeWidth={1.85} />
+        </button>
+      )}
     </div>
   );
 }
@@ -479,6 +499,17 @@ export function SceneWorkbenchHeader(p: SceneWorkbenchHeaderProps) {
               />
             ))}
           </div>
+          {p.onNewTerminal && (
+            <button
+              type="button"
+              className="scene-nav-btn"
+              onClick={p.onNewTerminal}
+              title={L("新建终端", "New terminal")}
+              aria-label={L("新建终端", "New terminal")}
+            >
+              <Terminal size={14} strokeWidth={1.85} />
+            </button>
+          )}
           {p.onNewBrowser && (
             <button data-native-tooltip className="scene-nav-btn" onClick={p.onNewBrowser} title={L("新建网页", "New browser tab")}>
               <Plus size={15} />
@@ -509,6 +540,7 @@ export function SceneWorkbenchHeader(p: SceneWorkbenchHeaderProps) {
           onSelectPanelTab={p.onSelectPanelTab}
           onLoadChanges={p.onLoadChanges}
           onToggleRefPicker={() => p.onRefPickerOpenChange(!p.refPickerOpen)}
+          onNewTerminal={p.onNewTerminal}
         />
       )}
 

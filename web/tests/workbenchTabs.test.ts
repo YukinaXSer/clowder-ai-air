@@ -452,3 +452,38 @@ test("inbox navigation hides overlays and returning from a failed preview respec
   }
   assert.deepEqual(returnToApproval(state, false, "work:wk").tabs, []);
 });
+
+test("terminal tabs persist cwd/session metadata and drop transient status across reloads", () => {
+  const storage = makeMemoryStorage();
+  const state = upsertTab(EMPTY_TOPIC_WORKBENCH, {
+    id: "terminal:1",
+    kind: "terminal",
+    title: "zsh · clowder-ai-air",
+    cwd: "/repo/clowder-ai-air",
+    sessionId: "term_abc123",
+    shell: "zsh",
+    status: "running",
+    pinned: true,
+  });
+  writeTopicWorkbench("topic-term", state, storage);
+  const restored = readTopicWorkbench("topic-term", storage);
+  assert.equal(restored.activeTabId, "terminal:1");
+  assert.deepEqual(restored.tabs, [
+    {
+      id: "terminal:1",
+      kind: "terminal",
+      title: "zsh · clowder-ai-air",
+      cwd: "/repo/clowder-ai-air",
+      sessionId: "term_abc123",
+      shell: "zsh",
+      pinned: true,
+    },
+  ]);
+
+  // Missing or non-string cwd must be dropped during sanitization.
+  const bad = sanitizeTopicWorkbench({
+    sceneOpen: true,
+    tabs: [{ id: "terminal:bad", kind: "terminal", title: "zsh", cwd: 123 }],
+  });
+  assert.deepEqual(bad.tabs, []);
+});

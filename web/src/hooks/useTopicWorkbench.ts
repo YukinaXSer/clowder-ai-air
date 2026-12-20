@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { InboxFeedback } from "../components/ApprovalWorks";
 import { makeWorkCenterTab } from "../components/CenterTabViewer";
 import type { OpenWork } from "../components/MessageWorkCard";
-import type { Approval, CompanionSnapshot, Topic, Work } from "../lib/api";
+import { api, type Approval, type CompanionSnapshot, type Topic, type Work } from "../lib/api";
 import {
   browserCommand,
   subscribeBrowser,
@@ -82,6 +82,9 @@ function useWorkbenchStoreActions() {
       if (tab?.kind === "browser" && !tab.pinned) {
         void browserCommand("destroy", tabId).catch(console.error);
       }
+      if (tab?.kind === "terminal" && !tab.pinned && tab.sessionId) {
+        void api.deleteTerminal(tab.sessionId).catch(() => {});
+      }
       applyTopicWorkbench(topicId, (curr) => closeTab(curr, tabId));
     },
     [applyTopicWorkbench],
@@ -103,6 +106,7 @@ function useWorkbenchStoreActions() {
       const merged = { ...workbenchByTopicRef.current };
       for (const tab of merged[topicId].tabs) {
         if (tab.kind === "browser") void browserCommand("destroy", tab.id).catch(console.error);
+        if (tab.kind === "terminal" && tab.sessionId) void api.deleteTerminal(tab.sessionId).catch(() => {});
       }
       delete merged[topicId];
       workbenchByTopicRef.current = merged;
@@ -253,6 +257,20 @@ function computeEffectiveSceneWidth({
     : clampPaneWidth(defaultSceneWidthPref, SCENE_WIDTH_SPEC, sceneMaxWidth);
 }
 
+function makeTerminalWorkbenchTab(activeTopic: Topic, cwd?: string): WorkbenchTab {
+  const targetCwd = (cwd && cwd.trim()) || activeTopic.projects[0]?.path || "";
+  const baseName = targetCwd
+    ? targetCwd.replace(/[\\/]+$/, "").split(/[\\/]/).filter(Boolean).pop() || ""
+    : "";
+  return {
+    id: "terminal:" + crypto.randomUUID(),
+    kind: "terminal",
+    cwd: targetCwd,
+    title: baseName ? `${tr("终端", "Terminal")} · ${baseName}` : tr("终端", "Terminal"),
+    status: "connecting",
+  };
+}
+
 function useWorkbenchTabOpenAndQuote({
   activeTopic,
   activeTopicId,
@@ -333,7 +351,16 @@ function useWorkbenchTabOpenAndQuote({
     setFocusComposerTick((t) => t + 1);
   };
 
-  return { openWorkbenchTab, openVisualTab, openWorkView, quoteInlineInChat, quoteInlineInChatRef, quoteInChat };
+  const openTerminalTab = useCallback(
+    (cwd?: string) => {
+      if (!activeTopic) return false;
+      openWorkbenchTab(activeTopic.id, makeTerminalWorkbenchTab(activeTopic, cwd));
+      return true;
+    },
+    [activeTopic, openWorkbenchTab],
+  );
+
+  return { openWorkbenchTab, openVisualTab, openWorkView, openTerminalTab, quoteInlineInChat, quoteInlineInChatRef, quoteInChat };
 }
 
 export function useTopicWorkbench({

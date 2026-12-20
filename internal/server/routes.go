@@ -311,6 +311,13 @@ func (s *Server) registerBuiltinMCPIngressAndUtilityRoutes() {
 	s.mux.HandleFunc("GET /api/v1/usage/settings", s.handleGetUsageSettings)
 	s.mux.HandleFunc("PUT /api/v1/usage/settings", s.handleSaveUsageSettings)
 
+	// Built-in interactive workbench terminals (in-memory PTY + WebSocket)
+	s.mux.HandleFunc("GET /api/v1/terminals", s.handleListTerminals)
+	s.mux.HandleFunc("POST /api/v1/terminals", s.handleCreateTerminal)
+	s.mux.HandleFunc("DELETE /api/v1/terminals/{id}", s.handleDeleteTerminal)
+	s.mux.HandleFunc("POST /api/v1/terminals/{id}/clear", s.handleClearTerminal)
+	s.mux.HandleFunc("GET /api/v1/terminals/{id}/ws", s.handleTerminalWS)
+
 	// Local directory picker & repo file tree
 	s.mux.HandleFunc("GET /api/v1/fs/dirs", s.handleListDirs)
 	s.mux.HandleFunc("GET /api/v1/fs/tree", s.handleListTree)

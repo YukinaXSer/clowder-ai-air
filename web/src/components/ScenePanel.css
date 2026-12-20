@@ -93,6 +93,38 @@
   color: var(--green);
 }
 
+.wb-tab-ico.is-term {
+  color: var(--ink-2);
+}
+
+.wb-tab.is-active .wb-tab-ico.is-term {
+  color: var(--ink-strong);
+}
+
+.wb-tab-term-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--ink-3);
+  opacity: 0.45;
+}
+
+.wb-tab-term-dot[data-status="running"] {
+  background: var(--green);
+  opacity: 1;
+}
+
+.wb-tab-term-dot[data-status="error"] {
+  background: var(--danger);
+  opacity: 1;
+}
+
+.wb-tab-term-dot[data-status="exited"] {
+  background: var(--ink-3);
+  opacity: 0.35;
+}
+
 .wb-tab-name {
   min-width: 0;
   overflow: hidden;

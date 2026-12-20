@@ -173,6 +173,22 @@ export function topicFileDownloadUrl(topicId: string, filePath: string): string 
   return `/api/v1/topics/${encodeURIComponent(topicId)}/file?path=${encodeURIComponent(filePath)}&download=1`;
 }
 
+export interface TerminalSessionInfo {
+  id: string;
+  cwd: string;
+  shell: string;
+  cols: number;
+  rows: number;
+  alive: boolean;
+  exitCode?: number;
+  createdAt: string;
+}
+
+export function terminalWebSocketUrl(sessionId: string): string {
+  const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+  return `${proto}//${window.location.host}/api/v1/terminals/${encodeURIComponent(sessionId)}/ws`;
+}
+
 export const workspaceApi = {
   listDirs: (path?: string) =>
     req<DirListing>(`/api/v1/fs/dirs${path ? `?path=${encodeURIComponent(path)}` : ""}`),
@@ -237,6 +253,21 @@ export const workspaceApi = {
   },
   pickFolder: () =>
     req<PickFolderResult>("/api/v1/fs/pick", { method: "POST" }),
+  listTerminals: () =>
+    req<{ terminals: TerminalSessionInfo[] }>("/api/v1/terminals"),
+  createTerminal: (body: { cwd?: string; cols?: number; rows?: number }) =>
+    req<{ terminal: TerminalSessionInfo }>("/api/v1/terminals", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  deleteTerminal: (id: string) =>
+    req<{ deleted: boolean }>(`/api/v1/terminals/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+  clearTerminal: (id: string) =>
+    req<{ cleared: boolean }>(`/api/v1/terminals/${encodeURIComponent(id)}/clear`, {
+      method: "POST",
+    }),
   pickFiles: () =>
     req<PickFilesResult>("/api/v1/fs/pick-files", { method: "POST" }),
   readClipboardPaths: () =>
