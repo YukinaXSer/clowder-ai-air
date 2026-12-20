@@ -70,7 +70,28 @@ func OpenReadOnly(dbPath string) (*Store, error) {
 	}
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
-	return &Store{db: db}, nil
+	s := &Store{db: db, path: dbPath}
+	s.hasStreamRevCol = s.hasMessageColumn(context.Background(), "stream_rev")
+	return s, nil
+}
+
+func (s *Store) hasMessageColumn(ctx context.Context, col string) bool {
+	rows, err := s.db.QueryContext(ctx, `PRAGMA table_info(messages)`)
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull int
+		var dflt sql.NullString
+		var pk int
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err == nil && name == col {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Store) inspectFTSTriggers(ctx context.Context) (allCurrent, aiSkipsStreaming bool, err error) {

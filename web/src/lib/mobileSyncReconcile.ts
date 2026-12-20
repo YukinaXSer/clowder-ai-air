@@ -27,25 +27,27 @@ export type MobileBufferedAgentEvent =
 
 /**
  * Merges a freshly reconciled latest-page snapshot with previously loaded older pages.
- * Keeps older pages ONLY when the new snapshot overlaps the previous timeline AND no
- * retained older message is still in `streaming` state. Otherwise drops the stale prefix
- * so mobile resets to the authoritative latest page with accurate `hasMore` / `oldestSeq`
- * (preventing missing middle seq gaps and frozen streaming bubbles).
+ * Overlap is checked strictly against `baselinePrev` (captured BEFORE the sync started)
+ * so post-sync SSE events (e.g. `message_created@51`) cannot fabricate a false overlap
+ * across a pagination gap (`31..35`). Keeps older pages ONLY when the baseline overlaps
+ * the server snapshot window AND no retained older message is still in `streaming` state.
  */
 export function mergeMobileReconciledSnapshot(
-  prev: Message[],
+  baselinePrev: Message[],
   tid: string,
   reconciledLatest: Message[],
   preserveOlder: boolean,
+  rawSnapshot?: Message[],
 ): { merged: Message[]; keptOlder: boolean } {
   if (!preserveOlder || reconciledLatest.length === 0) {
     return { merged: reconciledLatest, keptOlder: false };
   }
-  const oldestSnapshotSeq = reconciledLatest[0]?.seq ?? 0;
+  const windowMsgs = rawSnapshot && rawSnapshot.length > 0 ? rawSnapshot : reconciledLatest;
+  const oldestSnapshotSeq = windowMsgs[0]?.seq ?? 0;
   if (oldestSnapshotSeq <= 1) {
     return { merged: reconciledLatest, keptOlder: false };
   }
-  const sameTopicPrev = prev.filter((m) => m.topicId === tid);
+  const sameTopicPrev = baselinePrev.filter((m) => m.topicId === tid);
   if (sameTopicPrev.length === 0) {
     return { merged: reconciledLatest, keptOlder: false };
   }

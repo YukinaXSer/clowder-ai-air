@@ -26,7 +26,7 @@ type RecentCrossTopicMessage struct {
 const publicMessageEffectiveTSExpr = `COALESCE(NULLIF(m.updated_at, ''), m.created_at)`
 
 func (s *Store) ListMessages(ctx context.Context, topicID string, afterSeq int64) ([]Message, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+messageSelectCols+` FROM messages WHERE topic_id = ? AND seq > ? ORDER BY seq ASC`, topicID, afterSeq)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+s.messageSelectSQL()+` FROM messages WHERE topic_id = ? AND seq > ? ORDER BY seq ASC`, topicID, afterSeq)
 	if err != nil {
 		return nil, err
 	}
@@ -48,7 +48,7 @@ func (s *Store) ListRecentMessages(ctx context.Context, topicID string, limit in
 	if limit <= 0 {
 		limit = 10
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT `+messageSelectCols+` FROM messages WHERE topic_id = ? ORDER BY seq DESC LIMIT ?`, topicID, limit)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+s.messageSelectSQL()+` FROM messages WHERE topic_id = ? ORDER BY seq DESC LIMIT ?`, topicID, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -74,7 +74,7 @@ func (s *Store) ListRecentMessages(ctx context.Context, topicID string, limit in
 // LatestPublicMessagesByTopic returns the latest non-empty completed public message per topic.
 func (s *Store) LatestPublicMessagesByTopic(ctx context.Context) (map[string]Message, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT `+messageSelectCols+`
+		SELECT `+s.messageSelectSQL()+`
 		FROM (
 			SELECT *, ROW_NUMBER() OVER (PARTITION BY topic_id ORDER BY seq DESC) AS rn
 			FROM messages

@@ -322,3 +322,52 @@ func TestFTSFullLifecycleConsistency(t *testing.T) {
 	mustSearch(reopened, "sealed-segment-333", "")
 	mustSearch(reopened, "deleted-streaming-666", "")
 }
+
+func TestOpenReadOnlyLegacyDBWithoutStreamRevColumn(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "legacy-no-stream-rev.db")
+	st, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	tp, err := st.CreateTopic(ctx, Topic{Title: "未迁移旧库只读兼容"}, nil)
+	if err != nil {
+		t.Fatalf("create topic: %v", err)
+	}
+	msg, err := st.CreateMessage(ctx, Message{
+		TopicID:    tp.ID,
+		SenderType: SenderAgent,
+		AgentID:    "claude",
+		Content:    "AB",
+		Status:     StatusComplete,
+	})
+	if err != nil {
+		t.Fatalf("create message: %v", err)
+	}
+	// Simulate an unmigrated legacy database created before stream_rev existed.
+	if _, err := st.db.ExecContext(ctx, `ALTER TABLE messages DROP COLUMN stream_rev`); err != nil {
+		t.Fatalf("drop stream_rev: %v", err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	ro, err := OpenReadOnly(dbPath)
+	if err != nil {
+		t.Fatalf("OpenReadOnly: %v", err)
+	}
+	defer ro.Close()
+
+	msgs, err := ro.ListMessages(ctx, tp.ID, 0)
+	if err != nil || len(msgs) != 1 || msgs[0].Content != "AB" {
+		t.Fatalf("ListMessages on legacy read-only db: msgs=%+v err=%v", msgs, err)
+	}
+	got, err := ro.GetMessage(ctx, msg.ID)
+	if err != nil || got.Content != "AB" {
+		t.Fatalf("GetMessage on legacy read-only db: got=%+v err=%v", got, err)
+	}
+	recent, err := ro.ListRecentMessages(ctx, tp.ID, 10)
+	if err != nil || len(recent) != 1 || recent[0].Content != "AB" {
+		t.Fatalf("ListRecentMessages on legacy read-only db: recent=%+v err=%v", recent, err)
+	}
+}

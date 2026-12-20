@@ -66,6 +66,12 @@ func (e *Engine) attachBridge(ctx context.Context, slots []handoff.ActiveSlot, s
 	e.upstreams = append(e.upstreams, up)
 	e.mu.Unlock()
 
+	for _, sl := range slots {
+		if sl.MessageID != "" {
+			e.seedRemoteStream(sl.MessageID)
+		}
+	}
+
 	if client == nil {
 		return
 	}
@@ -117,6 +123,7 @@ func (e *Engine) handleBridgeEvent(up *upstreamBridge, ev handoff.BridgeEvent) {
 				e.mu.Unlock()
 			}
 		}
+		e.applyBridgedSSEEvent(ev.TopicID, ev.EventType, ev.EventData)
 		sseEv := SSEEvent{
 			Type: ev.EventType,
 			Data: ev.EventData,
@@ -127,6 +134,9 @@ func (e *Engine) handleBridgeEvent(up *upstreamBridge, ev handoff.BridgeEvent) {
 			e.broker.Publish(ev.TopicID, sseEv)
 		}
 	case "slot_drained":
+		if ev.MessageID != "" {
+			e.unregisterStream(ev.MessageID)
+		}
 		key := slotKey{topicID: ev.TopicID, agentID: ev.AgentID}
 		removed := e.removeUpstreamSlot(up, key, ev.MessageID)
 		if e.isDraining() && removed {
@@ -313,7 +323,127 @@ func (e *Engine) clearUpstream(up *upstreamBridge) (abandonedSlots []store.Inter
 	for _, rs := range toClose {
 		rs.closeDone()
 	}
+	for _, sl := range abandonedSlots {
+		if sl.MessageID != "" {
+			e.unregisterStream(sl.MessageID)
+		}
+	}
 	return abandonedSlots, abandonedTopics
+}
+
+func (e *Engine) seedRemoteStream(messageID string) {
+	if messageID == "" || e.store == nil {
+		return
+	}
+	msg, err := e.store.GetMessage(context.Background(), messageID)
+	if err != nil || msg.Status != store.StatusStreaming {
+		return
+	}
+	sb := newRemoteStreamBuffer(msg)
+	e.streamMu.Lock()
+	if e.streams == nil {
+		e.streams = map[string]*streamBuffer{}
+	}
+	if _, exists := e.streams[messageID]; !exists {
+		e.streams[messageID] = sb
+	}
+	e.streamMu.Unlock()
+}
+
+func (e *Engine) applyBridgedSSEEvent(topicID, eventType string, raw json.RawMessage) {
+	if len(raw) == 0 {
+		return
+	}
+	switch eventType {
+	case "message_created":
+		var msg store.Message
+		if json.Unmarshal(raw, &msg) == nil && msg.ID != "" && msg.Status == store.StatusStreaming {
+			if msg.TopicID == "" {
+				msg.TopicID = topicID
+			}
+			sb := newRemoteStreamBuffer(msg)
+			e.streamMu.Lock()
+			if e.streams == nil {
+				e.streams = map[string]*streamBuffer{}
+			}
+			e.streams[msg.ID] = sb
+			e.streamMu.Unlock()
+		}
+	case "message_done", "message_deleted":
+		var ev struct {
+			ID        string `json:"id"`
+			MessageID string `json:"messageId"`
+		}
+		if json.Unmarshal(raw, &ev) == nil {
+			if ev.MessageID != "" {
+				e.unregisterStream(ev.MessageID)
+			} else if ev.ID != "" {
+				e.unregisterStream(ev.ID)
+			}
+		}
+	case "delta":
+		var ev struct {
+			MessageID string `json:"messageId"`
+			Kind      string `json:"kind"`
+			Text      string `json:"text"`
+			StepID    string `json:"stepId"`
+			Rev       int64  `json:"rev"`
+			Timestamp string `json:"timestamp"`
+		}
+		if json.Unmarshal(raw, &ev) != nil || ev.MessageID == "" {
+			return
+		}
+		sb := e.getStreamBuffer(ev.MessageID)
+		if sb == nil {
+			e.seedRemoteStream(ev.MessageID)
+			sb = e.getStreamBuffer(ev.MessageID)
+		}
+		if sb == nil {
+			return
+		}
+		ts, _ := time.Parse(time.RFC3339Nano, ev.Timestamp)
+		sb.applyRemoteDelta(ev.Kind, ev.Text, ev.StepID, ev.Rev, ts)
+	case "tool_event":
+		var ev struct {
+			MessageID string          `json:"messageId"`
+			Event     store.ToolEvent `json:"event"`
+			Rev       int64           `json:"rev"`
+		}
+		if json.Unmarshal(raw, &ev) != nil || ev.MessageID == "" {
+			return
+		}
+		sb := e.getStreamBuffer(ev.MessageID)
+		if sb == nil {
+			e.seedRemoteStream(ev.MessageID)
+			sb = e.getStreamBuffer(ev.MessageID)
+		}
+		if sb != nil {
+			sb.applyRemoteToolEvent(ev.Event, ev.Rev)
+		}
+	case "tool_progress":
+		var ev struct {
+			MessageID string `json:"messageId"`
+			ToolUseID string `json:"toolUseId"`
+			Output    string `json:"output"`
+			Rev       int64  `json:"rev"`
+		}
+		if json.Unmarshal(raw, &ev) != nil || ev.MessageID == "" {
+			return
+		}
+		if sb := e.getStreamBuffer(ev.MessageID); sb != nil {
+			sb.applyRemoteToolProgress(ev.ToolUseID, ev.Output, ev.Rev)
+		}
+	case "message_usage_updated":
+		var ev struct {
+			MessageID string       `json:"messageId"`
+			Usage     *store.Usage `json:"usage"`
+		}
+		if json.Unmarshal(raw, &ev) == nil && ev.MessageID != "" && ev.Usage != nil {
+			if sb := e.getStreamBuffer(ev.MessageID); sb != nil {
+				sb.setUsage(ev.Usage)
+			}
+		}
+	}
 }
 
 func (e *Engine) remoteSlotDone(key slotKey) <-chan struct{} {

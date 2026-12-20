@@ -53,6 +53,124 @@ func newStreamBuffer(topicID, messageID string) *streamBuffer {
 	}
 }
 
+func newRemoteStreamBuffer(msg store.Message) *streamBuffer {
+	sb := &streamBuffer{
+		topicID:        msg.TopicID,
+		messageID:      msg.ID,
+		utf16Len:       utf16CodeUnitLen(msg.Content),
+		toolEvents:     cloneToolEvents(msg.ToolEvents),
+		usage:          cloneUsage(msg.Usage),
+		activeThinkIdx: -1,
+		rev:            msg.StreamRev,
+	}
+	if msg.Content != "" {
+		sb.content.WriteString(msg.Content)
+	}
+	if msg.Thinking != "" {
+		sb.thinking.WriteString(msg.Thinking)
+	}
+	return sb
+}
+
+func (sb *streamBuffer) applyRemoteDelta(kind, text, stepID string, rev int64, ts time.Time) {
+	sb.mu.Lock()
+	defer sb.mu.Unlock()
+	if rev > 0 && rev <= sb.rev {
+		return
+	}
+	if rev > 0 {
+		sb.rev = rev
+	}
+	if kind != "thinking" {
+		if text != "" {
+			sb.content.WriteString(text)
+			sb.utf16Len += utf16CodeUnitLen(text)
+		}
+		return
+	}
+	sb.thinking.WriteString(text)
+	if text == "" || stepID == "" {
+		return
+	}
+	for i := len(sb.toolEvents) - 1; i >= 0; i-- {
+		if sb.toolEvents[i].Type == "thinking" && sb.toolEvents[i].ID == stepID {
+			sb.toolEvents[i].Output += text
+			if !ts.IsZero() && !sb.toolEvents[i].Timestamp.IsZero() {
+				if dur := ts.Sub(sb.toolEvents[i].Timestamp).Milliseconds(); dur > 0 {
+					sb.toolEvents[i].DurationMS = dur
+				}
+			}
+			return
+		}
+	}
+	if ts.IsZero() {
+		ts = time.Now().UTC()
+	}
+	sb.toolEvents = append(sb.toolEvents, store.ToolEvent{
+		ID:         stepID,
+		Type:       "thinking",
+		ToolName:   "Thinking",
+		Output:     text,
+		Status:     "ok",
+		TextOffset: sb.utf16Len,
+		Timestamp:  ts,
+	})
+}
+
+func (sb *streamBuffer) applyRemoteToolEvent(ev store.ToolEvent, rev int64) {
+	sb.mu.Lock()
+	defer sb.mu.Unlock()
+	if rev > 0 && rev <= sb.rev {
+		return
+	}
+	if rev > 0 {
+		sb.rev = rev
+	}
+	if ev.Type == "tool_result" {
+		for i := len(sb.toolEvents) - 1; i >= 0; i-- {
+			cand := &sb.toolEvents[i]
+			if cand.Type != "tool_use" {
+				continue
+			}
+			if (ev.ID != "" && cand.ID == ev.ID) || (ev.ID == "" && (ev.ToolName == "" || cand.ToolName == ev.ToolName)) {
+				cand.Output = ""
+				break
+			}
+		}
+	}
+	sb.toolEvents = append(sb.toolEvents, ev)
+}
+
+func (sb *streamBuffer) applyRemoteToolProgress(toolUseID, output string, rev int64) {
+	sb.mu.Lock()
+	defer sb.mu.Unlock()
+	if rev > 0 && rev <= sb.rev {
+		return
+	}
+	if rev > 0 {
+		sb.rev = rev
+	}
+	targetIdx := -1
+	if toolUseID != "" {
+		for i := len(sb.toolEvents) - 1; i >= 0; i-- {
+			ev := sb.toolEvents[i]
+			if ev.ID != toolUseID {
+				continue
+			}
+			if ev.Type == "tool_result" {
+				return
+			}
+			if ev.Type == "tool_use" {
+				targetIdx = i
+				break
+			}
+		}
+	}
+	if targetIdx >= 0 {
+		sb.toolEvents[targetIdx].Output = output
+	}
+}
+
 func cloneToolEvents(src []store.ToolEvent) []store.ToolEvent {
 	if len(src) == 0 {
 		return nil

@@ -18,10 +18,11 @@ var ErrNotFound = errors.New("not found")
 
 // Store is the single owner of SQLite persistence.
 type Store struct {
-	db           *sql.DB
-	path         string
-	publicSeqMu  sync.Mutex
-	publicMaxSeq map[string]int64
+	db              *sql.DB
+	path            string
+	hasStreamRevCol bool
+	publicSeqMu     sync.Mutex
+	publicMaxSeq    map[string]int64
 }
 
 // InterruptedSlot identifies an upstream (topicID, agentID, messageID) execution slot
@@ -62,6 +63,7 @@ func Open(dbPath string) (*Store, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	s.hasStreamRevCol = true
 	return s, nil
 }
 

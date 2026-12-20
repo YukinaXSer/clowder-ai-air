@@ -16,6 +16,19 @@ const messageSelectCols = `
 	tool_events_json, action_json, decision_json, approval_id, work_ref_json, work_refs_json, event_meta_json, schedule_meta_json, routing_note, ping_reason, status,
 	trigger_message_id, hop_depth, usage_json, error_text, stream_rev, created_at, updated_at`
 
+const messageSelectColsLegacy = `
+	id, topic_id, seq, channel, sender_type, sender_name, agent_id, recipient_agent_id,
+	peer_topic_id, peer_topic_title, peer_direction, content, attachments_json, thinking,
+	tool_events_json, action_json, decision_json, approval_id, work_ref_json, work_refs_json, event_meta_json, schedule_meta_json, routing_note, ping_reason, status,
+	trigger_message_id, hop_depth, usage_json, error_text, 0 AS stream_rev, created_at, updated_at`
+
+func (s *Store) messageSelectSQL() string {
+	if s.hasStreamRevCol {
+		return messageSelectCols
+	}
+	return messageSelectColsLegacy
+}
+
 func (s *Store) CreateMessage(ctx context.Context, m Message) (Message, error) {
 	now := time.Now().UTC()
 	if strings.TrimSpace(m.ID) == "" {
@@ -186,7 +199,7 @@ func (s *Store) DeleteMessage(ctx context.Context, messageID string) error {
 }
 
 func (s *Store) GetMessage(ctx context.Context, id string) (Message, error) {
-	row := s.db.QueryRowContext(ctx, `SELECT `+messageSelectCols+` FROM messages WHERE id = ?`, id)
+	row := s.db.QueryRowContext(ctx, `SELECT `+s.messageSelectSQL()+` FROM messages WHERE id = ?`, id)
 	m, err := scanMessage(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Message{}, ErrNotFound
@@ -484,7 +497,7 @@ func (s *Store) UpsertMessageWorkRef(ctx context.Context, messageID string, ref 
 		return Message{}, err
 	}
 
-	updated, err := scanMessage(tx.QueryRowContext(ctx, `SELECT `+messageSelectCols+` FROM messages WHERE id = ?`, messageID))
+	updated, err := scanMessage(tx.QueryRowContext(ctx, `SELECT `+s.messageSelectSQL()+` FROM messages WHERE id = ?`, messageID))
 	if err != nil {
 		return Message{}, err
 	}

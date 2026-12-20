@@ -229,10 +229,15 @@ function createMobileTopicSyncController(params: {
   cacheKey: string;
   isAlive: () => boolean;
   messagesRef: React.RefObject<Message[]>;
+  paginationEpochRef: React.MutableRefObject<number>;
+  loadingOlderEpochRef: React.MutableRefObject<number | null>;
   setters: TopicViewSetters;
   saveTopicCache: (key: string, view: CachedTopicView) => void;
 }): MobileSyncActions {
-  const { tid, cacheKey, isAlive, messagesRef, setters, saveTopicCache } = params;
+  const {
+    tid, cacheKey, isAlive, messagesRef, paginationEpochRef, loadingOlderEpochRef,
+    setters, saveTopicCache,
+  } = params;
   let syncToken = 0;
   let activeSync: ActiveMobileTopicSync | null = createEmptyMobileSync(0);
 
@@ -255,6 +260,11 @@ function createMobileTopicSyncController(params: {
 
   const syncTopicSnapshot = (preserveOlder: boolean) => {
     const token = ++syncToken;
+    // Capture pre-sync baseline BEFORE in-flight SSE events mutate messagesRef,
+    // and invalidate any in-flight older-page request so it cannot prepend stale history.
+    const baselinePrev = messagesRef.current;
+    paginationEpochRef.current += 1;
+    loadingOlderEpochRef.current = null;
     const prior = activeSync && activeSync.token === 0 ? activeSync : null;
     const sync = createEmptyMobileSync(token);
     if (prior) {
@@ -275,7 +285,8 @@ function createMobileTopicSyncController(params: {
         const captured = activeSync && activeSync.token === token ? activeSync : createEmptyMobileSync(token);
         if (activeSync && activeSync.token === token) activeSync = null;
 
-        const reconciledLatest = reconcileTopicMessagesSnapshot(res.messages ?? [], captured.events);
+        const rawMsgs = res.messages ?? [];
+        const reconciledLatest = reconcileTopicMessagesSnapshot(rawMsgs, captured.events);
         const aprMap = reconcileTopicApprovalsSnapshot(aprRes.approvals ?? [], captured.approvals);
         const { activeAgents: nextActive, activeStates: nextStates } = reconcileTopicActiveAgentsSnapshot(
           res.activeAgents ?? [],
@@ -285,17 +296,20 @@ function createMobileTopicSyncController(params: {
         const nextQueue = reconcileTopicQueueSnapshot(res.queue ?? null, captured.latestQueue);
         const nextWorks = worksRes.works ?? [];
         const nextHasMore = Boolean(res.hasMore);
-        const nextOldest = res.oldestSeq ?? reconciledLatest[0]?.seq ?? 0;
+        const nextOldest = res.oldestSeq ?? rawMsgs[0]?.seq ?? reconciledLatest[0]?.seq ?? 0;
 
         const { merged: mergedList, keptOlder } = mergeMobileReconciledSnapshot(
-          messagesRef.current,
+          baselinePrev,
           tid,
           reconciledLatest,
           preserveOlder,
+          rawMsgs,
         );
-        setters.setMessages((prev) =>
-          mergeMobileReconciledSnapshot(prev, tid, reconciledLatest, preserveOlder).merged,
-        );
+        if (!keptOlder) {
+          paginationEpochRef.current += 1;
+          loadingOlderEpochRef.current = null;
+        }
+        setters.setMessages(mergedList);
         setters.setMessagesTopicId(tid);
         setters.setTopicApprovals(aprMap);
         setters.setActiveAgents(nextActive);
@@ -351,6 +365,7 @@ function useTopicSessionSubscription({
   messagesRef,
   topicCacheRef,
   sessionEpochRef,
+  paginationEpochRef,
   activeSessionKeyRef,
   loadingOlderEpochRef,
   setters,
@@ -363,6 +378,7 @@ function useTopicSessionSubscription({
   messagesRef: React.RefObject<Message[]>;
   topicCacheRef: React.MutableRefObject<Map<string, CachedTopicView>>;
   sessionEpochRef: React.MutableRefObject<number>;
+  paginationEpochRef: React.MutableRefObject<number>;
   activeSessionKeyRef: React.MutableRefObject<string>;
   loadingOlderEpochRef: React.MutableRefObject<number | null>;
   setters: TopicViewSetters;
@@ -373,6 +389,7 @@ function useTopicSessionSubscription({
     const tid = activeTopicId;
     const epoch = sessionEpochRef.current + 1;
     sessionEpochRef.current = epoch;
+    paginationEpochRef.current += 1;
     loadingOlderEpochRef.current = null;
     if (!tid || !activeHostId) {
       activeSessionKeyRef.current = "";
@@ -391,7 +408,8 @@ function useTopicSessionSubscription({
 
     setters.setPageMeta((prev) => ({ ...prev, messagesLoading: !cached }));
     const syncActions = createMobileTopicSyncController({
-      tid, cacheKey, isAlive, messagesRef, setters, saveTopicCache,
+      tid, cacheKey, isAlive, messagesRef, paginationEpochRef, loadingOlderEpochRef,
+      setters, saveTopicCache,
     });
     const unsub = subscribeTopicEvents(
       tid,
@@ -401,12 +419,14 @@ function useTopicSessionSubscription({
     return () => {
       cancelled = true;
       sessionEpochRef.current += 1;
+      paginationEpochRef.current += 1;
       loadingOlderEpochRef.current = null;
       unsub();
     };
   }, [
     activeTopicId, activeHostId, activeHostSessionReady, messagesRef, topicCacheRef, sessionEpochRef,
-    activeSessionKeyRef, loadingOlderEpochRef, setters, saveTopicCache, refreshAllHostsInbox,
+    paginationEpochRef, activeSessionKeyRef, loadingOlderEpochRef, setters, saveTopicCache,
+    refreshAllHostsInbox,
   ]);
 }
 
@@ -452,6 +472,7 @@ interface UseLoadOlderMessagesOptions {
   activeHostId: string;
   pageMeta: PageMetaState;
   sessionEpochRef: React.MutableRefObject<number>;
+  paginationEpochRef: React.MutableRefObject<number>;
   activeSessionKeyRef: React.MutableRefObject<string>;
   loadingOlderEpochRef: React.MutableRefObject<number | null>;
   topicApprovals: Record<string, Approval>;
@@ -472,6 +493,7 @@ function useLoadOlderTopicMessages({
   activeHostId,
   pageMeta,
   sessionEpochRef,
+  paginationEpochRef,
   activeSessionKeyRef,
   loadingOlderEpochRef,
   topicApprovals,
@@ -489,17 +511,20 @@ function useLoadOlderTopicMessages({
   const handleLoadOlderMessages = useCallback(async () => {
     const tid = activeTopicId;
     const reqEpoch = sessionEpochRef.current;
+    const reqPageEpoch = paginationEpochRef.current;
     const reqKey = tid && activeHostId ? `${activeHostId}:${tid}` : "";
     if (
       !tid || !activeHostId || !pageMeta.hasMore || pageMeta.loadingOlder ||
       pageMeta.oldestSeq <= 0 || activeSessionKeyRef.current !== reqKey ||
-      loadingOlderEpochRef.current === reqEpoch
+      loadingOlderEpochRef.current === reqPageEpoch
     ) {
       return;
     }
     const isStale = () =>
-      sessionEpochRef.current !== reqEpoch || activeSessionKeyRef.current !== reqKey;
-    loadingOlderEpochRef.current = reqEpoch;
+      sessionEpochRef.current !== reqEpoch ||
+      paginationEpochRef.current !== reqPageEpoch ||
+      activeSessionKeyRef.current !== reqKey;
+    loadingOlderEpochRef.current = reqPageEpoch;
     setPageMeta((prev) => ({ ...prev, loadingOlder: true }));
     try {
       const res = await api.listMessages(tid, {
@@ -527,13 +552,13 @@ function useLoadOlderTopicMessages({
       onClearPrependAnchor();
       showToast(L("加载更早消息失败", "Failed to load earlier messages"));
     } finally {
-      if (loadingOlderEpochRef.current === reqEpoch) loadingOlderEpochRef.current = null;
+      if (loadingOlderEpochRef.current === reqPageEpoch) loadingOlderEpochRef.current = null;
       if (!isStale()) setPageMeta((prev) => ({ ...prev, loadingOlder: false }));
     }
   }, [
     activeTopicId, activeHostId, pageMeta.hasMore, pageMeta.loadingOlder, pageMeta.oldestSeq,
-    sessionEpochRef, activeSessionKeyRef, loadingOlderEpochRef, saveTopicCache, topicApprovals,
-    activeAgents, topicQueue, topicWorks, setMessages, setPageMeta, showToast, L,
+    sessionEpochRef, paginationEpochRef, activeSessionKeyRef, loadingOlderEpochRef, saveTopicCache,
+    topicApprovals, activeAgents, topicQueue, topicWorks, setMessages, setPageMeta, showToast, L,
     onCapturePrependAnchor, onClearPrependAnchor,
   ]);
   return handleLoadOlderMessages;
@@ -559,6 +584,7 @@ export function useMobileTopicSession(opts: UseMobileTopicSessionOptions) {
   messagesRef.current = messages;
   const topicCacheRef = useRef<Map<string, CachedTopicView>>(new Map());
   const sessionEpochRef = useRef(0);
+  const paginationEpochRef = useRef(0);
   const activeSessionKeyRef = useRef("");
   const loadingOlderEpochRef = useRef<number | null>(null);
 
@@ -591,12 +617,12 @@ export function useMobileTopicSession(opts: UseMobileTopicSessionOptions) {
 
   useTopicSessionSubscription({
     activeTopicId: activeTopic?.id, activeHostId, activeHostSessionReady, messagesRef, topicCacheRef,
-    sessionEpochRef, activeSessionKeyRef, loadingOlderEpochRef, setters, saveTopicCache,
-    refreshAllHostsInbox,
+    sessionEpochRef, paginationEpochRef, activeSessionKeyRef, loadingOlderEpochRef, setters,
+    saveTopicCache, refreshAllHostsInbox,
   });
 
   const loadOlderMessages = useLoadOlderTopicMessages({
-    activeTopicId: activeTopic?.id, activeHostId, pageMeta, sessionEpochRef,
+    activeTopicId: activeTopic?.id, activeHostId, pageMeta, sessionEpochRef, paginationEpochRef,
     activeSessionKeyRef, loadingOlderEpochRef, topicApprovals, activeAgents, topicQueue,
     topicWorks, setMessages, setPageMeta, saveTopicCache, showToast, L,
     onCapturePrependAnchor, onClearPrependAnchor,

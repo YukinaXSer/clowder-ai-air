@@ -3,10 +3,14 @@ package engine
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/meow-club/clowder-ai-air/internal/handoff"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
@@ -731,5 +735,108 @@ func TestHotHandoverPersistedStreamRevPreventsCrossSnapshotDuplication(t *testin
 		if m.ID == streamingMsg.ID && m.StreamRev != 0 {
 			t.Fatalf("finalized message must clear streamRev, got %d", m.StreamRev)
 		}
+	}
+}
+
+func TestHotHandoverLegacyPredecessorWithoutStreamRevDeduplicatesReplayedDelta(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	st, err := store.Open(filepath.Join(t.TempDir(), "legacy-handover.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	tp, err := st.CreateTopic(ctx, store.Topic{Title: "旧版热交接防重字"}, nil)
+	if err != nil {
+		t.Fatalf("create topic: %v", err)
+	}
+	// Legacy predecessor (e.g. 75b7577) wrote "A" without stream_rev (stream_rev=0).
+	msg, err := st.CreateMessage(ctx, store.Message{
+		TopicID:    tp.ID,
+		SenderType: store.SenderAgent,
+		AgentID:    "claude",
+		Content:    "A",
+		Status:     store.StatusStreaming,
+	})
+	if err != nil {
+		t.Fatalf("create streaming message: %v", err)
+	}
+
+	sockDir, err := os.MkdirTemp("/tmp", "clowder-legacy-br-*")
+	if err != nil {
+		t.Fatalf("MkdirTemp: %v", err)
+	}
+	defer os.RemoveAll(sockDir)
+	sock := filepath.Join(sockDir, "b")
+	bs, err := handoff.StartBridgeServer(sock, nil)
+	if err != nil {
+		t.Fatalf("StartBridgeServer: %v", err)
+	}
+	defer bs.Close()
+
+	successor := New(st, runtime.NewDefaultRegistry())
+	sseCh, unsub := successor.Broker().Subscribe(tp.ID)
+	defer unsub()
+
+	bc := handoff.NewBridgeClient(sock)
+	successor.AttachPredecessor(ctx, []handoff.ActiveSlot{{
+		TopicID:   tp.ID,
+		AgentID:   "claude",
+		MessageID: msg.ID,
+		Channel:   string(store.ChannelPublic),
+	}}, bc)
+
+	// Legacy predecessor emits B@2 over bridge, then its 1s flusher writes "AB" with stream_rev=0.
+	deltaRaw, _ := json.Marshal(map[string]any{
+		"messageId": msg.ID,
+		"agentId":   "claude",
+		"kind":      "text",
+		"text":      "B",
+		"rev":       2,
+	})
+	bs.Emit(handoff.BridgeEvent{
+		Kind:      "sse",
+		TopicID:   tp.ID,
+		EventType: "delta",
+		EventData: deltaRaw,
+	})
+	select {
+	case ev := <-sseCh:
+		if ev.Type != "delta" {
+			t.Fatalf("expected bridged delta, got %+v", ev)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for bridged delta")
+	}
+
+	// Simulate legacy 75b7577 flusher writing "AB" without stream_rev.
+	if err := st.UpdateStreamingProgress(ctx, msg.ID, "AB", "", nil, true, false, false); err != nil {
+		t.Fatalf("legacy flush: %v", err)
+	}
+
+	msgs, err := st.ListMessages(ctx, tp.ID, 0)
+	if err != nil {
+		t.Fatalf("list messages: %v", err)
+	}
+	successor.HydrateStreamingMessages(tp.ID, msgs)
+	if len(msgs) != 1 || msgs[0].Content != "AB" || msgs[0].StreamRev != 2 {
+		t.Fatalf("expected hydrated legacy handover snapshot Content=%q StreamRev=2, got Content=%q StreamRev=%d", "AB", msgs[0].Content, msgs[0].StreamRev)
+	}
+
+	// Bridged message_done must clean up the remote stream mirror.
+	doneRaw, _ := json.Marshal(store.Message{ID: msg.ID, TopicID: tp.ID, Status: store.StatusComplete, Content: "AB"})
+	bs.Emit(handoff.BridgeEvent{Kind: "sse", TopicID: tp.ID, EventType: "message_done", EventData: doneRaw})
+	select {
+	case ev := <-sseCh:
+		if ev.Type != "message_done" {
+			t.Fatalf("expected bridged message_done, got %+v", ev)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for bridged message_done")
+	}
+	if sb := successor.getStreamBuffer(msg.ID); sb != nil {
+		t.Fatalf("expected remote stream mirror cleaned up after message_done")
 	}
 }

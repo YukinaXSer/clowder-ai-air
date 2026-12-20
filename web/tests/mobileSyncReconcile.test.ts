@@ -38,6 +38,21 @@ test("mergeMobileReconciledSnapshot resets to fresh latest page when disconnect 
   assert.equal(out.merged[14].seq, 50);
 });
 
+test("mergeMobileReconciledSnapshot does not create a gap when a new message_created arrives during reconnect fetch", () => {
+  // Reproduces Codex second-round counterexample: pre-sync baseline is 1..30,
+  // server snapshot returns 36..50, and message_created@51 arrives during fetch ->
+  // reconciledLatest is 36..51. Overlap must be checked against baseline 1..30 vs raw 36..50.
+  const baseline = Array.from({ length: 30 }, (_, i) => makeMsg(i + 1));
+  const rawSnapshot = Array.from({ length: 15 }, (_, i) => makeMsg(36 + i));
+  const reconciledLatest = [...rawSnapshot, makeMsg(51, { status: "streaming", content: "new" })];
+
+  const out = mergeMobileReconciledSnapshot(baseline, "tp-1", reconciledLatest, true, rawSnapshot);
+  assert.equal(out.keptOlder, false);
+  assert.equal(out.merged.length, 16);
+  assert.equal(out.merged[0].seq, 36);
+  assert.equal(out.merged[15].seq, 51);
+});
+
 test("mergeMobileReconciledSnapshot retains older loaded pages when reconnect window overlaps and has no stale streaming", () => {
   const cached = Array.from({ length: 30 }, (_, i) =>
     makeMsg(i + 1, i === 29 ? { status: "streaming", content: "half" } : {}),
