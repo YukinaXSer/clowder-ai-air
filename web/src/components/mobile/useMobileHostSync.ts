@@ -157,7 +157,26 @@ function useMobileHostGlobalEvents({
   useEffect(() => {
     if (!subscribedHostId || !sessionReady) return;
     const isCurrentHost = () => activeHostIdRef.current === subscribedHostId;
+    const syncHostSnapshot = () => {
+      if (!isCurrentHost()) return;
+      void fetchActiveHostDataBundle()
+        .then(([styleSnap, agList, harnessRes, projList, tpList]) => {
+          if (!isCurrentHost()) return;
+          if (styleSnap) applyHostStyleSnapshot(styleSnap, subscribedHostId);
+          if (!styleSnap?.agents) setAgents(agList);
+          if (harnessRes && harnessRes.length > 0) {
+            syncDetectedHarnesses(harnessRes);
+            setHarnesses(harnessRes);
+          }
+          setProjects(projList);
+          setTopics(tpList);
+        })
+        .catch(() => {});
+      void refreshAllHostsInbox();
+    };
     return subscribeGlobalEvents({
+      onReconnect: syncHostSnapshot,
+      onResync: syncHostSnapshot,
       onTopicUpdated: (updated) => {
         if (!isCurrentHost()) return;
         setTopics((prev) => {

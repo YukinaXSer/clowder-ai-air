@@ -73,6 +73,39 @@ func OpenReadOnly(dbPath string) (*Store, error) {
 	return &Store{db: db}, nil
 }
 
+func (s *Store) inspectFTSTriggers(ctx context.Context) (allCurrent, aiSkipsStreaming bool, err error) {
+	rows, err := s.db.QueryContext(
+		ctx,
+		`SELECT name, COALESCE(sql, '') FROM sqlite_master WHERE type='trigger' AND name IN ('messages_fts_ai', 'messages_fts_ad', 'messages_fts_au')`,
+	)
+	if err != nil {
+		return false, false, err
+	}
+	defer rows.Close()
+
+	defs := make(map[string]string, 3)
+	for rows.Next() {
+		var name, def string
+		if err := rows.Scan(&name, &def); err != nil {
+			return false, false, err
+		}
+		defs[name] = def
+	}
+	if err := rows.Err(); err != nil {
+		return false, false, err
+	}
+
+	ai := defs["messages_fts_ai"]
+	ad := defs["messages_fts_ad"]
+	au := defs["messages_fts_au"]
+	aiSkipsStreaming = strings.Contains(ai, "new.status != 'streaming'")
+	adOK := strings.Contains(ad, "old.status != 'streaming'")
+	auOK := strings.Contains(au, "UPDATE OF content, status") &&
+		strings.Contains(au, "old.status != 'streaming'") &&
+		strings.Contains(au, "new.status != 'streaming'")
+	return aiSkipsStreaming && adOK && auOK, aiSkipsStreaming, nil
+}
+
 func (s *Store) migrateSearchFTS(ctx context.Context) error {
 	var existed int
 	if err := s.db.QueryRowContext(
@@ -82,35 +115,83 @@ func (s *Store) migrateSearchFTS(ctx context.Context) error {
 		return fmt.Errorf("check messages_fts: %w", err)
 	}
 
-	const ftsDDL = `
+	allCurrent, aiSkipsStreaming, err := s.inspectFTSTriggers(ctx)
+	if err != nil {
+		return fmt.Errorf("inspect messages_fts triggers: %w", err)
+	}
+	if existed == 1 && allCurrent {
+		return nil
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin migrate messages_fts: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	const ftsPrepDDL = `
 CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
 	content,
 	content='messages',
 	content_rowid='rowid',
 	tokenize='trigram'
 );
-
-CREATE TRIGGER IF NOT EXISTS messages_fts_ai AFTER INSERT ON messages BEGIN
-	INSERT INTO messages_fts(rowid, content) VALUES (new.rowid, new.content);
-END;
-
-CREATE TRIGGER IF NOT EXISTS messages_fts_ad AFTER DELETE ON messages BEGIN
-	INSERT INTO messages_fts(messages_fts, rowid, content) VALUES ('delete', old.rowid, old.content);
-END;
-
-CREATE TRIGGER IF NOT EXISTS messages_fts_au AFTER UPDATE OF content ON messages BEGIN
-	INSERT INTO messages_fts(messages_fts, rowid, content) VALUES ('delete', old.rowid, old.content);
-	INSERT INTO messages_fts(rowid, content) VALUES (new.rowid, new.content);
-END;
+DROP TRIGGER IF EXISTS messages_fts_ai;
+DROP TRIGGER IF EXISTS messages_fts_ad;
+DROP TRIGGER IF EXISTS messages_fts_au;
 `
-	if _, err := s.db.ExecContext(ctx, ftsDDL); err != nil {
-		return fmt.Errorf("migrate messages_fts: %w", err)
+	if _, err := tx.ExecContext(ctx, ftsPrepDDL); err != nil {
+		return fmt.Errorf("prepare messages_fts: %w", err)
 	}
 
 	if existed == 0 {
-		if _, err := s.db.ExecContext(ctx, `INSERT INTO messages_fts(messages_fts) VALUES('rebuild')`); err != nil {
-			return fmt.Errorf("rebuild messages_fts: %w", err)
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO messages_fts(rowid, content)
+			SELECT rowid, content FROM messages WHERE status != 'streaming'`); err != nil {
+			return fmt.Errorf("populate messages_fts: %w", err)
 		}
+	} else if !aiSkipsStreaming {
+		// Remove legacy streaming rows previously indexed by unconditional FTS triggers.
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO messages_fts(messages_fts, rowid, content)
+			SELECT 'delete', rowid, content FROM messages WHERE status = 'streaming'`); err != nil {
+			return fmt.Errorf("prune legacy streaming messages_fts: %w", err)
+		}
+	}
+
+	const ftsTriggersDDL = `
+CREATE TRIGGER messages_fts_ai AFTER INSERT ON messages
+WHEN new.status != 'streaming'
+BEGIN
+	INSERT INTO messages_fts(rowid, content) VALUES (new.rowid, new.content);
+END;
+
+CREATE TRIGGER messages_fts_ad AFTER DELETE ON messages
+WHEN old.status != 'streaming'
+BEGIN
+	INSERT INTO messages_fts(messages_fts, rowid, content) VALUES ('delete', old.rowid, old.content);
+END;
+
+CREATE TRIGGER messages_fts_au AFTER UPDATE OF content, status ON messages
+WHEN old.status != 'streaming' OR new.status != 'streaming'
+BEGIN
+	INSERT INTO messages_fts(messages_fts, rowid, content)
+	SELECT 'delete', old.rowid, old.content
+	WHERE old.status != 'streaming'
+	  AND (new.status = 'streaming' OR old.content IS NOT new.content);
+
+	INSERT INTO messages_fts(rowid, content)
+	SELECT new.rowid, new.content
+	WHERE new.status != 'streaming'
+	  AND (old.status = 'streaming' OR old.content IS NOT new.content);
+END;
+`
+	if _, err := tx.ExecContext(ctx, ftsTriggersDDL); err != nil {
+		return fmt.Errorf("create messages_fts triggers: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit migrate messages_fts: %w", err)
 	}
 	return nil
 }

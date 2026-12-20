@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { resetGlobalEventsForTest, subscribeGlobalEvents } from "../src/lib/api.ts";
+import { resetGlobalEventsForTest, subscribeGlobalEvents, subscribeTopicEvents } from "../src/lib/api.ts";
 import {
   setDesktopBridgeForTest,
   subscribeDesktopNotificationClicks,
@@ -219,6 +219,52 @@ test("subscribeGlobalEvents dispatches projects_changed with projects list and d
     assert.equal(seenCount, 1);
     assert.equal(deletedId, "p2");
     unsub();
+  } finally {
+    resetGlobalEventsForTest();
+    restore();
+  }
+});
+
+test("SSE resync dispatches to onResync and falls back to onReconnect for both topic and global streams", () => {
+  const restore = installFakeEventSource();
+  try {
+    resetGlobalEventsForTest();
+
+    let topicResyncExplicit = 0;
+    let topicReconnectExplicit = 0;
+    const unsubTopic1 = subscribeTopicEvents("tp-1", {
+      onResync: () => { topicResyncExplicit += 1; },
+      onReconnect: () => { topicReconnectExplicit += 1; },
+    });
+    const es1 = FakeEventSource.instances[0];
+    es1.emit("resync", '{"reason":"lagged","topicId":"tp-1"}');
+    assert.equal(topicResyncExplicit, 1);
+    assert.equal(topicReconnectExplicit, 0);
+    unsubTopic1();
+
+    let topicFallbackReconnect = 0;
+    const unsubTopic2 = subscribeTopicEvents("tp-2", {
+      onReconnect: () => { topicFallbackReconnect += 1; },
+    });
+    const es2 = FakeEventSource.instances[1];
+    es2.emit("resync", '{"reason":"lagged","topicId":"tp-2"}');
+    assert.equal(topicFallbackReconnect, 1);
+    unsubTopic2();
+
+    let globalResync = 0;
+    let globalFallbackReconnect = 0;
+    const unsubGlobal1 = subscribeGlobalEvents({
+      onResync: () => { globalResync += 1; },
+    });
+    const unsubGlobal2 = subscribeGlobalEvents({
+      onReconnect: () => { globalFallbackReconnect += 1; },
+    });
+    const esGlobal = FakeEventSource.instances[2];
+    esGlobal.emit("resync", '{"reason":"lagged","scope":"global"}');
+    assert.equal(globalResync, 1);
+    assert.equal(globalFallbackReconnect, 1);
+    unsubGlobal1();
+    unsubGlobal2();
   } finally {
     resetGlobalEventsForTest();
     restore();

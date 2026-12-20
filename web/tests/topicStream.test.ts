@@ -307,3 +307,17 @@ test("applyTopicStreamEvent updates in-flight tool_use output on tool_progress a
   assert.equal(items[0].toolEvents?.length, 2);
   assert.equal(items[0].toolEvents?.[1].output, "all tests passed");
 });
+
+test("reconcileTopicMessagesSnapshot preserves exact text without duplication when independent deltas span snapshot rev", () => {
+  const snapshot: Message[] = [
+    makeMsg({ id: "m1", seq: 2, status: "streaming", streamRev: 1, content: "A" }),
+  ];
+  const buffered: TopicStreamEvent[] = [
+    { type: "delta", delta: { messageId: "m1", agentId: "antigravity", kind: "text", text: "A", rev: 1 } },
+    { type: "delta", delta: { messageId: "m1", agentId: "antigravity", kind: "text", text: "B", rev: 2 } },
+    { type: "delta", delta: { messageId: "m1", agentId: "antigravity", kind: "text", text: "C", rev: 3 } },
+  ];
+  const out = reconcileTopicMessagesSnapshot(snapshot, buffered);
+  assert.equal(out[0].content, "ABC");
+  assert.equal(out[0].streamRev, 3);
+});

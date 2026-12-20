@@ -597,11 +597,20 @@ func summarizeToolActivity(toolName, rawInput string) string {
 
 func tailRunes(s string, max int) string {
 	s = strings.TrimSpace(s)
-	if max <= 0 || utf8.RuneCountInString(s) <= max {
+	if max <= 0 || len(s) <= max {
 		return s
 	}
-	runes := []rune(s)
-	return "…" + string(runes[len(runes)-max:])
+	idx := len(s)
+	count := 0
+	for idx > 0 && count < max {
+		_, size := utf8.DecodeLastRuneInString(s[:idx])
+		idx -= size
+		count++
+	}
+	if idx == 0 {
+		return s
+	}
+	return "…" + s[idx:]
 }
 
 func isSubagentToolName(toolName string) bool {

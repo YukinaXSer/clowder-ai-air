@@ -65,11 +65,12 @@ export interface TopicSSEHandlers {
   onApprovalUpdated?: (a: Approval) => void;
   onAuthRequired?: (d: AuthRequiredEvent) => void;
   onFSTreeUpdated?: (listing: TreeListing) => void;
+  onResync?: () => void;
   onReconnect?: () => void;
 }
 
 const TOPIC_SSE_EVENT_NAMES = [
-  "ready", "message_created", "delta", "tool_event", "tool_progress",
+  "ready", "resync", "message_created", "delta", "tool_event", "tool_progress",
   "message_works_updated", "message_usage_updated", "message_done", "message_deleted",
   "topic_updated", "topic_deleted", "agent_status", "queue_updated",
   "approval_updated", "auth_required", "fs_tree_updated",
@@ -107,6 +108,11 @@ export function subscribeTopicEvents(
       if (openedOnce) h.onReconnect?.();
       else h.onReady?.();
       openedOnce = true;
+      return;
+    }
+    if (eventName === "resync") {
+      if (h.onResync) h.onResync();
+      else h.onReconnect?.();
       return;
     }
     const handler = TOPIC_SSE_DISPATCHERS[eventName];
@@ -156,6 +162,7 @@ export interface GlobalSSEHandlers {
   onRelayClientPaired?: (c: RelayPairedClient) => void;
   onFriendsUpdated?: (snap: FriendsSnapshot) => void;
   onServerHandover?: () => void;
+  onResync?: () => void;
   onReconnect?: () => void;
   onDisconnect?: () => void;
 }
@@ -221,6 +228,17 @@ function handleGlobalSSEEvent(eventName: string, rawData: string): void {
     }
     return;
   }
+  if (eventName === "resync") {
+    for (const sub of Array.from(globalSSESubs)) {
+      try {
+        if (sub.onResync) sub.onResync();
+        else sub.onReconnect?.();
+      } catch {
+        // isolate subscriber errors
+      }
+    }
+    return;
+  }
   if (eventName === "server_handover") {
     for (const sub of Array.from(globalSSESubs)) {
       try { sub.onServerHandover?.(); } catch { /* isolate */ }
@@ -264,6 +282,7 @@ function ensureSharedGlobalES(preserveOpenedOnce = false): void {
 
   const eventNames = [
     "ready",
+    "resync",
     "topic_updated",
     "topics_reordered",
     "topic_deleted",

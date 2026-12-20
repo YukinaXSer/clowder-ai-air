@@ -12,7 +12,7 @@ import {
   type Work,
 } from "../../lib/api";
 import { relayClient } from "../../lib/relayClient";
-import { applyTopicStreamEvent } from "../../lib/topicStream";
+import { applyTopicStreamEvent, reconcileTopicMessagesSnapshot, type TopicStreamEvent } from "../../lib/topicStream";
 import {
   MOBILE_PAGE_LIMIT,
   TOPIC_CACHE_MAX,
@@ -95,35 +95,41 @@ function createTopicStreamHandlers(
   tid: string,
   isAlive: () => boolean,
   setters: TopicViewSetters,
+  dispatchStreamEvent: (ev: TopicStreamEvent) => void,
+  onSyncSnapshot: () => void,
   refreshAllHostsInbox: () => Promise<void>,
 ): Parameters<typeof subscribeTopicEvents>[1] {
   return {
+    onReconnect: () => {
+      if (isAlive()) onSyncSnapshot();
+    },
+    onResync: () => {
+      if (isAlive()) onSyncSnapshot();
+    },
     onMessageCreated: (m) => {
       setters.setMessagesTopicId(tid);
-      setters.setMessages((prev) => applyTopicStreamEvent(prev, { type: "message_created", message: m }));
+      dispatchStreamEvent({ type: "message_created", message: m });
     },
     onDelta: (d) => {
-      setters.setMessages((prev) => applyTopicStreamEvent(prev, { type: "delta", delta: d }));
+      dispatchStreamEvent({ type: "delta", delta: d });
       setters.setActiveAgentStates((prev) =>
         touchActiveAgentEvent(prev, d.agentId, d.timestamp, d.messageId),
       );
     },
     onToolEvent: (ev) => {
-      setters.setMessages((prev) => applyTopicStreamEvent(prev, { type: "tool_event", data: ev }));
+      dispatchStreamEvent({ type: "tool_event", data: ev });
       setters.setActiveAgentStates((prev) =>
         touchActiveAgentEvent(prev, ev.agentId, ev.event.timestamp, ev.messageId),
       );
     },
     onToolProgress: (ev) => {
-      setters.setMessages((prev) => applyTopicStreamEvent(prev, { type: "tool_progress", data: ev }));
+      dispatchStreamEvent({ type: "tool_progress", data: ev });
       setters.setActiveAgentStates((prev) =>
         touchActiveAgentEvent(prev, ev.agentId, ev.timestamp, ev.messageId),
       );
     },
     onMessageWorksUpdated: (d) => {
-      setters.setMessages((prev) =>
-        applyTopicStreamEvent(prev, { type: "message_works_updated", data: d }),
-      );
+      dispatchStreamEvent({ type: "message_works_updated", data: d });
       void api
         .listWorks({ topicId: tid, limit: 30 })
         .then((r) => {
@@ -132,16 +138,14 @@ function createTopicStreamHandlers(
         .catch(() => {});
     },
     onMessageUsageUpdated: (d) => {
-      setters.setMessages((prev) =>
-        applyTopicStreamEvent(prev, { type: "message_usage_updated", data: d }),
-      );
+      dispatchStreamEvent({ type: "message_usage_updated", data: d });
     },
     onMessageDone: (m) => {
-      setters.setMessages((prev) => applyTopicStreamEvent(prev, { type: "message_done", message: m }));
+      dispatchStreamEvent({ type: "message_done", message: m });
       if (m.seq > 0) void api.markTopicRead(tid, m.seq).catch(() => {});
     },
     onMessageDeleted: ({ messageId }) => {
-      setters.setMessages((prev) => prev.filter((m) => m.id !== messageId));
+      dispatchStreamEvent({ type: "message_deleted", messageId });
     },
     onAgentStatus: (st) => {
       const { agentId, status } = st;
@@ -179,64 +183,118 @@ function createTopicStreamHandlers(
   };
 }
 
-function fetchInitialTopicSnapshot(
+export function mergeMobileReconciledSnapshot(
+  prev: Message[],
   tid: string,
-  cacheKey: string,
-  isAlive: () => boolean,
-  setters: TopicViewSetters,
-  saveTopicCache: (key: string, view: CachedTopicView) => void,
-) {
-  void Promise.all([
-    api.listMessages(tid, { compact: true, limit: MOBILE_PAGE_LIMIT }),
-    api.listApprovals({ topicId: tid, limit: 50 }).catch(() => ({ approvals: [] as Approval[] })),
-    api.listWorks({ topicId: tid, limit: 30 }).catch(() => ({ works: [] as Work[] })),
-  ])
-    .then(([res, aprRes, worksRes]) => {
-      if (!isAlive()) return;
-      const list = res.messages ?? [];
-      const aprMap: Record<string, Approval> = {};
-      for (const a of aprRes.approvals ?? []) aprMap[a.id] = a;
-      const nextActive = res.activeAgents ?? [];
-      const nextStates = res.activeAgentStates ?? {};
-      const nextQueue = res.queue ?? null;
-      const nextWorks = worksRes.works ?? [];
-      const nextHasMore = Boolean(res.hasMore);
-      const nextOldest = res.oldestSeq ?? list[0]?.seq ?? 0;
-      setters.setMessages(list);
-      setters.setMessagesTopicId(tid);
-      setters.setTopicApprovals(aprMap);
-      setters.setActiveAgents(nextActive);
-      setters.setActiveAgentStates(nextStates);
-      setters.setTopicQueue(nextQueue);
-      setters.setTopicWorks(nextWorks);
-      setters.setPageMeta({
-        hasMore: nextHasMore,
-        oldestSeq: nextOldest,
-        loadingOlder: false,
-        messagesLoading: false,
+  reconciledLatest: Message[],
+  preserveOlder: boolean,
+): { merged: Message[]; keptOlder: boolean } {
+  if (!preserveOlder) return { merged: reconciledLatest, keptOlder: false };
+  const oldestSnapshotSeq = reconciledLatest[0]?.seq ?? 0;
+  if (oldestSnapshotSeq <= 0) return { merged: reconciledLatest, keptOlder: false };
+  const seen = new Set(reconciledLatest.map((m) => m.id));
+  const retainedOlder = prev.filter(
+    (m) => m.topicId === tid && m.seq < oldestSnapshotSeq && !seen.has(m.id),
+  );
+  if (retainedOlder.length === 0) return { merged: reconciledLatest, keptOlder: false };
+  return { merged: [...retainedOlder, ...reconciledLatest], keptOlder: true };
+}
+
+function createMobileTopicSyncController(params: {
+  tid: string;
+  cacheKey: string;
+  isAlive: () => boolean;
+  messagesRef: React.RefObject<Message[]>;
+  setters: TopicViewSetters;
+  saveTopicCache: (key: string, view: CachedTopicView) => void;
+}) {
+  const { tid, cacheKey, isAlive, messagesRef, setters, saveTopicCache } = params;
+  let syncToken = 0;
+  let activeSync: { token: number; events: TopicStreamEvent[] } | null = { token: 0, events: [] };
+
+  const dispatchStreamEvent = (ev: TopicStreamEvent) => {
+    if (activeSync) activeSync.events.push(ev);
+    setters.setMessages((prev) => applyTopicStreamEvent(prev, ev));
+  };
+
+  const syncTopicSnapshot = (preserveOlder: boolean) => {
+    const token = ++syncToken;
+    const priorEvents = activeSync && activeSync.token === 0 ? activeSync.events : [];
+    activeSync = { token, events: priorEvents };
+    void Promise.all([
+      api.listMessages(tid, { compact: true, limit: MOBILE_PAGE_LIMIT }),
+      api.listApprovals({ topicId: tid, limit: 50 }).catch(() => ({ approvals: [] as Approval[] })),
+      api.listWorks({ topicId: tid, limit: 30 }).catch(() => ({ works: [] as Work[] })),
+    ])
+      .then(([res, aprRes, worksRes]) => {
+        if (!isAlive() || syncToken !== token) return;
+        const buffered = activeSync && activeSync.token === token ? activeSync.events : [];
+        if (activeSync && activeSync.token === token) activeSync = null;
+        const reconciledLatest = reconcileTopicMessagesSnapshot(res.messages ?? [], buffered);
+        const aprMap: Record<string, Approval> = {};
+        for (const a of aprRes.approvals ?? []) aprMap[a.id] = a;
+        const nextActive = res.activeAgents ?? [];
+        const nextStates = res.activeAgentStates ?? {};
+        const nextQueue = res.queue ?? null;
+        const nextWorks = worksRes.works ?? [];
+        const nextHasMore = Boolean(res.hasMore);
+        const nextOldest = res.oldestSeq ?? reconciledLatest[0]?.seq ?? 0;
+
+        const { merged: mergedList, keptOlder } = mergeMobileReconciledSnapshot(
+          messagesRef.current,
+          tid,
+          reconciledLatest,
+          preserveOlder,
+        );
+        setters.setMessages((prev) =>
+          mergeMobileReconciledSnapshot(prev, tid, reconciledLatest, preserveOlder).merged,
+        );
+        setters.setMessagesTopicId(tid);
+        setters.setTopicApprovals(aprMap);
+        setters.setActiveAgents(nextActive);
+        setters.setActiveAgentStates(nextStates);
+        setters.setTopicQueue(nextQueue);
+        setters.setTopicWorks(nextWorks);
+        setters.setPageMeta((prev) => {
+          const hasMore = keptOlder ? prev.hasMore : nextHasMore;
+          const oldestSeq = keptOlder ? (mergedList[0]?.seq ?? prev.oldestSeq) : nextOldest;
+          saveTopicCache(cacheKey, {
+            messages: mergedList,
+            approvals: aprMap,
+            activeAgents: nextActive,
+            queue: nextQueue,
+            works: nextWorks,
+            hasMore,
+            oldestSeq,
+          });
+          return {
+            hasMore,
+            oldestSeq,
+            loadingOlder: false,
+            messagesLoading: false,
+          };
+        });
+        const lastSeq = reconciledLatest[reconciledLatest.length - 1]?.seq ?? 0;
+        if (lastSeq > 0) void api.markTopicRead(tid, lastSeq).catch(() => {});
+      })
+      .catch(() => {
+        if (activeSync && activeSync.token === token) activeSync = null;
+      })
+      .finally(() => {
+        if (isAlive() && syncToken === token) {
+          setters.setPageMeta((prev) => ({ ...prev, messagesLoading: false }));
+        }
       });
-      saveTopicCache(cacheKey, {
-        messages: list,
-        approvals: aprMap,
-        activeAgents: nextActive,
-        queue: nextQueue,
-        works: nextWorks,
-        hasMore: nextHasMore,
-        oldestSeq: nextOldest,
-      });
-      const lastSeq = list[list.length - 1]?.seq ?? 0;
-      if (lastSeq > 0) void api.markTopicRead(tid, lastSeq).catch(() => {});
-    })
-    .catch(() => {})
-    .finally(() => {
-      if (isAlive()) setters.setPageMeta((prev) => ({ ...prev, messagesLoading: false }));
-    });
+  };
+
+  return { dispatchStreamEvent, syncTopicSnapshot };
 }
 
 function useTopicSessionSubscription({
   activeTopicId,
   activeHostId,
   activeHostSessionReady,
+  messagesRef,
   topicCacheRef,
   sessionEpochRef,
   activeSessionKeyRef,
@@ -248,6 +306,7 @@ function useTopicSessionSubscription({
   activeTopicId: string | undefined;
   activeHostId: string;
   activeHostSessionReady: boolean;
+  messagesRef: React.RefObject<Message[]>;
   topicCacheRef: React.MutableRefObject<Map<string, CachedTopicView>>;
   sessionEpochRef: React.MutableRefObject<number>;
   activeSessionKeyRef: React.MutableRefObject<string>;
@@ -277,11 +336,21 @@ function useTopicSessionSubscription({
     if (!activeHostSessionReady) return;
 
     setters.setPageMeta((prev) => ({ ...prev, messagesLoading: !cached }));
-    fetchInitialTopicSnapshot(tid, cacheKey, isAlive, setters, saveTopicCache);
+    const { dispatchStreamEvent, syncTopicSnapshot } = createMobileTopicSyncController({
+      tid, cacheKey, isAlive, messagesRef, setters, saveTopicCache,
+    });
     const unsub = subscribeTopicEvents(
       tid,
-      createTopicStreamHandlers(tid, isAlive, setters, refreshAllHostsInbox),
+      createTopicStreamHandlers(
+        tid,
+        isAlive,
+        setters,
+        dispatchStreamEvent,
+        () => syncTopicSnapshot(true),
+        refreshAllHostsInbox,
+      ),
     );
+    syncTopicSnapshot(false);
     return () => {
       cancelled = true;
       sessionEpochRef.current += 1;
@@ -289,7 +358,7 @@ function useTopicSessionSubscription({
       unsub();
     };
   }, [
-    activeTopicId, activeHostId, activeHostSessionReady, topicCacheRef, sessionEpochRef,
+    activeTopicId, activeHostId, activeHostSessionReady, messagesRef, topicCacheRef, sessionEpochRef,
     activeSessionKeyRef, loadingOlderEpochRef, setters, saveTopicCache, refreshAllHostsInbox,
   ]);
 }
@@ -439,6 +508,8 @@ export function useMobileTopicSession(opts: UseMobileTopicSessionOptions) {
   const [topicApprovals, setTopicApprovals] = useState<Record<string, Approval>>({});
   const [pageMeta, setPageMeta] = useState<PageMetaState>(EMPTY_PAGE_META);
 
+  const messagesRef = useRef<Message[]>(messages);
+  messagesRef.current = messages;
   const topicCacheRef = useRef<Map<string, CachedTopicView>>(new Map());
   const sessionEpochRef = useRef(0);
   const activeSessionKeyRef = useRef("");
@@ -472,7 +543,7 @@ export function useMobileTopicSession(opts: UseMobileTopicSessionOptions) {
   }, []);
 
   useTopicSessionSubscription({
-    activeTopicId: activeTopic?.id, activeHostId, activeHostSessionReady, topicCacheRef,
+    activeTopicId: activeTopic?.id, activeHostId, activeHostSessionReady, messagesRef, topicCacheRef,
     sessionEpochRef, activeSessionKeyRef, loadingOlderEpochRef, setters, saveTopicCache,
     refreshAllHostsInbox,
   });

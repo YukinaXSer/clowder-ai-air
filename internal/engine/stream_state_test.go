@@ -600,3 +600,87 @@ func TestLiveUsageAcrossRetriesAndSegments(t *testing.T) {
 		})
 	}
 }
+
+func TestTailRunesBoundaries(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		max  int
+		want string
+	}{
+		{name: "empty", in: "", max: 10, want: ""},
+		{name: "whitespace_only", in: "  \t\n  ", max: 10, want: ""},
+		{name: "zero_max", in: "  hello  ", max: 0, want: "hello"},
+		{name: "negative_max", in: "  hello  ", max: -3, want: "hello"},
+		{name: "ascii_shorter", in: "abc", max: 5, want: "abc"},
+		{name: "ascii_exact", in: "abcde", max: 5, want: "abcde"},
+		{name: "ascii_longer", in: "abcdef", max: 5, want: "…bcdef"},
+		{name: "trimmed_exact_no_ellipsis", in: "   abcde   ", max: 5, want: "abcde"},
+		{name: "trimmed_longer", in: "  hello world  ", max: 5, want: "…world"},
+		{name: "cjk_shorter", in: "你好", max: 4, want: "你好"},
+		{name: "cjk_exact", in: "你好世界", max: 4, want: "你好世界"},
+		{name: "cjk_over_by_one", in: "你好世界!", max: 4, want: "…好世界!"},
+		{name: "emoji_4byte_boundary", in: "a🚀b🎉c", max: 3, want: "…b🎉c"},
+		{name: "emoji_exact", in: "🚀🎉🔥", max: 3, want: "🚀🎉🔥"},
+		{name: "mixed_cjk_emoji", in: "前导🚀中文字🎉尾", max: 5, want: "…中文字🎉尾"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tailRunes(tc.in, tc.max); got != tc.want {
+				t.Fatalf("tailRunes(%q, %d) = %q, want %q", tc.in, tc.max, got, tc.want)
+			}
+		})
+	}
+
+	// Large input regression sanity check (must stay O(max), not O(N)).
+	big := strings.Repeat("甲乙丙丁🚀", 20000) + "TAIL1234"
+	got := tailRunes(big, 8)
+	if got != "…TAIL1234" {
+		t.Fatalf("large tailRunes = %q, want %q", got, "…TAIL1234")
+	}
+}
+
+func TestStreamBufferThinkingBuilderMultiSegmentConsistency(t *testing.T) {
+	sb := newStreamBuffer("tp-think", "msg-think")
+	base := time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)
+
+	var wantFirst strings.Builder
+	for i := 0; i < 1000; i++ {
+		chunk := "思考片段"
+		wantFirst.WriteString(chunk)
+		sb.appendThinking(chunk, base.Add(time.Duration(i+1)*time.Millisecond))
+	}
+
+	// Mid-stream snapshot & flushSnapshot must materialize active thinking segment output.
+	_, thinking1, tools1, _ := sb.snapshot()
+	if thinking1 != wantFirst.String() {
+		t.Fatalf("mid-stream thinking mismatch: len=%d want=%d", len(thinking1), wantFirst.Len())
+	}
+	if len(tools1) != 1 || tools1[0].Output != wantFirst.String() || tools1[0].DurationMS != 999 {
+		t.Fatalf("unexpected mid-stream thinking tool event: count=%d len=%d dur=%d", len(tools1), len(tools1[0].Output), tools1[0].DurationMS)
+	}
+
+	sb.closeThinking(base.Add(1500 * time.Millisecond))
+	sb.appendToolEvent(store.ToolEvent{ID: "call-1", Type: "tool_use", ToolName: "Read", Status: "pending"})
+
+	var wantSecond strings.Builder
+	for i := 0; i < 1000; i++ {
+		chunk := "第二段"
+		wantSecond.WriteString(chunk)
+		sb.appendThinking(chunk, base.Add(time.Duration(2000+i)*time.Millisecond))
+	}
+
+	_, thinking2, tools2, _, _, _ := sb.flushSnapshot(0, 0, 0)
+	if thinking2 != wantFirst.String()+wantSecond.String() {
+		t.Fatalf("combined thinking mismatch: len=%d want=%d", len(thinking2), wantFirst.Len()+wantSecond.Len())
+	}
+	if len(tools2) != 3 {
+		t.Fatalf("expected 3 tool events (think-1, tool_use, think-2), got %d", len(tools2))
+	}
+	if tools2[0].Output != wantFirst.String() || tools2[0].DurationMS != 1499 {
+		t.Fatalf("first thinking segment corrupted: len=%d dur=%d", len(tools2[0].Output), tools2[0].DurationMS)
+	}
+	if tools2[2].Output != wantSecond.String() || tools2[2].DurationMS != 999 {
+		t.Fatalf("second thinking segment mismatch: len=%d dur=%d", len(tools2[2].Output), tools2[2].DurationMS)
+	}
+}

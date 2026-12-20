@@ -18,10 +18,11 @@ type streamBuffer struct {
 	content        strings.Builder
 	utf16Len       int
 	thinking       strings.Builder
-	toolEvents     []store.ToolEvent
-	usage          *store.Usage
-	activeThinkIdx int
-	thinkStart     time.Time
+	toolEvents       []store.ToolEvent
+	usage            *store.Usage
+	activeThinkIdx   int
+	activeThinkStart int
+	thinkStart       time.Time
 	thinkSeq       int
 	needSegSep     bool
 	rev            int64
@@ -121,9 +122,22 @@ func (sb *streamBuffer) requestFlush() {
 	}
 }
 
+func (sb *streamBuffer) syncActiveThinkingOutputLocked() {
+	if sb.activeThinkIdx < 0 || sb.activeThinkIdx >= len(sb.toolEvents) {
+		return
+	}
+	full := sb.thinking.String()
+	if sb.activeThinkStart < 0 || sb.activeThinkStart > len(full) {
+		return
+	}
+	sb.toolEvents[sb.activeThinkIdx].Output = strings.Clone(full[sb.activeThinkStart:])
+}
+
 func (sb *streamBuffer) resetActiveThinking() {
 	sb.mu.Lock()
+	sb.syncActiveThinkingOutputLocked()
 	sb.activeThinkIdx = -1
+	sb.activeThinkStart = 0
 	sb.mu.Unlock()
 }
 
@@ -132,13 +146,16 @@ func (sb *streamBuffer) closeThinking(now time.Time) {
 	defer sb.mu.Unlock()
 	if sb.activeThinkIdx < 0 || sb.activeThinkIdx >= len(sb.toolEvents) {
 		sb.activeThinkIdx = -1
+		sb.activeThinkStart = 0
 		return
 	}
+	sb.syncActiveThinkingOutputLocked()
 	if dur := now.Sub(sb.thinkStart).Milliseconds(); dur > 0 {
 		sb.toolEvents[sb.activeThinkIdx].DurationMS = dur
 		sb.toolsRev++
 	}
 	sb.activeThinkIdx = -1
+	sb.activeThinkStart = 0
 }
 
 func (sb *streamBuffer) markSegSep() {
@@ -188,17 +205,18 @@ func (sb *streamBuffer) appendTextDelta(text string, maxTailRunes int) (sepRev, 
 
 func (sb *streamBuffer) appendThinking(text string, now time.Time) (stepID string, rev int64) {
 	sb.mu.Lock()
+	startOffset := sb.thinking.Len()
 	sb.thinking.WriteString(text)
 	if text != "" {
 		if sb.activeThinkIdx < 0 || sb.activeThinkIdx >= len(sb.toolEvents) {
 			sb.thinkSeq++
 			stepID = fmt.Sprintf("think-%d", sb.thinkSeq)
 			sb.thinkStart = now
+			sb.activeThinkStart = startOffset
 			sb.toolEvents = append(sb.toolEvents, store.ToolEvent{
 				ID:         stepID,
 				Type:       "thinking",
 				ToolName:   "Thinking",
-				Output:     text,
 				Status:     "ok",
 				TextOffset: sb.utf16Len,
 				Timestamp:  now,
@@ -208,7 +226,6 @@ func (sb *streamBuffer) appendThinking(text string, now time.Time) (stepID strin
 				sb.needSegSep = true
 			}
 		} else {
-			sb.toolEvents[sb.activeThinkIdx].Output += text
 			if dur := now.Sub(sb.thinkStart).Milliseconds(); dur > 0 {
 				sb.toolEvents[sb.activeThinkIdx].DurationMS = dur
 			}
@@ -323,6 +340,7 @@ func (sb *streamBuffer) hasProgress() bool {
 
 func (sb *streamBuffer) snapshot() (content, thinking string, toolEvents []store.ToolEvent, rev int64) {
 	sb.mu.Lock()
+	sb.syncActiveThinkingOutputLocked()
 	content = sb.content.String()
 	thinking = sb.thinking.String()
 	toolEvents = cloneToolEvents(sb.toolEvents)
@@ -344,6 +362,7 @@ func (sb *streamBuffer) flushSnapshot(prevContentRev, prevThinkingRev, prevTools
 		thinking = sb.thinking.String()
 	}
 	if toolsRev != prevToolsRev {
+		sb.syncActiveThinkingOutputLocked()
 		toolEvents = cloneToolEvents(sb.toolEvents)
 	}
 	sb.mu.Unlock()

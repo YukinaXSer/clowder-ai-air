@@ -483,6 +483,8 @@ func (tr *turnRunner) applyBeforeRunHook() {
 	tr.addCleanup(binding.Cleanup)
 }
 
+const streamPersistInterval = 2500 * time.Millisecond
+
 func (tr *turnRunner) startStreaming(msg store.Message) {
 	e := tr.e
 	sb := e.registerStream(tr.task.topicID, msg.ID)
@@ -496,7 +498,7 @@ func (tr *turnRunner) startStreaming(msg store.Message) {
 	tr.flushDone = make(chan struct{})
 	go func() {
 		defer close(tr.flushDone)
-		ticker := time.NewTicker(time.Second)
+		ticker := time.NewTicker(streamPersistInterval)
 		defer ticker.Stop()
 		for {
 			select {

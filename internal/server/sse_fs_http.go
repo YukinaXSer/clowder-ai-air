@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/engine"
+	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
 var (
@@ -71,6 +73,34 @@ func (s *Server) handleGlobalEvents(w http.ResponseWriter, r *http.Request) {
 	s.streamSSE(w, r, engine.GlobalTopicKey, `{"scope":"global"}`)
 }
 
+const (
+	defaultSSEFlushWindow = 32 * time.Millisecond
+	maxSSEPendingBytes    = 32 * 1024
+)
+
+func isCoalescableSSEEvent(ev engine.SSEEvent) bool {
+	return ev.Type == "delta" || ev.Type == "tool_progress"
+}
+
+func sseEventMessageID(ev engine.SSEEvent) string {
+	switch d := ev.Data.(type) {
+	case store.Message:
+		return d.ID
+	case *store.Message:
+		if d != nil {
+			return d.ID
+		}
+	case map[string]any:
+		if id, ok := d["messageId"].(string); ok {
+			return id
+		}
+		if id, ok := d["id"].(string); ok {
+			return id
+		}
+	}
+	return ""
+}
+
 func (s *Server) streamSSE(w http.ResponseWriter, r *http.Request, subKey, readyPayload string) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -86,22 +116,63 @@ func (s *Server) streamSSE(w http.ResponseWriter, r *http.Request, subKey, ready
 	ch, unsub := s.engine.Broker().Subscribe(subKey)
 	defer unsub()
 
-	fmt.Fprintf(w, "retry: 200\nevent: ready\ndata: %s\n\n", readyPayload)
+	if _, err := fmt.Fprintf(w, "retry: 200\nevent: ready\ndata: %s\n\n", readyPayload); err != nil {
+		return
+	}
 	flusher.Flush()
 
 	heartbeat := time.NewTicker(25 * time.Second)
 	defer heartbeat.Stop()
+
+	flushTimer := time.NewTimer(defaultSSEFlushWindow)
+	flushTimer.Stop()
+	defer flushTimer.Stop()
+
+	var (
+		pending      bytes.Buffer
+		flushCh      <-chan time.Time
+		seenDeltaMsg = make(map[string]struct{}, 8)
+	)
+	flushPending := func() bool {
+		if flushCh != nil {
+			flushTimer.Stop()
+			flushCh = nil
+		}
+		if pending.Len() == 0 {
+			return true
+		}
+		_, err := w.Write(pending.Bytes())
+		pending.Reset()
+		if err != nil {
+			return false
+		}
+		flusher.Flush()
+		return true
+	}
 
 	for {
 		select {
 		case <-r.Context().Done():
 			return
 		case <-s.sseStopCh:
-			fmt.Fprint(w, "event: server_handover\ndata: {}\n\n")
-			flusher.Flush()
+			pending.WriteString("event: server_handover\ndata: {}\n\n")
+			_ = flushPending()
 			return
+		case <-flushCh:
+			flushCh = nil
+			if !flushPending() {
+				return
+			}
 		case <-heartbeat.C:
-			fmt.Fprint(w, ": ping\n\n")
+			if pending.Len() > 0 {
+				if !flushPending() {
+					return
+				}
+				continue
+			}
+			if _, err := fmt.Fprint(w, ": ping\n\n"); err != nil {
+				return
+			}
 			flusher.Flush()
 		case ev := <-ch:
 			if ev.Type == "storage_scan_updated" && !localStorageRequest(r) {
@@ -111,8 +182,36 @@ func (s *Server) streamSSE(w http.ResponseWriter, r *http.Request, subKey, ready
 			if err != nil {
 				continue
 			}
-			fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.Type, payload)
-			flusher.Flush()
+			// Preserve each event and its streamRev verbatim; coalesce only transport Flush().
+			fmt.Fprintf(&pending, "event: %s\ndata: %s\n\n", ev.Type, payload)
+
+			immediate := !isCoalescableSSEEvent(ev) || pending.Len() >= maxSSEPendingBytes
+			switch ev.Type {
+			case "delta":
+				msgID := sseEventMessageID(ev)
+				if _, seen := seenDeltaMsg[msgID]; !seen {
+					if len(seenDeltaMsg) >= 256 {
+						clear(seenDeltaMsg)
+					}
+					seenDeltaMsg[msgID] = struct{}{}
+					immediate = true
+				}
+			case "message_done", "message_deleted":
+				if msgID := sseEventMessageID(ev); msgID != "" {
+					delete(seenDeltaMsg, msgID)
+				}
+			case "resync":
+				clear(seenDeltaMsg)
+			}
+
+			if immediate {
+				if !flushPending() {
+					return
+				}
+			} else if flushCh == nil {
+				flushTimer.Reset(defaultSSEFlushWindow)
+				flushCh = flushTimer.C
+			}
 		}
 	}
 }
