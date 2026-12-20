@@ -42,6 +42,7 @@ type SpawnSubtopicRequest struct {
 	LeadAgentID       *string           `json:"leadAgentId,omitempty"`
 	ProjectIDs        []string          `json:"projectIds,omitempty"`
 	Standalone        bool              `json:"standalone,omitempty"`
+	ThenNotify        string            `json:"thenNotify,omitempty"`
 	PreferredAgentIDs []string          `json:"preferredAgentIds,omitempty"`
 	AgentEfforts      map[string]string `json:"agentEfforts,omitempty"`
 	FromAgent         bool              `json:"fromAgent,omitempty"`
@@ -169,6 +170,23 @@ func (e *Engine) SpawnSubtopic(ctx context.Context, req SpawnSubtopicRequest) (S
 			return SpawnSubtopicResult{}, pErr
 		}
 	}
+	var returnTopicID, returnAgentID string
+	if rawThen := strings.TrimSpace(req.ThenNotify); rawThen != "" {
+		if src.Archived {
+			return SpawnSubtopicResult{}, errors.New("源话题已归档，无法设置 --then 回传")
+		}
+		agents, aErr := e.listResolvedAgents(ctx)
+		if aErr != nil {
+			return SpawnSubtopicResult{}, aErr
+		}
+		resolvedThen := resolveSingleAgent(rawThen, agents)
+		if resolvedThen == "" {
+			return SpawnSubtopicResult{}, fmt.Errorf("未找到可用的 --then 回传成员 %q", rawThen)
+		}
+		returnTopicID = src.ID
+		returnAgentID = resolvedThen
+	}
+
 	isCrossProject := len(explicitPIDs) > 0 && !sameProjectIDSet(explicitPIDs, src.Projects)
 	detached := req.Standalone || isDaily
 
@@ -185,7 +203,7 @@ func (e *Engine) SpawnSubtopic(ctx context.Context, req SpawnSubtopicRequest) (S
 		}
 	}
 
-	topicSpec, pids := buildSpawnedTopicSpec(src, req, title, isAutoTitle, explicitPIDs, detached, nextDepth)
+	topicSpec, pids := buildSpawnedTopicSpec(src, req, title, isAutoTitle, explicitPIDs, detached, nextDepth, returnTopicID, returnAgentID)
 	created, err := e.store.CreateTopic(ctx, topicSpec, pids)
 	if err != nil {
 		return SpawnSubtopicResult{}, err
@@ -215,6 +233,7 @@ func buildSpawnedTopicSpec(
 	explicitPIDs []string,
 	detached bool,
 	nextDepth int,
+	returnTopicID, returnAgentID string,
 ) (store.Topic, []string) {
 	// Inherit projects, lead, preferred agents, and efforts unless explicitly specified or detached.
 	pids := explicitPIDs
@@ -265,6 +284,8 @@ func buildSpawnedTopicSpec(
 		SourceTopicID:     sourceTopicID,
 		SourceMessageID:   sourceMessageID,
 		SpawnDepth:        nextDepth,
+		ReturnTopicID:     returnTopicID,
+		ReturnAgentID:     returnAgentID,
 		PreferredAgentIDs: prefIDs,
 		AgentEfforts:      efforts,
 	}, pids

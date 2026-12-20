@@ -3,9 +3,51 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"strings"
 	"time"
 )
+
+// ConsumeTopicReturnHook atomically reads and clears the one-shot spawn return
+// callback fields (return_topic_id, return_agent_id) on topicID.
+func (s *Store) ConsumeTopicReturnHook(ctx context.Context, topicID string) (returnTopicID, returnAgentID string, ok bool, err error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", "", false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	err = tx.QueryRowContext(ctx,
+		`SELECT return_topic_id, return_agent_id FROM topics WHERE id = ?`,
+		topicID,
+	).Scan(&returnTopicID, &returnAgentID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", false, nil
+	}
+	if err != nil {
+		return "", "", false, err
+	}
+	returnTopicID = strings.TrimSpace(returnTopicID)
+	returnAgentID = strings.TrimSpace(returnAgentID)
+	if returnTopicID == "" || returnAgentID == "" {
+		return "", "", false, nil
+	}
+	res, err := tx.ExecContext(ctx,
+		`UPDATE topics SET return_topic_id = '', return_agent_id = '' WHERE id = ? AND return_topic_id = ? AND return_agent_id = ?`,
+		topicID, returnTopicID, returnAgentID,
+	)
+	if err != nil {
+		return "", "", false, err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return "", "", false, nil
+	}
+	if err := tx.Commit(); err != nil {
+		return "", "", false, err
+	}
+	return returnTopicID, returnAgentID, true, nil
+}
 
 // SetTopicEndlessGoalIfEmpty atomically populates endless_goal only when it is currently empty.
 // Used for agent first-round drafting so an agent can never overwrite an existing or human-edited goal.

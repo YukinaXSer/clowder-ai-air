@@ -237,5 +237,30 @@ func TestTopicCLISpawnRelationsAndTags(t *testing.T) {
 		t.Fatalf("expected unknown project error")
 	}
 
+	// 7. Spawn with --then persists one-shot return hook and prints summary
+	var thenOut bytes.Buffer
+	if err := runTopicCLI([]string{
+		"spawn", "带回传独立任务",
+		"--project", "heinote",
+		"--standalone",
+		"--to", "codex",
+		"--then", "claude",
+		"--prompt", "完成并自动回传",
+	}, "", nil, &thenOut); err != nil {
+		t.Fatalf("topic spawn --then failed: %v", err)
+	}
+	if !strings.Contains(thenOut.String(), "收口回传") || !strings.Contains(thenOut.String(), "claude") {
+		t.Fatalf("expected --then return summary in output, got: %s", thenOut.String())
+	}
+
+	// Invalid --then member fails fast
+	var badThenOut bytes.Buffer
+	if err := runTopicCLI([]string{
+		"spawn", "坏回传成员",
+		"--then", "no-such-agent",
+	}, "", nil, &badThenOut); err == nil {
+		t.Fatalf("expected invalid --then member to fail")
+	}
+
 	eng.Wait()
 }

@@ -66,7 +66,7 @@ func (tr *turnRunner) finalize() (status store.MessageStatus, suppressReturn boo
 	}
 	if tr.channel == store.ChannelDM {
 		tr.mirrorQuietDMReply(msg)
-		e.settleTopicWhenIdle(task.topicID, tr.agent.ID, "")
+		e.settleDMTopicWhenIdle(task.topicID, tr.agent.ID)
 		return status, suppressReturn
 	}
 
@@ -118,7 +118,8 @@ func (tr *turnRunner) handleNonCompleteFinalStatus(msg store.Message, cancelTopi
 	task := tr.task
 	// Failure bubbles directly to human ("出错了").
 	if msg.Status == store.StatusError {
-		e.updateTopicStatus(task.topicID, store.TopicError, formatTopicErrorNote(tr.agent.DisplayName, tr.errPhase, tr.finalCls, tr.errText, totalRetries))
+		errNote := formatTopicErrorNote(tr.agent.DisplayName, tr.errPhase, tr.finalCls, tr.errText, totalRetries)
+		e.updateTopicStatus(task.topicID, store.TopicError, errNote)
 		if tr.finalCls.Kind == ErrorKindAuth {
 			e.broker.Publish(task.topicID, SSEEvent{
 				Type: "auth_required",
@@ -131,6 +132,9 @@ func (tr *turnRunner) handleNonCompleteFinalStatus(msg store.Message, cancelTopi
 					"error":     msg.ErrorText,
 				},
 			})
+		}
+		if tr.channel == store.ChannelPublic && task.parallel == nil {
+			e.maybeNotifySpawnReturnOnError(context.Background(), task.topicID, tr.agent.ID, msg, errNote)
 		}
 		return true
 	}

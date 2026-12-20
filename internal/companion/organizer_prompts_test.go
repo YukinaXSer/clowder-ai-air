@@ -32,6 +32,7 @@ func TestOrganizerPromptsIncludeThreeTierActFirstBoundary(t *testing.T) {
 		"绝不擅自越界",
 		`"$CLOWDER_BIN" project list`,
 		`"$CLOWDER_BIN" topic spawn`,
+		"--then",
 	} {
 		if !strings.Contains(zhSys, want) {
 			t.Errorf("zh organizer system prompt missing %q", want)
@@ -62,6 +63,7 @@ func TestOrganizerPromptsIncludeThreeTierActFirstBoundary(t *testing.T) {
 		"never cross the line",
 		`"$CLOWDER_BIN" project list`,
 		`"$CLOWDER_BIN" topic spawn`,
+		"--then",
 	} {
 		if !strings.Contains(enSys, want) {
 			t.Errorf("en organizer system prompt missing %q", want)

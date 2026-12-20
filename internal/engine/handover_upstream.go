@@ -225,6 +225,10 @@ func (e *Engine) handleDelegatedPostCompletion(topicID, speakerID, replyMsgID st
 	if err != nil {
 		return
 	}
+	if reply.Status == store.StatusError {
+		e.maybeNotifySpawnReturnOnError(ctx, topicID, speaker.ID, reply, reply.ErrorText)
+		return
+	}
 	allAgents, err := e.listResolvedAgents(ctx)
 	if err != nil {
 		return

@@ -276,6 +276,8 @@ type Topic struct {
 	SourceTopicID       string            `json:"sourceTopicId,omitempty"`
 	SourceMessageID     string            `json:"sourceMessageId,omitempty"`
 	SpawnDepth          int               `json:"spawnDepth,omitempty"`
+	ReturnTopicID       string            `json:"returnTopicId,omitempty"`
+	ReturnAgentID       string            `json:"returnAgentId,omitempty"`
 	PreferredAgentIDs   []string          `json:"preferredAgentIds"`
 	AgentEfforts        map[string]string `json:"agentEfforts"`
 	ParticipantAgentIDs []string          `json:"participantAgentIds"`

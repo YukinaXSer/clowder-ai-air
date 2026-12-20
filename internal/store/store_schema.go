@@ -49,6 +49,8 @@ CREATE TABLE IF NOT EXISTS topics (
 	source_topic_id TEXT NOT NULL DEFAULT '',
 	source_message_id TEXT NOT NULL DEFAULT '',
 	spawn_depth INTEGER NOT NULL DEFAULT 0,
+	return_topic_id TEXT NOT NULL DEFAULT '',
+	return_agent_id TEXT NOT NULL DEFAULT '',
 	preferred_agent_ids_json TEXT NOT NULL DEFAULT '[]',
 	agent_efforts_json TEXT NOT NULL DEFAULT '{}',
 	pinned INTEGER NOT NULL DEFAULT 0,

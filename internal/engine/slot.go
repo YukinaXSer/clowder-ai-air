@@ -330,6 +330,14 @@ func (e *Engine) releaseParallelTopic(topicID string) {
 func (e *Engine) finishParallelGroup(g *parallelGroup) {
 	defer e.wg.Done()
 	topicID := g.topicID
+	var parallelErrMsg *store.Message
+	defer func() {
+		if parallelErrMsg != nil {
+			if latest, gErr := e.store.GetTopic(context.Background(), topicID); gErr == nil && latest.Status == store.TopicError {
+				e.maybeNotifySpawnReturnOnError(context.Background(), topicID, "", *parallelErrMsg, latest.StatusNote)
+			}
+		}
+	}()
 	defer e.releaseParallelTopic(topicID)
 	ctx := context.Background()
 	tp, err := e.store.GetTopic(ctx, topicID)
@@ -363,6 +371,8 @@ func (e *Engine) finishParallelGroup(g *parallelGroup) {
 	}
 	e.broker.Publish(topicID, SSEEvent{Type: "message_created", Data: msg})
 	if target == "" {
+		m := msg
+		parallelErrMsg = &m
 		return
 	}
 	e.dispatchHandoffReturn(topicID, target, "", "汇总各方并行产出并给出结论", msg, hop)

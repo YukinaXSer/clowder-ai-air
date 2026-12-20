@@ -39,6 +39,7 @@ import { MessageWorkCard, type OpenWork } from "./MessageWorkCard";
 import { ProcessSteps } from "./ProcessSteps";
 import { RelayImage } from "./RelayImage";
 import { MarkdownContent } from "./markdown/MarkdownContent";
+import { isRichSystemMessageContent, RichSystemNotice } from "./RichSystemNotice";
 import { WorkingIndicator } from "./WorkingIndicator";
 import "./MobileMessageItem.css";
 
@@ -403,7 +404,24 @@ export const MobileMessageItem = memo(function MobileMessageItem({
       (msg.agentId ? agentById.get(msg.agentId)?.displayName : undefined) || msg.senderName || "";
     return (
       <div className="m-msg-sys-wrap" id={`msg-${msg.id}`}>
-        {msg.content && <div className="m-msg-system">{msg.content}</div>}
+        {msg.content &&
+          (isRichSystemMessageContent(msg.content) ? (
+            <RichSystemNotice
+              content={msg.content}
+              label={msg.senderName || L("系统通知", "System")}
+              timeText={formatMsgTime(msg.createdAt)}
+              topicId={topicId}
+              agents={agents}
+              works={worksList}
+              mobile
+              onOpenFile={onOpenFile}
+              onOpenWork={openWork}
+              onFillComposer={onFillComposer}
+              onOpenLightbox={onOpenLightbox}
+            />
+          ) : (
+            <div className="m-msg-system">{msg.content}</div>
+          ))}
         {workPreview}
         {sysWorks.length > 0 && (
           <div className="msg-work-list">

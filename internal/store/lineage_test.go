@@ -127,3 +127,52 @@ func TestNativeTopicLineageRelationsDetachAndSubtreeArchive(t *testing.T) {
 		t.Fatalf("expected 2 topics in root subtree after detaching c1, got %#v", afterDetachIDs)
 	}
 }
+
+func TestConsumeTopicReturnHookAtomicAndPreservedAcrossUpdateTopic(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(filepath.Join(t.TempDir(), "return-hook.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer s.Close()
+
+	src, err := s.CreateTopic(ctx, Topic{Title: "源话题"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub, err := s.CreateTopic(ctx, Topic{
+		Title:         "独立子话题",
+		ReturnTopicID: src.ID,
+		ReturnAgentID: "claude",
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sub.SourceTopicID != "" || sub.ReturnTopicID != src.ID || sub.ReturnAgentID != "claude" {
+		t.Fatalf("unexpected created subtopic return fields: %+v", sub)
+	}
+
+	// UpdateTopic (e.g. rename) must preserve pending return hook.
+	sub.Title = "重命名独立子话题"
+	if updated, err := s.UpdateTopic(ctx, sub); err != nil {
+		t.Fatalf("UpdateTopic: %v", err)
+	} else if updated.ReturnTopicID != src.ID || updated.ReturnAgentID != "claude" {
+		t.Fatalf("UpdateTopic clobbered pending return hook: %+v", updated)
+	}
+
+	// First consume succeeds and clears both columns atomically.
+	retTopic, retAgent, ok, err := s.ConsumeTopicReturnHook(ctx, sub.ID)
+	if err != nil || !ok || retTopic != src.ID || retAgent != "claude" {
+		t.Fatalf("first consume failed: topic=%q agent=%q ok=%v err=%v", retTopic, retAgent, ok, err)
+	}
+	// Second consume returns ok=false.
+	if _, _, ok2, err := s.ConsumeTopicReturnHook(ctx, sub.ID); err != nil || ok2 {
+		t.Fatalf("expected second consume to return ok=false, got ok=%v err=%v", ok2, err)
+	}
+	// Stale UpdateTopic must NOT resurrect the consumed hook.
+	if updated2, err := s.UpdateTopic(ctx, sub); err != nil {
+		t.Fatalf("stale UpdateTopic: %v", err)
+	} else if updated2.ReturnTopicID != "" || updated2.ReturnAgentID != "" {
+		t.Fatalf("stale UpdateTopic resurrected cleared return hook: %+v", updated2)
+	}
+}

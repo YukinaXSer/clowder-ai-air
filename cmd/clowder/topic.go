@@ -42,7 +42,7 @@ func runTopicCLI(args []string, defaultDB string, stdin io.Reader, out io.Writer
 
 func printTopicUsage(w io.Writer) {
 	fmt.Fprintln(w, "usage:")
-	fmt.Fprintln(w, "  clowder topic spawn <title> [--project <id|name|path>] [--standalone] [--to <agentIds>] [--lead <agentId>] [--prompt <text>] [--source-topic <id>] [--json]")
+	fmt.Fprintln(w, "  clowder topic spawn <title> [--project <id|name|path>] [--standalone] [--to <agentIds>] [--then <agentId>] [--lead <agentId>] [--prompt <text>] [--source-topic <id>] [--json]")
 	fmt.Fprintln(w, "  clowder topic relations [--topic <id>] [--json]")
 	fmt.Fprintln(w, "  clowder topic detach [--topic <id>] [--parent <id>] [--json]")
 	fmt.Fprintln(w, "  clowder topic title <title> [--topic <id>] [--from <agentId>] [--json]")
@@ -72,6 +72,7 @@ func runTopicSpawnCLI(args []string, defaultDB string, out io.Writer) error {
 	fs.Var(&projects, "project", "Target project ID, name, or directory path (repeatable or comma-separated)")
 	standalone := fs.Bool("standalone", false, "Create an independent topic without inheriting source lineage or lead")
 	fs.Var(&targets, "to", "Agent ID(s) to wake in the spawned topic")
+	thenFlag := fs.String("then", "", "After the spawned topic settles, report back to source topic and wake <agentId>")
 	leadFlag := fs.String("lead", "", "Optional lead agent ID for the new topic")
 	prompt := fs.String("prompt", "", "Initial prompt to send into the spawned topic")
 	asJSON := fs.Bool("json", false, "Output JSON")
@@ -79,7 +80,7 @@ func runTopicSpawnCLI(args []string, defaultDB string, out io.Writer) error {
 	reordered := reorderFlagsFirst(args, map[string]bool{
 		"-api": true, "--api": true, "-source-topic": true, "--source-topic": true,
 		"-source-message": true, "--source-message": true, "-project": true, "--project": true,
-		"-to": true, "--to": true, "-lead": true, "--lead": true, "-prompt": true, "--prompt": true,
+		"-to": true, "--to": true, "-then": true, "--then": true, "-lead": true, "--lead": true, "-prompt": true, "--prompt": true,
 	}, map[string]bool{"-standalone": true, "--standalone": true, "-json": true, "--json": true, "-h": true, "--help": true})
 	if err := fs.Parse(reordered); err != nil {
 		return err
@@ -101,7 +102,7 @@ func runTopicSpawnCLI(args []string, defaultDB string, out io.Writer) error {
 	payload := engine.SpawnSubtopicRequest{
 		SourceTopicID: srcID, SourceMessageID: strings.TrimSpace(*sourceMsg),
 		Title: title, ProjectIDs: []string(projects), Standalone: *standalone,
-		Targets: []string(targets), Prompt: strings.TrimSpace(*prompt),
+		Targets: []string(targets), ThenNotify: strings.TrimSpace(*thenFlag), Prompt: strings.TrimSpace(*prompt),
 		FromAgent: agentID != "", FromAgentID: agentID,
 	}
 	if lead := strings.TrimSpace(*leadFlag); lead != "" {
@@ -143,6 +144,9 @@ func postTopicSpawn(apiURL, srcID string, payload engine.SpawnSubtopicRequest, i
 	}
 	if len(res.WokeTargets) > 0 {
 		fmt.Fprintf(out, "已唤醒：%s\n", strings.Join(res.WokeTargets, ", "))
+	}
+	if res.Topic.ReturnAgentID != "" {
+		fmt.Fprintf(out, "收口回传：完成后将回报源话题并唤醒 %s\n", res.Topic.ReturnAgentID)
 	}
 	return nil
 }

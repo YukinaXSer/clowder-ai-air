@@ -43,6 +43,8 @@ var columnMigrationStatements = []string{
 	`ALTER TABLE topics ADD COLUMN source_topic_id TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE topics ADD COLUMN source_message_id TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE topics ADD COLUMN spawn_depth INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE topics ADD COLUMN return_topic_id TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE topics ADD COLUMN return_agent_id TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE agents ADD COLUMN custom_name INTEGER NOT NULL DEFAULT 0`,
 	`ALTER TABLE agents ADD COLUMN avatar TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE agents ADD COLUMN account_id TEXT NOT NULL DEFAULT ''`,

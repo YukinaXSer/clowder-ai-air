@@ -50,6 +50,7 @@ import { DEFAULT_REPLY_FOLD_MODE, isSettled, type ReplyFoldMode } from "../lib/m
 import { CollapsibleMessageBody } from "./CollapsibleMessageBody";
 import { HandoffNotice } from "./HandoffNotice";
 import { MarkdownContent } from "./markdown/MarkdownContent";
+import { isRichSystemMessageContent, RichSystemNotice } from "./RichSystemNotice";
 
 export type TimelineItem =
   | { kind: "message"; message: Message; workRefs?: WorkCardRef[] }
@@ -816,7 +817,22 @@ export const TimelineMessageRow = memo(function TimelineMessageRow({
         id={`msg-${m.id}`}
         data-scroll-anchor={m.id}
       >
-        {m.content && <div className="msg-system">{m.content}</div>}
+        {m.content &&
+          (isRichSystemMessageContent(m.content) ? (
+            <RichSystemNotice
+              content={m.content}
+              label={m.senderName || L("系统通知", "System")}
+              timeText={formatTime(m.createdAt)}
+              topicId={topicId}
+              agents={agents}
+              works={works}
+              onOpenFile={onOpenFile}
+              onOpenWork={onOpenWork}
+              onOpenLightbox={onOpenLightbox}
+            />
+          ) : (
+            <div className="msg-system">{m.content}</div>
+          ))}
         {workRefs.length > 0 && (
           <div className="msg-work-list">
             {workRefs.map((wr) => (

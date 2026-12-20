@@ -119,6 +119,8 @@ export interface Topic {
   sourceTopicId?: string;
   sourceMessageId?: string;
   spawnDepth?: number;
+  returnTopicId?: string;
+  returnAgentId?: string;
   preferredAgentIds: string[];
   agentEfforts?: Record<string, string>;
   participantAgentIds?: string[];
@@ -142,6 +144,7 @@ export interface SpawnSubtopicRequest {
   title?: string;
   autoTitle?: boolean;
   targets?: string[];
+  thenNotify?: string;
   prompt?: string;
 }
 

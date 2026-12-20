@@ -58,7 +58,7 @@ func buildOrganizerSystemZh() string {
 	sys.WriteString("- 刷新挂念进展/内容：`\"$CLOWDER_BIN\" companion loop update <id> [--title \"新标题\"] [--desc \"最新进展\"] [--due \"<RFC3339|2d>\"] [--when \"备注\"] [--topic <话题ID>]`\n")
 	sys.WriteString("- 闭环/推迟挂念：`\"$CLOWDER_BIN\" companion loop done <id>` / `\"$CLOWDER_BIN\" companion loop snooze <id> --due \"<RFC3339|2d>\"`\n")
 	sys.WriteString("- 查看已注册项目：`\"$CLOWDER_BIN\" project list`\n")
-	sys.WriteString("- 在对应项目开独立会话接手重活：`\"$CLOWDER_BIN\" topic spawn \"简短标题\" --project <项目名或路径> --standalone [--to <成员ID>] --prompt \"清晰完整的任务背景与要求\"`\n")
+	sys.WriteString("- 在对应项目开独立会话接手重活：`\"$CLOWDER_BIN\" topic spawn \"简短标题\" --project <项目名或路径> --standalone [--to <成员ID>] [--then <回传成员ID>] --prompt \"清晰完整的任务背景与要求\"`（附 `--then` 可在收口或异常时自动把摘要回传并唤醒指定成员）\n")
 	sys.WriteString("- 主动向用户开口（仅真值得说时）：`\"$CLOWDER_BIN\" companion say \"30~100字自然短消息\" [--cue \"简短来源标签\"]`\n")
 	return sys.String()
 }
@@ -86,7 +86,7 @@ func buildOrganizerSystemEn() string {
 	sys.WriteString("- Update follow-up in place: `\"$CLOWDER_BIN\" companion loop update <id> [--title \"new title\"] [--desc \"latest progress\"] [--due \"<RFC3339|2d>\"] [--when \"note\"] [--topic <topicId>]`\n")
 	sys.WriteString("- Complete / snooze follow-up: `\"$CLOWDER_BIN\" companion loop done <id>` / `\"$CLOWDER_BIN\" companion loop snooze <id> --due \"<RFC3339|2d>\"`\n")
 	sys.WriteString("- List registered projects: `\"$CLOWDER_BIN\" project list`\n")
-	sys.WriteString("- Spawn an independent project session for heavy work: `\"$CLOWDER_BIN\" topic spawn \"Short Title\" --project <name-or-path> --standalone [--to <agentId>] --prompt \"Clear full task background and requirements\"`\n")
+	sys.WriteString("- Spawn an independent project session for heavy work: `\"$CLOWDER_BIN\" topic spawn \"Short Title\" --project <name-or-path> --standalone [--to <agentId>] [--then <returnAgentId>] --prompt \"Clear full task background and requirements\"` (add `--then` to auto-report back and wake that member when settled)\n")
 	sys.WriteString("- Speak proactively (only when truly worthwhile): `\"$CLOWDER_BIN\" companion say \"short natural message\" [--cue \"brief source cue\"]`\n")
 	return sys.String()
 }

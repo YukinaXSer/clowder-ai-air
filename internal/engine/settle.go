@@ -83,11 +83,11 @@ func (e *Engine) handlePostCompletionWithReturn(topicID string, speaker store.Ag
 			if e.continueEndlessIfActive(topicID, speaker.ID, &reply) {
 				return
 			}
-			e.settleTopicWhenIdle(topicID, speaker.ID, "")
+			e.settleTopicWhenIdleWithReply(topicID, speaker.ID, "", &reply, true)
 			return
 		case "handoff":
 			if len(reply.Action.Targets) == 0 {
-				e.settleTopicWhenIdle(topicID, speaker.ID, "")
+				e.settleTopicWhenIdleWithReply(topicID, speaker.ID, "", &reply, true)
 				return
 			}
 			if e.isDraining() {
@@ -121,7 +121,7 @@ func (e *Engine) handlePostCompletionWithReturn(topicID string, speaker store.Ag
 			return
 		case "parallel":
 			if len(reply.Action.Targets) == 0 {
-				e.settleTopicWhenIdle(topicID, speaker.ID, "")
+				e.settleTopicWhenIdleWithReply(topicID, speaker.ID, "", &reply, true)
 				return
 			}
 			if e.isDraining() {
@@ -149,7 +149,7 @@ func (e *Engine) handlePostCompletionWithReturn(topicID string, speaker store.Ag
 	if e.continueEndlessIfActive(topicID, speaker.ID, &reply) {
 		return
 	}
-	e.settleTopicWhenIdle(topicID, speaker.ID, "")
+	e.settleTopicWhenIdleWithReply(topicID, speaker.ID, "", &reply, true)
 }
 
 func (e *Engine) topicHasBusyLocked(topicID, excludeAgentID string) bool {
@@ -208,6 +208,7 @@ func (e *Engine) settleWorkingTopicIfIdle(topicID string) {
 	} else {
 		if updated, err := e.store.UpdateTopicStatus(ctx, topicID, store.TopicIdle, "", ""); err == nil {
 			e.publishTopicUpdated(updated)
+			e.maybeNotifySpawnReturnOnIdle(ctx, updated, "", nil)
 		}
 	}
 }
@@ -217,6 +218,14 @@ func (e *Engine) settleWorkingTopicIfIdle(topicID string) {
 // it lands on `needs_reply` so parallel siblings never overwrite a peer's `@human` ping.
 // Otherwise it lands quietly on `idle` while preserving any `error` state.
 func (e *Engine) settleTopicWhenIdle(topicID, finishingAgentID, fallbackNote string) {
+	e.settleTopicWhenIdleWithReply(topicID, finishingAgentID, fallbackNote, nil, true)
+}
+
+func (e *Engine) settleDMTopicWhenIdle(topicID, finishingAgentID string) {
+	e.settleTopicWhenIdleWithReply(topicID, finishingAgentID, "", nil, false)
+}
+
+func (e *Engine) settleTopicWhenIdleWithReply(topicID, finishingAgentID, fallbackNote string, replyHint *store.Message, allowSpawnReturn bool) {
 	e.mu.Lock()
 	otherBusy := e.topicHasBusyLocked(topicID, finishingAgentID)
 	e.mu.Unlock()
@@ -238,6 +247,9 @@ func (e *Engine) settleTopicWhenIdle(topicID, finishingAgentID, fallbackNote str
 	} else if tp.Status != store.TopicError {
 		if updated, err := e.store.UpdateTopicStatus(ctx, topicID, store.TopicIdle, fallbackNote, ""); err == nil {
 			e.publishTopicUpdated(updated)
+			if allowSpawnReturn {
+				e.maybeNotifySpawnReturnOnIdle(ctx, updated, finishingAgentID, replyHint)
+			}
 		}
 	}
 }
