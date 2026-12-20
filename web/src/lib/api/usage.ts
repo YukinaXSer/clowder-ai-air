@@ -159,6 +159,8 @@ export interface UsageLedgerRow {
   costUsd: number;
   priceSource: string;
   durationMs: number;
+  apiDurationMs?: number;
+  toolDurationMs?: number;
   ttftMs: number;
   tps: number;
   toolCalls: number;

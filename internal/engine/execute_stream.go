@@ -243,7 +243,7 @@ func (tr *turnRunner) handleToolUse(st *attemptStreamState, ev runtime.Event) {
 	now := time.Now().UTC()
 	tr.closeActiveCLIRetry(st, now, true, "已恢复响应")
 	if tr.firstContentAt.IsZero() {
-		tr.firstContentAt = time.Now()
+		tr.firstContentAt = now
 	}
 	tr.hasModelProgress = true
 	tr.toolUseCount++
@@ -252,7 +252,9 @@ func (tr *turnRunner) handleToolUse(st *attemptStreamState, ev runtime.Event) {
 		toolID = fmt.Sprintf("r%d-%s", st.attempt, toolID)
 	}
 	if toolID != "" {
-		st.toolStarts[toolID] = now
+		if _, exists := st.toolStarts[toolID]; !exists {
+			st.toolStarts[toolID] = now
+		}
 		st.toolUses[toolID] = toolUseRecord{name: ev.ToolName, input: ev.ToolInput}
 	}
 	te := store.ToolEvent{
@@ -341,6 +343,7 @@ func (tr *turnRunner) handleToolResult(st *attemptStreamState, ev runtime.Event)
 			if d := now.Sub(startedAt).Milliseconds(); d >= 0 {
 				durMS = d
 			}
+			tr.recordToolInterval(startedAt, now)
 			delete(st.toolStarts, toolID)
 		}
 		if rec, ok := st.toolUses[toolID]; ok {
@@ -472,6 +475,7 @@ func (tr *turnRunner) handleUsageEvent(st *attemptStreamState, ev runtime.Event)
 		CostUSD:          ev.CostUSD,
 		Model:            usageModel,
 		DurationMS:       ev.DurationMS,
+		APIDurationMS:    ev.APIDurationMS,
 	}
 	tr.e.mu.Lock()
 	tr.slot.lastEventAt = now
@@ -491,6 +495,7 @@ func (tr *turnRunner) mergeUsage(src *store.Usage) {
 	tr.accUsage.ReasoningTokens += src.ReasoningTokens
 	tr.accUsage.CostUSD += src.CostUSD
 	tr.accUsage.DurationMS += src.DurationMS
+	tr.accUsage.APIDurationMS += src.APIDurationMS
 	if strings.TrimSpace(src.Model) != "" {
 		tr.accUsage.Model = strings.TrimSpace(src.Model)
 	}

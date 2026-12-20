@@ -92,6 +92,8 @@ func enrichRows(rows []store.UsageCallRow, pricer *Pricer) []enrichedRow {
 			er.cacheWrite = maxInt(0, r.Usage.CacheWriteTokens)
 			er.reasoning = maxInt(0, r.Usage.ReasoningTokens)
 			er.durationMS = maxInt64(0, r.Usage.DurationMS)
+			er.apiDurationMS = maxInt64(0, r.Usage.APIDurationMS)
+			er.toolDurationMS = maxInt64(0, r.Usage.ToolDurationMS)
 			er.ttftMS = maxInt64(0, r.Usage.TTFTMS)
 			er.toolCalls = maxInt(0, r.Usage.ToolCalls)
 		}
@@ -99,19 +101,33 @@ func enrichRows(rows []store.UsageCallRow, pricer *Pricer) []enrichedRow {
 		er.priceKey = normalizeModelKey(rawModel)
 		er.total = er.in + er.out + er.cacheRead + er.cacheWrite
 		er.costUSD, er.priced, er.priceSource = pricer.Cost(er.priceKey, r.Usage)
-		er.tps = computeTPS(er.out, er.durationMS, er.ttftMS, er.isErr)
+		er.tps = computeTPS(er.out, er.durationMS, er.apiDurationMS, er.toolDurationMS, er.ttftMS, er.isErr)
 		out = append(out, er)
 	}
 	return out
 }
 
-func computeTPS(output int, durationMS, ttftMS int64, isErr bool) float64 {
-	if isErr || output < 20 || durationMS <= 0 {
+func computeTPS(output int, durationMS, apiDurationMS, toolDurationMS, ttftMS int64, isErr bool) float64 {
+	if isErr || output < 20 {
 		return 0
 	}
-	genMS := durationMS
-	if ttftMS > 0 && durationMS-ttftMS >= 250 {
-		genMS = durationMS - ttftMS
+	var genMS int64
+	switch {
+	case apiDurationMS > 0:
+		// Adapter-reported pure API/model duration excludes local tool waits and
+		// CLI process startup; do not subtract engine-side ttftMS from it.
+		genMS = apiDurationMS
+	case durationMS > 0:
+		baseMS := durationMS
+		if toolDurationMS > 0 && toolDurationMS < durationMS {
+			baseMS = durationMS - toolDurationMS
+		}
+		genMS = baseMS
+		if ttftMS > 0 && baseMS-ttftMS >= 250 {
+			genMS = baseMS - ttftMS
+		}
+	default:
+		return 0
 	}
 	if genMS < 250 {
 		return 0

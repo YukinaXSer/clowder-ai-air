@@ -425,6 +425,8 @@ func toLedgerRow(r enrichedRow) LedgerRow {
 		CostUSD:          r.costUSD,
 		PriceSource:      r.priceSource,
 		DurationMS:       r.durationMS,
+		APIDurationMS:    r.apiDurationMS,
+		ToolDurationMS:   r.toolDurationMS,
 		TTFTMS:           r.ttftMS,
 		TPS:              r.tps,
 		ToolCalls:        r.toolCalls,

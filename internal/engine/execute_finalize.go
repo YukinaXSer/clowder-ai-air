@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -220,11 +221,77 @@ func (tr *turnRunner) tryDiscardEmptySplitTail(
 	return true
 }
 
-func (tr *turnRunner) buildFinalUsage() (wallMS int64, ttftMS int64, resolvedModel string, usage *store.Usage) {
-	wallMS = time.Since(tr.turnStart).Milliseconds()
-	if wallMS < 0 {
-		wallMS = 0
+type timeInterval struct {
+	start time.Duration
+	end   time.Duration
+}
+
+func (tr *turnRunner) recordToolInterval(startedAt, endedAt time.Time) {
+	if tr.turnStart.IsZero() || !endedAt.After(startedAt) {
+		return
 	}
+	startOff := startedAt.Sub(tr.turnStart)
+	endOff := endedAt.Sub(tr.turnStart)
+	if startOff < 0 {
+		startOff = 0
+	}
+	if endOff <= startOff {
+		return
+	}
+	tr.toolIntervals = append(tr.toolIntervals, timeInterval{start: startOff, end: endOff})
+}
+
+func mergeTimeIntervalsMS(intervals []timeInterval, clampEnd time.Duration) int64 {
+	if len(intervals) == 0 || clampEnd <= 0 {
+		return 0
+	}
+	clipped := make([]timeInterval, 0, len(intervals))
+	for _, iv := range intervals {
+		s, e := iv.start, iv.end
+		if s < 0 {
+			s = 0
+		}
+		if e > clampEnd {
+			e = clampEnd
+		}
+		if e > s {
+			clipped = append(clipped, timeInterval{start: s, end: e})
+		}
+	}
+	if len(clipped) == 0 {
+		return 0
+	}
+	sort.Slice(clipped, func(i, j int) bool {
+		if clipped[i].start != clipped[j].start {
+			return clipped[i].start < clipped[j].start
+		}
+		return clipped[i].end < clipped[j].end
+	})
+	var total time.Duration
+	curS, curE := clipped[0].start, clipped[0].end
+	for _, iv := range clipped[1:] {
+		if iv.start <= curE {
+			if iv.end > curE {
+				curE = iv.end
+			}
+		} else {
+			total += curE - curS
+			curS, curE = iv.start, iv.end
+		}
+	}
+	total += curE - curS
+	return total.Milliseconds()
+}
+
+func (tr *turnRunner) buildFinalUsage() (wallMS int64, ttftMS int64, resolvedModel string, usage *store.Usage) {
+	var wallDur time.Duration
+	if !tr.turnStart.IsZero() {
+		wallDur = time.Since(tr.turnStart)
+		if wallDur < 0 {
+			wallDur = 0
+		}
+	}
+	wallMS = wallDur.Milliseconds()
 	if !tr.firstContentAt.IsZero() && !tr.firstContentAt.Before(tr.turnStart) {
 		ttftMS = tr.firstContentAt.Sub(tr.turnStart).Milliseconds()
 	}
@@ -268,6 +335,9 @@ func (tr *turnRunner) buildFinalUsage() (wallMS int64, ttftMS int64, resolvedMod
 	}
 	if usage.DurationMS <= 0 {
 		usage.DurationMS = wallMS
+	}
+	if toolMS := mergeTimeIntervalsMS(tr.toolIntervals, wallDur); toolMS > 0 {
+		usage.ToolDurationMS = toolMS
 	}
 	if usage.TTFTMS <= 0 && ttftMS > 0 {
 		usage.TTFTMS = ttftMS

@@ -79,6 +79,7 @@ type turnRunner struct {
 	turnStart            time.Time
 	firstContentAt       time.Time
 	toolUseCount         int
+	toolIntervals        []timeInterval
 	attempt              int
 	hasModelProgress     bool
 	hasNonWhitespaceText bool

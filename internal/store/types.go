@@ -373,6 +373,8 @@ type Usage struct {
 	Adapter          string  `json:"adapter,omitempty"`
 	Account          string  `json:"account,omitempty"`
 	DurationMS       int64   `json:"durationMs,omitempty"`
+	APIDurationMS    int64   `json:"apiDurationMs,omitempty"`
+	ToolDurationMS   int64   `json:"toolDurationMs,omitempty"`
 	TTFTMS           int64   `json:"ttftMs,omitempty"`
 	ToolCalls        int     `json:"toolCalls,omitempty"`
 }

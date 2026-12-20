@@ -511,3 +511,189 @@ func TestQuotaCacheDropsLegacyAccountCards(t *testing.T) {
 		t.Fatalf("legacy account still in direct cache: %s (%v)", saved, err)
 	}
 }
+
+func TestComputeTPSAcrossAdaptersAndLegacy(t *testing.T) {
+	tests := []struct {
+		name           string
+		output         int
+		durationMS     int64
+		apiDurationMS  int64
+		toolDurationMS int64
+		ttftMS         int64
+		isErr          bool
+		want           float64
+	}{
+		{
+			name:          "claude/acp native apiDurationMs wins and ignores engine ttftMs",
+			output:        800,
+			durationMS:    50000,
+			apiDurationMS: 8000,
+			// Engine TTFT includes CLI startup and can exceed apiDurationMs.
+			toolDurationMS: 40000,
+			ttftMS:         9200,
+			want:           100.0,
+		},
+		{
+			name:           "codex heavy tool turn subtracts union tool duration and ttft",
+			output:         3000,
+			durationMS:     160000,
+			toolDurationMS: 125000,
+			ttftMS:         5000,
+			want:           100.0,
+		},
+		{
+			name:       "no-tool turn uses duration minus ttft",
+			output:     400,
+			durationMS: 4500,
+			ttftMS:     500,
+			want:       100.0,
+		},
+		{
+			name:       "legacy record without toolDurationMs stays compatible",
+			output:     400,
+			durationMS: 10500,
+			ttftMS:     500,
+			want:       40.0,
+		},
+		{
+			name:           "defensive guard when toolDurationMs >= durationMS does not go negative",
+			output:         500,
+			durationMS:     5500,
+			toolDurationMS: 10000,
+			ttftMS:         500,
+			want:           100.0,
+		},
+		{
+			name:           "tool consumes almost full turn leaving <250ms skips noisy sample",
+			output:         50,
+			durationMS:     10100,
+			toolDurationMS: 10000,
+			ttftMS:         50,
+			want:           0,
+		},
+		{
+			name:          "tiny apiDurationMs below 250ms returns 0 instead of falling back to durationMs",
+			output:        100,
+			durationMS:    20000,
+			apiDurationMS: 100,
+			want:          0,
+		},
+		{
+			name:       "error turn returns 0",
+			output:     500,
+			durationMS: 5000,
+			isErr:      true,
+			want:       0,
+		},
+		{
+			name:       "below 20 output tokens returns 0",
+			output:     19,
+			durationMS: 1000,
+			want:       0,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := computeTPS(tc.output, tc.durationMS, tc.apiDurationMS, tc.toolDurationMS, tc.ttftMS, tc.isErr)
+			if got != tc.want {
+				t.Fatalf("computeTPS() = %.1f, want %.1f", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestBuildSummaryAndLedgerPreserveDurationMSWithToolAndAPITPS(t *testing.T) {
+	st := openTestStore(t)
+	ctx := t.Context()
+	codexAg, err := st.CreateAgent(ctx, store.Agent{Name: "codex-cat", DisplayName: "Codex", Adapter: "codex", Model: "gpt-6.3-astra", Available: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claudeAg, err := st.CreateAgent(ctx, store.Agent{Name: "claude-cat", DisplayName: "Claude", Adapter: "claude", Model: "claude-sonnet-4-6", Available: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	topic, err := st.CreateTopic(ctx, store.Topic{Title: "speed-ranking"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Codex turn: 160s wall, 125s tool union, 5s TTFT -> 30s pure gen, 3000 out -> 100.0 tok/s.
+	mCodex, err := st.CreateMessage(ctx, store.Message{
+		TopicID:    topic.ID,
+		SenderType: store.SenderAgent,
+		SenderName: codexAg.DisplayName,
+		AgentID:    codexAg.ID,
+		Content:    "codex done",
+		Status:     store.StatusComplete,
+		Usage: &store.Usage{
+			InputTokens:    5000,
+			OutputTokens:   3000,
+			Model:          "gpt-6.3-astra",
+			Adapter:        "codex",
+			DurationMS:     160000,
+			ToolDurationMS: 125000,
+			TTFTMS:         5000,
+			ToolCalls:      13,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Claude turn: 60s wall, 10s pure API, 11s engine TTFT -> 10s API gen, 600 out -> 60.0 tok/s.
+	_, err = st.CreateMessage(ctx, store.Message{
+		TopicID:    topic.ID,
+		SenderType: store.SenderAgent,
+		SenderName: claudeAg.DisplayName,
+		AgentID:    claudeAg.ID,
+		Content:    "claude done",
+		Status:     store.StatusComplete,
+		Usage: &store.Usage{
+			InputTokens:   2000,
+			OutputTokens:  600,
+			Model:         "claude-sonnet-4-6",
+			Adapter:       "claude",
+			DurationMS:    60000,
+			APIDurationMS: 10000,
+			TTFTMS:        11000,
+			ToolCalls:     4,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	now := mCodex.CreatedAt.Add(time.Minute)
+	sum, err := BuildSummary(ctx, st, "7d", "", "", time.UTC, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Total DurationMS preserves full wall-clock turn durations (160s + 60s = 220s).
+	if sum.Totals.DurationMS != 220000 {
+		t.Fatalf("Totals.DurationMS = %d, want 220000", sum.Totals.DurationMS)
+	}
+	if len(sum.Speeds) != 2 {
+		t.Fatalf("expected 2 speed rows, got %+v", sum.Speeds)
+	}
+	if sum.Speeds[0].Model != "gpt-6.3-astra" || sum.Speeds[0].MedianTPS != 100.0 {
+		t.Fatalf("speed[0] = %+v, want gpt-6.3-astra at 100.0 tok/s", sum.Speeds[0])
+	}
+	if sum.Speeds[1].Model != "claude-sonnet-4-6" || sum.Speeds[1].MedianTPS != 60.0 {
+		t.Fatalf("speed[1] = %+v, want claude-sonnet-4-6 at 60.0 tok/s", sum.Speeds[1])
+	}
+
+	led, err := BuildLedger(ctx, st, "7d", "", "", Filter{Loc: time.UTC}, 0, 20, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byModel := map[string]LedgerRow{}
+	for _, row := range led.Rows {
+		byModel[row.Model] = row
+	}
+	if r := byModel["gpt-6.3-astra"]; r.DurationMS != 160000 || r.ToolDurationMS != 125000 || r.TPS != 100.0 {
+		t.Fatalf("codex ledger row = %+v", r)
+	}
+	if r := byModel["claude-sonnet-4-6"]; r.DurationMS != 60000 || r.APIDurationMS != 10000 || r.TPS != 60.0 {
+		t.Fatalf("claude ledger row = %+v", r)
+	}
+}

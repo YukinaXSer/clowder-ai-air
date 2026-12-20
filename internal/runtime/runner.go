@@ -76,6 +76,7 @@ type Event struct {
 	CacheWriteTokens  int
 	ReasoningTokens   int
 	DurationMS        int64
+	APIDurationMS     int64
 	CostUSD           float64
 	Err               string
 }

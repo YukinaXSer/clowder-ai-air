@@ -976,3 +976,96 @@ func TestClaudeStreamSuppressesSyntheticAPIErrorText(t *testing.T) {
 		}
 	})
 }
+
+func TestClaudeStreamParsesDurationAndAPIDurationMS(t *testing.T) {
+	p := newClaudeStreamParser()
+	var got *Event
+	emit := func(ev Event) {
+		if ev.Kind == EventUsage {
+			c := ev
+			got = &c
+		}
+	}
+
+	p.HandleLine([]byte(`{"type":"result","subtype":"success","model":"claude-sonnet-4-6","duration_ms":42000,"duration_api_ms":7500,"total_cost_usd":0.12,"usage":{"input_tokens":500,"output_tokens":600,"cache_read_input_tokens":2000}}`), emit)
+
+	if got == nil {
+		t.Fatal("expected EventUsage from claude result")
+	}
+	if got.DurationMS != 42000 {
+		t.Fatalf("DurationMS = %d, want 42000 (full turn duration preserved)", got.DurationMS)
+	}
+	if got.APIDurationMS != 7500 {
+		t.Fatalf("APIDurationMS = %d, want 7500", got.APIDurationMS)
+	}
+}
+
+func TestACPUsagePreservesDurationAndAPIDurationSeparately(t *testing.T) {
+	t.Run("prompt result with both durationMs and apiDurationMs", func(t *testing.T) {
+		var got *Event
+		emitACPPromptResultUsage(json.RawMessage(`{"model":"grok-4.7","usage":{"inputTokens":200,"outputTokens":400,"durationMs":30000,"apiDurationMs":4800}}`), "", func(ev Event) {
+			if ev.Kind == EventUsage {
+				c := ev
+				got = &c
+			}
+		})
+		if got == nil {
+			t.Fatal("expected EventUsage")
+		}
+		if got.DurationMS != 30000 || got.APIDurationMS != 4800 {
+			t.Fatalf("got DurationMS=%d APIDurationMS=%d, want 30000 and 4800", got.DurationMS, got.APIDurationMS)
+		}
+	})
+
+	t.Run("prompt result with only apiDurationMs does not overwrite DurationMS", func(t *testing.T) {
+		var got *Event
+		emitACPPromptResultUsage(json.RawMessage(`{"_meta":{"modelId":"grok-4.7","usage":{"inputTokens":100,"outputTokens":200,"apiDurationMs":3200}}}`), "", func(ev Event) {
+			if ev.Kind == EventUsage {
+				c := ev
+				got = &c
+			}
+		})
+		if got == nil {
+			t.Fatal("expected EventUsage")
+		}
+		if got.DurationMS != 0 || got.APIDurationMS != 3200 {
+			t.Fatalf("got DurationMS=%d APIDurationMS=%d, want 0 and 3200", got.DurationMS, got.APIDurationMS)
+		}
+	})
+
+	t.Run("usage_update notification parses apiDurationMs from _meta", func(t *testing.T) {
+		p := &acpEventParser{defaultModel: "gemini-4-neon"}
+		var got *Event
+		p.HandleUpdate(json.RawMessage(`{"sessionId":"s1","update":{"sessionUpdate":"usage_update","_meta":{"antigravity":{"turnUsage":{"inputTokens":150,"outputTokens":300,"durationMs":18000,"apiDurationMs":4500}}}}}`), "s1", func(ev Event) {
+			if ev.Kind == EventUsage {
+				c := ev
+				got = &c
+			}
+		})
+		if got == nil {
+			t.Fatal("expected EventUsage from usage_update")
+		}
+		if got.DurationMS != 18000 || got.APIDurationMS != 4500 {
+			t.Fatalf("got DurationMS=%d APIDurationMS=%d, want 18000 and 4500", got.DurationMS, got.APIDurationMS)
+		}
+	})
+
+	t.Run("segmented acpRunHandle accumulates APIDurationMS across prompts", func(t *testing.T) {
+		var last Event
+		h := &acpRunHandle{
+			segmented: true,
+			emit: func(e Event) {
+				if e.Kind == EventUsage {
+					last = e
+				}
+			},
+		}
+		h.update(Event{Kind: EventUsage, OutputTokens: 100, DurationMS: 10000, APIDurationMS: 1500})
+		h.completedUsage = h.totalUsage()
+		h.activePromptUsage = Event{}
+		h.update(Event{Kind: EventUsage, OutputTokens: 200, DurationMS: 12000, APIDurationMS: 2500})
+		if last.OutputTokens != 300 || last.DurationMS != 22000 || last.APIDurationMS != 4000 {
+			t.Fatalf("segmented totalUsage = %+v, want out=300 dur=22000 apiDur=4000", last)
+		}
+	})
+}

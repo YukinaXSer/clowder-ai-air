@@ -61,6 +61,8 @@ type acpSessionUpdate struct {
 	ThoughtTokens     int            `json:"thoughtTokens"`
 	CostUSD           float64        `json:"costUsd"`
 	Cost              float64        `json:"cost"`
+	APIDurationMS     int64          `json:"apiDurationMs"`
+	DurationMS        int64          `json:"durationMs"`
 	Meta              map[string]any `json:"_meta"`
 }
 
@@ -79,10 +81,6 @@ func emitACPPromptResultUsage(result json.RawMessage, fallbackModel string, emit
 	if cost == 0 && u.CostUSDTicks > 0 {
 		cost = float64(u.CostUSDTicks) / 1e10
 	}
-	durMS := u.DurationMS
-	if durMS == 0 {
-		durMS = u.APIDurationMS
-	}
 	if u.InputTokens == 0 && u.OutputTokens == 0 && cacheRead == 0 && cacheWrite == 0 && reasoning == 0 && cost == 0 {
 		return
 	}
@@ -95,7 +93,8 @@ func emitACPPromptResultUsage(result json.RawMessage, fallbackModel string, emit
 		CacheWriteTokens: cacheWrite,
 		ReasoningTokens:  reasoning,
 		CostUSD:          cost,
-		DurationMS:       durMS,
+		DurationMS:       u.DurationMS,
+		APIDurationMS:    u.APIDurationMS,
 	})
 }
 
@@ -386,6 +385,8 @@ func (p *acpEventParser) handleUsageUpdate(u *acpSessionUpdate, emit func(Event)
 	cacheRead := firstPositiveInt(u.CacheReadTokens, u.CachedReadTokens, u.CachedInputTokens)
 	cacheWrite := firstPositiveInt(u.CacheWriteTokens, u.CachedWriteTokens)
 	reasoning := firstPositiveInt(u.ReasoningTokens, u.ThoughtTokens)
+	durMS := u.DurationMS
+	apiDurMS := u.APIDurationMS
 
 	// Antigravity ACP nests per-turn token counters under `_meta.antigravity.turnUsage`,
 	// while top-level `used`/`size` report context window occupancy (not consumed inputTokens).
@@ -395,6 +396,8 @@ func (p *acpEventParser) handleUsageUpdate(u *acpSessionUpdate, emit func(Event)
 		cacheRead = firstPositiveInt(cacheRead, acpMetaInt(turnMeta, "cacheReadTokens", "cachedReadTokens", "cachedInputTokens"))
 		cacheWrite = firstPositiveInt(cacheWrite, acpMetaInt(turnMeta, "cacheWriteTokens", "cachedWriteTokens"))
 		reasoning = firstPositiveInt(reasoning, acpMetaInt(turnMeta, "reasoningTokens", "thoughtTokens"))
+		durMS = firstPositiveInt64(durMS, acpMetaInt64(turnMeta, "durationMs"))
+		apiDurMS = firstPositiveInt64(apiDurMS, acpMetaInt64(turnMeta, "apiDurationMs"))
 	}
 	if u.Meta != nil {
 		inTok = firstPositiveInt(inTok, acpMetaInt(u.Meta, "cognition.ai/inputTokens", "inputTokens"))
@@ -402,6 +405,8 @@ func (p *acpEventParser) handleUsageUpdate(u *acpSessionUpdate, emit func(Event)
 		cacheRead = firstPositiveInt(cacheRead, acpMetaInt(u.Meta, "cognition.ai/cacheReadTokens", "cognition.ai/cachedReadTokens", "cacheReadTokens", "cachedReadTokens", "cachedInputTokens"))
 		cacheWrite = firstPositiveInt(cacheWrite, acpMetaInt(u.Meta, "cognition.ai/cacheWriteTokens", "cognition.ai/cachedWriteTokens", "cacheWriteTokens", "cachedWriteTokens"))
 		reasoning = firstPositiveInt(reasoning, acpMetaInt(u.Meta, "cognition.ai/reasoningTokens", "reasoningTokens", "thoughtTokens"))
+		durMS = firstPositiveInt64(durMS, acpMetaInt64(u.Meta, "cognition.ai/durationMs", "durationMs"))
+		apiDurMS = firstPositiveInt64(apiDurMS, acpMetaInt64(u.Meta, "cognition.ai/apiDurationMs", "apiDurationMs"))
 	}
 	cost := u.CostUSD
 	if cost == 0 {
@@ -423,6 +428,8 @@ func (p *acpEventParser) handleUsageUpdate(u *acpSessionUpdate, emit func(Event)
 		CacheWriteTokens: cacheWrite,
 		ReasoningTokens:  reasoning,
 		CostUSD:          cost,
+		DurationMS:       durMS,
+		APIDurationMS:    apiDurMS,
 	})
 }
 
@@ -447,6 +454,26 @@ func acpMetaInt(meta map[string]any, keys ...string) int {
 			if f, ok := v.(float64); ok && f > 0 {
 				return int(f)
 			}
+		}
+	}
+	return 0
+}
+
+func acpMetaInt64(meta map[string]any, keys ...string) int64 {
+	for _, k := range keys {
+		if v, ok := meta[k]; ok {
+			if f, ok := v.(float64); ok && f > 0 {
+				return int64(f)
+			}
+		}
+	}
+	return 0
+}
+
+func firstPositiveInt64(vals ...int64) int64 {
+	for _, v := range vals {
+		if v > 0 {
+			return v
 		}
 	}
 	return 0

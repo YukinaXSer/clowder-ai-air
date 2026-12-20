@@ -30,6 +30,7 @@ type claudeStreamEnvelope struct {
 	Errors                 []string                   `json:"errors"`
 	TotalCost              float64                    `json:"total_cost_usd"`
 	DurationMS             int64                      `json:"duration_ms"`
+	DurationAPIMS          int64                      `json:"duration_api_ms"`
 	Attempt                int                        `json:"attempt"`
 	MaxRetries             int                        `json:"max_retries"`
 	RetryDelayMS           int64                      `json:"retry_delay_ms"`
@@ -477,6 +478,7 @@ func (p *claudeStreamParser) handleResultEvent(env *claudeStreamEnvelope, emit f
 			CacheWriteTokens: env.Usage.CacheCreationInputTokens,
 			ReasoningTokens:  reasoning,
 			DurationMS:       env.DurationMS,
+			APIDurationMS:    env.DurationAPIMS,
 			CostUSD:          env.TotalCost,
 		})
 	}

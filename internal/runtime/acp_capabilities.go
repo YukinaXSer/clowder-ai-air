@@ -145,6 +145,7 @@ func (h *acpRunHandle) totalUsage() Event {
 	e.ReasoningTokens += c.ReasoningTokens
 	e.CostUSD += c.CostUSD
 	e.DurationMS += c.DurationMS
+	e.APIDurationMS += c.APIDurationMS
 	return e
 }
 

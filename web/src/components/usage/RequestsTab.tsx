@@ -116,7 +116,7 @@ function RequestsSpeedTable({ speeds }: { speeds: UsageLedgerResponse["speeds"] 
     <section className="usage-card" style={{ padding: 0, overflow: "hidden" }}>
       <div style={{ padding: "12px 16px", borderBottom: "1px solid var(--hairline)" }}>
         <span className="usage-chart-title">{L("模型速度排行", "Model Speed")}</span>
-        <span className="usage-chart-sub">{L("输出 ≥ 20 tokens 的成功回合中位数", "Median across completed turns with ≥ 20 output tokens")}</span>
+        <span className="usage-chart-sub">{L("输出 ≥ 20 tokens 的成功回合中位数（已扣除工具执行耗时）", "Median across completed turns with ≥ 20 output tokens (excluding tool time)")}</span>
       </div>
       <table className="usage-table">
         <thead>
@@ -271,6 +271,8 @@ function LedgerRowDetail({ row }: { row: UsageLedgerRow }) {
             <div className="usage-detail-k">{L("首字延迟 / 工具调用", "TTFT / Tool Calls")}</div>
             <div className="usage-detail-v">
               {fmtDuration(row.ttftMs)} / {L(`${row.toolCalls} 次`, `${row.toolCalls}`)}
+              {row.apiDurationMs ? ` · ${L("API", "API")} ${fmtDuration(row.apiDurationMs)}` : ""}
+              {row.toolDurationMs ? ` · ${L("工具", "Tools")} ${fmtDuration(row.toolDurationMs)}` : ""}
             </div>
           </div>
           <div>

@@ -645,7 +645,7 @@ done
 
 	var sid, model, text, think, toolName, toolOut string
 	var gotIn, gotOut, gotCacheRead, gotCacheWrite, gotReason int
-	var gotDurMS int64
+	var gotDurMS, gotAPIDurMS int64
 	var gotCost float64
 	for ev := range handle.Events() {
 		switch ev.Kind {
@@ -665,6 +665,7 @@ done
 			gotCacheRead, gotCacheWrite, gotReason = ev.CacheReadTokens, ev.CacheWriteTokens, ev.ReasoningTokens
 			gotCost = ev.CostUSD
 			gotDurMS = ev.DurationMS
+			gotAPIDurMS = ev.APIDurationMS
 			if ev.Model != "" {
 				model = ev.Model
 			}
@@ -675,8 +676,8 @@ done
 	if sid != "grok-sess-1" || model != "grok-4.6" || text != "Hello Grok" || think != "checking repo" || toolName != "read_file" || toolOut != "module clowder" {
 		t.Fatalf("unexpected streamed output: sid=%q model=%q text=%q think=%q tool=%q out=%q", sid, model, text, think, toolName, toolOut)
 	}
-	if gotIn != 120 || gotOut != 35 || gotCacheRead != 80 || gotCacheWrite != 10 || gotReason != 15 || gotDurMS != 420 || gotCost < 0.00419 || gotCost > 0.00421 {
-		t.Fatalf("unexpected usage: in=%d out=%d cr=%d cw=%d reason=%d dur=%d cost=%v", gotIn, gotOut, gotCacheRead, gotCacheWrite, gotReason, gotDurMS, gotCost)
+	if gotIn != 120 || gotOut != 35 || gotCacheRead != 80 || gotCacheWrite != 10 || gotReason != 15 || gotDurMS != 0 || gotAPIDurMS != 420 || gotCost < 0.00419 || gotCost > 0.00421 {
+		t.Fatalf("unexpected usage: in=%d out=%d cr=%d cw=%d reason=%d dur=%d apiDur=%d cost=%v", gotIn, gotOut, gotCacheRead, gotCacheWrite, gotReason, gotDurMS, gotAPIDurMS, gotCost)
 	}
 
 	// Verify session/load resume suppresses replay chunks.

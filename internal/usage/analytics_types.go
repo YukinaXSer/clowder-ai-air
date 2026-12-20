@@ -155,6 +155,8 @@ type LedgerRow struct {
 	CostUSD          float64   `json:"costUsd"`
 	PriceSource      string    `json:"priceSource"`
 	DurationMS       int64     `json:"durationMs"`
+	APIDurationMS    int64     `json:"apiDurationMs,omitempty"`
+	ToolDurationMS   int64     `json:"toolDurationMs,omitempty"`
 	TTFTMS           int64     `json:"ttftMs"`
 	TPS              float64   `json:"tps"`
 	ToolCalls        int       `json:"toolCalls"`
@@ -216,22 +218,24 @@ type HeatmapResponse struct {
 }
 
 type enrichedRow struct {
-	raw         store.UsageCallRow
-	model       string
-	priceKey    string
-	adapter     string
-	in          int
-	out         int
-	cacheRead   int
-	cacheWrite  int
-	reasoning   int
-	total       int
-	costUSD     float64
-	priced      bool
-	priceSource string
-	durationMS  int64
-	ttftMS      int64
-	tps         float64
-	toolCalls   int
-	isErr       bool
+	raw            store.UsageCallRow
+	model          string
+	priceKey       string
+	adapter        string
+	in             int
+	out            int
+	cacheRead      int
+	cacheWrite     int
+	reasoning      int
+	total          int
+	costUSD        float64
+	priced         bool
+	priceSource    string
+	durationMS     int64
+	apiDurationMS  int64
+	toolDurationMS int64
+	ttftMS         int64
+	tps            float64
+	toolCalls      int
+	isErr          bool
 }
