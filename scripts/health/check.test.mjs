@@ -704,6 +704,12 @@ test("Go AST performance gate catches loop anti-patterns, leaked tickers, import
       "\treturn out",
       "}",
       "func SafeFactory() *tm.Ticker { return tm.NewTicker(tm.Second) }",
+      "func TwoTickersOneLeaked() {",
+      "\tt1 := tm.NewTicker(tm.Second)",
+      "\tdefer t1.Stop()",
+      "\tt2 := tm.NewTicker(tm.Second)",
+      "\t_ = t2",
+      "}",
       "func SafeStopAndEarlyReturn(items []string, delta string) string {",
       "\tt := tm.NewTicker(tm.Second)",
       "\tdefer t.Stop()",
@@ -739,6 +745,7 @@ test("Go AST performance gate catches loop anti-patterns, leaked tickers, import
     "loop-sql-query",
     "loop-string-concat",
     "loop-subprocess",
+    "ticker-no-stop",
     "ticker-no-stop",
   ]);
 
@@ -784,4 +791,11 @@ test("entry bundle budget measures only index.html entry assets and blocks over-
   const over = evaluateBundleBudget(metrics, { maxEntryJsGzipKB: 0.001, maxEntryCssGzipKB: 10 });
   assert.equal(over.passed, false);
   assert.equal(over.violations.length, 1);
+
+  // Empty/unrecognized index.html without any JS entry asset must fail instead of reporting 0 KB PASS.
+  fs.writeFileSync(path.join(repo.dir, "web/dist/index.html"), "<!doctype html><html><body>empty</body></html>");
+  const emptyMetrics = measureEntryBundle(path.join(repo.dir, "web/dist"));
+  const emptyRes = evaluateBundleBudget(emptyMetrics, { maxEntryJsGzipKB: 960, maxEntryCssGzipKB: 145 });
+  assert.equal(emptyRes.passed, false);
+  assert.equal(emptyRes.violations.length, 1);
 });

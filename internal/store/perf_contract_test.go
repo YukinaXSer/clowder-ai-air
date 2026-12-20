@@ -13,28 +13,59 @@ import (
 	"testing"
 )
 
-type sqlQueryLog struct {
-	mu      sync.Mutex
-	queries []string
+type sqlQueryRecord struct {
+	query string
+	args  []any
 }
 
-func (l *sqlQueryLog) record(q string) {
+type sqlQueryLog struct {
+	mu      sync.Mutex
+	records []sqlQueryRecord
+}
+
+func (l *sqlQueryLog) record(q string, args []any) {
 	l.mu.Lock()
-	l.queries = append(l.queries, q)
+	var cp []any
+	if len(args) > 0 {
+		cp = make([]any, len(args))
+		copy(cp, args)
+	}
+	l.records = append(l.records, sqlQueryRecord{query: q, args: cp})
 	l.mu.Unlock()
 }
 
 func (l *sqlQueryLog) reset() {
 	l.mu.Lock()
-	l.queries = nil
+	l.records = nil
 	l.mu.Unlock()
 }
 
 func (l *sqlQueryLog) snapshot() []string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	out := make([]string, len(l.queries))
-	copy(out, l.queries)
+	out := make([]string, len(l.records))
+	for i, r := range l.records {
+		out[i] = r.query
+	}
+	return out
+}
+
+func (l *sqlQueryLog) snapshotRecords() []sqlQueryRecord {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	out := make([]sqlQueryRecord, len(l.records))
+	copy(out, l.records)
+	return out
+}
+
+func namedValuesToAny(args []driver.NamedValue) []any {
+	if len(args) == 0 {
+		return nil
+	}
+	out := make([]any, len(args))
+	for i, nv := range args {
+		out[i] = nv.Value
+	}
 	return out
 }
 
@@ -57,7 +88,7 @@ type countingConn struct {
 }
 
 func (c *countingConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
-	c.log.record(query)
+	c.log.record(query, namedValuesToAny(args))
 	if qc, ok := c.Conn.(driver.QueryerContext); ok {
 		return qc.QueryContext(ctx, query, args)
 	}
@@ -65,7 +96,7 @@ func (c *countingConn) QueryContext(ctx context.Context, query string, args []dr
 }
 
 func (c *countingConn) PrepareContext(ctx context.Context, query string) (driver.Stmt, error) {
-	c.log.record(query)
+	c.log.record(query, nil)
 	if pc, ok := c.Conn.(driver.ConnPrepareContext); ok {
 		return pc.PrepareContext(ctx, query)
 	}
@@ -554,19 +585,29 @@ func seedScaleFixture(t *testing.T, count int) scaleFixture {
 	}
 	t.Cleanup(func() { _ = st.Close() })
 
-	projs := make([]Project, 4)
-	for i := range projs {
-		p, err := st.EnsureProject(ctx, fmt.Sprintf("proj-%d", i), filepath.Join(t.TempDir(), fmt.Sprintf("p%d", i)))
+	// Seed count projects and count agents so ListProjects/ListAgents scale linearly with count.
+	projs := make([]Project, count)
+	projRoot := t.TempDir()
+	for i := 0; i < count; i++ {
+		p, err := st.EnsureProject(ctx, fmt.Sprintf("proj-%03d", i), filepath.Join(projRoot, fmt.Sprintf("p%03d", i)))
 		if err != nil {
 			t.Fatalf("ensure project %d: %v", i, err)
 		}
 		projs[i] = p
+		if _, err := st.CreateAgent(ctx, Agent{
+			ID:      fmt.Sprintf("agent-%03d", i),
+			Name:    fmt.Sprintf("Agent %03d", i),
+			Adapter: "mock",
+			Model:   "mock-1",
+		}); err != nil {
+			t.Fatalf("create agent %d: %v", i, err)
+		}
 	}
 
 	var hotTopicID string
 	for i := 0; i < count; i++ {
 		status := TopicIdle
-		if i%20 == 0 {
+		if i%10 == 0 {
 			status = TopicNeedsReply
 		}
 		archived := i%10 == 9
@@ -574,8 +615,8 @@ func seedScaleFixture(t *testing.T, count int) scaleFixture {
 			Title:       fmt.Sprintf("Scale Topic %03d needle", i),
 			Status:      status,
 			Archived:    archived,
-			LeadAgentID: "antigravity",
-		}, []string{projs[i%len(projs)].ID})
+			LeadAgentID: fmt.Sprintf("agent-%03d", i),
+		}, []string{projs[i].ID})
 		if err != nil {
 			t.Fatalf("create topic %d: %v", i, err)
 		}
@@ -586,7 +627,7 @@ func seedScaleFixture(t *testing.T, count int) scaleFixture {
 			TopicID:    tp.ID,
 			Channel:    ChannelPublic,
 			SenderType: SenderAgent,
-			AgentID:    "antigravity",
+			AgentID:    fmt.Sprintf("agent-%03d", i),
 			Content:    fmt.Sprintf("scale_token body for topic %d", i),
 			Status:     StatusComplete,
 		}); err != nil {
@@ -598,9 +639,9 @@ func seedScaleFixture(t *testing.T, count int) scaleFixture {
 			Kind:        WorkKindHTML,
 			TopicID:     tp.ID,
 			TopicTitle:  tp.Title,
-			ProjectName: projs[i%len(projs)].Name,
-			AgentID:     "antigravity",
-			AgentName:   "Banban",
+			ProjectName: projs[i].Name,
+			AgentID:     fmt.Sprintf("agent-%03d", i),
+			AgentName:   fmt.Sprintf("Agent %03d", i),
 			FileName:    "index.html",
 			MimeType:    "text/html; charset=utf-8",
 		}, func(workID string, version int) (string, int64, error) {
@@ -615,8 +656,8 @@ func seedScaleFixture(t *testing.T, count int) scaleFixture {
 		if _, err := st.CreateApproval(ctx, Approval{
 			TopicID:    tp.ID,
 			TopicTitle: tp.Title,
-			AgentID:    "antigravity",
-			AgentName:  "Banban",
+			AgentID:    fmt.Sprintf("agent-%03d", i),
+			AgentName:  fmt.Sprintf("Agent %03d", i),
 			Title:      fmt.Sprintf("Approval %03d", i),
 			Status:     aprStatus,
 		}); err != nil {
@@ -637,24 +678,40 @@ func seedScaleFixture(t *testing.T, count int) scaleFixture {
 				Content:        fmt.Sprintf("queued %d", i),
 				SourceType:     QueueSourceUser,
 				SenderName:     "human",
-				PendingTargets: []string{"antigravity"},
+				PendingTargets: []string{"agent-000"},
 			}); err != nil {
 				t.Fatalf("enqueue %d: %v", i, err)
 			}
 		}
 	}
 
-	// Add extra messages to hotTopicID so paginated reads exercise a multi-page topic.
+	// Add count messages and count works to hotTopicID so per-topic reads scale linearly too.
 	for i := 0; i < count; i++ {
 		if _, err := st.CreateMessage(ctx, Message{
 			TopicID:    hotTopicID,
 			Channel:    ChannelPublic,
 			SenderType: SenderAgent,
-			AgentID:    "codex",
+			AgentID:    "agent-000",
 			Content:    fmt.Sprintf("scale_token hot msg %d", i),
 			Status:     StatusComplete,
 		}); err != nil {
 			t.Fatalf("create hot msg %d: %v", i, err)
+		}
+		if _, _, err := st.PublishWork(ctx, PublishWorkParams{
+			Slug:        fmt.Sprintf("hot-work-%03d", i),
+			Title:       fmt.Sprintf("Hot Work %03d", i),
+			Kind:        WorkKindHTML,
+			TopicID:     hotTopicID,
+			TopicTitle:  "Scale Topic 000 needle",
+			ProjectName: projs[0].Name,
+			AgentID:     "agent-000",
+			AgentName:   "Agent 000",
+			FileName:    "index.html",
+			MimeType:    "text/html; charset=utf-8",
+		}, func(workID string, version int) (string, int64, error) {
+			return fmt.Sprintf("%s/v%d/index.html", workID, version), 64, nil
+		}); err != nil {
+			t.Fatalf("publish hot work %d: %v", i, err)
 		}
 	}
 
@@ -668,133 +725,155 @@ func seedScaleFixture(t *testing.T, count int) scaleFixture {
 }
 
 // TestCoreReadPathsScaleInvarianceO1Queries enforces that core read paths execute
-// the exact same O(1) SQL query count at 20x vs 200x data scale (zero N+1 regressions)
-// and that indexed filters avoid unintended full-table scans.
+// the exact same O(1) SQL query count at 20x vs 200x data scale (zero N+1 regressions),
+// return real scale-growing datasets (no empty/constant fixtures), and EXPLAIN the
+// live SQL emitted by production methods to guarantee indexed plans.
 func TestCoreReadPathsScaleInvarianceO1Queries(t *testing.T) {
 	ctx := context.Background()
 	small := seedScaleFixture(t, 20)
 	large := seedScaleFixture(t, 200)
 
 	type probe struct {
-		name      string
-		maxBudget int
-		run       func(f scaleFixture) error
+		name              string
+		maxBudget         int
+		expectGrow        bool // true for full-list paths where largeRows must exceed smallRows
+		mustUseIndex      string
+		forbidPlanSubstrs []string
+		run               func(f scaleFixture) (int, error)
 	}
 	probes := []probe{
 		{
-			name:      "ListTopics",
-			maxBudget: 4,
-			run: func(f scaleFixture) error {
-				_, err := f.store.ListTopics(ctx)
-				return err
+			name:       "ListTopics",
+			maxBudget:  4,
+			expectGrow: true,
+			run: func(f scaleFixture) (int, error) {
+				list, err := f.store.ListTopics(ctx)
+				return len(list), err
 			},
 		},
 		{
-			name:      "ListAttentionTopics",
-			maxBudget: 4,
-			run: func(f scaleFixture) error {
-				_, err := f.store.ListAttentionTopics(ctx)
-				return err
+			name:         "ListAttentionTopics",
+			maxBudget:    4,
+			expectGrow:   true,
+			mustUseIndex: "idx_topics_archived_status",
+			run: func(f scaleFixture) (int, error) {
+				list, err := f.store.ListAttentionTopics(ctx)
+				return len(list), err
 			},
 		},
 		{
-			name:      "ListArchivedTopics",
-			maxBudget: 4,
-			run: func(f scaleFixture) error {
-				_, err := f.store.ListArchivedTopics(ctx)
-				return err
+			name:       "ListArchivedTopics",
+			maxBudget:  4,
+			expectGrow: true,
+			run: func(f scaleFixture) (int, error) {
+				list, err := f.store.ListArchivedTopics(ctx)
+				return len(list), err
 			},
 		},
 		{
-			name:      "ListProjects",
-			maxBudget: 2,
-			run: func(f scaleFixture) error {
-				_, err := f.store.ListProjects(ctx)
-				return err
+			name:       "ListProjects",
+			maxBudget:  2,
+			expectGrow: true,
+			run: func(f scaleFixture) (int, error) {
+				list, err := f.store.ListProjects(ctx)
+				return len(list), err
 			},
 		},
 		{
-			name:      "ListAgents",
-			maxBudget: 2,
-			run: func(f scaleFixture) error {
-				_, err := f.store.ListAgents(ctx)
-				return err
+			name:       "ListAgents",
+			maxBudget:  2,
+			expectGrow: true,
+			run: func(f scaleFixture) (int, error) {
+				list, err := f.store.ListAgents(ctx)
+				return len(list), err
 			},
 		},
 		{
-			name:      "ListMessagesPage",
-			maxBudget: 2,
-			run: func(f scaleFixture) error {
+			name:              "ListMessagesPage",
+			maxBudget:         2,
+			mustUseIndex:      "idx_messages_topic_seq",
+			forbidPlanSubstrs: []string{"USE TEMP B-TREE FOR ORDER BY"},
+			run: func(f scaleFixture) (int, error) {
 				page, err := f.store.ListMessagesPage(ctx, f.hotTopicID, MessagePageOptions{Limit: 20, ExcludeDM: true})
 				if err == nil && len(page.Messages) != 20 {
-					return fmt.Errorf("expected 20 messages, got %d", len(page.Messages))
+					return 0, fmt.Errorf("expected 20 messages, got %d", len(page.Messages))
 				}
-				return err
+				return len(page.Messages), err
 			},
 		},
 		{
-			name:      "ListRecentMessages",
-			maxBudget: 2,
-			run: func(f scaleFixture) error {
+			name:              "ListRecentMessages",
+			maxBudget:         2,
+			mustUseIndex:      "idx_messages_topic_seq",
+			forbidPlanSubstrs: []string{"USE TEMP B-TREE FOR ORDER BY"},
+			run: func(f scaleFixture) (int, error) {
 				msgs, err := f.store.ListRecentMessages(ctx, f.hotTopicID, 20)
 				if err == nil && len(msgs) != 20 {
-					return fmt.Errorf("expected 20 recent messages, got %d", len(msgs))
+					return 0, fmt.Errorf("expected 20 recent messages, got %d", len(msgs))
 				}
-				return err
+				return len(msgs), err
 			},
 		},
 		{
 			name:      "ListWorks(limit=20)",
 			maxBudget: 2,
-			run: func(f scaleFixture) error {
+			run: func(f scaleFixture) (int, error) {
 				works, err := f.store.ListWorks(ctx, ListWorksFilter{Limit: 20})
 				if err == nil && len(works) != 20 {
-					return fmt.Errorf("expected 20 works, got %d", len(works))
+					return 0, fmt.Errorf("expected 20 works, got %d", len(works))
 				}
-				return err
+				return len(works), err
 			},
 		},
 		{
-			name:      "ListWorks(byTopic)",
-			maxBudget: 2,
-			run: func(f scaleFixture) error {
-				_, err := f.store.ListWorks(ctx, ListWorksFilter{TopicID: f.hotTopicID, Limit: 20})
-				return err
+			name:              "ListWorks(byTopic)",
+			maxBudget:         2,
+			expectGrow:        true,
+			mustUseIndex:      "idx_works_topic_updated",
+			forbidPlanSubstrs: []string{"SCAN w"},
+			run: func(f scaleFixture) (int, error) {
+				works, err := f.store.ListWorks(ctx, ListWorksFilter{TopicID: f.hotTopicID})
+				return len(works), err
 			},
 		},
 		{
-			name:      "ListApprovals(pending)",
-			maxBudget: 2,
-			run: func(f scaleFixture) error {
-				_, err := f.store.ListApprovals(ctx, ApprovalFilter{Status: string(ApprovalPending), Limit: 20})
-				return err
+			name:              "ListApprovals(pending)",
+			maxBudget:         2,
+			expectGrow:        true,
+			mustUseIndex:      "idx_approvals_status_created",
+			forbidPlanSubstrs: []string{"SCAN a ", "SCAN approvals"},
+			run: func(f scaleFixture) (int, error) {
+				list, err := f.store.ListApprovals(ctx, ApprovalFilter{Status: string(ApprovalPending)})
+				return len(list), err
 			},
 		},
 		{
-			name:      "ListSchedules",
-			maxBudget: 2,
-			run: func(f scaleFixture) error {
-				_, err := f.store.ListSchedules(ctx)
-				return err
+			name:       "ListSchedules",
+			maxBudget:  2,
+			expectGrow: true,
+			run: func(f scaleFixture) (int, error) {
+				list, err := f.store.ListSchedules(ctx)
+				return len(list), err
 			},
 		},
 		{
-			name:      "ListTopicsWithActivePendingQueue",
-			maxBudget: 2,
-			run: func(f scaleFixture) error {
-				_, err := f.store.ListTopicsWithActivePendingQueue(ctx)
-				return err
+			name:       "ListTopicsWithActivePendingQueue",
+			maxBudget:  2,
+			expectGrow: true,
+			run: func(f scaleFixture) (int, error) {
+				list, err := f.store.ListTopicsWithActivePendingQueue(ctx)
+				return len(list), err
 			},
 		},
 		{
 			name:      "Search(FTS5,limit=20)",
 			maxBudget: 8,
-			run: func(f scaleFixture) error {
+			run: func(f scaleFixture) (int, error) {
 				res, err := f.store.Search(ctx, SearchOptions{Query: "scale_token", Limit: 20})
-				if err == nil && len(res.Messages) > 20 {
-					return fmt.Errorf("expected <= 20 search hits, got %d", len(res.Messages))
+				if err == nil && len(res.Messages) != 20 {
+					return 0, fmt.Errorf("expected 20 search hits, got %d", len(res.Messages))
 				}
-				return err
+				return len(res.Messages), err
 			},
 		},
 	}
@@ -802,18 +881,26 @@ func TestCoreReadPathsScaleInvarianceO1Queries(t *testing.T) {
 	for _, p := range probes {
 		t.Run(p.name, func(t *testing.T) {
 			small.qlog.reset()
-			if err := p.run(small); err != nil {
+			smallRows, err := p.run(small)
+			if err != nil {
 				t.Fatalf("small (n=20) failed: %v", err)
 			}
-			smallCount := len(small.qlog.snapshot())
+			smallCount := len(small.qlog.snapshotRecords())
 
 			large.qlog.reset()
-			if err := p.run(large); err != nil {
+			largeRows, err := p.run(large)
+			if err != nil {
 				t.Fatalf("large (n=200) failed: %v", err)
 			}
-			largeQueries := large.qlog.snapshot()
-			largeCount := len(largeQueries)
+			largeRecords := large.qlog.snapshotRecords()
+			largeCount := len(largeRecords)
 
+			if smallRows == 0 || largeRows == 0 {
+				t.Fatalf("fixture returned empty dataset (smallRows=%d, largeRows=%d); scale test would be vacuous", smallRows, largeRows)
+			}
+			if p.expectGrow && largeRows <= smallRows {
+				t.Fatalf("expected dataset size to grow with scale (smallRows=%d, largeRows=%d)", smallRows, largeRows)
+			}
 			if smallCount == 0 || largeCount == 0 {
 				t.Fatalf("query counter recorded 0 queries (small=%d, large=%d)", smallCount, largeCount)
 			}
@@ -823,39 +910,30 @@ func TestCoreReadPathsScaleInvarianceO1Queries(t *testing.T) {
 			if largeCount > p.maxBudget {
 				t.Fatalf("query budget exceeded: ran %d SQL queries (budget <= %d)", largeCount, p.maxBudget)
 			}
-		})
-	}
 
-	// Verify key indexed filters avoid full-table scans on large fixture.
-	indexedPlans := []struct {
-		name      string
-		query     string
-		args      []any
-		mustMatch string
-	}{
-		{
-			name:      "works_by_topic",
-			query:     `SELECT w.id FROM works w WHERE w.topic_id = ? ORDER BY w.updated_at DESC LIMIT 20`,
-			args:      []any{large.hotTopicID},
-			mustMatch: "idx_works_topic",
-		},
-		{
-			name:      "approvals_by_status",
-			query:     `SELECT id FROM approvals WHERE status = ? ORDER BY created_at DESC LIMIT 20`,
-			args:      []any{string(ApprovalPending)},
-			mustMatch: "idx_approvals_status_created",
-		},
-		{
-			name:      "messages_recent_by_topic",
-			query:     `SELECT id FROM messages WHERE topic_id = ? ORDER BY seq DESC LIMIT 20`,
-			args:      []any{large.hotTopicID},
-			mustMatch: "idx_messages_topic_seq",
-		},
-	}
-	for _, ip := range indexedPlans {
-		plan := explainQueryPlan(t, large.store, ip.query, ip.args...)
-		if !strings.Contains(plan, ip.mustMatch) {
-			t.Errorf("query plan %s expected index %s, got:\n%s", ip.name, ip.mustMatch, plan)
-		}
+			// EXPLAIN the live SQL actually emitted by the production method.
+			if p.mustUseIndex != "" || len(p.forbidPlanSubstrs) > 0 {
+				var primary *sqlQueryRecord
+				for i := range largeRecords {
+					if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(largeRecords[i].query)), "SELECT") {
+						primary = &largeRecords[i]
+						break
+					}
+				}
+				if primary == nil {
+					t.Fatalf("no live SELECT query captured to EXPLAIN for %s", p.name)
+				}
+				plan := explainQueryPlan(t, large.store, primary.query, primary.args...)
+				if p.mustUseIndex != "" && !strings.Contains(plan, p.mustUseIndex) {
+					t.Fatalf("live SQL for %s did not use index %s:\nSQL: %s\nPLAN:\n%s", p.name, p.mustUseIndex, primary.query, plan)
+				}
+				upperPlan := strings.ToUpper(plan)
+				for _, bad := range p.forbidPlanSubstrs {
+					if strings.Contains(upperPlan, strings.ToUpper(bad)) {
+						t.Fatalf("live SQL for %s hit forbidden plan %q:\nSQL: %s\nPLAN:\n%s", p.name, bad, primary.query, plan)
+					}
+				}
+			}
+		})
 	}
 }

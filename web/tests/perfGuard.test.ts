@@ -77,6 +77,14 @@ function resolveNumericDelay(
   return null;
 }
 
+function isCleanupReturnExpr(raw: ts.Expression): boolean {
+  const expr = unwrapExpression(raw);
+  if (ts.isIdentifier(expr) && expr.text === "undefined") return false;
+  if (expr.kind === ts.SyntaxKind.NullKeyword) return false;
+  if (ts.isVoidExpression(expr)) return false;
+  return true;
+}
+
 export interface WebPerfScanResult {
   effectLeaks: string[];
   subSecondIntervals: string[];
@@ -143,7 +151,7 @@ export function scanTsPerfSource(relPath: string, sourceText: string): WebPerfSc
                 subs.add(cn);
               }
             }
-            if (ts.isReturnStatement(cur) && cur.expression) {
+            if (ts.isReturnStatement(cur) && cur.expression && isCleanupReturnExpr(cur.expression)) {
               hasCleanupReturn = true;
             }
             ts.forEachChild(cur, scanEffect);
@@ -197,6 +205,11 @@ test("perf guard AST scanner detects effect leaks, sub-second intervals, and raw
           window.addEventListener("resize", () => {});
           window.setInterval(() => {}, FAST_MS);
         }, []);
+        useEffect(() => {
+          if (!ready) return undefined;
+          if (!active) return void 0;
+          window.addEventListener("keydown", () => {});
+        }, []);
         useLayoutEffect(() => {
           const id = setInterval(() => {}, 1500);
           return () => clearInterval(id);
@@ -205,8 +218,9 @@ test("perf guard AST scanner detects effect leaks, sub-second intervals, and raw
       }
     `,
   );
-  assert.equal(bad.effectLeaks.length, 1);
+  assert.equal(bad.effectLeaks.length, 2);
   assert.match(bad.effectLeaks[0], /useEffect registers .* without returning cleanup/);
+  assert.match(bad.effectLeaks[1], /useEffect registers addEventListener without returning cleanup/);
   assert.equal(bad.subSecondIntervals.length, 1);
   assert.match(bad.subSecondIntervals[0], /setInterval\(250ms\)/);
   assert.deepEqual(bad.iframeComponents, ["components/Demo.tsx"]);

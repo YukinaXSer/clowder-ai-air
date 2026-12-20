@@ -27,8 +27,8 @@ export function measureEntryBundle(distDir = DEFAULT_DIST_DIR) {
   let entryJsGzipBytes = 0;
   let entryCssGzipBytes = 0;
 
-  for (const m of html.matchAll(/(?:src|href)="(\/assets\/[^"]+)"/g)) {
-    const assetRel = m[1].replace(/^\/+/, "");
+  for (const m of html.matchAll(/(?:src|href)=["'](\.?\/assets\/[^"']+)["']/g)) {
+    const assetRel = m[1].replace(/^\.?\/+/, "");
     const abs = path.join(distDir, ...assetRel.split("/"));
     if (!fs.existsSync(abs)) {
       throw new Error(`index.html references missing asset: ${assetRel}`);
@@ -52,6 +52,10 @@ export function measureEntryBundle(distDir = DEFAULT_DIST_DIR) {
 
 export function evaluateBundleBudget(metrics, limits = {}) {
   const violations = [];
+  const jsCount = (metrics.entryFiles || []).filter((f) => f.kind === "js").length;
+  if (jsCount === 0) {
+    violations.push("未在 index.html 中识别到任何首屏 JS 入口资产（可能构建路径或标签格式已变更）");
+  }
   if (typeof limits.maxEntryJsGzipKB === "number" && metrics.entryJsGzipKB > limits.maxEntryJsGzipKB) {
     violations.push(
       `首屏入口 JS gzip 达 ${metrics.entryJsGzipKB.toFixed(1)} KB，超过预算上限 ${limits.maxEntryJsGzipKB} KB（请检查是否把重库同步引入了主包，改用动态 import()）`

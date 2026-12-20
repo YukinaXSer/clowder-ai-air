@@ -216,42 +216,108 @@ func returnsTimeTicker(results *ast.FieldList, timeNames map[string]bool) bool {
 	return false
 }
 
-func scanFuncPerf(fnNode ast.Node, body *ast.BlockStmt, results *ast.FieldList, aliases importAliases, allowed map[int]bool, line func(token.Pos) int) []perfIssue {
-	var issues []perfIssue
+func scanTickerLeaks(body *ast.BlockStmt, results *ast.FieldList, aliases importAliases, allowed map[int]bool, line func(token.Pos) int) []perfIssue {
+	if len(aliases.timeNames) == 0 || returnsTimeTicker(results, aliases.timeNames) {
+		return nil
+	}
+	isNewTickerCall := func(e ast.Expr) bool {
+		call, ok := e.(*ast.CallExpr)
+		if !ok {
+			return false
+		}
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok || sel.Sel.Name != "NewTicker" {
+			return false
+		}
+		x, ok := sel.X.(*ast.Ident)
+		return ok && aliases.timeNames[x.Name]
+	}
 
-	// 1. time.NewTicker without Stop() in the same function scope (unless returning *time.Ticker).
-	if len(aliases.timeNames) > 0 && !returnsTimeTicker(results, aliases.timeNames) {
-		var tickerLines []int
-		hasStop := false
-		ast.Inspect(body, func(cn ast.Node) bool {
-			call, ok := cn.(*ast.CallExpr)
-			if !ok {
-				return true
+	type tickerDecl struct {
+		name string
+		line int
+	}
+	var decls []tickerDecl
+	seenCallPos := map[token.Pos]bool{}
+	stoppedVars := map[string]bool{}
+	escapedVars := map[string]bool{}
+
+	ast.Inspect(body, func(cn ast.Node) bool {
+		switch node := cn.(type) {
+		case *ast.AssignStmt:
+			for i, rhs := range node.Rhs {
+				if !isNewTickerCall(rhs) {
+					continue
+				}
+				seenCallPos[rhs.Pos()] = true
+				if i < len(node.Lhs) {
+					switch lhs := node.Lhs[i].(type) {
+					case *ast.Ident:
+						decls = append(decls, tickerDecl{name: lhs.Name, line: line(rhs.Pos())})
+					default:
+						// Assigned to struct field / slice / map: lifecycle owned outside this func.
+					}
+				} else {
+					decls = append(decls, tickerDecl{name: "_", line: line(rhs.Pos())})
+				}
 			}
-			sel, ok := call.Fun.(*ast.SelectorExpr)
-			if !ok {
-				return true
+		case *ast.ValueSpec:
+			for i, rhs := range node.Values {
+				if !isNewTickerCall(rhs) {
+					continue
+				}
+				seenCallPos[rhs.Pos()] = true
+				if i < len(node.Names) {
+					decls = append(decls, tickerDecl{name: node.Names[i].Name, line: line(rhs.Pos())})
+				} else {
+					decls = append(decls, tickerDecl{name: "_", line: line(rhs.Pos())})
+				}
 			}
-			if x, ok := sel.X.(*ast.Ident); ok && aliases.timeNames[x.Name] && sel.Sel.Name == "NewTicker" {
-				tickerLines = append(tickerLines, line(call.Pos()))
+		case *ast.CallExpr:
+			if sel, ok := node.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Stop" {
+				if id, ok := sel.X.(*ast.Ident); ok {
+					stoppedVars[id.Name] = true
+				}
 			}
-			if sel.Sel.Name == "Stop" {
-				hasStop = true
-			}
-			return true
-		})
-		if len(tickerLines) > 0 && !hasStop {
-			for _, ln := range tickerLines {
-				if !isAllowedLine(allowed, ln) {
-					issues = append(issues, perfIssue{
-						Rule:   "ticker-no-stop",
-						Line:   ln,
-						Detail: "time.NewTicker without Stop() in function scope",
-					})
+		case *ast.ReturnStmt:
+			for _, res := range node.Results {
+				if id, ok := res.(*ast.Ident); ok {
+					escapedVars[id.Name] = true
 				}
 			}
 		}
+		return true
+	})
+
+	// Catch bare/unassigned time.NewTicker(...) calls (e.g. inside expression or struct lit? Only flag if not captured).
+	ast.Inspect(body, func(cn ast.Node) bool {
+		if call, ok := cn.(*ast.CallExpr); ok && isNewTickerCall(call) && !seenCallPos[call.Pos()] {
+			decls = append(decls, tickerDecl{name: "_", line: line(call.Pos())})
+		}
+		return true
+	})
+
+	var issues []perfIssue
+	for _, d := range decls {
+		if d.name != "_" && (stoppedVars[d.name] || escapedVars[d.name]) {
+			continue
+		}
+		if !isAllowedLine(allowed, d.line) {
+			issues = append(issues, perfIssue{
+				Rule:   "ticker-no-stop",
+				Line:   d.line,
+				Detail: "time.NewTicker without matching Stop() in function scope",
+			})
+		}
 	}
+	return issues
+}
+
+func scanFuncPerf(fnNode ast.Node, body *ast.BlockStmt, results *ast.FieldList, aliases importAliases, allowed map[int]bool, line func(token.Pos) int) []perfIssue {
+	var issues []perfIssue
+
+	// 1. time.NewTicker without matching Stop() per ticker variable in function scope.
+	issues = append(issues, scanTickerLeaks(body, results, aliases, allowed, line)...)
 
 	// 2. Loop-body checks: regexp compile, SQL query, subprocess launch, string += concat.
 	strVars := collectStrVars(fnNode)
