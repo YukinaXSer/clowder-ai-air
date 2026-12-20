@@ -472,6 +472,8 @@ func (s *Store) buildMessageSearchPredicates(ctx context.Context, terms []string
 }
 
 func appendMessageSearchFilters(where []string, args []any, opts SearchOptions, hasArchived bool) ([]string, []any) {
+	// Keep 1-2 rune LIKE search consistent with FTS5: exclude still-streaming partial drafts until finalized.
+	where = append(where, `m.status != 'streaming'`)
 	if opts.TopicID != "" {
 		where = append(where, `m.topic_id = ?`)
 		args = append(args, opts.TopicID)

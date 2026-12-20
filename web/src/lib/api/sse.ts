@@ -94,6 +94,66 @@ const TOPIC_SSE_DISPATCHERS: Record<string, (h: TopicSSEHandlers, val: unknown) 
   fs_tree_updated: (h, v) => h.onFSTreeUpdated?.(v as TreeListing),
 };
 
+const REMOTE_SSE_BASE_RETRY_MS = 200;
+const REMOTE_SSE_MAX_RETRY_MS = 3_000;
+
+function openReconnectingRemoteSSE(
+  streamPath: string,
+  onEvent: (eventName: string, rawData: string) => void,
+  onDisconnect?: () => void,
+): () => void {
+  let disposed = false;
+  let closeCurrent: (() => void) | null = null;
+  let retryTimer: ReturnType<typeof setTimeout> | null = null;
+  let retryDelayMs = REMOTE_SSE_BASE_RETRY_MS;
+
+  const scheduleReconnect = () => {
+    if (disposed || retryTimer !== null || !relayClient.isRemoteMode()) return;
+    if (!relayClient.getActiveHostId()) return;
+    const delay = retryDelayMs;
+    retryDelayMs = Math.min(retryDelayMs * 2, REMOTE_SSE_MAX_RETRY_MS);
+    retryTimer = setTimeout(() => {
+      retryTimer = null;
+      if (!disposed) connect();
+    }, delay);
+  };
+
+  const connect = () => {
+    if (disposed || !relayClient.isRemoteMode() || !relayClient.getActiveHostId()) return;
+    let closedThisConn = false;
+    closeCurrent = relayClient.openSSE(
+      streamPath,
+      (eventName, rawData) => {
+        if (disposed) return;
+        if (eventName === "ready") {
+          retryDelayMs = REMOTE_SSE_BASE_RETRY_MS;
+        }
+        onEvent(eventName, rawData);
+      },
+      () => {
+        if (disposed || closedThisConn) return;
+        closedThisConn = true;
+        closeCurrent = null;
+        onDisconnect?.();
+        scheduleReconnect();
+      },
+    );
+  };
+
+  connect();
+
+  return () => {
+    disposed = true;
+    if (retryTimer !== null) {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+    }
+    const close = closeCurrent;
+    closeCurrent = null;
+    close?.();
+  };
+}
+
 export function subscribeTopicEvents(
   topicId: string,
   h: TopicSSEHandlers,
@@ -123,7 +183,7 @@ export function subscribeTopicEvents(
   };
 
   if (relayClient.isRemoteMode()) {
-    return relayClient.openSSE(streamPath, dispatchEvent);
+    return openReconnectingRemoteSSE(streamPath, dispatchEvent);
   }
   const es = new EventSource(streamPath);
   for (const name of TOPIC_SSE_EVENT_NAMES) {
@@ -256,11 +316,10 @@ function ensureSharedGlobalES(preserveOpenedOnce = false): void {
   if (relayClient.isRemoteMode()) {
     if (sharedGlobalRemoteClose || !relayClient.getActiveHostId()) return;
     if (!preserveOpenedOnce) sharedGlobalOpenedOnce = false;
-    sharedGlobalRemoteClose = relayClient.openSSE(
+    sharedGlobalRemoteClose = openReconnectingRemoteSSE(
       "/api/v1/events",
       handleGlobalSSEEvent,
       () => {
-        sharedGlobalRemoteClose = null;
         for (const sub of Array.from(globalSSESubs)) {
           try {
             sub.onDisconnect?.();

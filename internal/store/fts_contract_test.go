@@ -78,6 +78,16 @@ func TestFTSStreamingProgressZeroIndexWrites(t *testing.T) {
 	if got := ftsMatchCount(t, st, "stream-gamma-333"); got != 0 {
 		t.Fatalf("streaming message must not be indexed in messages_fts before finalization, got %d hits", got)
 	}
+	// Short 1-2 rune LIKE search must also exclude streaming drafts to stay consistent with FTS5.
+	for _, q := range []string{"流", "流式", "流式第"} {
+		res, err := st.Search(ctx, SearchOptions{Query: q})
+		if err != nil {
+			t.Fatalf("search %q while streaming: %v", q, err)
+		}
+		if len(res.Messages) != 0 {
+			t.Fatalf("search %q while streaming must return 0 message hits, got %+v", q, res.Messages)
+		}
+	}
 	assertFTSIntegrity(t, st)
 
 	// Finalize transitions streaming -> complete and indexes the final content once.
@@ -88,6 +98,12 @@ func TestFTSStreamingProgressZeroIndexWrites(t *testing.T) {
 	}
 	if got := ftsMatchCount(t, st, "stream-gamma-333"); got != 1 {
 		t.Fatalf("finalized message must be indexed in messages_fts, got %d hits", got)
+	}
+	for _, q := range []string{"流", "流式", "流式第"} {
+		res, err := st.Search(ctx, SearchOptions{Query: q})
+		if err != nil || len(res.Messages) != 1 || res.Messages[0].MessageID != msg.ID {
+			t.Fatalf("search %q after finalize expected msg %s, got res=%+v err=%v", q, msg.ID, res.Messages, err)
+		}
 	}
 	assertFTSIntegrity(t, st)
 }

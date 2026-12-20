@@ -14,7 +14,7 @@ const messageSelectCols = `
 	id, topic_id, seq, channel, sender_type, sender_name, agent_id, recipient_agent_id,
 	peer_topic_id, peer_topic_title, peer_direction, content, attachments_json, thinking,
 	tool_events_json, action_json, decision_json, approval_id, work_ref_json, work_refs_json, event_meta_json, schedule_meta_json, routing_note, ping_reason, status,
-	trigger_message_id, hop_depth, usage_json, error_text, created_at, updated_at`
+	trigger_message_id, hop_depth, usage_json, error_text, stream_rev, created_at, updated_at`
 
 func (s *Store) CreateMessage(ctx context.Context, m Message) (Message, error) {
 	now := time.Now().UTC()
@@ -207,7 +207,7 @@ func (s *Store) UpdateMessage(ctx context.Context, m Message) error {
 		_, err := s.db.ExecContext(ctx, `
 			UPDATE messages SET
 				content = ?, attachments_json = ?, thinking = ?, tool_events_json = ?, action_json = ?, decision_json = ?,
-				routing_note = ?, ping_reason = ?, status = ?, usage_json = ?, error_text = ?, updated_at = ?
+				routing_note = ?, ping_reason = ?, status = ?, usage_json = ?, error_text = ?, stream_rev = 0, updated_at = ?
 			WHERE id = ?`,
 			m.Content, marshalJSON(m.Attachments, "[]"), m.Thinking, marshalJSON(m.ToolEvents, "[]"), actionJSON, decisionJSON,
 			m.RoutingNote, m.PingReason, string(m.Status), usageJSON, m.ErrorText, nowStr, m.ID,
@@ -226,14 +226,15 @@ func (s *Store) UpdateMessage(ctx context.Context, m Message) error {
 }
 
 // UpdateStreamingProgress persists only the changed partial columns for an active
-// streaming message so crash recovery and hot-handover reads retain mid-turn progress.
+// streaming message so crash recovery and hot-handover reads retain mid-turn progress
+// together with its exact streamRev watermark.
 // It is guarded by status = 'streaming' so it never overwrites a finalized message.
-func (s *Store) UpdateStreamingProgress(ctx context.Context, messageID, content, thinking string, toolEvents []ToolEvent, updateContent, updateThinking, updateTools bool) error {
+func (s *Store) UpdateStreamingProgress(ctx context.Context, messageID, content, thinking string, toolEvents []ToolEvent, updateContent, updateThinking, updateTools bool, streamRev ...int64) error {
 	if messageID == "" {
 		return nil
 	}
-	sets := make([]string, 0, 3)
-	args := make([]any, 0, 5)
+	sets := make([]string, 0, 4)
+	args := make([]any, 0, 6)
 	if updateContent {
 		sets = append(sets, "content = ?")
 		args = append(args, content)
@@ -251,6 +252,10 @@ func (s *Store) UpdateStreamingProgress(ctx context.Context, messageID, content,
 	}
 	if len(sets) == 0 {
 		return nil
+	}
+	if len(streamRev) > 0 && streamRev[0] > 0 {
+		sets = append(sets, "stream_rev = ?")
+		args = append(args, streamRev[0])
 	}
 	args = append(args, messageID, string(StatusStreaming))
 	_, err := s.db.ExecContext(ctx, `UPDATE messages SET `+strings.Join(sets, ", ")+` WHERE id = ? AND status = ?`, args...)
@@ -327,7 +332,7 @@ func (s *Store) SealMessageSegment(ctx context.Context, m Message) (Message, err
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE messages SET
 			content = ?, attachments_json = ?, thinking = ?, tool_events_json = ?,
-			work_refs_json = ?, routing_note = ?, status = ?, updated_at = ?
+			work_refs_json = ?, routing_note = ?, status = ?, stream_rev = 0, updated_at = ?
 		WHERE id = ?`,
 		m.Content, marshalJSON(m.Attachments, "[]"), m.Thinking, marshalJSON(m.ToolEvents, "[]"),
 		marshalJSON(m.WorkRefs, "[]"), m.RoutingNote, string(StatusComplete), formatSortableTimestamp(now), m.ID,
@@ -418,11 +423,12 @@ func (s *Store) FinalizeMessage(ctx context.Context, m Message) (Message, error)
 		UPDATE messages SET
 			seq = ?, content = ?, attachments_json = ?, thinking = ?, tool_events_json = ?, action_json = ?, decision_json = ?,
 			work_refs_json = ?, routing_note = ?, ping_reason = ?, status = ?, usage_json = ?, error_text = ?, created_at = ?,
+			stream_rev = CASE WHEN ? != 'streaming' THEN 0 ELSE stream_rev END,
 			updated_at = CASE WHEN ? != '' THEN ? ELSE updated_at END
 		WHERE id = ?`,
 		m.Seq, m.Content, marshalJSON(m.Attachments, "[]"), m.Thinking, marshalJSON(m.ToolEvents, "[]"), actionJSON, decisionJSON,
 		marshalJSON(m.WorkRefs, "[]"), m.RoutingNote, m.PingReason, string(m.Status), usageJSON, m.ErrorText, formatSortableTimestamp(createdAt),
-		updatedAtStr, updatedAtStr, m.ID,
+		string(m.Status), updatedAtStr, updatedAtStr, m.ID,
 	)
 	if err != nil {
 		return Message{}, err
@@ -491,11 +497,12 @@ func (s *Store) UpsertMessageWorkRef(ctx context.Context, messageID string, ref 
 func scanMessage(r scanner) (Message, error) {
 	var m Message
 	var channelRaw, peerDirRaw, senderRaw, statusRaw, attachmentsRaw, toolsRaw, actionRaw, decisionRaw, workRefRaw, workRefsRaw, eventMetaRaw, scheduleMetaRaw, usageRaw, createdRaw, updatedRaw string
+	var streamRev int64
 	err := r.Scan(
 		&m.ID, &m.TopicID, &m.Seq, &channelRaw, &senderRaw, &m.SenderName, &m.AgentID, &m.RecipientAgentID,
 		&m.PeerTopicID, &m.PeerTopicTitle, &peerDirRaw, &m.Content, &attachmentsRaw, &m.Thinking,
 		&toolsRaw, &actionRaw, &decisionRaw, &m.ApprovalID, &workRefRaw, &workRefsRaw, &eventMetaRaw, &scheduleMetaRaw, &m.RoutingNote, &m.PingReason, &statusRaw,
-		&m.TriggerMessageID, &m.HopDepth, &usageRaw, &m.ErrorText, &createdRaw, &updatedRaw,
+		&m.TriggerMessageID, &m.HopDepth, &usageRaw, &m.ErrorText, &streamRev, &createdRaw, &updatedRaw,
 	)
 	if err != nil {
 		return Message{}, err
@@ -508,6 +515,9 @@ func scanMessage(r scanner) (Message, error) {
 	m.PeerDirection = PeerDirection(peerDirRaw)
 	m.SenderType = SenderType(senderRaw)
 	m.Status = MessageStatus(statusRaw)
+	if m.Status == StatusStreaming && streamRev > 0 {
+		m.StreamRev = streamRev
+	}
 	if attachmentsRaw != "" && attachmentsRaw != "[]" {
 		unmarshalJSON(attachmentsRaw, &m.Attachments)
 	}

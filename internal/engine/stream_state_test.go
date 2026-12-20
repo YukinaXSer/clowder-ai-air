@@ -670,7 +670,10 @@ func TestStreamBufferThinkingBuilderMultiSegmentConsistency(t *testing.T) {
 		sb.appendThinking(chunk, base.Add(time.Duration(2000+i)*time.Millisecond))
 	}
 
-	_, thinking2, tools2, _, _, _ := sb.flushSnapshot(0, 0, 0)
+	_, thinking2, tools2, rev2, _, _, _ := sb.flushSnapshot(0, 0, 0)
+	if rev2 != 2001 {
+		t.Fatalf("expected flushSnapshot rev=2001, got %d", rev2)
+	}
 	if thinking2 != wantFirst.String()+wantSecond.String() {
 		t.Fatalf("combined thinking mismatch: len=%d want=%d", len(thinking2), wantFirst.Len()+wantSecond.Len())
 	}
@@ -682,5 +685,51 @@ func TestStreamBufferThinkingBuilderMultiSegmentConsistency(t *testing.T) {
 	}
 	if tools2[2].Output != wantSecond.String() || tools2[2].DurationMS != 999 {
 		t.Fatalf("second thinking segment mismatch: len=%d dur=%d", len(tools2[2].Output), tools2[2].DurationMS)
+	}
+}
+
+func TestHotHandoverPersistedStreamRevPreventsCrossSnapshotDuplication(t *testing.T) {
+	turn := startScriptedStreamTurn(t, "热交接 streamRev 快照防重字", "s-handover-rev")
+	ctx := context.Background()
+
+	turn.events <- runtime.Event{Kind: runtime.EventTextDelta, Text: "A"}
+	turn.events <- runtime.Event{Kind: runtime.EventTextDelta, Text: "B"}
+	waitForHydratedAgentMessage(t, turn.eng, turn.st, turn.topicID, func(m store.Message) bool {
+		return m.Content == "AB" && m.StreamRev == 2
+	})
+
+	// Predecessor flushes streaming progress before hot handover.
+	turn.eng.FlushActiveStreams()
+
+	// Successor engine shares SQLite store with NO local streamBuffer for this message.
+	successor := New(turn.st, runtime.NewDefaultRegistry())
+	msgs, err := turn.st.ListMessages(ctx, turn.topicID, 0)
+	if err != nil {
+		t.Fatalf("list messages from successor: %v", err)
+	}
+	successor.HydrateStreamingMessages(turn.topicID, msgs)
+
+	var streamingMsg store.Message
+	for _, m := range msgs {
+		if m.SenderType == store.SenderAgent {
+			streamingMsg = m
+		}
+	}
+	if streamingMsg.Status != store.StatusStreaming || streamingMsg.Content != "AB" {
+		t.Fatalf("unexpected successor snapshot: status=%q content=%q", streamingMsg.Status, streamingMsg.Content)
+	}
+	if streamingMsg.StreamRev != 2 {
+		t.Fatalf("successor snapshot must carry persisted streamRev=2 to deduplicate replayed B@2, got %d", streamingMsg.StreamRev)
+	}
+
+	turn.finish(t)
+	finalMsgs, err := turn.st.ListMessages(ctx, turn.topicID, 0)
+	if err != nil {
+		t.Fatalf("list finalized messages: %v", err)
+	}
+	for _, m := range finalMsgs {
+		if m.ID == streamingMsg.ID && m.StreamRev != 0 {
+			t.Fatalf("finalized message must clear streamRev, got %d", m.StreamRev)
+		}
 	}
 }

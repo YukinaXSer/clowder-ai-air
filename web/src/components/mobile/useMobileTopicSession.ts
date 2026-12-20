@@ -11,6 +11,14 @@ import {
   type TopicQueueSnapshot,
   type Work,
 } from "../../lib/api";
+import {
+  applyMobileAgentStatusChange,
+  mergeMobileReconciledSnapshot,
+  reconcileTopicActiveAgentsSnapshot,
+  reconcileTopicApprovalsSnapshot,
+  reconcileTopicQueueSnapshot,
+  type MobileBufferedAgentEvent,
+} from "../../lib/mobileSyncReconcile";
 import { relayClient } from "../../lib/relayClient";
 import { applyTopicStreamEvent, reconcileTopicMessagesSnapshot, type TopicStreamEvent } from "../../lib/topicStream";
 import {
@@ -91,45 +99,72 @@ function restoreOrResetTopicView(
   setters.setPageMeta({ ...EMPTY_PAGE_META, messagesLoading: loadingIfEmpty });
 }
 
+interface MobileSyncActions {
+  dispatchStreamEvent: (ev: TopicStreamEvent) => void;
+  recordAgentEvent: (ev: MobileBufferedAgentEvent) => void;
+  recordQueueUpdate: (q: TopicQueueSnapshot) => void;
+  recordApprovalUpdate: (a: Approval) => void;
+  markWorksDirty: () => void;
+  syncTopicSnapshot: (preserveOlder: boolean) => void;
+}
+
 function createTopicStreamHandlers(
   tid: string,
   isAlive: () => boolean,
   setters: TopicViewSetters,
-  dispatchStreamEvent: (ev: TopicStreamEvent) => void,
-  onSyncSnapshot: () => void,
+  syncActions: MobileSyncActions,
   refreshAllHostsInbox: () => Promise<void>,
 ): Parameters<typeof subscribeTopicEvents>[1] {
   return {
     onReconnect: () => {
-      if (isAlive()) onSyncSnapshot();
+      if (isAlive()) syncActions.syncTopicSnapshot(true);
     },
     onResync: () => {
-      if (isAlive()) onSyncSnapshot();
+      if (isAlive()) syncActions.syncTopicSnapshot(true);
     },
     onMessageCreated: (m) => {
       setters.setMessagesTopicId(tid);
-      dispatchStreamEvent({ type: "message_created", message: m });
+      syncActions.dispatchStreamEvent({ type: "message_created", message: m });
     },
     onDelta: (d) => {
-      dispatchStreamEvent({ type: "delta", delta: d });
+      syncActions.dispatchStreamEvent({ type: "delta", delta: d });
+      syncActions.recordAgentEvent({
+        type: "touch",
+        agentId: d.agentId,
+        timestamp: d.timestamp,
+        messageId: d.messageId,
+      });
       setters.setActiveAgentStates((prev) =>
         touchActiveAgentEvent(prev, d.agentId, d.timestamp, d.messageId),
       );
     },
     onToolEvent: (ev) => {
-      dispatchStreamEvent({ type: "tool_event", data: ev });
+      syncActions.dispatchStreamEvent({ type: "tool_event", data: ev });
+      syncActions.recordAgentEvent({
+        type: "touch",
+        agentId: ev.agentId,
+        timestamp: ev.event.timestamp,
+        messageId: ev.messageId,
+      });
       setters.setActiveAgentStates((prev) =>
         touchActiveAgentEvent(prev, ev.agentId, ev.event.timestamp, ev.messageId),
       );
     },
     onToolProgress: (ev) => {
-      dispatchStreamEvent({ type: "tool_progress", data: ev });
+      syncActions.dispatchStreamEvent({ type: "tool_progress", data: ev });
+      syncActions.recordAgentEvent({
+        type: "touch",
+        agentId: ev.agentId,
+        timestamp: ev.timestamp,
+        messageId: ev.messageId,
+      });
       setters.setActiveAgentStates((prev) =>
         touchActiveAgentEvent(prev, ev.agentId, ev.timestamp, ev.messageId),
       );
     },
     onMessageWorksUpdated: (d) => {
-      dispatchStreamEvent({ type: "message_works_updated", data: d });
+      syncActions.markWorksDirty();
+      syncActions.dispatchStreamEvent({ type: "message_works_updated", data: d });
       void api
         .listWorks({ topicId: tid, limit: 30 })
         .then((r) => {
@@ -138,66 +173,55 @@ function createTopicStreamHandlers(
         .catch(() => {});
     },
     onMessageUsageUpdated: (d) => {
-      dispatchStreamEvent({ type: "message_usage_updated", data: d });
+      syncActions.dispatchStreamEvent({ type: "message_usage_updated", data: d });
     },
     onMessageDone: (m) => {
-      dispatchStreamEvent({ type: "message_done", message: m });
+      syncActions.dispatchStreamEvent({ type: "message_done", message: m });
       if (m.seq > 0) void api.markTopicRead(tid, m.seq).catch(() => {});
     },
     onMessageDeleted: ({ messageId }) => {
-      dispatchStreamEvent({ type: "message_deleted", messageId });
+      syncActions.dispatchStreamEvent({ type: "message_deleted", messageId });
     },
     onAgentStatus: (st) => {
-      const { agentId, status } = st;
+      syncActions.recordAgentEvent({ type: "agent_status", status: st });
       setters.setActiveAgents((prev) =>
-        status === "working"
-          ? prev.includes(agentId) ? prev : [...prev, agentId]
-          : prev.filter((id) => id !== agentId),
+        applyMobileAgentStatusChange(prev, {}, st).activeAgents,
       );
-      setters.setActiveAgentStates((prev) => {
-        if (status !== "working") {
-          if (!(agentId in prev)) return prev;
-          const next = { ...prev };
-          delete next[agentId];
-          return next;
-        }
-        const cur = prev[agentId];
-        return {
-          ...prev,
-          [agentId]: {
-            agentId,
-            messageId: st.messageId ?? cur?.messageId,
-            activity: cur?.activity,
-            startedAt: st.startedAt ?? cur?.startedAt,
-            lastEventAt: st.lastEventAt ?? cur?.lastEventAt,
-          },
-        };
-      });
+      setters.setActiveAgentStates((prev) =>
+        applyMobileAgentStatusChange([], prev, st).activeStates,
+      );
     },
-    onQueueUpdated: (nextQueue) => setters.setTopicQueue(nextQueue),
+    onQueueUpdated: (nextQueue) => {
+      syncActions.recordQueueUpdate(nextQueue);
+      setters.setTopicQueue((prev) => reconcileTopicQueueSnapshot(prev, nextQueue));
+    },
     onTopicUpdated: (tp) => setters.setTopics((prev) => prev.map((t) => (t.id === tp.id ? tp : t))),
     onApprovalUpdated: (apr) => {
+      syncActions.recordApprovalUpdate(apr);
       setters.setTopicApprovals((prev) => ({ ...prev, [apr.id]: apr }));
       void refreshAllHostsInbox();
     },
   };
 }
 
-export function mergeMobileReconciledSnapshot(
-  prev: Message[],
-  tid: string,
-  reconciledLatest: Message[],
-  preserveOlder: boolean,
-): { merged: Message[]; keptOlder: boolean } {
-  if (!preserveOlder) return { merged: reconciledLatest, keptOlder: false };
-  const oldestSnapshotSeq = reconciledLatest[0]?.seq ?? 0;
-  if (oldestSnapshotSeq <= 0) return { merged: reconciledLatest, keptOlder: false };
-  const seen = new Set(reconciledLatest.map((m) => m.id));
-  const retainedOlder = prev.filter(
-    (m) => m.topicId === tid && m.seq < oldestSnapshotSeq && !seen.has(m.id),
-  );
-  if (retainedOlder.length === 0) return { merged: reconciledLatest, keptOlder: false };
-  return { merged: [...retainedOlder, ...reconciledLatest], keptOlder: true };
+interface ActiveMobileTopicSync {
+  token: number;
+  events: TopicStreamEvent[];
+  agentEvents: MobileBufferedAgentEvent[];
+  latestQueue: TopicQueueSnapshot | null;
+  approvals: Approval[];
+  worksDirty: boolean;
+}
+
+function createEmptyMobileSync(token: number): ActiveMobileTopicSync {
+  return {
+    token,
+    events: [],
+    agentEvents: [],
+    latestQueue: null,
+    approvals: [],
+    worksDirty: false,
+  };
 }
 
 function createMobileTopicSyncController(params: {
@@ -207,20 +231,40 @@ function createMobileTopicSyncController(params: {
   messagesRef: React.RefObject<Message[]>;
   setters: TopicViewSetters;
   saveTopicCache: (key: string, view: CachedTopicView) => void;
-}) {
+}): MobileSyncActions {
   const { tid, cacheKey, isAlive, messagesRef, setters, saveTopicCache } = params;
   let syncToken = 0;
-  let activeSync: { token: number; events: TopicStreamEvent[] } | null = { token: 0, events: [] };
+  let activeSync: ActiveMobileTopicSync | null = createEmptyMobileSync(0);
 
   const dispatchStreamEvent = (ev: TopicStreamEvent) => {
     if (activeSync) activeSync.events.push(ev);
     setters.setMessages((prev) => applyTopicStreamEvent(prev, ev));
   };
+  const recordAgentEvent = (ev: MobileBufferedAgentEvent) => {
+    if (activeSync) activeSync.agentEvents.push(ev);
+  };
+  const recordQueueUpdate = (q: TopicQueueSnapshot) => {
+    if (activeSync) activeSync.latestQueue = reconcileTopicQueueSnapshot(activeSync.latestQueue, q);
+  };
+  const recordApprovalUpdate = (a: Approval) => {
+    if (activeSync) activeSync.approvals.push(a);
+  };
+  const markWorksDirty = () => {
+    if (activeSync) activeSync.worksDirty = true;
+  };
 
   const syncTopicSnapshot = (preserveOlder: boolean) => {
     const token = ++syncToken;
-    const priorEvents = activeSync && activeSync.token === 0 ? activeSync.events : [];
-    activeSync = { token, events: priorEvents };
+    const prior = activeSync && activeSync.token === 0 ? activeSync : null;
+    const sync = createEmptyMobileSync(token);
+    if (prior) {
+      sync.events = prior.events;
+      sync.agentEvents = prior.agentEvents;
+      sync.latestQueue = prior.latestQueue;
+      sync.approvals = prior.approvals;
+      sync.worksDirty = prior.worksDirty;
+    }
+    activeSync = sync;
     void Promise.all([
       api.listMessages(tid, { compact: true, limit: MOBILE_PAGE_LIMIT }),
       api.listApprovals({ topicId: tid, limit: 50 }).catch(() => ({ approvals: [] as Approval[] })),
@@ -228,14 +272,17 @@ function createMobileTopicSyncController(params: {
     ])
       .then(([res, aprRes, worksRes]) => {
         if (!isAlive() || syncToken !== token) return;
-        const buffered = activeSync && activeSync.token === token ? activeSync.events : [];
+        const captured = activeSync && activeSync.token === token ? activeSync : createEmptyMobileSync(token);
         if (activeSync && activeSync.token === token) activeSync = null;
-        const reconciledLatest = reconcileTopicMessagesSnapshot(res.messages ?? [], buffered);
-        const aprMap: Record<string, Approval> = {};
-        for (const a of aprRes.approvals ?? []) aprMap[a.id] = a;
-        const nextActive = res.activeAgents ?? [];
-        const nextStates = res.activeAgentStates ?? {};
-        const nextQueue = res.queue ?? null;
+
+        const reconciledLatest = reconcileTopicMessagesSnapshot(res.messages ?? [], captured.events);
+        const aprMap = reconcileTopicApprovalsSnapshot(aprRes.approvals ?? [], captured.approvals);
+        const { activeAgents: nextActive, activeStates: nextStates } = reconcileTopicActiveAgentsSnapshot(
+          res.activeAgents ?? [],
+          res.activeAgentStates ?? {},
+          captured.agentEvents,
+        );
+        const nextQueue = reconcileTopicQueueSnapshot(res.queue ?? null, captured.latestQueue);
         const nextWorks = worksRes.works ?? [];
         const nextHasMore = Boolean(res.hasMore);
         const nextOldest = res.oldestSeq ?? reconciledLatest[0]?.seq ?? 0;
@@ -254,7 +301,7 @@ function createMobileTopicSyncController(params: {
         setters.setActiveAgents(nextActive);
         setters.setActiveAgentStates(nextStates);
         setters.setTopicQueue(nextQueue);
-        setters.setTopicWorks(nextWorks);
+        if (!captured.worksDirty) setters.setTopicWorks(nextWorks);
         setters.setPageMeta((prev) => {
           const hasMore = keptOlder ? prev.hasMore : nextHasMore;
           const oldestSeq = keptOlder ? (mergedList[0]?.seq ?? prev.oldestSeq) : nextOldest;
@@ -287,7 +334,14 @@ function createMobileTopicSyncController(params: {
       });
   };
 
-  return { dispatchStreamEvent, syncTopicSnapshot };
+  return {
+    dispatchStreamEvent,
+    recordAgentEvent,
+    recordQueueUpdate,
+    recordApprovalUpdate,
+    markWorksDirty,
+    syncTopicSnapshot,
+  };
 }
 
 function useTopicSessionSubscription({
@@ -336,21 +390,14 @@ function useTopicSessionSubscription({
     if (!activeHostSessionReady) return;
 
     setters.setPageMeta((prev) => ({ ...prev, messagesLoading: !cached }));
-    const { dispatchStreamEvent, syncTopicSnapshot } = createMobileTopicSyncController({
+    const syncActions = createMobileTopicSyncController({
       tid, cacheKey, isAlive, messagesRef, setters, saveTopicCache,
     });
     const unsub = subscribeTopicEvents(
       tid,
-      createTopicStreamHandlers(
-        tid,
-        isAlive,
-        setters,
-        dispatchStreamEvent,
-        () => syncTopicSnapshot(true),
-        refreshAllHostsInbox,
-      ),
+      createTopicStreamHandlers(tid, isAlive, setters, syncActions, refreshAllHostsInbox),
     );
-    syncTopicSnapshot(false);
+    syncActions.syncTopicSnapshot(false);
     return () => {
       cancelled = true;
       sessionEpochRef.current += 1;

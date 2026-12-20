@@ -26,6 +26,7 @@ import {
   writeCachedLocale,
 } from "../../lib/i18n";
 import { buildInboxPendingEntries } from "../../lib/inbox";
+import { reconcileHostTopicsSnapshot } from "../../lib/mobileSyncReconcile";
 import { relayClient, type RelayHostState } from "../../lib/relayClient";
 import {
   DEFAULT_CAT_CAFE_PRESETS,
@@ -131,18 +132,16 @@ async function fetchAllOnlineHostsInbox(): Promise<{
   return { nextMap, activeHandled };
 }
 
-function useMobileHostGlobalEvents({
-  subscribedHostId,
-  sessionReady,
-  activeHostIdRef,
-  setTopics,
-  setProjects,
-  setAgents,
-  setHarnesses,
-  setCatPresets,
-  applyHostStyleSnapshot,
-  refreshAllHostsInbox,
-}: {
+interface ActiveHostGlobalSync {
+  token: number;
+  updatedTopics: Map<string, Topic>;
+  deletedTopics: Set<string>;
+  projects?: Project[];
+  agents?: Agent[];
+  styleSnap?: UIStyleSnapshot;
+}
+
+interface MobileHostGlobalEventsParams {
   subscribedHostId: string;
   sessionReady: boolean;
   activeHostIdRef: React.MutableRefObject<string>;
@@ -153,94 +152,142 @@ function useMobileHostGlobalEvents({
   setCatPresets: React.Dispatch<React.SetStateAction<CatCafePreset[]>>;
   applyHostStyleSnapshot: (styleSnap: UIStyleSnapshot, hostId: string) => void;
   refreshAllHostsInbox: () => Promise<void>;
-}) {
+}
+
+function buildMobileHostGlobalHandlers(
+  params: Omit<MobileHostGlobalEventsParams, "sessionReady">,
+  isCurrentHost: () => boolean,
+): Parameters<typeof subscribeGlobalEvents>[0] {
+  const {
+    subscribedHostId, setTopics, setProjects, setAgents, setHarnesses,
+    setCatPresets, applyHostStyleSnapshot, refreshAllHostsInbox,
+  } = params;
+  let hostSyncToken = 0;
+  let activeSync: ActiveHostGlobalSync | null = null;
+
+  const syncHostSnapshot = () => {
+    if (!isCurrentHost()) return;
+    const token = ++hostSyncToken;
+    activeSync = { token, updatedTopics: new Map(), deletedTopics: new Set() };
+    void fetchActiveHostDataBundle()
+      .then(([styleSnap, agList, harnessRes, projList, tpList]) => {
+        if (!isCurrentHost() || hostSyncToken !== token) return;
+        const captured = activeSync && activeSync.token === token ? activeSync : null;
+        if (activeSync && activeSync.token === token) activeSync = null;
+        const finalStyle = captured?.styleSnap ?? styleSnap;
+        if (finalStyle) applyHostStyleSnapshot(finalStyle, subscribedHostId);
+        if (captured?.agents) setAgents(captured.agents);
+        else if (!finalStyle?.agents) setAgents(agList);
+        if (harnessRes && harnessRes.length > 0) {
+          syncDetectedHarnesses(harnessRes);
+          setHarnesses(harnessRes);
+        }
+        setProjects(captured?.projects ?? projList);
+        setTopics(
+          captured
+            ? reconcileHostTopicsSnapshot(tpList, captured.updatedTopics, captured.deletedTopics)
+            : tpList,
+        );
+      })
+      .catch(() => {
+        if (activeSync && activeSync.token === token) activeSync = null;
+      });
+    void refreshAllHostsInbox();
+  };
+
+  return {
+    onReconnect: syncHostSnapshot,
+    onResync: syncHostSnapshot,
+    onTopicUpdated: (updated) => {
+      if (!isCurrentHost()) return;
+      if (activeSync) {
+        activeSync.deletedTopics.delete(updated.id);
+        activeSync.updatedTopics.set(updated.id, updated);
+      }
+      setTopics((prev) => {
+        const idx = prev.findIndex((t) => t.id === updated.id);
+        if (idx < 0) return [updated, ...prev];
+        const next = [...prev];
+        next[idx] = updated;
+        return next;
+      });
+    },
+    onTopicDeleted: ({ topicId }) => {
+      if (!isCurrentHost()) return;
+      if (activeSync) {
+        activeSync.updatedTopics.delete(topicId);
+        activeSync.deletedTopics.add(topicId);
+      }
+      setTopics((prev) => prev.filter((t) => t.id !== topicId));
+    },
+    onApprovalUpdated: () => {
+      if (!isCurrentHost()) return;
+      void refreshAllHostsInbox();
+    },
+    onProjectsChanged: ({ projects: next, deletedProjectId }) => {
+      if (!isCurrentHost()) return;
+      if (Array.isArray(next)) {
+        if (activeSync) activeSync.projects = next;
+        setProjects(next);
+      }
+      if (deletedProjectId) {
+        void api
+          .listTopics()
+          .then((list) => {
+            if (isCurrentHost()) setTopics(list);
+          })
+          .catch(() => {});
+      }
+    },
+    onAgentsChanged: ({ agents: next }) => {
+      if (!isCurrentHost()) return;
+      if (next) {
+        if (activeSync) activeSync.agents = next;
+        setAgents(next);
+      }
+      void api
+        .listHarnesses(false)
+        .then((res) => {
+          if (!isCurrentHost()) return;
+          if (res && res.length > 0) {
+            syncDetectedHarnesses(res);
+            setHarnesses(res);
+          }
+        })
+        .catch(() => {});
+    },
+    onUIStyleChanged: (styleSnap) => {
+      if (!isCurrentHost()) return;
+      if (activeSync) activeSync.styleSnap = styleSnap;
+      applyHostStyleSnapshot(styleSnap, subscribedHostId);
+    },
+    onPluginsUpdated: ({ presets }) => {
+      if (!isCurrentHost()) return;
+      if (presets && presets.length > 0) setCatPresets(presets);
+    },
+  };
+}
+
+function useMobileHostGlobalEvents(params: MobileHostGlobalEventsParams) {
+  const {
+    subscribedHostId, sessionReady, activeHostIdRef, setTopics, setProjects,
+    setAgents, setHarnesses, setCatPresets, applyHostStyleSnapshot, refreshAllHostsInbox,
+  } = params;
   useEffect(() => {
     if (!subscribedHostId || !sessionReady) return;
     const isCurrentHost = () => activeHostIdRef.current === subscribedHostId;
-    const syncHostSnapshot = () => {
-      if (!isCurrentHost()) return;
-      void fetchActiveHostDataBundle()
-        .then(([styleSnap, agList, harnessRes, projList, tpList]) => {
-          if (!isCurrentHost()) return;
-          if (styleSnap) applyHostStyleSnapshot(styleSnap, subscribedHostId);
-          if (!styleSnap?.agents) setAgents(agList);
-          if (harnessRes && harnessRes.length > 0) {
-            syncDetectedHarnesses(harnessRes);
-            setHarnesses(harnessRes);
-          }
-          setProjects(projList);
-          setTopics(tpList);
-        })
-        .catch(() => {});
-      void refreshAllHostsInbox();
-    };
-    return subscribeGlobalEvents({
-      onReconnect: syncHostSnapshot,
-      onResync: syncHostSnapshot,
-      onTopicUpdated: (updated) => {
-        if (!isCurrentHost()) return;
-        setTopics((prev) => {
-          const idx = prev.findIndex((t) => t.id === updated.id);
-          if (idx < 0) return [updated, ...prev];
-          const next = [...prev];
-          next[idx] = updated;
-          return next;
-        });
-      },
-      onTopicDeleted: ({ topicId }) => {
-        if (!isCurrentHost()) return;
-        setTopics((prev) => prev.filter((t) => t.id !== topicId));
-      },
-      onApprovalUpdated: () => {
-        if (!isCurrentHost()) return;
-        void refreshAllHostsInbox();
-      },
-      onProjectsChanged: ({ projects: next, deletedProjectId }) => {
-        if (!isCurrentHost()) return;
-        if (Array.isArray(next)) setProjects(next);
-        if (deletedProjectId) {
-          void api
-            .listTopics()
-            .then((list) => {
-              if (isCurrentHost()) setTopics(list);
-            })
-            .catch(() => {});
-        }
-      },
-      onAgentsChanged: ({ agents: next }) => {
-        if (!isCurrentHost()) return;
-        if (next) setAgents(next);
-        void api
-          .listHarnesses(false)
-          .then((res) => {
-            if (!isCurrentHost()) return;
-            if (res && res.length > 0) {
-              syncDetectedHarnesses(res);
-              setHarnesses(res);
-            }
-          })
-          .catch(() => {});
-      },
-      onUIStyleChanged: (styleSnap) => {
-        if (!isCurrentHost()) return;
-        applyHostStyleSnapshot(styleSnap, subscribedHostId);
-      },
-      onPluginsUpdated: ({ presets }) => {
-        if (!isCurrentHost()) return;
-        if (presets && presets.length > 0) setCatPresets(presets);
-      },
-    });
+    return subscribeGlobalEvents(
+      buildMobileHostGlobalHandlers(
+        {
+          subscribedHostId, activeHostIdRef, setTopics, setProjects, setAgents,
+          setHarnesses, setCatPresets, applyHostStyleSnapshot, refreshAllHostsInbox,
+        },
+        isCurrentHost,
+      ),
+    );
   }, [
-    subscribedHostId,
-    sessionReady,
-    activeHostIdRef,
-    setTopics,
-    setProjects,
-    setAgents,
-    setHarnesses,
-    setCatPresets,
-    applyHostStyleSnapshot,
-    refreshAllHostsInbox,
+    subscribedHostId, sessionReady, activeHostIdRef, setTopics, setProjects,
+    setAgents, setHarnesses, setCatPresets, applyHostStyleSnapshot, refreshAllHostsInbox,
   ]);
 }
 

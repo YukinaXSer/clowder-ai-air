@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { resetGlobalEventsForTest, subscribeGlobalEvents, subscribeTopicEvents } from "../src/lib/api.ts";
+import { relayClient } from "../src/lib/relayClient.ts";
 import {
   setDesktopBridgeForTest,
   subscribeDesktopNotificationClicks,
@@ -268,5 +269,84 @@ test("SSE resync dispatches to onResync and falls back to onReconnect for both t
   } finally {
     resetGlobalEventsForTest();
     restore();
+  }
+});
+
+test("remote relay SSE auto-reconnects after single-stream sse_close and honors explicit unsubscribe", async () => {
+  resetGlobalEventsForTest();
+  const origIsRemote = relayClient.isRemoteMode.bind(relayClient);
+  const origGetActiveHostId = relayClient.getActiveHostId.bind(relayClient);
+  const origOpenSSE = relayClient.openSSE.bind(relayClient);
+
+  type OpenedStream = {
+    path: string;
+    onEvent: (eventName: string, data: string) => void;
+    onClose?: () => void;
+    closedByClient: boolean;
+  };
+  const opened: OpenedStream[] = [];
+
+  (relayClient as unknown as Record<string, unknown>).isRemoteMode = () => true;
+  (relayClient as unknown as Record<string, unknown>).getActiveHostId = () => "host-1";
+  (relayClient as unknown as Record<string, unknown>).openSSE = (
+    path: string,
+    onEvent: (eventName: string, data: string) => void,
+    onClose?: () => void,
+  ) => {
+    const rec: OpenedStream = { path, onEvent, onClose, closedByClient: false };
+    opened.push(rec);
+    return () => {
+      rec.closedByClient = true;
+    };
+  };
+
+  try {
+    let topicReady = 0;
+    let topicReconnect = 0;
+    const unsubTopic = subscribeTopicEvents("tp-remote", {
+      onReady: () => { topicReady += 1; },
+      onReconnect: () => { topicReconnect += 1; },
+    });
+
+    let globalReady = 0;
+    let globalReconnect = 0;
+    const unsubGlobal = subscribeGlobalEvents({
+      onReady: () => { globalReady += 1; },
+      onReconnect: () => { globalReconnect += 1; },
+    });
+
+    assert.equal(opened.length, 2);
+    opened[0].onEvent("ready", '{"topicId":"tp-remote"}');
+    opened[1].onEvent("ready", '{"scope":"global"}');
+    assert.equal(topicReady, 1);
+    assert.equal(globalReady, 1);
+
+    // Simulate remote daemon closing both individual SSE streams while relay session stays ready.
+    opened[0].onClose?.();
+    opened[1].onClose?.();
+
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(opened.length, 4, "expected both topic and global remote SSE streams to auto-reopen");
+
+    opened[2].onEvent("ready", '{"topicId":"tp-remote"}');
+    opened[3].onEvent("ready", '{"scope":"global"}');
+    assert.equal(topicReconnect, 1);
+    assert.equal(globalReconnect, 1);
+
+    // Explicit unsubscribe must close active streams and prevent any future reconnects.
+    unsubTopic();
+    unsubGlobal();
+    assert.equal(opened[2].closedByClient, true);
+    assert.equal(opened[3].closedByClient, true);
+
+    opened[2].onClose?.();
+    opened[3].onClose?.();
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(opened.length, 4, "explicitly unsubscribed streams must never reopen");
+  } finally {
+    resetGlobalEventsForTest();
+    (relayClient as unknown as Record<string, unknown>).isRemoteMode = origIsRemote;
+    (relayClient as unknown as Record<string, unknown>).getActiveHostId = origGetActiveHostId;
+    (relayClient as unknown as Record<string, unknown>).openSSE = origOpenSSE;
   }
 });

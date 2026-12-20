@@ -346,14 +346,14 @@ func (seg *runSegment) flush() {
 	if seg.closed || seg.sb == nil {
 		return
 	}
-	content, thinking, tools, contentRev, thinkingRev, toolsRev := seg.sb.flushSnapshot(seg.lastFlushedContentRev, seg.lastFlushedThinkingRev, seg.lastFlushedToolsRev)
+	content, thinking, tools, rev, contentRev, thinkingRev, toolsRev := seg.sb.flushSnapshot(seg.lastFlushedContentRev, seg.lastFlushedThinkingRev, seg.lastFlushedToolsRev)
 	updateContent := contentRev != seg.lastFlushedContentRev
 	updateThinking := thinkingRev != seg.lastFlushedThinkingRev
 	updateTools := toolsRev != seg.lastFlushedToolsRev
 	if !updateContent && !updateThinking && !updateTools {
 		return
 	}
-	if err := seg.eng.store.UpdateStreamingProgress(context.Background(), seg.msg.ID, content, thinking, tools, updateContent, updateThinking, updateTools); err == nil {
+	if err := seg.eng.store.UpdateStreamingProgress(context.Background(), seg.msg.ID, content, thinking, tools, updateContent, updateThinking, updateTools, rev); err == nil {
 		seg.lastFlushedContentRev = contentRev
 		seg.lastFlushedThinkingRev = thinkingRev
 		seg.lastFlushedToolsRev = toolsRev

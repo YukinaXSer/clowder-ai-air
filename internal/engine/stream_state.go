@@ -349,11 +349,12 @@ func (sb *streamBuffer) snapshot() (content, thinking string, toolEvents []store
 	return content, thinking, toolEvents, rev
 }
 
-// flushSnapshot captures the current progress and column revisions atomically.
-// It only copies the tool events slice when that column changed since the last
-// successful flush, so text-only deltas skip the expensive clone/encode path.
-func (sb *streamBuffer) flushSnapshot(prevContentRev, prevThinkingRev, prevToolsRev int64) (content, thinking string, toolEvents []store.ToolEvent, contentRev, thinkingRev, toolsRev int64) {
+// flushSnapshot captures the current progress, overall stream revision, and column
+// revisions atomically. It only copies the tool events slice when that column changed
+// since the last successful flush, so text-only deltas skip the expensive clone/encode path.
+func (sb *streamBuffer) flushSnapshot(prevContentRev, prevThinkingRev, prevToolsRev int64) (content, thinking string, toolEvents []store.ToolEvent, rev, contentRev, thinkingRev, toolsRev int64) {
 	sb.mu.Lock()
+	rev = sb.rev
 	contentRev, thinkingRev, toolsRev = sb.contentRev, sb.thinkingRev, sb.toolsRev
 	if contentRev != prevContentRev {
 		content = sb.content.String()
@@ -366,7 +367,7 @@ func (sb *streamBuffer) flushSnapshot(prevContentRev, prevThinkingRev, prevTools
 		toolEvents = cloneToolEvents(sb.toolEvents)
 	}
 	sb.mu.Unlock()
-	return content, thinking, toolEvents, contentRev, thinkingRev, toolsRev
+	return content, thinking, toolEvents, rev, contentRev, thinkingRev, toolsRev
 }
 
 func (e *Engine) registerStream(topicID, messageID string) *streamBuffer {

@@ -360,3 +360,63 @@ func TestSSEBrokerOverflowEmitsResyncEvent(t *testing.T) {
 		t.Fatalf("expected resync frame with reason=lagged and topicId=tp-lag, got frames=%+v", frames)
 	}
 }
+
+func TestSSEFirstTextDeltaFlushesImmediatelyAfterThinkingAndAcrossBridgedMessages(t *testing.T) {
+	srv := newSSETestServer(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/topics/tp-ttft-edge/events", nil).WithContext(ctx)
+	req.SetPathValue("id", "tp-ttft-edge")
+	rw := newRecordingFlushWriter()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		srv.handleTopicEvents(rw, req)
+	}()
+
+	waitForSSECondition(t, rw, time.Second, func(b string) bool {
+		return strings.Contains(b, "event: ready")
+	})
+
+	// 1. Same message emits thinking deltas first, then first text delta:
+	// first text delta MUST flush immediately (<15ms, not delayed by 32ms coalescing window).
+	srv.engine.Broker().Publish("tp-ttft-edge", engine.SSEEvent{
+		Type: "delta",
+		Data: map[string]any{"messageId": "m-think", "agentId": "claude", "kind": "thinking", "text": "思", "rev": 1},
+	})
+	waitForSSECondition(t, rw, 15*time.Millisecond, func(b string) bool {
+		return strings.Contains(b, `"text":"思"`)
+	})
+	srv.engine.Broker().Publish("tp-ttft-edge", engine.SSEEvent{
+		Type: "delta",
+		Data: map[string]any{"messageId": "m-think", "agentId": "claude", "kind": "thinking", "text": "考", "rev": 2},
+	})
+	srv.engine.Broker().Publish("tp-ttft-edge", engine.SSEEvent{
+		Type: "delta",
+		Data: map[string]any{"messageId": "m-think", "agentId": "claude", "kind": "text", "text": "答", "rev": 3},
+	})
+	waitForSSECondition(t, rw, 15*time.Millisecond, func(b string) bool {
+		return strings.Contains(b, `"text":"答"`)
+	})
+
+	// 2. Hot-handover bridged deltas arrive as json.RawMessage; distinct messages must each flush first token immediately.
+	srv.engine.Broker().Publish("tp-ttft-edge", engine.SSEEvent{
+		Type: "delta",
+		Data: json.RawMessage(`{"messageId":"m-bridge-1","agentId":"claude","kind":"text","text":"一","rev":1}`),
+	})
+	waitForSSECondition(t, rw, 15*time.Millisecond, func(b string) bool {
+		return strings.Contains(b, `"messageId":"m-bridge-1"`)
+	})
+	srv.engine.Broker().Publish("tp-ttft-edge", engine.SSEEvent{
+		Type: "delta",
+		Data: json.RawMessage(`{"messageId":"m-bridge-2","agentId":"codex","kind":"text","text":"二","rev":1}`),
+	})
+	waitForSSECondition(t, rw, 15*time.Millisecond, func(b string) bool {
+		return strings.Contains(b, `"messageId":"m-bridge-2"`)
+	})
+
+	cancel()
+	<-done
+}

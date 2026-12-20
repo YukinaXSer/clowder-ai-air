@@ -82,23 +82,50 @@ func isCoalescableSSEEvent(ev engine.SSEEvent) bool {
 	return ev.Type == "delta" || ev.Type == "tool_progress"
 }
 
-func sseEventMessageID(ev engine.SSEEvent) string {
+type deltaFirstKey struct {
+	msgID string
+	kind  string
+}
+
+func sseEventMeta(ev engine.SSEEvent) (msgID, kind string) {
 	switch d := ev.Data.(type) {
 	case store.Message:
-		return d.ID
+		return d.ID, ""
 	case *store.Message:
 		if d != nil {
-			return d.ID
+			return d.ID, ""
 		}
 	case map[string]any:
-		if id, ok := d["messageId"].(string); ok {
-			return id
+		id, _ := d["messageId"].(string)
+		if id == "" {
+			id, _ = d["id"].(string)
 		}
-		if id, ok := d["id"].(string); ok {
-			return id
-		}
+		k, _ := d["kind"].(string)
+		return id, k
+	case json.RawMessage:
+		return decodeRawSSEMeta(d)
+	case []byte:
+		return decodeRawSSEMeta(d)
 	}
-	return ""
+	return "", ""
+}
+
+func decodeRawSSEMeta(raw []byte) (msgID, kind string) {
+	if len(raw) == 0 {
+		return "", ""
+	}
+	var m struct {
+		MessageID string `json:"messageId"`
+		ID        string `json:"id"`
+		Kind      string `json:"kind"`
+	}
+	if json.Unmarshal(raw, &m) != nil {
+		return "", ""
+	}
+	if m.MessageID != "" {
+		return m.MessageID, m.Kind
+	}
+	return m.ID, m.Kind
 }
 
 func (s *Server) streamSSE(w http.ResponseWriter, r *http.Request, subKey, readyPayload string) {
@@ -131,7 +158,7 @@ func (s *Server) streamSSE(w http.ResponseWriter, r *http.Request, subKey, ready
 	var (
 		pending      bytes.Buffer
 		flushCh      <-chan time.Time
-		seenDeltaMsg = make(map[string]struct{}, 8)
+		seenDeltaKey = make(map[deltaFirstKey]struct{}, 8)
 	)
 	flushPending := func() bool {
 		if flushCh != nil {
@@ -188,20 +215,23 @@ func (s *Server) streamSSE(w http.ResponseWriter, r *http.Request, subKey, ready
 			immediate := !isCoalescableSSEEvent(ev) || pending.Len() >= maxSSEPendingBytes
 			switch ev.Type {
 			case "delta":
-				msgID := sseEventMessageID(ev)
-				if _, seen := seenDeltaMsg[msgID]; !seen {
-					if len(seenDeltaMsg) >= 256 {
-						clear(seenDeltaMsg)
+				msgID, kind := sseEventMeta(ev)
+				key := deltaFirstKey{msgID: msgID, kind: kind}
+				if _, seen := seenDeltaKey[key]; !seen {
+					if len(seenDeltaKey) >= 512 {
+						clear(seenDeltaKey)
 					}
-					seenDeltaMsg[msgID] = struct{}{}
+					seenDeltaKey[key] = struct{}{}
 					immediate = true
 				}
 			case "message_done", "message_deleted":
-				if msgID := sseEventMessageID(ev); msgID != "" {
-					delete(seenDeltaMsg, msgID)
+				if msgID, _ := sseEventMeta(ev); msgID != "" {
+					delete(seenDeltaKey, deltaFirstKey{msgID: msgID, kind: ""})
+					delete(seenDeltaKey, deltaFirstKey{msgID: msgID, kind: "text"})
+					delete(seenDeltaKey, deltaFirstKey{msgID: msgID, kind: "thinking"})
 				}
 			case "resync":
-				clear(seenDeltaMsg)
+				clear(seenDeltaKey)
 			}
 
 			if immediate {

@@ -66,6 +66,7 @@ var columnMigrationStatements = []string{
 	`ALTER TABLE messages ADD COLUMN event_meta_json TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE messages ADD COLUMN approval_id TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE messages ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE messages ADD COLUMN stream_rev INTEGER NOT NULL DEFAULT 0`,
 	`ALTER TABLE projects ADD COLUMN topic_groups_json TEXT NOT NULL DEFAULT '[]'`,
 	`ALTER TABLE topics ADD COLUMN group_name TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE topic_projects ADD COLUMN position INTEGER NOT NULL DEFAULT 0`,
