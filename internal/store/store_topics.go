@@ -425,7 +425,7 @@ func (s *Store) CreateTopic(ctx context.Context, t Topic, projectIDs []string) (
 		return Topic{}, err
 	}
 
-	if err := insertTopicProjects(ctx, tx, t.ID, projectIDs, formatSortableTimestamp(now)); err != nil {
+	if _, err := insertTopicProjects(ctx, tx, t.ID, projectIDs, formatSortableTimestamp(now)); err != nil {
 		return Topic{}, err
 	}
 

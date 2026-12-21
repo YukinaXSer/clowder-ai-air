@@ -284,21 +284,21 @@ func (s *Store) SetTopicProjects(ctx context.Context, topicID string, projectIDs
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	first := ""
-	for _, id := range projectIDs {
-		first = strings.TrimSpace(id)
-		if first != "" {
-			break
-		}
-	}
-	if _, err = tx.ExecContext(ctx, `UPDATE topics SET group_name='' WHERE id=? AND `+primaryProject+` IS NOT ?`, topicID, first); err != nil {
+	var oldPrimary sql.NullString
+	if err := tx.QueryRowContext(ctx, `SELECT `+primaryProject+` FROM topics WHERE id = ?`, topicID).Scan(&oldPrimary); err != nil {
 		return Topic{}, err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM topic_projects WHERE topic_id = ?`, topicID); err != nil {
 		return Topic{}, err
 	}
-	if err := insertTopicProjects(ctx, tx, topicID, projectIDs, now); err != nil {
+	newPrimary, err := insertTopicProjects(ctx, tx, topicID, projectIDs, now)
+	if err != nil {
 		return Topic{}, err
+	}
+	if oldPrimary.String != newPrimary {
+		if _, err := tx.ExecContext(ctx, `UPDATE topics SET group_name = '' WHERE id = ? AND group_name <> ''`, topicID); err != nil {
+			return Topic{}, err
+		}
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE topics SET updated_at = ? WHERE id = ?`, now, topicID); err != nil {
 		return Topic{}, err
@@ -309,9 +309,10 @@ func (s *Store) SetTopicProjects(ctx context.Context, topicID string, projectIDs
 	return s.GetTopic(ctx, topicID)
 }
 
-func insertTopicProjects(ctx context.Context, tx *sql.Tx, topicID string, projectIDs []string, addedAt string) error {
+func insertTopicProjects(ctx context.Context, tx *sql.Tx, topicID string, projectIDs []string, addedAt string) (string, error) {
 	seen := make(map[string]struct{}, len(projectIDs))
 	pos := 0
+	firstInserted := ""
 	for _, rawPID := range projectIDs {
 		pid := strings.TrimSpace(rawPID)
 		if pid == "" {
@@ -321,13 +322,23 @@ func insertTopicProjects(ctx context.Context, tx *sql.Tx, topicID string, projec
 			continue
 		}
 		seen[pid] = struct{}{}
-		if _, err := tx.ExecContext(ctx,
-			`INSERT OR IGNORE INTO topic_projects (topic_id, project_id, position, added_at) VALUES (?, ?, ?, ?)`,
-			topicID, pid, pos, addedAt,
-		); err != nil {
-			return err
+		// Filter against projects in the same statement: SQLite's INSERT OR IGNORE
+		// suppresses UNIQUE/PK conflicts but still fails with SQLITE_CONSTRAINT_FOREIGNKEY (787)
+		// when a stale or deleted project ID is supplied.
+		res, err := tx.ExecContext(ctx,
+			`INSERT OR IGNORE INTO topic_projects (topic_id, project_id, position, added_at)
+			 SELECT ?, id, ?, ? FROM projects WHERE id = ?`,
+			topicID, pos, addedAt, pid,
+		)
+		if err != nil {
+			return "", err
 		}
-		pos++
+		if n, _ := res.RowsAffected(); n > 0 {
+			if firstInserted == "" {
+				firstInserted = pid
+			}
+			pos++
+		}
 	}
-	return nil
+	return firstInserted, nil
 }

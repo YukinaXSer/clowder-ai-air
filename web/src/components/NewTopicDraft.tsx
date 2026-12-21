@@ -13,6 +13,7 @@ import { subscribeDesktopFilesDropped, supportsDesktopFileDrop } from "../lib/de
 import { NEW_TOPIC_DRAFT_KEY } from "../lib/draftStore";
 import { useI18n } from "../lib/i18n";
 import {
+  resolveEffectiveNewTopicProjectId,
   resolveInitialNewTopicLeadAgentId,
   resolveInitialNewTopicProjectId,
   resolveRecentProjectIds,
@@ -565,6 +566,7 @@ export function NewTopicDraft(props: NewTopicDraftProps) {
     () => projects.find((p) => p.id === sel.selectedProjectId) ?? null,
     [projects, sel.selectedProjectId],
   );
+  const effectiveProjectId = resolveEffectiveNewTopicProjectId(sel.selectedProjectId, projects);
   const recentProjectIds = useMemo(() => resolveRecentProjectIds(projects, topics, 3), [projects, topics]);
   const readyAgents = useMemo(() => agents.filter((a) => isAgentReady(a)), [agents]);
   const agentMap = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
@@ -577,10 +579,10 @@ export function NewTopicDraft(props: NewTopicDraftProps) {
   );
 
   const handleSend = async (content: string, attachmentIds: string[]) => {
-    writeLastNewTopicProjectId(sel.selectedProjectId);
+    writeLastNewTopicProjectId(effectiveProjectId);
     writeLastNewTopicLeadAgentId(sel.leadAgentId);
     await onCreateAndSend({
-      title: "", projectId: sel.selectedProjectId, leadAgentId: sel.leadAgentId,
+      title: "", projectId: effectiveProjectId, leadAgentId: sel.leadAgentId,
       endlessMode: Boolean(sel.leadAgentId && sel.endlessMode),
       agentEfforts: sel.agentEfforts, firstMessage: content, attachmentIds,
     });
@@ -635,7 +637,7 @@ export function NewTopicDraft(props: NewTopicDraftProps) {
         composerRef={composerRef}
         projects={projects}
         selectedProject={selectedProject}
-        selectedProjectId={sel.selectedProjectId}
+        selectedProjectId={effectiveProjectId}
         recentProjectIds={recentProjectIds}
         agents={agents}
         harnesses={harnesses}

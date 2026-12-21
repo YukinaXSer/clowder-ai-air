@@ -400,6 +400,75 @@ func TestTopicProjectsPreserveInsertionOrder(t *testing.T) {
 	}
 }
 
+func TestCreateAndSetTopicProjectsIgnoreMissingProjectIDs(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, err := Open(filepath.Join(t.TempDir(), "stale-projects.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer s.Close()
+
+	valid, err := s.EnsureProject(ctx, "ValidProj", "/tmp/valid-proj")
+	if err != nil {
+		t.Fatalf("ensure valid: %v", err)
+	}
+	deleted, err := s.EnsureProject(ctx, "DeletedProj", "/tmp/deleted-proj")
+	if err != nil {
+		t.Fatalf("ensure deleted: %v", err)
+	}
+	if err := s.DeleteProject(ctx, deleted.ID); err != nil {
+		t.Fatalf("delete project: %v", err)
+	}
+
+	// 1. CreateTopic with only a deleted/non-existent project ID must not fail with SQLITE_CONSTRAINT_FOREIGNKEY (787).
+	chatOnly, err := s.CreateTopic(ctx, Topic{Title: "纯对话兜底"}, []string{deleted.ID, "non-existent-id"})
+	if err != nil {
+		t.Fatalf("CreateTopic with stale project IDs failed: %v", err)
+	}
+	if len(chatOnly.Projects) != 0 {
+		t.Fatalf("expected 0 projects for stale IDs, got %+v", chatOnly.Projects)
+	}
+
+	// 2. CreateTopic with mixed stale and valid project IDs keeps valid projects in order without position gaps.
+	mixed, err := s.CreateTopic(ctx, Topic{Title: "混合项目"}, []string{deleted.ID, valid.ID})
+	if err != nil {
+		t.Fatalf("CreateTopic with mixed project IDs failed: %v", err)
+	}
+	if len(mixed.Projects) != 1 || mixed.Projects[0].ID != valid.ID {
+		t.Fatalf("expected [%s], got %+v", valid.ID, mixed.Projects)
+	}
+
+	// 3. SetTopicProjects ignores stale IDs and preserves topic group when effective primary is unchanged.
+	if _, err := s.ChangeGroups(ctx, valid.ID, GroupOperation{
+		GroupChanges: GroupChanges{
+			Add:         []string{"核心"},
+			Assignments: []Assignment{{TopicID: mixed.ID, GroupName: "核心"}},
+		},
+	}); err != nil {
+		t.Fatalf("ChangeGroups: %v", err)
+	}
+	updated, err := s.SetTopicProjects(ctx, mixed.ID, []string{deleted.ID, valid.ID})
+	if err != nil {
+		t.Fatalf("SetTopicProjects with stale ID failed: %v", err)
+	}
+	if len(updated.Projects) != 1 || updated.Projects[0].ID != valid.ID {
+		t.Fatalf("expected [%s], got %+v", valid.ID, updated.Projects)
+	}
+	if updated.GroupName != "核心" {
+		t.Fatalf("expected group_name preserved when effective primary unchanged, got %q", updated.GroupName)
+	}
+
+	// 4. SetTopicProjects with only stale IDs clears projects and group cleanly.
+	cleared, err := s.SetTopicProjects(ctx, mixed.ID, []string{deleted.ID})
+	if err != nil {
+		t.Fatalf("SetTopicProjects with only stale ID failed: %v", err)
+	}
+	if len(cleared.Projects) != 0 || cleared.GroupName != "" {
+		t.Fatalf("expected 0 projects and cleared group, got projects=%+v group=%q", cleared.Projects, cleared.GroupName)
+	}
+}
+
 func TestMigrateDropAgentRoleAndPersonaColumns(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

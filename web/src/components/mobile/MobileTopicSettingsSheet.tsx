@@ -1,6 +1,7 @@
 import { Archive, Check, Compass, Folder, Infinity as InfinityIcon, Pin, Plus, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { api, type Agent, type DetectedHarness, type Project, type Topic } from "../../lib/api";
+import { resolveEffectiveNewTopicProjectId } from "../../lib/newTopicPrefs";
 import type { RelayHostState } from "../../lib/relayClient";
 import { compareTopics } from "../../lib/topicFilter";
 import { AVATAR_SIZE, AgentAvatar, resolveFormattedAgentRuntime } from "../AgentAvatar";
@@ -86,9 +87,10 @@ export function MobileNewTopicSheet({
     if (!activeHost || creatingTopic) return;
     setCreatingTopic(true);
     try {
+      const effectiveProjectId = resolveEffectiveNewTopicProjectId(newTopicProjectId, projects);
       const created = await api.createTopic({
         title: newTopicTitle.trim() || undefined,
-        projectIds: newTopicProjectId ? [newTopicProjectId] : undefined,
+        projectIds: effectiveProjectId ? [effectiveProjectId] : undefined,
       });
       setTopics((prev) => [created, ...prev].sort(compareTopics));
       onTopicCreated(created.id);

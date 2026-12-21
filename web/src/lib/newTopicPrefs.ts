@@ -178,6 +178,19 @@ export function resolveInitialNewTopicProjectId(opts: {
   return projects[0]?.id ?? null;
 }
 
+/**
+ * Resolves the project ID that actually exists in the current workspace list.
+ * Guards submit paths so stale cached/deleted project IDs (which render as "纯对话")
+ * are never sent to POST /api/v1/topics.
+ */
+export function resolveEffectiveNewTopicProjectId(
+  selectedProjectId: string | null | undefined,
+  projects: Project[],
+): string | null {
+  if (!selectedProjectId) return null;
+  return projects.some((p) => p.id === selectedProjectId) ? selectedProjectId : null;
+}
+
 export function resolveInitialNewTopicLeadAgentId(opts: {
   agents: Agent[];
   topics?: Topic[];

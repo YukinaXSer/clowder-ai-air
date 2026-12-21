@@ -1281,6 +1281,45 @@ func TestCreateTopicPinned(t *testing.T) {
 	}
 }
 
+func TestCreateTopicIgnoresStaleProjectID(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "clowder.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	reg := runtime.NewDefaultRegistry()
+	reg.Register("mock", runtime.NewMockRunner())
+	eng := engine.New(st, reg)
+	srv := New(st, eng, reg)
+	defer srv.Close()
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	raw, err := json.Marshal(map[string]any{
+		"title":      "失效项目兜底",
+		"projectIds": []string{"deleted-project-id"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.Post(ts.URL+"/api/v1/topics", "application/json", bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST /api/v1/topics status = %d, want 201", resp.StatusCode)
+	}
+	var out store.Topic
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Projects) != 0 {
+		t.Fatalf("expected stale projectIds ignored, got %+v", out.Projects)
+	}
+}
+
 func TestServerCloseCancelsAndReapsAsyncHarnessRefresh(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 

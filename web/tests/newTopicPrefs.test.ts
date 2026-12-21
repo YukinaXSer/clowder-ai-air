@@ -9,6 +9,7 @@ import {
   readLastNewTopicLeadAgentId,
   readLastNewTopicProjectId,
   readNewTopicButtonPosition,
+  resolveEffectiveNewTopicProjectId,
   resolveInitialNewTopicLeadAgentId,
   resolveInitialNewTopicProjectId,
   resolveRecentProjectIds,
@@ -117,6 +118,13 @@ test("project preference persists last chosen project and explicit none", () => 
   // Deleted saved project falls back to projects[0]
   storage.setItem(NEW_TOPIC_PROJECT_PREF_KEY, "p-deleted");
   assert.equal(resolveInitialNewTopicProjectId({ projects: PROJECTS, storage }), "p-obsidian");
+
+  // Effective submit ID never leaks a stale/deleted project ID when projects is empty or no longer contains it
+  assert.equal(resolveEffectiveNewTopicProjectId("p-deleted", []), null);
+  assert.equal(resolveEffectiveNewTopicProjectId("p-deleted", PROJECTS), null);
+  assert.equal(resolveEffectiveNewTopicProjectId("p-clowder", PROJECTS), "p-clowder");
+  assert.equal(resolveEffectiveNewTopicProjectId(null, PROJECTS), null);
+  assert.equal(resolveEffectiveNewTopicProjectId("", PROJECTS), null);
 });
 
 test("project preference seeds from most recently created topic when never saved", () => {
