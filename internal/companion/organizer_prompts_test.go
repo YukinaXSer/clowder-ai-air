@@ -196,3 +196,168 @@ func TestOrganizerPromptsIncludeLessonsGatesAndOverview(t *testing.T) {
 		t.Errorf("empty en organizer user prompt missing empty lessons note:\n%s", emptyEnUsr)
 	}
 }
+
+func TestOrganizerPromptsNoiseControlAndAntiFalseClose(t *testing.T) {
+	now := time.Date(2026, 12, 21, 20, 0, 0, 0, time.UTC)
+	loops := []OpenLoop{
+		{
+			ID:               "lp-verify",
+			Title:            "重建本机并实机复验修复",
+			Desc:             "对齐源码并实机验证",
+			Status:           "pending",
+			SourceTopicID:    "topic-dev",
+			SourceTopicTitle: "开发排查",
+		},
+	}
+	loopTopicMsgs := map[string][]store.RecentCrossTopicMessage{
+		"topic-dev": {
+			{
+				TopicID:     "topic-dev",
+				TopicTitle:  "开发排查",
+				SenderType:  store.SenderAgent,
+				SenderName:  "斑斑",
+				Content:     "已合入 main，单测通过",
+				EffectiveAt: now,
+			},
+		},
+	}
+
+	zhSys, zhUsr := buildOrganizerPrompts(now, i18n.LocaleZhCN, Config{}, nil, loops, nil, nil, loopTopicMsgs, store.CommonsLessonsSnapshot{})
+	for _, want := range []string{
+		"正在连续正常推进、已有明确执行者的常规开发 / PR / CI / 审查任务默认不建挂念",
+		"待人类决策、跨时段阻塞或用户显式嘱托复验/回访",
+		"部署、升级、重建、实机复验类挂念必须见到版本变更或实测完成证据才能关闭",
+		"严禁仅凭代码合入或来源话题“通过”关闭",
+		"摘要含 `…` 截断、证据不足或相互冲突时，必须先用 `clowder session read` 查全原文或保守保留 `pending`",
+		"不得仅因“不再需要跟进”关闭明确挂念",
+	} {
+		if !strings.Contains(zhSys, want) {
+			t.Errorf("zh organizer system prompt missing %q", want)
+		}
+	}
+	if !strings.Contains(zhUsr, "来源话题最新进展：（仅作线索；若含 `…` 截断或要求部署/升级/实机复验，先用 `clowder session read` 查原文，勿仅凭合入关闭）") {
+		t.Errorf("zh organizer user prompt missing source-topic caution hint:\n%s", zhUsr)
+	}
+
+	enSys, enUsr := buildOrganizerPrompts(now, i18n.LocaleEn, Config{}, nil, loops, nil, nil, loopTopicMsgs, store.CommonsLessonsSnapshot{})
+	for _, want := range []string{
+		"Do not create follow-ups by default for routine development, PR, CI, or review tasks actively progressing with a clear owner",
+		"awaiting human decisions, blocked across sessions, or explicitly requested for verification/follow-up",
+		"deployment, upgrade, rebuild, or live-verification follow-ups require concrete evidence of a version change or completed verification",
+		`never close them based solely on a code merge or a source topic saying "passed"`,
+		"When a snippet is truncated with `…` or evidence is incomplete or conflicting, run `clowder session read` to inspect the full transcript or conservatively keep it `pending`",
+		`never close an explicit follow-up merely on a vague judgment that it is "no longer needed"`,
+	} {
+		if !strings.Contains(enSys, want) {
+			t.Errorf("en organizer system prompt missing %q", want)
+		}
+	}
+	if !strings.Contains(enUsr, "Latest updates from source topic: (clues only; if truncated with `…` or requiring deployment/upgrade/live verification, run `clowder session read` first and do not close on merge alone)") {
+		t.Errorf("en organizer user prompt missing source-topic caution hint:\n%s", enUsr)
+	}
+}
+
+func TestOrganizerPromptsFoldLockedAgentProfiles(t *testing.T) {
+	now := time.Date(2026, 12, 21, 20, 0, 0, 0, time.UTC)
+	agents := []store.Agent{
+		{
+			ID:          "locked-with-summary",
+			Name:        "locked1",
+			DisplayName: "砚砚",
+			Adapter:     "codex",
+			Model:       "gpt-6.3-astra",
+			Available:   true,
+			Profile: store.AgentProfile{
+				Summary:     "严谨审校与反例打假",
+				Strengths:   "LOCKED_STRENGTHS_SECRET_TOKEN",
+				Cautions:    "LOCKED_CAUTIONS_SECRET_TOKEN",
+				Personality: "LOCKED_PERSONALITY_SECRET_TOKEN",
+				Moments:     "LOCKED_MOMENTS_SECRET_TOKEN",
+				AutoUpdate:  false,
+			},
+		},
+		{
+			ID:          "locked-no-summary",
+			Name:        "locked2",
+			DisplayName: "黑豆",
+			Adapter:     "grok",
+			Available:   true,
+			Profile: store.AgentProfile{
+				Strengths:  "LOCKED_EMPTY_SUMMARY_STRENGTHS",
+				AutoUpdate: false,
+			},
+		},
+		{
+			ID:          "unlocked-member",
+			Name:        "unlocked1",
+			DisplayName: "斑斑·丰",
+			Adapter:     "antigravity",
+			Model:       "gemini-4-neon",
+			Available:   true,
+			Profile: store.AgentProfile{
+				Summary:     "全栈主力与快速落地",
+				Strengths:   "UNLOCKED_STRENGTHS_VISIBLE",
+				Cautions:    "UNLOCKED_CAUTIONS_VISIBLE",
+				Personality: "UNLOCKED_PERSONALITY_VISIBLE",
+				Moments:     "UNLOCKED_MOMENTS_VISIBLE",
+				AutoUpdate:  true,
+			},
+		},
+	}
+
+	_, zhUsr := buildOrganizerPrompts(now, i18n.LocaleZhCN, Config{}, nil, nil, agents, nil, nil, store.CommonsLessonsSnapshot{})
+	for _, want := range []string{
+		"- `locked-with-summary` **砚砚**（`codex × gpt-6.3-astra` · 锁定·只读）：严谨审校与反例打假\n",
+		"- `locked-no-summary` **黑豆**（`grok` · 锁定·只读）\n",
+		"- `unlocked-member` **斑斑·丰**（`antigravity × gemini-4-neon` · 可自动更新）\n",
+		"一句话分工（已设定，自动整理保留不覆写）：全栈主力与快速落地",
+		"UNLOCKED_STRENGTHS_VISIBLE",
+		"UNLOCKED_CAUTIONS_VISIBLE",
+		"UNLOCKED_PERSONALITY_VISIBLE",
+		"UNLOCKED_MOMENTS_VISIBLE",
+	} {
+		if !strings.Contains(zhUsr, want) {
+			t.Errorf("zh organizer user prompt missing %q:\n%s", want, zhUsr)
+		}
+	}
+	for _, forbid := range []string{
+		"LOCKED_STRENGTHS_SECRET_TOKEN",
+		"LOCKED_CAUTIONS_SECRET_TOKEN",
+		"LOCKED_PERSONALITY_SECRET_TOKEN",
+		"LOCKED_MOMENTS_SECRET_TOKEN",
+		"LOCKED_EMPTY_SUMMARY_STRENGTHS",
+		"现有画像：（当前为空）",
+	} {
+		if strings.Contains(zhUsr, forbid) {
+			t.Errorf("zh organizer user prompt leaked folded locked profile text %q:\n%s", forbid, zhUsr)
+		}
+	}
+
+	_, enUsr := buildOrganizerPrompts(now, i18n.LocaleEn, Config{}, nil, nil, agents, nil, nil, store.CommonsLessonsSnapshot{})
+	for _, want := range []string{
+		"- `locked-with-summary` **砚砚** (`codex × gpt-6.3-astra` · Locked · Read-only): 严谨审校与反例打假\n",
+		"- `locked-no-summary` **黑豆** (`grok` · Locked · Read-only)\n",
+		"- `unlocked-member` **斑斑·丰** (`antigravity × gemini-4-neon` · Auto-update)\n",
+		"Role summary (set · preserved on auto-update): 全栈主力与快速落地",
+		"UNLOCKED_STRENGTHS_VISIBLE",
+		"UNLOCKED_CAUTIONS_VISIBLE",
+		"UNLOCKED_PERSONALITY_VISIBLE",
+		"UNLOCKED_MOMENTS_VISIBLE",
+	} {
+		if !strings.Contains(enUsr, want) {
+			t.Errorf("en organizer user prompt missing %q:\n%s", want, enUsr)
+		}
+	}
+	for _, forbid := range []string{
+		"LOCKED_STRENGTHS_SECRET_TOKEN",
+		"LOCKED_CAUTIONS_SECRET_TOKEN",
+		"LOCKED_PERSONALITY_SECRET_TOKEN",
+		"LOCKED_MOMENTS_SECRET_TOKEN",
+		"LOCKED_EMPTY_SUMMARY_STRENGTHS",
+		"Current profile: (empty)",
+	} {
+		if strings.Contains(enUsr, forbid) {
+			t.Errorf("en organizer user prompt leaked folded locked profile text %q:\n%s", forbid, enUsr)
+		}
+	}
+}

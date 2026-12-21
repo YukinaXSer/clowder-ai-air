@@ -1853,6 +1853,113 @@ func TestMessageUpdatedAtAndIncrementalPublicScan(t *testing.T) {
 	}
 }
 
+func TestGetTopicPublicCompletionActivity(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, err := Open(filepath.Join(t.TempDir(), "topic-activity.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer s.Close()
+
+	// Empty or whitespace-only input returns empty map cleanly.
+	emptyAct, err := s.GetTopicPublicCompletionActivity(ctx, []string{"", "   "})
+	if err != nil || len(emptyAct) != 0 {
+		t.Fatalf("expected empty activity map, got %+v err=%v", emptyAct, err)
+	}
+
+	tpSettled, err := s.CreateTopic(ctx, Topic{Title: "settled", Status: TopicIdle}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tpStreaming, err := s.CreateTopic(ctx, Topic{Title: "streaming", Status: TopicWorking}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tpIgnored, err := s.CreateTopic(ctx, Topic{Title: "ignored", Status: TopicIdle}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// tpSettled: create a streaming agent reply, wait, finalize it so updated_at > created_at.
+	streamMsg, err := s.CreateMessage(ctx, Message{
+		TopicID: tpSettled.ID, SenderType: SenderAgent, AgentID: "codex", SenderName: "砚砚",
+		Content: "", Status: StatusStreaming,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2 * time.Millisecond)
+	streamMsg.Content = "已合入 main"
+	streamMsg.Status = StatusComplete
+	if _, err := s.FinalizeMessage(ctx, streamMsg); err != nil {
+		t.Fatalf("FinalizeMessage: %v", err)
+	}
+	finalized, err := s.GetMessage(ctx, streamMsg.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// tpStreaming: has a completed public message plus an active empty streaming placeholder.
+	compMsg, err := s.CreateMessage(ctx, Message{
+		TopicID: tpStreaming.ID, SenderType: SenderUser, Content: "请继续排查", Status: StatusComplete,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateMessage(ctx, Message{
+		TopicID: tpStreaming.ID, SenderType: SenderAgent, AgentID: "antigravity",
+		Content: "", Status: StatusStreaming,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// tpIgnored: only DM, whitespace public message, and non-user/agent event messages.
+	if _, err := s.CreateMessage(ctx, Message{
+		TopicID: tpIgnored.ID, Channel: ChannelDM, SenderType: SenderAgent, AgentID: "codex",
+		RecipientAgentID: "antigravity", Content: "私聊内容", Status: StatusComplete,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateMessage(ctx, Message{
+		TopicID: tpIgnored.ID, SenderType: SenderUser, Content: "   ", Status: StatusComplete,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateMessage(ctx, Message{
+		TopicID: tpIgnored.ID, SenderType: SenderEvent, Content: "外部事件", Status: StatusComplete,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Include duplicates and whitespace to verify deduplication.
+	got, err := s.GetTopicPublicCompletionActivity(ctx, []string{
+		tpSettled.ID, " " + tpSettled.ID + " ", tpStreaming.ID, tpIgnored.ID, "nonexistent-topic",
+	})
+	if err != nil {
+		t.Fatalf("GetTopicPublicCompletionActivity: %v", err)
+	}
+
+	settledAct, ok := got[tpSettled.ID]
+	if !ok || settledAct.HasStreaming || !settledAct.LatestEffectiveAt.Equal(finalized.UpdatedAt) {
+		t.Fatalf("unexpected settled activity: ok=%v got=%+v wantEffective=%v", ok, settledAct, finalized.UpdatedAt)
+	}
+
+	streamingAct, ok := got[tpStreaming.ID]
+	if !ok || !streamingAct.HasStreaming || !streamingAct.LatestEffectiveAt.Equal(compMsg.CreatedAt) {
+		t.Fatalf("unexpected streaming activity: ok=%v got=%+v wantEffective=%v", ok, streamingAct, compMsg.CreatedAt)
+	}
+
+	ignoredAct, ok := got[tpIgnored.ID]
+	if !ok || ignoredAct.HasStreaming || !ignoredAct.LatestEffectiveAt.IsZero() {
+		t.Fatalf("expected ignored topic to have zero latest effective time and no streaming, got ok=%v %+v", ok, ignoredAct)
+	}
+
+	if _, exists := got["nonexistent-topic"]; exists {
+		t.Fatalf("did not expect nonexistent topic in result map: %+v", got)
+	}
+}
+
 func TestAgentTierMigration(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "old.db")

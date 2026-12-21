@@ -23,6 +23,7 @@ const (
 	maxDeltaMsgs            = 90
 	backlogTriggerMsgs      = 30
 	earlyOrganizeCooldown   = 30 * time.Minute
+	loopSourceSettleWindow  = 8 * time.Minute
 	loopSourceTopicMsgLimit = 2
 	maxMsgSnippetRunes      = 420
 	maxLessonRecurring      = 8
@@ -151,11 +152,52 @@ func (m *Manager) tick(ctx context.Context) {
 		continueBacklog := hasBacklog && pendingCount > 0
 		restartTriggered := restarted && cooldownOK && pendingCount > 0 && slices.ContainsFunc(loops, func(lp OpenLoop) bool { return lp.Status != "done" })
 		if !restartTriggered && !dueTriggered && !backlogTriggered && !continueBacklog {
-			return
+			if !cooldownOK || pendingCount == 0 || !m.hasSettledLoopSourceTopic(ctx, loops, since, now) {
+				return
+			}
 		}
 	}
 
 	_, _ = m.OrganizeNow(ctx, false)
+}
+
+func (m *Manager) hasSettledLoopSourceTopic(ctx context.Context, loops []OpenLoop, since, now time.Time) bool {
+	topicIDs := make([]string, 0, len(loops))
+	seen := make(map[string]struct{}, len(loops))
+	for _, lp := range loops {
+		if lp.Status == "done" {
+			continue
+		}
+		tid := strings.TrimSpace(lp.SourceTopicID)
+		if tid == "" {
+			continue
+		}
+		if _, ok := seen[tid]; ok {
+			continue
+		}
+		seen[tid] = struct{}{}
+		topicIDs = append(topicIDs, tid)
+	}
+	if len(topicIDs) == 0 {
+		return false
+	}
+	activities, err := m.store.GetTopicPublicCompletionActivity(ctx, topicIDs)
+	if err != nil {
+		return false
+	}
+	for _, tid := range topicIDs {
+		act, ok := activities[tid]
+		if !ok || act.HasStreaming || act.LatestEffectiveAt.IsZero() {
+			continue
+		}
+		if !since.IsZero() && !act.LatestEffectiveAt.After(since) {
+			continue
+		}
+		if !now.Before(act.LatestEffectiveAt.Add(loopSourceSettleWindow)) {
+			return true
+		}
+	}
+	return false
 }
 
 func hasDuePendingLoop(loops []OpenLoop, now time.Time) bool {

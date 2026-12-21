@@ -312,6 +312,94 @@ func (s *Store) ListRecentPublicMessagesSince(ctx context.Context, since time.Ti
 	return out, nil
 }
 
+// TopicPublicCompletionActivity summarizes finalized public-message completion activity
+// and live streaming state for a single topic.
+type TopicPublicCompletionActivity struct {
+	TopicID           string
+	HasStreaming      bool
+	LatestEffectiveAt time.Time
+}
+
+const topicActivityQueryBatchSize = 200
+
+// GetTopicPublicCompletionActivity returns streaming status and the latest finalized non-empty
+// public-message effective completion time for each requested topic ID.
+// Queries filter strictly by m.topic_id so SQLite hits idx_messages_topic_seq(topic_id, seq)
+// in O(K) without full-table scans.
+func (s *Store) GetTopicPublicCompletionActivity(ctx context.Context, topicIDs []string) (map[string]TopicPublicCompletionActivity, error) {
+	dedup := make([]string, 0, len(topicIDs))
+	seen := make(map[string]struct{}, len(topicIDs))
+	for _, raw := range topicIDs {
+		tid := strings.TrimSpace(raw)
+		if tid == "" {
+			continue
+		}
+		if _, ok := seen[tid]; ok {
+			continue
+		}
+		seen[tid] = struct{}{}
+		dedup = append(dedup, tid)
+	}
+	out := make(map[string]TopicPublicCompletionActivity, len(dedup))
+	if len(dedup) == 0 {
+		return out, nil
+	}
+
+	for start := 0; start < len(dedup); start += topicActivityQueryBatchSize {
+		end := min(start+topicActivityQueryBatchSize, len(dedup))
+		batch := dedup[start:end]
+		placeholders := strings.Repeat("?,", len(batch))
+		placeholders = placeholders[:len(placeholders)-1]
+		args := make([]any, len(batch))
+		for i, tid := range batch {
+			args[i] = tid
+		}
+		query := `
+			SELECT m.topic_id,
+			       MAX(CASE WHEN m.status = 'streaming' THEN 1 ELSE 0 END) AS has_streaming,
+			       COALESCE(MAX(CASE
+			           WHEN (m.channel = '' OR m.channel = 'public')
+			            AND m.status != 'streaming'
+			            AND m.sender_type IN ('user', 'agent')
+			            AND TRIM(m.content) != ''
+			           THEN ` + publicMessageEffectiveTSExpr + `
+			       END), '') AS latest_effective_ts
+			FROM messages m
+			WHERE m.topic_id IN (` + placeholders + `)
+			GROUP BY m.topic_id`
+		// perf:allow chunked IN-clause batch query (max topicActivityQueryBatchSize IDs per query)
+		rows, err := s.db.QueryContext(ctx, query, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var tid string
+			var hasStreamingInt int
+			var latestRaw string
+			if err := rows.Scan(&tid, &hasStreamingInt, &latestRaw); err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			act := TopicPublicCompletionActivity{
+				TopicID:      tid,
+				HasStreaming: hasStreamingInt != 0,
+			}
+			if strings.TrimSpace(latestRaw) != "" {
+				act.LatestEffectiveAt = parseStoredTime(latestRaw)
+			}
+			out[tid] = act
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		if err := rows.Close(); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
 // ListLatestPublicMessagesForTopic returns up to limit most recently finalized non-empty
 // public messages (user or agent) for a single topic, ordered oldest-first within the slice.
 func (s *Store) ListLatestPublicMessagesForTopic(ctx context.Context, topicID string, limit int) ([]RecentCrossTopicMessage, error) {

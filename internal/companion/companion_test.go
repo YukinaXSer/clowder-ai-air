@@ -900,3 +900,215 @@ func TestOrganizeNowInjectsCommonsLessonsSnapshot(t *testing.T) {
 		t.Fatalf("expected seeded commons lessons in organizer user prompt:\n%s", gotUsr)
 	}
 }
+
+func TestOrganizerLoopSourceTopicSettledEarlyTrigger(t *testing.T) {
+	mgr, st, _, sr, now := setupCompanionTest(t)
+	ctx := context.Background()
+	if _, err := mgr.EnsureReady(ctx); err != nil {
+		t.Fatalf("EnsureReady: %v", err)
+	}
+
+	tpA, err := st.CreateTopic(ctx, store.Topic{Title: "来源话题 A", Status: store.TopicIdle}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tpB, err := st.CreateTopic(ctx, store.Topic{Title: "来源话题 B", Status: store.TopicWorking}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tpOther, err := st.CreateTopic(ctx, store.Topic{Title: "无关话题", Status: store.TopicIdle}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed initial message & watermark aligned with real store timestamps.
+	seedMsg, err := st.CreateMessage(ctx, store.Message{
+		TopicID: tpA.ID, SenderType: store.SenderUser, Content: "开始处理 PR #145", Status: store.StatusComplete,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	*now = seedMsg.CreatedAt
+	mgr.SetRuntimeInfo("v2.0.46", seedMsg.CreatedAt.Add(-time.Hour))
+	if _, err := mgr.OrganizeNow(ctx, false); err != nil {
+		t.Fatalf("seed organize: %v", err)
+	}
+	calls := sr.calls
+
+	// Bind pending loop to tpA with far-future dueAt so dueLoop is false.
+	lpA, err := mgr.CreateLoop(ctx, CreateLoopInput{
+		Title:         "跟进 PR #145 合入",
+		DueAt:         now.Add(24 * time.Hour).Format(time.RFC3339),
+		SourceTopicID: tpA.ID,
+	})
+	if err != nil {
+		t.Fatalf("CreateLoop A: %v", err)
+	}
+
+	// 1. Unrelated topic gets a new completed message (< 30 delta) -> must NOT trigger.
+	time.Sleep(2 * time.Millisecond)
+	otherMsg, err := st.CreateMessage(ctx, store.Message{
+		TopicID: tpOther.ID, SenderType: store.SenderUser, Content: "无关闲聊", Status: store.StatusComplete,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	*now = otherMsg.CreatedAt.Add(35 * time.Minute)
+	mgr.tick(ctx)
+	if sr.calls != calls {
+		t.Fatalf("unrelated topic message must not trigger settled-source wake, calls=%d want=%d", sr.calls, calls)
+	}
+
+	// 2. Source topic A has a new completed message, but ALSO has an active streaming reply -> must NOT trigger.
+	time.Sleep(2 * time.Millisecond)
+	if _, err := st.CreateMessage(ctx, store.Message{
+		TopicID: tpA.ID, SenderType: store.SenderUser, Content: "请收尾", Status: store.StatusComplete,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	streamMsg, err := st.CreateMessage(ctx, store.Message{
+		TopicID: tpA.ID, SenderType: store.SenderAgent, AgentID: "codex", SenderName: "砚砚",
+		Content: "", Status: store.StatusStreaming,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	*now = streamMsg.CreatedAt.Add(35 * time.Minute)
+	mgr.tick(ctx)
+	if sr.calls != calls {
+		t.Fatalf("source topic with streaming message must not trigger, calls=%d want=%d", sr.calls, calls)
+	}
+
+	// 3. Finalize streaming reply in tpA; at +7m59s (< 8m settle window, past 30m cooldown) -> must NOT trigger.
+	time.Sleep(2 * time.Millisecond)
+	streamMsg.Content = "PR #145 已合入 main"
+	streamMsg.Status = store.StatusComplete
+	if _, err := st.FinalizeMessage(ctx, streamMsg); err != nil {
+		t.Fatal(err)
+	}
+	finalized, err := st.GetMessage(ctx, streamMsg.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Ensure LastOrganizedAt is >30m before finalized.UpdatedAt so cooldown is satisfied.
+	mgr.mu.Lock()
+	mgr.cfg.LastOrganizedAt = finalized.UpdatedAt.Add(-35 * time.Minute).UTC().Format(time.RFC3339)
+	mgr.mu.Unlock()
+
+	*now = finalized.UpdatedAt.Add(loopSourceSettleWindow - time.Second)
+	mgr.tick(ctx)
+	if sr.calls != calls {
+		t.Fatalf("settled window < 8m must not trigger, calls=%d want=%d", sr.calls, calls)
+	}
+
+	// 4. At exact +8m settle window + past 30m cooldown + low delta (<30) -> MUST trigger once!
+	*now = finalized.UpdatedAt.Add(loopSourceSettleWindow)
+	mgr.tick(ctx)
+	if sr.calls != calls+1 {
+		t.Fatalf("settled source topic at +8m must trigger early organize, calls=%d want=%d", sr.calls, calls+1)
+	}
+	calls = sr.calls
+
+	// 5. Repeated watermark: advance +40m and add unrelated message so pendingCount>0, but tpA has no message after watermark -> must NOT trigger.
+	time.Sleep(2 * time.Millisecond)
+	otherMsg2, err := st.CreateMessage(ctx, store.Message{
+		TopicID: tpOther.ID, SenderType: store.SenderUser, Content: "又一条无关消息", Status: store.StatusComplete,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	*now = maxTime(now.Add(40*time.Minute), otherMsg2.CreatedAt.Add(40*time.Minute))
+	mgr.tick(ctx)
+	if sr.calls != calls {
+		t.Fatalf("duplicate watermark on source topic must not re-trigger, calls=%d want=%d", sr.calls, calls)
+	}
+
+	// 6. New completed message in tpA, settled >= 8m, but still within 30m cooldown -> must NOT trigger.
+	time.Sleep(2 * time.Millisecond)
+	msgA2, err := st.CreateMessage(ctx, store.Message{
+		TopicID: tpA.ID, SenderType: store.SenderAgent, AgentID: "antigravity", Content: "补充验证完成", Status: store.StatusComplete,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr.mu.Lock()
+	mgr.cfg.LastOrganizedAt = msgA2.CreatedAt.Add(-10 * time.Minute).UTC().Format(time.RFC3339)
+	mgr.mu.Unlock()
+	*now = msgA2.CreatedAt.Add(10 * time.Minute) // 20m since LastOrganizedAt (< 30m), 10m since msgA2 (>= 8m)
+	mgr.tick(ctx)
+	if sr.calls != calls {
+		t.Fatalf("within 30m cooldown must not trigger, calls=%d want=%d", sr.calls, calls)
+	}
+
+	// 7. AutoOrganize disabled -> must NOT trigger even after 30m cooldown & 8m settle.
+	*now = msgA2.CreatedAt.Add(35 * time.Minute)
+	autoOff := false
+	if _, err := mgr.UpdateConfig(ctx, UpdateConfigInput{AutoOrganize: &autoOff}); err != nil {
+		t.Fatal(err)
+	}
+	mgr.tick(ctx)
+	if sr.calls != calls {
+		t.Fatalf("autoOrganize=false must not trigger, calls=%d want=%d", sr.calls, calls)
+	}
+	autoOn := true
+	if _, err := mgr.UpdateConfig(ctx, UpdateConfigInput{AutoOrganize: &autoOn}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 8. In 30m failure backoff (retryAfter > now) -> must NOT trigger.
+	mgr.mu.Lock()
+	mgr.retryAfter = now.Add(15 * time.Minute)
+	mgr.mu.Unlock()
+	mgr.tick(ctx)
+	if sr.calls != calls {
+		t.Fatalf("during 30m failure backoff must not trigger, calls=%d want=%d", sr.calls, calls)
+	}
+
+	// 9. Another bound source topic B is streaming while A is settled; once retryAfter expires -> MUST trigger.
+	if _, err := mgr.CreateLoop(ctx, CreateLoopInput{
+		Title:         "另一个进行中来源话题",
+		DueAt:         now.Add(24 * time.Hour).Format(time.RFC3339),
+		SourceTopicID: tpB.ID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateMessage(ctx, store.Message{
+		TopicID: tpB.ID, SenderType: store.SenderAgent, AgentID: "codex", Content: "", Status: store.StatusStreaming,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	*now = now.Add(16 * time.Minute)
+	mgr.tick(ctx)
+	if sr.calls != calls+1 {
+		t.Fatalf("at least one settled bound source topic after backoff should trigger, calls=%d want=%d", sr.calls, calls+1)
+	}
+	calls = sr.calls
+
+	// 10. Closing loop A leaves only streaming topic B; new settled message in tpA must NOT trigger.
+	done := "done"
+	if _, err := mgr.UpdateLoop(ctx, lpA.ID, UpdateLoopInput{Status: &done}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2 * time.Millisecond)
+	msgA3, err := st.CreateMessage(ctx, store.Message{
+		TopicID: tpA.ID, SenderType: store.SenderUser, Content: "结案后闲聊", Status: store.StatusComplete,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr.mu.Lock()
+	mgr.cfg.LastOrganizedAt = msgA3.CreatedAt.Add(-35 * time.Minute).UTC().Format(time.RFC3339)
+	mgr.mu.Unlock()
+	*now = msgA3.CreatedAt.Add(10 * time.Minute)
+	mgr.tick(ctx)
+	if sr.calls != calls {
+		t.Fatalf("done loop source topic must not trigger early organize, calls=%d want=%d", sr.calls, calls)
+	}
+}
+
+func maxTime(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
+}

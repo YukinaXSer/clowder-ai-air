@@ -267,6 +267,46 @@ func TestListTopicsAndAttentionTopicsNoNPlusOneAndIndexPlan(t *testing.T) {
 		checkParticipantPlan(err, ids)
 	}
 
+	// Verify GetTopicPublicCompletionActivity uses idx_messages_topic_seq without full-table scans
+	// or temp B-tree GROUP BY across single, multi-topic, and multi-batch inputs.
+	checkTopicActivityPlan := func(ids []string, wantQueries int) {
+		t.Helper()
+		qlog.reset()
+		_, err := st.GetTopicPublicCompletionActivity(ctx, ids)
+		queries := qlog.snapshot()
+		if err != nil {
+			t.Fatalf("GetTopicPublicCompletionActivity(%d IDs): %v", len(ids), err)
+		}
+		if len(queries) != wantQueries {
+			t.Fatalf("GetTopicPublicCompletionActivity(%d IDs): got %d queries, want %d", len(ids), len(queries), wantQueries)
+		}
+		for qi, q := range queries {
+			start := qi * topicActivityQueryBatchSize
+			end := min(start+topicActivityQueryBatchSize, len(ids))
+			args := make([]any, end-start)
+			for i, id := range ids[start:end] {
+				args[i] = id
+			}
+			plan := explainQueryPlan(t, st, q, args...)
+			upper := strings.ToUpper(plan)
+			if !strings.Contains(plan, "idx_messages_topic_seq") {
+				t.Errorf("GetTopicPublicCompletionActivity(%d IDs, batch %d) must hit idx_messages_topic_seq:\n%s\n%s", len(ids), qi, q, plan)
+			}
+			for _, bad := range []string{"SCAN M", "SCAN MESSAGES", "IDX_MESSAGES_SENDER_CREATED", "USE TEMP B-TREE FOR GROUP BY"} {
+				if strings.Contains(upper, bad) {
+					t.Errorf("GetTopicPublicCompletionActivity(%d IDs, batch %d) plan contains forbidden %q:\n%s\n%s", len(ids), qi, bad, q, plan)
+				}
+			}
+		}
+	}
+	checkTopicActivityPlan(attentionIDs[:1], 1)
+	checkTopicActivityPlan(attentionIDs[:3], 1)
+	batchIDs := make([]string, 250)
+	for i := range batchIDs {
+		batchIDs[i] = fmt.Sprintf("probe-topic-%03d", i)
+	}
+	checkTopicActivityPlan(batchIDs, 2)
+
 	// 1. ListTopics at 200-topic scale must execute constant O(1) queries (3 queries total, 1 topic_projects query).
 	qlog.reset()
 	allTopics, err := st.ListTopics(ctx)
