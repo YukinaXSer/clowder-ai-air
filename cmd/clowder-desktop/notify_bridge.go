@@ -265,6 +265,9 @@ type desktopBridge struct {
 	backendRecoverMu sync.RWMutex
 	backendRecoverFn func() desktopBackendRecoveryResult
 
+	systemMu   sync.RWMutex
+	systemCtrl desktopSystemHandler
+
 	mu      sync.Mutex
 	clients map[chan bridgeSSEEvent]struct{}
 	closed  bool
@@ -293,6 +296,7 @@ type desktopBridgeBootstrap struct {
 	SupportsBadge           bool   `json:"supportsBadge"`
 	SupportsEmbeddedBrowser bool   `json:"supportsEmbeddedBrowser"`
 	SupportsQuickBrowser    bool   `json:"supportsQuickBrowser"`
+	SupportsSystemControls  bool   `json:"supportsSystemControls"`
 	CustomTitlebar          bool   `json:"customTitlebar"`
 }
 
@@ -367,6 +371,7 @@ func startDesktopBridge(backendURL string, notifier nativeNotifier, onFocus func
 	mux.HandleFunc("/window/close", b.handleWindowClose)
 	mux.HandleFunc("/window/appearance", b.handleWindowAppearance)
 	mux.HandleFunc("/backend/recover", b.handleBackendRecover)
+	b.registerSystemRoutes(mux)
 	mux.HandleFunc("/events", b.handleEvents)
 
 	b.server = &http.Server{
@@ -401,6 +406,7 @@ func (b *desktopBridge) WindowURL(backendURL string) string {
 		SupportsBadge:           true,
 		SupportsEmbeddedBrowser: supportsEmbeddedBrowserPlatform(),
 		SupportsQuickBrowser:    runtime.GOOS != "linux",
+		SupportsSystemControls:  true,
 		CustomTitlebar:          supportsCustomTitlebar(),
 	})
 	if err != nil {

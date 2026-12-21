@@ -11,6 +11,9 @@ func (s *Server) registerRoutes() {
 
 func (s *Server) registerSystemAndPlatformRoutes() {
 	s.mux.HandleFunc("GET /api/v1/health", s.handleHealth)
+	s.mux.HandleFunc("GET /api/v1/system/runtime", s.handleGetSystemRuntime)
+	s.mux.HandleFunc("POST /api/v1/system/restart", s.handleSystemRestart)
+	s.mux.HandleFunc("POST /api/v1/system/open", s.handleSystemOpen)
 	// Main-cat companion (daily chat, living memories, open loops & proactive say)
 	s.mux.HandleFunc("GET /api/v1/companion", s.handleGetCompanion)
 	s.mux.HandleFunc("PATCH /api/v1/companion/config", s.handlePatchCompanionConfig)

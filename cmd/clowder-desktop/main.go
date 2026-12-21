@@ -58,6 +58,7 @@ type desktopShell struct {
 	bridge       *desktopBridge
 	badgeCtrl    *wailsBadgeController
 	quickBrowser *quickBrowserController
+	sysCtrl      *desktopSystemController
 
 	startExe         string
 	startDesktopInst *updater.DesktopInstall
@@ -246,8 +247,11 @@ func (s *desktopShell) cleanup() {
 	s.stopWatchdog()
 	releaseDesktopInstance()
 	s.uiMu.Lock()
-	curBridge, curBadge, curQB := s.bridge, s.badgeCtrl, s.quickBrowser
+	curBridge, curBadge, curQB, curSys := s.bridge, s.badgeCtrl, s.quickBrowser, s.sysCtrl
 	s.uiMu.Unlock()
+	if curSys != nil {
+		curSys.StopIdleWatcher()
+	}
 	if curQB != nil {
 		curQB.Close()
 	}

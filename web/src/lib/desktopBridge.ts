@@ -12,7 +12,21 @@ export interface DesktopBridgeInfo {
   supportsBadge?: boolean;
   supportsQuickBrowser?: boolean;
   supportsEmbeddedBrowser?: boolean;
+  supportsSystemControls?: boolean;
   customTitlebar?: boolean;
+}
+
+export interface DesktopSystemState {
+  mode: "embedded" | "attached";
+  backendUrl?: string;
+  dataDir?: string;
+  logPath?: string;
+  autostartSupported: boolean;
+  autostartEnabled: boolean;
+  supportsHotHandover: boolean;
+  canRestart: boolean;
+  pendingIdleRestart?: boolean;
+  workingTopics?: string[];
 }
 
 export interface DesktopQuickBrowserQuoteEvent {
@@ -175,6 +189,9 @@ function normalizeBridgeInfo(raw: unknown): DesktopBridgeInfo | null {
   if (typeof obj.supportsQuickBrowser === "boolean") {
     out.supportsQuickBrowser = obj.supportsQuickBrowser;
   }
+  if (typeof obj.supportsSystemControls === "boolean") {
+    out.supportsSystemControls = obj.supportsSystemControls;
+  }
   if (typeof obj.customTitlebar === "boolean") {
     out.customTitlebar = obj.customTitlebar;
   }
@@ -281,6 +298,10 @@ export function supportsDesktopQuickBrowser(): boolean {
   return Boolean(getDesktopBridgeInfo()?.supportsQuickBrowser);
 }
 
+export function supportsDesktopSystemControls(): boolean {
+  return Boolean(getDesktopBridgeInfo()?.supportsSystemControls);
+}
+
 export function getDesktopPlatform(): string {
   return getDesktopBridgeInfo()?.platform ?? "";
 }
@@ -290,6 +311,13 @@ export function setDesktopBridgeForTest(info: DesktopBridgeInfo | null): void {
   cachedBridge = info;
   applyDesktopChromeDataset(info);
   closeSharedDesktopBridgeES();
+}
+
+export async function desktopBridgeFetch(
+  path: string,
+  init: { method?: "GET" | "POST"; body?: unknown } = {},
+): Promise<Response | null> {
+  return bridgeFetch(path, init);
 }
 
 async function bridgeFetch(
@@ -578,6 +606,7 @@ interface DesktopBridgeSub extends BrowserEvents {
   onWindowState?: (st: DesktopWindowState) => void;
   onFilesDropped?: (ev: DesktopFilesDroppedEvent) => void;
   onQuickBrowserQuote?: (ev: DesktopQuickBrowserQuoteEvent) => void;
+  onSystemState?: (st: DesktopSystemState) => void;
 }
 
 const desktopBridgeSubs = new Set<DesktopBridgeSub>();
@@ -687,6 +716,10 @@ function ensureSharedDesktopBridgeES(url: string): void {
     };
     emitDesktopBridge((sub) => sub.onQuickBrowserQuote?.(ev));
   });
+  es.addEventListener("system_state", (raw: Event) => {
+    const parsed = parseDesktopJsonEvent<DesktopSystemState>(raw);
+    if (parsed) emitDesktopBridge((sub) => sub.onSystemState?.(parsed));
+  });
 }
 
 function subscribeDesktopBridge(sub: DesktopBridgeSub): () => void {
@@ -744,6 +777,14 @@ export function subscribeDesktopQuickBrowserQuote(
 ): () => void {
   return subscribeDesktopBridge({
     onQuickBrowserQuote,
+  });
+}
+
+export function subscribeDesktopSystemState(
+  onSystemState: (st: DesktopSystemState) => void,
+): () => void {
+  return subscribeDesktopBridge({
+    onSystemState,
   });
 }
 

@@ -214,9 +214,21 @@ func (s *desktopShell) buildTrayMenu(
 			}
 		}
 	})
+
+	var sysCtrl *desktopSystemController
+	reloadUIItem := trayMenu.Add(dt("重新加载界面", "Reload Interface"))
+	reloadUIItem.OnClick(func(_ *application.Context) {
+		if sysCtrl != nil {
+			_ = sysCtrl.ReloadUI()
+		}
+	})
 	trayMenu.AddSeparator()
 
-	autostartItem := addAutostartMenuItem(app, trayMenu)
+	autostartItem := addAutostartMenuItem(app, trayMenu, func(enabled bool) {
+		if sysCtrl != nil {
+			sysCtrl.SyncAutostartFromTray(enabled)
+		}
+	})
 	infoItem := trayMenu.Add(formatDesktopModeLabel(backend.URL, backend.Attached))
 	infoItem.SetEnabled(false)
 
@@ -239,9 +251,44 @@ func (s *desktopShell) buildTrayMenu(
 	}
 	deskUpdater.StartBackgroundLoop()
 
+	openLogItem := trayMenu.Add(dt("打开运行日志", "Open Log File"))
+	openLogItem.OnClick(func(_ *application.Context) {
+		if sysCtrl != nil {
+			if _, err := sysCtrl.OpenPath("log"); err != nil {
+				log.Printf("desktop: open log: %v", err)
+			}
+		}
+	})
+	openDataDirItem := trayMenu.Add(dt("打开数据目录", "Open Data Folder"))
+	openDataDirItem.OnClick(func(_ *application.Context) {
+		if sysCtrl != nil {
+			if _, err := sysCtrl.OpenPath("data_dir"); err != nil {
+				log.Printf("desktop: open data dir: %v", err)
+			}
+		}
+	})
+	restartItem := trayMenu.Add(dt("重启 Clowder AI", "Restart Clowder AI"))
+	restartItem.OnClick(func(_ *application.Context) {
+		if sysCtrl != nil {
+			sysCtrl.OnTrayRestartClick()
+		}
+	})
+
+	sysCtrl = newDesktopSystemController(s, app, mainWin, br, deskUpdater, autostartItem, restartItem)
+	s.uiMu.Lock()
+	s.sysCtrl = sysCtrl
+	s.uiMu.Unlock()
+	if br != nil {
+		br.SetSystemHandler(sysCtrl)
+	}
+
 	trayMenu.AddSeparator()
 	quitItem := trayMenu.Add(dt("退出 Clowder AI", "Quit Clowder AI"))
 	quitItem.OnClick(func(_ *application.Context) {
+		if sysCtrl != nil {
+			sysCtrl.RequestQuit()
+			return
+		}
 		s.quitting.Store(true)
 		app.Quit()
 	})
@@ -252,12 +299,18 @@ func (s *desktopShell) buildTrayMenu(
 		application.InvokeAsync(func() {
 			openWinItem.SetLabel(dt("打开 Clowder AI", "Open Clowder AI"))
 			openBrowserItem.SetLabel(dt("在浏览器中打开", "Open in Browser"))
+			reloadUIItem.SetLabel(dt("重新加载界面", "Reload Interface"))
 			if autostartItem != nil {
 				autostartItem.SetLabel(dt("开机自启", "Launch at Login"))
 			}
 			infoItem.SetLabel(formatDesktopModeLabel(curURL, attached))
 			if deskUpdater != nil {
 				deskUpdater.RefreshLocale()
+			}
+			openLogItem.SetLabel(dt("打开运行日志", "Open Log File"))
+			openDataDirItem.SetLabel(dt("打开数据目录", "Open Data Folder"))
+			if sysCtrl != nil {
+				sysCtrl.RefreshLocale()
 			}
 			quitItem.SetLabel(dt("退出 Clowder AI", "Quit Clowder AI"))
 			if badgeCtrl != nil {
@@ -268,13 +321,17 @@ func (s *desktopShell) buildTrayMenu(
 	return infoItem, deskUpdater, refreshLocale
 }
 
-func addAutostartMenuItem(app *application.App, trayMenu *application.Menu) *application.MenuItem {
+func addAutostartMenuItem(app *application.App, trayMenu *application.Menu, onToggle func(bool)) *application.MenuItem {
 	autostartEnabled, err := app.Autostart.IsEnabled()
 	if err != nil {
 		return nil
 	}
 	item := trayMenu.AddCheckbox(dt("开机自启", "Launch at Login"), autostartEnabled)
 	item.OnClick(func(_ *application.Context) {
+		if onToggle != nil {
+			onToggle(item.Checked())
+			return
+		}
 		if item.Checked() {
 			if err := app.Autostart.Enable(); err != nil {
 				log.Printf("warn: enable autostart: %v", err)
@@ -300,10 +357,13 @@ func (s *desktopShell) wireBackendChangeWatcher(
 			return
 		}
 		s.uiMu.Lock()
-		w, br := s.mainWin, s.bridge
+		w, br, curSys := s.mainWin, s.bridge, s.sysCtrl
 		s.uiMu.Unlock()
 		if br != nil {
 			_ = br.SetAllowedOrigin(next.URL)
+		}
+		if curSys != nil {
+			curSys.emitState()
 		}
 		if deskUpdater != nil {
 			deskUpdater.SetBackend(next.URL, next.Instance)

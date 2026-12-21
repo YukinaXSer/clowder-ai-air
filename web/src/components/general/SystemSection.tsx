@@ -15,6 +15,7 @@ import { getDesktopPlatform, isDesktopApp } from "../../lib/desktopBridge";
 import { useI18n } from "../../lib/i18n";
 import { LegacyMigration } from "../LegacyMigration";
 import { RefreshSpinner } from "../WorkingIndicator";
+import { SystemRuntimeControls } from "./SystemRuntimeControls";
 
 export interface SystemSectionProps {
   migrationAgents: Agent[];
@@ -361,6 +362,9 @@ export function SystemSection({
         <div className="inset-div" />
 
         <AppVersionRow updateState={updateState} desktopApp={desktopApp} />
+        <div className="inset-div" />
+
+        <SystemRuntimeControls />
         <div className="inset-div" />
 
         <button

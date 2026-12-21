@@ -35,6 +35,11 @@ import type {
   StartLegacyMigrationResponse,
   StorageEntry,
   StorageSnapshot,
+  SystemOpenResult,
+  SystemOpenTarget,
+  SystemRestartMode,
+  SystemRestartResult,
+  SystemRuntimeInfo,
   WorktreeCleanupResult,
 } from "./systemTypes.ts";
 
@@ -67,6 +72,20 @@ export const systemApi = {
   // Health & Updates
   getHealth: (opts?: { timeoutMs?: number }) =>
     req<HealthSnapshot>("/api/v1/health", { timeoutMs: opts?.timeoutMs ?? 5_000 }),
+  getSystemRuntime: (opts?: { timeoutMs?: number }) =>
+    req<SystemRuntimeInfo>("/api/v1/system/runtime", { timeoutMs: opts?.timeoutMs ?? 5_000 }),
+  restartSystem: (mode: SystemRestartMode = "auto", reason?: string) =>
+    req<SystemRestartResult>("/api/v1/system/restart", {
+      method: "POST",
+      body: JSON.stringify({ mode, reason }),
+      timeoutMs: 15_000,
+    }),
+  openSystemPath: (target: SystemOpenTarget) =>
+    req<SystemOpenResult>("/api/v1/system/open", {
+      method: "POST",
+      body: JSON.stringify({ target }),
+      timeoutMs: 8_000,
+    }),
   getFeedbackStatus: (opts?: { timeoutMs?: number }) =>
     req<FeedbackStatus>("/api/v1/feedback/status", {
       timeoutMs: opts?.timeoutMs ?? 15_000,

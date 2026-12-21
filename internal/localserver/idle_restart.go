@@ -39,6 +39,18 @@ func (inst *Instance) stopIdleRestartWatcher() {
 	}
 }
 
+// ActiveTopicTitles returns the titles (or IDs) of currently active topics.
+func (inst *Instance) ActiveTopicTitles(ctx context.Context) []string {
+	return inst.activeTopicTitles(ctx)
+}
+
+func (inst *Instance) handleColdRestart(_ context.Context, reason string) error {
+	return inst.spawnDeferredColdRestart(server.DeferRestartRequest{
+		TargetVersion: inst.version,
+		Reason:        reason,
+	})
+}
+
 func (inst *Instance) activeTopicTitles(ctx context.Context) []string {
 	if inst == nil || inst.eng == nil {
 		return nil

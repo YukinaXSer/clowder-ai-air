@@ -158,6 +158,27 @@ export function getBackendConnectionState(): BackendConnectionState {
   return state;
 }
 
+export function notifyRestartInProgress(graceMs = 15_000): void {
+  if (disconnectTimer !== null) {
+    clearTimeout(disconnectTimer);
+    disconnectTimer = null;
+  }
+  if (handoverTimer !== null) {
+    clearTimeout(handoverTimer);
+  }
+  setState({
+    status: "reconnecting",
+    handoverInProgress: true,
+    lastError: "",
+  });
+  handoverTimer = setTimeout(() => {
+    handoverTimer = null;
+    if (state.status !== "connected") {
+      markDisconnected(tr("服务重启超时，正在等待重连", "Service restart timed out; waiting to reconnect"));
+    }
+  }, graceMs);
+}
+
 export function subscribeBackendConnection(fn: () => void): () => void {
   listeners.add(fn);
   return () => {

@@ -1,5 +1,37 @@
 import type { Topic, TopicStatus } from "./topicsTypes.ts";
 
+export type SystemRestartMode = "auto" | "now" | "when_idle";
+
+export interface SystemRuntimeInfo {
+  version: string;
+  os: string;
+  pid: number;
+  startedAt?: string;
+  listenUrl?: string;
+  dataDir?: string;
+  logPath?: string;
+  supportsHotHandover: boolean;
+  canRestart: boolean;
+  canOpenLocalPaths: boolean;
+  pendingIdleRestart?: boolean;
+  workingTopics?: string[];
+}
+
+export interface SystemRestartResult {
+  status: "restarting" | "waiting_idle" | "confirm_required";
+  strategy?: "hot_handover" | "planned_restart" | "deferred_idle";
+  workingTopics?: string[];
+}
+
+export type SystemOpenTarget = "log" | "data_dir";
+
+export interface SystemOpenResult {
+  opened: boolean;
+  target: SystemOpenTarget;
+  path: string;
+  fallback?: boolean;
+}
+
 export interface ScheduleMeta {
   scheduleId: string;
   scheduleName: string;

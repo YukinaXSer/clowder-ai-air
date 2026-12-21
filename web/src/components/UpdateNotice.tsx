@@ -16,6 +16,7 @@ import {
   startBackendConnectionMonitor,
   subscribeBackendConnection,
 } from "../lib/backendConnection";
+import { reloadAppInterface } from "../lib/desktopSystem";
 import {
   dismissCLIUpdateNotice,
   getCLIUpdateBadgeCount,
@@ -163,14 +164,23 @@ function BackendConnectionPill({
           : L("与本地服务失去连接", "Disconnected from local service")}
       </span>
       {backendConn.status === "disconnected" && (
-        <button
-          type="button"
-          className="update-pill__action"
-          disabled={backendConn.checking}
-          onClick={() => void retryBackendConnection()}
-        >
-          {L("重试连接", "Reconnect")}
-        </button>
+        <>
+          <button
+            type="button"
+            className="update-pill__action"
+            disabled={backendConn.checking}
+            onClick={() => void retryBackendConnection()}
+          >
+            {L("重试连接", "Reconnect")}
+          </button>
+          <button
+            type="button"
+            className="update-pill__action"
+            onClick={() => void reloadAppInterface()}
+          >
+            {L("刷新界面", "Reload UI")}
+          </button>
+        </>
       )}
     </div>
   );

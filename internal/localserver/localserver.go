@@ -556,6 +556,7 @@ func newStartInstance(
 	}
 	srv.SetPlannedRestartHandler(inst.handlePlannedRestart)
 	srv.SetDeferRestartHandler(inst.handleDeferRestart)
+	srv.SetColdRestartHandler(inst.handleColdRestart)
 	return inst
 }
 

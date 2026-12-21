@@ -1,0 +1,245 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/meow-club/clowder-ai-air/internal/relay"
+	"github.com/meow-club/clowder-ai-air/internal/store"
+)
+
+func newSystemControlTestServer(t *testing.T) (*Server, string) {
+	t.Helper()
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "clowder.db")
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	srv := New(st, nil, nil)
+	srv.SetFeedbackDataPath(dbPath)
+	srv.SetVersion("v2.0.39")
+	srv.SetBrowserEnv("http://127.0.0.1:4200", "")
+	srv.handoverMu.Lock()
+	srv.startedAt = time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	srv.handoverMu.Unlock()
+	return srv, dir
+}
+
+func newLocalReq(method, target, body string) *http.Request {
+	var r *http.Request
+	if body != "" {
+		r = httptest.NewRequest(method, target, strings.NewReader(body))
+	} else {
+		r = httptest.NewRequest(method, target, nil)
+	}
+	r.Host = "127.0.0.1:4200"
+	r.RemoteAddr = "127.0.0.1:54321"
+	return r
+}
+
+func TestSystemRuntimeAndRemoteRestrictions(t *testing.T) {
+	srv, dir := newSystemControlTestServer(t)
+	srv.SetColdRestartHandler(func(context.Context, string) error { return nil })
+
+	// Local request gets paths and local control flags.
+	req := newLocalReq(http.MethodGet, "/api/v1/system/runtime", "")
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/system/runtime code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var info SystemRuntimeInfo
+	if err := json.Unmarshal(rec.Body.Bytes(), &info); err != nil {
+		t.Fatalf("decode runtime: %v", err)
+	}
+	if info.Version != "v2.0.39" || info.DataDir != dir || info.LogPath != filepath.Join(dir, "server.log") {
+		t.Fatalf("unexpected local runtime info: %+v", info)
+	}
+	if !info.CanRestart || !info.CanOpenLocalPaths || info.ListenURL != "http://127.0.0.1:4200" {
+		t.Fatalf("expected local control flags enabled: %+v", info)
+	}
+
+	// Remote tunnel request hides local paths and disables local control actions.
+	remoteReq := newLocalReq(http.MethodGet, "/api/v1/system/runtime", "")
+	remoteReq = remoteReq.WithContext(relay.WithRemoteTunnel(remoteReq.Context()))
+	remoteRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(remoteRec, remoteReq)
+	var remoteInfo SystemRuntimeInfo
+	if err := json.Unmarshal(remoteRec.Body.Bytes(), &remoteInfo); err != nil {
+		t.Fatalf("decode remote runtime: %v", err)
+	}
+	if remoteInfo.DataDir != "" || remoteInfo.LogPath != "" || remoteInfo.CanRestart || remoteInfo.CanOpenLocalPaths {
+		t.Fatalf("remote runtime leaked local controls: %+v", remoteInfo)
+	}
+
+	// Remote POST restart and open are rejected with 403.
+	for _, tc := range []struct {
+		path string
+		body string
+	}{
+		{"/api/v1/system/restart", `{"mode":"auto"}`},
+		{"/api/v1/system/open", `{"target":"log"}`},
+	} {
+		r := newLocalReq(http.MethodPost, tc.path, tc.body)
+		r = r.WithContext(relay.WithRemoteTunnel(r.Context()))
+		w := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(w, r)
+		if w.Code != http.StatusForbidden {
+			t.Fatalf("POST %s over tunnel: expected 403, got %d (%s)", tc.path, w.Code, w.Body.String())
+		}
+	}
+}
+
+func TestSystemRestartHotHandoverAndColdPaths(t *testing.T) {
+	// 1. Hot handover path
+	srvHot, _ := newSystemControlTestServer(t)
+	handoverCh := make(chan HandoverRequest, 1)
+	srvHot.SetHandoverHandler(func(_ context.Context, req HandoverRequest) (HandoverResult, error) {
+		handoverCh <- req
+		return HandoverResult{Status: "ok"}, nil
+	})
+
+	req := newLocalReq(http.MethodPost, "/api/v1/system/restart", `{"mode":"auto","reason":"test hot"}`)
+	rec := httptest.NewRecorder()
+	srvHot.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("hot restart code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var res SystemRestartResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
+		t.Fatalf("decode hot restart: %v", err)
+	}
+	if res.Status != "restarting" || res.Strategy != "hot_handover" {
+		t.Fatalf("unexpected hot restart result: %+v", res)
+	}
+	select {
+	case ho := <-handoverCh:
+		if ho.Reason != "test hot" {
+			t.Fatalf("unexpected handover reason: %+v", ho)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for hot handover dispatch")
+	}
+
+	// 2. Cold restart path: when_idle + immediate planned restart
+	srvCold, _ := newSystemControlTestServer(t)
+	var mu sync.Mutex
+	var deferCalled bool
+	var plannedCalled bool
+	coldCh := make(chan string, 1)
+	srvCold.SetDeferRestartHandler(func(_ context.Context, req DeferRestartRequest) (DeferRestartResult, error) {
+		mu.Lock()
+		deferCalled = true
+		mu.Unlock()
+		return DeferRestartResult{Armed: true, Mode: "server", WorkingTopics: []string{"Topic A"}}, nil
+	})
+	srvCold.SetPlannedRestartHandler(func(_ context.Context, req PlannedRestartRequest) (PlannedRestartResult, error) {
+		mu.Lock()
+		plannedCalled = true
+		mu.Unlock()
+		return PlannedRestartResult{Status: "prepared", Reason: req.Reason}, nil
+	})
+	srvCold.SetColdRestartHandler(func(_ context.Context, reason string) error {
+		coldCh <- reason
+		return nil
+	})
+
+	reqIdle := newLocalReq(http.MethodPost, "/api/v1/system/restart", `{"mode":"when_idle"}`)
+	recIdle := httptest.NewRecorder()
+	srvCold.Handler().ServeHTTP(recIdle, reqIdle)
+	if recIdle.Code != http.StatusOK {
+		t.Fatalf("when_idle code=%d body=%s", recIdle.Code, recIdle.Body.String())
+	}
+	var idleRes SystemRestartResult
+	if err := json.Unmarshal(recIdle.Body.Bytes(), &idleRes); err != nil {
+		t.Fatalf("decode idle res: %v", err)
+	}
+	if idleRes.Status != "waiting_idle" || idleRes.Strategy != "deferred_idle" || !deferCalled || !srvCold.idleRestartPending.Load() {
+		t.Fatalf("unexpected idle restart result: %+v deferCalled=%v", idleRes, deferCalled)
+	}
+
+	reqNow := newLocalReq(http.MethodPost, "/api/v1/system/restart", `{"mode":"now","reason":"cold now"}`)
+	recNow := httptest.NewRecorder()
+	srvCold.Handler().ServeHTTP(recNow, reqNow)
+	if recNow.Code != http.StatusAccepted {
+		t.Fatalf("cold now code=%d body=%s", recNow.Code, recNow.Body.String())
+	}
+	select {
+	case reason := <-coldCh:
+		if reason != "cold now" || !plannedCalled {
+			t.Fatalf("unexpected cold restart dispatch: reason=%q planned=%v", reason, plannedCalled)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for cold restart dispatch")
+	}
+
+	// 3. Invalid mode returns 400.
+	reqBad := newLocalReq(http.MethodPost, "/api/v1/system/restart", `{"mode":"invalid"}`)
+	recBad := httptest.NewRecorder()
+	srvCold.Handler().ServeHTTP(recBad, reqBad)
+	if recBad.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid mode, got %d", recBad.Code)
+	}
+}
+
+func TestSystemOpenLogAndDataDir(t *testing.T) {
+	srv, dir := newSystemControlTestServer(t)
+	var opened []string
+	srv.openFileFn = func(p string) error {
+		opened = append(opened, p)
+		return nil
+	}
+
+	// Log missing -> falls back to dataDir.
+	r1 := newLocalReq(http.MethodPost, "/api/v1/system/open", `{"target":"log"}`)
+	w1 := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w1, r1)
+	if w1.Code != http.StatusOK {
+		t.Fatalf("open missing log code=%d body=%s", w1.Code, w1.Body.String())
+	}
+	var res1 SystemOpenResult
+	_ = json.Unmarshal(w1.Body.Bytes(), &res1)
+	if !res1.Fallback || res1.Path != dir || len(opened) != 1 || opened[0] != dir {
+		t.Fatalf("expected fallback to dataDir, got res=%+v opened=%v", res1, opened)
+	}
+
+	// Log exists -> opens server.log directly.
+	logPath := filepath.Join(dir, "server.log")
+	if err := os.WriteFile(logPath, []byte("hello\n"), 0o644); err != nil {
+		t.Fatalf("write log: %v", err)
+	}
+	r2 := newLocalReq(http.MethodPost, "/api/v1/system/open", `{"target":"log"}`)
+	w2 := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w2, r2)
+	var res2 SystemOpenResult
+	_ = json.Unmarshal(w2.Body.Bytes(), &res2)
+	if res2.Fallback || res2.Path != logPath || len(opened) != 2 || opened[1] != logPath {
+		t.Fatalf("expected direct log open, got res=%+v opened=%v", res2, opened)
+	}
+
+	// Data dir -> opens dir.
+	r3 := newLocalReq(http.MethodPost, "/api/v1/system/open", `{"target":"data_dir"}`)
+	w3 := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w3, r3)
+	if w3.Code != http.StatusOK || len(opened) != 3 || opened[2] != dir {
+		t.Fatalf("expected data_dir open, code=%d opened=%v", w3.Code, opened)
+	}
+
+	// Invalid target -> 400.
+	r4 := newLocalReq(http.MethodPost, "/api/v1/system/open", `{"target":"etc_passwd"}`)
+	w4 := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w4, r4)
+	if w4.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid target, got %d", w4.Code)
+	}
+}

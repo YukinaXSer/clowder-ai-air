@@ -107,10 +107,14 @@ type Server struct {
 	bgWG             sync.WaitGroup
 	sseStopOnce      sync.Once
 	sseStopCh        chan struct{}
-	handoverMu       sync.RWMutex
-	handoverFn       func(ctx context.Context, req HandoverRequest) (HandoverResult, error)
-	plannedRestartFn func(ctx context.Context, req PlannedRestartRequest) (PlannedRestartResult, error)
-	deferRestartFn   func(ctx context.Context, req DeferRestartRequest) (DeferRestartResult, error)
+	handoverMu         sync.RWMutex
+	handoverFn         func(ctx context.Context, req HandoverRequest) (HandoverResult, error)
+	plannedRestartFn   func(ctx context.Context, req PlannedRestartRequest) (PlannedRestartResult, error)
+	deferRestartFn     func(ctx context.Context, req DeferRestartRequest) (DeferRestartResult, error)
+	coldRestartFn      func(ctx context.Context, reason string) error
+	restartInFlight    atomic.Bool
+	idleRestartPending atomic.Bool
+	startedAt          time.Time
 
 	updateMu  sync.Mutex
 	updateMgr *serverUpdateManager
@@ -258,6 +262,9 @@ func (s *Server) SetVersion(v string) {
 // accounts vault, remote E2EE relay, and cat-friends manager) anchored at absData so
 // localserver does not duplicate server-side subsystem composition.
 func (s *Server) AttachDefaultServices(ctx context.Context, absData, ver string, startedAt time.Time) {
+	s.handoverMu.Lock()
+	s.startedAt = startedAt
+	s.handoverMu.Unlock()
 	s.SetFeedbackDataPath(absData)
 	libMgr := library.NewManager(library.DefaultDirForDB(absData))
 	s.SetLibraryManager(libMgr)
@@ -298,6 +305,14 @@ func (s *Server) SetPlannedRestartHandler(fn func(ctx context.Context, req Plann
 func (s *Server) SetDeferRestartHandler(fn func(ctx context.Context, req DeferRestartRequest) (DeferRestartResult, error)) {
 	s.handoverMu.Lock()
 	s.deferRestartFn = fn
+	s.handoverMu.Unlock()
+}
+
+// SetColdRestartHandler registers the callback invoked by POST /api/v1/system/restart
+// on platforms or modes without live TCP socket handover.
+func (s *Server) SetColdRestartHandler(fn func(ctx context.Context, reason string) error) {
+	s.handoverMu.Lock()
+	s.coldRestartFn = fn
 	s.handoverMu.Unlock()
 }
 
