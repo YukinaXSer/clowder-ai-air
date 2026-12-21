@@ -128,7 +128,7 @@ func TestAutoExtractionDreamRollbackAndFence(t *testing.T) {
 	var lastAgent, lastUser, lastSystem, proposal string
 	var events chan<- Event
 	var nowMs atomic.Int64
-	nowMs.Store(time.Now().UnixMilli())
+	nowMs.Store(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC).UnixMilli())
 	comp := func(_ context.Context, agentID, system, user string) (string, error) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -333,7 +333,7 @@ func searchIDs(t *testing.T, svc *Service, actor Actor, q Query) []string {
 func TestSearchCJKMultiTermRecallAndRanking(t *testing.T) {
 	ctx := context.Background()
 	var nowMs atomic.Int64
-	nowMs.Store(time.Now().UnixMilli())
+	nowMs.Store(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC).UnixMilli())
 	svc := openSvc(t, t.TempDir(), WithNow(func() time.Time { return time.UnixMilli(nowMs.Add(1)) }))
 	actor := Actor{Agent: "agent-a", Project: filepath.Join(t.TempDir(), "pa")}
 	both := save(t, svc, actor, Input{Text: "用户偏好用 Go 写后端，在数据库迁移时严禁随意新建多余的 SQLite 表。", Scope: ScopeProject})
@@ -374,6 +374,31 @@ func TestSearchCJKMultiTermRecallAndRanking(t *testing.T) {
 	var hits []Memory
 	_ = json.Unmarshal([]byte(text), &hits)
 	must(t, !isErr && len(hits) == 1 && hits[0].ID == both.ID, "mcp search %v %s", isErr, text)
+}
+
+func TestSearchAndListItemsIgnorePayloadMetadata(t *testing.T) {
+	ctx := context.Background()
+	const collidingUpdatedMs int64 = 1797895288081
+	svc := openSvc(t, t.TempDir(), WithNow(func() time.Time { return time.UnixMilli(collidingUpdatedMs) }))
+	actor := Actor{Agent: "agent-a", Project: filepath.Join(t.TempDir(), "proj-8081-path")}
+
+	unrelated := save(t, svc, actor, Input{Text: "数据库使用 SQLite", Scope: ScopeProject})
+	keyed := save(t, svc, actor, Input{Text: "部署端口: 8082", Kind: KindRule, Scope: ScopeProject, Key: "deploy.port"})
+	must(t, unrelated.Updated == collidingUpdatedMs && keyed.Updated == collidingUpdatedMs, "expected fixed colliding timestamp")
+
+	for _, noise := range []string{"8081", "1797895288081", "updated", "version", "projectId", "proj-8081-path", unrelated.ID[:8]} {
+		items, err := svc.ListItems(ctx, noise, ScopeProject)
+		must(t, err == nil && len(items) == 0, "ListItems(%q) leaked payload metadata: %v %+v", noise, err, items)
+		hits, err := svc.Search(ctx, actor, Query{Query: noise, Scope: ScopeProject, Limit: 10})
+		must(t, err == nil && len(hits) == 0, "Search(%q) leaked payload metadata: %v %+v", noise, err, hits)
+	}
+
+	for _, want := range []string{"deploy.port", "DEPLOY.PORT", "8082"} {
+		items, err := svc.ListItems(ctx, want, ScopeProject)
+		must(t, err == nil && len(items) == 1 && items[0].ID == keyed.ID, "ListItems(%q) = %v %+v", want, err, items)
+		hits, err := svc.Search(ctx, actor, Query{Query: want, Scope: ScopeProject, Limit: 10})
+		must(t, err == nil && len(hits) == 1 && hits[0].ID == keyed.ID, "Search(%q) = %v %+v", want, err, hits)
+	}
 }
 
 func TestMCPToolDescriptionGuidesChineseSpacing(t *testing.T) {

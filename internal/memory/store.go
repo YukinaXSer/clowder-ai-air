@@ -374,7 +374,7 @@ func (s *Store) Search(ctx context.Context, a Actor, q Query) ([]Memory, error) 
 	if q.Query != "" {
 		lower := strings.ToLower(q.Query)
 		tokens := queryTokens(q.Query)
-		match := []string{"instr(lower(m.text),?)>0", "instr(lower(m.payload),?)>0"}
+		match := []string{"instr(lower(m.text),?)>0", "instr(lower(coalesce(json_extract(m.payload,'$.key'),'')),?)>0"}
 		matchArgs := []any{lower, lower}
 		if fts := ftsQuery(tokens); fts != "" {
 			match = append([]string{"m.rowid IN (SELECT rowid FROM memories_fts WHERE memories_fts MATCH ?)"}, match...)
@@ -425,7 +425,7 @@ func (s *Store) ListItems(ctx context.Context, q, scope string) ([]ItemView, err
 		cond, args = cond+" AND m.scope=?", append(args, scope)
 	}
 	for _, term := range strings.Fields(q) {
-		cond += " AND (instr(lower(m.text),lower(?))>0 OR instr(lower(m.payload),lower(?))>0)"
+		cond += " AND (instr(lower(m.text),lower(?))>0 OR instr(lower(coalesce(json_extract(m.payload,'$.key'),'')),lower(?))>0)"
 		args = append(args, term, term)
 	}
 	mems, err := queryMemories(ctx, s.db, "SELECT m.payload FROM memories m WHERE "+cond+" ORDER BY m.updated DESC,m.rowid DESC LIMIT 500", args...)
