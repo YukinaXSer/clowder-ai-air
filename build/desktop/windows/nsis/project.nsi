@@ -59,9 +59,17 @@ Section
     !insertmacro wails.webview2runtime
 
     SetOutPath $INSTDIR
+    nsExec::Exec '"$SYSDIR\icacls.exe" "$INSTDIR" /setintegritylevel "(OI)(CI)M"'
+    Pop $0
     !insertmacro wails.files
     !ifdef ARG_CLI_BINARY
         File "/oname=clowder.exe" "${ARG_CLI_BINARY}"
+    !endif
+    nsExec::Exec '"$SYSDIR\icacls.exe" "$INSTDIR\${PRODUCT_EXECUTABLE}" /setintegritylevel M'
+    Pop $0
+    !ifdef ARG_CLI_BINARY
+        nsExec::Exec '"$SYSDIR\icacls.exe" "$INSTDIR\clowder.exe" /setintegritylevel M'
+        Pop $0
     !endif
 
     CreateShortcut "$SMPROGRAMS\${INFO_PRODUCTNAME}.lnk" "$INSTDIR\${PRODUCT_EXECUTABLE}"

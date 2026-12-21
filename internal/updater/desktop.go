@@ -748,7 +748,18 @@ func replaceFilesAtomic(items []fileReplace) error {
 	return nil
 }
 
+func replaceTargets(items []fileReplace) []string {
+	targets := make([]string, 0, len(items))
+	for _, it := range items {
+		targets = append(targets, it.target)
+	}
+	return targets
+}
+
 func replaceFilesWindows(items []fileReplace) error {
+	if err := EnsureWindowsInstallIntegrity(replaceTargets(items)...); err != nil {
+		return err
+	}
 	staged := make([]string, len(items))
 	retired := make([]string, len(items))
 	cleanupStaged := func() {
@@ -803,6 +814,9 @@ func replaceFilesWindows(items []fileReplace) error {
 		if err := procutil.RenameWithRetry(staged[i], it.target); err != nil {
 			return fail(it.target, err, i)
 		}
+	}
+	if err := EnsureWindowsInstallIntegrity(replaceTargets(items)...); err != nil {
+		return err
 	}
 	for i, it := range items {
 		if retired[i] != "" {
@@ -1005,6 +1019,7 @@ func ScheduleDesktopRelaunch(install *DesktopInstall, delay time.Duration) error
 		_ = cmd.Process.Release()
 		return nil
 	case DesktopKindWinDir:
+		_ = EnsureWindowsInstallIntegrity(install.Path, install.CLIBinPath)
 		backupPath := LatestRetiredWindowsBinary(install.Path)
 		script := windowsRelaunchScriptWithBackup(os.Getpid(), sec, install.Path, backupPath)
 		cmd := exec.Command(resolveWindowsPowerShell(), "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script)
@@ -1112,6 +1127,7 @@ func launchDesktopAppOS(install *DesktopInstall) error {
 		}
 		return nil
 	case DesktopKindWinDir:
+		_ = EnsureWindowsInstallIntegrity(install.Path, install.CLIBinPath)
 		return exec.Command(install.Path).Start()
 	default:
 		return exec.Command(install.Path).Start()
