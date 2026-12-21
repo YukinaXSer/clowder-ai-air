@@ -1,7 +1,6 @@
-import { ChevronDown, ChevronRight, Folder, MessageSquare, Settings, Upload } from "lucide-react";
+import { ChevronDown, ChevronRight, Folder, MessageSquare, Upload } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import {
-  api,
   isAgentReady,
   type Agent,
   type DetectedHarness,
@@ -22,11 +21,12 @@ import {
 import { getStyleCopy, useUIStyle } from "../lib/uiStyle";
 import { pickRecentWorks } from "../lib/works";
 import { Composer, extractDroppedFiles, type ComposerHandle } from "./Composer";
+import { DraftNoAgentsBanner } from "./DraftNoAgentsBanner";
 import { FolderPickerPopover, shortenHomePath } from "./FolderPickerPopover";
+import type { HarnessLoginRequest } from "./HarnessLoginModal";
 import { LeadRoster } from "./LeadRoster";
 import { LegacyMigration } from "./LegacyMigration";
 import { WorkCard } from "./WorkCard";
-import { RefreshSpinner } from "./WorkingIndicator";
 import "./NewTopicDraft.css";
 
 interface NewTopicDraftProps {
@@ -34,6 +34,8 @@ interface NewTopicDraftProps {
   projects: Project[];
   agents: Agent[];
   harnesses?: DetectedHarness[];
+  harnessesError?: string;
+  onRefreshHarnesses?: (force?: boolean) => Promise<DetectedHarness[] | null>;
   topics?: Topic[];
   topicTitles?: ReadonlyMap<string, string>;
   onEnsureTopicTitles?: (topicIds: readonly string[]) => void;
@@ -44,6 +46,8 @@ interface NewTopicDraftProps {
   onDeleteProject?: (project: Project) => Promise<void>;
   onAgentsChanged?: () => Promise<void>;
   onOpenMemberSettings?: () => void;
+  onOpenSettingsTab?: (tab: "cli" | "accounts" | "members", focusAdapter?: string) => void;
+  onRequestHarnessLogin?: (req: HarnessLoginRequest) => void;
   onOpenWork: (workId: string, version?: number | null) => void;
   onOpenWorks?: () => void;
   onCreateAndSend: (opts: {
@@ -55,93 +59,6 @@ interface NewTopicDraftProps {
     firstMessage: string;
     attachmentIds: string[];
   }) => Promise<void>;
-}
-
-function DraftNoAgentsBanner({
-  hasAnyAgentsOrUnauth,
-  onAgentsChanged,
-  onOpenMemberSettings,
-}: {
-  hasAnyAgentsOrUnauth: boolean;
-  onAgentsChanged?: () => Promise<void>;
-  onOpenMemberSettings?: () => void;
-}) {
-  const { L } = useI18n();
-  const [scanningCLIs, setScanningCLIs] = useState(false);
-  const [cliScanNote, setCliScanNote] = useState("");
-
-  const handleRescanCLIs = async () => {
-    if (scanningCLIs) return;
-    setScanningCLIs(true);
-    setCliScanNote("");
-    try {
-      const res = await api.syncDetectedAgents();
-      if (onAgentsChanged) await onAgentsChanged();
-      if (res.created.length === 0 && res.agents.filter((a) => isAgentReady(a)).length === 0) {
-        const skipped = res.skippedUnauthenticated ?? [];
-        if (skipped.length > 0) {
-          setCliScanNote(
-            L(
-              `检测到 ${skipped.length} 个本机 CLI 但尚未登录或缺少有效 API Key，请在「设置 → 账号」配置后再试`,
-              `Found ${skipped.length} local ${skipped.length === 1 ? "CLI" : "CLIs"}, but none are signed in or have a valid API key. Configure them in Settings → Accounts and retry.`,
-            ),
-          );
-        } else {
-          setCliScanNote(
-            L(
-              "暂未检测到本机 CLI，安装并登录 Claude Code / Codex / DeepSeek (dsh) 等后再试",
-              "No local CLIs detected yet. Install and sign in to Claude Code, Codex, DeepSeek (dsh), etc., then scan again.",
-            ),
-          );
-        }
-      }
-    } catch (e) {
-      setCliScanNote(e instanceof Error ? e.message : String(e));
-    } finally {
-      setScanningCLIs(false);
-    }
-  };
-
-  return (
-    <div className="draft-no-agents-bar" role="status">
-      <div className="draft-no-agents-copy">
-        <div className="draft-no-agents-title">
-          {hasAnyAgentsOrUnauth
-            ? L("尚无已就绪的 AI 成员", "No ready AI members")
-            : L("尚未检测到本机 AI CLI", "No local AI CLIs detected")}
-        </div>
-        <div className="draft-no-agents-sub">
-          {cliScanNote ||
-            (hasAnyAgentsOrUnauth
-              ? L(
-                  "已检测到本机 CLI，但尚未登录或未配置有效 API Key / 订阅；完成配置后即可自动上场",
-                  "Local CLIs were found, but they aren't signed in or configured with a valid API key yet.",
-                )
-              : L(
-                  "安装并登录 Claude Code、Codex、DeepSeek (dsh) 等任意 CLI 后，点右侧即可自动预置团队成员",
-                  "Install and sign in to Claude Code, Codex, DeepSeek (dsh), or another supported CLI, then scan to set up your team.",
-                ))}
-        </div>
-      </div>
-      <div className="draft-no-agents-actions">
-        <button
-          type="button"
-          className="btn primary"
-          disabled={scanningCLIs}
-          onClick={() => void handleRescanCLIs()}
-        >
-          <RefreshSpinner active={scanningCLIs} size={13} />
-          <span>{scanningCLIs ? L("扫描中...", "Scanning…") : L("扫描本机 CLI", "Scan local CLIs")}</span>
-        </button>
-        {onOpenMemberSettings && (
-          <button type="button" className="btn" onClick={onOpenMemberSettings}>
-            <Settings size={13} />
-            <span>{L("成员设置", "Members")}</span>
-          </button>
-        )}
-      </div>
-    </div>
-  );
 }
 
 function DraftRecentWorksSection({
@@ -491,26 +408,34 @@ function DraftDropOverlay() {
 function DraftStageContent({
   heading,
   agents,
+  harnesses,
+  harnessesError,
+  onRefreshHarnesses,
   readyAgentsCount,
-  hasAnyAgentsOrUnauth,
   works,
   recentWorks,
   agentMap,
   onMigrationStarted,
   onOpenMemberSettings,
+  onOpenSettingsTab,
+  onRequestHarnessLogin,
   onAgentsChanged,
   onOpenWork,
   onOpenWorks,
 }: {
   heading: string;
   agents: Agent[];
+  harnesses: DetectedHarness[];
+  harnessesError?: string;
+  onRefreshHarnesses?: (force?: boolean) => Promise<DetectedHarness[] | null>;
   readyAgentsCount: number;
-  hasAnyAgentsOrUnauth: boolean;
   works: Work[];
   recentWorks: Work[];
   agentMap: Map<string, Agent>;
   onMigrationStarted: (topic: Topic) => void;
   onOpenMemberSettings?: () => void;
+  onOpenSettingsTab?: (tab: "cli" | "accounts" | "members", focusAdapter?: string) => void;
+  onRequestHarnessLogin?: (req: HarnessLoginRequest) => void;
   onAgentsChanged?: () => Promise<void>;
   onOpenWork: (workId: string, version?: number | null) => void;
   onOpenWorks?: () => void;
@@ -528,9 +453,14 @@ function DraftStageContent({
         />
         {readyAgentsCount === 0 && (
           <DraftNoAgentsBanner
-            hasAnyAgentsOrUnauth={hasAnyAgentsOrUnauth}
+            agents={agents}
+            harnesses={harnesses}
+            harnessesError={harnessesError}
+            onRefreshHarnesses={onRefreshHarnesses}
             onAgentsChanged={onAgentsChanged}
             onOpenMemberSettings={onOpenMemberSettings}
+            onOpenSettingsTab={onOpenSettingsTab}
+            onRequestHarnessLogin={onRequestHarnessLogin}
           />
         )}
         <DraftRecentWorksSection
@@ -575,10 +505,6 @@ export function NewTopicDraft(props: NewTopicDraftProps) {
   );
   const recentProjectIds = useMemo(() => resolveRecentProjectIds(projects, topics, 3), [projects, topics]);
   const readyAgents = useMemo(() => agents.filter((a) => isAgentReady(a)), [agents]);
-  const unauthInstalledCount = useMemo(
-    () => harnesses.filter((h) => h.installed && h.authStatus === "logged_out").length,
-    [harnesses],
-  );
   const agentMap = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
   const recentWorks = useMemo(() => pickRecentWorks(works, 3), [works]);
 
@@ -599,13 +525,17 @@ export function NewTopicDraft(props: NewTopicDraftProps) {
       <DraftStageContent
         heading={styleCopy.draftHeading}
         agents={agents}
+        harnesses={harnesses}
+        harnessesError={props.harnessesError}
+        onRefreshHarnesses={props.onRefreshHarnesses}
         readyAgentsCount={readyAgents.length}
-        hasAnyAgentsOrUnauth={unauthInstalledCount > 0 || agents.length > 0}
         works={works}
         recentWorks={recentWorks}
         agentMap={agentMap}
         onMigrationStarted={props.onMigrationStarted}
         onOpenMemberSettings={props.onOpenMemberSettings}
+        onOpenSettingsTab={props.onOpenSettingsTab}
+        onRequestHarnessLogin={props.onRequestHarnessLogin}
         onAgentsChanged={props.onAgentsChanged}
         onOpenWork={props.onOpenWork}
         onOpenWorks={props.onOpenWorks}

@@ -407,6 +407,8 @@ function AppNewTopicDraftSlot({
       projects={workspace.projects}
       agents={workspace.agents}
       harnesses={extras.harnesses}
+      harnessesError={extras.harnessesError}
+      onRefreshHarnesses={extras.refreshHarnesses}
       topics={workspace.topics}
       works={workspace.works}
       focusTick={nav.newTopicFocusTick}
@@ -419,6 +421,8 @@ function AppNewTopicDraftSlot({
         modals.setSettingsInitialTab("members");
         modals.setSettingsOpen(true);
       }}
+      onOpenSettingsTab={(tab, focusAdapter) => modals.openSettingsTab(tab, focusAdapter)}
+      onRequestHarnessLogin={(req) => modals.setLoginRequest(req)}
       onOpenWork={(workId, version) => nav.openWorkLibrary(workId, version)}
       onOpenWorks={() => nav.openWorkLibrary(null, null)}
       onCreateAndSend={async ({
