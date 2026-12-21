@@ -2,7 +2,7 @@ import { ChevronDown, ChevronRight, Tag } from "lucide-react";
 import { useMemo } from "react";
 import type { Agent, UsageModelGroup, UsageSummaryResponse } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
-import { AVATAR_SIZE, AgentAvatar } from "../AgentAvatar";
+import { AVATAR_SIZE, AgentAvatar } from "../../ui/AgentAvatar";
 import { fmtMoney, fmtNum, type SortKey } from "./usageFormat";
 
 export interface OverviewBreakdownProps {

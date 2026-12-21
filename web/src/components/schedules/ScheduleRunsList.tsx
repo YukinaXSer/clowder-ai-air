@@ -1,7 +1,7 @@
 import { ArrowUpRight } from "lucide-react";
 import type { ScheduleRunSummary } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
-import { WorkingIndicator } from "../WorkingIndicator";
+import { WorkingIndicator } from "../../ui/WorkingIndicator";
 import { formatDateTime } from "./scheduleUtils";
 
 export interface ScheduleRunsListProps {

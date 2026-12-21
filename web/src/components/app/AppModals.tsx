@@ -1,5 +1,5 @@
 import type React from "react";
-import { HarnessLoginModal } from "../HarnessLoginModal";
+import { HarnessLoginModal } from "../../ui/HarnessLoginModal";
 import { InboxDrawer } from "../InboxDrawer";
 import { SearchModal } from "../SearchModal";
 import { SettingsModal } from "../SettingsModal";

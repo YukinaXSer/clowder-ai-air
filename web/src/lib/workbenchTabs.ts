@@ -1,6 +1,8 @@
-import type { Work, WorkCardRef, WorkKind } from "./api.ts";
+import type { Project, Work, WorkCardRef, WorkKind } from "./api.ts";
+import { basenameOfPath, canonicalizeFileRef, parseLocalFileRef } from "./fileRef.ts";
 import { tr } from "./i18n.ts";
 import { SCENE_WIDTH_SPEC, clampPaneWidth, type StorageLike } from "./paneWidth.ts";
+import { snapshotTitle } from "./topicImages.ts";
 
 export const WORKBENCH_STORAGE_KEY = "clowder-workbench-v1";
 export const WORKBENCH_STORAGE_VERSION = 1;
@@ -63,6 +65,36 @@ export type WorkbenchTab =
     };
 
 export type DocumentTab = Exclude<WorkbenchTab, PreviewTab | BrowserTab | TerminalTab>;
+
+export type CenterTab = WorkbenchTab;
+
+export function makeFileCenterTab(fileRef: string, projects: Project[]): DocumentTab {
+  const parsed = parseLocalFileRef(fileRef);
+  const canonical = canonicalizeFileRef(fileRef, projects);
+  const title = snapshotTitle(parsed.basename || fileRef);
+  return {
+    id: `file:${canonical}`,
+    kind: "file",
+    title,
+    fileRef,
+    canonicalPath: canonical,
+  };
+}
+
+export function makeDiffCenterTab(params: {
+  repoPath: string;
+  repoName: string;
+  relPath: string;
+  status: string;
+}): DocumentTab {
+  const title = basenameOfPath(params.relPath) || params.relPath;
+  return {
+    id: `diff:${params.repoPath.replace(/[\\/]+$/, "")}::${params.relPath}`,
+    kind: "diff",
+    title,
+    ...params,
+  };
+}
 
 export function makeWorkCenterTab(
   work: Pick<Work, "id" | "title" | "slug" | "kind" | "latestVersion"> | string,

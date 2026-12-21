@@ -27,7 +27,7 @@ function walkTsx(dir: string): string[] {
 
 test("AgentAvatar uses unified AVATAR_SIZE tiers and keeps non-timeline avatars compact", () => {
   const agentAvatarSrc = fs.readFileSync(
-    path.join(SRC_DIR, "components/AgentAvatar.tsx"),
+    path.join(SRC_DIR, "ui/AgentAvatar.tsx"),
     "utf8",
   );
   assert.match(agentAvatarSrc, /compact:\s*18\b/);
@@ -42,7 +42,7 @@ test("AgentAvatar uses unified AVATAR_SIZE tiers and keeps non-timeline avatars 
   const violations: string[] = [];
   for (const file of walkTsx(SRC_DIR)) {
     const rel = path.relative(SRC_DIR, file).split(path.sep).join("/");
-    if (rel === "components/AgentAvatar.tsx") continue;
+    if (rel === "ui/AgentAvatar.tsx") continue;
     const content = fs.readFileSync(file, "utf8");
     for (const m of content.matchAll(/<AgentAvatar\b([\s\S]*?)\/>/g)) {
       const props = m[1];

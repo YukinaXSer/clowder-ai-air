@@ -9,8 +9,8 @@ import {
   AgentAvatar,
   HarnessGlyph,
   resolveFormattedAgentRuntime,
-} from "../AgentAvatar";
-import { RefreshSpinner } from "../WorkingIndicator";
+} from "../../ui/AgentAvatar";
+import { RefreshSpinner } from "../../ui/WorkingIndicator";
 import type { MemberPopover } from "./useMembersDraft";
 
 export interface MemberListSidebarProps {

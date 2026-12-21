@@ -15,7 +15,7 @@ import {
   type WebSearchStatus,
 } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
-import { resolveWebSearchSources } from "../WebSearchConfigModal";
+import { resolveWebSearchSources } from "./WebSearchConfigModal";
 import type { BrowserUninstallState } from "./BrowserMcpModals";
 import { BuiltinBrowserRow } from "./BuiltinBrowserRow";
 import type { LibraryNotice, RunLibraryMutation } from "./helpers";

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { usageRequestsCsvUrl, type Agent, type UsageModelGroup } from "../lib/api";
 import { useI18n } from "../lib/i18n";
 import { focusQuotaCard, toggleQuotaDisplay, useQuotaDisplay } from "../lib/quotaDisplay";
-import { RefreshSpinner } from "./WorkingIndicator";
+import { RefreshSpinner } from "../ui/WorkingIndicator";
 import { ModelPriceModal } from "./usage/ModelPriceModal";
 import { OverviewTab } from "./usage/OverviewTab";
 import { RequestsTab } from "./usage/RequestsTab";

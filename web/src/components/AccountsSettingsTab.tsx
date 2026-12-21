@@ -3,9 +3,9 @@ import { useCallback, useMemo, useState } from "react";
 import type { APIProviderView, AccountView, Agent, ProviderFocus } from "../lib/api";
 import { useI18n } from "../lib/i18n";
 import { toggleQuotaDisplay, useQuotaDisplay } from "../lib/quotaDisplay";
-import { APIProviderWorkspace } from "./APIProviderWorkspace";
-import { SettingsHeader } from "./SettingsHeader";
-import { RefreshSpinner } from "./WorkingIndicator";
+import { APIProviderWorkspace } from "./accounts/APIProviderWorkspace";
+import { SettingsHeader } from "../ui/SettingsHeader";
+import { RefreshSpinner } from "../ui/WorkingIndicator";
 import { AccountsRail } from "./accounts/AccountsRail";
 import { AddAccountModal } from "./accounts/AddAccountModal";
 import { PlatformAccountsWorkspace } from "./accounts/PlatformAccountsWorkspace";
@@ -17,7 +17,7 @@ import {
 } from "./accounts/accountUtils";
 import { useAccountsSnapshot } from "./accounts/useAccountsSnapshot";
 import "./AccountsSettingsTab.css";
-import "./HarnessLoginModal.css";
+import "../ui/HarnessLoginModal.css";
 
 interface AccountsSettingsTabProps {
   agents: Agent[];

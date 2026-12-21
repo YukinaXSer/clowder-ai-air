@@ -2,9 +2,9 @@ import { KeyRound, Plus, Settings, Terminal } from "lucide-react";
 import type { DetectedHarness } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
 import { canLaunchHarnessLogin } from "../../lib/onboardingState";
-import { HarnessGlyph, getHarnessInfo } from "../AgentAvatar";
-import type { HarnessLoginRequest } from "../HarnessLoginModal";
-import { RefreshSpinner } from "../WorkingIndicator";
+import { HarnessGlyph, getHarnessInfo } from "../../ui/AgentAvatar";
+import type { HarnessLoginRequest } from "../../ui/HarnessLoginModal";
+import { RefreshSpinner } from "../../ui/WorkingIndicator";
 
 export interface MemberEmptyStateProps {
   unaddedInstalledHarnesses: DetectedHarness[];

@@ -1,7 +1,7 @@
 import { Play, Terminal, X } from "lucide-react";
 import type { ScheduleCheckResult } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
-import { NumberField } from "../NumberField";
+import { NumberField } from "../../ui/NumberField";
 import { tildePath, type DraftState } from "./scheduleUtils";
 
 export interface ScheduleCheckCardProps {

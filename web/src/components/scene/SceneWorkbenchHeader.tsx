@@ -16,9 +16,9 @@ import { useCallback, useEffect, useRef, type KeyboardEvent, type RefObject } fr
 import type { Project, Topic } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
 import { isTabPinned, type WorkbenchTab } from "../../lib/workbenchTabs";
-import { useFileActions } from "../FileContextMenu";
-import { FileTypeIcon } from "../FileTypeIcon";
-import { FolderPickerPopover } from "../FolderPickerPopover";
+import { useFileActions } from "../../ui/FileContextMenu";
+import { FileTypeIcon } from "../../ui/FileTypeIcon";
+import { FolderPickerPopover } from "../../ui/FolderPickerPopover";
 import type { PanelTab } from "./sceneUtils";
 
 interface SceneWorkbenchHeaderProps {

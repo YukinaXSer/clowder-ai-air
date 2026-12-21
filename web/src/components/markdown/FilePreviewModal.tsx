@@ -4,8 +4,8 @@ import { api } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
 import { buildSafeDownloadHref } from "../../lib/mobileSheet";
 import { isToolSnapshot, type LightboxImageItem } from "../../lib/topicImages";
-import { useFileActions } from "../FileContextMenu";
-import { RelayImage, useRelayMediaUrl } from "../RelayImage";
+import { useFileActions } from "../../ui/FileContextMenu";
+import { RelayImage, useRelayMediaUrl } from "../../ui/RelayImage";
 import {
   ImageLightboxStage,
   ImageLightboxTopBar,

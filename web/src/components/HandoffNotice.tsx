@@ -5,7 +5,7 @@ import { hasHandoffGoal, resolveVisibleThenNotify } from "../lib/handoffDisplay"
 import { useI18n } from "../lib/i18n";
 import { writeTextToClipboard } from "../lib/messageCopy";
 import { formatEffortShort, resolveEffortTier } from "../lib/topicEffort";
-import { AgentAvatar, AVATAR_SIZE } from "./AgentAvatar";
+import { AgentAvatar, AVATAR_SIZE } from "../ui/AgentAvatar";
 import { MarkdownContent, type MarkdownContentProps } from "./markdown/MarkdownContent";
 import "./HandoffNotice.css";
 

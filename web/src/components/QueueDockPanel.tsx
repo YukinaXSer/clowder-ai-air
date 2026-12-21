@@ -21,7 +21,7 @@ import {
 } from "../lib/api";
 import { queuePreview } from "../lib/handoffDisplay";
 import { tr, useI18n } from "../lib/i18n";
-import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
+import { AVATAR_SIZE, AgentAvatar } from "../ui/AgentAvatar";
 import "./QueueDockPanel.css";
 
 interface QueueDockPanelProps {

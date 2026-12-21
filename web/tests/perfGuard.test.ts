@@ -9,7 +9,7 @@ const srcRoot = new URL("../src/", import.meta.url);
 // Each entry must be bounded in lifetime or shared as a single idle-stopping clock.
 const SUB_SECOND_INTERVAL_ALLOWLIST = new Set([
   "lib/workingTicker.ts", // single shared 150ms ticker that stops immediately when idle
-  "components/HarnessLoginModal.tsx", // 650ms interactive login modal poll, cleared on close
+  "ui/HarnessLoginModal.tsx", // 650ms interactive login modal poll, cleared on close
   "components/accounts/AddAccountModal.tsx", // 650ms interactive login modal poll, cleared on close
 ]);
 
@@ -19,7 +19,7 @@ const IFRAME_COMPONENT_ALLOWLIST = new Set([
   "components/WorkCard.tsx", // lazy-unmounted via observeHtmlThumbVisibility
   "components/WorkPreviewSurface.tsx", // single active work detail preview
   "components/CenterTabViewer.tsx", // single active center viewer tab
-  "components/PluginViewFrame.tsx", // single active plugin view
+  "ui/PluginViewFrame.tsx", // single active plugin view
   "components/markdown/HtmlVisualFrame.tsx", // explicit inline HTML visual card
 ]);
 

@@ -55,10 +55,10 @@ import {
   parseTopicDeepLink,
 } from "../../lib/topicLink";
 import { parseWorkTokenRef } from "../../lib/works";
-import { AVATAR_SIZE, AgentAvatar } from "../AgentAvatar";
-import type { FileActionsContextValue } from "../FileContextMenu";
-import type { OpenWork } from "../MessageWorkCard";
-import { RelayImage } from "../RelayImage";
+import { AVATAR_SIZE, AgentAvatar } from "../../ui/AgentAvatar";
+import type { FileActionsContextValue } from "../../ui/FileContextMenu";
+import type { OpenWork } from "../../ui/MessageWorkCard";
+import { RelayImage } from "../../ui/RelayImage";
 import {
   findAnchorTargetInRoot,
   isMediaOnlyHastElement,

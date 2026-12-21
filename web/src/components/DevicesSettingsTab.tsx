@@ -15,7 +15,7 @@ import {
   type DevicesView,
   type RelayMode,
 } from "./DevicesSettingsParts";
-import { SettingsHeader } from "./SettingsHeader";
+import { SettingsHeader } from "../ui/SettingsHeader";
 import "./DevicesSettingsTab.css";
 
 interface DevicesSettingsTabProps {

@@ -140,7 +140,7 @@ test("loginAutoOpenKey deduplicates active OAuth URLs and skips native-launched 
 
 test("OAuth login modals open authUrl via openExternalLink buttons instead of bare target=_blank anchors or raw URL walls", () => {
   const srcRoot = path.resolve(import.meta.dirname, "../src");
-  for (const rel of ["components/accounts/OAuthLoginFlowPanel.tsx", "components/HarnessLoginModal.tsx"]) {
+  for (const rel of ["components/accounts/OAuthLoginFlowPanel.tsx", "ui/HarnessLoginModal.tsx"]) {
     const src = fs.readFileSync(path.join(srcRoot, rel), "utf8");
     assert.match(src, /\bopenExternalLink\b/, `${rel} must use openExternalLink for OAuth sign-in URLs`);
     assert.match(src, /\bloginAutoOpenKey\b/, `${rel} must auto-open OAuth URLs once via loginAutoOpenKey`);

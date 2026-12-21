@@ -1,8 +1,8 @@
 import { ArrowUpRight, Check, FolderPlus, Terminal, X } from "lucide-react";
 import type { Agent, Project, Topic } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
-import { AVATAR_SIZE, AgentAvatar } from "../AgentAvatar";
-import { SelectField } from "../SelectField";
+import { AVATAR_SIZE, AgentAvatar } from "../../ui/AgentAvatar";
+import { SelectField } from "../../ui/SelectField";
 import { tildePath, type DraftState } from "./scheduleUtils";
 
 export interface ScheduleRulesCardProps {

@@ -10,10 +10,10 @@ import type { RefObject } from "react";
 import type { FSSearchHit, Project, TreeEntry } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
 import { isImeComposing } from "../../lib/ime";
-import { CLOWDER_FILE_REF_MIME } from "../Composer";
-import { useFileActions } from "../FileContextMenu";
-import { FileTypeIcon } from "../FileTypeIcon";
-import { shortenHomePath } from "../FolderPickerPopover";
+import { CLOWDER_FILE_REF_MIME } from "../../lib/composerDrag";
+import { useFileActions } from "../../ui/FileContextMenu";
+import { FileTypeIcon } from "../../ui/FileTypeIcon";
+import { shortenHomePath } from "../../ui/FolderPickerPopover";
 import { relativeToRoot, sortEntries, splitRelPath, type SortMode } from "./sceneUtils";
 import type { InlineCreateState } from "./useSceneFiles";
 

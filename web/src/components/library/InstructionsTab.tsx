@@ -2,7 +2,7 @@ import { ChevronRight, FileText } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, type Dispatch, type SetStateAction } from "react";
 import { api, type LibraryInstrSet, type LibraryViewData } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
-import { AgentBrandIcon, groupTwinTargets, type TargetGroup } from "../LibraryAgentIcons";
+import { AgentBrandIcon, groupTwinTargets, type TargetGroup } from "./LibraryAgentIcons";
 import { tildePath, type LibraryNotice, type RunLibraryMutation } from "./helpers";
 import { AddInstrSetControl, InstrSetRow } from "./InstructionsSetCards";
 

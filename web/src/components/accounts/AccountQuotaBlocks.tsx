@@ -2,7 +2,7 @@ import type { AccountQuotaWindow } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
 import { quotaTone, useQuotaDisplay } from "../../lib/quotaDisplay";
 import { computeQuotaPace } from "../../lib/quotaPace";
-import { QuotaBar } from "../QuotaBar";
+import { QuotaBar } from "../../ui/QuotaBar";
 import { fmtResetShort, groupWindows } from "./accountUtils";
 
 export function QuotaDetails({

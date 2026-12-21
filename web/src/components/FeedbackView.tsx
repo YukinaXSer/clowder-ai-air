@@ -1,4 +1,4 @@
-import { WorkingIndicator, RefreshSpinner } from "./WorkingIndicator";
+import { WorkingIndicator, RefreshSpinner } from "../ui/WorkingIndicator";
 import {
   Bug,
   ExternalLink,

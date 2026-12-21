@@ -19,19 +19,19 @@ import type {
 import { useI18n } from "../lib/i18n";
 import { isSettled, type ReplyFoldMode } from "../lib/messageFold";
 import type { MessageTimelineBlock } from "../lib/messageTimeline";
-import { getHarnessInfo, type resolveMessageRuntime } from "./AgentAvatar";
+import { getHarnessInfo, type resolveMessageRuntime } from "../ui/AgentAvatar";
 import {
   DecisionBox,
   formatTime,
   SpawnedTopicLinks,
 } from "./ChatTimelineRowParts";
 import { CollapsibleMessageBody } from "./CollapsibleMessageBody";
-import { useFileActions } from "./FileContextMenu";
+import { useFileActions } from "../ui/FileContextMenu";
 import { HandoffNotice } from "./HandoffNotice";
-import type { HarnessLoginRequest } from "./HarnessLoginModal";
+import type { HarnessLoginRequest } from "../ui/HarnessLoginModal";
 import { InlineApprovalCard } from "./InlineApprovalCard";
 import { MarkdownContent } from "./markdown/MarkdownContent";
-import { MessageWorkCard, type OpenWork } from "./MessageWorkCard";
+import { MessageWorkCard, type OpenWork } from "../ui/MessageWorkCard";
 import { ProcessSteps } from "./ProcessSteps";
 import { isRichSystemMessageContent, RichSystemNotice } from "./RichSystemNotice";
 

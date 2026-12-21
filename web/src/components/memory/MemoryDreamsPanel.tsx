@@ -1,9 +1,9 @@
 import { useState } from "react";
 import { AlertTriangle, RotateCcw, SlidersHorizontal, Sparkles } from "lucide-react";
 import { useI18n } from "../../lib/i18n";
-import { WorkingIndicator } from "../WorkingIndicator";
+import { WorkingIndicator } from "../../ui/WorkingIndicator";
 import type { Agent, MemoryDreamRun } from "../../lib/api";
-import { errorText, formatMemoryDateTime } from "../memoryViewUtils";
+import { errorText, formatMemoryDateTime } from "../../lib/memoryViewUtils";
 import { MemoryStateBox } from "./MemoryItemForm";
 
 export interface MemoryDreamsPanelProps {

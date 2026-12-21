@@ -7,8 +7,8 @@ import {
   type TopicFilterState,
   type TopicStatusFilter,
 } from "../../lib/topicFilter";
-import { AVATAR_SIZE, AgentAvatar } from "../AgentAvatar";
-import { SearchField } from "../SearchField";
+import { AVATAR_SIZE, AgentAvatar } from "../../ui/AgentAvatar";
+import { SearchField } from "../../ui/SearchField";
 
 const isMacPlatform =
   typeof navigator !== "undefined" &&

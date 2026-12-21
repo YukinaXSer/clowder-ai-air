@@ -2,7 +2,7 @@ import { ArrowUpRight, Copy, RefreshCw, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type FriendsSnapshot, type FriendView } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
-import { AVATAR_SIZE, AgentAvatar } from "../AgentAvatar";
+import { AVATAR_SIZE, AgentAvatar } from "../../ui/AgentAvatar";
 import { friendCatToAgent, shellQuote } from "./friendsUtils";
 
 export interface FriendDetailPaneProps {

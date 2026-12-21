@@ -12,9 +12,9 @@ import {
   classifyOnboardingState,
   type OnboardingSnapshot,
 } from "../lib/onboardingState";
-import { AVATAR_SIZE, AgentAvatar, HarnessGlyph, getHarnessInfo } from "./AgentAvatar";
-import type { HarnessLoginRequest } from "./HarnessLoginModal";
-import { RefreshSpinner } from "./WorkingIndicator";
+import { AVATAR_SIZE, AgentAvatar, HarnessGlyph, getHarnessInfo } from "../ui/AgentAvatar";
+import type { HarnessLoginRequest } from "../ui/HarnessLoginModal";
+import { RefreshSpinner } from "../ui/WorkingIndicator";
 
 type TranslateFn = (zh: string, en: string) => string;
 type SettingsTab = "cli" | "accounts" | "members";

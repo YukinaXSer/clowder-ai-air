@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { syncDetectedHarnesses } from "../components/AgentAvatar";
+import { syncDetectedHarnesses } from "../ui/AgentAvatar";
 import {
   api,
   type CompanionSnapshot,

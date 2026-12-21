@@ -9,7 +9,7 @@ import {
   trendTicks,
   type TrendMetric,
 } from "../../lib/usageTrend";
-import { AVATAR_SIZE, AgentAvatar } from "../AgentAvatar";
+import { AVATAR_SIZE, AgentAvatar } from "../../ui/AgentAvatar";
 import {
   SERIES_PALETTE,
   fmtExact,

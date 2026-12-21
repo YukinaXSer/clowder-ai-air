@@ -1,7 +1,7 @@
 import { Check } from "lucide-react";
 import type { Agent, CompanionMemory, CompanionOpenLoop, Locale } from "../../lib/api";
 import { tr, useI18n } from "../../lib/i18n";
-import { AVATAR_SIZE, AgentAvatar } from "../AgentAvatar";
+import { AVATAR_SIZE, AgentAvatar } from "../../ui/AgentAvatar";
 
 export const ALL_TOKEN = "*";
 

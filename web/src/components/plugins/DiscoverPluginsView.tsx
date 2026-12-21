@@ -4,8 +4,8 @@ import type { DiscoveredPlugin, DiscoverSourceStatus, PluginDiscoverResponse, Pl
 import { supportsDesktopPluginAuth } from "../../lib/desktopBridge";
 import { useI18n } from "../../lib/i18n";
 import { filterDiscoveredPlugins, formatPluginKindLabel } from "../../lib/pluginFilter";
-import { SearchField } from "../SearchField";
-import { SelectField, type SelectOption } from "../SelectField";
+import { SearchField } from "../../ui/SearchField";
+import { SelectField, type SelectOption } from "../../ui/SelectField";
 import { PluginIcon } from "./PluginIcon";
 
 export interface DiscoverPluginsViewProps {

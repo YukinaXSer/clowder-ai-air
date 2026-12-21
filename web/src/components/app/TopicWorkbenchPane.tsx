@@ -1,12 +1,12 @@
 import { InboxFeedback } from "../ApprovalWorks";
 import { makeFileCenterTab } from "../CenterTabViewer";
-import { ChatPane } from "../ChatPane";
+import { ChatPane } from "../chat/ChatPane";
 import { CompanionPanel } from "../CompanionPanel";
-import { FileActionProvider } from "../FileContextMenu";
-import { PaneResizer } from "../PaneResizer";
-import { SaveWorkProvider } from "../SaveWork";
-import { ScenePanel } from "../ScenePanel";
-import type { BrowsingWorktree } from "../WorktreePopover";
+import { FileActionProvider } from "../../ui/FileContextMenu";
+import { PaneResizer } from "../../ui/PaneResizer";
+import { SaveWorkProvider } from "../../ui/SaveWork";
+import { ScenePanel } from "../scene/ScenePanel";
+import type { BrowsingWorktree } from "../../ui/WorktreePopover";
 import { OpenVisualContext } from "../markdown/HtmlVisualFrame";
 import { WorkbenchTabContent } from "./WorkbenchTabContent";
 import type { useAppModals } from "../../hooks/useAppModals";

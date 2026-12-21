@@ -2,11 +2,11 @@ import { ArrowUp, ListPlus, Paperclip, Puzzle, Square, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type { Agent, DeliveryMode, DetectedHarness, RoutingDecision } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
-import { AVATAR_SIZE, AgentAvatar } from "../AgentAvatar";
-import { MemberMentionPicker } from "../MemberMentionPicker";
-import { PluginViewFrame, usePluginSlots } from "../PluginViewFrame";
-import { TopicEffortPicker } from "../TopicEffortPicker";
-import { WorkingIndicator } from "../WorkingIndicator";
+import { AVATAR_SIZE, AgentAvatar } from "../../ui/AgentAvatar";
+import { MemberMentionPicker } from "./MemberMentionPicker";
+import { PluginViewFrame, usePluginSlots } from "../../ui/PluginViewFrame";
+import { TopicEffortPicker } from "./TopicEffortPicker";
+import { WorkingIndicator } from "../../ui/WorkingIndicator";
 import { queueShortcutLabel } from "./composerUtils";
 
 interface ComposerActionBarProps {

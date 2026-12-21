@@ -27,8 +27,8 @@ import type { TopicDraft } from "../../lib/draftStore";
 import { useI18n } from "../../lib/i18n";
 import { findCatCafePreset, useUIStyle } from "../../lib/uiStyle";
 import { formatWorkToken, pickRecentWorks } from "../../lib/works";
-import { resolveFormattedAgentRuntime } from "../AgentAvatar";
-import type { RichComposerHandle } from "../RichComposerInput";
+import { resolveFormattedAgentRuntime } from "../../ui/AgentAvatar";
+import type { RichComposerHandle } from "./RichComposerInput";
 import { getModeTags } from "./composerUtils";
 
 export interface MentionCandidate {

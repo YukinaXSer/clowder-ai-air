@@ -5,8 +5,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { workVersionRawUrl, type Agent, type Work } from "../lib/api";
 import { useI18n } from "../lib/i18n";
 import { computeHtmlThumbLayout, observeHtmlThumbVisibility } from "../lib/workThumbScale";
-import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
-import { RelayImage, useRelayMediaUrl } from "./RelayImage";
+import { AVATAR_SIZE, AgentAvatar } from "../ui/AgentAvatar";
+import { RelayImage, useRelayMediaUrl } from "../ui/RelayImage";
 import { formatRelativeWorkTime, formatWorkSize } from "./WorkPreviewSurface";
 
 const AUDIO_WAVE_HEIGHTS = [16, 30, 42, 22, 38, 28, 18, 36, 44, 26, 20, 34, 24, 14];

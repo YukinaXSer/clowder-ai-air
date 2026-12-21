@@ -1,7 +1,7 @@
 import { Check, ChevronDown, ChevronRight, LogIn, Plus } from "lucide-react";
 import type { AccountsSnapshot, Agent, DetectedHarness } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
-import type { HarnessLoginRequest } from "../HarnessLoginModal";
+import type { HarnessLoginRequest } from "../../ui/HarnessLoginModal";
 import type { MemberPopover } from "./useMembersDraft";
 
 export interface MemberAccountRowProps {

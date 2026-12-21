@@ -24,8 +24,8 @@ import {
 } from "../../lib/workDownload";
 import { resolveWorkFileKind } from "../../lib/workFileKind";
 import { buildWorkSyncKey, resolveWorkLiveSyncState } from "../../lib/workPreviewSync";
-import { useContentProvider } from "../PluginViewFrame";
-import { useRelayMediaUrl } from "../RelayImage";
+import { useContentProvider } from "../../ui/PluginViewFrame";
+import { useRelayMediaUrl } from "../../ui/RelayImage";
 import { workDetailCacheKey, workTextCacheKey } from "./workFormat";
 
 const HTML_PROBE_MAX_BYTES = 2 * 1024 * 1024;

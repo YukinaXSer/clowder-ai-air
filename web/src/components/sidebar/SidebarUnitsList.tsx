@@ -10,7 +10,7 @@ import { STATUS_META, type Project, type Topic } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
 import { canDragUnitInZone } from "../../lib/sidebarView";
 import type { SidebarTopUnit, SidebarTreeRow } from "../../lib/topicTree";
-import { WorkingIndicator } from "../WorkingIndicator";
+import { WorkingIndicator } from "../../ui/WorkingIndicator";
 import {
   buildTopicDragProps,
   CompactTopicRowActions,

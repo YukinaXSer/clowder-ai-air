@@ -2,7 +2,7 @@ import { FileText, Maximize2, X } from "lucide-react";
 import type { DraftAttachment } from "../../lib/draftStore";
 import { useI18n } from "../../lib/i18n";
 import type { LightboxOpenRequest } from "../../lib/topicImages";
-import { WorkingIndicator } from "../WorkingIndicator";
+import { WorkingIndicator } from "../../ui/WorkingIndicator";
 import { formatSizeShort } from "./composerUtils";
 
 function ImageAttachmentThumb({

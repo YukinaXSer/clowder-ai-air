@@ -1,8 +1,8 @@
 import { Compass, Inbox, Infinity as InfinityIcon, Lock } from "lucide-react";
 import type { Agent, Locale, Topic } from "../../lib/api";
 import type { RelayHostState } from "../../lib/relayClient";
-import { AVATAR_SIZE, AgentAvatar } from "../AgentAvatar";
-import { WorkingIndicator } from "../WorkingIndicator";
+import { AVATAR_SIZE, AgentAvatar } from "../../ui/AgentAvatar";
+import { WorkingIndicator } from "../../ui/WorkingIndicator";
 import { topicStatusClass, topicStatusLabel } from "./mobileTypes";
 
 export interface MobileHeaderProps {

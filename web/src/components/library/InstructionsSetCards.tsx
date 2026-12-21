@@ -7,7 +7,7 @@ import {
 } from "../../lib/api";
 import { isImeComposing } from "../../lib/ime";
 import { useI18n } from "../../lib/i18n";
-import { AgentHandChips } from "../LibraryAgentIcons";
+import { AgentHandChips } from "./LibraryAgentIcons";
 import { instrSetSummary, type RunLibraryMutation } from "./helpers";
 
 interface InstrSetFooterActionsProps {

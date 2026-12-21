@@ -3,10 +3,10 @@ import { useMemo, useState } from "react";
 import type { Agent, Topic } from "../../lib/api";
 import { relayClient, type RelayHostState } from "../../lib/relayClient";
 import { splitPinnedTopics } from "../../lib/sidebarView";
-import { AVATAR_SIZE, AgentAvatar } from "../AgentAvatar";
-import { MobileBottomSheet } from "../MobileBottomSheet";
-import { SearchField } from "../SearchField";
-import { WorkingIndicator } from "../WorkingIndicator";
+import { AVATAR_SIZE, AgentAvatar } from "../../ui/AgentAvatar";
+import { MobileBottomSheet } from "./MobileBottomSheet";
+import { SearchField } from "../../ui/SearchField";
+import { WorkingIndicator } from "../../ui/WorkingIndicator";
 import {
   topicStatusClass,
   type MultiHostInboxEntry,

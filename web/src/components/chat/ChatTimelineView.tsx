@@ -20,9 +20,9 @@ import {
   TimelineMessageRow,
   type TimelineItem,
 } from "../ChatTimelineRow";
-import type { HarnessLoginRequest } from "../HarnessLoginModal";
-import { LegacyMigration } from "../LegacyMigration";
-import type { OpenWork } from "../MessageWorkCard";
+import type { HarnessLoginRequest } from "../../ui/HarnessLoginModal";
+import { LegacyMigration } from "../../ui/LegacyMigration";
+import type { OpenWork } from "../../ui/MessageWorkCard";
 import { ChatTurnRail } from "./ChatTurnRail";
 
 export interface AgentRuntimeMeta {

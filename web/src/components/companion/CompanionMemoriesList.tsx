@@ -1,7 +1,7 @@
 import { Lock, Terminal } from "lucide-react";
 import type { Agent, CompanionMemory } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
-import { AVATAR_SIZE, AgentAvatar } from "../AgentAvatar";
+import { AVATAR_SIZE, AgentAvatar } from "../../ui/AgentAvatar";
 import { resolveVisibleIds } from "./companionUtils";
 
 interface CompanionMemoriesListProps {

@@ -17,7 +17,7 @@ test("STATUS_META uses theme CSS variables so working accent follows minimal and
 });
 
 test("WorkingIndicator renders unified theme-colored cat paw with decorative and status semantics", () => {
-  const tsx = readFileSync(path.join(SRC_DIR, "components/WorkingIndicator.tsx"), "utf8");
+  const tsx = readFileSync(path.join(SRC_DIR, "ui/WorkingIndicator.tsx"), "utf8");
   assert.match(tsx, /className="working-paw-pad"/);
   assert.match(tsx, /fill="currentColor"/);
   assert.match(tsx, /className="working-paw-toe is-toe-0"/);

@@ -66,7 +66,7 @@ test("timeline owns footer actions and the reply toggle exposes its controlled r
     "utf8",
   );
   const paneCss = fs.readFileSync(
-    path.resolve(import.meta.dirname, "../src/components/ChatPane.css"),
+    path.resolve(import.meta.dirname, "../src/components/chat/ChatPane.css"),
     "utf8",
   );
 
@@ -225,7 +225,7 @@ test("isFirstUnreadView opens only unread current-turn replies without interacti
 
 test("ChatPane shares session fold overrides across topics and GeneralSettingsTab exposes both fold options", () => {
   const chatPaneSrc = fs.readFileSync(
-    path.resolve(import.meta.dirname, "../src/components/ChatPane.tsx"),
+    path.resolve(import.meta.dirname, "../src/components/chat/ChatPane.tsx"),
     "utf8",
   );
   const settingsSrc = [

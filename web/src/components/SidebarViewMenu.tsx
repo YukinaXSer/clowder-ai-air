@@ -21,7 +21,7 @@ import {
   type TopicSortBy,
   type TopicStatusFilter,
 } from "../lib/topicFilter";
-import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
+import { AVATAR_SIZE, AgentAvatar } from "../ui/AgentAvatar";
 import { tr, useI18n } from "../lib/i18n";
 import type { Locale } from "../lib/api";
 import "./SidebarViewMenu.css";

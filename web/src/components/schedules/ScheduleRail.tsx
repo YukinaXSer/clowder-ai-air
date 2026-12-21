@@ -1,7 +1,7 @@
 import type { Agent, Schedule } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
-import { AVATAR_SIZE, AgentAvatar } from "../AgentAvatar";
-import { WorkingIndicator } from "../WorkingIndicator";
+import { AVATAR_SIZE, AgentAvatar } from "../../ui/AgentAvatar";
+import { WorkingIndicator } from "../../ui/WorkingIndicator";
 import { formatCountdown, humanizeCron, statusDotClass, type DraftState } from "./scheduleUtils";
 
 export interface ScheduleRailProps {

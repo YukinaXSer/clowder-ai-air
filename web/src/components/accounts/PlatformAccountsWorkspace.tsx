@@ -3,8 +3,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { AccountView, AccountsSnapshot, AdapterAccountCapability, Agent } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
 import { focusQuotaCard } from "../../lib/quotaDisplay";
-import { AVATAR_SIZE, AgentAvatar, HarnessGlyph } from "../AgentAvatar";
-import { WorkingIndicator } from "../WorkingIndicator";
+import { AVATAR_SIZE, AgentAvatar, HarnessGlyph } from "../../ui/AgentAvatar";
+import { WorkingIndicator } from "../../ui/WorkingIndicator";
 import { AccountCard } from "./AccountCard";
 import type { AddTabMode } from "./accountUtils";
 

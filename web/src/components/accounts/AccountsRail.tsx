@@ -2,8 +2,8 @@ import { ChevronDown, Plus } from "lucide-react";
 import { useState } from "react";
 import type { APIProviderView, AccountView, AdapterAccountCapability } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
-import { HarnessGlyph } from "../AgentAvatar";
-import { ProviderGlyph } from "../ProviderGlyph";
+import { HarnessGlyph } from "../../ui/AgentAvatar";
+import { ProviderGlyph } from "../../ui/ProviderGlyph";
 import { adapterDotClass, shortRailLabel, type RailSelection } from "./accountUtils";
 
 export interface AccountsRailProps {

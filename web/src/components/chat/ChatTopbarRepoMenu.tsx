@@ -2,7 +2,7 @@ import { Folder, FolderPlus, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Project, Topic } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
-import { FolderPickerPopover, shortenHomePath } from "../FolderPickerPopover";
+import { FolderPickerPopover, shortenHomePath } from "../../ui/FolderPickerPopover";
 
 function RepoSummaryRow({
   repo,

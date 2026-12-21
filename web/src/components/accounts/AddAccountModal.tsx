@@ -11,9 +11,9 @@ import {
 } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
 import { missingLoginCLI } from "../../lib/loginFlowView";
-import { AddAPIProviderForm } from "../APIProviderWorkspace";
-import { HarnessGlyph } from "../AgentAvatar";
-import { ProviderGlyph } from "../ProviderGlyph";
+import { AddAPIProviderForm } from "./APIProviderWorkspace";
+import { HarnessGlyph } from "../../ui/AgentAvatar";
+import { ProviderGlyph } from "../../ui/ProviderGlyph";
 import { OAuthLoginFlowPanel } from "./OAuthLoginFlowPanel";
 import {
   defaultAddModeFor,

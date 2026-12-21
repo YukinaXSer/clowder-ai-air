@@ -1,9 +1,9 @@
 import { useState, type FormEvent, type ReactNode } from "react";
 import { useI18n } from "../../lib/i18n";
-import { SelectField } from "../SelectField";
-import { AVATAR_SIZE, AgentAvatar } from "../AgentAvatar";
+import { SelectField } from "../../ui/SelectField";
+import { AVATAR_SIZE, AgentAvatar } from "../../ui/AgentAvatar";
 import type { Agent, MemoryCreateRequest, MemoryItem, MemoryKind, MemoryScope, Project } from "../../lib/api";
-import { agentName, errorText, isMemoryKind, MEMORY_KINDS, MEMORY_SCOPES } from "../memoryViewUtils";
+import { agentName, errorText, isMemoryKind, MEMORY_KINDS, MEMORY_SCOPES } from "../../lib/memoryViewUtils";
 
 export function MemoryStateBox(props: { error?: boolean; children: ReactNode }) {
   return <div className={`mem-state${props.error ? " is-error" : ""}`} role="status">{props.children}</div>;

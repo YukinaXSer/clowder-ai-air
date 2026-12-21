@@ -103,7 +103,7 @@ export function analyzeCouplingGraph(edgeSet) {
 
 // Frontend composition roots (entry shell) and shared foundation modules.
 export const WEB_ASSEMBLY_PKGS = new Set(["web/src", "web/src/components/app"]);
-export const WEB_FOUNDATION_PKGS = new Set(["web/src/lib", "web/src/components/ui"]);
+export const WEB_FOUNDATION_PKGS = new Set(["web/src/lib", "web/src/ui", "web/src/components/ui"]);
 
 const NON_CODE_ASSET_RE = /\.(css|scss|less|svg|png|jpg|jpeg|gif|webp|ico|json|woff2?|ttf|eot|wasm|md|txt)$/i;
 
@@ -139,7 +139,7 @@ export function isHealthyWebStructuralEdge(edge) {
   if (!src || !dst) return false;
   if (WEB_ASSEMBLY_PKGS.has(src)) return true;
   if (!WEB_FOUNDATION_PKGS.has(src) && WEB_FOUNDATION_PKGS.has(dst)) return true;
-  if (src === "web/src/components/ui" && dst === "web/src/lib") return true;
+  if ((src === "web/src/ui" || src === "web/src/components/ui") && dst === "web/src/lib") return true;
   return false;
 }
 

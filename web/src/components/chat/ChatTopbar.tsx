@@ -19,12 +19,12 @@ import {
 import { buildCompanionTopbarTooltip } from "../../lib/companionDisplay";
 import { useI18n } from "../../lib/i18n";
 import { isImeComposing } from "../../lib/ime";
-import { AVATAR_SIZE, AgentAvatar } from "../AgentAvatar";
-import { LeadRoster } from "../LeadRoster";
-import { TopicLineagePopover } from "../TopicLineagePopover";
-import { TopicContextToast } from "../TopicContextMenu";
-import { WorkingIndicator } from "../WorkingIndicator";
-import { WorktreePopover, type BrowsingWorktree, type RemoveWorktrees } from "../WorktreePopover";
+import { AVATAR_SIZE, AgentAvatar } from "../../ui/AgentAvatar";
+import { LeadRoster } from "../../ui/LeadRoster";
+import { TopicLineagePopover } from "../../ui/TopicLineagePopover";
+import { TopicContextToast } from "../../ui/TopicContextMenu";
+import { WorkingIndicator } from "../../ui/WorkingIndicator";
+import { WorktreePopover, type BrowsingWorktree, type RemoveWorktrees } from "../../ui/WorktreePopover";
 import { ChatTopbarRepoMenu } from "./ChatTopbarRepoMenu";
 
 interface ChatTopbarProps {

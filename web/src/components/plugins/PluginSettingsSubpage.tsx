@@ -8,9 +8,9 @@ import {
   type PluginUpdateCheckItem,
 } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
-import { SelectField, type SelectOption } from "../SelectField";
-import { SettingsHeader } from "../SettingsHeader";
-import { RefreshSpinner } from "../WorkingIndicator";
+import { SelectField, type SelectOption } from "../../ui/SelectField";
+import { SettingsHeader } from "../../ui/SettingsHeader";
+import { RefreshSpinner } from "../../ui/WorkingIndicator";
 import { InstalledPluginDetail } from "./InstalledPluginsView";
 import { PluginIcon } from "./PluginIcon";
 

@@ -2,11 +2,11 @@ import { AlertTriangle, Plus, SlidersHorizontal, Sparkles, X } from "lucide-reac
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import type { Agent, MemoryCreateRequest, MemoryScope, Project } from "../lib/api";
 import { useI18n } from "../lib/i18n";
-import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
+import { AVATAR_SIZE, AgentAvatar } from "../ui/AgentAvatar";
 import { MemorySettingsDrawer } from "./MemorySettingsDrawer";
-import { SearchField } from "./SearchField";
-import { SelectField } from "./SelectField";
-import { RefreshSpinner } from "./WorkingIndicator";
+import { SearchField } from "../ui/SearchField";
+import { SelectField } from "../ui/SelectField";
+import { RefreshSpinner } from "../ui/WorkingIndicator";
 import {
   buildMemoryProjectMap,
   errorText,
@@ -14,7 +14,7 @@ import {
   MEMORY_SCOPES,
   memorySummary,
   readyMemoryAgents,
-} from "./memoryViewUtils";
+} from "../lib/memoryViewUtils";
 import { MemoryDreamsPanel } from "./memory/MemoryDreamsPanel";
 import { MemoryItemsPanel } from "./memory/MemoryItemsPanel";
 import { useMemoryData } from "./memory/useMemoryData";

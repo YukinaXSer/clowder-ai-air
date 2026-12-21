@@ -1,4 +1,4 @@
-import { RefreshSpinner } from "../WorkingIndicator";
+import { RefreshSpinner } from "../../ui/WorkingIndicator";
 import {
   ArrowUpRight,
   Brain,
@@ -23,8 +23,8 @@ import {
   type WebSearchStatus,
 } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
-import { AgentHandChips, groupTwinTargets } from "../LibraryAgentIcons";
-import { WebSearchConfigModal } from "../WebSearchConfigModal";
+import { AgentHandChips, groupTwinTargets } from "./LibraryAgentIcons";
+import { WebSearchConfigModal } from "./WebSearchConfigModal";
 import { BrowserMcpModals, type BrowserUninstallState } from "./BrowserMcpModals";
 import { BuiltinMcpSection } from "./BuiltinMcpSection";
 import { McpFormModal, type McpFormTarget } from "./McpFormModal";

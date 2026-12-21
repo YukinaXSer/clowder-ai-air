@@ -6,8 +6,8 @@ import type {
   LibraryTargetInfo,
 } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
-import { AgentBrandIcon } from "../LibraryAgentIcons";
-import { SelectField } from "../SelectField";
+import { AgentBrandIcon } from "./LibraryAgentIcons";
+import { SelectField } from "../../ui/SelectField";
 import { libraryProblemKey, libraryProblemTargetAgents } from "./helpers";
 import "./SkillConflictCard.css";
 

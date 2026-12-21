@@ -2,7 +2,7 @@ import { createContext, useContext, useSyncExternalStore } from "react";
 import { api, type Agent, type StorageEntry, type StorageSnapshot, type WorktreeCleanupResult } from "../lib/api";
 import { useI18n } from "../lib/i18n";
 import { canRevealStorage } from "../lib/storage";
-import { AgentAvatar, AVATAR_SIZE } from "./AgentAvatar";
+import { AgentAvatar, AVATAR_SIZE } from "../ui/AgentAvatar";
 
 type Progress = StorageSnapshot["cleanup"];
 

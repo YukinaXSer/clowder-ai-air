@@ -1,6 +1,6 @@
-import { isAutolinkUrlBoundary, trimAutolinkTrailingPunctuation } from "../components/markdown/remarkAutolinkBoundary.ts";
+import { isAutolinkUrlBoundary, trimAutolinkTrailingPunctuation } from "./autolinkBoundary.ts";
 import { isInsideCodeSpan } from "./composerCompletion.ts";
-import { parseCodePathRef, type CodePathRef } from "../components/markdown/preprocess.ts";
+import { parseCodePathRef, type CodePathRef } from "./codePathRef.ts";
 import { isAgentReady, type Agent, type CatCafePreset, type Work } from "./api.ts";
 import { tr } from "./i18n.ts";
 import {

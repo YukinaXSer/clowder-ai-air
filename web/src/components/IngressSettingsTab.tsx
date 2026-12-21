@@ -17,7 +17,7 @@ import {
   type IngressView,
   type SourceDraft,
 } from "./IngressSettingsParts";
-import { SettingsHeader } from "./SettingsHeader";
+import { SettingsHeader } from "../ui/SettingsHeader";
 import "./IngressSettingsTab.css";
 
 interface IngressSettingsTabProps {

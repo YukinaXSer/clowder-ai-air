@@ -2,7 +2,7 @@ import { ChevronRight, ExternalLink, FolderOpen, Globe, Plus } from "lucide-reac
 import type { Dispatch, SetStateAction } from "react";
 import { api, type BrowserStatus } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
-import { NumberField } from "../NumberField";
+import { NumberField } from "../../ui/NumberField";
 import type { BrowserUninstallState } from "./BrowserMcpModals";
 import {
   getBrowserIdleMinPresets,

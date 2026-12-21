@@ -16,7 +16,7 @@ import {
 } from "../../lib/sidebarView";
 import { movePinnedUnit } from "../../lib/topicFilter";
 import type { SidebarTopUnit } from "../../lib/topicTree";
-import { WorkingIndicator } from "../WorkingIndicator";
+import { WorkingIndicator } from "../../ui/WorkingIndicator";
 import type { DragStateSnapshot, StartZoneDragOptions } from "./useSidebarDrag";
 
 export interface UnitDragMeta {

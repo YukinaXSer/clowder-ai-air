@@ -14,8 +14,8 @@ import {
   TopicContextMenu,
   TopicContextToast,
   type TopicContextMenuState,
-} from "./TopicContextMenu";
-import type { useTopicGroups } from "./TopicGroups";
+} from "../ui/TopicContextMenu";
+import type { useTopicGroups } from "./sidebar/TopicGroups";
 
 type SidebarStateResult = ReturnType<typeof useSidebarState>;
 type TopicGroupsManual = ReturnType<typeof useTopicGroups>;

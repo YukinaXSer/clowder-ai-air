@@ -9,7 +9,7 @@ import {
   type Topic,
 } from "../lib/api";
 import { useI18n } from "../lib/i18n";
-import { WorkingIndicator } from "./WorkingIndicator";
+import { WorkingIndicator } from "../ui/WorkingIndicator";
 import { ScheduleCheckCard } from "./schedules/ScheduleCheckCard";
 import { ScheduleRail } from "./schedules/ScheduleRail";
 import { ScheduleRulesCard } from "./schedules/ScheduleRulesCard";

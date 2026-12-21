@@ -9,8 +9,8 @@ import {
   Settings,
   Users,
 } from "lucide-react";
-import { usePluginSlots, type ActivePluginSlot } from "./PluginViewFrame";
-import { WorkingIndicator } from "./WorkingIndicator";
+import { usePluginSlots, type ActivePluginSlot } from "../ui/PluginViewFrame";
+import { WorkingIndicator } from "../ui/WorkingIndicator";
 import { useI18n } from "../lib/i18n";
 import { shouldShowDataNav } from "../lib/navRail";
 import "./NavRail.css";

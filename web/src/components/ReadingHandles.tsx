@@ -1,7 +1,7 @@
 import { useEffect, useState, type RefObject } from "react";
 import { useI18n } from "../lib/i18n";
 import { CHAT_WIDTH_SPEC as spec, showReadingHandles, writeSavedPaneWidth } from "../lib/paneWidth";
-import { PaneResizer } from "./PaneResizer";
+import { PaneResizer } from "../ui/PaneResizer";
 import "./ReadingHandles.css";
 
 interface Props {

@@ -3,8 +3,8 @@ import { useMemo } from "react";
 import type { TopicFilePreview } from "../../lib/api";
 import { writeTextToClipboard } from "../../lib/messageCopy";
 import type { LightboxOpenRequest } from "../../lib/topicImages";
-import { MobileBottomSheet } from "../MobileBottomSheet";
-import { RelayImage } from "../RelayImage";
+import { MobileBottomSheet } from "./MobileBottomSheet";
+import { RelayImage } from "../../ui/RelayImage";
 
 export interface MobileFilePreviewSheetProps {
   open: boolean;

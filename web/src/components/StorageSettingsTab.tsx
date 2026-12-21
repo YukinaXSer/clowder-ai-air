@@ -1,15 +1,15 @@
 import { CleanupBar, CleanupContext, CleanupFailure, createCleanupStore, useCleanupRow, type Receipt } from "./StorageCleanup";
-import { branchReceipt, WorktreePRHint } from "./WorktreePRHint";
+import { branchReceipt, WorktreePRHint } from "../ui/WorktreePRHint";
 import { useSyncExternalStore, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { GitBranch, ChevronRight, FolderOpen, HardDrive, RefreshCw, X } from "lucide-react";
 import { ApiError, api, subscribeGlobalEvents, type Agent, type StorageEntry, type WorktreeCleanupResult, type StorageSnapshot } from "../lib/api";
 import { useI18n } from "../lib/i18n";
 import { cleanupReason, storageUpdate, groupSize, aggregateStorage, canRevealStorage, storageRepos, canPrioritize, mergedWorktrees, storageRows, storageSize as size } from "../lib/storage";
-import { AgentAvatar, AVATAR_SIZE } from "./AgentAvatar";
-import { FolderPickerPopover } from "./FolderPickerPopover";
-import { SearchField } from "./SearchField";
-import { SelectField } from "./SelectField";
-import { SettingsHeader } from "./SettingsHeader";
+import { AgentAvatar, AVATAR_SIZE } from "../ui/AgentAvatar";
+import { FolderPickerPopover } from "../ui/FolderPickerPopover";
+import { SearchField } from "../ui/SearchField";
+import { SelectField } from "../ui/SelectField";
+import { SettingsHeader } from "../ui/SettingsHeader";
 import "./StorageSettingsTab.css";
 
 type BilingualFn = (zh: string, en: string) => string;

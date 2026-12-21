@@ -1,7 +1,7 @@
 import { Check, ChevronDown, Eye, EyeOff, FilePlus, FolderPlus } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useI18n } from "../../lib/i18n";
-import { RefreshSpinner } from "../WorkingIndicator";
+import { RefreshSpinner } from "../../ui/WorkingIndicator";
 import type { SortMode } from "./sceneUtils";
 
 function SceneSortMenu({

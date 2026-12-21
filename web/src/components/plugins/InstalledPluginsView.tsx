@@ -9,8 +9,8 @@ import {
   type PluginOriginFilter,
 } from "../../lib/pluginFilter";
 import { findCatCafePreset, useUIStyle } from "../../lib/uiStyle";
-import { SelectField, type SelectOption } from "../SelectField";
-import { RefreshSpinner } from "../WorkingIndicator";
+import { SelectField, type SelectOption } from "../../ui/SelectField";
+import { RefreshSpinner } from "../../ui/WorkingIndicator";
 import { compactSourceLabel, PluginIcon, repoWebURL } from "./PluginIcon";
 
 export interface InstalledPluginsViewProps {

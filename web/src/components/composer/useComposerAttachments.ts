@@ -15,7 +15,7 @@ import { useI18n } from "../../lib/i18n";
 import { extractPastedLoopLinks } from "../../lib/loopLink";
 import { fetchAttachmentsAsFiles, resolvePastedUserMessage } from "../../lib/messageCopy";
 import { extractPastedTopicLinks } from "../../lib/topicLink";
-import type { RichComposerHandle } from "../RichComposerInput";
+import type { RichComposerHandle } from "./RichComposerInput";
 import {
   LONG_PASTE_CHAR_THRESHOLD,
   LONG_PASTE_LINE_THRESHOLD,

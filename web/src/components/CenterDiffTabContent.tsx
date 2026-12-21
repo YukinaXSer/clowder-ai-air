@@ -19,7 +19,7 @@ import {
 } from "../lib/diffView";
 import { useI18n } from "../lib/i18n";
 import type { WorkbenchTab } from "../lib/workbenchTabs";
-import { useFileActions } from "./FileContextMenu";
+import { useFileActions } from "../ui/FileContextMenu";
 
 type DiffCenterTab = Extract<WorkbenchTab, { kind: "diff" }>;
 

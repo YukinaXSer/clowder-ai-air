@@ -13,7 +13,7 @@ import {
 } from "../lib/api";
 import { isImeComposing } from "../lib/ime";
 import { formatLocaleTag, useI18n } from "../lib/i18n";
-import { WorkingIndicator } from "./WorkingIndicator";
+import { WorkingIndicator } from "../ui/WorkingIndicator";
 import "./SearchModal.css";
 
 interface SearchModalProps {

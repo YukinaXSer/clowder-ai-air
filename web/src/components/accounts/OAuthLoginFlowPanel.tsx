@@ -10,7 +10,7 @@ import {
   terminalLoginCommandForAdapter,
 } from "../../lib/loginFlowView";
 import { openExternalLink } from "../../lib/openRouter";
-import { WorkingIndicator } from "../WorkingIndicator";
+import { WorkingIndicator } from "../../ui/WorkingIndicator";
 
 export interface OAuthLoginFlowPanelProps {
   addAdapter: string;

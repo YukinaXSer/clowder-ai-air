@@ -8,7 +8,7 @@ import {
   parseJsonValue,
   pickDefaultVisibleCols,
   summarizeTruncatedJsonCell,
-} from "../src/components/dataViewUtils.ts";
+} from "../src/components/dataview/dataViewUtils.ts";
 
 function col(name: string, type = "TEXT", pk = false): CommonsColumn {
   return { name, type, notNull: true, pk };

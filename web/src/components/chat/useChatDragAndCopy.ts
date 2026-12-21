@@ -16,7 +16,7 @@ import {
   fetchAttachmentsAsFiles,
   writeTextToClipboard,
 } from "../../lib/messageCopy";
-import { CLOWDER_FILE_REF_MIME, extractDroppedFiles, type ComposerHandle } from "../Composer";
+import { CLOWDER_FILE_REF_MIME, extractDroppedFiles, type ComposerHandle } from "../../lib/composerDrag";
 
 function detectDragMode(dt: DataTransfer): "none" | "files" | "ref" {
   const types = Array.from(dt.types);

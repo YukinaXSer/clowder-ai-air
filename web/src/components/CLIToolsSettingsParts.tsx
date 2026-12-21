@@ -11,8 +11,8 @@ import {
 import type { Agent, CLIUpdateSnapshot, CLIUpdateStatus, CLIWorkingTopicRef } from "../lib/api";
 import { useI18n } from "../lib/i18n";
 import { openExternalLink } from "../lib/openRouter";
-import { AVATAR_SIZE, AgentAvatar, HarnessGlyph } from "./AgentAvatar";
-import { ProgressFill, WorkingIndicator } from "./WorkingIndicator";
+import { AVATAR_SIZE, AgentAvatar, HarnessGlyph } from "../ui/AgentAvatar";
+import { ProgressFill, WorkingIndicator } from "../ui/WorkingIndicator";
 
 function CLIBusyActionButton({
   c, isCancelling, onCancel,

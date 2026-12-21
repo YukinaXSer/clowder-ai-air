@@ -22,6 +22,11 @@ import {
   type Work,
 } from "../lib/api";
 import {
+  CLOWDER_FILE_REF_MIME,
+  extractDroppedFiles,
+  type ComposerHandle,
+} from "../lib/composerDrag";
+import {
   tokenizeComposerHighlights,
   type HighlightSegment,
   type LocalPathInsertInput,
@@ -41,8 +46,6 @@ import { ComposerActionBar } from "./composer/ComposerActionBar";
 import { ComposerAttachmentsStrip } from "./composer/ComposerAttachmentsStrip";
 import { ComposerCompletionPopover } from "./composer/ComposerCompletionPopover";
 import {
-  CLOWDER_FILE_REF_MIME,
-  extractDroppedFiles,
   queueModifierLabel,
   queueShortcutLabel,
 } from "./composer/composerUtils";
@@ -51,26 +54,19 @@ import { useComposerCompletion } from "./composer/useComposerCompletion";
 import { useComposerRoutingPreview } from "./composer/useComposerRoutingPreview";
 import { ImageLightbox } from "./markdown/FilePreviewModal";
 import { QueueDockPanel } from "./QueueDockPanel";
-import { ReturnKeyIcon } from "./ReturnKeyIcon";
-import { RichComposerInput, type RichComposerHandle } from "./RichComposerInput";
-import { useTopicLinkContext } from "./TopicLinkContext";
+import { ReturnKeyIcon } from "../ui/ReturnKeyIcon";
+import { RichComposerInput, type RichComposerHandle } from "./composer/RichComposerInput";
+import { useTopicLinkContext } from "../ui/TopicLinkContext";
 import "./Composer.css";
 
 export {
   CLOWDER_FILE_REF_MIME,
   EMPTY_DRAFT,
   extractDroppedFiles,
+  type ComposerHandle,
   type DraftAttachment,
   type TopicDraft,
 };
-
-export interface ComposerHandle {
-  replaceText: (text: string) => void;
-  addFiles: (files: File[]) => void;
-  insertLocalPaths: (items: readonly (string | LocalPathInsertInput)[]) => void;
-  insertInlineTokens: (tokens: readonly string[]) => void;
-  focus: () => void;
-}
 
 interface ComposerProps {
   variant?: "chat" | "draft";

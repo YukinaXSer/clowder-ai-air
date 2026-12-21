@@ -1,5 +1,5 @@
 import type { LibraryProblem, LibraryViewData } from "../../lib/api";
-import type { SelectOption } from "../SelectField";
+import type { SelectOption } from "../../ui/SelectField";
 
 export type LibraryTab = "instructions" | "skills" | "mcp" | "projects";
 

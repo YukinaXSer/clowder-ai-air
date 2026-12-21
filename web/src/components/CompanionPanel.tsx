@@ -26,7 +26,7 @@ import {
   CompanionVisibilityPopover,
 } from "./companion/CompanionPopovers";
 import { ALL_TOKEN, memoryVisibleTo, resolveVisibleIds } from "./companion/companionUtils";
-import { RefreshSpinner } from "./WorkingIndicator";
+import { RefreshSpinner } from "../ui/WorkingIndicator";
 import "./CompanionPanel.css";
 
 interface CompanionPanelProps {

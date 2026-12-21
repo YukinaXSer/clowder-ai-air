@@ -5,7 +5,7 @@ import {
   type LibraryMCPServer,
 } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
-import { AgentBrandIcon, type TargetGroup } from "../LibraryAgentIcons";
+import { AgentBrandIcon, type TargetGroup } from "./LibraryAgentIcons";
 import type { RunLibraryMutation } from "./helpers";
 
 interface McpRouterCardProps {

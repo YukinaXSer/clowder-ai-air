@@ -34,7 +34,7 @@ import {
   readCachedUIStyle,
   writeCachedUIStyle,
 } from "../../lib/uiStyle";
-import { syncDetectedHarnesses } from "../AgentAvatar";
+import { syncDetectedHarnesses } from "../../ui/AgentAvatar";
 import {
   THEME_KEY,
   readThemeChoice,

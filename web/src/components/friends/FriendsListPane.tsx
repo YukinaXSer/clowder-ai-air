@@ -1,7 +1,7 @@
 import { Plus, QrCode } from "lucide-react";
 import type { Agent, FriendsSnapshot, FriendView } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
-import { AVATAR_SIZE, AgentAvatar } from "../AgentAvatar";
+import { AVATAR_SIZE, AgentAvatar } from "../../ui/AgentAvatar";
 import { friendCatToAgent, ME_SELECTION } from "./friendsUtils";
 
 export interface FriendsListPaneProps {

@@ -12,7 +12,7 @@
   - 正例：普通行计数统一复用 `.sb-count`；分区计数按 `#137` 约定紧跟分区标题，收件箱不留右侧空占位以保持操作列纵轴对齐。
 - **同屏对照**：横向比较同屏的置顶、项目、手动分组与收件箱行的数字字号、色阶、`tabular-nums` 与右列操作图标纵轴。
 - **自动守卫与人工复验**：
-  - 源码：[../web/src/components/Sidebar.css](../web/src/components/Sidebar.css)、[../web/src/components/SidebarParts.tsx](../web/src/components/SidebarParts.tsx)、[../web/src/components/sidebar/SidebarProjectGroups.tsx](../web/src/components/sidebar/SidebarProjectGroups.tsx)、[../web/src/components/TopicGroupsViews.tsx](../web/src/components/TopicGroupsViews.tsx)
+  - 源码：[../web/src/components/Sidebar.css](../web/src/components/Sidebar.css)、[../web/src/components/SidebarParts.tsx](../web/src/components/SidebarParts.tsx)、[../web/src/components/sidebar/SidebarProjectGroups.tsx](../web/src/components/sidebar/SidebarProjectGroups.tsx)、[../web/src/components/sidebar/TopicGroupsViews.tsx](../web/src/components/sidebar/TopicGroupsViews.tsx)
   - 测试：[../web/tests/sidebarView.test.ts](../web/tests/sidebarView.test.ts) → `project groups exclude extracted pinned topics from counts and cap nested tree depth at 1`
   - 边界：**仍需人工复验**窄栏、多位数下的实际字号、色阶与右列纵轴对齐。
 - **来源**：PR [`#128`](https://github.com/meow-club/clowder-ai-air/pull/128)（[`e944cc31`](https://github.com/meow-club/clowder-ai-air/commit/e944cc31)）、PR [`#137`](https://github.com/meow-club/clowder-ai-air/pull/137)（[`31ccd045`](https://github.com/meow-club/clowder-ai-air/commit/31ccd045)）

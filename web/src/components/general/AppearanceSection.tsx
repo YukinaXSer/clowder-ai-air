@@ -9,8 +9,8 @@ import {
 import { defaultFonts, fontMax, fontMin, getFonts, setFonts, subscribeFonts } from "../../lib/fontPrefs";
 import { useI18n } from "../../lib/i18n";
 import type { NewTopicButtonPosition } from "../../lib/newTopicPrefs";
-import type { ThemePref } from "../SettingsModal";
-import { RefreshSpinner } from "../WorkingIndicator";
+import type { ThemePref } from "../../lib/settingsTypes";
+import { RefreshSpinner } from "../../ui/WorkingIndicator";
 
 export interface AppearanceSectionProps {
   themePref: ThemePref;

@@ -4,7 +4,7 @@ import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
 import type { Agent, CommonsColumn, CommonsOverview, CommonsRow, Project } from "../lib/api";
 import { useI18n } from "../lib/i18n";
 import { MemoryView } from "./MemoryView";
-import { RefreshSpinner } from "./WorkingIndicator";
+import { RefreshSpinner } from "../ui/WorkingIndicator";
 import { DataRowDrawer } from "./dataview/DataRowDrawer";
 import { DataRowsGrid } from "./dataview/DataRowsGrid";
 import { DataSchemaPanel } from "./dataview/DataSchemaPanel";
@@ -23,7 +23,7 @@ import {
   orderColumnsForDisplay,
   pickDefaultVisibleCols,
   tildePath,
-} from "./dataViewUtils";
+} from "./dataview/dataViewUtils";
 import "./DataView.css";
 
 interface DataViewProps {

@@ -22,7 +22,7 @@ import type { ChangelogCategory } from "../lib/desktopBridge";
 import { useI18n } from "../lib/i18n";
 import { formatUpdateProgressHeadline } from "../lib/updateProgress";
 import { MarkdownContent } from "./markdown/MarkdownContent";
-import { RefreshSpinner, WorkingIndicator } from "./WorkingIndicator";
+import { RefreshSpinner, WorkingIndicator } from "../ui/WorkingIndicator";
 
 const CATEGORY_BADGE_CLASS: Record<ChangelogCategory, string> = {
   feature: "changelog-badge--feature",

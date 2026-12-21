@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { HarnessLoginRequest } from "../components/HarnessLoginModal";
+import type { HarnessLoginRequest } from "../ui/HarnessLoginModal";
 import { touchActiveAgentEvent } from "../lib/agentSilence";
 import {
   api,

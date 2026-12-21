@@ -16,9 +16,9 @@ import { useRef, type TouchEvent as ReactTouchEvent } from "react";
 import { useI18n } from "../../lib/i18n";
 import { openExternalLink } from "../../lib/openRouter";
 import type { LightboxImageItem } from "../../lib/topicImages";
-import type { useFileActions } from "../FileContextMenu";
-import { RelayImage } from "../RelayImage";
-import { SaveWorkButton } from "../SaveWork";
+import type { useFileActions } from "../../ui/FileContextMenu";
+import { RelayImage } from "../../ui/RelayImage";
+import { SaveWorkButton } from "../../ui/SaveWork";
 import { MAX_STAGE_ZOOM, MIN_STAGE_ZOOM, type useZoomPanStage } from "./useZoomPanStage";
 
 export async function copyImageUrlAsPng(src: string): Promise<boolean> {

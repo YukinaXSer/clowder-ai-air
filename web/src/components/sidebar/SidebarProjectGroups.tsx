@@ -17,8 +17,8 @@ import {
 } from "../../lib/sidebarView";
 import { movePinnedUnit } from "../../lib/topicFilter";
 import type { SidebarTopUnit } from "../../lib/topicTree";
-import type { SectionDragConfig } from "../TopicGroups";
-import { WorkingIndicator } from "../WorkingIndicator";
+import type { SectionDragConfig } from "./TopicGroups";
+import { WorkingIndicator } from "../../ui/WorkingIndicator";
 import {
   SidebarTopicRow,
   type SidebarRowContext,

@@ -3,11 +3,11 @@ import type { UsageQuotaCard } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
 import { quotaTime, quotaTone } from "../../lib/quotaDisplay";
 import { computeQuotaPace, quotaNotStarted } from "../../lib/quotaPace";
-import { HarnessGlyph } from "../AgentAvatar";
-import { ProviderGlyph } from "../ProviderGlyph";
-import { QuotaBar, type QuotaBarTone } from "../QuotaBar";
-import { QuotaTrendChart } from "../QuotaTrendChart";
-import { RefreshSpinner } from "../WorkingIndicator";
+import { HarnessGlyph } from "../../ui/AgentAvatar";
+import { ProviderGlyph } from "../../ui/ProviderGlyph";
+import { QuotaBar, type QuotaBarTone } from "../../ui/QuotaBar";
+import { QuotaTrendChart } from "./QuotaTrendChart";
+import { RefreshSpinner } from "../../ui/WorkingIndicator";
 import { fmtResetCountdown, maskAccount, type UsagePageProps } from "./usageFormat";
 
 export function QuotaProviderIcon({ provider, size = 18 }: { provider: string; size?: number }) {

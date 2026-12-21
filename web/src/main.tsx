@@ -8,7 +8,7 @@ import "./styles/layout.css";
 import { ResetProgress } from "./components/general/FactoryResetModal";
 import { App } from "./App";
 import { ErrorBoundary } from "./components/ErrorBoundary";
-import { MobileRelayApp } from "./components/MobileRelayApp";
+import { MobileRelayApp } from "./components/mobile/MobileRelayApp";
 import "./styles/markdown.css";
 import "./styles/hljs.css";
 import "./styles/works.css";

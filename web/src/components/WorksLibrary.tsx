@@ -2,9 +2,9 @@ import { Layers, LayoutGrid, List } from "lucide-react";
 import { useMemo, useState } from "react";
 import { type Agent, type Work, type WorkKind, type WorkVersion } from "../lib/api";
 import { useI18n } from "../lib/i18n";
-import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
-import { SearchField } from "./SearchField";
-import { SelectField } from "./SelectField";
+import { AVATAR_SIZE, AgentAvatar } from "../ui/AgentAvatar";
+import { SearchField } from "../ui/SearchField";
+import { SelectField } from "../ui/SelectField";
 import { WorkCard } from "./WorkCard";
 import {
   WorkPreviewSurface,

@@ -6,7 +6,7 @@ import { relayClient } from "../lib/relayClient";
 import { useI18n } from "../lib/i18n";
 import { workQuote } from "../lib/works";
 import { LightboxShell } from "./markdown/MediaLightbox";
-import { workFormat } from "./MessageWorkCard";
+import { workFormat } from "../ui/MessageWorkCard";
 import { getWorkKindLabel, WorkPreviewSurface } from "./WorkPreviewSurface";
 import "./ApprovalWorks.css";
 

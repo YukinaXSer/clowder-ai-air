@@ -8,9 +8,9 @@ import {
 import { useMemo, useState } from "react";
 import { ApiError, api, type LibrarySkill, type LibraryTargetInfo, type LibraryViewData } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
-import { AgentHandChips } from "../LibraryAgentIcons";
-import { SearchField } from "../SearchField";
-import { SelectField } from "../SelectField";
+import { AgentHandChips } from "./LibraryAgentIcons";
+import { SearchField } from "../../ui/SearchField";
+import { SelectField } from "../../ui/SelectField";
 import { SkillImportPanel } from "./SkillImportPanel";
 import {
   ERR_CODE_SKILL_EXISTS,

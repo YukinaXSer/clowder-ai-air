@@ -28,7 +28,7 @@ import {
   AgentAvatar,
   resolveFormattedAgentRuntime,
   resolveMessageRuntime,
-} from "./AgentAvatar";
+} from "../ui/AgentAvatar";
 import {
   AgentMessageAttachmentsAndErrors,
   AgentMessageHeader,
@@ -45,10 +45,10 @@ import {
   summarizeDMPreview,
   UserMessageRow,
 } from "./ChatTimelineRowParts";
-import type { HarnessLoginRequest } from "./HarnessLoginModal";
+import type { HarnessLoginRequest } from "../ui/HarnessLoginModal";
 import { MarkdownContent } from "./markdown/MarkdownContent";
-import type { OpenWork } from "./MessageWorkCard";
-import { WaitingDots } from "./WorkingIndicator";
+import type { OpenWork } from "../ui/MessageWorkCard";
+import { WaitingDots } from "../ui/WorkingIndicator";
 
 export type TimelineItem =
   | { kind: "message"; message: Message; workRefs?: WorkCardRef[] }

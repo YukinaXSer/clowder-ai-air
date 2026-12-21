@@ -37,7 +37,7 @@ test("shouldClearSearchOnEscape clears only non-empty non-composing Escape press
 
 test("SearchField stylesheet resets native input chrome and defines all surface variants and sizes", () => {
   const css = stripCssComments(
-    fs.readFileSync(path.join(SRC_DIR, "components/SearchField.css"), "utf8"),
+    fs.readFileSync(path.join(SRC_DIR, "ui/SearchField.css"), "utf8"),
   );
   const inputMatch = css.match(/\.srch-input\s*\{([\s\S]*?)\}/);
   assert.ok(inputMatch, "SearchField.css must define .srch-input");
@@ -86,12 +86,12 @@ test("guard: no raw native <input type='search'> remains in web/src", () => {
 
 // Frameless modal/popover header search rows (border-bottom header, not standalone rounded search boxes).
 const ALLOWED_INLINE_HEADER_SEARCH_CLASSES = new Set([
-  "components/SelectField.css::.sf-search-input",
-  "components/SelectField.css::.sf-search-clear",
+  "ui/SelectField.css::.sf-search-input",
+  "ui/SelectField.css::.sf-search-clear",
   "components/SearchModal.css::.search-input-row",
   "components/SearchModal.css::.search-input-icon",
   "components/SearchModal.css::.search-clear-btn",
-  "components/ScenePanel.css::.scene-search-wrap",
+  "components/scene/ScenePanel.css::.scene-search-wrap",
 ]);
 
 const HANDROLLED_SEARCH_CLASS_RE =
@@ -101,7 +101,7 @@ test("guard: no ad-hoc standalone search box stylesheets duplicate <SearchField 
   const violations: string[] = [];
   for (const file of walkFiles(SRC_DIR, [".css"])) {
     const rel = relSrc(file);
-    if (rel === "components/SearchField.css") continue;
+    if (rel === "ui/SearchField.css") continue;
     const clean = stripCssComments(fs.readFileSync(file, "utf8"));
     const withoutDecls = clean.replace(/\{[^{}]*\}/g, "{}");
     for (const m of withoutDecls.matchAll(HANDROLLED_SEARCH_CLASS_RE)) {

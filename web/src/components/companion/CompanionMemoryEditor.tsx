@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { Agent, CompanionMemory } from "../../lib/api";
 import type { api } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
-import { NumberField } from "../NumberField";
+import { NumberField } from "../../ui/NumberField";
 import {
   ALL_TOKEN,
   CompanionAvatarPicker,

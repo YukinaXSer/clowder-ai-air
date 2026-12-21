@@ -28,7 +28,7 @@ function stripCssComments(css: string): string {
 
 test("SettingsHeader stylesheet preserves 56px min-height, vertical padding, and wrapping", () => {
   const css = stripCssComments(
-    fs.readFileSync(path.join(SRC_DIR, "components/SettingsHeader.css"), "utf8"),
+    fs.readFileSync(path.join(SRC_DIR, "ui/SettingsHeader.css"), "utf8"),
   );
   const headMatch = css.match(/\.settings-head\s*\{([\s\S]*?)\}/);
   assert.ok(headMatch, "SettingsHeader.css must define .settings-head");
@@ -40,7 +40,7 @@ test("SettingsHeader stylesheet preserves 56px min-height, vertical padding, and
 
 test("SettingsHeader breadcrumb parent, separator, and current crumb share a unified font-size", () => {
   const css = stripCssComments(
-    fs.readFileSync(path.join(SRC_DIR, "components/SettingsHeader.css"), "utf8"),
+    fs.readFileSync(path.join(SRC_DIR, "ui/SettingsHeader.css"), "utf8"),
   );
   const extractFontSize = (selector: string): string => {
     const m = css.match(new RegExp(`\\.${selector}\\s*\\{([\\s\\S]*?)\\}`));
@@ -60,7 +60,7 @@ test("guard: only SettingsHeader.tsx may render .settings-head markup", () => {
   const violations: string[] = [];
   for (const file of walkFiles(SRC_DIR, [".ts", ".tsx"])) {
     const rel = relSrc(file);
-    if (rel === "components/SettingsHeader.tsx") continue;
+    if (rel === "ui/SettingsHeader.tsx") continue;
     const lines = fs.readFileSync(file, "utf8").split("\n");
     for (let i = 0; i < lines.length; i += 1) {
       if (/\bsettings-head(?:-[a-z0-9-]+)?\b/.test(lines[i])) {
@@ -79,7 +79,7 @@ test("guard: only SettingsHeader.css may style .settings-head selectors", () => 
   const violations: string[] = [];
   for (const file of walkFiles(SRC_DIR, [".css"])) {
     const rel = relSrc(file);
-    if (rel === "components/SettingsHeader.css") continue;
+    if (rel === "ui/SettingsHeader.css") continue;
     const clean = stripCssComments(fs.readFileSync(file, "utf8"));
     const withoutDecls = clean.replace(/\{[^{}]*\}/g, "{}");
     for (const m of withoutDecls.matchAll(/\.settings-head(?:-[a-zA-Z0-9_-]+)?\b/g)) {

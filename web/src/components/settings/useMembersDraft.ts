@@ -13,8 +13,8 @@ import {
   pickUniqueMemberName,
 } from "../../lib/memberDraft";
 import { findCatCafePreset } from "../../lib/uiStyle";
-import { getHarnessInfo, resizeImageToAvatarDataURL } from "../AgentAvatar";
-import type { AgentProfileSaveFeedback } from "../AgentProfilePane";
+import { getHarnessInfo, resizeImageToAvatarDataURL } from "../../ui/AgentAvatar";
+import type { AgentProfileSaveFeedback } from "./AgentProfilePane";
 import { useMemberDragReorder } from "./useMemberDragReorder";
 
 export type MemberPopover = "none" | "add" | "avatar" | "harness" | "account" | "model";

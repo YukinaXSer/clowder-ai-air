@@ -16,8 +16,8 @@ import type { Agent, DeliveryMode } from "../../lib/api";
 import type { DraftAttachment } from "../../lib/draftStore";
 import { useI18n } from "../../lib/i18n";
 import type { LightboxOpenRequest } from "../../lib/topicImages";
-import { AVATAR_SIZE, AgentAvatar, type resolveFormattedAgentRuntime } from "../AgentAvatar";
-import { RelayImage } from "../RelayImage";
+import { AVATAR_SIZE, AgentAvatar, type resolveFormattedAgentRuntime } from "../../ui/AgentAvatar";
+import { RelayImage } from "../../ui/RelayImage";
 import type { PrimaryEffortDisplay } from "./useMobileComposerRouting";
 
 export function MobileComposerRecoverBar({

@@ -14,9 +14,9 @@ import { topicFileDownloadUrl, type TopicFilePreview } from "../lib/api";
 import { useI18n } from "../lib/i18n";
 import { isOfficeDocument } from "../lib/workFileKind";
 import type { WorkbenchTab } from "../lib/workbenchTabs";
-import { useFileActions } from "./FileContextMenu";
-import { FileTypeIcon } from "./FileTypeIcon";
-import { SaveWorkButton } from "./SaveWork";
+import { useFileActions } from "../ui/FileContextMenu";
+import { FileTypeIcon } from "../ui/FileTypeIcon";
+import { SaveWorkButton } from "../ui/SaveWork";
 
 export type FileCenterTab = Extract<WorkbenchTab, { kind: "file" }>;
 

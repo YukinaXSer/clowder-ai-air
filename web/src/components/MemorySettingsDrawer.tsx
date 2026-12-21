@@ -1,15 +1,15 @@
-import { WorkingIndicator } from "./WorkingIndicator";
+import { WorkingIndicator } from "../ui/WorkingIndicator";
 import { createPortal } from "react-dom";
 import { useI18n } from "../lib/i18n";
 import { AlertTriangle, Plus, X } from "lucide-react";
 import { useEffect, useMemo, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { api, type Agent, type MemoryConfig, type MemoryStatus } from "../lib/api";
-import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
-import { NumberField } from "./NumberField";
+import { AVATAR_SIZE, AgentAvatar } from "../ui/AgentAvatar";
+import { NumberField } from "../ui/NumberField";
 import {
   agentName, errorText, findMemoryAgent, isMemoryConfigDirty,
   memoryAutomationLabel, parsePositiveMinutes, readyMemoryAgents, toMemoryConfigDraft,
-} from "./memoryViewUtils";
+} from "../lib/memoryViewUtils";
 import "./MemorySettingsDrawer.css";
 interface Props {
   open: boolean; status: MemoryStatus | null; statusLoading: boolean; statusErr: string | null;

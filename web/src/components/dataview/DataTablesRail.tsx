@@ -2,8 +2,8 @@ import { Eye, Table2 } from "lucide-react";
 import { useMemo, useState } from "react";
 import type { CommonsOverview } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
-import { formatBytes, formatUpdatedTime } from "../dataViewUtils";
-import { SearchField } from "../SearchField";
+import { formatBytes, formatUpdatedTime } from "./dataViewUtils";
+import { SearchField } from "../../ui/SearchField";
 
 export interface DataTablesRailProps {
   overview: CommonsOverview;

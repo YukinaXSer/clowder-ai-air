@@ -4,7 +4,7 @@ import { createPortal } from "react-dom";
 import type { Agent, CompanionMemory, CompanionSnapshot } from "../../lib/api";
 import type { api } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
-import { NumberField } from "../NumberField";
+import { NumberField } from "../../ui/NumberField";
 import {
   ALL_TOKEN,
   CompanionAvatarPicker,

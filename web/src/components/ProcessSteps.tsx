@@ -28,10 +28,10 @@ import {
   type ToolCategory,
 } from "../lib/processStepsModel";
 import { isToolSnapshot } from "../lib/topicImages";
-import { useFileActions } from "./FileContextMenu";
+import { useFileActions } from "../ui/FileContextMenu";
 import { MarkdownContent } from "./markdown/MarkdownContent";
-import { RelayImage } from "./RelayImage";
-import { WorkingIndicator } from "./WorkingIndicator";
+import { RelayImage } from "../ui/RelayImage";
+import { WorkingIndicator } from "../ui/WorkingIndicator";
 import "../styles/process-steps.css";
 
 export { buildProcessTimeline, summarizeProcessTimeline };

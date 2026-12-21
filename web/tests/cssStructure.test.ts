@@ -115,6 +115,7 @@ test("colocated component CSS and base layers do not accumulate dead classes", (
     const rel = relSrc(file);
     return (
       rel.startsWith("components/") ||
+      rel.startsWith("ui/") ||
       rel === "styles/primitives.css" ||
       rel === "styles/layout.css"
     );
@@ -245,8 +246,8 @@ test("primary vertical scroll panes reserve stable scrollbar width without WebKi
   // true 0px layout shift in both Chromium and WKWebView.
   const stablePanes: Array<[string, RegExp, string]> = [
     ["components/Sidebar.css", /\.topic-list\s*\{([\s\S]*?)\}/, ".topic-list"],
-    ["components/ScenePanel.css", /\.scene-body\s*\{([\s\S]*?)\}/, ".scene-body"],
-    ["components/ChatPane.css", /\.timeline\s*\{([\s\S]*?)\}/, ".timeline"],
+    ["components/scene/ScenePanel.css", /\.scene-body\s*\{([\s\S]*?)\}/, ".scene-body"],
+    ["components/chat/ChatPane.css", /\.timeline\s*\{([\s\S]*?)\}/, ".timeline"],
     ["components/InboxDrawer.css", /\.inbox-list\s*\{([\s\S]*?)\}/, ".inbox-list"],
     ["styles/works.css", /\.works-body\s*\{([\s\S]*?)\}/, ".works-body"],
     ["components/LibraryView.css", /\.lib-body\s*\{([\s\S]*?)\}/, ".lib-body"],
@@ -408,7 +409,7 @@ test("library MCP and Skill rows stack agent chips below titles without dead-air
   assert.match(nameLineMatch[1], /flex-wrap:\s*wrap\b/);
 
   const agentsCss = fs.readFileSync(
-    path.join(SRC_DIR, "components/LibraryAgentIcons.css"),
+    path.join(SRC_DIR, "components/library/LibraryAgentIcons.css"),
     "utf8",
   );
   const agentsMatch = agentsCss.match(/^\.lib-agents\s*\{([\s\S]*?)\}/m);
@@ -533,13 +534,13 @@ test("member rows stack display name above model label without single-line colli
   assert.match(txtMatch[1], /flex-direction:\s*column\b/);
   assert.match(txtMatch[1], /min-width:\s*0\b/);
 
-  const leadCss = fs.readFileSync(path.join(SRC_DIR, "components/LeadRoster.css"), "utf8");
+  const leadCss = fs.readFileSync(path.join(SRC_DIR, "ui/LeadRoster.css"), "utf8");
   const leadRowMatch = leadCss.match(/\.proj-pop-item\.lead-pop-member-row\s*\{([\s\S]*?)\}/);
   assert.ok(leadRowMatch, "LeadRoster.css must define .proj-pop-item.lead-pop-member-row");
   assert.match(leadRowMatch[1], /height:\s*auto\b/);
 
   const mentionCss = fs.readFileSync(
-    path.join(SRC_DIR, "components/MemberMentionPicker.css"),
+    path.join(SRC_DIR, "components/composer/MemberMentionPicker.css"),
     "utf8",
   );
   const popNameMatch = mentionCss.match(/\.member-pop-name\s*\{([\s\S]*?)\}/);
@@ -565,10 +566,10 @@ function parsePxPadding(ruleBody: string): [number, number, number, number] | nu
 
 test("CSS guard: mobile selection rings use inset shadows and scrollable strips reserve shadow/badge bleed", () => {
   const insetChecks: Array<[string, RegExp, string]> = [
-    ["components/MobileRelayApp.css", /\.m-proj-pick-item\.is-selected\s*\{([\s\S]*?)\}/, ".m-proj-pick-item.is-selected"],
-    ["components/MobileRelayApp.css", /\.m-lead-avatar-cell\.is-picked\s*\{([\s\S]*?)\}/, ".m-lead-avatar-cell.is-picked"],
-    ["components/MobileComposer.css", /\.m-effort-agent-tab\.is-active\s*\{([\s\S]*?)\}/, ".m-effort-agent-tab.is-active"],
-    ["components/MobileComposer.css", /\.m-effort-pill\.is-active\s*\{([\s\S]*?)\}/, ".m-effort-pill.is-active"],
+    ["components/mobile/MobileRelayApp.css", /\.m-proj-pick-item\.is-selected\s*\{([\s\S]*?)\}/, ".m-proj-pick-item.is-selected"],
+    ["components/mobile/MobileRelayApp.css", /\.m-lead-avatar-cell\.is-picked\s*\{([\s\S]*?)\}/, ".m-lead-avatar-cell.is-picked"],
+    ["components/mobile/MobileComposer.css", /\.m-effort-agent-tab\.is-active\s*\{([\s\S]*?)\}/, ".m-effort-agent-tab.is-active"],
+    ["components/mobile/MobileComposer.css", /\.m-effort-pill\.is-active\s*\{([\s\S]*?)\}/, ".m-effort-pill.is-active"],
   ];
   for (const [rel, re, label] of insetChecks) {
     const css = fs.readFileSync(path.join(SRC_DIR, rel), "utf8");
@@ -582,10 +583,10 @@ test("CSS guard: mobile selection rings use inset shadows and scrollable strips 
   }
 
   const stripPaddingChecks: Array<[string, RegExp, string, [number, number, number, number]]> = [
-    ["components/MobileRelayApp.css", /\.m-dev-pills\s*\{([\s\S]*?)\}/, ".m-dev-pills", [2, 2, 3, 2]],
-    ["components/MobileComposer.css", /\.m-inline-mentions\s*\{([\s\S]*?)\}/, ".m-inline-mentions", [2, 2, 3, 2]],
-    ["components/MobileComposer.css", /\.m-effort-agent-tabs\s*\{([\s\S]*?)\}/, ".m-effort-agent-tabs", [2, 2, 3, 2]],
-    ["components/MobileComposer.css", /\.m-att-strip\s*\{([\s\S]*?)\}/, ".m-att-strip", [5, 5, 3, 2]],
+    ["components/mobile/MobileRelayApp.css", /\.m-dev-pills\s*\{([\s\S]*?)\}/, ".m-dev-pills", [2, 2, 3, 2]],
+    ["components/mobile/MobileComposer.css", /\.m-inline-mentions\s*\{([\s\S]*?)\}/, ".m-inline-mentions", [2, 2, 3, 2]],
+    ["components/mobile/MobileComposer.css", /\.m-effort-agent-tabs\s*\{([\s\S]*?)\}/, ".m-effort-agent-tabs", [2, 2, 3, 2]],
+    ["components/mobile/MobileComposer.css", /\.m-att-strip\s*\{([\s\S]*?)\}/, ".m-att-strip", [5, 5, 3, 2]],
     ["components/UsagePage.css", /\.usage-heat-scroll\s*\{([\s\S]*?)\}/, ".usage-heat-scroll", [3, 3, 4, 3]],
   ];
   for (const [rel, re, label, minPad] of stripPaddingChecks) {
@@ -606,7 +607,7 @@ test("CSS guard: mobile selection rings use inset shadows and scrollable strips 
 
 test("chat topbar breadcrumb shrinks cleanly without overlapping right controls on narrow panes", () => {
   const layoutCss = fs.readFileSync(path.join(SRC_DIR, "styles/layout.css"), "utf8");
-  const chatPaneCss = fs.readFileSync(path.join(SRC_DIR, "components/ChatPane.css"), "utf8");
+  const chatPaneCss = fs.readFileSync(path.join(SRC_DIR, "components/chat/ChatPane.css"), "utf8");
 
   const topbarMatch = layoutCss.match(/\.chat-topbar\s*\{([\s\S]*?)\}/);
   assert.ok(topbarMatch, "layout.css must define .chat-topbar");
@@ -646,7 +647,7 @@ const ALLOWED_USER_SELECT_CHROME_RULES = new Set<string>([
 const ALLOWED_CURSOR_TEXT_RULES = new Set<string>([
   "styles/layout.css::.title-btn",
   "components/Composer.css::.rich-composer-editor",
-  "components/LeadRoster.css::.endless-goal-read",
+  "ui/LeadRoster.css::.endless-goal-read",
 ]);
 
 test("CSS guard: desktop default-deny text selection contract on root and selectable content", () => {
@@ -682,11 +683,11 @@ test("CSS guard: desktop default-deny text selection contract on root and select
     ["styles/markdown.css", /(?:^|\n)\.md-root\s*\{([\s\S]*?)\}/, ".md-root"],
     ["styles/markdown.css", /(?:^|\n)\.md-file-code\s*\{([\s\S]*?)\}/, ".md-file-code"],
     ["components/CenterTabViewer.css", /(?:^|\n)\.git-diff-code\s*\{([\s\S]*?)\}/, ".git-diff-code"],
-    ["components/ChatPane.css", /(?:^|\n)\.msg-user\s*\{([\s\S]*?)\}/, ".msg-user"],
+    ["components/chat/ChatPane.css", /(?:^|\n)\.msg-user\s*\{([\s\S]*?)\}/, ".msg-user"],
     ["styles/primitives.css", /(?:^|\n)\.msg-error\s*\{([\s\S]*?)\}/, ".msg-error"],
     ["styles/process-steps.css", /(?:^|\n)\.ps-think-body\s*\{([\s\S]*?)\}/, ".ps-think-body"],
-    ["components/MobileMessageItem.css", /(?:^|\n)\.m-msg-user\s*\{([\s\S]*?)\}/, ".m-msg-user"],
-    ["components/MobileMessageItem.css", /(?:^|\n)\.m-msg-body\s*\{([\s\S]*?)\}/, ".m-msg-body"],
+    ["components/mobile/MobileMessageItem.css", /(?:^|\n)\.m-msg-user\s*\{([\s\S]*?)\}/, ".m-msg-user"],
+    ["components/mobile/MobileMessageItem.css", /(?:^|\n)\.m-msg-body\s*\{([\s\S]*?)\}/, ".m-msg-body"],
   ];
   for (const [rel, re, label] of requiredSelectable) {
     const css = stripCssComments(fs.readFileSync(path.join(SRC_DIR, rel), "utf8"));
@@ -793,7 +794,7 @@ test("settings/accounts flex scroll panes keep flex-shrink: 0, valid button clas
     assert.match(css, re, `${rel} must protect ${label} with flex-shrink: 0`);
   }
 
-  const loginTsx = fs.readFileSync(path.join(SRC_DIR, "components/HarnessLoginModal.tsx"), "utf8");
+  const loginTsx = fs.readFileSync(path.join(SRC_DIR, "ui/HarnessLoginModal.tsx"), "utf8");
   assert.doesNotMatch(loginTsx, /className="[^"]*\bbtn-(?:primary|ghost)\b/, "HarnessLoginModal must use 'btn primary' / 'btn ghost'");
 
   for (const rel of [
@@ -805,7 +806,7 @@ test("settings/accounts flex scroll panes keep flex-shrink: 0, valid button clas
     "components/accounts/AccountQuotaBlocks.tsx",
     "components/accounts/AddAccountModal.tsx",
     "components/accounts/OAuthLoginFlowPanel.tsx",
-    "components/APIProviderWorkspace.tsx",
+    "components/accounts/APIProviderWorkspace.tsx",
   ]) {
     const tsx = fs.readFileSync(path.join(SRC_DIR, rel), "utf8");
     assert.doesNotMatch(tsx, /className="[^"]*\bbtn(?:\s+(?:primary|ghost))?\s+sm\b/, `${rel} must use 'btn-sm' instead of 'sm'`);
@@ -891,7 +892,7 @@ test("CSS guard: custom-pop primitives and menu rows prevent long-text wrap over
   assert.match(popMetaRule[1], /\bflex-shrink\s*:\s*0\b/);
   assert.match(popMetaRule[1], /\bwhite-space\s*:\s*nowrap\b/);
 
-  const tooltipCss = stripCssComments(fs.readFileSync(path.join(SRC_DIR, "components/GlobalTooltip.css"), "utf8"));
+  const tooltipCss = stripCssComments(fs.readFileSync(path.join(SRC_DIR, "ui/GlobalTooltip.css"), "utf8"));
   assert.match(
     tooltipCss,
     /\.clowder-tooltip\s*\{[\s\S]*?\bmax-width\s*:\s*min\([^)]*100vw/,

@@ -1,4 +1,4 @@
-import { WorkingIndicator } from "./WorkingIndicator";
+import { WorkingIndicator } from "../ui/WorkingIndicator";
 import {
   AlertCircle,
   Check,
@@ -20,7 +20,7 @@ import {
   type FeedbackType,
 } from "../lib/feedback.ts";
 import { writeTextToClipboard } from "../lib/messageCopy";
-import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
+import { AVATAR_SIZE, AgentAvatar } from "../ui/AgentAvatar";
 
 export interface FallbackResult {
   openOk: boolean;

@@ -1,8 +1,8 @@
 import { useState } from "react";
 import { Brain, Folder, Pencil, Trash2 } from "lucide-react";
 import { useI18n } from "../../lib/i18n";
-import { AVATAR_SIZE, AgentAvatar } from "../AgentAvatar";
-import { WorkingIndicator } from "../WorkingIndicator";
+import { AVATAR_SIZE, AgentAvatar } from "../../ui/AgentAvatar";
+import { WorkingIndicator } from "../../ui/WorkingIndicator";
 import type { Agent, MemoryCreateRequest, MemoryItem, MemoryScope, MemoryStatus, Project } from "../../lib/api";
 import {
   agentName,
@@ -12,7 +12,7 @@ import {
   memoryScopeLabel,
   memorySummary,
   withEditingMemoryItem,
-} from "../memoryViewUtils";
+} from "../../lib/memoryViewUtils";
 import { MemoryItemForm, MemoryStateBox } from "./MemoryItemForm";
 
 export interface MemoryItemsPanelProps {

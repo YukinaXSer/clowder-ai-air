@@ -20,7 +20,7 @@ import {
   type RailGutterMode,
 } from "../../lib/chatTurnIndex";
 import { useI18n } from "../../lib/i18n";
-import { AVATAR_SIZE, AgentAvatar } from "../AgentAvatar";
+import { AVATAR_SIZE, AgentAvatar } from "../../ui/AgentAvatar";
 import type { TimelineItem } from "../ChatTimelineRow";
 import "./ChatTurnRail.css";
 

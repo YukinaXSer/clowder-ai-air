@@ -2,7 +2,7 @@ import { ChevronDown, ChevronUp, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { CommonsCell, CommonsColumn, CommonsRow, CommonsRowDetail, CommonsRowsPage } from "../../lib/api";
 import { formatLocaleTag, useI18n } from "../../lib/i18n";
-import { classifyDrawerFields, formatBytes } from "../dataViewUtils";
+import { classifyDrawerFields, formatBytes } from "./dataViewUtils";
 import { MarkdownContent } from "../markdown/MarkdownContent";
 import { DEFAULT_DRAWER_HEIGHT, renderStatusPill, renderStructuredObject } from "./dataCellRenderers";
 

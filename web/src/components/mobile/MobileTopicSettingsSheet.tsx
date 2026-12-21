@@ -4,8 +4,8 @@ import { api, type Agent, type DetectedHarness, type Project, type Topic } from 
 import { resolveEffectiveNewTopicProjectId } from "../../lib/newTopicPrefs";
 import type { RelayHostState } from "../../lib/relayClient";
 import { compareTopics } from "../../lib/topicFilter";
-import { AVATAR_SIZE, AgentAvatar, resolveFormattedAgentRuntime } from "../AgentAvatar";
-import { MobileBottomSheet } from "../MobileBottomSheet";
+import { AVATAR_SIZE, AgentAvatar, resolveFormattedAgentRuntime } from "../../ui/AgentAvatar";
+import { MobileBottomSheet } from "./MobileBottomSheet";
 
 export interface MobileNewTopicSheetProps {
   open: boolean;

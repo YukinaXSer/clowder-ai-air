@@ -18,8 +18,8 @@ import {
   CLIInstalledRow,
   CLIMissingRow,
 } from "./CLIToolsSettingsParts";
-import { SettingsHeader } from "./SettingsHeader";
-import { RefreshSpinner } from "./WorkingIndicator";
+import { SettingsHeader } from "../ui/SettingsHeader";
+import { RefreshSpinner } from "../ui/WorkingIndicator";
 import "./CLIToolsSettingsTab.css";
 
 interface CLIToolsSettingsTabProps {

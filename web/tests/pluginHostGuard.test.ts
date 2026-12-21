@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 const WEB_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 const HOST_FILES = [
-  "src/components/PluginViewFrame.tsx",
+  "src/ui/PluginViewFrame.tsx",
   "src/lib/activePlugins.ts",
 ];
 

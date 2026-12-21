@@ -7,9 +7,9 @@ import type {
 } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
 import type { TrendMetric } from "../../lib/usageTrend";
-import { AVATAR_SIZE, AgentAvatar } from "../AgentAvatar";
-import { SearchField } from "../SearchField";
-import { SelectField } from "../SelectField";
+import { AVATAR_SIZE, AgentAvatar } from "../../ui/AgentAvatar";
+import { SearchField } from "../../ui/SearchField";
+import { SelectField } from "../../ui/SelectField";
 import { HeatmapSection } from "./HeatmapSection";
 import { SplitTrendSection } from "./SplitTrendSection";
 import {

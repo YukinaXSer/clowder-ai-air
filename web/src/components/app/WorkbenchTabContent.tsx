@@ -2,7 +2,7 @@ import type React from "react";
 import { Suspense, lazy } from "react";
 import { BrowserTabView } from "../BrowserTabView";
 import { CenterTabViewer, makeFileCenterTab, makeWorkCenterTab } from "../CenterTabViewer";
-import type { OpenWork } from "../MessageWorkCard";
+import type { OpenWork } from "../../ui/MessageWorkCard";
 import { WorkPreviewSurface } from "../WorkPreviewSurface";
 import { HtmlVisualFrame } from "../markdown/HtmlVisualFrame";
 import type { Agent, Approval, ProjectWorktrees, Topic, Work } from "../../lib/api";

@@ -8,7 +8,7 @@ import {
 import { useEffect, useState } from "react";
 import { api, type LibraryProject, type LibraryViewData, type Project } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
-import { AgentHandChips } from "../LibraryAgentIcons";
+import { AgentHandChips } from "./LibraryAgentIcons";
 import { tildePath, type RunLibraryMutation } from "./helpers";
 
 interface ProjectsTabProps {

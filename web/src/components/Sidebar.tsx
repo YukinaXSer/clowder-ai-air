@@ -11,7 +11,7 @@ import {
   type NewTopicButtonPosition,
 } from "../lib/newTopicPrefs";
 import { getStyleCopy, useUIStyle } from "../lib/uiStyle";
-import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
+import { AVATAR_SIZE, AgentAvatar } from "../ui/AgentAvatar";
 import { SidebarSearchStrip } from "./sidebar/SidebarFilterChips";
 import type { SidebarRowContext } from "./sidebar/SidebarTopicRows";
 import { useSidebarDrag } from "./sidebar/useSidebarDrag";
@@ -24,9 +24,9 @@ import {
   SidebarTopicListArea,
 } from "./SidebarParts";
 import { getSortLabel } from "./SidebarViewMenu";
-import type { TopicContextMenuState } from "./TopicContextMenu";
-import { useTopicGroups } from "./TopicGroups";
-import { WorkingIndicator } from "./WorkingIndicator";
+import type { TopicContextMenuState } from "../ui/TopicContextMenu";
+import { useTopicGroups } from "./sidebar/TopicGroups";
+import { WorkingIndicator } from "../ui/WorkingIndicator";
 import "./Sidebar.css";
 
 interface SidebarProps {

@@ -13,7 +13,7 @@ import { createContext, useCallback, useContext, useEffect, useId, useMemo, useR
 import { topicFileRawUrl, topicVisualUrl } from "../../lib/api";
 import { tr, useI18n } from "../../lib/i18n";
 import type { PreviewTab } from "../../lib/workbenchTabs";
-import { SaveWorkButton } from "../SaveWork";
+import { SaveWorkButton } from "../../ui/SaveWork";
 import { parseVisualResourceNotice, type VisualResourceNotice } from "./htmlVisualFallback";
 import {
   buildSandboxedSrcDoc,

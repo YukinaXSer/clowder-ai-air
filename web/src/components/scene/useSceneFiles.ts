@@ -16,7 +16,7 @@ import {
   type TreeListing,
 } from "../../lib/api";
 import { matchProjectRelativePath, parentDirOfPath } from "../../lib/fileRef";
-import type { BrowsingWorktree } from "../WorktreePopover";
+import type { BrowsingWorktree } from "../../ui/WorktreePopover";
 import { isPathUnderRoot, type PanelTab } from "./sceneUtils";
 
 interface UseSceneFilesArgs {

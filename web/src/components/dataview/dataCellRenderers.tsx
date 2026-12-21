@@ -9,7 +9,7 @@ import {
   pickDefaultVisibleCols,
   statusToneClass,
   summarizeTruncatedJsonCell,
-} from "../dataViewUtils";
+} from "./dataViewUtils";
 
 export const PAGE_SIZE = 50;
 export const RAIL_STORAGE_KEY = "clowder.data.railOpen";

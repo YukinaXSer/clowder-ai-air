@@ -4,7 +4,7 @@ import { api, type TopicAutoArchiveStatus } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
 import type { ReplyFoldMode } from "../../lib/messageFold";
 import { fetchCached, getCached, setCached, VIEW_CACHE_KEYS } from "../../lib/viewCache";
-import { NumberField } from "../NumberField";
+import { NumberField } from "../../ui/NumberField";
 
 export interface ChatArchiveSectionProps {
   replyFoldMode: ReplyFoldMode;

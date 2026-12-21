@@ -15,8 +15,8 @@ import {
 import { getDesktopPlatform, isDesktopApp, supportsDesktopSystemControls } from "../../lib/desktopBridge";
 import { formatUpdateProgressHeadline } from "../../lib/updateProgress";
 import { useI18n } from "../../lib/i18n";
-import { LegacyMigration } from "../LegacyMigration";
-import { RefreshSpinner } from "../WorkingIndicator";
+import { LegacyMigration } from "../../ui/LegacyMigration";
+import { RefreshSpinner } from "../../ui/WorkingIndicator";
 import { DeveloperOptionsSection } from "./DeveloperOptionsSection";
 import { SystemRuntimeControls, useSystemRuntimeState } from "./SystemRuntimeControls";
 

@@ -9,8 +9,8 @@ import {
 } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
 import { editLibraryScope } from "../../lib/librarySelection";
-import { AgentHandChips } from "../LibraryAgentIcons";
-import { SelectField } from "../SelectField";
+import { AgentHandChips } from "./LibraryAgentIcons";
+import { SelectField } from "../../ui/SelectField";
 import {
   formatKVLines,
   getMcpTransportOptions,

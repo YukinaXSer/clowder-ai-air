@@ -1,6 +1,6 @@
 import { isAgentReady, type Agent, type DetectedHarness, type Message, type Topic } from "../../lib/api";
 import { resolveAgentRuntimeDisplay } from "../../lib/topicEffort";
-import { resolveFormattedAgentRuntime } from "../AgentAvatar";
+import { resolveFormattedAgentRuntime } from "../../ui/AgentAvatar";
 import type { AgentRuntimeMeta } from "./ChatTimelineView";
 
 export function buildAgentRuntimeMetaMap(

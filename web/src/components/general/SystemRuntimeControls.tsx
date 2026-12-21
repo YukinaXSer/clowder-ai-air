@@ -22,7 +22,7 @@ import {
   waitForRestartRecovery,
 } from "../../lib/desktopSystem";
 import { useI18n } from "../../lib/i18n";
-import { RefreshSpinner } from "../WorkingIndicator";
+import { RefreshSpinner } from "../../ui/WorkingIndicator";
 
 function formatRuntimeSummary(
   runtime: SystemRuntimeInfo | null,

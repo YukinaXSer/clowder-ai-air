@@ -6,7 +6,7 @@ import {
   isMemoryKind, MEMORY_KINDS, MEMORY_SCOPES, memoryKindLabel, memoryProjectAlias,
   memoryScopeLabel, memorySummary, parsePositiveMinutes, readyMemoryAgents,
   findReadyMemoryAgent, toMemoryConfigDraft, withEditingMemoryItem,
-} from "../src/components/memoryViewUtils.ts";
+} from "../src/lib/memoryViewUtils.ts";
 test("memory keeps the seven kinds and three scopes", () => {
   assert.deepEqual(MEMORY_KINDS.map((item) => item.value), [
     "profile", "preference", "rule", "reference", "fact", "procedure", "episode",

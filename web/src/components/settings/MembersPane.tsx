@@ -11,9 +11,9 @@ import type {
   UIStyle,
 } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
-import { AgentProfilePane, hasAgentProfileContent } from "../AgentProfilePane";
-import type { HarnessLoginRequest } from "../HarnessLoginModal";
-import type { SettingsTab } from "../SettingsModal";
+import { AgentProfilePane, hasAgentProfileContent } from "./AgentProfilePane";
+import type { HarnessLoginRequest } from "../../ui/HarnessLoginModal";
+import type { SettingsTab } from "../../lib/settingsTypes";
 import { MemberEmptyState } from "./MemberEmptyState";
 import { MemberHeroHeader } from "./MemberHeroHeader";
 import { MemberListSidebar } from "./MemberListSidebar";

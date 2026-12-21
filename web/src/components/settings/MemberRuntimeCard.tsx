@@ -5,14 +5,14 @@ import { refreshHarnessesThenNotify } from "../../lib/harnessRefresh";
 import { useI18n } from "../../lib/i18n";
 import { supportsFast } from "../../lib/memberDraft";
 import { resolveEffortTier, shortenModelLabel } from "../../lib/topicEffort";
-import { HarnessGlyph, getHarnessInfo } from "../AgentAvatar";
-import type { HarnessLoginRequest } from "../HarnessLoginModal";
+import { HarnessGlyph, getHarnessInfo } from "../../ui/AgentAvatar";
+import type { HarnessLoginRequest } from "../../ui/HarnessLoginModal";
 import {
   ModelPickerPopover,
   formatEffortShort,
   getDisplayModelTitle,
   resolveHarnessModelOptions,
-} from "../ModelPickerPopover";
+} from "./ModelPickerPopover";
 import { MemberAccountRow } from "./MemberAccountRow";
 import type { MemberPopover } from "./useMembersDraft";
 

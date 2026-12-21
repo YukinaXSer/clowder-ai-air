@@ -19,9 +19,9 @@ import {
 
 type ApprovalState = ReturnType<typeof classifyApprovalState>;
 import { useI18n } from "../lib/i18n";
-import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
+import { AVATAR_SIZE, AgentAvatar } from "../ui/AgentAvatar";
 import { ApprovalPreview, ApprovalWorks, InboxFeedback } from "./ApprovalWorks";
-import type { OpenWork } from "./MessageWorkCard";
+import type { OpenWork } from "../ui/MessageWorkCard";
 import "./InlineApprovalCard.css";
 
 // Inbox cards can belong to another topic, even on the active host.

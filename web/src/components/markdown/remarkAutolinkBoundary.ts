@@ -16,6 +16,14 @@
  *    or `<url>` links (which keep full Unicode IRI support).
  */
 
+import {
+  isAutolinkTrailPunctuation,
+  isAutolinkUrlBoundary,
+  trimAutolinkTrailingPunctuation,
+} from "../../lib/autolinkBoundary.ts";
+
+export { isAutolinkUrlBoundary, trimAutolinkTrailingPunctuation };
+
 type MicromarkCode = number | null;
 type MicromarkState = (code: MicromarkCode) => MicromarkState | undefined;
 
@@ -81,31 +89,8 @@ function isAsciiAlphanumeric(code: MicromarkCode): boolean {
   return code !== null && ((code >= 48 && code <= 57) || isAsciiAlpha(code));
 }
 
-/**
- * Returns true if `code` cannot belong to a bare autolink literal URL.
- * Covers EOF, micromark negative line-ending/tab codes, ASCII control/space (`<= 0x20`),
- * DEL (`0x7f`), all non-ASCII characters (`> 0x7e`), and `<`, `>`, `` ` ``.
- */
-export function isAutolinkUrlBoundary(code: number | null): boolean {
-  if (code === null || code <= 32 || code >= 127) return true;
-  return code === 60 || code === 62 || code === 96;
-}
-
 function isTrailPunctuation(code: MicromarkCode): boolean {
-  return (
-    code === 33 || // !
-    code === 34 || // "
-    code === 39 || // '
-    code === 41 || // )
-    code === 42 || // *
-    code === 44 || // ,
-    code === 46 || // .
-    code === 58 || // :
-    code === 59 || // ;
-    code === 63 || // ?
-    code === 95 || // _
-    code === 126 // ~
-  );
+  return isAutolinkTrailPunctuation(code);
 }
 
 function isNonAsciiDelimiter(code: number): boolean {
@@ -455,38 +440,6 @@ function isAutolinkLiteralNode(node: MdastNode): boolean {
   const cs = child.position?.start?.offset;
   const ce = child.position?.end?.offset;
   return ns !== undefined && ne !== undefined && ns === cs && ne === ce;
-}
-
-export function trimAutolinkTrailingPunctuation(raw: string): [string, string] {
-  let end = raw.length;
-  while (end > 0) {
-    const code = raw.charCodeAt(end - 1);
-    if (isTrailPunctuation(code) || code === 93) {
-      // Preserve balanced `)` belonging to the URL (e.g. `https://en.wikipedia.org/wiki/Foo_(bar)`).
-      if (code === 41) {
-        let openCount = 0;
-        let closeCount = 0;
-        for (let i = 0; i < end; i++) {
-          const c = raw.charCodeAt(i);
-          if (c === 40) openCount++;
-          else if (c === 41) closeCount++;
-        }
-        if (closeCount <= openCount) break;
-      }
-      // Strip trailing `&entity;` as a whole if ending with `;`.
-      if (code === 59) {
-        const entityMatch = raw.slice(0, end).match(/&[A-Za-z]+;$/);
-        if (entityMatch) {
-          end -= entityMatch[0].length;
-          continue;
-        }
-      }
-      end--;
-      continue;
-    }
-    break;
-  }
-  return [raw.slice(0, end), raw.slice(end)];
 }
 
 function splitAutolinkTextAtBoundary(text: string): [string, string] | null {

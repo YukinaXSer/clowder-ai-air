@@ -26,10 +26,10 @@ import {
   writeTextToClipboard,
 } from "../lib/messageCopy";
 import { openWebLink } from "../lib/openRouter";
-import { useFileActions } from "./FileContextMenu";
+import { useFileActions } from "../ui/FileContextMenu";
 import { MarkdownContent } from "./markdown/MarkdownContent";
-import type { OpenWork } from "./MessageWorkCard";
-import { WorkingIndicator } from "./WorkingIndicator";
+import type { OpenWork } from "../ui/MessageWorkCard";
+import { WorkingIndicator } from "../ui/WorkingIndicator";
 
 export function formatTime(iso: string): string {
   const d = new Date(iso);

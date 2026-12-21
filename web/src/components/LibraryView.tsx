@@ -1,4 +1,4 @@
-import { RefreshSpinner } from "./WorkingIndicator";
+import { RefreshSpinner } from "../ui/WorkingIndicator";
 import {
   AlertTriangle,
   BookOpen,
@@ -19,7 +19,7 @@ import {
 } from "../lib/api";
 import { useI18n } from "../lib/i18n";
 import { fetchCached, getCached, setCached, VIEW_CACHE_KEYS } from "../lib/viewCache";
-import { groupTwinTargets } from "./LibraryAgentIcons";
+import { groupTwinTargets } from "./library/LibraryAgentIcons";
 import { InstructionsTab } from "./library/InstructionsTab";
 import { LibrarySyncBanner } from "./library/LibrarySyncBanner";
 import { MagpieImportModal, type MagpieModalState } from "./library/MagpieImportModal";

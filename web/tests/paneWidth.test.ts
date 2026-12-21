@@ -115,7 +115,7 @@ test("both draft containers share the reading preference", () => {
 });
 
 test("reading handles stay anchored beside the composer with neutral hover and drag-only accent", () => {
-  const chatPane = readFileSync(new URL("../src/components/ChatPane.tsx", import.meta.url), "utf8");
+  const chatPane = readFileSync(new URL("../src/components/chat/ChatPane.tsx", import.meta.url), "utf8");
   assert.match(chatPane, /<div className="composer-stage">\s*<ReadingHandles/);
   assert.doesNotMatch(chatPane, /<div className="timeline-stage">\s*<ReadingHandles/);
 

@@ -21,13 +21,13 @@ import type {
 } from "../../lib/api";
 import type { RelayHostState } from "../../lib/relayClient";
 import type { LightboxOpenRequest } from "../../lib/topicImages";
-import { MobileComposer } from "../MobileComposer";
+import { MobileComposer } from "./MobileComposer";
 import {
   MobileDmGroupRow,
   MobileMessageItem,
   groupMobileTimelineItems,
   type AgentRuntimeBadgeMeta,
-} from "../MobileMessageItem";
+} from "./MobileMessageItem";
 
 type MobileTimelineEntry = ReturnType<typeof groupMobileTimelineItems>[number];
 

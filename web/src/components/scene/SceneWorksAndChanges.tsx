@@ -1,12 +1,12 @@
 import { MessageSquareQuote } from "lucide-react";
 import type { GitRepoStatus, Work } from "../../lib/api";
+import { CLOWDER_FILE_REF_MIME } from "../../lib/composerDrag";
 import { useI18n } from "../../lib/i18n";
+import { makeDiffCenterTab, type CenterTab } from "../../lib/workbenchTabs";
+import { formatRelativeWorkTime, getWorkKindLabel } from "../../lib/workFormat";
 import { formatWorkToken } from "../../lib/works";
-import { makeDiffCenterTab, type CenterTab } from "../CenterTabViewer";
-import { CLOWDER_FILE_REF_MIME } from "../Composer";
-import { useFileActions } from "../FileContextMenu";
-import { shortenHomePath } from "../FolderPickerPopover";
-import { formatRelativeWorkTime, getWorkKindLabel } from "../WorkPreviewSurface";
+import { useFileActions } from "../../ui/FileContextMenu";
+import { shortenHomePath } from "../../ui/FolderPickerPopover";
 import { splitRelPath } from "./sceneUtils";
 
 export function SceneWorksList({

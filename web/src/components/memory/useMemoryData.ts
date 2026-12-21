@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { api, type MemoryCreateRequest, type MemoryDreamRun, type MemoryItem, type MemoryScope, type MemoryStatus } from "../../lib/api";
-import { errorText } from "../memoryViewUtils";
+import { errorText } from "../../lib/memoryViewUtils";
 
 export interface UseMemoryDataArgs {
   debouncedQuery: string;

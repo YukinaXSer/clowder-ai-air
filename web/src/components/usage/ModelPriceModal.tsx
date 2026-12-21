@@ -2,7 +2,7 @@ import { X } from "lucide-react";
 import { useState } from "react";
 import type { UsageModelGroup, UsageModelPrice } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
-import { NumberField } from "../NumberField";
+import { NumberField } from "../../ui/NumberField";
 
 export interface ModelPriceModalProps {
   model: UsageModelGroup;

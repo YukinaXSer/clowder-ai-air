@@ -7,8 +7,8 @@ import {
   resolveAgentEffortMeta,
   resolveEffortTier,
 } from "../../lib/topicEffort";
-import { AVATAR_SIZE, AgentAvatar, resolveFormattedAgentRuntime } from "../AgentAvatar";
-import { MobileBottomSheet } from "../MobileBottomSheet";
+import { AVATAR_SIZE, AgentAvatar, resolveFormattedAgentRuntime } from "../../ui/AgentAvatar";
+import { MobileBottomSheet } from "./MobileBottomSheet";
 
 export interface MobileMentionSheetProps {
   open: boolean;

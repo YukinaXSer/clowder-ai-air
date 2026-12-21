@@ -12,7 +12,7 @@ import {
 import { useI18n } from "../../lib/i18n";
 import { deriveMentionHandle } from "../../lib/memberDraft";
 import { AVATAR_GLYPH_SENTINEL, findCatCafePreset } from "../../lib/uiStyle";
-import { AVATAR_SIZE, AgentAvatar, HarnessGlyph } from "../AgentAvatar";
+import { AVATAR_SIZE, AgentAvatar, HarnessGlyph } from "../../ui/AgentAvatar";
 import type { MemberPopover } from "./useMembersDraft";
 
 export interface MemberHeroHeaderProps {

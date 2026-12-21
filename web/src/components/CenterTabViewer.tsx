@@ -2,15 +2,10 @@ import hljs from "highlight.js/lib/common";
 import { Music } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { ApiError, api, type Agent, type Project, type TopicFilePreview } from "../lib/api";
-import {
-  basenameOfPath,
-  canonicalizeFileRef,
-  parentDirOfPath,
-  parseLocalFileRef,
-} from "../lib/fileRef";
+import { parentDirOfPath, parseLocalFileRef } from "../lib/fileRef";
 import { useI18n } from "../lib/i18n";
 import { snapshotTitle } from "../lib/topicImages";
-import type { DocumentTab, WorkbenchTab } from "../lib/workbenchTabs";
+import type { DocumentTab } from "../lib/workbenchTabs";
 import { DiffTabContent } from "./CenterDiffTabContent";
 import {
   FileTabBinaryView,
@@ -22,43 +17,13 @@ import {
   type FileCenterTab,
   type FileTabErrorInfo,
 } from "./CenterFileTabParts";
-import { useFileActions } from "./FileContextMenu";
+import { useFileActions } from "../ui/FileContextMenu";
 import { ImageLightbox } from "./markdown/FilePreviewModal";
 import { MarkdownContent } from "./markdown/MarkdownContent";
-import { PluginViewFrame, useContentProvider } from "./PluginViewFrame";
+import { PluginViewFrame, useContentProvider } from "../ui/PluginViewFrame";
 import "./CenterTabViewer.css";
 
-export { makeWorkCenterTab } from "../lib/workbenchTabs";
-
-export type CenterTab = WorkbenchTab;
-
-export function makeFileCenterTab(fileRef: string, projects: Project[]): DocumentTab {
-  const parsed = parseLocalFileRef(fileRef);
-  const canonical = canonicalizeFileRef(fileRef, projects);
-  const title = snapshotTitle(parsed.basename || fileRef);
-  return {
-    id: `file:${canonical}`,
-    kind: "file",
-    title,
-    fileRef,
-    canonicalPath: canonical,
-  };
-}
-
-export function makeDiffCenterTab(params: {
-  repoPath: string;
-  repoName: string;
-  relPath: string;
-  status: string;
-}): DocumentTab {
-  const title = basenameOfPath(params.relPath) || params.relPath;
-  return {
-    id: `diff:${params.repoPath.replace(/[\\/]+$/, "")}::${params.relPath}`,
-    kind: "diff",
-    title,
-    ...params,
-  };
-}
+export { makeDiffCenterTab, makeFileCenterTab, makeWorkCenterTab, type CenterTab } from "../lib/workbenchTabs";
 
 function isMarkdownFileName(name: string): boolean {
   const lower = name.toLowerCase();

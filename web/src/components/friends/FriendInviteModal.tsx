@@ -2,8 +2,8 @@ import { Check, Copy, PawPrint, Share2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { FriendActiveInvite } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
-import { AVATAR_SIZE, AgentAvatar } from "../AgentAvatar";
-import { RefreshSpinner } from "../WorkingIndicator";
+import { AVATAR_SIZE, AgentAvatar } from "../../ui/AgentAvatar";
+import { RefreshSpinner } from "../../ui/WorkingIndicator";
 import { friendCatToAgent } from "./friendsUtils";
 
 export interface FriendInviteModalProps {

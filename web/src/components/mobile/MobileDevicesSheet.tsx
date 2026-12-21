@@ -1,7 +1,7 @@
 import { Check, Laptop, Monitor, QrCode, Server, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { relayClient, type RelayHostState } from "../../lib/relayClient";
-import { MobileBottomSheet } from "../MobileBottomSheet";
+import { MobileBottomSheet } from "./MobileBottomSheet";
 import type { ThemeChoice } from "./mobileTypes";
 
 function pickHostIcon(name: string) {

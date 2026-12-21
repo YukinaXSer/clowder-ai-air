@@ -8,7 +8,7 @@ import {
   type InboxPendingEntry,
   type InboxPopoverPosition,
 } from "../lib/inbox";
-import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
+import { AVATAR_SIZE, AgentAvatar } from "../ui/AgentAvatar";
 import { classifyApprovalState } from "../lib/approvalCard";
 import { tr, useI18n } from "../lib/i18n";
 import type { Locale } from "../lib/api";

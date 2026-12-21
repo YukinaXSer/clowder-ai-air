@@ -120,7 +120,7 @@ test("computeQuotaPace returns null for display-only, expired, unknown-span, or 
 
 test("QuotaBar wraps track in a non-shrinking horizontal flex row so height never collapses in column containers", () => {
   const css = fs.readFileSync(
-    path.resolve(import.meta.dirname, "../src/components/QuotaBar.css"),
+    path.resolve(import.meta.dirname, "../src/ui/QuotaBar.css"),
     "utf8",
   );
   const rowMatch = css.match(/\.quota-bar-row\s*\{([\s\S]*?)\}/);

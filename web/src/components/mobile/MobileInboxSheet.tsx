@@ -5,7 +5,7 @@ import { classifyApprovalState } from "../../lib/approvalCard";
 import { relayClient, type RelayHostState } from "../../lib/relayClient";
 import { ApprovalHistoryWorks } from "../ApprovalWorks";
 import { InlineApprovalCard } from "../InlineApprovalCard";
-import { MobileBottomSheet } from "../MobileBottomSheet";
+import { MobileBottomSheet } from "./MobileBottomSheet";
 import type { MultiHostInboxEntry } from "./mobileTypes";
 
 export interface MobileInboxSheetProps {

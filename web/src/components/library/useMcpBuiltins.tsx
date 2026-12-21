@@ -12,8 +12,8 @@ import {
 } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
 import { fetchCached, getCached, setCached, VIEW_CACHE_KEYS } from "../../lib/viewCache";
-import { AgentAvatar, AVATAR_SIZE } from "../AgentAvatar";
-import { errorText, memorySummary } from "../memoryViewUtils";
+import { AgentAvatar, AVATAR_SIZE } from "../../ui/AgentAvatar";
+import { errorText, memorySummary } from "../../lib/memoryViewUtils";
 import type { BrowserUninstallState } from "./BrowserMcpModals";
 import {
   detectClientBrowserHint,

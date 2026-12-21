@@ -12,7 +12,7 @@ import {
 import type React from "react";
 import type { Locale, RelayActivePairing, RelayStatusView } from "../lib/api";
 import { formatLocaleTag, useI18n } from "../lib/i18n";
-import { RefreshSpinner } from "./WorkingIndicator";
+import { RefreshSpinner } from "../ui/WorkingIndicator";
 
 export type DevicesView = "overview" | "relay";
 export type RelayMode = "official" | "custom";

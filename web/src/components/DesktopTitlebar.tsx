@@ -1,4 +1,4 @@
-import { WorkingIndicator } from "./WorkingIndicator";
+import { WorkingIndicator } from "../ui/WorkingIndicator";
 import {
   AlertCircle, ArrowUp, Bell, BellOff, CheckCircle2, FileText, Globe, RefreshCw, Search,
 } from "lucide-react";

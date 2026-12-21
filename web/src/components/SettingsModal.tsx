@@ -37,31 +37,22 @@ import type { NotificationPrefs } from "../lib/notifications";
 import { getStyleCopy, useUIStyle } from "../lib/uiStyle";
 import { VIEW_CACHE_KEYS, fetchCached, getCached, subscribeCached } from "../lib/viewCache";
 import { AccountsSettingsTab } from "./AccountsSettingsTab";
-import { syncDetectedHarnesses } from "./AgentAvatar";
+import { syncDetectedHarnesses } from "../ui/AgentAvatar";
 import { CLIToolsSettingsTab } from "./CLIToolsSettingsTab";
 import { DevicesSettingsTab } from "./DevicesSettingsTab";
 import { FeedbackView } from "./FeedbackView";
 import { GeneralSettingsTab } from "./GeneralSettingsTab";
-import type { HarnessLoginRequest } from "./HarnessLoginModal";
+import type { HarnessLoginRequest } from "../ui/HarnessLoginModal";
 import { IngressSettingsTab } from "./IngressSettingsTab";
 import { PluginsSettingsTab } from "./PluginsSettingsTab";
-import { SettingsHeader } from "./SettingsHeader";
+import { SettingsHeader } from "../ui/SettingsHeader";
 import { StorageSettingsTab } from "./StorageSettingsTab";
 import { MembersPane } from "./settings/MembersPane";
 import { useMembersDraft } from "./settings/useMembersDraft";
 import "./SettingsModal.css";
 
-export type ThemePref = "light" | "dark" | "system";
-export type SettingsTab =
-  | "general"
-  | "members"
-  | "accounts"
-  | "cli"
-  | "plugins"
-  | "events"
-  | "devices"
-  | "storage"
-  | "feedback";
+import type { SettingsTab, ThemePref } from "../lib/settingsTypes";
+export type { SettingsTab, ThemePref };
 
 interface SettingsModalProps {
   onMigrationStarted: (topic: Topic) => void;

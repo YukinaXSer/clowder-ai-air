@@ -2,8 +2,8 @@ import { ArrowUpRight } from "lucide-react";
 import { useMemo } from "react";
 import type { Agent, UsageSummaryResponse } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
-import { AVATAR_SIZE, AgentAvatar } from "../AgentAvatar";
-import { SearchField } from "../SearchField";
+import { AVATAR_SIZE, AgentAvatar } from "../../ui/AgentAvatar";
+import { SearchField } from "../../ui/SearchField";
 import { fmtDuration, fmtExact, fmtMoney, fmtNum, fmtTimeShort } from "./usageFormat";
 
 export interface TopicsTabProps {

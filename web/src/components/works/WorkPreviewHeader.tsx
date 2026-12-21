@@ -20,9 +20,9 @@ import type { Agent, Work, WorkCardRef, WorkVersion } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
 import { isImeComposing } from "../../lib/ime";
 import type { WorkDownloadState } from "../../lib/workDownload";
-import { AVATAR_SIZE, AgentAvatar } from "../AgentAvatar";
-import { SelectField } from "../SelectField";
-import { WorkingIndicator } from "../WorkingIndicator";
+import { AVATAR_SIZE, AgentAvatar } from "../../ui/AgentAvatar";
+import { SelectField } from "../../ui/SelectField";
+import { WorkingIndicator } from "../../ui/WorkingIndicator";
 import { formatRelativeWorkTime, formatWorkSize, getWorkKindLabel } from "./workFormat";
 
 interface WorkPreviewHeaderProps {

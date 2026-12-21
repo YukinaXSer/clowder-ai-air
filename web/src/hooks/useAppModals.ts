@@ -1,5 +1,5 @@
 import { useCallback, useState } from "react";
-import type { HarnessLoginRequest } from "../components/HarnessLoginModal";
+import type { HarnessLoginRequest } from "../ui/HarnessLoginModal";
 import type { SettingsTab } from "../components/SettingsModal";
 import type { ProviderFocus } from "../lib/api";
 

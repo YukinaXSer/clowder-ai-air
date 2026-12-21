@@ -21,7 +21,7 @@ import { isOfficeDocument } from "../lib/workFileKind";
 import { resolveWorkOpenExternalUrl } from "../lib/workPreviewFit";
 import { ImageLightbox } from "./markdown/FilePreviewModal";
 import { MarkdownContent } from "./markdown/MarkdownContent";
-import { PluginViewFrame } from "./PluginViewFrame";
+import { PluginViewFrame } from "../ui/PluginViewFrame";
 import { useWorkPreviewData } from "./works/useWorkPreviewData";
 import { useWorkPreviewFit } from "./works/useWorkPreviewFit";
 import { WorkFitHintBar, WorkFitMenu } from "./works/WorkFitControls";

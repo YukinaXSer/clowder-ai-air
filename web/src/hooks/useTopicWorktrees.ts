@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { BrowsingWorktree } from "../components/WorktreePopover";
+import type { BrowsingWorktree } from "../ui/WorktreePopover";
 import { api, type ProjectWorktrees, type Topic } from "../lib/api";
 import { tr } from "../lib/i18n";
 

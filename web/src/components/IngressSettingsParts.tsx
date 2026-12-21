@@ -10,9 +10,9 @@ import {
 } from "lucide-react";
 import type { Agent, EventMode, IngressSource, Locale, Project } from "../lib/api";
 import { tr, useI18n } from "../lib/i18n";
-import { AVATAR_SIZE, AgentAvatar } from "./AgentAvatar";
-import { NumberField } from "./NumberField";
-import { SelectField } from "./SelectField";
+import { AVATAR_SIZE, AgentAvatar } from "../ui/AgentAvatar";
+import { NumberField } from "../ui/NumberField";
+import { SelectField } from "../ui/SelectField";
 
 export type IngressView = "list" | "detail" | "new";
 

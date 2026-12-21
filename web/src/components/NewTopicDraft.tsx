@@ -25,10 +25,10 @@ import { getStyleCopy, useUIStyle } from "../lib/uiStyle";
 import { pickRecentWorks } from "../lib/works";
 import { Composer, extractDroppedFiles, type ComposerHandle } from "./Composer";
 import { DraftNoAgentsBanner } from "./DraftNoAgentsBanner";
-import { FolderPickerPopover, shortenHomePath } from "./FolderPickerPopover";
-import type { HarnessLoginRequest } from "./HarnessLoginModal";
-import { LeadRoster } from "./LeadRoster";
-import { LegacyMigration } from "./LegacyMigration";
+import { FolderPickerPopover, shortenHomePath } from "../ui/FolderPickerPopover";
+import type { HarnessLoginRequest } from "../ui/HarnessLoginModal";
+import { LeadRoster } from "../ui/LeadRoster";
+import { LegacyMigration } from "../ui/LegacyMigration";
 import { WorkCard } from "./WorkCard";
 import "./NewTopicDraft.css";
 

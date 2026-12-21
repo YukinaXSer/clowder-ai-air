@@ -13,7 +13,7 @@ test("message cards expose one action, the exact snapshot and its format without
     esbuild: { jsx: "automatic" },
   });
   try {
-    const { MessageWorkCard } = await vite.ssrLoadModule("/src/components/MessageWorkCard.tsx");
+    const { MessageWorkCard } = await vite.ssrLoadModule("/src/ui/MessageWorkCard.tsx");
     for (const [fileName, kind, label] of [
       ["draft.DOCX", "doc", "Word"], ["deck.pptx", "doc", "PPT"],
       ["data.xlsx", "doc", "Excel"], ["book.pdf", "doc", "PDF"],

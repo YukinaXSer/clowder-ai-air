@@ -2,8 +2,8 @@ import { Check, ChevronDown, Columns3, PanelLeft } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { CommonsColumn, CommonsOverview, CommonsTableSummary } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
-import { SearchField } from "../SearchField";
-import { RefreshSpinner } from "../WorkingIndicator";
+import { SearchField } from "../../ui/SearchField";
+import { RefreshSpinner } from "../../ui/WorkingIndicator";
 
 export interface DataToolbarProps {
   scopeTabs: ReactNode;

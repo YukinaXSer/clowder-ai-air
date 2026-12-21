@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { InboxFeedback } from "../components/ApprovalWorks";
 import { makeWorkCenterTab } from "../components/CenterTabViewer";
-import type { OpenWork } from "../components/MessageWorkCard";
+import type { OpenWork } from "../ui/MessageWorkCard";
 import { api, type Approval, type CompanionSnapshot, type Topic, type Work } from "../lib/api";
 import {
   browserCommand,

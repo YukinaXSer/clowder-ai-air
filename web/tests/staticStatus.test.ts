@@ -52,7 +52,7 @@ test("desktop busy states use shared motion components", () => {
   for (const file of readdirSync(src, { recursive: true })) {
     if (typeof file !== "string" || !file.endsWith(".tsx")) continue;
     const path = file.replaceAll("\\", "/");
-    if (/^components\/(MobileComposer|MobileRelayApp|WorkingIndicator)\.tsx$/.test(path)) continue;
+    if (/^(?:ui\/WorkingIndicator|components\/mobile\/(?:MobileComposer|MobileRelayApp))\.tsx$/.test(path)) continue;
     const match = readFileSync(new URL(path, src), "utf8").match(frozen);
     assert.ok(!match, path + ": " + match?.[0]);
   }
