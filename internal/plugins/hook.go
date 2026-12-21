@@ -92,6 +92,9 @@ func invokeStreamingHook(
 	if spec == nil {
 		return nil, errors.New("hook not configured")
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	cmdArgs := spec.resolveCommand(pluginDir)
 	if len(cmdArgs) == 0 {
 		return nil, errors.New("hook command is empty")

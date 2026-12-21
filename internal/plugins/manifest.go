@@ -25,6 +25,7 @@ const (
 
 var validPluginIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
 var validContentExtRe = regexp.MustCompile(`^\.[a-z0-9]+$`)
+var validContentMimeRe = regexp.MustCompile(`^[a-z0-9][a-z0-9!#$&^_.+-]{0,63}/[a-z0-9][a-z0-9!#$&^_.+-]{0,127}$`)
 
 // Manifest is the declarative schema for `clowder-plugin.json` (v1).
 // A CLI harness plugin with standard ACP support can be defined with zero code;
@@ -63,9 +64,17 @@ type UISlotSpec struct {
 	Title string `json:"title"`
 }
 type ContentProviderSpec struct {
-	Extensions []string `json:"extensions,omitempty"`
-	Entry      string   `json:"entry"`
-	Title      string   `json:"title"`
+	Extensions []string             `json:"extensions,omitempty"`
+	Entry      string               `json:"entry"`
+	Title      string               `json:"title"`
+	SaveCopy   *ContentSaveCopySpec `json:"saveCopy,omitempty"`
+}
+
+// ContentSaveCopySpec declares optional "save revised copy to Works" capability for a content provider.
+type ContentSaveCopySpec struct {
+	Enabled    bool              `json:"enabled,omitempty"`
+	Extensions []string          `json:"extensions,omitempty"`
+	MimeTypes  map[string]string `json:"mimeTypes,omitempty"`
 }
 
 // BundledMCPManifest declares an MCP server contributed by an active plugin into the native library.
@@ -328,11 +337,31 @@ func (m *Manifest) Validate() error {
 				return fmt.Errorf("插件 %q 的 contentProviders[%d] 无效或重复", m.ID, i)
 			}
 			entries[p.Entry] = true
-			for _, ext := range p.Extensions {
+			providerExts := make(map[string]bool, len(p.Extensions))
+			for j, ext := range p.Extensions {
+				ext = strings.ToLower(strings.TrimSpace(ext))
 				if !validContentExtRe.MatchString(ext) || exts[ext] {
 					return fmt.Errorf("插件 %q 的扩展名 %q 无效或重复", m.ID, ext)
 				}
+				p.Extensions[j] = ext
 				exts[ext] = true
+				providerExts[ext] = true
+			}
+			if p.SaveCopy != nil {
+				if err := validateContentSaveCopy(m.ID, i, p.SaveCopy, providerExts); err != nil {
+					return err
+				}
+			} else if providerExts[".docx"] {
+				// Backward compatibility for legacy schemaVersion=2 manifests written before
+				// declarative saveCopy existed: preserve only the legacy DOCX save-copy capability
+				// without granting save-copy to other extensions or unrelated readers.
+				p.SaveCopy = &ContentSaveCopySpec{
+					Enabled:    true,
+					Extensions: []string{".docx"},
+					MimeTypes: map[string]string{
+						".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+					},
+				}
 			}
 		}
 		return nil
@@ -361,6 +390,45 @@ func (m *Manifest) Validate() error {
 	}
 	return nil
 }
+func validateContentSaveCopy(pluginID string, idx int, sc *ContentSaveCopySpec, providerExts map[string]bool) error {
+	allowedExts := providerExts
+	if len(sc.Extensions) > 0 {
+		clean := make([]string, 0, len(sc.Extensions))
+		subset := make(map[string]bool, len(sc.Extensions))
+		for _, raw := range sc.Extensions {
+			ext := strings.ToLower(strings.TrimSpace(raw))
+			if !validContentExtRe.MatchString(ext) || !providerExts[ext] {
+				return fmt.Errorf("插件 %q 的 contentProviders[%d].saveCopy.extensions 含未声明或无效扩展名 %q", pluginID, idx, raw)
+			}
+			if !subset[ext] {
+				subset[ext] = true
+				clean = append(clean, ext)
+			}
+		}
+		sc.Extensions = clean
+		allowedExts = subset
+	}
+	if len(sc.MimeTypes) > 0 {
+		cleanMimes := make(map[string]string, len(sc.MimeTypes))
+		for rawExt, rawMime := range sc.MimeTypes {
+			ext := strings.ToLower(strings.TrimSpace(rawExt))
+			mimeType := strings.ToLower(strings.TrimSpace(rawMime))
+			if !validContentExtRe.MatchString(ext) || !allowedExts[ext] {
+				return fmt.Errorf("插件 %q 的 contentProviders[%d].saveCopy.mimeTypes 含未允许扩展名 %q", pluginID, idx, rawExt)
+			}
+			if _, exists := cleanMimes[ext]; exists {
+				return fmt.Errorf("插件 %q 的 contentProviders[%d].saveCopy.mimeTypes 含重复扩展名 %q", pluginID, idx, rawExt)
+			}
+			if !validContentMimeRe.MatchString(mimeType) {
+				return fmt.Errorf("插件 %q 的 contentProviders[%d].saveCopy.mimeTypes[%q] MIME 类型无效", pluginID, idx, rawExt)
+			}
+			cleanMimes[ext] = mimeType
+		}
+		sc.MimeTypes = cleanMimes
+	}
+	return nil
+}
+
 func validViewPath(rel string) bool {
 	return fs.ValidPath(rel) && filepath.IsLocal(rel) && !strings.ContainsAny(rel, "\\:?#") &&
 		strings.IndexFunc(rel, func(r rune) bool { return r < 0x20 || r == 0x7f }) < 0 && !strings.HasSuffix(rel, ".") && !strings.HasSuffix(rel, " ") && !strings.Contains(rel, "./") && !strings.Contains(rel, " /")

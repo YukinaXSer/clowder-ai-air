@@ -243,7 +243,17 @@ export interface PluginInfo {
   settingsConfigured?: boolean;
   settingsMissing?: string[];
   canTestSettings?: boolean;
-  uiSlots?: { slot: string; entry: string; title?: string }[]; contentProviders?: { extensions: string[]; entry: string; title?: string }[];
+  uiSlots?: { slot: string; entry: string; title?: string }[];
+  contentProviders?: {
+    extensions: string[];
+    entry: string;
+    title?: string;
+    saveCopy?: {
+      enabled?: boolean;
+      extensions?: string[];
+      mimeTypes?: Record<string, string>;
+    };
+  }[];
 }
 
 export interface PluginInstallRequest {

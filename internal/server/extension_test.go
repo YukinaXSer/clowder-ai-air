@@ -31,6 +31,9 @@ func TestExtensionManifestAndStaticView(t *testing.T) {
 	if _, ok := runtime.FindSpec("qext"); ok || len(pm.List()) != 1 || pm.List()[0].Status != "active" || len(pm.List()[0].Capabilities) != 0 || len(pm.List()[0].UiSlots) != 1 || len(pm.List()[0].ContentProviders) != 1 {
 		t.Fatalf("bad extension info: %+v", pm.List())
 	}
+	if sc := pm.List()[0].ContentProviders[0].SaveCopy; sc == nil || !sc.Enabled || len(sc.Extensions) != 1 || sc.Extensions[0] != ".docx" {
+		t.Fatalf("expected legacy .docx saveCopy normalization on manager info, got %+v", sc)
+	}
 	s := &Server{plugins: pm, mux: http.NewServeMux()}
 	s.registerRoutes()
 	base := "/api/v1/plugins/qext/view/"

@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   findContentProvider,
   getActivePlugins,
+  resolveContentProviderSaveCopy,
   slotOf,
   subscribeActivePlugins,
   syncActivePlugins,
@@ -70,6 +71,7 @@ async function fetchSource(src: ContentSource): Promise<{ bytes: ArrayBuffer; sh
 interface PluginViewFrameProps { mode: "composer_toolbar" | "sidebar_nav" | "content_provider"; pluginId: string; entry: string; title: string; className?: string; source?: ContentSource | null; onInsertText?: (text: string) => void; onClose?: () => void; onOpenWork?: (workId: string, version?: number) => void }
 interface PluginFrameLatestProps {
   mode: PluginViewFrameProps["mode"];
+  entry: string;
   source: ContentSource | null;
   onInsertText?: (text: string) => void;
   onClose?: () => void;
@@ -78,14 +80,18 @@ interface PluginFrameLatestProps {
 
 async function handlePluginOpenWorkIntent(
   data: Record<string, unknown>,
+  pluginId: string,
   props: PluginFrameLatestProps,
   alive: () => boolean,
   reply: (ok: boolean, result: unknown) => void,
   onOpenWorkLatest: () => ((workId: string, version?: number) => void) | undefined,
 ) {
   const s = props.source;
-  if (props.mode !== "content_provider" || !s?.url || !s.name.toLowerCase().endsWith(".docx")) {
-    return reply(false, tr("仅支持正在查看的 DOCX 文档", "Only supported for the currently viewed DOCX document"));
+  const saveCap = props.mode === "content_provider" && s?.url
+    ? resolveContentProviderSaveCopy(getActivePlugins(), pluginId, props.entry, s.name)
+    : { allowed: false, ext: "", mimeType: "application/octet-stream" };
+  if (!s?.url || !saveCap.allowed) {
+    return reply(false, tr("当前文档不支持另存修订副本", "Saving a revised copy is not supported for the current document"));
   }
   const { sha256, bytes } = data;
   if (typeof sha256 !== "string" || !/^[a-f0-9]{64}$/.test(sha256) || !(bytes instanceof ArrayBuffer) || bytes.byteLength === 0 || bytes.byteLength > MAX_BYTES) {
@@ -101,7 +107,7 @@ async function handlePluginOpenWorkIntent(
   if (!alive()) return;
   const stem = s.name.replace(/\.[^.]+$/, "") || "document";
   const form = new FormData();
-  form.append("file", new Blob([bytes], { type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" }), tr(`${stem}-修订.docx`, `${stem}-revised.docx`));
+  form.append("file", new Blob([bytes], { type: saveCap.mimeType }), tr(`${stem}-修订${saveCap.ext}`, `${stem}-revised${saveCap.ext}`));
   form.append("slug", `doc-${sha256.slice(0, 12)}-${stem}`);
   form.append("title", tr(`${stem}（修订）`, `${stem} (Revised)`));
   form.append("note", tr("插件导出修订副本", "Revised copy exported by plugin"));
@@ -149,7 +155,7 @@ async function dispatchPluginFrameIntent(
     return reply(false, tr("当前挂点不支持该操作", "This action isn't supported in this slot"));
   }
   if (intent === "openWork") {
-    return handlePluginOpenWorkIntent(data, props, alive, reply, () => latest.current.onOpenWork);
+    return handlePluginOpenWorkIntent(data, pluginId, props, alive, reply, () => latest.current.onOpenWork);
   }
   reply(false, tr("不支持的操作", "Unsupported action"));
 }
@@ -164,8 +170,8 @@ export function PluginViewFrame({ mode, pluginId, entry, title, className, sourc
     return () => obs.disconnect();
   }, []);
   const frameRef = useRef<HTMLIFrameElement>(null);
-  const latest = useRef<PluginFrameLatestProps>({ mode, source, onInsertText, onClose, onOpenWork });
-  latest.current = { mode, source, onInsertText, onClose, onOpenWork };
+  const latest = useRef<PluginFrameLatestProps>({ mode, entry, source, onInsertText, onClose, onOpenWork });
+  latest.current = { mode, entry, source, onInsertText, onClose, onOpenWork };
   const entryPath = entry.split("/").filter((seg) => seg && seg !== "." && seg !== "..").map(encodeURIComponent).join("/");
   const src = entryPath ? `/api/v1/plugins/${encodeURIComponent(pluginId)}/view/${entryPath}?theme=${theme}&uiStyle=${encodeURIComponent(uiStyle)}` : "";
   useEffect(() => {
