@@ -6,7 +6,7 @@ import {
   Pin,
   Plus,
 } from "lucide-react";
-import type { MutableRefObject, RefObject } from "react";
+import { useState, type MutableRefObject, type RefObject } from "react";
 import { STATUS_META, type Project, type Topic } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
 import { isImeComposing } from "../../lib/ime";
@@ -291,11 +291,19 @@ function UrgentTopicRow({
   ctx: SidebarRowContext;
   L: LocalizeFn;
 }) {
+  const [hovered, setHovered] = useState(false);
+  const showActions = hovered || isSelected || isCtxOpen;
   return (
     <div
       data-topic-id={t.id}
       className={`topic-row${isSelected ? " is-selected" : ""}${isCtxOpen ? " is-ctx-open" : ""}`}
       title={pinnedOrigin ? pinnedOrigin.tooltip : undefined}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      onFocus={() => setHovered(true)}
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setHovered(false);
+      }}
       onClick={() => ctx.onSelectTopic(t.id)}
       onContextMenu={(e) => ctx.onOpenContextMenu(e, t)}
     >
@@ -317,27 +325,29 @@ function UrgentTopicRow({
             {t.unreadCount > 99 ? "99+" : t.unreadCount}
           </span>
         )}
-        <div className="topic-row-actions" onClick={(e) => e.stopPropagation()}>
-          <button
-            type="button"
-            className={`icon-btn sb-row-act sb-row-pin${t.pinned ? " is-pinned" : ""}`}
-            title={t.pinned ? L("取消置顶", "Unpin") : L("置顶", "Pin")}
-            aria-label={t.pinned ? L("取消置顶", "Unpin") : L("置顶", "Pin")}
-            aria-pressed={t.pinned}
-            onClick={() => ctx.onTogglePin(t)}
-          >
-            <Pin size={12} fill={t.pinned ? "currentColor" : "none"} />
-          </button>
-          <button
-            type="button"
-            className="icon-btn sb-row-act"
-            title={L("归档话题（隐藏但可搜索）", "Archive topic (hidden but searchable)")}
-            aria-label={L("归档话题", "Archive topic")}
-            onClick={() => ctx.onArchiveTopic(t)}
-          >
-            <Archive size={12} />
-          </button>
-        </div>
+        {showActions && (
+          <div className="topic-row-actions" onClick={(e) => e.stopPropagation()}>
+            <button
+              type="button"
+              className={`icon-btn sb-row-act sb-row-pin${t.pinned ? " is-pinned" : ""}`}
+              title={t.pinned ? L("取消置顶", "Unpin") : L("置顶", "Pin")}
+              aria-label={t.pinned ? L("取消置顶", "Unpin") : L("置顶", "Pin")}
+              aria-pressed={t.pinned}
+              onClick={() => ctx.onTogglePin(t)}
+            >
+              <Pin size={12} fill={t.pinned ? "currentColor" : "none"} />
+            </button>
+            <button
+              type="button"
+              className="icon-btn sb-row-act"
+              title={L("归档话题（隐藏但可搜索）", "Archive topic (hidden but searchable)")}
+              aria-label={L("归档话题", "Archive topic")}
+              onClick={() => ctx.onArchiveTopic(t)}
+            >
+              <Archive size={12} />
+            </button>
+          </div>
+        )}
       </div>
       <div className={`topic-row-sub${t.status === "error" ? " is-error" : " is-urgent"}`}>
         {t.needsReplyNote || t.statusNote || st.label}
@@ -363,6 +373,7 @@ export function SidebarTopicRow({
   ctx: SidebarRowContext;
 }) {
   const { L } = useI18n();
+  const [hovered, setHovered] = useState(false);
   const renderTopicTitleContent = (topic: Topic) => (
     <TopicTitleContent topic={topic} ctx={ctx} L={L} />
   );
@@ -404,12 +415,19 @@ export function SidebarTopicRow({
     );
   }
 
+  const showActions = hovered || isSelected || isCtxOpen;
   return (
     <div
       data-topic-id={t.id}
       data-drag-zone={isDraggable ? unitDrag!.zoneId : undefined}
       className={`topic-row is-compact${pinnedOrigin?.showSubtitle ? " has-origin" : ""}${isSelected ? " is-selected" : ""}${isCtxOpen ? " is-ctx-open" : ""}${unread ? " is-unread" : ""}${t.archived ? " is-archived" : ""}${isDragging ? " is-dragging" : ""}${showDropBefore ? " is-drop-before" : ""}${showDropAfter ? " is-drop-after" : ""}`}
       title={pinnedOrigin ? pinnedOrigin.tooltip : undefined}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      onFocus={() => setHovered(true)}
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setHovered(false);
+      }}
       onPointerDown={onPointerDown}
       onClick={() => {
         if (ctx.suppressClickRef.current) {
@@ -459,7 +477,7 @@ export function SidebarTopicRow({
             {t.unreadCount > 99 ? "99+" : t.unreadCount}
           </span>
         )}
-        <CompactTopicRowActions topic={t} ctx={ctx} L={L} />
+        {showActions && <CompactTopicRowActions topic={t} ctx={ctx} L={L} />}
       </div>
       <PinnedOriginSub origin={pinnedOrigin} />
     </div>

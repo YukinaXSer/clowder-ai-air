@@ -27,3 +27,28 @@ test("preprocessMarkdown preserves inline and fenced clowder-action text verbati
     }
   }
 });
+
+test("preprocessMarkdown splits long streaming markdown into stable prefix chunks and rejoins cleanly when complete", () => {
+  const para = (n: number) =>
+    `### Section ${n}\n\n` +
+    `Paragraph ${n} with code \`const x${n} = ${n};\` and prose explaining rendering behavior.\n\n` +
+    "```ts\n" +
+    `export const v${n} = ${n};\n` +
+    "```";
+  const prefix = Array.from({ length: 10 }, (_, idx) => para(idx + 1)).join("\n\n");
+  const snap1 = `${prefix}\n\nTail chunk alpha`;
+  const snap2 = `${prefix}\n\nTail chunk alpha + beta`;
+
+  const res1 = preprocessMarkdown(snap1, true);
+  const res2 = preprocessMarkdown(snap2, true);
+  assert.ok(res1.segments.length >= 2, `expected streaming split into >=2 segments, got ${res1.segments.length}`);
+  assert.equal(res1.segments.length, res2.segments.length);
+  // Every sealed prefix segment must stay byte-identical so React.memo skips re-parsing it.
+  for (let i = 0; i < res1.segments.length - 1; i += 1) {
+    assert.deepEqual(res1.segments[i], res2.segments[i]);
+  }
+  // Once streaming finishes, merge back to a single markdown segment for full cross-document syntax.
+  const done = preprocessMarkdown(snap2, false);
+  assert.equal(done.segments.length, 1);
+  assert.equal(done.segments[0].kind, "markdown");
+});

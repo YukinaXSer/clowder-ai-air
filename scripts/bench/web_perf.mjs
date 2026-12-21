@@ -175,16 +175,33 @@ async function launchChrome(chromeBin, profileDir) {
   return { proc, pageWsURL: pageTarget.webSocketDebuggerUrl };
 }
 
-function sampleProcessTreeCPU(rootPid) {
+function parsePsElapsedSeconds(raw) {
+  // Parses POSIX/macOS ps `time=` formats: MM:SS.cc, HH:MM:SS, or D-HH:MM:SS.
+  let days = 0;
+  let rest = raw.trim();
+  const dash = rest.indexOf("-");
+  if (dash >= 0) {
+    days = Number(rest.slice(0, dash)) || 0;
+    rest = rest.slice(dash + 1);
+  }
+  const parts = rest.split(":").map(Number);
+  if (parts.some((n) => !Number.isFinite(n))) return 0;
+  let secs = 0;
+  if (parts.length === 2) secs = parts[0] * 60 + parts[1];
+  else if (parts.length === 3) secs = parts[0] * 3600 + parts[1] * 60 + parts[2];
+  return days * 86400 + secs;
+}
+
+function sampleProcessTreeCpuSeconds(rootPid) {
   if (process.platform === "win32") return 0;
   try {
-    const out = execFileSync("ps", ["-axo", "pid=,ppid=,%cpu="], { encoding: "utf8" });
+    const out = execFileSync("ps", ["-axo", "pid=,ppid=,time="], { encoding: "utf8" });
     const rows = out
       .trim()
       .split(/\r?\n/)
       .map((l) => l.trim().split(/\s+/))
       .filter((p) => p.length >= 3)
-      .map((p) => ({ pid: Number(p[0]), ppid: Number(p[1]), cpu: Number(p[2]) || 0 }));
+      .map((p) => ({ pid: Number(p[0]), ppid: Number(p[1]), secs: parsePsElapsedSeconds(p[2]) }));
     const family = new Set([rootPid]);
     let changed = true;
     while (changed) {
@@ -196,7 +213,7 @@ function sampleProcessTreeCPU(rootPid) {
         }
       }
     }
-    return rows.filter((r) => family.has(r.pid)).reduce((s, r) => s + r.cpu, 0);
+    return rows.filter((r) => family.has(r.pid)).reduce((s, r) => s + r.secs, 0);
   } catch {
     return 0;
   }
@@ -385,16 +402,17 @@ async function runBenchmarks(distDir, chromeBin) {
       firstTokenBrowserMs - browserNowBefore - (burstRes.firstDeltaSentAt - hostNowBefore),
     );
 
-    // 5. Post-Stream Idle 5s (NO rAF loop running, pure passive idle measurement)
+    // 5. Post-Stream Idle 5s (NO rAF loop running, delta cputime over exact 5s window)
     await cdp.evalJS("window.__bench.longTasks = []; window.__bench.passiveLongTasks = true;");
     const idle0 = await cdp.getMetrics();
-    const cpuSamples = [];
-    for (let i = 0; i < 5; i += 1) {
-      await sleep(1000);
-      cpuSamples.push(sampleProcessTreeCPU(proc.pid));
-    }
+    const cpuSecs0 = sampleProcessTreeCpuSeconds(proc.pid);
+    const wall0 = performance.now();
+    await sleep(5000);
+    const wallSecs = Math.max(0.1, (performance.now() - wall0) / 1000);
+    const cpuSecs1 = sampleProcessTreeCpuSeconds(proc.pid);
     const idleLongTasks = await cdp.evalJS("window.__bench.passiveLongTasks = false; window.__bench.longTasks.length;");
     const idle1 = await cdp.getMetrics();
+    const idleCpuPct = Math.max(0, ((cpuSecs1 - cpuSecs0) / wallSecs) * 100);
 
     return {
       meta: {
@@ -429,7 +447,7 @@ async function runBenchmarks(distDir, chromeBin) {
         idleScriptMs: Number((((idle1.ScriptDuration || 0) - (idle0.ScriptDuration || 0)) * 1000).toFixed(1)),
         idleLayouts: Math.round((idle1.LayoutCount || 0) - (idle0.LayoutCount || 0)),
         idleLongTasks,
-        idleCpuPct: Number((cpuSamples.reduce((s, x) => s + x, 0) / cpuSamples.length).toFixed(2)),
+        idleCpuPct: Number(idleCpuPct.toFixed(2)),
       },
     };
   } finally {

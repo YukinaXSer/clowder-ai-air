@@ -13,6 +13,29 @@ export interface PreprocessResult {
 }
 
 const MAX_VISUALS_PER_MESSAGE = 8;
+const STREAMING_CHUNK_TARGET_CHARS = 900;
+
+function isSafeStreamingSplitBoundary(
+  nextLine: string | undefined,
+  inMathBlock: boolean,
+  htmlBlockDepth: number,
+): boolean {
+  if (inMathBlock || htmlBlockDepth > 0 || nextLine === undefined) return false;
+  const trimmed = nextLine.trim();
+  if (!trimmed) return false;
+  // Avoid splitting inside indented continuations, tables, list items, or blockquotes
+  // where breaking across ReactMarkdown roots could alter list numbering or table parsing.
+  if (/^[ \t]{2,}/.test(nextLine)) return false;
+  if (/^(?:[-*+]|\d+[.)])\s/.test(trimmed)) return false;
+  if (trimmed.startsWith("|") || trimmed.startsWith(">")) return false;
+  return true;
+}
+
+function updateHtmlBlockDepth(line: string, depth: number): number {
+  const opens = (line.match(/<(?:details|pre|table)\b[^>]*>/gi) ?? []).length;
+  const closes = (line.match(/<\/(?:details|pre|table)\s*>/gi) ?? []).length;
+  return Math.max(0, depth + opens - closes);
+}
 
 const VISUAL_DIRECTIVE_RE =
   /^\s*::(?:clowder|orca)-visual\{([^}]*)\}\s*$/;
@@ -120,11 +143,15 @@ export function preprocessMarkdown(raw: string, streaming = false): PreprocessRe
   let inFence = false;
   let fenceChar = "";
   let fenceLen = 0;
+  let inMathBlock = false;
+  let htmlBlockDepth = 0;
+  let bufChars = 0;
 
   const flushMarkdown = (unclosed = false) => {
     if (buf.length === 0) return;
     const joined = buf.join("\n");
     buf = [];
+    bufChars = 0;
     if (!joined.trim()) return;
     segments.push({
       kind: "markdown",
@@ -143,16 +170,17 @@ export function preprocessMarkdown(raw: string, streaming = false): PreprocessRe
       fenceLen = fenceMatch[1].length;
       // Preserve ```html preview / interactive flags across rehype-raw + sanitize.
       const info = fenceMatch[2].trim();
-      if (/^(?:html|htm)\s+(?:preview|interactive|live|widget|render)\b/i.test(info)) {
-        buf.push(`${fenceMatch[1]}html-preview`);
-      } else {
-        buf.push(line);
-      }
+      const pushed = /^(?:html|htm)\s+(?:preview|interactive|live|widget|render)\b/i.test(info)
+        ? `${fenceMatch[1]}html-preview`
+        : line;
+      buf.push(pushed);
+      bufChars += pushed.length + 1;
       continue;
     }
 
     if (inFence) {
       buf.push(line);
+      bufChars += line.length + 1;
       const closeRe = new RegExp(`^\\s{0,3}${fenceChar}{${fenceLen},}\\s*$`);
       if (closeRe.test(line)) {
         inFence = false;
@@ -179,7 +207,26 @@ export function preprocessMarkdown(raw: string, streaming = false): PreprocessRe
       }
     }
 
+    if (streaming) {
+      const trimmed = line.trim();
+      if (trimmed === "$$" || trimmed === "\\[") inMathBlock = !inMathBlock;
+      else if (trimmed === "\\]") inMathBlock = false;
+      if (trimmed.includes("<")) htmlBlockDepth = updateHtmlBlockDepth(trimmed, htmlBlockDepth);
+
+      // During streaming, seal completed top-level blocks at blank lines once a chunk reaches
+      // ~900 chars so MemoizedMarkdownSegment skips re-parsing/re-highlighting prior paragraphs & code blocks.
+      if (
+        trimmed === "" &&
+        bufChars >= STREAMING_CHUNK_TARGET_CHARS &&
+        isSafeStreamingSplitBoundary(lines[i + 1], inMathBlock, htmlBlockDepth)
+      ) {
+        flushMarkdown(false);
+        continue;
+      }
+    }
+
     buf.push(line);
+    bufChars += line.length + 1;
   }
 
   flushMarkdown(inFence && streaming);

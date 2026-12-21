@@ -5,6 +5,7 @@ import {
   Infinity as InfinityIcon,
   Pin,
 } from "lucide-react";
+import { useState } from "react";
 import { STATUS_META, type Project, type Topic } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
 import { canDragUnitInZone } from "../../lib/sidebarView";
@@ -186,12 +187,20 @@ function SidebarTreeTopicRow({
   const hasActiveCollapsed =
     row.collapsed && ctx.isTopicSelectionAllowed && row.descendantActive && !isSelected;
   const rowDrag = buildTopicDragProps(unitDrag, t, ctx);
+  const [hovered, setHovered] = useState(false);
+  const showActions = hovered || isSelected || isCtxOpen;
 
   return (
     <div
       data-topic-id={t.id}
       className={`topic-row is-compact sb-tree-topic-row${isSelected ? " is-selected" : ""}${isCtxOpen ? " is-ctx-open" : ""}${hasActiveCollapsed ? " has-active-collapsed" : ""}${unread ? " is-unread" : ""}${t.archived ? " is-archived" : ""}`}
       style={{ paddingLeft: `${padLeft}px` }}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      onFocus={() => setHovered(true)}
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setHovered(false);
+      }}
       onPointerDown={rowDrag.onPointerDown}
       onClick={() => {
         if (ctx.suppressClickRef.current) {
@@ -240,16 +249,18 @@ function SidebarTreeTopicRow({
           pendingCount={ctx.topicPendingCounts?.get(t.id) ?? 0}
           L={L}
         />
-        <CompactTopicRowActions
-          topic={t}
-          ctx={ctx}
-          archiveTitle={
-            row.hasChildren
-              ? L("归档本话题及子话题", "Archive topic and subtopics")
-              : L("归档话题（隐藏但可搜索）", "Archive topic (hidden but searchable)")
-          }
-          L={L}
-        />
+        {showActions && (
+          <CompactTopicRowActions
+            topic={t}
+            ctx={ctx}
+            archiveTitle={
+              row.hasChildren
+                ? L("归档本话题及子话题", "Archive topic and subtopics")
+                : L("归档话题（隐藏但可搜索）", "Archive topic (hidden but searchable)")
+            }
+            L={L}
+          />
+        )}
       </div>
     </div>
   );

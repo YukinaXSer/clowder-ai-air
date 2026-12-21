@@ -437,6 +437,8 @@
   gap: 2px;
   text-align: left;
   cursor: pointer;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 34px;
 }
 
 .topic-row.is-compact {

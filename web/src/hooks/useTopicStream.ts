@@ -29,6 +29,14 @@ import { VIEW_CACHE_KEYS, deleteCached, getCached, setCached } from "../lib/view
 const EMPTY_MESSAGES: Message[] = [];
 const EMPTY_STRING_LIST: string[] = [];
 const EMPTY_ACTIVE_AGENT_STATES: Record<string, ActiveAgentState> = {};
+const TOPIC_CACHE_MAX_ENTRIES = 5;
+const TOPIC_CACHE_MAX_ITEMS = 60;
+
+function trimCachedTopicItems(items: Message[]): Message[] {
+  return items.length > TOPIC_CACHE_MAX_ITEMS
+    ? items.slice(items.length - TOPIC_CACHE_MAX_ITEMS)
+    : items;
+}
 
 function makeWatchClientId(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -110,8 +118,8 @@ function applyAgentStatusChange(
   if (prevCached) {
     setCached(
       topicCacheKey,
-      { items: prevCached.items, activeAgents: nextAgents, activeAgentStates: nextStates },
-      { bucketPrefix: VIEW_CACHE_KEYS.topicMessagesPrefix, maxBucketEntries: 12 },
+      { items: trimCachedTopicItems(prevCached.items), activeAgents: nextAgents, activeAgentStates: nextStates },
+      { bucketPrefix: VIEW_CACHE_KEYS.topicMessagesPrefix, maxBucketEntries: TOPIC_CACHE_MAX_ENTRIES },
     );
   }
   return { topicId, agents: nextAgents, states: nextStates };
@@ -142,11 +150,11 @@ function applyBatchedTopicStreamFlush(params: {
         setCached(
           topicCacheKey,
           {
-            items: nextItems,
+            items: trimCachedTopicItems(nextItems),
             activeAgents: prevCached?.activeAgents ?? [],
             activeAgentStates: prevCached?.activeAgentStates,
           },
-          { bucketPrefix: VIEW_CACHE_KEYS.topicMessagesPrefix, maxBucketEntries: 12 },
+          { bucketPrefix: VIEW_CACHE_KEYS.topicMessagesPrefix, maxBucketEntries: TOPIC_CACHE_MAX_ENTRIES },
         );
       }
       return { ...prev, items: nextItems };
@@ -207,8 +215,8 @@ function createTopicStreamController(params: {
       const nextStates = msgRes.activeAgentStates ?? {};
       setCached(
         topicCacheKey,
-        { items, activeAgents: msgRes.activeAgents, activeAgentStates: nextStates },
-        { bucketPrefix: VIEW_CACHE_KEYS.topicMessagesPrefix, maxBucketEntries: 12 },
+        { items: trimCachedTopicItems(items), activeAgents: msgRes.activeAgents, activeAgentStates: nextStates },
+        { bucketPrefix: VIEW_CACHE_KEYS.topicMessagesPrefix, maxBucketEntries: TOPIC_CACHE_MAX_ENTRIES },
       );
       setTopicMessages({ topicId, items, loaded: true });
       setTopicActive({ topicId, agents: msgRes.activeAgents, states: nextStates });
