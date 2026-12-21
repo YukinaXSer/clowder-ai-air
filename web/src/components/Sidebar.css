@@ -188,6 +188,10 @@
   flex-shrink: 0;
 }
 
+.sb-search-strip > .srch-field {
+  flex: 1;
+}
+
 .sb-search-kbd {
   flex-shrink: 0;
   height: 18px;

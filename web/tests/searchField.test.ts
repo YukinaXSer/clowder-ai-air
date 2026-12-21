@@ -52,7 +52,17 @@ test("SearchField stylesheet resets native input chrome and defines all surface 
     const m = css.match(sel);
     assert.ok(m, `SearchField.css must define ${sel}`);
     assert.match(m[1], new RegExp(`\\bheight\\s*:\\s*${expectedHeight}\\b`));
+    assert.match(m[1], new RegExp(`\\bmin-height\\s*:\\s*${expectedHeight}\\b`));
   }
+
+  const fullMatch = css.match(/\.srch-field\.is-full\s*\{([\s\S]*?)\}/);
+  assert.ok(fullMatch, "SearchField.css must define .srch-field.is-full");
+  assert.doesNotMatch(
+    fullMatch[1],
+    /\bflex(?:-grow|-basis)?\s*:/,
+    ".srch-field.is-full must not set flex/flex-grow/flex-basis (breaks height inside column flex containers)",
+  );
+
   assert.match(css, /\.srch-field\.is-card\s*\{/);
   assert.match(css, /\.srch-field\.is-subtle\s*\{/);
 });

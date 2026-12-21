@@ -12,7 +12,6 @@
 
 .srch-field.is-full {
   display: flex;
-  flex: 1;
   width: 100%;
 }
 
@@ -24,6 +23,7 @@
 /* Size tiers */
 .srch-field.is-sm {
   height: 28px;
+  min-height: 28px;
   padding: 0 7px 0 8px;
   gap: 6px;
   border-radius: 7px;
@@ -31,6 +31,7 @@
 
 .srch-field.is-md {
   height: 32px;
+  min-height: 32px;
   padding: 0 8px 0 10px;
   gap: 7px;
   border-radius: 8px;
@@ -38,10 +39,10 @@
 
 .srch-field.is-lg {
   height: 36px;
+  min-height: 36px;
   padding: 0 10px;
   gap: 7px;
   border-radius: 10px;
-  flex-shrink: 0;
 }
 
 /* Variant: card (floating white card on canvas/toolbars, paired with SelectField filter) */
