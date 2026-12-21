@@ -83,6 +83,72 @@ func lifecycleCapabilities(mf Manifest) []string {
 	return caps
 }
 
+func hasOneClickCLIInstall(mf Manifest) bool {
+	if mf.Hook.SupportsAction("install_cli") {
+		return true
+	}
+	cu := mf.CLIUpdate
+	if cu == nil {
+		return false
+	}
+	if cu.InstallScript != nil && (strings.TrimSpace(cu.InstallScript.Unix) != "" || strings.TrimSpace(cu.InstallScript.Windows) != "") {
+		return true
+	}
+	return len(cu.NPM) > 0 || len(cu.Brew) > 0 || len(cu.WinGet) > 0 || strings.TrimSpace(cu.PyPI) != ""
+}
+
+func hasCLIVersionUpgrade(mf Manifest) bool {
+	if mf.Hook.SupportsAction("check_latest") || mf.Hook.SupportsAction("update_cli") {
+		return true
+	}
+	cu := mf.CLIUpdate
+	if cu == nil {
+		return false
+	}
+	if cu.SelfUpdate != nil && len(cu.SelfUpdate.Args) > 0 {
+		return true
+	}
+	return len(cu.NPM) > 0 || len(cu.Brew) > 0 || len(cu.WinGet) > 0 || strings.TrimSpace(cu.PyPI) != ""
+}
+
+func hasDirectUsageCapability(mf Manifest) bool {
+	if mf.Usage != nil && strings.EqualFold(strings.TrimSpace(mf.Usage.Mode), "direct") && mf.Hook.SupportsAction("fetch_usage") {
+		return true
+	}
+	if mf.Accounts != nil && mf.Accounts.SupportsQuota && mf.Hook.SupportsAction("probe_quota") {
+		return true
+	}
+	return false
+}
+
+func cliHarnessCapabilities(mf Manifest) []string {
+	caps := []string{"CLI 运行 (" + strings.ToUpper(firstNonEmpty(mf.Runtime.Protocol, "acp")) + ")"}
+	if mf.Library != nil {
+		caps = append(caps, "资源库写回")
+	}
+	if mf.Accounts != nil {
+		if mf.Accounts.AcceptsAPIProviders {
+			caps = append(caps, "API 服务商同步")
+		} else {
+			caps = append(caps, "多账号隔离")
+		}
+	}
+	if hasDirectUsageCapability(mf) {
+		caps = append(caps, "用量管理")
+	}
+	if hasOneClickCLIInstall(mf) {
+		caps = append(caps, "一键安装")
+	}
+	if hasCLIVersionUpgrade(mf) {
+		caps = append(caps, "版本升级")
+	}
+	if mf.CatCafe != nil {
+		caps = append(caps, "猫咖主题")
+	}
+	caps = append(caps, lifecycleCapabilities(mf)...)
+	return caps
+}
+
 func validateBundledMCPServers(pluginID string, raw []BundledMCPManifest) ([]BundledMCPManifest, error) {
 	if len(raw) == 0 {
 		return nil, nil
@@ -342,6 +408,19 @@ func (m *Manager) activeBundledLibraryLocked() BundledLibrary {
 	return out
 }
 
+func lifecycleHookTimeout(spec *HookSpec, action string) time.Duration {
+	minTimeout := 60 * time.Second
+	if action == lifecycleActionInstall || action == lifecycleActionUpdate {
+		minTimeout = 5 * time.Minute
+	}
+	if spec != nil && spec.TimeoutSeconds > 0 {
+		if configured := time.Duration(spec.TimeoutSeconds) * time.Second; configured > minTimeout {
+			return configured
+		}
+	}
+	return minTimeout
+}
+
 func invokeLifecycleHook(ctx context.Context, pluginDir, pluginID string, spec *HookSpec, action string, payload map[string]any) error {
 	if !spec.SupportsAction(action) {
 		return nil
@@ -349,10 +428,10 @@ func invokeLifecycleHook(ctx context.Context, pluginDir, pluginID string, spec *
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	_, err := invokeHook(ctx, pluginDir, pluginID, spec, HookRequest{
+	_, err := invokeStreamingHook(ctx, lifecycleHookTimeout(spec, action), pluginDir, pluginID, spec, HookRequest{
 		Action:  action,
 		Payload: payload,
-	})
+	}, nil)
 	return err
 }
 

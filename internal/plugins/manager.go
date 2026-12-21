@@ -591,24 +591,7 @@ func (lp *loadedPlugin) toInfoWithSettings(stored storedSettingsFile) PluginInfo
 		caps = append(caps, hostCapabilities(mf.Host)...)
 		caps = append(caps, lifecycleCapabilities(mf)...)
 	} else if mf.ID != "" {
-		caps = append(caps, "CLI 运行 ("+strings.ToUpper(firstNonEmpty(mf.Runtime.Protocol, "acp"))+")")
-		if mf.Library != nil {
-			caps = append(caps, "资源库写回")
-		}
-		if mf.Accounts != nil {
-			if mf.Accounts.AcceptsAPIProviders {
-				caps = append(caps, "API 服务商同步")
-			} else {
-				caps = append(caps, "多账号隔离")
-			}
-		}
-		if mf.CLIUpdate != nil {
-			caps = append(caps, "版本升级")
-		}
-		if mf.CatCafe != nil {
-			caps = append(caps, "猫咖主题")
-		}
-		caps = append(caps, lifecycleCapabilities(mf)...)
+		caps = append(caps, cliHarnessCapabilities(mf)...)
 	}
 	var hookActions []string
 	hasHook := mf.Hook != nil && len(mf.Hook.resolveCommand("")) > 0

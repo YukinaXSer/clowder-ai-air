@@ -311,24 +311,7 @@ func buildDiscoveredFromManifest(raw []byte, base DiscoveredPlugin, subpath, fal
 		caps = append(caps, hostCapabilities(mf.Host)...)
 		caps = append(caps, lifecycleCapabilities(mf)...)
 	} else {
-		caps = append(caps, "CLI 运行 ("+strings.ToUpper(firstNonEmpty(mf.Runtime.Protocol, "acp"))+")")
-		caps = append(caps, lifecycleCapabilities(mf)...)
-	}
-	if mf.Library != nil {
-		caps = append(caps, "资源库写回")
-	}
-	if mf.Accounts != nil {
-		if mf.Accounts.AcceptsAPIProviders {
-			caps = append(caps, "API 服务商同步")
-		} else {
-			caps = append(caps, "多账号隔离")
-		}
-	}
-	if mf.CLIUpdate != nil {
-		caps = append(caps, "版本升级")
-	}
-	if mf.CatCafe != nil {
-		caps = append(caps, "猫咖主题")
+		caps = append(caps, cliHarnessCapabilities(mf)...)
 	}
 
 	dp := base

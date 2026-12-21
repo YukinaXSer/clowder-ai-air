@@ -424,4 +424,12 @@ func TestPluginCLIUpdateHooksBridge(t *testing.T) {
 	if len(upSteps) < 2 || upSteps[1] != "50:升级中" {
 		t.Fatalf("unexpected upgrade progress steps: %v", upSteps)
 	}
+
+	// Verify update_cli hook also works when SelfCmd does not match the binary path.
+	spNoSelfCmd := *sp
+	spNoSelfCmd.SelfCmd = nil
+	_, fallbackPlan := cliupdate.DetectInstallPlan(context.Background(), spNoSelfCmd, "/custom/location/intranetcli", "1.9.1")
+	if fallbackPlan == nil || fallbackPlan.UpgradeFn == nil || fallbackPlan.Via != "self" {
+		t.Fatalf("expected SelfUpgradeFn fallback plan without SelfCmd, got %+v", fallbackPlan)
+	}
 }

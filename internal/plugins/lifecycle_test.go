@@ -6,8 +6,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestManifestSkillsAndLifecycleHookValidation(t *testing.T) {
@@ -204,5 +206,51 @@ process.stdin.on("end", () => {
 	want := "install:1.0.0\nupdate:1.1.0\nuninstall:1.1.0\n"
 	if string(rawLog) != want {
 		t.Fatalf("lifecycle log mismatch:\ngot:\n%s\nwant:\n%s", string(rawLog), want)
+	}
+}
+
+func TestCLIHarnessCapabilitiesAndLifecycleTimeout(t *testing.T) {
+	linkOnly := Manifest{
+		SchemaVersion: CurrentSchemaVer,
+		ID:            "linkonly",
+		Name:          "Link Only",
+		Binary:        BinarySpec{Name: "linkonly"},
+		Runtime:       RuntimeSpec{Protocol: "acp"},
+		CLIUpdate:     &CLIUpdateSpec{InstallURL: "https://example.invalid/download", InstallHint: "visit site"},
+		Usage:         &UsageSpec{Mode: "delegated"},
+	}
+	caps := cliHarnessCapabilities(linkOnly)
+	if slices.Contains(caps, "一键安装") || slices.Contains(caps, "版本升级") || slices.Contains(caps, "用量管理") {
+		t.Fatalf("link-only manifest must not claim one-click install/upgrade/usage: %v", caps)
+	}
+
+	full := Manifest{
+		SchemaVersion: CurrentSchemaVer,
+		ID:            "fullcli",
+		Name:          "Full CLI",
+		Binary:        BinarySpec{Name: "fullcli"},
+		Runtime:       RuntimeSpec{Protocol: "acp"},
+		Usage:         &UsageSpec{Mode: "direct"},
+		Hook: &HookSpec{
+			Command:        []string{"node", "hook.mjs"},
+			TimeoutSeconds: 20,
+			Actions:        []string{"install", "update", "uninstall", "install_cli", "check_latest", "update_cli", "fetch_usage"},
+		},
+	}
+	fullCaps := cliHarnessCapabilities(full)
+	for _, want := range []string{"一键安装", "版本升级", "用量管理", "工具生命周期"} {
+		if !slices.Contains(fullCaps, want) {
+			t.Fatalf("expected capability %q in %v", want, fullCaps)
+		}
+	}
+
+	if got := lifecycleHookTimeout(full.Hook, lifecycleActionInstall); got != 5*time.Minute {
+		t.Fatalf("expected 5m minimum timeout for install lifecycle hook, got %v", got)
+	}
+	if got := lifecycleHookTimeout(full.Hook, lifecycleActionUninstall); got != 60*time.Second {
+		t.Fatalf("expected 60s minimum timeout for uninstall lifecycle hook, got %v", got)
+	}
+	if got := lifecycleHookTimeout(&HookSpec{TimeoutSeconds: 600}, lifecycleActionInstall); got != 10*time.Minute {
+		t.Fatalf("expected explicit larger timeoutSeconds to be honored, got %v", got)
 	}
 }

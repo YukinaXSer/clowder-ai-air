@@ -144,6 +144,20 @@ func DetectInstallPlan(ctx context.Context, sp Spec, bin string, installedVer st
 		}
 	}
 
+	if sp.SelfUpgradeFn != nil {
+		upgradeFn := sp.SelfUpgradeFn
+		resolvedBin := bin
+		resolvedReal := realSlash
+		return realPath, &InstallPlan{
+			Via:      "self",
+			ViaLabel: "官方安装",
+			LatestFn: sp.LatestFunc,
+			UpgradeFn: func(uctx context.Context, client *http.Client, report func(step string, pct int)) error {
+				return upgradeFn(uctx, resolvedBin, resolvedReal, client, report)
+			},
+		}
+	}
+
 	return realPath, nil
 }
 
