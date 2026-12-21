@@ -1,4 +1,4 @@
-.PHONY: test test-web test-windows-compile test-windows build build-web install run dev desktop-macos install-desktop-macos desktop-windows desktop-linux release-local deploy-relay health-check health-hotspots health-ratchet health-report
+.PHONY: test test-web test-windows-compile test-windows build build-web install run dev desktop-macos install-desktop-macos desktop-windows desktop-linux release-local deploy-relay health-check health-hotspots health-ratchet health-report bench bench-compare bench-runtime
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 APP_VERSION ?= $(shell echo "$(VERSION)" | grep -Eo '^[vV]?[0-9]+\.[0-9]+\.[0-9]+' | sed 's/^[vV]//' | grep . || echo 2.0.0)
@@ -201,3 +201,19 @@ health-ratchet:
 # Generate local anti-rot health monitor page (with real Git history + CI test timings) into dist/health/.
 health-report:
 	node scripts/health/collect.mjs --out dist/health --ci-cache "$(HOME)/.cache/clowder-health/ci-cache.json"
+
+# Run Go hot-path benchmarks (CPU/op, B/op, allocs/op) across core packages.
+# Usage: make bench [COUNT=5] [BENCH=.] [BENCHTIME=500ms] [SAVE=before.txt]
+bench:
+	node scripts/bench/run.mjs $(if $(COUNT),--count $(COUNT)) $(if $(BENCH),--bench "$(BENCH)") $(if $(BENCHTIME),--benchtime "$(BENCHTIME)") $(if $(SAVE),--save "$(SAVE)")
+
+# Compare two saved benchmark snapshots (Magpie/benchstat style delta table).
+# Usage: make bench-compare BEFORE=before.txt AFTER=after.txt
+bench-compare:
+	@test -n "$(BEFORE)" && test -n "$(AFTER)" || (echo "usage: make bench-compare BEFORE=before.txt AFTER=after.txt" >&2; exit 1)
+	node scripts/bench/run.mjs --compare "$(BEFORE)" "$(AFTER)"
+
+# Profile isolated background server startup, idle CPU/RSS/threads, 10x SSE wait, and MCP subprocess tax.
+# Usage: make bench-runtime [FLAGS="--inspect-live"]
+bench-runtime:
+	node scripts/bench/runtime_profile.mjs $(FLAGS)
