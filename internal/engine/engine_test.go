@@ -1485,13 +1485,12 @@ func TestTurnPromptHistoryFormatting(t *testing.T) {
 }
 
 func TestEnginePreservesInterleavedThinkingAndToolTrace(t *testing.T) {
-	t.Parallel()
 	exitTwo := 2
 	eng, st := setupTestEngine(t, func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
 		emit(runtime.Event{Kind: runtime.EventThinkingDelta, Text: "第一段"})
 		emit(runtime.Event{Kind: runtime.EventThinkingDelta, Text: "思考"})
 		emit(runtime.Event{Kind: runtime.EventToolUse, ToolUseID: "t1", ToolName: "Bash", ToolInput: `{"command":"rg foo"}`})
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(25 * time.Millisecond)
 		emit(runtime.Event{Kind: runtime.EventToolResult, ToolUseID: "t1", ToolName: "Bash", ToolOutput: "err", ToolStatus: "error", ToolExitCode: &exitTwo})
 		emit(runtime.Event{Kind: runtime.EventThinkingDelta, Text: "第二段思考"})
 		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "最终回答"})
