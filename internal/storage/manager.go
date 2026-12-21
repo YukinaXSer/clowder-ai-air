@@ -3,22 +3,25 @@ package storage
 import (
 	"context"
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
 type Manager struct {
-	mu               sync.Mutex
-	scan             func(context.Context, string, bool, func(Snapshot)) (Snapshot, error)
-	notify           func(Snapshot)
-	last, current    Snapshot
-	cancel           context.CancelFunc
-	closed, cleaning bool
-	wg               sync.WaitGroup
+	mu            sync.Mutex
+	scan          func(context.Context, string, bool, func(Snapshot)) (Snapshot, error)
+	notify        func(Snapshot)
+	last, current Snapshot
+	cancel        context.CancelFunc
+	stopCancel    context.CancelFunc
+	closed        bool
+	wg            sync.WaitGroup
 }
 
 func New(scan func(context.Context, string, bool, func(Snapshot)) (Snapshot, error), notify func(Snapshot)) *Manager {
@@ -34,7 +37,7 @@ func (m *Manager) Snapshot() Snapshot {
 func (m *Manager) StartScan(priority string, local bool) Snapshot {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.cancel != nil || m.closed || m.cleaning {
+	if m.cancel != nil || m.closed || m.stopCancel != nil {
 		return m.current
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -85,6 +88,9 @@ func (m *Manager) CancelScan() {
 func (m *Manager) Close() {
 	m.mu.Lock()
 	m.closed = true
+	if m.stopCancel != nil {
+		m.stopCancel()
+	}
 	m.mu.Unlock()
 	m.CancelScan()
 	m.wg.Wait()
@@ -119,6 +125,7 @@ func (m *Manager) Reveal(p string, fn func(string) error) error {
 }
 
 type WorktreeResult struct {
+	PathExists bool `json:"pathExists"`
 	BranchResult
 	TargetID         string   `json:"targetId"`
 	Removed          bool     `json:"removed"`
@@ -144,6 +151,34 @@ type BatchResult struct {
 	Results    []WorktreeResult `json:"results"`
 }
 
+var ErrBusy = errors.New("cleaning_busy")
+var ErrScanning = errors.New("scanning_busy")
+
+// BeginRemoval serializes both cleanup entry points and joins shutdown.
+func (m *Manager) BeginRemoval() (context.Context, func(), error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return nil, nil, ErrUnsafe
+	}
+	if m.cancel != nil {
+		return nil, nil, ErrScanning
+	}
+	if m.stopCancel != nil {
+		return nil, nil, ErrBusy
+	}
+	runCtx, cancel := context.WithCancel(context.Background())
+	m.stopCancel = cancel
+	m.wg.Add(1)
+	return runCtx, func() {
+		cancel()
+		m.mu.Lock()
+		m.stopCancel = nil
+		m.mu.Unlock()
+		m.wg.Done()
+	}, nil
+}
+
 var ErrInvalidTargets = errors.New("expected distinct merged worktree targets")
 
 func (m *Manager) Clean(ctx context.Context, s Sources, t Target) (int64, error) {
@@ -167,12 +202,12 @@ func (m *Manager) CleanWorktrees(ctx context.Context, s Sources, targets []Targe
 
 func (m *Manager) cleanTargets(ctx context.Context, s Sources, targets []Target, batch bool) (BatchResult, error) {
 	var result BatchResult
-	m.mu.Lock()
-	if m.cancel != nil || m.closed || m.cleaning {
-		m.mu.Unlock()
-		return result, ErrUnsafe
+	runCtx, end, err := m.BeginRemoval()
+	if err != nil {
+		return result, err
 	}
-	m.cleaning = true
+	defer end()
+	m.mu.Lock()
 	v := m.last
 	m.mu.Unlock()
 	v.Entries = slices.Clone(v.Entries)
@@ -183,6 +218,9 @@ func (m *Manager) cleanTargets(ctx context.Context, s Sources, targets []Target,
 			entries[Target{Kind: e.CleanKind, TargetID: e.CleanTargetID, ProjectID: e.ProjectID}] = e
 		}
 	}
+	if batch && !slices.ContainsFunc(targets, func(t Target) bool { return entries[t] != nil }) {
+		return result, ErrUnsafe
+	}
 	var keys []PRKey
 	for _, t := range targets {
 		if e := entries[t]; e != nil && e.PRNumber > 0 {
@@ -190,7 +228,13 @@ func (m *Manager) cleanTargets(ctx context.Context, s Sources, targets []Target,
 		}
 	}
 	if len(keys) > 0 && s.Verify != nil {
-		verified := s.Verify(ctx, keys)
+		start := time.Now()
+		verifyCtx, cancel := context.WithCancel(ctx)
+		stop := context.AfterFunc(runCtx, cancel)
+		verified := s.Verify(verifyCtx, keys)
+		stop()
+		cancel()
+		log.Printf("storage verify targets=%d elapsed=%s", len(keys), time.Since(start))
 		for _, t := range targets {
 			if e := entries[t]; e != nil && e.PRNumber > 0 {
 				e.MergeOID = verified.Proofs[e.PRKey].MergeOID
@@ -202,16 +246,27 @@ func (m *Manager) cleanTargets(ctx context.Context, s Sources, targets []Target,
 	var singleErr error
 	changed := false
 	for _, t := range targets {
+		if runCtx.Err() != nil {
+			singleErr = runCtx.Err()
+			break
+		}
+		if ctx.Err() != nil {
+			singleErr = ctx.Err()
+			break
+		}
 		e, ok := entries[t]
 		var branch BranchResult
 		err := ErrUnsafe
-		if ok && ctx.Err() == nil {
-			err = s.cleanWithResult(ctx, *e, &branch)
+		if ok {
+			err = s.cleanWithResult(runCtx, *e, &branch)
 		}
 		if err != nil {
 			if !batch {
 				singleErr = err
-				break
+				var we *WorktreeError
+				if !errors.As(err, &we) {
+					break
+				}
 			}
 			r := WorktreeResult{Reason: "check_failed"}
 			var failure *WorktreeError
@@ -223,6 +278,15 @@ func (m *Manager) cleanTargets(ctx context.Context, s Sources, targets []Target,
 				v.CleanBytes -= e.Bytes
 				e.CleanTargetID, e.CleanKind = "", ""
 				e.PRNumber = 0
+				r.PathExists = unchanged(*e)
+				e.PathExists = &r.PathExists
+				switch r.Reason {
+				case "partial_removed", "remove_timeout", "remove_failed", "in_use":
+					v.subtract(e.Counts)
+					e.Counts = Counts{}
+					e.TopChildren = nil
+					e.SizeState = SizeUnmeasured
+				}
 				e.Lifecycle, e.TopicID, e.AgentIDs = r.Reason, r.TopicID, r.AgentIDs
 			}
 			r.TargetID = t.TargetID
@@ -233,12 +297,8 @@ func (m *Manager) cleanTargets(ctx context.Context, s Sources, targets []Target,
 		removed[t.TargetID] = true
 		result.Results = append(result.Results, WorktreeResult{TargetID: t.TargetID, Removed: true, BranchResult: branch})
 		result.FreedBytes += e.Bytes
-		v.Bytes -= e.Bytes
+		v.subtract(e.Counts)
 		v.CleanBytes -= e.Bytes
-		v.Files -= e.Files
-		v.Dirs -= e.Dirs
-		v.SkippedCount -= e.SkippedCount
-		v.UnreadableCount -= e.UnreadableCount
 		if vol, err := volume(filepath.Dir(e.Path)); err == nil {
 			for i, old := range v.Volumes {
 				if old.Name == vol.Name {
@@ -251,7 +311,6 @@ func (m *Manager) cleanTargets(ctx context.Context, s Sources, targets []Target,
 		v.Entries = slices.DeleteFunc(v.Entries, func(e Entry) bool { return removed[e.CleanTargetID] })
 	}
 	m.mu.Lock()
-	m.cleaning = false
 	if changed {
 		m.last = v
 		m.current = v
@@ -261,4 +320,12 @@ func (m *Manager) cleanTargets(ctx context.Context, s Sources, targets []Target,
 		m.notify(v)
 	}
 	return result, singleErr
+}
+
+func (v *Snapshot) subtract(c Counts) {
+	v.Bytes -= c.Bytes
+	v.Files -= c.Files
+	v.Dirs -= c.Dirs
+	v.SkippedCount -= c.SkippedCount
+	v.UnreadableCount -= c.UnreadableCount
 }

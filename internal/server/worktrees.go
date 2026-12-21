@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/engine"
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
@@ -557,10 +559,28 @@ func (s *Server) handleRemoveTopicWorktrees(w http.ResponseWriter, r *http.Reque
 		writeErr(w, 403, errors.New("仅本机支持核验"))
 		return
 	}
-	removed, failed, results := inspection.removeTopicWorktreeBatch(r.Context(), current, reqPaths, body.VerifiedHeads, verifyPRs)
+	runCtx := context.Background()
+	if s.storage != nil {
+		var end func()
+		var beginErr error
+		runCtx, end, beginErr = s.storage.BeginRemoval()
+		if beginErr != nil {
+			storageConflict(w, beginErr)
+			return
+		}
+		defer end()
+	}
+	requestCtx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	stop := context.AfterFunc(runCtx, cancel)
+	defer stop()
+	removed, failed, results := inspection.removeTopicWorktreeBatch(requestCtx, runCtx, current, reqPaths, body.VerifiedHeads, verifyPRs)
 
+	if runCtx.Err() != nil || r.Context().Err() != nil {
+		return
+	}
 	// Return fresh worktree list for all attached projects.
-	repos := s.inspectRepos(r.Context(), tp.Projects, tp.ID)
+	repos := s.inspectRepos(requestCtx, tp.Projects, tp.ID)
 	writeJSON(w, http.StatusOK, map[string]any{"removed": removed, "failed": failed, "results": results, "repos": repos})
 }
 
@@ -604,7 +624,7 @@ type topicRemoval struct {
 	storage.BranchResult
 }
 
-func (inspection repoInspection) removeTopicWorktreeBatch(ctx context.Context, current projectWorktreesView, reqPaths []string, heads map[string]string, verify func(context.Context, []storage.PRKey) storage.Verification) ([]string, []worktreeRemoveFailure, []topicRemoval) {
+func (inspection repoInspection) removeTopicWorktreeBatch(ctx, runCtx context.Context, current projectWorktreesView, reqPaths []string, heads map[string]string, verify func(context.Context, []storage.PRKey) storage.Verification) ([]string, []worktreeRemoveFailure, []topicRemoval) {
 	mainPath := current.RepoPath
 	results := []topicRemoval{}
 	byCanon := map[string]worktreeEntryView{}
@@ -624,9 +644,16 @@ func (inspection repoInspection) removeTopicWorktreeBatch(ctx context.Context, c
 			keys = append(keys, current.prKey(wt))
 		}
 	}
+	started := time.Now()
 	proofs := verify(ctx, keys).Proofs
+	if len(keys) > 0 {
+		log.Printf("topic verify targets=%d elapsed=%s", len(keys), time.Since(started))
+	}
 	pruned := false
 	for _, rawPath := range reqPaths {
+		if ctx.Err() != nil || runCtx.Err() != nil {
+			break
+		}
 		wt, ok := byCanon[removalPathKey(rawPath)]
 		if !ok {
 			failed = append(failed, worktreeRemoveFailure{Path: rawPath, Error: "未找到该 worktree"})
@@ -663,8 +690,8 @@ func (inspection repoInspection) removeTopicWorktreeBatch(ctx context.Context, c
 			continue
 		}
 		result := topicRemoval{Path: wt.Path}
-		if err := removeWorktree(ctx, mainPath, current.MainBranch, wt, &result.BranchResult); err != nil {
-			failed = append(failed, worktreeRemoveFailure{Path: wt.Path, Error: err.Error()})
+		if err := removeWorktree(runCtx, mainPath, current.MainBranch, wt, &result.BranchResult, inspection.recheck(target, wt, current.MainBranch, k, proofs[k])); err != nil {
+			failed = append(failed, worktreeRemoveFailure{Path: wt.Path, Error: removalMessage(err)})
 			continue
 		}
 		results = append(results, result)
@@ -672,28 +699,6 @@ func (inspection repoInspection) removeTopicWorktreeBatch(ctx context.Context, c
 		removed = append(removed, wt.Path)
 	}
 	return removed, failed, results
-}
-
-func removeWorktree(ctx context.Context, mainPath, mainBranch string, wt worktreeEntryView, branch *storage.BranchResult) error {
-	if wt.IsMain || !wt.Removable {
-		return errors.New("worktree is not removable")
-	}
-	if wt.Prunable {
-		_, err := runGit(ctx, mainPath, "worktree", "prune")
-		return err
-	}
-	head, err := runGit(ctx, wt.Path, "rev-parse", "HEAD")
-	if err != nil {
-		return err
-	}
-	if strings.TrimSpace(string(head)) != wt.Head {
-		return storage.ErrUnsafe
-	}
-	if _, err := runGit(ctx, mainPath, "worktree", "remove", wt.Path); err != nil {
-		return fmt.Errorf("git worktree remove: %w", err)
-	}
-	finishBranch(ctx, mainPath, mainBranch, wt, branch)
-	return nil
 }
 
 func finishBranch(ctx context.Context, mainPath, mainBranch string, wt worktreeEntryView, branch *storage.BranchResult) {

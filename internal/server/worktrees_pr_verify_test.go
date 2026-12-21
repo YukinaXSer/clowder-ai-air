@@ -69,7 +69,7 @@ func TestWorktreePRProofAndRemoval(t *testing.T) {
 		t.Fatal("changed HEAD allowed")
 	}
 	var branch storage.BranchResult
-	if err := removeWorktree(ctx, repo, "main", wt, &branch); err != nil || branch.BranchStatus != "deleted" {
+	if err := removeWorktree(ctx, repo, "main", wt, &branch, nil); err != nil || branch.BranchStatus != "deleted" {
 		t.Fatal(err, branch)
 	}
 	if _, err := runGit(ctx, repo, "show-ref", "--verify", "refs/heads/feature"); err == nil {
@@ -142,7 +142,7 @@ func TestWorktreeMixedRemovalRechecksActivity(t *testing.T) {
 			heads[w.Path] = w.Head
 		}
 	}
-	removed, failed, results := ins.removeTopicWorktreeBatch(ctx, v, paths, heads, func(_ context.Context, keys []storage.PRKey) storage.Verification {
+	removed, failed, results := ins.removeTopicWorktreeBatch(ctx, ctx, v, paths, heads, func(_ context.Context, keys []storage.PRKey) storage.Verification {
 		if len(keys) == 0 {
 			t.Fatal("missing PR candidate")
 		}
