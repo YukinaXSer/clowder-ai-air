@@ -94,9 +94,13 @@ function resolveUpdateModalCopy({
     ? L("更新日志", "Changelog")
     : reloadNeeded
       ? L(`服务已更新至 ${latestTag || "最新版本"}`, `Service updated to ${latestTag || "latest"}`)
-      : status.available && latestTag
-        ? L(`更新到 ${latestTag}`, `Update to ${latestTag}`)
-        : L("版本与更新", "Version & Updates");
+      : status.state === "waiting_idle"
+        ? latestTag
+          ? L(`新版本 ${latestTag} 已就绪`, `${latestTag} is ready`)
+          : L("新版本已就绪", "Update ready")
+        : status.available && latestTag
+          ? L(`更新到 ${latestTag}`, `Update to ${latestTag}`)
+          : L("版本与更新", "Version & Updates");
 
   const subtitle = isHistory
     ? currentTag

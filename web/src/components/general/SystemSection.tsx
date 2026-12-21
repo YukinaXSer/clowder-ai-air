@@ -2,6 +2,7 @@ import { ChevronDown } from "lucide-react";
 import { useState, useSyncExternalStore } from "react";
 import type { Agent, Locale, LocalePref, Topic, UpdateChannel } from "../../lib/api";
 import {
+  applyAppUpdate,
   checkForAppUpdate,
   getAppUpdateState,
   isPrereleaseVersion,
@@ -206,7 +207,17 @@ function getUpdateStatusCopy(
 
   const title =
     checkError ||
-    (status.state === "auth_required"
+    (status.state === "waiting_idle"
+      ? status.latestVersion
+        ? L(
+            `新版本 ${status.latestVersion} 已安装完成，可等待空闲自动重启或立即重启`,
+            `${status.latestVersion} is installed — wait until idle or restart now`,
+          )
+        : L(
+            "新版本已安装完成，可等待空闲自动重启或立即重启",
+            "Update installed — wait until idle or restart now",
+          )
+      : status.state === "auth_required"
       ? status.authHint || L("需要登录后才能检查新版本", "Sign in required to check for updates")
       : status.available
       ? L(
@@ -226,7 +237,11 @@ function getUpdateStatusCopy(
               : L("Web 服务支持检查更新与自动升级", "Web service supports automatic in-place upgrades"));
 
   const hint =
-    status.state === "auth_required"
+    status.state === "waiting_idle"
+      ? status.latestVersion
+        ? L(`新版本 ${status.latestVersion} 已就绪，待重启`, `${status.latestVersion} ready to restart`)
+        : L("新版本已就绪，待重启", "Update ready to restart")
+      : status.state === "auth_required"
       ? status.authHint || L("需登录后检查更新", "Sign in required")
       : status.available
         ? L(`发现${betaTag}新版本 ${status.latestVersion}`, `${betaPrefix}${status.latestVersion} available`)
@@ -281,11 +296,19 @@ function AppVersionRow({ updateState, desktopApp }: { updateState: AppUpdateStat
                 : t("general.update.checkNow")}
           </span>
         </button>
-        {updateState.autoCheck && updateState.status.available && (
+        {updateState.reloadNeeded ? (
+          <button type="button" className="btn btn-sm primary" onClick={() => void applyAppUpdate()}>
+            <span>{L("刷新页面", "Reload page")}</span>
+          </button>
+        ) : updateState.status.state === "waiting_idle" ? (
+          <button type="button" className="btn btn-sm primary" onClick={() => openUpdateModal()}>
+            <span>{L("立即重启", "Restart now")}</span>
+          </button>
+        ) : updateState.autoCheck && updateState.status.available ? (
           <button type="button" className="btn btn-sm primary" onClick={() => openUpdateModal()}>
             <span>{L("查看更新", "View update")}</span>
           </button>
-        )}
+        ) : null}
       </div>
     </div>
   );
