@@ -777,29 +777,61 @@
   flex: 1;
 }
 
+.comp-topbar-title {
+  font-size: 0.96429rem;
+  font-weight: 600;
+  color: var(--ink-strong);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.comp-maincat-anchor {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
 .comp-maincat-btn {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  padding: 3px 8px 3px 4px;
-  border-radius: 8px;
-  color: var(--ink-strong);
-  min-width: 0;
-  max-width: 100%;
-  transition: background 110ms ease;
+  gap: 3px;
+  height: 26px;
+  padding: 0 5px 0 4px;
+  border-radius: 7px;
+  color: var(--ink-2);
+  background: transparent;
+  transition: background 110ms ease, color 110ms ease;
 }
 
-.comp-maincat-btn:hover {
+.comp-maincat-btn:hover,
+.comp-maincat-btn.is-open {
   background: var(--hover);
+  color: var(--ink-strong);
 }
 
-.comp-maincat-title {
-  min-width: 0;
-  font-size: 0.96429rem;
-  font-weight: 600;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.comp-maincat-setup-btn {
+  flex-shrink: 0;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 0.82143rem;
+  font-weight: 500;
+  color: var(--blue);
+  background: var(--blue-tint);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 110ms ease, color 110ms ease;
+}
+
+.comp-maincat-setup-btn:hover {
+  background: color-mix(in srgb, var(--blue) 18%, transparent);
+  color: var(--blue-hover);
+}
+
+:root[data-theme="dark"] .comp-maincat-setup-btn:hover {
+  background: color-mix(in srgb, var(--blue) 26%, transparent);
 }
 
 .comp-topbar-status {
@@ -834,6 +866,10 @@
   flex-shrink: 0;
 }
 
+.comp-topbar-dot.is-muted {
+  background: var(--dot-idle);
+}
+
 .comp-topbar-dot.is-busy {
   background: var(--blue);
   animation: sb-nav-pulse 1.4s ease-in-out infinite;
@@ -844,7 +880,9 @@
   top: calc(100% + 6px);
   left: 0;
   z-index: var(--z-popover);
+  width: max-content;
   min-width: 224px;
+  max-width: 320px;
   padding: 8px;
   border-radius: 11px;
   background: var(--elevated);
@@ -884,8 +922,16 @@
   font-weight: 500;
 }
 
+.comp-maincat-pop-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .comp-maincat-pop-role {
   margin-left: auto;
   font-size: 0.82143rem;
   color: var(--ink-3);
+  flex-shrink: 0;
 }

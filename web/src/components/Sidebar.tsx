@@ -1,6 +1,10 @@
-import { Inbox, Plus } from "lucide-react";
+import { Inbox, Plus, Sun } from "lucide-react";
 import { type MutableRefObject, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Agent, CompanionSnapshot, GroupResult, Project, Topic } from "../lib/api";
+import {
+  buildCompanionSidebarStatus,
+  buildCompanionSidebarTooltip,
+} from "../lib/companionDisplay";
 import { useI18n } from "../lib/i18n";
 import {
   DEFAULT_NEW_TOPIC_BUTTON_POSITION,
@@ -81,6 +85,7 @@ function SidebarTopNav({
   inboxPendingCount,
   inboxButtonRef,
   onOpenCompanion,
+  onOpenMemberSettings,
   onToggleInbox,
   isEn,
   t,
@@ -96,6 +101,7 @@ function SidebarTopNav({
   inboxPendingCount: number;
   inboxButtonRef?: RefObject<HTMLButtonElement | null>;
   onOpenCompanion?: () => void;
+  onOpenMemberSettings: (id?: string) => void;
   onToggleInbox: () => void;
   isEn: boolean;
   t: (k: "nav.inbox") => string;
@@ -116,45 +122,73 @@ function SidebarTopNav({
   const companionPendingLoops = companion
     ? companion.loops.filter((l) => l.status !== "done").length
     : 0;
-  const companionSubText = companion?.organizing
-    ? L("正在整理记忆…", "Organizing memories…")
-    : companionPendingLoops > 0
-      ? L(`${companionPendingLoops} 条挂念待跟进`, `${companionPendingLoops} follow-ups pending`)
-      : companion?.config.lastOrganizeSummary || L("平时聊聊天，我来记住你", "Chat anytime — I'll remember");
+  const companionWorking = companionTopic?.status === "working";
+  const companionStatusText = buildCompanionSidebarStatus({
+    organizing: companion?.organizing,
+    working: companionWorking,
+    pendingLoops: companionPendingLoops,
+    unread: companionUnread,
+    isEn,
+  });
+  const companionTooltip = buildCompanionSidebarTooltip({
+    displayName: companionMainAgent?.displayName,
+    statusText: companionStatusText,
+    isEn,
+  });
 
   return (
     <div className="sb-nav">
-      {onOpenCompanion && companionMainAgent && (
-        <button
-          type="button"
-          className={`sb-companion-item${companionActive ? " is-selected" : ""}`}
-          onClick={onOpenCompanion}
-          title={
-            isEn
-              ? `${companionMainAgent.displayName} · Daily (Main Cat living memory & follow-ups)`
-              : `${companionMainAgent.displayName} · 日常（主猫活记忆与主动挂念）`
-          }
-        >
-          <span className="sb-companion-ava-wrap">
-            <AgentAvatar agent={companionMainAgent} size={AVATAR_SIZE.control} />
-            {(companionUnread || companion?.organizing) && (
-              <span
-                className={`sb-companion-dot${companion?.organizing ? " is-breathing" : ""}`}
-                aria-hidden="true"
-              />
-            )}
-          </span>
-          <span className="sb-companion-body">
-            <span className="sb-companion-top">
-              <span className="sb-companion-name">
-                {companionMainAgent.displayName} · {isEn ? "Daily" : "日常"}
+      {onOpenCompanion &&
+        (companionMainAgent ? (
+          <button
+            type="button"
+            className={`sb-nav-item sb-companion-item${companionActive ? " is-selected" : ""}`}
+            onClick={onOpenCompanion}
+            title={companionTooltip}
+          >
+            <Sun size={15} strokeWidth={1.8} />
+            <span className="sb-companion-label">{L("日常", "Daily")}</span>
+            <span className="sb-companion-right">
+              {companionWorking && <WorkingIndicator size={11} />}
+              <span className="sb-companion-ava-wrap">
+                <AgentAvatar agent={companionMainAgent} size={AVATAR_SIZE.inline} />
+                {(companionUnread || companion?.organizing) && (
+                  <span
+                    className={`sb-companion-dot${companion?.organizing ? " is-breathing" : ""}`}
+                    aria-hidden="true"
+                  />
+                )}
               </span>
-              {companionTopic?.status === "working" && <WorkingIndicator size={11} />}
+              <span
+                className={`sb-companion-badge${companionPendingLoops === 0 ? " is-zero" : ""}`}
+              >
+                {companionPendingLoops > 99 ? "99+" : companionPendingLoops}
+              </span>
             </span>
-            <span className="sb-companion-sub">{companionSubText}</span>
-          </span>
-        </button>
-      )}
+          </button>
+        ) : (
+          <div
+            className={`sb-nav-item sb-companion-item is-setup${companionActive ? " is-selected" : ""}`}
+          >
+            <button
+              type="button"
+              className="sb-companion-main"
+              onClick={onOpenCompanion}
+              title={companionTooltip}
+            >
+              <Sun size={15} strokeWidth={1.8} />
+              <span className="sb-companion-label">{L("日常", "Daily")}</span>
+            </button>
+            <button
+              type="button"
+              className="sb-companion-setup-btn"
+              title={L("前往成员设置配置主猫", "Open member settings to configure a Main Cat")}
+              onClick={() => onOpenMemberSettings()}
+            >
+              {L("去配置", "Set up")}
+            </button>
+          </div>
+        ))}
       <button
         ref={inboxButtonRef}
         type="button"
@@ -544,6 +578,7 @@ export function Sidebar(props: SidebarProps) {
         inboxPendingCount={inboxPendingCount}
         inboxButtonRef={props.inboxButtonRef}
         onOpenCompanion={props.onOpenCompanion}
+        onOpenMemberSettings={props.onOpenMemberSettings}
         onToggleInbox={props.onToggleInbox}
         isEn={isEn}
         t={t}

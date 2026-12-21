@@ -106,8 +106,8 @@ func TestCompanionLocaleSwitchPreservesHistoryAndLocalizesPresetsNonDestructivel
 	if err != nil {
 		t.Fatal(err)
 	}
-	if origTopic.Title != "斑斑 · 日常" {
-		t.Fatalf("expected initial zh daily topic title 斑斑 · 日常, got %q", origTopic.Title)
+	if origTopic.Title != "日常" {
+		t.Fatalf("expected initial zh daily topic title 日常, got %q", origTopic.Title)
 	}
 
 	// Edit one preset's title and content; leave another preset untouched.
@@ -134,7 +134,7 @@ func TestCompanionLocaleSwitchPreservesHistoryAndLocalizesPresetsNonDestructivel
 	if err != nil {
 		t.Fatal(err)
 	}
-	if afterTopic.Title != "斑斑 · 日常" {
+	if afterTopic.Title != "日常" {
 		t.Fatalf("switching locale must not rewrite existing daily topic title, got %q", afterTopic.Title)
 	}
 
@@ -150,4 +150,215 @@ func TestCompanionLocaleSwitchPreservesHistoryAndLocalizesPresetsNonDestructivel
 	if byID["persona"].Title != customTitle || byID["persona"].Content != customContent {
 		t.Fatalf("expected user-edited memory title & content preserved, got %+v", byID["persona"])
 	}
+}
+
+func TestNormalizeLegacyDailyTopicTitle(t *testing.T) {
+	cases := []struct {
+		in      string
+		want    string
+		changed bool
+	}{
+		{in: "斑斑 · 日常", want: "日常", changed: true},
+		{in: "DeepSeek RD opencode · 日常", want: "日常", changed: true},
+		{in: "主猫 · 日常", want: "日常", changed: true},
+		{in: "Banban · Daily", want: "Daily", changed: true},
+		{in: "DeepSeek RD opencode · Daily", want: "Daily", changed: true},
+		{in: "Main Cat · Daily", want: "Daily", changed: true},
+		{in: "日常", want: "日常", changed: false},
+		{in: "Daily", want: "Daily", changed: false},
+		{in: " · 日常", want: " · 日常", changed: false},
+		{in: " · Daily", want: " · Daily", changed: false},
+		{in: "我的日常记录", want: "我的日常记录", changed: false},
+		{in: "茶水间", want: "茶水间", changed: false},
+		{in: "Daily Notes", want: "Daily Notes", changed: false},
+	}
+	for _, tc := range cases {
+		got, changed := normalizeLegacyDailyTopicTitle(tc.in)
+		if got != tc.want || changed != tc.changed {
+			t.Fatalf("normalizeLegacyDailyTopicTitle(%q) = (%q, %v), want (%q, %v)", tc.in, got, changed, tc.want, tc.changed)
+		}
+	}
+}
+
+func TestEnsureDailyTopicNormalizesLegacyTitlesIdempotentlyAndPreservesCustom(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("legacy zh title normalizes to 日常 even under en locale", func(t *testing.T) {
+		restoreHost := i18n.SetHostLocaleForTest(i18n.LocaleEn)
+		defer restoreHost()
+
+		dir := t.TempDir()
+		st, err := store.Open(filepath.Join(dir, "legacy-zh.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer st.Close()
+		if err := st.SetLocalePref(ctx, i18n.PrefEn); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.CreateAgent(ctx, store.Agent{
+			ID: "antigravity", Name: "Antigravity", DisplayName: "DeepSeek RD opencode", Adapter: "antigravity", Available: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		legacy, err := st.CreateTopic(ctx, store.Topic{
+			Title:             "DeepSeek RD opencode · 日常",
+			TitleSource:       "user",
+			Status:            store.TopicIdle,
+			Pinned:            true,
+			LeadAgentID:       "antigravity",
+			PreferredAgentIDs: []string{"antigravity"},
+			ExternalKey:       store.CompanionTopicExternalKey,
+		}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		mgr := NewManager(filepath.Join(dir, "companion"), st, nil, nil)
+		snap1, err := mgr.EnsureReady(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tp1, err := st.GetTopic(ctx, snap1.Config.TopicID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tp1.ID != legacy.ID || tp1.Title != "日常" {
+			t.Fatalf("expected legacy zh title normalized to 日常 (preserving original language), got id=%q title=%q", tp1.ID, tp1.Title)
+		}
+
+		// Idempotent on second EnsureReady call.
+		if _, err := mgr.EnsureReady(ctx); err != nil {
+			t.Fatal(err)
+		}
+		tp2, err := st.GetTopic(ctx, legacy.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tp2.Title != "日常" {
+			t.Fatalf("expected idempotent 日常 title on repeated EnsureReady, got %q", tp2.Title)
+		}
+	})
+
+	t.Run("legacy en title normalizes to Daily even under zh locale", func(t *testing.T) {
+		restoreHost := i18n.SetHostLocaleForTest(i18n.LocaleZhCN)
+		defer restoreHost()
+
+		dir := t.TempDir()
+		st, err := store.Open(filepath.Join(dir, "legacy-en.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer st.Close()
+		if _, err := st.CreateAgent(ctx, store.Agent{
+			ID: "codex", Name: "Codex", DisplayName: "Codex", Adapter: "codex", Available: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		legacy, err := st.CreateTopic(ctx, store.Topic{
+			Title:             "Codex · Daily",
+			TitleSource:       "user",
+			Status:            store.TopicIdle,
+			Pinned:            true,
+			LeadAgentID:       "codex",
+			PreferredAgentIDs: []string{"codex"},
+			ExternalKey:       store.CompanionTopicExternalKey,
+		}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		mgr := NewManager(filepath.Join(dir, "companion"), st, nil, nil)
+		if _, err := mgr.EnsureReady(ctx); err != nil {
+			t.Fatal(err)
+		}
+		tp, err := st.GetTopic(ctx, legacy.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tp.Title != "Daily" {
+			t.Fatalf("expected legacy en title normalized to Daily under zh locale, got %q", tp.Title)
+		}
+	})
+
+	t.Run("user customized title survives EnsureReady and main cat switch", func(t *testing.T) {
+		restoreHost := i18n.SetHostLocaleForTest(i18n.LocaleZhCN)
+		defer restoreHost()
+
+		dir := t.TempDir()
+		st, err := store.Open(filepath.Join(dir, "custom-title.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer st.Close()
+		for _, a := range []store.Agent{
+			{ID: "antigravity", Name: "Antigravity", DisplayName: "斑斑", Adapter: "antigravity", Available: true},
+			{ID: "codex", Name: "Codex", DisplayName: "砚砚", Adapter: "codex", Available: true},
+		} {
+			if _, err := st.CreateAgent(ctx, a); err != nil {
+				t.Fatal(err)
+			}
+		}
+		custom, err := st.CreateTopic(ctx, store.Topic{
+			Title:             "我的茶水间",
+			TitleSource:       "user",
+			Status:            store.TopicIdle,
+			Pinned:            true,
+			LeadAgentID:       "antigravity",
+			PreferredAgentIDs: []string{"antigravity"},
+			ExternalKey:       store.CompanionTopicExternalKey,
+		}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		mgr := NewManager(filepath.Join(dir, "companion"), st, nil, nil)
+		if _, err := mgr.EnsureReady(ctx); err != nil {
+			t.Fatal(err)
+		}
+		tp1, err := st.GetTopic(ctx, custom.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tp1.Title != "我的茶水间" {
+			t.Fatalf("expected custom title preserved after EnsureReady, got %q", tp1.Title)
+		}
+
+		nextMain := "codex"
+		if _, err := mgr.UpdateConfig(ctx, UpdateConfigInput{MainAgentID: &nextMain}); err != nil {
+			t.Fatal(err)
+		}
+		tp2, err := st.GetTopic(ctx, custom.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tp2.Title != "我的茶水间" || tp2.LeadAgentID != "codex" {
+			t.Fatalf("expected custom title preserved on main cat switch, got title=%q lead=%q", tp2.Title, tp2.LeadAgentID)
+		}
+	})
+
+	t.Run("no agents creates pure localized daily title", func(t *testing.T) {
+		restoreHost := i18n.SetHostLocaleForTest(i18n.LocaleEn)
+		defer restoreHost()
+
+		dir := t.TempDir()
+		st, err := store.Open(filepath.Join(dir, "no-agents.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer st.Close()
+
+		mgr := NewManager(filepath.Join(dir, "companion"), st, nil, nil)
+		snap, err := mgr.EnsureReady(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tp, err := st.GetTopic(ctx, snap.Config.TopicID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tp.Title != "Daily" || tp.LeadAgentID != "" {
+			t.Fatalf("expected pure Daily title with empty lead when no agents exist, got title=%q lead=%q", tp.Title, tp.LeadAgentID)
+		}
+	})
 }

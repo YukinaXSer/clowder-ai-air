@@ -291,15 +291,38 @@ func (m *Manager) resolvedLocale(ctx context.Context) i18n.Locale {
 	return m.store.GetResolvedLocale(ctx)
 }
 
-func dailyTopicTitleForLocale(a store.Agent, loc i18n.Locale) string {
-	name := strings.TrimSpace(a.DisplayName)
-	if name == "" {
-		name = strings.TrimSpace(a.Name)
+func dailyTopicTitleForLocale(loc i18n.Locale) string {
+	return i18n.Pick(loc, "日常", "Daily")
+}
+
+// normalizeLegacyDailyTopicTitle migrates legacy "<name> · 日常" / "<name> · Daily"
+// titles to pure "日常" / "Daily" in their original language. It is idempotent and
+// preserves user-customized titles verbatim.
+func normalizeLegacyDailyTopicTitle(title string) (string, bool) {
+	trimmed := strings.TrimSpace(title)
+	if trimmed == "" {
+		return title, false
 	}
-	if name == "" {
-		name = i18n.Pick(loc, "主猫", "Main Cat")
+	if strings.HasSuffix(trimmed, " · 日常") {
+		if strings.TrimSpace(strings.TrimSuffix(trimmed, " · 日常")) != "" {
+			return "日常", true
+		}
 	}
-	return name + i18n.Pick(loc, " · 日常", " · Daily")
+	if strings.HasSuffix(trimmed, " · Daily") {
+		if strings.TrimSpace(strings.TrimSuffix(trimmed, " · Daily")) != "" {
+			return "Daily", true
+		}
+	}
+	return title, false
+}
+
+func isDefaultDailyTopicTitle(title string) bool {
+	trimmed := strings.TrimSpace(title)
+	if trimmed == "" || trimmed == "日常" || trimmed == "Daily" {
+		return true
+	}
+	_, legacy := normalizeLegacyDailyTopicTitle(trimmed)
+	return legacy
 }
 
 // EnsureReady ensures MainAgentID is valid and the dedicated daily companion topic exists in store.
@@ -381,11 +404,10 @@ func (m *Manager) ensureDailyTopic(ctx context.Context, loc i18n.Locale, mainAge
 		}
 	}
 	if tErr != nil || topic.ID == "" {
-		title := i18n.Pick(loc, "主猫 · 日常", "Main Cat · Daily")
+		title := dailyTopicTitleForLocale(loc)
 		leadID := ""
 		var pref []string
 		if foundMain {
-			title = dailyTopicTitleForLocale(mainAgent, loc)
 			leadID = mainAgent.ID
 			pref = []string{mainAgent.ID}
 		}
@@ -403,14 +425,24 @@ func (m *Manager) ensureDailyTopic(ctx context.Context, loc i18n.Locale, mainAge
 		}
 		topic = created
 		changed = true
-	} else if foundMain && (topic.LeadAgentID != mainAgent.ID || topic.ArchivedAt != nil) {
-		// Keep lead binding and unarchived state synced, but NEVER overwrite existing daily topic title
-		// on routine EnsureReady calls (e.g. after switching UI style or locale).
-		topic.LeadAgentID = mainAgent.ID
-		topic.PreferredAgentIDs = []string{mainAgent.ID}
-		topic.ArchivedAt = nil
-		if updated, uErr := m.store.UpdateTopic(ctx, topic); uErr == nil {
-			topic = updated
+	} else {
+		needsUpdate := false
+		// Idempotently normalize legacy "<name> · 日常" / "<name> · Daily" titles in their
+		// original language, while preserving user-customized titles and avoiding locale overwrites.
+		if normalized, ok := normalizeLegacyDailyTopicTitle(topic.Title); ok {
+			topic.Title = normalized
+			needsUpdate = true
+		}
+		if foundMain && (topic.LeadAgentID != mainAgent.ID || topic.ArchivedAt != nil) {
+			topic.LeadAgentID = mainAgent.ID
+			topic.PreferredAgentIDs = []string{mainAgent.ID}
+			topic.ArchivedAt = nil
+			needsUpdate = true
+		}
+		if needsUpdate {
+			if updated, uErr := m.store.UpdateTopic(ctx, topic); uErr == nil {
+				topic = updated
+			}
 		}
 	}
 
@@ -549,7 +581,9 @@ func (m *Manager) UpdateConfig(ctx context.Context, in UpdateConfigInput) (Snaps
 		if tp, gErr := m.store.GetTopic(ctx, topicID); gErr == nil {
 			tp.LeadAgentID = newMainAgent.ID
 			tp.PreferredAgentIDs = []string{newMainAgent.ID}
-			tp.Title = dailyTopicTitleForLocale(newMainAgent, m.resolvedLocale(ctx))
+			if isDefaultDailyTopicTitle(tp.Title) {
+				tp.Title = dailyTopicTitleForLocale(m.resolvedLocale(ctx))
+			}
 			tp.TitleSource = "user"
 			if updated, uErr := m.store.UpdateTopic(ctx, tp); uErr == nil && m.engine != nil {
 				m.engine.Broker().Publish(engine.GlobalTopicKey, engine.SSEEvent{Type: "topic_updated", Data: updated})

@@ -186,7 +186,7 @@ func TestSpawnSubtopicDailyCrossProjectAndStandalone(t *testing.T) {
 
 	// Create a realistic main-cat daily companion topic (untagged, no projects, lead=claude, preferred=[claude]).
 	daily, err := st.CreateTopic(ctx, store.Topic{
-		Title:             "斑斑 · 日常",
+		Title:             "日常",
 		TitleSource:       store.TitleSourceManual,
 		Status:            store.TopicIdle,
 		LeadAgentID:       "claude",

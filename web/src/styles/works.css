@@ -40,12 +40,12 @@
   font-weight: 600;
 }
 
-.sb-nav-item svg {
+.sb-nav-item > svg {
   color: var(--ink-2);
   flex-shrink: 0;
 }
 
-.sb-nav-item.is-selected svg {
+.sb-nav-item.is-selected > svg {
   color: var(--ink-strong);
 }
 
