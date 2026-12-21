@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/meow-club/clowder-ai-air/internal/engine"
 	"github.com/meow-club/clowder-ai-air/internal/i18n"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
@@ -281,59 +282,82 @@ func TestEnsureDailyTopicNormalizesLegacyTitlesIdempotentlyAndPreservesCustom(t 
 		}
 	})
 
-	t.Run("user customized title survives EnsureReady and main cat switch", func(t *testing.T) {
-		restoreHost := i18n.SetHostLocaleForTest(i18n.LocaleZhCN)
-		defer restoreHost()
-
-		dir := t.TempDir()
-		st, err := store.Open(filepath.Join(dir, "custom-title.db"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer st.Close()
-		for _, a := range []store.Agent{
-			{ID: "antigravity", Name: "Antigravity", DisplayName: "斑斑", Adapter: "antigravity", Available: true},
-			{ID: "codex", Name: "Codex", DisplayName: "砚砚", Adapter: "codex", Available: true},
+	t.Run("manual titles including legacy-like suffixes survive EnsureReady, main cat switch, and agent rename", func(t *testing.T) {
+		for _, tc := range []struct {
+			name  string
+			title string
+		}{
+			{name: "custom plain title", title: "我的茶水间"},
+			{name: "manual title with zh suffix", title: "项目 · 日常"},
+			{name: "manual title with en suffix", title: "Family · Daily"},
 		} {
-			if _, err := st.CreateAgent(ctx, a); err != nil {
-				t.Fatal(err)
-			}
-		}
-		custom, err := st.CreateTopic(ctx, store.Topic{
-			Title:             "我的茶水间",
-			TitleSource:       "user",
-			Status:            store.TopicIdle,
-			Pinned:            true,
-			LeadAgentID:       "antigravity",
-			PreferredAgentIDs: []string{"antigravity"},
-			ExternalKey:       store.CompanionTopicExternalKey,
-		}, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
+			t.Run(tc.name, func(t *testing.T) {
+				restoreHost := i18n.SetHostLocaleForTest(i18n.LocaleZhCN)
+				defer restoreHost()
 
-		mgr := NewManager(filepath.Join(dir, "companion"), st, nil, nil)
-		if _, err := mgr.EnsureReady(ctx); err != nil {
-			t.Fatal(err)
-		}
-		tp1, err := st.GetTopic(ctx, custom.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if tp1.Title != "我的茶水间" {
-			t.Fatalf("expected custom title preserved after EnsureReady, got %q", tp1.Title)
-		}
+				dir := t.TempDir()
+				st, err := store.Open(filepath.Join(dir, "manual-title.db"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer st.Close()
+				for _, a := range []store.Agent{
+					{ID: "antigravity", Name: "Antigravity", DisplayName: "斑斑", Adapter: "antigravity", Available: true},
+					{ID: "codex", Name: "Codex", DisplayName: "砚砚", Adapter: "codex", Available: true},
+				} {
+					if _, err := st.CreateAgent(ctx, a); err != nil {
+						t.Fatal(err)
+					}
+				}
+				custom, err := st.CreateTopic(ctx, store.Topic{
+					Title:             tc.title,
+					TitleSource:       store.TitleSourceManual,
+					Status:            store.TopicIdle,
+					Pinned:            true,
+					LeadAgentID:       "antigravity",
+					PreferredAgentIDs: []string{"antigravity"},
+					ExternalKey:       store.CompanionTopicExternalKey,
+				}, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
 
-		nextMain := "codex"
-		if _, err := mgr.UpdateConfig(ctx, UpdateConfigInput{MainAgentID: &nextMain}); err != nil {
-			t.Fatal(err)
-		}
-		tp2, err := st.GetTopic(ctx, custom.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if tp2.Title != "我的茶水间" || tp2.LeadAgentID != "codex" {
-			t.Fatalf("expected custom title preserved on main cat switch, got title=%q lead=%q", tp2.Title, tp2.LeadAgentID)
+				eng := engine.New(st, nil)
+				mgr := NewManager(filepath.Join(dir, "companion"), st, eng, nil)
+				for i := 0; i < 2; i++ {
+					if _, err := mgr.EnsureReady(ctx); err != nil {
+						t.Fatal(err)
+					}
+				}
+				tp1, err := st.GetTopic(ctx, custom.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if tp1.Title != tc.title || tp1.TitleSource != store.TitleSourceManual {
+					t.Fatalf("expected manual title %q preserved after EnsureReady, got title=%q source=%q", tc.title, tp1.Title, tp1.TitleSource)
+				}
+
+				nextMain := "codex"
+				if _, err := mgr.UpdateConfig(ctx, UpdateConfigInput{MainAgentID: &nextMain}); err != nil {
+					t.Fatal(err)
+				}
+				tp2, err := st.GetTopic(ctx, custom.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if tp2.Title != tc.title || tp2.TitleSource != store.TitleSourceManual || tp2.LeadAgentID != "codex" {
+					t.Fatalf("expected manual title & source preserved on main cat switch, got title=%q source=%q lead=%q", tp2.Title, tp2.TitleSource, tp2.LeadAgentID)
+				}
+
+				// Manual title lock must still block agent rename requests after switching main cat.
+				afterAgent, applied, err := eng.SetTopicTitle(ctx, custom.ID, "codex", "Agent 覆盖尝试")
+				if err != nil {
+					t.Fatalf("SetTopicTitle: %v", err)
+				}
+				if applied || afterAgent.Title != tc.title || afterAgent.TitleSource != store.TitleSourceManual {
+					t.Fatalf("expected agent rename blocked for manual title, got applied=%v title=%q source=%q", applied, afterAgent.Title, afterAgent.TitleSource)
+				}
+			})
 		}
 	})
 

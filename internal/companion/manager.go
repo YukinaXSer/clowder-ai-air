@@ -316,15 +316,6 @@ func normalizeLegacyDailyTopicTitle(title string) (string, bool) {
 	return title, false
 }
 
-func isDefaultDailyTopicTitle(title string) bool {
-	trimmed := strings.TrimSpace(title)
-	if trimmed == "" || trimmed == "日常" || trimmed == "Daily" {
-		return true
-	}
-	_, legacy := normalizeLegacyDailyTopicTitle(trimmed)
-	return legacy
-}
-
 // EnsureReady ensures MainAgentID is valid and the dedicated daily companion topic exists in store.
 func (m *Manager) EnsureReady(ctx context.Context) (Snapshot, error) {
 	var agents []store.Agent
@@ -428,10 +419,12 @@ func (m *Manager) ensureDailyTopic(ctx context.Context, loc i18n.Locale, mainAge
 	} else {
 		needsUpdate := false
 		// Idempotently normalize legacy "<name> · 日常" / "<name> · Daily" titles in their
-		// original language, while preserving user-customized titles and avoiding locale overwrites.
-		if normalized, ok := normalizeLegacyDailyTopicTitle(topic.Title); ok {
-			topic.Title = normalized
-			needsUpdate = true
+		// original language, while never rewriting manually renamed topics or switching locales.
+		if topic.TitleSource != store.TitleSourceManual {
+			if normalized, ok := normalizeLegacyDailyTopicTitle(topic.Title); ok {
+				topic.Title = normalized
+				needsUpdate = true
+			}
 		}
 		if foundMain && (topic.LeadAgentID != mainAgent.ID || topic.ArchivedAt != nil) {
 			topic.LeadAgentID = mainAgent.ID
@@ -581,10 +574,16 @@ func (m *Manager) UpdateConfig(ctx context.Context, in UpdateConfigInput) (Snaps
 		if tp, gErr := m.store.GetTopic(ctx, topicID); gErr == nil {
 			tp.LeadAgentID = newMainAgent.ID
 			tp.PreferredAgentIDs = []string{newMainAgent.ID}
-			if isDefaultDailyTopicTitle(tp.Title) {
-				tp.Title = dailyTopicTitleForLocale(m.resolvedLocale(ctx))
+			if tp.TitleSource != store.TitleSourceManual {
+				if normalized, ok := normalizeLegacyDailyTopicTitle(tp.Title); ok {
+					tp.Title = normalized
+				} else if strings.TrimSpace(tp.Title) == "" {
+					tp.Title = dailyTopicTitleForLocale(m.resolvedLocale(ctx))
+				}
+				if strings.TrimSpace(tp.TitleSource) == "" {
+					tp.TitleSource = "user"
+				}
 			}
-			tp.TitleSource = "user"
 			if updated, uErr := m.store.UpdateTopic(ctx, tp); uErr == nil && m.engine != nil {
 				m.engine.Broker().Publish(engine.GlobalTopicKey, engine.SSEEvent{Type: "topic_updated", Data: updated})
 				m.engine.Broker().Publish(updated.ID, engine.SSEEvent{Type: "topic_updated", Data: updated})
