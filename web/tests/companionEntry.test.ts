@@ -118,20 +118,18 @@ test("Sidebar and ChatTopbar implement Plan A borderless partner card and unifie
     /<AgentAvatar[\s\S]*?agent=\{companionMainAgent\}[\s\S]*?size=\{AVATAR_SIZE\.list\}[\s\S]*?showHarnessCorner=\{false\}/,
   );
   assert.doesNotMatch(sidebarSrc, /onOpenCompanion\s*&&\s*companionMainAgent\s*&&/);
-  assert.match(sidebarSrc, /companionPendingLoops > 0 &&/);
-  assert.doesNotMatch(sidebarSrc, /sb-companion-badge.*is-zero/);
+  assert.doesNotMatch(sidebarSrc, /sb-companion-badge/);
   assert.match(sidebarSrc, /sb-companion-setup-btn/);
   assert.match(sidebarSrc, /onOpenMemberSettings\(\)/);
 
-  // Partner card CSS must stay borderless (zero border / border-left / 1px outline ring).
+  // Partner card CSS must stay borderless (zero border / border-left / 1px outline ring) and omit loop count badges.
   const cardBlocks = sidebarCss.match(/\.sb-partner-card(?::hover|\.is-selected)?\s*\{[^}]*\}/g) ?? [];
   assert.ok(cardBlocks.length >= 3, "expected default, hover, and selected .sb-partner-card rules");
   for (const block of cardBlocks) {
     assert.doesNotMatch(block, /\bborder(?:-left|-color)?\s*:/, `border forbidden on ${block}`);
     assert.doesNotMatch(block, /0 0 0 1px/, `1px outline ring forbidden on ${block}`);
   }
-  assert.match(sidebarCss, /\.sb-companion-badge\s*\{[\s\S]*background:\s*var\(--amber-tint\)/);
-  assert.doesNotMatch(sidebarCss, /\.sb-companion-badge\.is-zero/);
+  assert.doesNotMatch(sidebarCss, /\.sb-companion-badge/);
 
   // ChatTopbar consolidates into a single compact trigger with 20px control avatar, truncated name, and setup CTA.
   assert.doesNotMatch(topbarSrc, /isCompanionTopic\s*&&\s*companionMainAgent\s*\?/);

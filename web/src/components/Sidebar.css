@@ -240,22 +240,6 @@
   color: var(--blue);
 }
 
-.sb-companion-badge {
-  min-width: 18px;
-  height: 17px;
-  padding: 0 5.5px;
-  border-radius: 999px;
-  background: var(--amber-tint);
-  color: var(--amber);
-  font-size: 0.78571rem;
-  font-weight: 600;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-variant-numeric: tabular-nums;
-  flex-shrink: 0;
-}
-
 .sb-companion-setup-btn {
   position: relative;
   z-index: 2;

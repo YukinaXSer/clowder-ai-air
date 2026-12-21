@@ -168,14 +168,9 @@ function SidebarTopNav({
               <span className="sb-partner-top">
                 <span className="sb-partner-title">{L("伙伴", "Companion")}</span>
                 <span className="sb-partner-catname">{companionMainAgent.displayName}</span>
-                {(companionWorking || companionPendingLoops > 0) && (
+                {companionWorking && (
                   <span className="sb-partner-right">
-                    {companionWorking && <WorkingIndicator size={11} />}
-                    {companionPendingLoops > 0 && (
-                      <span className="sb-companion-badge">
-                        {companionPendingLoops > 99 ? "99+" : companionPendingLoops}
-                      </span>
-                    )}
+                    <WorkingIndicator size={11} />
                   </span>
                 )}
               </span>
