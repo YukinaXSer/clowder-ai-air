@@ -183,6 +183,7 @@ interface FeedbackResultBannersProps {
   error: string;
   submitFailed: boolean;
   ghReady: boolean;
+  provider?: string;
   submitSuccess: { record: FeedbackRecord; historySaved: boolean } | null;
   fallbackResult: FallbackResult | null;
   onSubmitBrowser: () => void;
@@ -192,10 +193,12 @@ interface FeedbackResultBannersProps {
 
 function FeedbackFallbackBanner({
   fallbackResult,
+  provider = "GitHub",
   onRetryFallbackOpen,
   onRetryFallbackCopy,
 }: {
   fallbackResult: FallbackResult;
+  provider?: string;
   onRetryFallbackOpen: () => void;
   onRetryFallbackCopy: () => void;
 }) {
@@ -206,7 +209,7 @@ function FeedbackFallbackBanner({
         ok={fallbackResult.openOk}
         text={
           fallbackResult.openOk
-            ? L("已在系统默认浏览器打开预填的 GitHub Issue 页面", "Opened prefilled GitHub issue page in your browser")
+            ? L(`已在系统默认浏览器打开预填的 ${provider} Issue 页面`, `Opened prefilled ${provider} issue page in your browser`)
             : L("未能打开系统默认浏览器", "Could not open default browser")
         }
       >
@@ -262,6 +265,7 @@ export function FeedbackResultBanners({
   error,
   submitFailed,
   ghReady,
+  provider = "GitHub",
   submitSuccess,
   fallbackResult,
   onSubmitBrowser,
@@ -288,8 +292,8 @@ export function FeedbackResultBanners({
             <Check size={14} className="feedback-ok" aria-hidden="true" />
             <span>
               {L(
-                `已创建 GitHub Issue #${submitSuccess.record.number}`,
-                `Created GitHub Issue #${submitSuccess.record.number}`,
+                `已创建 ${provider} Issue #${submitSuccess.record.number}`,
+                `Created ${provider} Issue #${submitSuccess.record.number}`,
               )}
             </span>
             <IssueLink
@@ -315,6 +319,7 @@ export function FeedbackResultBanners({
       {fallbackResult && (
         <FeedbackFallbackBanner
           fallbackResult={fallbackResult}
+          provider={provider}
           onRetryFallbackOpen={onRetryFallbackOpen}
           onRetryFallbackCopy={onRetryFallbackCopy}
         />
@@ -420,15 +425,20 @@ export function FeedbackAnalysisCard({
 
 interface FeedbackRecordsCardProps {
   records: FeedbackRecord[];
+  isGitHub?: boolean;
   onOpenTopic: (topicId: string) => void;
 }
 
-export function FeedbackRecordsCard({ records, onOpenTopic }: FeedbackRecordsCardProps) {
+export function FeedbackRecordsCard({ records, isGitHub = true, onOpenTopic }: FeedbackRecordsCardProps) {
   const { L } = useI18n();
   return (
     <div className="inset-group feedback-card" aria-label={L("提交记录", "Submitted history")}>
       <div className="feedback-section-title">
-        <Github size={14} aria-hidden="true" />
+        {isGitHub ? (
+          <Github size={14} aria-hidden="true" />
+        ) : (
+          <MessageSquarePlus size={14} aria-hidden="true" />
+        )}
         <span>{L("提交记录", "Submitted history")}</span>
       </div>
       {records.length === 0 ? (

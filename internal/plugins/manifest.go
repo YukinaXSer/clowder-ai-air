@@ -50,6 +50,7 @@ type Manifest struct {
 	Usage            *UsageSpec            `json:"usage,omitempty"`
 	CLIUpdate        *CLIUpdateSpec        `json:"cliUpdate,omitempty"`
 	Hook             *HookSpec             `json:"hook,omitempty"`
+	Host             *HostSpec             `json:"host,omitempty"`
 	UiSlots          []UISlotSpec          `json:"uiSlots,omitempty"`
 	ContentProviders []ContentProviderSpec `json:"contentProviders,omitempty"`
 }
@@ -264,7 +265,12 @@ func (m *Manifest) Validate() error {
 		}
 		m.Color = strings.TrimSpace(m.Color)
 		m.CatCafe, m.Binary, m.Runtime = nil, BinarySpec{}, RuntimeSpec{}
-		m.Auth, m.Library, m.Accounts, m.Usage, m.CLIUpdate, m.Hook = nil, nil, nil, nil, nil, nil
+		m.Auth, m.Library, m.Accounts, m.Usage, m.CLIUpdate = nil, nil, nil, nil, nil
+		if m.Host == nil {
+			m.Hook = nil
+		} else if err := validateHostSpec(m.ID, m.Host); err != nil {
+			return err
+		}
 		entries, slots, exts := map[string]bool{}, map[string]bool{}, map[string]bool{}
 		for i := range m.UiSlots {
 			s := &m.UiSlots[i]

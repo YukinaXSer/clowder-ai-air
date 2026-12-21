@@ -49,6 +49,7 @@ type PluginInfo struct {
 	Status           string                `json:"status"` // "active" | "disabled" | "error"
 	Error            string                `json:"error,omitempty"`
 	SourceType       string                `json:"sourceType"`
+	Bundled          bool                  `json:"bundled,omitempty"`
 	Source           string                `json:"source,omitempty"`
 	Subpath          string                `json:"subpath,omitempty"`
 	Ref              string                `json:"ref,omitempty"`
@@ -69,6 +70,7 @@ type loadedPlugin struct {
 	Manifest Manifest
 	Entry    RegistryEntry
 	Enabled  bool
+	Bundled  bool
 	Err      string
 }
 
@@ -78,6 +80,7 @@ type Manager struct {
 	opMu           sync.Mutex // Serialize update snapshots without blocking List or concurrent installs.
 	reloadMu       sync.Mutex // Serialize Reload scan + registry sync + callbacks so stale snapshots cannot overwrite newer state.
 	dir            string
+	bundledDirs    []string
 	runners        *runtime.Registry
 	mu             sync.RWMutex
 	rev            uint64
@@ -100,10 +103,18 @@ func DefaultPluginsDir(dataPath string) string {
 // NewManager creates a plugin Manager backed by pluginsDir and optional runtime.Registry.
 func NewManager(pluginsDir string, runners *runtime.Registry) *Manager {
 	return &Manager{
-		dir:     pluginsDir,
-		runners: runners,
-		loaded:  map[string]*loadedPlugin{},
+		dir:         pluginsDir,
+		bundledDirs: DefaultBundledPluginsDirs(),
+		runners:     runners,
+		loaded:      map[string]*loadedPlugin{},
 	}
+}
+
+// SetBundledDirs overrides the read-only pre-installed plugin directories (used by tests or custom launchers).
+func (m *Manager) SetBundledDirs(dirs ...string) {
+	m.mu.Lock()
+	m.bundledDirs = append([]string(nil), dirs...)
+	m.mu.Unlock()
 }
 
 // Dir returns the root plugins storage directory.
@@ -164,7 +175,7 @@ func (m *Manager) Reload() []PluginInfo {
 
 	m.mu.Lock()
 	reg := m.readRegistryLocked()
-	nextLoaded, order, bundle := scanInstalledPlugins(m.dir, reg)
+	nextLoaded, order, bundle := scanInstalledPlugins(m.dir, m.bundledDirs, reg)
 	m.loaded = nextLoaded
 	m.order = order
 	m.rev++
@@ -172,6 +183,7 @@ func (m *Manager) Reload() []PluginInfo {
 	callbacks := append([]func(){}, m.onReload...)
 	m.mu.Unlock()
 
+	m.invalidateDiscoverCache()
 	m.syncPluginRegistries(bundle, syncer)
 	for _, cb := range callbacks {
 		cb()
@@ -179,19 +191,35 @@ func (m *Manager) Reload() []PluginInfo {
 	return m.List()
 }
 
-func scanInstalledPlugins(dir string, reg RegistryFile) (map[string]*loadedPlugin, []string, pluginRegistryBundle) {
+type scannedPluginDir struct {
+	path    string
+	bundled bool
+}
+
+func scanInstalledPlugins(dir string, bundledDirs []string, reg RegistryFile) (map[string]*loadedPlugin, []string, pluginRegistryBundle) {
 	builtins := builtinIDSet()
-	discoveredDirs := map[string]string{}
-	if entries, err := os.ReadDir(dir); err == nil {
+	discoveredDirs := map[string]scannedPluginDir{}
+	scanDir := func(root string, bundled bool) {
+		if strings.TrimSpace(root) == "" {
+			return
+		}
+		entries, err := os.ReadDir(root)
+		if err != nil {
+			return
+		}
 		for _, e := range entries {
 			if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
 				continue
 			}
 			if id := strings.ToLower(strings.TrimSpace(e.Name())); id != "" {
-				discoveredDirs[id] = filepath.Join(dir, e.Name())
+				discoveredDirs[id] = scannedPluginDir{path: filepath.Join(root, e.Name()), bundled: bundled}
 			}
 		}
 	}
+	for _, bd := range bundledDirs {
+		scanDir(bd, true)
+	}
+	scanDir(dir, false)
 
 	ids := make([]string, 0, len(discoveredDirs))
 	for id := range discoveredDirs {
@@ -204,7 +232,8 @@ func scanInstalledPlugins(dir string, reg RegistryFile) (map[string]*loadedPlugi
 	bundle := pluginRegistryBundle{}
 
 	for _, dirID := range ids {
-		lp := loadSingleInstalledPlugin(dirID, discoveredDirs[dirID], reg, builtins)
+		item := discoveredDirs[dirID]
+		lp := loadSingleInstalledPlugin(dirID, item.path, item.bundled, reg, builtins)
 		nextLoaded[dirID] = lp
 		order = append(order, dirID)
 		if lp.Err != "" || !lp.Enabled || lp.Manifest.Kind == "extension" {
@@ -216,15 +245,22 @@ func scanInstalledPlugins(dir string, reg RegistryFile) (map[string]*loadedPlugi
 	return nextLoaded, order, bundle
 }
 
-func loadSingleInstalledPlugin(dirID, dirPath string, reg RegistryFile, builtins map[string]bool) *loadedPlugin {
+func loadSingleInstalledPlugin(dirID, dirPath string, bundled bool, reg RegistryFile, builtins map[string]bool) *loadedPlugin {
 	entry, hasEntry := reg.Plugins[dirID]
 	enabled := true
 	if hasEntry {
 		enabled = entry.Enabled
 	} else {
-		entry = RegistryEntry{ID: dirID, Enabled: true, SourceType: "manual"}
+		srcType := "manual"
+		if bundled {
+			srcType = "bundled"
+		}
+		entry = RegistryEntry{ID: dirID, Enabled: true, SourceType: srcType}
 	}
-	lp := &loadedPlugin{ID: dirID, Dir: dirPath, Entry: entry, Enabled: enabled}
+	if bundled && (entry.SourceType == "" || entry.SourceType == "manual") {
+		entry.SourceType = "bundled"
+	}
+	lp := &loadedPlugin{ID: dirID, Dir: dirPath, Entry: entry, Enabled: enabled, Bundled: bundled}
 	mf, err := ParseManifest(dirPath)
 	switch {
 	case err != nil:
@@ -310,9 +346,13 @@ func (m *Manager) Remove(id string) error {
 		return fmt.Errorf("无效的插件 id %q", id)
 	}
 	m.mu.Lock()
-	_, loaded := m.loaded[id]
+	lp, loaded := m.loaded[id]
 	dirPath := filepath.Join(m.dir, id)
 	_, statErr := os.Stat(dirPath)
+	if loaded && lp != nil && lp.Bundled && statErr != nil {
+		m.mu.Unlock()
+		return fmt.Errorf("预装插件 %q 不支持直接卸载，可在插件列表中停用", id)
+	}
 	if !loaded && statErr != nil {
 		m.mu.Unlock()
 		return fmt.Errorf("未找到插件 %q", id)
@@ -331,6 +371,52 @@ func (m *Manager) Remove(id string) error {
 
 	m.Reload()
 	return nil
+}
+
+// ActiveFeedbackProvider returns the first enabled, healthy extension plugin that declares host.feedback.
+func (m *Manager) ActiveFeedbackProvider() (ActiveFeedbackProvider, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, id := range m.order {
+		lp := m.loaded[id]
+		if lp == nil || lp.Err != "" || !lp.Enabled || lp.Manifest.Host == nil || lp.Manifest.Host.Feedback == nil {
+			continue
+		}
+		return ActiveFeedbackProvider{
+			PluginID:  lp.ID,
+			PluginDir: lp.Dir,
+			Spec:      *lp.Manifest.Host.Feedback,
+			Hook:      lp.Manifest.Hook,
+		}, true
+	}
+	return ActiveFeedbackProvider{}, false
+}
+
+// ActivePluginSources returns all custom plugin discovery sources declared by enabled extension plugins.
+func (m *Manager) ActivePluginSources() []ActivePluginSource {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var out []ActivePluginSource
+	seen := map[string]bool{}
+	for _, id := range m.order {
+		lp := m.loaded[id]
+		if lp == nil || lp.Err != "" || !lp.Enabled || lp.Manifest.Host == nil {
+			continue
+		}
+		for _, spec := range lp.Manifest.Host.PluginSources {
+			if seen[spec.ID] {
+				continue
+			}
+			seen[spec.ID] = true
+			out = append(out, ActivePluginSource{
+				PluginID:  lp.ID,
+				PluginDir: lp.Dir,
+				Spec:      spec,
+				Hook:      lp.Manifest.Hook,
+			})
+		}
+	}
+	return out
 }
 
 // ResolveAssetPath safely resolves a plugin static asset URL relative path to a local file.
@@ -430,7 +516,9 @@ func (lp *loadedPlugin) toInfo() PluginInfo {
 		status = "disabled"
 	}
 	var caps []string
-	if mf.ID != "" && mf.Kind != "extension" {
+	if mf.ID != "" && mf.Kind == "extension" {
+		caps = append(caps, hostCapabilities(mf.Host)...)
+	} else if mf.ID != "" {
 		caps = append(caps, "CLI 运行 ("+strings.ToUpper(firstNonEmpty(mf.Runtime.Protocol, "acp"))+")")
 		if mf.Library != nil {
 			caps = append(caps, "资源库写回")
@@ -469,6 +557,7 @@ func (lp *loadedPlugin) toInfo() PluginInfo {
 		Status:       status,
 		Error:        lp.Err,
 		SourceType:   firstNonEmpty(lp.Entry.SourceType, "manual"),
+		Bundled:      lp.Bundled,
 		Source:       lp.Entry.Source,
 		Subpath:      lp.Entry.Subpath,
 		Ref:          lp.Entry.Ref,

@@ -155,7 +155,7 @@ function usePluginCatalogLoaders(
         setDiscoverData(res);
       } catch (e) {
         if (seq === discoverSeqRef.current) {
-          onNotice({ kind: "err", text: e instanceof Error ? e.message : L("扫描 GitHub 插件失败", "Failed to scan GitHub plugins") });
+          onNotice({ kind: "err", text: e instanceof Error ? e.message : L("扫描插件源失败", "Failed to scan plugin sources") });
         }
       } finally {
         if (seq === discoverSeqRef.current) setDiscoverLoading(false);

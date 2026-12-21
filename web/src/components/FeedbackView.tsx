@@ -4,6 +4,7 @@ import {
   ExternalLink,
   Github,
   Lightbulb,
+  Send,
   Sparkles,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -21,11 +22,13 @@ import {
   FEEDBACK_TYPE_OPTIONS,
   findLatestCompleteAgentReply,
   loadFeedbackDraft,
+  resolveFeedbackChannel,
   saveFeedbackDraft,
   validateFeedbackInput,
   type FeedbackDraft,
   type FeedbackRecord,
   type FeedbackStatus,
+  type ResolvedFeedbackChannel,
 } from "../lib/feedback.ts";
 import { writeTextToClipboard } from "../lib/messageCopy";
 import {
@@ -74,7 +77,7 @@ function useFeedbackStatus() {
     } catch (e) {
       if (seq !== statusReqSeqRef.current) return;
       setStatus(null);
-      setStatusError(errText(e, L("检测 gh 状态失败", "Failed to check gh CLI status")));
+      setStatusError(errText(e, L("检测反馈通道状态失败", "Failed to check feedback channel status")));
     } finally {
       if (seq === statusReqSeqRef.current) setStatusLoading(false);
     }
@@ -294,6 +297,7 @@ interface UseFeedbackAnalysisArgs {
   draft: FeedbackDraft;
   setDraft: React.Dispatch<React.SetStateAction<FeedbackDraft>>;
   feedbackInput: Parameters<typeof buildFeedbackIssue>[0];
+  channel: ResolvedFeedbackChannel;
   busyRef: React.MutableRefObject<boolean>;
   setBusy: (b: "" | "submit" | "fallback" | "analysis" | "adopt") => void;
   setError: (e: string) => void;
@@ -309,7 +313,7 @@ interface UseFeedbackAnalysisArgs {
 
 function useFeedbackAnalysisActions(args: UseFeedbackAnalysisArgs) {
   const {
-    agents, selectedAgent, draft, setDraft, feedbackInput, busyRef, setBusy,
+    agents, selectedAgent, draft, setDraft, feedbackInput, channel, busyRef, setBusy,
     setError, setAnalysisError, setNotice, setSubmitFailed, setSubmitSuccess,
     setFallbackResult, ensureDraftValid, onOpenTopic, onCreateAnalysisTopic,
   } = args;
@@ -328,7 +332,14 @@ function useFeedbackAnalysisActions(args: UseFeedbackAnalysisArgs) {
       created = await onCreateAnalysisTopic({
         agentId: selectedAgent.id,
         title: buildAnalysisTopicTitle(feedbackInput.title, agents, presets),
-        prompt: buildAnalysisInstruction({ ...feedbackInput, logSummary, agents, presets }),
+        prompt: buildAnalysisInstruction({
+          ...feedbackInput,
+          logSummary,
+          provider: channel.provider,
+          cliName: channel.cliName,
+          agents,
+          presets,
+        }),
       });
       saveFeedbackDraft({
         ...draft, analysisTopicId: created.id, analysisTopicTitle: created.title, adoptedMessageId: "",
@@ -341,7 +352,7 @@ function useFeedbackAnalysisActions(args: UseFeedbackAnalysisArgs) {
       setBusy("");
     }
     onOpenTopic(created.id);
-  }, [L, agents, busyRef, draft, ensureDraftValid, feedbackInput, onCreateAnalysisTopic, onOpenTopic, presets, selectedAgent, setAnalysisError, setBusy, setError, setNotice, setSubmitFailed]);
+  }, [L, agents, busyRef, channel.cliName, channel.provider, draft, ensureDraftValid, feedbackInput, onCreateAnalysisTopic, onOpenTopic, presets, selectedAgent, setAnalysisError, setBusy, setError, setNotice, setSubmitFailed]);
 
   const adoptAnalysis = useCallback(async () => {
     const topicId = draft.analysisTopicId;
@@ -388,7 +399,8 @@ function useFeedbackAnalysisActions(args: UseFeedbackAnalysisArgs) {
 interface FeedbackSubmitControlsProps {
   busy: string;
   statusLoading: boolean;
-  ghReady: boolean;
+  cliReady: boolean;
+  channel: ResolvedFeedbackChannel;
   statusHint: string;
   statusAction: { label: string; run: () => void } | null;
   onSubmit: () => void;
@@ -398,7 +410,8 @@ interface FeedbackSubmitControlsProps {
 function FeedbackSubmitControls({
   busy,
   statusLoading,
-  ghReady,
+  cliReady,
+  channel,
   statusHint,
   statusAction,
   onSubmit,
@@ -417,20 +430,24 @@ function FeedbackSubmitControls({
         >
           {busy === "submit" || busy === "fallback" || statusLoading ? (
             <WorkingIndicator tone="inherit" size={14} />
-          ) : ghReady ? (
-            <Github size={14} aria-hidden="true" />
+          ) : cliReady ? (
+            channel.isGitHub ? (
+              <Github size={14} aria-hidden="true" />
+            ) : (
+              <Send size={14} aria-hidden="true" />
+            )
           ) : (
             <ExternalLink size={14} aria-hidden="true" />
           )}
           <span>
             {busy === "submit"
-              ? L("正在提交到 GitHub…", "Submitting to GitHub…")
+              ? L(`正在提交到 ${channel.provider}…`, `Submitting to ${channel.provider}…`)
               : busy === "fallback"
                 ? L("正在打开并复制…", "Opening and copying…")
                 : statusLoading
                   ? L("检测中…", "Checking…")
-                  : ghReady
-                    ? L("一键提交到 GitHub", "Submit to GitHub")
+                  : cliReady
+                    ? L(`一键提交到 ${channel.provider}`, `Submit to ${channel.provider}`)
                     : L("打开浏览器并复制正文", "Open in browser & copy body")}
           </span>
         </button>
@@ -462,40 +479,65 @@ function FeedbackSubmitControls({
 }
 
 function resolveFeedbackStatusMeta(
-  status: FeedbackStatus | null,
+  channel: ResolvedFeedbackChannel,
   statusLoading: boolean,
   statusError: string,
-  ghReady: boolean,
-  copiedLogin: boolean,
-  copyLoginCommand: () => Promise<void>,
+  cliReady: boolean,
+  copiedCmd: string,
+  copyCommand: (cmd: string) => Promise<void>,
   L: ReturnType<typeof useI18n>["L"],
 ) {
+  const cliLabel = channel.cliName || `${channel.provider} CLI`;
   const statusHint = statusLoading
     ? ""
     : statusError
-      ? L("gh 状态检测失败，将在浏览器中预填 Issue", "Could not check gh CLI — will open a prefilled GitHub issue in your browser")
-      : ghReady
-        ? ""
-        : !status?.ghInstalled
-          ? L("未安装 gh，将在浏览器中预填 Issue", "gh CLI not installed — will open a prefilled GitHub issue in your browser")
-          : L("gh 未登录，将在浏览器中预填 Issue", "gh CLI not signed in — will open a prefilled GitHub issue in your browser");
+      ? L(
+          `${cliLabel} 状态检测失败，将在浏览器中预填 ${channel.provider} Issue`,
+          `Could not check ${cliLabel} — will open a prefilled ${channel.provider} issue in your browser`,
+        )
+      : cliReady
+        ? channel.repo
+          ? L(`目标仓库：${channel.provider} · ${channel.repo}`, `Target repo: ${channel.provider} · ${channel.repo}`)
+          : ""
+        : !channel.cliInstalled
+          ? L(
+              `未安装 ${cliLabel}，将在浏览器中预填 ${channel.provider} Issue`,
+              `${cliLabel} not installed — will open a prefilled ${channel.provider} issue in your browser`,
+            )
+          : L(
+              `${cliLabel} 未登录，将在浏览器中预填 ${channel.provider} Issue`,
+              `${cliLabel} not signed in — will open a prefilled ${channel.provider} issue in your browser`,
+            );
 
-  const statusAction =
-    statusLoading || statusError
-      ? null
-      : !status?.ghInstalled
-        ? {
-            label: L("安装 GitHub CLI", "Install GitHub CLI"),
-            run: () => void openExternalLink("https://cli.github.com/").catch(() => false),
-          }
-        : status.ghInstalled && !status.ghLoggedIn
-          ? {
-              label: copiedLogin
-                ? L("已复制 gh auth login", "Copied `gh auth login`")
-                : L("复制 gh auth login", "Copy `gh auth login`"),
-              run: () => void copyLoginCommand(),
-            }
-          : null;
+  let statusAction: { label: string; run: () => void } | null = null;
+  if (!statusLoading && !statusError) {
+    if (!channel.cliInstalled) {
+      if (channel.cliInstallUrl) {
+        statusAction = {
+          label: L(`安装 ${cliLabel}`, `Install ${cliLabel}`),
+          run: () => void openExternalLink(channel.cliInstallUrl).catch(() => false),
+        };
+      } else if (channel.cliInstallHint) {
+        const hintCmd = channel.cliInstallHint;
+        statusAction = {
+          label:
+            copiedCmd === hintCmd
+              ? L("已复制安装命令", "Copied install command")
+              : L(`复制安装命令`, `Copy install command`),
+          run: () => void copyCommand(hintCmd),
+        };
+      }
+    } else if (!channel.cliLoggedIn && channel.cliLoginCmd) {
+      const loginCmd = channel.cliLoginCmd;
+      statusAction = {
+        label:
+          copiedCmd === loginCmd
+            ? L(`已复制 ${loginCmd}`, `Copied \`${loginCmd}\``)
+            : L(`复制 ${loginCmd}`, `Copy \`${loginCmd}\``),
+        run: () => void copyCommand(loginCmd),
+      };
+    }
+  }
 
   return { statusHint, statusAction };
 }
@@ -514,12 +556,13 @@ function useFeedbackController({
   const [submitSuccess, setSubmitSuccess] = useState<{ record: FeedbackRecord; historySaved: boolean } | null>(null);
   const [fallbackResult, setFallbackResult] = useState<FallbackResult | null>(null);
   const [submitFailed, setSubmitFailed] = useState(false);
-  const [copiedLogin, setCopiedLogin] = useState(false);
+  const [copiedCmd, setCopiedCmd] = useState("");
   const busyRef = useRef(false);
 
   useEffect(() => { saveFeedbackDraft(draft); }, [draft]);
 
-  const ghReady = Boolean(status?.ghInstalled && status?.ghLoggedIn && !statusError);
+  const channel = useMemo(() => resolveFeedbackChannel(status), [status]);
+  const cliReady = Boolean(channel.cliInstalled && channel.cliLoggedIn && !statusError);
   const version = status?.version?.trim() || "";
   const osName = status?.os?.trim() || "";
   const feedbackInput = useMemo(
@@ -527,8 +570,9 @@ function useFeedbackController({
       type: draft.type, title: draft.title, description: draft.description,
       includeVersion: Boolean(version) && draft.includeVersion,
       includeOS: Boolean(osName) && draft.includeOS, version, os: osName,
+      newIssueUrl: channel.newIssueUrl,
     }),
-    [draft, osName, version],
+    [channel.newIssueUrl, draft, osName, version],
   );
   const readyAgents = useMemo(() => agents.filter((a) => isAgentReady(a)), [agents]);
   const selectedAgent = useMemo(
@@ -554,30 +598,30 @@ function useFeedbackController({
     setSubmitFailed, setSubmitSuccess, setFallbackResult, setRecords, ensureDraftValid,
   });
   const { startAnalysis, adoptAnalysis } = useFeedbackAnalysisActions({
-    agents, selectedAgent, draft, setDraft, feedbackInput, busyRef, setBusy,
+    agents, selectedAgent, draft, setDraft, feedbackInput, channel, busyRef, setBusy,
     setError, setAnalysisError, setNotice, setSubmitFailed, setSubmitSuccess,
     setFallbackResult, ensureDraftValid, onOpenTopic, onCreateAnalysisTopic,
   });
 
-  const copyLoginCommand = useCallback(async () => {
+  const copyCommand = useCallback(async (cmd: string) => {
     setSubmitFailed(false);
-    if (!(await writeTextToClipboard("gh auth login"))) {
-      setCopiedLogin(false);
-      setError(L("未能复制登录命令，请手动运行 gh auth login", "Could not copy command. Please run `gh auth login` manually."));
+    if (!(await writeTextToClipboard(cmd))) {
+      setCopiedCmd("");
+      setError(L(`未能复制命令，请手动运行 ${cmd}`, `Could not copy command. Please run \`${cmd}\` manually.`));
       return;
     }
     setError("");
-    setCopiedLogin(true);
+    setCopiedCmd(cmd);
   }, [L]);
 
   const { statusHint, statusAction } = resolveFeedbackStatusMeta(
-    status, statusLoading, statusError, ghReady, copiedLogin, copyLoginCommand, L,
+    channel, statusLoading, statusError, cliReady, copiedCmd, copyCommand, L,
   );
 
   return {
     draft, statusLoading, records, refreshStatus, setSelectedAgentId, busy, error,
     analysisError, notice, submitSuccess, fallbackResult, setFallbackResult, submitFailed,
-    ghReady, version, osName, readyAgents, selectedAgent, patchDraft,
+    channel, cliReady, version, osName, readyAgents, selectedAgent, patchDraft,
     submitDirect, submitBrowser, startAnalysis, adoptAnalysis, statusHint, statusAction,
   };
 }
@@ -603,12 +647,12 @@ export function FeedbackView({
           onUnlink={() => c.patchDraft({ analysisTopicId: "", analysisTopicTitle: "", adoptedMessageId: "" })}
         />
         <FeedbackSubmitControls
-          busy={c.busy} statusLoading={c.statusLoading} ghReady={c.ghReady} statusHint={c.statusHint}
-          statusAction={c.statusAction} onSubmit={() => void (c.ghReady ? c.submitDirect() : c.submitBrowser())}
+          busy={c.busy} statusLoading={c.statusLoading} cliReady={c.cliReady} channel={c.channel} statusHint={c.statusHint}
+          statusAction={c.statusAction} onSubmit={() => void (c.cliReady ? c.submitDirect() : c.submitBrowser())}
           onRefresh={() => void c.refreshStatus()}
         />
         <FeedbackResultBanners
-          error={c.error} submitFailed={c.submitFailed} ghReady={c.ghReady}
+          error={c.error} submitFailed={c.submitFailed} ghReady={c.cliReady} provider={c.channel.provider}
           submitSuccess={c.submitSuccess} fallbackResult={c.fallbackResult}
           onSubmitBrowser={() => void c.submitBrowser()}
           onRetryFallbackOpen={async () => {
@@ -630,7 +674,7 @@ export function FeedbackView({
         onSelectAgent={c.setSelectedAgentId} onStartAnalysis={() => void c.startAnalysis()}
         onOpenMemberSettings={onOpenMemberSettings}
       />
-      <FeedbackRecordsCard records={c.records} onOpenTopic={onOpenTopic} />
+      <FeedbackRecordsCard records={c.records} isGitHub={c.channel.isGitHub} onOpenTopic={onOpenTopic} />
     </div>
   );
 }

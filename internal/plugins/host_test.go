@@ -1,0 +1,345 @@
+package plugins
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestHostExtensionManifestValidation(t *testing.T) {
+	valid := Manifest{
+		SchemaVersion: ExtensionSchemaVer,
+		ID:            "intranet-ext",
+		Name:          "Intranet Host",
+		Version:       "1.0.0",
+		Kind:          "extension",
+		Hook: &HookSpec{
+			Command: []string{"node", "hook.mjs"},
+			Actions: []string{"feedback_status", "feedback_submit", "discover_plugins"},
+		},
+		Host: &HostSpec{
+			Feedback: &HostFeedbackSpec{
+				Provider:    "GitForge",
+				Repo:        "org/app",
+				RepoURL:     "https://code.example.com/org/app",
+				IssuesURL:   "https://code.example.com/org/app/issues",
+				NewIssueURL: "https://code.example.com/org/app/issues/new",
+				CLIName:     "forge-cli",
+			},
+			PluginSources: []HostPluginSourceSpec{
+				{
+					ID:       "forge-internal",
+					Name:     "GitForge 内网",
+					Badge:    "内网",
+					Repo:     "org/plugins",
+					RepoURL:  "https://code.example.com/org/plugins",
+					Source:   "ssh://git@code.example.com:2222/org/plugins.git",
+					Official: true,
+				},
+			},
+		},
+	}
+	if err := valid.Validate(); err != nil {
+		t.Fatalf("expected valid host extension manifest, got: %v", err)
+	}
+	if valid.Hook == nil {
+		t.Fatal("expected Hook preserved when Host is configured")
+	}
+	if valid.Host.PluginSources[0].Priority != 100 {
+		t.Fatalf("expected default source priority 100, got %d", valid.Host.PluginSources[0].Priority)
+	}
+
+	// Reserved source ID "github" must be rejected.
+	badSource := valid
+	badSource.Host = &HostSpec{
+		PluginSources: []HostPluginSourceSpec{{ID: "github", Name: "Fake GH"}},
+	}
+	if err := badSource.Validate(); err == nil {
+		t.Fatal("expected error for reserved source id github")
+	}
+
+	// Non-HTTP feedback URL must be rejected.
+	badFeedback := valid
+	badFeedback.Host = &HostSpec{
+		Feedback: &HostFeedbackSpec{Provider: "GitForge", RepoURL: "javascript:alert(1)"},
+	}
+	if err := badFeedback.Validate(); err == nil {
+		t.Fatal("expected error for invalid feedback repoUrl")
+	}
+}
+
+func TestBundledPluginsLoadToggleOverrideAndProtectRemove(t *testing.T) {
+	bundledDir := t.TempDir()
+	userDir := t.TempDir()
+
+	writeExt := func(root, id, ver string) {
+		pdir := filepath.Join(root, id)
+		if err := os.MkdirAll(pdir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		mf := Manifest{
+			SchemaVersion: ExtensionSchemaVer,
+			ID:            id,
+			Name:          "Bundled Host",
+			Version:       ver,
+			Kind:          "extension",
+			Host: &HostSpec{
+				Feedback: &HostFeedbackSpec{
+					Provider:  "GitForge",
+					Repo:      "org/app",
+					RepoURL:   "https://code.example.com/org/app",
+					IssuesURL: "https://code.example.com/org/app/issues",
+				},
+			},
+		}
+		b, _ := json.Marshal(mf)
+		if err := os.WriteFile(filepath.Join(pdir, ManifestFileName), b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	writeExt(bundledDir, "corp-host", "1.0.0")
+
+	mgr := NewManager(userDir, nil)
+	mgr.SetBundledDirs(bundledDir)
+	list := mgr.Reload()
+	if len(list) != 1 || list[0].ID != "corp-host" || !list[0].Bundled || list[0].SourceType != "bundled" {
+		t.Fatalf("unexpected bundled plugin list: %+v", list)
+	}
+	if prov, ok := mgr.ActiveFeedbackProvider(); !ok || prov.Spec.Provider != "GitForge" {
+		t.Fatalf("expected active feedback provider from bundled plugin, got ok=%v prov=%+v", ok, prov)
+	}
+	if err := mgr.Remove("corp-host"); err == nil {
+		t.Fatal("expected Remove on bundled-only plugin to fail")
+	}
+
+	// Disabling bundled plugin persists in registry.json and clears ActiveFeedbackProvider.
+	if _, err := mgr.SetEnabled("corp-host", false); err != nil {
+		t.Fatalf("SetEnabled(false) failed: %v", err)
+	}
+	if _, ok := mgr.ActiveFeedbackProvider(); ok {
+		t.Fatal("expected disabled bundled plugin to deactivate feedback provider")
+	}
+	if _, err := mgr.SetEnabled("corp-host", true); err != nil {
+		t.Fatalf("SetEnabled(true) failed: %v", err)
+	}
+
+	// User-installed plugin with same ID overrides bundled version; removing it falls back to bundled.
+	writeExt(userDir, "corp-host", "2.0.0")
+	list = mgr.Reload()
+	if len(list) != 1 || list[0].Version != "2.0.0" || list[0].Bundled {
+		t.Fatalf("expected user plugin to override bundled plugin, got %+v", list)
+	}
+	if err := mgr.Remove("corp-host"); err != nil {
+		t.Fatalf("expected removing user override to succeed: %v", err)
+	}
+	list = mgr.List()
+	if len(list) != 1 || list[0].Version != "1.0.0" || !list[0].Bundled {
+		t.Fatalf("expected fallback to bundled plugin after removing user override, got %+v", list)
+	}
+}
+
+func TestHostPluginFeedbackAndMergedDiscover(t *testing.T) {
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Fatalf("node is required for plugin hook test: %v", err)
+	}
+
+	// Mock GitHub catalog with two plugins: one shared ID ("icode") and one GitHub-only ("gh-only").
+	ghCatalog := discoverCatalogDoc{
+		Version:   1,
+		Topic:     DiscoverTopic,
+		Generated: time.Now().UTC().Format(time.RFC3339),
+		Plugins: []DiscoveredPlugin{
+			{
+				ID:          "icode",
+				Name:        "iCode (GitHub)",
+				Version:     "1.0.0",
+				Kind:        "cli-harness",
+				Repo:        OfficialPluginsRepo,
+				Stars:       5,
+				Description: "GitHub version",
+			},
+			{
+				ID:          "gh-only",
+				Name:        "GH Only",
+				Version:     "1.2.0",
+				Kind:        "cli-harness",
+				Repo:        "alice/gh-only",
+				Stars:       12,
+				Description: "Community plugin",
+			},
+		},
+	}
+	ghSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(ghCatalog)
+	}))
+	defer ghSrv.Close()
+
+	origURLs := discoverCatalogURLs
+	origAPI := discoverGitHubAPI
+	discoverCatalogURLs = []string{ghSrv.URL + "/discover.json"}
+	discoverGitHubAPI = ghSrv.URL
+	t.Cleanup(func() {
+		discoverCatalogURLs = origURLs
+		discoverGitHubAPI = origAPI
+	})
+
+	pluginsDir := t.TempDir()
+	pdir := filepath.Join(pluginsDir, "corp-intranet")
+	if err := os.MkdirAll(pdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hookScript := `
+let buf = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", c => buf += c);
+process.stdin.on("end", () => {
+  const req = JSON.parse(buf || "{}");
+  if (req.action === "feedback_status") {
+    console.log(JSON.stringify({ ok: true, result: { installed: true, loggedIn: true } }));
+    return;
+  }
+  if (req.action === "feedback_submit") {
+    const bad = req.payload && req.payload.title === "BAD_HOST";
+    const url = bad
+      ? "https://evil.example.net/issues/9"
+      : "https://git.example.com/org/app/issues/42";
+    console.log(JSON.stringify({ ok: true, result: { number: 42, url } }));
+    return;
+  }
+  if (req.action === "discover_plugins") {
+    console.log(JSON.stringify({
+      ok: true,
+      result: {
+        plugins: [
+          {
+            id: "icode",
+            name: "iCode 内网版",
+            version: "2.0.0",
+            kind: "cli-harness",
+            subpath: "plugins/icode",
+            description: "GitForge override"
+          },
+          {
+            id: "internal-only",
+            name: "Internal CLI",
+            version: "1.1.0",
+            kind: "cli-harness",
+            subpath: "plugins/internal-only"
+          }
+        ]
+      }
+    }));
+    return;
+  }
+  console.log(JSON.stringify({ ok: false, error: "unsupported action" }));
+});
+`
+	if err := os.WriteFile(filepath.Join(pdir, "hook.mjs"), []byte(hookScript), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mf := Manifest{
+		SchemaVersion: ExtensionSchemaVer,
+		ID:            "corp-intranet",
+		Name:          "Corp Intranet",
+		Version:       "1.0.0",
+		Kind:          "extension",
+		Hook: &HookSpec{
+			Command: []string{"node", "hook.mjs"},
+			Actions: []string{"feedback_status", "feedback_submit", "discover_plugins"},
+		},
+		Host: &HostSpec{
+			Feedback: &HostFeedbackSpec{
+				Provider:    "GitForge",
+				Repo:        "org/app",
+				RepoURL:     "https://git.example.com/org/app",
+				IssuesURL:   "https://git.example.com/org/app/issues",
+				NewIssueURL: "https://git.example.com/org/app/issues/new",
+				CLIName:     "forge-cli",
+			},
+			PluginSources: []HostPluginSourceSpec{
+				{
+					ID:       "forge-enterprise",
+					Name:     "GitForge 内网",
+					Badge:    "内网",
+					Repo:     "org/plugins",
+					RepoURL:  "https://git.example.com/org/plugins",
+					Source:   "ssh://git@git.example.com:2222/org/plugins.git",
+					Official: true,
+					Priority: 100,
+				},
+			},
+		},
+	}
+	b, _ := json.MarshalIndent(mf, "", "  ")
+	if err := os.WriteFile(filepath.Join(pdir, ManifestFileName), b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := NewManager(pluginsDir, nil)
+	mgr.SetBundledDirs()
+	mgr.Reload()
+
+	// 1. Verify feedback provider hooks + URL host validation.
+	prov, ok := mgr.ActiveFeedbackProvider()
+	if !ok {
+		t.Fatal("expected active feedback provider")
+	}
+	inst, logged, err := prov.ProbeStatus(context.Background())
+	if err != nil || !inst || !logged {
+		t.Fatalf("ProbeStatus = (%v, %v, %v), want (true, true, nil)", inst, logged, err)
+	}
+	res, err := prov.Submit(context.Background(), FeedbackCreateRequest{Type: "bug", Title: "crash", Body: "details"})
+	if err != nil || res.Number != 42 || !strings.HasSuffix(res.URL, "/issues/42") {
+		t.Fatalf("Submit = (%+v, %v)", res, err)
+	}
+	if _, err := prov.Submit(context.Background(), FeedbackCreateRequest{Type: "bug", Title: "BAD_HOST", Body: "x"}); err == nil {
+		t.Fatal("expected host mismatch URL to be rejected")
+	}
+
+	// 2. Verify merged discovery: GitForge overrides "icode", preserves "gh-only", adds "internal-only".
+	resp := mgr.Discover(context.Background(), DiscoverOptions{Refresh: true})
+	if resp.Source != "merged" || resp.Error != "" {
+		t.Fatalf("unexpected discover response meta: source=%q err=%q", resp.Source, resp.Error)
+	}
+	if len(resp.Sources) != 2 {
+		t.Fatalf("expected 2 discover sources, got %+v", resp.Sources)
+	}
+	byID := map[string]DiscoveredPlugin{}
+	for _, p := range resp.Plugins {
+		byID[p.ID] = p
+	}
+	if len(byID) != 3 {
+		t.Fatalf("expected 3 merged plugins, got %d: %+v", len(byID), resp.Plugins)
+	}
+	if byID["icode"].Version != "2.0.0" || byID["icode"].SourceID != "forge-enterprise" || byID["icode"].SourceBadge != "内网" {
+		t.Fatalf("expected GitForge source to override icode, got %+v", byID["icode"])
+	}
+	if byID["icode"].Source != "ssh://git@git.example.com:2222/org/plugins.git" {
+		t.Fatalf("unexpected icode install source: %q", byID["icode"].Source)
+	}
+	if byID["gh-only"].SourceID != "github" {
+		t.Fatalf("expected GitHub plugin preserved, got %+v", byID["gh-only"])
+	}
+	if byID["internal-only"].SourceID != "forge-enterprise" {
+		t.Fatalf("expected internal-only plugin from GitForge, got %+v", byID["internal-only"])
+	}
+
+	// 3. Partial failure resilience: when GitHub is unreachable, GitForge plugins still return.
+	discoverCatalogURLs = []string{"http://127.0.0.1:1/dead"}
+	discoverGitHubAPI = "http://127.0.0.1:1"
+	partial := mgr.Discover(context.Background(), DiscoverOptions{Refresh: true})
+	if len(partial.Plugins) != 2 {
+		t.Fatalf("expected 2 GitForge plugins despite GitHub failure, got %d: %+v", len(partial.Plugins), partial.Plugins)
+	}
+	if partial.Error == "" {
+		t.Fatal("expected non-blocking warning in Error when GitHub source failed")
+	}
+}

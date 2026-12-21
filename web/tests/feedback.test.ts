@@ -10,6 +10,7 @@ import {
   feedbackOSLabel,
   findLatestCompleteAgentReply,
   loadFeedbackDraft,
+  resolveFeedbackChannel,
   saveFeedbackDraft,
   validateFeedbackInput,
 } from "../src/lib/feedback.ts";
@@ -390,4 +391,48 @@ test("analysis reply selection picks the latest completed public agent reply and
   assert.equal(adopted.includes("draft\\notes.txt"), true);
   assert.equal(appendAdoptedAnalysis(adopted, latest!.content), adopted);
   assert.equal(appendAdoptedAnalysis(draftDescription, "  "), draftDescription);
+});
+
+test("resolveFeedbackChannel and helpers adapt to custom non-GitHub feedback providers", () => {
+  const ch = resolveFeedbackChannel({
+    provider: "GitForge",
+    repo: "org/clowder-ai",
+    repoUrl: "https://git.example.com/org/clowder-ai",
+    issuesUrl: "https://git.example.com/org/clowder-ai/issues",
+    newIssueUrl: "https://git.example.com/org/clowder-ai/issues/new",
+    cliName: "forge-cli",
+    cliLoginCmd: "forge-cli auth login",
+    cliInstalled: true,
+    cliLoggedIn: true,
+    ghInstalled: true,
+    ghLoggedIn: true,
+  });
+  assert.equal(ch.provider, "GitForge");
+  assert.equal(ch.isGitHub, false);
+  assert.equal(ch.cliName, "forge-cli");
+  assert.equal(ch.cliLoginCmd, "forge-cli auth login");
+
+  const built = buildFeedbackIssue({
+    type: "bug",
+    title: "测试反馈",
+    description: "内网复现步骤",
+    includeVersion: true,
+    includeOS: false,
+    version: "v2.0.37",
+    newIssueUrl: ch.newIssueUrl,
+  });
+  assert.ok(built.url.startsWith("https://git.example.com/org/clowder-ai/issues/new?title="));
+
+  const prompt = buildAnalysisInstruction({
+    type: "bug",
+    title: "测试反馈",
+    description: "内网复现步骤",
+    includeVersion: false,
+    includeOS: false,
+    provider: ch.provider,
+    cliName: ch.cliName,
+  });
+  assert.ok(prompt.includes("GitForge Issue"));
+  assert.ok(prompt.includes("forge-cli"));
+  assert.equal(prompt.includes("GitHub Issue"), false);
 });

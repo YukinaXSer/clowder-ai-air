@@ -41,7 +41,7 @@ export function formatPluginKindLabel(kind: string): string {
 
 export function installedPluginOrigin(p: PluginInfo): Exclude<PluginOriginFilter, "all"> {
   const srcType = (p.sourceType ?? "").toLowerCase();
-  if (srcType === "local" || srcType === "manual" || !p.source) {
+  if (p.bundled || srcType === "bundled" || srcType === "local" || srcType === "manual" || !p.source) {
     return "local";
   }
   if (p.source.toLowerCase().includes(OFFICIAL_REPO_SUBSTR)) {
@@ -114,18 +114,22 @@ export function filterInstalledPlugins(
 export function filterDiscoveredPlugins(
   plugins: DiscoveredPlugin[],
   installedIDs: Set<string>,
-  opts: { kind: string; origin: "all" | "official" | "community"; uninstalledOnly: boolean; query: string },
+  opts: { kind: string; origin: string; uninstalledOnly: boolean; query: string },
 ): { preKind: DiscoveredPlugin[]; items: DiscoveredPlugin[]; kindChips: PluginKindChip[] } {
   const q = opts.query.trim().toLowerCase();
   const preKind = plugins.filter((p) => {
-    if (opts.origin !== "all" && discoveredPluginOrigin(p) !== opts.origin) {
+    if (opts.origin.startsWith("source:")) {
+      const wantSource = opts.origin.slice("source:".length);
+      const gotSource = (p.sourceId || "github").toLowerCase();
+      if (gotSource !== wantSource.toLowerCase()) return false;
+    } else if (opts.origin !== "all" && discoveredPluginOrigin(p) !== opts.origin) {
       return false;
     }
     if (opts.uninstalledOnly && (installedIDs.has(p.id) || p.installed)) {
       return false;
     }
     if (q) {
-      const hay = `${p.id} ${p.name} ${p.description ?? ""} ${p.repo} ${p.author ?? ""}`.toLowerCase();
+      const hay = `${p.id} ${p.name} ${p.description ?? ""} ${p.repo} ${p.author ?? ""} ${p.sourceName ?? ""} ${p.sourceBadge ?? ""}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;

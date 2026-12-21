@@ -19,6 +19,7 @@ import (
 
 	"github.com/meow-club/clowder-ai-air/internal/applog"
 	"github.com/meow-club/clowder-ai-air/internal/netproxy"
+	"github.com/meow-club/clowder-ai-air/internal/plugins"
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
 )
@@ -52,11 +53,22 @@ type feedbackHistoryFile struct {
 }
 
 type feedbackStatusResponse struct {
-	Version     string           `json:"version"`
-	OS          string           `json:"os"`
-	GHInstalled bool             `json:"ghInstalled"`
-	GHLoggedIn  bool             `json:"ghLoggedIn"`
-	Records     []feedbackRecord `json:"records"`
+	Version        string           `json:"version"`
+	OS             string           `json:"os"`
+	Provider       string           `json:"provider,omitempty"`
+	Repo           string           `json:"repo,omitempty"`
+	RepoURL        string           `json:"repoUrl,omitempty"`
+	IssuesURL      string           `json:"issuesUrl,omitempty"`
+	NewIssueURL    string           `json:"newIssueUrl,omitempty"`
+	CLIName        string           `json:"cliName,omitempty"`
+	CLIInstallURL  string           `json:"cliInstallUrl,omitempty"`
+	CLIInstallHint string           `json:"cliInstallHint,omitempty"`
+	CLILoginCmd    string           `json:"cliLoginCmd,omitempty"`
+	CLIInstalled   bool             `json:"cliInstalled"`
+	CLILoggedIn    bool             `json:"cliLoggedIn"`
+	GHInstalled    bool             `json:"ghInstalled"`
+	GHLoggedIn     bool             `json:"ghLoggedIn"`
+	Records        []feedbackRecord `json:"records"`
 }
 
 type feedbackLogSummaryResponse struct {
@@ -106,6 +118,27 @@ func (s *Server) feedbackArtifactPaths() (logPath, recordsPath string) {
 	return filepath.Join(dir, "server.log"), filepath.Join(dir, "feedback.json")
 }
 
+func (s *Server) activeFeedbackProvider() (plugins.ActiveFeedbackProvider, bool) {
+	if s.plugins == nil {
+		return plugins.ActiveFeedbackProvider{}, false
+	}
+	return s.plugins.ActiveFeedbackProvider()
+}
+
+func defaultFeedbackStatusMeta() feedbackStatusResponse {
+	base := "https://" + feedbackGitHubHost + "/" + feedbackRepo
+	return feedbackStatusResponse{
+		Provider:      "GitHub",
+		Repo:          feedbackRepo,
+		RepoURL:       base,
+		IssuesURL:     base + "/issues",
+		NewIssueURL:   base + "/issues/new",
+		CLIName:       "gh",
+		CLIInstallURL: "https://cli.github.com/",
+		CLILoginCmd:   "gh auth login",
+	}
+}
+
 func (s *Server) handleFeedbackStatus(w http.ResponseWriter, r *http.Request) {
 	if !isLoopbackRequest(r) {
 		writeErr(w, http.StatusForbidden, errors.New("feedback endpoint is only available on localhost"))
@@ -113,14 +146,49 @@ func (s *Server) handleFeedbackStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), feedbackGHStatusTimeout)
 	defer cancel()
-	installed, loggedIn := probeFeedbackGH(ctx)
-	writeJSON(w, http.StatusOK, feedbackStatusResponse{
-		Version:     feedbackVersionLabel(s.version),
-		OS:          goruntime.GOOS,
-		GHInstalled: installed,
-		GHLoggedIn:  loggedIn,
-		Records:     s.loadFeedbackRecords(),
-	})
+
+	var resp feedbackStatusResponse
+	if prov, ok := s.activeFeedbackProvider(); ok {
+		installed, loggedIn, err := prov.ProbeStatus(ctx)
+		if err != nil {
+			applog.Warn("feedback", "plugin.status_failed", "plugin", prov.PluginID, "err", applog.Clip(err.Error(), 160))
+		}
+		repoURL := strings.TrimSpace(prov.Spec.RepoURL)
+		issuesURL := strings.TrimSpace(prov.Spec.IssuesURL)
+		if issuesURL == "" && repoURL != "" {
+			issuesURL = strings.TrimRight(repoURL, "/") + "/issues"
+		}
+		newIssueURL := strings.TrimSpace(prov.Spec.NewIssueURL)
+		if newIssueURL == "" && issuesURL != "" {
+			newIssueURL = strings.TrimRight(issuesURL, "/") + "/new"
+		}
+		resp = feedbackStatusResponse{
+			Provider:       prov.Spec.Provider,
+			Repo:           prov.Spec.Repo,
+			RepoURL:        repoURL,
+			IssuesURL:      issuesURL,
+			NewIssueURL:    newIssueURL,
+			CLIName:        prov.Spec.CLIName,
+			CLIInstallURL:  prov.Spec.CLIInstallURL,
+			CLIInstallHint: prov.Spec.CLIInstallHint,
+			CLILoginCmd:    prov.Spec.CLILoginCmd,
+			CLIInstalled:   installed,
+			CLILoggedIn:    loggedIn,
+			GHInstalled:    installed,
+			GHLoggedIn:     loggedIn,
+		}
+	} else {
+		installed, loggedIn := probeFeedbackGH(ctx)
+		resp = defaultFeedbackStatusMeta()
+		resp.CLIInstalled = installed
+		resp.CLILoggedIn = loggedIn
+		resp.GHInstalled = installed
+		resp.GHLoggedIn = loggedIn
+	}
+	resp.Version = feedbackVersionLabel(s.version)
+	resp.OS = goruntime.GOOS
+	resp.Records = s.loadFeedbackRecords()
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleFeedbackLogSummary(w http.ResponseWriter, r *http.Request) {
@@ -152,21 +220,50 @@ func (s *Server) handleFeedbackSubmit(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithTimeout(r.Context(), feedbackGHSubmitTimeout)
 	defer cancel()
-	rawURL, err := createFeedbackGitHubIssue(ctx, prepared.Title, prepared.Body)
-	if errors.Is(err, errFeedbackGHUnavailable) {
-		writeErr(w, http.StatusServiceUnavailable, errors.New("未检测到可用的 gh CLI，请改用浏览器方式打开并复制 Markdown"))
-		return
-	}
-	if err != nil {
-		applog.Warn("feedback", "submit.failed", "err", applog.Clip(err.Error(), 180))
-		writeErr(w, http.StatusBadGateway, errors.New("创建 GitHub Issue 失败，请确认 gh 已登录且能访问 github.com 后重试（草稿已保留）"))
-		return
-	}
-	number, issueURL, err := parseFeedbackIssueOutput(rawURL)
-	if err != nil {
-		applog.Warn("feedback", "submit.parse_failed", "err", applog.Clip(err.Error(), 160))
-		writeErr(w, http.StatusBadGateway, errors.New("gh 返回了无法识别的 Issue 链接，未记录本次提交；请先到 GitHub 确认后再试"))
-		return
+
+	var (
+		number   int
+		issueURL string
+	)
+	if prov, ok := s.activeFeedbackProvider(); ok {
+		if !prov.HasSubmitHook() {
+			writeErr(w, http.StatusServiceUnavailable, fmt.Errorf("%s 反馈插件未配置直接提交能力，请改用浏览器方式打开并复制 Markdown", prov.Spec.Provider))
+			return
+		}
+		res, subErr := prov.Submit(ctx, plugins.FeedbackCreateRequest{
+			Type:  prepared.Type,
+			Title: prepared.Title,
+			Body:  prepared.Body,
+		})
+		if subErr != nil {
+			applog.Warn("feedback", "plugin.submit_failed", "plugin", prov.PluginID, "err", applog.Clip(subErr.Error(), 180))
+			cliLabel := strings.TrimSpace(prov.Spec.CLIName)
+			if cliLabel == "" {
+				cliLabel = prov.Spec.Provider + " CLI"
+			}
+			writeErr(w, http.StatusBadGateway, fmt.Errorf("创建 %s Issue 失败，请确认 %s 已登录后重试（草稿已保留）", prov.Spec.Provider, cliLabel))
+			return
+		}
+		number = res.Number
+		issueURL = res.URL
+	} else {
+		rawURL, subErr := createFeedbackGitHubIssue(ctx, prepared.Title, prepared.Body)
+		if errors.Is(subErr, errFeedbackGHUnavailable) {
+			writeErr(w, http.StatusServiceUnavailable, errors.New("未检测到可用的 gh CLI，请改用浏览器方式打开并复制 Markdown"))
+			return
+		}
+		if subErr != nil {
+			applog.Warn("feedback", "submit.failed", "err", applog.Clip(subErr.Error(), 180))
+			writeErr(w, http.StatusBadGateway, errors.New("创建 GitHub Issue 失败，请确认 gh 已登录且能访问 github.com 后重试（草稿已保留）"))
+			return
+		}
+		var parseErr error
+		number, issueURL, parseErr = parseFeedbackIssueOutput(rawURL)
+		if parseErr != nil {
+			applog.Warn("feedback", "submit.parse_failed", "err", applog.Clip(parseErr.Error(), 160))
+			writeErr(w, http.StatusBadGateway, errors.New("gh 返回了无法识别的 Issue 链接，未记录本次提交；请先到 GitHub 确认后再试"))
+			return
+		}
 	}
 
 	rec := feedbackRecord{
@@ -405,6 +502,35 @@ func parseFeedbackIssueOutput(raw string) (int, string, error) {
 	return n, fmt.Sprintf("https://%s/%s/issues/%d", feedbackGitHubHost, feedbackRepo, n), nil
 }
 
+func (s *Server) validateStoredFeedbackURL(rec feedbackRecord) (int, string, error) {
+	if number, issueURL, err := parseFeedbackIssueOutput(rec.URL); err == nil {
+		return number, issueURL, nil
+	}
+	prov, ok := s.activeFeedbackProvider()
+	if !ok {
+		return 0, "", errors.New("invalid issue url")
+	}
+	trimmed := strings.TrimSpace(rec.URL)
+	if rec.Number <= 0 || trimmed == "" || len(trimmed) > 512 || strings.ContainsAny(trimmed, " \t\r\n") {
+		return 0, "", errors.New("invalid issue url")
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u == nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil {
+		return 0, "", errors.New("invalid issue url")
+	}
+	expectedHost := ""
+	for _, cand := range []string{prov.Spec.IssuesURL, prov.Spec.NewIssueURL, prov.Spec.RepoURL} {
+		if cu, err := url.Parse(strings.TrimSpace(cand)); err == nil && cu != nil && cu.Host != "" {
+			expectedHost = cu.Host
+			break
+		}
+	}
+	if expectedHost != "" && !strings.EqualFold(u.Host, expectedHost) {
+		return 0, "", errors.New("invalid issue url")
+	}
+	return rec.Number, trimmed, nil
+}
+
 func (s *Server) loadFeedbackRecords() []feedbackRecord {
 	_, recordsPath := s.feedbackArtifactPaths()
 	if recordsPath == "" {
@@ -429,7 +555,7 @@ func (s *Server) loadFeedbackRecords() []feedbackRecord {
 		if err != nil {
 			continue
 		}
-		number, issueURL, err := parseFeedbackIssueOutput(rec.URL)
+		number, issueURL, err := s.validateStoredFeedbackURL(rec)
 		if err != nil {
 			continue
 		}
@@ -446,7 +572,7 @@ func (s *Server) appendFeedbackRecord(rec feedbackRecord) error {
 	if err != nil {
 		return err
 	}
-	number, issueURL, err := parseFeedbackIssueOutput(rec.URL)
+	number, issueURL, err := s.validateStoredFeedbackURL(rec)
 	if err != nil {
 		return err
 	}

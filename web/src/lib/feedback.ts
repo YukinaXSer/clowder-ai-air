@@ -17,9 +17,35 @@ export interface FeedbackRecord {
 export interface FeedbackStatus {
   version?: string;
   os?: string;
+  provider?: string;
+  repo?: string;
+  repoUrl?: string;
+  issuesUrl?: string;
+  newIssueUrl?: string;
+  cliName?: string;
+  cliInstallUrl?: string;
+  cliInstallHint?: string;
+  cliLoginCmd?: string;
+  cliInstalled?: boolean;
+  cliLoggedIn?: boolean;
   ghInstalled: boolean;
   ghLoggedIn: boolean;
   records?: FeedbackRecord[];
+}
+
+export interface ResolvedFeedbackChannel {
+  provider: string;
+  isGitHub: boolean;
+  repo: string;
+  repoUrl: string;
+  issuesUrl: string;
+  newIssueUrl: string;
+  cliName: string;
+  cliInstallUrl: string;
+  cliInstallHint: string;
+  cliLoginCmd: string;
+  cliInstalled: boolean;
+  cliLoggedIn: boolean;
 }
 
 export interface FeedbackSubmitRequest {
@@ -56,6 +82,7 @@ interface FeedbackInput {
   includeOS: boolean;
   version?: string;
   os?: string;
+  newIssueUrl?: string;
 }
 
 const FEEDBACK_REPO = "meow-club/clowder-ai-air";
@@ -63,6 +90,39 @@ const FEEDBACK_GITHUB_BASE = `https://github.com/${FEEDBACK_REPO}`;
 const FEEDBACK_ISSUE_NEW_URL = `${FEEDBACK_GITHUB_BASE}/issues/new`;
 const FEEDBACK_MAX_EXTERNAL_URL = 4096;
 export const FEEDBACK_DRAFT_STORAGE_KEY = "clowder-feedback-draft-v1";
+
+export function resolveFeedbackChannel(status?: FeedbackStatus | null): ResolvedFeedbackChannel {
+  const provider = (status?.provider || "").trim() || "GitHub";
+  const isGitHub = provider.toLowerCase() === "github";
+  const repo = (status?.repo || "").trim() || (isGitHub ? FEEDBACK_REPO : "");
+  const repoUrl = (status?.repoUrl || "").trim() || (isGitHub ? FEEDBACK_GITHUB_BASE : "");
+  const issuesUrl =
+    (status?.issuesUrl || "").trim() || (repoUrl ? `${repoUrl.replace(/\/+$/, "")}/issues` : "");
+  const newIssueUrl =
+    (status?.newIssueUrl || "").trim() ||
+    (issuesUrl ? `${issuesUrl.replace(/\/+$/, "")}/new` : FEEDBACK_ISSUE_NEW_URL);
+  const cliName = (status?.cliName || "").trim() || (isGitHub ? "gh" : "");
+  const cliInstallUrl =
+    (status?.cliInstallUrl || "").trim() || (isGitHub ? "https://cli.github.com/" : "");
+  const cliInstallHint = (status?.cliInstallHint || "").trim();
+  const cliLoginCmd = (status?.cliLoginCmd || "").trim() || (isGitHub ? "gh auth login" : "");
+  const cliInstalled = Boolean(status?.cliInstalled ?? status?.ghInstalled);
+  const cliLoggedIn = Boolean(status?.cliLoggedIn ?? status?.ghLoggedIn);
+  return {
+    provider,
+    isGitHub,
+    repo,
+    repoUrl,
+    issuesUrl,
+    newIssueUrl,
+    cliName,
+    cliInstallUrl,
+    cliInstallHint,
+    cliLoginCmd,
+    cliInstalled,
+    cliLoggedIn,
+  };
+}
 
 export const FEEDBACK_TYPE_OPTIONS: { value: FeedbackType; label: string }[] = [
   { value: "bug", label: "Bug" },
@@ -241,7 +301,7 @@ export function buildFeedbackIssue(input: FeedbackInput): {
     ...environmentLines(input, tr("### 环境", "### Environment")),
   ];
   const markdown = `${lines.join("\n")}\n`;
-  const base = FEEDBACK_ISSUE_NEW_URL;
+  const base = (input.newIssueUrl || "").trim() || FEEDBACK_ISSUE_NEW_URL;
   const titlePart = `title=${encodeURIComponent(title)}`;
   const full = `${base}?${titlePart}&body=${encodeURIComponent(markdown)}`;
   if (full.length <= FEEDBACK_MAX_EXTERNAL_URL) {
@@ -279,9 +339,13 @@ export function buildAnalysisTopicTitle(
 
 export function buildAnalysisInstruction(input: FeedbackInput & {
   logSummary?: string;
+  provider?: string;
+  cliName?: string;
   agents?: readonly Agent[];
   presets?: readonly CatCafePreset[];
 }): string {
+  const provider = (input.provider || "").trim() || "GitHub";
+  const cliName = (input.cliName || "").trim() || (provider.toLowerCase() === "github" ? "gh" : "");
   const title = neutralizeMentions(localSingleLine(input.title), input.agents, input.presets);
   const description = neutralizeMentions(
     localBodyText(input.description),
@@ -293,15 +357,21 @@ export function buildAnalysisInstruction(input: FeedbackInput & {
     input.agents,
     input.presets,
   );
+  const noSubmitLine = cliName
+    ? tr(
+        `只做本地分析与整理，不要自行创建或提交 ${provider} Issue，也不要调用 ${cliName}；等我审阅采用后，再回到「设置 → 意见反馈」手动提交。`,
+        `Perform local analysis only — do not create or submit a ${provider} Issue or invoke ${cliName}. I will review and submit manually from Settings → Feedback.`,
+      )
+    : tr(
+        `只做本地分析与整理，不要自行创建或提交 ${provider} Issue；等我审阅采用后，再回到「设置 → 意见反馈」手动提交。`,
+        `Perform local analysis only — do not create or submit a ${provider} Issue. I will review and submit manually from Settings → Feedback.`,
+      );
   const lines = [
     tr(
       "请先帮我分析这条猫咖问题反馈的根因，整理成结构化的复现步骤、实际/预期、根因假设、验证证据与修复建议。",
       "Please analyze the root cause of this Clowder feedback and organize it into structured reproduction steps, actual vs. expected behavior, root-cause hypotheses, verification evidence, and fix suggestions.",
     ),
-    tr(
-      "只做本地分析与整理，不要自行创建或提交 GitHub Issue，也不要调用 gh；等我审阅采用后，再回到「设置 → 意见反馈」手动提交。",
-      "Perform local analysis only — do not create or submit a GitHub Issue or invoke gh. I will review and submit manually from Settings → Feedback.",
-    ),
+    noSubmitLine,
     "",
     tr("### 反馈类型", "### Feedback Type"),
     feedbackTypeLabel(input.type),

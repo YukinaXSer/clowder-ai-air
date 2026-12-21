@@ -135,3 +135,42 @@ test("extension chip follows CLI harnesses and precedes bridges", () => {
   assert.deepEqual(kindChips.map((chip) => chip.kind), ["", "cli-harness", "extension", "event-bridge"]);
   assert.equal(formatPluginKindLabel("extension"), "扩展");
 });
+
+test("filterDiscoveredPlugins supports source:<id> filtering and bundled installed origin", () => {
+  assert.equal(installedPluginOrigin(makeInstalled({ sourceType: "bundled", bundled: true, source: "" })), "local");
+
+  const discovered: DiscoveredPlugin[] = [
+    makeDiscovered({
+      id: "icode",
+      name: "iCode 内网版",
+      sourceId: "forge-enterprise",
+      sourceName: "GitForge 内网",
+      sourceBadge: "内网",
+      repo: "org/clowder-ai-plugin",
+      official: true,
+    }),
+    makeDiscovered({
+      id: "gh-plugin",
+      name: "GH Plugin",
+      sourceId: "github",
+      sourceName: "GitHub",
+      repo: "alice/gh-plugin",
+      official: false,
+    }),
+  ];
+  const onlyForge = filterDiscoveredPlugins(discovered, new Set(), {
+    kind: "",
+    origin: "source:forge-enterprise",
+    uninstalledOnly: false,
+    query: "",
+  });
+  assert.deepEqual(onlyForge.items.map((p) => p.id), ["icode"]);
+
+  const onlyGH = filterDiscoveredPlugins(discovered, new Set(), {
+    kind: "",
+    origin: "source:github",
+    uninstalledOnly: false,
+    query: "",
+  });
+  assert.deepEqual(onlyGH.items.map((p) => p.id), ["gh-plugin"]);
+});

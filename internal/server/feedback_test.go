@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	goruntime "runtime"
 	"strings"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/meow-club/clowder-ai-air/internal/engine"
 	"github.com/meow-club/clowder-ai-air/internal/i18n"
+	"github.com/meow-club/clowder-ai-air/internal/plugins"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
@@ -667,5 +669,117 @@ func TestFeedbackHistoryWriteFailureStillReturnsIssueLink(t *testing.T) {
 	text := fmt.Sprint(resp)
 	if strings.Contains(text, blocker) || strings.Contains(text, "not a directory") {
 		t.Fatalf("response leaked local history error: %v", resp)
+	}
+}
+
+func TestFeedbackHostPluginOverridesStatusSubmitAndPrompt(t *testing.T) {
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Fatalf("node is required for plugin hook test: %v", err)
+	}
+	t.Cleanup(func() { engine.SetFeedbackTargetOverride(nil) })
+
+	srv, dir := newFeedbackTestServer(t)
+	pluginsDir := filepath.Join(dir, "plugins")
+	pdir := filepath.Join(pluginsDir, "forge-fb")
+	if err := os.MkdirAll(pdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hookScript := `
+let buf = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", c => buf += c);
+process.stdin.on("end", () => {
+  const req = JSON.parse(buf || "{}");
+  if (req.action === "feedback_status") {
+    console.log(JSON.stringify({ ok: true, result: { installed: true, loggedIn: true } }));
+    return;
+  }
+  if (req.action === "feedback_submit") {
+    console.log(JSON.stringify({
+      ok: true,
+      result: { number: 77, url: "https://git.example.com/org/clowder-ai/issues/77" }
+    }));
+    return;
+  }
+  console.log(JSON.stringify({ ok: false, error: "unknown" }));
+});
+`
+	if err := os.WriteFile(filepath.Join(pdir, "hook.mjs"), []byte(hookScript), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mf := plugins.Manifest{
+		SchemaVersion: plugins.ExtensionSchemaVer,
+		ID:            "forge-fb",
+		Name:          "GitForge Feedback",
+		Version:       "1.0.0",
+		Kind:          "extension",
+		Hook: &plugins.HookSpec{
+			Command: []string{"node", "hook.mjs"},
+			Actions: []string{"feedback_status", "feedback_submit"},
+		},
+		Host: &plugins.HostSpec{
+			Feedback: &plugins.HostFeedbackSpec{
+				Provider:          "GitForge",
+				Repo:              "org/clowder-ai",
+				RepoURL:           "https://git.example.com/org/clowder-ai",
+				IssuesURL:         "https://git.example.com/org/clowder-ai/issues",
+				NewIssueURL:       "https://git.example.com/org/clowder-ai/issues/new",
+				CLIName:           "forge-cli",
+				CLILoginCmd:       "forge-cli auth login",
+				PromptCommandHint: "forge-cli issue create -p org/clowder-ai",
+			},
+		},
+	}
+	raw, _ := json.MarshalIndent(mf, "", "  ")
+	if err := os.WriteFile(filepath.Join(pdir, plugins.ManifestFileName), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	pm := plugins.NewManager(pluginsDir, nil)
+	pm.SetBundledDirs()
+	pm.Reload()
+	srv.SetPluginsManager(pm)
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	code, statusResp := doFeedbackRequest(t, ts, http.MethodGet, "/api/v1/feedback/status", nil)
+	if code != http.StatusOK {
+		t.Fatalf("status code = %d body=%v", code, statusResp)
+	}
+	if statusResp["provider"] != "GitForge" || statusResp["cliName"] != "forge-cli" || statusResp["cliLoggedIn"] != true {
+		t.Fatalf("unexpected plugin feedback status: %v", statusResp)
+	}
+
+	code, subResp := doFeedbackRequest(t, ts, http.MethodPost, "/api/v1/feedback/submit", map[string]any{
+		"type":        "feature",
+		"title":       "内网反馈测试",
+		"description": "验证通过插件提交到 GitForge",
+	})
+	if code != http.StatusOK {
+		t.Fatalf("submit code = %d body=%v", code, subResp)
+	}
+	if subResp["historySaved"] != true {
+		t.Fatalf("expected historySaved=true for plugin feedback record: %v", subResp)
+	}
+	rec := feedbackRecordFromResponse(t, subResp)
+	if rec["url"] != "https://git.example.com/org/clowder-ai/issues/77" {
+		t.Fatalf("unexpected submitted record: %v", rec)
+	}
+
+	// Verify persisted GitForge record is loaded back on status query.
+	code, statusAfter := doFeedbackRequest(t, ts, http.MethodGet, "/api/v1/feedback/status", nil)
+	if code != http.StatusOK {
+		t.Fatalf("status after submit code = %d", code)
+	}
+	recs, _ := statusAfter["records"].([]any)
+	if len(recs) != 1 {
+		t.Fatalf("expected 1 persisted GitForge feedback record, got %v", statusAfter["records"])
+	}
+
+	// Verify system prompt automatically picked up GitForge target via SetPluginsManager.
+	prompt := engine.BuildSystemPrompt(store.Agent{ID: "a", Name: "斑斑", DisplayName: "斑斑"}, store.Topic{ID: "t"}, nil, true, nil)
+	if !strings.Contains(prompt, "GitForge") || !strings.Contains(prompt, "forge-cli issue create") {
+		t.Fatalf("expected system prompt to use plugin feedback target:\n%s", prompt)
 	}
 }

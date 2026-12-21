@@ -26,9 +26,9 @@ interface DiscoverControlsProps {
   setDiscoverKind: (k: string) => void;
   discoverUninstalledOnly: boolean;
   setDiscoverUninstalledOnly: (fn: (v: boolean) => boolean) => void;
-  discoverOrigin: "all" | "official" | "community";
-  setDiscoverOrigin: (o: "all" | "official" | "community") => void;
-  originOptions: SelectOption<"all" | "official" | "community">[];
+  discoverOrigin: string;
+  setDiscoverOrigin: (o: string) => void;
+  originOptions: SelectOption<string>[];
 }
 
 function DiscoverControls({
@@ -53,8 +53,8 @@ function DiscoverControls({
         value={discoverQuery}
         onChange={onQueryChange}
         placeholder={L(
-          "搜索插件名称、ID、描述或 GitHub 仓库…",
-          "Search plugins by name, ID, description, or GitHub repo…",
+          "搜索插件名称、ID、描述或仓库…",
+          "Search plugins by name, ID, description, or repo…",
         )}
       />
 
@@ -120,7 +120,9 @@ function DiscoverPluginRow({
           <div className="plg-title-line">
             <span className="plg-name">{item.name}</span>
             <span className="plg-ver">v{item.version}</span>
-            {item.official ? (
+            {item.sourceBadge ? (
+              <span className={`plg-tag${item.official ? " is-accent" : ""}`}>{item.sourceBadge}</span>
+            ) : item.official ? (
               <span className="plg-tag is-accent">{L("官方", "Official")}</span>
             ) : (
               <span className="plg-tag">{L("社区", "Community")}</span>
@@ -140,14 +142,20 @@ function DiscoverPluginRow({
           </div>
           <div className="plg-desc">{item.description || formatPluginKindLabel(item.kind)}</div>
           <div className="plg-disc-meta">
-            <a className="plg-repo-link" href={item.repoUrl} target="_blank" rel="noreferrer">
-              <span>{item.repo}</span>
-              <ExternalLink size={10} />
-            </a>
-            <span className="plg-stars" title="GitHub Stars">
-              <Star size={10} />
-              <span>{item.stars}</span>
-            </span>
+            {item.repoUrl ? (
+              <a className="plg-repo-link" href={item.repoUrl} target="_blank" rel="noreferrer">
+                <span>{item.repo}</span>
+                <ExternalLink size={10} />
+              </a>
+            ) : (
+              <span className="plg-repo-link">{item.repo}</span>
+            )}
+            {(item.stars > 0 || !item.sourceId || item.sourceId === "github") && (
+              <span className="plg-stars" title="Stars">
+                <Star size={10} />
+                <span>{item.stars}</span>
+              </span>
+            )}
           </div>
         </div>
 
@@ -207,22 +215,35 @@ function DiscoverEmptyState({
 
 function DiscoverFootNote({ discoverData }: { discoverData: PluginDiscoverResponse | null }) {
   const { L } = useI18n();
+  const customSources = (discoverData?.sources ?? []).filter((s) => s.id !== "github");
+  const sourceLabel =
+    discoverData?.source === "merged" && customSources.length > 0
+      ? (discoverData?.sources ?? []).map((s) => s.name).join(" · ")
+      : discoverData?.source === "catalog"
+        ? L("预聚合索引", "Catalog index")
+        : discoverData?.source === "github"
+          ? L("GitHub 实时", "Live GitHub")
+          : L("本地缓存", "Local cache");
   return (
     <div className="plg-foot-note">
       <span>
-        {L("自动收录 GitHub", "Automatically indexed from GitHub")}{" "}
-        <code>topic:{discoverData?.topic || "clowder-plugin"}</code>{" "}
-        {L("仓库（免 PR）；社区插件未经审核。", "repos (no PR needed); community plugins are unreviewed.")}
+        {customSources.length > 0 ? (
+          <>
+            {L("已聚合 ", "Aggregated from ")}
+            {customSources.map((s) => s.name).join("、")}
+            {L(" 与 GitHub ", " and GitHub ")}
+            <code>topic:{discoverData?.topic || "clowder-plugin"}</code>
+            {L("；社区插件未经审核。", "; community plugins are unreviewed.")}
+          </>
+        ) : (
+          <>
+            {L("自动收录 GitHub", "Automatically indexed from GitHub")}{" "}
+            <code>topic:{discoverData?.topic || "clowder-plugin"}</code>{" "}
+            {L("仓库（免 PR）；社区插件未经审核。", "repos (no PR needed); community plugins are unreviewed.")}
+          </>
+        )}
       </span>
-      {discoverData && (
-        <span>
-          {discoverData.source === "catalog"
-            ? L("预聚合索引", "Catalog index")
-            : discoverData.source === "github"
-              ? L("GitHub 实时", "Live GitHub")
-              : L("本地缓存", "Local cache")}
-        </span>
-      )}
+      {discoverData && <span>{sourceLabel}</span>}
     </div>
   );
 }
@@ -239,19 +260,25 @@ export function DiscoverPluginsView({
 }: DiscoverPluginsViewProps) {
   const { L } = useI18n();
   const [discoverKind, setDiscoverKind] = useState("");
-  const [discoverOrigin, setDiscoverOrigin] = useState<"all" | "official" | "community">("all");
+  const [discoverOrigin, setDiscoverOrigin] = useState<string>("all");
   const [discoverUninstalledOnly, setDiscoverUninstalledOnly] = useState(false);
 
   const installingIDSet = useMemo(() => new Set(installingDiscover.values()), [installingDiscover]);
 
-  const discoverOriginOptions = useMemo<SelectOption<"all" | "official" | "community">[]>(
-    () => [
+  const discoverOriginOptions = useMemo<SelectOption<string>[]>(() => {
+    const base: SelectOption<string>[] = [
       { value: "all", label: L("全部来源", "All sources") },
       { value: "official", label: L("官方", "Official") },
       { value: "community", label: L("社区", "Community") },
-    ],
-    [L],
-  );
+    ];
+    const sources = discoverData?.sources ?? [];
+    if (sources.some((s) => s.id !== "github")) {
+      for (const s of sources) {
+        base.push({ value: `source:${s.id}`, label: s.name });
+      }
+    }
+    return base;
+  }, [L, discoverData?.sources]);
 
   const discoveredFiltered = useMemo(
     () =>
@@ -300,7 +327,7 @@ export function DiscoverPluginsView({
       )}
 
       {discoverLoading && !discoverData ? (
-        <div className="plg-empty">{L("正在扫描 GitHub 仓库…", "Scanning GitHub repositories…")}</div>
+        <div className="plg-empty">{L("正在扫描插件源…", "Scanning plugin sources…")}</div>
       ) : discoveredFiltered.items.length === 0 ? (
         <DiscoverEmptyState hasActiveFilter={hasActiveDiscoverFilter} onReset={resetDiscoverFilters} />
       ) : (

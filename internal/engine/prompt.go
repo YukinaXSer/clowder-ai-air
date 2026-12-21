@@ -4,6 +4,7 @@ import (
 	"fmt"
 	goruntime "runtime"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/meow-club/clowder-ai-air/internal/i18n"
@@ -18,6 +19,43 @@ const (
 	maxCommonsSchemaChars        = 3000
 	maxFallbackInstructionsRunes = 24000
 )
+
+// FeedbackTarget describes an optional plugin-contributed feedback tracker shown in agent L0 prompts.
+type FeedbackTarget struct {
+	Provider          string
+	Repo              string
+	RepoURL           string
+	IssuesURL         string
+	PromptCommandHint string
+}
+
+var (
+	feedbackTargetMu       sync.RWMutex
+	feedbackTargetOverride *FeedbackTarget
+)
+
+// SetFeedbackTargetOverride installs or clears (when nil) the active host-plugin feedback target
+// referenced by BuildSystemPrompt.
+func SetFeedbackTargetOverride(target *FeedbackTarget) {
+	feedbackTargetMu.Lock()
+	if target == nil || (strings.TrimSpace(target.RepoURL) == "" && strings.TrimSpace(target.IssuesURL) == "") {
+		feedbackTargetOverride = nil
+	} else {
+		cp := *target
+		feedbackTargetOverride = &cp
+	}
+	feedbackTargetMu.Unlock()
+}
+
+func activeFeedbackTarget() *FeedbackTarget {
+	feedbackTargetMu.RLock()
+	defer feedbackTargetMu.RUnlock()
+	if feedbackTargetOverride == nil {
+		return nil
+	}
+	cp := *feedbackTargetOverride
+	return &cp
+}
 
 // BuildSystemPrompt composes the agent's L0 identity, attached projects, teammate roster,
 // explicit Layer 1 action contract (ADR 003), and optional local CLI hints.
@@ -177,9 +215,32 @@ func writeSystemIdentity(b *strings.Builder, self store.Agent, topic store.Topic
 	if cliEnabled {
 		cliDiagHint = c.cliDiagHint
 	}
-	fmt.Fprintf(b, c.officialRepoFmt, DefaultOfficialRepo, DefaultOfficialRepo, cliDiagHint, DefaultOfficialRepo)
+	writeFeedbackPromptLine(b, c, cliDiagHint)
 	if c.languageLine != "" {
 		b.WriteString(c.languageLine)
+	}
+}
+
+func writeFeedbackPromptLine(b *strings.Builder, c *systemPromptCopy, cliDiagHint string) {
+	ov := activeFeedbackTarget()
+	if ov == nil {
+		fmt.Fprintf(b, c.officialRepoFmt, DefaultOfficialRepo, DefaultOfficialRepo, cliDiagHint, DefaultOfficialRepo)
+		return
+	}
+	provider := strings.TrimSpace(ov.Provider)
+	repoURL := strings.TrimSpace(ov.RepoURL)
+	issuesURL := strings.TrimSpace(ov.IssuesURL)
+	if repoURL == "" {
+		repoURL = issuesURL
+	}
+	if issuesURL == "" {
+		issuesURL = repoURL
+	}
+	cmdHint := strings.TrimSpace(ov.PromptCommandHint)
+	if cmdHint != "" {
+		fmt.Fprintf(b, c.customFeedbackWithCmdFmt, provider, repoURL, issuesURL, cliDiagHint, cmdHint)
+	} else {
+		fmt.Fprintf(b, c.customFeedbackNoCmdFmt, provider, repoURL, issuesURL, cliDiagHint)
 	}
 }
 

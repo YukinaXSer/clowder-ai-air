@@ -255,6 +255,45 @@ func TestBuildSystemPromptHostEnvironmentAndCLIOverview(t *testing.T) {
 	}
 }
 
+func TestBuildSystemPromptFeedbackTargetOverride(t *testing.T) {
+	t.Cleanup(func() { SetFeedbackTargetOverride(nil) })
+
+	self := store.Agent{ID: "antigravity", Name: "斑斑", DisplayName: "斑斑", Adapter: "antigravity"}
+	topic := store.Topic{ID: "topic-fb", Title: "内网反馈测试"}
+
+	SetFeedbackTargetOverride(&FeedbackTarget{
+		Provider:          "GitForge",
+		Repo:              "org/clowder-ai",
+		RepoURL:           "https://git.example.com/org/clowder-ai",
+		IssuesURL:         "https://git.example.com/org/clowder-ai/issues",
+		PromptCommandHint: "forge-cli issue create -p org/clowder-ai",
+	})
+	zh := buildSystemPromptForOSLocale(self, topic, []store.Agent{self}, true, nil, "", TopicLineageContext{}, "windows", i18n.LocaleZhCN)
+	for _, want := range []string{
+		"官方仓库与反馈（GitForge）",
+		"https://git.example.com/org/clowder-ai",
+		"forge-cli issue create -p org/clowder-ai",
+	} {
+		if !strings.Contains(zh, want) {
+			t.Errorf("zh prompt missing %q:\n%s", want, zh)
+		}
+	}
+	if strings.Contains(zh, "gh issue create") {
+		t.Errorf("zh prompt should not mention gh issue create when overridden:\n%s", zh)
+	}
+
+	en := buildSystemPromptForOSLocale(self, topic, []store.Agent{self}, true, nil, "", TopicLineageContext{}, "darwin", i18n.LocaleEn)
+	if !strings.Contains(en, "Official repo & feedback (GitForge)") || !strings.Contains(en, "forge-cli issue create") {
+		t.Errorf("en prompt missing overridden feedback target:\n%s", en)
+	}
+
+	SetFeedbackTargetOverride(nil)
+	restored := buildSystemPromptForOSLocale(self, topic, []store.Agent{self}, true, nil, "", TopicLineageContext{}, "darwin", i18n.LocaleZhCN)
+	if !strings.Contains(restored, "gh issue create -R "+DefaultOfficialRepo) {
+		t.Errorf("expected default GitHub feedback hint restored:\n%s", restored)
+	}
+}
+
 func TestBuildSystemPromptInjectsAgentProfilesOnlyWhenPresent(t *testing.T) {
 	topic := store.Topic{ID: "topic-prof", Title: "画像注入验证"}
 

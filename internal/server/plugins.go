@@ -22,7 +22,9 @@ func (s *Server) SetPluginsManager(pm *plugins.Manager) {
 		return
 	}
 	AttachPluginRegistries(pm)
+	syncHostFeedbackPrompt(pm)
 	pm.OnReload(func() {
+		syncHostFeedbackPrompt(pm)
 		s.harnessesMu.Lock()
 		s.harnessesCache = nil
 		s.harnessesMu.Unlock()
@@ -47,6 +49,30 @@ func (s *Server) SetPluginsManager(pm *plugins.Manager) {
 		}
 
 		s.triggerAsyncHarnessRefresh(true, 12*time.Second)
+	})
+}
+
+func syncHostFeedbackPrompt(pm *plugins.Manager) {
+	if pm == nil {
+		engine.SetFeedbackTargetOverride(nil)
+		return
+	}
+	prov, ok := pm.ActiveFeedbackProvider()
+	if !ok {
+		engine.SetFeedbackTargetOverride(nil)
+		return
+	}
+	repoURL := strings.TrimSpace(prov.Spec.RepoURL)
+	issuesURL := strings.TrimSpace(prov.Spec.IssuesURL)
+	if issuesURL == "" && repoURL != "" {
+		issuesURL = strings.TrimRight(repoURL, "/") + "/issues"
+	}
+	engine.SetFeedbackTargetOverride(&engine.FeedbackTarget{
+		Provider:          prov.Spec.Provider,
+		Repo:              prov.Spec.Repo,
+		RepoURL:           repoURL,
+		IssuesURL:         issuesURL,
+		PromptCommandHint: prov.Spec.PromptCommandHint,
 	})
 }
 

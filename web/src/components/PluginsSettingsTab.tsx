@@ -51,7 +51,7 @@ function PluginsHeaderActions({
   const refreshTitle =
     view === "installed"
       ? L("重载目录并检查更新", "Reload directory and check updates")
-      : L("重新扫描 GitHub 仓库", "Rescan GitHub repositories");
+      : L("重新扫描插件源", "Rescan plugin sources");
 
   return (
     <>

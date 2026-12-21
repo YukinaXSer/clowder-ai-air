@@ -156,7 +156,8 @@ export interface PluginInfo {
   enabled: boolean;
   status: "active" | "disabled" | "error" | string;
   error?: string;
-  sourceType: "git" | "archive" | "local" | "manual" | string;
+  sourceType: "git" | "archive" | "local" | "manual" | "bundled" | string;
+  bundled?: boolean;
   source?: string;
   subpath?: string;
   ref?: string;
@@ -230,6 +231,9 @@ export interface DiscoveredPlugin {
   license?: string;
   pushedAt?: string;
   official?: boolean;
+  sourceId?: string;
+  sourceName?: string;
+  sourceBadge?: string;
   hasHook?: boolean;
   hookActions?: string[];
   capabilities?: string[];
@@ -237,12 +241,22 @@ export interface DiscoveredPlugin {
   installedVersion?: string;
 }
 
+export interface DiscoverSourceStatus {
+  id: string;
+  name: string;
+  badge?: string;
+  count: number;
+  error?: string;
+  official?: boolean;
+}
+
 export interface PluginDiscoverResponse {
   topic: string;
-  source: "catalog" | "github" | "cache" | string;
+  source: "catalog" | "github" | "cache" | "merged" | string;
   updatedAt?: string;
   stale?: boolean;
   error?: string;
+  sources?: DiscoverSourceStatus[];
   plugins: DiscoveredPlugin[];
 }
 

@@ -62,6 +62,9 @@ type DiscoveredPlugin struct {
 	License          string   `json:"license,omitempty"`
 	PushedAt         string   `json:"pushedAt,omitempty"`
 	Official         bool     `json:"official,omitempty"`
+	SourceID         string   `json:"sourceId,omitempty"`
+	SourceName       string   `json:"sourceName,omitempty"`
+	SourceBadge      string   `json:"sourceBadge,omitempty"`
 	HasHook          bool     `json:"hasHook,omitempty"`
 	HookActions      []string `json:"hookActions,omitempty"`
 	Capabilities     []string `json:"capabilities,omitempty"`
@@ -69,14 +72,25 @@ type DiscoveredPlugin struct {
 	InstalledVersion string   `json:"installedVersion,omitempty"`
 }
 
+// DiscoverSourceStatus reports per-source discovery counts and non-fatal errors.
+type DiscoverSourceStatus struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Badge    string `json:"badge,omitempty"`
+	Count    int    `json:"count"`
+	Error    string `json:"error,omitempty"`
+	Official bool   `json:"official,omitempty"`
+}
+
 // DiscoverResponse is returned by GET /api/v1/plugins/discover and `clowder plugin discover`.
 type DiscoverResponse struct {
-	Topic     string             `json:"topic"`
-	Source    string             `json:"source"` // "catalog" | "github" | "cache"
-	UpdatedAt string             `json:"updatedAt,omitempty"`
-	Stale     bool               `json:"stale,omitempty"`
-	Error     string             `json:"error,omitempty"`
-	Plugins   []DiscoveredPlugin `json:"plugins"`
+	Topic     string                 `json:"topic"`
+	Source    string                 `json:"source"` // "catalog" | "github" | "cache" | "merged"
+	UpdatedAt string                 `json:"updatedAt,omitempty"`
+	Stale     bool                   `json:"stale,omitempty"`
+	Error     string                 `json:"error,omitempty"`
+	Sources   []DiscoverSourceStatus `json:"sources,omitempty"`
+	Plugins   []DiscoveredPlugin     `json:"plugins"`
 }
 
 // DiscoverOptions controls how Discover fetches the plugin catalog.
@@ -94,9 +108,10 @@ type discoverCatalogDoc struct {
 }
 
 type discoverDiskCache struct {
-	Source    string             `json:"source"`
-	UpdatedAt string             `json:"updatedAt"`
-	Plugins   []DiscoveredPlugin `json:"plugins"`
+	Source    string                 `json:"source"`
+	UpdatedAt string                 `json:"updatedAt"`
+	Sources   []DiscoverSourceStatus `json:"sources,omitempty"`
+	Plugins   []DiscoveredPlugin     `json:"plugins"`
 }
 
 type discoverRepoMemo struct {
@@ -111,14 +126,13 @@ type discoverState struct {
 	repoMemo map[string]discoverRepoMemo
 }
 
-// Discover returns community & official plugins tagged with `topic:clowder-plugin`.
-// Strategy (inspired by Magpie):
-//  1. Return fresh (<10m) in-memory or disk cache immediately unless Refresh is set.
-//  2. Fetch pre-aggregated `discover.json` (with jsDelivr mirror fallback), strictly validating
-//     every entry so the catalog can never redirect installs away from the actual GitHub repo.
-//  3. Fall back to live GitHub Search API (`topic:clowder-plugin archived:false fork:false`) +
-//     concurrent raw manifest validation (`clowder-plugin.json` / `clowder-plugins.json`).
-//  4. If all network attempts fail, honestly return stale disk cache alongside the error.
+// Discover returns plugins from all active discovery sources (plugin-contributed sources + GitHub).
+// Strategy:
+//  1. Return fresh (<10m) in-memory or disk cache immediately unless Refresh/Direct is set.
+//  2. Query GitHub (pre-aggregated discover.json with jsDelivr fallback, then live GitHub Search API)
+//     concurrently with any active host-extension plugin sources.
+//  3. Merge results by source priority (higher priority wins on duplicate plugin ID).
+//  4. If all sources fail, honestly return stale disk cache alongside the error.
 func (m *Manager) Discover(ctx context.Context, opts DiscoverOptions) DiscoverResponse {
 	st := m.ensureDiscoverState()
 	now := time.Now().UTC()
@@ -130,46 +144,176 @@ func (m *Manager) Discover(ctx context.Context, opts DiscoverOptions) DiscoverRe
 		}
 	}
 
-	client := netproxy.NewHTTPClient(25 * time.Second)
-
-	// 2. Try pre-aggregated catalog first (unless Direct or CLOWDER_PLUGIN_CATALOG=off).
-	var catalogErr error
-	if !opts.Direct && !strings.EqualFold(strings.TrimSpace(os.Getenv("CLOWDER_PLUGIN_CATALOG")), "off") {
-		list, genAt, err := fetchDiscoverCatalog(ctx, client, now)
-		if err == nil {
-			upd := firstNonEmpty(genAt, now.Format(time.RFC3339))
-			return m.storeAndBuildDiscoverResponse(st, now, "catalog", upd, list)
-		}
-		catalogErr = err
+	customSources := m.ActivePluginSources()
+	if len(customSources) == 0 {
+		return m.discoverGitHubOnly(ctx, st, now, opts)
 	}
+	return m.discoverMerged(ctx, st, now, opts, customSources)
+}
 
-	// 3. Fallback: direct GitHub Search API + raw manifest inspection.
-	list, ghErr := fetchDiscoverFromGitHub(ctx, client, st, now)
-	if ghErr == nil {
-		return m.storeAndBuildDiscoverResponse(st, now, "github", now.Format(time.RFC3339), list)
-	}
-
-	// 4. Both failed: return stale disk/memory cache honestly with error message.
-	combinedErr := ghErr.Error()
-	if catalogErr != nil {
-		combinedErr = fmt.Sprintf("预聚合索引与 GitHub 直连均失败: %v", ghErr)
+func (m *Manager) discoverGitHubOnly(ctx context.Context, st *discoverState, now time.Time, opts DiscoverOptions) DiscoverResponse {
+	list, src, upd, errMsg := m.fetchGitHubPlugins(ctx, st, now, opts)
+	if errMsg == "" {
+		statuses := []DiscoverSourceStatus{{ID: "github", Name: "GitHub", Count: len(list)}}
+		return m.storeAndBuildDiscoverResponse(st, now, src, upd, list, statuses, "")
 	}
 	if disk, _, ok := m.readDiscoverCache(); ok && len(disk.Plugins) > 0 {
 		return DiscoverResponse{
 			Topic: DiscoverTopic, Source: "cache", UpdatedAt: disk.UpdatedAt,
-			Stale: true, Error: combinedErr, Plugins: m.annotateInstalled(disk.Plugins),
+			Stale: true, Error: errMsg, Sources: disk.Sources, Plugins: m.annotateInstalled(disk.Plugins),
 		}
 	}
-	return DiscoverResponse{Topic: DiscoverTopic, Source: "github", Error: combinedErr, Plugins: []DiscoveredPlugin{}}
+	return DiscoverResponse{
+		Topic: DiscoverTopic, Source: "github", Error: errMsg,
+		Sources: []DiscoverSourceStatus{{ID: "github", Name: "GitHub", Error: errMsg}},
+		Plugins: []DiscoveredPlugin{},
+	}
+}
+
+func (m *Manager) fetchGitHubPlugins(ctx context.Context, st *discoverState, now time.Time, opts DiscoverOptions) (list []DiscoveredPlugin, src, upd, errMsg string) {
+	client := netproxy.NewHTTPClient(25 * time.Second)
+	var catalogErr error
+	if !opts.Direct && !strings.EqualFold(strings.TrimSpace(os.Getenv("CLOWDER_PLUGIN_CATALOG")), "off") {
+		items, genAt, err := fetchDiscoverCatalog(ctx, client, now)
+		if err == nil {
+			return items, "catalog", firstNonEmpty(genAt, now.Format(time.RFC3339)), ""
+		}
+		catalogErr = err
+	}
+	items, ghErr := fetchDiscoverFromGitHub(ctx, client, st, now)
+	if ghErr == nil {
+		return items, "github", now.Format(time.RFC3339), ""
+	}
+	if catalogErr != nil {
+		return nil, "github", "", fmt.Sprintf("预聚合索引与 GitHub 直连均失败: %v", ghErr)
+	}
+	return nil, "github", "", ghErr.Error()
+}
+
+type discoverSourceResult struct {
+	status   DiscoverSourceStatus
+	priority int
+	plugins  []DiscoveredPlugin
+	ok       bool
+}
+
+func (m *Manager) discoverMerged(ctx context.Context, st *discoverState, now time.Time, opts DiscoverOptions, customSources []ActivePluginSource) DiscoverResponse {
+	results := make([]discoverSourceResult, len(customSources)+1)
+	var wg sync.WaitGroup
+	for i, cs := range customSources {
+		idx, src := i, cs
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			items, err := src.Discover(ctx, opts)
+			res := discoverSourceResult{
+				priority: src.Spec.Priority,
+				status: DiscoverSourceStatus{
+					ID:       src.Spec.ID,
+					Name:     src.Spec.Name,
+					Badge:    firstNonEmpty(src.Spec.Badge, src.Spec.Name),
+					Official: src.Spec.Official,
+				},
+			}
+			if err != nil {
+				res.status.Error = err.Error()
+			} else {
+				res.ok = true
+				res.plugins = items
+				res.status.Count = len(items)
+			}
+			results[idx] = res
+		}()
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		items, _, _, errMsg := m.fetchGitHubPlugins(ctx, st, now, opts)
+		res := discoverSourceResult{
+			priority: 0,
+			status:   DiscoverSourceStatus{ID: "github", Name: "GitHub"},
+		}
+		if errMsg != "" {
+			res.status.Error = errMsg
+		} else {
+			res.ok = true
+			res.plugins = items
+			res.status.Count = len(items)
+		}
+		results[len(customSources)] = res
+	}()
+	wg.Wait()
+
+	sort.SliceStable(results, func(i, j int) bool {
+		return results[i].priority > results[j].priority
+	})
+
+	var (
+		merged     []DiscoveredPlugin
+		statuses   = make([]DiscoverSourceStatus, 0, len(results))
+		seen       = map[string]bool{}
+		anyOK      bool
+		errParts   []string
+	)
+	for _, r := range results {
+		statuses = append(statuses, r.status)
+		if r.ok {
+			anyOK = true
+			for _, it := range r.plugins {
+				if seen[it.ID] {
+					continue
+				}
+				seen[it.ID] = true
+				merged = append(merged, it)
+			}
+		} else if r.status.Error != "" {
+			errParts = append(errParts, fmt.Sprintf("%s: %s", r.status.Name, r.status.Error))
+		}
+	}
+	if !anyOK {
+		combined := strings.Join(errParts, "; ")
+		if disk, _, ok := m.readDiscoverCache(); ok && len(disk.Plugins) > 0 {
+			return DiscoverResponse{
+				Topic: DiscoverTopic, Source: "cache", UpdatedAt: disk.UpdatedAt,
+				Stale: true, Error: combined, Sources: statuses, Plugins: m.annotateInstalled(disk.Plugins),
+			}
+		}
+		return DiscoverResponse{
+			Topic: DiscoverTopic, Source: "merged", Error: combined,
+			Sources: statuses, Plugins: []DiscoveredPlugin{},
+		}
+	}
+
+	sortDiscoveredPlugins(merged)
+	partialErr := ""
+	if len(errParts) > 0 {
+		partialErr = "部分插件源暂不可达（其余来源已正常加载）：" + strings.Join(errParts, "；")
+	}
+	return m.storeAndBuildDiscoverResponse(st, now, "merged", now.Format(time.RFC3339), merged, statuses, partialErr)
+}
+
+func (m *Manager) invalidateDiscoverCache() {
+	m.mu.Lock()
+	st := m.discover
+	m.mu.Unlock()
+	if st != nil {
+		st.mu.Lock()
+		st.cached = nil
+		st.cachedAt = time.Time{}
+		st.mu.Unlock()
+	}
+	if m.dir != "" {
+		_ = procutil.Remove(m.discoverCachePath())
+	}
 }
 
 func (m *Manager) tryFreshDiscoverCache(st *discoverState, now time.Time) (DiscoverResponse, bool) {
 	st.mu.Lock()
 	if st.cached != nil && now.Sub(st.cachedAt) < discoverTTL {
 		cp := cloneDiscoverSlice(st.cached.Plugins)
-		src, upd := st.cached.Source, st.cached.UpdatedAt
+		src, upd, sources := st.cached.Source, st.cached.UpdatedAt, append([]DiscoverSourceStatus(nil), st.cached.Sources...)
 		st.mu.Unlock()
-		return DiscoverResponse{Topic: DiscoverTopic, Source: src, UpdatedAt: upd, Plugins: m.annotateInstalled(cp)}, true
+		return DiscoverResponse{Topic: DiscoverTopic, Source: src, UpdatedAt: upd, Sources: sources, Plugins: m.annotateInstalled(cp)}, true
 	}
 	st.mu.Unlock()
 
@@ -178,21 +322,21 @@ func (m *Manager) tryFreshDiscoverCache(st *discoverState, now time.Time) (Disco
 		st.cached = &disk
 		st.cachedAt = modTime
 		st.mu.Unlock()
-		return DiscoverResponse{Topic: DiscoverTopic, Source: "cache", UpdatedAt: disk.UpdatedAt, Plugins: m.annotateInstalled(disk.Plugins)}, true
+		return DiscoverResponse{Topic: DiscoverTopic, Source: "cache", UpdatedAt: disk.UpdatedAt, Sources: disk.Sources, Plugins: m.annotateInstalled(disk.Plugins)}, true
 	}
 	return DiscoverResponse{}, false
 }
 
-func (m *Manager) storeAndBuildDiscoverResponse(st *discoverState, now time.Time, source, upd string, list []DiscoveredPlugin) DiscoverResponse {
-	cacheDoc := discoverDiskCache{Source: source, UpdatedAt: upd, Plugins: list}
+func (m *Manager) storeAndBuildDiscoverResponse(st *discoverState, now time.Time, source, upd string, list []DiscoveredPlugin, statuses []DiscoverSourceStatus, errMsg string) DiscoverResponse {
+	cacheDoc := discoverDiskCache{Source: source, UpdatedAt: upd, Sources: statuses, Plugins: list}
 	st.mu.Lock()
 	st.cached = &cacheDoc
 	st.cachedAt = now
 	st.mu.Unlock()
 	m.writeDiscoverCache(cacheDoc)
 	return DiscoverResponse{
-		Topic: DiscoverTopic, Source: source, UpdatedAt: upd,
-		Plugins: m.annotateInstalled(cloneDiscoverSlice(list)),
+		Topic: DiscoverTopic, Source: source, UpdatedAt: upd, Error: errMsg,
+		Sources: statuses, Plugins: m.annotateInstalled(cloneDiscoverSlice(list)),
 	}
 }
 
@@ -349,6 +493,8 @@ func sanitizeDiscoveredEntry(it DiscoveredPlugin, builtins map[string]bool) (Dis
 	it.Subpath = sub
 	it.IconURL = icon
 	it.Official = strings.EqualFold(repo, OfficialPluginsRepo)
+	it.SourceID = "github"
+	it.SourceName = "GitHub"
 	return it, true
 }
 
@@ -547,6 +693,7 @@ func buildDiscoveredFromManifest(raw []byte, base DiscoveredPlugin, subpath, fal
 		if len(mf.ContentProviders) > 0 {
 			caps = append(caps, "content-provider")
 		}
+		caps = append(caps, hostCapabilities(mf.Host)...)
 	} else {
 		caps = append(caps, "CLI 运行 ("+strings.ToUpper(firstNonEmpty(mf.Runtime.Protocol, "acp"))+")")
 	}
@@ -608,6 +755,11 @@ func httpGetJSONBytes(ctx context.Context, client *http.Client, rawURL string, a
 
 func sortDiscoveredPlugins(list []DiscoveredPlugin) {
 	sort.SliceStable(list, func(i, j int) bool {
+		iCustom := list[i].SourceID != "" && list[i].SourceID != "github"
+		jCustom := list[j].SourceID != "" && list[j].SourceID != "github"
+		if iCustom != jCustom {
+			return iCustom
+		}
 		if list[i].Official != list[j].Official {
 			return list[i].Official
 		}
