@@ -1,5 +1,31 @@
 [
   {
+    "version": "2.0.44",
+    "date": "2026-12-21",
+    "items": [
+      {
+        "category": "feature",
+        "text": "新增全局系统 CA 信任底座：猫咖启动时自动导出本机已信任、未过期的系统根证书与中间证书（Windows 原生 CryptoAPI 零黑窗 / macOS 系统钥匙串 / Linux 系统证书包），默认零风险自动为 Node.js 与 uv 注入且不覆盖用户自配变量，同时支持扩展插件声明 host.systemCA 自动开启 Python、pip 与 OpenSSL 全栈信任，消除企业内网环境下插件、Agent CLI 与 MCP 的证书校验失败问题。"
+      },
+      {
+        "category": "feature",
+        "text": "应用内更新新增实时下载进度显示、卡顿超时保护与 4 处统一入口交互，更新状态清晰可控。"
+      },
+      {
+        "category": "feature",
+        "text": "存储空间清理支持原地显示清理进度与详细回执，并可随时停止后续清理任务。"
+      },
+      {
+        "category": "improvement",
+        "text": "Windows NSIS 安装器支持可选的预装插件目录（bundled-plugins/），便于内网定制版一次安装开箱即用。"
+      },
+      {
+        "category": "fix",
+        "text": "修复 Windows 删除工位时的 Junction 安全解除与 Git worktree 移除核实问题，避免误影响源目录。"
+      }
+    ]
+  },
+  {
     "version": "2.0.43",
     "date": "2026-12-21",
     "items": [
