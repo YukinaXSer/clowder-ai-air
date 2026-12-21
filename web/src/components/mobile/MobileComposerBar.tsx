@@ -163,6 +163,7 @@ export function MobileComposerInlineMentions({
 }
 
 interface MobileComposerToolbarProps {
+  jumpBottomSlot?: React.ReactNode;
   hasExplicitMention: boolean;
   mentionedAll: boolean;
   stackAgents: Agent[];
@@ -221,6 +222,12 @@ function MobileComposerLeftControls({
           ) : (
             <AtSign size={12} className="m-mention-ico" />
           ))}
+        {stackAgents.length > 1 && (
+          <span className="m-mention-count">
+            {!hasExplicitMention && <Users size={12} />}
+            {stackAgents.length + stackOverflow}
+          </span>
+        )}
         <span className="m-av-stack">
           {stackAgents.map((a) => (
             <span key={a.id} className="m-av-stack-item">
@@ -394,7 +401,7 @@ function MobileComposerRightActions({
 
 export function MobileComposerToolbar(props: MobileComposerToolbarProps) {
   return (
-    <div className="m-composer-bar">
+    <div className={props.queueAwareBusy && props.hasContent ? "m-composer-bar is-busy" : "m-composer-bar"}>
       <MobileComposerLeftControls
         hasExplicitMention={props.hasExplicitMention}
         mentionedAll={props.mentionedAll}
@@ -406,6 +413,7 @@ export function MobileComposerToolbar(props: MobileComposerToolbarProps) {
         onOpenEffortSheet={props.onOpenEffortSheet}
         onPickFiles={props.onPickFiles}
       />
+      {props.jumpBottomSlot}
       <MobileComposerRightActions
         queueAwareBusy={props.queueAwareBusy}
         hasContent={props.hasContent}
