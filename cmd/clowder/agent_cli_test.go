@@ -65,6 +65,25 @@ func TestAgentProfileCLI(t *testing.T) {
 		}
 	}
 
+	// Unlocked agent auto-update preserves existing human-defined summary while updating dynamic fields.
+	out.Reset()
+	if err := runAgentCLI([]string{
+		"profile", "set", "codex",
+		"--api", ts.URL,
+		"--as-agent",
+		"--summary", "单次搬家任务流水账",
+		"--strengths", "擅长边界检查与回归审计",
+	}, "", nil, &out); err != nil {
+		t.Fatalf("agent profile update on unlocked profile: %v", err)
+	}
+	mid, _ := st.GetAgent(context.Background(), "codex")
+	if mid.Profile.Summary != "审校把关手" {
+		t.Fatalf("expected human summary preserved on --as-agent update, got %q", mid.Profile.Summary)
+	}
+	if mid.Profile.Strengths != "擅长边界检查与回归审计" {
+		t.Fatalf("expected strengths updated on --as-agent update, got %q", mid.Profile.Strengths)
+	}
+
 	// Lock profile -> --as-agent fails with locked error.
 	locked := false
 	if _, err := st.UpdateAgentProfile(context.Background(), "codex", store.AgentProfilePatch{AutoUpdate: &locked}); err != nil {

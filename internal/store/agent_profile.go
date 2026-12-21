@@ -149,19 +149,29 @@ func (s *Store) UpdateAgentProfile(ctx context.Context, id string, patch AgentPr
 	contentChanged := false
 
 	if patch.Clear {
-		next.Summary = ""
+		if !patch.ByAgent {
+			next.Summary = ""
+		}
 		next.Strengths = ""
 		next.Cautions = ""
 		next.Personality = ""
 		next.Moments = ""
 		next.Sources = []string{}
-		next.UpdatedAt = ""
+		if !next.HasContent() {
+			next.UpdatedAt = ""
+		} else if cur.Strengths != "" || cur.Cautions != "" || cur.Personality != "" || cur.Moments != "" || len(cur.Sources) > 0 {
+			next.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+		}
 	} else {
 		if patch.Summary != nil {
-			val := normalizeSingleLine(*patch.Summary, AgentProfileSummaryMaxRunes)
-			if val != next.Summary {
-				next.Summary = val
-				contentChanged = true
+			// Protect an existing role summary during agent auto-updates so
+			// human-defined team roles stay intact while dynamic traits evolve.
+			if !patch.ByAgent || next.Summary == "" {
+				val := normalizeSingleLine(*patch.Summary, AgentProfileSummaryMaxRunes)
+				if val != next.Summary {
+					next.Summary = val
+					contentChanged = true
+				}
 			}
 		}
 		if patch.Strengths != nil {

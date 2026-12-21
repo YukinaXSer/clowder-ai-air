@@ -233,6 +233,12 @@
   font-weight: 400;
 }
 
+.agent-profile-field-hint {
+  font-size: 0.75rem;
+  line-height: 1.45;
+  color: var(--ink-3);
+}
+
 .agent-profile-textarea {
   width: 100%;
   border: none;

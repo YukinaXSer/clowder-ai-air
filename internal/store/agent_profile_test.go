@@ -101,3 +101,99 @@ func TestAgentProfileDefaultsPatchAndLock(t *testing.T) {
 		t.Fatalf("unexpected cleared profile state: %+v", cleared.Profile)
 	}
 }
+
+func TestAgentProfilePreservesSummaryOnAgentAutoUpdate(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(":memory:")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+
+	if _, err := st.CreateAgent(ctx, Agent{
+		ID:          "pm",
+		Name:        "统筹猫",
+		DisplayName: "统筹猫",
+		Adapter:     "antigravity",
+		Available:   true,
+	}); err != nil {
+		t.Fatalf("CreateAgent: %v", err)
+	}
+
+	// 1. Human sets role summary while AutoUpdate stays enabled.
+	humanRole := "PM 统筹与跨岗位验收"
+	saved, err := st.UpdateAgentProfile(ctx, "pm", AgentProfilePatch{
+		Summary: &humanRole,
+	})
+	if err != nil {
+		t.Fatalf("human set summary: %v", err)
+	}
+	if saved.Profile.Summary != humanRole || !saved.Profile.AutoUpdate {
+		t.Fatalf("unexpected profile after human summary: %+v", saved.Profile)
+	}
+	origUpdatedAt := saved.Profile.UpdatedAt
+
+	// 2. Agent auto-update passing only summary is a no-op and preserves humanRole.
+	noisyRole := "搬家入口与设置交互排查"
+	afterSummaryOnly, err := st.UpdateAgentProfile(ctx, "pm", AgentProfilePatch{
+		Summary: &noisyRole,
+		ByAgent: true,
+	})
+	if err != nil {
+		t.Fatalf("agent summary-only patch: %v", err)
+	}
+	if afterSummaryOnly.Profile.Summary != humanRole {
+		t.Fatalf("expected human summary %q preserved, got %q", humanRole, afterSummaryOnly.Profile.Summary)
+	}
+	if afterSummaryOnly.Profile.UpdatedAt != origUpdatedAt {
+		t.Fatalf("expected no-op agent summary patch not to churn UpdatedAt: %q vs %q", afterSummaryOnly.Profile.UpdatedAt, origUpdatedAt)
+	}
+
+	// 3. Agent auto-update with summary + dynamic fields keeps summary and updates dynamic fields.
+	strengths := "拆解任务清晰，会按专长派单"
+	cautions := "偶发直接下场改码忘了交接"
+	afterMixed, err := st.UpdateAgentProfile(ctx, "pm", AgentProfilePatch{
+		Summary:   &noisyRole,
+		Strengths: &strengths,
+		Cautions:  &cautions,
+		ByAgent:   true,
+	})
+	if err != nil {
+		t.Fatalf("agent mixed patch: %v", err)
+	}
+	if afterMixed.Profile.Summary != humanRole {
+		t.Fatalf("expected summary preserved on mixed agent patch, got %q", afterMixed.Profile.Summary)
+	}
+	if afterMixed.Profile.Strengths != strengths || afterMixed.Profile.Cautions != cautions {
+		t.Fatalf("expected dynamic fields updated, got %+v", afterMixed.Profile)
+	}
+
+	// 4. Agent clear cannot wipe existing summary either.
+	afterAgentClear, err := st.UpdateAgentProfile(ctx, "pm", AgentProfilePatch{
+		Clear:   true,
+		ByAgent: true,
+	})
+	if err != nil {
+		t.Fatalf("agent clear: %v", err)
+	}
+	if afterAgentClear.Profile.Summary != humanRole || afterAgentClear.Profile.Strengths != "" || afterAgentClear.Profile.Cautions != "" {
+		t.Fatalf("expected agent clear to preserve summary and clear dynamic fields, got %+v", afterAgentClear.Profile)
+	}
+
+	// 5. Human clearing summary re-enables agent extraction when empty.
+	empty := ""
+	if _, err := st.UpdateAgentProfile(ctx, "pm", AgentProfilePatch{Summary: &empty}); err != nil {
+		t.Fatalf("human clear summary: %v", err)
+	}
+	autoRole := "跨仓协调与全链路验收统筹"
+	afterAutoFill, err := st.UpdateAgentProfile(ctx, "pm", AgentProfilePatch{
+		Summary: &autoRole,
+		ByAgent: true,
+	})
+	if err != nil {
+		t.Fatalf("agent fill empty summary: %v", err)
+	}
+	if afterAutoFill.Profile.Summary != autoRole {
+		t.Fatalf("expected agent to fill empty summary %q, got %q", autoRole, afterAutoFill.Profile.Summary)
+	}
+}

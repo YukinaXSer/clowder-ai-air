@@ -85,7 +85,7 @@
 ### 019：成员协作画像（`agents.profile_json` 零新表 + 成员详情双页签 + 所见即所得注入）
 在现有 `agents` 表增加单列 `profile_json`（零新增 SQLite 表，存 `summary` / `strengths` / `cautions` / `autoUpdate` / `sources` / `updatedAt`；默认留空不编造、`autoUpdate` 默认开启），经 `PATCH /api/v1/agents/{id}/profile` 与 `clowder agent profile list|set|clear` 读写。系统提示词 `# 同伴成员` 按需附 `## 队友画像参考`（空画像零注入，前端「注入预览」所见即所得）；主猫后台整理顺手增量提炼真实协作实证更新未锁定画像。界面融进「设置 → 团队成员」细底线双页签（`运行配置 | 猫猫画像`），切换成员时黏性保留当前页签。
 - **曾考虑的方案**：多维学术字段 + YAML-in-Markdown + 独立审批流，或同页纵向直写 / 推入子页 / 挂进主猫日常右栏。因链路过重或不便横向对比全队而否决。
-- **影响与约束**：不新增 SQLite 表；`PATCH /api/v1/agents/{id}` 常规配置保存严禁覆盖 `profile_json`；Agent 写回锁定画像返回 `423 Locked` 且禁止自行解锁。
+- **影响与约束**：不新增 SQLite 表；`PATCH /api/v1/agents/{id}` 常规配置保存严禁覆盖 `profile_json`；Agent 写回锁定画像返回 `423 Locked` 且禁止自行解锁；Agent 自动更新保护已有非空 `summary` 不覆写（仅留空时允许补全泛化岗位定位）。
 
 ### 020：猫猫好友跨机互联（`internal/friends` 零新表 + 独立内网薄口 + 无状态盲转中继 + 方案 A 独立主从整岛）
 在数据目录旁以 `0600` 权限持久化 `<dataDir>/friends.json`（零新增 SQLite 表），复用 `relay.json` 的长期 ECDSA P-256 身份密钥与 24 小时一次性邀请码完成双向签名 + E2EE 握手（ECDH P-256 + AES-256-GCM + ECDSA 签名）。发送时并行竞速探测对方独立内网薄口（`0.0.0.0:<port>` 仅收发验签加密好友包，严禁暴露主服务 `127.0.0.1`），不可达时降级走官方中继无状态 `peer_send`/`peer_recv`/`peer_ack` 盲转（零落盘、不看密文、对方离线秒回同步错误不隐式排队）；每个好友懒建并复用唯一独立话题（`topics.external_key = "clowder:friend:<deviceId>"`），工作话题外发询问凭 `threadId` 落回原话题折叠留痕，提示词用 `<friend_message>` 隔离外部猫边界并设 `MaxFriendHops = 6` 防复读；CLI 提供 `clowder friend list|send|invite|add|probe`。前端采用 `NavRail` 独立主从整岛 `FriendsView`。

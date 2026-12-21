@@ -278,6 +278,12 @@ export function AgentProfileEditorCard({
           onBlur={onFlush}
           onKeyDown={(e) => { if (e.key === "Enter" && !isComposingRef.current) e.currentTarget.blur(); }}
         />
+        <div className="agent-profile-field-hint">
+          {L(
+            "定岗位与花名册分工，填写后自动整理不覆写；其余字段继续沉淀动态经验。",
+            "Defines this member's role in the roster—preserved by auto-updates once set, while other fields keep evolving.",
+          )}
+        </div>
       </div>
 
       <div className="inset-div" />
