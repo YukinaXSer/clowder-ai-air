@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -508,6 +509,10 @@ func (s *Store) UpsertMessageWorkRef(ctx context.Context, messageID string, ref 
 }
 
 func scanMessage(r scanner) (Message, error) {
+	return scanMessageWithOpts(r, false)
+}
+
+func scanMessageWithOpts(r scanner, rawToolEvents bool) (Message, error) {
 	var m Message
 	var channelRaw, peerDirRaw, senderRaw, statusRaw, attachmentsRaw, toolsRaw, actionRaw, decisionRaw, workRefRaw, workRefsRaw, eventMetaRaw, scheduleMetaRaw, usageRaw, createdRaw, updatedRaw string
 	var streamRev int64
@@ -535,7 +540,18 @@ func scanMessage(r scanner) (Message, error) {
 		unmarshalJSON(attachmentsRaw, &m.Attachments)
 	}
 	m.ToolEvents = []ToolEvent{}
-	unmarshalJSON(toolsRaw, &m.ToolEvents)
+	if trimmedTools := strings.TrimSpace(toolsRaw); trimmedTools != "" && trimmedTools != "[]" {
+		if rawToolEvents && m.Status != StatusStreaming && trimmedTools[0] == '[' {
+			rawBytes := []byte(trimmedTools)
+			if json.Valid(rawBytes) {
+				m.RawToolEvents = rawBytes
+			} else {
+				unmarshalJSON(trimmedTools, &m.ToolEvents)
+			}
+		} else {
+			unmarshalJSON(trimmedTools, &m.ToolEvents)
+		}
+	}
 	if actionRaw != "" {
 		var act ActionIntent
 		unmarshalJSON(actionRaw, &act)

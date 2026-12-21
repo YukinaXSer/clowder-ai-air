@@ -2,10 +2,12 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +16,93 @@ import (
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
+
+func TestHTTPListMessagesRawToolEventsParity(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(filepath.Join(t.TempDir(), "raw-tools.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	reg := runtime.NewDefaultRegistry()
+	eng := engine.New(st, reg)
+	srv := New(st, eng, reg)
+	t.Cleanup(func() { _ = srv.Close() })
+
+	tp, err := st.CreateTopic(ctx, store.Topic{Title: "Raw Tools Parity"}, nil)
+	if err != nil {
+		t.Fatalf("create topic: %v", err)
+	}
+	wantTools := []store.ToolEvent{{
+		ID:       "call-1",
+		Type:     "tool_result",
+		ToolName: "run_command",
+		Output:   strings.Repeat("output line\n", 80),
+		Status:   "ok",
+	}}
+	if _, err := st.CreateMessage(ctx, store.Message{
+		TopicID:    tp.ID,
+		Channel:    store.ChannelPublic,
+		SenderType: store.SenderAgent,
+		AgentID:    "antigravity",
+		Content:    "completed with tools",
+		ToolEvents: wantTools,
+		Status:     store.StatusComplete,
+	}); err != nil {
+		t.Fatalf("create completed msg: %v", err)
+	}
+	if _, err := st.CreateMessage(ctx, store.Message{
+		TopicID:    tp.ID,
+		Channel:    store.ChannelPublic,
+		SenderType: store.SenderUser,
+		Content:    "user without tools",
+		Status:     store.StatusComplete,
+	}); err != nil {
+		t.Fatalf("create user msg: %v", err)
+	}
+
+	// Normal mode uses RawToolEvents passthrough and must round-trip identical ToolEvents JSON.
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/topics/"+tp.ID+"/messages?limit=20", nil)
+	req.SetPathValue("id", tp.ID)
+	rec := httptest.NewRecorder()
+	srv.handleListMessages(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var payload struct {
+		Messages []store.Message `json:"messages"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	if len(payload.Messages) != 2 {
+		t.Fatalf("expected 2 messages, got %d", len(payload.Messages))
+	}
+	if !reflect.DeepEqual(payload.Messages[0].ToolEvents, wantTools) {
+		t.Fatalf("toolEvents mismatch:\ngot=%+v\nwant=%+v", payload.Messages[0].ToolEvents, wantTools)
+	}
+	if len(payload.Messages[1].ToolEvents) != 0 {
+		t.Fatalf("expected empty toolEvents for user msg, got %+v", payload.Messages[1].ToolEvents)
+	}
+
+	// Compact mode must still truncate tool output properly.
+	reqCompact := httptest.NewRequest(http.MethodGet, "/api/v1/topics/"+tp.ID+"/messages?limit=20&compact=1", nil)
+	reqCompact.SetPathValue("id", tp.ID)
+	recCompact := httptest.NewRecorder()
+	srv.handleListMessages(recCompact, reqCompact)
+	if recCompact.Code != http.StatusOK {
+		t.Fatalf("compact status=%d", recCompact.Code)
+	}
+	var compactPayload struct {
+		Messages []store.Message `json:"messages"`
+	}
+	if err := json.Unmarshal(recCompact.Body.Bytes(), &compactPayload); err != nil {
+		t.Fatalf("unmarshal compact response: %v", err)
+	}
+	if len(compactPayload.Messages[0].ToolEvents[0].Output) >= len(wantTools[0].Output) {
+		t.Fatalf("expected compact mode to truncate tool output")
+	}
+}
 
 func seedServerBench(b *testing.B, topicCount, hotMsgCount int) (*Server, string) {
 	b.Helper()

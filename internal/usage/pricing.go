@@ -319,10 +319,17 @@ func swapVersionSep(s string) string {
 	return s
 }
 
+type priceLookupEntry struct {
+	mp ModelPrice
+	ok bool
+}
+
 // Pricer resolves effective model prices (custom overrides > bundled catalog) and computes USD costs.
 type Pricer struct {
 	custom map[string]ModelPrice
 	cat    *catalogIndex
+	mu     sync.RWMutex
+	cache  map[string]priceLookupEntry
 }
 
 func NewPricer(custom map[string]ModelPrice) *Pricer {
@@ -334,10 +341,44 @@ func NewPricer(custom map[string]ModelPrice) *Pricer {
 			cm[nk] = v
 		}
 	}
-	return &Pricer{custom: cm, cat: loadCatalog()}
+	return &Pricer{
+		custom: cm,
+		cat:    loadCatalog(),
+		cache:  make(map[string]priceLookupEntry, 16),
+	}
+}
+
+func hasDelimitedPrefix(s, prefix string) bool {
+	if len(s) <= len(prefix) || !strings.HasPrefix(s, prefix) {
+		return false
+	}
+	switch s[len(prefix)] {
+	case '-', ':', '.':
+		return true
+	default:
+		return false
+	}
 }
 
 func (p *Pricer) Lookup(model string) (ModelPrice, bool) {
+	p.mu.RLock()
+	if hit, found := p.cache[model]; found {
+		p.mu.RUnlock()
+		return hit.mp, hit.ok
+	}
+	p.mu.RUnlock()
+
+	mp, ok := p.lookupUncached(model)
+	p.mu.Lock()
+	if p.cache == nil {
+		p.cache = make(map[string]priceLookupEntry, 16)
+	}
+	p.cache[model] = priceLookupEntry{mp: mp, ok: ok}
+	p.mu.Unlock()
+	return mp, ok
+}
+
+func (p *Pricer) lookupUncached(model string) (ModelPrice, bool) {
 	raw := normalizeModelKey(model)
 	if raw == "" {
 		return ModelPrice{}, false
@@ -361,7 +402,7 @@ func (p *Pricer) Lookup(model string) (ModelPrice, bool) {
 	}
 	bare = effortSuffixRE.ReplaceAllString(bare, "")
 	for _, k := range p.cat.keys {
-		if strings.HasPrefix(bare, k+"-") || strings.HasPrefix(bare, k+":") || strings.HasPrefix(bare, k+".") {
+		if hasDelimitedPrefix(bare, k) {
 			return p.cat.exact[k], true
 		}
 	}
@@ -413,25 +454,20 @@ func (p *Pricer) Cost(model string, u *store.Usage) (float64, bool, string) {
 	if u == nil {
 		return 0, false, "unpriced"
 	}
+	mp, ok := p.Lookup(model)
 	// 1. Custom price always overrides everything so users can adjust list prices retroactively.
-	rawKey := normalizeModelKey(model)
-	for _, c := range modelCandidates(rawKey) {
-		if mp, ok := p.custom[c]; ok {
-			return calcPrice(mp, u), true, "custom"
-		}
+	if ok && mp.Source == "custom" {
+		return calcPrice(mp, u), true, "custom"
 	}
-	// 2. If the CLI reported an exact cost and we have no custom override, check whether catalog knows it.
-	//    When tokens are present and catalog knows the model, list price matches Magpie's transparent estimate;
-	//    when the CLI reported total_cost_usd > 0, prefer reported cost if catalog is missing or if tokens are zero.
-	if mp, ok := p.Lookup(model); ok {
-		if u.InputTokens > 0 || u.OutputTokens > 0 || u.CacheReadTokens > 0 || u.CacheWriteTokens > 0 {
-			return calcPrice(mp, u), true, "catalog"
-		}
+	// 2. If catalog knows the model and tokens are present, list price matches transparent estimate;
+	//    otherwise prefer CLI-reported total_cost_usd when > 0.
+	if ok && (u.InputTokens > 0 || u.OutputTokens > 0 || u.CacheReadTokens > 0 || u.CacheWriteTokens > 0) {
+		return calcPrice(mp, u), true, "catalog"
 	}
 	if u.CostUSD > 0 {
 		return u.CostUSD, true, "reported"
 	}
-	if mp, ok := p.Lookup(model); ok {
+	if ok {
 		return calcPrice(mp, u), true, "catalog"
 	}
 	return 0, false, "unpriced"

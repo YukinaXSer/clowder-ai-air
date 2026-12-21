@@ -249,6 +249,31 @@ func buildBenchCodexPayload() ([]codexBenchNotif, int64) {
 	return notifs, totalBytes
 }
 
+func TestACPParserBoundedTailExecutorError(t *testing.T) {
+	// 1. Multi-MB normal output followed by trailing executor error line must still be detected.
+	p := &acpEventParser{}
+	longLine := strings.Repeat("normal assistant output chunk ", 300) + "\n" // ~9 KB per line
+	for i := 0; i < 10; i++ {
+		p.appendAssistantText(longLine)
+	}
+	p.appendAssistantText("⚠ agent executor error: upstream rate limit\n")
+	if got := extractACPExecutorError(p.takeTurnAssistantText()); got != "agent executor error: upstream rate limit" {
+		t.Fatalf("expected trailing executor error after long reply, got %q", got)
+	}
+
+	// 2. Single unbroken >4KB line containing error text in the middle must not false-positive.
+	p.appendAssistantText(strings.Repeat("a", 5000) + "agent executor error: fake")
+	if got := extractACPExecutorError(p.takeTurnAssistantText()); got != "" {
+		t.Fatalf("expected no false positive on unbroken long line, got %q", got)
+	}
+
+	// 3. Direct short executor error without newlines still matches.
+	p.appendAssistantText("agent executor error: direct fail")
+	if got := extractACPExecutorError(p.takeTurnAssistantText()); got != "agent executor error: direct fail" {
+		t.Fatalf("expected direct short executor error, got %q", got)
+	}
+}
+
 func BenchmarkACPParserLongReply(b *testing.B) {
 	frames, totalBytes := buildBenchACPPayload()
 	b.SetBytes(totalBytes)

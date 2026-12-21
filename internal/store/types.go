@@ -515,11 +515,12 @@ type Message struct {
 	PeerTopicID      string         `json:"peerTopicId,omitempty"`
 	PeerTopicTitle   string         `json:"peerTopicTitle,omitempty"`
 	PeerDirection    PeerDirection  `json:"peerDirection,omitempty"`
-	Content          string         `json:"content"`
-	Attachments      []Attachment   `json:"attachments,omitempty"`
-	Thinking         string         `json:"thinking,omitempty"`
-	ToolEvents       []ToolEvent    `json:"toolEvents,omitempty"`
-	Action           *ActionIntent  `json:"action,omitempty"`
+	Content          string          `json:"content"`
+	Attachments      []Attachment    `json:"attachments,omitempty"`
+	Thinking         string          `json:"thinking,omitempty"`
+	ToolEvents       []ToolEvent     `json:"toolEvents,omitempty"`
+	RawToolEvents    json.RawMessage `json:"-"` // optional raw JSON passthrough for read-only HTTP responses
+	Action           *ActionIntent   `json:"action,omitempty"`
 	Decision         *DecisionCard  `json:"decision,omitempty"`
 	ApprovalID       string         `json:"approvalId,omitempty"`
 	WorkRef          *WorkCardRef   `json:"workRef,omitempty"`

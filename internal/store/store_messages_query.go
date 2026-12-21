@@ -27,10 +27,11 @@ const publicMessageEffectiveTSExpr = `COALESCE(NULLIF(m.updated_at, ''), m.creat
 
 // MessagePageOptions configures SQL-level pagination and channel filtering for topic messages.
 type MessagePageOptions struct {
-	AfterSeq  int64
-	BeforeSeq int64
-	Limit     int
-	ExcludeDM bool
+	AfterSeq      int64
+	BeforeSeq     int64
+	Limit         int
+	ExcludeDM     bool
+	RawToolEvents bool // skip decoding tool_events_json on completed rows and expose RawToolEvents for HTTP passthrough
 }
 
 // MessagePage holds a chronological (seq ASC) page of messages and whether older matching rows exist.
@@ -92,7 +93,7 @@ func (s *Store) ListMessagesPage(ctx context.Context, topicID string, opts Messa
 
 	out := []Message{}
 	for rows.Next() {
-		m, err := scanMessage(rows)
+		m, err := scanMessageWithOpts(rows, opts.RawToolEvents)
 		if err != nil {
 			return MessagePage{}, err
 		}

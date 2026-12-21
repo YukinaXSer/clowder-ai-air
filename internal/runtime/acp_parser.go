@@ -26,6 +26,8 @@ type acpPromptUsage struct {
 	DurationMS          int64   `json:"durationMs"`
 }
 
+const maxACPTurnTailBytes = 4096
+
 type acpEventParser struct {
 	emittedTools  map[string]string          // toolCallId -> toolName
 	emittedKinds  map[string]string          // toolCallId -> ACP tool kind (read, edit, ...)
@@ -33,7 +35,50 @@ type acpEventParser struct {
 	defaultModel  string
 	toolObserver  acpToolObserver
 	turnTextMu    sync.Mutex
-	turnAssistant strings.Builder
+	turnTail      []byte // bounded tail for extractACPExecutorError (avoids duplicating multi-MB replies)
+	turnTailDrop  bool   // true when current line exceeded maxACPTurnTailBytes without a newline
+}
+
+// acpContent decodes the common text chunk form ({"text": "..."} or "...") directly
+// without copying a json.RawMessage buffer, falling back to Raw for tool outputs/arrays.
+type acpContent struct {
+	text string
+	raw  json.RawMessage
+}
+
+func (c *acpContent) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	switch trimmed[0] {
+	case '"':
+		return json.Unmarshal(trimmed, &c.text)
+	case '{':
+		// Fast path for agent_message_chunk / agent_thought_chunk: {"type":"text","text":"..."}
+		// without nested content/image blocks.
+		if !bytes.Contains(trimmed, []byte(`"image"`)) && !bytes.Contains(trimmed, []byte(`"data"`)) && !bytes.Contains(trimmed, []byte(`"content"`)) {
+			var obj struct {
+				Text string `json:"text"`
+			}
+			if json.Unmarshal(trimmed, &obj) == nil && obj.Text != "" {
+				c.text = obj.Text
+				return nil
+			}
+		}
+	}
+	c.raw = append(c.raw[:0], trimmed...)
+	return nil
+}
+
+func (c *acpContent) extractText() string {
+	if c.text != "" {
+		return c.text
+	}
+	if len(c.raw) == 0 {
+		return ""
+	}
+	return extractACPText(c.raw)
 }
 
 type acpSessionUpdate struct {
@@ -46,7 +91,7 @@ type acpSessionUpdate struct {
 	Model         string          `json:"model"`
 	RawInput      json.RawMessage `json:"rawInput"`
 	RawOutput     json.RawMessage `json:"rawOutput"`
-	Content       json.RawMessage `json:"content"`
+	Content       acpContent      `json:"content"`
 	Locations     []struct {
 		Path string `json:"path"`
 	} `json:"locations"`
@@ -157,15 +202,49 @@ func (p *acpEventParser) appendAssistantText(text string) {
 		return
 	}
 	p.turnTextMu.Lock()
-	p.turnAssistant.WriteString(text)
-	p.turnTextMu.Unlock()
+	defer p.turnTextMu.Unlock()
+
+	// extractACPExecutorError only inspects either a single short line or the final "\n⚠ ..." line.
+	// Keeping the last <=4KB aligned at a newline boundary preserves exact behavior without duplicating MB-scale replies.
+	if p.turnTailDrop {
+		nl := strings.LastIndexByte(text, '\n')
+		if nl < 0 {
+			return
+		}
+		p.turnTailDrop = false
+		text = text[nl:]
+	}
+	p.turnTail = append(p.turnTail, text...)
+	if len(p.turnTail) <= maxACPTurnTailBytes {
+		return
+	}
+	// Preserve trailing newlines if the last non-empty line is within the tail window.
+	trimmedLen := len(p.turnTail)
+	for trimmedLen > 0 && (p.turnTail[trimmedLen-1] == '\n' || p.turnTail[trimmedLen-1] == '\r') {
+		trimmedLen--
+	}
+	searchStart := max(0, trimmedLen-maxACPTurnTailBytes)
+	if nl := bytes.IndexByte(p.turnTail[searchStart:trimmedLen], '\n'); nl >= 0 {
+		cut := searchStart + nl
+		n := copy(p.turnTail, p.turnTail[cut:])
+		p.turnTail = p.turnTail[:n]
+		return
+	}
+	// Single unbroken line longer than maxACPTurnTailBytes: cannot match a short executor error line.
+	p.turnTail = p.turnTail[:0]
+	p.turnTailDrop = true
 }
 
 func (p *acpEventParser) takeTurnAssistantText() string {
 	p.turnTextMu.Lock()
 	defer p.turnTextMu.Unlock()
-	out := p.turnAssistant.String()
-	p.turnAssistant.Reset()
+	if len(p.turnTail) == 0 {
+		p.turnTailDrop = false
+		return ""
+	}
+	out := string(p.turnTail)
+	p.turnTail = p.turnTail[:0]
+	p.turnTailDrop = false
 	return out
 }
 
@@ -183,8 +262,9 @@ func (p *acpEventParser) ensureMaps() {
 
 func (p *acpEventParser) HandleUpdate(params json.RawMessage, wantSessionID string, emit func(Event)) {
 	var outer struct {
-		SessionID string          `json:"sessionId"`
-		Update    json.RawMessage `json:"update"`
+		SessionID string            `json:"sessionId"`
+		Update    *acpSessionUpdate `json:"update"`
+		acpSessionUpdate
 	}
 	if err := json.Unmarshal(params, &outer); err != nil {
 		return
@@ -193,32 +273,30 @@ func (p *acpEventParser) HandleUpdate(params json.RawMessage, wantSessionID stri
 		return
 	}
 
-	payload := outer.Update
-	if len(payload) == 0 || string(payload) == "null" {
-		payload = params
+	u := outer.Update
+	if u == nil {
+		u = &outer.acpSessionUpdate
 	}
-
-	var u acpSessionUpdate
-	if err := json.Unmarshal(payload, &u); err != nil || u.SessionUpdate == "" {
+	if u.SessionUpdate == "" {
 		return
 	}
 
 	switch u.SessionUpdate {
 	case "agent_message_chunk":
-		if text := extractACPText(u.Content); text != "" {
+		if text := u.Content.extractText(); text != "" {
 			p.appendAssistantText(text)
 			emit(Event{Kind: EventTextDelta, Text: text})
 		}
 	case "agent_thought_chunk":
-		if text := extractACPText(u.Content); text != "" {
+		if text := u.Content.extractText(); text != "" {
 			emit(Event{Kind: EventThinkingDelta, Text: text})
 		}
 	case "tool_call":
-		p.handleToolCall(&u, emit)
+		p.handleToolCall(u, emit)
 	case "tool_call_update":
-		p.handleToolCallUpdate(&u, emit)
+		p.handleToolCallUpdate(u, emit)
 	case "usage_update":
-		p.handleUsageUpdate(&u, emit)
+		p.handleUsageUpdate(u, emit)
 	}
 }
 
@@ -286,7 +364,10 @@ func (p *acpEventParser) handleToolCallUpdate(u *acpSessionUpdate, emit func(Eve
 		p.emitToolCallResult(u, name, st, emit)
 		return
 	}
-	out, _ := extractToolResultTextAndImages(u.Content)
+	out := u.Content.text
+	if out == "" && len(u.Content.raw) > 0 {
+		out, _ = extractToolResultTextAndImages(u.Content.raw)
+	}
 	if out == "" && len(u.RawOutput) > 0 {
 		out, _ = extractToolResultTextAndImages(u.RawOutput)
 		if out == "" {
@@ -309,7 +390,13 @@ func (p *acpEventParser) emitToolCallResult(u *acpSessionUpdate, name, st string
 	if st == "failed" || st == "error" {
 		toolStatus = "error"
 	}
-	out, imgs := extractToolResultTextAndImages(u.Content)
+	var out string
+	var imgs []ToolImage
+	if u.Content.text != "" {
+		out = u.Content.text
+	} else if len(u.Content.raw) > 0 {
+		out, imgs = extractToolResultTextAndImages(u.Content.raw)
+	}
 	if len(u.RawOutput) > 0 {
 		rawOut, rawImgs := extractToolResultTextAndImages(u.RawOutput)
 		if out == "" {
@@ -477,34 +564,40 @@ func firstPositiveInt64(vals ...int64) int64 {
 }
 
 func extractACPText(raw json.RawMessage) string {
-	if len(raw) == 0 || string(raw) == "null" {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return ""
 	}
-	var s string
-	if json.Unmarshal(raw, &s) == nil {
-		return s
-	}
-	var obj struct {
-		Text    string          `json:"text"`
-		Content json.RawMessage `json:"content"`
-	}
-	if json.Unmarshal(raw, &obj) == nil {
-		if obj.Text != "" {
-			return obj.Text
+	switch trimmed[0] {
+	case '"':
+		var s string
+		if json.Unmarshal(trimmed, &s) == nil {
+			return s
 		}
-		if len(obj.Content) > 0 {
-			return extractACPText(obj.Content)
+	case '{':
+		var obj struct {
+			Text    string          `json:"text"`
+			Content json.RawMessage `json:"content"`
 		}
-	}
-	var arr []json.RawMessage
-	if json.Unmarshal(raw, &arr) == nil {
-		var parts []string
-		for _, item := range arr {
-			if t := extractACPText(item); t != "" {
-				parts = append(parts, t)
+		if json.Unmarshal(trimmed, &obj) == nil {
+			if obj.Text != "" {
+				return obj.Text
+			}
+			if len(obj.Content) > 0 {
+				return extractACPText(obj.Content)
 			}
 		}
-		return strings.Join(parts, "\n")
+	case '[':
+		var arr []json.RawMessage
+		if json.Unmarshal(trimmed, &arr) == nil {
+			var parts []string
+			for _, item := range arr {
+				if t := extractACPText(item); t != "" {
+					parts = append(parts, t)
+				}
+			}
+			return strings.Join(parts, "\n")
+		}
 	}
 	return ""
 }

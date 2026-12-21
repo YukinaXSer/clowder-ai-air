@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
@@ -9,6 +10,37 @@ import (
 	"github.com/meow-club/clowder-ai-air/internal/engine"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
+
+type httpRawToolEventsMessage struct {
+	store.Message
+	ToolEvents json.RawMessage `json:"toolEvents,omitempty"`
+}
+
+func wrapMessagesForHTTP(msgs []store.Message) any {
+	hasRaw := false
+	for i := range msgs {
+		if msgs[i].Status != store.StatusStreaming && len(msgs[i].RawToolEvents) > 0 {
+			hasRaw = true
+			break
+		}
+	}
+	if !hasRaw {
+		return msgs
+	}
+	out := make([]any, len(msgs))
+	for i := range msgs {
+		m := msgs[i]
+		if m.Status != store.StatusStreaming && len(m.RawToolEvents) > 0 {
+			out[i] = httpRawToolEventsMessage{
+				Message:    m,
+				ToolEvents: m.RawToolEvents,
+			}
+		} else {
+			out[i] = m
+		}
+	}
+	return out
+}
 
 func truncateRunes(s string, max int) string {
 	if max <= 0 || len(s) <= max {
@@ -72,10 +104,11 @@ func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
 	compact := q.Get("compact") == "1" || q.Get("compact") == "true"
 
 	page, err := s.store.ListMessagesPage(r.Context(), topicID, store.MessagePageOptions{
-		AfterSeq:  afterSeq,
-		BeforeSeq: beforeSeq,
-		Limit:     limit,
-		ExcludeDM: compact,
+		AfterSeq:      afterSeq,
+		BeforeSeq:     beforeSeq,
+		Limit:         limit,
+		ExcludeDM:     compact,
+		RawToolEvents: !compact,
 	})
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
@@ -91,7 +124,7 @@ func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
 		oldestSeq = msgs[0].Seq
 	}
 	resp := map[string]any{
-		"messages":          msgs,
+		"messages":          wrapMessagesForHTTP(msgs),
 		"activeAgents":      s.engine.ActiveAgents(topicID),
 		"activeAgentStates": s.engine.ActiveAgentStates(topicID),
 		"queue":             queueSnap,
