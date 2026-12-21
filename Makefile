@@ -1,4 +1,4 @@
-.PHONY: test test-web test-windows-compile test-windows build build-web install run dev desktop-macos install-desktop-macos desktop-windows desktop-linux release-local deploy-relay health-check health-hotspots health-ratchet health-report bench bench-compare bench-runtime
+.PHONY: test test-web test-windows-compile test-windows build build-web install run dev desktop-macos install-desktop-macos desktop-windows desktop-linux release-local deploy-relay health-check health-hotspots health-ratchet health-report bench bench-compare bench-runtime bench-web bench-web-compare
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 APP_VERSION ?= $(shell echo "$(VERSION)" | grep -Eo '^[vV]?[0-9]+\.[0-9]+\.[0-9]+' | sed 's/^[vV]//' | grep . || echo 2.0.0)
@@ -217,3 +217,14 @@ bench-compare:
 # Usage: make bench-runtime [FLAGS="--inspect-live"]
 bench-runtime:
 	node scripts/bench/runtime_profile.mjs $(FLAGS)
+
+# Run real-browser frontend feel & rendering benchmarks (boot, heavy switch, scroll, 4-way stream, idle) via Chrome CDP.
+# Usage: make bench-web [DIST=web/dist] [SAVE=web-before.json]
+bench-web:
+	node scripts/bench/web_perf.mjs $(if $(DIST),--dist "$(DIST)") $(if $(SAVE),--save "$(SAVE)") $(FLAGS)
+
+# Compare two saved frontend benchmark JSON snapshots.
+# Usage: make bench-web-compare BEFORE=web-before.json AFTER=web-after.json
+bench-web-compare:
+	@test -n "$(BEFORE)" && test -n "$(AFTER)" || (echo "usage: make bench-web-compare BEFORE=web-before.json AFTER=web-after.json" >&2; exit 1)
+	node scripts/bench/web_perf.mjs --compare "$(BEFORE)" "$(AFTER)"
