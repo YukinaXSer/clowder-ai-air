@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -183,5 +184,82 @@ func TestDiscoverDirectGitHubFallbackSingleAndCollection(t *testing.T) {
 	}
 	if resp.Plugins[1].ID != "singlecli" || !resp.Plugins[1].Installed || resp.Plugins[1].InstalledVersion != "0.1.0" {
 		t.Fatalf("unexpected second plugin: %+v", resp.Plugins[1])
+	}
+}
+
+func TestDiscoverStaleWhileRevalidateAndPreserveDiskCacheOnReload(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := hits.Add(1)
+		if n >= 2 {
+			time.Sleep(120 * time.Millisecond)
+		}
+		ver := "1.0.0"
+		if n >= 2 {
+			ver = "2.0.0"
+		}
+		doc := discoverCatalogDoc{
+			Version:   1,
+			Topic:     DiscoverTopic,
+			Generated: time.Now().UTC().Format(time.RFC3339),
+			Plugins: []DiscoveredPlugin{{
+				ID:      "swr-demo",
+				Name:    "SWR Demo",
+				Version: ver,
+				Repo:    "alice/swr-demo",
+			}},
+		}
+		_ = json.NewEncoder(w).Encode(doc)
+	}))
+	defer srv.Close()
+
+	origURLs := discoverCatalogURLs
+	discoverCatalogURLs = []string{srv.URL}
+	t.Cleanup(func() { discoverCatalogURLs = origURLs })
+	t.Setenv("CLOWDER_PLUGIN_CATALOG", "")
+
+	pluginsDir := t.TempDir()
+	mgr := NewManager(pluginsDir, nil)
+	mgr.SetBundledDirs()
+	mgr.Reload()
+
+	// Initial fetch populates disk cache.
+	r1 := mgr.Discover(context.Background(), DiscoverOptions{Refresh: true})
+	if len(r1.Plugins) != 1 || r1.Plugins[0].Version != "1.0.0" {
+		t.Fatalf("unexpected initial discover: %+v", r1)
+	}
+
+	// Reload without changing discovery sources must preserve discover-cache.json on disk.
+	mgr.Reload()
+	if _, err := os.Stat(mgr.discoverCachePath()); err != nil {
+		t.Fatalf("expected discover-cache.json preserved across Reload, got: %v", err)
+	}
+
+	// Simulate expired cache (>10m) on a fresh Manager (e.g., after server restart).
+	oldTime := time.Now().Add(-30 * time.Minute)
+	if err := os.Chtimes(mgr.discoverCachePath(), oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+	mgr2 := NewManager(pluginsDir, nil)
+	mgr2.SetBundledDirs()
+	mgr2.Reload()
+
+	start := time.Now()
+	staleResp := mgr2.Discover(context.Background(), DiscoverOptions{})
+	elapsed := time.Since(start)
+	if !staleResp.Stale || len(staleResp.Plugins) != 1 || staleResp.Plugins[0].Version != "1.0.0" {
+		t.Fatalf("expected immediate stale cache v1.0.0, got %+v", staleResp)
+	}
+	if elapsed > 80*time.Millisecond {
+		t.Fatalf("expected stale cache returned immediately without waiting for upstream (120ms), took %v", elapsed)
+	}
+
+	// Concurrent/follow-up refresh coalesces and returns v2.0.0 once background fetch completes.
+	freshResp := mgr2.Discover(context.Background(), DiscoverOptions{Refresh: true})
+	if freshResp.Stale || len(freshResp.Plugins) != 1 || freshResp.Plugins[0].Version != "2.0.0" {
+		t.Fatalf("expected refreshed v2.0.0 after SWR, got %+v", freshResp)
+	}
+	if got := hits.Load(); got != 2 {
+		t.Fatalf("expected singleflight to coalesce refreshes to exactly 2 upstream hits total, got %d", got)
 	}
 }

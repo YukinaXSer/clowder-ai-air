@@ -115,6 +115,9 @@ function applyUpdateResults(
   return next;
 }
 
+// Keep last discovered catalog across modal reopenings so Discover opens instantaneously.
+let cachedDiscoverResponse: PluginDiscoverResponse | null = null;
+
 function usePluginCatalogLoaders(
   view: "installed" | "discover",
   applyPlugins: (list: PluginInfo[], revision?: number) => void,
@@ -123,10 +126,11 @@ function usePluginCatalogLoaders(
   const { L } = useI18n();
   const [pluginsDir, setPluginsDir] = useState("");
   const [loading, setLoading] = useState(true);
-  const [discoverData, setDiscoverData] = useState<PluginDiscoverResponse | null>(null);
+  const [discoverData, setDiscoverData] = useState<PluginDiscoverResponse | null>(() => cachedDiscoverResponse);
   const [discoverLoading, setDiscoverLoading] = useState(false);
   const listSeqRef = useRef(0);
   const discoverSeqRef = useRef(0);
+  const prefetchedRef = useRef(false);
 
   const loadList = useCallback(async () => {
     const seq = ++listSeqRef.current;
@@ -146,19 +150,34 @@ function usePluginCatalogLoaders(
   }, [L, applyPlugins, onNotice]);
 
   const loadDiscover = useCallback(
-    async (opts?: { refresh?: boolean; direct?: boolean }) => {
+    async (opts?: { refresh?: boolean; direct?: boolean; silent?: boolean }) => {
       const seq = ++discoverSeqRef.current;
-      setDiscoverLoading(true);
+      const silent = Boolean(opts?.silent);
+      if (!silent) setDiscoverLoading(true);
       try {
-        const res = await api.discoverPlugins(opts);
+        const res = await api.discoverPlugins({ refresh: opts?.refresh, direct: opts?.direct });
         if (seq !== discoverSeqRef.current) return;
+        cachedDiscoverResponse = res;
         setDiscoverData(res);
+        // Stale-while-revalidate: server returned expired cache immediately while refreshing in background.
+        if (res.stale && !res.error && !opts?.refresh && !opts?.direct) {
+          void api
+            .discoverPlugins({ refresh: true })
+            .then((fresh) => {
+              if (seq !== discoverSeqRef.current) return;
+              cachedDiscoverResponse = fresh;
+              setDiscoverData(fresh);
+            })
+            .catch(() => {
+              // Keep displaying cached data quietly if background refresh fails.
+            });
+        }
       } catch (e) {
-        if (seq === discoverSeqRef.current) {
+        if (seq === discoverSeqRef.current && !silent) {
           onNotice({ kind: "err", text: e instanceof Error ? e.message : L("扫描插件源失败", "Failed to scan plugin sources") });
         }
       } finally {
-        if (seq === discoverSeqRef.current) setDiscoverLoading(false);
+        if (seq === discoverSeqRef.current && !silent) setDiscoverLoading(false);
       }
     },
     [L, onNotice],
@@ -167,6 +186,13 @@ function usePluginCatalogLoaders(
   useEffect(() => {
     void loadList();
   }, [loadList]);
+
+  // Quietly warm the Discover list as soon as the Plugins settings tab opens.
+  useEffect(() => {
+    if (prefetchedRef.current) return;
+    prefetchedRef.current = true;
+    void loadDiscover({ silent: Boolean(cachedDiscoverResponse) });
+  }, [loadDiscover]);
 
   useEffect(() => {
     if (view === "discover" && !discoverData && !discoverLoading) void loadDiscover();

@@ -187,7 +187,7 @@ func (m *Manager) Reload() []PluginInfo {
 	callbacks := append([]func(){}, m.onReload...)
 	m.mu.Unlock()
 
-	m.invalidateDiscoverCache()
+	m.invalidateDiscoverCacheIfSourcesChanged()
 	m.syncPluginRegistries(bundle, syncer, librarySyncer)
 	for _, cb := range callbacks {
 		cb()

@@ -108,10 +108,11 @@ type discoverCatalogDoc struct {
 }
 
 type discoverDiskCache struct {
-	Source    string                 `json:"source"`
-	UpdatedAt string                 `json:"updatedAt"`
-	Sources   []DiscoverSourceStatus `json:"sources,omitempty"`
-	Plugins   []DiscoveredPlugin     `json:"plugins"`
+	Source             string                 `json:"source"`
+	UpdatedAt          string                 `json:"updatedAt"`
+	SourcesFingerprint string                 `json:"sourcesFingerprint,omitempty"`
+	Sources            []DiscoverSourceStatus `json:"sources,omitempty"`
+	Plugins            []DiscoveredPlugin     `json:"plugins"`
 }
 
 type discoverRepoMemo struct {
@@ -120,42 +121,132 @@ type discoverRepoMemo struct {
 }
 
 type discoverState struct {
-	mu       sync.Mutex
-	cached   *discoverDiskCache
-	cachedAt time.Time
-	repoMemo map[string]discoverRepoMemo
+	mu          sync.Mutex
+	cached      *discoverDiskCache
+	cachedAt    time.Time
+	refreshDone chan struct{}
+	repoMemo    map[string]discoverRepoMemo
 }
 
 // Discover returns plugins from all active discovery sources (plugin-contributed sources + GitHub).
 // Strategy:
 //  1. Return fresh (<10m) in-memory or disk cache immediately unless Refresh/Direct is set.
-//  2. Query GitHub (pre-aggregated discover.json with jsDelivr fallback, then live GitHub Search API)
+//  2. If an expired cache matching current discovery sources exists, return it immediately
+//     with Stale=true and trigger a single-flight background refresh (stale-while-revalidate).
+//  3. Query GitHub (pre-aggregated discover.json with jsDelivr fallback, then live GitHub Search API)
 //     concurrently with any active host-extension plugin sources.
-//  3. Merge results by source priority (higher priority wins on duplicate plugin ID).
-//  4. If all sources fail, honestly return stale disk cache alongside the error.
+//  4. Merge results by source priority (higher priority wins on duplicate plugin ID).
+//  5. If all sources fail, honestly return stale disk cache alongside the error.
 func (m *Manager) Discover(ctx context.Context, opts DiscoverOptions) DiscoverResponse {
 	st := m.ensureDiscoverState()
 	now := time.Now().UTC()
+	customSources := m.ActivePluginSources()
+	fp := pluginSourcesFingerprint(customSources)
 
-	// 1. Fast path: fresh cache.
+	// 1. Fast path: fresh cache, or stale-while-revalidate on expired cache.
 	if !opts.Refresh && !opts.Direct {
-		if resp, ok := m.tryFreshDiscoverCache(st, now); ok {
+		if resp, ok := m.tryCachedDiscover(st, now, fp); ok {
+			if resp.Stale {
+				m.triggerBackgroundDiscoverRefresh(st)
+			}
 			return resp
 		}
 	}
 
-	customSources := m.ActivePluginSources()
-	if len(customSources) == 0 {
-		return m.discoverGitHubOnly(ctx, st, now, opts)
+	// Coalesce concurrent refreshes onto a single in-flight fetch (singleflight).
+	if !opts.Direct {
+		st.mu.Lock()
+		inFlight := st.refreshDone
+		if inFlight == nil {
+			inFlight = make(chan struct{})
+			st.refreshDone = inFlight
+			st.mu.Unlock()
+			defer func() {
+				st.mu.Lock()
+				if st.refreshDone == inFlight {
+					st.refreshDone = nil
+				}
+				close(inFlight)
+				st.mu.Unlock()
+			}()
+		} else {
+			st.mu.Unlock()
+			select {
+			case <-inFlight:
+				if resp, ok := m.tryCachedDiscover(st, time.Now().UTC(), fp); ok && !resp.Stale {
+					return resp
+				}
+			case <-ctx.Done():
+				if resp, ok := m.tryCachedDiscover(st, time.Now().UTC(), fp); ok {
+					return resp
+				}
+			}
+		}
 	}
-	return m.discoverMerged(ctx, st, now, opts, customSources)
+
+	if len(customSources) == 0 {
+		return m.discoverGitHubOnly(ctx, st, now, opts, fp)
+	}
+	return m.discoverMerged(ctx, st, now, opts, customSources, fp)
 }
 
-func (m *Manager) discoverGitHubOnly(ctx context.Context, st *discoverState, now time.Time, opts DiscoverOptions) DiscoverResponse {
+// WarmDiscoverCache preloads the plugin discovery cache in the background shortly after startup
+// when no fresh cache is available, so opening the Discover tab feels instant.
+func (m *Manager) WarmDiscoverCache(ctx context.Context) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	go func() {
+		timer := time.NewTimer(1500 * time.Millisecond)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+		}
+		st := m.ensureDiscoverState()
+		fp := pluginSourcesFingerprint(m.ActivePluginSources())
+		if resp, ok := m.tryCachedDiscover(st, time.Now().UTC(), fp); ok && !resp.Stale {
+			return
+		}
+		wctx, cancel := context.WithTimeout(ctx, 35*time.Second)
+		defer cancel()
+		m.Discover(wctx, DiscoverOptions{Refresh: true})
+	}()
+}
+
+func (m *Manager) triggerBackgroundDiscoverRefresh(st *discoverState) {
+	st.mu.Lock()
+	already := st.refreshDone != nil
+	st.mu.Unlock()
+	if already {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+		defer cancel()
+		m.Discover(ctx, DiscoverOptions{Refresh: true})
+	}()
+}
+
+func pluginSourcesFingerprint(sources []ActivePluginSource) string {
+	if len(sources) == 0 {
+		return "github-only"
+	}
+	parts := make([]string, 0, len(sources))
+	for _, s := range sources {
+		parts = append(parts, fmt.Sprintf("%s:%s:%s:%s:%d",
+			s.PluginID, s.Spec.ID, s.Spec.Repo, s.Spec.Source, s.Spec.Priority))
+	}
+	sort.Strings(parts)
+	return strings.Join(parts, "|")
+}
+
+func (m *Manager) discoverGitHubOnly(ctx context.Context, st *discoverState, now time.Time, opts DiscoverOptions, fp string) DiscoverResponse {
 	list, src, upd, errMsg := m.fetchGitHubPlugins(ctx, st, now, opts)
 	if errMsg == "" {
 		statuses := []DiscoverSourceStatus{{ID: "github", Name: "GitHub", Count: len(list)}}
-		return m.storeAndBuildDiscoverResponse(st, now, src, upd, list, statuses, "")
+		return m.storeAndBuildDiscoverResponse(st, now, src, upd, fp, list, statuses, "")
 	}
 	if disk, _, ok := m.readDiscoverCache(); ok && len(disk.Plugins) > 0 {
 		return DiscoverResponse{
@@ -197,7 +288,7 @@ type discoverSourceResult struct {
 	ok       bool
 }
 
-func (m *Manager) discoverMerged(ctx context.Context, st *discoverState, now time.Time, opts DiscoverOptions, customSources []ActivePluginSource) DiscoverResponse {
+func (m *Manager) discoverMerged(ctx context.Context, st *discoverState, now time.Time, opts DiscoverOptions, customSources []ActivePluginSource, fp string) DiscoverResponse {
 	results := make([]discoverSourceResult, len(customSources)+1)
 	var wg sync.WaitGroup
 	for i, cs := range customSources {
@@ -289,46 +380,60 @@ func (m *Manager) discoverMerged(ctx context.Context, st *discoverState, now tim
 	if len(errParts) > 0 {
 		partialErr = "部分插件源暂不可达（其余来源已正常加载）：" + strings.Join(errParts, "；")
 	}
-	return m.storeAndBuildDiscoverResponse(st, now, "merged", now.Format(time.RFC3339), merged, statuses, partialErr)
+	return m.storeAndBuildDiscoverResponse(st, now, "merged", now.Format(time.RFC3339), fp, merged, statuses, partialErr)
 }
 
-func (m *Manager) invalidateDiscoverCache() {
+func (m *Manager) invalidateDiscoverCacheIfSourcesChanged() {
 	m.mu.Lock()
 	st := m.discover
 	m.mu.Unlock()
-	if st != nil {
-		st.mu.Lock()
+	if st == nil {
+		return
+	}
+	fp := pluginSourcesFingerprint(m.ActivePluginSources())
+	st.mu.Lock()
+	if st.cached != nil && st.cached.SourcesFingerprint != "" && st.cached.SourcesFingerprint != fp {
 		st.cached = nil
 		st.cachedAt = time.Time{}
-		st.mu.Unlock()
 	}
-	if m.dir != "" {
-		_ = procutil.Remove(m.discoverCachePath())
-	}
+	st.mu.Unlock()
 }
 
-func (m *Manager) tryFreshDiscoverCache(st *discoverState, now time.Time) (DiscoverResponse, bool) {
+func cacheMatchesFingerprint(cached *discoverDiskCache, fp string) bool {
+	if cached == nil {
+		return false
+	}
+	// Legacy caches written before SourcesFingerprint was added are treated as stale when custom sources exist.
+	if cached.SourcesFingerprint == "" {
+		return fp == "github-only"
+	}
+	return cached.SourcesFingerprint == fp
+}
+
+func (m *Manager) tryCachedDiscover(st *discoverState, now time.Time, fp string) (DiscoverResponse, bool) {
 	st.mu.Lock()
-	if st.cached != nil && now.Sub(st.cachedAt) < discoverTTL {
+	if cacheMatchesFingerprint(st.cached, fp) && len(st.cached.Plugins) > 0 {
 		cp := cloneDiscoverSlice(st.cached.Plugins)
 		src, upd, sources := st.cached.Source, st.cached.UpdatedAt, append([]DiscoverSourceStatus(nil), st.cached.Sources...)
+		stale := now.Sub(st.cachedAt) >= discoverTTL
 		st.mu.Unlock()
-		return DiscoverResponse{Topic: DiscoverTopic, Source: src, UpdatedAt: upd, Sources: sources, Plugins: m.annotateInstalled(cp)}, true
+		return DiscoverResponse{Topic: DiscoverTopic, Source: src, UpdatedAt: upd, Stale: stale, Sources: sources, Plugins: m.annotateInstalled(cp)}, true
 	}
 	st.mu.Unlock()
 
-	if disk, modTime, ok := m.readDiscoverCache(); ok && now.Sub(modTime) < discoverTTL {
+	if disk, modTime, ok := m.readDiscoverCache(); ok && cacheMatchesFingerprint(&disk, fp) && len(disk.Plugins) > 0 {
 		st.mu.Lock()
 		st.cached = &disk
 		st.cachedAt = modTime
 		st.mu.Unlock()
-		return DiscoverResponse{Topic: DiscoverTopic, Source: "cache", UpdatedAt: disk.UpdatedAt, Sources: disk.Sources, Plugins: m.annotateInstalled(disk.Plugins)}, true
+		stale := now.Sub(modTime) >= discoverTTL
+		return DiscoverResponse{Topic: DiscoverTopic, Source: "cache", UpdatedAt: disk.UpdatedAt, Stale: stale, Sources: disk.Sources, Plugins: m.annotateInstalled(disk.Plugins)}, true
 	}
 	return DiscoverResponse{}, false
 }
 
-func (m *Manager) storeAndBuildDiscoverResponse(st *discoverState, now time.Time, source, upd string, list []DiscoveredPlugin, statuses []DiscoverSourceStatus, errMsg string) DiscoverResponse {
-	cacheDoc := discoverDiskCache{Source: source, UpdatedAt: upd, Sources: statuses, Plugins: list}
+func (m *Manager) storeAndBuildDiscoverResponse(st *discoverState, now time.Time, source, upd, fp string, list []DiscoveredPlugin, statuses []DiscoverSourceStatus, errMsg string) DiscoverResponse {
+	cacheDoc := discoverDiskCache{Source: source, UpdatedAt: upd, SourcesFingerprint: fp, Sources: statuses, Plugins: list}
 	st.mu.Lock()
 	st.cached = &cacheDoc
 	st.cachedAt = now

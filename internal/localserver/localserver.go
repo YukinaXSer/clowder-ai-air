@@ -514,6 +514,7 @@ func wireStartServer(
 	srv.SetBrowserEnv(baseURL, cliBin)
 	srv.SetVersion(ver)
 	srv.WarmHarnesses(ctx)
+	pluginMgr.WarmDiscoverCache(ctx)
 	return srv, startedAt
 }
 
