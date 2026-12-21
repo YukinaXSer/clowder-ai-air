@@ -7,6 +7,7 @@ import { RefreshSpinner } from "./WorkingIndicator";
 import { DiscoverPluginsView } from "./plugins/DiscoverPluginsView";
 import { InstalledPluginsView } from "./plugins/InstalledPluginsView";
 import { PluginAddPopover, type PluginAddPrefill } from "./plugins/PluginAddPopover";
+import { PluginSettingsSubpage } from "./plugins/PluginSettingsSubpage";
 import { usePluginsActions, type PluginNotice } from "./plugins/usePluginsActions";
 import "./PluginsSettingsTab.css";
 
@@ -193,6 +194,7 @@ function PluginsSettingsBody({
   installedByID,
   installedIDSet,
   setExpandedId,
+  onOpenSettings,
   setView,
   setNotice,
   setDiscoverQuery,
@@ -210,6 +212,7 @@ function PluginsSettingsBody({
   installedByID: Map<string, PluginInfo>;
   installedIDSet: Set<string>;
   setExpandedId: (id: string | null) => void;
+  onOpenSettings: (id: string) => void;
   setView: (v: PluginsSubView) => void;
   setNotice: (n: PluginNotice | null) => void;
   setDiscoverQuery: (q: string) => void;
@@ -229,6 +232,7 @@ function PluginsSettingsBody({
           updates={actions.updates} updateBusy={actions.updateBusy} checking={actions.checking}
           updatingId={actions.updatingId} togglingId={actions.togglingId} removingId={actions.removingId}
           resetFilterTick={resetFilterTick} onToggleExpand={setExpandedId}
+          onOpenSettings={onOpenSettings}
           onGoDiscover={() => setView("discover")} onUpdate={(id) => void actions.handleUpdate(id)}
           onToggle={(p) => void actions.handleToggle(p)} onRefreshOne={(id) => void actions.handleRefreshInstalled(id)}
           onReinstall={handleReinstall} onRemove={(p) => void actions.handleRemove(p)}
@@ -249,6 +253,7 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
   const { L } = useI18n();
   const [view, setView] = useState<PluginsSubView>("installed");
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [configPluginId, setConfigPluginId] = useState<string | null>(null);
   const [addOpen, setAddOpen] = useState(false);
   const [addPrefill, setAddPrefill] = useState<PluginAddPrefill | null>(null);
   const [discoverQuery, setDiscoverQuery] = useState("");
@@ -267,6 +272,7 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
 
   const handleAfterRemove = useCallback((removedId: string) => {
     setExpandedId((prev) => (prev === removedId ? null : prev));
+    setConfigPluginId((prev) => (prev === removedId ? null : prev));
   }, []);
 
   const actions = usePluginsActions({
@@ -285,6 +291,7 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
   const installedIDSet = useMemo(() => new Set(installedByID.keys()), [installedByID]);
 
   const handleReinstall = useCallback((p: PluginInfo) => {
+    setConfigPluginId(null);
     setAddPrefill({
       key: ++prefillSeq.current,
       source: p.source ?? "",
@@ -296,8 +303,9 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
   }, []);
 
   const handleCloseAddPopover = useCallback(() => setAddOpen(false), []);
-  const handleSelectView = (next: PluginsSubView) => { setView(next); setAddOpen(false); };
+  const handleSelectView = (next: PluginsSubView) => { setView(next); setAddOpen(false); setConfigPluginId(null); };
   const handleViewNoticeTarget = (targetId: string) => {
+    setConfigPluginId(null);
     setView("installed");
     setResetFilterTick((t) => t + 1);
     setExpandedId(targetId);
@@ -305,6 +313,29 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
       document.getElementById(`plugin-row-${targetId}`)?.scrollIntoView({ block: "center" }),
     );
   };
+
+  const configPlugin = configPluginId ? installedByID.get(configPluginId) : undefined;
+  if (configPlugin && (configPlugin.settings?.length ?? 0) > 0) {
+    return (
+      <PluginSettingsSubpage
+        plugin={configPlugin}
+        upd={actions.updates[configPlugin.id]}
+        isBusy={actions.updateBusy || actions.togglingId === configPlugin.id || actions.removingId === configPlugin.id}
+        checking={actions.checking}
+        removing={actions.removingId === configPlugin.id}
+        onBack={() => setConfigPluginId(null)}
+        onClose={onClose}
+        onToggle={(p) => void actions.handleToggle(p)}
+        onRefreshOne={(id) => void actions.handleRefreshInstalled(id)}
+        onReinstall={handleReinstall}
+        onRemove={(p) => void actions.handleRemove(p)}
+        onSaved={(list, rev) => {
+          actions.applyPlugins(list, rev);
+          onChanged?.();
+        }}
+      />
+    );
+  }
 
   return (
     <div className="plg-tab-wrap">
@@ -335,7 +366,8 @@ export function PluginsSettingsTab({ initialPluginId, onClose, onChanged }: Plug
         initialPluginId={initialPluginId} targetSwitch={targetSwitch}
         resetFilterTick={resetFilterTick} discoverQuery={discoverQuery}
         installedByID={installedByID} installedIDSet={installedIDSet}
-        setExpandedId={setExpandedId} setView={setView} setNotice={setNotice}
+        setExpandedId={setExpandedId} onOpenSettings={setConfigPluginId}
+        setView={setView} setNotice={setNotice}
         setDiscoverQuery={setDiscoverQuery} handleReinstall={handleReinstall}
         handleViewNoticeTarget={handleViewNoticeTarget}
       />

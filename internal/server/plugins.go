@@ -265,7 +265,7 @@ func (s *Server) handleTogglePlugin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	info, err := pm.SetEnabled(id, body.Enabled)
+	info, err := pm.SetEnabledContext(r.Context(), id, body.Enabled)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
@@ -276,6 +276,64 @@ func (s *Server) handleTogglePlugin(w http.ResponseWriter, r *http.Request) {
 		"plugins":  list,
 		"revision": rev,
 	})
+}
+
+func (s *Server) handleGetPluginSettings(w http.ResponseWriter, r *http.Request) {
+	pm := s.requirePlugins(w)
+	if pm == nil {
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	snap, err := pm.GetSettings(id)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, snap)
+}
+
+func (s *Server) handleSavePluginSettings(w http.ResponseWriter, r *http.Request) {
+	pm := s.requirePlugins(w)
+	if pm == nil {
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	var req plugins.SaveSettingsRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	snap, info, err := pm.SaveSettings(r.Context(), id, req)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	list, rev := pm.ListSnapshot()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"settings": snap,
+		"plugin":   info,
+		"plugins":  list,
+		"revision": rev,
+	})
+}
+
+func (s *Server) handleTestPluginSettings(w http.ResponseWriter, r *http.Request) {
+	pm := s.requirePlugins(w)
+	if pm == nil {
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	var req plugins.SaveSettingsRequest
+	if err := decodeJSON(r, &req); err != nil && !errors.Is(err, io.EOF) {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	res, err := pm.TestSettings(r.Context(), id, req)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleRemovePlugin(w http.ResponseWriter, r *http.Request) {

@@ -53,6 +53,7 @@ type Manifest struct {
 	Host             *HostSpec             `json:"host,omitempty"`
 	Skills           []string              `json:"skills,omitempty"`
 	MCPServers       []BundledMCPManifest  `json:"mcpServers,omitempty"`
+	Settings         []SettingFieldSpec    `json:"settings,omitempty"`
 	UiSlots          []UISlotSpec          `json:"uiSlots,omitempty"`
 	ContentProviders []ContentProviderSpec `json:"contentProviders,omitempty"`
 }
@@ -292,6 +293,13 @@ func (m *Manifest) Validate() error {
 		}
 		m.MCPServers = servers
 	}
+	if len(m.Settings) > 0 {
+		settings, err := validateSettingSpecs(m.ID, m.Settings)
+		if err != nil {
+			return err
+		}
+		m.Settings = settings
+	}
 	if m.SchemaVersion == ExtensionSchemaVer {
 		if m.Kind != "extension" {
 			return fmt.Errorf("插件 %q 的 schemaVersion=2 仅支持 kind extension", m.ID)
@@ -300,7 +308,7 @@ func (m *Manifest) Validate() error {
 		m.CatCafe, m.Binary, m.Runtime = nil, BinarySpec{}, RuntimeSpec{}
 		m.Auth, m.Library, m.Accounts, m.Usage, m.CLIUpdate = nil, nil, nil, nil, nil
 		if m.Host == nil {
-			if !hasLifecycleHook(m.Hook) {
+			if !hasLifecycleHook(m.Hook) && !hasSettingsOrToggleHook(m.Hook) {
 				m.Hook = nil
 			}
 		} else if err := validateHostSpec(m.ID, m.Host); err != nil {

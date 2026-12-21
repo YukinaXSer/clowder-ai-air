@@ -26,6 +26,9 @@ import type {
   PluginInfo,
   PluginInstallRequest,
   PluginInstallResult,
+  PluginSettingsSaveRequest,
+  PluginSettingsSnapshot,
+  PluginSettingsTestResult,
   PluginUpdateCheckItem,
   PluginUpdateResult,
   Schedule,
@@ -224,6 +227,18 @@ export const systemApi = {
     req<{ plugin: PluginInfo; plugins: PluginInfo[]; revision?: number }>(
       `/api/v1/plugins/${encodeURIComponent(id)}`,
       { method: "PATCH", body: JSON.stringify({ enabled }) },
+    ),
+  getPluginSettings: (id: string) =>
+    req<PluginSettingsSnapshot>(`/api/v1/plugins/${encodeURIComponent(id)}/settings`),
+  savePluginSettings: (id: string, body: PluginSettingsSaveRequest) =>
+    req<{ settings: PluginSettingsSnapshot; plugin: PluginInfo; plugins: PluginInfo[]; revision?: number }>(
+      `/api/v1/plugins/${encodeURIComponent(id)}/settings`,
+      { method: "PUT", body: JSON.stringify(body) },
+    ),
+  testPluginSettings: (id: string, body: PluginSettingsSaveRequest) =>
+    req<PluginSettingsTestResult>(
+      `/api/v1/plugins/${encodeURIComponent(id)}/settings/test`,
+      { method: "POST", body: JSON.stringify(body) },
     ),
   removePlugin: (id: string) =>
     req<{ removed: string; plugins: PluginInfo[]; revision?: number }>(`/api/v1/plugins/${encodeURIComponent(id)}`, {

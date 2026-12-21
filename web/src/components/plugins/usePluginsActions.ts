@@ -435,6 +435,7 @@ export function usePluginsActions({
     discoverLoading: catalog.discoverLoading,
     installingDiscover,
     loadDiscover: catalog.loadDiscover,
+    applyPlugins,
     handleInstall: lifecycle.handleInstall,
     handleInstallDiscovered,
     handleRefreshInstalled: upd.handleRefreshInstalled,

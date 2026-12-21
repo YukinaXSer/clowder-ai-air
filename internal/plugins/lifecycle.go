@@ -79,6 +79,7 @@ func lifecycleCapabilities(mf Manifest) []string {
 	if hasLifecycleHook(mf.Hook) {
 		caps = append(caps, "工具生命周期")
 	}
+	caps = append(caps, settingsCapabilities(mf)...)
 	return caps
 }
 
@@ -370,6 +371,9 @@ func (m *Manager) runInstallLifecycleHooks(ctx context.Context, commits []instal
 			"previousVersion": item.PrevVersion,
 			"reinstall":       item.Existed,
 		}
+		if s := m.settingsPayloadForHook(item.ID, item.Manifest.Settings); s != nil {
+			payload["settings"] = s
+		}
 		if err := invokeLifecycleHook(ctx, pluginDir, item.ID, item.Manifest.Hook, action, payload); err != nil {
 			if !item.Existed {
 				m.rollbackFailedInstall(item.ID)
@@ -398,11 +402,15 @@ func (m *Manager) runUpdateLifecycleHook(ctx context.Context, id string, mf Mani
 		return nil
 	}
 	pluginDir := filepath.Join(m.dir, id)
-	return invokeLifecycleHook(ctx, pluginDir, id, mf.Hook, action, map[string]any{
+	payload := map[string]any{
 		"version":         mf.Version,
 		"previousVersion": prevVersion,
 		"reinstall":       true,
-	})
+	}
+	if s := m.settingsPayloadForHook(id, mf.Settings); s != nil {
+		payload["settings"] = s
+	}
+	return invokeLifecycleHook(ctx, pluginDir, id, mf.Hook, action, payload)
 }
 
 // RemoveContext uninstalls a plugin directory and registry entry (running its optional
@@ -427,13 +435,16 @@ func (m *Manager) RemoveContext(ctx context.Context, id string) error {
 
 	var hookSpec *HookSpec
 	var version string
+	var settingFields []SettingFieldSpec
 	if loaded && lp != nil && lp.Err == "" {
 		hookSpec = lp.Manifest.Hook
 		version = lp.Manifest.Version
+		settingFields = lp.Manifest.Settings
 	} else if statErr == nil {
 		if mf, err := ParseManifest(dirPath); err == nil {
 			hookSpec = mf.Hook
 			version = mf.Version
+			settingFields = mf.Settings
 		}
 	}
 	if hookSpec.SupportsAction(lifecycleActionUninstall) {
@@ -443,9 +454,13 @@ func (m *Manager) RemoveContext(ctx context.Context, id string) error {
 			uctx, cancel = context.WithTimeout(context.Background(), 60*time.Second)
 			defer cancel()
 		}
-		if err := invokeLifecycleHook(uctx, dirPath, id, hookSpec, lifecycleActionUninstall, map[string]any{
+		payload := map[string]any{
 			"version": version,
-		}); err != nil {
+		}
+		if s := m.settingsPayloadForHook(id, settingFields); s != nil {
+			payload["settings"] = s
+		}
+		if err := invokeLifecycleHook(uctx, dirPath, id, hookSpec, lifecycleActionUninstall, payload); err != nil {
 			log.Printf("warn: plugin %q uninstall hook failed (continuing removal): %v", id, err)
 		}
 	}
@@ -455,6 +470,7 @@ func (m *Manager) RemoveContext(ctx context.Context, id string) error {
 		m.mu.Unlock()
 		return err
 	}
+	_ = procutil.Remove(m.settingsFilePath(id))
 	reg := m.readRegistryLocked()
 	delete(reg.Plugins, id)
 	if err := m.writeRegistryLocked(reg); err != nil {

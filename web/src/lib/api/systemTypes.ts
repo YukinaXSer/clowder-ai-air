@@ -174,6 +174,45 @@ export interface CompanionOrganizeResult {
   error?: string;
 }
 
+export interface PluginSettingOption {
+  value: string;
+  label?: string;
+}
+
+export interface PluginSettingField {
+  key: string;
+  label: string;
+  type: "text" | "secret" | "boolean" | "select";
+  required?: boolean;
+  description?: string;
+  placeholder?: string;
+  default?: string | boolean;
+  options?: PluginSettingOption[];
+  monospace?: boolean;
+}
+
+export interface PluginSettingsSnapshot {
+  pluginId: string;
+  fields: PluginSettingField[];
+  values: Record<string, string | boolean>;
+  secrets?: Record<string, string>;
+  missing?: string[];
+  configured: boolean;
+  canTest: boolean;
+  updatedAt?: string;
+}
+
+export interface PluginSettingsSaveRequest {
+  values: Record<string, string | boolean>;
+  clearSecrets?: string[];
+}
+
+export interface PluginSettingsTestResult {
+  ok: boolean;
+  message?: string;
+  latencyMs: number;
+}
+
 export interface PluginInfo {
   id: string;
   name: string;
@@ -200,6 +239,10 @@ export interface PluginInfo {
   hasHook: boolean;
   hookActions?: string[];
   capabilities?: string[];
+  settings?: PluginSettingField[];
+  settingsConfigured?: boolean;
+  settingsMissing?: string[];
+  canTestSettings?: boolean;
   uiSlots?: { slot: string; entry: string; title?: string }[]; contentProviders?: { extensions: string[]; entry: string; title?: string }[];
 }
 

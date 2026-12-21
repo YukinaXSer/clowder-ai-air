@@ -1,4 +1,4 @@
-import { AlertTriangle, ArrowUp, ChevronRight, Compass, ExternalLink, Puzzle, Trash2 } from "lucide-react";
+import { AlertTriangle, ArrowUp, ChevronRight, Compass, ExternalLink, Puzzle, SlidersHorizontal, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type { PluginInfo, PluginUpdateCheckItem } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
@@ -28,6 +28,7 @@ export interface InstalledPluginsViewProps {
   removingId: string | null;
   resetFilterTick: number;
   onToggleExpand: (id: string | null) => void;
+  onOpenSettings: (id: string) => void;
   onGoDiscover: () => void;
   onUpdate: (id: string) => void;
   onToggle: (p: PluginInfo) => void;
@@ -42,6 +43,7 @@ interface InstalledPluginDetailProps {
   isBusy: boolean;
   checking: boolean;
   removing: boolean;
+  flat?: boolean;
   onRefreshOne: (id: string) => void;
   onReinstall: (p: PluginInfo) => void;
   onRemove: (p: PluginInfo) => void;
@@ -121,19 +123,20 @@ function InstalledPluginMetaGrid({ plugin: p }: { plugin: PluginInfo }) {
   );
 }
 
-function InstalledPluginDetail({
+export function InstalledPluginDetail({
   plugin: p,
   upd,
   isBusy,
   checking,
   removing,
+  flat,
   onRefreshOne,
   onReinstall,
   onRemove,
 }: InstalledPluginDetailProps) {
   const { L } = useI18n();
   return (
-    <div className="plg-expand">
+    <div className={flat ? "plg-expand is-flat" : "plg-expand"}>
       <InstalledPluginMetaGrid plugin={p} />
 
       {p.error && (
@@ -200,6 +203,7 @@ interface InstalledPluginRowProps {
   removing: boolean;
   switchRef?: RefObject<HTMLButtonElement | null>;
   onToggleExpand: () => void;
+  onOpenSettings: () => void;
   onUpdate: (id: string) => void;
   onToggle: (p: PluginInfo) => void;
   onRefreshOne: (id: string) => void;
@@ -217,6 +221,7 @@ function InstalledPluginRow({
   removing,
   switchRef,
   onToggleExpand,
+  onOpenSettings,
   onUpdate,
   onToggle,
   onRefreshOne,
@@ -224,18 +229,21 @@ function InstalledPluginRow({
   onRemove,
 }: InstalledPluginRowProps) {
   const { L } = useI18n();
+  const hasSettings = (p.settings?.length ?? 0) > 0;
+  const needsConfig = hasSettings && (p.settingsConfigured === false || (p.settingsMissing?.length ?? 0) > 0);
+  const handleRowActivate = hasSettings ? onOpenSettings : onToggleExpand;
   return (
     <div id={`plugin-row-${p.id}`} className="plg-row-wrap">
       <div
-        className={`plg-row${!p.enabled ? " is-disabled" : ""}${isOpen ? " is-open" : ""}`}
+        className={`plg-row${!p.enabled ? " is-disabled" : ""}${!hasSettings && isOpen ? " is-open" : ""}`}
         role="button"
         tabIndex={0}
-        aria-expanded={isOpen}
-        onClick={onToggleExpand}
+        aria-expanded={hasSettings ? undefined : isOpen}
+        onClick={handleRowActivate}
         onKeyDown={(e) => {
           if (e.key === "Enter" || e.key === " ") {
             e.preventDefault();
-            onToggleExpand();
+            handleRowActivate();
           }
         }}
       >
@@ -246,6 +254,7 @@ function InstalledPluginRow({
             <span className="plg-name">{p.name}</span>
             <span className="plg-ver">v{p.version}</span>
             {p.bundled && <span className="plg-tag">{L("预装", "Bundled")}</span>}
+            {needsConfig && <span className="plg-tag is-warn">{L("待配置", "Setup needed")}</span>}
             {upd?.error && <span className="plg-tag is-err">{L("失败", "Failed")}</span>}
             {upd?.checkable === false && <span className="plg-tag">{L("需重装", "Reinstall")}</span>}
             {p.status === "error" && <span className="plg-tag is-err">{L("加载异常", "Load error")}</span>}
@@ -271,6 +280,17 @@ function InstalledPluginRow({
               <span>{updating ? L("更新中…", "Updating…") : L("更新", "Update")}</span>
             </button>
           )}
+          {hasSettings && (
+            <button
+              type="button"
+              className="plg-cfg-icon-btn"
+              title={L("配置", "Configure")}
+              aria-label={L(`配置 ${p.name}`, `Configure ${p.name}`)}
+              onClick={onOpenSettings}
+            >
+              <SlidersHorizontal size={14} />
+            </button>
+          )}
           <button
             type="button"
             className={`plg-switch${p.enabled ? " is-on" : ""}`}
@@ -285,13 +305,13 @@ function InstalledPluginRow({
           >
             <span className="plg-switch-thumb" />
           </button>
-          <span className={`plg-chev${isOpen ? " is-open" : ""}`} aria-hidden="true">
+          <span className={`plg-chev${!hasSettings && isOpen ? " is-open" : ""}`} aria-hidden="true">
             <ChevronRight size={14} />
           </span>
         </div>
       </div>
 
-      {isOpen && (
+      {!hasSettings && isOpen && (
         <InstalledPluginDetail
           plugin={p}
           upd={upd}
@@ -379,7 +399,7 @@ function InstalledEmptyState({ onGoDiscover }: { onGoDiscover: () => void }) {
 export function InstalledPluginsView({
   plugins, pluginsDir, loading, expandedId, initialPluginId, targetSwitchRef,
   updates, updateBusy, checking, updatingId, togglingId, removingId, resetFilterTick,
-  onToggleExpand, onGoDiscover, onUpdate, onToggle, onRefreshOne, onReinstall, onRemove,
+  onToggleExpand, onOpenSettings, onGoDiscover, onUpdate, onToggle, onRefreshOne, onReinstall, onRemove,
 }: InstalledPluginsViewProps) {
   const { L } = useI18n();
   const [installedKind, setInstalledKind] = useState("");
@@ -450,6 +470,7 @@ export function InstalledPluginsView({
                 checking={checking} updating={updatingId === p.id} removing={removingId === p.id}
                 switchRef={p.id === initialPluginId ? targetSwitchRef : undefined}
                 onToggleExpand={() => onToggleExpand(expandedId === p.id ? null : p.id)}
+                onOpenSettings={() => onOpenSettings(p.id)}
                 onUpdate={onUpdate} onToggle={onToggle} onRefreshOne={onRefreshOne}
                 onReinstall={onReinstall} onRemove={onRemove}
               />
