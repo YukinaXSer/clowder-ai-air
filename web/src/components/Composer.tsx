@@ -65,6 +65,7 @@ export {
 };
 
 export interface ComposerHandle {
+  replaceText: (text: string) => void;
   addFiles: (files: File[]) => void;
   insertLocalPaths: (items: readonly (string | LocalPathInsertInput)[]) => void;
   insertInlineTokens: (tokens: readonly string[]) => void;
@@ -588,7 +589,7 @@ function useComposerController(props: ComposerProps) {
   });
 
   return {
-    draft: ed.draft, availAgents, presets, effectiveTopicTitles, loopTitles: topicLinkCtx.loopTitles,
+    draft: ed.draft, draftRef: ed.draftRef, availAgents, presets, effectiveTopicTitles, loopTitles: topicLinkCtx.loopTitles,
     editorRef: ed.editorRef, fileInputRef: ed.fileInputRef, composingRef: ed.composingRef,
     justEndedCompositionRef: ed.justEndedCompositionRef, attachments, completion,
     activeAgentItems, effectiveRoutingPreview, sending: ed.sending, recovery: ed.recovery, sendError: ed.sendError,
@@ -611,9 +612,10 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
         ctrl.attachments.insertLocalPathsAtRange(items),
       insertInlineTokens: (tokens: readonly string[]) =>
         ctrl.attachments.insertInlineTokensAtRange(tokens),
+      replaceText: (text: string) => ctrl.editorRef.current?.insertTextAtSelection(text, { start: 0, end: ctrl.draftRef.current.text.length }),
       focus: () => ctrl.editorRef.current?.focus(),
     }),
-    [ctrl.attachments, ctrl.editorRef],
+    [ctrl.attachments, ctrl.editorRef, ctrl.draftRef],
   );
 
   const restored = ctrl.recovery?.draft;
