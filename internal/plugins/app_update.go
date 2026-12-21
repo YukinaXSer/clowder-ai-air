@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/meow-club/clowder-ai-air/internal/netproxy"
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
@@ -374,6 +375,7 @@ func LoadActiveAppUpdateProvider(dataPath string) (ActiveAppUpdateProvider, bool
 	}
 	pm := NewManager(DefaultPluginsDir(dataPath), nil)
 	pm.SetBundledDirs(DefaultBundledPluginsDirs()...)
+	pm.SetSystemCASyncer(netproxy.InstallSystemCAEnv)
 	pm.Reload()
 	return pm.ActiveAppUpdateProvider()
 }

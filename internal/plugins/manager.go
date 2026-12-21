@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/meow-club/clowder-ai-air/internal/netproxy"
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
 )
@@ -89,6 +90,7 @@ type Manager struct {
 	order          []string
 	registrySyncer func([]ActiveCLIPlugin)
 	librarySyncer  func(BundledLibrary)
+	systemCASyncer func(netproxy.SystemCAMode)
 	onReload       []func()
 	discover       *discoverState
 }
@@ -184,15 +186,49 @@ func (m *Manager) Reload() []PluginInfo {
 	m.rev++
 	syncer := m.registrySyncer
 	librarySyncer := m.librarySyncer
+	systemCASyncer := m.systemCASyncer
 	callbacks := append([]func(){}, m.onReload...)
+	systemCAMode := effectiveSystemCAModeLocked(nextLoaded, order)
 	m.mu.Unlock()
 
 	m.invalidateDiscoverCacheIfSourcesChanged()
 	m.syncPluginRegistries(bundle, syncer, librarySyncer)
+	if systemCASyncer != nil {
+		systemCASyncer(systemCAMode)
+	}
 	for _, cb := range callbacks {
 		cb()
 	}
 	return m.List()
+}
+
+// SetSystemCASyncer registers a host callback invoked on Reload with the
+// effective OS CA propagation mode requested by enabled host extensions.
+func (m *Manager) SetSystemCASyncer(fn func(netproxy.SystemCAMode)) {
+	m.mu.Lock()
+	m.systemCASyncer = fn
+	m.mu.Unlock()
+}
+
+// EffectiveSystemCAMode reports whether any enabled host extension requests
+// full-stack OS CA propagation ("all"), defaulting to safe additive mode.
+func (m *Manager) EffectiveSystemCAMode() netproxy.SystemCAMode {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return effectiveSystemCAModeLocked(m.loaded, m.order)
+}
+
+func effectiveSystemCAModeLocked(loaded map[string]*loadedPlugin, order []string) netproxy.SystemCAMode {
+	for _, id := range order {
+		lp := loaded[id]
+		if lp == nil || !lp.Enabled || lp.Err != "" || lp.Manifest.Host == nil {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(lp.Manifest.Host.SystemCA), string(netproxy.SystemCAModeAll)) {
+			return netproxy.SystemCAModeAll
+		}
+	}
+	return netproxy.SystemCAModeSafe
 }
 
 type scannedPluginDir struct {

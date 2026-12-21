@@ -20,11 +20,14 @@ var installOnce sync.Once
 // resolve system proxies (Windows WinHTTP/IE manual + PAC + Registry, macOS
 // scutil --proxy) whenever standard proxy environment variables are unset,
 // while always bypassing loopback targets (127.0.0.1, localhost, ::1).
+// It also installs safe additive system CA environment defaults (NODE_EXTRA_CA_CERTS
+// and UV_NATIVE_TLS) so spawned child processes trust OS-installed CAs out of the box.
 func InstallDefaultTransport() {
 	installOnce.Do(func() {
 		if tr, ok := http.DefaultTransport.(*http.Transport); ok && tr != nil {
 			tr.Proxy = ProxyFunc
 		}
+		InstallSystemCAEnv(SystemCAModeSafe)
 	})
 }
 

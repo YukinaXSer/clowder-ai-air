@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/meow-club/clowder-ai-air/internal/netproxy"
 )
 
 func TestHostExtensionManifestValidation(t *testing.T) {
@@ -422,5 +424,61 @@ func TestExternalDiscoveredIconSanitizationAndInstalledFallback(t *testing.T) {
 	}
 	if annotated[1].IconURL != pngData {
 		t.Fatalf("expected explicit remote data URL preserved, got %q", annotated[1].IconURL)
+	}
+}
+
+func TestHostExtensionSystemCAModeValidationAndToggle(t *testing.T) {
+	bad := Manifest{
+		SchemaVersion: ExtensionSchemaVer,
+		ID:            "bad-ca",
+		Name:          "Bad CA",
+		Version:       "1.0.0",
+		Kind:          "extension",
+		Host:          &HostSpec{SystemCA: "invalid"},
+	}
+	if err := bad.Validate(); err == nil {
+		t.Fatalf("expected invalid host.systemCA to fail validation")
+	}
+
+	pluginsDir := t.TempDir()
+	pdir := filepath.Join(pluginsDir, "corp-ca")
+	if err := os.MkdirAll(pdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mfBytes, _ := json.Marshal(Manifest{
+		SchemaVersion: ExtensionSchemaVer,
+		ID:            "corp-ca",
+		Name:          "Corp CA",
+		Version:       "1.0.0",
+		Kind:          "extension",
+		Host:          &HostSpec{SystemCA: "all"},
+	})
+	if err := os.WriteFile(filepath.Join(pdir, ManifestFileName), mfBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := NewManager(pluginsDir, nil)
+	mgr.SetBundledDirs()
+	var synced []netproxy.SystemCAMode
+	mgr.SetSystemCASyncer(func(mode netproxy.SystemCAMode) {
+		synced = append(synced, mode)
+	})
+	mgr.Reload()
+	if mgr.EffectiveSystemCAMode() != netproxy.SystemCAModeAll {
+		t.Fatalf("expected effective systemCA mode all, got %q", mgr.EffectiveSystemCAMode())
+	}
+	if len(synced) == 0 || synced[len(synced)-1] != netproxy.SystemCAModeAll {
+		t.Fatalf("expected syncer called with all, got %+v", synced)
+	}
+
+	// Disabling the plugin downgrades back to safe mode.
+	if _, err := mgr.SetEnabled("corp-ca", false); err != nil {
+		t.Fatalf("SetEnabled(false): %v", err)
+	}
+	if mgr.EffectiveSystemCAMode() != netproxy.SystemCAModeSafe {
+		t.Fatalf("expected effective systemCA mode safe after disable, got %q", mgr.EffectiveSystemCAMode())
+	}
+	if synced[len(synced)-1] != netproxy.SystemCAModeSafe {
+		t.Fatalf("expected syncer downgraded to safe, got %+v", synced)
 	}
 }

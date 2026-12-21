@@ -22,6 +22,7 @@ type HostSpec struct {
 	Feedback      *HostFeedbackSpec      `json:"feedback,omitempty"`
 	PluginSources []HostPluginSourceSpec `json:"pluginSources,omitempty"`
 	AppUpdate     *HostAppUpdateSpec     `json:"appUpdate,omitempty"`
+	SystemCA      string                 `json:"systemCA,omitempty"`
 }
 
 // HostAppUpdateSpec declares a custom application release/update source provided by a host extension plugin.
@@ -410,6 +411,10 @@ func validateHostSpec(pluginID string, host *HostSpec) error {
 			au.Auth.StorageKeys = cleanKeys
 		}
 	}
+	host.SystemCA = strings.ToLower(strings.TrimSpace(host.SystemCA))
+	if host.SystemCA != "" && host.SystemCA != "safe" && host.SystemCA != "all" {
+		return fmt.Errorf("插件 %q 的 host.systemCA 无效 %q（仅支持 safe 或 all）", pluginID, host.SystemCA)
+	}
 	return nil
 }
 
@@ -476,6 +481,9 @@ func hostCapabilities(h *HostSpec) []string {
 	}
 	if h.AppUpdate != nil {
 		caps = append(caps, "应用更新源")
+	}
+	if h.SystemCA == "all" {
+		caps = append(caps, "系统证书信任")
 	}
 	return caps
 }

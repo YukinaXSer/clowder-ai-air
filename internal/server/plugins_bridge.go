@@ -13,6 +13,7 @@ import (
 	"github.com/meow-club/clowder-ai-air/internal/accounts"
 	"github.com/meow-club/clowder-ai-air/internal/cliupdate"
 	"github.com/meow-club/clowder-ai-air/internal/library"
+	"github.com/meow-club/clowder-ai-air/internal/netproxy"
 	"github.com/meow-club/clowder-ai-air/internal/plugins"
 	"github.com/meow-club/clowder-ai-air/internal/storage"
 	"github.com/meow-club/clowder-ai-air/internal/store"
@@ -27,6 +28,7 @@ func AttachPluginRegistries(pm *plugins.Manager) {
 		return
 	}
 	pm.SetRegistrySyncer(syncPluginDomainRegistries)
+	pm.SetSystemCASyncer(netproxy.InstallSystemCAEnv)
 }
 
 func syncPluginDomainRegistries(active []plugins.ActiveCLIPlugin) {
