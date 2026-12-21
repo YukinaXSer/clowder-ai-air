@@ -5,13 +5,13 @@ import (
 	"errors"
 	"log"
 	"net/http"
-	"os"
 	"strings"
 	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/accounts"
 	"github.com/meow-club/clowder-ai-air/internal/engine"
 	"github.com/meow-club/clowder-ai-air/internal/i18n"
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 	"github.com/meow-club/clowder-ai-air/internal/usage"
@@ -271,7 +271,7 @@ func (s *Server) handleStartAddAccount(w http.ResponseWriter, r *http.Request) {
 				log.Printf("login cleanup failed, retained %s: %v", dir, err)
 				return
 			}
-			_ = os.RemoveAll(dir)
+			_ = procutil.RemoveAll(dir)
 		},
 	})
 	if err != nil {

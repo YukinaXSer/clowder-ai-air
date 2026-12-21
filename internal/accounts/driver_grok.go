@@ -15,6 +15,8 @@ import (
 	"time"
 
 	clowderruntime "github.com/meow-club/clowder-ai-air/internal/runtime"
+
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
 type grokDriver struct{}
@@ -224,7 +226,7 @@ func refreshGrokAccountAuth(ctx context.Context, m *Manager, acc Account, isActi
 		if err != nil {
 			return clowderruntime.GrokCredential{}, nil, false
 		}
-		defer os.RemoveAll(tmp)
+		defer procutil.RemoveAll(tmp)
 		if err := writeFileAtomic(filepath.Join(tmp, "auth.json"), acc.Auth, 0o600); err != nil {
 			return clowderruntime.GrokCredential{}, nil, false
 		}
@@ -318,7 +320,7 @@ func probeGrokUsageCLI(ctx context.Context, m *Manager, acc Account, isActive bo
 	var env []string
 	if !isActive {
 		if tmp, err := os.MkdirTemp("", "clowder-grok-probe-*"); err == nil {
-			defer os.RemoveAll(tmp)
+			defer procutil.RemoveAll(tmp)
 			_ = writeFileAtomic(filepath.Join(tmp, "auth.json"), acc.Auth, 0o600)
 			env = envWithOverrides(map[string]string{"GROK_HOME": tmp})
 		}

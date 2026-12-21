@@ -268,7 +268,7 @@ func snapshotCommons(ctx context.Context, db *sql.DB, dir, daily string) (string
 		}
 	}
 	if err != nil {
-		os.Remove(name)
+		procutil.Remove(name)
 		return "", fmt.Errorf("snapshot workspace: %w", err)
 	}
 	return name, nil

@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -143,26 +142,8 @@ func copyTreeRawRecursive(root, src, dst string, links *[]backupLinkRecord) erro
 	return nil
 }
 
-// removeAllForce removes a directory tree, clearing read-only bits on Windows if needed
-// (for example, .git/objects/* pack/object files).
 func removeAllForce(path string) error {
-	err := os.RemoveAll(path)
-	if err == nil {
-		return nil
-	}
-	_ = filepath.WalkDir(path, func(p string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return nil
-		}
-		if target, isLink := readDirLink(p); isLink && target != "" {
-			return nil
-		}
-		if fi, statErr := os.Lstat(p); statErr == nil {
-			_ = os.Chmod(p, fi.Mode()|0o200)
-		}
-		return nil
-	})
-	return os.RemoveAll(path)
+	return procutil.RemoveAll(path)
 }
 
 // stageSkillEntry prepares a managed skill link (symlink or Windows NTFS junction)

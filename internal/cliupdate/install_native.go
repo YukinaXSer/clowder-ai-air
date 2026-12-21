@@ -234,7 +234,7 @@ func installClaudeNative(ctx context.Context, client *http.Client, report func(s
 	if err != nil {
 		return fmt.Errorf("创建临时目录失败：%w", err)
 	}
-	defer os.RemoveAll(tmpDir)
+	defer procutil.RemoveAll(tmpDir)
 	tmpBin := filepath.Join(tmpDir, exeName("claude"))
 
 	if err := downloadFileWithSHA256(ctx, client, dlURL, tmpBin, p.Size, strings.ToLower(p.Checksum), func(done, total int64) {
@@ -358,7 +358,7 @@ func installGrokNative(ctx context.Context, client *http.Client, report func(ste
 
 	finalBin := filepath.Join(downloadsDir, "grok-"+platform)
 	tmpBin := fmt.Sprintf("%s.tmp.%d", finalBin, os.Getpid())
-	defer os.Remove(tmpBin)
+	defer procutil.Remove(tmpBin)
 
 	artifact := fmt.Sprintf("%s/grok-%s-%s", base, ver, platform)
 	dlProgress := func(done, total int64) {
@@ -401,7 +401,7 @@ func linkGrokBinaries(grokHome, downloadsDir, binDir, finalBin string) error {
 	}
 	for _, name := range []string{"grok", "agent"} {
 		link := filepath.Join(binDir, name)
-		_ = os.Remove(link)
+		_ = procutil.Remove(link)
 		if err := os.Symlink(target, link); err != nil {
 			if linkErr := procutil.LinkFile(finalBin, link); linkErr != nil {
 				if copyErr := copyExecutableFile(finalBin, link); copyErr != nil {

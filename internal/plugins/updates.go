@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
 type PluginUpdateResult struct {
@@ -170,7 +172,7 @@ func (m *Manager) processSource(ctx context.Context, group []*updateCandidate, a
 		if err != nil {
 			return err
 		}
-		defer os.RemoveAll(tmp)
+		defer procutil.RemoveAll(tmp)
 		root = filepath.Join(tmp, "repo")
 		commit, err = fetchGitSource(ctx, e.Source, ref, root)
 		if err != nil {

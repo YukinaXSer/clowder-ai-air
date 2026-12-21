@@ -461,19 +461,19 @@ func writeToolImageAtomic(destPath string, data []byte) error {
 	tmpPath := tmp.Name()
 	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
+		_ = procutil.Remove(tmpPath)
 		return err
 	}
 	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpPath)
+		_ = procutil.Remove(tmpPath)
 		return err
 	}
 	if err := os.Chmod(tmpPath, 0o600); err != nil {
-		_ = os.Remove(tmpPath)
+		_ = procutil.Remove(tmpPath)
 		return err
 	}
 	if err := procutil.RenameWithRetry(tmpPath, destPath); err != nil {
-		_ = os.Remove(tmpPath)
+		_ = procutil.Remove(tmpPath)
 		return err
 	}
 	return nil

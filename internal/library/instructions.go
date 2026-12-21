@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
 func (m *Manager) setFilePath(id string) string {
@@ -386,14 +388,14 @@ func (m *Manager) writeTargetInstructions(t *Target, body string, previouslyMade
 	// If removing managed block leaves only empty/frontmatter-only file that we created, remove file.
 	if body == "" && strings.TrimSpace(next) == "" && previouslyMade {
 		_ = m.backupFile(t.InstructionsPath)
-		if err := os.Remove(t.InstructionsPath); err != nil && !os.IsNotExist(err) {
+		if err := procutil.Remove(t.InstructionsPath); err != nil && !os.IsNotExist(err) {
 			return false, false, err
 		}
 		return true, false, nil
 	}
 	if body == "" && t.Frontmatter != "" && strings.TrimSpace(next) == strings.TrimSpace(t.Frontmatter) && previouslyMade {
 		_ = m.backupFile(t.InstructionsPath)
-		if err := os.Remove(t.InstructionsPath); err != nil && !os.IsNotExist(err) {
+		if err := procutil.Remove(t.InstructionsPath); err != nil && !os.IsNotExist(err) {
 			return false, false, err
 		}
 		return true, false, nil

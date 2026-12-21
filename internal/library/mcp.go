@@ -10,6 +10,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
 var (
@@ -520,10 +522,10 @@ func acquireMkdirLock(targetPath string, timeout time.Duration) (func(), error) 
 	for {
 		err := os.Mkdir(lockDir, 0o700)
 		if err == nil {
-			return func() { _ = os.Remove(lockDir) }, nil
+			return func() { _ = procutil.Remove(lockDir) }, nil
 		}
 		if fi, statErr := os.Stat(lockDir); statErr == nil && time.Since(fi.ModTime()) > 10*time.Second {
-			_ = os.Remove(lockDir)
+			_ = procutil.Remove(lockDir)
 			continue
 		}
 		if time.Now().After(deadline) {

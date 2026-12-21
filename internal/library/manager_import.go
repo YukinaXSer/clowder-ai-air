@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
 // ============================================================================
@@ -269,7 +271,7 @@ func (m *Manager) importMagpieSkills(
 			continue
 		}
 		dst := m.skillPath(sk.Name)
-		_ = os.RemoveAll(dst)
+		_ = procutil.RemoveAll(dst)
 		if err := copyDirContents(skSrc, dst); err != nil {
 			res.Skipped = append(res.Skipped, fmt.Sprintf("skill:%s (%v)", sk.Name, err))
 			continue

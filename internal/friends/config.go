@@ -292,18 +292,11 @@ func (fs *fileStore) saveLocked() error {
 	if fs.path == "" {
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(fs.path), 0o700); err != nil {
-		return err
-	}
 	raw, err := json.MarshalIndent(fs.state, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmp := fs.path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		return err
-	}
-	return procutil.RenameWithRetry(tmp, fs.path)
+	return procutil.WriteFileAtomic(fs.path, raw, 0o600)
 }
 
 func (fs *fileStore) snapshot() FileState {

@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
 const maxClaudeInlineImageBytes = 4 * 1024 * 1024 // 4 MB raw file cap for base64 image blocks
@@ -193,7 +195,7 @@ func writeClaudeSystemPromptTempFile(prompt string) (string, error) {
 	tmpPath := f.Name()
 	if _, err := f.WriteString(prompt); err != nil {
 		_ = f.Close()
-		_ = os.Remove(tmpPath)
+		_ = procutil.Remove(tmpPath)
 		return "", err
 	}
 	_ = f.Close()
@@ -219,7 +221,7 @@ func (r *ClaudeRunner) Run(ctx context.Context, req RunRequest) (RunHandle, erro
 	}
 	proc, err := startManagedProcess(ctx, bin, args, req.Cwd, env, func() {
 		if tmpPath != "" {
-			_ = os.Remove(tmpPath)
+			_ = procutil.Remove(tmpPath)
 		}
 	})
 	if err != nil {

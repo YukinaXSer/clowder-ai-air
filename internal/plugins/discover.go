@@ -255,11 +255,7 @@ func (m *Manager) writeDiscoverCache(doc discoverDiskCache) {
 		return
 	}
 	b = append(b, '\n')
-	p := m.discoverCachePath()
-	tmp := p + ".tmp"
-	if os.WriteFile(tmp, b, 0o644) == nil {
-		_ = procutil.RenameWithRetry(tmp, p)
-	}
+	_ = procutil.WriteFileAtomic(m.discoverCachePath(), b, 0o644)
 }
 
 func fetchDiscoverCatalog(ctx context.Context, client *http.Client, now time.Time) ([]DiscoveredPlugin, string, error) {

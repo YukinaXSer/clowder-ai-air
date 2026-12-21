@@ -97,7 +97,7 @@ func linkOrCopyIfMissingWithMode(src, dst string, symlinkFn func(oldname, newnam
 					return nil
 				}
 			}
-			_ = os.Remove(dst)
+			_ = procutil.Remove(dst)
 		} else {
 			// Copy-fallback targets (e.g. Windows without Developer Mode): refresh when host changed.
 			if info.IsDir() {
@@ -196,21 +196,21 @@ func copyFileFallback(src, dst string, perm fs.FileMode) error {
 	tmpPath := tmp.Name()
 	if _, err := io.Copy(tmp, in); err != nil {
 		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
+		_ = procutil.Remove(tmpPath)
 		return err
 	}
 	if err := tmp.Chmod(perm); err != nil {
 		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
+		_ = procutil.Remove(tmpPath)
 		return err
 	}
 	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpPath)
+		_ = procutil.Remove(tmpPath)
 		return err
 	}
 	_ = os.Chtimes(tmpPath, srcInfo.ModTime(), srcInfo.ModTime())
 	if err := procutil.RenameWithRetry(tmpPath, dst); err != nil {
-		_ = os.Remove(tmpPath)
+		_ = procutil.Remove(tmpPath)
 		return err
 	}
 	return nil

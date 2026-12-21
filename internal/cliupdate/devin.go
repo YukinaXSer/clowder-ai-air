@@ -100,7 +100,7 @@ func upgradeDevinWindows(ctx context.Context, c *http.Client, root string, m dev
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(stage)
+	defer procutil.RemoveAll(stage)
 	file := filepath.Join(stage, "bundle.zip")
 	if err = downloadFileWithSHA256(ctx, c, asset.URL, file, 0, asset.SHA256, func(n, total int64) {
 		pct := 0
@@ -164,7 +164,7 @@ func replaceDevinFiles(root, unpack string, names []string) (err error) {
 		stale, _ := os.ReadDir(dir)
 		for _, entry := range stale {
 			if entry.Type().IsRegular() && (entry.Name() == base+".old" || strings.HasPrefix(entry.Name(), base+".old.")) {
-				_ = os.Remove(filepath.Join(dir, entry.Name()))
+				_ = procutil.Remove(filepath.Join(dir, entry.Name()))
 			}
 		}
 		backup := dst + ".old." + rand.Text()
@@ -175,10 +175,10 @@ func replaceDevinFiles(root, unpack string, names []string) (err error) {
 		hadOld := e == nil
 		defer func() {
 			if err == nil {
-				_ = os.Remove(backup)
+				_ = procutil.Remove(backup)
 				return
 			}
-			if removeErr := os.Remove(dst); removeErr != nil && !os.IsNotExist(removeErr) {
+			if removeErr := procutil.Remove(dst); removeErr != nil && !os.IsNotExist(removeErr) {
 				err = errors.Join(err, removeErr)
 			}
 			if hadOld {

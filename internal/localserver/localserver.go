@@ -209,7 +209,7 @@ func WriteState(dataPath string, st State) error {
 		return err
 	}
 	if err := procutil.RenameWithRetry(tmp, p); err != nil {
-		_ = os.Remove(tmp)
+		_ = procutil.Remove(tmp)
 		return err
 	}
 	return nil
@@ -222,7 +222,7 @@ func RemoveStateIfOwner(dataPath string, pid int) {
 		return
 	}
 	if st.PID == pid {
-		_ = os.Remove(StatePath(dataPath))
+		_ = procutil.Remove(StatePath(dataPath))
 	}
 }
 

@@ -94,7 +94,7 @@ func prepareCodexProfileDirWithSymlink(
 			}
 		}
 	} else {
-		_ = os.Remove(authPath)
+		_ = procutil.Remove(authPath)
 	}
 	return authPath, nil
 }
@@ -111,7 +111,7 @@ func syncCodexHostSharedItems(hostHome, profileDir string, symlinkFn func(oldnam
 			// Clean up stale copied/hardlinked file or dangling symlink/junction when the host removed
 			// the item (keeps copy-fallback parity with live symlinks, e.g. deleting hooks.json).
 			if linfo, lerr := os.Lstat(dst); lerr == nil && (!linfo.IsDir() || procutil.IsLink(dst)) {
-				_ = os.Remove(dst)
+				_ = procutil.Remove(dst)
 			}
 		}
 	}

@@ -116,6 +116,29 @@ func TestWindowsCompatReadLinkAudit(t *testing.T) {
 	})
 }
 
+// TestWindowsCompatRemoveAllAudit enforces procutil.RemoveAll in all Windows-reachable
+// production code so top-level NTFS junctions are detached safely, read-only trees
+// (e.g. .git/objects/*) are cleared, and transient Windows locks retry cleanly.
+func TestWindowsCompatRemoveAllAudit(t *testing.T) {
+	walkCrossPlatformGoFiles(t, func(rel string, fset *token.FileSet, file *ast.File) {
+		for _, pos := range findOSCallPositions(file, "RemoveAll") {
+			p := fset.Position(pos)
+			t.Errorf("%s:%d: use procutil.RemoveAll instead of raw os.RemoveAll for Windows junction safety, read-only cleanup, and transient lock retries", rel, p.Line)
+		}
+	})
+}
+
+// TestWindowsCompatRemoveAudit enforces procutil.Remove in all Windows-reachable
+// production code so read-only files and transient antivirus/indexer locks retry cleanly.
+func TestWindowsCompatRemoveAudit(t *testing.T) {
+	walkCrossPlatformGoFiles(t, func(rel string, fset *token.FileSet, file *ast.File) {
+		for _, pos := range findOSCallPositions(file, "Remove") {
+			p := fset.Position(pos)
+			t.Errorf("%s:%d: use procutil.Remove instead of raw os.Remove so Windows read-only files and transient sharing locks retry cleanly", rel, p.Line)
+		}
+	})
+}
+
 // TestWindowsCompatNoRawHomeEnvAudit forbids os.Getenv("HOME") / os.LookupEnv("HOME")
 // in Windows-reachable production code; Windows sets USERPROFILE rather than HOME.
 // Callers must use os.UserHomeDir() or procutil.HostHomeDir().
@@ -134,6 +157,8 @@ import "os"
 func bad() {
 	_ = os.Rename("a", "b")
 	_, _ = os.Readlink("c")
+	_ = os.Remove("d")
+	_ = os.RemoveAll("e")
 	_ = os.Getenv("HOME")
 	_, _ = os.LookupEnv("HOME")
 	_ = os.Getenv("PATH")
@@ -149,6 +174,12 @@ func bad() {
 	}
 	if got := len(findOSCallPositions(file, "Readlink")); got != 1 {
 		t.Fatalf("Readlink hits = %d, want 1", got)
+	}
+	if got := len(findOSCallPositions(file, "Remove")); got != 1 {
+		t.Fatalf("Remove hits = %d, want 1", got)
+	}
+	if got := len(findOSCallPositions(file, "RemoveAll")); got != 1 {
+		t.Fatalf("RemoveAll hits = %d, want 1", got)
 	}
 	if got := len(findRawHomeEnvPositions(file)); got != 2 {
 		t.Fatalf("HOME env hits = %d, want 2", got)

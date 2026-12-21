@@ -13,6 +13,8 @@ import (
 	"os"
 	"sync"
 	"time"
+
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
 // BridgeHandler handles control RPCs forwarded from the successor to the draining predecessor.
@@ -41,7 +43,7 @@ const maxBridgeBacklog = 512
 
 // StartBridgeServer binds a Unix socket at sockPath and serves drain bridge endpoints.
 func StartBridgeServer(sockPath string, handler BridgeHandler) (*BridgeServer, error) {
-	_ = os.Remove(sockPath)
+	_ = procutil.Remove(sockPath)
 	ln, err := net.Listen("unix", sockPath)
 	if err != nil {
 		return nil, err
@@ -250,7 +252,7 @@ func (bs *BridgeServer) Close() {
 		_ = bs.ln.Close()
 	}
 	if bs.sock != "" {
-		_ = os.Remove(bs.sock)
+		_ = procutil.Remove(bs.sock)
 	}
 }
 

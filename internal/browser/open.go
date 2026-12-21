@@ -71,7 +71,7 @@ func Remove(dir string) error {
 			return fmt.Errorf("directory %q does not appear to be a Clowder Browser Extension folder", clean)
 		}
 	}
-	return os.RemoveAll(clean)
+	return procutil.RemoveAll(clean)
 }
 
 // DetectBrowsers discovers installed Chromium-based browsers on this host,

@@ -392,7 +392,7 @@ func (s *Server) publishWork(ctx context.Context, in workPublishInput) (workPubl
 	cleanupTmp := true
 	defer func() {
 		if cleanupTmp {
-			_ = os.Remove(tmpPath)
+			_ = procutil.Remove(tmpPath)
 		}
 	}()
 
@@ -516,7 +516,7 @@ func stageWorkUploadTemp(worksRoot string, head []byte, file io.Reader, maxBytes
 	tmpPath := tmpFile.Name()
 	cleanup := func() {
 		_ = tmpFile.Close()
-		_ = os.Remove(tmpPath)
+		_ = procutil.Remove(tmpPath)
 	}
 	writtenHead, err := tmpFile.Write(head)
 	if err != nil {
@@ -529,12 +529,12 @@ func stageWorkUploadTemp(worksRoot string, head []byte, file io.Reader, maxBytes
 		return "", 0, 0, http.StatusInternalServerError, err
 	}
 	if err := tmpFile.Close(); err != nil {
-		_ = os.Remove(tmpPath)
+		_ = procutil.Remove(tmpPath)
 		return "", 0, 0, http.StatusInternalServerError, err
 	}
 	totalSize := int64(writtenHead) + writtenTail
 	if totalSize > maxBytes {
-		_ = os.Remove(tmpPath)
+		_ = procutil.Remove(tmpPath)
 		return "", 0, 0, http.StatusRequestEntityTooLarge, fmt.Errorf("file exceeds limit of %d MB for kind %s", maxBytes/(1024*1024), kind)
 	}
 	return tmpPath, totalSize, writtenTail, 0, nil
@@ -639,7 +639,7 @@ func (s *Server) deleteWork(ctx context.Context, id string) (store.Work, error) 
 		if worksRoot, err := s.engine.WorksRootDir(); err == nil {
 			targetDir := filepath.Join(worksRoot, deleted.ID)
 			if resolved, rErr := resolveWithinRoot(targetDir, worksRoot); rErr == nil {
-				_ = os.RemoveAll(resolved)
+				_ = procutil.RemoveAll(resolved)
 			}
 		}
 		s.engine.Broker().Publish(engine.GlobalTopicKey, engine.SSEEvent{

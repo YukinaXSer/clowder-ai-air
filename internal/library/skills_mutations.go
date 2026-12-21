@@ -450,7 +450,7 @@ func (m *Manager) takeoverSkillGroup(g *skillDirGroup, name, src, backupRoot str
 		return nil, &p
 	}
 	if isLink {
-		_ = os.Remove(oldPath)
+		_ = procutil.Remove(oldPath)
 	} else {
 		_ = removeAllForce(oldPath)
 	}

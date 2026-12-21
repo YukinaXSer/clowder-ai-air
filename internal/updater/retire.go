@@ -43,7 +43,7 @@ func RetireMacAppBundle(appPath string) (string, error) {
 	}
 	dst := filepath.Join(slotDir, filepath.Base(appPath))
 	if err := procutil.RenameWithRetry(appPath, dst); err != nil {
-		_ = os.Remove(slotDir)
+		_ = procutil.Remove(slotDir)
 		return "", err
 	}
 	return dst, nil
@@ -82,7 +82,7 @@ func retireWindowsBinary(targetPath string) (string, error) {
 	}
 	dst := pickRetiredFileSlot(retireDir, base)
 	if err := procutil.RenameWithRetry(targetPath, dst); err != nil {
-		_ = os.Remove(retireDir) // succeeds only when empty
+		_ = procutil.Remove(retireDir) // succeeds only when empty
 		return "", err
 	}
 	return dst, nil
@@ -109,7 +109,7 @@ func CleanRetiredWindowsFiles(dir string, legacyNames ...string) {
 	for _, name := range legacyNames {
 		name = strings.TrimSpace(name)
 		if name != "" {
-			_ = os.Remove(filepath.Join(dir, name+".old"))
+			_ = procutil.Remove(filepath.Join(dir, name+".old"))
 		}
 	}
 	// Also sweep any legacy *.exe.old directly in dir when no explicit names were passed.
@@ -117,7 +117,7 @@ func CleanRetiredWindowsFiles(dir string, legacyNames ...string) {
 		if entries, err := os.ReadDir(dir); err == nil {
 			for _, e := range entries {
 				if !e.IsDir() && strings.HasSuffix(strings.ToLower(e.Name()), ".exe.old") {
-					_ = os.Remove(filepath.Join(dir, e.Name()))
+					_ = procutil.Remove(filepath.Join(dir, e.Name()))
 				}
 			}
 		}
@@ -131,9 +131,9 @@ func CleanRetiredWindowsFiles(dir string, legacyNames ...string) {
 		if e.IsDir() {
 			continue
 		}
-		_ = os.Remove(filepath.Join(retireDir, e.Name()))
+		_ = procutil.Remove(filepath.Join(retireDir, e.Name()))
 	}
-	_ = os.Remove(retireDir) // succeeds only when empty
+	_ = procutil.Remove(retireDir) // succeeds only when empty
 }
 
 // RemoveRetiredMacApps removes any bundles in `.clowder-old/` next to appPath that no
@@ -153,10 +153,10 @@ func RemoveRetiredMacApps(appPath string) {
 		}
 		p := filepath.Join(dir, e.Name())
 		if !retiredMacSlotInUse(p) {
-			_ = os.RemoveAll(p)
+			_ = procutil.RemoveAll(p)
 		}
 	}
-	_ = os.Remove(dir) // succeeds only when empty
+	_ = procutil.Remove(dir) // succeeds only when empty
 }
 
 // retiredMacSlotInUse checks whether a retired slot directory contains a running

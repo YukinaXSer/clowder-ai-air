@@ -317,7 +317,7 @@ func (m *Manager) Remove(id string) error {
 		m.mu.Unlock()
 		return fmt.Errorf("未找到插件 %q", id)
 	}
-	if err := os.RemoveAll(dirPath); err != nil {
+	if err := procutil.RemoveAll(dirPath); err != nil {
 		m.mu.Unlock()
 		return err
 	}
@@ -517,10 +517,5 @@ func (m *Manager) writeRegistryLocked(reg RegistryFile) error {
 		return err
 	}
 	raw = append(raw, '\n')
-	p := filepath.Join(m.dir, RegistryFileName)
-	tmp := p + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
-		return err
-	}
-	return procutil.RenameWithRetry(tmp, p)
+	return procutil.WriteFileAtomic(filepath.Join(m.dir, RegistryFileName), raw, 0o644)
 }

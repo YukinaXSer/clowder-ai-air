@@ -14,6 +14,8 @@ import (
 	"time"
 
 	clowderruntime "github.com/meow-club/clowder-ai-air/internal/runtime"
+
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
 const (
@@ -130,13 +132,13 @@ func cleanupDevinLiveSwap(m *Manager, dir string) error {
 			return fmt.Errorf("restore Devin credentials: %w", err)
 		}
 	case "absent":
-		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := procutil.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
 	default:
 		return errors.New("invalid Devin backup marker")
 	}
-	return os.Remove(marker)
+	return procutil.Remove(marker)
 }
 
 func (devinDriver) PrepareIsolatedLogin(m *Manager) (string, map[string]string, []string, error) {
@@ -152,20 +154,20 @@ func (devinDriver) PrepareIsolatedLogin(m *Manager) (string, map[string]string, 
 			switch {
 			case readErr == nil:
 				if err := writeFileAtomic(filepath.Join(dir, devinLiveBackupFile), raw, 0o600); err != nil {
-					_ = os.RemoveAll(dir)
+					_ = procutil.RemoveAll(dir)
 					return "", nil, nil, err
 				}
 				if err := writeFileAtomic(filepath.Join(dir, devinLiveSwapMarker), []byte("existed"), 0o600); err != nil {
-					_ = os.RemoveAll(dir)
+					_ = procutil.RemoveAll(dir)
 					return "", nil, nil, err
 				}
 			case os.IsNotExist(readErr):
 				if err := writeFileAtomic(filepath.Join(dir, devinLiveSwapMarker), []byte("absent"), 0o600); err != nil {
-					_ = os.RemoveAll(dir)
+					_ = procutil.RemoveAll(dir)
 					return "", nil, nil, err
 				}
 			default:
-				_ = os.RemoveAll(dir)
+				_ = procutil.RemoveAll(dir)
 				return "", nil, nil, fmt.Errorf("备份现有 Devin 凭证失败: %w", readErr)
 			}
 		}
@@ -197,7 +199,7 @@ func (devinDriver) ImportFromIsolatedDir(_ context.Context, m *Manager, dir, ali
 		// (so syncLiveLocked still sees the original active account).
 		if strings.TrimSpace(string(stateBytes)) == "absent" {
 			// The first successful login becomes the active account.
-			if err := os.Remove(markerPath); err != nil {
+			if err := procutil.Remove(markerPath); err != nil {
 				return Account{}, err
 			}
 		} else if err := cleanupDevinLiveSwap(m, dir); err != nil {
@@ -292,7 +294,7 @@ func probeDevinStatusCLI(ctx context.Context, m *Manager, stored devinStoredAuth
 		if err != nil {
 			return AccountQuota{Error: err.Error(), ReadAt: &now}, false
 		}
-		defer os.RemoveAll(tmp)
+		defer procutil.RemoveAll(tmp)
 		_ = writeFileAtomic(filepath.Join(tmp, "devin", "credentials.toml"), []byte(stored.CredentialsTOML), 0o600)
 		env = envWithOverrides(map[string]string{"XDG_DATA_HOME": tmp, "APPDATA": tmp})
 	}

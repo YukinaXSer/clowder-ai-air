@@ -122,7 +122,7 @@ func cacheDSHFile(path string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	defer os.Remove(f.Name())
+	defer procutil.Remove(f.Name())
 	_, err = f.Write(data)
 	closeErr := f.Close()
 	if err != nil {
@@ -153,7 +153,7 @@ func runDSH(ctx context.Context, req RunRequest, base *ACPRunner, plan dshLaunch
 	if err != nil {
 		dir, tempErr := os.MkdirTemp("", "clowder-dsh-*")
 		if tempErr == nil {
-			defer os.RemoveAll(dir)
+			defer procutil.RemoveAll(dir)
 			patch, err = writeDSHPatch(dir, scope)
 		} else {
 			err = errors.Join(err, tempErr)

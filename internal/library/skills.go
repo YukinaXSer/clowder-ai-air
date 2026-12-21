@@ -287,10 +287,7 @@ func (m *Manager) isManagedSkillEntry(dst, name string) bool {
 }
 
 func removeSkillEntry(dst string) error {
-	if procutil.IsLink(dst) {
-		return os.Remove(dst)
-	}
-	return removeAllForce(dst)
+	return procutil.RemoveAll(dst)
 }
 
 func (m *Manager) placeSkill(src, dst, name string, asCopy bool) (bool, error) {
@@ -312,7 +309,7 @@ func (m *Manager) placeSkill(src, dst, name string, asCopy bool) (bool, error) {
 			if curTarget != "" && procutil.SamePath(curTarget, src) {
 				return false, nil
 			}
-			_ = os.Remove(dst)
+			_ = procutil.Remove(dst)
 		} else if asCopy && fi.IsDir() && !isLink {
 			// Check hash marker to avoid redundant recopies
 			wantHash, _ := hashDir(src)
@@ -360,7 +357,7 @@ func probeDirWritable(dir string) error {
 	}
 	name := f.Name()
 	_ = f.Close()
-	_ = os.Remove(name)
+	_ = procutil.Remove(name)
 	return nil
 }
 
@@ -374,7 +371,7 @@ func ensureWritableSkillsDir(dir string) error {
 		if err := probeDirWritable(dir); err == nil {
 			return nil
 		}
-		if err := os.Remove(dir); err != nil {
+		if err := procutil.Remove(dir); err != nil {
 			return fmt.Errorf("skills directory %s links to unwritable %q and could not be replaced: %w", dir, target, err)
 		}
 	}
@@ -562,10 +559,10 @@ func (m *Manager) resolveSkillImportRoot(ctx context.Context, source string) (sc
 		return "", "", nil, err
 	}
 	if err := fetchSkillRepo(ctx, gitURL, tmpDir); err != nil {
-		_ = os.RemoveAll(tmpDir)
+		_ = procutil.RemoveAll(tmpDir)
 		return "", "", nil, err
 	}
-	return tmpDir, gitURL, func() { _ = os.RemoveAll(tmpDir) }, nil
+	return tmpDir, gitURL, func() { _ = procutil.RemoveAll(tmpDir) }, nil
 }
 
 func discoverSkillDirs(scanRoot string) []string {
@@ -623,7 +620,7 @@ func fetchSkillRepo(ctx context.Context, gitURL, destDir string) error {
 		if httpErr == nil {
 			return nil
 		}
-		_ = os.RemoveAll(destDir)
+		_ = procutil.RemoveAll(destDir)
 		_ = os.MkdirAll(destDir, 0o755)
 		if _, lookErr := exec.LookPath("git"); lookErr != nil {
 			return fmt.Errorf("download %s: %w (git not installed for fallback)", gitURL, httpErr)
@@ -724,7 +721,7 @@ func downloadGitHubTarballForSkill(ctx context.Context, owner, repo, destDir str
 		for _, se := range subEntries {
 			_ = procutil.RenameWithRetry(filepath.Join(inner, se.Name()), filepath.Join(absDest, se.Name()))
 		}
-		_ = os.RemoveAll(inner)
+		_ = procutil.RemoveAll(inner)
 	}
 	return nil
 }

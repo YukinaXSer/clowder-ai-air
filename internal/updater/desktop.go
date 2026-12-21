@@ -290,7 +290,7 @@ func UpdateDesktopFromGitHubRelease(opts DesktopReleaseOptions) (string, error) 
 	if err != nil {
 		return "", err
 	}
-	defer os.RemoveAll(tmpDir)
+	defer procutil.RemoveAll(tmpDir)
 
 	if opts.Out != nil {
 		fmt.Fprintf(opts.Out, "正在下载桌面版 %s (%s)...\n", rel.TagName, asset.Name)
@@ -354,7 +354,7 @@ func BuildAndInstallDesktopFromSource(opts DesktopSourceOptions) error {
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(tmpDir)
+	defer procutil.RemoveAll(tmpDir)
 
 	ver, ldflags := resolveDesktopBuildLDFlags(opts)
 	switch opts.Install.Kind {
@@ -518,7 +518,7 @@ func installMacAppFromDMG(dmgPath, targetAppPath string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(mountDir)
+	defer procutil.RemoveAll(mountDir)
 
 	if out, err := exec.Command("hdiutil", "attach", "-nobrowse", "-readonly", "-mountpoint", mountDir, dmgPath).CombinedOutput(); err != nil {
 		return fmt.Errorf("挂载 DMG 失败: %w (%s)", err, strings.TrimSpace(string(out)))
@@ -556,7 +556,7 @@ func installDesktopFromZip(zipPath string, install *DesktopInstall) error {
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(tmpDir)
+	defer procutil.RemoveAll(tmpDir)
 
 	var desktopExtracted, cliExtracted string
 	for _, f := range zr.File {
@@ -605,7 +605,7 @@ func installDesktopFromTarGz(archivePath string, install *DesktopInstall) error 
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(tmpDir)
+	defer procutil.RemoveAll(tmpDir)
 
 	tr := tar.NewReader(gz)
 	var desktopExtracted, cliExtracted string
@@ -664,7 +664,7 @@ func replaceMacAppBundleAtomic(targetAppPath, newAppPath string, resignAdHoc boo
 	cleanupNew := true
 	defer func() {
 		if cleanupNew {
-			_ = os.RemoveAll(stagedNew)
+			_ = procutil.RemoveAll(stagedNew)
 		}
 	}()
 
@@ -699,7 +699,7 @@ func replaceMacAppBundleAtomic(targetAppPath, newAppPath string, resignAdHoc boo
 	if err := procutil.RenameWithRetry(stagedNew, targetAppPath); err != nil {
 		if retiredOld != "" {
 			_ = procutil.RenameWithRetry(retiredOld, targetAppPath)
-			_ = os.Remove(filepath.Dir(retiredOld)) // succeeds only when slot dir is empty
+			_ = procutil.Remove(filepath.Dir(retiredOld)) // succeeds only when slot dir is empty
 		}
 		return fmt.Errorf("install new app bundle: %w", err)
 	}
@@ -710,7 +710,7 @@ func replaceMacAppBundleAtomic(targetAppPath, newAppPath string, resignAdHoc boo
 			// until the draining old desktop exits.
 			RemoveRetiredMacApps(targetAppPath)
 		} else {
-			_ = os.RemoveAll(retiredOld)
+			_ = procutil.RemoveAll(retiredOld)
 		}
 	}
 	return nil
@@ -741,7 +741,7 @@ func replaceFilesAtomic(items []fileReplace) error {
 			return err
 		}
 		if err := procutil.RenameWithRetry(tmpPath, it.target); err != nil {
-			_ = os.Remove(tmpPath)
+			_ = procutil.Remove(tmpPath)
 			return err
 		}
 	}
@@ -753,7 +753,7 @@ func replaceFilesWindows(items []fileReplace) error {
 	retired := make([]string, len(items))
 	cleanupStaged := func() {
 		for _, p := range staged {
-			_ = os.Remove(p)
+			_ = procutil.Remove(p)
 		}
 	}
 	rollback := func(installed int) error {
@@ -764,11 +764,11 @@ func replaceFilesWindows(items []fileReplace) error {
 					errs = append(errs, fmt.Errorf("恢复旧文件 %s 失败（旧文件仍保留在 %s）: %w", it.target, retired[i], err))
 				}
 			} else if i < installed {
-				if err := os.Remove(it.target); err != nil && !errors.Is(err, os.ErrNotExist) {
+				if err := procutil.Remove(it.target); err != nil && !errors.Is(err, os.ErrNotExist) {
 					errs = append(errs, fmt.Errorf("回滚新文件 %s 失败: %w", it.target, err))
 				}
 			}
-			_ = os.Remove(filepath.Join(filepath.Dir(it.target), retiredDirName))
+			_ = procutil.Remove(filepath.Join(filepath.Dir(it.target), retiredDirName))
 		}
 		return errors.Join(errs...)
 	}
@@ -806,8 +806,8 @@ func replaceFilesWindows(items []fileReplace) error {
 	}
 	for i, it := range items {
 		if retired[i] != "" {
-			_ = os.Remove(retired[i])
-			_ = os.Remove(filepath.Join(filepath.Dir(it.target), retiredDirName))
+			_ = procutil.Remove(retired[i])
+			_ = procutil.Remove(filepath.Join(filepath.Dir(it.target), retiredDirName))
 		}
 	}
 	return nil
@@ -845,7 +845,7 @@ func stageReplacement(targetPath, newFilePath string) (string, error) {
 	tmpPath := tmp.Name()
 	fail := func(err error) (string, error) {
 		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
+		_ = procutil.Remove(tmpPath)
 		return "", err
 	}
 	if _, err := io.Copy(tmp, src); err != nil {
@@ -858,7 +858,7 @@ func stageReplacement(targetPath, newFilePath string) (string, error) {
 		return fail(err)
 	}
 	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpPath)
+		_ = procutil.Remove(tmpPath)
 		return "", err
 	}
 	return tmpPath, nil

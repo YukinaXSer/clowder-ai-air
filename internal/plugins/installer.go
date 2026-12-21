@@ -110,7 +110,7 @@ func (m *Manager) Install(ctx context.Context, req InstallRequest) (InstallResul
 	if err != nil {
 		return InstallResult{}, err
 	}
-	defer os.RemoveAll(tmpDir)
+	defer procutil.RemoveAll(tmpDir)
 
 	rootDir, commit, err := fetchPluginSourceDir(ctx, srcType, src, strings.TrimSpace(req.Ref), tmpDir)
 	if err != nil {
@@ -398,7 +398,7 @@ func fetchGitSource(ctx context.Context, repoURL, ref, destDir string) (string, 
 		if httpErr == nil {
 			return commit, nil
 		}
-		_ = os.RemoveAll(destDir)
+		_ = procutil.RemoveAll(destDir)
 		if _, lookErr := exec.LookPath("git"); lookErr != nil {
 			return "", fmt.Errorf("下载 GitHub 插件失败: %w（本机未安装 git，无法回退 git clone）", httpErr)
 		}
@@ -563,7 +563,7 @@ func gitCloneShallow(ctx context.Context, repoURL, ref, destDir string) (string,
 	if out, err := cmd.CombinedOutput(); err != nil {
 		// Fallback when ref is a commit SHA (shallow --branch does not accept raw commit hash).
 		if ref != "" {
-			_ = os.RemoveAll(destDir)
+			_ = procutil.RemoveAll(destDir)
 			c2 := procutil.CommandContext(tctx, "git", append(clone, repoURL, destDir)...)
 			c2.Env = env
 			if out2, err2 := c2.CombinedOutput(); err2 != nil {
@@ -635,7 +635,7 @@ func downloadAndExtractArchiveFormat(ctx context.Context, rawURL, destDir, forma
 		return err
 	}
 	tmpPath := tmpFile.Name()
-	defer os.Remove(tmpPath)
+	defer procutil.Remove(tmpPath)
 	if _, err := io.Copy(tmpFile, io.LimitReader(resp.Body, 64*1024*1024)); err != nil {
 		tmpFile.Close()
 		return err
@@ -672,7 +672,7 @@ func downloadAndExtractArchiveFormat(ctx context.Context, rawURL, destDir, forma
 		for _, se := range subEntries {
 			_ = procutil.RenameWithRetry(filepath.Join(inner, se.Name()), filepath.Join(destDir, se.Name()))
 		}
-		_ = os.RemoveAll(inner)
+		_ = procutil.RemoveAll(inner)
 	}
 	return nil
 }
@@ -782,7 +782,7 @@ func installPluginDirAtomic(pluginsDir, id, srcDir string) error {
 	cleanupStage := true
 	defer func() {
 		if cleanupStage {
-			_ = os.RemoveAll(stageDir)
+			_ = procutil.RemoveAll(stageDir)
 		}
 	}()
 
@@ -811,7 +811,7 @@ func installPluginDirAtomic(pluginsDir, id, srcDir string) error {
 	}
 	cleanupStage = false
 	if hadOld {
-		_ = os.RemoveAll(backupDir)
+		_ = procutil.RemoveAll(backupDir)
 	}
 	return nil
 }

@@ -7,6 +7,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
+
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
 const (
@@ -282,7 +284,7 @@ func (m *Manager) syncProjectInstructions(p *Project, res *SyncResult) {
 			continue
 		}
 		if strings.TrimSpace(next) == "" && rec.Created {
-			_ = os.Remove(abs)
+			_ = procutil.Remove(abs)
 		} else {
 			_ = atomicWriteFile(abs, []byte(next), 0o644)
 		}
@@ -355,7 +357,7 @@ func (m *Manager) syncProjectSkills(lib *Library, p *Project, res *SyncResult) {
 		if !insideProject(p.Dir, abs) {
 			continue
 		}
-		if err := os.RemoveAll(abs); err == nil {
+		if err := procutil.RemoveAll(abs); err == nil {
 			res.Changed++
 		}
 	}
@@ -438,11 +440,11 @@ func tidyEmptyProjectSkillDirs(projectDir string, madeSet map[string]bool) []str
 		abs := filepath.Join(projectDir, filepath.FromSlash(d))
 		entries, err := os.ReadDir(abs)
 		if err == nil && len(entries) == 0 {
-			_ = os.Remove(abs)
+			_ = procutil.Remove(abs)
 			parent := filepath.Dir(abs)
 			if parent != filepath.Clean(projectDir) {
 				if pe, perr := os.ReadDir(parent); perr == nil && len(pe) == 0 {
-					_ = os.Remove(parent)
+					_ = procutil.Remove(parent)
 				}
 			}
 		} else if err == nil {
@@ -502,7 +504,7 @@ func (m *Manager) syncProjectMCP(lib *Library, p *Project, res *SyncResult) {
 		} else {
 			delete(p.WroteMCP, rel)
 			if madeSet[rel] && isEmptyMCPFile(abs) {
-				_ = os.Remove(abs)
+				_ = procutil.Remove(abs)
 				delete(madeSet, rel)
 			}
 		}

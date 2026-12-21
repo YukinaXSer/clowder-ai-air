@@ -16,6 +16,8 @@ import (
 	"time"
 
 	clowderruntime "github.com/meow-club/clowder-ai-air/internal/runtime"
+
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
 const (
@@ -149,7 +151,7 @@ func writeAgyTokenFilesInDir(cliDir string, raw []byte, concurrent bool) error {
 			}
 		}
 		if !concurrent {
-			_ = os.Remove(legacyPath)
+			_ = procutil.Remove(legacyPath)
 		}
 		return nil
 	}
@@ -158,8 +160,8 @@ func writeAgyTokenFilesInDir(cliDir string, raw []byte, concurrent bool) error {
 		return err
 	}
 	if !concurrent {
-		_ = os.Remove(unifiedFlagPath)
-		_ = os.Remove(unifiedPath)
+		_ = procutil.Remove(unifiedFlagPath)
+		_ = procutil.Remove(unifiedPath)
 	}
 	return nil
 }
@@ -299,8 +301,8 @@ func (antigravityDriver) WriteLive(ctx context.Context, m *Manager, acc Account)
 				if err := writeFileAtomic(p, append(cloneRaw(raw), '\n'), 0o600); err != nil {
 					return err
 				}
-				_ = os.Remove(unifiedFlagPath)
-				_ = os.Remove(unifiedPath)
+				_ = procutil.Remove(unifiedFlagPath)
+				_ = procutil.Remove(unifiedPath)
 			}
 		}
 	}
@@ -385,7 +387,7 @@ func (antigravityDriver) ProbeQuota(ctx context.Context, m *Manager, acc Account
 		if err != nil {
 			return AccountQuota{Error: err.Error(), ReadAt: &now}, false
 		}
-		defer os.RemoveAll(tmpDir)
+		defer procutil.RemoveAll(tmpDir)
 		probeCLIDir = filepath.Join(tmpDir, ".gemini", "antigravity-cli")
 		if err := writeAgyTokenFilesInDir(probeCLIDir, acc.Auth, false); err != nil {
 			return AccountQuota{Error: err.Error(), ReadAt: &now}, false

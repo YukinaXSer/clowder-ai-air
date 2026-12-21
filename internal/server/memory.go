@@ -188,7 +188,7 @@ func (s *Server) isolatedCompletion(ctx context.Context, agent store.Agent, syst
 	if err != nil {
 		return "", fmt.Errorf("isolated workdir: %w", err)
 	}
-	defer os.RemoveAll(dir)
+	defer procutil.RemoveAll(dir)
 	handle, err := runner.Run(ctx, runtime.RunRequest{
 		AgentID: agent.ID, Model: agent.Model, ReasoningEffort: agent.ReasoningEffort, CodexServiceTier: agent.CodexServiceTier, Cwd: dir,
 		SystemPrompt: systemPrompt, Prompt: userPrompt,

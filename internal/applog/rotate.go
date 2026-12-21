@@ -29,12 +29,12 @@ type RotatingWriter struct {
 	maxBytes   int64
 	maxBackups int
 
-	mu          sync.Mutex
-	file        *os.File
-	fileInfo    os.FileInfo
-	size        int64
-	lastStatAt  time.Time
-	closed      bool
+	mu         sync.Mutex
+	file       *os.File
+	fileInfo   os.FileInfo
+	size       int64
+	lastStatAt time.Time
+	closed     bool
 }
 
 // NewRotatingWriter creates a size-capped rotating log writer at path.
@@ -177,13 +177,13 @@ func (w *RotatingWriter) rotateLocked() error {
 
 	if w.maxBackups == 0 {
 		if err := os.Truncate(w.path, 0); err != nil && !os.IsNotExist(err) {
-			_ = os.Remove(w.path)
+			_ = procutil.Remove(w.path)
 		}
 		return w.openLocked()
 	}
 
 	// Shift existing backups: .(N-1) -> .N ... .1 -> .2
-	_ = os.Remove(w.backupPath(w.maxBackups))
+	_ = procutil.Remove(w.backupPath(w.maxBackups))
 	for i := w.maxBackups - 1; i >= 1; i-- {
 		src := w.backupPath(i)
 		dst := w.backupPath(i + 1)

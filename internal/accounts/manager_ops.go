@@ -14,6 +14,8 @@ import (
 
 	"github.com/meow-club/clowder-ai-air/internal/applog"
 	clowderruntime "github.com/meow-club/clowder-ai-air/internal/runtime"
+
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
 type magpieSavedLogin struct {
@@ -212,7 +214,7 @@ func (m *Manager) Remove(ctx context.Context, id string) error {
 	if target.Adapter == AdapterClaude {
 		m.deleteClaudeKeychainEntries(ctx, profileDir, true)
 	}
-	_ = os.RemoveAll(profileDir)
+	_ = procutil.RemoveAll(profileDir)
 	return m.writeVaultLocked(v)
 }
 

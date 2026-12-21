@@ -340,7 +340,7 @@ func uninstallOSService(out io.Writer) error {
 	case "systemd":
 		_ = exec.Command("systemctl", "--user", "disable", "--now", linuxSystemdUnitName).Run()
 	}
-	if err := os.Remove(svc.FilePath); err != nil && !os.IsNotExist(err) {
+	if err := procutil.Remove(svc.FilePath); err != nil && !os.IsNotExist(err) {
 		return err
 	}
 	if svc.Manager == "systemd" {
@@ -381,7 +381,7 @@ func stopOSService(svc installedOSService, out io.Writer) error {
 		}
 	}
 	if svc.DataPath != "" {
-		_ = os.Remove(serverStatePath(svc.DataPath))
+		_ = procutil.Remove(serverStatePath(svc.DataPath))
 	}
 	fmt.Fprintf(out, "已停止 Clowder AI（%s）\n", svc.Manager)
 	return nil

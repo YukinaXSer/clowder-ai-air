@@ -337,7 +337,7 @@ func createFeedbackGitHubIssue(ctx context.Context, title, body string) (string,
 		return "", fmt.Errorf("create temp feedback body: %w", err)
 	}
 	tmpPath := tmp.Name()
-	defer os.Remove(tmpPath)
+	defer procutil.Remove(tmpPath)
 	defer tmp.Close()
 
 	if _, err := io.WriteString(tmp, strings.TrimPrefix(body, "\ufeff")); err != nil {

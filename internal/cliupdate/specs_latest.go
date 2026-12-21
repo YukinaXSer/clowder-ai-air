@@ -394,7 +394,7 @@ func isDirWritable(dir string) bool {
 	}
 	name := f.Name()
 	_ = f.Close()
-	_ = os.Remove(name)
+	_ = procutil.Remove(name)
 	return true
 }
 

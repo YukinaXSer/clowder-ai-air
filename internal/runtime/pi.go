@@ -15,6 +15,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
 const maxPiInlineImageBytes = 4 * 1024 * 1024
@@ -222,7 +224,7 @@ func writePiSystemPromptFile(sysPrompt string) (string, error) {
 	tmpPath := f.Name()
 	if _, err := f.WriteString(sysPrompt); err != nil {
 		_ = f.Close()
-		_ = os.Remove(tmpPath)
+		_ = procutil.Remove(tmpPath)
 		return "", err
 	}
 	_ = f.Close()
@@ -251,7 +253,7 @@ func (r *PiRunner) Run(ctx context.Context, req RunRequest) (RunHandle, error) {
 	procCtx, procCancel := context.WithCancel(context.Background())
 	proc, err := startManagedProcess(procCtx, bin, args, req.Cwd, env, func() {
 		if tmpPath != "" {
-			_ = os.Remove(tmpPath)
+			_ = procutil.Remove(tmpPath)
 		}
 	})
 	if err != nil {

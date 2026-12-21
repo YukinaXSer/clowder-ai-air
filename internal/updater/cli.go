@@ -180,7 +180,7 @@ func UpdateCLIFromGitHubRelease(opts CLIReleaseOptions) (string, bool, error) {
 	if err != nil {
 		return "", false, err
 	}
-	defer os.RemoveAll(tmpDir)
+	defer procutil.RemoveAll(tmpDir)
 
 	newBinPath, err := downloadAndVerifyCLIBinary(opts, rel, tag, goos, goarch, tmpDir)
 	if err != nil {

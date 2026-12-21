@@ -90,7 +90,7 @@ func (s Sources) cleanWithResult(ctx context.Context, e Entry, branch *BranchRes
 		return ErrUnsafe
 	}
 	if e.CleanKind == "rotated_log" {
-		return os.Remove(expected)
+		return procutil.Remove(expected)
 	}
 	if !e.original.IsDir() {
 		return ErrUnsafe
@@ -122,5 +122,5 @@ func (s Sources) cleanWithResult(ctx context.Context, e Entry, branch *BranchRes
 		}
 		return nil
 	}
-	return os.RemoveAll(expected)
+	return procutil.RemoveAll(expected)
 }

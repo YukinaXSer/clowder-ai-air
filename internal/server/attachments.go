@@ -165,7 +165,7 @@ func writeUploadedAttachmentFile(targetDir, rawFilename, headerContentType strin
 		written += int64(nw)
 		if wErr != nil {
 			_ = out.Close()
-			_ = os.Remove(destPath)
+			_ = procutil.Remove(destPath)
 			return "", "", "", http.StatusInternalServerError, wErr
 		}
 	}
@@ -174,15 +174,15 @@ func writeUploadedAttachmentFile(targetDir, rawFilename, headerContentType strin
 	written += nCopy
 	closeErr := out.Close()
 	if copyErr != nil {
-		_ = os.Remove(destPath)
+		_ = procutil.Remove(destPath)
 		return "", "", "", http.StatusBadRequest, copyErr
 	}
 	if closeErr != nil {
-		_ = os.Remove(destPath)
+		_ = procutil.Remove(destPath)
 		return "", "", "", http.StatusInternalServerError, closeErr
 	}
 	if written > maxAttachmentBytes {
-		_ = os.Remove(destPath)
+		_ = procutil.Remove(destPath)
 		return "", "", "", http.StatusRequestEntityTooLarge, fmt.Errorf("file exceeds %d MB limit", maxAttachmentBytes/(1024*1024))
 	}
 	return attID, origName, destPath, 0, nil
@@ -228,7 +228,7 @@ func (s *Server) handleDeleteAttachment(w http.ResponseWriter, r *http.Request) 
 	var removed bool
 	if dir, err := s.engine.StagingAttachmentsDir(); err == nil {
 		if fp, _, fErr := findAttachmentInDir(dir, attID); fErr == nil && fp != "" {
-			_ = os.Remove(fp)
+			_ = procutil.Remove(fp)
 			removed = true
 		}
 	}
@@ -237,7 +237,7 @@ func (s *Server) handleDeleteAttachment(w http.ResponseWriter, r *http.Request) 
 			if fp, _, fErr := findAttachmentInDir(dir, attID); fErr == nil && fp != "" {
 				// Only delete if no committed message references this attachment ID.
 				if !s.isAttachmentReferencedInTopic(r, topicID, attID) {
-					_ = os.Remove(fp)
+					_ = procutil.Remove(fp)
 				}
 			}
 		}
@@ -374,14 +374,14 @@ func moveFile(src, dst string) error {
 	}
 	if _, err := io.Copy(out, in); err != nil {
 		_ = out.Close()
-		_ = os.Remove(dst)
+		_ = procutil.Remove(dst)
 		return err
 	}
 	if err := out.Close(); err != nil {
-		_ = os.Remove(dst)
+		_ = procutil.Remove(dst)
 		return err
 	}
-	_ = os.Remove(src)
+	_ = procutil.Remove(src)
 	return nil
 }
 

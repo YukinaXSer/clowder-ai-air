@@ -133,7 +133,7 @@ func Write(dir, serverURL string) error {
 			return err
 		}
 		if err := procutil.RenameWithRetry(tmp, dst); err != nil {
-			_ = os.Remove(tmp)
+			_ = procutil.Remove(tmp)
 			return err
 		}
 		return nil

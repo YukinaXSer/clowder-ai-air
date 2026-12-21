@@ -213,23 +213,12 @@ func dedupeStrings(in []string) []string {
 }
 
 func atomicWriteJSON(path string, v any) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
 	b, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		return err
 	}
 	b = append(b, '\n')
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o644); err != nil {
-		return err
-	}
-	if err := procutil.RenameWithRetry(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return nil
+	return procutil.WriteFileAtomic(path, b, 0o644)
 }
 
 func shortID(prefix string) string {

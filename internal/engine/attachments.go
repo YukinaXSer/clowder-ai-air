@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
 const stagingSubdir = "_staging"
@@ -60,10 +62,10 @@ func (e *Engine) CleanupTopicDirs(topicID string) {
 		return
 	}
 	if dir, err := TopicAttachmentsDir(dataPath, topicID); err == nil && dir != "" {
-		_ = os.RemoveAll(dir)
+		_ = procutil.RemoveAll(dir)
 	}
 	if dir, err := TopicVisualDir(dataPath, topicID); err == nil && dir != "" {
-		_ = os.RemoveAll(dir)
+		_ = procutil.RemoveAll(dir)
 	}
 }
 
@@ -90,7 +92,7 @@ func (e *Engine) CleanupStaleStaging(maxAge time.Duration) {
 			continue
 		}
 		if info.ModTime().Before(cutoff) {
-			_ = os.Remove(filepath.Join(dir, entry.Name()))
+			_ = procutil.Remove(filepath.Join(dir, entry.Name()))
 		}
 	}
 }

@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
 // ============================================================================
@@ -118,7 +120,7 @@ func (m *Manager) DeleteInstructionSet(id string) (SyncResult, error) {
 			return fmt.Errorf("instruction set %q not found", id)
 		}
 		_ = m.backupFile(m.setFilePath(id))
-		_ = os.Remove(m.setFilePath(id))
+		_ = procutil.Remove(m.setFilePath(id))
 		lib.Instructions.Sets = slices.Delete(lib.Instructions.Sets, idx, idx+1)
 		return nil
 	})
@@ -220,7 +222,7 @@ func (m *Manager) RemoveManagedInstructionSet(id string) (SyncResult, error) {
 			return nil
 		}
 		_ = m.backupFile(m.setFilePath(id))
-		_ = os.Remove(m.setFilePath(id))
+		_ = procutil.Remove(m.setFilePath(id))
 		lib.Instructions.Sets = slices.Delete(lib.Instructions.Sets, idx, idx+1)
 		return nil
 	})
@@ -417,7 +419,7 @@ func (m *Manager) DeleteSkill(name string, noBackup bool) (SyncResult, error) {
 		if !noBackup {
 			_ = m.backupDir(src, "skills", name)
 		}
-		_ = os.RemoveAll(src)
+		_ = procutil.RemoveAll(src)
 		return nil
 	})
 }

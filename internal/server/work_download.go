@@ -108,11 +108,11 @@ func saveWorkDownloadFile(dir, fileName string, src io.Reader) (savedPath string
 		_, copyErr := io.Copy(dst, src)
 		closeErr := dst.Close()
 		if copyErr != nil {
-			_ = os.Remove(target)
+			_ = procutil.Remove(target)
 			return "", 0, fmt.Errorf("write download file %q: %w", name, copyErr)
 		}
 		if closeErr != nil {
-			_ = os.Remove(target)
+			_ = procutil.Remove(target)
 			return "", 0, fmt.Errorf("close download file %q: %w", name, closeErr)
 		}
 		return target, n, nil

@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
 const (
@@ -252,7 +254,7 @@ func (m *LoginManager) startCLILoginFlow(
 ) (LoginFlowSnapshot, error) {
 	cleanupOnErr := func() {
 		cancel()
-		_ = os.RemoveAll(shimDir)
+		_ = procutil.RemoveAll(shimDir)
 		if opts.Cleanup != nil {
 			opts.Cleanup()
 		}
@@ -379,7 +381,7 @@ func (f *loginFlow) isCancelled() bool {
 func (m *LoginManager) finishFlow(f *loginFlow, adapterID string) {
 	defer close(f.done)
 	if f.shimDir != "" {
-		_ = os.RemoveAll(f.shimDir)
+		_ = procutil.RemoveAll(f.shimDir)
 	}
 	if f.cleanup != nil {
 		f.cleanup()

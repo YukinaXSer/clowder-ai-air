@@ -26,23 +26,23 @@ type githubRelease = updater.Release
 type githubAsset = updater.Asset
 
 type updateOptions struct {
-	Check       bool
-	Version     string
-	Channel     string
-	FromSource  bool
-	SourceDir   string
-	Repo        string
+	Check        bool
+	Version      string
+	Channel      string
+	FromSource   bool
+	SourceDir    string
+	Repo         string
 	APIBase      string
 	DataPath     string
 	ExplicitData bool
 	Force        bool
-	NoRestart   bool
-	NoDesktop   bool
-	DesktopPath string
-	TargetBin   string                 // optional override for tests
-	GOOS        string                 // optional override for tests
-	GOARCH      string                 // optional override for tests
-	SmokeTest   func(binPath string) error // optional override for tests
+	NoRestart    bool
+	NoDesktop    bool
+	DesktopPath  string
+	TargetBin    string                     // optional override for tests
+	GOOS         string                     // optional override for tests
+	GOARCH       string                     // optional override for tests
+	SmokeTest    func(binPath string) error // optional override for tests
 }
 
 func runUpdateCLI(args []string, defaultDB string, out io.Writer) error {
@@ -80,11 +80,11 @@ func runUpdateCLI(args []string, defaultDB string, out io.Writer) error {
 		DataPath:     *dataPath,
 		ExplicitData: explicitData,
 		Force:        *force,
-		NoRestart:   *noRestart,
-		NoDesktop:   *noDesktop,
-		DesktopPath: strings.TrimSpace(*desktopPath),
-		GOOS:        runtime.GOOS,
-		GOARCH:      runtime.GOARCH,
+		NoRestart:    *noRestart,
+		NoDesktop:    *noDesktop,
+		DesktopPath:  strings.TrimSpace(*desktopPath),
+		GOOS:         runtime.GOOS,
+		GOARCH:       runtime.GOARCH,
 	}
 	if opts.Repo == "" {
 		opts.Repo = releaseRepo
@@ -243,7 +243,7 @@ func updateFromSource(opts updateOptions, targetBin string, desktopInst *updater
 	if err != nil {
 		return "", targetBin, "", false, err
 	}
-	defer os.RemoveAll(tmpDir)
+	defer procutil.RemoveAll(tmpDir)
 
 	newVer := detectGitVersion(repoRoot)
 	gitCommit := detectGitCommit(repoRoot)
@@ -612,7 +612,7 @@ func syncEmbeddedWebDist(srcDir, dstDir string) error {
 		if entry.Name() == ".gitkeep" {
 			continue
 		}
-		if err := os.RemoveAll(filepath.Join(dstDir, entry.Name())); err != nil {
+		if err := procutil.RemoveAll(filepath.Join(dstDir, entry.Name())); err != nil {
 			return err
 		}
 	}

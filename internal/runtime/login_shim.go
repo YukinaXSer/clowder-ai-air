@@ -8,6 +8,8 @@ import (
 	"regexp"
 	goruntime "runtime"
 	"strings"
+
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
 var (
@@ -73,7 +75,7 @@ func createBrowserInterceptShim() (string, string, error) {
 		cmdScript := windowsBrowserInterceptCmdScript()
 		shimPath := filepath.Join(dir, "clowder-browser-shim.cmd")
 		if err := os.WriteFile(shimPath, []byte(cmdScript), 0o700); err != nil {
-			_ = os.RemoveAll(dir)
+			_ = procutil.RemoveAll(dir)
 			return "", "", err
 		}
 		return dir, shimPath, nil
@@ -91,7 +93,7 @@ exit 0
 `
 	shimPath := filepath.Join(dir, "clowder-browser-shim")
 	if err := os.WriteFile(shimPath, []byte(shimScript), 0o700); err != nil {
-		_ = os.RemoveAll(dir)
+		_ = procutil.RemoveAll(dir)
 		return "", "", err
 	}
 	if goruntime.GOOS == "darwin" {
@@ -150,7 +152,7 @@ func hardlinkOrCopyFile(src, dst string) error {
 	}
 	if _, err := io.Copy(out, in); err != nil {
 		_ = out.Close()
-		_ = os.Remove(dst)
+		_ = procutil.Remove(dst)
 		return err
 	}
 	return out.Close()

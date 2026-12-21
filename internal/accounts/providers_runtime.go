@@ -94,7 +94,7 @@ func (m *Manager) preparePiProviderKeyRuntime(prov APIProvider, key APIProviderK
 	// models.json entry, so the bound key is never shadowed by the host active key.
 	modelsDst := filepath.Join(profileDir, "models.json")
 	if procutil.IsLink(modelsDst) {
-		_ = os.Remove(modelsDst)
+		_ = procutil.Remove(modelsDst)
 	}
 	modelsDoc := map[string]any{}
 	if hostDir != "" {
@@ -118,7 +118,7 @@ func (m *Manager) preparePiProviderKeyRuntime(prov APIProvider, key APIProviderK
 		modelsDoc["providers"] = provMap
 	}
 	if len(modelsDoc) == 0 {
-		if err := os.Remove(modelsDst); err != nil && !os.IsNotExist(err) {
+		if err := procutil.Remove(modelsDst); err != nil && !os.IsNotExist(err) {
 			return PreparedRuntime{}, err
 		}
 	} else if err := writeJSONObjectFile(modelsDst, modelsDoc); err != nil {
@@ -166,9 +166,9 @@ func (m *Manager) removeProviderKeyProfileDirs(providerID, keyID string) {
 	}
 	sub := "provkey-" + providerID + "-" + keyID
 	for _, adp := range []string{AdapterPi, AdapterOpenCode, AdapterDeepSeek} {
-		_ = os.RemoveAll(m.accountProfileDir(adp, sub))
+		_ = procutil.RemoveAll(m.accountProfileDir(adp, sub))
 	}
 	for adp := range snapshotPluginProviderSyncers() {
-		_ = os.RemoveAll(m.accountProfileDir(adp, sub))
+		_ = procutil.RemoveAll(m.accountProfileDir(adp, sub))
 	}
 }

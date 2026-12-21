@@ -22,6 +22,8 @@ import (
 	"github.com/meow-club/clowder-ai-air/internal/handoff"
 	"github.com/meow-club/clowder-ai-air/internal/localserver"
 	"github.com/meow-club/clowder-ai-air/internal/server"
+
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
 const defaultListenAddr = localserver.DefaultListenAddr
@@ -178,7 +180,7 @@ func stopRunningServerWithOptions(dataPath string, force bool, plannedRestartRea
 	}
 	prevAddr = st.Addr
 	if !isProcessAlive(st.PID) {
-		_ = os.Remove(serverStatePath(dataPath))
+		_ = procutil.Remove(serverStatePath(dataPath))
 		return prevAddr, false, nil
 	}
 	if err := checkWorkingGuard(st.Addr, force); err != nil {
@@ -198,7 +200,7 @@ func stopRunningServerWithOptions(dataPath string, force bool, plannedRestartRea
 	if err := stopServerProcess(st.PID, force); err != nil {
 		return prevAddr, true, err
 	}
-	_ = os.Remove(serverStatePath(dataPath))
+	_ = procutil.Remove(serverStatePath(dataPath))
 	if out != nil {
 		fmt.Fprintf(out, "已停止 Clowder AI (pid=%d)\n", st.PID)
 	}

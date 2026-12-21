@@ -179,18 +179,11 @@ func (cs *configStore) saveLocked() error {
 	if cs.path == "" {
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(cs.path), 0o700); err != nil {
-		return err
-	}
 	raw, err := json.MarshalIndent(cs.cfg, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmp := cs.path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		return err
-	}
-	return procutil.RenameWithRetry(tmp, cs.path)
+	return procutil.WriteFileAtomic(cs.path, raw, 0o600)
 }
 
 func (cs *configStore) snapshot() (Config, *IdentityKey) {
