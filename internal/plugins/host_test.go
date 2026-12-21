@@ -2,6 +2,7 @@ package plugins
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -341,5 +342,85 @@ process.stdin.on("end", () => {
 	}
 	if partial.Error == "" {
 		t.Fatal("expected non-blocking warning in Error when GitHub source failed")
+	}
+}
+
+func TestExternalDiscoveredIconSanitizationAndInstalledFallback(t *testing.T) {
+	pngData := "data:image/png;base64," + base64.StdEncoding.EncodeToString([]byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a})
+	svgData := "data:image/svg+xml;base64," + base64.StdEncoding.EncodeToString([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24"/></svg>`))
+	badSVG := "data:image/svg+xml;base64," + base64.StdEncoding.EncodeToString([]byte(`<svg><script>alert(1)</script></svg>`))
+	badHTML := "data:text/html;base64," + base64.StdEncoding.EncodeToString([]byte(`<h1>hi</h1>`))
+	oversized := "data:image/png;base64," + strings.Repeat("A", maxDiscoveredIconDataURLBytes+16)
+
+	spec := HostPluginSourceSpec{
+		ID:      "forge-enterprise",
+		Name:    "GitForge",
+		Repo:    "org/plugins",
+		RepoURL: "https://git.example.com/org/plugins",
+		Source:  "ssh://git@git.example.com:2222/org/plugins.git",
+	}
+
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{"https", "https://git.example.com/icon.png", "https://git.example.com/icon.png"},
+		{"png-data", pngData, pngData},
+		{"svg-data", svgData, svgData},
+		{"svg-script", badSVG, ""},
+		{"html-data", badHTML, ""},
+		{"js-scheme", "javascript:alert(1)", ""},
+		{"oversized", oversized, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := sanitizeCustomDiscoveredEntry(DiscoveredPlugin{
+				ID:      "demo-ext",
+				Name:    "Demo",
+				IconURL: tc.in,
+			}, spec, nil)
+			if !ok {
+				t.Fatalf("expected plugin to be accepted")
+			}
+			if got.IconURL != tc.want {
+				t.Fatalf("IconURL = %q, want %q", got.IconURL, tc.want)
+			}
+		})
+	}
+
+	// Already-installed plugin with local icon fills in empty remote IconURL via annotateInstalled.
+	pluginsDir := t.TempDir()
+	pdir := filepath.Join(pluginsDir, "demo-local")
+	if err := os.MkdirAll(filepath.Join(pdir, "assets"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pdir, "assets", "icon.svg"), []byte(`<svg/>`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mfBytes, _ := json.Marshal(Manifest{
+		SchemaVersion: ExtensionSchemaVer,
+		ID:            "demo-local",
+		Name:          "Demo Local",
+		Version:       "1.0.0",
+		Kind:          "extension",
+		Icon:          "assets/icon.svg",
+	})
+	if err := os.WriteFile(filepath.Join(pdir, ManifestFileName), mfBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mgr := NewManager(pluginsDir, nil)
+	mgr.SetBundledDirs()
+	mgr.Reload()
+
+	annotated := mgr.annotateInstalled([]DiscoveredPlugin{
+		{ID: "demo-local", Name: "Demo Local", Version: "1.0.0"},
+		{ID: "demo-local", Name: "Demo Local", Version: "1.0.0", IconURL: pngData},
+	})
+	if annotated[0].IconURL != "/api/v1/plugins/demo-local/assets/icon.svg" {
+		t.Fatalf("expected local icon fallback, got %q", annotated[0].IconURL)
+	}
+	if annotated[1].IconURL != pngData {
+		t.Fatalf("expected explicit remote data URL preserved, got %q", annotated[1].IconURL)
 	}
 }

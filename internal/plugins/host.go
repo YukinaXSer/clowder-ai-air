@@ -3,6 +3,7 @@ package plugins
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -225,7 +226,7 @@ func sanitizeCustomDiscoveredEntry(it DiscoveredPlugin, spec HostPluginSourceSpe
 		repo = spec.ID
 	}
 	icon := strings.TrimSpace(it.IconURL)
-	if icon != "" && !isValidHTTPURL(icon) {
+	if icon != "" && !isAllowedDiscoveredIconURL(icon) {
 		icon = ""
 	}
 	it.ID = id
@@ -257,6 +258,47 @@ func sanitizeDiscoverSubpath(raw string) (string, bool) {
 		return "", false
 	}
 	return sub, true
+}
+
+const maxDiscoveredIconDataURLBytes = 128 * 1024
+
+func isAllowedDiscoveredIconURL(raw string) bool {
+	if isValidHTTPURL(raw) {
+		return true
+	}
+	if len(raw) > maxDiscoveredIconDataURLBytes {
+		return false
+	}
+	lower := strings.ToLower(raw)
+	var isSVG bool
+	var b64 string
+	switch {
+	case strings.HasPrefix(lower, "data:image/png;base64,"):
+		b64 = raw[len("data:image/png;base64,"):]
+	case strings.HasPrefix(lower, "data:image/jpeg;base64,"):
+		b64 = raw[len("data:image/jpeg;base64,"):]
+	case strings.HasPrefix(lower, "data:image/webp;base64,"):
+		b64 = raw[len("data:image/webp;base64,"):]
+	case strings.HasPrefix(lower, "data:image/svg+xml;base64,"):
+		b64 = raw[len("data:image/svg+xml;base64,"):]
+		isSVG = true
+	default:
+		return false
+	}
+	if b64 == "" {
+		return false
+	}
+	decoded, err := base64.StdEncoding.DecodeString(b64)
+	if err != nil || len(decoded) == 0 {
+		return false
+	}
+	if isSVG {
+		body := strings.ToLower(string(decoded))
+		if strings.Contains(body, "<script") || strings.Contains(body, "javascript:") || strings.Contains(body, "onload=") || strings.Contains(body, "onerror=") {
+			return false
+		}
+	}
+	return true
 }
 
 func validateHostSpec(pluginID string, host *HostSpec) error {

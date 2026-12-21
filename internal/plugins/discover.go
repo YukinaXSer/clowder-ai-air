@@ -359,6 +359,9 @@ func (m *Manager) annotateInstalled(items []DiscoveredPlugin) []DiscoveredPlugin
 		if cur, ok := installed[it.ID]; ok {
 			it.Installed = true
 			it.InstalledVersion = cur.Version
+			if it.IconURL == "" && cur.IconURL != "" {
+				it.IconURL = cur.IconURL
+			}
 		} else {
 			it.Installed = false
 			it.InstalledVersion = ""
