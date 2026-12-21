@@ -9,6 +9,7 @@ import {
   canDragCrossGroupInProject,
   canDragProjectGroups,
   canDragUnitInZone,
+  collectDuplicatePinnedTitleIds,
   collectReorderedTopicIdsForZone,
   computeSidebarViewMenuPosition,
   createReorderRollbackTracker,
@@ -19,7 +20,6 @@ import {
   restoreTopicSortOrders,
   settleReorderFailure,
   settleReorderSuccess,
-  shouldShowPinnedOriginHint,
   SIDEBAR_VIEW_MENU_WIDTH,
   splitPinnedTopics,
 } from "../src/lib/sidebarView.ts";
@@ -498,29 +498,33 @@ test("splitPinnedTopics excludes archived items and keeps pinned items in global
   assert.equal(regularItems.some((t) => t.pinned && !t.archived), false);
 });
 
-test("smart pinned origin hint stays quiet for single project unique titles and activates otherwise", () => {
+test("pinned duplicate title disambiguator marks only colliding titles and formats origin info", () => {
   const a1 = makeTopic({ id: "a1", title: "Alpha", projects: [P_A], pinned: true, groupName: "Main" });
   const a2 = makeTopic({ id: "a2", title: "Beta", projects: [P_A], pinned: true });
-  const dup = makeTopic({ id: "a3", title: "alpha", projects: [P_A], pinned: true });
+  const dup = makeTopic({ id: "a3", title: "  alpha ", projects: [P_B], pinned: true });
   const b1 = makeTopic({ id: "b1", title: "Gamma", projects: [P_B], pinned: true });
+  const emptyTitle = makeTopic({ id: "e1", title: "   ", projects: [P_A], pinned: true });
+  const emptyTitle2 = makeTopic({ id: "e2", title: "", projects: [P_B], pinned: true });
   const solo = makeTopic({ id: "s1", title: "Solo", projects: [], pinned: true });
   const multi = makeTopic({ id: "m1", title: "Multi", projects: [P_A, P_B], pinned: true });
 
-  assert.equal(shouldShowPinnedOriginHint([a1, a2]), false);
-  assert.equal(shouldShowPinnedOriginHint([a1, dup]), true);
-  assert.equal(shouldShowPinnedOriginHint([a1, b1]), true);
-  assert.equal(shouldShowPinnedOriginHint([a1, solo]), true);
+  assert.deepEqual([...collectDuplicatePinnedTitleIds([a1, a2, b1, solo])], []);
+  assert.deepEqual([...collectDuplicatePinnedTitleIds([a1, a2, dup, b1])].sort(), ["a1", "a3"]);
+  assert.deepEqual([...collectDuplicatePinnedTitleIds([emptyTitle, emptyTitle2])], []);
 
   const originA1 = formatPinnedOriginInfo(a1);
+  assert.equal(originA1.shortLabel, "clowder-ai-air");
   assert.equal(originA1.extraCount, 0);
   assert.ok(originA1.label.includes("clowder-ai-air") && originA1.label.includes("Main"));
   assert.ok(originA1.tooltip.includes("clowder-ai-air") && originA1.tooltip.includes("Main"));
 
   const originMulti = formatPinnedOriginInfo(multi);
+  assert.equal(originMulti.shortLabel, "clowder-ai-air");
   assert.equal(originMulti.extraCount, 1);
   assert.ok(originMulti.tooltip.includes("clowder-ai-air") && originMulti.tooltip.includes("heinote"));
 
   const originSolo = formatPinnedOriginInfo(solo);
+  assert.equal(originSolo.shortLabel, originSolo.label);
   assert.equal(originSolo.extraCount, 0);
   assert.ok(originSolo.label.length > 0 && originSolo.tooltip === originSolo.label);
 });

@@ -303,29 +303,29 @@ export function settleReorderFailure(
 }
 
 /**
- * Smart on-demand origin hint policy for the global Pinned section:
- * - Stay quiet single-line when every pinned topic belongs to the same primary project
- *   and all titles are unique.
- * - Show compact origin subtitle once pinned topics span multiple projects, contain an
- *   unassigned topic, or share duplicate titles.
+ * Identifies pinned topics whose trimmed case-insensitive title collides with
+ * another pinned topic so only colliding rows show an inline project disambiguator.
  */
-export function shouldShowPinnedOriginHint(pinnedTopics: Topic[]): boolean {
-  if (pinnedTopics.length === 0) return false;
-  const projectIds = new Set<string>();
-  const titles = new Set<string>();
+export function collectDuplicatePinnedTitleIds(pinnedTopics: Topic[]): Set<string> {
+  const byTitle = new Map<string, string[]>();
   for (const t of pinnedTopics) {
-    const pid = getPrimaryProjectId(t);
-    if (pid === NO_PROJECT_GROUP_ID) return true;
-    projectIds.add(pid);
-    if (projectIds.size > 1) return true;
     const normTitle = t.title.trim().toLowerCase();
-    if (normTitle && titles.has(normTitle)) return true;
-    titles.add(normTitle);
+    if (!normTitle) continue;
+    const list = byTitle.get(normTitle);
+    if (list) list.push(t.id);
+    else byTitle.set(normTitle, [t.id]);
   }
-  return false;
+  const dupIds = new Set<string>();
+  for (const ids of byTitle.values()) {
+    if (ids.length > 1) {
+      for (const id of ids) dupIds.add(id);
+    }
+  }
+  return dupIds;
 }
 
 export function formatPinnedOriginInfo(topic: Topic): {
+  shortLabel: string;
   label: string;
   extraCount: number;
   tooltip: string;
@@ -341,7 +341,7 @@ export function formatPinnedOriginInfo(topic: Topic): {
     ? topic.projects.map((p) => p.name || p.id).join(" + ")
     : tr("未关联项目", "No Project");
   const tooltip = groupName ? `${fullProjects} · ${groupName}` : fullProjects;
-  return { label, extraCount, tooltip };
+  return { shortLabel: baseName, label, extraCount, tooltip };
 }
 
 /**

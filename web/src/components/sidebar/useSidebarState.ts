@@ -8,7 +8,6 @@ import {
   readCollapsedProjectIds,
   readSidebarProjectOrder,
   readSidebarViewPrefs,
-  shouldShowPinnedOriginHint,
   splitPinnedTopics,
   writeCollapsedProjectIds,
   writeSidebarProjectOrder,
@@ -330,7 +329,6 @@ function useSidebarDerivedViews({
     return splitPinnedTopics(mainList, viewPrefs.sortBy, { alreadySorted: true });
   }, [archivedOnly, mainList, viewPrefs.sortBy]);
 
-  const showPinnedOrigin = useMemo(() => shouldShowPinnedOriginHint(pinnedItems), [pinnedItems]);
   const useProjectGroups = viewPrefs.groupBy === "project" && !pinnedOnly && !archivedOnly;
   const projectGroups = useMemo(() => {
     if (!useProjectGroups) return [];
@@ -386,7 +384,6 @@ function useSidebarDerivedViews({
     mainList,
     pinnedItems,
     regularItems,
-    showPinnedOrigin,
     useProjectGroups,
     projectGroups,
     useTopicTree,
@@ -465,7 +462,6 @@ export function useSidebarState({
     mainList: derived.mainList,
     pinnedItems: derived.pinnedItems,
     regularItems: derived.regularItems,
-    showPinnedOrigin: derived.showPinnedOrigin,
     activePinned,
     useProjectGroups: derived.useProjectGroups,
     projectGroups: derived.projectGroups,

@@ -126,10 +126,13 @@ export function buildTopicDragProps(
 }
 
 export interface PinnedOriginMeta {
+  shortLabel: string;
   label: string;
   extraCount: number;
   tooltip: string;
-  showSubtitle: boolean;
+  showDuplicateTag: boolean;
+  onHover?: (el: HTMLElement, topic: Topic, originTooltip: string) => void;
+  onLeave?: () => void;
 }
 
 export function TopicTitleContent({
@@ -190,18 +193,6 @@ export function MultiProjBadge({
     >
       +{count}
     </span>
-  );
-}
-
-function PinnedOriginSub({ origin }: { origin?: PinnedOriginMeta }) {
-  if (!origin?.showSubtitle) return null;
-  return (
-    <div className="topic-row-origin" title={origin.tooltip}>
-      <span className="topic-row-origin-txt">{origin.label}</span>
-      {origin.extraCount > 0 && (
-        <span className="topic-row-multi-proj">+{origin.extraCount}</span>
-      )}
-    </div>
   );
 }
 
@@ -297,27 +288,51 @@ function UrgentTopicRow({
     <div
       data-topic-id={t.id}
       className={`topic-row${isSelected ? " is-selected" : ""}${isCtxOpen ? " is-ctx-open" : ""}`}
-      title={pinnedOrigin ? pinnedOrigin.tooltip : undefined}
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
+      onMouseEnter={(e) => {
+        setHovered(true);
+        if (
+          pinnedOrigin?.onHover &&
+          !ctx.draggingKey &&
+          ctx.renamingTopicId !== t.id &&
+          ctx.ctxMenuTopicId !== t.id
+        ) {
+          pinnedOrigin.onHover(e.currentTarget, t, pinnedOrigin.tooltip);
+        }
+      }}
+      onMouseLeave={() => {
+        setHovered(false);
+        pinnedOrigin?.onLeave?.();
+      }}
       onFocus={() => setHovered(true)}
       onBlur={(e) => {
-        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setHovered(false);
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+          setHovered(false);
+          pinnedOrigin?.onLeave?.();
+        }
       }}
-      onClick={() => ctx.onSelectTopic(t.id)}
-      onContextMenu={(e) => ctx.onOpenContextMenu(e, t)}
+      onClick={() => {
+        pinnedOrigin?.onLeave?.();
+        ctx.onSelectTopic(t.id);
+      }}
+      onContextMenu={(e) => {
+        pinnedOrigin?.onLeave?.();
+        ctx.onOpenContextMenu(e, t);
+      }}
     >
       <div className="topic-row-top">
         <span className="dot" style={{ background: st.color }} />
         <TopicTitleContent topic={t} ctx={ctx} L={L} />
         <MultiProjBadge topic={t} count={extraProjectCount} L={L} />
+        {pinnedOrigin?.showDuplicateTag && (
+          <span className="topic-row-dup-origin">{pinnedOrigin.shortLabel}</span>
+        )}
         {t.endlessMode && !t.archived && (
           <InfinityIcon size={12} className="topic-row-endless" aria-label={L("无穷模式", "Endless mode")} />
         )}
         {hasActiveSchedule && (
           <Clock size={11} className="topic-row-clock" aria-label={L("已开启定时任务", "Scheduled task active")} />
         )}
-        {t.pinned && (
+        {t.pinned && !pinnedOrigin && (
           <Pin size={11} fill="currentColor" className="topic-row-pin" aria-label={L("已置顶", "Pinned")} />
         )}
         {unread && (
@@ -352,7 +367,6 @@ function UrgentTopicRow({
       <div className={`topic-row-sub${t.status === "error" ? " is-error" : " is-urgent"}`}>
         {t.needsReplyNote || t.statusNote || st.label}
       </div>
-      <PinnedOriginSub origin={pinnedOrigin} />
     </div>
   );
 }
@@ -392,10 +406,7 @@ export function SidebarTopicRow({
     t,
     ctx,
   );
-  const showRowMultiProj =
-    showMultiProjectHint &&
-    !(pinnedOrigin && pinnedOrigin.showSubtitle) &&
-    t.projects.length > 1;
+  const showRowMultiProj = showMultiProjectHint && !pinnedOrigin && t.projects.length > 1;
   const extraProjectCount = showRowMultiProj ? t.projects.length - 1 : 0;
 
   if (urgentStyle && isUrgentStatus) {
@@ -420,23 +431,45 @@ export function SidebarTopicRow({
     <div
       data-topic-id={t.id}
       data-drag-zone={isDraggable ? unitDrag!.zoneId : undefined}
-      className={`topic-row is-compact${pinnedOrigin?.showSubtitle ? " has-origin" : ""}${isSelected ? " is-selected" : ""}${isCtxOpen ? " is-ctx-open" : ""}${unread ? " is-unread" : ""}${t.archived ? " is-archived" : ""}${isDragging ? " is-dragging" : ""}${showDropBefore ? " is-drop-before" : ""}${showDropAfter ? " is-drop-after" : ""}`}
-      title={pinnedOrigin ? pinnedOrigin.tooltip : undefined}
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
+      className={`topic-row is-compact${isSelected ? " is-selected" : ""}${isCtxOpen ? " is-ctx-open" : ""}${unread ? " is-unread" : ""}${t.archived ? " is-archived" : ""}${isDragging ? " is-dragging" : ""}${showDropBefore ? " is-drop-before" : ""}${showDropAfter ? " is-drop-after" : ""}`}
+      onMouseEnter={(e) => {
+        setHovered(true);
+        if (
+          pinnedOrigin?.onHover &&
+          !ctx.draggingKey &&
+          ctx.renamingTopicId !== t.id &&
+          ctx.ctxMenuTopicId !== t.id
+        ) {
+          pinnedOrigin.onHover(e.currentTarget, t, pinnedOrigin.tooltip);
+        }
+      }}
+      onMouseLeave={() => {
+        setHovered(false);
+        pinnedOrigin?.onLeave?.();
+      }}
       onFocus={() => setHovered(true)}
       onBlur={(e) => {
-        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setHovered(false);
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+          setHovered(false);
+          pinnedOrigin?.onLeave?.();
+        }
       }}
-      onPointerDown={onPointerDown}
+      onPointerDown={(e) => {
+        pinnedOrigin?.onLeave?.();
+        onPointerDown?.(e);
+      }}
       onClick={() => {
+        pinnedOrigin?.onLeave?.();
         if (ctx.suppressClickRef.current) {
           ctx.suppressClickRef.current = false;
           return;
         }
         ctx.onSelectTopic(t.id);
       }}
-      onContextMenu={(e) => ctx.onOpenContextMenu(e, t)}
+      onContextMenu={(e) => {
+        pinnedOrigin?.onLeave?.();
+        ctx.onOpenContextMenu(e, t);
+      }}
     >
       <div className="topic-row-top">
         {isWorking && <WorkingIndicator size={13} title={L("干活中", "Working")} />}
@@ -445,6 +478,9 @@ export function SidebarTopicRow({
         )}
         {renderTopicTitleContent(t)}
         <MultiProjBadge topic={t} count={extraProjectCount} L={L} />
+        {pinnedOrigin?.showDuplicateTag && (
+          <span className="topic-row-dup-origin">{pinnedOrigin.shortLabel}</span>
+        )}
         {t.endlessMode && !t.archived && (
           <InfinityIcon
             size={12}
@@ -458,7 +494,7 @@ export function SidebarTopicRow({
         {t.archived && (
           <Archive size={11} className="topic-row-archived-ico" aria-label={L("已归档", "Archived")} />
         )}
-        {t.pinned && !t.archived && (
+        {t.pinned && !t.archived && !pinnedOrigin && (
           <Pin size={11} fill="currentColor" className="topic-row-pin" aria-label={L("已置顶", "Pinned")} />
         )}
         {!t.archived && (ctx.topicPendingCounts?.get(t.id) ?? 0) > 0 && (
@@ -479,7 +515,6 @@ export function SidebarTopicRow({
         )}
         {showActions && <CompactTopicRowActions topic={t} ctx={ctx} L={L} />}
       </div>
-      <PinnedOriginSub origin={pinnedOrigin} />
     </div>
   );
 }

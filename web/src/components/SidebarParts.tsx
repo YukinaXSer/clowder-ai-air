@@ -92,7 +92,6 @@ function SidebarMainBody({
     return state.pinnedItems.length > 0 ? (
       <SidebarPinnedSection
         pinnedItems={state.pinnedItems}
-        showOriginSubtitle={state.showPinnedOrigin}
         urgentStyle
         enableDrag={false}
         hideHeader
@@ -260,7 +259,6 @@ export function SidebarMainSection({
       {state.filterActive && !state.archivedOnly && showPinnedSection && (
         <SidebarPinnedSection
           pinnedItems={state.pinnedItems}
-          showOriginSubtitle={state.showPinnedOrigin}
           urgentStyle
           enableDrag={false}
           inFilter
@@ -340,7 +338,6 @@ export function SidebarTopicListArea({
           {!state.filterActive && !state.archivedOnly && showPinnedSection && (
             <SidebarPinnedSection
               pinnedItems={state.pinnedItems}
-              showOriginSubtitle={state.showPinnedOrigin}
               urgentStyle={false}
               enableDrag={canDragGlobalPinned}
               sectionRef={pinnedSectionRef}
