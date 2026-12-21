@@ -52,6 +52,7 @@ type Manifest struct {
 	Hook             *HookSpec             `json:"hook,omitempty"`
 	Host             *HostSpec             `json:"host,omitempty"`
 	Skills           []string              `json:"skills,omitempty"`
+	MCPServers       []BundledMCPManifest  `json:"mcpServers,omitempty"`
 	UiSlots          []UISlotSpec          `json:"uiSlots,omitempty"`
 	ContentProviders []ContentProviderSpec `json:"contentProviders,omitempty"`
 }
@@ -64,6 +65,21 @@ type ContentProviderSpec struct {
 	Extensions []string `json:"extensions,omitempty"`
 	Entry      string   `json:"entry"`
 	Title      string   `json:"title"`
+}
+
+// BundledMCPManifest declares an MCP server contributed by an active plugin into the native library.
+type BundledMCPManifest struct {
+	Name           string            `json:"name"`
+	Transport      string            `json:"transport,omitempty"` // "stdio" (default) | "http" | "sse"
+	Command        string            `json:"command,omitempty"`
+	Args           []string          `json:"args,omitempty"`
+	Env            map[string]string `json:"env,omitempty"`
+	URL            string            `json:"url,omitempty"`
+	Headers        map[string]string `json:"headers,omitempty"`
+	StartupTimeout int               `json:"startupTimeout,omitempty"`
+	CallTimeout    int               `json:"callTimeout,omitempty"`
+	RouteMode      string            `json:"routeMode,omitempty"` // "" (default) | "router" | "direct"
+	Note           string            `json:"note,omitempty"`
 }
 
 type CatCafeSpec struct {
@@ -268,6 +284,13 @@ func (m *Manifest) Validate() error {
 			return err
 		}
 		m.Skills = skills
+	}
+	if len(m.MCPServers) > 0 {
+		servers, err := validateBundledMCPServers(m.ID, m.MCPServers)
+		if err != nil {
+			return err
+		}
+		m.MCPServers = servers
 	}
 	if m.SchemaVersion == ExtensionSchemaVer {
 		if m.Kind != "extension" {

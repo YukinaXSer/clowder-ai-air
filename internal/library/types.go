@@ -66,6 +66,7 @@ type InstrSet struct {
 type MCPServer struct {
 	AllAgents      bool              `json:"allAgents,omitempty"`
 	Name           string            `json:"name"`
+	PluginID       string            `json:"pluginId,omitempty"`
 	Transport      string            `json:"transport"` // "stdio" | "http" | "sse"
 	Command        string            `json:"command,omitempty"`
 	Args           []string          `json:"args,omitempty"`

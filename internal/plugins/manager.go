@@ -88,7 +88,7 @@ type Manager struct {
 	loaded         map[string]*loadedPlugin
 	order          []string
 	registrySyncer func([]ActiveCLIPlugin)
-	skillSyncer    func([]BundledSkill)
+	librarySyncer  func(BundledLibrary)
 	onReload       []func()
 	discover       *discoverState
 }
@@ -165,9 +165,9 @@ func (m *Manager) OnReload(fn func()) {
 }
 
 type pluginRegistryBundle struct {
-	rtSpecs       []runtime.AdapterSpec
-	activeCLI     []ActiveCLIPlugin
-	bundledSkills []BundledSkill
+	rtSpecs    []runtime.AdapterSpec
+	activeCLI  []ActiveCLIPlugin
+	bundledLib BundledLibrary
 }
 
 // Reload scans pluginsDir on disk, validates each plugin, atomically updates runtime and
@@ -183,12 +183,12 @@ func (m *Manager) Reload() []PluginInfo {
 	m.order = order
 	m.rev++
 	syncer := m.registrySyncer
-	skillSyncer := m.skillSyncer
+	librarySyncer := m.librarySyncer
 	callbacks := append([]func(){}, m.onReload...)
 	m.mu.Unlock()
 
 	m.invalidateDiscoverCache()
-	m.syncPluginRegistries(bundle, syncer, skillSyncer)
+	m.syncPluginRegistries(bundle, syncer, librarySyncer)
 	for _, cb := range callbacks {
 		cb()
 	}
@@ -244,7 +244,10 @@ func scanInstalledPlugins(dir string, bundledDirs []string, reg RegistryFile) (m
 			continue
 		}
 		if len(lp.Manifest.Skills) > 0 {
-			bundle.bundledSkills = append(bundle.bundledSkills, resolveBundledSkills(lp.ID, lp.Dir, lp.Manifest.Skills)...)
+			bundle.bundledLib.Skills = append(bundle.bundledLib.Skills, resolveBundledSkills(lp.ID, lp.Dir, lp.Manifest.Skills)...)
+		}
+		if len(lp.Manifest.MCPServers) > 0 {
+			bundle.bundledLib.MCPServers = append(bundle.bundledLib.MCPServers, resolveBundledMCPServers(lp.ID, lp.Dir, lp.Manifest.MCPServers)...)
 		}
 		if lp.Manifest.Kind == "extension" {
 			continue
@@ -287,7 +290,7 @@ func loadSingleInstalledPlugin(dirID, dirPath string, bundled bool, reg Registry
 	return lp
 }
 
-func (m *Manager) syncPluginRegistries(bundle pluginRegistryBundle, syncer func([]ActiveCLIPlugin), skillSyncer func([]BundledSkill)) {
+func (m *Manager) syncPluginRegistries(bundle pluginRegistryBundle, syncer func([]ActiveCLIPlugin), librarySyncer func(BundledLibrary)) {
 	runtime.RegisterPluginSpecs(bundle.rtSpecs)
 	if m.runners != nil {
 		m.runners.SyncPluginRunners(bundle.rtSpecs)
@@ -295,8 +298,8 @@ func (m *Manager) syncPluginRegistries(bundle pluginRegistryBundle, syncer func(
 	if syncer != nil {
 		syncer(bundle.activeCLI)
 	}
-	if skillSyncer != nil {
-		skillSyncer(bundle.bundledSkills)
+	if librarySyncer != nil {
+		librarySyncer(bundle.bundledLib)
 	}
 }
 

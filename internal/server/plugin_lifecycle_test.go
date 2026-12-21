@@ -69,6 +69,13 @@ process.stdin.on("end", () => {
   "version": "1.0.0",
   "kind": "extension",
   "skills": ["skills/hcloud-mock"],
+  "mcpServers": [
+    {
+      "name": "hcloud-mock-mcp",
+      "transport": "stdio",
+      "command": "hcloud-mock-mcp"
+    }
+  ],
   "hook": {
     "command": ["node", "hook.mjs"],
     "timeoutSeconds": 15,
@@ -109,8 +116,12 @@ process.stdin.on("end", () => {
 	if _, err := os.Lstat(claudeSkill); err != nil {
 		t.Fatalf("expected bundled skill synced to claude: %v", err)
 	}
+	claudeCfgRaw, err := os.ReadFile(filepath.Join(home, ".claude.json"))
+	if err != nil || !strings.Contains(string(claudeCfgRaw), "hcloud-mock-mcp") {
+		t.Fatalf("expected bundled MCP synced to ~/.claude.json: err=%v body=%s", err, string(claudeCfgRaw))
+	}
 
-	// 2. HTTP remove plugin -> uninstall hook removes marker + skill withdrawn from ~/.claude/skills/hcloud-mock.
+	// 2. HTTP remove plugin -> uninstall hook removes marker + skill & MCP withdrawn from Claude.
 	recDel := httptest.NewRecorder()
 	srv.mux.ServeHTTP(recDel, httptest.NewRequest(http.MethodDelete, "/api/v1/plugins/hcloud-mock", nil))
 	if recDel.Code != http.StatusOK {
@@ -121,5 +132,9 @@ process.stdin.on("end", () => {
 	}
 	if _, err := os.Lstat(claudeSkill); !os.IsNotExist(err) {
 		t.Fatalf("expected bundled skill withdrawn from claude, err=%v", err)
+	}
+	claudeCfgAfter, err := os.ReadFile(filepath.Join(home, ".claude.json"))
+	if err != nil || strings.Contains(string(claudeCfgAfter), "hcloud-mock-mcp") {
+		t.Fatalf("expected bundled MCP withdrawn from ~/.claude.json: err=%v body=%s", err, string(claudeCfgAfter))
 	}
 }

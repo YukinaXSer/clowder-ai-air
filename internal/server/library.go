@@ -26,7 +26,7 @@ func (s *Server) SetLibraryManager(mgr *library.Manager) {
 		if s.companion != nil {
 			s.companion.SetLibrarySyncer(librarySyncerFor(mgr))
 		}
-		s.attachPluginSkillSyncer()
+		s.attachPluginLibrarySyncer()
 		_ = s.routerSvc()
 	}
 }

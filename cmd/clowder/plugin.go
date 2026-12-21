@@ -139,16 +139,36 @@ func pluginHTTPJSON(method, url string, body any, dst any) error {
 func newOfflinePluginManager(dataPath string) *plugins.Manager {
 	pm := plugins.NewManager(plugins.DefaultPluginsDir(dataPath), nil)
 	lib := library.NewManager(library.DefaultDirForDB(dataPath))
-	pm.SetSkillSyncer(func(skills []plugins.BundledSkill) {
-		mapped := make([]library.PluginBundledSkill, 0, len(skills))
-		for _, sk := range skills {
-			mapped = append(mapped, library.PluginBundledSkill{
+	pm.SetLibrarySyncer(func(bundled plugins.BundledLibrary) {
+		skills := make([]library.PluginBundledSkill, 0, len(bundled.Skills))
+		for _, sk := range bundled.Skills {
+			skills = append(skills, library.PluginBundledSkill{
 				PluginID: sk.PluginID,
 				Name:     sk.Name,
 				Dir:      sk.Dir,
 			})
 		}
-		_, _ = lib.SyncPluginSkills(mapped)
+		mcps := make([]library.PluginBundledMCP, 0, len(bundled.MCPServers))
+		for _, srv := range bundled.MCPServers {
+			mcps = append(mcps, library.PluginBundledMCP{
+				PluginID:       srv.PluginID,
+				Name:           srv.Name,
+				Transport:      srv.Transport,
+				Command:        srv.Command,
+				Args:           srv.Args,
+				Env:            srv.Env,
+				URL:            srv.URL,
+				Headers:        srv.Headers,
+				StartupTimeout: srv.StartupTimeout,
+				CallTimeout:    srv.CallTimeout,
+				RouteMode:      srv.RouteMode,
+				Note:           srv.Note,
+			})
+		}
+		_, _ = lib.SyncPluginResources(library.PluginBundledResources{
+			Skills:     skills,
+			MCPServers: mcps,
+		})
 	})
 	return pm
 }

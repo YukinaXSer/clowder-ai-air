@@ -29,6 +29,28 @@ type BundledSkill struct {
 	Dir      string
 }
 
+// BundledMCPServer describes a validated MCP server contributed by an active plugin.
+type BundledMCPServer struct {
+	PluginID       string
+	Name           string
+	Transport      string
+	Command        string
+	Args           []string
+	Env            map[string]string
+	URL            string
+	Headers        map[string]string
+	StartupTimeout int
+	CallTimeout    int
+	RouteMode      string
+	Note           string
+}
+
+// BundledLibrary aggregates all native library contributions from active plugins.
+type BundledLibrary struct {
+	Skills     []BundledSkill
+	MCPServers []BundledMCPServer
+}
+
 type installedPluginCommit struct {
 	ID          string
 	Manifest    Manifest
@@ -51,10 +73,148 @@ func lifecycleCapabilities(mf Manifest) []string {
 	if len(mf.Skills) > 0 {
 		caps = append(caps, "技能包")
 	}
+	if len(mf.MCPServers) > 0 {
+		caps = append(caps, "MCP 服务")
+	}
 	if hasLifecycleHook(mf.Hook) {
 		caps = append(caps, "工具生命周期")
 	}
 	return caps
+}
+
+func validateBundledMCPServers(pluginID string, raw []BundledMCPManifest) ([]BundledMCPManifest, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	seen := map[string]bool{}
+	out := make([]BundledMCPManifest, 0, len(raw))
+	for i, item := range raw {
+		norm, err := normalizeBundledMCPManifest(pluginID, i, item)
+		if err != nil {
+			return nil, err
+		}
+		if seen[norm.Name] {
+			return nil, fmt.Errorf("插件 %q 声明了重复的 MCP 服务 %q", pluginID, norm.Name)
+		}
+		seen[norm.Name] = true
+		out = append(out, norm)
+	}
+	return out, nil
+}
+
+func normalizeBundledMCPManifest(pluginID string, idx int, item BundledMCPManifest) (BundledMCPManifest, error) {
+	name := strings.TrimSpace(item.Name)
+	if !validBundledSkillNameRe.MatchString(name) || strings.EqualFold(name, "clowder-router") {
+		return BundledMCPManifest{}, fmt.Errorf("插件 %q 的 mcpServers[%d].name %q 无效", pluginID, idx, item.Name)
+	}
+	transport := strings.ToLower(strings.TrimSpace(item.Transport))
+	if transport == "" {
+		if strings.TrimSpace(item.URL) != "" {
+			transport = "http"
+		} else {
+			transport = "stdio"
+		}
+	}
+	if transport != "stdio" && transport != "http" && transport != "sse" {
+		return BundledMCPManifest{}, fmt.Errorf("插件 %q 的 MCP %q 使用了不支持的 transport %q", pluginID, name, item.Transport)
+	}
+	routeMode := strings.ToLower(strings.TrimSpace(item.RouteMode))
+	if routeMode != "" && routeMode != "router" && routeMode != "direct" {
+		return BundledMCPManifest{}, fmt.Errorf("插件 %q 的 MCP %q 使用了无效的 routeMode %q", pluginID, name, item.RouteMode)
+	}
+	norm := BundledMCPManifest{
+		Name:           name,
+		Transport:      transport,
+		StartupTimeout: item.StartupTimeout,
+		CallTimeout:    item.CallTimeout,
+		RouteMode:      routeMode,
+		Note:           strings.TrimSpace(item.Note),
+	}
+	if transport == "stdio" {
+		norm.Command = strings.TrimSpace(item.Command)
+		if norm.Command == "" {
+			return BundledMCPManifest{}, fmt.Errorf("插件 %q 的 stdio MCP %q 缺少 command", pluginID, name)
+		}
+		if len(item.Args) > 0 {
+			norm.Args = append([]string(nil), item.Args...)
+		}
+		if len(item.Env) > 0 {
+			norm.Env = cloneStringMap(item.Env)
+		}
+	} else {
+		norm.URL = strings.TrimSpace(item.URL)
+		if !strings.HasPrefix(norm.URL, "http://") && !strings.HasPrefix(norm.URL, "https://") {
+			return BundledMCPManifest{}, fmt.Errorf("插件 %q 的远程 MCP %q 缺少合法 http(s) URL", pluginID, name)
+		}
+		if len(item.Headers) > 0 {
+			norm.Headers = cloneStringMap(item.Headers)
+		}
+	}
+	return norm, nil
+}
+
+func cloneStringMap(src map[string]string) map[string]string {
+	if len(src) == 0 {
+		return nil
+	}
+	dst := make(map[string]string, len(src))
+	for k, v := range src {
+		dst[k] = v
+	}
+	return dst
+}
+
+func expandPluginDirPlaceholder(val, pluginDir string) string {
+	if pluginDir == "" || !strings.Contains(val, "${PLUGIN_DIR}") {
+		return val
+	}
+	return strings.ReplaceAll(val, "${PLUGIN_DIR}", pluginDir)
+}
+
+func resolveBundledMCPServers(pluginID, pluginDir string, items []BundledMCPManifest) []BundledMCPServer {
+	if len(items) == 0 {
+		return nil
+	}
+	realDir := ""
+	if strings.TrimSpace(pluginDir) != "" {
+		if abs, err := filepath.Abs(pluginDir); err == nil {
+			realDir = abs
+			if eval, err := filepath.EvalSymlinks(abs); err == nil {
+				realDir = eval
+			}
+		}
+	}
+	out := make([]BundledMCPServer, 0, len(items))
+	for _, raw := range items {
+		srv := BundledMCPServer{
+			PluginID:       pluginID,
+			Name:           raw.Name,
+			Transport:      raw.Transport,
+			Command:        expandPluginDirPlaceholder(raw.Command, realDir),
+			URL:            raw.URL,
+			StartupTimeout: raw.StartupTimeout,
+			CallTimeout:    raw.CallTimeout,
+			RouteMode:      raw.RouteMode,
+			Note:           raw.Note,
+		}
+		if len(raw.Args) > 0 {
+			srv.Args = make([]string, len(raw.Args))
+			for i, a := range raw.Args {
+				srv.Args[i] = expandPluginDirPlaceholder(a, realDir)
+			}
+		}
+		if len(raw.Env) > 0 {
+			srv.Env = make(map[string]string, len(raw.Env))
+			for k, v := range raw.Env {
+				srv.Env[k] = expandPluginDirPlaceholder(v, realDir)
+			}
+		}
+		if len(raw.Headers) > 0 {
+			srv.Headers = cloneStringMap(raw.Headers)
+		}
+		out = append(out, srv)
+	}
+	return out
 }
 
 func validateBundledSkillPaths(pluginID string, rels []string) ([]string, error) {
@@ -144,34 +304,39 @@ func resolveBundledSkills(pluginID, pluginDir string, rels []string) []BundledSk
 	return out
 }
 
-// SetSkillSyncer registers a host-level callback that mirrors bundled plugin skills
-// into the native library on every plugin reload.
-func (m *Manager) SetSkillSyncer(fn func([]BundledSkill)) {
+// SetLibrarySyncer registers a unified host-level callback that mirrors bundled plugin
+// library resources (skills and MCP servers) into the native library on every reload.
+func (m *Manager) SetLibrarySyncer(fn func(BundledLibrary)) {
 	m.mu.Lock()
-	m.skillSyncer = fn
-	skills := m.activeBundledSkillsLocked()
+	m.librarySyncer = fn
+	lib := m.activeBundledLibraryLocked()
 	hasLoaded := len(m.order) > 0
 	m.mu.Unlock()
 	if fn != nil && hasLoaded {
-		fn(skills)
+		fn(lib)
 	}
 }
 
-// ActiveBundledSkills returns all valid skill folders bundled by enabled, healthy plugins.
-func (m *Manager) ActiveBundledSkills() []BundledSkill {
+// ActiveBundledLibrary returns all valid skills and MCP servers contributed by enabled, healthy plugins.
+func (m *Manager) ActiveBundledLibrary() BundledLibrary {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	return m.activeBundledSkillsLocked()
+	return m.activeBundledLibraryLocked()
 }
 
-func (m *Manager) activeBundledSkillsLocked() []BundledSkill {
-	var out []BundledSkill
+func (m *Manager) activeBundledLibraryLocked() BundledLibrary {
+	var out BundledLibrary
 	for _, id := range m.order {
 		lp := m.loaded[id]
-		if lp == nil || lp.Err != "" || !lp.Enabled || len(lp.Manifest.Skills) == 0 {
+		if lp == nil || lp.Err != "" || !lp.Enabled {
 			continue
 		}
-		out = append(out, resolveBundledSkills(lp.ID, lp.Dir, lp.Manifest.Skills)...)
+		if len(lp.Manifest.Skills) > 0 {
+			out.Skills = append(out.Skills, resolveBundledSkills(lp.ID, lp.Dir, lp.Manifest.Skills)...)
+		}
+		if len(lp.Manifest.MCPServers) > 0 {
+			out.MCPServers = append(out.MCPServers, resolveBundledMCPServers(lp.ID, lp.Dir, lp.Manifest.MCPServers)...)
+		}
 	}
 	return out
 }

@@ -18,6 +18,10 @@ func TestManifestSkillsAndLifecycleHookValidation(t *testing.T) {
 		Version:       "1.0.0",
 		Kind:          "extension",
 		Skills:        []string{"skills/hcloud"},
+		MCPServers: []BundledMCPManifest{
+			{Name: "octo-mcp", Transport: "stdio", Command: "octo-mcp", Args: []string{"--stdio"}},
+			{Name: "remote-mcp", URL: "https://example.com/mcp"},
+		},
 		Hook: &HookSpec{
 			Command: []string{"node", "hook.mjs"},
 			Actions: []string{"install", "update", "uninstall"},
@@ -51,6 +55,21 @@ func TestManifestSkillsAndLifecycleHookValidation(t *testing.T) {
 		m.Skills = bad
 		if err := m.Validate(); err == nil {
 			t.Fatalf("expected error for invalid skills %v", bad)
+		}
+	}
+
+	// Invalid MCP declarations must be rejected.
+	for _, bad := range [][]BundledMCPManifest{
+		{{Name: "clowder-router", Command: "x"}},
+		{{Name: "../bad", Command: "x"}},
+		{{Name: "no-cmd", Transport: "stdio"}},
+		{{Name: "bad-url", Transport: "http", URL: "ftp://example.com"}},
+		{{Name: "dup", Command: "a"}, {Name: "dup", Command: "b"}},
+	} {
+		m := mf
+		m.MCPServers = bad
+		if err := m.Validate(); err == nil {
+			t.Fatalf("expected error for invalid mcpServers %+v", bad)
 		}
 	}
 }
@@ -98,6 +117,9 @@ process.stdin.on("end", () => {
 			Version:       ver,
 			Kind:          "extension",
 			Skills:        []string{"skills/demo-tool"},
+			MCPServers: []BundledMCPManifest{
+				{Name: "demo-mcp", Transport: "stdio", Command: "node", Args: []string{"${PLUGIN_DIR}/mcp.js"}},
+			},
 			Hook: &HookSpec{
 				Command:        []string{"node", "hook.mjs"},
 				TimeoutSeconds: 15,
@@ -113,9 +135,12 @@ process.stdin.on("end", () => {
 
 	pluginsDir := filepath.Join(tmp, "plugins")
 	mgr := NewManager(pluginsDir, nil)
-	var syncedSkills [][]BundledSkill
-	mgr.SetSkillSyncer(func(skills []BundledSkill) {
-		syncedSkills = append(syncedSkills, append([]BundledSkill(nil), skills...))
+	var syncedLibs []BundledLibrary
+	mgr.SetLibrarySyncer(func(lib BundledLibrary) {
+		syncedLibs = append(syncedLibs, BundledLibrary{
+			Skills:     append([]BundledSkill(nil), lib.Skills...),
+			MCPServers: append([]BundledMCPServer(nil), lib.MCPServers...),
+		})
 	})
 
 	// 1. Failed install rolls back cleanly without leaving orphan files.
@@ -128,16 +153,20 @@ process.stdin.on("end", () => {
 	}
 	t.Setenv("FAIL_INSTALL", "")
 
-	// 2. Successful install runs install hook and syncs bundled skills.
+	// 2. Successful install runs install hook and syncs bundled skills + MCP servers.
 	res, err := mgr.Install(context.Background(), InstallRequest{Source: srcDir})
 	if err != nil {
 		t.Fatalf("Install failed: %v", err)
 	}
-	if len(res.Installed) != 1 || len(syncedSkills) == 0 || len(syncedSkills[len(syncedSkills)-1]) != 1 {
-		t.Fatalf("expected 1 installed plugin and 1 synced skill, got res=%+v synced=%+v", res, syncedSkills)
+	last := syncedLibs[len(syncedLibs)-1]
+	if len(res.Installed) != 1 || len(last.Skills) != 1 || len(last.MCPServers) != 1 {
+		t.Fatalf("expected 1 installed plugin, 1 skill, 1 MCP server, got res=%+v last=%+v", res, last)
 	}
-	if got := syncedSkills[len(syncedSkills)-1][0]; got.PluginID != "demo-pack" || got.Name != "demo-tool" {
+	if got := last.Skills[0]; got.PluginID != "demo-pack" || got.Name != "demo-tool" {
 		t.Fatalf("unexpected bundled skill: %+v", got)
+	}
+	if got := last.MCPServers[0]; got.PluginID != "demo-pack" || got.Name != "demo-mcp" || !strings.HasSuffix(got.Args[0], "/mcp.js") || strings.Contains(got.Args[0], "${PLUGIN_DIR}") {
+		t.Fatalf("unexpected bundled MCP server (expected ${PLUGIN_DIR} expanded): %+v", got)
 	}
 
 	// 3. Update runs update hook.
@@ -146,26 +175,26 @@ process.stdin.on("end", () => {
 		t.Fatalf("Update failed: res=%+v err=%v", updRes, err)
 	}
 
-	// 4. Disable withdraws bundled skills; re-enable restores them.
+	// 4. Disable withdraws bundled skills + MCP; re-enable restores them.
 	if _, err := mgr.SetEnabled("demo-pack", false); err != nil {
 		t.Fatalf("disable failed: %v", err)
 	}
-	if len(syncedSkills[len(syncedSkills)-1]) != 0 {
-		t.Fatalf("expected 0 bundled skills while disabled, got %+v", syncedSkills[len(syncedSkills)-1])
+	if last = syncedLibs[len(syncedLibs)-1]; len(last.Skills) != 0 || len(last.MCPServers) != 0 {
+		t.Fatalf("expected 0 bundled resources while disabled, got %+v", last)
 	}
 	if _, err := mgr.SetEnabled("demo-pack", true); err != nil {
 		t.Fatalf("re-enable failed: %v", err)
 	}
-	if len(syncedSkills[len(syncedSkills)-1]) != 1 {
-		t.Fatalf("expected bundled skill restored after re-enable, got %+v", syncedSkills[len(syncedSkills)-1])
+	if last = syncedLibs[len(syncedLibs)-1]; len(last.Skills) != 1 || len(last.MCPServers) != 1 {
+		t.Fatalf("expected bundled resources restored after re-enable, got %+v", last)
 	}
 
-	// 5. Remove runs uninstall hook before deleting directory and withdraws bundled skills.
+	// 5. Remove runs uninstall hook before deleting directory and withdraws bundled skills + MCP.
 	if err := mgr.RemoveContext(context.Background(), "demo-pack"); err != nil {
 		t.Fatalf("RemoveContext failed: %v", err)
 	}
-	if len(syncedSkills[len(syncedSkills)-1]) != 0 {
-		t.Fatalf("expected 0 bundled skills after remove, got %+v", syncedSkills[len(syncedSkills)-1])
+	if last = syncedLibs[len(syncedLibs)-1]; len(last.Skills) != 0 || len(last.MCPServers) != 0 {
+		t.Fatalf("expected 0 bundled resources after remove, got %+v", last)
 	}
 
 	rawLog, err := os.ReadFile(logFile)

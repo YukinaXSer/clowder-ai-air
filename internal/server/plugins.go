@@ -24,7 +24,7 @@ func (s *Server) SetPluginsManager(pm *plugins.Manager) {
 		return
 	}
 	AttachPluginRegistries(pm)
-	s.attachPluginSkillSyncer()
+	s.attachPluginLibrarySyncer()
 	syncHostFeedbackPrompt(pm)
 	pm.OnReload(func() {
 		syncHostFeedbackPrompt(pm)
@@ -63,24 +63,48 @@ func (s *Server) SetPluginsManager(pm *plugins.Manager) {
 	})
 }
 
-func (s *Server) attachPluginSkillSyncer() {
+func (s *Server) attachPluginLibrarySyncer() {
 	if s.plugins == nil || s.library == nil {
 		return
 	}
 	lib := s.library
-	s.plugins.SetSkillSyncer(func(skills []plugins.BundledSkill) {
-		mapped := make([]library.PluginBundledSkill, 0, len(skills))
-		for _, sk := range skills {
-			mapped = append(mapped, library.PluginBundledSkill{
-				PluginID: sk.PluginID,
-				Name:     sk.Name,
-				Dir:      sk.Dir,
-			})
-		}
-		if _, err := lib.SyncPluginSkills(mapped); err != nil {
-			log.Printf("warn: sync plugin bundled skills failed: %v", err)
+	s.plugins.SetLibrarySyncer(func(bundled plugins.BundledLibrary) {
+		if _, err := lib.SyncPluginResources(mapBundledLibraryResources(bundled)); err != nil {
+			log.Printf("warn: sync plugin bundled library resources failed: %v", err)
 		}
 	})
+}
+
+func mapBundledLibraryResources(bundled plugins.BundledLibrary) library.PluginBundledResources {
+	skills := make([]library.PluginBundledSkill, 0, len(bundled.Skills))
+	for _, sk := range bundled.Skills {
+		skills = append(skills, library.PluginBundledSkill{
+			PluginID: sk.PluginID,
+			Name:     sk.Name,
+			Dir:      sk.Dir,
+		})
+	}
+	mcps := make([]library.PluginBundledMCP, 0, len(bundled.MCPServers))
+	for _, srv := range bundled.MCPServers {
+		mcps = append(mcps, library.PluginBundledMCP{
+			PluginID:       srv.PluginID,
+			Name:           srv.Name,
+			Transport:      srv.Transport,
+			Command:        srv.Command,
+			Args:           srv.Args,
+			Env:            srv.Env,
+			URL:            srv.URL,
+			Headers:        srv.Headers,
+			StartupTimeout: srv.StartupTimeout,
+			CallTimeout:    srv.CallTimeout,
+			RouteMode:      srv.RouteMode,
+			Note:           srv.Note,
+		})
+	}
+	return library.PluginBundledResources{
+		Skills:     skills,
+		MCPServers: mcps,
+	}
 }
 
 func syncHostFeedbackPrompt(pm *plugins.Manager) {

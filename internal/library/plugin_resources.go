@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -23,33 +24,64 @@ type PluginBundledSkill struct {
 	Dir      string
 }
 
-// SyncPluginSkills reconciles plugin-owned skills in the native library with the
-// currently active plugins. User-owned skills (PluginID == "") are never overwritten,
-// unchanged plugin skills are a fast no-op, and skills from disabled or uninstalled
-// plugins are removed and withdrawn from all synced agents.
-func (m *Manager) SyncPluginSkills(desired []PluginBundledSkill) (SyncResult, error) {
-	desiredByName := indexValidPluginSkills(desired)
+// PluginBundledMCP describes an MCP server provided by an active plugin.
+type PluginBundledMCP struct {
+	PluginID       string
+	Name           string
+	Transport      string
+	Command        string
+	Args           []string
+	Env            map[string]string
+	URL            string
+	Headers        map[string]string
+	StartupTimeout int
+	CallTimeout    int
+	RouteMode      string
+	Note           string
+}
+
+// PluginBundledResources aggregates all native library items contributed by active plugins.
+type PluginBundledResources struct {
+	Skills     []PluginBundledSkill
+	MCPServers []PluginBundledMCP
+}
+
+// SyncPluginResources reconciles all plugin-owned skills and MCP servers in the native
+// library in a single atomic pass. User-owned items (PluginID == "") are never overwritten,
+// unchanged plugin items are a fast no-op, and items from disabled or uninstalled plugins
+// are removed and withdrawn from all synced agents.
+func (m *Manager) SyncPluginResources(desired PluginBundledResources) (SyncResult, error) {
+	desiredSkills := indexValidPluginSkills(desired.Skills)
+	desiredMCP := indexValidPluginMCP(desired.MCPServers)
 
 	m.mu.Lock()
-	defer m.mu.Unlock()
-
 	lib, isFresh, err := m.loadLocked()
 	if err != nil {
+		m.mu.Unlock()
 		return SyncResult{}, err
 	}
-	changed, err := m.reconcilePluginSkillsLocked(lib, desiredByName)
+	skillsChanged, err := m.reconcilePluginSkillsLocked(lib, desiredSkills)
 	if err != nil {
+		m.mu.Unlock()
 		return SyncResult{}, err
 	}
-	if !changed {
+	mcpChanged := reconcilePluginMCPLocked(lib, desiredMCP)
+	if !skillsChanged && !mcpChanged {
+		m.mu.Unlock()
 		return SyncResult{}, nil
 	}
 	if err := m.materializeFreshBuiltinsLocked(lib, isFresh); err != nil {
+		m.mu.Unlock()
 		return SyncResult{}, err
 	}
 	res := m.syncLocked(lib, m.targets())
 	if err := m.saveLocked(lib); err != nil {
+		m.mu.Unlock()
 		return res, err
+	}
+	m.mu.Unlock()
+	if mcpChanged {
+		m.notifyRouterChanged()
 	}
 	return res, nil
 }
@@ -72,6 +104,134 @@ func indexValidPluginSkills(desired []PluginBundledSkill) map[string]PluginBundl
 		out[name] = PluginBundledSkill{PluginID: pid, Name: name, Dir: dir}
 	}
 	return out
+}
+
+func indexValidPluginMCP(desired []PluginBundledMCP) map[string]MCPServer {
+	out := make(map[string]MCPServer, len(desired))
+	for _, item := range desired {
+		pid := strings.TrimSpace(item.PluginID)
+		name := strings.TrimSpace(item.Name)
+		if pid == "" || validateServerName(name) != nil {
+			continue
+		}
+		if _, dup := out[name]; dup {
+			continue
+		}
+		srv := MCPServer{
+			Name:           name,
+			PluginID:       pid,
+			Transport:      strings.ToLower(strings.TrimSpace(item.Transport)),
+			Command:        strings.TrimSpace(item.Command),
+			Args:           slices.Clone(item.Args),
+			Env:            maps.Clone(item.Env),
+			URL:            strings.TrimSpace(item.URL),
+			Headers:        maps.Clone(item.Headers),
+			StartupTimeout: item.StartupTimeout,
+			CallTimeout:    item.CallTimeout,
+			Note:           strings.TrimSpace(item.Note),
+			AllAgents:      true,
+			Agents:         []string{},
+		}
+		srv.Transport = normalizeTransport(srv)
+		if srv.Remote() {
+			if srv.URL == "" {
+				continue
+			}
+			srv.Command, srv.Args, srv.Env = "", nil, nil
+		} else {
+			if srv.Command == "" {
+				continue
+			}
+			srv.URL, srv.Headers = "", nil
+		}
+		if normRoute, err := NormalizeRouteMode(item.RouteMode); err == nil {
+			srv.RouteMode = normRoute
+		}
+		out[name] = srv
+	}
+	return out
+}
+
+func reconcilePluginMCPLocked(lib *Library, desiredByName map[string]MCPServer) bool {
+	changed := false
+	// 1. Remove MCP servers whose owning plugin was disabled, uninstalled, or dropped the server.
+	for i := len(lib.MCP) - 1; i >= 0; i-- {
+		srv := lib.MCP[i]
+		if strings.TrimSpace(srv.PluginID) == "" {
+			continue
+		}
+		want, ok := desiredByName[srv.Name]
+		if ok && want.PluginID == srv.PluginID {
+			continue
+		}
+		lib.MCP = slices.Delete(lib.MCP, i, i+1)
+		for _, p := range lib.Projects {
+			delete(p.Servers, srv.Name)
+		}
+		changed = true
+	}
+
+	// 2. Install or update desired plugin-owned MCP servers without touching user-owned ones.
+	existingByName := make(map[string]int, len(lib.MCP))
+	for i := range lib.MCP {
+		existingByName[lib.MCP[i].Name] = i
+	}
+	names := make([]string, 0, len(desiredByName))
+	for name := range desiredByName {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	for _, name := range names {
+		want := desiredByName[name]
+		if idx, exists := existingByName[name]; exists {
+			cur := &lib.MCP[idx]
+			if strings.TrimSpace(cur.PluginID) != want.PluginID {
+				// Owned by the user or another plugin: never overwrite.
+				continue
+			}
+			if pluginMCPSpecMatches(*cur, want) {
+				continue
+			}
+			// Preserve user scope, disabled/paused state, and custom route mode across plugin updates.
+			cur.Transport = want.Transport
+			cur.Command = want.Command
+			cur.Args = slices.Clone(want.Args)
+			cur.Env = maps.Clone(want.Env)
+			cur.URL = want.URL
+			cur.Headers = maps.Clone(want.Headers)
+			cur.StartupTimeout = want.StartupTimeout
+			cur.CallTimeout = want.CallTimeout
+			cur.Note = want.Note
+			if cur.RouteMode == "" && want.RouteMode != "" {
+				cur.RouteMode = want.RouteMode
+			}
+			changed = true
+			continue
+		}
+		lib.MCP = append(lib.MCP, want)
+		existingByName[name] = len(lib.MCP) - 1
+		changed = true
+	}
+	return changed
+}
+
+func pluginMCPSpecMatches(a, b MCPServer) bool {
+	if a.Transport != b.Transport ||
+		a.Command != b.Command ||
+		a.URL != b.URL ||
+		a.StartupTimeout != b.StartupTimeout ||
+		a.CallTimeout != b.CallTimeout ||
+		a.Note != b.Note {
+		return false
+	}
+	if !slices.Equal(a.Args, b.Args) {
+		return false
+	}
+	if !maps.Equal(a.Env, b.Env) || !maps.Equal(a.Headers, b.Headers) {
+		return false
+	}
+	return true
 }
 
 func (m *Manager) reconcilePluginSkillsLocked(lib *Library, desiredByName map[string]PluginBundledSkill) (bool, error) {
@@ -210,7 +370,7 @@ func skillDirsMatch(dirA, dirB string) (bool, error) {
 	}
 	hashB, err := skillDirFingerprint(dirB)
 	if err != nil {
-		return false, nil
+		return false, err
 	}
 	return hashA == hashB, nil
 }
