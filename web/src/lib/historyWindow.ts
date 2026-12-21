@@ -1,6 +1,60 @@
 export const HISTORY_WINDOW_INITIAL = 40;
 export const HISTORY_WINDOW_STEP = 40;
 export const HISTORY_WINDOW_CONTEXT = 10;
+export const DESKTOP_MESSAGES_PAGE_LIMIT = 60;
+
+export interface SeqMessageLike {
+  id: string;
+  seq: number;
+}
+
+export function mergePrependedMessages<T extends SeqMessageLike>(
+  older: readonly T[],
+  current: readonly T[],
+): T[] {
+  if (older.length === 0) return current as T[];
+  if (current.length === 0) return [...older];
+  const seen = new Set<string>();
+  const out: T[] = [];
+  for (const m of older) {
+    if (seen.has(m.id)) continue;
+    seen.add(m.id);
+    out.push(m);
+  }
+  for (const m of current) {
+    if (seen.has(m.id)) continue;
+    seen.add(m.id);
+    out.push(m);
+  }
+  out.sort((a, b) => a.seq - b.seq);
+  return out;
+}
+
+export function reconcilePagedSnapshot<T extends SeqMessageLike>(
+  prevItems: readonly T[],
+  prevHasMore: boolean,
+  latestItems: readonly T[],
+  latestHasMore: boolean,
+): { items: T[]; hasMore: boolean; oldestSeq: number } {
+  if (latestItems.length === 0) {
+    return { items: [], hasMore: false, oldestSeq: 0 };
+  }
+  const latestOldestSeq = latestItems[0].seq;
+  const keptOlder = prevItems.filter((m) => m.seq > 0 && m.seq < latestOldestSeq);
+  if (keptOlder.length === 0) {
+    return {
+      items: latestItems as T[],
+      hasMore: latestHasMore,
+      oldestSeq: latestOldestSeq,
+    };
+  }
+  const merged = mergePrependedMessages(keptOlder, latestItems);
+  return {
+    items: merged,
+    hasMore: prevHasMore,
+    oldestSeq: merged[0]?.seq ?? latestOldestSeq,
+  };
+}
 
 export interface WindowableItem {
   kind: "message" | "dm_group";

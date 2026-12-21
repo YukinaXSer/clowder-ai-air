@@ -55,6 +55,8 @@ interface ChatTimelineViewProps {
   visibleItems: TimelineItem[];
   visibleStartIndex: number;
   hiddenCount: number;
+  hasMoreOnServer?: boolean;
+  loadingOlderMessages?: boolean;
   highlightedMsgId: string | null;
   copiedMsgId: string | null;
   showJumpToBottom: boolean;
@@ -263,17 +265,25 @@ export function ChatTimelineView(props: ChatTimelineViewProps) {
             />
           )}
 
-          {props.hiddenCount > 0 && (
+          {(props.hiddenCount > 0 || props.hasMoreOnServer) && (
             <div className="timeline-history-gate" ref={props.historyGateRef}>
               <button
                 type="button"
                 className="timeline-history-btn"
+                disabled={Boolean(props.loadingOlderMessages)}
                 onClick={props.onLoadEarlier}
               >
-                {L(
-                  `还有 ${props.hiddenCount} 条更早记录 · 点击或向上滚动加载`,
-                  `${props.hiddenCount} earlier messages · click or scroll up to load`,
-                )}
+                {props.loadingOlderMessages
+                  ? L("正在加载更早记录…", "Loading earlier messages…")
+                  : props.hiddenCount > 0
+                    ? L(
+                        `还有 ${props.hiddenCount} 条更早记录 · 点击或向上滚动加载`,
+                        `${props.hiddenCount} earlier messages · click or scroll up to load`,
+                      )
+                    : L(
+                        "加载更早记录 · 点击或向上滚动加载",
+                        "Load earlier messages · click or scroll up",
+                      )}
               </button>
             </div>
           )}

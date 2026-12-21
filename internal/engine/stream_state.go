@@ -359,6 +359,7 @@ func (sb *streamBuffer) appendThinking(text string, now time.Time) (stepID strin
 }
 
 func (sb *streamBuffer) appendToolEvent(ev store.ToolEvent) (int64, store.ToolEvent) {
+	ev = clipToolEventForStorage(ev)
 	sb.mu.Lock()
 	if ev.Type == "tool_result" {
 		// Clear transient live preview from the paired tool_use so persisted

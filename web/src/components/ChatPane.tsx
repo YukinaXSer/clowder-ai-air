@@ -62,6 +62,10 @@ interface ChatPaneProps {
   projects: Project[];
   messages: Message[];
   messagesLoaded: boolean;
+  hasMoreMessages?: boolean;
+  loadingOlderMessages?: boolean;
+  onLoadOlderMessages?: () => void;
+  onEnsureAllMessagesLoaded?: () => void;
   agents: Agent[];
   harnesses?: DetectedHarness[];
   activeAgents: string[];
@@ -568,6 +572,8 @@ function ChatPaneTimelineSlot({
       visibleItems={scroll.visibleItems}
       visibleStartIndex={scroll.visibleStartIndex}
       hiddenCount={scroll.hiddenCount}
+      hasMoreOnServer={props.hasMoreMessages}
+      loadingOlderMessages={props.loadingOlderMessages}
       highlightedMsgId={scroll.highlightedMsgId}
       copiedMsgId={dragCopy.copiedMsgId}
       showJumpToBottom={scroll.showJumpToBottom}
@@ -636,6 +642,10 @@ export function ChatPane(props: ChatPaneProps) {
   const chatRightInset = useSceneOverlayInset(chatColRef, sceneOpen, topic.id);
   const scroll = useChatTimelineScroll({
     topicId: topic.id, topicIdRef, messages, messagesLoaded,
+    hasMoreOnServer: props.hasMoreMessages,
+    loadingOlderMessages: props.loadingOlderMessages,
+    onLoadOlderMessages: props.onLoadOlderMessages,
+    onEnsureAllMessagesLoaded: props.onEnsureAllMessagesLoaded,
     focusMessageId: props.focusMessageId, onFocusMessageHandled: props.onFocusMessageHandled,
   });
   const dragCopy = useChatDragAndCopy({ topicId: topic.id, topicIdRef, composerRef });

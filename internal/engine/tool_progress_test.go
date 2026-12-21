@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -11,6 +12,59 @@ import (
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
+
+func TestClipToolEventForStorageBoundsJSONInputAndUTF8Output(t *testing.T) {
+	// 1. Oversized write_file JSON input stays valid JSON with path preserved and bounded size.
+	bigInputObj := map[string]any{
+		"Path":    "/repo/web/index.html",
+		"Content": strings.Repeat("<div>大型页面内容测试</div>\n", 6000), // ~180 KB
+	}
+	rawIn, _ := json.Marshal(bigInputObj)
+	clippedUse := clipToolEventForStorage(store.ToolEvent{
+		ID:       "call-1",
+		Type:     "tool_use",
+		ToolName: "write_file",
+		Input:    string(rawIn),
+	})
+	if len(clippedUse.Input) > maxPersistedToolInputBytes {
+		t.Fatalf("expected clipped input <= %d bytes, got %d", maxPersistedToolInputBytes, len(clippedUse.Input))
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(clippedUse.Input), &parsed); err != nil {
+		t.Fatalf("clipped JSON input must remain valid JSON: %v", err)
+	}
+	if parsed["Path"] != "/repo/web/index.html" {
+		t.Fatalf("expected Path metadata preserved, got %v", parsed["Path"])
+	}
+	if contentStr, _ := parsed["Content"].(string); !strings.Contains(contentStr, "truncated") {
+		t.Fatalf("expected truncated marker in oversized Content field")
+	}
+
+	// 2. Oversized UTF-8 tool_result output retains both head and tail diagnostics cleanly.
+	bigOut := "HEADER_START\n" + strings.Repeat("中文命令执行日志行🚀\n", 4000) + "FINAL_ERROR_TAIL"
+	clippedRes := clipToolEventForStorage(store.ToolEvent{
+		ID:       "call-1",
+		Type:     "tool_result",
+		ToolName: "run_command",
+		Output:   bigOut,
+	})
+	if len(clippedRes.Output) > maxPersistedToolOutputBytes {
+		t.Fatalf("expected clipped output <= %d bytes, got %d", maxPersistedToolOutputBytes, len(clippedRes.Output))
+	}
+	if !utf8.ValidString(clippedRes.Output) {
+		t.Fatalf("clipped output broke UTF-8 boundary")
+	}
+	if !strings.HasPrefix(clippedRes.Output, "HEADER_START\n") || !strings.HasSuffix(clippedRes.Output, "FINAL_ERROR_TAIL") {
+		t.Fatalf("expected both head and tail preserved in clipped output")
+	}
+
+	// 3. Thinking events are never truncated.
+	bigThink := strings.Repeat("thinking trace ", 3000)
+	thinkEv := clipToolEventForStorage(store.ToolEvent{Type: "thinking", Output: bigThink})
+	if thinkEv.Output != bigThink {
+		t.Fatalf("thinking event must not be truncated")
+	}
+}
 
 func TestClipToolProgressTailBoundsLinesAndUTF8Bytes(t *testing.T) {
 	// 1. Line bound (including trailing newline and CRLF normalization).

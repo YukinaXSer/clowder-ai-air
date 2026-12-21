@@ -143,6 +143,10 @@ function TopicChatSlot(props: TopicChatSlotProps) {
       projects={workspace.projects}
       messages={stream.resolvedTopicMessages}
       messagesLoaded={stream.resolvedTopicMessagesLoaded}
+      hasMoreMessages={stream.resolvedHasMoreMessages}
+      loadingOlderMessages={stream.resolvedLoadingOlderMessages}
+      onLoadOlderMessages={stream.loadOlderMessages}
+      onEnsureAllMessagesLoaded={stream.ensureAllMessagesLoaded}
       agents={workspace.agents}
       harnesses={extras.harnesses}
       activeAgents={stream.resolvedActiveAgents}

@@ -2,6 +2,10 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { captureTimelineSnapshot } from "../src/components/chat/chatTimelineScrollHelpers.ts";
+import {
+  mergePrependedMessages,
+  reconcilePagedSnapshot,
+} from "../src/lib/historyWindow.ts";
 import type { Message, SuggestTask } from "../src/lib/api.ts";
 import { createSuggestTaskRefreshController } from "../src/lib/smartGroups.ts";
 import {
@@ -759,4 +763,45 @@ test("ChatTimelineRow MessageInfo performs all layout reads before style mutatio
     lastRead < firstWrite,
     `MessageInfo must complete all layout reads before mutating styles (lastRead=${lastRead}, firstWrite=${firstWrite})`,
   );
+});
+
+test("desktop message pagination merges prepended pages without duplicates and preserves loaded history across reconnect snapshots", () => {
+  const older = [
+    makeMessage({ id: "m1", seq: 1 }),
+    makeMessage({ id: "m2", seq: 2 }),
+    makeMessage({ id: "m3", seq: 3 }),
+  ];
+  const current = [
+    makeMessage({ id: "m3", seq: 3 }),
+    makeMessage({ id: "m4", seq: 4 }),
+    makeMessage({ id: "m5", seq: 5 }),
+  ];
+  const merged = mergePrependedMessages(older, current);
+  assert.deepEqual(
+    merged.map((m) => m.id),
+    ["m1", "m2", "m3", "m4", "m5"],
+  );
+
+  // Reconnect returns latest page [4, 5, 6] with hasMore=true, while user already loaded [1..5] (prevHasMore=false).
+  const latestPage = [
+    makeMessage({ id: "m4", seq: 4 }),
+    makeMessage({ id: "m5", seq: 5 }),
+    makeMessage({ id: "m6", seq: 6 }),
+  ];
+  const rec = reconcilePagedSnapshot(merged, false, latestPage, true);
+  assert.deepEqual(
+    rec.items.map((m) => m.id),
+    ["m1", "m2", "m3", "m4", "m5", "m6"],
+  );
+  assert.equal(rec.hasMore, false);
+  assert.equal(rec.oldestSeq, 1);
+
+  // Fresh topic load with no prior older history adopts latestPage's hasMore & oldestSeq directly.
+  const fresh = reconcilePagedSnapshot([], false, latestPage, true);
+  assert.deepEqual(
+    fresh.items.map((m) => m.id),
+    ["m4", "m5", "m6"],
+  );
+  assert.equal(fresh.hasMore, true);
+  assert.equal(fresh.oldestSeq, 4);
 });
