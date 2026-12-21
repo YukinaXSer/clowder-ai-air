@@ -60,15 +60,6 @@ function LanguageRow({
         <div className="seg" role="group" aria-label={t("general.language.title")}>
           <button
             type="button"
-            className={`seg-btn${localePref === "auto" ? " is-active" : ""}`}
-            aria-pressed={localePref === "auto"}
-            disabled={switchingStyle}
-            onClick={() => void onSelectLocale("auto")}
-          >
-            <span>{t("general.language.auto")}</span>
-          </button>
-          <button
-            type="button"
             className={`seg-btn${localePref === "zh-CN" ? " is-active" : ""}`}
             aria-pressed={localePref === "zh-CN"}
             disabled={switchingStyle}
@@ -84,6 +75,15 @@ function LanguageRow({
             onClick={() => void onSelectLocale("en")}
           >
             <span>{t("general.language.en")}</span>
+          </button>
+          <button
+            type="button"
+            className={`seg-btn${localePref === "auto" ? " is-active" : ""}`}
+            aria-pressed={localePref === "auto"}
+            disabled={switchingStyle}
+            onClick={() => void onSelectLocale("auto")}
+          >
+            <span>{t("general.language.auto")}</span>
           </button>
         </div>
       </div>

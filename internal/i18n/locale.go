@@ -27,15 +27,15 @@ var (
 	hostLocaleValue    Locale
 )
 
-// NormalizeLocalePref maps persisted/unknown values to a valid LocalePref (defaulting to auto).
+// NormalizeLocalePref maps persisted/unknown values to a valid LocalePref (defaulting to zh-CN).
 func NormalizeLocalePref(raw string) LocalePref {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "zh-cn":
-		return PrefZhCN
+	case "auto":
+		return PrefAuto
 	case "en":
 		return PrefEn
 	default:
-		return PrefAuto
+		return PrefZhCN
 	}
 }
 
@@ -152,12 +152,12 @@ func SetHostLocaleForTest(loc Locale) func() {
 // ResolveLocale resolves a LocalePref to a concrete supported Locale.
 func ResolveLocale(pref LocalePref) Locale {
 	switch NormalizeLocalePref(string(pref)) {
-	case PrefZhCN:
-		return LocaleZhCN
+	case PrefAuto:
+		return HostLocale()
 	case PrefEn:
 		return LocaleEn
 	default:
-		return HostLocale()
+		return LocaleZhCN
 	}
 }
 

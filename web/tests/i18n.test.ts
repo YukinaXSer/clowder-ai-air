@@ -1,6 +1,14 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { createTranslator, MESSAGES_EN, MESSAGES_ZH, translate, type MessageKey } from "../src/lib/i18n.ts";
+import {
+  createTranslator,
+  MESSAGES_EN,
+  MESSAGES_ZH,
+  normalizeLocalePref,
+  readCachedLocale,
+  translate,
+  type MessageKey,
+} from "../src/lib/i18n.ts";
 import { buildMentionAliasTable, findInlineTokensInText } from "../src/lib/composerHighlight.ts";
 import { computeDraftRoutingPreview } from "../src/lib/routingPreview.ts";
 import { buildMemberUpdatePayload } from "../src/lib/memberDraft.ts";
@@ -33,6 +41,11 @@ describe("i18n foundation", () => {
       tZh("general.language.hintAuto", { resolved: "简体中文" }),
       "跟随主机（当前：简体中文）",
     );
+    assert.equal(normalizeLocalePref(undefined), "zh-CN");
+    assert.equal(normalizeLocalePref(""), "zh-CN");
+    assert.equal(normalizeLocalePref("auto"), "auto");
+    assert.equal(normalizeLocalePref("en"), "en");
+    assert.deepEqual(readCachedLocale("local"), { locale: "zh-CN", resolvedLocale: "zh-CN" });
   });
 
   it("aligns mention highlighting and draft routing preview across locales & custom names", () => {

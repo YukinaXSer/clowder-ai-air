@@ -32,8 +32,8 @@ export function detectBrowserLocale(): Locale {
 }
 
 export function normalizeLocalePref(raw: unknown): LocalePref {
-  if (raw === "zh-CN" || raw === "en" || raw === "auto") return raw;
-  return "auto";
+  if (raw === "auto" || raw === "zh-CN" || raw === "en") return raw;
+  return "zh-CN";
 }
 
 export function normalizeResolvedLocale(raw: unknown, fallback: Locale = "zh-CN"): Locale {
@@ -52,12 +52,12 @@ export function readCachedLocale(hostKey = "local"): {
 } {
   const fallbackResolved = hostKey === "local" ? "zh-CN" : detectBrowserLocale();
   if (typeof window === "undefined") {
-    return { locale: "auto", resolvedLocale: fallbackResolved };
+    return { locale: "zh-CN", resolvedLocale: fallbackResolved };
   }
   try {
     const raw = localStorage.getItem(storageKeyForHost(hostKey));
     if (!raw) {
-      return { locale: "auto", resolvedLocale: fallbackResolved };
+      return { locale: "zh-CN", resolvedLocale: fallbackResolved };
     }
     const parsed = JSON.parse(raw) as { locale?: unknown; resolvedLocale?: unknown };
     return {
@@ -65,7 +65,7 @@ export function readCachedLocale(hostKey = "local"): {
       resolvedLocale: normalizeResolvedLocale(parsed.resolvedLocale, fallbackResolved),
     };
   } catch {
-    return { locale: "auto", resolvedLocale: fallbackResolved };
+    return { locale: "zh-CN", resolvedLocale: fallbackResolved };
   }
 }
 
@@ -376,7 +376,7 @@ export function createI18nContextValue(
 }
 
 export const I18nContext = createContext<I18nContextValue>(
-  createI18nContextValue("auto", "zh-CN"),
+  createI18nContextValue("zh-CN", "zh-CN"),
 );
 
 export function useI18n(): I18nContextValue {

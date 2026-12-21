@@ -35,7 +35,7 @@ func (s *Server) EvaluateAgentsReadiness(ctx context.Context, agents []store.Age
 	if s == nil || len(agents) == 0 {
 		return agents
 	}
-	loc := i18n.HostLocale()
+	loc := i18n.LocaleZhCN
 	if s.store != nil {
 		loc = s.store.GetResolvedLocale(ctx)
 	}
@@ -149,7 +149,7 @@ func (s *Server) ReportAgentAuthFailure(agent store.Agent, reason string) {
 	}
 	reason = strings.TrimSpace(reason)
 	if reason == "" {
-		loc := i18n.HostLocale()
+		loc := i18n.LocaleZhCN
 		if s.store != nil {
 			loc = s.store.GetResolvedLocale(context.Background())
 		}

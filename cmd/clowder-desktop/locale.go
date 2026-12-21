@@ -26,7 +26,7 @@ func currentDesktopLocale() i18n.Locale {
 	if set {
 		return val
 	}
-	return i18n.HostLocale()
+	return i18n.LocaleZhCN
 }
 
 func setDesktopLocale(loc i18n.Locale) bool {

@@ -409,7 +409,7 @@ function useMobileHostAppearance(
   setAgents: React.Dispatch<React.SetStateAction<Agent[]>>,
 ) {
   const [uiStyle, setUiStyle] = useState<UIStyle>(() => readCachedUIStyle());
-  const [localePref, setLocalePref] = useState<LocalePref>("auto");
+  const [localePref, setLocalePref] = useState<LocalePref>("zh-CN");
   const [resolvedLocale, setResolvedLocale] = useState<Locale>(() => detectBrowserLocale());
   const [catPresets, setCatPresets] = useState<CatCafePreset[]>(() =>
     localizeCatCafePresets(DEFAULT_CAT_CAFE_PRESETS, detectBrowserLocale()),
@@ -439,7 +439,7 @@ function useMobileHostAppearance(
     hostLoadSeqRef.current += 1;
     if (!activeHostId) {
       const browserLoc = detectBrowserLocale();
-      setLocalePref("auto");
+      setLocalePref("zh-CN");
       setResolvedLocale(browserLoc);
       setCatPresets(localizeCatCafePresets(DEFAULT_CAT_CAFE_PRESETS, browserLoc));
       return;

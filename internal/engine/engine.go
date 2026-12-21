@@ -222,7 +222,7 @@ func (e *Engine) SetCompanionPromptResolver(fn func(agentID, topicID string) str
 
 func (e *Engine) resolvedLocale(ctx context.Context) i18n.Locale {
 	if e.store == nil {
-		return i18n.HostLocale()
+		return i18n.LocaleZhCN
 	}
 	if ctx == nil {
 		ctx = context.Background()

@@ -44,14 +44,16 @@ func TestUIStyleAPIAndAgentIdentityLifecycle(t *testing.T) {
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
-	// 1. GET /api/v1/ui-style defaults to catcafe with all BuiltinSpecs presets.
+	// 1. GET /api/v1/ui-style defaults to catcafe + zh-CN with all BuiltinSpecs presets.
 	resp, err := http.Get(ts.URL + "/api/v1/ui-style")
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET /api/v1/ui-style failed: err=%v status=%v", err, resp.StatusCode)
 	}
 	var styleSnap struct {
-		Style   store.UIStyle         `json:"style"`
-		Presets []store.CatCafePreset `json:"presets"`
+		Style          store.UIStyle         `json:"style"`
+		Locale         i18n.LocalePref       `json:"locale"`
+		ResolvedLocale i18n.Locale           `json:"resolvedLocale"`
+		Presets        []store.CatCafePreset `json:"presets"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&styleSnap); err != nil {
 		t.Fatal(err)
@@ -59,6 +61,9 @@ func TestUIStyleAPIAndAgentIdentityLifecycle(t *testing.T) {
 	_ = resp.Body.Close()
 	if styleSnap.Style != store.UIStyleCatCafe {
 		t.Fatalf("expected default catcafe, got %q", styleSnap.Style)
+	}
+	if styleSnap.Locale != i18n.PrefZhCN || styleSnap.ResolvedLocale != i18n.LocaleZhCN {
+		t.Fatalf("expected default locale zh-CN, got locale=%q resolved=%q", styleSnap.Locale, styleSnap.ResolvedLocale)
 	}
 	if len(styleSnap.Presets) != len(runtime.BuiltinSpecs()) {
 		t.Fatalf("presets len=%d != BuiltinSpecs len=%d", len(styleSnap.Presets), len(runtime.BuiltinSpecs()))

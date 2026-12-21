@@ -15,7 +15,8 @@ import (
 )
 
 func TestServerRelayAPIAndPairingLifecycle(t *testing.T) {
-	t.Parallel()
+	// Mutates package-level relay.DefaultOfficialRelayURL; must not run in parallel
+	// with other tests that read relay.DefaultRelayHTTPBase().
 	officialHub := relay.NewHub("", nil, "official-1.0")
 	officialSrv := httptest.NewServer(officialHub.Handler())
 	defer officialSrv.Close()

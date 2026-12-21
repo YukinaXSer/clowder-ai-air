@@ -283,7 +283,7 @@ func pickDefaultMainAgent(agents []store.Agent) (store.Agent, bool) {
 
 func (m *Manager) resolvedLocale(ctx context.Context) i18n.Locale {
 	if m.store == nil {
-		return i18n.HostLocale()
+		return i18n.LocaleZhCN
 	}
 	if ctx == nil {
 		ctx = context.Background()

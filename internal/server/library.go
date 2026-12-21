@@ -49,7 +49,7 @@ func (s *Server) wireLibraryLocale(mgr *library.Manager) {
 		if s.store != nil {
 			return s.store.GetResolvedLocale(context.Background())
 		}
-		return i18n.HostLocale()
+		return i18n.LocaleZhCN
 	})
 }
 

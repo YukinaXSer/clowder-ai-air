@@ -376,6 +376,9 @@ func TestEnsureDailyTopicNormalizesLegacyTitlesIdempotentlyAndPreservesCustom(t 
 			t.Fatal(err)
 		}
 		defer st.Close()
+		if err := st.SetLocalePref(ctx, i18n.PrefAuto); err != nil {
+			t.Fatal(err)
+		}
 
 		mgr := NewManager(filepath.Join(dir, "companion"), st, nil, nil)
 		snap, err := mgr.EnsureReady(ctx)

@@ -10,7 +10,7 @@ import (
 
 func TestUIStyleResolutionAndCustomNameMigration(t *testing.T) {
 	t.Parallel()
-	restoreHost := i18n.SetHostLocaleForTest(i18n.LocaleZhCN)
+	restoreHost := i18n.SetHostLocaleForTest(i18n.LocaleEn)
 	defer restoreHost()
 
 	ctx := context.Background()
@@ -21,17 +21,17 @@ func TestUIStyleResolutionAndCustomNameMigration(t *testing.T) {
 		t.Fatalf("open s1: %v", err)
 	}
 
-	// Default style is catcafe and locale pref is auto (resolved to host zh-CN here).
+	// Default style is catcafe and locale pref defaults to zh-CN even when host locale is en.
 	style, err := s1.GetUIStyle(ctx)
 	if err != nil || style != UIStyleCatCafe {
 		t.Fatalf("expected default ui style catcafe, got %q err=%v", style, err)
 	}
 	pref, err := s1.GetLocalePref(ctx)
-	if err != nil || pref != i18n.PrefAuto {
-		t.Fatalf("expected default locale pref auto, got %q err=%v", pref, err)
+	if err != nil || pref != i18n.PrefZhCN {
+		t.Fatalf("expected default locale pref zh-CN, got %q err=%v", pref, err)
 	}
 	if loc := s1.GetResolvedLocale(ctx); loc != i18n.LocaleZhCN {
-		t.Fatalf("expected resolved locale zh-CN, got %q", loc)
+		t.Fatalf("expected default resolved locale zh-CN, got %q", loc)
 	}
 
 	// Seed one default agent and one pre-renamed agent, then simulate migration flag unset.

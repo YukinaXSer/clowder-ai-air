@@ -72,10 +72,35 @@ func TestDetectHostLocaleFromPriorityAndFallback(t *testing.T) {
 	}
 }
 
+func TestNormalizeLocalePrefDefaultsToZhCN(t *testing.T) {
+	cases := []struct {
+		in   string
+		want LocalePref
+	}{
+		{"", PrefZhCN},
+		{"   ", PrefZhCN},
+		{"unknown", PrefZhCN},
+		{"zh-CN", PrefZhCN},
+		{"zh-cn", PrefZhCN},
+		{"en", PrefEn},
+		{"EN", PrefEn},
+		{"auto", PrefAuto},
+		{" AUTO ", PrefAuto},
+	}
+	for _, tc := range cases {
+		if got := NormalizeLocalePref(tc.in); got != tc.want {
+			t.Errorf("NormalizeLocalePref(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
 func TestResolveLocaleAndCLILocale(t *testing.T) {
 	restore := SetHostLocaleForTest(LocaleEn)
 	defer restore()
 
+	if got := ResolveLocale(""); got != LocaleZhCN {
+		t.Fatalf("ResolveLocale(\"\") = %q, want zh-CN", got)
+	}
 	if got := ResolveLocale(PrefAuto); got != LocaleEn {
 		t.Fatalf("ResolveLocale(auto) = %q, want en", got)
 	}

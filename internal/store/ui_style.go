@@ -461,11 +461,11 @@ func (s *Store) SetUIStyle(ctx context.Context, style UIStyle) error {
 	return s.SetSetting(ctx, settingUIStyle, string(parsed))
 }
 
-// GetLocalePref reads the persisted instance locale preference (defaulting to auto).
+// GetLocalePref reads the persisted instance locale preference (defaulting to zh-CN).
 func (s *Store) GetLocalePref(ctx context.Context) (i18n.LocalePref, error) {
 	val, err := s.GetSetting(ctx, settingLocale)
 	if err != nil {
-		return i18n.PrefAuto, err
+		return i18n.PrefZhCN, err
 	}
 	return i18n.NormalizeLocalePref(val), nil
 }
@@ -479,11 +479,12 @@ func (s *Store) SetLocalePref(ctx context.Context, pref i18n.LocalePref) error {
 	return s.SetSetting(ctx, settingLocale, string(parsed))
 }
 
-// GetResolvedLocale reads the persisted locale preference and resolves "auto" via the host locale.
+// GetResolvedLocale reads the persisted locale preference (defaulting to zh-CN)
+// and resolves "auto" via the host locale.
 func (s *Store) GetResolvedLocale(ctx context.Context) i18n.Locale {
 	pref, err := s.GetLocalePref(ctx)
 	if err != nil {
-		return i18n.HostLocale()
+		return i18n.LocaleZhCN
 	}
 	return i18n.ResolveLocale(pref)
 }
