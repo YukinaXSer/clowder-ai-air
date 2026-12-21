@@ -5,6 +5,9 @@ import {
   beginReorderAttempt,
   buildSidebarProjectGroups,
   buildBatchTopicSections,
+  clearFolderDisplayLimitsForKey,
+  computeFolderVisibleWindow,
+  computeNextFolderDisplayLimit,
   selectedGroupTopics,
   canDragCrossGroupInProject,
   canDragProjectGroups,
@@ -13,11 +16,17 @@ import {
   collectReorderedTopicIdsForZone,
   computeSidebarViewMenuPosition,
   createReorderRollbackTracker,
+  findActiveFolderEntry,
+  FOLDER_TOPIC_EXPAND_STEP,
+  FOLDER_TOPIC_INITIAL_LIMIT,
+  FOLDER_TOPIC_TAIL_GRACE,
   formatPinnedOriginInfo,
   getPrimaryProjectId,
   mergeReorderedProjectOrder,
   NO_PROJECT_GROUP_ID,
+  projectFolderLimitKey,
   restoreTopicSortOrders,
+  sectionFolderLimitKey,
   settleReorderFailure,
   settleReorderSuccess,
   SIDEBAR_VIEW_MENU_WIDTH,
@@ -812,4 +821,138 @@ test("buildSidebarProjectGroups aggregates unread and status indicators for proj
   assert.equal(projInc.unreadTopicCount, 3);
   assert.equal(projInc.sections.find((s) => s.name === "Active")?.unreadCount, 5);
   assert.equal(projInc.sections.find((s) => s.name === "Active")?.unreadTopicCount, 2);
+});
+
+test("computeFolderVisibleWindow enforces initial 10-item limit, tail grace, +20 step, and disabled bypass", () => {
+  assert.equal(FOLDER_TOPIC_INITIAL_LIMIT, 10);
+  assert.equal(FOLDER_TOPIC_EXPAND_STEP, 20);
+  assert.equal(FOLDER_TOPIC_TAIL_GRACE, 2);
+
+  // <= 12 items (10 + 2 tail grace) render in full with no truncation or collapse button.
+  const twelve = Array.from({ length: 12 }, (_, i) => `t-${i}`);
+  const win12 = computeFolderVisibleWindow(twelve);
+  assert.equal(win12.items.length, 12);
+  assert.equal(win12.hiddenItemCount, 0);
+  assert.equal(win12.hiddenTopicCount, 0);
+  assert.equal(win12.canCollapse, false);
+
+  // 13 items truncate to 10 with 3 hidden.
+  const thirteen = Array.from({ length: 13 }, (_, i) => `t-${i}`);
+  const win13 = computeFolderVisibleWindow(thirteen);
+  assert.equal(win13.items.length, 10);
+  assert.equal(win13.hiddenItemCount, 3);
+  assert.equal(win13.hiddenTopicCount, 3);
+  assert.equal(win13.nextStepCount, 3);
+  assert.equal(win13.canCollapse, false);
+
+  // 32 items: default 10 -> click +20 reaches 30, tail of 2 is absorbed into full 32, and canCollapse flips true.
+  const thirtyTwo = Array.from({ length: 32 }, (_, i) => `t-${i}`);
+  const win32Init = computeFolderVisibleWindow(thirtyTwo);
+  assert.equal(win32Init.items.length, 10);
+  assert.equal(win32Init.hiddenTopicCount, 22);
+  assert.equal(win32Init.nextStepCount, 22);
+  assert.equal(win32Init.canCollapse, false);
+
+  const nextLimit = computeNextFolderDisplayLimit(undefined);
+  assert.equal(nextLimit, 30);
+  const win32Expanded = computeFolderVisibleWindow(thirtyTwo, { expandedLimit: nextLimit });
+  assert.equal(win32Expanded.items.length, 32);
+  assert.equal(win32Expanded.hiddenItemCount, 0);
+  assert.equal(win32Expanded.hiddenTopicCount, 0);
+  assert.equal(win32Expanded.canCollapse, true);
+
+  // 55 items: 10 -> 30 (25 hidden, nextStep 20) -> 50 (5 hidden, nextStep 5) -> 70 (all 55).
+  const fiftyFive = Array.from({ length: 55 }, (_, i) => `t-${i}`);
+  const step1 = computeFolderVisibleWindow(fiftyFive, { expandedLimit: 30 });
+  assert.equal(step1.items.length, 30);
+  assert.equal(step1.hiddenTopicCount, 25);
+  assert.equal(step1.nextStepCount, 20);
+  assert.equal(step1.canCollapse, true);
+
+  // Search / filter disables truncation completely.
+  const bypassed = computeFolderVisibleWindow(fiftyFive, { disabled: true });
+  assert.equal(bypassed.items.length, 55);
+  assert.equal(bypassed.hiddenTopicCount, 0);
+  assert.equal(bypassed.canCollapse, false);
+});
+
+test("computeFolderVisibleWindow counts nested branch topics accurately via countItem", () => {
+  const units = Array.from({ length: 15 }, (_, i) => ({
+    id: `u-${i}`,
+    topicCount: i === 12 ? 3 : 1,
+  }));
+  const win = computeFolderVisibleWindow(units, { countItem: (u) => u.topicCount });
+  assert.equal(win.items.length, 10);
+  assert.equal(win.hiddenItemCount, 5);
+  // Units 10, 11, 12(3), 13, 14 => 1+1+3+1+1 = 7 topics hidden, all revealed on next step.
+  assert.equal(win.hiddenTopicCount, 7);
+  assert.equal(win.nextStepCount, 7);
+});
+
+test("clearFolderDisplayLimitsForKey resets collapsed section or whole project tree without touching siblings", () => {
+  const projA = projectFolderLimitKey("p-a");
+  const secA1 = sectionFolderLimitKey("p-a", "Alpha");
+  const secA2 = sectionFolderLimitKey("p-a", "Beta");
+  const projB = projectFolderLimitKey("p-b");
+  const initial = { [projA]: 30, [secA1]: 30, [secA2]: 50, [projB]: 30 };
+
+  // Collapsing one section only resets that section.
+  const afterSecCollapse = clearFolderDisplayLimitsForKey(initial, "p-a::Alpha");
+  assert.deepEqual(afterSecCollapse, { [projA]: 30, [secA2]: 50, [projB]: 30 });
+
+  // Collapsing the whole project resets its ungrouped list and all child sections, keeping p-b intact.
+  const afterProjCollapse = clearFolderDisplayLimitsForKey(initial, "p-a");
+  assert.deepEqual(afterProjCollapse, { [projB]: 30 });
+
+  // No matching keys returns the exact same reference.
+  const unchanged = clearFolderDisplayLimitsForKey(initial, "p-c");
+  assert.equal(unchanged, initial);
+});
+
+test("findActiveFolderEntry locates older topics in manual sections, ungrouped lists, and subtopic branches", () => {
+  const project = { ...P_A, topicGroups: ["Deep"] };
+  const sectionTopics = Array.from({ length: 15 }, (_, i) =>
+    makeTopic({
+      id: `sec-${i}`,
+      projects: [project],
+      groupName: "Deep",
+      lastActivityAt: `2026-12-${String(20 - i).padStart(2, "0")}T00:00:00Z`,
+    }),
+  );
+  const ungroupedTopics = Array.from({ length: 15 }, (_, i) =>
+    makeTopic({
+      id: `ung-${i}`,
+      projects: [project],
+      lastActivityAt: `2026-12-${String(20 - i).padStart(2, "0")}T00:00:00Z`,
+    }),
+  );
+  const subChild = makeTopic({
+    id: "ung-13-child",
+    projects: [project],
+    sourceTopicId: "ung-13",
+    lastActivityAt: "2026-12-07T00:00:00Z",
+  });
+
+  const groups = buildSidebarProjectGroups([...sectionTopics, ...ungroupedTopics, subChild], {
+    projects: [project],
+    sortBy: "activity",
+    projectOrder: [],
+    collapsedProjectIds: {},
+    collapsedParentIds: {},
+  });
+
+  assert.deepEqual(findActiveFolderEntry(groups, "sec-14"), {
+    folderKey: sectionFolderLimitKey(project.id, "Deep"),
+    index: 14,
+  });
+  assert.deepEqual(findActiveFolderEntry(groups, "ung-14"), {
+    folderKey: projectFolderLimitKey(project.id),
+    index: 14,
+  });
+  // Subtopic resolves to its parent branch unit index so the whole family is revealed.
+  assert.deepEqual(findActiveFolderEntry(groups, "ung-13-child"), {
+    folderKey: projectFolderLimitKey(project.id),
+    index: 13,
+  });
+  assert.equal(findActiveFolderEntry(groups, "non-existent"), null);
 });

@@ -116,8 +116,12 @@ function SidebarMainBody({
         canDragProjectsNow={state.canDragProjectsNow}
         archivedOnly={state.archivedOnly}
         filterActive={state.filterActive}
+        queryActive={Boolean(state.query.trim())}
         collapsedProjectIds={state.collapsedProjectIds}
+        folderDisplayLimits={state.folderDisplayLimits}
         onToggleProjectCollapsed={state.toggleProjectCollapsed}
+        onExpandFolderLimit={state.expandFolderDisplayLimit}
+        onCollapseFolderLimit={state.collapseFolderDisplayLimit}
         onReorderProjectOrder={state.setProjectOrder}
         onNewTopicWithProject={onNewTopicWithProject}
         onJumpToPinned={onJumpToPinned}

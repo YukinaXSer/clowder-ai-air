@@ -1,12 +1,16 @@
-import { ChevronRight, Folder, Inbox, Plus } from "lucide-react";
+import { ChevronDown, ChevronRight, ChevronUp, Folder, Inbox, Plus } from "lucide-react";
 import type { ReactNode } from "react";
 import type { Project, Topic } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
 import {
   canDragCrossGroupInProject,
   canDragUnitInZone,
+  computeFolderVisibleWindow,
+  FOLDER_TOPIC_INITIAL_LIMIT,
   mergeReorderedProjectOrder,
   NO_PROJECT_GROUP_ID,
+  projectFolderLimitKey,
+  sectionFolderLimitKey,
   writeSidebarProjectOrder,
   type FolderTopicIndicators,
   type SidebarProjectGroup,
@@ -20,6 +24,7 @@ import {
   type SidebarRowContext,
 } from "./SidebarTopicRows";
 import { SidebarUnitsList } from "./SidebarUnitsList";
+import "./SidebarProjectGroups.css";
 
 interface ManualGroupRenderer {
   actions: (project: Project) => ReactNode;
@@ -57,18 +62,104 @@ function buildSectionTopicUnits(topics: Topic[]): SidebarTopUnit[] {
   }));
 }
 
+function FolderMoreRow({
+  hiddenTopicCount,
+  nextStepCount,
+  canCollapse,
+  onExpandMore,
+  onCollapse,
+}: {
+  hiddenTopicCount: number;
+  nextStepCount: number;
+  canCollapse: boolean;
+  onExpandMore: () => void;
+  onCollapse: () => void;
+}) {
+  const { L } = useI18n();
+  if (hiddenTopicCount <= 0 && !canCollapse) return null;
+
+  if (hiddenTopicCount <= 0) {
+    return (
+      <div className="sb-folder-more-row">
+        <button
+          type="button"
+          className="sb-folder-more-btn"
+          title={L(
+            `只显示最近 ${FOLDER_TOPIC_INITIAL_LIMIT} 条`,
+            `Show latest ${FOLDER_TOPIC_INITIAL_LIMIT} only`,
+          )}
+          onClick={onCollapse}
+        >
+          <ChevronUp size={12} className="sb-folder-more-ico" />
+          <span className="sb-folder-more-label">{L("收起", "Show less")}</span>
+        </button>
+      </div>
+    );
+  }
+
+  const expandTitle =
+    nextStepCount >= hiddenTopicCount
+      ? L(`展开其余 ${hiddenTopicCount} 个话题`, `Show remaining ${hiddenTopicCount} topics`)
+      : L(
+          `再展开 ${nextStepCount} 个话题（共剩 ${hiddenTopicCount} 条）`,
+          `Show ${nextStepCount} more topics (${hiddenTopicCount} remaining)`,
+        );
+
+  return (
+    <div className="sb-folder-more-row">
+      <button
+        type="button"
+        className="sb-folder-more-btn"
+        title={expandTitle}
+        onClick={onExpandMore}
+      >
+        <ChevronDown size={12} className="sb-folder-more-ico" />
+        <span className="sb-folder-more-label">
+          {L(`显示更多（还有 ${hiddenTopicCount} 条）`, `Show more (${hiddenTopicCount} left)`)}
+        </span>
+      </button>
+      {canCollapse && (
+        <button
+          type="button"
+          className="sb-folder-collapse-btn"
+          title={L(
+            `只显示最近 ${FOLDER_TOPIC_INITIAL_LIMIT} 条`,
+            `Show latest ${FOLDER_TOPIC_INITIAL_LIMIT} only`,
+          )}
+          onClick={onCollapse}
+        >
+          {L("收起", "Less")}
+        </button>
+      )}
+    </div>
+  );
+}
+
 function UngroupedDropArea({
   group,
   canCrossGroup,
+  limitDisabled,
+  expandedLimit,
+  onExpandMore,
+  onCollapse,
   onJumpToPinned,
   rowCtx,
 }: {
   group: SidebarProjectGroup;
   canCrossGroup: boolean;
+  limitDisabled: boolean;
+  expandedLimit?: number;
+  onExpandMore: () => void;
+  onCollapse: () => void;
   onJumpToPinned?: (targetTopicId?: string) => void;
   rowCtx: SidebarRowContext;
 }) {
   const { L } = useI18n();
+  const visibleWindow = computeFolderVisibleWindow(group.tree.units, {
+    disabled: limitDisabled,
+    expandedLimit,
+    countItem: (u) => u.allTopicIds.length,
+  });
   const showUngroupedPinnedNotice =
     group.ungroupedPinnedCount > 0 && group.tree.units.length === 0;
   const showUngroupedDrop =
@@ -119,15 +210,24 @@ function UngroupedDropArea({
           )}
         </div>
       ) : (
-        <SidebarUnitsList
-          units={group.tree.units}
-          hasTreeBranches={group.tree.hasTreeBranches}
-          groupId={group.id}
-          project={group.project}
-          allowCrossGroup={canCrossGroup}
-          showMultiProjectHint
-          ctx={rowCtx}
-        />
+        <>
+          <SidebarUnitsList
+            units={visibleWindow.items}
+            hasTreeBranches={group.tree.hasTreeBranches}
+            groupId={group.id}
+            project={group.project}
+            allowCrossGroup={canCrossGroup}
+            showMultiProjectHint
+            ctx={rowCtx}
+          />
+          <FolderMoreRow
+            hiddenTopicCount={visibleWindow.hiddenTopicCount}
+            nextStepCount={visibleWindow.nextStepCount}
+            canCollapse={visibleWindow.canCollapse}
+            onExpandMore={onExpandMore}
+            onCollapse={onCollapse}
+          />
+        </>
       )}
     </div>
   );
@@ -136,20 +236,30 @@ function UngroupedDropArea({
 function ProjectGroupBody({
   group,
   filterActive,
+  queryActive,
   collapsedProjectIds,
+  folderDisplayLimits,
   onToggleProjectCollapsed,
+  onExpandFolderLimit,
+  onCollapseFolderLimit,
   onJumpToPinned,
   manual,
   rowCtx,
 }: {
   group: SidebarProjectGroup;
   filterActive: boolean;
+  queryActive: boolean;
   collapsedProjectIds: Record<string, boolean>;
+  folderDisplayLimits: Record<string, number>;
   onToggleProjectCollapsed: (projectId: string) => void;
+  onExpandFolderLimit: (folderKey: string) => void;
+  onCollapseFolderLimit: (folderKey: string) => void;
   onJumpToPinned?: (targetTopicId?: string) => void;
   manual: ManualGroupRenderer;
   rowCtx: SidebarRowContext;
 }) {
+  const limitDisabled = filterActive || queryActive;
+  const projectLimitKey = projectFolderLimitKey(group.id);
   const canDragSections =
     Boolean(group.project) &&
     canDragCrossGroupInProject(rowCtx.viewPrefs, rowCtx.dragGuard) &&
@@ -166,7 +276,12 @@ function ProjectGroupBody({
       {group.sections.map((section) => {
         const { name, topics, pinnedCount, firstPinnedTopicId } = section;
         const key = `${group.id}::${name}`;
-        const sectionUnits = buildSectionTopicUnits(topics);
+        const secLimitKey = sectionFolderLimitKey(group.id, name);
+        const visibleSection = computeFolderVisibleWindow(topics, {
+          disabled: limitDisabled,
+          expandedLimit: folderDisplayLimits[secLimitKey],
+        });
+        const sectionUnits = buildSectionTopicUnits(visibleSection.items);
         const fullIdx = fullGroupIdxMap.get(name) ?? -1;
         const dragCfg: SectionDragConfig | undefined =
           canDragSections && group.project && fullIdx >= 0
@@ -194,33 +309,42 @@ function ProjectGroupBody({
           topics,
           !!collapsedProjectIds[key],
           () => onToggleProjectCollapsed(key),
-          topics.map((t, idx) => (
-            <SidebarTopicRow
-              key={t.id}
-              topic={t}
-              urgentStyle={filterActive}
-              unitDrag={
-                canDragSections && group.project
-                  ? {
-                      zoneId: `unit:${group.id}:g:${name}`,
-                      key: `${group.id}::g:${name}::${t.id}`,
-                      index: idx,
-                      zoneUnits: sectionUnits,
-                      pinnedZone: false,
-                      projectId: group.id,
-                      sourceGroup: name,
-                      canReorderInZone: canReorderTopicsInGroup,
-                      allowCrossGroup: canCrossGroup,
-                      onCrossGroupDrop: canCrossGroup
-                        ? (targetGroup, topic) => rowCtx.onMoveTopicToGroup?.(group.project!, topic, targetGroup)
-                        : undefined,
-                      onReorderBlocked: !canReorderTopicsInGroup ? rowCtx.onNotifyManualSortNeeded : undefined,
-                    }
-                  : undefined
-              }
-              ctx={rowCtx}
+          <>
+            {visibleSection.items.map((t, idx) => (
+              <SidebarTopicRow
+                key={t.id}
+                topic={t}
+                urgentStyle={filterActive}
+                unitDrag={
+                  canDragSections && group.project
+                    ? {
+                        zoneId: `unit:${group.id}:g:${name}`,
+                        key: `${group.id}::g:${name}::${t.id}`,
+                        index: idx,
+                        zoneUnits: sectionUnits,
+                        pinnedZone: false,
+                        projectId: group.id,
+                        sourceGroup: name,
+                        canReorderInZone: canReorderTopicsInGroup,
+                        allowCrossGroup: canCrossGroup,
+                        onCrossGroupDrop: canCrossGroup
+                          ? (targetGroup, topic) => rowCtx.onMoveTopicToGroup?.(group.project!, topic, targetGroup)
+                          : undefined,
+                        onReorderBlocked: !canReorderTopicsInGroup ? rowCtx.onNotifyManualSortNeeded : undefined,
+                      }
+                    : undefined
+                }
+                ctx={rowCtx}
+              />
+            ))}
+            <FolderMoreRow
+              hiddenTopicCount={visibleSection.hiddenTopicCount}
+              nextStepCount={visibleSection.nextStepCount}
+              canCollapse={visibleSection.canCollapse}
+              onExpandMore={() => onExpandFolderLimit(secLimitKey)}
+              onCollapse={() => onCollapseFolderLimit(secLimitKey)}
             />
-          )),
+          </>,
           pinnedCount,
           onJumpToPinned,
           firstPinnedTopicId,
@@ -231,6 +355,10 @@ function ProjectGroupBody({
       <UngroupedDropArea
         group={group}
         canCrossGroup={canCrossGroup}
+        limitDisabled={limitDisabled}
+        expandedLimit={folderDisplayLimits[projectLimitKey]}
+        onExpandMore={() => onExpandFolderLimit(projectLimitKey)}
+        onCollapse={() => onCollapseFolderLimit(projectLimitKey)}
         onJumpToPinned={onJumpToPinned}
         rowCtx={rowCtx}
       />
@@ -375,8 +503,12 @@ function SidebarProjectGroupItem({
   draggableProjectIds,
   archivedOnly,
   filterActive,
+  queryActive,
   collapsedProjectIds,
+  folderDisplayLimits,
   onToggleProjectCollapsed,
+  onExpandFolderLimit,
+  onCollapseFolderLimit,
   onReorderProjectOrder,
   onNewTopicWithProject,
   onJumpToPinned,
@@ -389,8 +521,12 @@ function SidebarProjectGroupItem({
   draggableProjectIds: string[];
   archivedOnly: boolean;
   filterActive: boolean;
+  queryActive: boolean;
   collapsedProjectIds: Record<string, boolean>;
+  folderDisplayLimits: Record<string, number>;
   onToggleProjectCollapsed: (projectId: string) => void;
+  onExpandFolderLimit: (folderKey: string) => void;
+  onCollapseFolderLimit: (folderKey: string) => void;
   onReorderProjectOrder: (updater: (prev: string[]) => string[]) => void;
   onNewTopicWithProject?: (projectId: string | null) => void;
   onJumpToPinned?: (targetTopicId?: string) => void;
@@ -435,8 +571,12 @@ function SidebarProjectGroupItem({
         <ProjectGroupBody
           group={group}
           filterActive={filterActive}
+          queryActive={queryActive}
           collapsedProjectIds={collapsedProjectIds}
+          folderDisplayLimits={folderDisplayLimits}
           onToggleProjectCollapsed={onToggleProjectCollapsed}
+          onExpandFolderLimit={onExpandFolderLimit}
+          onCollapseFolderLimit={onCollapseFolderLimit}
           onJumpToPinned={onJumpToPinned}
           manual={manual}
           rowCtx={rowCtx}
@@ -452,8 +592,12 @@ export function SidebarProjectGroups({
   canDragProjectsNow,
   archivedOnly,
   filterActive,
+  queryActive,
   collapsedProjectIds,
+  folderDisplayLimits,
   onToggleProjectCollapsed,
+  onExpandFolderLimit,
+  onCollapseFolderLimit,
   onReorderProjectOrder,
   onNewTopicWithProject,
   onJumpToPinned,
@@ -465,8 +609,12 @@ export function SidebarProjectGroups({
   canDragProjectsNow: boolean;
   archivedOnly: boolean;
   filterActive: boolean;
+  queryActive: boolean;
   collapsedProjectIds: Record<string, boolean>;
+  folderDisplayLimits: Record<string, number>;
   onToggleProjectCollapsed: (projectId: string) => void;
+  onExpandFolderLimit: (folderKey: string) => void;
+  onCollapseFolderLimit: (folderKey: string) => void;
   onReorderProjectOrder: (updater: (prev: string[]) => string[]) => void;
   onNewTopicWithProject?: (projectId: string | null) => void;
   onJumpToPinned?: (targetTopicId?: string) => void;
@@ -490,8 +638,12 @@ export function SidebarProjectGroups({
             draggableProjectIds={draggableProjectIds}
             archivedOnly={archivedOnly}
             filterActive={filterActive}
+            queryActive={queryActive}
             collapsedProjectIds={collapsedProjectIds}
+            folderDisplayLimits={folderDisplayLimits}
             onToggleProjectCollapsed={onToggleProjectCollapsed}
+            onExpandFolderLimit={onExpandFolderLimit}
+            onCollapseFolderLimit={onCollapseFolderLimit}
             onReorderProjectOrder={onReorderProjectOrder}
             onNewTopicWithProject={onNewTopicWithProject}
             onJumpToPinned={onJumpToPinned}

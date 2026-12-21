@@ -292,6 +292,7 @@ function useScrollActiveTopicIntoView({
   activePinned,
   collapsedProjectIds,
   collapsedParentIds,
+  folderDisplayLimits,
 }: {
   listRef: RefObject<HTMLDivElement | null>;
   activeTopicId: string | null;
@@ -300,6 +301,7 @@ function useScrollActiveTopicIntoView({
   activePinned: boolean;
   collapsedProjectIds: Record<string, boolean>;
   collapsedParentIds: Record<string, boolean>;
+  folderDisplayLimits: Record<string, number>;
 }) {
   const pendingScrollRef = useRef(false);
 
@@ -327,6 +329,7 @@ function useScrollActiveTopicIntoView({
     activePinned,
     collapsedProjectIds,
     collapsedParentIds,
+    folderDisplayLimits,
   ]);
 }
 
@@ -468,6 +471,7 @@ function useSidebarController(props: SidebarProps) {
     activePinned: state.activePinned,
     collapsedProjectIds: state.collapsedProjectIds,
     collapsedParentIds: state.collapsedParentIds,
+    folderDisplayLimits: state.folderDisplayLimits,
   });
 
   const openTopicContextMenu = useCallback((e: React.MouseEvent, topic: Topic) => {

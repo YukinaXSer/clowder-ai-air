@@ -1,8 +1,12 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Agent, Project, Topic } from "../../lib/api";
 import {
   buildSidebarProjectGroups,
   canDragProjectGroups,
+  clearFolderDisplayLimitsForKey,
+  computeNextFolderDisplayLimit,
+  findActiveFolderEntry,
+  FOLDER_TOPIC_INITIAL_LIMIT,
   getPrimaryProjectId,
   NO_PROJECT_GROUP_ID,
   readCollapsedProjectIds,
@@ -12,6 +16,7 @@ import {
   writeCollapsedProjectIds,
   writeSidebarProjectOrder,
   writeSidebarViewPrefs,
+  type SidebarProjectGroup,
   type SidebarViewPrefs,
   type TopicGroupBy,
 } from "../../lib/sidebarView";
@@ -38,16 +43,21 @@ function useActiveTopicExpansion({
   topics,
   archivedTopics,
   useProjectGroups,
+  projectGroups,
   setCollapsedProjectIds,
   setCollapsedParentIds,
+  setFolderDisplayLimits,
 }: {
   activeTopicId: string | null;
   topics: Topic[];
   archivedTopics: Topic[];
   useProjectGroups: boolean;
+  projectGroups: SidebarProjectGroup[];
   setCollapsedProjectIds: React.Dispatch<React.SetStateAction<Record<string, boolean>>>;
   setCollapsedParentIds: React.Dispatch<React.SetStateAction<Record<string, boolean>>>;
+  setFolderDisplayLimits: React.Dispatch<React.SetStateAction<Record<string, number>>>;
 }) {
+  const lastRevealedRef = useRef("");
   const activeMeta = useMemo(() => {
     if (!activeTopicId) {
       return { pinned: false, projectId: "", groupName: "", ancestorsKey: "" };
@@ -66,6 +76,11 @@ function useActiveTopicExpansion({
       ancestorsKey: ancestors.join(","),
     };
   }, [activeTopicId, topics, archivedTopics]);
+
+  const activeFolderEntry = useMemo(
+    () => (useProjectGroups && !activeMeta.pinned ? findActiveFolderEntry(projectGroups, activeTopicId) : null),
+    [useProjectGroups, activeMeta.pinned, projectGroups, activeTopicId],
+  );
 
   useEffect(() => {
     if (!activeTopicId || activeMeta.pinned || !activeMeta.projectId) return;
@@ -112,6 +127,30 @@ function useActiveTopicExpansion({
     setCollapsedParentIds,
   ]);
 
+  useEffect(() => {
+    if (!useProjectGroups || !activeTopicId || activeMeta.pinned) {
+      lastRevealedRef.current = "";
+      return;
+    }
+    if (!activeFolderEntry) return;
+    const sig = `${activeTopicId}::${activeFolderEntry.folderKey}`;
+    if (lastRevealedRef.current === sig) return;
+    lastRevealedRef.current = sig;
+    const needed = activeFolderEntry.index + 1;
+    if (needed <= FOLDER_TOPIC_INITIAL_LIMIT) return;
+    setFolderDisplayLimits((prev) => {
+      const cur = prev[activeFolderEntry.folderKey] ?? FOLDER_TOPIC_INITIAL_LIMIT;
+      if (cur >= needed) return prev;
+      return { ...prev, [activeFolderEntry.folderKey]: needed };
+    });
+  }, [
+    useProjectGroups,
+    activeTopicId,
+    activeMeta.pinned,
+    activeFolderEntry,
+    setFolderDisplayLimits,
+  ]);
+
   return activeMeta.pinned;
 }
 
@@ -121,6 +160,7 @@ function useSidebarPrefs() {
   const [collapsedProjectIds, setCollapsedProjectIds] = useState<Record<string, boolean>>(() =>
     readCollapsedProjectIds(),
   );
+  const [folderDisplayLimits, setFolderDisplayLimits] = useState<Record<string, number>>({});
   const [collapsedParentIds, setCollapsedParentIds] = useState<Record<string, boolean>>(() => {
     try {
       const raw = window.localStorage.getItem("clowder.collapsedParentIds.v1");
@@ -152,6 +192,23 @@ function useSidebarPrefs() {
     setCollapsedProjectIds((prev) => {
       const next = { ...prev, [projectId]: !prev[projectId] };
       writeCollapsedProjectIds(next);
+      return next;
+    });
+    setFolderDisplayLimits((prev) => clearFolderDisplayLimitsForKey(prev, projectId));
+  }, []);
+
+  const expandFolderDisplayLimit = useCallback((folderKey: string) => {
+    setFolderDisplayLimits((prev) => ({
+      ...prev,
+      [folderKey]: computeNextFolderDisplayLimit(prev[folderKey]),
+    }));
+  }, []);
+
+  const collapseFolderDisplayLimit = useCallback((folderKey: string) => {
+    setFolderDisplayLimits((prev) => {
+      if (!(folderKey in prev)) return prev;
+      const next = { ...prev };
+      delete next[folderKey];
       return next;
     });
   }, []);
@@ -189,11 +246,15 @@ function useSidebarPrefs() {
     hasCustomProjectOrder: projectOrder.length > 0,
     collapsedProjectIds,
     setCollapsedProjectIds,
+    folderDisplayLimits,
+    setFolderDisplayLimits,
     collapsedParentIds,
     setCollapsedParentIds,
     handleChangeGroupBy,
     handleChangeSortBy,
     toggleProjectCollapsed,
+    expandFolderDisplayLimit,
+    collapseFolderDisplayLimit,
     expandProjectSection,
     toggleParentCollapsed,
   };
@@ -454,8 +515,10 @@ export function useSidebarState({
     topics,
     archivedTopics,
     useProjectGroups: derived.useProjectGroups,
+    projectGroups: derived.projectGroups,
     setCollapsedProjectIds: prefs.setCollapsedProjectIds,
     setCollapsedParentIds: prefs.setCollapsedParentIds,
+    setFolderDisplayLimits: prefs.setFolderDisplayLimits,
   });
 
   const lookup = useSidebarLookupMeta(topics, archivedTopics, agents, derived.pool);
@@ -473,10 +536,13 @@ export function useSidebarState({
     resetProjectOrder: prefs.resetProjectOrder,
     hasCustomProjectOrder: prefs.hasCustomProjectOrder,
     collapsedProjectIds: prefs.collapsedProjectIds,
+    folderDisplayLimits: prefs.folderDisplayLimits,
     collapsedParentIds: prefs.collapsedParentIds,
     handleChangeGroupBy: prefs.handleChangeGroupBy,
     handleChangeSortBy: prefs.handleChangeSortBy,
     toggleProjectCollapsed: prefs.toggleProjectCollapsed,
+    expandFolderDisplayLimit: prefs.expandFolderDisplayLimit,
+    collapseFolderDisplayLimit: prefs.collapseFolderDisplayLimit,
     expandProjectSection: prefs.expandProjectSection,
     toggleParentCollapsed: prefs.toggleParentCollapsed,
     pool: derived.pool,
