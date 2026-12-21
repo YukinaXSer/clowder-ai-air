@@ -350,6 +350,7 @@
   flex-direction: column;
   gap: 6px;
   min-width: 0;
+  scroll-margin-top: 20px;
 }
 
 .msg-user {

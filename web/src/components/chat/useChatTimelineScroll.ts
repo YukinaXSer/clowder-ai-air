@@ -139,7 +139,7 @@ function useTimelineJumpActions({
   setWindowState: Dispatch<SetStateAction<{ topicId: string; count: number }>>;
 }) {
   const executeDomJump = useCallback(
-    (targetId: string, behavior: ScrollBehavior) => {
+    (targetId: string, behavior: ScrollBehavior, block: ScrollLogicalPosition = "center") => {
       window.requestAnimationFrame(() => {
         const el = document.getElementById(`msg-${targetId}`);
         if (!el) return;
@@ -147,7 +147,7 @@ function useTimelineJumpActions({
         if (parentDetails && !parentDetails.open) parentDetails.open = true;
         refs.pendingAnchorRef.current = null;
         refs.isPinnedBottomRef.current = false;
-        el.scrollIntoView({ behavior, block: "center" });
+        el.scrollIntoView({ behavior, block });
         setHighlightedMsgId(null);
         window.requestAnimationFrame(() => setHighlightedMsgId(targetId));
         if (refs.highlightTimerRef.current !== null) {
@@ -162,23 +162,27 @@ function useTimelineJumpActions({
   );
 
   const handleJumpToMessage = useCallback(
-    (targetId: string, behavior: ScrollBehavior = "smooth") => {
+    (
+      targetId: string,
+      behavior: ScrollBehavior = "smooth",
+      block: ScrollLogicalPosition = "center",
+    ) => {
       const items = refs.timelineItemsRef.current;
       const idx = findTimelineItemIndex(items, targetId);
       if (idx < 0) {
         if (hasMoreOnServerRef.current && onEnsureAllMessagesLoadedRef.current) {
-          refs.pendingJumpRef.current = { topicId: topicIdRef.current, targetId, behavior };
+          refs.pendingJumpRef.current = { topicId: topicIdRef.current, targetId, behavior, block };
           onEnsureAllMessagesLoadedRef.current();
         }
         return;
       }
       const needed = computeExpandedWindowCount(items.length, refs.activeWindowCountRef.current, idx);
       if (needed !== null) {
-        refs.pendingJumpRef.current = { topicId: topicIdRef.current, targetId, behavior };
+        refs.pendingJumpRef.current = { topicId: topicIdRef.current, targetId, behavior, block };
         setWindowState({ topicId: topicIdRef.current, count: needed });
         return;
       }
-      executeDomJump(targetId, behavior);
+      executeDomJump(targetId, behavior, block);
     },
     [executeDomJump, topicIdRef, refs, setWindowState, hasMoreOnServerRef, onEnsureAllMessagesLoadedRef],
   );
@@ -308,7 +312,7 @@ function useTimelineWindowEffects({
   hasMoreOnServer: boolean;
   refs: TimelineScrollRefs;
   setWindowState: Dispatch<SetStateAction<{ topicId: string; count: number }>>;
-  executeDomJump: (targetId: string, behavior: ScrollBehavior) => void;
+  executeDomJump: (targetId: string, behavior: ScrollBehavior, block?: ScrollLogicalPosition) => void;
   handleLoadEarlier: () => void;
 }) {
   useLayoutEffect(() => {
@@ -357,7 +361,7 @@ function useTimelineWindowEffects({
       return;
     }
     refs.pendingJumpRef.current = null;
-    executeDomJump(pending.targetId, pending.behavior);
+    executeDomJump(pending.targetId, pending.behavior, pending.block);
   }, [topicId, timelineLength, visibleItemsLength, executeDomJump, refs, setWindowState]);
 
   useEffect(() => {

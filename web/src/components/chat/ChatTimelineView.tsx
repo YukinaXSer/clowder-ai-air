@@ -23,6 +23,7 @@ import {
 import type { HarnessLoginRequest } from "../HarnessLoginModal";
 import { LegacyMigration } from "../LegacyMigration";
 import type { OpenWork } from "../MessageWorkCard";
+import { ChatTurnRail } from "./ChatTurnRail";
 
 export interface AgentRuntimeMeta {
   line: string;
@@ -75,7 +76,11 @@ interface ChatTimelineViewProps {
   onCopyContent: (msgId: string, text: string) => void;
   onCopyUserMessage: (m: Message) => void;
   onReuseUserMessage: (m: Message) => void;
-  onJumpToMessage: (targetId: string, behavior?: ScrollBehavior) => void;
+  onJumpToMessage: (
+    targetId: string,
+    behavior?: ScrollBehavior,
+    block?: ScrollLogicalPosition,
+  ) => void;
   onResolveDecision: (msgId: string, option: string) => Promise<void>;
   onResolveApproval?: (
     approvalId: string,
@@ -298,6 +303,19 @@ export function ChatTimelineView(props: ChatTimelineViewProps) {
           ))}
         </div>
       </div>
+
+      <ChatTurnRail
+        topicId={props.topic.id}
+        timelineItems={props.timelineItems}
+        agentMap={props.agentMap}
+        timelineRef={props.timelineRef}
+        timelineInnerRef={props.timelineInnerRef}
+        hasMoreOnServer={props.hasMoreOnServer}
+        loadingOlderMessages={props.loadingOlderMessages}
+        onLoadEarlier={props.onLoadEarlier}
+        onJumpToMessage={props.onJumpToMessage}
+        onJumpToBottom={props.onJumpToBottom}
+      />
 
       {(props.showJumpToBottom || props.hasUnreadBelow) && (
         <button

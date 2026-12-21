@@ -30,6 +30,7 @@ export interface TimelineScrollRefs {
     topicId: string;
     targetId: string;
     behavior: ScrollBehavior;
+    block: ScrollLogicalPosition;
   } | null>;
   ignoreScrollUntilRef: MutableRefObject<number>;
   smoothToBottomUntilRef: MutableRefObject<number>;
