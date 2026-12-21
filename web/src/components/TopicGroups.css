@@ -45,9 +45,6 @@
 .tg-bar small {
   color: var(--danger);
 }
-.tg-section {
-  padding-left: 8px;
-}
 .tg-head,
 .tg-empty,
 .tg-rows label {
@@ -108,9 +105,12 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
-  padding: 4px 8px 4px 20px;
+  padding: 4px 8px;
   font-size: 0.78571rem;
   color: var(--ink-3);
+}
+.tg-section > .tg-all-pinned-note {
+  padding-left: 24px;
 }
 .tg-all-pinned-link {
   font-size: 0.78571rem;
@@ -127,7 +127,7 @@
   color: var(--ink-2);
 }
 .tg-empty {
-  margin-left: 14px;
+  margin-left: 16px;
 }
 .tg-rows label {
   margin-bottom: 2px;
@@ -199,8 +199,21 @@
 }
 
 .tg-members {
-  margin-left: 14px;
-  border-left: 1px solid var(--hairline);
+  position: relative;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.tg-members::before {
+  content: "";
+  position: absolute;
+  left: 11px;
+  top: 4px;
+  bottom: 4px;
+  width: 1px;
+  background: var(--hairline);
+  pointer-events: none;
 }
 :is(.tg-panel, .tg-inline) input:focus {
   outline: none;

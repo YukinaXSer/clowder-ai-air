@@ -1073,7 +1073,7 @@ body.is-dragging-topic .topic-ctx-toast {
 
 .sb-proj-group-body {
   position: relative;
-  padding-left: 10px;
+  padding-left: 16px;
   display: flex;
   flex-direction: column;
   gap: 1px;
@@ -1083,7 +1083,7 @@ body.is-dragging-topic .topic-ctx-toast {
   content: "";
   position: absolute;
   left: 11px;
-  top: 2px;
+  top: 4px;
   bottom: 4px;
   width: 1px;
   background: transparent;

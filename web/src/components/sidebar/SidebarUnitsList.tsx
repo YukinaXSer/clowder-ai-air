@@ -168,7 +168,7 @@ function SidebarTreeTopicRow({
   const padLeft = 8 + row.visualDepth * 14;
   const guides: number[] = [];
   for (let g = 1; g <= row.visualDepth; g++) {
-    guides.push(8 + (g - 1) * 14 + 6);
+    guides.push(8 + (g - 1) * 14 + 5);
   }
 
   const t = row.topic;
