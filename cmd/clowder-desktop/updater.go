@@ -30,27 +30,27 @@ const (
 )
 
 type desktopUpdater struct {
-	app                 *application.App
-	mainWin             *application.WebviewWindow
-	backendURL          string
-	embedded            *localserver.Instance
-	dataPath            string
-	quitting            *atomic.Bool
-	menuItem            *application.MenuItem
-	repo                string
-	apiBase             string
-	currentVersion      string
-	onStateChange          func(updater.UpdateStatus)
-	onOpenModal            func()
+	app                     *application.App
+	mainWin                 *application.WebviewWindow
+	backendURL              string
+	embedded                *localserver.Instance
+	dataPath                string
+	quitting                *atomic.Bool
+	menuItem                *application.MenuItem
+	repo                    string
+	apiBase                 string
+	currentVersion          string
+	onStateChange           func(updater.UpdateStatus)
+	onOpenModal             func()
 	preparePlannedRestartFn func(ctx context.Context, reason string) error
-	clearPlannedRestartFn  func(ctx context.Context) error
-	scheduleRelaunchFn     func(*updater.DesktopInstall, time.Duration) error
-	queryWorkingFn         func(string) ([]string, error)
-	quitAppFn           func()
-	forceExitFn         func(int)
-	quitWatchdogTimeout time.Duration
-	idlePollInterval    time.Duration
-	idleStableTicks     int
+	clearPlannedRestartFn   func(ctx context.Context) error
+	scheduleRelaunchFn      func(*updater.DesktopInstall, time.Duration) error
+	queryWorkingFn          func(string) ([]string, error)
+	quitAppFn               func()
+	forceExitFn             func(int)
+	quitWatchdogTimeout     time.Duration
+	idlePollInterval        time.Duration
+	idleStableTicks         int
 
 	mu             sync.Mutex
 	busy           bool

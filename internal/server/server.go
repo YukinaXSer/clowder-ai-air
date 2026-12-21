@@ -99,14 +99,14 @@ type Server struct {
 	authFailureMu       sync.RWMutex
 	runtimeAuthFailures map[agentAuthFailureKey]string
 
-	draining         atomic.Bool
-	lifeMu           sync.Mutex
-	lifeCtx          context.Context
-	lifeCancel       context.CancelFunc
-	lifeClosed       bool
-	bgWG             sync.WaitGroup
-	sseStopOnce      sync.Once
-	sseStopCh        chan struct{}
+	draining           atomic.Bool
+	lifeMu             sync.Mutex
+	lifeCtx            context.Context
+	lifeCancel         context.CancelFunc
+	lifeClosed         bool
+	bgWG               sync.WaitGroup
+	sseStopOnce        sync.Once
+	sseStopCh          chan struct{}
 	handoverMu         sync.RWMutex
 	handoverFn         func(ctx context.Context, req HandoverRequest) (HandoverResult, error)
 	plannedRestartFn   func(ctx context.Context, req PlannedRestartRequest) (PlannedRestartResult, error)
