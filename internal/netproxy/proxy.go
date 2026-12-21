@@ -1,10 +1,12 @@
 package netproxy
 
 import (
+	"encoding/json"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -59,8 +61,13 @@ func proxyFuncWithDetector(req *http.Request, detect func(*url.URL) (*url.URL, e
 	if req == nil || req.URL == nil || IsLoopbackTarget(req.URL) {
 		return nil, nil
 	}
-	if envProxy, err := proxyFromEnvDynamic(req.URL); err == nil && envProxy != nil {
-		return envProxy, nil
+	if envProxy, bypassed, err := proxyFromEnvDynamic(req.URL); err == nil {
+		if bypassed {
+			return nil, nil
+		}
+		if envProxy != nil {
+			return envProxy, nil
+		}
 	}
 	if detect == nil {
 		return nil, nil
@@ -70,10 +77,11 @@ func proxyFuncWithDetector(req *http.Request, detect func(*url.URL) (*url.URL, e
 
 // proxyFromEnvDynamic reads HTTPS_PROXY / HTTP_PROXY / ALL_PROXY / NO_PROXY
 // directly from the process environment (avoiding http.ProxyFromEnvironment's
-// one-shot sync.Once cache).
-func proxyFromEnvDynamic(target *url.URL) (*url.URL, error) {
+// one-shot sync.Once cache). It returns bypassed=true when NO_PROXY explicitly
+// excludes target so callers do not fall through to OS system proxy settings.
+func proxyFromEnvDynamic(target *url.URL) (*url.URL, bool, error) {
 	if target == nil || IsLoopbackTarget(target) {
-		return nil, nil
+		return nil, true, nil
 	}
 	noProxy := firstNonEmptyEnv("NO_PROXY", "no_proxy")
 	if noProxy != "" {
@@ -81,7 +89,7 @@ func proxyFromEnvDynamic(target *url.URL) (*url.URL, error) {
 			return r == ',' || r == ';' || r == ' ' || r == '\t'
 		})
 		if matchesBypassRule(target.Hostname(), rules) {
-			return nil, nil
+			return nil, true, nil
 		}
 	}
 	scheme := strings.ToLower(target.Scheme)
@@ -93,9 +101,10 @@ func proxyFromEnvDynamic(target *url.URL) (*url.URL, error) {
 		raw = firstNonEmptyEnv("HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy")
 	}
 	if raw == "" {
-		return nil, nil
+		return nil, false, nil
 	}
-	return normalizeProxyURL(raw, "http")
+	u, err := normalizeProxyURL(raw, "http")
+	return u, false, err
 }
 
 func firstNonEmptyEnv(keys ...string) string {
@@ -195,6 +204,7 @@ func matchesBypassRule(host string, rules []string) bool {
 	if h == "" {
 		return true
 	}
+	hostIP := net.ParseIP(h)
 	for _, raw := range rules {
 		rule := strings.ToLower(strings.TrimSpace(raw))
 		if rule == "" {
@@ -206,6 +216,9 @@ func matchesBypassRule(host string, rules []string) bool {
 				return true
 			}
 			continue
+		}
+		if hostIP != nil && strings.Contains(rule, "/") && matchesCIDR(hostIP, rule) {
+			return true
 		}
 		// Strip optional scheme or port from bypass rule.
 		if idx := strings.Index(rule, "://"); idx >= 0 {
@@ -220,11 +233,36 @@ func matchesBypassRule(host string, rules []string) bool {
 			}
 			continue
 		}
-		if h == rule || strings.HasSuffix(h, "."+rule) {
+		domain := strings.TrimPrefix(rule, ".")
+		if domain == "" {
+			continue
+		}
+		if h == domain || strings.HasSuffix(h, "."+domain) {
 			return true
 		}
 	}
 	return false
+}
+
+// matchesCIDR matches ip against standard CIDR ("10.0.0.0/8", "fe80::/10") as well
+// as macOS scutil abbreviated IPv4 CIDR ("169.254/16", "10/8").
+func matchesCIDR(ip net.IP, rule string) bool {
+	if _, ipNet, err := net.ParseCIDR(rule); err == nil {
+		return ipNet.Contains(ip)
+	}
+	addrPart, maskPart, ok := strings.Cut(rule, "/")
+	if !ok || strings.Contains(addrPart, ":") {
+		return false
+	}
+	octets := strings.Split(addrPart, ".")
+	if len(octets) == 0 || len(octets) >= 4 {
+		return false
+	}
+	for len(octets) < 4 {
+		octets = append(octets, "0")
+	}
+	_, ipNet, err := net.ParseCIDR(strings.Join(octets, ".") + "/" + maskPart)
+	return err == nil && ipNet.Contains(ip)
 }
 
 func wildcardMatch(pattern, s string) bool {
@@ -332,11 +370,7 @@ func ParseWindowsProxyString(rawProxy, bypassList string, target *url.URL) (*url
 	return nil, nil
 }
 
-// ParseMacScutilProxy parses the output of `scutil --proxy` into a proxy URL for target.
-func ParseMacScutilProxy(output string, target *url.URL) *url.URL {
-	if target == nil || strings.TrimSpace(output) == "" {
-		return nil
-	}
+func parseMacScutilOutput(output string) (map[string]string, []string) {
 	kv := make(map[string]string)
 	var exceptions []string
 	inExceptions := false
@@ -363,39 +397,102 @@ func ParseMacScutilProxy(output string, target *url.URL) *url.URL {
 			kv[strings.TrimSpace(k)] = strings.TrimSpace(v)
 		}
 	}
+	return kv, exceptions
+}
 
+func buildProxyHostPort(scheme, host, port string) *url.URL {
+	host = strings.TrimSpace(host)
+	port = strings.TrimSpace(port)
+	if host == "" {
+		return nil
+	}
+	addr := host
+	if port != "" && port != "0" {
+		addr = net.JoinHostPort(host, port)
+	}
+	u, _ := normalizeProxyURL(addr, scheme)
+	return u
+}
+
+// ParseMacScutilProxy parses manual proxy settings from `scutil --proxy` output for target.
+func ParseMacScutilProxy(output string, target *url.URL) *url.URL {
+	if target == nil || strings.TrimSpace(output) == "" {
+		return nil
+	}
+	kv, exceptions := parseMacScutilOutput(output)
 	if matchesBypassRule(target.Hostname(), exceptions) {
 		return nil
 	}
 
-	buildHostPort := func(scheme, host, port string) *url.URL {
-		host = strings.TrimSpace(host)
-		port = strings.TrimSpace(port)
-		if host == "" {
-			return nil
-		}
-		addr := host
-		if port != "" && port != "0" {
-			addr = net.JoinHostPort(host, port)
-		}
-		u, _ := normalizeProxyURL(addr, scheme)
-		return u
-	}
-
 	scheme := strings.ToLower(target.Scheme)
 	if scheme == "https" && kv["HTTPSEnable"] == "1" {
-		if u := buildHostPort("http", kv["HTTPSProxy"], kv["HTTPSPort"]); u != nil {
+		if u := buildProxyHostPort("http", kv["HTTPSProxy"], kv["HTTPSPort"]); u != nil {
 			return u
 		}
 	}
 	if kv["HTTPEnable"] == "1" {
-		if u := buildHostPort("http", kv["HTTPProxy"], kv["HTTPPort"]); u != nil {
+		if u := buildProxyHostPort("http", kv["HTTPProxy"], kv["HTTPPort"]); u != nil {
 			return u
 		}
 	}
 	if kv["SOCKSEnable"] == "1" {
-		if u := buildHostPort("socks5", kv["SOCKSProxy"], kv["SOCKSPort"]); u != nil {
+		if u := buildProxyHostPort("socks5", kv["SOCKSProxy"], kv["SOCKSPort"]); u != nil {
 			return u
+		}
+	}
+	return nil
+}
+
+// ParseMacScutilPAC extracts PAC settings from `scutil --proxy` output for target.
+// When target matches ExceptionsList, bypassed is true and PAC evaluation should be skipped.
+func ParseMacScutilPAC(output string, target *url.URL) (pacURL, inlineScript string, bypassed bool) {
+	if target == nil || strings.TrimSpace(output) == "" {
+		return "", "", false
+	}
+	kv, exceptions := parseMacScutilOutput(output)
+	if matchesBypassRule(target.Hostname(), exceptions) {
+		return "", "", true
+	}
+	if kv["ProxyAutoConfigEnable"] != "1" {
+		return "", "", false
+	}
+	return strings.TrimSpace(kv["ProxyAutoConfigURLString"]), strings.TrimSpace(kv["ProxyAutoConfigJavaScript"]), false
+}
+
+type cfProxyEntry struct {
+	Type string `json:"kCFProxyTypeKey"`
+	Host string `json:"kCFProxyHostNameKey"`
+	Port int    `json:"kCFProxyPortNumberKey"`
+}
+
+// parseCFNetworkProxiesJSON converts the JSON-serialized CFArray returned by
+// CFNetworkCopyProxiesForAutoConfigurationScript into the highest-priority proxy URL.
+func parseCFNetworkProxiesJSON(raw []byte) *url.URL {
+	var entries []cfProxyEntry
+	if err := json.Unmarshal(raw, &entries); err != nil {
+		return nil
+	}
+	for _, entry := range entries {
+		switch entry.Type {
+		case "kCFProxyTypeNone":
+			return nil
+		case "kCFProxyTypeHTTP", "kCFProxyTypeHTTPS":
+			// Both CFProxyTypeHTTP and CFProxyTypeHTTPS denote an HTTP/CONNECT proxy endpoint.
+			port := ""
+			if entry.Port > 0 {
+				port = strconv.Itoa(entry.Port)
+			}
+			if u := buildProxyHostPort("http", entry.Host, port); u != nil {
+				return u
+			}
+		case "kCFProxyTypeSOCKS":
+			port := ""
+			if entry.Port > 0 {
+				port = strconv.Itoa(entry.Port)
+			}
+			if u := buildProxyHostPort("socks5", entry.Host, port); u != nil {
+				return u
+			}
 		}
 	}
 	return nil

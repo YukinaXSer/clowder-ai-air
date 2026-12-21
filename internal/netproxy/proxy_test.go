@@ -74,6 +74,7 @@ func TestParseMacScutilProxy(t *testing.T) {
 }`
 	gh, _ := url.Parse("https://api.github.com/releases")
 	corp, _ := url.Parse("https://git.corp.internal/repo")
+	linkLocal, _ := url.Parse("http://169.254.12.34/")
 
 	if got := ParseMacScutilProxy(sample, gh); got == nil || got.String() != "http://127.0.0.1:7891" {
 		t.Fatalf("expected https proxy 7891, got %v", got)
@@ -81,18 +82,111 @@ func TestParseMacScutilProxy(t *testing.T) {
 	if got := ParseMacScutilProxy(sample, corp); got != nil {
 		t.Fatalf("expected bypassed corp host to return nil, got %v", got)
 	}
+	if got := ParseMacScutilProxy(sample, linkLocal); got != nil {
+		t.Fatalf("expected abbreviated CIDR 169.254/16 host to be bypassed, got %v", got)
+	}
+}
+
+func TestParseMacScutilPAC(t *testing.T) {
+	sample := `<dictionary> {
+  ExceptionsList : <array> {
+    0 : *.local
+    1 : 169.254/16
+    2 : *.corp.internal
+  }
+  HTTPEnable : 0
+  HTTPSEnable : 0
+  ProxyAutoConfigEnable : 1
+  ProxyAutoConfigURLString : http://127.0.0.1:7890/proxy.pac
+  SOCKSEnable : 0
+}`
+	gh, _ := url.Parse("https://api.github.com/releases")
+	corp, _ := url.Parse("https://git.corp.internal/repo")
+	linkLocal, _ := url.Parse("http://169.254.1.2/")
+
+	pacURL, inline, bypassed := ParseMacScutilPAC(sample, gh)
+	if bypassed || inline != "" || pacURL != "http://127.0.0.1:7890/proxy.pac" {
+		t.Fatalf("got pacURL=%q inline=%q bypassed=%v", pacURL, inline, bypassed)
+	}
+	if _, _, bypassed := ParseMacScutilPAC(sample, corp); !bypassed {
+		t.Fatalf("expected corp host to be bypassed by ExceptionsList")
+	}
+	if _, _, bypassed := ParseMacScutilPAC(sample, linkLocal); !bypassed {
+		t.Fatalf("expected link-local CIDR host to be bypassed by ExceptionsList")
+	}
+
+	disabled := strings.Replace(sample, "ProxyAutoConfigEnable : 1", "ProxyAutoConfigEnable : 0", 1)
+	if pacURL, inline, bypassed := ParseMacScutilPAC(disabled, gh); bypassed || pacURL != "" || inline != "" {
+		t.Fatalf("disabled PAC should return empty, got pacURL=%q inline=%q bypassed=%v", pacURL, inline, bypassed)
+	}
+}
+
+func TestParseCFNetworkProxiesJSON(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{
+			name: "https proxy maps to http endpoint",
+			raw:  `[{"kCFProxyTypeKey":"kCFProxyTypeHTTPS","kCFProxyHostNameKey":"127.0.0.1","kCFProxyPortNumberKey":7890},{"kCFProxyTypeKey":"kCFProxyTypeNone"}]`,
+			want: "http://127.0.0.1:7890",
+		},
+		{
+			name: "http proxy",
+			raw:  `[{"kCFProxyTypeKey":"kCFProxyTypeHTTP","kCFProxyHostNameKey":"proxy.local","kCFProxyPortNumberKey":8080}]`,
+			want: "http://proxy.local:8080",
+		},
+		{
+			name: "socks proxy",
+			raw:  `[{"kCFProxyTypeKey":"kCFProxyTypeSOCKS","kCFProxyHostNameKey":"127.0.0.1","kCFProxyPortNumberKey":1080}]`,
+			want: "socks5://127.0.0.1:1080",
+		},
+		{
+			name: "direct first stops fallback",
+			raw:  `[{"kCFProxyTypeKey":"kCFProxyTypeNone"},{"kCFProxyTypeKey":"kCFProxyTypeHTTPS","kCFProxyHostNameKey":"127.0.0.1","kCFProxyPortNumberKey":7890}]`,
+			want: "",
+		},
+		{
+			name: "empty array",
+			raw:  `[]`,
+			want: "",
+		},
+		{
+			name: "malformed json",
+			raw:  `{not-json`,
+			want: "",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := parseCFNetworkProxiesJSON([]byte(tc.raw))
+			gotStr := ""
+			if got != nil {
+				gotStr = got.String()
+			}
+			if gotStr != tc.want {
+				t.Fatalf("got %q, want %q", gotStr, tc.want)
+			}
+		})
+	}
 }
 
 func TestProxyFuncPriorityAndLoopbackBypass(t *testing.T) {
 	t.Setenv("HTTP_PROXY", "")
 	t.Setenv("HTTPS_PROXY", "")
 	t.Setenv("ALL_PROXY", "")
+	t.Setenv("NO_PROXY", "")
 	t.Setenv("http_proxy", "")
 	t.Setenv("https_proxy", "")
 	t.Setenv("all_proxy", "")
+	t.Setenv("no_proxy", "")
 
 	sysProxy, _ := url.Parse("http://127.0.0.1:7897")
+	detectCalls := 0
 	detector := func(_ *url.URL) (*url.URL, error) {
+		detectCalls++
 		return sysProxy, nil
 	}
 
@@ -108,7 +202,42 @@ func TestProxyFuncPriorityAndLoopbackBypass(t *testing.T) {
 		t.Fatalf("expected system proxy 7897, got %v (err=%v)", got, err)
 	}
 
-	// 3. Explicit HTTPS_PROXY env beats system proxy.
+	// 3. Explicit NO_PROXY must bypass without falling through to OS system proxy.
+	t.Setenv("NO_PROXY", ".github.com,10.0.0.0/8")
+	detectCalls = 0
+	if got, err := proxyFuncWithDetector(ghReq, detector); err != nil || got != nil {
+		t.Fatalf("NO_PROXY=.github.com should bypass system proxy, got %v (err=%v)", got, err)
+	}
+	if detectCalls != 0 {
+		t.Fatalf("expected NO_PROXY hit to skip OS detector, got %d calls", detectCalls)
+	}
+	rootGHReq, _ := http.NewRequest(http.MethodGet, "https://github.com/meow-club/clowder-ai-air", nil)
+	if got, err := proxyFuncWithDetector(rootGHReq, detector); err != nil || got != nil {
+		t.Fatalf("NO_PROXY=.github.com should match apex domain github.com, got %v (err=%v)", got, err)
+	}
+	lanReq, _ := http.NewRequest(http.MethodGet, "http://10.20.30.40:8080/health", nil)
+	if got, err := proxyFuncWithDetector(lanReq, detector); err != nil || got != nil {
+		t.Fatalf("NO_PROXY CIDR 10.0.0.0/8 should bypass system proxy, got %v (err=%v)", got, err)
+	}
+	// Non-matching host still falls back to system proxy.
+	otherReq, _ := http.NewRequest(http.MethodGet, "https://notgithub.com/releases", nil)
+	if got, err := proxyFuncWithDetector(otherReq, detector); err != nil || got == nil || got.String() != "http://127.0.0.1:7897" {
+		t.Fatalf("non-matching host should still use system proxy, got %v (err=%v)", got, err)
+	}
+
+	// 4. Lowercase no_proxy=* bypasses everything without calling system detector.
+	t.Setenv("NO_PROXY", "")
+	t.Setenv("no_proxy", "*")
+	detectCalls = 0
+	if got, err := proxyFuncWithDetector(otherReq, detector); err != nil || got != nil {
+		t.Fatalf("no_proxy=* should bypass all hosts, got %v (err=%v)", got, err)
+	}
+	if detectCalls != 0 {
+		t.Fatalf("expected no_proxy=* to skip OS detector, got %d calls", detectCalls)
+	}
+
+	// 5. Explicit HTTPS_PROXY env beats system proxy when NO_PROXY does not match.
+	t.Setenv("no_proxy", "")
 	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:9999")
 	if got, err := proxyFuncWithDetector(ghReq, detector); err != nil || got == nil || got.String() != "http://127.0.0.1:9999" {
 		t.Fatalf("expected env proxy 9999 to take precedence, got %v (err=%v)", got, err)
