@@ -20,6 +20,7 @@ import (
 	"github.com/meow-club/clowder-ai-air/internal/netproxy"
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/server"
+	"github.com/meow-club/clowder-ai-air/internal/storage"
 	"github.com/meow-club/clowder-ai-air/internal/updater"
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
@@ -73,6 +74,19 @@ func main() {
 	netproxy.InstallDefaultTransport()
 
 	addr, dataPath := parseDesktopFlags(os.Args[1:])
+	fresh := false
+	if nonce := os.Getenv(resetEnv); nonce != "" {
+		os.Unsetenv(resetEnv)
+		nonce, err := runResetLaunch(dataPath, nonce)
+		if err != nil {
+			showResetFailure(dataPath, nonce, err)
+			return
+		}
+		fresh = true
+	} else if storage.FactoryResetPending(dataPath) {
+		log.Print("factory reset in progress")
+		return
+	}
 	if closeLog, logErr := applog.InitFile(localserver.LogPath(dataPath)); logErr == nil {
 		defer closeLog()
 	}
@@ -106,6 +120,9 @@ func main() {
 	shell.scheduleRetiredMacAppCleanup(backend)
 
 	safeNotifier := shell.initBridge(backend.URL)
+	if fresh && shell.bridge != nil {
+		shell.bridge.freshReset.Store(true)
+	}
 	cleanupDesktop := sync.OnceFunc(shell.cleanup)
 	if fallbackIfWebView2Missing(backend.URL, cleanupDesktop) {
 		return
@@ -129,7 +146,7 @@ func parseDesktopFlags(args []string) (string, string) {
 	dataPath := fs.String("data", localserver.DefaultDBPath(), "SQLite database path")
 	// Ignore OS-injected launcher args (e.g. macOS -psn_0_...) without failing startup.
 	_ = fs.Parse(filterDesktopArgs(args))
-	return *addr, *dataPath
+	return *addr, filepath.Clean(*dataPath)
 }
 
 func newDesktopShell() *desktopShell {
