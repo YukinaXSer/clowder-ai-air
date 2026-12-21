@@ -5,7 +5,6 @@ function normalizeInlineLabel(value: string): string {
 export interface CompanionSidebarStatusInput {
   organizing?: boolean;
   working?: boolean;
-  pendingLoops: number;
   unread?: boolean;
   lastOrganizeSummary?: string | null;
   isEn: boolean;
@@ -14,7 +13,6 @@ export interface CompanionSidebarStatusInput {
 export function buildCompanionSidebarStatus({
   organizing,
   working,
-  pendingLoops,
   unread,
   lastOrganizeSummary,
   isEn,
@@ -24,13 +22,6 @@ export function buildCompanionSidebarStatus({
   }
   if (working) {
     return isEn ? "Working…" : "回复中…";
-  }
-  if (pendingLoops > 0) {
-    return isEn
-      ? pendingLoops === 1
-        ? "1 follow-up pending"
-        : `${pendingLoops} follow-ups pending`
-      : `${pendingLoops} 条挂念待跟进`;
   }
   if (unread) {
     return isEn ? "Unread messages" : "有未读消息";

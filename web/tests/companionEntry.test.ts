@@ -16,17 +16,17 @@ test("companion sidebar tooltip keeps Companion/伙伴 on first line regardless 
 
   const zhRaw = buildCompanionSidebarTooltip({
     displayName: longName,
-    statusText: buildCompanionSidebarStatus({ pendingLoops: 3, isEn: false }),
+    statusText: buildCompanionSidebarStatus({ unread: true, isEn: false }),
     isEn: false,
   });
   assert.deepEqual(parseTooltipContent(zhRaw), {
     main: "伙伴",
-    sub: `常驻主猫：${longName} · 3 条挂念待跟进`,
+    sub: `常驻主猫：${longName} · 有未读消息`,
   });
 
   const enRaw = buildCompanionSidebarTooltip({
     displayName: longName,
-    statusText: buildCompanionSidebarStatus({ organizing: true, pendingLoops: 0, isEn: true }),
+    statusText: buildCompanionSidebarStatus({ organizing: true, isEn: true }),
     isEn: true,
   });
   assert.deepEqual(parseTooltipContent(enRaw), {
@@ -35,29 +35,32 @@ test("companion sidebar tooltip keeps Companion/伙伴 on first line regardless 
   });
 });
 
-test("companion sidebar status reflects dynamic warm subtitle priority", () => {
+test("companion sidebar status reflects dynamic warm subtitle priority without follow-up counts", () => {
   assert.equal(
-    buildCompanionSidebarStatus({ pendingLoops: 1, isEn: true }),
-    "1 follow-up pending",
+    buildCompanionSidebarStatus({ organizing: true, working: true, unread: true, isEn: false }),
+    "正在整理记忆…",
   );
   assert.equal(
-    buildCompanionSidebarStatus({ pendingLoops: 2, isEn: true }),
-    "2 follow-ups pending",
+    buildCompanionSidebarStatus({ working: true, unread: true, isEn: true }),
+    "Working…",
+  );
+  assert.equal(
+    buildCompanionSidebarStatus({ unread: true, lastOrganizeSummary: "扫描 2 个话题", isEn: false }),
+    "有未读消息",
   );
   assert.equal(
     buildCompanionSidebarStatus({
-      pendingLoops: 0,
       lastOrganizeSummary: "扫描 2 个话题 · 更新 1 条记忆",
       isEn: false,
     }),
     "扫描 2 个话题 · 更新 1 条记忆",
   );
   assert.equal(
-    buildCompanionSidebarStatus({ pendingLoops: 0, lastOrganizeSummary: "   ", isEn: false }),
+    buildCompanionSidebarStatus({ lastOrganizeSummary: "   ", isEn: false }),
     "平时聊聊天，我来记住你",
   );
   assert.equal(
-    buildCompanionSidebarStatus({ pendingLoops: 0, isEn: true }),
+    buildCompanionSidebarStatus({ isEn: true }),
     "Chat anytime — I'll remember for you",
   );
 });
@@ -77,7 +80,7 @@ test("companion sidebar tooltip handles empty member setup state and multiline n
 
   const weirdName = buildCompanionSidebarTooltip({
     displayName: "DeepSeek\nRD\t opencode",
-    statusText: buildCompanionSidebarStatus({ working: true, pendingLoops: 0, isEn: false }),
+    statusText: buildCompanionSidebarStatus({ working: true, isEn: false }),
     isEn: false,
   });
   assert.deepEqual(parseTooltipContent(weirdName), {

@@ -119,14 +119,10 @@ function SidebarTopNav({
     isTopicSelectionAllowed && companionTopicId && activeTopicId === companionTopicId,
   );
   const companionUnread = Boolean((companionTopic?.unreadCount ?? 0) > 0 && !companionActive);
-  const companionPendingLoops = companion
-    ? companion.loops.filter((l) => l.status !== "done").length
-    : 0;
   const companionWorking = companionTopic?.status === "working";
   const companionStatusText = buildCompanionSidebarStatus({
     organizing: companion?.organizing,
     working: companionWorking,
-    pendingLoops: companionPendingLoops,
     unread: companionUnread,
     lastOrganizeSummary: companion?.config.lastOrganizeSummary,
     isEn,
