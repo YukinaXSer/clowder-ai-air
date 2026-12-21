@@ -65,6 +65,11 @@ Section
     !ifdef ARG_CLI_BINARY
         File "/oname=clowder.exe" "${ARG_CLI_BINARY}"
     !endif
+    !ifdef ARG_BUNDLED_PLUGINS_DIR
+        SetOutPath "$INSTDIR\bundled-plugins"
+        File /r "${ARG_BUNDLED_PLUGINS_DIR}\*.*"
+        SetOutPath $INSTDIR
+    !endif
     nsExec::Exec '"$SYSDIR\icacls.exe" "$INSTDIR\${PRODUCT_EXECUTABLE}" /setintegritylevel M'
     Pop $0
     !ifdef ARG_CLI_BINARY
@@ -84,6 +89,9 @@ Section "uninstall"
     Delete "$INSTDIR\${PRODUCT_EXECUTABLE}"
     !ifdef ARG_CLI_BINARY
         Delete "$INSTDIR\clowder.exe"
+    !endif
+    !ifdef ARG_BUNDLED_PLUGINS_DIR
+        RMDir /r "$INSTDIR\bundled-plugins"
     !endif
 
     Delete "$SMPROGRAMS\${INFO_PRODUCTNAME}.lnk"

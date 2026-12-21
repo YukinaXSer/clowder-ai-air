@@ -124,9 +124,14 @@ desktop-windows: $(WEB_BUILD_DEP)
 	if [ -z "$$MAKENSIS_BIN" ] && [ -x "/c/Program Files (x86)/NSIS/makensis.exe" ]; then \
 		MAKENSIS_BIN="/c/Program Files (x86)/NSIS/makensis.exe"; \
 	fi; \
+	if [ -z "$$MAKENSIS_BIN" ] && [ -n "$${LOCALAPPDATA:-}" ] && [ -x "$${LOCALAPPDATA}/Programs/NSIS/makensis.exe" ]; then \
+		MAKENSIS_BIN="$${LOCALAPPDATA}/Programs/NSIS/makensis.exe"; \
+	fi; \
 	if [ -n "$$MAKENSIS_BIN" ]; then \
 		SKIP_WV2=""; \
 		if [ ! -f build/desktop/windows/nsis/MicrosoftEdgeWebview2Setup.exe ]; then SKIP_WV2="-DWAILS_SKIP_WEBVIEW2"; fi; \
+		BUNDLED_ARG=""; \
+		if [ -n "$(BUNDLED_PLUGINS_DIR)" ]; then BUNDLED_ARG="-DARG_BUNDLED_PLUGINS_DIR=$(BUNDLED_PLUGINS_DIR)"; fi; \
 		ARCH_UPPER=$$(echo "$(WIN_ARCH)" | tr 'a-z' 'A-Z'); \
 		case "$$(uname -s 2>/dev/null || echo Windows)" in \
 			MINGW*|MSYS*|CYGWIN*|Windows*) \
@@ -147,7 +152,7 @@ desktop-windows: $(WEB_BUILD_DEP)
 					fi; \
 				done ;; \
 		esac; \
-		env $$NSIS_ENV "$$MAKENSIS_BIN" $$SKIP_WV2 \
+		env $$NSIS_ENV "$$MAKENSIS_BIN" -INPUTCHARSET UTF8 $$SKIP_WV2 $$BUNDLED_ARG \
 			-DINFO_PRODUCTVERSION="$(APP_VERSION)" \
 			-DARG_WAILS_$${ARCH_UPPER}_BINARY="$${ROOT_DIR}$${SEP}bin$${SEP}windows-$(WIN_ARCH)$${SEP}clowder-desktop.exe" \
 			-DARG_CLI_BINARY="$${ROOT_DIR}$${SEP}bin$${SEP}windows-$(WIN_ARCH)$${SEP}clowder.exe" \
