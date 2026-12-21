@@ -6,7 +6,6 @@ import type {
 } from "../feedback.ts";
 import { tr } from "../i18n.ts";
 import { req } from "./client.ts";
-import type { Agent, Topic } from "./topicsTypes.ts";
 import type {
   CLIUpdateSnapshot,
   CLIUpgradeResult,
@@ -14,7 +13,6 @@ import type {
   CommonsOverview,
   CommonsRowDetail,
   CommonsRowsPage,
-  CompanionConfig,
   CompanionMemory,
   CompanionOpenLoop,
   CompanionOrganizeResult,

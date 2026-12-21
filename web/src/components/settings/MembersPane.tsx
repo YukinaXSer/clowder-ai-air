@@ -191,7 +191,6 @@ export function MembersPane({
   memberProfileTabLabel, loadHarnesses, onAgentsChanged, onSelectTab,
   onRequestHarnessLogin, onOrganizeCompanion, onEnableCompanionAutoOrganize, onOpenCompanionSettings,
 }: MembersPaneProps) {
-  const { L } = useI18n();
   const { draft } = members;
 
   useEffect(() => {

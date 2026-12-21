@@ -105,12 +105,11 @@ export function APIProviderTargetChips({
 }
 
 function APIProviderKeyExpandPanel({
-  k, aliasDraft, rotateKeyDraft, baseUrlDraft, modelsDraft, confirmRemove,
+  aliasDraft, rotateKeyDraft, baseUrlDraft, modelsDraft, confirmRemove,
   onChangeAlias, onCommitAlias, onChangeRotateKey, onRotateKey,
   onChangeBaseUrl, onChangeModels, onCommitProviderMeta,
   onAskRemove, onCancelRemove, onDeleteKey,
 }: {
-  k: APIProviderKeyView;
   aliasDraft: string;
   rotateKeyDraft: string;
   baseUrlDraft: string;
@@ -363,7 +362,7 @@ export function APIProviderKeyCard({
 
       {expanded && (
         <APIProviderKeyExpandPanel
-          k={k} aliasDraft={aliasDraft} rotateKeyDraft={rotateKeyDraft} baseUrlDraft={baseUrlDraft}
+          aliasDraft={aliasDraft} rotateKeyDraft={rotateKeyDraft} baseUrlDraft={baseUrlDraft}
           modelsDraft={modelsDraft} confirmRemove={confirmRemove}
           onChangeAlias={onChangeAlias} onCommitAlias={onCommitAlias}
           onChangeRotateKey={onChangeRotateKey} onRotateKey={onRotateKey}

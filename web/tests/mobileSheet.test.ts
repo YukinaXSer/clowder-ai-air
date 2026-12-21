@@ -222,7 +222,7 @@ test("isUncertainSendError flags all relay/transport disconnects and timeouts", 
 
 test("MobileComposer remounts textarea by epoch on send and never silently stuffs failed text back", () => {
   const src = readFileSync(new URL("../src/components/mobile/MobileComposer.tsx", import.meta.url), "utf8");
-  assert.match(src, /key=\{\`\$\{draftKey\}:\$\{inputEpoch\}\`\}/);
+  assert.match(src, /key=\{`\$\{draftKey\}:\$\{inputEpoch\}`\}/);
   assert.match(src, /inputEpochRef\.current\s*=\s*nextEpoch/);
   // Ensure catch block uses recovery banner instead of silently calling onDraftChange({ text: raw ... })
   const catchSlice = src.slice(src.indexOf("} catch (err) {"), src.indexOf("} finally {"));

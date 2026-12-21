@@ -104,7 +104,7 @@ jobs:
           cache: "pnpm"
           cache-dependency-path: web/pnpm-lock.yaml
 
-      - name: Typecheck, test, and verify entry bundle budget
+      - name: Lint, typecheck, test, and verify entry bundle budget
         run: |
           (cd web && (pnpm install --frozen-lockfile || pnpm install))
           make test-web
@@ -158,7 +158,7 @@ jobs:
             SCHEMA_FLAG=1
           fi
 
-          GUARD_FILES="$(printf '%s\n' "$CHANGED_FILES" | grep -E '^(internal/store/schema_guard_test\.go|internal/procutil/audit(_fs)?_test\.go|internal/.+/parity_test\.go|scripts/health/(ratchet\.json|check\.mjs|scan\.go|bundle_budget\.mjs)|web/tests/(staticStatus|perfGuard)\.test\.ts)$' || true)"
+          GUARD_FILES="$(printf '%s\n' "$CHANGED_FILES" | grep -E '^(internal/store/schema_guard_test\.go|internal/procutil/audit(_fs)?_test\.go|internal/.+/parity_test\.go|scripts/health/(ratchet\.json|check\.mjs|analyzer\.mjs|ts_scan\.mjs|scan\.go|bundle_budget\.mjs)|web/(\.oxlintrc\.json|tsconfig\.json)|web/tests/(staticStatus|perfGuard|cssStructure|i18nGuard|windowsCompat|pluginHostGuard|lintGate)\.test\.ts)$' || true)"
           ENGINE_ADDED="$(git diff --numstat "$BASE_SHA" "$HEAD_SHA" -- 'internal/engine/*.go' ':(exclude)*_test.go' | awk '{sum += $1} END {print sum + 0}')"
 
           {

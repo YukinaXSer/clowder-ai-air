@@ -153,7 +153,8 @@ export function PaneResizer({
         if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
           e.preventDefault();
           const dir = e.key === "ArrowRight" ? 1 : -1;
-          const signedDelta = (side === "left" !== reading ? 1 : -1) * dir * step;
+          const isLeft = side === "left";
+          const signedDelta = (isLeft !== reading ? 1 : -1) * dir * step;
           const next = clamp(width + signedDelta);
           onChange(next);
           onCommit(next);

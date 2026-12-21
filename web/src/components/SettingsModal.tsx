@@ -267,28 +267,28 @@ function SettingsNav({
 }) {
   const { t } = useI18n();
   const items = [
-    ["general", <Settings size={15} />, t("settings.tab.general")],
-    ["members", uiStyle === "catcafe" ? <Cat size={15} /> : <Users size={15} />, membersNavLabel],
-    ["accounts", <KeyRound size={15} />, t("settings.tab.accounts")],
-    ["cli", <Terminal size={15} />, t("settings.tab.cli")],
-    ["plugins", <Puzzle size={15} />, t("settings.tab.plugins")],
-    ["events", <Webhook size={15} />, t("settings.tab.events")],
-    ["devices", <Smartphone size={15} />, t("settings.tab.devices")],
-    ["storage", <HardDrive size={15} />, t("settings.tab.storage")],
-    ["feedback", <Send size={15} />, t("settings.tab.feedback")],
+    ["general", Settings, t("settings.tab.general")],
+    ["members", uiStyle === "catcafe" ? Cat : Users, membersNavLabel],
+    ["accounts", KeyRound, t("settings.tab.accounts")],
+    ["cli", Terminal, t("settings.tab.cli")],
+    ["plugins", Puzzle, t("settings.tab.plugins")],
+    ["events", Webhook, t("settings.tab.events")],
+    ["devices", Smartphone, t("settings.tab.devices")],
+    ["storage", HardDrive, t("settings.tab.storage")],
+    ["feedback", Send, t("settings.tab.feedback")],
   ] as const;
 
   return (
     <nav className="settings-nav" aria-label={t("settings.title")}>
       <div className="settings-nav-title">{t("settings.title")}</div>
-      {items.map(([id, icon, label]) => (
+      {items.map(([id, Icon, label]) => (
         <button
           key={id}
           type="button"
           className={`settings-nav-item${tab === id ? " is-active" : ""}`}
           onClick={() => onSelectTab(id)}
         >
-          {icon}
+          <Icon size={15} />
           <span>{label}</span>
           {id === "cli" && cliUpdatableCount > 0 && (
             <span className="settings-nav-badge" aria-label={`${cliUpdatableCount}`}>

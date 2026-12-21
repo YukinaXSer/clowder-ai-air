@@ -134,6 +134,20 @@ function createMarkdownComponents(
   ctxRef: MutableRefObject<MarkdownRenderContext>,
   segmentUnclosedFence: boolean,
 ): Components {
+  const MarkdownCode: NonNullable<Components["code"]> = function MarkdownCode({ node: _node, ...rest }) {
+    const insideLink = useContext(InsideLinkContext);
+    return renderInlineCodeNode(rest, insideLink, ctxRef.current);
+  };
+  const MarkdownImage: NonNullable<Components["img"]> = function MarkdownImage({
+    node: _node, src, alt, title, width, height, className, ...rest
+  }) {
+    const insideLink = useContext(InsideLinkContext);
+    return renderImageNode(
+      { src, alt, title, width, height, className, ...rest },
+      insideLink,
+      ctxRef.current,
+    );
+  };
   return {
     pre({ children }) {
       const ctx = ctxRef.current;
@@ -155,10 +169,7 @@ function createMarkdownComponents(
       }
       return <pre className="md-code-pre">{children}</pre>;
     },
-    code({ node: _node, ...rest }) {
-      const insideLink = useContext(InsideLinkContext);
-      return renderInlineCodeNode(rest, insideLink, ctxRef.current);
-    },
+    code: MarkdownCode,
     p({ node: _node, children, ...rest }) {
       return <p {...rest}>{decorateMentions(children, ctxRef.current)}</p>;
     },
@@ -193,14 +204,7 @@ function createMarkdownComponents(
     video({ node: _node, ...rest }) {
       return renderVideoNode(rest, ctxRef.current);
     },
-    img({ node: _node, src, alt, title, width, height, className, ...rest }) {
-      const insideLink = useContext(InsideLinkContext);
-      return renderImageNode(
-        { src, alt, title, width, height, className, ...rest },
-        insideLink,
-        ctxRef.current,
-      );
-    },
+    img: MarkdownImage,
   };
 }
 

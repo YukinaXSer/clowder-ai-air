@@ -216,7 +216,7 @@ export function applyTopicStreamEvent(items: Message[], ev: TopicStreamEvent): M
       const next = items.map((m) => {
         if (m.id !== messageId) return m;
         changed = true;
-        return { ...m, usage: { ...(m.usage ?? {}), ...usage } };
+        return { ...m, usage: { ...m.usage, ...usage } };
       });
       return changed ? next : items;
     }

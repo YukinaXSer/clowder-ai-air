@@ -459,7 +459,7 @@ test("observeHtmlThumbVisibility keeps active iframe count bounded across 100 HT
   try {
     const totalCards = 100;
     const viewportSize = 6;
-    const mounted = new Array<boolean>(totalCards).fill(false);
+    const mounted = Array.from({ length: totalCards }, () => false);
     const cleanups: Array<() => void> = [];
 
     for (let i = 0; i < totalCards; i += 1) {

@@ -61,7 +61,7 @@ export function shouldInterceptDesktopAnchorClick(
 export function formatQuickBrowserQuote(url: string, title?: string): string {
   const cleanURL = url.trim();
   if (!cleanURL) return "";
-  const cleanTitle = (title ?? "").replace(/[\r\n]+/g, " ").replace(/[\[\]]/g, "").trim();
+  const cleanTitle = (title ?? "").replace(/[\r\n]+/g, " ").replace(/[[\]]/g, "").trim();
   if (!cleanTitle) return cleanURL;
   return `[${cleanTitle}](${cleanURL})`;
 }

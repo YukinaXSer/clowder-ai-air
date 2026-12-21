@@ -8,7 +8,6 @@ import type {
   StorageSnapshot,
 } from "./system.ts";
 import type {
-  ActiveAgentState,
   Agent,
   Approval,
   AuthRequiredEvent,

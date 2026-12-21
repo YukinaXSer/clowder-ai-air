@@ -219,7 +219,7 @@ export function useUsageData(options: UseUsageDataOptions) {
 
   const saveModelPrice = useCallback(
     async (model: string, price: UsageModelPrice | null) => {
-      const nextPrices = { ...(settings.customPrices ?? {}) };
+      const nextPrices = { ...settings.customPrices };
       const key = model.toLowerCase().trim();
       if (price === null) delete nextPrices[key];
       else nextPrices[key] = price;

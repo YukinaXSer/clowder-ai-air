@@ -344,7 +344,7 @@ function useSceneTreeReveal({
     setExpandedRepos((prev) => ({ ...prev, [matched.project.path]: true }));
     const parts = matched.relPath.split("/").filter(Boolean);
     const dirsToOpen = buildAncestorDirsMap(matched.project.path, parts.slice(0, -1));
-    if (parts.length > 0 && parts.some((p) => p.startsWith("."))) onEnableShowHidden();
+    if (parts.some((p) => p.startsWith("."))) onEnableShowHidden();
     if (Object.keys(dirsToOpen).length > 0) setExpandedDirs((prev) => ({ ...prev, ...dirsToOpen }));
     setSelection({ path: matched.absPath, isDir: matched.relPath === "" });
     pendingScrollPathRef.current = matched.absPath;

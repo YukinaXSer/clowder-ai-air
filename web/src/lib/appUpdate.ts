@@ -293,7 +293,7 @@ export function resetAppUpdateForTest(): void {
   emit();
 }
 
-function useDesktopBridgeUpdates(): boolean {
+function shouldUseDesktopBridgeUpdates(): boolean {
   const info = getDesktopBridgeInfo();
   return Boolean(info && info.supportsUpdate !== false);
 }
@@ -386,7 +386,7 @@ export async function refreshAppUpdateStatus(): Promise<void> {
 
 async function fetchStatusOnce(): Promise<void> {
   const seq = ++statusFetchSeq;
-  if (useDesktopBridgeUpdates()) {
+  if (shouldUseDesktopBridgeUpdates()) {
     const desk = await fetchDesktopUpdateStatus();
     if (seq !== statusFetchSeq) return;
     if (desk) {
@@ -483,7 +483,7 @@ export async function checkForAppUpdate(options?: {
   }
   try {
     let next: UpdateStatus | null = null;
-    if (useDesktopBridgeUpdates()) {
+    if (shouldUseDesktopBridgeUpdates()) {
       next = await checkDesktopUpdate(Boolean(options?.silent));
     } else {
       next = await api.checkUpdate(options?.silent);
@@ -550,7 +550,7 @@ export async function applyAppUpdate(): Promise<void> {
 
   setState({ checkError: "", actionError: "", dismissed: false });
 
-  if (useDesktopBridgeUpdates()) {
+  if (shouldUseDesktopBridgeUpdates()) {
     if (state.status.state === "waiting_idle") {
       const res = await restartDesktopUpdate();
       if (!res.ok) {
@@ -609,7 +609,7 @@ export function dismissUpdateNotice(): void {
 }
 
 export async function openUpdateReleasePage(): Promise<void> {
-  if (useDesktopBridgeUpdates()) {
+  if (shouldUseDesktopBridgeUpdates()) {
     const ok = await openDesktopReleasePage();
     if (ok) return;
   }
@@ -639,7 +639,7 @@ export function startAppUpdateMonitor(): () => void {
   void fetchStatusOnce();
   void checkServerVersionDrift();
 
-  if (useDesktopBridgeUpdates()) {
+  if (shouldUseDesktopBridgeUpdates()) {
     unsubDesktop = subscribeDesktopUpdateEvents({
       onUpdateState: (st) => applyIncomingStatus(st),
       onUpdateProgress: (ev) => applyIncomingProgress(ev),
@@ -654,10 +654,10 @@ export function startAppUpdateMonitor(): () => void {
     onAutoCheck: applyAutoCheck,
     onUpdateChannel: applyUpdateChannel,
     onUpdateState: (st) => {
-      if (!useDesktopBridgeUpdates()) applyIncomingStatus(st);
+      if (!shouldUseDesktopBridgeUpdates()) applyIncomingStatus(st);
     },
     onUpdateProgress: (ev) => {
-      if (!useDesktopBridgeUpdates()) applyIncomingProgress(ev);
+      if (!shouldUseDesktopBridgeUpdates()) applyIncomingProgress(ev);
     },
     onServerHandover: () => {
       if (!isDesktopApp()) {
@@ -673,13 +673,13 @@ export function startAppUpdateMonitor(): () => void {
   });
 
   const bgTimer = window.setTimeout(() => {
-    if (!useDesktopBridgeUpdates() && isReleaseSemver(state.status.currentVersion)) {
+    if (!shouldUseDesktopBridgeUpdates() && isReleaseSemver(state.status.currentVersion)) {
       void checkForAppUpdate({ silent: true });
     }
   }, BG_CHECK_DELAY_MS);
 
   const pollTimer = window.setInterval(() => {
-    if (!useDesktopBridgeUpdates() && isReleaseSemver(state.status.currentVersion)) {
+    if (!shouldUseDesktopBridgeUpdates() && isReleaseSemver(state.status.currentVersion)) {
       void checkForAppUpdate({ silent: true });
     }
   }, BG_CHECK_INTERVAL_MS);

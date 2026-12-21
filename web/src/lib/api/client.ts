@@ -168,7 +168,7 @@ export async function req<T>(path: string, init?: ReqOptions, hostId?: string): 
         timeoutMs,
         headers: {
           "Content-Type": "application/json",
-          ...(fetchInit.headers ?? {}),
+          ...fetchInit.headers,
         },
       }, hostId);
     } else {
@@ -177,7 +177,7 @@ export async function req<T>(path: string, init?: ReqOptions, hostId?: string): 
         signal: controller ? controller.signal : callerSignal,
         headers: {
           "Content-Type": "application/json",
-          ...(fetchInit.headers ?? {}),
+          ...fetchInit.headers,
         },
       });
     }

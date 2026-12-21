@@ -147,8 +147,8 @@ function useAPIProviderMetaActions({
   const handleToggleTarget = async (target: APIProviderTarget) => {
     if (busySyncTarget) return;
     setBusySyncTarget(target.id); onClearNotice();
-    const nextTargets: Record<string, boolean> = { ...(provider.targets ?? {}) };
-    const nextOn = !Boolean(nextTargets[target.id]);
+    const nextTargets: Record<string, boolean> = { ...provider.targets };
+    const nextOn = !nextTargets[target.id];
     nextTargets[target.id] = nextOn;
     try {
       const res = await api.updateAPIProvider(provider.id, { targets: nextTargets });

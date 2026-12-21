@@ -29,13 +29,13 @@ export function workFormat({ fileName = "", kind }: WorkCardRef, locale: Locale)
   return [tr("文档", "Document", locale), FileText, "blue"] as const;
 }
 
-export function MessageWorkCard({ workRef, work, publisherName, onOpenWork }: MessageWorkCardProps) {
-  let resolvedLocale = getActiveLocale();
-  try {
-    resolvedLocale = useI18n().resolvedLocale;
-  } catch {
-    // Allow direct unit-test invocation outside React render.
-  }
+export function MessageWorkCardButton({
+  workRef,
+  work,
+  publisherName,
+  onOpenWork,
+  resolvedLocale = getActiveLocale(),
+}: MessageWorkCardProps & { resolvedLocale?: Locale }) {
   const [format, Icon, tone] = workFormat(workRef, resolvedLocale);
   const title = work?.title || workRef.title || workRef.fileName;
   const detail = workRef.note || publisherName || (workRef.fileName !== title ? workRef.fileName : "");
@@ -62,4 +62,9 @@ export function MessageWorkCard({ workRef, work, publisherName, onOpenWork }: Me
       <ArrowUpRight size={15} aria-hidden />
     </button>
   );
+}
+
+export function MessageWorkCard(props: MessageWorkCardProps) {
+  const { resolvedLocale } = useI18n();
+  return <MessageWorkCardButton {...props} resolvedLocale={resolvedLocale} />;
 }

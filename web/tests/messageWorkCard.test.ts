@@ -13,7 +13,7 @@ test("message cards expose one action, the exact snapshot and its format without
     esbuild: { jsx: "automatic" },
   });
   try {
-    const { MessageWorkCard } = await vite.ssrLoadModule("/src/ui/MessageWorkCard.tsx");
+    const { MessageWorkCard, MessageWorkCardButton } = await vite.ssrLoadModule("/src/ui/MessageWorkCard.tsx");
     for (const [fileName, kind, label] of [
       ["draft.DOCX", "doc", "Word"], ["deck.pptx", "doc", "PPT"],
       ["data.xlsx", "doc", "Excel"], ["book.pdf", "doc", "PDF"],
@@ -24,7 +24,7 @@ test("message cards expose one action, the exact snapshot and its format without
         workId: "wk_test", slug: "draft", title: "讨论稿", version: 2, fileName, kind, note: "新封面",
       };
       const opened: unknown[] = [];
-      const card = MessageWorkCard({ workRef, onOpenWork: (...args: unknown[]) => opened.push(...args) });
+      const card = MessageWorkCardButton({ workRef, onOpenWork: (...args: unknown[]) => opened.push(...args) });
       const markup = renderToStaticMarkup(createElement(MessageWorkCard, { workRef, onOpenWork: () => {} }));
       assert.equal(markup.match(/<button/g)?.length, 1);
       assert.doesNotMatch(markup, /<iframe|<video|<audio/);

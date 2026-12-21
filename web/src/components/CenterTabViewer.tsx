@@ -1,10 +1,9 @@
 import hljs from "highlight.js/lib/common";
 import { Music } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
-import { ApiError, api, type Agent, type Project, type TopicFilePreview } from "../lib/api";
+import { ApiError, api, type Agent, type TopicFilePreview } from "../lib/api";
 import { parentDirOfPath, parseLocalFileRef } from "../lib/fileRef";
 import { useI18n } from "../lib/i18n";
-import { snapshotTitle } from "../lib/topicImages";
 import type { DocumentTab } from "../lib/workbenchTabs";
 import { DiffTabContent } from "./CenterDiffTabContent";
 import {

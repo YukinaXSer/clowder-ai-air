@@ -467,7 +467,7 @@ export const libraryApi = {
       }
     >("/api/v1/browser/enable-mcp", {
       method: "POST",
-      body: JSON.stringify({ openGuide, ...(opts ?? {}) }),
+      body: JSON.stringify({ openGuide, ...opts }),
     }),
   uninstallBrowserMCP: (opts: {
     removeFolder: boolean;

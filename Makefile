@@ -32,7 +32,7 @@ test-fmt:
 	@echo "[gofmt] PASS"
 
 test-web:
-	cd web && pnpm test && pnpm build
+	cd web && pnpm lint && pnpm test && pnpm build
 
 test-windows-compile:
 	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build ./cmd/clowder ./cmd/clowder-desktop ./internal/...
