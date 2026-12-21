@@ -46,6 +46,7 @@ var (
 	procCreateWindowExW     = authUser32.NewProc("CreateWindowExW")
 	procDefWindowProcW      = authUser32.NewProc("DefWindowProcW")
 	procDestroyWindow       = authUser32.NewProc("DestroyWindow")
+	procPostMessageW        = authUser32.NewProc("PostMessageW")
 	procShowWindow          = authUser32.NewProc("ShowWindow")
 	procSetForegroundWindow = authUser32.NewProc("SetForegroundWindow")
 	procGetSystemMetrics    = authUser32.NewProc("GetSystemMetrics")
@@ -53,9 +54,10 @@ var (
 	procKillTimer           = authUser32.NewProc("KillTimer")
 	procLoadCursorW         = authUser32.NewProc("LoadCursorW")
 
-	authClassOnce sync.Once
-	authClassErr  error
-	authWindows   sync.Map // map[uintptr]*winAuthBrowserSession
+	authClassOnce              sync.Once
+	authClassErr               error
+	authWindows                sync.Map // map[uintptr]*winAuthBrowserSession
+	authBrowserSkipShowForTest bool
 
 	scriptCallbackTable = [11]uintptr{
 		callbackTable[0], callbackTable[1], callbackTable[2],
@@ -92,16 +94,17 @@ type winAuthBrowserSession struct {
 	targetOrigin string
 	probeJS      string
 
-	hwnd        uintptr
-	env         *wvObject
-	ctrl        *wvObject
-	web         *wvObject
-	navRemove   func() error
-	probing     bool
-	capturing   bool
-	closed      atomic.Bool
-	finishOnce  sync.Once
-	resultCh    chan winAuthBrowserResult
+	hwnd       uintptr
+	env        *wvObject
+	ctrl       *wvObject
+	web        *wvObject
+	navRemove  func() error
+	probing    bool
+	capturing  bool
+	closing    atomic.Bool
+	closed     atomic.Bool
+	finishOnce sync.Once
+	resultCh   chan winAuthBrowserResult
 }
 
 func (s *winAuthBrowserSession) finish(sess *plugins.AppUpdateAuthSession, err error) {
@@ -110,22 +113,25 @@ func (s *winAuthBrowserSession) finish(sess *plugins.AppUpdateAuthSession, err e
 	})
 }
 
-func (s *winAuthBrowserSession) closeWindowOnUI() {
-	if s.closed.Swap(true) {
+// requestClose schedules window teardown on the Win32 message queue instead of
+// destroying the HWND/WebView2 controller synchronously inside a WebView2 COM
+// completion callback (which triggers use-after-free 0xc0000005 on unwind).
+func (s *winAuthBrowserSession) requestClose() {
+	if s.closing.Swap(true) {
 		return
 	}
 	if s.hwnd != 0 {
-		_, _, _ = procDestroyWindow.Call(s.hwnd)
+		_, _, _ = procKillTimer.Call(s.hwnd, authPollTimerID)
+		if ok, _, _ := procPostMessageW.Call(s.hwnd, wmClose, 0, 0); ok != 0 {
+			return
+		}
+	}
+	if application.Get() != nil {
+		application.InvokeAsync(s.closeWindowOnUI)
 	}
 }
 
-func (s *winAuthBrowserSession) cleanupOnDestroy() {
-	s.closed.Store(true)
-	if s.hwnd != 0 {
-		_, _, _ = procKillTimer.Call(s.hwnd, authPollTimerID)
-		authWindows.Delete(s.hwnd)
-		s.hwnd = 0
-	}
+func (s *winAuthBrowserSession) releaseWebViewOnUI() {
 	if s.navRemove != nil {
 		_ = s.navRemove()
 		s.navRemove = nil
@@ -143,6 +149,36 @@ func (s *winAuthBrowserSession) cleanupOnDestroy() {
 		s.env.release()
 		s.env = nil
 	}
+}
+
+func (s *winAuthBrowserSession) closeWindowOnUI() {
+	s.closing.Store(true)
+	if s.closed.Swap(true) {
+		return
+	}
+	hwnd := s.hwnd
+	if hwnd != 0 {
+		_, _, _ = procKillTimer.Call(hwnd, authPollTimerID)
+	}
+	// Close and release WebView2 objects cleanly on the UI message loop before
+	// destroying the host HWND so child WebView2 windows tear down gracefully.
+	s.releaseWebViewOnUI()
+	if hwnd != 0 {
+		_, _, _ = procDestroyWindow.Call(hwnd)
+	} else {
+		s.finish(nil, errAuthBrowserCancelled)
+	}
+}
+
+func (s *winAuthBrowserSession) cleanupOnDestroy() {
+	s.closing.Store(true)
+	s.closed.Store(true)
+	if s.hwnd != 0 {
+		_, _, _ = procKillTimer.Call(s.hwnd, authPollTimerID)
+		authWindows.Delete(s.hwnd)
+		s.hwnd = 0
+	}
+	s.releaseWebViewOnUI()
 	s.finish(nil, errAuthBrowserCancelled)
 }
 
@@ -155,13 +191,13 @@ func (s *winAuthBrowserSession) resizeWebView() {
 }
 
 func (s *winAuthBrowserSession) triggerProbe() {
-	if s.closed.Load() || s.web == nil || s.probing || s.capturing {
+	if s.closing.Load() || s.closed.Load() || s.web == nil || s.probing || s.capturing {
 		return
 	}
 	s.probing = true
 	cb := callback(func(hr uintptr, rawPtr *wvObject) {
 		s.probing = false
-		if s.closed.Load() || s.capturing {
+		if s.closing.Load() || s.closed.Load() || s.capturing {
 			return
 		}
 		if hresult(hr) != nil || rawPtr == nil {
@@ -186,7 +222,7 @@ func (s *winAuthBrowserSession) triggerProbe() {
 }
 
 func (s *winAuthBrowserSession) captureCookies(storage map[string]string) {
-	if s.closed.Load() || s.web == nil || s.capturing {
+	if s.closing.Load() || s.closed.Load() || s.web == nil || s.capturing {
 		return
 	}
 	s.capturing = true
@@ -194,7 +230,7 @@ func (s *winAuthBrowserSession) captureCookies(storage map[string]string) {
 	if err != nil || web2 == nil {
 		s.capturing = false
 		s.finish(nil, fmt.Errorf("无法读取浏览器 Cookie 管理器: %w", err))
-		s.closeWindowOnUI()
+		s.requestClose()
 		return
 	}
 	defer web2.release()
@@ -203,14 +239,14 @@ func (s *winAuthBrowserSession) captureCookies(storage map[string]string) {
 	if err := web2.call(66, uintptr(unsafe.Pointer(&cookieMgr))); err != nil || cookieMgr == nil {
 		s.capturing = false
 		s.finish(nil, fmt.Errorf("无法获取 Cookie 管理器: %w", err))
-		s.closeWindowOnUI()
+		s.requestClose()
 		return
 	}
 	defer cookieMgr.release()
 
 	cb := callback(func(hr uintptr, list *wvObject) {
 		s.capturing = false
-		if s.closed.Load() {
+		if s.closing.Load() || s.closed.Load() {
 			return
 		}
 		if err := hresult(hr); err != nil {
@@ -227,7 +263,7 @@ func (s *winAuthBrowserSession) captureCookies(storage map[string]string) {
 		}
 		applog.Info("desktop", "auth_browser.captured", "cookies", len(cookies), "storageKeys", len(storage))
 		s.finish(sess, nil)
-		s.closeWindowOnUI()
+		s.requestClose()
 	})
 	cb.id = iid("5A4F5069-5C15-47C3-8646-F4DE1C116670") // ICoreWebView2GetCookiesCompletedHandler
 	defer drop(cb)
@@ -319,6 +355,10 @@ func ensureAuthWindowClass() error {
 }
 
 func (s *winAuthBrowserSession) startOnUI() {
+	if s.closing.Load() || s.closed.Load() {
+		s.finish(nil, errAuthBrowserCancelled)
+		return
+	}
 	if err := ensureAuthWindowClass(); err != nil {
 		s.finish(nil, err)
 		return
@@ -348,18 +388,20 @@ func (s *winAuthBrowserSession) startOnUI() {
 	}
 	s.hwnd = hwnd
 	authWindows.Store(hwnd, s)
-	_, _, _ = procShowWindow.Call(hwnd, swShow)
-	_, _, _ = procSetForegroundWindow.Call(hwnd)
+	if !authBrowserSkipShowForTest {
+		_, _, _ = procShowWindow.Call(hwnd, swShow)
+		_, _, _ = procSetForegroundWindow.Call(hwnd)
+	}
 	applog.Info("desktop", "auth_browser.open", "origin", s.targetOrigin)
 
 	attachEnv := func(env *wvObject, err error) {
 		if err != nil {
 			applog.Warn("desktop", "auth_browser.env_failed", "err", err)
 			s.finish(nil, fmt.Errorf("初始化内置浏览器失败: %w", err))
-			s.closeWindowOnUI()
+			s.requestClose()
 			return
 		}
-		if s.closed.Load() {
+		if s.closing.Load() || s.closed.Load() {
 			env.release()
 			return
 		}
@@ -368,10 +410,10 @@ func (s *winAuthBrowserSession) startOnUI() {
 			if err := hresult(hr); err != nil {
 				applog.Warn("desktop", "auth_browser.controller_failed", "err", err)
 				s.finish(nil, fmt.Errorf("创建内置浏览器视图失败: %w", err))
-				s.closeWindowOnUI()
+				s.requestClose()
 				return
 			}
-			if s.closed.Load() {
+			if s.closing.Load() || s.closed.Load() {
 				_ = ctrl.call(24)
 				return
 			}
@@ -380,7 +422,7 @@ func (s *winAuthBrowserSession) startOnUI() {
 			if err := ctrl.call(25, uintptr(unsafe.Pointer(&s.web))); err != nil {
 				applog.Warn("desktop", "auth_browser.webview_failed", "err", err)
 				s.finish(nil, fmt.Errorf("获取内置浏览器接口失败: %w", err))
-				s.closeWindowOnUI()
+				s.requestClose()
 				return
 			}
 			s.resizeWebView()
@@ -388,7 +430,7 @@ func (s *winAuthBrowserSession) startOnUI() {
 
 			// Listen to NavigationCompleted (slot 15) so login completion triggers immediately.
 			navCB := callback(func(_ uintptr, _ *wvObject) {
-				if !s.closed.Load() {
+				if !s.closing.Load() && !s.closed.Load() {
 					s.triggerProbe()
 				}
 			})
@@ -403,7 +445,7 @@ func (s *winAuthBrowserSession) startOnUI() {
 			if err := s.web.call(5, uintptr(unsafe.Pointer(windows.StringToUTF16Ptr(s.req.LoginURL)))); err != nil {
 				applog.Warn("desktop", "auth_browser.navigate_failed", "err", err)
 				s.finish(nil, fmt.Errorf("打开登录页失败: %w", err))
-				s.closeWindowOnUI()
+				s.requestClose()
 				return
 			}
 			_, _, _ = procSetTimer.Call(s.hwnd, authPollTimerID, authPollInterval, 0)
@@ -413,7 +455,7 @@ func (s *winAuthBrowserSession) startOnUI() {
 		if err := env.call(3, s.hwnd, word(cb)); err != nil {
 			applog.Warn("desktop", "auth_browser.create_controller_call_failed", "err", err)
 			s.finish(nil, fmt.Errorf("创建内置浏览器控制器失败: %w", err))
-			s.closeWindowOnUI()
+			s.requestClose()
 		}
 	}
 
@@ -427,7 +469,7 @@ func (s *winAuthBrowserSession) startOnUI() {
 	}); envErr != nil {
 		applog.Warn("desktop", "auth_browser.start_failed", "err", envErr)
 		s.finish(nil, fmt.Errorf("启动内置浏览器失败: %w", envErr))
-		s.closeWindowOnUI()
+		s.requestClose()
 	}
 }
 
@@ -451,6 +493,7 @@ func captureAuthSessionNative(ctx context.Context, rawReq authBrowserRequest) (*
 	case res := <-sess.resultCh:
 		return res.session, res.err
 	case <-ctx.Done():
+		sess.closing.Store(true)
 		application.InvokeAsync(sess.closeWindowOnUI)
 		return nil, ctx.Err()
 	}

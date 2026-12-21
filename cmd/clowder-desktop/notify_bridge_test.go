@@ -247,11 +247,11 @@ func TestClickEventFromUserInfoAndSafeServiceWithoutStartup(t *testing.T) {
 }
 
 type fakeDesktopUpdateHandler struct {
-	mu             sync.Mutex
-	status         updater.UpdateStatus
-	checkCount     int
-	autoCheckCount int
-	applyCount     int
+	mu              sync.Mutex
+	status          updater.UpdateStatus
+	checkCount      int
+	autoCheckCount  int
+	applyCount      int
 	restartCount    int
 	openedPage      bool
 	lastInteractive bool

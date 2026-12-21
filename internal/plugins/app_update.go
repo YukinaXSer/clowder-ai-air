@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
 const (
@@ -205,10 +207,10 @@ func SaveAppUpdateAuthSession(pluginsDir, pluginID string, sess *AppUpdateAuthSe
 		return err
 	}
 	_ = os.Chmod(tmp, 0o600)
-	if err := os.Rename(tmp, fp); err != nil {
-		_ = os.Remove(fp)
-		if err2 := os.Rename(tmp, fp); err2 != nil {
-			_ = os.Remove(tmp)
+	if err := procutil.RenameWithRetry(tmp, fp); err != nil {
+		_ = procutil.Remove(fp)
+		if err2 := procutil.RenameWithRetry(tmp, fp); err2 != nil {
+			_ = procutil.Remove(tmp)
 			return err2
 		}
 	}
@@ -222,7 +224,7 @@ func ClearAppUpdateAuthSession(pluginsDir, pluginID string) error {
 	if fp == "" {
 		return nil
 	}
-	if err := os.Remove(fp); err != nil && !os.IsNotExist(err) {
+	if err := procutil.Remove(fp); err != nil && !os.IsNotExist(err) {
 		return err
 	}
 	return nil

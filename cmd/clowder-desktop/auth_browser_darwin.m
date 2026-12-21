@@ -60,10 +60,13 @@ static BOOL clowderAuthCookieMatchesHost(NSString *domain, NSString *targetHost)
     const char *eC = errMsg ? [errMsg UTF8String] : NULL;
     clowderAuthBrowserCallback(hid, ok ? 1 : 0, pC, eC);
     if (self.window != nil) {
-        NSWindow *w = self.window;
+        NSWindow *w = [self.window retain];
         self.window = nil;
         [w setDelegate:nil];
-        [w close];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [w close];
+            [w release];
+        });
     }
     [self autorelease];
 }
