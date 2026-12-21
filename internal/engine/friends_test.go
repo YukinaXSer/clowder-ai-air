@@ -9,6 +9,7 @@ import (
 )
 
 func TestFriendPromptEscapingSanitizationAndRouting(t *testing.T) {
+	t.Parallel()
 	agents := []store.Agent{
 		{ID: "banban", DisplayName: "斑斑", Available: true},
 		{ID: "yanyan", DisplayName: "砚砚", Available: true},

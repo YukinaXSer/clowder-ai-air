@@ -14,6 +14,7 @@ import (
 )
 
 func TestTopicGroupHTTP(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st, err := store.Open(filepath.Join(t.TempDir(), "groups.db"))
 	if err != nil {

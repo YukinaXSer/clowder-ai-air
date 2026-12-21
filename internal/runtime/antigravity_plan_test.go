@@ -10,6 +10,7 @@ import (
 )
 
 func TestExtractAntigravityAccessToken(t *testing.T) {
+	t.Parallel()
 	rawJSON := `{"auth_method":"consumer","id_token_email":"u@example.com","token":{"access_token":"tok-nested","refresh_token":"r"}}`
 	if got := ExtractAntigravityAccessToken([]byte(rawJSON)); got != "tok-nested" {
 		t.Fatalf("nested token: got %q, want %q", got, "tok-nested")
@@ -31,6 +32,7 @@ func TestExtractAntigravityAccessToken(t *testing.T) {
 }
 
 func TestNormalizeAntigravityPlan(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name        string
 		paidID      string
@@ -88,6 +90,7 @@ func TestNormalizeAntigravityPlan(t *testing.T) {
 }
 
 func TestFetchAntigravityPlan(t *testing.T) {
+	t.Parallel()
 	var seenAuth string
 	var seenPath string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

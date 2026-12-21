@@ -243,6 +243,7 @@ func TestAgentProfileHTTPUpdateRecordedInOrganizeSummary(t *testing.T) {
 }
 
 func TestAgentServiceTierHTTP(t *testing.T) {
+	t.Parallel()
 	st, err := store.Open(filepath.Join(t.TempDir(), "tier.db"))
 	if err != nil {
 		t.Fatal(err)

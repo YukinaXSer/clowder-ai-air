@@ -78,6 +78,7 @@ func writeAntigravityTestGenMetaDB(t *testing.T, dbPath string, rows map[int64][
 }
 
 func TestExtractAntigravityResponseModel(t *testing.T) {
+	t.Parallel()
 	blob := buildAntigravityGenMetadataBlob("gemini-4-neon-r", "models/gemini-4-neon-r-full", "Gemini 4 Neon (XHigh)")
 	if got := extractAntigravityResponseModel(blob).ResponseModel; got != "gemini-4-neon-r" {
 		t.Fatalf("expected primary response_model gemini-4-neon-r, got %q", got)
@@ -103,6 +104,7 @@ func TestExtractAntigravityResponseModel(t *testing.T) {
 }
 
 func TestAntigravityConversationDBPathAndURI(t *testing.T) {
+	t.Parallel()
 	home := filepath.Join(t.TempDir(), "isolated-home")
 	got, ok := antigravityConversationDBPath(RunRequest{Env: map[string]string{"HOME": home}}, "conv-123")
 	want := filepath.Join(home, ".gemini", "antigravity-cli", "conversations", "conv-123.db")
@@ -152,6 +154,7 @@ func TestAntigravityConversationDBPathAndURI(t *testing.T) {
 }
 
 func TestACPResponseModelMatchesRequested(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		req  string
 		act  string
@@ -177,6 +180,7 @@ func TestACPResponseModelMatchesRequested(t *testing.T) {
 }
 
 func TestAntigravityRunnerObservesGenMetadataResponseVariants(t *testing.T) {
+	t.Parallel()
 	if goruntime.GOOS == "windows" {
 		t.Skip("requires POSIX sh fake agy binary")
 	}
@@ -336,6 +340,7 @@ done
 }
 
 func TestExtractAntigravityPlannerAcrossWorkerSteps(t *testing.T) {
+	t.Parallel()
 	const planner = "gemini-pro-orchestrator-neon"
 	const worker = "gemini-flash-worker-agy"
 	for _, tc := range []struct{ name, requested, plan, display, want string }{

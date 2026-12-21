@@ -37,6 +37,7 @@ func makeTestPNG(t *testing.T, c color.RGBA) []byte {
 }
 
 func TestToolImagesEndToEndReadScreenshotOverwriteAndServe(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	tmpDir := t.TempDir()
 	dbPath := filepath.Join(tmpDir, "clowder.db")

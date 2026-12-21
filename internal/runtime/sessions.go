@@ -322,18 +322,9 @@ func ReadNativeSession(ctx context.Context, source, sessionID string, fromTurn, 
 }
 
 func resolveDirs(override SessionScanDirs) SessionScanDirs {
-	def := DefaultSessionScanDirs()
-	if override.ClaudeDir != "" {
-		def.ClaudeDir = override.ClaudeDir
+	if override.ClaudeDir != "" || override.CodexDir != "" || override.AntigravityDir != "" || override.GeminiDir != "" ||
+		len(override.ExtraClaudeDirs) > 0 || len(override.ExtraCodexDirs) > 0 || len(override.ExtraAntigravityDirs) > 0 || len(override.ExtraGeminiDirs) > 0 {
+		return override
 	}
-	if override.CodexDir != "" {
-		def.CodexDir = override.CodexDir
-	}
-	if override.AntigravityDir != "" {
-		def.AntigravityDir = override.AntigravityDir
-	}
-	if override.GeminiDir != "" {
-		def.GeminiDir = override.GeminiDir
-	}
-	return def
+	return DefaultSessionScanDirs()
 }

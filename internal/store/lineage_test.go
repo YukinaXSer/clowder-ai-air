@@ -8,6 +8,7 @@ import (
 )
 
 func TestNativeTopicLineageRelationsDetachAndSubtreeArchive(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s, err := Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
@@ -129,6 +130,7 @@ func TestNativeTopicLineageRelationsDetachAndSubtreeArchive(t *testing.T) {
 }
 
 func TestConsumeTopicReturnHookAtomicAndPreservedAcrossUpdateTopic(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s, err := Open(filepath.Join(t.TempDir(), "return-hook.db"))
 	if err != nil {

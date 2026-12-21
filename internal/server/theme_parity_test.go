@@ -16,6 +16,7 @@ import (
 // store's ordered bilingual Cat Cafe preset (nickname, nicknameEn, breed, breedEn, avatar,
 // minimalName, brandColor, accentColor) matches runtime.BuiltinSpecs() verbatim.
 func TestAllBuiltinHarnessesThemeParity(t *testing.T) {
+	t.Parallel()
 	specs := runtime.BuiltinSpecs()
 	if len(specs) == 0 {
 		t.Fatal("runtime.BuiltinSpecs() returned empty list")

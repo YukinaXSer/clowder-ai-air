@@ -109,6 +109,7 @@ func decodeWorkDownloadResponse(t *testing.T, rec *httptest.ResponseRecorder) (s
 }
 
 func TestWorkDownloadSavesVersionsAndDeduplicates(t *testing.T) {
+	t.Parallel()
 	env := newWorkDownloadTestEnv(t)
 	work, v1 := publishWorkForDownloadTest(t, env.ts.URL, "board", "board.html", []byte("<!doctype html><h1>v1</h1>"))
 	_, v2 := publishWorkForDownloadTest(t, env.ts.URL, "board", "board-v2.html", []byte("<!doctype html><h1>v2</h1>"))
@@ -163,6 +164,7 @@ func TestWorkDownloadSavesVersionsAndDeduplicates(t *testing.T) {
 }
 
 func TestValidateWorkDownloadFileName(t *testing.T) {
+	t.Parallel()
 	invalid := []string{
 		"", ".", "..", "../evil.html", `..\evil.html`, "sub/file.html", `sub\file.html`,
 		"C:\\evil.html", "C:evil.html", "/abs.html", "CON", "con.html", "PRN.txt", "AUX", "NUL.md",
@@ -182,6 +184,7 @@ func TestValidateWorkDownloadFileName(t *testing.T) {
 }
 
 func TestWorkDownloadRejectsInvalidNamesAndSnapshotTraversal(t *testing.T) {
+	t.Parallel()
 	env := newWorkDownloadTestEnv(t)
 	ctx := context.Background()
 	publishWithSnapshot := func(slug, fileName, rel string, data []byte) store.Work {
@@ -229,6 +232,7 @@ func TestWorkDownloadRejectsInvalidNamesAndSnapshotTraversal(t *testing.T) {
 }
 
 func TestWorkDownloadRevealDerivesStoredNameAndIndex(t *testing.T) {
+	t.Parallel()
 	env := newWorkDownloadTestEnv(t)
 	work, _ := publishWorkForDownloadTest(t, env.ts.URL, "reveal-board", "board.html", []byte("<h1>reveal</h1>"))
 	originalPath, index0 := decodeWorkDownloadResponse(t, doLocalRequest(t, env.handler, http.MethodPost,
@@ -311,6 +315,7 @@ func TestWorkDownloadRevealDerivesStoredNameAndIndex(t *testing.T) {
 }
 
 func TestWorkDownloadSecurityRejectsRemoteCrossSiteAndSandbox(t *testing.T) {
+	t.Parallel()
 	env := newWorkDownloadTestEnv(t)
 	work, _ := publishWorkForDownloadTest(t, env.ts.URL, "secure-board", "secure.html", []byte("<h1>secure</h1>"))
 	downloadURL := "/api/v1/works/" + work.ID + "/versions/1/download"
@@ -374,6 +379,7 @@ func TestWorkDownloadSecurityRejectsRemoteCrossSiteAndSandbox(t *testing.T) {
 }
 
 func TestWorkDownloadErrorsPreserveCauseAndCleanup(t *testing.T) {
+	t.Parallel()
 	env := newWorkDownloadTestEnv(t)
 	work, _ := publishWorkForDownloadTest(t, env.ts.URL, "error-board", "error.html", []byte("<h1>err</h1>"))
 	downloadURL := "/api/v1/works/" + work.ID + "/versions/1/download"
@@ -425,6 +431,7 @@ type errorReader struct{ err error }
 func (r errorReader) Read([]byte) (int, error) { return 0, r.err }
 
 func TestDefaultWorkDownloadsDir(t *testing.T) {
+	t.Parallel()
 	dir, err := defaultWorkDownloadsDir()
 	if err != nil {
 		t.Skipf("default downloads dir unavailable in this environment: %v", err)

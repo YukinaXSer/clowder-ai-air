@@ -17,6 +17,7 @@ import (
 )
 
 func TestUsageEndpoints(t *testing.T) {
+	t.Parallel()
 	st, err := store.Open(filepath.Join(t.TempDir(), "usage.db"))
 	if err != nil {
 		t.Fatal(err)

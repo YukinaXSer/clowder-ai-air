@@ -16,6 +16,7 @@ import (
 )
 
 func TestStreamingHydrationAndPersistenceMidTurn(t *testing.T) {
+	t.Parallel()
 	midTurnReady := make(chan struct{})
 	releaseTurn := make(chan struct{})
 
@@ -123,6 +124,7 @@ func TestStreamingHydrationAndPersistenceMidTurn(t *testing.T) {
 }
 
 func TestInterleavedTextOffsetsAndSegmentSeparators(t *testing.T) {
+	t.Parallel()
 	eng, st := setupTestEngine(t, func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
 		emit(runtime.Event{Kind: runtime.EventSessionInit, SessionID: "s-interleave"})
 		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "🚀 已推送分支。"})
@@ -174,6 +176,7 @@ func TestInterleavedTextOffsetsAndSegmentSeparators(t *testing.T) {
 }
 
 func TestEngineStreamsAndPersistsReroutedModelAndEffortSnapshot(t *testing.T) {
+	t.Parallel()
 	reroutedCh := make(chan struct{})
 	releaseTurn := make(chan struct{})
 
@@ -357,6 +360,7 @@ func waitForHydratedAgentMessage(t *testing.T, eng *Engine, st *store.Store, top
 }
 
 func TestStreamFlushSkipsUnchangedColumns(t *testing.T) {
+	t.Parallel()
 	turn := startScriptedStreamTurn(t, "流式列增量刷新", "s-flush-columns")
 	ctx := context.Background()
 
@@ -427,6 +431,7 @@ func TestStreamFlushSkipsUnchangedColumns(t *testing.T) {
 }
 
 func TestStreamFlushRetainsRevisionAfterWriteFailure(t *testing.T) {
+	t.Parallel()
 	turn := startScriptedStreamTurn(t, "流式写失败重试", "s-flush-retry")
 
 	turn.events <- runtime.Event{Kind: runtime.EventTextDelta, Text: "第一段"}
@@ -463,6 +468,7 @@ func TestStreamFlushRetainsRevisionAfterWriteFailure(t *testing.T) {
 }
 
 func TestStreamFlushPersistsCloseThinkingDuration(t *testing.T) {
+	t.Parallel()
 	eng, st := setupTestEngine(t, func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {})
 	ctx := context.Background()
 	tp, err := st.CreateTopic(ctx, store.Topic{Title: "思考时长落盘"}, nil)
@@ -504,6 +510,7 @@ func TestStreamFlushPersistsCloseThinkingDuration(t *testing.T) {
 }
 
 func TestLiveUsageAcrossRetriesAndSegments(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"retry", "steer"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx := context.Background()
@@ -606,6 +613,7 @@ func TestLiveUsageAcrossRetriesAndSegments(t *testing.T) {
 }
 
 func TestTailRunesBoundaries(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		in   string
@@ -645,6 +653,7 @@ func TestTailRunesBoundaries(t *testing.T) {
 }
 
 func TestStreamBufferThinkingBuilderMultiSegmentConsistency(t *testing.T) {
+	t.Parallel()
 	sb := newStreamBuffer("tp-think", "msg-think")
 	base := time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)
 
@@ -693,6 +702,7 @@ func TestStreamBufferThinkingBuilderMultiSegmentConsistency(t *testing.T) {
 }
 
 func TestHotHandoverPersistedStreamRevPreventsCrossSnapshotDuplication(t *testing.T) {
+	t.Parallel()
 	turn := startScriptedStreamTurn(t, "热交接 streamRev 快照防重字", "s-handover-rev")
 	ctx := context.Background()
 
@@ -739,6 +749,7 @@ func TestHotHandoverPersistedStreamRevPreventsCrossSnapshotDuplication(t *testin
 }
 
 func TestHotHandoverLegacyPredecessorWithoutStreamRevDeduplicatesReplayedDelta(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 

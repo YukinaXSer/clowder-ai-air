@@ -14,6 +14,7 @@ import (
 )
 
 func TestEventSessionInitPersistsCLISessionIDImmediately(t *testing.T) {
+	t.Parallel()
 	sessEmitted := make(chan struct{})
 	releaseRun := make(chan struct{})
 	var secondReqSessID string
@@ -89,6 +90,7 @@ func TestEventSessionInitPersistsCLISessionIDImmediately(t *testing.T) {
 }
 
 func TestPlannedRestartPrepareFlushesStreamsAndAtomicConsume(t *testing.T) {
+	t.Parallel()
 	progressEmitted := make(chan struct{})
 	dmStarted := make(chan struct{})
 
@@ -183,6 +185,7 @@ func TestPlannedRestartPrepareFlushesStreamsAndAtomicConsume(t *testing.T) {
 }
 
 func TestPlannedRestartExpiredManifestDiscarded(t *testing.T) {
+	t.Parallel()
 	_, st := setupTestEngine(t, func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {})
 	ctx := context.Background()
 
@@ -213,6 +216,7 @@ func TestPlannedRestartExpiredManifestDiscarded(t *testing.T) {
 }
 
 func TestCrashAndManualStopNeverAutoResume(t *testing.T) {
+	t.Parallel()
 	started := make(chan struct{})
 	eng, st := setupTestEngine(t, func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
 		emit(runtime.Event{Kind: runtime.EventSessionInit, SessionID: "sess-manual"})
@@ -245,6 +249,7 @@ func TestCrashAndManualStopNeverAutoResume(t *testing.T) {
 }
 
 func TestRecoverPlannedRestartTurnsSkipsAndResumes(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var resumedCalls []runtime.RunRequest
 
@@ -369,6 +374,7 @@ func TestRecoverPlannedRestartTurnsSkipsAndResumes(t *testing.T) {
 }
 
 func TestPlannedRestartPreservesThenReturnChain(t *testing.T) {
+	t.Parallel()
 	codexRunning := make(chan struct{})
 	var phase atomic.Int32
 	var claudeReviewCalled atomic.Bool
@@ -453,6 +459,7 @@ func TestPlannedRestartPreservesThenReturnChain(t *testing.T) {
 }
 
 func TestPlannedRestartParallel(t *testing.T) {
+	t.Parallel()
 	for _, scenario := range []string{"reverse", "stagger", "human", "paused", "invalid", "late", "backfill", "summarized", "ping", "approval", "approvalFinished", "resolved", "handoff", "missing", "user", "archive", "cancel", "stop", "clear", "endless", "endlessFallback"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx := context.Background()

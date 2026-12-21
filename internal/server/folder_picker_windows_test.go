@@ -10,6 +10,7 @@ import (
 )
 
 func TestWindowsFolderPickerHRESULTMapping(t *testing.T) {
+	t.Parallel()
 	if err := hresultError("op", hrSOK); err != nil {
 		t.Fatalf("S_OK returned err: %v", err)
 	}
@@ -22,6 +23,7 @@ func TestWindowsFolderPickerHRESULTMapping(t *testing.T) {
 }
 
 func TestWindowsFolderPickerCanceledContextReturnsImmediately(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	_, err := pickLocalFolderWindows(ctx)
@@ -31,6 +33,7 @@ func TestWindowsFolderPickerCanceledContextReturnsImmediately(t *testing.T) {
 }
 
 func TestWindowsFolderPickerCOMDialogOptions(t *testing.T) {
+	t.Parallel()
 	done := make(chan error, 1)
 	go func() {
 		runtime.LockOSThread()

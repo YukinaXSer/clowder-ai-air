@@ -8,6 +8,7 @@ import (
 )
 
 func TestListScheduleRunsIsolatesHistoryInReusedTopic(t *testing.T) {
+	t.Parallel()
 	st, err := Open(":memory:")
 	if err != nil {
 		t.Fatal(err)
@@ -229,6 +230,7 @@ func TestListScheduleRunsIsolatesHistoryInReusedTopic(t *testing.T) {
 }
 
 func TestRFC3339NanoTrailingZeroOrdering(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "ts-order.db")
 	st, err := Open(dbPath)

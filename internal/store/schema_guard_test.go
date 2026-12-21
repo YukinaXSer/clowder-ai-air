@@ -73,6 +73,7 @@ func diffSchemaTables(actual []string, allowlist map[string]string) (unexpected,
 }
 
 func TestStoreSchemaTableAllowlist(t *testing.T) {
+	t.Parallel()
 	s, err := Open(filepath.Join(t.TempDir(), "clowder.db"))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
@@ -110,6 +111,7 @@ func TestStoreSchemaTableAllowlist(t *testing.T) {
 }
 
 func TestDiffSchemaTablesCatchesUnregisteredAndStale(t *testing.T) {
+	t.Parallel()
 	allow := map[string]string{
 		"topics":       "topics",
 		"messages_fts": "fts",
@@ -137,6 +139,7 @@ func TestDiffSchemaTablesCatchesUnregisteredAndStale(t *testing.T) {
 }
 
 func TestStoreNoVariableWidthRFC3339NanoWrites(t *testing.T) {
+	t.Parallel()
 	entries, err := os.ReadDir(".")
 	if err != nil {
 		t.Fatalf("readdir: %v", err)
@@ -157,6 +160,7 @@ func TestStoreNoVariableWidthRFC3339NanoWrites(t *testing.T) {
 }
 
 func TestSortableTimestampColumnsCoverSchema(t *testing.T) {
+	t.Parallel()
 	s, err := Open(filepath.Join(t.TempDir(), "ts-guard.db"))
 	if err != nil {
 		t.Fatalf("open store: %v", err)

@@ -28,6 +28,7 @@ func codexUsageParams(scope string, input int) string {
 }
 
 func TestCodexSubagentIsolation(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"explicit", "thread/started"} {
 		t.Run(mode, func(t *testing.T) {
 			var p codexAppServerParser
@@ -172,6 +173,7 @@ func init() {
 }
 
 func TestCodexRunnerSteerAfterSubagentCompletion(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, session, tier, config, want, observed string }{
 		{"start", "", "priority", "", `"priority"`, "priority"},
 		{"resume", "th-root", "default", "", `"default"`, "default"},
@@ -233,6 +235,7 @@ func TestCodexRunnerSteerAfterSubagentCompletion(t *testing.T) {
 }
 
 func TestCodexModelServiceTiers(t *testing.T) {
+	t.Parallel()
 	var items []codexModelPayload
 	if err := json.Unmarshal([]byte(`[
  {"id":"gpt-6.3-astra","model":"gpt-6.3-astra","additionalSpeedTiers":["fast"],"serviceTiers":[{"id":"priority","name":"Fast","description":"2x speed, increased usage"}],"defaultServiceTier":null},
@@ -257,6 +260,7 @@ func TestCodexModelServiceTiers(t *testing.T) {
 }
 
 func TestCodexResumeTurnUsage(t *testing.T) {
+	t.Parallel()
 	// Previous turn replay and 15 calls from a real rollout.
 	samples := []struct{ total, last codexTokenCounts }{
 		{codexTokenCounts{653264, 608716, 0, 3983, 365}, codexTokenCounts{54618, 53945, 0, 1172, 127}},
@@ -309,6 +313,7 @@ func TestCodexResumeTurnUsage(t *testing.T) {
 }
 
 func TestCodexPartialUsageAndCounterReset(t *testing.T) {
+	t.Parallel()
 	for _, resume := range []bool{false, true} {
 		p := codexAppServerParser{isResume: resume}
 		p.SetRootTurn("turn-root")
@@ -350,6 +355,7 @@ func TestCodexPartialUsageAndCounterReset(t *testing.T) {
 }
 
 func TestCodexParserDuplicateItemStartedDedupesToolUse(t *testing.T) {
+	t.Parallel()
 	p := codexAppServerParser{}
 	p.SetRootThread("thr_root")
 	p.SetRootTurn("turn_root")

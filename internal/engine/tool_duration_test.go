@@ -12,6 +12,7 @@ import (
 )
 
 func TestMergeTimeIntervalsMS(t *testing.T) {
+	t.Parallel()
 	ms := func(v int64) time.Duration { return time.Duration(v) * time.Millisecond }
 	tests := []struct {
 		name      string
@@ -81,6 +82,7 @@ func TestMergeTimeIntervalsMS(t *testing.T) {
 }
 
 func TestTurnRunnerToolDurationUnionAndAPIDuration(t *testing.T) {
+	t.Parallel()
 	t.Run("parallel and serial tools record union duration without exceeding wall", func(t *testing.T) {
 		eng, st := setupTestEngine(t, func(_ context.Context, _ runtime.RunRequest, emit func(runtime.Event)) {
 			emit(runtime.Event{Kind: runtime.EventSessionInit, SessionID: "sess-union"})
@@ -245,6 +247,7 @@ func TestTurnRunnerToolDurationUnionAndAPIDuration(t *testing.T) {
 }
 
 func TestTurnRunnerMergeUsageDropsIncompleteDurationsInBothOrders(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name       string
 		first      *store.Usage
@@ -321,6 +324,7 @@ func TestTurnRunnerMergeUsageDropsIncompleteDurationsInBothOrders(t *testing.T) 
 }
 
 func TestToolTimingRetainsMonotonicClock(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	if !strings.Contains(now.String(), "m=") {
 		t.Fatalf("expected monotonic clock reading in time.Now(): %s", now.String())

@@ -17,6 +17,7 @@ func memTestMust(t *testing.T, ok bool, f string, a ...any) {
 	}
 }
 func TestTurnRecorderCallbackAndClear(t *testing.T) {
+	t.Parallel()
 	eng, st := setupTestEngine(t, func(_ context.Context, _ runtime.RunRequest, emit func(runtime.Event)) {
 		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "已完成本轮"})
 	})
@@ -57,6 +58,7 @@ func TestTurnRecorderCallbackAndClear(t *testing.T) {
 	eng.SetTurnRecorder(nil)
 }
 func TestSystemPromptIncludesBuiltinMemoryCommands(t *testing.T) {
+	t.Parallel()
 	self := store.Agent{ID: "agent-1", Name: "cat", Adapter: "mock"}
 	topic := store.Topic{ID: "topic-1", Title: "记忆提示词"}
 	for _, goos := range []string{"windows", "linux"} {

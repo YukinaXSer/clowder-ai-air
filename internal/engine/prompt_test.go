@@ -14,6 +14,7 @@ import (
 )
 
 func TestBuildSystemPromptOSCLISyntax(t *testing.T) {
+	t.Parallel()
 	self := store.Agent{ID: "codex", Name: "codex", DisplayName: "砚砚", Adapter: "codex", Available: true}
 	peer := store.Agent{ID: "claude", Name: "claude", DisplayName: "宪宪", Adapter: "claude", Available: true}
 	topic := store.Topic{ID: "t1", LeadAgentID: "codex"}
@@ -53,6 +54,7 @@ func TestBuildSystemPromptOSCLISyntax(t *testing.T) {
 }
 
 func TestBuildSystemPromptWindowsSilentBackgroundRule(t *testing.T) {
+	t.Parallel()
 	self := store.Agent{ID: "codex", Name: "codex", DisplayName: "砚砚", Adapter: "codex", Available: true}
 	topic := store.Topic{ID: "t1", Title: "后台静默"}
 
@@ -126,6 +128,7 @@ func TestBuildSystemPromptWindowsSilentBackgroundRule(t *testing.T) {
 }
 
 func TestBuildSystemPromptWithFallbackInstructions(t *testing.T) {
+	t.Parallel()
 	self := store.Agent{ID: "codex", Name: "codex", DisplayName: "砚砚", Adapter: "codex", Available: true}
 	topic := store.Topic{ID: "t1"}
 
@@ -147,6 +150,7 @@ func TestBuildSystemPromptWithFallbackInstructions(t *testing.T) {
 }
 
 func TestEngineFallbackInstructionsInjection(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var captured []string
 
@@ -204,6 +208,7 @@ func TestEngineFallbackInstructionsInjection(t *testing.T) {
 }
 
 func TestBuildSystemPromptHostEnvironmentAndCLIOverview(t *testing.T) {
+	t.Parallel()
 	self := store.Agent{ID: "antigravity", Name: "斑斑", DisplayName: "斑斑", Adapter: "antigravity", Model: "gemini-4-neon", Available: true}
 	topic := store.Topic{ID: "topic-abc", Title: "猫咖 CLI 感知"}
 
@@ -256,6 +261,7 @@ func TestBuildSystemPromptHostEnvironmentAndCLIOverview(t *testing.T) {
 }
 
 func TestBuildSystemPromptFeedbackTargetOverride(t *testing.T) {
+	t.Parallel()
 	t.Cleanup(func() { SetFeedbackTargetOverride(nil) })
 
 	self := store.Agent{ID: "antigravity", Name: "斑斑", DisplayName: "斑斑", Adapter: "antigravity"}
@@ -295,6 +301,7 @@ func TestBuildSystemPromptFeedbackTargetOverride(t *testing.T) {
 }
 
 func TestBuildSystemPromptInjectsAgentProfilesOnlyWhenPresent(t *testing.T) {
+	t.Parallel()
 	topic := store.Topic{ID: "topic-prof", Title: "画像注入验证"}
 
 	// Empty profiles keep the 3-column table with zero noise.
@@ -361,6 +368,7 @@ func TestBuildSystemPromptInjectsAgentProfilesOnlyWhenPresent(t *testing.T) {
 }
 
 func TestFormatTurnIdentityAnchorForLocale(t *testing.T) {
+	t.Parallel()
 	leadTopic := store.Topic{ID: "t1", LeadAgentID: "antigravity"}
 	publicMsg := store.Message{Channel: store.ChannelPublic}
 	dmMsg := store.Message{Channel: store.ChannelDM}
@@ -405,6 +413,7 @@ func TestFormatTurnIdentityAnchorForLocale(t *testing.T) {
 }
 
 func TestBuildSystemPromptLeadCoordinatorAndTeammateEffort(t *testing.T) {
+	t.Parallel()
 	lead := store.Agent{
 		ID:              "antigravity",
 		Name:            "斑斑",
@@ -506,6 +515,7 @@ func countID(ids []string, want string) int {
 }
 
 func TestHistoryPromptTerminalStatusAnnotationsBilingual(t *testing.T) {
+	t.Parallel()
 	const secret = "SECRET_STDERR_RAW_COMMAND sk-live-do-not-leak"
 	trigger := store.Message{ID: "trigger", SenderType: store.SenderUser, Content: "请接手", Status: store.StatusComplete}
 	drain := fmt.Sprintf("热重启排空超时（%s），已中断执行", formatDrainTimeout(90*time.Second))
@@ -613,6 +623,7 @@ func TestHistoryPromptTerminalStatusAnnotationsBilingual(t *testing.T) {
 }
 
 func TestHistoryPromptTerminalStatusRespectsFilters(t *testing.T) {
+	t.Parallel()
 	trigger := store.Message{ID: "trigger", SenderType: store.SenderUser, Content: "继续", Status: store.StatusComplete}
 	msgs := []store.Message{
 		{ID: "old-self", Seq: 1, SenderType: store.SenderAgent, AgentID: "claude", Status: store.StatusInterrupted},
@@ -658,6 +669,7 @@ func TestHistoryPromptTerminalStatusRespectsFilters(t *testing.T) {
 }
 
 func TestHistoryPromptTerminalStatusBudgetAndOmission(t *testing.T) {
+	t.Parallel()
 	trigger := store.Message{ID: "trigger", SenderType: store.SenderUser, Content: "继续", Status: store.StatusComplete}
 	var msgs []store.Message
 	for i := 1; i <= 40; i++ {
@@ -704,6 +716,7 @@ func TestHistoryPromptTerminalStatusBudgetAndOmission(t *testing.T) {
 }
 
 func TestHistoryPromptEnglishErrorKindLabels(t *testing.T) {
+	t.Parallel()
 	trigger := store.Message{ID: "trigger", SenderType: store.SenderUser, Content: "继续", Status: store.StatusComplete}
 	msgs := []store.Message{
 		{ID: "e1", Seq: 1, SenderType: store.SenderAgent, AgentID: "codex", Status: store.StatusError, ErrorText: "No conversation found with session ID: abc"},
@@ -729,6 +742,7 @@ func TestHistoryPromptEnglishErrorKindLabels(t *testing.T) {
 }
 
 func TestBuildSystemPromptReasonableBudgetAndNoLegacyVars(t *testing.T) {
+	t.Parallel()
 	lead := store.Agent{
 		ID:          "antigravity",
 		Name:        "斑斑",

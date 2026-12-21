@@ -6,6 +6,7 @@ import (
 )
 
 func TestPiEventParserToolProgressAndAutoRetry(t *testing.T) {
+	t.Parallel()
 	p := &piEventParser{}
 	var events []Event
 	emit := func(ev Event) { events = append(events, ev) }
@@ -61,6 +62,7 @@ func TestPiEventParserToolProgressAndAutoRetry(t *testing.T) {
 }
 
 func TestACPEventParserToolCallUpdateProgress(t *testing.T) {
+	t.Parallel()
 	p := &acpEventParser{emittedTools: map[string]string{}}
 	var events []Event
 	emit := func(ev Event) { events = append(events, ev) }
@@ -90,6 +92,7 @@ func TestACPEventParserToolCallUpdateProgress(t *testing.T) {
 }
 
 func TestCodexParserToolOutputDeltasAndMCPProgress(t *testing.T) {
+	t.Parallel()
 	p := &codexAppServerParser{streamedItems: map[string]bool{}}
 	var events []Event
 	emit := func(ev Event) { events = append(events, ev) }
@@ -115,6 +118,7 @@ func TestCodexParserToolOutputDeltasAndMCPProgress(t *testing.T) {
 }
 
 func TestClaudeParserToolProgressAndAPIRetry(t *testing.T) {
+	t.Parallel()
 	p := newClaudeStreamParser()
 	var events []Event
 	emit := func(ev Event) { events = append(events, ev) }

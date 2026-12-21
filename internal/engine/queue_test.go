@@ -14,6 +14,7 @@ import (
 )
 
 func TestQueueDeliveryDeferredRecallReorderAndDrain(t *testing.T) {
+	t.Parallel()
 	st, err := store.Open(filepath.Join(t.TempDir(), "engine-queue.db"))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
@@ -145,6 +146,7 @@ func TestQueueDeliveryDeferredRecallReorderAndDrain(t *testing.T) {
 }
 
 func TestQueuePerTargetDispatchAndCancelKeepQueue(t *testing.T) {
+	t.Parallel()
 	st, err := store.Open(filepath.Join(t.TempDir(), "engine-queue-dispatch.db"))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
@@ -227,6 +229,7 @@ func TestQueuePerTargetDispatchAndCancelKeepQueue(t *testing.T) {
 }
 
 func TestCancelSingleAgentWhileSiblingRunning(t *testing.T) {
+	t.Parallel()
 	st, err := store.Open(filepath.Join(t.TempDir(), "engine-per-agent-cancel.db"))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
@@ -366,6 +369,7 @@ func TestCancelSingleAgentWhileSiblingRunning(t *testing.T) {
 }
 
 func TestQueueDispatchNowAutoSteerOrInterrupt(t *testing.T) {
+	t.Parallel()
 	st, err := store.Open(filepath.Join(t.TempDir(), "engine-dispatch-now.db"))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
@@ -468,6 +472,7 @@ func TestQueueDispatchNowAutoSteerOrInterrupt(t *testing.T) {
 }
 
 func TestTryDrainTopicDoesNotLoseQueueEntryOnStop(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	eng, st := setupTestEngine(t, nil)
 
@@ -527,6 +532,7 @@ func TestTryDrainTopicDoesNotLoseQueueEntryOnStop(t *testing.T) {
 }
 
 func TestLaunchQueueTargetsPreservesSerialOrderAndSingleMessageOnStop(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	eng, st := setupTestEngine(t, func(_ context.Context, _ runtime.RunRequest, emit func(runtime.Event)) {
 		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "ok"})
@@ -657,6 +663,7 @@ func TestLaunchQueueTargetsPreservesSerialOrderAndSingleMessageOnStop(t *testing
 }
 
 func TestTryDrainTopicHonorsCancelDuringMaterialize(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	calls := make(chan string, 4)
 	eng, st := setupTestEngine(t, func(_ context.Context, req runtime.RunRequest, emit func(runtime.Event)) {

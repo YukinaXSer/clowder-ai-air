@@ -80,13 +80,13 @@
 
 ## 快速开始
 
-### 桌面客户端（推荐，Windows / macOS / Linux）
+### 桌面客户端（推荐，Windows / macOS）
 
 前往 [GitHub Releases](https://github.com/meow-club/clowder-ai-air/releases) 下载对应系统的安装包：
 
 - **Windows**：`Clowder-AI_v<版本>_windows_amd64-installer.exe`（含桌面客户端与内置 `clowder` CLI；无管理员权限可选便携版 `.zip`）
-- **macOS**：`Clowder-AI_v<版本>_darwin_arm64.dmg`（Apple Silicon）或 `Clowder-AI_v<版本>_darwin_amd64.dmg`（Intel），拖入「应用程序」即可
-- **Linux（amd64）**：提供 `.deb`、`.rpm` 与 `.tar.gz`
+- **macOS**：`Clowder-AI_v<版本>_darwin_arm64.dmg`（Apple Silicon，M1–M4），拖入「应用程序」即可
+- **Linux（`amd64` / `arm64`）**：提供独立 CLI 二进制（见下方命令行一键安装）
 
 启动后程序常驻系统托盘 / macOS 菜单栏，自动扫描本机已安装的 AI CLI 并创建初始成员：
 - **数据独立存放**：默认保存在 `~/.clowder-l/`，卸载或升级不丢数据；应用内支持正式版与 Beta 版双频道自动检查更新与热重启升级。

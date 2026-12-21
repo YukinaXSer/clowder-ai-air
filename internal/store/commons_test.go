@@ -10,6 +10,7 @@ import (
 )
 
 func TestCommonsSchema(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	if got, err := CommonsSchema(ctx, ""); err != nil || len(got) != 0 {
@@ -71,6 +72,7 @@ func TestCommonsSchema(t *testing.T) {
 }
 
 func TestSQLiteFileURI(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		in   string
 		want string

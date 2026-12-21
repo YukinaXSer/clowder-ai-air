@@ -51,6 +51,7 @@ func setupApprovalServerTest(t *testing.T) (*store.Store, *engine.Engine, *httpt
 }
 
 func TestStructuredDecisionApprovalFlowAndIdempotency(t *testing.T) {
+	t.Parallel()
 	st, _, ts, tp := setupApprovalServerTest(t)
 	ctx := context.Background()
 
@@ -158,6 +159,7 @@ func TestStructuredDecisionApprovalFlowAndIdempotency(t *testing.T) {
 }
 
 func TestDecisionApprovalWorkRefsHTTPFlow(t *testing.T) {
+	t.Parallel()
 	st, eng, ts, tp := setupApprovalServerTest(t)
 	eng.SetCLIEnv(ts.URL, "clowder", filepath.Join(t.TempDir(), "clowder.db"))
 
@@ -351,6 +353,7 @@ func TestDecisionApprovalWorkRefsHTTPFlow(t *testing.T) {
 }
 
 func TestStructuredDecisionRejectWithFeedback(t *testing.T) {
+	t.Parallel()
 	st, _, ts, tp := setupApprovalServerTest(t)
 	ctx := context.Background()
 
@@ -546,6 +549,7 @@ func TestStructuredDecisionRejectWithFeedback(t *testing.T) {
 }
 
 func TestScheduleSideEffectGateApproveRejectAndCancel(t *testing.T) {
+	t.Parallel()
 	st, _, ts, tp := setupApprovalServerTest(t)
 	ctx := context.Background()
 

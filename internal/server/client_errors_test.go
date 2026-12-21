@@ -28,6 +28,7 @@ func newClientErrTestServer(t *testing.T) *Server {
 }
 
 func TestHandleClientErrorLogsAndValidates(t *testing.T) {
+	t.Parallel()
 	s := newClientErrTestServer(t)
 
 	var logged []string
@@ -71,6 +72,7 @@ func TestHandleClientErrorLogsAndValidates(t *testing.T) {
 }
 
 func TestHandleClientErrorRateLimit(t *testing.T) {
+	t.Parallel()
 	s := newClientErrTestServer(t)
 
 	var logged int

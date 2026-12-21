@@ -48,6 +48,7 @@ func setupReturnTestEngine(
 }
 
 func TestSpawnThenMultiHopHandoffFiresOnceAndIgnoresFollowUp(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	var mu sync.Mutex
 	var events []string
@@ -144,6 +145,7 @@ func TestSpawnThenMultiHopHandoffFiresOnceAndIgnoresFollowUp(t *testing.T) {
 }
 
 func TestSpawnWithoutThenStaysSilent(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	eng, st := setupReturnTestEngine(t, func(_ *Engine, _ context.Context, _ runtime.RunRequest, emit func(runtime.Event)) {
 		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "子话题静默完成"})
@@ -173,6 +175,7 @@ func TestSpawnWithoutThenStaysSilent(t *testing.T) {
 }
 
 func TestSpawnStandaloneCrossProjectWithThenKeepsCleanTree(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	eng, st := setupReturnTestEngine(t, func(_ *Engine, _ context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
 		if req.AgentID == "codex" {
@@ -220,6 +223,7 @@ func TestSpawnStandaloneCrossProjectWithThenKeepsCleanTree(t *testing.T) {
 }
 
 func TestSpawnThenWaitsPastAskApproveAndPingUntilSettled(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	var turnCount atomic.Int32
 
@@ -326,6 +330,7 @@ func TestSpawnThenWaitsPastAskApproveAndPingUntilSettled(t *testing.T) {
 }
 
 func TestSpawnThenConcurrentSubtopicsQueueSerially(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	sub1Gate := make(chan struct{})
 	sub2Gate := make(chan struct{})
@@ -422,6 +427,7 @@ func TestSpawnThenConcurrentSubtopicsQueueSerially(t *testing.T) {
 }
 
 func TestSpawnThenErrorReturnAndManualCancelDoesNotReturn(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	cancelReady := make(chan struct{})
 
@@ -484,6 +490,7 @@ func TestSpawnThenErrorReturnAndManualCancelDoesNotReturn(t *testing.T) {
 }
 
 func TestSpawnThenSurvivesPlannedRestartAndDraining(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dbPath := t.TempDir() + "/planned-restart-return.db"
 	st, err := store.Open(dbPath)
@@ -587,6 +594,7 @@ func TestSpawnThenSurvivesPlannedRestartAndDraining(t *testing.T) {
 }
 
 func TestSpawnThenValidationRejectsInvalidMemberAndArchivedSource(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	eng, st := setupReturnTestEngine(t, func(_ *Engine, _ context.Context, _ runtime.RunRequest, emit func(runtime.Event)) {
 		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "ok"})
@@ -614,6 +622,7 @@ func TestSpawnThenValidationRejectsInvalidMemberAndArchivedSource(t *testing.T) 
 }
 
 func TestSpawnThenWaitsPastParallelGroupAndActionApproval(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	var turnCount atomic.Int32
 

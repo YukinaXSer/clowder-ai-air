@@ -7,6 +7,7 @@ import (
 )
 
 func TestExtractToolResultTextAndImages(t *testing.T) {
+	t.Parallel()
 	t.Run("anthropic image block without leaking base64", func(t *testing.T) {
 		raw := json.RawMessage(`[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgo="}}]`)
 		text, imgs := extractToolResultTextAndImages(raw)
@@ -70,6 +71,7 @@ func TestExtractToolResultTextAndImages(t *testing.T) {
 }
 
 func TestRuntimeParsersExtractToolImages(t *testing.T) {
+	t.Parallel()
 	t.Run("claude read image and mcp screenshot", func(t *testing.T) {
 		var events []Event
 		p := &claudeStreamParser{}

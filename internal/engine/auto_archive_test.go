@@ -11,6 +11,7 @@ import (
 )
 
 func TestSweepAutoArchive_ExemptionsAndThreshold(t *testing.T) {
+	t.Parallel()
 	st, err := store.Open(filepath.Join(t.TempDir(), "engine-auto-archive.db"))
 	if err != nil {
 		t.Fatal(err)

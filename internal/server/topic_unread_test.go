@@ -14,6 +14,7 @@ import (
 )
 
 func TestTopicUnreadEndpoint(t *testing.T) {
+	t.Parallel()
 	st, err := store.Open(filepath.Join(t.TempDir(), "unread.db"))
 	if err != nil {
 		t.Fatal(err)

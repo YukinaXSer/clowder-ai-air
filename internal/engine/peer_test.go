@@ -13,6 +13,7 @@ import (
 )
 
 func TestCrossTopicPeerDMSteerAndSameAgentClone(t *testing.T) {
+	t.Parallel()
 	startedB := make(chan struct{})
 	steeredCh := make(chan string, 2)
 	releaseB := make(chan struct{})
@@ -152,6 +153,7 @@ func TestCrossTopicPeerDMSteerAndSameAgentClone(t *testing.T) {
 }
 
 func TestCrossTopicPeerDMWakesIdleAndMirrorsReplyQuietly(t *testing.T) {
+	t.Parallel()
 	eng, st := setupTestEngine(t, func(_ context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
 		if strings.Contains(req.Prompt, "跨话题私聊") {
 			emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "已定好，返回 topics 数组"})
@@ -217,6 +219,7 @@ func TestCrossTopicPeerDMWakesIdleAndMirrorsReplyQuietly(t *testing.T) {
 }
 
 func TestSameProjectConcurrentHintAndPeerTopicOrdering(t *testing.T) {
+	t.Parallel()
 	startedB := make(chan struct{})
 	releaseB := make(chan struct{})
 	var onceB sync.Once
@@ -319,6 +322,7 @@ func TestSameProjectConcurrentHintAndPeerTopicOrdering(t *testing.T) {
 }
 
 func TestCrossTopicHopFuseStopsPingPong(t *testing.T) {
+	t.Parallel()
 	eng, st := setupTestEngine(t, func(_ context.Context, _ runtime.RunRequest, emit func(runtime.Event)) {
 		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "ok"})
 	})

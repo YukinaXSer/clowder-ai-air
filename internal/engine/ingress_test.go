@@ -34,6 +34,7 @@ func setupIngressTestEngine(t *testing.T) (*store.Store, *Engine) {
 }
 
 func TestIngestEventTopicKeyDedupUnreadAndRateLimit(t *testing.T) {
+	t.Parallel()
 	st, eng := setupIngressTestEngine(t)
 	ctx := context.Background()
 
@@ -112,6 +113,7 @@ func TestIngestEventTopicKeyDedupUnreadAndRateLimit(t *testing.T) {
 }
 
 func TestIngestEventNotifyAndRecordModesAndPromptBoundary(t *testing.T) {
+	t.Parallel()
 	st, eng := setupIngressTestEngine(t)
 	ctx := context.Background()
 
@@ -165,6 +167,7 @@ func TestIngestEventNotifyAndRecordModesAndPromptBoundary(t *testing.T) {
 }
 
 func TestFormatExternalEventPromptEscapesBoundaryTags(t *testing.T) {
+	t.Parallel()
 	msg := store.Message{
 		SenderType: store.SenderEvent,
 		SenderName: "GitHub",

@@ -17,6 +17,7 @@ import (
 // TestACPCancelHelperProcess acts as a deterministic mock ACP server subprocess
 // (and optional grandchild sleeper) when invoked with GO_WANT_ACP_CANCEL_HELPER=1.
 func TestACPCancelHelperProcess(t *testing.T) {
+	t.Parallel()
 	mode := os.Getenv("GO_WANT_ACP_CANCEL_HELPER")
 	if mode == "" {
 		return
@@ -114,6 +115,7 @@ func TestACPCancelHelperProcess(t *testing.T) {
 }
 
 func TestACPRunnerCancelSendsSessionCancelBeforeClose(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 	marker := filepath.Join(tmpDir, "cancel.marker")
 
@@ -176,6 +178,7 @@ func TestACPRunnerCancelSendsSessionCancelBeforeClose(t *testing.T) {
 }
 
 func TestACPRunnerCancelKillsHangingServerAndGrandchild(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 	childPIDFile := filepath.Join(tmpDir, "child.pid")
 
@@ -250,6 +253,7 @@ func TestACPRunnerCancelKillsHangingServerAndGrandchild(t *testing.T) {
 }
 
 func TestACPRunnerCancelDuringHandshake(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 	r := &ACPRunner{
 		Binary: os.Args[0],

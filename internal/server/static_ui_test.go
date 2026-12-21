@@ -10,6 +10,7 @@ import (
 )
 
 func TestStaticAssetPathAlwaysPOSIX(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		in   string
 		want string
@@ -34,6 +35,7 @@ func TestStaticAssetPathAlwaysPOSIX(t *testing.T) {
 }
 
 func TestStaticUIHandlerServesAssetsAndSPAFallback(t *testing.T) {
+	t.Parallel()
 	sub := fstest.MapFS{
 		"index.html":          {Data: []byte("<!doctype html><div id='root'></div>")},
 		"assets/index-app.js": {Data: []byte("console.log('ok');")},

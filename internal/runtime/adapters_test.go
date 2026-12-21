@@ -797,6 +797,7 @@ func TestPiRunnerRecovery(t *testing.T) {
 		{"success", ""}, {"exhausted", "Google stream ended before interaction.completed"}, {"legacy", "ECONNRESET"}, {"eof", "ECONNRESET"}, {"cold", ""}, {"fast", ""}, {"cancel", ""},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
+			t.Parallel()
 			ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 			defer cancel()
 			runner := PiRunner{Binary: bin, SessionDir: t.TempDir()}

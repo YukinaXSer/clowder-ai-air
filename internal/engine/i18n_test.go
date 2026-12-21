@@ -17,6 +17,7 @@ func TestMain(m *testing.M) {
 }
 
 func TestMentionPriorityCustomNameBeatsBilingualDefault(t *testing.T) {
+	t.Parallel()
 	codexDefault := store.ResolveAgentForStyleAndLocale(store.Agent{
 		ID: "codex", Name: "Codex", DisplayName: "Codex", Adapter: "codex", Available: true, CustomName: false,
 	}, store.UIStyleCatCafe, i18n.LocaleEn)
@@ -46,6 +47,7 @@ func TestMentionPriorityCustomNameBeatsBilingualDefault(t *testing.T) {
 }
 
 func TestResolveNamedTargetsPriorityAndOfflineIsolation(t *testing.T) {
+	t.Parallel()
 	codex1 := store.ResolveAgentForStyleAndLocale(store.Agent{
 		ID: "codex", Name: "Codex", DisplayName: "Codex", Adapter: "codex", Available: true, CustomName: false,
 	}, store.UIStyleCatCafe, i18n.LocaleEn)
@@ -76,6 +78,7 @@ func TestResolveNamedTargetsPriorityAndOfflineIsolation(t *testing.T) {
 }
 
 func TestEnglishSystemAndTurnPromptSecurityAndLanguageDirective(t *testing.T) {
+	t.Parallel()
 	self := store.Agent{ID: "antigravity", Name: "Spots", DisplayName: "Spots", Adapter: "antigravity", Available: true}
 	peer := store.Agent{ID: "codex", Name: "Inky", DisplayName: "Inky", Adapter: "codex", Available: true}
 	topic := store.Topic{ID: "t-en", Title: "New Topic", TitleSource: store.TitleSourceAuto, LeadAgentID: "antigravity"}
@@ -134,6 +137,7 @@ func TestEnglishSystemAndTurnPromptSecurityAndLanguageDirective(t *testing.T) {
 }
 
 func TestExternalEventHistoryRetainsSecurityBoundaryInBothLocales(t *testing.T) {
+	t.Parallel()
 	self := store.Agent{ID: "antigravity", Name: "Spots", DisplayName: "Spots", Adapter: "antigravity", Available: true}
 	evHist := store.Message{
 		ID:         "m-ev-hist",
@@ -172,6 +176,7 @@ func TestExternalEventHistoryRetainsSecurityBoundaryInBothLocales(t *testing.T) 
 }
 
 func TestResolveNamedTargetsActiveDefaultBeatsImplicitCrossLocale(t *testing.T) {
+	t.Parallel()
 	agents := []store.Agent{
 		{ID: "agent-a", Name: "宪宪", DisplayName: "宪宪", Adapter: "claude", Available: true, CustomName: false},
 		{ID: "agent-b", Name: "Claude", DisplayName: "Claude", Adapter: "claude", Available: true, CustomName: false},

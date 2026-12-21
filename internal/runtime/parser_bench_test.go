@@ -250,6 +250,7 @@ func buildBenchCodexPayload() ([]codexBenchNotif, int64) {
 }
 
 func TestACPParserBoundedTailExecutorError(t *testing.T) {
+	t.Parallel()
 	// 1. Multi-MB normal output followed by trailing executor error line must still be detected.
 	p := &acpEventParser{}
 	longLine := strings.Repeat("normal assistant output chunk ", 300) + "\n" // ~9 KB per line

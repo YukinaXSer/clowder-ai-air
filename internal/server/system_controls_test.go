@@ -48,6 +48,7 @@ func newLocalReq(method, target, body string) *http.Request {
 }
 
 func TestSystemRuntimeAndRemoteRestrictions(t *testing.T) {
+	t.Parallel()
 	srv, dir := newSystemControlTestServer(t)
 	srv.SetColdRestartHandler(func(context.Context, string) error { return nil })
 
@@ -101,6 +102,7 @@ func TestSystemRuntimeAndRemoteRestrictions(t *testing.T) {
 }
 
 func TestSystemRestartHotHandoverAndColdPaths(t *testing.T) {
+	t.Parallel()
 	// 1. Hot handover path
 	srvHot, _ := newSystemControlTestServer(t)
 	handoverCh := make(chan HandoverRequest, 1)
@@ -193,6 +195,7 @@ func TestSystemRestartHotHandoverAndColdPaths(t *testing.T) {
 }
 
 func TestSystemOpenLogAndDataDir(t *testing.T) {
+	t.Parallel()
 	srv, dir := newSystemControlTestServer(t)
 	var opened []string
 	srv.openFileFn = func(p string) error {

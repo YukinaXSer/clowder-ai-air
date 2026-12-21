@@ -18,6 +18,7 @@ import (
 )
 
 func TestLibraryHTTPWorkflow(t *testing.T) {
+	t.Parallel()
 	st, err := store.Open(":memory:")
 	if err != nil {
 		t.Fatal(err)
@@ -146,6 +147,7 @@ func TestLibraryHTTPWorkflow(t *testing.T) {
 }
 
 func TestLibraryDetectionBeforeInjection(t *testing.T) {
+	t.Parallel()
 	s := &Server{}
 	s.syncNewLibraryTargets()
 	if s.library != nil {
@@ -154,6 +156,7 @@ func TestLibraryDetectionBeforeInjection(t *testing.T) {
 }
 
 func TestLibraryBuiltinTemplatesFollowInstanceLocale(t *testing.T) {
+	t.Parallel()
 	st, err := store.Open(":memory:")
 	if err != nil {
 		t.Fatal(err)
@@ -231,6 +234,7 @@ func TestLibraryBuiltinTemplatesFollowInstanceLocale(t *testing.T) {
 }
 
 func TestLibrarySkillConflictAndReplaceHTTP(t *testing.T) {
+	t.Parallel()
 	st, err := store.Open(":memory:")
 	if err != nil {
 		t.Fatal(err)

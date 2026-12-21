@@ -11,6 +11,7 @@ import (
 )
 
 func TestHTTPLogMiddlewareCaptures5xxAndPanicSkips2xx(t *testing.T) {
+	t.Parallel()
 	var buf bytes.Buffer
 	restore := applog.SetOutputForTest(&buf)
 	defer restore()

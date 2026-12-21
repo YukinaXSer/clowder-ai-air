@@ -19,6 +19,7 @@ import (
 )
 
 func TestMigrationJourney(t *testing.T) {
+	t.Parallel()
 	st, _, ts, _ := setupApprovalServerTest(t)
 	root := t.TempDir()
 	dir := filepath.Join(root, ".cat-cafe")
@@ -92,6 +93,7 @@ func TestMigrationJourney(t *testing.T) {
 }
 
 func TestMigrationApprovalPreview(t *testing.T) {
+	t.Parallel()
 	dir := filepath.Join(t.TempDir(), ".cat-cafe")
 	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
@@ -142,6 +144,7 @@ func (v *testVault) CreateProvider(_ context.Context, p accounts.CreateAPIProvid
 }
 
 func TestMigrationRepeatImport(t *testing.T) {
+	t.Parallel()
 	vault := &testVault{
 		targets: []accounts.APIProviderTarget{
 			{ID: "pi", Label: "Pi", Installed: true},
@@ -164,6 +167,7 @@ func TestMigrationRepeatImport(t *testing.T) {
 }
 
 func TestMigrationImportIsolatesAndRedactsErrors(t *testing.T) {
+	t.Parallel()
 	// Partial failure: first fails with secret in error, second still imports cleanly.
 	secret1 := "sk-fail-secret-1"
 	vault := &testVault{
@@ -202,6 +206,7 @@ func TestMigrationImportIsolatesAndRedactsErrors(t *testing.T) {
 }
 
 func TestDecoupledSharedConstantsParity(t *testing.T) {
+	t.Parallel()
 	if migration.ProtocolAnthropic != accounts.ProviderProtocolAnthropic {
 		t.Fatalf("migration.ProtocolAnthropic = %q, want %q", migration.ProtocolAnthropic, accounts.ProviderProtocolAnthropic)
 	}

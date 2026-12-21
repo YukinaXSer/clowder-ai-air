@@ -36,6 +36,7 @@ func mustRunGit(t *testing.T, dir string, args ...string) {
 }
 
 func TestTopicWorktreesDiscoveryAttributionAndRemove(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	mainRepo := filepath.Join(base, "demo-repo")
 	if err := os.MkdirAll(mainRepo, 0o755); err != nil {
@@ -225,6 +226,7 @@ func TestTopicWorktreesDiscoveryAttributionAndRemove(t *testing.T) {
 }
 
 func TestParentRepoDiscoveryAndAccess(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	for _, name := range []string{"one", "two"} {
 		mustRunGit(t, base, "init", "-b", "main", name)
@@ -256,6 +258,7 @@ func TestParentRepoDiscoveryAndAccess(t *testing.T) {
 }
 
 func TestRepoDiscoveryIsolatesFailures(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	projects := []store.Project{{Path: base}}
 	if repos, err := discoverRepos(t.Context(), projects); err != nil || len(repos) != 0 {
@@ -275,6 +278,7 @@ func TestRepoDiscoveryIsolatesFailures(t *testing.T) {
 }
 
 func TestWorktreeContainerVisibility(t *testing.T) {
+	t.Parallel()
 	parent := t.TempDir()
 	dir := filepath.Join(parent, "worktrees")
 	if err := os.MkdirAll(filepath.Join(dir, "left"), 0755); err != nil {
@@ -304,6 +308,7 @@ func TestWorktreeContainerVisibility(t *testing.T) {
 }
 
 func TestCanonicalPathSkipsEvalSymlinksForUNC(t *testing.T) {
+	t.Parallel()
 	// On Windows, invoking filepath.EvalSymlinks on an unreachable UNC path blocks ~21s per call.
 	for _, raw := range []string{
 		`//192.0.2.1/nonexistent-share/repo`,

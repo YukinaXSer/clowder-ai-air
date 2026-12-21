@@ -23,7 +23,7 @@ make release-local TAG=vX.Y.Z
 make release-local TAG=vX.Y.Z-beta.N
 ```
 
-- `scripts/release-local.sh` 会自动通过 `scripts/gen-changelog.mjs` 渲染下载表与更新内容，单机约 1–2 分钟产出全平台 19 个安装包/二进制产物并推送 GitHub Release。
+- `scripts/release-local.sh` 会自动通过 `scripts/gen-changelog.mjs` 渲染下载表与更新内容，并行构建全套 11 个发布资产（macOS Apple Silicon `.dmg`、Windows `amd64` 安装器与便携版、以及 `darwin/arm64` / `linux/amd64` / `linux/arm64` / `windows/amd64` 四个独立 CLI）并推送 GitHub Release。
 - `.github/workflows/release.yml` 仅保留手动 `workflow_dispatch` 兜底，日常不依赖云端 CI 慢跑。
 
 ## 3. 按需更新官方中继

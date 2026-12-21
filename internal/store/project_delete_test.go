@@ -8,6 +8,7 @@ import (
 )
 
 func TestDeleteProjectUnbindsTopicsAndClearsIngressDefaultWithoutDataLoss(t *testing.T) {
+	t.Parallel()
 	st, err := Open(filepath.Join(t.TempDir(), "projects.db"))
 	if err != nil {
 		t.Fatalf("open store: %v", err)

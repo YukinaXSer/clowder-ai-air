@@ -9,6 +9,7 @@ import (
 )
 
 func TestStoreTopicProjectsAndSettings(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s, err := Open(filepath.Join(t.TempDir(), "clowder.db"))
 	if err != nil {
@@ -103,6 +104,7 @@ func TestStoreTopicProjectsAndSettings(t *testing.T) {
 }
 
 func TestMarkSpecificStreamingMessagesInterruptedScoped(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s, err := Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
@@ -191,6 +193,7 @@ func TestMarkSpecificStreamingMessagesInterruptedScoped(t *testing.T) {
 }
 
 func TestMigrateLegacyAgyToAntigravity(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "legacy.db")
 	s, err := Open(dbPath)
@@ -263,6 +266,7 @@ func TestMigrateLegacyAgyToAntigravity(t *testing.T) {
 }
 
 func TestFinalizeMessageOrderingAndUnread(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s, err := Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
@@ -338,6 +342,7 @@ func TestFinalizeMessageOrderingAndUnread(t *testing.T) {
 }
 
 func TestTopicProjectsPreserveInsertionOrder(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s, err := Open(filepath.Join(t.TempDir(), "order.db"))
 	if err != nil {
@@ -394,6 +399,7 @@ func TestTopicProjectsPreserveInsertionOrder(t *testing.T) {
 }
 
 func TestMigrateDropAgentRoleAndPersonaColumns(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "legacy-role-persona.db")
 
@@ -443,6 +449,7 @@ func TestMigrateDropAgentRoleAndPersonaColumns(t *testing.T) {
 }
 
 func TestAgentSeenMessagesAndLegacyBackfill(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "seen-backfill.db")
 
@@ -527,6 +534,7 @@ func TestAgentSeenMessagesAndLegacyBackfill(t *testing.T) {
 }
 
 func TestTopicParticipantAgentIDs(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s, err := Open(filepath.Join(t.TempDir(), "participants.db"))
 	if err != nil {
@@ -595,6 +603,7 @@ func TestTopicParticipantAgentIDs(t *testing.T) {
 }
 
 func TestAutoProvisionAndSyncInstalledAgents(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s, err := Open(filepath.Join(t.TempDir(), "clowder.db"))
 	if err != nil {
@@ -671,6 +680,7 @@ func TestAutoProvisionAndSyncInstalledAgents(t *testing.T) {
 }
 
 func TestUpdateStreamingProgressRespectsStreamingStatus(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s, err := Open(filepath.Join(t.TempDir(), "stream_progress.db"))
 	if err != nil {
@@ -737,6 +747,7 @@ func TestUpdateStreamingProgressRespectsStreamingStatus(t *testing.T) {
 }
 
 func TestOpenFileStoreUsesNormalSynchronous(t *testing.T) {
+	t.Parallel()
 	s, err := Open(filepath.Join(t.TempDir(), "sync.db"))
 	if err != nil {
 		t.Fatalf("open: %v", err)
@@ -760,6 +771,7 @@ func TestOpenFileStoreUsesNormalSynchronous(t *testing.T) {
 }
 
 func TestUpdateStreamingProgressSelectiveColumns(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s, err := Open(filepath.Join(t.TempDir(), "stream_columns.db"))
 	if err != nil {
@@ -840,6 +852,7 @@ func TestUpdateStreamingProgressSelectiveColumns(t *testing.T) {
 }
 
 func TestStoreReorderAgents(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s, err := Open(filepath.Join(t.TempDir(), "reorder.db"))
 	if err != nil {
@@ -901,6 +914,7 @@ func TestStoreReorderAgents(t *testing.T) {
 }
 
 func TestTopicSortOrderAndReorder(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s, err := Open(filepath.Join(t.TempDir(), "clowder.db"))
 	if err != nil {
@@ -1136,6 +1150,7 @@ func TestTopicSortOrderAndReorder(t *testing.T) {
 }
 
 func TestMigrateBackfillsLastActivityAt(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "legacy.db")
 
@@ -1204,6 +1219,7 @@ func TestMigrateBackfillsLastActivityAt(t *testing.T) {
 }
 
 func TestSealMessageSegmentAndFinalizePreservation(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s, err := Open(filepath.Join(t.TempDir(), "seal.db"))
 	if err != nil {
@@ -1269,6 +1285,7 @@ func TestSealMessageSegmentAndFinalizePreservation(t *testing.T) {
 }
 
 func TestLatestVisiblePublicSeqCrossProcess(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "shared.db")
 
@@ -1339,6 +1356,7 @@ func TestLatestVisiblePublicSeqCrossProcess(t *testing.T) {
 }
 
 func TestLatestPublicInterjectionSeqFiltersAgentsAndDMs(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s, err := Open(filepath.Join(t.TempDir(), "interject.db"))
 	if err != nil {
@@ -1439,6 +1457,7 @@ func TestLatestPublicInterjectionSeqFiltersAgentsAndDMs(t *testing.T) {
 }
 
 func TestTopicAgentEffortsAndSessionLastEffort(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s, err := Open(filepath.Join(t.TempDir(), "topic-efforts.db"))
 	if err != nil {
@@ -1509,6 +1528,7 @@ func TestTopicAgentEffortsAndSessionLastEffort(t *testing.T) {
 }
 
 func TestMessageUpdatedAtAndIncrementalPublicScan(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s, err := Open(filepath.Join(t.TempDir(), "companion-scan.db"))
 	if err != nil {
@@ -1716,6 +1736,7 @@ func TestMessageUpdatedAtAndIncrementalPublicScan(t *testing.T) {
 }
 
 func TestAgentTierMigration(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "old.db")
 	s, err := Open(path)
 	if err != nil {

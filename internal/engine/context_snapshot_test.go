@@ -11,6 +11,7 @@ import (
 )
 
 func TestDynamicContextSnapshot(t *testing.T) {
+	t.Parallel()
 	a := store.Agent{Name: "A"}
 	tp := store.Topic{}
 	build := func() contextSnapshot { return BuildDynamicContextSnapshot(a, tp, nil, "memory", "fallback") }
@@ -32,6 +33,7 @@ func TestDynamicContextSnapshot(t *testing.T) {
 }
 
 func TestEngineContextRefresh(t *testing.T) {
+	t.Parallel()
 	for _, adapter := range []string{"claude", "pi"} {
 		t.Run(adapter, func(t *testing.T) {
 			ctx := context.Background()

@@ -12,6 +12,7 @@ import (
 )
 
 func TestClipboardPathsAndPickFilesEndpoints(t *testing.T) {
+	t.Parallel()
 	srv, _ := setupIngressTestServer(t)
 
 	root := t.TempDir()
@@ -143,6 +144,7 @@ func TestClipboardPathsAndPickFilesEndpoints(t *testing.T) {
 }
 
 func TestParseFileURIListAndWindowsScripts(t *testing.T) {
+	t.Parallel()
 	raw := "# comment line\nfile:///home/alice/my%20video.mp4\r\nfile://localhost/tmp/%E7%AC%94%E8%AE%B0.md\nhttps://example.com/skip\nfile://remotehost/share/skip\n"
 	got := parseFileURIList(raw)
 	if len(got) != 2 || got[0] != "/home/alice/my video.mp4" || got[1] != "/tmp/笔记.md" {

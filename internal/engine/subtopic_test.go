@@ -12,6 +12,7 @@ import (
 )
 
 func TestSpawnSubtopicInheritanceAutoTagAndGuardrails(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	eng, st := setupTestEngine(t, func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
 		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "ok"})
@@ -159,6 +160,7 @@ func TestSpawnSubtopicInheritanceAutoTagAndGuardrails(t *testing.T) {
 }
 
 func TestSpawnSubtopicDailyCrossProjectAndStandalone(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	eng, st := setupTestEngine(t, func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
 		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "received"})

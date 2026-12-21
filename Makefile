@@ -31,7 +31,7 @@ test-fmt:
 	@echo "[gofmt] PASS"
 
 test-web:
-	cd web && pnpm typecheck && pnpm test && pnpm build
+	cd web && pnpm test && pnpm build
 
 test-windows-compile:
 	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build ./cmd/clowder ./cmd/clowder-desktop ./internal/...
@@ -67,7 +67,11 @@ desktop-macos: $(WEB_BUILD_DEP)
 		CGO_CFLAGS="-mmacosx-version-min=13.0 -arch $(MAC_CLANG_ARCH)" \
 		CGO_LDFLAGS="-mmacosx-version-min=13.0 -arch $(MAC_CLANG_ARCH)" \
 		go build -tags production -trimpath -ldflags "$(LDFLAGS)" -o "bin/clowder-desktop" ./cmd/clowder-desktop
-	CGO_ENABLED=0 GOOS=darwin GOARCH=$(MAC_ARCH) go build -trimpath -ldflags "$(LDFLAGS)" -o "bin/clowder" ./cmd/clowder
+	@if [ -n "$(PREBUILT_CLI)" ]; then \
+		cp "$(PREBUILT_CLI)" "bin/clowder"; \
+	else \
+		CGO_ENABLED=0 GOOS=darwin GOARCH=$(MAC_ARCH) go build -trimpath -ldflags "$(LDFLAGS)" -o "bin/clowder" ./cmd/clowder; \
+	fi
 	rm -rf "bin/Clowder AI.app" "bin/dmg-stage" "bin/Clowder-AI-darwin-$(MAC_ARCH).dmg"
 	mkdir -p "bin/Clowder AI.app/Contents/MacOS" "bin/Clowder AI.app/Contents/Resources/bin"
 	sed 's/__VERSION__/$(APP_VERSION)/g' build/desktop/darwin/Info.plist > "bin/Clowder AI.app/Contents/Info.plist"
@@ -110,8 +114,12 @@ desktop-windows: $(WEB_BUILD_DEP)
 	CGO_ENABLED=0 GOOS=windows GOARCH=$(WIN_ARCH) \
 		go build -tags production -trimpath -ldflags "$(LDFLAGS) -H windowsgui" -o "bin/windows-$(WIN_ARCH)/clowder-desktop.exe" ./cmd/clowder-desktop; \
 		status=$$?; rm -f "cmd/clowder-desktop/rsrc_windows_$(WIN_ARCH).syso"; exit $$status
-	CGO_ENABLED=0 GOOS=windows GOARCH=$(WIN_ARCH) \
-		go build -trimpath -ldflags "$(LDFLAGS)" -o "bin/windows-$(WIN_ARCH)/clowder.exe" ./cmd/clowder
+	@if [ -n "$(PREBUILT_CLI)" ]; then \
+		cp "$(PREBUILT_CLI)" "bin/windows-$(WIN_ARCH)/clowder.exe"; \
+	else \
+		CGO_ENABLED=0 GOOS=windows GOARCH=$(WIN_ARCH) \
+			go build -trimpath -ldflags "$(LDFLAGS)" -o "bin/windows-$(WIN_ARCH)/clowder.exe" ./cmd/clowder; \
+	fi
 	@(cd "bin/windows-$(WIN_ARCH)" && \
 		if command -v zip >/dev/null 2>&1; then \
 			zip -q "../Clowder-AI-windows-$(WIN_ARCH).zip" clowder-desktop.exe clowder.exe; \

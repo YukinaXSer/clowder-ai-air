@@ -13,6 +13,7 @@ import (
 )
 
 func TestExtractReferencedLocalPaths(t *testing.T) {
+	t.Parallel()
 	cwd := t.TempDir()
 	insideFile := filepath.Join(cwd, "in_repo.txt")
 	if err := os.WriteFile(insideFile, []byte("repo"), 0o600); err != nil {
@@ -59,6 +60,7 @@ func TestExtractReferencedLocalPaths(t *testing.T) {
 }
 
 func TestRunTurnGrantsAdditionalDirsAndImagesForReferencedLocalPaths(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var recorded []runtime.RunRequest
 

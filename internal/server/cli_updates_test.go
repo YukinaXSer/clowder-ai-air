@@ -17,6 +17,7 @@ import (
 )
 
 func TestServerCLIUpdateEndpointsAndWorkingGuard(t *testing.T) {
+	t.Parallel()
 	srv := newUpdateTestServer(t)
 
 	// Inject lightweight mock specs so HTTP tests run hermetically without hitting real registries.
@@ -115,6 +116,7 @@ func TestServerCLIUpdateEndpointsAndWorkingGuard(t *testing.T) {
 }
 
 func TestServerInstallOneCLIAccepted(t *testing.T) {
+	t.Parallel()
 	srv := newUpdateTestServer(t)
 	srv.cliUpdateMgr = cliupdate.NewManager(cliupdate.Options{
 		Specs: []cliupdate.Spec{
@@ -139,6 +141,7 @@ func TestServerInstallOneCLIAccepted(t *testing.T) {
 }
 
 func TestServerCancelCLIUpdateRouteContract(t *testing.T) {
+	t.Parallel()
 	srv := newUpdateTestServer(t)
 	started := make(chan struct{}, 1)
 	const activeID = "qa-cancel-cli"
@@ -242,6 +245,7 @@ func TestServerCancelCLIUpdateRouteContract(t *testing.T) {
 }
 
 func TestCLIUpdateLoopStopCancelsInFlightCheck(t *testing.T) {
+	t.Parallel()
 	srv := newUpdateTestServer(t)
 
 	started := make(chan struct{}, 1)
@@ -298,6 +302,7 @@ func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 func TestServerCLIUpdateDismissWatermarkPersistenceAndPruning(t *testing.T) {
+	t.Parallel()
 	srv := newUpdateTestServer(t)
 
 	tmp := t.TempDir()
@@ -509,6 +514,7 @@ func TestServerCLIUpdateDismissWatermarkPersistenceAndPruning(t *testing.T) {
 }
 
 func TestServerCLIUpdateAutoCheckDisabledSkipsRemoteOnStartup(t *testing.T) {
+	t.Parallel()
 	srv := newUpdateTestServer(t)
 
 	tmp := t.TempDir()

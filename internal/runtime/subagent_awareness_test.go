@@ -7,6 +7,7 @@ import (
 )
 
 func TestCodexParser_CollabAgentAndSubAgentActivity(t *testing.T) {
+	t.Parallel()
 	p := &codexAppServerParser{}
 	var events []Event
 	emit := func(ev Event) { events = append(events, ev) }
@@ -70,6 +71,7 @@ func TestCodexParser_CollabAgentAndSubAgentActivity(t *testing.T) {
 }
 
 func TestClaudeParser_SubagentParentToolUseRoutingAndIsolation(t *testing.T) {
+	t.Parallel()
 	p := newClaudeStreamParser()
 	var events []Event
 	emit := func(ev Event) { events = append(events, ev) }

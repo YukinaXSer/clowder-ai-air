@@ -20,6 +20,7 @@ func treeHelper(role string) *exec.Cmd {
 }
 
 func TestWindowsTreeHelper(t *testing.T) {
+	t.Parallel()
 	role := os.Getenv("CLOWDER_TREE_TEST_ROLE")
 	if role == "" {
 		return
@@ -40,6 +41,7 @@ func TestWindowsTreeHelper(t *testing.T) {
 }
 
 func TestWindowsTreeIsolation(t *testing.T) {
+	t.Parallel()
 	sibling := treeHelper("leaf")
 	if err := sibling.Start(); err != nil {
 		t.Fatal(err)

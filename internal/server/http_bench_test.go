@@ -18,6 +18,7 @@ import (
 )
 
 func TestHTTPListMessagesRawToolEventsParity(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st, err := store.Open(filepath.Join(t.TempDir(), "raw-tools.db"))
 	if err != nil {

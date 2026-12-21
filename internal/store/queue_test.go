@@ -9,6 +9,7 @@ import (
 )
 
 func TestQueueStoreLifecycleOrderingAndCrashPause(t *testing.T) {
+	t.Parallel()
 	st, err := Open(filepath.Join(t.TempDir(), "queue.db"))
 	if err != nil {
 		t.Fatalf("open store: %v", err)

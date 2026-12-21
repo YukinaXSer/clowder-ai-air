@@ -35,6 +35,7 @@ func findSystemSummary(msgs []store.Message) string {
 }
 
 func TestMentionAliasMatchesLongestAndPrefersAvailable(t *testing.T) {
+	t.Parallel()
 	agents := []store.Agent{
 		{ID: "cat", Name: "猫", DisplayName: "猫", Aliases: []string{"离线"}, Adapter: "mock", Available: true},
 		{ID: "offline", Name: "离线 猫猫", DisplayName: "离线 猫猫", Adapter: "mock", Available: false},
@@ -72,6 +73,7 @@ func TestMentionAliasMatchesLongestAndPrefersAvailable(t *testing.T) {
 }
 
 func TestPostUserMessageRejectsUnavailableExplicitMentions(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	started := make(chan struct{}, 1)
 	release := make(chan struct{})
@@ -160,6 +162,7 @@ func TestPostUserMessageRejectsUnavailableExplicitMentions(t *testing.T) {
 }
 
 func TestParallelBarrierReportsPerTargetOutcomes(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	startedCodex := make(chan struct{}, 1)
 	startedExtra := make(chan struct{}, 1)
@@ -250,6 +253,7 @@ func TestParallelBarrierReportsPerTargetOutcomes(t *testing.T) {
 }
 
 func TestParallelHumanSummaryAndStoppedTopicNoRedispatch(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	var mu sync.Mutex
 	claudeCalls := 0
@@ -360,6 +364,7 @@ func TestParallelHumanSummaryAndStoppedTopicNoRedispatch(t *testing.T) {
 }
 
 func TestDispatchQueueSteerFailureKeepsQueueWithoutBubble(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	started := make(chan struct{}, 1)
 	release := make(chan struct{})
@@ -410,6 +415,7 @@ func TestDispatchQueueSteerFailureKeepsQueueWithoutBubble(t *testing.T) {
 }
 
 func TestDispatchQueueSteerSuccessMaterializesOnceAndMarksSeen(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	started := make(chan string, 2)
 	eng, st := setupSteerTestEngine(t, func(rctx context.Context, req runtime.RunRequest, steerCh <-chan string, emit func(runtime.Event)) {
@@ -469,6 +475,7 @@ func TestDispatchQueueSteerSuccessMaterializesOnceAndMarksSeen(t *testing.T) {
 }
 
 func TestExternalEventPromptEscapesClosingBoundary(t *testing.T) {
+	t.Parallel()
 	prompt := formatExternalEventPrompt(store.Message{
 		SenderType: store.SenderEvent,
 		SenderName: "监控",
@@ -483,6 +490,7 @@ func TestExternalEventPromptEscapesClosingBoundary(t *testing.T) {
 }
 
 func TestRecoverEndlessTopicsRespectsQueuePause(t *testing.T) {
+	t.Parallel()
 	st, err := store.Open(filepath.Join(t.TempDir(), "recover-paused.db"))
 	if err != nil {
 		t.Fatalf("open store: %v", err)

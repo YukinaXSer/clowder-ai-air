@@ -10,6 +10,7 @@ import (
 )
 
 func TestSearchAndReadNativeSessions(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	claudeDir := filepath.Join(root, "claude")
 	codexDir := filepath.Join(root, "codex", "2026", "12", "14")
@@ -159,5 +160,12 @@ func TestSearchAndReadNativeSessions(t *testing.T) {
 	})
 	if err != nil || len(hits) != 1 || hits[0].Source != "antigravity" {
 		t.Fatalf("expected only agy hit after 11:30Z, got %+v err=%v", hits, err)
+	}
+
+	// Explicit Dirs override must not inherit host Extra*Dirs (prevents leaking host sessions).
+	resolved := resolveDirs(dirs)
+	if len(resolved.ExtraClaudeDirs) != 0 || len(resolved.ExtraCodexDirs) != 0 ||
+		len(resolved.ExtraAntigravityDirs) != 0 || len(resolved.ExtraGeminiDirs) != 0 {
+		t.Fatalf("resolveDirs leaked host extra dirs: %+v", resolved)
 	}
 }

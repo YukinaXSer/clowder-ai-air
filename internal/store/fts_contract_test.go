@@ -32,6 +32,7 @@ func ftsMatchCount(t *testing.T, st *Store, token string) int {
 }
 
 func TestFTSStreamingProgressZeroIndexWrites(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st, err := Open(filepath.Join(t.TempDir(), "fts-streaming.db"))
 	if err != nil {
@@ -109,6 +110,7 @@ func TestFTSStreamingProgressZeroIndexWrites(t *testing.T) {
 }
 
 func TestFTSLegacyDBMigrationCleansStreamingAndRebuildsTriggers(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "fts-legacy.db")
 
@@ -218,6 +220,7 @@ END;
 }
 
 func TestFTSFullLifecycleConsistency(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "fts-lifecycle.db")
 	st, err := Open(dbPath)
@@ -324,6 +327,7 @@ func TestFTSFullLifecycleConsistency(t *testing.T) {
 }
 
 func TestOpenReadOnlyLegacyDBWithoutStreamRevColumn(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "legacy-no-stream-rev.db")
 	st, err := Open(dbPath)

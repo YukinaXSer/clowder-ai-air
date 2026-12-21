@@ -9,6 +9,7 @@ import (
 )
 
 func TestUIStyleResolutionAndCustomNameMigration(t *testing.T) {
+	t.Parallel()
 	restoreHost := i18n.SetHostLocaleForTest(i18n.LocaleZhCN)
 	defer restoreHost()
 

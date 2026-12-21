@@ -19,6 +19,7 @@ import (
 )
 
 func TestServerPluginInstallAndRemoveSyncsBundledSkillsAndHooks(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("node"); err != nil {
 		t.Fatalf("node is required for plugin lifecycle server test: %v", err)
 	}

@@ -16,6 +16,7 @@ import (
 )
 
 func TestEngineDrainBridgeSteerAndSSEMirroring(t *testing.T) {
+	t.Parallel()
 	dbPath := filepath.Join(t.TempDir(), "clowder.db")
 	stOld, err := store.Open(dbPath)
 	if err != nil {
@@ -163,6 +164,7 @@ func TestEngineDrainBridgeSteerAndSSEMirroring(t *testing.T) {
 }
 
 func TestEngineChainedMultiGenerationHandover(t *testing.T) {
+	t.Parallel()
 	dbPath := filepath.Join(t.TempDir(), "clowder.db")
 	stA, err := store.Open(dbPath)
 	if err != nil {
@@ -334,6 +336,7 @@ func TestEngineChainedMultiGenerationHandover(t *testing.T) {
 }
 
 func TestEngineUpstreamDropDoesNotInterruptHealthySibling(t *testing.T) {
+	t.Parallel()
 	dbPath := filepath.Join(t.TempDir(), "clowder.db")
 	stA, err := store.Open(dbPath)
 	if err != nil {
@@ -506,6 +509,7 @@ func TestEngineUpstreamDropDoesNotInterruptHealthySibling(t *testing.T) {
 }
 
 func TestEngineDrainBridgeQueueHandoffAndActiveTurnInfo(t *testing.T) {
+	t.Parallel()
 	dbPath := filepath.Join(t.TempDir(), "clowder.db")
 	stOld, err := store.Open(dbPath)
 	if err != nil {
@@ -695,6 +699,7 @@ func TestEngineDrainBridgeQueueHandoffAndActiveTurnInfo(t *testing.T) {
 }
 
 func TestEngineCancelForDrainTimeoutSurfacesNeedsReplyAndPreservesState(t *testing.T) {
+	t.Parallel()
 	dbPath := filepath.Join(t.TempDir(), "clowder.db")
 	st, err := store.Open(dbPath)
 	if err != nil {

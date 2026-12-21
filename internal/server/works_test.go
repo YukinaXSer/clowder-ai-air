@@ -212,6 +212,7 @@ func TestWorksPublishVersionRawAndDelete(t *testing.T) {
 }
 
 func TestWorksPublishDuringDMTurnDoesNotPollutePublicTimeline(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	dbPath := filepath.Join(tmp, "clowder.db")
 
@@ -309,6 +310,7 @@ func TestWorksPublishDuringDMTurnDoesNotPollutePublicTimeline(t *testing.T) {
 }
 
 func TestWorksSavePreviewSilently(t *testing.T) {
+	t.Parallel()
 	srv, st, _, _, _ := newAttachmentTestServer(t)
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
@@ -330,6 +332,7 @@ func TestWorksSavePreviewSilently(t *testing.T) {
 }
 
 func TestDocExcerpt(t *testing.T) {
+	t.Parallel()
 	for _, char := range []string{"猫", "🐈"} {
 		for cut := 0; cut < len(char); cut++ {
 			data := []byte("# 标题\n" + strings.Repeat(" ", 4096-cut-len("# 标题\n")) + char)[:4096]
@@ -432,6 +435,7 @@ func TestWorksLegacyExcerpt(t *testing.T) {
 }
 
 func TestWorksOpenEventAndPublishOpen(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	dbPath := filepath.Join(tmp, "clowder.db")
 	st, err := store.Open(dbPath)

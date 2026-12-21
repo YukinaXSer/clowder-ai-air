@@ -42,6 +42,7 @@ func setupIngressTestServer(t *testing.T) (*Server, *engine.Engine) {
 }
 
 func TestIngressSourceLifecycleAuthHMACAndDedup(t *testing.T) {
+	t.Parallel()
 	srv, eng := setupIngressTestServer(t)
 	h := srv.Handler()
 
@@ -119,6 +120,7 @@ func TestIngressSourceLifecycleAuthHMACAndDedup(t *testing.T) {
 }
 
 func TestLocalEventsLoopbackGuardAndZeroConfig(t *testing.T) {
+	t.Parallel()
 	srv, eng := setupIngressTestServer(t)
 	h := srv.Handler()
 

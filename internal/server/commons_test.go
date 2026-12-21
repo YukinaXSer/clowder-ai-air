@@ -17,6 +17,7 @@ import (
 )
 
 func TestCommonsEndpointsAndLiveWatcher(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "clowder.db")
 
@@ -158,6 +159,7 @@ func TestCommonsEndpointsAndLiveWatcher(t *testing.T) {
 }
 
 func TestCommonsReadDoesNotTriggerWatcherLoop(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "clowder.db")
 
@@ -291,6 +293,7 @@ func fetchCommonsOverview(t *testing.T, baseURL string) store.CommonsOverview {
 }
 
 func TestCommonsWatcherImmediateFirstCreateWithoutPriorOverview(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "clowder.db")
 
@@ -330,6 +333,7 @@ func TestCommonsWatcherImmediateFirstCreateWithoutPriorOverview(t *testing.T) {
 }
 
 func TestCommonsWatcherLifecycleFromEmptyAndDropToZero(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "clowder.db")
 	commonsDir := dbPath + ".commons"

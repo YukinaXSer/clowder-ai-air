@@ -21,6 +21,7 @@ import (
 )
 
 func TestParseFileRefSpecCrossPlatform(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name      string
 		raw       string
@@ -126,6 +127,7 @@ func TestParseFileRefSpecCrossPlatform(t *testing.T) {
 }
 
 func TestTopicFileRichPreviewAndLocalActionsEndpoints(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	dbPath := filepath.Join(tmp, "clowder.db")
 	repoDir := filepath.Join(tmp, "repo")
@@ -356,6 +358,7 @@ func TestTopicFileRichPreviewAndLocalActionsEndpoints(t *testing.T) {
 }
 
 func TestLocalOpenURLEndpoint(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	st, err := store.Open(filepath.Join(tmp, "clowder.db"))
 	if err != nil {

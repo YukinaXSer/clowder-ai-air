@@ -11,6 +11,7 @@ const schemaVersion = 4
 const schemaSQL = `
 CREATE TABLE IF NOT EXISTS memories (id TEXT PRIMARY KEY, scope TEXT NOT NULL CHECK(scope IN ('global','project','agent')), owner TEXT NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL, fingerprint TEXT NOT NULL, archived TEXT NOT NULL DEFAULT '', updated INTEGER NOT NULL, version INTEGER NOT NULL, payload TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS memories_scope ON memories(scope,owner,archived,updated DESC);
+CREATE INDEX IF NOT EXISTS memories_fp ON memories(scope,owner,archived,fingerprint);
 CREATE INDEX IF NOT EXISTS memories_key ON memories(scope,owner,kind,json_extract(payload,'$.key')) WHERE archived='' AND json_extract(payload,'$.key') IS NOT NULL;
 CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(text, tokenize='unicode61');
 CREATE TRIGGER IF NOT EXISTS memories_ai AFTER INSERT ON memories WHEN new.archived='' BEGIN INSERT INTO memories_fts(rowid,text) VALUES(new.rowid,new.text); END;
@@ -27,7 +28,8 @@ func migrate(db *sql.DB) error {
 		return err
 	}
 	if version == schemaVersion {
-		return nil
+		_, err := db.Exec("CREATE INDEX IF NOT EXISTS memories_fp ON memories(scope,owner,archived,fingerprint)")
+		return err
 	}
 	if version != 0 && version != 1 && version != 2 && version != 3 {
 		return errors.New("unsupported memory database version")

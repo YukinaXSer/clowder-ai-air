@@ -27,6 +27,7 @@ func waitUntil(t *testing.T, timeout time.Duration, cond func() bool, desc strin
 }
 
 func TestEndlessModeLoopsThroughDoneAndStopsOnlyOnCancel(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var roundsSeen []int
 	var prompts []string
@@ -138,6 +139,7 @@ func TestEndlessModeLoopsThroughDoneAndStopsOnlyOnCancel(t *testing.T) {
 }
 
 func TestEndlessModeLongBackoffRetriesUntilSuccess(t *testing.T) {
+	t.Parallel()
 	var attempts atomic.Int32
 	eng, st := setupTestEngine(t, func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
 		n := attempts.Add(1)
@@ -191,6 +193,7 @@ func TestEndlessModeLongBackoffRetriesUntilSuccess(t *testing.T) {
 }
 
 func TestEndlessModeAuthFailureStillStops(t *testing.T) {
+	t.Parallel()
 	var attempts atomic.Int32
 	eng, st := setupTestEngine(t, func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
 		attempts.Add(1)
@@ -217,6 +220,7 @@ func TestEndlessModeAuthFailureStillStops(t *testing.T) {
 }
 
 func TestEndlessModePromptHidesPingAndInjectsIronRules(t *testing.T) {
+	t.Parallel()
 	lead := store.Agent{ID: "claude", Name: "claude", DisplayName: "Claude", Adapter: "claude", Available: true}
 	peer := store.Agent{ID: "codex", Name: "codex", DisplayName: "Codex", Adapter: "codex", Available: true}
 	tp := store.Topic{ID: "t1", LeadAgentID: "claude", EndlessMode: true, EndlessRounds: 4}
@@ -236,6 +240,7 @@ func TestEndlessModePromptHidesPingAndInjectsIronRules(t *testing.T) {
 }
 
 func TestRecoverEndlessTopicsOnColdStart(t *testing.T) {
+	t.Parallel()
 	dbPath := filepath.Join(t.TempDir(), "recover.db")
 	st, err := store.Open(dbPath)
 	if err != nil {
@@ -319,6 +324,7 @@ func TestRecoverEndlessTopicsOnColdStart(t *testing.T) {
 }
 
 func TestEngineCancelAllCancelsEndlessTimerAndPreservesMode(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	started := make(chan struct{}, 1)
 	eng, st := setupTestEngine(t, func(runCtx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
@@ -380,6 +386,7 @@ func TestEngineCancelAllCancelsEndlessTimerAndPreservesMode(t *testing.T) {
 }
 
 func TestEndlessGoalDraftOnceReadOnlyForAgentsAndFreshSessionSelfCheck(t *testing.T) {
+	t.Parallel()
 	st, err := store.Open(filepath.Join(t.TempDir(), "endless-goal.db"))
 	if err != nil {
 		t.Fatalf("open store: %v", err)

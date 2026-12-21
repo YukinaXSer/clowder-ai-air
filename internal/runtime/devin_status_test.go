@@ -9,6 +9,7 @@ import (
 )
 
 func TestParseDevinCredentialsTOML(t *testing.T) {
+	t.Parallel()
 	realTOML := []byte(`
 windsurf_api_key = "devin-session-token$abc.def.ghi"
 api_server_url = "https://server.codeium.com"
@@ -27,6 +28,7 @@ devin_api_url = "https://api.devin.ai"
 }
 
 func TestParseDevinUserStatusResponse(t *testing.T) {
+	t.Parallel()
 	// 1. Standard Devin Pro quota response (daily + weekly + planEnd).
 	raw := []byte(`{
 		"userStatus": {
@@ -114,6 +116,7 @@ func TestParseDevinUserStatusResponse(t *testing.T) {
 }
 
 func TestFetchDevinUserStatus(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/exa.seat_management_pb.SeatManagementService/GetUserStatus" {
 			http.NotFound(w, r)

@@ -141,6 +141,7 @@ func waitForSSECondition(t *testing.T, w *recordingFlushWriter, timeout time.Dur
 }
 
 func TestSSEFirstTokenAndNonDeltaFlushImmediately(t *testing.T) {
+	t.Parallel()
 	srv := newSSETestServer(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -195,6 +196,7 @@ func TestSSEFirstTokenAndNonDeltaFlushImmediately(t *testing.T) {
 }
 
 func TestSSEConcurrentStreamingCoalescesFlushesPreservingIndependentDeltas(t *testing.T) {
+	t.Parallel()
 	srv := newSSETestServer(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -298,6 +300,7 @@ func TestSSEConcurrentStreamingCoalescesFlushesPreservingIndependentDeltas(t *te
 }
 
 func TestSSEBrokerOverflowEmitsResyncEvent(t *testing.T) {
+	t.Parallel()
 	srv := newSSETestServer(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -362,6 +365,7 @@ func TestSSEBrokerOverflowEmitsResyncEvent(t *testing.T) {
 }
 
 func TestSSEFirstTextDeltaFlushesImmediatelyAfterThinkingAndAcrossBridgedMessages(t *testing.T) {
+	t.Parallel()
 	srv := newSSETestServer(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

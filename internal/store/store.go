@@ -9,12 +9,16 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	_ "modernc.org/sqlite"
 )
 
-var ErrNotFound = errors.New("not found")
+var (
+	ErrNotFound = errors.New("not found")
+	memDBSeq    atomic.Uint64
+)
 
 // Store is the single owner of SQLite persistence.
 type Store struct {
@@ -48,7 +52,7 @@ func Open(dbPath string) (*Store, error) {
 	if dbPath != ":memory:" {
 		dsn = fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)&_pragma=synchronous(NORMAL)", dbPath)
 	} else {
-		dsn = "file::memory:?cache=shared&_pragma=foreign_keys(ON)"
+		dsn = fmt.Sprintf("file:clowder_mem_%d?mode=memory&cache=shared&_pragma=foreign_keys(ON)", memDBSeq.Add(1))
 	}
 
 	db, err := sql.Open("sqlite", dsn)

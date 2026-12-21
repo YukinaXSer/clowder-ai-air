@@ -12,6 +12,7 @@ import (
 )
 
 func TestSingleHandoffThenReturnAndEffortOverride(t *testing.T) {
+	t.Parallel()
 	st, err := store.Open(filepath.Join(t.TempDir(), "single-handoff-then.db"))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
@@ -118,6 +119,7 @@ func TestSingleHandoffThenReturnAndEffortOverride(t *testing.T) {
 }
 
 func TestSingleHandoffThenRespectsHumanPingAndRejectsSelfTarget(t *testing.T) {
+	t.Parallel()
 	st, err := store.Open(filepath.Join(t.TempDir(), "single-handoff-ping.db"))
 	if err != nil {
 		t.Fatalf("open store: %v", err)

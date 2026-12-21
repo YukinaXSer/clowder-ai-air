@@ -7,6 +7,7 @@ import (
 )
 
 func TestBrokerLaggedOverflowEmitsResyncAndRecovers(t *testing.T) {
+	t.Parallel()
 	b := newBrokerWithBuffer(8)
 
 	fastCh, unsubFast := b.Subscribe("topic-1")
@@ -91,6 +92,7 @@ func TestBrokerLaggedOverflowEmitsResyncAndRecovers(t *testing.T) {
 }
 
 func TestBrokerGlobalOverflowEmitsGlobalScopeResync(t *testing.T) {
+	t.Parallel()
 	b := newBrokerWithBuffer(4)
 	ch, unsub := b.Subscribe(GlobalTopicKey)
 	defer unsub()
@@ -114,6 +116,7 @@ func TestBrokerGlobalOverflowEmitsGlobalScopeResync(t *testing.T) {
 }
 
 func TestBrokerConcurrentPublishAndSubscribeRaceFree(t *testing.T) {
+	t.Parallel()
 	b := newBrokerWithBuffer(4)
 	ch, unsub := b.Subscribe("topic-race")
 	defer unsub()

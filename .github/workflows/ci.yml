@@ -27,13 +27,40 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+          cache: false
+
+      - name: Resolve Go cache directories
+        id: go-cache-dirs
+        shell: bash
+        run: |
+          printf 'gomodcache=%s\n' "$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+          printf 'gocache=%s\n' "$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Go modules
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.go-cache-dirs.outputs.gomodcache }}
+          key: gomod-${{ runner.os }}-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            gomod-${{ runner.os }}-
+
+      - name: Cache Go build artifacts (rolling)
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.go-cache-dirs.outputs.gocache }}
+          key: gobuild-${{ runner.os }}-${{ hashFiles('go.sum') }}-${{ github.run_id }}
+          restore-keys: |
+            gobuild-${{ runner.os }}-${{ hashFiles('go.sum') }}-
+            gobuild-${{ runner.os }}-
 
       - name: Setup Node.js
+        if: matrix.os == 'ubuntu-latest'
         uses: actions/setup-node@v4
         with:
           node-version: "22"
 
       - name: Anti-rot complexity ratchet gate
+        if: matrix.os == 'ubuntu-latest'
         run: |
           node --test scripts/health/check.test.mjs
           node scripts/health/check.mjs --github-summary
@@ -44,7 +71,6 @@ jobs:
           make test-fmt
           go vet ./cmd/clowder ./internal/...
           go test -race ./cmd/clowder ./internal/...
-          make test-windows-compile
 
       - name: Run Go tests (Windows native)
         if: matrix.os == 'windows-latest'

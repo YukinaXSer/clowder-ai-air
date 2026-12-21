@@ -11,6 +11,7 @@ import (
 )
 
 func TestStorageWorktreeSharingViolation(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	repo := t.TempDir()
 	tree := filepath.Join(t.TempDir(), "merged")

@@ -15,6 +15,7 @@ import (
 )
 
 func TestHTTPInboxAttentionTopicsAndResponseShape(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st, err := store.Open(filepath.Join(t.TempDir(), "inbox-contract.db"))
 	if err != nil {
@@ -102,6 +103,7 @@ func TestHTTPInboxAttentionTopicsAndResponseShape(t *testing.T) {
 }
 
 func TestHTTPListMessagesSQLPaginationAndDMFiltering(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st, err := store.Open(filepath.Join(t.TempDir(), "msg-page-http.db"))
 	if err != nil {
@@ -205,6 +207,7 @@ func TestHTTPListMessagesSQLPaginationAndDMFiltering(t *testing.T) {
 // TestHTTPListEndpointsLimitAndPaginationBudget ensures paginated/capped HTTP list
 // endpoints strictly enforce limit parameters under larger datasets rather than returning full tables.
 func TestHTTPListEndpointsLimitAndPaginationBudget(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st, err := store.Open(filepath.Join(t.TempDir(), "http-list-budget.db"))
 	if err != nil {

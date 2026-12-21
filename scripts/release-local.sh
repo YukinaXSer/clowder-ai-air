@@ -16,11 +16,10 @@ case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
 esac
 
 # Fast single-machine multi-platform release script for Clowder AI (macOS host).
-# Builds all 19 release assets locally in ~1-2 minutes:
-#   - 6 CLI archives + checksums.txt (darwin/linux/windows x arm64/amd64)
-#   - macOS desktop .dmg + .sha256 (arm64 + amd64)
+# Builds all 11 release assets in parallel locally:
+#   - 4 CLI archives + checksums.txt (darwin/arm64, linux/amd64, linux/arm64, windows/amd64)
+#   - macOS Apple Silicon desktop .dmg + .sha256 (arm64)
 #   - Windows desktop .zip + NSIS -installer.exe + .sha256 (amd64)
-#   - Linux desktop .tar.gz + .sha256 + .deb + .rpm (amd64, purego)
 # Never modifies or restarts the developer's locally installed clowder / .app.
 
 usage() {
@@ -33,7 +32,7 @@ Options:
   --notes-file <path>        Optional Markdown override (defaults to reading <TAG> from changelog.json)
   --notes <markdown>         Optional inline Markdown override (defaults to changelog.json)
   --render-notes-only        Render and validate the full release body (from changelog.json or override) to stdout and exit
-  --dry-run                  Build and verify all 19 assets locally without committing, tagging, pushing, or publishing
+  --dry-run                  Build and verify all 11 assets locally without committing, tagging, pushing, or publishing
   --skip-tests               Skip pre-release Go & web unit tests
   --skip-bump                Skip bumping static version metadata files & committing (use current HEAD)
   --repo <owner/repo>        GitHub repository (default: derived from git remote 'origin')
@@ -244,10 +243,8 @@ prepare_release_notes() {
 | **Windows**（推荐） | [Clowder-AI_${TAG}_windows_amd64-installer.exe](${base_dl}/Clowder-AI_${TAG}_windows_amd64-installer.exe) | 安装器（桌面端 + 内置 CLI） |
 | **Windows 便携版** | [Clowder-AI_${TAG}_windows_amd64.zip](${base_dl}/Clowder-AI_${TAG}_windows_amd64.zip) | 解压即用，无需管理员权限 |
 | **macOS（Apple Silicon）** | [Clowder-AI_${TAG}_darwin_arm64.dmg](${base_dl}/Clowder-AI_${TAG}_darwin_arm64.dmg) | M1 / M2 / M3 / M4 芯片 |
-| **macOS（Intel）** | [Clowder-AI_${TAG}_darwin_amd64.dmg](${base_dl}/Clowder-AI_${TAG}_darwin_amd64.dmg) | Intel 芯片 |
-| **Linux（amd64）** | [Clowder-AI_${TAG}_linux_amd64.deb](${base_dl}/Clowder-AI_${TAG}_linux_amd64.deb) / [.rpm](${base_dl}/Clowder-AI_${TAG}_linux_amd64.rpm) / [.tar.gz](${base_dl}/Clowder-AI_${TAG}_linux_amd64.tar.gz) | Ubuntu / Debian / Fedora / 通用压缩包 |
 
-> 下方 Assets 中的 \`clowder_${TAG}_*\` 为独立命令行二进制，\`checksums.txt\` 与 \`.sha256\` 为应用内自动更新校验使用，普通桌面端用户无需手动下载。
+> Linux（\`amd64\` / \`arm64\`）及其他命令行用户请下载下方 \`clowder_${TAG}_*\` 独立 CLI 二进制（或使用 \`scripts/install.sh\`）；\`checksums.txt\` 与 \`.sha256\` 为应用内自动更新校验使用，普通桌面端用户无需手动下载。
 
 ${raw}
 EOF
@@ -351,7 +348,7 @@ PY
       build/desktop/windows/nsis/wails_tools.nsh \
       build/desktop/windows/wails.exe.manifest \
       web/package.json
-    git commit -m "chore(release): bump static version metadata to ${BASE_VER}"
+    git commit -m "chore(release): bump static version metadata to ${BASE_VER} [skip ci]"
   fi
 fi
 
@@ -359,66 +356,85 @@ SHORT_SHA="$(git rev-parse --short=7 HEAD)"
 BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 LDFLAGS="-s -w -X main.version=${TAG} -X main.commit=${SHORT_SHA} -X main.buildDate=${BUILD_DATE}"
 OUT_DIR="${ROOT}/dist/release-${TAG}"
+CLI_STAGE_DIR="${OUT_DIR}/.cli-bins"
 rm -rf "${OUT_DIR}"
-mkdir -p "${OUT_DIR}"
+mkdir -p "${OUT_DIR}" "${CLI_STAGE_DIR}"
 
-# 3. Build embedded web UI once
-log_step "Building embedded web UI"
-make build-web
+# 3. Sync embedded web UI (reuse fresh web/dist produced by make test when available)
+if [ "${SKIP_TESTS}" -eq 0 ] && [ -f "web/dist/index.html" ]; then
+  log_step "Syncing prebuilt web/dist into internal/server/webdist (reusing make test build)"
+  rm -rf internal/server/webdist/*
+  cp -R web/dist/* internal/server/webdist/
+else
+  log_step "Building embedded web UI"
+  make build-web
+fi
 
-# 4. Build 6 CLI archives + checksums.txt
-log_step "Cross-compiling 6 CLI binaries (darwin/linux/windows x arm64/amd64)"
-for target in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64 windows/amd64 windows/arm64; do
-  GOOS="${target%/*}"
-  GOARCH="${target#*/}"
-  STAGE="${OUT_DIR}/stage_${GOOS}_${GOARCH}"
-  mkdir -p "${STAGE}"
-  if [ "${GOOS}" = "windows" ]; then
-    BIN_NAME="clowder.exe"
-  else
-    BIN_NAME="clowder"
-  fi
-  CGO_ENABLED=0 GOOS="${GOOS}" GOARCH="${GOARCH}" \
-    go build -trimpath -ldflags "${LDFLAGS}" -o "${STAGE}/${BIN_NAME}" ./cmd/clowder
-  chmod 0755 "${STAGE}/${BIN_NAME}"
-  if [ "${GOOS}" = "windows" ]; then
-    (cd "${STAGE}" && zip -q "${OUT_DIR}/clowder_${TAG}_${GOOS}_${GOARCH}.zip" "${BIN_NAME}")
-  else
-    tar -C "${STAGE}" -czf "${OUT_DIR}/clowder_${TAG}_${GOOS}_${GOARCH}.tar.gz" "${BIN_NAME}"
-  fi
-  rm -rf "${STAGE}"
+# 4. Cross-compile 4 CLI binaries in parallel (darwin/arm64, linux/amd64, linux/arm64, windows/amd64)
+log_step "Cross-compiling 4 CLI binaries in parallel"
+CLI_PIDS=()
+for target in darwin/arm64 linux/amd64 linux/arm64 windows/amd64; do
+  (
+    set -euo pipefail
+    GOOS="${target%/*}"
+    GOARCH="${target#*/}"
+    STAGE="${OUT_DIR}/stage_${GOOS}_${GOARCH}"
+    mkdir -p "${STAGE}"
+    if [ "${GOOS}" = "windows" ]; then
+      BIN_NAME="clowder.exe"
+    else
+      BIN_NAME="clowder"
+    fi
+    CGO_ENABLED=0 GOOS="${GOOS}" GOARCH="${GOARCH}" \
+      go build -trimpath -ldflags "${LDFLAGS}" -o "${STAGE}/${BIN_NAME}" ./cmd/clowder
+    chmod 0755 "${STAGE}/${BIN_NAME}"
+    # Preserve darwin/arm64 and windows/amd64 binaries so desktop packaging reuses them without recompiling.
+    cp "${STAGE}/${BIN_NAME}" "${CLI_STAGE_DIR}/clowder_${GOOS}_${GOARCH}"
+    if [ "${GOOS}" = "windows" ]; then
+      (cd "${STAGE}" && zip -q "${OUT_DIR}/clowder_${TAG}_${GOOS}_${GOARCH}.zip" "${BIN_NAME}")
+    else
+      tar -C "${STAGE}" -czf "${OUT_DIR}/clowder_${TAG}_${GOOS}_${GOARCH}.tar.gz" "${BIN_NAME}"
+    fi
+    rm -rf "${STAGE}"
+  ) &
+  CLI_PIDS+=($!)
+done
+for pid in "${CLI_PIDS[@]}"; do
+  wait "${pid}"
 done
 (cd "${OUT_DIR}" && shasum -a 256 clowder_*.tar.gz clowder_*.zip > checksums.txt)
 
-# 5. Build macOS desktop apps (arm64 + amd64)
-log_step "Packaging macOS desktop apps (arm64 + amd64)"
-for ARCH in arm64 amd64; do
-  make desktop-macos SKIP_WEB_BUILD=1 VERSION="${TAG}" APP_VERSION="${BASE_VER}" COMMIT="${SHORT_SHA}" MAC_ARCH="${ARCH}" CODESIGN_IDENTITY="${CLOWDER_CODESIGN_IDENTITY:--}"
-  DMG_NAME="Clowder-AI_${TAG}_darwin_${ARCH}.dmg"
-  mv "bin/Clowder-AI-darwin-${ARCH}.dmg" "${OUT_DIR}/${DMG_NAME}"
-  (cd "${OUT_DIR}" && shasum -a 256 "${DMG_NAME}" > "${DMG_NAME}.sha256")
-done
-
-# 6. Build Windows desktop (.zip + NSIS -installer.exe)
-log_step "Packaging Windows desktop app (.zip + NSIS installer .exe)"
+# 5. Package macOS (arm64) and Windows (amd64) desktop apps in parallel, reusing prebuilt CLI binaries
+log_step "Packaging macOS (arm64) + Windows (amd64) desktop apps in parallel"
 wails3 generate webview2bootstrapper -dir build/desktop/windows/nsis
-make desktop-windows SKIP_WEB_BUILD=1 WAILS3="$(command -v wails3)" VERSION="${TAG}" APP_VERSION="${BASE_VER}" COMMIT="${SHORT_SHA}" WIN_ARCH="amd64"
-WIN_ZIP="Clowder-AI_${TAG}_windows_amd64.zip"
-WIN_EXE="Clowder-AI_${TAG}_windows_amd64-installer.exe"
-mv "bin/Clowder-AI-windows-amd64.zip" "${OUT_DIR}/${WIN_ZIP}"
-mv "bin/Clowder-AI-windows-amd64-installer.exe" "${OUT_DIR}/${WIN_EXE}"
-(cd "${OUT_DIR}" && shasum -a 256 "${WIN_ZIP}" > "${WIN_ZIP}.sha256" && shasum -a 256 "${WIN_EXE}" > "${WIN_EXE}.sha256")
 
-# 7. Build Linux desktop (.tar.gz + .deb + .rpm, purego)
-log_step "Packaging Linux desktop app (.tar.gz + .deb + .rpm)"
-make desktop-linux SKIP_WEB_BUILD=1 WAILS3="$(command -v wails3)" VERSION="${TAG}" APP_VERSION="${BASE_VER}" COMMIT="${SHORT_SHA}" LINUX_ARCH="amd64"
-LIN_TAR="Clowder-AI_${TAG}_linux_amd64.tar.gz"
-LIN_DEB="Clowder-AI_${TAG}_linux_amd64.deb"
-LIN_RPM="Clowder-AI_${TAG}_linux_amd64.rpm"
-mv "bin/Clowder-AI-linux-amd64.tar.gz" "${OUT_DIR}/${LIN_TAR}"
-mv "bin/Clowder-AI-linux-amd64.deb" "${OUT_DIR}/${LIN_DEB}"
-mv "bin/Clowder-AI-linux-amd64.rpm" "${OUT_DIR}/${LIN_RPM}"
-(cd "${OUT_DIR}" && shasum -a 256 "${LIN_TAR}" > "${LIN_TAR}.sha256")
+(
+  set -euo pipefail
+  make desktop-macos SKIP_WEB_BUILD=1 PREBUILT_CLI="${CLI_STAGE_DIR}/clowder_darwin_arm64" \
+    VERSION="${TAG}" APP_VERSION="${BASE_VER}" COMMIT="${SHORT_SHA}" \
+    MAC_ARCH="arm64" CODESIGN_IDENTITY="${CLOWDER_CODESIGN_IDENTITY:--}"
+  DMG_NAME="Clowder-AI_${TAG}_darwin_arm64.dmg"
+  mv "bin/Clowder-AI-darwin-arm64.dmg" "${OUT_DIR}/${DMG_NAME}"
+  (cd "${OUT_DIR}" && shasum -a 256 "${DMG_NAME}" > "${DMG_NAME}.sha256")
+) &
+MAC_PID=$!
+
+(
+  set -euo pipefail
+  make desktop-windows SKIP_WEB_BUILD=1 PREBUILT_CLI="${CLI_STAGE_DIR}/clowder_windows_amd64" \
+    WAILS3="$(command -v wails3)" VERSION="${TAG}" APP_VERSION="${BASE_VER}" COMMIT="${SHORT_SHA}" \
+    WIN_ARCH="amd64"
+  WIN_ZIP="Clowder-AI_${TAG}_windows_amd64.zip"
+  WIN_EXE="Clowder-AI_${TAG}_windows_amd64-installer.exe"
+  mv "bin/Clowder-AI-windows-amd64.zip" "${OUT_DIR}/${WIN_ZIP}"
+  mv "bin/Clowder-AI-windows-amd64-installer.exe" "${OUT_DIR}/${WIN_EXE}"
+  (cd "${OUT_DIR}" && shasum -a 256 "${WIN_ZIP}" > "${WIN_ZIP}.sha256" && shasum -a 256 "${WIN_EXE}" > "${WIN_EXE}.sha256")
+) &
+WIN_PID=$!
+
+wait "${MAC_PID}"
+wait "${WIN_PID}"
+rm -rf "${CLI_STAGE_DIR}"
 
 # 8. Optional Windows live smoke test on a remote Windows host (e.g. ggb)
 if [ -n "${WIN_SMOKE_HOST}" ]; then
@@ -470,28 +486,20 @@ try {
   ssh "${SSH_ARGS[@]}" "${WIN_SMOKE_HOST}" "powershell -NoProfile -EncodedCommand ${ENC}"
 fi
 
-# 9. Verify all 19 release assets exist and are non-empty
-log_step "Verifying all 19 release assets in ${OUT_DIR}"
+# 7. Verify all 11 release assets exist and are non-empty
+log_step "Verifying all 11 release assets in ${OUT_DIR}"
 EXPECTED_ASSETS=(
   "checksums.txt"
-  "clowder_${TAG}_darwin_amd64.tar.gz"
   "clowder_${TAG}_darwin_arm64.tar.gz"
   "clowder_${TAG}_linux_amd64.tar.gz"
   "clowder_${TAG}_linux_arm64.tar.gz"
   "clowder_${TAG}_windows_amd64.zip"
-  "clowder_${TAG}_windows_arm64.zip"
-  "Clowder-AI_${TAG}_darwin_amd64.dmg"
-  "Clowder-AI_${TAG}_darwin_amd64.dmg.sha256"
   "Clowder-AI_${TAG}_darwin_arm64.dmg"
   "Clowder-AI_${TAG}_darwin_arm64.dmg.sha256"
   "Clowder-AI_${TAG}_windows_amd64.zip"
   "Clowder-AI_${TAG}_windows_amd64.zip.sha256"
   "Clowder-AI_${TAG}_windows_amd64-installer.exe"
   "Clowder-AI_${TAG}_windows_amd64-installer.exe.sha256"
-  "Clowder-AI_${TAG}_linux_amd64.tar.gz"
-  "Clowder-AI_${TAG}_linux_amd64.tar.gz.sha256"
-  "Clowder-AI_${TAG}_linux_amd64.deb"
-  "Clowder-AI_${TAG}_linux_amd64.rpm"
 )
 
 ASSET_PATHS=()
@@ -584,6 +592,15 @@ fi
 
 if [ "${CREATED_DRAFT}" -eq 1 ]; then
   gh release edit "${TAG}" --draft=false "${PRERELEASE_FLAG}" -R "${REPO}"
+fi
+
+# Keep only the 2 most recent local dist/release-* staging directories to avoid multi-GB buildup.
+OLD_DIST_DIRS=()
+while IFS= read -r d; do
+  [ -n "${d}" ] && OLD_DIST_DIRS+=("${d}")
+done < <(ls -1dt "${ROOT}"/dist/release-* 2>/dev/null | tail -n +3 || true)
+if [ "${#OLD_DIST_DIRS[@]}" -gt 0 ]; then
+  rm -rf "${OLD_DIST_DIRS[@]}"
 fi
 
 TOTAL_SEC=$(( $(date +%s) - START_TS ))

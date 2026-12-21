@@ -8,6 +8,7 @@ import (
 )
 
 func TestMarkTopicUnreadAndRead(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s, err := Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {

@@ -30,6 +30,7 @@ func writeTranscriptLine(t *testing.T, path string, obj any) {
 }
 
 func TestAntigravitySubagentTracker_LifecycleAndBaselineIsolation(t *testing.T) {
+	t.Parallel()
 	appDir := t.TempDir()
 	parentID := "parent-conv-1"
 	oldChildID := "old-child-before-turn"
@@ -209,6 +210,7 @@ func TestAntigravitySubagentTracker_LifecycleAndBaselineIsolation(t *testing.T) 
 }
 
 func TestAntigravitySubagentTracker_LaunchFailurePassesThrough(t *testing.T) {
+	t.Parallel()
 	appDir := t.TempDir()
 	var events []Event
 	emit := func(ev Event) { events = append(events, ev) }
@@ -222,6 +224,7 @@ func TestAntigravitySubagentTracker_LaunchFailurePassesThrough(t *testing.T) {
 }
 
 func TestReadJSONLLinesFromOffset_IncompleteTrailingLine(t *testing.T) {
+	t.Parallel()
 	p := filepath.Join(t.TempDir(), "transcript.jsonl")
 	if err := os.WriteFile(p, []byte("{\"a\":1}\n{\"b\":2"), 0o644); err != nil {
 		t.Fatal(err)
@@ -244,6 +247,7 @@ func TestReadJSONLLinesFromOffset_IncompleteTrailingLine(t *testing.T) {
 }
 
 func TestReadJSONLLinesFromOffset_SkipsOversizedLineOverChunkCap(t *testing.T) {
+	t.Parallel()
 	p := filepath.Join(t.TempDir(), "big.jsonl")
 	bigLine := `{"huge":"` + strings.Repeat("x", maxAntigravityTranscriptChunkBytes+4096) + "\"}\n"
 	tailLine := "{\"after\":true}\n"
@@ -261,6 +265,7 @@ func TestReadJSONLLinesFromOffset_SkipsOversizedLineOverChunkCap(t *testing.T) {
 }
 
 func TestAntigravitySubagentTracker_TitleMutationAndFailedPendingCleanup(t *testing.T) {
+	t.Parallel()
 	appDir := t.TempDir()
 	var events []Event
 	emit := func(ev Event) { events = append(events, ev) }

@@ -8,6 +8,7 @@ import (
 )
 
 func TestExtractPathsFromToolInput(t *testing.T) {
+	t.Parallel()
 	root := "/Users/dev/repos"
 	if goruntime.GOOS == "windows" {
 		root = `C:\Users\dev\repos`
@@ -85,6 +86,7 @@ func TestExtractPathsFromToolInput(t *testing.T) {
 }
 
 func TestExtractPathsSkipsURLsAndUNCPaths(t *testing.T) {
+	t.Parallel()
 	cwd := "/Users/dev/repos/clowder-ai"
 	if goruntime.GOOS == "windows" {
 		cwd = `C:\Users\dev\repos\clowder-ai`

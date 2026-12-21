@@ -14,6 +14,7 @@ import (
 )
 
 func TestWindowsBrowserInterceptCmdScriptExecutesSafelyWithQuotedOAuthURL(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	shim := filepath.Join(dir, "shim.cmd")
 	if err := os.WriteFile(shim, []byte(windowsBrowserInterceptCmdScript()), 0o700); err != nil {

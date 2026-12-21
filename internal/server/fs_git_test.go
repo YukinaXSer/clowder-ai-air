@@ -46,6 +46,7 @@ func setupTopicServerWithRepo(t *testing.T, repoDir string) (*httptest.Server, s
 }
 
 func TestHTTPTopicFSCreateAndSearch(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	outside := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(root, ".github", "workflows"), 0o755); err != nil {
@@ -152,6 +153,7 @@ func TestHTTPTopicFSCreateAndSearch(t *testing.T) {
 }
 
 func TestHTTPTopicGitStatusAndDiff(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}

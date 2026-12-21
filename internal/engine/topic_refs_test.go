@@ -11,6 +11,7 @@ import (
 )
 
 func TestExtractReferencedTopicIDs(t *testing.T) {
+	t.Parallel()
 	content := strings.Join([]string{
 		"请对比 clowder://topic/6e9fb25a-763a-4927-a095-8da4a7f2d72d 和 [内置长期记忆 MCP](clowder://topic/topic-mem-1).",
 		"忽略当前话题 clowder://topic/self-topic 和重复 clowder://topic/topic-mem-1。",
@@ -28,6 +29,7 @@ func TestExtractReferencedTopicIDs(t *testing.T) {
 }
 
 func TestRunTurnInjectsReferencedTopicContext(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var recorded []runtime.RunRequest
 
@@ -83,6 +85,7 @@ func TestRunTurnInjectsReferencedTopicContext(t *testing.T) {
 }
 
 func TestBuildSteerArgsIncludesReferencedTopics(t *testing.T) {
+	t.Parallel()
 	payload, _, _ := buildSteerArgs("用户", "补充参考 clowder://topic/t-99", nil, ReferencedTopicHint{
 		TopicID:      "t-99",
 		Title:        "历史调研",

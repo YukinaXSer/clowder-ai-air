@@ -15,6 +15,7 @@ import (
 )
 
 func TestAllBuiltinHarnessesRuntimeParity(t *testing.T) {
+	t.Parallel()
 	for _, s := range BuiltinSpecs() {
 		if s.NewRunner == nil {
 			t.Fatal(s.ID)
@@ -173,6 +174,7 @@ func runParityHelper(mode string) {
 	}
 }
 func TestACPParity(t *testing.T) {
+	t.Parallel()
 	bin, _ := os.Executable()
 	for mode, r := range map[string]Runner{"agy": &AntigravityRunner{Binary: bin}, "opencode": &OpenCodeRunner{Binary: bin}, "kimi": &KimiRunner{Binary: bin}, "old": &KimiRunner{Binary: bin}} {
 		t.Run(mode, func(t *testing.T) {
@@ -225,6 +227,7 @@ func TestACPParity(t *testing.T) {
 	}
 }
 func TestACPBlocks(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	var atts []Attachment
 	for i, n := range []int{3 << 20, 3 << 20, 1, 3<<20 + 1} {
@@ -244,6 +247,7 @@ func TestACPBlocks(t *testing.T) {
 }
 
 func TestACPUsageAndExecutorError(t *testing.T) {
+	t.Parallel()
 	var frames []Event
 	h := acpRunHandle{ctx: context.Background(), segmented: true, parser: &acpEventParser{}, emit: func(e Event) { frames = append(frames, e) }}
 	h.parser.appendAssistantText("agent executor error: upstream failed")
@@ -262,6 +266,7 @@ func TestACPUsageAndExecutorError(t *testing.T) {
 }
 
 func TestACPUpdateOnlySegment(t *testing.T) {
+	t.Parallel()
 	var last Event
 	h := acpRunHandle{segmented: true, emit: func(e Event) { last = e }}
 	h.update(Event{Kind: EventUsage, InputTokens: 19926, OutputTokens: 140})
@@ -273,6 +278,7 @@ func TestACPUpdateOnlySegment(t *testing.T) {
 }
 
 func TestACPFinalCancellation(t *testing.T) {
+	t.Parallel()
 	for _, order := range [][]uint64{{1, 2}, {2, 1}} {
 		h := acpRunHandle{ctx: context.Background(), lastPrompt: 2, inFlight: 2, allDone: make(chan struct{})}
 		for _, seq := range order {
@@ -287,6 +293,7 @@ func TestACPFinalCancellation(t *testing.T) {
 }
 
 func TestACPSessionAndSteerBoundaries(t *testing.T) {
+	t.Parallel()
 	bin, _ := os.Executable()
 	for _, mode := range []string{"legacy", "load", "cancel", "opencode"} {
 		t.Run(mode, func(t *testing.T) {

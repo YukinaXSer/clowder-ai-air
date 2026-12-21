@@ -150,6 +150,7 @@ func explainQueryPlan(t *testing.T, s *Store, query string, args ...any) string 
 }
 
 func TestListTopicsAndAttentionTopicsNoNPlusOneAndIndexPlan(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st, err := Open(filepath.Join(t.TempDir(), "scale-200.db"))
 	if err != nil {
@@ -355,6 +356,7 @@ func TestListTopicsAndAttentionTopicsNoNPlusOneAndIndexPlan(t *testing.T) {
 }
 
 func TestListMessagesPageContract(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st, err := Open(filepath.Join(t.TempDir(), "messages-page.db"))
 	if err != nil {
@@ -507,6 +509,7 @@ func TestListMessagesPageContract(t *testing.T) {
 }
 
 func TestLegacyDBWithoutArchivedAtColumnUpgradesCleanly(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "legacy-no-archived-at.db")
 
@@ -730,6 +733,7 @@ func seedScaleFixture(t *testing.T, count int) scaleFixture {
 // return real scale-growing datasets (no empty/constant fixtures), and EXPLAIN the
 // live SQL emitted by production methods to guarantee indexed plans.
 func TestCoreReadPathsScaleInvarianceO1Queries(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	small := seedScaleFixture(t, 20)
 	large := seedScaleFixture(t, 200)

@@ -82,6 +82,7 @@ func uploadMultipartFile(t *testing.T, handler http.Handler, topicID, filename s
 }
 
 func TestAttachmentUploadCommitPreviewSearchAndCleanup(t *testing.T) {
+	t.Parallel()
 	srv, st, eng, mock, dbPath := newAttachmentTestServer(t)
 	h := srv.Handler()
 
@@ -243,6 +244,7 @@ func TestAttachmentUploadCommitPreviewSearchAndCleanup(t *testing.T) {
 }
 
 func TestAttachmentInvalidIDsRejected(t *testing.T) {
+	t.Parallel()
 	srv, st, _, _, _ := newAttachmentTestServer(t)
 	h := srv.Handler()
 	tp, _ := st.CreateTopic(context.Background(), store.Topic{Title: "t"}, nil)
@@ -271,6 +273,7 @@ func TestAttachmentInvalidIDsRejected(t *testing.T) {
 }
 
 func TestSearchTopicFilesFuzzyAndSkipIgnoredDirs(t *testing.T) {
+	t.Parallel()
 	srv, st, _, _, _ := newAttachmentTestServer(t)
 	h := srv.Handler()
 
@@ -310,6 +313,7 @@ func TestSearchTopicFilesFuzzyAndSkipIgnoredDirs(t *testing.T) {
 }
 
 func TestToolImageSnapshotAction(t *testing.T) {
+	t.Parallel()
 	s, st, eng, _, _ := newAttachmentTestServer(t)
 	ctx := context.Background()
 	tp, err := st.CreateTopic(ctx, store.Topic{Title: "snapshot"}, nil)

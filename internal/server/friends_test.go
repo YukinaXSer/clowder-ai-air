@@ -69,6 +69,7 @@ func setupFriendsTestServer(t *testing.T, relayURL, hostName string) (*Server, *
 }
 
 func TestFriendsHTTPFlowTopicRoutingAndOfflineSync(t *testing.T) {
+	t.Parallel()
 	hub := relay.NewHub("", nil, "test-1.0")
 	hubSrv := httptest.NewServer(hub.Handler())
 	defer hubSrv.Close()
@@ -159,6 +160,7 @@ func TestFriendsHTTPFlowTopicRoutingAndOfflineSync(t *testing.T) {
 }
 
 func TestFriendsWorkReplyWakesOriginatingCat(t *testing.T) {
+	t.Parallel()
 	hub := relay.NewHub("", nil, "test-1.0")
 	hubSrv := httptest.NewServer(hub.Handler())
 	defer hubSrv.Close()

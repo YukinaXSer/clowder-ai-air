@@ -130,10 +130,8 @@ function formatDesktopDownloadSection(version, repoUrl) {
     `| **Windows**（推荐） | [Clowder-AI_${tag}_windows_amd64-installer.exe](${base}/Clowder-AI_${tag}_windows_amd64-installer.exe) | 安装器（桌面端 + 内置 CLI） |`,
     `| **Windows 便携版** | [Clowder-AI_${tag}_windows_amd64.zip](${base}/Clowder-AI_${tag}_windows_amd64.zip) | 解压即用，无需管理员权限 |`,
     `| **macOS（Apple Silicon）** | [Clowder-AI_${tag}_darwin_arm64.dmg](${base}/Clowder-AI_${tag}_darwin_arm64.dmg) | M1 / M2 / M3 / M4 芯片 |`,
-    `| **macOS（Intel）** | [Clowder-AI_${tag}_darwin_amd64.dmg](${base}/Clowder-AI_${tag}_darwin_amd64.dmg) | Intel 芯片 |`,
-    `| **Linux（amd64）** | [Clowder-AI_${tag}_linux_amd64.deb](${base}/Clowder-AI_${tag}_linux_amd64.deb) / [.rpm](${base}/Clowder-AI_${tag}_linux_amd64.rpm) / [.tar.gz](${base}/Clowder-AI_${tag}_linux_amd64.tar.gz) | Ubuntu / Debian / Fedora / 通用压缩包 |`,
     "",
-    `> 下方 Assets 中的 \`clowder_${tag}_*\` 为独立命令行二进制，\`checksums.txt\` 与 \`.sha256\` 为应用内自动更新校验使用，普通桌面端用户无需手动下载。`,
+    `> Linux（\`amd64\` / \`arm64\`）及其他命令行用户请下载下方 \`clowder_${tag}_*\` 独立 CLI 二进制（或使用 \`scripts/install.sh\`）；\`checksums.txt\` 与 \`.sha256\` 为应用内自动更新校验使用，普通桌面端用户无需手动下载。`,
   );
   return lines.join("\n");
 }

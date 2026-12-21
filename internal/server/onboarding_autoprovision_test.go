@@ -16,6 +16,7 @@ import (
 )
 
 func TestReadyAdaptersFromHarnesses(t *testing.T) {
+	t.Parallel()
 	detected := []runtime.DetectedHarness{
 		{ID: "codex", Installed: true, AuthStatus: runtime.AuthStateUnknown},
 		{ID: "deepseek", Installed: true, AuthStatus: runtime.AuthStateLoggedOut},

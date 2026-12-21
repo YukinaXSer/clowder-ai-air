@@ -29,6 +29,7 @@ func newTestSecurityServer(t *testing.T) (*Server, *store.Store) {
 }
 
 func TestLoopbackHostAndOriginGuard(t *testing.T) {
+	t.Parallel()
 	srv, st := newTestSecurityServer(t)
 	h := srv.Handler()
 
@@ -103,6 +104,7 @@ func TestLoopbackHostAndOriginGuard(t *testing.T) {
 }
 
 func TestIngressModeCannotEscalateBeyondSourceDefault(t *testing.T) {
+	t.Parallel()
 	srv, _ := newTestSecurityServer(t)
 	h := srv.Handler()
 

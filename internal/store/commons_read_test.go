@@ -11,6 +11,7 @@ import (
 )
 
 func TestCommonsReadOnly_EmptyDoesNotCreateDB(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	dataPath := filepath.Join(dir, "clowder.db")
@@ -35,6 +36,7 @@ func TestCommonsReadOnly_EmptyDoesNotCreateDB(t *testing.T) {
 }
 
 func TestCommonsReadOnly_BrowseSearchSortTruncateAndEdgeCases(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
 	dataPath := filepath.Join(dir, "clowder.db")

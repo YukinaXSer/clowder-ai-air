@@ -9,6 +9,7 @@ import (
 )
 
 func TestParseGrokAuthJSON(t *testing.T) {
+	t.Parallel()
 	nested := []byte(`{
 		"https://auth.x.ai::b1a00492": {
 			"key": "grok-secret-jwt",
@@ -38,6 +39,7 @@ func TestParseGrokAuthJSON(t *testing.T) {
 }
 
 func TestFetchGrokBilling(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/billing" || r.URL.Query().Get("format") != "credits" {
 			t.Errorf("unexpected request: %s", r.URL.String())

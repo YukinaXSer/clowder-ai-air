@@ -13,6 +13,7 @@ import (
 )
 
 func TestExtensionManifestAndStaticView(t *testing.T) {
+	t.Parallel()
 	pdir := filepath.Join(t.TempDir(), "plugins", "qext")
 	if err := os.MkdirAll(filepath.Join(pdir, "dist"), 0o755); err != nil {
 		t.Fatal(err)

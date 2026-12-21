@@ -17,6 +17,7 @@ import (
 )
 
 func TestArtifactsMCP(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	db := filepath.Join(home, "test.db")
 	st, err := store.Open(db)

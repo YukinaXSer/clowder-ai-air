@@ -14,6 +14,7 @@ import (
 )
 
 func TestClipToolEventForStorageBoundsJSONInputAndUTF8Output(t *testing.T) {
+	t.Parallel()
 	// 1. Oversized write_file JSON input stays valid JSON with path preserved and bounded size.
 	bigInputObj := map[string]any{
 		"Path":    "/repo/web/index.html",
@@ -67,6 +68,7 @@ func TestClipToolEventForStorageBoundsJSONInputAndUTF8Output(t *testing.T) {
 }
 
 func TestClipToolProgressTailBoundsLinesAndUTF8Bytes(t *testing.T) {
+	t.Parallel()
 	// 1. Line bound (including trailing newline and CRLF normalization).
 	var sb strings.Builder
 	for i := 1; i <= 60; i++ {
@@ -96,6 +98,7 @@ func TestClipToolProgressTailBoundsLinesAndUTF8Bytes(t *testing.T) {
 }
 
 func TestFormatSilentDuration(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 12, 19, 12, 30, 0, 0, time.UTC)
 	start := now.Add(-10 * time.Minute)
 
@@ -131,6 +134,7 @@ func TestFormatSilentDuration(t *testing.T) {
 }
 
 func TestEngineToolProgressPreviewLastEventAtAndCleanResult(t *testing.T) {
+	t.Parallel()
 	toolRunning := make(chan struct{})
 	releaseProgress := make(chan struct{})
 	progressSeen := make(chan struct{})

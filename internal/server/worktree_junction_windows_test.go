@@ -41,6 +41,7 @@ func makeJunction(t *testing.T, path, target string) {
 }
 
 func TestWorktreeJunctionRemoval(t *testing.T) {
+	t.Parallel()
 	repo, tree, w := junctionFixture(t)
 	shared := t.TempDir()
 	sentinel := filepath.Join(shared, "sentinel")
@@ -79,6 +80,7 @@ func TestWorktreeJunctionRemoval(t *testing.T) {
 	}
 }
 func TestWorktreeJunctionBlocked(t *testing.T) {
+	t.Parallel()
 	_, tree, _ := junctionFixture(t)
 	first := filepath.Join(tree, "bin", "first")
 	makeJunction(t, first, t.TempDir())
@@ -107,6 +109,7 @@ func TestWorktreeJunctionBlocked(t *testing.T) {
 }
 
 func TestWorktreeJunctionTags(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		tag    uint32
 		target string
@@ -139,6 +142,7 @@ func TestWorktreeJunctionTags(t *testing.T) {
 }
 
 func TestWorktreePartialRemoval(t *testing.T) {
+	t.Parallel()
 	repo, tree, w := junctionFixture(t)
 	mustRunGit(t, repo, "worktree", "remove", tree)
 	if err := os.Mkdir(tree, 0700); err != nil {
@@ -158,6 +162,7 @@ func TestWorktreePartialRemoval(t *testing.T) {
 }
 
 func TestWorktreeRemovedAtDeadline(t *testing.T) {
+	t.Parallel()
 	repo, tree, w := junctionFixture(t)
 	mustRunGit(t, repo, "worktree", "remove", tree)
 	var b storage.BranchResult

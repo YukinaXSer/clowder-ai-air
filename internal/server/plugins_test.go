@@ -22,6 +22,7 @@ import (
 )
 
 func TestPluginHTTPEndpointsAndAssetServing(t *testing.T) {
+	t.Parallel()
 	t.Cleanup(func() {
 		runtime.RegisterPluginSpecs(nil)
 		store.RegisterPluginCatCafePresets(nil)
@@ -136,6 +137,7 @@ func TestPluginHTTPEndpointsAndAssetServing(t *testing.T) {
 }
 
 func TestPluginHTTPConcurrentInstallRevision(t *testing.T) {
+	t.Parallel()
 	t.Cleanup(func() {
 		runtime.RegisterPluginSpecs(nil)
 		store.RegisterPluginCatCafePresets(nil)

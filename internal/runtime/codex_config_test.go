@@ -9,6 +9,7 @@ import (
 )
 
 func TestExtractCodexConfigStringRefs(t *testing.T) {
+	t.Parallel()
 	tomlDoc := "\xef\xbb\xbf# top comment\r\n" +
 		"model = \"gpt-5.4\" # inline comment\r\n" +
 		"model_catalog_json = \"magpie-models.json\"\r\n" +
@@ -72,6 +73,7 @@ func TestExtractCodexConfigStringRefs(t *testing.T) {
 }
 
 func TestReadAndForceCodexCredStore(t *testing.T) {
+	t.Parallel()
 	// 1. UTF-8 BOM + CRLF + single-quoted value
 	bomDoc := "\xef\xbb\xbfcli_auth_credentials_store = 'keyring' # keep\r\nmodel = \"gpt-5.4\"\r\n"
 	if got := ReadCodexCredStoreMode(bomDoc); got != "keyring" {
@@ -117,6 +119,7 @@ func TestReadAndForceCodexCredStore(t *testing.T) {
 }
 
 func TestNormalizeCodexRelativePath(t *testing.T) {
+	t.Parallel()
 	valid := map[string]string{
 		"magpie-models.json":          "magpie-models.json",
 		"./magpie-models.json":        "magpie-models.json",
@@ -163,6 +166,7 @@ func TestNormalizeCodexRelativePath(t *testing.T) {
 }
 
 func TestEnrichCodexConfigLoadError(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	cfg := strings.Join([]string{
 		`model = "gpt-5.4"`,

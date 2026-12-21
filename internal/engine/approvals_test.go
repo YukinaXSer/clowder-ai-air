@@ -76,6 +76,7 @@ func approvalPayloadWorkRefs(t *testing.T, a store.Approval) []store.WorkCardRef
 }
 
 func TestDecisionApprovalWorkRefsPinnedOrderAndDedup(t *testing.T) {
+	t.Parallel()
 	eng, st, tp, _ := setupApprovalEngineTest(t)
 	ctx := context.Background()
 
@@ -200,6 +201,7 @@ func TestDecisionApprovalWorkRefsPinnedOrderAndDedup(t *testing.T) {
 }
 
 func TestDecisionApprovalWorkRefsValidationAndForgeryStrip(t *testing.T) {
+	t.Parallel()
 	eng, st, tp, dbPath := setupApprovalEngineTest(t)
 	ctx := context.Background()
 

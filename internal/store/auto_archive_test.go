@@ -7,6 +7,7 @@ import (
 )
 
 func TestTopicAutoArchiveConfig_DefaultsValidationAndPersistence(t *testing.T) {
+	t.Parallel()
 	st, err := Open(filepath.Join(t.TempDir(), "auto-archive.db"))
 	if err != nil {
 		t.Fatal(err)

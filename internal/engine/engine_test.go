@@ -45,6 +45,7 @@ func setupTestEngine(t *testing.T, handler func(ctx context.Context, req runtime
 }
 
 func TestLayer1HandoffAndPingHuman(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var calls []string
 	var engRef *Engine
@@ -149,6 +150,7 @@ func TestLayer1HandoffAndPingHuman(t *testing.T) {
 }
 
 func TestUnreadAndParallelPingPreservation(t *testing.T) {
+	t.Parallel()
 	var engRef *Engine
 	var topicID string
 
@@ -217,6 +219,7 @@ func TestUnreadAndParallelPingPreservation(t *testing.T) {
 }
 
 func TestParallelSimultaneousFinishNeverLeavesWorking(t *testing.T) {
+	t.Parallel()
 	for i := 0; i < 20; i++ {
 		var engRef *Engine
 		var topicID string
@@ -261,6 +264,7 @@ func TestParallelSimultaneousFinishNeverLeavesWorking(t *testing.T) {
 }
 
 func TestLayer1ParallelBarrier(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var order []string
 	var engRef *Engine
@@ -306,6 +310,7 @@ func TestLayer1ParallelBarrier(t *testing.T) {
 }
 
 func TestAutoHandoffNoSixHopLimit(t *testing.T) {
+	t.Parallel()
 	var turns int
 	var mu sync.Mutex
 	var engRef *Engine
@@ -356,6 +361,7 @@ func TestAutoHandoffNoSixHopLimit(t *testing.T) {
 }
 
 func TestLeadAgentContextPromptInjection(t *testing.T) {
+	t.Parallel()
 	agents := []store.Agent{
 		{ID: "claude", Name: "claude", DisplayName: "林深", Adapter: "claude", Model: "claude-opus-4-6", Available: true},
 		{ID: "codex", Name: "codex", DisplayName: "老K", Adapter: "codex", Model: "gpt-5.3-codex", Available: true},
@@ -420,6 +426,7 @@ func setupSteerTestEngine(t *testing.T, steerHandler func(ctx context.Context, r
 }
 
 func TestParallelPeerLiveSteerDMAndHumanMidTurnSteer(t *testing.T) {
+	t.Parallel()
 	claudeReady := make(chan struct{})
 	codexReady := make(chan struct{})
 	var engRef *Engine
@@ -534,6 +541,7 @@ func TestParallelPeerLiveSteerDMAndHumanMidTurnSteer(t *testing.T) {
 }
 
 func TestPeerDMFallbackQueueQuotaAndPrivacy(t *testing.T) {
+	t.Parallel()
 	eng, st := setupSteerTestEngine(t, func(ctx context.Context, req runtime.RunRequest, steerCh <-chan string, emit func(runtime.Event)) {
 		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "ok:" + req.AgentID})
 	})
@@ -607,6 +615,7 @@ func TestPeerDMFallbackQueueQuotaAndPrivacy(t *testing.T) {
 }
 
 func TestMentionRenamedAgentFollowsNewName(t *testing.T) {
+	t.Parallel()
 	agents := []store.Agent{
 		{ID: "claude", Name: "宪宪", DisplayName: "宪宪", Adapter: "claude", Available: true},
 		{ID: "claude2", Name: "Claude", DisplayName: "Claude", Adapter: "claude", Available: true},
@@ -624,6 +633,7 @@ func TestMentionRenamedAgentFollowsNewName(t *testing.T) {
 }
 
 func TestFormatCommonsSchema(t *testing.T) {
+	t.Parallel()
 	if got := formatCommonsSchema(nil, maxCommonsSchemaChars); got != "" {
 		t.Fatalf("expected empty for nil, got %q", got)
 	}
@@ -686,6 +696,7 @@ func TestFormatCommonsSchema(t *testing.T) {
 }
 
 func TestSharedWorkspacePromptAndEnv(t *testing.T) {
+	t.Parallel()
 	self := store.Agent{ID: "solo", Available: true}
 	prompt := BuildSystemPrompt(self, store.Topic{}, []store.Agent{self}, true, nil)
 	wantDB := `"$CLOWDER_BIN" db`
@@ -769,6 +780,7 @@ func TestSharedWorkspacePromptAndEnv(t *testing.T) {
 }
 
 func TestConcurrentCompletionOrderingAndWatermarks(t *testing.T) {
+	t.Parallel()
 	claudeStarted := make(chan struct{})
 	releaseClaude := make(chan struct{})
 	codexDone := make(chan struct{})
@@ -906,6 +918,7 @@ func TestConcurrentCompletionOrderingAndWatermarks(t *testing.T) {
 }
 
 func TestSteerAndHistoryCarryAttachments(t *testing.T) {
+	t.Parallel()
 	st, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
@@ -1000,6 +1013,7 @@ func TestSteerAndHistoryCarryAttachments(t *testing.T) {
 }
 
 func TestSteerDoesNotSkipConcurrentPeerReply(t *testing.T) {
+	t.Parallel()
 	st, err := store.Open(filepath.Join(t.TempDir(), "steer-peer.db"))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
@@ -1130,6 +1144,7 @@ func TestSteerDoesNotSkipConcurrentPeerReply(t *testing.T) {
 }
 
 func TestConcurrentStreamingPresenceHintAndLateDelivery(t *testing.T) {
+	t.Parallel()
 	claudeStarted := make(chan struct{})
 	releaseClaude := make(chan struct{})
 	codexTurn1Done := make(chan struct{})
@@ -1199,6 +1214,7 @@ func TestConcurrentStreamingPresenceHintAndLateDelivery(t *testing.T) {
 }
 
 func TestSessionExpiredRebuildsFullHistoryAndOwnReplies(t *testing.T) {
+	t.Parallel()
 	st, err := store.Open(filepath.Join(t.TempDir(), "session-expired.db"))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
@@ -1299,6 +1315,7 @@ func TestSessionExpiredRebuildsFullHistoryAndOwnReplies(t *testing.T) {
 }
 
 func TestAsyncResumeErrorFallbackRetriesWithFullHistory(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	claudeCalls := 0
 	var retryPrompt string
@@ -1357,6 +1374,7 @@ func TestAsyncResumeErrorFallbackRetriesWithFullHistory(t *testing.T) {
 }
 
 func TestTurnPromptRuneBudgetAndExplicitTruncationNotice(t *testing.T) {
+	t.Parallel()
 	self := store.Agent{ID: "codex", DisplayName: "Codex"}
 	agentNames := map[string]string{"claude": "Claude", "codex": "Codex"}
 	longCN := func(ch string, n int) string { return strings.Repeat(ch, n) }
@@ -1399,6 +1417,7 @@ func TestTurnPromptRuneBudgetAndExplicitTruncationNotice(t *testing.T) {
 }
 
 func TestTurnPromptHistoryFormatting(t *testing.T) {
+	t.Parallel()
 	self := store.Agent{ID: "antigravity", DisplayName: "斑斑"}
 	agentNames := map[string]string{"antigravity": "斑斑", "codex": "砚砚", "claude": "宪宪"}
 	base := time.Date(2026, 12, 15, 11, 20, 0, 0, time.Local)
@@ -1466,6 +1485,7 @@ func TestTurnPromptHistoryFormatting(t *testing.T) {
 }
 
 func TestEnginePreservesInterleavedThinkingAndToolTrace(t *testing.T) {
+	t.Parallel()
 	exitTwo := 2
 	eng, st := setupTestEngine(t, func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
 		emit(runtime.Event{Kind: runtime.EventThinkingDelta, Text: "第一段"})
@@ -1525,6 +1545,7 @@ func TestEnginePreservesInterleavedThinkingAndToolTrace(t *testing.T) {
 }
 
 func TestRoutingIgnoresMixedCaseURLMentions(t *testing.T) {
+	t.Parallel()
 	agents := []store.Agent{
 		{ID: "claude", Name: "Claude", Adapter: "mock", Available: true},
 		{ID: "codex", Name: "Codex", Adapter: "mock", Available: true},
@@ -1536,6 +1557,7 @@ func TestRoutingIgnoresMixedCaseURLMentions(t *testing.T) {
 }
 
 func TestFallbackRoutingLeadFirstAndSingleTarget(t *testing.T) {
+	t.Parallel()
 	agents := []store.Agent{
 		{ID: "claude", Name: "Claude", DisplayName: "Claude", Adapter: "mock", Available: true},
 		{ID: "codex", Name: "Codex", DisplayName: "Codex", Adapter: "mock", Available: true},
@@ -1625,6 +1647,7 @@ func TestFallbackRoutingLeadFirstAndSingleTarget(t *testing.T) {
 }
 
 func TestPostUserMessageFallbackAfterMultiMention(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var calls []string
 	eng, st := setupTestEngine(t, func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
@@ -1711,6 +1734,7 @@ func TestPostUserMessageFallbackAfterMultiMention(t *testing.T) {
 }
 
 func TestSanitizeTopicTitle(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		in   string
 		want string
@@ -1731,6 +1755,7 @@ func TestSanitizeTopicTitle(t *testing.T) {
 }
 
 func TestAutoTopicTitleLifecycleAndManualLock(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var prompts []string
 	turn := 0
@@ -1870,6 +1895,7 @@ func TestAutoTopicTitleLifecycleAndManualLock(t *testing.T) {
 }
 
 func TestHumanMidTurnSteerSealsSegmentAndContinuesAfterInterjection(t *testing.T) {
+	t.Parallel()
 	firstTextEmitted := make(chan struct{})
 	dmSent := make(chan struct{})
 	var engRef *Engine
@@ -1982,6 +2008,7 @@ func TestHumanMidTurnSteerSealsSegmentAndContinuesAfterInterjection(t *testing.T
 }
 
 func TestConcurrentPublicInterjectionSplitsRunningAgentInPlace(t *testing.T) {
+	t.Parallel()
 	claudeSeg1Ready := make(chan struct{})
 	releaseClaudeSeg2 := make(chan struct{})
 	var mu sync.Mutex
@@ -2100,6 +2127,7 @@ func TestConcurrentPublicInterjectionSplitsRunningAgentInPlace(t *testing.T) {
 }
 
 func TestConcurrentPublicInterjectionPreservesCompletedPreOutput(t *testing.T) {
+	t.Parallel()
 	claudePreDone := make(chan struct{})
 	releaseClaudeExit := make(chan struct{})
 
@@ -2184,6 +2212,7 @@ func waitForAgentSSE(t *testing.T, evCh <-chan SSEEvent, wantType, wantAgentID s
 }
 
 func TestClowderActionTextBlocksArePlainProse(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var calls []string
 
@@ -2222,6 +2251,7 @@ func TestClowderActionTextBlocksArePlainProse(t *testing.T) {
 }
 
 func TestQueueHandoffMidTurnAndLoop(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var calls []string
 	var engRef *Engine
@@ -2309,6 +2339,7 @@ func TestQueueHandoffMidTurnAndLoop(t *testing.T) {
 }
 
 func TestSteerPreservesSealedSegmentHandoffOnEmptyTail(t *testing.T) {
+	t.Parallel()
 	claudePreDone := make(chan struct{})
 	releaseClaudeExit := make(chan struct{})
 	var mu sync.Mutex
@@ -2364,9 +2395,11 @@ func TestSteerPreservesSealedSegmentHandoffOnEmptyTail(t *testing.T) {
 }
 
 func TestAntigravityQueuesUserAndDMWithoutPrematureSeen(t *testing.T) {
+	t.Parallel()
 	testAntigravityBusyDM(t, "1.4.0")
 }
 func TestAntigravitySteersBusyDM(t *testing.T) {
+	t.Parallel()
 	testAntigravityBusyDM(t, "1.6.1")
 }
 func testAntigravityBusyDM(t *testing.T, version string) {
@@ -2557,6 +2590,7 @@ done
 }
 
 func TestConcurrentStreamingAgentsDoNotFragmentEachOther(t *testing.T) {
+	t.Parallel()
 	// Synchronize strictly between two simultaneously streaming agents so their
 	// deltas interleave back-and-forth (A1 -> B1 -> A2 -> B2 -> B completes -> A finishes)
 	// and verify neither agent's message splits into fragmented segments.
@@ -2640,6 +2674,7 @@ func TestConcurrentStreamingAgentsDoNotFragmentEachOther(t *testing.T) {
 }
 
 func TestTopicAgentEffortOverrideAndCodexStickyReset(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st, err := store.Open(filepath.Join(t.TempDir(), "effort-engine.db"))
 	if err != nil {
@@ -2754,6 +2789,7 @@ func TestTopicAgentEffortOverrideAndCodexStickyReset(t *testing.T) {
 }
 
 func TestHumanInterjectionInterruptsDuringStartupAndPreservesEndless(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	st, err := store.Open(filepath.Join(dir, "startup-interrupt.db"))
 	if err != nil {
@@ -2864,6 +2900,7 @@ func TestHumanInterjectionInterruptsDuringStartupAndPreservesEndless(t *testing.
 }
 
 func TestFastNoticeOncePerSession(t *testing.T) {
+	t.Parallel()
 	observed := "priority"
 	eng, st := setupTestEngine(t, func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
 		if req.CodexServiceTier != "priority" {

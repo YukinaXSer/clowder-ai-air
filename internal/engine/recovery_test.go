@@ -16,6 +16,7 @@ import (
 )
 
 func TestClassifyRuntimeError(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name           string
 		err            error
@@ -216,6 +217,7 @@ func TestClassifyRuntimeError(t *testing.T) {
 }
 
 func TestTransientErrorBeforeOutputAutoRetries(t *testing.T) {
+	t.Parallel()
 	var calls atomic.Int32
 	var seenPrompts []string
 	var mu sync.Mutex
@@ -281,6 +283,7 @@ func TestTransientErrorBeforeOutputAutoRetries(t *testing.T) {
 }
 
 func TestPiStreamInterruptedAfterToolsResumesSession(t *testing.T) {
+	t.Parallel()
 	var calls atomic.Int32
 	resumed := make(chan runtime.RunRequest, 2)
 	eng, st := setupTestEngine(t, func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
@@ -322,6 +325,7 @@ func TestPiStreamInterruptedAfterToolsResumesSession(t *testing.T) {
 }
 
 func TestTransientErrorMidTurnContinuesOnSameSessionAndAccumulatesUsage(t *testing.T) {
+	t.Parallel()
 	var calls atomic.Int32
 	var mu sync.Mutex
 	var secondReq runtime.RunRequest
@@ -396,6 +400,7 @@ func TestTransientErrorMidTurnContinuesOnSameSessionAndAccumulatesUsage(t *testi
 }
 
 func TestTransientErrorMidTurnWithoutSessionIDDoesNotDuplicate(t *testing.T) {
+	t.Parallel()
 	var calls atomic.Int32
 	eng, st := setupTestEngine(t, func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
 		calls.Add(1)
@@ -421,6 +426,7 @@ func TestTransientErrorMidTurnWithoutSessionIDDoesNotDuplicate(t *testing.T) {
 }
 
 func TestTransientErrorBoundedExhaustionSurfacesErrorAndPreservesSession(t *testing.T) {
+	t.Parallel()
 	var calls atomic.Int32
 	eng, st := setupTestEngine(t, func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
 		n := calls.Add(1)
@@ -465,6 +471,7 @@ func TestTransientErrorBoundedExhaustionSurfacesErrorAndPreservesSession(t *test
 }
 
 func TestFatalErrorDoesNotRetry(t *testing.T) {
+	t.Parallel()
 	var calls atomic.Int32
 	eng, st := setupTestEngine(t, func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
 		calls.Add(1)
@@ -489,6 +496,7 @@ func TestFatalErrorDoesNotRetry(t *testing.T) {
 }
 
 func TestAgyConversationIDNotFoundRebuildsFullHistory(t *testing.T) {
+	t.Parallel()
 	var calls atomic.Int32
 	var mu sync.Mutex
 	var rebuiltPrompt string
@@ -536,6 +544,7 @@ func TestAgyConversationIDNotFoundRebuildsFullHistory(t *testing.T) {
 }
 
 func TestCancelDuringTransientBackoffStopsImmediately(t *testing.T) {
+	t.Parallel()
 	var calls atomic.Int32
 	enteredBackoff := make(chan struct{})
 
@@ -575,6 +584,7 @@ func TestCancelDuringTransientBackoffStopsImmediately(t *testing.T) {
 }
 
 func TestSyncRunErrTransientRetriesOnce(t *testing.T) {
+	t.Parallel()
 	st, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
@@ -617,6 +627,7 @@ func TestSyncRunErrTransientRetriesOnce(t *testing.T) {
 }
 
 func TestAuthErrorPublishesEventAndRetryAgent(t *testing.T) {
+	t.Parallel()
 	st, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
@@ -689,6 +700,7 @@ func TestAuthErrorPublishesEventAndRetryAgent(t *testing.T) {
 }
 
 func TestEmptyReplyAfterThinkingAndToolsAutoContinues(t *testing.T) {
+	t.Parallel()
 	var calls atomic.Int32
 	var mu sync.Mutex
 	var secondReq runtime.RunRequest
@@ -757,6 +769,7 @@ func TestEmptyReplyAfterThinkingAndToolsAutoContinues(t *testing.T) {
 }
 
 func TestEmptyReplyExhaustedSurfacesErrorAndPreservesSession(t *testing.T) {
+	t.Parallel()
 	var calls atomic.Int32
 	eng, st := setupTestEngine(t, func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
 		n := calls.Add(1)
@@ -800,6 +813,7 @@ func TestEmptyReplyExhaustedSurfacesErrorAndPreservesSession(t *testing.T) {
 }
 
 func TestEmptyReplyWithExplicitSideEffectDoesNotRetry(t *testing.T) {
+	t.Parallel()
 	var calls atomic.Int32
 	var engRef *Engine
 	var topicID string
@@ -838,6 +852,7 @@ func TestEmptyReplyWithExplicitSideEffectDoesNotRetry(t *testing.T) {
 }
 
 func TestEmptyReplyStatelessWhitespaceRetriesFresh(t *testing.T) {
+	t.Parallel()
 	var calls atomic.Int32
 	var mu sync.Mutex
 	var prompts []string
@@ -880,6 +895,7 @@ func TestEmptyReplyStatelessWhitespaceRetriesFresh(t *testing.T) {
 }
 
 func TestClassifyRuntimeErrorSilentStopKinds(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name      string
 		errText   string

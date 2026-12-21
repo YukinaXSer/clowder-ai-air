@@ -13,6 +13,7 @@ import (
 )
 
 func TestACPAbnormalStopReasons(t *testing.T) {
+	t.Parallel()
 	if got := acpAbnormalStopError(""); got != nil {
 		t.Fatalf("empty stopReason should be nil, got %v", got)
 	}
@@ -96,6 +97,7 @@ done
 }
 
 func TestCodexTurnCompletedAbnormalStatusEmitsError(t *testing.T) {
+	t.Parallel()
 	for _, status := range []string{"interrupted", "incomplete"} {
 		p := &codexAppServerParser{}
 		var gotErr string
@@ -114,6 +116,7 @@ func TestCodexTurnCompletedAbnormalStatusEmitsError(t *testing.T) {
 }
 
 func TestPiLengthTruncationPreservesTextAndEmitsError(t *testing.T) {
+	t.Parallel()
 	p := &piEventParser{}
 	var gotText strings.Builder
 	var gotErr string
@@ -135,6 +138,7 @@ func TestPiLengthTruncationPreservesTextAndEmitsError(t *testing.T) {
 }
 
 func TestClaudePrematureExitWithoutResultEmitsError(t *testing.T) {
+	t.Parallel()
 	if goruntime.GOOS == "windows" {
 		t.Skip("POSIX shell mock script")
 	}

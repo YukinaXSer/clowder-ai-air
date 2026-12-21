@@ -30,6 +30,7 @@ func (d *discardWriteCloser) Close() error {
 }
 
 func TestJSONRPCConnStartCallConcurrentCloseNoRace(t *testing.T) {
+	t.Parallel()
 	for i := 0; i < 64; i++ {
 		c := &jsonrpcConn{
 			stdin:   &discardWriteCloser{},
@@ -67,6 +68,7 @@ func TestJSONRPCConnStartCallConcurrentCloseNoRace(t *testing.T) {
 }
 
 func TestPiRunHandleRequestConcurrentCloseNoRace(t *testing.T) {
+	t.Parallel()
 	for i := 0; i < 64; i++ {
 		h := &piRunHandle{
 			stdin:   &discardWriteCloser{},

@@ -199,6 +199,7 @@ func TestHTTPFSWatchRealtimeSSEAndCleanup(t *testing.T) {
 }
 
 func TestFSWatcherMultiClientRefcountAndRecovery(t *testing.T) {
+	t.Parallel()
 	evCh := make(chan engine.SSEEvent, 16)
 	fw := newFSWatcherWithIntervals(func(topicID string, ev engine.SSEEvent) {
 		evCh <- ev

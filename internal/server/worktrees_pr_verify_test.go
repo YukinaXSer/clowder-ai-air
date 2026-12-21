@@ -15,6 +15,7 @@ import (
 )
 
 func TestWorktreePRProofAndRemoval(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	repo := t.TempDir()
 	mustRunGit(t, repo, "init", "-b", "main")
@@ -78,6 +79,7 @@ func TestWorktreePRProofAndRemoval(t *testing.T) {
 }
 
 func TestWorktreeVerifyRemoteForbidden(t *testing.T) {
+	t.Parallel()
 	r := httptest.NewRequest(http.MethodPost, "/api/v1/topics/t/worktrees/verify", nil)
 	w := httptest.NewRecorder()
 	new(Server).handleVerifyWorktrees(w, r)
@@ -87,6 +89,7 @@ func TestWorktreeVerifyRemoteForbidden(t *testing.T) {
 }
 
 func TestWorktreeBranchMovedOrDetached(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	repo := t.TempDir()
 	mustRunGit(t, repo, "init", "-b", "main")
@@ -116,6 +119,7 @@ func TestWorktreeBranchMovedOrDetached(t *testing.T) {
 }
 
 func TestWorktreeMixedRemovalRechecksActivity(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	repo := t.TempDir()
 	mustRunGit(t, repo, "init", "-b", "main")

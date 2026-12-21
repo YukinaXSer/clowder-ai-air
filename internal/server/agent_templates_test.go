@@ -18,6 +18,7 @@ import (
 )
 
 func TestAgentTemplatesRuneLimitsAndToneMatrix(t *testing.T) {
+	t.Parallel()
 	styles := []store.UIStyle{store.UIStyleMinimal, store.UIStyleCatCafe}
 	locales := []i18n.Locale{i18n.LocaleZhCN, i18n.LocaleEn}
 	wantRoles := []string{"general", "pm", "se", "ux", "rd"}
@@ -85,6 +86,7 @@ func TestAgentTemplatesRuneLimitsAndToneMatrix(t *testing.T) {
 }
 
 func TestGetAgentTemplatesAPIAndADR019ProfileBoundary(t *testing.T) {
+	t.Parallel()
 	st, err := store.Open(filepath.Join(t.TempDir(), "templates.db"))
 	if err != nil {
 		t.Fatal(err)

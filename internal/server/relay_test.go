@@ -15,6 +15,7 @@ import (
 )
 
 func TestServerRelayAPIAndPairingLifecycle(t *testing.T) {
+	t.Parallel()
 	officialHub := relay.NewHub("", nil, "official-1.0")
 	officialSrv := httptest.NewServer(officialHub.Handler())
 	defer officialSrv.Close()
@@ -142,6 +143,7 @@ func TestServerRelayAPIAndPairingLifecycle(t *testing.T) {
 }
 
 func TestListMessagesCompactAndPagination(t *testing.T) {
+	t.Parallel()
 	srv, st := newTestSecurityServer(t)
 	h := srv.Handler()
 	ctx := t.Context()

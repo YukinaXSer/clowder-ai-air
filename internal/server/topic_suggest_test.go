@@ -18,6 +18,7 @@ import (
 )
 
 func TestTopicGroupSuggestions(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		n      int
 		grain  string
@@ -41,6 +42,7 @@ func TestTopicGroupSuggestions(t *testing.T) {
 	}
 }
 func TestTopicGroupSuggestReadOnly(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
@@ -150,6 +152,7 @@ func TestTopicGroupSuggestReadOnly(t *testing.T) {
 }
 
 func TestTopicGroupExistingAndEmpty(t *testing.T) {
+	t.Parallel()
 	names := []string{"A", "B", "C", "D", "E", "F"}
 	var items []groupCandidate
 	var assignments []store.Assignment
@@ -182,6 +185,7 @@ func TestTopicGroupExistingAndEmpty(t *testing.T) {
 }
 
 func TestSuggestBatches(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st, err := store.Open(filepath.Join(t.TempDir(), "groups.db"))
 	if err != nil {
