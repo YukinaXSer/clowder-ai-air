@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -467,7 +469,9 @@ func pluginToCLIUpdateSpec(p plugins.ActiveCLIPlugin) cliupdate.Spec {
 		cu := m.CLIUpdate
 		sp.InstallHint = cu.InstallHint
 		sp.InstallURL = pluginFirstNonEmpty(cu.InstallURL, m.Homepage)
+		sp.InstallURLLabel = cu.InstallURLLabel
 		sp.InstallNote = cu.InstallNote
+		sp.NativeSource = cu.NativeSource
 		if cu.InstallScript != nil && (strings.TrimSpace(cu.InstallScript.Unix) != "" || strings.TrimSpace(cu.InstallScript.Windows) != "") {
 			sp.InstallScript = &cliupdate.InstallScript{
 				Unix:          cu.InstallScript.Unix,
@@ -505,5 +509,101 @@ func pluginToCLIUpdateSpec(p plugins.ActiveCLIPlugin) cliupdate.Spec {
 			}
 		}
 	}
+	if m.Hook.SupportsAction("check_latest") {
+		plugin := p
+		sp.LatestFunc = func(ctx context.Context, _ *http.Client) (string, error) {
+			cfgDir := ""
+			if plugin.ResolveConfigDir != nil {
+				cfgDir = plugin.ResolveConfigDir()
+			}
+			binPath := ""
+			if plugin.ResolveBinary != nil {
+				binPath, _ = plugin.ResolveBinary()
+			}
+			raw, err := plugin.InvokeHook(ctx, plugins.HookRequest{
+				Action:    "check_latest",
+				BinPath:   binPath,
+				ConfigDir: cfgDir,
+			})
+			if err != nil {
+				return "", err
+			}
+			var doc struct {
+				Version string `json:"version"`
+			}
+			if err := json.Unmarshal(raw, &doc); err != nil {
+				return "", err
+			}
+			v := cliupdate.ParseVersion(" " + doc.Version)
+			if v == "" {
+				return "", fmt.Errorf("plugin %s check_latest returned empty version", plugin.ID)
+			}
+			return v, nil
+		}
+	}
+	if m.Hook.SupportsAction("install_cli") {
+		plugin := p
+		sp.NativeInstall = func(ctx context.Context, _ *http.Client, report func(step string, pct int)) error {
+			cfgDir := ""
+			if plugin.ResolveConfigDir != nil {
+				cfgDir = plugin.ResolveConfigDir()
+			}
+			if report != nil {
+				report("准备安装…", 5)
+			}
+			_, err := plugin.InvokeLongHook(ctx, 10*time.Minute, plugins.HookRequest{
+				Action:    "install_cli",
+				ConfigDir: cfgDir,
+			}, makePluginHookProgressReporter(report))
+			return err
+		}
+	}
+	if m.Hook.SupportsAction("update_cli") {
+		plugin := p
+		sp.SelfUpgradeFn = func(ctx context.Context, bin, realSlash string, _ *http.Client, report func(step string, pct int)) error {
+			cfgDir := ""
+			if plugin.ResolveConfigDir != nil {
+				cfgDir = plugin.ResolveConfigDir()
+			}
+			if report != nil {
+				report("准备升级…", 5)
+			}
+			_, err := plugin.InvokeLongHook(ctx, 10*time.Minute, plugins.HookRequest{
+				Action:    "update_cli",
+				BinPath:   bin,
+				ConfigDir: cfgDir,
+				Payload:   map[string]any{"realPath": realSlash},
+			}, makePluginHookProgressReporter(report))
+			return err
+		}
+	}
 	return sp
+}
+
+func makePluginHookProgressReporter(report func(step string, pct int)) func(string) {
+	if report == nil {
+		return nil
+	}
+	return func(line string) {
+		rest, ok := strings.CutPrefix(strings.TrimSpace(line), "PROGRESS:")
+		if !ok {
+			return
+		}
+		pctStr, step, hasStep := strings.Cut(rest, ":")
+		if !hasStep {
+			return
+		}
+		pct, err := strconv.Atoi(strings.TrimSpace(pctStr))
+		if err != nil {
+			pct = 0
+		}
+		if pct < 0 {
+			pct = 0
+		} else if pct > 100 {
+			pct = 100
+		}
+		if s := strings.TrimSpace(step); s != "" {
+			report(s, pct)
+		}
+	}
 }

@@ -1,6 +1,7 @@
 package plugins
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	goruntime "runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
@@ -25,6 +27,7 @@ type HookRequest struct {
 	PluginID  string `json:"pluginId"`
 	PluginDir string `json:"pluginDir"`
 	OS        string `json:"os"`
+	Arch      string `json:"arch,omitempty"`
 	BinPath   string `json:"binPath,omitempty"`
 	ConfigDir string `json:"configDir,omitempty"`
 	Payload   any    `json:"payload,omitempty"`
@@ -75,6 +78,17 @@ func (h *HookSpec) resolveCommand(pluginDir string) []string {
 
 // invokeHook executes a language-agnostic plugin hook via stdin/stdout JSON.
 func invokeHook(ctx context.Context, pluginDir, pluginID string, spec *HookSpec, req HookRequest) (json.RawMessage, error) {
+	return invokeStreamingHook(ctx, 0, pluginDir, pluginID, spec, req, nil)
+}
+
+func invokeStreamingHook(
+	ctx context.Context,
+	timeout time.Duration,
+	pluginDir, pluginID string,
+	spec *HookSpec,
+	req HookRequest,
+	onStderrLine func(string),
+) (json.RawMessage, error) {
 	if spec == nil {
 		return nil, errors.New("hook not configured")
 	}
@@ -82,9 +96,11 @@ func invokeHook(ctx context.Context, pluginDir, pluginID string, spec *HookSpec,
 	if len(cmdArgs) == 0 {
 		return nil, errors.New("hook command is empty")
 	}
-	timeout := defaultHookTimeout
-	if spec.TimeoutSeconds > 0 {
-		timeout = time.Duration(spec.TimeoutSeconds) * time.Second
+	if timeout <= 0 {
+		timeout = defaultHookTimeout
+		if spec.TimeoutSeconds > 0 {
+			timeout = time.Duration(spec.TimeoutSeconds) * time.Second
+		}
 	}
 	tctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -92,20 +108,51 @@ func invokeHook(ctx context.Context, pluginDir, pluginID string, spec *HookSpec,
 	req.PluginID = pluginID
 	req.PluginDir = pluginDir
 	req.OS = goruntime.GOOS
+	req.Arch = goruntime.GOARCH
 	inputBytes, err := json.Marshal(req)
 	if err != nil {
 		return nil, err
 	}
 	inputBytes = append(inputBytes, '\n')
 
-	cmd := procutil.CommandContext(tctx, cmdArgs[0], cmdArgs[1:]...)
+	cmd := procutil.CommandContextTree(tctx, cmdArgs[0], cmdArgs[1:]...)
 	cmd.Dir = pluginDir
 	cmd.Stdin = bytes.NewReader(inputBytes)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
 
-	if err := cmd.Run(); err != nil {
+	var runErr error
+	if onStderrLine != nil {
+		stderrPipe, pipeErr := cmd.StderrPipe()
+		if pipeErr != nil {
+			return nil, fmt.Errorf("plugin hook %s(%s) stderr pipe: %w", pluginID, req.Action, pipeErr)
+		}
+		if startErr := cmd.Start(); startErr != nil {
+			return nil, fmt.Errorf("plugin hook %s(%s) start failed: %w", pluginID, req.Action, startErr)
+		}
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			sc := bufio.NewScanner(stderrPipe)
+			sc.Buffer(make([]byte, 4096), 256*1024)
+			for sc.Scan() {
+				line := sc.Text()
+				onStderrLine(line)
+				if stderr.Len() < 8192 {
+					stderr.WriteString(line)
+					stderr.WriteByte('\n')
+				}
+			}
+		}()
+		wg.Wait()
+		runErr = cmd.Wait()
+	} else {
+		cmd.Stderr = &stderr
+		runErr = cmd.Run()
+	}
+
+	if runErr != nil {
 		errMsg := strings.TrimSpace(stderr.String())
 		if errMsg == "" {
 			errMsg = strings.TrimSpace(stdout.String())
@@ -114,9 +161,9 @@ func invokeHook(ctx context.Context, pluginDir, pluginID string, spec *HookSpec,
 			if len(errMsg) > 400 {
 				errMsg = errMsg[:400]
 			}
-			return nil, fmt.Errorf("plugin hook %s(%s) failed: %v: %s", pluginID, req.Action, err, errMsg)
+			return nil, fmt.Errorf("plugin hook %s(%s) failed: %v: %s", pluginID, req.Action, runErr, errMsg)
 		}
-		return nil, fmt.Errorf("plugin hook %s(%s) failed: %w", pluginID, req.Action, err)
+		return nil, fmt.Errorf("plugin hook %s(%s) failed: %w", pluginID, req.Action, runErr)
 	}
 
 	rawOut := bytes.TrimSpace(stdout.Bytes())

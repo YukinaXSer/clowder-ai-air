@@ -103,7 +103,7 @@ func dispatchHostCommand(sub string, args []string, defaultDB string) (error, bo
 	case "accounts", "account":
 		return runAccountsCLI(args, defaultDB, os.Stdout), true
 	case "cli":
-		return runCLIToolsCommand(args, os.Stdout), true
+		return runCLIToolsCommandWithDB(args, defaultDB, os.Stdout), true
 	case "plugin", "plugins":
 		return runPluginCLI(args, defaultDB, os.Stdout), true
 	case "mcp":

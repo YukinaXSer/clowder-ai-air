@@ -257,6 +257,100 @@ if (req.action === "check_auth") {
 	}
 }
 
+func TestResolveLaunchHookAndStreamingStderr(t *testing.T) {
+	if os.Getenv("CLOWDER_TEST_RESOLVE_LAUNCH_HOOK") == "1" {
+		var req HookRequest
+		if err := json.NewDecoder(os.Stdin).Decode(&req); err != nil {
+			os.Exit(2)
+		}
+		switch req.Action {
+		case "resolve_launch":
+			_ = json.NewEncoder(os.Stdout).Encode(map[string]any{
+				"ok": true,
+				"result": map[string]any{
+					"binary":   "/opt/custom/relay",
+					"args":     []string{"-m", "relay_cli.acp_backend"},
+					"extraEnv": map[string]string{"RELAY_ACP_MODE": "1"},
+				},
+			})
+		case "install_cli":
+			fmt.Fprintln(os.Stderr, "PROGRESS:40:下载安装包")
+			fmt.Fprintln(os.Stderr, "PROGRESS:90:正在安装")
+			_ = json.NewEncoder(os.Stdout).Encode(map[string]any{
+				"ok":     true,
+				"result": map[string]any{"arch": req.Arch, "installed": true},
+			})
+		default:
+			_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"ok": false, "error": "unsupported " + req.Action})
+		}
+		os.Exit(0)
+	}
+
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CLOWDER_TEST_RESOLVE_LAUNCH_HOOK", "1")
+
+	pluginsDir := t.TempDir()
+	runners := runtime.NewDefaultRegistry()
+	resetPluginRegistries(t, runners)
+
+	pdir := filepath.Join(pluginsDir, "launchhook")
+	if err := os.MkdirAll(pdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mf := Manifest{
+		SchemaVersion: 1,
+		ID:            "launchhook",
+		Version:       "1.0.0",
+		Name:          "Launch Hook",
+		Binary:        BinarySpec{Name: "launchhook"},
+		Runtime:       RuntimeSpec{Protocol: "acp"},
+		Hook: &HookSpec{
+			Command: []string{exe, "-test.run=^TestResolveLaunchHookAndStreamingStderr$"},
+			Actions: []string{"resolve_launch", "install_cli"},
+		},
+	}
+	raw, _ := json.MarshalIndent(mf, "", "  ")
+	if err := os.WriteFile(filepath.Join(pdir, ManifestFileName), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := NewManager(pluginsDir, runners)
+	mgr.Reload()
+
+	p := mgr.loaded["launchhook"]
+	if p == nil {
+		t.Fatal("launchhook plugin not loaded")
+	}
+	bin, args, extraEnv, err := p.resolveACPLaunch(context.Background())
+	if err != nil {
+		t.Fatalf("resolveACPLaunch failed: %v", err)
+	}
+	if bin != "/opt/custom/relay" || len(args) != 2 || args[0] != "-m" || args[1] != "relay_cli.acp_backend" || extraEnv["RELAY_ACP_MODE"] != "1" {
+		t.Fatalf("unexpected resolveACPLaunch result: bin=%q args=%v env=%v", bin, args, extraEnv)
+	}
+
+	var stderrLines []string
+	res, err := p.toActiveCLIPlugin().InvokeLongHook(context.Background(), 30*time.Second, HookRequest{Action: "install_cli"}, func(line string) {
+		stderrLines = append(stderrLines, line)
+	})
+	if err != nil {
+		t.Fatalf("InvokeLongHook failed: %v", err)
+	}
+	if len(stderrLines) != 2 || stderrLines[0] != "PROGRESS:40:下载安装包" || stderrLines[1] != "PROGRESS:90:正在安装" {
+		t.Fatalf("unexpected stderr lines: %v", stderrLines)
+	}
+	var doc struct {
+		Arch      string `json:"arch"`
+		Installed bool   `json:"installed"`
+	}
+	if err := json.Unmarshal(res, &doc); err != nil || !doc.Installed || doc.Arch == "" {
+		t.Fatalf("unexpected install_cli result: %s err=%v", string(res), err)
+	}
+}
+
 func TestGitCollectionInstallCheckAndUpdate(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")

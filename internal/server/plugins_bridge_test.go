@@ -312,3 +312,116 @@ func TestPluginQuotaHookCapabilities(t *testing.T) {
 		}
 	}
 }
+
+func TestPluginCLIUpdateHooksBridge(t *testing.T) {
+	if os.Getenv("CLOWDER_TEST_CLI_HOOK") == "1" {
+		var req plugins.HookRequest
+		if err := json.NewDecoder(os.Stdin).Decode(&req); err != nil {
+			os.Exit(2)
+		}
+		switch req.Action {
+		case "check_latest":
+			_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"ok": true, "result": map[string]any{"version": "1.9.2"}})
+		case "install_cli":
+			fmt.Fprintln(os.Stderr, "PROGRESS:30:下载安装包")
+			fmt.Fprintln(os.Stderr, "PROGRESS:85:静默安装")
+			_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"ok": true, "result": map[string]any{"installed": true}})
+		case "update_cli":
+			fmt.Fprintln(os.Stderr, "PROGRESS:50:升级中")
+			_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"ok": true, "result": map[string]any{"updated": true}})
+		default:
+			_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"ok": false, "error": "unexpected action " + req.Action})
+		}
+		os.Exit(0)
+	}
+
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CLOWDER_TEST_CLI_HOOK", "1")
+
+	pluginsDir := t.TempDir()
+	runners := runtime.NewDefaultRegistry()
+	resetAllPluginRegistries(t, runners)
+
+	pdir := filepath.Join(pluginsDir, "intranetcli")
+	if err := os.MkdirAll(pdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mf := plugins.Manifest{
+		SchemaVersion: 1,
+		ID:            "intranetcli",
+		Version:       "1.0.0",
+		Name:          "Intranet CLI",
+		Binary:        plugins.BinarySpec{Name: "intranetcli"},
+		Runtime:       plugins.RuntimeSpec{Protocol: "acp"},
+		CLIUpdate: &plugins.CLIUpdateSpec{
+			InstallURL:   "https://example.invalid/download",
+			NativeSource: "releases.example.invalid",
+			SelfUpdate: &plugins.SelfUpdateMatchSpec{
+				PathContains: []string{"/intranet-cli/"},
+				Args:         []string{"update", "--yes"},
+			},
+		},
+		Hook: &plugins.HookSpec{
+			Command: []string{exe, "-test.run=^TestPluginCLIUpdateHooksBridge$"},
+			Actions: []string{"check_latest", "install_cli", "update_cli"},
+		},
+	}
+	raw, _ := json.MarshalIndent(mf, "", "  ")
+	if err := os.WriteFile(filepath.Join(pdir, plugins.ManifestFileName), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := plugins.NewManager(pluginsDir, runners)
+	AttachPluginRegistries(mgr)
+	mgr.Reload()
+
+	var sp *cliupdate.Spec
+	for _, s := range cliupdate.AllSpecs() {
+		if s.ID == "intranetcli" {
+			cp := s
+			sp = &cp
+			break
+		}
+	}
+	if sp == nil {
+		t.Fatal("intranetcli not registered in cliupdate.AllSpecs")
+	}
+	cap := cliupdate.ResolveInstallCapability(*sp)
+	if cap == nil || !cap.CanInstall || cap.Method != "native" || cap.Source != "releases.example.invalid" {
+		t.Fatalf("unexpected install capability: %+v", cap)
+	}
+	if sp.LatestFunc == nil {
+		t.Fatal("expected LatestFunc to be wired")
+	}
+	latest, err := sp.LatestFunc(context.Background(), nil)
+	if err != nil || latest != "1.9.2" {
+		t.Fatalf("unexpected latest: %q err=%v", latest, err)
+	}
+
+	var steps []string
+	if err := sp.NativeInstall(context.Background(), nil, func(step string, pct int) {
+		steps = append(steps, fmt.Sprintf("%d:%s", pct, step))
+	}); err != nil {
+		t.Fatalf("NativeInstall failed: %v", err)
+	}
+	if len(steps) < 3 || steps[1] != "30:下载安装包" || steps[2] != "85:静默安装" {
+		t.Fatalf("unexpected install progress steps: %v", steps)
+	}
+
+	_, plan := cliupdate.DetectInstallPlan(context.Background(), *sp, "/opt/intranet-cli/bin/intranetcli", "1.9.1")
+	if plan == nil || plan.UpgradeFn == nil {
+		t.Fatalf("expected SelfUpgradeFn wired into plan.UpgradeFn: %+v", plan)
+	}
+	var upSteps []string
+	if err := plan.UpgradeFn(context.Background(), nil, func(step string, pct int) {
+		upSteps = append(upSteps, fmt.Sprintf("%d:%s", pct, step))
+	}); err != nil {
+		t.Fatalf("plan.UpgradeFn failed: %v", err)
+	}
+	if len(upSteps) < 2 || upSteps[1] != "50:升级中" {
+		t.Fatalf("unexpected upgrade progress steps: %v", upSteps)
+	}
+}

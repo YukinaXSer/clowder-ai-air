@@ -165,18 +165,20 @@ type UsageSpec struct {
 }
 
 type CLIUpdateSpec struct {
-	InstallHint   string               `json:"installHint,omitempty"`
-	InstallURL    string               `json:"installUrl,omitempty"`
-	InstallNote   string               `json:"installNote,omitempty"`
-	InstallScript *PluginInstallScript `json:"installScript,omitempty"`
-	NPM           []string             `json:"npm,omitempty"`
-	Brew          []string             `json:"brew,omitempty"`
-	BrewCask      bool                 `json:"brewCask,omitempty"`
-	WinGet        []string             `json:"winget,omitempty"`
-	PyPI          string               `json:"pypi,omitempty"`
-	Scripts       bool                 `json:"scripts,omitempty"`
-	Target        bool                 `json:"target,omitempty"`
-	SelfUpdate    *SelfUpdateMatchSpec `json:"selfUpdate,omitempty"`
+	InstallHint     string               `json:"installHint,omitempty"`
+	InstallURL      string               `json:"installUrl,omitempty"`
+	InstallURLLabel string               `json:"installUrlLabel,omitempty"`
+	InstallNote     string               `json:"installNote,omitempty"`
+	NativeSource    string               `json:"nativeSource,omitempty"`
+	InstallScript   *PluginInstallScript `json:"installScript,omitempty"`
+	NPM             []string             `json:"npm,omitempty"`
+	Brew            []string             `json:"brew,omitempty"`
+	BrewCask        bool                 `json:"brewCask,omitempty"`
+	WinGet          []string             `json:"winget,omitempty"`
+	PyPI            string               `json:"pypi,omitempty"`
+	Scripts         bool                 `json:"scripts,omitempty"`
+	Target          bool                 `json:"target,omitempty"`
+	SelfUpdate      *SelfUpdateMatchSpec `json:"selfUpdate,omitempty"`
 }
 
 type PluginInstallScript struct {

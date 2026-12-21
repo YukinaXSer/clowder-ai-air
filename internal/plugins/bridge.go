@@ -31,6 +31,12 @@ func (p ActiveCLIPlugin) InvokeHook(ctx context.Context, req HookRequest) ([]byt
 	return invokeHook(ctx, p.Dir, p.Manifest.ID, p.Manifest.Hook, req)
 }
 
+// InvokeLongHook runs a long-running hook action (such as CLI install/upgrade) with an explicit
+// timeout and optional line-by-line stderr progress callback.
+func (p ActiveCLIPlugin) InvokeLongHook(ctx context.Context, timeout time.Duration, req HookRequest, onStderrLine func(string)) ([]byte, error) {
+	return invokeStreamingHook(ctx, timeout, p.Dir, p.Manifest.ID, p.Manifest.Hook, req, onStderrLine)
+}
+
 func (p *loadedPlugin) toActiveCLIPlugin() ActiveCLIPlugin {
 	return ActiveCLIPlugin{
 		ID:               p.ID,
@@ -125,6 +131,37 @@ func (p *loadedPlugin) resolveRuntimeBinary() (string, bool) {
 	return "", false
 }
 
+func (p *loadedPlugin) resolveACPLaunch(ctx context.Context) (string, []string, map[string]string, error) {
+	m := p.Manifest
+	primaryBin, _ := p.resolvePrimaryBinary()
+	if m.Hook.SupportsAction("resolve_launch") {
+		raw, err := invokeHook(ctx, p.Dir, m.ID, m.Hook, HookRequest{
+			Action:    "resolve_launch",
+			BinPath:   primaryBin,
+			ConfigDir: p.resolveAccountConfigDir(),
+		})
+		if err != nil {
+			return "", nil, nil, err
+		}
+		var doc struct {
+			Binary   string            `json:"binary"`
+			Args     []string          `json:"args"`
+			ExtraEnv map[string]string `json:"extraEnv"`
+		}
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			return "", nil, nil, err
+		}
+		if bin := strings.TrimSpace(doc.Binary); bin != "" {
+			return bin, doc.Args, doc.ExtraEnv, nil
+		}
+	}
+	bin := firstNonEmpty(m.Runtime.Binary, m.Binary.Name)
+	if resolved, ok := p.resolveRuntimeBinary(); ok && resolved != "" {
+		bin = resolved
+	}
+	return bin, append([]string(nil), m.Runtime.Args...), nil, nil
+}
+
 func (p *loadedPlugin) resolveAccountConfigDir() string {
 	if p.Manifest.Accounts != nil {
 		if d := resolveConfigDir(p.Manifest.Accounts.ConfigDir); d != "" {
@@ -163,6 +200,7 @@ func (p *loadedPlugin) toRuntimeSpec() runtime.AdapterSpec {
 		NewRunner: func() runtime.Runner {
 			return &pluginACPRunner{
 				steer:         m.Runtime.SupportsSteer,
+				resolveLaunch: p.resolveACPLaunch,
 				resolveBin:    p.resolveRuntimeBinary,
 				fallbackBin:   firstNonEmpty(m.Runtime.Binary, m.Binary.Name),
 				args:          runArgs,
@@ -239,10 +277,14 @@ func (p *loadedPlugin) probePluginModels(ctx context.Context, binPath string, ru
 		}
 	}
 	acpBin := binPath
-	if resolved, ok := p.resolveRuntimeBinary(); ok && resolved != "" {
+	acpArgs := runArgs
+	if resolvedBin, resolvedArgs, _, err := p.resolveACPLaunch(ctx); err == nil && resolvedBin != "" {
+		acpBin = resolvedBin
+		acpArgs = resolvedArgs
+	} else if resolved, ok := p.resolveRuntimeBinary(); ok && resolved != "" {
 		acpBin = resolved
 	}
-	return runtime.ProbeACPModels(ctx, acpBin, runArgs, acpInitTimeout)
+	return runtime.ProbeACPModels(ctx, acpBin, acpArgs, acpInitTimeout)
 }
 
 func (p *loadedPlugin) checkPluginAuth(ctx context.Context, binPath string, authEnvVars []string) runtime.AuthStatus {
@@ -281,6 +323,7 @@ func (p *loadedPlugin) checkPluginAuth(ctx context.Context, binPath string, auth
 
 type pluginACPRunner struct {
 	steer         bool
+	resolveLaunch func(context.Context) (string, []string, map[string]string, error)
 	resolveBin    func() (string, bool)
 	fallbackBin   string
 	args          []string
@@ -290,19 +333,25 @@ type pluginACPRunner struct {
 }
 
 func (r *pluginACPRunner) Run(ctx context.Context, req runtime.RunRequest) (runtime.RunHandle, error) {
-	bin := r.fallbackBin
-	if r.resolveBin != nil {
-		if resolved, ok := r.resolveBin(); ok && resolved != "" {
-			bin = resolved
-		}
-	}
 	acp := &runtime.ACPRunner{
 		AllowConcurrentPromptSteer: r.steer,
-		Binary:                     bin,
-		Args:                       append([]string(nil), r.args...),
 		Mode:                       r.mode,
 		ConfigOptions:              r.configOptions,
 		InitTimeout:                r.initTimeout,
+	}
+	if r.resolveLaunch != nil {
+		acp.ResolveLaunch = func() (string, []string, map[string]string, error) {
+			return r.resolveLaunch(ctx)
+		}
+	} else {
+		bin := r.fallbackBin
+		if r.resolveBin != nil {
+			if resolved, ok := r.resolveBin(); ok && resolved != "" {
+				bin = resolved
+			}
+		}
+		acp.Binary = bin
+		acp.Args = append([]string(nil), r.args...)
 	}
 	return acp.Run(ctx, req)
 }

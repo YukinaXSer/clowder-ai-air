@@ -30,10 +30,18 @@ func (s *Server) SetPluginsManager(pm *plugins.Manager) {
 		s.harnessesMu.Unlock()
 
 		s.cliUpdateMu.Lock()
-		if s.cliUpdateMgr != nil {
-			s.cliUpdateMgr.ReloadSpecs()
+		cliMgr := s.cliUpdateMgr
+		if cliMgr != nil {
+			cliMgr.ReloadSpecs()
 		}
 		s.cliUpdateMu.Unlock()
+		if cliMgr != nil {
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+				defer cancel()
+				cliMgr.ScanLocalAll(ctx)
+			}()
+		}
 
 		if s.engine != nil {
 			loc := s.store.GetResolvedLocale(context.Background())

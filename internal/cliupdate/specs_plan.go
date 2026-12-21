@@ -3,6 +3,7 @@ package cliupdate
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"os"
 	"path/filepath"
 	goruntime "runtime"
@@ -103,6 +104,14 @@ func DetectInstallPlan(ctx context.Context, sp Spec, bin string, installedVer st
 				Pkg:      pkg,
 				Cmd:      cmd,
 				LatestFn: sp.LatestFunc,
+			}
+			if sp.SelfUpgradeFn != nil {
+				upgradeFn := sp.SelfUpgradeFn
+				resolvedBin := bin
+				resolvedReal := realSlash
+				plan.UpgradeFn = func(uctx context.Context, client *http.Client, report func(step string, pct int)) error {
+					return upgradeFn(uctx, resolvedBin, resolvedReal, client, report)
+				}
 			}
 			if sp.configureSelf != nil {
 				sp.configureSelf(plan, realPath, installedVer)

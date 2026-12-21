@@ -10,19 +10,32 @@ import (
 	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/cliupdate"
+	"github.com/meow-club/clowder-ai-air/internal/plugins"
+	"github.com/meow-club/clowder-ai-air/internal/server"
 )
 
 func runCLIToolsCommand(args []string, out io.Writer) error {
+	return runCLIToolsCommandWithDB(args, "", out)
+}
+
+func runCLIToolsCommandWithDB(args []string, defaultDB string, out io.Writer) error {
 	asJSON := false
 	updateAll := false
+	dataPath := defaultDB
 	var rest []string
-	for _, a := range args {
-		switch a {
-		case "--json":
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--json":
 			asJSON = true
-		case "--all", "-a":
+		case a == "--all" || a == "-a":
 			updateAll = true
-		case "-h", "--help", "help":
+		case a == "--data" && i+1 < len(args):
+			i++
+			dataPath = args[i]
+		case strings.HasPrefix(a, "--data="):
+			dataPath = strings.TrimPrefix(a, "--data=")
+		case a == "-h" || a == "--help" || a == "help":
 			printCLIToolsHelp(out)
 			return nil
 		default:
@@ -34,6 +47,12 @@ func runCLIToolsCommand(args []string, out io.Writer) error {
 	if len(rest) > 0 {
 		sub = strings.ToLower(strings.TrimSpace(rest[0]))
 		rest = rest[1:]
+	}
+
+	if strings.TrimSpace(dataPath) != "" {
+		pm := plugins.NewManager(plugins.DefaultPluginsDir(dataPath), nil)
+		server.AttachPluginRegistries(pm)
+		pm.Reload()
 	}
 
 	mgr := cliupdate.NewManager(cliupdate.Options{})

@@ -52,6 +52,7 @@ type Spec struct {
 	// SelfCmd returns the vendor self-updater command when the resolved binary came from
 	// the vendor's own installer; nil when not a self-updatable installation.
 	SelfCmd       func(bin, realSlash string) []string
+	SelfUpgradeFn func(ctx context.Context, bin, realSlash string, client *http.Client, report func(step string, pct int)) error
 	configureSelf func(*InstallPlan, string, string)
 
 	// LinePackage picks the npm package corresponding to an installed version line
