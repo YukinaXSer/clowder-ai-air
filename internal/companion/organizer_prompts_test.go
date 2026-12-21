@@ -34,6 +34,9 @@ func TestOrganizerPromptsIncludeThreeTierActFirstBoundary(t *testing.T) {
 		`"$CLOWDER_BIN" project list`,
 		`"$CLOWDER_BIN" topic spawn`,
 		"--then",
+		`"$CLOWDER_BIN" companion loop done <id>`,
+		`"$CLOWDER_BIN" companion loop snooze <id> --due "<RFC3339|2d>"`,
+		`"$CLOWDER_BIN" companion loop rm <id>...`,
 	} {
 		if !strings.Contains(zhSys, want) {
 			t.Errorf("zh organizer system prompt missing %q", want)
@@ -65,6 +68,9 @@ func TestOrganizerPromptsIncludeThreeTierActFirstBoundary(t *testing.T) {
 		`"$CLOWDER_BIN" project list`,
 		`"$CLOWDER_BIN" topic spawn`,
 		"--then",
+		`"$CLOWDER_BIN" companion loop done <id>`,
+		`"$CLOWDER_BIN" companion loop snooze <id> --due "<RFC3339|2d>"`,
+		`"$CLOWDER_BIN" companion loop rm <id>...`,
 	} {
 		if !strings.Contains(enSys, want) {
 			t.Errorf("en organizer system prompt missing %q", want)

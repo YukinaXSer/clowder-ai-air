@@ -216,6 +216,9 @@ func TestMemoryVisibilityLockAndLibrarySync(t *testing.T) {
 		"project list",
 		"clowder-ai-air",
 		projDir,
+		`"$CLOWDER_BIN" companion loop done <id>`,
+		`"$CLOWDER_BIN" companion loop snooze <id> --due "<RFC3339|2d>"`,
+		`"$CLOWDER_BIN" companion loop rm <id>...`,
 	} {
 		if !strings.Contains(mainDailyPrompt, want) {
 			t.Fatalf("expected main daily prompt to include %q; got:\n%s", want, mainDailyPrompt)
@@ -223,6 +226,25 @@ func TestMemoryVisibilityLockAndLibrarySync(t *testing.T) {
 	}
 	if strings.Contains(codexPrompt, "主猫伙伴陪伴与挂念管理") {
 		t.Fatalf("non-daily prompt must not include daily companion triage guidance")
+	}
+
+	// Verify English daily prompt includes matching follow-up snooze & rm CLI hints.
+	if err := mgr.store.SetLocalePref(ctx, i18n.PrefEn); err != nil {
+		t.Fatalf("SetLocalePref(en): %v", err)
+	}
+	enDailyPrompt := mgr.BuildPromptContext("antigravity", snap.Config.TopicID)
+	for _, want := range []string{
+		"Main Cat Companion & Follow-ups",
+		`"$CLOWDER_BIN" companion loop done <id>`,
+		`"$CLOWDER_BIN" companion loop snooze <id> --due "<RFC3339|2d>"`,
+		`"$CLOWDER_BIN" companion loop rm <id>...`,
+	} {
+		if !strings.Contains(enDailyPrompt, want) {
+			t.Fatalf("expected EN main daily prompt to include %q; got:\n%s", want, enDailyPrompt)
+		}
+	}
+	if err := mgr.store.SetLocalePref(ctx, i18n.PrefZhCN); err != nil {
+		t.Fatalf("SetLocalePref(zh-CN): %v", err)
 	}
 
 	// Lock persona -> agent write must fail with ErrMemoryLocked, manual edit still allowed.
