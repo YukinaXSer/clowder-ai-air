@@ -112,14 +112,18 @@ function resolveUpdateModalCopy({
 
   let busyLabel = L("正在更新…", "Updating…");
   let busyBannerText = L("正在准备自动更新…", "Preparing update…");
+  const sourceLabel = status.sourceName?.trim() || "GitHub Release";
   if (status.state === "downloading") {
     busyLabel = L("正在下载更新…", "Downloading…");
     busyBannerText = isDesktop
       ? L(
-          "正在从 GitHub Release 下载桌面端安装包并校验 SHA-256…",
-          "Downloading desktop package from GitHub Releases and verifying SHA-256…",
+          `正在从 ${sourceLabel} 下载桌面端安装包并校验完整性…`,
+          `Downloading desktop package from ${sourceLabel} and verifying integrity…`,
         )
-      : L("正在下载更新包并校验 SHA-256…", "Downloading update package and verifying SHA-256…");
+      : L(
+          `正在从 ${sourceLabel} 下载更新包并校验完整性…`,
+          `Downloading update package from ${sourceLabel} and verifying integrity…`,
+        );
   } else if (status.state === "installing") {
     busyLabel = L("正在安装更新…", "Installing…");
     busyBannerText = L("校验通过，正在原子替换程序文件…", "Checksum verified. Replacing binary atomically…");

@@ -109,6 +109,7 @@ function UpdateSettingsRows({
   onSaveChannel,
 }: UpdateSettingsRowsProps) {
   const { L } = useI18n();
+  const sourceLabel = updateState.status.sourceName?.trim() || "GitHub";
   return (
     <>
       <div className="general-inset-row">
@@ -121,10 +122,10 @@ function UpdateSettingsRows({
                   ? L("暂未读取到设置", "Not loaded yet")
                   : updateState.autoCheck
                     ? L(
-                        "定期检查 GitHub 新版本，安装前需确认",
-                        "Checks GitHub periodically; always confirms before installing",
+                        `定期检查 ${sourceLabel} 新版本，安装前需确认`,
+                        `Checks ${sourceLabel} periodically; always confirms before installing`,
                       )
-                    : L("仅手动检查时访问 GitHub", "Only contacts GitHub when you check manually"))}
+                    : L(`仅手动检查时访问 ${sourceLabel}`, `Only contacts ${sourceLabel} when you check manually`))}
             </span>
           </div>
         </div>
@@ -205,7 +206,9 @@ function getUpdateStatusCopy(
 
   const title =
     checkError ||
-    (status.available
+    (status.state === "auth_required"
+      ? status.authHint || L("需要登录后才能检查新版本", "Sign in required to check for updates")
+      : status.available
       ? L(
           `发现${betaTag}新版本 ${status.latestVersion}，可查看更新内容并一键升级`,
           `${betaPrefix}Update ${status.latestVersion} available — view release notes and upgrade`,
@@ -222,15 +225,18 @@ function getUpdateStatusCopy(
               ? L("Web 服务支持检查更新与无中断热交接升级", "Web service supports seamless zero-downtime handover upgrades")
               : L("Web 服务支持检查更新与自动升级", "Web service supports automatic in-place upgrades"));
 
-  const hint = status.available
-    ? L(`发现${betaTag}新版本 ${status.latestVersion}`, `${betaPrefix}${status.latestVersion} available`)
-    : status.state === "up_to_date"
-      ? L("已是最新版本", "Up to date")
-      : status.error
-        ? L(`检查失败：${status.error}`, `Check failed: ${status.error}`)
-        : (status.supportsHotHandover ?? !(desktopApp && getDesktopPlatform() === "windows"))
-          ? L("支持无中断热更新", "Seamless updates supported")
-          : L("支持应用内自动更新", "In-app updates supported");
+  const hint =
+    status.state === "auth_required"
+      ? status.authHint || L("需登录后检查更新", "Sign in required")
+      : status.available
+        ? L(`发现${betaTag}新版本 ${status.latestVersion}`, `${betaPrefix}${status.latestVersion} available`)
+        : status.state === "up_to_date"
+          ? L("已是最新版本", "Up to date")
+          : status.error
+            ? L(`检查失败：${status.error}`, `Check failed: ${status.error}`)
+            : (status.supportsHotHandover ?? !(desktopApp && getDesktopPlatform() === "windows"))
+              ? L("支持无中断热更新", "Seamless updates supported")
+              : L("支持应用内自动更新", "In-app updates supported");
 
   return { title, hint };
 }
@@ -262,12 +268,18 @@ function AppVersionRow({ updateState, desktopApp }: { updateState: AppUpdateStat
         </button>
         <button
           type="button"
-          className="btn btn-sm"
+          className={updateState.status.state === "auth_required" ? "btn btn-sm primary" : "btn btn-sm"}
           disabled={updateState.reloadNeeded || updateState.checking || busyStates.has(updateState.status.state)}
           onClick={() => void checkForAppUpdate({ openModalOnAvailable: true })}
         >
           <RefreshSpinner active={updateState.checking} size={12} />
-          <span>{updateState.checking ? t("general.update.checking") : t("general.update.checkNow")}</span>
+          <span>
+            {updateState.checking
+              ? t("general.update.checking")
+              : updateState.status.state === "auth_required"
+                ? updateState.status.authLabel || L("登录检查更新", "Sign in to check")
+                : t("general.update.checkNow")}
+          </span>
         </button>
         {updateState.autoCheck && updateState.status.available && (
           <button type="button" className="btn btn-sm primary" onClick={() => openUpdateModal()}>

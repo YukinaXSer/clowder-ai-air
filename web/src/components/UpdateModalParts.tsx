@@ -95,6 +95,18 @@ export function UpdateStatusBanners({
           </span>
         </div>
       )}
+      {status.state === "auth_required" && !checking && !isBusy && (
+        <div className="update-banner is-muted" role="status">
+          <Info size={15} />
+          <span>
+            {status.authHint ||
+              L(
+                "当前更新源需要登录后访问，点击下方按钮在内置浏览器完成登录。",
+                "Sign in is required to access this update source. Click below to sign in.",
+              )}
+          </span>
+        </div>
+      )}
       {effectiveErr && (
         <div className="update-banner is-error" role="alert">
           <AlertCircle size={15} />
@@ -416,7 +428,11 @@ export function UpdateModalFooter({
     <footer className="update-modal__foot">
       {!isHistory && status.releaseUrl ? (
         <button type="button" className="btn ghost btn-sm" onClick={() => void openUpdateReleasePage()}>
-          <span>{L("在 GitHub 查看", "View on GitHub")}</span>
+          <span>
+            {status.sourceName?.trim()
+              ? L(`在 ${status.sourceName.trim()} 查看`, `View on ${status.sourceName.trim()}`)
+              : L("在 GitHub 查看", "View on GitHub")}
+          </span>
           <ExternalLink size={12} />
         </button>
       ) : (
@@ -462,14 +478,24 @@ export function UpdateModalFooter({
           <>
             <button
               type="button"
-              className="btn"
+              className={status.state === "auth_required" ? "btn primary" : "btn"}
               disabled={checking}
               onClick={() => void checkForAppUpdate()}
             >
               <RefreshSpinner active={checking} size={13} />
-              <span>{checking ? L("检查中…", "Checking…") : L("检查更新", "Check for updates")}</span>
+              <span>
+                {checking
+                  ? L("检查中…", "Checking…")
+                  : status.state === "auth_required"
+                    ? status.authLabel || L("登录检查更新", "Sign in to check")
+                    : L("检查更新", "Check for updates")}
+              </span>
             </button>
-            <button type="button" className="btn primary" onClick={() => closeUpdateModal()}>
+            <button
+              type="button"
+              className={status.state === "auth_required" ? "btn" : "btn primary"}
+              onClick={() => closeUpdateModal()}
+            >
               {L("关闭", "Close")}
             </button>
           </>

@@ -33,12 +33,15 @@ type DesktopInstall struct {
 	CLIBinPath string // Companion clowder(.exe) path bundled with the desktop app
 }
 
-// DesktopReleaseOptions configures updating a desktop installation from GitHub Releases.
+// DesktopReleaseOptions configures updating a desktop installation from GitHub Releases
+// or a custom plugin update source.
 type DesktopReleaseOptions struct {
 	Install        *DesktopInstall
 	CurrentVersion string
-	TargetVersion  string         // empty for latest in Channel
-	Channel        ReleaseChannel // stable (default) | beta
+	TargetVersion  string            // empty for latest in Channel
+	Channel        ReleaseChannel    // stable (default) | beta
+	Release        *Release          // optional pre-fetched release payload
+	DownloadAsset  AssetDownloadFunc // optional custom asset downloader (plugin update source)
 	Repo           string
 	APIBase        string
 	GOOS           string
@@ -230,7 +233,7 @@ func DetectDesktopInstall(explicitPath string) (*DesktopInstall, bool) {
 	return nil, false
 }
 
-// CheckDesktopRelease fetches the latest (or requested) GitHub Release and reports
+// CheckDesktopRelease fetches the latest (or requested) release and reports
 // whether an update is available along with the matched desktop asset.
 func CheckDesktopRelease(opts DesktopReleaseOptions) (*Release, *Asset, bool, error) {
 	goos := opts.GOOS
@@ -241,9 +244,13 @@ func CheckDesktopRelease(opts DesktopReleaseOptions) (*Release, *Asset, bool, er
 	if goarch == "" {
 		goarch = runtime.GOARCH
 	}
-	rel, err := FetchReleaseForChannel(opts.APIBase, opts.Repo, opts.TargetVersion, opts.CurrentVersion, opts.Channel)
-	if err != nil {
-		return nil, nil, false, err
+	rel := opts.Release
+	if rel == nil {
+		var err error
+		rel, err = FetchReleaseForChannel(opts.APIBase, opts.Repo, opts.TargetVersion, opts.CurrentVersion, opts.Channel)
+		if err != nil {
+			return nil, nil, false, err
+		}
 	}
 	assetName := DesktopAssetName(rel.TagName, goos, goarch)
 	asset := rel.FindAsset(assetName)
@@ -252,7 +259,7 @@ func CheckDesktopRelease(opts DesktopReleaseOptions) (*Release, *Asset, bool, er
 }
 
 // UpdateDesktopFromGitHubRelease downloads, SHA-256 verifies, and atomically installs
-// a desktop update from GitHub Releases.
+// a desktop update from GitHub Releases or a custom plugin update source.
 func UpdateDesktopFromGitHubRelease(opts DesktopReleaseOptions) (string, error) {
 	if opts.Install == nil {
 		return "", errors.New("未检测到本地桌面版安装路径")
@@ -277,12 +284,12 @@ func UpdateDesktopFromGitHubRelease(opts DesktopReleaseOptions) (string, error) 
 		return "", fmt.Errorf("未在 %s 中找到匹配当前平台的桌面安装包 %s", rel.TagName, DesktopAssetName(rel.TagName, goos, goarch))
 	}
 
-	// Require a SHA-256 checksum sidecar (<asset>.sha256) or checksums.txt entry.
+	// Require a SHA-256 checksum sidecar (<asset>.sha256) or checksums.txt entry for default GitHub downloads.
 	sumAsset := rel.FindAsset(asset.Name + ".sha256")
 	if sumAsset == nil {
 		sumAsset = rel.FindAsset("checksums.txt")
 	}
-	if sumAsset == nil {
+	if opts.DownloadAsset == nil && sumAsset == nil {
 		return "", fmt.Errorf("未在 %s 中找到 %s 的校验文件（拒绝无校验安装）", rel.TagName, asset.Name)
 	}
 
@@ -295,28 +302,8 @@ func UpdateDesktopFromGitHubRelease(opts DesktopReleaseOptions) (string, error) 
 	if opts.Out != nil {
 		fmt.Fprintf(opts.Out, "正在下载桌面版 %s (%s)...\n", rel.TagName, asset.Name)
 	}
-	sumPath := filepath.Join(tmpDir, sumAsset.Name)
-	if err := DownloadToFile(sumAsset.BrowserDownloadURL, sumPath, opts.CurrentVersion); err != nil {
-		return "", fmt.Errorf("下载校验文件失败: %w", err)
-	}
-	pkgPath := filepath.Join(tmpDir, asset.Name)
-	if err := DownloadToFile(asset.BrowserDownloadURL, pkgPath, opts.CurrentVersion); err != nil {
-		return "", fmt.Errorf("下载桌面安装包 %s 失败: %w", asset.Name, err)
-	}
-
-	sumBytes, err := os.ReadFile(sumPath)
+	pkgPath, err := downloadDesktopPackageAndVerify(opts, rel, asset, sumAsset, tmpDir)
 	if err != nil {
-		return "", err
-	}
-	checksums := ParseChecksums(string(sumBytes))
-	expectedSum, ok := checksums[asset.Name]
-	if !ok {
-		expectedSum, ok = checksums[""]
-	}
-	if !ok || expectedSum == "" {
-		return "", fmt.Errorf("校验文件中缺少 %s 的 SHA-256 校验值", asset.Name)
-	}
-	if err := VerifyFileSHA256(pkgPath, expectedSum); err != nil {
 		return "", err
 	}
 
