@@ -194,6 +194,8 @@ func updateFromGitHubRelease(opts updateOptions, targetBin string, desktopInst *
 		return "", false, nil
 	}
 
+	progressFn, finishProgress := newCLIProgressReporter(out)
+	defer finishProgress()
 	return updater.UpdateCLIFromGitHubRelease(updater.CLIReleaseOptions{
 		TargetBin:      targetBin,
 		CurrentVersion: version,
@@ -207,6 +209,7 @@ func updateFromGitHubRelease(opts updateOptions, targetBin string, desktopInst *
 		GOARCH:         opts.GOARCH,
 		Force:          true,
 		DesktopInstall: desktopInst,
+		OnProgress:     progressFn,
 		Out:            out,
 		SmokeTest:      opts.SmokeTest,
 	})

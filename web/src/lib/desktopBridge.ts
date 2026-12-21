@@ -1,4 +1,19 @@
 import { tr } from "./i18n.ts";
+export type {
+  ChangelogCategory,
+  ChangelogEntry,
+  ChangelogItem,
+  ChangelogResponse,
+  DesktopUpdateState,
+  UpdateChannel,
+  UpdateProgress,
+  UpdateProgressEvent,
+  UpdateProgressPhase,
+  UpdateReleaseNote,
+  UpdateStatus,
+  UpdateTarget,
+} from "./updateTypes.ts";
+import type { UpdateProgressEvent, UpdateStatus } from "./updateTypes.ts";
 
 export type NativePermissionState = "granted" | "denied" | "default" | "unsupported";
 
@@ -59,80 +74,6 @@ export interface DesktopBackendRecoveryResult {
   attached?: boolean;
   navigated?: boolean;
   error?: string;
-}
-
-export type DesktopUpdateState =
-  | "idle"
-  | "checking"
-  | "auth_required"
-  | "up_to_date"
-  | "available"
-  | "downloading"
-  | "installing"
-  | "restarting"
-  | "waiting_idle"
-  | "error";
-
-export type UpdateChannel = "stable" | "beta";
-
-export type ChangelogCategory = "feature" | "improvement" | "fix";
-
-export interface ChangelogItem {
-  category: ChangelogCategory;
-  text: string;
-}
-
-export interface ChangelogEntry {
-  version: string;
-  date?: string;
-  items: ChangelogItem[];
-}
-
-export interface ChangelogResponse {
-  currentVersion: string;
-  fromVersion?: string;
-  toVersion?: string;
-  totalReleases: number;
-  displayedReleases: number;
-  rangeStart?: string;
-  rangeEnd?: string;
-  releases: ChangelogEntry[];
-}
-
-export interface UpdateReleaseNote {
-  tag: string;
-  name?: string;
-  body?: string;
-  items?: ChangelogItem[];
-  htmlUrl?: string;
-  publishedAt?: string;
-  prerelease?: boolean;
-}
-
-export interface UpdateStatus {
-  managed: boolean;
-  runtimeKind: "desktop" | "server" | string;
-  supportsHotHandover?: boolean;
-  sourceName?: string;
-  currentVersion: string;
-  channel?: UpdateChannel;
-  state: DesktopUpdateState;
-  authRequired?: boolean;
-  authLabel?: string;
-  authHint?: string;
-  available: boolean;
-  latestVersion?: string;
-  latestPrerelease?: boolean;
-  releaseName?: string;
-  releaseBody?: string;
-  releaseUrl?: string;
-  publishedAt?: string;
-  releases?: UpdateReleaseNote[];
-  canSelfUpdate: boolean;
-  unsupportedReason?: string;
-  workingTopics?: string[];
-  error?: string;
-  checkedAt?: string;
 }
 
 export interface DesktopNotificationPayload {
@@ -606,6 +547,7 @@ export function subscribeBrowser(events: BrowserEvents) {
 
 interface DesktopBridgeSub extends BrowserEvents {
   onUpdateState?: (st: UpdateStatus) => void;
+  onUpdateProgress?: (ev: UpdateProgressEvent) => void;
   onOpenModal?: () => void;
   onNotificationClick?: (ev: DesktopNotificationClickEvent) => void;
   onWindowState?: (st: DesktopWindowState) => void;
@@ -690,6 +632,10 @@ function ensureSharedDesktopBridgeES(url: string): void {
     const parsed = parseDesktopJsonEvent<UpdateStatus>(raw);
     if (parsed) emitDesktopBridge((sub) => sub.onUpdateState?.(parsed));
   });
+  es.addEventListener("update_progress", (raw: Event) => {
+    const parsed = parseDesktopJsonEvent<UpdateProgressEvent>(raw);
+    if (parsed && parsed.progress) emitDesktopBridge((sub) => sub.onUpdateProgress?.(parsed));
+  });
   es.addEventListener("open_update_modal", () => {
     emitDesktopBridge((sub) => sub.onOpenModal?.());
   });
@@ -745,11 +691,15 @@ function subscribeDesktopBridge(sub: DesktopBridgeSub): () => void {
 
 export function subscribeDesktopUpdateEvents(handlers: {
   onUpdateState?: (st: UpdateStatus) => void;
+  onUpdateProgress?: (ev: UpdateProgressEvent) => void;
   onOpenModal?: () => void;
+  onReconnect?: () => void;
 }): () => void {
   return subscribeDesktopBridge({
     onUpdateState: handlers.onUpdateState,
+    onUpdateProgress: handlers.onUpdateProgress,
     onOpenModal: handlers.onOpenModal,
+    reconnect: handlers.onReconnect,
   });
 }
 

@@ -56,6 +56,7 @@ func (s *Server) recordUpdateCheckAuthRequired(
 	mgr.status.AuthHint = strings.TrimSpace(hint)
 	mgr.status.Available = false
 	mgr.status.ReleaseURL = strings.TrimSpace(prov.Spec.ReleaseURL)
+	mgr.status.Progress = nil
 	mgr.status.Error = ""
 	snap := copyUpdateStatus(mgr.status)
 	mgr.mu.Unlock()
@@ -111,6 +112,7 @@ func (s *Server) recordPluginUpdateCheckSuccess(
 	mgr.status.Releases = releaseNotes
 	mgr.status.CanSelfUpdate = canSelfUpdate
 	mgr.status.UnsupportedReason = unsupportedReason
+	mgr.status.Progress = nil
 	mgr.status.Error = ""
 	snap := copyUpdateStatus(mgr.status)
 	mgr.mu.Unlock()

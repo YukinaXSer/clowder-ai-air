@@ -13,6 +13,7 @@ import {
   subscribeAppUpdateState,
 } from "../../lib/appUpdate";
 import { getDesktopPlatform, isDesktopApp } from "../../lib/desktopBridge";
+import { formatUpdateProgressHeadline } from "../../lib/updateProgress";
 import { useI18n } from "../../lib/i18n";
 import { LegacyMigration } from "../LegacyMigration";
 import { RefreshSpinner } from "../WorkingIndicator";
@@ -199,7 +200,7 @@ function getUpdateStatusCopy(
   updateState: AppUpdateState,
   desktopApp: boolean,
   L: ReturnType<typeof useI18n>["L"],
-): { title: string; hint: string } {
+): { title: string; hint: string; isStalled: boolean } {
   const { status, checkError } = updateState;
   const isLatestBeta = status.latestPrerelease || isPrereleaseVersion(status.latestVersion);
   const betaTag = isLatestBeta ? " Beta " : "";
@@ -236,29 +237,40 @@ function getUpdateStatusCopy(
               ? L("Web 服务支持检查更新与无中断热交接升级", "Web service supports seamless zero-downtime handover upgrades")
               : L("Web 服务支持检查更新与自动升级", "Web service supports automatic in-place upgrades"));
 
-  const hint =
-    status.state === "waiting_idle"
-      ? status.latestVersion
-        ? L(`新版本 ${status.latestVersion} 已就绪，待重启`, `${status.latestVersion} ready to restart`)
-        : L("新版本已就绪，待重启", "Update ready to restart")
-      : status.state === "auth_required"
-      ? status.authHint || L("需登录后检查更新", "Sign in required")
-      : status.available
-        ? L(`发现${betaTag}新版本 ${status.latestVersion}`, `${betaPrefix}${status.latestVersion} available`)
-        : status.state === "up_to_date"
-          ? L("已是最新版本", "Up to date")
-          : status.error
-            ? L(`检查失败：${status.error}`, `Check failed: ${status.error}`)
-            : (status.supportsHotHandover ?? !(desktopApp && getDesktopPlatform() === "windows"))
-              ? L("支持无中断热更新", "Seamless updates supported")
-              : L("支持应用内自动更新", "In-app updates supported");
+  const prog =
+    status.state === "downloading" || status.state === "installing"
+      ? formatUpdateProgressHeadline(status)
+      : null;
 
-  return { title, hint };
+  const hint = prog
+    ? `${prog.pillLabel}${prog.stats ? ` · ${prog.stats}` : ""}`
+    : status.state === "restarting"
+      ? L("正在重启切换新版本…", "Restarting to switch version…")
+      : status.state === "waiting_idle"
+        ? status.latestVersion
+          ? L(`新版本 ${status.latestVersion} 已就绪，待重启`, `${status.latestVersion} ready to restart`)
+          : L("新版本已就绪，待重启", "Update ready to restart")
+        : status.state === "auth_required"
+          ? status.authHint || L("需登录后检查更新", "Sign in required")
+          : status.state === "error" && status.error
+            ? L(`更新失败：${status.error}`, `Update failed: ${status.error}`)
+            : status.available
+              ? L(`发现${betaTag}新版本 ${status.latestVersion}`, `${betaPrefix}${status.latestVersion} available`)
+              : status.state === "up_to_date"
+                ? L("已是最新版本", "Up to date")
+                : status.error
+                  ? L(`检查失败：${status.error}`, `Check failed: ${status.error}`)
+                  : (status.supportsHotHandover ?? !(desktopApp && getDesktopPlatform() === "windows"))
+                    ? L("支持无中断热更新", "Seamless updates supported")
+                    : L("支持应用内自动更新", "In-app updates supported");
+
+  const isStalled = Boolean(prog?.tone === "warn");
+  return { title, hint, isStalled };
 }
 
 function AppVersionRow({ updateState, desktopApp }: { updateState: AppUpdateState; desktopApp: boolean }) {
   const { t, L } = useI18n();
-  const { title, hint } = getUpdateStatusCopy(updateState, desktopApp, L);
+  const { title, hint, isStalled } = getUpdateStatusCopy(updateState, desktopApp, L);
   const currentVersion = updateState.status.currentVersion;
   const versionLabel = currentVersion
     ? /^[vV]/.test(currentVersion)
@@ -266,6 +278,23 @@ function AppVersionRow({ updateState, desktopApp }: { updateState: AppUpdateStat
       : `v${currentVersion}`
     : "";
   const busyStates = new Set(["downloading", "installing", "restarting", "waiting_idle"]);
+  const st = updateState.status.state;
+  const isBusyOrReady = busyStates.has(st) || updateState.reloadNeeded;
+  const isError = st === "error";
+  const showDirectAction = isBusyOrReady || isError || Boolean(updateState.autoCheck && updateState.status.available);
+  const directLabel = isBusyOrReady
+    ? st === "waiting_idle"
+      ? L("查看并重启", "Restart")
+      : L("查看进度", "Progress")
+    : isError
+      ? L("查看并重试", "Retry")
+      : L("查看更新", "View update");
+
+  const hintColor = isError
+    ? "var(--danger)"
+    : isStalled
+      ? "var(--amber)"
+      : undefined;
 
   return (
     <div className="general-inset-row">
@@ -273,7 +302,7 @@ function AppVersionRow({ updateState, desktopApp }: { updateState: AppUpdateStat
         <div className="general-row-inline">
           <span className="general-row-title">Clowder AI {versionLabel}</span>
           {isPrereleaseVersion(currentVersion) && <span className="general-beta-tag">Beta</span>}
-          <span className="general-row-hint">{hint}</span>
+          <span className="general-row-hint" style={{ fontVariantNumeric: "tabular-nums", ...(hintColor ? { color: hintColor } : {}) }}>{hint}</span>
         </div>
         {updateState.checkError && <div className="general-row-feedback">{updateState.checkError}</div>}
       </div>
@@ -284,7 +313,7 @@ function AppVersionRow({ updateState, desktopApp }: { updateState: AppUpdateStat
         <button
           type="button"
           className={updateState.status.state === "auth_required" ? "btn btn-sm primary" : "btn btn-sm"}
-          disabled={updateState.reloadNeeded || updateState.checking || busyStates.has(updateState.status.state)}
+          disabled={updateState.reloadNeeded || updateState.checking || busyStates.has(st)}
           onClick={() => void checkForAppUpdate({ openModalOnAvailable: true })}
         >
           <RefreshSpinner active={updateState.checking} size={12} />
@@ -300,13 +329,13 @@ function AppVersionRow({ updateState, desktopApp }: { updateState: AppUpdateStat
           <button type="button" className="btn btn-sm primary" onClick={() => void applyAppUpdate()}>
             <span>{L("刷新页面", "Reload page")}</span>
           </button>
-        ) : updateState.status.state === "waiting_idle" ? (
+        ) : st === "waiting_idle" ? (
           <button type="button" className="btn btn-sm primary" onClick={() => openUpdateModal()}>
             <span>{L("立即重启", "Restart now")}</span>
           </button>
-        ) : updateState.autoCheck && updateState.status.available ? (
+        ) : showDirectAction ? (
           <button type="button" className="btn btn-sm primary" onClick={() => openUpdateModal()}>
-            <span>{L("查看更新", "View update")}</span>
+            <span>{directLabel}</span>
           </button>
         ) : null}
       </div>

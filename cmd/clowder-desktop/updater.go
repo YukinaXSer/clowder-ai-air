@@ -42,6 +42,7 @@ type desktopUpdater struct {
 	apiBase                 string
 	currentVersion          string
 	onStateChange           func(updater.UpdateStatus)
+	onProgress              func(updater.UpdateProgressEvent)
 	onOpenModal             func()
 	preparePlannedRestartFn func(ctx context.Context, reason string) error
 	clearPlannedRestartFn   func(ctx context.Context) error
@@ -109,6 +110,12 @@ func (u *desktopUpdater) SetCallbacks(onStateChange func(updater.UpdateStatus), 
 	u.mu.Unlock()
 }
 
+func (u *desktopUpdater) SetProgressCallback(onProgress func(updater.UpdateProgressEvent)) {
+	u.mu.Lock()
+	u.onProgress = onProgress
+	u.mu.Unlock()
+}
+
 func (u *desktopUpdater) SetBackend(backendURL string, embedded *localserver.Instance) {
 	u.mu.Lock()
 	u.backendURL = backendURL
@@ -148,6 +155,7 @@ func (u *desktopUpdater) copyStatusLocked() updater.UpdateStatus {
 		copy(wt, st.WorkingTopics)
 		st.WorkingTopics = wt
 	}
+	st.Progress = updater.CloneProgress(st.Progress)
 	return st
 }
 
@@ -193,6 +201,10 @@ func (u *desktopUpdater) RefreshLocale() {
 		u.setMenuLabel(label, true)
 	case state == updater.UpdateStateDownloading && tag != "":
 		u.setMenuLabel(dt("正在下载更新 "+tag+"…", "Downloading "+tag+"…"), false)
+	case state == updater.UpdateStateInstalling && tag != "":
+		u.setMenuLabel(dt("正在安装更新 "+tag+"…", "Installing "+tag+"…"), false)
+	case state == updater.UpdateStateRestarting && tag != "":
+		u.setMenuLabel(dt("正在重启切换 "+tag+"…", "Restarting "+tag+"…"), false)
 	case avail && tag != "":
 		u.setMenuLabel(dt("发现新版本 "+tag+"…", "Update Available: "+tag+"…"), true)
 	default:
@@ -345,6 +357,7 @@ func (u *desktopUpdater) CheckSync(interactive bool) updater.UpdateStatus {
 	u.updateStatus(func(st *updater.UpdateStatus) {
 		st.Channel = channel
 		st.State = updater.UpdateStateChecking
+		st.Progress = nil
 		st.Error = ""
 	})
 
@@ -509,6 +522,7 @@ func (u *desktopUpdater) Apply() (updater.UpdateStatus, error) {
 
 	snap := u.updateStatus(func(st *updater.UpdateStatus) {
 		st.State = updater.UpdateStateDownloading
+		st.Progress = nil
 		st.Error = ""
 	})
 	go u.performUpdate(rel, install)
@@ -562,20 +576,21 @@ func (u *desktopUpdater) performUpdate(rel *updater.Release, install *updater.De
 	}()
 
 	u.setMenuLabel(dt("正在下载更新 "+rel.TagName+"…", "Downloading "+rel.TagName+"…"), false)
-	u.updateStatus(func(st *updater.UpdateStatus) {
-		st.State = updater.UpdateStateDownloading
-		st.Error = ""
-	})
+	startedAt := time.Now()
+	onProgress := u.makeProgressHandler(rel.TagName)
 
 	dlOpts := updater.DesktopReleaseOptions{
 		Install:        install,
 		CurrentVersion: u.currentVersion,
 		TargetVersion:  rel.TagName,
+		Release:        rel,
 		Repo:           u.repo,
 		APIBase:        u.apiBase,
 		GOOS:           runtime.GOOS,
 		GOARCH:         runtime.GOARCH,
 		Force:          true,
+		StartedAt:      startedAt,
+		OnProgress:     onProgress,
 	}
 	if prov, ok := u.resolveAppUpdateProvider(); ok {
 		dlOpts.Release = rel
@@ -585,8 +600,13 @@ func (u *desktopUpdater) performUpdate(rel *updater.Release, install *updater.De
 	if err != nil {
 		u.setMenuLabel(dt("发现新版本 "+rel.TagName+"…", "Update Available: "+rel.TagName+"…"), true)
 		u.updateStatus(func(st *updater.UpdateStatus) {
+			var failedPhase updater.UpdateProgressPhase
+			if st.Progress != nil {
+				failedPhase = st.Progress.Phase
+			}
 			st.State = updater.UpdateStateError
-			st.Error = err.Error()
+			st.Progress = nil
+			st.Error = formatDesktopUpdateError(failedPhase, err)
 		})
 		return
 	}
@@ -601,6 +621,7 @@ func (u *desktopUpdater) performUpdate(rel *updater.Release, install *updater.De
 	u.updateStatus(func(st *updater.UpdateStatus) {
 		st.State = updater.UpdateStateRestarting
 		st.LatestVersion = tag
+		st.Progress = nil
 		st.Error = ""
 	})
 
@@ -759,26 +780,4 @@ func (u *desktopUpdater) quitForRelaunch() {
 			app.Quit()
 		})
 	}
-}
-
-func (u *desktopUpdater) showInfoDialog(title, msg string) {
-	if u.app == nil {
-		return
-	}
-	dlg := u.app.Dialog.Info().SetTitle(title).SetMessage(msg)
-	if u.mainWin != nil && u.mainWin.IsVisible() {
-		dlg.AttachToWindow(u.mainWin)
-	}
-	dlg.Show()
-}
-
-func (u *desktopUpdater) showErrorDialog(title, msg string) {
-	if u.app == nil {
-		return
-	}
-	dlg := u.app.Dialog.Error().SetTitle(title).SetMessage(msg)
-	if u.mainWin != nil && u.mainWin.IsVisible() {
-		dlg.AttachToWindow(u.mainWin)
-	}
-	dlg.Show()
 }

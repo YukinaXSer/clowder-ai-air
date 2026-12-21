@@ -1,4 +1,4 @@
-import { api, subscribeGlobalEvents, type Locale, type UpdateChannel, type UpdateStatus } from "./api.ts";
+import { api, subscribeGlobalEvents, type Locale, type UpdateChannel, type UpdateProgressEvent, type UpdateStatus } from "./api.ts";
 import type { UpdateModalMode } from "./changelogView.ts";
 import { openWebLink } from "./openRouter.ts";
 import {
@@ -98,6 +98,8 @@ let stopMonitorFn: (() => void) | null = null;
 let initialServerVersion = "";
 let lastCheckedAtMs = 0;
 let reloadPollingTimer: number | undefined;
+let reloadWatchGen = 0;
+let statusFetchSeq = 0;
 
 function emit(): void {
   for (const fn of [...listeners]) fn();
@@ -112,13 +114,32 @@ function isBusyState(s: UpdateStatus["state"]): boolean {
   return s === "downloading" || s === "installing" || s === "restarting";
 }
 
+function clearReloadWatch(): void {
+  reloadWatchGen += 1;
+  if (reloadPollingTimer !== undefined) {
+    if (typeof window !== "undefined") window.clearTimeout(reloadPollingTimer);
+    reloadPollingTimer = undefined;
+  }
+}
+
 function applyIncomingStatus(next: UpdateStatus): void {
+  statusFetchSeq += 1;
+  const prevState = state.status.state;
   const latest = (next.latestVersion || "").trim();
   const dismissedVer = loadDismissedVersion();
-  const forceVisible = isBusyState(next.state) || next.state === "waiting_idle" || next.state === "error";
+  const isNewError = next.state === "error" && (prevState !== "error" || next.error !== state.status.error);
+  const forceVisible = isBusyState(next.state) || next.state === "waiting_idle" || isNewError;
+  const keepErrorDismissed = next.state === "error" && !isNewError && state.dismissed;
   const dismissed = Boolean(
-    !forceVisible && next.available && latest && dismissedVer && dismissedVer === latest,
+    keepErrorDismissed ||
+      (!forceVisible && next.available && latest && dismissedVer && dismissedVer === latest),
   );
+
+  if (next.state !== "restarting") {
+    clearReloadWatch();
+  } else if (!isDesktopApp() && prevState !== "restarting") {
+    startReloadWatch(latest);
+  }
 
   const previousCheck = Date.parse(state.status.checkedAt || "") || 0;
   const incomingCheck = Date.parse(next.checkedAt || "") || 0;
@@ -139,6 +160,28 @@ function applyIncomingStatus(next: UpdateStatus): void {
     checkError: freshResult ? "" : state.checkError,
     checking: next.state === "checking",
     actionError: next.state === "error" && next.error ? next.error : "",
+  });
+}
+
+function applyIncomingProgress(ev: UpdateProgressEvent): void {
+  if (!ev || !ev.progress) return;
+  const curState = state.status.state;
+  // Do not let a late progress event overwrite a terminal or restarting state.
+  if (curState === "restarting" || curState === "waiting_idle" || curState === "error") {
+    return;
+  }
+  statusFetchSeq += 1;
+  const nextState: UpdateStatus["state"] =
+    ev.progress.phase === "installing" ? "installing" : "downloading";
+  setState({
+    dismissed: false,
+    checking: false,
+    actionError: "",
+    status: {
+      ...state.status,
+      state: nextState,
+      progress: ev.progress,
+    },
   });
 }
 
@@ -231,10 +274,7 @@ export function formatUpdateAvailableEmptyHint(
 
 /** Test-only reset helper. */
 export function resetAppUpdateForTest(): void {
-  if (reloadPollingTimer !== undefined) {
-    window.clearTimeout(reloadPollingTimer);
-    reloadPollingTimer = undefined;
-  }
+  clearReloadWatch();
   initialServerVersion = "";
   lastCheckedAtMs = 0;
   state = {
@@ -340,9 +380,15 @@ export async function setUpdateChannel(channel: UpdateChannel): Promise<void> {
   }
 }
 
+export async function refreshAppUpdateStatus(): Promise<void> {
+  await fetchStatusOnce();
+}
+
 async function fetchStatusOnce(): Promise<void> {
+  const seq = ++statusFetchSeq;
   if (useDesktopBridgeUpdates()) {
     const desk = await fetchDesktopUpdateStatus();
+    if (seq !== statusFetchSeq) return;
     if (desk) {
       applyIncomingStatus(desk);
       return;
@@ -350,6 +396,7 @@ async function fetchStatusOnce(): Promise<void> {
   }
   try {
     const srv = await api.getUpdateStatus();
+    if (seq !== statusFetchSeq) return;
     applyIncomingStatus(srv);
   } catch {
     // ignore transient offline/startup errors
@@ -379,16 +426,16 @@ async function checkServerVersionDrift(): Promise<void> {
 
 function startReloadWatch(targetVersion: string): void {
   if (typeof window === "undefined") return;
-  if (reloadPollingTimer !== undefined) {
-    window.clearTimeout(reloadPollingTimer);
-    reloadPollingTimer = undefined;
-  }
+  clearReloadWatch();
+  const gen = reloadWatchGen;
   const deadline = Date.now() + RELOAD_TIMEOUT_MS;
   let sawDowntime = false;
 
   const tick = async () => {
+    if (gen !== reloadWatchGen) return;
     try {
       const health = await api.getHealth();
+      if (gen !== reloadWatchGen) return;
       const ver = (health.version || "").trim();
       const switched =
         (targetVersion && ver && ver === targetVersion) ||
@@ -399,8 +446,10 @@ function startReloadWatch(targetVersion: string): void {
         return;
       }
     } catch {
+      if (gen !== reloadWatchGen) return;
       sawDowntime = true;
     }
+    if (gen !== reloadWatchGen) return;
     if (Date.now() < deadline) {
       reloadPollingTimer = window.setTimeout(() => void tick(), RELOAD_POLL_MS);
     } else {
@@ -476,7 +525,8 @@ export async function refreshAppUpdateIfStale(
     state.checking ||
     state.reloadNeeded ||
     isBusyState(state.status.state) ||
-    state.status.state === "waiting_idle"
+    state.status.state === "waiting_idle" ||
+    state.status.state === "error"
   ) {
     return null;
   }
@@ -530,7 +580,6 @@ export async function applyAppUpdate(): Promise<void> {
   try {
     const next = await api.applyUpdate();
     applyIncomingStatus(next);
-    startReloadWatch(next.latestVersion || "");
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     setState({ actionError: msg });
@@ -593,7 +642,11 @@ export function startAppUpdateMonitor(): () => void {
   if (useDesktopBridgeUpdates()) {
     unsubDesktop = subscribeDesktopUpdateEvents({
       onUpdateState: (st) => applyIncomingStatus(st),
+      onUpdateProgress: (ev) => applyIncomingProgress(ev),
       onOpenModal: () => setState({ modalOpen: true, modalMode: "update", dismissed: false }),
+      onReconnect: () => {
+        void fetchStatusOnce();
+      },
     });
   }
 
@@ -602,6 +655,9 @@ export function startAppUpdateMonitor(): () => void {
     onUpdateChannel: applyUpdateChannel,
     onUpdateState: (st) => {
       if (!useDesktopBridgeUpdates()) applyIncomingStatus(st);
+    },
+    onUpdateProgress: (ev) => {
+      if (!useDesktopBridgeUpdates()) applyIncomingProgress(ev);
     },
     onServerHandover: () => {
       if (!isDesktopApp()) {
@@ -645,6 +701,7 @@ export function startAppUpdateMonitor(): () => void {
   stopMonitorFn = () => {
     unsubDesktop();
     unsubGlobal();
+    clearReloadWatch();
     window.clearTimeout(bgTimer);
     window.clearInterval(pollTimer);
     document.removeEventListener("visibilitychange", onVisible);

@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"archive/zip"
 	"compress/gzip"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -40,13 +41,16 @@ type DesktopReleaseOptions struct {
 	CurrentVersion string
 	TargetVersion  string            // empty for latest in Channel
 	Channel        ReleaseChannel    // stable (default) | beta
-	Release        *Release          // optional pre-fetched release payload
+	Release        *Release          // optional pre-fetched release payload to avoid duplicate API calls
 	DownloadAsset  AssetDownloadFunc // optional custom asset downloader (plugin update source)
 	Repo           string
 	APIBase        string
 	GOOS           string
 	GOARCH         string
 	Force          bool
+	Context        context.Context
+	StartedAt      time.Time
+	OnProgress     func(UpdateProgress)
 	Out            io.Writer
 }
 
@@ -231,103 +235,6 @@ func DetectDesktopInstall(explicitPath string) (*DesktopInstall, bool) {
 		}
 	}
 	return nil, false
-}
-
-// CheckDesktopRelease fetches the latest (or requested) release and reports
-// whether an update is available along with the matched desktop asset.
-func CheckDesktopRelease(opts DesktopReleaseOptions) (*Release, *Asset, bool, error) {
-	goos := opts.GOOS
-	if goos == "" {
-		goos = runtime.GOOS
-	}
-	goarch := opts.GOARCH
-	if goarch == "" {
-		goarch = runtime.GOARCH
-	}
-	rel := opts.Release
-	if rel == nil {
-		var err error
-		rel, err = FetchReleaseForChannel(opts.APIBase, opts.Repo, opts.TargetVersion, opts.CurrentVersion, opts.Channel)
-		if err != nil {
-			return nil, nil, false, err
-		}
-	}
-	assetName := DesktopAssetName(rel.TagName, goos, goarch)
-	asset := rel.FindAsset(assetName)
-	hasUpdate := opts.Force || IsNewerVersion(opts.CurrentVersion, rel.TagName)
-	return rel, asset, hasUpdate, nil
-}
-
-// UpdateDesktopFromGitHubRelease downloads, SHA-256 verifies, and atomically installs
-// a desktop update from GitHub Releases or a custom plugin update source.
-func UpdateDesktopFromGitHubRelease(opts DesktopReleaseOptions) (string, error) {
-	if opts.Install == nil {
-		return "", errors.New("未检测到本地桌面版安装路径")
-	}
-	goos := opts.GOOS
-	if goos == "" {
-		goos = runtime.GOOS
-	}
-	goarch := opts.GOARCH
-	if goarch == "" {
-		goarch = runtime.GOARCH
-	}
-
-	rel, asset, hasUpdate, err := CheckDesktopRelease(opts)
-	if err != nil {
-		return "", err
-	}
-	if !hasUpdate {
-		return "", nil
-	}
-	if asset == nil {
-		return "", fmt.Errorf("未在 %s 中找到匹配当前平台的桌面安装包 %s", rel.TagName, DesktopAssetName(rel.TagName, goos, goarch))
-	}
-
-	// Require a SHA-256 checksum sidecar (<asset>.sha256) or checksums.txt entry for default GitHub downloads.
-	sumAsset := rel.FindAsset(asset.Name + ".sha256")
-	if sumAsset == nil {
-		sumAsset = rel.FindAsset("checksums.txt")
-	}
-	if opts.DownloadAsset == nil && sumAsset == nil {
-		return "", fmt.Errorf("未在 %s 中找到 %s 的校验文件（拒绝无校验安装）", rel.TagName, asset.Name)
-	}
-
-	tmpDir, err := os.MkdirTemp("", "clowder-desktop-update-*")
-	if err != nil {
-		return "", err
-	}
-	defer procutil.RemoveAll(tmpDir)
-
-	if opts.Out != nil {
-		fmt.Fprintf(opts.Out, "正在下载桌面版 %s (%s)...\n", rel.TagName, asset.Name)
-	}
-	pkgPath, err := downloadDesktopPackageAndVerify(opts, rel, asset, sumAsset, tmpDir)
-	if err != nil {
-		return "", err
-	}
-
-	switch opts.Install.Kind {
-	case DesktopKindMacApp:
-		if err := installMacAppFromDMG(pkgPath, opts.Install.Path, opts.Out); err != nil {
-			return "", err
-		}
-	case DesktopKindWinDir:
-		if err := installDesktopFromZip(pkgPath, opts.Install); err != nil {
-			return "", err
-		}
-	case DesktopKindLinuxBin:
-		if err := installDesktopFromTarGz(pkgPath, opts.Install); err != nil {
-			return "", err
-		}
-	default:
-		return "", fmt.Errorf("unsupported desktop install kind: %s", opts.Install.Kind)
-	}
-
-	if opts.Out != nil {
-		fmt.Fprintf(opts.Out, "已更新桌面版至 %s（%s）\n", rel.TagName, opts.Install.Path)
-	}
-	return rel.TagName, nil
 }
 
 // BuildAndInstallDesktopFromSource compiles cmd/clowder-desktop from repoRoot

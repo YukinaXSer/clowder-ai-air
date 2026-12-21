@@ -268,9 +268,10 @@ type desktopBridge struct {
 	systemMu   sync.RWMutex
 	systemCtrl desktopSystemHandler
 
-	mu      sync.Mutex
-	clients map[chan bridgeSSEEvent]struct{}
-	closed  bool
+	mu             sync.Mutex
+	clients        map[chan bridgeSSEEvent]struct{}
+	pendingUpdates map[chan bridgeSSEEvent]bridgeSSEEvent
+	closed         bool
 }
 
 type desktopDroppedPathItem struct {
@@ -342,12 +343,13 @@ func startDesktopBridge(backendURL string, notifier nativeNotifier, onFocus func
 	}
 
 	b := &desktopBridge{
-		baseURL:       "http://" + ln.Addr().String(),
-		token:         token,
-		allowedOrigin: origin,
-		notifier:      notifier,
-		onFocus:       onFocus,
-		clients:       make(map[chan bridgeSSEEvent]struct{}),
+		baseURL:        "http://" + ln.Addr().String(),
+		token:          token,
+		allowedOrigin:  origin,
+		notifier:       notifier,
+		onFocus:        onFocus,
+		clients:        make(map[chan bridgeSSEEvent]struct{}),
+		pendingUpdates: make(map[chan bridgeSSEEvent]bridgeSSEEvent),
 	}
 
 	mux := http.NewServeMux()
@@ -572,13 +574,25 @@ func (b *desktopBridge) emitSSE(name string, data any) {
 	for ch := range b.clients {
 		select {
 		case ch <- ev:
+			if name == "update_state" {
+				delete(b.pendingUpdates, ch)
+			}
 		default:
+			// Never evict queued user events (files_dropped, notification_click, etc.).
+			// Keep only the latest update_state in a dedicated per-client pending slot.
+			if name == "update_state" {
+				b.pendingUpdates[ch] = ev
+			}
 		}
 	}
 }
 
 func (b *desktopBridge) EmitUpdateStatus(st updater.UpdateStatus) {
 	b.emitSSE("update_state", st)
+}
+
+func (b *desktopBridge) EmitUpdateProgress(ev updater.UpdateProgressEvent) {
+	b.emitSSE("update_progress", ev)
 }
 
 func (b *desktopBridge) EmitOpenUpdateModal() {
@@ -613,6 +627,7 @@ func (b *desktopBridge) Close() error {
 		for ch := range b.clients {
 			close(ch)
 			delete(b.clients, ch)
+			delete(b.pendingUpdates, ch)
 		}
 	}
 	b.mu.Unlock()
@@ -1118,6 +1133,7 @@ func (b *desktopBridge) handleEvents(w http.ResponseWriter, r *http.Request) {
 	defer func() {
 		b.mu.Lock()
 		delete(b.clients, ch)
+		delete(b.pendingUpdates, ch)
 		b.mu.Unlock()
 	}()
 
@@ -1134,6 +1150,20 @@ func (b *desktopBridge) handleEvents(w http.ResponseWriter, r *http.Request) {
 	keepalive := time.NewTicker(25 * time.Second)
 	defer keepalive.Stop()
 
+	enqueuePendingUpdate := func() {
+		b.mu.Lock()
+		pending, ok := b.pendingUpdates[ch]
+		if ok {
+			select {
+			case ch <- pending:
+				delete(b.pendingUpdates, ch)
+			default:
+				// Still full; keep latest update_state until a slot frees up.
+			}
+		}
+		b.mu.Unlock()
+	}
+
 	for {
 		select {
 		case <-r.Context().Done():
@@ -1142,13 +1172,15 @@ func (b *desktopBridge) handleEvents(w http.ResponseWriter, r *http.Request) {
 			if !open {
 				return
 			}
+			// Re-enqueue pending update_state at the FIFO tail so it never jumps ahead of older queued states.
+			enqueuePendingUpdate()
 			data, err := json.Marshal(ev.Data)
-			if err != nil {
-				continue
+			if err == nil {
+				_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.Name, data)
+				flusher.Flush()
 			}
-			_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.Name, data)
-			flusher.Flush()
 		case <-keepalive.C:
+			enqueuePendingUpdate()
 			_, _ = fmt.Fprint(w, ": keepalive\n\n")
 			flusher.Flush()
 		}

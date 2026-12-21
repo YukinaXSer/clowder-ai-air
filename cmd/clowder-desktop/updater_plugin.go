@@ -207,6 +207,7 @@ func (u *desktopUpdater) handleCheckSyncAuthRequired(
 		st.AuthHint = strings.TrimSpace(hint)
 		st.Available = false
 		st.ReleaseURL = strings.TrimSpace(prov.Spec.ReleaseURL)
+		st.Progress = nil
 		st.Error = ""
 	})
 }
@@ -239,6 +240,7 @@ func (u *desktopUpdater) handlePluginCheckUpToDate(
 		st.CanSelfUpdate = false
 		st.UnsupportedReason = ""
 		st.WorkingTopics = nil
+		st.Progress = nil
 		st.Error = ""
 	})
 	if interactive && (u.mainWin == nil || !u.mainWin.IsVisible()) {
@@ -308,6 +310,7 @@ func (u *desktopUpdater) handlePluginCheckAvailable(
 		st.CanSelfUpdate = canSelfUpdate
 		st.UnsupportedReason = unsupportedReason
 		st.WorkingTopics = nil
+		st.Progress = nil
 		st.Error = ""
 	})
 }
@@ -341,4 +344,26 @@ func (u *desktopUpdater) makePluginAssetDownloader(prov plugins.ActiveAppUpdateP
 		}
 		return res.SHA256, nil
 	}
+}
+
+func (u *desktopUpdater) showInfoDialog(title, msg string) {
+	if u.app == nil {
+		return
+	}
+	dlg := u.app.Dialog.Info().SetTitle(title).SetMessage(msg)
+	if u.mainWin != nil && u.mainWin.IsVisible() {
+		dlg.AttachToWindow(u.mainWin)
+	}
+	dlg.Show()
+}
+
+func (u *desktopUpdater) showErrorDialog(title, msg string) {
+	if u.app == nil {
+		return
+	}
+	dlg := u.app.Dialog.Error().SetTitle(title).SetMessage(msg)
+	if u.mainWin != nil && u.mainWin.IsVisible() {
+		dlg.AttachToWindow(u.mainWin)
+	}
+	dlg.Show()
 }

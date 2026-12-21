@@ -77,6 +77,7 @@ func copyUpdateStatus(src updater.UpdateStatus) updater.UpdateStatus {
 		copy(wt, src.WorkingTopics)
 		out.WorkingTopics = wt
 	}
+	out.Progress = updater.CloneProgress(src.Progress)
 	return out
 }
 
@@ -98,6 +99,16 @@ func (s *Server) publishUpdateState(st updater.UpdateStatus) {
 	s.engine.Broker().Publish(engine.GlobalTopicKey, engine.SSEEvent{
 		Type: "update_state",
 		Data: st,
+	})
+}
+
+func (s *Server) publishUpdateProgress(ev updater.UpdateProgressEvent) {
+	if s.engine == nil {
+		return
+	}
+	s.engine.Broker().Publish(engine.GlobalTopicKey, engine.SSEEvent{
+		Type: "update_progress",
+		Data: ev,
 	})
 }
 
@@ -205,6 +216,7 @@ func (s *Server) handleSetUpdateChannel(w http.ResponseWriter, r *http.Request) 
 			mgr.status.Releases = nil
 			mgr.status.CanSelfUpdate = false
 			mgr.status.UnsupportedReason = ""
+			mgr.status.Progress = nil
 			mgr.status.Error = ""
 		}
 		snap := copyUpdateStatus(mgr.status)
@@ -392,6 +404,7 @@ func (s *Server) beginUpdateCheck(mgr *serverUpdateManager, channel updater.Rele
 	mgr.status.CurrentVersion = curVer
 	mgr.status.Channel = channel
 	mgr.status.State = updater.UpdateStateChecking
+	mgr.status.Progress = nil
 	mgr.status.Error = ""
 	return curVer, copyUpdateStatus(mgr.status), true
 }
@@ -404,6 +417,7 @@ func (s *Server) recordUpdateCheckError(mgr *serverUpdateManager, nowStr string,
 	} else {
 		mgr.status.State = updater.UpdateStateError
 	}
+	mgr.status.Progress = nil
 	mgr.status.Error = err.Error()
 	snap := copyUpdateStatus(mgr.status)
 	mgr.mu.Unlock()
@@ -443,6 +457,7 @@ func (s *Server) recordUpdateCheckSuccess(
 	mgr.status.Releases = releaseNotes
 	mgr.status.CanSelfUpdate = canSelfUpdate
 	mgr.status.UnsupportedReason = unsupportedReason
+	mgr.status.Progress = nil
 	mgr.status.Error = ""
 	snap := copyUpdateStatus(mgr.status)
 	mgr.mu.Unlock()
@@ -520,6 +535,7 @@ func (s *Server) handleApplyUpdate(w http.ResponseWriter, r *http.Request) {
 	targetTag := mgr.status.LatestVersion
 	mgr.busy = true
 	mgr.status.State = updater.UpdateStateDownloading
+	mgr.status.Progress = nil
 	mgr.status.Error = ""
 	snap := copyUpdateStatus(mgr.status)
 	mgr.mu.Unlock()
@@ -544,7 +560,45 @@ func (s *Server) runServerSelfUpdate(mgr *serverUpdateManager, exePath, curVer, 
 		}
 	}
 
+	startedAt := time.Now()
 	repo, apiBase := updater.ResolveRepoAndAPIBase("", "")
+	var lastEmitted *updater.UpdateProgress
+	onProgress := func(p updater.UpdateProgress) {
+		var (
+			emitFull bool
+			fullSnap updater.UpdateStatus
+			emitLite bool
+			liteEv   updater.UpdateProgressEvent
+		)
+		mgr.mu.Lock()
+		if !mgr.busy || (mgr.status.State != updater.UpdateStateDownloading && mgr.status.State != updater.UpdateStateInstalling) {
+			mgr.mu.Unlock()
+			return
+		}
+		nextState := updater.StateForProgressPhase(p.Phase)
+		stateChanged := mgr.status.State != nextState
+		emitFull, emitLite = updater.ShouldEmitProgress(mgr.status.Progress, lastEmitted, p, stateChanged)
+		if !emitFull && !emitLite {
+			mgr.mu.Unlock()
+			return
+		}
+		cp := p
+		lastEmitted = &cp
+		mgr.status.State = nextState
+		mgr.status.Progress = &cp
+		if emitFull {
+			fullSnap = copyUpdateStatus(mgr.status)
+		} else {
+			liteEv = updater.UpdateProgressEvent{Progress: &cp}
+		}
+		mgr.mu.Unlock()
+		if emitFull {
+			s.publishUpdateState(fullSnap)
+		} else if emitLite {
+			s.publishUpdateProgress(liteEv)
+		}
+	}
+
 	cliOpts := updater.CLIReleaseOptions{
 		TargetBin:      exePath,
 		CurrentVersion: curVer,
@@ -555,6 +609,8 @@ func (s *Server) runServerSelfUpdate(mgr *serverUpdateManager, exePath, curVer, 
 		GOARCH:         goruntime.GOARCH,
 		Force:          true,
 		DesktopInstall: desktopInst,
+		StartedAt:      startedAt,
+		OnProgress:     onProgress,
 	}
 	if prov, ok := s.activeAppUpdateProvider(); ok {
 		mgr.mu.Lock()
@@ -564,9 +620,15 @@ func (s *Server) runServerSelfUpdate(mgr *serverUpdateManager, exePath, curVer, 
 	}
 	tag, desktopUpdated, err := mgr.applyCLIFn(cliOpts)
 	if err != nil {
+		loc := s.store.GetResolvedLocale(context.Background())
 		mgr.mu.Lock()
+		var failedPhase updater.UpdateProgressPhase
+		if mgr.status.Progress != nil {
+			failedPhase = mgr.status.Progress.Phase
+		}
 		mgr.status.State = updater.UpdateStateError
-		mgr.status.Error = err.Error()
+		mgr.status.Progress = nil
+		mgr.status.Error = formatServerUpdateError(loc, failedPhase, err)
 		snap := copyUpdateStatus(mgr.status)
 		mgr.mu.Unlock()
 		s.publishUpdateState(snap)
@@ -579,6 +641,7 @@ func (s *Server) runServerSelfUpdate(mgr *serverUpdateManager, exePath, curVer, 
 	mgr.mu.Lock()
 	mgr.status.State = updater.UpdateStateRestarting
 	mgr.status.LatestVersion = tag
+	mgr.status.Progress = nil
 	mgr.status.Error = ""
 	snapRestart := copyUpdateStatus(mgr.status)
 	mgr.mu.Unlock()
@@ -648,3 +711,45 @@ func (s *Server) finishSelfUpdateHandover(mgr *serverUpdateManager, exePath, tag
 }
 
 var errNoUpdateAvailable = errors.New("no update available")
+
+func formatServerUpdateError(loc i18n.Locale, phase updater.UpdateProgressPhase, err error) string {
+	switch {
+	case errors.Is(err, updater.ErrDownloadStalled):
+		return i18n.Pick(
+			loc,
+			"下载中断：超过 60 秒未收到新数据，可点击重试",
+			"Download stalled: no new data received for over 60 seconds. Click retry to try again.",
+		)
+	case errors.Is(err, updater.ErrDownloadTimeout):
+		if phase == updater.UpdatePhaseChecksum {
+			return i18n.Pick(
+				loc,
+				"下载校验文件超时（超过 30 秒），请检查网络后重试",
+				"Checksum download timed out after 30 seconds. Check your network and retry.",
+			)
+		}
+		return i18n.Pick(
+			loc,
+			"下载超时：已超过 15 分钟总时长上限，请检查网络后重试",
+			"Download timed out after 15 minutes. Check your network and retry.",
+		)
+	}
+	stageZH, stageEN := "更新", "Update"
+	switch phase {
+	case updater.UpdatePhaseRelease:
+		stageZH, stageEN = "获取发布信息", "Fetching release info"
+	case updater.UpdatePhaseChecksum:
+		stageZH, stageEN = "下载校验文件", "Downloading checksum"
+	case updater.UpdatePhaseConnecting, updater.UpdatePhaseDownloading:
+		stageZH, stageEN = "下载安装包", "Downloading package"
+	case updater.UpdatePhaseVerifying:
+		stageZH, stageEN = "校验安装包", "Verifying package"
+	case updater.UpdatePhaseInstalling:
+		stageZH, stageEN = "安装更新", "Installing update"
+	}
+	return i18n.Pick(
+		loc,
+		fmt.Sprintf("%s失败：%v", stageZH, err),
+		fmt.Sprintf("%s failed: %v", stageEN, err),
+	)
+}

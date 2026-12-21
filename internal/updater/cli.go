@@ -32,6 +32,9 @@ type CLIReleaseOptions struct {
 	GOARCH         string
 	Force          bool
 	DesktopInstall *DesktopInstall // optional companion desktop app to update alongside CLI
+	Context        context.Context
+	StartedAt      time.Time
+	OnProgress     func(UpdateProgress)
 	Out            io.Writer
 	SmokeTest      func(binPath string) error
 }
@@ -161,8 +164,18 @@ func UpdateCLIFromGitHubRelease(opts CLIReleaseOptions) (string, bool, error) {
 	goos, goarch := resolveCLIPlatform(opts)
 	repo, apiBase := ResolveRepoAndAPIBase(opts.Repo, opts.APIBase)
 
+	startedAt := opts.StartedAt
+	if startedAt.IsZero() {
+		startedAt = time.Now()
+	}
+	opts.StartedAt = startedAt
+	if opts.Context == nil {
+		opts.Context = context.Background()
+	}
+
 	rel := opts.Release
 	if rel == nil {
+		emitPhaseProgress(opts.OnProgress, UpdateTargetCLI, UpdatePhaseRelease, startedAt, 0, 0)
 		var err error
 		rel, err = FetchReleaseForChannel(apiBase, repo, opts.TargetVersion, opts.CurrentVersion, opts.Channel)
 		if err != nil {
@@ -234,19 +247,20 @@ func downloadAndVerifyCLIBinary(opts CLIReleaseOptions, rel *Release, tag, goos,
 	}
 	archivePath := filepath.Join(tmpDir, assetName)
 	expectedSum := strings.TrimSpace(archiveAsset.SHA256)
-
 	if opts.DownloadAsset != nil {
+		emitPhaseProgress(opts.OnProgress, UpdateTargetCLI, UpdatePhaseDownloading, opts.StartedAt, 0, 0)
 		dlSum, err := opts.DownloadAsset(rel, archiveAsset, archivePath)
 		if err != nil {
-			return "", fmt.Errorf("下载 %s 失败: %w", assetName, err)
+			return "", fmt.Errorf("download %s: %w", assetName, err)
 		}
 		if strings.TrimSpace(dlSum) != "" {
 			expectedSum = strings.TrimSpace(dlSum)
 		}
 		if expectedSum == "" && checksumAsset != nil {
+			emitPhaseProgress(opts.OnProgress, UpdateTargetCLI, UpdatePhaseChecksum, opts.StartedAt, 0, 0)
 			checksumsPath := filepath.Join(tmpDir, checksumAsset.Name)
 			if _, err := opts.DownloadAsset(rel, checksumAsset, checksumsPath); err != nil {
-				return "", fmt.Errorf("下载校验文件失败: %w", err)
+				return "", fmt.Errorf("download checksums.txt: %w", err)
 			}
 			csBytes, err := os.ReadFile(checksumsPath)
 			if err != nil {
@@ -259,16 +273,26 @@ func downloadAndVerifyCLIBinary(opts CLIReleaseOptions, rel *Release, tag, goos,
 				expectedSum, ok = checksums[""]
 			}
 			if !ok || expectedSum == "" {
-				return "", fmt.Errorf("校验文件中缺少 %s 的 SHA-256 校验值", assetName)
+				return "", fmt.Errorf("missing SHA-256 entry for %s in checksums.txt", assetName)
 			}
 		}
 	} else {
 		checksumsPath := filepath.Join(tmpDir, checksumAsset.Name)
-		if err := DownloadToFile(checksumAsset.BrowserDownloadURL, checksumsPath, opts.CurrentVersion); err != nil {
-			return "", fmt.Errorf("下载 checksums.txt 失败: %w", err)
+		if err := DownloadToFileWithProgress(opts.Context, checksumAsset.BrowserDownloadURL, checksumsPath, opts.CurrentVersion, DownloadOptions{
+			Target:     UpdateTargetCLI,
+			IsChecksum: true,
+			StartedAt:  opts.StartedAt,
+			OnProgress: opts.OnProgress,
+		}); err != nil {
+			return "", fmt.Errorf("download checksums.txt: %w", err)
 		}
-		if err := DownloadToFile(archiveAsset.BrowserDownloadURL, archivePath, opts.CurrentVersion); err != nil {
-			return "", fmt.Errorf("下载 %s 失败: %w", assetName, err)
+		if err := DownloadToFileWithProgress(opts.Context, archiveAsset.BrowserDownloadURL, archivePath, opts.CurrentVersion, DownloadOptions{
+			Target:     UpdateTargetCLI,
+			IsChecksum: false,
+			StartedAt:  opts.StartedAt,
+			OnProgress: opts.OnProgress,
+		}); err != nil {
+			return "", fmt.Errorf("download %s: %w", assetName, err)
 		}
 		csBytes, err := os.ReadFile(checksumsPath)
 		if err != nil {
@@ -281,15 +305,22 @@ func downloadAndVerifyCLIBinary(opts CLIReleaseOptions, rel *Release, tag, goos,
 			expectedSum, ok = checksums[""]
 		}
 		if !ok || expectedSum == "" {
-			return "", fmt.Errorf("checksums.txt 中缺少 %s 的 SHA-256 校验值", assetName)
+			return "", fmt.Errorf("missing SHA-256 entry for %s in checksums.txt", assetName)
 		}
 	}
+
+	var archiveSize int64
+	if fi, statErr := os.Stat(archivePath); statErr == nil {
+		archiveSize = fi.Size()
+	}
 	if expectedSum != "" {
+		emitPhaseProgress(opts.OnProgress, UpdateTargetCLI, UpdatePhaseVerifying, opts.StartedAt, archiveSize, archiveSize)
 		if err := VerifyFileSHA256(archivePath, expectedSum); err != nil {
 			return "", err
 		}
 	}
 
+	emitPhaseProgress(opts.OnProgress, UpdateTargetCLI, UpdatePhaseInstalling, opts.StartedAt, archiveSize, archiveSize)
 	newBinPath := filepath.Join(tmpDir, BinaryFilename(goos))
 	if err := ExtractBinaryFromArchive(archivePath, newBinPath, BinaryFilename(goos)); err != nil {
 		return "", fmt.Errorf("解压安装包失败: %w", err)
@@ -326,9 +357,12 @@ func updateDesktopAlongsideCLI(opts CLIReleaseOptions, rel *Release, tag, repo, 
 		GOOS:           goos,
 		GOARCH:         goarch,
 		Force:          true,
+		Context:        opts.Context,
+		StartedAt:      opts.StartedAt,
+		OnProgress:     opts.OnProgress,
 		Out:            opts.Out,
 	}); derr != nil {
-		return false, fmt.Errorf("更新桌面版失败: %w", derr)
+		return false, fmt.Errorf("update desktop alongside cli: %w", derr)
 	}
 	return true, nil
 }
