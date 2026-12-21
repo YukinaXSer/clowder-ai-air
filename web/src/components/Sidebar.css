@@ -305,13 +305,38 @@
 }
 
 .sb-section-head-left {
+  flex: 1;
+  height: 100%;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  overflow: hidden;
   display: inline-flex;
   align-items: center;
   gap: 5px;
   min-width: 0;
 }
 
+.sb-section-head-primary {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 100%;
+  min-width: 0;
+  max-width: 100%;
+  flex: 0 1 auto;
+}
+
+.sb-section-head-title {
+  min-width: 0;
+  flex: 0 1 auto;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Keep the hint whole or wrap it below the visible header. */
 .sb-sort-hint {
+  flex-shrink: 0;
   font-size: 0.75rem;
   font-weight: 400;
   color: var(--ink-3);
@@ -324,6 +349,7 @@
 }
 
 .sb-section-head-right {
+  flex-shrink: 0;
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -331,6 +357,7 @@
 }
 
 .sb-filter-btn {
+  flex-shrink: 0;
   width: 22px;
   height: 22px;
   border-radius: 5px;
