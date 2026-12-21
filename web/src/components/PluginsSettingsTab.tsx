@@ -242,7 +242,9 @@ function PluginsSettingsBody({
           discoverData={actions.discoverData} discoverLoading={actions.discoverLoading}
           discoverQuery={discoverQuery} installedByID={installedByID} installedIDSet={installedIDSet}
           installingDiscover={actions.installingDiscover}
+          authenticatingSourceId={actions.authenticatingSourceId}
           onQueryChange={setDiscoverQuery} onInstall={(item) => void actions.handleInstallDiscovered(item)}
+          onAuthenticateSource={(src) => void actions.handleAuthenticateSource(src)}
         />
       )}
     </div>

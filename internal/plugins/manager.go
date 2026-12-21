@@ -455,10 +455,11 @@ func (m *Manager) ActivePluginSources() []ActivePluginSource {
 			}
 			seen[spec.ID] = true
 			out = append(out, ActivePluginSource{
-				PluginID:  lp.ID,
-				PluginDir: lp.Dir,
-				Spec:      spec,
-				Hook:      lp.Manifest.Hook,
+				PluginID:   lp.ID,
+				PluginDir:  lp.Dir,
+				PluginsDir: m.dir,
+				Spec:       spec,
+				Hook:       lp.Manifest.Hook,
 			})
 		}
 	}

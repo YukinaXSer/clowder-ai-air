@@ -59,14 +59,15 @@ type HostFeedbackSpec struct {
 
 // HostPluginSourceSpec registers an additional plugin discovery source alongside GitHub.
 type HostPluginSourceSpec struct {
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	Badge    string `json:"badge,omitempty"`
-	Repo     string `json:"repo,omitempty"`
-	RepoURL  string `json:"repoUrl,omitempty"`
-	Source   string `json:"source,omitempty"`
-	Official bool   `json:"official,omitempty"`
-	Priority int    `json:"priority,omitempty"`
+	ID       string                 `json:"id"`
+	Name     string                 `json:"name"`
+	Badge    string                 `json:"badge,omitempty"`
+	Repo     string                 `json:"repo,omitempty"`
+	RepoURL  string                 `json:"repoUrl,omitempty"`
+	Source   string                 `json:"source,omitempty"`
+	Official bool                   `json:"official,omitempty"`
+	Priority int                    `json:"priority,omitempty"`
+	Auth     *HostAppUpdateAuthSpec `json:"auth,omitempty"`
 }
 
 // FeedbackCreateRequest is passed to a plugin's `feedback_submit` hook.
@@ -160,10 +161,11 @@ func (p ActiveFeedbackProvider) Submit(ctx context.Context, req FeedbackCreateRe
 
 // ActivePluginSource binds an enabled host extension's custom plugin discovery source.
 type ActivePluginSource struct {
-	PluginID  string
-	PluginDir string
-	Spec      HostPluginSourceSpec
-	Hook      *HookSpec
+	PluginID   string
+	PluginDir  string
+	PluginsDir string
+	Spec       HostPluginSourceSpec
+	Hook       *HookSpec
 }
 
 // Discover invokes the plugin's `discover_plugins` hook and sanitizes all returned entries.
@@ -171,27 +173,45 @@ func (s ActivePluginSource) Discover(ctx context.Context, opts DiscoverOptions) 
 	if !s.Hook.SupportsAction("discover_plugins") {
 		return nil, fmt.Errorf("插件源 %q 未声明 discover_plugins Hook", s.Spec.ID)
 	}
+	creds, _ := s.LoadAuthSession()
+	payload := map[string]any{
+		"sourceId": s.Spec.ID,
+		"repo":     s.Spec.Repo,
+		"repoUrl":  s.Spec.RepoURL,
+		"source":   s.Spec.Source,
+		"refresh":  opts.Refresh,
+	}
+	if creds != nil && !creds.IsEmpty() {
+		payload["credentials"] = creds
+	}
 	raw, err := invokeHook(ctx, s.PluginDir, s.PluginID, s.Hook, HookRequest{
-		Action: "discover_plugins",
-		Payload: map[string]any{
-			"sourceId": s.Spec.ID,
-			"repo":     s.Spec.Repo,
-			"repoUrl":  s.Spec.RepoURL,
-			"source":   s.Spec.Source,
-			"refresh":  opts.Refresh,
-		},
+		Action:  "discover_plugins",
+		Payload: payload,
 	})
 	if err != nil {
 		return nil, err
 	}
-	items, err := decodeDiscoveredHookPayload(raw)
+	doc, err := decodeDiscoveredHookPayload(raw)
 	if err != nil {
 		return nil, err
 	}
+	if doc.UpdatedCredentials != nil && !doc.UpdatedCredentials.IsEmpty() {
+		_ = s.SaveAuthSession(doc.UpdatedCredentials)
+	}
+	if doc.AuthRequired {
+		return nil, &ErrPluginSourceAuthRequired{
+			PluginID:       s.PluginID,
+			SourceID:       s.Spec.ID,
+			SourceName:     s.Spec.Name,
+			AuthLabel:      s.EffectiveAuthLabel(),
+			CanBrowserAuth: s.Spec.Auth != nil,
+			Message:        doc.AuthMessage,
+		}
+	}
 	builtins := builtinIDSet()
-	out := make([]DiscoveredPlugin, 0, len(items))
+	out := make([]DiscoveredPlugin, 0, len(doc.Plugins))
 	seen := map[string]bool{}
-	for _, it := range items {
+	for _, it := range doc.Plugins {
 		clean, ok := sanitizeCustomDiscoveredEntry(it, s.Spec, builtins)
 		if !ok || seen[clean.ID] {
 			continue
@@ -203,25 +223,30 @@ func (s ActivePluginSource) Discover(ctx context.Context, opts DiscoverOptions) 
 	return out, nil
 }
 
-func decodeDiscoveredHookPayload(raw json.RawMessage) ([]DiscoveredPlugin, error) {
+type decodedDiscoverHookPayload struct {
+	Plugins            []DiscoveredPlugin    `json:"plugins"`
+	AuthRequired       bool                  `json:"authRequired,omitempty"`
+	AuthMessage        string                `json:"authMessage,omitempty"`
+	UpdatedCredentials *AppUpdateAuthSession `json:"updatedCredentials,omitempty"`
+}
+
+func decodeDiscoveredHookPayload(raw json.RawMessage) (decodedDiscoverHookPayload, error) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || string(trimmed) == "null" {
-		return nil, nil
+		return decodedDiscoverHookPayload{}, nil
 	}
 	if trimmed[0] == '[' {
 		var list []DiscoveredPlugin
 		if err := json.Unmarshal(trimmed, &list); err != nil {
-			return nil, fmt.Errorf("解析 discover_plugins 列表失败: %w", err)
+			return decodedDiscoverHookPayload{}, fmt.Errorf("解析 discover_plugins 列表失败: %w", err)
 		}
-		return list, nil
+		return decodedDiscoverHookPayload{Plugins: list}, nil
 	}
-	var doc struct {
-		Plugins []DiscoveredPlugin `json:"plugins"`
-	}
+	var doc decodedDiscoverHookPayload
 	if err := json.Unmarshal(trimmed, &doc); err != nil {
-		return nil, fmt.Errorf("解析 discover_plugins 返回失败: %w", err)
+		return decodedDiscoverHookPayload{}, fmt.Errorf("解析 discover_plugins 返回失败: %w", err)
 	}
-	return doc.Plugins, nil
+	return doc, nil
 }
 
 func sanitizeCustomDiscoveredEntry(it DiscoveredPlugin, spec HostPluginSourceSpec, builtins map[string]bool) (DiscoveredPlugin, bool) {
@@ -372,6 +397,11 @@ func validateHostSpec(pluginID string, host *HostSpec) error {
 		if s.Source != "" && !isAllowedRemoteGitSource(s.Source) {
 			return fmt.Errorf("插件 %q 的 host.pluginSources[%d].source 无效", pluginID, i)
 		}
+		if s.Auth != nil {
+			if err := validateHostBrowserAuthSpec(pluginID, fmt.Sprintf("host.pluginSources[%d].auth", i), s.Auth); err != nil {
+				return err
+			}
+		}
 		if s.Priority <= 0 {
 			s.Priority = 100
 		}
@@ -387,34 +417,41 @@ func validateHostSpec(pluginID string, host *HostSpec) error {
 			return fmt.Errorf("插件 %q 的 host.appUpdate.releaseUrl 无效", pluginID)
 		}
 		if au.Auth != nil {
-			au.Auth.LoginURL = strings.TrimSpace(au.Auth.LoginURL)
-			au.Auth.CookieURL = strings.TrimSpace(au.Auth.CookieURL)
-			au.Auth.ReadyStorageKey = strings.TrimSpace(au.Auth.ReadyStorageKey)
-			au.Auth.ReadyCookieName = strings.TrimSpace(au.Auth.ReadyCookieName)
-			au.Auth.Label = strings.TrimSpace(au.Auth.Label)
-			if !isValidHTTPURL(au.Auth.LoginURL) {
-				return fmt.Errorf("插件 %q 的 host.appUpdate.auth.loginUrl 无效", pluginID)
+			if err := validateHostBrowserAuthSpec(pluginID, "host.appUpdate.auth", au.Auth); err != nil {
+				return err
 			}
-			if au.Auth.CookieURL != "" && !isValidHTTPURL(au.Auth.CookieURL) {
-				return fmt.Errorf("插件 %q 的 host.appUpdate.auth.cookieUrl 无效", pluginID)
-			}
-			cleanKeys := make([]string, 0, len(au.Auth.StorageKeys))
-			seenKeys := map[string]bool{}
-			for _, k := range au.Auth.StorageKeys {
-				k = strings.TrimSpace(k)
-				if k == "" || len(k) > 128 || seenKeys[k] {
-					continue
-				}
-				seenKeys[k] = true
-				cleanKeys = append(cleanKeys, k)
-			}
-			au.Auth.StorageKeys = cleanKeys
 		}
 	}
 	host.SystemCA = strings.ToLower(strings.TrimSpace(host.SystemCA))
 	if host.SystemCA != "" && host.SystemCA != "safe" && host.SystemCA != "all" {
 		return fmt.Errorf("插件 %q 的 host.systemCA 无效 %q（仅支持 safe 或 all）", pluginID, host.SystemCA)
 	}
+	return nil
+}
+
+func validateHostBrowserAuthSpec(pluginID, prefix string, auth *HostAppUpdateAuthSpec) error {
+	auth.LoginURL = strings.TrimSpace(auth.LoginURL)
+	auth.CookieURL = strings.TrimSpace(auth.CookieURL)
+	auth.ReadyStorageKey = strings.TrimSpace(auth.ReadyStorageKey)
+	auth.ReadyCookieName = strings.TrimSpace(auth.ReadyCookieName)
+	auth.Label = strings.TrimSpace(auth.Label)
+	if !isValidHTTPURL(auth.LoginURL) {
+		return fmt.Errorf("插件 %q 的 %s.loginUrl 无效", pluginID, prefix)
+	}
+	if auth.CookieURL != "" && !isValidHTTPURL(auth.CookieURL) {
+		return fmt.Errorf("插件 %q 的 %s.cookieUrl 无效", pluginID, prefix)
+	}
+	cleanKeys := make([]string, 0, len(auth.StorageKeys))
+	seenKeys := map[string]bool{}
+	for _, k := range auth.StorageKeys {
+		k = strings.TrimSpace(k)
+		if k == "" || len(k) > 128 || seenKeys[k] {
+			continue
+		}
+		seenKeys[k] = true
+		cleanKeys = append(cleanKeys, k)
+	}
+	auth.StorageKeys = cleanKeys
 	return nil
 }
 

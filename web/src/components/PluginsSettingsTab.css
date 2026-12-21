@@ -172,6 +172,16 @@
   color: var(--danger);
 }
 
+.plg-notice.is-auth {
+  background: var(--blue-tint);
+  color: var(--ink-strong);
+}
+
+.plg-notice.is-auth > svg {
+  color: var(--blue);
+  flex-shrink: 0;
+}
+
 .plg-notice-dismiss {
   color: inherit;
   opacity: 0.65;

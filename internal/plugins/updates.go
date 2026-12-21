@@ -146,8 +146,22 @@ func (m *Manager) processSource(ctx context.Context, group []*updateCandidate, a
 	root, commit := e.Source, ""
 	if e.SourceType == "git" {
 		ref := e.Ref
+		matchedSource, hasMatchedSource := m.matchPluginSourceForURL(e.Source)
 		if !apply {
-			head, err := resolveRemoteGitHead(ctx, e.Source, e.Ref)
+			var (
+				head string
+				err  error
+			)
+			if hasMatchedSource && matchedSource.HasResolveRefHook() {
+				var rres PluginSourceResolveRefResult
+				rres, err = matchedSource.ResolveRef(ctx, PluginSourceResolveRefRequest{
+					SourceURL: e.Source,
+					Ref:       e.Ref,
+				})
+				head = strings.TrimSpace(rres.Commit)
+			} else {
+				head, err = resolveRemoteGitHead(ctx, e.Source, e.Ref)
+			}
 			if err != nil {
 				return err
 			}
@@ -164,7 +178,7 @@ func (m *Manager) processSource(ctx context.Context, group []*updateCandidate, a
 			if len(group) == 0 {
 				return nil
 			}
-			if _, _, ok := parseGitHubHTTPSRepo(e.Source); ok && head != "" {
+			if head != "" && (hasMatchedSource || func() bool { _, _, ok := parseGitHubHTTPSRepo(e.Source); return ok }()) {
 				ref = head
 			}
 		}
@@ -173,8 +187,16 @@ func (m *Manager) processSource(ctx context.Context, group []*updateCandidate, a
 			return err
 		}
 		defer procutil.RemoveAll(tmp)
-		root = filepath.Join(tmp, "repo")
-		commit, err = fetchGitSource(ctx, e.Source, ref, root)
+		if hasMatchedSource && matchedSource.HasFetchHook() {
+			subpath := ""
+			if len(group) == 1 {
+				subpath = group[0].entry.Subpath
+			}
+			root, commit, err = m.fetchFromActivePluginSource(ctx, matchedSource, e.Source, subpath, ref, tmp)
+		} else {
+			root = filepath.Join(tmp, "repo")
+			commit, err = fetchGitSource(ctx, e.Source, ref, root)
+		}
 		if err != nil {
 			for _, c := range group {
 				c.fail(err)

@@ -1,6 +1,7 @@
-import { AlertTriangle, Check, Compass, Download, ExternalLink, Star, Terminal } from "lucide-react";
+import { AlertTriangle, Check, Compass, Download, ExternalLink, LogIn, Star, Terminal } from "lucide-react";
 import { useMemo, useState } from "react";
-import type { DiscoveredPlugin, PluginDiscoverResponse, PluginInfo } from "../../lib/api";
+import type { DiscoveredPlugin, DiscoverSourceStatus, PluginDiscoverResponse, PluginInfo } from "../../lib/api";
+import { supportsDesktopPluginAuth } from "../../lib/desktopBridge";
 import { useI18n } from "../../lib/i18n";
 import { filterDiscoveredPlugins, formatPluginKindLabel } from "../../lib/pluginFilter";
 import { SearchField } from "../SearchField";
@@ -14,8 +15,10 @@ export interface DiscoverPluginsViewProps {
   installedByID: Map<string, PluginInfo>;
   installedIDSet: Set<string>;
   installingDiscover: ReadonlyMap<string, string>;
+  authenticatingSourceId: string | null;
   onQueryChange: (q: string) => void;
   onInstall: (item: DiscoveredPlugin) => void;
+  onAuthenticateSource: (source: DiscoverSourceStatus) => void;
 }
 
 interface DiscoverControlsProps {
@@ -255,8 +258,10 @@ export function DiscoverPluginsView({
   installedByID,
   installedIDSet,
   installingDiscover,
+  authenticatingSourceId,
   onQueryChange,
   onInstall,
+  onAuthenticateSource,
 }: DiscoverPluginsViewProps) {
   const { L } = useI18n();
   const [discoverKind, setDiscoverKind] = useState("");
@@ -325,6 +330,37 @@ export function DiscoverPluginsView({
           <span>{discoverData.error}</span>
         </div>
       )}
+
+      {(discoverData?.sources ?? [])
+        .filter((s) => s.authRequired)
+        .map((src) => {
+          const canLogin = Boolean(src.canBrowserAuth && supportsDesktopPluginAuth());
+          const busy = authenticatingSourceId === src.id;
+          const msg =
+            src.authMessage ||
+            L(`${src.name} 需要登录后才能浏览和安装插件`, `Sign in to ${src.name} to browse and install plugins`);
+          return (
+            <div key={src.id} className="plg-notice is-auth" role="status">
+              <LogIn size={13} />
+              <span>
+                {msg}
+                {!canLogin
+                  ? L("（请在猫咖桌面端登录，或本机配置 Git 凭据）", " (Sign in via Clowder Desktop or configure local Git credentials)")
+                  : ""}
+              </span>
+              {canLogin && (
+                <button
+                  type="button"
+                  className="btn primary btn-sm"
+                  disabled={authenticatingSourceId !== null}
+                  onClick={() => onAuthenticateSource(src)}
+                >
+                  {busy ? L("登录中…", "Signing in…") : src.authLabel || L(`登录 ${src.name}`, `Sign in to ${src.name}`)}
+                </button>
+              )}
+            </div>
+          );
+        })}
 
       {discoverLoading && !discoverData ? (
         <div className="plg-empty">{L("正在扫描插件源…", "Scanning plugin sources…")}</div>

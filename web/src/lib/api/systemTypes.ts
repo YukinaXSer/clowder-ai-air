@@ -323,6 +323,11 @@ export interface DiscoverSourceStatus {
   count: number;
   error?: string;
   official?: boolean;
+  authRequired?: boolean;
+  authLabel?: string;
+  authMessage?: string;
+  authPluginId?: string;
+  canBrowserAuth?: boolean;
 }
 
 export interface PluginDiscoverResponse {

@@ -281,6 +281,7 @@ func (s *desktopShell) buildTrayMenu(
 	s.uiMu.Unlock()
 	if br != nil {
 		br.SetSystemHandler(sysCtrl)
+		br.SetPluginAuthHandler(newDesktopPluginAuthController(s.dataPath))
 	}
 
 	trayMenu.AddSeparator()

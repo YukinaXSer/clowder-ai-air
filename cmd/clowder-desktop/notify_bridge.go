@@ -268,6 +268,9 @@ type desktopBridge struct {
 	systemMu   sync.RWMutex
 	systemCtrl desktopSystemHandler
 
+	pluginAuthMu   sync.RWMutex
+	pluginAuthCtrl desktopPluginAuthHandler
+
 	mu             sync.Mutex
 	clients        map[chan bridgeSSEEvent]struct{}
 	pendingUpdates map[chan bridgeSSEEvent]bridgeSSEEvent
@@ -298,6 +301,7 @@ type desktopBridgeBootstrap struct {
 	SupportsEmbeddedBrowser bool   `json:"supportsEmbeddedBrowser"`
 	SupportsQuickBrowser    bool   `json:"supportsQuickBrowser"`
 	SupportsSystemControls  bool   `json:"supportsSystemControls"`
+	SupportsPluginAuth      bool   `json:"supportsPluginAuth"`
 	CustomTitlebar          bool   `json:"customTitlebar"`
 }
 
@@ -374,6 +378,7 @@ func startDesktopBridge(backendURL string, notifier nativeNotifier, onFocus func
 	mux.HandleFunc("/window/appearance", b.handleWindowAppearance)
 	mux.HandleFunc("/backend/recover", b.handleBackendRecover)
 	b.registerSystemRoutes(mux)
+	b.registerPluginAuthRoutes(mux)
 	mux.HandleFunc("/events", b.handleEvents)
 
 	b.server = &http.Server{
@@ -409,6 +414,7 @@ func (b *desktopBridge) WindowURL(backendURL string) string {
 		SupportsEmbeddedBrowser: supportsEmbeddedBrowserPlatform(),
 		SupportsQuickBrowser:    runtime.GOOS != "linux",
 		SupportsSystemControls:  true,
+		SupportsPluginAuth:      supportsPluginAuthBrowserPlatform(),
 		CustomTitlebar:          supportsCustomTitlebar(),
 	})
 	if err != nil {

@@ -167,6 +167,23 @@ func (s *Server) handleDiscoverPlugins(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
+func writePluginActionError(w http.ResponseWriter, err error) {
+	var authErr *plugins.ErrPluginSourceAuthRequired
+	if errors.As(err, &authErr) {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{
+			"error":          authErr.Error(),
+			"authRequired":   true,
+			"pluginId":       authErr.PluginID,
+			"sourceId":       authErr.SourceID,
+			"sourceName":     authErr.SourceName,
+			"authLabel":      authErr.AuthLabel,
+			"canBrowserAuth": authErr.CanBrowserAuth,
+		})
+		return
+	}
+	writeErr(w, http.StatusBadRequest, err)
+}
+
 func (s *Server) handleInstallPlugin(w http.ResponseWriter, r *http.Request) {
 	pm := s.requirePlugins(w)
 	if pm == nil {
@@ -179,7 +196,7 @@ func (s *Server) handleInstallPlugin(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := pm.Install(r.Context(), req)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
+		writePluginActionError(w, err)
 		return
 	}
 	list, rev := pm.ListSnapshot()
@@ -217,7 +234,7 @@ func (s *Server) handleUpdatePlugin(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSpace(r.PathValue("id"))
 	info, result, err := pm.Update(r.Context(), id)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
+		writePluginActionError(w, err)
 		return
 	}
 	list, rev := pm.ListSnapshot()

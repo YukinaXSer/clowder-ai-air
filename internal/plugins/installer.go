@@ -112,7 +112,7 @@ func (m *Manager) Install(ctx context.Context, req InstallRequest) (InstallResul
 	}
 	defer procutil.RemoveAll(tmpDir)
 
-	rootDir, commit, err := fetchPluginSourceDir(ctx, srcType, src, strings.TrimSpace(req.Ref), tmpDir)
+	rootDir, commit, err := m.fetchPluginSourceDir(ctx, srcType, src, strings.TrimSpace(req.Subpath), strings.TrimSpace(req.Ref), tmpDir)
 	if err != nil {
 		return InstallResult{}, err
 	}
@@ -139,7 +139,7 @@ func (m *Manager) Install(ctx context.Context, req InstallRequest) (InstallResul
 	return InstallResult{Installed: m.collectPluginInfos(installedIDs), Skipped: skipped}, nil
 }
 
-func fetchPluginSourceDir(ctx context.Context, srcType, src, ref, tmpDir string) (string, string, error) {
+func (m *Manager) fetchPluginSourceDir(ctx context.Context, srcType, src, subpath, ref, tmpDir string) (string, string, error) {
 	switch srcType {
 	case "local":
 		st, err := os.Stat(src)
@@ -151,6 +151,9 @@ func fetchPluginSourceDir(ctx context.Context, srcType, src, ref, tmpDir string)
 		}
 		return src, "", nil
 	case "git":
+		if ps, ok := m.matchPluginSourceForURL(src); ok && ps.HasFetchHook() {
+			return m.fetchFromActivePluginSource(ctx, ps, src, subpath, ref, tmpDir)
+		}
 		rootDir := filepath.Join(tmpDir, "repo")
 		commit, err := fetchGitSource(ctx, src, ref, rootDir)
 		return rootDir, commit, err
@@ -656,25 +659,37 @@ func downloadAndExtractArchiveFormat(ctx context.Context, rawURL, destDir, forma
 	}
 	tmpFile.Close()
 
+	if format == "" {
+		lower := strings.ToLower(rawURL)
+		if strings.HasSuffix(lower, ".zip") {
+			format = "zip"
+		} else {
+			format = "tar.gz"
+		}
+	}
+	return extractArchiveAndUnwrap(tmpPath, destDir, format)
+}
+
+func extractArchiveAndUnwrap(archivePath, destDir, format string) error {
 	if err := os.MkdirAll(destDir, 0o755); err != nil {
 		return err
 	}
 	useZip := strings.EqualFold(format, "zip")
 	if format == "" {
-		lower := strings.ToLower(rawURL)
+		lower := strings.ToLower(archivePath)
 		useZip = strings.HasSuffix(lower, ".zip")
 	}
 	if useZip {
-		if err := extractZipSafe(tmpPath, destDir); err != nil {
+		if err := extractZipSafe(archivePath, destDir); err != nil {
 			return err
 		}
 	} else {
-		if err := extractTarGzSafe(tmpPath, destDir); err != nil {
+		if err := extractTarGzSafe(archivePath, destDir); err != nil {
 			return err
 		}
 	}
 
-	// Unwrap single top-level directory (common in GitHub tarballs/zips).
+	// Unwrap single top-level directory (common in GitHub / CodeHub tarballs/zips).
 	entries, err := os.ReadDir(destDir)
 	if err == nil && len(entries) == 1 && entries[0].IsDir() {
 		inner := filepath.Join(destDir, entries[0].Name())

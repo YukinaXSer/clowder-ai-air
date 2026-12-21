@@ -6,12 +6,17 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"runtime"
 	"strings"
 	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/opener"
 	"github.com/meow-club/clowder-ai-air/internal/plugins"
 )
+
+func supportsPluginAuthBrowserPlatform() bool {
+	return runtime.GOOS == "windows" || runtime.GOOS == "darwin"
+}
 
 const authBrowserDefaultTimeout = 5 * time.Minute
 
@@ -144,19 +149,41 @@ func captureAppUpdateAuth(ctx context.Context, prov plugins.ActiveAppUpdateProvi
 	if prov.Spec.Auth == nil {
 		return nil, errors.New("当前更新源未配置浏览器登录方式")
 	}
+	return captureHostBrowserAuth(ctx, prov.EffectiveSourceName(), prov.Spec.Auth, prov.EffectiveCookieURL())
+}
+
+// capturePluginSourceAuth opens the desktop built-in browser to perform interactive login
+// and returns the captured cookies and localStorage values for src.
+func capturePluginSourceAuth(ctx context.Context, src plugins.ActivePluginSource) (*plugins.AppUpdateAuthSession, error) {
+	if src.Spec.Auth == nil {
+		return nil, errors.New("当前插件源未配置浏览器登录方式")
+	}
+	return captureHostBrowserAuth(ctx, src.Spec.Name, src.Spec.Auth, src.EffectiveCookieURL())
+}
+
+func captureHostBrowserAuth(
+	ctx context.Context,
+	sourceName string,
+	auth *plugins.HostAppUpdateAuthSpec,
+	cookieURL string,
+) (*plugins.AppUpdateAuthSession, error) {
 	if ctx == nil {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(context.Background(), authBrowserDefaultTimeout)
 		defer cancel()
 	}
-	title := dt("登录 · "+prov.EffectiveSourceName(), "Sign In · "+prov.EffectiveSourceName())
+	name := strings.TrimSpace(sourceName)
+	title := dt("登录 · Clowder AI", "Sign In · Clowder AI")
+	if name != "" {
+		title = dt("登录 · "+name, "Sign In · "+name)
+	}
 	req := authBrowserRequest{
 		Title:           title,
-		LoginURL:        prov.Spec.Auth.LoginURL,
-		CookieURL:       prov.EffectiveCookieURL(),
-		StorageKeys:     prov.Spec.Auth.StorageKeys,
-		ReadyStorageKey: prov.Spec.Auth.ReadyStorageKey,
-		ReadyCookieName: prov.Spec.Auth.ReadyCookieName,
+		LoginURL:        auth.LoginURL,
+		CookieURL:       cookieURL,
+		StorageKeys:     auth.StorageKeys,
+		ReadyStorageKey: auth.ReadyStorageKey,
+		ReadyCookieName: auth.ReadyCookieName,
 	}
 	return captureAuthSessionNative(ctx, req)
 }

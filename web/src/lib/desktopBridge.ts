@@ -28,6 +28,7 @@ export interface DesktopBridgeInfo {
   supportsQuickBrowser?: boolean;
   supportsEmbeddedBrowser?: boolean;
   supportsSystemControls?: boolean;
+  supportsPluginAuth?: boolean;
   customTitlebar?: boolean;
 }
 
@@ -138,6 +139,9 @@ function normalizeBridgeInfo(raw: unknown): DesktopBridgeInfo | null {
   if (typeof obj.supportsSystemControls === "boolean") {
     out.supportsSystemControls = obj.supportsSystemControls;
   }
+  if (typeof obj.supportsPluginAuth === "boolean") {
+    out.supportsPluginAuth = obj.supportsPluginAuth;
+  }
   if (typeof obj.customTitlebar === "boolean") {
     out.customTitlebar = obj.customTitlebar;
   }
@@ -246,6 +250,38 @@ export function supportsDesktopQuickBrowser(): boolean {
 
 export function supportsDesktopSystemControls(): boolean {
   return Boolean(getDesktopBridgeInfo()?.supportsSystemControls);
+}
+
+export function supportsDesktopPluginAuth(): boolean {
+  return Boolean(getDesktopBridgeInfo()?.supportsPluginAuth);
+}
+
+export interface DesktopPluginAuthResult {
+  ok: boolean;
+  cancelled?: boolean;
+  capturedAt?: string;
+}
+
+export async function captureDesktopPluginSourceAuth(
+  pluginId: string,
+  sourceId: string,
+): Promise<DesktopPluginAuthResult> {
+  const res = await bridgeFetch("/plugin-auth/capture", {
+    method: "POST",
+    body: { pluginId, sourceId },
+  });
+  if (!res) {
+    throw new Error(tr("当前环境不支持内置浏览器登录", "Built-in browser sign-in is unavailable here"));
+  }
+  const data = (await res.json().catch(() => ({}))) as Partial<DesktopPluginAuthResult> & { error?: string };
+  if (!res.ok) {
+    throw new Error(data.error || tr("内网登录失败", "Sign-in failed"));
+  }
+  return {
+    ok: Boolean(data.ok),
+    cancelled: Boolean(data.cancelled),
+    capturedAt: typeof data.capturedAt === "string" ? data.capturedAt : undefined,
+  };
 }
 
 export function getDesktopPlatform(): string {

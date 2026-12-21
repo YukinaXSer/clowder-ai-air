@@ -6,14 +6,23 @@ export class ApiError extends Error {
   readonly code?: string;
   readonly path?: string;
   readonly existing?: string[];
+  readonly data?: Record<string, unknown>;
 
-  constructor(status: number, message: string, code?: string, path?: string, existing?: string[]) {
+  constructor(
+    status: number,
+    message: string,
+    code?: string,
+    path?: string,
+    existing?: string[],
+    data?: Record<string, unknown>,
+  ) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.code = code;
     this.path = path;
     this.existing = existing;
+    this.data = data;
   }
 }
 
@@ -189,23 +198,22 @@ export async function req<T>(path: string, init?: ReqOptions, hostId?: string): 
     let code: string | undefined;
     let errPath: string | undefined;
     let existing: string[] | undefined;
+    let payloadData: Record<string, unknown> | undefined;
     try {
-      const data = (await res.json()) as {
-        error?: string;
-        code?: string;
-        path?: string;
-        existing?: string[];
-      };
-      if (data.error) msg = data.error;
-      if (data.code) code = data.code;
-      if (data.path) errPath = data.path;
-      if (Array.isArray(data.existing)) {
-        existing = data.existing.filter((x): x is string => typeof x === "string");
+      const data = (await res.json()) as Record<string, unknown>;
+      if (data && typeof data === "object") {
+        payloadData = data;
+        if (typeof data.error === "string" && data.error) msg = data.error;
+        if (typeof data.code === "string" && data.code) code = data.code;
+        if (typeof data.path === "string" && data.path) errPath = data.path;
+        if (Array.isArray(data.existing)) {
+          existing = data.existing.filter((x): x is string => typeof x === "string");
+        }
       }
     } catch {
       // ignore non-JSON
     }
-    throw new ApiError(res.status, msg, code, errPath, existing);
+    throw new ApiError(res.status, msg, code, errPath, existing, payloadData);
   }
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;

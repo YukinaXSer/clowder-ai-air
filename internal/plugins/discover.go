@@ -3,6 +3,7 @@ package plugins
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -68,12 +69,17 @@ type DiscoveredPlugin struct {
 
 // DiscoverSourceStatus reports per-source discovery counts and non-fatal errors.
 type DiscoverSourceStatus struct {
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	Badge    string `json:"badge,omitempty"`
-	Count    int    `json:"count"`
-	Error    string `json:"error,omitempty"`
-	Official bool   `json:"official,omitempty"`
+	ID             string `json:"id"`
+	Name           string `json:"name"`
+	Badge          string `json:"badge,omitempty"`
+	Count          int    `json:"count"`
+	Error          string `json:"error,omitempty"`
+	Official       bool   `json:"official,omitempty"`
+	AuthRequired   bool   `json:"authRequired,omitempty"`
+	AuthLabel      string `json:"authLabel,omitempty"`
+	AuthMessage    string `json:"authMessage,omitempty"`
+	AuthPluginID   string `json:"authPluginId,omitempty"`
+	CanBrowserAuth bool   `json:"canBrowserAuth,omitempty"`
 }
 
 // DiscoverResponse is returned by GET /api/v1/plugins/discover and `clowder plugin discover`.
@@ -301,7 +307,16 @@ func (m *Manager) discoverMerged(ctx context.Context, st *discoverState, now tim
 				},
 			}
 			if err != nil {
-				res.status.Error = err.Error()
+				var authErr *ErrPluginSourceAuthRequired
+				if errors.As(err, &authErr) {
+					res.status.AuthRequired = true
+					res.status.AuthLabel = authErr.AuthLabel
+					res.status.AuthMessage = authErr.Error()
+					res.status.AuthPluginID = authErr.PluginID
+					res.status.CanBrowserAuth = authErr.CanBrowserAuth
+				} else {
+					res.status.Error = err.Error()
+				}
 			} else {
 				res.ok = true
 				res.plugins = items
@@ -334,14 +349,18 @@ func (m *Manager) discoverMerged(ctx context.Context, st *discoverState, now tim
 	})
 
 	var (
-		merged   []DiscoveredPlugin
-		statuses = make([]DiscoverSourceStatus, 0, len(results))
-		seen     = map[string]bool{}
-		anyOK    bool
-		errParts []string
+		merged          []DiscoveredPlugin
+		statuses        = make([]DiscoverSourceStatus, 0, len(results))
+		seen            = map[string]bool{}
+		anyOK           bool
+		anyAuthRequired bool
+		errParts        []string
 	)
 	for _, r := range results {
 		statuses = append(statuses, r.status)
+		if r.status.AuthRequired {
+			anyAuthRequired = true
+		}
 		if r.ok {
 			anyOK = true
 			for _, it := range r.plugins {
@@ -373,6 +392,13 @@ func (m *Manager) discoverMerged(ctx context.Context, st *discoverState, now tim
 	partialErr := ""
 	if len(errParts) > 0 {
 		partialErr = "部分插件源暂不可达（其余来源已正常加载）：" + strings.Join(errParts, "；")
+	}
+	if anyAuthRequired {
+		// Do not persist an auth-gated partial snapshot to cache so login immediately unlocks fresh results.
+		return DiscoverResponse{
+			Topic: DiscoverTopic, Source: "merged", UpdatedAt: now.Format(time.RFC3339),
+			Error: partialErr, Sources: statuses, Plugins: m.annotateInstalled(cloneDiscoverSlice(merged)),
+		}
 	}
 	return m.storeAndBuildDiscoverResponse(st, now, "merged", now.Format(time.RFC3339), fp, merged, statuses, partialErr)
 }

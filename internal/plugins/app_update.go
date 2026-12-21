@@ -162,7 +162,20 @@ func (p ActiveAppUpdateProvider) ClearAuthSession() error {
 
 // LoadAppUpdateAuthSession reads the stored 0600 credential JSON for pluginID.
 func LoadAppUpdateAuthSession(pluginsDir, pluginID string) (*AppUpdateAuthSession, error) {
-	fp := AppUpdateAuthSessionPath(pluginsDir, pluginID)
+	return loadAuthSessionFile(AppUpdateAuthSessionPath(pluginsDir, pluginID))
+}
+
+// SaveAppUpdateAuthSession atomically writes captured credentials with mode 0600.
+func SaveAppUpdateAuthSession(pluginsDir, pluginID string, sess *AppUpdateAuthSession) error {
+	return saveAuthSessionFile(AppUpdateAuthSessionPath(pluginsDir, pluginID), sess)
+}
+
+// ClearAppUpdateAuthSession deletes any stored credentials for pluginID.
+func ClearAppUpdateAuthSession(pluginsDir, pluginID string) error {
+	return clearAuthSessionFile(AppUpdateAuthSessionPath(pluginsDir, pluginID))
+}
+
+func loadAuthSessionFile(fp string) (*AppUpdateAuthSession, error) {
 	if fp == "" {
 		return nil, nil
 	}
@@ -183,14 +196,12 @@ func LoadAppUpdateAuthSession(pluginsDir, pluginID string) (*AppUpdateAuthSessio
 	return &sess, nil
 }
 
-// SaveAppUpdateAuthSession atomically writes captured credentials with mode 0600.
-func SaveAppUpdateAuthSession(pluginsDir, pluginID string, sess *AppUpdateAuthSession) error {
-	fp := AppUpdateAuthSessionPath(pluginsDir, pluginID)
+func saveAuthSessionFile(fp string, sess *AppUpdateAuthSession) error {
 	if fp == "" {
 		return errors.New("invalid plugin auth session path")
 	}
 	if sess == nil || sess.IsEmpty() {
-		return ClearAppUpdateAuthSession(pluginsDir, pluginID)
+		return clearAuthSessionFile(fp)
 	}
 	if sess.CapturedAt == "" {
 		sess.CapturedAt = time.Now().UTC().Format(time.RFC3339)
@@ -219,9 +230,7 @@ func SaveAppUpdateAuthSession(pluginsDir, pluginID string, sess *AppUpdateAuthSe
 	return nil
 }
 
-// ClearAppUpdateAuthSession deletes any stored credentials for pluginID.
-func ClearAppUpdateAuthSession(pluginsDir, pluginID string) error {
-	fp := AppUpdateAuthSessionPath(pluginsDir, pluginID)
+func clearAuthSessionFile(fp string) error {
 	if fp == "" {
 		return nil
 	}
