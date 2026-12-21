@@ -1,4 +1,4 @@
-import { Inbox, Plus, Sun } from "lucide-react";
+import { Cat, Inbox, Plus } from "lucide-react";
 import { type MutableRefObject, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Agent, CompanionSnapshot, GroupResult, Project, Topic } from "../lib/api";
 import {
@@ -128,6 +128,7 @@ function SidebarTopNav({
     working: companionWorking,
     pendingLoops: companionPendingLoops,
     unread: companionUnread,
+    lastOrganizeSummary: companion?.config.lastOrganizeSummary,
     isEn,
   });
   const companionTooltip = buildCompanionSidebarTooltip({
@@ -142,51 +143,79 @@ function SidebarTopNav({
         (companionMainAgent ? (
           <button
             type="button"
-            className={`sb-nav-item sb-companion-item${companionActive ? " is-selected" : ""}`}
+            className={`sb-partner-card${companionActive ? " is-selected" : ""}`}
             onClick={onOpenCompanion}
             title={companionTooltip}
           >
-            <Sun size={15} strokeWidth={1.8} />
-            <span className="sb-companion-label">{L("日常", "Daily")}</span>
-            <span className="sb-companion-right">
-              {companionWorking && <WorkingIndicator size={11} />}
-              <span className="sb-companion-ava-wrap">
-                <AgentAvatar agent={companionMainAgent} size={AVATAR_SIZE.inline} />
-                {(companionUnread || companion?.organizing) && (
-                  <span
-                    className={`sb-companion-dot${companion?.organizing ? " is-breathing" : ""}`}
-                    aria-hidden="true"
-                  />
+            <span className="sb-companion-ava-wrap">
+              <AgentAvatar
+                agent={companionMainAgent}
+                size={AVATAR_SIZE.list}
+                showHarnessCorner={false}
+              />
+              <span
+                className={`sb-companion-dot${
+                  companion?.organizing
+                    ? " is-organizing is-breathing"
+                    : companionUnread
+                      ? " is-unread"
+                      : ""
+                }`}
+                aria-hidden="true"
+              />
+            </span>
+            <span className="sb-partner-body">
+              <span className="sb-partner-top">
+                <span className="sb-partner-title">{L("伙伴", "Companion")}</span>
+                <span className="sb-partner-catname">{companionMainAgent.displayName}</span>
+                {(companionWorking || companionPendingLoops > 0) && (
+                  <span className="sb-partner-right">
+                    {companionWorking && <WorkingIndicator size={11} />}
+                    {companionPendingLoops > 0 && (
+                      <span className="sb-companion-badge">
+                        {companionPendingLoops > 99 ? "99+" : companionPendingLoops}
+                      </span>
+                    )}
+                  </span>
                 )}
               </span>
-              <span
-                className={`sb-companion-badge${companionPendingLoops === 0 ? " is-zero" : ""}`}
-              >
-                {companionPendingLoops > 99 ? "99+" : companionPendingLoops}
+              <span className={`sb-partner-sub${companion?.organizing ? " is-organizing" : ""}`}>
+                {companionStatusText}
               </span>
             </span>
           </button>
         ) : (
           <div
-            className={`sb-nav-item sb-companion-item is-setup${companionActive ? " is-selected" : ""}`}
+            className={`sb-partner-card is-setup${companionActive ? " is-selected" : ""}`}
           >
             <button
               type="button"
-              className="sb-companion-main"
+              className="sb-partner-hit"
               onClick={onOpenCompanion}
               title={companionTooltip}
-            >
-              <Sun size={15} strokeWidth={1.8} />
-              <span className="sb-companion-label">{L("日常", "Daily")}</span>
-            </button>
-            <button
-              type="button"
-              className="sb-companion-setup-btn"
-              title={L("前往成员设置配置主猫", "Open member settings to configure a Main Cat")}
-              onClick={() => onOpenMemberSettings()}
-            >
-              {L("去配置", "Set up")}
-            </button>
+              aria-label={L("打开伙伴对话", "Open Companion")}
+            />
+            <span className="sb-companion-ava-wrap">
+              <span className="sb-partner-ava-placeholder" aria-hidden="true">
+                <Cat size={16} strokeWidth={1.8} />
+              </span>
+            </span>
+            <span className="sb-partner-body">
+              <span className="sb-partner-top">
+                <span className="sb-partner-title">{L("伙伴", "Companion")}</span>
+                <button
+                  type="button"
+                  className="sb-companion-setup-btn"
+                  title={L("前往成员设置配置主猫", "Open member settings to configure a Main Cat")}
+                  onClick={() => onOpenMemberSettings()}
+                >
+                  {L("去配置", "Set up")}
+                </button>
+              </span>
+              <span className="sb-partner-sub">
+                {L("未配置主猫，点击右侧去设置", "No Main Cat yet — click Set up")}
+              </span>
+            </span>
           </div>
         ))}
       <button

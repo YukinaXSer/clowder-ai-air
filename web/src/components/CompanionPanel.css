@@ -767,7 +767,7 @@
   margin-top: 2px;
 }
 
-/* Companion daily topic topbar */
+/* Companion topic topbar */
 .comp-topbar-left {
   position: relative;
   display: flex;
@@ -785,20 +785,46 @@
   flex-shrink: 0;
 }
 
+.comp-topbar-sep {
+  color: var(--ink-3);
+  font-size: 0.85714rem;
+  flex-shrink: 0;
+}
+
+.comp-topbar-catname {
+  font-size: 0.89286rem;
+  font-weight: 400;
+  color: var(--ink-2);
+  min-width: 0;
+  max-width: 132px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.comp-topbar-chev {
+  color: var(--ink-3);
+  flex-shrink: 0;
+}
+
 .comp-maincat-anchor {
   position: relative;
   display: inline-flex;
   align-items: center;
-  flex-shrink: 0;
+  min-width: 0;
+  max-width: 100%;
+  flex-shrink: 1;
 }
 
 .comp-maincat-btn {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-  height: 26px;
-  padding: 0 5px 0 4px;
-  border-radius: 7px;
+  gap: 7px;
+  height: 30px;
+  padding: 0 7px 0 5px;
+  border-radius: 8px;
+  max-width: 260px;
+  min-width: 0;
   color: var(--ink-2);
   background: transparent;
   transition: background 110ms ease, color 110ms ease;
@@ -808,6 +834,11 @@
 .comp-maincat-btn.is-open {
   background: var(--hover);
   color: var(--ink-strong);
+}
+
+.comp-maincat-btn:hover .comp-topbar-chev,
+.comp-maincat-btn.is-open .comp-topbar-chev {
+  color: var(--ink-2);
 }
 
 .comp-maincat-setup-btn {

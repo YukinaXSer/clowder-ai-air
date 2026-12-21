@@ -172,31 +172,39 @@ function CompanionTopbarLeft({
 
   return (
     <div className="comp-topbar-left">
-      <span className="comp-topbar-title">{L("日常", "Daily")}</span>
       {companionMainAgent ? (
         <div className="comp-maincat-anchor" ref={mainCatPopRef}>
           <button
             type="button"
             className={`comp-maincat-btn${mainCatPopOpen ? " is-open" : ""}`}
-            title={mainCatPopOpen ? undefined : buildCompanionTopbarTooltip(companionMainAgent.displayName, isEn)}
+            title={
+              mainCatPopOpen
+                ? undefined
+                : buildCompanionTopbarTooltip(companionMainAgent.displayName, isEn)
+            }
             aria-label={L(
-              `主猫：${companionMainAgent.displayName}，点击切换日常主猫`,
-              `Main Cat: ${companionMainAgent.displayName}, click to switch daily Main Cat`,
+              `伙伴 · ${companionMainAgent.displayName}，点击切换常驻主猫`,
+              `Companion · ${companionMainAgent.displayName}, click to switch Main Cat`,
             )}
             aria-haspopup="menu"
             aria-expanded={mainCatPopOpen}
             onClick={() => setMainCatPopOpen((v) => !v)}
           >
-            <AgentAvatar agent={companionMainAgent} size={AVATAR_SIZE.compact} />
-            <ChevronDown size={12} strokeWidth={2} />
+            <AgentAvatar agent={companionMainAgent} size={AVATAR_SIZE.control} />
+            <span className="comp-topbar-title">{L("伙伴", "Companion")}</span>
+            <span className="comp-topbar-sep" aria-hidden="true">
+              ·
+            </span>
+            <span className="comp-topbar-catname">{companionMainAgent.displayName}</span>
+            <ChevronDown className="comp-topbar-chev" size={12} strokeWidth={2} />
           </button>
           {mainCatPopOpen && onSwitchCompanionMainCat && (
             <div
               className="comp-maincat-pop"
               role="menu"
-              aria-label={L("选择日常主猫", "Choose Main Cat")}
+              aria-label={L("选择常驻主猫", "Choose Main Cat")}
             >
-              <div className="comp-maincat-pop-title">{L("选择日常主猫", "Choose Main Cat")}</div>
+              <div className="comp-maincat-pop-title">{L("选择常驻主猫", "Choose Main Cat")}</div>
               {agents.map((ag) => {
                 const active = ag.id === companionMainAgent.id;
                 return (
@@ -221,16 +229,19 @@ function CompanionTopbarLeft({
           )}
         </div>
       ) : (
-        onOpenMemberSettings && (
-          <button
-            type="button"
-            className="comp-maincat-setup-btn"
-            title={L("前往成员设置配置主猫", "Open member settings to configure a Main Cat")}
-            onClick={() => onOpenMemberSettings("members")}
-          >
-            {L("去配置", "Set up")}
-          </button>
-        )
+        <>
+          <span className="comp-topbar-title">{L("伙伴", "Companion")}</span>
+          {onOpenMemberSettings && (
+            <button
+              type="button"
+              className="comp-maincat-setup-btn"
+              title={L("前往成员设置配置主猫", "Open member settings to configure a Main Cat")}
+              onClick={() => onOpenMemberSettings("members")}
+            >
+              {L("去配置主猫", "Set up Main Cat")}
+            </button>
+          )}
+        </>
       )}
       <span className="comp-topbar-status">
         {!companionMainAgent ? (

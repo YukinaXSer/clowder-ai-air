@@ -292,25 +292,31 @@ func (m *Manager) resolvedLocale(ctx context.Context) i18n.Locale {
 }
 
 func dailyTopicTitleForLocale(loc i18n.Locale) string {
-	return i18n.Pick(loc, "日常", "Daily")
+	return i18n.Pick(loc, "伙伴", "Companion")
 }
 
-// normalizeLegacyDailyTopicTitle migrates legacy "<name> · 日常" / "<name> · Daily"
-// titles to pure "日常" / "Daily" in their original language. It is idempotent and
-// preserves user-customized titles verbatim.
+// normalizeLegacyDailyTopicTitle migrates historical default titles ("<name> · 日常",
+// "<name> · Daily", "日常", "Daily") to pure "伙伴" / "Companion" in their original
+// language. It is idempotent and preserves user-customized titles verbatim.
 func normalizeLegacyDailyTopicTitle(title string) (string, bool) {
 	trimmed := strings.TrimSpace(title)
 	if trimmed == "" {
 		return title, false
 	}
+	if trimmed == "日常" {
+		return "伙伴", true
+	}
+	if trimmed == "Daily" {
+		return "Companion", true
+	}
 	if strings.HasSuffix(trimmed, " · 日常") {
 		if strings.TrimSpace(strings.TrimSuffix(trimmed, " · 日常")) != "" {
-			return "日常", true
+			return "伙伴", true
 		}
 	}
 	if strings.HasSuffix(trimmed, " · Daily") {
 		if strings.TrimSpace(strings.TrimSuffix(trimmed, " · Daily")) != "" {
-			return "Daily", true
+			return "Companion", true
 		}
 	}
 	return title, false

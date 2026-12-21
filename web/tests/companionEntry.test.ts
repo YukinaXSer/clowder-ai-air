@@ -11,7 +11,7 @@ import { parseTooltipContent } from "../src/lib/tooltip.ts";
 
 const SRC_DIR = path.resolve(import.meta.dirname, "../src");
 
-test("companion sidebar tooltip keeps Daily/日常 on first line regardless of member name length", () => {
+test("companion sidebar tooltip keeps Companion/伙伴 on first line regardless of member name length", () => {
   const longName = "DeepSeek RD opencode — Ultra Long Engineering Agent Name";
 
   const zhRaw = buildCompanionSidebarTooltip({
@@ -20,8 +20,8 @@ test("companion sidebar tooltip keeps Daily/日常 on first line regardless of m
     isEn: false,
   });
   assert.deepEqual(parseTooltipContent(zhRaw), {
-    main: "日常",
-    sub: `主猫：${longName} · 3 条挂念待跟进`,
+    main: "伙伴",
+    sub: `常驻主猫：${longName} · 3 条挂念待跟进`,
   });
 
   const enRaw = buildCompanionSidebarTooltip({
@@ -30,21 +30,48 @@ test("companion sidebar tooltip keeps Daily/日常 on first line regardless of m
     isEn: true,
   });
   assert.deepEqual(parseTooltipContent(enRaw), {
-    main: "Daily",
+    main: "Companion",
     sub: `Main Cat: ${longName} · Organizing memories…`,
   });
+});
+
+test("companion sidebar status reflects dynamic warm subtitle priority", () => {
+  assert.equal(
+    buildCompanionSidebarStatus({ pendingLoops: 1, isEn: true }),
+    "1 follow-up pending",
+  );
+  assert.equal(
+    buildCompanionSidebarStatus({ pendingLoops: 2, isEn: true }),
+    "2 follow-ups pending",
+  );
+  assert.equal(
+    buildCompanionSidebarStatus({
+      pendingLoops: 0,
+      lastOrganizeSummary: "扫描 2 个话题 · 更新 1 条记忆",
+      isEn: false,
+    }),
+    "扫描 2 个话题 · 更新 1 条记忆",
+  );
+  assert.equal(
+    buildCompanionSidebarStatus({ pendingLoops: 0, lastOrganizeSummary: "   ", isEn: false }),
+    "平时聊聊天，我来记住你",
+  );
+  assert.equal(
+    buildCompanionSidebarStatus({ pendingLoops: 0, isEn: true }),
+    "Chat anytime — I'll remember for you",
+  );
 });
 
 test("companion sidebar tooltip handles empty member setup state and multiline names", () => {
   const zhEmpty = buildCompanionSidebarTooltip({ displayName: null, isEn: false });
   assert.deepEqual(parseTooltipContent(zhEmpty), {
-    main: "日常",
+    main: "伙伴",
     sub: "尚未配置主猫 · 点击去配置添加成员",
   });
 
   const enEmpty = buildCompanionSidebarTooltip({ displayName: "", isEn: true });
   assert.deepEqual(parseTooltipContent(enEmpty), {
-    main: "Daily",
+    main: "Companion",
     sub: "No Main Cat yet · Set up a member to start",
   });
 
@@ -54,47 +81,62 @@ test("companion sidebar tooltip handles empty member setup state and multiline n
     isEn: false,
   });
   assert.deepEqual(parseTooltipContent(weirdName), {
-    main: "日常",
-    sub: "主猫：DeepSeek RD opencode · 回复中…",
+    main: "伙伴",
+    sub: "常驻主猫：DeepSeek RD opencode · 回复中…",
   });
 });
 
-test("companion topbar tooltip shows main cat on first line and switch hint on second line", () => {
+test("companion topbar tooltip shows partner + main cat on first line and switch hint on second line", () => {
   assert.deepEqual(
     parseTooltipContent(buildCompanionTopbarTooltip("DeepSeek RD opencode", false)),
     {
-      main: "主猫：DeepSeek RD opencode",
-      sub: "点击切换日常主猫",
+      main: "伙伴 · DeepSeek RD opencode",
+      sub: "点击切换常驻主猫",
     },
   );
   assert.deepEqual(
     parseTooltipContent(buildCompanionTopbarTooltip("DeepSeek RD opencode", true)),
     {
-      main: "Main Cat: DeepSeek RD opencode",
-      sub: "Click to switch daily Main Cat",
+      main: "Companion · DeepSeek RD opencode",
+      sub: "Click to switch Main Cat",
     },
   );
 });
 
-test("Sidebar and ChatTopbar keep daily entry visible without members and align with compact avatar sizes", () => {
+test("Sidebar and ChatTopbar implement Plan A borderless partner card and unified topbar trigger", () => {
   const sidebarSrc = fs.readFileSync(path.join(SRC_DIR, "components/Sidebar.tsx"), "utf8");
   const topbarSrc = fs.readFileSync(path.join(SRC_DIR, "components/chat/ChatTopbar.tsx"), "utf8");
   const sidebarCss = fs.readFileSync(path.join(SRC_DIR, "components/Sidebar.css"), "utf8");
+  const compCss = fs.readFileSync(path.join(SRC_DIR, "components/CompanionPanel.css"), "utf8");
 
-  // Sidebar daily entry uses .sb-nav-item baseline, Sun icon, 16px inline avatar, and setup CTA when no agent exists.
-  assert.match(sidebarSrc, /className=\{`sb-nav-item sb-companion-item/);
-  assert.match(sidebarSrc, /<Sun size=\{15\} strokeWidth=\{1\.8\} \/>/);
-  assert.match(sidebarSrc, /<AgentAvatar agent=\{companionMainAgent\} size=\{AVATAR_SIZE\.inline\} \/>/);
+  // Sidebar uses Plan A floating partner card without Sun icon, with 30px live avatar (no harness corner overlap)
+  // and keeps empty-state setup CTA visible when no agent exists.
+  assert.match(sidebarSrc, /className=\{`sb-partner-card/);
+  assert.doesNotMatch(sidebarSrc, /<Sun\b/);
+  assert.match(
+    sidebarSrc,
+    /<AgentAvatar[\s\S]*?agent=\{companionMainAgent\}[\s\S]*?size=\{AVATAR_SIZE\.list\}[\s\S]*?showHarnessCorner=\{false\}/,
+  );
   assert.doesNotMatch(sidebarSrc, /onOpenCompanion\s*&&\s*companionMainAgent\s*&&/);
+  assert.match(sidebarSrc, /companionPendingLoops > 0 &&/);
+  assert.doesNotMatch(sidebarSrc, /sb-companion-badge.*is-zero/);
   assert.match(sidebarSrc, /sb-companion-setup-btn/);
   assert.match(sidebarSrc, /onOpenMemberSettings\(\)/);
 
-  // Sidebar loop badge uses amber-tint pill for >0 and aligns 0 with .is-zero.
+  // Partner card CSS must stay borderless (zero border / border-left / 1px outline ring).
+  const cardBlocks = sidebarCss.match(/\.sb-partner-card(?::hover|\.is-selected)?\s*\{[^}]*\}/g) ?? [];
+  assert.ok(cardBlocks.length >= 3, "expected default, hover, and selected .sb-partner-card rules");
+  for (const block of cardBlocks) {
+    assert.doesNotMatch(block, /\bborder(?:-left|-color)?\s*:/, `border forbidden on ${block}`);
+    assert.doesNotMatch(block, /0 0 0 1px/, `1px outline ring forbidden on ${block}`);
+  }
   assert.match(sidebarCss, /\.sb-companion-badge\s*\{[\s\S]*background:\s*var\(--amber-tint\)/);
-  assert.match(sidebarCss, /\.sb-companion-badge\.is-zero\s*\{[\s\S]*padding:\s*0/);
+  assert.doesNotMatch(sidebarCss, /\.sb-companion-badge\.is-zero/);
 
-  // ChatTopbar keeps companion topbar active even when companionMainAgent is null and uses 18px compact avatar.
+  // ChatTopbar consolidates into a single compact trigger with 20px control avatar, truncated name, and setup CTA.
   assert.doesNotMatch(topbarSrc, /isCompanionTopic\s*&&\s*companionMainAgent\s*\?/);
-  assert.match(topbarSrc, /<AgentAvatar agent=\{companionMainAgent\} size=\{AVATAR_SIZE\.compact\} \/>/);
+  assert.match(topbarSrc, /<AgentAvatar agent=\{companionMainAgent\} size=\{AVATAR_SIZE\.control\} \/>/);
+  assert.match(topbarSrc, /comp-topbar-catname/);
   assert.match(topbarSrc, /comp-maincat-setup-btn/);
+  assert.match(compCss, /\.comp-topbar-catname\s*\{[\s\S]*text-overflow:\s*ellipsis/);
 });
