@@ -4,10 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/meow-club/clowder-ai-air/internal/i18n"
 )
 
 const settingAgentsAutoSeeded = "agents_auto_seeded"
@@ -152,6 +154,8 @@ func (s *Store) AutoProvisionAgentsWithAccounts(ctx context.Context, installedAd
 
 // SyncInstalledAgents creates starter team members for any detected local CLI adapter
 // not yet represented in the current team, preserving caller order without touching existing members.
+// When a starter member's default name collides with an existing member, it automatically picks
+// a unique numbered name (with CustomName=true) rather than creating duplicate names.
 func (s *Store) SyncInstalledAgents(ctx context.Context, installedAdapters []string) ([]Agent, error) {
 	existing, err := s.ListAgents(ctx)
 	if err != nil {
@@ -163,6 +167,10 @@ func (s *Store) SyncInstalledAgents(ctx context.Context, installedAdapters []str
 		existingAdapters[strings.ToLower(strings.TrimSpace(a.Adapter))] = true
 		existingIDs[strings.ToLower(strings.TrimSpace(a.ID))] = true
 	}
+
+	style, _ := s.GetUIStyle(ctx)
+	loc := s.GetResolvedLocale(ctx)
+	known := append([]Agent(nil), existing...)
 
 	catalog := starterAgentCatalog()
 	byAdapter := make(map[string]Agent, len(catalog))
@@ -185,18 +193,174 @@ func (s *Store) SyncInstalledAgents(ctx context.Context, installedAdapters []str
 		if existingIDs[strings.ToLower(tmpl.ID)] {
 			tmpl.ID = ""
 		}
+		applyUniqueStarterAgentName(&tmpl, known, style, loc)
 		ag, err := s.CreateAgent(ctx, tmpl)
 		if err != nil {
 			return created, err
 		}
 		existingAdapters[tmpl.Adapter] = true
 		existingIDs[strings.ToLower(ag.ID)] = true
+		known = append(known, ag)
 		created = append(created, ag)
 	}
 	if len(created) > 0 {
 		_ = s.SetSetting(ctx, settingAgentsAutoSeeded, "1")
 	}
 	return created, nil
+}
+
+// NormalizeAgentNameKey normalizes a member display name or handle for case-insensitive
+// duplicate detection, trimming whitespace and any leading '@' characters.
+func NormalizeAgentNameKey(raw string) string {
+	return strings.ToLower(strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(raw), "@")))
+}
+
+// DeriveAgentMentionHandle converts a display name into a whitespace-free mention handle.
+func DeriveAgentMentionHandle(displayName string) string {
+	fields := strings.Fields(strings.TrimSpace(displayName))
+	if len(fields) == 0 {
+		return ""
+	}
+	return strings.Join(fields, "-")
+}
+
+func agentIdentityKeys(a Agent) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, raw := range []string{a.DisplayName, a.Name} {
+		if k := NormalizeAgentNameKey(raw); k != "" && !seen[k] {
+			seen[k] = true
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+// FindDuplicateAgentName checks whether candidate conflicts with any existing member's
+// resolved Name or DisplayName under (style, loc), excluding excludeID when non-empty.
+func FindDuplicateAgentName(candidate Agent, existing []Agent, excludeID string, style UIStyle, loc i18n.Locale) (string, bool) {
+	resolvedCand := ResolveAgentForStyleAndLocale(candidate, style, loc)
+	candKeys := agentIdentityKeys(resolvedCand)
+	if len(candKeys) == 0 {
+		return "", false
+	}
+	for _, other := range existing {
+		if excludeID != "" && other.ID == excludeID {
+			continue
+		}
+		resolvedOther := ResolveAgentForStyleAndLocale(other, style, loc)
+		otherKeys := map[string]bool{}
+		for _, k := range agentIdentityKeys(resolvedOther) {
+			otherKeys[k] = true
+		}
+		for _, ck := range candKeys {
+			if otherKeys[ck] {
+				label := strings.TrimSpace(resolvedCand.DisplayName)
+				if NormalizeAgentNameKey(label) != ck {
+					label = strings.TrimSpace(resolvedCand.Name)
+				}
+				if label == "" {
+					label = ck
+				}
+				return label, true
+			}
+		}
+	}
+	return "", false
+}
+
+// HasCrossStyleDefaultNameCollision reports whether any built-in/plugin default name for adapter
+// (across UI styles and locales) is already occupied by another member in existing.
+func HasCrossStyleDefaultNameCollision(adapter string, existing []Agent, excludeID string, style UIStyle, loc i18n.Locale) bool {
+	defaults := DefaultResolvedNamesForAdapter(adapter)
+	if len(defaults) == 0 {
+		return false
+	}
+	defaultKeys := make(map[string]bool, len(defaults))
+	for _, d := range defaults {
+		if k := NormalizeAgentNameKey(d); k != "" {
+			defaultKeys[k] = true
+		}
+	}
+	for _, other := range existing {
+		if excludeID != "" && other.ID == excludeID {
+			continue
+		}
+		for _, k := range agentIdentityKeys(ResolveAgentForStyleAndLocale(other, style, loc)) {
+			if defaultKeys[k] {
+				return true
+			}
+		}
+		if other.CustomName {
+			for _, k := range agentIdentityKeys(other) {
+				if defaultKeys[k] {
+					return true
+				}
+			}
+		} else {
+			for _, d := range DefaultResolvedNamesForAdapter(other.Adapter) {
+				if k := NormalizeAgentNameKey(d); k != "" && defaultKeys[k] {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// PickUniqueAgentName picks a non-colliding displayName and mention handle starting from baseName,
+// avoiding collisions with any existing member's resolved Name or DisplayName under (style, loc).
+func PickUniqueAgentName(baseName string, existing []Agent, style UIStyle, loc i18n.Locale) (displayName, handle string, usedBase bool) {
+	base := strings.TrimSpace(baseName)
+	if base == "" {
+		base = "Member"
+	}
+	used := make(map[string]bool, len(existing)*2)
+	for _, other := range existing {
+		resolved := ResolveAgentForStyleAndLocale(other, style, loc)
+		for _, k := range agentIdentityKeys(resolved) {
+			used[k] = true
+		}
+	}
+	isFree := func(display string) bool {
+		h := DeriveAgentMentionHandle(display)
+		return !used[NormalizeAgentNameKey(display)] && !used[NormalizeAgentNameKey(h)]
+	}
+	if isFree(base) {
+		return base, DeriveAgentMentionHandle(base), true
+	}
+	for n := 2; n < 10000; n++ {
+		display := fmt.Sprintf("%s %d", base, n)
+		if isFree(display) {
+			return display, DeriveAgentMentionHandle(display), false
+		}
+	}
+	fallback := fmt.Sprintf("%s %d", base, time.Now().UnixMilli())
+	return fallback, DeriveAgentMentionHandle(fallback), false
+}
+
+func applyUniqueStarterAgentName(tmpl *Agent, existing []Agent, style UIStyle, loc i18n.Locale) {
+	resolved := ResolveAgentForStyleAndLocale(*tmpl, style, loc)
+	base := strings.TrimSpace(resolved.DisplayName)
+	if base == "" {
+		base = strings.TrimSpace(resolved.Name)
+	}
+	if _, dup := FindDuplicateAgentName(*tmpl, existing, "", style, loc); dup {
+		displayName, handle, _ := PickUniqueAgentName(base, existing, style, loc)
+		tmpl.DisplayName = displayName
+		tmpl.Name = handle
+		tmpl.CustomName = true
+		return
+	}
+	if !tmpl.CustomName && HasCrossStyleDefaultNameCollision(tmpl.Adapter, existing, "", style, loc) {
+		tmpl.DisplayName = base
+		if h := DeriveAgentMentionHandle(base); h != "" {
+			tmpl.Name = h
+		} else {
+			tmpl.Name = base
+		}
+		tmpl.CustomName = true
+	}
 }
 
 // --- Agents ---

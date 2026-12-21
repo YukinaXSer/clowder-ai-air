@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/meow-club/clowder-ai-air/internal/i18n"
 )
 
 func TestStoreTopicProjectsAndSettings(t *testing.T) {
@@ -677,6 +679,122 @@ func TestAutoProvisionAndSyncInstalledAgents(t *testing.T) {
 	if err != nil || len(syncedAgain) != 0 {
 		t.Fatalf("expected idempotent sync, got %+v, err=%v", syncedAgain, err)
 	}
+}
+
+func TestSyncInstalledAgentsAvoidsDuplicateNames(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("catcafe zh-CN picks numbered unique name when default nickname is taken", func(t *testing.T) {
+		restore := i18n.SetHostLocaleForTest(i18n.LocaleZhCN)
+		defer restore()
+
+		s, err := Open(filepath.Join(t.TempDir(), "sync-dup-zh.db"))
+		if err != nil {
+			t.Fatalf("open: %v", err)
+		}
+		defer s.Close()
+
+		if _, err := s.CreateAgent(ctx, Agent{
+			ID: "8183ad15", Name: "宪宪", DisplayName: "宪宪", CustomName: true, Adapter: "antigravity", Available: true,
+		}); err != nil {
+			t.Fatalf("create existing 宪宪: %v", err)
+		}
+		if _, err := s.CreateAgent(ctx, Agent{
+			ID: "extra-2", Name: "宪宪-2", DisplayName: "其他名字", CustomName: true, Adapter: "gemini", Available: true,
+		}); err != nil {
+			t.Fatalf("create existing handle 宪宪-2: %v", err)
+		}
+
+		synced, err := s.SyncInstalledAgents(ctx, []string{"claude", "codex"})
+		if err != nil {
+			t.Fatalf("SyncInstalledAgents: %v", err)
+		}
+		if len(synced) != 2 {
+			t.Fatalf("expected 2 synced agents, got %+v", synced)
+		}
+
+		// claude default nickname "宪宪" and handle "宪宪-2" are both taken -> must skip to "宪宪 3".
+		cl := synced[0]
+		if cl.Adapter != "claude" || !cl.CustomName || cl.DisplayName != "宪宪 3" || cl.Name != "宪宪-3" {
+			t.Fatalf("expected claude deduplicated to 宪宪 3 / 宪宪-3 (customName=true), got %+v", cl)
+		}
+		// codex has no collision -> keeps default-following CustomName=false.
+		cx := synced[1]
+		if cx.Adapter != "codex" || cx.CustomName {
+			t.Fatalf("expected non-colliding codex to keep customName=false, got %+v", cx)
+		}
+	})
+
+	t.Run("catcafe en picks numbered English nickname when Clover is taken", func(t *testing.T) {
+		s, err := Open(filepath.Join(t.TempDir(), "sync-dup-en.db"))
+		if err != nil {
+			t.Fatalf("open: %v", err)
+		}
+		defer s.Close()
+		if err := s.SetLocalePref(ctx, i18n.PrefEn); err != nil {
+			t.Fatalf("SetLocalePref: %v", err)
+		}
+
+		if _, err := s.CreateAgent(ctx, Agent{
+			ID: "custom-clover", Name: "@@clover", DisplayName: "Clover", CustomName: true, Adapter: "antigravity", Available: true,
+		}); err != nil {
+			t.Fatalf("create existing Clover: %v", err)
+		}
+
+		synced, err := s.SyncInstalledAgents(ctx, []string{"claude"})
+		if err != nil {
+			t.Fatalf("SyncInstalledAgents: %v", err)
+		}
+		if len(synced) != 1 || !synced[0].CustomName || synced[0].DisplayName != "Clover 2" || synced[0].Name != "Clover-2" {
+			t.Fatalf("expected Clover 2 / Clover-2, got %+v", synced)
+		}
+	})
+
+	t.Run("minimal style locks customName when another style default nickname is already taken", func(t *testing.T) {
+		restore := i18n.SetHostLocaleForTest(i18n.LocaleZhCN)
+		defer restore()
+
+		s, err := Open(filepath.Join(t.TempDir(), "sync-dup-cross-style.db"))
+		if err != nil {
+			t.Fatalf("open: %v", err)
+		}
+		defer s.Close()
+
+		if err := s.SetUIStyle(ctx, UIStyleMinimal); err != nil {
+			t.Fatalf("SetUIStyle: %v", err)
+		}
+		if _, err := s.CreateAgent(ctx, Agent{
+			ID: "custom-xx", Name: "宪宪", DisplayName: "宪宪", CustomName: true, Adapter: "antigravity", Available: true,
+		}); err != nil {
+			t.Fatalf("create existing 宪宪: %v", err)
+		}
+
+		synced, err := s.SyncInstalledAgents(ctx, []string{"claude"})
+		if err != nil {
+			t.Fatalf("SyncInstalledAgents: %v", err)
+		}
+		if len(synced) != 1 || !synced[0].CustomName || synced[0].DisplayName != "Claude" || synced[0].Name != "Claude" {
+			t.Fatalf("expected claude locked to Claude (customName=true), got %+v", synced)
+		}
+
+		// Switching back to catcafe must NOT produce duplicate "宪宪" names.
+		if err := s.SetUIStyle(ctx, UIStyleCatCafe); err != nil {
+			t.Fatalf("SetUIStyle catcafe: %v", err)
+		}
+		all, err := s.ListAgents(ctx)
+		if err != nil {
+			t.Fatalf("ListAgents: %v", err)
+		}
+		resolved := ResolveAgentsForStyleAndLocale(all, UIStyleCatCafe, i18n.LocaleZhCN)
+		seen := map[string]bool{}
+		for _, a := range resolved {
+			key := NormalizeAgentNameKey(a.DisplayName)
+			if seen[key] {
+				t.Fatalf("duplicate resolved displayName %q after switching to catcafe: %+v", a.DisplayName, resolved)
+			}
+			seen[key] = true
+		}
+	})
 }
 
 func TestUpdateStreamingProgressRespectsStreamingStatus(t *testing.T) {

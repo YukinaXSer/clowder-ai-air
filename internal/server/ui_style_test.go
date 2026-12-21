@@ -393,4 +393,69 @@ func TestAgentNameUniquenessGuard(t *testing.T) {
 	}); code != http.StatusOK {
 		t.Fatalf("expected 200 updating model on 斑斑·丰, got %d", code)
 	}
+
+	// 8. Multi-'@' leading prefix still trips uniqueness guard.
+	if code, _ := doJSON(http.MethodPost, ts.URL+"/api/v1/agents", map[string]any{
+		"name":        "@@斑斑·丰",
+		"displayName": "其他名称",
+		"customName":  true,
+		"adapter":     "codex",
+		"available":   true,
+	}); code != http.StatusConflict {
+		t.Fatalf("expected 409 for @@斑斑·丰 handle collision, got %d", code)
+	}
+
+	// 9. Cross-style collision guard: create custom "宪宪", switch to minimal, then create default claude.
+	// It succeeds as "Claude" with customName=true so switching back to catcafe never collides.
+	if code, _ := doJSON(http.MethodPost, ts.URL+"/api/v1/agents", map[string]any{
+		"name":        "宪宪",
+		"displayName": "宪宪",
+		"customName":  true,
+		"adapter":     "codex",
+		"available":   true,
+	}); code != http.StatusCreated {
+		t.Fatalf("expected 201 creating custom 宪宪, got %d", code)
+	}
+	if code, _ := doJSON(http.MethodPut, ts.URL+"/api/v1/ui-style", map[string]any{
+		"style": "minimal",
+	}); code != http.StatusOK {
+		t.Fatalf("expected 200 switching to minimal, got %d", code)
+	}
+	code, createdClaude := doJSON(http.MethodPost, ts.URL+"/api/v1/agents", map[string]any{
+		"name":        "Claude",
+		"displayName": "Claude",
+		"customName":  false,
+		"adapter":     "claude",
+		"available":   true,
+	})
+	if code != http.StatusCreated {
+		t.Fatalf("expected 201 creating claude in minimal style, got %d (%v)", code, createdClaude)
+	}
+	if cn, _ := createdClaude["customName"].(bool); !cn {
+		t.Fatalf("expected cross-style collision to lock customName=true, got %v", createdClaude)
+	}
+	if code, _ := doJSON(http.MethodPut, ts.URL+"/api/v1/ui-style", map[string]any{
+		"style": "catcafe",
+	}); code != http.StatusOK {
+		t.Fatalf("expected 200 switching back to catcafe, got %d", code)
+	}
+	resp, err := http.Get(ts.URL + "/api/v1/agents")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/v1/agents: err=%v status=%v", err, resp.StatusCode)
+	}
+	defer resp.Body.Close()
+	var listOut struct {
+		Agents []store.Agent `json:"agents"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&listOut); err != nil {
+		t.Fatal(err)
+	}
+	seenNames := map[string]bool{}
+	for _, ag := range listOut.Agents {
+		key := store.NormalizeAgentNameKey(ag.DisplayName)
+		if seenNames[key] {
+			t.Fatalf("duplicate displayName %q after switching back to catcafe: %+v", ag.DisplayName, listOut.Agents)
+		}
+		seenNames[key] = true
+	}
 }

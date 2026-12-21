@@ -297,7 +297,9 @@ function useMemberCrudActions({
     setMemberErr(""); setOpenPop("none");
     const count = agents.filter((a) => a.adapter === h.id).length;
     const preset = findCatCafePreset(presets, h.id);
-    const baseName = uiStyle === "catcafe" && preset ? preset.nickname : h.label.split(" ")[0];
+    const baseName = uiStyle === "catcafe" && preset
+      ? preset.nickname
+      : (preset?.minimalName || h.label.split(" ")[0]);
     const picked = pickUniqueMemberName(baseName, agents);
     try {
       const created = await api.createAgent({
