@@ -594,14 +594,8 @@ if [ "${CREATED_DRAFT}" -eq 1 ]; then
   gh release edit "${TAG}" --draft=false "${PRERELEASE_FLAG}" -R "${REPO}"
 fi
 
-# Keep only the 2 most recent local dist/release-* staging directories to avoid multi-GB buildup.
-OLD_DIST_DIRS=()
-while IFS= read -r d; do
-  [ -n "${d}" ] && OLD_DIST_DIRS+=("${d}")
-done < <(ls -1dt "${ROOT}"/dist/release-* 2>/dev/null | tail -n +3 || true)
-if [ "${#OLD_DIST_DIRS[@]}" -gt 0 ]; then
-  rm -rf "${OLD_DIST_DIRS[@]}"
-fi
+# Remove local dist/release-* staging directories once assets are verified on GitHub Release.
+rm -rf "${OUT_DIR}" "${ROOT}"/dist/release-*
 
 TOTAL_SEC=$(( $(date +%s) - START_TS ))
 CHANNEL_LABEL="stable"
