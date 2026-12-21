@@ -52,6 +52,24 @@ type AppUpdateAsset struct {
 	SHA256             string `json:"sha256,omitempty"`
 }
 
+// UnmarshalJSON accepts both string and numeric IDs from plugin update sources.
+func (a *AppUpdateAsset) UnmarshalJSON(data []byte) error {
+	type alias AppUpdateAsset
+	aux := struct {
+		ID json.RawMessage `json:"id,omitempty"`
+		*alias
+	}{alias: (*alias)(a)}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	id, err := unmarshalFlexiblePluginJSONID(aux.ID)
+	if err != nil {
+		return fmt.Errorf("app update asset id: %w", err)
+	}
+	a.ID = id
+	return nil
+}
+
 // AppUpdateRelease mirrors a release entry returned by a plugin update source.
 type AppUpdateRelease struct {
 	TagName     string           `json:"tag_name"`
@@ -63,6 +81,48 @@ type AppUpdateRelease struct {
 	Prerelease  bool             `json:"prerelease,omitempty"`
 	ID          string           `json:"id,omitempty"`
 	Assets      []AppUpdateAsset `json:"assets,omitempty"`
+}
+
+// UnmarshalJSON accepts both string and numeric IDs from plugin update sources.
+func (r *AppUpdateRelease) UnmarshalJSON(data []byte) error {
+	type alias AppUpdateRelease
+	aux := struct {
+		ID json.RawMessage `json:"id,omitempty"`
+		*alias
+	}{alias: (*alias)(r)}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	id, err := unmarshalFlexiblePluginJSONID(aux.ID)
+	if err != nil {
+		return fmt.Errorf("app update release id: %w", err)
+	}
+	r.ID = id
+	return nil
+}
+
+func unmarshalFlexiblePluginJSONID(raw json.RawMessage) (string, error) {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return "", nil
+	}
+	if trimmed[0] == '"' {
+		var s string
+		if err := json.Unmarshal(raw, &s); err != nil {
+			return "", err
+		}
+		return s, nil
+	}
+	if trimmed[0] == '-' || (trimmed[0] >= '0' && trimmed[0] <= '9') {
+		dec := json.NewDecoder(strings.NewReader(trimmed))
+		dec.UseNumber()
+		var num json.Number
+		if err := dec.Decode(&num); err != nil {
+			return "", err
+		}
+		return num.String(), nil
+	}
+	return "", fmt.Errorf("unsupported JSON id value: %s", trimmed)
 }
 
 // ErrAppUpdateAuthRequired signals that the plugin update source requires user authentication.

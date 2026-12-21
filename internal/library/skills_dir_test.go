@@ -77,7 +77,7 @@ func TestSyncSkillsDetachesUnwritableParentSymlink(t *testing.T) {
 		}
 	}
 
-	src := seedTestSkill(t, "openx-cli")
+	src := seedTestSkill(t, "sample-cli")
 	if _, res, err := mgr.ImportSkills(context.Background(), src, []string{"claude"}, false); err != nil {
 		t.Fatal(err)
 	} else if len(res.Problems) > 0 {
@@ -89,8 +89,8 @@ func TestSyncSkillsDetachesUnwritableParentSymlink(t *testing.T) {
 		t.Fatalf("expected %s to be replaced by a real directory, still links to %q", claudeSkills, target)
 	}
 
-	// Verify the skill was synced into ~/.claude/skills/openx-cli.
-	if _, err := os.Stat(filepath.Join(claudeSkills, "openx-cli", "SKILL.md")); err != nil {
+	// Verify the skill was synced into ~/.claude/skills/sample-cli.
+	if _, err := os.Stat(filepath.Join(claudeSkills, "sample-cli", "SKILL.md")); err != nil {
 		t.Fatalf("expected synced SKILL.md in %s: %v", claudeSkills, err)
 	}
 

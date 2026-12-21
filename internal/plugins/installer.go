@@ -689,7 +689,7 @@ func extractArchiveAndUnwrap(archivePath, destDir, format string) error {
 		}
 	}
 
-	// Unwrap single top-level directory (common in GitHub / CodeHub tarballs/zips).
+	// Unwrap single top-level directory (common in GitHub / GitLab tarballs/zips).
 	entries, err := os.ReadDir(destDir)
 	if err == nil && len(entries) == 1 && entries[0].IsDir() {
 		inner := filepath.Join(destDir, entries[0].Name())

@@ -272,3 +272,23 @@ func findNodeForAppUpdateTest(t *testing.T) string {
 	t.Fatal("node not found in PATH")
 	return ""
 }
+
+func TestAppUpdateReleaseAcceptsNumericAndStringIDs(t *testing.T) {
+	var rel AppUpdateRelease
+	raw := []byte(`{"id": 42001, "tag_name": "v2.0.46", "assets": [{"id": 99002, "name": "pkg.zip"}]}`)
+	if err := json.Unmarshal(raw, &rel); err != nil {
+		t.Fatalf("unmarshal numeric ids failed: %v", err)
+	}
+	if rel.ID != "42001" || len(rel.Assets) != 1 || rel.Assets[0].ID != "99002" {
+		t.Fatalf("unexpected parsed release: %+v", rel)
+	}
+
+	var relStr AppUpdateRelease
+	rawStr := []byte(`{"id": "rel-1", "tag_name": "v2.0.46", "assets": [{"id": "file-1", "name": "pkg.zip"}]}`)
+	if err := json.Unmarshal(rawStr, &relStr); err != nil {
+		t.Fatalf("unmarshal string ids failed: %v", err)
+	}
+	if relStr.ID != "rel-1" || len(relStr.Assets) != 1 || relStr.Assets[0].ID != "file-1" {
+		t.Fatalf("unexpected parsed string release: %+v", relStr)
+	}
+}

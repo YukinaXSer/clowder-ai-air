@@ -70,6 +70,48 @@ type Release struct {
 	Assets      []Asset `json:"assets"`
 }
 
+// UnmarshalJSON accepts both numeric IDs (GitHub Releases API) and string IDs (plugin update sources).
+func (r *Release) UnmarshalJSON(data []byte) error {
+	type alias Release
+	aux := struct {
+		ID json.RawMessage `json:"id,omitempty"`
+		*alias
+	}{alias: (*alias)(r)}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	id, err := unmarshalFlexibleJSONID(aux.ID)
+	if err != nil {
+		return fmt.Errorf("release id: %w", err)
+	}
+	r.ID = id
+	return nil
+}
+
+func unmarshalFlexibleJSONID(raw json.RawMessage) (string, error) {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return "", nil
+	}
+	if trimmed[0] == '"' {
+		var s string
+		if err := json.Unmarshal(raw, &s); err != nil {
+			return "", err
+		}
+		return s, nil
+	}
+	if trimmed[0] == '-' || (trimmed[0] >= '0' && trimmed[0] <= '9') {
+		dec := json.NewDecoder(strings.NewReader(trimmed))
+		dec.UseNumber()
+		var num json.Number
+		if err := dec.Decode(&num); err != nil {
+			return "", err
+		}
+		return num.String(), nil
+	}
+	return "", fmt.Errorf("unsupported JSON id value: %s", trimmed)
+}
+
 // ResolveRepoAndAPIBase returns the configured GitHub repo and API base URL.
 func ResolveRepoAndAPIBase(repo, apiBase string) (string, string) {
 	r := strings.TrimSpace(repo)
@@ -194,6 +236,24 @@ type Asset struct {
 	Name               string `json:"name"`
 	BrowserDownloadURL string `json:"browser_download_url"`
 	SHA256             string `json:"sha256,omitempty"`
+}
+
+// UnmarshalJSON accepts both numeric IDs (GitHub Releases API) and string IDs (plugin update sources).
+func (a *Asset) UnmarshalJSON(data []byte) error {
+	type alias Asset
+	aux := struct {
+		ID json.RawMessage `json:"id,omitempty"`
+		*alias
+	}{alias: (*alias)(a)}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	id, err := unmarshalFlexibleJSONID(aux.ID)
+	if err != nil {
+		return fmt.Errorf("asset id: %w", err)
+	}
+	a.ID = id
+	return nil
 }
 
 // AssetDownloadFunc downloads an asset from a custom release provider into destPath,

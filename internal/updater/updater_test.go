@@ -761,3 +761,76 @@ func TestEmbeddedChangelogAndSelectChangelog(t *testing.T) {
 		t.Fatalf("unexpected merged changelog entries: %+v", merged)
 	}
 }
+
+func TestFetchReleaseAndReleasesAcceptNumericAndStringIDs(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/repos/test/clowder/releases/latest":
+			// Mirror real GitHub Releases API payload where release.id and asset.id are JSON integers.
+			_, _ = w.Write([]byte(`{
+				"id": 234567890123,
+				"tag_name": "v2.0.46",
+				"name": "v2.0.46",
+				"html_url": "https://github.com/test/clowder/releases/tag/v2.0.46",
+				"body": "notes",
+				"assets": [
+					{
+						"id": 987654321098,
+						"name": "clowder_v2.0.46_windows_amd64.zip",
+						"browser_download_url": "https://github.com/test/clowder/releases/download/v2.0.46/clowder_v2.0.46_windows_amd64.zip"
+					}
+				]
+			}`))
+		case "/repos/test/clowder/releases":
+			_, _ = w.Write([]byte(`[
+				{
+					"id": 234567890123,
+					"tag_name": "v2.0.46",
+					"assets": [{"id": 987654321098, "name": "a.zip", "browser_download_url": "https://example.com/a.zip"}]
+				},
+				{
+					"id": "rel-plugin-string-id",
+					"tag_name": "v2.0.45",
+					"assets": [{"id": "asset-str-1", "name": "b.zip", "browser_download_url": "https://example.com/b.zip"}]
+				},
+				{
+					"id": null,
+					"tag_name": "v2.0.44",
+					"assets": [{"id": null, "name": "c.zip", "browser_download_url": "https://example.com/c.zip"}]
+				}
+			]`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	rel, err := FetchRelease(srv.URL, "test/clowder", "", "v2.0.45")
+	if err != nil {
+		t.Fatalf("FetchRelease with numeric GitHub id failed: %v", err)
+	}
+	if rel.ID != "234567890123" || rel.TagName != "v2.0.46" {
+		t.Fatalf("unexpected release: %+v", rel)
+	}
+	if len(rel.Assets) != 1 || rel.Assets[0].ID != "987654321098" {
+		t.Fatalf("unexpected assets: %+v", rel.Assets)
+	}
+
+	rels, err := FetchReleases(srv.URL, "test/clowder", "v2.0.43", 10)
+	if err != nil {
+		t.Fatalf("FetchReleases failed: %v", err)
+	}
+	if len(rels) != 3 {
+		t.Fatalf("expected 3 releases, got %d", len(rels))
+	}
+	if rels[0].ID != "234567890123" || rels[0].Assets[0].ID != "987654321098" {
+		t.Fatalf("unexpected numeric id entry: %+v", rels[0])
+	}
+	if rels[1].ID != "rel-plugin-string-id" || rels[1].Assets[0].ID != "asset-str-1" {
+		t.Fatalf("unexpected string id entry: %+v", rels[1])
+	}
+	if rels[2].ID != "" || rels[2].Assets[0].ID != "" {
+		t.Fatalf("unexpected null id entry: %+v", rels[2])
+	}
+}

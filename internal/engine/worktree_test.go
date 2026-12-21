@@ -91,8 +91,8 @@ func TestExtractPathsSkipsURLsAndUNCPaths(t *testing.T) {
 	if goruntime.GOOS == "windows" {
 		cwd = `C:\Users\dev\repos\clowder-ai`
 	}
-	sample := `curl https://open.codehub.huawei.com/innersource/clowder-ai_G/clowder-ai-air ` +
-		`git clone ssh://git@codehub.example.com:2222/group/repo.git ` +
+	sample := `curl https://git.example.com/org/sample-repo ` +
+		`git clone ssh://git@git.example.com:2222/group/repo.git ` +
 		`//go:build windows ` +
 		`\\unreachable.invalid\share\file.txt ` +
 		`file:///C:/Users/dev/repos/clowder-ai/README.md`
