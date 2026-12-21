@@ -110,6 +110,7 @@ type Server struct {
 	handoverMu       sync.RWMutex
 	handoverFn       func(ctx context.Context, req HandoverRequest) (HandoverResult, error)
 	plannedRestartFn func(ctx context.Context, req PlannedRestartRequest) (PlannedRestartResult, error)
+	deferRestartFn   func(ctx context.Context, req DeferRestartRequest) (DeferRestartResult, error)
 
 	updateMu  sync.Mutex
 	updateMgr *serverUpdateManager
@@ -159,6 +160,26 @@ type PlannedRestartResult struct {
 	Reason        string   `json:"reason,omitempty"`
 	CapturedTurns int      `json:"capturedTurns"`
 	TopicIDs      []string `json:"topicIds,omitempty"`
+}
+
+// DeferRestartRequest arms an automatic idle-triggered restart (used on platforms without
+// live TCP socket handover, such as Windows) via POST /api/v1/local/defer-restart.
+type DeferRestartRequest struct {
+	TargetVersion  string `json:"targetVersion,omitempty"`
+	CLIBinPath     string `json:"cliBinPath,omitempty"`
+	BackupBinPath  string `json:"backupBinPath,omitempty"`
+	DesktopPath    string `json:"desktopPath,omitempty"`
+	RestartDesktop bool   `json:"restartDesktop,omitempty"`
+	Reason         string `json:"reason,omitempty"`
+}
+
+// DeferRestartResult reports whether the running server or desktop host armed an automatic
+// idle-triggered restart watcher.
+type DeferRestartResult struct {
+	Armed         bool     `json:"armed"`
+	Mode          string   `json:"mode,omitempty"` // "desktop" | "server"
+	TargetVersion string   `json:"targetVersion,omitempty"`
+	WorkingTopics []string `json:"workingTopics,omitempty"`
 }
 
 func New(st *store.Store, eng *engine.Engine, runners *runtime.Registry) *Server {
@@ -270,6 +291,13 @@ func (s *Server) SetHandoverHandler(fn func(ctx context.Context, req HandoverReq
 func (s *Server) SetPlannedRestartHandler(fn func(ctx context.Context, req PlannedRestartRequest) (PlannedRestartResult, error)) {
 	s.handoverMu.Lock()
 	s.plannedRestartFn = fn
+	s.handoverMu.Unlock()
+}
+
+// SetDeferRestartHandler registers the callback invoked by POST /api/v1/local/defer-restart.
+func (s *Server) SetDeferRestartHandler(fn func(ctx context.Context, req DeferRestartRequest) (DeferRestartResult, error)) {
+	s.handoverMu.Lock()
+	s.deferRestartFn = fn
 	s.handoverMu.Unlock()
 }
 

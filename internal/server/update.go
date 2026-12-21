@@ -560,7 +560,17 @@ func (s *Server) finishSelfUpdateHandover(mgr *serverUpdateManager, exePath, tag
 		return
 	}
 
-	// No hot handover handler registered (e.g. non-Unix or test server): mark waiting_idle.
+	// No hot handover handler registered (e.g. Windows or test server): arm automatic idle restart if available.
+	s.handoverMu.RLock()
+	deferFn := s.deferRestartFn
+	s.handoverMu.RUnlock()
+	if deferFn != nil {
+		_, _ = deferFn(context.Background(), DeferRestartRequest{
+			TargetVersion: tag,
+			CLIBinPath:    exePath,
+			Reason:        "web ui update " + tag,
+		})
+	}
 	var working []string
 	if s.engine != nil {
 		for _, id := range s.engine.ActiveTopicIDs() {

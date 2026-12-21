@@ -107,7 +107,9 @@ func (s *desktopShell) initMainWindow(app *application.App, backendURL string) {
 		windowURL = br.WindowURL(backendURL)
 	}
 
-	newWin := app.Window.NewWithOptions(buildMainWindowOptions(windowURL))
+	winOpts := buildMainWindowOptions(windowURL)
+	winOpts.Hidden = s.startHidden
+	newWin := app.Window.NewWithOptions(winOpts)
 	newWin.OnWindowEvent(events.Common.WindowRuntimeReady, func(*application.WindowEvent) { s.uiReady.Store(true) })
 	newQB := newQuickBrowserController(
 		app,
@@ -226,6 +228,10 @@ func (s *desktopShell) buildTrayMenu(
 		}
 	})
 	deskUpdater = newDesktopUpdater(app, mainWin, backend.URL, backend.Instance, &s.quitting, updateItem, version)
+	deskUpdater.SetDataPath(s.dataPath)
+	if backend.Instance != nil {
+		backend.Instance.SetDeferRestartHandler(deskUpdater.ArmDeferredRestart)
+	}
 	if br != nil {
 		br.SetUpdateHandler(deskUpdater)
 		br.SetBackendRecoverHandler(s.backendCtrl.RecoverNow)
@@ -301,6 +307,9 @@ func (s *desktopShell) wireBackendChangeWatcher(
 		}
 		if deskUpdater != nil {
 			deskUpdater.SetBackend(next.URL, next.Instance)
+			if next.Instance != nil {
+				next.Instance.SetDeferRestartHandler(deskUpdater.ArmDeferredRestart)
+			}
 		}
 		localeWatcher.SetBackendURL(next.URL)
 		nextWindowURL := next.URL

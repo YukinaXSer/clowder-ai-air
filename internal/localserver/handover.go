@@ -416,3 +416,47 @@ func RequestPlannedRestart(ctx context.Context, addr string, req server.PlannedR
 	}
 	return res, nil
 }
+
+// RequestDeferRestart asks a running local Clowder server (or desktop embedded backend)
+// to arm an automatic idle-triggered restart once all working topics settle.
+func RequestDeferRestart(ctx context.Context, addr string, req server.DeferRestartRequest) (server.DeferRestartResult, error) {
+	base := strings.TrimRight(NormalizeLoopbackURL(addr), "/")
+	body, err := json.Marshal(req)
+	if err != nil {
+		return server.DeferRestartResult{}, err
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/api/v1/local/defer-restart", bytes.NewReader(body))
+	if err != nil {
+		return server.DeferRestartResult{}, err
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+
+	client := &http.Client{
+		Transport: &http.Transport{DisableKeepAlives: true},
+	}
+	resp, err := client.Do(httpReq)
+	if err != nil {
+		return server.DeferRestartResult{}, err
+	}
+	defer resp.Body.Close()
+
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed || resp.StatusCode == http.StatusNotImplemented {
+		return server.DeferRestartResult{}, ErrHandoverNotSupported
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		var errResp struct {
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(raw, &errResp) == nil && errResp.Error != "" {
+			return server.DeferRestartResult{}, errors.New(errResp.Error)
+		}
+		return server.DeferRestartResult{}, fmt.Errorf("defer-restart HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+
+	var res server.DeferRestartResult
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return server.DeferRestartResult{}, fmt.Errorf("decode defer-restart response: %w", err)
+	}
+	return res, nil
+}

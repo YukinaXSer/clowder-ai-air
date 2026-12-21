@@ -21,9 +21,9 @@ import (
 	"github.com/meow-club/clowder-ai-air/internal/applog"
 	"github.com/meow-club/clowder-ai-air/internal/handoff"
 	"github.com/meow-club/clowder-ai-air/internal/localserver"
-	"github.com/meow-club/clowder-ai-air/internal/server"
-
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
+	"github.com/meow-club/clowder-ai-air/internal/server"
+	"github.com/meow-club/clowder-ai-air/internal/updater"
 )
 
 const defaultListenAddr = localserver.DefaultListenAddr
@@ -290,6 +290,9 @@ func runRestartCLI(args []string, defaultDB string, out io.Writer) error {
 	dataPath := fs.String("data", defaultDB, "SQLite database path")
 	force := fs.Bool("force", false, "Force cold restart even if topics are currently working")
 	cold := fs.Bool("cold", false, "Use cold stop+start instead of zero-downtime hot handover")
+	waitIdle := fs.Bool("wait-idle", false, "Wait until all working topics become idle, then restart cleanly")
+	verifyBackup := fs.String("verify-backup", "", "Optional backup binary (.prev) for automatic rollback if post-restart health check fails")
+	restartDesktopPath := fs.String("restart-desktop", "", "Optional desktop install path to refresh after restart")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -304,6 +307,10 @@ func runRestartCLI(args []string, defaultDB string, out io.Writer) error {
 		return err
 	}
 
+	if *waitIdle {
+		waitForIdleBeforeRestart(absData, strings.TrimSpace(*addr), out)
+	}
+
 	// Default on Unix: try zero-downtime hot handover first whenever the listen address is unchanged.
 	if !*cold && handoff.Supported() {
 		if tryRestartHotHandover(absData, strings.TrimSpace(*addr), explicitData, out) {
@@ -312,10 +319,37 @@ func runRestartCLI(args []string, defaultDB string, out io.Writer) error {
 	}
 
 	if svc, ok := detectInstalledOSService(); ok && sameCleanPath(svc.DataPath, absData) {
-		return restartManagedOSService(svc, absData, strings.TrimSpace(*addr), *force, out)
+		if err := restartManagedOSService(svc, absData, strings.TrimSpace(*addr), *force || *waitIdle, out); err != nil {
+			return err
+		}
+		targetAddr := strings.TrimSpace(*addr)
+		if targetAddr == "" {
+			targetAddr = svc.Addr
+		}
+		return finalizeRestartPostChecks(targetAddr, absData, strings.TrimSpace(*verifyBackup), strings.TrimSpace(*restartDesktopPath), out)
 	}
 
-	prevAddr, _, err := stopRunningServerWithOptions(absData, *force, "clowder restart", out)
+	// If desktop owns the embedded server and --restart-desktop was requested (Windows idle watcher),
+	// relaunching the desktop binary cleanly stops the embedded backend and brings up the new build.
+	if dp := strings.TrimSpace(*restartDesktopPath); dp != "" {
+		if inst, ok := updater.DetectDesktopInstall(dp); ok && updater.IsDesktopRunning() {
+			if st, readErr := readServerState(absData); readErr == nil && isProcessAlive(st.PID) && strings.TrimSpace(st.Addr) != "" {
+				prepCtx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+				_, _ = localserver.RequestPlannedRestart(prepCtx, st.Addr, server.PlannedRestartRequest{
+					Reason:       "clowder idle restart",
+					CancelActive: false,
+				})
+				cancel()
+			}
+			_ = updater.MarkQuietRestart(filepath.Dir(absData), false)
+			if err := updater.RestartDesktopApp(inst); err != nil {
+				return fmt.Errorf("重启桌面版失败: %w", err)
+			}
+			return nil
+		}
+	}
+
+	prevAddr, _, err := stopRunningServerWithOptions(absData, *force || *waitIdle, "clowder restart", out)
 	if err != nil {
 		return err
 	}
@@ -331,7 +365,75 @@ func runRestartCLI(args []string, defaultDB string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	return startDetachedServer(exe, targetAddr, absData, out)
+	if err := startDetachedServer(exe, targetAddr, absData, out); err != nil {
+		return err
+	}
+	return finalizeRestartPostChecks(targetAddr, absData, strings.TrimSpace(*verifyBackup), strings.TrimSpace(*restartDesktopPath), out)
+}
+
+func waitForIdleBeforeRestart(absData, explicitAddr string, out io.Writer) {
+	addr := explicitAddr
+	if addr == "" {
+		if st, err := readServerState(absData); err == nil && isProcessAlive(st.PID) && strings.TrimSpace(st.Addr) != "" {
+			addr = st.Addr
+		} else {
+			addr = defaultListenAddr
+		}
+	}
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+	idleCount := 0
+	for range ticker.C {
+		if st, err := readServerState(absData); err == nil {
+			if !isProcessAlive(st.PID) {
+				return
+			}
+			if strings.TrimSpace(st.Addr) != "" {
+				addr = st.Addr
+			}
+		}
+		working, err := updater.QueryWorkingTopics(addr)
+		if err != nil {
+			idleCount++
+		} else if len(working) > 0 {
+			idleCount = 0
+			continue
+		} else {
+			idleCount++
+		}
+		if idleCount >= 2 {
+			if out != nil {
+				fmt.Fprintln(out, "所有话题已空闲，开始执行自动重启…")
+			}
+			return
+		}
+	}
+}
+
+func finalizeRestartPostChecks(addr, absData, verifyBackup, restartDesktopPath string, out io.Writer) error {
+	if verifyBackup != "" {
+		exe, _ := resolveExecutablePath()
+		if perr := probeUpdatedServerHealth(addr, postUpdateProbeTimeout); perr != nil {
+			if out != nil {
+				fmt.Fprintf(out, "警告：新版本健康检查未通过（%v），正在自动回滚至上一版本...\n", perr)
+			}
+			if rerr := rollbackUpdatedBinary(exe, verifyBackup, addr, absData, false, out); rerr != nil {
+				return fmt.Errorf("新版本健康检查失败（%v），且自动回滚失败: %w", perr, rerr)
+			}
+			return fmt.Errorf("新版本健康检查失败，已自动回滚到上一版本: %w", perr)
+		}
+	}
+	if restartDesktopPath != "" {
+		if inst, ok := updater.DetectDesktopInstall(restartDesktopPath); ok && updater.IsDesktopRunning() {
+			if out != nil {
+				fmt.Fprintf(out, "正在重启桌面版（%s）...\n", inst.Path)
+			}
+			if err := updater.RestartDesktopApp(inst); err != nil && out != nil {
+				fmt.Fprintf(out, "警告：桌面版自动拉起失败（请手动重新打开）: %v\n", err)
+			}
+		}
+	}
+	return nil
 }
 
 func tryRestartHotHandover(absData, wantAddr string, explicitData bool, out io.Writer) bool {

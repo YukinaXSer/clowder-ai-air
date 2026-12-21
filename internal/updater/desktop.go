@@ -1005,7 +1005,8 @@ func ScheduleDesktopRelaunch(install *DesktopInstall, delay time.Duration) error
 		_ = cmd.Process.Release()
 		return nil
 	case DesktopKindWinDir:
-		script := windowsRelaunchScript(os.Getpid(), sec, install.Path)
+		backupPath := LatestRetiredWindowsBinary(install.Path)
+		script := windowsRelaunchScriptWithBackup(os.Getpid(), sec, install.Path, backupPath)
 		cmd := exec.Command(resolveWindowsPowerShell(), "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script)
 		procutil.HideWindow(cmd)
 		if err := cmd.Start(); err != nil {
@@ -1042,6 +1043,14 @@ func resolveWindowsPowerShell() string {
 // launching the updated binary. Unlike cmd `timeout`, PowerShell Start-Sleep does
 // not fail when stdin is redirected or absent in a -H windowsgui desktop process.
 func windowsRelaunchScript(pid, delaySec int, exePath string) string {
+	return windowsRelaunchScriptWithBackup(pid, delaySec, exePath, "")
+}
+
+// windowsRelaunchScriptWithBackup extends windowsRelaunchScript with startup
+// verification and automatic rollback: if the newly launched binary exits
+// immediately (crash / AV block) and backupPath exists, it restores backupPath
+// over exePath and relaunches the previous working build.
+func windowsRelaunchScriptWithBackup(pid, delaySec int, exePath, backupPath string) string {
 	escapedExe := strings.ReplaceAll(exePath, "'", "''")
 	workDir := exePath
 	if idx := strings.LastIndexAny(exePath, `/\`); idx >= 0 {
@@ -1049,16 +1058,22 @@ func windowsRelaunchScript(pid, delaySec int, exePath string) string {
 	} else {
 		workDir = ""
 	}
+	launchCmd := fmt.Sprintf("Start-Process -FilePath '%s'", escapedExe)
 	if workDir != "" {
 		escapedDir := strings.ReplaceAll(workDir, "'", "''")
-		return fmt.Sprintf(
-			"Start-Sleep -Seconds %d; for ($i=0; $i -lt 120; $i++) { if (-not (Get-Process -Id %d -ErrorAction SilentlyContinue)) { break }; Start-Sleep -Milliseconds 250 }; Start-Sleep -Milliseconds 300; Start-Process -FilePath '%s' -WorkingDirectory '%s'",
-			delaySec, pid, escapedExe, escapedDir,
-		)
+		launchCmd = fmt.Sprintf("Start-Process -FilePath '%s' -WorkingDirectory '%s'", escapedExe, escapedDir)
 	}
-	return fmt.Sprintf(
-		"Start-Sleep -Seconds %d; for ($i=0; $i -lt 120; $i++) { if (-not (Get-Process -Id %d -ErrorAction SilentlyContinue)) { break }; Start-Sleep -Milliseconds 250 }; Start-Sleep -Milliseconds 300; Start-Process -FilePath '%s'",
-		delaySec, pid, escapedExe,
+	base := fmt.Sprintf(
+		"Start-Sleep -Seconds %d; for ($i=0; $i -lt 120; $i++) { if (-not (Get-Process -Id %d -ErrorAction SilentlyContinue)) { break }; Start-Sleep -Milliseconds 250 }; Start-Sleep -Milliseconds 300; ",
+		delaySec, pid,
+	)
+	if strings.TrimSpace(backupPath) == "" {
+		return base + launchCmd
+	}
+	escapedBackup := strings.ReplaceAll(backupPath, "'", "''")
+	return base + fmt.Sprintf(
+		"$p = $null; try { $p = %s -PassThru } catch { $p = $null }; Start-Sleep -Seconds 3; if ((-not $p -or $p.HasExited) -and (Test-Path -LiteralPath '%s')) { try { Move-Item -LiteralPath '%s' -Destination '%s' -Force; %s } catch {} }",
+		launchCmd, escapedBackup, escapedBackup, escapedExe, launchCmd,
 	)
 }
 

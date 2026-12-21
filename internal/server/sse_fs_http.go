@@ -271,6 +271,31 @@ func (s *Server) handleLocalHandover(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
+func (s *Server) handleLocalDeferRestart(w http.ResponseWriter, r *http.Request) {
+	if !isLoopbackRequest(r) {
+		writeErr(w, http.StatusForbidden, errors.New("local defer-restart endpoint only accepts direct loopback requests"))
+		return
+	}
+	s.handoverMu.RLock()
+	fn := s.deferRestartFn
+	s.handoverMu.RUnlock()
+	if fn == nil {
+		writeErr(w, http.StatusNotImplemented, errors.New("deferred idle restart is not enabled on this instance"))
+		return
+	}
+	var req DeferRestartRequest
+	if r.Body != nil {
+		_ = decodeJSON(r, &req)
+	}
+	res, err := fn(r.Context(), req)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	w.Header().Set("Connection", "close")
+	writeJSON(w, http.StatusOK, res)
+}
+
 func (s *Server) handleLocalPlannedRestart(w http.ResponseWriter, r *http.Request) {
 	if !isLoopbackRequest(r) {
 		writeErr(w, http.StatusForbidden, errors.New("local planned-restart endpoint only accepts direct loopback requests"))

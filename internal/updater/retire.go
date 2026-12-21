@@ -88,6 +88,43 @@ func retireWindowsBinary(targetPath string) (string, error) {
 	return dst, nil
 }
 
+// LatestRetiredWindowsBinary returns the most recently retired backup copy of targetPath
+// inside `<dir>/.clowder-old/` (or empty string if none exists), used for automatic rollback
+// if a newly relaunched Windows binary fails to stay running.
+func LatestRetiredWindowsBinary(targetPath string) string {
+	dir := filepath.Dir(strings.TrimSpace(targetPath))
+	base := strings.ToLower(filepath.Base(strings.TrimSpace(targetPath)))
+	if dir == "" || base == "" || base == "." {
+		return ""
+	}
+	retireDir := filepath.Join(dir, retiredDirName)
+	entries, err := os.ReadDir(retireDir)
+	if err != nil {
+		return ""
+	}
+	prefix := base + "."
+	var bestPath string
+	var bestMod time.Time
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		lower := strings.ToLower(e.Name())
+		if !strings.HasPrefix(lower, prefix) || !strings.HasSuffix(lower, ".old") {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil || info.Size() <= 0 {
+			continue
+		}
+		if bestPath == "" || info.ModTime().After(bestMod) {
+			bestPath = filepath.Join(retireDir, e.Name())
+			bestMod = info.ModTime()
+		}
+	}
+	return bestPath
+}
+
 func pickRetiredFileSlot(retireDir, base string) string {
 	for n := range retiredSlots {
 		p := filepath.Join(retireDir, fmt.Sprintf("%s.%d.old", base, n))

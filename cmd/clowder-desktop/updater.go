@@ -25,6 +25,8 @@ const (
 	autoCheckInitialDelay      = 15 * time.Second
 	autoCheckInterval          = 1 * time.Hour
 	defaultQuitWatchdogTimeout = 8 * time.Second
+	defaultIdlePollInterval    = 2 * time.Second
+	defaultIdleStableTicks     = 2
 )
 
 type desktopUpdater struct {
@@ -32,6 +34,7 @@ type desktopUpdater struct {
 	mainWin             *application.WebviewWindow
 	backendURL          string
 	embedded            *localserver.Instance
+	dataPath            string
 	quitting            *atomic.Bool
 	menuItem            *application.MenuItem
 	repo                string
@@ -42,9 +45,12 @@ type desktopUpdater struct {
 	preparePlannedRestartFn func(ctx context.Context, reason string) error
 	clearPlannedRestartFn  func(ctx context.Context) error
 	scheduleRelaunchFn     func(*updater.DesktopInstall, time.Duration) error
+	queryWorkingFn         func(string) ([]string, error)
 	quitAppFn           func()
 	forceExitFn         func(int)
 	quitWatchdogTimeout time.Duration
+	idlePollInterval    time.Duration
+	idleStableTicks     int
 
 	mu             sync.Mutex
 	busy           bool
@@ -53,6 +59,7 @@ type desktopUpdater struct {
 	pendingTag     string
 	pendingInstall *updater.DesktopInstall
 	pendingRelease *updater.Release
+	idleCancel     context.CancelFunc
 	status         updater.UpdateStatus
 }
 
@@ -617,16 +624,18 @@ func (u *desktopUpdater) tryRestartNow(install *updater.DesktopInstall, tag stri
 
 	// 3. Fallback (Windows or handover failure): guard against interrupting active topics unless forced.
 	if !forceRestart {
-		if working, err := updater.QueryWorkingTopics(backendURL); err == nil && len(working) > 0 {
-			u.setMenuLabel(dt("已就绪 "+tag+" · 等待空闲或点击重启", "Ready "+tag+" · Waiting Idle or Restart"), true)
+		if working, err := u.queryWorking(backendURL); err == nil && len(working) > 0 {
+			u.setMenuLabel(dt("已就绪 "+tag+" · 空闲后自动重启", "Ready "+tag+" · Auto-Restart When Idle"), true)
 			u.updateStatus(func(st *updater.UpdateStatus) {
 				st.State = updater.UpdateStateWaitingIdle
 				st.WorkingTopics = working
 				st.Error = ""
 			})
+			u.armIdleRestartWatcher(install, tag)
 			return
 		}
 	}
+	u.StopIdleWatcher()
 
 	// Flush active streams and persist a one-shot short-TTL handover manifest BEFORE
 	// scheduling relaunch / entering quitForRelaunch() so even if the 8s quit watchdog
@@ -687,6 +696,7 @@ func (u *desktopUpdater) scheduleRelaunch(install *updater.DesktopInstall, delay
 // UI/WebView2/background teardown can never leave the relauncher blocked on
 // the OS single-instance lock.
 func (u *desktopUpdater) quitForRelaunch() {
+	u.StopIdleWatcher()
 	if u.quitting != nil {
 		u.quitting.Store(true)
 	}

@@ -296,6 +296,7 @@ func (s *Server) registerBuiltinMCPIngressAndUtilityRoutes() {
 	s.mux.HandleFunc("POST /api/v1/local/events", s.handleLocalEvent)
 	s.mux.HandleFunc("POST /api/v1/local/handover", s.handleLocalHandover)
 	s.mux.HandleFunc("POST /api/v1/local/planned-restart", s.handleLocalPlannedRestart)
+	s.mux.HandleFunc("POST /api/v1/local/defer-restart", s.handleLocalDeferRestart)
 	s.mux.HandleFunc("POST /api/v1/local/open-url", s.handleLocalOpenURL)
 	s.mux.HandleFunc("GET /api/v1/ingress/sources", s.handleListIngressSources)
 	s.mux.HandleFunc("POST /api/v1/ingress/sources", s.handleCreateIngressSource)

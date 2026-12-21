@@ -419,6 +419,9 @@ func maybeRestartAfterUpdate(newBinPath, dataPath string, explicitData bool, new
 
 	if running || svcMatches || restartDesktop {
 		if err := checkWorkingGuard(addr, force); err != nil {
+			if armDeferredRestartAfterUpdate(newBinPath, absData, addr, newVer, desktopInst, restartDesktop, backupBin, out) {
+				return nil
+			}
 			fmt.Fprintf(out, "已更新至 %s，但暂未重启服务/桌面版：%v\n", newVer, err)
 			fmt.Fprintln(out, "等空闲后执行 `clowder restart`（并重新打开桌面版）即可切到新版本。")
 			return nil
@@ -437,6 +440,70 @@ func maybeRestartAfterUpdate(newBinPath, dataPath string, explicitData bool, new
 			fmt.Fprintf(out, "警告：桌面版已更新但自动拉起失败（请手动重新打开）: %v\n", err)
 		}
 	}
+	return nil
+}
+
+func armDeferredRestartAfterUpdate(newBinPath, absData, addr, newVer string, desktopInst *updater.DesktopInstall, restartDesktop bool, backupBin string, out io.Writer) bool {
+	desktopPath := ""
+	if desktopInst != nil {
+		desktopPath = desktopInst.Path
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	res, err := localserver.RequestDeferRestart(ctx, addr, server.DeferRestartRequest{
+		TargetVersion:  newVer,
+		CLIBinPath:     newBinPath,
+		BackupBinPath:  backupBin,
+		DesktopPath:    desktopPath,
+		RestartDesktop: restartDesktop,
+		Reason:         "clowder update " + newVer,
+	})
+	cancel()
+	if err == nil && res.Armed {
+		if len(res.WorkingTopics) > 0 {
+			fmt.Fprintf(out, "已更新至 %s；当前有 %d 个话题干活中（%s），已挂载空闲自动重启，全部空闲后将自动静默切到新版本。\n",
+				newVer, len(res.WorkingTopics), strings.Join(res.WorkingTopics, "、"))
+		} else {
+			fmt.Fprintf(out, "已更新至 %s；已挂载空闲自动重启，空闲后将自动静默切到新版本。\n", newVer)
+		}
+		return true
+	}
+	if !errors.Is(err, localserver.ErrHandoverNotSupported) {
+		return false
+	}
+	// Running server predates /api/v1/local/defer-restart: spawn a detached --wait-idle helper
+	// using the newly installed binary so this upgrade still switches cleanly once idle.
+	if err := spawnWaitIdleRestartHelper(newBinPath, absData, addr, backupBin, desktopPath, restartDesktop); err != nil {
+		return false
+	}
+	fmt.Fprintf(out, "已更新至 %s；当前有话题干活中，已启动后台空闲守望，全部空闲后将自动静默切到新版本。\n", newVer)
+	return true
+}
+
+func spawnWaitIdleRestartHelper(newBinPath, absData, addr, backupBin, desktopPath string, restartDesktop bool) error {
+	args := []string{"restart", "--wait-idle", "--cold", "--data", absData}
+	if strings.TrimSpace(addr) != "" {
+		args = append(args, "--addr", strings.TrimSpace(addr))
+	}
+	if strings.TrimSpace(backupBin) != "" {
+		args = append(args, "--verify-backup", strings.TrimSpace(backupBin))
+	}
+	if restartDesktop && strings.TrimSpace(desktopPath) != "" {
+		args = append(args, "--restart-desktop", strings.TrimSpace(desktopPath))
+	}
+	logPath := serverLogPath(absData)
+	_ = os.MkdirAll(filepath.Dir(logPath), 0o755)
+	cmd := exec.Command(newBinPath, args...)
+	cmd.Stdin = nil
+	if logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
+		cmd.Stdout = logFile
+		cmd.Stderr = logFile
+		defer logFile.Close()
+	}
+	configureDetachedServer(cmd)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	_ = cmd.Process.Release()
 	return nil
 }
 

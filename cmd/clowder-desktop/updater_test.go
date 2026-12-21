@@ -207,3 +207,83 @@ func TestDesktopTryRestartNowPreparesPlannedRestartBeforeRelaunchAndClearsOnFail
 		t.Fatalf("expected error state on schedule failure, got %+v", u2.Status())
 	}
 }
+
+func TestDesktopIdleAutoRestartTriggersOnceAllTopicsSettle(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "clowder.db")
+	inst, err := localserver.Start(context.Background(), localserver.Options{
+		Addr:             "127.0.0.1:0",
+		DataPath:         dbPath,
+		Version:          "v2.0.38-test",
+		SkipHandoverTake: true,
+	})
+	if err != nil {
+		t.Fatalf("localserver.Start: %v", err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = inst.Close(ctx)
+	})
+
+	var workingMu sync.Mutex
+	working := []string{"内网插件改造方案"}
+	var quitting atomic.Bool
+	relaunched := make(chan string, 1)
+	quitCalled := make(chan struct{}, 1)
+
+	u := newDesktopUpdater(nil, nil, inst.URL(), inst, &quitting, nil, "v2.0.38")
+	u.SetDataPath(dbPath)
+	u.idlePollInterval = 15 * time.Millisecond
+	u.idleStableTicks = 2
+	u.queryWorkingFn = func(string) ([]string, error) {
+		workingMu.Lock()
+		defer workingMu.Unlock()
+		return append([]string(nil), working...), nil
+	}
+	u.preparePlannedRestartFn = func(_ context.Context, _ string) error { return nil }
+	u.scheduleRelaunchFn = func(in *updater.DesktopInstall, _ time.Duration) error {
+		relaunched <- in.Path
+		return nil
+	}
+	u.quitAppFn = func() {
+		quitCalled <- struct{}{}
+	}
+	t.Cleanup(u.StopIdleWatcher)
+
+	target := &updater.DesktopInstall{
+		Kind: updater.DesktopKindWinDir,
+		Path: `C:\Users\test\ClowderAI\clowder-desktop.exe`,
+	}
+	// While a topic is working, tryRestartNow enters waiting_idle and arms the watcher.
+	u.tryRestartNow(target, "v2.0.39", false)
+	if st := u.Status(); st.State != updater.UpdateStateWaitingIdle || len(st.WorkingTopics) != 1 {
+		t.Fatalf("expected waiting_idle with 1 working topic, got %+v", st)
+	}
+	select {
+	case p := <-relaunched:
+		t.Fatalf("must not relaunch while topic is still working (got %q)", p)
+	case <-time.After(60 * time.Millisecond):
+	}
+
+	// Once all topics settle idle, watcher marks quiet restart and relaunches automatically.
+	workingMu.Lock()
+	working = nil
+	workingMu.Unlock()
+
+	select {
+	case p := <-relaunched:
+		if p != target.Path {
+			t.Fatalf("unexpected relaunch target %q, want %q", p, target.Path)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected idle watcher to trigger desktop relaunch automatically")
+	}
+	select {
+	case <-quitCalled:
+	case <-time.After(1 * time.Second):
+		t.Fatal("expected quitAppFn called after relaunch scheduled")
+	}
+	if quiet, _ := updater.TakeQuietRestart(filepath.Dir(dbPath)); !quiet {
+		t.Fatal("expected quiet-restart marker written before idle-triggered relaunch")
+	}
+}

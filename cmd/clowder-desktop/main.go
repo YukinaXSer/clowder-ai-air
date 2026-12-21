@@ -45,9 +45,11 @@ type backendTarget struct {
 }
 
 type desktopShell struct {
-	quitting   atomic.Bool
-	handedOver atomic.Bool
-	uiReady    atomic.Bool
+	quitting    atomic.Bool
+	handedOver  atomic.Bool
+	uiReady     atomic.Bool
+	dataPath    string
+	startHidden bool
 
 	uiMu         sync.Mutex
 	app          *application.App
@@ -74,9 +76,12 @@ func main() {
 		defer closeLog()
 	}
 
+	quietRestart, quietHidden := updater.TakeQuietRestart(filepath.Dir(dataPath))
 	shell := newDesktopShell()
+	shell.dataPath = dataPath
+	shell.startHidden = quietRestart && quietHidden
 	takingOver := localserver.HasHandoverOffer(dataPath)
-	applog.Info("desktop", "start", "version", version, "pid", os.Getpid(), "takingOver", takingOver)
+	applog.Info("desktop", "start", "version", version, "pid", os.Getpid(), "takingOver", takingOver, "quietHidden", shell.startHidden)
 	if !useWailsSingleInstance() && !takingOver {
 		if !acquireDesktopInstanceWithWait(dataPath, 1500*time.Millisecond) {
 			log.Println("another Clowder AI desktop instance is already running; exiting duplicate launch")

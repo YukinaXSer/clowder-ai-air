@@ -85,6 +85,12 @@ type Instance struct {
 	handoverActive bool
 	handedOff      atomic.Bool
 
+	idleRestartMu     sync.Mutex
+	idleRestartCancel context.CancelFunc
+	idlePollInterval  time.Duration
+	idleStableTicks   int
+	idleRestartExecFn func(server.DeferRestartRequest) error
+
 	closeOnce sync.Once
 	closeErr  error
 }
@@ -549,6 +555,7 @@ func newStartInstance(
 		srv.SetHandoverHandler(inst.Handover)
 	}
 	srv.SetPlannedRestartHandler(inst.handlePlannedRestart)
+	srv.SetDeferRestartHandler(inst.handleDeferRestart)
 	return inst
 }
 
@@ -688,6 +695,7 @@ func (inst *Instance) Close(ctx context.Context) error {
 		ctx = context.Background()
 	}
 	inst.closeOnce.Do(func() {
+		inst.stopIdleRestartWatcher()
 		if inst.bridgeCancel != nil {
 			inst.bridgeCancel()
 		}
