@@ -231,9 +231,10 @@ export const workspaceApi = {
       `/api/v1/topics/${encodeURIComponent(topicId)}/fs/search?${qs.toString()}`,
     );
   },
-  getTopicWorktrees: (topicId: string) =>
+  getTopicWorktrees: (topicId: string, signal?: AbortSignal) =>
     req<{ repos: ProjectWorktrees[] }>(
       `/api/v1/topics/${encodeURIComponent(topicId)}/worktrees`,
+      signal ? { signal } : undefined,
     ).then((r) => r.repos),
   verifyTopicWorktrees: (topicId: string, projectId: string, repoPath: string, signal: AbortSignal) =>
     req<PRHint & { repos: ProjectWorktrees[] }>(

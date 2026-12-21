@@ -37,9 +37,14 @@ func (m *Manager) Switch(ctx context.Context, idOrQuery string) (AccountView, er
 		return AccountView{}, errors.New("account id is required")
 	}
 
+	m.switchMu.Lock()
+	defer m.switchMu.Unlock()
+
+	results := m.probeAllDriversLive(ctx)
+
 	m.mu.Lock()
 	v := m.readVaultLocked()
-	liveIDs, changedAdapters, _ := m.syncLiveLocked(ctx, &v)
+	liveIDs, changedAdapters, _ := m.applyLiveProbeLocked(&v, results)
 
 	idx := findAccountIndex(v.Accounts, q, "")
 	if idx < 0 {
@@ -74,22 +79,29 @@ func (m *Manager) Switch(ctx context.Context, idOrQuery string) (AccountView, er
 		m.mu.Unlock()
 		return AccountView{}, fmt.Errorf("保存当前凭证快照失败: %w", err)
 	}
+	m.mu.Unlock()
 
 	if err := drv.WriteLive(ctx, m, target); err != nil {
-		m.mu.Unlock()
 		m.notifySwitchAdapters(changedAdapters)
 		applog.Error("accounts", "switch.fail", "adapter", target.Adapter, "account", target.DisplayAlias(), "err", err)
 		return AccountView{}, err
 	}
 
-	v.Accounts[idx].InPool = true
-	v.Accounts[idx].SeenAt = time.Now().UTC()
-	v.Accounts[idx].UpdatedAt = time.Now().UTC()
+	m.mu.Lock()
+	v = m.readVaultLocked()
+	idx = findAccountIndex(v.Accounts, target.ID, target.Adapter)
+	updatedTarget := target
+	if idx >= 0 {
+		v.Accounts[idx].InPool = true
+		v.Accounts[idx].SeenAt = time.Now().UTC()
+		v.Accounts[idx].UpdatedAt = time.Now().UTC()
+		updatedTarget = v.Accounts[idx]
+	}
 	delete(v.DismissedLive, target.ID)
 	_ = m.writeVaultLocked(v)
 	qSnap := m.quotas[target.ID]
 	adapter := target.Adapter
-	out := toAccountView(v.Accounts[idx], true, qSnap)
+	out := toAccountView(updatedTarget, true, qSnap)
 	m.mu.Unlock()
 
 	if !slices.Contains(changedAdapters, adapter) {
@@ -102,9 +114,10 @@ func (m *Manager) Switch(ctx context.Context, idOrQuery string) (AccountView, er
 
 // SwitchByAdapter matches an account within a specific adapter by id, alias, email, or user.
 func (m *Manager) SwitchByAdapter(ctx context.Context, adapter, query string) (AccountView, error) {
+	results := m.probeAllDriversLive(ctx)
 	m.mu.Lock()
 	v := m.readVaultLocked()
-	_, _, _ = m.syncLiveLocked(ctx, &v)
+	_, _, _ = m.applyLiveProbeLocked(&v, results)
 	idx := findAccountIndex(v.Accounts, query, strings.ToLower(strings.TrimSpace(adapter)))
 	if idx < 0 {
 		m.mu.Unlock()
@@ -117,9 +130,10 @@ func (m *Manager) SwitchByAdapter(ctx context.Context, adapter, query string) (A
 
 // Update edits an account's custom alias and/or inPool status.
 func (m *Manager) Update(ctx context.Context, id string, patch UpdatePatch) (AccountView, error) {
+	results := m.probeAllDriversLive(ctx)
 	m.mu.Lock()
 	v := m.readVaultLocked()
-	liveIDs, changedAdapters, _ := m.syncLiveLocked(ctx, &v)
+	liveIDs, changedAdapters, _ := m.applyLiveProbeLocked(&v, results)
 	idx := findAccountIndex(v.Accounts, id, "")
 	if idx < 0 {
 		m.mu.Unlock()
@@ -145,11 +159,12 @@ func (m *Manager) Update(ctx context.Context, id string, patch UpdatePatch) (Acc
 // Remove forgets an account from Clowder's vault without revoking remote subscriptions or
 // mutating standalone host logins when no backup account exists. If the removed account is
 // still present in the host's live credential store, it is recorded in DismissedLive so
-// subsequent syncLiveLocked passes do not immediately ghost-reimport it.
+// subsequent live sync passes do not immediately ghost-reimport it.
 func (m *Manager) Remove(ctx context.Context, id string) error {
+	results := m.probeAllDriversLive(ctx)
 	m.mu.Lock()
 	v := m.readVaultLocked()
-	liveIDs, _, _ := m.syncLiveLocked(ctx, &v)
+	liveIDs, _, _ := m.applyLiveProbeLocked(&v, results)
 	idx := findAccountIndex(v.Accounts, id, "")
 	if idx < 0 {
 		m.mu.Unlock()
@@ -211,6 +226,8 @@ func (m *Manager) RediscoverLive(ctx context.Context, adapter string) (ImportRes
 		}
 	}
 
+	results := m.probeAllDriversLive(ctx)
+
 	m.mu.Lock()
 	v := m.readVaultLocked()
 	existing := make(map[string]bool, len(v.Accounts))
@@ -232,7 +249,7 @@ func (m *Manager) RediscoverLive(ctx context.Context, adapter string) (ImportRes
 		}
 	}
 
-	_, changedAdapters, changed := m.syncLiveLocked(ctx, &v)
+	_, changedAdapters, changed := m.applyLiveProbeLocked(&v, results)
 	var res ImportResult
 	for _, a := range v.Accounts {
 		if existing[a.ID] {
@@ -331,9 +348,10 @@ func (m *Manager) AddClaudeSetupToken(ctx context.Context, token, alias string) 
 
 func (m *Manager) saveImportedAccount(ctx context.Context, inc Account, alias string) (AccountView, error) {
 	alias = strings.TrimSpace(alias)
+	results := m.probeAllDriversLive(ctx)
 	m.mu.Lock()
 	v := m.readVaultLocked()
-	liveIDs, changedAdapters, _ := m.syncLiveLocked(ctx, &v)
+	liveIDs, changedAdapters, _ := m.applyLiveProbeLocked(&v, results)
 	var saved Account
 	v.Accounts, saved, _, _ = upsertAccount(v.Accounts, inc)
 	delete(v.DismissedLive, saved.ID)
@@ -413,9 +431,10 @@ func (m *Manager) ImportFromMagpie(ctx context.Context) (ImportResult, error) {
 		return ImportResult{}, fmt.Errorf("解析 Magpie logins.json 失败: %w", err)
 	}
 
+	results := m.probeAllDriversLive(ctx)
 	m.mu.Lock()
 	v := m.readVaultLocked()
-	_, changedAdapters, _ := m.syncLiveLocked(ctx, &v)
+	_, changedAdapters, _ := m.applyLiveProbeLocked(&v, results)
 
 	var res ImportResult
 	for _, e := range entries {

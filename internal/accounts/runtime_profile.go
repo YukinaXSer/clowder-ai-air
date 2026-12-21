@@ -62,9 +62,10 @@ func (m *Manager) GetAccountView(ctx context.Context, accountID string) (Account
 		}
 		return AccountView{}, false
 	}
+	results := m.probeAllDriversLive(ctx)
 	m.mu.Lock()
 	v := m.readVaultLocked()
-	liveIDs, changedAdapters, changed := m.syncLiveLocked(ctx, &v)
+	liveIDs, changedAdapters, changed := m.applyLiveProbeLocked(&v, results)
 	if changed {
 		_ = m.writeVaultLocked(v)
 	}
@@ -152,9 +153,10 @@ func (m *Manager) PrepareAccountRuntime(ctx context.Context, adapter, accountID 
 }
 
 func (m *Manager) resolveRuntimeAccount(ctx context.Context, adp, accountID string) (Account, string, error) {
+	results := m.probeAllDriversLive(ctx)
 	m.mu.Lock()
 	v := m.readVaultLocked()
-	_, changedAdapters, changed := m.syncLiveLocked(ctx, &v)
+	_, changedAdapters, changed := m.applyLiveProbeLocked(&v, results)
 	if changed {
 		_ = m.writeVaultLocked(v)
 	}

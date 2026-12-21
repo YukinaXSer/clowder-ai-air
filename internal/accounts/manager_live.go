@@ -48,10 +48,10 @@ func (m *Manager) probeAllDriversLive(ctx context.Context) []liveProbeResult {
 	return results
 }
 
-// syncLiveLocked discovers the host CLI's currently signed-in accounts across EVERY registered driver.
-// It returns adapters whose live credentials were newly added or actually changed (deduped);
-// callers must release m.mu before invoking m.notifySwitchAdapters on that list.
-func (m *Manager) syncLiveLocked(ctx context.Context, v *VaultFile) (liveIDs map[string]string, changedAdapters []string, changed bool) {
+// applyLiveProbeLocked merges already-probed host CLI credentials into v.
+// Callers MUST run probeAllDriversLive(ctx) outside m.mu before acquiring m.mu,
+// and MUST release m.mu before invoking m.notifySwitchAdapters on changedAdapters.
+func (m *Manager) applyLiveProbeLocked(v *VaultFile, results []liveProbeResult) (liveIDs map[string]string, changedAdapters []string, changed bool) {
 	liveIDs = map[string]string{}
 	if len(v.Accounts) > 0 {
 		filtered := v.Accounts[:0]
@@ -64,7 +64,6 @@ func (m *Manager) syncLiveLocked(ctx context.Context, v *VaultFile) (liveIDs map
 		}
 		v.Accounts = filtered
 	}
-	results := m.probeAllDriversLive(ctx)
 
 	dismissedCounts := map[string]int{}
 	foundByAdapter := map[string]map[string]bool{}
@@ -236,29 +235,32 @@ func (m *Manager) ListFresh(ctx context.Context) ListSnapshot {
 
 func (m *Manager) Snapshot() ListSnapshot { return m.list(context.Background(), false, true) }
 
-func (m *Manager) resolveLiveForListLocked(ctx context.Context, v *VaultFile, sig string, forceRefresh, snapshot bool) (liveIDs map[string]string, dismissedLive map[string]int, changedAdapters []string) {
+func (m *Manager) tryCachedLiveForListLocked(sig string, forceRefresh, snapshot bool) (liveIDs map[string]string, dismissedLive map[string]int, ok bool) {
 	useCached := !forceRefresh &&
 		m.liveSyncTTL > 0 &&
 		!m.liveSyncedAt.IsZero() &&
 		time.Since(m.liveSyncedAt) < m.liveSyncTTL &&
 		m.liveSyncSpecSig == sig &&
 		m.cachedLiveIDs != nil
-	if (snapshot && m.cachedLiveIDs != nil) || useCached {
-		liveIDs = make(map[string]string, len(m.cachedLiveIDs))
-		for k, val := range m.cachedLiveIDs {
-			liveIDs[k] = val
-		}
-		if len(m.cachedDismissedLive) > 0 {
-			dismissedLive = make(map[string]int, len(m.cachedDismissedLive))
-			for k, val := range m.cachedDismissedLive {
-				dismissedLive[k] = val
-			}
-		}
-		return liveIDs, dismissedLive, nil
+	if !((snapshot && m.cachedLiveIDs != nil) || useCached) {
+		return nil, nil, false
 	}
+	liveIDs = make(map[string]string, len(m.cachedLiveIDs))
+	for k, val := range m.cachedLiveIDs {
+		liveIDs[k] = val
+	}
+	if len(m.cachedDismissedLive) > 0 {
+		dismissedLive = make(map[string]int, len(m.cachedDismissedLive))
+		for k, val := range m.cachedDismissedLive {
+			dismissedLive[k] = val
+		}
+	}
+	return liveIDs, dismissedLive, true
+}
 
+func (m *Manager) commitLiveForListLocked(v *VaultFile, sig string, results []liveProbeResult) (liveIDs map[string]string, dismissedLive map[string]int, changedAdapters []string) {
 	var changed bool
-	liveIDs, changedAdapters, changed = m.syncLiveLocked(ctx, v)
+	liveIDs, changedAdapters, changed = m.applyLiveProbeLocked(v, results)
 	if len(m.lastDismissedLive) > 0 {
 		dismissedLive = make(map[string]int, len(m.lastDismissedLive))
 		for k, val := range m.lastDismissedLive {
@@ -292,19 +294,40 @@ func (m *Manager) resolveLiveForListLocked(ctx context.Context, v *VaultFile, si
 	return liveIDs, dismissedLive, changedAdapters
 }
 
+func (m *Manager) copyQuotasLocked() map[string]AccountQuota {
+	quotasCopy := make(map[string]AccountQuota, len(m.quotas))
+	for k, q := range m.quotas {
+		quotasCopy[k] = q
+	}
+	return quotasCopy
+}
+
 func (m *Manager) list(ctx context.Context, forceRefresh, snapshot bool) ListSnapshot {
 	specs := clowderruntime.AllSpecs()
 	sig := specSignature(specs)
 
 	m.mu.Lock()
 	v := m.readVaultLocked()
-	liveIDs, dismissedLive, changedAdapters := m.resolveLiveForListLocked(ctx, &v, sig, forceRefresh, snapshot)
-	quotasCopy := make(map[string]AccountQuota, len(m.quotas))
-	for k, q := range m.quotas {
-		quotasCopy[k] = q
+	liveIDs, dismissedLive, cacheHit := m.tryCachedLiveForListLocked(sig, forceRefresh, snapshot)
+	var changedAdapters []string
+	var quotasCopy map[string]AccountQuota
+	var probesCopy map[string]APIProviderKeyProbe
+	if cacheHit {
+		quotasCopy = m.copyQuotasLocked()
+		probesCopy = m.copyProviderProbesLocked()
+		m.mu.Unlock()
+	} else {
+		m.mu.Unlock()
+		// Probe host CLIs and plugin hooks outside m.mu so concurrent readiness checks
+		// and message/routing endpoints are never blocked behind slow drivers.
+		results := m.probeAllDriversLive(ctx)
+		m.mu.Lock()
+		v = m.readVaultLocked()
+		liveIDs, dismissedLive, changedAdapters = m.commitLiveForListLocked(&v, sig, results)
+		quotasCopy = m.copyQuotasLocked()
+		probesCopy = m.copyProviderProbesLocked()
+		m.mu.Unlock()
 	}
-	probesCopy := m.copyProviderProbesLocked()
-	m.mu.Unlock()
 	// Cold snapshots discover identity only. Switch hooks also schedule network probes.
 	if !snapshot {
 		m.notifySwitchAdapters(changedAdapters)
@@ -415,26 +438,31 @@ func (m *Manager) BestCodexAuth(ctx context.Context) (accessToken, accountID, em
 	m.mu.Lock()
 	v := m.readVaultLocked()
 	var liveID string
-	if m.liveSyncTTL > 0 && !m.liveSyncedAt.IsZero() && time.Since(m.liveSyncedAt) < m.liveSyncTTL && m.cachedLiveIDs != nil {
+	cacheHit := m.liveSyncTTL > 0 && !m.liveSyncedAt.IsZero() && time.Since(m.liveSyncedAt) < m.liveSyncTTL && m.cachedLiveIDs != nil
+	if cacheHit {
 		liveID = m.cachedLiveIDs[AdapterCodex]
-	} else if drv, hasCodex := m.Driver(AdapterCodex); hasCodex {
-		found, activeID := drv.ReadLive(ctx, m)
-		for _, inc := range found {
-			incID := inc.ID
-			if incID == "" {
-				incID = stableAccountID(inc.Adapter, inc.User)
-			}
-			if _, dismissed := v.DismissedLive[incID]; dismissed && findAccountIndex(v.Accounts, incID, inc.Adapter) < 0 {
-				continue
-			}
-			var saved Account
-			v.Accounts, saved, _, _ = upsertAccount(v.Accounts, inc)
-			if activeID != "" && (inc.ID == activeID || saved.ID == activeID) {
-				liveID = saved.ID
+	}
+	m.mu.Unlock()
+
+	if !cacheHit {
+		if drv, hasCodex := m.Driver(AdapterCodex); hasCodex {
+			found, activeID := drv.ReadLive(ctx, m)
+			for _, inc := range found {
+				incID := inc.ID
+				if incID == "" {
+					incID = stableAccountID(inc.Adapter, inc.User)
+				}
+				if _, dismissed := v.DismissedLive[incID]; dismissed && findAccountIndex(v.Accounts, incID, inc.Adapter) < 0 {
+					continue
+				}
+				var saved Account
+				v.Accounts, saved, _, _ = upsertAccount(v.Accounts, inc)
+				if activeID != "" && (inc.ID == activeID || saved.ID == activeID) {
+					liveID = saved.ID
+				}
 			}
 		}
 	}
-	m.mu.Unlock()
 
 	tryAcc := func(a Account) (string, string, string, bool) {
 		if a.Adapter != AdapterCodex || a.Lapsed != "" {

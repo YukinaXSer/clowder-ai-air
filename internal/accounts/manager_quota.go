@@ -60,12 +60,20 @@ func (m *Manager) probeAccounts(ctx context.Context, ids []string, force bool, t
 		return AccountView{}, err
 	}
 	m.mu.Lock()
+	closed := m.closed
+	m.mu.Unlock()
+	if closed {
+		return AccountView{}, context.Canceled
+	}
+	results := m.probeAllDriversLive(ctx)
+
+	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
 		return AccountView{}, context.Canceled
 	}
 	v := m.readVaultLocked()
-	live, adapters, changed := m.syncLiveLocked(ctx, &v)
+	live, adapters, changed := m.applyLiveProbeLocked(&v, results)
 	if changed {
 		_ = m.writeVaultLocked(v)
 	}
@@ -294,7 +302,21 @@ func (m *Manager) MaybeAutoSwitchForModel(ctx context.Context, adapter, modelHin
 		m.mu.Unlock()
 		return nil, false
 	}
-	liveIDs, _, _ := m.syncLiveLocked(ctx, &v)
+	m.mu.Unlock()
+
+	results := m.probeAllDriversLive(ctx)
+
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return nil, false
+	}
+	v = m.readVaultLocked()
+	if !v.AutoSwitch[adp] {
+		m.mu.Unlock()
+		return nil, false
+	}
+	liveIDs, _, _ := m.applyLiveProbeLocked(&v, results)
 	activeID := liveIDs[adp]
 	if activeID == "" {
 		m.mu.Unlock()

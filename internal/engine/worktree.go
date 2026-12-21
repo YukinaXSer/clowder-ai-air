@@ -82,17 +82,32 @@ func appendRecentPaths(existing, added []string, limit int) []string {
 	return out
 }
 
+func isUNCOrNetworkPath(p string) bool {
+	if len(p) < 2 {
+		return false
+	}
+	return (p[0] == '/' || p[0] == '\\') && (p[1] == '/' || p[1] == '\\')
+}
+
 func resolveCandidatePath(raw, cwd string) string {
 	raw = strings.TrimSpace(raw)
 	raw = strings.Trim(raw, `"'`+"`")
-	if raw == "" || strings.HasPrefix(raw, "-") || strings.Contains(raw, "://") {
+	if raw == "" || strings.HasPrefix(raw, "-") || strings.Contains(raw, "://") || isUNCOrNetworkPath(raw) {
 		return ""
 	}
 	if filepath.IsAbs(raw) {
-		return filepath.Clean(raw)
+		cleaned := filepath.Clean(raw)
+		if isUNCOrNetworkPath(cleaned) {
+			return ""
+		}
+		return cleaned
 	}
 	if cwd != "" && (strings.HasPrefix(raw, "../") || strings.HasPrefix(raw, `..\`) || raw == ".." || strings.HasPrefix(raw, "./") || strings.HasPrefix(raw, `.\`)) {
-		return filepath.Clean(filepath.Join(cwd, raw))
+		cleaned := filepath.Clean(filepath.Join(cwd, raw))
+		if isUNCOrNetworkPath(cleaned) {
+			return ""
+		}
+		return cleaned
 	}
 	return ""
 }
@@ -219,8 +234,10 @@ func buildWorktreeRootSet(projectRoots []string) map[string]struct{} {
 	for _, r := range projectRoots {
 		if c := cleanProjectPath(r); c != "" {
 			rootSet[procutil.PathKey(c)] = struct{}{}
-			if eval, err := filepath.EvalSymlinks(c); err == nil && eval != "" {
-				rootSet[procutil.PathKey(filepath.Clean(eval))] = struct{}{}
+			if !isUNCOrNetworkPath(c) {
+				if eval, err := filepath.EvalSymlinks(c); err == nil && eval != "" {
+					rootSet[procutil.PathKey(filepath.Clean(eval))] = struct{}{}
+				}
 			}
 		}
 	}
@@ -239,10 +256,12 @@ func selectRelatedWorktreeTopics(topics []store.Topic, rootSet map[string]struct
 				matched = true
 				break
 			}
-			if eval, err := filepath.EvalSymlinks(cp); err == nil {
-				if _, ok := rootSet[procutil.PathKey(filepath.Clean(eval))]; ok {
-					matched = true
-					break
+			if !isUNCOrNetworkPath(cp) {
+				if eval, err := filepath.EvalSymlinks(cp); err == nil {
+					if _, ok := rootSet[procutil.PathKey(filepath.Clean(eval))]; ok {
+						matched = true
+						break
+					}
 				}
 			}
 		}

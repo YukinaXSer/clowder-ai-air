@@ -21,24 +21,57 @@ export function useTopicWorktrees({
   const [browseWorktree, setBrowseWorktree] = useState<BrowsingWorktree | null>(null);
   const worktreeRefreshTimerRef = useRef<number | null>(null);
   const worktreeTopicRef = useRef<string | null>(null);
+  const inFlightRef = useRef<{ topicId: string; controller: AbortController } | null>(null);
+  const pendingRefreshTopicRef = useRef<string | null>(null);
 
   const loadWorktrees = useCallback(async (topicId: string | null, silent = false) => {
     if (!topicId) {
+      inFlightRef.current?.controller.abort();
+      inFlightRef.current = null;
+      pendingRefreshTopicRef.current = null;
+      worktreeTopicRef.current = null;
       setWorktreeRepos([]);
+      setWorktreesLoading(false);
       return;
     }
     worktreeTopicRef.current = topicId;
+    const currentInFlight = inFlightRef.current;
+    if (currentInFlight) {
+      if (currentInFlight.topicId === topicId) {
+        // Coalesce concurrent refreshes for the same topic to at most 1 in-flight request
+        // so slow worktree scans cannot saturate WebView2/Chromium's 6-connection HTTP/1.1 pool.
+        pendingRefreshTopicRef.current = topicId;
+        return;
+      }
+      currentInFlight.controller.abort();
+      inFlightRef.current = null;
+      pendingRefreshTopicRef.current = null;
+    }
+
+    const controller = new AbortController();
+    inFlightRef.current = { topicId, controller };
     if (!silent) setWorktreesLoading(true);
     try {
-      const repos = await api.getTopicWorktrees(topicId);
-      if (worktreeTopicRef.current === topicId) {
+      const repos = await api.getTopicWorktrees(topicId, controller.signal);
+      if (!controller.signal.aborted && worktreeTopicRef.current === topicId) {
         setWorktreeRepos(repos);
       }
     } catch {
-      // keep last known worktree snapshot on transient errors
+      // keep last known worktree snapshot on transient errors / aborts
     } finally {
-      if (!silent && worktreeTopicRef.current === topicId) {
+      if (inFlightRef.current?.controller === controller) {
+        inFlightRef.current = null;
+      }
+      if (!silent && !controller.signal.aborted && worktreeTopicRef.current === topicId) {
         setWorktreesLoading(false);
+      }
+      if (
+        !controller.signal.aborted &&
+        pendingRefreshTopicRef.current === topicId &&
+        worktreeTopicRef.current === topicId
+      ) {
+        pendingRefreshTopicRef.current = null;
+        void loadWorktrees(topicId, true);
       }
     }
   }, []);
@@ -62,6 +95,9 @@ export function useTopicWorktrees({
       if (worktreeRefreshTimerRef.current !== null) {
         window.clearTimeout(worktreeRefreshTimerRef.current);
       }
+      inFlightRef.current?.controller.abort();
+      inFlightRef.current = null;
+      pendingRefreshTopicRef.current = null;
     };
   }, []);
 
@@ -76,8 +112,7 @@ export function useTopicWorktrees({
 
   useEffect(() => {
     if (!activeTopic || creatingNewTopic || activeTopic.projects.length === 0) {
-      worktreeTopicRef.current = null;
-      setWorktreeRepos([]);
+      void loadWorktrees(null, false);
       return;
     }
     void loadWorktrees(activeTopic.id, false);

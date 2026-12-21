@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	goruntime "runtime"
 	"testing"
+	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/engine"
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
@@ -300,4 +301,25 @@ func TestWorktreeContainerVisibility(t *testing.T) {
 	check(1)
 	mustRunGit(t, parent, "init", "-b", "main", dir)
 	check(0)
+}
+
+func TestCanonicalPathSkipsEvalSymlinksForUNC(t *testing.T) {
+	// On Windows, invoking filepath.EvalSymlinks on an unreachable UNC path blocks ~21s per call.
+	for _, raw := range []string{
+		`//192.0.2.1/nonexistent-share/repo`,
+		`\\192.0.2.1\nonexistent-share\repo`,
+	} {
+		done := make(chan string, 1)
+		go func(p string) {
+			done <- canonicalPath(p)
+		}(raw)
+		select {
+		case got := <-done:
+			if got == "" {
+				t.Fatalf("canonicalPath(%q) returned empty string", raw)
+			}
+		case <-time.After(1 * time.Second):
+			t.Fatalf("canonicalPath(%q) blocked (likely called EvalSymlinks on UNC path)", raw)
+		}
+	}
 }

@@ -69,12 +69,24 @@ type parsedWorktree struct {
 	IsMain   bool
 }
 
+func isUNCOrNetworkPath(p string) bool {
+	if len(p) < 2 {
+		return false
+	}
+	return (p[0] == '/' || p[0] == '\\') && (p[1] == '/' || p[1] == '\\')
+}
+
 func canonicalPath(p string) string {
 	p = strings.TrimSpace(p)
 	if p == "" {
 		return ""
 	}
 	clean := filepath.Clean(p)
+	// Never invoke EvalSymlinks on UNC/network paths (//host/share, \\host\share):
+	// on Windows it triggers blocking SMB/MUP resolution (~21s per attempt).
+	if isUNCOrNetworkPath(p) || isUNCOrNetworkPath(clean) {
+		return procutil.PathKey(clean)
+	}
 	if eval, err := filepath.EvalSymlinks(clean); err == nil && eval != "" {
 		return procutil.PathKey(eval)
 	}

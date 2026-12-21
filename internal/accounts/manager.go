@@ -37,6 +37,7 @@ type Manager struct {
 	goKeyFlights        map[string]*goKeyFlight
 
 	mu                  sync.Mutex
+	switchMu            sync.Mutex // serializes Switch live-credential handoffs without blocking m.mu
 	lifeCtx             context.Context
 	lifeCancel          context.CancelFunc
 	closed              bool

@@ -720,3 +720,64 @@ func TestAntigravityPrepareRuntimeUsesGeminiDirWithoutOverridingHome(t *testing.
 		t.Fatalf("expected host settings.json linked into isolated .gemini, got %q (err=%v)", string(gotSettings), err)
 	}
 }
+
+type slowReadLiveDriver struct {
+	slowTestDriver
+	started chan struct{}
+	release chan struct{}
+}
+
+func (d slowReadLiveDriver) ReadLive(context.Context, *Manager) ([]Account, string) {
+	select {
+	case <-d.started:
+	default:
+		close(d.started)
+	}
+	<-d.release
+	return nil, ""
+}
+
+func TestLiveProbeDoesNotBlockGlobalManagerLock(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+
+	m := NewManager(filepath.Join(tmp, "vault", "accounts.json"))
+	m.allowKeychain = false
+	drv := slowReadLiveDriver{
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	// Replace an existing built-in driver on this isolated Manager so probeAllDriversLive invokes it.
+	m.drivers[AdapterGrok] = drv
+
+	listDone := make(chan ListSnapshot, 1)
+	go func() {
+		listDone <- m.ListFresh(ctx)
+	}()
+
+	select {
+	case <-drv.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for slow ReadLive to start")
+	}
+
+	// While ListFresh is blocked in probeAllDriversLive (e.g., slow plugin hook or host I/O),
+	// readiness checks (used by /messages, /routing/preview, POST /messages) MUST NOT block.
+	readinessDone := make(chan AgentAccountReadiness, 1)
+	go func() {
+		readinessDone <- m.CheckAgentAccountReadiness(AdapterAntigravity, "")
+	}()
+	select {
+	case <-readinessDone:
+	case <-time.After(500 * time.Millisecond):
+		close(drv.release)
+		t.Fatal("CheckAgentAccountReadiness blocked while slow ReadLive was running (m.mu held during I/O!)")
+	}
+
+	close(drv.release)
+	select {
+	case <-listDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for ListFresh to finish after releasing ReadLive")
+	}
+}

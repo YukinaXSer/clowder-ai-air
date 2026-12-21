@@ -83,3 +83,28 @@ func TestExtractPathsFromToolInput(t *testing.T) {
 		})
 	}
 }
+
+func TestExtractPathsSkipsURLsAndUNCPaths(t *testing.T) {
+	cwd := "/Users/dev/repos/clowder-ai"
+	if goruntime.GOOS == "windows" {
+		cwd = `C:\Users\dev\repos\clowder-ai`
+	}
+	sample := `curl https://open.codehub.huawei.com/innersource/clowder-ai_G/clowder-ai-air ` +
+		`git clone ssh://git@codehub.example.com:2222/group/repo.git ` +
+		`//go:build windows ` +
+		`\\unreachable.invalid\share\file.txt ` +
+		`file:///C:/Users/dev/repos/clowder-ai/README.md`
+
+	got := extractPathsFromCommand(sample, cwd)
+	for _, p := range got {
+		if isUNCOrNetworkPath(p) {
+			t.Fatalf("unexpected UNC/network path extracted: %q (all=%v)", p, got)
+		}
+	}
+	if p := resolveCandidatePath(`\\server\share\repo`, cwd); p != "" {
+		t.Fatalf("expected UNC backslash path to be rejected, got %q", p)
+	}
+	if p := resolveCandidatePath(`//server/share/repo`, cwd); p != "" {
+		t.Fatalf("expected UNC slash path to be rejected, got %q", p)
+	}
+}
