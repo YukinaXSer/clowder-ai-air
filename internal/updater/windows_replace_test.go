@@ -52,9 +52,13 @@ func TestNsisUninstallDeletesOnlyWrittenArtifacts(t *testing.T) {
 		t.Fatal(err)
 	}
 	src := string(srcBytes)
-	for _, banned := range []string{`RMDir /r`, `$AppData`} {
-		if strings.Contains(src, banned) {
-			t.Fatalf("uninstall script must not contain %q", banned)
+	if strings.Contains(src, `$AppData`) {
+		t.Fatalf("uninstall script must not contain %q", `$AppData`)
+	}
+	for _, rawLine := range strings.Split(src, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if strings.Contains(line, `RMDir /r`) && line != `RMDir /r "$INSTDIR\bundled-plugins"` {
+			t.Fatalf("uninstall script must not recursively remove anything other than bundled-plugins, found %q", line)
 		}
 	}
 	for _, want := range []string{`Delete "$INSTDIR\${PRODUCT_EXECUTABLE}"`, `Delete "$INSTDIR\clowder.exe"`, `Delete "$SMPROGRAMS\${INFO_PRODUCTNAME}.lnk"`, `Delete "$DESKTOP\${INFO_PRODUCTNAME}.lnk"`, `!insertmacro wails.deleteUninstaller`, `RMDir "$INSTDIR"`} {
