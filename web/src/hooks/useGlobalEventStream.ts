@@ -3,7 +3,7 @@ import type { useAppPreferences } from "./useAppPreferences";
 import type { useCompanionAndExtras } from "./useCompanionAndExtras";
 import type { useTopicWorktrees } from "./useTopicWorktrees";
 import type { useWorkspaceData } from "./useWorkspaceData";
-import { subscribeGlobalEvents } from "../lib/api";
+import { subscribeGlobalEvents, type WorkOpenEvent } from "../lib/api";
 import { deleteTopicDraft } from "../lib/draftStore";
 import {
   NotificationDispatcher,
@@ -21,6 +21,7 @@ export interface UseGlobalEventStreamOptions {
   viewingActiveChat: boolean;
   openTopicById: (id: string) => void;
   openWorkLibrary: (workId?: string | null, version?: number | null) => void;
+  onWorkOpen?: (ev: WorkOpenEvent) => void;
   setSceneExpanded: (v: boolean) => void;
   setActiveTopicId: React.Dispatch<React.SetStateAction<string | null>>;
   getCurrentFocusContext: () => FocusContext;
@@ -141,10 +142,11 @@ function buildGlobalEventHandlers(params: {
   worktrees: ReturnType<typeof useTopicWorktrees>;
   dispatcherRef: React.RefObject<NotificationDispatcher | null>;
   onCommonsChangedRef: React.RefObject<() => void>;
+  onWorkOpenRef: React.RefObject<((ev: WorkOpenEvent) => void) | undefined>;
   setActiveTopicId: React.Dispatch<React.SetStateAction<string | null>>;
   getCurrentFocusContext: () => FocusContext;
 }) {
-  const { workspace, prefs, extras, worktrees, dispatcherRef, onCommonsChangedRef, setActiveTopicId, getCurrentFocusContext } = params;
+  const { workspace, prefs, extras, worktrees, dispatcherRef, onCommonsChangedRef, onWorkOpenRef, setActiveTopicId, getCurrentFocusContext } = params;
   let sawDisconnectBeforeFirstReady = false;
   const syncAfterReconnect = () => {
     void prefs.refreshUIStyle();
@@ -223,6 +225,10 @@ function buildGlobalEventHandlers(params: {
         dispatcherRef.current?.dispatch(alert, prefs.notificationPrefsRef.current, getCurrentFocusContext());
       }
     },
+    onWorkOpen: (ev: WorkOpenEvent) => {
+      workspace.upsertWork(ev.work);
+      onWorkOpenRef.current?.(ev);
+    },
     onWorkUpdated: workspace.upsertWork,
     onWorkDeleted: ({ id }: { id: string }) => workspace.removeWork(id),
     onCommonsChanged: () => onCommonsChangedRef.current(),
@@ -239,6 +245,7 @@ export function useGlobalEventStream({
   viewingActiveChat,
   openTopicById,
   openWorkLibrary,
+  onWorkOpen,
   setSceneExpanded,
   setActiveTopicId,
   getCurrentFocusContext,
@@ -250,6 +257,8 @@ export function useGlobalEventStream({
 }: UseGlobalEventStreamOptions) {
   const onCommonsChangedRef = useRef(onCommonsChanged);
   onCommonsChangedRef.current = onCommonsChanged;
+  const onWorkOpenRef = useRef(onWorkOpen);
+  onWorkOpenRef.current = onWorkOpen;
 
   const dispatcherRef = useNotificationDispatcherLifecycle({
     activeTopicId,
@@ -291,6 +300,7 @@ export function useGlobalEventStream({
         ...cur,
         dispatcherRef,
         onCommonsChangedRef,
+        onWorkOpenRef,
       }),
     );
   }, [

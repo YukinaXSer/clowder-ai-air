@@ -430,3 +430,94 @@ func TestWorksLegacyExcerpt(t *testing.T) {
 		}
 	}
 }
+
+func TestWorksOpenEventAndPublishOpen(t *testing.T) {
+	tmp := t.TempDir()
+	dbPath := filepath.Join(tmp, "clowder.db")
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	ctx := context.Background()
+	topic, err := st.CreateTopic(ctx, store.Topic{Title: "原型对比"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	reg := runtime.NewDefaultRegistry()
+	eng := engine.New(st, reg)
+	srv := New(st, eng, reg)
+	defer srv.Close()
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	eng.SetCLIEnv(ts.URL, "clowder", dbPath)
+
+	events, cancel := eng.Broker().Subscribe(engine.GlobalTopicKey)
+	defer cancel()
+
+	// 1. Publish with open=1 emits both work_published and work_open
+	resp := uploadMultipartWork(t, ts.URL, map[string]string{
+		"topicId": topic.ID,
+		"slug":    "proto-open",
+		"title":   "可点击原型",
+		"open":    "1",
+	}, "proto.html", []byte("<!doctype html><html><body>ok</body></html>"))
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("publish with open=1 status = %d", resp.StatusCode)
+	}
+	var pub workPublication
+	if err := json.NewDecoder(resp.Body).Decode(&pub); err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+
+	sawOpen := false
+	deadline := time.After(2 * time.Second)
+	for !sawOpen {
+		select {
+		case ev := <-events:
+			if ev.Type == "work_open" {
+				oe, ok := ev.Data.(workOpenEvent)
+				if !ok {
+					t.Fatalf("unexpected work_open payload type %T", ev.Data)
+				}
+				if oe.Work.ID != pub.Work.ID || oe.Version != 1 || oe.TopicID != topic.ID {
+					t.Fatalf("unexpected work_open payload: %+v", oe)
+				}
+				sawOpen = true
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for work_open SSE event after publish open=1")
+		}
+	}
+
+	// 2. Explicit POST /api/v1/works/{slug}/open emits work_open
+	openResp, err := http.Post(ts.URL+"/api/v1/works/proto-open/open", "application/json", strings.NewReader(`{"version":1}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer openResp.Body.Close()
+	if openResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /open status = %d", openResp.StatusCode)
+	}
+	select {
+	case ev := <-events:
+		if ev.Type != "work_open" {
+			t.Fatalf("expected work_open, got %q", ev.Type)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for explicit work_open SSE event")
+	}
+
+	// 3. Missing work returns 404
+	notFoundResp, err := http.Post(ts.URL+"/api/v1/works/nonexistent-slug/open", "application/json", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = notFoundResp.Body.Close()
+	if notFoundResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 for missing work, got %d", notFoundResp.StatusCode)
+	}
+}

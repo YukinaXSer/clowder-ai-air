@@ -44,6 +44,7 @@ import { SCENE_OVERLAY_BREAKPOINT_PX } from "./lib/paneWidth";
 import { persistTopicSelection, readInitialTopicSelection } from "./lib/scrollMemory";
 import { UIStyleContext } from "./lib/uiStyle";
 import { VIEW_CACHE_KEYS, deleteCachedByPrefix } from "./lib/viewCache";
+import { makeWorkCenterTab } from "./lib/workbenchTabs";
 
 interface AppNavigationActionsParams {
   activeTopicIdRef: React.RefObject<string | null>;
@@ -324,6 +325,14 @@ function useAppTopicCoordination(params: {
   useGlobalEventStream({
     activeTopicId: nav.activeTopicId, viewingActiveChat, openTopicById,
     openWorkLibrary: nav.openWorkLibrary, setSceneExpanded: workbench.setSceneExpanded,
+    onWorkOpen: (ev) => {
+      const targetTopicId = ev.topicId || ev.work.topicId;
+      if (targetTopicId) {
+        workbench.openWorkbenchTab(targetTopicId, makeWorkCenterTab(ev.work, ev.version));
+      } else {
+        nav.openWorkLibrary(ev.work.id, ev.version ?? null);
+      }
+    },
     setActiveTopicId: nav.setActiveTopicId, getCurrentFocusContext: nav.getCurrentFocusContext,
     workspace, prefs, extras, worktrees,
     onCommonsChanged: () => {

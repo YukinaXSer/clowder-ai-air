@@ -192,12 +192,19 @@ export function subscribeTopicEvents(
   return () => es.close();
 }
 
+export interface WorkOpenEvent {
+  work: Work;
+  version?: number;
+  topicId?: string;
+}
+
 export interface GlobalSSEHandlers {
   onReady?: () => void;
   onTopicUpdated?: (t: Topic) => void;
   onTopicsReordered?: (d: { topics: Topic[] }) => void;
   onTopicDeleted?: (d: { topicId: string }) => void;
   onWorkPublished?: (w: Work) => void;
+  onWorkOpen?: (ev: WorkOpenEvent) => void;
   onWorkUpdated?: (w: Work) => void;
   onWorkDeleted?: (d: { id: string; slug?: string; topicId?: string }) => void;
   onCommonsChanged?: (d: { updatedAt: string }) => void;
@@ -249,6 +256,7 @@ const GLOBAL_SSE_DISPATCHERS: Record<string, (val: unknown) => void> = {
   topics_reordered: (v) => dispatchGlobal((s, d) => s.onTopicsReordered?.(d), v as { topics: Topic[] }),
   topic_deleted: (v) => dispatchGlobal((s, d) => s.onTopicDeleted?.(d), v as { topicId: string }),
   work_published: (v) => dispatchGlobal((s, d) => s.onWorkPublished?.(d), v as Work),
+  work_open: (v) => dispatchGlobal((s, d) => s.onWorkOpen?.(d), v as WorkOpenEvent),
   work_updated: (v) => dispatchGlobal((s, d) => s.onWorkUpdated?.(d), v as Work),
   work_deleted: (v) => dispatchGlobal((s, d) => s.onWorkDeleted?.(d), v as { id: string; slug?: string; topicId?: string }),
   commons_changed: (v) => dispatchGlobal((s, d) => s.onCommonsChanged?.(d), v as { updatedAt: string }),
@@ -346,6 +354,7 @@ function ensureSharedGlobalES(preserveOpenedOnce = false): void {
     "topics_reordered",
     "topic_deleted",
     "work_published",
+    "work_open",
     "work_updated",
     "work_deleted",
     "commons_changed",

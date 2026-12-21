@@ -28,19 +28,22 @@ func runWorkCLI(args []string, defaultDB string, out io.Writer) error {
 	switch sub {
 	case "publish", "pub":
 		return runWorkPublishCLI(rest, defaultDB, out)
+	case "open", "show":
+		return runWorkOpenCLI(rest, defaultDB, out)
 	case "list", "ls":
 		return runWorkListCLI(rest, defaultDB, out)
 	case "rm", "remove", "delete", "del":
 		return runWorkRemoveCLI(rest, defaultDB, out)
 	default:
 		printWorkUsage(out)
-		return fmt.Errorf("unknown work subcommand %q (expected: publish | list | rm)", sub)
+		return fmt.Errorf("unknown work subcommand %q (expected: publish | open | list | rm)", sub)
 	}
 }
 
 func printWorkUsage(w io.Writer) {
 	fmt.Fprintln(w, "usage:")
-	fmt.Fprintln(w, "  clowder work publish <file> [--slug <id>] [--title \"...\"] [--note \"...\"] [--topic <id>] [--agent <id>] [--silent] [--json]")
+	fmt.Fprintln(w, "  clowder work publish <file> [--slug <id>] [--title \"...\"] [--note \"...\"] [--topic <id>] [--agent <id>] [--open] [--silent] [--json]")
+	fmt.Fprintln(w, "  clowder work open <id|slug> [--version <n>] [--topic <id>] [--api <url>] [--json]")
 	fmt.Fprintln(w, "  clowder work list [--topic <id> | --current] [--kind html|image|doc|media] [--q <query>] [--limit 30] [--json]")
 	fmt.Fprintln(w, "  clowder work rm <id|slug>... [--api <url>] [--json]")
 }
@@ -54,6 +57,7 @@ func runWorkPublishCLI(args []string, defaultDB string, out io.Writer) error {
 	note := fs.String("note", "", "Version note describing what changed")
 	topicID := fs.String("topic", os.Getenv("CLOWDER_TOPIC_ID"), "Originating topic ID")
 	agentID := fs.String("agent", os.Getenv("CLOWDER_AGENT_ID"), "Publishing agent ID")
+	openInApp := fs.Bool("open", false, "Open the published work directly inside Clowder")
 	silent := fs.Bool("silent", false, "Do not post an inline work card into the topic")
 	asJSON := fs.Bool("json", false, "Output JSON")
 
@@ -62,13 +66,14 @@ func runWorkPublishCLI(args []string, defaultDB string, out io.Writer) error {
 		"-title": true, "--title": true, "-note": true, "--note": true,
 		"-topic": true, "--topic": true, "-agent": true, "--agent": true,
 	}, map[string]bool{
+		"-open": true, "--open": true,
 		"-silent": true, "--silent": true, "-json": true, "--json": true, "-h": true, "--help": true,
 	})
 	if err := fs.Parse(reordered); err != nil {
 		return err
 	}
 	if fs.NArg() < 1 {
-		return fmt.Errorf("usage: clowder work publish <file> [--slug <id>] [--title \"...\"] [--note \"...\"]")
+		return fmt.Errorf("usage: clowder work publish <file> [--slug <id>] [--title \"...\"] [--note \"...\"] [--open]")
 	}
 
 	absPath, f, err := openPublishWorkFile(strings.TrimSpace(fs.Arg(0)))
@@ -84,6 +89,9 @@ func runWorkPublishCLI(args []string, defaultDB string, out io.Writer) error {
 	fields := map[string]string{
 		"slug": *slug, "title": *title, "note": *note,
 		"topicId": *topicID, "agentId": *agentID, "sourcePath": absPath,
+	}
+	if *openInApp {
+		fields["open"] = "1"
 	}
 	body, err := uploadWorkMultipart(apiURL, absPath, f, fields, *silent)
 	if err != nil {
@@ -187,6 +195,55 @@ func writeWorkPublishResult(body []byte, asJSON bool, out io.Writer) error {
 	}
 	fmt.Fprintf(out, "已发布作品：%s（slug=%s, v%d, kind=%s, id=%s）\n",
 		payload.Work.Title, payload.Work.Slug, payload.Version.Version, payload.Work.Kind, payload.Work.ID)
+	return nil
+}
+
+func runWorkOpenCLI(args []string, defaultDB string, out io.Writer) error {
+	fs := flag.NewFlagSet("work open", flag.ContinueOnError)
+	fs.SetOutput(out)
+	apiFlag := fs.String("api", "", "Clowder API base URL")
+	version := fs.Int("version", 0, "Work version number (default: latest)")
+	topicID := fs.String("topic", os.Getenv("CLOWDER_TOPIC_ID"), "Target topic ID in Clowder UI")
+	asJSON := fs.Bool("json", false, "Output JSON")
+
+	reordered := reorderFlagsFirst(args, map[string]bool{
+		"-api": true, "--api": true,
+		"-version": true, "--version": true,
+		"-topic": true, "--topic": true,
+	}, map[string]bool{
+		"-json": true, "--json": true, "-h": true, "--help": true,
+	})
+	if err := fs.Parse(reordered); err != nil {
+		return err
+	}
+	if fs.NArg() < 1 {
+		return fmt.Errorf("usage: clowder work open <id|slug> [--version <n>] [--topic <id>] [--api <url>] [--json]")
+	}
+	target := strings.TrimSpace(fs.Arg(0))
+	apiURL := resolvePeerAPIURL(*apiFlag, defaultDB)
+	if apiURL == "" {
+		return fmt.Errorf("missing CLOWDER_API_URL (and no running local clowder daemon found)")
+	}
+	reqBody := map[string]any{}
+	if *version > 0 {
+		reqBody["version"] = *version
+	}
+	if tid := strings.TrimSpace(*topicID); tid != "" {
+		reqBody["topicId"] = tid
+	}
+	var res struct {
+		Work    store.Work `json:"work"`
+		Version int        `json:"version"`
+		TopicID string     `json:"topicId,omitempty"`
+	}
+	if err := companionDoJSON(http.MethodPost, apiURL+"/api/v1/works/"+url.PathEscape(target)+"/open", reqBody, nil, &res); err != nil {
+		return fmt.Errorf("open work %q failed: %w", target, err)
+	}
+	if *asJSON {
+		return encodeIndentedJSON(out, res)
+	}
+	fmt.Fprintf(out, cliT("已在猫咖内打开作品：%s（slug=%s, v%d, id=%s）\n", "Opened work in Clowder: %s (slug=%s, v%d, id=%s)\n"),
+		res.Work.Title, res.Work.Slug, res.Version, res.Work.ID)
 	return nil
 }
 

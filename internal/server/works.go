@@ -345,10 +345,12 @@ func (s *Server) handlePublishWork(w http.ResponseWriter, r *http.Request) {
 	defer file.Close()
 
 	silent := strings.TrimSpace(r.FormValue("silent"))
+	openInApp := strings.TrimSpace(r.FormValue("open"))
 	result, status, err := s.publishWork(r.Context(), workPublishInput{
 		Root: worksRoot, File: file, FileName: header.Filename, TopicID: r.FormValue("topicId"), AgentID: r.FormValue("agentId"),
 		Slug: r.FormValue("slug"), Title: r.FormValue("title"), Note: r.FormValue("note"), SourcePath: r.FormValue("sourcePath"),
 		Silent: silent == "1" || strings.EqualFold(silent, "true"),
+		Open:   openInApp == "1" || strings.EqualFold(openInApp, "true"),
 	})
 	if err != nil {
 		writeErr(w, status, err)
@@ -361,6 +363,7 @@ type workPublishInput struct {
 	Root, FileName, TopicID, AgentID, Slug, Title, Note, SourcePath string
 	File                                                            io.Reader
 	Silent                                                          bool
+	Open                                                            bool
 	AllowMissingTopic                                               bool
 }
 
@@ -431,6 +434,9 @@ func (s *Server) publishWork(ctx context.Context, in workPublishInput) (workPubl
 	}
 	s.decorateWork(&work)
 	s.engine.Broker().Publish(engine.GlobalTopicKey, engine.SSEEvent{Type: "work_published", Data: work})
+	if in.Open {
+		s.publishWorkOpenEvent(work, ver.Version, topicID)
+	}
 	return workPublication{work, ver, ver.MessageID}, http.StatusCreated, nil
 }
 
