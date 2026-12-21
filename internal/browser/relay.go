@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -17,6 +16,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/meow-club/clowder-ai-air/internal/applog"
+	"github.com/meow-club/clowder-ai-air/internal/mcpstdio"
 )
 
 const (
@@ -229,18 +229,9 @@ func (r *Relay) Status() StatusSnapshot {
 	}
 }
 
-func isLoopbackAddr(remoteAddr string) bool {
-	host, _, err := net.SplitHostPort(remoteAddr)
-	if err != nil {
-		host = remoteAddr
-	}
-	ip := net.ParseIP(strings.Trim(host, "[]"))
-	return ip != nil && ip.IsLoopback()
-}
-
 // ServeWS handles GET /api/v1/browser/ws from the Clowder Browser Chrome extension.
 func (r *Relay) ServeWS(w http.ResponseWriter, req *http.Request) {
-	if !isLoopbackAddr(req.RemoteAddr) {
+	if !mcpstdio.IsLoopbackAddr(req.RemoteAddr) {
 		http.Error(w, "browser extension socket only accepts local loopback connections", http.StatusForbidden)
 		return
 	}

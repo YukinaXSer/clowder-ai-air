@@ -75,14 +75,6 @@ type FriendIncomingOutcome struct {
 	MessageID     string
 }
 
-// SetFriendsPromptResolver registers an optional callback that returns a compact cat-friends CLI
-// hint block for the L0 system prompt (empty string when no friends are configured).
-func (e *Engine) SetFriendsPromptResolver(fn func(loc i18n.Locale) string) {
-	e.mu.Lock()
-	e.friendsPromptFn = fn
-	e.mu.Unlock()
-}
-
 // BuildFriendsSystemPrompt returns a minimal L0 prompt hint for contacting remote cat friends.
 func BuildFriendsSystemPrompt(loc i18n.Locale) string {
 	if i18n.IsEnglish(loc) {

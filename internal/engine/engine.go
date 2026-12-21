@@ -103,44 +103,36 @@ type Engine struct {
 	cliBinPath string
 	dataPath   string
 
-	mu                     sync.Mutex
-	slots                  map[slotKey]*agentSlot
-	remoteSlots            map[slotKey][]*remoteSlot
-	approvalHandlersMu     sync.RWMutex
-	approvalHandlers       map[string]ApprovalActionHandler
-	spawnUsed              map[string]int
-	upstreams              []*upstreamBridge
-	nextUpstreamID         int
-	seenDelegates          map[string]struct{}
-	draining               bool
-	shuttingDown           bool
-	resetPending           bool
-	shutdownCh             chan struct{}
-	plannedRestartActive   bool
-	plannedRestartReason   string
-	plannedRestartStagger  time.Duration
-	topicHooksMu           sync.RWMutex
-	topicHooks             []func(store.Topic)
-	onSlotDrained          func(topicID, agentID, msgID string)
-	onDelegate             func(topicID, speakerID, replyMsgID string)
-	transientRetryDelays   []time.Duration
-	endless                endlessTuning
-	endlessTimers          map[string]endlessTimerEntry
-	endlessCancelEpoch     map[string]uint64
-	endlessTimerSeq        uint64
-	pendingParallelFinals  map[string]int
-	topicStopEpoch         map[string]uint64
-	beforeRunHook          func(ctx context.Context, agent store.Agent) (TurnAccountBinding, error)
-	onQuotaExhaustedHook   func(ctx context.Context, agent store.Agent) (TurnAccountBinding, bool)
-	defaultEffortFn        func(ctx context.Context, adapter, model string) string
-	agentReadinessFn       func(ctx context.Context, agents []store.Agent) []store.Agent
-	fallbackInstructionsFn func(adapter string) string
-	companionPromptFn      func(agentID, topicID string) string
-	friendsPromptFn        func(loc i18n.Locale) string
-	onAuthFailure          func(agent store.Agent, reason string)
-	onTurnSuccess          func(agent store.Agent)
-	turnRecorder           func(TurnRecord)
-	wg                     sync.WaitGroup
+	mu                    sync.Mutex
+	slots                 map[slotKey]*agentSlot
+	remoteSlots           map[slotKey][]*remoteSlot
+	approvalHandlersMu    sync.RWMutex
+	approvalHandlers      map[string]ApprovalActionHandler
+	spawnUsed             map[string]int
+	upstreams             []*upstreamBridge
+	nextUpstreamID        int
+	seenDelegates         map[string]struct{}
+	draining              bool
+	shuttingDown          bool
+	resetPending          bool
+	shutdownCh            chan struct{}
+	plannedRestartActive  bool
+	plannedRestartReason  string
+	plannedRestartStagger time.Duration
+	topicHooksMu          sync.RWMutex
+	topicHooks            []func(store.Topic)
+	onSlotDrained         func(topicID, agentID, msgID string)
+	onDelegate            func(topicID, speakerID, replyMsgID string)
+	transientRetryDelays  []time.Duration
+	endless               endlessTuning
+	endlessTimers         map[string]endlessTimerEntry
+	endlessCancelEpoch    map[string]uint64
+	endlessTimerSeq       uint64
+	pendingParallelFinals map[string]int
+	topicStopEpoch        map[string]uint64
+	prompts               promptHooks
+	turns                 turnHooks
+	wg                    sync.WaitGroup
 
 	streamMu sync.RWMutex
 	streams  map[string]*streamBuffer
@@ -169,56 +161,6 @@ func formatDrainTimeout(d time.Duration) string {
 		return fmt.Sprintf("%dm", int(d/time.Minute))
 	}
 	return d.String()
-}
-
-// SetBeforeRunHook registers an optional callback invoked right before launching an agent turn
-// (used by the multi-account manager for per-member isolated accounts, opt-in auto-switch,
-// and account provenance tracking).
-func (e *Engine) SetBeforeRunHook(fn func(ctx context.Context, agent store.Agent) (TurnAccountBinding, error)) {
-	e.mu.Lock()
-	e.beforeRunHook = fn
-	e.mu.Unlock()
-}
-
-// SetOnQuotaExhaustedHook registers an optional reactive failover callback invoked when
-// a turn hits ErrorKindQuotaExhausted, allowing auto-switch to rotate to a healthy backup account.
-func (e *Engine) SetOnQuotaExhaustedHook(fn func(ctx context.Context, agent store.Agent) (TurnAccountBinding, bool)) {
-	e.mu.Lock()
-	e.onQuotaExhaustedHook = fn
-	e.mu.Unlock()
-}
-
-// SetDefaultEffortLookup registers an optional callback that resolves the CLI's
-// default reasoning effort for (adapter, model) when clearing a sticky topic override.
-func (e *Engine) SetDefaultEffortLookup(fn func(ctx context.Context, adapter, model string) string) {
-	e.mu.Lock()
-	e.defaultEffortFn = fn
-	e.mu.Unlock()
-}
-
-// SetAgentReadinessResolver registers an optional hook that annotates resolved agents
-// with runtime readiness (`RuntimeUnavailable` / `RuntimeUnavailableReason`).
-func (e *Engine) SetAgentReadinessResolver(fn func(ctx context.Context, agents []store.Agent) []store.Agent) {
-	e.mu.Lock()
-	e.agentReadinessFn = fn
-	e.mu.Unlock()
-}
-
-// SetFallbackInstructionsResolver registers an optional callback that returns active
-// library instructions for an adapter when the library has not synced into that CLI's
-// native global instructions file.
-func (e *Engine) SetFallbackInstructionsResolver(fn func(adapter string) string) {
-	e.mu.Lock()
-	e.fallbackInstructionsFn = fn
-	e.mu.Unlock()
-}
-
-// SetCompanionPromptResolver registers an optional callback that returns living user
-// memories visible to agentID (plus open loops/CLI hints in the main-cat daily topic).
-func (e *Engine) SetCompanionPromptResolver(fn func(agentID, topicID string) string) {
-	e.mu.Lock()
-	e.companionPromptFn = fn
-	e.mu.Unlock()
 }
 
 func (e *Engine) resolvedLocale(ctx context.Context) i18n.Locale {
@@ -251,43 +193,13 @@ func (e *Engine) BuildCLISubprocessEnv(topicID, agentID string) map[string]strin
 	}
 }
 
-// ResolveTurnAccountBinding invokes the registered beforeRunHook if present so background
-// organizer turns honor the same per-member account isolation as normal turns.
-func (e *Engine) ResolveTurnAccountBinding(ctx context.Context, agent store.Agent) (*TurnAccountBinding, error) {
-	e.mu.Lock()
-	hook := e.beforeRunHook
-	e.mu.Unlock()
-	if hook == nil {
-		return nil, nil
-	}
-	b, err := hook(ctx, agent)
-	if err != nil {
-		return nil, err
-	}
-	return &b, nil
-}
-
-// SetAuthFailureObserver registers an optional callback notified when a turn fails with ErrorKindAuth.
-func (e *Engine) SetAuthFailureObserver(fn func(agent store.Agent, reason string)) {
-	e.mu.Lock()
-	e.onAuthFailure = fn
-	e.mu.Unlock()
-}
-
-// SetTurnSuccessObserver registers an optional callback notified when a turn completes cleanly.
-func (e *Engine) SetTurnSuccessObserver(fn func(agent store.Agent)) {
-	e.mu.Lock()
-	e.onTurnSuccess = fn
-	e.mu.Unlock()
-}
-
 func (e *Engine) listResolvedAgents(ctx context.Context) ([]store.Agent, error) {
 	agents, err := e.store.ListResolvedAgents(ctx)
 	if err != nil {
 		return nil, err
 	}
 	e.mu.Lock()
-	fn := e.agentReadinessFn
+	fn := e.turns.agentReadiness
 	e.mu.Unlock()
 	if fn != nil {
 		return fn(ctx, agents), nil
@@ -301,7 +213,7 @@ func (e *Engine) getResolvedAgent(ctx context.Context, id string) (store.Agent, 
 		return store.Agent{}, err
 	}
 	e.mu.Lock()
-	fn := e.agentReadinessFn
+	fn := e.turns.agentReadiness
 	e.mu.Unlock()
 	if fn != nil {
 		if evaluated := fn(ctx, []store.Agent{ag}); len(evaluated) == 1 {
@@ -309,24 +221,6 @@ func (e *Engine) getResolvedAgent(ctx context.Context, id string) (store.Agent, 
 		}
 	}
 	return ag, nil
-}
-
-func (e *Engine) notifyAuthFailure(agent store.Agent, reason string) {
-	e.mu.Lock()
-	fn := e.onAuthFailure
-	e.mu.Unlock()
-	if fn != nil {
-		fn(agent, reason)
-	}
-}
-
-func (e *Engine) notifyTurnSuccess(agent store.Agent) {
-	e.mu.Lock()
-	fn := e.onTurnSuccess
-	e.mu.Unlock()
-	if fn != nil {
-		fn(agent)
-	}
 }
 
 func (e *Engine) resolveTurnEffort(ctx context.Context, tp store.Topic, agent store.Agent, cliSessID, lastEffort, turnOverride string) (runEffort, recordedLastEffort, effectiveEffort, effortSource string) {
@@ -340,7 +234,7 @@ func (e *Engine) resolveTurnEffort(ctx context.Context, tp store.Topic, agent st
 		return global, global, global, "agent"
 	}
 	e.mu.Lock()
-	lookup := e.defaultEffortFn
+	lookup := e.turns.defaultEffort
 	e.mu.Unlock()
 	var def string
 	if lookup != nil {

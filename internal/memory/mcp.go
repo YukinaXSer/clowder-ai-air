@@ -1,55 +1,16 @@
 package memory
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net"
 	"net/http"
 	"strings"
+
+	"github.com/meow-club/clowder-ai-air/internal/mcpstdio"
 )
 
-const mcpProtocolVersion = "2025-03-26"
-
-type rpcRequest struct {
-	JSONRPC string          `json:"jsonrpc"`
-	ID      json.RawMessage `json:"id,omitempty"`
-	Method  string          `json:"method"`
-	Params  json.RawMessage `json:"params,omitempty"`
-}
-type rpcResponse struct {
-	JSONRPC string          `json:"jsonrpc"`
-	ID      json.RawMessage `json:"id,omitempty"`
-	Result  any             `json:"result,omitempty"`
-	Error   *rpcError       `json:"error,omitempty"`
-}
-type rpcError struct {
-	Code    int    `json:"code"`
-	Message string `json:"message"`
-}
-
-func isLoopbackAddr(remoteAddr string) bool {
-	host, _, err := net.SplitHostPort(remoteAddr)
-	if err != nil {
-		host = remoteAddr
-	}
-	ip := net.ParseIP(strings.Trim(host, "[]"))
-	return ip != nil && ip.IsLoopback()
-}
-func writeJSONHTTP(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
-}
-func rpcFail(id json.RawMessage, code int, msg string) *rpcResponse {
-	return &rpcResponse{JSONRPC: "2.0", ID: id, Error: &rpcError{Code: code, Message: msg}}
-}
-func rpcOK(id json.RawMessage, result any) *rpcResponse {
-	return &rpcResponse{JSONRPC: "2.0", ID: id, Result: result}
-}
 func identityOf(a Actor, requested string) (Actor, error) {
 	a, err := normalizeActor(a)
 	if err == nil {
@@ -60,63 +21,39 @@ func identityOf(a Actor, requested string) (Actor, error) {
 	}
 	return a, nil
 }
+
 func (s *Service) ServeMCP(w http.ResponseWriter, r *http.Request, actor Actor) {
-	if !isLoopbackAddr(r.RemoteAddr) ||
-		strings.TrimSpace(r.Header.Get("Origin")) != "" {
-		writeJSONHTTP(w, http.StatusForbidden, map[string]string{"error": "memory MCP only accepts local loopback requests without Origin"})
-		return
-	}
-	if r.Method != http.MethodPost {
-		writeJSONHTTP(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
-		return
-	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
-	if err != nil || !json.Valid(bytes.TrimSpace(body)) {
-		writeJSONHTTP(w, http.StatusOK, rpcFail(json.RawMessage("null"), -32700, "parse error"))
-		return
-	}
-	var req rpcRequest
-	if json.Unmarshal(body, &req) != nil || req.JSONRPC != "2.0" || req.Method == "" {
-		if len(req.ID) == 0 {
-			req.ID = json.RawMessage("null")
-		}
-		writeJSONHTTP(w, http.StatusOK, rpcFail(req.ID, -32600, "invalid request"))
-		return
-	}
-	id := bytes.TrimSpace(req.ID)
-	if strings.HasPrefix(req.Method, "notifications/") || len(id) == 0 || bytes.Equal(id, []byte("null")) {
-		w.WriteHeader(http.StatusAccepted)
-		return
-	}
-	params := bytes.TrimSpace(req.Params)
-	if len(params) == 0 {
-		params = []byte("{}")
-	}
-	writeJSONHTTP(w, http.StatusOK, *s.mcpDispatch(r.Context(), actor, req.Method, params, req.ID))
+	mcpstdio.ServeHTTP(w, r, mcpstdio.HTTPServerOptions{
+		ServiceName:    "memory MCP",
+		StrictJSONRPC:  true,
+		JSONHTTPErrors: true,
+		Dispatch: func(ctx context.Context, _ *http.Request, req mcpstdio.RPCRequest) mcpstdio.RPCResponse {
+			return s.mcpDispatch(ctx, actor, req.Method, req.Params, req.ID)
+		},
+	})
 }
-func (s *Service) mcpDispatch(ctx context.Context, actor Actor, method string, params json.RawMessage, id json.RawMessage) *rpcResponse {
+
+func (s *Service) mcpDispatch(ctx context.Context, actor Actor, method string, params json.RawMessage, id json.RawMessage) mcpstdio.RPCResponse {
 	switch method {
 	case "initialize":
-		var p struct {
-			ProtocolVersion string `json:"protocolVersion"`
-		}
-		_ = json.Unmarshal(params, &p)
-		ver := strings.TrimSpace(p.ProtocolVersion)
-		if ver != "2025-06-18" && ver != "2025-03-26" && ver != "2024-11-05" && ver != "2024-10-07" {
-			ver = mcpProtocolVersion
-		}
-		return rpcOK(id, map[string]any{"protocolVersion": ver, "capabilities": map[string]any{"tools": map[string]any{}},
-			"serverInfo": map[string]any{"name": "clowder-memory", "version": "1.0.0"}, "instructions": "Clowder memory provides isolated global/project/agent long-term memories: memory_search, memory_save, memory_forget and memory_context."})
+		ver := mcpstdio.NegotiateProtocolVersion(params)
+		return mcpstdio.OK(id, map[string]any{
+			"protocolVersion": ver,
+			"capabilities":    map[string]any{"tools": map[string]any{}},
+			"serverInfo":      map[string]any{"name": "clowder-memory", "version": "1.0.0"},
+			"instructions":    "Clowder memory provides isolated global/project/agent long-term memories: memory_search, memory_save, memory_forget and memory_context.",
+		})
 	case "ping":
-		return rpcOK(id, map[string]any{})
+		return mcpstdio.OK(id, map[string]any{})
 	case "tools/list":
-		return rpcOK(id, map[string]any{"tools": s.Tools()})
+		return mcpstdio.OK(id, map[string]any{"tools": s.Tools()})
 	case "tools/call":
 		return s.mcpToolsCall(ctx, actor, params, id)
 	default:
-		return rpcFail(id, -32601, fmt.Sprintf("method not found: %s", method))
+		return mcpstdio.Fail(id, -32601, fmt.Sprintf("method not found: %s", method))
 	}
 }
+
 func (s *Service) Tools() []map[string]any {
 	str := map[string]any{"type": "string"}
 	kind := map[string]any{"type": "string", "enum": Kinds}
@@ -134,10 +71,12 @@ func (s *Service) Tools() []map[string]any {
 		{"name": "memory_context", "description": "Return trusted identity and memory scope rules.", "inputSchema": schema(map[string]any{"project": str}, "")},
 	}
 }
+
 func mcpText(v any, isErr bool) map[string]any {
 	b, _ := json.Marshal(v)
 	return map[string]any{"content": []map[string]string{{"type": "text", "text": string(b)}}, "isError": isErr}
 }
+
 func mcpToolError(err error) map[string]any {
 	for target, msg := range map[error]string{ErrDenied: "access denied", ErrInvalid: "invalid input", ErrNotFound: "not found"} {
 		if errors.Is(err, target) {
@@ -146,11 +85,12 @@ func mcpToolError(err error) map[string]any {
 	}
 	return mcpText(map[string]string{"error": "internal error"}, true)
 }
-func toolResult(id json.RawMessage, v any, err error) *rpcResponse {
+
+func toolResult(id json.RawMessage, v any, err error) mcpstdio.RPCResponse {
 	if err != nil {
-		return rpcOK(id, mcpToolError(err))
+		return mcpstdio.OK(id, mcpToolError(err))
 	}
-	return rpcOK(id, mcpText(v, false))
+	return mcpstdio.OK(id, mcpText(v, false))
 }
 
 type toolArgs struct {
@@ -164,8 +104,8 @@ type toolArgs struct {
 	Limit   *int   `json:"limit"`
 }
 
-func (s *Service) mcpToolsCall(ctx context.Context, actor Actor, params json.RawMessage, id json.RawMessage) *rpcResponse {
-	bad := func() *rpcResponse { return rpcFail(id, -32602, "invalid params") }
+func (s *Service) mcpToolsCall(ctx context.Context, actor Actor, params json.RawMessage, id json.RawMessage) mcpstdio.RPCResponse {
+	bad := func() mcpstdio.RPCResponse { return mcpstdio.Fail(id, -32602, "invalid params") }
 	var call struct {
 		Name string   `json:"name"`
 		Args toolArgs `json:"arguments"`
@@ -218,11 +158,11 @@ func (s *Service) mcpToolsCall(ctx context.Context, actor Actor, params json.Raw
 			return toolResult(id, nil, err)
 		}
 		defaults := map[string]string{KindProfile: ScopeGlobal, KindPreference: ScopeGlobal, KindRule: ScopeGlobal, KindReference: ScopeProject, KindFact: ScopeProject, KindProcedure: ScopeProject, KindEpisode: ScopeProject}
-		return rpcOK(id, mcpText(map[string]any{
+		return mcpstdio.OK(id, mcpText(map[string]any{
 			"identity": identity, "scopes": map[string]string{"global": "Visible to every actor.", "project": "Visible to actors bound to the same project.", "agent": "Visible only to the same agent."},
 			"defaultScopeByKind": defaults, "defaultSearchScope": "all",
 		}, false))
 	default:
-		return rpcFail(id, -32602, "unknown tool")
+		return mcpstdio.Fail(id, -32602, "unknown tool")
 	}
 }

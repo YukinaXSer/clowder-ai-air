@@ -1,45 +1,16 @@
 package websearch
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
-	"io"
-	"net"
 	"net/http"
 	"strings"
+
+	"github.com/meow-club/clowder-ai-air/internal/mcpstdio"
 )
 
-const mcpProtocolVersion = "2025-03-26"
-
 const mcpInstructions = `Clowder Web Search provides keyless web search (reusing local Codex subscription search with zero model-token cost, falling back to keyless search engines or optional configured APIs) and web_fetch for reading web pages as clean Markdown.`
-
-type rpcRequest struct {
-	JSONRPC string          `json:"jsonrpc"`
-	ID      json.RawMessage `json:"id,omitempty"`
-	Method  string          `json:"method"`
-	Params  json.RawMessage `json:"params,omitempty"`
-}
-
-type rpcResponse struct {
-	JSONRPC string          `json:"jsonrpc"`
-	ID      json.RawMessage `json:"id,omitempty"`
-	Result  any             `json:"result,omitempty"`
-	Error   *rpcError       `json:"error,omitempty"`
-}
-
-type rpcError struct {
-	Code    int    `json:"code"`
-	Message string `json:"message"`
-}
-
-func isLoopbackAddr(remoteAddr string) bool {
-	host, _, err := net.SplitHostPort(remoteAddr)
-	if err != nil {
-		host = remoteAddr
-	}
-	ip := net.ParseIP(strings.Trim(host, "[]"))
-	return ip != nil && ip.IsLoopback()
-}
 
 // Tools returns the MCP tool definitions for web_search and web_fetch.
 func (s *Service) Tools() []map[string]any {
@@ -118,105 +89,62 @@ func (s *Service) Tools() []map[string]any {
 
 // ServeMCP handles Streamable HTTP MCP JSON-RPC requests at POST /api/v1/web-search/mcp.
 func (s *Service) ServeMCP(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackAddr(r.RemoteAddr) {
-		http.Error(w, "web search MCP only accepts local loopback requests", http.StatusForbidden)
-		return
-	}
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
-	if err != nil {
-		writeRPC(w, rpcResponse{JSONRPC: "2.0", Error: &rpcError{Code: -32700, Message: "read error"}})
-		return
-	}
-	var rpc rpcRequest
-	if err := json.Unmarshal(body, &rpc); err != nil {
-		writeRPC(w, rpcResponse{JSONRPC: "2.0", Error: &rpcError{Code: -32700, Message: "parse error"}})
-		return
-	}
-	if (len(rpc.ID) == 0 || string(rpc.ID) == "null") && strings.HasPrefix(rpc.Method, "notifications/") {
-		w.WriteHeader(http.StatusAccepted)
-		return
-	}
-
-	switch rpc.Method {
-	case "initialize":
-		writeRPC(w, rpcResponse{
-			JSONRPC: "2.0",
-			ID:      rpc.ID,
-			Result: map[string]any{
-				"protocolVersion": mcpProtocolVersion,
-				"capabilities":    map[string]any{"tools": map[string]any{}},
-				"serverInfo":      map[string]any{"name": "clowder-web-search", "version": "0.1.0"},
-				"instructions":    mcpInstructions,
-			},
-		})
-	case "ping":
-		writeRPC(w, rpcResponse{JSONRPC: "2.0", ID: rpc.ID, Result: map[string]any{}})
-	case "tools/list":
-		writeRPC(w, rpcResponse{
-			JSONRPC: "2.0",
-			ID:      rpc.ID,
-			Result:  map[string]any{"tools": s.Tools()},
-		})
-	case "tools/call":
-		s.handleMCPToolCall(w, r, rpc)
-	default:
-		writeRPC(w, rpcResponse{
-			JSONRPC: "2.0",
-			ID:      rpc.ID,
-			Error:   &rpcError{Code: -32601, Message: fmt.Sprintf("method not found: %s", rpc.Method)},
-		})
-	}
+	mcpstdio.ServeHTTP(w, r, mcpstdio.HTTPServerOptions{
+		ServiceName: "web search MCP",
+		Dispatch: func(ctx context.Context, _ *http.Request, rpc mcpstdio.RPCRequest) mcpstdio.RPCResponse {
+			switch rpc.Method {
+			case "initialize":
+				return mcpstdio.OK(rpc.ID, map[string]any{
+					"protocolVersion": mcpstdio.NegotiateProtocolVersion(rpc.Params),
+					"capabilities":    map[string]any{"tools": map[string]any{}},
+					"serverInfo":      map[string]any{"name": "clowder-web-search", "version": "0.1.0"},
+					"instructions":    mcpInstructions,
+				})
+			case "ping":
+				return mcpstdio.OK(rpc.ID, map[string]any{})
+			case "tools/list":
+				return mcpstdio.OK(rpc.ID, map[string]any{"tools": s.Tools()})
+			case "tools/call":
+				return s.handleMCPToolCall(ctx, rpc)
+			default:
+				return mcpstdio.Fail(rpc.ID, -32601, fmt.Sprintf("method not found: %s", rpc.Method))
+			}
+		},
+	})
 }
 
-func (s *Service) handleMCPToolCall(w http.ResponseWriter, r *http.Request, rpc rpcRequest) {
+func (s *Service) handleMCPToolCall(ctx context.Context, rpc mcpstdio.RPCRequest) mcpstdio.RPCResponse {
 	var params struct {
 		Name      string          `json:"name"`
 		Arguments json.RawMessage `json:"arguments"`
 	}
 	if err := json.Unmarshal(rpc.Params, &params); err != nil || params.Name == "" {
-		writeRPC(w, rpcResponse{
-			JSONRPC: "2.0",
-			ID:      rpc.ID,
-			Error:   &rpcError{Code: -32602, Message: "invalid tools/call params"},
-		})
-		return
+		return mcpstdio.Fail(rpc.ID, -32602, "invalid tools/call params")
 	}
 
 	switch params.Name {
 	case "web_search":
 		var args SearchRequest
 		if err := json.Unmarshal(params.Arguments, &args); err != nil {
-			writeRPC(w, rpcResponse{JSONRPC: "2.0", ID: rpc.ID, Error: &rpcError{Code: -32602, Message: err.Error()}})
-			return
+			return mcpstdio.Fail(rpc.ID, -32602, err.Error())
 		}
-		res, err := s.Search(r.Context(), args)
+		res, err := s.Search(ctx, args)
 		if err != nil {
-			writeToolError(w, rpc.ID, err.Error())
-			return
+			return mcpstdio.OK(rpc.ID, mcpstdio.ToolError(err.Error()))
 		}
-		writeToolText(w, rpc.ID, FormatSearchText(res))
+		return mcpstdio.OK(rpc.ID, mcpstdio.ToolText(FormatSearchText(res)))
 	case "web_fetch":
 		var args FetchRequest
 		if err := json.Unmarshal(params.Arguments, &args); err != nil {
-			writeRPC(w, rpcResponse{JSONRPC: "2.0", ID: rpc.ID, Error: &rpcError{Code: -32602, Message: err.Error()}})
-			return
+			return mcpstdio.Fail(rpc.ID, -32602, err.Error())
 		}
-		res, err := s.Fetch(r.Context(), args)
+		res, err := s.Fetch(ctx, args)
 		if err != nil {
-			writeToolError(w, rpc.ID, err.Error())
-			return
+			return mcpstdio.OK(rpc.ID, mcpstdio.ToolError(err.Error()))
 		}
-		writeToolText(w, rpc.ID, FormatFetchText(res))
+		return mcpstdio.OK(rpc.ID, mcpstdio.ToolText(FormatFetchText(res)))
 	default:
-		writeRPC(w, rpcResponse{
-			JSONRPC: "2.0",
-			ID:      rpc.ID,
-			Error:   &rpcError{Code: -32602, Message: fmt.Sprintf("unknown tool %q", params.Name)},
-		})
+		return mcpstdio.Fail(rpc.ID, -32602, fmt.Sprintf("unknown tool %q", params.Name))
 	}
 }
 
@@ -245,30 +173,4 @@ func FormatFetchText(res FetchResponse) string {
 	}
 	sb.WriteString(res.Text)
 	return strings.TrimSpace(sb.String())
-}
-
-func writeToolText(w http.ResponseWriter, id json.RawMessage, text string) {
-	writeRPC(w, rpcResponse{
-		JSONRPC: "2.0",
-		ID:      id,
-		Result: map[string]any{
-			"content": []map[string]any{{"type": "text", "text": text}},
-		},
-	})
-}
-
-func writeToolError(w http.ResponseWriter, id json.RawMessage, msg string) {
-	writeRPC(w, rpcResponse{
-		JSONRPC: "2.0",
-		ID:      id,
-		Result: map[string]any{
-			"isError": true,
-			"content": []map[string]any{{"type": "text", "text": msg}},
-		},
-	})
-}
-
-func writeRPC(w http.ResponseWriter, resp rpcResponse) {
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(resp)
 }

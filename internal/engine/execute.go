@@ -268,24 +268,20 @@ func (tr *turnRunner) buildTurnSystemPrompt(
 		cancelSchema()
 	}
 
-	e.mu.Lock()
-	fallbackInstrFn := e.fallbackInstructionsFn
-	companionPromptFn := e.companionPromptFn
-	friendsPromptFn := e.friendsPromptFn
-	e.mu.Unlock()
+	ph := e.snapshotPromptHooks()
 
-	if fallbackInstrFn != nil {
-		fallbackInstr = fallbackInstrFn(agent.Adapter)
+	if ph.fallbackInstructions != nil {
+		fallbackInstr = ph.fallbackInstructions(agent.Adapter)
 	}
 	lineage := e.buildTopicLineage(ctx, tp)
 	sysPrompt = BuildSystemPromptWithLineageAndLocale(agent, tp, allAgents, apiURL != "", commonsSchema, fallbackInstr, lineage, turnLocale)
-	if companionPromptFn != nil {
-		if compCtx = strings.TrimSpace(companionPromptFn(agent.ID, tp.ID)); compCtx != "" {
+	if ph.companionPrompt != nil {
+		if compCtx = strings.TrimSpace(ph.companionPrompt(agent.ID, tp.ID)); compCtx != "" {
 			sysPrompt += "\n\n" + compCtx
 		}
 	}
-	if apiURL != "" && friendsPromptFn != nil {
-		if frCtx := strings.TrimSpace(friendsPromptFn(turnLocale)); frCtx != "" {
+	if apiURL != "" && ph.friendsPrompt != nil {
+		if frCtx := strings.TrimSpace(ph.friendsPrompt(turnLocale)); frCtx != "" {
 			sysPrompt += "\n\n" + frCtx
 		}
 	}
@@ -456,7 +452,7 @@ func (tr *turnRunner) createMessageAndPrepareEnv() (store.Message, bool) {
 func (tr *turnRunner) applyBeforeRunHook() {
 	e := tr.e
 	e.mu.Lock()
-	beforeHook := e.beforeRunHook
+	beforeHook := e.turns.beforeRun
 	e.mu.Unlock()
 	if beforeHook == nil {
 		return

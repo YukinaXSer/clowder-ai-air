@@ -9,88 +9,9 @@ import (
 	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/plugins"
+	"github.com/meow-club/clowder-ai-air/internal/server"
 	"github.com/meow-club/clowder-ai-air/internal/updater"
 )
-
-func convertPluginRelease(src *plugins.AppUpdateRelease) *updater.Release {
-	if src == nil {
-		return nil
-	}
-	assets := make([]updater.Asset, 0, len(src.Assets))
-	for _, a := range src.Assets {
-		assets = append(assets, updater.Asset{
-			ID:                 strings.TrimSpace(a.ID),
-			Name:               strings.TrimSpace(a.Name),
-			BrowserDownloadURL: strings.TrimSpace(a.BrowserDownloadURL),
-			SHA256:             strings.TrimSpace(a.SHA256),
-		})
-	}
-	return &updater.Release{
-		ID:          strings.TrimSpace(src.ID),
-		TagName:     strings.TrimSpace(src.TagName),
-		Name:        strings.TrimSpace(src.Name),
-		HTMLURL:     strings.TrimSpace(src.HTMLURL),
-		Body:        strings.TrimSpace(src.Body),
-		PublishedAt: strings.TrimSpace(src.PublishedAt),
-		Draft:       src.Draft,
-		Prerelease:  src.Prerelease,
-		Assets:      assets,
-	}
-}
-
-func convertUpdaterReleaseToPlugin(src *updater.Release) plugins.AppUpdateRelease {
-	if src == nil {
-		return plugins.AppUpdateRelease{}
-	}
-	assets := make([]plugins.AppUpdateAsset, 0, len(src.Assets))
-	for _, a := range src.Assets {
-		assets = append(assets, plugins.AppUpdateAsset{
-			ID:                 a.ID,
-			Name:               a.Name,
-			BrowserDownloadURL: a.BrowserDownloadURL,
-			SHA256:             a.SHA256,
-		})
-	}
-	return plugins.AppUpdateRelease{
-		ID:          src.ID,
-		TagName:     src.TagName,
-		Name:        src.Name,
-		HTMLURL:     src.HTMLURL,
-		Body:        src.Body,
-		PublishedAt: src.PublishedAt,
-		Draft:       src.Draft,
-		Prerelease:  src.Prerelease,
-		Assets:      assets,
-	}
-}
-
-func convertUpdaterAssetToPlugin(src *updater.Asset) plugins.AppUpdateAsset {
-	if src == nil {
-		return plugins.AppUpdateAsset{}
-	}
-	return plugins.AppUpdateAsset{
-		ID:                 src.ID,
-		Name:               src.Name,
-		BrowserDownloadURL: src.BrowserDownloadURL,
-		SHA256:             src.SHA256,
-	}
-}
-
-func buildPluginReleaseNotes(rel *updater.Release, history []plugins.AppUpdateRelease) (string, []updater.UpdateReleaseNote) {
-	if rel == nil {
-		return "", nil
-	}
-	rels := make([]updater.Release, 0, len(history))
-	for i := range history {
-		if converted := convertPluginRelease(&history[i]); converted != nil && converted.TagName != "" {
-			rels = append(rels, *converted)
-		}
-	}
-	if len(rels) == 0 {
-		rels = []updater.Release{*rel}
-	}
-	return strings.TrimSpace(rel.Body), updater.ReleaseNotesFromHistory(rels)
-}
 
 func (u *desktopUpdater) resolveAppUpdateProvider() (plugins.ActiveAppUpdateProvider, bool) {
 	u.mu.Lock()
@@ -174,7 +95,7 @@ func (u *desktopUpdater) checkWithPluginProvider(
 	if err != nil {
 		return u.handleCheckSyncError(channel, nowStr, interactive, err)
 	}
-	rel := convertPluginRelease(res.Release)
+	rel := server.ConvertPluginRelease(res.Release)
 	if rel == nil || rel.TagName == "" {
 		return u.handleCheckSyncError(channel, nowStr, interactive, fmt.Errorf("更新源 %s 未返回有效版本信息", prov.EffectiveSourceName()))
 	}
@@ -182,12 +103,12 @@ func (u *desktopUpdater) checkWithPluginProvider(
 	isPre := rel.Prerelease || updater.IsPrereleaseVersion(rel.TagName)
 	hasUpdate := updater.IsNewerVersion(u.currentVersion, rel.TagName)
 	asset := rel.FindAsset(updater.DesktopAssetName(rel.TagName, runtime.GOOS, runtime.GOARCH))
-	body, notes := buildPluginReleaseNotes(rel, res.Releases)
+	body, notes := server.BuildPluginReleaseNotes(rel, res.Releases)
 
 	if !hasUpdate {
-		return u.handlePluginCheckUpToDate(prov, channel, nowStr, rel, body, notes, isPre, interactive)
+		return u.recordCheckUpToDate(&prov, channel, nowStr, rel, body, notes, isPre, interactive)
 	}
-	return u.handlePluginCheckAvailable(prov, channel, nowStr, rel, asset, body, notes, isPre)
+	return u.recordCheckAvailable(&prov, channel, nowStr, rel, asset, body, notes, isPre)
 }
 
 func (u *desktopUpdater) handleCheckSyncAuthRequired(
@@ -212,8 +133,12 @@ func (u *desktopUpdater) handleCheckSyncAuthRequired(
 	})
 }
 
-func (u *desktopUpdater) handlePluginCheckUpToDate(
-	prov plugins.ActiveAppUpdateProvider,
+func (u *desktopUpdater) makePluginAssetDownloader(prov plugins.ActiveAppUpdateProvider) updater.AssetDownloadFunc {
+	return server.NewPluginAssetDownloader(prov, "desktop", runtime.GOOS, runtime.GOARCH, u.capturePluginAuth)
+}
+
+func (u *desktopUpdater) recordCheckUpToDate(
+	prov *plugins.ActiveAppUpdateProvider,
 	channel updater.ReleaseChannel,
 	nowStr string,
 	rel *updater.Release,
@@ -224,10 +149,7 @@ func (u *desktopUpdater) handlePluginCheckUpToDate(
 	snap := u.updateStatus(func(st *updater.UpdateStatus) {
 		st.CheckedAt = nowStr
 		st.Channel = channel
-		st.SourceName = prov.EffectiveSourceName()
-		st.AuthRequired = false
-		st.AuthLabel = prov.EffectiveAuthLabel()
-		st.AuthHint = ""
+		applyPluginSourceMeta(st, prov)
 		st.State = updater.UpdateStateUpToDate
 		st.Available = false
 		st.LatestVersion = rel.TagName
@@ -240,7 +162,9 @@ func (u *desktopUpdater) handlePluginCheckUpToDate(
 		st.CanSelfUpdate = false
 		st.UnsupportedReason = ""
 		st.WorkingTopics = nil
-		st.Progress = nil
+		if prov != nil {
+			st.Progress = nil
+		}
 		st.Error = ""
 	})
 	if interactive && (u.mainWin == nil || !u.mainWin.IsVisible()) {
@@ -255,8 +179,8 @@ func (u *desktopUpdater) handlePluginCheckUpToDate(
 	return snap
 }
 
-func (u *desktopUpdater) handlePluginCheckAvailable(
-	prov plugins.ActiveAppUpdateProvider,
+func (u *desktopUpdater) recordCheckAvailable(
+	prov *plugins.ActiveAppUpdateProvider,
 	channel updater.ReleaseChannel,
 	nowStr string,
 	rel *updater.Release,
@@ -294,10 +218,7 @@ func (u *desktopUpdater) handlePluginCheckAvailable(
 	return u.updateStatus(func(st *updater.UpdateStatus) {
 		st.CheckedAt = nowStr
 		st.Channel = channel
-		st.SourceName = prov.EffectiveSourceName()
-		st.AuthRequired = false
-		st.AuthLabel = prov.EffectiveAuthLabel()
-		st.AuthHint = ""
+		applyPluginSourceMeta(st, prov)
 		st.State = updater.UpdateStateAvailable
 		st.Available = true
 		st.LatestVersion = rel.TagName
@@ -310,40 +231,21 @@ func (u *desktopUpdater) handlePluginCheckAvailable(
 		st.CanSelfUpdate = canSelfUpdate
 		st.UnsupportedReason = unsupportedReason
 		st.WorkingTopics = nil
-		st.Progress = nil
+		if prov != nil {
+			st.Progress = nil
+		}
 		st.Error = ""
 	})
 }
 
-func (u *desktopUpdater) makePluginAssetDownloader(prov plugins.ActiveAppUpdateProvider) updater.AssetDownloadFunc {
-	return func(rel *updater.Release, asset *updater.Asset, destPath string) (string, error) {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-		defer cancel()
-		req := plugins.AppUpdateDownloadRequest{
-			Release:     convertUpdaterReleaseToPlugin(rel),
-			Asset:       convertUpdaterAssetToPlugin(asset),
-			DestPath:    destPath,
-			RuntimeKind: "desktop",
-			GOOS:        runtime.GOOS,
-			GOARCH:      runtime.GOARCH,
-		}
-		res, err := prov.Download(ctx, req)
-		var authErr *plugins.ErrAppUpdateAuthRequired
-		if errors.As(err, &authErr) {
-			sess, capErr := u.capturePluginAuth(ctx, prov)
-			if capErr != nil {
-				return "", capErr
-			}
-			if saveErr := prov.SaveAuthSession(sess); saveErr != nil {
-				return "", saveErr
-			}
-			res, err = prov.Download(ctx, req)
-		}
-		if err != nil {
-			return "", err
-		}
-		return res.SHA256, nil
+func applyPluginSourceMeta(st *updater.UpdateStatus, prov *plugins.ActiveAppUpdateProvider) {
+	if prov == nil {
+		return
 	}
+	st.SourceName = prov.EffectiveSourceName()
+	st.AuthRequired = false
+	st.AuthLabel = prov.EffectiveAuthLabel()
+	st.AuthHint = ""
 }
 
 func (u *desktopUpdater) showInfoDialog(title, msg string) {

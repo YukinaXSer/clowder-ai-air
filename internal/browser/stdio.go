@@ -15,6 +15,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/meow-club/clowder-ai-air/internal/mcpstdio"
 )
 
 func newSessionID() string {
@@ -84,13 +86,9 @@ func relayLine(ctx context.Context, client *http.Client, endpoint, sessionID str
 	resp, err := client.Do(req)
 	if err != nil {
 		// Return a valid JSON-RPC error if the request had an id so MCP clients fail gracefully.
-		var rpc rpcRequest
+		var rpc mcpstdio.RPCRequest
 		if json.Unmarshal(line, &rpc) == nil && len(rpc.ID) > 0 && string(rpc.ID) != "null" {
-			errResp := rpcResponse{
-				JSONRPC: "2.0",
-				ID:      rpc.ID,
-				Error:   &rpcError{Code: -32000, Message: fmt.Sprintf("Cannot reach Clowder server (%s): %v", endpoint, err)},
-			}
+			errResp := mcpstdio.Fail(rpc.ID, -32000, fmt.Sprintf("Cannot reach Clowder server (%s): %v", endpoint, err))
 			b, _ := json.Marshal(errResp)
 			_, werr := fmt.Fprintf(out, "%s\n", b)
 			return werr

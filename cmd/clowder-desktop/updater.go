@@ -408,81 +408,12 @@ func (u *desktopUpdater) handleCheckSyncError(channel updater.ReleaseChannel, no
 
 func (u *desktopUpdater) handleCheckSyncUpToDate(channel updater.ReleaseChannel, nowStr string, rel *updater.Release, isPre, interactive bool) updater.UpdateStatus {
 	releaseBody, releaseNotes := updater.ResolveUIReleaseNotesForChannel(u.apiBase, u.repo, u.currentVersion, rel, channel, false)
-	snap := u.updateStatus(func(st *updater.UpdateStatus) {
-		st.CheckedAt = nowStr
-		st.Channel = channel
-		st.State = updater.UpdateStateUpToDate
-		st.Available = false
-		st.LatestVersion = rel.TagName
-		st.LatestPrerelease = isPre
-		st.ReleaseName = strings.TrimSpace(rel.Name)
-		st.ReleaseBody = releaseBody
-		st.ReleaseURL = strings.TrimSpace(rel.HTMLURL)
-		st.PublishedAt = strings.TrimSpace(rel.PublishedAt)
-		st.Releases = releaseNotes
-		st.CanSelfUpdate = false
-		st.UnsupportedReason = ""
-		st.WorkingTopics = nil
-		st.Error = ""
-	})
-	if interactive && (u.mainWin == nil || !u.mainWin.IsVisible()) {
-		u.showInfoDialog(
-			dt("已是最新版本", "You're Up to Date"),
-			dt(
-				fmt.Sprintf("当前已是最新版本 %s（%s）。", rel.TagName, u.currentVersion),
-				fmt.Sprintf("Clowder AI %s (%s) is already the latest version.", rel.TagName, u.currentVersion),
-			),
-		)
-	}
-	return snap
+	return u.recordCheckUpToDate(nil, channel, nowStr, rel, releaseBody, releaseNotes, isPre, interactive)
 }
 
 func (u *desktopUpdater) handleCheckSyncAvailable(channel updater.ReleaseChannel, nowStr string, rel *updater.Release, asset *updater.Asset, isPre bool) updater.UpdateStatus {
 	releaseBody, releaseNotes := updater.ResolveUIReleaseNotesForChannel(u.apiBase, u.repo, u.currentVersion, rel, channel, true)
-
-	install, canSelfUpdate := updater.DetectCurrentDesktopInstall()
-	unsupportedReason := ""
-	if !canSelfUpdate {
-		unsupportedReason = dt(
-			"当前为源码或非打包运行方式，请前往发布页下载安装包，或在仓库执行 `clowder update --from-source`。",
-			"Running from source or an unpackaged build. Download an installer from Releases or run `clowder update --from-source` in the repo.",
-		)
-	} else if asset == nil {
-		canSelfUpdate = false
-		unsupportedReason = dt(
-			fmt.Sprintf("Release %s 未包含当前平台的桌面安装包（%s）。", rel.TagName, updater.DesktopAssetName(rel.TagName, runtime.GOOS, runtime.GOARCH)),
-			fmt.Sprintf("Release %s does not include a desktop installer for this platform (%s).", rel.TagName, updater.DesktopAssetName(rel.TagName, runtime.GOOS, runtime.GOARCH)),
-		)
-	}
-
-	u.mu.Lock()
-	u.pendingRelease = rel
-	if canSelfUpdate {
-		u.pendingInstall = install
-	} else {
-		u.pendingInstall = nil
-	}
-	u.notifiedTag = rel.TagName
-	u.mu.Unlock()
-
-	u.setMenuLabel(dt("发现新版本 "+rel.TagName+"…", "Update Available: "+rel.TagName+"…"), true)
-	return u.updateStatus(func(st *updater.UpdateStatus) {
-		st.CheckedAt = nowStr
-		st.Channel = channel
-		st.State = updater.UpdateStateAvailable
-		st.Available = true
-		st.LatestVersion = rel.TagName
-		st.LatestPrerelease = isPre
-		st.ReleaseName = strings.TrimSpace(rel.Name)
-		st.ReleaseBody = releaseBody
-		st.ReleaseURL = strings.TrimSpace(rel.HTMLURL)
-		st.PublishedAt = strings.TrimSpace(rel.PublishedAt)
-		st.Releases = releaseNotes
-		st.CanSelfUpdate = canSelfUpdate
-		st.UnsupportedReason = unsupportedReason
-		st.WorkingTopics = nil
-		st.Error = ""
-	})
+	return u.recordCheckAvailable(nil, channel, nowStr, rel, asset, releaseBody, releaseNotes, isPre)
 }
 
 // Apply triggers downloading, verifying, installing, and restarting to the latest release.

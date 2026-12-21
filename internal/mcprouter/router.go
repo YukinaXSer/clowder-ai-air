@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -313,87 +312,36 @@ func (s *Service) summaryLine(servers []library.MCPServer) (string, string) {
 	return head, details
 }
 
-func isLoopbackAddr(remoteAddr string) bool {
-	host, _, err := net.SplitHostPort(remoteAddr)
-	if err != nil {
-		host = remoteAddr
-	}
-	ip := net.ParseIP(strings.Trim(host, "[]"))
-	return ip != nil && ip.IsLoopback()
-}
-
-type incomingRPC struct {
-	JSONRPC string          `json:"jsonrpc"`
-	ID      json.RawMessage `json:"id,omitempty"`
-	Method  string          `json:"method"`
-	Params  json.RawMessage `json:"params,omitempty"`
-}
-
-type outgoingRPC struct {
-	JSONRPC string          `json:"jsonrpc"`
-	ID      json.RawMessage `json:"id,omitempty"`
-	Result  any             `json:"result,omitempty"`
-	Error   *rpcErr         `json:"error,omitempty"`
-}
-
-func writeRPC(w http.ResponseWriter, resp outgoingRPC) {
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(resp)
-}
-
 // ServeMCP handles Streamable HTTP JSON-RPC requests at POST /api/v1/mcp/router and /api/v1/mcp/router/{agent}.
 func (s *Service) ServeMCP(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackAddr(r.RemoteAddr) {
-		http.Error(w, "MCP router only accepts local loopback requests", http.StatusForbidden)
-		return
-	}
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	agentID := strings.ToLower(strings.TrimSpace(r.PathValue("agent")))
-	body, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
-	if err != nil {
-		writeRPC(w, outgoingRPC{JSONRPC: "2.0", Error: &rpcErr{Code: -32700, Message: "read error"}})
-		return
-	}
-	var rpc incomingRPC
-	if err := json.Unmarshal(body, &rpc); err != nil {
-		writeRPC(w, outgoingRPC{JSONRPC: "2.0", Error: &rpcErr{Code: -32700, Message: "parse error"}})
-		return
-	}
-	if (len(rpc.ID) == 0 || string(rpc.ID) == "null") && strings.HasPrefix(rpc.Method, "notifications/") {
-		w.WriteHeader(http.StatusAccepted)
-		return
-	}
+	mcpstdio.ServeHTTP(w, r, mcpstdio.HTTPServerOptions{
+		ServiceName: "MCP router",
+		Dispatch: func(ctx context.Context, httpReq *http.Request, rpc mcpstdio.RPCRequest) mcpstdio.RPCResponse {
+			agentID := strings.ToLower(strings.TrimSpace(httpReq.PathValue("agent")))
+			snap, err := s.libMgr.RouterSnapshot()
+			if err != nil {
+				return mcpstdio.Fail(rpc.ID, -32603, err.Error())
+			}
+			routedServers := snap.RoutedServersForAgent(agentID)
+			mode := snap.ModeForAgent(agentID)
 
-	snap, err := s.libMgr.RouterSnapshot()
-	if err != nil {
-		writeRPC(w, outgoingRPC{JSONRPC: "2.0", ID: rpc.ID, Error: &rpcErr{Code: -32603, Message: err.Error()}})
-		return
-	}
-	routedServers := snap.RoutedServersForAgent(agentID)
-	mode := snap.ModeForAgent(agentID)
-
-	switch rpc.Method {
-	case "initialize":
-		s.handleMCPInitialize(w, rpc, routedServers, mode)
-	case "ping":
-		writeRPC(w, outgoingRPC{JSONRPC: "2.0", ID: rpc.ID, Result: map[string]any{}})
-	case "tools/list":
-		s.handleMCPToolsList(w, r, rpc, snap.Enabled, routedServers, mode)
-	case "tools/call":
-		s.handleMCPToolsCall(w, r, rpc, snap.Enabled, routedServers)
-	default:
-		writeRPC(w, outgoingRPC{
-			JSONRPC: "2.0",
-			ID:      rpc.ID,
-			Error:   &rpcErr{Code: -32601, Message: "method not found: " + rpc.Method},
-		})
-	}
+			switch rpc.Method {
+			case "initialize":
+				return s.handleMCPInitialize(rpc, routedServers, mode)
+			case "ping":
+				return mcpstdio.OK(rpc.ID, map[string]any{})
+			case "tools/list":
+				return s.handleMCPToolsList(ctx, rpc, snap.Enabled, routedServers, mode)
+			case "tools/call":
+				return s.handleMCPToolsCall(ctx, rpc, snap.Enabled, routedServers)
+			default:
+				return mcpstdio.Fail(rpc.ID, -32601, "method not found: "+rpc.Method)
+			}
+		},
+	})
 }
 
-func (s *Service) handleMCPInitialize(w http.ResponseWriter, rpc incomingRPC, routedServers []library.MCPServer, mode string) {
+func (s *Service) handleMCPInitialize(rpc mcpstdio.RPCRequest, routedServers []library.MCPServer, mode string) mcpstdio.RPCResponse {
 	head, details := s.summaryLine(routedServers)
 	var instr strings.Builder
 	instr.WriteString(head)
@@ -404,47 +352,37 @@ func (s *Service) handleMCPInitialize(w http.ResponseWriter, rpc incomingRPC, ro
 	if mode == library.AgentRouterModeOnDemand && len(routedServers) > 0 {
 		instr.WriteString("\nTools are loaded on demand: call find_tools(query) to get exact tool names and parameter schemas, then call_tool(name, arguments).")
 	}
-	writeRPC(w, outgoingRPC{
-		JSONRPC: "2.0",
-		ID:      rpc.ID,
-		Result: map[string]any{
-			"protocolVersion": defaultProtocolVersion,
-			"capabilities":    map[string]any{"tools": map[string]any{}},
-			"serverInfo":      map[string]any{"name": library.RouterEntryName, "version": "0.1.0"},
-			"instructions":    instr.String(),
-		},
+	return mcpstdio.OK(rpc.ID, map[string]any{
+		"protocolVersion": defaultProtocolVersion,
+		"capabilities":    map[string]any{"tools": map[string]any{}},
+		"serverInfo":      map[string]any{"name": library.RouterEntryName, "version": "0.1.0"},
+		"instructions":    instr.String(),
 	})
 }
 
-func (s *Service) handleMCPToolsList(w http.ResponseWriter, r *http.Request, rpc incomingRPC, enabled bool, routedServers []library.MCPServer, mode string) {
+func (s *Service) handleMCPToolsList(ctx context.Context, rpc mcpstdio.RPCRequest, enabled bool, routedServers []library.MCPServer, mode string) mcpstdio.RPCResponse {
 	if !enabled || len(routedServers) == 0 {
-		writeRPC(w, outgoingRPC{JSONRPC: "2.0", ID: rpc.ID, Result: map[string]any{"tools": []any{}}})
-		return
+		return mcpstdio.OK(rpc.ID, map[string]any{"tools": []any{}})
 	}
 	if mode == library.AgentRouterModeOnDemand {
 		// Best-effort warm cache if any server is uncached so summary line is rich.
 		if s.hasUncached(routedServers) {
-			warmCtx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+			warmCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 			_ = s.collectTools(warmCtx, routedServers, false)
 			cancel()
 		}
 		head, details := s.summaryLine(routedServers)
 		findDesc := head + "\nSearch available routed MCP tools by keyword (English or Chinese) to inspect their parameter schemas. Pass an empty query to list all tools.\n" + details
-		writeRPC(w, outgoingRPC{
-			JSONRPC: "2.0",
-			ID:      rpc.ID,
-			Result:  map[string]any{"tools": onDemandRouterTools(findDesc)},
-		})
-		return
+		return mcpstdio.OK(rpc.ID, map[string]any{"tools": onDemandRouterTools(findDesc)})
 	}
 
 	// Passthrough mode: expose every routed tool directly as <server>__<tool>.
-	tools := s.collectTools(r.Context(), routedServers, false)
+	tools := s.collectTools(ctx, routedServers, false)
 	list := make([]map[string]any, 0, len(tools))
 	for _, t := range tools {
 		list = append(list, formatPassthroughTool(t))
 	}
-	writeRPC(w, outgoingRPC{JSONRPC: "2.0", ID: rpc.ID, Result: map[string]any{"tools": list}})
+	return mcpstdio.OK(rpc.ID, map[string]any{"tools": list})
 }
 
 func onDemandRouterTools(findDesc string) []map[string]any {
@@ -499,64 +437,49 @@ func formatPassthroughTool(t RoutedTool) map[string]any {
 	return item
 }
 
-func (s *Service) handleMCPToolsCall(w http.ResponseWriter, r *http.Request, rpc incomingRPC, enabled bool, routedServers []library.MCPServer) {
+func (s *Service) handleMCPToolsCall(ctx context.Context, rpc mcpstdio.RPCRequest, enabled bool, routedServers []library.MCPServer) mcpstdio.RPCResponse {
 	if !enabled {
-		writeRPC(w, outgoingRPC{JSONRPC: "2.0", ID: rpc.ID, Result: mcpErrorResult("Clowder MCP Router is currently turned off.")})
-		return
+		return mcpstdio.OK(rpc.ID, mcpstdio.ToolError("Clowder MCP Router is currently turned off."))
 	}
 	var p struct {
 		Name      string          `json:"name"`
 		Arguments json.RawMessage `json:"arguments"`
 	}
 	if err := json.Unmarshal(rpc.Params, &p); err != nil {
-		writeRPC(w, outgoingRPC{JSONRPC: "2.0", ID: rpc.ID, Error: &rpcErr{Code: -32602, Message: "invalid params"}})
-		return
+		return mcpstdio.Fail(rpc.ID, -32602, "invalid params")
 	}
 
-	tools := s.collectTools(r.Context(), routedServers, false)
+	tools := s.collectTools(ctx, routedServers, false)
 	if p.Name == findToolsName {
 		var args struct {
 			Query  string `json:"query"`
 			Server string `json:"server"`
 		}
 		_ = json.Unmarshal(p.Arguments, &args)
-		writeRPC(w, outgoingRPC{JSONRPC: "2.0", ID: rpc.ID, Result: mcpTextResult(formatFindToolsResult(tools, args.Query, args.Server))})
-		return
+		return mcpstdio.OK(rpc.ID, mcpstdio.ToolText(formatFindToolsResult(tools, args.Query, args.Server)))
 	}
 
 	targetName, targetArgs, errMsg := unpackRoutedCall(p.Name, p.Arguments)
 	if errMsg != "" {
-		writeRPC(w, outgoingRPC{JSONRPC: "2.0", ID: rpc.ID, Result: mcpErrorResult(errMsg)})
-		return
+		return mcpstdio.OK(rpc.ID, mcpstdio.ToolError(errMsg))
 	}
 
 	target, ok := resolveToolTarget(tools, targetName)
 	if !ok {
-		writeRPC(w, outgoingRPC{
-			JSONRPC: "2.0",
-			ID:      rpc.ID,
-			Result:  mcpErrorResult(fmt.Sprintf("Unknown routed tool %q. Call find_tools to inspect available tool names.", targetName)),
-		})
-		return
+		return mcpstdio.OK(rpc.ID, mcpstdio.ToolError(fmt.Sprintf("Unknown routed tool %q. Call find_tools to inspect available tool names.", targetName)))
 	}
 
 	srvCfg, foundSrv := findRoutedServer(routedServers, target.Server)
 	if !foundSrv {
-		writeRPC(w, outgoingRPC{JSONRPC: "2.0", ID: rpc.ID, Result: mcpErrorResult(fmt.Sprintf("MCP server %q is not assigned to this agent.", target.Server))})
-		return
+		return mcpstdio.OK(rpc.ID, mcpstdio.ToolError(fmt.Sprintf("MCP server %q is not assigned to this agent.", target.Server)))
 	}
 
 	b := s.getOrCreateBackend(srvCfg)
-	rawRes, callErr := b.callTool(r.Context(), target.Spec.Name, targetArgs)
+	rawRes, callErr := b.callTool(ctx, target.Spec.Name, targetArgs)
 	if callErr != nil {
-		writeRPC(w, outgoingRPC{
-			JSONRPC: "2.0",
-			ID:      rpc.ID,
-			Result:  mcpErrorResult(fmt.Sprintf("MCP server %s failed running %s: %v", target.Server, target.Spec.Name, callErr)),
-		})
-		return
+		return mcpstdio.OK(rpc.ID, mcpstdio.ToolError(fmt.Sprintf("MCP server %s failed running %s: %v", target.Server, target.Spec.Name, callErr)))
 	}
-	writeRPC(w, outgoingRPC{JSONRPC: "2.0", ID: rpc.ID, Result: rawRes})
+	return mcpstdio.OK(rpc.ID, rawRes)
 }
 
 func unpackRoutedCall(name string, rawArgs json.RawMessage) (string, json.RawMessage, string) {
@@ -597,23 +520,6 @@ func (s *Service) hasUncached(servers []library.MCPServer) bool {
 		}
 	}
 	return false
-}
-
-func mcpTextResult(text string) map[string]any {
-	return map[string]any{
-		"content": []map[string]any{
-			{"type": "text", "text": text},
-		},
-	}
-}
-
-func mcpErrorResult(text string) map[string]any {
-	return map[string]any{
-		"isError": true,
-		"content": []map[string]any{
-			{"type": "text", "text": text},
-		},
-	}
 }
 
 func (s *Service) loadCache() {

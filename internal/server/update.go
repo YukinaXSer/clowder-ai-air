@@ -364,7 +364,7 @@ func (s *Server) handleCheckUpdate(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, snap)
 			return
 		}
-		rel := convertPluginReleaseForServer(res.Release)
+		rel := ConvertPluginRelease(res.Release)
 		if rel == nil || rel.TagName == "" {
 			snap = s.recordUpdateCheckError(mgr, nowStr, fmt.Errorf("更新源 %s 未返回有效版本信息", prov.EffectiveSourceName()))
 			writeJSON(w, http.StatusOK, snap)
@@ -433,17 +433,40 @@ func (s *Server) recordUpdateCheckSuccess(
 	nowStr string,
 	rel *updater.Release,
 ) updater.UpdateStatus {
-	isPre := rel.Prerelease || updater.IsPrereleaseVersion(rel.TagName)
 	hasUpdate := updater.IsNewerVersion(curVer, rel.TagName)
 	releaseBody, releaseNotes := updater.ResolveUIReleaseNotesForChannel(apiBase, repo, curVer, rel, channel, hasUpdate)
+	return s.applyUpdateCheckSuccess(mgr, nil, loc, curVer, channel, nowStr, rel, releaseBody, releaseNotes, true)
+}
+
+func (s *Server) applyUpdateCheckSuccess(
+	mgr *serverUpdateManager,
+	prov *plugins.ActiveAppUpdateProvider,
+	loc i18n.Locale,
+	curVer string,
+	channel updater.ReleaseChannel,
+	nowStr string,
+	rel *updater.Release,
+	releaseBody string,
+	releaseNotes []updater.UpdateReleaseNote,
+	requireChecksums bool,
+) updater.UpdateStatus {
+	isPre := rel.Prerelease || updater.IsPrereleaseVersion(rel.TagName)
+	hasUpdate := updater.IsNewerVersion(curVer, rel.TagName)
 	canSelfUpdate, unsupportedReason := false, ""
 	state := updater.UpdateStateUpToDate
 	if hasUpdate {
 		state = updater.UpdateStateAvailable
-		canSelfUpdate, unsupportedReason = evaluateSelfUpdateEligibility(mgr, loc, curVer, rel)
+		canSelfUpdate, unsupportedReason = evaluateSelfUpdateEligibility(mgr, loc, curVer, rel, requireChecksums)
 	}
 
 	mgr.mu.Lock()
+	if prov != nil {
+		mgr.pendingRelease = rel
+		mgr.status.SourceName = prov.EffectiveSourceName()
+		mgr.status.AuthRequired = false
+		mgr.status.AuthLabel = prov.EffectiveAuthLabel()
+		mgr.status.AuthHint = ""
+	}
 	mgr.status.CheckedAt = nowStr
 	mgr.status.Channel = channel
 	mgr.status.State = state
@@ -466,9 +489,9 @@ func (s *Server) recordUpdateCheckSuccess(
 	return snap
 }
 
-func evaluateSelfUpdateEligibility(mgr *serverUpdateManager, loc i18n.Locale, curVer string, rel *updater.Release) (bool, string) {
+func evaluateSelfUpdateEligibility(mgr *serverUpdateManager, loc i18n.Locale, curVer string, rel *updater.Release, requireChecksums bool) (bool, string) {
 	assetName := updater.ReleaseAssetName(rel.TagName, goruntime.GOOS, goruntime.GOARCH)
-	hasAsset := rel.FindAsset(assetName) != nil && rel.FindAsset("checksums.txt") != nil
+	hasAsset := rel.FindAsset(assetName) != nil && (!requireChecksums || rel.FindAsset("checksums.txt") != nil)
 	exePath, exeErr := mgr.exePathFn()
 	isGoRun := exeErr != nil || exePath == "" || strings.Contains(exePath, string(filepath.Separator)+"go-build")
 	forceSelfUpdate := strings.TrimSpace(os.Getenv("CLOWDER_FORCE_SELF_UPDATE")) == "1"
@@ -616,7 +639,7 @@ func (s *Server) runServerSelfUpdate(mgr *serverUpdateManager, exePath, curVer, 
 		mgr.mu.Lock()
 		cliOpts.Release = mgr.pendingRelease
 		mgr.mu.Unlock()
-		cliOpts.DownloadAsset = makeServerPluginDownloader(prov)
+		cliOpts.DownloadAsset = NewPluginAssetDownloader(prov, "server", goruntime.GOOS, goruntime.GOARCH, nil)
 	}
 	tag, desktopUpdated, err := mgr.applyCLIFn(cliOpts)
 	if err != nil {

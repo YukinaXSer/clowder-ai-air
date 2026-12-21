@@ -124,7 +124,7 @@ func (tr *turnRunner) tryQuotaFailover(cls ClassifiedError) bool {
 	}
 	tr.quotaFailoverTried = true
 	tr.e.mu.Lock()
-	qHook := tr.e.onQuotaExhaustedHook
+	qHook := tr.e.turns.onQuotaExhausted
 	tr.e.mu.Unlock()
 	if qHook == nil {
 		return false

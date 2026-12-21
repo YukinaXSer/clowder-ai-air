@@ -2,10 +2,7 @@ package server
 
 import (
 	"context"
-	"fmt"
-	"os"
-	"path/filepath"
-	goruntime "runtime"
+	"errors"
 	"strings"
 	"time"
 
@@ -14,7 +11,8 @@ import (
 	"github.com/meow-club/clowder-ai-air/internal/updater"
 )
 
-func convertPluginReleaseForServer(src *plugins.AppUpdateRelease) *updater.Release {
+// ConvertPluginRelease converts a plugin app-update release payload into updater.Release.
+func ConvertPluginRelease(src *plugins.AppUpdateRelease) *updater.Release {
 	if src == nil {
 		return nil
 	}
@@ -37,6 +35,95 @@ func convertPluginReleaseForServer(src *plugins.AppUpdateRelease) *updater.Relea
 		Draft:       src.Draft,
 		Prerelease:  src.Prerelease,
 		Assets:      assets,
+	}
+}
+
+// ConvertUpdaterReleaseToPlugin converts updater.Release back to plugins.AppUpdateRelease.
+func ConvertUpdaterReleaseToPlugin(src *updater.Release) plugins.AppUpdateRelease {
+	if src == nil {
+		return plugins.AppUpdateRelease{}
+	}
+	assets := make([]plugins.AppUpdateAsset, 0, len(src.Assets))
+	for _, a := range src.Assets {
+		assets = append(assets, ConvertUpdaterAssetToPlugin(&a))
+	}
+	return plugins.AppUpdateRelease{
+		ID:          src.ID,
+		TagName:     src.TagName,
+		Name:        src.Name,
+		HTMLURL:     src.HTMLURL,
+		Body:        src.Body,
+		PublishedAt: src.PublishedAt,
+		Draft:       src.Draft,
+		Prerelease:  src.Prerelease,
+		Assets:      assets,
+	}
+}
+
+// ConvertUpdaterAssetToPlugin converts updater.Asset back to plugins.AppUpdateAsset.
+func ConvertUpdaterAssetToPlugin(src *updater.Asset) plugins.AppUpdateAsset {
+	if src == nil {
+		return plugins.AppUpdateAsset{}
+	}
+	return plugins.AppUpdateAsset{
+		ID:                 src.ID,
+		Name:               src.Name,
+		BrowserDownloadURL: src.BrowserDownloadURL,
+		SHA256:             src.SHA256,
+	}
+}
+
+// BuildPluginReleaseNotes constructs release body and history notes from plugin release entries.
+func BuildPluginReleaseNotes(rel *updater.Release, history []plugins.AppUpdateRelease) (string, []updater.UpdateReleaseNote) {
+	if rel == nil {
+		return "", nil
+	}
+	rels := make([]updater.Release, 0, len(history))
+	for i := range history {
+		if converted := ConvertPluginRelease(&history[i]); converted != nil && converted.TagName != "" {
+			rels = append(rels, *converted)
+		}
+	}
+	if len(rels) == 0 {
+		rels = []updater.Release{*rel}
+	}
+	return strings.TrimSpace(rel.Body), updater.ReleaseNotesFromHistory(rels)
+}
+
+// NewPluginAssetDownloader creates a shared updater.AssetDownloadFunc backed by a plugin provider.
+// When onAuthRequired is non-nil, an auth-required error triggers one interactive auth capture and retry.
+func NewPluginAssetDownloader(
+	prov plugins.ActiveAppUpdateProvider,
+	runtimeKind, goos, goarch string,
+	onAuthRequired func(ctx context.Context, prov plugins.ActiveAppUpdateProvider) (*plugins.AppUpdateAuthSession, error),
+) updater.AssetDownloadFunc {
+	return func(rel *updater.Release, asset *updater.Asset, destPath string) (string, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		defer cancel()
+		req := plugins.AppUpdateDownloadRequest{
+			Release:     ConvertUpdaterReleaseToPlugin(rel),
+			Asset:       ConvertUpdaterAssetToPlugin(asset),
+			DestPath:    destPath,
+			RuntimeKind: runtimeKind,
+			GOOS:        goos,
+			GOARCH:      goarch,
+		}
+		res, err := prov.Download(ctx, req)
+		var authErr *plugins.ErrAppUpdateAuthRequired
+		if onAuthRequired != nil && errors.As(err, &authErr) {
+			sess, capErr := onAuthRequired(ctx, prov)
+			if capErr != nil {
+				return "", capErr
+			}
+			if saveErr := prov.SaveAuthSession(sess); saveErr != nil {
+				return "", saveErr
+			}
+			res, err = prov.Download(ctx, req)
+		}
+		if err != nil {
+			return "", err
+		}
+		return res.SHA256, nil
 	}
 }
 
@@ -74,123 +161,6 @@ func (s *Server) recordPluginUpdateCheckSuccess(
 	rel *updater.Release,
 	history []plugins.AppUpdateRelease,
 ) updater.UpdateStatus {
-	isPre := rel.Prerelease || updater.IsPrereleaseVersion(rel.TagName)
-	hasUpdate := updater.IsNewerVersion(curVer, rel.TagName)
-	rels := make([]updater.Release, 0, len(history))
-	for i := range history {
-		if converted := convertPluginReleaseForServer(&history[i]); converted != nil && converted.TagName != "" {
-			rels = append(rels, *converted)
-		}
-	}
-	if len(rels) == 0 {
-		rels = []updater.Release{*rel}
-	}
-	releaseNotes := updater.ReleaseNotesFromHistory(rels)
-	canSelfUpdate, unsupportedReason := false, ""
-	state := updater.UpdateStateUpToDate
-	if hasUpdate {
-		state = updater.UpdateStateAvailable
-		canSelfUpdate, unsupportedReason = evaluatePluginSelfUpdateEligibility(mgr, loc, curVer, rel)
-	}
-
-	mgr.mu.Lock()
-	mgr.pendingRelease = rel
-	mgr.status.CheckedAt = nowStr
-	mgr.status.Channel = channel
-	mgr.status.SourceName = prov.EffectiveSourceName()
-	mgr.status.AuthRequired = false
-	mgr.status.AuthLabel = prov.EffectiveAuthLabel()
-	mgr.status.AuthHint = ""
-	mgr.status.State = state
-	mgr.status.Available = hasUpdate
-	mgr.status.LatestVersion = rel.TagName
-	mgr.status.LatestPrerelease = isPre
-	mgr.status.ReleaseName = strings.TrimSpace(rel.Name)
-	mgr.status.ReleaseBody = strings.TrimSpace(rel.Body)
-	mgr.status.ReleaseURL = strings.TrimSpace(rel.HTMLURL)
-	mgr.status.PublishedAt = strings.TrimSpace(rel.PublishedAt)
-	mgr.status.Releases = releaseNotes
-	mgr.status.CanSelfUpdate = canSelfUpdate
-	mgr.status.UnsupportedReason = unsupportedReason
-	mgr.status.Progress = nil
-	mgr.status.Error = ""
-	snap := copyUpdateStatus(mgr.status)
-	mgr.mu.Unlock()
-
-	s.publishUpdateState(snap)
-	return snap
-}
-
-func evaluatePluginSelfUpdateEligibility(mgr *serverUpdateManager, loc i18n.Locale, curVer string, rel *updater.Release) (bool, string) {
-	assetName := updater.ReleaseAssetName(rel.TagName, goruntime.GOOS, goruntime.GOARCH)
-	hasAsset := rel.FindAsset(assetName) != nil
-	exePath, exeErr := mgr.exePathFn()
-	isGoRun := exeErr != nil || exePath == "" || strings.Contains(exePath, string(filepath.Separator)+"go-build")
-	forceSelfUpdate := strings.TrimSpace(os.Getenv("CLOWDER_FORCE_SELF_UPDATE")) == "1"
-
-	switch {
-	case !forceSelfUpdate && !updater.IsReleaseSemver(curVer):
-		return false, i18n.Pick(
-			loc,
-			"当前为源码或非发布版本，请在仓库执行 `clowder update --from-source` 或前往发布页下载。",
-			"Running a source or dev build. Run `clowder update --from-source` in the repo or download a release binary.",
-		)
-	case isGoRun:
-		return false, i18n.Pick(
-			loc,
-			"当前通过 `go run` 临时构建运行，无法原地替换二进制，请执行 `clowder update --from-source`。",
-			"Running via temporary `go run` build; cannot replace binary in place. Run `clowder update --from-source`.",
-		)
-	case !hasAsset:
-		return false, i18n.Pick(
-			loc,
-			fmt.Sprintf("Release %s 未包含当前平台的安装包（%s）。", rel.TagName, assetName),
-			fmt.Sprintf("Release %s does not contain an asset for this platform (%s).", rel.TagName, assetName),
-		)
-	default:
-		return true, ""
-	}
-}
-
-func makeServerPluginDownloader(prov plugins.ActiveAppUpdateProvider) updater.AssetDownloadFunc {
-	return func(rel *updater.Release, asset *updater.Asset, destPath string) (string, error) {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-		defer cancel()
-		assets := make([]plugins.AppUpdateAsset, 0, len(rel.Assets))
-		for _, a := range rel.Assets {
-			assets = append(assets, plugins.AppUpdateAsset{
-				ID:                 a.ID,
-				Name:               a.Name,
-				BrowserDownloadURL: a.BrowserDownloadURL,
-				SHA256:             a.SHA256,
-			})
-		}
-		res, err := prov.Download(ctx, plugins.AppUpdateDownloadRequest{
-			Release: plugins.AppUpdateRelease{
-				ID:          rel.ID,
-				TagName:     rel.TagName,
-				Name:        rel.Name,
-				HTMLURL:     rel.HTMLURL,
-				Body:        rel.Body,
-				PublishedAt: rel.PublishedAt,
-				Draft:       rel.Draft,
-				Prerelease:  rel.Prerelease,
-				Assets:      assets,
-			},
-			Asset: plugins.AppUpdateAsset{
-				ID:                 asset.ID,
-				Name:               asset.Name,
-				BrowserDownloadURL: asset.BrowserDownloadURL,
-				SHA256:             asset.SHA256,
-			},
-			DestPath:    destPath,
-			RuntimeKind: "server",
-			GOOS:        goruntime.GOOS,
-			GOARCH:      goruntime.GOARCH,
-		})
-		if err != nil {
-			return "", err
-		}
-		return res.SHA256, nil
-	}
+	releaseBody, releaseNotes := BuildPluginReleaseNotes(rel, history)
+	return s.applyUpdateCheckSuccess(mgr, &prov, loc, curVer, channel, nowStr, rel, releaseBody, releaseNotes, false)
 }

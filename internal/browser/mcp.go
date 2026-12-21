@@ -1,18 +1,18 @@
 package browser
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
+
+	"github.com/meow-club/clowder-ai-air/internal/mcpstdio"
 )
 
 const (
 	// SessionHeader identifies an agent session so tabs stay isolated and can be reaped cleanly.
 	SessionHeader = "X-Clowder-Browser-Session"
-
-	mcpProtocolVersion = "2025-03-26"
 )
 
 const mcpServerInstructions = `Clowder Browser connects to the user's own Chrome/Chromium browser via the Clowder Browser extension, sharing their real signed-in sessions.
@@ -22,25 +22,6 @@ Guidelines:
 - browser_snapshot returns a compact accessibility tree with short refs like e12. Pass ref to browser_click, browser_type, browser_select, etc.
 - Most actions automatically return incremental page changes (+ / -) since your last snapshot; call browser_snapshot whenever you want the full tree again.
 - Ask the user before submitting irreversible actions (payments, posts, deletes) or when a page requires CAPTCHA/2FA.`
-
-type rpcRequest struct {
-	JSONRPC string          `json:"jsonrpc"`
-	ID      json.RawMessage `json:"id,omitempty"`
-	Method  string          `json:"method"`
-	Params  json.RawMessage `json:"params,omitempty"`
-}
-
-type rpcResponse struct {
-	JSONRPC string          `json:"jsonrpc"`
-	ID      json.RawMessage `json:"id,omitempty"`
-	Result  any             `json:"result,omitempty"`
-	Error   *rpcError       `json:"error,omitempty"`
-}
-
-type rpcError struct {
-	Code    int    `json:"code"`
-	Message string `json:"message"`
-}
 
 func toolSchema(name, title, desc string, readOnly bool, props map[string]any, required ...string) map[string]any {
 	props["tab"] = map[string]any{
@@ -166,60 +147,30 @@ func Tools() []map[string]any {
 
 // ServeMCP handles Streamable HTTP MCP JSON-RPC requests at POST /api/v1/browser/mcp.
 func (r *Relay) ServeMCP(w http.ResponseWriter, req *http.Request) {
-	if !isLoopbackAddr(req.RemoteAddr) {
-		http.Error(w, "browser MCP only accepts local loopback requests", http.StatusForbidden)
-		return
-	}
-	if req.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	body, err := io.ReadAll(io.LimitReader(req.Body, 16<<20))
-	if err != nil {
-		writeRPC(w, rpcResponse{JSONRPC: "2.0", Error: &rpcError{Code: -32700, Message: "read error"}})
-		return
-	}
-	var rpc rpcRequest
-	if err := json.Unmarshal(body, &rpc); err != nil {
-		writeRPC(w, rpcResponse{JSONRPC: "2.0", Error: &rpcError{Code: -32700, Message: "parse error"}})
-		return
-	}
-
-	sessionID := resolveMCPSessionID(req)
-
-	// JSON-RPC notifications (no id) return 202 Accepted
-	if len(rpc.ID) == 0 || string(rpc.ID) == "null" {
-		if strings.HasPrefix(rpc.Method, "notifications/") {
-			w.WriteHeader(http.StatusAccepted)
-			return
-		}
-	}
-
-	switch rpc.Method {
-	case "initialize":
-		writeRPC(w, rpcResponse{
-			JSONRPC: "2.0",
-			ID:      rpc.ID,
-			Result: map[string]any{
-				"protocolVersion": mcpProtocolVersion,
-				"capabilities":    map[string]any{"tools": map[string]any{}},
-				"serverInfo":      map[string]any{"name": "clowder-browser", "version": ExtensionVersion()},
-				"instructions":    mcpServerInstructions,
-			},
-		})
-	case "ping":
-		writeRPC(w, rpcResponse{JSONRPC: "2.0", ID: rpc.ID, Result: map[string]any{}})
-	case "tools/list":
-		writeRPC(w, rpcResponse{JSONRPC: "2.0", ID: rpc.ID, Result: map[string]any{"tools": Tools()}})
-	case "tools/call":
-		r.serveMCPToolCall(w, req, sessionID, rpc)
-	default:
-		writeRPC(w, rpcResponse{
-			JSONRPC: "2.0",
-			ID:      rpc.ID,
-			Error:   &rpcError{Code: -32601, Message: fmt.Sprintf("method not found: %s", rpc.Method)},
-		})
-	}
+	mcpstdio.ServeHTTP(w, req, mcpstdio.HTTPServerOptions{
+		ServiceName:  "browser MCP",
+		MaxBodyBytes: 16 << 20,
+		Dispatch: func(ctx context.Context, httpReq *http.Request, rpc mcpstdio.RPCRequest) mcpstdio.RPCResponse {
+			sessionID := resolveMCPSessionID(httpReq)
+			switch rpc.Method {
+			case "initialize":
+				return mcpstdio.OK(rpc.ID, map[string]any{
+					"protocolVersion": mcpstdio.NegotiateProtocolVersion(rpc.Params),
+					"capabilities":    map[string]any{"tools": map[string]any{}},
+					"serverInfo":      map[string]any{"name": "clowder-browser", "version": ExtensionVersion()},
+					"instructions":    mcpServerInstructions,
+				})
+			case "ping":
+				return mcpstdio.OK(rpc.ID, map[string]any{})
+			case "tools/list":
+				return mcpstdio.OK(rpc.ID, map[string]any{"tools": Tools()})
+			case "tools/call":
+				return r.serveMCPToolCall(ctx, sessionID, rpc)
+			default:
+				return mcpstdio.Fail(rpc.ID, -32601, fmt.Sprintf("method not found: %s", rpc.Method))
+			}
+		},
+	})
 }
 
 func resolveMCPSessionID(req *http.Request) string {
@@ -233,36 +184,19 @@ func resolveMCPSessionID(req *http.Request) string {
 	return sessionID
 }
 
-func (r *Relay) serveMCPToolCall(w http.ResponseWriter, req *http.Request, sessionID string, rpc rpcRequest) {
+func (r *Relay) serveMCPToolCall(ctx context.Context, sessionID string, rpc mcpstdio.RPCRequest) mcpstdio.RPCResponse {
 	var params struct {
 		Name      string         `json:"name"`
 		Arguments map[string]any `json:"arguments"`
 	}
 	if err := json.Unmarshal(rpc.Params, &params); err != nil || params.Name == "" {
-		writeRPC(w, rpcResponse{
-			JSONRPC: "2.0",
-			ID:      rpc.ID,
-			Error:   &rpcError{Code: -32602, Message: "invalid tools/call params"},
-		})
-		return
+		return mcpstdio.Fail(rpc.ID, -32602, "invalid tools/call params")
 	}
-	raw, err := r.Call(req.Context(), sessionID, params.Name, params.Arguments)
+	raw, err := r.Call(ctx, sessionID, params.Name, params.Arguments)
 	if err != nil {
-		writeRPC(w, rpcResponse{
-			JSONRPC: "2.0",
-			ID:      rpc.ID,
-			Result: map[string]any{
-				"isError": true,
-				"content": []map[string]any{{"type": "text", "text": err.Error()}},
-			},
-		})
-		return
+		return mcpstdio.OK(rpc.ID, mcpstdio.ToolError(err.Error()))
 	}
-	writeRPC(w, rpcResponse{
-		JSONRPC: "2.0",
-		ID:      rpc.ID,
-		Result:  map[string]any{"content": formatMCPContent(raw)},
-	})
+	return mcpstdio.OK(rpc.ID, map[string]any{"content": formatMCPContent(raw)})
 }
 
 func formatMCPContent(raw json.RawMessage) []map[string]any {
@@ -306,9 +240,4 @@ func formatMCPContent(raw json.RawMessage) []map[string]any {
 		blocks = append(blocks, map[string]any{"type": "text", "text": "ok"})
 	}
 	return blocks
-}
-
-func writeRPC(w http.ResponseWriter, resp rpcResponse) {
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(resp)
 }
