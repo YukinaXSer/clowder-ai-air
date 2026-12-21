@@ -694,8 +694,10 @@ func buildDiscoveredFromManifest(raw []byte, base DiscoveredPlugin, subpath, fal
 			caps = append(caps, "content-provider")
 		}
 		caps = append(caps, hostCapabilities(mf.Host)...)
+		caps = append(caps, lifecycleCapabilities(mf)...)
 	} else {
 		caps = append(caps, "CLI 运行 ("+strings.ToUpper(firstNonEmpty(mf.Runtime.Protocol, "acp"))+")")
+		caps = append(caps, lifecycleCapabilities(mf)...)
 	}
 	if mf.Library != nil {
 		caps = append(caps, "资源库写回")

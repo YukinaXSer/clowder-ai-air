@@ -183,14 +183,14 @@ func (m *Manager) processSource(ctx context.Context, group []*updateCandidate, a
 		}
 	}
 	for _, c := range group {
-		if err := m.comparePlugin(c, root, commit, apply); err != nil {
+		if err := m.comparePlugin(ctx, c, root, commit, apply); err != nil {
 			c.fail(err)
 		}
 	}
 	return nil
 }
 
-func (m *Manager) comparePlugin(c *updateCandidate, root, commit string, apply bool) error {
+func (m *Manager) comparePlugin(ctx context.Context, c *updateCandidate, root, commit string, apply bool) error {
 	c.LatestCommit = shortCommit(commit)
 	sub := c.entry.Subpath
 	if sub == "" {
@@ -227,7 +227,6 @@ func (m *Manager) comparePlugin(c *updateCandidate, root, commit string, apply b
 	}
 
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	reg := m.readRegistryLocked()
 	entry, ok := reg.Plugins[c.ID]
 	if ok && !c.UpdateAvailable {
@@ -235,14 +234,18 @@ func (m *Manager) comparePlugin(c *updateCandidate, root, commit string, apply b
 		verified := c.entry
 		verified.Commit = commit
 		if entry == verified {
+			m.mu.Unlock()
 			return nil
 		}
 	}
 	if !ok || entry != c.entry {
+		m.mu.Unlock()
 		return fmt.Errorf("插件 %q 登记已变化，请重试", c.ID)
 	}
+	prevVer := entry.InstalledVersion
 	if c.UpdateAvailable {
 		if err := installPluginDirAtomic(m.dir, c.ID, src.Dir); err != nil {
+			m.mu.Unlock()
 			return err
 		}
 		entry.InstalledVersion = c.LatestVersion
@@ -251,10 +254,18 @@ func (m *Manager) comparePlugin(c *updateCandidate, root, commit string, apply b
 	entry.Commit = commit
 	reg.Plugins[c.ID] = entry
 	if err := m.writeRegistryLocked(reg); err != nil {
+		m.mu.Unlock()
 		return err
 	}
 	if lp := m.loaded[c.ID]; !c.UpdateAvailable && lp != nil {
 		lp.Entry = entry
+	}
+	m.mu.Unlock()
+
+	if c.UpdateAvailable {
+		if err := m.runUpdateLifecycleHook(ctx, c.ID, src.Manifest, prevVer); err != nil {
+			return fmt.Errorf("插件 %q 更新钩子失败: %w", c.ID, err)
+		}
 	}
 	return nil
 }

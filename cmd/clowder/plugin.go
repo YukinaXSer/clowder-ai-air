@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/meow-club/clowder-ai-air/internal/library"
 	"github.com/meow-club/clowder-ai-air/internal/localserver"
 	"github.com/meow-club/clowder-ai-air/internal/plugins"
 )
@@ -135,6 +136,23 @@ func pluginHTTPJSON(method, url string, body any, dst any) error {
 	return nil
 }
 
+func newOfflinePluginManager(dataPath string) *plugins.Manager {
+	pm := plugins.NewManager(plugins.DefaultPluginsDir(dataPath), nil)
+	lib := library.NewManager(library.DefaultDirForDB(dataPath))
+	pm.SetSkillSyncer(func(skills []plugins.BundledSkill) {
+		mapped := make([]library.PluginBundledSkill, 0, len(skills))
+		for _, sk := range skills {
+			mapped = append(mapped, library.PluginBundledSkill{
+				PluginID: sk.PluginID,
+				Name:     sk.Name,
+				Dir:      sk.Dir,
+			})
+		}
+		_, _ = lib.SyncPluginSkills(mapped)
+	})
+	return pm
+}
+
 func runPluginListCLI(args []string, defaultDB string, out io.Writer) error {
 	fs := flag.NewFlagSet("plugin list", flag.ContinueOnError)
 	dataPath := fs.String("data", defaultDB, "SQLite database path")
@@ -219,7 +237,7 @@ func runPluginInstallCLI(args []string, defaultDB string, out io.Writer) error {
 			return err
 		}
 	} else {
-		pm := plugins.NewManager(plugins.DefaultPluginsDir(*dataPath), nil)
+		pm := newOfflinePluginManager(*dataPath)
 		pm.Reload()
 		var err error
 		res, err = pm.Install(context.Background(), req)
@@ -329,7 +347,7 @@ func runPluginUpdateCLI(args []string, defaultDB string, out io.Writer) error {
 				return err
 			}
 		} else {
-			pm := plugins.NewManager(plugins.DefaultPluginsDir(*dataPath), nil)
+			pm := newOfflinePluginManager(*dataPath)
 			pm.Reload()
 			doc.Updated, doc.Errors, doc.Results = pm.UpdateAll(context.Background())
 		}
@@ -362,7 +380,7 @@ func runPluginUpdateCLI(args []string, defaultDB string, out io.Writer) error {
 		}
 		info.PluginInfo, info.Result = doc.Plugin, doc.Result
 	} else {
-		pm := plugins.NewManager(plugins.DefaultPluginsDir(*dataPath), nil)
+		pm := newOfflinePluginManager(*dataPath)
 		pm.Reload()
 		var err error
 		info.PluginInfo, info.Result, err = pm.Update(context.Background(), id)
@@ -394,7 +412,7 @@ func runPluginToggleCLI(args []string, defaultDB string, enabled bool, out io.Wr
 			return err
 		}
 	} else {
-		pm := plugins.NewManager(plugins.DefaultPluginsDir(*dataPath), nil)
+		pm := newOfflinePluginManager(*dataPath)
 		pm.Reload()
 		if _, err := pm.SetEnabled(id, enabled); err != nil {
 			return err
@@ -423,9 +441,9 @@ func runPluginRemoveCLI(args []string, defaultDB string, out io.Writer) error {
 			return err
 		}
 	} else {
-		pm := plugins.NewManager(plugins.DefaultPluginsDir(*dataPath), nil)
+		pm := newOfflinePluginManager(*dataPath)
 		pm.Reload()
-		if err := pm.Remove(id); err != nil {
+		if err := pm.RemoveContext(context.Background(), id); err != nil {
 			return err
 		}
 	}
@@ -449,7 +467,7 @@ func runPluginReloadCLI(args []string, defaultDB string, out io.Writer) error {
 		fmt.Fprintf(out, "✓ 已热重载 %d 个插件\n", len(doc.Plugins))
 		return nil
 	}
-	pm := plugins.NewManager(plugins.DefaultPluginsDir(*dataPath), nil)
+	pm := newOfflinePluginManager(*dataPath)
 	list := pm.Reload()
 	fmt.Fprintf(out, "✓ 已校验 %d 个本地插件（服务当前未运行）\n", len(list))
 	return nil

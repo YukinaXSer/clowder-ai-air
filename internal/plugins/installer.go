@@ -124,11 +124,18 @@ func (m *Manager) Install(ctx context.Context, req InstallRequest) (InstallResul
 		return InstallResult{}, fmt.Errorf("未在源目录中找到有效的 %s", ManifestFileName)
 	}
 
-	installedIDs, skipped, err := m.commitInstalledPlugins(discovered, req.Only, srcType, src, strings.TrimSpace(req.Ref), commit)
+	commits, skipped, err := m.commitInstalledPlugins(discovered, req.Only, srcType, src, strings.TrimSpace(req.Ref), commit)
 	if err != nil {
 		return InstallResult{Skipped: skipped}, err
 	}
+	if err := m.runInstallLifecycleHooks(ctx, commits); err != nil {
+		return InstallResult{Skipped: skipped}, err
+	}
 	m.Reload()
+	installedIDs := make([]string, 0, len(commits))
+	for _, c := range commits {
+		installedIDs = append(installedIDs, c.ID)
+	}
 	return InstallResult{Installed: m.collectPluginInfos(installedIDs), Skipped: skipped}, nil
 }
 
@@ -158,7 +165,7 @@ func fetchPluginSourceDir(ctx context.Context, srcType, src, ref, tmpDir string)
 	}
 }
 
-func (m *Manager) commitInstalledPlugins(discovered []discoveredPlugin, only []string, srcType, src, ref, commit string) ([]string, []string, error) {
+func (m *Manager) commitInstalledPlugins(discovered []discoveredPlugin, only []string, srcType, src, ref, commit string) ([]installedPluginCommit, []string, error) {
 	onlySet := map[string]bool{}
 	for _, id := range only {
 		if s := strings.ToLower(strings.TrimSpace(id)); s != "" {
@@ -170,7 +177,8 @@ func (m *Manager) commitInstalledPlugins(discovered []discoveredPlugin, only []s
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	reg := m.readRegistryLocked()
-	var installedIDs, skipped []string
+	var commits []installedPluginCommit
+	var skipped []string
 	now := time.Now().UTC().Format(time.RFC3339)
 
 	for _, dp := range discovered {
@@ -198,9 +206,15 @@ func (m *Manager) commitInstalledPlugins(discovered []discoveredPlugin, only []s
 			Ref: ref, Commit: commit, InstalledVersion: dp.Manifest.Version,
 			InstalledAt: installedAt, UpdatedAt: now,
 		}
-		installedIDs = append(installedIDs, id)
+		commits = append(commits, installedPluginCommit{
+			ID:          id,
+			Manifest:    dp.Manifest,
+			Existed:     existed,
+			PrevEntry:   prev,
+			PrevVersion: prev.InstalledVersion,
+		})
 	}
-	if len(installedIDs) == 0 {
+	if len(commits) == 0 {
 		if len(skipped) > 0 {
 			return nil, skipped, fmt.Errorf("没有可安装的插件: %s", strings.Join(skipped, "; "))
 		}
@@ -209,7 +223,7 @@ func (m *Manager) commitInstalledPlugins(discovered []discoveredPlugin, only []s
 	if err := m.writeRegistryLocked(reg); err != nil {
 		return nil, nil, err
 	}
-	return installedIDs, skipped, nil
+	return commits, skipped, nil
 }
 
 func (m *Manager) collectPluginInfos(ids []string) []PluginInfo {

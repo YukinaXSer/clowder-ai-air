@@ -51,6 +51,7 @@ type Manifest struct {
 	CLIUpdate        *CLIUpdateSpec        `json:"cliUpdate,omitempty"`
 	Hook             *HookSpec             `json:"hook,omitempty"`
 	Host             *HostSpec             `json:"host,omitempty"`
+	Skills           []string              `json:"skills,omitempty"`
 	UiSlots          []UISlotSpec          `json:"uiSlots,omitempty"`
 	ContentProviders []ContentProviderSpec `json:"contentProviders,omitempty"`
 }
@@ -261,6 +262,13 @@ func (m *Manifest) Validate() error {
 		}
 		m.Icon = icon
 	}
+	if len(m.Skills) > 0 {
+		skills, err := validateBundledSkillPaths(m.ID, m.Skills)
+		if err != nil {
+			return err
+		}
+		m.Skills = skills
+	}
 	if m.SchemaVersion == ExtensionSchemaVer {
 		if m.Kind != "extension" {
 			return fmt.Errorf("插件 %q 的 schemaVersion=2 仅支持 kind extension", m.ID)
@@ -269,7 +277,9 @@ func (m *Manifest) Validate() error {
 		m.CatCafe, m.Binary, m.Runtime = nil, BinarySpec{}, RuntimeSpec{}
 		m.Auth, m.Library, m.Accounts, m.Usage, m.CLIUpdate = nil, nil, nil, nil, nil
 		if m.Host == nil {
-			m.Hook = nil
+			if !hasLifecycleHook(m.Hook) {
+				m.Hook = nil
+			}
 		} else if err := validateHostSpec(m.ID, m.Host); err != nil {
 			return err
 		}

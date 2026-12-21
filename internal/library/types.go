@@ -88,6 +88,7 @@ type Skill struct {
 	Name        string   `json:"name"`
 	Description string   `json:"description,omitempty"`
 	Agents      []string `json:"agents"`
+	PluginID    string   `json:"pluginId,omitempty"`
 	Source      string   `json:"source,omitempty"` // local path or git URL / owner/repo
 	Subpath     string   `json:"subpath,omitempty"`
 	UpdatedAt   string   `json:"updatedAt,omitempty"`
@@ -212,6 +213,7 @@ type SkillView struct {
 	Name        string   `json:"name"`
 	Description string   `json:"description"`
 	Agents      []string `json:"agents"`
+	PluginID    string   `json:"pluginId,omitempty"`
 	Source      string   `json:"source,omitempty"`
 	Path        string   `json:"path"`
 	HasSkillMD  bool     `json:"hasSkillMd"`

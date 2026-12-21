@@ -362,6 +362,7 @@ func (m *Manager) buildSkillViews(lib *Library) []SkillView {
 			Description: desc,
 			Agents:      nonNilStrings(sk.Agents),
 			AllAgents:   sk.AllAgents,
+			PluginID:    sk.PluginID,
 			Source:      sk.Source,
 			Path:        p,
 			HasSkillMD:  hasMD,

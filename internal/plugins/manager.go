@@ -1,6 +1,7 @@
 package plugins
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -87,6 +88,7 @@ type Manager struct {
 	loaded         map[string]*loadedPlugin
 	order          []string
 	registrySyncer func([]ActiveCLIPlugin)
+	skillSyncer    func([]BundledSkill)
 	onReload       []func()
 	discover       *discoverState
 }
@@ -163,8 +165,9 @@ func (m *Manager) OnReload(fn func()) {
 }
 
 type pluginRegistryBundle struct {
-	rtSpecs   []runtime.AdapterSpec
-	activeCLI []ActiveCLIPlugin
+	rtSpecs       []runtime.AdapterSpec
+	activeCLI     []ActiveCLIPlugin
+	bundledSkills []BundledSkill
 }
 
 // Reload scans pluginsDir on disk, validates each plugin, atomically updates runtime and
@@ -180,11 +183,12 @@ func (m *Manager) Reload() []PluginInfo {
 	m.order = order
 	m.rev++
 	syncer := m.registrySyncer
+	skillSyncer := m.skillSyncer
 	callbacks := append([]func(){}, m.onReload...)
 	m.mu.Unlock()
 
 	m.invalidateDiscoverCache()
-	m.syncPluginRegistries(bundle, syncer)
+	m.syncPluginRegistries(bundle, syncer, skillSyncer)
 	for _, cb := range callbacks {
 		cb()
 	}
@@ -236,7 +240,13 @@ func scanInstalledPlugins(dir string, bundledDirs []string, reg RegistryFile) (m
 		lp := loadSingleInstalledPlugin(dirID, item.path, item.bundled, reg, builtins)
 		nextLoaded[dirID] = lp
 		order = append(order, dirID)
-		if lp.Err != "" || !lp.Enabled || lp.Manifest.Kind == "extension" {
+		if lp.Err != "" || !lp.Enabled {
+			continue
+		}
+		if len(lp.Manifest.Skills) > 0 {
+			bundle.bundledSkills = append(bundle.bundledSkills, resolveBundledSkills(lp.ID, lp.Dir, lp.Manifest.Skills)...)
+		}
+		if lp.Manifest.Kind == "extension" {
 			continue
 		}
 		bundle.rtSpecs = append(bundle.rtSpecs, lp.toRuntimeSpec())
@@ -277,13 +287,16 @@ func loadSingleInstalledPlugin(dirID, dirPath string, bundled bool, reg Registry
 	return lp
 }
 
-func (m *Manager) syncPluginRegistries(bundle pluginRegistryBundle, syncer func([]ActiveCLIPlugin)) {
+func (m *Manager) syncPluginRegistries(bundle pluginRegistryBundle, syncer func([]ActiveCLIPlugin), skillSyncer func([]BundledSkill)) {
 	runtime.RegisterPluginSpecs(bundle.rtSpecs)
 	if m.runners != nil {
 		m.runners.SyncPluginRunners(bundle.rtSpecs)
 	}
 	if syncer != nil {
 		syncer(bundle.activeCLI)
+	}
+	if skillSyncer != nil {
+		skillSyncer(bundle.bundledSkills)
 	}
 }
 
@@ -341,36 +354,7 @@ func (m *Manager) SetEnabled(id string, enabled bool) (PluginInfo, error) {
 
 // Remove uninstalls a plugin directory and registry entry, then reloads registries.
 func (m *Manager) Remove(id string) error {
-	id = strings.ToLower(strings.TrimSpace(id))
-	if !validPluginIDRe.MatchString(id) {
-		return fmt.Errorf("无效的插件 id %q", id)
-	}
-	m.mu.Lock()
-	lp, loaded := m.loaded[id]
-	dirPath := filepath.Join(m.dir, id)
-	_, statErr := os.Stat(dirPath)
-	if loaded && lp != nil && lp.Bundled && statErr != nil {
-		m.mu.Unlock()
-		return fmt.Errorf("预装插件 %q 不支持直接卸载，可在插件列表中停用", id)
-	}
-	if !loaded && statErr != nil {
-		m.mu.Unlock()
-		return fmt.Errorf("未找到插件 %q", id)
-	}
-	if err := procutil.RemoveAll(dirPath); err != nil {
-		m.mu.Unlock()
-		return err
-	}
-	reg := m.readRegistryLocked()
-	delete(reg.Plugins, id)
-	if err := m.writeRegistryLocked(reg); err != nil {
-		m.mu.Unlock()
-		return err
-	}
-	m.mu.Unlock()
-
-	m.Reload()
-	return nil
+	return m.RemoveContext(context.Background(), id)
 }
 
 // ActiveFeedbackProvider returns the first enabled, healthy extension plugin that declares host.feedback.
@@ -518,6 +502,7 @@ func (lp *loadedPlugin) toInfo() PluginInfo {
 	var caps []string
 	if mf.ID != "" && mf.Kind == "extension" {
 		caps = append(caps, hostCapabilities(mf.Host)...)
+		caps = append(caps, lifecycleCapabilities(mf)...)
 	} else if mf.ID != "" {
 		caps = append(caps, "CLI 运行 ("+strings.ToUpper(firstNonEmpty(mf.Runtime.Protocol, "acp"))+")")
 		if mf.Library != nil {
@@ -536,6 +521,7 @@ func (lp *loadedPlugin) toInfo() PluginInfo {
 		if mf.CatCafe != nil {
 			caps = append(caps, "猫咖主题")
 		}
+		caps = append(caps, lifecycleCapabilities(mf)...)
 	}
 	var hookActions []string
 	hasHook := mf.Hook != nil && len(mf.Hook.resolveCommand("")) > 0

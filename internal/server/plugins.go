@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"regexp"
 	"strings"
 	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/engine"
+	"github.com/meow-club/clowder-ai-air/internal/library"
 	"github.com/meow-club/clowder-ai-air/internal/plugins"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
@@ -22,6 +24,7 @@ func (s *Server) SetPluginsManager(pm *plugins.Manager) {
 		return
 	}
 	AttachPluginRegistries(pm)
+	s.attachPluginSkillSyncer()
 	syncHostFeedbackPrompt(pm)
 	pm.OnReload(func() {
 		syncHostFeedbackPrompt(pm)
@@ -57,6 +60,26 @@ func (s *Server) SetPluginsManager(pm *plugins.Manager) {
 		}
 
 		s.triggerAsyncHarnessRefresh(true, 12*time.Second)
+	})
+}
+
+func (s *Server) attachPluginSkillSyncer() {
+	if s.plugins == nil || s.library == nil {
+		return
+	}
+	lib := s.library
+	s.plugins.SetSkillSyncer(func(skills []plugins.BundledSkill) {
+		mapped := make([]library.PluginBundledSkill, 0, len(skills))
+		for _, sk := range skills {
+			mapped = append(mapped, library.PluginBundledSkill{
+				PluginID: sk.PluginID,
+				Name:     sk.Name,
+				Dir:      sk.Dir,
+			})
+		}
+		if _, err := lib.SyncPluginSkills(mapped); err != nil {
+			log.Printf("warn: sync plugin bundled skills failed: %v", err)
+		}
 	})
 }
 
@@ -237,7 +260,7 @@ func (s *Server) handleRemovePlugin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := strings.TrimSpace(r.PathValue("id"))
-	if err := pm.Remove(id); err != nil {
+	if err := pm.RemoveContext(r.Context(), id); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
