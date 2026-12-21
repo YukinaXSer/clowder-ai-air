@@ -25,6 +25,9 @@ const (
 	earlyOrganizeCooldown   = 30 * time.Minute
 	loopSourceTopicMsgLimit = 2
 	maxMsgSnippetRunes      = 420
+	maxLessonRecurring      = 8
+	maxLessonRecent         = 8
+	maxLessonFieldRunes     = 140
 )
 
 // Start launches the background auto-organize ticker (stopped cleanly on handover drain / shutdown).
@@ -399,7 +402,8 @@ func (m *Manager) runOrganizerTurn(ctx context.Context, loc i18n.Locale, st orga
 	}
 
 	allAgents, _ := m.store.ListResolvedAgents(ctx)
-	sysPrompt, userPrompt := buildOrganizerPrompts(m.nowFn(), loc, st.cfg, st.mems, st.loops, allAgents, deltaMsgs, loopTopicMsgs)
+	lessonsSnap, _ := store.ReadCommonsLessonsSnapshot(ctx, m.store.Path(), maxLessonRecurring, maxLessonRecent)
+	sysPrompt, userPrompt := buildOrganizerPrompts(m.nowFn(), loc, st.cfg, st.mems, st.loops, allAgents, deltaMsgs, loopTopicMsgs, lessonsSnap)
 	userPrompt = organizerContext(loc, st.version, st.startedAt, st.cfg.LastOrganizedAt, st.loops) + userPrompt
 
 	runCtx, cancel := context.WithTimeout(ctx, organizerTimeout)

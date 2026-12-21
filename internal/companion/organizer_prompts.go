@@ -9,9 +9,9 @@ import (
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
-func buildOrganizerPrompts(now time.Time, loc i18n.Locale, cfg Config, mems []Memory, loops []OpenLoop, agents []store.Agent, deltaMsgs []store.RecentCrossTopicMessage, loopTopicMsgs map[string][]store.RecentCrossTopicMessage) (string, string) {
+func buildOrganizerPrompts(now time.Time, loc i18n.Locale, cfg Config, mems []Memory, loops []OpenLoop, agents []store.Agent, deltaMsgs []store.RecentCrossTopicMessage, loopTopicMsgs map[string][]store.RecentCrossTopicMessage, lessons store.CommonsLessonsSnapshot) (string, string) {
 	if i18n.IsEnglish(loc) {
-		return buildOrganizerPromptsEn(now, cfg, mems, loops, agents, deltaMsgs, loopTopicMsgs)
+		return buildOrganizerPromptsEn(now, cfg, mems, loops, agents, deltaMsgs, loopTopicMsgs, lessons)
 	}
 	sys := buildOrganizerSystemZh()
 	var usr strings.Builder
@@ -19,20 +19,22 @@ func buildOrganizerPrompts(now time.Time, loc i18n.Locale, cfg Config, mems []Me
 	writeOrganizerMemoriesSection(&usr, mems, loc, false)
 	writeOrganizerAgentsSection(&usr, agents, false)
 	writeOrganizerLoopsSection(&usr, now, loops, loopTopicMsgs, false)
+	writeOrganizerLessonsSection(&usr, lessons, false)
 	writeOrganizerDeltaSection(&usr, deltaMsgs, false)
-	usr.WriteString("\n先核销再新增，无变化不写。独立命令可在一次工具调用中顺序执行，逐项检查结果，部分失败不得报全成功。请按上述纪律执行整理：先逐条核查待跟进挂念（已结案立刻 `loop done`，有进展及时 `loop update`，到期或明确未闭环事项按「先做再说 · 三档边界」直修、开项目会话接手或克制提醒），再按需调用 `clowder companion ...` 与 `clowder agent profile set ...` 命令（若近期对话里有某位未锁定成员的协作实证，顺手沉淀其猫猫画像），完成后简短输出一行总结即可。")
+	usr.WriteString("\n先核销再新增，无变化不写。独立命令可在一次工具调用中顺序执行，逐项检查结果，部分失败不得报全成功。请按上述纪律执行整理：先逐条核查待跟进挂念（已结案立刻 `loop done`，有进展及时 `loop update`，到期或明确未闭环事项按「先做再说 · 三档边界」直修、开项目会话接手或克制提醒），再按需调用 `clowder companion ...` 与 `clowder agent profile set ...` 命令（若近期对话里有某位未锁定成员的协作实证，顺手沉淀其猫猫画像）；若近期对话里有用户明确纠正且跨任务可复用的做法，过门禁后顺手查重写入/更新 `clowder db` 的 `lessons` 表并对反复踩坑按归属升维，完成后简短输出一行总结即可。")
 	return sys, usr.String()
 }
 
-func buildOrganizerPromptsEn(now time.Time, cfg Config, mems []Memory, loops []OpenLoop, agents []store.Agent, deltaMsgs []store.RecentCrossTopicMessage, loopTopicMsgs map[string][]store.RecentCrossTopicMessage) (string, string) {
+func buildOrganizerPromptsEn(now time.Time, cfg Config, mems []Memory, loops []OpenLoop, agents []store.Agent, deltaMsgs []store.RecentCrossTopicMessage, loopTopicMsgs map[string][]store.RecentCrossTopicMessage, lessons store.CommonsLessonsSnapshot) (string, string) {
 	sys := buildOrganizerSystemEn()
 	var usr strings.Builder
 	fmt.Fprintf(&usr, "Current local time: %s\n\n", now.In(time.Local).Format("2006-01-02 15:04 (Mon)"))
 	writeOrganizerMemoriesSection(&usr, mems, i18n.LocaleEn, true)
 	writeOrganizerAgentsSection(&usr, agents, true)
 	writeOrganizerLoopsSection(&usr, now, loops, loopTopicMsgs, true)
+	writeOrganizerLessonsSection(&usr, lessons, true)
 	writeOrganizerDeltaSection(&usr, deltaMsgs, true)
-	usr.WriteString("\nClose before adding. Skip unchanged writes. Independent commands may run sequentially in one tool call. Check each result and report partial failures. Execute the pass following the rules above: first audit every pending follow-up (close completed ones with `loop done`, refresh ongoing ones with `loop update`, and handle due or clearly unresolved items under the act-first three-tier boundary—fix lightweight local chores, spawn a standalone project topic for repo work, or send a restrained check-in), then call the needed `clowder companion ...` and `clowder agent profile set ...` commands (also update unlocked member profiles whenever recent conversations give concrete evidence), and output a brief one-line summary.")
+	usr.WriteString("\nClose before adding. Skip unchanged writes. Independent commands may run sequentially in one tool call. Check each result and report partial failures. Execute the pass following the rules above: first audit every pending follow-up (close completed ones with `loop done`, refresh ongoing ones with `loop update`, and handle due or clearly unresolved items under the act-first three-tier boundary—fix lightweight local chores, spawn a standalone project topic for repo work, or send a restrained check-in), then call the needed `clowder companion ...` and `clowder agent profile set ...` commands (also update unlocked member profiles whenever recent conversations give concrete evidence); if recent conversations contain an explicit user correction reusable across similar tasks, record or increment it in `clowder db` (`lessons`) and escalate recurring mistakes to profiles, living memories, or structural checks, then output a brief one-line summary.")
 	return sys, usr.String()
 }
 
@@ -50,13 +52,21 @@ func buildOrganizerSystemZh() string {
 	sys.WriteString("   - **第一档（轻量、明确、可逆的本地活）**：核查状态、修正错配的本地配置/规则文件、补同步、核实已解决的挂念等 → 直接用终端/CLI 动手完成并核验无误 → 立刻 `clowder companion loop done <id>` → 用 `companion say` 简短自然报结果，不把琐事甩给用户。\n")
 	sys.WriteString("   - **第二档（涉及具体代码仓改动、跑测试、修 Bug 或长程排障）**：不要在 8 分钟后台整理回合里硬扛 → 先查 `project list`，再用 `clowder topic spawn \"简短标题\" --project <项目名或路径> --standalone --prompt \"...\"` 在对应项目开独立会话接手推进，顺手 `loop update <id> --topic <新话题ID> --desc \"已开会话接手：...\"` 绑定进展，再用 `companion say` 简短通报已开会话接手。\n")
 	sys.WriteString("   - **第三档（生活关心 / 需人类本人拍板 / 不可逆或外部副作用）**：生活问候、方向取舍、`git push`、发版/打 tag、删除非临时资产、对外发消息、大额算力等 → 绝不擅自越界，仅克制调用 `companion say` 自然提醒一句。\n")
-	sys.WriteString("7. **默认闭嘴门禁**：无须开口的普通整理回合静默更新记忆/画像/挂念即可结束！**仅当**完成第一档本地处理需报结果、第二档已开项目会话需通报、存在第三档到期挂念回访、抓到明确行为模式/借口线索、或有真正让用户眼前一亮的跨项目穿透洞察时，才调用 `clowder companion say` 发一条 **30～100 字、像熟人一样的自然短消息**；禁止鸡汤、禁止说教、禁止打卡问候。\n\n")
+	sys.WriteString("7. **教训沉淀与复发升级（`clowder db` · `lessons`）**：\n")
+	sys.WriteString("   - **两道严选门禁（宁缺毋滥）**：只有同时满足 ① **用户明确纠正了某只猫的判断或做法**（普通排障、Agent 自查发现的 bug、单纯跑分或要求复盘都不入库），且 ② **去掉本次具体编号/参数后，换同类任务仍能指导下次动作**，才记录到共享库 `lessons` 表；摘要看不全时先调 `clowder session read` 核对原文。\n")
+	sys.WriteString("   - **查重计次、完整留档**：写入前先查已有教训，同类重犯原位 `UPDATE` 使 `occurrence_count = occurrence_count + 1` 并刷新 `last_occurred_at`（同一次纠正的转述不重复计次）；`lessons` 是按需检索的原始经历档案，**不为控条数删除历史记录**。\n")
+	sys.WriteString("   - **复发升维（按执法阶梯，不只堆文本）**：同类教训重复踩坑（`occurrence_count >= 2` 或跨话题反复被纠偏）时，按归属向上提炼：\n")
+	sys.WriteString("     - 单只猫的稳定短板 → 原地浓缩进该猫未锁定画像的 `cautions`；\n")
+	sys.WriteString("     - 跨项目通用协作红线 → 原地浓缩进未锁定的伙伴活记忆（严守字数上限、删旧留新，不堆过程）；\n")
+	sys.WriteString("     - 具体代码仓可机检的技术坑 → 优先结构执法（架构消除 / 类型约束 / lint / 回归测试 / 运行时门禁）而非继续写规则文本，按上方「先做再说 · 三档边界」建挂念、开项目会话补检查，或在值得时用 `companion say` 提醒一句。\n")
+	sys.WriteString("8. **默认闭嘴门禁**：无须开口的普通整理回合静默更新记忆/画像/挂念/教训即可结束！**仅当**完成第一档本地处理需报结果、第二档已开项目会话需通报、存在第三档到期挂念回访、抓到明确行为模式/借口线索、或有真正让用户眼前一亮的跨项目穿透洞察时，才调用 `clowder companion say` 发一条 **30～100 字、像熟人一样的自然短消息**；禁止鸡汤、禁止说教、禁止打卡问候。\n\n")
 	sys.WriteString("# 可用 CLI 命令\n")
 	sys.WriteString("- 更新记忆：`\"$CLOWDER_BIN\" companion memory set <id> --content \"精炼正文\" [--sources \"话题1,话题2\"]`\n")
 	sys.WriteString("- 更新猫猫画像（仅限有实证且未锁定成员；已有分工时勿传 `--summary` 覆写）：`\"$CLOWDER_BIN\" agent profile set <成员ID> [--summary \"仅留空时补全40字内泛化分工\"] [--strengths \"160字内稳定擅长\"] [--cautions \"160字内短板与避坑\"] [--personality \"120字内性格与口吻\"] [--moments \"240字内相处片段与共同梗\"] [--sources \"话题1,话题2\"]`\n")
 	sys.WriteString("- 新增挂念（结合顶部当前本地时间，传结构化 `--due` RFC3339 或相对偏移 `2h`/`1d`/`3d`/`1w`；与具体话题相关时务必传 `--topic <话题ID>`）：`\"$CLOWDER_BIN\" companion loop add \"简短标题\" --due \"<RFC3339|24h|3d>\" [--desc \"具体关心/跟进内容\"] [--topic <话题ID>] [--memory <记忆ID>]`\n")
 	sys.WriteString("- 刷新挂念进展/内容：`\"$CLOWDER_BIN\" companion loop update <id> [--title \"新标题\"] [--desc \"最新进展\"] [--due \"<RFC3339|2d>\"] [--when \"备注\"] [--topic <话题ID>]`\n")
 	sys.WriteString("- 闭环/推迟/删除挂念（常规办结用 `done`，彻底清除误建或无效项才用 `rm`）：`\"$CLOWDER_BIN\" companion loop done <id>` / `\"$CLOWDER_BIN\" companion loop snooze <id> --due \"<RFC3339|2d>\"` / `\"$CLOWDER_BIN\" companion loop rm <id>...`\n")
+	sys.WriteString("- 读写共享教训档案（仅过两道门禁时使用；SQL 内禁写 `BEGIN`/`COMMIT`/`ATTACH`，单引号双写转义；首次无表时先 `CREATE TABLE IF NOT EXISTS lessons (id INTEGER PRIMARY KEY AUTOINCREMENT, logged_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now', 'localtime')), day TEXT NOT NULL DEFAULT (date('now', 'localtime')), agent_name TEXT NOT NULL, agent_id TEXT NOT NULL, situation TEXT NOT NULL, did TEXT NOT NULL, should TEXT NOT NULL, source TEXT DEFAULT 'companion-organize', tags TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(tags)), occurrence_count INTEGER NOT NULL DEFAULT 1, last_occurred_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now', 'localtime')))`）：`\"$CLOWDER_BIN\" db - <<'SQL' ... SQL`\n")
 	sys.WriteString("- 查看已注册项目：`\"$CLOWDER_BIN\" project list`\n")
 	sys.WriteString("- 在对应项目开独立会话接手重活：`\"$CLOWDER_BIN\" topic spawn \"简短标题\" --project <项目名或路径> --standalone [--to <成员ID>] [--then <回传成员ID>] --prompt \"清晰完整的任务背景与要求\"`（附 `--then` 可在收口或异常时自动把摘要回传并唤醒指定成员）\n")
 	sys.WriteString("- 主动向用户开口（仅真值得说时）：`\"$CLOWDER_BIN\" companion say \"30~100字自然短消息\" [--cue \"简短来源标签\"]`\n")
@@ -77,14 +87,22 @@ func buildOrganizerSystemEn() string {
 	sys.WriteString("   - **Tier 1 (lightweight, clear, reversible local chores)**: Checking status, fixing mismatched local config/rule files, re-syncing, verifying resolved follow-ups → handle directly via terminal/CLI and verify → immediately run `clowder companion loop done <id>` → send a brief natural result via `companion say` instead of asking the user to do it.\n")
 	sys.WriteString("   - **Tier 2 (repo code changes, test runs, bug fixes, or long debugging)**: Never grind heavy repo work inside this 8-minute background pass → check `project list`, spawn an independent session with `clowder topic spawn \"Short Title\" --project <name-or-path> --standalone --prompt \"...\"`, bind the new topic ID and progress via `loop update <id> --topic <newTopicId> --desc \"Spawned session: ...\"`, and briefly notify the user via `companion say`.\n")
 	sys.WriteString("   - **Tier 3 (personal check-ins / human decisions / irreversible or external side effects)**: Life/wellbeing check-ins, product/architecture calls, `git push`, releases/tags, deleting non-temporary assets, external messages, heavy compute spend → never cross the line; only send a restrained, natural `companion say` reminder.\n")
-	sys.WriteString("7. **Stay quiet by default**: Ordinary runs with nothing actionable should silently update memories/profiles/follow-ups and finish. Call `clowder companion say` **only** to report a completed Tier 1 fix, note a spawned Tier 2 session, deliver a due Tier 3 check-in, call out a clear recurring pattern, or share a genuinely sharp cross-project insight—keep it short and natural (1–3 sentences), never preachy or performative.\n")
-	sys.WriteString("8. **Language**: Write new/updated memories, member profiles, follow-ups, and any proactive message in English by default (unless preserving quoted user terms).\n\n")
+	sys.WriteString("7. **Lessons capture & recurring escalation (`clowder db` · `lessons`)**:\n")
+	sys.WriteString("   - **Two strict gates (quality over volume)**: Record a lesson in the shared `lessons` table **only** when both hold: (1) **the user explicitly corrected a judgment or action** (routine debugging, agent-found bugs, benchmarks, or plain review requests do not qualify), and (2) **stripping one-off IDs/details leaves a rule that guides future similar tasks**. Use `clowder session read` when a snippet lacks context.\n")
+	sys.WriteString("   - **Deduplicate, count, never prune archive**: Check existing lessons first; when the same mistake recurs, `UPDATE` the existing row (`occurrence_count = occurrence_count + 1`, refresh `last_occurred_at`; do not double-count paraphrases of the same correction). Keep the archive intact for future pattern review—never delete old lessons to cap row count.\n")
+	sys.WriteString("   - **Escalate recurring mistakes (structural enforcement before prose)**: When a lesson repeats (`occurrence_count >= 2` or recurs across topics), escalate by ownership instead of only incrementing:\n")
+	sys.WriteString("     - One agent's recurring habit → distill into that unlocked agent's `cautions`;\n")
+	sys.WriteString("     - Cross-project working red line → distill into an unlocked living memory (rewrite in place within char limit);\n")
+	sys.WriteString("     - Machine-checkable repo pitfall → prefer structural enforcement (architecture removal / types / lint / regression tests / runtime guards) over adding prose rules; follow the three-tier boundary above to track, spawn a repo session, or send a restrained `companion say`.\n")
+	sys.WriteString("8. **Stay quiet by default**: Ordinary runs with nothing actionable should silently update memories/profiles/follow-ups/lessons and finish. Call `clowder companion say` **only** to report a completed Tier 1 fix, note a spawned Tier 2 session, deliver a due Tier 3 check-in, call out a clear recurring pattern, or share a genuinely sharp cross-project insight—keep it short and natural (1–3 sentences), never preachy or performative.\n")
+	sys.WriteString("9. **Language**: Write new/updated memories, member profiles, follow-ups, lessons, and any proactive message in English by default (unless preserving quoted user terms).\n\n")
 	sys.WriteString("# Available CLI Commands\n")
 	sys.WriteString("- Update memory: `\"$CLOWDER_BIN\" companion memory set <id> --content \"concise text\" [--sources \"Topic1,Topic2\"]`\n")
 	sys.WriteString("- Update member profile (unlocked & evidence-backed only; omit `--summary` when already set): `\"$CLOWDER_BIN\" agent profile set <agentId> [--summary \"generic role only if empty\"] [--strengths \"stable strengths\"] [--cautions \"pitfalls/cautions\"] [--personality \"tone & vibe\"] [--moments \"shared moments/jokes\"] [--sources \"Topic1,Topic2\"]`\n")
 	sys.WriteString("- Add follow-up (compute exact `--due` RFC3339 from the current local time above, or pass relative offset `2h`/`1d`/`3d`/`1w`; always pass `--topic <topicId>` when tied to a topic): `\"$CLOWDER_BIN\" companion loop add \"Short title\" --due \"<RFC3339|24h|3d>\" [--desc \"specific context\"] [--topic <topicId>] [--memory <memoryId>]`\n")
 	sys.WriteString("- Update follow-up in place: `\"$CLOWDER_BIN\" companion loop update <id> [--title \"new title\"] [--desc \"latest progress\"] [--due \"<RFC3339|2d>\"] [--when \"note\"] [--topic <topicId>]`\n")
 	sys.WriteString("- Complete / snooze / delete follow-up (use `done` for normal completion; `rm` only to remove mistaken/invalid entries): `\"$CLOWDER_BIN\" companion loop done <id>` / `\"$CLOWDER_BIN\" companion loop snooze <id> --due \"<RFC3339|2d>\"` / `\"$CLOWDER_BIN\" companion loop rm <id>...`\n")
+	sys.WriteString("- Read/write shared lessons archive (only when both gates pass; never include `BEGIN`/`COMMIT`/`ATTACH`, double single-quotes; create lazily if missing with `CREATE TABLE IF NOT EXISTS lessons (id INTEGER PRIMARY KEY AUTOINCREMENT, logged_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now', 'localtime')), day TEXT NOT NULL DEFAULT (date('now', 'localtime')), agent_name TEXT NOT NULL, agent_id TEXT NOT NULL, situation TEXT NOT NULL, did TEXT NOT NULL, should TEXT NOT NULL, source TEXT DEFAULT 'companion-organize', tags TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(tags)), occurrence_count INTEGER NOT NULL DEFAULT 1, last_occurred_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%S', 'now', 'localtime')))`): `\"$CLOWDER_BIN\" db - <<'SQL' ... SQL`\n")
 	sys.WriteString("- List registered projects: `\"$CLOWDER_BIN\" project list`\n")
 	sys.WriteString("- Spawn an independent project session for heavy work: `\"$CLOWDER_BIN\" topic spawn \"Short Title\" --project <name-or-path> --standalone [--to <agentId>] [--then <returnAgentId>] --prompt \"Clear full task background and requirements\"` (add `--then` to auto-report back and wake that member when settled)\n")
 	sys.WriteString("- Speak proactively (only when truly worthwhile): `\"$CLOWDER_BIN\" companion say \"short natural message\" [--cue \"brief source cue\"]`\n")
@@ -283,15 +301,82 @@ func writeOrganizerLoopItem(usr *strings.Builder, now time.Time, lp OpenLoop, lo
 	}
 }
 
+func writeOrganizerLessonsSection(usr *strings.Builder, lessons store.CommonsLessonsSnapshot, en bool) {
+	if en {
+		usr.WriteString("\n## 4. Shared Lessons Archive (`clowder db` · `lessons`)\n")
+	} else {
+		usr.WriteString("\n## 四、共享教训档案概览（`clowder db` · `lessons`）\n")
+	}
+	if !lessons.TableExists || lessons.TotalCount == 0 {
+		if en {
+			usr.WriteString("- (no lessons archived yet; create `lessons` lazily via `clowder db` only when a correction passes both gates)\n")
+		} else {
+			usr.WriteString("- （暂无教训记录；仅在出现符合两道门禁的用户纠正时按需建表写入 `clowder db`）\n")
+		}
+		return
+	}
+	if en {
+		fmt.Fprintf(usr, "- Total archived lessons: %d (search full archive with `clowder db` before inserting to avoid duplicates)\n", lessons.TotalCount)
+	} else {
+		fmt.Fprintf(usr, "- 当前累计教训：%d 条（新增前可先用 `clowder db` 按关键词/标签查重）\n", lessons.TotalCount)
+	}
+	if len(lessons.Recurring) > 0 {
+		if en {
+			usr.WriteString("- Recurring (`occurrence_count >= 2`, prioritize escalation to agent `cautions`, living memory, or structural checks):\n")
+		} else {
+			usr.WriteString("- 高频复发（`occurrence_count >= 2`，优先评估升维进猫猫画像、活记忆或结构检查）：\n")
+		}
+		for _, item := range lessons.Recurring {
+			writeOrganizerLessonLine(usr, item, en)
+		}
+	}
+	if len(lessons.Recent) > 0 {
+		if en {
+			usr.WriteString("- Recent:\n")
+		} else {
+			usr.WriteString("- 近期记录：\n")
+		}
+		for _, item := range lessons.Recent {
+			writeOrganizerLessonLine(usr, item, en)
+		}
+	}
+}
+
+func writeOrganizerLessonLine(usr *strings.Builder, item store.CommonsLesson, en bool) {
+	sit := compactLessonText(item.Situation)
+	should := compactLessonText(item.Should)
+	agent := strings.TrimSpace(item.AgentName)
+	if agent == "" {
+		agent = strings.TrimSpace(item.AgentID)
+	}
+	if agent == "" {
+		agent = "unknown"
+	}
+	day := strings.TrimSpace(item.Day)
+	if day == "" {
+		day = "-"
+	}
+	if en {
+		fmt.Fprintf(usr, "  - `#%d` [x%d · %s · %s] %s -> %s\n", item.ID, item.OccurrenceCount, day, agent, sit, should)
+	} else {
+		fmt.Fprintf(usr, "  - `#%d` [x%d · %s · %s] %s → %s\n", item.ID, item.OccurrenceCount, day, agent, sit, should)
+	}
+}
+
+func compactLessonText(s string) string {
+	s = strings.TrimSpace(strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ").Replace(s))
+	return truncateRunes(s, maxLessonFieldRunes)
+}
+
 func writeOrganizerDeltaSection(usr *strings.Builder, deltaMsgs []store.RecentCrossTopicMessage, en bool) {
 	if en {
-		usr.WriteString("\n## 4. Recent Cross-Topic Delta Messages\n")
+		usr.WriteString("\n## 5. Recent Cross-Topic Delta Messages\n")
 		if len(deltaMsgs) == 0 {
 			usr.WriteString("(Triggered by due follow-up; no new cross-topic messages)\n")
 			return
 		}
 	} else {
-		usr.WriteString("\n## 四、近期跨话题增量消息\n")
+		usr.WriteString("\n## 五、近期跨话题增量消息\n")
 		if len(deltaMsgs) == 0 {
 			usr.WriteString("（本次由到期挂念触发，无新增跨话题消息）\n")
 			return

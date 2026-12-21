@@ -778,8 +778,14 @@ func TestBuildSystemPromptReasonableBudgetAndNoLegacyVars(t *testing.T) {
 	if !strings.Contains(zh, "- `lessons`(id, logged_at, agent_name, situation, did, should, tags)") {
 		t.Fatalf("expected compact shared table summary in zh prompt:\n%s", zh)
 	}
+	if !strings.Contains(zh, "平时日常纠偏也会由伙伴定期整理自动归档") {
+		t.Fatalf("expected built-in lessons hint in zh prompt:\n%s", zh)
+	}
 	if !strings.Contains(en, "- `notes`(id, author, content, created_at)") {
 		t.Fatalf("expected compact shared table summary in en prompt:\n%s", en)
+	}
+	if !strings.Contains(en, "routine corrections are also captured automatically during periodic Companion organization") {
+		t.Fatalf("expected built-in lessons hint in en prompt:\n%s", en)
 	}
 	// Anti-bloat budget ceiling (preserves full fluency while preventing unbounded growth).
 	const maxCoreBytes = 14000

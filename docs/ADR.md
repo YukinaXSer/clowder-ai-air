@@ -78,7 +78,7 @@
 - **影响与约束**：`dm` 同伴私聊与无穷模式自动续跑保持后台静默，不进入人类可见的 `queue_entries` 面板；未传 `delivery` 参数的既有 API/测试调用保持 `auto` 向后兼容，前端忙时显式传 `delivery: "queue"`。
 
 ### 018：主猫日常陪伴、活记忆与主动挂念（`internal/companion` 零新表文件真源 + 右栏双页签检查器）
-在数据目录旁建立 `<dataDir>/companion/`（`config.json` / `memories.json` / `loops.json`，零新增 SQLite 表），复用现有 `topics` / `messages` / SSE / 手机 PWA 承载唯一置顶的「主猫日常对话」（项目话题列表自动排除）。预置 9 项结构化活记忆（正文默认留空、无证据严禁编造），支持可见猫头像直选、自动更新锁与经 `internal/library` 双向写回外部 CLI；后台整理循环采用差量唤醒 + 全史按需检索，主动开口走 `clowder companion say` 与冷却期/每日上限硬门禁。右栏复用 `ScenePanel` 骨架，采用 `记忆 | 挂念` 双页签与原地推入子页精编。
+在数据目录旁建立 `<dataDir>/companion/`（`config.json` / `memories.json` / `loops.json`，零新增 SQLite 表），复用现有 `topics` / `messages` / SSE / 手机 PWA 承载唯一置顶的「主猫日常对话」（项目话题列表自动排除）。预置 9 项结构化活记忆（正文默认留空、无证据严禁编造），支持可见猫头像直选、自动更新锁与经 `internal/library` 双向写回外部 CLI；后台整理循环采用差量唤醒 + 全史按需检索，同时按两道严选门禁维护共享工作空间 `clowder db` 中的 `lessons` 教训档案并将重复踩坑按归属升维进猫猫画像、活记忆或结构检查（懒建表、零新主库表、零新 UI）；主动开口走 `clowder companion say` 与冷却期/每日上限硬门禁。右栏复用 `ScenePanel` 骨架，采用 `记忆 | 挂念` 双页签与原地推入子页精编。
 - **曾考虑的方案**：另建「个人资料盒/闪念」让用户手工录入、在资源库另起记忆页，或采用同屏白卡/宽屏整岛工作台。因手动录入把负担甩给用户且易割裂两份画像而否决。
 - **影响与约束**：不新增 SQLite 表；未开启 `autoUpdate` 的锁定记忆服务端硬拒 Agent 写回（返回 `423 Locked`）；热交接 `SetDraining` 时同步停表防双实例重复整理。
 

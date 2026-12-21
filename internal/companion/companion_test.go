@@ -1,6 +1,7 @@
 package companion
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -328,7 +329,7 @@ func TestProactiveGateAndDeltaOrganize(t *testing.T) {
 	}
 
 	// Verify English prompt closing instruction & English summary formatting too.
-	_, enUser := buildOrganizerPrompts(*now, i18n.LocaleEn, snap.Config, snap.Memories, nil, nil, nil, nil)
+	_, enUser := buildOrganizerPrompts(*now, i18n.LocaleEn, snap.Config, snap.Memories, nil, nil, nil, nil, store.CommonsLessonsSnapshot{})
 	if !strings.Contains(enUser, "clowder agent profile set") {
 		t.Fatalf("expected English organizer prompt to mention clowder agent profile set:\n%s", enUser)
 	}
@@ -670,7 +671,7 @@ func TestOpenLoopSourceTopicBindingTargetedPromptAndSummary(t *testing.T) {
 		{TopicID: otherTopic.ID, TopicTitle: otherTopic.Title, SenderType: store.SenderUser, Content: "hello", EffectiveAt: *now},
 	}, map[string][]store.RecentCrossTopicMessage{
 		srcTopic.ID: {{TopicID: srcTopic.ID, TopicTitle: srcTopic.Title, SenderType: store.SenderAgent, SenderName: "Banban", Content: "Merged to main", EffectiveAt: *now}},
-	})
+	}, store.CommonsLessonsSnapshot{})
 	for _, want := range []string{"Audit & close pending follow-ups", "companion loop update", "--topic <topicId>"} {
 		if !strings.Contains(enSys, want) {
 			t.Fatalf("expected EN system prompt to contain %q", want)
@@ -690,7 +691,7 @@ func TestOrganizerPromptEvidence(t *testing.T) {
 	long := "[PR #119]\r\n" + short + strings.Repeat("🐈", 500) + "主仓快进 75113d0"
 	msg := store.RecentCrossTopicMessage{TopicID: "usage", Content: long}
 	for _, loc := range []i18n.Locale{"zh", i18n.LocaleEn} {
-		_, prompt := buildOrganizerPrompts(now, loc, Config{}, nil, []OpenLoop{{SourceTopicID: "usage", Status: "pending"}}, nil, []store.RecentCrossTopicMessage{msg, {Content: boundary}, {Content: "a\rb\nc"}}, map[string][]store.RecentCrossTopicMessage{"usage": {msg}})
+		_, prompt := buildOrganizerPrompts(now, loc, Config{}, nil, []OpenLoop{{SourceTopicID: "usage", Status: "pending"}}, nil, []store.RecentCrossTopicMessage{msg, {Content: boundary}, {Content: "a\rb\nc"}}, map[string][]store.RecentCrossTopicMessage{"usage": {msg}}, store.CommonsLessonsSnapshot{})
 		for _, part := range []string{"[PR #119] " + short, "主仓快进 75113d0"} {
 			if strings.Count(prompt, part) != 2 {
 				t.Fatalf("lost source or delta evidence: %s", part)
@@ -842,5 +843,60 @@ func TestOrganizerEarlyErrorPublishesIdleSnapshot(t *testing.T) {
 		}
 	default:
 		t.Fatal("missing update")
+	}
+}
+
+func TestOrganizeNowInjectsCommonsLessonsSnapshot(t *testing.T) {
+	m, st, _, r, _ := setupCompanionTest(t)
+	ctx := context.Background()
+	if _, err := m.EnsureReady(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := store.RunCommons(ctx, st.Path(), `
+		CREATE TABLE lessons (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			day TEXT NOT NULL DEFAULT '2026-12-21',
+			agent_name TEXT NOT NULL,
+			agent_id TEXT NOT NULL,
+			situation TEXT NOT NULL,
+			did TEXT NOT NULL,
+			should TEXT NOT NULL,
+			tags TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(tags)),
+			occurrence_count INTEGER NOT NULL DEFAULT 1,
+			last_occurred_at TEXT NOT NULL DEFAULT '2026-12-21 10:00:00'
+		);
+		INSERT INTO lessons (agent_name, agent_id, situation, did, should, occurrence_count)
+		VALUES ('斑斑·丰', 'fb14f044', '修改公共查询时', '直接套 rtrim 打补丁', '先排查上游脏数据根因', 2);
+	`, false, &out); err != nil {
+		t.Fatalf("seed commons lessons: %v", err)
+	}
+	tp, err := st.CreateTopic(ctx, store.Topic{Title: "架构复盘", Status: store.TopicIdle}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateMessage(ctx, store.Message{
+		TopicID:    tp.ID,
+		SenderType: store.SenderUser,
+		Content:    "别又在查询层打补丁，先找上游原因",
+		Status:     store.StatusComplete,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var gotSys, gotUsr string
+	r.fn = func(_ context.Context, req runtime.RunRequest) {
+		gotSys = req.SystemPrompt
+		gotUsr = req.Prompt
+	}
+	res, err := m.OrganizeNow(ctx, true)
+	if err != nil || !res.Ran {
+		t.Fatalf("OrganizeNow: res=%+v err=%v", res, err)
+	}
+	if !strings.Contains(gotSys, "教训沉淀与复发升级") {
+		t.Fatalf("expected lessons rules in organizer system prompt:\n%s", gotSys)
+	}
+	if !strings.Contains(gotUsr, "当前累计教训：1 条") || !strings.Contains(gotUsr, "修改公共查询时 → 先排查上游脏数据根因") {
+		t.Fatalf("expected seeded commons lessons in organizer user prompt:\n%s", gotUsr)
 	}
 }
