@@ -38,6 +38,24 @@ test("SettingsHeader stylesheet preserves 56px min-height, vertical padding, and
   assert.match(headMatch[1], /\bflex-wrap\s*:\s*wrap\b/);
 });
 
+test("SettingsHeader breadcrumb parent, separator, and current crumb share a unified font-size", () => {
+  const css = stripCssComments(
+    fs.readFileSync(path.join(SRC_DIR, "components/SettingsHeader.css"), "utf8"),
+  );
+  const extractFontSize = (selector: string): string => {
+    const m = css.match(new RegExp(`\\.${selector}\\s*\\{([\\s\\S]*?)\\}`));
+    assert.ok(m, `SettingsHeader.css must define .${selector}`);
+    const fsMatch = m[1].match(/\bfont-size\s*:\s*([^;]+);/);
+    assert.ok(fsMatch, `.${selector} must explicitly declare font-size`);
+    return fsMatch[1].trim();
+  };
+  const backSize = extractFontSize("settings-head-back");
+  const sepSize = extractFontSize("settings-head-sep");
+  const crumbSize = extractFontSize("settings-head-crumb");
+  assert.equal(sepSize, backSize, "breadcrumb separator must match parent back font-size");
+  assert.equal(crumbSize, backSize, "breadcrumb current title must match parent back font-size");
+});
+
 test("guard: only SettingsHeader.tsx may render .settings-head markup", () => {
   const violations: string[] = [];
   for (const file of walkFiles(SRC_DIR, [".ts", ".tsx"])) {

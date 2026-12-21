@@ -457,26 +457,23 @@
 .plg-sub-crumb-title {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   min-width: 0;
-  font-size: 1.03571rem;
-  font-weight: 600;
-  line-height: 1.3;
 }
 
 .plg-sub-icon-wrap .plg-icon-slot {
-  width: 20px;
-  height: 20px;
+  width: 18px;
+  height: 18px;
   border-radius: 5px;
 }
 
 .plg-sub-icon-wrap .plg-icon-slot img {
-  width: 14px;
-  height: 14px;
+  width: 13px;
+  height: 13px;
 }
 
 .plg-sub-icon-wrap .plg-icon-fallback {
-  font-size: 0.75rem;
+  font-size: 0.71429rem;
 }
 
 .plg-sub-crumb-title .plg-ver {
