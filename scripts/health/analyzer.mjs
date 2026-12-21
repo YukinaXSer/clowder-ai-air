@@ -106,6 +106,12 @@ export const WEB_ASSEMBLY_PKGS = new Set(["web/src", "web/src/components/app"]);
 export const WEB_FOUNDATION_PKGS = new Set(["web/src/lib", "web/src/ui", "web/src/components/ui"]);
 
 const NON_CODE_ASSET_RE = /\.(css|scss|less|svg|png|jpg|jpeg|gif|webp|ico|json|woff2?|ttf|eot|wasm|md|txt)$/i;
+const JS_TO_TS_EXTS = {
+  ".js": [".ts", ".tsx", ".js", ".jsx"],
+  ".jsx": [".tsx", ".jsx", ".ts"],
+  ".mjs": [".mts", ".mjs", ".ts"],
+  ".cjs": [".cts", ".cjs", ".ts"],
+};
 
 export function webModule(filePath) {
   const parts = filePath.split("/");
@@ -124,14 +130,35 @@ export function resolveWebImport(fromFile, spec, knownFiles = null) {
     ? path.posix.normalize("web/src/" + spec.slice(2))
     : path.posix.normalize(path.posix.join(path.posix.dirname(fromFile), spec));
   if (!base.startsWith("web/src")) return null;
+  const extMatch = /\.(m?js|cjs|jsx)$/i.exec(base);
   if (knownFiles) {
-    const candidates = [base, `${base}.ts`, `${base}.tsx`, `${base}/index.ts`, `${base}/index.tsx`];
+    const candidates = [base];
+    if (extMatch) {
+      const stem = base.slice(0, -extMatch[0].length);
+      for (const ext of JS_TO_TS_EXTS[extMatch[0].toLowerCase()] || []) {
+        candidates.push(`${stem}${ext}`);
+      }
+    } else {
+      candidates.push(
+        `${base}.ts`,
+        `${base}.tsx`,
+        `${base}.mts`,
+        `${base}.cts`,
+        `${base}/index.ts`,
+        `${base}/index.tsx`,
+      );
+    }
     for (const c of candidates) {
       if (knownFiles.has(c)) return c;
     }
     return null;
   }
-  return /\.(ts|tsx)$/.test(base) ? base : `${base}.ts`;
+  if (extMatch) {
+    const stem = base.slice(0, -extMatch[0].length);
+    const mapped = JS_TO_TS_EXTS[extMatch[0].toLowerCase()]?.[0] || ".ts";
+    return `${stem}${mapped}`;
+  }
+  return /\.(ts|tsx|mts|cts)$/.test(base) ? base : `${base}.ts`;
 }
 
 export function isHealthyWebStructuralEdge(edge) {
@@ -141,6 +168,44 @@ export function isHealthyWebStructuralEdge(edge) {
   if (!WEB_FOUNDATION_PKGS.has(src) && WEB_FOUNDATION_PKGS.has(dst)) return true;
   if ((src === "web/src/ui" || src === "web/src/components/ui") && dst === "web/src/lib") return true;
   return false;
+}
+
+/**
+ * Detect inverted dependencies from foundation layers (web/src/lib, web/src/ui, web/src/components/ui)
+ * into upper domain/UI modules.
+ * Rules:
+ * - web/src/lib may only depend on web/src/lib.
+ * - web/src/ui and web/src/components/ui may only depend on themselves or web/src/lib.
+ */
+export function findWebFoundationViolations(webImportsByFile, knownWebFiles) {
+  const violations = [];
+  const seen = new Set();
+  for (const [filePath, specs] of webImportsByFile.entries()) {
+    if (!specs || specs.length === 0) continue;
+    const srcMod = webModule(filePath);
+    if (!WEB_FOUNDATION_PKGS.has(srcMod)) continue;
+    for (const spec of specs) {
+      const resolved = resolveWebImport(filePath, spec, knownWebFiles);
+      if (!resolved) continue;
+      const dstMod = webModule(resolved);
+      if (dstMod === srcMod) continue;
+      if ((srcMod === "web/src/ui" || srcMod === "web/src/components/ui") && dstMod === "web/src/lib") {
+        continue;
+      }
+      const key = `${filePath}->${resolved}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      violations.push({
+        srcMod,
+        dstMod,
+        fromFile: filePath,
+        toFile: resolved,
+        spec,
+      });
+    }
+  }
+  violations.sort((a, b) => a.fromFile.localeCompare(b.fromFile) || a.toFile.localeCompare(b.toFile));
+  return violations;
 }
 
 /**
@@ -287,7 +352,7 @@ export function analyzeGoSources(buffers, { historical = false } = {}) {
 
 // TypeScript / TSX parsing is handled by the shared zero-dependency scanner in `./ts_scan.mjs`.
 
-export const DEBT_MARKER_RE = /(TODO|FIXME|HACK|@ts-ignore|@ts-expect-error|eslint-disable|t\.Skip)/g;
+export const DEBT_MARKER_RE = /(TODO|FIXME|HACK|@ts-ignore|@ts-expect-error|eslint-disable|oxlint-disable|t\.Skip)/g;
 
 export const DUP_WINDOW = 12;
 export const DUP_MIN_WINDOW_CHARS = 220;
@@ -558,14 +623,16 @@ export class DuplicationTracker {
   }
 }
 
+const TS_SOURCE = /\.(?:tsx?|[mc]ts)$/;
+
 export function classifyFile(filePath) {
   if (filePath.endsWith("_test.go")) return { cat: "go_test", isCode: true };
   if (filePath.endsWith(".go")) return { cat: "go_biz", isCode: true };
   if (filePath.startsWith("web/")) {
-    if ((/(\.test\.|\.spec\.|\/tests\/)/.test(filePath)) && /\.(ts|tsx|js|jsx)$/.test(filePath)) {
+    if ((/(\.test\.|\.spec\.|\/tests\/)/.test(filePath)) && (TS_SOURCE.test(filePath) || /\.jsx?$/.test(filePath))) {
       return { cat: "web_test", isCode: true };
     }
-    if (filePath.startsWith("web/src/") && /\.(ts|tsx|css)$/.test(filePath)) {
+    if (filePath.startsWith("web/src/") && (TS_SOURCE.test(filePath) || filePath.endsWith(".css"))) {
       return { cat: "web_biz", isCode: true };
     }
   }
@@ -674,7 +741,7 @@ export function analyzeSourceBuffer(filePath, buf, go) {
         if (dst !== src) edges.push(`${src}->${dst}`);
       }
     }
-  } else if (filePath.endsWith(".ts") || filePath.endsWith(".tsx")) {
+  } else if (TS_SOURCE.test(filePath)) {
     const tsInfo = analyzeTsSource(filePath, text, { minFuncLines: LONG_FUNC_MIN_LOC });
     states = tsInfo.states;
     effects = tsInfo.effects;

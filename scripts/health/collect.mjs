@@ -554,7 +554,7 @@ async function main() {
             commitWorksetBytes += info.bytes;
             dupTracker.updateFile(newP, info.dup);
             const { cat } = classifyFile(newP);
-            if (cat === "web_biz" && (newP.endsWith(".ts") || newP.endsWith(".tsx"))) {
+            if (cat === "web_biz") {
               knownWebFiles.add(newP);
               if (info.webImports && info.webImports.length > 0) webImportsByFile.set(newP, info.webImports);
               else webImportsByFile.delete(newP);

@@ -15,6 +15,7 @@
     "maxGoLoopStringConcat": 22,
     "maxWebCouplingEdges": 22,
     "maxWebCycleNodes": 0,
+    "maxDupLines": 746,
     "maxEntryJsGzipKB": 960,
     "maxEntryCssGzipKB": 145
   },

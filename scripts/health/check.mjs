@@ -26,6 +26,7 @@ import {
   classifyFile,
   computeComplexityIndex,
   countDebtMarkers,
+  findWebFoundationViolations,
   isBizNonCss,
   isDebtTracked,
 } from "./analyzer.mjs";
@@ -189,7 +190,7 @@ export function scanWorkspace(rootDir = DEFAULT_ROOT, opts = {}) {
     }
 
     const biz = isBizNonCss(rel);
-    const debtTracked = isDebtTracked(rel) && /\.(go|ts|tsx|js|jsx)$/.test(rel);
+    const debtTracked = isDebtTracked(rel) && /\.(go|ts|tsx|mts|cts|js|jsx)$/.test(rel);
     if (!biz && !debtTracked) continue;
 
     const buf = fs.readFileSync(abs);
@@ -232,7 +233,7 @@ export function scanWorkspace(rootDir = DEFAULT_ROOT, opts = {}) {
     for (const fn of info.webFuncDetails) {
       webFuncs.set(fn.key, { ...fn, path: rel });
     }
-    if (cat === "web_biz" && (rel.endsWith(".ts") || rel.endsWith(".tsx"))) {
+    if (cat === "web_biz") {
       knownWebFiles.add(rel);
       if (info.webImports.length > 0) webImportsByFile.set(rel, info.webImports);
     }
@@ -256,6 +257,7 @@ export function scanWorkspace(rootDir = DEFAULT_ROOT, opts = {}) {
   }
 
   const webEdgeSet = buildWebModuleEdgeSet(webImportsByFile, knownWebFiles);
+  const webFoundationViolations = findWebFoundationViolations(webImportsByFile, knownWebFiles);
   for (const edge of webEdgeSet) {
     const [src, dst] = edge.split("->");
     webPkgFanOut.set(src, (webPkgFanOut.get(src) || 0) + 1);
@@ -329,6 +331,7 @@ export function scanWorkspace(rootDir = DEFAULT_ROOT, opts = {}) {
       webCouplingEdges,
       webTotalCouplingEdges,
       webCycleNodes,
+      webFoundationViolations: webFoundationViolations.length,
       totalNetCouplingEdges,
       bootKB,
       agentsKB,
@@ -354,6 +357,7 @@ export function scanWorkspace(rootDir = DEFAULT_ROOT, opts = {}) {
     webNetCouplingEdges: webCouplingGraph.netEdges,
     webCycles: webCouplingGraph.cycles,
     webMutualPairs: webCouplingGraph.mutualPairs,
+    webFoundationViolations,
     pkgHubs,
     webPkgHubs,
     debtByFile,
@@ -392,7 +396,8 @@ export function buildInitialRatchet(scan, limits = DEFAULT_LIMITS) {
       maxCouplingEdges: scan.summary.couplingEdges,
       maxChainDepth: scan.summary.maxChainDepth,
       maxWebCouplingEdges: scan.summary.webCouplingEdges ?? 0,
-      maxWebCycleNodes: scan.summary.webCycleNodes ?? 0,
+      maxWebCycleNodes: 0,
+      maxDupLines: scan.summary.dupLines ?? 0,
       maxDebtMarkers: scan.summary.debtMarkers,
       maxGoLoopStringConcat: scan.summary.goLoopStringConcat ?? 0,
     },
@@ -589,16 +594,48 @@ export function evaluateRatchet(scan, ratchet) {
     improvements.push(`前端净跨模块耦合边减少 ${lim.maxWebCouplingEdges} -> ${scan.summary.webCouplingEdges}（总边 ${scan.summary.webTotalCouplingEdges}）`);
   }
 
-  if (typeof lim.maxWebCycleNodes === "number" && (scan.summary.webCycleNodes ?? 0) > lim.maxWebCycleNodes) {
+  // Hard zero-cycle gate for web/src/* modules (aligned with Go compiler's zero-cycle invariant).
+  if ((scan.summary.webCycleNodes ?? 0) > 0) {
+    const cycleDesc = (scan.webCycles || [])
+      .slice(0, 3)
+      .map((c) => c.join(" <-> "))
+      .join(" | ");
     violations.push({
       rule: "web-coupling-cycles",
       target: "web/src/*",
       actual: scan.summary.webCycleNodes,
-      limit: lim.maxWebCycleNodes,
-      message: `web/src/* 参与模块循环依赖的节点增至 ${scan.summary.webCycleNodes} 个（水位上限 ${lim.maxWebCycleNodes} 个），请勿扩大前端模块环`,
+      limit: 0,
+      message: `web/src/* 检测到 ${scan.summary.webCycleNodes} 个模块存在循环依赖（硬红线 = 0，不允许放水）：${cycleDesc || "请运行 make health-hotspots 查看环详情"}`,
     });
-  } else if (typeof lim.maxWebCycleNodes === "number" && (scan.summary.webCycleNodes ?? 0) < lim.maxWebCycleNodes) {
-    improvements.push(`前端循环依赖模块数减少 ${lim.maxWebCycleNodes} -> ${scan.summary.webCycleNodes}`);
+  }
+
+  // Hard unidirectional boundary for web foundation layers (web/src/lib, web/src/ui).
+  for (const fv of scan.webFoundationViolations || []) {
+    violations.push({
+      rule: "web-foundation-reverse-dep",
+      target: fv.fromFile,
+      actual: 1,
+      limit: 0,
+      message: `基础层 ${fv.srcMod} 禁止反向依赖上层模块 ${fv.dstMod}（${fv.fromFile} -> ${fv.toFile}）；请将共享逻辑/类型下沉至 web/src/lib 或通过 props/回调注入`,
+    });
+  }
+
+  if (typeof lim.maxDupLines === "number" && (scan.summary.dupLines ?? 0) > lim.maxDupLines) {
+    const topPairs = scan.dupTracker
+      ? scan.dupTracker
+          .getTopPairs({ top: 3 })
+          .map((d) => `${d.fileA}:${d.sampleLineA} <-> ${d.fileB}:${d.sampleLineB} (${d.dupLines}行)`)
+          .join("; ")
+      : "";
+    violations.push({
+      rule: "dup-lines",
+      target: "internal/, cmd/, web/src/",
+      actual: scan.summary.dupLines,
+      limit: lim.maxDupLines,
+      message: `跨文件归一化重复代码增至 ${scan.summary.dupLines} 行（水位上限 ${lim.maxDupLines} 行，重复率 ${(scan.summary.dupRate ?? 0).toFixed(2)}%）；请抽取共享辅助模块${topPairs ? `：${topPairs}` : ""}`,
+    });
+  } else if (typeof lim.maxDupLines === "number" && (scan.summary.dupLines ?? 0) < lim.maxDupLines) {
+    improvements.push(`跨文件重复代码减少 ${lim.maxDupLines} -> ${scan.summary.dupLines} 行（${(scan.summary.dupRate ?? 0).toFixed(2)}%）`);
   }
 
   if (typeof lim.agentsMdMaxKB === "number" && scan.summary.agentsKB > lim.agentsMdMaxKB) {
@@ -627,7 +664,7 @@ export function evaluateRatchet(scan, ratchet) {
       target: "internal/, cmd/, web/src/",
       actual: scan.summary.debtMarkers,
       limit: lim.maxDebtMarkers,
-      message: `放水/债务标记（TODO/FIXME/HACK/@ts-ignore/eslint-disable/t.Skip）增至 ${scan.summary.debtMarkers} 处（水位上限 ${lim.maxDebtMarkers} 处）`,
+      message: `放水/债务标记（TODO/FIXME/HACK/@ts-ignore/eslint-disable/oxlint-disable/t.Skip）增至 ${scan.summary.debtMarkers} 处（水位上限 ${lim.maxDebtMarkers} 处）`,
     });
   } else if (typeof lim.maxDebtMarkers === "number" && scan.summary.debtMarkers < lim.maxDebtMarkers) {
     improvements.push(`放水/债务标记减少 ${lim.maxDebtMarkers} -> ${scan.summary.debtMarkers}`);
@@ -702,10 +739,11 @@ export function computeRatcheted(scan, ratchet) {
         typeof lim.maxWebCouplingEdges === "number"
           ? Math.min(lim.maxWebCouplingEdges, scan.summary.webCouplingEdges ?? 0)
           : (scan.summary.webCouplingEdges ?? 0),
-      maxWebCycleNodes:
-        typeof lim.maxWebCycleNodes === "number"
-          ? Math.min(lim.maxWebCycleNodes, scan.summary.webCycleNodes ?? 0)
-          : (scan.summary.webCycleNodes ?? 0),
+      maxWebCycleNodes: 0,
+      maxDupLines:
+        typeof lim.maxDupLines === "number"
+          ? Math.min(lim.maxDupLines, scan.summary.dupLines ?? 0)
+          : (scan.summary.dupLines ?? 0),
       maxDebtMarkers:
         typeof lim.maxDebtMarkers === "number"
           ? Math.min(lim.maxDebtMarkers, scan.summary.debtMarkers)
@@ -727,6 +765,7 @@ export function computeRatcheted(scan, ratchet) {
   if (typeof lim.maxChainDepth === "number" && next.limits.maxChainDepth < lim.maxChainDepth) tightened++;
   if (typeof lim.maxWebCouplingEdges === "number" && next.limits.maxWebCouplingEdges < lim.maxWebCouplingEdges) tightened++;
   if (typeof lim.maxWebCycleNodes === "number" && next.limits.maxWebCycleNodes < lim.maxWebCycleNodes) tightened++;
+  if (typeof lim.maxDupLines === "number" && next.limits.maxDupLines < lim.maxDupLines) tightened++;
   if (next.limits.maxDebtMarkers < lim.maxDebtMarkers) tightened++;
   if (typeof lim.maxGoLoopStringConcat === "number" && next.limits.maxGoLoopStringConcat < lim.maxGoLoopStringConcat) tightened++;
 
@@ -888,8 +927,8 @@ function formatGithubSummary(scan, result, ratchet) {
     "## Anti-Rot & AI Complexity Gate",
     "",
     `- Gate status: **${result.passed ? "PASS" : "FAIL"}**`,
-    `- System complexity: \`${s.complexity.toFixed(2)}x\` (weighted file \`${s.wFileLoc} LOC\`, ≥${LONG_FUNC_MIN_LOC}-line funcs \`${s.longFuncs}\` [Go \`${s.goLongFuncs ?? 0}\` + Web \`${s.webLongFuncs ?? 0}\`], Go net coupling \`${s.couplingEdges}/${lim.maxCouplingEdges}\` [total \`${s.totalCouplingEdges}\`, depth \`${s.maxChainDepth}/${lim.maxChainDepth ?? s.maxChainDepth}\`], Web net coupling \`${s.webCouplingEdges ?? 0}/${lim.maxWebCouplingEdges ?? s.webCouplingEdges ?? 0}\` [total \`${s.webTotalCouplingEdges ?? 0}\`, cycle modules \`${s.webCycleNodes ?? 0}/${lim.maxWebCycleNodes ?? s.webCycleNodes ?? 0}\`], \`AGENTS.md\` \`${s.agentsKB}/${lim.agentsMdMaxKB} KB\`, boot docs \`${s.bootKB}/${lim.bootDocsMaxKB ?? DEFAULT_LIMITS.bootDocsMaxKB} KB\`)`,
-    `- Monolith files (≥1,000 LOC): \`${s.bigFiles}\` · Cross-file duplication: \`${(s.dupRate ?? 0).toFixed(1)}%\` (\`${s.dupLines ?? 0}\` norm lines) · Debt markers: \`${s.debtMarkers}/${lim.maxDebtMarkers}\` · Go perf: hard \`${s.goHardPerfIssues ?? 0}/0\`, loop-concat \`${s.goLoopStringConcat ?? 0}/${lim.maxGoLoopStringConcat ?? s.goLoopStringConcat ?? 0}\``,
+    `- System complexity: \`${s.complexity.toFixed(2)}x\` (weighted file \`${s.wFileLoc} LOC\`, ≥${LONG_FUNC_MIN_LOC}-line funcs \`${s.longFuncs}\` [Go \`${s.goLongFuncs ?? 0}\` + Web \`${s.webLongFuncs ?? 0}\`], Go net coupling \`${s.couplingEdges}/${lim.maxCouplingEdges}\` [total \`${s.totalCouplingEdges}\`, depth \`${s.maxChainDepth}/${lim.maxChainDepth ?? s.maxChainDepth}\`], Web net coupling \`${s.webCouplingEdges ?? 0}/${lim.maxWebCouplingEdges ?? s.webCouplingEdges ?? 0}\` [total \`${s.webTotalCouplingEdges ?? 0}\`, cycle modules \`${s.webCycleNodes ?? 0}/0\`, foundation reverse \`${s.webFoundationViolations ?? 0}/0\`], \`AGENTS.md\` \`${s.agentsKB}/${lim.agentsMdMaxKB} KB\`, boot docs \`${s.bootKB}/${lim.bootDocsMaxKB ?? DEFAULT_LIMITS.bootDocsMaxKB} KB\`)`,
+    `- Monolith files (≥1,000 LOC): \`${s.bigFiles}\` · Cross-file duplication: \`${(s.dupRate ?? 0).toFixed(1)}%\` (\`${s.dupLines ?? 0}/${lim.maxDupLines ?? "-"}\` norm lines) · Debt markers: \`${s.debtMarkers}/${lim.maxDebtMarkers}\` · Go perf: hard \`${s.goHardPerfIssues ?? 0}/0\`, loop-concat \`${s.goLoopStringConcat ?? 0}/${lim.maxGoLoopStringConcat ?? s.goLoopStringConcat ?? 0}\``,
   ];
   if (result.violations.length > 0) {
     lines.push("", "### Violations", "");
@@ -1054,7 +1093,7 @@ function runCli() {
   const ms = Date.now() - t0;
   if (result.passed) {
     console.log(
-      `[health-guard] PASS (${ms}ms) · 复杂度 ${s.complexity.toFixed(2)}x | 加权文件 ${s.wFileLoc} 行 | 长函数 ${s.longFuncs}(Go ${s.goLongFuncs ?? 0}+Web ${s.webLongFuncs ?? 0}) | 巨石 ${s.bigFiles} | Go耦合 ${s.couplingEdges}/${ratchet.limits.maxCouplingEdges}(深${s.maxChainDepth}/${ratchet.limits.maxChainDepth ?? s.maxChainDepth}) | Web耦合 ${s.webCouplingEdges ?? 0}/${ratchet.limits.maxWebCouplingEdges ?? s.webCouplingEdges ?? 0}(环${s.webCycleNodes ?? 0}/${ratchet.limits.maxWebCycleNodes ?? s.webCycleNodes ?? 0}) | 重复 ${(s.dupRate ?? 0).toFixed(1)}% | AGENTS.md ${s.agentsKB}/${ratchet.limits.agentsMdMaxKB}KB | 开机文档 ${s.bootKB}/${ratchet.limits.bootDocsMaxKB ?? DEFAULT_LIMITS.bootDocsMaxKB}KB | 债务标记 ${s.debtMarkers}/${ratchet.limits.maxDebtMarkers} | Go性能红线 ${s.goHardPerfIssues ?? 0}/0(循环拼接 ${s.goLoopStringConcat ?? 0}/${ratchet.limits.maxGoLoopStringConcat ?? s.goLoopStringConcat ?? 0})`
+      `[health-guard] PASS (${ms}ms) · 复杂度 ${s.complexity.toFixed(2)}x | 加权文件 ${s.wFileLoc} 行 | 长函数 ${s.longFuncs}(Go ${s.goLongFuncs ?? 0}+Web ${s.webLongFuncs ?? 0}) | 巨石 ${s.bigFiles} | Go耦合 ${s.couplingEdges}/${ratchet.limits.maxCouplingEdges}(深${s.maxChainDepth}/${ratchet.limits.maxChainDepth ?? s.maxChainDepth}) | Web耦合 ${s.webCouplingEdges ?? 0}/${ratchet.limits.maxWebCouplingEdges ?? s.webCouplingEdges ?? 0}(环${s.webCycleNodes ?? 0}/0·底座反引${s.webFoundationViolations ?? 0}/0) | 重复 ${(s.dupRate ?? 0).toFixed(1)}%(${s.dupLines ?? 0}/${ratchet.limits.maxDupLines ?? "-"}行) | AGENTS.md ${s.agentsKB}/${ratchet.limits.agentsMdMaxKB}KB | 开机文档 ${s.bootKB}/${ratchet.limits.bootDocsMaxKB ?? DEFAULT_LIMITS.bootDocsMaxKB}KB | 债务标记 ${s.debtMarkers}/${ratchet.limits.maxDebtMarkers} | Go性能红线 ${s.goHardPerfIssues ?? 0}/0(循环拼接 ${s.goLoopStringConcat ?? 0}/${ratchet.limits.maxGoLoopStringConcat ?? s.goLoopStringConcat ?? 0})`
     );
     if (result.improvements.length > 0) {
       console.log(`[health-guard] 检测到 ${result.improvements.length} 项瘦身进展，可运行 \`make health-ratchet\` 单向锁死新水位：`);

@@ -205,9 +205,9 @@ test("ratchet gate passes clean baseline and blocks new monoliths, long funcs, s
     );
     newFiles.push(badGo);
 
-    // New high-state React component
+    // New high-state React component + oxlint-disable debt marker
     const badTsx = "web/src/BadComp.tsx";
-    fs.writeFileSync(path.join(repo.dir, badTsx), tsxComponent(26, 2));
+    fs.writeFileSync(path.join(repo.dir, badTsx), "// oxlint-disable-next-line\n" + tsxComponent(26, 2));
     newFiles.push(badTsx);
 
     // Bloated AGENTS.md (>45KB)
@@ -675,13 +675,194 @@ test("web module coupling gate separates healthy assembly/foundation edges from 
   const rules = new Set(cyclicRes.violations.map((v) => v.rule));
   assert.ok(rules.has("web-coupling-edges"));
   assert.ok(rules.has("web-coupling-cycles"));
+  assert.ok(rules.has("web-foundation-reverse-dep"), "lib -> chat must also trigger foundation reverse-dep hard gate");
 
-  // Ratchet tightens back to 0 when cycle is removed
+  // Hard zero-cycle gate cannot be relaxed even if ratchet.limits.maxWebCycleNodes is raised or omitted
+  const relaxedCycleRes = evaluateRatchet(cyclicScan, { limits: { maxWebCycleNodes: 99 } });
+  assert.equal(relaxedCycleRes.passed, false);
+  assert.ok(relaxedCycleRes.violations.some((v) => v.rule === "web-coupling-cycles"));
+  assert.ok(relaxedCycleRes.violations.some((v) => v.rule === "web-foundation-reverse-dep"));
+
+  // Ratchet always locks maxWebCycleNodes at 0 and tightens net coupling edges back to 0
   const cyclicRatchet = buildInitialRatchet(cyclicScan, DEFAULT_LIMITS);
+  assert.equal(cyclicRatchet.limits.maxWebCycleNodes, 0);
   const { next, tightened } = computeRatcheted(cleanScan, cyclicRatchet);
-  assert.ok(tightened >= 2);
+  assert.ok(tightened >= 1);
   assert.equal(next.limits.maxWebCouplingEdges, 0);
   assert.equal(next.limits.maxWebCycleNodes, 0);
+});
+
+test("web foundation reverse-dep hard gate enforces lib -> nothing and ui -> lib only", (t) => {
+  const repo = makeTempRepo({
+    "AGENTS.md": "# ok\n",
+    "web/src/lib/a.ts": 'import { b } from "./b";\nexport const a = b;\n',
+    "web/src/lib/b.ts": 'export const b = 1;\n',
+    "web/src/ui/Btn.tsx": 'import { a } from "../lib/a";\nexport function Btn() { return a; }\n',
+    "web/src/components/chat/Chat.tsx": 'import { Btn } from "../../ui/Btn";\nexport function Chat() { return Btn(); }\n',
+    "web/src/hooks/useChat.ts": 'export const useChat = () => 1;\n',
+  });
+  t.after(repo.cleanup);
+
+  const clean = scanWorkspace(repo.dir, { files: repo.files });
+  assert.equal(clean.summary.webFoundationViolations, 0);
+  assert.equal(evaluateRatchet(clean, buildInitialRatchet(clean, DEFAULT_LIMITS)).passed, true);
+
+  // 1) web/src/lib must not import web/src/ui
+  fs.writeFileSync(
+    path.join(repo.dir, "web/src/lib/b.ts"),
+    'import { Btn } from "../ui/Btn";\nexport const b = Btn();\n'
+  );
+  const libToUi = scanWorkspace(repo.dir, { files: repo.files });
+  assert.equal(libToUi.summary.webFoundationViolations, 1);
+  assert.equal(libToUi.webFoundationViolations[0].fromFile, "web/src/lib/b.ts");
+  assert.equal(libToUi.webFoundationViolations[0].toFile, "web/src/ui/Btn.tsx");
+  assert.ok(evaluateRatchet(libToUi, {}).violations.some((v) => v.rule === "web-foundation-reverse-dep"));
+
+  // 2) web/src/ui must not import domain components or hooks (even without forming a cycle)
+  fs.writeFileSync(path.join(repo.dir, "web/src/lib/b.ts"), "export const b = 1;\n");
+  fs.writeFileSync(
+    path.join(repo.dir, "web/src/ui/Btn.tsx"),
+    'import { useChat } from "../hooks/useChat";\nexport function Btn() { return useChat(); }\n'
+  );
+  const uiToHooks = scanWorkspace(repo.dir, { files: repo.files });
+  assert.equal(uiToHooks.summary.webCycleNodes, 0, "no cycle formed, but still violates layering");
+  assert.equal(uiToHooks.summary.webFoundationViolations, 1);
+  const uiRes = evaluateRatchet(uiToHooks, {});
+  assert.equal(uiRes.passed, false);
+  assert.ok(uiRes.violations.some((v) => v.rule === "web-foundation-reverse-dep" && v.target === "web/src/ui/Btn.tsx"));
+});
+
+test("web import resolver maps ESM .js/.jsx extensions and static template dynamic imports into both cycle and foundation gates", (t) => {
+  const repo = makeTempRepo({
+    "AGENTS.md": "# ok\n",
+    "web/src/lib/auditProbe.ts": 'import { readValue } from "../components/auditProbe.js";\nexport function getValue() { return readValue(); }\n',
+    "web/src/components/auditProbe.ts": 'import { getValue } from "../lib/auditProbe";\nexport function readValue() { return getValue(); }\n',
+    "web/src/ui/LazyBtn.tsx": 'export async function load(name: string) { const dyn = import(`./${name}`); void dyn; return import(`../components/auditProbe.js`); }\n',
+  });
+  t.after(repo.cleanup);
+
+  const scan = scanWorkspace(repo.dir, { files: repo.files });
+  assert.equal(scan.summary.webCycleNodes, 2, ".js -> .ts specifier must still detect lib <-> components cycle");
+  assert.equal(scan.summary.webFoundationViolations, 2, "both .js import from lib and template dynamic import from ui must be caught");
+  assert.deepEqual(
+    scan.webFoundationViolations.map((v) => `${v.fromFile}->${v.toFile}`),
+    [
+      "web/src/lib/auditProbe.ts->web/src/components/auditProbe.ts",
+      "web/src/ui/LazyBtn.tsx->web/src/components/auditProbe.ts",
+    ],
+  );
+  const res = evaluateRatchet(scan, { limits: { maxWebCycleNodes: 0, maxWebCouplingEdges: 0 } });
+  assert.equal(res.passed, false);
+  const rules = new Set(res.violations.map((v) => v.rule));
+  assert.ok(rules.has("web-coupling-cycles"));
+  assert.ok(rules.has("web-foundation-reverse-dep"));
+
+  // Interpolated dynamic template import alone produces zero false-positive edges or violations
+  fs.writeFileSync(path.join(repo.dir, "web/src/lib/auditProbe.ts"), "export function getValue() { return 1; }\n");
+  fs.writeFileSync(
+    path.join(repo.dir, "web/src/ui/LazyBtn.tsx"),
+    'export async function load(name: string) { return import(`./${name}`); }\n',
+  );
+  const clean = scanWorkspace(repo.dir, { files: repo.files });
+  assert.equal(clean.summary.webCycleNodes, 0);
+  assert.equal(clean.summary.webFoundationViolations, 0);
+  assert.equal(evaluateRatchet(clean, buildInitialRatchet(clean, DEFAULT_LIMITS)).passed, true);
+});
+
+test("module suffixes reach the workspace graph even when the cycle limit is relaxed", (t) => {
+  for (const [spec, ext] of [["js", "ts"], ["jsx", "tsx"], ["mjs", "mts"], ["cjs", "cts"]]) {
+    const repo = makeTempRepo({
+      "web/src/lib/a.ts": `import { b } from "../components/b.${spec}"; export function a() { return b(); }`,
+      [`web/src/components/b.${ext}`]: 'import { a } from "../lib/a"; export function b() { return a; }',
+    });
+    t.after(repo.cleanup);
+    const scan = scanWorkspace(repo.dir, { files: repo.files });
+    const result = evaluateRatchet(scan, { limits: { maxWebCycleNodes: 99 } });
+    assert.equal(scan.summary.webCycleNodes, 2, spec);
+    assert.ok(result.violations.some(v => v.rule === "web-coupling-cycles"), spec);
+    assert.ok(result.violations.some(v => v.rule === "web-foundation-reverse-dep"), spec);
+  }
+});
+
+test("debt-markers gate counts oxlint-disable directives independently without TODO/FIXME", (t) => {
+  const repo = makeTempRepo({
+    "AGENTS.md": "# ok\n",
+    "web/src/lib/clean.ts": "export const value = 1;\n",
+  });
+  t.after(repo.cleanup);
+
+  const base = scanWorkspace(repo.dir, { files: repo.files });
+  assert.equal(base.summary.debtMarkers, 0);
+  const ratchet = buildInitialRatchet(base, DEFAULT_LIMITS);
+  assert.equal(ratchet.limits.maxDebtMarkers, 0);
+
+  fs.writeFileSync(
+    path.join(repo.dir, "web/src/lib/clean.ts"),
+    [
+      "// oxlint-disable-next-line no-unused-vars",
+      "export const value = 1;",
+      "/* oxlint-disable */",
+      "",
+    ].join("\n"),
+  );
+  const withDisable = scanWorkspace(repo.dir, { files: repo.files });
+  assert.equal(withDisable.summary.debtMarkers, 2);
+  const res = evaluateRatchet(withDisable, ratchet);
+  assert.equal(res.passed, false);
+  assert.equal(res.violations.length, 1);
+  assert.equal(res.violations[0].rule, "debt-markers");
+  assert.equal(res.violations[0].actual, 2);
+});
+
+test("dup-lines ratchet blocks new cross-file copy-paste and tightens strictly downward", (t) => {
+  const mkDup = (tag) =>
+    [
+      `export function build${tag}(items: string[], limit: number): string[] {`,
+      `  const out: string[] = [];`,
+      `  const seen = new Set<string>();`,
+      `  for (let i = 0; i < items.length; i += 1) {`,
+      `    const raw = items[i].trim();`,
+      `    if (!raw || raw.startsWith("#")) continue;`,
+      `    const normalized = raw.toLowerCase().replace(/\\s+/g, "-");`,
+      `    if (seen.has(normalized)) continue;`,
+      `    seen.add(normalized);`,
+      `    const clipped = normalized.length > limit ? normalized.slice(0, limit) + "..." : normalized;`,
+      `    const tagged = clipped + "::" + String(i + 1);`,
+      `    out.push(tagged);`,
+      `    if (out.length >= limit * 2) break;`,
+      `  }`,
+      `  const sorted = out.sort((a, b) => a.localeCompare(b));`,
+      `  return sorted.slice(0, Math.max(1, limit));`,
+      `}`,
+    ].join("\n") + "\n";
+
+  const repo = makeTempRepo({
+    "AGENTS.md": "# ok\n",
+    "web/src/lib/a.ts": mkDup("Alpha"),
+    "web/src/lib/b.ts": "export function uniqueB(x: number): number { return x * 2 + 1; }\n",
+  });
+  t.after(repo.cleanup);
+
+  const cleanScan = scanWorkspace(repo.dir, { files: repo.files });
+  assert.equal(cleanScan.summary.dupLines, 0);
+  const cleanRatchet = buildInitialRatchet(cleanScan, DEFAULT_LIMITS);
+  assert.equal(cleanRatchet.limits.maxDupLines, 0);
+  assert.equal(evaluateRatchet(cleanScan, cleanRatchet).passed, true);
+
+  // Copy-paste the normalized block into b.ts -> dup-lines ratchet fails
+  fs.writeFileSync(path.join(repo.dir, "web/src/lib/b.ts"), mkDup("Beta"));
+  const dupScan = scanWorkspace(repo.dir, { files: repo.files });
+  assert.ok(dupScan.summary.dupLines >= 24);
+  const dupRes = evaluateRatchet(dupScan, cleanRatchet);
+  assert.equal(dupRes.passed, false);
+  assert.ok(dupRes.violations.some((v) => v.rule === "dup-lines" && v.message.includes("web/src/lib/a.ts")));
+
+  // Tightening ratchet lowers maxDupLines back to 0 when duplication is removed
+  const dupRatchet = buildInitialRatchet(dupScan, DEFAULT_LIMITS);
+  assert.equal(dupRatchet.limits.maxDupLines, dupScan.summary.dupLines);
+  const { next, tightened } = computeRatcheted(cleanScan, dupRatchet);
+  assert.ok(tightened >= 1);
+  assert.equal(next.limits.maxDupLines, 0);
 });
 
 test("Go AST performance gate catches loop anti-patterns, leaked tickers, import aliases, and respects perf:allow with reason", (t) => {

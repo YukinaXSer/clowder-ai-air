@@ -966,10 +966,15 @@ function extractImports(tokens, pairs) {
     if (t.type !== "id") continue;
 
     if (t.value === "import") {
-      // Dynamic import: `import("...")`
+      // Dynamic import: `import("...")` or static no-substitution template `import(`...`)`
       if (tokens[i + 1]?.type === "punc" && tokens[i + 1].value === "(") {
-        if (tokens[i + 2]?.type === "str") {
-          specs.push(tokens[i + 2].value);
+        const arg = tokens[i + 2];
+        const next = tokens[i + 3];
+        if (
+          arg?.type === "str" ||
+          (arg?.type === "tpl" && next?.type === "punc" && (next.value === ")" || next.value === ","))
+        ) {
+          specs.push(arg.value);
         }
         continue;
       }
