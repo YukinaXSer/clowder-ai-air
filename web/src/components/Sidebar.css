@@ -742,7 +742,8 @@ body.is-dragging-topic .topic-ctx-toast {
   font-weight: 600;
 }
 
-.topic-row-unread {
+.topic-row-unread,
+.sb-folder-unread {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -755,6 +756,7 @@ body.is-dragging-topic .topic-ctx-toast {
   font-size: 0.78571rem;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
+  line-height: 1;
   flex-shrink: 0;
 }
 
@@ -1021,6 +1023,10 @@ body.is-dragging-topic .topic-ctx-toast {
   color: var(--ink-strong);
 }
 
+.sb-proj-group-row.has-unread-collapsed .sb-proj-group-ico {
+  color: var(--ink-2);
+}
+
 .sb-proj-group-row.has-active-collapsed,
 .sb-tree-topic-row.has-active-collapsed {
   background: var(--hover);
@@ -1031,6 +1037,7 @@ body.is-dragging-topic .topic-ctx-toast {
   color: var(--ink-strong);
 }
 
+.sb-proj-group-row.has-unread-collapsed .sb-proj-group-name,
 .sb-proj-group-row.has-active-collapsed .sb-proj-group-name,
 .sb-tree-topic-row.has-active-collapsed .topic-row-title {
   color: var(--ink-strong);

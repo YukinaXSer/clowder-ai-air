@@ -168,14 +168,21 @@ export function getPrimaryProjectId(topic: Topic): string {
     : NO_PROJECT_GROUP_ID;
 }
 
-export interface SidebarProjectSection {
+export interface FolderTopicIndicators {
+  hasWorking: boolean;
+  hasUrgent: boolean;
+  unreadCount: number;
+  unreadTopicCount: number;
+}
+
+export interface SidebarProjectSection extends FolderTopicIndicators {
   name: string;
   topics: Topic[];
   pinnedCount: number;
   firstPinnedTopicId?: string;
 }
 
-export interface SidebarProjectGroup {
+export interface SidebarProjectGroup extends FolderTopicIndicators {
   id: string;
   name: string;
   count: number;
@@ -183,10 +190,7 @@ export interface SidebarProjectGroup {
   ungroupedPinnedCount: number;
   firstPinnedTopicId?: string;
   firstUngroupedPinnedTopicId?: string;
-  hasWorking: boolean;
-  hasUrgent: boolean;
   hasActiveTopic: boolean;
-  unreadCount: number;
   latestActivity: string;
   latestCreatedAt: string;
   collapsed: boolean;
@@ -204,6 +208,27 @@ export interface BuildProjectGroupsOptions {
   collapsedProjectIds: Record<string, boolean>;
   collapsedParentIds: Record<string, boolean>;
   activeTopicId?: string | null;
+  unreadExcludeTopicId?: string | null;
+}
+
+function summarizeFolderTopicIndicators(
+  topics: Topic[],
+  unreadExcludeTopicId?: string | null,
+): FolderTopicIndicators {
+  let hasWorking = false;
+  let hasUrgent = false;
+  let unreadCount = 0;
+  let unreadTopicCount = 0;
+  for (const t of topics) {
+    if (t.status === "working") hasWorking = true;
+    if (t.status === "needs_reply" || t.status === "error") hasUrgent = true;
+    const count = !t.archived && t.id !== unreadExcludeTopicId ? (t.unreadCount ?? 0) : 0;
+    if (count > 0) {
+      unreadCount += count;
+      unreadTopicCount++;
+    }
+  }
+  return { hasWorking, hasUrgent, unreadCount, unreadTopicCount };
 }
 
 /**
@@ -402,22 +427,18 @@ export function buildSidebarProjectGroups(
     if (!orderRank.has(id)) orderRank.set(id, idx);
   });
 
+  const unreadExcludeTopicId =
+    opts.unreadExcludeTopicId !== undefined ? opts.unreadExcludeTopicId : opts.activeTopicId;
+
   const groups: SidebarProjectGroup[] = [];
   for (const [id, bucket] of buckets.entries()) {
-    let hasWorking = false;
-    let hasUrgent = false;
+    const indicators = summarizeFolderTopicIndicators(bucket.topics, unreadExcludeTopicId);
     let hasActiveTopic = false;
-    let unreadCount = 0;
     let latestActivity = "";
     let latestCreatedAt = "";
 
     for (const t of bucket.topics) {
-      if (t.status === "working") hasWorking = true;
-      if (t.status === "needs_reply" || t.status === "error") hasUrgent = true;
       if (opts.activeTopicId && t.id === opts.activeTopicId) hasActiveTopic = true;
-      if (!t.archived && t.id !== opts.activeTopicId) {
-        unreadCount += t.unreadCount ?? 0;
-      }
       const act = getTopicActivityTimestamp(t);
       if (!latestActivity || compareActivityTimestampsDesc(act, latestActivity) < 0) {
         latestActivity = act;
@@ -435,13 +456,15 @@ export function buildSidebarProjectGroups(
     const sections = names
       .map((name) => {
         const sPinned = pinnedBySectionList.get(`${id}::${name}`) ?? [];
+        const sectionTopics = bucket.topics
+          .filter((t) => t.groupName === name)
+          .sort((a, b) => compareTopicsBySort(a, b, opts.sortBy));
         return {
           name,
-          topics: bucket.topics
-            .filter((t) => t.groupName === name)
-            .sort((a, b) => compareTopicsBySort(a, b, opts.sortBy)),
+          topics: sectionTopics,
           pinnedCount: sPinned.length,
           firstPinnedTopicId: sPinned[0]?.id,
+          ...summarizeFolderTopicIndicators(sectionTopics, unreadExcludeTopicId),
         };
       })
       .filter((section) => !opts.hideEmpty || section.topics.length);
@@ -452,6 +475,7 @@ export function buildSidebarProjectGroups(
       {
         sortBy: opts.sortBy,
         maxVisualDepth: PROJECT_GROUP_MAX_NEST_DEPTH,
+        unreadExcludeTopicId,
       },
     );
 
@@ -465,10 +489,8 @@ export function buildSidebarProjectGroups(
       ungroupedPinnedCount: ungroupedPinned.length,
       firstPinnedTopicId: projPinned[0]?.id,
       firstUngroupedPinnedTopicId: ungroupedPinned[0]?.id,
-      hasWorking,
-      hasUrgent,
+      ...indicators,
       hasActiveTopic,
-      unreadCount,
       latestActivity,
       latestCreatedAt,
       collapsed: Boolean(opts.collapsedProjectIds[id]),

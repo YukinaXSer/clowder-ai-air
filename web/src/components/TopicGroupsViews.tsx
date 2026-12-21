@@ -9,7 +9,9 @@ import type { MutableRefObject, ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { GroupChanges, Project, SuggestTask, Topic } from "../lib/api";
 import { useI18n } from "../lib/i18n";
+import type { FolderTopicIndicators } from "../lib/sidebarView";
 import { SmartGroups, type SmartContext } from "./SmartGroups";
+import { WorkingIndicator } from "./WorkingIndicator";
 import type { DragStateSnapshot, StartZoneDragOptions } from "./sidebar/useSidebarDrag";
 
 export type TopicGroupPanel = {
@@ -178,6 +180,7 @@ export function TopicGroupSection({
   onJumpToPinned,
   firstPinnedTopicId,
   dragCfg,
+  indicators,
   editingPanel,
   error,
   busy,
@@ -200,6 +203,7 @@ export function TopicGroupSection({
   onJumpToPinned?: (targetTopicId?: string) => void;
   firstPinnedTopicId?: string;
   dragCfg?: SectionDragConfig;
+  indicators?: FolderTopicIndicators;
   editingPanel?: TopicGroupPanel;
   error: string;
   busy: boolean;
@@ -229,6 +233,15 @@ export function TopicGroupSection({
   const isDropInto = Boolean(
     dragCfg && dragCfg.draggingProjectId === project.id && dragCfg.dropTargetGroup === name,
   );
+  const unreadCount = indicators?.unreadCount ?? 0;
+  const unreadTopicCount = indicators?.unreadTopicCount ?? 0;
+  const showCollapsedUnread = closed && unreadCount > 0;
+  const collapsedUnreadTitle = showCollapsedUnread
+    ? L(
+        `${unreadTopicCount} 个话题共 ${unreadCount} 条未读消息（共 ${topics.length} 个话题）`,
+        `${unreadCount} unread in ${unreadTopicCount} ${unreadTopicCount === 1 ? "topic" : "topics"} (${topics.length} total)`,
+      )
+    : undefined;
 
   return (
     <div
@@ -250,7 +263,10 @@ export function TopicGroupSection({
           {error && <small role="alert">{error}</small>}
         </div>
       ) : (
-        <div className="tg-head" onContextMenu={onOpenContextMenu}>
+        <div
+          className={`tg-head${showCollapsedUnread ? " has-unread-collapsed" : ""}`}
+          onContextMenu={onOpenContextMenu}
+        >
           <button
             type="button"
             aria-expanded={!closed}
@@ -279,7 +295,24 @@ export function TopicGroupSection({
             <ChevronRight size={11} className={`tg-twisty${closed ? "" : " is-open"}`} />
             <FolderOpen size={13} className="tg-ico" />
             <span className="tg-name" title={name}>{name}</span>
-            <span className="sb-count">{topics.length}</span>
+            <span className="tg-meta">
+              {closed && indicators?.hasUrgent ? (
+                <span
+                  className="dot"
+                  style={{ background: "var(--amber)" }}
+                  title={L("包含待回复或出错话题", "Contains topics awaiting reply or with errors")}
+                />
+              ) : closed && indicators?.hasWorking ? (
+                <WorkingIndicator size={11} title={L("包含干活中话题", "Contains working topics")} />
+              ) : null}
+              {showCollapsedUnread ? (
+                <span className="sb-folder-unread" title={collapsedUnreadTitle}>
+                  {unreadCount > 99 ? "99+" : unreadCount}
+                </span>
+              ) : (
+                <span className="sb-count">{topics.length}</span>
+              )}
+            </span>
           </button>
           {actionButton}
         </div>

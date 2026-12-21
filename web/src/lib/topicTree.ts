@@ -40,6 +40,7 @@ export interface SidebarTopUnit {
 export interface BuildSidebarTreeOptions {
   sortBy?: TopicSortBy;
   maxVisualDepth?: number;
+  unreadExcludeTopicId?: string | null;
 }
 
 export interface BuiltSidebarTree {
@@ -110,7 +111,11 @@ function computeTreeNodeMeta(node: TreeNode, sortBy: TopicSortBy): TreeSortMeta 
   };
 }
 
-function computeDescendantAgg(node: TreeNode, activeTopicId?: string | null) {
+function computeDescendantAgg(
+  node: TreeNode,
+  activeTopicId?: string | null,
+  unreadExcludeTopicId?: string | null,
+) {
   let count = 0;
   let working = false;
   let urgent = false;
@@ -122,7 +127,7 @@ function computeDescendantAgg(node: TreeNode, activeTopicId?: string | null) {
     if (tp.status === "working") working = true;
     if (tp.status === "needs_reply" || tp.status === "error") urgent = true;
     if (activeTopicId && tp.id === activeTopicId) active = true;
-    if (!tp.archived && tp.id !== activeTopicId) unread += tp.unreadCount ?? 0;
+    if (!tp.archived && tp.id !== unreadExcludeTopicId) unread += tp.unreadCount ?? 0;
   }
   return { count, working, urgent, active, unread };
 }
@@ -174,6 +179,8 @@ export function buildSidebarTreeRows(
 ): BuiltSidebarTree {
   const sortBy: TopicSortBy = options?.sortBy ?? "activity";
   const maxVisualDepth = options?.maxVisualDepth ?? MAX_VISUAL_TREE_DEPTH;
+  const unreadExcludeTopicId =
+    options?.unreadExcludeTopicId !== undefined ? options.unreadExcludeTopicId : activeTopicId;
   const { roots, childrenMap } = buildTopicForest(topics);
 
   const buildNode = (topic: Topic): TreeNode => {
@@ -187,7 +194,7 @@ export function buildSidebarTreeRows(
     const hasChildren = node.children.length > 0;
     const collapsed = hasChildren && Boolean(collapsedParentIds[node.topic.id]);
     const agg = hasChildren
-      ? computeDescendantAgg(node, activeTopicId)
+      ? computeDescendantAgg(node, activeTopicId, unreadExcludeTopicId)
       : { count: 0, working: false, urgent: false, active: false, unread: 0 };
 
     targetRows.push({

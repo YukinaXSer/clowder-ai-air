@@ -9,6 +9,7 @@ import {
   type Topic,
 } from "../lib/api";
 import { useI18n } from "../lib/i18n";
+import type { FolderTopicIndicators } from "../lib/sidebarView";
 import {
   createSuggestTaskRefreshController,
   type SuggestTaskRefreshController,
@@ -363,6 +364,7 @@ function buildTopicGroupRenderers({
     onJumpToPinned?: (targetTopicId?: string) => void,
     firstPinnedTopicId?: string,
     dragCfg?: SectionDragConfig,
+    indicators?: FolderTopicIndicators,
   ) => (
     <TopicGroupSection
       key={name}
@@ -375,6 +377,7 @@ function buildTopicGroupRenderers({
       onJumpToPinned={onJumpToPinned}
       firstPinnedTopicId={firstPinnedTopicId}
       dragCfg={dragCfg}
+      indicators={indicators}
       editingPanel={
         ui.panel?.mode === "edit" && ui.panel.name === name && ui.panel.project.id === project.id
           ? ui.panel

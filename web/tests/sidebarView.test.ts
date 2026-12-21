@@ -732,3 +732,84 @@ test("buildBatchTopicSections puts ungrouped and unknown groups first and preser
   assert.equal(onlyGrouped.hasMixed, false);
   assert.equal(onlyGrouped.ungroupedCount, 0);
 });
+
+test("buildSidebarProjectGroups aggregates unread and status indicators for projects, manual sections, and unassigned", () => {
+  const project = { ...P_A, topicGroups: ["Active", "Quiet"] };
+  const s1 = makeTopic({
+    id: "s1",
+    projects: [project],
+    groupName: "Active",
+    status: "working",
+    unreadCount: 2,
+  });
+  const s2 = makeTopic({
+    id: "s2",
+    projects: [project],
+    groupName: "Active",
+    status: "needs_reply",
+    unreadCount: 3,
+  });
+  const sArch = makeTopic({
+    id: "s-arch",
+    projects: [project],
+    groupName: "Quiet",
+    archived: true,
+    unreadCount: 5,
+  });
+  const ungrouped = makeTopic({
+    id: "u1",
+    projects: [project],
+    unreadCount: 1,
+  });
+  const noProj = makeTopic({
+    id: "n1",
+    projects: [],
+    unreadCount: 4,
+  });
+
+  // Default behavior excludes activeTopicId (s2) from unread counts.
+  const groupsDefault = buildSidebarProjectGroups([s1, s2, sArch, ungrouped, noProj], {
+    projects: [project],
+    sortBy: "activity",
+    projectOrder: [],
+    collapsedProjectIds: { [project.id]: true, [NO_PROJECT_GROUP_ID]: true },
+    collapsedParentIds: {},
+    activeTopicId: "s2",
+  });
+  const projGroup = groupsDefault.find((g) => g.id === project.id)!;
+  const activeSec = projGroup.sections.find((s) => s.name === "Active")!;
+  const quietSec = projGroup.sections.find((s) => s.name === "Quiet")!;
+  const noneGroup = groupsDefault.find((g) => g.id === NO_PROJECT_GROUP_ID)!;
+
+  assert.equal(projGroup.hasActiveTopic, true);
+  assert.equal(projGroup.hasWorking, true);
+  assert.equal(projGroup.hasUrgent, true);
+  assert.equal(projGroup.unreadCount, 3); // s1(2) + ungrouped(1); s2 excluded, sArch excluded
+  assert.equal(projGroup.unreadTopicCount, 2);
+  assert.equal(activeSec.hasWorking, true);
+  assert.equal(activeSec.hasUrgent, true);
+  assert.equal(activeSec.unreadCount, 2);
+  assert.equal(activeSec.unreadTopicCount, 1);
+  assert.equal(quietSec.unreadCount, 0);
+  assert.equal(quietSec.unreadTopicCount, 0);
+  assert.equal(noneGroup.unreadCount, 4);
+  assert.equal(noneGroup.unreadTopicCount, 1);
+
+  // Explicit unreadExcludeTopicId: null (e.g., viewing Companion or manually marked unread)
+  // keeps hasActiveTopic true while including s2's unread count.
+  const groupsIncludeActive = buildSidebarProjectGroups([s1, s2, ungrouped], {
+    projects: [project],
+    sortBy: "activity",
+    projectOrder: [],
+    collapsedProjectIds: { [project.id]: true },
+    collapsedParentIds: {},
+    activeTopicId: "s2",
+    unreadExcludeTopicId: null,
+  });
+  const projInc = groupsIncludeActive[0];
+  assert.equal(projInc.hasActiveTopic, true);
+  assert.equal(projInc.unreadCount, 6); // s1(2) + s2(3) + ungrouped(1)
+  assert.equal(projInc.unreadTopicCount, 3);
+  assert.equal(projInc.sections.find((s) => s.name === "Active")?.unreadCount, 5);
+  assert.equal(projInc.sections.find((s) => s.name === "Active")?.unreadTopicCount, 2);
+});

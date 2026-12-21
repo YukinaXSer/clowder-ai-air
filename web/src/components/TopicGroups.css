@@ -76,6 +76,19 @@
   font-weight: 500;
   color: var(--ink);
 }
+.tg-head.has-unread-collapsed .tg-name {
+  color: var(--ink-strong);
+  font-weight: 600;
+}
+.tg-head.has-unread-collapsed .tg-ico {
+  color: var(--ink-2);
+}
+.tg-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
 .tg-ico,
 .tg-twisty {
   color: var(--ink-3);

@@ -284,6 +284,7 @@ function useSidebarDerivedViews({
   topics,
   archivedTopics,
   activeTopicId,
+  unreadExcludeTopicId,
   companionTopicId,
   query,
   filter,
@@ -300,6 +301,7 @@ function useSidebarDerivedViews({
   topics: Topic[];
   archivedTopics: Topic[];
   activeTopicId: string | null;
+  unreadExcludeTopicId: string | null;
   companionTopicId: string;
   query: string;
   filter: TopicFilterState;
@@ -341,6 +343,7 @@ function useSidebarDerivedViews({
       collapsedProjectIds,
       collapsedParentIds,
       activeTopicId,
+      unreadExcludeTopicId,
     });
   }, [
     useProjectGroups,
@@ -354,6 +357,7 @@ function useSidebarDerivedViews({
     collapsedProjectIds,
     collapsedParentIds,
     activeTopicId,
+    unreadExcludeTopicId,
   ]);
 
   const useTopicTree =
@@ -368,8 +372,16 @@ function useSidebarDerivedViews({
     }
     return buildSidebarTreeRows(regularItems, collapsedParentIds, activeTopicId, {
       sortBy: viewPrefs.sortBy,
+      unreadExcludeTopicId,
     });
-  }, [useTopicTree, regularItems, collapsedParentIds, activeTopicId, viewPrefs.sortBy]);
+  }, [
+    useTopicTree,
+    regularItems,
+    collapsedParentIds,
+    activeTopicId,
+    viewPrefs.sortBy,
+    unreadExcludeTopicId,
+  ]);
 
   const draggableProjectIds = useMemo(
     () =>
@@ -399,6 +411,8 @@ export function useSidebarState({
   archivedTopics,
   agents,
   activeTopicId,
+  isTopicSelectionAllowed = true,
+  manuallyUnreadTopicId = null,
   companionTopicId,
 }: {
   projects: Project[];
@@ -406,15 +420,22 @@ export function useSidebarState({
   archivedTopics: Topic[];
   agents: Agent[];
   activeTopicId: string | null;
+  isTopicSelectionAllowed?: boolean;
+  manuallyUnreadTopicId?: string | null;
   companionTopicId: string;
 }) {
   const prefs = useSidebarPrefs();
   const filterState = useSidebarFilter();
+  const unreadExcludeTopicId =
+    isTopicSelectionAllowed && activeTopicId && activeTopicId !== manuallyUnreadTopicId
+      ? activeTopicId
+      : null;
   const derived = useSidebarDerivedViews({
     projects,
     topics,
     archivedTopics,
     activeTopicId,
+    unreadExcludeTopicId,
     companionTopicId,
     query: filterState.query,
     filter: filterState.filter,

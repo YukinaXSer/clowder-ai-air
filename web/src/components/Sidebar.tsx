@@ -435,6 +435,8 @@ function useSidebarController(props: SidebarProps) {
     archivedTopics,
     agents,
     activeTopicId: props.activeTopicId,
+    isTopicSelectionAllowed,
+    manuallyUnreadTopicId,
     companionTopicId,
   });
   const drag = useSidebarDrag(listRef);

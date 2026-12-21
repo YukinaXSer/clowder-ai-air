@@ -8,6 +8,7 @@ import {
   mergeReorderedProjectOrder,
   NO_PROJECT_GROUP_ID,
   writeSidebarProjectOrder,
+  type FolderTopicIndicators,
   type SidebarProjectGroup,
 } from "../../lib/sidebarView";
 import { movePinnedUnit } from "../../lib/topicFilter";
@@ -35,6 +36,7 @@ interface ManualGroupRenderer {
     onJumpToPinned?: (targetTopicId?: string) => void,
     firstPinnedTopicId?: string,
     dragCfg?: SectionDragConfig,
+    indicators?: FolderTopicIndicators,
   ) => ReactNode;
 }
 
@@ -161,7 +163,8 @@ function ProjectGroupBody({
 
   return (
     <div className="sb-proj-group-body">
-      {group.sections.map(({ name, topics, pinnedCount, firstPinnedTopicId }) => {
+      {group.sections.map((section) => {
+        const { name, topics, pinnedCount, firstPinnedTopicId } = section;
         const key = `${group.id}::${name}`;
         const sectionUnits = buildSectionTopicUnits(topics);
         const fullIdx = fullGroupIdxMap.get(name) ?? -1;
@@ -222,6 +225,7 @@ function ProjectGroupBody({
           onJumpToPinned,
           firstPinnedTopicId,
           dragCfg,
+          section,
         );
       })}
       <UngroupedDropArea
@@ -261,10 +265,17 @@ function ProjectGroupHeaderRow({
   const projDraggable = projDragIdx >= 0;
   const projHasActiveCollapsed =
     group.collapsed && rowCtx.isTopicSelectionAllowed && group.hasActiveTopic;
+  const showCollapsedUnread = group.collapsed && group.unreadCount > 0;
+  const collapsedUnreadTitle = showCollapsedUnread
+    ? L(
+        `${group.unreadTopicCount} 个话题共 ${group.unreadCount} 条未读消息（共 ${group.count} 个话题）`,
+        `${group.unreadCount} unread in ${group.unreadTopicCount} ${group.unreadTopicCount === 1 ? "topic" : "topics"} (${group.count} total)`,
+      )
+    : undefined;
 
   return (
     <div
-      className={`sb-proj-group-row${projHasActiveCollapsed ? " has-active-collapsed" : ""}`}
+      className={`sb-proj-group-row${showCollapsedUnread ? " has-unread-collapsed" : ""}${projHasActiveCollapsed ? " has-active-collapsed" : ""}`}
       onPointerDown={
         projDraggable
           ? (e) =>
@@ -315,11 +326,21 @@ function ProjectGroupHeaderRow({
       </span>
       <span className="sb-proj-group-meta">
         {group.collapsed && group.hasUrgent ? (
-          <span className="dot" style={{ background: "var(--amber)" }} />
+          <span
+            className="dot"
+            style={{ background: "var(--amber)" }}
+            title={L("包含待回复或出错话题", "Contains topics awaiting reply or with errors")}
+          />
         ) : group.collapsed && group.hasWorking ? (
           <WorkingIndicator size={11} title={L("包含干活中话题", "Contains working topics")} />
         ) : null}
-        <span className="sb-count">{group.count}</span>
+        {showCollapsedUnread ? (
+          <span className="sb-folder-unread" title={collapsedUnreadTitle}>
+            {group.unreadCount > 99 ? "99+" : group.unreadCount}
+          </span>
+        ) : (
+          <span className="sb-count">{group.count}</span>
+        )}
       </span>
       {!archivedOnly && onNewTopicWithProject && (
         <div className="topic-row-actions" onClick={(e) => e.stopPropagation()}>

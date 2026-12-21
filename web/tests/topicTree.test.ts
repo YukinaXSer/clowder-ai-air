@@ -92,6 +92,13 @@ test("collapsing a parent hides descendants while preserving aggregated status a
   assert.equal(tree.rows[0].descendantActive, true);
   // Active topic g1's unread is excluded; c1's 3 unread remains counted.
   assert.equal(tree.rows[0].descendantUnread, 3);
+
+  // Explicit unreadExcludeTopicId: null includes g1's unread while preserving descendantActive.
+  const treeWithActiveUnread = buildSidebarTreeRows([parent, c1, g1], { p1: true }, "g1", {
+    unreadExcludeTopicId: null,
+  });
+  assert.equal(treeWithActiveUnread.rows[0].descendantActive, true);
+  assert.equal(treeWithActiveUnread.rows[0].descendantUnread, 5);
 });
 
 test("deep nesting caps visualDepth and orphan/cycle topics safely promote to roots", () => {

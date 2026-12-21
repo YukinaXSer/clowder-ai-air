@@ -80,7 +80,8 @@ function TreeRowTrailingBadges({
   isWorking,
   isUrgentStatus,
   hasActiveSchedule,
-  unread,
+  ownUnreadCount,
+  collapsedDescUnread,
   pendingCount,
   L,
 }: {
@@ -88,11 +89,25 @@ function TreeRowTrailingBadges({
   isWorking: boolean;
   isUrgentStatus: boolean;
   hasActiveSchedule: boolean;
-  unread: boolean;
+  ownUnreadCount: number;
+  collapsedDescUnread: number;
   pendingCount: number;
   L: (zh: string, en: string) => string;
 }) {
   const t = row.topic;
+  const totalUnreadCount = ownUnreadCount + collapsedDescUnread;
+  const unreadTitle =
+    ownUnreadCount > 0 && collapsedDescUnread > 0
+      ? L(
+          `本话题 ${ownUnreadCount} 条 · 子话题 ${collapsedDescUnread} 条未读`,
+          `${ownUnreadCount} unread here · ${collapsedDescUnread} in subtopics`,
+        )
+      : collapsedDescUnread > 0
+        ? L(
+            `子话题共 ${collapsedDescUnread} 条未读消息`,
+            `${collapsedDescUnread} unread in subtopics`,
+          )
+        : L(`${ownUnreadCount} 条未读消息`, `${ownUnreadCount} unread messages`);
   return (
     <>
       {row.collapsed && row.descendantUrgent && !isUrgentStatus && (
@@ -141,9 +156,9 @@ function TreeRowTrailingBadges({
           {pendingCount}
         </span>
       )}
-      {unread && (
-        <span className="topic-row-unread" title={L(`${t.unreadCount} 条未读消息`, `${t.unreadCount} unread messages`)}>
-          {t.unreadCount > 99 ? "99+" : t.unreadCount}
+      {totalUnreadCount > 0 && (
+        <span className="topic-row-unread" title={unreadTitle}>
+          {totalUnreadCount > 99 ? "99+" : totalUnreadCount}
         </span>
       )}
     </>
@@ -174,10 +189,13 @@ function SidebarTreeTopicRow({
   const t = row.topic;
   const st = STATUS_META[t.status] ?? STATUS_META.idle;
   const isSelected = ctx.isTopicSelectionAllowed && t.id === ctx.activeTopicId;
-  const unread =
+  const ownUnread =
     (!isSelected || t.id === ctx.manuallyUnreadTopicId) &&
     !t.archived &&
     (t.unreadCount ?? 0) > 0;
+  const ownUnreadCount = ownUnread ? (t.unreadCount ?? 0) : 0;
+  const collapsedDescUnread = row.collapsed ? row.descendantUnread : 0;
+  const hasUnread = ownUnreadCount + collapsedDescUnread > 0;
   const isCtxOpen = ctx.ctxMenuTopicId === t.id;
   const isWorking = t.status === "working";
   const isUrgentStatus = t.status === "needs_reply" || t.status === "error";
@@ -193,7 +211,7 @@ function SidebarTreeTopicRow({
   return (
     <div
       data-topic-id={t.id}
-      className={`topic-row is-compact sb-tree-topic-row${isSelected ? " is-selected" : ""}${isCtxOpen ? " is-ctx-open" : ""}${hasActiveCollapsed ? " has-active-collapsed" : ""}${unread ? " is-unread" : ""}${t.archived ? " is-archived" : ""}`}
+      className={`topic-row is-compact sb-tree-topic-row${isSelected ? " is-selected" : ""}${isCtxOpen ? " is-ctx-open" : ""}${hasActiveCollapsed ? " has-active-collapsed" : ""}${hasUnread ? " is-unread" : ""}${t.archived ? " is-archived" : ""}`}
       style={{ paddingLeft: `${padLeft}px` }}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
@@ -245,7 +263,8 @@ function SidebarTreeTopicRow({
           isWorking={isWorking}
           isUrgentStatus={isUrgentStatus}
           hasActiveSchedule={hasActiveSchedule}
-          unread={unread}
+          ownUnreadCount={ownUnreadCount}
+          collapsedDescUnread={collapsedDescUnread}
           pendingCount={ctx.topicPendingCounts?.get(t.id) ?? 0}
           L={L}
         />
