@@ -12,6 +12,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/meow-club/clowder-ai-air/internal/applog"
 	"github.com/meow-club/clowder-ai-air/internal/plugins"
 	"github.com/wailsapp/wails/v3/pkg/application"
 	w "github.com/wailsapp/wails/v3/pkg/w32"
@@ -224,6 +225,7 @@ func (s *winAuthBrowserSession) captureCookies(storage map[string]string) {
 			Storage:    storage,
 			CapturedAt: time.Now().UTC().Format(time.RFC3339),
 		}
+		applog.Info("desktop", "auth_browser.captured", "cookies", len(cookies), "storageKeys", len(storage))
 		s.finish(sess, nil)
 		s.closeWindowOnUI()
 	})
@@ -348,9 +350,11 @@ func (s *winAuthBrowserSession) startOnUI() {
 	authWindows.Store(hwnd, s)
 	_, _, _ = procShowWindow.Call(hwnd, swShow)
 	_, _, _ = procSetForegroundWindow.Call(hwnd)
+	applog.Info("desktop", "auth_browser.open", "origin", s.targetOrigin)
 
-	envErr := createBrowserEnvironment(func(env *wvObject, _ bool, err error) {
+	attachEnv := func(env *wvObject, err error) {
 		if err != nil {
+			applog.Warn("desktop", "auth_browser.env_failed", "err", err)
 			s.finish(nil, fmt.Errorf("初始化内置浏览器失败: %w", err))
 			s.closeWindowOnUI()
 			return
@@ -362,6 +366,7 @@ func (s *winAuthBrowserSession) startOnUI() {
 		s.env = env
 		cb := callback(func(hr uintptr, ctrl *wvObject) {
 			if err := hresult(hr); err != nil {
+				applog.Warn("desktop", "auth_browser.controller_failed", "err", err)
 				s.finish(nil, fmt.Errorf("创建内置浏览器视图失败: %w", err))
 				s.closeWindowOnUI()
 				return
@@ -373,6 +378,7 @@ func (s *winAuthBrowserSession) startOnUI() {
 			syscall.SyscallN(ctrl.table[1], word(ctrl)) // AddRef
 			s.ctrl = ctrl
 			if err := ctrl.call(25, uintptr(unsafe.Pointer(&s.web))); err != nil {
+				applog.Warn("desktop", "auth_browser.webview_failed", "err", err)
 				s.finish(nil, fmt.Errorf("获取内置浏览器接口失败: %w", err))
 				s.closeWindowOnUI()
 				return
@@ -395,6 +401,7 @@ func (s *winAuthBrowserSession) startOnUI() {
 			drop(navCB)
 
 			if err := s.web.call(5, uintptr(unsafe.Pointer(windows.StringToUTF16Ptr(s.req.LoginURL)))); err != nil {
+				applog.Warn("desktop", "auth_browser.navigate_failed", "err", err)
 				s.finish(nil, fmt.Errorf("打开登录页失败: %w", err))
 				s.closeWindowOnUI()
 				return
@@ -404,11 +411,21 @@ func (s *winAuthBrowserSession) startOnUI() {
 		cb.id = iid("6c4819f3-c9b7-4260-8127-c9f5bde7f68c") // ICoreWebView2CreateCoreWebView2ControllerCompletedHandler
 		defer drop(cb)
 		if err := env.call(3, s.hwnd, word(cb)); err != nil {
+			applog.Warn("desktop", "auth_browser.create_controller_call_failed", "err", err)
 			s.finish(nil, fmt.Errorf("创建内置浏览器控制器失败: %w", err))
 			s.closeWindowOnUI()
 		}
-	})
-	if envErr != nil {
+	}
+
+	if browser != nil && browser.env != nil {
+		syscall.SyscallN(browser.env.table[1], word(browser.env)) // AddRef shared persistent environment
+		attachEnv(browser.env, nil)
+		return
+	}
+	if envErr := createBrowserEnvironment(func(env *wvObject, _ bool, err error) {
+		attachEnv(env, err)
+	}); envErr != nil {
+		applog.Warn("desktop", "auth_browser.start_failed", "err", envErr)
 		s.finish(nil, fmt.Errorf("启动内置浏览器失败: %w", envErr))
 		s.closeWindowOnUI()
 	}
