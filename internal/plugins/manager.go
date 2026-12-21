@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
 )
 
@@ -521,5 +522,5 @@ func (m *Manager) writeRegistryLocked(reg RegistryFile) error {
 	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
 		return err
 	}
-	return os.Rename(tmp, p)
+	return procutil.RenameWithRetry(tmp, p)
 }

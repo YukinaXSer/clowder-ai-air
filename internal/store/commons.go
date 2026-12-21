@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
 )
@@ -261,7 +262,7 @@ func snapshotCommons(ctx context.Context, db *sql.DB, dir, daily string) (string
 		_, err = db.ExecContext(ctx, "VACUUM INTO ?", name)
 	}
 	if err == nil && daily != "" {
-		err = os.Rename(name, daily)
+		err = procutil.RenameWithRetry(name, daily)
 		if err == nil {
 			return daily, nil
 		}

@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -23,13 +24,13 @@ const (
 )
 
 var (
-	kernel32                 = windows.NewLazySystemDLL("kernel32.dll")
-	procCreatePseudoConsole  = kernel32.NewProc("CreatePseudoConsole")
-	procResizePseudoConsole  = kernel32.NewProc("ResizePseudoConsole")
-	procClosePseudoConsole   = kernel32.NewProc("ClosePseudoConsole")
-	procInitAttrList         = kernel32.NewProc("InitializeProcThreadAttributeList")
-	procUpdateAttrList       = kernel32.NewProc("UpdateProcThreadAttribute")
-	procDeleteAttrList       = kernel32.NewProc("DeleteProcThreadAttributeList")
+	kernel32                = windows.NewLazySystemDLL("kernel32.dll")
+	procCreatePseudoConsole = kernel32.NewProc("CreatePseudoConsole")
+	procResizePseudoConsole = kernel32.NewProc("ResizePseudoConsole")
+	procClosePseudoConsole  = kernel32.NewProc("ClosePseudoConsole")
+	procInitAttrList        = kernel32.NewProc("InitializeProcThreadAttributeList")
+	procUpdateAttrList      = kernel32.NewProc("UpdateProcThreadAttribute")
+	procDeleteAttrList      = kernel32.NewProc("DeleteProcThreadAttributeList")
 )
 
 type startupInfoEx struct {
@@ -43,6 +44,7 @@ type windowsPTY struct {
 	thread    windows.Handle
 	inFile    *os.File
 	outFile   *os.File
+	hpcOnce   sync.Once
 	closeOnce sync.Once
 	waitOnce  sync.Once
 	waitCode  int
@@ -112,6 +114,10 @@ func startPTY(cwd string, cols, rows int) (ptyProcess, string, error) {
 		inFile:  os.NewFile(uintptr(inWrite), "conpty-in"),
 		outFile: os.NewFile(uintptr(outRead), "conpty-out"),
 	}
+	// On Windows, conhost keeps the ConPTY output pipe open even after the child
+	// shell exits until ClosePseudoConsole is called. Watching the child process
+	// ensures Read returns EOF once the shell exits naturally (e.g. `exit 0`).
+	go w.watchExit()
 	return w, strings.TrimSuffix(filepath.Base(shellPath), ".exe"), nil
 }
 
@@ -140,6 +146,10 @@ func spawnConPTYProcess(hpc windows.Handle, cmdLine, cwd string) (*windows.Proce
 
 	var siEx startupInfoEx
 	siEx.StartupInfo.Cb = uint32(unsafe.Sizeof(siEx))
+	// Setting STARTF_USESTDHANDLES with zeroed Std* handles prevents the child
+	// shell from inheriting redirected parent stdout/stderr pipes (e.g. under
+	// go test or daemon launch), forcing all stdio through the attached ConPTY.
+	siEx.StartupInfo.Flags = windows.STARTF_USESTDHANDLES
 	siEx.AttributeList = attrPtr
 
 	cmdPtr, err := syscall.UTF16PtrFromString(cmdLine)
@@ -168,8 +178,10 @@ func spawnConPTYProcess(hpc windows.Handle, cmdLine, cwd string) (*windows.Proce
 		&siEx.StartupInfo,
 		&pi,
 	); err != nil {
+		runtime.KeepAlive(attrBuf)
 		return nil, fmt.Errorf("CreateProcess in ConPTY: %w", err)
 	}
+	runtime.KeepAlive(attrBuf)
 	return &pi, nil
 }
 
@@ -203,9 +215,20 @@ func (w *windowsPTY) Wait() (int, error) {
 	return w.waitCode, w.waitErr
 }
 
+func (w *windowsPTY) closeHPC() {
+	w.hpcOnce.Do(func() {
+		procClosePseudoConsole.Call(uintptr(w.hpc))
+	})
+}
+
+func (w *windowsPTY) watchExit() {
+	_, _ = w.Wait()
+	w.closeHPC()
+}
+
 func (w *windowsPTY) Close() error {
 	w.closeOnce.Do(func() {
-		procClosePseudoConsole.Call(uintptr(w.hpc))
+		w.closeHPC()
 		_ = w.inFile.Close()
 		done := make(chan struct{})
 		go func() {

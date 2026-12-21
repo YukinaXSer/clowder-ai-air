@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/relay"
 )
 
@@ -302,7 +303,7 @@ func (fs *fileStore) saveLocked() error {
 	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, fs.path)
+	return procutil.RenameWithRetry(tmp, fs.path)
 }
 
 func (fs *fileStore) snapshot() FileState {

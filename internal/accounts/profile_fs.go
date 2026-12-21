@@ -55,7 +55,7 @@ func pathsOverlap(a, b string) bool {
 }
 
 func ensureSymlinkIfMissing(src, dst string) {
-	_ = linkOrCopyIfMissing(src, dst, os.Symlink)
+	_ = linkOrCopyIfMissing(src, dst, procutil.LinkPath)
 }
 
 func linkOrCopyIfMissing(src, dst string, symlinkFn func(oldname, newname string) error) error {
@@ -86,10 +86,10 @@ func linkOrCopyIfMissingWithMode(src, dst string, symlinkFn func(oldname, newnam
 		return nil
 	}
 	if dstInfo, err := os.Lstat(dst); err == nil {
-		// Existing symlinks pointing to src always reflect live host updates;
-		// stale symlinks pointing elsewhere are replaced below.
-		if dstInfo.Mode()&os.ModeSymlink != 0 {
-			if target, rerr := os.Readlink(dst); rerr == nil {
+		// Existing symlinks / Windows NTFS junctions pointing to src always reflect live host updates;
+		// stale links pointing elsewhere are replaced below.
+		if target, isLink := procutil.ReadLink(dst); isLink {
+			if target != "" {
 				if !filepath.IsAbs(target) {
 					target = filepath.Join(filepath.Dir(dst), target)
 				}
@@ -135,6 +135,9 @@ func linkOrCopyIfMissingWithMode(src, dst string, symlinkFn func(oldname, newnam
 }
 
 func fileMatchesSource(src, dst string, srcInfo, dstInfo fs.FileInfo) bool {
+	if os.SameFile(srcInfo, dstInfo) {
+		return true
+	}
 	if srcInfo.Size() != dstInfo.Size() {
 		return false
 	}
@@ -233,9 +236,10 @@ func copyDirFallback(src, dst string) error {
 		if rel != "." {
 			target = filepath.Join(dst, rel)
 		}
-		// Never write through an existing symlink inside dst or into a directory that escapes dst.
+		// Never write through an existing symlink or Windows junction inside dst
+		// or into a directory that escapes dst.
 		if rel != "." {
-			if linfo, lerr := os.Lstat(target); lerr == nil && linfo.Mode()&os.ModeSymlink != 0 {
+			if procutil.IsLink(target) {
 				if d.IsDir() {
 					return filepath.SkipDir
 				}
@@ -275,7 +279,7 @@ func copyDirFallback(src, dst string) error {
 }
 
 func symlinkHostItems(hostDir, profileDir string, names ...string) {
-	symlinkHostItemsWithFn(hostDir, profileDir, os.Symlink, names...)
+	symlinkHostItemsWithFn(hostDir, profileDir, procutil.LinkPath, names...)
 }
 
 func symlinkHostItemsWithFn(hostDir, profileDir string, symlinkFn func(oldname, newname string) error, names ...string) {

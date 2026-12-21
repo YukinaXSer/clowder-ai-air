@@ -689,16 +689,16 @@ func replaceMacAppBundleAtomic(targetAppPath, newAppPath string, resignAdHoc boo
 			}
 		} else {
 			stagedOld := filepath.Join(parent, ".clowder-app-old-"+suffix+".app")
-			if err := os.Rename(targetAppPath, stagedOld); err != nil {
+			if err := procutil.RenameWithRetry(targetAppPath, stagedOld); err != nil {
 				return fmt.Errorf("move previous app aside: %w", err)
 			}
 			retiredOld = stagedOld
 		}
 	}
 
-	if err := os.Rename(stagedNew, targetAppPath); err != nil {
+	if err := procutil.RenameWithRetry(stagedNew, targetAppPath); err != nil {
 		if retiredOld != "" {
-			_ = os.Rename(retiredOld, targetAppPath)
+			_ = procutil.RenameWithRetry(retiredOld, targetAppPath)
 			_ = os.Remove(filepath.Dir(retiredOld)) // succeeds only when slot dir is empty
 		}
 		return fmt.Errorf("install new app bundle: %w", err)
@@ -1154,10 +1154,9 @@ func copyDirPreserve(src, dst string) error {
 		if err != nil {
 			return err
 		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			linkTarget, err := os.Readlink(path)
-			if err != nil {
-				return err
+		if linkTarget, isLink := procutil.ReadLink(path); isLink {
+			if linkTarget == "" {
+				return fmt.Errorf("unreadable link target: %s", path)
 			}
 			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 				return err

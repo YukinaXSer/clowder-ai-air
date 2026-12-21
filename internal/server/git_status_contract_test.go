@@ -37,6 +37,9 @@ func TestInspectGitRepoStatusSubprocessBudgetAndNoCache(t *testing.T) {
 
 	// 1. Non-git directory runs exactly 1 git command and reports IsGitRepo=false without error.
 	nonGitDir := t.TempDir()
+	// Prevent git from walking above the temp dir into a stray ancestor repo
+	// (e.g. %USERPROFILE%\.git on Windows where %TEMP% lives under %USERPROFILE%).
+	t.Setenv("GIT_CEILING_DIRECTORIES", filepath.Dir(nonGitDir))
 	var calls [][]string
 	countingRunner := func(ctx context.Context, dir string, args ...string) ([]byte, error) {
 		calls = append(calls, append([]string(nil), args...))

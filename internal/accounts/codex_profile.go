@@ -55,7 +55,7 @@ var codexHostSharedItems = []string{
 }
 
 func prepareCodexProfileDir(hostHome, profileDir string, rawAuth []byte, concurrent bool) (string, error) {
-	return prepareCodexProfileDirWithSymlink(hostHome, profileDir, rawAuth, concurrent, os.Symlink)
+	return prepareCodexProfileDirWithSymlink(hostHome, profileDir, rawAuth, concurrent, procutil.LinkPath)
 }
 
 func prepareCodexProfileDirWithSymlink(
@@ -108,9 +108,9 @@ func syncCodexHostSharedItems(hostHome, profileDir string, symlinkFn func(oldnam
 		dst := filepath.Join(profileDir, name)
 		err := linkOrCopyIfMissing(src, dst, symlinkFn)
 		if errors.Is(err, os.ErrNotExist) {
-			// Clean up stale copied file or dangling symlink when the host removed the item
-			// (keeps copy-fallback parity with live symlinks, e.g. deleting hooks.json).
-			if linfo, lerr := os.Lstat(dst); lerr == nil && (!linfo.IsDir() || linfo.Mode()&os.ModeSymlink != 0) {
+			// Clean up stale copied/hardlinked file or dangling symlink/junction when the host removed
+			// the item (keeps copy-fallback parity with live symlinks, e.g. deleting hooks.json).
+			if linfo, lerr := os.Lstat(dst); lerr == nil && (!linfo.IsDir() || procutil.IsLink(dst)) {
 				_ = os.Remove(dst)
 			}
 		}

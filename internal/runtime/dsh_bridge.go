@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/applog"
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
 //go:embed dsh-turn-bridge.mjs
@@ -130,7 +131,7 @@ func cacheDSHFile(path string, data []byte) error {
 	if closeErr != nil {
 		return closeErr
 	}
-	if err := os.Rename(f.Name(), path); err != nil {
+	if err := procutil.RenameWithRetry(f.Name(), path); err != nil {
 		if old, readErr := os.ReadFile(path); readErr == nil && bytes.Equal(old, data) {
 			return nil
 		}

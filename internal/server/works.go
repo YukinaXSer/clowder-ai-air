@@ -18,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/meow-club/clowder-ai-air/internal/engine"
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
@@ -412,7 +413,7 @@ func (s *Server) publishWork(ctx context.Context, in workPublishInput) (workPubl
 			return "", 0, mkErr
 		}
 		relPath := filepath.Join(relDir, fileName)
-		if mvErr := os.Rename(tmpPath, filepath.Join(in.Root, relPath)); mvErr != nil {
+		if mvErr := procutil.RenameWithRetry(tmpPath, filepath.Join(in.Root, relPath)); mvErr != nil {
 			return "", 0, mvErr
 		}
 		cleanupTmp = false

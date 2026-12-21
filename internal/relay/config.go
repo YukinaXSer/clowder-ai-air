@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
 var (
@@ -188,7 +190,7 @@ func (cs *configStore) saveLocked() error {
 	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, cs.path)
+	return procutil.RenameWithRetry(tmp, cs.path)
 }
 
 func (cs *configStore) snapshot() (Config, *IdentityKey) {

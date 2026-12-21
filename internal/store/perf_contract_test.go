@@ -110,7 +110,7 @@ func wrapStoreWithQueryCounter(t *testing.T, s *Store) *sqlQueryLog {
 	log := &sqlQueryLog{}
 	drvName := fmt.Sprintf("sqlite-count-%d", countingDriverSeq.Add(1))
 	sql.Register(drvName, &countingDriver{base: s.db.Driver(), log: log})
-	dsn := fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)&_pragma=synchronous(NORMAL)", s.path)
+	dsn := fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)&_pragma=synchronous(NORMAL)", filepath.ToSlash(s.path))
 	db, err := sql.Open(drvName, dsn)
 	if err != nil {
 		t.Fatalf("open counting sqlite: %v", err)
@@ -121,6 +121,7 @@ func wrapStoreWithQueryCounter(t *testing.T, s *Store) *sqlQueryLog {
 	s.db = db
 	t.Cleanup(func() {
 		_ = db.Close()
+		_ = oldDB.Close()
 		s.db = oldDB
 	})
 	return log

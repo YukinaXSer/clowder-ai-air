@@ -388,7 +388,7 @@ func installGrokNative(ctx context.Context, client *http.Client, report func(ste
 	if vErr != nil {
 		return fmt.Errorf("下载的 Grok %s 无法在当前环境运行：%w", ver, vErr)
 	}
-	if err := os.Rename(tmpBin, finalBin); err != nil {
+	if err := procutil.RenameWithRetry(tmpBin, finalBin); err != nil {
 		return err
 	}
 	return linkGrokBinaries(grokHome, downloadsDir, binDir, finalBin)
@@ -403,8 +403,10 @@ func linkGrokBinaries(grokHome, downloadsDir, binDir, finalBin string) error {
 		link := filepath.Join(binDir, name)
 		_ = os.Remove(link)
 		if err := os.Symlink(target, link); err != nil {
-			if copyErr := copyExecutableFile(finalBin, link); copyErr != nil {
-				return fmt.Errorf("写入 %s 失败：%w", link, copyErr)
+			if linkErr := procutil.LinkFile(finalBin, link); linkErr != nil {
+				if copyErr := copyExecutableFile(finalBin, link); copyErr != nil {
+					return fmt.Errorf("写入 %s 失败：%w", link, copyErr)
+				}
 			}
 		}
 	}

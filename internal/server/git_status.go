@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/store"
@@ -32,9 +33,12 @@ type parsedGitStatus struct {
 func runGit(ctx context.Context, dir string, args ...string) ([]byte, error) {
 	tctx, cancel := context.WithTimeout(ctx, gitCmdTimeout)
 	defer cancel()
-	fullArgs := append([]string{"-C", dir, "-c", "core.quotepath=false"}, args...)
+	fullArgs := append([]string{"-C", dir, "-c", "core.quotepath=false", "-c", "core.fsmonitor=false"}, args...)
 	cmd := procutil.CommandContext(tctx, "git", fullArgs...)
 	cmd.Env = gitCommandEnv()
+	// Prevent leaked background git helpers (e.g. fsmonitor/maintenance on Windows)
+	// holding inherited stdout/stderr pipes from blocking cmd.Output indefinitely.
+	cmd.WaitDelay = 2 * time.Second
 	return cmd.Output()
 }
 

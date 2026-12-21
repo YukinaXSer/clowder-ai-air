@@ -2,6 +2,7 @@ package term
 
 import (
 	"bytes"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -56,12 +57,27 @@ func TestManagerRealPTYRoundTripAndReplay(t *testing.T) {
 	}
 
 	const marker = "CLOWDER_TERM_OK_9876"
-	if err := sess.Write([]byte("echo " + marker + "\n")); err != nil {
+	eol := "\n"
+	waitTimeout := 5 * time.Second
+	if runtime.GOOS == "windows" {
+		// Windows ConPTY / PSReadLine expects carriage return (Enter) and cold pwsh
+		// startup can take a few seconds before its prompt accepts input.
+		eol = "\r"
+		waitTimeout = 15 * time.Second
+		select {
+		case <-sub.Data:
+		case <-sub.Done:
+			t.Fatal("session exited before producing initial prompt output")
+		case <-time.After(waitTimeout):
+			t.Fatal("timed out waiting for Windows PTY shell startup")
+		}
+	}
+	if err := sess.Write([]byte("echo " + marker + eol)); err != nil {
 		t.Fatalf("write echo: %v", err)
 	}
 
 	var out bytes.Buffer
-	deadline := time.After(5 * time.Second)
+	deadline := time.After(waitTimeout)
 	for !strings.Contains(out.String(), marker) {
 		select {
 		case chunk := <-sub.Data:
@@ -91,12 +107,12 @@ func TestManagerRealPTYRoundTripAndReplay(t *testing.T) {
 	}
 
 	// Exit shell cleanly and observe exit status.
-	if err := sess.Write([]byte("exit 0\n")); err != nil {
+	if err := sess.Write([]byte("exit 0" + eol)); err != nil {
 		t.Fatalf("write exit: %v", err)
 	}
 	select {
 	case <-sub.Done:
-	case <-time.After(5 * time.Second):
+	case <-time.After(waitTimeout):
 		t.Fatal("timed out waiting for shell exit")
 	}
 	finalInfo := sess.Info()

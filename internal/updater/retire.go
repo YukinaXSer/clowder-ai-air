@@ -42,7 +42,7 @@ func RetireMacAppBundle(appPath string) (string, error) {
 		return "", err
 	}
 	dst := filepath.Join(slotDir, filepath.Base(appPath))
-	if err := os.Rename(appPath, dst); err != nil {
+	if err := procutil.RenameWithRetry(appPath, dst); err != nil {
 		_ = os.Remove(slotDir)
 		return "", err
 	}

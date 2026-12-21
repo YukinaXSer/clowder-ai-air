@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
 type devinManifest struct {
@@ -166,7 +168,7 @@ func replaceDevinFiles(root, unpack string, names []string) (err error) {
 			}
 		}
 		backup := dst + ".old." + rand.Text()
-		e = os.Rename(dst, backup)
+		e = procutil.RenameWithRetry(dst, backup)
 		if e != nil && !os.IsNotExist(e) {
 			return e
 		}
@@ -180,10 +182,10 @@ func replaceDevinFiles(root, unpack string, names []string) (err error) {
 				err = errors.Join(err, removeErr)
 			}
 			if hadOld {
-				err = errors.Join(err, os.Rename(backup, dst))
+				err = errors.Join(err, procutil.RenameWithRetry(backup, dst))
 			}
 		}()
-		if err = os.Rename(src, dst); err != nil {
+		if err = procutil.RenameWithRetry(src, dst); err != nil {
 			return err
 		}
 	}

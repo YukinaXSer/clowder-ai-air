@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/netproxy"
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
 const (
@@ -257,7 +258,7 @@ func (m *Manager) writeDiscoverCache(doc discoverDiskCache) {
 	p := m.discoverCachePath()
 	tmp := p + ".tmp"
 	if os.WriteFile(tmp, b, 0o644) == nil {
-		_ = os.Rename(tmp, p)
+		_ = procutil.RenameWithRetry(tmp, p)
 	}
 }
 
@@ -452,10 +453,10 @@ func inspectOrCachedGHRepo(ctx context.Context, client *http.Client, st *discove
 	}
 	base := DiscoveredPlugin{
 		Repo: repo.FullName, RepoURL: "https://github.com/" + repo.FullName,
-		Source: "https://github.com/" + repo.FullName + ".git",
+		Source:        "https://github.com/" + repo.FullName + ".git",
 		DefaultBranch: firstNonEmpty(repo.DefaultBranch, "main"),
-		Owner: firstNonEmpty(repo.Owner.Login, strings.Split(repo.FullName, "/")[0]),
-		OwnerAvatar: repo.Owner.AvatarURL, Stars: repo.Stars, License: license,
+		Owner:         firstNonEmpty(repo.Owner.Login, strings.Split(repo.FullName, "/")[0]),
+		OwnerAvatar:   repo.Owner.AvatarURL, Stars: repo.Stars, License: license,
 		PushedAt: repo.PushedAt, Official: strings.EqualFold(repo.FullName, OfficialPluginsRepo),
 	}
 	found := inspectGitHubRepoPlugins(ctx, client, base, repo.Description, builtins)

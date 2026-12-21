@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
 // prepareProviderKeyRuntime materializes an isolated runtime environment when a member
@@ -91,7 +93,7 @@ func (m *Manager) preparePiProviderKeyRuntime(prov APIProvider, key APIProviderK
 	// the host file defines apiKey for this provider or when this provider needs a custom
 	// models.json entry, so the bound key is never shadowed by the host active key.
 	modelsDst := filepath.Join(profileDir, "models.json")
-	if info, err := os.Lstat(modelsDst); err == nil && info.Mode()&os.ModeSymlink != 0 {
+	if procutil.IsLink(modelsDst) {
 		_ = os.Remove(modelsDst)
 	}
 	modelsDoc := map[string]any{}

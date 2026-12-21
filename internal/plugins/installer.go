@@ -665,12 +665,12 @@ func downloadAndExtractArchiveFormat(ctx context.Context, rawURL, destDir, forma
 	if err == nil && len(entries) == 1 && entries[0].IsDir() {
 		inner := filepath.Join(destDir, entries[0].Name())
 		tmpInner := filepath.Join(destDir, fmt.Sprintf(".clowder-unwrap-%d", time.Now().UnixNano()))
-		if os.Rename(inner, tmpInner) == nil {
+		if procutil.RenameWithRetry(inner, tmpInner) == nil {
 			inner = tmpInner
 		}
 		subEntries, _ := os.ReadDir(inner)
 		for _, se := range subEntries {
-			_ = os.Rename(filepath.Join(inner, se.Name()), filepath.Join(destDir, se.Name()))
+			_ = procutil.RenameWithRetry(filepath.Join(inner, se.Name()), filepath.Join(destDir, se.Name()))
 		}
 		_ = os.RemoveAll(inner)
 	}
@@ -798,14 +798,14 @@ func installPluginDirAtomic(pluginsDir, id, srcDir string) error {
 	backupDir := filepath.Join(pluginsDir, ".backup-"+id+"-"+fmt.Sprintf("%d", time.Now().UnixNano()))
 	hadOld := false
 	if _, err := os.Stat(finalDir); err == nil {
-		if err := os.Rename(finalDir, backupDir); err != nil {
+		if err := procutil.RenameWithRetry(finalDir, backupDir); err != nil {
 			return err
 		}
 		hadOld = true
 	}
-	if err := os.Rename(stageDir, finalDir); err != nil {
+	if err := procutil.RenameWithRetry(stageDir, finalDir); err != nil {
 		if hadOld {
-			_ = os.Rename(backupDir, finalDir)
+			_ = procutil.RenameWithRetry(backupDir, finalDir)
 		}
 		return err
 	}

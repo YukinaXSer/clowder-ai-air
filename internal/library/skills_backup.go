@@ -165,13 +165,14 @@ func removeAllForce(path string) error {
 	return os.RemoveAll(path)
 }
 
-// stageSkillEntry prepares a managed skill symlink or copy in a sibling path next to dst.
+// stageSkillEntry prepares a managed skill link (symlink or Windows NTFS junction)
+// or copy in a sibling path next to dst.
 func stageSkillEntry(src, staged string, asCopy bool) error {
 	if !asCopy {
-		if err := os.Symlink(src, staged); err == nil {
+		if err := procutil.LinkDir(src, staged); err == nil {
 			return nil
 		}
-		// Fall back to copy if symlink creation fails (e.g. restricted Windows privilege).
+		// Fall back to copy if both symlink and NTFS junction fail.
 	}
 	if err := copyDirContents(src, staged); err != nil {
 		_ = removeAllForce(staged)

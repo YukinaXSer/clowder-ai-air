@@ -21,6 +21,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
@@ -359,7 +360,7 @@ func (s *Server) resolveAndCommitAttachments(topicID string, ids []string) ([]st
 }
 
 func moveFile(src, dst string) error {
-	if err := os.Rename(src, dst); err == nil {
+	if err := procutil.RenameWithRetry(src, dst); err == nil {
 		return nil
 	}
 	in, err := os.Open(src)

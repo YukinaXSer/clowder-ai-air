@@ -14,6 +14,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
@@ -471,7 +472,7 @@ func writeToolImageAtomic(destPath string, data []byte) error {
 		_ = os.Remove(tmpPath)
 		return err
 	}
-	if err := os.Rename(tmpPath, destPath); err != nil {
+	if err := procutil.RenameWithRetry(tmpPath, destPath); err != nil {
 		_ = os.Remove(tmpPath)
 		return err
 	}

@@ -197,7 +197,7 @@ func (m *Manager) syncSkillGroup(lib *Library, g *skillDirGroup, copyMode bool, 
 		}
 		dst := filepath.Join(t.SkillsDir, name)
 		if m.isManagedSkillEntry(dst, name) {
-			if err := os.RemoveAll(dst); err != nil {
+			if err := removeSkillEntry(dst); err != nil {
 				res.Problems = append(res.Problems, Problem{Scope: t.ID, Kind: "skill", Item: name, Error: err.Error()})
 			} else {
 				res.Changed++
@@ -248,13 +248,8 @@ func (m *Manager) placeDesiredSkills(g *skillDirGroup, desired map[string]bool, 
 }
 
 func (m *Manager) isManagedSkillEntry(dst, name string) bool {
-	fi, err := os.Lstat(dst)
-	if err != nil {
-		return false
-	}
-	if fi.Mode()&os.ModeSymlink != 0 {
-		target, err := os.Readlink(dst)
-		if err != nil {
+	if target, isLink := procutil.ReadLink(dst); isLink {
+		if target == "" {
 			return false
 		}
 		if !filepath.IsAbs(target) {
@@ -276,6 +271,10 @@ func (m *Manager) isManagedSkillEntry(dst, name string) bool {
 		}
 		return false
 	}
+	fi, err := os.Lstat(dst)
+	if err != nil {
+		return false
+	}
 	if fi.IsDir() {
 		if _, err := os.Stat(filepath.Join(dst, skillCopyMarker)); err == nil {
 			return true
@@ -285,6 +284,13 @@ func (m *Manager) isManagedSkillEntry(dst, name string) bool {
 		}
 	}
 	return false
+}
+
+func removeSkillEntry(dst string) error {
+	if procutil.IsLink(dst) {
+		return os.Remove(dst)
+	}
+	return removeAllForce(dst)
 }
 
 func (m *Manager) placeSkill(src, dst, name string, asCopy bool) (bool, error) {
@@ -301,30 +307,31 @@ func (m *Manager) placeSkill(src, dst, name string, asCopy bool) (bool, error) {
 		if !m.isManagedSkillEntry(dst, name) {
 			return false, &unmanagedSkillError{Path: dst}
 		}
-		if !asCopy && fi.Mode()&os.ModeSymlink != 0 {
-			if cur, rerr := os.Readlink(dst); rerr == nil && procutil.SamePath(cur, src) {
+		curTarget, isLink := procutil.ReadLink(dst)
+		if !asCopy && isLink {
+			if curTarget != "" && procutil.SamePath(curTarget, src) {
 				return false, nil
 			}
 			_ = os.Remove(dst)
-		} else if asCopy && fi.IsDir() && fi.Mode()&os.ModeSymlink == 0 {
+		} else if asCopy && fi.IsDir() && !isLink {
 			// Check hash marker to avoid redundant recopies
 			wantHash, _ := hashDir(src)
 			if curMark, rerr := os.ReadFile(filepath.Join(dst, skillCopyMarker)); rerr == nil && strings.Contains(string(curMark), "hash "+wantHash) {
 				return false, nil
 			}
-			if err := os.RemoveAll(dst); err != nil {
+			if err := removeSkillEntry(dst); err != nil {
 				return false, err
 			}
 		} else {
-			if err := os.RemoveAll(dst); err != nil {
+			if err := removeSkillEntry(dst); err != nil {
 				return false, err
 			}
 		}
 	}
 
 	if !asCopy {
-		if err := os.Symlink(src, dst); err != nil {
-			// Fall back to copy if symlink fails (e.g. restricted filesystem)
+		if err := procutil.LinkDir(src, dst); err != nil {
+			// Fall back to copy if symlink and NTFS junction both fail (e.g. non-NTFS or UNC).
 			asCopy = true
 		} else {
 			return true, nil
@@ -343,20 +350,7 @@ func (m *Manager) placeSkill(src, dst, name string, asCopy bool) (bool, error) {
 }
 
 func readDirLink(dir string) (string, bool) {
-	fi, err := os.Lstat(dir)
-	if err != nil {
-		return "", false
-	}
-	if fi.Mode()&os.ModeSymlink != 0 {
-		target, _ := os.Readlink(dir)
-		return target, true
-	}
-	// Windows NTFS junctions may surface without ModeSymlink on some versions;
-	// fall back to os.Readlink to detect any reparse link cleanly.
-	if target, err := os.Readlink(dir); err == nil && target != "" {
-		return target, true
-	}
-	return "", false
+	return procutil.ReadLink(dir)
 }
 
 func probeDirWritable(dir string) error {
@@ -723,12 +717,12 @@ func downloadGitHubTarballForSkill(ctx context.Context, owner, repo, destDir str
 	if err == nil && len(entries) == 1 && entries[0].IsDir() {
 		inner := filepath.Join(absDest, entries[0].Name())
 		tmpInner := filepath.Join(absDest, fmt.Sprintf(".clowder-unwrap-%d", time.Now().UnixNano()))
-		if os.Rename(inner, tmpInner) == nil {
+		if procutil.RenameWithRetry(inner, tmpInner) == nil {
 			inner = tmpInner
 		}
 		subEntries, _ := os.ReadDir(inner)
 		for _, se := range subEntries {
-			_ = os.Rename(filepath.Join(inner, se.Name()), filepath.Join(absDest, se.Name()))
+			_ = procutil.RenameWithRetry(filepath.Join(inner, se.Name()), filepath.Join(absDest, se.Name()))
 		}
 		_ = os.RemoveAll(inner)
 	}
