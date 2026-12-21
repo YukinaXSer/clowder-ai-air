@@ -714,10 +714,10 @@ func TestConcurrentHTTPAndSSEFramesPreserveMonotonicOrder(t *testing.T) {
 	// Closing a single SSE stream must NOT break the daemon tunnel or subsequent HTTP requests.
 	sendFrame(TunnelFrame{Type: "sse_close", ID: "sse-topic"})
 	sendFrame(TunnelFrame{
-		Type:   "http_req",
-		ID:     "post-after-sse-close",
-		Method: "POST",
-		Path:   "/api/v1/topics/t1/messages",
+		Type:    "http_req",
+		ID:      "post-after-sse-close",
+		Method:  "POST",
+		Path:    "/api/v1/topics/t1/messages",
 		BodyB64: base64.StdEncoding.EncodeToString([]byte(`{"content":"still alive"}`)),
 	})
 	for {
