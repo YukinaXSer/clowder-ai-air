@@ -23,6 +23,11 @@ import {
   evaluateRatchet,
   scanWorkspace,
 } from "./check.mjs";
+import {
+  goSummaryToMap,
+  loadBenchHistory,
+  mergeBenchRecord,
+} from "../bench/record.mjs";
 
 function makeTempRepo(fileMap) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "clowder-health-test-"));
@@ -798,4 +803,124 @@ test("entry bundle budget measures only index.html entry assets and blocks over-
   const emptyRes = evaluateBundleBudget(emptyMetrics, { maxEntryJsGzipKB: 960, maxEntryCssGzipKB: 145 });
   assert.equal(emptyRes.passed, false);
   assert.equal(emptyRes.violations.length, 1);
+});
+
+test("bench record helpers parse Go bench output, merge same-commit Go/Web snapshots, and tolerate corrupt cache", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "clowder-bench-rec-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  // Missing and corrupt history files both degrade cleanly
+  assert.deepEqual(loadBenchHistory(path.join(dir, "missing.json")), { version: 1, records: [] });
+  const badPath = path.join(dir, "corrupt.json");
+  fs.writeFileSync(badPath, "{not valid json", "utf8");
+  assert.deepEqual(loadBenchHistory(badPath), { version: 1, records: [] });
+
+  const sampleGoBench = [
+    "BenchmarkBuildSummary3000Calls-10    20   50000000 ns/op   24000000 B/op   300000 allocs/op",
+    "BenchmarkBuildSummary3000Calls-10    20   60000000 ns/op   26000000 B/op   320000 allocs/op",
+    "BenchmarkACPParserLongReply-10       50   20000000 ns/op    25.50 MB/s   10000000 B/op   100000 allocs/op",
+  ].join("\n");
+  const goMap = goSummaryToMap(sampleGoBench);
+  assert.equal(goMap.BuildSummary3000Calls.ns, 55000000);
+  assert.equal(goMap.BuildSummary3000Calls.bytes, 25000000);
+  assert.equal(goMap.BuildSummary3000Calls.allocs, 310000);
+  assert.equal(goMap.ACPParserLongReply.mbps, 25.5);
+
+  // Out-of-order insert + same-commit Go/Web merge preserves both maps and sorts chronologically
+  let hist = { version: 1, records: [] };
+  hist = mergeBenchRecord(hist, {
+    hash: "bbbb222",
+    fullHash: "bbbb222222222222",
+    ts: 2000,
+    msg: "second",
+    go: { BuildSummary3000Calls: { ns: 10000000, bytes: 8000000, allocs: 50000 } },
+  });
+  hist = mergeBenchRecord(hist, {
+    hash: "aaaa111",
+    fullHash: "aaaa111111111111",
+    ts: 1000,
+    msg: "first",
+    go: goMap,
+  });
+  hist = mergeBenchRecord(hist, {
+    hash: "bbbb222",
+    fullHash: "bbbb222222222222",
+    ts: 2000,
+    msg: "second",
+    web: { streamScriptMs: 400, bootDomNodes: 800, streamHeapPeakMB: 120 },
+  });
+  assert.deepEqual(hist.records.map((r) => r.hash), ["aaaa111", "bbbb222"]);
+  assert.equal(hist.records[1].go.BuildSummary3000Calls.ns, 10000000);
+  assert.equal(hist.records[1].web.streamScriptMs, 400);
+});
+
+test("collect.mjs normalizes bench-history geometric-mean indices and handles missing history cleanly", (t) => {
+  const repo = makeTempRepo({ "internal/a/a.go": "package a\nfunc OK() int { return 1 }\n" });
+  t.after(repo.cleanup);
+  const git = (...args) => execFileSync("git", [
+    "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+    "-c", "commit.gpgSign=false", ...args,
+  ], { cwd: repo.dir });
+  git("init", "-q");
+  git("add", ".");
+  git("commit", "-qm", "init");
+
+  const scripts = path.join(repo.dir, "scripts/health");
+  fs.mkdirSync(scripts, { recursive: true });
+  for (const f of ["collect.mjs", "analyzer.mjs", "ts_scan.mjs", "template.html", "scan.go"]) {
+    fs.copyFileSync(new URL(f, import.meta.url), path.join(scripts, f));
+  }
+
+  // 1) Missing bench-history produces empty benchHistory cleanly
+  execFileSync(process.execPath, [
+    "scripts/health/collect.mjs", "--skip-ci", "--bench-history", path.join(repo.dir, "nonexistent.json"),
+  ], { cwd: repo.dir, stdio: "pipe" });
+  const emptyData = JSON.parse(fs.readFileSync(path.join(repo.dir, "dist/health/metrics.json"), "utf8"));
+  assert.equal(emptyData.benchCount, 0);
+  assert.deepEqual(emptyData.benchHistory, []);
+
+  // 2) Multi-snapshot bench-history computes geometric-mean perfIdx & memIdx anchored at 1.00x
+  const histPath = path.join(repo.dir, "bench-history.json");
+  fs.writeFileSync(histPath, JSON.stringify({
+    version: 1,
+    records: [
+      {
+        hash: "1111aaa",
+        fullHash: "1111aaa000",
+        tag: "v1.0.0",
+        ts: 1700000000,
+        msg: "baseline",
+        go: {
+          BuildSummary3000Calls: { ns: 50000000, bytes: 20000000, allocs: 200000 },
+          ACPParserLongReply: { ns: 20000000, bytes: 10000000, allocs: 100000 },
+        },
+        web: { streamScriptMs: 1000, bootDomNodes: 4000, streamHeapPeakMB: 200 },
+      },
+      {
+        hash: "2222bbb",
+        fullHash: "2222bbb000",
+        tag: "opt",
+        ts: 1700003600,
+        msg: "2x faster & half memory",
+        go: {
+          BuildSummary3000Calls: { ns: 25000000, bytes: 10000000, allocs: 100000 },
+          ACPParserLongReply: { ns: 10000000, bytes: 5000000, allocs: 50000 },
+        },
+        web: { streamScriptMs: 500, bootDomNodes: 2000, streamHeapPeakMB: 100 },
+      },
+    ],
+  }), "utf8");
+
+  execFileSync(process.execPath, [
+    "scripts/health/collect.mjs", "--skip-ci", "--bench-history", histPath,
+  ], { cwd: repo.dir, stdio: "pipe" });
+  const data = JSON.parse(fs.readFileSync(path.join(repo.dir, "dist/health/metrics.json"), "utf8"));
+  assert.equal(data.benchCount, 2);
+  assert.equal(data.benchHistory[0].perfIdx, 1);
+  assert.equal(data.benchHistory[0].memIdx, 1);
+  assert.equal(data.benchHistory[1].perfIdx, 0.5);
+  assert.equal(data.benchHistory[1].memIdx, 0.5);
+
+  const html = fs.readFileSync(path.join(repo.dir, "dist/health/index.html"), "utf8");
+  assert.ok(html.includes('id="structCabin"') && html.includes('id="perfCabin"'));
 });

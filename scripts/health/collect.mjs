@@ -42,6 +42,7 @@ function parseArgs(argv) {
   const args = {
     outDir: path.join(REPO_ROOT, "dist/health"),
     ciCache: path.join(REPO_ROOT, "dist/health/ci-cache.json"),
+    benchHistory: "",
     skipCI: false,
     ciLimit: 100,
     repoSlug: "meow-club/clowder-ai-air",
@@ -50,11 +51,98 @@ function parseArgs(argv) {
     const k = argv[i];
     if (k === "--out" && argv[i + 1]) args.outDir = path.resolve(argv[++i]);
     else if (k === "--ci-cache" && argv[i + 1]) args.ciCache = path.resolve(argv[++i]);
+    else if (k === "--bench-history" && argv[i + 1]) args.benchHistory = path.resolve(argv[++i]);
     else if (k === "--skip-ci") args.skipCI = true;
     else if (k === "--ci-limit" && argv[i + 1]) args.ciLimit = parseInt(argv[++i], 10) || 100;
     else if (k === "--repo" && argv[i + 1]) args.repoSlug = argv[++i];
   }
+  if (!args.benchHistory) {
+    args.benchHistory = path.join(args.outDir, "bench-history.json");
+  }
   return args;
+}
+
+const CORE_BENCH_CPU_KEYS = [
+  "BuildSummary3000Calls",
+  "ACPParserLongReply",
+  "HTTPListMessagesPageHeavyTools",
+  "ListTopics300",
+  "SearchFTS3000Messages",
+];
+const CORE_BENCH_MEM_KEYS = [
+  "BuildSummary3000Calls",
+  "ACPParserLongReply",
+  "HTTPListMessagesPageHeavyTools",
+];
+
+function loadNormalizedBenchHistory(filePath) {
+  if (!filePath || !fs.existsSync(filePath)) return [];
+  let raw;
+  try {
+    raw = JSON.parse(fs.readFileSync(filePath, "utf8"));
+  } catch {
+    return [];
+  }
+  const list = Array.isArray(raw?.records) ? raw.records : [];
+  if (list.length === 0) return [];
+
+  // Anchor geometric-mean index at the earliest snapshot carrying core Go/Web benchmarks (= 1.00x).
+  const baseGo = list.find((r) => r?.go && CORE_BENCH_CPU_KEYS.some((k) => r.go[k]?.ns > 0))?.go || null;
+  const baseWeb = list.find((r) => r?.web && (r.web.streamScriptMs > 0 || r.web.bootDomNodes > 0))?.web || null;
+
+  // Carry forward the latest measured Go/Web domain when computing composite indices so alternating
+  // Go-only and Web-only commits reflect the true combined system state without artificial jumps.
+  let carriedGo = null;
+  let carriedWeb = null;
+
+  return list.map((rec) => {
+    const go = rec.go && typeof rec.go === "object" ? rec.go : {};
+    const web = rec.web && typeof rec.web === "object" ? rec.web : {};
+    if (CORE_BENCH_CPU_KEYS.some((k) => go[k]?.ns > 0)) carriedGo = go;
+    if (web.streamScriptMs > 0 || web.bootDomNodes > 0) carriedWeb = web;
+    const effGo = carriedGo || go;
+    const effWeb = carriedWeb || web;
+
+    const perfRatios = [];
+    if (baseGo) {
+      for (const k of CORE_BENCH_CPU_KEYS) {
+        if (effGo[k]?.ns > 0 && baseGo[k]?.ns > 0) perfRatios.push(effGo[k].ns / baseGo[k].ns);
+      }
+    }
+    if (baseWeb) {
+      if (effWeb.streamScriptMs > 0 && baseWeb.streamScriptMs > 0) perfRatios.push(effWeb.streamScriptMs / baseWeb.streamScriptMs);
+      if (effWeb.bootDomNodes > 0 && baseWeb.bootDomNodes > 0) perfRatios.push(effWeb.bootDomNodes / baseWeb.bootDomNodes);
+    }
+    const perfIdx = perfRatios.length > 0
+      ? Number(Math.pow(perfRatios.reduce((a, b) => a * b, 1), 1 / perfRatios.length).toFixed(2))
+      : null;
+
+    const memRatios = [];
+    if (baseGo) {
+      for (const k of CORE_BENCH_MEM_KEYS) {
+        if (effGo[k]?.bytes > 0 && baseGo[k]?.bytes > 0) memRatios.push(effGo[k].bytes / baseGo[k].bytes);
+      }
+    }
+    if (baseWeb && effWeb.streamHeapPeakMB > 0 && baseWeb.streamHeapPeakMB > 0) {
+      memRatios.push(effWeb.streamHeapPeakMB / baseWeb.streamHeapPeakMB);
+    }
+    const memIdx = memRatios.length > 0
+      ? Number(Math.pow(memRatios.reduce((a, b) => a * b, 1), 1 / memRatios.length).toFixed(2))
+      : null;
+
+    return {
+      hash: rec.hash || "",
+      fullHash: rec.fullHash || rec.hash || "",
+      tag: rec.tag || "",
+      ts: Number(rec.ts) || 0,
+      msg: rec.msg || "",
+      env: rec.env || "",
+      perfIdx,
+      memIdx,
+      go,
+      web,
+    };
+  });
 }
 
 function execText(bin, args, cwd = REPO_ROOT) {
@@ -715,11 +803,14 @@ async function main() {
   const topDuplicates = dupTracker.getTopPairs({ top: 15 });
 
   const ciMeasuredCount = records.filter((r) => r.testSec !== null).length;
+  const benchHistory = loadNormalizedBenchHistory(args.benchHistory);
   const payload = {
     repo: args.repoSlug,
     branch: "main",
     generatedAt: Math.floor(Date.now() / 1000),
     ciMeasuredCount,
+    benchCount: benchHistory.length,
+    benchHistory,
     complexityBaseline: COMPLEXITY_BASE,
     authors: Object.values(authors),
     topBigFiles: topBigFiles.slice(0, 15),

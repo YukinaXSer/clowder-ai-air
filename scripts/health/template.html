@@ -851,8 +851,171 @@ a:hover { text-decoration: underline; }
   border-radius: 4px;
 }
 
+/* Performance Bench Cabin (Mode B) */
+.seg-cabin { margin-left: 4px; }
+.perf-kpi-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.perf-kpi-tile {
+  background: var(--card);
+  border-radius: var(--r-md);
+  box-shadow: var(--kpi-shadow);
+  padding: 13px 14px 12px;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+.perf-kpi-tile:hover { background: var(--tile-hover); }
+.perf-kpi-tile.is-selected { background: var(--tile-selected); }
+.perf-kpi-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.perf-kpi-name {
+  font-size: 12.5px;
+  color: var(--ink-2);
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.perf-kpi-dot { width: 7px; height: 7px; border-radius: 999px; flex-shrink: 0; }
+.perf-kpi-val {
+  font-size: 23px;
+  font-weight: 700;
+  color: var(--ink-strong);
+  letter-spacing: -0.02em;
+  line-height: 1.15;
+}
+.perf-kpi-sub {
+  font-size: 11.5px;
+  color: var(--ink-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.perf-kpi-meter {
+  height: 3px;
+  border-radius: 999px;
+  background: var(--seg-bg);
+  overflow: hidden;
+  margin-top: 2px;
+}
+.perf-kpi-meter-fill { height: 100%; border-radius: 999px; }
+.perf-delta-pill {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.perf-delta-good { background: var(--green-tint); color: var(--green-ink); }
+.perf-delta-bad { background: var(--danger-tint); color: var(--danger-ink); }
+.perf-delta-flat { background: var(--seg-bg); color: var(--ink-2); }
+
+.grid-perf-main {
+  display: grid;
+  grid-template-columns: minmax(0, 1.32fr) minmax(380px, 0.98fr);
+  gap: 14px;
+  margin-bottom: 14px;
+}
+.perf-commit-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 10px;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+.perf-commit-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.perf-commit-row-label {
+  min-width: 28px;
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+.perf-commit-pill {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  background: var(--seg-bg);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--ink-2);
+}
+.perf-commit-pill:hover { background: var(--selected); color: var(--ink-strong); }
+.perf-commit-pill.is-from { background: var(--selected); color: var(--ink-strong); font-weight: 600; }
+.perf-commit-pill.is-to { background: var(--blue-tint); color: var(--blue-ink); font-weight: 600; }
+
+.magpie-group-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-3);
+  padding: 8px 0 4px;
+}
+.magpie-row {
+  display: grid;
+  grid-template-columns: minmax(140px, 1.3fr) minmax(64px, 0.85fr) auto 54px;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 6px;
+  border-top: 1px solid var(--hairline);
+  border-radius: 6px;
+  cursor: pointer;
+}
+.magpie-row:first-of-type { border-top: none; }
+.magpie-row:hover { background: var(--hover); }
+.magpie-row.is-active { background: var(--tile-selected); }
+.magpie-name {
+  font-size: 12.5px;
+  color: var(--ink-strong);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.magpie-track {
+  height: 9px;
+  border-radius: 3px;
+  background: var(--seg-bg);
+  overflow: hidden;
+}
+.magpie-fill { height: 100%; border-radius: 3px; background: var(--ink-strong); }
+.magpie-fill.is-regressed { background: var(--danger); }
+.magpie-nums { font-size: 11.5px; color: var(--ink-2); white-space: nowrap; text-align: right; }
+.magpie-nums strong { color: var(--ink-strong); font-weight: 600; }
+.magpie-pct { font-size: 12px; font-weight: 700; text-align: right; white-space: nowrap; }
+.perf-empty-card {
+  padding: 36px 24px;
+  text-align: center;
+  color: var(--ink-2);
+}
+.perf-empty-card code {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: var(--seg-bg);
+  color: var(--ink-strong);
+}
+
 @media (max-width: 1080px) {
   .kpi-strip { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .perf-kpi-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .grid-perf-main { grid-template-columns: 1fr; }
   .grid-2 { grid-template-columns: 1fr; }
 }
 @media (max-width: 720px) {
@@ -861,6 +1024,9 @@ a:hover { text-decoration: underline; }
   .topbar-right { width: 100%; max-width: 100%; gap: 6px; }
   .seg { max-width: 100%; overflow-x: auto; }
   .kpi-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .perf-kpi-strip { grid-template-columns: 1fr; }
+  .magpie-row { grid-template-columns: 1fr auto 52px; }
+  .magpie-track { display: none; }
   .wrap { margin-top: -32px; padding: 0 12px 36px; max-width: 100vw; overflow-x: hidden; }
   .insp-title { min-width: 0; width: 100%; flex-basis: 100%; }
   .bar-track { display: none; }
@@ -907,6 +1073,10 @@ a:hover { text-decoration: underline; }
         <div class="brand-title-row">
           <span class="brand-title">猫咖防腐化监控</span>
           <span class="health-chip" id="healthChip"></span>
+          <div class="seg seg-cabin" id="cabinSeg" role="tablist" aria-label="监控视角">
+            <button class="seg-btn is-active" data-cabin="struct" role="tab" aria-selected="true">工程结构</button>
+            <button class="seg-btn" data-cabin="perf" role="tab" aria-selected="false">性能基准</button>
+          </div>
         </div>
         <div class="brand-meta mono" id="brandMeta"></div>
       </div>
@@ -917,7 +1087,7 @@ a:hover { text-decoration: underline; }
         <button class="seg-btn is-active" data-axis="commit">Commit 序</button>
         <button class="seg-btn" data-axis="time">时间轴</button>
       </div>
-      <div class="seg" role="group" aria-label="显示范围">
+      <div class="seg" id="rangeSeg" role="group" aria-label="显示范围">
         <button class="seg-btn" data-range="60">近 60</button>
         <button class="seg-btn is-active" data-range="180">近 180</button>
         <button class="seg-btn" data-range="all">全量</button>
@@ -932,6 +1102,7 @@ a:hover { text-decoration: underline; }
 </header>
 
 <main class="wrap">
+  <div id="structCabin">
   <div class="kpi-strip" id="kpiStrip"></div>
 
   <div class="card chart-card">
@@ -984,6 +1155,9 @@ a:hover { text-decoration: underline; }
       <div class="clean-list" id="authorLedger"></div>
     </div>
   </div>
+  </div>
+
+  <div id="perfCabin" style="display:none"></div>
 
   <footer class="site-footer" id="siteFooter"></footer>
 </main>
@@ -1207,6 +1381,7 @@ const ALL_METRICS = {
 const FACTOR_KEYS = new Set(COMPLEXITY_FACTORS.map(f => f.key));
 
 const state = {
+  cabin: location.hash === "#perf" ? "perf" : "struct",
   axis: "commit",
   range: "180",
   authorFilter: null,
@@ -1216,7 +1391,27 @@ const state = {
   selectedIdx: 0,
   brush: null,
   leftTab: "hotspots", // hotspots | bigfiles
+  perfMetric: "perfIdx",
+  perfFromIdx: 0,
+  perfToIdx: -1,
 };
+
+const PERF_ITEMS = [
+  { id: "BuildSummary3000Calls:ns", group: "后端 CPU", name: "用量页 3000 条汇总", color: "#2383e2", read: r => r.go?.BuildSummary3000Calls?.ns ? r.go.BuildSummary3000Calls.ns / 1e6 : null, fmt: v => v.toFixed(2) + " ms" },
+  { id: "ACPParserLongReply:ns", group: "后端 CPU", name: "ACP 2.8MB 长回复解析", color: "#2383e2", read: r => r.go?.ACPParserLongReply?.ns ? r.go.ACPParserLongReply.ns / 1e6 : null, fmt: v => v.toFixed(2) + " ms" },
+  { id: "HTTPListMessagesPageHeavyTools:ns", group: "后端 CPU", name: "切重话题拉 20 条消息", color: "#2383e2", read: r => r.go?.HTTPListMessagesPageHeavyTools?.ns ? r.go.HTTPListMessagesPageHeavyTools.ns / 1e6 : null, fmt: v => v.toFixed(2) + " ms" },
+  { id: "ListTopics300:ns", group: "后端 CPU", name: "300 话题列表查询", color: "#2383e2", read: r => r.go?.ListTopics300?.ns ? r.go.ListTopics300.ns / 1e6 : null, fmt: v => v.toFixed(2) + " ms" },
+  { id: "SearchFTS3000Messages:ns", group: "后端 CPU", name: "3000 消息 FTS 搜索", color: "#2383e2", read: r => r.go?.SearchFTS3000Messages?.ns ? r.go.SearchFTS3000Messages.ns / 1e6 : null, fmt: v => v.toFixed(2) + " ms" },
+  { id: "BuildSummary3000Calls:bytes", group: "后端内存", name: "用量汇总堆分配", color: "#84259c", read: r => r.go?.BuildSummary3000Calls?.bytes ? r.go.BuildSummary3000Calls.bytes / 1048576 : null, fmt: v => v.toFixed(2) + " MB" },
+  { id: "ACPParserLongReply:bytes", group: "后端内存", name: "ACP 长回复内存分配", color: "#84259c", read: r => r.go?.ACPParserLongReply?.bytes ? r.go.ACPParserLongReply.bytes / 1048576 : null, fmt: v => v.toFixed(2) + " MB" },
+  { id: "HTTPListMessagesPageHeavyTools:bytes", group: "后端内存", name: "重消息 HTTP 序列化", color: "#84259c", read: r => r.go?.HTTPListMessagesPageHeavyTools?.bytes ? r.go.HTTPListMessagesPageHeavyTools.bytes / 1048576 : null, fmt: v => v.toFixed(2) + " MB" },
+  { id: "web:streamTtftMs", group: "前端体感", name: "4路流式首字上屏 TTFT", color: "#0f7b6c", read: r => typeof r.web?.streamTtftMs === "number" ? r.web.streamTtftMs : null, fmt: v => v.toFixed(1) + " ms" },
+  { id: "web:streamScriptMs", group: "前端体感", name: "4路流式 JS 脚本耗时", color: "#0f7b6c", read: r => typeof r.web?.streamScriptMs === "number" ? r.web.streamScriptMs : null, fmt: v => v.toFixed(0) + " ms" },
+  { id: "web:streamHeapPeakMB", group: "前端体感", name: "4路流式 JS 堆峰值", color: "#c47f17", read: r => typeof r.web?.streamHeapPeakMB === "number" ? r.web.streamHeapPeakMB : null, fmt: v => v.toFixed(2) + " MB" },
+  { id: "web:bootDomNodes", group: "前端体感", name: "首屏 DOM 节点数", color: "#c47f17", read: r => typeof r.web?.bootDomNodes === "number" ? r.web.bootDomNodes : null, fmt: v => Math.round(v).toLocaleString("zh-CN") },
+  { id: "perfIdx", group: "综合", name: "性能总指数", color: "#0f7b6c", read: r => typeof r.perfIdx === "number" ? r.perfIdx : null, fmt: v => v.toFixed(2) + "x" },
+  { id: "memIdx", group: "综合", name: "后端内存指数", color: "#84259c", read: r => typeof r.memIdx === "number" ? r.memIdx : null, fmt: v => v.toFixed(2) + "x" },
+];
 
 function cssVar(name) {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
@@ -1473,8 +1668,400 @@ function renderHeader() {
     : `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>`;
 }
 
+function renderPerfDeltaPill(oldVal, newVal) {
+  if (oldVal === null || newVal === null || !oldVal) {
+    return `<span class="perf-delta-pill perf-delta-flat num">—</span>`;
+  }
+  const pct = ((newVal - oldVal) / oldVal) * 100;
+  if (Math.abs(pct) < 0.5) return `<span class="perf-delta-pill perf-delta-flat num">0.0%</span>`;
+  const cls = pct < 0 ? "perf-delta-good" : "perf-delta-bad";
+  return `<span class="perf-delta-pill ${cls} num">${pct > 0 ? "+" : ""}${pct.toFixed(1)}%</span>`;
+}
+
+function fmtBenchDate(ts) {
+  if (!ts) return "";
+  const d = new Date(ts * 1000);
+  return `${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function fmtBenchNs(ns) {
+  if (!ns) return "—";
+  if (ns >= 1e6) return (ns / 1e6).toFixed(2) + " ms";
+  if (ns >= 1e3) return (ns / 1e3).toFixed(1) + " µs";
+  return Math.round(ns) + " ns";
+}
+
+function fmtBenchBytes(b) {
+  if (!b && b !== 0) return "—";
+  if (b >= 1048576) return (b / 1048576).toFixed(2) + " MB";
+  if (b >= 1024) return (b / 1024).toFixed(1) + " KB";
+  return Math.round(b) + " B";
+}
+
+function buildPerfTrendSVG(records, item, fromIdx, toIdx) {
+  const ptsData = records.map((r, idx) => ({ idx, r, v: item.read(r) })).filter(p => p.v !== null);
+  if (ptsData.length === 0) {
+    return `<div class="perf-empty-card">当前采样集暂缺「${escapeHtml(item.name)}」数据</div>`;
+  }
+  const W = 760, H = 296;
+  const pad = { t: 34, r: 22, b: 34, l: 58 };
+  const plotW = W - pad.l - pad.r;
+  const plotH = H - pad.t - pad.b;
+
+  const vals = ptsData.map(p => p.v);
+  let minV = Math.min(...vals);
+  let maxV = Math.max(...vals);
+  if (minV === maxV) { minV *= 0.8; maxV = maxV * 1.2 || 1; }
+  const span = maxV - minV;
+  minV = Math.max(0, minV - span * 0.14);
+  maxV = maxV + span * 0.14;
+
+  const minTs = ptsData[0].r.ts || 0;
+  const maxTs = ptsData[ptsData.length - 1].r.ts || minTs + 1;
+  const xAt = (p, pos) => {
+    if (ptsData.length === 1) return pad.l + plotW / 2;
+    if (state.axis === "time" && maxTs > minTs) {
+      return pad.l + (((p.r.ts || minTs) - minTs) / (maxTs - minTs)) * plotW;
+    }
+    return pad.l + (pos / (ptsData.length - 1)) * plotW;
+  };
+  const yAt = v => pad.t + plotH - ((v - minV) / (maxV - minV || 1)) * plotH;
+
+  let grid = "";
+  for (let g = 0; g <= 4; g++) {
+    const val = minV + ((maxV - minV) * g) / 4;
+    const y = yAt(val);
+    grid += `<line x1="${pad.l}" y1="${y}" x2="${W - pad.r}" y2="${y}" stroke="var(--grid-line)" stroke-width="1" />`;
+    grid += `<text x="${pad.l - 8}" y="${y + 4}" text-anchor="end" fill="var(--axis-ink)" font-size="11" class="num">${escapeHtml(item.fmt(val))}</text>`;
+  }
+
+  const coords = ptsData.map((p, pos) => ({ ...p, x: xAt(p, pos), y: yAt(p.v) }));
+  const fromPt = coords.find(c => c.idx === fromIdx);
+  const toPt = coords.find(c => c.idx === toIdx);
+  let shade = "";
+  if (fromPt && toPt && fromPt !== toPt) {
+    const x1 = Math.min(fromPt.x, toPt.x);
+    const x2 = Math.max(fromPt.x, toPt.x);
+    shade = `<rect x="${x1}" y="${pad.t}" width="${Math.max(4, x2 - x1)}" height="${plotH}" fill="${item.color}" fill-opacity="0.08" rx="4" />`;
+  }
+
+  const lineD = coords.map((p, i) => `${i === 0 ? "M" : "L"}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
+  const areaD = coords.length > 1
+    ? `${lineD} L${coords[coords.length - 1].x.toFixed(1)},${pad.t + plotH} L${coords[0].x.toFixed(1)},${pad.t + plotH} Z`
+    : "";
+
+  const labelStep = Math.max(1, Math.ceil(coords.length / 8));
+  let labels = "";
+  let markers = "";
+  coords.forEach((p, pos) => {
+    const isTo = p.idx === toIdx;
+    const isFrom = p.idx === fromIdx;
+    const lbl = state.axis === "commit" ? (p.r.tag || p.r.hash.slice(0, 7)) : fmtBenchDate(p.r.ts);
+    if (pos % labelStep === 0 || pos === coords.length - 1 || isTo) {
+      labels += `<text x="${p.x}" y="${H - 9}" text-anchor="middle" fill="${isTo ? "var(--ink-strong)" : "var(--axis-ink)"}" font-size="11" font-weight="${isTo ? 600 : 400}" class="mono">${escapeHtml(lbl)}</text>`;
+    }
+    if (isTo) {
+      markers += `<line x1="${p.x}" y1="${pad.t}" x2="${p.x}" y2="${pad.t + plotH}" stroke="var(--crosshair)" stroke-dasharray="3 3" />`;
+    }
+    markers += `<circle data-perf-node="${p.idx}" cx="${p.x}" cy="${p.y}" r="${isTo ? 5.5 : isFrom ? 4.5 : 3.5}" fill="var(--card)" stroke="${item.color}" stroke-width="${isTo ? 2.6 : 2}" style="cursor:pointer" />`;
+    markers += `<rect data-perf-node="${p.idx}" x="${p.x - 24}" y="${pad.t}" width="48" height="${plotH}" fill="transparent" style="cursor:pointer" />`;
+    if (p.r.tag && (isTo || isFrom || coords.length <= 10)) {
+      const tw = Math.max(46, p.r.tag.length * 7 + 16);
+      const tx = Math.min(W - pad.r - tw / 2 - 2, Math.max(pad.l + tw / 2 + 4, p.x));
+      markers += `<g transform="translate(${tx.toFixed(1)}, ${Math.max(16, p.y - 16).toFixed(1)})"><rect x="${-tw / 2}" y="-10" width="${tw}" height="18" rx="9" fill="var(--card)" stroke="var(--hairline)" /><text y="2.5" text-anchor="middle" font-size="10.5" font-weight="600" fill="${item.color}">${escapeHtml(p.r.tag)}</text></g>`;
+    }
+  });
+
+  return `
+    <svg class="chart-svg" viewBox="0 0 ${W} ${H}" style="height:${H}px">
+      <defs>
+        <linearGradient id="perfGradMain" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="${item.color}" stop-opacity="0.18" />
+          <stop offset="100%" stop-color="${item.color}" stop-opacity="0.01" />
+        </linearGradient>
+      </defs>
+      ${grid}
+      ${shade}
+      ${areaD ? `<path d="${areaD}" fill="url(#perfGradMain)" />` : ""}
+      ${coords.length > 1 ? `<path d="${lineD}" fill="none" stroke="${item.color}" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round" />` : ""}
+      ${labels}
+      ${markers}
+    </svg>`;
+}
+
+function renderPerfCabin() {
+  const host = document.getElementById("perfCabin");
+  const records = Array.isArray(DATA.benchHistory) ? DATA.benchHistory : [];
+  if (records.length === 0) {
+    host.innerHTML = `
+      <div class="card perf-empty-card">
+        <div style="font-size:15px;font-weight:600;color:var(--ink-strong);margin-bottom:6px">尚未采集到性能基准历史</div>
+        <div style="font-size:13px">在仓库执行 <code>make bench-record</code> 或合入 <code>main</code> 触发 CI 后，这里将自动呈现 Commit 级性能演化曲线与区间对比战报。</div>
+      </div>`;
+    return;
+  }
+
+  if (state.perfToIdx < 0 || state.perfToIdx >= records.length) state.perfToIdx = records.length - 1;
+  if (state.perfFromIdx < 0 || state.perfFromIdx >= records.length) state.perfFromIdx = 0;
+  const fromC = records[state.perfFromIdx];
+  const toC = records[state.perfToIdx];
+  const hasWeb = records.some(r => r.web && Object.keys(r.web).length > 0);
+
+  // Resolve sparse Go/Web snapshots cleanly: baseline looks forward inside [from..to], target carries forward from <= to.
+  const resolvePair = (getter) => {
+    let ov = getter(records[state.perfFromIdx]);
+    if (ov === null) {
+      const step = state.perfToIdx >= state.perfFromIdx ? 1 : -1;
+      for (let i = state.perfFromIdx + step; step > 0 ? i <= state.perfToIdx : i >= state.perfToIdx; i += step) {
+        const v = getter(records[i]);
+        if (v !== null) { ov = v; break; }
+      }
+    }
+    let nv = getter(records[state.perfToIdx]);
+    if (nv === null) {
+      for (let i = state.perfToIdx - 1; i >= 0; i--) {
+        const v = getter(records[i]);
+        if (v !== null) { nv = v; break; }
+      }
+    }
+    return { ov, nv };
+  };
+  const resolveRec = (idx, pred, dir = -1) => {
+    if (pred(records[idx])) return records[idx];
+    for (let i = idx + dir; i >= 0 && i < records.length; i += dir) {
+      if (pred(records[i])) return records[i];
+    }
+    return records[idx];
+  };
+  const fromGoRec = resolveRec(state.perfFromIdx, r => r.go && Object.keys(r.go).length > 0, state.perfToIdx >= state.perfFromIdx ? 1 : -1);
+  const toGoRec = resolveRec(state.perfToIdx, r => r.go && Object.keys(r.go).length > 0, -1);
+  const fromWebRec = resolveRec(state.perfFromIdx, r => r.web && Object.keys(r.web).length > 0, state.perfToIdx >= state.perfFromIdx ? 1 : -1);
+  const toWebRec = resolveRec(state.perfToIdx, r => r.web && Object.keys(r.web).length > 0, -1);
+
+  const pIdxPair = resolvePair(r => typeof r.perfIdx === "number" ? r.perfIdx : null);
+  const mIdxPair = resolvePair(r => typeof r.memIdx === "number" ? r.memIdx : null);
+  const ttftPair = resolvePair(r => typeof r.web?.streamTtftMs === "number" ? r.web.streamTtftMs : null);
+  const domPair = resolvePair(r => typeof r.web?.bootDomNodes === "number" ? r.web.bootDomNodes : null);
+
+  const kpiCards = [
+    {
+      id: "perfIdx", name: "性能总指数", color: "#0f7b6c",
+      val: pIdxPair.nv !== null ? pIdxPair.nv.toFixed(2) + "x" : "—",
+      oldV: pIdxPair.ov, newV: pIdxPair.nv,
+      sub: pIdxPair.nv !== null ? `较首条基线（越低越快）· ${records.length} 次采样` : "等待核心基准",
+      pct: pIdxPair.nv !== null ? Math.min(100, pIdxPair.nv * 75) : 0,
+    },
+    {
+      id: "memIdx", name: "后端内存指数", color: "#84259c",
+      val: mIdxPair.nv !== null ? mIdxPair.nv.toFixed(2) + "x" : "—",
+      oldV: mIdxPair.ov, newV: mIdxPair.nv,
+      sub: toGoRec.go?.BuildSummary3000Calls ? `用量 ${fmtBenchBytes(toGoRec.go.BuildSummary3000Calls.bytes)} · ACP ${fmtBenchBytes(toGoRec.go?.ACPParserLongReply?.bytes)}` : "Go 核心热路径分配",
+      pct: mIdxPair.nv !== null ? Math.min(100, mIdxPair.nv * 75) : 0,
+    },
+    hasWeb && ttftPair.nv !== null
+      ? {
+          id: "web:streamTtftMs", name: "4路流式首字 TTFT", color: "#2383e2",
+          val: ttftPair.nv.toFixed(1) + " ms",
+          oldV: ttftPair.ov,
+          newV: ttftPair.nv,
+          sub: `${toWebRec.web?.streamFps ?? 60} fps · P95 ${toWebRec.web?.streamFrameP95Ms ?? "—"} ms · TBT ${toWebRec.web?.streamTbtMs ?? 0}`,
+          pct: Math.min(100, (ttftPair.nv / 80) * 100),
+        }
+      : {
+          id: "BuildSummary3000Calls:ns", name: "用量页 3000 条汇总", color: "#2383e2",
+          val: fmtBenchNs(toGoRec.go?.BuildSummary3000Calls?.ns),
+          oldV: fromGoRec.go?.BuildSummary3000Calls?.ns ?? null,
+          newV: toGoRec.go?.BuildSummary3000Calls?.ns ?? null,
+          sub: `${(toGoRec.go?.BuildSummary3000Calls?.allocs || 0).toLocaleString("zh-CN")} allocs/op`,
+          pct: Math.min(100, ((toGoRec.go?.BuildSummary3000Calls?.ns || 0) / 60e6) * 100),
+        },
+    hasWeb && domPair.nv !== null
+      ? {
+          id: "web:bootDomNodes", name: "首屏 DOM / 流式堆峰", color: "#c47f17",
+          val: Math.round(domPair.nv).toLocaleString("zh-CN"),
+          oldV: domPair.ov,
+          newV: domPair.nv,
+          sub: `流式堆峰 ${toWebRec.web?.streamHeapPeakMB ?? "—"} MB · 空转 ${toWebRec.web?.idleScriptMs ?? "—"} ms`,
+          pct: Math.min(100, (domPair.nv / 15000) * 100),
+        }
+      : {
+          id: "ACPParserLongReply:ns", name: "ACP 2.8MB 长回复解析", color: "#c47f17",
+          val: fmtBenchNs(toGoRec.go?.ACPParserLongReply?.ns),
+          oldV: fromGoRec.go?.ACPParserLongReply?.ns ?? null,
+          newV: toGoRec.go?.ACPParserLongReply?.ns ?? null,
+          sub: `${fmtBenchBytes(toGoRec.go?.ACPParserLongReply?.bytes)} · ${toGoRec.go?.ACPParserLongReply?.mbps ?? "—"} MB/s`,
+          pct: Math.min(100, ((toGoRec.go?.ACPParserLongReply?.ns || 0) / 25e6) * 100),
+        },
+  ];
+
+  const activeItem = PERF_ITEMS.find(x => x.id === state.perfMetric) || PERF_ITEMS[0];
+  const pickIndices = records.length <= 5
+    ? records.map((_, i) => i)
+    : [...new Set([0, Math.floor(records.length / 2), records.length - 3, records.length - 2, records.length - 1])].filter(i => i >= 0 && i < records.length);
+
+  const magpieGroups = ["后端 CPU", "后端内存", ...(hasWeb ? ["前端体感"] : [])];
+  const magpieHtml = magpieGroups.map(g => {
+    const rows = PERF_ITEMS.filter(it => it.group === g).map(it => {
+      const { ov, nv } = resolvePair(it.read);
+      if (ov === null && nv === null) return "";
+      const pct = (ov && nv !== null) ? ((nv - ov) / ov) * 100 : null;
+      const ratio = (ov && nv !== null) ? Math.min(100, Math.max(3, (nv / ov) * 100)) : 100;
+      const regressed = pct !== null && pct > 1.5;
+      const pctCls = pct === null || Math.abs(pct) < 0.5 ? "color:var(--ink-3)" : pct < 0 ? "color:var(--green-ink)" : "color:var(--danger-ink)";
+      return `
+        <div class="magpie-row ${state.perfMetric === it.id ? "is-active" : ""}" data-perf-metric="${it.id}">
+          <span class="magpie-name">${escapeHtml(it.name)}</span>
+          <div class="magpie-track"><div class="magpie-fill ${regressed ? "is-regressed" : ""}" style="width:${ratio.toFixed(1)}%"></div></div>
+          <span class="magpie-nums mono">${ov !== null ? escapeHtml(it.fmt(ov)) : "—"} → <strong>${nv !== null ? escapeHtml(it.fmt(nv)) : "—"}</strong></span>
+          <span class="magpie-pct num" style="${pctCls}">${pct === null ? "—" : `${pct > 0 ? "+" : ""}${pct.toFixed(1)}%`}</span>
+        </div>`;
+    }).filter(Boolean).join("");
+    return rows ? `<div class="magpie-group-title">${g}</div>${rows}` : "";
+  }).join("");
+
+  const goKeys = Object.keys(toGoRec.go || {});
+  const goRowsHtml = goKeys.map(k => {
+    const cur = toGoRec.go[k];
+    const prev = fromGoRec.go?.[k];
+    const metricId = `${k}:ns`;
+    const isSelectable = PERF_ITEMS.some(x => x.id === metricId);
+    return `
+      <div class="clean-row" ${isSelectable ? `data-perf-metric="${metricId}" style="cursor:pointer"` : ""}>
+        <div class="file-main"><span class="file-path">${escapeHtml(k)}</span></div>
+        <span class="mono" style="font-size:12px;color:var(--ink-strong)">${fmtBenchNs(cur.ns)}</span>
+        <span class="mono" style="font-size:12px;color:var(--ink-2);min-width:68px;text-align:right">${fmtBenchBytes(cur.bytes)}</span>
+        ${renderPerfDeltaPill(prev?.ns ?? null, cur.ns)}
+      </div>`;
+  }).join("");
+
+  const webCardRows = hasWeb && toWebRec.web && Object.keys(toWebRec.web).length > 0
+    ? [
+        ["冷启到可交互", typeof toWebRec.web.bootInteractiveMs === "number" ? `${toWebRec.web.bootInteractiveMs} ms` : "—", fromWebRec.web?.bootInteractiveMs, toWebRec.web.bootInteractiveMs],
+        ["重话题切换（5次中位数）", typeof toWebRec.web.topicSwitchMedianMs === "number" ? `${toWebRec.web.topicSwitchMedianMs} ms` : "—", fromWebRec.web?.topicSwitchMedianMs, toWebRec.web.topicSwitchMedianMs],
+        ["4路流式首字 TTFT", typeof toWebRec.web.streamTtftMs === "number" ? `${toWebRec.web.streamTtftMs} ms` : "—", fromWebRec.web?.streamTtftMs, toWebRec.web.streamTtftMs],
+        ["4路流式 JS 脚本耗时", typeof toWebRec.web.streamScriptMs === "number" ? `${toWebRec.web.streamScriptMs} ms` : "—", fromWebRec.web?.streamScriptMs, toWebRec.web.streamScriptMs],
+        ["4路流式 JS 堆峰值", typeof toWebRec.web.streamHeapPeakMB === "number" ? `${toWebRec.web.streamHeapPeakMB} MB` : "—", fromWebRec.web?.streamHeapPeakMB, toWebRec.web.streamHeapPeakMB],
+        ["流式结束后堆内存 (GC)", typeof toWebRec.web.streamHeapAfterGcMB === "number" ? `${toWebRec.web.streamHeapAfterGcMB} MB` : "—", fromWebRec.web?.streamHeapAfterGcMB, toWebRec.web.streamHeapAfterGcMB],
+        ["首屏 DOM 节点数", typeof toWebRec.web.bootDomNodes === "number" ? Math.round(toWebRec.web.bootDomNodes).toLocaleString("zh-CN") : "—", fromWebRec.web?.bootDomNodes, toWebRec.web.bootDomNodes],
+      ].map(([label, valStr, ov, nv]) => `
+        <div class="clean-row">
+          <span style="flex:1;min-width:0;font-size:12.5px;color:var(--ink-strong)">${label}</span>
+          <span class="mono" style="font-size:12.5px;font-weight:600;color:var(--ink-strong)">${valStr}</span>
+          ${renderPerfDeltaPill(typeof ov === "number" ? ov : null, typeof nv === "number" ? nv : null)}
+        </div>`).join("")
+    : `<div class="perf-empty-card" style="padding:18px 8px">当前采样仅含 Go 热路径基准；运行 <code>make bench-record RUN_WEB=1</code> 可追加 Chrome CDP 前端体感采样。</div>`;
+
+  const curActiveVal = activeItem.read(toC);
+  host.innerHTML = `
+    <div class="perf-kpi-strip">
+      ${kpiCards.map(k => `
+        <button class="perf-kpi-tile ${state.perfMetric === k.id ? "is-selected" : ""}" data-perf-metric="${k.id}">
+          <div class="perf-kpi-head">
+            <span class="perf-kpi-name"><span class="perf-kpi-dot" style="background:${k.color}"></span>${k.name}</span>
+            ${renderPerfDeltaPill(k.oldV, k.newV)}
+          </div>
+          <div class="perf-kpi-val num">${k.val}</div>
+          <div class="perf-kpi-sub">${escapeHtml(k.sub)}</div>
+          <div class="perf-kpi-meter"><div class="perf-kpi-meter-fill" style="width:${k.pct.toFixed(0)}%;background:${k.color}"></div></div>
+        </button>`).join("")}
+    </div>
+
+    <div class="grid-perf-main">
+      <div class="card chart-card" style="margin-bottom:0">
+        <div class="chart-toolbar">
+          <div class="chart-title-wrap">
+            <span class="chart-title">${escapeHtml(activeItem.name)} · 演化趋势</span>
+            <span class="chart-subtitle">对比区间 ${escapeHtml(fromC.tag || fromC.hash)} → ${escapeHtml(toC.tag || toC.hash)} · 点击节点切换目标</span>
+          </div>
+        </div>
+        <div class="chart-stage">${buildPerfTrendSVG(records, activeItem, state.perfFromIdx, state.perfToIdx)}</div>
+        <div class="inspector-bar">
+          <span class="insp-title">
+            <span class="badge badge-blue mono">${escapeHtml(toC.hash)}</span>
+            ${toC.tag ? `<span class="badge badge-green">${escapeHtml(toC.tag)}</span>` : ""}
+            <span>${escapeHtml(toC.msg || "性能基准采样")}</span>
+          </span>
+          <span class="mono" style="font-size:12px;color:var(--ink-2)">
+            ${escapeHtml(toC.env || "")}${curActiveVal !== null ? ` · 当前 <strong style="color:var(--ink-strong)">${escapeHtml(activeItem.fmt(curActiveVal))}</strong>` : ""}
+          </span>
+        </div>
+      </div>
+
+      <div class="card card-pad">
+        <div class="section-head">
+          <span class="section-title">区间前后实测对比</span>
+          <span class="section-sub">点击任意行切左侧趋势</span>
+        </div>
+        <div class="perf-commit-picker">
+          <div class="perf-commit-row">
+            <span class="perf-commit-row-label">基准</span>
+            ${pickIndices.map(i => `<button class="perf-commit-pill ${state.perfFromIdx === i ? "is-from" : ""}" data-perf-from="${i}">${escapeHtml(records[i].tag || records[i].hash.slice(0, 7))}</button>`).join("")}
+          </div>
+          <div class="perf-commit-row">
+            <span class="perf-commit-row-label">目标</span>
+            ${pickIndices.map(i => `<button class="perf-commit-pill ${state.perfToIdx === i ? "is-to" : ""}" data-perf-to="${i}">${escapeHtml(records[i].tag || records[i].hash.slice(0, 7))}</button>`).join("")}
+          </div>
+        </div>
+        ${magpieHtml}
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="card card-pad">
+        <div class="section-head">
+          <span class="section-title">Go 核心热路径明细（${goKeys.length} 项）</span>
+          <span class="section-sub mono">${escapeHtml(toC.hash)} · ${escapeHtml(toC.env || "Go benchmem")}</span>
+        </div>
+        <div class="clean-list">${goRowsHtml || `<div class="perf-empty-card" style="padding:16px">无 Go 基准项</div>`}</div>
+      </div>
+      <div class="card card-pad">
+        <div class="section-head">
+          <span class="section-title">前端渲染体感明细（Chrome CDP）</span>
+          <span class="section-sub mono">vs ${escapeHtml(fromC.tag || fromC.hash)}</span>
+        </div>
+        <div class="clean-list">${webCardRows}</div>
+      </div>
+    </div>`;
+
+  host.querySelectorAll("[data-perf-metric]").forEach(el => {
+    el.addEventListener("click", () => {
+      state.perfMetric = el.dataset.perfMetric;
+      renderPerfCabin();
+    });
+  });
+  host.querySelectorAll("[data-perf-from]").forEach(el => {
+    el.addEventListener("click", () => {
+      state.perfFromIdx = Number(el.dataset.perfFrom);
+      renderPerfCabin();
+    });
+  });
+  host.querySelectorAll("[data-perf-to], [data-perf-node]").forEach(el => {
+    el.addEventListener("click", () => {
+      state.perfToIdx = Number(el.dataset.perfTo ?? el.dataset.perfNode);
+      renderPerfCabin();
+    });
+  });
+}
+
 function renderAll() {
   renderHeader();
+  document.querySelectorAll("#cabinSeg [data-cabin]").forEach(b => {
+    const active = b.dataset.cabin === state.cabin;
+    b.classList.toggle("is-active", active);
+    b.setAttribute("aria-selected", active ? "true" : "false");
+  });
+  const structEl = document.getElementById("structCabin");
+  const perfEl = document.getElementById("perfCabin");
+  const rangeSeg = document.getElementById("rangeSeg");
+  const authorsEl = document.getElementById("globalAuthors");
+  if (structEl) structEl.style.display = state.cabin === "struct" ? "" : "none";
+  if (perfEl) perfEl.style.display = state.cabin === "perf" ? "" : "none";
+  if (rangeSeg) rangeSeg.style.display = state.cabin === "struct" ? "" : "none";
+  if (authorsEl) authorsEl.style.display = state.cabin === "struct" ? "" : "none";
+  if (state.cabin === "perf") {
+    renderPerfCabin();
+    return;
+  }
   const list = getWindowCommits();
   const latest = list[list.length - 1];
   const first = list[0];
@@ -2205,8 +2792,21 @@ function initWithData(payload) {
   DATA = payload;
   AUTHOR_MAP = Object.fromEntries(DATA.authors.map(a => [a.id, a]));
   state.selectedIdx = DATA.commits.length - 1;
+  const bh = Array.isArray(DATA.benchHistory) ? DATA.benchHistory : [];
+  state.perfFromIdx = 0;
+  state.perfToIdx = Math.max(0, bh.length - 1);
   renderAll();
 }
+
+document.querySelectorAll("#cabinSeg [data-cabin]").forEach(btn => {
+  btn.addEventListener("click", () => {
+    state.cabin = btn.dataset.cabin;
+    if (history.replaceState) {
+      history.replaceState(null, "", state.cabin === "perf" ? "#perf" : "#");
+    }
+    renderAll();
+  });
+});
 
 try {
   const saved = localStorage.getItem("clowder-health-theme");

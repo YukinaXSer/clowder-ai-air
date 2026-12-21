@@ -1,4 +1,4 @@
-.PHONY: test test-web test-windows-compile test-windows build build-web install run dev desktop-macos install-desktop-macos desktop-windows desktop-linux release-local deploy-relay health-check health-hotspots health-ratchet health-report bench bench-compare bench-runtime bench-web bench-web-compare
+.PHONY: test test-web test-windows-compile test-windows build build-web install run dev desktop-macos install-desktop-macos desktop-windows desktop-linux release-local deploy-relay health-check health-hotspots health-ratchet health-report bench bench-compare bench-runtime bench-web bench-web-compare bench-record
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 APP_VERSION ?= $(shell echo "$(VERSION)" | grep -Eo '^[vV]?[0-9]+\.[0-9]+\.[0-9]+' | sed 's/^[vV]//' | grep . || echo 2.0.0)
@@ -198,9 +198,9 @@ health-hotspots:
 health-ratchet:
 	node scripts/health/check.mjs --ratchet
 
-# Generate local anti-rot health monitor page (with real Git history + CI test timings) into dist/health/.
+# Generate local anti-rot health monitor page (with real Git history, CI timings & bench history) into dist/health/.
 health-report:
-	node scripts/health/collect.mjs --out dist/health --ci-cache "$(HOME)/.cache/clowder-health/ci-cache.json"
+	node scripts/health/collect.mjs --out dist/health --ci-cache "$(HOME)/.cache/clowder-health/ci-cache.json" --bench-history "$(HOME)/.cache/clowder-health/bench-history.json"
 
 # Run Go hot-path benchmarks (CPU/op, B/op, allocs/op) across core packages.
 # Usage: make bench [COUNT=5] [BENCH=.] [BENCHTIME=500ms] [SAVE=before.txt]
@@ -228,3 +228,8 @@ bench-web:
 bench-web-compare:
 	@test -n "$(BEFORE)" && test -n "$(AFTER)" || (echo "usage: make bench-web-compare BEFORE=web-before.json AFTER=web-after.json" >&2; exit 1)
 	node scripts/bench/web_perf.mjs --compare "$(BEFORE)" "$(AFTER)"
+
+# Record current HEAD Go (and optional RUN_WEB=1 Chrome CDP) benchmarks into the health dashboard history.
+# Usage: make bench-record [RUN_WEB=1] [HISTORY=~/.cache/clowder-health/bench-history.json]
+bench-record:
+	node scripts/bench/record.mjs --history "$(if $(HISTORY),$(HISTORY),$(HOME)/.cache/clowder-health/bench-history.json)" --run-go $(if $(RUN_WEB),--run-web) $(FLAGS)
