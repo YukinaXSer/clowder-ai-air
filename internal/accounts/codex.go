@@ -14,7 +14,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -43,8 +42,6 @@ type codexIdentity struct {
 	IsAPIKey  bool
 }
 
-var codexCredStoreRe = regexp.MustCompile(`(?m)^\s*cli_auth_credentials_store\s*=\s*"([^"]+)"`)
-
 func defaultCodexHome() string {
 	return clowderruntime.CodexHomeDir()
 }
@@ -57,11 +54,7 @@ func codexCredStoreMode(home string) string {
 	if err != nil {
 		return ""
 	}
-	m := codexCredStoreRe.FindStringSubmatch(string(raw))
-	if len(m) != 2 {
-		return ""
-	}
-	return strings.ToLower(strings.TrimSpace(m[1]))
+	return clowderruntime.ReadCodexCredStoreMode(string(raw))
 }
 
 func codexConfigUsesKeychain(home string) bool {

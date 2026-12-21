@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -342,187 +340,6 @@ func writeProfileAuth(m *Manager, profileDir, path string, data []byte) error {
 	return writeFileAtomic(path, data, 0o600)
 }
 
-// --- Shared filesystem helpers for preserving host config/skills/MCP inside isolated profiles ---
-
-func resolveCanonicalPath(p string) string {
-	if strings.TrimSpace(p) == "" {
-		return ""
-	}
-	if abs, err := filepath.Abs(p); err == nil {
-		p = abs
-	}
-	p = filepath.Clean(p)
-	if real, err := filepath.EvalSymlinks(p); err == nil {
-		return filepath.Clean(real)
-	}
-	var tail []string
-	cur := p
-	for {
-		parent := filepath.Dir(cur)
-		base := filepath.Base(cur)
-		if parent == cur {
-			break
-		}
-		tail = append(tail, base)
-		if real, err := filepath.EvalSymlinks(parent); err == nil {
-			out := real
-			for i := len(tail) - 1; i >= 0; i-- {
-				out = filepath.Join(out, tail[i])
-			}
-			return filepath.Clean(out)
-		}
-		cur = parent
-	}
-	return p
-}
-
-func pathsOverlap(a, b string) bool {
-	ra := resolveCanonicalPath(a)
-	rb := resolveCanonicalPath(b)
-	if ra == "" || rb == "" {
-		return false
-	}
-	return procutil.SamePath(ra, rb) || procutil.HasPathPrefix(ra, rb) || procutil.HasPathPrefix(rb, ra)
-}
-
-func ensureSymlinkIfMissing(src, dst string) {
-	_ = linkOrCopyIfMissing(src, dst, os.Symlink)
-}
-
-func linkOrCopyIfMissing(src, dst string, symlinkFn func(oldname, newname string) error) error {
-	return linkOrCopyIfMissingWithMode(src, dst, symlinkFn, true)
-}
-
-func linkOrCopyIfMissingWithMode(src, dst string, symlinkFn func(oldname, newname string) error, allowDirCopy bool) error {
-	if src == "" || dst == "" {
-		return nil
-	}
-	info, err := os.Stat(src)
-	if err != nil {
-		return err
-	}
-	if info.IsDir() && pathsOverlap(src, dst) {
-		if _, err := os.Lstat(dst); err == nil {
-			return nil
-		}
-		if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
-			return err
-		}
-		if symlinkFn != nil {
-			_ = symlinkFn(src, dst)
-		}
-		return nil
-	}
-	if dstInfo, err := os.Lstat(dst); err == nil {
-		// Existing symlinks always reflect live host updates.
-		if dstInfo.Mode()&os.ModeSymlink != 0 {
-			return nil
-		}
-		// Copy-fallback targets (e.g. Windows without Developer Mode): refresh when host changed.
-		if info.IsDir() {
-			if !allowDirCopy {
-				return nil
-			}
-			if dstInfo.IsDir() {
-				return copyDirFallback(src, dst)
-			}
-			return nil
-		}
-		if !dstInfo.IsDir() && (!info.ModTime().After(dstInfo.ModTime()) && info.Size() == dstInfo.Size()) {
-			return nil
-		}
-		return copyFileFallback(src, dst, info.Mode().Perm())
-	}
-	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
-		return err
-	}
-	if symlinkFn != nil {
-		if err := symlinkFn(src, dst); err == nil {
-			return nil
-		}
-	}
-	// Fall back to recursive copy when symlinks are unavailable (e.g. Windows
-	// without Developer Mode or administrator privileges).
-	if info.IsDir() {
-		if !allowDirCopy {
-			return nil
-		}
-		return copyDirFallback(src, dst)
-	}
-	return copyFileFallback(src, dst, info.Mode().Perm())
-}
-
-func copyFileFallback(src, dst string, perm fs.FileMode) error {
-	in, err := os.Open(src)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-	if perm == 0 {
-		perm = 0o600
-	}
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, perm)
-	if err != nil {
-		return err
-	}
-	if _, err := io.Copy(out, in); err != nil {
-		_ = out.Close()
-		_ = os.Remove(dst)
-		return err
-	}
-	return out.Close()
-}
-
-func copyDirFallback(src, dst string) error {
-	if pathsOverlap(src, dst) {
-		return nil
-	}
-	return filepath.WalkDir(src, func(p string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return nil
-		}
-		rel, err := filepath.Rel(src, p)
-		if err != nil {
-			return err
-		}
-		target := dst
-		if rel != "." {
-			target = filepath.Join(dst, rel)
-		}
-		if d.IsDir() {
-			return os.MkdirAll(target, 0o700)
-		}
-		if d.Type()&os.ModeSymlink != 0 {
-			// Skip nested symlinks pointing outside or resolve regular targets safely.
-			resolved, err := os.Stat(p)
-			if err != nil || resolved.IsDir() {
-				return nil
-			}
-			if tInfo, err := os.Stat(target); err == nil && !tInfo.IsDir() && tInfo.Size() == resolved.Size() && !resolved.ModTime().After(tInfo.ModTime()) {
-				return nil
-			}
-			return copyFileFallback(p, target, resolved.Mode().Perm())
-		}
-		info, err := d.Info()
-		if err != nil {
-			return nil
-		}
-		if tInfo, err := os.Stat(target); err == nil && !tInfo.IsDir() && tInfo.Size() == info.Size() && !info.ModTime().After(tInfo.ModTime()) {
-			return nil
-		}
-		return copyFileFallback(p, target, info.Mode().Perm())
-	})
-}
-
-func symlinkHostItems(hostDir, profileDir string, names ...string) {
-	if hostDir == "" || profileDir == "" || procutil.SamePath(hostDir, profileDir) {
-		return
-	}
-	for _, name := range names {
-		ensureSymlinkIfMissing(filepath.Join(hostDir, name), filepath.Join(profileDir, name))
-	}
-}
-
 func cloneRaw(b []byte) json.RawMessage {
 	if len(b) == 0 {
 		return nil
@@ -704,32 +521,6 @@ func mergeClaudeProfileJSON(hostProfilePath, dstProfilePath string, accProfile [
 
 // --- 2. Codex (`codex`) ---
 
-func prepareCodexProfileDir(hostHome, profileDir string, rawAuth []byte, concurrent bool) (string, error) {
-	if err := os.MkdirAll(profileDir, 0o700); err != nil {
-		return "", err
-	}
-	symlinkHostItems(hostHome, profileDir, "AGENTS.md", "AGENTS.override.md", "instructions.md", "skills", "rules", "prompts")
-	// Copy host config.toml forcing file-backed credential storage so macOS Keychain never intercepts CODEX_HOME.
-	if err := writeCodexFileStoreConfig(filepath.Join(hostHome, "config.toml"), filepath.Join(profileDir, "config.toml")); err != nil {
-		return "", err
-	}
-	authPath := filepath.Join(profileDir, "auth.json")
-	if len(rawAuth) > 0 {
-		if !concurrent {
-			if err := writeFileAtomic(authPath, append(rawAuth, '\n'), 0o600); err != nil {
-				return "", err
-			}
-		} else if existing, ok := readFileTrimmed(authPath); !ok || len(existing) == 0 {
-			if err := writeFileAtomic(authPath, append(rawAuth, '\n'), 0o600); err != nil {
-				return "", err
-			}
-		}
-	} else {
-		_ = os.Remove(authPath)
-	}
-	return authPath, nil
-}
-
 func (codexDriver) PrepareRuntime(_ context.Context, m *Manager, acc Account, profileDir string) (
 	map[string]string, []string, func(context.Context) (json.RawMessage, json.RawMessage, bool), error,
 ) {
@@ -758,25 +549,6 @@ func (codexDriver) PrepareRuntime(_ context.Context, m *Manager, acc Account, pr
 		[]string{"OPENAI_API_KEY", "CODEX_API_KEY"},
 		syncBack,
 		nil
-}
-
-func writeCodexFileStoreConfig(hostCfgPath, dstCfgPath string) error {
-	var text string
-	if hostCfgPath != "" {
-		if raw, err := os.ReadFile(hostCfgPath); err == nil {
-			text = string(raw)
-		}
-	}
-	const fileLine = `cli_auth_credentials_store = "file"`
-	if codexCredStoreRe.MatchString(text) {
-		text = codexCredStoreRe.ReplaceAllString(text, fileLine)
-	} else if strings.TrimSpace(text) == "" {
-		text = fileLine + "\n"
-	} else {
-		// Prepend at top-level (before any [table] section) so TOML scope stays root.
-		text = fileLine + "\n" + text
-	}
-	return writeFileAtomic(dstCfgPath, []byte(text), 0o600)
 }
 
 // --- 3. Antigravity (`antigravity`) ---

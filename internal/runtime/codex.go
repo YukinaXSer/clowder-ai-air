@@ -250,7 +250,7 @@ func (s *codexRunSession) handshakeAndStartThread(initCtx context.Context, conn 
 			"version": "2.0",
 		},
 	}); err != nil {
-		return "", nil, fmt.Errorf("codex initialize: %w", err)
+		return "", nil, fmt.Errorf("codex initialize: %w", enrichCodexConfigLoadError(err, req))
 	}
 	if err := conn.Notify("initialized", nil); err != nil {
 		return "", nil, fmt.Errorf("codex initialized: %w", err)
@@ -318,7 +318,7 @@ func buildCodexThreadParams(initCtx context.Context, conn *jsonrpcConn, req RunR
 		// Omitting serviceTier on resume retains the thread's previous override.
 		raw, err := conn.Call(initCtx, "config/read", map[string]any{})
 		if err != nil {
-			return nil, fmt.Errorf("codex config/read: %w", err)
+			return nil, fmt.Errorf("codex config/read: %w", enrichCodexConfigLoadError(err, req))
 		}
 		var result struct {
 			Config struct {
@@ -356,13 +356,13 @@ func (s *codexRunSession) callThreadStartOrResume(initCtx context.Context, conn 
 			// Never silently fall back to a blank thread while the caller only sent
 			// incremental history; signal ErrSessionExpired so the engine rebuilds
 			// full topic context and retries on a fresh thread.
-			return nil, fmt.Errorf("%w: codex thread/resume %s: %v", ErrSessionExpired, req.SessionID, err)
+			return nil, fmt.Errorf("%w: codex thread/resume %s: %v", ErrSessionExpired, req.SessionID, enrichCodexConfigLoadError(err, req))
 		}
 		return threadRaw, nil
 	}
 	threadRaw, err := conn.Call(initCtx, "thread/start", threadParams)
 	if err != nil {
-		return nil, fmt.Errorf("codex thread start: %w", err)
+		return nil, fmt.Errorf("codex thread start: %w", enrichCodexConfigLoadError(err, req))
 	}
 	return threadRaw, nil
 }
