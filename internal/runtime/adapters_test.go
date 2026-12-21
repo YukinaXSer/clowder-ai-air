@@ -40,6 +40,168 @@ func TestBuiltinSpecsSingleSourceOfTruth(t *testing.T) {
 	}
 }
 
+func TestExtractACPExecutorErrorAndWarningBuffer(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{name: "agy 404 status code", in: "⚠ NOT_FOUND (code 404): Requested entity was not found.", want: "NOT_FOUND (code 404): Requested entity was not found."},
+		{name: "agy 503 with variation selector", in: "⚠️ UNAVAILABLE (code 503): Service unavailable\n", want: "UNAVAILABLE (code 503): Service unavailable"},
+		{name: "agy individual quota reached", in: "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 14h15m44s.", want: "Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 14h15m44s."},
+		{name: "agy transport error", in: "⚠ transport error (NotFound, HTTP 404): Requested entity was not found.", want: "transport error (NotFound, HTTP 404): Requested entity was not found."},
+		{name: "http 503 status", in: "⚠ HTTP 503: Service Unavailable", want: "HTTP 503: Service Unavailable"},
+		{name: "trailing 404 after partial text", in: "partial reply\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n", want: "NOT_FOUND (code 404): Requested entity was not found."},
+		{name: "legacy executor error without warning prefix", in: "agent executor error: direct fail", want: "agent executor error: direct fail"},
+		{name: "inline warning mention ignored", in: "normal reply mentioning ⚠ NOT_FOUND (code 404): Requested entity was not found.", want: ""},
+		{name: "backtick quoted warning ignored", in: "`⚠ NOT_FOUND (code 404): Requested entity was not found.`", want: ""},
+		{name: "natural chinese warning ignored", in: "⚠ 注意：不要直接修改 main 分支", want: ""},
+		{name: "chinese doc mentioning http 404 ignored", in: "⚠ HTTP 404 处理建议", want: ""},
+		{name: "plain short http reply without warning ignored", in: "HTTP 404 Not Found", want: ""},
+	}
+	for _, tc := range cases {
+		if got := extractACPExecutorError(tc.in); got != tc.want {
+			t.Errorf("%s: extractACPExecutorError(%q) = %q, want %q", tc.name, tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestACPParserWarningLineBuffer(t *testing.T) {
+	t.Parallel()
+	makeChunk := func(text string) json.RawMessage {
+		raw, _ := json.Marshal(map[string]any{
+			"sessionId": "s1",
+			"update": map[string]any{
+				"sessionUpdate": "agent_message_chunk",
+				"content":       map[string]any{"type": "text", "text": text},
+			},
+		})
+		return raw
+	}
+
+	// 1. Split warning error followed by usage_update emits zero text deltas and surfaces EventError at finishTurn.
+	p1 := &acpEventParser{}
+	var texts1 []string
+	emit1 := func(ev Event) {
+		if ev.Kind == EventTextDelta {
+			texts1 = append(texts1, ev.Text)
+		}
+	}
+	p1.HandleUpdate(makeChunk("⚠ "), "s1", emit1)
+	p1.HandleUpdate(makeChunk("NOT_FOUND (code 404): "), "s1", emit1)
+	p1.HandleUpdate(makeChunk("Requested entity was not found.\n"), "s1", emit1)
+	p1.HandleUpdate(json.RawMessage(`{"sessionId":"s1","update":{"sessionUpdate":"usage_update","_meta":{"antigravity":{"turnUsage":{"inputTokens":10,"outputTokens":5}}}}}`), "s1", emit1)
+	if len(texts1) != 0 {
+		t.Fatalf("expected warning error chunks not emitted as text, got %q", texts1)
+	}
+	if errStr := p1.finishTurn(emit1); errStr != "NOT_FOUND (code 404): Requested entity was not found." {
+		t.Fatalf("finishTurn = %q, want 404 error", errStr)
+	}
+	if len(texts1) != 0 {
+		t.Fatalf("expected zero text deltas after finishTurn error, got %q", texts1)
+	}
+
+	// 2. Partial prose + trailing warning error keeps clean prose without trailing newline or warning text.
+	p2 := &acpEventParser{}
+	var text2 strings.Builder
+	emit2 := func(ev Event) {
+		if ev.Kind == EventTextDelta {
+			text2.WriteString(ev.Text)
+		}
+	}
+	p2.HandleUpdate(makeChunk("分析中...\n⚠ Individual quota reached. Resets in 12h.\n"), "s1", emit2)
+	if errStr := p2.finishTurn(emit2); errStr != "Individual quota reached. Resets in 12h." {
+		t.Fatalf("finishTurn = %q, want quota error", errStr)
+	}
+	if text2.String() != "分析中..." {
+		t.Fatalf("expected clean prose without warning suffix, got %q", text2.String())
+	}
+
+	// 3. Normal warning lines (mid-reply, before tool_call, or end-of-reply) flush verbatim with zero loss.
+	p3 := &acpEventParser{}
+	var text3 strings.Builder
+	emit3 := func(ev Event) {
+		if ev.Kind == EventTextDelta {
+			text3.WriteString(ev.Text)
+		}
+	}
+	p3.HandleUpdate(makeChunk("⚠ 注意：先备份\n"), "s1", emit3)
+	p3.HandleUpdate(makeChunk("再执行迁移\n"), "s1", emit3)
+	p3.HandleUpdate(makeChunk("⚠ 准备检查"), "s1", emit3)
+	p3.HandleUpdate(json.RawMessage(`{"sessionId":"s1","update":{"sessionUpdate":"tool_call","toolCallId":"t1","title":"read_file"}}`), "s1", emit3)
+	p3.HandleUpdate(makeChunk("\n⚠ 最后一行普通提示"), "s1", emit3)
+	if errStr := p3.finishTurn(emit3); errStr != "" {
+		t.Fatalf("expected normal warnings not treated as error, got %q", errStr)
+	}
+	if want := "⚠ 注意：先备份\n再执行迁移\n⚠ 准备检查\n⚠ 最后一行普通提示"; text3.String() != want {
+		t.Fatalf("flushed text = %q, want %q", text3.String(), want)
+	}
+}
+
+func TestHelperACPWarningErrorProcess(t *testing.T) {
+	if os.Getenv("CLOWDER_TEST_ACP_WARN_HELPER") != "1" {
+		return
+	}
+	sc := bufio.NewScanner(os.Stdin)
+	for sc.Scan() {
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+		}
+		if json.Unmarshal(sc.Bytes(), &req) != nil {
+			continue
+		}
+		switch req.Method {
+		case "initialize":
+			fmt.Fprintf(os.Stdout, `{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"_meta":{"antigravity":{"systemPrompt":{"append":true}}}}}}`+"\n", req.ID)
+		case "session/new":
+			fmt.Fprintf(os.Stdout, `{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"agy-err-1","configOptions":[]}}`+"\n", req.ID)
+		case "session/prompt":
+			fmt.Fprintln(os.Stdout, `{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-err-1","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"inspecting..."}}}}`)
+			fmt.Fprintln(os.Stdout, `{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-err-1","update":{"sessionUpdate":"tool_call","toolCallId":"tc-1","title":"read_file"}}}`)
+			fmt.Fprintln(os.Stdout, `{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-err-1","update":{"sessionUpdate":"tool_call_update","toolCallId":"tc-1","status":"completed","rawOutput":"ok"}}}`)
+			fmt.Fprintln(os.Stdout, `{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-err-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"⚠ NOT_FOUND (code 404): Requested entity was not found."}}}}`)
+			fmt.Fprintf(os.Stdout, `{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn","usage":{"inputTokens":50,"outputTokens":10}}}`+"\n", req.ID)
+		}
+	}
+	os.Exit(0)
+}
+
+func TestAntigravityACPWarningErrorEndToEnd(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	runner := &ACPRunner{
+		AllowConcurrentPromptSteer: true,
+		Binary:                     os.Args[0],
+		Args:                       []string{"-test.run=^TestHelperACPWarningErrorProcess$"},
+	}
+	handle, err := runner.Run(ctx, RunRequest{
+		Prompt: "check pr #155",
+		Env:    map[string]string{"CLOWDER_TEST_ACP_WARN_HELPER": "1"},
+	})
+	if err != nil {
+		t.Fatalf("run failed: %v", err)
+	}
+	var text strings.Builder
+	var gotErr string
+	for ev := range handle.Events() {
+		switch ev.Kind {
+		case EventTextDelta:
+			text.WriteString(ev.Text)
+		case EventError:
+			gotErr = ev.Err
+		}
+	}
+	if text.Len() != 0 {
+		t.Fatalf("expected warning 404 error suppressed from text deltas, got %q", text.String())
+	}
+	if gotErr != "NOT_FOUND (code 404): Requested entity was not found." {
+		t.Fatalf("expected EventError with 404 message, got %q", gotErr)
+	}
+}
+
 func TestAntigravityACPRunnerAndHelpers(t *testing.T) {
 	if got := extractACPExecutorError("partial\n⚠ agent executor error: rate limited\n"); got != "agent executor error: rate limited" {
 		t.Fatalf("expected trailing executor error extracted, got %q", got)

@@ -29,14 +29,16 @@ type acpPromptUsage struct {
 const maxACPTurnTailBytes = 4096
 
 type acpEventParser struct {
-	emittedTools  map[string]string          // toolCallId -> toolName
-	emittedKinds  map[string]string          // toolCallId -> ACP tool kind (read, edit, ...)
-	emittedInputs map[string]json.RawMessage // toolCallId -> initial rawInput
-	defaultModel  string
-	toolObserver  acpToolObserver
-	turnTextMu    sync.Mutex
-	turnTail      []byte // bounded tail for extractACPExecutorError (avoids duplicating multi-MB replies)
-	turnTailDrop  bool   // true when current line exceeded maxACPTurnTailBytes without a newline
+	emittedTools   map[string]string          // toolCallId -> toolName
+	emittedKinds   map[string]string          // toolCallId -> ACP tool kind (read, edit, ...)
+	emittedInputs  map[string]json.RawMessage // toolCallId -> initial rawInput
+	defaultModel   string
+	toolObserver   acpToolObserver
+	turnTextMu     sync.Mutex
+	turnTail       []byte // bounded tail for extractACPExecutorError (avoids duplicating multi-MB replies)
+	turnTailDrop   bool   // true when current line exceeded maxACPTurnTailBytes without a newline
+	notAtLineStart bool   // false initially (at start of turn/line)
+	pendingWarn    []byte // buffered trailing line-start "⚠..." candidate held until turn end or next content
 }
 
 // acpContent decodes the common text chunk form ({"text": "..."} or "...") directly
@@ -238,6 +240,12 @@ func (p *acpEventParser) appendAssistantText(text string) {
 func (p *acpEventParser) takeTurnAssistantText() string {
 	p.turnTextMu.Lock()
 	defer p.turnTextMu.Unlock()
+	if len(p.pendingWarn) > 0 {
+		// Direct callers of takeTurnAssistantText (e.g. unit tests) still see buffered tail.
+		p.turnTail = append(p.turnTail, p.pendingWarn...)
+		p.pendingWarn = p.pendingWarn[:0]
+	}
+	p.notAtLineStart = false
 	if len(p.turnTail) == 0 {
 		p.turnTailDrop = false
 		return ""
@@ -246,6 +254,111 @@ func (p *acpEventParser) takeTurnAssistantText() string {
 	p.turnTail = p.turnTail[:0]
 	p.turnTailDrop = false
 	return out
+}
+
+// handleAssistantText streams normal assistant text immediately while holding
+// a trailing line-start "⚠..." candidate until either more content arrives
+// (flushed verbatim) or the turn completes (converted to an error without
+// polluting visible reply text if it matches an ACP executor error).
+func (p *acpEventParser) handleAssistantText(text string, emit func(Event)) {
+	var toEmit string
+	p.turnTextMu.Lock()
+	if len(p.pendingWarn) > 0 {
+		hasNL := bytes.IndexByte(bytes.TrimLeft(p.pendingWarn, "\r\n"), '\n') >= 0
+		if hasNL {
+			if isOnlyLineBreaks(text) && len(p.pendingWarn)+len(text) <= maxACPTurnTailBytes {
+				p.pendingWarn = append(p.pendingWarn, text...)
+				p.turnTextMu.Unlock()
+				return
+			}
+			toEmit = string(p.pendingWarn)
+			p.pendingWarn = p.pendingWarn[:0]
+			p.notAtLineStart = toEmit[len(toEmit)-1] != '\n'
+		} else {
+			nl := strings.IndexByte(text, '\n')
+			if (nl < 0 || isOnlyLineBreaks(text[nl:])) && len(p.pendingWarn)+len(text) <= maxACPTurnTailBytes {
+				p.pendingWarn = append(p.pendingWarn, text...)
+				p.turnTextMu.Unlock()
+				return
+			}
+			toEmit = string(p.pendingWarn)
+			p.pendingWarn = p.pendingWarn[:0]
+			p.notAtLineStart = toEmit[len(toEmit)-1] != '\n'
+		}
+	}
+	p.turnTextMu.Unlock()
+
+	if toEmit != "" {
+		p.appendAssistantText(toEmit)
+		emit(Event{Kind: EventTextDelta, Text: toEmit})
+	}
+
+	p.turnTextMu.Lock()
+	atLineStart := !p.notAtLineStart
+	emitNow, hold := splitACPTrailingWarningChunk(text, atLineStart)
+	if hold != "" {
+		p.pendingWarn = append(p.pendingWarn[:0], hold...)
+		if emitNow != "" {
+			p.notAtLineStart = emitNow[len(emitNow)-1] != '\n'
+		}
+	} else {
+		p.notAtLineStart = text[len(text)-1] != '\n'
+	}
+	p.turnTextMu.Unlock()
+
+	if emitNow != "" {
+		p.appendAssistantText(emitNow)
+		emit(Event{Kind: EventTextDelta, Text: emitNow})
+	}
+}
+
+func (p *acpEventParser) flushPendingWarn(emit func(Event)) {
+	p.turnTextMu.Lock()
+	if len(p.pendingWarn) == 0 {
+		p.turnTextMu.Unlock()
+		return
+	}
+	pending := string(p.pendingWarn)
+	p.pendingWarn = p.pendingWarn[:0]
+	p.notAtLineStart = pending[len(pending)-1] != '\n'
+	p.turnTextMu.Unlock()
+
+	p.appendAssistantText(pending)
+	if emit != nil {
+		emit(Event{Kind: EventTextDelta, Text: pending})
+	}
+}
+
+// finishTurn inspects any buffered trailing warning line at turn completion.
+// If it matches an ACP executor error, the warning text is discarded (never
+// emitted as reply prose) and the normalized error string is returned;
+// otherwise any buffered warning text is flushed verbatim as EventTextDelta.
+func (p *acpEventParser) finishTurn(emit func(Event)) string {
+	p.turnTextMu.Lock()
+	pending := ""
+	if len(p.pendingWarn) > 0 {
+		pending = string(p.pendingWarn)
+		p.pendingWarn = p.pendingWarn[:0]
+	}
+	p.notAtLineStart = false
+	tail := ""
+	if len(p.turnTail) > 0 {
+		tail = string(p.turnTail)
+		p.turnTail = p.turnTail[:0]
+	}
+	p.turnTailDrop = false
+	p.turnTextMu.Unlock()
+
+	if pending != "" {
+		if errStr := extractACPExecutorError(pending); errStr != "" {
+			return errStr
+		}
+		if emit != nil {
+			emit(Event{Kind: EventTextDelta, Text: pending})
+		}
+		return ""
+	}
+	return extractACPExecutorError(tail)
 }
 
 func (p *acpEventParser) ensureMaps() {
@@ -284,16 +397,18 @@ func (p *acpEventParser) HandleUpdate(params json.RawMessage, wantSessionID stri
 	switch u.SessionUpdate {
 	case "agent_message_chunk":
 		if text := u.Content.extractText(); text != "" {
-			p.appendAssistantText(text)
-			emit(Event{Kind: EventTextDelta, Text: text})
+			p.handleAssistantText(text, emit)
 		}
 	case "agent_thought_chunk":
+		p.flushPendingWarn(emit)
 		if text := u.Content.extractText(); text != "" {
 			emit(Event{Kind: EventThinkingDelta, Text: text})
 		}
 	case "tool_call":
+		p.flushPendingWarn(emit)
 		p.handleToolCall(u, emit)
 	case "tool_call_update":
+		p.flushPendingWarn(emit)
 		p.handleToolCallUpdate(u, emit)
 	case "usage_update":
 		p.handleUsageUpdate(u, emit)

@@ -356,6 +356,9 @@ func (s *acpRunSession) watchTurnLifecycle(conn *jsonrpcConn, sessionID string) 
 		s.handle.mu.Unlock()
 
 		if s.ctx.Err() != nil {
+			if s.parser != nil {
+				_ = s.parser.finishTurn(s.emitFinal)
+			}
 			if s.toolObserver != nil {
 				s.toolObserver.Finish(true, s.emitFinal)
 			}
@@ -364,6 +367,11 @@ func (s *acpRunSession) watchTurnLifecycle(conn *jsonrpcConn, sessionID string) 
 			s.emitFinal(Event{Kind: EventError, Err: "已取消执行"})
 			s.emitFinal(Event{Kind: EventDone})
 			return
+		}
+		if s.parser != nil {
+			if errStr := s.parser.finishTurn(s.emitFinal); errStr != "" && promptErr == nil {
+				promptErr = fmt.Errorf("%s", errStr)
+			}
 		}
 		if s.toolObserver != nil {
 			s.toolObserver.Finish(false, s.emitFinal)

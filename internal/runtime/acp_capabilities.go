@@ -185,14 +185,17 @@ func (h *acpRunHandle) update(e Event) {
 
 func (h *acpRunHandle) observeResult(res *rpcResponse) {
 	if res.Err != "" {
+		if h.parser != nil {
+			_ = h.parser.finishTurn(h.update)
+		}
 		return
+	}
+	if h.parser != nil {
+		res.Err = h.parser.finishTurn(h.update)
 	}
 	emitACPPromptResultUsage(res.Result, h.resolvedModel, h.update)
 	// AGY may report tokens only via usage_update before an empty result.
 	if h.segmented {
 		h.commitActivePromptUsage()
-	}
-	if h.parser != nil {
-		res.Err = extractACPExecutorError(h.parser.takeTurnAssistantText())
 	}
 }

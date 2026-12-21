@@ -5,7 +5,30 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
+)
+
+var (
+	acpStatusCodeErrorRe = regexp.MustCompile(`^[A-Z][A-Z0-9_]{2,}\s*\(code\s+\d{3}\):\s*\S`)
+	acpHTTPStatusErrorRe = regexp.MustCompile(`(?i)^HTTP\s+(?:401|402|403|404|429|500|502|503|504)(?:\s*[:\-]|\s+[A-Za-z])`)
+	acpWarnErrorPrefixes = []string{
+		"transport error (",
+		"individual quota reached",
+		"third-party quota reached",
+		"quota exceeded",
+		"insufficient_quota",
+		"rate limit exceeded",
+		"rate limit reached",
+		"too many requests",
+		"authentication required",
+		"you are not logged into ",
+		"error getting token source: ",
+		"requested entity was not found",
+		"stream closed before ",
+		"stream ended before ",
+		"stream ended without ",
+	}
 )
 
 var acpModelEffortSuffixes = []string{
@@ -78,34 +101,98 @@ func acpAbnormalStopError(stopReason string) error {
 	}
 }
 
+func stripACPWarningPrefix(s string) (string, bool) {
+	trimmed := strings.TrimSpace(s)
+	if strings.HasPrefix(trimmed, "⚠️") {
+		return strings.TrimSpace(strings.TrimPrefix(trimmed, "⚠️")), true
+	}
+	if strings.HasPrefix(trimmed, "⚠") {
+		return strings.TrimSpace(strings.TrimPrefix(trimmed, "⚠")), true
+	}
+	return trimmed, false
+}
+
 func extractACPExecutorError(lastAssistant string) string {
 	trimmed := strings.TrimRight(lastAssistant, "\r\n")
 	if trimmed == "" {
 		return ""
 	}
-	const marker = "⚠ "
-	if idx := strings.LastIndex(trimmed, "\n"+marker); idx >= 0 {
-		candidate := strings.TrimSpace(trimmed[idx+1+len(marker):])
-		if isACPExecutorErrorLine(candidate) {
+	if idx := strings.LastIndexByte(trimmed, '\n'); idx >= 0 {
+		candidate, hasWarn := stripACPWarningPrefix(trimmed[idx+1:])
+		if hasWarn && isACPExecutorErrorLine(candidate, true) {
 			return candidate
 		}
 		return ""
 	}
-	candidate := strings.TrimPrefix(strings.TrimSpace(trimmed), "⚠️")
-	candidate = strings.TrimPrefix(strings.TrimSpace(candidate), "⚠")
-	candidate = strings.TrimSpace(candidate)
-	if isACPExecutorErrorLine(candidate) {
+	candidate, hasWarn := stripACPWarningPrefix(trimmed)
+	if isACPExecutorErrorLine(candidate, hasWarn) {
 		return candidate
 	}
 	return ""
 }
 
-func isACPExecutorErrorLine(line string) bool {
+func isACPExecutorErrorLine(line string, hasWarnPrefix bool) bool {
 	if line == "" || strings.ContainsAny(line, "\r\n") {
 		return false
 	}
-	return strings.HasPrefix(line, "agent executor error: ") ||
-		strings.HasPrefix(line, "failed to construct executor: ")
+	lower := strings.ToLower(line)
+	if strings.HasPrefix(lower, "agent executor error: ") ||
+		strings.HasPrefix(lower, "failed to construct executor: ") {
+		return true
+	}
+	if !hasWarnPrefix {
+		return false
+	}
+	if acpStatusCodeErrorRe.MatchString(line) || acpHTTPStatusErrorRe.MatchString(line) {
+		return true
+	}
+	for _, prefix := range acpWarnErrorPrefixes {
+		if strings.HasPrefix(lower, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// splitACPTrailingWarningChunk separates a trailing line-start "⚠..." candidate
+// (together with any immediately preceding line breaks) so the parser can hold
+// it until turn completion instead of polluting live assistant text with an
+// upstream ACP executor error.
+func splitACPTrailingWarningChunk(text string, atLineStart bool) (emitNow, hold string) {
+	if !strings.Contains(text, "⚠") {
+		return text, ""
+	}
+	trimmedEnd := strings.TrimRight(text, "\r\n")
+	if trimmedEnd == "" {
+		return text, ""
+	}
+	lineStart := 0
+	if nl := strings.LastIndexByte(trimmedEnd, '\n'); nl >= 0 {
+		lineStart = nl + 1
+	} else if !atLineStart {
+		return text, ""
+	}
+	lastLine := strings.TrimLeft(trimmedEnd[lineStart:], " \t")
+	if !strings.HasPrefix(lastLine, "⚠") {
+		return text, ""
+	}
+	holdFrom := lineStart
+	for holdFrom > 0 && (text[holdFrom-1] == '\n' || text[holdFrom-1] == '\r') {
+		holdFrom--
+	}
+	if len(text)-holdFrom > maxACPTurnTailBytes {
+		return text, ""
+	}
+	return text[:holdFrom], text[holdFrom:]
+}
+
+func isOnlyLineBreaks(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] != '\n' && s[i] != '\r' {
+			return false
+		}
+	}
+	return true
 }
 
 func applyACPSessionOptions(ctx context.Context, conn *jsonrpcConn, meta acpSessionMeta, mode, model, effort string, extraConfig ...map[string]string) string {
