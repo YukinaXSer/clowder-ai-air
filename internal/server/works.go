@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/meow-club/clowder-ai-air/internal/applog"
 	"github.com/meow-club/clowder-ai-air/internal/engine"
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/relay"
@@ -565,7 +566,9 @@ func (s *Server) deleteWork(ctx context.Context, id string) (store.Work, error) 
 		if worksRoot, err := s.engine.WorksRootDir(); err == nil {
 			targetDir := filepath.Join(worksRoot, deleted.ID)
 			if resolved, rErr := resolveWithinRoot(targetDir, worksRoot); rErr == nil {
-				_ = procutil.RemoveAll(resolved)
+				if rmErr := procutil.RemoveAll(resolved); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+					applog.Warn("works", "delete.cleanup_failed", "workId", deleted.ID, "err", rmErr.Error())
+				}
 			}
 		}
 		s.engine.Broker().Publish(engine.GlobalTopicKey, engine.SSEEvent{

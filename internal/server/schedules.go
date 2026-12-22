@@ -61,6 +61,17 @@ type scheduleValidationError struct {
 
 func (e scheduleValidationError) Error() string { return e.msg }
 
+func parseScheduleTopicMode(raw store.ScheduleTopicMode) (store.ScheduleTopicMode, error) {
+	switch store.ScheduleTopicMode(strings.ToLower(strings.TrimSpace(string(raw)))) {
+	case "", store.ScheduleTopicReuse:
+		return store.ScheduleTopicReuse, nil
+	case store.ScheduleTopicNew:
+		return store.ScheduleTopicNew, nil
+	default:
+		return "", fmt.Errorf("无效的话题模式 %q（仅支持 reuse 或 new）", string(raw))
+	}
+}
+
 func (s *Server) validateScheduleReuseTopic(ctx context.Context, mode store.ScheduleTopicMode, topicID string) error {
 	if mode != store.ScheduleTopicReuse {
 		return nil
@@ -69,13 +80,19 @@ func (s *Server) validateScheduleReuseTopic(ctx context.Context, mode store.Sche
 	if topicID == "" {
 		return nil
 	}
-	if _, err := s.store.GetTopic(ctx, topicID); err != nil {
+	tp, err := s.store.GetTopic(ctx, topicID)
+	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return scheduleValidationError{
 				msg: fmt.Sprintf("复用话题 %q 不存在，请重新选择话题或留空以自动创建", topicID),
 			}
 		}
 		return err
+	}
+	if tp.Archived {
+		return scheduleValidationError{
+			msg: fmt.Sprintf("复用话题 %q 已归档，请先恢复或选择其他话题", topicID),
+		}
 	}
 	return nil
 }
@@ -217,8 +234,13 @@ func (s *Server) handleCreateSchedule(w http.ResponseWriter, r *http.Request) {
 		freshSession = *in.FreshSession
 	}
 	topicMode := store.ScheduleTopicReuse
-	if in.TopicMode != nil && *in.TopicMode == store.ScheduleTopicNew {
-		topicMode = store.ScheduleTopicNew
+	if in.TopicMode != nil {
+		parsedMode, mErr := parseScheduleTopicMode(*in.TopicMode)
+		if mErr != nil {
+			writeErr(w, http.StatusBadRequest, mErr)
+			return
+		}
+		topicMode = parsedMode
 	}
 	topicID := ""
 	if in.TopicID != nil {
@@ -414,11 +436,11 @@ func applySchedulePatch(cur *store.Schedule, in scheduleInput) (bool, error) {
 		cur.ProjectPaths = cleaned
 	}
 	if in.TopicMode != nil {
-		if *in.TopicMode == store.ScheduleTopicNew {
-			cur.TopicMode = store.ScheduleTopicNew
-		} else {
-			cur.TopicMode = store.ScheduleTopicReuse
+		parsedMode, mErr := parseScheduleTopicMode(*in.TopicMode)
+		if mErr != nil {
+			return false, mErr
 		}
+		cur.TopicMode = parsedMode
 	}
 	if in.TopicID != nil {
 		cur.TopicID = strings.TrimSpace(*in.TopicID)

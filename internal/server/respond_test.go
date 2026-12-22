@@ -1,15 +1,19 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
+	"github.com/meow-club/clowder-ai-air/internal/applog"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
@@ -44,11 +48,180 @@ func TestRespondWriteErrAndHelpers(t *testing.T) {
 		}
 	})
 
-	t.Run("writeErr keeps 4xx context.Canceled as 4xx", func(t *testing.T) {
+	t.Run("writeErr maps >=500 context.DeadlineExceeded to 504 and logs timeout", func(t *testing.T) {
+		var logBuf bytes.Buffer
+		restore := applog.SetOutputForTest(&logBuf)
+		defer restore()
+
+		rec := httptest.NewRecorder()
+		writeErr(rec, http.StatusInternalServerError, fmt.Errorf("db query: %w", context.DeadlineExceeded))
+		if rec.Code != http.StatusGatewayTimeout {
+			t.Fatalf("status = %d, want 504", rec.Code)
+		}
+		var body map[string]string
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		if body["error"] != "request timed out" {
+			t.Fatalf("error = %q, want %q", body["error"], "request timed out")
+		}
+		if !strings.Contains(logBuf.String(), "request.timeout") {
+			t.Fatalf("expected timeout log, got: %s", logBuf.String())
+		}
+
+		// Custom 504 message without DeadlineExceeded is preserved (if safe).
+		recCustom := httptest.NewRecorder()
+		writeErr(recCustom, http.StatusGatewayTimeout, errors.New("suggestion provider timed out"))
+		if recCustom.Code != http.StatusGatewayTimeout || !strings.Contains(recCustom.Body.String(), "suggestion provider timed out") {
+			t.Fatalf("custom 504 got status=%d body=%s", recCustom.Code, recCustom.Body.String())
+		}
+	})
+
+	t.Run("writeErr keeps 4xx context.Canceled and DeadlineExceeded as 4xx", func(t *testing.T) {
 		rec := httptest.NewRecorder()
 		writeErr(rec, http.StatusBadRequest, context.Canceled)
 		if rec.Code != http.StatusBadRequest {
 			t.Fatalf("status = %d, want 400", rec.Code)
+		}
+		rec408 := httptest.NewRecorder()
+		writeErr(rec408, http.StatusRequestTimeout, context.DeadlineExceeded)
+		if rec408.Code != http.StatusRequestTimeout {
+			t.Fatalf("status = %d, want 408", rec408.Code)
+		}
+	})
+
+	t.Run("writeErr redacts 5xx host paths, PathError, and SQLite internals while preserving safe messages", func(t *testing.T) {
+		var logBuf bytes.Buffer
+		restore := applog.SetOutputForTest(&logBuf)
+		defer restore()
+
+		sensitiveCases := []struct {
+			name   string
+			status int
+			err    error
+			leak   string
+			want   string
+		}{
+			{
+				name:   "fs.PathError",
+				status: http.StatusInternalServerError,
+				err:    fmt.Errorf("load state: %w", &fs.PathError{Op: "open", Path: "/Users/alice/secret/clowder.db", Err: os.ErrPermission}),
+				leak:   "/Users/alice",
+				want:   "internal server error",
+			},
+			{
+				name:   "os.LinkError",
+				status: http.StatusInternalServerError,
+				err:    &os.LinkError{Op: "rename", Old: "/var/tmp/a", New: "/var/tmp/b", Err: os.ErrPermission},
+				leak:   "/var/tmp",
+				want:   "internal server error",
+			},
+			{
+				name:   "unix home path string",
+				status: http.StatusInternalServerError,
+				err:    errors.New("failed reading /home/bob/.config/secret.json: permission denied"),
+				leak:   "/home/bob",
+				want:   "internal server error",
+			},
+			{
+				name:   "windows drive path string",
+				status: http.StatusInternalServerError,
+				err:    errors.New(`failed reading C:\Users\alice\AppData\Local\clowder\db.sqlite`),
+				leak:   `C:\Users\alice`,
+				want:   "internal server error",
+			},
+			{
+				name:   "windows UNC path string",
+				status: http.StatusInternalServerError,
+				err:    errors.New(`open \\fileserver\share\secret.txt failed`),
+				leak:   `\\fileserver\share`,
+				want:   "internal server error",
+			},
+			{
+				name:   "sqlite busy code",
+				status: http.StatusInternalServerError,
+				err:    errors.New("store update: SQLITE_BUSY (5): database is locked"),
+				leak:   "SQLITE_BUSY",
+				want:   "internal server error",
+			},
+			{
+				name:   "sql database closed",
+				status: http.StatusInternalServerError,
+				err:    errors.New("sql: database is closed"),
+				leak:   "sql:",
+				want:   "internal server error",
+			},
+			{
+				name:   "502 bad gateway with path",
+				status: http.StatusBadGateway,
+				err:    errors.New("exec /opt/internal/bin/helper failed"),
+				leak:   "/opt/internal",
+				want:   "bad gateway",
+			},
+		}
+
+		for _, tc := range sensitiveCases {
+			t.Run(tc.name, func(t *testing.T) {
+				logBuf.Reset()
+				rec := httptest.NewRecorder()
+				writeErr(rec, tc.status, tc.err)
+				if rec.Code != tc.status {
+					t.Fatalf("status = %d, want %d", rec.Code, tc.status)
+				}
+				var body map[string]string
+				if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+					t.Fatalf("unmarshal: %v", err)
+				}
+				if body["error"] != tc.want {
+					t.Fatalf("error = %q, want %q", body["error"], tc.want)
+				}
+				if strings.Contains(rec.Body.String(), tc.leak) {
+					t.Fatalf("response leaked %q: %s", tc.leak, rec.Body.String())
+				}
+				escapedLeak := strings.ReplaceAll(tc.leak, `\`, `\\`)
+				if !strings.Contains(logBuf.String(), "error.redacted") || (!strings.Contains(logBuf.String(), tc.leak) && !strings.Contains(logBuf.String(), escapedLeak)) {
+					t.Fatalf("expected full raw error in backend log, got: %s", logBuf.String())
+				}
+			})
+		}
+
+		// Safe 5xx messages (including HTTP URLs and normal user-facing messages) are preserved.
+		safeCases := []string{
+			"failed to reveal in file manager: reveal boom",
+			"downloads directory failure",
+			"upstream https://example.com/home/api returned 502",
+			"无法定位当前可执行文件路径",
+		}
+		for _, msg := range safeCases {
+			rec := httptest.NewRecorder()
+			writeErr(rec, http.StatusInternalServerError, errors.New(msg))
+			var body map[string]string
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+			if body["error"] != msg {
+				t.Fatalf("safe 5xx message altered: got %q, want %q", body["error"], msg)
+			}
+		}
+
+		// 4xx messages are never redacted by 5xx filter.
+		rec400 := httptest.NewRecorder()
+		writeErr(rec400, http.StatusBadRequest, errors.New("path /Users/alice/foo is invalid"))
+		if !strings.Contains(rec400.Body.String(), "/Users/alice/foo") {
+			t.Fatalf("4xx message should not be redacted, got: %s", rec400.Body.String())
+		}
+
+		// writeErrWithFields preserves extra fields while applying redaction.
+		recExtra := httptest.NewRecorder()
+		writeErrWithFields(recExtra, http.StatusInternalServerError, &fs.PathError{Op: "open", Path: "/Users/alice/bin", Err: os.ErrNotExist}, map[string]any{
+			"code": "launch_failed",
+		})
+		var extraBody map[string]string
+		if err := json.Unmarshal(recExtra.Body.Bytes(), &extraBody); err != nil {
+			t.Fatalf("unmarshal extra: %v", err)
+		}
+		if extraBody["code"] != "launch_failed" || extraBody["error"] != "internal server error" {
+			t.Fatalf("unexpected writeErrWithFields payload: %+v", extraBody)
 		}
 	})
 

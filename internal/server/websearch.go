@@ -113,12 +113,12 @@ func (s *Server) handleWebSearchEnableMCP(w http.ResponseWriter, r *http.Request
 		Note:      "猫咖内置联网搜索与网页正文读取（优先免 Key 复用 Codex 订阅，支持 Context.dev / You.com 兜底）",
 	})
 	if err != nil {
-		writeLibError(w, http.StatusInternalServerError, err.Error())
+		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
 	updatedView, err := mgr.View()
 	if err != nil {
-		writeLibError(w, http.StatusInternalServerError, err.Error())
+		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
 	updatedView.Problems = res.Problems
@@ -140,29 +140,42 @@ func (s *Server) handleWebSearchUninstall(w http.ResponseWriter, r *http.Request
 
 	mgr := s.libMgr()
 	var syncRes library.SyncResult
-	if view, err := mgr.View(); err == nil {
-		for _, m := range view.MCP {
-			if m.Name == "clowder-web-search" {
-				if res, derr := mgr.DeleteMCP("clowder-web-search"); derr == nil {
-					syncRes = res
-				}
-				break
+	view, err := mgr.View()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	for _, m := range view.MCP {
+		if m.Name == "clowder-web-search" {
+			res, derr := mgr.DeleteMCP("clowder-web-search")
+			if derr != nil {
+				writeErr(w, http.StatusInternalServerError, derr)
+				return
 			}
+			syncRes = res
+			break
 		}
 	}
 
 	if body.ResetConfig {
-		applied := s.webSearch.SetConfig(websearch.DefaultConfig())
+		defCfg := websearch.DefaultConfig()
 		if s.store != nil {
-			if b, err := json.Marshal(applied); err == nil {
-				_ = s.store.SetSetting(r.Context(), webSearchConfigSettingKey, string(b))
+			b, err := json.Marshal(defCfg)
+			if err != nil {
+				writeErr(w, http.StatusInternalServerError, err)
+				return
+			}
+			if err := s.store.SetSetting(r.Context(), webSearchConfigSettingKey, string(b)); err != nil {
+				writeErr(w, http.StatusInternalServerError, err)
+				return
 			}
 		}
+		_ = s.webSearch.SetConfig(defCfg)
 	}
 
 	updatedView, err := mgr.View()
 	if err != nil {
-		writeLibError(w, http.StatusInternalServerError, err.Error())
+		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
 	updatedView.Problems = syncRes.Problems

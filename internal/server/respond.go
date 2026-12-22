@@ -6,9 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
+	"os"
+	"regexp"
 	"strings"
 
+	"github.com/meow-club/clowder-ai-air/internal/applog"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
@@ -114,22 +118,109 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 const statusClientClosedRequest = 499
 
-func writeErr(w http.ResponseWriter, status int, err error) {
+var (
+	reHTTPURL         = regexp.MustCompile(`(?i)https?://[^\s'"]+`)
+	reUnixHostPath    = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_.-])/(?:Users|home|var|tmp|private|etc|opt|usr|root|Volumes|mnt|srv|run|Library|System|Applications|proc|sys|dev)(?:/[^\s:'")\],;]*|$)`)
+	reWindowsHostPath = regexp.MustCompile(`(?:^|[^A-Za-z0-9_.-])(?:[A-Za-z]:[\\/][^\s'"\)\],;]*|\\\\[A-Za-z0-9._$-]+\\[^\s'"\)\],;]*)`)
+)
+
+var sensitive5xxSubstrings = []string{
+	"sqlite_",
+	"database is locked",
+	"database is closed",
+	"database table is locked",
+	"sql: ",
+	"no such table:",
+	"no such column:",
+	"constraint failed",
+	"disk i/o error",
+	"file is not a database",
+	"database disk image is malformed",
+}
+
+func safe5xxMessage(status int) string {
+	switch status {
+	case http.StatusGatewayTimeout:
+		return "request timed out"
+	case http.StatusServiceUnavailable:
+		return "service unavailable"
+	case http.StatusBadGateway:
+		return "bad gateway"
+	default:
+		return "internal server error"
+	}
+}
+
+func shouldRedact5xxError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var pathErr *fs.PathError
+	if errors.As(err, &pathErr) {
+		return true
+	}
+	var linkErr *os.LinkError
+	if errors.As(err, &linkErr) {
+		return true
+	}
+	var syscallErr *os.SyscallError
+	if errors.As(err, &syscallErr) {
+		return true
+	}
+	msg := err.Error()
+	lower := strings.ToLower(msg)
+	for _, needle := range sensitive5xxSubstrings {
+		if strings.Contains(lower, needle) {
+			return true
+		}
+	}
+	scrubbed := reHTTPURL.ReplaceAllString(msg, " ")
+	if reUnixHostPath.MatchString(scrubbed) || reWindowsHostPath.MatchString(scrubbed) {
+		return true
+	}
+	return false
+}
+
+func resolveErrResponse(status int, err error) (int, string) {
 	if maxErr, ok := isRequestBodyTooLarge(err); ok {
-		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{
-			"error": fmt.Sprintf("request body exceeds %d bytes limit", maxErr.Limit),
-		})
-		return
+		return http.StatusRequestEntityTooLarge, fmt.Sprintf("request body exceeds %d bytes limit", maxErr.Limit)
 	}
 	if status >= http.StatusInternalServerError && errors.Is(err, context.Canceled) {
-		writeJSON(w, statusClientClosedRequest, map[string]string{"error": "request canceled"})
-		return
+		return statusClientClosedRequest, "request canceled"
+	}
+	if status >= http.StatusInternalServerError && errors.Is(err, context.DeadlineExceeded) {
+		applog.Warn("http", "request.timeout",
+			"status", http.StatusGatewayTimeout,
+			"err", applog.Clip(err.Error(), 240),
+		)
+		return http.StatusGatewayTimeout, "request timed out"
 	}
 	if err == nil {
-		writeJSON(w, status, map[string]string{"error": http.StatusText(status)})
-		return
+		return status, http.StatusText(status)
 	}
-	writeJSON(w, status, map[string]string{"error": err.Error()})
+	if status >= http.StatusInternalServerError && shouldRedact5xxError(err) {
+		applog.Error("http", "error.redacted",
+			"status", status,
+			"err", applog.Clip(err.Error(), 320),
+		)
+		return status, safe5xxMessage(status)
+	}
+	return status, err.Error()
+}
+
+func writeErr(w http.ResponseWriter, status int, err error) {
+	finalStatus, msg := resolveErrResponse(status, err)
+	writeJSON(w, finalStatus, map[string]string{"error": msg})
+}
+
+func writeErrWithFields(w http.ResponseWriter, status int, err error, extra map[string]any) {
+	finalStatus, msg := resolveErrResponse(status, err)
+	payload := make(map[string]any, len(extra)+1)
+	for k, v := range extra {
+		payload[k] = v
+	}
+	payload["error"] = msg
+	writeJSON(w, finalStatus, payload)
 }
 
 // writeErrOrNotFound writes 404 when err matches store.ErrNotFound,

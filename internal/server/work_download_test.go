@@ -412,8 +412,8 @@ func TestWorkDownloadErrorsPreserveCauseAndCleanup(t *testing.T) {
 	}
 	env.srv.osHooks.workDownloads = func() (string, error) { return notDirPath, nil }
 	rec = doLocalRequest(t, env.handler, http.MethodPost, downloadURL, "", nil)
-	if rec.Code != http.StatusInternalServerError || !strings.Contains(rec.Body.String(), "not-a-dir") {
-		t.Fatalf("expected create downloads dir error with path, got %d body=%s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusInternalServerError || strings.Contains(rec.Body.String(), notDirPath) || !strings.Contains(rec.Body.String(), "internal server error") {
+		t.Fatalf("expected redacted 500 without host path, got %d body=%s", rec.Code, rec.Body.String())
 	}
 
 	env.srv.osHooks.workDownloads = func() (string, error) { return env.downloads, nil }

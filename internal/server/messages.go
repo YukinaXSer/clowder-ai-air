@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -321,16 +320,11 @@ func (s *Server) handleGetMessageSteps(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 	var res engine.PostResult
 	fail := func(status int, err error) {
-		msg := err.Error()
-		if maxErr, ok := isRequestBodyTooLarge(err); ok {
-			status = http.StatusRequestEntityTooLarge
-			msg = fmt.Sprintf("request body exceeds %d bytes limit", maxErr.Limit)
-		}
-		body := map[string]any{"error": msg, "messageSaved": res.Message.ID != ""}
+		extra := map[string]any{"messageSaved": res.Message.ID != ""}
 		if res.Message.ID != "" {
-			body["messageId"] = res.Message.ID
+			extra["messageId"] = res.Message.ID
 		}
-		writeJSON(w, status, body)
+		writeErrWithFields(w, status, err, extra)
 	}
 	topicID := r.PathValue("id")
 	var body struct {

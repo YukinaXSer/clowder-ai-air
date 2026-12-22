@@ -273,6 +273,31 @@ func (s *Store) UpdateApprovalExecution(
 	return s.GetApproval(ctx, id)
 }
 
+const ApprovalArchivedTopicCancelReason = "所属话题已归档，审批已自动取消"
+
+// CancelPendingApprovalsByTopic atomically cancels all pending approvals belonging to topicID.
+func (s *Store) CancelPendingApprovalsByTopic(ctx context.Context, topicID, reason string) ([]Approval, error) {
+	topicID = strings.TrimSpace(topicID)
+	if topicID == "" {
+		return nil, nil
+	}
+	pending, err := s.ListApprovals(ctx, ApprovalFilter{TopicID: topicID, Status: "pending"})
+	if err != nil {
+		return nil, err
+	}
+	var canceled []Approval
+	for _, item := range pending {
+		updated, changed, cErr := s.CancelApprovalCAS(ctx, item.ID, reason)
+		if cErr != nil {
+			return canceled, cErr
+		}
+		if changed {
+			canceled = append(canceled, updated)
+		}
+	}
+	return canceled, nil
+}
+
 func (s *Store) CountPendingApprovalsByTopic(ctx context.Context, topicID string) (int, error) {
 	var n int
 	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM approvals WHERE topic_id = ? AND status = 'pending'`, topicID).Scan(&n)

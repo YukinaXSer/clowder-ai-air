@@ -637,7 +637,11 @@ func (e *Engine) ArchiveTopicSubtree(ctx context.Context, rootTopicID string) (A
 	archived := make([]string, 0, len(archiveIDs))
 	for _, id := range archiveIDs {
 		e.cancelSlots(id, "")
+		_, _, _ = e.store.ClearTopicQueue(ctx, id)
+		_, _ = e.store.SetTopicQueuePaused(ctx, id, false, "")
+		e.publishQueueUpdated(id)
 		e.CancelEndlessTimer(id)
+		e.cancelPendingApprovalsForArchivedTopic(ctx, id)
 		tp, err := e.store.MarkTopicRead(ctx, id, 0)
 		if err != nil {
 			continue

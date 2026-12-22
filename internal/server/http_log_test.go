@@ -95,8 +95,8 @@ func TestWriteErrMapsCanceled5xxTo499WithoutAffectingTimeoutOr4xx(t *testing.T) 
 	buf.Reset()
 	recDeadline := httptest.NewRecorder()
 	h.ServeHTTP(recDeadline, httptest.NewRequest(http.MethodGet, "/deadline-500", nil))
-	if recDeadline.Code != http.StatusInternalServerError {
-		t.Fatalf("deadline-500 got status=%d want 500", recDeadline.Code)
+	if recDeadline.Code != http.StatusGatewayTimeout || !strings.Contains(recDeadline.Body.String(), "request timed out") {
+		t.Fatalf("deadline-500 got status=%d body=%s want 504", recDeadline.Code, recDeadline.Body.String())
 	}
 	if !strings.Contains(buf.String(), "ERR [http] request.5xx") {
 		t.Fatalf("deadline-500 expected request.5xx log, got: %s", buf.String())
@@ -118,7 +118,10 @@ func TestWriteErrMapsCanceled5xxTo499WithoutAffectingTimeoutOr4xx(t *testing.T) 
 	if recClosed.Code != http.StatusInternalServerError {
 		t.Fatalf("db-closed-500 got status=%d want 500", recClosed.Code)
 	}
-	if !strings.Contains(buf.String(), "ERR [http] request.5xx") {
-		t.Fatalf("db-closed-500 expected request.5xx log, got: %s", buf.String())
+	if strings.Contains(recClosed.Body.String(), "sql:") {
+		t.Fatalf("db-closed-500 leaked internal sql error in response body: %s", recClosed.Body.String())
+	}
+	if !strings.Contains(buf.String(), "ERR [http] request.5xx") || !strings.Contains(buf.String(), "sql: database is closed") {
+		t.Fatalf("db-closed-500 expected request.5xx and redacted raw log, got: %s", buf.String())
 	}
 }

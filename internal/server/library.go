@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"os"
 	"strings"
 
 	"github.com/meow-club/clowder-ai-air/internal/engine"
@@ -75,7 +76,7 @@ func (s *Server) handleGetLibrary(w http.ResponseWriter, r *http.Request) {
 	_ = s.routerSvc()
 	view, err := s.libMgr().View()
 	if err != nil {
-		writeLibError(w, http.StatusInternalServerError, err.Error())
+		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, view)
@@ -84,12 +85,12 @@ func (s *Server) handleGetLibrary(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleSyncLibrary(w http.ResponseWriter, r *http.Request) {
 	res, err := s.libMgr().Sync()
 	if err != nil {
-		writeLibError(w, http.StatusInternalServerError, err.Error())
+		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
 	view, err := s.libMgr().View()
 	if err != nil {
-		writeLibError(w, http.StatusInternalServerError, err.Error())
+		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
 	view.Problems = res.Problems
@@ -116,7 +117,7 @@ func (s *Server) handleImportMagpieLibrary(w http.ResponseWriter, r *http.Reques
 	}
 	view, err := s.libMgr().View()
 	if err != nil {
-		writeLibError(w, http.StatusInternalServerError, err.Error())
+		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
 	view.Problems = res.Sync.Problems
@@ -168,7 +169,7 @@ func (s *Server) handleCreateLibraryInstrSet(w http.ResponseWriter, r *http.Requ
 	}
 	view, err := s.libMgr().View()
 	if err != nil {
-		writeLibError(w, http.StatusInternalServerError, err.Error())
+		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
 	view.Problems = res.Problems
@@ -225,7 +226,7 @@ func (s *Server) handleRestoreLibraryBuiltinInstrSet(w http.ResponseWriter, r *h
 	}
 	view, err := s.libMgr().View()
 	if err != nil {
-		writeLibError(w, http.StatusInternalServerError, err.Error())
+		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
 	view.Problems = res.Problems
@@ -367,12 +368,12 @@ func (s *Server) handleResetLibraryMCPRouterAgents(w http.ResponseWriter, r *htt
 
 func (s *Server) handleRefreshLibraryMCPRouter(w http.ResponseWriter, r *http.Request) {
 	if err := s.routerSvc().Refresh(r.Context()); err != nil {
-		writeLibError(w, http.StatusInternalServerError, err.Error())
+		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
 	view, err := s.libMgr().View()
 	if err != nil {
-		writeLibError(w, http.StatusInternalServerError, err.Error())
+		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"view": view})
@@ -413,7 +414,7 @@ func (s *Server) handleImportLibrarySkills(w http.ResponseWriter, r *http.Reques
 	}
 	view, err := s.libMgr().View()
 	if err != nil {
-		writeLibError(w, http.StatusInternalServerError, err.Error())
+		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
 	view.Problems = res.Problems
@@ -442,20 +443,19 @@ func (s *Server) handleResolveLibrarySkillConflicts(w http.ResponseWriter, r *ht
 		}
 		var resolveErr *library.SkillResolveError
 		if errors.As(err, &resolveErr) {
-			writeJSON(w, http.StatusInternalServerError, map[string]any{
-				"error":   resolveErr.Error(),
+			writeErrWithFields(w, http.StatusInternalServerError, resolveErr, map[string]any{
 				"backups": resolveErr.Backups,
 				"results": resolveErr.Results,
 				"sync":    resolveErr.Sync,
 			})
 			return
 		}
-		writeLibError(w, http.StatusInternalServerError, err.Error())
+		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
 	view, err := s.libMgr().View()
 	if err != nil {
-		writeLibError(w, http.StatusInternalServerError, err.Error())
+		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
 	view.Problems = res.Problems
@@ -483,7 +483,7 @@ func (s *Server) handleTakeoverLibrarySkill(w http.ResponseWriter, r *http.Reque
 	}
 	view, err := s.libMgr().View()
 	if err != nil {
-		writeLibError(w, http.StatusInternalServerError, err.Error())
+		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
 	view.Problems = res.Problems
@@ -533,6 +533,11 @@ func (s *Server) handleDeleteLibrarySkill(w http.ResponseWriter, r *http.Request
 	noBackup := r.URL.Query().Get("noBackup") == "1" || r.URL.Query().Get("noBackup") == "true"
 	res, err := s.libMgr().DeleteSkill(name, noBackup)
 	if err != nil {
+		var pathErr *os.PathError
+		if errors.As(err, &pathErr) {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
 		writeLibError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -653,7 +658,7 @@ func (s *Server) handleSetLibraryProjectMCP(w http.ResponseWriter, r *http.Reque
 func (s *Server) writeLibraryMutationResponse(w http.ResponseWriter, res library.SyncResult) {
 	view, err := s.libMgr().View()
 	if err != nil {
-		writeLibError(w, http.StatusInternalServerError, err.Error())
+		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
 	view.Problems = res.Problems

@@ -179,18 +179,12 @@ func (e *Engine) resolveScheduleTopic(
 		topicID := strings.TrimSpace(sched.TopicID)
 		existing, gErr := e.store.GetTopic(ctx, topicID)
 		if gErr == nil {
-			tp := existing
-			changed := false
-			if tp.Archived {
-				tp.Archived = false
-				tp.ArchivedAt = nil
-				changed = true
+			if existing.Archived {
+				return store.Topic{}, fmt.Errorf("复用话题 %q 已归档，请先恢复或重新选择复用话题", topicID)
 			}
+			tp := existing
 			if tp.ScheduleID == "" {
 				tp.ScheduleID = sched.ID
-				changed = true
-			}
-			if changed {
 				if updated, uErr := e.store.UpdateTopic(ctx, tp); uErr == nil {
 					tp = updated
 					e.publishTopicUpdated(tp)

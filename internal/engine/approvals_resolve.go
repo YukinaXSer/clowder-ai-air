@@ -16,6 +16,10 @@ import (
 // approval whose proposing agent no longer exists.
 var ErrApprovalProposerDeleted = errors.New("发起该审批的成员已删除，无法批准执行")
 
+// ErrApprovalTopicArchived is returned when approving or choosing on a pending
+// approval whose topic is archived.
+var ErrApprovalTopicArchived = errors.New("所属话题已归档，无法批准执行")
+
 // ResolveApproval atomically settles a pending approval, runs its registered server-side
 // executor (if approved), writes a concise structured receipt back to the origin topic,
 // and delivers it via live Steer or agent wake according to wakePolicy.
@@ -47,6 +51,16 @@ func (e *Engine) ResolveApproval(ctx context.Context, in ResolveApprovalInput) (
 	}
 
 	if nextStatus == store.ApprovalApproved {
+		if tp, tErr := e.store.GetTopic(ctx, cur.TopicID); errors.Is(tErr, store.ErrNotFound) {
+			return store.Approval{}, store.ErrNotFound
+		} else if tErr != nil {
+			return store.Approval{}, tErr
+		} else if tp.Archived {
+			if canceled, cChanged, cErr := e.store.CancelApprovalCAS(ctx, id, store.ApprovalArchivedTopicCancelReason); cErr == nil && cChanged {
+				e.publishApprovalUpdated(canceled)
+			}
+			return store.Approval{}, ErrApprovalTopicArchived
+		}
 		if proposerID := strings.TrimSpace(cur.AgentID); proposerID != "" {
 			if _, gErr := e.store.GetAgent(ctx, proposerID); errors.Is(gErr, store.ErrNotFound) {
 				if canceled, cChanged, cErr := e.store.CancelApprovalCAS(ctx, id, store.ApprovalDeletedAgentCancelReason); cErr == nil && cChanged {

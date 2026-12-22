@@ -29,6 +29,7 @@ type Manager struct {
 	clowderBin     string
 	onRouterChange func()
 	routerStatsFn  func() map[string]MCPRouterServerInfo
+	removeAllFn    func(string) error
 	localeMu       sync.RWMutex
 	localeFn       func() i18n.Locale
 

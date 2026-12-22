@@ -732,6 +732,14 @@ func (s *Store) DeleteTopic(ctx context.Context, id string) error {
 	if err := detachDeletedTopicReferencesTx(ctx, tx, id, childrenOf); err != nil {
 		return err
 	}
+	// Note: schedules.topic_id is intentionally preserved when a reuse target topic is
+	// deleted so subsequent schedule runs fail loudly instead of silently creating a new topic.
+	if _, err := tx.ExecContext(ctx, `UPDATE schedules SET last_topic_id = '' WHERE last_topic_id = ?`, id); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE ingress_sources SET default_topic_id = '' WHERE default_topic_id = ?`, id); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 

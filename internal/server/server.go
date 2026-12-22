@@ -151,6 +151,7 @@ type serverOSHooks struct {
 	detectBrowsers     func() []browser.BrowserInfo
 	revealDir          func(dir string) error
 	removeBrowserDir   func(dir string) error
+	removeAttachment   func(path string) error
 	revealFile         func(path string) error
 	openFile           func(path string) error
 	openURL            func(rawURL string) error

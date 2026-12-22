@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -335,6 +336,34 @@ func (s *Server) handleListIngressSources(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, map[string]any{"sources": sources})
 }
 
+func (s *Server) validateIngressSourceDefaults(ctx context.Context, projectID, topicID string) (int, error) {
+	if pid := strings.TrimSpace(projectID); pid != "" {
+		projects, err := s.store.ListProjects(ctx)
+		if err != nil {
+			return http.StatusInternalServerError, err
+		}
+		found := false
+		for _, p := range projects {
+			if p.ID == pid {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return http.StatusNotFound, fmt.Errorf("default project %q not found", pid)
+		}
+	}
+	if tid := strings.TrimSpace(topicID); tid != "" {
+		if _, err := s.store.GetTopic(ctx, tid); err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return http.StatusNotFound, fmt.Errorf("default topic %q not found", tid)
+			}
+			return http.StatusInternalServerError, err
+		}
+	}
+	return 0, nil
+}
+
 func (s *Server) handleCreateIngressSource(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		ID               string          `json:"id"`
@@ -349,6 +378,22 @@ func (s *Server) handleCreateIngressSource(w http.ResponseWriter, r *http.Reques
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if _, err := store.NormalizeIngressSourceID(body.ID); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if _, err := store.NormalizeEventMode(body.DefaultMode); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if err := store.CheckMaxRunes("name", strings.TrimSpace(body.Name), store.MaxTitleRunes); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if status, err := s.validateIngressSourceDefaults(r.Context(), body.DefaultProjectID, body.DefaultTopicID); err != nil {
+		writeErr(w, status, err)
 		return
 	}
 	token, prefix, hash, err := generateIngressToken()
@@ -376,11 +421,11 @@ func (s *Server) handleCreateIngressSource(w http.ResponseWriter, r *http.Reques
 		HMACSecret: strings.TrimSpace(body.HMACSecret),
 	})
 	if err != nil {
-		status := http.StatusBadRequest
 		if errors.Is(err, store.ErrAlreadyExists) {
-			status = http.StatusConflict
+			writeErr(w, http.StatusConflict, err)
+			return
 		}
-		writeErr(w, status, err)
+		writeStoreErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{
@@ -440,9 +485,22 @@ func (s *Server) handleUpdateIngressSource(w http.ResponseWriter, r *http.Reques
 		next.Enabled = *body.Enabled
 	}
 
+	if _, err := store.NormalizeEventMode(next.DefaultMode); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if err := store.CheckMaxRunes("name", strings.TrimSpace(next.Name), store.MaxTitleRunes); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if status, err := s.validateIngressSourceDefaults(r.Context(), next.DefaultProjectID, next.DefaultTopicID); err != nil {
+		writeErr(w, status, err)
+		return
+	}
+
 	updated, err := s.store.UpdateIngressSource(r.Context(), next, false, updateHMAC)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
+		writeStoreErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"source": updated})

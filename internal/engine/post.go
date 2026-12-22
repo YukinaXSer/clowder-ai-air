@@ -91,7 +91,10 @@ func (e *Engine) PostUserMessage(ctx context.Context, in PostInput) (PostResult,
 		return PostResult{}, unavailableMentionError(blocked)
 	}
 
-	delivery := normalizeDeliveryMode(in.Delivery)
+	delivery, err := parseDeliveryMode(in.Delivery)
+	if err != nil {
+		return PostResult{}, err
+	}
 	routing := resolvePostRouting(content, tp, agents, history, e.ActiveAgents(in.TopicID), delivery)
 
 	// Explicit queue delivery: keep message deferred in SQLite queue_entries whenever the

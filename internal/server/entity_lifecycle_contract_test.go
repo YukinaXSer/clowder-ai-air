@@ -1,0 +1,542 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	goruntime "runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/meow-club/clowder-ai-air/internal/engine"
+	"github.com/meow-club/clowder-ai-air/internal/runtime"
+	"github.com/meow-club/clowder-ai-air/internal/store"
+)
+
+type lifecycleFixture struct {
+	srv             *Server
+	st              *store.Store
+	eng             *engine.Engine
+	homeDir         string
+	projDir         string
+	project         store.Project
+	primaryAgent    store.Agent
+	backupAgent     store.Agent
+	topic           store.Topic
+	schedule        store.Schedule
+	ingress         store.IngressSource
+	decisionApr     store.Approval
+	scheduleApr     store.Approval
+	initialTopics   int
+	initialSchedule int
+}
+
+func newFullLifecycleFixture(t *testing.T, checkCmd string) *lifecycleFixture {
+	t.Helper()
+	homeDir := t.TempDir()
+	projDir := filepath.Join(homeDir, "proj-main")
+	if err := os.MkdirAll(projDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(homeDir, "clowder.db")
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	reg := runtime.NewDefaultRegistry()
+	eng := engine.New(st, reg)
+	eng.SetCLIEnv("clowder", "http://127.0.0.1:3030", dbPath)
+	srv := New(st, eng, reg)
+	t.Cleanup(func() { srv.Close() })
+
+	ctx := context.Background()
+	proj, err := st.EnsureProject(ctx, "LifecycleRepo", projDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	primary, err := st.CreateAgent(ctx, store.Agent{
+		ID:          "agent-primary",
+		Name:        "primary",
+		DisplayName: "Primary Cat",
+		Adapter:     "mock",
+		Available:   true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	backup, err := st.CreateAgent(ctx, store.Agent{
+		ID:          "agent-backup",
+		Name:        "backup",
+		DisplayName: "Backup Cat",
+		Adapter:     "mock",
+		Available:   true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tp, err := st.CreateTopic(ctx, store.Topic{
+		Title:             "Full Lifecycle Topic",
+		Status:            store.TopicIdle,
+		LeadAgentID:       primary.ID,
+		PreferredAgentIDs: []string{primary.ID, backup.ID},
+		AgentEfforts: map[string]string{
+			primary.ID: "high",
+			backup.ID:  "medium",
+		},
+	}, []string{proj.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateMessage(ctx, store.Message{
+		TopicID:    tp.ID,
+		Channel:    store.ChannelPublic,
+		SenderType: store.SenderUser,
+		Content:    "seed message for retry",
+		Status:     store.StatusComplete,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	sc, err := st.CreateSchedule(ctx, store.Schedule{
+		Name:            "Lifecycle Watch",
+		CronExpr:        "0 9 * * *",
+		Timezone:        "UTC",
+		Prompt:          "check lifecycle",
+		CheckCmd:        checkCmd,
+		CheckTimeoutSec: 30,
+		Enabled:         true,
+		TopicMode:       store.ScheduleTopicReuse,
+		TopicID:         tp.ID,
+		LastTopicID:     tp.ID,
+		ProjectPaths:    []string{projDir},
+		AgentIDs:        []string{primary.ID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	src, err := st.CreateIngressSource(ctx, store.IngressSourceSecret{
+		IngressSource: store.IngressSource{
+			ID:               "lifecycle-hook",
+			Name:             "Lifecycle Hook",
+			Enabled:          true,
+			DefaultMode:      store.EventModeWake,
+			DefaultProjectID: proj.ID,
+			DefaultTopicID:   tp.ID,
+			DefaultTargets:   []string{primary.ID, backup.ID},
+		},
+		TokenHash: "sha256:dummy",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	decApr, err := eng.CreateApproval(ctx, engine.CreateApprovalInput{
+		TopicID:     tp.ID,
+		FromAgentID: primary.ID,
+		Kind:        store.ApprovalKindDecision,
+		ActionType:  "decision.choice",
+		Title:       "Lifecycle Decision",
+		Options: []store.ApprovalOption{
+			{ID: "go", Label: "Proceed"},
+			{ID: "stop", Label: "Hold"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	schedPayload, _ := json.Marshal(map[string]any{
+		"name":         "Proposed Schedule",
+		"cronExpr":     "0 10 * * *",
+		"timezone":     "UTC",
+		"prompt":       "proposed run",
+		"topicMode":    "reuse",
+		"topicId":      tp.ID,
+		"projectPaths": []string{projDir},
+		"agentIds":     []string{primary.ID},
+	})
+	schedApr, err := eng.CreateApproval(ctx, engine.CreateApprovalInput{
+		TopicID:     tp.ID,
+		FromAgentID: primary.ID,
+		Kind:        store.ApprovalKindAction,
+		ActionType:  "schedule.create",
+		Title:       "Create Proposed Schedule",
+		Payload:     schedPayload,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	allTopics, _ := st.ListTopics(ctx)
+	allScheds, _ := st.ListSchedules(ctx)
+	return &lifecycleFixture{
+		srv:             srv,
+		st:              st,
+		eng:             eng,
+		homeDir:         homeDir,
+		projDir:         projDir,
+		project:         proj,
+		primaryAgent:    primary,
+		backupAgent:     backup,
+		topic:           tp,
+		schedule:        sc,
+		ingress:         src,
+		decisionApr:     decApr,
+		scheduleApr:     schedApr,
+		initialTopics:   len(allTopics),
+		initialSchedule: len(allScheds),
+	}
+}
+
+func (f *lifecycleFixture) do(method, path, body string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req.Host = "127.0.0.1:3030"
+	req.RemoteAddr = "127.0.0.1:54321"
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	f.srv.Handler().ServeHTTP(rec, req)
+	return rec
+}
+
+func TestEntityLifecycleDeleteAgent(t *testing.T) {
+	t.Parallel()
+	fix := newFullLifecycleFixture(t, "")
+	ctx := context.Background()
+
+	rec := fix.do(http.MethodDelete, "/api/v1/agents/"+fix.primaryAgent.ID, "")
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("DELETE agent: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 1. Topic has zero ghost references to the deleted agent while preserving backup agent.
+	tp, err := fix.st.GetTopic(ctx, fix.topic.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tp.LeadAgentID != "" {
+		t.Fatalf("expected leadAgentId cleared, got %q", tp.LeadAgentID)
+	}
+	for _, aid := range tp.PreferredAgentIDs {
+		if aid == fix.primaryAgent.ID {
+			t.Fatalf("deleted agent still in preferredAgentIds: %v", tp.PreferredAgentIDs)
+		}
+	}
+	if _, exists := tp.AgentEfforts[fix.primaryAgent.ID]; exists {
+		t.Fatalf("deleted agent still in agentEfforts: %v", tp.AgentEfforts)
+	}
+	if tp.AgentEfforts[fix.backupAgent.ID] != "medium" {
+		t.Fatalf("backup agent effort unexpectedly altered: %v", tp.AgentEfforts)
+	}
+
+	// 2. Schedule and IngressSource no longer reference the deleted agent.
+	sc, err := fix.st.GetSchedule(ctx, fix.schedule.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, aid := range sc.AgentIDs {
+		if aid == fix.primaryAgent.ID {
+			t.Fatalf("deleted agent still in schedule.agentIds: %v", sc.AgentIDs)
+		}
+	}
+	src, err := fix.st.GetIngressSource(ctx, fix.ingress.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, aid := range src.DefaultTargets {
+		if aid == fix.primaryAgent.ID {
+			t.Fatalf("deleted agent still in ingress.defaultTargets: %v", src.DefaultTargets)
+		}
+	}
+
+	// 3. Pending approvals proposed by the deleted agent are auto-canceled and never execute side effects.
+	for _, aprID := range []string{fix.decisionApr.ID, fix.scheduleApr.ID} {
+		apr, err := fix.st.GetApproval(ctx, aprID)
+		if err != nil {
+			t.Fatalf("get approval %s: %v", aprID, err)
+		}
+		if apr.Status != store.ApprovalCanceled {
+			t.Fatalf("approval %s status=%q, want canceled", aprID, apr.Status)
+		}
+	}
+	// Attempting to approve the canceled schedule proposal must not create any dirty schedule.
+	_ = fix.do(http.MethodPost, "/api/v1/approvals/"+fix.scheduleApr.ID+"/resolve", `{"decision":"approve"}`)
+	allScheds, err := fix.st.ListSchedules(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(allScheds) != fix.initialSchedule {
+		t.Fatalf("expected schedule count %d after resolving canceled proposal, got %d", fix.initialSchedule, len(allScheds))
+	}
+}
+
+func TestEntityLifecycleArchiveAndDeleteTopic(t *testing.T) {
+	t.Parallel()
+	fix := newFullLifecycleFixture(t, "")
+	ctx := context.Background()
+
+	// === Phase 1: ARCHIVE Topic ===
+	rec := fix.do(http.MethodPatch, "/api/v1/topics/"+fix.topic.ID, `{"archived":true}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("archive topic: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 1. All pending approvals on the archived topic are auto-canceled.
+	for _, aprID := range []string{fix.decisionApr.ID, fix.scheduleApr.ID} {
+		apr, err := fix.st.GetApproval(ctx, aprID)
+		if err != nil {
+			t.Fatalf("get approval %s: %v", aprID, err)
+		}
+		if apr.Status != store.ApprovalCanceled {
+			t.Fatalf("approval %s status=%q after archive, want canceled", aprID, apr.Status)
+		}
+	}
+
+	// 2. Creating a new approval on an archived topic is rejected.
+	recNewApr := fix.do(http.MethodPost, "/api/v1/approvals", `{"topicId":"`+fix.topic.ID+`","fromAgentId":"`+fix.primaryAgent.ID+`","kind":"decision","actionType":"decision.choice","title":"Should Fail","options":[{"id":"a","label":"A"}]}`)
+	if recNewApr.Code != http.StatusBadRequest {
+		t.Fatalf("create approval on archived topic: status=%d want 400 body=%s", recNewApr.Code, recNewApr.Body.String())
+	}
+
+	// 3. Even if a stale pending approval exists directly in store on an archived topic, approving it must fail (409) without side effects.
+	staleApr, err := fix.st.CreateApproval(ctx, store.Approval{
+		TopicID:     fix.topic.ID,
+		AgentID:     fix.primaryAgent.ID,
+		Kind:        store.ApprovalKindAction,
+		ActionType:  "schedule.create",
+		Title:       "Stale Archived Approval",
+		PayloadJSON: fix.scheduleApr.PayloadJSON,
+		Status:      store.ApprovalPending,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recResolve := fix.do(http.MethodPost, "/api/v1/approvals/"+staleApr.ID+"/resolve", `{"decision":"approve"}`)
+	if recResolve.Code != http.StatusConflict {
+		t.Fatalf("approve stale approval on archived topic: status=%d want 409 body=%s", recResolve.Code, recResolve.Body.String())
+	}
+	afterStale, err := fix.st.GetApproval(ctx, staleApr.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterStale.Status != store.ApprovalCanceled {
+		t.Fatalf("stale approval status=%q, want canceled", afterStale.Status)
+	}
+	allScheds, _ := fix.st.ListSchedules(ctx)
+	if len(allScheds) != fix.initialSchedule {
+		t.Fatalf("stale archived approval created dirty schedule: got %d want %d", len(allScheds), fix.initialSchedule)
+	}
+
+	// 4. Retry and agent-wake actions (DM / handoff / ping) on archived topic are explicitly rejected.
+	wakeCalls := []struct {
+		name string
+		path string
+		body string
+	}{
+		{"retry", "/api/v1/topics/" + fix.topic.ID + "/retry", `{"agentId":"` + fix.primaryAgent.ID + `"}`},
+		{"handoff", "/api/v1/topics/" + fix.topic.ID + "/handoff", `{"fromAgentId":"` + fix.primaryAgent.ID + `","toAgentIds":["` + fix.backupAgent.ID + `"],"goal":"wake"}`},
+		{"ping", "/api/v1/topics/" + fix.topic.ID + "/ping", `{"fromAgentId":"` + fix.primaryAgent.ID + `","note":"need reply"}`},
+		{"dm", "/api/v1/topics/" + fix.topic.ID + "/dm", `{"fromAgentId":"` + fix.primaryAgent.ID + `","toAgentId":"` + fix.backupAgent.ID + `","content":"hello"}`},
+	}
+	for _, call := range wakeCalls {
+		recWake := fix.do(http.MethodPost, call.path, call.body)
+		if recWake.Code != http.StatusBadRequest {
+			t.Fatalf("%s on archived topic: status=%d want 400 body=%s", call.name, recWake.Code, recWake.Body.String())
+		}
+	}
+
+	// 5. Reusing an archived topic in a new schedule OR triggering an existing schedule bound to it is rejected, and topic stays archived.
+	recNewSched := fix.do(http.MethodPost, "/api/v1/schedules", `{"name":"Reuse Archived","cronExpr":"0 9 * * *","prompt":"hi","topicMode":"reuse","topicId":"`+fix.topic.ID+`","agentIds":["`+fix.primaryAgent.ID+`"]}`)
+	if recNewSched.Code != http.StatusBadRequest {
+		t.Fatalf("create schedule reusing archived topic: status=%d want 400 body=%s", recNewSched.Code, recNewSched.Body.String())
+	}
+	recRun := fix.do(http.MethodPost, "/api/v1/schedules/"+fix.schedule.ID+"/run", `{}`)
+	if recRun.Code < 400 {
+		t.Fatalf("run schedule reusing archived topic should fail, got %d body=%s", recRun.Code, recRun.Body.String())
+	}
+	tpAfter, err := fix.st.GetTopic(ctx, fix.topic.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !tpAfter.Archived {
+		t.Fatalf("archived topic was unexpectedly unarchived by rejected operations")
+	}
+
+	// === Phase 2: DELETE Topic ===
+	recDel := fix.do(http.MethodDelete, "/api/v1/topics/"+fix.topic.ID, "")
+	if recDel.Code != http.StatusNoContent {
+		t.Fatalf("DELETE topic: status=%d body=%s", recDel.Code, recDel.Body.String())
+	}
+	if _, err := fix.st.GetTopic(ctx, fix.topic.ID); err != store.ErrNotFound {
+		t.Fatalf("expected topic ErrNotFound after delete, got %v", err)
+	}
+	// Schedule clears stale lastTopicId and keeps its explicit reuse topicId binding so triggering fails loudly instead of silently creating a new topic.
+	scAfter, err := fix.st.GetSchedule(ctx, fix.schedule.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if scAfter.LastTopicID != "" {
+		t.Fatalf("dangling lastTopicId in schedule after DELETE topic: %q", scAfter.LastTopicID)
+	}
+	topicsBeforeRun, _ := fix.st.ListTopics(ctx)
+	if recRunDeleted := fix.do(http.MethodPost, "/api/v1/schedules/"+fix.schedule.ID+"/run", `{}`); recRunDeleted.Code != http.StatusBadRequest {
+		t.Fatalf("running schedule bound to deleted topic should fail with 400, got %d body=%s", recRunDeleted.Code, recRunDeleted.Body.String())
+	}
+	topicsAfterRun, _ := fix.st.ListTopics(ctx)
+	if len(topicsAfterRun) != len(topicsBeforeRun) {
+		t.Fatalf("running schedule bound to deleted topic silently created a topic: before=%d after=%d", len(topicsBeforeRun), len(topicsAfterRun))
+	}
+	srcAfter, err := fix.st.GetIngressSource(ctx, fix.ingress.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if srcAfter.DefaultTopicID != "" {
+		t.Fatalf("dangling defaultTopicId in ingress source after DELETE topic: %q", srcAfter.DefaultTopicID)
+	}
+	// Associated approvals are cascade-deleted.
+	if recGetApr := fix.do(http.MethodPost, "/api/v1/approvals/"+fix.decisionApr.ID+"/resolve", `{"decision":"approve"}`); recGetApr.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 resolving approval of deleted topic, got %d body=%s", recGetApr.Code, recGetApr.Body.String())
+	}
+}
+
+func TestEntityLifecycleDeleteProject(t *testing.T) {
+	t.Parallel()
+	fix := newFullLifecycleFixture(t, "")
+	ctx := context.Background()
+
+	rec := fix.do(http.MethodDelete, "/api/v1/projects/"+fix.project.ID, "")
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("DELETE project: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 1. Topic no longer carries the deleted project ID.
+	tp, err := fix.st.GetTopic(ctx, fix.topic.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range tp.Projects {
+		if p.ID == fix.project.ID {
+			t.Fatalf("deleted project still attached to topic: %+v", tp.Projects)
+		}
+	}
+
+	// 2. IngressSource defaultProjectId cleared (zero ghost project ID).
+	src, err := fix.st.GetIngressSource(ctx, fix.ingress.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if src.DefaultProjectID != "" {
+		t.Fatalf("dangling defaultProjectId in ingress source: %q", src.DefaultProjectID)
+	}
+
+	// 3. When the backing project directory is also removed, approving the pending schedule proposal fails cleanly with no dirty schedule created.
+	if err := os.RemoveAll(fix.projDir); err != nil {
+		t.Fatal(err)
+	}
+	recApprove := fix.do(http.MethodPost, "/api/v1/approvals/"+fix.scheduleApr.ID+"/resolve", `{"decision":"approve"}`)
+	if recApprove.Code != http.StatusOK {
+		t.Fatalf("resolve schedule approval: status=%d body=%s", recApprove.Code, recApprove.Body.String())
+	}
+	var resolved store.Approval
+	if err := json.Unmarshal(recApprove.Body.Bytes(), &resolved); err != nil {
+		t.Fatal(err)
+	}
+	if resolved.ExecStatus != store.ApprovalExecFailed {
+		t.Fatalf("expected execStatus=failed when project dir removed, got %+v", resolved)
+	}
+	allScheds, err := fix.st.ListSchedules(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(allScheds) != fix.initialSchedule {
+		t.Fatalf("expected no dirty schedule created, got %d want %d", len(allScheds), fix.initialSchedule)
+	}
+}
+
+func TestEntityLifecyclePauseAndDeleteScheduleCancelsInflightCheck(t *testing.T) {
+	t.Parallel()
+
+	for _, action := range []string{"pause", "delete"} {
+		t.Run(action, func(t *testing.T) {
+			t.Parallel()
+			markerDir := t.TempDir()
+			marker := filepath.Join(markerDir, "check-started.flag")
+			checkCmd := "touch '" + marker + "' && sleep 20"
+			if goruntime.GOOS == "windows" {
+				checkCmd = "New-Item -ItemType File -Path '" + marker + "' -Force | Out-Null; Start-Sleep -Seconds 20"
+			}
+
+			fix := newFullLifecycleFixture(t, checkCmd)
+			ctx := context.Background()
+
+			// Switch schedule to TopicNew so we can strictly assert zero new topics are created if canceled.
+			recPatch := fix.do(http.MethodPatch, "/api/v1/schedules/"+fix.schedule.ID, `{"topicMode":"new"}`)
+			if recPatch.Code != http.StatusOK {
+				t.Fatalf("patch schedule topicMode=new: %d %s", recPatch.Code, recPatch.Body.String())
+			}
+
+			type runResult struct {
+				triggered bool
+				err       error
+			}
+			done := make(chan runResult, 1)
+			go func() {
+				out, err := fix.srv.scheduler.RunNowWithOptions(ctx, fix.schedule.ID, false)
+				done <- runResult{triggered: out.Triggered, err: err}
+			}()
+
+			// Wait for the check subprocess to actually start.
+			deadline := time.Now().Add(8 * time.Second)
+			for {
+				if _, err := os.Stat(marker); err == nil {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("timed out waiting for in-flight check to start (%s)", marker)
+				}
+				time.Sleep(30 * time.Millisecond)
+			}
+
+			startCancel := time.Now()
+			if action == "pause" {
+				rec := fix.do(http.MethodPatch, "/api/v1/schedules/"+fix.schedule.ID, `{"enabled":false}`)
+				if rec.Code != http.StatusOK {
+					t.Fatalf("pause schedule: status=%d body=%s", rec.Code, rec.Body.String())
+				}
+			} else {
+				rec := fix.do(http.MethodDelete, "/api/v1/schedules/"+fix.schedule.ID, "")
+				if rec.Code != http.StatusOK {
+					t.Fatalf("delete schedule: status=%d body=%s", rec.Code, rec.Body.String())
+				}
+			}
+
+			select {
+			case res := <-done:
+				if res.triggered {
+					t.Fatalf("expected canceled in-flight check not to trigger schedule")
+				}
+				if elapsed := time.Since(startCancel); elapsed > 6*time.Second {
+					t.Fatalf("in-flight check cancellation took too long: %v", elapsed)
+				}
+			case <-time.After(8 * time.Second):
+				t.Fatalf("timed out waiting for in-flight check to cancel after %s", action)
+			}
+
+			// Verify zero new topics were created.
+			topicsAfter, err := fix.st.ListTopics(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(topicsAfter) != fix.initialTopics {
+				t.Fatalf("canceled schedule created unexpected topic(s): got %d want %d", len(topicsAfter), fix.initialTopics)
+			}
+		})
+	}
+}

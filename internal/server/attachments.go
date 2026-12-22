@@ -244,10 +244,17 @@ func (s *Server) handleDeleteAttachment(w http.ResponseWriter, r *http.Request) 
 	}
 	topicID := strings.TrimSpace(r.URL.Query().Get("topicId"))
 
+	removeFn := s.osHooks.removeAttachment
+	if removeFn == nil {
+		removeFn = procutil.Remove
+	}
 	var removed bool
 	if dir, err := s.engine.StagingAttachmentsDir(); err == nil {
 		if fp, _, fErr := findAttachmentInDir(dir, attID); fErr == nil && fp != "" {
-			_ = procutil.Remove(fp)
+			if rmErr := removeFn(fp); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+				writeErr(w, http.StatusInternalServerError, rmErr)
+				return
+			}
 			removed = true
 		}
 	}
@@ -256,7 +263,10 @@ func (s *Server) handleDeleteAttachment(w http.ResponseWriter, r *http.Request) 
 			if fp, _, fErr := findAttachmentInDir(dir, attID); fErr == nil && fp != "" {
 				// Only delete if no committed message references this attachment ID.
 				if !s.isAttachmentReferencedInTopic(r, topicID, attID) {
-					_ = procutil.Remove(fp)
+					if rmErr := removeFn(fp); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+						writeErr(w, http.StatusInternalServerError, rmErr)
+						return
+					}
 				}
 			}
 		}

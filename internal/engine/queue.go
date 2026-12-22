@@ -60,17 +60,26 @@ type queueDispatchState struct {
 	consumedIDs    []string
 }
 
-func normalizeDeliveryMode(m DeliveryMode) DeliveryMode {
+func parseDeliveryMode(m DeliveryMode) (DeliveryMode, error) {
 	switch DeliveryMode(strings.ToLower(strings.TrimSpace(string(m)))) {
+	case "", DeliveryAuto:
+		return DeliveryAuto, nil
 	case DeliveryQueue:
-		return DeliveryQueue
+		return DeliveryQueue, nil
 	case DeliverySteer:
-		return DeliverySteer
+		return DeliverySteer, nil
 	case DeliveryInterrupt:
-		return DeliveryInterrupt
+		return DeliveryInterrupt, nil
 	default:
-		return DeliveryAuto
+		return "", fmt.Errorf("invalid delivery mode %q (expected auto, queue, steer, or interrupt)", string(m))
 	}
+}
+
+func normalizeDeliveryMode(m DeliveryMode) DeliveryMode {
+	if parsed, err := parseDeliveryMode(m); err == nil {
+		return parsed
+	}
+	return DeliveryAuto
 }
 
 type DispatchQueueInput struct {

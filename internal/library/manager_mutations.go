@@ -450,15 +450,21 @@ func (m *Manager) DeleteSkill(name string, noBackup bool) (SyncResult, error) {
 		if idx < 0 {
 			return fmt.Errorf("skill %q not found", name)
 		}
-		lib.Skills = slices.Delete(lib.Skills, idx, idx+1)
-		for _, p := range lib.Projects {
-			delete(p.Skills, name)
-		}
 		src := m.skillPath(name)
 		if !noBackup {
 			_ = m.backupDir(src, "skills", name)
 		}
-		_ = procutil.RemoveAll(src)
+		removeAll := m.removeAllFn
+		if removeAll == nil {
+			removeAll = procutil.RemoveAll
+		}
+		if err := removeAll(src); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("remove skill %q: %w", name, err)
+		}
+		lib.Skills = slices.Delete(lib.Skills, idx, idx+1)
+		for _, p := range lib.Projects {
+			delete(p.Skills, name)
+		}
 		return nil
 	})
 }

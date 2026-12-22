@@ -185,12 +185,12 @@ func (s *Server) handleBrowserEnableMCP(w http.ResponseWriter, r *http.Request) 
 		Note:      "猫咖原生 Chrome 浏览器工具（复用本机登录态 + 空闲与退出自动回收标签页）",
 	})
 	if err != nil {
-		writeLibError(w, http.StatusInternalServerError, err.Error())
+		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
 	updatedView, err := mgr.View()
 	if err != nil {
-		writeLibError(w, http.StatusInternalServerError, err.Error())
+		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
 	updatedView.Problems = res.Problems
@@ -253,14 +253,20 @@ func (s *Server) handleBrowserUninstall(w http.ResponseWriter, r *http.Request) 
 
 	mgr := s.libMgr()
 	var syncRes library.SyncResult
-	if view, err := mgr.View(); err == nil {
-		for _, m := range view.MCP {
-			if m.Name == "clowder-browser" {
-				if res, derr := mgr.DeleteMCP("clowder-browser"); derr == nil {
-					syncRes = res
-				}
-				break
+	view, err := mgr.View()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	for _, m := range view.MCP {
+		if m.Name == "clowder-browser" {
+			res, derr := mgr.DeleteMCP("clowder-browser")
+			if derr != nil {
+				writeErr(w, http.StatusInternalServerError, derr)
+				return
 			}
+			syncRes = res
+			break
 		}
 	}
 
@@ -298,7 +304,7 @@ func (s *Server) handleBrowserUninstall(w http.ResponseWriter, r *http.Request) 
 
 	updatedView, err := mgr.View()
 	if err != nil {
-		writeLibError(w, http.StatusInternalServerError, err.Error())
+		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
 	updatedView.Problems = syncRes.Problems

@@ -578,6 +578,10 @@ func (s *Server) handleInstallOneCLI(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, errors.New("missing cli id"))
 		return
 	}
+	if err := decodeOptionalJSON(r, &struct{}{}); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
 
 	mgr := s.ensureCLIUpdateMgr()
 	snap := mgr.Snapshot(r.Context())

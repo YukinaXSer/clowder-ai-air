@@ -63,6 +63,10 @@ func writeEnsureProjectErr(w http.ResponseWriter, err error) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
 	if errors.Is(err, store.ErrInvalidProjectPath) || errors.Is(err, store.ErrFieldTooLong) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
