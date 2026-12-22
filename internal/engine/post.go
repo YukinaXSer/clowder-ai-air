@@ -606,9 +606,9 @@ func (e *Engine) supportedEffortLevelsForAgent(ag store.Agent) []string {
 	resolver := e.hooks.turns.effortLevels
 	e.hooks.mu.RUnlock()
 	if resolver != nil {
-		if levels := resolver(ag); len(levels) > 0 {
-			return levels
-		}
+		// The resolver already applies adapter defaults. An empty result can mean
+		// that the selected model explicitly disallows effort overrides.
+		return resolver(ag)
 	}
 	if spec, ok := runtime.FindSpec(ag.Adapter); ok && len(spec.DefaultEffortLevels) > 0 {
 		return spec.DefaultEffortLevels

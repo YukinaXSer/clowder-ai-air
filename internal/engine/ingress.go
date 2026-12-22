@@ -264,11 +264,11 @@ func (e *Engine) IngestEvent(ctx context.Context, in EventInput) (EventResult, e
 		if aErr != nil {
 			return EventResult{}, aErr
 		}
-		if len(in.Targets) > 0 {
-			if _, invalid := resolveNamedTargetsStrict(in.Targets, agents, true); len(invalid) > 0 {
-				return EventResult{}, fmt.Errorf("unknown or unavailable event target(s): %s", strings.Join(invalid, ", "))
-			}
-		} else if mode == store.EventModeWake && len(in.DefaultTargets) > 0 {
+		explicit, invalid := resolveNamedTargetsStrict(in.Targets, agents, true)
+		if len(invalid) > 0 {
+			return EventResult{}, fmt.Errorf("unknown or unavailable event target(s): %s", strings.Join(invalid, ", "))
+		}
+		if len(explicit) == 0 && mode == store.EventModeWake && len(in.DefaultTargets) > 0 {
 			if _, invalid := resolveNamedTargetsStrict(in.DefaultTargets, agents, true); len(invalid) > 0 {
 				return EventResult{}, fmt.Errorf("unknown or unavailable default target(s): %s", strings.Join(invalid, ", "))
 			}
