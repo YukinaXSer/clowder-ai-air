@@ -5,6 +5,7 @@ import {
   applyTopicStreamEvent,
   reconcileTopicMessagesSnapshot,
   sortTimelineMessages,
+  stabilizeReconciledMessages,
   type TopicStreamEvent,
 } from "../src/lib/topicStream.ts";
 
@@ -320,4 +321,43 @@ test("reconcileTopicMessagesSnapshot preserves exact text without duplication wh
   const out = reconcileTopicMessagesSnapshot(snapshot, buffered);
   assert.equal(out[0].content, "ABC");
   assert.equal(out[0].streamRev, 3);
+});
+
+test("stabilizeReconciledMessages reuses unchanged message & array identities and protects full steps from slimmed refreshes", () => {
+  const m1 = makeMsg({ id: "m1", seq: 1, status: "complete", content: "hello", toolEventsSlimmed: true });
+  const m2 = makeMsg({
+    id: "m2",
+    seq: 2,
+    status: "complete",
+    content: "world",
+    toolEventsSlimmed: false,
+    toolEvents: [{ id: "t1", type: "tool_use", toolName: "Bash", input: "{\"command\":\"ls\"}", timestamp: "" }],
+  });
+  const prev = [m1, m2];
+
+  // Identical refresh (and slimmed refresh over already-full m2) preserves exact array and element references.
+  const refreshSame = [
+    makeMsg({ id: "m1", seq: 1, status: "complete", content: "hello", toolEventsSlimmed: true }),
+    makeMsg({
+      id: "m2",
+      seq: 2,
+      status: "complete",
+      content: "world",
+      toolEventsSlimmed: true,
+      toolEvents: [{ id: "t1", type: "tool_use", toolName: "Bash", timestamp: "" }],
+    }),
+  ];
+  const stabilized = stabilizeReconciledMessages(prev, refreshSame);
+  assert.equal(stabilized, prev);
+  assert.equal(stabilized[0], m1);
+  assert.equal(stabilized[1], m2);
+
+  // When a new message arrives, unchanged older items still keep their previous identity.
+  const m3 = makeMsg({ id: "m3", seq: 3, status: "complete", content: "new" });
+  const withNew = stabilizeReconciledMessages(prev, [...refreshSame, m3]);
+  assert.notEqual(withNew, prev);
+  assert.equal(withNew.length, 3);
+  assert.equal(withNew[0], m1);
+  assert.equal(withNew[1], m2);
+  assert.equal(withNew[2], m3);
 });

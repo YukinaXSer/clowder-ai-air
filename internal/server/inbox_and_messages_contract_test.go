@@ -7,7 +7,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/engine"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
@@ -321,5 +323,164 @@ func TestHTTPListEndpointsLimitAndPaginationBudget(t *testing.T) {
 	}
 	if len(searchDefResp.Messages) > 30 || len(searchDefResp.Messages) == 0 {
 		t.Fatalf("expected default search limit in (0, 30], got %d", len(searchDefResp.Messages))
+	}
+}
+
+func TestListMessagesStepsSummaryAndDetailContract(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st, err := store.Open(filepath.Join(t.TempDir(), "steps-summary.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	reg := runtime.NewDefaultRegistry()
+	eng := engine.New(st, reg)
+	srv := New(st, eng, reg)
+	defer srv.Close()
+	h := srv.Handler()
+
+	tp, err := st.CreateTopic(ctx, store.Topic{Title: "Heavy Steps Topic"}, nil)
+	if err != nil {
+		t.Fatalf("create topic: %v", err)
+	}
+	otherTopic, err := st.CreateTopic(ctx, store.Topic{Title: "Other Topic"}, nil)
+	if err != nil {
+		t.Fatalf("create other topic: %v", err)
+	}
+
+	bigInput := `{"CommandLine":"` + strings.Repeat("echo hello; ", 800) + `"}`
+	bigOutput := strings.Repeat("stdout line\n", 1200)
+	bigThinking := strings.Repeat("deep reasoning thought ", 80)
+	exitZero := 0
+	ts := time.Now().UTC().Truncate(time.Second)
+
+	doneMsg, err := st.CreateMessage(ctx, store.Message{
+		TopicID:    tp.ID,
+		Channel:    store.ChannelPublic,
+		SenderType: store.SenderAgent,
+		AgentID:    "antigravity",
+		Content:    "Done prose reply",
+		Thinking:   bigThinking,
+		Status:     store.StatusComplete,
+		ToolEvents: []store.ToolEvent{
+			{ID: "th-1", Type: "thinking", ToolName: "Thinking", Output: bigThinking, DurationMS: 420, Timestamp: ts},
+			{ID: "t-1", Type: "tool_use", ToolName: "run_command", Input: bigInput, Status: "ok", TextOffset: 0, Timestamp: ts},
+			{
+				ID:         "t-1",
+				Type:       "tool_result",
+				ToolName:   "run_command",
+				Output:     bigOutput,
+				Status:     "ok",
+				ExitCode:   &exitZero,
+				DurationMS: 1250,
+				Images:     []store.ToolImage{{URL: "/api/v1/topics/" + tp.ID + "/attachments/timg_abc", Name: "shot.png"}},
+				Timestamp:  ts.Add(time.Second),
+			},
+			{ID: "st-1", Type: "steer", ToolName: "steer", Input: "用户", Output: "改下方案", RefMessageID: "ref-1", TextOffset: 5, Timestamp: ts.Add(2 * time.Second)},
+		},
+	})
+	if err != nil {
+		t.Fatalf("create done msg: %v", err)
+	}
+
+	liveMsg, err := st.CreateMessage(ctx, store.Message{
+		TopicID:    tp.ID,
+		Channel:    store.ChannelPublic,
+		SenderType: store.SenderAgent,
+		AgentID:    "antigravity",
+		Content:    "Streaming...",
+		Status:     store.StatusStreaming,
+		ToolEvents: []store.ToolEvent{
+			{ID: "live-1", Type: "tool_use", ToolName: "run_command", Input: `{"command":"make test"}`, Output: "live tail", Status: "pending", Timestamp: ts},
+		},
+	})
+	if err != nil {
+		t.Fatalf("create live msg: %v", err)
+	}
+
+	recFull := httptest.NewRecorder()
+	h.ServeHTTP(recFull, httptest.NewRequest(http.MethodGet, "/api/v1/topics/"+tp.ID+"/messages?limit=20", nil))
+	if recFull.Code != http.StatusOK {
+		t.Fatalf("GET full messages: %d %s", recFull.Code, recFull.Body.String())
+	}
+
+	recSummary := httptest.NewRecorder()
+	h.ServeHTTP(recSummary, httptest.NewRequest(http.MethodGet, "/api/v1/topics/"+tp.ID+"/messages?limit=20&steps=summary", nil))
+	if recSummary.Code != http.StatusOK {
+		t.Fatalf("GET summary messages: %d %s", recSummary.Code, recSummary.Body.String())
+	}
+	if recSummary.Body.Len() >= recFull.Body.Len()/4 {
+		t.Fatalf("expected summary response (%d bytes) to be much smaller than full (%d bytes)", recSummary.Body.Len(), recFull.Body.Len())
+	}
+
+	var sumResp struct {
+		Messages []store.Message `json:"messages"`
+	}
+	if err := json.Unmarshal(recSummary.Body.Bytes(), &sumResp); err != nil {
+		t.Fatalf("decode summary: %v", err)
+	}
+	if len(sumResp.Messages) != 2 {
+		t.Fatalf("expected 2 messages, got %d", len(sumResp.Messages))
+	}
+	gotDone := sumResp.Messages[0]
+	if !gotDone.ToolEventsSlimmed {
+		t.Fatalf("expected done message to set toolEventsSlimmed=true")
+	}
+	if len(gotDone.ToolEvents) != 4 {
+		t.Fatalf("expected 4 tool events preserved, got %d", len(gotDone.ToolEvents))
+	}
+	if gotDone.ToolEvents[0].Output != "…" || gotDone.ToolEvents[0].DurationMS != 420 {
+		t.Fatalf("expected thinking event slimmed to ellipsis with duration preserved, got %+v", gotDone.ToolEvents[0])
+	}
+	if gotDone.ToolEvents[1].Input != "" || gotDone.ToolEvents[1].ToolName != "run_command" {
+		t.Fatalf("expected tool_use input stripped, got %+v", gotDone.ToolEvents[1])
+	}
+	if gotDone.ToolEvents[2].Output != "" || len(gotDone.ToolEvents[2].Images) != 1 || gotDone.ToolEvents[2].DurationMS != 1250 {
+		t.Fatalf("expected tool_result output stripped while keeping images & duration, got %+v", gotDone.ToolEvents[2])
+	}
+	if gotDone.ToolEvents[3].Type != "steer" || gotDone.ToolEvents[3].Input != "用户" || gotDone.ToolEvents[3].Output != "改下方案" || gotDone.ToolEvents[3].RefMessageID != "ref-1" {
+		t.Fatalf("expected steer event kept intact, got %+v", gotDone.ToolEvents[3])
+	}
+
+	gotLive := sumResp.Messages[1]
+	if gotLive.ID != liveMsg.ID || gotLive.ToolEventsSlimmed {
+		t.Fatalf("expected streaming message not slimmed: %+v", gotLive)
+	}
+	if len(gotLive.ToolEvents) != 1 || gotLive.ToolEvents[0].Input == "" || gotLive.ToolEvents[0].Output != "live tail" {
+		t.Fatalf("expected streaming tool event intact, got %+v", gotLive.ToolEvents)
+	}
+
+	// Detail endpoint returns full thinking and toolEvents for the requested message.
+	recDetail := httptest.NewRecorder()
+	h.ServeHTTP(recDetail, httptest.NewRequest(http.MethodGet, "/api/v1/topics/"+tp.ID+"/messages/"+doneMsg.ID+"/steps", nil))
+	if recDetail.Code != http.StatusOK {
+		t.Fatalf("GET steps detail: %d %s", recDetail.Code, recDetail.Body.String())
+	}
+	var detailResp struct {
+		MessageID  string            `json:"messageId"`
+		Thinking   string            `json:"thinking"`
+		ToolEvents []store.ToolEvent `json:"toolEvents"`
+	}
+	if err := json.Unmarshal(recDetail.Body.Bytes(), &detailResp); err != nil {
+		t.Fatalf("decode steps detail: %v", err)
+	}
+	if detailResp.MessageID != doneMsg.ID || detailResp.Thinking != bigThinking {
+		t.Fatalf("unexpected detail header/thinking: id=%s thinkingLen=%d", detailResp.MessageID, len(detailResp.Thinking))
+	}
+	if len(detailResp.ToolEvents) != 4 || detailResp.ToolEvents[1].Input != bigInput || detailResp.ToolEvents[2].Output != bigOutput {
+		t.Fatalf("expected full toolEvents payload from detail endpoint, got lens %d/%d", len(detailResp.ToolEvents[1].Input), len(detailResp.ToolEvents[2].Output))
+	}
+
+	// Cross-topic and unknown message IDs must return 404.
+	recCross := httptest.NewRecorder()
+	h.ServeHTTP(recCross, httptest.NewRequest(http.MethodGet, "/api/v1/topics/"+otherTopic.ID+"/messages/"+doneMsg.ID+"/steps", nil))
+	if recCross.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for cross-topic steps fetch, got %d", recCross.Code)
+	}
+	recMissing := httptest.NewRecorder()
+	h.ServeHTTP(recMissing, httptest.NewRequest(http.MethodGet, "/api/v1/topics/"+tp.ID+"/messages/no-such-msg/steps", nil))
+	if recMissing.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for missing message steps fetch, got %d", recMissing.Code)
 	}
 }

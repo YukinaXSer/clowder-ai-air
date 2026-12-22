@@ -1,11 +1,13 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/engine"
 	"github.com/meow-club/clowder-ai-air/internal/store"
@@ -14,6 +16,150 @@ import (
 type httpRawToolEventsMessage struct {
 	store.Message
 	ToolEvents json.RawMessage `json:"toolEvents,omitempty"`
+}
+
+// slimToolEventWire decodes/re-encodes ToolEvent JSON without unescaping giant input/output strings.
+type slimToolEventWire struct {
+	ID           string            `json:"id"`
+	Type         string            `json:"type"`
+	ToolName     string            `json:"toolName"`
+	Input        json.RawMessage   `json:"input,omitempty"`
+	Output       json.RawMessage   `json:"output,omitempty"`
+	Status       string            `json:"status,omitempty"`
+	ExitCode     *int              `json:"exitCode,omitempty"`
+	DurationMS   int64             `json:"durationMs,omitempty"`
+	TextOffset   int               `json:"textOffset,omitempty"`
+	RefMessageID string            `json:"refMessageId,omitempty"`
+	Images       []store.ToolImage `json:"images,omitempty"`
+	Timestamp    time.Time         `json:"timestamp"`
+}
+
+var (
+	jsonEllipsisRaw    = json.RawMessage(`"…"`)
+	jsonEmptyStringRaw = json.RawMessage(`""`)
+)
+
+func hasNonEmptyJSONString(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) <= 2 || bytes.Equal(trimmed, []byte("null")) || bytes.Equal(trimmed, jsonEmptyStringRaw) {
+		return false
+	}
+	if len(trimmed) <= 64 {
+		var s string
+		if err := json.Unmarshal(trimmed, &s); err == nil {
+			return strings.TrimSpace(s) != ""
+		}
+	}
+	return true
+}
+
+func slimToolEventsRaw(raw json.RawMessage) (json.RawMessage, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) <= 2 || bytes.Equal(trimmed, []byte("null")) {
+		return raw, false
+	}
+	var wire []slimToolEventWire
+	if err := json.Unmarshal(trimmed, &wire); err != nil {
+		return raw, false
+	}
+	slimmed := false
+	for i := range wire {
+		ev := &wire[i]
+		switch ev.Type {
+		case "steer":
+			// Keep steer senderName/preview intact for inline timeline dividers.
+		case "thinking":
+			hasContent := hasNonEmptyJSONString(ev.Output) || hasNonEmptyJSONString(ev.Input)
+			if len(ev.Input) > 0 || (len(ev.Output) > 0 && !bytes.Equal(ev.Output, jsonEllipsisRaw)) {
+				slimmed = true
+			}
+			ev.Input = nil
+			if hasContent {
+				ev.Output = jsonEllipsisRaw
+			} else {
+				ev.Output = nil
+			}
+		default:
+			if hasNonEmptyJSONString(ev.Input) || hasNonEmptyJSONString(ev.Output) {
+				slimmed = true
+			}
+			ev.Input = nil
+			ev.Output = nil
+		}
+	}
+	if !slimmed {
+		return raw, false
+	}
+	out, err := json.Marshal(wire)
+	if err != nil {
+		return raw, false
+	}
+	return out, true
+}
+
+func slimToolEventsSlice(events []store.ToolEvent) ([]store.ToolEvent, bool) {
+	if len(events) == 0 {
+		return events, false
+	}
+	slimmed := false
+	out := make([]store.ToolEvent, len(events))
+	for i, ev := range events {
+		switch ev.Type {
+		case "steer":
+			out[i] = ev
+		case "thinking":
+			hasContent := strings.TrimSpace(ev.Output) != "" || strings.TrimSpace(ev.Input) != ""
+			if ev.Input != "" || (ev.Output != "" && ev.Output != "…") {
+				slimmed = true
+			}
+			ev.Input = ""
+			if hasContent {
+				ev.Output = "…"
+			} else {
+				ev.Output = ""
+			}
+			out[i] = ev
+		default:
+			if ev.Input != "" || ev.Output != "" {
+				slimmed = true
+			}
+			ev.Input = ""
+			ev.Output = ""
+			out[i] = ev
+		}
+	}
+	if !slimmed {
+		return events, false
+	}
+	return out, true
+}
+
+func slimMessagesForSummary(msgs []store.Message) {
+	for i := range msgs {
+		m := &msgs[i]
+		if m.Status == store.StatusStreaming {
+			continue
+		}
+		changed := false
+		if len(m.Thinking) > 120 {
+			m.Thinking = truncateRunes(m.Thinking, 120)
+			changed = true
+		}
+		if len(m.RawToolEvents) > 0 {
+			if nextRaw, ok := slimToolEventsRaw(m.RawToolEvents); ok {
+				m.RawToolEvents = nextRaw
+				changed = true
+			}
+		} else if len(m.ToolEvents) > 0 {
+			if nextSlice, ok := slimToolEventsSlice(m.ToolEvents); ok {
+				m.ToolEvents = nextSlice
+				changed = true
+			}
+		}
+		if changed {
+			m.ToolEventsSlimmed = true
+		}
+	}
 }
 
 func wrapMessagesForHTTP(msgs []store.Message) any {
@@ -102,6 +248,7 @@ func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
 		limit, _ = strconv.Atoi(raw)
 	}
 	compact := q.Get("compact") == "1" || q.Get("compact") == "true"
+	stepsSummary := !compact && strings.EqualFold(strings.TrimSpace(q.Get("steps")), "summary")
 
 	page, err := s.store.ListMessagesPage(r.Context(), topicID, store.MessagePageOptions{
 		AfterSeq:      afterSeq,
@@ -118,6 +265,8 @@ func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
 	s.engine.HydrateStreamingMessages(topicID, msgs)
 	if compact {
 		msgs = compactMessagesForMobile(msgs)
+	} else if stepsSummary {
+		slimMessagesForSummary(msgs)
 	}
 	var oldestSeq int64
 	if len(msgs) > 0 {
@@ -134,6 +283,38 @@ func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
 		resp["oldestSeq"] = oldestSeq
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleGetMessageSteps(w http.ResponseWriter, r *http.Request) {
+	topicID := r.PathValue("id")
+	msgID := r.PathValue("msgId")
+	msg, err := s.store.GetMessage(r.Context(), msgID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeErr(w, http.StatusNotFound, err)
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	if msg.TopicID != topicID {
+		writeErr(w, http.StatusNotFound, store.ErrNotFound)
+		return
+	}
+	if msg.Status == store.StatusStreaming {
+		single := []store.Message{msg}
+		s.engine.HydrateStreamingMessages(topicID, single)
+		msg = single[0]
+	}
+	events := msg.ToolEvents
+	if events == nil {
+		events = []store.ToolEvent{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"messageId":  msg.ID,
+		"thinking":   msg.Thinking,
+		"toolEvents": events,
+	})
 }
 
 func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request) {

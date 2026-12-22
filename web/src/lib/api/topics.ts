@@ -37,6 +37,7 @@ import type {
   TopicQueueSnapshot,
   TopicRelation,
   TopicStatus,
+  ToolEvent,
   UIStyle,
   UIStyleSnapshot,
 } from "./topicsTypes.ts";
@@ -212,12 +213,13 @@ export const topicsApi = {
   // Messages, Decisions & Routing
   listMessages: (
     topicId: string,
-    opts?: { compact?: boolean; limit?: number; beforeSeq?: number },
+    opts?: { compact?: boolean; limit?: number; beforeSeq?: number; steps?: "summary" },
   ) => {
     const qs = new URLSearchParams();
     if (opts?.compact) qs.set("compact", "1");
     if (opts?.limit && opts.limit > 0) qs.set("limit", String(opts.limit));
     if (opts?.beforeSeq && opts.beforeSeq > 0) qs.set("beforeSeq", String(opts.beforeSeq));
+    if (opts?.steps) qs.set("steps", opts.steps);
     const suffix = qs.toString() ? `?${qs.toString()}` : "";
     return req<{
       messages: Message[];
@@ -228,6 +230,14 @@ export const topicsApi = {
       oldestSeq?: number;
     }>(`/api/v1/topics/${encodeURIComponent(topicId)}/messages${suffix}`);
   },
+  getMessageSteps: (topicId: string, messageId: string) =>
+    req<{
+      messageId: string;
+      thinking: string;
+      toolEvents: ToolEvent[];
+    }>(
+      `/api/v1/topics/${encodeURIComponent(topicId)}/messages/${encodeURIComponent(messageId)}/steps`,
+    ),
   postMessage: (
     topicId: string,
     content: string,

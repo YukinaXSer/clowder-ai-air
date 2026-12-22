@@ -295,6 +295,7 @@ export interface Message {
   attachments?: Attachment[];
   thinking?: string;
   toolEvents?: ToolEvent[];
+  toolEventsSlimmed?: boolean;
   action?: ActionIntent;
   approvalId?: string;
   workRef?: WorkCardRef;
@@ -310,6 +311,7 @@ export interface Message {
   usage?: Usage;
   errorText?: string;
   createdAt: string;
+  updatedAt?: string;
 }
 
 export interface ApprovalPreviewRow {

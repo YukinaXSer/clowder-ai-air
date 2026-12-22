@@ -23,6 +23,7 @@ import { upsertActiveTopic } from "../lib/topicFilter";
 import {
   applyTopicStreamEvent,
   reconcileTopicMessagesSnapshot,
+  stabilizeReconciledMessages,
   type TopicStreamEvent,
 } from "../lib/topicStream";
 import {
@@ -206,6 +207,35 @@ function applyBatchedTopicStreamFlush(params: {
   }
 }
 
+function isSameActiveState(
+  prev: TopicActiveState,
+  topicId: string,
+  agents: string[],
+  states: Record<string, ActiveAgentState>,
+): boolean {
+  if (prev.topicId !== topicId || prev.agents.length !== agents.length) return false;
+  for (let i = 0; i < agents.length; i += 1) {
+    if (prev.agents[i] !== agents[i]) return false;
+  }
+  const prevKeys = Object.keys(prev.states);
+  const nextKeys = Object.keys(states);
+  if (prevKeys.length !== nextKeys.length) return false;
+  for (const k of nextKeys) {
+    const a = prev.states[k];
+    const b = states[k];
+    if (
+      !a ||
+      a.messageId !== b.messageId ||
+      a.activity !== b.activity ||
+      a.startedAt !== b.startedAt ||
+      a.lastEventAt !== b.lastEventAt
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function createTopicStreamController(params: {
   topicId: string;
   topicCacheKey: string;
@@ -236,7 +266,10 @@ function createTopicStreamController(params: {
     const priorEvents = activeSync && activeSync.token === 0 ? activeSync.events : [];
     activeSync = { token, events: priorEvents };
     try {
-      const msgRes = await api.listMessages(topicId, { limit: DESKTOP_MESSAGES_PAGE_LIMIT });
+      const msgRes = await api.listMessages(topicId, {
+        limit: DESKTOP_MESSAGES_PAGE_LIMIT,
+        steps: "summary",
+      });
       if (isCancelled() || activeTopicIdRef.current !== topicId || token !== syncToken) {
         return false;
       }
@@ -249,29 +282,47 @@ function createTopicStreamController(params: {
       const latestHasMore = Boolean(msgRes.hasMore);
       const nextStates = msgRes.activeAgentStates ?? {};
       setTopicMessages((prev) => {
+        const sameTopic = prev.topicId === topicId;
         const merged =
-          prev.topicId === topicId && prev.items.length > 0
+          sameTopic && prev.items.length > 0
             ? reconcilePagedSnapshot(prev.items, prev.hasMore, latestItems, latestHasMore)
             : {
                 items: latestItems,
                 hasMore: latestHasMore,
                 oldestSeq: msgRes.oldestSeq ?? latestItems[0]?.seq ?? 0,
               };
+        const stabilizedItems = sameTopic
+          ? stabilizeReconciledMessages(prev.items, merged.items)
+          : merged.items;
         setCached(
           topicCacheKey,
-          buildCachedTopicSnapshot(merged.items, merged.hasMore, msgRes.activeAgents, nextStates),
+          buildCachedTopicSnapshot(stabilizedItems, merged.hasMore, msgRes.activeAgents, nextStates),
           { bucketPrefix: VIEW_CACHE_KEYS.topicMessagesPrefix, maxBucketEntries: TOPIC_CACHE_MAX_ENTRIES },
         );
+        if (
+          sameTopic &&
+          prev.loaded &&
+          !prev.loadingOlder &&
+          prev.items === stabilizedItems &&
+          prev.hasMore === merged.hasMore &&
+          prev.oldestSeq === merged.oldestSeq
+        ) {
+          return prev;
+        }
         return {
           topicId,
-          items: merged.items,
+          items: stabilizedItems,
           loaded: true,
           hasMore: merged.hasMore,
           oldestSeq: merged.oldestSeq,
           loadingOlder: false,
         };
       });
-      setTopicActive({ topicId, agents: msgRes.activeAgents, states: nextStates });
+      setTopicActive((prev) =>
+        isSameActiveState(prev, topicId, msgRes.activeAgents, nextStates)
+          ? prev
+          : { topicId, agents: msgRes.activeAgents, states: nextStates },
+      );
       if (msgRes.queue) setTopicQueue(msgRes.queue);
       if (latestHasMore || latestItems.some((m) => Boolean(m.approvalId))) {
         void api
@@ -304,8 +355,6 @@ interface TopicEventHandlersParams {
   topicId: string;
   topicCacheKey: string;
   isCancelled: () => boolean;
-  fallbackTimer: number;
-  fetchAndMarkRead: () => void;
   syncMessagesSnapshot: () => Promise<boolean>;
   dispatchStreamEvent: (ev: TopicStreamEvent, touch?: StreamAgentTouch) => void;
   creatingNewTopicRef: React.RefObject<boolean>;
@@ -384,16 +433,12 @@ function buildTopicEventHandlers(
   params: TopicEventHandlersParams,
 ): Parameters<typeof subscribeTopicEvents>[1] {
   const {
-    topicId, isCancelled, fallbackTimer, fetchAndMarkRead, syncMessagesSnapshot,
+    topicId, isCancelled, syncMessagesSnapshot,
     dispatchStreamEvent, creatingNewTopicRef, markReadIfVisible, refreshTopics,
     scheduleWorktreeRefresh, setFsReconnectTick,
   } = params;
 
   return {
-    onReady: () => {
-      window.clearTimeout(fallbackTimer);
-      if (!isCancelled()) fetchAndMarkRead();
-    },
     onReconnect: () => {
       if (!isCancelled()) {
         void syncMessagesSnapshot();
@@ -596,6 +641,7 @@ export function useTopicStream(options: UseTopicStreamOptions) {
       const res = await api.listMessages(tid, {
         limit: DESKTOP_MESSAGES_PAGE_LIMIT,
         beforeSeq: st.oldestSeq,
+        steps: "summary",
       });
       if (activeTopicIdRef.current !== tid) return;
       const nextHasMore = Boolean(res.hasMore);
@@ -624,7 +670,7 @@ export function useTopicStream(options: UseTopicStreamOptions) {
     loadingOlderTopicRef.current = tid;
     setTopicMessages((prev) => (prev.topicId === tid ? { ...prev, loadingOlder: true } : prev));
     try {
-      const res = await api.listMessages(tid);
+      const res = await api.listMessages(tid, { steps: "summary" });
       if (activeTopicIdRef.current !== tid) return;
       setTopicMessages((prev) => {
         if (prev.topicId !== tid) return prev;
@@ -653,7 +699,6 @@ export function useTopicStream(options: UseTopicStreamOptions) {
     }
     const topicId = activeTopicId;
     let cancelled = false;
-    let fetchedOnce = false;
     const topicCacheKey = `${VIEW_CACHE_KEYS.topicMessagesPrefix}${topicId}`;
     seedTopicStreamStateFromCache({
       topicId, topicCacheKey, topics: topicsRef.current, externalTopic: externalTopicRef.current,
@@ -665,20 +710,16 @@ export function useTopicStream(options: UseTopicStreamOptions) {
       setTopicMessages, setTopicActive, setTopicQueue, setTopicApprovals,
     });
     const fetchAndMarkRead = () => {
-      fetchedOnce = true;
       void syncMessagesSnapshot().then((ok) => {
         if (!cancelled && ok && !creatingNewTopicRef.current) markReadIfVisible(topicId);
       });
     };
-    const fallbackTimer = window.setTimeout(() => {
-      if (!cancelled && !fetchedOnce) fetchAndMarkRead();
-    }, 350);
 
     const unsub = subscribeTopicEvents(
       topicId,
       buildTopicEventHandlers({
-        topicId, topicCacheKey, isCancelled: () => cancelled, fallbackTimer,
-        fetchAndMarkRead, syncMessagesSnapshot, dispatchStreamEvent,
+        topicId, topicCacheKey, isCancelled: () => cancelled,
+        syncMessagesSnapshot, dispatchStreamEvent,
         creatingNewTopicRef, promptedAuthMsgIdsRef, fsTreeListenerRef,
         markReadIfVisible, refreshTopics, scheduleWorktreeRefresh,
         setTopics, setExternalTopic, setActiveTopicId, setTopicActive,
@@ -686,9 +727,10 @@ export function useTopicStream(options: UseTopicStreamOptions) {
       }),
       watchClientId,
     );
+    // Start snapshot fetch in parallel with SSE subscription instead of waiting for SSE ready.
+    fetchAndMarkRead();
     return () => {
       cancelled = true;
-      window.clearTimeout(fallbackTimer);
       disposeStream();
       unsub();
     };

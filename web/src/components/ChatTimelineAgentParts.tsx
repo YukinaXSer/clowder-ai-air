@@ -188,6 +188,7 @@ function AgentTimelineBlockItem({
         message={m}
         topicId={props.topicId}
         agents={props.agents}
+        blockId={block.id}
         drawerModelLine={props.drawerModelLine}
         onOpenFile={props.onOpenFile}
         onOpenLightbox={props.onOpenLightbox}

@@ -12,12 +12,10 @@ import {
   Wrench,
 } from "lucide-react";
 import { memo, useMemo, useState } from "react";
-import { api, type Agent, type Message, type ToolEvent, type ToolImage } from "../lib/api";
+import { type Agent, type Message, type ToolEvent, type ToolImage } from "../lib/api";
 import { useI18n } from "../lib/i18n";
 import { formatStepDuration } from "../lib/messageTimeline";
-import { openWebLink } from "../lib/openRouter";
 import {
-  basenameOf,
   buildLivePreviewText,
   buildProcessTimeline,
   formatInputPayload,
@@ -27,10 +25,14 @@ import {
   type ProcessItem,
   type ToolCategory,
 } from "../lib/processStepsModel";
-import { isToolSnapshot } from "../lib/topicImages";
 import { useFileActions } from "../ui/FileContextMenu";
 import { MarkdownContent } from "./markdown/MarkdownContent";
-import { RelayImage } from "../ui/RelayImage";
+import {
+  collectProcessGroupImages,
+  resolveHydratedBlockEvents,
+  ToolImageGrid,
+  useHydratedMessageSteps,
+} from "./ProcessStepsParts";
 import { WorkingIndicator } from "../ui/WorkingIndicator";
 import "../styles/process-steps.css";
 
@@ -103,114 +105,6 @@ function TruncatedPre({ text, className }: { text: string; className?: string })
         </button>
       )}
     </>
-  );
-}
-
-function ToolImageTile({
-  img,
-  label,
-  onOpenLightbox,
-}: {
-  img: ToolImage;
-  label: string;
-  onOpenLightbox?: (img: { src: string; alt?: string; fileRef?: string }) => void;
-}) {
-  const { L } = useI18n();
-  const fileActions = useFileActions();
-  const [isSmall, setIsSmall] = useState(false);
-
-  const openImg = () => {
-    if (onOpenLightbox) {
-      onOpenLightbox({ src: img.url, alt: label, fileRef: img.path });
-    } else {
-      void openWebLink(img.url, { allowLocalPath: true });
-    }
-  };
-  const tooltip = img.path
-    ? L(`${img.path}（点击查看大图）`, `${img.path} (click to zoom)`)
-    : L(`${label}（点击查看大图）`, `${label} (click to zoom)`);
-
-  return (
-    <button
-      type="button"
-      className={`ps-media-tile${isSmall ? " is-small" : ""}`}
-      title={tooltip}
-      aria-label={L(`查看图片 ${label}`, `View image ${label}`)}
-      onClick={(e) => {
-        e.stopPropagation();
-        openImg();
-      }}
-      onContextMenu={async (e) => {
-        if (!fileActions) return;
-        let fileRef = img.path;
-        if (isToolSnapshot(img.url)) {
-          e.preventDefault();
-          e.stopPropagation();
-          const tile = e.currentTarget;
-          fileRef = await api.resolveToolImage(img.url, img.path).then((r) => r.path, () => img.path);
-          if (!tile.isConnected) return;
-        }
-        if (!fileRef) return;
-        const downloadUrl = `${img.url}${img.url.includes("?") ? "&" : "?"}download=1`;
-        fileActions.openContextMenu(e, {
-          fileRef,
-          label,
-          imageSrc: img.url,
-          downloadUrl,
-          onOpenLightbox: openImg,
-        });
-      }}
-    >
-      <RelayImage
-        src={img.url}
-        alt={label}
-        loading="lazy"
-        onLoad={(e) => {
-          const el = e.currentTarget;
-          if (
-            el.naturalWidth > 0 &&
-            el.naturalHeight > 0 &&
-            el.naturalWidth < 72 &&
-            el.naturalHeight < 72
-          ) {
-            setIsSmall(true);
-          }
-        }}
-      />
-      <span className="ps-media-label" aria-hidden="true">
-        {label}
-      </span>
-    </button>
-  );
-}
-
-function ToolImageGrid({
-  images,
-  compact = false,
-  onOpenLightbox,
-}: {
-  images: ToolImage[];
-  compact?: boolean;
-  onOpenLightbox?: (img: { src: string; alt?: string; fileRef?: string }) => void;
-}) {
-  const { L } = useI18n();
-  if (images.length === 0) return null;
-  return (
-    <div
-      className={`ps-media-strip${images.length === 1 ? " is-single" : ""}${compact ? " is-compact" : ""}`}
-    >
-      {images.map((img, idx) => {
-        const label = img.name || (img.path ? basenameOf(img.path) : L("图片", "Image"));
-        return (
-          <ToolImageTile
-            key={`${img.url}-${idx}`}
-            img={img}
-            label={label}
-            onOpenLightbox={onOpenLightbox}
-          />
-        );
-      })}
-    </div>
   );
 }
 
@@ -587,24 +481,11 @@ function ProcessStepRow({
   );
 }
 
-function collectProcessGroupImages(items: ProcessItem[]): ToolImage[] {
-  const out: ToolImage[] = [];
-  const seen = new Set<string>();
-  for (const item of items) {
-    if (item.kind !== "tool" || !item.images || item.images.length === 0) continue;
-    for (const img of item.images) {
-      if (!img.url || seen.has(img.url)) continue;
-      seen.add(img.url);
-      out.push(img);
-    }
-  }
-  return out;
-}
-
 export interface ProcessStepsProps {
   message: Message;
   topicId: string;
   agents: Agent[];
+  blockId?: string;
   drawerModelLine?: string;
   onOpenFile: (path: string) => void;
   onOpenLightbox?: (img: { src: string; alt?: string; fileRef?: string }) => void;
@@ -688,6 +569,7 @@ export const ProcessSteps = memo(function ProcessSteps({
   message,
   topicId,
   agents,
+  blockId,
   drawerModelLine,
   onOpenFile,
   onOpenLightbox,
@@ -705,24 +587,38 @@ export const ProcessSteps = memo(function ProcessSteps({
 
   const effectiveStatus =
     streamingOverride !== undefined ? (streamingOverride ? "streaming" : "complete") : message.status;
+  const isStreaming = effectiveStatus === "streaming";
+  const needsHydration = Boolean(message.toolEventsSlimmed && !isStreaming);
+  const hydrated = useHydratedMessageSteps(topicId, message, needsHydration, groupOpen);
+
+  const resolvedSource = useMemo(() => {
+    if (hydrated.detail) {
+      const resolved = resolveHydratedBlockEvents(message, hydrated.detail, blockId, eventsOverride);
+      return {
+        thinking: includeLegacyThinking ? resolved.thinking : undefined,
+        toolEvents: resolved.toolEvents,
+        status: effectiveStatus,
+      };
+    }
+    return eventsOverride !== undefined
+      ? {
+          thinking: includeLegacyThinking ? message.thinking : undefined,
+          toolEvents: eventsOverride,
+          status: effectiveStatus,
+        }
+      : message;
+  }, [blockId, effectiveStatus, eventsOverride, hydrated.detail, includeLegacyThinking, message]);
+
   const items = useMemo(
     () =>
-      buildProcessTimeline(
-        eventsOverride !== undefined
-          ? {
-              thinking: includeLegacyThinking ? message.thinking : undefined,
-              toolEvents: eventsOverride,
-              status: effectiveStatus,
-            }
-          : message,
-        resolvedLocale,
-      ),
-    [eventsOverride, includeLegacyThinking, effectiveStatus, message, resolvedLocale],
+      buildProcessTimeline(resolvedSource, resolvedLocale, {
+        skipTargetSummary: !groupOpen && !isStreaming,
+      }),
+    [resolvedSource, resolvedLocale, groupOpen, isStreaming],
   );
   const groupImages = useMemo(() => collectProcessGroupImages(items), [items]);
   if (items.length === 0) return null;
 
-  const isStreaming = effectiveStatus === "streaming";
   const summary = summarizeProcessTimeline(
     items,
     isStreaming,
@@ -761,23 +657,37 @@ export const ProcessSteps = memo(function ProcessSteps({
         <ToolImageGrid images={groupImages} onOpenLightbox={onOpenLightbox} />
       )}
 
-      {groupOpen && (
-        <ProcessStepsDrawerList
-          items={items}
-          expandedSteps={expandedSteps}
-          onToggleStep={(id) => setExpandedSteps((prev) => ({ ...prev, [id]: !prev[id] }))}
-          topicId={topicId}
-          agents={agents}
-          summaryLive={summary.live}
-          runningToolId={runningToolId}
-          silentHint={silentHint}
-          showFooterMeta={showFooterMeta}
-          drawerModelLine={drawerModelLine}
-          message={message}
-          onOpenFile={onOpenFile}
-          onOpenLightbox={onOpenLightbox}
-        />
-      )}
+      {groupOpen &&
+        (needsHydration && !hydrated.detail ? (
+          <div className="ps-list">
+            {hydrated.error ? (
+              <div className="ps-empty">
+                <span>{L("步骤详情加载失败", "Failed to load step details")}</span>{" "}
+                <button type="button" className="ps-trunc-btn" onClick={hydrated.retry}>
+                  {L("重试", "Retry")}
+                </button>
+              </div>
+            ) : (
+              <div className="ps-empty">{L("正在加载步骤详情…", "Loading step details…")}</div>
+            )}
+          </div>
+        ) : (
+          <ProcessStepsDrawerList
+            items={items}
+            expandedSteps={expandedSteps}
+            onToggleStep={(id) => setExpandedSteps((prev) => ({ ...prev, [id]: !prev[id] }))}
+            topicId={topicId}
+            agents={agents}
+            summaryLive={summary.live}
+            runningToolId={runningToolId}
+            silentHint={silentHint}
+            showFooterMeta={showFooterMeta}
+            drawerModelLine={drawerModelLine}
+            message={message}
+            onOpenFile={onOpenFile}
+            onOpenLightbox={onOpenLightbox}
+          />
+        ))}
     </div>
   );
 });

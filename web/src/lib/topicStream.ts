@@ -237,3 +237,67 @@ export function reconcileTopicMessagesSnapshot(
   }
   return next;
 }
+
+function canReuseMessageSnapshot(prev: Message, next: Message): boolean {
+  if (
+    prev.id !== next.id ||
+    prev.seq !== next.seq ||
+    prev.status !== next.status ||
+    prev.content !== next.content ||
+    (prev.updatedAt ?? "") !== (next.updatedAt ?? "") ||
+    (prev.streamRev ?? 0) !== (next.streamRev ?? 0) ||
+    (prev.errorText ?? "") !== (next.errorText ?? "") ||
+    (prev.approvalId ?? "") !== (next.approvalId ?? "") ||
+    (prev.pingReason ?? "") !== (next.pingReason ?? "") ||
+    (prev.routingNote ?? "") !== (next.routingNote ?? "") ||
+    (prev.workRefs?.length ?? 0) !== (next.workRefs?.length ?? 0) ||
+    (prev.attachments?.length ?? 0) !== (next.attachments?.length ?? 0) ||
+    (prev.action?.action ?? "") !== (next.action?.action ?? "") ||
+    (prev.toolEvents?.length ?? 0) !== (next.toolEvents?.length ?? 0)
+  ) {
+    return false;
+  }
+  if (prev.status === "streaming") {
+    return (prev.thinking ?? "") === (next.thinking ?? "");
+  }
+  // If we already hold full steps and the refresh returned slimmed steps, keep the fuller copy.
+  if (!prev.toolEventsSlimmed && next.toolEventsSlimmed) {
+    return true;
+  }
+  if (Boolean(prev.toolEventsSlimmed) !== Boolean(next.toolEventsSlimmed)) {
+    return false;
+  }
+  return (prev.usage?.inputTokens ?? 0) === (next.usage?.inputTokens ?? 0) &&
+    (prev.usage?.outputTokens ?? 0) === (next.usage?.outputTokens ?? 0);
+}
+
+/**
+ * Preserves object and array identity for unchanged messages when a background snapshot
+ * refreshes cached topic data, preventing unnecessary React.memo invalidation across rows.
+ */
+export function stabilizeReconciledMessages(
+  prevItems: readonly Message[],
+  nextItems: Message[],
+): Message[] {
+  if (prevItems.length === 0 || nextItems.length === 0) return nextItems;
+  const prevById = new Map<string, Message>();
+  for (const m of prevItems) prevById.set(m.id, m);
+
+  let sameArray = prevItems.length === nextItems.length;
+  let reusedAny = false;
+  const out: Message[] = [];
+  for (let i = 0; i < nextItems.length; i += 1) {
+    const nextMsg = nextItems[i];
+    const prevMsg = prevById.get(nextMsg.id);
+    if (prevMsg && canReuseMessageSnapshot(prevMsg, nextMsg)) {
+      out.push(prevMsg);
+      reusedAny = true;
+      if (sameArray && prevItems[i] !== prevMsg) sameArray = false;
+    } else {
+      out.push(nextMsg);
+      sameArray = false;
+    }
+  }
+  if (sameArray) return prevItems as Message[];
+  return reusedAny ? out : nextItems;
+}

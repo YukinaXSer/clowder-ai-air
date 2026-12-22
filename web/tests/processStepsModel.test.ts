@@ -165,3 +165,42 @@ test("aligns single running subagent preview and honors explicit locale override
   assert.equal(enInput.label, "Subagent task");
   assert.match(enInput.text, /Role: Backend Reviewer/);
 });
+
+test("skipTargetSummary omits JSON input parsing while preserving summary categories and images", () => {
+  const items = buildProcessTimeline(
+    {
+      status: "complete",
+      toolEvents: [
+        {
+          id: "cmd-1",
+          type: "tool_use",
+          toolName: "run_command",
+          input: JSON.stringify({ CommandLine: "echo should-not-be-parsed" }),
+          status: "ok",
+          timestamp: "",
+        },
+        {
+          id: "cmd-1",
+          type: "tool_result",
+          toolName: "run_command",
+          output: "",
+          status: "ok",
+          durationMs: 900,
+          images: [{ url: "/api/v1/topics/t1/attachments/img1", name: "preview.png" }],
+          timestamp: "",
+        },
+      ],
+    },
+    "zh",
+    { skipTargetSummary: true },
+  );
+  assert.equal(items.length, 1);
+  assert.equal(items[0].kind, "tool");
+  if (items[0].kind === "tool") {
+    assert.equal(items[0].target, "");
+    assert.equal(items[0].category, "shell");
+    assert.equal(items[0].images?.length, 1);
+  }
+  const summary = summarizeProcessTimeline(items, false, true, undefined, "zh");
+  assert.equal(summary.text, "运行了 1 个命令");
+});

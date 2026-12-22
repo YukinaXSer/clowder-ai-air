@@ -354,9 +354,11 @@ function mergeToolResultIntoTimeline(
 export function buildProcessTimeline(
   message: Pick<Message, "thinking" | "toolEvents" | "status">,
   locale?: Locale,
+  opts?: { skipTargetSummary?: boolean },
 ): ProcessItem[] {
   const events: ToolEvent[] = message.toolEvents ?? [];
   const isStreaming = message.status === "streaming";
+  const skipTargetSummary = Boolean(opts?.skipTargetSummary);
   const items: ProcessItem[] = [];
   const toolIndexById = new Map<string, number>();
   let hasInlineThinking = false;
@@ -374,7 +376,7 @@ export function buildProcessTimeline(
       const idx = items.length;
       items.push({
         id, kind: "tool", toolName: ev.toolName, category, verb,
-        target: summarizeToolTarget(ev.toolName, ev.input ?? "", locale),
+        target: skipTargetSummary ? "" : summarizeToolTarget(ev.toolName, ev.input ?? "", locale),
         rawInput: ev.input ?? "", rawOutput: ev.output ?? "",
         status: isStreaming ? "running" : ev.status === "error" ? "error" : "ok",
         exitCode: ev.exitCode, durationMs: ev.durationMs,

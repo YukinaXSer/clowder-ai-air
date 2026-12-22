@@ -491,38 +491,39 @@ type Attachment struct {
 }
 
 type Message struct {
-	ID               string          `json:"id"`
-	TopicID          string          `json:"topicId"`
-	Seq              int64           `json:"seq"`
-	Channel          MessageChannel  `json:"channel,omitempty"`
-	SenderType       SenderType      `json:"senderType"`
-	SenderName       string          `json:"senderName,omitempty"`
-	AgentID          string          `json:"agentId,omitempty"`
-	RecipientAgentID string          `json:"recipientAgentId,omitempty"`
-	PeerTopicID      string          `json:"peerTopicId,omitempty"`
-	PeerTopicTitle   string          `json:"peerTopicTitle,omitempty"`
-	PeerDirection    PeerDirection   `json:"peerDirection,omitempty"`
-	Content          string          `json:"content"`
-	Attachments      []Attachment    `json:"attachments,omitempty"`
-	Thinking         string          `json:"thinking,omitempty"`
-	ToolEvents       []ToolEvent     `json:"toolEvents,omitempty"`
-	RawToolEvents    json.RawMessage `json:"-"` // optional raw JSON passthrough for read-only HTTP responses
-	Action           *ActionIntent   `json:"action,omitempty"`
-	ApprovalID       string          `json:"approvalId,omitempty"`
-	WorkRefs         []WorkCardRef   `json:"workRefs,omitempty"`
-	EventMeta        *EventMeta      `json:"eventMeta,omitempty"`
-	ScheduleMeta     *ScheduleMeta   `json:"scheduleMeta,omitempty"`
-	RoutingNote      string          `json:"routingNote,omitempty"`
-	PingReason       string          `json:"pingReason,omitempty"`
-	Status           MessageStatus   `json:"status"`
-	StreamRev        int64           `json:"streamRev,omitempty"`
-	PreserveSeq      bool            `json:"-"`
-	TriggerMessageID string          `json:"triggerMessageId,omitempty"`
-	HopDepth         int             `json:"hopDepth,omitempty"`
-	Usage            *Usage          `json:"usage,omitempty"`
-	ErrorText        string          `json:"errorText,omitempty"`
-	CreatedAt        time.Time       `json:"createdAt"`
-	UpdatedAt        time.Time       `json:"updatedAt,omitempty"`
+	ID                string          `json:"id"`
+	TopicID           string          `json:"topicId"`
+	Seq               int64           `json:"seq"`
+	Channel           MessageChannel  `json:"channel,omitempty"`
+	SenderType        SenderType      `json:"senderType"`
+	SenderName        string          `json:"senderName,omitempty"`
+	AgentID           string          `json:"agentId,omitempty"`
+	RecipientAgentID  string          `json:"recipientAgentId,omitempty"`
+	PeerTopicID       string          `json:"peerTopicId,omitempty"`
+	PeerTopicTitle    string          `json:"peerTopicTitle,omitempty"`
+	PeerDirection     PeerDirection   `json:"peerDirection,omitempty"`
+	Content           string          `json:"content"`
+	Attachments       []Attachment    `json:"attachments,omitempty"`
+	Thinking          string          `json:"thinking,omitempty"`
+	ToolEvents        []ToolEvent     `json:"toolEvents,omitempty"`
+	ToolEventsSlimmed bool            `json:"toolEventsSlimmed,omitempty"` // read-only HTTP hint when step payloads are omitted for lazy expansion
+	RawToolEvents     json.RawMessage `json:"-"`                           // optional raw JSON passthrough for read-only HTTP responses
+	Action            *ActionIntent   `json:"action,omitempty"`
+	ApprovalID        string          `json:"approvalId,omitempty"`
+	WorkRefs          []WorkCardRef   `json:"workRefs,omitempty"`
+	EventMeta         *EventMeta      `json:"eventMeta,omitempty"`
+	ScheduleMeta      *ScheduleMeta   `json:"scheduleMeta,omitempty"`
+	RoutingNote       string          `json:"routingNote,omitempty"`
+	PingReason        string          `json:"pingReason,omitempty"`
+	Status            MessageStatus   `json:"status"`
+	StreamRev         int64           `json:"streamRev,omitempty"`
+	PreserveSeq       bool            `json:"-"`
+	TriggerMessageID  string          `json:"triggerMessageId,omitempty"`
+	HopDepth          int             `json:"hopDepth,omitempty"`
+	Usage             *Usage          `json:"usage,omitempty"`
+	ErrorText         string          `json:"errorText,omitempty"`
+	CreatedAt         time.Time       `json:"createdAt"`
+	UpdatedAt         time.Time       `json:"updatedAt,omitempty"`
 }
 
 type AgentSession struct {

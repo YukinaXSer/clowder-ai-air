@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { ChevronDown, ChevronUp } from "lucide-react";
 import { useI18n } from "../lib/i18n";
 import {
@@ -23,31 +23,60 @@ interface Props {
   children: ReactNode;
 }
 
+const FOLD_THRESHOLD_PX = 340;
+const heightListeners = new WeakMap<Element, (height: number) => void>();
+let sharedHeightObserver: ResizeObserver | null = null;
+
+function getEntryHeight(entry: ResizeObserverEntry): number {
+  const borderBox = entry.borderBoxSize?.[0];
+  if (borderBox && Number.isFinite(borderBox.blockSize)) {
+    return borderBox.blockSize;
+  }
+  return entry.contentRect.height;
+}
+
+function getSharedHeightObserver(): ResizeObserver | null {
+  if (typeof ResizeObserver === "undefined") return null;
+  if (!sharedHeightObserver) {
+    sharedHeightObserver = new ResizeObserver((entries) => {
+      if (document.body.classList.contains("is-col-resizing")) return;
+      for (const entry of entries) {
+        heightListeners.get(entry.target)?.(getEntryHeight(entry));
+      }
+    });
+  }
+  return sharedHeightObserver;
+}
+
 function useMeasuredContentHeight(
   contentRef: RefObject<HTMLDivElement | null>,
   settled: boolean,
 ): number {
   const [height, setHeight] = useState(0);
 
-  useLayoutEffect(() => {
+  useEffect(() => {
     if (!settled) return;
     const el = contentRef.current;
     if (!el) return;
-    let timer: number | undefined;
-    const measure = () => {
-      window.clearTimeout(timer);
-      if (document.body.classList.contains("is-col-resizing")) {
-        timer = window.setTimeout(measure, 100);
-        return;
-      }
+    const observer = getSharedHeightObserver();
+    if (!observer) {
       setHeight(el.offsetHeight);
+      return;
+    }
+    const onHeight = (nextHeight: number) => {
+      const rounded = Math.round(nextHeight);
+      setHeight((prev) => {
+        const prevExceeds = prev > FOLD_THRESHOLD_PX;
+        const nextExceeds = rounded > FOLD_THRESHOLD_PX;
+        if (prevExceeds === nextExceeds) return prev;
+        return rounded;
+      });
     };
-    measure();
-    const observer = new ResizeObserver(measure);
+    heightListeners.set(el, onHeight);
     observer.observe(el);
     return () => {
-      observer.disconnect();
-      window.clearTimeout(timer);
+      observer.unobserve(el);
+      heightListeners.delete(el);
     };
   }, [contentRef, settled]);
 

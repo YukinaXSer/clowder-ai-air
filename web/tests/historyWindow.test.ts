@@ -29,8 +29,8 @@ test("computeWindowBounds slices the latest items and reports hidden count", () 
     hiddenCount: 0,
   });
   assert.deepEqual(computeWindowBounds(286, HISTORY_WINDOW_INITIAL), {
-    startIndex: 246,
-    hiddenCount: 246,
+    startIndex: 286 - HISTORY_WINDOW_INITIAL,
+    hiddenCount: 286 - HISTORY_WINDOW_INITIAL,
   });
 });
 

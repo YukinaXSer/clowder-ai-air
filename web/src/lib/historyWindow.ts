@@ -1,4 +1,4 @@
-export const HISTORY_WINDOW_INITIAL = 40;
+export const HISTORY_WINDOW_INITIAL = 16;
 export const HISTORY_WINDOW_STEP = 40;
 export const HISTORY_WINDOW_CONTEXT = 10;
 export const DESKTOP_MESSAGES_PAGE_LIMIT = 60;
