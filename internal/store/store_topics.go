@@ -47,42 +47,60 @@ func (s *Store) ListProjects(ctx context.Context) ([]Project, error) {
 	return out, rows.Err()
 }
 
-func (s *Store) EnsureProject(ctx context.Context, name, dirPath string) (Project, error) {
-	cleanPath := filepath.Clean(strings.TrimSpace(dirPath))
-	if cleanPath == "" || cleanPath == "." {
-		return Project{}, errors.New("project path is required")
-	}
-
+func (s *Store) getProjectByPath(ctx context.Context, cleanPath string) (Project, error) {
 	var existing Project
 	var createdRaw string
-	err := s.db.QueryRowContext(ctx, `SELECT id, name, path, created_at, topic_groups_json FROM projects WHERE path = ?`, cleanPath).
-		Scan(&existing.ID, &existing.Name, &existing.Path, &createdRaw, groupList{&existing.TopicGroups})
-	if err == nil {
-		existing.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdRaw)
-		return existing, nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return Project{}, err
-	}
-
-	if strings.TrimSpace(name) == "" {
-		name = filepath.Base(cleanPath)
-	}
-	p := Project{
-		TopicGroups: []string{},
-		ID:          uuid.NewString()[:8],
-		Name:        name,
-		Path:        cleanPath,
-		CreatedAt:   time.Now().UTC(),
-	}
-	_, err = s.db.ExecContext(ctx,
-		`INSERT INTO projects (id, name, path, created_at) VALUES (?, ?, ?, ?)`,
-		p.ID, p.Name, p.Path, formatSortableTimestamp(p.CreatedAt),
-	)
+	err := s.db.QueryRowContext(ctx,
+		`SELECT id, name, path, created_at, topic_groups_json FROM projects WHERE path = ?`,
+		cleanPath,
+	).Scan(&existing.ID, &existing.Name, &existing.Path, &createdRaw, groupList{&existing.TopicGroups})
 	if err != nil {
 		return Project{}, err
 	}
-	return p, nil
+	existing.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdRaw)
+	return existing, nil
+}
+
+func (s *Store) EnsureProject(ctx context.Context, name, dirPath string) (Project, error) {
+	trimmed := strings.TrimSpace(dirPath)
+	if trimmed == "" {
+		return Project{}, ErrInvalidProjectPath
+	}
+	cleanPath := filepath.Clean(trimmed)
+	if cleanPath == "" || cleanPath == "." {
+		return Project{}, ErrInvalidProjectPath
+	}
+
+	if existing, err := s.getProjectByPath(ctx, cleanPath); err == nil {
+		return existing, nil
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return Project{}, err
+	}
+
+	cleanName := strings.TrimSpace(name)
+	if cleanName == "" {
+		cleanName = filepath.Base(cleanPath)
+	}
+
+	// Atomically insert-or-ignore on UNIQUE(path), then read back the authoritative row so
+	// concurrent callers racing on the same new directory converge on the single project row.
+	for attempt := 0; attempt < 2; attempt++ {
+		_, err := s.db.ExecContext(ctx,
+			`INSERT INTO projects (id, name, path, created_at) VALUES (?, ?, ?, ?) ON CONFLICT(path) DO NOTHING`,
+			uuid.NewString()[:8], cleanName, cleanPath, formatSortableTimestamp(time.Now().UTC()),
+		)
+		if err != nil {
+			return Project{}, err
+		}
+		existing, err := s.getProjectByPath(ctx, cleanPath)
+		if err == nil {
+			return existing, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return Project{}, err
+		}
+	}
+	return Project{}, errors.New("project disappeared during creation")
 }
 
 func (s *Store) DeleteProject(ctx context.Context, id string) error {

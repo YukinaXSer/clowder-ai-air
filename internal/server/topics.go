@@ -42,6 +42,29 @@ func (s *Server) publishProjectsChanged(ctx context.Context, deletedProjectID st
 	})
 }
 
+func writeEnsureProjectErr(w http.ResponseWriter, err error) {
+	if errors.Is(err, store.ErrInvalidProjectPath) {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeErr(w, http.StatusInternalServerError, errors.New("failed to register project"))
+}
+
+func (s *Server) resolveTopicProjectIDs(ctx context.Context, projectIDs, projectPaths []string) ([]string, error) {
+	pids := append([]string{}, projectIDs...)
+	for _, rawPath := range projectPaths {
+		if strings.TrimSpace(rawPath) == "" {
+			continue
+		}
+		p, err := s.store.EnsureProject(ctx, "", rawPath)
+		if err != nil {
+			return nil, err
+		}
+		pids = append(pids, p.ID)
+	}
+	return pids, nil
+}
+
 func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Name string `json:"name"`
@@ -53,7 +76,7 @@ func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 	}
 	p, err := s.store.EnsureProject(r.Context(), body.Name, body.Path)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
+		writeEnsureProjectErr(w, err)
 		return
 	}
 	s.publishProjectsChanged(r.Context(), "")
@@ -161,17 +184,10 @@ func (s *Server) handleCreateTopic(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	pids := append([]string{}, body.ProjectIDs...)
-	for _, rawPath := range body.ProjectPaths {
-		if strings.TrimSpace(rawPath) == "" {
-			continue
-		}
-		p, err := s.store.EnsureProject(r.Context(), "", rawPath)
-		if err != nil {
-			writeErr(w, http.StatusBadRequest, err)
-			return
-		}
-		pids = append(pids, p.ID)
+	pids, err := s.resolveTopicProjectIDs(r.Context(), body.ProjectIDs, body.ProjectPaths)
+	if err != nil {
+		writeEnsureProjectErr(w, err)
+		return
 	}
 
 	titleSource := store.TitleSourceAuto
@@ -407,17 +423,10 @@ func (s *Server) handleSetTopicProjects(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	pids := append([]string{}, body.ProjectIDs...)
-	for _, rawPath := range body.ProjectPaths {
-		if strings.TrimSpace(rawPath) == "" {
-			continue
-		}
-		p, err := s.store.EnsureProject(r.Context(), "", rawPath)
-		if err != nil {
-			writeErr(w, http.StatusBadRequest, err)
-			return
-		}
-		pids = append(pids, p.ID)
+	pids, err := s.resolveTopicProjectIDs(r.Context(), body.ProjectIDs, body.ProjectPaths)
+	if err != nil {
+		writeEnsureProjectErr(w, err)
+		return
 	}
 	updated, err := s.store.SetTopicProjects(r.Context(), id, pids)
 	if errors.Is(err, store.ErrNotFound) {

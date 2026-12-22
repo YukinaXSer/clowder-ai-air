@@ -16,8 +16,9 @@ import (
 )
 
 var (
-	ErrNotFound = errors.New("not found")
-	memDBSeq    atomic.Uint64
+	ErrNotFound           = errors.New("not found")
+	ErrInvalidProjectPath = errors.New("project path is required")
+	memDBSeq              atomic.Uint64
 )
 
 // Store is the single owner of SQLite persistence.
