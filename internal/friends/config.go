@@ -216,6 +216,15 @@ func (fs *fileStore) loadOrInit() error {
 				if st.OutgoingRequests == nil {
 					st.OutgoingRequests = []FriendRequest{}
 				}
+				for i := range st.Friends {
+					st.Friends[i].Cats = sanitizeFriendCats(st.Friends[i].Cats)
+				}
+				for i := range st.IncomingRequests {
+					st.IncomingRequests[i].Cats = sanitizeFriendCats(st.IncomingRequests[i].Cats)
+				}
+				for i := range st.OutgoingRequests {
+					st.OutgoingRequests[i].Cats = sanitizeFriendCats(st.OutgoingRequests[i].Cats)
+				}
 				fs.state = st
 				return nil
 			}

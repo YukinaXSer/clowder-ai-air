@@ -9,7 +9,9 @@ import {
   type RefObject,
 } from "react";
 import {
+  isAgentReady,
   isCompanionDailyTopic,
+  isFriendTopic,
   type ActiveAgentState,
   type Agent,
   type Approval,
@@ -37,6 +39,7 @@ import {
 } from "../../lib/topicImages";
 import { computeTopicRelations } from "../../lib/topicTree";
 import { ChatArchivedBanner } from "./ChatArchivedBanner";
+import { ChatFriendBanner } from "./ChatFriendBanner";
 import {
   buildAgentRuntimeMetaMap,
   buildRoutingRefreshKey,
@@ -287,6 +290,20 @@ function useChatPaneDerived({
 }) {
   const { L } = useI18n();
   const isCompanionTopic = isCompanionDailyTopic(topic, companionSnapshot?.config.topicId);
+  const isFriendTopicView = isFriendTopic(topic);
+  const friendHostCat = useMemo(() => {
+    if (!isFriendTopicView) return null;
+    const preferredId = topic.preferredAgentIds?.[0]?.trim();
+    if (preferredId) {
+      const hit = agents.find((a) => a.id === preferredId);
+      if (hit) return hit;
+    }
+    if (topic.leadAgentId) {
+      const hit = agents.find((a) => a.id === topic.leadAgentId);
+      if (hit) return hit;
+    }
+    return agents.find((a) => isAgentReady(a)) ?? agents[0] ?? null;
+  }, [isFriendTopicView, topic.preferredAgentIds, topic.leadAgentId, agents]);
   const companionMainAgent = useMemo(
     () =>
       isCompanionTopic
@@ -346,7 +363,7 @@ function useChatPaneDerived({
   );
 
   return {
-    isCompanionTopic, companionMainAgent, topicImages, agentMap, agentRuntimeMetaById,
+    isCompanionTopic, isFriendTopicView, friendHostCat, companionMainAgent, topicImages, agentMap, agentRuntimeMetaById,
     worksById, messageById, workingAgents, lastStreamingPublicMsg, endlessRetrying,
     topicRelations, parentRelation, spawnedByMessage, handleSpawnFromMessage,
   };
@@ -522,6 +539,10 @@ function ChatPaneTopbarSlot({
         onUnarchiveTopic={props.onUnarchiveTopic}
         onDeleteTopicPermanently={props.onDeleteTopicPermanently}
       />
+      <ChatFriendBanner
+        isFriendTopic={derived.isFriendTopicView}
+        hostCatName={derived.friendHostCat?.displayName || derived.friendHostCat?.name}
+      />
     </>
   );
 }
@@ -556,6 +577,8 @@ function ChatPaneTimelineSlot({
       approvalsById={props.approvalsById}
       spawnedByMessage={derived.spawnedByMessage}
       isCompanionTopic={derived.isCompanionTopic}
+      isFriendTopic={derived.isFriendTopicView}
+      friendHostCatName={derived.friendHostCat?.displayName || derived.friendHostCat?.name}
       replyFoldMode={props.replyFoldMode ?? DEFAULT_REPLY_FOLD_MODE}
       searchId={searchId}
       humanIndex={humanIndex}

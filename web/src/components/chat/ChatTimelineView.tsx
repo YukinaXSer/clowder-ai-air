@@ -56,6 +56,8 @@ interface ChatTimelineViewProps {
   approvalsById?: Map<string, Approval>;
   spawnedByMessage: Map<string, Topic[]>;
   isCompanionTopic: boolean;
+  isFriendTopic: boolean;
+  friendHostCatName?: string;
   replyFoldMode: ReplyFoldMode;
   searchId: string | null;
   humanIndex: number;
@@ -106,12 +108,16 @@ function TimelineEmptyState({
   agents,
   harnesses,
   isCompanionTopic,
+  isFriendTopic,
+  friendHostCatName,
   onMigrationStarted,
   onOpenMemberSettings,
 }: {
   agents: Agent[];
   harnesses: DetectedHarness[];
   isCompanionTopic: boolean;
+  isFriendTopic: boolean;
+  friendHostCatName?: string;
   onMigrationStarted?: (topic: Topic) => void;
   onOpenMemberSettings?: (tab?: "members" | "cli") => void;
 }) {
@@ -119,6 +125,26 @@ function TimelineEmptyState({
   const { resolvedLocale, L } = useI18n();
   const styleCopy = getStyleCopy(uiStyle, resolvedLocale);
   const hasInstalledCLI = harnesses.some((h) => h.installed) || agents.length > 0;
+
+  if (isFriendTopic) {
+    const cleanHost = friendHostCatName?.trim();
+    return (
+      <div className="empty-state">
+        <h2>{L("由本机接待猫代为转达", "Relayed by your local host cat")}</h2>
+        <p>
+          {cleanHost
+            ? L(
+                `这里不是直接连线对方的聊天窗口。发送消息后，会先由本机接待猫「${cleanHost}」理解并通过猫猫好友转达给对方猫，对方回信也会自动落回本话题。`,
+                `This is not a direct IM channel. Messages go to your local host cat "${cleanHost}" first, which relays them to your friend's cat; replies arrive back in this topic automatically.`,
+              )
+            : L(
+                "这里不是直接连线对方的聊天窗口。发送消息后，会先由本机接待猫理解并通过猫猫好友转达给对方猫，对方回信也会自动落回本话题。",
+                "This is not a direct IM channel. Messages go to your local host cat first, which relays them to your friend's cat; replies arrive back in this topic automatically.",
+              )}
+        </p>
+      </div>
+    );
+  }
 
   return (
     <div className="empty-state">
@@ -296,6 +322,8 @@ export function ChatTimelineView(props: ChatTimelineViewProps) {
               agents={viewProps.agents}
               harnesses={viewProps.harnesses}
               isCompanionTopic={viewProps.isCompanionTopic}
+              isFriendTopic={viewProps.isFriendTopic}
+              friendHostCatName={viewProps.friendHostCatName}
               onMigrationStarted={viewProps.onMigrationStarted}
               onOpenMemberSettings={viewProps.onOpenMemberSettings}
             />

@@ -55,7 +55,13 @@ func (m *Manager) SendMessage(ctx context.Context, req SendRequest) (SendResult,
 		return nil
 	}
 
-	_, via, latency, activeAddr, err := m.dispatchPacket(ctx, f.DeviceID, candidateLANAddrs(f), packet, false, verifyResp)
+	_, via, latency, activeAddr, err := m.dispatchPacket(ctx, f.DeviceID, candidateLANAddrs(f), packet, true, verifyResp)
+	if err != nil && errors.Is(err, ErrFriendOffline) && m.canRetryRelayDelivery() {
+		if serr := sleepWithContext(ctx, m.sendRetryDelay()); serr != nil {
+			return SendResult{}, serr
+		}
+		_, via, latency, activeAddr, err = m.dispatchPacket(ctx, f.DeviceID, candidateLANAddrs(f), packet, true, verifyResp)
+	}
 	if err != nil {
 		if errors.Is(err, ErrFriendOffline) {
 			m.recordLiveState(f.DeviceID, ViaOffline, 0, "", false)
@@ -234,13 +240,15 @@ func (m *Manager) dispatchPacket(
 	if m.relayMgr == nil {
 		return nil, ViaOffline, 0, "", ErrFriendOffline
 	}
-	if waitForRelay && !m.relayMgr.Status().Connected {
-		waitDeadline := time.Now().Add(3 * time.Second)
-		for time.Now().Before(waitDeadline) && ctx.Err() == nil {
+	if waitForRelay && !m.relayMgr.Status().Connected && m.relayMgr.EffectiveRelayURL() != "" {
+		waitDeadline := time.Now().Add(relayConnectWaitTimeout)
+		for time.Now().Before(waitDeadline) {
 			if m.relayMgr.Status().Connected {
 				break
 			}
-			time.Sleep(60 * time.Millisecond)
+			if serr := sleepWithContext(ctx, 60*time.Millisecond); serr != nil {
+				return nil, ViaOffline, 0, "", serr
+			}
 		}
 	}
 
@@ -592,6 +600,31 @@ func (m *Manager) processIncomingMessage(
 	return SealPacket(id, friend.DeviceID, expectedPub, KindReply, ackBytes)
 }
 
+func (m *Manager) canRetryRelayDelivery() bool {
+	return m.relayMgr != nil && m.relayMgr.EffectiveRelayURL() != ""
+}
+
+func (m *Manager) sendRetryDelay() time.Duration {
+	if m.sendOfflineRetryDelay > 0 {
+		return m.sendOfflineRetryDelay
+	}
+	return defaultSendOfflineRetryDelay
+}
+
+func sleepWithContext(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return ctx.Err()
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
 func sanitizeFriendCats(in []FriendCat) []FriendCat {
 	if len(in) == 0 {
 		return nil
@@ -607,7 +640,7 @@ func sanitizeFriendCats(in []FriendCat) []FriendCat {
 			Name:      name,
 			Role:      sanitizeDisplayLabel(c.Role, 64),
 			Color:     sanitizeDisplayLabel(c.Color, 24),
-			Avatar:    sanitizeDisplayLabel(c.Avatar, 128),
+			Avatar:    sanitizeFriendCatAvatar(c.Avatar),
 			Adapter:   sanitizeDisplayLabel(c.Adapter, 32),
 			IsDefault: c.IsDefault,
 		})

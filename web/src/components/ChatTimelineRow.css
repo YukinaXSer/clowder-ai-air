@@ -224,3 +224,42 @@
   overflow-x: hidden;
   overflow-y: auto;
 }
+
+.dm-resend-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 5px;
+  background: var(--paper);
+  box-shadow: 0 0 0 1px var(--hairline-strong);
+  color: var(--ink-2);
+  font-size: 0.78571rem;
+  font-weight: 500;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.dm-resend-btn:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--ink-strong);
+}
+
+.dm-resend-btn:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+
+.dm-resend-done {
+  margin-left: auto;
+  font-size: 0.78571rem;
+  color: var(--ink-3);
+}
+
+.dm-resend-error {
+  margin-top: 2px;
+  font-size: 0.82143rem;
+  color: var(--danger);
+  line-height: 1.45;
+}

@@ -602,3 +602,180 @@ func TestFriendsLANPortConflictGuards(t *testing.T) {
 		t.Fatalf("expected setting lanPort=0 to clear conflict warning: snap=%+v err=%v", snapResolved, err)
 	}
 }
+
+func TestSanitizeFriendCatAvatarAndExposedCats(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{"empty", "", ""},
+		{"glyph sentinel", "glyph:", "glyph:"},
+		{"builtin cat jpg", "/avatars/cats/claude.jpg", "/avatars/cats/claude.jpg"},
+		{"builtin family png", "/avatars/family/opus-45.png", "/avatars/family/opus-45.png"},
+		{"emoji preset", "emoji:🐾", "emoji:🐾"},
+		{"mono preset", "mono:斑", "mono:斑"},
+		{"empty emoji rejected", "emoji:   ", ""},
+		{"empty mono rejected", "mono:", ""},
+		{"data image png cleared", "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk", ""},
+		{"data image webp truncated cleared", "data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA", ""},
+		{"data image svg cleared", "data:image/svg+xml,<svg onload=alert(1)>", ""},
+		{"http url cleared", "https://example.com/avatar.png", ""},
+		{"javascript uri cleared", "javascript:alert(1)", ""},
+		{"path traversal cleared", "/avatars/../etc/passwd", ""},
+		{"double slash cleared", "/avatars//cats/claude.jpg", ""},
+		{"query string cleared", "/avatars/cats/claude.jpg?v=1", ""},
+		{"non avatar root path cleared", "/api/v1/friends", ""},
+	}
+	for _, tc := range cases {
+		if got := sanitizeFriendCatAvatar(tc.in); got != tc.want {
+			t.Errorf("%s: sanitizeFriendCatAvatar(%q) = %q, want %q", tc.name, tc.in, got, tc.want)
+		}
+	}
+
+	// Verify LocalExposedCats strips custom base64 avatars at the source while preserving presets.
+	cfgPath := filepath.Join(t.TempDir(), "friends.json")
+	agents := []store.Agent{
+		{ID: "custom", Name: "自定义猫", Avatar: "data:image/png;base64," + strings.Repeat("A", 300), Available: true},
+		{ID: "preset", Name: "预设猫", Avatar: "/avatars/cats/claude.jpg", Available: true},
+		{ID: "emoji", Name: "表情猫", Avatar: "emoji:🐱", Available: true},
+	}
+	fm, err := NewManager(cfgPath, nil, func(context.Context) ([]store.Agent, error) { return agents, nil })
+	if err != nil {
+		t.Fatalf("new manager: %v", err)
+	}
+	defer fm.Close()
+	exposeAll := []string{"custom", "preset", "emoji"}
+	defID := "custom"
+	if _, err := fm.UpdateProfile(context.Background(), nil, &defID, &exposeAll, nil, nil, nil, nil); err != nil {
+		t.Fatalf("update profile: %v", err)
+	}
+	exposed, _ := fm.LocalExposedCats(context.Background())
+	gotByID := map[string]string{}
+	for _, c := range exposed {
+		gotByID[c.ID] = c.Avatar
+	}
+	if gotByID["custom"] != "" {
+		t.Fatalf("expected custom data:image avatar stripped in LocalExposedCats, got %q", gotByID["custom"])
+	}
+	if gotByID["preset"] != "/avatars/cats/claude.jpg" {
+		t.Fatalf("expected builtin avatar preserved, got %q", gotByID["preset"])
+	}
+	if gotByID["emoji"] != "emoji:🐱" {
+		t.Fatalf("expected emoji avatar preserved, got %q", gotByID["emoji"])
+	}
+
+	// Verify legacy friends.json on disk with truncated data:image avatar is sanitized on load.
+	legacyCfg := filepath.Join(t.TempDir(), "friends.json")
+	raw, err := json.Marshal(FileState{
+		Profile: ProfileConfig{DisplayName: "Host", LANEnabled: false},
+		Friends: []Friend{{
+			DeviceID: "dev-peer",
+			SignPub:  "pub",
+			Name:     "Peer",
+			Cats: []FriendCat{
+				{ID: "c1", Name: "破图猫", Avatar: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUg"},
+				{ID: "c2", Name: "正常猫", Avatar: "/avatars/cats/codex.jpg"},
+			},
+		}},
+	})
+	if err != nil {
+		t.Fatalf("marshal legacy state: %v", err)
+	}
+	if err := os.WriteFile(legacyCfg, raw, 0o600); err != nil {
+		t.Fatalf("write legacy state: %v", err)
+	}
+	fmLegacy, err := NewManager(legacyCfg, nil, nil)
+	if err != nil {
+		t.Fatalf("load legacy manager: %v", err)
+	}
+	defer fmLegacy.Close()
+	loaded, ok := fmLegacy.GetFriend("dev-peer")
+	if !ok || len(loaded.Cats) != 2 {
+		t.Fatalf("expected loaded friend with 2 cats, ok=%v friend=%+v", ok, loaded)
+	}
+	if loaded.Cats[0].Avatar != "" || loaded.Cats[1].Avatar != "/avatars/cats/codex.jpg" {
+		t.Fatalf("unexpected sanitized avatars on load: %+v", loaded.Cats)
+	}
+}
+
+func TestSendMessageTransientRelayRetryAndContextCancel(t *testing.T) {
+	hub := relay.NewHub("", nil, "test-1.0")
+	hubSrv := httptest.NewServer(hub.Handler())
+	defer hubSrv.Close()
+
+	rmA, fmA := setupTestHost(t, hubSrv.URL, "政东", false, []store.Agent{{ID: "a1", Name: "斑斑", Available: true}})
+	rmB, fmB := setupTestHost(t, hubSrv.URL, "泽丰", false, []store.Agent{{ID: "b1", Name: "砚砚", Available: true}})
+
+	ctx := context.Background()
+	cardB, err := fmB.GetCard(ctx)
+	if err != nil {
+		t.Fatalf("get card B: %v", err)
+	}
+	waitConnected(t, rmB)
+	waitConnected(t, rmA)
+	addRes, err := fmA.AddByInput(ctx, cardB.FriendID, "", "测试")
+	if err != nil || addRes.Status != "pending" {
+		t.Fatalf("add friend: res=%+v err=%v", addRes, err)
+	}
+	if _, synced, err := fmB.AcceptRequest(ctx, rmA.Identity().DeviceID(), ""); err != nil || !synced {
+		t.Fatalf("accept request: synced=%v err=%v", synced, err)
+	}
+
+	var mu sync.Mutex
+	var gotTexts []string
+	fmB.SetIncomingHandler(func(ctx context.Context, msg IncomingMessage) (IncomingResult, error) {
+		mu.Lock()
+		gotTexts = append(gotTexts, msg.Text)
+		mu.Unlock()
+		return IncomingResult{LocalTopicID: "topic-b", LocalAgentID: msg.TargetCatID, TargetCat: msg.TargetCatName}, nil
+	})
+
+	// 1) Simulate brief peer WebSocket blip: B drops offline then reconnects during the retry window.
+	fmA.sendOfflineRetryDelay = 350 * time.Millisecond
+	rmB.Close()
+	offDeadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(offDeadline) && hub.OnlineDeviceCount() > 1 {
+		time.Sleep(20 * time.Millisecond)
+	}
+	go func() {
+		time.Sleep(120 * time.Millisecond)
+		rmB.Start()
+	}()
+
+	res, err := fmA.SendMessage(ctx, SendRequest{
+		FriendQuery: "泽丰",
+		Text:        "瞬断重试测试",
+	})
+	if err != nil || !res.Delivered || res.Via != ViaRelay {
+		t.Fatalf("expected transient relay disconnect to recover on retry, res=%+v err=%v", res, err)
+	}
+	mu.Lock()
+	if len(gotTexts) != 1 || gotTexts[0] != "瞬断重试测试" {
+		mu.Unlock()
+		t.Fatalf("expected exactly 1 delivered message on B, got %+v", gotTexts)
+	}
+	mu.Unlock()
+
+	// 2) Respect caller ctx cancellation during offline backoff instead of blocking for the full delay.
+	rmB.Close()
+	offDeadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(offDeadline) && hub.OnlineDeviceCount() > 1 {
+		time.Sleep(20 * time.Millisecond)
+	}
+	fmA.sendOfflineRetryDelay = 2 * time.Second
+	cctx, cancel := context.WithTimeout(ctx, 180*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err = fmA.SendMessage(cctx, SendRequest{
+		FriendQuery: "泽丰",
+		Text:        "取消上下文测试",
+	})
+	elapsed := time.Since(start)
+	if !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context cancellation error, got %v", err)
+	}
+	if elapsed > time.Second {
+		t.Fatalf("expected cancellation to abort backoff promptly, took %v", elapsed)
+	}
+}

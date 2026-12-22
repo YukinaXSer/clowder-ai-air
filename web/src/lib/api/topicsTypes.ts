@@ -117,6 +117,7 @@ export interface Project {
 export type TopicStatus = "idle" | "working" | "needs_reply" | "error";
 
 export const COMPANION_TOPIC_EXTERNAL_KEY = "clowder:companion:daily";
+export const FRIEND_TOPIC_EXTERNAL_KEY_PREFIX = "clowder:friend:";
 
 export interface Topic {
   groupName?: string;
@@ -162,6 +163,14 @@ export function isCompanionDailyTopic(
   if (topic.externalKey?.trim() === COMPANION_TOPIC_EXTERNAL_KEY) return true;
   const cid = companionTopicId?.trim();
   return Boolean(cid && topic.id === cid);
+}
+
+/** True when a topic is a dedicated cross-machine cat-friend conversation topic. */
+export function isFriendTopic(
+  topic: Pick<Topic, "externalKey"> | null | undefined,
+): boolean {
+  const key = topic?.externalKey?.trim() ?? "";
+  return key.startsWith(FRIEND_TOPIC_EXTERNAL_KEY_PREFIX) || key.startsWith("friend:");
 }
 
 export interface TopicRelation {

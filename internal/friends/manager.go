@@ -32,9 +32,10 @@ type Manager struct {
 	onUpdatedFn     func(SnapshotView)
 	closed          bool
 
-	dedupMu       sync.Mutex
-	recentReplies map[string]dedupEntry
-	inFlight      map[string]*dedupFlight
+	dedupMu               sync.Mutex
+	recentReplies         map[string]dedupEntry
+	inFlight              map[string]*dedupFlight
+	sendOfflineRetryDelay time.Duration
 }
 
 // NewManager initializes the friends manager backed by <dataDir>/friends.json.
@@ -438,7 +439,7 @@ func (m *Manager) LocalExposedCats(ctx context.Context) ([]FriendCat, string) {
 			Name:      name,
 			Role:      role,
 			Color:     a.Color,
-			Avatar:    a.Avatar,
+			Avatar:    sanitizeFriendCatAvatar(a.Avatar),
 			Adapter:   a.Adapter,
 			IsDefault: isDef,
 		})

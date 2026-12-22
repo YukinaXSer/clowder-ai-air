@@ -8,16 +8,22 @@ import {
   Users,
 } from "lucide-react";
 import { memo, useLayoutEffect, useRef, useState } from "react";
-import type {
-  ActiveAgentState,
-  Agent,
-  Approval,
-  Message,
-  Topic,
-  Work,
-  WorkCardRef,
+import {
+  api,
+  type ActiveAgentState,
+  type Agent,
+  type Approval,
+  type Message,
+  type Topic,
+  type Work,
+  type WorkCardRef,
 } from "../lib/api";
 import { resolveAgentLastEventMs } from "../lib/agentSilence";
+import {
+  isFriendOutboundAlreadyResent,
+  resolveFriendOutboundResendInfo,
+  type FriendOutboundResendInfo,
+} from "../lib/friendDm";
 import { useI18n } from "../lib/i18n";
 import { DEFAULT_REPLY_FOLD_MODE, type ReplyFoldMode } from "../lib/messageFold";
 import { buildMessageTimeline } from "../lib/messageTimeline";
@@ -48,7 +54,7 @@ import {
 import type { HarnessLoginRequest } from "../ui/HarnessLoginModal";
 import { MarkdownContent } from "./markdown/MarkdownContent";
 import type { OpenWork } from "../ui/MessageWorkCard";
-import { WaitingDots } from "../ui/WorkingIndicator";
+import { RefreshSpinner, WaitingDots } from "../ui/WorkingIndicator";
 
 export type TimelineItem =
   | { kind: "message"; message: Message; workRefs?: WorkCardRef[] }
@@ -147,6 +153,8 @@ function TimelineDmItem({
   agentMap,
   works,
   highlightedDmId,
+  resendInfo,
+  alreadyResent,
   onOpenFile,
   onOpenWork,
   onFillComposer,
@@ -158,12 +166,16 @@ function TimelineDmItem({
   agentMap: Map<string, Agent>;
   works?: readonly Work[];
   highlightedDmId: string | null;
+  resendInfo: FriendOutboundResendInfo | null;
+  alreadyResent: boolean;
   onOpenFile: (fileRef: string) => void;
   onOpenWork?: OpenWork;
   onFillComposer: (text: string) => void;
   onSelectTopic?: (topicId: string) => void;
 }) {
   const { L } = useI18n();
+  const [resendState, setResendState] = useState<"idle" | "sending" | "sent">("idle");
+  const [resendError, setResendError] = useState("");
   const fromName =
     (dm.agentId ? agentMap.get(dm.agentId)?.displayName : undefined) ??
     dm.senderName ??
@@ -190,6 +202,36 @@ function TimelineDmItem({
       )
     ) : null;
 
+  const isResent = alreadyResent || resendState === "sent";
+  const handleResend = async () => {
+    if (!resendInfo || resendState === "sending" || isResent) return;
+    setResendState("sending");
+    setResendError("");
+    try {
+      const res = await api.sendFriendMessage({
+        friend: resendInfo.friendDeviceId,
+        cat: resendInfo.targetCat,
+        text: resendInfo.text,
+        threadId: resendInfo.threadId,
+        topicId,
+        agentId: resendInfo.agentId,
+      });
+      if (res.delivered) {
+        setResendState("sent");
+      } else {
+        setResendState("idle");
+        setResendError(res.error || L("对方当前仍离线，消息未送达", "Friend is still offline"));
+      }
+    } catch (err) {
+      setResendState("idle");
+      setResendError(
+        err instanceof Error && err.message.trim()
+          ? err.message.trim()
+          : L("重发失败，请稍后重试", "Resend failed, please try again"),
+      );
+    }
+  };
+
   return (
     <div
       className={`dm-item${highlightedDmId === dm.id ? " is-jump-highlight" : ""}`}
@@ -209,6 +251,21 @@ function TimelineDmItem({
             {L("回复中…", "Replying…")}
           </span>
         )}
+        {resendInfo &&
+          (isResent ? (
+            <span className="dm-resend-done">{L("已重发", "Resent")}</span>
+          ) : (
+            <button
+              type="button"
+              className="dm-resend-btn"
+              disabled={resendState === "sending"}
+              title={L("重新发送这条未送达的好友消息", "Resend this undelivered friend message")}
+              onClick={() => void handleResend()}
+            >
+              <RefreshSpinner active={resendState === "sending"} size={11.5} />
+              <span>{resendState === "sending" ? L("重发中…", "Resending…") : L("重发", "Resend")}</span>
+            </button>
+          ))}
       </div>
       {dm.content && (
         <div className="dm-item-body">
@@ -223,6 +280,11 @@ function TimelineDmItem({
             onOpenWork={onOpenWork}
             onFillComposer={onFillComposer}
           />
+        </div>
+      )}
+      {resendError && (
+        <div className="dm-resend-error" role="status">
+          {resendError}
         </div>
       )}
       {dm.errorText && <div className="msg-error">{dm.errorText}</div>}
@@ -253,21 +315,29 @@ export const TimelineDmGroupRow = memo(
           {preview && <span className="dm-preview">· {preview}</span>}
         </summary>
         <div className="dm-list">
-          {props.messages.map((dm) => (
-            <TimelineDmItem
-              key={dm.id}
-              dm={dm}
-              topicId={props.topicId}
-              agents={props.agents}
-              agentMap={props.agentMap}
-              works={props.works}
-              highlightedDmId={props.highlightedDmId}
-              onOpenFile={props.onOpenFile}
-              onOpenWork={props.onOpenWork}
-              onFillComposer={props.onFillComposer}
-              onSelectTopic={props.onSelectTopic}
-            />
-          ))}
+          {props.messages.map((dm, idx) => {
+            const resendInfo = resolveFriendOutboundResendInfo(dm);
+            const alreadyResent = resendInfo
+              ? isFriendOutboundAlreadyResent(props.messages, idx, resendInfo)
+              : false;
+            return (
+              <TimelineDmItem
+                key={dm.id}
+                dm={dm}
+                topicId={props.topicId}
+                agents={props.agents}
+                agentMap={props.agentMap}
+                works={props.works}
+                highlightedDmId={props.highlightedDmId}
+                resendInfo={resendInfo}
+                alreadyResent={alreadyResent}
+                onOpenFile={props.onOpenFile}
+                onOpenWork={props.onOpenWork}
+                onFillComposer={props.onFillComposer}
+                onSelectTopic={props.onSelectTopic}
+              />
+            );
+          })}
         </div>
       </details>
     );

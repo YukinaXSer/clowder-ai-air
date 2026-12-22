@@ -23,10 +23,12 @@ var (
 )
 
 const (
-	dedupCacheTTL      = 10 * time.Minute
-	dedupCacheMaxItems = 512
-	lanRebindWindow    = 2500 * time.Millisecond
-	lanRebindInterval  = 40 * time.Millisecond
+	dedupCacheTTL                = 10 * time.Minute
+	dedupCacheMaxItems           = 512
+	lanRebindWindow              = 2500 * time.Millisecond
+	lanRebindInterval            = 40 * time.Millisecond
+	relayConnectWaitTimeout      = 3 * time.Second
+	defaultSendOfflineRetryDelay = 1800 * time.Millisecond
 )
 
 var reSafeIdentifier = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
@@ -258,4 +260,50 @@ func sanitizeDisplayLabel(s string, maxRunes int) string {
 		}
 	}
 	return strings.TrimSpace(b.String())
+}
+
+// sanitizeFriendCatAvatar whitelists only safe, lightweight avatar formats suitable for
+// cross-machine friend exchange (/avatars/..., emoji:..., mono:..., glyph:). Custom
+// data:image/... URLs (including SVG), external URLs, and malformed values are cleared
+// so AgentAvatar falls back cleanly to a preset or CLI glyph without broken images or
+// bloated base64 payloads over the wire.
+func sanitizeFriendCatAvatar(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if s == "glyph:" {
+		return s
+	}
+	if strings.HasPrefix(s, "/avatars/") {
+		if len(s) <= len("/avatars/") || len(s) > 128 || strings.Contains(s, "..") || strings.Contains(s, "//") {
+			return ""
+		}
+		for i := 0; i < len(s); i++ {
+			c := s[i]
+			ok := (c >= 'a' && c <= 'z') ||
+				(c >= 'A' && c <= 'Z') ||
+				(c >= '0' && c <= '9') ||
+				c == '/' || c == '.' || c == '_' || c == '-'
+			if !ok {
+				return ""
+			}
+		}
+		return s
+	}
+	if strings.HasPrefix(s, "emoji:") {
+		val := sanitizeDisplayLabel(strings.TrimPrefix(s, "emoji:"), 16)
+		if val == "" {
+			return ""
+		}
+		return "emoji:" + val
+	}
+	if strings.HasPrefix(s, "mono:") {
+		val := sanitizeDisplayLabel(strings.TrimPrefix(s, "mono:"), 8)
+		if val == "" {
+			return ""
+		}
+		return "mono:" + val
+	}
+	return ""
 }
