@@ -733,6 +733,7 @@ func (h *scheduleUpdateApprovalHandler) Execute(ctx context.Context, a store.App
 	if err != nil {
 		return nil, "", err
 	}
+	wasEnabled := cur.Enabled
 	next, err := h.applyUpdate(ctx, cur, &p)
 	if err != nil {
 		return nil, "", err
@@ -740,6 +741,9 @@ func (h *scheduleUpdateApprovalHandler) Execute(ctx context.Context, a store.App
 	updated, err := h.server.store.UpdateSchedule(ctx, next)
 	if err != nil {
 		return nil, "", err
+	}
+	if h.server.scheduler != nil && !updated.Enabled && (wasEnabled || (p.Enabled != nil && !*p.Enabled)) {
+		h.server.scheduler.CancelRunningCheck(updated.ID, scheduler.CheckCancelDisabled)
 	}
 	h.server.publishSchedulesChanged()
 	return updated, fmt.Sprintf("已更新定时任务「%s」", updated.Name), nil
@@ -792,6 +796,9 @@ func (h *scheduleDeleteApprovalHandler) Execute(ctx context.Context, a store.App
 	}
 	if err := h.server.store.DeleteSchedule(ctx, p.ScheduleID); err != nil {
 		return nil, "", err
+	}
+	if h.server.scheduler != nil {
+		h.server.scheduler.CancelRunningCheck(p.ScheduleID, scheduler.CheckCancelDeleted)
 	}
 	h.server.publishSchedulesChanged()
 	return map[string]any{"deleted": true, "scheduleId": p.ScheduleID}, fmt.Sprintf("已删除定时任务 %s", p.ScheduleID), nil

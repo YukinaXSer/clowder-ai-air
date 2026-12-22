@@ -227,6 +227,7 @@ func (s *Server) handleUpdateSchedule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	wasEnabled := cur.Enabled
 	var in scheduleInput
 	if err := decodeJSON(r, &in); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
@@ -260,6 +261,9 @@ func (s *Server) handleUpdateSchedule(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeStoreErr(w, err)
 		return
+	}
+	if s.scheduler != nil && !updated.Enabled && (wasEnabled || (in.Enabled != nil && !*in.Enabled)) {
+		s.scheduler.CancelRunningCheck(updated.ID, scheduler.CheckCancelDisabled)
 	}
 	s.publishSchedulesChanged()
 	writeJSON(w, http.StatusOK, updated)
@@ -395,6 +399,9 @@ func (s *Server) handleDeleteSchedule(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
+	if s.scheduler != nil {
+		s.scheduler.CancelRunningCheck(id, scheduler.CheckCancelDeleted)
+	}
 	s.publishSchedulesChanged()
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": true})
 }
@@ -421,9 +428,12 @@ func (s *Server) handleRunScheduleNow(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	sched, _ := s.store.GetSchedule(r.Context(), id)
+	var schedPtr *store.Schedule
+	if sched, gErr := s.store.GetSchedule(r.Context(), id); gErr == nil {
+		schedPtr = &sched
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"schedule":    sched,
+		"schedule":    schedPtr,
 		"triggered":   outcome.Triggered,
 		"checkResult": outcome.CheckResult,
 		"topicId":     outcome.Topic.ID,
