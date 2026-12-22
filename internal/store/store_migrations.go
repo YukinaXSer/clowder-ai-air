@@ -64,6 +64,7 @@ var columnMigrationStatements = []string{
 	`ALTER TABLE messages ADD COLUMN attachments_json TEXT NOT NULL DEFAULT '[]'`,
 	`ALTER TABLE messages ADD COLUMN work_ref_json TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE messages ADD COLUMN work_refs_json TEXT NOT NULL DEFAULT '[]'`,
+	// compat(sunset: 2027-03-01): drop work_ref_json backfill once pre-2.0.50 databases have migrated.
 	// Keep this backfill ahead of any next-release DROP COLUMN work_ref_json so late writes
 	// from a draining predecessor are backfilled before removing the column (ADR 014).
 	`UPDATE messages
@@ -83,6 +84,7 @@ var columnMigrationStatements = []string{
 	`ALTER TABLE schedules ADD COLUMN last_check_at TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE schedules ADD COLUMN last_check_status TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE schedules ADD COLUMN last_check_summary TEXT NOT NULL DEFAULT ''`,
+	// compat(sunset: 2027-03-01): remove legacy DROP COLUMN migrations for pre-2.0.50 schemas.
 	`ALTER TABLE agents DROP COLUMN restrictions_json`,
 	`ALTER TABLE agents DROP COLUMN role`,
 	`ALTER TABLE agents DROP COLUMN persona`,
@@ -123,6 +125,7 @@ func (s *Store) migrateColumnAdditions(ctx context.Context) {
 	}
 }
 
+// compat(sunset: 2027-03-01): drop legacy status/agy/starter-alias normalization once pre-2.0.50 databases have migrated.
 func (s *Store) migrateLegacyStatusesAndAgents(ctx context.Context) {
 	// Normalize legacy topic statuses: `done` -> `idle`, and passive legacy `needs_reply` -> `idle`.
 	_, _ = s.db.ExecContext(ctx, `UPDATE topics SET status = 'idle' WHERE status = 'done'`)
@@ -190,6 +193,7 @@ func (s *Store) migrateLegacyStatusesAndAgents(ctx context.Context) {
 	}
 }
 
+// compat(sunset: 2027-03-01): drop legacy non-canonical timestamp normalization after pre-2.0.50 databases retire.
 // migrateSortableTimestamps idempotently normalizes legacy variable-width RFC3339Nano
 // timestamps (e.g. "2026-12-19T12:03:30.59Z" or "+08:00") into fixed 30-byte UTC
 // ("2006-01-02T15:04:05.000000000Z"). Fast pure-SQL updates handle standard UTC rows
@@ -272,6 +276,7 @@ func normalizeSortableTimestampColumn(ctx context.Context, tx *sql.Tx, table, co
 	return nil
 }
 
+// compat(sunset: 2027-03-01): drop one-time custom_name backfill for pre-2.0.50 agents.
 // migrateAgentCustomNames marks pre-existing agents that were manually renamed away from
 // their adapter's canonical starter name so switching UI styles preserves custom names.
 func (s *Store) migrateAgentCustomNames(ctx context.Context) error {
@@ -303,6 +308,7 @@ func (s *Store) migrateAgentCustomNames(ctx context.Context) error {
 	return s.SetSetting(ctx, settingAgentCustomNameMigrated, "1")
 }
 
+// compat(sunset: 2027-03-01): drop one-time pre-seen-tracking backfill for pre-2.0.50 sessions.
 // migrateSeenMessagesBackfill performs a one-time conservative backfill for pre-existing
 // agent_sessions created before exact per-message seen tracking existed.
 // It only marks messages the agent definitely saw (its own completed messages and their
