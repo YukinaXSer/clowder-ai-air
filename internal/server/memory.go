@@ -43,6 +43,28 @@ func (s *Server) ResumeMemory() {
 		s.initMemoryLocked(true)
 	}
 }
+
+func (s *Server) clearDeletedAgentFromMemory(ctx context.Context, deletedID string) {
+	deletedID = strings.TrimSpace(deletedID)
+	if deletedID == "" {
+		return
+	}
+	s.memoryMu.Lock()
+	svc := s.memory
+	s.memoryMu.Unlock()
+	if svc == nil {
+		return
+	}
+	st, err := svc.Status(ctx)
+	if err != nil || strings.TrimSpace(st.Config.AgentID) != deletedID {
+		return
+	}
+	cfg := st.Config
+	cfg.AgentID = ""
+	cfg.Enabled = false
+	cfg.DreamEnabled = false
+	_, _ = svc.SetConfig(ctx, cfg)
+}
 func (s *Server) initMemoryLocked(requireExisting bool) {
 	dir := strings.TrimSpace(s.memoryDir)
 	if dir == "" && s.store != nil {

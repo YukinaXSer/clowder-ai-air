@@ -527,6 +527,9 @@ func TestAgentSeenMessagesAndLegacyBackfill(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open initial: %v", err)
 	}
+	if err := s1.SeedDefaultAgents(ctx); err != nil {
+		t.Fatalf("seed agents: %v", err)
+	}
 	tp, err := s1.CreateTopic(ctx, Topic{Title: "历史兼容"}, nil)
 	if err != nil {
 		t.Fatalf("create topic: %v", err)
@@ -1711,6 +1714,9 @@ func TestTopicAgentEffortsAndSessionLastEffort(t *testing.T) {
 	}
 
 	// AgentSession LastEffort persists and clears cleanly.
+	if err := s.SeedDefaultAgents(ctx); err != nil {
+		t.Fatalf("seed agents: %v", err)
+	}
 	if err := s.UpsertAgentSession(ctx, AgentSession{
 		TopicID:         tp.ID,
 		AgentID:         "codex",

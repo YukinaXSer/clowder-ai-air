@@ -298,24 +298,51 @@ func TestTopicAgentEffortsValidation(t *testing.T) {
 	}
 	_ = decodeErrField(t, badPatch)
 
-	// 4. PATCH /api/v1/topics/{id} preserves an unchanged pre-existing entry even after its agent is deleted.
-	if err := st.DeleteAgent(ctx, "claude-pro"); err != nil {
+	// 4. PATCH /api/v1/topics/{id} preserves an unchanged pre-existing entry even after its agent switches to a model without that effort.
+	claudePro, err := st.GetAgent(ctx, "claude-pro")
+	if err != nil {
 		t.Fatal(err)
 	}
-	keepDeletedResp := patchJSON(created.ID, map[string]any{
+	claudePro.Model = "claude-haiku-fast"
+	if _, err := st.UpdateAgent(ctx, claudePro); err != nil {
+		t.Fatal(err)
+	}
+	keepSwitchedResp := patchJSON(created.ID, map[string]any{
 		"agentEfforts": map[string]string{
 			"claude-pro": "persistent",
 			"codex":      "xhigh",
 		},
 	})
-	if keepDeletedResp.StatusCode != http.StatusOK {
-		t.Fatalf("PATCH preserving deleted agent entry: want 200, got %d (%s)", keepDeletedResp.StatusCode, decodeErrField(t, keepDeletedResp))
+	if keepSwitchedResp.StatusCode != http.StatusOK {
+		t.Fatalf("PATCH preserving model-switched agent entry: want 200, got %d (%s)", keepSwitchedResp.StatusCode, decodeErrField(t, keepSwitchedResp))
 	}
-	_ = keepDeletedResp.Body.Close()
+	_ = keepSwitchedResp.Body.Close()
+
+	// 4b. Deleting claude-pro atomically clears its agentEfforts key, so re-submitting it is rejected as unknown.
+	if err := st.DeleteAgent(ctx, "claude-pro"); err != nil {
+		t.Fatal(err)
+	}
+	afterDelTopic, err := st.GetTopic(ctx, created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, stillHas := afterDelTopic.AgentEfforts["claude-pro"]; stillHas {
+		t.Fatalf("expected deleted agent effort removed, got %+v", afterDelTopic.AgentEfforts)
+	}
+	if afterDelTopic.AgentEfforts["codex"] != "xhigh" {
+		t.Fatalf("expected remaining codex effort preserved, got %+v", afterDelTopic.AgentEfforts)
+	}
+	reAddDeletedResp := patchJSON(created.ID, map[string]any{
+		"agentEfforts": map[string]string{"claude-pro": "persistent"},
+	})
+	if reAddDeletedResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("PATCH re-adding deleted agent effort: want 400, got %d", reAddDeletedResp.StatusCode)
+	}
+	_ = decodeErrField(t, reAddDeletedResp)
 
 	// 5. PATCH /api/v1/topics/{id} allows clearing via empty value and empty map.
 	clearResp := patchJSON(created.ID, map[string]any{
-		"agentEfforts": map[string]string{"codex": "", "claude-pro": ""},
+		"agentEfforts": map[string]string{"codex": ""},
 	})
 	if clearResp.StatusCode != http.StatusOK {
 		t.Fatalf("PATCH clear via empty strings: want 200, got %d", clearResp.StatusCode)

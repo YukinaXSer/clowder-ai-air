@@ -262,6 +262,23 @@ func (h *scheduleCreateApprovalHandler) Execute(ctx context.Context, a store.App
 	if p.CheckTimeoutSec != nil {
 		checkTimeout = scheduler.NormalizeCheckTimeout(*p.CheckTimeoutSec)
 	}
+	agentIDs := p.AgentIDs
+	if len(agentIDs) > 0 {
+		if existingAgents, aErr := h.server.store.ListAgents(ctx); aErr == nil {
+			known := make(map[string]bool, len(existingAgents))
+			for _, ag := range existingAgents {
+				known[ag.ID] = true
+			}
+			filtered := make([]string, 0, len(agentIDs))
+			for _, aid := range agentIDs {
+				aid = strings.TrimSpace(aid)
+				if known[aid] {
+					filtered = append(filtered, aid)
+				}
+			}
+			agentIDs = filtered
+		}
+	}
 	created, err := h.server.store.CreateSchedule(ctx, store.Schedule{
 		Name:            p.Name,
 		CronExpr:        p.CronExpr,
@@ -269,7 +286,7 @@ func (h *scheduleCreateApprovalHandler) Execute(ctx context.Context, a store.App
 		Prompt:          p.Prompt,
 		CheckCmd:        strings.TrimSpace(p.CheckCmd),
 		CheckTimeoutSec: checkTimeout,
-		AgentIDs:        p.AgentIDs,
+		AgentIDs:        agentIDs,
 		ProjectPaths:    p.ProjectPaths,
 		TopicMode:       p.TopicMode,
 		TopicID:         p.TopicID,

@@ -22,6 +22,9 @@ func TestSessionCLISearchDedupPrivacyAndRead(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
+	if err := st.SeedDefaultAgents(ctx); err != nil {
+		t.Fatalf("seed agents: %v", err)
+	}
 	proj, err := st.EnsureProject(ctx, "demo", t.TempDir())
 	if err != nil {
 		t.Fatalf("proj: %v", err)

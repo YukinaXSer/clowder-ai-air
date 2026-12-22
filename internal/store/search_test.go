@@ -16,6 +16,9 @@ func TestSearchTopicsAndMessages(t *testing.T) {
 		t.Fatalf("open: %v", err)
 	}
 	defer st.Close()
+	if err := st.SeedDefaultAgents(ctx); err != nil {
+		t.Fatalf("seed agents: %v", err)
+	}
 
 	projA, err := st.EnsureProject(ctx, "clowder", t.TempDir())
 	if err != nil {

@@ -271,6 +271,10 @@ func (e *Engine) deliverApprovalReceiptToAgent(settled store.Approval, receiptMs
 	if !shouldWake {
 		return
 	}
+	// Preserve historical approval attribution and receipt, but skip waking a deleted proposing agent.
+	if !e.agentStillExists(targetAgent) {
+		return
+	}
 	loc := e.resolvedLocale(context.Background())
 	note := i18n.Pick(loc, "人类已完成审批/拍板，请按回执结果继续处理", "The user has resolved the approval/decision—proceed according to the receipt.")
 	if settled.Status == store.ApprovalRejected {
