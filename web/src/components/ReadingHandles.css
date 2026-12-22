@@ -4,6 +4,7 @@
 
 .composer-stage {
   position: relative;
+  z-index: 15;
   flex-shrink: 0;
 }
 
