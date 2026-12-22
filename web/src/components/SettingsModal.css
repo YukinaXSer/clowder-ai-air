@@ -20,6 +20,7 @@
   box-shadow: var(--shadow-pop);
   display: flex;
   overflow: hidden;
+  outline: none;
 }
 
 .settings-nav {

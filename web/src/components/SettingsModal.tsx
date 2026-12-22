@@ -35,6 +35,7 @@ import type { ReplyFoldMode } from "../lib/messageFold";
 import type { NewTopicButtonPosition } from "../lib/newTopicPrefs";
 import type { NotificationPrefs } from "../lib/notifications";
 import { getStyleCopy, useUIStyle } from "../lib/uiStyle";
+import { useDialogFocusTrap } from "../lib/useDialogFocusTrap";
 import { VIEW_CACHE_KEYS, fetchCached, getCached, subscribeCached } from "../lib/viewCache";
 import { AccountsSettingsTab } from "./AccountsSettingsTab";
 import { syncDetectedHarnesses } from "../ui/AgentAvatar";
@@ -541,9 +542,14 @@ function useSettingsModalController(props: SettingsModalProps) {
   const { L } = useI18n();
   const styleCopy = getStyleCopy(uiStyle, resolvedLocale);
 
+  const dialogRef = useRef<HTMLDivElement>(null);
   const memberAddRef = useRef<HTMLButtonElement>(null);
   const onAgentsChangedRef = useRef(onAgentsChanged);
   onAgentsChangedRef.current = onAgentsChanged;
+
+  useDialogFocusTrap(dialogRef, {
+    initialFocusRef: initialTab === "members" && initialFocusMemberAdd ? memberAddRef : undefined,
+  });
 
   const cliUpdateView = useSyncExternalStore(
     subscribeCLIUpdateState, getCLIUpdateState, getCLIUpdateState,
@@ -571,7 +577,7 @@ function useSettingsModalController(props: SettingsModalProps) {
   const nav = useSettingsModalNavigation({ initialTab, initialFocusAdapter, members, onClose });
 
   return {
-    presets, styleCopy, memberAddRef, onAgentsChangedRef, cliUpdatableCount,
+    dialogRef, presets, styleCopy, memberAddRef, onAgentsChangedRef, cliUpdatableCount,
     harnesses, accountsSnap, scanning, loadHarnesses, members, styleSwitch, nav,
   };
 }
@@ -592,13 +598,16 @@ export function SettingsModal(props: SettingsModalProps) {
       }}
     >
       <div
+        ref={c.dialogRef}
         className={`settings-modal${c.nav.tab === "feedback" ? " is-feedback" : ""}`}
         onClick={(e) => {
           e.stopPropagation();
           if (c.members.openPop !== "none") c.members.setOpenPop("none");
         }}
         role="dialog"
+        aria-modal="true"
         aria-label={t("settings.title")}
+        tabIndex={-1}
       >
         <SettingsNav
           tab={c.nav.tab}

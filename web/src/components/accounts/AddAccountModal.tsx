@@ -11,6 +11,7 @@ import {
 } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
 import { missingLoginCLI } from "../../lib/loginFlowView";
+import { useDialogFocusTrap } from "../../lib/useDialogFocusTrap";
 import { AddAPIProviderForm } from "./APIProviderWorkspace";
 import { HarnessGlyph } from "../../ui/AgentAvatar";
 import { ProviderGlyph } from "../../ui/ProviderGlyph";
@@ -679,6 +680,8 @@ export function AddAccountModal(props: AddAccountModalProps) {
     onOpenCLITools, onApplySnap, onSelectProvider, onNotice, onAccountsChanged,
   } = props;
   const { L } = useI18n();
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useDialogFocusTrap(dialogRef);
   const c = useAddAccountModalController(props);
   const installTarget = missingLoginCLI(c.addMode, c.addCap);
   const keyTargetProvider: APIProviderView | null = request.keyTargetProvider;
@@ -686,7 +689,7 @@ export function AddAccountModal(props: AddAccountModalProps) {
 
   return (
     <div className="acct-submodal-scrim" onClick={(e) => { if (e.target === e.currentTarget) c.handleClose(); }}>
-      <div className="acct-submodal" role="dialog" aria-modal="true" aria-label={L("添加账号或密钥", "Add account or key")}>
+      <div ref={dialogRef} className="acct-submodal" role="dialog" aria-modal="true" aria-label={L("添加账号或密钥", "Add account or key")} tabIndex={-1}>
         <AddAccountModalHeader
           addEntityKind={c.addEntityKind} keyTargetProvider={keyTargetProvider}
           addAdapter={c.addAdapter} addCap={c.addCap} onClose={c.handleClose}

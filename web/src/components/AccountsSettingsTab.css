@@ -810,6 +810,7 @@
   overflow: hidden;
   display: flex;
   flex-direction: column;
+  outline: none;
 }
 
 .acct-cli-grid {

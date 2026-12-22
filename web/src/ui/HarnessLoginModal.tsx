@@ -26,6 +26,7 @@ import {
   terminalLoginCommandForAdapter,
 } from "../lib/loginFlowView";
 import { openExternalLink } from "../lib/openRouter";
+import { useDialogFocusTrap } from "../lib/useDialogFocusTrap";
 import { HarnessGlyph, getHarnessInfo } from "./AgentAvatar";
 import "./HarnessLoginModal.css";
 
@@ -624,6 +625,8 @@ export function HarnessLoginModal({
   onRetryAgent,
 }: HarnessLoginModalProps) {
   const { L } = useI18n();
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useDialogFocusTrap(dialogRef);
   const lf = useHarnessLoginFlow(request.adapter, onLoginSucceeded);
   const { harness, loadingHarness, selectedMethod, setSelectedMethod, flow, setFlow, startErr } = lf;
   const info = getHarnessInfo(request.adapter);
@@ -644,10 +647,12 @@ export function HarnessLoginModal({
 
   return (
     <div
+      ref={dialogRef}
       className="modal-backdrop"
       role="dialog"
       aria-modal="true"
       aria-label={L(`登录 ${label}`, `Sign in to ${label}`)}
+      tabIndex={-1}
       onClick={() => void actions.handleClose()}
     >
       <div className="login-modal-card" onClick={(e) => e.stopPropagation()}>
