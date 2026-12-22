@@ -110,3 +110,39 @@ func TestBrowserCapacity(t *testing.T) {
 		}
 	}
 }
+
+func TestEmbeddedBrowserOwnership(t *testing.T) {
+	h := &browserHost{bridge: &desktopBridge{}, tabs: map[string]*browserTab{}, starting: true}
+	user := &browserTab{host: h, browserState: browserState{TabID: "user"}}
+	h.addTab(user)
+	req := browserRequest{Type: "call", SessionID: "s", Tool: "browser_tabs"}
+	req.Args.Action = "close"
+	req.Args.Tab = "t1"
+	if _, _, err := h.resolve(req); err == nil || !user.live() {
+		t.Fatal("user tab closed")
+	}
+	req.Tool = "browser_snapshot"
+	if _, _, err := h.resolve(req); err == nil {
+		t.Fatal("user tab exposed without controls")
+	}
+	req.Args.URL = "https://example.org/"
+	for range 4 {
+		if _, err := h.newManaged(req); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := h.newManaged(req); err == nil {
+		t.Fatal("busy tab evicted")
+	}
+	for _, tab := range h.tabs {
+		tab.Loading = false
+	}
+	req.SessionID = "other"
+	if _, err := h.newManaged(req); err == nil {
+		t.Fatal("evicted another session")
+	}
+	h.reap(browserRequest{Type: "clean_all"})
+	if len(h.tabs) != 1 || !user.live() {
+		t.Fatal("user tab not preserved")
+	}
+}

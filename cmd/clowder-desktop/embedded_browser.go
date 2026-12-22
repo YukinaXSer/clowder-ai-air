@@ -63,6 +63,12 @@ func selectBrowserEvictionChoices(candidates []browserEvictionCandidate) []brows
 }
 
 type browserState struct {
+	BrowserID    int             `json:"browserId,omitempty"`
+	Owner        string          `json:"owner,omitempty"`
+	Operator     string          `json:"operator,omitempty"`
+	Operation    string          `json:"operation,omitempty"`
+	Paused       bool            `json:"paused,omitempty"`
+	Front        bool            `json:"front,omitempty"`
 	Limit        []browserChoice `json:"limit,omitempty"`
 	TabID        string          `json:"tabId"`
 	URL          string          `json:"url"`
@@ -137,8 +143,11 @@ func (s *browserState) complete(id uint64, success bool, status, code int32) boo
 		return false
 	}
 	s.Loading = false
-	s.Error = ""
 	const cancelled = 14 // COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED
+	if code == cancelled && s.Error != "" {
+		return true
+	}
+	s.Error = ""
 	if !success && status == 0 && code != 0 && code != cancelled {
 		s.Error = fmt.Sprintf("WebView2 (WebErrorStatus %d)", code)
 	}
