@@ -38,7 +38,8 @@ function CompanionMemoryRow({
   const visIds = resolveVisibleIds(mem, agents);
   const shown = visIds.slice(0, 4);
   const rest = visIds.length - shown.length;
-  const len = Array.from(mem.content).length;
+  const len = Array.from(mem.content.trim()).length;
+  const isOver = len > mem.maxChars;
 
   return (
     <div
@@ -69,7 +70,7 @@ function CompanionMemoryRow({
           )}
         </div>
         <div className="comp-mem-right" onClick={(e) => e.stopPropagation()}>
-          <span className="comp-char-stat">
+          <span className={`comp-char-stat${isOver ? " is-over" : ""}`}>
             {len}/{mem.maxChars}
           </span>
           <button

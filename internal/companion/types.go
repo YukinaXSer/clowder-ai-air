@@ -34,6 +34,7 @@ type Config struct {
 	ProactiveSentToday      int      `json:"proactiveSentToday"`
 	LastProactiveAt         string   `json:"lastProactiveAt,omitempty"`
 	RecentlyUpdatedIDs      []string `json:"recentlyUpdatedIds"`
+	SeededPresetIDs         []string `json:"seededPresetIds,omitempty"`
 }
 
 // Memory represents one structured living memory item maintained by the main cat
@@ -86,7 +87,7 @@ type UpdateConfigInput struct {
 	ProactiveCooldownHours *int    `json:"proactiveCooldownHours,omitempty"`
 }
 
-// CreateMemoryInput creates a new custom living memory slot.
+// CreateMemoryInput creates a new custom living memory item.
 type CreateMemoryInput struct {
 	Title         string   `json:"title"`
 	Prompt        string   `json:"prompt"`

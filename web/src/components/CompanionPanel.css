@@ -174,6 +174,11 @@
   font-variant-numeric: tabular-nums;
 }
 
+.comp-char-stat.is-over {
+  color: var(--danger);
+  font-weight: 500;
+}
+
 .comp-mem-preview {
   font-size: 0.85714rem;
   color: var(--ink-2);
@@ -398,6 +403,22 @@
   height: 100%;
   background: var(--blue);
   border-radius: 999px;
+}
+
+.comp-prog-fill.is-over {
+  background: var(--danger);
+}
+
+.comp-textarea.is-over,
+.comp-textarea.is-over:focus {
+  border-color: var(--danger);
+}
+
+.comp-field-error {
+  margin-top: 5px;
+  font-size: 0.78571rem;
+  line-height: 1.45;
+  color: var(--danger);
 }
 
 /* 075 White inset-group switches */

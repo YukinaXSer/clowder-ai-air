@@ -361,3 +361,72 @@ func TestOrganizerPromptsFoldLockedAgentProfiles(t *testing.T) {
 		}
 	}
 }
+
+func TestOrganizerPromptsHotColdMemoryAndNoSlotWording(t *testing.T) {
+	now := time.Date(2026, 12, 23, 0, 30, 0, 0, time.UTC)
+	mems := defaultPresetMemories("antigravity")
+
+	zhSys, zhUsr := buildOrganizerPrompts(now, i18n.LocaleZhCN, Config{}, mems, nil, nil, nil, nil, store.CommonsLessonsSnapshot{})
+	for _, forbid := range []string{"槽位", "Memory Slots", "memory slot"} {
+		if strings.Contains(zhSys, forbid) || strings.Contains(zhUsr, forbid) {
+			t.Errorf("zh organizer prompt must not contain %q", forbid)
+		}
+	}
+	for _, want := range []string{
+		"超限写入会被服务端直接拒绝",
+		"decisions",
+		"hypotheses",
+		"只留尚未证实",
+		"热冷记忆分层流动",
+		"热退冷",
+		"冷升热",
+		`"$CLOWDER_BIN" memory search`,
+		`"$CLOWDER_BIN" memory list`,
+		`"$CLOWDER_BIN" memory save --scope global`,
+		`"$CLOWDER_BIN" memory forget`,
+		"--scope project --topic",
+		"严禁写入私聊",
+	} {
+		if !strings.Contains(zhSys, want) {
+			t.Errorf("zh organizer system prompt missing %q", want)
+		}
+	}
+	if !strings.Contains(zhUsr, "## 一、当前全部活记忆") || !strings.Contains(zhUsr, "`decisions` **近期拍板与生效口径**") {
+		t.Errorf("zh organizer user prompt missing living memories heading or decisions item:\n%s", zhUsr)
+	}
+	if !strings.Contains(zhUsr, "clowder memory ...") {
+		t.Errorf("zh organizer user prompt missing closing clowder memory hint:\n%s", zhUsr)
+	}
+
+	enSys, enUsr := buildOrganizerPrompts(now, i18n.LocaleEn, Config{}, mems, nil, nil, nil, nil, store.CommonsLessonsSnapshot{})
+	for _, forbid := range []string{"槽位", "Memory Slots", "memory slot"} {
+		if strings.Contains(enSys, forbid) || strings.Contains(enUsr, forbid) {
+			t.Errorf("en organizer prompt must not contain %q", forbid)
+		}
+	}
+	for _, want := range []string{
+		"over-limit writes are rejected",
+		"decisions",
+		"hypotheses",
+		"unverified",
+		"Hot/Cold memory tiering",
+		"Hot → Cold",
+		"Cold → Hot",
+		`"$CLOWDER_BIN" memory search`,
+		`"$CLOWDER_BIN" memory list`,
+		`"$CLOWDER_BIN" memory save --scope global`,
+		`"$CLOWDER_BIN" memory forget`,
+		"--scope project --topic",
+		"never save private DMs",
+	} {
+		if !strings.Contains(enSys, want) {
+			t.Errorf("en organizer system prompt missing %q", want)
+		}
+	}
+	if !strings.Contains(enUsr, "## 1. Current Living Memories") || !strings.Contains(enUsr, "`decisions` **Recent Decisions & Active Conventions**") {
+		t.Errorf("en organizer user prompt missing living memories heading or decisions item:\n%s", enUsr)
+	}
+	if !strings.Contains(enUsr, "`clowder memory ...`") {
+		t.Errorf("en organizer user prompt missing closing clowder memory hint:\n%s", enUsr)
+	}
+}
