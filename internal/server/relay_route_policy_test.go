@@ -170,6 +170,7 @@ var relayRoutePolicyTable = map[string]relayRoutePolicy{
 	"POST /api/v1/topics/auto-archive/run":                   relayPolicyLocalOnly,
 	"PUT /api/v1/topics/reorder":                             relayPolicyLocalOnly,
 	"POST /api/v1/topics/unarchive-batch":                    relayPolicyLocalOnly,
+	"POST /api/v1/topics/read-batch":                         relayPolicyAllowed,
 	"GET /api/v1/topics/{id}":                                relayPolicyAllowed,
 	"PATCH /api/v1/topics/{id}":                              relayPolicyAllowed,
 	"PUT /api/v1/topics/{id}/projects":                       relayPolicyLocalOnly,

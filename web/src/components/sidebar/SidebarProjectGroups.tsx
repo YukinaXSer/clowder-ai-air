@@ -28,6 +28,7 @@ import "./SidebarProjectGroups.css";
 
 interface ManualGroupRenderer {
   actions: (project: Project) => ReactNode;
+  openFolderMenu?: (project: Project | undefined, x: number, y: number) => void;
   progress: (project: Project) => ReactNode;
   saveGroupOrder?: (project: Project, nextOrder: string[]) => void;
   section: (
@@ -432,6 +433,15 @@ function ProjectGroupHeaderRow({
         }
         onToggleProjectCollapsed(group.id);
       }}
+      onContextMenu={
+        manual.openFolderMenu
+          ? (e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              manual.openFolderMenu?.(group.project, e.clientX, e.clientY);
+            }
+          : undefined
+      }
     >
       <button
         type="button"

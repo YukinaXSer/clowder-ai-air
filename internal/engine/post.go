@@ -626,6 +626,19 @@ func (e *Engine) MarkTopicRead(ctx context.Context, topicID string, upToSeq int6
 	return updated, nil
 }
 
+// MarkTopicsRead batch-advances the human's read watermark across multiple topics
+// without affecting `needs_reply` or sidebar sort order, publishing SSE updates for each matched topic.
+func (e *Engine) MarkTopicsRead(ctx context.Context, topicIDs []string) ([]store.Topic, error) {
+	updated, err := e.store.MarkTopicsRead(ctx, topicIDs)
+	if err != nil {
+		return nil, err
+	}
+	for _, tp := range updated {
+		e.publishTopicUpdated(tp)
+	}
+	return updated, nil
+}
+
 // MarkTopicUnread marks a topic as unread without affecting `needs_reply` or sidebar sort order.
 func (e *Engine) MarkTopicUnread(ctx context.Context, topicID string) (store.Topic, error) {
 	updated, err := e.store.MarkTopicUnread(ctx, topicID)

@@ -379,7 +379,7 @@ func matchRemoteWorkRoute(method string, rest []string) bool {
 
 func isReservedTopicSegment(seg string) bool {
 	switch seg {
-	case "auto-pin", "auto-archive", "reorder", "unarchive-batch":
+	case "auto-pin", "auto-archive", "reorder", "unarchive-batch", "read-batch":
 		return true
 	default:
 		return false
@@ -389,6 +389,9 @@ func isReservedTopicSegment(seg string) bool {
 func matchRemoteTopicRoute(method string, rest []string) bool {
 	if len(rest) == 1 {
 		return method == http.MethodGet || method == http.MethodPost
+	}
+	if len(rest) == 2 && rest[1] == "read-batch" {
+		return method == http.MethodPost
 	}
 	if isReservedTopicSegment(rest[1]) {
 		return false

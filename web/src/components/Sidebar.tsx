@@ -60,6 +60,7 @@ interface SidebarProps {
   onInsertTopicRef?: (t: Topic) => void;
   onMarkTopicUnread?: (t: Topic) => void;
   onMarkTopicRead?: (t: Topic) => void;
+  onMarkTopicsRead?: (topicIds: string[]) => Promise<Topic[] | void> | void;
   manuallyUnreadTopicId?: string | null;
   onReorderTopics?: (orderedMainIds: string[]) => void | Promise<boolean | void>;
   onArchiveTopic: (t: Topic) => void;
@@ -477,6 +478,7 @@ function useSidebarController(props: SidebarProps) {
     state.mainList,
     state.pool,
     projects,
+    state.projectGroups,
     {
       agents,
       topics: props.topics.filter((x) => x.id !== companionTopicId),
@@ -486,6 +488,7 @@ function useSidebarController(props: SidebarProps) {
     (id) => (props.onNewTopicWithProject ? props.onNewTopicWithProject(id) : props.onNewTopic()),
     state.expandProjectSection,
     props.onDeleteProject,
+    props.onMarkTopicsRead,
   );
   useSidebarScrollGutter(sidebarRef, listRef, props.width, !manual.batchList);
 

@@ -591,6 +591,22 @@ func (s *Server) handleMarkTopicRead(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, updated)
 }
 
+func (s *Server) handleMarkTopicsReadBatch(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		TopicIDs []string `json:"topicIds"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	updated, err := s.engine.MarkTopicsRead(r.Context(), body.TopicIDs)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"topics": updated})
+}
+
 func (s *Server) handleMarkTopicUnread(w http.ResponseWriter, r *http.Request) {
 	topicID := r.PathValue("id")
 	updated, err := s.engine.MarkTopicUnread(r.Context(), topicID)

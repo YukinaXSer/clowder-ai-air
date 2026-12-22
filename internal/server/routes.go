@@ -153,6 +153,7 @@ func (s *Server) registerWorkbenchEntityRoutes() {
 	s.mux.HandleFunc("POST /api/v1/topics/auto-archive/run", s.handleRunTopicAutoArchive)
 	s.mux.HandleFunc("PUT /api/v1/topics/reorder", s.handleReorderTopics)
 	s.mux.HandleFunc("POST /api/v1/topics/unarchive-batch", s.handleUnarchiveTopicsBatch)
+	s.mux.HandleFunc("POST /api/v1/topics/read-batch", s.handleMarkTopicsReadBatch)
 	s.mux.HandleFunc("GET /api/v1/topics/{id}", s.handleGetTopic)
 	s.mux.HandleFunc("PATCH /api/v1/topics/{id}", s.handleUpdateTopic)
 	s.mux.HandleFunc("PUT /api/v1/topics/{id}/projects", s.handleSetTopicProjects)

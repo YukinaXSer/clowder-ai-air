@@ -9,7 +9,11 @@ import {
   type Topic,
 } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
-import type { FolderTopicIndicators } from "../../lib/sidebarView";
+import {
+  findFolderUnreadSummary,
+  type FolderTopicIndicators,
+  type SidebarProjectGroup,
+} from "../../lib/sidebarView";
 import {
   autoGroupToast,
   createSuggestTaskRefreshController,
@@ -17,10 +21,10 @@ import {
 } from "../../lib/smartGroups";
 import type { SmartContext } from "./SmartGroups";
 import { TopicGroupBatchList, type BatchState } from "./TopicGroupBatchList";
+import { TopicGroupPopup } from "./TopicGroupPopup";
 import {
   SuggestProgressButton,
   TopicGroupActionButton,
-  TopicGroupPopup,
   TopicGroupSection,
   TopicGroupsOverlay,
   type SectionDragConfig,
@@ -319,27 +323,33 @@ function createGroupMoveHandlers({
 function buildTopicGroupRenderers({
   ui,
   pool,
+  projectGroups,
   latest,
   hasTopics,
   organize,
   openSmart,
   deleteProject,
+  markFolderRead,
   save,
   moveGroupStep,
   move,
   canDeleteProject,
+  canMarkRead,
 }: {
   ui: ReturnType<typeof useTopicGroupPanelState>;
   pool: Topic[];
+  projectGroups: SidebarProjectGroup[];
   latest: (project: Project) => Project;
   hasTopics: (project: Project) => boolean;
   organize: (project: Project, target?: string, ids?: string[]) => void;
   openSmart: (project: Project) => Promise<void>;
   deleteProject: (project: Project) => Promise<void>;
+  markFolderRead: (topicIds: string[]) => Promise<void>;
   save: SaveGroupsFn;
   moveGroupStep: (project: Project, name: string, delta: -1 | 1) => void;
   move: (project: Project, topics: Topic[], name: string, create?: boolean) => void;
   canDeleteProject: boolean;
+  canMarkRead: boolean;
 }) {
   const renameGroup = (proj: Project, fromName: string, toName: string) =>
     void save(proj, "PATCH", { fromName, toName }, toName);
@@ -353,6 +363,14 @@ function buildTopicGroupRenderers({
       onOpenPanel={(next) => ui.open(next)}
     />
   );
+
+  const openFolderMenu = (project: Project | undefined, x: number, y: number) => {
+    if (project) {
+      ui.open({ project, mode: "actions", x, y });
+    } else if (canMarkRead) {
+      ui.open({ mode: "actions", x, y });
+    }
+  };
 
   const section = (
     project: Project,
@@ -402,17 +420,20 @@ function buildTopicGroupRenderers({
     </TopicGroupSection>
   );
 
+  const panelProject = ui.panel?.project ? latest(ui.panel.project) : undefined;
   const popupNode =
     ui.panel && !(ui.panel.mode === "edit" && ui.panel.name) ? (
       <TopicGroupPopup
         panel={ui.panel}
-        project={latest(ui.panel.project)}
+        project={panelProject}
         pool={pool}
+        unreadSummary={findFolderUnreadSummary(projectGroups, panelProject?.id, ui.panel.name)}
         busy={ui.busy}
         error={ui.error}
-        hasProjectTopics={hasTopics(latest(ui.panel.project))}
+        hasProjectTopics={panelProject ? hasTopics(panelProject) : false}
         canDeleteProject={canDeleteProject}
         onOpen={ui.open}
+        onMarkAllRead={canMarkRead ? (ids) => void markFolderRead(ids) : undefined}
         onMoveGroupStep={moveGroupStep}
         onOrganize={(proj) => organize(proj)}
         onOpenSmart={(proj) => void openSmart(proj)}
@@ -424,18 +445,20 @@ function buildTopicGroupRenderers({
       />
     ) : null;
 
-  return { actions, section, popupNode };
+  return { actions, openFolderMenu, section, popupNode };
 }
 
 export function useTopicGroups(
   items: Topic[],
   pool: Topic[],
   projects: Project[],
+  projectGroups: SidebarProjectGroup[],
   context: SmartContext,
   sync: (result: Project | GroupResult) => void,
   newTopic: (id: string) => void,
   expand: (id: string, name: string) => void,
   onDeleteProject?: (project: Project) => Promise<void>,
+  onMarkTopicsRead?: (topicIds: string[]) => Promise<Topic[] | void> | void,
 ) {
   const { L } = useI18n();
   const ui = useTopicGroupPanelState();
@@ -452,6 +475,33 @@ export function useTopicGroups(
       return;
     }
     ui.setBatch({ project, target, ids });
+  }
+
+  async function markFolderRead(topicIds: string[]) {
+    if (ui.busy || !onMarkTopicsRead || topicIds.length === 0) return;
+    ui.setBusy(true);
+    ui.setError("");
+    ui.setToast(undefined);
+    ui.open(undefined, true);
+    try {
+      const updated = await onMarkTopicsRead(topicIds);
+      const count = Array.isArray(updated) ? updated.length : topicIds.length;
+      if (count > 0) {
+        ui.setToast({
+          text: L(
+            `已将 ${count} 个话题标记为已读`,
+            `Marked ${count} ${count === 1 ? "topic" : "topics"} as read`,
+          ),
+        });
+      }
+    } catch {
+      ui.setToast({
+        text: L("标记已读失败，请重试", "Failed to mark as read. Retry."),
+        isError: true,
+      });
+    } finally {
+      ui.setBusy(false);
+    }
   }
 
   const { deleteProject, save } = useTopicGroupSave({
@@ -482,18 +532,21 @@ export function useTopicGroups(
     save,
     L,
   });
-  const { actions, section, popupNode } = buildTopicGroupRenderers({
+  const { actions, openFolderMenu, section, popupNode } = buildTopicGroupRenderers({
     ui,
     pool,
+    projectGroups,
     latest,
     hasTopics,
     organize,
     openSmart,
     deleteProject,
+    markFolderRead,
     save,
     moveGroupStep,
     move,
     canDeleteProject: Boolean(onDeleteProject),
+    canMarkRead: Boolean(onMarkTopicsRead),
   });
 
   const activeBatchProject = ui.batch ? latest(ui.batch.project) : undefined;
@@ -507,6 +560,7 @@ export function useTopicGroups(
       return v ? <SuggestProgressButton task={v} onClick={() => void openSmart(project)} /> : null;
     },
     actions,
+    openFolderMenu,
     section,
     batchList: ui.batch && activeBatchProject && (
       <TopicGroupBatchList

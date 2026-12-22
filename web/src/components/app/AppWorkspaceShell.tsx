@@ -188,6 +188,7 @@ function AppSidebarSlot({
         onInsertTopicRef={handlers.onInsertTopicRef}
         onMarkTopicUnread={(t) => void workspace.handleMarkTopicUnread(t)}
         onMarkTopicRead={(t) => void workspace.handleMarkTopicRead(t)}
+        onMarkTopicsRead={(ids) => workspace.handleMarkTopicsRead(ids)}
         manuallyUnreadTopicId={workspace.manuallyUnreadTopicId}
         onReorderTopics={(ids) => actions.handleReorderTopics(ids)}
         onArchiveTopic={(t) => void actions.handleArchiveTopic(t)}

@@ -239,6 +239,11 @@ export const topicsApi = {
       method: "POST",
       body: JSON.stringify(upToSeq ? { upToSeq } : {}),
     }),
+  markTopicsReadBatch: (topicIds: string[]) =>
+    req<{ topics: Topic[] }>("/api/v1/topics/read-batch", {
+      method: "POST",
+      body: JSON.stringify({ topicIds }),
+    }).then((r) => r.topics ?? []),
   markTopicUnread: (id: string) =>
     req<Topic>(`/api/v1/topics/${encodeURIComponent(id)}/unread`, {
       method: "POST",
