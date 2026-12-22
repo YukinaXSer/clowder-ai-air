@@ -510,18 +510,29 @@ func (s *Server) handleSetUIStyle(w http.ResponseWriter, r *http.Request) {
 		}
 		parsedLocale = parsed
 	}
+	s.harnessState.agentMutationMu.Lock()
 	if hasStyle {
 		if err := s.store.SetUIStyle(r.Context(), parsedStyle); err != nil {
+			s.harnessState.agentMutationMu.Unlock()
 			writeErr(w, http.StatusInternalServerError, err)
 			return
 		}
 	}
 	if hasLocale {
 		if err := s.store.SetLocalePref(r.Context(), parsedLocale); err != nil {
+			s.harnessState.agentMutationMu.Unlock()
 			writeErr(w, http.StatusInternalServerError, err)
 			return
 		}
 	}
+	nextStyle, _ := s.store.GetUIStyle(r.Context())
+	nextLoc := s.store.GetResolvedLocale(r.Context())
+	if _, err := s.store.ReconcileAgentNamesForStyleAndLocale(r.Context(), nextStyle, nextLoc); err != nil {
+		s.harnessState.agentMutationMu.Unlock()
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	s.harnessState.agentMutationMu.Unlock()
 	snap, err := s.buildUIStyleSnapshot(r.Context())
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)

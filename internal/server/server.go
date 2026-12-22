@@ -76,6 +76,7 @@ type serverHarnessState struct {
 	inFlight        chan struct{}
 	detectFn        func(context.Context) []runtime.DetectedHarness
 	autoProvisionMu sync.Mutex
+	agentMutationMu sync.Mutex
 	loginMgr        *runtime.LoginManager
 	authFailureMu   sync.RWMutex
 	authFailures    map[agentAuthFailureKey]string
