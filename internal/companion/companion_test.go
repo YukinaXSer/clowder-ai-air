@@ -1866,6 +1866,9 @@ func TestBackfillDecisionsPresetIdempotentAndRespectsUserChanges(t *testing.T) {
 	if snap.Memories[4].Prompt != "用户自定义边界提示" {
 		t.Fatalf("expected user-customized boundary prompt preserved verbatim, got %q", snap.Memories[4].Prompt)
 	}
+	if snap.Memories[5].Title != "待求证猜想" {
+		t.Fatalf("expected legacy hypotheses title upgraded cleanly, got %q", snap.Memories[5].Title)
+	}
 	if !strings.Contains(snap.Memories[5].Prompt, "尚未证实") {
 		t.Fatalf("expected legacy hypotheses prompt upgraded cleanly, got %q", snap.Memories[5].Prompt)
 	}
@@ -1909,6 +1912,124 @@ func TestBackfillDecisionsPresetIdempotentAndRespectsUserChanges(t *testing.T) {
 	for _, mem := range snapFresh.Memories {
 		if mem.ID == "decisions" {
 			t.Fatalf("freshly deleted decisions must not resurrect on reload")
+		}
+	}
+}
+
+func TestLegacyHypothesesTitleUpgradeAndCustomPreserved(t *testing.T) {
+	// 1. Direct LocalizedMemoryDisplay cases: legacy zh/en titles (with whitespace) upgrade transparently;
+	// custom title is preserved verbatim in both locales.
+	cases := []struct {
+		name   string
+		title  string
+		wantZh string
+		wantEn string
+	}{
+		{name: "legacy zh", title: "行为模式与猜想", wantZh: "待求证猜想", wantEn: "Open Hypotheses"},
+		{name: "legacy zh trimmed", title: " 行为模式与猜想 ", wantZh: "待求证猜想", wantEn: "Open Hypotheses"},
+		{name: "legacy en", title: "Patterns & Hypotheses", wantZh: "待求证猜想", wantEn: "Open Hypotheses"},
+		{name: "new zh", title: "待求证猜想", wantZh: "待求证猜想", wantEn: "Open Hypotheses"},
+		{name: "new en", title: "Open Hypotheses", wantZh: "待求证猜想", wantEn: "Open Hypotheses"},
+		{name: "custom title", title: "我的专属猜想", wantZh: "我的专属猜想", wantEn: "我的专属猜想"},
+	}
+	for _, tc := range cases {
+		mem := Memory{ID: "hypotheses", Title: tc.title, Prompt: "自定义提示"}
+		if gotZh, gotPrompt := LocalizedMemoryDisplay(mem, i18n.LocaleZhCN); gotZh != tc.wantZh || gotPrompt != "自定义提示" {
+			t.Fatalf("%s (zh): got (%q, %q), want (%q, %q)", tc.name, gotZh, gotPrompt, tc.wantZh, "自定义提示")
+		}
+		if gotEn, gotPrompt := LocalizedMemoryDisplay(mem, i18n.LocaleEn); gotEn != tc.wantEn || gotPrompt != "自定义提示" {
+			t.Fatalf("%s (en): got (%q, %q), want (%q, %q)", tc.name, gotEn, gotPrompt, tc.wantEn, "自定义提示")
+		}
+	}
+
+	// 2. End-to-end Manager snapshot, prompt injection, and library sync with legacy persisted title.
+	mgr, st, lib, _, _ := setupCompanionTest(t)
+	ctx := context.Background()
+	legacyMems := []Memory{
+		{
+			ID:            "hypotheses",
+			Title:         "行为模式与猜想",
+			Prompt:        "只留尚未证实的猜想、言行落差与待求证问题（附线索来源）；一旦证实即迁入 persona 或 boundary 并从此处原地删除，证伪直接删除，不与画像两头重复。",
+			MaxChars:      220,
+			VisibleAgents: []string{"antigravity"},
+			AutoUpdate:    true,
+			SyncCLI:       true,
+			Content:       "待验证：是否偏好夜间编码。",
+			SortOrder:     1,
+		},
+	}
+	raw, err := json.MarshalIndent(legacyMems, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(mgr.dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(mgr.dir, "memories.json"), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	snapZh, err := mgr.Snapshot(ctx)
+	if err != nil {
+		t.Fatalf("Snapshot zh: %v", err)
+	}
+	var hypZh Memory
+	for _, m := range snapZh.Memories {
+		if m.ID == "hypotheses" {
+			hypZh = m
+		}
+	}
+	if hypZh.Title != "待求证猜想" {
+		t.Fatalf("expected Snapshot zh title 待求证猜想, got %q", hypZh.Title)
+	}
+	promptZh := mgr.BuildPromptContext("antigravity", "")
+	if !strings.Contains(promptZh, "待求证猜想") || strings.Contains(promptZh, "行为模式与猜想") {
+		t.Fatalf("expected prompt context to use upgraded title, got:\n%s", promptZh)
+	}
+
+	// Switching locale to English yields "Open Hypotheses" for legacy title.
+	if err := st.SetLocalePref(ctx, i18n.PrefEn); err != nil {
+		t.Fatal(err)
+	}
+	snapEn, err := mgr.Snapshot(ctx)
+	if err != nil {
+		t.Fatalf("Snapshot en: %v", err)
+	}
+	for _, m := range snapEn.Memories {
+		if m.ID == "hypotheses" && m.Title != "Open Hypotheses" {
+			t.Fatalf("expected Snapshot en title Open Hypotheses, got %q", m.Title)
+		}
+	}
+
+	// SyncCLI uses the upgraded display title rather than stale persisted legacy title.
+	if err := st.SetLocalePref(ctx, i18n.PrefZhCN); err != nil {
+		t.Fatal(err)
+	}
+	updatedContent := "待验证：早起前是否先看消息。"
+	if _, err := mgr.UpdateMemory(ctx, "hypotheses", UpdateMemoryInput{Content: &updatedContent}); err != nil {
+		t.Fatalf("UpdateMemory content: %v", err)
+	}
+	if synced := lib.sets[managedLibraryPrefix+"hypotheses"]; !strings.Contains(synced, "## 待求证猜想") {
+		t.Fatalf("expected synced library text to use upgraded title, got %q", synced)
+	}
+
+	// User customizes title -> preserved verbatim in both zh and en snapshots.
+	customTitle := "我的待验清单"
+	if _, err := mgr.UpdateMemory(ctx, "hypotheses", UpdateMemoryInput{Title: &customTitle}); err != nil {
+		t.Fatalf("UpdateMemory custom title: %v", err)
+	}
+	for _, pref := range []i18n.LocalePref{i18n.PrefZhCN, i18n.PrefEn} {
+		if err := st.SetLocalePref(ctx, pref); err != nil {
+			t.Fatal(err)
+		}
+		snap, err := mgr.Snapshot(ctx)
+		if err != nil {
+			t.Fatalf("Snapshot (%s): %v", pref, err)
+		}
+		for _, m := range snap.Memories {
+			if m.ID == "hypotheses" && m.Title != customTitle {
+				t.Fatalf("locale %s: expected custom title %q preserved, got %q", pref, customTitle, m.Title)
+			}
 		}
 	}
 }

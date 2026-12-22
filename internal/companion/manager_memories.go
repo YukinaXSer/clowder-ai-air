@@ -325,8 +325,9 @@ func (m *Manager) syncMemoryToLibrary(ctx context.Context, mem Memory) {
 			}
 		}
 	}
-	body := fmt.Sprintf("## %s\n\n%s\n", mem.Title, strings.TrimSpace(mem.Content))
-	syncTitle, _ := store.ClipRunes("主猫记忆 · "+mem.Title, store.MaxTitleRunes)
+	title, _ := LocalizedMemoryDisplay(mem, m.resolvedLocale(ctx))
+	body := fmt.Sprintf("## %s\n\n%s\n", title, strings.TrimSpace(mem.Content))
+	syncTitle, _ := store.ClipRunes("主猫记忆 · "+title, store.MaxTitleRunes)
 	_ = syncer.Upsert(setID, syncTitle, body, adapters, true)
 }
 
