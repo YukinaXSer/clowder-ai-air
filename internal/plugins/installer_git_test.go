@@ -126,3 +126,27 @@ func TestFetchPluginSourceDirRejectsUNCAndDeviceLocalPaths(t *testing.T) {
 		}
 	}
 }
+
+func TestDiscoverPluginsByConventionRejectsEscapingLink(t *testing.T) {
+	src := t.TempDir()
+	other := t.TempDir()
+	outsidePlugin := filepath.Join(other, "sample")
+	if err := os.MkdirAll(outsidePlugin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outsidePlugin, ManifestFileName), []byte(`{"id":"demo","name":"demo","binary":{"name":"demo"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	linkPath := filepath.Join(src, "plugins")
+	if err := procutil.LinkDir(other, linkPath); err != nil {
+		t.Fatalf("LinkDir: %v", err)
+	}
+
+	if items, err := discoverPluginsInDir(src, ""); err != nil || len(items) != 0 {
+		t.Fatalf("discoverPluginsInDir(src, '') = (%d items, %v), want 0 items", len(items), err)
+	}
+	if items, err := discoverPluginsInDir(src, "plugins/sample"); err == nil || len(items) != 0 {
+		t.Fatalf("discoverPluginsInDir(src, 'plugins/sample') = (%d items, %v), want error", len(items), err)
+	}
+}

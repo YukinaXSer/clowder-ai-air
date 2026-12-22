@@ -153,17 +153,31 @@ func lookupProjectInstrNames(agentID string) []string {
 
 func resolvePluginTargetPath(homeDir, configDir, raw string, usePATH bool) string {
 	raw = strings.TrimSpace(raw)
-	if raw == "" {
+	if raw == "" || procutil.IsUNCOrDevicePath(raw) {
 		return ""
 	}
 	expanded := expandPluginPathVars(homeDir, raw, usePATH)
+	if expanded == "" || procutil.IsUNCOrDevicePath(expanded) {
+		return ""
+	}
+	var out string
 	if filepath.IsAbs(expanded) {
-		return filepath.Clean(expanded)
+		out = filepath.Clean(expanded)
+	} else if configDir == "" {
+		if strings.TrimSpace(homeDir) == "" || procutil.IsUNCOrDevicePath(homeDir) {
+			return ""
+		}
+		out = filepath.Clean(filepath.Join(homeDir, filepath.FromSlash(expanded)))
+	} else {
+		if procutil.IsUNCOrDevicePath(configDir) {
+			return ""
+		}
+		out = filepath.Clean(filepath.Join(configDir, filepath.FromSlash(expanded)))
 	}
-	if configDir == "" {
-		return filepath.Clean(filepath.Join(homeDir, filepath.FromSlash(expanded)))
+	if procutil.IsUNCOrDevicePath(out) {
+		return ""
 	}
-	return filepath.Clean(filepath.Join(configDir, filepath.FromSlash(expanded)))
+	return out
 }
 
 func expandPluginPathVars(homeDir, raw string, usePATH bool) string {
@@ -360,7 +374,7 @@ func (t *Target) toInfo(readInstr func(*Target) (string, error)) TargetInfo {
 			info.OverrideExists = true
 		}
 	}
-	if t.Installed && t.InstructionsPath != "" {
+	if t.Installed && t.InstructionsPath != "" && !procutil.IsUNCOrDevicePath(t.InstructionsPath) {
 		if raw, err := readInstr(t); err == nil && raw != "" {
 			own, managed := splitManagedBlock(raw)
 			info.ManagedInstr = managed != ""

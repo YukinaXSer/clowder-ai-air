@@ -125,6 +125,9 @@ func (m *Manager) DeleteInstructionSet(id string) (SyncResult, error) {
 	if id == "" || id == DefaultSetID {
 		return SyncResult{}, errors.New("cannot delete the default instruction set")
 	}
+	if err := validateInstrSetID(id); err != nil {
+		return SyncResult{}, err
+	}
 	return m.mutateAndSync(func(lib *Library) error {
 		idx := -1
 		for i, s := range lib.Instructions.Sets {
@@ -187,6 +190,9 @@ func (m *Manager) UpsertManagedInstructionSet(id, name, text string, agents []st
 	if id == "" || id == DefaultSetID {
 		return SyncResult{}, errors.New("managed instruction set id is required")
 	}
+	if err := validateInstrSetID(id); err != nil {
+		return SyncResult{}, err
+	}
 	name = strings.TrimSpace(name)
 	if name == "" {
 		name = id
@@ -235,6 +241,9 @@ func (m *Manager) RemoveManagedInstructionSet(id string) (SyncResult, error) {
 	id = strings.TrimSpace(id)
 	if id == "" || id == DefaultSetID {
 		return SyncResult{}, nil
+	}
+	if err := validateInstrSetID(id); err != nil {
+		return SyncResult{}, err
 	}
 	return m.mutateAndSync(func(lib *Library) error {
 		idx := -1
@@ -591,6 +600,9 @@ func (m *Manager) SetProjectInstructions(dir, instr string, agents []string) (Sy
 }
 
 func (m *Manager) SetProjectSkill(dir, skillName string, agents []string) (SyncResult, error) {
+	if err := validateSkillName(skillName); err != nil {
+		return SyncResult{}, err
+	}
 	abs, err := validateLibraryProjectDir(dir, m.homeDir)
 	if err != nil {
 		return SyncResult{}, err

@@ -407,6 +407,9 @@ func (p targetProbe) detectOnePluginTarget(sp PluginTargetSpec) *Target {
 			dir = expandPluginPathVars(p.homeDir, rawDir, p.usePATH)
 		}
 	}
+	if procutil.IsUNCOrDevicePath(dir) {
+		dir = ""
+	}
 	mcpRaw := sp.MCPPath
 	if envOverridden && strings.TrimSpace(sp.MCPPathWhenEnv) != "" {
 		mcpRaw = sp.MCPPathWhenEnv

@@ -14,11 +14,41 @@ import (
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
+func validateInstrSetID(id string) error {
+	if id == "" || id == DefaultSetID {
+		return nil
+	}
+	if err := procutil.ValidateFSSegment(id); err != nil {
+		return fmt.Errorf("invalid instruction set id %q: %w", id, err)
+	}
+	if err := procutil.ValidateFSSegment(id + ".md"); err != nil {
+		return fmt.Errorf("invalid instruction set id %q: %w", id, err)
+	}
+	return nil
+}
+
 func (m *Manager) setFilePath(id string) string {
 	if id == "" || id == DefaultSetID {
 		return filepath.Join(m.dir, "instructions.md")
 	}
 	return filepath.Join(m.dir, "instruction-sets", id+".md")
+}
+
+func (m *Manager) resolveSetFilePath(id string) (string, error) {
+	if err := validateInstrSetID(id); err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(m.dir, 0o755); err != nil {
+		return "", err
+	}
+	if id == "" || id == DefaultSetID {
+		return procutil.ResolveWithinRoot(m.dir, "instructions.md")
+	}
+	setsDir := filepath.Join(m.dir, "instruction-sets")
+	if err := os.MkdirAll(setsDir, 0o755); err != nil {
+		return "", err
+	}
+	return procutil.ResolveWithinRoot(setsDir, id+".md")
 }
 
 func (m *Manager) readSetText(id string) string {
@@ -82,7 +112,10 @@ func (m *Manager) readTargetInstrTextCached(t *Target) (string, error) {
 }
 
 func (m *Manager) writeSetText(id, text string) error {
-	p := m.setFilePath(id)
+	p, err := m.resolveSetFilePath(id)
+	if err != nil {
+		return err
+	}
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		return err
 	}
@@ -319,6 +352,9 @@ func applyManagedBlock(existing, body, frontmatter string) (next string, changed
 }
 
 func readTargetInstrText(t *Target) (string, error) {
+	if t == nil || strings.TrimSpace(t.InstructionsPath) == "" || procutil.IsUNCOrDevicePath(t.InstructionsPath) {
+		return "", os.ErrPermission
+	}
 	raw, err := os.ReadFile(t.InstructionsPath)
 	if err != nil {
 		return "", err

@@ -27,6 +27,9 @@ var (
 
 const windowsInvalidFileNameChars = `<>:"|?*`
 
+// validateLocalDirEvalPath allows unit tests to verify zero disk/EvalPath access on pure-string rejections.
+var validateLocalDirEvalPath = EvalPath
+
 // LocalDirOptions configures ValidateLocalDir. The zero value enforces strict validation:
 // no home expansion, absolute local paths only, filesystem/drive roots rejected.
 type LocalDirOptions struct {
@@ -126,8 +129,13 @@ func ValidateLocalDir(raw string, opts LocalDirOptions) (LocalDirResult, error) 
 	if !opts.AllowRoot && (IsFilesystemRoot(clean) || filepath.Dir(clean) == clean) {
 		return LocalDirResult{}, ErrPathIsRoot
 	}
+	if runtime.GOOS == "windows" {
+		if err := validateWindowsDirPathSegments(clean); err != nil {
+			return LocalDirResult{}, err
+		}
+	}
 
-	realPath, err := EvalPath(clean)
+	realPath, err := validateLocalDirEvalPath(clean)
 	if err != nil {
 		return LocalDirResult{}, err
 	}
@@ -224,8 +232,15 @@ func ResolveWithinRoot(root, relPath string, opts ...ResolveRootOptions) (string
 	if IsUNCOrDevicePath(relPath) {
 		return "", ErrPathUNCOrDevice
 	}
-	if hasAbsoluteOrDrivePrefix(relPath) {
-		return "", ErrPathOutsideRoot
+	strictWin32 := !opt.AllowOSSegments || runtime.GOOS == "windows"
+	if strictWin32 {
+		if hasAbsoluteOrDrivePrefix(relPath) {
+			return "", ErrPathOutsideRoot
+		}
+	} else {
+		if filepath.IsAbs(relPath) || strings.HasPrefix(relPath, "/") {
+			return "", ErrPathOutsideRoot
+		}
 	}
 
 	var segments []string
@@ -234,15 +249,23 @@ func ResolveWithinRoot(root, relPath string, opts ...ResolveRootOptions) (string
 			return "", ErrInvalidSegment
 		}
 	} else {
-		candidate := strings.TrimRight(relPath, `/\`)
+		var candidate string
+		if strictWin32 {
+			candidate = strings.TrimRight(relPath, `/\`)
+		} else {
+			candidate = strings.TrimRight(relPath, "/")
+		}
 		if candidate == "" {
 			return "", ErrInvalidSegment
 		}
-		segments = strings.FieldsFunc(candidate, func(r rune) bool { return r == '/' || r == '\\' })
+		if strictWin32 {
+			segments = strings.FieldsFunc(candidate, func(r rune) bool { return r == '/' || r == '\\' })
+		} else {
+			segments = strings.FieldsFunc(candidate, func(r rune) bool { return r == '/' })
+		}
 		if len(segments) == 0 {
 			return "", ErrInvalidSegment
 		}
-		strictWin32 := !opt.AllowOSSegments || runtime.GOOS == "windows"
 		for _, seg := range segments {
 			if strictWin32 {
 				if err := ValidateFSSegment(seg); err != nil {
@@ -253,7 +276,7 @@ func ResolveWithinRoot(root, relPath string, opts ...ResolveRootOptions) (string
 			if seg == "" || seg == "." || seg == ".." {
 				return "", ErrInvalidSegment
 			}
-			if strings.ContainsRune(seg, 0) || strings.ContainsAny(seg, `/\`) {
+			if strings.ContainsRune(seg, 0) || strings.ContainsRune(seg, '/') {
 				return "", ErrInvalidChar
 			}
 		}
@@ -282,8 +305,13 @@ func ResolveWithinRoot(root, relPath string, opts ...ResolveRootOptions) (string
 		isLast := i == len(segments)-1
 		next := filepath.Join(cur, seg)
 		if isLast && opt.PreserveLeafSymlink {
-			if !HasPathPrefix(next, realRoot) {
+			if !HasPathPrefix(next, realRoot) || (!opt.AllowRoot && SamePath(next, realRoot)) {
 				return "", ErrPathOutsideRoot
+			}
+			if opt.RequireExisting {
+				if _, lerr := os.Lstat(next); lerr != nil {
+					return "", lerr
+				}
 			}
 			return next, nil
 		}
@@ -338,10 +366,37 @@ func ResolveWithinRoot(root, relPath string, opts ...ResolveRootOptions) (string
 		cur = evalNext
 	}
 
-	if !HasPathPrefix(cur, realRoot) {
+	if !HasPathPrefix(cur, realRoot) || (!opt.AllowRoot && SamePath(cur, realRoot)) {
 		return "", ErrPathOutsideRoot
 	}
 	return cur, nil
+}
+
+// validateWindowsDirPathSegments rejects Windows-illegal characters (including NTFS ADS ':')
+// and reserved device names in directory path components purely lexically, before EvalPath
+// or Stat ever touches the filesystem. Trailing dots/spaces are intentionally allowed here
+// because ValidateLocalDir canonicalizes existing Win32 paths via EvalPath.
+func validateWindowsDirPathSegments(clean string) error {
+	rest := clean
+	if vol := filepath.VolumeName(clean); vol != "" {
+		rest = clean[len(vol):]
+	} else if len(clean) >= 2 && isASCIILetter(clean[0]) && clean[1] == ':' {
+		rest = clean[2:]
+	}
+	for _, seg := range strings.FieldsFunc(rest, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if seg == "" || seg == "." || seg == ".." {
+			continue
+		}
+		for _, r := range seg {
+			if r < 0x20 || unicode.IsControl(r) || strings.ContainsRune(windowsInvalidFileNameChars, r) {
+				return ErrInvalidChar
+			}
+		}
+		if IsReservedWindowsDeviceName(seg) {
+			return ErrReservedName
+		}
+	}
+	return nil
 }
 
 func hasAbsoluteOrDrivePrefix(p string) bool {
@@ -416,10 +471,17 @@ func ValidateFSSegment(seg string) error {
 
 // SanitizeFileName normalizes an untrusted filename into a single cross-platform
 // safe filename that satisfies ValidateFSSegment. If cleaning yields an empty or
-// invalid name, fallback is returned (defaulting to "file" if fallback is empty).
+// invalid name, fallback is returned (defaulting to "file" if fallback is empty or invalid).
 func SanitizeFileName(raw, fallback string, maxRunes int) string {
-	if fallback == "" {
-		fallback = "file"
+	safeFallback := fallback
+	if safeFallback == "" || ValidateFSSegment(safeFallback) != nil {
+		safeFallback = "file"
+	}
+	if maxRunes > 0 && len([]rune(safeFallback)) > maxRunes {
+		safeFallback = truncateCrossPlatformFileName(safeFallback, "file", maxRunes)
+		if ValidateFSSegment(safeFallback) != nil {
+			safeFallback = "file"
+		}
 	}
 	s := strings.TrimSpace(raw)
 	s = strings.TrimRight(s, `/\`)
@@ -427,7 +489,7 @@ func SanitizeFileName(raw, fallback string, maxRunes int) string {
 		s = s[idx+1:]
 	}
 	if s == "" {
-		return fallback
+		return safeFallback
 	}
 
 	var b strings.Builder
@@ -445,16 +507,16 @@ func SanitizeFileName(raw, fallback string, maxRunes int) string {
 
 	cleaned := strings.TrimFunc(b.String(), isTrimmedEdgeFileNameRune)
 	if cleaned == "" || cleaned == "." || cleaned == ".." {
-		return fallback
+		return safeFallback
 	}
 
-	cleaned = truncateCrossPlatformFileName(cleaned, fallback, maxRunes)
+	cleaned = truncateCrossPlatformFileName(cleaned, safeFallback, maxRunes)
 	if IsReservedWindowsDeviceName(cleaned) {
 		cleaned = "_" + cleaned
-		cleaned = truncateCrossPlatformFileName(cleaned, fallback, maxRunes)
+		cleaned = truncateCrossPlatformFileName(cleaned, safeFallback, maxRunes)
 	}
 	if err := ValidateFSSegment(cleaned); err != nil {
-		return fallback
+		return safeFallback
 	}
 	return cleaned
 }

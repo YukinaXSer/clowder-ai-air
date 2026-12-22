@@ -259,6 +259,10 @@ func TestValidateFSSegmentAndSanitizeFileName(t *testing.T) {
 		{"foo\x00bar\n.txt", "file.bin", 96, "foobar.txt"},
 		{strings.Repeat("猫", 120) + ".md", "file.bin", 96, strings.Repeat("猫", 93) + ".md"},
 		{"CON." + strings.Repeat("a", 120), "file.bin", 96, "_CON." + strings.Repeat("a", 91)},
+		{"", "NUL", 96, "file"},
+		{"...", "CON.txt", 96, "file"},
+		{"", "bad:fallback", 96, "file"},
+		{"", strings.Repeat("x", 40) + ".txt", 16, strings.Repeat("x", 12) + ".txt"},
 	}
 	for _, tc := range dirty {
 		got := SanitizeFileName(tc.raw, tc.fallback, tc.maxRunes)
@@ -402,8 +406,82 @@ func TestResolveWithinRootSecurityAndCreation(t *testing.T) {
 		if gotLeaf, err := ResolveWithinRoot(root, "escape-dir", ResolveRootOptions{PreserveLeafSymlink: true}); err != nil || !SamePath(gotLeaf, filepath.Join(realRoot, "escape-dir")) {
 			t.Fatalf("PreserveLeafSymlink leaf = (%q, %v), want %q", gotLeaf, err, filepath.Join(realRoot, "escape-dir"))
 		}
+		if gotLeaf, err := ResolveWithinRoot(root, "escape-dir", ResolveRootOptions{PreserveLeafSymlink: true, RequireExisting: true}); err != nil || !SamePath(gotLeaf, filepath.Join(realRoot, "escape-dir")) {
+			t.Fatalf("PreserveLeafSymlink+RequireExisting leaf = (%q, %v), want %q", gotLeaf, err, filepath.Join(realRoot, "escape-dir"))
+		}
+		if _, err := ResolveWithinRoot(root, "missing-leaf", ResolveRootOptions{PreserveLeafSymlink: true, RequireExisting: true}); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("PreserveLeafSymlink+RequireExisting missing leaf err = %v, want os.ErrNotExist", err)
+		}
 		if _, err := ResolveWithinRoot(root, "escape-dir/child", ResolveRootOptions{PreserveLeafSymlink: true}); !errors.Is(err, ErrPathOutsideRoot) {
 			t.Fatalf("PreserveLeafSymlink escaping parent err = %v, want ErrPathOutsideRoot", err)
+		}
+
+		// Symlink pointing back to root itself must be rejected when AllowRoot=false, and allowed when AllowRoot=true.
+		sameLink := filepath.Join(root, "same-root")
+		if err := os.Symlink(root, sameLink); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := ResolveWithinRoot(root, "same-root", ResolveRootOptions{RequireExisting: true}); !errors.Is(err, ErrPathOutsideRoot) {
+			t.Fatalf("symlink to root with AllowRoot=false = (%q, %v), want ErrPathOutsideRoot", got, err)
+		}
+		if got, err := ResolveWithinRoot(root, "same-root", ResolveRootOptions{AllowRoot: true, RequireExisting: true}); err != nil || !SamePath(got, realRoot) {
+			t.Fatalf("symlink to root with AllowRoot=true = (%q, %v), want %q", got, err, realRoot)
+		}
+
+		// POSIX native filenames containing literal backslashes must not be split when AllowOSSegments=true.
+		if err := os.MkdirAll(filepath.Join(root, "a"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "a", "b"), []byte("nested"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		literalName := `a\b`
+		if err := os.WriteFile(filepath.Join(root, literalName), []byte("literal"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		gotLit, err := ResolveWithinRoot(root, literalName, ResolveRootOptions{RequireExisting: true, AllowOSSegments: true})
+		if err != nil {
+			t.Fatalf("ResolveWithinRoot literal backslash: %v", err)
+		}
+		data, err := os.ReadFile(gotLit)
+		if err != nil || string(data) != "literal" {
+			t.Fatalf("ResolveWithinRoot(%q) read %q (err=%v), want %q", literalName, string(data), err, "literal")
+		}
+	}
+}
+
+func TestValidateWindowsDirPathSegments(t *testing.T) {
+	t.Parallel()
+
+	okCases := []string{
+		`C:\Users\alice\repo`,
+		`C:\Users\alice\repo.`,
+		`C:\Users\alice\repo...`,
+		`D:\work\my-project (1)`,
+	}
+	for _, p := range okCases {
+		if err := validateWindowsDirPathSegments(p); err != nil {
+			t.Errorf("validateWindowsDirPathSegments(%q) = %v, want nil", p, err)
+		}
+	}
+
+	badCases := []struct {
+		path    string
+		wantErr error
+	}{
+		{`C:\tmp\aux.txt`, ErrReservedName},
+		{`C:\tmp\CON\sub`, ErrReservedName},
+		{`C:\tmp\NUL.`, ErrReservedName},
+		{`C:\tmp\COM1`, ErrReservedName},
+		{`C:\tmp\bad:ads`, ErrInvalidChar},
+		{`C:\tmp\bad*dir`, ErrInvalidChar},
+		{`C:\tmp\bad?dir`, ErrInvalidChar},
+		{`C:\tmp\bad<dir>`, ErrInvalidChar},
+		{"C:\\tmp\\bad\x01dir", ErrInvalidChar},
+	}
+	for _, tc := range badCases {
+		if err := validateWindowsDirPathSegments(tc.path); !errors.Is(err, tc.wantErr) {
+			t.Errorf("validateWindowsDirPathSegments(%q) = %v, want %v", tc.path, err, tc.wantErr)
 		}
 	}
 }

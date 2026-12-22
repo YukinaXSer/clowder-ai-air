@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
 func TestLibraryProjectsAndSkillImportRejectUNCWithoutStat(t *testing.T) {
@@ -159,11 +161,133 @@ func TestImportFromMagpieRejectsTraversalSkillNameAndUNCProject(t *testing.T) {
 	if res.SkillsImported != 1 {
 		t.Fatalf("expected only 1 valid skill imported, got %d (skipped=%v)", res.SkillsImported, res.Skipped)
 	}
+	if res.ProjectsImported != 0 {
+		t.Fatalf("expected ProjectsImported=0 for skipped UNC project, got %d (skipped=%v)", res.ProjectsImported, res.Skipped)
+	}
 	view, err := mgr.View()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(view.Projects) != 0 {
 		t.Fatalf("expected UNC project in Magpie JSON to be skipped, got %+v", view.Projects)
+	}
+}
+
+func TestImportFromMagpieRejectsTraversalSetIDAndAlignsCounts(t *testing.T) {
+	homeDir := t.TempDir()
+	libDir := filepath.Join(homeDir, "lib")
+	srcDir := filepath.Join(homeDir, "source")
+	if err := os.MkdirAll(srcDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rawJSON := `{
+		"instructions": {"sets": [{"id": "../../fixture", "name": "evil", "on": true}]},
+		"projects": [{"dir": "//invalid.example/share"}]
+	}`
+	if err := os.WriteFile(filepath.Join(srcDir, "library.json"), []byte(rawJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := NewManager(libDir, Options{HomeDir: homeDir, DisablePATH: true})
+	dry, err := mgr.ImportFromMagpie(srcDir, true, false)
+	if err != nil {
+		t.Fatalf("dry run: %v", err)
+	}
+	if dry.SetsImported != 0 || dry.ProjectsImported != 0 {
+		t.Fatalf("dry run counts mismatch: sets=%d projects=%d skipped=%v", dry.SetsImported, dry.ProjectsImported, dry.Skipped)
+	}
+
+	res, err := mgr.ImportFromMagpie(srcDir, false, false)
+	if err != nil {
+		t.Fatalf("import: %v", err)
+	}
+	if res.SetsImported != 0 || res.ProjectsImported != 0 {
+		t.Fatalf("import counts mismatch: sets=%d projects=%d skipped=%v", res.SetsImported, res.ProjectsImported, res.Skipped)
+	}
+	if _, err := os.Stat(filepath.Join(homeDir, "fixture.md")); !os.IsNotExist(err) {
+		t.Fatalf("traversal instruction set ID wrote outside library dir: err=%v", err)
+	}
+	view, err := mgr.View()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(view.Projects) != 0 {
+		t.Fatalf("expected 0 saved projects, got %+v", view.Projects)
+	}
+}
+
+func TestSetProjectSkillAndSyncRejectTraversalSkillName(t *testing.T) {
+	homeDir := t.TempDir()
+	mgr := NewManager(filepath.Join(homeDir, "lib"), Options{HomeDir: homeDir, DisablePATH: true})
+	proj := filepath.Join(homeDir, "repo")
+	if err := os.MkdirAll(proj, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(mgr.Dir(), "fixture"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := mgr.SetProjectSkill(proj, "../fixture", []string{"claude"}); err == nil {
+		t.Fatal("SetProjectSkill accepted traversal skill name '../fixture', want error")
+	}
+	if _, err := os.Lstat(filepath.Join(proj, ".claude", "fixture")); !os.IsNotExist(err) {
+		t.Fatalf("traversal skill name wrote outside skills dir: err=%v", err)
+	}
+
+	// Defense-in-depth: even if a legacy library.json contains a traversal skill name, sync must block it.
+	legacyLib := &Library{
+		Projects: []*Project{{
+			Dir:    proj,
+			Skills: map[string][]string{"../fixture": {"claude"}},
+		}},
+	}
+	res := SyncResult{}
+	mgr.syncProject(legacyLib, legacyLib.Projects[0], &res)
+	if len(res.Problems) == 0 {
+		t.Fatalf("expected sync problem for legacy traversal skill name, got %+v", res)
+	}
+	if _, err := os.Lstat(filepath.Join(proj, ".claude", "fixture")); !os.IsNotExist(err) {
+		t.Fatalf("legacy sync placed traversal skill outside skills dir: err=%v", err)
+	}
+}
+
+func TestPluginTargetRejectsUNCPathsBeforeReader(t *testing.T) {
+	home := t.TempDir()
+	p := targetProbe{homeDir: home, usePATH: true}
+	target := p.detectOnePluginTarget(PluginTargetSpec{
+		ID:               "demo",
+		ResolveBinary:    func() (string, bool) { return "demo", true },
+		ConfigDirUnix:    home,
+		ConfigDirWindows: home,
+		InstructionsPath: `\\invalid.example\share\config.md`,
+		MCPPath:          `//invalid.example/share/mcp.json`,
+		SkillsDir:        `\\?\C:\Windows\skills`,
+	})
+	if target.InstructionsPath != "" || target.MCPPath != "" || target.SkillsDir != "" {
+		t.Fatalf("expected UNC/device plugin target paths to be cleared, got %+v", target)
+	}
+
+	called := false
+	target.toInfo(func(tgt *Target) (string, error) {
+		called = true
+		return "", nil
+	})
+	if called {
+		t.Fatal("target.toInfo invoked reader even though InstructionsPath was UNC")
+	}
+
+	// Direct defense-in-depth check on toInfo + readTargetInstrText if a Target struct already holds a UNC path.
+	direct := &Target{ID: "demo", Installed: true, InstructionsPath: `\\invalid.example\share\config.md`}
+	direct.toInfo(func(tgt *Target) (string, error) {
+		if procutil.IsUNCOrDevicePath(tgt.InstructionsPath) {
+			called = true
+		}
+		return "", nil
+	})
+	if called {
+		t.Fatal("target.toInfo passed UNC InstructionsPath directly to reader")
+	}
+	if _, err := readTargetInstrText(direct); err == nil {
+		t.Fatal("readTargetInstrText accepted UNC InstructionsPath")
 	}
 }

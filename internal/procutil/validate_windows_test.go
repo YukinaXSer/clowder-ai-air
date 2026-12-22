@@ -96,6 +96,63 @@ func TestValidateLocalDirWindowsJunctionShortNameAndTrailingDots(t *testing.T) {
 			t.Errorf("ValidateLocalDir(%q).Key = %q, want %q", v, res.Key, firstKey)
 		}
 	}
+
+	// Verify real system 8.3 short-name canonicalization even when the temp volume disables 8.3 names.
+	for _, sysLong := range []string{`C:\Program Files`, `C:\Program Files (x86)`, `C:\ProgramData`} {
+		canonSys, err := EvalPath(sysLong)
+		if err != nil {
+			continue
+		}
+		shortSys, ok := getShortPathForValidateTest(canonSys)
+		if !ok || strings.EqualFold(shortSys, canonSys) {
+			continue
+		}
+		res, err := ValidateLocalDir(shortSys, LocalDirOptions{})
+		if err != nil {
+			t.Fatalf("ValidateLocalDir(system short %q): %v", shortSys, err)
+		}
+		if res.Path != canonSys {
+			t.Errorf("ValidateLocalDir(%q).Path = %q, want %q", shortSys, res.Path, canonSys)
+		}
+		break
+	}
+}
+
+func TestValidateLocalDirWindowsIllegalSegmentsZeroDiskAccess(t *testing.T) {
+	base := t.TempDir()
+	origEval := validateLocalDirEvalPath
+	var evalCalls, statCalls []string
+	validateLocalDirEvalPath = func(p string) (string, error) {
+		evalCalls = append(evalCalls, p)
+		return origEval(p)
+	}
+	t.Cleanup(func() { validateLocalDirEvalPath = origEval })
+
+	statSpy := func(p string) (os.FileInfo, error) {
+		statCalls = append(statCalls, p)
+		return os.Stat(p)
+	}
+
+	cases := []struct {
+		name    string
+		wantErr error
+	}{
+		{"aux.txt", ErrReservedName},
+		{"CON", ErrReservedName},
+		{"bad:ads", ErrInvalidChar},
+		{"bad*dir", ErrInvalidChar},
+	}
+	for _, tc := range cases {
+		evalCalls = nil
+		statCalls = nil
+		_, err := ValidateLocalDir(filepath.Join(base, tc.name), LocalDirOptions{Stat: statSpy})
+		if !errors.Is(err, tc.wantErr) {
+			t.Errorf("ValidateLocalDir(%q) err = %v, want %v", tc.name, err, tc.wantErr)
+		}
+		if len(evalCalls) != 0 || len(statCalls) != 0 {
+			t.Errorf("ValidateLocalDir(%q) touched disk: eval=%v stat=%v", tc.name, evalCalls, statCalls)
+		}
+	}
 }
 
 func TestResolveWithinRootWindowsNTFSJunctionEscape(t *testing.T) {
@@ -146,5 +203,18 @@ func TestResolveWithinRootWindowsNTFSJunctionEscape(t *testing.T) {
 	want := filepath.Join(realInside, "newfile.txt")
 	if !SamePath(got, want) {
 		t.Fatalf("internal junction got %q, want %q", got, want)
+	}
+
+	// Junction pointing back to root itself must be rejected when AllowRoot=false.
+	sameJunc := filepath.Join(root, "same-root-junc")
+	if err := CreateWindowsJunction(root, sameJunc); err != nil {
+		t.Fatalf("CreateWindowsJunction same-root: %v", err)
+	}
+	if gotSame, err := ResolveWithinRoot(root, "same-root-junc", ResolveRootOptions{RequireExisting: true}); !errors.Is(err, ErrPathOutsideRoot) {
+		t.Fatalf("junction to root with AllowRoot=false = (%q, %v), want ErrPathOutsideRoot", gotSame, err)
+	}
+	realRoot, _ := EvalPath(root)
+	if gotSame, err := ResolveWithinRoot(root, "same-root-junc", ResolveRootOptions{AllowRoot: true, RequireExisting: true}); err != nil || !SamePath(gotSame, realRoot) {
+		t.Fatalf("junction to root with AllowRoot=true = (%q, %v), want %q", gotSame, err, realRoot)
 	}
 }

@@ -16,6 +16,7 @@ import (
 
 	"github.com/meow-club/clowder-ai-air/internal/applog"
 	"github.com/meow-club/clowder-ai-air/internal/engine"
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
@@ -898,5 +899,49 @@ func TestWorksVersionRawCanceledRequestReturns499Without5xxLog(t *testing.T) {
 	}
 	if !strings.Contains(logBuf.String(), "ERR [http] request.5xx") {
 		t.Fatalf("closed db expected request.5xx log, got: %s", logBuf.String())
+	}
+}
+
+func TestDeleteWorkDoesNotFollowSymlinkToAnotherWorkSnapshot(t *testing.T) {
+	srv, _, eng, _, _ := newAttachmentTestServer(t)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	worksRoot, err := eng.WorksRootDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	publish := func(slug string) store.Work {
+		resp := uploadMultipartWork(t, ts.URL, map[string]string{"slug": slug, "title": slug}, "note.md", []byte("fixture-"+slug))
+		defer resp.Body.Close()
+		var out workPublication
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil || out.Work.ID == "" {
+			t.Fatalf("publish %s failed: status=%d err=%v", slug, resp.StatusCode, err)
+		}
+		return out.Work
+	}
+
+	workA := publish("work-a")
+	workB := publish("work-b")
+	dirA := filepath.Join(worksRoot, workA.ID)
+	dirB := filepath.Join(worksRoot, workB.ID)
+
+	if err := os.Rename(dirA, dirA+"-moved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := procutil.LinkDir(dirB, dirA); err != nil {
+		t.Fatalf("LinkDir: %v", err)
+	}
+
+	if _, err := srv.deleteWork(t.Context(), workA.ID); err != nil {
+		t.Fatalf("deleteWork(A): %v", err)
+	}
+	if _, err := os.Lstat(dirA); !os.IsNotExist(err) {
+		t.Fatalf("expected symlink dirA to be detached, err=%v", err)
+	}
+	snapB := filepath.Join(dirB, "v1", "note.md")
+	got, err := os.ReadFile(snapB)
+	if err != nil || string(got) != "fixture-work-b" {
+		t.Fatalf("deleting linked work A destroyed work B snapshot: data=%q err=%v", string(got), err)
 	}
 }

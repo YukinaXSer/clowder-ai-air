@@ -158,6 +158,22 @@ func (m *Manager) ImportFromMagpie(sourceDir string, dryRun, takeover bool) (Imp
 	return res, nil
 }
 
+func validMagpieProjectDir(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	return trimmed != "" && !strings.ContainsRune(trimmed, 0) && !procutil.IsUNCOrDevicePath(trimmed)
+}
+
+func normalizedMagpieSetID(raw string) (string, error) {
+	setID := strings.TrimSpace(raw)
+	if setID == "" {
+		return DefaultSetID, nil
+	}
+	if err := validateInstrSetID(setID); err != nil {
+		return "", err
+	}
+	return setID, nil
+}
+
 func previewMagpieImport(
 	sourceDir string,
 	dryRun bool,
@@ -166,11 +182,23 @@ func previewMagpieImport(
 	setsToImport []magpieInstrSet,
 ) ImportMagpieResult {
 	res := ImportMagpieResult{
-		SourceDir:        sourceDir,
-		DryRun:           dryRun,
-		SetsImported:     len(setsToImport),
-		MCPImported:      len(src.MCP),
-		ProjectsImported: len(src.Projects),
+		SourceDir:   sourceDir,
+		DryRun:      dryRun,
+		MCPImported: len(src.MCP),
+	}
+	for _, s := range setsToImport {
+		if _, err := normalizedMagpieSetID(s.ID); err != nil {
+			res.Skipped = append(res.Skipped, "instruction-set:"+s.ID+" (invalid id)")
+			continue
+		}
+		res.SetsImported++
+	}
+	for _, sp := range src.Projects {
+		if !validMagpieProjectDir(sp.Dir) {
+			res.Skipped = append(res.Skipped, "project:"+sp.Dir+" (invalid path)")
+			continue
+		}
+		res.ProjectsImported++
 	}
 	skillsRoot := filepath.Join(magpieLibDir, "skills")
 	for _, sk := range src.Skills {
@@ -200,22 +228,22 @@ func (m *Manager) importMagpieInstructions(
 	lib.Instructions.Agents = filterKnown(src.Instructions.Agents)
 	var nextSets []InstrSet
 	for _, s := range setsToImport {
+		setID, idErr := normalizedMagpieSetID(s.ID)
+		if idErr != nil {
+			continue
+		}
 		var textPath string
 		if s.File != "" {
 			if procutil.IsUNCOrDevicePath(s.File) {
 				continue
 			}
 			textPath = s.File
-		} else if s.ID == "" || s.ID == DefaultSetID {
+		} else if setID == DefaultSetID {
 			textPath = filepath.Join(magpieLibDir, "instructions.md")
 		} else {
-			textPath = filepath.Join(magpieLibDir, "instruction-sets", s.ID+".md")
+			textPath = filepath.Join(magpieLibDir, "instruction-sets", setID+".md")
 		}
 		contentBytes, _ := os.ReadFile(textPath)
-		setID := s.ID
-		if setID == "" {
-			setID = DefaultSetID
-		}
 		if err := m.writeSetText(setID, string(contentBytes)); err != nil {
 			return fmt.Errorf("write instruction set %s: %w", setID, err)
 		}
@@ -334,7 +362,7 @@ func (m *Manager) importMagpieSkills(
 
 func importMagpieProjects(lib *Library, src *magpieLibraryJSON, filterKnown func([]string) []string) {
 	for _, sp := range src.Projects {
-		if strings.TrimSpace(sp.Dir) == "" || procutil.IsUNCOrDevicePath(sp.Dir) {
+		if !validMagpieProjectDir(sp.Dir) {
 			continue
 		}
 		p := findOrAddProject(lib, sp.Dir)

@@ -564,7 +564,10 @@ func (s *Server) deleteWork(ctx context.Context, id string) (store.Work, error) 
 	}
 	if s.engine != nil {
 		if worksRoot, err := s.engine.WorksRootDir(); err == nil {
-			if resolved, rErr := procutil.ResolveWithinRoot(worksRoot, deleted.ID, procutil.ResolveRootOptions{RequireExisting: true}); rErr == nil {
+			if resolved, rErr := procutil.ResolveWithinRoot(worksRoot, deleted.ID, procutil.ResolveRootOptions{
+				RequireExisting:     true,
+				PreserveLeafSymlink: true,
+			}); rErr == nil {
 				if rmErr := procutil.RemoveAll(resolved); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
 					applog.Warn("works", "delete.cleanup_failed", "workId", deleted.ID, "err", rmErr.Error())
 				}
