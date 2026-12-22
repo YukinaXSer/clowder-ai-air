@@ -508,7 +508,7 @@ func (m *Manager) AddProject(dir string) (*Project, SyncResult, error) {
 	if err != nil {
 		return nil, SyncResult{}, err
 	}
-	if abs == filepath.Clean(m.homeDir) {
+	if procutil.SamePath(abs, m.homeDir) {
 		return nil, SyncResult{}, errors.New("cannot register home directory as a project")
 	}
 	fi, err := libraryPathStat(abs)
@@ -518,7 +518,7 @@ func (m *Manager) AddProject(dir string) (*Project, SyncResult, error) {
 	var proj *Project
 	res, err := m.mutateAndSync(func(lib *Library) error {
 		for _, p := range lib.Projects {
-			if filepath.Clean(p.Dir) == abs {
+			if procutil.SamePath(p.Dir, abs) {
 				proj = p
 				return nil
 			}
@@ -536,6 +536,9 @@ func (m *Manager) AddProject(dir string) (*Project, SyncResult, error) {
 
 func (m *Manager) RemoveProject(dir string) (SyncResult, error) {
 	trimmed := strings.TrimSpace(dir)
+	if trimmed == "" {
+		return SyncResult{}, errors.New("project directory is required")
+	}
 	target := trimmed
 	if !procutil.IsUNCOrDevicePath(trimmed) {
 		abs, err := filepath.Abs(expandHome(trimmed, m.homeDir))
@@ -623,7 +626,7 @@ func (m *Manager) SetProjectMCP(dir, serverName string, agents []string) (SyncRe
 func findOrAddProject(lib *Library, absDir string) *Project {
 	absDir = filepath.Clean(absDir)
 	for _, p := range lib.Projects {
-		if filepath.Clean(p.Dir) == absDir {
+		if procutil.SamePath(p.Dir, absDir) {
 			return p
 		}
 	}
