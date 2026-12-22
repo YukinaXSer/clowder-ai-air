@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -282,13 +283,77 @@ func TestEntityLifecycleArchiveAndDeleteTopic(t *testing.T) {
 	fix := newFullLifecycleFixture(t, "")
 	ctx := context.Background()
 
+	// === Phase 0: Failed archive rolls back atomically (zero canceled approvals) ===
+	{
+		rawDB, err := sql.Open("sqlite", filepath.Join(fix.homeDir, "clowder.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := rawDB.Exec(`CREATE TRIGGER block_archive_once BEFORE UPDATE OF archived_at ON topics WHEN new.archived_at <> '' BEGIN SELECT RAISE(ABORT, 'forced archive failure'); END`); err != nil {
+			_ = rawDB.Close()
+			t.Fatal(err)
+		}
+		recFail := fix.do(http.MethodPatch, "/api/v1/topics/"+fix.topic.ID, `{"archived":true}`)
+		if recFail.Code != http.StatusInternalServerError {
+			_ = rawDB.Close()
+			t.Fatalf("forced archive failure: status=%d want 500 body=%s", recFail.Code, recFail.Body.String())
+		}
+		tpUnchanged, err := fix.st.GetTopic(ctx, fix.topic.ID)
+		if err != nil {
+			_ = rawDB.Close()
+			t.Fatal(err)
+		}
+		if tpUnchanged.Archived {
+			_ = rawDB.Close()
+			t.Fatalf("topic unexpectedly archived after trigger failure")
+		}
+		for _, aprID := range []string{fix.decisionApr.ID, fix.scheduleApr.ID} {
+			apr, err := fix.st.GetApproval(ctx, aprID)
+			if err != nil {
+				_ = rawDB.Close()
+				t.Fatal(err)
+			}
+			if apr.Status != store.ApprovalPending {
+				_ = rawDB.Close()
+				t.Fatalf("approval %s mutated to %q on failed archive; expected rollback to pending", aprID, apr.Status)
+			}
+		}
+		if _, err := rawDB.Exec(`DROP TRIGGER block_archive_once`); err != nil {
+			_ = rawDB.Close()
+			t.Fatal(err)
+		}
+		_ = rawDB.Close()
+	}
+
+	// Seed 199 extra pending approvals (201 total) to guarantee bulk cancellation has no 200-row cap.
+	for i := 0; i < 199; i++ {
+		if _, err := fix.st.CreateApproval(ctx, store.Approval{
+			TopicID:     fix.topic.ID,
+			AgentID:     fix.primaryAgent.ID,
+			Kind:        store.ApprovalKindDecision,
+			ActionType:  "decision.choice",
+			Title:       "Bulk Pending",
+			Status:      store.ApprovalPending,
+			PayloadJSON: `{}`,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	// === Phase 1: ARCHIVE Topic ===
 	rec := fix.do(http.MethodPatch, "/api/v1/topics/"+fix.topic.ID, `{"archived":true}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("archive topic: status=%d body=%s", rec.Code, rec.Body.String())
 	}
 
-	// 1. All pending approvals on the archived topic are auto-canceled.
+	// 1. All 201 pending approvals on the archived topic are auto-canceled with zero remainder.
+	remainingPending, err := fix.st.CountPendingApprovalsByTopic(ctx, fix.topic.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if remainingPending != 0 {
+		t.Fatalf("expected 0 pending approvals after archive (had 201), got %d", remainingPending)
+	}
 	for _, aprID := range []string{fix.decisionApr.ID, fix.scheduleApr.ID} {
 		apr, err := fix.st.GetApproval(ctx, aprID)
 		if err != nil {
@@ -334,16 +399,20 @@ func TestEntityLifecycleArchiveAndDeleteTopic(t *testing.T) {
 		t.Fatalf("stale archived approval created dirty schedule: got %d want %d", len(allScheds), fix.initialSchedule)
 	}
 
-	// 4. Retry and agent-wake actions (DM / handoff / ping) on archived topic are explicitly rejected.
+	// 4. Retry, agent-wake actions (DM / handoff / ping), and external wake events on archived topic are explicitly rejected.
+	// Note: intentional product contract (see TestTopicArchiveLifecycle in server_test.go) allows a direct human reply
+	// via POST /topics/{id}/messages to auto-unarchive a topic, whereas automated/agent/event wakes must be rejected.
 	wakeCalls := []struct {
 		name string
 		path string
 		body string
 	}{
 		{"retry", "/api/v1/topics/" + fix.topic.ID + "/retry", `{"agentId":"` + fix.primaryAgent.ID + `"}`},
-		{"handoff", "/api/v1/topics/" + fix.topic.ID + "/handoff", `{"fromAgentId":"` + fix.primaryAgent.ID + `","toAgentIds":["` + fix.backupAgent.ID + `"],"goal":"wake"}`},
-		{"ping", "/api/v1/topics/" + fix.topic.ID + "/ping", `{"fromAgentId":"` + fix.primaryAgent.ID + `","note":"need reply"}`},
+		{"handoff", "/api/v1/topics/" + fix.topic.ID + "/handoff", `{"fromAgentId":"` + fix.primaryAgent.ID + `","targets":["` + fix.backupAgent.ID + `"],"goal":"wake"}`},
+		{"ping", "/api/v1/topics/" + fix.topic.ID + "/ping", `{"fromAgentId":"` + fix.primaryAgent.ID + `","reason":"need reply"}`},
 		{"dm", "/api/v1/topics/" + fix.topic.ID + "/dm", `{"fromAgentId":"` + fix.primaryAgent.ID + `","toAgentId":"` + fix.backupAgent.ID + `","content":"hello"}`},
+		{"external wake event valid target", "/api/v1/local/events", `{"topicId":"` + fix.topic.ID + `","title":"wake","mode":"wake","targets":["` + fix.backupAgent.ID + `"]}`},
+		{"external wake event ghost target", "/api/v1/local/events", `{"topicId":"` + fix.topic.ID + `","title":"wake","mode":"wake","targets":["ghost-agent"]}`},
 	}
 	for _, call := range wakeCalls {
 		recWake := fix.do(http.MethodPost, call.path, call.body)
@@ -352,14 +421,25 @@ func TestEntityLifecycleArchiveAndDeleteTopic(t *testing.T) {
 		}
 	}
 
-	// 5. Reusing an archived topic in a new schedule OR triggering an existing schedule bound to it is rejected, and topic stays archived.
+	// 5. Reusing an archived topic in a new schedule OR triggering an existing schedule bound to it is rejected,
+	// topic stays archived, and deleting the project beforehand must NOT recreate the project during rejected schedule run.
 	recNewSched := fix.do(http.MethodPost, "/api/v1/schedules", `{"name":"Reuse Archived","cronExpr":"0 9 * * *","prompt":"hi","topicMode":"reuse","topicId":"`+fix.topic.ID+`","agentIds":["`+fix.primaryAgent.ID+`"]}`)
 	if recNewSched.Code != http.StatusBadRequest {
 		t.Fatalf("create schedule reusing archived topic: status=%d want 400 body=%s", recNewSched.Code, recNewSched.Body.String())
 	}
+	if recDelProj := fix.do(http.MethodDelete, "/api/v1/projects/"+fix.project.ID, ""); recDelProj.Code != http.StatusNoContent {
+		t.Fatalf("delete project before archived schedule run: status=%d", recDelProj.Code)
+	}
 	recRun := fix.do(http.MethodPost, "/api/v1/schedules/"+fix.schedule.ID+"/run", `{}`)
 	if recRun.Code < 400 {
 		t.Fatalf("run schedule reusing archived topic should fail, got %d body=%s", recRun.Code, recRun.Body.String())
+	}
+	projectsAfterRejectedRun, err := fix.st.ListProjects(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(projectsAfterRejectedRun) != 0 {
+		t.Fatalf("rejected schedule run recreated deleted project: got %d projects", len(projectsAfterRejectedRun))
 	}
 	tpAfter, err := fix.st.GetTopic(ctx, fix.topic.ID)
 	if err != nil {
@@ -436,10 +516,7 @@ func TestEntityLifecycleDeleteProject(t *testing.T) {
 		t.Fatalf("dangling defaultProjectId in ingress source: %q", src.DefaultProjectID)
 	}
 
-	// 3. When the backing project directory is also removed, approving the pending schedule proposal fails cleanly with no dirty schedule created.
-	if err := os.RemoveAll(fix.projDir); err != nil {
-		t.Fatal(err)
-	}
+	// 3. Even when the backing directory still exists on disk, approving a schedule proposal bound to the deleted registered project must fail cleanly with no dirty schedule created.
 	recApprove := fix.do(http.MethodPost, "/api/v1/approvals/"+fix.scheduleApr.ID+"/resolve", `{"decision":"approve"}`)
 	if recApprove.Code != http.StatusOK {
 		t.Fatalf("resolve schedule approval: status=%d body=%s", recApprove.Code, recApprove.Body.String())
@@ -449,7 +526,7 @@ func TestEntityLifecycleDeleteProject(t *testing.T) {
 		t.Fatal(err)
 	}
 	if resolved.ExecStatus != store.ApprovalExecFailed {
-		t.Fatalf("expected execStatus=failed when project dir removed, got %+v", resolved)
+		t.Fatalf("expected execStatus=failed when bound project was deleted (even with dir intact), got %+v", resolved)
 	}
 	allScheds, err := fix.st.ListSchedules(ctx)
 	if err != nil {
@@ -457,6 +534,76 @@ func TestEntityLifecycleDeleteProject(t *testing.T) {
 	}
 	if len(allScheds) != fix.initialSchedule {
 		t.Fatalf("expected no dirty schedule created, got %d want %d", len(allScheds), fix.initialSchedule)
+	}
+
+	// 4. Independent valid disk directories (not registered as a deleted project) still succeed cleanly.
+	standaloneDir := filepath.Join(fix.homeDir, "standalone-valid-dir")
+	if err := os.MkdirAll(standaloneDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	standalonePayload, _ := json.Marshal(map[string]any{
+		"name":         "Standalone Dir Schedule",
+		"cronExpr":     "0 11 * * *",
+		"timezone":     "UTC",
+		"prompt":       "standalone run",
+		"topicMode":    "new",
+		"projectPaths": []string{standaloneDir},
+		"agentIds":     []string{fix.primaryAgent.ID},
+	})
+	standaloneApr, err := fix.eng.CreateApproval(ctx, engine.CreateApprovalInput{
+		TopicID:     fix.topic.ID,
+		FromAgentID: fix.primaryAgent.ID,
+		Kind:        store.ApprovalKindAction,
+		ActionType:  "schedule.create",
+		Title:       "Create Standalone Dir Schedule",
+		Payload:     standalonePayload,
+	})
+	if err != nil {
+		t.Fatalf("create standalone schedule approval: %v", err)
+	}
+	recStandalone := fix.do(http.MethodPost, "/api/v1/approvals/"+standaloneApr.ID+"/resolve", `{"decision":"approve"}`)
+	if recStandalone.Code != http.StatusOK {
+		t.Fatalf("resolve standalone schedule approval: status=%d body=%s", recStandalone.Code, recStandalone.Body.String())
+	}
+	var resolvedStandalone store.Approval
+	if err := json.Unmarshal(recStandalone.Body.Bytes(), &resolvedStandalone); err != nil {
+		t.Fatal(err)
+	}
+	if resolvedStandalone.ExecStatus != store.ApprovalExecSucceeded {
+		t.Fatalf("expected standalone dir proposal to succeed, got %+v", resolvedStandalone)
+	}
+}
+
+func TestEntityLifecycleDeleteScheduleClearsTopicScheduleID(t *testing.T) {
+	t.Parallel()
+	fix := newFullLifecycleFixture(t, "")
+	defer fix.eng.Wait()
+	ctx := context.Background()
+
+	recRun := fix.do(http.MethodPost, "/api/v1/schedules/"+fix.schedule.ID+"/run", `{}`)
+	if recRun.Code != http.StatusOK {
+		t.Fatalf("run schedule: status=%d body=%s", recRun.Code, recRun.Body.String())
+	}
+	fix.eng.Wait()
+
+	tpBefore, err := fix.st.GetTopic(ctx, fix.topic.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tpBefore.ScheduleID != fix.schedule.ID {
+		t.Fatalf("expected topic.scheduleId=%q after run, got %q", fix.schedule.ID, tpBefore.ScheduleID)
+	}
+
+	recDel := fix.do(http.MethodDelete, "/api/v1/schedules/"+fix.schedule.ID, "")
+	if recDel.Code != http.StatusOK {
+		t.Fatalf("delete schedule: status=%d body=%s", recDel.Code, recDel.Body.String())
+	}
+	tpAfter, err := fix.st.GetTopic(ctx, fix.topic.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tpAfter.ScheduleID != "" {
+		t.Fatalf("dangling topic.scheduleId=%q remained after deleting schedule", tpAfter.ScheduleID)
 	}
 }
 

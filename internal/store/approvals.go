@@ -275,27 +275,103 @@ func (s *Store) UpdateApprovalExecution(
 
 const ApprovalArchivedTopicCancelReason = "所属话题已归档，审批已自动取消"
 
-// CancelPendingApprovalsByTopic atomically cancels all pending approvals belonging to topicID.
-func (s *Store) CancelPendingApprovalsByTopic(ctx context.Context, topicID, reason string) ([]Approval, error) {
+// ArchiveTopicTx atomically archives a topic, clears its pending queue entries,
+// resets queue pause state, advances its read watermark, and cancels all pending
+// approvals belonging to the topic in one SQLite transaction. Any failure rolls
+// back the entire transition so approvals are never canceled on a failed archive.
+func (s *Store) ArchiveTopicTx(ctx context.Context, topicID string, archivedAt time.Time, cancelReason string) (Topic, []Approval, error) {
 	topicID = strings.TrimSpace(topicID)
 	if topicID == "" {
-		return nil, nil
+		return Topic{}, nil, ErrNotFound
 	}
-	pending, err := s.ListApprovals(ctx, ApprovalFilter{TopicID: topicID, Status: "pending"})
+	if archivedAt.IsZero() {
+		archivedAt = time.Now().UTC()
+	} else {
+		archivedAt = archivedAt.UTC()
+	}
+	ts := formatSortableTimestamp(archivedAt)
+	reason := strings.TrimSpace(cancelReason)
+	if reason == "" {
+		reason = ApprovalArchivedTopicCancelReason
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return nil, err
+		return Topic{}, nil, err
 	}
-	var canceled []Approval
-	for _, item := range pending {
-		updated, changed, cErr := s.CancelApprovalCAS(ctx, item.ID, reason)
-		if cErr != nil {
-			return canceled, cErr
-		}
-		if changed {
-			canceled = append(canceled, updated)
+	defer func() { _ = tx.Rollback() }()
+
+	res, err := tx.ExecContext(ctx, `
+		UPDATE topics
+		SET archived_at = ?,
+		    pinned = 0,
+		    endless_mode = 0,
+		    needs_reply_note = '',
+		    status = ?,
+		    status_note = '',
+		    queue_paused = 0,
+		    queue_pause_reason = '',
+		    queue_revision = queue_revision + 1,
+		    last_read_seq = MAX(last_read_seq, COALESCE((SELECT MAX(seq) FROM messages WHERE topic_id = ?), 0)),
+		    updated_at = ?
+		WHERE id = ?`,
+		ts, string(TopicIdle), topicID, ts, topicID,
+	)
+	if err != nil {
+		return Topic{}, nil, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return Topic{}, nil, ErrNotFound
+	}
+
+	if _, err := tx.ExecContext(ctx, `DELETE FROM queue_entries WHERE topic_id = ?`, topicID); err != nil {
+		return Topic{}, nil, err
+	}
+
+	updRes, err := tx.ExecContext(ctx, `
+		UPDATE approvals
+		SET status = 'canceled',
+		    decision_reason = ?,
+		    decided_by = 'system',
+		    decided_at = ?,
+		    updated_at = ?
+		WHERE topic_id = ? AND status = 'pending'`,
+		reason, ts, ts, topicID,
+	)
+	if err != nil {
+		return Topic{}, nil, err
+	}
+	canceledCount, _ := updRes.RowsAffected()
+
+	if err := tx.Commit(); err != nil {
+		return Topic{}, nil, err
+	}
+
+	updatedTopic, err := s.GetTopic(ctx, topicID)
+	if err != nil {
+		return Topic{}, nil, err
+	}
+
+	var canceledApprovals []Approval
+	if canceledCount > 0 {
+		rows, qErr := s.db.QueryContext(ctx, `
+			SELECT `+approvalSelectCols+`
+			FROM approvals a
+			LEFT JOIN topics t ON t.id = a.topic_id
+			WHERE a.topic_id = ? AND a.status = 'canceled' AND a.decided_at = ?
+			ORDER BY a.created_at ASC`,
+			topicID, ts,
+		)
+		if qErr == nil {
+			defer rows.Close()
+			for rows.Next() {
+				if apr, sErr := scanApproval(rows); sErr == nil {
+					canceledApprovals = append(canceledApprovals, apr)
+				}
+			}
 		}
 	}
-	return canceled, nil
+	return updatedTopic, canceledApprovals, nil
 }
 
 func (s *Store) CountPendingApprovalsByTopic(ctx context.Context, topicID string) (int, error) {

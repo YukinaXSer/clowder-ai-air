@@ -537,41 +537,16 @@ func (e *Engine) ActiveAgentStates(topicID string) map[string]ActiveAgentState {
 	return out
 }
 
-func (e *Engine) cancelPendingApprovalsForArchivedTopic(ctx context.Context, topicID string) {
-	canceled, err := e.store.CancelPendingApprovalsByTopic(ctx, topicID, store.ApprovalArchivedTopicCancelReason)
-	if err != nil {
-		return
-	}
-	for _, apr := range canceled {
-		e.publishApprovalUpdated(apr)
-	}
-}
-
 func (e *Engine) ArchiveTopic(ctx context.Context, topicID string) (store.Topic, error) {
-	if _, err := e.store.GetTopic(ctx, topicID); err != nil {
+	updated, canceledApprovals, err := e.store.ArchiveTopicTx(ctx, topicID, time.Now().UTC(), store.ApprovalArchivedTopicCancelReason)
+	if err != nil {
 		return store.Topic{}, err
 	}
 	e.cancelSlots(topicID, "")
-	_, _, _ = e.store.ClearTopicQueue(ctx, topicID)
-	_, _ = e.store.SetTopicQueuePaused(ctx, topicID, false, "")
-	e.publishQueueUpdated(topicID)
 	e.CancelEndlessTimer(topicID)
-	e.cancelPendingApprovalsForArchivedTopic(ctx, topicID)
-	tp, err := e.store.MarkTopicRead(ctx, topicID, 0)
-	if err != nil {
-		return store.Topic{}, err
-	}
-	now := time.Now().UTC()
-	tp.Archived = true
-	tp.ArchivedAt = &now
-	tp.Pinned = false
-	tp.EndlessMode = false
-	tp.NeedsReplyNote = ""
-	tp.Status = store.TopicIdle
-	tp.StatusNote = ""
-	updated, err := e.store.UpdateTopic(ctx, tp)
-	if err != nil {
-		return store.Topic{}, err
+	e.publishQueueUpdated(topicID)
+	for _, apr := range canceledApprovals {
+		e.publishApprovalUpdated(apr)
 	}
 	e.publishTopicUpdated(updated)
 	return updated, nil

@@ -91,7 +91,7 @@ func (e *Engine) PostUserMessage(ctx context.Context, in PostInput) (PostResult,
 		return PostResult{}, unavailableMentionError(blocked)
 	}
 
-	delivery, err := parseDeliveryMode(in.Delivery)
+	delivery, err := ValidateDeliveryMode(in.Delivery)
 	if err != nil {
 		return PostResult{}, err
 	}
@@ -559,11 +559,16 @@ func (e *Engine) QueueHandoff(ctx context.Context, in QueueHandoffInput) (QueueH
 		}
 	}
 
+	effort, err := normalizeHandoffEffort(in.Effort)
+	if err != nil {
+		return QueueHandoffResult{}, err
+	}
+
 	act := store.ActionIntent{
 		Action:     actionKind,
 		Targets:    targets,
 		Goal:       strings.TrimSpace(in.Goal),
-		Effort:     strings.TrimSpace(in.Effort),
+		Effort:     effort,
 		ThenNotify: thenNotify,
 		Title:      strings.TrimSpace(in.Title),
 	}
@@ -594,6 +599,16 @@ func (e *Engine) QueueHandoff(ctx context.Context, in QueueHandoffInput) (QueueH
 		FromAgentID: fromID,
 		Action:      act,
 	}, nil
+}
+
+func normalizeHandoffEffort(raw string) (string, error) {
+	v := strings.ToLower(strings.TrimSpace(raw))
+	switch v {
+	case "", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra":
+		return v, nil
+	default:
+		return "", fmt.Errorf("invalid handoff effort %q (expected none, minimal, low, medium, high, xhigh, max, or ultra)", raw)
+	}
 }
 
 // DismissNeedsReply clears an active `needs_reply` or `error` state back to `idle` (or `working` if busy).

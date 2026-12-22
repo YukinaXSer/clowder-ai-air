@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/engine"
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/scheduler"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
@@ -23,6 +24,7 @@ type scheduleCreatePayload struct {
 	CheckCmd        string                  `json:"checkCmd,omitempty"`
 	CheckTimeoutSec *int                    `json:"checkTimeoutSec,omitempty"`
 	AgentIDs        []string                `json:"agentIds,omitempty"`
+	ProjectIDs      []string                `json:"projectIds,omitempty"`
 	ProjectPaths    []string                `json:"projectPaths,omitempty"`
 	TopicMode       store.ScheduleTopicMode `json:"topicMode,omitempty"`
 	TopicID         string                  `json:"topicId,omitempty"`
@@ -53,6 +55,11 @@ func (h *scheduleCreateApprovalHandler) Validate(ctx context.Context, topic stor
 		return engine.ApprovalValidation{}, err
 	}
 	p.AgentIDs = validatedAgents
+	boundProjectIDs, err := h.server.resolveRegisteredProjectIDsForPaths(ctx, topic, p.ProjectPaths)
+	if err != nil {
+		return engine.ApprovalValidation{}, err
+	}
+	p.ProjectIDs = boundProjectIDs
 	norm, _ := json.Marshal(p)
 	topicDesc := describeScheduleCreateTopic(topic, p)
 	preview := buildScheduleCreatePreview(p, topicDesc)
@@ -104,9 +111,11 @@ func normalizeScheduleCreatePayload(topic store.Topic, raw json.RawMessage) (sch
 		checkTimeout = scheduler.NormalizeCheckTimeout(*p.CheckTimeoutSec)
 	}
 	p.CheckTimeoutSec = &checkTimeout
-	if p.TopicMode != store.ScheduleTopicNew {
-		p.TopicMode = store.ScheduleTopicReuse
+	topicMode, err := parseScheduleTopicMode(p.TopicMode)
+	if err != nil {
+		return scheduleCreatePayload{}, err
 	}
+	p.TopicMode = topicMode
 	p.TopicID = strings.TrimSpace(p.TopicID)
 	if p.TopicMode == store.ScheduleTopicReuse && p.TopicID == "" && topic.ID != "" {
 		p.TopicID = topic.ID
@@ -241,11 +250,16 @@ func (h *scheduleCreateApprovalHandler) Execute(ctx context.Context, a store.App
 		return nil, "", err
 	}
 	p.Timezone = tz
-	if p.TopicMode != store.ScheduleTopicNew {
-		p.TopicMode = store.ScheduleTopicReuse
+	topicMode, err := parseScheduleTopicMode(p.TopicMode)
+	if err != nil {
+		return nil, "", err
 	}
+	p.TopicMode = topicMode
 	p.TopicID = strings.TrimSpace(p.TopicID)
 	if err := h.server.validateScheduleReuseTopic(ctx, p.TopicMode, p.TopicID); err != nil {
+		return nil, "", err
+	}
+	if err := h.server.validateBoundProjectsStillExist(ctx, p.ProjectIDs); err != nil {
 		return nil, "", err
 	}
 	cleanPaths, err := scheduler.ValidateProjectPaths(p.ProjectPaths)
@@ -295,6 +309,66 @@ func (h *scheduleCreateApprovalHandler) Execute(ctx context.Context, a store.App
 		summary += fmt.Sprintf("，下次触发：%s", created.NextRunAt.Local().Format("01-02 15:04"))
 	}
 	return created, summary, nil
+}
+
+func (s *Server) resolveRegisteredProjectIDsForPaths(ctx context.Context, topic store.Topic, paths []string) ([]string, error) {
+	if len(paths) == 0 {
+		return nil, nil
+	}
+	projects, err := s.store.ListProjects(ctx)
+	if err != nil {
+		return nil, err
+	}
+	pathToID := make(map[string]string, len(projects)+len(topic.Projects))
+	for _, p := range projects {
+		if key := procutil.CanonicalPathKey(p.Path); key != "" {
+			pathToID[key] = p.ID
+		}
+	}
+	for _, p := range topic.Projects {
+		if key := procutil.CanonicalPathKey(p.Path); key != "" {
+			if _, exists := pathToID[key]; !exists {
+				pathToID[key] = p.ID
+			}
+		}
+	}
+	seen := make(map[string]bool)
+	var ids []string
+	for _, raw := range paths {
+		key := procutil.CanonicalPathKey(raw)
+		if key == "" {
+			continue
+		}
+		if pid, ok := pathToID[key]; ok && pid != "" && !seen[pid] {
+			seen[pid] = true
+			ids = append(ids, pid)
+		}
+	}
+	return ids, nil
+}
+
+func (s *Server) validateBoundProjectsStillExist(ctx context.Context, projectIDs []string) error {
+	if len(projectIDs) == 0 {
+		return nil
+	}
+	projects, err := s.store.ListProjects(ctx)
+	if err != nil {
+		return err
+	}
+	existing := make(map[string]bool, len(projects))
+	for _, p := range projects {
+		existing[p.ID] = true
+	}
+	for _, pid := range projectIDs {
+		pid = strings.TrimSpace(pid)
+		if pid == "" {
+			continue
+		}
+		if !existing[pid] {
+			return fmt.Errorf("关联的项目 %q 已删除，无法创建定时任务", pid)
+		}
+	}
+	return nil
 }
 
 type scheduleUpdatePayload struct {
@@ -388,9 +462,9 @@ func (h *scheduleUpdateApprovalHandler) applyUpdate(ctx context.Context, cur sto
 		cur.ProjectPaths = cleanPaths
 	}
 	if p.TopicMode != nil {
-		nextMode := store.ScheduleTopicReuse
-		if *p.TopicMode == store.ScheduleTopicNew {
-			nextMode = store.ScheduleTopicNew
+		nextMode, mErr := parseScheduleTopicMode(*p.TopicMode)
+		if mErr != nil {
+			return store.Schedule{}, mErr
 		}
 		p.TopicMode = &nextMode
 		cur.TopicMode = nextMode

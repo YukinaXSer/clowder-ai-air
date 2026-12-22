@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -320,6 +321,9 @@ func (s *Server) handleGetMessageSteps(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 	var res engine.PostResult
 	fail := func(status int, err error) {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			status = http.StatusInternalServerError
+		}
 		extra := map[string]any{"messageSaved": res.Message.ID != ""}
 		if res.Message.ID != "" {
 			extra["messageId"] = res.Message.ID
@@ -334,6 +338,10 @@ func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 		Delivery      engine.DeliveryMode `json:"delivery"`
 	}
 	if err := decodeJSONWithLimit(r, &body, largeJSONBodyLimitBytes); err != nil {
+		fail(http.StatusBadRequest, err)
+		return
+	}
+	if _, err := engine.ValidateDeliveryMode(body.Delivery); err != nil {
 		fail(http.StatusBadRequest, err)
 		return
 	}
@@ -404,7 +412,7 @@ func (s *Server) handleSendPeerDM(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
+		writeErrOrNotFound(w, http.StatusBadRequest, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, res)

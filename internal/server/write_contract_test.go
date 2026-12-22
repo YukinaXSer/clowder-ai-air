@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"testing"
 
@@ -320,8 +321,8 @@ func TestWriteContractFailClosedValidationMatrix(t *testing.T) {
 		{"post message dangling topic", http.MethodPost, "/api/v1/topics/ghost-topic/messages", `{"content":"hi"}`},
 		{"post message invalid delivery", http.MethodPost, "/api/v1/topics/" + env.topic.ID + "/messages", `{"content":"hi","delivery":"teleport"}`},
 		{"retry dangling agent", http.MethodPost, "/api/v1/topics/" + env.topic.ID + "/retry", `{"agentId":"ghost-agent"}`},
-		{"handoff dangling agent", http.MethodPost, "/api/v1/topics/" + env.topic.ID + "/handoff", `{"fromAgentId":"` + env.agent.ID + `","toAgentIds":["ghost-agent"]}`},
-		{"handoff invalid effort", http.MethodPost, "/api/v1/topics/" + env.topic.ID + "/handoff", `{"fromAgentId":"` + env.agent.ID + `","toAgentIds":["` + env.agent.ID + `"],"effort":"impossible"}`},
+		{"handoff dangling target", http.MethodPost, "/api/v1/topics/" + env.topic.ID + "/handoff", `{"fromAgentId":"` + env.agent.ID + `","targets":["ghost-agent"]}`},
+		{"handoff invalid effort", http.MethodPost, "/api/v1/topics/" + env.topic.ID + "/handoff", `{"fromAgentId":"` + env.agent.ID + `","targets":["` + env.agent.ID + `"],"effort":"impossible"}`},
 		// Schedules
 		{"create schedule dangling agentId", http.MethodPost, "/api/v1/schedules", `{"name":"s","cronExpr":"0 9 * * *","prompt":"p","topicMode":"new","agentIds":["ghost-agent"]}`},
 		{"create schedule dangling topicId", http.MethodPost, "/api/v1/schedules", `{"name":"s","cronExpr":"0 9 * * *","prompt":"p","topicMode":"reuse","topicId":"ghost-topic","agentIds":["` + env.agent.ID + `"]}`},
@@ -330,8 +331,9 @@ func TestWriteContractFailClosedValidationMatrix(t *testing.T) {
 		{"create schedule invalid cron", http.MethodPost, "/api/v1/schedules", `{"name":"s","cronExpr":"not-a-cron","prompt":"p","agentIds":["` + env.agent.ID + `"]}`},
 		{"patch schedule dangling agentId", http.MethodPatch, "/api/v1/schedules/" + env.schedule.ID, `{"agentIds":["ghost-agent"]}`},
 		// Approvals
-		{"create approval dangling topicId", http.MethodPost, "/api/v1/approvals", `{"topicId":"ghost-topic","agentId":"` + env.agent.ID + `","kind":"decision","actionType":"decision.choice","title":"x","payload":{"options":["a"]}}`},
-		{"create approval invalid kind", http.MethodPost, "/api/v1/approvals", `{"topicId":"` + env.topic.ID + `","agentId":"` + env.agent.ID + `","kind":"bogus","actionType":"decision.choice","title":"x"}`},
+		{"create approval dangling topicId", http.MethodPost, "/api/v1/approvals", `{"topicId":"ghost-topic","fromAgentId":"` + env.agent.ID + `","kind":"decision","actionType":"decision.choice","title":"x","options":[{"id":"a","label":"a"}]}`},
+		{"create approval invalid kind", http.MethodPost, "/api/v1/approvals", `{"topicId":"` + env.topic.ID + `","fromAgentId":"` + env.agent.ID + `","kind":"bogus","actionType":"decision.choice","title":"x"}`},
+		{"create schedule approval invalid topicMode", http.MethodPost, "/api/v1/approvals", `{"topicId":"` + env.topic.ID + `","fromAgentId":"` + env.agent.ID + `","kind":"action","actionType":"schedule.create","title":"x","payload":{"name":"probe","cronExpr":"0 9 * * *","prompt":"p","topicMode":"typo"}}`},
 		{"resolve approval invalid decision", http.MethodPost, "/api/v1/approvals/" + env.approval.ID + "/resolve", `{"decision":"maybe"}`},
 		// Agents
 		{"create agent invalid adapter", http.MethodPost, "/api/v1/agents", `{"name":"x","adapter":"nonexistent-adapter"}`},
@@ -340,8 +342,10 @@ func TestWriteContractFailClosedValidationMatrix(t *testing.T) {
 		{"create ingress invalid defaultMode", http.MethodPost, "/api/v1/ingress/sources", `{"id":"bad-mode","name":"Bad","defaultMode":"explode"}`},
 		{"create ingress dangling defaultTopicId", http.MethodPost, "/api/v1/ingress/sources", `{"id":"bad-topic","name":"Bad","defaultTopicId":"ghost-topic"}`},
 		{"create ingress dangling defaultProjectId", http.MethodPost, "/api/v1/ingress/sources", `{"id":"bad-proj","name":"Bad","defaultProjectId":"ghost-proj"}`},
+		{"create ingress dangling defaultTargets", http.MethodPost, "/api/v1/ingress/sources", `{"id":"bad-target","name":"Bad","defaultTargets":["ghost-agent"]}`},
 		{"local event invalid mode", http.MethodPost, "/api/v1/local/events", `{"title":"ev","mode":"teleport"}`},
 		{"local event dangling topicId", http.MethodPost, "/api/v1/local/events", `{"title":"ev","topicId":"ghost-topic"}`},
+		{"local event dangling target", http.MethodPost, "/api/v1/local/events", `{"topicId":"` + env.topic.ID + `","title":"ev","mode":"wake","targets":["ghost-agent"]}`},
 		// Library
 		{"library skill invalid mode", http.MethodPut, "/api/v1/library/skills/mode", `{"mode":"invalid-mode"}`},
 		// Memory
@@ -385,6 +389,10 @@ func TestWriteContractCanceledContextReturns499(t *testing.T) {
 		{"create project", http.MethodPost, "/api/v1/projects", `{"name":"Canceled","path":"` + filepath.ToSlash(env.projDir) + `"}`},
 		{"create topic", http.MethodPost, "/api/v1/topics", `{"title":"Canceled Topic"}`},
 		{"patch topic", http.MethodPatch, "/api/v1/topics/" + env.topic.ID, `{"title":"Renamed"}`},
+		{"post message", http.MethodPost, "/api/v1/topics/" + env.topic.ID + "/messages", `{"content":"canceled"}`},
+		{"retry agent", http.MethodPost, "/api/v1/topics/" + env.topic.ID + "/retry", `{"agentId":"` + env.agent.ID + `"}`},
+		{"create approval", http.MethodPost, "/api/v1/approvals", `{"topicId":"` + env.topic.ID + `","kind":"decision","actionType":"decision.choice","title":"x"}`},
+		{"local event", http.MethodPost, "/api/v1/local/events", `{"title":"canceled"}`},
 		{"create agent", http.MethodPost, "/api/v1/agents", `{"name":"canceled-cat","adapter":"mock"}`},
 		{"patch agent", http.MethodPatch, "/api/v1/agents/" + env.agent.ID, `{"displayName":"Canceled"}`},
 		{"create schedule", http.MethodPost, "/api/v1/schedules", `{"name":"Canceled Sched","cronExpr":"0 9 * * *","prompt":"ping","agentIds":["` + env.agent.ID + `"]}`},
@@ -521,6 +529,170 @@ func TestDeleteAndUninstallNoFalseSuccessContracts(t *testing.T) {
 		}
 		if strings.Contains(rec.Body.String(), env.homeDir) {
 			t.Fatalf("delete attachment 500 leaked host path: %s", rec.Body.String())
+		}
+	})
+
+	t.Run("post message with invalid delivery fails before committing staged attachments", func(t *testing.T) {
+		env := newWriteContractEnv(t)
+		stagingDir, err := env.eng.StagingAttachmentsDir()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(stagingDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		attID := "att_precheck1"
+		stagedFile := filepath.Join(stagingDir, attID+"__note.txt")
+		if err := os.WriteFile(stagedFile, []byte("keep in staging"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		rec := env.do(context.Background(), http.MethodPost, "/api/v1/topics/"+env.topic.ID+"/messages",
+			`{"content":"hi","delivery":"invalid","attachmentIds":["`+attID+`"]}`)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("invalid delivery with attachment: status=%d want 400 body=%s", rec.Code, rec.Body.String())
+		}
+		if _, err := os.Stat(stagedFile); err != nil {
+			t.Fatalf("staged attachment should remain intact on 400 invalid delivery, stat err=%v", err)
+		}
+		topicDir, err := env.eng.TopicAttachmentsDir(env.topic.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(filepath.Join(topicDir, attID+"__note.txt")); !os.IsNotExist(err) {
+			t.Fatalf("attachment should not be moved to topic dir on 400 invalid delivery")
+		}
+	})
+
+	t.Run("delete topic attachment returns 500 when DB reference check fails instead of 204", func(t *testing.T) {
+		env := newWriteContractEnv(t)
+		topicDir, err := env.eng.TopicAttachmentsDir(env.topic.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(topicDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		attID := "att_dbclosed1"
+		attFile := filepath.Join(topicDir, attID+"__x.txt")
+		if err := os.WriteFile(attFile, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := env.st.Close(); err != nil {
+			t.Fatal(err)
+		}
+		rec := env.do(context.Background(), http.MethodDelete, "/api/v1/attachments/"+attID+"?topicId="+env.topic.ID, "")
+		if rec.Code != http.StatusInternalServerError {
+			t.Fatalf("delete attachment with closed DB: status=%d want 500 body=%s", rec.Code, rec.Body.String())
+		}
+		if _, err := os.Stat(attFile); err != nil {
+			t.Fatalf("expected file to stay untouched when reference check errors, stat err=%v", err)
+		}
+	})
+
+	t.Run("active handoff rejects invalid effort with 400 and never dispatches next agent", func(t *testing.T) {
+		env := newWriteContractEnv(t)
+		defer env.eng.Wait()
+		if _, err := env.st.CreateAgent(context.Background(), store.Agent{
+			ID: "agent-beta", Name: "beta", DisplayName: "Beta Cat", Adapter: "mock", Available: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var handoffCode int
+		var handoffBody string
+		betaCalled := false
+		env.srv.runners.Register("mock", &runtime.MockRunner{
+			Handler: func(_ context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
+				if req.AgentID == env.agent.ID {
+					rec := env.do(context.Background(), http.MethodPost, "/api/v1/topics/"+env.topic.ID+"/handoff",
+						`{"fromAgentId":"`+env.agent.ID+`","targets":["agent-beta"],"effort":"impossible"}`)
+					handoffCode = rec.Code
+					handoffBody = rec.Body.String()
+				} else if req.AgentID == "agent-beta" {
+					betaCalled = true
+				}
+				emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "done"})
+			},
+		})
+		rec := env.do(context.Background(), http.MethodPost, "/api/v1/topics/"+env.topic.ID+"/messages", `{"content":"@alpha check"}`)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("post message: status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		env.eng.Wait()
+		if handoffCode != http.StatusBadRequest {
+			t.Fatalf("active handoff invalid effort: status=%d want 400 body=%s", handoffCode, handoffBody)
+		}
+		if betaCalled {
+			t.Fatalf("next agent should not have been dispatched for rejected invalid-effort handoff")
+		}
+	})
+
+	t.Run("skill conflict resolve 500 redacts nested backup paths and sync problem errors", func(t *testing.T) {
+		env := newWriteContractEnv(t)
+		srcDir := filepath.Join(env.homeDir, "probe-skill")
+		codexSkillDir := filepath.Join(env.homeDir, ".codex", "skills", "probe-skill")
+		for _, d := range []string{srcDir, codexSkillDir} {
+			if err := os.MkdirAll(d, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(d, "SKILL.md"), []byte("# probe\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, _, err := env.libMgr.ImportSkills(context.Background(), srcDir, []string{"codex"}, false); err != nil {
+			t.Fatalf("ImportSkills: %v", err)
+		}
+		// Break library.json persistence by turning library.json into a directory so Save fails with SkillResolveError on takeover.
+		libJSON := filepath.Join(env.homeDir, "library", "library.json")
+		// First remove library.json? No, resolve loads library.json first; instead make backups dir exist and test sanitize helper + live path.
+		// Verify live resolve when library.json cannot be replaced via a read-only temp target or direct sanitizer check.
+		_ = libJSON
+		fields := sanitizeSkillResolveErrorFields(&library.SkillResolveError{
+			Err: os.ErrPermission,
+			Backups: []library.SkillBackup{
+				{Agent: "codex", Agents: []string{"codex"}, Path: filepath.Join(env.homeDir, "library", "backups", "codex", "probe-skill")},
+			},
+			Results: []library.SkillConflictResolution{
+				{Name: "probe-skill", Agents: []string{"codex"}, Status: "ok"},
+			},
+			Sync: library.SyncResult{
+				Problems: []library.Problem{
+					{
+						Scope: env.homeDir,
+						Kind:  "library",
+						Item:  "save",
+						Path:  filepath.Join(env.homeDir, "library", "library.json"),
+						Error: "open " + filepath.Join(env.homeDir, "library", ".clowder-tmp") + ": permission denied",
+					},
+				},
+			},
+		})
+		raw, err := json.Marshal(fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(raw), env.homeDir) {
+			t.Fatalf("sanitized SkillResolveError payload leaked host path: %s", string(raw))
+		}
+		if fields["backupCount"] != 1 {
+			t.Fatalf("expected backupCount=1, got %v", fields["backupCount"])
+		}
+		if goruntime.GOOS != "windows" && os.Geteuid() != 0 {
+			libRoot := filepath.Join(env.homeDir, "library")
+			if err := os.MkdirAll(filepath.Join(libRoot, "backups"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(libRoot, 0o555); err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = os.Chmod(libRoot, 0o755) }()
+			rec := env.do(context.Background(), http.MethodPost, "/api/v1/library/skills/resolve-conflicts",
+				`{"action":"takeover","items":[{"name":"probe-skill","agents":["codex"]}]}`)
+			if rec.Code != http.StatusInternalServerError {
+				t.Fatalf("live skill resolve failure: status=%d want 500 body=%s", rec.Code, rec.Body.String())
+			}
+			if strings.Contains(rec.Body.String(), env.homeDir) {
+				t.Fatalf("live skill resolve 500 leaked host path: %s", rec.Body.String())
+			}
 		}
 	})
 }

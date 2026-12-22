@@ -60,7 +60,9 @@ type queueDispatchState struct {
 	consumedIDs    []string
 }
 
-func parseDeliveryMode(m DeliveryMode) (DeliveryMode, error) {
+// ValidateDeliveryMode validates a user message delivery mode under the Fail-Closed
+// contract: empty defaults to auto, known modes pass, non-empty unknown modes error.
+func ValidateDeliveryMode(m DeliveryMode) (DeliveryMode, error) {
 	switch DeliveryMode(strings.ToLower(strings.TrimSpace(string(m)))) {
 	case "", DeliveryAuto:
 		return DeliveryAuto, nil
@@ -76,7 +78,7 @@ func parseDeliveryMode(m DeliveryMode) (DeliveryMode, error) {
 }
 
 func normalizeDeliveryMode(m DeliveryMode) DeliveryMode {
-	if parsed, err := parseDeliveryMode(m); err == nil {
+	if parsed, err := ValidateDeliveryMode(m); err == nil {
 		return parsed
 	}
 	return DeliveryAuto

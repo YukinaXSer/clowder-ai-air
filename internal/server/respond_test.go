@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -152,6 +154,41 @@ func TestRespondWriteErrAndHelpers(t *testing.T) {
 				want:   "internal server error",
 			},
 			{
+				name:   "unix data path string",
+				status: http.StatusInternalServerError,
+				err:    errors.New("open /data/alice/config.json: permission denied"),
+				leak:   "/data/alice",
+				want:   "internal server error",
+			},
+			{
+				name:   "unix custom mount path in POSIX op",
+				status: http.StatusInternalServerError,
+				err:    errors.New("open /srv-custom/secret.json: permission denied"),
+				leak:   "/srv-custom",
+				want:   "internal server error",
+			},
+			{
+				name:   "windows extended device path string",
+				status: http.StatusInternalServerError,
+				err:    errors.New(`open \\?\C:\Users\alice\db failed`),
+				leak:   `\\?\C:\Users\alice`,
+				want:   "internal server error",
+			},
+			{
+				name:   "sqlite logic error string",
+				status: http.StatusInternalServerError,
+				err:    errors.New(`SQL logic error: near "FROM": syntax error (1)`),
+				leak:   "SQL logic error",
+				want:   "internal server error",
+			},
+			{
+				name:   "sqlite unable to open database file",
+				status: http.StatusInternalServerError,
+				err:    errors.New("unable to open database file (14)"),
+				leak:   "unable to open database file",
+				want:   "internal server error",
+			},
+			{
 				name:   "502 bad gateway with path",
 				status: http.StatusBadGateway,
 				err:    errors.New("exec /opt/internal/bin/helper failed"),
@@ -183,6 +220,22 @@ func TestRespondWriteErrAndHelpers(t *testing.T) {
 					t.Fatalf("expected full raw error in backend log, got: %s", logBuf.String())
 				}
 			})
+		}
+
+		// Real modernc.org/sqlite *sqlite.Error driver error is redacted by type.
+		db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "probe.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		_, sqlErr := db.Exec("SELECT * FROM nonexistent_guard_table")
+		if sqlErr == nil {
+			t.Fatal("expected sqlite driver error")
+		}
+		recSQL := httptest.NewRecorder()
+		writeErr(recSQL, http.StatusInternalServerError, sqlErr)
+		if recSQL.Code != http.StatusInternalServerError || !strings.Contains(recSQL.Body.String(), "internal server error") || strings.Contains(recSQL.Body.String(), "nonexistent_guard_table") {
+			t.Fatalf("real sqlite driver error not redacted: status=%d body=%s", recSQL.Code, recSQL.Body.String())
 		}
 
 		// Safe 5xx messages (including HTTP URLs and normal user-facing messages) are preserved.

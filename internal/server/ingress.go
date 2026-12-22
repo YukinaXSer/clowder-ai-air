@@ -336,7 +336,7 @@ func (s *Server) handleListIngressSources(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, map[string]any{"sources": sources})
 }
 
-func (s *Server) validateIngressSourceDefaults(ctx context.Context, projectID, topicID string) (int, error) {
+func (s *Server) validateIngressSourceDefaults(ctx context.Context, projectID, topicID string, defaultTargets []string) (int, error) {
 	if pid := strings.TrimSpace(projectID); pid != "" {
 		projects, err := s.store.ListProjects(ctx)
 		if err != nil {
@@ -359,6 +359,14 @@ func (s *Server) validateIngressSourceDefaults(ctx context.Context, projectID, t
 				return http.StatusNotFound, fmt.Errorf("default topic %q not found", tid)
 			}
 			return http.StatusInternalServerError, err
+		}
+	}
+	if len(defaultTargets) > 0 && s.engine != nil {
+		if err := s.engine.ValidateNamedTargets(ctx, defaultTargets); err != nil {
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return http.StatusInternalServerError, err
+			}
+			return http.StatusBadRequest, err
 		}
 	}
 	return 0, nil
@@ -392,7 +400,7 @@ func (s *Server) handleCreateIngressSource(w http.ResponseWriter, r *http.Reques
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	if status, err := s.validateIngressSourceDefaults(r.Context(), body.DefaultProjectID, body.DefaultTopicID); err != nil {
+	if status, err := s.validateIngressSourceDefaults(r.Context(), body.DefaultProjectID, body.DefaultTopicID, body.DefaultTargets); err != nil {
 		writeErr(w, status, err)
 		return
 	}
@@ -493,7 +501,7 @@ func (s *Server) handleUpdateIngressSource(w http.ResponseWriter, r *http.Reques
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	if status, err := s.validateIngressSourceDefaults(r.Context(), next.DefaultProjectID, next.DefaultTopicID); err != nil {
+	if status, err := s.validateIngressSourceDefaults(r.Context(), next.DefaultProjectID, next.DefaultTopicID, next.DefaultTargets); err != nil {
 		writeErr(w, status, err)
 		return
 	}

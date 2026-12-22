@@ -114,22 +114,58 @@ func composeEventMessageContent(title, body string) string {
 	}
 }
 
-func resolveNamedTargets(rawTargets []string, agents []store.Agent) []string {
+func resolveNamedTargetsStrict(rawTargets []string, agents []store.Agent, requireCallable bool) ([]string, []string) {
 	if len(rawTargets) == 0 {
-		return nil
+		return nil, nil
 	}
 	seen := map[string]bool{}
 	var out []string
+	var invalid []string
 	for _, raw := range rawTargets {
-		tok := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(raw, "@")))
+		trimmed := strings.TrimSpace(raw)
+		tok := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(trimmed, "@")))
 		if tok == "" {
 			continue
 		}
-		if a, ok := matchNamedTarget(tok, agents); ok && a.IsCallable() && !seen[a.ID] {
+		a, ok := matchNamedTarget(tok, agents)
+		if !ok || (requireCallable && !a.IsCallable()) {
+			invalid = append(invalid, trimmed)
+			continue
+		}
+		if !seen[a.ID] {
 			seen[a.ID] = true
 			out = append(out, a.ID)
 		}
 	}
+	return out, invalid
+}
+
+// ValidateNamedTargets verifies that every non-empty target token matches an
+// existing agent by ID, name, displayName, or alias.
+func (e *Engine) ValidateNamedTargets(ctx context.Context, rawTargets []string) error {
+	hasNonEmpty := false
+	for _, raw := range rawTargets {
+		if strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), "@")) != "" {
+			hasNonEmpty = true
+			break
+		}
+	}
+	if !hasNonEmpty {
+		return nil
+	}
+	agents, err := e.listResolvedAgents(ctx)
+	if err != nil {
+		return err
+	}
+	_, invalid := resolveNamedTargetsStrict(rawTargets, agents, false)
+	if len(invalid) > 0 {
+		return fmt.Errorf("unknown target agent(s): %s", strings.Join(invalid, ", "))
+	}
+	return nil
+}
+
+func resolveNamedTargets(rawTargets []string, agents []store.Agent) []string {
+	out, _ := resolveNamedTargetsStrict(rawTargets, agents, true)
 	return out
 }
 
@@ -223,6 +259,22 @@ func (e *Engine) IngestEvent(ctx context.Context, in EventInput) (EventResult, e
 		return EventResult{}, errors.New("event title or body is required")
 	}
 
+	if len(in.Targets) > 0 || (mode == store.EventModeWake && len(in.DefaultTargets) > 0) {
+		agents, aErr := e.listResolvedAgents(ctx)
+		if aErr != nil {
+			return EventResult{}, aErr
+		}
+		if len(in.Targets) > 0 {
+			if _, invalid := resolveNamedTargetsStrict(in.Targets, agents, true); len(invalid) > 0 {
+				return EventResult{}, fmt.Errorf("unknown or unavailable event target(s): %s", strings.Join(invalid, ", "))
+			}
+		} else if mode == store.EventModeWake && len(in.DefaultTargets) > 0 {
+			if _, invalid := resolveNamedTargetsStrict(in.DefaultTargets, agents, false); len(invalid) > 0 {
+				return EventResult{}, fmt.Errorf("unknown default target(s): %s", strings.Join(invalid, ", "))
+			}
+		}
+	}
+
 	idemKey := strings.TrimSpace(in.IdempotencyKey)
 	claimedExplicit := false
 	if idemKey != "" {
@@ -294,11 +346,8 @@ func (e *Engine) persistIncomingEventMessage(
 		return store.Topic{}, store.Message{}, err
 	}
 	if tp.Archived {
-		tp.Archived = false
-		tp.ArchivedAt = nil
-		if updated, uErr := e.store.UpdateTopic(ctx, tp); uErr == nil {
-			tp = updated
-			e.publishTopicUpdated(tp)
+		if mode == store.EventModeWake {
+			return store.Topic{}, store.Message{}, fmt.Errorf("话题 %q 已归档，无法通过外部事件唤醒，请先恢复话题", tp.ID)
 		}
 	}
 

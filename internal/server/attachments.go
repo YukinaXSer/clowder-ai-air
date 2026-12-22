@@ -249,24 +249,45 @@ func (s *Server) handleDeleteAttachment(w http.ResponseWriter, r *http.Request) 
 		removeFn = procutil.Remove
 	}
 	var removed bool
-	if dir, err := s.engine.StagingAttachmentsDir(); err == nil {
-		if fp, _, fErr := findAttachmentInDir(dir, attID); fErr == nil && fp != "" {
-			if rmErr := removeFn(fp); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
-				writeErr(w, http.StatusInternalServerError, rmErr)
-				return
-			}
-			removed = true
+	dir, err := s.engine.StagingAttachmentsDir()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	fp, _, fErr := findAttachmentInDir(dir, attID)
+	if fErr != nil && !errors.Is(fErr, os.ErrNotExist) {
+		writeErr(w, http.StatusInternalServerError, fErr)
+		return
+	}
+	if fErr == nil && fp != "" {
+		if rmErr := removeFn(fp); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+			writeErr(w, http.StatusInternalServerError, rmErr)
+			return
 		}
+		removed = true
 	}
 	if !removed && topicID != "" {
-		if dir, err := s.engine.TopicAttachmentsDir(topicID); err == nil {
-			if fp, _, fErr := findAttachmentInDir(dir, attID); fErr == nil && fp != "" {
-				// Only delete if no committed message references this attachment ID.
-				if !s.isAttachmentReferencedInTopic(r, topicID, attID) {
-					if rmErr := removeFn(fp); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
-						writeErr(w, http.StatusInternalServerError, rmErr)
-						return
-					}
+		tDir, tErr := s.engine.TopicAttachmentsDir(topicID)
+		if tErr != nil {
+			writeErr(w, http.StatusInternalServerError, tErr)
+			return
+		}
+		tfp, _, tfErr := findAttachmentInDir(tDir, attID)
+		if tfErr != nil && !errors.Is(tfErr, os.ErrNotExist) {
+			writeErr(w, http.StatusInternalServerError, tfErr)
+			return
+		}
+		if tfErr == nil && tfp != "" {
+			// Only delete if no committed message or queued draft references this attachment ID.
+			referenced, refErr := s.isAttachmentReferencedInTopic(r, topicID, attID)
+			if refErr != nil {
+				writeErr(w, http.StatusInternalServerError, refErr)
+				return
+			}
+			if !referenced {
+				if rmErr := removeFn(tfp); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+					writeErr(w, http.StatusInternalServerError, rmErr)
+					return
 				}
 			}
 		}
@@ -274,37 +295,37 @@ func (s *Server) handleDeleteAttachment(w http.ResponseWriter, r *http.Request) 
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *Server) isAttachmentReferencedInTopic(r *http.Request, topicID, attID string) bool {
+func (s *Server) isAttachmentReferencedInTopic(r *http.Request, topicID, attID string) (bool, error) {
 	msgs, err := s.store.ListMessages(r.Context(), topicID, 0)
 	if err != nil {
-		return true
+		return false, err
 	}
 	for _, m := range msgs {
 		for _, a := range m.Attachments {
 			if a.ID == attID {
-				return true
+				return true, nil
 			}
 		}
 		for _, te := range m.ToolEvents {
 			for _, img := range te.Images {
 				if strings.HasSuffix(img.URL, "/attachments/"+url.PathEscape(attID)) {
-					return true
+					return true, nil
 				}
 			}
 		}
 	}
 	qs, err := s.store.GetTopicQueueState(r.Context(), topicID)
 	if err != nil {
-		return true
+		return false, err
 	}
 	for _, item := range qs.Items {
 		for _, a := range item.Attachments {
 			if a.ID == attID {
-				return true
+				return true, nil
 			}
 		}
 	}
-	return false
+	return false, nil
 }
 
 // handleGetTopicAttachment serves a committed attachment inside a topic.

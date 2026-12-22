@@ -636,27 +636,18 @@ func (e *Engine) ArchiveTopicSubtree(ctx context.Context, rootTopicID string) (A
 	now := time.Now().UTC()
 	archived := make([]string, 0, len(archiveIDs))
 	for _, id := range archiveIDs {
-		e.cancelSlots(id, "")
-		_, _, _ = e.store.ClearTopicQueue(ctx, id)
-		_, _ = e.store.SetTopicQueuePaused(ctx, id, false, "")
-		e.publishQueueUpdated(id)
-		e.CancelEndlessTimer(id)
-		e.cancelPendingApprovalsForArchivedTopic(ctx, id)
-		tp, err := e.store.MarkTopicRead(ctx, id, 0)
-		if err != nil {
+		updated, canceledApprovals, aErr := e.store.ArchiveTopicTx(ctx, id, now, store.ApprovalArchivedTopicCancelReason)
+		if errors.Is(aErr, store.ErrNotFound) {
 			continue
 		}
-		batchTS := now
-		tp.Archived = true
-		tp.ArchivedAt = &batchTS
-		tp.Pinned = false
-		tp.EndlessMode = false
-		tp.NeedsReplyNote = ""
-		tp.Status = store.TopicIdle
-		tp.StatusNote = ""
-		updated, err := e.store.UpdateTopic(ctx, tp)
-		if err != nil {
-			return ArchiveSubtreeResult{ArchivedIDs: archived}, err
+		if aErr != nil {
+			return ArchiveSubtreeResult{ArchivedIDs: archived}, aErr
+		}
+		e.cancelSlots(id, "")
+		e.CancelEndlessTimer(id)
+		e.publishQueueUpdated(id)
+		for _, apr := range canceledApprovals {
+			e.publishApprovalUpdated(apr)
 		}
 		e.publishTopicUpdated(updated)
 		archived = append(archived, updated.ID)

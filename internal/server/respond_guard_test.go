@@ -62,7 +62,44 @@ const (
 	statusClass5xx
 )
 
-func classifyHTTPStatusExpr(expr ast.Expr) statusClass {
+type fileImportAliases struct {
+	httpPkgs map[string]bool
+	fmtPkgs  map[string]bool
+}
+
+func collectFileImportAliases(file *ast.File) fileImportAliases {
+	aliases := fileImportAliases{
+		httpPkgs: map[string]bool{},
+		fmtPkgs:  map[string]bool{},
+	}
+	for _, imp := range file.Imports {
+		importPath, err := strconv.Unquote(imp.Path.Value)
+		if err != nil {
+			continue
+		}
+		localName := ""
+		if imp.Name != nil {
+			localName = imp.Name.Name
+		}
+		switch importPath {
+		case "net/http":
+			if localName == "" {
+				aliases.httpPkgs["http"] = true
+			} else if localName != "_" {
+				aliases.httpPkgs[localName] = true
+			}
+		case "fmt":
+			if localName == "" {
+				aliases.fmtPkgs["fmt"] = true
+			} else if localName != "_" {
+				aliases.fmtPkgs[localName] = true
+			}
+		}
+	}
+	return aliases
+}
+
+func classifyHTTPStatusExpr(expr ast.Expr, aliases fileImportAliases) statusClass {
 	switch v := expr.(type) {
 	case *ast.BasicLit:
 		if v.Kind == token.INT {
@@ -82,7 +119,7 @@ func classifyHTTPStatusExpr(expr ast.Expr) statusClass {
 			return statusClassNon5xx
 		}
 	case *ast.SelectorExpr:
-		if pkg, ok := v.X.(*ast.Ident); ok && pkg.Name == "http" {
+		if pkg, ok := v.X.(*ast.Ident); ok && aliases.httpPkgs[pkg.Name] {
 			if known5xxStatusNames[v.Sel.Name] {
 				return statusClass5xx
 			}
@@ -113,7 +150,7 @@ func exprContainsDotErrorCall(node ast.Node) bool {
 	return found
 }
 
-func exprContainsFmtFormatCall(node ast.Node) bool {
+func exprContainsFmtFormatCall(node ast.Node, aliases fileImportAliases) bool {
 	found := false
 	ast.Inspect(node, func(n ast.Node) bool {
 		if found {
@@ -124,11 +161,17 @@ func exprContainsFmtFormatCall(node ast.Node) bool {
 			return true
 		}
 		if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
-			if pkg, ok := sel.X.(*ast.Ident); ok && pkg.Name == "fmt" {
+			if pkg, ok := sel.X.(*ast.Ident); ok && aliases.fmtPkgs[pkg.Name] {
 				if sel.Sel.Name == "Sprintf" || sel.Sel.Name == "Errorf" || sel.Sel.Name == "Sprint" {
 					found = true
 					return false
 				}
+			}
+		}
+		if id, ok := call.Fun.(*ast.Ident); ok && aliases.fmtPkgs["."] {
+			if id.Name == "Sprintf" || id.Name == "Errorf" || id.Name == "Sprint" {
+				found = true
+				return false
 			}
 		}
 		return true
@@ -136,41 +179,95 @@ func exprContainsFmtFormatCall(node ast.Node) bool {
 	return found
 }
 
-func checkRespondBypassInFile(fset *token.FileSet, file *ast.File, filename string) []string {
-	var violations []string
-	ast.Inspect(file, func(n ast.Node) bool {
-		call, ok := n.(*ast.CallExpr)
-		if !ok {
-			return true
+func exprUsesTaintedIdent(node ast.Node, tainted map[string]bool) bool {
+	if len(tainted) == 0 {
+		return false
+	}
+	found := false
+	ast.Inspect(node, func(n ast.Node) bool {
+		if found {
+			return false
 		}
+		if id, ok := n.(*ast.Ident); ok && tainted[id.Name] {
+			found = true
+			return false
+		}
+		return true
+	})
+	return found
+}
 
-		// 1. Disallow http.Error(..., 5xx) or http.Error with dynamic status in server production code.
-		if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
-			if pkg, ok := sel.X.(*ast.Ident); ok && pkg.Name == "http" && sel.Sel.Name == "Error" && len(call.Args) == 3 {
-				sc := classifyHTTPStatusExpr(call.Args[2])
+func isRawErrorExpr(node ast.Node, aliases fileImportAliases, tainted map[string]bool) bool {
+	return exprContainsDotErrorCall(node) || exprContainsFmtFormatCall(node, aliases) || exprUsesTaintedIdent(node, tainted)
+}
+
+func checkRespondBypassInBlock(fset *token.FileSet, block ast.Node, filename string, aliases fileImportAliases) []string {
+	var violations []string
+	tainted := map[string]bool{}
+
+	ast.Inspect(block, func(n ast.Node) bool {
+		switch stmt := n.(type) {
+		case *ast.AssignStmt:
+			for i, rhs := range stmt.Rhs {
+				if i < len(stmt.Lhs) && isRawErrorExpr(rhs, aliases, tainted) {
+					if id, ok := stmt.Lhs[i].(*ast.Ident); ok && id.Name != "_" {
+						tainted[id.Name] = true
+					}
+				}
+			}
+		case *ast.ValueSpec:
+			for i, val := range stmt.Values {
+				if i < len(stmt.Names) && isRawErrorExpr(val, aliases, tainted) {
+					if stmt.Names[i].Name != "_" {
+						tainted[stmt.Names[i].Name] = true
+					}
+				}
+			}
+		case *ast.CallExpr:
+			// 1. Disallow http.Error(..., 5xx/dynamic), including aliased/dot net/http imports.
+			isHTTPError := false
+			if sel, ok := stmt.Fun.(*ast.SelectorExpr); ok {
+				if pkg, ok := sel.X.(*ast.Ident); ok && aliases.httpPkgs[pkg.Name] && sel.Sel.Name == "Error" {
+					isHTTPError = true
+				}
+			} else if id, ok := stmt.Fun.(*ast.Ident); ok && aliases.httpPkgs["."] && id.Name == "Error" {
+				isHTTPError = true
+			}
+			if isHTTPError && len(stmt.Args) == 3 {
+				sc := classifyHTTPStatusExpr(stmt.Args[2], aliases)
 				if sc == statusClass5xx || sc == statusClassUnknown {
-					pos := fset.Position(call.Pos())
+					pos := fset.Position(stmt.Pos())
 					violations = append(violations, fmt.Sprintf("%s:%d: http.Error bypasses writeErr for 5xx/dynamic status", filename, pos.Line))
 				}
 			}
-		}
 
-		// 2. Disallow writeJSON(w, 5xx/dynamic, body) outputting raw err.Error() or fmt-formatted error strings.
-		if id, ok := call.Fun.(*ast.Ident); ok && id.Name == "writeJSON" && len(call.Args) == 3 {
-			sc := classifyHTTPStatusExpr(call.Args[1])
-			body := call.Args[2]
-			hasDotError := exprContainsDotErrorCall(body)
-			hasFmt := exprContainsFmtFormatCall(body)
-			if sc == statusClass5xx && (hasDotError || hasFmt) {
-				pos := fset.Position(call.Pos())
-				violations = append(violations, fmt.Sprintf("%s:%d: writeJSON(5xx) must route error payloads through writeErr/writeErrWithFields instead of raw err.Error()/fmt formatting", filename, pos.Line))
-			} else if sc == statusClassUnknown && hasDotError {
-				pos := fset.Position(call.Pos())
-				violations = append(violations, fmt.Sprintf("%s:%d: writeJSON(dynamic status) must not emit raw err.Error(); use writeErr/writeErrWithFields", filename, pos.Line))
+			// 2. Disallow writeJSON(w, 5xx/dynamic, body) outputting raw err.Error(), fmt formatting, or tainted error vars.
+			if id, ok := stmt.Fun.(*ast.Ident); ok && id.Name == "writeJSON" && len(stmt.Args) == 3 {
+				sc := classifyHTTPStatusExpr(stmt.Args[1], aliases)
+				body := stmt.Args[2]
+				rawErr := isRawErrorExpr(body, aliases, tainted)
+				if sc == statusClass5xx && rawErr {
+					pos := fset.Position(stmt.Pos())
+					violations = append(violations, fmt.Sprintf("%s:%d: writeJSON(5xx) must route error payloads through writeErr/writeErrWithFields instead of raw err.Error()/fmt formatting", filename, pos.Line))
+				} else if sc == statusClassUnknown && rawErr {
+					pos := fset.Position(stmt.Pos())
+					violations = append(violations, fmt.Sprintf("%s:%d: writeJSON(dynamic status) must not emit raw err.Error()/fmt formatting; use writeErr/writeErrWithFields", filename, pos.Line))
+				}
 			}
 		}
 		return true
 	})
+	return violations
+}
+
+func checkRespondBypassInFile(fset *token.FileSet, file *ast.File, filename string) []string {
+	aliases := collectFileImportAliases(file)
+	var violations []string
+	for _, decl := range file.Decls {
+		if fn, ok := decl.(*ast.FuncDecl); ok && fn.Body != nil {
+			violations = append(violations, checkRespondBypassInBlock(fset, fn.Body, filename, aliases)...)
+		}
+	}
 	return violations
 }
 
@@ -223,6 +320,15 @@ func f(w http.ResponseWriter, err error) {
 			wantCount: 1,
 		},
 		{
+			name: "blocks aliased net/http Error 500",
+			src: `package server
+import h "net/http"
+func f(w h.ResponseWriter, err error) {
+	h.Error(w, err.Error(), 500)
+}`,
+			wantCount: 1,
+		},
+		{
 			name: "blocks http.Error 502 literal",
 			src: `package server
 import "net/http"
@@ -237,6 +343,16 @@ func f(w http.ResponseWriter) {
 import "net/http"
 func f(w http.ResponseWriter, err error) {
 	writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+}`,
+			wantCount: 1,
+		},
+		{
+			name: "blocks writeJSON 500 with tainted local msg variable",
+			src: `package server
+import "net/http"
+func f(w http.ResponseWriter, err error) {
+	msg := err.Error()
+	writeJSON(w, 500, map[string]string{"error": msg})
 }`,
 			wantCount: 1,
 		},
@@ -258,6 +374,18 @@ func f(w http.ResponseWriter, err error) {
 import "net/http"
 func f(w http.ResponseWriter, status int, err error) {
 	writeJSON(w, status, map[string]string{"error": err.Error()})
+}`,
+			wantCount: 1,
+		},
+		{
+			name: "blocks writeJSON dynamic status with fmt.Sprintf",
+			src: `package server
+import (
+	f "fmt"
+	"net/http"
+)
+func g(w http.ResponseWriter, status int, err error) {
+	writeJSON(w, status, map[string]string{"error": f.Sprintf("%v", err)})
 }`,
 			wantCount: 1,
 		},

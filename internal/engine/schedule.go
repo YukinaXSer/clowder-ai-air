@@ -166,14 +166,6 @@ func (e *Engine) resolveScheduleTopic(
 	if err != nil {
 		return store.Topic{}, err
 	}
-	var projectIDs []string
-	for _, p := range validPaths {
-		proj, pErr := e.store.EnsureProject(ctx, "", p)
-		if pErr != nil {
-			return store.Topic{}, fmt.Errorf("绑定工作目录失败 %s：%w", p, pErr)
-		}
-		projectIDs = append(projectIDs, proj.ID)
-	}
 
 	if sched.TopicMode == store.ScheduleTopicReuse && strings.TrimSpace(sched.TopicID) != "" {
 		topicID := strings.TrimSpace(sched.TopicID)
@@ -196,6 +188,15 @@ func (e *Engine) resolveScheduleTopic(
 			return store.Topic{}, fmt.Errorf("复用话题 %q 不存在或已被删除，请重新选择复用话题或清空后自动创建", topicID)
 		}
 		return store.Topic{}, gErr
+	}
+
+	var projectIDs []string
+	for _, p := range validPaths {
+		proj, pErr := e.store.EnsureProject(ctx, "", p)
+		if pErr != nil {
+			return store.Topic{}, fmt.Errorf("绑定工作目录失败 %s：%w", p, pErr)
+		}
+		projectIDs = append(projectIDs, proj.ID)
 	}
 
 	title := name

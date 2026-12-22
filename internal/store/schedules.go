@@ -412,7 +412,13 @@ func (s *Store) UpdateScheduleCheckState(ctx context.Context, id string, checkAt
 }
 
 func (s *Store) DeleteSchedule(ctx context.Context, id string) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM schedules WHERE id = ?`, id)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	res, err := tx.ExecContext(ctx, `DELETE FROM schedules WHERE id = ?`, id)
 	if err != nil {
 		return err
 	}
@@ -420,7 +426,10 @@ func (s *Store) DeleteSchedule(ctx context.Context, id string) error {
 	if n == 0 {
 		return ErrNotFound
 	}
-	return nil
+	if _, err := tx.ExecContext(ctx, `UPDATE topics SET schedule_id = '' WHERE schedule_id = ?`, id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // ListScheduleRuns returns recent triggers for a schedule derived directly from persisted messages & topics.

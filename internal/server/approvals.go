@@ -150,7 +150,7 @@ func (s *Server) handleResolveApproval(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusConflict, err)
 			return
 		}
-		writeErr(w, http.StatusBadRequest, err)
+		writeErrOrNotFound(w, http.StatusBadRequest, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, settled)

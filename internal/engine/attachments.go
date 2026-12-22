@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/meow-club/clowder-ai-air/internal/applog"
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
@@ -62,10 +63,14 @@ func (e *Engine) CleanupTopicDirs(topicID string) {
 		return
 	}
 	if dir, err := TopicAttachmentsDir(dataPath, topicID); err == nil && dir != "" {
-		_ = procutil.RemoveAll(dir)
+		if rmErr := procutil.RemoveAll(dir); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+			applog.Warn("engine", "topic.cleanup_attachments_failed", "topic", applog.ShortID(topicID), "err", rmErr.Error())
+		}
 	}
 	if dir, err := TopicVisualDir(dataPath, topicID); err == nil && dir != "" {
-		_ = procutil.RemoveAll(dir)
+		if rmErr := procutil.RemoveAll(dir); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+			applog.Warn("engine", "topic.cleanup_visuals_failed", "topic", applog.ShortID(topicID), "err", rmErr.Error())
+		}
 	}
 }
 

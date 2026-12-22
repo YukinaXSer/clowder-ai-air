@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/meow-club/clowder-ai-air/internal/applog"
 	"github.com/meow-club/clowder-ai-air/internal/engine"
 	"github.com/meow-club/clowder-ai-air/internal/i18n"
 	"github.com/meow-club/clowder-ai-air/internal/library"
@@ -443,11 +444,7 @@ func (s *Server) handleResolveLibrarySkillConflicts(w http.ResponseWriter, r *ht
 		}
 		var resolveErr *library.SkillResolveError
 		if errors.As(err, &resolveErr) {
-			writeErrWithFields(w, http.StatusInternalServerError, resolveErr, map[string]any{
-				"backups": resolveErr.Backups,
-				"results": resolveErr.Results,
-				"sync":    resolveErr.Sync,
-			})
+			writeErrWithFields(w, http.StatusInternalServerError, resolveErr, sanitizeSkillResolveErrorFields(resolveErr))
 			return
 		}
 		writeErr(w, http.StatusInternalServerError, err)
@@ -465,6 +462,51 @@ func (s *Server) handleResolveLibrarySkillConflicts(w http.ResponseWriter, r *ht
 		"sync":    res,
 		"view":    view,
 	})
+}
+
+func sanitizeSkillResolveErrorFields(resolveErr *library.SkillResolveError) map[string]any {
+	safeBackups := make([]library.SkillBackup, 0, len(resolveErr.Backups))
+	for _, b := range resolveErr.Backups {
+		safeBackups = append(safeBackups, library.SkillBackup{
+			Agent:  b.Agent,
+			Agents: append([]string(nil), b.Agents...),
+		})
+	}
+	safeResults := make([]library.SkillConflictResolution, 0, len(resolveErr.Results))
+	for _, r := range resolveErr.Results {
+		cp := r
+		cp.Agents = append([]string(nil), r.Agents...)
+		if cp.Error != "" {
+			if shouldRedact5xxMessage(cp.Error) {
+				applog.Error("library", "resolve.result_redacted", "name", cp.Name, "err", applog.Clip(cp.Error, 320))
+				cp.Error = "internal server error"
+			}
+		}
+		safeResults = append(safeResults, cp)
+	}
+	safeSync := resolveErr.Sync
+	if len(resolveErr.Sync.Problems) > 0 {
+		safeProblems := make([]library.Problem, 0, len(resolveErr.Sync.Problems))
+		for _, p := range resolveErr.Sync.Problems {
+			cp := p
+			cp.Path = ""
+			if shouldRedact5xxMessage(cp.Scope) {
+				cp.Scope = ""
+			}
+			if shouldRedact5xxMessage(cp.Error) {
+				applog.Error("library", "resolve.problem_redacted", "kind", cp.Kind, "item", cp.Item, "err", applog.Clip(cp.Error, 320))
+				cp.Error = "internal server error"
+			}
+			safeProblems = append(safeProblems, cp)
+		}
+		safeSync.Problems = safeProblems
+	}
+	return map[string]any{
+		"backupCount": len(resolveErr.Backups),
+		"backups":     safeBackups,
+		"results":     safeResults,
+		"sync":        safeSync,
+	}
 }
 
 func (s *Server) handleTakeoverLibrarySkill(w http.ResponseWriter, r *http.Request) {

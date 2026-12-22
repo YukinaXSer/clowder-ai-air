@@ -14,6 +14,7 @@ import (
 
 	"github.com/meow-club/clowder-ai-air/internal/applog"
 	"github.com/meow-club/clowder-ai-air/internal/store"
+	"modernc.org/sqlite"
 )
 
 const (
@@ -120,12 +121,15 @@ const statusClientClosedRequest = 499
 
 var (
 	reHTTPURL         = regexp.MustCompile(`(?i)https?://[^\s'"]+`)
-	reUnixHostPath    = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_.-])/(?:Users|home|var|tmp|private|etc|opt|usr|root|Volumes|mnt|srv|run|Library|System|Applications|proc|sys|dev)(?:/[^\s:'")\],;]*|$)`)
-	reWindowsHostPath = regexp.MustCompile(`(?:^|[^A-Za-z0-9_.-])(?:[A-Za-z]:[\\/][^\s'"\)\],;]*|\\\\[A-Za-z0-9._$-]+\\[^\s'"\)\],;]*)`)
+	reUnixHostPath    = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_.-])/(?:Users|home|var|tmp|private|etc|opt|usr|root|Volumes|mnt|srv|run|Library|System|Applications|proc|sys|dev|data|app|workspace|export|media|storage|disk|volume)(?:/[^\s:'")\],;]*|$)`)
+	rePOSIXOpHostPath = regexp.MustCompile(`(?i)(?:^|[\s:;,(])(?:open|stat|lstat|read|write|mkdir|mkdirall|remove|removeall|rename|unlink|chmod|chown|symlink|readlink|readdir|create|chdir|exec)\s+/[^\s:'")\],;]+`)
+	reWindowsHostPath = regexp.MustCompile(`(?:^|[^A-Za-z0-9_.-])(?:[A-Za-z]:[\\/][^\s'"\)\],;]*|\\\\[?.]\\[^\s'"\)\],;]*|\\\\[A-Za-z0-9._$-]+\\[^\s'"\)\],;]*)`)
 )
 
 var sensitive5xxSubstrings = []string{
 	"sqlite_",
+	"sql logic error",
+	"unable to open database file",
 	"database is locked",
 	"database is closed",
 	"database table is locked",
@@ -133,6 +137,9 @@ var sensitive5xxSubstrings = []string{
 	"no such table:",
 	"no such column:",
 	"constraint failed",
+	"foreign key constraint failed",
+	"unique constraint failed",
+	"not null constraint failed",
 	"disk i/o error",
 	"file is not a database",
 	"database disk image is malformed",
@@ -151,9 +158,37 @@ func safe5xxMessage(status int) string {
 	}
 }
 
+func shouldRedact5xxMessage(msg string) bool {
+	if msg == "" {
+		return false
+	}
+	lower := strings.ToLower(msg)
+	for _, needle := range sensitive5xxSubstrings {
+		if strings.Contains(lower, needle) {
+			return true
+		}
+	}
+	scrubbed := reHTTPURL.ReplaceAllString(msg, " ")
+	if reUnixHostPath.MatchString(scrubbed) || rePOSIXOpHostPath.MatchString(scrubbed) || reWindowsHostPath.MatchString(scrubbed) {
+		return true
+	}
+	return false
+}
+
+func redactSensitiveErrorText(msg string) string {
+	if shouldRedact5xxMessage(msg) {
+		return "internal server error"
+	}
+	return msg
+}
+
 func shouldRedact5xxError(err error) bool {
 	if err == nil {
 		return false
+	}
+	var sqliteErr *sqlite.Error
+	if errors.As(err, &sqliteErr) {
+		return true
 	}
 	var pathErr *fs.PathError
 	if errors.As(err, &pathErr) {
@@ -167,18 +202,7 @@ func shouldRedact5xxError(err error) bool {
 	if errors.As(err, &syscallErr) {
 		return true
 	}
-	msg := err.Error()
-	lower := strings.ToLower(msg)
-	for _, needle := range sensitive5xxSubstrings {
-		if strings.Contains(lower, needle) {
-			return true
-		}
-	}
-	scrubbed := reHTTPURL.ReplaceAllString(msg, " ")
-	if reUnixHostPath.MatchString(scrubbed) || reWindowsHostPath.MatchString(scrubbed) {
-		return true
-	}
-	return false
+	return shouldRedact5xxMessage(err.Error())
 }
 
 func resolveErrResponse(status int, err error) (int, string) {
@@ -230,8 +254,9 @@ func writeErrOrNotFound(w http.ResponseWriter, fallbackStatus int, err error) {
 }
 
 // writeErrOrNotFoundMsg writes 404 when err matches store.ErrNotFound (using
-// notFoundMsg when non-empty to preserve route-specific messages), otherwise
-// writes fallbackStatus via writeErr.
+// notFoundMsg when non-empty to preserve route-specific messages), maps
+// context.Canceled / context.DeadlineExceeded to 499 / 504 (even when
+// fallbackStatus is 4xx), and otherwise writes fallbackStatus via writeErr.
 func writeErrOrNotFoundMsg(w http.ResponseWriter, fallbackStatus int, err error, notFoundMsg string) {
 	if errors.Is(err, store.ErrNotFound) {
 		if notFoundMsg != "" {
@@ -239,6 +264,10 @@ func writeErrOrNotFoundMsg(w http.ResponseWriter, fallbackStatus int, err error,
 			return
 		}
 		writeErr(w, http.StatusNotFound, err)
+		return
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
 	writeErr(w, fallbackStatus, err)
