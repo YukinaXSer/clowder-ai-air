@@ -58,7 +58,6 @@ interface SidebarProps {
   companionTopic?: Topic | null;
   onOpenCompanion?: () => void;
   catGroups?: CatGroupView[];
-  hasFriends?: boolean;
   onOpenCreateGroup?: () => void;
   topicPendingCounts?: Map<string, number>;
   activeScheduleTopicIds?: Set<string>;
@@ -618,7 +617,7 @@ export function Sidebar(props: SidebarProps) {
         t={t}
         L={L}
       />
-      {(catGroups.length > 0 || props.hasFriends) && props.onOpenCreateGroup && (
+      {props.onOpenCreateGroup && (
         <SidebarCatGroupsSection
           groups={catGroups}
           topicsById={topicsById}

@@ -177,7 +177,6 @@ function AppSidebarSlot({
         companionTopic={companionTopic}
         onOpenCompanion={handlers.onOpenCompanion}
         catGroups={extras.groupsSnapshot?.groups ?? []}
-        hasFriends={(extras.friendsSnapshot?.friends.length ?? 0) > 0}
         onOpenCreateGroup={() => setCreateGroupOpen(true)}
         topicPendingCounts={windowState.topicPendingCounts}
         activeScheduleTopicIds={workspace.activeScheduleTopicIds}

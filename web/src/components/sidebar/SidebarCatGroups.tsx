@@ -48,17 +48,7 @@ export function SidebarCatGroupsSection({
         </span>
       </div>
 
-      {groups.length === 0 ? (
-        <button
-          type="button"
-          className="sb-group-empty-row"
-          onClick={onOpenCreateGroup}
-        >
-          <Users size={13.5} strokeWidth={1.8} />
-          <span>{L("拉个猫猫群一起聊…", "Start a Cat Group…")}</span>
-        </button>
-      ) : (
-        groups.map((g) => {
+      {groups.length > 0 && groups.map((g) => {
           const tp = g.topicId ? topicsById.get(g.topicId) : undefined;
           const isSelected = Boolean(isTopicSelectionAllowed && g.topicId && activeTopicId === g.topicId);
           const unread = tp?.unreadCount ?? 0;
@@ -102,8 +92,7 @@ export function SidebarCatGroupsSection({
               </span>
             </button>
           );
-        })
-      )}
+        })}
     </div>
   );
 }
