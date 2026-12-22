@@ -18,7 +18,7 @@ import (
 
 var (
 	ErrNotFound           = errors.New("not found")
-	ErrInvalidProjectPath = errors.New("project path is required")
+	ErrInvalidProjectPath = errors.New("invalid project path")
 	ErrInvalidTopicStatus = errors.New("invalid topic status")
 	memDBSeq              atomic.Uint64
 )

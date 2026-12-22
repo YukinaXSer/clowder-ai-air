@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"testing"
 )
@@ -19,6 +21,9 @@ func TestEnsureProjectConcurrentSamePath(t *testing.T) {
 
 	ctx := context.Background()
 	targetDir := filepath.Join(t.TempDir(), "shared-repo")
+	if err := os.MkdirAll(targetDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
 
 	const workers = 16
 	variants := []string{
@@ -78,8 +83,35 @@ func TestEnsureProjectInvalidPath(t *testing.T) {
 	}
 	defer st.Close()
 
-	for _, raw := range []string{
-		"", "   ", ".", "./",
+	base := t.TempDir()
+	missingDir := filepath.Join(base, "does-not-exist")
+	regularFile := filepath.Join(base, "plain-file.txt")
+	if err := os.WriteFile(regularFile, []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	rootPath := "/"
+	if runtime.GOOS == "windows" {
+		vol := filepath.VolumeName(base)
+		if vol == "" {
+			vol = "C:"
+		}
+		rootPath = vol + `\`
+	}
+
+	cases := []string{
+		"", "   ", ".", "./", "..",
+		"relproj",
+		"../outside",
+		`..\outside`,
+		"a/b",
+		"~/repo",
+		"C:foo",
+		"C:",
+		rootPath,
+		"/",
+		missingDir,
+		regularFile,
 		`\\192.0.2.1\share`,
 		`//192.0.2.1/share`,
 		`/\192.0.2.1/share`,
@@ -91,7 +123,18 @@ func TestEnsureProjectInvalidPath(t *testing.T) {
 		`file://192.0.2.1/share`,
 		`file:////192.0.2.1/share`,
 		`file:///\\192.0.2.1\share`,
-	} {
+	}
+	if runtime.GOOS == "windows" {
+		vol := filepath.VolumeName(base)
+		if vol == "" {
+			vol = "C:"
+		}
+		cases = append(cases, vol+"/", vol+`\.`, `\only-slash`)
+	} else {
+		cases = append(cases, "/.", "/tmp/..")
+	}
+
+	for _, raw := range cases {
 		if _, err := st.EnsureProject(context.Background(), "bad", raw); !errors.Is(err, ErrInvalidProjectPath) {
 			t.Fatalf("EnsureProject(%q) err=%v want ErrInvalidProjectPath", raw, err)
 		}
@@ -101,6 +144,21 @@ func TestEnsureProjectInvalidPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(projects) != 0 {
-		t.Fatalf("expected 0 stored projects after rejecting invalid/UNC paths, got %+v", projects)
+		t.Fatalf("expected 0 stored projects after rejecting invalid paths, got %+v", projects)
+	}
+
+	// Valid existing absolute directory with redundant segments must normalize cleanly.
+	validDir := filepath.Join(base, "real-project")
+	if err := os.MkdirAll(validDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dirtyValid := "  " + filepath.Join(validDir, ".") + string(filepath.Separator) + "  "
+	proj, err := st.EnsureProject(context.Background(), "good", dirtyValid)
+	if err != nil {
+		t.Fatalf("EnsureProject(%q) unexpected error: %v", dirtyValid, err)
+	}
+	want := filepath.Clean(validDir)
+	if proj.Path != want {
+		t.Fatalf("EnsureProject normalized path=%q, want %q", proj.Path, want)
 	}
 }

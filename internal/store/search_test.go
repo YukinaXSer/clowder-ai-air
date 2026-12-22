@@ -17,11 +17,11 @@ func TestSearchTopicsAndMessages(t *testing.T) {
 	}
 	defer st.Close()
 
-	projA, err := st.EnsureProject(ctx, "clowder", "/tmp/proj-a")
+	projA, err := st.EnsureProject(ctx, "clowder", t.TempDir())
 	if err != nil {
 		t.Fatalf("projA: %v", err)
 	}
-	projB, err := st.EnsureProject(ctx, "heinote", "/tmp/proj-b")
+	projB, err := st.EnsureProject(ctx, "heinote", t.TempDir())
 	if err != nil {
 		t.Fatalf("projB: %v", err)
 	}

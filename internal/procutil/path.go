@@ -2,6 +2,7 @@ package procutil
 
 import (
 	"net/url"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -197,4 +198,29 @@ func hasPathPrefixForOS(target, root, goos string) bool {
 		return strings.HasPrefix(kt, kr)
 	}
 	return strings.HasPrefix(kt, kr+sep)
+}
+
+// IsFilesystemRoot reports whether p resolves to a filesystem root (e.g. "/" on POSIX
+// or a Windows drive root such as "C:\" or "C:/"). Empty, relative, and UNC/device paths
+// return false.
+func IsFilesystemRoot(p string) bool {
+	return isFilesystemRootForOS(p, runtime.GOOS)
+}
+
+func isFilesystemRootForOS(p, goos string) bool {
+	trimmed := strings.TrimSpace(p)
+	if trimmed == "" || IsUNCOrDevicePath(trimmed) {
+		return false
+	}
+	if goos == "windows" {
+		if !hasWindowsDriveRootPrefix(trimmed) {
+			return false
+		}
+		rest := strings.ReplaceAll(trimmed[2:], `\`, "/")
+		return path.Clean(rest) == "/"
+	}
+	if !strings.HasPrefix(trimmed, "/") {
+		return false
+	}
+	return path.Clean(trimmed) == "/"
 }

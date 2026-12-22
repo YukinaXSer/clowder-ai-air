@@ -47,16 +47,18 @@ func TestStoreTopicProjectsAndSettings(t *testing.T) {
 		t.Fatalf("GetAgent reasoningEffort round-trip failed: %+v, err=%v", fetchedAg, err)
 	}
 
-	p1, err := s.EnsureProject(ctx, "clowder-ai", "/tmp/clowder-ai")
+	dir1 := t.TempDir()
+	dir2 := t.TempDir()
+	p1, err := s.EnsureProject(ctx, "clowder-ai", dir1)
 	if err != nil {
 		t.Fatalf("ensure p1: %v", err)
 	}
-	p2, err := s.EnsureProject(ctx, "heinote", "/tmp/heinote")
+	p2, err := s.EnsureProject(ctx, "heinote", dir2)
 	if err != nil {
 		t.Fatalf("ensure p2: %v", err)
 	}
 	// Idempotent by path.
-	p1Again, err := s.EnsureProject(ctx, "", "/tmp/clowder-ai")
+	p1Again, err := s.EnsureProject(ctx, "", dir1)
 	if err != nil || p1Again.ID != p1.ID {
 		t.Fatalf("expected idempotent project, got %+v vs %+v", p1Again, p1)
 	}
@@ -350,15 +352,15 @@ func TestTopicProjectsPreserveInsertionOrder(t *testing.T) {
 	defer s.Close()
 
 	// Intentionally pick names where reference sorts before primary lexicographically ('O' < 'c', 'A' < 'c').
-	primary, err := s.EnsureProject(ctx, "clowder-ai", "/tmp/repos/clowder-ai")
+	primary, err := s.EnsureProject(ctx, "clowder-ai", t.TempDir())
 	if err != nil {
 		t.Fatalf("ensure primary: %v", err)
 	}
-	refObsidian, err := s.EnsureProject(ctx, "Obsidian笔记-库外", "/tmp/Documents/Obsidian笔记-库外")
+	refObsidian, err := s.EnsureProject(ctx, "Obsidian笔记-库外", t.TempDir())
 	if err != nil {
 		t.Fatalf("ensure refObsidian: %v", err)
 	}
-	refAlpha, err := s.EnsureProject(ctx, "AlphaRef", "/tmp/Documents/AlphaRef")
+	refAlpha, err := s.EnsureProject(ctx, "AlphaRef", t.TempDir())
 	if err != nil {
 		t.Fatalf("ensure refAlpha: %v", err)
 	}
@@ -406,11 +408,11 @@ func TestCreateAndSetTopicProjectsIgnoreMissingProjectIDs(t *testing.T) {
 	}
 	defer s.Close()
 
-	valid, err := s.EnsureProject(ctx, "ValidProj", "/tmp/valid-proj")
+	valid, err := s.EnsureProject(ctx, "ValidProj", t.TempDir())
 	if err != nil {
 		t.Fatalf("ensure valid: %v", err)
 	}
-	deleted, err := s.EnsureProject(ctx, "DeletedProj", "/tmp/deleted-proj")
+	deleted, err := s.EnsureProject(ctx, "DeletedProj", t.TempDir())
 	if err != nil {
 		t.Fatalf("ensure deleted: %v", err)
 	}
@@ -1183,7 +1185,7 @@ func TestTopicSortOrderAndReorder(t *testing.T) {
 	if _, err := s.SetTopicParent(ctx, t1.ID, ""); err != nil {
 		t.Fatal(err)
 	}
-	proj, err := s.EnsureProject(ctx, "demo", filepath.Join(t.TempDir(), "demo"))
+	proj, err := s.EnsureProject(ctx, "demo", t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

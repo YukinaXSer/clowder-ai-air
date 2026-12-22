@@ -44,6 +44,30 @@ func TestPathHelpersCrossPlatform(t *testing.T) {
 	}
 }
 
+func TestIsFilesystemRootCrossPlatform(t *testing.T) {
+	t.Parallel()
+	for _, p := range []string{"/", "/.", "/tmp/..", " / "} {
+		if !isFilesystemRootForOS(p, "linux") || !isFilesystemRootForOS(p, "darwin") {
+			t.Fatalf("expected POSIX root %q to be detected as root", p)
+		}
+	}
+	for _, p := range []string{"", "   ", ".", "..", "relproj", "/tmp", "/Users/alice", "//192.0.2.1/share"} {
+		if isFilesystemRootForOS(p, "linux") || isFilesystemRootForOS(p, "darwin") {
+			t.Fatalf("expected non-root POSIX path %q to return false", p)
+		}
+	}
+	for _, p := range []string{`C:\`, `C:/`, `c:\`, `C:\.`, `C:\Users\..`, `  D:\  `} {
+		if !isFilesystemRootForOS(p, "windows") {
+			t.Fatalf("expected Windows drive root %q to be detected as root", p)
+		}
+	}
+	for _, p := range []string{"", "   ", ".", "..", "relproj", `C:`, `C:foo`, `\`, `/`, `C:\Users`, `C:/Users/alice`, `\\192.0.2.1\share`, `\\?\C:\`} {
+		if isFilesystemRootForOS(p, "windows") {
+			t.Fatalf("expected non-root Windows path %q to return false", p)
+		}
+	}
+}
+
 func TestIsUNCOrDevicePath(t *testing.T) {
 	t.Parallel()
 	blocked := []string{

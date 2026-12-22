@@ -44,7 +44,13 @@ func TestHTTPTopicSSEAndDecisionEndToEnd(t *testing.T) {
 	defer ts.Close()
 
 	// 1. Create multi-project topic.
-	resp, err := http.Post(ts.URL+"/api/v1/topics", "application/json", strings.NewReader(`{"title":"跨仓测试","projectPaths":["/tmp/repoA","/tmp/repoB"]}`))
+	repoA := t.TempDir()
+	repoB := t.TempDir()
+	topicBody, _ := json.Marshal(map[string]any{
+		"title":        "跨仓测试",
+		"projectPaths": []string{repoA, repoB},
+	})
+	resp, err := http.Post(ts.URL+"/api/v1/topics", "application/json", strings.NewReader(string(topicBody)))
 	if err != nil || resp.StatusCode != http.StatusCreated {
 		t.Fatalf("create topic failed: err=%v status=%v", err, resp.StatusCode)
 	}
@@ -357,7 +363,7 @@ func TestSearchEndpoint(t *testing.T) {
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
-	proj, err := st.EnsureProject(ctx, "clowder", "/tmp/clowder")
+	proj, err := st.EnsureProject(ctx, "clowder", t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -548,7 +554,7 @@ func TestTopicArchiveLifecycle(t *testing.T) {
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
-	proj, err := st.EnsureProject(ctx, "clowder", "/tmp/clowder-archive-test")
+	proj, err := st.EnsureProject(ctx, "clowder", t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -50,6 +51,9 @@ func TestConcurrentSetTopicProjectsSameNewPath(t *testing.T) {
 	}
 
 	newDir := filepath.Join(t.TempDir(), "brand-new-project")
+	if err := os.MkdirAll(newDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	payload, err := json.Marshal(map[string]any{"projectPaths": []string{newDir}})
 	if err != nil {
 		t.Fatal(err)
@@ -129,6 +133,9 @@ func TestConcurrentCreateTopicAndProjectSameNewPath(t *testing.T) {
 	t.Parallel()
 	ts, st := newTopicRaceTestServer(t)
 	newDir := filepath.Join(t.TempDir(), "concurrent-create-repo")
+	if err := os.MkdirAll(newDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
 
 	const workers = 12
 	start := make(chan struct{})

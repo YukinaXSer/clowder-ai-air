@@ -37,6 +37,13 @@ func (s *Server) handleSpawnSubtopic(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		body.ProjectIDs = validatedPIDs
+	} else if len(body.ProjectPaths) > 0 {
+		pids, err := s.resolveTopicProjectIDs(r.Context(), body.ProjectIDs, body.ProjectPaths)
+		if err != nil {
+			writeEnsureProjectErr(w, err)
+			return
+		}
+		body.ProjectIDs = pids
 	}
 	body.SourceTopicID = sourceTopicID
 	res, err := s.engine.SpawnSubtopic(r.Context(), body.SpawnSubtopicRequest)

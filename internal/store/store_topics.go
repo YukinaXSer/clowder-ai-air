@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -68,20 +69,47 @@ func (s *Store) getProjectByPath(ctx context.Context, cleanPath string) (Project
 	return existing, nil
 }
 
-func (s *Store) EnsureProject(ctx context.Context, name, dirPath string) (Project, error) {
+// ValidateProjectPath validates and normalizes a local project directory path.
+// It rejects empty paths, UNC/device/remote file:// paths, relative paths,
+// filesystem/drive roots, and paths that do not exist or are not directories.
+func ValidateProjectPath(dirPath string) (string, error) {
 	trimmed := strings.TrimSpace(dirPath)
 	if trimmed == "" {
-		return Project{}, ErrInvalidProjectPath
+		return "", fmt.Errorf("%w: project path is required", ErrInvalidProjectPath)
 	}
 	if procutil.IsUNCOrDevicePath(trimmed) {
-		return Project{}, fmt.Errorf("%w: UNC, device, and remote file:// paths are not supported", ErrInvalidProjectPath)
+		return "", fmt.Errorf("%w: UNC, device, and remote file:// paths are not supported", ErrInvalidProjectPath)
+	}
+	if !filepath.IsAbs(trimmed) {
+		return "", fmt.Errorf("%w: project path must be an absolute directory path", ErrInvalidProjectPath)
 	}
 	cleanPath := filepath.Clean(trimmed)
-	if cleanPath == "" || cleanPath == "." {
-		return Project{}, ErrInvalidProjectPath
+	if cleanPath == "" || cleanPath == "." || !filepath.IsAbs(cleanPath) {
+		return "", fmt.Errorf("%w: project path must be an absolute directory path", ErrInvalidProjectPath)
 	}
 	if procutil.IsUNCOrDevicePath(cleanPath) {
-		return Project{}, fmt.Errorf("%w: UNC, device, and remote file:// paths are not supported", ErrInvalidProjectPath)
+		return "", fmt.Errorf("%w: UNC, device, and remote file:// paths are not supported", ErrInvalidProjectPath)
+	}
+	if procutil.IsFilesystemRoot(cleanPath) || filepath.Dir(cleanPath) == cleanPath {
+		return "", fmt.Errorf("%w: filesystem or drive root cannot be used as a project directory", ErrInvalidProjectPath)
+	}
+	info, err := os.Stat(cleanPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", fmt.Errorf("%w: project directory does not exist: %s", ErrInvalidProjectPath, cleanPath)
+		}
+		return "", fmt.Errorf("%w: cannot access project directory %s: %v", ErrInvalidProjectPath, cleanPath, err)
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("%w: project path is not a directory: %s", ErrInvalidProjectPath, cleanPath)
+	}
+	return cleanPath, nil
+}
+
+func (s *Store) EnsureProject(ctx context.Context, name, dirPath string) (Project, error) {
+	cleanPath, err := ValidateProjectPath(dirPath)
+	if err != nil {
+		return Project{}, err
 	}
 	pathKey := s.projectPathKey(cleanPath)
 	if pathKey == "" {

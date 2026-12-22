@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -39,6 +40,12 @@ func ValidateScheduleProjectPaths(paths []string) ([]string, error) {
 		}
 		if procutil.IsUNCOrDevicePath(p) {
 			return nil, fmt.Errorf("不支持 UNC、设备或远端 file:// 工作目录路径：%s", trimmed)
+		}
+		if !filepath.IsAbs(p) {
+			return nil, fmt.Errorf("配置的工作目录必须是绝对路径：%s", trimmed)
+		}
+		if procutil.IsFilesystemRoot(p) || filepath.Dir(p) == p {
+			return nil, fmt.Errorf("不能将文件系统根目录或盘符根配置为工作目录：%s", p)
 		}
 		key := procutil.PathKey(p)
 		if _, dup := seen[key]; dup {

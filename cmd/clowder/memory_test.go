@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -190,7 +191,11 @@ func TestMemoryCLIEndToEndWithServerContextValidation(t *testing.T) {
 		t.Fatalf("open store: %v", err)
 	}
 	defer st.Close()
-	proj, err := st.EnsureProject(ctx, "demo", filepath.Join(root, "demo"))
+	demoDir := filepath.Join(root, "demo")
+	if err := os.MkdirAll(demoDir, 0o755); err != nil {
+		t.Fatalf("mkdir demo: %v", err)
+	}
+	proj, err := st.EnsureProject(ctx, "demo", demoDir)
 	if err != nil {
 		t.Fatalf("ensure project: %v", err)
 	}

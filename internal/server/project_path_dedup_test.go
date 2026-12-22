@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	goruntime "runtime"
 	"strings"
@@ -32,6 +33,9 @@ func TestHTTPProjectPathDeduplicationAndSearch(t *testing.T) {
 	defer ts.Close()
 
 	baseDir := filepath.Join(t.TempDir(), "CaseRepo")
+	if err := os.MkdirAll(baseDir, 0o755); err != nil {
+		t.Fatalf("mkdir baseDir: %v", err)
+	}
 	altDir := filepath.Join(baseDir, ".") + string(filepath.Separator)
 	searchVariant := baseDir + string(filepath.Separator)
 	if goruntime.GOOS == "windows" {

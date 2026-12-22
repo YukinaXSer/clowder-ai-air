@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -27,15 +28,26 @@ func TestEnsureProjectWindowsCaseVariantsAndConcurrency(t *testing.T) {
 	defer st.Close()
 	st.pathKeyFn = windowsPathKey
 
-	first, err := st.EnsureProject(ctx, "P1", `C:\Temp\Iso56\Proj`)
+	root := t.TempDir()
+	dirUpper := filepath.Join(root, "Iso56", "Proj")
+	dirLower := filepath.Join(root, "iso56", "proj")
+	if err := os.MkdirAll(dirUpper, 0o755); err != nil {
+		t.Fatalf("mkdir upper: %v", err)
+	}
+	if err := os.MkdirAll(dirLower, 0o755); err != nil {
+		t.Fatalf("mkdir lower: %v", err)
+	}
+	dirSlash := filepath.ToSlash(dirUpper) + "/"
+
+	first, err := st.EnsureProject(ctx, "P1", dirUpper)
 	if err != nil {
 		t.Fatalf("EnsureProject first: %v", err)
 	}
-	second, err := st.EnsureProject(ctx, "P3", `c:\temp\iso56\proj`)
+	second, err := st.EnsureProject(ctx, "P3", dirLower)
 	if err != nil {
 		t.Fatalf("EnsureProject lowercase variant: %v", err)
 	}
-	third, err := st.EnsureProject(ctx, "P4", `c:/TEMP/iso56/Proj/`)
+	third, err := st.EnsureProject(ctx, "P4", dirSlash)
 	if err != nil {
 		t.Fatalf("EnsureProject slash variant: %v", err)
 	}
@@ -56,11 +68,19 @@ func TestEnsureProjectWindowsCaseVariantsAndConcurrency(t *testing.T) {
 	}
 
 	// Concurrent creation race across case/separator variants on a fresh path.
+	raceUpper := filepath.Join(root, "Workspace", "RaceRepo")
+	raceLower := filepath.Join(root, "workspace", "racerepo")
+	if err := os.MkdirAll(raceUpper, 0o755); err != nil {
+		t.Fatalf("mkdir race upper: %v", err)
+	}
+	if err := os.MkdirAll(raceLower, 0o755); err != nil {
+		t.Fatalf("mkdir race lower: %v", err)
+	}
 	variants := []string{
-		`D:\Workspace\RaceRepo`,
-		`d:\workspace\racerepo`,
-		`D:/WORKSPACE/RaceRepo/`,
-		`d:\Workspace\RaceRepo\.`,
+		raceUpper,
+		raceLower,
+		filepath.ToSlash(raceUpper) + "/",
+		filepath.Join(raceLower, "."),
 	}
 	const workers = 16
 	start := make(chan struct{})
@@ -110,8 +130,15 @@ func TestEnsureProjectNativeOSPathKeySemantics(t *testing.T) {
 	}
 	defer st.Close()
 
-	base := filepath.Join(t.TempDir(), "MixedCaseProj")
-	lower := strings.ToLower(base)
+	root := t.TempDir()
+	base := filepath.Join(root, "MixedCaseProj")
+	lower := filepath.Join(root, "mixedcaseproj")
+	if err := os.MkdirAll(base, 0o755); err != nil {
+		t.Fatalf("mkdir base: %v", err)
+	}
+	if err := os.MkdirAll(lower, 0o755); err != nil {
+		t.Fatalf("mkdir lower: %v", err)
+	}
 
 	p1, err := st.EnsureProject(ctx, "P1", base)
 	if err != nil {
@@ -354,6 +381,12 @@ func TestProjectPathKeyHotHandoverCompat(t *testing.T) {
 	// (defaulting path_key to ''). The partial unique index must allow these writes.
 	dirA := filepath.Join(t.TempDir(), "LegacyA")
 	dirB := filepath.Join(t.TempDir(), "LegacyB")
+	if err := os.MkdirAll(dirA, 0o755); err != nil {
+		t.Fatalf("mkdir dirA: %v", err)
+	}
+	if err := os.MkdirAll(dirB, 0o755); err != nil {
+		t.Fatalf("mkdir dirB: %v", err)
+	}
 	ts := "2026-02-01T00:00:00.000000000Z"
 	if _, err := st.db.ExecContext(ctx, `INSERT INTO projects (id, name, path, created_at) VALUES ('old-a', 'A', ?, ?)`, dirA, ts); err != nil {
 		t.Fatalf("legacy insert A failed: %v", err)
@@ -401,11 +434,21 @@ func TestSearchProjectPathUsesPathKey(t *testing.T) {
 	defer st.Close()
 	st.pathKeyFn = windowsPathKey
 
-	proj, err := st.EnsureProject(ctx, "SearchProj", `C:\Temp\SearchCase\Repo`)
+	root := t.TempDir()
+	projDir := filepath.Join(root, "SearchCase", "Repo")
+	otherDir := filepath.Join(root, "Other", "Repo")
+	if err := os.MkdirAll(projDir, 0o755); err != nil {
+		t.Fatalf("mkdir projDir: %v", err)
+	}
+	if err := os.MkdirAll(otherDir, 0o755); err != nil {
+		t.Fatalf("mkdir otherDir: %v", err)
+	}
+
+	proj, err := st.EnsureProject(ctx, "SearchProj", projDir)
 	if err != nil {
 		t.Fatalf("EnsureProject: %v", err)
 	}
-	other, err := st.EnsureProject(ctx, "OtherProj", `C:\Temp\Other\Repo`)
+	other, err := st.EnsureProject(ctx, "OtherProj", otherDir)
 	if err != nil {
 		t.Fatalf("EnsureProject other: %v", err)
 	}
@@ -428,7 +471,7 @@ func TestSearchProjectPathUsesPathKey(t *testing.T) {
 	// Search with lowercase + forward-slash + trailing-slash path variant must hit both topic and message.
 	res, err := st.Search(ctx, SearchOptions{
 		Query:       "PathKey",
-		ProjectPath: `c:/temp/searchcase/repo/`,
+		ProjectPath: strings.ToLower(filepath.ToSlash(projDir)) + "/",
 	})
 	if err != nil {
 		t.Fatalf("Search variant path: %v", err)

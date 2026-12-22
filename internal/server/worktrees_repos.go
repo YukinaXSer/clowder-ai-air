@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	"github.com/meow-club/clowder-ai-air/internal/engine"
@@ -27,7 +28,7 @@ func discoverRepos(ctx context.Context, projects []store.Project) ([]discoveredR
 	var repos []discoveredRepo
 	seen := map[string]int{}
 	for _, p := range projects {
-		if procutil.IsUNCOrDevicePath(p.Path) {
+		if procutil.IsUNCOrDevicePath(p.Path) || !filepath.IsAbs(strings.TrimSpace(p.Path)) || procutil.IsFilesystemRoot(p.Path) {
 			continue
 		}
 		add := func(path string, exact bool) bool {
