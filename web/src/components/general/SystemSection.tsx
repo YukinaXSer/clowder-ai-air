@@ -1,5 +1,4 @@
-import { ChevronDown } from "lucide-react";
-import { useState, useSyncExternalStore } from "react";
+import { lazy, Suspense, useState, useSyncExternalStore } from "react";
 import type { Agent, Locale, LocalePref, Topic, UpdateChannel } from "../../lib/api";
 import {
   applyAppUpdate,
@@ -15,7 +14,9 @@ import {
 import { getDesktopPlatform, isDesktopApp, supportsDesktopSystemControls } from "../../lib/desktopBridge";
 import { formatUpdateProgressHeadline } from "../../lib/updateProgress";
 import { useI18n } from "../../lib/i18n";
-import { LegacyMigration } from "../../ui/LegacyMigration";
+const LegacyMigration = lazy(() =>
+  import("../../ui/LegacyMigration").then((m) => ({ default: m.LegacyMigration })),
+);
 import { RefreshSpinner } from "../../ui/WorkingIndicator";
 import { DeveloperOptionsSection } from "./DeveloperOptionsSection";
 import { SystemRuntimeControls, useSystemRuntimeState } from "./SystemRuntimeControls";
@@ -391,7 +392,6 @@ export function SystemSection({
   onConfigureMembers,
 }: SystemSectionProps) {
   const { L } = useI18n();
-  const [legacyMigrationOpen, setLegacyMigrationOpen] = useState(false);
   const desktopApp = isDesktopApp();
   const ctrl = useSystemRuntimeState(supportsDesktopSystemControls());
   const updateState = useSyncExternalStore(
@@ -431,37 +431,24 @@ export function SystemSection({
         <div className="inset-div" />
 
         <SystemRuntimeControls ctrl={ctrl} />
-        <div className="inset-div" />
-
-        <button
-          type="button"
-          className="general-inset-row general-migration-toggle"
-          aria-expanded={legacyMigrationOpen}
-          onClick={() => setLegacyMigrationOpen((open) => !open)}
-        >
-          <div className="general-row-copy">
-            <div className="general-row-inline">
-              <span className="general-row-title">{L("从旧版 Clowder AI 搬家", "Move from Clowder AI")}</span>
-              <span className="general-row-hint">
-                {L("扫描并导入旧版话题与记忆", "Scan and import legacy topics & memory")}
-              </span>
-            </div>
-          </div>
-          <span className="general-migration-caret" aria-hidden="true">
-            <ChevronDown size={14} className={legacyMigrationOpen ? "is-open" : undefined} />
-          </span>
-        </button>
-        {legacyMigrationOpen && (
-          <LegacyMigration
-            variant="settings"
-            agents={migrationAgents}
-            onStarted={onMigrationStarted}
-            onOpenTopic={onOpenMigrationTopic}
-            onConfigure={onConfigureMembers}
-          />
-        )}
         <DeveloperOptionsSection state={ctrl.desktopState} pid={ctrl.runtime?.pid ?? 0} onOpenTopic={onOpenMigrationTopic} />
       </div>
+
+      <div className="general-sec-head general-sec-gap">
+        <span>{L("从旧版 Clowder AI 搬家", "Move from Clowder AI")}</span>
+        <span className="general-sec-note">
+          {L("只读扫描，在话题里确认后再迁移", "Read-only scan; confirm scope in a topic before migrating")}
+        </span>
+      </div>
+      <Suspense fallback={null}>
+        <LegacyMigration
+          variant="settings"
+          agents={migrationAgents}
+          onStarted={onMigrationStarted}
+          onOpenTopic={onOpenMigrationTopic}
+          onConfigure={onConfigureMembers}
+        />
+      </Suspense>
     </>
   );
 }

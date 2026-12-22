@@ -80,6 +80,8 @@ export interface MarkdownRenderContext {
   onSelectTopic?: (topicId: string) => void;
   loopTitles?: ReadonlyMap<string, string>;
   onSelectLoop?: (loopId: string) => void;
+  onOpenMemberSettings?: (memberId?: string) => void;
+  knownMemberIds?: ReadonlySet<string>;
   onOpenFile?: (fileRef: string) => void;
   onOpenWork?: OpenWork;
   onFillComposer?: (text: string) => void;
@@ -539,6 +541,41 @@ export function renderLinkNode(
       </InsideLinkContext.Provider>
     );
   }
+  if (classified.kind === "member") {
+    const label = extractText(children) || title || ctx.L("成员设置", "Member settings");
+    if (ctx.knownMemberIds && !ctx.knownMemberIds.has(classified.memberId)) {
+      const removedLabel = ctx.L(`${label}（已删除）`, `${label} (removed)`);
+      return (
+        <span
+          className="md-topic-ref is-static"
+          title={ctx.L(`成员不存在或已删除（${classified.memberId}）`, `Member not found or removed (${classified.memberId})`)}
+        >
+          <Users size={12} aria-hidden="true" />
+          <span>{removedLabel}</span>
+        </span>
+      );
+    }
+    if (ctx.onOpenMemberSettings) {
+      return (
+        <InsideLinkContext.Provider value={true}>
+          <button
+            type="button"
+            className="md-topic-ref"
+            title={ctx.L(`打开成员设置（${classified.memberId}）`, `Open member settings (${classified.memberId})`)}
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              ctx.onOpenMemberSettings?.(classified.memberId);
+            }}
+          >
+            <Users size={12} aria-hidden="true" />
+            <span>{label}</span>
+          </button>
+        </InsideLinkContext.Provider>
+      );
+    }
+    return <span>{label}</span>;
+  }
   if (classified.kind === "file" && ctx.onOpenFile && ctx.topicId) {
     return renderFileLinkNode(
       { href, children, title, mergedClass, mediaOnly, rawFileRef: classified.fileRef, rest },
@@ -546,6 +583,9 @@ export function renderLinkNode(
     );
   }
   if (classified.kind === "anchor") {
+    if (!href || !href.trim()) {
+      return <span>{children}</span>;
+    }
     return (
       <InsideLinkContext.Provider value={true}>
         <a

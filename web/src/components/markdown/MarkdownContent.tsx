@@ -298,6 +298,8 @@ function useMarkdownRenderContext({
     onSelectTopic: topicLinkCtx.onSelectTopic,
     loopTitles: topicLinkCtx.loopTitles,
     onSelectLoop: topicLinkCtx.onSelectLoop,
+    onOpenMemberSettings: topicLinkCtx.onOpenMemberSettings,
+    knownMemberIds: topicLinkCtx.knownMemberIds,
     onOpenFile,
     onOpenWork,
     onFillComposer,
@@ -322,6 +324,7 @@ function useMarkdownRenderContext({
       worksBySlug,
       topicLinkCtx.topicTitles,
       topicLinkCtx.loopTitles,
+      topicLinkCtx.knownMemberIds,
     ],
   );
 
