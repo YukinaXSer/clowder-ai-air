@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { storageUpdate, cleanupReason, groupSize, aggregateStorage, canRevealStorage, storageRepos, canPrioritize, mergedWorktrees, storageRows, storageSize } from "../src/lib/storage.ts";
+import { applyStorageScanEvent, isStorageErrorVisible, storageErrorKey, storageUpdate, cleanableStorageCount, cleanupReason, groupSize, aggregateStorage, canRevealStorage, storageRepos, canPrioritize, mergedWorktrees, storageRows, storageSize } from "../src/lib/storage.ts";
 import { verifiedHeads, selectedRepository, canBrowseWorktree } from "../src/lib/worktree.ts";
 import type { WorktreeEntry, ProjectWorktrees, StorageSnapshot, StorageEntry } from "../src/lib/api.ts";
 
@@ -129,4 +129,89 @@ test("progress leaves the list intact and unknown sizes never read as zero", () 
   assert.equal(groupSize([item], 0, "?"), "?");
   assert.equal(groupSize([item, { ...item, sizeState: "complete" }], 1024, "?"), "≥ 1 KB");
   assert.equal(groupSize([{ ...item, sizeState: "complete" }], 0, "?"), "0 B");
+});
+
+test("cached snapshot preserves entries and summary during refresh, blocks reveal, and counts cleanable by cleanKind", () => {
+  const cachedEntry = {
+    group: "clowder", name: "Logs", path: "/data/server.log.1", category: "logs",
+    cleanKind: "rotated_log", cleanTargetId: "", bytes: 2048, sizeState: "complete",
+  } as StorageEntry;
+  const cached = {
+    status: "done", cached: true, scannedAt: "2026-12-22T06:00:00Z",
+    bytes: 2048, cleanBytes: 2048, files: 1, entries: [cachedEntry],
+  } as StorageSnapshot;
+  assert.equal(cleanableStorageCount([cachedEntry]), 1);
+  assert.deepEqual(storageRows([cachedEntry], "", "", true), [cachedEntry]);
+  assert.equal(canRevealStorage(cachedEntry, true), false);
+  assert.equal(canRevealStorage(cachedEntry, false), true);
+  const refreshing = storageUpdate(cached, {
+    status: "scanning", current: "cli", files: 10, bytes: 4096,
+    scan: { current: "cli", files: 10, bytes: 4096 },
+  } as StorageSnapshot);
+  assert.equal(refreshing?.cached, true);
+  assert.equal(refreshing?.bytes, 2048);
+  assert.equal(refreshing?.entries, cached.entries);
+  assert.equal(refreshing?.scan?.files, 10);
+});
+
+test("storage css prevents flex shrinking of summary card and avoids infinite animations", () => {
+  const css = fs.readFileSync(path.resolve(import.meta.dirname, "../src/components/StorageSettingsTab.css"), "utf8");
+  assert.match(css, /\.storage-body\s*>\s*\*\s*\{[^}]*flex-shrink\s*:\s*0/);
+  assert.doesNotMatch(css, /@keyframes|animation\s*:/);
+});
+
+test("lightweight scan progress never advances revision ahead of an in-flight cached response", () => {
+  const cachedEntry = {
+    group: "clowder", name: "Logs", path: "/data/server.log.1", category: "logs",
+    bytes: 1024, sizeState: "complete",
+  } as StorageEntry;
+  const cached = {
+    status: "done", cached: true, scannedAt: "2026-12-22T06:00:00Z",
+    bytes: 1024, cleanBytes: 0, files: 1, entries: [cachedEntry],
+  } as StorageSnapshot;
+  const lightweight = {
+    status: "scanning", current: "cli", files: 12, bytes: 2048,
+    scan: { current: "cli", files: 12, bytes: 2048 },
+  } as StorageSnapshot;
+
+  // In-flight auto-scan request captured revision = 1.
+  const requestRevision = 1;
+  let state: { revision: number; snapshot?: StorageSnapshot } = { revision: requestRevision };
+  const progressSeen: StorageSnapshot[] = [];
+
+  // Cleanup-only event is ignored and never bumps revision.
+  state = applyStorageScanEvent(state, { cleanup: { phase: "removing" } } as StorageSnapshot, p => progressSeen.push(p));
+  assert.equal(state.revision, requestRevision);
+  assert.equal(progressSeen.length, 0);
+
+  // Lightweight SSE arrives before HTTP response: progress updates, revision stays unchanged.
+  state = applyStorageScanEvent(state, lightweight, p => progressSeen.push(p));
+  assert.equal(state.revision, requestRevision);
+  assert.equal(progressSeen.length, 1);
+  assert.equal(progressSeen[0].files, 12);
+
+  // Cached HTTP response is still current and commits cleanly.
+  assert.equal(requestRevision === state.revision, true);
+  state = { revision: state.revision, snapshot: storageUpdate(state.snapshot, cached) };
+  assert.deepEqual(state.snapshot?.entries, [cachedEntry]);
+
+  // A full scanning snapshot (with entries) does advance revision while preserving cached rows.
+  state = applyStorageScanEvent(state, { status: "scanning", entries: [{ ...cachedEntry, bytes: 9999 }] } as StorageSnapshot);
+  assert.equal(state.revision, requestRevision + 1);
+  assert.deepEqual(state.snapshot?.entries, [cachedEntry]);
+});
+
+test("dismissed storage error stays hidden until reset and reappears if the same error recurs", () => {
+  const errSnap = { status: "error", error: "scan failed" } as StorageSnapshot;
+  const key = storageErrorKey(errSnap);
+
+  assert.equal(isStorageErrorVisible(true, errSnap, ""), true);
+  assert.equal(isStorageErrorVisible(true, errSnap, key), false);
+  // A distinct error is not suppressed by the previously dismissed error.
+  assert.equal(isStorageErrorVisible(true, { status: "error", error: "permission denied" } as StorageSnapshot, key), true);
+  // Resetting dismissedError on manual rescan makes the same recurring error visible again.
+  assert.equal(isStorageErrorVisible(true, errSnap, ""), true);
+  // Non-error or missing summary never shows the error banner.
+  assert.equal(isStorageErrorVisible(true, { status: "done", error: "scan failed" } as StorageSnapshot, ""), false);
+  assert.equal(isStorageErrorVisible(false, errSnap, ""), false);
 });

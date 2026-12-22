@@ -3,7 +3,14 @@ package storage
 import (
 	"context"
 	"os"
+	"time"
 )
+
+type ScanProgress struct {
+	Current string `json:"current,omitempty"`
+	Files   int    `json:"files"`
+	Bytes   int64  `json:"bytes"`
+}
 
 type CleanupProgress struct {
 	Phase           string `json:"phase"`
@@ -19,14 +26,17 @@ type Snapshot struct {
 	CleanupResults []WorktreeResult `json:"cleanupResults,omitempty"`
 	Cleanup        *CleanupProgress `json:"cleanup,omitempty"`
 	PRHint
-	WorktreeCheckFailed bool     `json:"worktreeCheckFailed,omitempty"`
-	Status              string   `json:"status"`
-	Current             string   `json:"current"`
-	Error               string   `json:"error"`
-	Truncated           bool     `json:"truncated"`
-	Volumes             []Volume `json:"volumes"`
-	Entries             []Entry  `json:"entries"`
-	CleanBytes          int64    `json:"cleanBytes"`
+	WorktreeCheckFailed bool          `json:"worktreeCheckFailed,omitempty"`
+	Status              string        `json:"status"`
+	Current             string        `json:"current"`
+	Error               string        `json:"error"`
+	Truncated           bool          `json:"truncated"`
+	Volumes             []Volume      `json:"volumes"`
+	Entries             []Entry       `json:"entries"`
+	CleanBytes          int64         `json:"cleanBytes"`
+	ScannedAt           *time.Time    `json:"scannedAt,omitempty"`
+	Cached              bool          `json:"cached,omitempty"`
+	Scan                *ScanProgress `json:"scan,omitempty"`
 	Counts
 }
 

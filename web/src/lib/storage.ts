@@ -2,8 +2,8 @@ import type { StorageEntry, StorageSnapshot } from "./api";
 
 type StorageRow = StorageEntry & { canReveal?: boolean };
 
-export function canRevealStorage(e: StorageRow) {
-  if (e.pathExists === false) return false;
+export function canRevealStorage(e: StorageRow, cached?: boolean) {
+  if (cached || e.pathExists === false) return false;
   return e.canReveal ?? (!e.unreadableCount || !!e.dirs);
 }
 
@@ -40,9 +40,13 @@ export function aggregateStorage(entries: StorageEntry[]) {
   return rows;
 }
 
+export function cleanableStorageCount(entries: StorageEntry[]) {
+  return entries.filter(e => Boolean(e.cleanKind)).length;
+}
+
 export function storageRows(entries: StorageEntry[], group: string, query: string, only: boolean, retained?: ReadonlyMap<string, number>) {
   const term = query.trim().toLowerCase();
-  return entries.filter(e => (!group || e.group === group) && (!only || e.cleanTargetId || retained?.has(e.path))
+  return entries.filter(e => (!group || e.group === group) && (!only || Boolean(e.cleanKind) || Boolean(e.cleanTargetId) || retained?.has(e.path))
     && (!term || [e.name, e.path, e.category].some(text => text.toLowerCase().includes(term))
       || ((e.category === "memory" || e.category === "config") && e.topChildren?.some(c => c.name.toLowerCase().includes(term)))))
     .sort((a, b) => (retained?.get(b.path) ?? b.bytes) - (retained?.get(a.path) ?? a.bytes));
@@ -88,8 +92,38 @@ export function cleanupReason(code?: string) {
 
 export function storageUpdate(prev: StorageSnapshot | undefined, next: StorageSnapshot) {
   if (next.cleanup && !next.entries) return prev;
-  if (next.status === "scanning" && prev?.entries?.length && (!next.entries || prev.status === "done" || prev.entries.some(e => e.cleanTargetId))) {
-    return { ...next, entries: prev.entries };
+  if (
+    next.status === "scanning" &&
+    prev?.entries?.length &&
+    (!next.entries || prev.scannedAt || prev.cached || prev.status === "done" || prev.entries.some(e => e.cleanTargetId))
+  ) {
+    const scan = next.scan ?? (next.files || next.bytes || next.current ? { current: next.current, files: next.files, bytes: next.bytes } : prev.scan);
+    return { ...prev, status: "scanning" as const, error: "", current: next.current || prev.current, scan };
   }
   return next;
+}
+
+export function applyStorageScanEvent(
+  state: { revision: number; snapshot?: StorageSnapshot },
+  next: StorageSnapshot,
+  onProgress?: (next: StorageSnapshot) => void,
+) {
+  if (next.cleanup && !next.entries) return state;
+  // Lightweight scanning progress events never carry full entries and must NOT
+  // bump revision; otherwise an in-flight auto-scan HTTP response with the cached
+  // snapshot would be discarded and leave the initial screen empty.
+  if (next.status === "scanning" && !next.entries) {
+    onProgress?.(next);
+    return state;
+  }
+  if (next.status === "scanning" && next.scan) onProgress?.(next);
+  return { revision: state.revision + 1, snapshot: storageUpdate(state.snapshot, next) };
+}
+
+export function storageErrorKey(snapshot?: StorageSnapshot): string {
+  return snapshot?.error ? `${snapshot.status}:${snapshot.error}` : "";
+}
+
+export function isStorageErrorVisible(hasSummary: boolean, snapshot: StorageSnapshot | undefined, dismissedError: string): boolean {
+  return Boolean(hasSummary && snapshot?.status === "error" && storageErrorKey(snapshot) !== dismissedError);
 }
