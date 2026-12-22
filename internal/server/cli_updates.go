@@ -144,6 +144,9 @@ func (s *Server) ensureCLIUpdateMgr() *cliupdate.Manager {
 				s.harnessesMu.Lock()
 				s.harnessesCache = nil
 				s.harnessesMu.Unlock()
+				if s.library != nil {
+					s.library.InvalidateTargetCache()
+				}
 				s.triggerAsyncHarnessRefresh(true, 15*time.Second)
 			},
 		})
