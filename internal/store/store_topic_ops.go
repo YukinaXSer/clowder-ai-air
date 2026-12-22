@@ -205,8 +205,9 @@ func (s *Store) ReorderTopics(ctx context.Context, topicIDs []string) ([]Topic, 
 	return s.ListTopics(ctx)
 }
 
-// MarkTopicRead monotonically advances last_read_seq and clears manual_unread without bumping
-// updated_at so reading a topic clears its unread badge without reordering the sidebar.
+// MarkTopicRead monotonically advances last_read_seq (clamped to the topic's current
+// maximum non-streaming message seq) and clears manual_unread without bumping updated_at
+// so reading a topic clears its unread badge without reordering the sidebar.
 func (s *Store) MarkTopicRead(ctx context.Context, topicID string, upToSeq int64) (Topic, error) {
 	if _, err := s.GetTopic(ctx, topicID); err != nil {
 		return Topic{}, err
@@ -214,19 +215,19 @@ func (s *Store) MarkTopicRead(ctx context.Context, topicID string, upToSeq int64
 	if upToSeq > 0 {
 		_, err := s.db.ExecContext(ctx, `
 			UPDATE topics
-			SET last_read_seq = CASE WHEN ? > last_read_seq THEN ? ELSE last_read_seq END,
+			SET last_read_seq = MIN(
+				MAX(last_read_seq, ?),
+				COALESCE((SELECT MAX(seq) FROM messages WHERE topic_id = ? AND status != ?), 0)
+			),
 			    manual_unread = 0
-			WHERE id = ?`, upToSeq, upToSeq, topicID)
+			WHERE id = ?`, upToSeq, topicID, string(StatusStreaming), topicID)
 		if err != nil {
 			return Topic{}, err
 		}
 	} else {
 		_, err := s.db.ExecContext(ctx, `
 			UPDATE topics
-			SET last_read_seq = MAX(
-				last_read_seq,
-				COALESCE((SELECT MAX(seq) FROM messages WHERE topic_id = ? AND status != ?), 0)
-			),
+			SET last_read_seq = COALESCE((SELECT MAX(seq) FROM messages WHERE topic_id = ? AND status != ?), 0),
 			    manual_unread = 0
 			WHERE id = ?`, topicID, string(StatusStreaming), topicID)
 		if err != nil {
