@@ -14,6 +14,7 @@ import (
 
 	"github.com/meow-club/clowder-ai-air/internal/engine"
 	"github.com/meow-club/clowder-ai-air/internal/i18n"
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
@@ -102,6 +103,10 @@ func (s *Server) WarmHarnesses(ctx context.Context) {
 }
 
 func (s *Server) getHarnesses(ctx context.Context, refresh bool) ([]runtime.DetectedHarness, error) {
+	return s.getHarnessesWithOptions(ctx, refresh, true)
+}
+
+func (s *Server) getHarnessesWithOptions(ctx context.Context, refresh bool, autoProvision bool) ([]runtime.DetectedHarness, error) {
 	for {
 		s.harnessesMu.Lock()
 		if !refresh && len(s.harnessesCache) > 0 {
@@ -124,11 +129,11 @@ func (s *Server) getHarnesses(ctx context.Context, refresh bool) ([]runtime.Dete
 		s.harnessesInFlight = ch
 		s.harnessesMu.Unlock()
 
-		return s.probeAndCacheHarnesses(refresh, ch)
+		return s.probeAndCacheHarnesses(refresh, autoProvision, ch)
 	}
 }
 
-func (s *Server) probeAndCacheHarnesses(refresh bool, inFlightCh chan struct{}) ([]runtime.DetectedHarness, error) {
+func (s *Server) probeAndCacheHarnesses(refresh bool, autoProvision bool, inFlightCh chan struct{}) ([]runtime.DetectedHarness, error) {
 	finishInFlight := func() {
 		s.harnessesInFlight = nil
 		close(inFlightCh)
@@ -152,7 +157,11 @@ func (s *Server) probeAndCacheHarnesses(refresh bool, inFlightCh chan struct{}) 
 		return nil, err
 	}
 	probeCtx, cancel := context.WithTimeout(baseCtx, 15*time.Second)
-	detected := runtime.DetectLocalHarnesses(probeCtx)
+	detect := runtime.DetectLocalHarnesses
+	if s.detectHarnessesFn != nil {
+		detect = s.detectHarnessesFn
+	}
+	detected := detect(probeCtx)
 	cancel()
 	if err := baseCtx.Err(); err != nil {
 		s.harnessesMu.Lock()
@@ -172,8 +181,10 @@ func (s *Server) probeAndCacheHarnesses(refresh bool, inFlightCh chan struct{}) 
 		}
 	}
 	s.syncNewLibraryTargets()
-	s.maybeAutoProvisionAgents(baseCtx, readyAdaptersFromHarnesses(detected))
-	s.publishAgentsChanged(context.Background(), nil)
+	if autoProvision {
+		s.maybeAutoProvisionAgents(baseCtx, readyAdaptersFromHarnesses(detected))
+		s.publishAgentsChanged(context.Background(), nil)
+	}
 	return detected, nil
 }
 
@@ -185,38 +196,30 @@ func (s *Server) lifeCtxOrBg() context.Context {
 }
 
 func readyAdaptersFromHarnesses(detected []runtime.DetectedHarness) []string {
-	loggedIn := make([]string, 0, len(detected))
-	unknown := make([]string, 0, len(detected))
+	ready := make([]string, 0, len(detected))
 	for _, h := range detected {
-		if !h.Installed || h.AuthStatus == runtime.AuthStateLoggedOut {
+		if !h.Installed || h.AuthStatus != runtime.AuthStateLoggedIn {
 			continue
 		}
-		if h.AuthStatus == runtime.AuthStateLoggedIn {
-			loggedIn = append(loggedIn, h.ID)
-		} else {
-			unknown = append(unknown, h.ID)
+		if h.CompatStatus != runtime.CompatStatusCompatible {
+			continue
 		}
+		ready = append(ready, h.ID)
 	}
-	return append(loggedIn, unknown...)
+	return ready
 }
 
-func (s *Server) isAdapterInstalledForProvision(adapter string) bool {
+func (s *Server) isAdapterCompatibleForProvision(adapter string) bool {
 	adp := strings.ToLower(strings.TrimSpace(adapter))
 	if adp == "" {
 		return false
 	}
 	if hm := s.snapshotHarnessesMap(); hm != nil {
 		if h, ok := hm[adp]; ok {
-			return h.Installed
+			return h.Installed && h.CompatStatus == runtime.CompatStatusCompatible
 		}
-		return false
 	}
-	sp, ok := runtime.FindSpec(adp)
-	if !ok {
-		return false
-	}
-	_, found := runtime.ResolveSpecBinary(sp)
-	return found
+	return false
 }
 
 // maybeAutoProvisionAgents idempotently seeds starter agents on a blank install
@@ -270,7 +273,7 @@ func (s *Server) maybeAutoProvisionForAdaptersWithAccounts(ctx context.Context, 
 			continue
 		}
 		seen[adp] = true
-		if s.isAdapterInstalledForProvision(adp) {
+		if s.isAdapterCompatibleForProvision(adp) {
 			installed = append(installed, adp)
 		}
 	}
@@ -290,7 +293,11 @@ func preserveCachedLiveModels(detected, cached []runtime.DetectedHarness) {
 		if cur.ModelsSource == "live" || !cur.Installed {
 			continue
 		}
-		if prev, ok := prevByID[cur.ID]; ok && prev.Installed && prev.ModelsSource == "live" {
+		if cur.CompatStatus == runtime.CompatStatusOutdated || cur.CompatStatus == runtime.CompatStatusIncompatible {
+			continue
+		}
+		if prev, ok := prevByID[cur.ID]; ok && prev.Installed && prev.ModelsSource == "live" &&
+			procutil.SamePath(prev.Path, cur.Path) && prev.Version == cur.Version {
 			detected[i].Models = prev.Models
 			detected[i].ModelOptions = prev.ModelOptions
 			detected[i].ModelsSource = prev.ModelsSource

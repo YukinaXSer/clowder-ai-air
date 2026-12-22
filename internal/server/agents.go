@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/accounts"
 	"github.com/meow-club/clowder-ai-air/internal/engine"
@@ -166,8 +167,27 @@ func (s *Server) handleSyncDetectedAgents(w http.ResponseWriter, r *http.Request
 			}
 		}
 	} else {
-		// Automatic scan: only provision adapters that are installed AND not explicitly logged out / missing API key.
-		ready, installed, unauth = runtime.DetectReadyAdapters(r.Context())
+		// Automatic scan: reuse the full Stage 1 + Stage 2 harness probe pipeline without
+		// premature auto-provisioning so SyncInstalledAgents owns creation and reports `created`.
+		detected, err := s.getHarnessesWithOptions(r.Context(), true, false)
+		if err != nil {
+			writeErr(w, http.StatusRequestTimeout, err)
+			return
+		}
+		installed = make([]string, 0, len(detected))
+		unauth = make([]string, 0, len(detected))
+		for _, h := range detected {
+			if !h.Installed {
+				continue
+			}
+			installed = append(installed, h.ID)
+			if h.CompatStatus != runtime.CompatStatusOutdated &&
+				h.CompatStatus != runtime.CompatStatusIncompatible &&
+				h.AuthStatus == runtime.AuthStateLoggedOut {
+				unauth = append(unauth, h.ID)
+			}
+		}
+		ready = readyAdaptersFromHarnesses(detected)
 		target = ready
 	}
 
@@ -185,10 +205,10 @@ func (s *Server) handleSyncDetectedAgents(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	// Refresh cached harness metadata asynchronously so version/models/auth reflect latest state.
-	go func() {
-		_, _ = s.getHarnesses(context.Background(), true)
-	}()
+	// Refresh cached harness metadata asynchronously only when selective add didn't just refresh it.
+	if len(body.Adapters) > 0 {
+		s.triggerAsyncHarnessRefresh(true, 15*time.Second)
+	}
 
 	if len(created) > 0 {
 		s.publishAgentsChanged(r.Context(), agents)

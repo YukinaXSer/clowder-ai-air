@@ -10,7 +10,7 @@ import {
   Users,
   Webhook,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { Suspense, lazy, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   api,
   formatUIStyleSaveError,
@@ -39,7 +39,6 @@ import { useDialogFocusTrap } from "../lib/useDialogFocusTrap";
 import { VIEW_CACHE_KEYS, fetchCached, getCached, subscribeCached } from "../lib/viewCache";
 import { AccountsSettingsTab } from "./AccountsSettingsTab";
 import { syncDetectedHarnesses } from "../ui/AgentAvatar";
-import { CLIToolsSettingsTab } from "./CLIToolsSettingsTab";
 import { DevicesSettingsTab } from "./DevicesSettingsTab";
 import { FeedbackView } from "./FeedbackView";
 import { GeneralSettingsTab } from "./GeneralSettingsTab";
@@ -51,6 +50,10 @@ import { StorageSettingsTab } from "./StorageSettingsTab";
 import { MembersPane } from "./settings/MembersPane";
 import { useMembersDraft } from "./settings/useMembersDraft";
 import "./SettingsModal.css";
+
+const CLIToolsSettingsTab = lazy(() =>
+  import("./CLIToolsSettingsTab").then((m) => ({ default: m.CLIToolsSettingsTab })),
+);
 
 import type { SettingsTab, ThemePref } from "../lib/settingsTypes";
 export type { SettingsTab, ThemePref };
@@ -429,12 +432,16 @@ function SettingsTabContent(c: SettingsTabContentProps) {
   }
   if (tab === "cli") {
     return (
-      <CLIToolsSettingsTab
-        focusAdapter={cliFocusAdapter}
-        agents={props.agents}
-        onClose={handleCloseModal}
-        onUpgraded={() => void loadHarnesses(true)}
-      />
+      <Suspense fallback={null}>
+        <CLIToolsSettingsTab
+          focusAdapter={cliFocusAdapter}
+          agents={props.agents}
+          harnesses={c.harnesses}
+          onClose={handleCloseModal}
+          onUpgraded={() => void loadHarnesses(true)}
+          onAgentsChanged={() => void onAgentsChangedRef.current()}
+        />
+      </Suspense>
     );
   }
   if (tab === "accounts") {

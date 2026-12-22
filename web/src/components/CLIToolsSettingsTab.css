@@ -263,13 +263,15 @@
 
 .cli-ver-line {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 5px;
+  gap: 2px 5px;
   font-family: var(--font-code);
   font-variant-numeric: tabular-nums;
   font-size: 0.92857rem;
   color: var(--ink-2);
   min-width: 0;
+  max-width: 100%;
 }
 
 .cli-ver-arrow {
@@ -400,8 +402,10 @@
 }
 
 .cli-detail-lbl {
-  width: 32px;
+  min-width: 32px;
+  width: auto;
   flex-shrink: 0;
+  white-space: nowrap;
   color: var(--ink-3);
 }
 
