@@ -165,6 +165,27 @@ func formatDesktopModeLabel(urlStr string, attached bool) string {
 	)
 }
 
+type trayClickTarget interface {
+	OnClick(func()) *application.SystemTray
+	OnDoubleClick(func()) *application.SystemTray
+}
+
+// trayClickShowsMainWindow reports whether primary clicks on the system tray
+// icon should restore the main window directly. On macOS, leaving clickHandler
+// nil preserves the native menu bar behavior of opening the tray menu on left
+// click (while Dock clicks reopen the window).
+func trayClickShowsMainWindow(goos string) bool {
+	return goos != "darwin"
+}
+
+func bindTrayClickHandlers(tray trayClickTarget, goos string, onShow func()) {
+	if tray == nil || onShow == nil || !trayClickShowsMainWindow(goos) {
+		return
+	}
+	tray.OnClick(onShow)
+	tray.OnDoubleClick(onShow)
+}
+
 func (s *desktopShell) initTrayAndWatchers(app *application.App, backend *backendTarget) {
 	s.uiMu.Lock()
 	mainWin, br := s.mainWin, s.bridge
@@ -173,6 +194,7 @@ func (s *desktopShell) initTrayAndWatchers(app *application.App, backend *backen
 	newTray := app.SystemTray.New()
 	newTray.SetIcon(trayIcon)
 	newTray.SetTooltip("Clowder AI")
+	bindTrayClickHandlers(newTray, runtime.GOOS, s.showMainWindow)
 	newBadgeCtrl := newWailsBadgeController(mainWin, newTray)
 	s.uiMu.Lock()
 	s.tray = newTray

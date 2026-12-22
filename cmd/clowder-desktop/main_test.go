@@ -188,3 +188,68 @@ func TestHideHandedOverDesktopUIWithoutInvokeStillHidesDock(t *testing.T) {
 		t.Fatal("expected hidePredecessorFromDockFn to be called when invoke is nil")
 	}
 }
+
+type fakeTrayClickTarget struct {
+	clickHandler       func()
+	doubleClickHandler func()
+	clickBindCount     int
+	doubleBindCount    int
+}
+
+func (f *fakeTrayClickTarget) OnClick(fn func()) *application.SystemTray {
+	f.clickBindCount++
+	f.clickHandler = fn
+	return nil
+}
+
+func (f *fakeTrayClickTarget) OnDoubleClick(fn func()) *application.SystemTray {
+	f.doubleBindCount++
+	f.doubleClickHandler = fn
+	return nil
+}
+
+var _ trayClickTarget = (*application.SystemTray)(nil)
+
+func TestBindTrayClickHandlersByPlatform(t *testing.T) {
+	for _, goos := range []string{"windows", "linux"} {
+		t.Run(goos, func(t *testing.T) {
+			tray := &fakeTrayClickTarget{}
+			shown := 0
+			bindTrayClickHandlers(tray, goos, func() { shown++ })
+			if tray.clickBindCount != 1 || tray.doubleBindCount != 1 {
+				t.Fatalf("expected click and double-click bound once on %s, got click=%d double=%d",
+					goos, tray.clickBindCount, tray.doubleBindCount)
+			}
+			if tray.clickHandler == nil || tray.doubleClickHandler == nil {
+				t.Fatalf("expected non-nil click handlers on %s", goos)
+			}
+			tray.clickHandler()
+			tray.doubleClickHandler()
+			if shown != 2 {
+				t.Fatalf("expected both click and double-click to invoke onShow, got %d", shown)
+			}
+		})
+	}
+
+	t.Run("darwin", func(t *testing.T) {
+		tray := &fakeTrayClickTarget{}
+		bindTrayClickHandlers(tray, "darwin", func() {})
+		if tray.clickBindCount != 0 || tray.doubleBindCount != 0 {
+			t.Fatalf("expected macOS tray to leave click handlers unbound for native menu bar dropdown, got click=%d double=%d",
+				tray.clickBindCount, tray.doubleBindCount)
+		}
+		if tray.clickHandler != nil || tray.doubleClickHandler != nil {
+			t.Fatal("expected nil click handlers on darwin")
+		}
+	})
+
+	t.Run("nil guards", func(t *testing.T) {
+		bindTrayClickHandlers(nil, "windows", func() {})
+		tray := &fakeTrayClickTarget{}
+		bindTrayClickHandlers(tray, "windows", nil)
+		if tray.clickBindCount != 0 || tray.doubleBindCount != 0 {
+			t.Fatalf("expected no bindings when onShow is nil, got click=%d double=%d",
+				tray.clickBindCount, tray.doubleBindCount)
+		}
+	})
+}
