@@ -282,7 +282,8 @@ interface WorkPreviewStageContentProps {
 function WorkPreviewStageContent(p: WorkPreviewStageContentProps) {
   const { L } = useI18n();
   const { work, activeVer, rawUrl, htmlMode, isHtmlPreview, data, fit } = p;
-  const { docKind, provider, shouldProbeHtml, textContent, textLoading } = data;
+  const { activeKind, docKind, provider, shouldProbeHtml, textContent, textLoading } = data;
+  const verKind = activeKind ?? work.kind;
 
   return (
     <>
@@ -297,10 +298,10 @@ function WorkPreviewStageContent(p: WorkPreviewStageContentProps) {
           fit={fit}
         />
       )}
-      {work.kind === "html" && htmlMode === "source" && (
+      {verKind === "html" && htmlMode === "source" && (
         <pre className="work-detail-code">{textLoading ? L("正在读取源码…", "Loading source…") : textContent ?? ""}</pre>
       )}
-      {work.kind === "image" && (
+      {verKind === "image" && (
         <div className="work-detail-image-wrap">
           <img
             src={rawUrl}
@@ -347,8 +348,8 @@ function WorkPreviewStageContent(p: WorkPreviewStageContentProps) {
           onDownloadClick={data.handleDownloadClick}
         />
       )}
-      {work.kind === "media" && <WorkPreviewMediaContent work={work} activeVer={activeVer} rawUrl={rawUrl} />}
-      {work.kind !== "html" && work.kind !== "image" && work.kind !== "doc" && work.kind !== "media" && (
+      {verKind === "media" && <WorkPreviewMediaContent work={work} activeVer={activeVer} rawUrl={rawUrl} />}
+      {verKind !== "html" && verKind !== "image" && verKind !== "doc" && verKind !== "media" && (
         <div className="works-empty">
           <FileText size={24} />
           <p>{L("该文件类型暂不支持内嵌预览，请点击右上角下载查看。", "Inline preview isn't supported for this file type. Use Download in the top-right corner.")}</p>
@@ -379,8 +380,9 @@ function buildWorkSurfaceViewMeta({
   fit: ReturnType<typeof useWorkPreviewFit>;
   L: ReturnType<typeof useI18n>["L"];
 }) {
+  const activeKind = data.activeKind ?? work.kind;
   const externalPreviewUrl = resolveWorkOpenExternalUrl(
-    work.kind === "html" ? workHTMLPreviewUrl(work.id, activeVer.version) : rawUrl,
+    activeKind === "html" ? workHTMLPreviewUrl(work.id, activeVer.version) : rawUrl,
   );
   const canOpenDetached = Boolean(externalPreviewUrl && !rawUrl.startsWith("blob:"));
   const quickBrowserAvailable = supportsDesktopQuickBrowser();
@@ -406,7 +408,7 @@ function buildWorkSurfaceViewMeta({
       : undefined;
   const authorName =
     authorAgent?.displayName || activeVer.agentName || work.agentName || L("成员", "Member");
-  const isHtmlPreview = work.kind === "html" && htmlMode === "preview";
+  const isHtmlPreview = activeKind === "html" && htmlMode === "preview";
   const isCompactEmbedded = Boolean(embedded && !fit.windowExpanded);
   const fitButtonLabel =
     fit.htmlFit.scaled && fit.fitMode === "auto"
@@ -429,6 +431,7 @@ function buildWorkSurfaceViewMeta({
     authorAgent,
     authorName,
     isHtmlPreview,
+    activeKind,
     isCompactEmbedded,
     fitButtonLabel,
     surfaceClassName,
@@ -473,6 +476,7 @@ function WorkPreviewSurfaceFrame(p: WorkPreviewSurfaceFrameProps) {
       <WorkPreviewHeader
         work={work}
         activeVer={activeVer}
+        activeKind={meta.activeKind}
         versions={versions}
         embedded={p.embedded}
         windowExpanded={fit.windowExpanded}
@@ -543,7 +547,7 @@ function WorkPreviewSurfaceFrame(p: WorkPreviewSurfaceFrameProps) {
         )}
       </div>
       <WorkFitMenu open={fit.fitMenuOpen} pos={fit.fitMenuPos} menuRef={fit.fitMenuRef} fitMode={fit.fitMode} onSelectFitMode={fit.selectFitMode} />
-      {imageZoomOpen && work.kind === "image" && <ImageLightbox hideSaveWork src={rawUrl} alt={work.title} onClose={p.onCloseImageZoom} />}
+      {imageZoomOpen && meta.activeKind === "image" && <ImageLightbox hideSaveWork src={rawUrl} alt={work.title} onClose={p.onCloseImageZoom} />}
     </section>
   );
 }
@@ -574,7 +578,7 @@ export function WorkPreviewSurface(props: WorkPreviewSurfaceProps) {
 
   const fit = useWorkPreviewFit({
     workId: props.workId,
-    workKind: data.work?.kind,
+    workKind: data.activeKind ?? data.work?.kind,
     activeWorkId: data.work?.id,
     activeVersion: data.activeVer?.version,
     htmlMode,

@@ -16,7 +16,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { useEffect, useState, type RefObject } from "react";
-import type { Agent, Work, WorkCardRef, WorkVersion } from "../../lib/api";
+import type { Agent, Work, WorkCardRef, WorkKind, WorkVersion } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
 import { isImeComposing } from "../../lib/ime";
 import type { WorkDownloadState } from "../../lib/workDownload";
@@ -28,6 +28,7 @@ import { formatRelativeWorkTime, formatWorkSize, getWorkKindLabel } from "./work
 interface WorkPreviewHeaderProps {
   work: Work;
   activeVer: WorkVersion;
+  activeKind?: WorkKind;
   versions: WorkVersion[];
   embedded?: boolean;
   windowExpanded: boolean;
@@ -68,6 +69,7 @@ interface WorkPreviewHeaderProps {
 
 function WorkPreviewCrumb({
   work,
+  activeKind,
   embedded,
   windowExpanded,
   titleDraft,
@@ -76,6 +78,7 @@ function WorkPreviewCrumb({
   onBack,
 }: {
   work: Work;
+  activeKind: WorkKind;
   embedded?: boolean;
   windowExpanded: boolean;
   titleDraft: string;
@@ -92,8 +95,8 @@ function WorkPreviewCrumb({
           <span>{L("作品", "Works")}</span>
         </button>
         <span className="work-crumb-sep">/</span>
-        <span className={`work-kind-badge work-kind-${work.kind}`}>
-          {getWorkKindLabel(work.kind, resolvedLocale)}
+        <span className={`work-kind-badge work-kind-${activeKind}`}>
+          {getWorkKindLabel(activeKind, resolvedLocale)}
         </span>
         <input
           className="work-title-input"
@@ -119,8 +122,8 @@ function WorkPreviewCrumb({
   if (windowExpanded) {
     return (
       <div className="work-crumb">
-        <span className={`work-kind-badge work-kind-${work.kind}`}>
-          {getWorkKindLabel(work.kind, resolvedLocale)}
+        <span className={`work-kind-badge work-kind-${activeKind}`}>
+          {getWorkKindLabel(activeKind, resolvedLocale)}
         </span>
         <span className="work-fullscreen-title" title={work.title}>
           {work.title}
@@ -524,11 +527,14 @@ export function WorkPreviewHeader(props: WorkPreviewHeaderProps) {
     props.onDeleteWork();
   };
 
+  const effectiveKind = props.activeKind ?? props.work.kind;
+
   return (
     <>
       <header className="work-detail-head">
         <WorkPreviewCrumb
           work={props.work}
+          activeKind={effectiveKind}
           embedded={props.embedded}
           windowExpanded={props.windowExpanded}
           titleDraft={props.titleDraft}
@@ -544,7 +550,7 @@ export function WorkPreviewHeader(props: WorkPreviewHeaderProps) {
             fallbackRef={props.fallbackRef}
             onSelectVersion={props.onSelectVersion}
           />
-          {props.work.kind === "html" && (
+          {effectiveKind === "html" && (
             <WorkHtmlModeSwitch htmlMode={props.htmlMode} onHtmlModeChange={props.onHtmlModeChange} />
           )}
           {props.isCompactEmbedded && <span className="work-detail-actions-spacer" aria-hidden="true" />}

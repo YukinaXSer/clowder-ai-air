@@ -23,6 +23,7 @@ const (
 	maxWorkHTMLBytes  = 2 * 1024 * 1024  // 2 MB
 	maxWorkFileBytes  = 32 * 1024 * 1024 // 32 MB for images & documents
 	maxWorkMediaBytes = 64 * 1024 * 1024 // 64 MB for audio & video
+	workSVGSandboxCSP = "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'"
 )
 
 var workAudioVideoMIMEs = map[string]string{
@@ -73,6 +74,17 @@ func classifyWorkFile(fileName string, head []byte) (store.WorkKind, string, int
 	}
 
 	detected := http.DetectContentType(head)
+	// Non-HTML active documents (.xhtml, .shtml, .mhtml, .xsl, .svgz, etc.) must never
+	// be promoted to WorkKindHTML even if content sniffing or OS MIME tables report text/html.
+	if isNonHTMLActiveDocument(ext, "") {
+		if byExt := mime.TypeByExtension(ext); byExt != "" && workMediaType(byExt) != "text/html" {
+			return store.WorkKindDoc, byExt, maxWorkFileBytes
+		}
+		if workMediaType(detected) != "text/html" {
+			return store.WorkKindDoc, detected, maxWorkFileBytes
+		}
+		return store.WorkKindDoc, "application/octet-stream", maxWorkFileBytes
+	}
 	if workMediaType(detected) == "text/html" {
 		return store.WorkKindHTML, detected, maxWorkHTMLBytes
 	}
@@ -571,13 +583,20 @@ func (s *Server) deleteWork(ctx context.Context, id string) (store.Work, error) 
 	return deleted, nil
 }
 
+func attachmentContentDisposition(fileName string) string {
+	if v := mime.FormatMediaType("attachment", map[string]string{"filename": fileName}); v != "" {
+		return v
+	}
+	return "attachment"
+}
+
 func (s *Server) handleGetWorkVersionRaw(w http.ResponseWriter, r *http.Request) {
 	worksRoot, err := s.engineWorksRoot()
 	if err != nil {
 		writeErr(w, http.StatusServiceUnavailable, err)
 		return
 	}
-	work, ver, resolved, status, err := s.resolveWorkVersionSnapshot(r, worksRoot)
+	_, ver, resolved, status, err := s.resolveWorkVersionSnapshot(r, worksRoot)
 	if err != nil {
 		writeErr(w, status, err)
 		return
@@ -615,20 +634,25 @@ func (s *Server) handleGetWorkVersionRaw(w http.ResponseWriter, r *http.Request)
 	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
 	w.Header().Set("Content-Type", contentType)
 
+	// Security headers are derived strictly from the requested immutable version's own file
+	// extension and MIME type—never from the mutable work-level Kind of the latest version.
 	download := r.URL.Query().Get("download") == "1" || r.URL.Query().Get("download") == "true"
-	if download {
+	switch {
+	case download:
 		w.Header().Set("Content-Security-Policy", attachmentSandboxCSP)
-		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": ver.FileName}))
-	} else if work.Kind == store.WorkKindHTML || mediaType == "text/html" || ext == ".html" || ext == ".htm" {
+		w.Header().Set("Content-Disposition", attachmentContentDisposition(ver.FileName))
+	case isNonHTMLActiveDocument(ext, contentType):
+		w.Header().Set("Content-Security-Policy", attachmentSandboxCSP)
+		w.Header().Set("Content-Disposition", attachmentContentDisposition(ver.FileName))
+	case ext == ".svg" || mediaType == "image/svg+xml":
+		w.Header().Set("Content-Security-Policy", workSVGSandboxCSP)
+	case mediaType == "text/html" || ext == ".html" || ext == ".htm":
 		w.Header().Set("Content-Security-Policy", visualHTMLCSP)
-	} else if ext == ".svg" || mediaType == "image/svg+xml" {
-		w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'")
-	} else if isActiveDocumentType(ext, contentType) {
-		w.Header().Set("Content-Security-Policy", attachmentSandboxCSP)
-		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": ver.FileName}))
-	} else if work.Kind == store.WorkKindImage || strings.HasPrefix(mediaType, "image/") {
+	case strings.HasPrefix(mediaType, "image/") || safeMediaMIMEs[ext] != "":
 		w.Header().Set("Content-Security-Policy", attachmentImageSandboxCSP)
-	} else if mediaType != "application/pdf" && !strings.HasPrefix(mediaType, "video/") && !strings.HasPrefix(mediaType, "audio/") {
+	case mediaType == "application/pdf" || strings.HasPrefix(mediaType, "video/") || strings.HasPrefix(mediaType, "audio/"):
+		// Native PDF/audio/video viewers render inline without sandbox CSP breaking playback.
+	default:
 		w.Header().Set("Content-Security-Policy", attachmentSandboxCSP)
 	}
 

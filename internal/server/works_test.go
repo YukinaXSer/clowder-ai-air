@@ -613,3 +613,146 @@ func TestWorksRawSecurityHeadersForActiveDocuments(t *testing.T) {
 		t.Fatalf("html download Content-Disposition=%q want attachment", got)
 	}
 }
+
+func TestWorksRawSecurityHeadersAcrossVersions(t *testing.T) {
+	t.Parallel()
+	srv, st, _, _, _ := newAttachmentTestServer(t)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	topic, err := st.CreateTopic(context.Background(), store.Topic{Title: "work-cross-version-csp"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	publish := func(slug, name string, data []byte) workPublication {
+		t.Helper()
+		resp := uploadMultipartWork(t, ts.URL, map[string]string{
+			"topicId": topic.ID,
+			"slug":    slug,
+			"silent":  "1",
+		}, name, data)
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusCreated {
+			b, _ := io.ReadAll(resp.Body)
+			t.Fatalf("publish %s (%s) status=%d body=%s", slug, name, resp.StatusCode, string(b))
+		}
+		var pub workPublication
+		if err := json.NewDecoder(resp.Body).Decode(&pub); err != nil {
+			t.Fatal(err)
+		}
+		return pub
+	}
+
+	getRaw := func(rawURL string) *http.Response {
+		t.Helper()
+		resp, err := http.Get(ts.URL + rawURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = resp.Body.Close() })
+		if resp.StatusCode != http.StatusOK {
+			b, _ := io.ReadAll(resp.Body)
+			t.Fatalf("GET %s status=%d body=%s", rawURL, resp.StatusCode, string(b))
+		}
+		if got := resp.Header.Get("X-Content-Type-Options"); got != "nosniff" {
+			t.Fatalf("GET %s X-Content-Type-Options=%q want nosniff", rawURL, got)
+		}
+		return resp
+	}
+
+	htmlBody := []byte(`<!doctype html><html><body><h1>v2 board</h1><script>console.log(1)</script></body></html>`)
+
+	// 1. Non-HTML active documents published as v1 must stay attachment + attachmentSandboxCSP
+	// even after v2 switches work.Kind to WorkKindHTML.
+	activeDocs := []struct {
+		slug     string
+		fileName string
+		data     []byte
+	}{
+		{"cross-xhtml-xml", "evil.xhtml", []byte(`<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><script>alert(1)</script></html>`)},
+		{"cross-xhtml-sniff", "evil-no-prolog.xhtml", []byte(`<html xmlns="http://www.w3.org/1999/xhtml"><script>alert(1)</script></html>`)},
+		{"cross-xml", "feed.xml", []byte(`<?xml version="1.0"?><root><script xmlns="http://www.w3.org/1999/xhtml">alert(1)</script></root>`)},
+		{"cross-xsl", "style.xsl", []byte(`<?xml version="1.0"?><xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"/>`)},
+		{"cross-shtml", "page.shtml", []byte(`<html><body><script>alert(1)</script></body></html>`)},
+		{"cross-svgz", "vector.svgz", []byte{0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00}},
+	}
+	for _, tc := range activeDocs {
+		v1 := publish(tc.slug, tc.fileName, tc.data)
+		if v1.Work.Kind == store.WorkKindHTML {
+			t.Fatalf("%s (%s) must not be classified as WorkKindHTML", tc.slug, tc.fileName)
+		}
+		v2 := publish(tc.slug, "board.html", htmlBody)
+		if v2.Work.Kind != store.WorkKindHTML || v2.Work.LatestVersion != 2 {
+			t.Fatalf("%s v2 expected WorkKindHTML latest=2, got %+v", tc.slug, v2.Work)
+		}
+
+		v1Raw := getRaw(v1.Work.Latest.RawURL)
+		csp := v1Raw.Header.Get("Content-Security-Policy")
+		if csp != attachmentSandboxCSP || strings.Contains(csp, "allow-scripts") {
+			t.Fatalf("%s v1 (%s) CSP=%q want %q", tc.slug, tc.fileName, csp, attachmentSandboxCSP)
+		}
+		if disp := v1Raw.Header.Get("Content-Disposition"); !strings.HasPrefix(disp, "attachment") {
+			t.Fatalf("%s v1 (%s) Content-Disposition=%q want attachment", tc.slug, tc.fileName, disp)
+		}
+
+		v2Raw := getRaw(v2.Work.Latest.RawURL)
+		assertWorksHTMLCSP(t, v2Raw.Header.Get("Content-Security-Policy"))
+	}
+
+	// 2. SVG v1 followed by HTML v2 must keep strict scriptless SVG sandbox CSP.
+	svgV1 := publish("cross-svg", "evil.svg", []byte(`<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"><script>alert(2)</script></svg>`))
+	svgV2 := publish("cross-svg", "board.html", htmlBody)
+	if svgV2.Work.Kind != store.WorkKindHTML {
+		t.Fatalf("cross-svg v2 kind=%q want html", svgV2.Work.Kind)
+	}
+	svgV1Raw := getRaw(svgV1.Work.Latest.RawURL)
+	svgCSP := svgV1Raw.Header.Get("Content-Security-Policy")
+	if svgCSP != workSVGSandboxCSP || strings.Contains(svgCSP, "allow-scripts") || strings.Contains(svgCSP, "allow-same-origin") {
+		t.Fatalf("cross-svg v1 CSP=%q want %q", svgCSP, workSVGSandboxCSP)
+	}
+	assertWorksHTMLCSP(t, getRaw(svgV2.Work.Latest.RawURL).Header.Get("Content-Security-Policy"))
+
+	// 3. Reverse cross-version: HTML v1 followed by doc/image/media must keep visualHTMLCSP for v1
+	// while each newer version gets its own per-version security headers.
+	pngHeader := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 0}
+	revV1 := publish("cross-reverse", "board.html", htmlBody)
+	revV2 := publish("cross-reverse", "notes.md", []byte("# Summary\n\nPlain markdown\n"))
+	revV3 := publish("cross-reverse", "shot.png", pngHeader)
+	revV4 := publish("cross-reverse", "demo.mp4", []byte{0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p', 'm', 'p', '4', '2'})
+	if revV4.Work.Kind != store.WorkKindMedia || revV4.Work.LatestVersion != 4 {
+		t.Fatalf("cross-reverse v4 kind=%q latest=%d", revV4.Work.Kind, revV4.Work.LatestVersion)
+	}
+
+	assertWorksHTMLCSP(t, getRaw(revV1.Work.Latest.RawURL).Header.Get("Content-Security-Policy"))
+	revV1DL := getRaw(revV1.Work.Latest.RawURL + "?download=1")
+	if got := revV1DL.Header.Get("Content-Security-Policy"); got != attachmentSandboxCSP {
+		t.Fatalf("cross-reverse v1 download CSP=%q want %q", got, attachmentSandboxCSP)
+	}
+	if got := revV1DL.Header.Get("Content-Disposition"); !strings.HasPrefix(got, "attachment") {
+		t.Fatalf("cross-reverse v1 download Content-Disposition=%q want attachment", got)
+	}
+	if got := getRaw(revV2.Work.Latest.RawURL).Header.Get("Content-Security-Policy"); got != attachmentSandboxCSP {
+		t.Fatalf("cross-reverse v2 (.md) CSP=%q want %q", got, attachmentSandboxCSP)
+	}
+	if got := getRaw(revV3.Work.Latest.RawURL).Header.Get("Content-Security-Policy"); got != attachmentImageSandboxCSP {
+		t.Fatalf("cross-reverse v3 (.png) CSP=%q want %q", got, attachmentImageSandboxCSP)
+	}
+	if got := getRaw(revV4.Work.Latest.RawURL).Header.Get("Content-Security-Policy"); got != "" {
+		t.Fatalf("cross-reverse v4 (.mp4) CSP=%q want empty", got)
+	}
+
+	// 4. Plain text v1 followed by PNG v2 must not inherit WorkKindImage CSP, and PDF v1
+	// followed by HTML v2 must not inherit visualHTMLCSP.
+	txtV1 := publish("cross-txt-img", "notes.txt", []byte("hello world\n"))
+	_ = publish("cross-txt-img", "shot.png", pngHeader)
+	if got := getRaw(txtV1.Work.Latest.RawURL).Header.Get("Content-Security-Policy"); got != attachmentSandboxCSP {
+		t.Fatalf("cross-txt-img v1 (.txt) CSP=%q want %q", got, attachmentSandboxCSP)
+	}
+
+	pdfV1 := publish("cross-pdf-html", "report.pdf", []byte("%PDF-1.4\n1 0 obj<<>>endobj\n%%EOF\n"))
+	_ = publish("cross-pdf-html", "board.html", htmlBody)
+	if got := getRaw(pdfV1.Work.Latest.RawURL).Header.Get("Content-Security-Policy"); got != "" {
+		t.Fatalf("cross-pdf-html v1 (.pdf) CSP=%q want empty", got)
+	}
+}

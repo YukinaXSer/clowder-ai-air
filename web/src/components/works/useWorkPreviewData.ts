@@ -22,7 +22,7 @@ import {
   workDownloadKey,
   type WorkDownloadState,
 } from "../../lib/workDownload";
-import { resolveWorkFileKind } from "../../lib/workFileKind";
+import { resolveWorkFileKind, resolveWorkVersionKind } from "../../lib/workFileKind";
 import { buildWorkSyncKey, resolveWorkLiveSyncState } from "../../lib/workPreviewSync";
 import { useContentProvider } from "../../ui/PluginViewFrame";
 import { useRelayMediaUrl } from "../../ui/RelayImage";
@@ -181,6 +181,7 @@ function useWorkDownloadState(activeWorkId: string, activeVersionNum: number) {
 function useWorkTextContent({
   work,
   activeVer,
+  activeKind,
   needsTextFetch,
   resolvedUrl,
   hostId,
@@ -192,6 +193,7 @@ function useWorkTextContent({
 }: {
   work: Work | null;
   activeVer: WorkVersion | null;
+  activeKind: Work["kind"] | undefined;
   needsTextFetch: boolean;
   resolvedUrl: string;
   hostId?: string;
@@ -241,7 +243,7 @@ function useWorkTextContent({
           }
           const msg = e instanceof Error ? e.message : String(e);
           setTextContent(
-            work.kind === "html" && htmlMode === "preview"
+            activeKind === "html" && htmlMode === "preview"
               ? null
               : tr(`加载内容失败：${msg}`, `Failed to load content: ${msg}`),
           );
@@ -256,6 +258,7 @@ function useWorkTextContent({
   }, [
     work?.id,
     activeVer?.version,
+    activeKind,
     needsTextFetch,
     resolvedUrl,
     hostId,
@@ -349,9 +352,14 @@ export function useWorkPreviewData(args: UseWorkPreviewDataArgs) {
     if (!loading && !error && work?.id === workId && activeVer) onWorkResolved?.(work, activeVer.version);
   }, [loading, error, work, workId, activeVer, onWorkResolved]);
 
+  const activeKind = useMemo(
+    () => (work && activeVer ? resolveWorkVersionKind(activeVer.fileName, activeVer.mimeType, work.kind) : work?.kind),
+    [work, activeVer],
+  );
+
   const mediaUrl =
     work && activeVer
-      ? work.kind === "html" && htmlMode === "preview"
+      ? activeKind === "html" && htmlMode === "preview"
         ? workHTMLPreviewUrl(work.id, activeVer.version)
         : workVersionRawUrl(work.id, activeVer.version)
       : null;
@@ -359,21 +367,21 @@ export function useWorkPreviewData(args: UseWorkPreviewDataArgs) {
   const download = useWorkDownloadState(work?.id ?? "", activeVer?.version ?? 0);
   const provider = useContentProvider(activeVer?.fileName);
   const docKind =
-    work && work.kind === "doc" && activeVer
+    work && activeKind === "doc" && activeVer
       ? resolveWorkFileKind(activeVer.fileName, activeVer.mimeType, Boolean(provider))
       : null;
 
   const shouldProbeHtml = Boolean(
-    work && activeVer && work.kind === "html" && htmlMode === "preview" && activeVer.sizeBytes <= HTML_PROBE_MAX_BYTES,
+    work && activeVer && activeKind === "html" && htmlMode === "preview" && activeVer.sizeBytes <= HTML_PROBE_MAX_BYTES,
   );
   const needsTextFetch = Boolean(
     work &&
       activeVer &&
-      (docKind === "text" || docKind === "markdown" || (work.kind === "html" && (htmlMode === "source" || shouldProbeHtml))),
+      (docKind === "text" || docKind === "markdown" || (activeKind === "html" && (htmlMode === "source" || shouldProbeHtml))),
   );
 
   const { textContent, textLoading } = useWorkTextContent({
-    work, activeVer, needsTextFetch, resolvedUrl: media.resolvedUrl,
+    work, activeVer, activeKind, needsTextFetch, resolvedUrl: media.resolvedUrl,
     hostId, retry, htmlMode, fallbackRef, fallbackRefRef, setError: detail.setError,
   });
 
@@ -386,7 +394,7 @@ export function useWorkPreviewData(args: UseWorkPreviewDataArgs) {
     work, loading, error, setError: detail.setError, retry,
     triggerRetry: () => setRetry((n) => n + 1),
     selectedVersion: detail.selectedVersion, setSelectedVersion: detail.setSelectedVersion,
-    versions, activeVer, titleDraft: detail.titleDraft, setTitleDraft: detail.setTitleDraft,
+    versions, activeVer, activeKind, titleDraft: detail.titleDraft, setTitleDraft: detail.setTitleDraft,
     commitTitle, deleteCurrentWork, media,
     downloadState: download.downloadState,
     handleDownloadClick: download.handleDownloadClick,

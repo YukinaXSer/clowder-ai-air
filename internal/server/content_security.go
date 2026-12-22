@@ -84,3 +84,18 @@ func isActiveDocumentType(ext, mimeType string) bool {
 	}
 	return false
 }
+
+// isNonHTMLActiveDocument reports whether ext or mimeType identifies an active markup/document
+// format other than plain HTML (.html/.htm / text/html), such as XHTML, XML, XSL, SHTML, MHTML,
+// or compressed SVGZ.
+func isNonHTMLActiveDocument(ext, mimeType string) bool {
+	ext = strings.ToLower(strings.TrimSpace(ext))
+	if ext != "" && ext != ".html" && ext != ".htm" && activeDocumentExts[ext] {
+		return true
+	}
+	media := parseBaseMediaType(mimeType)
+	if media == "" || media == "text/html" {
+		return false
+	}
+	return isActiveDocumentType("", media)
+}

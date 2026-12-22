@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { workDocPreview, isOfficeDocument, resolveWorkFileKind as kind } from "../src/lib/workFileKind.ts";
+import {
+  workDocPreview,
+  isOfficeDocument,
+  resolveWorkFileKind as kind,
+  resolveWorkVersionKind,
+} from "../src/lib/workFileKind.ts";
 
 const OFFICE = "application/vnd.openxmlformats-officedocument.";
 const cases: Array<[string, string, string]> = [
@@ -53,4 +58,27 @@ test("document cards preserve old paragraphs and separate multiline excerpts", (
   assert.equal(workDocPreview("a.zip", "text/plain", "binary").body, "");
   assert.equal(workDocPreview("a.md", "", "  ").body, "");
   assert.deepEqual(workDocPreview("a.pdf", "", "binary"), { lead: "", body: "", kind: "pdf" });
+});
+
+test("resolveWorkVersionKind uses version file metadata instead of mutable work.kind", () => {
+  for (const [name, mime] of [
+    ["evil.xhtml", "application/xhtml+xml"],
+    ["evil.xhtml", "text/html"],
+    ["feed.xml", "text/xml"],
+    ["style.xsl", "application/xslt+xml"],
+    ["page.shtml", "text/html"],
+    ["vector.svgz", "image/svg+xml"],
+    ["board.html", "application/xhtml+xml"],
+    ["notes.md", "text/markdown"],
+    ["blob.bin", "application/octet-stream"],
+  ] as const) {
+    assert.equal(resolveWorkVersionKind(name, mime, "html"), "doc", `${name} (${mime})`);
+  }
+  assert.equal(resolveWorkVersionKind("evil.svg", "image/svg+xml", "html"), "image");
+  assert.equal(resolveWorkVersionKind("shot.png", "image/png", "html"), "image");
+  assert.equal(resolveWorkVersionKind("demo.mp4", "video/mp4", "html"), "media");
+  assert.equal(resolveWorkVersionKind("board.html", "text/html; charset=utf-8", "doc"), "html");
+  assert.equal(resolveWorkVersionKind("board.htm", "", "image"), "html");
+  assert.equal(resolveWorkVersionKind("dashboard", "text/html; charset=utf-8", "doc"), "html");
+  assert.equal(resolveWorkVersionKind("", "", "html"), "html");
 });
