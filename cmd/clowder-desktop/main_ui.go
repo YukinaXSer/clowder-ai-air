@@ -59,7 +59,7 @@ func (s *desktopShell) createApplication(safeNotifier *safeNotificationService, 
 		}
 	}
 	newApp := application.New(application.Options{
-		Windows:     application.WindowsOptions{WndProcInterceptor: browserWindowProc},
+		Windows:     application.WindowsOptions{WndProcInterceptor: desktopWindowProc},
 		Name:        "Clowder AI",
 		Description: dt("本地多 Agent 协作工作台", "Local Multi-Agent Collaboration Workbench"),
 		Icon:        appIcon,
@@ -126,11 +126,13 @@ func (s *desktopShell) initMainWindow(app *application.App, backendURL string) {
 	s.mainWin = newWin
 	s.quickBrowser = newQB
 	s.uiMu.Unlock()
+	var onActivated func()
 	if br != nil {
 		br.SetQuickBrowser(newQB)
 		installBrowser(br, newWin)
 		winCtrl := newWailsWindowController(newWin, br.EmitWindowState)
 		br.SetWindowController(winCtrl)
+		onActivated = func() { winCtrl.notifyFocused(true) }
 		newWin.OnWindowEvent(events.Common.WindowFilesDropped, func(e *application.WindowEvent) {
 			if e == nil {
 				return
@@ -139,6 +141,7 @@ func (s *desktopShell) initMainWindow(app *application.App, backendURL string) {
 			br.EmitFilesDropped(buildDesktopFilesDroppedEvent(ctx.DroppedFiles(), ctx.DropTargetDetails()))
 		})
 	}
+	registerDeferredActivationFocus(newWin, winOpts.Frameless, onActivated, embeddedBrowserOwnsActivation)
 
 	// Closing the window hides it to the system tray so background Agents and MCP stay alive.
 	newWin.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {

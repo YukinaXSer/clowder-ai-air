@@ -252,6 +252,7 @@ func (c *quickBrowserController) createAndShowWindow(initialURL string) {
 	}
 
 	win := c.app.Window.NewWithOptions(opts)
+	registerDeferredActivationFocus(win, opts.Frameless, nil, nil)
 	if chromeHost != nil && !chromeHost.Attach(win, appear, initialURL, c.pageHelperJS, startHTMLNoRail, c.handleChromeAction) {
 		chromeHost = nil
 	}

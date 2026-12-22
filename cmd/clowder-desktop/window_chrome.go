@@ -108,7 +108,8 @@ func parseHexRGB(raw string) (uint8, uint8, uint8, error) {
 }
 
 type wailsWindowController struct {
-	win *application.WebviewWindow
+	win      *application.WebviewWindow
+	onChange func(desktopWindowState)
 
 	focused atomic.Bool
 
@@ -116,50 +117,52 @@ type wailsWindowController struct {
 	last desktopWindowState
 }
 
+func (c *wailsWindowController) emitIfChanged() {
+	st := c.State()
+	c.mu.Lock()
+	changed := st != c.last
+	c.last = st
+	c.mu.Unlock()
+	if changed && c.onChange != nil {
+		c.onChange(st)
+	}
+}
+
+func (c *wailsWindowController) notifyFocused(focused bool) {
+	c.focused.Store(focused)
+	c.emitIfChanged()
+}
+
 func newWailsWindowController(win *application.WebviewWindow, onChange func(desktopWindowState)) *wailsWindowController {
-	c := &wailsWindowController{win: win}
+	c := &wailsWindowController{win: win, onChange: onChange}
 	c.focused.Store(true)
 	if win == nil {
 		return c
 	}
 
-	emitIfChanged := func() {
-		st := c.State()
-		c.mu.Lock()
-		changed := st != c.last
-		c.last = st
-		c.mu.Unlock()
-		if changed && onChange != nil {
-			onChange(st)
-		}
-	}
-
 	win.OnWindowEvent(events.Common.WindowMaximise, func(_ *application.WindowEvent) {
-		emitIfChanged()
+		c.emitIfChanged()
 	})
 	win.OnWindowEvent(events.Common.WindowUnMaximise, func(_ *application.WindowEvent) {
-		emitIfChanged()
+		c.emitIfChanged()
 	})
 	win.OnWindowEvent(events.Common.WindowRestore, func(_ *application.WindowEvent) {
-		emitIfChanged()
+		c.emitIfChanged()
 	})
 	win.OnWindowEvent(events.Common.WindowFullscreen, func(_ *application.WindowEvent) {
-		emitIfChanged()
+		c.emitIfChanged()
 	})
 	win.OnWindowEvent(events.Common.WindowUnFullscreen, func(_ *application.WindowEvent) {
-		emitIfChanged()
+		c.emitIfChanged()
 	})
 	win.OnWindowEvent(events.Common.WindowFocus, func(_ *application.WindowEvent) {
-		c.focused.Store(true)
-		emitIfChanged()
+		c.notifyFocused(true)
 	})
 	win.OnWindowEvent(events.Common.WindowLostFocus, func(_ *application.WindowEvent) {
-		c.focused.Store(false)
-		emitIfChanged()
+		c.notifyFocused(false)
 	})
 	win.OnWindowEvent(events.Common.WindowHide, func(_ *application.WindowEvent) {
-		c.focused.Store(false)
-		emitIfChanged()
+		c.notifyFocused(false)
 	})
 
 	c.mu.Lock()
