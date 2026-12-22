@@ -244,8 +244,8 @@ test("companion daily conversation blocks web subtopic spawning across chat, lin
   assert.doesNotMatch(lineageSrc, /onSpawn\(parentRel\?\.topic\)/);
   assert.match(lineageSrc, /!isCompanionDailyTopic\(topic\)/);
 
-  // Sidebar row actions, context menu, and central spawn action all guard against companion daily topic.
-  assert.match(rowSrc, /!t\.archived && !isCompanionDailyTopic\(t\) && ctx\.onSpawnSubtopic/);
+  // Sidebar row keeps subtopic spawning folded into the context menu; context menu and central spawn action guard against companion daily topic.
+  assert.doesNotMatch(rowSrc, /onSpawnSubtopic/);
   assert.match(ctxMenuSrc, /!topic\.archived && !isCompanionDailyTopic\(topic\) && onSpawnSubtopic/);
   assert.match(actionsSrc, /if \(isCompanionDailyTopic\(parent\)\) return;/);
 });

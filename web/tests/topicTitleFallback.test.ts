@@ -54,8 +54,8 @@ function makeRowContext(overrides: Partial<SidebarRowContext> = {}): SidebarRowC
     dragGuard: { filterActive: false, query: "", archivedOnly: false },
     onSelectTopic: () => {},
     onOpenContextMenu: () => {},
+    onOpenContextMenuAt: () => {},
     onTogglePin: () => {},
-    onArchiveTopic: () => {},
     onToggleParentCollapsed: () => {},
     ...overrides,
   };

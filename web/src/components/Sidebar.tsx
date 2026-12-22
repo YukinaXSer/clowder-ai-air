@@ -352,9 +352,7 @@ type SidebarRowContextCallbacks = Pick<
   | "onOpenContextMenu"
   | "onOpenContextMenuAt"
   | "onTogglePin"
-  | "onArchiveTopic"
   | "onUnarchiveTopic"
-  | "onSpawnSubtopic"
 >;
 
 function buildSidebarRowContext(
@@ -518,9 +516,7 @@ function useSidebarController(props: SidebarProps) {
     onOpenContextMenu: openTopicContextMenu,
     onOpenContextMenuAt: openTopicContextMenuAt,
     onTogglePin: feedback.handleTogglePinSafe,
-    onArchiveTopic: props.onArchiveTopic,
     onUnarchiveTopic: props.onUnarchiveTopic,
-    onSpawnSubtopic: props.onSpawnSubtopic,
   });
 
   return {

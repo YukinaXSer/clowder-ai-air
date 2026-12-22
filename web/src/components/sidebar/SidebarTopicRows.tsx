@@ -5,10 +5,9 @@ import {
   Infinity as InfinityIcon,
   MoreHorizontal,
   Pin,
-  Plus,
 } from "lucide-react";
 import { useState, type MutableRefObject, type RefObject } from "react";
-import { isCompanionDailyTopic, STATUS_META, type Project, type Topic } from "../../lib/api";
+import { STATUS_META, type Project, type Topic } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
 import { isImeComposing } from "../../lib/ime";
 import {
@@ -77,9 +76,7 @@ export interface SidebarRowContext {
     returnFocusEl?: HTMLElement | null,
   ) => void;
   onTogglePin: (t: Topic) => void;
-  onArchiveTopic: (t: Topic) => void;
   onUnarchiveTopic?: (t: Topic) => void;
-  onSpawnSubtopic?: (sourceTopic: Topic) => void;
   onToggleParentCollapsed: (parentId: string) => void;
 }
 
@@ -282,28 +279,15 @@ export function MultiProjBadge({
 export function CompactTopicRowActions({
   topic: t,
   ctx,
-  archiveTitle,
   L,
 }: {
   topic: Topic;
   ctx: SidebarRowContext;
-  archiveTitle?: string;
   L: LocalizeFn;
 }) {
   const isCtxOpen = ctx.ctxMenuTopicId === t.id;
   return (
     <div className="topic-row-actions" onClick={(e) => e.stopPropagation()}>
-      {!t.archived && !isCompanionDailyTopic(t) && ctx.onSpawnSubtopic && (
-        <button
-          type="button"
-          className="icon-btn sb-row-act"
-          title={L("在此下新建子话题", "New subtopic here")}
-          aria-label={L("在此下新建子话题", "New subtopic here")}
-          onClick={() => ctx.onSpawnSubtopic?.(t)}
-        >
-          <Plus size={12} />
-        </button>
-      )}
       {!t.archived && (
         <button
           type="button"
@@ -316,27 +300,15 @@ export function CompactTopicRowActions({
           <Pin size={12} fill={t.pinned ? "currentColor" : "none"} />
         </button>
       )}
-      {t.archived ? (
-        ctx.onUnarchiveTopic && (
-          <button
-            type="button"
-            className="icon-btn sb-row-act"
-            title={L("恢复到活跃话题", "Restore to active topics")}
-            aria-label={L("取消归档", "Unarchive")}
-            onClick={() => ctx.onUnarchiveTopic?.(t)}
-          >
-            <ArchiveRestore size={12} />
-          </button>
-        )
-      ) : (
+      {t.archived && ctx.onUnarchiveTopic && (
         <button
           type="button"
           className="icon-btn sb-row-act"
-          title={archiveTitle ?? L("归档话题（隐藏但可搜索）", "Archive topic (hidden but searchable)")}
-          aria-label={L("归档话题", "Archive topic")}
-          onClick={() => ctx.onArchiveTopic(t)}
+          title={L("恢复到活跃话题", "Restore to active topics")}
+          aria-label={L("取消归档", "Unarchive")}
+          onClick={() => ctx.onUnarchiveTopic?.(t)}
         >
-          <Archive size={12} />
+          <ArchiveRestore size={12} />
         </button>
       )}
       <button
