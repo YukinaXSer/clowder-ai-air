@@ -21,7 +21,7 @@ func supportsPluginAuthBrowserPlatform() bool {
 const authBrowserDefaultTimeout = 5 * time.Minute
 
 var (
-	errAuthBrowserCancelled   = errors.New("已取消登录")
+	errAuthBrowserCancelled   = plugins.ErrAppUpdateAuthCancelled
 	errAuthBrowserUnsupported = errors.New("当前系统暂不支持内置浏览器登录")
 )
 
