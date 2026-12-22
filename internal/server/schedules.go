@@ -149,6 +149,9 @@ func (s *Server) handleCreateSchedule(w http.ResponseWriter, r *http.Request) {
 	if in.TopicID != nil {
 		topicID = strings.TrimSpace(*in.TopicID)
 	}
+	if topicMode == store.ScheduleTopicNew {
+		topicID = ""
+	}
 	if err := s.validateScheduleReuseTopic(r.Context(), topicMode, topicID); err != nil {
 		writeScheduleValidationErr(w, err)
 		return
@@ -334,6 +337,9 @@ func applySchedulePatch(cur *store.Schedule, in scheduleInput) (bool, error) {
 	}
 	if in.TopicID != nil {
 		cur.TopicID = strings.TrimSpace(*in.TopicID)
+	}
+	if cur.TopicMode == store.ScheduleTopicNew {
+		cur.TopicID = ""
 	}
 	if in.FreshSession != nil {
 		cur.FreshSession = *in.FreshSession
