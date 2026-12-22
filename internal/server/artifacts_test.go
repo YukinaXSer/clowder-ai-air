@@ -188,7 +188,7 @@ func TestArtifactsMCP(t *testing.T) {
 	topic = tp.ID
 	card := call("publish_artifact", obj{"html": "topic"}, false)
 	msg, err := st.GetMessage(t.Context(), card["messageId"].(string))
-	if err != nil || msg.WorkRef == nil || msg.WorkRef.WorkID != card["id"] {
+	if err != nil || len(msg.WorkRefs) != 1 || msg.WorkRefs[0].WorkID != card["id"] {
 		t.Fatal(err, msg)
 	}
 	if len(call("list_artifacts", obj{"current_topic": true}, false)["artifacts"].([]any)) != 1 {

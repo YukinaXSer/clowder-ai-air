@@ -177,46 +177,6 @@ export function SpawnedTopicLinks({
   );
 }
 
-export function DecisionBox({
-  messageId,
-  decision,
-  flushLeft = false,
-  onResolveDecision,
-}: {
-  messageId: string;
-  decision: NonNullable<Message["decision"]>;
-  flushLeft?: boolean;
-  onResolveDecision: (msgId: string, option: string) => Promise<void>;
-}) {
-  const { L } = useI18n();
-  return (
-    <div
-      className={`decision-box${decision.resolved ? " is-done" : ""}`}
-      style={flushLeft ? { marginLeft: 0 } : undefined}
-    >
-      <div className="decision-q">
-        {decision.resolved
-          ? L(`已拍板：${decision.resolved}`, `Decided: ${decision.resolved}`)
-          : decision.question}
-      </div>
-      {!decision.resolved && (
-        <div className="decision-opts">
-          {decision.options.map((opt, idx) => (
-            <button
-              key={opt}
-              type="button"
-              className={`btn${idx === 0 ? " primary" : ""}`}
-              onClick={() => void onResolveDecision(messageId, opt)}
-            >
-              {opt}
-            </button>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
 function useAttachmentCopyFeedback() {
   const [copiedAttId, setCopiedAttId] = useState<string | null>(null);
   const attCopyTimerRef = useRef<number | null>(null);

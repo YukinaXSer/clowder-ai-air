@@ -7,7 +7,7 @@
 Clowder-L 是**本机纯 Go + SQLite（WAL）单进程多 Agent 工作台**，以下方向默认拒收：
 
 1. **拒绝分布式/金融级过度防御**：不为“落库瞬间断电/`kill -9`”堆砌跨表事务对账、二阶段提交或外挂守护进程。
-2. **严控 SQLite 表数量与多头状态源**：优先复用现有表加列或内存/文件态，不引入持久化 Jobs 队列表、Worker 池或独立 Task 状态机；合法业务表由 `internal/store/schema_guard_test.go` 的 `TestStoreSchemaTableAllowlist` 硬拦。
+2. **合理建表、严禁多头状态源**：具备独立生命周期或独立子系统内聚状态时允许新建小表，严禁持久化 Jobs 队列表、Worker 池、独立 Task 状态机或空壳表，也不为躲建表向现有表盲目堆稀疏列；合法业务表由 `internal/store/schema_guard_test.go` 的 `TestStoreSchemaTableAllowlist` 登记校验，单表过宽由 `health-check` 预警提示。
 3. **一 PR 一事**：不把确定性 bugfix 与新表、新协议或阻塞式运行期权限拦截混装。
 4. **跨 CLI 全量对齐**：`runtime.BuiltinSpecs()` 是唯一真源，不接收只针对个别 CLI 硬编码的特判，须通过全部 `TestAllBuiltinHarnesses*Parity`。
 5. **单二进制与 Windows 兼容**：不引入 Redis、CGO 或常驻外部守护；须通过 `TestWindowsCompat*` 与 Windows 交叉编译门禁。

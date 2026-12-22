@@ -647,7 +647,7 @@ export function useMobileTopicSession(opts: UseMobileTopicSessionOptions) {
   );
 
   const actions = useMobileTopicActions({
-    activeTopic, setTopics, setMessages, setTopicQueue, setTopicApprovals,
+    activeTopic, setTopics, setTopicQueue, setTopicApprovals,
     refreshAllHostsInbox, showToast, L, onPinToBottomNext,
   });
   const derived = useTopicSessionDerived(topicWorks, activeAgents, messages, activeTopic?.preferredAgentIds);
@@ -668,7 +668,6 @@ export function useMobileTopicSession(opts: UseMobileTopicSessionOptions) {
 interface UseMobileTopicActionsOptions {
   activeTopic: Topic | undefined;
   setTopics: React.Dispatch<React.SetStateAction<Topic[]>>;
-  setMessages: React.Dispatch<React.SetStateAction<Message[]>>;
   setTopicQueue: React.Dispatch<React.SetStateAction<TopicQueueSnapshot | null>>;
   setTopicApprovals: React.Dispatch<React.SetStateAction<Record<string, Approval>>>;
   refreshAllHostsInbox: () => Promise<void>;
@@ -678,15 +677,13 @@ interface UseMobileTopicActionsOptions {
 }
 
 function useTopicResolutionActions({
-  activeTopic,
-  setMessages,
   setTopicApprovals,
   refreshAllHostsInbox,
   showToast,
   L,
 }: Pick<
   UseMobileTopicActionsOptions,
-  "activeTopic" | "setMessages" | "setTopicApprovals" | "refreshAllHostsInbox" | "showToast" | "L"
+  "setTopicApprovals" | "refreshAllHostsInbox" | "showToast" | "L"
 >) {
   const handleResolveApproval = useCallback(
     async (
@@ -704,26 +701,7 @@ function useTopicResolutionActions({
     [refreshAllHostsInbox, showToast, L, setTopicApprovals],
   );
 
-  const handleResolveDecision = useCallback(
-    async (msgId: string, option: string) => {
-      if (!activeTopic) return;
-      try {
-        const updated = await api.resolveDecision(
-          activeTopic.id,
-          msgId,
-          option,
-          L("手机端", "Mobile"),
-        );
-        setMessages((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
-        showToast(L(`已拍板：${option}`, `Decided: ${option}`));
-      } catch (e) {
-        showToast(e instanceof Error ? e.message : L("拍板失败", "Decision failed"));
-      }
-    },
-    [activeTopic, showToast, L, setMessages],
-  );
-
-  return { handleResolveApproval, handleResolveDecision };
+  return { handleResolveApproval };
 }
 
 function useMobileTopicActions(opts: UseMobileTopicActionsOptions) {

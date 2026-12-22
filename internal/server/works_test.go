@@ -131,7 +131,7 @@ func TestWorksPublishVersionRawAndDelete(t *testing.T) {
 
 	// Verify inline work card message was created on the topic
 	msgs, err := st.ListMessages(ctx, topic.ID, 0)
-	if err != nil || len(msgs) != 1 || msgs[0].WorkRef == nil || msgs[0].WorkRef.WorkID != pub1.Work.ID {
+	if err != nil || len(msgs) != 1 || len(msgs[0].WorkRefs) != 1 || msgs[0].WorkRefs[0].WorkID != pub1.Work.ID {
 		t.Fatalf("expected inline work card message, got %+v err=%v", msgs, err)
 	}
 

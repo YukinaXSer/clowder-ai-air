@@ -81,7 +81,6 @@ interface ChatTimelineViewProps {
     behavior?: ScrollBehavior,
     block?: ScrollLogicalPosition,
   ) => void;
-  onResolveDecision: (msgId: string, option: string) => Promise<void>;
   onResolveApproval?: (
     approvalId: string,
     body: { decision: "approve" | "reject" | "choose"; option?: string; reason?: string },
@@ -196,7 +195,7 @@ function TimelineItemEntry({
     entryLastReadSeq: viewProps.entryReadState.lastReadSeq,
     messageSeq: m.seq,
     currentTurn: isCurrentTurn,
-    hasInteractiveCard: Boolean(msgApproval || m.approvalId || m.decision),
+    hasInteractiveCard: Boolean(msgApproval || m.approvalId),
   });
   const meta = m.agentId ? viewProps.agentRuntimeMetaById.get(m.agentId) : undefined;
 
@@ -233,7 +232,6 @@ function TimelineItemEntry({
       onCopyUserMessage={viewProps.onCopyUserMessage}
       onReuseUserMessage={viewProps.onReuseUserMessage}
       onJumpToMessage={viewProps.onJumpToMessage}
-      onResolveDecision={viewProps.onResolveDecision}
       approval={msgApproval}
       onResolveApproval={viewProps.onResolveApproval}
       onOpenWork={viewProps.onOpenWork}

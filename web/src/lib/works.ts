@@ -94,7 +94,7 @@ export function collectTimelineWorkRefs(messages: readonly Message[]) {
     }
     if (!m.workRef && !m.workRefs?.length) continue;
     for (const ref of collectMessageWorkRefs(m)) {
-      if (m.senderType === "system" && !m.content && !m.approvalId && !m.decision) {
+      if (m.senderType === "system" && !m.content && !m.approvalId) {
         standalone.set(m.id, ref.workId);
       }
       const card = turn.get(ref.workId);

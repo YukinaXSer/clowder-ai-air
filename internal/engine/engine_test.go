@@ -349,11 +349,6 @@ func TestAutoHandoffNoSixHopLimit(t *testing.T) {
 	if turns != 8 {
 		t.Fatalf("expected 8 uninterrupted turns without 6-hop cap, got %d", turns)
 	}
-	for _, m := range msgs {
-		if m.Decision != nil {
-			t.Fatalf("did not expect hop-limit decision card, got %+v", m.Decision)
-		}
-	}
 	last := msgs[len(msgs)-1]
 	if !strings.Contains(last.Content, "已完成全部 8 轮接力") {
 		t.Fatalf("expected final turn completion message, got %+v", last)
@@ -1450,7 +1445,7 @@ func TestTurnPromptHistoryFormatting(t *testing.T) {
 			AgentID:          "codex",
 			TriggerMessageID: "m1",
 			Content:          "第一段结论\n\n第二段补充",
-			WorkRef:          &store.WorkCardRef{Title: "架构全景", Slug: "arch", Version: 2},
+			WorkRefs:         []store.WorkCardRef{{Title: "架构全景", Slug: "arch", Version: 2}},
 			Action:           &store.ActionIntent{Action: "handoff", Targets: []string{"claude"}},
 			Status:           store.StatusComplete,
 			CreatedAt:        base.Add(5 * time.Minute),
@@ -2953,5 +2948,92 @@ func TestFastNoticeOncePerSession(t *testing.T) {
 	}
 	if notices != 1 {
 		t.Fatalf("system notices: %d", notices)
+	}
+}
+
+func TestWorkRefsOnlyMessageIncludedInPromptAndEndlessTrigger(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	var seenPromptMu sync.Mutex
+	var seenPrompts []string
+	var stRef *store.Store
+	var topicID string
+	eng, st := setupTestEngine(t, func(ctx context.Context, req runtime.RunRequest, emit func(runtime.Event)) {
+		seenPromptMu.Lock()
+		seenPrompts = append(seenPrompts, req.Prompt)
+		seenPromptMu.Unlock()
+		if stRef != nil && topicID != "" {
+			if cur, err := stRef.GetTopic(ctx, topicID); err == nil && cur.EndlessMode {
+				cur.EndlessMode = false
+				_, _ = stRef.UpdateTopic(ctx, cur)
+			}
+		}
+		emit(runtime.Event{Kind: runtime.EventTextDelta, Text: "ok"})
+	})
+	stRef = st
+	tp, err := st.CreateTopic(ctx, store.Topic{Title: "WorkRefs Prompt & Endless", LeadAgentID: "claude"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	topicID = tp.ID
+	workMsg, err := st.CreateMessage(ctx, store.Message{
+		TopicID:    tp.ID,
+		Channel:    store.ChannelPublic,
+		SenderType: store.SenderSystem,
+		SenderName: "砚砚",
+		AgentID:    "codex",
+		WorkRefs: []store.WorkCardRef{
+			{WorkID: "wk-1", Slug: "proto-a", Title: "原型 A", Kind: store.WorkKindHTML, Version: 1, FileName: "a.html"},
+			{WorkID: "wk-2", Slug: "proto-b", Title: "原型 B", Kind: store.WorkKindHTML, Version: 2, FileName: "b.html"},
+		},
+		Status: store.StatusComplete,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. endless.go latestPublicTrigger must recognize a content-empty message with WorkRefs.
+	gotTrig, ok := eng.latestPublicTrigger(ctx, tp.ID)
+	if !ok || gotTrig.ID != workMsg.ID {
+		t.Fatalf("expected latestPublicTrigger to return work-only message %s, got ok=%v msg=%+v", workMsg.ID, ok, gotTrig)
+	}
+
+	// 2. prompt_turn.go must retain the work-only message in history and emit lines for all WorkRefs.
+	self := store.Agent{ID: "claude", Name: "claude", DisplayName: "宪宪"}
+	agentNames := map[string]string{"claude": "宪宪", "codex": "砚砚"}
+	trig := store.Message{ID: "m-next", Seq: 2, SenderType: store.SenderUser, Content: "点评下", CreatedAt: time.Now().UTC()}
+	res := BuildTurnPromptDetailed(self, agentNames, []store.Message{workMsg}, nil, false, trig, false, "")
+	if !strings.Contains(res.Prompt, "[发布作品：原型 A（slug=proto-a, v1）]") ||
+		!strings.Contains(res.Prompt, "[发布作品：原型 B（slug=proto-b, v2）]") {
+		t.Fatalf("expected history prompt to include all WorkRefs lines, got:\n%s", res.Prompt)
+	}
+
+	// 3. When the work-only message itself IS the trigger (excluded from history), writeTurnTriggerSection
+	// must still format all WorkRefs instead of emitting only "[系统]".
+	directRes := BuildTurnPromptDetailed(self, agentNames, []store.Message{workMsg}, nil, false, gotTrig, false, "")
+	if !strings.Contains(directRes.Prompt, "[发布作品：原型 A（slug=proto-a, v1）]") ||
+		!strings.Contains(directRes.Prompt, "[发布作品：原型 B（slug=proto-b, v2）]") {
+		t.Fatalf("expected direct trigger prompt to include all WorkRefs lines, got:\n%s", directRes.Prompt)
+	}
+
+	// 4. End-to-end StartEndlessTopic with workMsg as the latest public message must pass WorkRefs to runner.
+	tp.EndlessMode = true
+	if _, err := st.UpdateTopic(ctx, tp); err != nil {
+		t.Fatal(err)
+	}
+	started, err := eng.StartEndlessTopic(ctx, tp.ID)
+	if err != nil || !started {
+		t.Fatalf("expected StartEndlessTopic to schedule a round, got started=%v err=%v", started, err)
+	}
+	eng.Wait()
+
+	seenPromptMu.Lock()
+	prompts := append([]string(nil), seenPrompts...)
+	seenPromptMu.Unlock()
+	if len(prompts) == 0 {
+		t.Fatalf("expected mock runner to be invoked by StartEndlessTopic")
+	}
+	if !strings.Contains(prompts[0], "proto-a") || !strings.Contains(prompts[0], "proto-b") {
+		t.Fatalf("expected StartEndlessTopic runner prompt to include proto-a and proto-b, got:\n%s", prompts[0])
 	}
 }

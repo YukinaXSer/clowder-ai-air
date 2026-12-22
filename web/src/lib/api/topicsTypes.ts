@@ -229,15 +229,6 @@ export interface ActionIntent {
   title?: string;
 }
 
-export interface DecisionCard {
-  question: string;
-  options: string[];
-  resolved?: string;
-  resolvedBy?: string;
-  resolvedAt?: string;
-  resumeAgentId?: string;
-}
-
 export interface Attachment {
   id: string;
   name: string;
@@ -305,7 +296,6 @@ export interface Message {
   thinking?: string;
   toolEvents?: ToolEvent[];
   action?: ActionIntent;
-  decision?: DecisionCard;
   approvalId?: string;
   workRef?: WorkCardRef;
   workRefs?: WorkCardRef[];

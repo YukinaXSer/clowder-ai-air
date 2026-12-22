@@ -162,7 +162,7 @@ func (s *Server) registerWorkbenchEntityRoutes() {
 }
 
 func (s *Server) registerTopicInteractionRoutes() {
-	// Messages, peer DMs, human ping, read/dismiss, decisions, routing preview, cancel, and SSE streams
+	// Messages, peer DMs, human ping, read/dismiss, routing preview, cancel, and SSE streams
 	s.mux.HandleFunc("GET /api/v1/events", s.handleGlobalEvents)
 	s.mux.HandleFunc("GET /api/v1/topics/{id}/messages", s.handleListMessages)
 	s.mux.HandleFunc("POST /api/v1/topics/{id}/messages", s.handlePostMessage)
@@ -174,7 +174,6 @@ func (s *Server) registerTopicInteractionRoutes() {
 	s.mux.HandleFunc("POST /api/v1/topics/{id}/read", s.handleMarkTopicRead)
 	s.mux.HandleFunc("POST /api/v1/topics/{id}/unread", s.handleMarkTopicUnread)
 	s.mux.HandleFunc("POST /api/v1/topics/{id}/dismiss", s.handleDismissNeedsReply)
-	s.mux.HandleFunc("POST /api/v1/topics/{id}/decisions/{msgId}/resolve", s.handleResolveDecision)
 	// Unified Inbox & Structured Approvals
 	s.mux.HandleFunc("GET /api/v1/inbox", s.handleGetInbox)
 	s.mux.HandleFunc("GET /api/v1/approvals", s.handleListApprovals)

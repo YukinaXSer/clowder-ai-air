@@ -391,7 +391,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
             onOpenDevices={() => setSheet("devices")} onOpenTopics={() => setSheet("topics")}
             onOpenInbox={() => setSheet("inbox")} onOpenNewTopic={() => setSheet("newTopic")}
             onRetryConnection={handleRetryConnection} onSelectTopic={(tid) => session.selectTopic(tid)}
-            onResolveApproval={session.handleResolveApproval} onResolveDecision={session.handleResolveDecision}
+            onResolveApproval={session.handleResolveApproval}
             onOpenFile={handleOpenFilePreview} onFillComposer={handleFillComposer}
             onOpenLightbox={setLightboxImg} onToast={showToast}
             onChangeAgentEfforts={session.handleChangeAgentEfforts} onQueueChange={session.setTopicQueue}

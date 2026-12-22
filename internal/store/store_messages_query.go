@@ -41,7 +41,9 @@ type MessagePage struct {
 }
 
 func (s *Store) ListMessages(ctx context.Context, topicID string, afterSeq int64) ([]Message, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+s.messageSelectSQL()+` FROM messages WHERE topic_id = ? AND seq > ? ORDER BY seq ASC`, topicID, afterSeq)
+	rows, err := s.queryMessageRows(ctx, s.db, func(cols string) string {
+		return `SELECT ` + cols + ` FROM messages WHERE topic_id = ? AND seq > ? ORDER BY seq ASC`
+	}, topicID, afterSeq)
 	if err != nil {
 		return nil, err
 	}
@@ -77,15 +79,16 @@ func (s *Store) ListMessagesPage(ctx context.Context, topicID string, opts Messa
 		args = append(args, string(ChannelDM))
 	}
 
-	query := `SELECT ` + s.messageSelectSQL() + ` FROM messages WHERE ` + strings.Join(where, " AND ")
+	whereClause := strings.Join(where, " AND ")
+	orderClause := ` ORDER BY seq ASC`
 	if opts.Limit > 0 {
-		query += ` ORDER BY seq DESC LIMIT ?`
+		orderClause = ` ORDER BY seq DESC LIMIT ?`
 		args = append(args, int64(opts.Limit)+1)
-	} else {
-		query += ` ORDER BY seq ASC`
 	}
 
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	rows, err := s.queryMessageRows(ctx, s.db, func(cols string) string {
+		return `SELECT ` + cols + ` FROM messages WHERE ` + whereClause + orderClause
+	}, args...)
 	if err != nil {
 		return MessagePage{}, err
 	}
@@ -121,7 +124,9 @@ func (s *Store) ListRecentMessages(ctx context.Context, topicID string, limit in
 	if limit <= 0 {
 		limit = 10
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT `+s.messageSelectSQL()+` FROM messages WHERE topic_id = ? ORDER BY seq DESC LIMIT ?`, topicID, limit)
+	rows, err := s.queryMessageRows(ctx, s.db, func(cols string) string {
+		return `SELECT ` + cols + ` FROM messages WHERE topic_id = ? ORDER BY seq DESC LIMIT ?`
+	}, topicID, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -146,8 +151,9 @@ func (s *Store) ListRecentMessages(ctx context.Context, topicID string, limit in
 
 // LatestPublicMessagesByTopic returns the latest non-empty completed public message per topic.
 func (s *Store) LatestPublicMessagesByTopic(ctx context.Context) (map[string]Message, error) {
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT `+s.messageSelectSQL()+`
+	rows, err := s.queryMessageRows(ctx, s.db, func(cols string) string {
+		return `
+		SELECT ` + cols + `
 		FROM (
 			SELECT *, ROW_NUMBER() OVER (PARTITION BY topic_id ORDER BY seq DESC) AS rn
 			FROM messages
@@ -155,7 +161,8 @@ func (s *Store) LatestPublicMessagesByTopic(ctx context.Context) (map[string]Mes
 			  AND status != 'streaming'
 			  AND TRIM(content) != ''
 		)
-		WHERE rn = 1`)
+		WHERE rn = 1`
+	})
 	if err != nil {
 		return nil, err
 	}

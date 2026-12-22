@@ -450,7 +450,6 @@ interface TimelineMessageRowProps {
   onCopyUserMessage?: (message: Message) => void;
   onReuseUserMessage?: (message: Message) => void;
   onJumpToMessage: (targetId: string) => void;
-  onResolveDecision: (msgId: string, option: string) => Promise<void>;
   approval?: Approval;
   onResolveApproval?: (
     approvalId: string,
@@ -574,7 +573,6 @@ function AgentMessageTail({
         onSendFromVisual={props.onSendFromVisual}
         onOpenLightbox={props.onOpenLightbox}
         onToggleBody={props.onToggleBody}
-        onResolveDecision={props.onResolveDecision}
         onResolveApproval={props.onResolveApproval}
         onRequestHarnessLogin={props.onRequestHarnessLogin}
         onSelectTopic={props.onSelectTopic}
@@ -720,7 +718,6 @@ export const TimelineMessageRow = memo(function TimelineMessageRow(props: Timeli
         onFillComposer={props.onFillComposer}
         onOpenWork={props.onOpenWork}
         onOpenLightbox={props.onOpenLightbox}
-        onResolveDecision={props.onResolveDecision}
         approval={props.approval}
         onResolveApproval={props.onResolveApproval}
       />

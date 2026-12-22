@@ -72,6 +72,7 @@ func OpenReadOnly(dbPath string) (*Store, error) {
 	db.SetMaxIdleConns(1)
 	s := &Store{db: db, path: dbPath}
 	s.hasStreamRevCol = s.hasMessageColumn(context.Background(), "stream_rev")
+	s.hasWorkRefCol.Store(s.hasMessageColumn(context.Background(), "work_ref_json"))
 	return s, nil
 }
 

@@ -389,33 +389,6 @@
   cursor: auto;
 }
 
-.m-decision-box {
-  background: var(--card);
-  border-radius: 12px;
-  box-shadow: var(--card-shadow);
-  padding: 11px 13px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.m-decision-box.is-done {
-  background: var(--subtle);
-  box-shadow: none;
-}
-
-.m-decision-q {
-  font-size: 0.96429rem;
-  font-weight: 600;
-  color: var(--ink-strong);
-}
-
-.m-decision-opts {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 7px;
-}
-
 .m-dm-fold {
   border-radius: 10px;
   background: var(--subtle);

@@ -25,6 +25,7 @@ type Store struct {
 	db              *sql.DB
 	path            string
 	hasStreamRevCol bool
+	hasWorkRefCol   atomic.Bool
 	publicSeqMu     sync.Mutex
 	publicMaxSeq    map[string]int64
 }
@@ -68,6 +69,7 @@ func Open(dbPath string) (*Store, error) {
 		return nil, err
 	}
 	s.hasStreamRevCol = true
+	s.hasWorkRefCol.Store(s.hasMessageColumn(context.Background(), "work_ref_json"))
 	return s, nil
 }
 

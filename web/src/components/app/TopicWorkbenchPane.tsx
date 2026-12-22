@@ -172,9 +172,6 @@ function TopicChatSlot(props: TopicChatSlotProps) {
       onSaveEndlessGoal={h.onSaveEndlessGoal}
       onSetAgentEfforts={h.onSetAgentEfforts}
       onSend={h.onSend}
-      onResolveDecision={async (msgId, option) => {
-        await api.resolveDecision(activeTopic.id, msgId, option);
-      }}
       approvalsById={approvalsById}
       onResolveApproval={async (approvalId, body) => {
         workspace.upsertApproval(await api.resolveApproval(approvalId, body));

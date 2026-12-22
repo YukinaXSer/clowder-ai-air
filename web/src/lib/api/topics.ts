@@ -294,11 +294,6 @@ export const topicsApi = {
       `/api/v1/topics/${encodeURIComponent(topicId)}/files/search?${qs.toString()}`,
     ).then((r) => r.files);
   },
-  resolveDecision: (topicId: string, msgId: string, option: string, resolvedBy = "") =>
-    req<Message>(
-      `/api/v1/topics/${encodeURIComponent(topicId)}/decisions/${encodeURIComponent(msgId)}/resolve`,
-      { method: "POST", body: JSON.stringify({ option, resolvedBy }) },
-    ),
 
   previewRouting: (topicId: string, content: string) =>
     req<RoutingDecision>(`/api/v1/topics/${encodeURIComponent(topicId)}/routing/preview`, {

@@ -128,6 +128,260 @@ export const HARD_GO_PERF_RULES = new Set([
   "loop-subprocess",
 ]);
 
+export const WIDE_TABLE_WARN_COLS = 40;
+
+const STORE_SCHEMA_FILE = "internal/store/store_schema.go";
+const STORE_MIGRATIONS_FILE = "internal/store/store_migrations.go";
+const SQL_CONSTRAINT_PREFIX_RE = /^(?:PRIMARY\s+KEY|UNIQUE|FOREIGN\s+KEY|CHECK|CONSTRAINT)\b/i;
+
+function extractGoStringLiterals(src) {
+  const literals = [];
+  let i = 0;
+  const n = src.length;
+  while (i < n) {
+    const ch = src[i];
+    const next = src[i + 1];
+    if (ch === "/" && next === "/") {
+      i += 2;
+      while (i < n && src[i] !== "\n") i++;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      i += 2;
+      while (i < n && !(src[i] === "*" && src[i + 1] === "/")) i++;
+      i += 2;
+      continue;
+    }
+    if (ch === "`") {
+      const start = i + 1;
+      i++;
+      while (i < n && src[i] !== "`") i++;
+      literals.push(src.slice(start, i));
+      i++;
+      continue;
+    }
+    if (ch === '"') {
+      i++;
+      let out = "";
+      while (i < n && src[i] !== '"') {
+        if (src[i] === "\\" && i + 1 < n) {
+          out += src[i + 1];
+          i += 2;
+        } else {
+          out += src[i++];
+        }
+      }
+      literals.push(out);
+      i++;
+      continue;
+    }
+    i++;
+  }
+  return literals;
+}
+
+function stripSqlComments(sql) {
+  let out = "";
+  let i = 0;
+  const n = sql.length;
+  while (i < n) {
+    const ch = sql[i];
+    const next = sql[i + 1];
+    if (ch === "'") {
+      out += ch;
+      i++;
+      while (i < n) {
+        out += sql[i];
+        if (sql[i] === "'") {
+          if (sql[i + 1] === "'") {
+            out += sql[i + 1];
+            i += 2;
+            continue;
+          }
+          i++;
+          break;
+        }
+        i++;
+      }
+      continue;
+    }
+    if (ch === "-" && next === "-") {
+      i += 2;
+      while (i < n && sql[i] !== "\n") i++;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      i += 2;
+      while (i < n && !(sql[i] === "*" && sql[i + 1] === "/")) i++;
+      i += 2;
+      out += " ";
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
+function unquoteSqlIdent(raw) {
+  const s = raw.trim();
+  if (
+    (s.startsWith('"') && s.endsWith('"')) ||
+    (s.startsWith("`") && s.endsWith("`")) ||
+    (s.startsWith("[") && s.endsWith("]"))
+  ) {
+    return s.slice(1, -1).toLowerCase();
+  }
+  return s.toLowerCase();
+}
+
+function splitTopLevelSqlItems(body) {
+  const items = [];
+  let cur = "";
+  let depth = 0;
+  let inSingleQuote = false;
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i];
+    if (inSingleQuote) {
+      cur += ch;
+      if (ch === "'") {
+        if (body[i + 1] === "'") {
+          cur += body[i + 1];
+          i++;
+        } else {
+          inSingleQuote = false;
+        }
+      }
+      continue;
+    }
+    if (ch === "'") {
+      inSingleQuote = true;
+      cur += ch;
+    } else if (ch === "(") {
+      depth++;
+      cur += ch;
+    } else if (ch === ")") {
+      depth = Math.max(0, depth - 1);
+      cur += ch;
+    } else if (ch === "," && depth === 0) {
+      items.push(cur);
+      cur = "";
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur.trim()) items.push(cur);
+  return items;
+}
+
+function parseCreateTableStatements(sql, tables) {
+  const clean = stripSqlComments(sql);
+  const re = /\bCREATE\s+(?:TEMP\s+|TEMPORARY\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([`"\[]?[A-Za-z_][A-Za-z0-9_]*[`"\]]?)\s*\(/gi;
+  let m;
+  while ((m = re.exec(clean)) !== null) {
+    const tableName = unquoteSqlIdent(m[1]);
+    let idx = re.lastIndex;
+    let depth = 1;
+    let inSingleQuote = false;
+    while (idx < clean.length && depth > 0) {
+      const ch = clean[idx];
+      if (inSingleQuote) {
+        if (ch === "'") {
+          if (clean[idx + 1] === "'") {
+            idx += 2;
+            continue;
+          }
+          inSingleQuote = false;
+        }
+      } else if (ch === "'") {
+        inSingleQuote = true;
+      } else if (ch === "(") {
+        depth++;
+      } else if (ch === ")") {
+        depth--;
+      }
+      idx++;
+    }
+    const body = clean.slice(re.lastIndex, idx - 1);
+    const cols = tables.get(tableName) || new Set();
+    for (const rawItem of splitTopLevelSqlItems(body)) {
+      const item = rawItem.trim();
+      if (!item || SQL_CONSTRAINT_PREFIX_RE.test(item)) continue;
+      const colMatch = item.match(/^([`"\[]?[A-Za-z_][A-Za-z0-9_]*[`"\]]?)/);
+      if (colMatch) cols.add(unquoteSqlIdent(colMatch[1]));
+    }
+    tables.set(tableName, cols);
+    re.lastIndex = idx;
+  }
+}
+
+function applyAlterTableStatements(sql, tables) {
+  const clean = stripSqlComments(sql);
+  const stmtRe = /\bALTER\s+TABLE\s+([`"\[]?[A-Za-z_][A-Za-z0-9_]*[`"\]]?)\s+(ADD|DROP|RENAME)\s+(?:COLUMN\s+)?([`"\[]?[A-Za-z_][A-Za-z0-9_]*[`"\]]?)(?:\s+TO\s+([`"\[]?[A-Za-z_][A-Za-z0-9_]*[`"\]]?))?/gi;
+  let m;
+  while ((m = stmtRe.exec(clean)) !== null) {
+    const tableName = unquoteSqlIdent(m[1]);
+    const op = m[2].toUpperCase();
+    const colA = unquoteSqlIdent(m[3]);
+    const colB = m[4] ? unquoteSqlIdent(m[4]) : "";
+    let cols = tables.get(tableName);
+    if (!cols) {
+      cols = new Set();
+      tables.set(tableName, cols);
+    }
+    if (op === "ADD") {
+      cols.add(colA);
+    } else if (op === "DROP") {
+      cols.delete(colA);
+    } else if (op === "RENAME" && colB) {
+      cols.delete(colA);
+      cols.add(colB);
+    }
+  }
+}
+
+/**
+ * Scan effective SQLite table column counts from store_schema.go + store_migrations.go.
+ * Returns [{ table, cols, columns }] sorted by cols descending, then table ascending.
+ */
+export function scanStoreTableColumns(rootDir, files) {
+  const fileSet = new Set((files || []).map((f) => f.replace(/\\/g, "/")));
+  const tables = new Map();
+
+  const readIfTracked = (rel) => {
+    if (fileSet.size > 0 && !fileSet.has(rel)) return null;
+    const abs = path.join(rootDir, rel);
+    try {
+      if (!fs.statSync(abs).isFile()) return null;
+      return fs.readFileSync(abs, "utf8");
+    } catch (err) {
+      if (err.code !== "ENOENT") throw err;
+      return null;
+    }
+  };
+
+  const schemaSrc = readIfTracked(STORE_SCHEMA_FILE);
+  if (schemaSrc) {
+    for (const lit of extractGoStringLiterals(schemaSrc)) {
+      parseCreateTableStatements(lit, tables);
+    }
+  }
+
+  const migSrc = readIfTracked(STORE_MIGRATIONS_FILE);
+  if (migSrc) {
+    for (const lit of extractGoStringLiterals(migSrc)) {
+      applyAlterTableStatements(lit, tables);
+    }
+  }
+
+  return [...tables.entries()]
+    .map(([table, colSet]) => {
+      const columns = [...colSet].sort();
+      return { table, cols: columns.length, columns };
+    })
+    .sort((a, b) => b.cols - a.cols || a.table.localeCompare(b.table));
+}
+
 export const DEFAULT_LIMITS = {
   newFileMaxLoc: 800,
   fileBuffer: 50,
@@ -316,6 +570,9 @@ export function scanWorkspace(rootDir = DEFAULT_ROOT, opts = {}) {
   const goHardPerfIssues = goPerfIssues.filter((i) => HARD_GO_PERF_RULES.has(i.rule));
   const goLoopStringConcat = goPerfIssues.filter((i) => i.rule === "loop-string-concat").length;
   const docLinkIssues = scanDocLinks(rootDir, files);
+  const storeTables = scanStoreTableColumns(rootDir, files);
+  const widestTable = storeTables[0] || null;
+  const wideTableWarnings = storeTables.filter((t) => t.cols >= WIDE_TABLE_WARN_COLS).length;
 
   return {
     summary: {
@@ -339,6 +596,9 @@ export function scanWorkspace(rootDir = DEFAULT_ROOT, opts = {}) {
       goHardPerfIssues: goHardPerfIssues.length,
       goLoopStringConcat,
       docLinkIssues: docLinkIssues.length,
+      maxTableCols: widestTable ? widestTable.cols : 0,
+      maxTableName: widestTable ? widestTable.table : "",
+      wideTableWarnings,
       bizFileCount: bizFiles.size,
       bizLoc: locSum,
       dupRate: dupSummary.dupRate,
@@ -349,6 +609,7 @@ export function scanWorkspace(rootDir = DEFAULT_ROOT, opts = {}) {
     webFuncs,
     goPerfIssues,
     docLinkIssues,
+    storeTables,
     webComponents,
     edgeSet,
     netCouplingEdges: couplingGraph.netEdges,
@@ -421,6 +682,7 @@ export function evaluateRatchet(scan, ratchet) {
 
   const violations = [];
   const improvements = [];
+  const warnings = [];
 
   // 1. File size ratchet (new files <= newFileMaxLoc; legacy files <= baseline + fileBuffer)
   for (const f of scan.bizFiles.values()) {
@@ -711,10 +973,24 @@ export function evaluateRatchet(scan, ratchet) {
     });
   }
 
+  // 7. Non-blocking SQLite wide-table advisory warning (fixed threshold, never persisted in ratchet.json)
+  for (const tbl of scan.storeTables || []) {
+    if (tbl.cols >= WIDE_TABLE_WARN_COLS) {
+      warnings.push({
+        rule: "wide-table-warn",
+        target: `${STORE_SCHEMA_FILE}::${tbl.table}`,
+        actual: tbl.cols,
+        limit: WIDE_TABLE_WARN_COLS,
+        message: `SQLite 表 ${tbl.table} 已达 ${tbl.cols} 列（预警阈值 ≥${WIDE_TABLE_WARN_COLS} 列，非阻塞）；请评估是否清理僵尸列、收拢低频稀疏附挂，或为独立子系统拆分小表`,
+      });
+    }
+  }
+
   return {
     passed: violations.length === 0,
     violations,
     improvements,
+    warnings,
   };
 }
 
@@ -758,6 +1034,7 @@ export function computeRatcheted(scan, ratchet) {
     webFuncs: {},
     webStates: {},
   };
+  delete next.limits.wideTableWarnCols;
 
   let tightened = 0;
 
@@ -936,6 +1213,12 @@ function formatGithubSummary(scan, result, ratchet) {
       lines.push(`- [${v.rule}] ${v.message}`);
     }
   }
+  if ((result.warnings || []).length > 0) {
+    lines.push("", "### Warnings (non-blocking)", "");
+    for (const w of result.warnings) {
+      lines.push(`- [${w.rule}] ${w.message}`);
+    }
+  }
   if (result.improvements.length > 0) {
     lines.push("", "### Improvements (run `make health-ratchet` to lock lower baseline)", "");
     for (const imp of result.improvements.slice(0, 10)) {
@@ -1101,12 +1384,23 @@ function runCli() {
         console.log(`  ↓ ${imp}`);
       }
     }
+    if ((result.warnings || []).length > 0) {
+      console.log(`[health-guard] 检测到 ${result.warnings.length} 项非阻塞结构预警：`);
+      for (const w of result.warnings) {
+        console.log(`  ⚠ [${w.rule}] ${w.message}`);
+      }
+    }
     return;
   }
 
   console.error(`[health-guard] FAIL (${ms}ms) · 发现 ${result.violations.length} 项防腐化门禁违例：`);
   for (const v of result.violations) {
     console.error(`  ✗ [${v.rule}] ${v.message}`);
+  }
+  if ((result.warnings || []).length > 0) {
+    for (const w of result.warnings) {
+      console.error(`  ⚠ [${w.rule}] ${w.message}`);
+    }
   }
   console.error("提示：运行 `make health-hotspots` 或 `node scripts/health/check.mjs --hotspots --dir <模块>` 定位具体拆分点。");
   process.exit(1);

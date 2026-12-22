@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/applog"
 	"github.com/meow-club/clowder-ai-air/internal/i18n"
@@ -614,79 +613,6 @@ func (e *Engine) MarkTopicUnread(ctx context.Context, topicID string) (store.Top
 	}
 	e.publishTopicUpdated(updated)
 	return updated, nil
-}
-
-// ResolveDecision handles a human clicking an option on an inline DecisionCard (Layer 1).
-func (e *Engine) ResolveDecision(ctx context.Context, topicID, messageID, option, resolvedBy string) (store.Message, error) {
-	option = strings.TrimSpace(option)
-	if option == "" {
-		return store.Message{}, errors.New("option is required")
-	}
-	msg, err := e.store.GetMessage(ctx, messageID)
-	if err != nil {
-		return store.Message{}, err
-	}
-	if msg.TopicID != topicID || msg.Decision == nil {
-		return store.Message{}, store.ErrNotFound
-	}
-	if msg.Decision.Resolved != "" {
-		return msg, nil
-	}
-
-	msg.Decision.Resolved = option
-	msg.Decision.ResolvedBy = resolvedBy
-	msg.Decision.ResolvedAt = time.Now().UTC()
-	if err := e.store.UpdateMessage(ctx, msg); err != nil {
-		return store.Message{}, err
-	}
-	e.broker.Publish(topicID, SSEEvent{Type: "message_done", Data: msg})
-
-	// Reset DM budget and active needs_reply flag since human made a decision.
-	if tp, err := e.store.GetTopic(ctx, topicID); err == nil {
-		tp.DMCountUsed = 0
-		tp.NeedsReplyNote = ""
-		if tp.Archived {
-			tp.Archived = false
-			tp.ArchivedAt = nil
-		}
-		if msg.Seq > tp.LastReadSeq {
-			tp.LastReadSeq = msg.Seq
-		}
-		if updated, uErr := e.store.UpdateTopic(ctx, tp); uErr == nil {
-			e.publishTopicUpdated(updated)
-		}
-	}
-
-	// Special handling for legacy "stop here" decision cards.
-	if option == "先停在这里" {
-		e.updateTopicStatus(topicID, store.TopicIdle, i18n.Pick(e.resolvedLocale(ctx), "已暂停自动接力", "Auto-handoff paused"))
-		return msg, nil
-	}
-
-	// Record a concise human decision message and wake the waiting agent.
-	resumeTarget := msg.Decision.ResumeAgentID
-	if resumeTarget == "" {
-		resumeTarget = msg.AgentID
-	}
-	confirmMsg, err := e.store.CreateMessage(ctx, store.Message{
-		TopicID:    topicID,
-		SenderType: store.SenderUser,
-		SenderName: resolvedBy,
-		Content:    fmt.Sprintf("已拍板：%s（针对「%s」）", option, msg.Decision.Question),
-		Status:     store.StatusComplete,
-	})
-	if err != nil {
-		return msg, nil
-	}
-	_, _ = e.store.MarkTopicRead(ctx, topicID, confirmMsg.Seq)
-	e.broker.Publish(topicID, SSEEvent{Type: "message_created", Data: confirmMsg})
-
-	if resumeTarget != "" {
-		_ = e.dispatchTargets(topicID, []string{resumeTarget}, ModeExecute, confirmMsg, false, "用户已拍板，请按此决定继续推进", "", 0, "")
-	} else {
-		e.updateTopicStatus(topicID, store.TopicIdle, "")
-	}
-	return msg, nil
 }
 
 // interruptSlotForReplace cancels the currently running turn for (topicID, agentID)

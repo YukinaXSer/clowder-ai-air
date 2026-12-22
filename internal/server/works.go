@@ -575,7 +575,7 @@ func (s *Server) attachWorkCardToTopic(ctx context.Context, topicID, agentID, ag
 		SenderType: store.SenderSystem,
 		SenderName: agentName,
 		AgentID:    agentID,
-		WorkRef:    &cardRef,
+		WorkRefs:   []store.WorkCardRef{cardRef},
 		Status:     store.StatusComplete,
 	})
 	if mErr != nil {

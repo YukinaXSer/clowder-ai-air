@@ -287,9 +287,6 @@ type Topic struct {
 	Archived            bool              `json:"archived"`
 	ArchivedAt          *time.Time        `json:"archivedAt,omitempty"`
 	DMCountUsed         int               `json:"dmCountUsed"`
-	QueuePaused         bool              `json:"queuePaused,omitempty"`
-	QueuePauseReason    string            `json:"queuePauseReason,omitempty"`
-	QueueRevision       int64             `json:"queueRevision,omitempty"`
 	CreatedAt           time.Time         `json:"createdAt"`
 	UpdatedAt           time.Time         `json:"updatedAt"`
 	LastActivityAt      time.Time         `json:"lastActivityAt"`
@@ -421,16 +418,6 @@ type ActionIntent struct {
 	Title      string   `json:"title,omitempty"`
 }
 
-// DecisionCard represents an inline human decision prompt attached to a message.
-type DecisionCard struct {
-	Question      string    `json:"question"`
-	Options       []string  `json:"options"`
-	Resolved      string    `json:"resolved,omitempty"`
-	ResolvedBy    string    `json:"resolvedBy,omitempty"`
-	ResolvedAt    time.Time `json:"resolvedAt,omitempty"`
-	ResumeAgentID string    `json:"resumeAgentId,omitempty"`
-}
-
 // WorkKind categorizes published deliverable works in the global library.
 type WorkKind string
 
@@ -521,9 +508,7 @@ type Message struct {
 	ToolEvents       []ToolEvent     `json:"toolEvents,omitempty"`
 	RawToolEvents    json.RawMessage `json:"-"` // optional raw JSON passthrough for read-only HTTP responses
 	Action           *ActionIntent   `json:"action,omitempty"`
-	Decision         *DecisionCard   `json:"decision,omitempty"`
 	ApprovalID       string          `json:"approvalId,omitempty"`
-	WorkRef          *WorkCardRef    `json:"workRef,omitempty"`
 	WorkRefs         []WorkCardRef   `json:"workRefs,omitempty"`
 	EventMeta        *EventMeta      `json:"eventMeta,omitempty"`
 	ScheduleMeta     *ScheduleMeta   `json:"scheduleMeta,omitempty"`

@@ -61,40 +61,6 @@ export function formatAttSize(n: number): string {
   return `${(n / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-export function MobileDecisionBox({
-  msg,
-  onResolveDecision,
-}: {
-  msg: Message;
-  onResolveDecision: (msgId: string, option: string) => Promise<void>;
-}) {
-  const { L } = useI18n();
-  if (!msg.decision) return null;
-  return (
-    <div className={`m-decision-box${msg.decision.resolved ? " is-done" : ""}`}>
-      <div className="m-decision-q">
-        {msg.decision.resolved
-          ? L(`已拍板：${msg.decision.resolved}`, `Decided: ${msg.decision.resolved}`)
-          : msg.decision.question}
-      </div>
-      {!msg.decision.resolved && (
-        <div className="m-decision-opts">
-          {msg.decision.options.map((opt, idx) => (
-            <button
-              key={opt}
-              type="button"
-              className={`btn btn-sm${idx === 0 ? " primary" : " subtle"}`}
-              onClick={() => void onResolveDecision(msg.id, opt)}
-            >
-              {opt}
-            </button>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
 export interface MobileUserMessageProps {
   msg: Message;
   topicId: string;
@@ -381,7 +347,6 @@ export function MobileSystemMessage({
   workPreview,
   openWork,
   onResolveApproval,
-  onResolveDecision,
   onOpenFile,
   onFillComposer,
   onOpenLightbox,
@@ -399,7 +364,6 @@ export function MobileSystemMessage({
     approvalId: string,
     body: { decision: "approve" | "reject" | "choose"; option?: string; reason?: string },
   ) => Promise<void>;
-  onResolveDecision: (msgId: string, option: string) => Promise<void>;
   onOpenFile: (path: string) => void;
   onFillComposer: (text: string) => void;
   onOpenLightbox: (img: { src: string; alt?: string; fileRef?: string }) => void;
@@ -450,7 +414,6 @@ export function MobileSystemMessage({
           onResolve={onResolveApproval}
         />
       )}
-      <MobileDecisionBox msg={msg} onResolveDecision={onResolveDecision} />
     </div>
   );
 }
@@ -693,14 +656,13 @@ export type MobileAgentMessageProps = MobileMessageSharedProps & {
     approvalId: string,
     body: { decision: "approve" | "reject" | "choose"; option?: string; reason?: string },
   ) => Promise<void>;
-  onResolveDecision: (msgId: string, option: string) => Promise<void>;
 };
 
 export function MobileAgentMessage(props: MobileAgentMessageProps) {
   const {
     msg, agent, isLead, runtimeMeta, topicId, agents, worksById, worksList, approval,
     copied, infoOpen, silentHint, workPreview, openWork, onToggleInfo, onCopyText,
-    onResolveApproval, onResolveDecision, onOpenFile, onFillComposer, onOpenLightbox,
+    onResolveApproval, onOpenFile, onFillComposer, onOpenLightbox,
   } = props;
   const { L } = useI18n();
   const timelineBlocks = buildMessageTimeline(msg);
@@ -775,7 +737,6 @@ export function MobileAgentMessage(props: MobileAgentMessageProps) {
           onResolve={onResolveApproval}
         />
       )}
-      <MobileDecisionBox msg={msg} onResolveDecision={onResolveDecision} />
       {msg.errorText && <div className="msg-error">{msg.errorText}</div>}
     </article>
   );

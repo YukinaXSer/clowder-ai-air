@@ -11,23 +11,58 @@ import (
 	"github.com/google/uuid"
 )
 
-const messageSelectCols = `
-	id, topic_id, seq, channel, sender_type, sender_name, agent_id, recipient_agent_id,
-	peer_topic_id, peer_topic_title, peer_direction, content, attachments_json, thinking,
-	tool_events_json, action_json, decision_json, approval_id, work_ref_json, work_refs_json, event_meta_json, schedule_meta_json, routing_note, ping_reason, status,
-	trigger_message_id, hop_depth, usage_json, error_text, stream_rev, created_at, updated_at`
-
-const messageSelectColsLegacy = `
-	id, topic_id, seq, channel, sender_type, sender_name, agent_id, recipient_agent_id,
-	peer_topic_id, peer_topic_title, peer_direction, content, attachments_json, thinking,
-	tool_events_json, action_json, decision_json, approval_id, work_ref_json, work_refs_json, event_meta_json, schedule_meta_json, routing_note, ping_reason, status,
-	trigger_message_id, hop_depth, usage_json, error_text, 0 AS stream_rev, created_at, updated_at`
-
+// messageSelectSQL builds the message column projection dynamically so a live instance
+// remains compatible both with legacy DBs (missing stream_rev) and with a successor
+// instance that drops deprecated work_ref_json mid-handover (ADR 014).
 func (s *Store) messageSelectSQL() string {
-	if s.hasStreamRevCol {
-		return messageSelectCols
+	workRefExpr := "'' AS work_ref_json"
+	if s.hasWorkRefCol.Load() {
+		workRefExpr = "work_ref_json"
 	}
-	return messageSelectColsLegacy
+	streamRevExpr := "0 AS stream_rev"
+	if s.hasStreamRevCol {
+		streamRevExpr = "stream_rev"
+	}
+	return `
+	id, topic_id, seq, channel, sender_type, sender_name, agent_id, recipient_agent_id,
+	peer_topic_id, peer_topic_title, peer_direction, content, attachments_json, thinking,
+	tool_events_json, action_json, approval_id, ` + workRefExpr + `, work_refs_json, event_meta_json, schedule_meta_json, routing_note, ping_reason, status,
+	trigger_message_id, hop_depth, usage_json, error_text, ` + streamRevExpr + `, created_at, updated_at`
+}
+
+type queryRunner interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+func isMissingWorkRefColErr(err error) bool {
+	return err != nil && strings.Contains(strings.ToLower(err.Error()), "no such column: work_ref_json")
+}
+
+// queryMessageRows executes a SELECT built with s.messageSelectSQL() and transparently
+// degrades to the work_refs_json-only projection if a successor drops work_ref_json
+// while this instance is still draining during hot handover (ADR 014).
+func (s *Store) queryMessageRows(ctx context.Context, qr queryRunner, buildQuery func(selectCols string) string, args ...any) (*sql.Rows, error) {
+	rows, err := qr.QueryContext(ctx, buildQuery(s.messageSelectSQL()), args...)
+	if err != nil && s.hasWorkRefCol.Load() && isMissingWorkRefColErr(err) {
+		s.hasWorkRefCol.Store(false)
+		return qr.QueryContext(ctx, buildQuery(s.messageSelectSQL()), args...)
+	}
+	return rows, err
+}
+
+func (s *Store) querySingleMessage(ctx context.Context, qr queryRunner, buildQuery func(selectCols string) string, args ...any) (Message, error) {
+	rows, err := s.queryMessageRows(ctx, qr, buildQuery, args...)
+	if err != nil {
+		return Message{}, err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return Message{}, err
+		}
+		return Message{}, ErrNotFound
+	}
+	return scanMessage(rows)
 }
 
 func (s *Store) CreateMessage(ctx context.Context, m Message) (Message, error) {
@@ -64,17 +99,17 @@ func (s *Store) CreateMessage(ctx context.Context, m Message) (Message, error) {
 	}
 	m.Seq = nextSeq
 
-	usageJSON, actionJSON, decisionJSON, workRefJSON, eventMetaJSON, scheduleMetaJSON := marshalMessageMetaColumns(m)
+	usageJSON, actionJSON, eventMetaJSON, scheduleMetaJSON := marshalMessageMetaColumns(m)
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO messages (
 			id, topic_id, seq, channel, sender_type, sender_name, agent_id, recipient_agent_id,
 			peer_topic_id, peer_topic_title, peer_direction, content, attachments_json, thinking,
-			tool_events_json, action_json, decision_json, approval_id, work_ref_json, work_refs_json, event_meta_json, schedule_meta_json, routing_note, ping_reason, status,
+			tool_events_json, action_json, approval_id, work_refs_json, event_meta_json, schedule_meta_json, routing_note, ping_reason, status,
 			trigger_message_id, hop_depth, usage_json, error_text, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		m.ID, m.TopicID, m.Seq, string(m.Channel), string(m.SenderType), m.SenderName, m.AgentID, m.RecipientAgentID,
 		m.PeerTopicID, m.PeerTopicTitle, string(m.PeerDirection), m.Content, marshalJSON(m.Attachments, "[]"), m.Thinking,
-		marshalJSON(m.ToolEvents, "[]"), actionJSON, decisionJSON, m.ApprovalID, workRefJSON, marshalJSON(m.WorkRefs, "[]"), eventMetaJSON, scheduleMetaJSON, m.RoutingNote, m.PingReason, string(m.Status),
+		marshalJSON(m.ToolEvents, "[]"), actionJSON, m.ApprovalID, marshalJSON(m.WorkRefs, "[]"), eventMetaJSON, scheduleMetaJSON, m.RoutingNote, m.PingReason, string(m.Status),
 		m.TriggerMessageID, m.HopDepth, usageJSON, m.ErrorText, formatSortableTimestamp(now),
 	)
 	if err != nil {
@@ -93,18 +128,12 @@ func (s *Store) CreateMessage(ctx context.Context, m Message) (Message, error) {
 	return m, nil
 }
 
-func marshalMessageMetaColumns(m Message) (usageJSON, actionJSON, decisionJSON, workRefJSON, eventMetaJSON, scheduleMetaJSON string) {
+func marshalMessageMetaColumns(m Message) (usageJSON, actionJSON, eventMetaJSON, scheduleMetaJSON string) {
 	if m.Usage != nil {
 		usageJSON = marshalJSON(m.Usage, "")
 	}
 	if m.Action != nil {
 		actionJSON = marshalJSON(m.Action, "")
-	}
-	if m.Decision != nil {
-		decisionJSON = marshalJSON(m.Decision, "")
-	}
-	if m.WorkRef != nil {
-		workRefJSON = marshalJSON(m.WorkRef, "")
 	}
 	if m.EventMeta != nil {
 		eventMetaJSON = marshalJSON(m.EventMeta, "")
@@ -200,16 +229,13 @@ func (s *Store) DeleteMessage(ctx context.Context, messageID string) error {
 }
 
 func (s *Store) GetMessage(ctx context.Context, id string) (Message, error) {
-	row := s.db.QueryRowContext(ctx, `SELECT `+s.messageSelectSQL()+` FROM messages WHERE id = ?`, id)
-	m, err := scanMessage(row)
-	if errors.Is(err, sql.ErrNoRows) {
-		return Message{}, ErrNotFound
-	}
-	return m, err
+	return s.querySingleMessage(ctx, s.db, func(cols string) string {
+		return `SELECT ` + cols + ` FROM messages WHERE id = ?`
+	}, id)
 }
 
 func (s *Store) UpdateMessage(ctx context.Context, m Message) error {
-	usageJSON, actionJSON, decisionJSON, _, _, _ := marshalMessageMetaColumns(m)
+	usageJSON, actionJSON, _, _ := marshalMessageMetaColumns(m)
 	if m.ToolEvents == nil {
 		m.ToolEvents = []ToolEvent{}
 	}
@@ -220,20 +246,20 @@ func (s *Store) UpdateMessage(ctx context.Context, m Message) error {
 		nowStr := formatSortableTimestamp(time.Now())
 		_, err := s.db.ExecContext(ctx, `
 			UPDATE messages SET
-				content = ?, attachments_json = ?, thinking = ?, tool_events_json = ?, action_json = ?, decision_json = ?,
+				content = ?, attachments_json = ?, thinking = ?, tool_events_json = ?, action_json = ?,
 				routing_note = ?, ping_reason = ?, status = ?, usage_json = ?, error_text = ?, stream_rev = 0, updated_at = ?
 			WHERE id = ?`,
-			m.Content, marshalJSON(m.Attachments, "[]"), m.Thinking, marshalJSON(m.ToolEvents, "[]"), actionJSON, decisionJSON,
+			m.Content, marshalJSON(m.Attachments, "[]"), m.Thinking, marshalJSON(m.ToolEvents, "[]"), actionJSON,
 			m.RoutingNote, m.PingReason, string(m.Status), usageJSON, m.ErrorText, nowStr, m.ID,
 		)
 		return err
 	}
 	_, err := s.db.ExecContext(ctx, `
 		UPDATE messages SET
-			content = ?, attachments_json = ?, thinking = ?, tool_events_json = ?, action_json = ?, decision_json = ?,
+			content = ?, attachments_json = ?, thinking = ?, tool_events_json = ?, action_json = ?,
 			routing_note = ?, ping_reason = ?, status = ?, usage_json = ?, error_text = ?
 		WHERE id = ?`,
-		m.Content, marshalJSON(m.Attachments, "[]"), m.Thinking, marshalJSON(m.ToolEvents, "[]"), actionJSON, decisionJSON,
+		m.Content, marshalJSON(m.Attachments, "[]"), m.Thinking, marshalJSON(m.ToolEvents, "[]"), actionJSON,
 		m.RoutingNote, m.PingReason, string(m.Status), usageJSON, m.ErrorText, m.ID,
 	)
 	return err
@@ -388,7 +414,7 @@ func mergeStoredWorkRefs(workRefsRaw string, next []WorkCardRef) []WorkCardRef {
 // Messages that already produced output at their seq stay anchored at their original position.
 func (s *Store) FinalizeMessage(ctx context.Context, m Message) (Message, error) {
 	now := time.Now().UTC()
-	usageJSON, actionJSON, decisionJSON, _, _, _ := marshalMessageMetaColumns(m)
+	usageJSON, actionJSON, _, _ := marshalMessageMetaColumns(m)
 	if m.ToolEvents == nil {
 		m.ToolEvents = []ToolEvent{}
 	}
@@ -435,12 +461,12 @@ func (s *Store) FinalizeMessage(ctx context.Context, m Message) (Message, error)
 
 	_, err = tx.ExecContext(ctx, `
 		UPDATE messages SET
-			seq = ?, content = ?, attachments_json = ?, thinking = ?, tool_events_json = ?, action_json = ?, decision_json = ?,
+			seq = ?, content = ?, attachments_json = ?, thinking = ?, tool_events_json = ?, action_json = ?,
 			work_refs_json = ?, routing_note = ?, ping_reason = ?, status = ?, usage_json = ?, error_text = ?, created_at = ?,
 			stream_rev = CASE WHEN ? != 'streaming' THEN 0 ELSE stream_rev END,
 			updated_at = CASE WHEN ? != '' THEN ? ELSE updated_at END
 		WHERE id = ?`,
-		m.Seq, m.Content, marshalJSON(m.Attachments, "[]"), m.Thinking, marshalJSON(m.ToolEvents, "[]"), actionJSON, decisionJSON,
+		m.Seq, m.Content, marshalJSON(m.Attachments, "[]"), m.Thinking, marshalJSON(m.ToolEvents, "[]"), actionJSON,
 		marshalJSON(m.WorkRefs, "[]"), m.RoutingNote, m.PingReason, string(m.Status), usageJSON, m.ErrorText, formatSortableTimestamp(createdAt),
 		string(m.Status), updatedAtStr, updatedAtStr, m.ID,
 	)
@@ -498,7 +524,9 @@ func (s *Store) UpsertMessageWorkRef(ctx context.Context, messageID string, ref 
 		return Message{}, err
 	}
 
-	updated, err := scanMessage(tx.QueryRowContext(ctx, `SELECT `+s.messageSelectSQL()+` FROM messages WHERE id = ?`, messageID))
+	updated, err := s.querySingleMessage(ctx, tx, func(cols string) string {
+		return `SELECT ` + cols + ` FROM messages WHERE id = ?`
+	}, messageID)
 	if err != nil {
 		return Message{}, err
 	}
@@ -514,12 +542,12 @@ func scanMessage(r scanner) (Message, error) {
 
 func scanMessageWithOpts(r scanner, rawToolEvents bool) (Message, error) {
 	var m Message
-	var channelRaw, peerDirRaw, senderRaw, statusRaw, attachmentsRaw, toolsRaw, actionRaw, decisionRaw, workRefRaw, workRefsRaw, eventMetaRaw, scheduleMetaRaw, usageRaw, createdRaw, updatedRaw string
+	var channelRaw, peerDirRaw, senderRaw, statusRaw, attachmentsRaw, toolsRaw, actionRaw, workRefRaw, workRefsRaw, eventMetaRaw, scheduleMetaRaw, usageRaw, createdRaw, updatedRaw string
 	var streamRev int64
 	err := r.Scan(
 		&m.ID, &m.TopicID, &m.Seq, &channelRaw, &senderRaw, &m.SenderName, &m.AgentID, &m.RecipientAgentID,
 		&m.PeerTopicID, &m.PeerTopicTitle, &peerDirRaw, &m.Content, &attachmentsRaw, &m.Thinking,
-		&toolsRaw, &actionRaw, &decisionRaw, &m.ApprovalID, &workRefRaw, &workRefsRaw, &eventMetaRaw, &scheduleMetaRaw, &m.RoutingNote, &m.PingReason, &statusRaw,
+		&toolsRaw, &actionRaw, &m.ApprovalID, &workRefRaw, &workRefsRaw, &eventMetaRaw, &scheduleMetaRaw, &m.RoutingNote, &m.PingReason, &statusRaw,
 		&m.TriggerMessageID, &m.HopDepth, &usageRaw, &m.ErrorText, &streamRev, &createdRaw, &updatedRaw,
 	)
 	if err != nil {
@@ -557,18 +585,26 @@ func scanMessageWithOpts(r scanner, rawToolEvents bool) (Message, error) {
 		unmarshalJSON(actionRaw, &act)
 		m.Action = &act
 	}
-	if decisionRaw != "" {
-		var dec DecisionCard
-		unmarshalJSON(decisionRaw, &dec)
-		m.Decision = &dec
+	if workRefsRaw != "" && workRefsRaw != "[]" {
+		unmarshalJSON(workRefsRaw, &m.WorkRefs)
 	}
+	// Legacy singular work_ref_json fallback during two-version removal (ADR 014):
+	// covers rows written by a draining predecessor or read via OpenReadOnly before migration.
 	if workRefRaw != "" {
 		var wr WorkCardRef
 		unmarshalJSON(workRefRaw, &wr)
-		m.WorkRef = &wr
-	}
-	if workRefsRaw != "" && workRefsRaw != "[]" {
-		unmarshalJSON(workRefsRaw, &m.WorkRefs)
+		if wr.WorkID != "" || wr.Slug != "" {
+			exists := false
+			for _, existing := range m.WorkRefs {
+				if (wr.WorkID != "" && existing.WorkID == wr.WorkID) || (wr.Slug != "" && existing.Slug == wr.Slug) {
+					exists = true
+					break
+				}
+			}
+			if !exists {
+				m.WorkRefs = append(m.WorkRefs, wr)
+			}
+		}
 	}
 	if eventMetaRaw != "" {
 		var em EventMeta

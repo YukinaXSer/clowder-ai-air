@@ -21,7 +21,6 @@ import { isSettled, type ReplyFoldMode } from "../lib/messageFold";
 import type { MessageTimelineBlock } from "../lib/messageTimeline";
 import { getHarnessInfo, type resolveMessageRuntime } from "../ui/AgentAvatar";
 import {
-  DecisionBox,
   formatTime,
   SpawnedTopicLinks,
 } from "./ChatTimelineRowParts";
@@ -323,7 +322,6 @@ export interface AgentMessageExtrasProps {
   onSendFromVisual: (text: string) => void;
   onOpenLightbox: (img: { src: string; alt?: string; fileRef?: string }) => void;
   onToggleBody: () => void;
-  onResolveDecision: (msgId: string, option: string) => Promise<void>;
   onResolveApproval?: (
     approvalId: string,
     body: { decision: "approve" | "reject" | "choose"; option?: string; reason?: string },
@@ -356,13 +354,6 @@ export function AgentMessageAttachmentsAndErrors(props: AgentMessageExtrasProps)
           approval={props.approval}
           agents={props.agents}
           onResolve={props.onResolveApproval}
-        />
-      )}
-      {m.decision && (
-        <DecisionBox
-          messageId={m.id}
-          decision={m.decision}
-          onResolveDecision={props.onResolveDecision}
         />
       )}
       {m.pingReason && (
@@ -600,7 +591,6 @@ export function SystemMessageRow({
   onFillComposer,
   onOpenWork,
   onOpenLightbox,
-  onResolveDecision,
   approval,
   onResolveApproval,
 }: {
@@ -616,7 +606,6 @@ export function SystemMessageRow({
   onFillComposer: (text: string) => void;
   onOpenWork: OpenWork;
   onOpenLightbox: (img: { src: string; alt?: string; fileRef?: string }) => void;
-  onResolveDecision: (msgId: string, option: string) => Promise<void>;
   approval?: Approval;
   onResolveApproval?: (
     approvalId: string,
@@ -668,14 +657,6 @@ export function SystemMessageRow({
           approval={approval}
           agents={agents}
           onResolve={onResolveApproval}
-        />
-      )}
-      {m.decision && (
-        <DecisionBox
-          messageId={m.id}
-          decision={m.decision}
-          flushLeft
-          onResolveDecision={onResolveDecision}
         />
       )}
     </div>

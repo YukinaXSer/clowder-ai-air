@@ -445,29 +445,6 @@ func (s *Server) handleDismissNeedsReply(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, updated)
 }
 
-func (s *Server) handleResolveDecision(w http.ResponseWriter, r *http.Request) {
-	topicID := r.PathValue("id")
-	msgID := r.PathValue("msgId")
-	var body struct {
-		Option     string `json:"option"`
-		ResolvedBy string `json:"resolvedBy"`
-	}
-	if err := decodeJSON(r, &body); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	msg, err := s.engine.ResolveDecision(r.Context(), topicID, msgID, body.Option, body.ResolvedBy)
-	if errors.Is(err, store.ErrNotFound) {
-		writeErr(w, http.StatusNotFound, err)
-		return
-	}
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, msg)
-}
-
 func (s *Server) handlePreviewRouting(w http.ResponseWriter, r *http.Request) {
 	topicID := r.PathValue("id")
 	var body struct {

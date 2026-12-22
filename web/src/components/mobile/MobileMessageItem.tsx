@@ -73,7 +73,6 @@ export interface MobileMessageItemProps {
     approvalId: string,
     body: { decision: "approve" | "reject" | "choose"; option?: string; reason?: string },
   ) => Promise<void>;
-  onResolveDecision: (msgId: string, option: string) => Promise<void>;
   onOpenFile: (path: string) => void;
   onFillComposer: (text: string) => void;
   onOpenLightbox: (img: { src: string; alt?: string; fileRef?: string }) => void;
@@ -120,7 +119,7 @@ function MobileWorkPreviewModal({
 export const MobileMessageItem = memo(function MobileMessageItem(props: MobileMessageItemProps) {
   const {
     msg, agent, isLead, runtimeMeta, agentRuntimeState, topicId, agents, agentById,
-    worksById, approval, onResolveApproval, onResolveDecision, onOpenFile,
+    worksById, approval, onResolveApproval, onOpenFile,
     onFillComposer, onOpenLightbox, onToast,
   } = props;
   const { L } = useI18n();
@@ -193,7 +192,6 @@ export const MobileMessageItem = memo(function MobileMessageItem(props: MobileMe
         worksById={worksById}
         approval={approval}
         onResolveApproval={onResolveApproval}
-        onResolveDecision={onResolveDecision}
       />
     );
   }
@@ -211,7 +209,6 @@ export const MobileMessageItem = memo(function MobileMessageItem(props: MobileMe
       onToggleInfo={() => setInfoOpen((v) => !v)}
       onCopyText={handleCopyText}
       onResolveApproval={onResolveApproval}
-      onResolveDecision={onResolveDecision}
     />
   );
 });

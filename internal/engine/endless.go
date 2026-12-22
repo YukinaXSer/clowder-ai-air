@@ -265,7 +265,7 @@ func (e *Engine) latestPublicTrigger(ctx context.Context, topicID string) (store
 		if m.Channel != store.ChannelPublic || m.Status == store.StatusStreaming {
 			continue
 		}
-		if strings.TrimSpace(m.Content) == "" && len(m.Attachments) == 0 && m.WorkRef == nil {
+		if strings.TrimSpace(m.Content) == "" && len(m.Attachments) == 0 && len(m.WorkRefs) == 0 {
 			continue
 		}
 		return m, true

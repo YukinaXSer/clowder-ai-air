@@ -85,10 +85,6 @@ func TestStoreTopicProjectsAndSettings(t *testing.T) {
 		AgentID:    "claude",
 		Content:    "思考中...",
 		Status:     StatusStreaming,
-		Decision: &DecisionCard{
-			Question: "刷新窗口设几天？",
-			Options:  []string{"7 天", "30 天"},
-		},
 	})
 	if err != nil || m2.Seq != 2 {
 		t.Fatalf("m2 seq expected 2, got %d, err=%v", m2.Seq, err)

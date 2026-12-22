@@ -64,6 +64,13 @@ var columnMigrationStatements = []string{
 	`ALTER TABLE messages ADD COLUMN attachments_json TEXT NOT NULL DEFAULT '[]'`,
 	`ALTER TABLE messages ADD COLUMN work_ref_json TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE messages ADD COLUMN work_refs_json TEXT NOT NULL DEFAULT '[]'`,
+	// Keep this backfill ahead of any next-release DROP COLUMN work_ref_json so late writes
+	// from a draining predecessor are backfilled before removing the column (ADR 014).
+	`UPDATE messages
+		SET work_refs_json = '[' || trim(work_ref_json) || ']'
+		WHERE trim(work_ref_json) != ''
+		  AND substr(trim(work_ref_json), 1, 1) = '{'
+		  AND (work_refs_json = '' OR work_refs_json = '[]')`,
 	`ALTER TABLE messages ADD COLUMN event_meta_json TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE messages ADD COLUMN approval_id TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE messages ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''`,
@@ -79,6 +86,7 @@ var columnMigrationStatements = []string{
 	`ALTER TABLE agents DROP COLUMN restrictions_json`,
 	`ALTER TABLE agents DROP COLUMN role`,
 	`ALTER TABLE agents DROP COLUMN persona`,
+	`ALTER TABLE topics DROP COLUMN auto_hops_used`,
 }
 
 func (s *Store) migrate(ctx context.Context) error {

@@ -1,4 +1,4 @@
-/* ChatPane — breadcrumbs, conversation stream, messages, DMs & decisions */
+/* ChatPane — breadcrumbs, conversation stream, messages & DMs */
 
 .icon-btn.has-wb-badge {
   width: auto;
@@ -900,36 +900,6 @@ button.dm-peer-topic:hover {
   55%, 100% {
     opacity: 0.15;
   }
-}
-
-.decision-box {
-  margin-top: 2px;
-  padding: 11px 13px;
-  border-radius: 10px;
-  background: var(--amber-tint);
-  display: flex;
-  flex-direction: column;
-  gap: 9px;
-}
-
-.decision-box.is-done {
-  background: var(--green-tint);
-}
-
-.decision-q {
-  font-size: 0.92857rem;
-  font-weight: 500;
-  color: var(--ink-strong);
-  user-select: text;
-  -webkit-user-select: text;
-  cursor: auto;
-}
-
-.decision-opts {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
 }
 
 .ping-note {

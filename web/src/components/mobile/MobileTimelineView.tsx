@@ -76,7 +76,6 @@ export interface MobileTimelineViewProps {
     approvalId: string,
     body: { decision: "approve" | "reject" | "choose"; option?: string; reason?: string },
   ) => Promise<void>;
-  onResolveDecision: (msgId: string, option: string) => Promise<void>;
   onOpenFile: (rawRef: string) => void;
   onFillComposer: (text: string) => void;
   onOpenLightbox: (req: LightboxOpenRequest) => void;
@@ -214,7 +213,6 @@ interface MobileTimelineMessagesProps {
   onLoadOlder: () => void;
   onSelectTopic: (tid: string) => void;
   onResolveApproval: MobileTimelineViewProps["onResolveApproval"];
-  onResolveDecision: MobileTimelineViewProps["onResolveDecision"];
   onOpenFile: (rawRef: string) => void;
   onFillComposer: (text: string) => void;
   onOpenLightbox: (req: LightboxOpenRequest) => void;
@@ -238,7 +236,6 @@ function MobileTimelineMessages({
   onLoadOlder,
   onSelectTopic,
   onResolveApproval,
-  onResolveDecision,
   onOpenFile,
   onFillComposer,
   onOpenLightbox,
@@ -299,7 +296,6 @@ function MobileTimelineMessages({
             worksById={worksById}
             approval={msg.approvalId ? topicApprovals[msg.approvalId] : undefined}
             onResolveApproval={onResolveApproval}
-            onResolveDecision={onResolveDecision}
             onOpenFile={onOpenFile}
             onFillComposer={onFillComposer}
             onOpenLightbox={onOpenLightbox}
@@ -459,7 +455,7 @@ export function MobileTimelineView(props: MobileTimelineViewProps) {
               loadingOlder={props.loadingOlder} timelineInnerRef={props.timelineInnerRef}
               topSentinelRef={props.topSentinelRef} L={props.L} onLoadOlder={props.onLoadOlder}
               onSelectTopic={props.onSelectTopic} onResolveApproval={props.onResolveApproval}
-              onResolveDecision={props.onResolveDecision} onOpenFile={props.onOpenFile}
+              onOpenFile={props.onOpenFile}
               onFillComposer={props.onFillComposer} onOpenLightbox={props.onOpenLightbox}
               onToast={props.onToast}
             />

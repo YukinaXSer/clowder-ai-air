@@ -235,7 +235,7 @@ func filterTurnHistoryMessages(
 		if seenIDs != nil && seenIDs[m.ID] {
 			continue
 		}
-		if strings.TrimSpace(m.Content) == "" && len(m.Attachments) == 0 && m.WorkRef == nil && !isTerminalAgentMessage(m) {
+		if strings.TrimSpace(m.Content) == "" && len(m.Attachments) == 0 && len(m.WorkRefs) == 0 && !isTerminalAgentMessage(m) {
 			continue
 		}
 		filtered = append(filtered, m)
@@ -335,6 +335,9 @@ func writeTurnTriggerSection(b *strings.Builder, selfID string, agentNames map[s
 		} else {
 			fmt.Fprintf(b, "[%s]", sender)
 		}
+	}
+	if workLines := formatWorkRefsLines(trigger.WorkRefs, c); len(workLines) > 0 {
+		fmt.Fprintf(b, "\n\n%s", strings.Join(workLines, "\n"))
 	}
 	if attBlock := formatAttachmentBlockForLocale(trigger.Attachments, loc); attBlock != "" {
 		fmt.Fprintf(b, "\n\n%s", attBlock)
@@ -528,8 +531,17 @@ func formatHistoryEntryForLocale(
 	if brief := formatAttachmentBriefForLocale(m.Attachments, loc); brief != "" {
 		lines = append(lines, brief)
 	}
-	if m.WorkRef != nil {
-		lines = append(lines, fmt.Sprintf(c.workPublishedFmt, m.WorkRef.Title, m.WorkRef.Slug, m.WorkRef.Version))
-	}
+	lines = append(lines, formatWorkRefsLines(m.WorkRefs, c)...)
 	return strings.Join(lines, "\n")
+}
+
+func formatWorkRefsLines(refs []store.WorkCardRef, c *turnPromptCopy) []string {
+	if len(refs) == 0 {
+		return nil
+	}
+	lines := make([]string, 0, len(refs))
+	for _, wr := range refs {
+		lines = append(lines, fmt.Sprintf(c.workPublishedFmt, wr.Title, wr.Slug, wr.Version))
+	}
+	return lines
 }

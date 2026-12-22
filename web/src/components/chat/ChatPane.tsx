@@ -89,7 +89,6 @@ interface ChatPaneProps {
   onSaveEndlessGoal?: (goal: string) => Promise<void>;
   onSetAgentEfforts?: (agentEfforts: Record<string, string>) => Promise<void>;
   onSend: (content: string, attachmentIds: string[], delivery?: DeliveryMode) => Promise<void>;
-  onResolveDecision: (msgId: string, option: string) => Promise<void>;
   approvalsById?: Map<string, Approval>;
   onResolveApproval?: (
     approvalId: string,
@@ -175,7 +174,6 @@ function useChatStableCallbacks(
   const callbacksRef = useRef({
     onOpenFileTab: props.onOpenFileTab,
     onSend: props.onSend,
-    onResolveDecision: props.onResolveDecision,
     onResolveApproval: props.onResolveApproval,
     onOpenWork: props.onOpenWork,
     onSelectTopic: props.onSelectTopic,
@@ -184,7 +182,6 @@ function useChatStableCallbacks(
   callbacksRef.current = {
     onOpenFileTab: props.onOpenFileTab,
     onSend: props.onSend,
-    onResolveDecision: props.onResolveDecision,
     onResolveApproval: props.onResolveApproval,
     onOpenWork: props.onOpenWork,
     onSelectTopic: props.onSelectTopic,
@@ -209,10 +206,6 @@ function useChatStableCallbacks(
     },
     [handleSendWithScroll],
   );
-
-  const handleResolveDecisionStable = useCallback((msgId: string, option: string) => {
-    return callbacksRef.current.onResolveDecision(msgId, option);
-  }, []);
 
   const handleResolveApprovalStable = useCallback(
     (
@@ -240,7 +233,6 @@ function useChatStableCallbacks(
     handleOpenFile,
     handleSendWithScroll,
     handleSendFromVisual,
-    handleResolveDecisionStable,
     handleResolveApprovalStable,
     handleOpenWorkStable,
     handleSelectTopicStable,
@@ -594,7 +586,6 @@ function ChatPaneTimelineSlot({
       onCopyUserMessage={dragCopy.handleCopyUserMessage}
       onReuseUserMessage={dragCopy.handleReuseUserMessage}
       onJumpToMessage={scroll.handleJumpToMessage}
-      onResolveDecision={cbs.handleResolveDecisionStable}
       onResolveApproval={props.onResolveApproval ? cbs.handleResolveApprovalStable : undefined}
       onOpenWork={cbs.handleOpenWorkStable}
       onOpenLightbox={onOpenLightbox}

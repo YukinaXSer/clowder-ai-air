@@ -17,11 +17,13 @@ import {
 } from "./bundle_budget.mjs";
 import {
   DEFAULT_LIMITS,
+  WIDE_TABLE_WARN_COLS,
   buildHotspotReport,
   buildInitialRatchet,
   computeRatcheted,
   evaluateRatchet,
   scanDocLinks,
+  scanStoreTableColumns,
   scanWorkspace,
 } from "./check.mjs";
 import {
@@ -1188,4 +1190,91 @@ test("scanDocLinks validates governance doc relative links, ignores non-paths, a
   t.after(noDocRepo.cleanup);
   const noDocScan = scanWorkspace(noDocRepo.dir, { files: noDocRepo.files });
   assert.deepEqual(noDocScan.docLinkIssues, []);
+});
+
+test("scanStoreTableColumns tracks effective columns across CREATE/ALTER/DROP and emits non-blocking wide-table warning at 40 cols", (t) => {
+  const mkCols = (n) =>
+    Array.from({ length: n }, (_, i) => `\tc${i + 1} TEXT NOT NULL DEFAULT ''`).join(",\n");
+
+  // 1) 39 effective columns (38 in CREATE + 2 ADD - 1 DROP) + constraints + comments + virtual table -> below 40, zero warnings
+  const underRepo = makeTempRepo({
+    "AGENTS.md": "# ok\n",
+    "internal/store/store_schema.go": [
+      "package store",
+      "const coreSchemaSQL = `",
+      "CREATE TABLE IF NOT EXISTS wide_ok (",
+      "\tid TEXT PRIMARY KEY, -- inline comment with , comma",
+      "/* block comment col_fake TEXT, */",
+      mkCols(37) + ",",
+      "\tPRIMARY KEY (id),",
+      "\tUNIQUE(id, c1),",
+      "\tFOREIGN KEY (c1) REFERENCES other(id),",
+      "\tCHECK (c1 != 'a,b'),",
+      "\tCONSTRAINT chk_ok CHECK (c2 != '')",
+      ");",
+      "CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(content);",
+      "`",
+    ].join("\n"),
+    "internal/store/store_migrations.go": [
+      "package store",
+      "var columnMigrationStatements = []string{",
+      "\t// `ALTER TABLE wide_ok ADD COLUMN commented_out TEXT`,",
+      "\t`ALTER TABLE wide_ok ADD COLUMN extra_a TEXT NOT NULL DEFAULT ''`,",
+      "\t`ALTER TABLE wide_ok ADD COLUMN extra_b TEXT NOT NULL DEFAULT ''`,",
+      "\t`ALTER TABLE wide_ok RENAME COLUMN extra_b TO extra_b_renamed`,",
+      "\t`ALTER TABLE wide_ok DROP COLUMN c37`,",
+      "}",
+    ].join("\n"),
+  });
+  t.after(underRepo.cleanup);
+
+  const underScan = scanWorkspace(underRepo.dir, { files: underRepo.files });
+  assert.equal(underScan.storeTables.length, 1, "virtual table must be ignored");
+  assert.equal(underScan.storeTables[0].table, "wide_ok");
+  assert.equal(underScan.storeTables[0].cols, 39, "1 id + 37 c* + 2 ADD - 1 DROP = 39");
+  assert.ok(underScan.storeTables[0].columns.includes("extra_b_renamed"));
+  assert.ok(!underScan.storeTables[0].columns.includes("c37"));
+  assert.ok(!underScan.storeTables[0].columns.includes("commented_out"));
+  const underRes = evaluateRatchet(underScan, {});
+  assert.equal(underRes.passed, true);
+  assert.deepEqual(underRes.warnings, []);
+
+  // 2) Adding 1 more column hits WIDE_TABLE_WARN_COLS (40) -> non-blocking warning, passed stays true, not persisted into ratchet.json
+  fs.writeFileSync(
+    path.join(underRepo.dir, "internal/store/store_migrations.go"),
+    [
+      "package store",
+      "var columnMigrationStatements = []string{",
+      "\t`ALTER TABLE wide_ok ADD COLUMN extra_a TEXT NOT NULL DEFAULT ''`,",
+      "\t`ALTER TABLE wide_ok ADD COLUMN extra_b TEXT NOT NULL DEFAULT ''`,",
+      "\t`ALTER TABLE wide_ok ADD COLUMN extra_c TEXT NOT NULL DEFAULT ''`,",
+      "\t`ALTER TABLE wide_ok DROP COLUMN c37`,",
+      "}",
+    ].join("\n"),
+  );
+  const warnScan = scanWorkspace(underRepo.dir, { files: underRepo.files });
+  assert.equal(warnScan.storeTables[0].cols, WIDE_TABLE_WARN_COLS);
+  assert.equal(warnScan.summary.wideTableWarnings, 1);
+  const warnRes = evaluateRatchet(warnScan, {});
+  assert.equal(warnRes.passed, true, "wide-table warning must be non-blocking");
+  assert.equal(warnRes.violations.length, 0);
+  assert.equal(warnRes.warnings.length, 1);
+  assert.equal(warnRes.warnings[0].rule, "wide-table-warn");
+  assert.equal(warnRes.warnings[0].actual, 40);
+  assert.equal(warnRes.warnings[0].limit, 40);
+
+  // 3) wideTableWarnCols must NOT be overridden by or persisted into ratchet.json limits
+  const ratchet = buildInitialRatchet(warnScan, DEFAULT_LIMITS);
+  assert.equal(Object.prototype.hasOwnProperty.call(ratchet.limits, "wideTableWarnCols"), false);
+  const overrideRes = evaluateRatchet(warnScan, { limits: { wideTableWarnCols: 99 } });
+  assert.equal(overrideRes.passed, true);
+  assert.equal(overrideRes.warnings.length, 1, "ratchet.limits.wideTableWarnCols must not silence wide-table warning");
+  assert.equal(overrideRes.warnings[0].limit, WIDE_TABLE_WARN_COLS);
+  const { next } = computeRatcheted(warnScan, { ...ratchet, limits: { ...ratchet.limits, wideTableWarnCols: 99 } });
+  assert.equal(Object.prototype.hasOwnProperty.call(next.limits, "wideTableWarnCols"), false);
+
+  // 4) Repo without store schema returns empty table list cleanly
+  const noStoreRepo = makeTempRepo({ "internal/a/a.go": "package a\nfunc OK() {}\n" });
+  t.after(noStoreRepo.cleanup);
+  assert.deepEqual(scanStoreTableColumns(noStoreRepo.dir, noStoreRepo.files), []);
 });
