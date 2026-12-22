@@ -17,7 +17,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -81,6 +80,10 @@ func (s *Server) handleUploadAttachment(w http.ResponseWriter, r *http.Request) 
 
 	r.Body = http.MaxBytesReader(w, r.Body, maxAttachmentBytes+256*1024)
 	if err := r.ParseMultipartForm(4 << 20); err != nil {
+		if hasHostPathError(err) {
+			writeErr(w, http.StatusInternalServerError, errors.New("failed to parse multipart upload"))
+			return
+		}
 		writeErr(w, http.StatusBadRequest, fmt.Errorf("invalid multipart upload (max %d MB): %w", maxAttachmentBytes/(1024*1024), err))
 		return
 	}
@@ -130,7 +133,7 @@ func (s *Server) resolveAttachmentUploadDir(ctx context.Context, topicID string)
 		return "", http.StatusServiceUnavailable, errors.New("attachment storage directory unavailable")
 	}
 	if err := os.MkdirAll(targetDir, 0o700); err != nil {
-		return "", http.StatusInternalServerError, err
+		return "", http.StatusInternalServerError, errors.New("failed to prepare attachment storage directory")
 	}
 	return targetDir, 0, nil
 }
@@ -140,7 +143,11 @@ func writeUploadedAttachmentFile(targetDir, rawFilename, headerContentType strin
 	head := make([]byte, 8192)
 	nHead, readErr := io.ReadFull(file, head)
 	if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
-		return "", "", "", http.StatusBadRequest, readErr
+		var maxErr *http.MaxBytesError
+		if errors.As(readErr, &maxErr) {
+			return "", "", "", http.StatusRequestEntityTooLarge, fmt.Errorf("file exceeds %d MB limit", maxAttachmentBytes/(1024*1024))
+		}
+		return "", "", "", http.StatusBadRequest, errors.New("failed to read uploaded file")
 	}
 	head = head[:nHead]
 
@@ -156,7 +163,8 @@ func writeUploadedAttachmentFile(targetDir, rawFilename, headerContentType strin
 	destPath := filepath.Join(targetDir, attID+"__"+origName)
 	out, err := os.OpenFile(destPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
-		return "", "", "", http.StatusInternalServerError, err
+		status, safeErr := sanitizeStorageWriteError(err, "failed to save uploaded attachment")
+		return "", "", "", status, safeErr
 	}
 
 	var written int64
@@ -166,7 +174,8 @@ func writeUploadedAttachmentFile(targetDir, rawFilename, headerContentType strin
 		if wErr != nil {
 			_ = out.Close()
 			_ = procutil.Remove(destPath)
-			return "", "", "", http.StatusInternalServerError, wErr
+			status, safeErr := sanitizeStorageWriteError(wErr, "failed to save uploaded attachment")
+			return "", "", "", status, safeErr
 		}
 	}
 
@@ -175,11 +184,20 @@ func writeUploadedAttachmentFile(targetDir, rawFilename, headerContentType strin
 	closeErr := out.Close()
 	if copyErr != nil {
 		_ = procutil.Remove(destPath)
-		return "", "", "", http.StatusBadRequest, copyErr
+		var maxErr *http.MaxBytesError
+		if errors.As(copyErr, &maxErr) {
+			return "", "", "", http.StatusRequestEntityTooLarge, fmt.Errorf("file exceeds %d MB limit", maxAttachmentBytes/(1024*1024))
+		}
+		if hasHostPathError(copyErr) {
+			status, safeErr := sanitizeStorageWriteError(copyErr, "failed to save uploaded attachment")
+			return "", "", "", status, safeErr
+		}
+		return "", "", "", http.StatusBadRequest, errors.New("failed to read uploaded file")
 	}
 	if closeErr != nil {
 		_ = procutil.Remove(destPath)
-		return "", "", "", http.StatusInternalServerError, closeErr
+		status, safeErr := sanitizeStorageWriteError(closeErr, "failed to save uploaded attachment")
+		return "", "", "", status, safeErr
 	}
 	if written > maxAttachmentBytes {
 		_ = procutil.Remove(destPath)
@@ -335,7 +353,7 @@ func (s *Server) resolveAndCommitAttachments(topicID string, ids []string) ([]st
 		return nil, errors.New("attachment storage unavailable")
 	}
 	if err := os.MkdirAll(topicDir, 0o700); err != nil {
-		return nil, err
+		return nil, errors.New("failed to prepare attachment storage directory")
 	}
 
 	seen := make(map[string]bool, len(ids))
@@ -363,7 +381,7 @@ func (s *Server) resolveAndCommitAttachments(topicID string, ids []string) ([]st
 		}
 		destPath := filepath.Join(topicDir, filepath.Base(fp))
 		if err := moveFile(fp, destPath); err != nil {
-			return nil, fmt.Errorf("commit attachment %q: %w", origName, err)
+			return nil, fmt.Errorf("failed to commit attachment %q", origName)
 		}
 		out = append(out, inspectAttachmentFile(attID, origName, destPath, topicID))
 	}
@@ -404,7 +422,7 @@ func serveAttachmentFile(w http.ResponseWriter, r *http.Request, fullPath, origN
 	}
 	f, err := os.Open(fullPath)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
+		writeErr(w, http.StatusInternalServerError, errors.New("failed to read attachment"))
 		return
 	}
 	defer f.Close()
@@ -529,33 +547,7 @@ func isSafeAttachmentID(id string) bool {
 }
 
 func sanitizeAttachmentName(raw string) string {
-	base := filepath.Base(strings.TrimSpace(raw))
-	base = strings.ReplaceAll(base, "/", "_")
-	base = strings.ReplaceAll(base, "\\", "_")
-	base = strings.ReplaceAll(base, "\x00", "")
-	var b strings.Builder
-	for _, r := range base {
-		if unicode.IsControl(r) {
-			continue
-		}
-		b.WriteRune(r)
-	}
-	cleaned := strings.TrimSpace(b.String())
-	cleaned = strings.TrimLeft(cleaned, ".")
-	if cleaned == "" || cleaned == "." || cleaned == ".." {
-		return "attachment"
-	}
-	runes := []rune(cleaned)
-	if len(runes) > 120 {
-		ext := filepath.Ext(cleaned)
-		extRunes := []rune(ext)
-		if len(extRunes) > 0 && len(extRunes) < 20 {
-			cleaned = string(runes[:120-len(extRunes)]) + ext
-		} else {
-			cleaned = string(runes[:120])
-		}
-	}
-	return cleaned
+	return sanitizeCrossPlatformFileName(raw, "attachment", 120)
 }
 
 func detectAttachmentMIME(filename, headerCT string, sample []byte) string {

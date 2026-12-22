@@ -8,51 +8,12 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"unicode"
 
 	"github.com/meow-club/clowder-ai-air/internal/opener"
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
 const maxWorkDownloadFiles = 10000
-
-// validateWorkDownloadFileName rejects names that could escape the downloads directory
-// or behave inconsistently across Windows file systems before any file is created.
-func validateWorkDownloadFileName(name string) error {
-	if name == "" || name == "." || name == ".." {
-		return fmt.Errorf("invalid file name %q", name)
-	}
-	if !filepath.IsLocal(name) || strings.ContainsAny(name, `/\:`) {
-		return fmt.Errorf("invalid file name %q", name)
-	}
-	if strings.HasSuffix(name, ".") || strings.HasSuffix(name, " ") {
-		return fmt.Errorf("file name must not end with a dot or space: %q", name)
-	}
-	for _, r := range name {
-		if unicode.IsControl(r) || strings.ContainsRune(`<>:"|?*`, r) {
-			return fmt.Errorf("file name contains invalid characters: %q", name)
-		}
-	}
-	if isReservedDeviceName(name) {
-		return fmt.Errorf("file name is reserved on Windows: %q", name)
-	}
-	return nil
-}
-
-func isReservedDeviceName(name string) bool {
-	base := name
-	if idx := strings.IndexByte(base, '.'); idx >= 0 {
-		base = base[:idx]
-	}
-	base = strings.ToUpper(strings.TrimSpace(base))
-	switch base {
-	case "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$":
-		return true
-	}
-	return len(base) == 4 &&
-		(strings.HasPrefix(base, "COM") || strings.HasPrefix(base, "LPT")) &&
-		base[3] >= '1' && base[3] <= '9'
-}
 
 func (s *Server) resolveWorkDownloadRoot(create bool) (string, error) {
 	fn := s.workDownloadsFn

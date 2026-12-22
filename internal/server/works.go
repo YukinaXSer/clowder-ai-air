@@ -1,7 +1,6 @@
 package server
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,10 +11,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/meow-club/clowder-ai-air/internal/engine"
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
@@ -97,137 +94,7 @@ func classifyWorkFile(fileName string, head []byte) (store.WorkKind, string, int
 }
 
 func sanitizeWorkFileName(name string) string {
-	base := filepath.Base(strings.TrimSpace(name))
-	base = strings.ReplaceAll(base, "\x00", "")
-	base = strings.ReplaceAll(base, "/", "_")
-	base = strings.ReplaceAll(base, "\\", "_")
-	if base == "" || base == "." || base == ".." {
-		return "work.bin"
-	}
-	if len(base) > 160 {
-		ext := filepath.Ext(base)
-		stem := strings.TrimSuffix(base, ext)
-		if len(stem) > 140 {
-			stem = stem[:140]
-		}
-		base = stem + ext
-	}
-	return base
-}
-
-const excerptBytes = 4096
-
-func isTextExcerptCandidate(fileName, mimeType string) (ok, isMarkdown bool) {
-	ext, media := strings.ToLower(filepath.Ext(fileName)), workMediaType(mimeType)
-	switch ext {
-	case ".html", ".htm", ".pdf", ".doc", ".docx", ".ppt", ".pptx", ".xls", ".xlsx", ".zip", ".gz", ".rar", ".7z", ".tar", ".bin", ".rtf", ".odt", ".ods", ".odp":
-		return false, false
-	}
-	if safeMediaMIMEs[ext] != "" || workAudioVideoMIMEs[ext] != "" || media == "text/html" || (media != "" && media != "application/octet-stream" && media != "application/json" && !strings.HasPrefix(media, "text/")) {
-		return false, false
-	}
-	switch ext {
-	case ".md", ".markdown":
-		return true, true
-	case ".txt", ".log", ".csv", ".json":
-		ok = true
-	}
-	_, code := extToLang[ext]
-	return ok || code || strings.HasPrefix(media, "text/") || media == "application/json", media == "text/markdown"
-}
-
-var (
-	excerptPrefix = regexp.MustCompile(`^(?:(?:#{1,6}|[-*+]|\d+[.)]|\[[ xX]\])\s+|>\s*)+`)
-	excerptLink   = regexp.MustCompile(`!?\[([^]]*)\]\([^)]*\)`)
-	excerptCode   = regexp.MustCompile("`([^`]+)`")
-	excerptMarkup = regexp.MustCompile("\\*\\*([^*]+)\\*\\*|__([^_]+)__|~~([^~]+)~~|\\*([^*]+)\\*")
-)
-
-func cleanExcerptLine(line string) string {
-	line = excerptPrefix.ReplaceAllString(line, "")
-	if strings.Trim(line, "|-: \t") == "" || strings.Trim(line, "* \t") == "" || strings.Trim(line, "_ \t") == "" {
-		return ""
-	}
-	line = excerptLink.ReplaceAllString(line, "$1")
-	line = excerptCode.ReplaceAllString(line, "$1")
-	line = excerptMarkup.ReplaceAllString(line, "$1$2$3$4")
-	if strings.Contains(line, "|") {
-		cells := strings.Split(line, "|")
-		nonempty := cells[:0]
-		for _, cell := range cells {
-			if cell = strings.TrimSpace(cell); cell != "" {
-				nonempty = append(nonempty, cell)
-			}
-		}
-		line = strings.Join(nonempty, " · ")
-	}
-	return strings.Join(strings.Fields(line), " ")
-}
-
-func extractDocExcerpt(data []byte, truncated, isMarkdown bool) string {
-	if truncated {
-		// Only a valid but incomplete final rune can be caused by the read limit.
-		for i := len(data) - 1; i >= 0 && len(data)-i < utf8.UTFMax; i-- {
-			if utf8.RuneStart(data[i]) {
-				if !utf8.FullRune(data[i:]) {
-					data = data[:i]
-				}
-				break
-			}
-		}
-	}
-	if len(data) == 0 || bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) {
-		return ""
-	}
-	raw := strings.TrimPrefix(string(data), "\uFEFF")
-	lines := strings.Split(strings.ReplaceAll(strings.ReplaceAll(raw, "\r\n", "\n"), "\r", "\n"), "\n")
-	if isMarkdown && strings.TrimSpace(lines[0]) == "---" {
-		lines = lines[1:]
-		for i, line := range lines {
-			if t := strings.TrimSpace(line); t == "---" || t == "..." {
-				lines = lines[i+1:]
-				break
-			}
-		}
-	}
-	var body, code []string
-	var fence string
-	for _, line := range lines {
-		t := strings.TrimSpace(line)
-		if t == "" {
-			continue
-		}
-		if isMarkdown {
-			if fence != "" {
-				if strings.HasPrefix(t, fence) && strings.Trim(t, fence[:1]) == "" {
-					fence = ""
-				} else if len(code) < 4 {
-					code = append(code, t)
-				}
-				continue
-			}
-			if strings.HasPrefix(t, "```") || strings.HasPrefix(t, "~~~") {
-				fence = t[:len(t)-len(strings.TrimLeft(t, t[:1]))]
-				continue
-			}
-			t = cleanExcerptLine(t)
-		}
-		if t != "" {
-			body = append(body, t)
-		}
-		if len(body) == 4 {
-			break
-		}
-	}
-	if len(body) == 0 {
-		body = code
-	}
-	joined := strings.Join(body, "\n")
-	runes := []rune(joined)
-	if len(runes) > 220 {
-		return strings.TrimSpace(string(runes[:220])) + "…"
-	}
-	return joined
+	return sanitizeCrossPlatformFileName(name, "work.bin", 160)
 }
 
 func (s *Server) decorateWork(w *store.Work) {
@@ -330,6 +197,10 @@ func (s *Server) handlePublishWork(w http.ResponseWriter, r *http.Request) {
 
 	r.Body = http.MaxBytesReader(w, r.Body, maxWorkMediaBytes+512*1024)
 	if err := r.ParseMultipartForm(4 << 20); err != nil {
+		if hasHostPathError(err) {
+			writeErr(w, http.StatusInternalServerError, errors.New("failed to parse multipart upload"))
+			return
+		}
 		writeErr(w, http.StatusBadRequest, fmt.Errorf("invalid multipart upload: %w", err))
 		return
 	}
@@ -404,6 +275,7 @@ func (s *Server) publishWork(ctx context.Context, in workPublishInput) (workPubl
 		excerpt = extractDocExcerpt(head, writtenTail > 0, md)
 	}
 
+	var createdWorkDir, createdVersionDir, movedDestPath string
 	work, ver, err := s.store.PublishWork(ctx, store.PublishWorkParams{
 		Slug: slug, Title: title, Kind: kind,
 		TopicID: topicID, TopicTitle: topicTitle, ProjectName: projectName,
@@ -411,18 +283,45 @@ func (s *Server) publishWork(ctx context.Context, in workPublishInput) (workPubl
 		FileName: fileName, MimeType: mimeType,
 		Note: strings.TrimSpace(in.Note), Excerpt: excerpt, SourcePath: strings.TrimSpace(in.SourcePath),
 	}, func(workID string, version int) (string, int64, error) {
+		workDir := filepath.Join(in.Root, workID)
 		relDir := filepath.Join(workID, fmt.Sprintf("v%d", version))
-		if mkErr := os.MkdirAll(filepath.Join(in.Root, relDir), 0o700); mkErr != nil {
+		versionDir := filepath.Join(in.Root, relDir)
+		if _, statErr := os.Stat(workDir); errors.Is(statErr, os.ErrNotExist) {
+			createdWorkDir = workDir
+		}
+		if _, statErr := os.Stat(versionDir); errors.Is(statErr, os.ErrNotExist) {
+			createdVersionDir = versionDir
+		}
+		if mkErr := os.MkdirAll(versionDir, 0o700); mkErr != nil {
 			return "", 0, mkErr
 		}
 		relPath := filepath.Join(relDir, fileName)
-		if mvErr := procutil.RenameWithRetry(tmpPath, filepath.Join(in.Root, relPath)); mvErr != nil {
+		destPath := filepath.Join(in.Root, relPath)
+		renameFn := s.workSnapshotRenameFn
+		if renameFn == nil {
+			renameFn = procutil.RenameWithRetry
+		}
+		if mvErr := renameFn(tmpPath, destPath); mvErr != nil {
 			return "", 0, mvErr
 		}
+		movedDestPath = destPath
 		cleanupTmp = false
 		return filepath.ToSlash(relPath), totalSize, nil
 	})
 	if err != nil {
+		if movedDestPath != "" {
+			_ = procutil.Remove(movedDestPath)
+		}
+		if createdVersionDir != "" {
+			_ = procutil.Remove(createdVersionDir)
+		}
+		if createdWorkDir != "" {
+			_ = procutil.Remove(createdWorkDir)
+		}
+		if hasHostPathError(err) || strings.Contains(err.Error(), in.Root) {
+			status, safeErr := sanitizeStorageWriteError(err, "failed to save work snapshot")
+			return workPublication{}, status, safeErr
+		}
 		return workPublication{}, http.StatusInternalServerError, err
 	}
 
@@ -513,11 +412,13 @@ func buildWorkSlugAndTitle(rawSlug, rawTitle, topicID, fileName string) (string,
 func stageWorkUploadTemp(worksRoot string, head []byte, file io.Reader, maxBytes int64, kind store.WorkKind) (string, int64, int64, int, error) {
 	// Stage to a temporary file first to validate size before opening the SQLite write transaction.
 	if err := os.MkdirAll(worksRoot, 0o700); err != nil {
-		return "", 0, 0, http.StatusInternalServerError, err
+		status, safeErr := sanitizeStorageWriteError(err, "failed to prepare work storage directory")
+		return "", 0, 0, status, safeErr
 	}
 	tmpFile, err := os.CreateTemp(worksRoot, ".upload-*")
 	if err != nil {
-		return "", 0, 0, http.StatusInternalServerError, err
+		status, safeErr := sanitizeStorageWriteError(err, "failed to stage uploaded work file")
+		return "", 0, 0, status, safeErr
 	}
 	tmpPath := tmpFile.Name()
 	cleanup := func() {
@@ -527,16 +428,26 @@ func stageWorkUploadTemp(worksRoot string, head []byte, file io.Reader, maxBytes
 	writtenHead, err := tmpFile.Write(head)
 	if err != nil {
 		cleanup()
-		return "", 0, 0, http.StatusInternalServerError, err
+		status, safeErr := sanitizeStorageWriteError(err, "failed to stage uploaded work file")
+		return "", 0, 0, status, safeErr
 	}
 	writtenTail, err := io.Copy(tmpFile, io.LimitReader(file, maxBytes-int64(writtenHead)+1))
 	if err != nil {
 		cleanup()
-		return "", 0, 0, http.StatusInternalServerError, err
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			return "", 0, 0, http.StatusRequestEntityTooLarge, fmt.Errorf("file exceeds limit of %d MB for kind %s", maxBytes/(1024*1024), kind)
+		}
+		if hasHostPathError(err) {
+			status, safeErr := sanitizeStorageWriteError(err, "failed to stage uploaded work file")
+			return "", 0, 0, status, safeErr
+		}
+		return "", 0, 0, http.StatusBadRequest, errors.New("failed to read uploaded file")
 	}
 	if err := tmpFile.Close(); err != nil {
 		_ = procutil.Remove(tmpPath)
-		return "", 0, 0, http.StatusInternalServerError, err
+		status, safeErr := sanitizeStorageWriteError(err, "failed to stage uploaded work file")
+		return "", 0, 0, status, safeErr
 	}
 	totalSize := int64(writtenHead) + writtenTail
 	if totalSize > maxBytes {
@@ -678,7 +589,7 @@ func (s *Server) handleGetWorkVersionRaw(w http.ResponseWriter, r *http.Request)
 			writeErr(w, http.StatusNotFound, errors.New("snapshot file missing"))
 			return
 		}
-		writeErr(w, http.StatusInternalServerError, err)
+		writeErr(w, http.StatusInternalServerError, errors.New("failed to read snapshot file"))
 		return
 	}
 	defer f.Close()
