@@ -718,15 +718,31 @@ func resolveArchivedAtRaw(t, existing Topic) string {
 }
 
 func (s *Store) DeleteTopic(ctx context.Context, id string) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM topics WHERE id = ?`, id)
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return ErrNotFound
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
+	defer func() { _ = tx.Rollback() }()
+
+	childrenOf, err := loadTopicChildrenMapTx(ctx, tx)
+	if err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM topics WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
-	return nil
+	if err := detachDeletedTopicReferencesTx(ctx, tx, id, childrenOf); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func normalizeAgentEfforts(in map[string]string) map[string]string {

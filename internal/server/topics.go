@@ -603,8 +603,32 @@ func (s *Server) handleSetTopicProjects(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) handleDeleteTopic(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	s.engine.Cancel(id, "")
-	err := s.store.DeleteTopic(r.Context(), id)
+	tp, err := s.store.GetTopic(r.Context(), id)
+	if errors.Is(err, store.ErrNotFound) {
+		writeErr(w, http.StatusNotFound, err)
+		return
+	}
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	if strings.TrimSpace(tp.ExternalKey) == store.CompanionTopicExternalKey {
+		writeErr(w, http.StatusBadRequest, errors.New("主猫日常话题受保护，不能彻底删除"))
+		return
+	}
+	var directChildIDs []string
+	if rels, rErr := s.store.ListRelatedTopics(r.Context(), tp); rErr == nil {
+		for _, rel := range rels {
+			if rel.Role == store.TopicRelChild {
+				directChildIDs = append(directChildIDs, rel.Topic.ID)
+			}
+		}
+	}
+	if s.engine != nil {
+		s.engine.Cancel(id, "")
+		s.engine.CancelEndlessTimer(id)
+	}
+	err = s.store.DeleteTopic(r.Context(), id)
 	if errors.Is(err, store.ErrNotFound) {
 		writeErr(w, http.StatusNotFound, err)
 		return
@@ -619,6 +643,13 @@ func (s *Server) handleDeleteTopic(w http.ResponseWriter, r *http.Request) {
 		ev := engine.SSEEvent{Type: "topic_deleted", Data: map[string]string{"topicId": id}}
 		s.engine.Broker().Publish(id, ev)
 		s.engine.Broker().Publish(engine.GlobalTopicKey, ev)
+		for _, childID := range directChildIDs {
+			if child, cErr := s.store.GetTopic(r.Context(), childID); cErr == nil {
+				childEv := engine.SSEEvent{Type: "topic_updated", Data: child}
+				s.engine.Broker().Publish(child.ID, childEv)
+				s.engine.Broker().Publish(engine.GlobalTopicKey, childEv)
+			}
+		}
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
