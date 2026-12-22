@@ -16,6 +16,7 @@ function useMemoryMutations({
   loadItems,
   loadDreams,
   setItems,
+  invalidateDreams,
 }: {
   debouncedQuery: string;
   scopeFilter: MemoryScope | "";
@@ -24,6 +25,7 @@ function useMemoryMutations({
   loadItems: (q: string, scope: MemoryScope | "") => Promise<void>;
   loadDreams: () => Promise<void>;
   setItems: Dispatch<SetStateAction<MemoryItem[]>>;
+  invalidateDreams: () => void;
 }) {
   const [runningDream, setRunningDream] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -66,7 +68,8 @@ function useMemoryMutations({
   const deleteItem = useCallback(async (item: MemoryItem) => {
     await api.deleteMemoryItem(item.id);
     setItems((prev) => prev.filter((entry) => entry.id !== item.id));
-  }, [setItems]);
+    invalidateDreams();
+  }, [setItems, invalidateDreams]);
 
   const runDream = useCallback(async () => {
     setRunningDream(true);
@@ -83,8 +86,9 @@ function useMemoryMutations({
   }, [reload]);
 
   const rollbackDream = useCallback(async (run: MemoryDreamRun) => {
-    await api.rollbackMemoryDream(run.id);
+    const res = await api.rollbackMemoryDream(run.id);
     await reload();
+    return res;
   }, [reload]);
 
   return { runningDream, refreshing, refreshAll, createItem, updateItem, deleteItem, runDream, rollbackDream };
@@ -97,6 +101,7 @@ export function useMemoryData({ debouncedQuery, scopeFilter, view }: UseMemoryDa
   const [itemsLoading, setItemsLoading] = useState(true);
   const [itemsErr, setItemsErr] = useState<string | null>(null);
   const [dreams, setDreams] = useState<MemoryDreamRun[]>([]);
+  const [dreamsVersion, setDreamsVersion] = useState(0);
   const [dreamsLoading, setDreamsLoading] = useState(false);
   const [dreamsErr, setDreamsErr] = useState<string | null>(null);
 
@@ -131,6 +136,13 @@ export function useMemoryData({ debouncedQuery, scopeFilter, view }: UseMemoryDa
     }
   }, []);
 
+  const invalidateDreams = useCallback(() => {
+    dreamsSeq.current += 1;
+    setDreams([]);
+    setDreamsErr(null);
+    setDreamsVersion((v) => v + 1);
+  }, []);
+
   const loadDreams = useCallback(async () => {
     const seq = ++dreamsSeq.current;
     setDreamsLoading(true);
@@ -139,6 +151,7 @@ export function useMemoryData({ debouncedQuery, scopeFilter, view }: UseMemoryDa
       if (seq !== dreamsSeq.current) return;
       setDreams(Array.isArray(res.runs) ? res.runs : []);
       setDreamsErr(null);
+      setDreamsVersion((v) => v + 1);
     } catch (e) {
       if (seq === dreamsSeq.current) setDreamsErr(errorText(e));
     } finally {
@@ -151,13 +164,13 @@ export function useMemoryData({ debouncedQuery, scopeFilter, view }: UseMemoryDa
   useEffect(() => { if (view === "dreams") void loadDreams(); }, [view, loadDreams]);
 
   const mutations = useMemoryMutations({
-    debouncedQuery, scopeFilter, view, loadStatus, loadItems, loadDreams, setItems,
+    debouncedQuery, scopeFilter, view, loadStatus, loadItems, loadDreams, setItems, invalidateDreams,
   });
 
   return {
     status, setStatus, statusErr, setStatusErr,
     items, itemsLoading, itemsErr,
-    dreams, dreamsLoading, dreamsErr,
+    dreams, dreamsVersion, dreamsLoading, dreamsErr,
     loadStatus, loadItems, loadDreams,
     ...mutations,
   };
