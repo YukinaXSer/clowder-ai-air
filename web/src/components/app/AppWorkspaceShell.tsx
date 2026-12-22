@@ -308,7 +308,7 @@ function AppSecondaryView(props: SecondaryViewProps) {
   const jumpToTopic = (topicId: string, msgId?: string) => {
     nav.openTopicById(topicId);
     workbench.setSceneExpanded(false);
-    if (msgId) workbench.setFocusMessageId(msgId);
+    workbench.requestFocusMessage(topicId, msgId);
   };
 
   if (nav.activeSidebarSlot) {

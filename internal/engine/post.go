@@ -458,13 +458,19 @@ func (e *Engine) PingHuman(ctx context.Context, in PingHumanInput) (PingHumanRes
 		)
 	}
 
-	// Attach reason to the sender's currently running turn so the finished message also carries `pingReason`.
+	// Attach reason to the sender's currently running turn so the finished message also carries `pingReason`,
+	// and persist immediately onto the active message so mid-turn inbox/notification jumps locate it right away.
+	var activeMsgID string
 	if fromID != "" {
 		e.mu.Lock()
 		if s := e.slots[slotKey{topicID: in.TopicID, agentID: fromID}]; s != nil && s.busy {
 			s.pingReason = reason
+			activeMsgID = s.activeMsgID
 		}
 		e.mu.Unlock()
+	}
+	if activeMsgID != "" {
+		_ = e.store.SetMessagePingReason(ctx, activeMsgID, reason)
 	}
 
 	tp.NeedsReplyNote = note

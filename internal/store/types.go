@@ -289,6 +289,8 @@ type Topic struct {
 	Status              TopicStatus       `json:"status"`
 	StatusNote          string            `json:"statusNote"`
 	NeedsReplyNote      string            `json:"needsReplyNote,omitempty"`
+	AttentionMessageID  string            `json:"attentionMessageId,omitempty"`
+	AttentionAgentID    string            `json:"attentionAgentId,omitempty"`
 	LastReadSeq         int64             `json:"lastReadSeq"`
 	UnreadCount         int               `json:"unreadCount"`
 	LeadAgentID         string            `json:"leadAgentId"`

@@ -348,6 +348,9 @@ func (e *Engine) finalizeNotifyEvent(
 	if note == "" {
 		note = fmt.Sprintf("来自 %s 的外部事件", sourceName)
 	}
+	eventMsg.RoutingNote = "已标为等你回复"
+	_ = e.store.UpdateMessage(context.Background(), eventMsg)
+	e.broker.Publish(tp.ID, SSEEvent{Type: "message_done", Data: eventMsg})
 	tp.Status = store.TopicNeedsReply
 	tp.NeedsReplyNote = note
 	tp.StatusNote = "外部事件提醒：" + note
@@ -355,9 +358,6 @@ func (e *Engine) finalizeNotifyEvent(
 		tp = updated
 		e.publishTopicUpdated(tp)
 	}
-	eventMsg.RoutingNote = "已标为等你回复"
-	_ = e.store.UpdateMessage(context.Background(), eventMsg)
-	e.broker.Publish(tp.ID, SSEEvent{Type: "message_done", Data: eventMsg})
 	finalizeReceipt("notified", false)
 	return EventResult{
 		Accepted:  true,

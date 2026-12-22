@@ -353,7 +353,7 @@ func (s *Store) hydrateTopicsMeta(ctx context.Context, topics []Topic) error {
 		}
 		topics[i].ParticipantAgentIDs = mergeTopicParticipantIDs(topics[i], participantsByTopic[topics[i].ID])
 	}
-	return nil
+	return s.hydrateTopicAttentionTargets(ctx, topics)
 }
 
 func (s *Store) GetTopic(ctx context.Context, id string) (Topic, error) {
@@ -375,6 +375,9 @@ func (s *Store) GetTopic(ctx context.Context, id string) (Topic, error) {
 		return Topic{}, err
 	}
 	t.ParticipantAgentIDs = mergeTopicParticipantIDs(t, msgAgents)
+	if err := s.hydrateTopicAttentionTarget(ctx, &t); err != nil {
+		return Topic{}, err
+	}
 	return t, nil
 }
 
@@ -702,19 +705,6 @@ func (s *Store) UpdateTopic(ctx context.Context, t Topic) (Topic, error) {
 		return Topic{}, err
 	}
 	return s.GetTopic(ctx, t.ID)
-}
-
-func resolveArchivedAtRaw(t, existing Topic) string {
-	if !t.Archived {
-		return ""
-	}
-	if t.ArchivedAt != nil && !t.ArchivedAt.IsZero() {
-		return formatSortableTimestamp(*t.ArchivedAt)
-	}
-	if existing.ArchivedAt != nil && !existing.ArchivedAt.IsZero() {
-		return formatSortableTimestamp(*existing.ArchivedAt)
-	}
-	return formatSortableTimestamp(t.UpdatedAt)
 }
 
 func (s *Store) DeleteTopic(ctx context.Context, id string) error {

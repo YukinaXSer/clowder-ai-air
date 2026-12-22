@@ -104,6 +104,153 @@ func TestHTTPInboxAttentionTopicsAndResponseShape(t *testing.T) {
 	}
 }
 
+func TestHTTPInboxAttentionMessageTargets(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st, err := store.Open(filepath.Join(t.TempDir(), "inbox-targets.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	reg := runtime.NewDefaultRegistry()
+	eng := engine.New(st, reg)
+	srv := New(st, eng, reg)
+	defer srv.Close()
+	h := srv.Handler()
+
+	// 1. Ping topic: selects latest public ping_reason message (ignoring DM & later plain replies).
+	tpPing, err := st.CreateTopic(ctx, store.Topic{
+		Title:          "Ping Topic",
+		Status:         store.TopicNeedsReply,
+		NeedsReplyNote: "Codex @了你：请确认方案",
+		LeadAgentID:    "antigravity",
+	}, nil)
+	if err != nil {
+		t.Fatalf("create ping topic: %v", err)
+	}
+	pingMsg, err := st.CreateMessage(ctx, store.Message{
+		TopicID:    tpPing.ID,
+		Channel:    store.ChannelPublic,
+		SenderType: store.SenderAgent,
+		AgentID:    "codex",
+		Content:    "请拍板方案 A/B",
+		PingReason: "请确认方案",
+		Status:     store.StatusComplete,
+	})
+	if err != nil {
+		t.Fatalf("create ping msg: %v", err)
+	}
+	if _, err := st.CreateMessage(ctx, store.Message{
+		TopicID:    tpPing.ID,
+		Channel:    store.ChannelDM,
+		SenderType: store.SenderAgent,
+		AgentID:    "claude",
+		Content:    "dm",
+		PingReason: "should-ignore-dm",
+		Status:     store.StatusComplete,
+	}); err != nil {
+		t.Fatalf("create dm msg: %v", err)
+	}
+	if _, err := st.CreateMessage(ctx, store.Message{
+		TopicID:    tpPing.ID,
+		Channel:    store.ChannelPublic,
+		SenderType: store.SenderAgent,
+		AgentID:    "antigravity",
+		Content:    "sibling reply without ping",
+		Status:     store.StatusComplete,
+	}); err != nil {
+		t.Fatalf("create sibling msg: %v", err)
+	}
+
+	// 2. Error topic: selects latest public error message (ignoring older ping_reason).
+	tpErr, err := st.CreateTopic(ctx, store.Topic{
+		Title:       "Error Topic",
+		Status:      store.TopicError,
+		StatusNote:  "执行失败",
+		LeadAgentID: "antigravity",
+	}, nil)
+	if err != nil {
+		t.Fatalf("create error topic: %v", err)
+	}
+	if _, err := st.CreateMessage(ctx, store.Message{
+		TopicID:    tpErr.ID,
+		Channel:    store.ChannelPublic,
+		SenderType: store.SenderAgent,
+		AgentID:    "codex",
+		Content:    "earlier ping",
+		PingReason: "old ping",
+		Status:     store.StatusComplete,
+	}); err != nil {
+		t.Fatalf("create old ping msg: %v", err)
+	}
+	errMsg, err := st.CreateMessage(ctx, store.Message{
+		TopicID:    tpErr.ID,
+		Channel:    store.ChannelPublic,
+		SenderType: store.SenderAgent,
+		AgentID:    "claude",
+		ErrorText:  "boom",
+		Status:     store.StatusError,
+	})
+	if err != nil {
+		t.Fatalf("create error msg: %v", err)
+	}
+
+	// 3. External notify event topic: selects the event message marked as needs_reply.
+	tpEvt, err := st.CreateTopic(ctx, store.Topic{
+		Title:          "Event Topic",
+		Status:         store.TopicNeedsReply,
+		NeedsReplyNote: "磁盘告警",
+	}, nil)
+	if err != nil {
+		t.Fatalf("create event topic: %v", err)
+	}
+	evtMsg, err := st.CreateMessage(ctx, store.Message{
+		TopicID:     tpEvt.ID,
+		Channel:     store.ChannelPublic,
+		SenderType:  store.SenderEvent,
+		Content:     "disk 95%",
+		RoutingNote: "已标为等你回复",
+		Status:      store.StatusComplete,
+	})
+	if err != nil {
+		t.Fatalf("create event msg: %v", err)
+	}
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/inbox", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/inbox: %d %s", rec.Code, rec.Body.String())
+	}
+	var out struct {
+		AttentionTopics []store.Topic `json:"attentionTopics"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("decode inbox: %v", err)
+	}
+	byID := make(map[string]store.Topic, len(out.AttentionTopics))
+	for _, tp := range out.AttentionTopics {
+		byID[tp.ID] = tp
+	}
+	if got := byID[tpPing.ID]; got.AttentionMessageID != pingMsg.ID || got.AttentionAgentID != "codex" {
+		t.Fatalf("ping topic attention target = (%q, %q), want (%q, %q)", got.AttentionMessageID, got.AttentionAgentID, pingMsg.ID, "codex")
+	}
+	if got := byID[tpErr.ID]; got.AttentionMessageID != errMsg.ID || got.AttentionAgentID != "claude" {
+		t.Fatalf("error topic attention target = (%q, %q), want (%q, %q)", got.AttentionMessageID, got.AttentionAgentID, errMsg.ID, "claude")
+	}
+	if got := byID[tpEvt.ID]; got.AttentionMessageID != evtMsg.ID || got.AttentionAgentID != "" {
+		t.Fatalf("event topic attention target = (%q, %q), want (%q, %q)", got.AttentionMessageID, got.AttentionAgentID, evtMsg.ID, "")
+	}
+
+	// Verify GetTopic agrees with ListAttentionTopics/inbox.
+	gotPing, err := st.GetTopic(ctx, tpPing.ID)
+	if err != nil {
+		t.Fatalf("GetTopic ping: %v", err)
+	}
+	if gotPing.AttentionMessageID != pingMsg.ID || gotPing.AttentionAgentID != "codex" {
+		t.Fatalf("GetTopic ping attention target = (%q, %q), want (%q, %q)", gotPing.AttentionMessageID, gotPing.AttentionAgentID, pingMsg.ID, "codex")
+	}
+}
+
 func TestHTTPListMessagesSQLPaginationAndDMFiltering(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

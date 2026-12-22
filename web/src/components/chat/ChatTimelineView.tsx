@@ -238,7 +238,7 @@ function TimelineItemEntry({
   return (
     <TimelineMessageRow
       replyFoldMode={viewProps.replyFoldMode}
-      searchHit={viewProps.searchId === m.id}
+      searchHit={viewProps.searchId === m.id || viewProps.highlightedMsgId === m.id}
       currentTurn={isCurrentTurn}
       firstUnreadView={firstUnreadView}
       onToggleBody={viewProps.onReleaseBottomPin}

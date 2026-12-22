@@ -677,20 +677,24 @@ export function useTopicStream(options: UseTopicStreamOptions) {
   }, [activeTopicIdRef]);
 
   const ensureAllMessagesLoaded = useCallback(async () => {
+    const tid = activeTopicIdRef.current;
+    if (!tid || loadingOlderTopicRef.current === tid) return;
     const st = topicMessagesRef.current;
-    const tid = st.topicId;
-    if (!tid || !st.hasMore || loadingOlderTopicRef.current === tid) return;
+    const cached = getCached<CachedTopicData>(`${VIEW_CACHE_KEYS.topicMessagesPrefix}${tid}`);
+    const hasMore = st.topicId === tid ? st.hasMore : Boolean(cached?.hasMore);
+    if (!hasMore) return;
     loadingOlderTopicRef.current = tid;
     setTopicMessages((prev) => (prev.topicId === tid ? { ...prev, loadingOlder: true } : prev));
     try {
       const res = await api.listMessages(tid, { steps: "summary" });
       if (activeTopicIdRef.current !== tid) return;
       setTopicMessages((prev) => {
-        if (prev.topicId !== tid) return prev;
-        const merged = mergePrependedMessages(res.messages, prev.items);
+        const baseItems = prev.topicId === tid ? prev.items : (cached?.items ?? []);
+        const merged = mergePrependedMessages(res.messages, baseItems);
         return {
-          ...prev,
+          topicId: tid,
           items: merged,
+          loaded: true,
           hasMore: false,
           oldestSeq: merged[0]?.seq ?? 0,
           loadingOlder: false,

@@ -382,7 +382,35 @@ export function useTopicWorkbench({
   const [revealTreeTarget, setRevealTreeTarget] = useState<{ path: string; seq: number } | null>(null);
   const [focusComposerTick, setFocusComposerTick] = useState(0);
   const [feedback, setFeedback] = useState<React.ContextType<typeof InboxFeedback>>(null);
-  const [focusMessageId, setFocusMessageId] = useState<string | null>(null);
+  const [focusRequest, setFocusRequest] = useState<{
+    topicId: string;
+    messageId: string;
+    seq: number;
+  } | null>(null);
+  const focusSeqRef = useRef(0);
+
+  const requestFocusMessage = useCallback((topicId: string, messageId?: string | null) => {
+    const trimmed = messageId?.trim();
+    if (!topicId || !trimmed) {
+      setFocusRequest(null);
+      return;
+    }
+    focusSeqRef.current += 1;
+    setFocusRequest({ topicId, messageId: trimmed, seq: focusSeqRef.current });
+  }, []);
+
+  const clearFocusMessage = useCallback((seq?: number) => {
+    setFocusRequest((curr) => {
+      if (!curr) return null;
+      if (seq !== undefined && curr.seq !== seq) return curr;
+      return null;
+    });
+  }, []);
+
+  const focusMessageId =
+    focusRequest && focusRequest.topicId === activeTopicId ? focusRequest.messageId : null;
+  const focusMessageSeq =
+    focusRequest && focusRequest.topicId === activeTopicId ? focusRequest.seq : 0;
 
   const onOpenSearchRef = useRef(onOpenSearch);
   onOpenSearchRef.current = onOpenSearch;
@@ -418,7 +446,7 @@ export function useTopicWorkbench({
     applyTopicWorkbench(sourceApproval.topicId, (curr) =>
       returnToApproval(curr, viewportWidth <= SCENE_OVERLAY_BREAKPOINT_PX, withNote ? undefined : activeWorkbenchTab?.id),
     );
-    setFocusMessageId(sourceApproval.cardMessageId || sourceApproval.sourceMessageId || null);
+    requestFocusMessage(sourceApproval.topicId, sourceApproval.cardMessageId || sourceApproval.sourceMessageId);
   };
 
   const openBrowserTab = useWorkbenchBrowserBridge({
@@ -443,7 +471,7 @@ export function useTopicWorkbench({
     activeWorkbench, sceneOpen, workbenchTabs, activeWorkbenchTab,
     refPickerOpen, setRefPickerOpen, revealTreeTarget, setRevealTreeTarget,
     sceneExpanded, setSceneExpanded, focusComposerTick, setFocusComposerTick,
-    feedback, focusMessageId, setFocusMessageId, approvalPin, sourceApproval, focusApproval,
+    feedback, focusMessageId, focusMessageSeq, requestFocusMessage, clearFocusMessage, approvalPin, sourceApproval, focusApproval,
     ...openAndQuote, openBrowserTab, showCompanion, isViewingWorkbenchTab, effectiveSceneWidth,
   };
 }

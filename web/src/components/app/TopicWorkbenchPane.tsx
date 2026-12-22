@@ -128,9 +128,9 @@ function buildTopicChatHandlers(props: TopicChatSlotProps) {
       modals.setSettingsInitialTab(tab);
       modals.setSettingsOpen(true);
     },
-    onFocusMessageHandled: () => {
+    onFocusMessageHandled: (seq?: number) => {
       modals.setSearchTarget(null);
-      workbench.setFocusMessageId(null);
+      workbench.clearFocusMessage(seq);
     },
   };
 }
@@ -186,6 +186,7 @@ function TopicChatSlot(props: TopicChatSlotProps) {
       onSetAgentEfforts={h.onSetAgentEfforts}
       onSend={h.onSend}
       approvalsById={approvalsById}
+      pendingApprovals={workspace.pendingApprovals}
       onResolveApproval={async (approvalId, body) => {
         workspace.upsertApproval(await api.resolveApproval(approvalId, body));
       }}
@@ -198,6 +199,7 @@ function TopicChatSlot(props: TopicChatSlotProps) {
       onUnarchiveTopic={async () => actions.handleUnarchiveTopic(activeTopic.id)}
       onDeleteTopicPermanently={async () => actions.handleDeleteTopicPermanently(activeTopic.id)}
       focusMessageId={workbench.focusMessageId}
+      focusMessageSeq={workbench.focusMessageSeq}
       searchTarget={modals.searchTarget}
       onFocusMessageHandled={h.onFocusMessageHandled}
       onSelectTopic={openTopicById}

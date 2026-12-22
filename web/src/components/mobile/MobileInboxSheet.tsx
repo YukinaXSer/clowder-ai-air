@@ -17,7 +17,7 @@ export interface MobileInboxSheetProps {
   handledApprovals: Approval[];
   L: (zh: string, en: string) => string;
   onClose: () => void;
-  onSelectTopic: (tid: string, hostId?: string) => void;
+  onSelectTopic: (tid: string, hostId?: string, focusMessageId?: string) => void;
   setTopicApprovals: React.Dispatch<React.SetStateAction<Record<string, Approval>>>;
   refreshAllHostsInbox: () => Promise<void>;
   showToast: (msg: string) => void;
@@ -104,7 +104,7 @@ function MobileInboxPendingList({
   activeHostId: string | undefined;
   agents: Agent[];
   L: (zh: string, en: string) => string;
-  onSelectTopic: (tid: string, hostId?: string) => void;
+  onSelectTopic: (tid: string, hostId?: string, focusMessageId?: string) => void;
   onResolve: (entry: MultiHostInboxEntry, body: InboxResolveBody) => Promise<void>;
 }) {
   if (entries.length === 0) {
@@ -115,7 +115,7 @@ function MobileInboxPendingList({
       {entries.map((entry) => {
         const apr = entry.approval;
         const pending = apr?.status === "pending";
-        const jumpToEntry = () => onSelectTopic(entry.topicId, entry.hostId);
+        const jumpToEntry = () => onSelectTopic(entry.topicId, entry.hostId, entry.focusMessageId);
         return (
           <div key={`${entry.hostId}:${entry.key}`} className="m-inbox-card">
             <button type="button" className="m-inbox-card-top" onClick={jumpToEntry}>
@@ -163,7 +163,7 @@ function MobileInboxHistoryList({
   agents: Agent[];
   activeHostId: string | undefined;
   L: (zh: string, en: string) => string;
-  onSelectTopic: (tid: string, hostId?: string) => void;
+  onSelectTopic: (tid: string, hostId?: string, focusMessageId?: string) => void;
 }) {
   if (handledApprovals.length === 0) {
     return <div className="m-bs-empty">{L("暂无历史审批记录", "No approval history yet")}</div>;
@@ -173,7 +173,13 @@ function MobileInboxHistoryList({
       {handledApprovals.map((apr, idx) => (
         <div className="approval-history-row" key={apr.id}>
           {idx > 0 && <div className="m-bs-div" />}
-          <button type="button" className="m-bs-row" onClick={() => onSelectTopic(apr.topicId)}>
+          <button
+            type="button"
+            className="m-bs-row"
+            onClick={() =>
+              onSelectTopic(apr.topicId, undefined, apr.cardMessageId || apr.sourceMessageId || undefined)
+            }
+          >
             <span className="m-bs-row-main">
               <span className="m-bs-row-title">{apr.title}</span>
               <span className="m-bs-row-sub">

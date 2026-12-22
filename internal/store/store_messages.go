@@ -302,6 +302,16 @@ func (s *Store) UpdateStreamingProgress(ctx context.Context, messageID, content,
 	return err
 }
 
+// SetMessagePingReason records the explicit @human ping reason onto an existing
+// message without touching content/status (so FTS triggers stay untouched).
+func (s *Store) SetMessagePingReason(ctx context.Context, messageID, reason string) error {
+	if strings.TrimSpace(messageID) == "" {
+		return nil
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE messages SET ping_reason = ? WHERE id = ?`, reason, messageID)
+	return err
+}
+
 // PromoteMessageToTail moves a still-empty streaming message to MAX(seq)+1 and refreshes
 // its created_at so it sits after any messages posted while it was silent.
 func (s *Store) PromoteMessageToTail(ctx context.Context, messageID string) (Message, error) {

@@ -349,3 +349,124 @@ func insertTopicProjects(ctx context.Context, tx *sql.Tx, topicID string, projec
 	}
 	return firstInserted, nil
 }
+
+func resolveArchivedAtRaw(t, existing Topic) string {
+	if !t.Archived {
+		return ""
+	}
+	if t.ArchivedAt != nil && !t.ArchivedAt.IsZero() {
+		return formatSortableTimestamp(*t.ArchivedAt)
+	}
+	if existing.ArchivedAt != nil && !existing.ArchivedAt.IsZero() {
+		return formatSortableTimestamp(*existing.ArchivedAt)
+	}
+	return formatSortableTimestamp(t.UpdatedAt)
+}
+
+type topicAttentionTarget struct {
+	messageID string
+	agentID   string
+}
+
+func needsAttentionTarget(t Topic) bool {
+	if t.Archived {
+		return false
+	}
+	return t.Status == TopicNeedsReply || t.Status == TopicError || strings.TrimSpace(t.NeedsReplyNote) != ""
+}
+
+func (s *Store) hydrateTopicAttentionTargets(ctx context.Context, topics []Topic) error {
+	attentionByTopic, err := s.listTopicAttentionTargetsByIDs(ctx, topics)
+	if err != nil {
+		return err
+	}
+	for i := range topics {
+		if target, ok := attentionByTopic[topics[i].ID]; ok {
+			topics[i].AttentionMessageID = target.messageID
+			topics[i].AttentionAgentID = target.agentID
+		}
+	}
+	return nil
+}
+
+func (s *Store) hydrateTopicAttentionTarget(ctx context.Context, t *Topic) error {
+	if t == nil || !needsAttentionTarget(*t) {
+		return nil
+	}
+	attentionByTopic, err := s.listTopicAttentionTargetsByIDs(ctx, []Topic{*t})
+	if err != nil {
+		return err
+	}
+	if target, ok := attentionByTopic[t.ID]; ok {
+		t.AttentionMessageID = target.messageID
+		t.AttentionAgentID = target.agentID
+	}
+	return nil
+}
+
+func (s *Store) listTopicAttentionTargetsByIDs(ctx context.Context, topics []Topic) (map[string]topicAttentionTarget, error) {
+	statusByTopic := make(map[string]TopicStatus)
+	attentionIDs := make([]string, 0)
+	for i := range topics {
+		if needsAttentionTarget(topics[i]) {
+			statusByTopic[topics[i].ID] = topics[i].Status
+			attentionIDs = append(attentionIDs, topics[i].ID)
+		}
+	}
+	out := make(map[string]topicAttentionTarget, len(attentionIDs))
+	if len(attentionIDs) == 0 {
+		return out, nil
+	}
+	for start := 0; start < len(attentionIDs); start += topicBatchQueryChunkSize {
+		end := min(start+topicBatchQueryChunkSize, len(attentionIDs))
+		chunk := attentionIDs[start:end]
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			args[i] = id
+		}
+		// perf:allow chunked IN-clause batch query (max topicBatchQueryChunkSize IDs per query)
+		rows, err := s.db.QueryContext(ctx, `
+			SELECT topic_id, id, agent_id, sender_type, status, ping_reason, routing_note
+			FROM messages
+			WHERE topic_id IN (`+placeholders(len(chunk))+`)
+			  AND +channel != 'dm'
+			  AND (ping_reason != '' OR status IN ('error', 'interrupted') OR (sender_type = 'event' AND routing_note != ''))
+			ORDER BY topic_id ASC, seq DESC`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var topicID, msgID, agentID, senderRaw, statusRaw, pingReason, routingNote string
+			if err := rows.Scan(&topicID, &msgID, &agentID, &senderRaw, &statusRaw, &pingReason, &routingNote); err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			if _, resolved := out[topicID]; resolved {
+				continue
+			}
+			wantError := statusByTopic[topicID] == TopicError
+			if wantError {
+				if MessageStatus(statusRaw) != StatusError {
+					continue
+				}
+			} else {
+				isSignal := strings.TrimSpace(pingReason) != "" ||
+					MessageStatus(statusRaw) == StatusInterrupted ||
+					(SenderType(senderRaw) == SenderEvent && strings.TrimSpace(routingNote) != "")
+				if !isSignal {
+					continue
+				}
+			}
+			out[topicID] = topicAttentionTarget{
+				messageID: msgID,
+				agentID:   strings.TrimSpace(agentID),
+			}
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		_ = rows.Close()
+	}
+	return out, nil
+}

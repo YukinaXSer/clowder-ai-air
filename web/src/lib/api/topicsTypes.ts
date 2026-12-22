@@ -128,6 +128,8 @@ export interface Topic {
   status: TopicStatus;
   statusNote: string;
   needsReplyNote?: string;
+  attentionMessageId?: string;
+  attentionAgentId?: string;
   lastReadSeq: number;
   unreadCount: number;
   leadAgentId: string;

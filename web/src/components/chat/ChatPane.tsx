@@ -27,6 +27,7 @@ import {
 } from "../../lib/api";
 import { supportsDesktopFileDrop } from "../../lib/desktopBridge";
 import { useI18n } from "../../lib/i18n";
+import { resolveTopicAttentionTargets } from "../../lib/inbox";
 import {
   DEFAULT_REPLY_FOLD_MODE,
   lastHumanIndex,
@@ -94,6 +95,7 @@ interface ChatPaneProps {
   onSetAgentEfforts?: (agentEfforts: Record<string, string>) => Promise<void>;
   onSend: (content: string, attachmentIds: string[], delivery?: DeliveryMode) => Promise<void>;
   approvalsById?: Map<string, Approval>;
+  pendingApprovals?: readonly Approval[];
   onResolveApproval?: (
     approvalId: string,
     body: { decision: "approve" | "reject" | "choose"; option?: string; reason?: string },
@@ -104,7 +106,8 @@ interface ChatPaneProps {
   onDeleteTopicPermanently?: () => Promise<void>;
   searchTarget?: string | null;
   focusMessageId?: string | null;
-  onFocusMessageHandled?: () => void;
+  focusMessageSeq?: number;
+  onFocusMessageHandled?: (seq?: number) => void;
   onSelectTopic?: (topicId: string) => void;
   works?: Work[];
   onOpenWork: OpenWork;
@@ -471,6 +474,8 @@ interface ChatPaneSectionProps {
   harnesses: DetectedHarness[];
   works: Work[];
   chatRightInset: number;
+  attentionCount: number;
+  onJumpAttention?: () => void;
   entryReadState: { hadUnread: boolean; lastReadSeq: number };
   humanIndex: number;
   searchId: string | null;
@@ -484,7 +489,12 @@ function ChatPaneTopbarSlot({
   dragCopy,
   harnesses,
   chatRightInset,
-}: Pick<ChatPaneSectionProps, "props" | "derived" | "scroll" | "dragCopy" | "harnesses" | "chatRightInset">) {
+  attentionCount,
+  onJumpAttention,
+}: Pick<
+  ChatPaneSectionProps,
+  "props" | "derived" | "scroll" | "dragCopy" | "harnesses" | "chatRightInset" | "attentionCount" | "onJumpAttention"
+>) {
   const { topic, projects, agents, sceneOpen } = props;
   return (
     <>
@@ -516,6 +526,8 @@ function ChatPaneTopbarSlot({
         onToggleEndless={props.onToggleEndless}
         onSaveEndlessGoal={props.onSaveEndlessGoal}
         onDismissStatus={props.onDismissStatus}
+        attentionCount={attentionCount}
+        onJumpAttention={onJumpAttention}
         topicRelations={derived.topicRelations}
         parentRelation={derived.parentRelation}
         onSpawnSubtopic={derived.isCompanionTopic ? undefined : props.onSpawnSubtopic}
@@ -559,7 +571,7 @@ function ChatPaneTimelineSlot({
   humanIndex,
   searchId,
   onOpenLightbox,
-}: Omit<ChatPaneSectionProps, "chatRightInset">) {
+}: Omit<ChatPaneSectionProps, "chatRightInset" | "attentionCount" | "onJumpAttention">) {
   const { topic, messages, messagesLoaded, agents } = props;
   return (
     <ChatTimelineView
@@ -664,8 +676,24 @@ export function ChatPane(props: ChatPaneProps) {
     loadingOlderMessages: props.loadingOlderMessages,
     onLoadOlderMessages: props.onLoadOlderMessages,
     onEnsureAllMessagesLoaded: props.onEnsureAllMessagesLoaded,
-    focusMessageId: props.focusMessageId, onFocusMessageHandled: props.onFocusMessageHandled,
+    focusMessageId: props.focusMessageId,
+    focusMessageSeq: props.focusMessageSeq,
+    onFocusMessageHandled: props.onFocusMessageHandled,
   });
+  const attentionTargets = useMemo(
+    () => resolveTopicAttentionTargets(topic, props.pendingApprovals ?? [], scroll.orderedMessages),
+    [topic, props.pendingApprovals, scroll.orderedMessages],
+  );
+  const attentionCursorRef = useRef(0);
+  useEffect(() => {
+    attentionCursorRef.current = 0;
+  }, [topic.id, attentionTargets]);
+  const handleJumpAttention = useCallback(() => {
+    if (attentionTargets.length === 0) return;
+    const idx = attentionCursorRef.current % attentionTargets.length;
+    attentionCursorRef.current = idx + 1;
+    scroll.handleJumpToMessage(attentionTargets[idx], "smooth", "center");
+  }, [attentionTargets, scroll.handleJumpToMessage]);
   const dragCopy = useChatDragAndCopy({ topicId: topic.id, topicIdRef, composerRef });
   const cbs = useChatStableCallbacks(props, scroll.pinBottomForSend);
   const entryReadState = useTopicEntryReadState(topic);
@@ -702,6 +730,8 @@ export function ChatPane(props: ChatPaneProps) {
         dragCopy={dragCopy}
         harnesses={harnesses}
         chatRightInset={chatRightInset}
+        attentionCount={attentionTargets.length}
+        onJumpAttention={attentionTargets.length > 0 ? handleJumpAttention : undefined}
       />
       <ChatPaneTimelineSlot
         props={props}

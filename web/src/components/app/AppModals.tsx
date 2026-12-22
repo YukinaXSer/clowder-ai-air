@@ -149,9 +149,7 @@ export function AppModals(props: AppModalsProps) {
               workbench.applyTopicWorkbench(entry.topicId, (curr) => returnToApproval(curr, true));
             }
             workbench.setSceneExpanded(false);
-            if (entry.focusMessageId) {
-              workbench.setFocusMessageId(entry.focusMessageId);
-            }
+            workbench.requestFocusMessage(entry.topicId, entry.focusMessageId);
           }}
           onDismissTopicAttention={async (topicId) => {
             const updated = await api.dismissNeedsReply(topicId);
@@ -186,7 +184,7 @@ export function AppModals(props: AppModalsProps) {
             openTopicById(topicId);
             workbench.setSceneExpanded(false);
             modals.setSearchTarget(msgId ?? null);
-            workbench.setFocusMessageId(msgId ?? null);
+            workbench.requestFocusMessage(topicId, msgId);
           }}
           onClose={() => modals.setSearchOpen(false)}
         />

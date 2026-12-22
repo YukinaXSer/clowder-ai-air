@@ -738,19 +738,16 @@ button.dm-peer-topic:hover {
   white-space: nowrap;
 }
 
-@keyframes msg-jump-flash {
-  0% {
-    background: var(--blue-tint);
-  }
-  100% {
-    background: transparent;
-  }
+.msg-block.is-jump-highlight,
+.msg-agent-row.is-jump-highlight,
+.msg-event.is-jump-highlight,
+.dm-item.is-jump-highlight {
+  border-radius: var(--r-md);
+  animation: msg-jump-flash 1.6s ease-out;
 }
 
-.msg-block.is-jump-highlight,
-.msg-agent-row.is-jump-highlight {
-  border-radius: var(--r-md);
-  animation: msg-jump-flash 1.4s ease-out;
+.msg-block.is-jump-highlight .inline-apr-card {
+  animation: apr-card-jump-flash 1.6s ease-out;
 }
 
 .msg-route-note {

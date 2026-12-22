@@ -56,6 +56,8 @@ interface ChatTopbarProps {
   onToggleEndless?: (enabled: boolean) => Promise<void>;
   onSaveEndlessGoal?: (goal: string) => Promise<void>;
   onDismissStatus: () => Promise<void>;
+  attentionCount?: number;
+  onJumpAttention?: () => void;
   topicRelations: TopicRelation[];
   parentRelation: TopicRelation | null;
   onSpawnSubtopic?: (opts?: { parentTopic?: Topic; title?: string; sourceMessageId?: string }) => Promise<void>;
@@ -446,6 +448,8 @@ function NormalTopbarRight({
   onToggleEndless,
   onSaveEndlessGoal,
   onDismissStatus,
+  attentionCount = 0,
+  onJumpAttention,
   onSelectTopic,
   worktreeRepos,
   worktreesLoading,
@@ -469,6 +473,8 @@ function NormalTopbarRight({
   onToggleEndless?: (enabled: boolean) => Promise<void>;
   onSaveEndlessGoal?: (goal: string) => Promise<void>;
   onDismissStatus: () => Promise<void>;
+  attentionCount?: number;
+  onJumpAttention?: () => void;
   onSelectTopic?: (topicId: string) => void;
   worktreeRepos: ProjectWorktrees[];
   worktreesLoading: boolean;
@@ -517,22 +523,53 @@ function NormalTopbarRight({
           showLiveCapsule ||
           Boolean(onTogglePin && !topic.archived) ||
           !sceneOpen) && <span className="topbar-divider" aria-hidden="true" />}
-      {statusDismissible && (
-        <button
-          type="button"
-          className="status-tag is-dismissible"
-          style={{ background: st.tint, color: st.ink }}
-          title={L(
-            `${topic.needsReplyNote || topic.statusNote || st.label}（点击标记已知晓，移出待我回复）`,
-            `${topic.needsReplyNote || topic.statusNote || st.label} (click to mark acknowledged)`,
-          )}
-          onClick={() => void onDismissStatus()}
-        >
-          <span className="dot" style={{ background: st.color }} />
-          <span>{st.label}</span>
-          <X size={11} className="status-tag-dismiss" />
-        </button>
-      )}
+      {statusDismissible &&
+        (onJumpAttention ? (
+          <div
+            className="status-tag is-dismissible is-split"
+            style={{ background: st.tint, color: st.ink }}
+          >
+            <button
+              type="button"
+              className="status-tag-jump"
+              title={L(
+                `${topic.needsReplyNote || topic.statusNote || st.label}（点击定位到对应位置）`,
+                `${topic.needsReplyNote || topic.statusNote || st.label} (click to jump to message)`,
+              )}
+              onClick={onJumpAttention}
+            >
+              <span className="dot" style={{ background: st.color }} />
+              <span>
+                {st.label}
+                {attentionCount > 1 ? ` · ${attentionCount}` : ""}
+              </span>
+            </button>
+            <button
+              type="button"
+              className="status-tag-dismiss-btn"
+              title={L("标为已知晓，移出待我回复", "Mark as acknowledged")}
+              aria-label={L("标为已知晓", "Mark as acknowledged")}
+              onClick={() => void onDismissStatus()}
+            >
+              <X size={11} />
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            className="status-tag is-dismissible"
+            style={{ background: st.tint, color: st.ink }}
+            title={L(
+              `${topic.needsReplyNote || topic.statusNote || st.label}（点击标记已知晓，移出待我回复）`,
+              `${topic.needsReplyNote || topic.statusNote || st.label} (click to mark acknowledged)`,
+            )}
+            onClick={() => void onDismissStatus()}
+          >
+            <span className="dot" style={{ background: st.color }} />
+            <span>{st.label}</span>
+            <X size={11} className="status-tag-dismiss" />
+          </button>
+        ))}
       {onTogglePin && !topic.archived && (
         <ChatPinButton pinned={Boolean(topic.pinned)} onTogglePin={onTogglePin} L={L} />
       )}
@@ -596,6 +633,8 @@ export function ChatTopbar({
   onToggleEndless,
   onSaveEndlessGoal,
   onDismissStatus,
+  attentionCount,
+  onJumpAttention,
   topicRelations,
   parentRelation,
   onSpawnSubtopic,
@@ -678,6 +717,8 @@ export function ChatTopbar({
             onToggleEndless={onToggleEndless}
             onSaveEndlessGoal={onSaveEndlessGoal}
             onDismissStatus={onDismissStatus}
+            attentionCount={attentionCount}
+            onJumpAttention={onJumpAttention}
             onSelectTopic={onSelectTopic}
             worktreeRepos={worktreeRepos}
             worktreesLoading={worktreesLoading}

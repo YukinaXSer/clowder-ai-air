@@ -1,4 +1,4 @@
-import type { Approval, Topic } from "./api";
+import type { Approval, Message, Topic } from "./api";
 import { tr } from "./i18n.ts";
 import { getTopicDisplayTitle } from "./topicTitle.ts";
 
@@ -55,7 +55,8 @@ export function buildInboxPendingEntries(
         kind: "error",
         topicId: tp.id,
         topicTitle: getTopicDisplayTitle(tp.title),
-        agentId: tp.leadAgentId || undefined,
+        focusMessageId: tp.attentionMessageId || undefined,
+        agentId: tp.attentionAgentId || tp.leadAgentId || undefined,
         title:
           tp.statusNote || tp.needsReplyNote || tr("话题运行异常，需要处理", "Topic error needs attention"),
         badgeLabel: tr("出错", "Error"),
@@ -68,7 +69,8 @@ export function buildInboxPendingEntries(
         kind: "ping",
         topicId: tp.id,
         topicTitle: getTopicDisplayTitle(tp.title),
-        agentId: tp.leadAgentId || undefined,
+        focusMessageId: tp.attentionMessageId || undefined,
+        agentId: tp.attentionAgentId || tp.leadAgentId || undefined,
         title: tp.needsReplyNote || tp.statusNote || tr("需要你回复", "Needs your reply"),
         badgeLabel: tr("@ 我", "@ Me"),
         timestamp: tp.updatedAt,
@@ -79,6 +81,76 @@ export function buildInboxPendingEntries(
 
   entries.sort((a, b) => Date.parse(b.timestamp || "") - Date.parse(a.timestamp || ""));
   return entries;
+}
+
+/**
+ * Resolves ordered, deduplicated message IDs that explain why a topic currently
+ * needs user attention (pending approval/decision cards, @me ping, error, or
+ * notify event). Shared across desktop topbar, mobile header, and notifications.
+ */
+export function resolveTopicAttentionTargets(
+  topic: Topic | null | undefined,
+  pendingApprovals: readonly Approval[],
+  messages?: readonly Message[],
+): string[] {
+  if (!topic || topic.archived) return [];
+  const targets: string[] = [];
+  const seen = new Set<string>();
+  const push = (id?: string | null) => {
+    const trimmed = id?.trim();
+    if (!trimmed || seen.has(trimmed)) return;
+    seen.add(trimmed);
+    targets.push(trimmed);
+  };
+
+  if (topic.status === "error") {
+    push(topic.attentionMessageId);
+    if (messages) {
+      for (let i = messages.length - 1; i >= 0; i -= 1) {
+        const m = messages[i];
+        if (m.channel !== "dm" && m.status === "error") push(m.id);
+      }
+    }
+    return targets;
+  }
+
+  const topicPending = pendingApprovals
+    .filter((a) => a.status === "pending" && a.topicId === topic.id)
+    .slice()
+    .sort((a, b) => Date.parse(b.createdAt || "") - Date.parse(a.createdAt || ""));
+  for (const a of topicPending) {
+    push(a.cardMessageId || a.sourceMessageId);
+  }
+  push(topic.attentionMessageId);
+
+  if (targets.length === 0 && messages && (topic.status === "needs_reply" || Boolean(topic.needsReplyNote))) {
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const m = messages[i];
+      if (m.channel === "dm") continue;
+      if (m.pingReason || m.status === "interrupted" || (m.senderType === "event" && m.routingNote)) {
+        push(m.id);
+        break;
+      }
+    }
+    if (targets.length === 0) {
+      for (let i = messages.length - 1; i >= 0; i -= 1) {
+        const m = messages[i];
+        if (m.channel !== "dm" && m.senderType !== "user") {
+          push(m.id);
+          break;
+        }
+      }
+    }
+  }
+  return targets;
+}
+
+export function resolveTopicPrimaryAttentionMessageId(
+  topic: Topic | null | undefined,
+  pendingApprovals: readonly Approval[],
+  messages?: readonly Message[],
+): string | undefined {
+  return resolveTopicAttentionTargets(topic, pendingApprovals, messages)[0];
 }
 
 export interface UnreadBadgeOptions {

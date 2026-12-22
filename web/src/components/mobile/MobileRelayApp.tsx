@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type TopicFilePreview } from "../../lib/api";
 import { I18nContext } from "../../lib/i18n";
+import { resolveTopicAttentionTargets } from "../../lib/inbox";
 import { parseFileRefRange } from "../../lib/mobileSheet";
 import { relayClient } from "../../lib/relayClient";
 import { resolveAgentRuntimeDisplay } from "../../lib/topicEffort";
@@ -110,6 +111,7 @@ interface MobileRelayOverlaysProps {
   setLightboxImg: (req: LightboxOpenRequest | null) => void;
   handleOpenFilePreview: (ref: string) => void;
   showToast: (msg: string) => void;
+  onSelectInboxTopic: (tid: string, hostId?: string, focusMessageId?: string) => void;
 }
 
 function MobileRelayTopicSheets({
@@ -161,7 +163,7 @@ function MobileRelayOverlays(props: MobileRelayOverlaysProps) {
   const {
     sheet, initialPairError, host, session, leadAgent, filePreview, lightboxImg,
     resolvedLightbox, toastMsg, L, closeSheet, setSheet, setLightboxImg,
-    handleOpenFilePreview, showToast,
+    handleOpenFilePreview, showToast, onSelectInboxTopic,
   } = props;
   return (
     <>
@@ -179,7 +181,7 @@ function MobileRelayOverlays(props: MobileRelayOverlaysProps) {
         open={sheet === "inbox"} hosts={host.snap.hosts} activeHost={host.activeHost}
         agents={host.agents} pendingByHost={host.pendingByHost}
         handledApprovals={host.handledApprovals} L={L} onClose={closeSheet}
-        onSelectTopic={session.selectTopic} setTopicApprovals={session.setTopicApprovals}
+        onSelectTopic={onSelectInboxTopic} setTopicApprovals={session.setTopicApprovals}
         refreshAllHostsInbox={host.refreshAllHostsInbox} showToast={showToast}
       />
       <MobileDevicesSheet
@@ -234,13 +236,36 @@ function useMobileRelayState(showToast: (msg: string) => void, closeSheet: () =>
   ensureDefaultTopicRef.current = session.ensureDefaultTopic;
   resetEmptyHostRef.current = session.resetForEmptyHost;
 
+  const [focusReq, setFocusReq] = useState<{ topicId: string; messageId: string; seq: number } | null>(null);
+  const focusSeqRef = useRef(0);
+  const requestFocusMessage = useCallback((topicId: string, messageId?: string | null) => {
+    const trimmed = messageId?.trim();
+    if (!topicId || !trimmed) {
+      setFocusReq(null);
+      return;
+    }
+    focusSeqRef.current += 1;
+    setFocusReq({ topicId, messageId: trimmed, seq: focusSeqRef.current });
+  }, []);
+  const clearFocusMessage = useCallback((seq?: number) => {
+    setFocusReq((curr) => {
+      if (!curr) return null;
+      if (seq !== undefined && curr.seq !== seq) return curr;
+      return null;
+    });
+  }, []);
+
+  const activeTopicId = session.activeTopic?.id ?? "";
   const scroll = useMobileTimelineScroll({
-    activeTopicId: session.activeTopic?.id ?? "",
+    activeTopicId,
     messagesTopicId: session.messagesTopicId,
     messages: session.messages,
     hasMoreMessages: session.hasMoreMessages,
     loadingOlder: session.loadingOlder,
     onLoadOlder: session.handleLoadOlderMessages,
+    focusMessageId: focusReq && focusReq.topicId === activeTopicId ? focusReq.messageId : null,
+    focusMessageSeq: focusReq && focusReq.topicId === activeTopicId ? focusReq.seq : 0,
+    onFocusMessageHandled: clearFocusMessage,
   });
   scrollActionsRef.current = {
     capturePrependAnchor: scroll.capturePrependAnchor,
@@ -249,7 +274,7 @@ function useMobileRelayState(showToast: (msg: string) => void, closeSheet: () =>
     resetScrollForTopic: scroll.resetScrollForTopic,
   };
 
-  return { host, session, scroll };
+  return { host, session, scroll, requestFocusMessage };
 }
 
 function deriveMobileShellStatus(
@@ -335,8 +360,37 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
   }, []);
   const closeSheet = useCallback(() => setSheet("none"), []);
 
-  const { host, session, scroll } = useMobileRelayState(showToast, closeSheet);
+  const { host, session, scroll, requestFocusMessage } = useMobileRelayState(showToast, closeSheet);
   const L = host.i18nCtxValue.L;
+
+  const attentionTargets = useMemo(
+    () =>
+      resolveTopicAttentionTargets(
+        session.activeTopic,
+        Object.values(session.topicApprovals),
+        session.messages,
+      ),
+    [session.activeTopic, session.topicApprovals, session.messages],
+  );
+  const attentionCursorRef = useRef(0);
+  useEffect(() => {
+    attentionCursorRef.current = 0;
+  }, [session.activeTopic?.id, attentionTargets]);
+  const handleJumpAttention = useCallback(() => {
+    if (!session.activeTopic?.id || attentionTargets.length === 0) return;
+    const idx = attentionCursorRef.current % attentionTargets.length;
+    attentionCursorRef.current = idx + 1;
+    requestFocusMessage(session.activeTopic.id, attentionTargets[idx]);
+  }, [session.activeTopic?.id, attentionTargets, requestFocusMessage]);
+
+  const selectMobileTopic = session.selectTopic;
+  const handleSelectInboxTopic = useCallback(
+    (tid: string, hostId?: string, focusMessageId?: string) => {
+      selectMobileTopic(tid, hostId);
+      requestFocusMessage(tid, focusMessageId);
+    },
+    [selectMobileTopic, requestFocusMessage],
+  );
 
   useEffect(() => {
     if (sheet === "inbox") void host.refreshAllHostsInbox();
@@ -369,6 +423,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
             onOpenTopics={() => setSheet("topics")} onOpenInbox={() => setSheet("inbox")}
             onOpenTopicSettings={() => setSheet("topicSettings")} onRetryConnection={handleRetryConnection}
             onDismissStatus={() => void session.handleDismissStatus()}
+            onJumpAttention={attentionTargets.length > 0 ? handleJumpAttention : undefined}
           />
 
           <MobileTimelineView
@@ -405,6 +460,7 @@ export function MobileRelayApp({ initialPairError }: MobileRelayAppProps) {
             resolvedLightbox={resolvedLightbox} toastMsg={toastMsg} L={L} closeSheet={closeSheet}
             setSheet={setSheet} setLightboxImg={setLightboxImg}
             handleOpenFilePreview={handleOpenFilePreview} showToast={showToast}
+            onSelectInboxTopic={handleSelectInboxTopic}
           />
         </div>
       </UIStyleContext.Provider>

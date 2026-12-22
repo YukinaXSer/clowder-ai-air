@@ -26,6 +26,7 @@ import {
 import { sortTimelineMessages } from "../../lib/topicStream";
 import type { TimelineItem } from "../ChatTimelineRow";
 import {
+  ANCHOR_SETTLE_MS,
   BOTTOM_PIN_THRESHOLD,
   JUMP_BTN_THRESHOLD,
   applyRestoredScrollSnapshot,
@@ -139,7 +140,12 @@ function useTimelineJumpActions({
   setWindowState: Dispatch<SetStateAction<{ topicId: string; count: number }>>;
 }) {
   const executeDomJump = useCallback(
-    (targetId: string, behavior: ScrollBehavior, block: ScrollLogicalPosition = "center") => {
+    (
+      targetId: string,
+      behavior: ScrollBehavior,
+      block: ScrollLogicalPosition = "center",
+      onDone?: () => void,
+    ) => {
       window.requestAnimationFrame(() => {
         const el = document.getElementById(`msg-${targetId}`);
         if (!el) return;
@@ -147,7 +153,24 @@ function useTimelineJumpActions({
         if (parentDetails && !parentDetails.open) parentDetails.open = true;
         refs.pendingAnchorRef.current = null;
         refs.isPinnedBottomRef.current = false;
+        refs.ignoreScrollUntilRef.current = performance.now() + 120;
         el.scrollIntoView({ behavior, block });
+        if (behavior === "auto") {
+          const timelineEl = refs.timelineRef.current;
+          const anchorEl = el.closest<HTMLElement>("[data-scroll-anchor]") ?? el;
+          const anchorId = anchorEl.dataset.scrollAnchor;
+          if (timelineEl && anchorId) {
+            const anchorOffset = Math.round(
+              anchorEl.getBoundingClientRect().top - timelineEl.getBoundingClientRect().top,
+            );
+            refs.pendingAnchorRef.current = {
+              topicId: topicIdRef.current,
+              anchorId,
+              anchorOffset,
+              until: performance.now() + ANCHOR_SETTLE_MS,
+            };
+          }
+        }
         setHighlightedMsgId(null);
         window.requestAnimationFrame(() => setHighlightedMsgId(targetId));
         if (refs.highlightTimerRef.current !== null) {
@@ -155,10 +178,11 @@ function useTimelineJumpActions({
         }
         refs.highlightTimerRef.current = window.setTimeout(() => {
           setHighlightedMsgId((curr) => (curr === targetId ? null : curr));
-        }, 1600);
+        }, 1800);
+        onDone?.();
       });
     },
-    [refs, setHighlightedMsgId],
+    [refs, topicIdRef, setHighlightedMsgId],
   );
 
   const handleJumpToMessage = useCallback(
@@ -166,6 +190,7 @@ function useTimelineJumpActions({
       targetId: string,
       behavior: ScrollBehavior = "smooth",
       block: ScrollLogicalPosition = "center",
+      onDone?: () => void,
     ) => {
       const items = refs.timelineItemsRef.current;
       const idx = findTimelineItemIndex(items, targetId);
@@ -182,7 +207,7 @@ function useTimelineJumpActions({
         setWindowState({ topicId: topicIdRef.current, count: needed });
         return;
       }
-      executeDomJump(targetId, behavior, block);
+      executeDomJump(targetId, behavior, block, onDone);
     },
     [executeDomJump, topicIdRef, refs, setWindowState, hasMoreOnServerRef, onEnsureAllMessagesLoadedRef],
   );
@@ -534,6 +559,7 @@ function useTimelineFocusAndFollow({
   hasMoreOnServer,
   onEnsureAllMessagesLoaded,
   focusMessageId,
+  focusMessageSeq = 0,
   onFocusMessageHandled,
   orderedMessages,
   timelineItems,
@@ -550,14 +576,20 @@ function useTimelineFocusAndFollow({
   hasMoreOnServer: boolean;
   onEnsureAllMessagesLoaded?: () => void;
   focusMessageId?: string | null;
-  onFocusMessageHandled?: () => void;
+  focusMessageSeq?: number;
+  onFocusMessageHandled?: (seq?: number) => void;
   orderedMessages: Message[];
   timelineItems: TimelineItem[];
   redirects: Map<string, string>;
   activeWindowCount: number;
   refs: TimelineScrollRefs;
   pinToBottomInstant: () => void;
-  handleJumpToMessage: (targetId: string, behavior?: ScrollBehavior) => void;
+  handleJumpToMessage: (
+    targetId: string,
+    behavior?: ScrollBehavior,
+    block?: ScrollLogicalPosition,
+    onDone?: () => void,
+  ) => void;
   setHasUnreadBelow: Dispatch<SetStateAction<boolean>>;
   setWindowState: Dispatch<SetStateAction<{ topicId: string; count: number }>>;
 }) {
@@ -585,13 +617,20 @@ function useTimelineFocusAndFollow({
       setWindowState({ topicId, count: expandTo });
       return;
     }
+    let cancelled = false;
     const raf = window.requestAnimationFrame(() => {
-      handleJumpToMessage(target, "auto");
-      onFocusMessageHandled?.();
+      if (cancelled) return;
+      handleJumpToMessage(target, "auto", "center", () => {
+        if (!cancelled) onFocusMessageHandled?.(focusMessageSeq);
+      });
     });
-    return () => window.cancelAnimationFrame(raf);
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(raf);
+    };
   }, [
     focusMessageId,
+    focusMessageSeq,
     messagesLoaded,
     hasMoreOnServer,
     onEnsureAllMessagesLoaded,
@@ -667,6 +706,7 @@ export function useChatTimelineScroll({
   onLoadOlderMessages,
   onEnsureAllMessagesLoaded,
   focusMessageId,
+  focusMessageSeq,
   onFocusMessageHandled,
 }: {
   topicId: string;
@@ -678,7 +718,8 @@ export function useChatTimelineScroll({
   onLoadOlderMessages?: () => void;
   onEnsureAllMessagesLoaded?: () => void;
   focusMessageId?: string | null;
-  onFocusMessageHandled?: () => void;
+  focusMessageSeq?: number;
+  onFocusMessageHandled?: (seq?: number) => void;
 }) {
   const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
   const [showJumpToBottom, setShowJumpToBottom] = useState(false);
@@ -738,7 +779,7 @@ export function useChatTimelineScroll({
   });
   useTimelineFocusAndFollow({
     topicId, messagesLoaded, hasMoreOnServer, onEnsureAllMessagesLoaded,
-    focusMessageId, onFocusMessageHandled,
+    focusMessageId, focusMessageSeq, onFocusMessageHandled,
     orderedMessages: win.orderedMessages, timelineItems: win.timelineItems, redirects: win.redirects,
     activeWindowCount: win.activeWindowCount, refs, pinToBottomInstant: pin.pinToBottomInstant,
     handleJumpToMessage: jump.handleJumpToMessage, setHasUnreadBelow, setWindowState,

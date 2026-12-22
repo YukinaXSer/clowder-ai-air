@@ -53,6 +53,9 @@ export interface UseMobileTimelineScrollOptions {
   hasMoreMessages: boolean;
   loadingOlder: boolean;
   onLoadOlder: () => Promise<void>;
+  focusMessageId?: string | null;
+  focusMessageSeq?: number;
+  onFocusMessageHandled?: (seq?: number) => void;
 }
 
 function useTimelineViewportObservers({
@@ -75,6 +78,9 @@ function useTimelineViewportObservers({
   hasMoreMessages: boolean;
   loadingOlder: boolean;
   onLoadOlder: () => Promise<void>;
+  focusMessageId?: string | null;
+  focusMessageSeq?: number;
+  onFocusMessageHandled?: (seq?: number) => void;
 }) {
   useEffect(() => {
     const root = timelineRef.current;
@@ -112,6 +118,7 @@ function useTimelineLayoutScrollSync({
   activeTopicId,
   messagesTopicId,
   messages,
+  focusMessageId,
   setShowJumpToBottom,
   setHasUnreadBelow,
 }: {
@@ -124,6 +131,7 @@ function useTimelineLayoutScrollSync({
   activeTopicId: string;
   messagesTopicId: string;
   messages: Message[];
+  focusMessageId?: string | null;
   setShowJumpToBottom: React.Dispatch<React.SetStateAction<boolean>>;
   setHasUnreadBelow: React.Dispatch<React.SetStateAction<boolean>>;
 }) {
@@ -134,6 +142,14 @@ function useTimelineLayoutScrollSync({
     const newTopic = scrolledTopicRef.current !== activeTopicId;
     const anchor = prependAnchorRef.current;
     prependAnchorRef.current = null;
+    if (newTopic && focusMessageId) {
+      scrolledTopicRef.current = activeTopicId;
+      lastTailIdRef.current = messages[messages.length - 1]?.id ?? "";
+      isPinnedBottomRef.current = false;
+      setShowJumpToBottom(false);
+      setHasUnreadBelow(false);
+      return;
+    }
     const top = anchor || newTopic ? historyPosition(anchor, el.scrollHeight, newTopic) : null;
     if (top !== null) {
       el.scrollTop = top;
@@ -168,7 +184,85 @@ function useTimelineLayoutScrollSync({
     }
   }, [
     timelineRef, scrolledTopicRef, lastTailIdRef, prevViewportRef, isPinnedBottomRef, prependAnchorRef,
-    activeTopicId, messagesTopicId, messages, setShowJumpToBottom, setHasUnreadBelow,
+    activeTopicId, messagesTopicId, messages, focusMessageId, setShowJumpToBottom, setHasUnreadBelow,
+  ]);
+}
+
+function useMobileFocusMessage({
+  timelineRef,
+  prevViewportRef,
+  isPinnedBottomRef,
+  activeTopicId,
+  messagesTopicId,
+  messages,
+  hasMoreMessages,
+  loadingOlder,
+  onLoadOlder,
+  focusMessageId,
+  focusMessageSeq = 0,
+  onFocusMessageHandled,
+}: {
+  timelineRef: React.MutableRefObject<HTMLElement | null>;
+  prevViewportRef: React.MutableRefObject<Viewport | null>;
+  isPinnedBottomRef: React.MutableRefObject<boolean>;
+  activeTopicId: string;
+  messagesTopicId: string;
+  messages: Message[];
+  hasMoreMessages: boolean;
+  loadingOlder: boolean;
+  onLoadOlder: () => Promise<void>;
+  focusMessageId?: string | null;
+  focusMessageSeq?: number;
+  onFocusMessageHandled?: (seq?: number) => void;
+}) {
+  const highlightRef = useRef<{ el: HTMLElement | null; timer: number | null }>({ el: null, timer: null });
+
+  useEffect(() => {
+    return () => {
+      if (highlightRef.current.timer !== null) window.clearTimeout(highlightRef.current.timer);
+      highlightRef.current.el?.classList.remove("is-jump-highlight");
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!focusMessageId || !activeTopicId || messagesTopicId !== activeTopicId) return;
+    if (!messages.some((m) => m.id === focusMessageId)) {
+      if (hasMoreMessages && !loadingOlder) {
+        void onLoadOlder();
+      }
+      return;
+    }
+    let cancelled = false;
+    const raf = window.requestAnimationFrame(() => {
+      if (cancelled) return;
+      const el = document.getElementById(`msg-${focusMessageId}`);
+      if (!el) return;
+      const parentDetails = el.closest("details");
+      if (parentDetails && !parentDetails.open) parentDetails.open = true;
+      isPinnedBottomRef.current = false;
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+      if (timelineRef.current) prevViewportRef.current = snapshot(timelineRef.current);
+
+      if (highlightRef.current.timer !== null) window.clearTimeout(highlightRef.current.timer);
+      highlightRef.current.el?.classList.remove("is-jump-highlight");
+      el.classList.remove("is-jump-highlight");
+      void el.offsetWidth;
+      el.classList.add("is-jump-highlight");
+      highlightRef.current.el = el;
+      highlightRef.current.timer = window.setTimeout(() => {
+        el.classList.remove("is-jump-highlight");
+        if (highlightRef.current.el === el) highlightRef.current = { el: null, timer: null };
+      }, 1800);
+      onFocusMessageHandled?.(focusMessageSeq);
+    });
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(raf);
+    };
+  }, [
+    focusMessageId, focusMessageSeq, activeTopicId, messagesTopicId, messages,
+    hasMoreMessages, loadingOlder, onLoadOlder, onFocusMessageHandled,
+    timelineRef, prevViewportRef, isPinnedBottomRef,
   ]);
 }
 
@@ -179,6 +273,9 @@ export function useMobileTimelineScroll({
   hasMoreMessages,
   loadingOlder,
   onLoadOlder,
+  focusMessageId,
+  focusMessageSeq,
+  onFocusMessageHandled,
 }: UseMobileTimelineScrollOptions) {
   const timelineRef = useRef<HTMLElement | null>(null);
   const [inner, timelineInnerRef] = useState<HTMLDivElement | null>(null);
@@ -250,7 +347,12 @@ export function useMobileTimelineScroll({
 
   useTimelineLayoutScrollSync({
     timelineRef, scrolledTopicRef, lastTailIdRef, prevViewportRef, isPinnedBottomRef, prependAnchorRef,
-    activeTopicId, messagesTopicId, messages, setShowJumpToBottom, setHasUnreadBelow,
+    activeTopicId, messagesTopicId, messages, focusMessageId, setShowJumpToBottom, setHasUnreadBelow,
+  });
+
+  useMobileFocusMessage({
+    timelineRef, prevViewportRef, isPinnedBottomRef, activeTopicId, messagesTopicId, messages,
+    hasMoreMessages, loadingOlder, onLoadOlder, focusMessageId, focusMessageSeq, onFocusMessageHandled,
   });
 
   return {

@@ -228,6 +228,30 @@
   white-space: nowrap;
 }
 
+.m-status-bar-jump {
+  flex: 1;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.m-msg-agent.is-jump-highlight,
+.m-msg-sys-wrap.is-jump-highlight,
+.m-msg-event.is-jump-highlight,
+.m-msg-user-wrap.is-jump-highlight {
+  border-radius: 10px;
+  animation: msg-jump-flash 1.6s ease-out;
+}
+
+.m-msg-sys-wrap.is-jump-highlight .inline-apr-card {
+  animation: apr-card-jump-flash 1.6s ease-out;
+}
+
 .m-conn-bar-btn,
 .m-status-bar-btn {
   font-size: 0.82143rem;

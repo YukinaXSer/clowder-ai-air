@@ -318,6 +318,7 @@ function useAppTopicCoordination(params: {
 
   useGlobalEventStream({
     activeTopicId: nav.activeTopicId, viewingActiveChat, openTopicById,
+    onFocusMessage: workbench.requestFocusMessage,
     openWorkLibrary: nav.openWorkLibrary, setSceneExpanded: workbench.setSceneExpanded,
     onWorkOpen: (ev) => {
       const targetTopicId = ev.topicId || ev.work.topicId;

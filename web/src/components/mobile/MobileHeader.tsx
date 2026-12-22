@@ -23,6 +23,7 @@ export interface MobileHeaderProps {
   onOpenTopicSettings: () => void;
   onRetryConnection: () => void;
   onDismissStatus: () => void;
+  onJumpAttention?: () => void;
 }
 
 function MobileHeaderTitle({
@@ -179,6 +180,7 @@ function MobileHeaderBanners({
   L,
   onRetryConnection,
   onDismissStatus,
+  onJumpAttention,
 }: Pick<
   MobileHeaderProps,
   | "activeHost"
@@ -191,6 +193,7 @@ function MobileHeaderBanners({
   | "L"
   | "onRetryConnection"
   | "onDismissStatus"
+  | "onJumpAttention"
 >) {
   return (
     <>
@@ -219,14 +222,29 @@ function MobileHeaderBanners({
 
       {activeHost?.online && activeTopic && statusDismissible && (
         <div className={`m-status-bar${activeTopic.status === "error" ? " is-err" : ""}`}>
-          <span className={`m-dot ${topicStatusClass(activeTopic.status)}`} />
-          <span className="m-status-bar-txt">
-            {activeTopic.needsReplyNote ||
-              activeTopic.statusNote ||
-              (activeTopic.status === "error"
-                ? L("本话题运行出错", "Error in this topic")
-                : L("等待你的回复", "Waiting for your reply"))}
-          </span>
+          {onJumpAttention ? (
+            <button type="button" className="m-status-bar-jump" onClick={onJumpAttention}>
+              <span className={`m-dot ${topicStatusClass(activeTopic.status)}`} />
+              <span className="m-status-bar-txt">
+                {activeTopic.needsReplyNote ||
+                  activeTopic.statusNote ||
+                  (activeTopic.status === "error"
+                    ? L("本话题运行出错", "Error in this topic")
+                    : L("等待你的回复", "Waiting for your reply"))}
+              </span>
+            </button>
+          ) : (
+            <>
+              <span className={`m-dot ${topicStatusClass(activeTopic.status)}`} />
+              <span className="m-status-bar-txt">
+                {activeTopic.needsReplyNote ||
+                  activeTopic.statusNote ||
+                  (activeTopic.status === "error"
+                    ? L("本话题运行出错", "Error in this topic")
+                    : L("等待你的回复", "Waiting for your reply"))}
+              </span>
+            </>
+          )}
           <button type="button" className="m-status-bar-btn" onClick={onDismissStatus}>
             {L("已知晓", "Dismiss")}
           </button>
@@ -270,6 +288,7 @@ export function MobileHeader(props: MobileHeaderProps) {
         L={props.L}
         onRetryConnection={props.onRetryConnection}
         onDismissStatus={props.onDismissStatus}
+        onJumpAttention={props.onJumpAttention}
       />
     </>
   );

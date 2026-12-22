@@ -5,6 +5,7 @@ import type { useTopicWorktrees } from "./useTopicWorktrees";
 import type { useWorkspaceData } from "./useWorkspaceData";
 import { subscribeGlobalEvents, type WorkOpenEvent } from "../lib/api";
 import { deleteTopicDraft } from "../lib/draftStore";
+import { resolveTopicPrimaryAttentionMessageId } from "../lib/inbox";
 import {
   NotificationDispatcher,
   detectTopicAlert,
@@ -20,6 +21,7 @@ export interface UseGlobalEventStreamOptions {
   activeTopicId: string | null;
   viewingActiveChat: boolean;
   openTopicById: (id: string) => void;
+  onFocusMessage?: (topicId: string, messageId?: string | null) => void;
   openWorkLibrary: (workId?: string | null, version?: number | null) => void;
   onWorkOpen?: (ev: WorkOpenEvent) => void;
   setSceneExpanded: (v: boolean) => void;
@@ -36,11 +38,19 @@ function useNotificationDispatcherLifecycle(params: {
   activeTopicId: string | null;
   viewingActiveChat: boolean;
   openTopicById: (id: string) => void;
+  onFocusMessage?: (topicId: string, messageId?: string | null) => void;
   openWorkLibrary: (workId?: string | null, version?: number | null) => void;
   setSceneExpanded: (v: boolean) => void;
+  knownTopicsRef: React.RefObject<Map<string, import("../lib/api").Topic>>;
+  pendingApprovalsRef: React.RefObject<import("../lib/api").Approval[]>;
 }) {
-  const { activeTopicId, viewingActiveChat, openTopicById, openWorkLibrary, setSceneExpanded } = params;
+  const {
+    activeTopicId, viewingActiveChat, openTopicById, onFocusMessage, openWorkLibrary,
+    setSceneExpanded, knownTopicsRef, pendingApprovalsRef,
+  } = params;
   const dispatcherRef = useRef<NotificationDispatcher | null>(null);
+  const onFocusMessageRef = useRef(onFocusMessage);
+  onFocusMessageRef.current = onFocusMessage;
 
   useEffect(() => {
     const dispatcher = new NotificationDispatcher((alert) => {
@@ -51,6 +61,11 @@ function useNotificationDispatcherLifecycle(params: {
       if (alert.topicId) {
         openTopicById(alert.topicId);
         setSceneExpanded(false);
+        if (alert.kind === "ping" || alert.kind === "error") {
+          const tp = knownTopicsRef.current.get(alert.topicId);
+          const targetMsgId = resolveTopicPrimaryAttentionMessageId(tp, pendingApprovalsRef.current);
+          onFocusMessageRef.current?.(alert.topicId, targetMsgId ?? null);
+        }
       }
     });
     dispatcherRef.current = dispatcher;
@@ -58,7 +73,7 @@ function useNotificationDispatcherLifecycle(params: {
       dispatcher.destroy();
       if (dispatcherRef.current === dispatcher) dispatcherRef.current = null;
     };
-  }, [openTopicById, openWorkLibrary, setSceneExpanded]);
+  }, [openTopicById, openWorkLibrary, setSceneExpanded, knownTopicsRef, pendingApprovalsRef]);
 
   useEffect(() => {
     const syncNativePerm = () => {
@@ -248,6 +263,7 @@ export function useGlobalEventStream({
   activeTopicId,
   viewingActiveChat,
   openTopicById,
+  onFocusMessage,
   openWorkLibrary,
   onWorkOpen,
   setSceneExpanded,
@@ -268,8 +284,11 @@ export function useGlobalEventStream({
     activeTopicId,
     viewingActiveChat,
     openTopicById,
+    onFocusMessage,
     openWorkLibrary,
     setSceneExpanded,
+    knownTopicsRef: workspace.knownTopicsRef,
+    pendingApprovalsRef: workspace.pendingApprovalsRef,
   });
 
   useEffect(() => {
