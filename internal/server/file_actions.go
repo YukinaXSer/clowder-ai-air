@@ -10,8 +10,11 @@ import (
 	"strings"
 
 	"github.com/meow-club/clowder-ai-air/internal/opener"
+	"github.com/meow-club/clowder-ai-air/internal/relay"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
+
+const errBlockedDefaultOpenMsg = "for safety, executable files cannot be launched directly; use reveal in file manager instead"
 
 func openExternalURLOS(rawURL string) error {
 	return opener.OpenURL(rawURL, opener.URLOptions{})
@@ -30,10 +33,16 @@ func (s *Server) resolveTopicLocalActionPath(ctx context.Context, topicID, rawPa
 	if cleanPath == "" || cleanPath == "." {
 		return "", nil, errors.New("path is required")
 	}
+	if opener.HasNTFSADS(cleanPath) {
+		return "", nil, os.ErrPermission
+	}
 
 	resolved, _, resolveErr := s.resolveTopicFile(ctx, tp, cleanPath)
 	if resolveErr != nil {
 		return "", nil, resolveErr
+	}
+	if opener.HasNTFSADS(resolved) {
+		return "", nil, os.ErrPermission
 	}
 	info, statErr := os.Stat(resolved)
 	if statErr != nil {
@@ -46,7 +55,7 @@ func (s *Server) resolveTopicLocalActionPath(ctx context.Context, topicID, rawPa
 }
 
 func (s *Server) handleRevealTopicFile(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackRequest(r) {
+	if relay.IsRemoteTunnel(r.Context()) || !isLoopbackRequest(r) {
 		writeErr(w, http.StatusForbidden, errors.New("local file manager actions are only available on localhost"))
 		return
 	}
@@ -86,7 +95,7 @@ func (s *Server) handleRevealTopicFile(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleOpenTopicFileDefault(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackRequest(r) {
+	if relay.IsRemoteTunnel(r.Context()) || !isLoopbackRequest(r) {
 		writeErr(w, http.StatusForbidden, errors.New("local open actions are only available on localhost"))
 		return
 	}
@@ -104,13 +113,38 @@ func (s *Server) handleOpenTopicFileDefault(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	cleanPath, _, _ := parseFileRefSpec(rawPath)
+	if opener.HasNTFSADS(cleanPath) {
+		writeErr(w, http.StatusForbidden, errors.New(errBlockedDefaultOpenMsg))
+		return
+	}
+
 	resolved, info, err := s.resolveTopicLocalActionPath(r.Context(), topicID, rawPath)
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) && opener.IsBlockedDefaultOpenExt(cleanPath) {
+			writeErr(w, http.StatusForbidden, errors.New(errBlockedDefaultOpenMsg))
+			return
+		}
 		writeFileActionError(w, err)
 		return
 	}
-	if !info.IsDir() && opener.IsBlockedDefaultOpenExt(resolved) {
-		writeErr(w, http.StatusForbidden, errors.New("for safety, executable files cannot be launched directly; use reveal in file manager instead"))
+	if info.IsDir() {
+		if opener.IsBlockedDefaultOpenDir(cleanPath) || opener.IsBlockedDefaultOpenDir(resolved) {
+			writeErr(w, http.StatusForbidden, errors.New(errBlockedDefaultOpenMsg))
+			return
+		}
+	} else if opener.IsBlockedDefaultOpenExt(cleanPath) || opener.IsBlockedDefaultOpenExt(resolved) {
+		writeErr(w, http.StatusForbidden, errors.New(errBlockedDefaultOpenMsg))
+		return
+	}
+
+	safePath, err := opener.ValidateDefaultOpenPath(resolved)
+	if err != nil {
+		if errors.Is(err, os.ErrPermission) {
+			writeErr(w, http.StatusForbidden, errors.New(errBlockedDefaultOpenMsg))
+			return
+		}
+		writeFileActionError(w, err)
 		return
 	}
 
@@ -118,19 +152,23 @@ func (s *Server) handleOpenTopicFileDefault(w http.ResponseWriter, r *http.Reque
 	if fn == nil {
 		fn = opener.OpenFile
 	}
-	if err := fn(resolved); err != nil {
+	if err := fn(safePath); err != nil {
+		if errors.Is(err, os.ErrPermission) {
+			writeErr(w, http.StatusForbidden, errors.New(errBlockedDefaultOpenMsg))
+			return
+		}
 		writeErr(w, http.StatusInternalServerError, fmt.Errorf("failed to open file: %w", err))
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":   true,
-		"path": resolved,
+		"path": safePath,
 		"os":   goruntime.GOOS,
 	})
 }
 
 func (s *Server) handleLocalOpenURL(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackRequest(r) {
+	if relay.IsRemoteTunnel(r.Context()) || !isLoopbackRequest(r) {
 		writeErr(w, http.StatusForbidden, errors.New("local open-url endpoint is only available on localhost"))
 		return
 	}

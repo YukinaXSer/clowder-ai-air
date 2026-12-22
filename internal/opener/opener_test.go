@@ -33,20 +33,148 @@ func TestValidateURL(t *testing.T) {
 
 func TestFileSafety(t *testing.T) {
 	dir := t.TempDir()
-	for _, name := range []string{"run.exe", "setup.BAT", "script.ps1", "bad.cmd", "Foo.app", "launch.command", "install.msi", "bad.reg"} {
+	blockedExts := []string{
+		".exe", ".bat", ".cmd", ".com", ".msi", ".msp", ".mst", ".msu",
+		".ps1", ".ps2", ".psc1", ".psm1", ".psd1",
+		".vbs", ".vbe", ".scr", ".pif", ".reg",
+		".hta", ".js", ".jse", ".wsf", ".wsh", ".ws",
+		".lnk", ".url", ".msc", ".cpl", ".scf", ".inf",
+		".application", ".appref-ms", ".library-ms", ".search-ms", ".settingcontent-ms",
+		".diagcab", ".gadget", ".chm", ".jar", ".jnlp",
+		".docm", ".xlsm", ".pptm",
+		".sh", ".bash", ".zsh", ".desktop",
+		".app", ".command", ".action", ".pkg", ".dmg", ".workflow", ".scpt", ".osascript", ".inetloc", ".webloc",
+	}
+	for _, ext := range blockedExts {
+		name := "probe" + ext
+		if !IsBlockedDefaultOpenExt(name) {
+			t.Errorf("expected IsBlockedDefaultOpenExt(%q) = true", name)
+		}
+		upper := "PROBE" + strings.ToUpper(ext)
+		if !IsBlockedDefaultOpenExt(upper) {
+			t.Errorf("expected IsBlockedDefaultOpenExt(%q) = true", upper)
+		}
 		file := filepath.Join(dir, name)
 		if err := os.WriteFile(file, nil, 0600); err != nil {
 			t.Fatal(err)
 		}
 		if err := OpenFile(file); !errors.Is(err, os.ErrPermission) {
-			t.Errorf("%s: %v", name, err)
+			t.Errorf("OpenFile(%s): got %v, want os.ErrPermission", name, err)
 		}
 	}
-	for _, name := range []string{"DESIGN.md", "shot.png", "report.pdf", "demo.mp4", "main.go"} {
+
+	// Trailing dot/whitespace bypass variants.
+	for _, bypass := range []string{
+		"probe.hta.",
+		"probe.hta...",
+		"probe.hta. . ",
+		"probe.hta \t ",
+		`C:\Users\alice\Temp\probe.hta. `,
+		`\\?\C:\Users\alice\Temp\probe.lnk.`,
+		"/tmp/run.js...",
+	} {
+		if !IsBlockedDefaultOpenExt(bypass) {
+			t.Errorf("expected trailing-dot/space bypass %q to be blocked", bypass)
+		}
+	}
+	trailingFile := filepath.Join(dir, "trailing.hta.")
+	if err := os.WriteFile(trailingFile, nil, 0600); err == nil {
+		if err := OpenFile(trailingFile); !errors.Is(err, os.ErrPermission) {
+			t.Errorf("OpenFile(%q): got %v, want os.ErrPermission", trailingFile, err)
+		}
+	}
+
+	// Windows NTFS ADS bypass variants.
+	for _, ads := range []string{
+		"foo.txt:evil.hta",
+		"probe.hta:stream",
+		"probe.hta::$DATA",
+		`C:\Users\alice\foo.txt:evil.hta`,
+		`\\?\C:\Users\alice\foo.txt:evil.hta`,
+		`C:\Users\alice\dir:hidden\safe.txt`,
+		"/tmp/foo.txt:evil.hta",
+	} {
+		if !HasNTFSADS(ads) {
+			t.Errorf("expected HasNTFSADS(%q) = true", ads)
+		}
+		if !IsBlockedDefaultOpenExt(ads) {
+			t.Errorf("expected ADS path %q to be blocked", ads)
+		}
+	}
+	if err := OpenFile(filepath.Join(dir, "foo.txt:evil.hta")); !errors.Is(err, os.ErrPermission) {
+		t.Errorf("OpenFile(ADS): got %v, want os.ErrPermission", err)
+	}
+
+	// Executable directory bundles (macOS .app/.workflow/.action/.scptd) must also be blocked.
+	for _, bundle := range []string{"Evil.app", "Auto.workflow", "Run.action", "Script.scptd"} {
+		bundleDir := filepath.Join(dir, bundle)
+		if err := os.MkdirAll(bundleDir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := OpenFile(bundleDir); !errors.Is(err, os.ErrPermission) {
+			t.Errorf("OpenFile(dir %s): got %v, want os.ErrPermission", bundle, err)
+		}
+	}
+
+	// Symlink bypass: harmless symlink pointing to blocked file or bundle must be rejected.
+	targetHTA := filepath.Join(dir, "payload.hta")
+	if err := os.WriteFile(targetHTA, []byte("<script/>"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	harmlessLink := filepath.Join(dir, "readme.txt")
+	if err := os.Symlink(targetHTA, harmlessLink); err == nil {
+		if err := OpenFile(harmlessLink); !errors.Is(err, os.ErrPermission) {
+			t.Errorf("OpenFile(symlink to .hta): got %v, want os.ErrPermission", err)
+		}
+		chainedLink := filepath.Join(dir, "notes.pdf")
+		if err := os.Symlink(harmlessLink, chainedLink); err == nil {
+			if err := OpenFile(chainedLink); !errors.Is(err, os.ErrPermission) {
+				t.Errorf("OpenFile(chained symlink to .hta): got %v, want os.ErrPermission", err)
+			}
+		}
+	}
+	safeTarget := filepath.Join(dir, "plain.txt")
+	if err := os.WriteFile(safeTarget, []byte("hello"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	evilNameLink := filepath.Join(dir, "disguised.hta")
+	if err := os.Symlink(safeTarget, evilNameLink); err == nil {
+		if err := OpenFile(evilNameLink); !errors.Is(err, os.ErrPermission) {
+			t.Errorf("OpenFile(.hta symlink to .txt): got %v, want os.ErrPermission", err)
+		}
+	}
+	// Harmless symlink to harmless file passes validation.
+	goodLink := filepath.Join(dir, "good.txt")
+	if err := os.Symlink(safeTarget, goodLink); err == nil {
+		if _, err := ValidateDefaultOpenPath(goodLink); err != nil {
+			t.Errorf("ValidateDefaultOpenPath(safe symlink): unexpected err %v", err)
+		}
+	}
+
+	// Harmless files and valid Windows drive paths must remain allowed.
+	for _, name := range []string{
+		"DESIGN.md", "notes.txt", "shot.png", "report.pdf", "demo.mp4", "main.go",
+		"spec.docx", "budget.xlsx", "slides.pptx", "data.json", "Makefile",
+		`C:\Users\alice\docs\report.pdf`,
+		`\\?\C:\Users\alice\docs\notes.txt`,
+		`C:\dir.hta\Makefile`,
+	} {
+		if HasNTFSADS(name) {
+			t.Errorf("unexpected HasNTFSADS(%q) = true", name)
+		}
 		if IsBlockedDefaultOpenExt(name) {
-			t.Errorf("blocked %q", name)
+			t.Errorf("unexpectedly blocked harmless path %q", name)
 		}
 	}
+	// Regular (non-bundle) directory passes validation.
+	normalDir := filepath.Join(dir, "docs")
+	if err := os.MkdirAll(normalDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ValidateDefaultOpenPath(normalDir); err != nil {
+		t.Errorf("ValidateDefaultOpenPath(normalDir): unexpected err %v", err)
+	}
+
 	for _, action := range []func(string) error{OpenFile, RevealPath} {
 		for _, path := range []string{"", ".", "relative.txt", dir + "\x00ignored"} {
 			if err := action(path); err == nil {
