@@ -43,7 +43,14 @@ func supportsEmbeddedBrowserPlatform() bool { return true }
 func embeddedBrowserHandleReload() bool { return false }
 
 func installBrowser(b *desktopBridge, win *application.WebviewWindow) {
-	browser = &browserHost{win: win, bridge: b, tabs: make(map[string]*browserTab)}
+	// PR 3 ships the visible collaboration strip and pause/takeover controls,
+	// so enable ADR 011 Mode A user-tab collaboration on Windows.
+	browser = &browserHost{
+		win:       win,
+		bridge:    b,
+		tabs:      make(map[string]*browserTab),
+		relayHost: relayHost{collaboration: true},
+	}
 	b.quickBrowserMu.Lock()
 	b.embedded = browser.command
 	b.quickBrowserMu.Unlock()
@@ -72,6 +79,7 @@ func (t *browserTab) live() bool { return t.host.tabs[t.TabID] == t }
 
 func (t *browserTab) emit() {
 	if t.live() {
+		t.ManagedCount = t.host.managedCount()
 		t.host.bridge.emitSSE("browser_state", t.browserState)
 		t.changed()
 	}
@@ -301,7 +309,7 @@ func (h *browserHost) command(c browserCommand) (browserState, error) {
 		}
 		if t == nil {
 			if h.userCount() >= 3 {
-				s := browserState{TabID: c.TabID, URL: u, Limit: h.choices()}
+				s := browserState{TabID: c.TabID, URL: u, ManagedCount: h.managedCount(), Limit: h.choices()}
 				h.bridge.emitSSE("browser_state", s)
 				return s, nil
 			}
@@ -331,6 +339,11 @@ func (h *browserHost) command(c browserCommand) (browserState, error) {
 		return empty, h.layout()
 	case "pause", "resume", "keep":
 		return h.control(t, c.Action)
+	case "list":
+		return browserState{ManagedCount: h.managedCount(), Tabs: h.snapshotTabs()}, nil
+	case "clean_managed":
+		h.reap(browserRequest{Type: "clean_all"})
+		return browserState{ManagedCount: h.managedCount(), Tabs: h.snapshotTabs()}, nil
 	case "stop":
 		if t == nil || t.web == nil {
 			return empty, nil

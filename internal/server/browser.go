@@ -10,11 +10,15 @@ import (
 	"strings"
 	"time"
 
+	"github.com/meow-club/clowder-ai-air/internal/applog"
 	"github.com/meow-club/clowder-ai-air/internal/browser"
 	"github.com/meow-club/clowder-ai-air/internal/library"
 )
 
-const browserConfigSettingKey = "clowder_browser_config"
+const (
+	browserConfigSettingKey      = "clowder_browser_config"
+	browserAutoRegisterOptOutKey = "clowder_browser_autoregister_optout"
+)
 
 // SetBrowserEnv configures the local server URL and executable path used when
 // installing the Chrome extension and registering the clowder-browser MCP server.
@@ -162,9 +166,45 @@ func (s *Server) handleBrowserConfig(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.browserStatusPayload())
 }
 
-// handleBrowserEnableMCP installs/refreshes the Chrome extension folder, registers
-// the built-in `clowder-browser` stdio MCP in the Library, syncs it to installed
-// agents, and optionally launches Chrome + Finder when the extension isn't connected yet.
+func (s *Server) autoRegisterEmbeddedBrowserMCP() {
+	ctx := s.lifeCtx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if s.store != nil {
+		optOut, err := s.store.GetSetting(ctx, browserAutoRegisterOptOutKey)
+		if err != nil {
+			applog.Warn("browser", "autoregister.optout_read_failed", "err", err)
+			return
+		}
+		if strings.TrimSpace(optOut) == "1" {
+			return
+		}
+	}
+	mgr := s.libMgr()
+	if view, err := mgr.View(); err == nil {
+		for _, m := range view.MCP {
+			if m.Name == "clowder-browser" {
+				return
+			}
+		}
+	}
+	if _, err := mgr.UpsertBuiltinMCP(library.MCPServer{
+		Name:      "clowder-browser",
+		Transport: "stdio",
+		Command:   s.browserBinPath(),
+		Args:      []string{"mcp", "browser"},
+		Local:     true,
+		Disabled:  false,
+		Note:      "猫咖内置浏览器工具（桌面端开箱即用，复用本机登录态；也可选配外置 Chrome / Edge 扩展，空闲与退出自动回收托管页）",
+	}); err != nil {
+		applog.Warn("browser", "autoregister.upsert_failed", "err", err)
+	}
+}
+
+// handleBrowserEnableMCP registers the built-in `clowder-browser` stdio MCP in
+// the Library, syncs it to installed agents, and optionally extracts the Chrome
+// extension folder + launches Chrome + Finder when guided extension install is requested.
 func (s *Server) handleBrowserEnableMCP(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		OpenGuide   bool   `json:"openGuide"`
@@ -176,9 +216,19 @@ func (s *Server) handleBrowserEnableMCP(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	// Step 1: ensure ~/Clowder Browser Extension is extracted and up to date
+	// Re-enabling explicitly clears any previous uninstall opt-out.
+	if s.store != nil {
+		if err := s.store.SetSetting(r.Context(), browserAutoRegisterOptOutKey, ""); err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+	}
+
+	// Step 1: only extract ~/Clowder Browser Extension when user explicitly opens the extension guide
 	extDir := browser.DefaultDir()
-	_ = browser.Write(extDir, s.browserServerURL())
+	if body.OpenGuide {
+		_ = browser.Write(extDir, s.browserServerURL())
+	}
 
 	// Step 2: register clowder-browser in Library MCP & sync to MCP-capable agents
 	mgr := s.libMgr()
@@ -189,7 +239,7 @@ func (s *Server) handleBrowserEnableMCP(w http.ResponseWriter, r *http.Request) 
 		Args:      []string{"mcp", "browser"},
 		Local:     true,
 		Disabled:  false,
-		Note:      "猫咖原生 Chrome 浏览器工具（复用本机登录态 + 空闲与退出自动回收标签页）",
+		Note:      "猫咖内置浏览器工具（桌面端开箱即用，复用本机登录态；也可选配外置 Chrome / Edge 扩展，空闲与退出自动回收托管页）",
 	})
 	if err != nil {
 		writeLibError(w, http.StatusInternalServerError, err.Error())
@@ -255,6 +305,13 @@ func (s *Server) handleBrowserUninstall(w http.ResponseWriter, r *http.Request) 
 	}
 
 	wantRemoveFolder := body.RemoveFolder
+
+	if s.store != nil {
+		if err := s.store.SetSetting(r.Context(), browserAutoRegisterOptOutKey, "1"); err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+	}
 
 	closedTabs := s.browser.CleanAll(r.Context())
 
@@ -396,5 +453,6 @@ func (s *Server) initDesktopBrowser(db string) error {
 	}
 	s.desktopBrowserToken = token
 	s.browser.SetDesktopToken(token)
+	s.browser.SetOnEmbeddedConnected(s.autoRegisterEmbeddedBrowserMCP)
 	return nil
 }
