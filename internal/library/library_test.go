@@ -833,3 +833,161 @@ func TestFollowSkipsUnsupportedMCPAndPreservesSkillConflict(t *testing.T) {
 		t.Fatal("lost conflict or overwrote user skill")
 	}
 }
+
+func TestUpsertMCPValidation(t *testing.T) {
+	home := t.TempDir()
+	mgr := NewManager(filepath.Join(home, ".clowder-l", "library"), Options{
+		HomeDir:     home,
+		DisablePATH: true,
+	})
+
+	invalidCases := []struct {
+		name      string
+		srv       MCPServer
+		wantField string
+	}{
+		{
+			name:      "unknown transport",
+			srv:       MCPServer{Name: "bad-tr", Transport: "weird", URL: "https://example.com/mcp"},
+			wantField: "transport",
+		},
+		{
+			name:      "ws transport rejected",
+			srv:       MCPServer{Name: "bad-tr-ws", Transport: "ws", URL: "https://example.com/mcp"},
+			wantField: "transport",
+		},
+		{
+			name:      "empty remote url",
+			srv:       MCPServer{Name: "empty-url", Transport: "http", URL: "   "},
+			wantField: "url",
+		},
+		{
+			name:      "not a url with spaces",
+			srv:       MCPServer{Name: "spaces", Transport: "http", URL: "not a url"},
+			wantField: "url",
+		},
+		{
+			name:      "bare host without scheme",
+			srv:       MCPServer{Name: "no-scheme", Transport: "http", URL: "example.com/mcp"},
+			wantField: "url",
+		},
+		{
+			name:      "non http scheme",
+			srv:       MCPServer{Name: "ftp-url", Transport: "http", URL: "ftp://example.com/mcp"},
+			wantField: "url",
+		},
+		{
+			name:      "sse invalid url",
+			srv:       MCPServer{Name: "sse-bad", Transport: "sse", URL: "javascript:alert(1)"},
+			wantField: "url",
+		},
+		{
+			name:      "missing host",
+			srv:       MCPServer{Name: "no-host", Transport: "http", URL: "https:///mcp"},
+			wantField: "url",
+		},
+		{
+			name:      "trailing colon port",
+			srv:       MCPServer{Name: "empty-port", Transport: "http", URL: "https://example.com:/mcp"},
+			wantField: "url",
+		},
+		{
+			name:      "port zero",
+			srv:       MCPServer{Name: "port-zero", Transport: "http", URL: "http://127.0.0.1:0/mcp"},
+			wantField: "url",
+		},
+		{
+			name:      "port out of range",
+			srv:       MCPServer{Name: "port-high", Transport: "http", URL: "http://127.0.0.1:65536/mcp"},
+			wantField: "url",
+		},
+		{
+			name:      "control char in url",
+			srv:       MCPServer{Name: "ctrl-char", Transport: "http", URL: "https://example.com/mcp\nfoo"},
+			wantField: "url",
+		},
+		{
+			name:      "invalid ipv4 host",
+			srv:       MCPServer{Name: "bad-ip", Transport: "http", URL: "http://999.999.999.999/mcp"},
+			wantField: "url",
+		},
+		{
+			name:      "invalid hostname label",
+			srv:       MCPServer{Name: "bad-host", Transport: "http", URL: "https://-bad.example.com/mcp"},
+			wantField: "url",
+		},
+		{
+			name:      "inferred remote with invalid url",
+			srv:       MCPServer{Name: "inferred-bad", URL: "not a url"},
+			wantField: "url",
+		},
+	}
+
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := mgr.UpsertMCP(tc.srv); err == nil {
+				t.Fatalf("expected error for %+v, got nil", tc.srv)
+			} else if !strings.Contains(strings.ToLower(err.Error()), tc.wantField) {
+				t.Fatalf("expected error mentioning %q, got %q", tc.wantField, err.Error())
+			}
+		})
+	}
+
+	view, err := mgr.View()
+	if err != nil {
+		t.Fatalf("view: %v", err)
+	}
+	if len(view.MCP) != 0 {
+		t.Fatalf("invalid MCP entries must not persist, got %+v", view.MCP)
+	}
+
+	validCases := []struct {
+		srv           MCPServer
+		wantTransport string
+	}{
+		{
+			srv:           MCPServer{Name: "inferred-http", URL: "https://mcp.example.com/v1?k=1"},
+			wantTransport: "http",
+		},
+		{
+			srv:           MCPServer{Name: "inferred-stdio", Command: "npx", Args: []string{"-y", "demo"}},
+			wantTransport: "stdio",
+		},
+		{
+			srv:           MCPServer{Name: "streamable", Transport: "streamable-http", URL: "http://127.0.0.1:8080/mcp"},
+			wantTransport: "http",
+		},
+		{
+			srv:           MCPServer{Name: "ipv6-sse", Transport: "SSE", URL: "http://[::1]:9000/sse"},
+			wantTransport: "sse",
+		},
+		{
+			srv:           MCPServer{Name: "docker-host", Transport: "http", URL: "http://mcp-server:3000/mcp"},
+			wantTransport: "http",
+		},
+	}
+
+	for _, tc := range validCases {
+		if _, err := mgr.UpsertMCP(tc.srv); err != nil {
+			t.Fatalf("expected valid MCP %q to succeed, got %v", tc.srv.Name, err)
+		}
+	}
+
+	view, err = mgr.View()
+	if err != nil {
+		t.Fatalf("view after valid upserts: %v", err)
+	}
+	byName := map[string]MCPServer{}
+	for _, s := range view.MCP {
+		byName[s.Name] = s
+	}
+	for _, tc := range validCases {
+		got, ok := byName[tc.srv.Name]
+		if !ok {
+			t.Fatalf("missing saved MCP %q", tc.srv.Name)
+		}
+		if got.Transport != tc.wantTransport {
+			t.Fatalf("MCP %q transport = %q, want %q", tc.srv.Name, got.Transport, tc.wantTransport)
+		}
+	}
+}

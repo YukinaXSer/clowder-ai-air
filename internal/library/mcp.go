@@ -2,14 +2,19 @@ package library
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
@@ -370,18 +375,123 @@ func mergeJSONMCPEntry(existing, fresh map[string]any, format mcpFormat) map[str
 // Helpers
 // ============================================================================
 
-func normalizeTransport(s MCPServer) string {
-	switch strings.ToLower(strings.TrimSpace(s.Transport)) {
-	case "http", "streamable-http":
-		return "http"
-	case "sse":
-		return "sse"
-	default:
-		if s.URL != "" && s.Command == "" {
-			return "http"
+func parseTransport(s MCPServer) (string, error) {
+	raw := strings.TrimSpace(s.Transport)
+	switch strings.ToLower(raw) {
+	case "":
+		if strings.TrimSpace(s.URL) != "" && strings.TrimSpace(s.Command) == "" {
+			return "http", nil
 		}
-		return "stdio"
+		return "stdio", nil
+	case "stdio":
+		return "stdio", nil
+	case "http", "streamable-http":
+		return "http", nil
+	case "sse":
+		return "sse", nil
+	default:
+		return "", fmt.Errorf("invalid transport %q (expected stdio, http, streamable-http, or sse)", raw)
 	}
+}
+
+func normalizeTransport(s MCPServer) string {
+	if t, err := parseTransport(s); err == nil {
+		return t
+	}
+	if strings.TrimSpace(s.URL) != "" && strings.TrimSpace(s.Command) == "" {
+		return "http"
+	}
+	return "stdio"
+}
+
+func validateMCPURL(raw string) error {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return errors.New("url is required for http/sse MCP server")
+	}
+	if hasSpaceOrControl(s) {
+		return fmt.Errorf("invalid url %q: must not contain whitespace or control characters", s)
+	}
+	u, err := url.Parse(s)
+	if err != nil || u.Opaque != "" {
+		return fmt.Errorf("invalid url %q: must be a valid http:// or https:// URL", s)
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http", "https":
+	default:
+		return fmt.Errorf("invalid url %q: scheme must be http or https", s)
+	}
+	if u.Host == "" || strings.HasSuffix(u.Host, ":") {
+		return fmt.Errorf("invalid url %q: missing or malformed host", s)
+	}
+	if !isValidPort(u.Port()) {
+		return fmt.Errorf("invalid url %q: port must be between 1 and 65535", s)
+	}
+	if !isValidMCPHost(u.Hostname()) {
+		return fmt.Errorf("invalid url %q: invalid host %q", s, u.Hostname())
+	}
+	return nil
+}
+
+func hasSpaceOrControl(s string) bool {
+	for _, r := range s {
+		if r <= 0x1f || r == 0x7f || unicode.IsSpace(r) {
+			return true
+		}
+	}
+	return false
+}
+
+func isValidPort(port string) bool {
+	if port == "" {
+		return true
+	}
+	for i := 0; i < len(port); i++ {
+		if port[i] < '0' || port[i] > '9' {
+			return false
+		}
+	}
+	n, err := strconv.Atoi(port)
+	return err == nil && n >= 1 && n <= 65535
+}
+
+func isValidMCPHost(host string) bool {
+	if host == "" {
+		return false
+	}
+	if addr, err := netip.ParseAddr(host); err == nil {
+		return addr.IsValid()
+	}
+	if strings.Contains(host, ":") {
+		return false
+	}
+	trimmed := strings.TrimSuffix(host, ".")
+	if trimmed == "" || len(trimmed) > 253 {
+		return false
+	}
+	labels := strings.Split(trimmed, ".")
+	allDigits := true
+	for _, label := range labels {
+		if len(label) == 0 || len(label) > 63 {
+			return false
+		}
+		if label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for i := 0; i < len(label); i++ {
+			c := label[i]
+			isDigit := c >= '0' && c <= '9'
+			isAlpha := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+			if !isDigit && !isAlpha && c != '-' {
+				return false
+			}
+			if !isDigit {
+				allDigits = false
+			}
+		}
+	}
+	// Reject all-numeric dotted/single labels that failed netip.ParseAddr (e.g. 999.999.999.999 or 12345).
+	return !allDigits
 }
 
 func ensureNestedMap(root map[string]any, keys []string) map[string]any {

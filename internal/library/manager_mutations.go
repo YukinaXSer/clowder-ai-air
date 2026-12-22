@@ -250,11 +250,15 @@ func (m *Manager) upsertMCP(srv MCPServer, builtin bool) (SyncResult, error) {
 	if err := validateServerName(srv.Name); err != nil {
 		return SyncResult{}, err
 	}
-	srv.Transport = normalizeTransport(srv)
+	transport, err := parseTransport(srv)
+	if err != nil {
+		return SyncResult{}, err
+	}
+	srv.Transport = transport
 	if srv.Remote() {
 		srv.URL = strings.TrimSpace(srv.URL)
-		if srv.URL == "" {
-			return SyncResult{}, errors.New("URL is required for http/sse MCP server")
+		if err := validateMCPURL(srv.URL); err != nil {
+			return SyncResult{}, err
 		}
 		srv.Command = ""
 		srv.Args = nil

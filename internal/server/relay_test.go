@@ -143,6 +143,76 @@ func TestServerRelayAPIAndPairingLifecycle(t *testing.T) {
 	}
 }
 
+func TestServerRelayConfigValidationHTTP(t *testing.T) {
+	officialHub := relay.NewHub("", nil, "official-1.0")
+	officialSrv := httptest.NewServer(officialHub.Handler())
+	defer officialSrv.Close()
+	origDefault := relay.DefaultOfficialRelayURL
+	relay.DefaultOfficialRelayURL = officialSrv.URL
+	t.Cleanup(func() { relay.DefaultOfficialRelayURL = origDefault })
+
+	srv, _ := newTestSecurityServer(t)
+	cfgPath := filepath.Join(t.TempDir(), "relay.json")
+	mgr, err := relay.NewManager(cfgPath, srv.Handler(), "test-1.0")
+	if err != nil {
+		t.Fatalf("new relay manager: %v", err)
+	}
+	defer mgr.Close()
+	srv.SetRelayManager(mgr)
+	h := srv.Handler()
+
+	// Invalid relayUrl inputs must return 400 and leave persisted config unchanged.
+	for _, bad := range []string{
+		"not-a-url",
+		"https://not-a-url",
+		"not a url",
+		"ftp://relay.example.com",
+		"http://127.0.0.1:99999",
+		"http://127.0.0.1:0",
+		"http://127.0.0.1:",
+	} {
+		body, _ := json.Marshal(map[string]any{"enabled": true, "relayUrl": bad})
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/v1/relay/config", bytes.NewReader(body)))
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("relayUrl=%q expected 400, got %d %s", bad, rec.Code, rec.Body.String())
+		}
+		if !strings.Contains(strings.ToLower(rec.Body.String()), "relayurl") {
+			t.Fatalf("relayUrl=%q expected error mentioning relayUrl, got %s", bad, rec.Body.String())
+		}
+	}
+
+	st := mgr.Status()
+	if st.Enabled || st.UsingCustom || st.CustomRelayURL != "" || st.RelayURL != officialSrv.URL {
+		t.Fatalf("invalid updates must not alter relay status, got %+v", st)
+	}
+
+	// Valid custom relayUrl succeeds, and empty relayUrl resets to official default.
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/v1/relay/config", bytes.NewBufferString(`{"relayUrl":"ws://localhost:9000/relay/ws"}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected valid ws relayUrl to succeed, got %d %s", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
+		t.Fatalf("decode status: %v", err)
+	}
+	if !st.UsingCustom || st.CustomRelayURL != "http://localhost:9000" {
+		t.Fatalf("expected normalized custom relayUrl http://localhost:9000, got %+v", st)
+	}
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/v1/relay/config", bytes.NewBufferString(`{"relayUrl":""}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected empty relayUrl reset to succeed, got %d %s", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
+		t.Fatalf("decode reset status: %v", err)
+	}
+	if st.UsingCustom || st.CustomRelayURL != "" || st.RelayURL != officialSrv.URL {
+		t.Fatalf("expected reset to official relay, got %+v", st)
+	}
+}
+
 func TestListMessagesCompactAndPagination(t *testing.T) {
 	t.Parallel()
 	srv, st := newTestSecurityServer(t)

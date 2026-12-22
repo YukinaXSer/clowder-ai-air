@@ -68,7 +68,7 @@ export function formatBrowserUninstallNotice(
 export type RunLibraryMutation = (
   fn: () => Promise<{ sync?: { changed: number; problems?: LibraryProblem[] }; view: LibraryViewData }>,
   okText?: string,
-  opts?: { resetDrafts?: boolean },
+  opts?: { resetDrafts?: boolean; onError?: (message: string) => void },
 ) => Promise<{ sync?: { changed: number; problems?: LibraryProblem[] }; view: LibraryViewData } | null>;
 
 export function getMcpTransportOptions(L: <T>(zh: T, en: T) => T): SelectOption<"stdio" | "http" | "sse">[] {

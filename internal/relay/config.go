@@ -14,7 +14,7 @@ import (
 )
 
 var (
-	ErrInvalidRelayURL = errors.New("invalid relay url")
+	ErrInvalidRelayURL = errors.New("invalid relayUrl: must be a valid http(s):// or ws(s):// URL")
 	ErrClientNotFound  = errors.New("paired client not found")
 )
 

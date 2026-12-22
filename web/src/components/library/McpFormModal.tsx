@@ -255,22 +255,30 @@ export function McpFormModal({
 }: McpFormModalProps) {
   const { L } = useI18n();
   const [form, setForm] = useState<McpFormState>(EMPTY_FORM);
+  const [formError, setFormError] = useState("");
 
   useEffect(() => {
-    if (target) setForm(buildMcpFormState(target));
+    if (target) {
+      setForm(buildMcpFormState(target));
+      setFormError("");
+    }
   }, [target]);
 
   if (!target) return null;
 
-  const patchForm = (patch: Partial<McpFormState>) =>
+  const patchForm = (patch: Partial<McpFormState>) => {
+    setFormError("");
     setForm((prev) => ({ ...prev, ...patch }));
+  };
 
   const handleSaveMCP = async () => {
+    setFormError("");
     const existing = data.mcp.find((m) => m.name === form.editingName);
     const srv = buildMcpServerPayload(form, existing);
     const res = await runMutation(
       () => api.upsertLibraryMCP(srv),
       L(`已保存 MCP「${srv.name}」并同步`, `Saved and synced MCP "${srv.name}"`),
+      { onError: setFormError },
     );
     if (res) onClose();
   };
@@ -289,6 +297,11 @@ export function McpFormModal({
           </button>
         </div>
         <div className="lib-modal-body">
+          {formError && (
+            <div className="lib-banner is-err" role="alert" style={{ marginBottom: 12 }}>
+              <span>{formError}</span>
+            </div>
+          )}
           <McpFormFields form={form} mcpTargets={mcpTargets} patchForm={patchForm} />
         </div>
         <div className="lib-modal-foot is-split">

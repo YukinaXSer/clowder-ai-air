@@ -132,9 +132,13 @@ func indexValidPluginMCP(desired []PluginBundledMCP) map[string]MCPServer {
 			AllAgents:      true,
 			Agents:         []string{},
 		}
-		srv.Transport = normalizeTransport(srv)
+		transport, err := parseTransport(srv)
+		if err != nil {
+			continue
+		}
+		srv.Transport = transport
 		if srv.Remote() {
-			if srv.URL == "" {
+			if err := validateMCPURL(srv.URL); err != nil {
 				continue
 			}
 			srv.Command, srv.Args, srv.Env = "", nil, nil

@@ -290,3 +290,95 @@ func TestLibrarySkillConflictAndReplaceHTTP(t *testing.T) {
 		t.Fatalf("expected problems cleared after takeover, got %+v", payload.View.Problems)
 	}
 }
+
+func TestLibraryMCPValidationHTTP(t *testing.T) {
+	t.Parallel()
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	home := t.TempDir()
+	mgr := library.NewManager(filepath.Join(home, ".clowder-l", "library"), library.Options{
+		HomeDir:     home,
+		DisablePATH: true,
+	})
+	srv := New(st, nil, runtime.NewDefaultRegistry())
+	srv.SetLibraryManager(mgr)
+	defer srv.Close()
+
+	doReq := func(method, path string, body any) *httptest.ResponseRecorder {
+		var buf bytes.Buffer
+		if body != nil {
+			_ = json.NewEncoder(&buf).Encode(body)
+		}
+		req := httptest.NewRequest(method, path, &buf)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. Invalid URL returns 400 and mentions url.
+	rec := doReq(http.MethodPost, "/api/v1/library/mcp", map[string]any{
+		"name":      "probe-mcp",
+		"transport": "http",
+		"url":       "not a url",
+		"agents":    []string{},
+		"allAgents": false,
+	})
+	if rec.Code != http.StatusBadRequest || !strings.Contains(strings.ToLower(rec.Body.String()), "url") {
+		t.Fatalf("expected 400 mentioning url, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 2. Unknown transport returns 400 and mentions transport (POST and PUT).
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodPost, "/api/v1/library/mcp"},
+		{http.MethodPut, "/api/v1/library/mcp/probe-mcp"},
+	} {
+		rec = doReq(tc.method, tc.path, map[string]any{
+			"name":      "probe-mcp",
+			"transport": "weird",
+			"url":       "https://example.com/mcp",
+		})
+		if rec.Code != http.StatusBadRequest || !strings.Contains(strings.ToLower(rec.Body.String()), "transport") {
+			t.Fatalf("%s %s expected 400 mentioning transport, got %d %s", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
+	}
+
+	// 3. Invalid requests must not persist into GET /api/v1/library.
+	rec = doReq(http.MethodGet, "/api/v1/library", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET library: %d %s", rec.Code, rec.Body.String())
+	}
+	var view library.View
+	if err := json.Unmarshal(rec.Body.Bytes(), &view); err != nil {
+		t.Fatal(err)
+	}
+	if len(view.MCP) != 0 {
+		t.Fatalf("expected 0 persisted MCP servers after invalid requests, got %+v", view.MCP)
+	}
+
+	// 4. Empty transport retains inference compatibility for valid remote URL and stdio command.
+	rec = doReq(http.MethodPost, "/api/v1/library/mcp", map[string]any{
+		"name": "inferred-remote",
+		"url":  "https://mcp.example.com/v1",
+	})
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"transport":"http"`) {
+		t.Fatalf("expected inferred http MCP to succeed, got %d %s", rec.Code, rec.Body.String())
+	}
+	rec = doReq(http.MethodPost, "/api/v1/library/mcp", map[string]any{
+		"name":      "valid-sse",
+		"transport": "sse",
+		"url":       "http://127.0.0.1:8080/sse",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected valid sse MCP to succeed, got %d %s", rec.Code, rec.Body.String())
+	}
+}

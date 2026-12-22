@@ -147,7 +147,12 @@ function useLibrarySync({
         }
         return res;
       } catch (e) {
-        setNotice({ kind: "err", text: e instanceof Error ? e.message : String(e) });
+        const msg = e instanceof Error ? e.message : String(e);
+        if (opts?.onError) {
+          opts.onError(msg);
+        } else {
+          setNotice({ kind: "err", text: msg });
+        }
         return null;
       } finally {
         setBusy(false);

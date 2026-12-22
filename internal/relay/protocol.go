@@ -2,8 +2,11 @@ package relay
 
 import (
 	"encoding/json"
+	"net/netip"
 	"net/url"
+	"strconv"
 	"strings"
+	"unicode"
 )
 
 // Envelope is the outer WebSocket JSON message routed by the blind relay hub.
@@ -84,18 +87,19 @@ type PairingPayload struct {
 	PairSecret string `json:"pairSecret"`
 }
 
-// NormalizeRelayHTTPBase converts a user-supplied relay URL (http(s):// or ws(s)://)
+// NormalizeRelayHTTPBase converts a user-supplied relay URL (http(s):// or ws(s)://,
+// or bare host like relay.example.com / localhost:8787 / 127.0.0.1:8787)
 // into a clean HTTP(S) origin base URL without trailing slash or /relay/* suffix.
 func NormalizeRelayHTTPBase(raw string) string {
 	s := strings.TrimSpace(raw)
-	if s == "" {
+	if s == "" || hasSpaceOrControl(s) {
 		return ""
 	}
 	if !strings.Contains(s, "://") {
 		s = "https://" + s
 	}
 	u, err := url.Parse(s)
-	if err != nil || u.Host == "" {
+	if err != nil || u.Opaque != "" || u.Host == "" || u.User != nil {
 		return ""
 	}
 	switch strings.ToLower(u.Scheme) {
@@ -104,7 +108,14 @@ func NormalizeRelayHTTPBase(raw string) string {
 	case "wss":
 		u.Scheme = "https"
 	case "http", "https":
+		u.Scheme = strings.ToLower(u.Scheme)
 	default:
+		return ""
+	}
+	if strings.HasSuffix(u.Host, ":") || !isValidRelayPort(u.Port()) {
+		return ""
+	}
+	if !isValidRelayHost(u.Hostname()) {
 		return ""
 	}
 	p := strings.TrimRight(u.Path, "/")
@@ -118,6 +129,72 @@ func NormalizeRelayHTTPBase(raw string) string {
 	u.RawQuery = ""
 	u.Fragment = ""
 	return strings.TrimRight(u.String(), "/")
+}
+
+func hasSpaceOrControl(s string) bool {
+	for _, r := range s {
+		if r <= 0x1f || r == 0x7f || unicode.IsSpace(r) {
+			return true
+		}
+	}
+	return false
+}
+
+func isValidRelayPort(port string) bool {
+	if port == "" {
+		return true
+	}
+	for i := 0; i < len(port); i++ {
+		if port[i] < '0' || port[i] > '9' {
+			return false
+		}
+	}
+	n, err := strconv.Atoi(port)
+	return err == nil && n >= 1 && n <= 65535
+}
+
+func isValidRelayHost(host string) bool {
+	if host == "" {
+		return false
+	}
+	if addr, err := netip.ParseAddr(host); err == nil {
+		return addr.IsValid()
+	}
+	if strings.Contains(host, ":") {
+		return false
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	trimmed := strings.TrimSuffix(host, ".")
+	if trimmed == "" || len(trimmed) > 253 || !strings.Contains(trimmed, ".") {
+		return false
+	}
+	labels := strings.Split(trimmed, ".")
+	for _, label := range labels {
+		if len(label) == 0 || len(label) > 63 {
+			return false
+		}
+		if label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for i := 0; i < len(label); i++ {
+			c := label[i]
+			isDigit := c >= '0' && c <= '9'
+			isAlpha := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+			if !isDigit && !isAlpha && c != '-' {
+				return false
+			}
+		}
+	}
+	// Reject all-numeric TLD (catches malformed IPv4 like 999.999.999.999 or 127.0.0.1.5).
+	tld := labels[len(labels)-1]
+	for i := 0; i < len(tld); i++ {
+		if tld[i] < '0' || tld[i] > '9' {
+			return true
+		}
+	}
+	return false
 }
 
 // BuildDaemonWSURL builds the outbound wss://.../relay/daemon URL from a relay base URL.

@@ -737,3 +737,82 @@ func TestConcurrentHTTPAndSSEFramesPreserveMonotonicOrder(t *testing.T) {
 		}
 	}
 }
+
+func TestNormalizeRelayHTTPBaseAndUpdateConfigValidation(t *testing.T) {
+	validCases := []struct {
+		in   string
+		want string
+	}{
+		{"https://relay.example.com", "https://relay.example.com"},
+		{"https://relay.example.com/", "https://relay.example.com"},
+		{"https://relay.example.com/relay/daemon", "https://relay.example.com"},
+		{"wss://relay.example.com:8443/relay/ws", "https://relay.example.com:8443"},
+		{"ws://localhost:9000", "http://localhost:9000"},
+		{"http://127.0.0.1:8080", "http://127.0.0.1:8080"},
+		{"http://[::1]:8080/relay", "http://[::1]:8080"},
+		{"relay.example.com", "https://relay.example.com"},
+		{"relay.example.com:8443/sub", "https://relay.example.com:8443/sub"},
+		{"localhost:8787", "https://localhost:8787"},
+		{"127.0.0.1:8787", "https://127.0.0.1:8787"},
+	}
+	for _, tc := range validCases {
+		if got := NormalizeRelayHTTPBase(tc.in); got != tc.want {
+			t.Errorf("NormalizeRelayHTTPBase(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	invalidCases := []string{
+		"",
+		"   ",
+		"not-a-url",
+		"https://not-a-url",
+		"not a url",
+		"https://not a url",
+		"https://relay.example.com\nfoo",
+		"ftp://relay.example.com",
+		"javascript:alert(1)",
+		"http://",
+		"https:///relay",
+		"http://127.0.0.1:0",
+		"http://127.0.0.1:65536",
+		"http://127.0.0.1:abc",
+		"http://127.0.0.1:",
+		"http://999.999.999.999",
+		"https://-bad.example.com",
+		"https://relay..example.com",
+		"https://bad_host!.example.com",
+		"user@relay.example.com",
+		"https://user:pass@relay.example.com",
+		"foo:8080",
+	}
+	for _, raw := range invalidCases {
+		if got := NormalizeRelayHTTPBase(raw); got != "" {
+			t.Errorf("NormalizeRelayHTTPBase(%q) = %q, want empty string", raw, got)
+		}
+	}
+
+	cfgPath := filepath.Join(t.TempDir(), "relay.json")
+	cs, err := newConfigStore(cfgPath)
+	if err != nil {
+		t.Fatalf("newConfigStore: %v", err)
+	}
+	bad := "not-a-url"
+	if _, err := cs.UpdateConfig(nil, &bad, nil, nil); err == nil {
+		t.Fatalf("expected UpdateConfig to reject %q", bad)
+	}
+	if cfg, _ := cs.snapshot(); cfg.RelayURL != "" {
+		t.Fatalf("failed UpdateConfig must not mutate relayUrl, got %q", cfg.RelayURL)
+	}
+
+	good := "https://relay.example.com:8443/relay/daemon"
+	cfg, err := cs.UpdateConfig(nil, &good, nil, nil)
+	if err != nil || cfg.RelayURL != "https://relay.example.com:8443" {
+		t.Fatalf("expected valid custom relayUrl to save, got cfg=%+v err=%v", cfg, err)
+	}
+
+	empty := ""
+	cfg, err = cs.UpdateConfig(nil, &empty, nil, nil)
+	if err != nil || cfg.RelayURL != "" {
+		t.Fatalf("expected empty relayUrl to reset to default, got cfg=%+v err=%v", cfg, err)
+	}
+}
