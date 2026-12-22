@@ -4,7 +4,7 @@
 !define INFO_COMPANYNAME    "Clowder AI"
 !define INFO_PRODUCTNAME    "Clowder AI"
 !ifndef INFO_PRODUCTVERSION
-    !define INFO_PRODUCTVERSION "2.0.50"
+    !define INFO_PRODUCTVERSION "2.0.51"
 !endif
 !define INFO_COPYRIGHT      "Copyright © 2026 Clowder AI"
 !define PRODUCT_EXECUTABLE  "clowder-desktop.exe"
