@@ -88,6 +88,10 @@ func (s *Service) handleTurn(ctx context.Context, st *Store, comp Completer, ev 
 	})
 }
 func (s *Service) autoDream(ctx context.Context, st *Store, cfg Config, comp Completer) error {
+	if !s.dreamMu.TryLock() {
+		return nil
+	}
+	defer s.dreamMu.Unlock()
 	dreamCtx, cancel := withBudget(ctx, s.dreamTimeout)
 	defer cancel()
 	groups, err := st.scopeGroups(dreamCtx)

@@ -641,6 +641,95 @@ func TestMemoryMissingContextErrorsAndCrossProjectDenial(t *testing.T) {
 	must(t, errors.Is(err, ErrDenied) && !errors.Is(err, ErrContextRequired), "forget without project must stay ErrDenied: %v", err)
 }
 
+func slowDream(ctx context.Context, _, _, _ string) (string, error) {
+	select {
+	case <-time.After(75 * time.Second):
+		return `{"proposals":[]}`, nil
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
+
+func TestSlowDreamDoesNotOverlapIdleTick(t *testing.T) {
+	for _, first := range []string{"manual", "idle"} {
+		t.Run(first, func(t *testing.T) {
+			dir := t.TempDir()
+			synctest.Test(t, func(t *testing.T) {
+				var calls atomic.Int32
+				svc := openSvc(t, dir, WithCompleter(func(ctx context.Context, agentID, system, input string) (string, error) {
+					calls.Add(1)
+					return slowDream(ctx, agentID, system, input)
+				}))
+				ctx := t.Context()
+				// Keep two active rows after consolidation so the next tick must
+				// recognize the committed scope even though it still has enough rows.
+				for _, text := range []string{"sample pair", "sample-pair", "another fact"} {
+					save(t, svc, Actor{}, Input{Scope: ScopeGlobal, Text: text})
+				}
+				_, err := svc.SetConfig(ctx, Config{AgentID: "reviewer", DreamEnabled: true, DreamIntervalMinutes: 1})
+				must(t, err == nil, "configure: %v", err)
+				synctest.Wait()
+				if first == "idle" {
+					time.Sleep(time.Minute)
+					synctest.Wait()
+					must(t, calls.Load() == 1, "idle run did not start")
+				}
+				start := time.Now()
+				_, err = svc.Dream(ctx)
+				if first == "idle" {
+					must(t, errors.Is(err, ErrDreamBusy) && time.Since(start) == 0, "overlap: %v after %v", err, time.Since(start))
+				} else {
+					must(t, err == nil, "manual run: %v", err)
+				}
+				time.Sleep(90 * time.Second)
+				synctest.Wait()
+				runs, err := svc.ListDreams(ctx)
+				must(t, err == nil && len(runs) == 1 && calls.Load() == 1, "calls=%d runs=%+v err=%v", calls.Load(), runs, err)
+				items, err := svc.ListItems(ctx, "", ScopeGlobal)
+				must(t, err == nil && len(items) == 2, "active items: %+v %v", items, err)
+			})
+		})
+	}
+}
+
+func TestSlowDreamRejectsEditsToEitherSide(t *testing.T) {
+	for _, side := range []string{"older", "newer"} {
+		t.Run(side, func(t *testing.T) {
+			dir := t.TempDir()
+			synctest.Test(t, func(t *testing.T) {
+				ctx := t.Context()
+				svc := openSvc(t, dir, WithCompleter(slowDream))
+				_, err := svc.SetConfig(ctx, Config{AgentID: "reviewer"})
+				must(t, err == nil, "configure: %v", err)
+				older := save(t, svc, Actor{}, Input{Text: "sample pair"})
+				newer := save(t, svc, Actor{}, Input{Text: "sample-pair"})
+				// A second pair would be archived first if the scope were partially applied.
+				save(t, svc, Actor{}, Input{Text: "other pair"})
+				save(t, svc, Actor{}, Input{Text: "other-pair"})
+				id := older.ID
+				if side == "newer" {
+					id = newer.ID
+				}
+				edited := make(chan error, 1)
+				time.AfterFunc(time.Minute, func() {
+					edited <- svc.UpdateItem(ctx, id, "user revision", KindFact)
+				})
+				_, err = svc.Dream(ctx)
+				must(t, <-edited == nil && errors.Is(err, ErrDreamConflict), "stale review: %v", err)
+				runs, err := svc.ListDreams(ctx)
+				must(t, err == nil && len(runs) == 0, "stale run logged: %v %v", runs, err)
+				items, err := svc.ListItems(ctx, "", ScopeGlobal)
+				must(t, err == nil && len(items) == 4, "partial archive: %v %v", items, err)
+
+				runs, err = svc.Dream(ctx)
+				must(t, err == nil && len(runs) == 1 && runs[0].Summary == "去重合并 1 条", "fresh run: %v %v", runs, err)
+				items, err = svc.ListItems(ctx, "user revision", ScopeGlobal)
+				must(t, err == nil && len(items) == 1 && items[0].ID == id, "lost user edit: %v %v", items, err)
+			})
+		})
+	}
+}
+
 func TestDreamTimeoutBudgetCallerDeadlineCancelAndNoReplay(t *testing.T) {
 	must(t, DefaultExtractTimeout == 60*time.Second && DefaultDreamTimeout > DefaultExtractTimeout,
 		"expected DefaultDreamTimeout (%v) > DefaultExtractTimeout (%v)", DefaultDreamTimeout, DefaultExtractTimeout)
