@@ -158,22 +158,49 @@ func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
 
 // --- Topics ---
 
-func (s *Server) handleListTopics(w http.ResponseWriter, r *http.Request) {
-	var (
-		topics []store.Topic
-		err    error
-	)
-	switch strings.TrimSpace(r.URL.Query().Get("archived")) {
-	case "only":
-		topics, err = s.store.ListArchivedTopics(r.Context())
-	case "all":
-		topics, err = s.store.ListAllTopics(r.Context())
-	default:
-		topics, err = s.store.ListTopics(r.Context())
+const maxListTopicsLimit = 1000
+
+func parseTopicListPagination(r *http.Request) (store.TopicListOptions, error) {
+	q := r.URL.Query()
+	var opts store.TopicListOptions
+	if rawLimit := strings.TrimSpace(q.Get("limit")); rawLimit != "" {
+		n, err := strconv.Atoi(rawLimit)
+		if err != nil || n <= 0 || n > maxListTopicsLimit {
+			return store.TopicListOptions{}, errors.New("limit must be an integer between 1 and 1000")
+		}
+		opts.Limit = n
 	}
+	if rawOffset := strings.TrimSpace(q.Get("offset")); rawOffset != "" {
+		n, err := strconv.Atoi(rawOffset)
+		if err != nil || n < 0 {
+			return store.TopicListOptions{}, errors.New("offset must be a non-negative integer")
+		}
+		opts.Offset = n
+	}
+	return opts, nil
+}
+
+func (s *Server) handleListTopics(w http.ResponseWriter, r *http.Request) {
+	opts, err := parseTopicListPagination(r)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	archivedMode := strings.TrimSpace(r.URL.Query().Get("archived"))
+	topics, err := s.store.ListTopicsPage(r.Context(), archivedMode, opts)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
+	}
+	var archivedCount int
+	if archivedMode == "only" && opts.Limit == 0 && opts.Offset == 0 {
+		archivedCount = len(topics)
+	} else {
+		archivedCount, err = s.store.CountArchivedTopics(r.Context())
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
 	}
 	if activeByTopic := s.engine.ActiveAgentsByTopic(); len(activeByTopic) > 0 {
 		for i := range topics {
@@ -183,7 +210,10 @@ func (s *Server) handleListTopics(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	clipTopicsForRead(topics)
-	writeJSON(w, http.StatusOK, map[string]any{"topics": topics})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"topics":        topics,
+		"archivedCount": archivedCount,
+	})
 }
 
 const settingTopicAutoPin = "topic_auto_pin_new"

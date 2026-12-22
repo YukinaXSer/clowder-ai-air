@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -181,6 +182,13 @@ func (s *Server) handleIngestEvent(w http.ResponseWriter, r *http.Request) {
 	authed := verifyBearerOrHeaderToken(r, src.TokenHash) || verifyHMACSignature(r, src.HMACSecret, rawBody)
 	if !authed {
 		writeErr(w, http.StatusUnauthorized, errors.New("invalid or missing ingress credentials"))
+		return
+	}
+
+	if allowed, retryAfter := s.ingestLimiter.Allow(src.ID); !allowed {
+		secs := retryAfterSeconds(retryAfter)
+		w.Header().Set("Retry-After", strconv.Itoa(secs))
+		writeErr(w, http.StatusTooManyRequests, fmt.Errorf("rate limit exceeded for ingress source %q; retry after %ds", src.ID, secs))
 		return
 	}
 
@@ -494,5 +502,6 @@ func (s *Server) handleDeleteIngressSource(w http.ResponseWriter, r *http.Reques
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
+	s.ingestLimiter.Delete(id)
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": true})
 }
