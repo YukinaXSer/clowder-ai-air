@@ -159,41 +159,9 @@ func (s *safeNotificationService) Send(req notifySendRequest) error {
 	if !s.available.Load() {
 		return fmt.Errorf("native notifications unavailable")
 	}
-	title := strings.TrimSpace(req.Title)
-	if title == "" {
-		return fmt.Errorf("notification title cannot be empty")
-	}
-	id := strings.TrimSpace(req.ID)
-	if id == "" {
-		id = strings.TrimSpace(req.Tag)
-	}
-	if id == "" {
-		id = fmt.Sprintf("clowder-%d", time.Now().UnixNano())
-	}
-
-	userInfo := map[string]any{}
-	if req.Kind != "" {
-		userInfo["kind"] = req.Kind
-	}
-	if req.TopicID != "" {
-		userInfo["topicId"] = req.TopicID
-	}
-	if req.WorkID != "" {
-		userInfo["workId"] = req.WorkID
-	}
-	if req.WorkVersion > 0 {
-		userInfo["workVersion"] = strconv.Itoa(req.WorkVersion)
-	}
-
-	opts := notifications.NotificationOptions{
-		ID:       id,
-		Title:    title,
-		Body:     req.Body,
-		ThreadID: strings.TrimSpace(req.Tag),
-		Data:     userInfo,
-	}
-	if req.Silent {
-		opts.Sound = &notifications.NotificationSound{Silent: true}
+	opts, err := buildNativeNotificationOptions(req, runtime.GOOS)
+	if err != nil {
+		return err
 	}
 	return s.ns.SendNotification(opts)
 }
