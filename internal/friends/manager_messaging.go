@@ -226,18 +226,30 @@ func (m *Manager) dispatchPacket(
 	verifyResp func([]byte) error,
 ) ([]byte, TransportVia, time.Duration, string, error) {
 	st := m.store.snapshot()
+	var lanProtocolErr error
 	if st.Profile.LANEnabled && len(lanAddrs) > 0 {
-		resp, dur, addr, err := tryLANAddrs(ctx, lanAddrs, rawPacket, verifyResp)
-		if err == nil {
-			return resp, ViaLAN, dur, addr, nil
-		}
-		var httpErr *lanHTTPError
-		if errors.As(err, &httpErr) && httpErr.isClowder && (httpErr.status == http.StatusForbidden || httpErr.status == http.StatusTooManyRequests || httpErr.status == http.StatusBadRequest) {
-			return nil, ViaLAN, dur, addr, err
+		filtered := filterLANAddrsExcluding(lanAddrs, m.localLANAddrs())
+		if len(filtered) > 0 {
+			resp, dur, addr, err := tryLANAddrs(ctx, filtered, rawPacket, verifyResp)
+			if err == nil {
+				return resp, ViaLAN, dur, addr, nil
+			}
+			var httpErr *lanHTTPError
+			if errors.As(err, &httpErr) && httpErr.isClowder {
+				if httpErr.status == http.StatusTooManyRequests {
+					return nil, ViaLAN, dur, addr, err
+				}
+				if httpErr.status == http.StatusForbidden || httpErr.status == http.StatusBadRequest {
+					lanProtocolErr = err
+				}
+			}
 		}
 	}
 
 	if m.relayMgr == nil {
+		if lanProtocolErr != nil {
+			return nil, ViaLAN, 0, "", lanProtocolErr
+		}
 		return nil, ViaOffline, 0, "", ErrFriendOffline
 	}
 	if waitForRelay && !m.relayMgr.Status().Connected && m.relayMgr.EffectiveRelayURL() != "" {
@@ -259,6 +271,9 @@ func (m *Manager) dispatchPacket(
 	dur := time.Since(start)
 	if err != nil {
 		if errors.Is(err, relay.ErrPeerOffline) || errors.Is(err, relay.ErrRelayDisconnected) {
+			if lanProtocolErr != nil {
+				return nil, ViaLAN, 0, "", lanProtocolErr
+			}
 			return nil, ViaOffline, 0, "", ErrFriendOffline
 		}
 		return nil, ViaRelay, dur, "", err

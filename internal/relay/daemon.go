@@ -509,7 +509,11 @@ func (m *Manager) stopLoop() {
 }
 
 func (m *Manager) connectLoop(ctx context.Context) {
-	backoff := 1 * time.Second
+	const (
+		minBackoff = 500 * time.Millisecond
+		maxBackoff = 15 * time.Second
+	)
+	backoff := minBackoff
 	for {
 		if ctx.Err() != nil {
 			return
@@ -529,24 +533,25 @@ func (m *Manager) connectLoop(ctx context.Context) {
 		}
 		if wasConnected {
 			// Reset backoff after any healthy registered session so transient drops recover immediately.
-			backoff = 1 * time.Second
+			backoff = minBackoff
 		}
+		wait := jitterDuration(backoff)
 		if err != nil {
 			m.mu.Lock()
 			m.connected = false
 			m.lastError = err.Error()
 			m.mu.Unlock()
 			m.notifyStatus()
-			log.Printf("relay: disconnected (%v), retrying in %s", err, backoff)
+			log.Printf("relay: disconnected (%v), retrying in %s", err, wait.Round(10*time.Millisecond))
 		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(backoff):
+		case <-time.After(wait):
 		}
 		backoff *= 2
-		if backoff > 20*time.Second {
-			backoff = 20 * time.Second
+		if backoff > maxBackoff {
+			backoff = maxBackoff
 		}
 	}
 }
@@ -565,12 +570,15 @@ func (m *Manager) runSingleConn(parentCtx context.Context, cfg Config, effURL st
 	}
 	defer func() { _ = conn.Close(websocket.StatusNormalClosure, "") }()
 
+	connectedAt := time.Now()
 	watched := m.activateRelayConn(conn, cancel)
 	log.Printf("relay: connected to %s as %s (%s)", effURL, cfg.DeviceName, id.DeviceID())
 	if len(watched) > 0 {
 		_ = writeEnvelope(ctx, conn, &m.writeMu, Envelope{Op: "peer_watch", DeviceIDs: watched})
 	}
-	startPingLoop(ctx, conn, cancel)
+	startPingLoop(ctx, conn, cancel, func() {
+		log.Printf("relay: ping timeout after %d consecutive misses (uptime %s), reconnecting", wsPingMaxMisses, time.Since(connectedAt).Round(time.Second))
+	})
 	defer m.deactivateRelayConn(conn)
 
 	for {
@@ -583,13 +591,7 @@ func (m *Manager) runSingleConn(parentCtx context.Context, cfg Config, effURL st
 }
 
 func (m *Manager) dialAndRegisterRelay(ctx context.Context, cfg Config, wsURL string, id *IdentityKey) (*websocket.Conn, error) {
-	dialOpts := &websocket.DialOptions{}
-	if IsCustomRelayURL(cfg.RelayURL) && cfg.Token != "" {
-		dialOpts.HTTPHeader = http.Header{"Authorization": []string{"Bearer " + cfg.Token}}
-	}
-	dialCtx, dialCancel := context.WithTimeout(ctx, 12*time.Second)
-	conn, _, err := websocket.Dial(dialCtx, wsURL, dialOpts)
-	dialCancel()
+	conn, err := dialRelayWebSocket(ctx, cfg, wsURL)
 	if err != nil {
 		return nil, fmt.Errorf("连接中继失败: %w", err)
 	}
@@ -683,10 +685,10 @@ func (m *Manager) dispatchRelayEnvelope(ctx context.Context, conn *websocket.Con
 	switch env.Op {
 	case "hs_init":
 		if !cfg.Enabled {
-			m.sendSessionError(ctx, conn, env.SessionID, "remote access disabled")
+			go m.sendSessionError(ctx, conn, env.SessionID, "remote access disabled")
 			return
 		}
-		m.handleHandshakeInit(ctx, conn, cfg, id, env)
+		go m.handleHandshakeInit(ctx, conn, cfg, id, env)
 	case "frame":
 		m.handleEncryptedFrame(ctx, conn, env)
 	case "session_close":

@@ -61,6 +61,7 @@ class RelayClientManager {
 
   // Relay socket keyed by `${relayUrl}|${token || ""}`
   private sockets = new Map<string, WebSocket>();
+  private lastActivity = new Map<string, number>();
   private reconnectTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private reconnectAttempts = new Map<string, number>();
   private hasEverConnected = false;
@@ -72,17 +73,9 @@ class RelayClientManager {
   private connectingHost = new Map<string, Promise<LiveSession>>();
   private blobUrlCache = new Map<string, string>();
 
-  isRemoteMode(): boolean {
-    return this.remoteMode;
-  }
-
-  getActiveHostId(): string {
-    return this.activeHostId;
-  }
-
-  getSnapshot(): RelayClientSnapshot {
-    return this.snapshot;
-  }
+  isRemoteMode(): boolean { return this.remoteMode; }
+  getActiveHostId(): string { return this.activeHostId; }
+  getSnapshot(): RelayClientSnapshot { return this.snapshot; }
 
   private buildSnapshot(): RelayClientSnapshot {
     return buildRelaySnapshot({
@@ -96,19 +89,13 @@ class RelayClientManager {
 
   subscribe(fn: () => void): () => void {
     this.listeners.add(fn);
-    return () => {
-      this.listeners.delete(fn);
-    };
+    return () => { this.listeners.delete(fn); };
   }
 
   private emit(): void {
     this.snapshot = this.buildSnapshot();
     for (const fn of Array.from(this.listeners)) {
-      try {
-        fn();
-      } catch {
-        // isolate subscriber errors
-      }
+      try { fn(); } catch { /* isolate subscriber errors */ }
     }
   }
 
@@ -282,8 +269,23 @@ class RelayClientManager {
     };
     window.addEventListener("online", onWake);
     window.addEventListener("focus", onWake);
-    if (typeof document !== "undefined") {
-      document.addEventListener("visibilitychange", onWake);
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", onWake);
+    window.setInterval(() => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      this.probeIdleSessions();
+    }, 25000);
+  }
+
+  private probeIdleSessions(): void {
+    if (!this.remoteMode || !this.activeHostId) return;
+    const sess = this.sessions.get(this.activeHostId);
+    const host = this.hosts.get(this.activeHostId);
+    if (!sess || !host) return;
+    const key = this.socketKey(host.relayUrl, host.token);
+    const ws = this.sockets.get(key);
+    const last = this.lastActivity.get(key) ?? 0;
+    if (ws && ws.readyState === WebSocket.OPEN && Date.now() - last > 30000) {
+      void this.probeSessionOrReset(sess, key, ws);
     }
   }
 
@@ -338,11 +340,7 @@ class RelayClientManager {
       });
     });
     if (!ok && this.sockets.get(key) === ws) {
-      try {
-        ws.close();
-      } catch {
-        // ignore
-      }
+      try { ws.close(); } catch { /* ignore */ }
     }
   }
 
@@ -363,24 +361,16 @@ class RelayClientManager {
   private openOrGetSocket(relayUrl: string, token?: string): Promise<WebSocket> {
     const key = this.socketKey(relayUrl, token);
     const existing = this.sockets.get(key);
-    if (existing && existing.readyState === WebSocket.OPEN) {
-      return Promise.resolve(existing);
-    }
+    if (existing && existing.readyState === WebSocket.OPEN) return Promise.resolve(existing);
     if (existing && existing.readyState === WebSocket.CONNECTING) {
       return new Promise((resolve, reject) => {
-        const onOpen = () => {
-          cleanup();
-          resolve(existing);
-        };
-        const onErr = () => {
-          cleanup();
-          reject(new Error(tr("无法连接到中继服务器", "Cannot connect to relay server")));
-        };
         const cleanup = () => {
           existing.removeEventListener("open", onOpen);
           existing.removeEventListener("error", onErr);
           existing.removeEventListener("close", onErr);
         };
+        const onOpen = () => { cleanup(); resolve(existing); };
+        const onErr = () => { cleanup(); reject(new Error(tr("无法连接到中继服务器", "Cannot connect to relay server"))); };
         existing.addEventListener("open", onOpen);
         existing.addEventListener("error", onErr);
         existing.addEventListener("close", onErr);
@@ -395,6 +385,7 @@ class RelayClientManager {
       ws.addEventListener("open", () => {
         settled = true;
         this.hasEverConnected = true;
+        this.lastActivity.set(key, Date.now());
         this.reconnectAttempts.set(key, 0);
         this.sendWatchForSocket(key, ws);
         this.emit();
@@ -402,13 +393,10 @@ class RelayClientManager {
       });
 
       ws.addEventListener("message", (ev) => {
+        this.lastActivity.set(key, Date.now());
         if (typeof ev.data !== "string") return;
         let env: WireEnvelope;
-        try {
-          env = JSON.parse(ev.data) as WireEnvelope;
-        } catch {
-          return;
-        }
+        try { env = JSON.parse(ev.data) as WireEnvelope; } catch { return; }
         void this.handleEnvelope(env);
       });
 
@@ -703,32 +691,42 @@ class RelayClientManager {
     return next;
   }
 
-  async request(
+  async request(path: string, init?: RequestInit & { timeoutMs?: number }, deviceId?: string): Promise<TunneledResponse> {
+    const payload = await encodeTunnelRequestPayload(init);
+    const timeoutMs = init?.timeoutMs && init.timeoutMs > 0 ? init.timeoutMs : 25000;
+    const isIdempotent = payload.method === "GET" || payload.method === "HEAD";
+    try {
+      return await this.sendTunneledRequest(path, payload, timeoutMs, deviceId);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const retryable = isIdempotent && (msg === formatRelayDropReason("relay_disconnected") || msg === formatRelayDropReason("session_closed"));
+      if (!retryable) throw err;
+      await new Promise((r) => setTimeout(r, 500));
+      return this.sendTunneledRequest(path, payload, timeoutMs, deviceId);
+    }
+  }
+
+  private async sendTunneledRequest(
     path: string,
-    init?: RequestInit & { timeoutMs?: number },
+    payload: { method: string; headers: Record<string, string>; bodyB64?: string },
+    timeoutMs: number,
     deviceId?: string,
   ): Promise<TunneledResponse> {
     const sess = await this.ensureSession(deviceId);
     const reqId = randomId("r");
-    const { method, headers, bodyB64 } = await encodeTunnelRequestPayload(init);
-    const timeoutMs = init?.timeoutMs && init.timeoutMs > 0 ? init.timeoutMs : 25000;
-
     return new Promise<TunneledResponse>((resolve, reject) => {
       const timer = setTimeout(() => {
         sess.pendingHttp.delete(reqId);
+        const h = this.hosts.get(sess.deviceId);
+        if (h) {
+          const key = this.socketKey(h.relayUrl, h.token);
+          const ws = this.sockets.get(key);
+          if (ws && ws.readyState === WebSocket.OPEN) void this.probeSessionOrReset(sess, key, ws);
+        }
         reject(new Error(tr("远程请求超时", "Remote request timed out")));
       }, timeoutMs);
-
       sess.pendingHttp.set(reqId, { resolve, reject, timer });
-
-      void this.sendEncrypted(sess, {
-        t: "http_req",
-        id: reqId,
-        method,
-        path,
-        headers,
-        bodyB64,
-      }).catch((err) => {
+      void this.sendEncrypted(sess, { t: "http_req", id: reqId, method: payload.method, path, headers: payload.headers, bodyB64: payload.bodyB64 }).catch((err) => {
         clearTimeout(timer);
         sess.pendingHttp.delete(reqId);
         reject(err instanceof Error ? err : new Error(String(err)));

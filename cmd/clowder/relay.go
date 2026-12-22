@@ -36,6 +36,7 @@ func runRelayCLI(args []string, out io.Writer) error {
 		return fmt.Errorf("load embedded web assets: %w", err)
 	}
 	hub := relay.NewHub(tok, webFS, formatVersionString())
+	defer hub.Close()
 	httpSrv := &http.Server{
 		Addr:              strings.TrimSpace(*addr),
 		Handler:           hub.Handler(),

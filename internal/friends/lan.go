@@ -22,6 +22,53 @@ const (
 	lanRequestTimeout = 3 * time.Second
 )
 
+// isUsableLANIPv4 filters out non-LAN, loopback, link-local, unspecified, and RFC 2544
+// benchmark / TUN fake-IP ranges (198.18.0.0/15 used by Clash/Mihomo/Surge virtual NICs).
+func isUsableLANIPv4(ip4 net.IP) bool {
+	if ip4 == nil {
+		return false
+	}
+	ip4 = ip4.To4()
+	if ip4 == nil || ip4.IsLoopback() || ip4.IsLinkLocalUnicast() || ip4.IsLinkLocalMulticast() || ip4.IsUnspecified() {
+		return false
+	}
+	if ip4[0] == 198 && (ip4[1] == 18 || ip4[1] == 19) {
+		return false
+	}
+	return true
+}
+
+// filterLANAddrsExcluding removes addresses belonging to exclude (e.g. local listener addresses)
+// and any RFC 2544 fake-IP addresses learned from older peers.
+func filterLANAddrsExcluding(addrs, exclude []string) []string {
+	if len(addrs) == 0 {
+		return nil
+	}
+	excl := make(map[string]struct{}, len(exclude))
+	for _, e := range exclude {
+		if n := normalizeLANAddr(e); n != "" {
+			excl[n] = struct{}{}
+		}
+	}
+	out := make([]string, 0, len(addrs))
+	for _, raw := range addrs {
+		n := normalizeLANAddr(raw)
+		if n == "" {
+			continue
+		}
+		if _, skip := excl[n]; skip {
+			continue
+		}
+		if host, _, err := net.SplitHostPort(n); err == nil {
+			if ip4 := net.ParseIP(host).To4(); ip4 != nil && ip4[0] == 198 && (ip4[1] == 18 || ip4[1] == 19) {
+				continue
+			}
+		}
+		out = append(out, n)
+	}
+	return out
+}
+
 // DetectLocalLANAddrs enumerates non-loopback, non-link-local IPv4 addresses on this machine
 // (LAN 192.168/10/172.16-31 and VPN/Tailscale 100.64-127 ranges) formatted as ip:port.
 func DetectLocalLANAddrs(port int) []string {
@@ -50,13 +97,10 @@ func DetectLocalLANAddrs(port int) []string {
 			case *net.IPAddr:
 				ip = v.IP
 			}
-			if ip == nil {
+			if !isUsableLANIPv4(ip) {
 				continue
 			}
 			ip4 := ip.To4()
-			if ip4 == nil || ip4.IsLoopback() || ip4.IsLinkLocalUnicast() || ip4.IsLinkLocalMulticast() || ip4.IsUnspecified() {
-				continue
-			}
 			hostPort := net.JoinHostPort(ip4.String(), strconv.Itoa(port))
 			if _, dup := seen[hostPort]; dup {
 				continue
@@ -300,8 +344,11 @@ func tryLANAddrs(ctx context.Context, addrs []string, rawPacket []byte, verifyRe
 		resp, dur, err := sendLANPacket(ctx, addr, rawPacket)
 		if err != nil {
 			var httpErr *lanHTTPError
-			// Only abort fallback on explicit protocol rejections emitted by a real Clowder friend endpoint.
-			if errors.As(err, &httpErr) && httpErr.isClowder && (httpErr.status == http.StatusForbidden || httpErr.status == http.StatusTooManyRequests || httpErr.status == http.StatusBadRequest) {
+			// 403/400 on a LAN IP may come from a different Clowder instance colliding on the
+			// same private subnet (e.g. two LANs both using 192.168.1.x:18991) or a stale DHCP IP,
+			// so keep trying remaining LAN candidates and fall back to the authenticated blind relay.
+			// Only 429 (hop limit reached) is an unambiguous stop.
+			if errors.As(err, &httpErr) && httpErr.isClowder && httpErr.status == http.StatusTooManyRequests {
 				return nil, dur, addr, err
 			}
 			lastErr = err

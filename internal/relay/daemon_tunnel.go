@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
 	"net/http"
@@ -17,6 +18,8 @@ import (
 
 	"github.com/coder/websocket"
 )
+
+var errFrameTooLarge = errors.New("encrypted relay frame exceeds safe limit")
 
 type tunnelSSEWriter struct {
 	header    http.Header
@@ -166,6 +169,12 @@ func (m *Manager) sendEncryptedFrame(ctx context.Context, conn *websocket.Conn, 
 	if err != nil {
 		return err
 	}
+	// Pre-check size BEFORE advancing cipher seq so oversized payloads never desync seq
+	// or trigger StatusMessageTooBig (which would tear down the entire daemon WebSocket).
+	// Ciphertext + GCM tag (~28B) base64-encodes to ~4/3 of plaintext plus envelope JSON overhead.
+	if (len(pt)+64)*4/3+256 > wsMaxSendEnvelope {
+		return errFrameTooLarge
+	}
 	// Hold m.writeMu across Seal + WebSocket write so monotonic cipher seqs strictly
 	// match wire order even when HTTP and SSE goroutines send concurrently.
 	m.writeMu.Lock()
@@ -219,7 +228,9 @@ func (m *Manager) handleEncryptedFrame(ctx context.Context, conn *websocket.Conn
 
 	switch tf.Type {
 	case "ping":
-		_ = m.sendEncryptedFrame(ctx, conn, sess, TunnelFrame{Type: "pong", ID: tf.ID})
+		go func() {
+			_ = m.sendEncryptedFrame(ctx, conn, sess, TunnelFrame{Type: "pong", ID: tf.ID})
+		}()
 	case "http_req":
 		go m.dispatchHTTP(ctx, conn, sess, tf)
 	case "sse_open":
@@ -449,7 +460,16 @@ func (m *Manager) dispatchHTTP(ctx context.Context, conn *websocket.Conn, sess *
 
 	rec := httptest.NewRecorder()
 	m.localHandler.ServeHTTP(rec, req)
-	_ = m.sendEncryptedFrame(ctx, conn, sess, encodeTunnelHTTPResponse(tf.ID, rec, acceptGzip))
+	if err := m.sendEncryptedFrame(ctx, conn, sess, encodeTunnelHTTPResponse(tf.ID, rec, acceptGzip)); errors.Is(err, errFrameTooLarge) {
+		log.Printf("relay: blocked oversized http_res (%d bytes) for %s %s to protect tunnel", rec.Body.Len(), method, tf.Path)
+		_ = m.sendEncryptedFrame(ctx, conn, sess, TunnelFrame{
+			Type:    "http_res",
+			ID:      tf.ID,
+			Status:  http.StatusRequestEntityTooLarge,
+			Headers: map[string]string{"Content-Type": "application/json"},
+			BodyB64: base64.StdEncoding.EncodeToString([]byte(`{"error":"response too large for remote tunnel"}`)),
+		})
+	}
 }
 
 func buildTunnelHTTPRequest(ctx context.Context, method string, tf TunnelFrame) (*http.Request, bool, string) {
