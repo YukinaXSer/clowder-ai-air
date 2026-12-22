@@ -218,7 +218,7 @@ func writeProjectGitExclude(projectDir string, relPaths []string) error {
 		block = begin + "\n" + strings.Join(patterns, "\n") + "\n" + excludeBlockEnd
 	}
 
-	next, changed := replaceGitExcludeBlocks(norm, projectDir, block, procutil.SamePath)
+	next, changed := replaceGitExcludeBlocks(norm, projectDir, block, sameCanonicalProjectPath)
 	if !changed {
 		return nil
 	}
@@ -659,8 +659,14 @@ func isEmptyMCPFile(path string) bool {
 	return compact == "{}" || compact == `{"mcpServers":{}}` || compact == `{"mcp":{"servers":{}}}` || compact == `{"mcp":{}}`
 }
 
+func sameCanonicalProjectPath(a, b string) bool {
+	ka := procutil.CanonicalPathKey(a)
+	kb := procutil.CanonicalPathKey(b)
+	return ka != "" && ka == kb
+}
+
 func dedupeProjects(projects []*Project) []*Project {
-	return dedupeProjectsWithKey(projects, procutil.PathKey)
+	return dedupeProjectsWithKey(projects, procutil.CanonicalPathKey)
 }
 
 func dedupeProjectsWithKey(projects []*Project, keyFn func(string) string) []*Project {
@@ -762,7 +768,7 @@ func (m *Manager) removeProject(lib *Library, dir string) (SyncResult, error) {
 	dir = filepath.Clean(dir)
 	idx := -1
 	for i, p := range lib.Projects {
-		if procutil.SamePath(p.Dir, dir) {
+		if sameCanonicalProjectPath(p.Dir, dir) {
 			idx = i
 			break
 		}

@@ -128,35 +128,148 @@ func ParseLocalFileURI(raw string) (localPath string, fragment string, ok bool) 
 }
 
 // PathKey returns a normalized comparison key for an OS file path.
-// On Windows it lowercases the cleaned path so drive-letter and case variants
-// (e.g. C:\Users\... vs c:\users\...) compare equal.
+// On Windows it expands 8.3 short path segments (via GetLongPathName on the
+// longest existing ancestor without traversing symlinks or junctions), trims
+// Win32 trailing dots/spaces per path segment, normalizes separators to '\',
+// and folds case.
 func PathKey(p string) string {
-	return PathKeyForOS(p, runtime.GOOS)
+	return osPathKey(p)
 }
 
-// PathKeyForOS returns a normalized comparison key for an OS file path using
-// the path-comparison rules of goos ("windows" folds case and normalizes
-// separators to '\'; other OSes preserve case).
+// CanonicalPath returns a normalized display/storage path for p.
+// On Windows, absolute local paths resolve symlinks, NTFS directory junctions,
+// 8.3 short names, Win32 trailing dots/spaces, and on-disk casing (falling back
+// to the longest existing ancestor when the leaf does not exist yet). UNC and
+// device paths are returned without touching the filesystem.
+// On non-Windows platforms, CanonicalPath cleans the path without rewriting
+// user-facing symlinks.
+func CanonicalPath(p string) string {
+	trimmed := strings.TrimSpace(p)
+	if trimmed == "" {
+		return ""
+	}
+	return canonicalPathOS(trimmed)
+}
+
+// CanonicalPathKey returns a normalized comparison key derived from CanonicalPath.
+// On Windows it collapses 8.3 short names, trailing dots/spaces, case/slash
+// variants, symlinks, and NTFS directory junctions onto the same key.
+func CanonicalPathKey(p string) string {
+	trimmed := strings.TrimSpace(p)
+	if trimmed == "" {
+		return ""
+	}
+	return canonicalPathKeyOS(trimmed)
+}
+
+// PathKeyForOS returns a pure lexical comparison key for an OS file path using
+// the path-comparison rules of goos ("windows" folds case, normalizes separators
+// to '\', and trims Win32 trailing dots/spaces per segment; other OSes preserve
+// case and segment punctuation).
 func PathKeyForOS(p, goos string) string {
 	trimmed := strings.TrimSpace(p)
 	if trimmed == "" {
 		return ""
 	}
 	if goos == "windows" {
-		// Normalize backslashes before filepath.Clean so Windows path normalization
-		// yields identical keys even when evaluated on non-Windows hosts.
-		normalized := strings.ReplaceAll(trimmed, `\`, "/")
-		clean := filepath.Clean(normalized)
-		clean = strings.ReplaceAll(clean, "/", `\`)
-		// On Unix hosts, filepath.Clean("C:/") strips the trailing slash to "C:",
-		// whereas on Windows it stays "C:\". Preserve the drive root backslash.
-		if len(clean) == 2 && isASCIILetter(clean[0]) && clean[1] == ':' &&
-			len(normalized) >= 3 && normalized[2] == '/' {
-			clean += `\`
-		}
-		return strings.ToLower(clean)
+		return strings.ToLower(cleanWindowsLexicalPath(trimmed))
 	}
 	return filepath.Clean(trimmed)
+}
+
+// trimWin32PathSegment applies Win32 path component normalization: trailing ASCII
+// dots and spaces are stripped from ordinary components while preserving "." and "..".
+func trimWin32PathSegment(seg string) string {
+	if seg == "" || seg == "." || seg == ".." {
+		return seg
+	}
+	return strings.TrimRight(seg, ". ")
+}
+
+func cleanWindowsRelativeRest(rest string) string {
+	parts := strings.Split(rest, "/")
+	cleanedParts := make([]string, 0, len(parts))
+	for _, seg := range parts {
+		t := trimWin32PathSegment(seg)
+		if t == "" {
+			continue
+		}
+		cleanedParts = append(cleanedParts, t)
+	}
+	if len(cleanedParts) == 0 {
+		return "."
+	}
+	return path.Clean(strings.Join(cleanedParts, "/"))
+}
+
+func cleanWindowsRootedRest(rest string) string {
+	parts := strings.Split(rest, "/")
+	cleanedParts := make([]string, 0, len(parts))
+	for _, seg := range parts {
+		t := trimWin32PathSegment(seg)
+		if t == "" {
+			continue
+		}
+		cleanedParts = append(cleanedParts, t)
+	}
+	if len(cleanedParts) == 0 {
+		return "/"
+	}
+	return path.Clean("/" + strings.Join(cleanedParts, "/"))
+}
+
+// cleanWindowsLexicalPath applies pure lexical Windows normalization: converts
+// '/' to '\', trims Win32 trailing dots and spaces per segment, cleans redundant
+// "." and ".." segments, and preserves drive roots ("C:\") and UNC prefixes ("\\").
+func cleanWindowsLexicalPath(trimmed string) string {
+	if trimmed == "" {
+		return ""
+	}
+	normalized := strings.ReplaceAll(trimmed, `\`, "/")
+	switch {
+	case hasWindowsDriveRootPrefix(normalized):
+		drive := normalized[:2]
+		rest := cleanWindowsRootedRest(normalized[2:])
+		return drive + strings.ReplaceAll(rest, "/", `\`)
+	case len(normalized) >= 2 && isASCIILetter(normalized[0]) && normalized[1] == ':':
+		drive := normalized[:2]
+		rest := normalized[2:]
+		if rest == "" {
+			return drive
+		}
+		cleaned := cleanWindowsRelativeRest(rest)
+		if cleaned == "." {
+			return drive
+		}
+		return drive + strings.ReplaceAll(cleaned, "/", `\`)
+	case strings.HasPrefix(normalized, "//"):
+		// Preserve UNC / device prefix slashes while trimming ordinary segments.
+		body := strings.TrimLeft(normalized, "/")
+		if body == "" {
+			return `\\`
+		}
+		parts := strings.Split(body, "/")
+		cleanedParts := make([]string, 0, len(parts))
+		for i, seg := range parts {
+			if i == 0 && (seg == "?" || seg == ".") {
+				cleanedParts = append(cleanedParts, seg)
+				continue
+			}
+			t := trimWin32PathSegment(seg)
+			if t == "" {
+				continue
+			}
+			cleanedParts = append(cleanedParts, t)
+		}
+		if len(cleanedParts) == 0 {
+			return `\\`
+		}
+		return `\\` + strings.Join(cleanedParts, `\`)
+	case strings.HasPrefix(normalized, "/"):
+		return strings.ReplaceAll(cleanWindowsRootedRest(normalized), "/", `\`)
+	default:
+		return strings.ReplaceAll(cleanWindowsRelativeRest(normalized), "/", `\`)
+	}
 }
 
 func pathKeyForOS(p, goos string) string {
@@ -164,9 +277,12 @@ func pathKeyForOS(p, goos string) string {
 }
 
 // SamePath reports whether two OS file paths refer to the same cleaned path
-// (case-insensitively on Windows).
+// (case-insensitively and across 8.3 short names / Win32 trailing dots on Windows,
+// without traversing symlinks or junctions).
 func SamePath(a, b string) bool {
-	return samePathForOS(a, b, runtime.GOOS)
+	ka := osPathKey(a)
+	kb := osPathKey(b)
+	return ka != "" && ka == kb
 }
 
 func samePathForOS(a, b, goos string) bool {
@@ -176,14 +292,16 @@ func samePathForOS(a, b, goos string) bool {
 }
 
 // HasPathPrefix reports whether target equals root or resides strictly beneath root,
-// comparing case-insensitively on Windows.
+// comparing case-insensitively and across 8.3 short names / Win32 trailing dots on Windows.
 func HasPathPrefix(target, root string) bool {
-	return hasPathPrefixForOS(target, root, runtime.GOOS)
+	return hasPathPrefixKeys(osPathKey(target), osPathKey(root), runtime.GOOS)
 }
 
 func hasPathPrefixForOS(target, root, goos string) bool {
-	kt := pathKeyForOS(target, goos)
-	kr := pathKeyForOS(root, goos)
+	return hasPathPrefixKeys(pathKeyForOS(target, goos), pathKeyForOS(root, goos), goos)
+}
+
+func hasPathPrefixKeys(kt, kr, goos string) bool {
 	if kt == "" || kr == "" {
 		return false
 	}
@@ -217,7 +335,7 @@ func isFilesystemRootForOS(p, goos string) bool {
 			return false
 		}
 		rest := strings.ReplaceAll(trimmed[2:], `\`, "/")
-		return path.Clean(rest) == "/"
+		return cleanWindowsRootedRest(rest) == "/"
 	}
 	if !strings.HasPrefix(trimmed, "/") {
 		return false

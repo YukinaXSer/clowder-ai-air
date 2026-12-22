@@ -9,6 +9,8 @@ import (
 	"runtime"
 	"sync"
 	"testing"
+
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
 func TestEnsureProjectConcurrentSamePath(t *testing.T) {
@@ -50,7 +52,7 @@ func TestEnsureProjectConcurrentSamePath(t *testing.T) {
 	close(start)
 	wg.Wait()
 
-	wantPath := filepath.Clean(targetDir)
+	wantPath := procutil.CanonicalPath(targetDir)
 	var firstID string
 	for i := 0; i < workers; i++ {
 		if errs[i] != nil {
@@ -157,7 +159,7 @@ func TestEnsureProjectInvalidPath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EnsureProject(%q) unexpected error: %v", dirtyValid, err)
 	}
-	want := filepath.Clean(validDir)
+	want := procutil.CanonicalPath(validDir)
 	if proj.Path != want {
 		t.Fatalf("EnsureProject normalized path=%q, want %q", proj.Path, want)
 	}

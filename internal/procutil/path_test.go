@@ -12,19 +12,50 @@ func TestPathHelpersCrossPlatform(t *testing.T) {
 		`c:\users\cpcli\repo`,
 		`c:/users/cpcli/repo/`,
 		`C:\Users\CPCli\other\..\repo\.`,
+		`C:\Users\CPCli\repo.`,
+		`C:\Users\CPCli\repo...`,
+		`C:\Users\CPCli\repo . . `,
+		`C:\Users\CPCli.\repo.`,
+		`C:\Users\CPCli \repo `,
+		`c:/users/cpcli./repo../`,
+		`C:\Users\CPCli\repo.\sub.\..`,
+		`C:\Users\CPCli\repo\...`,
 	} {
 		if got := PathKeyForOS(variant, "windows"); got != `c:\users\cpcli\repo` {
 			t.Fatalf("PathKeyForOS(%q, windows) = %q, want %q", variant, got, `c:\users\cpcli\repo`)
 		}
 	}
-	if got := PathKeyForOS(`C:\`, "windows"); got != `c:\` {
-		t.Fatalf("PathKeyForOS(C:\\, windows) = %q, want %q", got, `c:\`)
+	for _, rootVariant := range []string{`C:\`, `c:/`, `C:\.`, `C:\...`, `C:\Users\..`, `C:\Users\..\..`} {
+		if got := PathKeyForOS(rootVariant, "windows"); got != `c:\` {
+			t.Fatalf("PathKeyForOS(%q, windows) = %q, want %q", rootVariant, got, `c:\`)
+		}
 	}
-	if got := PathKeyForOS(`c:/`, "windows"); got != `c:\` {
-		t.Fatalf("PathKeyForOS(c:/, windows) = %q, want %q", got, `c:\`)
+	if got := PathKeyForOS(`C:\Temp\.git.`, "windows"); got != `c:\temp\.git` {
+		t.Fatalf("PathKeyForOS leading dot + trailing dot = %q, want %q", got, `c:\temp\.git`)
+	}
+	if got := PathKeyForOS(`C:\Temp\.git`, "windows"); got != `c:\temp\.git` {
+		t.Fatalf("PathKeyForOS leading dot = %q, want %q", got, `c:\temp\.git`)
+	}
+	if got := PathKeyForOS(`C:\Temp\a.b.c.`, "windows"); got != `c:\temp\a.b.c` {
+		t.Fatalf("PathKeyForOS internal dots = %q, want %q", got, `c:\temp\a.b.c`)
+	}
+	if got := PathKeyForOS(`C:\Temp\ leading`, "windows"); got != `c:\temp\ leading` {
+		t.Fatalf("PathKeyForOS leading space = %q, want %q", got, `c:\temp\ leading`)
+	}
+	if got := PathKeyForOS(`.\Proj.`, "windows"); got != `proj` {
+		t.Fatalf("PathKeyForOS relative dot = %q, want %q", got, `proj`)
+	}
+	if got := PathKeyForOS(`..\Dir.\Proj.`, "windows"); got != `..\dir\proj` {
+		t.Fatalf("PathKeyForOS relative parent = %q, want %q", got, `..\dir\proj`)
+	}
+	if got := PathKeyForOS(`\\Server\Share\Dir.`, "windows"); got != `\\server\share\dir` {
+		t.Fatalf("PathKeyForOS UNC = %q, want %q", got, `\\server\share\dir`)
 	}
 	if samePathForOS(`/Users/Alice/repo`, `/Users/alice/repo`, "darwin") {
 		t.Fatal("expected darwin paths to remain case-sensitive")
+	}
+	if samePathForOS(`/Users/Alice/repo`, `/Users/Alice/repo.`, "linux") {
+		t.Fatal("expected linux paths to preserve trailing dot")
 	}
 
 	if !hasPathPrefixForOS(`c:\users\cpcli\repo\sub\file.go`, `C:\Users\CPCli\repo`, "windows") {
@@ -56,7 +87,7 @@ func TestIsFilesystemRootCrossPlatform(t *testing.T) {
 			t.Fatalf("expected non-root POSIX path %q to return false", p)
 		}
 	}
-	for _, p := range []string{`C:\`, `C:/`, `c:\`, `C:\.`, `C:\Users\..`, `  D:\  `} {
+	for _, p := range []string{`C:\`, `C:/`, `c:\`, `C:\.`, `C:\...`, `C:\ . `, `C:\Users\..`, `  D:\  `} {
 		if !isFilesystemRootForOS(p, "windows") {
 			t.Fatalf("expected Windows drive root %q to be detected as root", p)
 		}

@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/meow-club/clowder-ai-air/internal/engine"
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 	"github.com/meow-club/clowder-ai-air/internal/runtime"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
@@ -154,7 +155,7 @@ func TestHTTPProjectPathValidationEndpoints(t *testing.T) {
 
 	// Valid absolute existing directory with trailing separator normalizes cleanly across all endpoints.
 	uncleanValid := filepath.Join(validDir, ".") + string(filepath.Separator)
-	wantPath := filepath.Clean(validDir)
+	wantPath := procutil.CanonicalPath(validDir)
 
 	resp := doJSON(http.MethodPost, "/api/v1/projects", map[string]any{
 		"name": "RealRepo",

@@ -38,6 +38,7 @@ func TestEnsureProjectWindowsCaseVariantsAndConcurrency(t *testing.T) {
 		t.Fatalf("mkdir lower: %v", err)
 	}
 	dirSlash := filepath.ToSlash(dirUpper) + "/"
+	dirDot := dirUpper + "."
 
 	first, err := st.EnsureProject(ctx, "P1", dirUpper)
 	if err != nil {
@@ -50,6 +51,15 @@ func TestEnsureProjectWindowsCaseVariantsAndConcurrency(t *testing.T) {
 	third, err := st.EnsureProject(ctx, "P4", dirSlash)
 	if err != nil {
 		t.Fatalf("EnsureProject slash variant: %v", err)
+	}
+	if runtime.GOOS == "windows" {
+		fourth, err := st.EnsureProject(ctx, "P5", dirDot)
+		if err != nil {
+			t.Fatalf("EnsureProject trailing-dot variant: %v", err)
+		}
+		if fourth.ID != first.ID || fourth.Path != first.Path {
+			t.Fatalf("expected trailing-dot variant to reuse %+v, got %+v", first, fourth)
+		}
 	}
 
 	if second.ID != first.ID || third.ID != first.ID {
@@ -364,6 +374,45 @@ func TestMigrateProjectPathKeysMergesLegacyDuplicates(t *testing.T) {
 	// Running migration again must be a clean idempotent no-op.
 	if err := st.migrateProjectPathKeys(ctx); err != nil {
 		t.Fatalf("second migrateProjectPathKeys: %v", err)
+	}
+
+	// Simulate a post-#234 database (unique index already exists) that still accumulated
+	// Win32 trailing-dot duplicate rows with stale path_key values.
+	if _, err := st.db.ExecContext(ctx,
+		`INSERT INTO projects (id, name, path, path_key, topic_groups_json, created_at) VALUES ('p-dot-dup', 'DotDup', ?, ?, '["DotGroup"]', '2026-01-05T00:00:00.000000000Z')`,
+		`C:\Work\Demo.`, `c:\work\demo.`,
+	); err != nil {
+		t.Fatalf("seed trailing-dot duplicate: %v", err)
+	}
+	tDot, err := st.CreateTopic(ctx, Topic{Title: "Bound Trailing Dot"}, []string{"p-dot-dup"})
+	if err != nil {
+		t.Fatalf("create tDot: %v", err)
+	}
+	if runtime.GOOS == "windows" {
+		_ = st.Close()
+		st, err = Open(dbPath)
+		if err != nil {
+			t.Fatalf("re-open trailing-dot migrated store: %v", err)
+		}
+		defer st.Close()
+	} else {
+		if err := st.migrateProjectPathKeys(ctx); err != nil {
+			t.Fatalf("migrateProjectPathKeys trailing-dot: %v", err)
+		}
+	}
+	projectsAfterDot, err := st.ListProjects(ctx)
+	if err != nil {
+		t.Fatalf("ListProjects after dot merge: %v", err)
+	}
+	if len(projectsAfterDot) != 3 {
+		t.Fatalf("expected 3 projects after trailing-dot merge, got %d: %+v", len(projectsAfterDot), projectsAfterDot)
+	}
+	gotDotTopic, err := st.GetTopic(ctx, tDot.ID)
+	if err != nil {
+		t.Fatalf("get tDot: %v", err)
+	}
+	if len(gotDotTopic.Projects) != 1 || gotDotTopic.Projects[0].ID != "p-early" {
+		t.Fatalf("expected tDot rebound to p-early, got %+v", gotDotTopic.Projects)
 	}
 }
 

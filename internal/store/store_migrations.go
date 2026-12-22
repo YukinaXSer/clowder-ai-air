@@ -4,10 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"os"
 	"slices"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
 // columnMigrationStatements holds idempotent ALTER/INDEX/backfill statements
@@ -520,6 +523,17 @@ func (s *Store) migrateProjectPathKeys(ctx context.Context) error {
 		groups[key] = append(groups[key], r)
 	}
 
+	type survivorUpdate struct {
+		id         string
+		oldPath    string
+		oldPathKey string
+		newPath    string
+		newPathKey string
+	}
+	var updates []survivorUpdate
+
+	// Phase 1: merge duplicates and delete redundant rows first so UNIQUE(path) and
+	// UNIQUE(path_key) are clear before updating surviving rows.
 	for _, key := range keyOrder {
 		group := groups[key]
 		keep := group[0]
@@ -537,9 +551,50 @@ func (s *Store) migrateProjectPathKeys(ctx context.Context) error {
 				}
 			}
 		}
-		if keep.pathKey != key {
-			if _, err := tx.ExecContext(ctx, `UPDATE projects SET path_key = ? WHERE id = ?`, key, keep.id); err != nil {
-				return fmt.Errorf("backfill path_key for %s: %w", keep.id, err)
+		newPath := keep.path
+		if s.pathKeyFn == nil && !procutil.IsUNCOrDevicePath(keep.path) {
+			if st, statErr := os.Stat(keep.path); statErr == nil && st.IsDir() {
+				if canon := procutil.CanonicalPath(keep.path); canon != "" &&
+					!procutil.IsUNCOrDevicePath(canon) &&
+					!procutil.IsFilesystemRoot(canon) {
+					newPath = canon
+				}
+			}
+		}
+		if keep.pathKey != key || newPath != keep.path {
+			updates = append(updates, survivorUpdate{
+				id:         keep.id,
+				oldPath:    keep.path,
+				oldPathKey: keep.pathKey,
+				newPath:    newPath,
+				newPathKey: key,
+			})
+		}
+	}
+
+	// Phase 2: clear path_key on rows whose key is changing (allowed by the partial
+	// unique index WHERE path_key != '') so cross-row key swaps never trip UNIQUE(path_key).
+	for _, u := range updates {
+		if u.oldPathKey != u.newPathKey && u.oldPathKey != "" {
+			if _, err := tx.ExecContext(ctx, `UPDATE projects SET path_key = '' WHERE id = ?`, u.id); err != nil {
+				return fmt.Errorf("clear stale path_key for %s: %w", u.id, err)
+			}
+		}
+	}
+
+	// Phase 3: write canonical path_key (and normalized display path when safe).
+	for _, u := range updates {
+		if u.newPath != u.oldPath {
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE projects SET path = ? WHERE id = ? AND NOT EXISTS (SELECT 1 FROM projects WHERE path = ? AND id != ?)`,
+				u.newPath, u.id, u.newPath, u.id,
+			); err != nil {
+				return fmt.Errorf("normalize path for %s: %w", u.id, err)
+			}
+		}
+		if u.oldPathKey != u.newPathKey {
+			if _, err := tx.ExecContext(ctx, `UPDATE projects SET path_key = ? WHERE id = ?`, u.newPathKey, u.id); err != nil {
+				return fmt.Errorf("backfill path_key for %s: %w", u.id, err)
 			}
 		}
 	}

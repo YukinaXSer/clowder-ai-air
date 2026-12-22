@@ -47,10 +47,6 @@ func ValidateScheduleProjectPaths(paths []string) ([]string, error) {
 		if procutil.IsFilesystemRoot(p) || filepath.Dir(p) == p {
 			return nil, fmt.Errorf("不能将文件系统根目录或盘符根配置为工作目录：%s", p)
 		}
-		key := procutil.PathKey(p)
-		if _, dup := seen[key]; dup {
-			continue
-		}
 		st, err := schedulePathStat(p)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
@@ -60,6 +56,19 @@ func ValidateScheduleProjectPaths(paths []string) ([]string, error) {
 		}
 		if !st.IsDir() {
 			return nil, fmt.Errorf("配置的工作目录不是文件夹：%s", p)
+		}
+		if canon := procutil.CanonicalPath(p); canon != "" {
+			if procutil.IsUNCOrDevicePath(canon) {
+				return nil, fmt.Errorf("不支持 UNC、设备或远端 file:// 工作目录路径：%s", trimmed)
+			}
+			if procutil.IsFilesystemRoot(canon) || filepath.Dir(canon) == canon {
+				return nil, fmt.Errorf("不能将文件系统根目录或盘符根配置为工作目录：%s", canon)
+			}
+			p = canon
+		}
+		key := procutil.CanonicalPathKey(p)
+		if _, dup := seen[key]; dup {
+			continue
 		}
 		seen[key] = struct{}{}
 		out = append(out, p)

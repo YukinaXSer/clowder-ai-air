@@ -103,6 +103,16 @@ func ValidateProjectPath(dirPath string) (string, error) {
 	if !info.IsDir() {
 		return "", fmt.Errorf("%w: project path is not a directory: %s", ErrInvalidProjectPath, cleanPath)
 	}
+	canonicalPath := procutil.CanonicalPath(cleanPath)
+	if canonicalPath != "" {
+		if procutil.IsUNCOrDevicePath(canonicalPath) {
+			return "", fmt.Errorf("%w: UNC, device, and remote file:// paths are not supported", ErrInvalidProjectPath)
+		}
+		if procutil.IsFilesystemRoot(canonicalPath) || filepath.Dir(canonicalPath) == canonicalPath {
+			return "", fmt.Errorf("%w: filesystem or drive root cannot be used as a project directory", ErrInvalidProjectPath)
+		}
+		cleanPath = canonicalPath
+	}
 	return cleanPath, nil
 }
 

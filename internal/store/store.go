@@ -38,7 +38,7 @@ func (s *Store) projectPathKey(p string) string {
 	if s != nil && s.pathKeyFn != nil {
 		return s.pathKeyFn(p)
 	}
-	return procutil.PathKey(p)
+	return procutil.CanonicalPathKey(p)
 }
 
 // InterruptedSlot identifies an upstream (topicID, agentID, messageID) execution slot

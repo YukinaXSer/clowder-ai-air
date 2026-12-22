@@ -7,14 +7,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/meow-club/clowder-ai-air/internal/procutil"
 )
 
 func testWindowsPathKey(p string) string {
-	trimmed := strings.TrimSpace(p)
-	if trimmed == "" {
-		return ""
-	}
-	return strings.ToLower(strings.ReplaceAll(filepath.Clean(trimmed), "/", `\`))
+	return procutil.PathKeyForOS(p, "windows")
 }
 
 func testWindowsSamePath(a, b string) bool {
@@ -82,6 +80,11 @@ func TestDedupeProjectsWithKeyMergesAllFields(t *testing.T) {
 			Dir:   `C:/work/PROJ`,
 			Instr: "Rule Alpha\n\nRule Beta",
 		},
+		{
+			// Win32 trailing dot and space must collapse into the same project.
+			Dir:    `C:\Work\Proj.`,
+			Skills: map[string][]string{"sk3": {"claude"}},
+		},
 	}
 
 	got := dedupeProjectsWithKey(in, testWindowsPathKey)
@@ -110,7 +113,7 @@ func TestDedupeProjectsWithKeyMergesAllFields(t *testing.T) {
 	if p.InstrFiles[1].Rel != "AGENTS.md" || !p.InstrFiles[1].Created {
 		t.Fatalf("unexpected merged InstrFiles[1]: %+v", p.InstrFiles[1])
 	}
-	if !slices.Equal(p.Skills["sk1"], []string{"claude", "codex"}) || !slices.Equal(p.Skills["sk2"], []string{"claude"}) {
+	if !slices.Equal(p.Skills["sk1"], []string{"claude", "codex"}) || !slices.Equal(p.Skills["sk2"], []string{"claude"}) || !slices.Equal(p.Skills["sk3"], []string{"claude"}) {
 		t.Fatalf("unexpected merged Skills: %+v", p.Skills)
 	}
 	if !slices.Equal(p.Servers["mcp1"], []string{"claude", "codex"}) || !slices.Equal(p.Servers["mcp2"], []string{"claude"}) {

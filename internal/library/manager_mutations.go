@@ -500,6 +500,12 @@ func resolveLibraryProjectDir(dir, homeDir string) (string, error) {
 	if procutil.IsUNCOrDevicePath(abs) {
 		return "", fmt.Errorf("UNC, device, and remote file:// paths are not supported: %s", trimmed)
 	}
+	if canon := procutil.CanonicalPath(abs); canon != "" {
+		if procutil.IsUNCOrDevicePath(canon) {
+			return "", fmt.Errorf("UNC, device, and remote file:// paths are not supported: %s", trimmed)
+		}
+		abs = canon
+	}
 	return abs, nil
 }
 
@@ -508,7 +514,7 @@ func (m *Manager) AddProject(dir string) (*Project, SyncResult, error) {
 	if err != nil {
 		return nil, SyncResult{}, err
 	}
-	if procutil.SamePath(abs, m.homeDir) {
+	if sameCanonicalProjectPath(abs, m.homeDir) {
 		return nil, SyncResult{}, errors.New("cannot register home directory as a project")
 	}
 	fi, err := libraryPathStat(abs)
@@ -518,7 +524,7 @@ func (m *Manager) AddProject(dir string) (*Project, SyncResult, error) {
 	var proj *Project
 	res, err := m.mutateAndSync(func(lib *Library) error {
 		for _, p := range lib.Projects {
-			if procutil.SamePath(p.Dir, abs) {
+			if sameCanonicalProjectPath(p.Dir, abs) {
 				proj = p
 				return nil
 			}
@@ -546,6 +552,9 @@ func (m *Manager) RemoveProject(dir string) (SyncResult, error) {
 			return SyncResult{}, err
 		}
 		target = abs
+		if canon := procutil.CanonicalPath(abs); canon != "" && !procutil.IsUNCOrDevicePath(canon) {
+			target = canon
+		}
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -626,7 +635,7 @@ func (m *Manager) SetProjectMCP(dir, serverName string, agents []string) (SyncRe
 func findOrAddProject(lib *Library, absDir string) *Project {
 	absDir = filepath.Clean(absDir)
 	for _, p := range lib.Projects {
-		if procutil.SamePath(p.Dir, absDir) {
+		if sameCanonicalProjectPath(p.Dir, absDir) {
 			return p
 		}
 	}
