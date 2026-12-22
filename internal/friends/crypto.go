@@ -26,10 +26,14 @@ const (
 
 // Packet kinds carried over both LAN direct HTTP and the blind relay.
 const (
-	KindHandshake = "handshake"
-	KindMessage   = "message"
-	KindPing      = "ping"
-	KindReply     = "reply"
+	KindCardLookup    = "card_lookup"
+	KindCardReply     = "card_reply"
+	KindFriendRequest = "friend_request"
+	KindFriendAccept  = "friend_accept"
+	KindFriendReject  = "friend_reject"
+	KindMessage       = "message"
+	KindPing          = "ping"
+	KindReply         = "reply"
 )
 
 var (
@@ -53,6 +57,19 @@ type WirePacket struct {
 	Sig          string `json:"sig"`    // b64u 64-byte ECDSA P-256 signature over canonical transcript
 }
 
+// CardLookupPacket is a signed challenge/response packet used to resolve a permanent 16-hex
+// Friend ID to its verified P-256 public key without trusting the relay.
+type CardLookupPacket struct {
+	Version      int    `json:"v"`
+	Kind         string `json:"kind"` // KindCardLookup | KindCardReply
+	FromDeviceID string `json:"fromDeviceId"`
+	FromSignPub  string `json:"fromSignPub"`
+	ToDeviceID   string `json:"toDeviceId"`
+	Nonce        string `json:"nonce"`
+	Timestamp    int64  `json:"ts"`
+	Sig          string `json:"sig"`
+}
+
 // OpenedPacket holds the authenticated sender identity and decrypted payload.
 type OpenedPacket struct {
 	Kind         string
@@ -66,6 +83,90 @@ func buildPacketTranscript(p WirePacket) []byte {
 		"clowder-friends-v1|%d|%s|%s|%s|%s|%s|%s|%d|%s",
 		p.Version, p.Kind, p.FromDeviceID, p.FromSignPub, p.ToDeviceID, p.EphPub, p.Nonce, p.Timestamp, p.Ct,
 	))
+}
+
+func buildCardLookupTranscript(p CardLookupPacket) []byte {
+	return []byte(fmt.Sprintf(
+		"clowder-friends-card-v1|%d|%s|%s|%s|%s|%s|%d",
+		p.Version, p.Kind, p.FromDeviceID, p.FromSignPub, p.ToDeviceID, p.Nonce, p.Timestamp,
+	))
+}
+
+// SealCardLookup creates a signed card_lookup or card_reply packet bound to nonce.
+func SealCardLookup(senderID *relay.IdentityKey, toDeviceID, kind, nonce string) ([]byte, error) {
+	if senderID == nil {
+		return nil, errors.New("missing sender identity")
+	}
+	toDeviceID = strings.TrimSpace(toDeviceID)
+	nonce = strings.TrimSpace(nonce)
+	if toDeviceID == "" || nonce == "" {
+		return nil, errors.New("invalid card lookup parameters")
+	}
+	p := CardLookupPacket{
+		Version:      packetVersion,
+		Kind:         kind,
+		FromDeviceID: senderID.DeviceID(),
+		FromSignPub:  relay.B64U(senderID.PublicBytes()),
+		ToDeviceID:   toDeviceID,
+		Nonce:        nonce,
+		Timestamp:    time.Now().Unix(),
+	}
+	sig, err := senderID.Sign(buildCardLookupTranscript(p))
+	if err != nil {
+		return nil, err
+	}
+	p.Sig = relay.B64U(sig)
+	return json.Marshal(p)
+}
+
+// OpenCardLookup validates a signed card_lookup or card_reply packet, verifying key-ID binding,
+// recipient binding, timestamp freshness, expected kind/sender/nonce, and ECDSA signature.
+func OpenCardLookup(receiverID *relay.IdentityKey, raw []byte, expectedKind, expectedFromID, expectedNonce string) (*CardLookupPacket, []byte, error) {
+	if receiverID == nil {
+		return nil, nil, errors.New("missing receiver identity")
+	}
+	if len(raw) == 0 || len(raw) > maxWirePacketBytes {
+		return nil, nil, errors.New("invalid packet size")
+	}
+	var p CardLookupPacket
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, nil, fmt.Errorf("decode card lookup: %w", err)
+	}
+	if p.Version != packetVersion {
+		return nil, nil, fmt.Errorf("unsupported packet version %d", p.Version)
+	}
+	if expectedKind != "" && p.Kind != expectedKind {
+		return nil, nil, ErrInvalidReply
+	}
+	if p.ToDeviceID != receiverID.DeviceID() {
+		return nil, nil, errors.New("packet recipient mismatch")
+	}
+	if expectedFromID != "" && p.FromDeviceID != expectedFromID {
+		return nil, nil, ErrInvalidSignature
+	}
+	if strings.TrimSpace(p.Nonce) == "" || (expectedNonce != "" && p.Nonce != expectedNonce) {
+		return nil, nil, ErrInvalidReply
+	}
+	now := time.Now().Unix()
+	skew := now - p.Timestamp
+	if skew < 0 {
+		skew = -skew
+	}
+	if time.Duration(skew)*time.Second > maxPacketClockSkew {
+		return nil, nil, ErrPacketExpired
+	}
+	pubRaw, err := relay.DecodeB64U(p.FromSignPub)
+	if err != nil || len(pubRaw) != 65 {
+		return nil, nil, ErrInvalidSignature
+	}
+	if relay.KeyIDFromPublicBytes(pubRaw) != p.FromDeviceID {
+		return nil, nil, ErrInvalidSignature
+	}
+	sigRaw, err := relay.DecodeB64U(p.Sig)
+	if err != nil || !relay.VerifyRawSignature(pubRaw, buildCardLookupTranscript(p), sigRaw) {
+		return nil, nil, ErrInvalidSignature
+	}
+	return &p, pubRaw, nil
 }
 
 func derivePacketKey(ephPriv *ecdh.PrivateKey, peerPubRaw []byte, fromID, toID, kind string) ([]byte, error) {

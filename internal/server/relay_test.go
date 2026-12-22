@@ -364,7 +364,7 @@ func TestServerHostPluginRelayPolicyEnforcementAndFriendsLANOnly(t *testing.T) {
 	}
 	defer friendsMgr.Close()
 	autoPort := 0
-	if _, err := friendsMgr.UpdateProfile(context.Background(), nil, nil, nil, nil, &autoPort, nil); err != nil {
+	if _, err := friendsMgr.UpdateProfile(context.Background(), nil, nil, nil, nil, nil, &autoPort, nil); err != nil {
 		t.Fatalf("set auto lan port: %v", err)
 	}
 	srv.SetFriendsManager(friendsMgr)
@@ -372,7 +372,7 @@ func TestServerHostPluginRelayPolicyEnforcementAndFriendsLANOnly(t *testing.T) {
 	friendsMgr.Start()
 	if port := friendsMgr.Snapshot(context.Background()).EffectivePort; port > 0 {
 		extra := []string{"127.0.0.1:" + strconv.Itoa(port)}
-		if _, err := friendsMgr.UpdateProfile(context.Background(), nil, nil, nil, nil, nil, &extra); err != nil {
+		if _, err := friendsMgr.UpdateProfile(context.Background(), nil, nil, nil, nil, nil, nil, &extra); err != nil {
 			t.Fatalf("set loopback lan addr: %v", err)
 		}
 	}
@@ -442,29 +442,29 @@ func TestServerHostPluginRelayPolicyEnforcementAndFriendsLANOnly(t *testing.T) {
 	}
 
 	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/friends/invite", nil))
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/friends/card", nil))
 	if rec.Code != http.StatusOK {
-		t.Fatalf("POST friends invite: %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("GET friends card: %d %s", rec.Code, rec.Body.String())
 	}
-	var inv friends.ActiveInvite
-	if err := json.Unmarshal(rec.Body.Bytes(), &inv); err != nil {
-		t.Fatalf("decode friends invite: %v", err)
+	var card friends.FriendCard
+	if err := json.Unmarshal(rec.Body.Bytes(), &card); err != nil {
+		t.Fatalf("decode friends card: %v", err)
 	}
-	if inv.Mode != "offline" || inv.RelayURL != "" || !strings.HasPrefix(inv.Code, "clowder-f2://") {
-		t.Fatalf("expected offline LAN-only invite, got mode=%q relayUrl=%q code=%q", inv.Mode, inv.RelayURL, inv.Code)
+	if card.Mode != "card" || card.RelayURL != "" || !strings.HasPrefix(card.CardCode, "clowder-card://") {
+		t.Fatalf("expected offline LAN-only card, got mode=%q relayUrl=%q cardCode=%q", card.Mode, card.RelayURL, card.CardCode)
 	}
 
-	// 5. Short invite code fails fast with clear message without touching public relay.
+	// 5. Bare Friend ID fails fast with clear message without touching public relay.
 	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/friends/add", bytes.NewBufferString(`{"code":"CAT-7K9P-X3M2"}`)))
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/friends/add", bytes.NewBufferString(`{"code":"8F3A-C91D-2B04-7E11"}`)))
 	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "禁用公网中继") {
-		t.Fatalf("expected clear public-relay-disabled error for short code, got %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("expected clear public-relay-disabled error for Friend ID, got %d %s", rec.Code, rec.Body.String())
 	}
 	if hits := publicHits.Load(); hits != 0 {
 		t.Fatalf("expected 0 outbound requests to public relay under policy, got %d", hits)
 	}
 
-	// 6. Verify second LAN-only peer can pair via offline invite code with zero public relay calls.
+	// 6. Verify second LAN-only peer can send request + get approved via offline card with zero public relay calls.
 	peerDir := t.TempDir()
 	peerRelay, err := relay.NewManager(filepath.Join(peerDir, "relay.json"), http.NotFoundHandler(), "peer-1.0")
 	if err != nil {
@@ -479,17 +479,25 @@ func TestServerHostPluginRelayPolicyEnforcementAndFriendsLANOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer peerFriends.Close()
-	if _, err := peerFriends.UpdateProfile(context.Background(), nil, nil, nil, nil, &autoPort, nil); err != nil {
+	if _, err := peerFriends.UpdateProfile(context.Background(), nil, nil, nil, nil, nil, &autoPort, nil); err != nil {
 		t.Fatalf("set peer auto lan port: %v", err)
 	}
 	peerFriends.Start()
-
-	added, via, err := peerFriends.AddByInvite(context.Background(), inv.Code, "LAN同事")
-	if err != nil {
-		t.Fatalf("LAN peer AddFriend with offline invite failed: %v", err)
+	if peerPort := peerFriends.Snapshot(context.Background()).EffectivePort; peerPort > 0 {
+		extra := []string{"127.0.0.1:" + strconv.Itoa(peerPort)}
+		_, _ = peerFriends.UpdateProfile(context.Background(), nil, nil, nil, nil, nil, nil, &extra)
 	}
-	if via != friends.ViaLAN || added.Name != "LAN同事" {
-		t.Fatalf("expected LAN handshake success, got via=%q name=%q", via, added.Name)
+
+	addRes, err := peerFriends.AddByInput(context.Background(), card.CardCode, "LAN同事", "局域网握手")
+	if err != nil || addRes.Status != "pending" || addRes.Via != friends.ViaLAN {
+		t.Fatalf("LAN peer AddByInput with offline card failed: res=%+v err=%v", addRes, err)
+	}
+	if _, synced, err := friendsMgr.AcceptRequest(context.Background(), peerRelay.Identity().DeviceID(), ""); err != nil || !synced {
+		t.Fatalf("LAN host accept failed: synced=%v err=%v", synced, err)
+	}
+	peerSnap := peerFriends.Snapshot(context.Background())
+	if len(peerSnap.Friends) != 1 || peerSnap.Friends[0].Name != "LAN同事" {
+		t.Fatalf("expected LAN friend synced on peer: %+v", peerSnap.Friends)
 	}
 	if hits := publicHits.Load(); hits != 0 {
 		t.Fatalf("expected 0 public relay requests after LAN friend pairing, got %d", hits)

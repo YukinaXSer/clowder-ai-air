@@ -1,5 +1,5 @@
-import { Plus, QrCode } from "lucide-react";
-import type { Agent, FriendsSnapshot, FriendView } from "../../lib/api";
+import { Check, Plus, QrCode, X } from "lucide-react";
+import type { Agent, FriendRequestView, FriendsSnapshot, FriendView } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
 import { AVATAR_SIZE, AgentAvatar } from "../../ui/AgentAvatar";
 import { friendCatToAgent, ME_SELECTION } from "./friendsUtils";
@@ -11,10 +11,14 @@ export interface FriendsListPaneProps {
   myInitial: string;
   localExposedAgents: Agent[];
   onlineFriendsCount: number;
-  creatingInvite: boolean;
+  loadingCard: boolean;
+  busyRequestId: string | null;
   onSelect: (id: string) => void;
-  onOpenInvite: () => void;
+  onOpenCard: () => void;
   onOpenAdd: () => void;
+  onAcceptRequest: (deviceId: string) => void;
+  onRejectRequest: (deviceId: string) => void;
+  onCancelRequest: (deviceId: string) => void;
 }
 
 function FriendsMeCard({
@@ -72,6 +76,87 @@ function FriendsMeCard({
   );
 }
 
+function IncomingRequestRow({
+  req,
+  busy,
+  onAccept,
+  onReject,
+}: {
+  req: FriendRequestView;
+  busy: boolean;
+  onAccept: () => void;
+  onReject: () => void;
+}) {
+  const { L } = useI18n();
+  return (
+    <div className="friends-req-row">
+      <div className="friends-req-top">
+        <span className="friends-host-badge is-sm">{(req.name || "?").slice(0, 1)}</span>
+        <div className="friends-row-meta">
+          <div className="friends-row-name">{req.name}</div>
+          <div className="friends-row-sub">
+            {req.note ? req.note : req.friendId || req.fingerprint}
+          </div>
+        </div>
+      </div>
+      <div className="friends-req-actions">
+        <button
+          type="button"
+          className="btn ghost btn-xs"
+          disabled={busy}
+          onClick={onReject}
+          title={L("拒绝申请", "Decline")}
+        >
+          <X size={12} strokeWidth={2} />
+          <span>{L("拒绝", "Decline")}</span>
+        </button>
+        <button
+          type="button"
+          className="btn primary btn-xs"
+          disabled={busy}
+          onClick={onAccept}
+          title={L("同意加为好友", "Accept")}
+        >
+          <Check size={12} strokeWidth={2.2} />
+          <span>{L("同意", "Accept")}</span>
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function OutgoingRequestRow({
+  req,
+  busy,
+  onCancel,
+}: {
+  req: FriendRequestView;
+  busy: boolean;
+  onCancel: () => void;
+}) {
+  const { L } = useI18n();
+  return (
+    <div className="friends-req-row is-outgoing">
+      <div className="friends-req-top">
+        <span className="friends-host-badge is-sm">{(req.alias || req.name || "?").slice(0, 1)}</span>
+        <div className="friends-row-meta">
+          <div className="friends-row-name">{req.alias || req.name}</div>
+          <div className="friends-row-sub">{L("等待对方同意", "Waiting for approval")}</div>
+        </div>
+        <button
+          type="button"
+          className="btn ghost btn-xs"
+          disabled={busy}
+          onClick={onCancel}
+          title={L("撤回申请", "Cancel request")}
+        >
+          {L("撤回", "Cancel")}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function FriendsContactRow({
   friend: f,
   selected,
@@ -126,12 +211,20 @@ export function FriendsListPane({
   myInitial,
   localExposedAgents,
   onlineFriendsCount,
-  creatingInvite,
+  loadingCard,
+  busyRequestId,
   onSelect,
-  onOpenInvite,
+  onOpenCard,
   onOpenAdd,
+  onAcceptRequest,
+  onRejectRequest,
+  onCancelRequest,
 }: FriendsListPaneProps) {
   const { L } = useI18n();
+  const incoming = snapshot?.incomingRequests ?? [];
+  const outgoing = snapshot?.outgoingRequests ?? [];
+  const hasRequests = incoming.length > 0 || outgoing.length > 0;
+
   return (
     <aside className="friends-list-pane">
       <div className="friends-list-head">
@@ -140,9 +233,9 @@ export function FriendsListPane({
           <button
             type="button"
             className="btn btn-sm"
-            onClick={onOpenInvite}
-            disabled={creatingInvite}
-            title={L("生成一次性好友邀请码", "Create one-time invite code")}
+            onClick={onOpenCard}
+            disabled={loadingCard}
+            title={L("查看我的猫咖名片", "Show my Clowder Card")}
           >
             <QrCode size={14} strokeWidth={1.85} />
           </button>
@@ -161,6 +254,36 @@ export function FriendsListPane({
         onSelect={() => onSelect(ME_SELECTION)}
       />
 
+      {hasRequests && (
+        <div className="friends-req-section">
+          <div className="friends-list-sec">
+            <span>{L("新的朋友", "Friend Requests")}</span>
+            {incoming.length > 0 && (
+              <span className="friends-req-count">{incoming.length}</span>
+            )}
+          </div>
+          <div className="friends-req-list">
+            {incoming.map((req) => (
+              <IncomingRequestRow
+                key={req.deviceId}
+                req={req}
+                busy={busyRequestId === req.deviceId}
+                onAccept={() => onAcceptRequest(req.deviceId)}
+                onReject={() => onRejectRequest(req.deviceId)}
+              />
+            ))}
+            {outgoing.map((req) => (
+              <OutgoingRequestRow
+                key={req.deviceId}
+                req={req}
+                busy={busyRequestId === req.deviceId}
+                onCancel={() => onCancelRequest(req.deviceId)}
+              />
+            ))}
+          </div>
+        </div>
+      )}
+
       <div className="friends-list-sec">
         <span>{L("联系人清单", "Contacts")}</span>
         <span>
@@ -174,8 +297,8 @@ export function FriendsListPane({
         ) : (snapshot?.friends.length ?? 0) === 0 ? (
           <div className="friends-empty-list">
             {L(
-              "还没有好友。点右上角二维码生成一次性邀请码发给朋友，或点「+ 添加」粘贴对方邀请码。",
-              "No friends yet. Share a one-time invite code or click Add to connect.",
+              "还没有好友。点右上角二维码分享你的永久猫咖号，或点「+ 添加」输入对方的猫咖号。",
+              "No friends yet. Share your permanent Friend ID or click Add to send a request.",
             )}
           </div>
         ) : (

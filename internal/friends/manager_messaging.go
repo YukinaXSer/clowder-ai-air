@@ -300,6 +300,11 @@ func (m *Manager) handleRelayPeerStatus(deviceID string, online bool, deviceName
 	if clean := sanitizeDisplayLabel(deviceName, 64); clean != "" {
 		_ = m.store.syncPeerInfo(deviceID, clean, nil, nil, false)
 	}
+	if online {
+		if _, pending := m.store.getOutgoingRequest(deviceID); pending {
+			go m.probeOutgoingRequest(deviceID)
+		}
+	}
 	m.notifyUpdated()
 }
 
@@ -385,21 +390,69 @@ func (m *Manager) handleIncomingPacket(ctx context.Context, raw []byte, via Tran
 		return nil, errors.New("invalid packet")
 	}
 
-	if peek.Kind == KindHandshake {
-		return m.handleHandshake(ctx, id, raw, via)
+	switch peek.Kind {
+	case KindCardLookup:
+		return m.handleCardLookup(id, raw)
+	case KindFriendRequest:
+		return m.handleFriendRequest(ctx, id, raw, via)
+	case KindFriendAccept:
+		return m.handleFriendAccept(id, peek.FromDeviceID, raw, via)
+	case KindFriendReject:
+		return m.handleFriendReject(id, peek.FromDeviceID, raw)
 	}
 
 	friend, ok := m.store.getFriend(peek.FromDeviceID)
+	var expectedPub []byte
+	var opened *OpenedPacket
 	if !ok {
-		return nil, ErrUnauthorizedPeer
-	}
-	expectedPub, err := relay.DecodeB64U(friend.SignPub)
-	if err != nil {
-		return nil, ErrUnauthorizedPeer
-	}
-	opened, err := OpenPacket(id, raw, expectedPub)
-	if err != nil {
-		return nil, err
+		// If peer previously received our outgoing friend request and accepted while we were offline,
+		// a valid signed Ping/Message from their pinned public key proves approval — promote seamlessly.
+		outReq, hasOut := m.store.getOutgoingRequest(peek.FromDeviceID)
+		if !hasOut {
+			return nil, ErrUnauthorizedPeer
+		}
+		pub, perr := relay.DecodeB64U(outReq.SignPub)
+		if perr != nil {
+			return nil, ErrUnauthorizedPeer
+		}
+		op, oerr := OpenPacket(id, raw, pub)
+		if oerr != nil {
+			return nil, oerr
+		}
+		displayName := sanitizeDisplayLabel(outReq.Alias, 48)
+		if displayName == "" {
+			displayName = sanitizeDisplayLabel(outReq.Name, 48)
+		}
+		if displayName == "" {
+			displayName = "猫咖好友"
+		}
+		friend = Friend{
+			DeviceID:   outReq.DeviceID,
+			SignPub:    outReq.SignPub,
+			Name:       displayName,
+			DeviceName: outReq.DeviceName,
+			RelayURL:   outReq.RelayURL,
+			LANAddrs:   outReq.LANAddrs,
+			AddedAt:    time.Now().UTC().Format(time.RFC3339),
+		}
+		if err := m.store.upsertFriend(friend); err != nil {
+			return nil, err
+		}
+		_, _, _ = m.store.removeOutgoingRequest(outReq.DeviceID)
+		m.reconcileRelayDemand()
+		expectedPub = pub
+		opened = op
+	} else {
+		var perr error
+		expectedPub, perr = relay.DecodeB64U(friend.SignPub)
+		if perr != nil {
+			return nil, ErrUnauthorizedPeer
+		}
+		var oerr error
+		opened, oerr = OpenPacket(id, raw, expectedPub)
+		if oerr != nil {
+			return nil, oerr
+		}
 	}
 
 	switch opened.Kind {

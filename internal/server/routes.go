@@ -103,9 +103,12 @@ func (s *Server) registerAccountAndCollaborationRoutes() {
 
 	// Cat Friends (Cross-machine LAN Direct + Blind Relay Collaboration)
 	s.mux.HandleFunc("GET /api/v1/friends", s.handleGetFriends)
+	s.mux.HandleFunc("GET /api/v1/friends/card", s.handleGetFriendCard)
 	s.mux.HandleFunc("PATCH /api/v1/friends/profile", s.handlePatchFriendsProfile)
-	s.mux.HandleFunc("POST /api/v1/friends/invite", s.handleCreateFriendInvite)
 	s.mux.HandleFunc("POST /api/v1/friends/add", s.handleAddFriend)
+	s.mux.HandleFunc("POST /api/v1/friends/requests/{id}/accept", s.handleAcceptFriendRequest)
+	s.mux.HandleFunc("POST /api/v1/friends/requests/{id}/reject", s.handleRejectFriendRequest)
+	s.mux.HandleFunc("DELETE /api/v1/friends/requests/{id}", s.handleCancelFriendRequest)
 	s.mux.HandleFunc("POST /api/v1/friends/send", s.handleSendFriendMessage)
 	s.mux.HandleFunc("PATCH /api/v1/friends/{id}", s.handleUpdateFriend)
 	s.mux.HandleFunc("DELETE /api/v1/friends/{id}", s.handleRemoveFriend)

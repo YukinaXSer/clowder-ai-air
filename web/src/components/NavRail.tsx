@@ -32,6 +32,7 @@ interface NavRailProps {
   friendsActive?: boolean;
   friendsCount?: number;
   friendsOnlineCount?: number;
+  friendsPendingCount?: number;
   activePluginKey?: string | null;
   settingsOpen?: boolean;
   cliUpdatableCount?: number;
@@ -58,6 +59,7 @@ function buildNavRailTitles(props: NavRailProps, isEn: boolean) {
     schedulesRunning = false,
     friendsCount = 0,
     friendsOnlineCount = 0,
+    friendsPendingCount = 0,
     cliUpdatableCount = 0,
   } = props;
 
@@ -102,16 +104,20 @@ function buildNavRailTitles(props: NavRailProps, isEn: boolean) {
           ? `定时任务 · ${schedulesCount}`
           : "定时任务（自动唤醒话题与执行记录）",
     friendsTitle: isEn
-      ? friendsOnlineCount > 0
-        ? `Cat Friends · ${friendsOnlineCount}/${friendsCount} online`
-        : friendsCount > 0
-          ? `Cat Friends · ${friendsCount}`
-          : "Cat Friends"
-      : friendsOnlineCount > 0
-        ? `猫猫好友 · ${friendsOnlineCount}/${friendsCount} 在线`
-        : friendsCount > 0
-          ? `猫猫好友 · ${friendsCount}`
-          : "猫猫好友（跨机互联与联系人清单）",
+      ? friendsPendingCount > 0
+        ? `Cat Friends · ${friendsPendingCount} pending request${friendsPendingCount > 1 ? "s" : ""}`
+        : friendsOnlineCount > 0
+          ? `Cat Friends · ${friendsOnlineCount}/${friendsCount} online`
+          : friendsCount > 0
+            ? `Cat Friends · ${friendsCount}`
+            : "Cat Friends"
+      : friendsPendingCount > 0
+        ? `猫猫好友 · ${friendsPendingCount} 条待同意申请`
+        : friendsOnlineCount > 0
+          ? `猫猫好友 · ${friendsOnlineCount}/${friendsCount} 在线`
+          : friendsCount > 0
+            ? `猫猫好友 · ${friendsCount}`
+            : "猫猫好友（跨机互联与联系人清单）",
     settingsTitle: isEn
       ? cliUpdatableCount > 0
         ? `Settings (${cliUpdatableCount} CLI updates available)`
@@ -231,9 +237,11 @@ function NavRailTools({
           onClick={props.onOpenFriends}
         >
           <Users size={16} strokeWidth={1.85} />
-          {(props.friendsOnlineCount ?? 0) > 0 && (
+          {(props.friendsPendingCount ?? 0) > 0 ? (
+            <span className="nav-rail-dot is-blue" aria-hidden="true" />
+          ) : (props.friendsOnlineCount ?? 0) > 0 ? (
             <span className="nav-rail-dot is-green" aria-hidden="true" />
-          )}
+          ) : null}
         </button>
       )}
       <NavRailPluginButtons

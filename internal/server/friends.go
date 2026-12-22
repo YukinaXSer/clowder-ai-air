@@ -93,9 +93,11 @@ func (s *Server) ResumeFriendsLAN() {
 func (s *Server) handleGetFriends(w http.ResponseWriter, r *http.Request) {
 	if s.friends == nil {
 		writeJSON(w, http.StatusOK, friends.SnapshotView{
-			ExposedCats: []friends.FriendCat{},
-			DetectedLAN: []string{},
-			Friends:     []friends.FriendView{},
+			ExposedCats:      []friends.FriendCat{},
+			DetectedLAN:      []string{},
+			Friends:          []friends.FriendView{},
+			IncomingRequests: []friends.FriendRequestView{},
+			OutgoingRequests: []friends.FriendRequestView{},
 		})
 		return
 	}
@@ -108,12 +110,13 @@ func (s *Server) handlePatchFriendsProfile(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	var body struct {
-		DisplayName   *string   `json:"displayName"`
-		DefaultCatID  *string   `json:"defaultCatId"`
-		ExposedCatIDs *[]string `json:"exposedCatIds"`
-		LANEnabled    *bool     `json:"lanEnabled"`
-		LANPort       *int      `json:"lanPort"`
-		ExtraLANAddrs *[]string `json:"extraLanAddrs"`
+		DisplayName    *string   `json:"displayName"`
+		DefaultCatID   *string   `json:"defaultCatId"`
+		ExposedCatIDs  *[]string `json:"exposedCatIds"`
+		AcceptRequests *bool     `json:"acceptRequests"`
+		LANEnabled     *bool     `json:"lanEnabled"`
+		LANPort        *int      `json:"lanPort"`
+		ExtraLANAddrs  *[]string `json:"extraLanAddrs"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeDecodeErr(w, err, "invalid json body")
@@ -130,6 +133,7 @@ func (s *Server) handlePatchFriendsProfile(w http.ResponseWriter, r *http.Reques
 		body.DisplayName,
 		body.DefaultCatID,
 		body.ExposedCatIDs,
+		body.AcceptRequests,
 		body.LANEnabled,
 		body.LANPort,
 		body.ExtraLANAddrs,
@@ -141,17 +145,17 @@ func (s *Server) handlePatchFriendsProfile(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusOK, snap)
 }
 
-func (s *Server) handleCreateFriendInvite(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleGetFriendCard(w http.ResponseWriter, r *http.Request) {
 	if s.friends == nil {
 		writeErr(w, http.StatusServiceUnavailable, errors.New("friends manager unavailable"))
 		return
 	}
-	inv, err := s.friends.CreateInvite(r.Context())
+	card, err := s.friends.GetCard(r.Context())
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, inv)
+	writeJSON(w, http.StatusOK, card)
 }
 
 func (s *Server) handleAddFriend(w http.ResponseWriter, r *http.Request) {
@@ -162,6 +166,7 @@ func (s *Server) handleAddFriend(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Code  string `json:"code"`
 		Alias string `json:"alias,omitempty"`
+		Note  string `json:"note,omitempty"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeDecodeErr(w, err, "invalid json body")
@@ -171,20 +176,99 @@ func (s *Server) handleAddFriend(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	fv, via, err := s.friends.AddByInvite(r.Context(), body.Code, body.Alias)
+	if err := store.CheckMaxRunes("note", body.Note, store.MaxTitleRunes); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	res, err := s.friends.AddByInput(r.Context(), body.Code, body.Alias, body.Note)
 	if err != nil {
 		status := http.StatusBadRequest
 		if errors.Is(err, friends.ErrFriendOffline) {
 			status = http.StatusBadGateway
+		} else if errors.Is(err, friends.ErrRequestsDisabled) {
+			status = http.StatusForbidden
 		}
 		writeErr(w, status, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"friend":   fv,
-		"via":      via,
+		"status":   res.Status,
+		"friend":   res.Friend,
+		"request":  res.Request,
+		"via":      res.Via,
 		"snapshot": s.friends.Snapshot(r.Context()),
 	})
+}
+
+func (s *Server) handleAcceptFriendRequest(w http.ResponseWriter, r *http.Request) {
+	if s.friends == nil {
+		writeErr(w, http.StatusServiceUnavailable, errors.New("friends manager unavailable"))
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	var body struct {
+		Alias string `json:"alias,omitempty"`
+	}
+	if r.Body != nil && r.ContentLength != 0 {
+		if err := decodeJSON(r, &body); err != nil {
+			writeDecodeErr(w, err, "invalid json body")
+			return
+		}
+	}
+	if err := store.CheckMaxRunes("alias", body.Alias, store.MaxTitleRunes); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	fv, synced, err := s.friends.AcceptRequest(r.Context(), id, body.Alias)
+	if err != nil {
+		if errors.Is(err, friends.ErrRequestNotFound) {
+			writeErr(w, http.StatusNotFound, err)
+			return
+		}
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"friend":   fv,
+		"synced":   synced,
+		"snapshot": s.friends.Snapshot(r.Context()),
+	})
+}
+
+func (s *Server) handleRejectFriendRequest(w http.ResponseWriter, r *http.Request) {
+	if s.friends == nil {
+		writeErr(w, http.StatusServiceUnavailable, errors.New("friends manager unavailable"))
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	snap, err := s.friends.RejectRequest(r.Context(), id)
+	if err != nil {
+		if errors.Is(err, friends.ErrRequestNotFound) {
+			writeErr(w, http.StatusNotFound, err)
+			return
+		}
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, snap)
+}
+
+func (s *Server) handleCancelFriendRequest(w http.ResponseWriter, r *http.Request) {
+	if s.friends == nil {
+		writeErr(w, http.StatusServiceUnavailable, errors.New("friends manager unavailable"))
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	snap, err := s.friends.CancelRequest(r.Context(), id)
+	if err != nil {
+		if errors.Is(err, friends.ErrRequestNotFound) {
+			writeErr(w, http.StatusNotFound, err)
+			return
+		}
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, snap)
 }
 
 func (s *Server) handleUpdateFriend(w http.ResponseWriter, r *http.Request) {

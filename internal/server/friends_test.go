@@ -56,7 +56,7 @@ func setupFriendsTestServer(t *testing.T, relayURL, hostName string) (*Server, *
 	}
 	lanOff := false
 	portZero := 0
-	if _, err := fm.UpdateProfile(context.Background(), &hostName, nil, nil, &lanOff, &portZero, nil); err != nil {
+	if _, err := fm.UpdateProfile(context.Background(), &hostName, nil, nil, nil, &lanOff, &portZero, nil); err != nil {
 		t.Fatalf("profile: %v", err)
 	}
 	srv.SetFriendsManager(fm)
@@ -78,32 +78,34 @@ func TestFriendsHTTPFlowTopicRoutingAndOfflineSync(t *testing.T) {
 	srvA, stA, rmA, _ := setupFriendsTestServer(t, hubSrv.URL, "政东")
 	srvB, stB, rmB, _ := setupFriendsTestServer(t, hubSrv.URL, "泽丰")
 
-	// 1) B creates invite via HTTP API.
-	recInv := httptest.NewRecorder()
-	srvB.Handler().ServeHTTP(recInv, httptest.NewRequest(http.MethodPost, "/api/v1/friends/invite", strings.NewReader("{}")))
-	if recInv.Code != http.StatusOK {
-		t.Fatalf("invite failed: %d %s", recInv.Code, recInv.Body.String())
+	// 1) B fetches permanent card via HTTP API.
+	recCard := httptest.NewRecorder()
+	srvB.Handler().ServeHTTP(recCard, httptest.NewRequest(http.MethodGet, "/api/v1/friends/card", nil))
+	if recCard.Code != http.StatusOK {
+		t.Fatalf("card failed: %d %s", recCard.Code, recCard.Body.String())
 	}
-	var inv friends.ActiveInvite
-	if err := json.Unmarshal(recInv.Body.Bytes(), &inv); err != nil || inv.Code == "" {
-		t.Fatalf("decode invite: %v body=%s", err, recInv.Body.String())
+	var card friends.FriendCard
+	if err := json.Unmarshal(recCard.Body.Bytes(), &card); err != nil || card.FriendID == "" {
+		t.Fatalf("decode card: %v body=%s", err, recCard.Body.String())
 	}
 
-	// Wait for B's on-demand relay connection.
+	// Wait for relay connections.
 	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) && !rmB.Status().Connected {
+	for time.Now().Before(deadline) && (!rmB.Status().Connected || !rmA.Status().Connected) {
 		time.Sleep(20 * time.Millisecond)
 	}
 
-	// 2) A adds B via HTTP API.
-	addBody, _ := json.Marshal(map[string]string{"code": inv.Code})
+	// 2) A sends friend request to B via HTTP API, then B approves via HTTP API.
+	addBody, _ := json.Marshal(map[string]string{"code": card.FriendID, "note": "我是政东"})
 	recAdd := httptest.NewRecorder()
 	srvA.Handler().ServeHTTP(recAdd, httptest.NewRequest(http.MethodPost, "/api/v1/friends/add", bytes.NewReader(addBody)))
 	if recAdd.Code != http.StatusOK {
 		t.Fatalf("add friend failed: %d %s", recAdd.Code, recAdd.Body.String())
 	}
-	for time.Now().Before(deadline) && !rmA.Status().Connected {
-		time.Sleep(20 * time.Millisecond)
+	recAccept := httptest.NewRecorder()
+	srvB.Handler().ServeHTTP(recAccept, httptest.NewRequest(http.MethodPost, "/api/v1/friends/requests/"+rmA.Identity().DeviceID()+"/accept", strings.NewReader("{}")))
+	if recAccept.Code != http.StatusOK {
+		t.Fatalf("accept friend request failed: %d %s", recAccept.Code, recAccept.Body.String())
 	}
 
 	// 3) Create a work topic on A and send a cross-machine message to B.
@@ -181,23 +183,23 @@ func TestFriendsWorkReplyWakesOriginatingCat(t *testing.T) {
 		t.Fatalf("create origin agent: %v", err)
 	}
 	defCat := "banban"
-	if _, err := fmA.UpdateProfile(ctx, nil, &defCat, nil, nil, nil, nil); err != nil {
+	if _, err := fmA.UpdateProfile(ctx, nil, &defCat, nil, nil, nil, nil, nil); err != nil {
 		t.Fatalf("set default cat: %v", err)
 	}
 
-	inv, err := fmB.CreateInvite(ctx)
+	cardB, err := fmB.GetCard(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) && !rmB.Status().Connected {
+	for time.Now().Before(deadline) && (!rmB.Status().Connected || !rmA.Status().Connected) {
 		time.Sleep(20 * time.Millisecond)
 	}
-	if _, _, err := fmA.AddByInvite(ctx, inv.Code, ""); err != nil {
+	if _, err := fmA.AddByInput(ctx, cardB.FriendID, "", ""); err != nil {
 		t.Fatal(err)
 	}
-	for time.Now().Before(deadline) && !rmA.Status().Connected {
-		time.Sleep(20 * time.Millisecond)
+	if _, _, err := fmB.AcceptRequest(ctx, rmA.Identity().DeviceID(), ""); err != nil {
+		t.Fatal(err)
 	}
 
 	workTopic, err := stA.CreateTopic(ctx, store.Topic{Title: "架构对齐"}, nil)

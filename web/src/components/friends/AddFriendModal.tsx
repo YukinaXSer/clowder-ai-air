@@ -2,49 +2,42 @@ import { Check, X } from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
 import { api, type FriendsSnapshot } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
-import { detectInviteInput } from "./friendsUtils";
+import { detectFriendInput } from "./friendsUtils";
 
 export interface AddFriendModalProps {
   publicRelayDisabled?: boolean;
   onClose: () => void;
-  onAdded: (deviceId: string, snapshot: FriendsSnapshot) => void;
+  onCompleted: (deviceId: string | null, snapshot: FriendsSnapshot) => void;
   onFlashNotice: (text: string, isError?: boolean) => void;
 }
 
-function InviteDetectHint({ detected }: { detected: ReturnType<typeof detectInviteInput> }) {
+function InputDetectHint({ detected }: { detected: ReturnType<typeof detectFriendInput> }) {
   const { L } = useI18n();
-  const isRecognized =
-    detected.kind === "short" || detected.kind === "compact" || detected.kind === "legacy";
+  const isRecognized = detected.kind === "id" || detected.kind === "card";
   return (
     <div className={`friends-add-detect${isRecognized ? " is-ok" : ""}`}>
-      {detected.kind === "short" && (
+      {detected.kind === "id" && (
         <>
           <Check size={12} strokeWidth={2.2} />
           <span>
             {L(
-              `已识别猫咖短码：${detected.normalized}`,
-              `Detected short code: ${detected.normalized}`,
+              `已识别猫咖号：${detected.normalized}`,
+              `Detected Friend ID: ${detected.normalized}`,
             )}
           </span>
         </>
       )}
-      {detected.kind === "compact" && (
+      {detected.kind === "card" && (
         <>
           <Check size={12} strokeWidth={2.2} />
-          <span>{L("已识别精简离线邀请码", "Detected compact offline invite")}</span>
-        </>
-      )}
-      {detected.kind === "legacy" && (
-        <>
-          <Check size={12} strokeWidth={2.2} />
-          <span>{L("已兼容旧版邀请码", "Detected legacy invite code")}</span>
+          <span>{L("已识别永久离线名片码", "Detected permanent offline card")}</span>
         </>
       )}
       {!isRecognized && (
         <span>
           {L(
-            "支持短码（CAT-XXXX-XXXX）、离线码及整段微信/飞书消息自动提取",
-            "Supports CAT-XXXX-XXXX short codes, offline codes, or pasted chat messages",
+            "支持永久猫咖号（XXXX-XXXX-XXXX-XXXX）、离线名片码及整段聊天消息自动提取",
+            "Supports permanent Friend IDs (XXXX-XXXX-XXXX-XXXX), offline cards, or pasted messages",
           )}
         </span>
       )}
@@ -52,39 +45,69 @@ function InviteDetectHint({ detected }: { detected: ReturnType<typeof detectInvi
   );
 }
 
-export function AddFriendModal({ publicRelayDisabled, onClose, onAdded, onFlashNotice }: AddFriendModalProps) {
+export function AddFriendModal({
+  publicRelayDisabled,
+  onClose,
+  onCompleted,
+  onFlashNotice,
+}: AddFriendModalProps) {
   const { L } = useI18n();
   const [addCode, setAddCode] = useState("");
+  const [addNote, setAddNote] = useState("");
   const [addAlias, setAddAlias] = useState("");
-  const [addingFriend, setAddingFriend] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
 
-  const detectedAddInvite = useMemo(() => detectInviteInput(addCode), [addCode]);
+  const detectedInput = useMemo(() => detectFriendInput(addCode), [addCode]);
 
   const handleConfirmAdd = useCallback(async () => {
     const code = addCode.trim();
     if (!code) {
-      onFlashNotice(L("请先粘贴好友邀请码", "Paste an invite code first"), true);
+      onFlashNotice(L("请先输入好友猫咖号或名片码", "Enter a Friend ID or card first"), true);
       return;
     }
-    setAddingFriend(true);
+    setSubmitting(true);
     try {
-      const res = await api.addFriend(code, addAlias.trim());
+      const res = await api.addFriend(code, addAlias.trim(), addNote.trim());
       const viaLabel = res.via === "lan" ? L("内网直连", "LAN direct") : L("腾讯云中继", "Blind relay");
-      onFlashNotice(L(`已添加好友「${res.friend.name}」（${viaLabel}）`, `Added ${res.friend.name} via ${viaLabel}`));
-      onAdded(res.friend.deviceId, res.snapshot);
+      if (res.status === "accepted" && res.friend) {
+        onFlashNotice(
+          L(
+            `已添加好友「${res.friend.name}」（${viaLabel}）`,
+            `Added ${res.friend.name} via ${viaLabel}`,
+          ),
+        );
+        onCompleted(res.friend.deviceId, res.snapshot);
+      } else {
+        const peerName = res.request?.name || L("对方", "peer");
+        onFlashNotice(
+          L(
+            `已向「${peerName}」发送好友申请，等待对方同意`,
+            `Friend request sent to ${peerName} — waiting for approval`,
+          ),
+        );
+        onCompleted(null, res.snapshot);
+      }
     } catch (err) {
-      onFlashNotice(err instanceof Error ? err.message : L("添加好友失败", "Failed to add friend"), true);
+      onFlashNotice(
+        err instanceof Error ? err.message : L("发送好友申请失败", "Failed to send friend request"),
+        true,
+      );
     } finally {
-      setAddingFriend(false);
+      setSubmitting(false);
     }
-  }, [addCode, addAlias, onAdded, onFlashNotice, L]);
+  }, [addCode, addAlias, addNote, onCompleted, onFlashNotice, L]);
 
   return (
     <div className="friends-modal-scrim" onClick={onClose}>
       <div className="friends-modal" onClick={(e) => e.stopPropagation()}>
         <div className="friends-modal-head">
           <h3 className="friends-modal-title">{L("添加猫猫好友", "Add Cat Friend")}</h3>
-          <button type="button" className="btn ghost btn-sm" onClick={onClose} aria-label={L("关闭", "Close")}>
+          <button
+            type="button"
+            className="btn ghost btn-sm"
+            onClick={onClose}
+            aria-label={L("关闭", "Close")}
+          >
             <X size={15} strokeWidth={1.9} />
           </button>
         </div>
@@ -92,30 +115,39 @@ export function AddFriendModal({ publicRelayDisabled, onClose, onAdded, onFlashN
           <p className="friends-modal-desc">
             {publicRelayDisabled
               ? L(
-                  "当前环境仅启用内网直连，请粘贴朋友发来的离线邀请码（clowder-f2://…）完成局域网加密握手。",
-                  "LAN-only mode is active. Paste your friend's offline invite code (clowder-f2://…) to complete a local E2EE handshake.",
+                  "当前环境仅启用内网直连，请粘贴朋友的离线名片码（clowder-card://…）发送局域网好友申请。",
+                  "LAN-only mode is active. Paste your friend's offline card (clowder-card://…) to send a LAN friend request.",
                 )
               : L(
-                  "输入短码或直接粘贴朋友发来的整段邀请消息，自动按「内网优先 → 官方中继」完成双向加密握手。",
-                  "Enter a short code or paste the invite message to complete an E2EE handshake (LAN first, relay fallback).",
+                  "输入对方的永久猫咖号，或粘贴整段名片消息发送好友申请，对方同意后即可互加成功。",
+                  "Enter a permanent Friend ID or paste a card message to send an E2EE friend request.",
                 )}
           </p>
           <div className="friends-add-code-card">
             <textarea
-              className={`friends-add-input${detectedAddInvite.kind === "short" ? " is-short" : ""}`}
-              rows={detectedAddInvite.kind === "compact" || detectedAddInvite.kind === "legacy" ? 3 : 2}
+              className={`friends-add-input${detectedInput.kind === "id" ? " is-short" : ""}`}
+              rows={detectedInput.kind === "card" ? 3 : 2}
               value={addCode}
               onChange={(e) => setAddCode(e.target.value)}
-              placeholder={L("CAT-7K9P-X3M2，或粘贴整段邀请消息", "CAT-7K9P-X3M2 or paste invite message")}
+              placeholder={L(
+                "8F3A-C91D-2B04-7E11，或粘贴整段名片消息",
+                "8F3A-C91D-2B04-7E11 or paste card message",
+              )}
               spellCheck={false}
             />
-            <InviteDetectHint detected={detectedAddInvite} />
+            <InputDetectHint detected={detectedInput} />
           </div>
+          <input
+            className="friends-alias-input"
+            value={addNote}
+            onChange={(e) => setAddNote(e.target.value)}
+            placeholder={L("验证备注（选填，例如：我是政东）", "Verification note (optional)")}
+          />
           <input
             className="friends-alias-input"
             value={addAlias}
             onChange={(e) => setAddAlias(e.target.value)}
-            placeholder={L("可选备注名（留空使用对方对外显示名）", "Optional alias")}
+            placeholder={L("好友备注名（选填，同意后生效）", "Optional alias")}
           />
           <div className="friends-modal-foot">
             <button type="button" className="btn ghost btn-sm" onClick={onClose}>
@@ -124,10 +156,10 @@ export function AddFriendModal({ publicRelayDisabled, onClose, onAdded, onFlashN
             <button
               type="button"
               className="btn primary btn-sm"
-              disabled={addingFriend || !addCode.trim()}
+              disabled={submitting || !addCode.trim()}
               onClick={() => void handleConfirmAdd()}
             >
-              <span>{addingFriend ? L("握手中…", "Connecting…") : L("验证并添加", "Verify & Add")}</span>
+              <span>{submitting ? L("发送中…", "Sending…") : L("发送好友申请", "Send Request")}</span>
             </button>
           </div>
         </div>

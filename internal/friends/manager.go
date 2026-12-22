@@ -21,15 +21,16 @@ type Manager struct {
 	agentsFn  AgentProvider
 	onMessage IncomingHandler
 
-	mu            sync.RWMutex
-	lanSrv        *lanServer
-	lanPort       int
-	lanErr        string
-	lanGen        uint64
-	reservedPorts map[int]struct{}
-	live          map[string]LivePeerState
-	onUpdatedFn   func(SnapshotView)
-	closed        bool
+	mu              sync.RWMutex
+	lanSrv          *lanServer
+	lanPort         int
+	lanErr          string
+	lanGen          uint64
+	reservedPorts   map[int]struct{}
+	live            map[string]LivePeerState
+	outgoingProbing map[string]struct{}
+	onUpdatedFn     func(SnapshotView)
+	closed          bool
 
 	dedupMu       sync.Mutex
 	recentReplies map[string]dedupEntry
@@ -43,12 +44,13 @@ func NewManager(configPath string, relayMgr *relay.Manager, agentsFn AgentProvid
 		return nil, err
 	}
 	m := &Manager{
-		store:         fs,
-		relayMgr:      relayMgr,
-		agentsFn:      agentsFn,
-		live:          make(map[string]LivePeerState),
-		recentReplies: make(map[string]dedupEntry),
-		inFlight:      make(map[string]*dedupFlight),
+		store:           fs,
+		relayMgr:        relayMgr,
+		agentsFn:        agentsFn,
+		live:            make(map[string]LivePeerState),
+		outgoingProbing: make(map[string]struct{}),
+		recentReplies:   make(map[string]dedupEntry),
+		inFlight:        make(map[string]*dedupFlight),
 	}
 	if relayMgr != nil {
 		relayMgr.SetPeerHandlers(m.handleRelayPacket, m.handleRelayPeerStatus)
@@ -340,12 +342,22 @@ func (m *Manager) reconcileRelayDemand() {
 		return
 	}
 	st := m.store.snapshot()
-	needRelay := len(st.Friends) > 0 || m.store.hasValidInvite()
+	needRelay := len(st.Friends) > 0 || st.Profile.AcceptsRequests() || len(st.IncomingRequests) > 0 || len(st.OutgoingRequests) > 0
 	m.relayMgr.SetDemandPeerRelay(needRelay)
 
-	ids := make([]string, 0, len(st.Friends))
+	seen := make(map[string]struct{}, len(st.Friends)+len(st.OutgoingRequests))
+	ids := make([]string, 0, len(st.Friends)+len(st.OutgoingRequests))
 	for _, f := range st.Friends {
-		ids = append(ids, f.DeviceID)
+		if _, dup := seen[f.DeviceID]; !dup {
+			seen[f.DeviceID] = struct{}{}
+			ids = append(ids, f.DeviceID)
+		}
+	}
+	for _, r := range st.OutgoingRequests {
+		if _, dup := seen[r.DeviceID]; !dup {
+			seen[r.DeviceID] = struct{}{}
+			ids = append(ids, r.DeviceID)
+		}
 	}
 	m.relayMgr.WatchPeers(ids)
 }
@@ -478,6 +490,8 @@ func (m *Manager) Snapshot(ctx context.Context) SnapshotView {
 	}
 
 	friendsView := buildFriendViews(st.Friends, liveCopy)
+	incomingView := buildRequestViews(st.IncomingRequests)
+	outgoingView := buildRequestViews(st.OutgoingRequests)
 	detected := m.localLANAddrs()
 	if detected == nil {
 		detected = []string{}
@@ -485,6 +499,7 @@ func (m *Manager) Snapshot(ctx context.Context) SnapshotView {
 
 	return SnapshotView{
 		DeviceID:            devID,
+		FriendID:            FormatFriendID(devID),
 		Fingerprint:         fp,
 		Profile:             profile,
 		ExposedCats:         exposed,
@@ -497,7 +512,35 @@ func (m *Manager) Snapshot(ctx context.Context) SnapshotView {
 		RelayError:          relayErr,
 		PublicRelayDisabled: publicRelayDisabled,
 		Friends:             friendsView,
+		IncomingRequests:    incomingView,
+		OutgoingRequests:    outgoingView,
 	}
+}
+
+func buildRequestView(r FriendRequest) FriendRequestView {
+	cats := r.Cats
+	if cats == nil {
+		cats = []FriendCat{}
+	}
+	return FriendRequestView{
+		DeviceID:    r.DeviceID,
+		FriendID:    FormatFriendID(r.DeviceID),
+		Fingerprint: relay.FormatFingerprint(r.DeviceID),
+		Name:        r.Name,
+		DeviceName:  r.DeviceName,
+		Alias:       r.Alias,
+		Note:        r.Note,
+		Cats:        cats,
+		RequestedAt: r.RequestedAt,
+	}
+}
+
+func buildRequestViews(list []FriendRequest) []FriendRequestView {
+	out := make([]FriendRequestView, 0, len(list))
+	for _, r := range list {
+		out = append(out, buildRequestView(r))
+	}
+	return out
 }
 
 func buildFriendViews(friends []Friend, liveCopy map[string]LivePeerState) []FriendView {
@@ -526,6 +569,7 @@ func buildFriendViews(friends []Friend, liveCopy map[string]LivePeerState) []Fri
 		}
 		friendsView = append(friendsView, FriendView{
 			DeviceID:       f.DeviceID,
+			FriendID:       FormatFriendID(f.DeviceID),
 			Fingerprint:    relay.FormatFingerprint(f.DeviceID),
 			Name:           f.Name,
 			DeviceName:     f.DeviceName,
@@ -571,8 +615,8 @@ func (m *Manager) BindFriendTopic(deviceID, topicID string) error {
 	return err
 }
 
-// UpdateProfile updates the local host card, exposed cats, and LAN direct settings.
-func (m *Manager) UpdateProfile(ctx context.Context, displayName *string, defaultCatID *string, exposedCatIDs *[]string, lanEnabled *bool, lanPort *int, extraLANAddrs *[]string) (SnapshotView, error) {
+// UpdateProfile updates the local host card, exposed cats, friend-request toggle, and LAN direct settings.
+func (m *Manager) UpdateProfile(ctx context.Context, displayName *string, defaultCatID *string, exposedCatIDs *[]string, acceptRequests *bool, lanEnabled *bool, lanPort *int, extraLANAddrs *[]string) (SnapshotView, error) {
 	if lanPort != nil {
 		if *lanPort < 0 || *lanPort > 65535 {
 			return SnapshotView{}, errors.New("端口必须在 0–65535 之间")
@@ -638,6 +682,9 @@ func (m *Manager) UpdateProfile(ctx context.Context, displayName *string, defaul
 			p.ExposedCatIDs = append([]string{p.DefaultCatID}, p.ExposedCatIDs...)
 		}
 	}
+	if acceptRequests != nil {
+		p.AcceptRequests = boolPtr(*acceptRequests)
+	}
 	if lanEnabled != nil {
 		p.LANEnabled = *lanEnabled
 	}
@@ -688,6 +735,7 @@ func (m *Manager) UpdateProfile(ctx context.Context, displayName *string, defaul
 		m.reconcileLANListener()
 	}
 
+	m.reconcileRelayDemand()
 	snap := m.Snapshot(ctx)
 	m.notifyUpdated()
 	return snap, nil

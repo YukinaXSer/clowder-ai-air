@@ -1,4 +1,4 @@
-import { Check, QrCode, RefreshCw } from "lucide-react";
+import { Check, Copy, QrCode, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Agent, api, FriendsSnapshot } from "../../lib/api";
 import { useI18n } from "../../lib/i18n";
@@ -11,8 +11,9 @@ export interface MyProfilePaneProps {
   myInitial: string;
   localExposedAgents: Agent[];
   defaultLocalAgent: Agent | null;
-  creatingInvite: boolean;
-  onOpenInvite: () => void;
+  loadingCard: boolean;
+  onOpenCard: () => void;
+  onCopyText: (text: string, okText: string) => void;
   onRefresh: () => void;
   onSaveProfile: (patch: Parameters<typeof api.updateFriendsProfile>[0], successText?: string) => Promise<boolean>;
   onFlashNotice: (text: string, isError?: boolean) => void;
@@ -20,7 +21,7 @@ export interface MyProfilePaneProps {
 
 function MyProfileCardSection({
   agents, snapshot, localExposedAgents, defaultLocalAgent,
-  displayNameDraft, onDisplayNameDraftChange, onCommitDisplayName, onSetDefaultCat, onToggleExposeCat,
+  displayNameDraft, onDisplayNameDraftChange, onCommitDisplayName, onSetDefaultCat, onToggleExposeCat, onSaveProfile,
 }: {
   agents: Agent[];
   snapshot: FriendsSnapshot | null;
@@ -31,9 +32,11 @@ function MyProfileCardSection({
   onCommitDisplayName: () => void;
   onSetDefaultCat: (id: string) => void;
   onToggleExposeCat: (id: string) => void;
+  onSaveProfile: MyProfilePaneProps["onSaveProfile"];
 }) {
   const { L } = useI18n();
   const defId = snapshot?.profile.defaultCatId || defaultLocalAgent?.id;
+  const acceptRequests = snapshot?.profile.acceptRequests ?? true;
   return (
     <div className="friends-card">
       <div className="friends-row-item">
@@ -42,6 +45,26 @@ function MyProfileCardSection({
           <div className="friends-row-sub-text">{L("好友清单和跨机来信中显示的称呼", "Shown in friends' contact list and messages")}</div>
         </div>
         <input className="friends-inline-input" value={displayNameDraft} onChange={(e) => onDisplayNameDraftChange(e.target.value)} onBlur={onCommitDisplayName} onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }} placeholder={L("例如：政东 · Mac Mini", "e.g. Alex · Mac Mini")} />
+      </div>
+
+      <div className="friends-row-item">
+        <div>
+          <div className="friends-row-label">{L("允许通过猫咖号加我", "Accept Friend Requests")}</div>
+          <div className="friends-row-sub-text">
+            {acceptRequests
+              ? L("他人输入你的猫咖号可发送申请，需你同意后才会互加", "Others can send requests via your Friend ID; approval required")
+              : L("已暂停接收新的好友申请，现有好友不受影响", "New friend requests paused; existing friends unaffected")}
+          </div>
+        </div>
+        <button
+          type="button"
+          className={`friends-toggle${acceptRequests ? " is-on" : ""}`}
+          aria-label={L("开关接收好友申请", "Toggle accept friend requests")}
+          onClick={() => void onSaveProfile(
+            { acceptRequests: !acceptRequests },
+            acceptRequests ? L("已暂停接收新的好友申请", "Friend requests paused") : L("已开启接收好友申请", "Friend requests enabled"),
+          )}
+        />
       </div>
 
       <div className="friends-row-item">
@@ -99,6 +122,7 @@ function MyTransportCardSection({
   onRefresh: () => void;
 }) {
   const { L } = useI18n();
+  const acceptRequests = snapshot?.profile.acceptRequests ?? true;
   return (
     <div className="friends-card">
       <div className="friends-row-item">
@@ -160,7 +184,11 @@ function MyTransportCardSection({
         ) : (
           <span className={`friends-link-pill ${snapshot?.relayConnected ? "is-relay" : "is-offline"}`}>
             <span className="friends-link-pill-dot" />
-            {snapshot?.relayConnected ? L("长连在线 · 零落盘", "Connected · Stateless") : (snapshot?.friends.length ?? 0) === 0 ? L("加好友后按需连接", "Connects on demand") : L("重连中", "Reconnecting")}
+            {snapshot?.relayConnected
+              ? L("长连在线 · 零落盘", "Connected · Stateless")
+              : !acceptRequests && (snapshot?.friends.length ?? 0) === 0
+                ? L("已暂停 · 按需连接", "Idle · On demand")
+                : L("重连中", "Reconnecting")}
           </span>
         )}
       </div>
@@ -171,10 +199,12 @@ function MyTransportCardSection({
 function MyProfileHero({
   snapshot,
   myInitial,
-  creatingInvite,
-  onOpenInvite,
-}: Pick<MyProfilePaneProps, "snapshot" | "myInitial" | "creatingInvite" | "onOpenInvite">) {
+  loadingCard,
+  onOpenCard,
+  onCopyText,
+}: Pick<MyProfilePaneProps, "snapshot" | "myInitial" | "loadingCard" | "onOpenCard" | "onCopyText">) {
   const { L } = useI18n();
+  const friendId = snapshot?.friendId || snapshot?.fingerprint || "";
   return (
     <div className="friends-hero">
       <div className="friends-hero-left">
@@ -186,12 +216,24 @@ function MyProfileHero({
           <div className="friends-hero-title-row">
             <span className="friends-hero-name">{snapshot?.profile.displayName || L("我的猫咖", "My Clowder")}</span>
           </div>
-          <div className="friends-hero-id">{snapshot?.fingerprint || "—"}</div>
+          {friendId ? (
+            <button
+              type="button"
+              className="friends-hero-id-btn"
+              title={L("点击复制永久猫咖号", "Click to copy permanent Friend ID")}
+              onClick={() => onCopyText(friendId, L("猫咖号已复制，发给朋友即可申请加你", "Friend ID copied"))}
+            >
+              <span>{friendId}</span>
+              <Copy size={11.5} strokeWidth={1.9} />
+            </button>
+          ) : (
+            <div className="friends-hero-id">—</div>
+          )}
         </div>
       </div>
       <div className="friends-hero-actions">
-        <button type="button" className="btn primary btn-sm" onClick={onOpenInvite} disabled={creatingInvite}>
-          <QrCode size={14} strokeWidth={1.85} /><span>{L("生成一次性邀请码", "Create Invite Code")}</span>
+        <button type="button" className="btn primary btn-sm" onClick={onOpenCard} disabled={loadingCard}>
+          <QrCode size={14} strokeWidth={1.85} /><span>{L("我的名片", "My Card")}</span>
         </button>
       </div>
     </div>
@@ -200,7 +242,7 @@ function MyProfileHero({
 
 export function MyProfilePane({
   agents, snapshot, myInitial, localExposedAgents, defaultLocalAgent,
-  creatingInvite, onOpenInvite, onRefresh, onSaveProfile, onFlashNotice,
+  loadingCard, onOpenCard, onCopyText, onRefresh, onSaveProfile, onFlashNotice,
 }: MyProfilePaneProps) {
   const { L } = useI18n();
   const [displayNameDraft, setDisplayNameDraft] = useState(snapshot?.profile.displayName || "");
@@ -272,18 +314,20 @@ export function MyProfilePane({
       <MyProfileHero
         snapshot={snapshot}
         myInitial={myInitial}
-        creatingInvite={creatingInvite}
-        onOpenInvite={onOpenInvite}
+        loadingCard={loadingCard}
+        onOpenCard={onOpenCard}
+        onCopyText={onCopyText}
       />
 
       <div className="friends-sec-label">
         <span>{L("本机对外名片", "Local Card")}</span>
-        <span>{L("头像直选接待猫与开放范围", "Click cat avatars to pick")}</span>
+        <span>{L("永久猫咖号 · 头像直选接待猫", "Permanent Friend ID · Click avatars to pick")}</span>
       </div>
       <MyProfileCardSection
         agents={agents} snapshot={snapshot} localExposedAgents={localExposedAgents} defaultLocalAgent={defaultLocalAgent}
         displayNameDraft={displayNameDraft} onDisplayNameDraftChange={setDisplayNameDraft}
         onCommitDisplayName={() => void handleCommitDisplayName()} onSetDefaultCat={handleSetDefaultCat} onToggleExposeCat={handleToggleExposeCat}
+        onSaveProfile={onSaveProfile}
       />
 
       <div className="friends-sec-label">

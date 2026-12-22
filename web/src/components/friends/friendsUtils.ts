@@ -2,28 +2,37 @@ import type { Agent, FriendCat } from "../../lib/api";
 
 export const ME_SELECTION = "__me__";
 
-const RE_SHORT_INVITE =
-  /(?:^|[^A-Z0-9])CAT[\s\-·–—]?([23456789ABCDEFGHJKMNPQRSTUVWXYZ]{4})[\s\-·–—]?([23456789ABCDEFGHJKMNPQRSTUVWXYZ]{4})(?:$|[^A-Z0-9])/i;
-const RE_COMPACT_INVITE = /clowder-f2:\/\/([A-Za-z0-9_-]+)/i;
-const RE_LEGACY_INVITE = /clowder-friend:\/\/v1\?d=([A-Za-z0-9_-]+)/i;
+const RE_PERMANENT_CARD = /clowder-card:\/\/([A-Za-z0-9_-]+)/i;
+const RE_GROUPED_FRIEND_ID =
+  /(?:^|[^0-9A-F])(?:CAT[\s\-·–—]?)?([0-9A-F]{4})[\s\-·–—]+([0-9A-F]{4})[\s\-·–—]+([0-9A-F]{4})[\s\-·–—]+([0-9A-F]{4})(?:$|[^0-9A-F])/i;
+const RE_RAW_FRIEND_ID_EXACT = /^(?:(?:clowder-id:|cat-))?([0-9A-F]{16})$/i;
+const RE_RAW_FRIEND_ID_LABEL =
+  /(?:clowder-id:|猫咖号\s*[:：]\s*|friend\s*id\s*[:：]\s*)([0-9A-F]{16})(?:$|[^0-9A-F])/i;
 
-export function detectInviteInput(raw: string): {
-  kind: "empty" | "short" | "compact" | "legacy" | "unknown";
+function formatFriendID(hex16: string): string {
+  const up = hex16.toUpperCase();
+  return `${up.slice(0, 4)}-${up.slice(4, 8)}-${up.slice(8, 12)}-${up.slice(12, 16)}`;
+}
+
+export function detectFriendInput(raw: string): {
+  kind: "empty" | "id" | "card" | "unknown";
   normalized: string;
 } {
   const s = raw.trim();
   if (!s) return { kind: "empty", normalized: "" };
-  const compactMatch = s.match(RE_COMPACT_INVITE);
-  if (compactMatch) return { kind: "compact", normalized: `clowder-f2://${compactMatch[1]}` };
-  const legacyMatch = s.match(RE_LEGACY_INVITE);
-  if (legacyMatch) return { kind: "legacy", normalized: `clowder-friend://v1?d=${legacyMatch[1]}` };
-  const shortMatch = s.match(RE_SHORT_INVITE);
-  if (shortMatch) {
+  const cardMatch = s.match(RE_PERMANENT_CARD);
+  if (cardMatch) return { kind: "card", normalized: `clowder-card://${cardMatch[1]}` };
+  const rawExact = s.match(RE_RAW_FRIEND_ID_EXACT);
+  if (rawExact) return { kind: "id", normalized: formatFriendID(rawExact[1]) };
+  const grouped = s.match(RE_GROUPED_FRIEND_ID);
+  if (grouped) {
     return {
-      kind: "short",
-      normalized: `CAT-${shortMatch[1].toUpperCase()}-${shortMatch[2].toUpperCase()}`,
+      kind: "id",
+      normalized: `${grouped[1]}-${grouped[2]}-${grouped[3]}-${grouped[4]}`.toUpperCase(),
     };
   }
+  const labeled = s.match(RE_RAW_FRIEND_ID_LABEL);
+  if (labeled) return { kind: "id", normalized: formatFriendID(labeled[1]) };
   return { kind: "unknown", normalized: s };
 }
 

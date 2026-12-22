@@ -57,7 +57,7 @@ func TestDeleteAgentCleansUpActiveReferencesEndToEnd(t *testing.T) {
 
 	defaultCat := "lead-cat"
 	exposed := []string{"lead-cat", "backup-cat"}
-	if _, err := frMgr.UpdateProfile(ctx, nil, &defaultCat, &exposed, nil, nil, nil); err != nil {
+	if _, err := frMgr.UpdateProfile(ctx, nil, &defaultCat, &exposed, nil, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 

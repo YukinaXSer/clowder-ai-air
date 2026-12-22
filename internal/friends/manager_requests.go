@@ -1,0 +1,611 @@
+package friends
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/meow-club/clowder-ai-air/internal/relay"
+)
+
+// GetCard returns this host's permanent Friend ID (XXXX-XXXX-XXXX-XXXX) and permanent
+// self-contained offline card (clowder-card://...), with QR SVGs for sharing.
+func (m *Manager) GetCard(ctx context.Context) (FriendCard, error) {
+	id, err := m.identity()
+	if err != nil {
+		return FriendCard{}, err
+	}
+	st := m.store.snapshot()
+	cats, _ := m.LocalExposedCats(ctx)
+	lanAddrs := m.localLANAddrs()
+	relayURL := m.relayMgr.EffectiveRelayURL()
+
+	devID := id.DeviceID()
+	friendID := FormatFriendID(devID)
+	cardCode, err := EncodePermanentCard(CardPayload{
+		DeviceID: devID,
+		SignPub:  relay.B64U(id.PublicBytes()),
+		Name:     st.Profile.DisplayName,
+		RelayURL: relayURL,
+		LANAddrs: lanAddrs,
+	})
+	if err != nil {
+		return FriendCard{}, err
+	}
+
+	mode := "id"
+	primaryCode := friendID
+	if relayURL == "" {
+		mode = "card"
+		primaryCode = cardCode
+	}
+
+	qrSVG, qrHasCenter, _ := relay.RenderRoundedQRSVG(primaryCode, mode == "id")
+	cardQRSVG := qrSVG
+	if mode == "id" {
+		cardQRSVG, _, _ = relay.RenderRoundedQRSVG(cardCode, false)
+	}
+	if lanAddrs == nil {
+		lanAddrs = []string{}
+	}
+	if cats == nil {
+		cats = []FriendCat{}
+	}
+
+	m.reconcileRelayDemand()
+
+	return FriendCard{
+		FriendID:       friendID,
+		DeviceID:       devID,
+		Fingerprint:    relay.FormatFingerprint(devID),
+		CardCode:       cardCode,
+		Mode:           mode,
+		QRSVG:          qrSVG,
+		QRHasCenter:    qrHasCenter,
+		CardQRSVG:      cardQRSVG,
+		DisplayName:    st.Profile.DisplayName,
+		LANAddrs:       lanAddrs,
+		RelayURL:       relayURL,
+		ExposedCats:    cats,
+		AcceptRequests: st.Profile.AcceptsRequests(),
+	}, nil
+}
+
+func newReqID(prefix string) (string, error) {
+	b, err := relay.RandomBytes(12)
+	if err != nil {
+		return "", err
+	}
+	return prefix + relay.B64U(b), nil
+}
+
+func (m *Manager) resolveCardTarget(ctx context.Context, id *relay.IdentityKey, rawInput string) (CardPayload, error) {
+	s := strings.TrimSpace(rawInput)
+	if s == "" {
+		return CardPayload{}, errors.New("请输入好友猫咖号或离线名片码")
+	}
+	kind, extracted, ok := ExtractFriendInput(s)
+	if !ok {
+		return CardPayload{}, errors.New("未能识别猫咖号或名片码（支持 XXXX-XXXX-XXXX-XXXX 或 clowder-card://…）")
+	}
+	if kind == FriendInputCard {
+		return ParsePermanentCard(extracted)
+	}
+
+	targetDeviceID, _, ok := NormalizeFriendID(extracted)
+	if !ok {
+		return CardPayload{}, errors.New("猫咖号格式无效")
+	}
+	if targetDeviceID == id.DeviceID() {
+		return CardPayload{}, ErrSelfFriend
+	}
+	if m.relayMgr == nil {
+		return CardPayload{}, ErrRelayNotReady
+	}
+	if m.relayMgr.EffectiveRelayURL() == "" && m.relayMgr.Policy().DisablePublicRelay {
+		return CardPayload{}, errors.New("当前环境已禁用公网中继，无法通过猫咖号解析对方身份，请改用离线名片码（clowder-card://…）")
+	}
+
+	// If we already know this peer's verified public key (existing friend or pending request),
+	// reuse it directly without an extra lookup round trip.
+	if f, exists := m.store.getFriend(targetDeviceID); exists {
+		return CardPayload{
+			DeviceID: f.DeviceID,
+			SignPub:  f.SignPub,
+			Name:     f.Name,
+			RelayURL: f.RelayURL,
+			LANAddrs: candidateLANAddrs(f),
+		}, nil
+	}
+	if req, exists := m.store.getIncomingRequest(targetDeviceID); exists {
+		return CardPayload{
+			DeviceID: req.DeviceID,
+			SignPub:  req.SignPub,
+			Name:     req.Name,
+			RelayURL: req.RelayURL,
+			LANAddrs: req.LANAddrs,
+		}, nil
+	}
+	if req, exists := m.store.getOutgoingRequest(targetDeviceID); exists {
+		return CardPayload{
+			DeviceID: req.DeviceID,
+			SignPub:  req.SignPub,
+			Name:     req.Name,
+			RelayURL: req.RelayURL,
+			LANAddrs: req.LANAddrs,
+		}, nil
+	}
+
+	return m.lookupPeerCardViaRelay(ctx, id, targetDeviceID)
+}
+
+func (m *Manager) lookupPeerCardViaRelay(ctx context.Context, id *relay.IdentityKey, targetDeviceID string) (CardPayload, error) {
+	nonceBytes, err := relay.RandomBytes(16)
+	if err != nil {
+		return CardPayload{}, err
+	}
+	nonce := relay.B64U(nonceBytes)
+	reqPacket, err := SealCardLookup(id, targetDeviceID, KindCardLookup, nonce)
+	if err != nil {
+		return CardPayload{}, err
+	}
+
+	m.relayMgr.SetDemandPeerRelay(true)
+	var peerPubRaw []byte
+	verifyReply := func(respRaw []byte) error {
+		_, pub, oerr := OpenCardLookup(id, respRaw, KindCardReply, targetDeviceID, nonce)
+		if oerr != nil {
+			return oerr
+		}
+		peerPubRaw = pub
+		return nil
+	}
+	_, _, _, _, err = m.dispatchPacket(ctx, targetDeviceID, nil, reqPacket, true, verifyReply)
+	if err != nil {
+		return CardPayload{}, err
+	}
+	return CardPayload{
+		DeviceID: targetDeviceID,
+		SignPub:  relay.B64U(peerPubRaw),
+		RelayURL: m.relayMgr.EffectiveRelayURL(),
+	}, nil
+}
+
+// AddByInput sends a signed E2EE friend request to a peer identified by permanent Friend ID
+// or permanent offline card. If the peer already requested us (or already has us as a friend),
+// friendship is established immediately; otherwise the request enters the peer's approval queue.
+func (m *Manager) AddByInput(ctx context.Context, rawInput, alias, note string) (AddFriendResult, error) {
+	id, err := m.identity()
+	if err != nil {
+		return AddFriendResult{}, err
+	}
+	card, err := m.resolveCardTarget(ctx, id, rawInput)
+	if err != nil {
+		m.reconcileRelayDemand()
+		return AddFriendResult{}, err
+	}
+	if card.DeviceID == id.DeviceID() {
+		return AddFriendResult{}, ErrSelfFriend
+	}
+
+	// Mutual add shortcut: if this peer already sent us an incoming request, accept it immediately.
+	if _, hasIncoming := m.store.getIncomingRequest(card.DeviceID); hasIncoming {
+		fv, _, aerr := m.AcceptRequest(ctx, card.DeviceID, alias)
+		if aerr != nil {
+			return AddFriendResult{}, aerr
+		}
+		via := fv.Status
+		if via == "" || via == ViaOffline {
+			via = ViaRelay
+		}
+		return AddFriendResult{Status: "accepted", Friend: &fv, Via: via}, nil
+	}
+
+	peerPubRaw, err := relay.DecodeB64U(card.SignPub)
+	if err != nil {
+		return AddFriendResult{}, err
+	}
+
+	cleanNote := sanitizeDisplayLabel(note, 120)
+	cleanAlias := sanitizeDisplayLabel(alias, 48)
+
+	m.relayMgr.SetDemandPeerRelay(true)
+	resp, via, latency, activeAddr, err := m.sendFriendRequestPacket(ctx, id, card, peerPubRaw, cleanNote)
+	if err != nil {
+		m.reconcileRelayDemand()
+		return AddFriendResult{}, err
+	}
+
+	if resp.Status == "accepted" {
+		friend := buildFriendFromCardResp(card, resp, cleanAlias, m.relayMgr.EffectiveRelayURL())
+		if err := m.store.upsertFriend(friend); err != nil {
+			return AddFriendResult{}, err
+		}
+		_, _, _ = m.store.removeOutgoingRequest(card.DeviceID)
+		_, _, _ = m.store.removeIncomingRequest(card.DeviceID)
+		m.recordLiveState(card.DeviceID, via, latency, activeAddr, via == ViaRelay)
+		m.reconcileRelayDemand()
+		m.notifyUpdated()
+
+		snap := m.Snapshot(ctx)
+		for i := range snap.Friends {
+			if snap.Friends[i].DeviceID == card.DeviceID {
+				fv := snap.Friends[i]
+				return AddFriendResult{Status: "accepted", Friend: &fv, Via: via}, nil
+			}
+		}
+		fv := FriendView{DeviceID: card.DeviceID, FriendID: FormatFriendID(card.DeviceID), Name: friend.Name, Status: via}
+		return AddFriendResult{Status: "accepted", Friend: &fv, Via: via}, nil
+	}
+
+	displayName := sanitizeDisplayLabel(resp.Name, 48)
+	if displayName == "" {
+		displayName = sanitizeDisplayLabel(card.Name, 48)
+	}
+	if displayName == "" {
+		displayName = FormatFriendID(card.DeviceID)
+	}
+	outReq := FriendRequest{
+		DeviceID:    card.DeviceID,
+		SignPub:     card.SignPub,
+		Name:        displayName,
+		DeviceName:  sanitizeDisplayLabel(resp.DeviceName, 64),
+		Alias:       cleanAlias,
+		Note:        cleanNote,
+		RelayURL:    card.RelayURL,
+		LANAddrs:    cleanAddrList(card.LANAddrs),
+		RequestedAt: time.Now().UTC().Format(time.RFC3339),
+	}
+	if err := m.store.upsertOutgoingRequest(outReq); err != nil {
+		return AddFriendResult{}, err
+	}
+	m.reconcileRelayDemand()
+	m.notifyUpdated()
+
+	rv := buildRequestView(outReq)
+	return AddFriendResult{Status: "pending", Request: &rv, Via: via}, nil
+}
+
+func (m *Manager) sendFriendRequestPacket(
+	ctx context.Context,
+	id *relay.IdentityKey,
+	card CardPayload,
+	peerPubRaw []byte,
+	note string,
+) (friendRequestRespPayload, TransportVia, time.Duration, string, error) {
+	reqID, err := newReqID("fr_")
+	if err != nil {
+		return friendRequestRespPayload{}, ViaOffline, 0, "", err
+	}
+	st := m.store.snapshot()
+	myCats, _ := m.LocalExposedCats(ctx)
+	reqBody, err := json.Marshal(friendRequestPayload{
+		ReqID:      reqID,
+		Name:       st.Profile.DisplayName,
+		DeviceName: m.relayMgr.Status().DeviceName,
+		Note:       note,
+		RelayURL:   m.relayMgr.EffectiveRelayURL(),
+		LANAddrs:   m.localLANAddrs(),
+		Cats:       myCats,
+	})
+	if err != nil {
+		return friendRequestRespPayload{}, ViaOffline, 0, "", err
+	}
+	packet, err := SealPacket(id, card.DeviceID, peerPubRaw, KindFriendRequest, reqBody)
+	if err != nil {
+		return friendRequestRespPayload{}, ViaOffline, 0, "", err
+	}
+
+	var verifiedResp friendRequestRespPayload
+	verifyResp := func(respRaw []byte) error {
+		opened, oerr := OpenPacket(id, respRaw, peerPubRaw)
+		if oerr != nil || opened.Kind != KindReply {
+			return ErrInvalidReply
+		}
+		var r friendRequestRespPayload
+		if err := json.Unmarshal(opened.Plaintext, &r); err != nil || r.ReqID != reqID {
+			return ErrInvalidReply
+		}
+		if r.Status != "pending" && r.Status != "accepted" {
+			return ErrInvalidReply
+		}
+		verifiedResp = r
+		return nil
+	}
+
+	_, via, latency, activeAddr, err := m.dispatchPacket(ctx, card.DeviceID, card.LANAddrs, packet, true, verifyResp)
+	return verifiedResp, via, latency, activeAddr, err
+}
+
+func buildFriendFromCardResp(card CardPayload, resp friendRequestRespPayload, alias, fallbackRelayURL string) Friend {
+	displayName := sanitizeDisplayLabel(alias, 48)
+	if displayName == "" {
+		displayName = sanitizeDisplayLabel(resp.Name, 48)
+	}
+	if displayName == "" {
+		displayName = sanitizeDisplayLabel(card.Name, 48)
+	}
+	if displayName == "" {
+		displayName = "猫咖好友"
+	}
+	lanAddrs := cleanAddrList(append(append([]string(nil), resp.LANAddrs...), card.LANAddrs...))
+	relayURL := relay.NormalizeRelayHTTPBase(resp.RelayURL)
+	if relayURL == "" {
+		relayURL = card.RelayURL
+	}
+	if relayURL == "" {
+		relayURL = fallbackRelayURL
+	}
+	return Friend{
+		DeviceID:   card.DeviceID,
+		SignPub:    card.SignPub,
+		Name:       displayName,
+		DeviceName: sanitizeDisplayLabel(resp.DeviceName, 64),
+		RelayURL:   relayURL,
+		LANAddrs:   lanAddrs,
+		Cats:       sanitizeFriendCats(resp.Cats),
+		AddedAt:    time.Now().UTC().Format(time.RFC3339),
+	}
+}
+
+// AcceptRequest approves a pending incoming friend request, promotes the peer to Friends,
+// and pushes a signed E2EE acceptance notification (best-effort; offline peers auto-sync when online).
+func (m *Manager) AcceptRequest(ctx context.Context, query, alias string) (FriendView, bool, error) {
+	id, err := m.identity()
+	if err != nil {
+		return FriendView{}, false, err
+	}
+	req, ok := m.store.findIncomingRequest(query)
+	if !ok {
+		return FriendView{}, false, ErrRequestNotFound
+	}
+	peerPubRaw, err := relay.DecodeB64U(req.SignPub)
+	if err != nil {
+		return FriendView{}, false, err
+	}
+
+	displayName := sanitizeDisplayLabel(alias, 48)
+	if displayName == "" {
+		displayName = sanitizeDisplayLabel(req.Name, 48)
+	}
+	if displayName == "" {
+		displayName = "猫咖好友"
+	}
+	relayURL := relay.NormalizeRelayHTTPBase(req.RelayURL)
+	if relayURL == "" && m.relayMgr != nil {
+		relayURL = m.relayMgr.EffectiveRelayURL()
+	}
+
+	friend := Friend{
+		DeviceID:   req.DeviceID,
+		SignPub:    req.SignPub,
+		Name:       displayName,
+		DeviceName: sanitizeDisplayLabel(req.DeviceName, 64),
+		RelayURL:   relayURL,
+		LANAddrs:   cleanAddrList(req.LANAddrs),
+		Cats:       sanitizeFriendCats(req.Cats),
+		AddedAt:    time.Now().UTC().Format(time.RFC3339),
+	}
+	if err := m.store.upsertFriend(friend); err != nil {
+		return FriendView{}, false, err
+	}
+	_, _, _ = m.store.removeIncomingRequest(req.DeviceID)
+	_, _, _ = m.store.removeOutgoingRequest(req.DeviceID)
+	m.reconcileRelayDemand()
+
+	// Best-effort notify peer so their pending outgoing request promotes immediately if online.
+	synced := false
+	reqID, rerr := newReqID("fa_")
+	if rerr == nil {
+		st := m.store.snapshot()
+		myCats, _ := m.LocalExposedCats(ctx)
+		body, merr := json.Marshal(friendAcceptPayload{
+			ReqID:      reqID,
+			Name:       st.Profile.DisplayName,
+			DeviceName: m.relayMgr.Status().DeviceName,
+			RelayURL:   m.relayMgr.EffectiveRelayURL(),
+			LANAddrs:   m.localLANAddrs(),
+			Cats:       myCats,
+		})
+		if merr == nil {
+			if packet, serr := SealPacket(id, req.DeviceID, peerPubRaw, KindFriendAccept, body); serr == nil {
+				verifyAck := func(respRaw []byte) error {
+					opened, oerr := OpenPacket(id, respRaw, peerPubRaw)
+					if oerr != nil || opened.Kind != KindReply {
+						return ErrInvalidReply
+					}
+					var ack friendAcceptAckPayload
+					if err := json.Unmarshal(opened.Plaintext, &ack); err != nil || ack.ReqID != reqID || !ack.Accepted {
+						return ErrInvalidReply
+					}
+					return nil
+				}
+				if _, via, latency, activeAddr, derr := m.dispatchPacket(ctx, req.DeviceID, req.LANAddrs, packet, false, verifyAck); derr == nil {
+					synced = true
+					m.recordLiveState(req.DeviceID, via, latency, activeAddr, via == ViaRelay)
+				}
+			}
+		}
+	}
+
+	m.notifyUpdated()
+	snap := m.Snapshot(ctx)
+	for _, fv := range snap.Friends {
+		if fv.DeviceID == req.DeviceID {
+			return fv, synced, nil
+		}
+	}
+	return FriendView{DeviceID: req.DeviceID, FriendID: FormatFriendID(req.DeviceID), Name: friend.Name, Status: ViaOffline}, synced, nil
+}
+
+// RejectRequest declines and removes a pending incoming friend request and best-effort notifies the requester.
+func (m *Manager) RejectRequest(ctx context.Context, query string) (SnapshotView, error) {
+	req, ok := m.store.findIncomingRequest(query)
+	if !ok {
+		return SnapshotView{}, ErrRequestNotFound
+	}
+	if _, _, err := m.store.removeIncomingRequest(req.DeviceID); err != nil {
+		return SnapshotView{}, err
+	}
+	m.reconcileRelayDemand()
+
+	// Best-effort notify peer asynchronously so their pending UI clears if online.
+	if id, err := m.identity(); err == nil {
+		if peerPubRaw, perr := relay.DecodeB64U(req.SignPub); perr == nil {
+			if reqID, rerr := newReqID("fj_"); rerr == nil {
+				if body, merr := json.Marshal(friendRejectPayload{ReqID: reqID}); merr == nil {
+					if packet, serr := SealPacket(id, req.DeviceID, peerPubRaw, KindFriendReject, body); serr == nil {
+						go func(targetID string, pkt []byte, lanAddrs []string) {
+							nctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+							defer cancel()
+							_, _, _, _, _ = m.dispatchPacket(nctx, targetID, lanAddrs, pkt, false, nil)
+						}(req.DeviceID, packet, req.LANAddrs)
+					}
+				}
+			}
+		}
+	}
+
+	snap := m.Snapshot(ctx)
+	m.notifyUpdated()
+	return snap, nil
+}
+
+// CancelRequest withdraws a pending outgoing request (or removes a matching incoming request).
+func (m *Manager) CancelRequest(ctx context.Context, query string) (SnapshotView, error) {
+	if req, ok := m.store.findOutgoingRequest(query); ok {
+		if _, _, err := m.store.removeOutgoingRequest(req.DeviceID); err != nil {
+			return SnapshotView{}, err
+		}
+		m.reconcileRelayDemand()
+		snap := m.Snapshot(ctx)
+		m.notifyUpdated()
+		return snap, nil
+	}
+	if req, ok := m.store.findIncomingRequest(query); ok {
+		return m.RejectRequest(ctx, req.DeviceID)
+	}
+	return SnapshotView{}, ErrRequestNotFound
+}
+
+// UpdateFriend updates a friend's local alias or manual LAN addresses.
+func (m *Manager) UpdateFriend(ctx context.Context, deviceID string, name *string, manualLANAddrs *[]string) (SnapshotView, error) {
+	var cleanName *string
+	if name != nil {
+		v := sanitizeDisplayLabel(*name, 48)
+		cleanName = &v
+	}
+	_, ok, err := m.store.updateFriendMeta(deviceID, cleanName, manualLANAddrs, nil, nil)
+	if err != nil {
+		return SnapshotView{}, err
+	}
+	if !ok {
+		return SnapshotView{}, ErrFriendNotFound
+	}
+	snap := m.Snapshot(ctx)
+	m.notifyUpdated()
+	return snap, nil
+}
+
+// RemoveFriend removes a friend locally, immediately invalidating their public key for future packets.
+func (m *Manager) RemoveFriend(ctx context.Context, deviceID string) (SnapshotView, error) {
+	removed, err := m.store.removeFriend(deviceID)
+	if err != nil {
+		return SnapshotView{}, err
+	}
+	if !removed {
+		return SnapshotView{}, ErrFriendNotFound
+	}
+	m.mu.Lock()
+	delete(m.live, deviceID)
+	m.mu.Unlock()
+	m.reconcileRelayDemand()
+	snap := m.Snapshot(ctx)
+	m.notifyUpdated()
+	return snap, nil
+}
+
+// Probe actively checks the best reachable route (LAN direct first when enabled, blind relay fallback)
+// and refreshes the friend's exposed cats and LAN addresses.
+func (m *Manager) Probe(ctx context.Context, query string) (FriendView, error) {
+	id, err := m.identity()
+	if err != nil {
+		return FriendView{}, err
+	}
+	f, ok := m.store.findFriend(query)
+	if !ok {
+		return FriendView{}, ErrFriendNotFound
+	}
+	peerPubRaw, err := relay.DecodeB64U(f.SignPub)
+	if err != nil {
+		return FriendView{}, err
+	}
+	verifiedRep, via, latency, activeAddr, err := m.sendPingPacket(ctx, id, f.DeviceID, peerPubRaw, candidateLANAddrs(f))
+	if err != nil {
+		if errors.Is(err, ErrFriendOffline) {
+			m.recordLiveState(f.DeviceID, ViaOffline, 0, "", false)
+			m.notifyUpdated()
+			snap := m.Snapshot(ctx)
+			for _, fv := range snap.Friends {
+				if fv.DeviceID == f.DeviceID {
+					return fv, nil
+				}
+			}
+		}
+		return FriendView{}, err
+	}
+
+	_ = m.store.syncPeerInfo(f.DeviceID, sanitizeDisplayLabel(verifiedRep.DeviceName, 64), verifiedRep.LANAddrs, sanitizeFriendCats(verifiedRep.Cats), false)
+	m.recordLiveState(f.DeviceID, via, latency, activeAddr, via == ViaRelay)
+	m.notifyUpdated()
+
+	snap := m.Snapshot(ctx)
+	for _, fv := range snap.Friends {
+		if fv.DeviceID == f.DeviceID {
+			return fv, nil
+		}
+	}
+	return FriendView{}, ErrFriendNotFound
+}
+
+func (m *Manager) sendPingPacket(ctx context.Context, id *relay.IdentityKey, targetDeviceID string, peerPubRaw []byte, lanAddrs []string) (pingPayload, TransportVia, time.Duration, string, error) {
+	reqID, err := newReqID("pg_")
+	if err != nil {
+		return pingPayload{}, ViaOffline, 0, "", err
+	}
+	st := m.store.snapshot()
+	myCats, _ := m.LocalExposedCats(ctx)
+	body, err := json.Marshal(pingPayload{
+		ReqID:      reqID,
+		Name:       st.Profile.DisplayName,
+		DeviceName: m.relayMgr.Status().DeviceName,
+		LANAddrs:   m.localLANAddrs(),
+		Cats:       myCats,
+	})
+	if err != nil {
+		return pingPayload{}, ViaOffline, 0, "", err
+	}
+	packet, err := SealPacket(id, targetDeviceID, peerPubRaw, KindPing, body)
+	if err != nil {
+		return pingPayload{}, ViaOffline, 0, "", err
+	}
+
+	var verifiedRep pingPayload
+	verifyResp := func(respRaw []byte) error {
+		opened, oerr := OpenPacket(id, respRaw, peerPubRaw)
+		if oerr != nil || opened.Kind != KindReply {
+			return ErrInvalidReply
+		}
+		var rep pingPayload
+		if err := json.Unmarshal(opened.Plaintext, &rep); err != nil || rep.ReqID != reqID {
+			return ErrInvalidReply
+		}
+		verifiedRep = rep
+		return nil
+	}
+
+	_, via, latency, activeAddr, err := m.dispatchPacket(ctx, targetDeviceID, lanAddrs, packet, false, verifyResp)
+	return verifiedRep, via, latency, activeAddr, err
+}

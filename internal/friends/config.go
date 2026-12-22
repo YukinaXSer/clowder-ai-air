@@ -1,11 +1,8 @@
 package friends
 
 import (
-	"crypto/subtle"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,15 +10,13 @@ import (
 	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
-	"github.com/meow-club/clowder-ai-air/internal/relay"
 )
 
 const (
 	DefaultLANPort     = 18991
-	DefaultInviteTTL   = 24 * time.Hour
 	MaxStoredThreads   = 200
+	MaxPendingRequests = 64
 	MaxFriendHops      = 6
-	InviteSchemePrefix = "clowder-friend://v1"
 )
 
 // FriendCat describes one cat member exposed by a friend's Clowder instance.
@@ -37,12 +32,18 @@ type FriendCat struct {
 
 // ProfileConfig stores the local host's public card and LAN direct listener settings.
 type ProfileConfig struct {
-	DisplayName   string   `json:"displayName"`
-	DefaultCatID  string   `json:"defaultCatId,omitempty"`
-	ExposedCatIDs []string `json:"exposedCatIds,omitempty"`
-	LANEnabled    bool     `json:"lanEnabled"`
-	LANPort       int      `json:"lanPort"`
-	ExtraLANAddrs []string `json:"extraLanAddrs,omitempty"`
+	DisplayName    string   `json:"displayName"`
+	DefaultCatID   string   `json:"defaultCatId,omitempty"`
+	ExposedCatIDs  []string `json:"exposedCatIds,omitempty"`
+	AcceptRequests *bool    `json:"acceptRequests,omitempty"`
+	LANEnabled     bool     `json:"lanEnabled"`
+	LANPort        int      `json:"lanPort"`
+	ExtraLANAddrs  []string `json:"extraLanAddrs,omitempty"`
+}
+
+// AcceptsRequests reports whether this host accepts incoming friend requests (defaults to true).
+func (p ProfileConfig) AcceptsRequests() bool {
+	return p.AcceptRequests == nil || *p.AcceptRequests
 }
 
 // Friend represents one trusted remote Clowder peer stored in <dataDir>/friends.json.
@@ -60,6 +61,20 @@ type Friend struct {
 	LastContactAt  string      `json:"lastContactAt,omitempty"`
 }
 
+// FriendRequest represents a pending incoming or outgoing friend request persisted in friends.json.
+type FriendRequest struct {
+	DeviceID    string      `json:"deviceId"`
+	SignPub     string      `json:"signPub"`
+	Name        string      `json:"name"`
+	DeviceName  string      `json:"deviceName,omitempty"`
+	Alias       string      `json:"alias,omitempty"`
+	Note        string      `json:"note,omitempty"`
+	RelayURL    string      `json:"relayUrl,omitempty"`
+	LANAddrs    []string    `json:"lanAddrs,omitempty"`
+	Cats        []FriendCat `json:"cats,omitempty"`
+	RequestedAt string      `json:"requestedAt"`
+}
+
 // ThreadRoute remembers where an active cross-machine conversation belongs locally
 // so replies from a friend land back in the originating topic and cat.
 type ThreadRoute struct {
@@ -75,110 +90,28 @@ type ThreadRoute struct {
 
 // FileState is persisted at <dataDir>/friends.json (0600) — zero SQLite schema changes.
 type FileState struct {
-	Profile ProfileConfig `json:"profile"`
-	Friends []Friend      `json:"friends"`
-	Threads []ThreadRoute `json:"threads,omitempty"`
+	Profile          ProfileConfig   `json:"profile"`
+	Friends          []Friend        `json:"friends"`
+	IncomingRequests []FriendRequest `json:"incomingRequests,omitempty"`
+	OutgoingRequests []FriendRequest `json:"outgoingRequests,omitempty"`
+	Threads          []ThreadRoute   `json:"threads,omitempty"`
 }
 
-// InvitePayload is encoded inside a single-use shareable invite code.
-type InvitePayload struct {
-	Version    int         `json:"v"`
-	DeviceID   string      `json:"deviceId"`
-	SignPub    string      `json:"signPub"`
-	Name       string      `json:"name"`
-	DeviceName string      `json:"deviceName,omitempty"`
-	RelayURL   string      `json:"relay,omitempty"`
-	LANAddrs   []string    `json:"lanAddrs,omitempty"`
-	Code       string      `json:"code"`
-	Cats       []FriendCat `json:"cats,omitempty"`
-}
-
-// ActiveInvite is returned to the UI/CLI when generating a 24h single-use invite.
-type ActiveInvite struct {
-	Code         string      `json:"code"`
-	ShortCode    string      `json:"shortCode,omitempty"`
-	OfflineCode  string      `json:"offlineCode,omitempty"`
-	Mode         string      `json:"mode,omitempty"` // "short" | "offline"
-	QRSVG        string      `json:"qrSvg,omitempty"`
-	QRHasCenter  bool        `json:"qrHasCenter,omitempty"`
-	OfflineQRSVG string      `json:"offlineQrSvg,omitempty"`
-	ExpiresAt    string      `json:"expiresAt"`
-	DeviceID     string      `json:"deviceId"`
-	Fingerprint  string      `json:"fingerprint"`
-	DisplayName  string      `json:"displayName"`
-	LANAddrs     []string    `json:"lanAddrs"`
-	RelayURL     string      `json:"relayUrl"`
-	ExposedCats  []FriendCat `json:"exposedCats"`
-}
-
-// EncodeInviteCode encodes an InvitePayload into a compact clowder-friend://v1?d=<b64u> string.
-func EncodeInviteCode(p InvitePayload) (string, error) {
-	p.Version = 1
-	raw, err := json.Marshal(p)
-	if err != nil {
-		return "", err
-	}
-	return InviteSchemePrefix + "?d=" + relay.B64U(raw), nil
-}
-
-// ParseInviteCode decodes a clowder-f2:// compact code, clowder-friend://v1?d=<b64u> invite code,
-// or raw base64url v1 payload (even when embedded inside a pasted chat message).
-func ParseInviteCode(raw string) (InvitePayload, error) {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return InvitePayload{}, errors.New("邀请码不能为空")
-	}
-	if kind, extracted, ok := ExtractInviteInput(s); ok {
-		switch kind {
-		case InviteInputCompact:
-			return ParseCompactInviteCode(extracted)
-		case InviteInputLegacy:
-			s = extracted
-		case InviteInputShort:
-			return InvitePayload{}, errors.New("短邀请码需要先从中继解析盲信封")
-		}
-	}
-	encoded := s
-	if strings.HasPrefix(strings.ToLower(s), "clowder-friend://") {
-		u, err := url.Parse(s)
-		if err != nil {
-			return InvitePayload{}, fmt.Errorf("邀请码格式无效: %w", err)
-		}
-		encoded = strings.TrimSpace(u.Query().Get("d"))
-	}
-	if encoded == "" {
-		return InvitePayload{}, errors.New("邀请码缺少数据载荷")
-	}
-	buf, err := relay.DecodeB64U(encoded)
-	if err != nil {
-		return InvitePayload{}, fmt.Errorf("邀请码解码失败: %w", err)
-	}
-	var p InvitePayload
-	if err := json.Unmarshal(buf, &p); err != nil {
-		return InvitePayload{}, fmt.Errorf("邀请码解析失败: %w", err)
-	}
-	if p.Version != 1 {
-		return InvitePayload{}, fmt.Errorf("不支持的邀请码版本: %d", p.Version)
-	}
-	pubRaw, err := relay.DecodeB64U(p.SignPub)
-	if err != nil || len(pubRaw) != 65 {
-		return InvitePayload{}, errors.New("邀请码公钥无效")
-	}
-	if strings.TrimSpace(p.DeviceID) == "" || relay.KeyIDFromPublicBytes(pubRaw) != p.DeviceID {
-		return InvitePayload{}, errors.New("邀请码设备指纹不匹配")
-	}
-	if strings.TrimSpace(p.Code) == "" {
-		return InvitePayload{}, errors.New("邀请码缺少一次性口令")
-	}
-	if strings.TrimSpace(p.Name) == "" {
-		p.Name = strings.TrimSpace(p.DeviceName)
-	}
-	if strings.TrimSpace(p.Name) == "" {
-		p.Name = "猫咖好友"
-	}
-	p.RelayURL = relay.NormalizeRelayHTTPBase(p.RelayURL)
-	p.LANAddrs = cleanAddrList(p.LANAddrs)
-	return p, nil
+// FriendCard is returned to the UI/CLI to share this host's permanent Friend ID and offline card.
+type FriendCard struct {
+	FriendID       string      `json:"friendId"`
+	DeviceID       string      `json:"deviceId"`
+	Fingerprint    string      `json:"fingerprint"`
+	CardCode       string      `json:"cardCode"`
+	Mode           string      `json:"mode"` // "id" | "card"
+	QRSVG          string      `json:"qrSvg,omitempty"`
+	QRHasCenter    bool        `json:"qrHasCenter,omitempty"`
+	CardQRSVG      string      `json:"cardQrSvg,omitempty"`
+	DisplayName    string      `json:"displayName"`
+	LANAddrs       []string    `json:"lanAddrs"`
+	RelayURL       string      `json:"relayUrl"`
+	ExposedCats    []FriendCat `json:"exposedCats"`
+	AcceptRequests bool        `json:"acceptRequests"`
 }
 
 // DefaultConfigPathForDB returns <dbDir>/friends.json alongside clowder.db.
@@ -196,6 +129,10 @@ func defaultDisplayName() string {
 		return "我的猫咖"
 	}
 	return strings.TrimSuffix(strings.TrimSpace(host), ".local")
+}
+
+func boolPtr(v bool) *bool {
+	return &v
 }
 
 func cleanAddrList(in []string) []string {
@@ -232,18 +169,17 @@ func normalizeLANAddr(raw string) string {
 	return s
 }
 
-type inviteTicket struct {
-	code             string
-	expiresAt        time.Time
-	relayInviteID    string
-	relayDeleteToken string
+func cloneFriendRequest(r FriendRequest) FriendRequest {
+	cp := r
+	cp.LANAddrs = append([]string(nil), r.LANAddrs...)
+	cp.Cats = append([]FriendCat(nil), r.Cats...)
+	return cp
 }
 
 type fileStore struct {
-	mu     sync.RWMutex
-	path   string
-	state  FileState
-	ticket *inviteTicket
+	mu    sync.RWMutex
+	path  string
+	state FileState
 }
 
 func newFileStore(path string) (*fileStore, error) {
@@ -268,8 +204,17 @@ func (fs *fileStore) loadOrInit() error {
 				if st.Profile.LANPort < 0 || st.Profile.LANPort > 65535 {
 					st.Profile.LANPort = DefaultLANPort
 				}
+				if st.Profile.AcceptRequests == nil {
+					st.Profile.AcceptRequests = boolPtr(true)
+				}
 				if st.Friends == nil {
 					st.Friends = []Friend{}
+				}
+				if st.IncomingRequests == nil {
+					st.IncomingRequests = []FriendRequest{}
+				}
+				if st.OutgoingRequests == nil {
+					st.OutgoingRequests = []FriendRequest{}
 				}
 				fs.state = st
 				return nil
@@ -279,11 +224,14 @@ func (fs *fileStore) loadOrInit() error {
 
 	fs.state = FileState{
 		Profile: ProfileConfig{
-			DisplayName: defaultDisplayName(),
-			LANEnabled:  true,
-			LANPort:     DefaultLANPort,
+			DisplayName:    defaultDisplayName(),
+			AcceptRequests: boolPtr(true),
+			LANEnabled:     true,
+			LANPort:        DefaultLANPort,
 		},
-		Friends: []Friend{},
+		Friends:          []Friend{},
+		IncomingRequests: []FriendRequest{},
+		OutgoingRequests: []FriendRequest{},
 	}
 	return fs.saveLocked()
 }
@@ -303,10 +251,13 @@ func (fs *fileStore) snapshot() FileState {
 	fs.mu.RLock()
 	defer fs.mu.RUnlock()
 	cp := FileState{
-		Profile: fs.state.Profile,
-		Friends: make([]Friend, len(fs.state.Friends)),
-		Threads: make([]ThreadRoute, len(fs.state.Threads)),
+		Profile:          fs.state.Profile,
+		Friends:          make([]Friend, len(fs.state.Friends)),
+		IncomingRequests: make([]FriendRequest, len(fs.state.IncomingRequests)),
+		OutgoingRequests: make([]FriendRequest, len(fs.state.OutgoingRequests)),
+		Threads:          make([]ThreadRoute, len(fs.state.Threads)),
 	}
+	cp.Profile.AcceptRequests = boolPtr(fs.state.Profile.AcceptsRequests())
 	cp.Profile.ExposedCatIDs = append([]string(nil), fs.state.Profile.ExposedCatIDs...)
 	cp.Profile.ExtraLANAddrs = append([]string(nil), fs.state.Profile.ExtraLANAddrs...)
 	for i, f := range fs.state.Friends {
@@ -316,49 +267,14 @@ func (fs *fileStore) snapshot() FileState {
 		fc.Cats = append([]FriendCat(nil), f.Cats...)
 		cp.Friends[i] = fc
 	}
+	for i, r := range fs.state.IncomingRequests {
+		cp.IncomingRequests[i] = cloneFriendRequest(r)
+	}
+	for i, r := range fs.state.OutgoingRequests {
+		cp.OutgoingRequests[i] = cloneFriendRequest(r)
+	}
 	copy(cp.Threads, fs.state.Threads)
 	return cp
-}
-
-func (fs *fileStore) setInviteTicket(code string, ttl time.Duration, relayInviteID, relayDeleteToken string) (time.Time, string, string) {
-	exp := time.Now().Add(ttl)
-	fs.mu.Lock()
-	var prevID, prevDel string
-	if fs.ticket != nil {
-		prevID = fs.ticket.relayInviteID
-		prevDel = fs.ticket.relayDeleteToken
-	}
-	fs.ticket = &inviteTicket{
-		code:             code,
-		expiresAt:        exp,
-		relayInviteID:    relayInviteID,
-		relayDeleteToken: relayDeleteToken,
-	}
-	fs.mu.Unlock()
-	return exp, prevID, prevDel
-}
-
-func (fs *fileStore) hasValidInvite() bool {
-	fs.mu.RLock()
-	defer fs.mu.RUnlock()
-	return fs.ticket != nil && time.Now().Before(fs.ticket.expiresAt)
-}
-
-func (fs *fileStore) consumeInviteCode(code string) (bool, string, string) {
-	fs.mu.Lock()
-	defer fs.mu.Unlock()
-	if fs.ticket == nil || time.Now().After(fs.ticket.expiresAt) {
-		fs.ticket = nil
-		return false, "", ""
-	}
-	got := strings.TrimSpace(code)
-	if len(got) != len(fs.ticket.code) || subtle.ConstantTimeCompare([]byte(fs.ticket.code), []byte(got)) != 1 {
-		return false, "", ""
-	}
-	rid := fs.ticket.relayInviteID
-	rdel := fs.ticket.relayDeleteToken
-	fs.ticket = nil
-	return true, rid, rdel
 }
 
 func (fs *fileStore) getFriend(deviceID string) (Friend, bool) {
@@ -382,11 +298,12 @@ func (fs *fileStore) findFriend(query string) (Friend, bool) {
 		return Friend{}, false
 	}
 	qLower := strings.ToLower(q)
+	normDevID, _, hasNorm := NormalizeFriendID(q)
 	fs.mu.RLock()
 	defer fs.mu.RUnlock()
-	// Pass 1: exact deviceId or exact name match
+	// Pass 1: exact deviceId, normalized friendId, or exact name match
 	for _, f := range fs.state.Friends {
-		if strings.EqualFold(f.DeviceID, q) || strings.EqualFold(strings.TrimSpace(f.Name), q) {
+		if strings.EqualFold(f.DeviceID, q) || (hasNorm && strings.EqualFold(f.DeviceID, normDevID)) || strings.EqualFold(strings.TrimSpace(f.Name), q) {
 			fc := f
 			fc.LANAddrs = append([]string(nil), f.LANAddrs...)
 			fc.ManualLANAddrs = append([]string(nil), f.ManualLANAddrs...)
@@ -520,6 +437,136 @@ func (fs *fileStore) removeFriend(deviceID string) (bool, error) {
 	}
 	fs.state.Threads = kept
 	return true, fs.saveLocked()
+}
+
+func findRequestInSlice(list []FriendRequest, query string) (int, bool) {
+	q := strings.TrimSpace(query)
+	if q == "" {
+		return -1, false
+	}
+	qLower := strings.ToLower(q)
+	normDevID, _, hasNorm := NormalizeFriendID(q)
+	for i, r := range list {
+		if strings.EqualFold(r.DeviceID, q) || (hasNorm && strings.EqualFold(r.DeviceID, normDevID)) || strings.EqualFold(strings.TrimSpace(r.Name), q) {
+			return i, true
+		}
+	}
+	for i, r := range list {
+		if strings.HasPrefix(strings.ToLower(r.DeviceID), qLower) || strings.EqualFold(strings.TrimSpace(r.DeviceName), q) {
+			return i, true
+		}
+	}
+	return -1, false
+}
+
+func (fs *fileStore) upsertIncomingRequest(req FriendRequest) error {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	req.LANAddrs = cleanAddrList(req.LANAddrs)
+	if req.RequestedAt == "" {
+		req.RequestedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	for i := range fs.state.IncomingRequests {
+		if fs.state.IncomingRequests[i].DeviceID == req.DeviceID {
+			fs.state.IncomingRequests[i] = cloneFriendRequest(req)
+			return fs.saveLocked()
+		}
+	}
+	if len(fs.state.IncomingRequests) >= MaxPendingRequests {
+		return errors.New("待处理好友申请已满，请先处理现有申请")
+	}
+	fs.state.IncomingRequests = append([]FriendRequest{cloneFriendRequest(req)}, fs.state.IncomingRequests...)
+	return fs.saveLocked()
+}
+
+func (fs *fileStore) getIncomingRequest(deviceID string) (FriendRequest, bool) {
+	fs.mu.RLock()
+	defer fs.mu.RUnlock()
+	for _, r := range fs.state.IncomingRequests {
+		if r.DeviceID == deviceID {
+			return cloneFriendRequest(r), true
+		}
+	}
+	return FriendRequest{}, false
+}
+
+func (fs *fileStore) findIncomingRequest(query string) (FriendRequest, bool) {
+	fs.mu.RLock()
+	defer fs.mu.RUnlock()
+	if idx, ok := findRequestInSlice(fs.state.IncomingRequests, query); ok {
+		return cloneFriendRequest(fs.state.IncomingRequests[idx]), true
+	}
+	return FriendRequest{}, false
+}
+
+func (fs *fileStore) removeIncomingRequest(deviceID string) (FriendRequest, bool, error) {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	for i, r := range fs.state.IncomingRequests {
+		if r.DeviceID == deviceID {
+			removed := cloneFriendRequest(r)
+			fs.state.IncomingRequests = append(fs.state.IncomingRequests[:i], fs.state.IncomingRequests[i+1:]...)
+			return removed, true, fs.saveLocked()
+		}
+	}
+	return FriendRequest{}, false, nil
+}
+
+func (fs *fileStore) upsertOutgoingRequest(req FriendRequest) error {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	req.LANAddrs = cleanAddrList(req.LANAddrs)
+	if req.RequestedAt == "" {
+		req.RequestedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	for i := range fs.state.OutgoingRequests {
+		if fs.state.OutgoingRequests[i].DeviceID == req.DeviceID {
+			existing := fs.state.OutgoingRequests[i]
+			if req.Alias == "" {
+				req.Alias = existing.Alias
+			}
+			fs.state.OutgoingRequests[i] = cloneFriendRequest(req)
+			return fs.saveLocked()
+		}
+	}
+	if len(fs.state.OutgoingRequests) >= MaxPendingRequests {
+		fs.state.OutgoingRequests = fs.state.OutgoingRequests[:MaxPendingRequests-1]
+	}
+	fs.state.OutgoingRequests = append([]FriendRequest{cloneFriendRequest(req)}, fs.state.OutgoingRequests...)
+	return fs.saveLocked()
+}
+
+func (fs *fileStore) getOutgoingRequest(deviceID string) (FriendRequest, bool) {
+	fs.mu.RLock()
+	defer fs.mu.RUnlock()
+	for _, r := range fs.state.OutgoingRequests {
+		if r.DeviceID == deviceID {
+			return cloneFriendRequest(r), true
+		}
+	}
+	return FriendRequest{}, false
+}
+
+func (fs *fileStore) findOutgoingRequest(query string) (FriendRequest, bool) {
+	fs.mu.RLock()
+	defer fs.mu.RUnlock()
+	if idx, ok := findRequestInSlice(fs.state.OutgoingRequests, query); ok {
+		return cloneFriendRequest(fs.state.OutgoingRequests[idx]), true
+	}
+	return FriendRequest{}, false
+}
+
+func (fs *fileStore) removeOutgoingRequest(deviceID string) (FriendRequest, bool, error) {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	for i, r := range fs.state.OutgoingRequests {
+		if r.DeviceID == deviceID {
+			removed := cloneFriendRequest(r)
+			fs.state.OutgoingRequests = append(fs.state.OutgoingRequests[:i], fs.state.OutgoingRequests[i+1:]...)
+			return removed, true, fs.saveLocked()
+		}
+	}
+	return FriendRequest{}, false, nil
 }
 
 func (fs *fileStore) saveThread(tr ThreadRoute) error {

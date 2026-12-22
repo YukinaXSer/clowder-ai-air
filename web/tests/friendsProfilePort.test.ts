@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { parseLanPortDraft, resolveLanPortRollback } from "../src/components/friends/friendsUtils.ts";
+import {
+  detectFriendInput,
+  parseLanPortDraft,
+  resolveLanPortRollback,
+} from "../src/components/friends/friendsUtils.ts";
 
 const SRC_DIR = path.resolve(import.meta.dirname, "../src");
 
@@ -35,4 +39,28 @@ test("FriendsView and MyProfilePane roll back lanPortDraft when PATCH /api/v1/fr
   assert.match(friendsView, /return true;[\s\S]*catch \(err\)[\s\S]*flashNotice\([\s\S]*return false;/);
   assert.match(myProfilePane, /const ok = await onSaveProfile\(\{ lanPort: parsed \}/);
   assert.match(myProfilePane, /if \(!ok\)\s*\{[\s\S]*resolveLanPortRollback/);
+});
+
+test("detectFriendInput recognizes permanent Friend IDs and offline cards", () => {
+  assert.deepEqual(detectFriendInput(""), { kind: "empty", normalized: "" });
+  assert.deepEqual(detectFriendInput("8f3ac91d2b047e11"), {
+    kind: "id",
+    normalized: "8F3A-C91D-2B04-7E11",
+  });
+  assert.deepEqual(detectFriendInput("8F3A · C91D · 2B04 · 7E11"), {
+    kind: "id",
+    normalized: "8F3A-C91D-2B04-7E11",
+  });
+  assert.deepEqual(
+    detectFriendInput("来我的猫咖串门，在「好友 → 添加」输入我的猫咖号：8F3A-C91D-2B04-7E11"),
+    { kind: "id", normalized: "8F3A-C91D-2B04-7E11" },
+  );
+  assert.deepEqual(detectFriendInput("局域网扫这个：clowder-card://abc123_XYZ-9"), {
+    kind: "card",
+    normalized: "clowder-card://abc123_XYZ-9",
+  });
+  assert.deepEqual(detectFriendInput("CAT-7K9P-X3M2"), {
+    kind: "unknown",
+    normalized: "CAT-7K9P-X3M2",
+  });
 });

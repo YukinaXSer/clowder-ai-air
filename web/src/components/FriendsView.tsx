@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, type Agent, type FriendActiveInvite, type FriendsSnapshot, type FriendView } from "../lib/api";
+import { api, type Agent, type FriendCard, type FriendsSnapshot, type FriendView } from "../lib/api";
 import { useI18n } from "../lib/i18n";
 import { AddFriendModal } from "./friends/AddFriendModal";
+import { FriendCardModal } from "./friends/FriendCardModal";
 import { FriendDetailPane } from "./friends/FriendDetailPane";
-import { FriendInviteModal } from "./friends/FriendInviteModal";
 import { FriendsListPane } from "./friends/FriendsListPane";
 import { ME_SELECTION } from "./friends/friendsUtils";
 import { MyProfilePane } from "./friends/MyProfilePane";
@@ -35,19 +35,19 @@ function formatFriendProbeNotice(
   return { text: L(`${friend.name}：当前离线`, `${friend.name}: Offline`), isError: true };
 }
 
-function useFriendsInviteAndCopy(flashNotice: (text: string, isError?: boolean) => void) {
+function useFriendsCardAndCopy(flashNotice: (text: string, isError?: boolean) => void) {
   const { L } = useI18n();
-  const [inviteModal, setInviteModal] = useState<FriendActiveInvite | null>(null);
-  const [creatingInvite, setCreatingInvite] = useState(false);
+  const [cardModal, setCardModal] = useState<FriendCard | null>(null);
+  const [loadingCard, setLoadingCard] = useState(false);
 
-  const handleOpenInvite = useCallback(async () => {
-    setCreatingInvite(true);
+  const handleOpenCard = useCallback(async () => {
+    setLoadingCard(true);
     try {
-      setInviteModal(await api.createFriendInvite());
+      setCardModal(await api.getFriendCard());
     } catch (err) {
-      flashNotice(err instanceof Error ? err.message : L("生成邀请码失败", "Failed to create invite"), true);
+      flashNotice(err instanceof Error ? err.message : L("加载猫咖名片失败", "Failed to load Friend Card"), true);
     } finally {
-      setCreatingInvite(false);
+      setLoadingCard(false);
     }
   }, [flashNotice, L]);
 
@@ -63,26 +63,29 @@ function useFriendsInviteAndCopy(flashNotice: (text: string, isError?: boolean) 
     [flashNotice, L],
   );
 
-  return { inviteModal, setInviteModal, creatingInvite, handleOpenInvite, handleCopyText };
+  return { cardModal, setCardModal, loadingCard, handleOpenCard, handleCopyText };
 }
 
 function useFriendsActions({
   snapshot,
   onSnapshotChange,
   onOpenFriendTopic,
+  onSelectFriend,
   flashNotice,
 }: {
   snapshot: FriendsSnapshot | null;
   onSnapshotChange: (next: FriendsSnapshot) => void;
   onOpenFriendTopic: (deviceId: string) => void | Promise<void>;
+  onSelectFriend: (deviceId: string) => void;
   flashNotice: (text: string, isError?: boolean) => void;
 }) {
   const { L } = useI18n();
   const [loading, setLoading] = useState(!snapshot);
   const [probingId, setProbingId] = useState<string | null>(null);
   const [openingTopicId, setOpeningTopicId] = useState<string | null>(null);
+  const [busyRequestId, setBusyRequestId] = useState<string | null>(null);
   const refreshSeqRef = useRef(0);
-  const inviteAndCopy = useFriendsInviteAndCopy(flashNotice);
+  const cardAndCopy = useFriendsCardAndCopy(flashNotice);
 
   const refresh = useCallback(async () => {
     const seq = ++refreshSeqRef.current;
@@ -114,6 +117,57 @@ function useFriendsActions({
     [onSnapshotChange, flashNotice, L],
   );
 
+  const handleAcceptRequest = useCallback(
+    async (deviceId: string) => {
+      setBusyRequestId(deviceId);
+      try {
+        const res = await api.acceptFriendRequest(deviceId);
+        onSnapshotChange(res.snapshot);
+        onSelectFriend(res.friend.deviceId);
+        flashNotice(
+          res.synced
+            ? L(`已同意好友「${res.friend.name}」`, `Accepted ${res.friend.name}`)
+            : L(`已同意好友「${res.friend.name}」（对方上线后自动同步）`, `Accepted ${res.friend.name} (will sync when online)`),
+        );
+      } catch (err) {
+        flashNotice(err instanceof Error ? err.message : L("同意申请失败", "Failed to accept request"), true);
+      } finally {
+        setBusyRequestId(null);
+      }
+    },
+    [onSnapshotChange, onSelectFriend, flashNotice, L],
+  );
+
+  const handleRejectRequest = useCallback(
+    async (deviceId: string) => {
+      setBusyRequestId(deviceId);
+      try {
+        onSnapshotChange(await api.rejectFriendRequest(deviceId));
+        flashNotice(L("已拒绝该好友申请", "Friend request declined"));
+      } catch (err) {
+        flashNotice(err instanceof Error ? err.message : L("操作失败", "Action failed"), true);
+      } finally {
+        setBusyRequestId(null);
+      }
+    },
+    [onSnapshotChange, flashNotice, L],
+  );
+
+  const handleCancelRequest = useCallback(
+    async (deviceId: string) => {
+      setBusyRequestId(deviceId);
+      try {
+        onSnapshotChange(await api.cancelFriendRequest(deviceId));
+        flashNotice(L("已撤回好友申请", "Friend request canceled"));
+      } catch (err) {
+        flashNotice(err instanceof Error ? err.message : L("撤回失败", "Cancel failed"), true);
+      } finally {
+        setBusyRequestId(null);
+      }
+    },
+    [onSnapshotChange, flashNotice, L],
+  );
+
   const handleProbe = useCallback(
     async (deviceId: string) => {
       setProbingId(deviceId);
@@ -140,8 +194,8 @@ function useFriendsActions({
   );
 
   return {
-    loading, probingId, openingTopicId, ...inviteAndCopy,
-    refresh, saveProfile, handleProbe, handleOpenTopic,
+    loading, probingId, openingTopicId, busyRequestId, ...cardAndCopy,
+    refresh, saveProfile, handleAcceptRequest, handleRejectRequest, handleCancelRequest, handleProbe, handleOpenTopic,
   };
 }
 
@@ -158,7 +212,13 @@ export function FriendsView({ agents, snapshot, onSnapshotChange, onOpenFriendTo
     return () => window.clearTimeout(timer);
   }, [notice]);
 
-  const actions = useFriendsActions({ snapshot, onSnapshotChange, onOpenFriendTopic, flashNotice });
+  const actions = useFriendsActions({
+    snapshot,
+    onSnapshotChange,
+    onOpenFriendTopic,
+    onSelectFriend: setSelectedId,
+    flashNotice,
+  });
 
   useEffect(() => {
     if (!snapshot) return;
@@ -189,20 +249,37 @@ export function FriendsView({ agents, snapshot, onSnapshotChange, onOpenFriendTo
   return (
     <div className="friends-view">
       <FriendsListPane
-        snapshot={snapshot} loading={actions.loading} selectedId={selectedId} myInitial={myInitial}
-        localExposedAgents={localExposedAgents} onlineFriendsCount={onlineFriendsCount}
-        creatingInvite={actions.creatingInvite} onSelect={setSelectedId}
-        onOpenInvite={() => void actions.handleOpenInvite()} onOpenAdd={() => setAddModalOpen(true)}
+        snapshot={snapshot}
+        loading={actions.loading}
+        selectedId={selectedId}
+        myInitial={myInitial}
+        localExposedAgents={localExposedAgents}
+        onlineFriendsCount={onlineFriendsCount}
+        loadingCard={actions.loadingCard}
+        busyRequestId={actions.busyRequestId}
+        onSelect={setSelectedId}
+        onOpenCard={() => void actions.handleOpenCard()}
+        onOpenAdd={() => setAddModalOpen(true)}
+        onAcceptRequest={(id) => void actions.handleAcceptRequest(id)}
+        onRejectRequest={(id) => void actions.handleRejectRequest(id)}
+        onCancelRequest={(id) => void actions.handleCancelRequest(id)}
       />
       <section className="friends-detail-pane">
         <div className="friends-detail-inner">
           {notice && <div className={`friends-notice${notice.isError ? " is-error" : ""}`}><span>{notice.text}</span></div>}
           {selectedId === ME_SELECTION || !selectedFriend ? (
             <MyProfilePane
-              agents={agents} snapshot={snapshot} myInitial={myInitial}
-              localExposedAgents={localExposedAgents} defaultLocalAgent={defaultLocalAgent}
-              creatingInvite={actions.creatingInvite} onOpenInvite={() => void actions.handleOpenInvite()}
-              onRefresh={() => void actions.refresh()} onSaveProfile={actions.saveProfile} onFlashNotice={flashNotice}
+              agents={agents}
+              snapshot={snapshot}
+              myInitial={myInitial}
+              localExposedAgents={localExposedAgents}
+              defaultLocalAgent={defaultLocalAgent}
+              loadingCard={actions.loadingCard}
+              onOpenCard={() => void actions.handleOpenCard()}
+              onCopyText={(text, ok) => void actions.handleCopyText(text, ok)}
+              onRefresh={() => void actions.refresh()}
+              onSaveProfile={actions.saveProfile}
+              onFlashNotice={flashNotice}
             />
           ) : (
             <FriendDetailPane
@@ -221,19 +298,22 @@ export function FriendsView({ agents, snapshot, onSnapshotChange, onOpenFriendTo
           )}
         </div>
       </section>
-      {actions.inviteModal && (
-        <FriendInviteModal
-          invite={actions.inviteModal} creatingInvite={actions.creatingInvite}
-          onRotate={() => void actions.handleOpenInvite()}
+      {actions.cardModal && (
+        <FriendCardModal
+          card={actions.cardModal}
           onCopyText={(text, ok) => void actions.handleCopyText(text, ok)}
-          onClose={() => actions.setInviteModal(null)}
+          onClose={() => actions.setCardModal(null)}
         />
       )}
       {addModalOpen && (
         <AddFriendModal
           publicRelayDisabled={Boolean(snapshot?.publicRelayDisabled)}
           onClose={() => setAddModalOpen(false)}
-          onAdded={(deviceId, next) => { onSnapshotChange(next); setSelectedId(deviceId); setAddModalOpen(false); }}
+          onCompleted={(deviceId, next) => {
+            onSnapshotChange(next);
+            if (deviceId) setSelectedId(deviceId);
+            setAddModalOpen(false);
+          }}
           onFlashNotice={flashNotice}
         />
       )}

@@ -25,6 +25,7 @@ export interface FriendProfileConfig {
   displayName: string;
   defaultCatId?: string;
   exposedCatIds?: string[];
+  acceptRequests?: boolean;
   lanEnabled: boolean;
   lanPort: number;
   extraLanAddrs?: string[];
@@ -32,6 +33,7 @@ export interface FriendProfileConfig {
 
 export interface FriendView {
   deviceId: string;
+  friendId: string;
   fingerprint: string;
   name: string;
   deviceName?: string;
@@ -47,8 +49,21 @@ export interface FriendView {
   activeAddr?: string;
 }
 
+export interface FriendRequestView {
+  deviceId: string;
+  friendId: string;
+  fingerprint: string;
+  name: string;
+  deviceName?: string;
+  alias?: string;
+  note?: string;
+  cats: FriendCat[];
+  requestedAt: string;
+}
+
 export interface FriendsSnapshot {
   deviceId: string;
+  friendId: string;
   fingerprint: string;
   profile: FriendProfileConfig;
   exposedCats: FriendCat[];
@@ -61,23 +76,32 @@ export interface FriendsSnapshot {
   relayError?: string;
   publicRelayDisabled?: boolean;
   friends: FriendView[];
+  incomingRequests: FriendRequestView[];
+  outgoingRequests: FriendRequestView[];
 }
 
-export interface FriendActiveInvite {
-  code: string;
-  shortCode?: string;
-  offlineCode?: string;
-  mode?: "short" | "offline";
-  qrSvg?: string;
-  qrHasCenter?: boolean;
-  offlineQrSvg?: string;
-  expiresAt: string;
+export interface FriendCard {
+  friendId: string;
   deviceId: string;
   fingerprint: string;
+  cardCode: string;
+  mode: "id" | "card";
+  qrSvg?: string;
+  qrHasCenter?: boolean;
+  cardQrSvg?: string;
   displayName: string;
   lanAddrs: string[];
   relayUrl: string;
   exposedCats: FriendCat[];
+  acceptRequests: boolean;
+}
+
+export interface FriendAddResponse {
+  status: "pending" | "accepted";
+  friend?: FriendView;
+  request?: FriendRequestView;
+  via: FriendTransportVia;
+  snapshot: FriendsSnapshot;
 }
 
 export interface FriendSendResult {
@@ -147,10 +171,12 @@ export const friendsApi = {
     }),
 
   getFriends: () => req<FriendsSnapshot>("/api/v1/friends"),
+  getFriendCard: () => req<FriendCard>("/api/v1/friends/card"),
   updateFriendsProfile: (patch: {
     displayName?: string;
     defaultCatId?: string;
     exposedCatIds?: string[];
+    acceptRequests?: boolean;
     lanEnabled?: boolean;
     lanPort?: number;
     extraLanAddrs?: string[];
@@ -159,18 +185,28 @@ export const friendsApi = {
       method: "PATCH",
       body: JSON.stringify(patch),
     }),
-  createFriendInvite: () =>
-    req<FriendActiveInvite>("/api/v1/friends/invite", {
+  addFriend: (code: string, alias = "", note = "") =>
+    req<FriendAddResponse>("/api/v1/friends/add", {
       method: "POST",
-      body: "{}",
+      body: JSON.stringify({ code, alias, note }),
     }),
-  addFriend: (code: string, alias = "") =>
-    req<{ friend: FriendView; via: FriendTransportVia; snapshot: FriendsSnapshot }>(
-      "/api/v1/friends/add",
+  acceptFriendRequest: (deviceId: string, alias = "") =>
+    req<{ friend: FriendView; synced: boolean; snapshot: FriendsSnapshot }>(
+      `/api/v1/friends/requests/${encodeURIComponent(deviceId)}/accept`,
       {
         method: "POST",
-        body: JSON.stringify({ code, alias }),
+        body: JSON.stringify({ alias }),
       },
+    ),
+  rejectFriendRequest: (deviceId: string) =>
+    req<FriendsSnapshot>(
+      `/api/v1/friends/requests/${encodeURIComponent(deviceId)}/reject`,
+      { method: "POST", body: "{}" },
+    ),
+  cancelFriendRequest: (deviceId: string) =>
+    req<FriendsSnapshot>(
+      `/api/v1/friends/requests/${encodeURIComponent(deviceId)}`,
+      { method: "DELETE" },
     ),
   updateFriend: (
     deviceId: string,

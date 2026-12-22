@@ -212,6 +212,81 @@
   word-break: break-all;
 }
 
+.friends-hero-id-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 3px;
+  padding: 2px 6px;
+  margin-left: -6px;
+  border-radius: 6px;
+  font-family: var(--font-code);
+  font-size: 0.82143rem;
+  color: var(--ink-2);
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.friends-hero-id-btn:hover {
+  background: var(--hover);
+  color: var(--ink-strong);
+}
+
+.friends-req-section {
+  margin-bottom: 8px;
+}
+
+.friends-req-count {
+  min-width: 16px;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--blue-tint);
+  color: var(--blue);
+  font-size: 0.71429rem;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.friends-req-list {
+  padding: 0 10px 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.friends-req-row {
+  background: var(--canvas);
+  border-radius: 9px;
+  padding: 8px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.friends-req-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.friends-req-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.btn-xs {
+  height: 24px;
+  padding: 0 8px;
+  font-size: 0.78571rem;
+  border-radius: 6px;
+  gap: 3px;
+}
+
 .friends-hero-actions {
   display: inline-flex;
   align-items: center;
@@ -672,6 +747,11 @@
   letter-spacing: 0.07em;
   color: var(--ink-strong);
   line-height: 1.25;
+}
+
+.friends-pass-code-text.is-friend-id {
+  font-size: 1.14286rem;
+  letter-spacing: 0.05em;
 }
 
 .friends-pass-code-text.is-offline {

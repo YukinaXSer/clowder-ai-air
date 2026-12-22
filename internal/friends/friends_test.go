@@ -40,7 +40,7 @@ func setupTestHost(t *testing.T, relayURL string, hostName string, lanEnabled bo
 		t.Fatalf("new friends manager: %v", err)
 	}
 	portZero := 0
-	if _, err := fm.UpdateProfile(context.Background(), &hostName, nil, nil, &lanEnabled, &portZero, nil); err != nil {
+	if _, err := fm.UpdateProfile(context.Background(), &hostName, nil, nil, nil, &lanEnabled, &portZero, nil); err != nil {
 		t.Fatalf("update profile: %v", err)
 	}
 	fm.Start()
@@ -82,7 +82,7 @@ func TestFriendsEndToEndRelayLANOfflineRevocationAndHops(t *testing.T) {
 
 	// Expose both cats on B.
 	exposeB := []string{"zf-banban", "zf-yanyan"}
-	if _, err := fmB.UpdateProfile(context.Background(), nil, nil, &exposeB, nil, nil, nil); err != nil {
+	if _, err := fmB.UpdateProfile(context.Background(), nil, nil, &exposeB, nil, nil, nil, nil); err != nil {
 		t.Fatalf("expose B cats: %v", err)
 	}
 
@@ -104,28 +104,27 @@ func TestFriendsEndToEndRelayLANOfflineRevocationAndHops(t *testing.T) {
 		return IncomingResult{LocalTopicID: "topic-a-work", LocalAgentID: msg.TargetCatID, TargetCat: msg.TargetCatName}, nil
 	})
 
-	// 1) B generates one-time invite code (auto-connects relay on demand), A adds B over blind relay.
-	inv, err := fmB.CreateInvite(ctx)
+	// 1) B shares permanent Friend ID, A sends friend request over blind relay, B approves.
+	cardB, err := fmB.GetCard(ctx)
 	if err != nil {
-		t.Fatalf("create invite: %v", err)
+		t.Fatalf("get card B: %v", err)
 	}
 	waitConnected(t, rmB)
-
-	fv, via, err := fmA.AddByInvite(ctx, inv.Code, "")
-	if err != nil {
-		t.Fatalf("add by invite: %v", err)
-	}
-	if via != ViaRelay {
-		t.Fatalf("expected ViaRelay when LAN disabled, got %s", via)
-	}
-	if fv.Name != "泽丰" || len(fv.Cats) != 2 {
-		t.Fatalf("unexpected added friend view: %+v", fv)
-	}
 	waitConnected(t, rmA)
 
-	// One-time invite code cannot be reused.
-	if _, _, err := fmA.AddByInvite(ctx, inv.Code, ""); err == nil {
-		t.Fatalf("expected reused invite code to fail")
+	addRes, err := fmA.AddByInput(ctx, cardB.FriendID, "", "我是政东")
+	if err != nil || addRes.Status != "pending" {
+		t.Fatalf("add by permanent ID expected pending: res=%+v err=%v", addRes, err)
+	}
+	if addRes.Via != ViaRelay {
+		t.Fatalf("expected ViaRelay when LAN disabled, got %s", addRes.Via)
+	}
+	if _, synced, err := fmB.AcceptRequest(ctx, rmA.Identity().DeviceID(), ""); err != nil || !synced {
+		t.Fatalf("accept request on B: synced=%v err=%v", synced, err)
+	}
+	snapA := fmA.Snapshot(ctx)
+	if len(snapA.Friends) != 1 || snapA.Friends[0].Name != "泽丰" || len(snapA.Friends[0].Cats) != 2 {
+		t.Fatalf("unexpected added friend view on A: %+v", snapA.Friends)
 	}
 
 	// 2) A sends message to B's named cat "砚砚" from work topic -> lands on B, B replies -> matches A's work topic thread.
@@ -177,10 +176,10 @@ func TestFriendsEndToEndRelayLANOfflineRevocationAndHops(t *testing.T) {
 	// 3) Enable LAN direct listener on both A and B and point A's manual LAN address at B's loopback port -> must prefer LAN.
 	lanOn := true
 	portZero := 0
-	if _, err := fmA.UpdateProfile(ctx, nil, nil, nil, &lanOn, &portZero, nil); err != nil {
+	if _, err := fmA.UpdateProfile(ctx, nil, nil, nil, nil, &lanOn, &portZero, nil); err != nil {
 		t.Fatalf("enable LAN on A failed: %v", err)
 	}
-	snapB, err := fmB.UpdateProfile(ctx, nil, nil, nil, &lanOn, &portZero, nil)
+	snapB, err := fmB.UpdateProfile(ctx, nil, nil, nil, nil, &lanOn, &portZero, nil)
 	if err != nil || !snapB.LANListening || snapB.EffectivePort <= 0 {
 		t.Fatalf("enable LAN on B failed: snap=%+v err=%v", snapB, err)
 	}
@@ -207,7 +206,7 @@ func TestFriendsEndToEndRelayLANOfflineRevocationAndHops(t *testing.T) {
 
 	// 4) Close B's LAN listener -> automatic fallback to relay.
 	lanOff := false
-	if _, err := fmB.UpdateProfile(ctx, nil, nil, nil, &lanOff, nil, nil); err != nil {
+	if _, err := fmB.UpdateProfile(ctx, nil, nil, nil, nil, &lanOff, nil, nil); err != nil {
 		t.Fatalf("disable LAN on B: %v", err)
 	}
 	resFallback, err := fmA.SendMessage(ctx, SendRequest{
@@ -248,7 +247,7 @@ func TestFriendsEndToEndRelayLANOfflineRevocationAndHops(t *testing.T) {
 	if _, err := fmB.RemoveFriend(ctx, rmA.Identity().DeviceID()); err != nil {
 		t.Fatalf("remove friend on B: %v", err)
 	}
-	if _, err := fmB.UpdateProfile(ctx, nil, nil, nil, &lanOn, &portZero, nil); err != nil {
+	if _, err := fmB.UpdateProfile(ctx, nil, nil, nil, nil, &lanOn, &portZero, nil); err != nil {
 		t.Fatalf("re-enable LAN on B: %v", err)
 	}
 	snapB2 := fmB.Snapshot(ctx)
@@ -279,19 +278,23 @@ func TestFriendsDeliveryHardeningDedupLANPolicyAndHandoverPort(t *testing.T) {
 	hubSrv := httptest.NewServer(hub.Handler())
 	defer hubSrv.Close()
 
-	_, fmA := setupTestHost(t, hubSrv.URL, "A", true, nil)
+	rmA, fmA := setupTestHost(t, hubSrv.URL, "A", true, nil)
 	rmB, fmB := setupTestHost(t, hubSrv.URL, "B", false, nil)
 	ctx := context.Background()
 
-	inv, err := fmB.CreateInvite(ctx)
+	cardB, err := fmB.GetCard(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
+	waitConnected(t, rmA)
 	waitConnected(t, rmB)
-	f, _, err := fmA.AddByInvite(ctx, inv.Code, "")
-	if err != nil {
+	if _, err := fmA.AddByInput(ctx, cardB.FriendID, "", ""); err != nil {
 		t.Fatal(err)
 	}
+	if _, _, err := fmB.AcceptRequest(ctx, rmA.Identity().DeviceID(), ""); err != nil {
+		t.Fatal(err)
+	}
+	f := fmA.Snapshot(ctx).Friends[0]
 
 	var received int
 	var mu sync.Mutex
@@ -390,7 +393,7 @@ func TestFriendsDeliveryHardeningDedupLANPolicyAndHandoverPort(t *testing.T) {
 
 	// 6) Disabling LANEnabled on sender strictly routes via relay even with reachable manual LAN address.
 	lanOff := false
-	if _, err := fmA.UpdateProfile(ctx, nil, nil, nil, &lanOff, nil, nil); err != nil {
+	if _, err := fmA.UpdateProfile(ctx, nil, nil, nil, nil, &lanOff, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	resNoLAN, err := fmA.SendMessage(ctx, SendRequest{FriendQuery: f.DeviceID, LocalTopicID: "work-6", Text: "relay-only"})
@@ -400,7 +403,7 @@ func TestFriendsDeliveryHardeningDedupLANPolicyAndHandoverPort(t *testing.T) {
 
 	// 7) With LAN enabled, fake 200 and peer offline on relay must fail (never report delivered=true).
 	lanOn := true
-	if _, err := fmA.UpdateProfile(ctx, nil, nil, nil, &lanOn, nil, nil); err != nil {
+	if _, err := fmA.UpdateProfile(ctx, nil, nil, nil, nil, &lanOn, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := fmA.UpdateFriend(ctx, f.DeviceID, nil, &addrs); err != nil {
@@ -424,12 +427,12 @@ func TestFriendsDeliveryHardeningDedupLANPolicyAndHandoverPort(t *testing.T) {
 	}
 	defer oldMgr.Close()
 	zero := 0
-	snapOld, err := oldMgr.UpdateProfile(ctx, nil, nil, nil, &lanOn, &zero, nil)
+	snapOld, err := oldMgr.UpdateProfile(ctx, nil, nil, nil, nil, &lanOn, &zero, nil)
 	if err != nil || snapOld.EffectivePort == 0 {
 		t.Fatalf("init old manager port: snap=%+v err=%v", snapOld, err)
 	}
 	fixedPort := snapOld.EffectivePort
-	if _, err := oldMgr.UpdateProfile(ctx, nil, nil, nil, nil, &fixedPort, nil); err != nil {
+	if _, err := oldMgr.UpdateProfile(ctx, nil, nil, nil, nil, nil, &fixedPort, nil); err != nil {
 		t.Fatal(err)
 	}
 	newMgr, err := NewManager(cfgFile, nil, nil)
@@ -507,14 +510,14 @@ func TestFriendsLANPortConflictGuards(t *testing.T) {
 
 	lanOn := true
 	portZero := 0
-	snapInit, err := fm.UpdateProfile(ctx, nil, nil, nil, &lanOn, &portZero, nil)
+	snapInit, err := fm.UpdateProfile(ctx, nil, nil, nil, nil, &lanOn, &portZero, nil)
 	if err != nil || !snapInit.LANListening || snapInit.EffectivePort <= 0 {
 		t.Fatalf("init LAN on port 0 failed: snap=%+v err=%v", snapInit, err)
 	}
 	initialPort := snapInit.EffectivePort
 
 	// Attempting to set lanPort == mainPort must fail cleanly.
-	if _, err := fm.UpdateProfile(ctx, nil, nil, nil, nil, &mainPort, nil); err == nil || !strings.Contains(err.Error(), "主服务端口冲突") {
+	if _, err := fm.UpdateProfile(ctx, nil, nil, nil, nil, nil, &mainPort, nil); err == nil || !strings.Contains(err.Error(), "主服务端口冲突") {
 		t.Fatalf("expected reserved main port conflict error, got %v", err)
 	}
 	snapAfterMain := fm.Snapshot(ctx)
@@ -523,7 +526,7 @@ func TestFriendsLANPortConflictGuards(t *testing.T) {
 	}
 
 	// Attempting to set lanPort to another occupied loopback port must also fail cleanly.
-	if _, err := fm.UpdateProfile(ctx, nil, nil, nil, nil, &occupiedLoopbackPort, nil); err == nil || !strings.Contains(err.Error(), "已被占用") {
+	if _, err := fm.UpdateProfile(ctx, nil, nil, nil, nil, nil, &occupiedLoopbackPort, nil); err == nil || !strings.Contains(err.Error(), "已被占用") {
 		t.Fatalf("expected occupied port error, got %v", err)
 	}
 	snapAfterOcc := fm.Snapshot(ctx)
@@ -533,18 +536,18 @@ func TestFriendsLANPortConflictGuards(t *testing.T) {
 
 	// Out-of-range ports remain rejected.
 	negPort := -1
-	if _, err := fm.UpdateProfile(ctx, nil, nil, nil, nil, &negPort, nil); err == nil {
+	if _, err := fm.UpdateProfile(ctx, nil, nil, nil, nil, nil, &negPort, nil); err == nil {
 		t.Fatalf("expected negative port error")
 	}
 	overPort := 65536
-	if _, err := fm.UpdateProfile(ctx, nil, nil, nil, nil, &overPort, nil); err == nil {
+	if _, err := fm.UpdateProfile(ctx, nil, nil, nil, nil, nil, &overPort, nil); err == nil {
 		t.Fatalf("expected port > 65535 error")
 	}
 
 	// Setting a valid free fixed port succeeds and switches the active listener.
 	freeProbe, freePort := occupyLoopback(t)
 	_ = freeProbe.Close()
-	snapFixed, err := fm.UpdateProfile(ctx, nil, nil, nil, nil, &freePort, nil)
+	snapFixed, err := fm.UpdateProfile(ctx, nil, nil, nil, nil, nil, &freePort, nil)
 	if err != nil || !snapFixed.LANListening || snapFixed.Profile.LANPort != freePort || snapFixed.EffectivePort != freePort || snapFixed.LANError != "" {
 		t.Fatalf("expected valid fixed port %d to bind cleanly: snap=%+v err=%v", freePort, snapFixed, err)
 	}
@@ -585,7 +588,7 @@ func TestFriendsLANPortConflictGuards(t *testing.T) {
 
 	// Unrelated profile edit keeps the safe fallback port without flapping or clearing warning.
 	newName := "RenamedHost"
-	snapRenamed, err := fmConflict.UpdateProfile(ctx, &newName, nil, nil, nil, nil, nil)
+	snapRenamed, err := fmConflict.UpdateProfile(ctx, &newName, nil, nil, nil, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("rename host: %v", err)
 	}
@@ -594,7 +597,7 @@ func TestFriendsLANPortConflictGuards(t *testing.T) {
 	}
 
 	// Explicitly setting lanPort=0 resolves the conflict and clears LANError.
-	snapResolved, err := fmConflict.UpdateProfile(ctx, nil, nil, nil, nil, &portZero, nil)
+	snapResolved, err := fmConflict.UpdateProfile(ctx, nil, nil, nil, nil, nil, &portZero, nil)
 	if err != nil || !snapResolved.LANListening || snapResolved.Profile.LANPort != 0 || snapResolved.LANError != "" {
 		t.Fatalf("expected setting lanPort=0 to clear conflict warning: snap=%+v err=%v", snapResolved, err)
 	}

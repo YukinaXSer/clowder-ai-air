@@ -380,6 +380,7 @@ function AppNavRailSlot({
       friendsActive={nav.friendsOpen}
       friendsCount={extras.friendsSnapshot?.friends.length ?? 0}
       friendsOnlineCount={extras.friendsOnlineCount}
+      friendsPendingCount={extras.friendsSnapshot?.incomingRequests?.length ?? 0}
       activePluginKey={nav.activeSidebarSlot?.key ?? null}
       settingsOpen={modals.settingsOpen}
       cliUpdatableCount={nav.cliUpdatableCount}

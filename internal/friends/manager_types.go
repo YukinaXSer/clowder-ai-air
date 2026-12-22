@@ -12,12 +12,14 @@ import (
 )
 
 var (
-	ErrFriendNotFound  = errors.New("friend not found")
-	ErrFriendOffline   = errors.New("friend is offline")
-	ErrHopLimitReached = errors.New("friend conversation hop limit reached")
-	ErrSelfFriend      = errors.New("cannot add this device as a friend")
-	ErrRelayNotReady   = errors.New("relay manager unavailable")
-	ErrInvalidReply    = errors.New("unauthenticated or invalid peer reply")
+	ErrFriendNotFound   = errors.New("friend not found")
+	ErrFriendOffline    = errors.New("friend is offline")
+	ErrHopLimitReached  = errors.New("friend conversation hop limit reached")
+	ErrSelfFriend       = errors.New("cannot add this device as a friend")
+	ErrRelayNotReady    = errors.New("relay manager unavailable")
+	ErrInvalidReply     = errors.New("unauthenticated or invalid peer reply")
+	ErrRequestNotFound  = errors.New("friend request not found")
+	ErrRequestsDisabled = errors.New("对方暂未开启接收好友申请")
 )
 
 const (
@@ -50,6 +52,7 @@ type LivePeerState struct {
 // FriendView is the public view returned to the UI and CLI.
 type FriendView struct {
 	DeviceID       string       `json:"deviceId"`
+	FriendID       string       `json:"friendId"`
 	Fingerprint    string       `json:"fingerprint"`
 	Name           string       `json:"name"`
 	DeviceName     string       `json:"deviceName,omitempty"`
@@ -65,21 +68,45 @@ type FriendView struct {
 	ActiveAddr     string       `json:"activeAddr,omitempty"`
 }
 
+// FriendRequestView is the public view of a pending incoming or outgoing friend request.
+type FriendRequestView struct {
+	DeviceID    string      `json:"deviceId"`
+	FriendID    string      `json:"friendId"`
+	Fingerprint string      `json:"fingerprint"`
+	Name        string      `json:"name"`
+	DeviceName  string      `json:"deviceName,omitempty"`
+	Alias       string      `json:"alias,omitempty"`
+	Note        string      `json:"note,omitempty"`
+	Cats        []FriendCat `json:"cats"`
+	RequestedAt string      `json:"requestedAt"`
+}
+
+// AddFriendResult reports the outcome of sending a friend request via permanent ID or offline card.
+type AddFriendResult struct {
+	Status  string             `json:"status"` // "pending" | "accepted"
+	Friend  *FriendView        `json:"friend,omitempty"`
+	Request *FriendRequestView `json:"request,omitempty"`
+	Via     TransportVia       `json:"via"`
+}
+
 // SnapshotView is the complete public snapshot returned by GET /api/v1/friends.
 type SnapshotView struct {
-	DeviceID            string        `json:"deviceId"`
-	Fingerprint         string        `json:"fingerprint"`
-	Profile             ProfileConfig `json:"profile"`
-	ExposedCats         []FriendCat   `json:"exposedCats"`
-	EffectivePort       int           `json:"effectiveLanPort"`
-	DetectedLAN         []string      `json:"detectedLanAddrs"`
-	LANListening        bool          `json:"lanListening"`
-	LANError            string        `json:"lanError,omitempty"`
-	RelayURL            string        `json:"relayUrl"`
-	RelayConnected      bool          `json:"relayConnected"`
-	RelayError          string        `json:"relayError,omitempty"`
-	PublicRelayDisabled bool          `json:"publicRelayDisabled,omitempty"`
-	Friends             []FriendView  `json:"friends"`
+	DeviceID            string              `json:"deviceId"`
+	FriendID            string              `json:"friendId"`
+	Fingerprint         string              `json:"fingerprint"`
+	Profile             ProfileConfig       `json:"profile"`
+	ExposedCats         []FriendCat         `json:"exposedCats"`
+	EffectivePort       int                 `json:"effectiveLanPort"`
+	DetectedLAN         []string            `json:"detectedLanAddrs"`
+	LANListening        bool                `json:"lanListening"`
+	LANError            string              `json:"lanError,omitempty"`
+	RelayURL            string              `json:"relayUrl"`
+	RelayConnected      bool                `json:"relayConnected"`
+	RelayError          string              `json:"relayError,omitempty"`
+	PublicRelayDisabled bool                `json:"publicRelayDisabled,omitempty"`
+	Friends             []FriendView        `json:"friends"`
+	IncomingRequests    []FriendRequestView `json:"incomingRequests"`
+	OutgoingRequests    []FriendRequestView `json:"outgoingRequests"`
 }
 
 // SendRequest describes a local request to send a plain-text message to a friend's cat.
@@ -134,9 +161,19 @@ type AgentProvider func(ctx context.Context) ([]store.Agent, error)
 // IncomingHandler persists and dispatches an authenticated incoming message from a friend.
 type IncomingHandler func(ctx context.Context, msg IncomingMessage) (IncomingResult, error)
 
-type handshakeReqPayload struct {
+type friendRequestPayload struct {
 	ReqID      string      `json:"reqId"`
-	Code       string      `json:"code"`
+	Name       string      `json:"name"`
+	DeviceName string      `json:"deviceName,omitempty"`
+	Note       string      `json:"note,omitempty"`
+	RelayURL   string      `json:"relayUrl,omitempty"`
+	LANAddrs   []string    `json:"lanAddrs,omitempty"`
+	Cats       []FriendCat `json:"cats,omitempty"`
+}
+
+type friendRequestRespPayload struct {
+	ReqID      string      `json:"reqId"`
+	Status     string      `json:"status"` // "pending" | "accepted"
 	Name       string      `json:"name"`
 	DeviceName string      `json:"deviceName,omitempty"`
 	RelayURL   string      `json:"relayUrl,omitempty"`
@@ -144,13 +181,22 @@ type handshakeReqPayload struct {
 	Cats       []FriendCat `json:"cats,omitempty"`
 }
 
-type handshakeRespPayload struct {
+type friendAcceptPayload struct {
 	ReqID      string      `json:"reqId"`
 	Name       string      `json:"name"`
 	DeviceName string      `json:"deviceName,omitempty"`
 	RelayURL   string      `json:"relayUrl,omitempty"`
 	LANAddrs   []string    `json:"lanAddrs,omitempty"`
 	Cats       []FriendCat `json:"cats,omitempty"`
+}
+
+type friendAcceptAckPayload struct {
+	ReqID    string `json:"reqId"`
+	Accepted bool   `json:"accepted"`
+}
+
+type friendRejectPayload struct {
+	ReqID string `json:"reqId"`
 }
 
 type pingPayload struct {

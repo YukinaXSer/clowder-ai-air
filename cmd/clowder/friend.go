@@ -28,26 +28,35 @@ func runFriendCLI(args []string, defaultDB string, stdin io.Reader, out io.Write
 		return runFriendListCLI(rest, defaultDB, out)
 	case "send":
 		return runFriendSendCLI(rest, defaultDB, stdin, out)
-	case "invite":
-		return runFriendInviteCLI(rest, defaultDB, out)
+	case "id", "card":
+		return runFriendCardCLI(rest, defaultDB, out)
 	case "add":
 		return runFriendAddCLI(rest, defaultDB, out)
+	case "requests", "req":
+		return runFriendRequestsCLI(rest, defaultDB, out)
+	case "accept", "approve":
+		return runFriendAcceptCLI(rest, defaultDB, out)
+	case "reject", "decline":
+		return runFriendRejectCLI(rest, defaultDB, out)
 	case "rm", "remove", "delete", "del":
 		return runFriendRemoveCLI(rest, defaultDB, out)
 	case "probe", "ping":
 		return runFriendProbeCLI(rest, defaultDB, out)
 	default:
 		printFriendUsage(out)
-		return fmt.Errorf("unknown friend subcommand %q (expected: list | send | invite | add | rm | probe)", sub)
+		return fmt.Errorf("unknown friend subcommand %q (expected: list | id | add | requests | accept | reject | send | rm | probe)", sub)
 	}
 }
 
 func printFriendUsage(w io.Writer) {
 	fmt.Fprintln(w, "usage:")
 	fmt.Fprintln(w, "  clowder friend list [--json]")
+	fmt.Fprintln(w, "  clowder friend id [--json]")
+	fmt.Fprintln(w, "  clowder friend add <friendIdOrCard> [--note <msg>] [--alias <name>] [--json]")
+	fmt.Fprintln(w, "  clowder friend requests [--json]")
+	fmt.Fprintln(w, "  clowder friend accept <nameOrId> [--alias <name>] [--json]")
+	fmt.Fprintln(w, "  clowder friend reject <nameOrId> [--json]")
 	fmt.Fprintln(w, "  clowder friend send <friendNameOrId> [--cat <catName>] [--thread <id>] <message>")
-	fmt.Fprintln(w, "  clowder friend invite [--json]")
-	fmt.Fprintln(w, "  clowder friend add <inviteCode> [--alias <name>] [--json]")
 	fmt.Fprintln(w, "  clowder friend rm <friendNameOrId>... [--api <url>] [--json]")
 	fmt.Fprintln(w, "  clowder friend probe <friendNameOrId> [--json]")
 }
@@ -85,9 +94,12 @@ func runFriendListCLI(args []string, defaultDB string, out io.Writer) error {
 	if err := json.Unmarshal(raw, &snap); err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "本机：%s (%s)\n", snap.Profile.DisplayName, snap.Fingerprint)
+	fmt.Fprintf(out, "本机：%s（猫咖号：%s）\n", snap.Profile.DisplayName, snap.FriendID)
+	if len(snap.IncomingRequests) > 0 {
+		fmt.Fprintf(out, "待同意的好友申请：%d 条（运行 `clowder friend requests` 查看）\n", len(snap.IncomingRequests))
+	}
 	if len(snap.Friends) == 0 {
-		fmt.Fprintln(out, "暂无猫猫好友（运行 `clowder friend invite` 生成邀请码，或 `clowder friend add <邀请码>` 添加）。")
+		fmt.Fprintln(out, "暂无猫猫好友（分享你的猫咖号给朋友，或运行 `clowder friend add <猫咖号>` 发送好友申请）。")
 		return nil
 	}
 	for _, f := range snap.Friends {
@@ -247,8 +259,8 @@ func runFriendSendCLI(args []string, defaultDB string, stdin io.Reader, out io.W
 	return nil
 }
 
-func runFriendInviteCLI(args []string, defaultDB string, out io.Writer) error {
-	fs := flag.NewFlagSet("friend invite", flag.ContinueOnError)
+func runFriendCardCLI(args []string, defaultDB string, out io.Writer) error {
+	fs := flag.NewFlagSet("friend id", flag.ContinueOnError)
 	fs.SetOutput(out)
 	apiFlag := fs.String("api", "", "Clowder API base URL")
 	asJSON := fs.Bool("json", false, "Output JSON")
@@ -260,14 +272,14 @@ func runFriendInviteCLI(args []string, defaultDB string, out io.Writer) error {
 		return errors.New("clowder server is not running (missing CLOWDER_API_URL)")
 	}
 	client := &http.Client{Timeout: 10 * time.Second}
-	resp, err := client.Post(apiURL+"/api/v1/friends/invite", "application/json", strings.NewReader("{}"))
+	resp, err := client.Get(apiURL + "/api/v1/friends/card")
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode >= 300 {
-		return fmt.Errorf("生成邀请码失败 (%d): %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+		return fmt.Errorf("获取猫咖名片失败 (%d): %s", resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
 	if *asJSON {
 		_, err = out.Write(raw)
@@ -276,19 +288,139 @@ func runFriendInviteCLI(args []string, defaultDB string, out io.Writer) error {
 		}
 		return err
 	}
-	var inv friends.ActiveInvite
-	if err := json.Unmarshal(raw, &inv); err != nil {
+	var card friends.FriendCard
+	if err := json.Unmarshal(raw, &card); err != nil {
 		return err
 	}
-	if inv.Mode == "short" {
-		fmt.Fprintf(out, "一次性猫咖邀请码（24h 内有效）：\n%s\n", inv.Code)
-	} else {
-		fmt.Fprintf(out, "一次性猫咖离线邀请码（24h 内有效，中继暂不可达已自动切换紧凑离线码）：\n%s\n", inv.Code)
+	fmt.Fprintf(out, "永久猫咖号（加好友需你同意）：\n%s\n", card.FriendID)
+	if card.CardCode != "" {
+		fmt.Fprintf(out, "\n离线名片码（纯内网可用）：\n%s\n", card.CardCode)
 	}
 	return nil
 }
 
 func runFriendAddCLI(args []string, defaultDB string, out io.Writer) error {
+	var apiFlag, alias, note string
+	var asJSON bool
+	var pos []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--api" && i+1 < len(args):
+			i++
+			apiFlag = args[i]
+		case a == "--alias" && i+1 < len(args):
+			i++
+			alias = args[i]
+		case a == "--note" && i+1 < len(args):
+			i++
+			note = args[i]
+		case a == "--json":
+			asJSON = true
+		case a == "-h" || a == "--help":
+			printFriendUsage(out)
+			return nil
+		default:
+			pos = append(pos, a)
+		}
+	}
+	if len(pos) < 1 {
+		printFriendUsage(out)
+		return errors.New("missing friend ID or card code")
+	}
+	apiURL := resolvePeerAPIURL(apiFlag, defaultDB)
+	if apiURL == "" {
+		return errors.New("clowder server is not running (missing CLOWDER_API_URL)")
+	}
+	body, _ := json.Marshal(map[string]any{"code": pos[0], "alias": alias, "note": note})
+	client := &http.Client{Timeout: 20 * time.Second}
+	resp, err := client.Post(apiURL+"/api/v1/friends/add", "application/json", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode >= 300 {
+		return fmt.Errorf("添加好友失败 (%d): %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	if asJSON {
+		_, err = out.Write(raw)
+		if err == nil && (len(raw) == 0 || raw[len(raw)-1] != '\n') {
+			_, _ = fmt.Fprintln(out)
+		}
+		return err
+	}
+	var payload struct {
+		Status  string                     `json:"status"`
+		Friend  *friends.FriendView        `json:"friend"`
+		Request *friends.FriendRequestView `json:"request"`
+		Via     friends.TransportVia       `json:"via"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return err
+	}
+	viaText := "腾讯云中继"
+	if payload.Via == friends.ViaLAN {
+		viaText = "内网直连"
+	}
+	if payload.Status == "accepted" && payload.Friend != nil {
+		fmt.Fprintf(out, "已添加猫猫好友：%s (%s)，通道：%s\n", payload.Friend.Name, payload.Friend.FriendID, viaText)
+		return nil
+	}
+	if payload.Request != nil {
+		fmt.Fprintf(out, "已向 %s (%s) 发送好友申请，等待对方同意（通道：%s）\n", payload.Request.Name, payload.Request.FriendID, viaText)
+		return nil
+	}
+	fmt.Fprintln(out, "好友申请已发送，等待对方同意。")
+	return nil
+}
+
+func runFriendRequestsCLI(args []string, defaultDB string, out io.Writer) error {
+	fs := flag.NewFlagSet("friend requests", flag.ContinueOnError)
+	fs.SetOutput(out)
+	apiFlag := fs.String("api", "", "Clowder API base URL")
+	asJSON := fs.Bool("json", false, "Output JSON")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	apiURL := resolvePeerAPIURL(*apiFlag, defaultDB)
+	if apiURL == "" {
+		return errors.New("clowder server is not running (missing CLOWDER_API_URL)")
+	}
+	var snap friends.SnapshotView
+	if err := companionDoJSON(http.MethodGet, apiURL+"/api/v1/friends", nil, nil, &snap); err != nil {
+		return err
+	}
+	if *asJSON {
+		return encodeIndentedJSON(out, map[string]any{
+			"incoming": snap.IncomingRequests,
+			"outgoing": snap.OutgoingRequests,
+		})
+	}
+	if len(snap.IncomingRequests) == 0 && len(snap.OutgoingRequests) == 0 {
+		fmt.Fprintln(out, "暂无待处理的好友申请。")
+		return nil
+	}
+	if len(snap.IncomingRequests) > 0 {
+		fmt.Fprintln(out, "收到的好友申请：")
+		for _, r := range snap.IncomingRequests {
+			notePart := ""
+			if r.Note != "" {
+				notePart = fmt.Sprintf(" · 备注：%s", r.Note)
+			}
+			fmt.Fprintf(out, "- %s (%s)%s\n", r.Name, r.FriendID, notePart)
+		}
+	}
+	if len(snap.OutgoingRequests) > 0 {
+		fmt.Fprintln(out, "已发出的好友申请（等待对方同意）：")
+		for _, r := range snap.OutgoingRequests {
+			fmt.Fprintf(out, "- %s (%s)\n", r.Name, r.FriendID)
+		}
+	}
+	return nil
+}
+
+func runFriendAcceptCLI(args []string, defaultDB string, out io.Writer) error {
 	var apiFlag, alias string
 	var asJSON bool
 	var pos []string
@@ -311,23 +443,25 @@ func runFriendAddCLI(args []string, defaultDB string, out io.Writer) error {
 		}
 	}
 	if len(pos) < 1 {
-		printFriendUsage(out)
-		return errors.New("missing invite code")
+		return errors.New("usage: clowder friend accept <nameOrId> [--alias <name>] [--json]")
 	}
 	apiURL := resolvePeerAPIURL(apiFlag, defaultDB)
 	if apiURL == "" {
 		return errors.New("clowder server is not running (missing CLOWDER_API_URL)")
 	}
-	body, _ := json.Marshal(map[string]any{"code": pos[0], "alias": alias})
-	client := &http.Client{Timeout: 20 * time.Second}
-	resp, err := client.Post(apiURL+"/api/v1/friends/add", "application/json", bytes.NewReader(body))
+	body, _ := json.Marshal(map[string]any{"alias": alias})
+	resp, err := (&http.Client{Timeout: 15 * time.Second}).Post(
+		apiURL+"/api/v1/friends/requests/"+url.PathEscape(pos[0])+"/accept",
+		"application/json",
+		bytes.NewReader(body),
+	)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode >= 300 {
-		return fmt.Errorf("添加好友失败 (%d): %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+		return fmt.Errorf("同意好友申请失败 (%d): %s", resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
 	if asJSON {
 		_, err = out.Write(raw)
@@ -337,17 +471,67 @@ func runFriendAddCLI(args []string, defaultDB string, out io.Writer) error {
 		return err
 	}
 	var payload struct {
-		Friend friends.FriendView   `json:"friend"`
-		Via    friends.TransportVia `json:"via"`
+		Friend friends.FriendView `json:"friend"`
+		Synced bool               `json:"synced"`
 	}
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		return err
 	}
-	viaText := "腾讯云中继"
-	if payload.Via == friends.ViaLAN {
-		viaText = "内网直连"
+	if payload.Synced {
+		fmt.Fprintf(out, "已同意好友申请：%s (%s)\n", payload.Friend.Name, payload.Friend.FriendID)
+	} else {
+		fmt.Fprintf(out, "已同意好友申请：%s (%s)（对方当前离线，上线后自动同步）\n", payload.Friend.Name, payload.Friend.FriendID)
 	}
-	fmt.Fprintf(out, "已添加猫猫好友：%s (%s)，握手通道：%s\n", payload.Friend.Name, payload.Friend.DeviceID, viaText)
+	return nil
+}
+
+func runFriendRejectCLI(args []string, defaultDB string, out io.Writer) error {
+	var apiFlag string
+	var asJSON bool
+	var pos []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--api" && i+1 < len(args):
+			i++
+			apiFlag = args[i]
+		case a == "--json":
+			asJSON = true
+		case a == "-h" || a == "--help":
+			printFriendUsage(out)
+			return nil
+		default:
+			pos = append(pos, a)
+		}
+	}
+	if len(pos) < 1 {
+		return errors.New("usage: clowder friend reject <nameOrId> [--json]")
+	}
+	apiURL := resolvePeerAPIURL(apiFlag, defaultDB)
+	if apiURL == "" {
+		return errors.New("clowder server is not running (missing CLOWDER_API_URL)")
+	}
+	resp, err := (&http.Client{Timeout: 10 * time.Second}).Post(
+		apiURL+"/api/v1/friends/requests/"+url.PathEscape(pos[0])+"/reject",
+		"application/json",
+		strings.NewReader("{}"),
+	)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode >= 300 {
+		return fmt.Errorf("拒绝好友申请失败 (%d): %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	if asJSON {
+		_, err = out.Write(raw)
+		if err == nil && (len(raw) == 0 || raw[len(raw)-1] != '\n') {
+			_, _ = fmt.Fprintln(out)
+		}
+		return err
+	}
+	fmt.Fprintf(out, "已拒绝好友申请：%s\n", pos[0])
 	return nil
 }
 
