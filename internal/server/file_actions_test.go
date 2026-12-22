@@ -437,8 +437,8 @@ func TestLocalOpenURLEndpoint(t *testing.T) {
 	tunnelReq.Header.Set("Content-Type", "application/json")
 	tunnelRec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(tunnelRec, tunnelReq)
-	if tunnelRec.Code != http.StatusForbidden || !strings.Contains(tunnelRec.Body.String(), "only available on localhost") {
-		t.Fatalf("expected 403 localhost guard for remote tunnel open-url, got %d body=%s", tunnelRec.Code, tunnelRec.Body.String())
+	if tunnelRec.Code != http.StatusForbidden || !strings.Contains(tunnelRec.Body.String(), "endpoint blocked over remote tunnel") {
+		t.Fatalf("expected 403 remote tunnel guard for open-url, got %d body=%s", tunnelRec.Code, tunnelRec.Body.String())
 	}
 }
 
@@ -588,11 +588,11 @@ func TestTopicFileOpenSecurityGuards(t *testing.T) {
 	}
 
 	// 6. Remote relay tunnel must be rejected with 403 on both /file/open and /file/reveal even for harmless files.
-	if rec := doLocalPost(openEndpoint, "docs/readme.txt", true); rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "only available on localhost") {
-		t.Errorf("POST /file/open via remote tunnel: got status %d body=%s, want 403 localhost guard", rec.Code, rec.Body.String())
+	if rec := doLocalPost(openEndpoint, "docs/readme.txt", true); rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "endpoint blocked over remote tunnel") {
+		t.Errorf("POST /file/open via remote tunnel: got status %d body=%s, want 403 remote tunnel guard", rec.Code, rec.Body.String())
 	}
-	if rec := doLocalPost(revealEndpoint, "docs/readme.txt", true); rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "only available on localhost") {
-		t.Errorf("POST /file/reveal via remote tunnel: got status %d body=%s, want 403 localhost guard", rec.Code, rec.Body.String())
+	if rec := doLocalPost(revealEndpoint, "docs/readme.txt", true); rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "endpoint blocked over remote tunnel") {
+		t.Errorf("POST /file/reveal via remote tunnel: got status %d body=%s, want 403 remote tunnel guard", rec.Code, rec.Body.String())
 	}
 
 	if len(opened) != 0 || len(revealed) != 0 {

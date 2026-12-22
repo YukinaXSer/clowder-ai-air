@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/engine"
+	"github.com/meow-club/clowder-ai-air/internal/relay"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
@@ -91,6 +92,9 @@ func verifyHMACSignature(r *http.Request, secret string, body []byte) bool {
 }
 
 func isLoopbackRequest(r *http.Request) bool {
+	if relay.IsRemoteTunnel(r.Context()) {
+		return false
+	}
 	if strings.TrimSpace(r.Header.Get("X-Forwarded-For")) != "" ||
 		strings.TrimSpace(r.Header.Get("Forwarded")) != "" ||
 		strings.TrimSpace(r.Header.Get("X-Real-IP")) != "" {

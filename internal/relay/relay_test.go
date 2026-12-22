@@ -816,3 +816,168 @@ func TestNormalizeRelayHTTPBaseAndUpdateConfigValidation(t *testing.T) {
 		t.Fatalf("expected empty relayUrl to reset to default, got cfg=%+v err=%v", cfg, err)
 	}
 }
+
+func TestIsAllowedRemoteRequestAllowlist(t *testing.T) {
+	allowed := []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/avatars/cat.png"},
+		{http.MethodGet, "/avatars/custom/cat%201.png"},
+		{http.MethodGet, "/api/v1/health"},
+		{http.MethodGet, "/api/v1/events"},
+		{http.MethodGet, "/api/v1/ui-style"},
+		{http.MethodGet, "/api/v1/relay/status"},
+		{http.MethodGet, "/api/v1/agents"},
+		{http.MethodGet, "/api/v1/harnesses?refresh=0"},
+		{http.MethodGet, "/api/v1/projects"},
+		{http.MethodGet, "/api/v1/inbox"},
+		{http.MethodGet, "/api/v1/search?q=hello"},
+		{http.MethodGet, "/api/v1/approvals?topicId=t1"},
+		{http.MethodPost, "/api/v1/approvals/a1/resolve"},
+		{http.MethodPost, "/api/v1/approvals/a1/cancel"},
+		{http.MethodPost, "/api/v1/attachments"},
+		{http.MethodGet, "/api/v1/attachments/att-1"},
+		{http.MethodDelete, "/api/v1/attachments/att-1?topicId=t1"},
+		{http.MethodGet, "/api/v1/works?topicId=t1"},
+		{http.MethodPost, "/api/v1/works"},
+		{http.MethodGet, "/api/v1/works/w1"},
+		{http.MethodPatch, "/api/v1/works/w1"},
+		{http.MethodDelete, "/api/v1/works/w1"},
+		{http.MethodGet, "/api/v1/works/w1/versions/2/raw?csp=2"},
+		{http.MethodGet, "/api/v1/topics"},
+		{http.MethodPost, "/api/v1/topics"},
+		{http.MethodGet, "/api/v1/topics/t1"},
+		{http.MethodPatch, "/api/v1/topics/t1"},
+		{http.MethodGet, "/api/v1/topics/t1/events"},
+		{http.MethodGet, "/api/v1/topics/t1/messages?limit=30"},
+		{http.MethodPost, "/api/v1/topics/t1/messages"},
+		{http.MethodGet, "/api/v1/topics/t1/messages/m1/steps"},
+		{http.MethodPost, "/api/v1/topics/t1/read"},
+		{http.MethodPost, "/api/v1/topics/t1/unread"},
+		{http.MethodPost, "/api/v1/topics/t1/dismiss"},
+		{http.MethodPost, "/api/v1/topics/t1/cancel"},
+		{http.MethodPost, "/api/v1/topics/t1/retry"},
+		{http.MethodPost, "/api/v1/topics/t1/routing/preview"},
+		{http.MethodGet, "/api/v1/topics/t1/relations"},
+		{http.MethodGet, "/api/v1/topics/t1/queue"},
+		{http.MethodPatch, "/api/v1/topics/t1/queue/order"},
+		{http.MethodPatch, "/api/v1/topics/t1/queue/pause"},
+		{http.MethodDelete, "/api/v1/topics/t1/queue"},
+		{http.MethodDelete, "/api/v1/topics/t1/queue/q1"},
+		{http.MethodPost, "/api/v1/topics/t1/queue/q1/dispatch"},
+		{http.MethodGet, "/api/v1/topics/t1/file?path=README.md"},
+		{http.MethodGet, "/api/v1/topics/t1/visuals/chart.html"},
+		{http.MethodGet, "/api/v1/topics/t1/attachments/att-1"},
+	}
+	for _, tc := range allowed {
+		if !IsAllowedRemoteRequest(tc.method, tc.path) {
+			t.Errorf("expected allowed remote request: %s %s", tc.method, tc.path)
+		}
+	}
+
+	blocked := []struct {
+		method string
+		path   string
+	}{
+		// Local filesystem & OS pickers
+		{http.MethodGet, "/api/v1/fs/dirs?path=/"},
+		{http.MethodGet, "/api/v1/fs/tree?path=/"},
+		{http.MethodPost, "/api/v1/fs/pick"},
+		{http.MethodPost, "/api/v1/fs/pick-files"},
+		{http.MethodGet, "/api/v1/fs/clipboard-paths"},
+		// Library & instruction persistence (CLAUDE.md / AGENTS.md)
+		{http.MethodGet, "/api/v1/library"},
+		{http.MethodPost, "/api/v1/library/sync"},
+		{http.MethodPut, "/api/v1/library/projects/instructions"},
+		{http.MethodPut, "/api/v1/library/projects/skills"},
+		{http.MethodPost, "/api/v1/library/skills/import"},
+		// Topic host actions & workspace mutations
+		{http.MethodPost, "/api/v1/topics/t1/file/open"},
+		{http.MethodPost, "/api/v1/topics/t1/file/reveal"},
+		{http.MethodPost, "/api/v1/topics/t1/file"},
+		{http.MethodPost, "/api/v1/topics/t1/fs/create"},
+		{http.MethodGet, "/api/v1/topics/t1/fs/search"},
+		{http.MethodPut, "/api/v1/topics/t1/fs-watch"},
+		{http.MethodGet, "/api/v1/topics/t1/git/status"},
+		{http.MethodGet, "/api/v1/topics/t1/git/diff"},
+		{http.MethodGet, "/api/v1/topics/t1/worktrees"},
+		{http.MethodPost, "/api/v1/topics/t1/worktrees/remove"},
+		{http.MethodGet, "/api/v1/topics/t1/files/search"},
+		{http.MethodDelete, "/api/v1/topics/t1"},
+		{http.MethodPut, "/api/v1/topics/auto-pin"},
+		{http.MethodGet, "/api/v1/topics/auto-pin"},
+		{http.MethodPut, "/api/v1/topics/auto-archive"},
+		// Works host download / reveal / open
+		{http.MethodPost, "/api/v1/works/w1/versions/1/download"},
+		{http.MethodPost, "/api/v1/works/w1/versions/1/download/reveal"},
+		{http.MethodPost, "/api/v1/works/w1/open"},
+		// System, terminals, MCP, accounts, plugins, local, feedback, schedules, relay config
+		{http.MethodGet, "/api/v1/system/runtime"},
+		{http.MethodPost, "/api/v1/system/open"},
+		{http.MethodPost, "/api/v1/system/restart"},
+		{http.MethodGet, "/api/v1/terminals"},
+		{http.MethodPost, "/api/v1/terminals"},
+		{http.MethodGet, "/api/v1/terminals/term1/ws"},
+		{http.MethodPost, "/api/v1/mcp/router"},
+		{http.MethodPost, "/api/v1/mcp/router/claude"},
+		{http.MethodPost, "/api/v1/browser/mcp"},
+		{http.MethodPost, "/api/v1/web-search/mcp"},
+		{http.MethodPost, "/api/v1/artifacts/mcp"},
+		{http.MethodGet, "/api/v1/memory/status"},
+		{http.MethodGet, "/api/v1/storage/snapshot"},
+		{http.MethodGet, "/api/v1/accounts"},
+		{http.MethodGet, "/api/v1/plugins"},
+		{http.MethodGet, "/api/v1/schedules"},
+		{http.MethodGet, "/api/v1/ingress/sources"},
+		{http.MethodPost, "/api/v1/ingest/src1"},
+		{http.MethodPost, "/api/v1/local/handover"},
+		{http.MethodPost, "/api/v1/local/open-url"},
+		{http.MethodGet, "/api/v1/feedback/status"},
+		{http.MethodGet, "/api/v1/companion"},
+		{http.MethodGet, "/api/v1/friends"},
+		{http.MethodGet, "/api/v1/commons/overview"},
+		{http.MethodPut, "/api/v1/relay/config"},
+		{http.MethodPost, "/api/v1/relay/pair"},
+		{http.MethodDelete, "/api/v1/relay/clients/c1"},
+		// Read-only endpoints with mutating methods
+		{http.MethodPost, "/api/v1/projects"},
+		{http.MethodDelete, "/api/v1/projects/p1"},
+		{http.MethodPost, "/api/v1/agents"},
+		{http.MethodPut, "/api/v1/ui-style"},
+		{http.MethodPost, "/api/v1/harnesses/claude/login"},
+		{http.MethodPost, "/api/v1/approvals"},
+		{http.MethodPost, "/api/v1/relay/status"},
+		// Traversal / encoded slash / malformed paths
+		{http.MethodGet, "/api/v1/topics/t1%2ffile%2fopen"},
+		{http.MethodPost, "/api/v1/topics/t1%2ffile%2fopen"},
+		{http.MethodGet, "/api/v1/topics/../fs/dirs"},
+		{http.MethodGet, "/api/v1/topics/..%2ffs/dirs"},
+		{http.MethodGet, "/api/v1/topics/%2e%2e/fs/dirs"},
+		{http.MethodGet, "//evil.com/api/v1/topics"},
+		{http.MethodGet, "/api/v1//topics"},
+		{http.MethodGet, "/api/v1/topics/"},
+		{http.MethodGet, `/api/v1/topics/t1\file`},
+		{http.MethodGet, "/avatars/../secret.txt"},
+		{http.MethodGet, "/avatars/..%2fsecret.txt"},
+		{http.MethodGet, "api/v1/topics"},
+		{http.MethodGet, "/"},
+	}
+	for _, tc := range blocked {
+		if IsAllowedRemoteRequest(tc.method, tc.path) {
+			t.Errorf("expected blocked remote request: %s %s", tc.method, tc.path)
+		}
+	}
+
+	// SSE paths must only allow global and topic event streams.
+	for _, p := range []string{"/api/v1/events", "/api/v1/topics/t1/events", "/api/v1/topics/t1/events?clientId=abc"} {
+		if !isAllowedRemoteSSEPath(p) {
+			t.Errorf("expected allowed SSE path: %s", p)
+		}
+	}
+	for _, p := range []string{"/api/v1/topics", "/api/v1/fs/dirs", "/api/v1/topics/t1/file", "/api/v1/topics/auto-pin/events"} {
+		if isAllowedRemoteSSEPath(p) {
+			t.Errorf("expected blocked SSE path: %s", p)
+		}
+	}
+}

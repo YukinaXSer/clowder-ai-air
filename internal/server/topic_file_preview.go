@@ -24,6 +24,18 @@ func (s *Server) handleGetTopicFile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, errors.New("path is required"))
 		return
 	}
+	if strings.ContainsRune(rawPath, 0) {
+		writeErr(w, http.StatusBadRequest, errors.New("invalid path"))
+		return
+	}
+	if isUNCOrDevicePath(rawPath) {
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"error": "permission denied",
+			"code":  "permission_denied",
+			"path":  rawPath,
+		})
+		return
+	}
 
 	tp, err := s.store.GetTopic(r.Context(), topicID)
 	if err != nil {

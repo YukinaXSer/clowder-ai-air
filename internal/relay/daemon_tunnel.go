@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"path"
 	"strings"
 
 	"github.com/coder/websocket"
@@ -232,43 +231,189 @@ func (m *Manager) handleEncryptedFrame(ctx context.Context, conn *websocket.Conn
 	}
 }
 
-// isAllowedRemotePath restricts tunneled requests strictly to safe Clowder UI API endpoints.
+// IsAllowedRemoteRequest restricts tunneled requests strictly to the allowlisted
+// Clowder mobile/remote UI API endpoints and HTTP methods.
+// Both the relay tunnel daemon and the HTTP server middleware enforce this single source of truth.
+func IsAllowedRemoteRequest(method, rawPath string) bool {
+	method = strings.ToUpper(strings.TrimSpace(method))
+	segs, ok := parseRemoteTunnelPathSegments(rawPath)
+	if !ok || len(segs) == 0 {
+		return false
+	}
+
+	// Member avatar assets (read-only).
+	if segs[0] == "avatars" {
+		return method == http.MethodGet && len(segs) >= 2
+	}
+
+	if len(segs) < 3 || segs[0] != "api" || segs[1] != "v1" {
+		return false
+	}
+	return matchRemoteAPIV1Route(method, segs[2:])
+}
+
+// isAllowedRemotePath is the package-internal alias used by tunnel dispatchers and tests.
 func isAllowedRemotePath(method, rawPath string) bool {
-	// Strip query string before checking path prefix.
+	return IsAllowedRemoteRequest(method, rawPath)
+}
+
+func isAllowedRemoteSSEPath(rawPath string) bool {
+	segs, ok := parseRemoteTunnelPathSegments(rawPath)
+	if !ok || len(segs) < 3 || segs[0] != "api" || segs[1] != "v1" {
+		return false
+	}
+	rest := segs[2:]
+	if len(rest) == 1 && rest[0] == "events" {
+		return true
+	}
+	return len(rest) == 3 && rest[0] == "topics" && !isReservedTopicSegment(rest[1]) && rest[2] == "events"
+}
+
+func parseRemoteTunnelPathSegments(rawPath string) ([]string, bool) {
+	if rawPath == "" || rawPath[0] != '/' || strings.ContainsAny(rawPath, "\\\x00\r\n") {
+		return nil, false
+	}
 	p := rawPath
-	if idx := strings.IndexByte(p, '?'); idx >= 0 {
+	if idx := strings.IndexAny(p, "?#"); idx >= 0 {
 		p = p[:idx]
 	}
-	if decoded, err := url.PathUnescape(p); err == nil {
-		p = decoded
+	if p == "" || p[0] != '/' || strings.HasPrefix(p, "//") || strings.Contains(p, "//") {
+		return nil, false
 	}
-	clean := path.Clean("/" + p)
-	if !strings.HasPrefix(clean, "/api/v1/") && !strings.HasPrefix(clean, "/avatars/") {
+	if len(p) > 1 && strings.HasSuffix(p, "/") {
+		return nil, false
+	}
+	rawSegs := strings.Split(p[1:], "/")
+	segs := make([]string, 0, len(rawSegs))
+	for _, rawSeg := range rawSegs {
+		if rawSeg == "" || rawSeg == "." || rawSeg == ".." {
+			return nil, false
+		}
+		decoded, err := url.PathUnescape(rawSeg)
+		if err != nil || decoded == "" || decoded == "." || decoded == ".." {
+			return nil, false
+		}
+		if strings.ContainsAny(decoded, "/\\\x00\r\n") {
+			return nil, false
+		}
+		segs = append(segs, decoded)
+	}
+	return segs, true
+}
+
+func matchRemoteAPIV1Route(method string, rest []string) bool {
+	switch rest[0] {
+	case "health", "events", "ui-style", "agents", "harnesses", "projects", "inbox", "search":
+		return method == http.MethodGet && len(rest) == 1
+	case "relay":
+		return method == http.MethodGet && len(rest) == 2 && rest[1] == "status"
+	case "approvals":
+		return matchRemoteApprovalRoute(method, rest)
+	case "attachments":
+		return matchRemoteAttachmentRoute(method, rest)
+	case "works":
+		return matchRemoteWorkRoute(method, rest)
+	case "topics":
+		return matchRemoteTopicRoute(method, rest)
+	default:
 		return false
 	}
-	// Block local-only OS/host/handover/MCP endpoints from remote tunnel.
-	blockedPrefixes := []string{
-		"/api/v1/artifacts/",
-		"/api/v1/local/",
-		"/api/v1/memory",
-		"/api/v1/storage",
-		"/api/v1/browser/",
-		"/api/v1/web-search/mcp",
-		"/api/v1/fs/pick-",
-		"/api/v1/fs/reveal",
-		"/api/v1/fs/open",
-		"/api/v1/fs/clipboard",
+}
+
+func matchRemoteApprovalRoute(method string, rest []string) bool {
+	switch len(rest) {
+	case 1:
+		return method == http.MethodGet
+	case 3:
+		return method == http.MethodPost && (rest[2] == "resolve" || rest[2] == "cancel")
+	default:
+		return false
 	}
-	for _, b := range blockedPrefixes {
-		if strings.HasPrefix(clean, b) {
+}
+
+func matchRemoteAttachmentRoute(method string, rest []string) bool {
+	switch len(rest) {
+	case 1:
+		return method == http.MethodPost
+	case 2:
+		return method == http.MethodGet || method == http.MethodDelete
+	default:
+		return false
+	}
+}
+
+func matchRemoteWorkRoute(method string, rest []string) bool {
+	switch len(rest) {
+	case 1:
+		return method == http.MethodGet || method == http.MethodPost
+	case 2:
+		return method == http.MethodGet || method == http.MethodPatch || method == http.MethodDelete
+	case 5:
+		// Only raw preview is allowed remotely; /download and /download/reveal are local-only.
+		return method == http.MethodGet && rest[2] == "versions" && rest[4] == "raw"
+	default:
+		return false
+	}
+}
+
+func isReservedTopicSegment(seg string) bool {
+	switch seg {
+	case "auto-pin", "auto-archive", "reorder", "unarchive-batch":
+		return true
+	default:
+		return false
+	}
+}
+
+func matchRemoteTopicRoute(method string, rest []string) bool {
+	if len(rest) == 1 {
+		return method == http.MethodGet || method == http.MethodPost
+	}
+	if isReservedTopicSegment(rest[1]) {
+		return false
+	}
+	sub := rest[2:]
+	switch len(sub) {
+	case 0:
+		return method == http.MethodGet || method == http.MethodPatch
+	case 1:
+		switch sub[0] {
+		case "events", "relations", "file":
+			return method == http.MethodGet
+		case "messages":
+			return method == http.MethodGet || method == http.MethodPost
+		case "read", "unread", "dismiss", "cancel", "retry":
+			return method == http.MethodPost
+		case "queue":
+			return method == http.MethodGet || method == http.MethodDelete
+		default:
 			return false
 		}
-	}
-	// Allow read-only relay status from phone, block mutating host relay settings remotely.
-	if strings.HasPrefix(clean, "/api/v1/relay") && method != http.MethodGet {
+	case 2:
+		switch sub[0] {
+		case "visuals", "attachments":
+			return method == http.MethodGet
+		case "routing":
+			return method == http.MethodPost && sub[1] == "preview"
+		case "queue":
+			if sub[1] == "order" || sub[1] == "pause" {
+				return method == http.MethodPatch
+			}
+			return method == http.MethodDelete
+		default:
+			return false
+		}
+	case 3:
+		if sub[0] == "messages" && sub[2] == "steps" {
+			return method == http.MethodGet
+		}
+		if sub[0] == "queue" && sub[2] == "dispatch" {
+			return method == http.MethodPost
+		}
+		return false
+	default:
 		return false
 	}
-	return true
 }
 
 func (m *Manager) dispatchHTTP(ctx context.Context, conn *websocket.Conn, sess *daemonSession, tf TunnelFrame) {
@@ -311,6 +456,9 @@ func buildTunnelHTTPRequest(ctx context.Context, method string, tf TunnelFrame) 
 			return nil, false, "invalid base64 body"
 		}
 		body = bytes.NewReader(raw)
+	}
+	if !strings.HasPrefix(tf.Path, "/") || strings.HasPrefix(tf.Path, "//") || strings.ContainsAny(tf.Path, "\r\n\x00") {
+		return nil, false, "invalid request path"
 	}
 	req, err := http.NewRequestWithContext(WithRemoteTunnel(ctx), method, "http://127.0.0.1"+tf.Path, body)
 	if err != nil {
@@ -360,7 +508,7 @@ func encodeTunnelHTTPResponse(id string, rec *httptest.ResponseRecorder, acceptG
 }
 
 func (m *Manager) dispatchSSE(ctx context.Context, conn *websocket.Conn, sess *daemonSession, tf TunnelFrame) {
-	if m.localHandler == nil || !isAllowedRemotePath(http.MethodGet, tf.Path) {
+	if m.localHandler == nil || !isAllowedRemoteSSEPath(tf.Path) {
 		_ = m.sendEncryptedFrame(ctx, conn, sess, TunnelFrame{Type: "sse_close", ID: tf.ID, Error: "forbidden"})
 		return
 	}

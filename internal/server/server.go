@@ -485,6 +485,10 @@ func (s *Server) Handler() http.Handler {
 		if s.draining.Load() {
 			w.Header().Set("Connection", "close")
 		}
+		if relay.IsRemoteTunnel(r.Context()) && !relay.IsAllowedRemoteRequest(r.Method, r.URL.EscapedPath()) {
+			writeErr(w, http.StatusForbidden, errors.New("endpoint blocked over remote tunnel"))
+			return
+		}
 		if (r.URL.Path == "/api/v1/storage" || strings.HasPrefix(r.URL.Path, "/api/v1/storage/")) && !localStorageRequest(r) {
 			writeErr(w, http.StatusForbidden, errors.New("storage API is local-only"))
 			return

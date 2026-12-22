@@ -70,33 +70,38 @@ func TestSystemRuntimeAndRemoteRestrictions(t *testing.T) {
 		t.Fatalf("expected local control flags enabled: %+v", info)
 	}
 
-	// Remote tunnel request hides local paths and disables local control actions.
-	remoteReq := newLocalReq(http.MethodGet, "/api/v1/system/runtime", "")
-	remoteReq = remoteReq.WithContext(relay.WithRemoteTunnel(remoteReq.Context()))
-	remoteRec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(remoteRec, remoteReq)
-	var remoteInfo SystemRuntimeInfo
-	if err := json.Unmarshal(remoteRec.Body.Bytes(), &remoteInfo); err != nil {
-		t.Fatalf("decode remote runtime: %v", err)
+	// Non-loopback LAN request hides local paths and disables local control actions.
+	lanReq := newLocalReq(http.MethodGet, "/api/v1/system/runtime", "")
+	lanReq.RemoteAddr = "192.168.1.50:54321"
+	lanRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(lanRec, lanReq)
+	if lanRec.Code != http.StatusOK {
+		t.Fatalf("LAN GET /api/v1/system/runtime code=%d body=%s", lanRec.Code, lanRec.Body.String())
 	}
-	if remoteInfo.DataDir != "" || remoteInfo.LogPath != "" || remoteInfo.CanRestart || remoteInfo.CanOpenLocalPaths {
-		t.Fatalf("remote runtime leaked local controls: %+v", remoteInfo)
+	var lanInfo SystemRuntimeInfo
+	if err := json.Unmarshal(lanRec.Body.Bytes(), &lanInfo); err != nil {
+		t.Fatalf("decode LAN runtime: %v", err)
+	}
+	if lanInfo.DataDir != "" || lanInfo.LogPath != "" || lanInfo.CanRestart || lanInfo.CanOpenLocalPaths {
+		t.Fatalf("LAN runtime leaked local controls: %+v", lanInfo)
 	}
 
-	// Remote POST restart and open are rejected with 403.
+	// Remote tunnel requests to /api/v1/system/* are rejected with 403.
 	for _, tc := range []struct {
-		path string
-		body string
+		method string
+		path   string
+		body   string
 	}{
-		{"/api/v1/system/restart", `{"mode":"auto"}`},
-		{"/api/v1/system/open", `{"target":"log"}`},
+		{http.MethodGet, "/api/v1/system/runtime", ""},
+		{http.MethodPost, "/api/v1/system/restart", `{"mode":"auto"}`},
+		{http.MethodPost, "/api/v1/system/open", `{"target":"log"}`},
 	} {
-		r := newLocalReq(http.MethodPost, tc.path, tc.body)
+		r := newLocalReq(tc.method, tc.path, tc.body)
 		r = r.WithContext(relay.WithRemoteTunnel(r.Context()))
 		w := httptest.NewRecorder()
 		srv.Handler().ServeHTTP(w, r)
 		if w.Code != http.StatusForbidden {
-			t.Fatalf("POST %s over tunnel: expected 403, got %d (%s)", tc.path, w.Code, w.Body.String())
+			t.Fatalf("%s %s over tunnel: expected 403, got %d (%s)", tc.method, tc.path, w.Code, w.Body.String())
 		}
 	}
 }

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/meow-club/clowder-ai-air/internal/engine"
+	"github.com/meow-club/clowder-ai-air/internal/relay"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
@@ -353,6 +354,10 @@ func (s *Server) handleLocalPlannedRestart(w http.ResponseWriter, r *http.Reques
 // --- Filesystem directory browser ---
 
 func (s *Server) handleListDirs(w http.ResponseWriter, r *http.Request) {
+	if relay.IsRemoteTunnel(r.Context()) {
+		writeErr(w, http.StatusForbidden, errors.New("filesystem browsing is blocked over remote tunnel"))
+		return
+	}
 	target := strings.TrimSpace(r.URL.Query().Get("path"))
 	if target == "" {
 		home, err := os.UserHomeDir()
@@ -394,6 +399,10 @@ func (s *Server) handleListDirs(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleListTree(w http.ResponseWriter, r *http.Request) {
+	if relay.IsRemoteTunnel(r.Context()) {
+		writeErr(w, http.StatusForbidden, errors.New("filesystem browsing is blocked over remote tunnel"))
+		return
+	}
 	target := strings.TrimSpace(r.URL.Query().Get("path"))
 	if target == "" {
 		writeErr(w, http.StatusBadRequest, errors.New("path is required"))
@@ -409,6 +418,10 @@ func (s *Server) handleListTree(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handlePickFolder(w http.ResponseWriter, r *http.Request) {
+	if relay.IsRemoteTunnel(r.Context()) {
+		writeErr(w, http.StatusForbidden, errors.New("folder picker is blocked over remote tunnel"))
+		return
+	}
 	picker := s.pickDirFn
 	if picker == nil {
 		picker = pickLocalFolderOS

@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
+	"github.com/meow-club/clowder-ai-air/internal/relay"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
@@ -308,6 +309,9 @@ func (s *Server) resolveTopicFile(ctx context.Context, tp store.Topic, cleanPath
 	resolved, matchedRoot, err = s.resolveTopicFileOnce(ctx, tp, cleanPath)
 	if errors.Is(err, os.ErrNotExist) && strings.Contains(cleanPath, "%") {
 		if unescaped, uErr := url.PathUnescape(cleanPath); uErr == nil && unescaped != cleanPath {
+			if isUNCOrDevicePath(unescaped) {
+				return "", "", os.ErrPermission
+			}
 			return s.resolveTopicFileOnce(ctx, tp, filepath.Clean(unescaped))
 		}
 	}
@@ -315,6 +319,10 @@ func (s *Server) resolveTopicFile(ctx context.Context, tp store.Topic, cleanPath
 }
 
 func (s *Server) resolveTopicFileOnce(ctx context.Context, tp store.Topic, cleanPath string) (resolved, matchedRoot string, err error) {
+	if isUNCOrDevicePath(cleanPath) {
+		return "", "", os.ErrPermission
+	}
+
 	topicRoots := s.collectTopicScopedRoots(ctx, tp)
 	ownRoots := make([]string, 0, len(topicRoots)+2)
 	ownRoots = append(ownRoots, topicRoots...)
@@ -323,6 +331,10 @@ func (s *Server) resolveTopicFileOnce(ctx context.Context, tp store.Topic, clean
 	}
 	if adir, aErr := s.engine.TopicAttachmentsDir(tp.ID); aErr == nil && adir != "" {
 		ownRoots = append(ownRoots, adir)
+	}
+
+	if relay.IsRemoteTunnel(ctx) {
+		return resolveTopicFileRemote(ownRoots, topicRoots, cleanPath)
 	}
 
 	// 1. Absolute paths (including paths outside attached workspaces, e.g. ~/Obsidian笔记 or /tmp).
@@ -536,6 +548,9 @@ func normalizeFileURIPath(host, uPath string) string {
 
 func parseFileRefSpec(raw string) (cleanPath string, startLine, endLine int) {
 	s := strings.TrimSpace(raw)
+	if isUNCOrDevicePath(s) {
+		return s, 0, 0
+	}
 	if len(s) >= 7 && strings.EqualFold(s[:7], "file://") {
 		if u, err := url.Parse(s); err == nil {
 			if u.Fragment != "" {
@@ -587,6 +602,10 @@ func parseFileRefSpec(raw string) (cleanPath string, startLine, endLine int) {
 				s = filepath.Join(home, filepath.FromSlash(strings.ReplaceAll(rest, `\`, "/")))
 			}
 		}
+	}
+
+	if isUNCOrDevicePath(s) {
+		return s, startLine, endLine
 	}
 
 	// Normalize Windows-style backslashes in relative paths when running on POSIX.
