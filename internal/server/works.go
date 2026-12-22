@@ -16,6 +16,7 @@ import (
 
 	"github.com/meow-club/clowder-ai-air/internal/engine"
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
+	"github.com/meow-club/clowder-ai-air/internal/relay"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
@@ -229,9 +230,13 @@ func (s *Server) handlePublishWork(w http.ResponseWriter, r *http.Request) {
 
 	silent := strings.TrimSpace(r.FormValue("silent"))
 	openInApp := strings.TrimSpace(r.FormValue("open"))
+	sourcePath := r.FormValue("sourcePath")
+	if relay.IsRemoteTunnel(r.Context()) {
+		sourcePath = ""
+	}
 	result, status, err := s.publishWork(r.Context(), workPublishInput{
 		Root: worksRoot, File: file, FileName: header.Filename, TopicID: r.FormValue("topicId"), AgentID: r.FormValue("agentId"),
-		Slug: r.FormValue("slug"), Title: r.FormValue("title"), Note: r.FormValue("note"), SourcePath: r.FormValue("sourcePath"),
+		Slug: r.FormValue("slug"), Title: r.FormValue("title"), Note: r.FormValue("note"), SourcePath: sourcePath,
 		Silent: silent == "1" || strings.EqualFold(silent, "true"),
 		Open:   openInApp == "1" || strings.EqualFold(openInApp, "true"),
 	})

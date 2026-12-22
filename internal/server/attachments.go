@@ -21,6 +21,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/meow-club/clowder-ai-air/internal/procutil"
+	"github.com/meow-club/clowder-ai-air/internal/relay"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
@@ -323,6 +324,10 @@ func (s *Server) handleGetTopicAttachment(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if strings.HasPrefix(attID, "timg_") && r.URL.Query().Get("resolve") == "1" {
+		if relay.IsRemoteTunnel(r.Context()) {
+			writePermissionDenied(w, "resolving local attachment paths is not allowed over remote tunnel")
+			return
+		}
 		path := fullPath
 		if original := r.URL.Query().Get("original"); original != "" {
 			if resolved, info, e := s.resolveTopicLocalActionPath(r.Context(), topicID, original); e == nil && info.Mode().IsRegular() {

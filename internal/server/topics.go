@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/meow-club/clowder-ai-air/internal/engine"
+	"github.com/meow-club/clowder-ai-air/internal/relay"
 	"github.com/meow-club/clowder-ai-air/internal/store"
 )
 
@@ -42,7 +43,27 @@ func (s *Server) publishProjectsChanged(ctx context.Context, deletedProjectID st
 	})
 }
 
+var (
+	errRemoteProjectPathForbidden = errors.New("registering project paths is not allowed over remote tunnel")
+	errRemoteProjectNotFound      = errors.New("project not found")
+)
+
+func writePermissionDenied(w http.ResponseWriter, msg string) {
+	writeJSON(w, http.StatusForbidden, map[string]any{
+		"error": msg,
+		"code":  "permission_denied",
+	})
+}
+
 func writeEnsureProjectErr(w http.ResponseWriter, err error) {
+	if errors.Is(err, errRemoteProjectPathForbidden) {
+		writePermissionDenied(w, err.Error())
+		return
+	}
+	if errors.Is(err, errRemoteProjectNotFound) {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
 	if errors.Is(err, store.ErrInvalidProjectPath) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
@@ -50,7 +71,39 @@ func writeEnsureProjectErr(w http.ResponseWriter, err error) {
 	writeErr(w, http.StatusInternalServerError, errors.New("failed to register project"))
 }
 
+func (s *Server) validateRemoteProjectIDs(ctx context.Context, projectIDs []string) ([]string, error) {
+	if len(projectIDs) == 0 {
+		return nil, nil
+	}
+	projects, err := s.store.ListProjects(ctx)
+	if err != nil {
+		return nil, err
+	}
+	known := make(map[string]struct{}, len(projects))
+	for _, p := range projects {
+		known[p.ID] = struct{}{}
+	}
+	validated := make([]string, 0, len(projectIDs))
+	for _, rawID := range projectIDs {
+		pid := strings.TrimSpace(rawID)
+		if pid == "" {
+			return nil, errRemoteProjectNotFound
+		}
+		if _, ok := known[pid]; !ok {
+			return nil, errRemoteProjectNotFound
+		}
+		validated = append(validated, pid)
+	}
+	return validated, nil
+}
+
 func (s *Server) resolveTopicProjectIDs(ctx context.Context, projectIDs, projectPaths []string) ([]string, error) {
+	if relay.IsRemoteTunnel(ctx) {
+		if len(projectPaths) > 0 {
+			return nil, errRemoteProjectPathForbidden
+		}
+		return s.validateRemoteProjectIDs(ctx, projectIDs)
+	}
 	pids := append([]string{}, projectIDs...)
 	for _, rawPath := range projectPaths {
 		if strings.TrimSpace(rawPath) == "" {
@@ -66,6 +119,10 @@ func (s *Server) resolveTopicProjectIDs(ctx context.Context, projectIDs, project
 }
 
 func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
+	if relay.IsRemoteTunnel(r.Context()) {
+		writePermissionDenied(w, errRemoteProjectPathForbidden.Error())
+		return
+	}
 	var body struct {
 		Name string `json:"name"`
 		Path string `json:"path"`
